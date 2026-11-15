@@ -9,7 +9,6 @@ import {
   deliverToAgentDot,
   ensureAccount,
   hasLiveProcesses,
-  isResumableIdle,
   must,
   notify,
   releaseLiveRequests,
@@ -539,16 +538,38 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
 
 // ---------- 任务单结束时归档（2.3） ----------
 
-export function archiveWorkOrderAgents(d: Draft, workOrderId: string): void {
-  for (const a of d.find("agents", { workOrderId })) {
+/** 任务单结束时，名下每个 Agent 落到了哪一步（取消任务单时拿来告诉 Dot）。 */
+export interface WorkOrderAgentOutcome {
+  agent: Agent;
+  /** archived：已归档；stopping：正在停止，停下后归档（届时另有一条"Agent 已停止"）。 */
+  outcome: "archived" | "stopping";
+  /** 处理之前的状态。 */
+  before: Agent["status"];
+  /** 当场停下时没发出去的消息（只在 silentImmediateStop 时收集，不另投"Agent 已停止"）。 */
+  dropped: OutboxMessage[];
+}
+
+export interface ArchiveWorkOrderOptions {
+  reason?: string;
+  /** 没有进程、当场就停下的不另投"Agent 已停止"，由调用方一并告诉 Dot（取消任务单用）。 */
+  silentImmediateStop?: boolean;
+}
+
+export function archiveWorkOrderAgents(d: Draft, workOrderId: string, opt: ArchiveWorkOrderOptions = {}): WorkOrderAgentOutcome[] {
+  const out: WorkOrderAgentOutcome[] = [];
+  for (const a of d.find("agents", { workOrderId }, { orderBy: "createdAt" })) {
     if (a.status === "archived") continue;
     setAgent(d, a.id, { archivePending: true });
-    const cur = must(d, "agents", a.id);
-    if (cur.status === "archived") continue;
-    if (["starting", "running", "waiting", "finishing", "limited", "queued"].includes(cur.status)) {
-      stopAgent(d, cur.id, { by: "work_order", reason: "任务单已结束" });
+    let cur = must(d, "agents", a.id);
+    let dropped: OutboxMessage[] = [];
+    if (cur.status !== "archived" && ["starting", "running", "waiting", "finishing", "limited", "queued"].includes(cur.status)) {
+      const outbox = cur.outbox;
+      cur = stopAgent(d, cur.id, { by: "work_order", reason: opt.reason ?? "任务单已结束", silent: opt.silentImmediateStop });
+      // 当场停下的（没有进程）在 setAgent 里已经归档了；停下时没发出去的消息交给调用方。
+      if (cur.status === "archived" && opt.silentImmediateStop) dropped = outbox;
     }
     // stopping 的等确认停下后再归档；可以归档的状态在 setAgent 里已经归档了。
-    void isResumableIdle;
+    out.push({ agent: cur, outcome: cur.status === "archived" ? "archived" : "stopping", before: a.status, dropped });
   }
+  return out;
 }

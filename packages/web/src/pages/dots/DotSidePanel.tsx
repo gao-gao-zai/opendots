@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 右边栏：这个 Dot 的任务单和计划（可以取消）、Agent 状态、合并记录（m1-spec 8）。
-import type { Agent, Merge, WorkOrder } from "@opendots/contracts";
+import type { Agent, Merge, PlanStep, WorkOrder } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useAgents, useMerges, useWorkOrders } from "../../api/queries.ts";
 import { ConfirmButton, Empty, ErrorBox, StatusBadge, Time } from "../../components/ui.tsx";
+import { dependencyLabel, planDependencies } from "../../lib/plan.ts";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { agentStatus, label, mergeStatus, planStepStatus, preset, queuedReason, workOrderStatus } from "../../i18n/zh.ts";
 
 function isTerminal(w: WorkOrder): boolean {
   return WORK_ORDER_DONE.includes(w.status);
+}
+
+/** 这一步依赖哪几步：写出第几步、标题和它们现在的状态。 */
+function StepDependencies({ step, plan }: { step: PlanStep; plan: readonly PlanStep[] }) {
+  const deps = planDependencies(step, plan);
+  if (deps.length === 0) return null;
+  return (
+    <div className="muted">
+      依赖：
+      {deps.map((d, i) => (
+        <span key={d.id}>
+          {i > 0 && "、"}
+          {dependencyLabel(d)}
+          {d.status ? `（${label(planStepStatus, d.status)}）` : "（不在计划里）"}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function WorkOrderCard({ wo, agents }: { wo: WorkOrder; agents: Agent[] }) {
@@ -31,7 +50,7 @@ function WorkOrderCard({ wo, agents }: { wo: WorkOrder; agents: Agent[] }) {
             {wo.plan.map((s) => (
               <li key={s.id} style={{ marginBottom: 3 }}>
                 <StatusBadge status={s.status} text={label(planStepStatus, s.status)} /> {s.title}
-                {s.dependsOn.length > 0 && <span className="muted">（依赖 {s.dependsOn.length} 步）</span>}
+                <StepDependencies step={s} plan={wo.plan} />
                 {s.notes && <div className="muted">{s.notes}</div>}
               </li>
             ))}
