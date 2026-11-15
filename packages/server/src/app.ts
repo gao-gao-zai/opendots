@@ -36,7 +36,7 @@ import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
-import { prepareMasterKeyFile } from "./runtime/master-key.ts";
+import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
 import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
@@ -50,7 +50,7 @@ export const VERSION = "0.1.0";
 
 export interface OpenDotsOptions {
   dataDir: string;
-  /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile()，测试用临时路径。 */
+  /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile(数据目录)，测试用临时路径。 */
   masterKeyFile: string;
   /** HTTP 端口；0 表示随便找一个空闲的。不给就不起 HTTP。 */
   port?: number | null;
@@ -145,6 +145,17 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const db = openDatabase(paths.dbFile);
   ensureProjections(db);
+  // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
+  try {
+    assertMasterKeyPresent({
+      keyFile: paths.masterKeyFile,
+      storedSecrets: db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0,
+      configDir: masterKeyConfigDir({ env: hostEnv, platform, home: homedir() }),
+    });
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   const store = new SqliteStore(db);
   const effectStore = new SqliteEffectStore(db.raw);
   const output = new MemoryOutputFeed();
@@ -217,7 +228,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     prepareElevated: () => {
       // elevated 会把不存在的拒绝读取文件建成同名目录（docs/spikes/windows.md 4.1、D-166），先建好空文件。
       try {
-        const created = ensureFilesExist(denyReadFilesToCreate({ paths, home: homedir(), codexHome: codexHome() }));
+        const created = ensureFilesExist(denyReadFilesToCreate({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform }));
         if (created.length > 0) logger.info("用 elevated 之前先建好了拒绝读取的文件", { created });
       } catch (e) {
         logger.warn("用 elevated 之前没能建好拒绝读取的文件，不用 elevated", { error: String(e) });
@@ -271,7 +282,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
   let mcpUrl = "";
-  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome() });
+  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform });
 
   const supervisor = new AgentSupervisor(
     {

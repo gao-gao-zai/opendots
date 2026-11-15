@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 命令行入口：node packages/server/src/main.ts
 // 数据目录取 OPENDOTS_DATA_DIR（默认 ~/.opendots，D-129），端口取 OPENDOTS_PORT（默认 7787）。
-// 主密钥文件取 OPENDOTS_MASTER_KEY_FILE，默认放在系统的配置目录里，和数据目录分开（D-78 第 2 点）。
+// 主密钥文件取 OPENDOTS_MASTER_KEY_FILE，默认放在系统的配置目录里（按数据目录区分），和数据目录分开（D-78 第 2 点）。
 // 日志写到 <数据目录>/logs/（同时打到终端）；没接住的异常写崩溃日志后以非零退出码退出。
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
 import { resolvePaths } from "./runtime/basics.ts";
-import { defaultMasterKeyFile } from "./runtime/master-key.ts";
+import { defaultDataDir, defaultMasterKeyFile, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
 import { installCrashHandlers } from "./runtime/crash-log.ts";
 import { createFileLogger } from "./runtime/file-logger.ts";
 import { InstanceLockedError } from "./runtime/instance-lock.ts";
@@ -27,13 +27,14 @@ function portFromEnv(): number {
   return n;
 }
 
-/** 已知的启动失败（数据目录被占用、自检没通过）：只打印原因，不打印调用栈。 */
+/** 已知的启动失败（数据目录被占用、自检没通过、主密钥冲突或不见了）：只打印原因，不打印调用栈。 */
 function startupFailure(e: unknown): string | null {
-  if (e instanceof InstanceLockedError || e instanceof StartupCheckError) return e.message;
+  if (e instanceof InstanceLockedError || e instanceof StartupCheckError || e instanceof MasterKeyConflictError || e instanceof MasterKeyMissingError) return e.message;
   return null;
 }
 
-const paths = resolvePaths(undefined, defaultMasterKeyFile());
+const dataDir = process.env.OPENDOTS_DATA_DIR || defaultDataDir();
+const paths = resolvePaths(dataDir, defaultMasterKeyFile(dataDir));
 let appRef: OpenDots | null = null;
 // 晚绑定：服务建好之后才有密钥库。
 const redact = (t: string) => (appRef ? appRef.vault.redactText(t) : t);

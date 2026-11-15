@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Paths } from "../types.ts";
-import { legacyMasterKeyFile } from "./master-key.ts";
+import { isInsideDir, legacyMasterKeyFile, masterKeyConfigDir } from "./master-key.ts";
 import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
 
 /**
@@ -33,7 +33,13 @@ export interface DenyReadEntry {
   kind: "file" | "dir";
 }
 
-type DenyReadInput = { paths: Paths; home: string; codexHome: string | null };
+type DenyReadInput = {
+  paths: Paths;
+  home: string;
+  codexHome: string | null;
+  env?: Readonly<Record<string, string | undefined>>;
+  platform?: NodeJS.Platform;
+};
 
 function codexAuthFile(input: DenyReadInput): string {
   return join(input.codexHome ?? join(input.home, ".codex"), "auth.json");
@@ -42,6 +48,10 @@ function codexAuthFile(input: DenyReadInput): string {
 /**
  * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据、其他 CLI 的凭据。
  * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。每条标出是文件还是目录。
+ * 主密钥：
+ * - 文件本身总是拒绝；数据目录里的旧位置只在它还存在时才列进来（不存在的文件型条目在 Windows 上会被补建成空文件）。
+ * - OpenDots 专用的配置目录（默认位置所在的目录，含各数据目录的 keys/ 子目录、搬迁中途留下的临时文件）在主密钥就放在里面、
+ *   或者目录已经存在时整个拒绝；用 OPENDOTS_MASTER_KEY_FILE 指到别处时只拒绝文件本身，那个目录可能是 home。
  */
 export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
   const h = input.home;
@@ -54,7 +64,7 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     file(`${p.dbFile}-wal`),
     file(`${p.dbFile}-shm`),
     file(p.masterKeyFile),
-    file(legacyMasterKeyFile(p.dataDir)),
+    ...[legacyMasterKeyFile(p.dataDir)].filter((f) => existsSync(f)).map(file),
     dir(p.outputsDir),
     dir(p.reportsDir),
     dir(p.logsDir),
@@ -72,7 +82,7 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     file(join(h, ".pypirc")),
     dir(join(h, ".gnupg")),
     file(join(h, ".claude", ".credentials.json")),
-    dir(join(h, ".config", "opendots")),
+    ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
   ];
   const seen = new Set<string>();
   return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
@@ -123,4 +133,10 @@ export function ensureFilesExist(files: readonly { path: string; content: string
   }
   if (problems.length > 0) throw new Error(`没能先建好拒绝读取的文件：${problems.join("；")}`);
   return created;
+}
+
+/** OpenDots 专用、可能放着主密钥的配置目录：当前系统的配置目录，以及 Linux 习惯的 ~/.config/opendots。 */
+function masterKeyDirs(masterKeyFile: string, home: string, env: Readonly<Record<string, string | undefined>> | undefined, platform: NodeJS.Platform | undefined): string[] {
+  const dirs = new Set([masterKeyConfigDir({ home, ...(env ? { env } : {}), ...(platform ? { platform } : {}) }), join(home, ".config", "opendots")]);
+  return [...dirs].filter((d) => isInsideDir(d, masterKeyFile) || existsSync(d));
 }
