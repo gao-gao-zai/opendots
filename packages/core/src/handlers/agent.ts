@@ -105,6 +105,7 @@ export const agentHandlers: H = {
       spawnApprovalRequestId: approvalId,
       queuedAt: d.now,
       pendingIntent: "start",
+      queuedFrom: null,
       finishing: null,
       interruptRequested: false,
       limited: null,
@@ -129,6 +130,7 @@ export const agentHandlers: H = {
   "agent.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
+    if (cmd.actor === "dot" && p.from !== "dot") reject("forbidden", "Dot 只能以自己的身份发消息");
     if (p.from === "dot") {
       const dot = must(d, "dots", a.dotId, "Dot");
       if (cmd.actor === "dot") checkDotCommand(d, cmd, dot);
@@ -175,6 +177,7 @@ export const agentHandlers: H = {
   "agent.stop"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
+    if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份停止 Agent");
     if (p.by === "dot") {
       const dot = must(d, "dots", a.dotId, "Dot");
       if (cmd.actor === "dot") checkDotCommand(d, cmd, dot);

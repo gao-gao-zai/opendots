@@ -54,8 +54,12 @@ export function reinitWorkspace(d: Draft, wsId: string): Workspace {
  */
 export function workspaceInitFailed(d: Draft, wsId: string, reason: string, summary: string | null): void {
   const ws = d.update("workspaces", wsId, { status: "init_failed", initFailReason: reason });
-  if (reason === "已取消") return;
   const waiting = d.find("agents", { workspaceId: ws.id, status: "queued" });
+  if (reason === "已取消") {
+    // 取消之后又有 Agent 来等这个工作区（取消时还没有）：重新初始化，不让它们一直排队。
+    if (waiting.length > 0) reinitWorkspace(d, ws.id);
+    return;
+  }
   const byDot = new Map<string, string[]>();
   for (const a of waiting) {
     setAgent(d, a.id, { status: "failed", failReason: `工作区初始化失败：${reason}`, pendingIntent: null, queuedAt: null });

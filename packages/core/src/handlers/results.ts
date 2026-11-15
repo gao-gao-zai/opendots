@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 动作结果（5.5）：执行器把每个动作的结果作为 effect.result 送回，决策函数按动作种类推进状态。
-import { EffectFailure, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
+import { EffectFailure, EffectResults, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
@@ -12,6 +12,10 @@ import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceIn
 type H = Pick<HandlerMap, "effect.result">;
 
 type Outcome = "succeeded" | "failed" | "cancelled";
+
+interface ResultSchema {
+  safeParse(v: unknown): { success: true; data: unknown } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } };
+}
 
 interface Ctx<T extends EffectType> {
   effectId: string;
@@ -46,6 +50,11 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
       // 停止的时候刚好启动完：进程照样由停止流程结束。
       setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit });
       return;
+    }
+    if (!["starting", "running", "waiting", "finishing"].includes(a.status)) {
+      // 结果到得晚，进程已经退出了（Agent 已经 failed 之类）：只记线程，不算进程在（不然之后的消息都会发给不存在的进程）。
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit });
+      return x.note(`Agent 已经是 ${a.status}，进程不在了`);
     }
     setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running", briefSent: true } : patch);
     return;
@@ -102,7 +111,9 @@ function sendResult(d: Draft, x: Ctx<"agent.send">): void {
   if (!turn || turn.status !== "running") return;
   d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
   if (a.currentTurnId === turn.id && (a.status === "running" || a.status === "waiting")) {
-    const next = setAgent(d, a.id, { status: a.sessionLoaded ? "idle" : "failed", failReason: a.sessionLoaded ? null : failText(x) });
+    // 进程其实不在了（no_session）：记下来，下一次先恢复会话。
+    const loaded = a.sessionLoaded && x.failure?.failureKind !== "no_session";
+    const next = setAgent(d, a.id, { status: loaded || a.nativeThreadId ? "idle" : "failed", failReason: loaded || a.nativeThreadId ? null : failText(x), sessionLoaded: loaded });
     deliverToAgentDot(d, next, "agent_message_undelivered", "platform", `消息没有送到 Agent：${failText(x)}\n没送到的内容：\n${clip(turn.input, 3000)}`);
   }
 }
@@ -397,17 +408,30 @@ export const resultHandlers: H = {
       return;
     }
     const body = rec.body as EffectBody;
-    const failure = p.outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : null;
+    let outcome = p.outcome;
+    let result: unknown = null;
+    let error = p.error;
+    if (outcome === "succeeded") {
+      // 结果按动作类型校验；格式不对的按失败处理，免得后面读到缺字段的结果（5.5）。
+      const parsed = (EffectResults[body.type] as unknown as ResultSchema).safeParse(p.result ?? {});
+      if (parsed.success) result = parsed.data;
+      else {
+        outcome = "failed";
+        error = `动作结果格式不对：${parsed.error.issues.map((i) => `${i.path.map(String).join(".") || "(根)"} ${i.message}`).join("；")}`;
+        notes.push(error);
+      }
+    }
+    const failure = outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : null;
     const ctx = {
       effectId: rec.effectId,
       body,
-      outcome: p.outcome,
-      result: p.outcome === "succeeded" ? p.result : null,
-      error: p.error,
+      outcome,
+      result,
+      error,
       failure,
       note: (s: string) => notes.push(s),
     };
     (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);
-    d.emit({ type: "effect.settled", payload: { effectId: rec.effectId, effectType: body.type, outcome: p.outcome, note: notes.length ? notes.join("；") : (p.error ?? null) } });
+    d.emit({ type: "effect.settled", payload: { effectId: rec.effectId, effectType: body.type, outcome, note: notes.length ? notes.join("；") : (error ?? null) } });
   },
 };

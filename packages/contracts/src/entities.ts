@@ -254,6 +254,8 @@ export const Agent = z.object({
   queuedAt: Iso.nullable(),
   /** queued 之后要做什么（D-146、D-156）。 */
   pendingIntent: z.enum(["start", "send", "limit_resume"]).nullable(),
+  /** 因为存着消息而排队之前的状态：要发的东西没了（比如重启清空了待发列表）时退回这个状态（m1-impl-notes）。 */
+  queuedFrom: E.AgentStatus.nullable().default(null),
   finishing: AgentFinishing.nullable(),
   /** "应要求中断"：interrupt_then_send 或你点的中断（4.8、4.9）。 */
   interruptRequested: z.boolean(),

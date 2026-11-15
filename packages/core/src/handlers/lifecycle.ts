@@ -90,13 +90,20 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
     // 额度续跑的意图留到这一轮真正开始，重启时退回 queued 还能续跑（5.8）。
     pendingIntent: kind === "limit_resume" ? "limit_resume" : null,
     queuedAt: null,
+    queuedFrom: null,
     limited: null,
     stopReason: null,
     failReason: null,
     finishing: null,
     interruptRequested: false,
   };
-  if (a.sessionLoaded) {
+  // 空闲关闭已经排上了（5.6）：还没开始的取消掉，进程留着用；已经在关的，当作进程不在，先恢复会话。
+  let loaded = a.sessionLoaded;
+  for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["pending", "running"] })) {
+    if (rec.status === "pending") d.cancelEffect(rec);
+    else loaded = false;
+  }
+  if (loaded) {
     d.effect({ type: "agent.send", payload: { agentId: a.id, turnId: turn.id, text, outboxIds } });
     return setAgent(d, a.id, { ...common, status: "running" });
   }
@@ -106,7 +113,7 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   } else {
     d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId: turn.id, text } });
   }
-  return setAgent(d, a.id, { ...common, status: "starting", generation });
+  return setAgent(d, a.id, { ...common, status: "starting", generation, sessionLoaded: false });
 }
 
 /** 第一次启动：发任务简报（2.3）。待发列表里的消息留到简报这一轮收尾后发。 */
@@ -122,6 +129,7 @@ export function startWithBrief(d: Draft, agentId: string): Agent {
     turnCount: a.turnCount + 1,
     pendingIntent: null,
     queuedAt: null,
+    queuedFrom: null,
     stopReason: null,
     failReason: null,
   });
@@ -371,7 +379,16 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
   const a = must(d, "agents", agentId);
   if (a.status === "stopping" || a.status === "stopped" || a.status === "archived") return a;
   const dropped = a.outbox;
-  for (const rec of d.effects({ queueKey: `agent:${a.id}` })) d.cancelEffect(rec);
+  for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] })) {
+    // 检查点提交照样做：改动要留在工作区的提交里（4.5、4.8）。
+    if (rec.body.type === "checkpoint.commit") continue;
+    d.cancelEffect(rec);
+    // 还没开始的项目检查不会再有结果：检查记录直接改为 cancelled（正在跑的会以 cancelled 提交结果）。
+    if (rec.status === "pending" && rec.body.type === "check_run.execute") {
+      const cr = d.get("checkRuns", rec.body.payload.checkRunId);
+      if (cr && cr.status === "running") d.put("checkRuns", { ...cr, status: "cancelled", completedAt: d.now });
+    }
+  }
   if (a.spawnApprovalRequestId) {
     const r = d.get("requests", a.spawnApprovalRequestId);
     if (r && r.status === "pending") d.put("requests", { ...r, status: "cancelled", resolvedAt: d.now });
@@ -383,6 +400,7 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
     pendingAnswerRequestIds: [],
     pendingIntent: null,
     queuedAt: null,
+    queuedFrom: null,
     spawnApprovalRequestId: null,
     limited: null,
     finishing: null,
@@ -415,6 +433,8 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
 
 /** 停止在等工作区初始化的 Agent 时，没有别的 Agent 在等，就一并取消初始化（2.3）。 */
 function cancelWorkspaceInitIfUnused(d: Draft, a: Agent): void {
+  // 只有在排队等工作区的 Agent 才算"在等"；别的状态（比如 failed 后你手动重新初始化）不动初始化。
+  if (a.status !== "queued") return;
   const ws = d.get("workspaces", a.workspaceId);
   if (!ws || (ws.status !== "initializing" && ws.status !== "creating")) return;
   const others = d.find("agents", { workspaceId: ws.id, status: "queued" }).filter((o) => o.id !== a.id);

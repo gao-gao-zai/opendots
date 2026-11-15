@@ -173,6 +173,8 @@ export const requestHandlers: H = {
       });
     } else {
       // 用新消息回答（D-155）：按插话的规则送出，由 schedule 决定插话还是开新一轮。
+      // 4.9 插话那一列：正在停止、已归档的 Agent 不再收消息。
+      if (a.status === "stopping" || a.status === "archived" || a.archivePending) reject("invalid_state", `Agent「${a.title}」${a.status === "stopping" ? "正在停止" : "已归档"}，不再收消息`);
       if (!a.pendingAnswerRequestIds.includes(r.id)) setAgent(d, a.id, { pendingAnswerRequestIds: [...a.pendingAnswerRequestIds, r.id] });
       wakeLimitedIfFree(d, d.get("agents", a.id)!);
     }

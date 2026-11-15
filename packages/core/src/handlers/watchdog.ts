@@ -105,5 +105,11 @@ export const watchdogHandlers: H = {
     const acc = d.get("accounts", p.accountId);
     if (!acc || acc.limitedUntil !== p.limitedUntil) return skip(d, "account.limit_expired", p.accountId, "受限时间已经变了");
     d.put("accounts", { ...acc, limitedUntil: null, updatedAt: d.now });
+    // 没有自动续跑时间、但存着消息或答案的受限 Agent：额度好了就按存着的消息开新一轮（4.8、4.9）。
+    for (const a of d.find("agents", { accountId: acc.id, status: "limited" })) {
+      if (a.limited?.resumeAt) continue;
+      if (a.outbox.length === 0 && a.pendingAnswerRequestIds.length === 0) continue;
+      setAgent(d, a.id, { status: "idle", limited: null });
+    }
   },
 };

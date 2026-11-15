@@ -36,13 +36,18 @@ function startAgents(d: Draft): void {
       const ws = d.get("workspaces", a.workspaceId);
       if (ws?.status === "init_failed") continue;
     }
+    if (a.status === "queued" && a.pendingIntent === "send" && !hasSomethingToSend(a)) {
+      // 排队是为了发消息，消息已经没了（比如重启清空了待发列表，5.8 第 3 步）：退回原来的状态，不自动开新一轮。
+      setAgent(d, a.id, { status: a.queuedFrom ?? "idle", queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
+      continue;
+    }
     const b = blocker(d, a);
     if (b) {
       if (a.status === "queued") {
         if (a.queuedReason !== b) setAgent(d, a.id, { queuedReason: b });
       } else {
         // 存着消息但现在开不了：排队，名额空了再发（4.9）。
-        setAgent(d, a.id, { status: "queued", queuedReason: b, pendingIntent: "send", queuedAt: d.now });
+        setAgent(d, a.id, { status: "queued", queuedReason: b, pendingIntent: "send", queuedAt: d.now, queuedFrom: a.status });
       }
       continue;
     }

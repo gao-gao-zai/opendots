@@ -39,6 +39,7 @@ export function makeAgent(over: Partial<Agent> = {}): Agent {
     spawnApprovalRequestId: null,
     queuedAt: null,
     pendingIntent: null,
+    queuedFrom: null,
     finishing: null,
     interruptRequested: false,
     limited: null,

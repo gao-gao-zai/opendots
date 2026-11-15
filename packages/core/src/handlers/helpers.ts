@@ -217,14 +217,15 @@ export function newRequest(d: Draft, r: Partial<Request> & Pick<Request, "kind" 
 
 /**
  * Agent 那边已经不再等（轮次结束、进程退出、重启）：live 的审批过期；
- * 有完整问题文本的提问改为"用新消息回答"，保持待回答；其余提问过期（D-155）。
+ * 有完整问题文本的、或者已经回答过的提问改为"用新消息回答"，状态不变；其余提问过期（D-155）。
  */
 export function releaseLiveRequests(d: Draft, agentId: string, reason: string, turnId?: string | null): void {
   for (const r of d.find("requests", { agentId, responseCapability: "live", status: ["pending", "answered"] })) {
     if (turnId && r.turnId && r.turnId !== turnId) continue;
-    if (r.kind === "agent_question" && r.hasFullText) {
+    if (r.kind === "agent_question" && (r.hasFullText || r.status === "answered")) {
+      // 已经回答、但回复没送到的提问（比如停止取消了 agent.respond）：和重启对账一样，下次开新一轮时附上（5.8 第 4 步）。
       d.put("requests", { ...r, responseCapability: "message" });
-    } else if (r.status === "pending" || r.kind === "agent_approval") {
+    } else {
       d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable", notResumableReason: reason, resolvedAt: d.now });
     }
   }

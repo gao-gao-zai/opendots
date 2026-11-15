@@ -19,7 +19,11 @@ function nextItemOrdinal(d: Draft, agentId: string): number {
 
 /** 还有没有在等的阻塞式请求（审批、阻塞式提问）。 */
 function hasBlockingPending(d: Draft, agentId: string): boolean {
-  return d.find("requests", { agentId, status: ["pending", "answered"], responseCapability: "live" }).some((r) => r.isBlocking);
+  const a = d.get("agents", agentId);
+  // 只算当前进程这一代的：换过进程之后，上一代的请求已经没有人在等（4.3）。
+  return d
+    .find("requests", { agentId, status: ["pending", "answered"], responseCapability: "live" })
+    .some((r) => r.isBlocking && (!a || r.generation === null || r.generation === a.generation));
 }
 
 export function afterRequestSettled(d: Draft, agentId: string): void {
@@ -132,7 +136,14 @@ export const ingestHandlers: H = {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
     if (p.generation !== a.generation) return skip(d, a.id, `过期的进程代次 ${p.generation}`);
-    const ev = p.event;
+    const before = d.eventCount;
+    applyEvent(d, a, p.event);
+    // 什么都没变（比如不认识的请求结束了）：也要有一个事件，命令才算受理。
+    if (d.eventCount === before) skip(d, a.id, `${p.event.type} 没有引起变化`);
+  },
+};
+
+function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
     switch (ev.type) {
       case "session.updated": {
         if (ev.status !== "ready") return skip(d, a.id, "会话退出由 process.exited 处理");
@@ -196,5 +207,4 @@ export const ingestHandlers: H = {
         return;
       }
     }
-  },
-};
+}

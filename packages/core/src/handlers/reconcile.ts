@@ -38,10 +38,28 @@ export const reconcileHandlers: H = {
 
     // 第 5 步先做：绑定进程的动作取消，免得下面的状态变化又等着它们。
     let effectCount = 0;
+    // 取消的动作里带着的、还没送到的消息正文（插话的正文还在待发列表里，下面会列出）。
+    const unsentText = new Map<string, string[]>();
+    const addUnsent = (agentId: string, text: string) => {
+      if (!text.trim()) return;
+      const l = unsentText.get(agentId) ?? [];
+      l.push(text);
+      unsentText.set(agentId, l);
+    };
     for (const rec of d.effects({ status: ["pending", "running"] })) {
-      if (isProcessBound(rec.body.type)) {
-        d.cancelEffect(rec, { force: true });
-        effectCount++;
+      if (!isProcessBound(rec.body.type)) continue;
+      d.cancelEffect(rec, { force: true });
+      effectCount++;
+      const b = rec.body;
+      const agentId = "agentId" in b.payload ? b.payload.agentId : null;
+      const agent = agentId ? d.get("agents", agentId) : null;
+      if (!agent || agent.pendingIntent === "limit_resume") continue;
+      if (b.type === "agent.send") addUnsent(agent.id, b.payload.text);
+      else if (b.type === "agent.ensure_session" && b.payload.turn) addUnsent(agent.id, b.payload.turn.text);
+      else if (b.type === "agent.start") {
+        // 任务简报会重新发送，只列简报后面附带的部分。
+        const t = b.payload.text;
+        addUnsent(agent.id, t.startsWith(agent.brief) ? t.slice(agent.brief.length) : t);
       }
     }
 
@@ -57,6 +75,7 @@ export const reconcileHandlers: H = {
       }
       const n = noteOf(a.dotId);
       for (const m of dropped) n.undelivered.push(`- 给「${a.title}」：${clip(m.text, 300)}`);
+      for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给「${a.title}」：${clip(t.trim(), 300)}`);
       for (const rid of answerIds) {
         const r = d.get("requests", rid);
         if (r) n.answers.push(`- 「${a.title}」的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
@@ -84,6 +103,12 @@ export const reconcileHandlers: H = {
         case "running":
         case "waiting":
           agentCount++;
+          if (a.pendingIntent === "limit_resume") {
+            // 额度续跑的这一轮还没真正开始（进程还在时走 agent.send）：退回 queued，照样续跑（5.8、D-156）。
+            interruptTurn();
+            setAgent(d, a.id, { status: "queued", queuedAt: d.now, finishing: null, interruptRequested: false });
+            break;
+          }
           interruptAgent(d, a.id, n);
           break;
         case "finishing": {
