@@ -1,9 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// 所有命令的处理函数（5.3）。缺了哪一种，类型检查就过不了。
 import type { HandlerMap } from "../decide.ts";
-import { CommandRejected } from "@opendots/contracts";
+import { agentHandlers } from "./agent.ts";
+import { dotHandlers } from "./dot.ts";
+import { ingestHandlers } from "./ingest.ts";
+import { processHandlers } from "./process.ts";
+import { projectHandlers } from "./project.ts";
+import { reconcileHandlers } from "./reconcile.ts";
+import { requestHandlers } from "./request.ts";
+import { resultHandlers } from "./results.ts";
+import { watchdogHandlers } from "./watchdog.ts";
+import { workOrderHandlers } from "./workorder.ts";
+import { workspaceHandlers } from "./workspace.ts";
 
-const notYet = () => {
-  throw new CommandRejected("internal", "not implemented");
+export const HANDLERS: HandlerMap = {
+  ...projectHandlers,
+  ...dotHandlers,
+  ...workOrderHandlers,
+  ...workspaceHandlers,
+  ...agentHandlers,
+  ...ingestHandlers,
+  ...requestHandlers,
+  ...resultHandlers,
+  ...processHandlers,
+  ...watchdogHandlers,
+  ...reconcileHandlers,
 };
-
-export const HANDLERS = new Proxy({}, { get: () => notYet }) as HandlerMap;

@@ -19,6 +19,8 @@ export const DriverItem = z.object({
   exitCode: z.number().int().nullable(),
   /** 完整输出（条目完成时给）。超过约 8KB 的由平台存成文件（D-145）。 */
   output: z.string().nullable(),
+  /** 平台把超长输出存成文件后填上（D-145），这时 output 只是最后一部分。 */
+  outputFile: z.string().nullable().optional(),
   files: z.array(FileChange).nullable(),
   requestId: z.string().nullable(),
 });

@@ -1,5 +1,101 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 排队的 Agent、存着的消息、待送答案：每条命令之后检查一遍（5.1）。
+// 排队的 Agent、存着的消息、待送答案、排队的合并：每条命令之后检查一遍（5.1、4.9、6.6）。
+import type { Agent } from "@opendots/contracts";
 import type { Draft } from "./draft.ts";
+import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
+import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
+import { MERGE_ACTIVE, startMerge } from "./handlers/workspace.ts";
 
-export function schedule(_d: Draft): void {}
+type Blocker = NonNullable<Agent["queuedReason"]>;
+
+function blocker(d: Draft, a: Agent): Blocker | null {
+  if (a.spawnApprovalRequestId) return "spawn_approval";
+  const ws = d.get("workspaces", a.workspaceId);
+  if (!ws || ws.status !== "ready") return "workspace_not_ready";
+  if (accountLimited(d, a.accountId)) return "account_limited";
+  if (freeSlots(d) <= 0) return "concurrency";
+  if (!writeLockFree(d, a)) return "write_lock";
+  return null;
+}
+
+function hasSomethingToSend(a: Agent): boolean {
+  return a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0;
+}
+
+/** 名额、写锁都满足时启动；先来先启动（D-150）。 */
+function startAgents(d: Draft): void {
+  const queued = d.find("agents", { status: "queued" }, { orderBy: "queuedAt" });
+  const resting = d
+    .find("agents", { status: ["idle", "completed", "interrupted", "failed", "stopped"] })
+    .filter((a) => hasSomethingToSend(a) && !a.archivePending)
+    .sort((x, y) => (x.updatedAt < y.updatedAt ? -1 : x.updatedAt > y.updatedAt ? 1 : 0));
+  for (const a0 of [...queued, ...resting]) {
+    const a = d.get("agents", a0.id)!;
+    if (a.status !== "queued" && !(isResumableIdle(a.status) && hasSomethingToSend(a))) continue;
+    if (a.status === "failed") {
+      const ws = d.get("workspaces", a.workspaceId);
+      if (ws?.status === "init_failed") continue;
+    }
+    const b = blocker(d, a);
+    if (b) {
+      if (a.status === "queued") {
+        if (a.queuedReason !== b) setAgent(d, a.id, { queuedReason: b });
+      } else {
+        // 存着消息但现在开不了：排队，名额空了再发（4.9）。
+        setAgent(d, a.id, { status: "queued", queuedReason: b, pendingIntent: "send", queuedAt: d.now });
+      }
+      continue;
+    }
+    const intent = a.status === "queued" ? (a.pendingIntent ?? "send") : "send";
+    if (intent === "start" && !a.briefSent) startWithBrief(d, a.id);
+    else if (intent === "limit_resume") beginTurn(d, a.id, "limit_resume", LIMIT_RESUME_TEXT);
+    else beginTurn(d, a.id, a.outbox.length === 0 && a.pendingAnswerRequestIds.length > 0 ? "answer" : "message", null);
+  }
+}
+
+/** 插话（4.9）：running 且进程在时，把 steer 方式的消息和待送答案合成一次 agent.steer。同一轮里每条只插一次。 */
+function steerAgents(d: Draft): void {
+  const windowMs = d.settings().executor.steerMergeWindowMs;
+  for (const a of d.find("agents", { status: "running", sessionLoaded: true })) {
+    if (!a.currentTurnId) continue;
+    const steerMsgs = a.outbox.filter((m) => m.mode === "steer");
+    if (steerMsgs.length === 0 && a.pendingAnswerRequestIds.length === 0) continue;
+    const tried = new Set<string>();
+    for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.steer"], status: ["pending", "running", "succeeded", "failed"] })) {
+      if (rec.body.type === "agent.steer" && rec.body.payload.turnId === a.currentTurnId) for (const id of rec.body.payload.outboxIds) tried.add(id);
+    }
+    const msgs = steerMsgs.filter((m) => !tried.has(m.id));
+    const answers = a.pendingAnswerRequestIds.filter((id) => !tried.has(id)).map((id) => d.get("requests", id)).filter((r) => !!r && r.status === "answered");
+    if (msgs.length === 0 && answers.length === 0) continue;
+    const parts: string[] = [];
+    for (const r of answers) {
+      const resp = r!.response as { text?: string | null; optionId?: string | null } | null;
+      const ans = resp?.text ?? r!.options.find((o) => o.id === resp?.optionId)?.label ?? resp?.optionId ?? "";
+      parts.push(`【你之前的提问】${r!.body}\n【回答（来自${r!.answeredBy === "user" ? "用户" : "Dot"}）】${ans}`);
+    }
+    for (const m of msgs) parts.push(m.from === "user" ? `【用户】${m.text}` : m.text);
+    const availableAt = new Date(Date.parse(d.now) + windowMs).toISOString();
+    d.effect(
+      {
+        type: "agent.steer",
+        payload: { agentId: a.id, turnId: a.currentTurnId, text: parts.join("\n\n"), outboxIds: [...answers.map((r) => r!.id), ...msgs.map((m) => m.id)] },
+      },
+      { availableAt },
+    );
+  }
+}
+
+/** 同一个"项目 + 目标分支"一次只处理一个合并（6.6）。 */
+function startMerges(d: Draft): void {
+  for (const m of d.find("merges", { status: "queued" }, { orderBy: "createdAt" })) {
+    const busy = d.find("merges", { projectId: m.projectId, targetBranch: m.targetBranch, status: [...MERGE_ACTIVE] });
+    if (busy.length > 0) continue;
+    startMerge(d, m.id);
+  }
+}
+
+export function schedule(d: Draft): void {
+  startAgents(d);
+  steerAgents(d);
+  startMerges(d);
+}

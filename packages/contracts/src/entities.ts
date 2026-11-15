@@ -210,6 +210,8 @@ export const AgentFinishing = z.object({
   checkpointEffectId: z.string().nullable(),
   checkRunId: z.string().nullable(),
   scopeEffectId: z.string().nullable(),
+  /** 第 1 步等命令结束超时，已经结束进程树（5.6），不再等。 */
+  drainForced: z.boolean().default(false),
   startedAt: Iso,
 });
 export type AgentFinishing = z.infer<typeof AgentFinishing>;
@@ -277,6 +279,16 @@ export const Agent = z.object({
   stopReason: z.string().nullable(),
   failReason: z.string().nullable(),
   archivePending: z.boolean(),
+  /** 最近一次上下文用量（4.3 usage.updated）。 */
+  usage: z
+    .object({
+      contextTokens: z.number().int().nullable(),
+      totalTokens: z.number().int().nullable(),
+      window: z.number().int().nullable(),
+      isEstimate: z.boolean(),
+    })
+    .nullable()
+    .default(null),
   /** 最近一次有动静的时间（看门狗用，5.6）。 */
   lastActivityAt: Iso.nullable(),
   /** 进程空闲开始的时间（5.6）。 */
@@ -306,6 +318,8 @@ export const AgentTurn = z.object({
   nativeTurnId: z.string().nullable(),
   /** 这一轮发给 Agent 的消息。 */
   input: z.string(),
+  /** 附在这一轮前面的、用新消息回答的提问（D-155），这一轮开始后转为 resolved。 */
+  answerRequestIds: z.array(z.string()).default([]),
   checkpointCommit: z.string().nullable(),
   checkpointError: z.string().nullable(),
   report: Report.nullable(),
@@ -420,6 +434,8 @@ export const CheckRun = z.object({
   results: z.array(CheckResult),
   /** 这次检查新出现的产物（6.4）。 */
   artifacts: z.array(z.string()),
+  /** 检查时工作区的文件树（工作区干净时），合并时用来判断能不能跳过检查（6.6）。 */
+  tree: z.string().nullable().default(null),
   startedAt: Iso.nullable(),
   completedAt: Iso.nullable(),
 });
@@ -440,6 +456,8 @@ export const Merge = z.object({
   conflictFiles: z.array(z.string()),
   checkRunId: z.string().nullable(),
   tempWorkspaceId: z.string().nullable(),
+  /** 目标分支签出在哪个目录里（merge.prepare 的结果，应用前核对那个工作区的写锁，6.6）。 */
+  checkedOutAt: z.string().nullable().default(null),
   /** 第几次尝试（旧值对不上会回到第 1 步）。 */
   attempt: z.number().int().nonnegative(),
   message: z.string().nullable(),

@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 动作结果（5.5）：执行器把每个动作的结果作为 effect.result 送回，决策函数按动作种类推进状态。
+import { EffectFailure, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { afterRequestSettled } from "./ingest.ts";
+import { clip, deliver, deliverToAgentDot, hasLiveProcesses, notify, setAgent } from "./helpers.ts";
+import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
+import { emptySystem } from "./project.ts";
+import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
+
+type H = Pick<HandlerMap, "effect.result">;
+
+type Outcome = "succeeded" | "failed" | "cancelled";
+
+interface Ctx<T extends EffectType> {
+  effectId: string;
+  body: EffectOf<T>;
+  outcome: Outcome;
+  result: EffectResultOf<T> | null;
+  error: string | null;
+  failure: EffectFailure | null;
+  note: (s: string) => void;
+}
+
+type ResultHandlers = { [T in EffectType]: (d: Draft, x: Ctx<T>) => void };
+
+function failText(x: { error: string | null; failure: EffectFailure | null }): string {
+  return x.failure?.message ?? x.error ?? "原因未知";
+}
+
+// ---------- Agent 的动作 ----------
+
+function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_session">, generation: number, agentId: string): void {
+  const a = d.get("agents", agentId);
+  if (!a) return x.note("Agent 不存在");
+  if (a.generation !== generation) return x.note("过期的进程代次");
+  if (x.outcome === "succeeded" && x.result) {
+    const r = x.result as { nativeThreadId: string; headCommit?: string | null };
+    const patch = {
+      nativeThreadId: r.nativeThreadId,
+      sessionLoaded: true,
+      startCommit: a.startCommit ?? r.headCommit ?? null,
+    };
+    if (a.status === "stopping") {
+      // 停止的时候刚好启动完：进程照样由停止流程结束。
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit });
+      return;
+    }
+    setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running", briefSent: true } : patch);
+    return;
+  }
+  if (x.outcome === "cancelled") return;
+  // 启动失败（重试用尽）。
+  if (a.status === "stopping") {
+    setAgent(d, a.id, { sessionLoaded: false });
+    continueStop(d, a.id);
+    return;
+  }
+  if (a.status !== "starting") return x.note(`Agent 已经是 ${a.status}`);
+  const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  if (turn && turn.status === "running") {
+    d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
+  }
+  const what = x.body.type === "agent.start" ? "启动" : "恢复会话";
+  const next = setAgent(d, a.id, { status: "failed", failReason: `${what}失败：${failText(x)}`, sessionLoaded: false, pendingIntent: null });
+  const lost = turn && turn.kind !== "brief" ? `\n这一轮要发的内容没有送达：\n${clip(turn.input, 3000)}` : "";
+  deliverToAgentDot(d, next, "agent_error", "platform", `Agent ${what}失败：${failText(x)}${lost}`);
+}
+
+function steerResult(d: Draft, x: Ctx<"agent.steer">): void {
+  const a = d.get("agents", x.body.payload.agentId);
+  if (!a) return;
+  if (x.outcome === "cancelled") return;
+  const steered = x.outcome === "succeeded" && x.result?.steerResult === "steered";
+  // 执行器可能把几次插话合并成一次，结果里的 outboxIds 是实际送出的全部。
+  const ids = [...new Set([...(x.result?.outboxIds ?? []), ...(steered ? [] : x.body.payload.outboxIds)])];
+  const idSet = new Set(ids);
+  if (steered) {
+    // 送到了：从待发列表里拿掉，答案转为 resolved（D-155）。
+    for (const rid of ids) {
+      const r = d.get("requests", rid);
+      if (r && r.status === "answered") d.put("requests", { ...r, status: "resolved", resolvedAt: d.now });
+    }
+    setAgent(d, a.id, {
+      outbox: a.outbox.filter((m) => !idSet.has(m.id)),
+      pendingAnswerRequestIds: a.pendingAnswerRequestIds.filter((id) => !idSet.has(id)),
+    });
+    return;
+  }
+  // no_active_turn / not_steerable / 失败：消息转为"存着"，这一轮收尾后发（4.9、D-121）。
+  // 答案留在"待送答案"里；schedule 不会在同一轮里重复插话，收尾后开新一轮时附上。
+  x.note(x.result?.steerResult ?? failText(x));
+  setAgent(d, a.id, { outbox: a.outbox.map((m) => (idSet.has(m.id) ? { ...m, mode: "queue" as const } : m)) });
+}
+
+function sendResult(d: Draft, x: Ctx<"agent.send">): void {
+  if (x.outcome !== "failed") return;
+  const a = d.get("agents", x.body.payload.agentId);
+  if (!a) return;
+  const turn = d.get("agentTurns", x.body.payload.turnId);
+  if (!turn || turn.status !== "running") return;
+  d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
+  if (a.currentTurnId === turn.id && (a.status === "running" || a.status === "waiting")) {
+    const next = setAgent(d, a.id, { status: a.sessionLoaded ? "idle" : "failed", failReason: a.sessionLoaded ? null : failText(x) });
+    deliverToAgentDot(d, next, "agent_message_undelivered", "platform", `消息没有送到 Agent：${failText(x)}\n没送到的内容：\n${clip(turn.input, 3000)}`);
+  }
+}
+
+function followupResult(d: Draft, x: Ctx<"agent.followup_report">): void {
+  if (x.outcome === "succeeded") return;
+  const a = d.get("agents", x.body.payload.agentId);
+  const turn = d.get("agentTurns", x.body.payload.turnId);
+  if (!a || !turn || turn.status !== "running" || a.currentTurnId !== turn.id) return;
+  if (a.status !== "running" && a.status !== "waiting") return;
+  d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
+  enterFinishing(d, a.id, turn.id, "normal", null, `追问没有发出去：${failText(x)}`);
+}
+
+function respondResult(d: Draft, x: Ctx<"agent.respond">): void {
+  const r = d.get("requests", x.body.payload.requestId);
+  if (!r || r.status !== "answered") return;
+  if (x.outcome === "succeeded") {
+    d.put("requests", { ...r, status: "resolved", resolvedAt: d.now });
+  } else if (r.kind === "agent_question" && r.hasFullText) {
+    // 没送到：提问保持 answered，下次开新一轮时附上（D-155）。
+    d.put("requests", { ...r, responseCapability: "message" });
+  } else {
+    d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable", notResumableReason: `回复没有送到：${failText(x)}`, resolvedAt: d.now });
+  }
+  if (r.agentId) afterRequestSettled(d, r.agentId);
+}
+
+function terminateResult(d: Draft, x: Ctx<"process.terminate">): void {
+  const p = x.body.payload;
+  if (p.ownerKind !== "agent") return;
+  const a = d.get("agents", p.ownerId);
+  if (!a) return;
+  if (a.status === "stopping" && !hasLiveProcesses(d, a.id)) {
+    // 没有登记过的进程（比如还没 process.started 就停止了），这里推进停止流程。
+    setAgent(d, a.id, { sessionLoaded: false });
+    continueStop(d, a.id);
+  }
+}
+
+// ---------- 工作区、检查点、检查 ----------
+
+function createWorktreeResult(d: Draft, x: Ctx<"workspace.create_worktree">): void {
+  const ws = d.get("workspaces", x.body.payload.workspaceId);
+  if (!ws || ws.status !== "creating") return x.note("工作区不在 creating");
+  if (x.outcome === "succeeded" && x.result) {
+    d.update("workspaces", ws.id, { path: x.result.path, branch: x.result.branch });
+    beginInit(d, ws.id);
+    return;
+  }
+  workspaceInitFailed(d, ws.id, x.outcome === "cancelled" ? "已取消" : "创建失败", failText(x));
+}
+
+function initResult(d: Draft, x: Ctx<"workspace.init">): void {
+  const cr = d.get("checkRuns", x.body.payload.checkRunId);
+  const r = x.result;
+  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  if (cr) d.put("checkRuns", { ...cr, status, results: r?.results ?? cr.results, completedAt: d.now });
+  const ws = d.get("workspaces", x.body.payload.workspaceId);
+  if (!ws || ws.status !== "initializing" || ws.initCheckRunId !== x.body.payload.checkRunId) return x.note("工作区不在等这次初始化");
+  if (status === "passed") {
+    d.update("workspaces", ws.id, { status: "ready", initFailReason: null });
+    return;
+  }
+  if (status === "cancelled") return workspaceInitFailed(d, ws.id, "已取消", null);
+  const failed = (r?.results ?? []).filter((x) => x.status !== "passed" && x.status !== "skipped");
+  const summary = failed.map((f) => `【${f.name}：${f.status}${f.exitCode !== null ? `，退出码 ${f.exitCode}` : ""}】\n${f.outputTail}`).join("\n");
+  workspaceInitFailed(d, ws.id, status === "timed_out" ? "初始化超时" : `初始化失败${r?.message ? `：${r.message}` : ""}`, summary || failText(x));
+}
+
+function removeResult(d: Draft, x: Ctx<"workspace.remove">): void {
+  const ws = d.get("workspaces", x.body.payload.workspaceId);
+  if (!ws || ws.status !== "removing") return;
+  if (x.outcome === "succeeded") d.update("workspaces", ws.id, { status: "removed" });
+  else {
+    d.update("workspaces", ws.id, { status: "ready" });
+    x.note(`清理失败：${failText(x)}`);
+  }
+}
+
+function maybeConflictCheck(d: Draft, projectId: string): void {
+  const active = d.find("workspaces", { projectId, kind: "worktree", status: ["initializing", "ready"] }).filter((w) => w.branch);
+  if (active.length < 2) return;
+  if (d.effects({ queueKey: `project:${projectId}`, status: ["pending"], type: ["conflict_check.execute"] }).length > 0) return;
+  d.effect({ type: "conflict_check.execute", payload: { projectId } });
+}
+
+function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
+  const p = x.body.payload;
+  const turn = d.get("agentTurns", p.turnId);
+  const r = x.outcome === "succeeded" ? x.result : null;
+  const notes: string[] = [];
+  if (turn) {
+    if (r) {
+      d.put("agentTurns", { ...turn, checkpointCommit: r.commit ?? turn.checkpointCommit, checkpointError: null });
+      if (r.excludedLarge.length > 0) notes.push(`这些新文件超过大小上限，没有提交：\n${r.excludedLarge.slice(0, 50).join("\n")}`);
+    } else {
+      const err = x.outcome === "cancelled" ? "已取消" : failText(x);
+      d.put("agentTurns", { ...turn, checkpointError: err });
+      const a = d.get("agents", p.agentId);
+      notify(d, "checkpoint_failed", "检查点提交失败", `${a?.title ?? p.agentId}：${err}。改动还在工作目录里。`, { dotId: a?.dotId ?? null, agentId: p.agentId });
+    }
+  }
+  if (r?.excludedArtifacts.length) {
+    const ws = d.get("workspaces", p.workspaceId);
+    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...r.excludedArtifacts])] });
+  }
+  const a = d.get("agents", p.agentId);
+  if (a && notes.length > 0) deliverToAgentDot(d, a, "platform_notice", "platform", notes.join("\n"), { turn: p.turnId });
+  if (r?.commit) {
+    const ws = d.get("workspaces", p.workspaceId);
+    if (ws) maybeConflictCheck(d, ws.projectId);
+  }
+  if (!a) return;
+  if (p.marker === "turn" && a.status === "finishing" && a.finishing?.checkpointEffectId === x.effectId) {
+    setAgent(d, a.id, { finishing: { ...a.finishing, step: 3 } });
+    advanceFinishing(d, a.id);
+    return;
+  }
+  if (p.marker === "stop" && a.status === "stopping" && a.stopping?.checkpointEffectId === x.effectId) {
+    const note = r ? (r.commit ? `已做检查点提交 ${r.commit.slice(0, 12)}。` : null) : `检查点提交失败，改动还在工作目录里：${failText(x)}`;
+    finalizeStop(d, a.id, note);
+  }
+}
+
+function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
+  const cr = d.get("checkRuns", x.body.payload.checkRunId);
+  if (!cr) return;
+  const r = x.result;
+  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  const results =
+    r?.results ??
+    [{ commandConfigId: null, name: "项目检查", commandLine: "", status: "failed" as const, exitCode: null, durationMs: 0, outputTail: failText(x), outputFile: null }];
+  d.put("checkRuns", { ...cr, status, results: x.outcome === "cancelled" ? cr.results : results, artifacts: r?.artifacts ?? [], tree: r?.tree ?? null, completedAt: d.now });
+  if (r?.artifacts.length) {
+    const ws = d.get("workspaces", cr.workspaceId);
+    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...r.artifacts])] });
+  }
+  const a = cr.agentId ? d.get("agents", cr.agentId) : null;
+  if (a && a.status === "finishing" && a.finishing?.checkRunId === cr.id) advanceFinishing(d, a.id);
+}
+
+function scopeResult(d: Draft, x: Ctx<"scope_check.execute">): void {
+  const turn = d.get("agentTurns", x.body.payload.turnId);
+  if (!turn) return;
+  const scope = x.outcome === "succeeded" && x.result ? x.result : { declared: true, outOfScope: [], changed: [] };
+  if (x.outcome !== "succeeded") x.note(`改动范围检查没做成：${failText(x)}`);
+  d.put("agentTurns", { ...turn, scope });
+  const a = d.get("agents", x.body.payload.agentId);
+  if (a && a.status === "finishing" && a.finishing?.scopeEffectId === x.effectId) advanceFinishing(d, a.id);
+}
+
+function conflictResult(d: Draft, x: Ctx<"conflict_check.execute">): void {
+  if (x.outcome !== "succeeded" || !x.result) return;
+  const projectId = x.body.payload.projectId;
+  const fresh = x.result.conflicts.filter((c) => !d.conflictReported(projectId, c.branchA, c.branchB, c.fingerprint));
+  if (fresh.length === 0) return;
+  d.emit({ type: "conflict_check.recorded", payload: { projectId, conflicts: fresh } });
+  // 投给在这些分支上有 Agent 的 Dot；找不到的，投给绑定了这个项目的所有 Dot。
+  const branches = new Set(fresh.flatMap((c) => [c.branchA, c.branchB]));
+  const wsIds = d.find("workspaces", { projectId }).filter((w) => w.branch && branches.has(w.branch)).map((w) => w.id);
+  const dotIds = new Set(d.find("agents", { workspaceId: wsIds }).map((a) => a.dotId));
+  if (dotIds.size === 0) for (const dot of d.find("dots", {})) if (dot.projectIds.includes(projectId)) dotIds.add(dot.id);
+  const text = `冲突预检发现这些分支之间会冲突：\n${fresh.map((c) => `- ${c.branchA} ↔ ${c.branchB}：${c.files.slice(0, 20).join("、")}`).join("\n")}`;
+  for (const dotId of dotIds) deliver(d, { dotId, kind: "conflict_warning", source: "platform", text, attrs: { project: projectId } });
+}
+
+// ---------- 合并（6.6） ----------
+
+function mergeActive(d: Draft, mergeId: string, status: "preparing" | "checking" | "applying"): boolean {
+  return d.get("merges", mergeId)?.status === status;
+}
+
+function mergeEffectFailed(d: Draft, mergeId: string, what: string, x: { outcome: Outcome; error: string | null; failure: EffectFailure | null }): void {
+  finishMerge(d, mergeId, "failed", "merge_result", `合并失败（${what}）：${x.outcome === "cancelled" ? "已取消" : failText(x)}`);
+}
+
+function prepareResult(d: Draft, x: Ctx<"merge.prepare">): void {
+  const id = x.body.payload.mergeId;
+  if (!mergeActive(d, id, "preparing")) return x.note("合并不在 preparing");
+  if (x.outcome !== "succeeded" || !x.result) return mergeEffectFailed(d, id, "准备", x);
+  const r = x.result;
+  if (r.conflicted) {
+    d.update("merges", id, { conflictFiles: r.conflictFiles });
+    finishMerge(
+      d,
+      id,
+      "conflicted",
+      "merge_conflict",
+      `合并有冲突，没有合并。冲突文件：\n${r.conflictFiles.slice(0, 100).join("\n")}\n可以派一个集成 Agent 在新的 worktree 里解决，之后对集成分支重新请求合并。`,
+    );
+    return;
+  }
+  d.update("merges", id, { mergeCommit: r.mergeCommit, tree: r.tree, oldTarget: r.oldTarget, checkedOutAt: r.checkedOutAt, conflictFiles: [] });
+  afterPrepare(d, id, r.skipCheck);
+}
+
+function mergeCheckResult(d: Draft, x: Ctx<"merge.check">): void {
+  const id = x.body.payload.mergeId;
+  const m = d.get("merges", id);
+  const cr = m?.checkRunId ? d.get("checkRuns", m.checkRunId) : null;
+  const r = x.result;
+  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  if (cr) d.put("checkRuns", { ...cr, status, results: r?.results ?? cr.results, tree: status === "passed" ? (m?.tree ?? null) : null, completedAt: d.now });
+  if (!m || m.status !== "checking") return x.note("合并不在 checking");
+  if (status === "passed") return tryApply(d, id);
+  const lines = (r?.results ?? []).map((c) => `- ${c.name}：${c.status}${c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ""}\n${clip(c.outputTail, 1500)}`);
+  const phase = r?.phase === "init" ? "临时工作区初始化失败" : "项目检查没通过";
+  finishMerge(d, id, "check_failed", "merge_check_failed", [`合并检查失败（${phase}），没有合并。`, ...lines, r ? "" : failText(x)].filter(Boolean).join("\n"));
+}
+
+function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
+  const id = x.body.payload.mergeId;
+  if (!mergeActive(d, id, "applying")) return x.note("合并不在 applying");
+  if (x.outcome !== "succeeded" || !x.result) return mergeEffectFailed(d, id, "应用", x);
+  const r = x.result;
+  const m = d.get("merges", id)!;
+  switch (r.outcome) {
+    case "merged": {
+      d.update("merges", id, { mergeCommit: r.mergeCommit ?? m.mergeCommit });
+      const cr = m.checkRunId ? d.get("checkRuns", m.checkRunId) : null;
+      const check = cr ? `合并检查：${cr.status}` : "没有跑合并检查（没有检查命令，或者文件树和检查通过的提交相同）";
+      finishMerge(d, id, "merged", "merge_result", `已合并，合并提交 ${r.mergeCommit ?? m.mergeCommit ?? ""}。\n${check}`);
+      return;
+    }
+    case "stale":
+    case "head_moved":
+      return retryMerge(d, id, r.message ?? r.outcome);
+    case "dirty":
+      notify(d, "merge_needs_clean_worktree", "合并前请先处理工作目录", `${m.targetBranch} 所在的工作目录有未提交的改动：${r.message ?? ""}`, { dotId: m.dotId });
+      finishMerge(d, id, "blocked", "merge_result", `目标分支所在的工作目录有未提交的改动，没有合并。已经通知用户处理，处理完后请重新请求合并。${r.message ? `\n${r.message}` : ""}`);
+      return;
+  }
+}
+
+// ---------- 其余 ----------
+
+const HANDLE: ResultHandlers = {
+  "agent.start": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
+  "agent.ensure_session": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
+  "agent.send": sendResult,
+  "agent.steer": steerResult,
+  "agent.interrupt": (d, x) => {
+    if (x.outcome === "succeeded") return;
+    const a = d.get("agents", x.body.payload.agentId);
+    // 没中断成：这一轮照常跑完，"打断后发送"的消息收尾后发。
+    if (a?.interruptRequested && a.currentTurnId === x.body.payload.turnId) setAgent(d, a.id, { interruptRequested: false });
+  },
+  "agent.respond": respondResult,
+  "agent.followup_report": followupResult,
+  "agent.close_idle": () => {},
+  "process.terminate": terminateResult,
+  "workspace.create_worktree": createWorktreeResult,
+  "workspace.init": initResult,
+  "workspace.remove": removeResult,
+  "checkpoint.commit": checkpointResult,
+  "check_run.execute": checkRunResult,
+  "scope_check.execute": scopeResult,
+  "conflict_check.execute": conflictResult,
+  "merge.prepare": prepareResult,
+  "merge.check": mergeCheckResult,
+  "merge.apply": applyResult,
+  "dot.wake": () => {},
+  "dot.session.rotate": (d, x) => {
+    if (x.outcome === "succeeded") return;
+    const dot = d.get("dots", x.body.payload.dotId);
+    if (!dot || !dot.rotating || dot.currentSessionId !== x.body.payload.oldSessionId) return;
+    d.update("dots", dot.id, { rotating: false, status: "error", errorMessage: `新开会话失败：${failText(x)}` });
+    notify(d, "dot_error", `${dot.name} 新开会话失败`, failText(x), { dotId: dot.id });
+  },
+  "codex.windows_sandbox_setup": (d, x) => {
+    const sys = d.system() ?? emptySystem(d);
+    const ws = sys.codex.windowsSandbox;
+    if (!ws) return;
+    const readiness = x.result?.readiness ?? ws.readiness;
+    const message = x.outcome === "succeeded" ? (x.result?.message ?? null) : failText(x);
+    d.emit({
+      type: "system.updated",
+      payload: { ...sys, codex: { ...sys.codex, windowsSandbox: { ...ws, setupInProgress: false, readiness, probeMessage: message ?? ws.probeMessage } }, updatedAt: d.now },
+    });
+  },
+  "system.probe": () => {},
+};
+
+export const resultHandlers: H = {
+  "effect.result"(d, cmd) {
+    const p = cmd.body.payload;
+    const rec = d.effects({ effectId: p.effectId, status: ["pending", "running", "succeeded", "failed", "cancelled"] })[0];
+    const notes: string[] = [];
+    if (!rec) {
+      d.emit({ type: "effect.settled", payload: { effectId: p.effectId, effectType: p.effectType, outcome: p.outcome, note: "不认识的动作" } });
+      return;
+    }
+    const body = rec.body as EffectBody;
+    const failure = p.outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : null;
+    const ctx = {
+      effectId: rec.effectId,
+      body,
+      outcome: p.outcome,
+      result: p.outcome === "succeeded" ? p.result : null,
+      error: p.error,
+      failure,
+      note: (s: string) => notes.push(s),
+    };
+    (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);
+    d.emit({ type: "effect.settled", payload: { effectId: rec.effectId, effectType: body.type, outcome: p.outcome, note: notes.length ? notes.join("；") : (p.error ?? null) } });
+  },
+};

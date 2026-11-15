@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
+import type { Agent, Request } from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { userActedOnAgent } from "./agent.ts";
+import { accountLimited, checkDotCommand, clip, deliver, must, reject, setAgent } from "./helpers.ts";
+import { stopAgent } from "./lifecycle.ts";
+import { reinitWorkspace } from "./workspace.ts";
+
+type H = Pick<HandlerMap, "request.respond" | "request.cancel">;
+
+function answerText(r: Request, optionId: string | null, text: string | null): string {
+  if (text) return text;
+  return r.options.find((o) => o.id === optionId)?.label ?? optionId ?? "";
+}
+
+function replyToDot(d: Draft, r: Request, text: string): void {
+  if (!r.dotId) return;
+  deliver(d, {
+    dotId: r.dotId,
+    kind: "user_reply",
+    source: "user",
+    text,
+    attrs: { request: r.id, ...(r.agentId ? { agent: r.agentId } : {}) },
+    agentId: r.agentId,
+  });
+}
+
+function resolvePlatform(d: Draft, r: Request, response: unknown): Request {
+  return d.put("requests", { ...r, status: "resolved", response: response as Request["response"], answeredBy: "user", answeredAt: d.now, resolvedAt: d.now });
+}
+
+function decision(optionId: string | null, text: string | null): "approve" | "reject" {
+  const v = (optionId ?? text ?? "").trim().toLowerCase();
+  if (v === "approve") return "approve";
+  if (v === "reject") return "reject";
+  reject("bad_request", "请选择 approve 或 reject");
+}
+
+/** 平台自己的请求（2.3）：受理就是送达，直接 resolved。 */
+function respondPlatform(d: Draft, r: Request, optionId: string | null, text: string | null): void {
+  const data = (r.data ?? {}) as Record<string, unknown>;
+  switch (r.kind) {
+    case "dot_question": {
+      const ans = answerText(r, optionId, text);
+      if (!ans) reject("bad_request", "回答不能为空");
+      resolvePlatform(d, r, { optionId, text });
+      replyToDot(d, r, `你回答了提问「${clip(r.body, 300)}」：\n${ans}`);
+      return;
+    }
+    case "workspace_request": {
+      const dec = decision(optionId, null);
+      resolvePlatform(d, r, { decision: dec, note: text });
+      if (dec === "approve") {
+        const wsId = d.newId("workspace");
+        d.put("workspaces", {
+          id: wsId,
+          projectId: String(data.projectId),
+          path: String(data.path),
+          kind: "existing_dir",
+          status: "ready",
+          branch: null,
+          baseRef: null,
+          shortName: null,
+          workOrderId: (data.workOrderId as string | null) ?? null,
+          mergeId: null,
+          initFailReason: null,
+          initCheckRunId: null,
+          artifacts: [],
+          createdAt: d.now,
+          updatedAt: d.now,
+        });
+        d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: wsId } });
+        replyToDot(d, r, `你批准了使用目录 ${String(data.path)}，工作区编号 ${wsId}。${text ? `\n说明：${text}` : ""}`);
+      } else {
+        replyToDot(d, r, `你拒绝了使用目录 ${String(data.path)}。${text ? `\n说明：${text}` : ""}`);
+      }
+      return;
+    }
+    case "spawn_approval": {
+      const dec = decision(optionId, null);
+      resolvePlatform(d, r, { decision: dec, note: text });
+      const a = r.agentId ? d.get("agents", r.agentId) : null;
+      if (dec === "approve") {
+        if (a && a.status === "queued" && a.spawnApprovalRequestId === r.id) setAgent(d, a.id, { spawnApprovalRequestId: null, queuedReason: null });
+        replyToDot(d, r, `你批准了派出 Agent「${String(data.title ?? a?.title ?? "")}」。${text ? `\n说明：${text}` : ""}`);
+      } else {
+        if (a && a.status === "queued") {
+          setAgent(d, a.id, { spawnApprovalRequestId: null });
+          stopAgent(d, a.id, { by: "user", reason: "派活未获批准", silent: true });
+        }
+        replyToDot(d, r, `你没有批准派出 Agent「${String(data.title ?? a?.title ?? "")}」，它已停止。${text ? `\n说明：${text}` : ""}`);
+      }
+      return;
+    }
+    case "command_config_approval": {
+      const dec = decision(optionId, null);
+      resolvePlatform(d, r, { decision: dec, note: text });
+      const cfg = must(d, "commandConfigs", String(data.commandConfigId), "命令");
+      if (cfg.status !== "proposed") return;
+      if (dec === "reject") {
+        d.update("commandConfigs", cfg.id, { status: "rejected" });
+        return;
+      }
+      d.update("commandConfigs", cfg.id, { status: "approved" });
+      const replaces = (data.replaces as string | null) ?? null;
+      if (replaces) {
+        const old = d.get("commandConfigs", replaces);
+        if (old && old.status === "approved") d.update("commandConfigs", old.id, { status: "superseded", supersededBy: cfg.id });
+      }
+      // 初始化命令改过并重新批准：初始化失败的工作区重新初始化（2.3）。
+      if (cfg.kind === "init") {
+        for (const ws of d.find("workspaces", { projectId: cfg.projectId, status: "init_failed" })) {
+          if (ws.kind === "worktree") reinitWorkspace(d, ws.id);
+        }
+      }
+      return;
+    }
+    default:
+      reject("bad_request", "这种请求不能这样回复");
+  }
+}
+
+function wakeLimitedIfFree(d: Draft, a: Agent): void {
+  if (a.status === "limited" && !accountLimited(d, a.accountId)) setAgent(d, a.id, { status: "idle", limited: null });
+}
+
+export const requestHandlers: H = {
+  "request.respond"(d, cmd) {
+    const p = cmd.body.payload;
+    if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份回复");
+    const r = must(d, "requests", p.requestId, "请求");
+    if (p.by === "dot") {
+      // Dot 只能回答自己的 Agent 的提问（D-45）。
+      if (r.kind !== "agent_question") reject("forbidden", "只有你本人能回复审批和平台请求");
+      const dot = must(d, "dots", r.dotId ?? "", "Dot");
+      checkDotCommand(d, cmd, dot);
+    }
+    // 回复前一律重新读取最新状态，只有 pending 才接受（D-44）。
+    if (r.status !== "pending") reject("invalid_state", `这个请求已经是 ${r.status}`);
+    if (r.responseCapability === "not_resumable") reject("invalid_state", `这个请求已经无法回复：${r.notResumableReason ?? ""}`);
+    if (r.responseCapability === "platform") {
+      if (p.by !== "user") reject("forbidden", "只有你本人能回复平台请求");
+      respondPlatform(d, r, p.optionId, p.text);
+      d.result = { requestId: r.id, status: d.get("requests", r.id)!.status };
+      return;
+    }
+    const a = must(d, "agents", r.agentId ?? "", "Agent");
+    const response = { optionId: p.optionId, text: p.text };
+    if (r.kind === "agent_approval") {
+      if (!p.optionId || !r.options.some((o) => o.id === p.optionId)) reject("bad_request", `请从这些选项里选：${r.options.map((o) => o.id).join("、")}`);
+    } else if (!p.text && !p.optionId) {
+      reject("bad_request", "回答不能为空");
+    }
+    const answered = d.put("requests", { ...r, status: "answered", response, answeredBy: p.by, answeredAt: d.now });
+    if (r.responseCapability === "live") {
+      if (r.generation !== a.generation || !a.sessionLoaded) reject("conflict", "Agent 进程已经换过，这个请求已无法直接回复");
+      d.effect({
+        type: "agent.respond",
+        payload: {
+          agentId: a.id,
+          requestId: r.id,
+          response: r.kind === "agent_approval" ? { kind: "decision", optionId: p.optionId! } : { kind: "answer", text: answerText(r, p.optionId, p.text) },
+        },
+      });
+    } else {
+      // 用新消息回答（D-155）：按插话的规则送出，由 schedule 决定插话还是开新一轮。
+      if (!a.pendingAnswerRequestIds.includes(r.id)) setAgent(d, a.id, { pendingAnswerRequestIds: [...a.pendingAnswerRequestIds, r.id] });
+      wakeLimitedIfFree(d, d.get("agents", a.id)!);
+    }
+    if (p.by === "user") {
+      const what = r.kind === "agent_approval" ? `你处理了 Agent「${a.title}」的审批「${clip(r.title, 200)}」：${p.optionId}` : `你回答了 Agent「${a.title}」的提问「${clip(r.body, 300)}」：\n${answerText(r, p.optionId, p.text)}`;
+      userActedOnAgent(d, d.get("agents", a.id)!, what);
+    }
+    d.result = { requestId: answered.id, status: "answered" };
+  },
+
+  "request.cancel"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    checkDotCommand(d, cmd, dot);
+    const r = must(d, "requests", p.requestId, "请求");
+    if (r.dotId !== dot.id) reject("forbidden", "这个请求不属于你");
+    if (r.kind !== "agent_question") reject("forbidden", "只能撤销 Agent 的提问");
+    if (r.status !== "pending") reject("invalid_state", `这个请求已经是 ${r.status}`);
+    if (r.responseCapability === "live") reject("invalid_state", "Agent 正在等这个回答，请直接回答");
+    d.put("requests", { ...r, status: "cancelled", resolvedAt: d.now });
+    const a = r.agentId ? d.get("agents", r.agentId) : null;
+    if (a && a.pendingAnswerRequestIds.includes(r.id)) setAgent(d, a.id, { pendingAnswerRequestIds: a.pendingAnswerRequestIds.filter((x) => x !== r.id) });
+    d.result = { requestId: r.id, status: "cancelled" };
+  },
+};

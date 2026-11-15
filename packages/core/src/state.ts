@@ -117,7 +117,9 @@ export function sortAndLimit<T>(rows: T[], opts: FindOptions<T> | undefined, key
 
 /** 待执行动作的筛选。 */
 export interface EffectWhere {
+  /** 不给时只看 pending 和 running。 */
   status?: readonly EffectRecord["status"][];
+  effectId?: string;
   queueKey?: string;
   type?: readonly string[];
 }

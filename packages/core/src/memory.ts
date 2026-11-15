@@ -116,6 +116,7 @@ export class MemoryState implements StateView {
     return [...this.effectRows.values()].filter(
       (e) =>
         statuses.includes(e.status) &&
+        (where.effectId === undefined || e.effectId === where.effectId) &&
         (where.queueKey === undefined || e.queueKey === where.queueKey) &&
         (!where.type || where.type.includes(e.body.type)),
     );

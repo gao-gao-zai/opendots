@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 重启对账（5.8）：runtime.reconcile 一次性产生所有事件。
+import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { clip, deliver, notify, setAgent } from "./helpers.ts";
+import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
+
+type H = Pick<HandlerMap, "runtime.reconcile">;
+
+const RESTART_REASON = "OpenDots 重启了，这个请求已无法回复";
+
+interface DotNote {
+  interrupted: string[];
+  undelivered: string[];
+  answers: string[];
+}
+
+export const reconcileHandlers: H = {
+  "runtime.reconcile"(d, cmd) {
+    const p = cmd.body.payload;
+    const notes = new Map<string, DotNote>();
+    const noteOf = (dotId: string): DotNote => {
+      let n = notes.get(dotId);
+      if (!n) {
+        n = { interrupted: [], undelivered: [], answers: [] };
+        notes.set(dotId, n);
+      }
+      return n;
+    };
+
+    // 第 1 步已经结束了所有残留进程：登记为已退出。
+    let cleaned = 0;
+    for (const proc of d.find("processes", { status: "running" })) {
+      d.put("processes", { ...proc, status: "exited", terminateReason: "restart_cleanup", updatedAt: d.now });
+      cleaned++;
+    }
+
+    // 第 5 步先做：绑定进程的动作取消，免得下面的状态变化又等着它们。
+    let effectCount = 0;
+    for (const rec of d.effects({ status: ["pending", "running"] })) {
+      if (isProcessBound(rec.body.type)) {
+        d.cancelEffect(rec, { force: true });
+        effectCount++;
+      }
+    }
+
+    // 第 3 步：Agent。
+    let agentCount = 0;
+    for (const a0 of d.find("agents", {})) {
+      if (a0.status === "archived") continue;
+      const dropped: OutboxMessage[] = a0.outbox;
+      const answerIds = a0.pendingAnswerRequestIds;
+      let a = a0;
+      if (a.sessionLoaded || dropped.length > 0 || answerIds.length > 0) {
+        a = setAgent(d, a.id, { sessionLoaded: false, outbox: [], pendingAnswerRequestIds: [] });
+      }
+      const n = noteOf(a.dotId);
+      for (const m of dropped) n.undelivered.push(`- 给「${a.title}」：${clip(m.text, 300)}`);
+      for (const rid of answerIds) {
+        const r = d.get("requests", rid);
+        if (r) n.answers.push(`- 「${a.title}」的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
+      }
+      const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+      const interruptTurn = () => {
+        if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now });
+      };
+      switch (a.status) {
+        case "starting": {
+          agentCount++;
+          if (a.pendingIntent === "limit_resume") {
+            interruptTurn();
+            setAgent(d, a.id, { status: "queued", queuedAt: d.now });
+            break;
+          }
+          if (!a.nativeThreadId || !a.briefSent) {
+            interruptTurn();
+            setAgent(d, a.id, { status: "queued", pendingIntent: "start", queuedAt: d.now });
+            break;
+          }
+          interruptAgent(d, a.id, n);
+          break;
+        }
+        case "running":
+        case "waiting":
+          agentCount++;
+          interruptAgent(d, a.id, n);
+          break;
+        case "finishing": {
+          agentCount++;
+          const f = a.finishing;
+          if (f) {
+            setAgent(d, a.id, {
+              finishing: { ...f, drainForced: true, followupSkippedReason: f.followupSkippedReason ?? "平台重启，没有追问汇报" },
+            });
+            advanceFinishing(d, a.id);
+          }
+          break;
+        }
+        case "stopping":
+          agentCount++;
+          continueStop(d, a.id);
+          break;
+        default:
+          break;
+      }
+    }
+
+    // 第 4 步：请求。
+    let requestCount = 0;
+    for (const r of d.find("requests", { responseCapability: "live", status: ["pending", "answered"] })) {
+      requestCount++;
+      if (r.kind === "agent_question" && (r.hasFullText || r.status === "answered")) {
+        d.put("requests", { ...r, responseCapability: "message" });
+      } else {
+        d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable", notResumableReason: RESTART_REASON, resolvedAt: d.now });
+      }
+    }
+
+    // 第 8 步：Dot 自己。
+    for (const dot of d.find("dots", {})) {
+      if (dot.status === "running") d.update("dots", dot.id, { status: "idle" });
+      for (const t of d.find("dotTurns", { dotId: dot.id, endedAt: null })) {
+        d.put("dotTurns", { ...t, endedAt: d.now, errorKind: t.errorKind ?? "aborted", errorMessage: t.errorMessage ?? "平台重启" });
+      }
+    }
+
+    // 第 6 步：通知 Dot 和你。
+    let affected = 0;
+    for (const [dotId, n] of notes) {
+      if (n.interrupted.length + n.undelivered.length + n.answers.length === 0) continue;
+      affected++;
+      const parts = ["平台重启了。"];
+      if (n.interrupted.length) parts.push(`以下 Agent 被中断：\n${n.interrupted.join("\n")}`);
+      if (n.undelivered.length) parts.push(`以下消息没有送达：\n${n.undelivered.join("\n")}`);
+      if (n.answers.length) parts.push(`以下答案还没送到：\n${n.answers.join("\n")}`);
+      parts.push("是否续跑、是否重发由你决定：用 agent_send 发消息，平台会先恢复会话再开新一轮。");
+      deliver(d, { dotId, kind: "platform_notice", source: "platform", text: parts.join("\n"), attrs: { restart: p.startedAt } });
+    }
+    notify(
+      d,
+      "restart_summary",
+      "OpenDots 已重启",
+      `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
+    );
+    d.emit({
+      type: "runtime.reconciled",
+      payload: { startedAt: p.startedAt, agents: agentCount, requests: requestCount, effects: effectCount, cleanedProcesses: Math.max(cleaned, p.cleanedProcessIds.length) },
+    });
+  },
+};
+
+/** running / waiting 的：这一轮改为 interrupted，Agent 改为 interrupted，做一次检查点提交（5.8 第 3 步）。 */
+function interruptAgent(d: Draft, agentId: string, n: DotNote): void {
+  const a = d.get("agents", agentId)!;
+  const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now, endKind: "interrupt" });
+  if (turn && isPlatformWorktree(d, a.workspaceId)) {
+    d.effect({ type: "checkpoint.commit", payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" } });
+  }
+  setAgent(d, a.id, { status: "interrupted", interruptRequested: false, finishing: null });
+  const report = turn?.report ? `\n  这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
+  n.interrupted.push(`- 「${a.title}」（${a.id}）${report}`);
+}

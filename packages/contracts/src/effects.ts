@@ -179,6 +179,8 @@ export const EffectResults = {
     status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
     results: z.array(CheckResultItem),
     artifacts: z.array(S),
+    /** 检查开始时工作区干净的话，HEAD 的文件树（6.6 跳过检查用）。 */
+    tree: S.nullable().optional(),
   }),
   "scope_check.execute": z.object({ changed: z.array(S), outOfScope: z.array(S), declared: z.boolean() }),
   "conflict_check.execute": z.object({

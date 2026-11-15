@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
+import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
+import type { Draft } from "../draft.ts";
+import {
+  agentAttrs,
+  clip,
+  deliver,
+  deliverToAgentDot,
+  ensureAccount,
+  hasLiveProcesses,
+  isResumableIdle,
+  must,
+  notify,
+  releaseLiveRequests,
+  setAgent,
+} from "./helpers.ts";
+
+export const FOLLOWUP_TEXT =
+  "这一轮你还没有调用 submit_report 交回汇报。请现在调用 submit_report：写明状态、做了什么、改动在哪里、遗留问题、需要 Dot 决定的事。不要再做别的改动。";
+export const LIMIT_RESUME_TEXT = "额度已恢复，请继续之前的工作。";
+
+export function isPlatformWorktree(d: Draft, workspaceId: string): boolean {
+  return d.get("workspaces", workspaceId)?.kind === "worktree";
+}
+
+// ---------- 轮次 ----------
+
+export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: string, answerRequestIds: string[] = []): AgentTurn {
+  return d.put("agentTurns", {
+    id: d.newId("agentTurn"),
+    agentId: a.id,
+    ordinal: a.turnCount,
+    kind,
+    status: "running",
+    nativeTurnId: null,
+    input,
+    answerRequestIds,
+    checkpointCommit: null,
+    checkpointError: null,
+    report: null,
+    reportFile: null,
+    scope: null,
+    checkRunId: null,
+    endKind: null,
+    failure: null,
+    lastAgentMessage: null,
+    startedAt: d.now,
+    completedAt: null,
+  });
+}
+
+/** 已回答、等着用新消息送出的提问（D-155）：下次开新一轮时附在前面。 */
+export function answersToSend(d: Draft, agentId: string): { ids: string[]; text: string } {
+  const rs = d
+    .find("requests", { agentId, kind: "agent_question", status: "answered", responseCapability: "message" }, { orderBy: "createdAt" })
+    .filter((r) => r.response !== null);
+  const parts = rs.map((r) => {
+    const resp = r.response as { text?: string | null; optionId?: string | null } | null;
+    const answer = resp?.text ?? r.options.find((o) => o.id === resp?.optionId)?.label ?? resp?.optionId ?? "";
+    return `【你之前的提问】${r.body}\n【回答（来自${r.answeredBy === "user" ? "用户" : "Dot"}）】${answer}`;
+  });
+  return { ids: rs.map((r) => r.id), text: parts.join("\n\n") };
+}
+
+export function outboxText(msgs: readonly OutboxMessage[]): string {
+  return msgs.map((m) => (m.from === "user" ? `【用户】${m.text}` : m.text)).join("\n\n");
+}
+
+/**
+ * 开新一轮（4.9）：进程在就 agent.send；有原生线程就先恢复会话；从没开过线程的按 agent.start 重新启动。
+ * 待发列表里的消息全部拼进这一轮。
+ */
+export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], prefix: string | null): Agent {
+  const a = must(d, "agents", agentId);
+  const answers = answersToSend(d, a.id);
+  // 任务简报从没送到过（比如第一次启动就失败了）：重新开线程时把简报放在最前面。
+  const fresh = !a.nativeThreadId && !a.briefSent;
+  const parts = [fresh ? a.brief : null, prefix, answers.text, outboxText(a.outbox)].filter((x): x is string => !!x && x.length > 0);
+  const text = parts.join("\n\n") || "请继续。";
+  const turn = newTurn(d, a, fresh ? "brief" : kind, text, answers.ids);
+  const outboxIds = a.outbox.map((m) => m.id);
+  // 排着的插话已经并进这一轮，取消掉。
+  for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending"], type: ["agent.steer"] })) d.cancelEffect(rec);
+  const common: Partial<Agent> = {
+    currentTurnId: turn.id,
+    turnCount: a.turnCount + 1,
+    outbox: [],
+    pendingAnswerRequestIds: [],
+    // 额度续跑的意图留到这一轮真正开始，重启时退回 queued 还能续跑（5.8）。
+    pendingIntent: kind === "limit_resume" ? "limit_resume" : null,
+    queuedAt: null,
+    limited: null,
+    stopReason: null,
+    failReason: null,
+    finishing: null,
+    interruptRequested: false,
+  };
+  if (a.sessionLoaded) {
+    d.effect({ type: "agent.send", payload: { agentId: a.id, turnId: turn.id, text, outboxIds } });
+    return setAgent(d, a.id, { ...common, status: "running" });
+  }
+  const generation = a.generation + 1;
+  if (a.nativeThreadId) {
+    d.effect({ type: "agent.ensure_session", payload: { agentId: a.id, generation, turn: { turnId: turn.id, text } } });
+  } else {
+    d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId: turn.id, text } });
+  }
+  return setAgent(d, a.id, { ...common, status: "starting", generation });
+}
+
+/** 第一次启动：发任务简报（2.3）。待发列表里的消息留到简报这一轮收尾后发。 */
+export function startWithBrief(d: Draft, agentId: string): Agent {
+  const a = must(d, "agents", agentId);
+  const turn = newTurn(d, a, "brief", a.brief);
+  const generation = a.generation + 1;
+  d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId: turn.id, text: a.brief } });
+  return setAgent(d, a.id, {
+    status: "starting",
+    generation,
+    currentTurnId: turn.id,
+    turnCount: a.turnCount + 1,
+    pendingIntent: null,
+    queuedAt: null,
+    stopReason: null,
+    failReason: null,
+  });
+}
+
+// ---------- 汇报的写法 ----------
+
+export function formatReport(r: Report, reportFile: string | null): string {
+  const lines = [`状态：${r.status}`, `做了什么：${r.summary}`];
+  if (r.changes) lines.push(`改动：${r.changes}`);
+  if (r.openIssues) lines.push(`遗留问题：${r.openIssues}`);
+  if (r.decisionsNeeded) lines.push(`需要你决定：${r.decisionsNeeded}`);
+  let text = lines.join("\n");
+  if (reportFile || text.length > 8000) {
+    text = `${text.slice(0, 6000)}\n…（全文已保存，可用 agent_read 读取这一轮的汇报）`;
+  }
+  return text;
+}
+
+// ---------- 收尾流程（4.8） ----------
+
+export function enterFinishing(
+  d: Draft,
+  agentId: string,
+  turnId: string,
+  endKind: TurnEndKind,
+  failureMessage: string | null,
+  followupSkippedReason: string | null = null,
+): void {
+  const a = must(d, "agents", agentId);
+  const turn = must(d, "agentTurns", turnId);
+  setAgent(d, a.id, {
+    status: "finishing",
+    interruptRequested: false,
+    finishing: {
+      turnId,
+      endKind,
+      step: 1,
+      followupAsked: turn.kind === "followup",
+      followupSkippedReason: followupSkippedReason ?? (a.sessionLoaded ? null : "进程退出，没有追问汇报"),
+      failureMessage,
+      checkpointEffectId: null,
+      checkRunId: null,
+      scopeEffectId: null,
+      drainForced: false,
+      startedAt: d.now,
+    },
+  });
+  advanceFinishing(d, agentId);
+}
+
+/** 按快照里记下的步骤往下走，遇到要等的动作就停。重启后也从这里继续（5.8）。 */
+export function advanceFinishing(d: Draft, agentId: string): void {
+  for (let guard = 0; guard < 12; guard++) {
+    const a = must(d, "agents", agentId);
+    const f = a.finishing;
+    if (a.status !== "finishing" || !f) return;
+    const turn = must(d, "agentTurns", f.turnId);
+    const save = (patch: Partial<NonNullable<Agent["finishing"]>>) => setAgent(d, a.id, { finishing: { ...f, ...patch } });
+    switch (f.step) {
+      case 1: {
+        const running = d.find("items", { agentId: a.id, turnId: turn.id, type: "command", status: "in_progress" });
+        if (running.length > 0 && !f.drainForced && a.sessionLoaded) return;
+        save({ step: 2 });
+        break;
+      }
+      case 2: {
+        if (!isPlatformWorktree(d, a.workspaceId)) {
+          save({ step: 3 });
+          break;
+        }
+        if (f.checkpointEffectId) return; // 等结果
+        const eff = d.effect({
+          type: "checkpoint.commit",
+          payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "turn" },
+        });
+        save({ checkpointEffectId: eff });
+        return;
+      }
+      case 3: {
+        if (f.endKind !== "normal" || turn.report) {
+          save({ step: f.endKind === "normal" ? 4 : 5 });
+          break;
+        }
+        const hasQueued = a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0;
+        if (!f.followupAsked && !f.followupSkippedReason && !hasQueued && a.sessionLoaded) {
+          const ft = newTurn(d, a, "followup", FOLLOWUP_TEXT);
+          d.effect({ type: "agent.followup_report", payload: { agentId: a.id, turnId: ft.id, text: FOLLOWUP_TEXT } });
+          setAgent(d, a.id, { status: "running", currentTurnId: ft.id, turnCount: a.turnCount + 1, finishing: null });
+          return;
+        }
+        if (hasQueued && !f.followupAsked && !f.followupSkippedReason) {
+          // 有存着的消息：不追问，直接发（D-154）。
+          finishTo(d, a.id, "idle");
+          return;
+        }
+        save({ step: 5 });
+        break;
+      }
+      case 4: {
+        if (!f.scopeEffectId && !f.checkRunId) {
+          let scopeEffectId: string | null = null;
+          let checkRunId: string | null = null;
+          if (a.changeScope && a.changeScope.length > 0) {
+            scopeEffectId = d.effect({ type: "scope_check.execute", payload: { agentId: a.id, turnId: turn.id, workspaceId: a.workspaceId } });
+          }
+          const ws = d.get("workspaces", a.workspaceId);
+          const checks = ws ? d.find("commandConfigs", { projectId: ws.projectId, kind: "check", status: "approved" }) : [];
+          if (a.preset !== "read_only" && checks.length > 0) {
+            checkRunId = d.newId("checkRun");
+            d.put("checkRuns", {
+              id: checkRunId,
+              kind: "check",
+              agentId: a.id,
+              turnId: turn.id,
+              mergeId: null,
+              workspaceId: a.workspaceId,
+              status: "running",
+              results: [],
+              artifacts: [],
+              tree: null,
+              startedAt: d.now,
+              completedAt: null,
+            });
+            d.effect({ type: "check_run.execute", payload: { checkRunId, agentId: a.id, workspaceId: a.workspaceId, kind: "check" } });
+            d.put("agentTurns", { ...turn, checkRunId });
+          }
+          if (!scopeEffectId && !checkRunId) {
+            save({ step: 5 });
+            break;
+          }
+          save({ scopeEffectId, checkRunId });
+          return;
+        }
+        const scopeDone = !f.scopeEffectId || turn.scope !== null;
+        const cr = f.checkRunId ? d.get("checkRuns", f.checkRunId) : null;
+        const checkDone = !f.checkRunId || (cr !== null && cr.status !== "running");
+        if (!scopeDone || !checkDone) return;
+        save({ step: 5 });
+        break;
+      }
+      case 5: {
+        deliverTurnOutcome(d, a, turn, f);
+        save({ step: 6 });
+        break;
+      }
+      case 6: {
+        if (f.endKind === "usage_limit") {
+          enterLimited(d, a.id);
+          return;
+        }
+        finishTo(d, a.id, turn.report ? "completed" : "idle");
+        return;
+      }
+      default:
+        return;
+    }
+  }
+}
+
+function finishTo(d: Draft, agentId: string, status: "idle" | "completed"): void {
+  setAgent(d, agentId, { status, finishing: null });
+}
+
+function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<Agent["finishing"]>): void {
+  const notes: string[] = [];
+  if (turn.checkpointError) notes.push(`检查点提交失败，改动还在工作目录里：${turn.checkpointError}`);
+  const report = turn.report;
+  const kindNote: Record<TurnEndKind, string> = {
+    normal: "",
+    interrupt: "这一轮被中断，没有跑检查。",
+    usage_limit: "这一轮因为额度受限而失败，没有跑检查。",
+    failure: "这一轮失败了，没有跑检查。",
+  };
+  if (report) {
+    const head = kindNote[f.endKind];
+    const scopeNote = f.endKind === "normal" && !a.changeScope?.length ? "（未声明改动范围）" : "";
+    const text = [head, formatReport(report, turn.reportFile), scopeNote, ...notes].filter(Boolean).join("\n");
+    deliverToAgentDot(d, a, "agent_report", "agent", text, { turn: turn.id });
+  }
+  if (f.endKind === "normal") {
+    if (!report) {
+      const why = f.followupSkippedReason ?? "追问后仍然没有汇报";
+      const last = turn.lastAgentMessage ? `\nAgent 最后一条消息：\n${clip(turn.lastAgentMessage, 4000)}` : "";
+      deliverToAgentDot(d, a, "agent_no_report", "platform", `这一轮没有调用 submit_report（${why}）。${notes.join("\n")}${last}`, { turn: turn.id });
+    }
+    const cr = f.checkRunId ? d.get("checkRuns", f.checkRunId) : null;
+    if (cr) {
+      const lines = cr.results.map((r) => `- ${r.name}：${r.status}${r.exitCode !== null ? `（退出码 ${r.exitCode}）` : ""}，${Math.round(r.durationMs / 1000)} 秒`);
+      const failed = cr.results.filter((r) => r.status !== "passed" && r.status !== "skipped");
+      const tails = failed.map((r) => `【${r.name} 输出末尾】\n${clip(r.outputTail, 3000)}`);
+      deliverToAgentDot(d, a, "check_result", "platform", [`项目检查：${cr.status}`, ...lines, ...tails].join("\n"), { turn: turn.id, check: cr.id });
+      if (cr.artifacts.length > 0) {
+        deliverToAgentDot(
+          d,
+          a,
+          "check_artifacts",
+          "platform",
+          `项目检查留下了这些新文件，已从检查点提交里排除，建议加进 .gitignore：\n${cr.artifacts.slice(0, 50).join("\n")}`,
+          { turn: turn.id },
+        );
+      }
+    }
+    if (turn.scope && turn.scope.outOfScope.length > 0) {
+      deliverToAgentDot(
+        d,
+        a,
+        "scope_violation",
+        "platform",
+        `这些改动不在声明的改动范围里（只提醒，不阻止）：\n${turn.scope.outOfScope.slice(0, 100).join("\n")}`,
+        { turn: turn.id },
+      );
+    }
+    return;
+  }
+  if (f.endKind === "failure") {
+    const last = turn.lastAgentMessage ? `\nAgent 最后一条消息：\n${clip(turn.lastAgentMessage, 4000)}` : "";
+    deliverToAgentDot(d, a, "agent_error", "platform", `这一轮失败：${f.failureMessage ?? turn.failure?.message ?? "原因未知"}${last}`, { turn: turn.id });
+  }
+}
+
+/** 一轮因为额度失败（4.8 额度信号）。 */
+function enterLimited(d: Draft, agentId: string): void {
+  const a = must(d, "agents", agentId);
+  const acc = ensureAccount(d);
+  const cands = [acc.limitedUntil, acc.lastSnapshot?.resetsAt ?? null].filter((x): x is string => !!x && x > d.now).sort();
+  const resumeAt = cands.length > 0 ? cands[cands.length - 1]! : null;
+  if (resumeAt && (!acc.limitedUntil || acc.limitedUntil < resumeAt)) {
+    d.put("accounts", { ...acc, limitedUntil: resumeAt, updatedAt: d.now });
+  }
+  setAgent(d, a.id, { status: "limited", finishing: null, limited: { sinceSequence: d.lastSequence() + 1, resumeAt } });
+  const when = resumeAt ? `平台会在 ${resumeAt} 自动续跑。` : "取不到恢复时间，不会自动续跑，需要时用 agent_send 手动续跑。";
+  deliverToAgentDot(d, a, "agent_limited", "platform", `Agent 的额度受限。${when}`);
+  if (!resumeAt) notify(d, "agent_limited_no_reset", `${a.title} 额度受限`, "取不到恢复时间，没有设自动续跑。", { dotId: a.dotId, agentId: a.id });
+}
+
+// ---------- 停止（4.5） ----------
+
+export interface StopOptions {
+  by: "user" | "dot" | "work_order" | "platform";
+  reason: string;
+  /** 派活未获批准：由"你的回复"告知，不另投"Agent 已停止"（2.3）。 */
+  silent?: boolean;
+}
+
+export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
+  const a = must(d, "agents", agentId);
+  if (a.status === "stopping" || a.status === "stopped" || a.status === "archived") return a;
+  const dropped = a.outbox;
+  for (const rec of d.effects({ queueKey: `agent:${a.id}` })) d.cancelEffect(rec);
+  if (a.spawnApprovalRequestId) {
+    const r = d.get("requests", a.spawnApprovalRequestId);
+    if (r && r.status === "pending") d.put("requests", { ...r, status: "cancelled", resolvedAt: d.now });
+  }
+  cancelWorkspaceInitIfUnused(d, a);
+  const live = a.sessionLoaded || hasLiveProcesses(d, a.id) || ["starting", "running", "waiting", "finishing"].includes(a.status);
+  const base: Partial<Agent> = {
+    outbox: [],
+    pendingAnswerRequestIds: [],
+    pendingIntent: null,
+    queuedAt: null,
+    spawnApprovalRequestId: null,
+    limited: null,
+    finishing: null,
+    interruptRequested: false,
+    stopReason: opt.reason || null,
+  };
+  if (!live) {
+    releaseLiveRequests(d, a.id, "Agent 已停止");
+    const next = setAgent(d, a.id, { ...base, status: "stopped" });
+    if (!opt.silent) deliverStopped(d, next, dropped, null);
+    return next;
+  }
+  const busy = ["starting", "running", "waiting", "finishing"].includes(a.status);
+  const next = setAgent(d, a.id, {
+    ...base,
+    status: "stopping",
+    stopping: {
+      requestedAt: d.now,
+      by: opt.by,
+      terminateIssuedAt: d.now,
+      timedOut: false,
+      droppedMessages: dropped,
+      checkpointEffectId: null,
+      turnIdAtStop: busy ? a.currentTurnId : null,
+    },
+  });
+  d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
+  return next;
+}
+
+/** 停止在等工作区初始化的 Agent 时，没有别的 Agent 在等，就一并取消初始化（2.3）。 */
+function cancelWorkspaceInitIfUnused(d: Draft, a: Agent): void {
+  const ws = d.get("workspaces", a.workspaceId);
+  if (!ws || (ws.status !== "initializing" && ws.status !== "creating")) return;
+  const others = d.find("agents", { workspaceId: ws.id, status: "queued" }).filter((o) => o.id !== a.id);
+  if (others.length > 0) return;
+  let touched = false;
+  for (const rec of d.effects({ queueKey: `workspace:${ws.id}`, type: ["workspace.init"] })) {
+    d.cancelEffect(rec);
+    touched = true;
+  }
+  if (!touched) return;
+  d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "workspace", ownerId: ws.id, reason: "stop" } });
+  // 正在执行的初始化会以"已取消"提交结果，到时转为 init_failed；还没开始的直接转。
+  if (d.effects({ queueKey: `workspace:${ws.id}`, status: ["running"] }).length === 0) {
+    d.put("workspaces", { ...ws, status: "init_failed", initFailReason: "已取消", updatedAt: d.now });
+  }
+}
+
+/** 停止的第 4 步（4.5）：进程都确认结束后做检查点提交，再改为 stopped。 */
+export function continueStop(d: Draft, agentId: string): void {
+  const a = d.get("agents", agentId);
+  if (!a || a.status !== "stopping" || !a.stopping) return;
+  if (a.stopping.checkpointEffectId) return;
+  if (hasLiveProcesses(d, a.id)) return;
+  const turnId = a.stopping.turnIdAtStop ?? lastTurn(d, a.id)?.id ?? null;
+  if (isPlatformWorktree(d, a.workspaceId) && turnId) {
+    const turn = d.get("agentTurns", turnId);
+    const eff = d.effect({
+      type: "checkpoint.commit",
+      payload: { agentId: a.id, workspaceId: a.workspaceId, turnId, turnOrdinal: turn?.ordinal ?? 0, marker: "stop" },
+    });
+    setAgent(d, a.id, { stopping: { ...a.stopping, checkpointEffectId: eff }, sessionLoaded: false });
+    return;
+  }
+  finalizeStop(d, a.id, null);
+}
+
+export function finalizeStop(d: Draft, agentId: string, checkpointNote: string | null): void {
+  const a = must(d, "agents", agentId);
+  if (a.status !== "stopping" || !a.stopping) return;
+  const turn = a.stopping.turnIdAtStop ? d.get("agentTurns", a.stopping.turnIdAtStop) : null;
+  if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now });
+  releaseLiveRequests(d, a.id, "Agent 已停止");
+  const dropped = a.stopping.droppedMessages;
+  const next = setAgent(d, a.id, { status: "stopped", stopping: null, sessionLoaded: false });
+  deliverStopped(d, next, dropped, turn, checkpointNote);
+}
+
+function deliverStopped(d: Draft, a: Agent, dropped: OutboxMessage[], turn: AgentTurn | null, checkpointNote: string | null = null): void {
+  const parts = [`Agent 已停止${a.stopReason ? `（原因：${a.stopReason}）` : ""}。`];
+  if (dropped.length > 0) parts.push(`这些消息没有发出去：\n${dropped.map((m) => `- ${clip(m.text, 500)}`).join("\n")}`);
+  if (turn?.report) parts.push(`这一轮交过汇报（检查没做完）：\n${formatReport(turn.report, turn.reportFile)}`);
+  if (checkpointNote) parts.push(checkpointNote);
+  deliver(d, { dotId: a.dotId, kind: "agent_stopped", source: "platform", text: parts.join("\n"), attrs: agentAttrs(a), agentId: a.id });
+}
+
+export function lastTurn(d: Draft, agentId: string): AgentTurn | null {
+  return d.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0] ?? null;
+}
+
+// ---------- 进程意外退出（4.8） ----------
+
+export function onUnexpectedExit(d: Draft, agentId: string): void {
+  const a = must(d, "agents", agentId);
+  switch (a.status) {
+    case "starting":
+    case "running":
+    case "waiting": {
+      const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+      if (turn && turn.status === "running") {
+        d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "Agent 进程意外退出" } });
+      }
+      releaseLiveRequests(d, a.id, "Agent 进程已退出");
+      if (turn && isPlatformWorktree(d, a.workspaceId)) {
+        d.effect({
+          type: "checkpoint.commit",
+          payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
+        });
+      }
+      const next = setAgent(d, a.id, { status: "failed", failReason: "Agent 进程意外退出", sessionLoaded: false });
+      const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
+      deliverToAgentDot(d, next, "agent_error", "platform", `Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。${report}`);
+      return;
+    }
+    case "finishing": {
+      releaseLiveRequests(d, a.id, "Agent 进程已退出");
+      const f = a.finishing;
+      setAgent(d, a.id, { sessionLoaded: false, finishing: f ? { ...f, followupSkippedReason: f.followupSkippedReason ?? "进程退出，没有追问汇报" } : f });
+      advanceFinishing(d, a.id);
+      return;
+    }
+    case "stopping":
+      setAgent(d, a.id, { sessionLoaded: false });
+      continueStop(d, a.id);
+      return;
+    default:
+      releaseLiveRequests(d, a.id, "Agent 进程已退出");
+      setAgent(d, a.id, { sessionLoaded: false });
+  }
+}
+
+// ---------- 任务单结束时归档（2.3） ----------
+
+export function archiveWorkOrderAgents(d: Draft, workOrderId: string): void {
+  for (const a of d.find("agents", { workOrderId })) {
+    if (a.status === "archived") continue;
+    setAgent(d, a.id, { archivePending: true });
+    const cur = must(d, "agents", a.id);
+    if (cur.status === "archived") continue;
+    if (["starting", "running", "waiting", "finishing", "limited", "queued"].includes(cur.status)) {
+      stopAgent(d, cur.id, { by: "work_order", reason: "任务单已结束" });
+    }
+    // stopping 的等确认停下后再归档；可以归档的状态在 setAgent 里已经归档了。
+    void isResumableIdle;
+  }
+}

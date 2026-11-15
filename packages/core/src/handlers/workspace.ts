@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
+import type { CheckRun, Merge, Workspace } from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { checkDotCommand, clip, deliver, must, newRequest, notify, reject, setAgent, workspaceWriteLockHeld } from "./helpers.ts";
+
+type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge">;
+
+/** 还没建好的 worktree 用占位路径，建好后由 workspace.create_worktree 的结果填上（6.1）。 */
+export const PENDING_PATH_PREFIX = "pending:";
+
+const LIVE_AGENT: readonly string[] = ["queued", "starting", "running", "waiting", "finishing", "stopping", "limited"];
+
+function newCheckRun(d: Draft, x: Pick<CheckRun, "kind" | "agentId" | "turnId" | "mergeId" | "workspaceId">): CheckRun {
+  return d.put("checkRuns", {
+    id: d.newId("checkRun"),
+    ...x,
+    status: "running",
+    results: [],
+    artifacts: [],
+    tree: null,
+    startedAt: d.now,
+    completedAt: null,
+  });
+}
+
+/** worktree 建好之后：要复制被忽略的文件或者有批准过的初始化命令的，进入 initializing；否则直接 ready（2.3、D-139）。 */
+export function beginInit(d: Draft, wsId: string): Workspace {
+  const ws = must(d, "workspaces", wsId, "工作区");
+  const prj = must(d, "projects", ws.projectId, "项目");
+  const inits = d.find("commandConfigs", { projectId: prj.id, kind: "init", status: "approved" });
+  if (inits.length === 0 && prj.copyIgnoredFiles.length === 0) {
+    return d.update("workspaces", ws.id, { status: "ready", initFailReason: null });
+  }
+  const cr = newCheckRun(d, { kind: "init", agentId: null, turnId: null, mergeId: null, workspaceId: ws.id });
+  d.effect({ type: "workspace.init", payload: { workspaceId: ws.id, checkRunId: cr.id } });
+  return d.update("workspaces", ws.id, { status: "initializing", initFailReason: null, initCheckRunId: cr.id });
+}
+
+/** 重新初始化（2.3）：worktree 没建成的回到 creating，建好了的重新跑初始化。 */
+export function reinitWorkspace(d: Draft, wsId: string): Workspace {
+  const ws = must(d, "workspaces", wsId, "工作区");
+  if (ws.kind === "worktree" && ws.path.startsWith(PENDING_PATH_PREFIX)) {
+    d.effect({ type: "workspace.create_worktree", payload: { workspaceId: ws.id } });
+    return d.update("workspaces", ws.id, { status: "creating", initFailReason: null });
+  }
+  return beginInit(d, ws.id);
+}
+
+/**
+ * 工作区转为 init_failed（2.3）：被取消的只改状态；创建失败或初始化失败的，
+ * 在等它的 Agent 转为 failed，给 Dot 投"初始化失败"，并通知你。
+ */
+export function workspaceInitFailed(d: Draft, wsId: string, reason: string, summary: string | null): void {
+  const ws = d.update("workspaces", wsId, { status: "init_failed", initFailReason: reason });
+  if (reason === "已取消") return;
+  const waiting = d.find("agents", { workspaceId: ws.id, status: "queued" });
+  const byDot = new Map<string, string[]>();
+  for (const a of waiting) {
+    setAgent(d, a.id, { status: "failed", failReason: `工作区初始化失败：${reason}`, pendingIntent: null, queuedAt: null });
+    byDot.set(a.dotId, [...(byDot.get(a.dotId) ?? []), `「${a.title}」（${a.id}）`]);
+  }
+  const detail = summary ? `\n输出摘要：\n${clip(summary, 3000)}` : "";
+  for (const [dotId, names] of byDot) {
+    deliver(d, {
+      dotId,
+      kind: "init_failed",
+      source: "platform",
+      text: `工作区 ${ws.id} 初始化失败（${reason}），在等它的 Agent 已转为 failed：${names.join("、")}。修好初始化命令后，你可以请用户重新初始化，或者换一个工作区派新的 Agent。${detail}`,
+      attrs: { workspace: ws.id },
+    });
+  }
+  notify(d, "init_failed", `工作区初始化失败`, `${ws.path}：${reason}`, {});
+}
+
+// ---------- 合并（6.6） ----------
+
+export const MERGE_ACTIVE: readonly Merge["status"][] = ["preparing", "checking", "applying"];
+const MAX_MERGE_ATTEMPTS = 3;
+
+export function startMerge(d: Draft, mergeId: string): void {
+  const m = must(d, "merges", mergeId, "合并");
+  d.update("merges", m.id, { status: "preparing", attempt: m.attempt + 1, message: null });
+  d.effect({ type: "merge.prepare", payload: { mergeId: m.id, projectId: m.projectId, targetBranch: m.targetBranch } });
+}
+
+function mergeText(m: Merge, head: string): string {
+  return `${head}\n来源分支：${m.sourceBranch}\n目标分支：${m.targetBranch}`;
+}
+
+export function finishMerge(d: Draft, mergeId: string, status: Merge["status"], kind: "merge_result" | "merge_conflict" | "merge_check_failed" | "target_branch_busy", text: string): void {
+  const m = d.update("merges", mergeId, { status, message: clip(text, 2000) });
+  deliver(d, { dotId: m.dotId, kind, source: "platform", text: mergeText(m, text), attrs: { merge: m.id, ...(m.workOrderId ? { work_order: m.workOrderId } : {}) } });
+}
+
+/** 准备完、没冲突之后：要不要跑检查（6.6 第 2 步）。 */
+export function afterPrepare(d: Draft, mergeId: string, skipCheck: boolean): void {
+  const m = must(d, "merges", mergeId, "合并");
+  const checks = d.find("commandConfigs", { projectId: m.projectId, kind: "check", status: "approved" });
+  if (skipCheck || checks.length === 0) {
+    tryApply(d, m.id);
+    return;
+  }
+  const cr = newCheckRun(d, { kind: "merge_check", agentId: null, turnId: null, mergeId: m.id, workspaceId: m.tempWorkspaceId ?? `merge:${m.id}` });
+  d.update("merges", m.id, { status: "checking", checkRunId: cr.id });
+  d.effect({ type: "merge.check", payload: { mergeId: m.id, projectId: m.projectId, targetBranch: m.targetBranch } });
+}
+
+/** 应用之前核对签出目标分支的那个工作区的写锁（6.6 第 3 步）。 */
+export function tryApply(d: Draft, mergeId: string): void {
+  const m = must(d, "merges", mergeId, "合并");
+  if (m.checkedOutAt) {
+    const ws = d.find("workspaces", { projectId: m.projectId, path: m.checkedOutAt })[0];
+    if (ws && workspaceWriteLockHeld(d, ws.id)) {
+      finishMerge(d, m.id, "blocked", "target_branch_busy", `目标分支签出在 ${ws.path}，那里有可写的 Agent 正在干活，没有合并。等它结束后再请求合并。`);
+      return;
+    }
+  }
+  d.update("merges", m.id, { status: "applying" });
+  d.effect({ type: "merge.apply", payload: { mergeId: m.id, projectId: m.projectId, targetBranch: m.targetBranch } });
+}
+
+/** 目标分支在准备之后动过：回到第 1 步，次数有上限（6.6）。 */
+export function retryMerge(d: Draft, mergeId: string, why: string): void {
+  const m = must(d, "merges", mergeId, "合并");
+  if (m.attempt >= MAX_MERGE_ATTEMPTS) {
+    finishMerge(d, m.id, "failed", "merge_result", `合并失败：目标分支一直在变（${why}），已经重试 ${m.attempt} 次。`);
+    return;
+  }
+  startMerge(d, m.id);
+}
+
+export const workspaceHandlers: H = {
+  "workspace.request"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    checkDotCommand(d, cmd, dot);
+    const prj = must(d, "projects", p.projectId, "项目");
+    if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
+    if (p.workOrderId) {
+      const wo = must(d, "workOrders", p.workOrderId, "任务单");
+      if (wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
+    }
+    if (p.kind === "project_root") {
+      const ws = d.find("workspaces", { projectId: prj.id, kind: "project_root" })[0];
+      if (!ws) reject("not_found", "项目根目录的工作区不存在");
+      d.put("workspaces", ws);
+      d.result = { workspaceId: ws.id, status: ws.status, path: ws.path };
+      return;
+    }
+    if (p.kind === "worktree") {
+      if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库，不能新开 worktree");
+      const id = d.newId("workspace");
+      d.put("workspaces", {
+        id,
+        projectId: prj.id,
+        path: `${PENDING_PATH_PREFIX}${id}`,
+        kind: "worktree",
+        status: "creating",
+        branch: null,
+        baseRef: p.baseRef ?? prj.defaultBranch,
+        shortName: p.shortName,
+        workOrderId: p.workOrderId,
+        mergeId: null,
+        initFailReason: null,
+        initCheckRunId: null,
+        artifacts: [],
+        createdAt: d.now,
+        updatedAt: d.now,
+      });
+      d.effect({ type: "workspace.create_worktree", payload: { workspaceId: id } });
+      d.result = { workspaceId: id, status: "creating" };
+      return;
+    }
+    if (!p.path) reject("bad_request", "用其他目录时请给出 path");
+    const req = newRequest(d, {
+      kind: "workspace_request",
+      responseCapability: "platform",
+      dotId: dot.id,
+      title: `${dot.name} 申请使用目录 ${p.path}`,
+      body: p.reason || "（没有说明理由）",
+      options: [
+        { id: "approve", label: "批准" },
+        { id: "reject", label: "拒绝" },
+      ],
+      data: { projectId: prj.id, path: p.path, workOrderId: p.workOrderId },
+    });
+    d.result = { requestId: req.id, status: "pending" };
+  },
+
+  "workspace.remove"(d, cmd) {
+    const ws = must(d, "workspaces", cmd.body.payload.workspaceId, "工作区");
+    if (ws.kind === "project_root") reject("bad_request", "项目根目录不能清理");
+    if (ws.kind === "merge_temp") reject("bad_request", "合并用的临时工作区由平台自己清理");
+    if (ws.status !== "ready" && ws.status !== "init_failed") reject("invalid_state", `工作区处于 ${ws.status}`);
+    const busy = d.find("agents", { workspaceId: ws.id }).filter((a) => LIVE_AGENT.includes(a.status) || a.sessionLoaded);
+    if (busy.length > 0) reject("invalid_state", `工作区上还有活着的 Agent：${busy.map((a) => a.title).join("、")}。请先停止它们。`);
+    if (ws.kind === "existing_dir" || ws.path.startsWith(PENDING_PATH_PREFIX)) {
+      // 现有目录只是取消登记，不删任何文件。
+      d.update("workspaces", ws.id, { status: "removed" });
+    } else {
+      d.update("workspaces", ws.id, { status: "removing" });
+      d.effect({ type: "workspace.remove", payload: { workspaceId: ws.id } });
+    }
+    d.result = { workspaceId: ws.id };
+  },
+
+  "workspace.reinit"(d, cmd) {
+    const ws = must(d, "workspaces", cmd.body.payload.workspaceId, "工作区");
+    if (ws.status !== "init_failed") reject("invalid_state", "只有初始化失败的工作区可以重新初始化");
+    const next = reinitWorkspace(d, ws.id);
+    d.result = { workspaceId: ws.id, status: next.status };
+  },
+
+  "branch.merge"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    checkDotCommand(d, cmd, dot);
+    const prj = must(d, "projects", p.projectId, "项目");
+    if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
+    if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库");
+    const target = p.targetBranch ?? prj.defaultBranch;
+    if (target === p.sourceBranch) reject("bad_request", "来源分支和目标分支相同");
+    const id = d.newId("merge");
+    d.put("merges", {
+      id,
+      projectId: prj.id,
+      dotId: dot.id,
+      workOrderId: p.workOrderId,
+      sourceBranch: p.sourceBranch,
+      targetBranch: target,
+      status: "queued",
+      oldTarget: null,
+      mergeCommit: null,
+      tree: null,
+      conflictFiles: [],
+      checkRunId: null,
+      tempWorkspaceId: null,
+      checkedOutAt: null,
+      attempt: 0,
+      message: null,
+      createdAt: d.now,
+      updatedAt: d.now,
+    });
+    // 同一个"项目 + 目标分支"一次只处理一个，由 schedule 开始（6.6）。
+    d.result = () => ({ mergeId: id, status: d.get("merges", id)!.status });
+  },
+};

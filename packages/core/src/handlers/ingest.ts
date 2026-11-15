@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 适配器事件入库（4.3、4.4、4.8）：agent.event.ingest。
+import type { Agent, AgentEvent, Item } from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { agentAttrs, clip, deliver, ensureAccount, lastLines, must, newRequest, releaseLiveRequests, setAgent } from "./helpers.ts";
+import { advanceFinishing, enterFinishing } from "./lifecycle.ts";
+
+type H = Pick<HandlerMap, "agent.event.ingest">;
+
+function skip(d: Draft, objectId: string, reason: string): void {
+  d.emit({ type: "timer.skipped", payload: { commandType: "agent.event.ingest", objectId, reason } });
+}
+
+function nextItemOrdinal(d: Draft, agentId: string): number {
+  const last = d.find("items", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+  return last ? last.ordinal + 1 : 0;
+}
+
+/** 还有没有在等的阻塞式请求（审批、阻塞式提问）。 */
+function hasBlockingPending(d: Draft, agentId: string): boolean {
+  return d.find("requests", { agentId, status: ["pending", "answered"], responseCapability: "live" }).some((r) => r.isBlocking);
+}
+
+export function afterRequestSettled(d: Draft, agentId: string): void {
+  const a = d.get("agents", agentId);
+  if (a && a.status === "waiting" && !hasBlockingPending(d, agentId)) setAgent(d, agentId, { status: "running" });
+}
+
+function onItem(d: Draft, a: Agent, turnId: string | null, it: Extract<AgentEvent, { type: "item.updated" }>["item"]): void {
+  const prev = d.get("items", it.id);
+  const output = it.output;
+  const item: Item = {
+    id: it.id,
+    agentId: a.id,
+    turnId: prev?.turnId ?? turnId ?? a.currentTurnId,
+    ordinal: prev?.ordinal ?? nextItemOrdinal(d, a.id),
+    type: it.type,
+    status: it.status,
+    nativeId: it.nativeId,
+    text: it.text ?? prev?.text ?? null,
+    command: it.command ?? prev?.command ?? null,
+    cwd: it.cwd ?? prev?.cwd ?? null,
+    exitCode: it.exitCode ?? prev?.exitCode ?? null,
+    outputTail: output !== null ? lastLines(output, 50) : (prev?.outputTail ?? null),
+    outputFile: it.outputFile ?? prev?.outputFile ?? null,
+    files: it.files ?? prev?.files ?? null,
+    requestId: it.requestId ?? prev?.requestId ?? null,
+    createdAt: prev?.createdAt ?? d.now,
+    updatedAt: d.now,
+  };
+  d.put("items", item);
+  if (it.type === "assistant_message" && it.status === "completed" && it.text) {
+    const t = item.turnId ? d.get("agentTurns", item.turnId) : null;
+    if (t) d.put("agentTurns", { ...t, lastAgentMessage: it.text });
+    // Agent 的中间消息：攒着，等 Dot 因为别的原因被唤醒时一起送进去（D-29、D-146）。
+    deliver(d, { dotId: a.dotId, kind: "interim", source: "agent", text: clip(it.text, 4000), attrs: agentAttrs(a), agentId: a.id, held: true });
+  }
+  if (it.type === "command" && it.status !== "in_progress" && a.status === "finishing" && a.finishing?.step === 1) {
+    advanceFinishing(d, a.id);
+  }
+}
+
+function onRequest(d: Draft, a: Agent, turnId: string | null, r: Extract<AgentEvent, { type: "request.updated" }>["request"]): void {
+  const prev = d.get("requests", r.id);
+  if (!prev) {
+    if (r.status !== "pending") return;
+    const req = newRequest(d, {
+      id: r.id,
+      kind: r.kind,
+      responseCapability: "live",
+      agentId: a.id,
+      dotId: a.dotId,
+      turnId: turnId ?? a.currentTurnId,
+      generation: a.generation,
+      nativeMethod: r.nativeMethod,
+      nativeParams: r.nativeParams,
+      title: r.title,
+      body: r.body,
+      hasFullText: r.hasFullText,
+      isBlocking: r.kind === "agent_approval" ? true : r.isBlocking,
+      options: r.options,
+      data: { grantsNetwork: r.grantsNetwork, itemNativeId: r.itemNativeId },
+    });
+    if (req.isBlocking && a.status === "running") setAgent(d, a.id, { status: "waiting" });
+    if (req.kind === "agent_question") {
+      const opts = req.options.length ? `\n选项：${req.options.map((o) => `${o.id}=${o.label}`).join("，")}` : "";
+      deliver(d, {
+        dotId: a.dotId,
+        kind: "agent_question",
+        source: "agent",
+        text: `${req.body}${opts}\n（用 agent_answer 回答，requestId=${req.id}）`,
+        attrs: agentAttrs(a, { request: req.id }),
+        agentId: a.id,
+      });
+    }
+    return;
+  }
+  if (r.status === "resolved" && (prev.status === "pending" || prev.status === "answered")) {
+    d.put("requests", { ...prev, status: "resolved", resolvedAt: d.now });
+  } else if (r.status === "expired" && prev.status === "pending" && prev.responseCapability === "live") {
+    if (prev.kind === "agent_question" && prev.hasFullText) d.put("requests", { ...prev, responseCapability: "message" });
+    else d.put("requests", { ...prev, status: "expired", responseCapability: "not_resumable", notResumableReason: "Agent 已不再等待", resolvedAt: d.now });
+  } else {
+    d.put("requests", prev);
+  }
+  afterRequestSettled(d, a.id);
+}
+
+function onTurnTerminal(d: Draft, a: Agent, ev: Extract<AgentEvent, { type: "turn.terminal" }>): void {
+  const turn = d.get("agentTurns", ev.turnId);
+  if (!turn) return skip(d, ev.turnId, "不认识的轮次");
+  if (turn.status !== "running") return skip(d, ev.turnId, "这一轮已经结束");
+  const failure = ev.failure;
+  d.put("agentTurns", { ...turn, status: ev.status, completedAt: d.now, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId, failure });
+  if (a.status === "stopping") return; // 由停止流程处理（4.5）
+  if (a.currentTurnId !== turn.id) return;
+  releaseLiveRequests(d, a.id, "这一轮已结束", turn.id);
+  const endKind = a.interruptRequested
+    ? "interrupt"
+    : ev.status === "completed"
+      ? "normal"
+      : failure?.kind === "usage_limit"
+        ? "usage_limit"
+        : "failure";
+  d.put("agentTurns", { ...d.get("agentTurns", turn.id)!, endKind });
+  enterFinishing(d, a.id, turn.id, endKind, failure?.message ?? null);
+}
+
+export const ingestHandlers: H = {
+  "agent.event.ingest"(d, cmd) {
+    const p = cmd.body.payload;
+    const a = must(d, "agents", p.agentId, "Agent");
+    if (p.generation !== a.generation) return skip(d, a.id, `过期的进程代次 ${p.generation}`);
+    const ev = p.event;
+    switch (ev.type) {
+      case "session.updated": {
+        if (ev.status !== "ready") return skip(d, a.id, "会话退出由 process.exited 处理");
+        if (ev.sandboxMatches === false) {
+          // 沙箱核对不一致：关闭会话，Agent 转为 failed（4.4）。
+          d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "config_mismatch" } });
+          const next = setAgent(d, a.id, { status: "failed", failReason: "沙箱核对不一致", sessionLoaded: false });
+          deliver(d, {
+            dotId: a.dotId,
+            kind: "agent_error",
+            source: "platform",
+            text: `Agent 的沙箱和预期不一致，已关闭：${ev.message ?? ""}`,
+            attrs: agentAttrs(next),
+            agentId: a.id,
+          });
+          return;
+        }
+        setAgent(d, a.id, { nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true });
+        return;
+      }
+      case "turn.updated": {
+        const turn = d.get("agentTurns", ev.turnId);
+        if (!turn) return skip(d, ev.turnId, "不认识的轮次");
+        d.put("agentTurns", { ...turn, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId });
+        // 附在这一轮前面的答案，这一轮开始了就算送达（D-155）。
+        for (const rid of turn.answerRequestIds) {
+          const r = d.get("requests", rid);
+          if (r && r.status === "answered") d.put("requests", { ...r, status: "resolved", resolvedAt: d.now });
+        }
+        if (a.currentTurnId === turn.id) {
+          const patch = { briefSent: true, pendingIntent: null };
+          setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running" } : patch);
+        }
+        return;
+      }
+      case "turn.terminal":
+        return onTurnTerminal(d, a, ev);
+      case "item.updated":
+        return onItem(d, a, ev.turnId, ev.item);
+      case "request.updated":
+        return onRequest(d, a, ev.turnId, ev.request);
+      case "usage.updated":
+        setAgent(d, a.id, { usage: { contextTokens: ev.contextTokens, totalTokens: ev.totalTokens, window: ev.window, isEstimate: ev.isEstimate } });
+        return;
+      case "account.updated": {
+        const acc = ensureAccount(d);
+        d.put("accounts", { ...acc, lastSnapshot: { usedPercent: ev.usedPercent, resetsAt: ev.resetsAt, at: d.now, raw: ev.raw }, updatedAt: d.now });
+        return;
+      }
+      case "limit.reached": {
+        // 真正受限（D-156）：账号的"受限到几点"取较晚的一个；这个 Agent 本身等这一轮结束。
+        const acc = ensureAccount(d);
+        const until = ev.resetsAt && ev.resetsAt > d.now ? ev.resetsAt : null;
+        const limitedUntil = until && (!acc.limitedUntil || acc.limitedUntil < until) ? until : acc.limitedUntil;
+        d.put("accounts", {
+          ...acc,
+          limitedUntil,
+          lastSnapshot: { usedPercent: acc.lastSnapshot?.usedPercent ?? null, resetsAt: ev.resetsAt, at: d.now, raw: { message: ev.message } },
+          updatedAt: d.now,
+        });
+        return;
+      }
+    }
+  },
+};

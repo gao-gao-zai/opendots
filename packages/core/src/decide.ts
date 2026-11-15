@@ -19,6 +19,8 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   h(d, cmd as Command & { body: CommandOf<CommandType> });
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。
   schedule(d);
+  // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。
+  if (typeof d.result === "function") d.result = (d.result as () => unknown)();
   if (d.eventCount === 0) throw new Error(`命令 ${cmd.body.type} 被接受但没有产生事件`);
   return d.output();
 }

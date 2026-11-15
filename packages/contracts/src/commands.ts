@@ -26,6 +26,9 @@ export const CommandBody = z.discriminatedUnion("type", [
       description: S.default(""),
       docRules: z.array(S).optional(),
       copyIgnoredFiles: z.array(S).default([]),
+      /** 由 server 在提交前探测（git rev-parse），网页不用填。 */
+      isGitRepo: z.boolean().default(false),
+      defaultBranch: S.default("main"),
     }),
   ),
   cmd(
@@ -292,6 +295,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   ),
 ]);
 export type CommandBody = z.infer<typeof CommandBody>;
+/** 提交前的写法（带默认值的字段可以省略）。 */
+export type CommandBodyInput = z.input<typeof CommandBody>;
 export type CommandType = CommandBody["type"];
 export type CommandOf<T extends CommandType> = Extract<CommandBody, { type: T }>;
 export type CommandPayload<T extends CommandType> = CommandOf<T>["payload"];

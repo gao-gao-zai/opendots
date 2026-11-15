@@ -151,6 +151,7 @@ export class Draft implements StateView {
         completedAt: null,
       };
       if (where.status && !where.status.includes("pending")) continue;
+      if (where.effectId !== undefined && where.effectId !== rec.effectId) continue;
       if (where.queueKey !== undefined && where.queueKey !== rec.queueKey) continue;
       if (where.type && !where.type.includes(rec.body.type)) continue;
       rows.push(rec);
@@ -222,8 +223,10 @@ export class Draft implements StateView {
   }
 
   /** 取消动作：还没执行的直接取消；正在执行的标为"已被停止"（4.5）。 */
-  cancelEffect(rec: EffectRecord): void {
-    if (rec.status === "running") this.stopRequested.add(rec.effectId);
+  cancelEffect(rec: EffectRecord, opts?: { force?: boolean }): void {
+    if (rec.status === "succeeded" || rec.status === "failed" || rec.status === "cancelled") return;
+    // force：重启对账时，上一次运行留下的 running 记录直接取消（5.8 第 5 步）。
+    if (rec.status === "running" && !opts?.force) this.stopRequested.add(rec.effectId);
     else this.cancelled.add(rec.effectId);
   }
 
