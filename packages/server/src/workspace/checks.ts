@@ -62,6 +62,11 @@ function skippedItem(cfg: CommandConfig): CheckResultItem {
   return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "skipped", exitCode: null, durationMs: 0, outputTail: "", outputFile: null };
 }
 
+/** 一次检查运行是不是跑过、并且通过了这些命令里的每一条（按命令编号对）。合并前判断能不能跳过检查用（6.6 第 2 步）。 */
+export function coversChecks(run: { results: readonly Pick<CheckResultItem, "commandConfigId" | "status">[] }, configs: readonly Pick<CommandConfig, "id">[]): boolean {
+  return configs.every((cfg) => run.results.some((r) => r.commandConfigId === cfg.id && r.status === "passed"));
+}
+
 /** 整体结果：被取消 > 失败 > 超时 > 通过。 */
 export function overallStatus(items: readonly CheckResultItem[], cancelled: boolean): RunStatus {
   if (cancelled || items.some((i) => i.status === "cancelled")) return "cancelled";

@@ -9,7 +9,7 @@ import { prepareMerge } from "../git/merge.ts";
 import { commitAll, initRepo, makeTestEnv, rawGit, write } from "../git/test-helpers.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { createWorktree } from "../git/worktree.ts";
-import { overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
+import { coversChecks, overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
 import { copyIgnoredFiles } from "./copy.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
@@ -46,6 +46,7 @@ function cfg(kind: "check" | "init", name: string, commandLine: string, timeoutS
     name,
     commandLine,
     timeoutSec,
+    runOn: kind === "check" ? { afterReport: true, readOnlyAgents: false, beforeMerge: true } : null,
     status: "approved",
     requestId: null,
     supersededBy: null,
@@ -100,6 +101,20 @@ describe("overallStatus", () => {
     expect(overallStatus([item("timed_out"), item("failed")], false)).toBe("failed");
     expect(overallStatus([item("timed_out")], false)).toBe("timed_out");
     expect(overallStatus([item("failed")], true)).toBe("cancelled");
+  });
+});
+
+describe("coversChecks（6.6 第 2 步）", () => {
+  const item = (commandConfigId: string | null, status: "passed" | "failed" | "skipped") => ({ commandConfigId, status });
+  it("每条命令都跑过并通过才算覆盖；没有命令时总算覆盖", () => {
+    const a = cfg("check", "a", "true");
+    const b = cfg("check", "b", "true");
+    expect(coversChecks({ results: [item(a.id, "passed"), item(b.id, "passed")] }, [a, b])).toBe(true);
+    // 只读 Agent 只跑了一部分：不能拿来跳过合并检查。
+    expect(coversChecks({ results: [item(a.id, "passed")] }, [a, b])).toBe(false);
+    expect(coversChecks({ results: [item(a.id, "passed"), item(b.id, "skipped")] }, [a, b])).toBe(false);
+    expect(coversChecks({ results: [item(null, "passed")] }, [a])).toBe(false);
+    expect(coversChecks({ results: [] }, [])).toBe(true);
   });
 });
 

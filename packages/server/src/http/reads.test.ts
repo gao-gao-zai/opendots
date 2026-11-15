@@ -293,5 +293,9 @@ describe("OpenAPI", () => {
     expect(Object.keys(send).sort()).toEqual(["commandId", "mode", "text"]);
     const secret = doc.paths["/secrets/{name}"]?.put?.requestBody?.content["application/json"]?.schema.properties ?? {};
     expect(Object.keys(secret).sort()).toEqual(["commandId", "value"]);
+    // 检查命令的运行时机（6.4）：实体和提议命令都带着。
+    expect(Object.keys(doc.components.schemas.CommandConfig?.properties ?? {})).toContain("runOn");
+    const propose = doc.paths["/projects/{id}/command-configs"]?.post?.requestBody?.content["application/json"]?.schema.properties ?? {};
+    expect(Object.keys(propose)).toContain("runOn");
   });
 });

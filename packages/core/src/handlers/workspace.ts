@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Workspace } from "@opendots/contracts";
+import { selectChecks } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { checkDotCommand, clip, deliver, must, newRequest, notify, reject, setAgent, workspaceWriteLockHeld } from "./helpers.ts";
@@ -101,7 +102,8 @@ export function finishMerge(d: Draft, mergeId: string, status: Merge["status"], 
 /** 准备完、没冲突之后：要不要跑检查（6.6 第 2 步）。 */
 export function afterPrepare(d: Draft, mergeId: string, skipCheck: boolean): void {
   const m = must(d, "merges", mergeId, "合并");
-  const checks = d.find("commandConfigs", { projectId: m.projectId, kind: "check", status: "approved" });
+  const approved = d.find("commandConfigs", { projectId: m.projectId, kind: "check", status: "approved" });
+  const checks = selectChecks(approved, { when: "before_merge" });
   if (skipCheck || checks.length === 0) {
     tryApply(d, m.id);
     return;

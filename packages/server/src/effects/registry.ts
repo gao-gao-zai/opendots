@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import {
   AGENT_HOLDS_WRITE_LOCK,
+  selectChecks,
   type CommandConfig,
   type CommandConfigKind,
   type EffectResultOf,
@@ -25,7 +26,7 @@ import {
 } from "../git/index.ts";
 import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
-import { pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
+import { coversChecks, pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
 import { agentTmpDir, removeDir } from "../runtime/tmp.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
@@ -163,7 +164,8 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         ...sandbox(ctx.signal),
         git,
         workspacePath: w.path,
-        configs: configs(w.projectId, "check"),
+        // 和决策函数用同一个规则挑这个 Agent 交回汇报后要跑的（6.4）。
+        configs: selectChecks(configs(w.projectId, "check"), { when: "after_report", preset: agent?.preset ?? "workspace_write" }),
         // 不比交回汇报的那个 Agent 宽（D-133）。
         preset: agent?.preset === "read_only" ? "read_only" : "workspace_write",
         network: false,
@@ -195,9 +197,12 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const prj = project(m.projectId);
       const inProject = new Set(store.find("workspaces", { projectId: prj.id }).map((w) => w.id));
       // 检查通过过的文件树：Agent 的项目检查，以及这个项目之前通过的合并检查（6.6 第 2 步、D-152 第 2 点）。
+      // 只算跑过、并且通过了现在每一条"合并前跑"的检查命令的（6.4：交回汇报后跑的可能只是其中一部分）。
+      const mergeChecks = selectChecks(configs(prj.id, "check"), { when: "before_merge" });
       const passedTrees = store
         .find("checkRuns", { status: "passed" })
         .filter((c) => c.tree && (c.kind === "merge_check" ? (c.mergeId ? store.get("merges", c.mergeId)?.projectId === prj.id : false) : c.kind === "check" && inProject.has(c.workspaceId)))
+        .filter((c) => coversChecks(c, mergeChecks))
         .map((c) => c.tree!);
       return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch, passedTrees }));
     },
@@ -213,7 +218,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         mergeCommit: need(m.mergeCommit, "合并提交 "),
         copyIgnored: prj.copyIgnoredFiles,
         initConfigs: configs(prj.id, "init"),
-        checkConfigs: configs(prj.id, "check"),
+        checkConfigs: selectChecks(configs(prj.id, "check"), { when: "before_merge" }),
         checkRunId: need(m.checkRunId, "合并检查 "),
       });
     },

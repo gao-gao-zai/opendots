@@ -2,6 +2,7 @@
 // 决策函数的状态机测试：用内存读模型跑命令序列，核对状态、动作和投递。
 import { describe, expect, it } from "vitest";
 import type { Agent } from "@opendots/contracts";
+import { projectionOf } from "../src/memory.ts";
 import { CoreSim } from "../src/testing.ts";
 
 const MODEL = { provider: "faux", modelId: "faux-1" };
@@ -350,6 +351,123 @@ describe("worktree、检查点、检查", () => {
     expect(again.ok).toBe(false);
     s.run("user", { type: "workspace.reinit", payload: { workspaceId: r.workspaceId } });
     expect(s.get("workspaces", r.workspaceId).status).toBe("initializing");
+  });
+});
+
+describe("检查命令的运行时机（6.4）", () => {
+  type RunOn = { afterReport?: boolean; readOnlyAgents?: boolean; beforeMerge?: boolean };
+  function approveCheck(s: CoreSim, projectId: string, name: string, runOn?: RunOn, replaces: string | null = null): string {
+    const r = s.run("user", {
+      type: "command_config.propose",
+      payload: { projectId, kind: "check", name, commandLine: `run ${name}`, ...(runOn ? { runOn } : {}), replaces },
+    }).result as { commandConfigId: string; requestId: string };
+    s.run("user", { type: "request.respond", payload: { requestId: r.requestId, by: "user", optionId: "approve" } });
+    return r.commandConfigId;
+  }
+
+  /** 派一个 Agent 交回汇报、结束这一轮；返回有没有发出项目检查。 */
+  function reportAndCheck(s: CoreSim, dotId: string, ws: string, preset: "read_only" | "workspace_write") {
+    const { agentId } = spawn(s, dotId, ws, { preset, title: preset });
+    boot(s, agentId);
+    report(s, agentId);
+    endTurn(s, agentId);
+    const effs = s.pending("check_run.execute", (e) => (e.body.payload as { agentId?: string }).agentId === agentId);
+    return { agentId, checkRunId: s.get("agentTurns", s.get("agents", agentId).currentTurnId!).checkRunId, effs };
+  }
+
+  it("提议时记下运行时机：默认每次交回汇报后跑、只读 Agent 不跑、合并前跑；审批卡带着它", () => {
+    const { s, projectId } = setup();
+    const r = s.run("user", { type: "command_config.propose", payload: { projectId, kind: "check", name: "test", commandLine: "pnpm test" } }).result as {
+      commandConfigId: string;
+      requestId: string;
+    };
+    expect(s.get("commandConfigs", r.commandConfigId).runOn).toEqual({ afterReport: true, readOnlyAgents: false, beforeMerge: true });
+    expect(s.get("requests", r.requestId).data).toMatchObject({ runOn: { afterReport: true, readOnlyAgents: false, beforeMerge: true } });
+    // "只读 Agent 也跑"只在"交回汇报后跑"打开时有意义。
+    const r2 = s.run("user", {
+      type: "command_config.propose",
+      payload: { projectId, kind: "check", name: "lint", commandLine: "pnpm lint", runOn: { afterReport: false, readOnlyAgents: true } },
+    }).result as { commandConfigId: string };
+    expect(s.get("commandConfigs", r2.commandConfigId).runOn).toEqual({ afterReport: false, readOnlyAgents: false, beforeMerge: true });
+  });
+
+  it("初始化命令没有运行时机：记为 null，给了就拒绝", () => {
+    const { s, projectId } = setup();
+    const r = s.run("user", { type: "command_config.propose", payload: { projectId, kind: "init", name: "install", commandLine: "pnpm i" } }).result as {
+      commandConfigId: string;
+      requestId: string;
+    };
+    expect(s.get("commandConfigs", r.commandConfigId).runOn).toBeNull();
+    expect(s.get("requests", r.requestId).data).not.toHaveProperty("runOn");
+    const bad = s.try("user", { type: "command_config.propose", payload: { projectId, kind: "init", name: "x", commandLine: "x", runOn: { afterReport: true } } });
+    expect(bad.ok).toBe(false);
+  });
+
+  it("只读 Agent 交回汇报后只跑打开了「只读 Agent 也跑」的命令；没有这样的命令就不跑", () => {
+    const { s, dotId, projectId, rootWs } = setup();
+    approveCheck(s, projectId, "test");
+    const none = reportAndCheck(s, dotId, rootWs, "read_only");
+    expect(none.effs).toHaveLength(0);
+    expect(none.checkRunId).toBeNull();
+    expect(s.get("agents", none.agentId).status).toBe("completed");
+
+    approveCheck(s, projectId, "audit", { readOnlyAgents: true });
+    const ro = reportAndCheck(s, dotId, rootWs, "read_only");
+    expect(ro.effs).toHaveLength(1);
+    expect(ro.checkRunId).toBeTruthy();
+    expect(s.get("agents", ro.agentId).status).toBe("finishing");
+  });
+
+  it("可写的 Agent：只有关掉「交回汇报后跑」的命令时不跑检查", () => {
+    const { s, dotId, projectId, rootWs } = setup();
+    approveCheck(s, projectId, "slow", { afterReport: false });
+    const w = reportAndCheck(s, dotId, rootWs, "workspace_write");
+    expect(w.effs).toHaveLength(0);
+    expect(s.get("agents", w.agentId).status).toBe("completed");
+  });
+
+  it("合并前只看打开了「合并前跑」的命令：一条都没有就直接应用", () => {
+    const { s, dotId, projectId } = setup();
+    approveCheck(s, projectId, "quick", { beforeMerge: false });
+    const prep = { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1", oldTarget: "o1", skipCheck: false, checkedOutAt: null };
+    const m1 = s.run("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "a" } }).result as { mergeId: string };
+    s.succeed(s.one("merge.prepare"), prep);
+    expect(s.pending("merge.check")).toHaveLength(0);
+    expect(s.get("merges", m1.mergeId).status).toBe("applying");
+    expect(s.get("merges", m1.mergeId).checkRunId).toBeNull();
+    s.succeed(s.one("merge.apply"), { outcome: "merged", mergeCommit: "m1", message: null });
+
+    approveCheck(s, projectId, "full");
+    const m2 = s.run("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "b" } }).result as { mergeId: string };
+    s.succeed(s.one("merge.prepare"), { ...prep, mergeCommit: "m2", tree: "t2" });
+    expect(s.pending("merge.check")).toHaveLength(1);
+    expect(s.get("merges", m2.mergeId).status).toBe("checking");
+  });
+
+  it("改运行时机也要重新批准：批准前旧的照旧生效，批准后旧的被取代", () => {
+    const { s, dotId, projectId, rootWs } = setup();
+    const old = approveCheck(s, projectId, "test");
+    const r = s.run("user", {
+      type: "command_config.propose",
+      payload: { projectId, kind: "check", name: "test", commandLine: "run test", runOn: { readOnlyAgents: true }, replaces: old },
+    }).result as { commandConfigId: string; requestId: string };
+    expect(s.get("requests", r.requestId).data).toMatchObject({ replaces: old, runOn: { readOnlyAgents: true } });
+    expect(reportAndCheck(s, dotId, rootWs, "read_only").effs).toHaveLength(0);
+    s.run("user", { type: "request.respond", payload: { requestId: r.requestId, by: "user", optionId: "approve" } });
+    expect(s.get("commandConfigs", old).status).toBe("superseded");
+    expect(s.get("commandConfigs", r.commandConfigId).status).toBe("approved");
+    expect(reportAndCheck(s, dotId, rootWs, "read_only").effs).toHaveLength(1);
+  });
+
+  it("重放早期没有 runOn 的命令快照：检查命令补上默认值，初始化命令补 null", () => {
+    const base = { projectId: "prj_1", name: "x", commandLine: "x", timeoutSec: 60, status: "approved", requestId: null, supersededBy: null, createdAt: "T", updatedAt: "T" };
+    const chk = projectionOf({ type: "command_config.updated", payload: { ...base, id: "c1", kind: "check" } as never });
+    const ini = projectionOf({ type: "command_config.updated", payload: { ...base, id: "c2", kind: "init" } as never });
+    expect(chk.kind === "upsert" && (chk.entity as { runOn: unknown }).runOn).toEqual({ afterReport: true, readOnlyAgents: false, beforeMerge: true });
+    expect(ini.kind === "upsert" && (ini.entity as { runOn: unknown }).runOn).toBeNull();
+    const custom = { afterReport: false, readOnlyAgents: false, beforeMerge: false };
+    const kept = projectionOf({ type: "command_config.updated", payload: { ...base, id: "c3", kind: "check", runOn: custom } as never });
+    expect(kept.kind === "upsert" && (kept.entity as { runOn: unknown }).runOn).toEqual(custom);
   });
 });
 
