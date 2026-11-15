@@ -1,0 +1,955 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 一个 Dot 的运行时（m1-spec 3.1–3.10）：包一个 pi Agent，负责投递和抽水、消息落库、工具调用、
+// 失控保护、上下文估算、退避重试、换会话和重启恢复。数据库是唯一的事实来源，内存里只记
+// "pi 队列里那条消息"和"在途的投递"（3.2 第 6 步）。
+import {
+  Agent as PiAgent,
+  type AgentEvent,
+  type AgentMessage,
+  type BeforeToolCallContext,
+  type BeforeToolCallResult,
+  type StreamFn,
+  type ThinkingLevel,
+} from "@earendil-works/pi-agent-core";
+import {
+  cleanupSessionResources,
+  isContextOverflow,
+  isRetryableAssistantError,
+  type AssistantMessage,
+  type Model,
+  type SimpleStreamOptions,
+  type ToolCall,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import {
+  dotToolJsonSchemas,
+  ids,
+  type Actor,
+  type Command,
+  type CommandBody,
+  type CommandOutcome,
+  type CommandPayload,
+  type Delivery,
+  type Dot,
+  type DotPauseReason,
+  type DotSession,
+  type DotStatus,
+  type ModelRef,
+} from "@opendots/contracts";
+import { nonceFromBytes } from "@opendots/core";
+import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
+import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
+import { buildCurrentState, buildSystemPrompt } from "./prompt.ts";
+import { agentList, agentRead, capabilities, workOrderRead, workspaceRead, type ReadToolContext } from "./read-tools.ts";
+import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
+import {
+  MEMO_TOOLS,
+  NO_CHANGE_TEXT,
+  buildAgentTools,
+  formatCommandResult,
+  isDotTool,
+  isMutatingTool,
+  parseToolParams,
+  toolCommand,
+} from "./tools.ts";
+
+/** 这几种状态下不拼、不入队、不续跑（3.2 第 3 步、3.10 第 4 步）。 */
+export const BLOCKED_STATUSES: readonly DotStatus[] = ["paused", "error", "context_full"];
+/** 重启后补给没有执行的工具调用（3.10 第 2 步）。 */
+export const RESTART_TOOL_TEXT = "平台重启，这个工具调用没有执行，需要的话请重新调用";
+/** 运行中途被中止、没有执行的工具调用。 */
+export const ABORTED_TOOL_TEXT = "运行被中止，这个工具调用没有执行，需要的话请重新调用";
+export const DEFAULT_RETRY_DELAYS_MS = [2000, 8000, 30000];
+
+const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
+  runaway_tool_calls: "失控保护：这一批投递的工具调用次数达到上限，Dot 已暂停",
+  runaway_model_requests: "失控保护：这一批投递的模型请求次数达到上限，Dot 已暂停",
+  daily_cost: "失控保护：今天的花费达到上限，Dot 已暂停",
+};
+
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+type TurnErrorKind = CommandPayload<"dot.turn.record">["errorKind"];
+
+interface TurnAcc {
+  id: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+  toolCalls: number;
+  modelRequests: number;
+  contextTokens: number | null;
+}
+
+type RunAbort =
+  | { kind: "context_overflow"; message: string }
+  | { kind: "runaway"; reason: Exclude<DotPauseReason, "user">; message: string };
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function isFailedAssistant(m: AgentMessage | undefined): m is AssistantMessage {
+  return m?.role === "assistant" && (m.stopReason === "error" || m.stopReason === "aborted");
+}
+
+function toolCallsOf(m: AssistantMessage): ToolCall[] {
+  return m.content.filter((c): c is ToolCall => c.type === "toolCall");
+}
+
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+function sameModel(a: ModelRef | null, b: ModelRef): boolean {
+  return a !== null && stableStringify(a) === stableStringify(b);
+}
+
+let compatStreamSimple: StreamFn | null = null;
+/** 默认的发请求函数：pi-ai 按模型的 api 分发（compat 入口）。按需加载。 */
+async function defaultStreamSimple(): Promise<StreamFn> {
+  if (!compatStreamSimple) {
+    const mod = await import("@earendil-works/pi-ai/compat");
+    compatStreamSimple = (model, context, options) => mod.streamSimple(model, context, options);
+  }
+  return compatStreamSimple;
+}
+
+export class DotRuntime {
+  readonly dotId: string;
+  private readonly deps: DotRuntimeDeps;
+  private readonly timers: Timers;
+  private readonly log: DotLogger;
+  private readonly delays: number[];
+
+  /** 每次拆掉 Agent 加一；旧 Agent 的事件、工具调用、请求一律作废。 */
+  private gen = 0;
+  private stopped = false;
+  private agent: PiAgent | null = null;
+  private session: DotSession | null = null;
+  private modelRef: ModelRef | null = null;
+  private model: Model<any> | null = null;
+  private apiKey: string | undefined;
+  private contextWindow = 0;
+  private nextOrdinal = 0;
+  private needsRebuild = false;
+  private brokenCount = 0;
+
+  // 投递（3.2 第 3 步）
+  private queued: { message: AgentMessage; deliveryIds: string[] } | null = null;
+  private readonly inFlight = new Set<string>();
+  private carried = new WeakMap<object, string[]>();
+  /** assistant 消息对象 → 它在 dot_messages 里的序号（工具调用的命令编号要用）。 */
+  private ordinals = new WeakMap<object, number>();
+  /** beforeToolCall 记下的调用位置，execute 按"工具名 + toolCallId"先进先出取。 */
+  private readonly positions = new Map<string, { ordinal: number; index: number }[]>();
+
+  // 抽水（3.2 第 4 步）
+  private pumping: Promise<void> | null = null;
+  private pumpAgain = false;
+  /** 不等新投递直接续跑（3.10 第 5 步、退避重试）。 */
+  private forceContinue = false;
+
+  // 一轮和每批的计数（3.7）
+  private turn: TurnAcc | null = null;
+  private batch = { toolCalls: 0, modelRequests: 0 };
+  private pendingRunaway: Exclude<DotPauseReason, "user"> | null = null;
+  private runAbort: RunAbort | null = null;
+  private retryAttempt = 0;
+  private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
+  private readonly pendingSubmits = new Set<Promise<unknown>>();
+  private chain: Promise<void> = Promise.resolve();
+
+  // "没有变化"（D-140）：查询的键 → 查询时的变化计数
+  private memo = new Map<string, number>();
+  private changeSeq = 0;
+
+  constructor(dotId: string, deps: DotRuntimeDeps) {
+    this.dotId = dotId;
+    this.deps = deps;
+    this.timers = deps.timers ?? realTimers;
+    this.log = deps.logger ?? consoleLogger;
+    this.delays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  }
+
+  // ================= 对外 =================
+
+  /** 按数据库里 Dot 的当前状态对齐：拆掉、重建或者只是投递（3.10、2.3）。串行执行。 */
+  reconcile(): Promise<void> {
+    return this.serial(() => this.doReconcile()).catch((err) => this.log.error(`Dot ${this.dotId} 对齐失败`, err));
+  }
+
+  /** dot.session.rotate 动作（3.8 第 3 步）。被拒绝时抛错，让执行器重试。 */
+  async rotate(oldSessionId: string | null): Promise<void> {
+    await this.serial(() => this.doRotate(oldSessionId));
+    await this.reconcile();
+  }
+
+  /** 这个 Dot 的 Agent 或任务单有了新事件（D-140）。 */
+  noteChange(): void {
+    this.changeSeq++;
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await this.serial(() => this.teardown());
+  }
+
+  /** 等抽水、命令提交、对齐都停下来（测试和集成用）。 */
+  async whenIdle(): Promise<void> {
+    for (;;) {
+      const c = this.chain;
+      await c;
+      const p = this.pumping;
+      if (p) {
+        await p;
+        continue;
+      }
+      if (this.pendingSubmits.size > 0) {
+        await this.settleSubmits();
+        continue;
+      }
+      await Promise.resolve();
+      if (c === this.chain && !this.pumping && this.pendingSubmits.size === 0) return;
+    }
+  }
+
+  /** 测试用：看内部的 pi Agent 和当前会话。 */
+  inspect(): { agent: PiAgent | null; sessionId: string | null; queuedDeliveryIds: string[] | null; inFlight: string[] } {
+    return {
+      agent: this.agent,
+      sessionId: this.session?.id ?? null,
+      queuedDeliveryIds: this.queued?.deliveryIds ?? null,
+      inFlight: [...this.inFlight],
+    };
+  }
+
+  /**
+   * 新投递到达（3.2 第 3 步）：判断 pi 队列里那条还在不在，拼新的一批，替换队列里的那条，然后抽水。
+   * 同步执行，不会和 pi 取队列交错。
+   */
+  deliver(): void {
+    const agent = this.agent;
+    const session = this.session;
+    if (!agent || !session || !this.model || this.stopped || this.runAbort || this.isBlocked()) return;
+    if (this.queued && !agent.peekQueuedMessages().includes(this.queued.message)) {
+      // pi 已经取走，正要写进上下文：这些投递在途，不再拼进新的一批。
+      for (const id of this.queued.deliveryIds) this.inFlight.add(id);
+      this.queued = null;
+    }
+    const rows = selectBatch(this.undelivered(), this.inFlight);
+    if (!rows) {
+      if (this.queued) {
+        agent.clearSteeringQueue();
+        this.queued = null;
+      }
+      return;
+    }
+    const deliveryIds = rows.map((r) => r.id);
+    if (this.queued && sameIds(this.queued.deliveryIds, deliveryIds)) {
+      this.kick();
+      return;
+    }
+    const message = buildBatchMessage(session.nonce, this.deps.clock.nowMs(), rows, this.model);
+    if (this.queued) agent.clearSteeringQueue();
+    agent.steer(message);
+    this.carried.set(message, deliveryIds);
+    this.queued = { message, deliveryIds };
+    this.kick();
+  }
+
+  // ================= 对齐、重建、拆掉 =================
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn);
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private dot(): Dot | null {
+    return this.deps.store.get("dots", this.dotId);
+  }
+
+  private isBlocked(): boolean {
+    const dot = this.dot();
+    return !dot || dot.rotating || BLOCKED_STATUSES.includes(dot.status) || dot.currentSessionId !== this.session?.id;
+  }
+
+  private undelivered(): Delivery[] {
+    return this.deps.store.find("deliveries", { dotId: this.dotId, status: ["pending", "held"] });
+  }
+
+  private async doReconcile(): Promise<void> {
+    if (this.stopped) return;
+    const dot = this.dot();
+    if (!dot || dot.rotating || dot.currentSessionId === null || BLOCKED_STATUSES.includes(dot.status)) {
+      // 进入 paused / error / context_full、正在换会话：中止，清空内存里的两份记录（3.2 第 7 步）。
+      await this.teardown();
+      return;
+    }
+    if (!this.agent || this.needsRebuild || this.session?.id !== dot.currentSessionId) {
+      await this.teardown();
+      await this.build(dot);
+      return;
+    }
+    if (!sameModel(this.modelRef, dot.model)) await this.switchModel(dot);
+    this.deliver();
+  }
+
+  /** 换模型不换会话：下一次运行起生效，系统提示词和工具集不变。 */
+  private async switchModel(dot: Dot): Promise<void> {
+    try {
+      const r = await this.deps.resolveModel(dot.model);
+      if (!this.agent) return;
+      this.agent.state.model = r.model;
+      this.agent.state.thinkingLevel = thinkingLevelOf(dot.model.reasoning);
+      this.model = r.model;
+      this.apiKey = r.apiKey;
+      this.modelRef = dot.model;
+      this.contextWindow = dot.model.contextWindow ?? r.model.contextWindow;
+    } catch (err) {
+      this.log.error(`Dot ${this.dotId} 的新模型配置不可用，继续用旧的`, err);
+    }
+  }
+
+  /** 3.10：按存下的系统提示词、工具集和消息重建 pi 的 Agent，补齐工具结果，再投递或续跑。 */
+  private async build(dot: Dot): Promise<void> {
+    const store = this.deps.store;
+    const session = dot.currentSessionId ? store.get("dotSessions", dot.currentSessionId) : null;
+    if (!session) {
+      this.log.warn(`Dot ${this.dotId} 的会话 ${dot.currentSessionId} 不存在`);
+      return;
+    }
+    const gen = this.gen;
+    let resolved: { model: Model<any>; apiKey?: string };
+    try {
+      resolved = await this.deps.resolveModel(dot.model);
+    } catch (err) {
+      await this.failBuild(session, err);
+      return;
+    }
+    const base = this.deps.streamSimple ?? (await defaultStreamSimple());
+    if (gen !== this.gen || this.stopped) return;
+
+    const tools = buildAgentTools(session.tools, (name, toolCallId, params, signal) =>
+      this.execTool(gen, name, toolCallId, params, signal),
+    );
+    const agent = new PiAgent({
+      initialState: {
+        systemPrompt: session.systemPrompt,
+        model: resolved.model,
+        tools,
+        thinkingLevel: thinkingLevelOf(dot.model.reasoning),
+      },
+      streamFn: (model, context, options) => this.streamRequest(gen, base, model, context, options),
+      getApiKey: () => this.apiKey,
+      beforeToolCall: async (ctx) => this.beforeToolCall(gen, ctx),
+      sessionId: session.id,
+      toolExecution: "parallel",
+    });
+
+    // 第 1 步：按顺序读出消息，跳过不进入上下文的。
+    const rows = [];
+    for (let after = -1; ; ) {
+      const page = store.dotMessages(session.id, after, 500);
+      if (page.length === 0) break;
+      rows.push(...page);
+      after = page[page.length - 1]!.ordinal;
+    }
+    this.ordinals = new WeakMap();
+    this.carried = new WeakMap();
+    const restored: AgentMessage[] = [];
+    for (const row of rows) {
+      if (row.excluded) continue;
+      const m = row.message as AgentMessage;
+      if (m.role === "assistant") this.ordinals.set(m, row.ordinal);
+      restored.push(m);
+    }
+    agent.state.messages = [...agent.state.messages, ...restored];
+
+    this.agent = agent;
+    this.session = session;
+    this.modelRef = dot.model;
+    this.model = resolved.model;
+    this.apiKey = resolved.apiKey;
+    this.contextWindow = dot.model.contextWindow ?? resolved.model.contextWindow;
+    this.nextOrdinal = rows.length === 0 ? 0 : rows[rows.length - 1]!.ordinal + 1;
+    this.needsRebuild = false;
+    this.forceContinue = false;
+    this.runAbort = null;
+    this.pendingRunaway = null;
+    this.retryAttempt = 0;
+    this.resetBatch();
+    agent.subscribe((e) => this.onAgentEvent(gen, e));
+
+    // 第 3 步：以出错或中断结尾的 assistant 消息标为不进入上下文；第 2 步：补工具结果。
+    await this.excludeTrailingFailures(gen);
+    if (gen !== this.gen) return;
+    if (!(await this.fillMissingToolResults(gen, RESTART_TOOL_TEXT))) return;
+
+    // 第 4、5 步
+    if (this.isBlocked()) return;
+    this.deliver();
+    if (this.endsWithInput()) this.forceContinue = true;
+    this.kick();
+  }
+
+  /** 模型配置有问题：有活要干时记一轮错误，让 Dot 进入 error、通知你；没活就等下次唤醒再试。 */
+  private async failBuild(session: DotSession, err: unknown): Promise<void> {
+    const message = `模型不可用：${errText(err)}`;
+    this.log.error(`Dot ${this.dotId} ${message}`);
+    const rows = this.deps.store.dotMessages(session.id, -1, 100_000).filter((m) => !m.excluded);
+    const last = rows[rows.length - 1]?.message as AgentMessage | undefined;
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || (last !== undefined && last.role !== "assistant");
+    if (!hasWork) return;
+    const turnId = this.deps.ids.newId("dotTurn");
+    const acc: TurnAcc = { id: turnId, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null };
+    const start = await this.submit(ids.dotTurnStart(turnId), "runtime", this.turnRecord(session.id, "start", acc, null, null));
+    if (start.status === "rejected") return;
+    await this.submit(ids.dotTurnEnd(turnId), "runtime", this.turnRecord(session.id, "end", acc, "other", message));
+  }
+
+  /** 中止当前运行，清空内存里的记录，等在途的提交都完成（3.2 第 7 步、3.8 第 3 步）。 */
+  private async teardown(): Promise<void> {
+    this.gen++;
+    const agent = this.agent;
+    this.agent = null;
+    if (agent) {
+      agent.clearSteeringQueue();
+      agent.abort();
+    }
+    this.queued = null;
+    this.inFlight.clear();
+    this.positions.clear();
+    this.cancelSleep();
+    if (agent) await agent.waitForIdle();
+    while (this.pumping) await this.pumping;
+    await this.settleSubmits();
+    if (this.turn && this.session) {
+      const info = this.runAbort;
+      await this.endTurn(info?.kind === "context_overflow" ? "context_overflow" : "aborted", info?.message ?? "运行被中止");
+    }
+    this.turn = null;
+    this.runAbort = null;
+    this.pendingRunaway = null;
+    this.session = null;
+    this.model = null;
+    this.modelRef = null;
+    this.forceContinue = false;
+  }
+
+  private async doRotate(oldSessionId: string | null): Promise<void> {
+    const store = this.deps.store;
+    const dot = this.dot();
+    if (!dot) return;
+    // 已经换过（动作重放）：什么都不做。
+    if (dot.currentSessionId !== oldSessionId) return;
+    // 先停下：abort，等在途的命令都提交完成（3.8 第 3 步）。
+    await this.teardown();
+    const fresh = this.dot() ?? dot;
+    const nowMs = this.deps.clock.nowMs();
+    const nonce = nonceFromBytes(this.deps.randomBytes(8));
+    const projects = fresh.projectIds.flatMap((id) => {
+      const p = store.get("projects", id);
+      return p ? [p] : [];
+    });
+    const currentState = oldSessionId === null ? null : buildCurrentState(store, fresh, localTimeWithOffset(nowMs));
+    const systemPrompt = buildSystemPrompt({ dot: fresh, projects, settings: store.settings(), nonce, currentState });
+    const tools = dotToolJsonSchemas().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    const out = await this.submit(ids.dotRotate(oldSessionId ?? `init:${this.dotId}`), "runtime", {
+      type: "dot.session.rotated",
+      payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, systemPrompt, tools } },
+    });
+    if (out.status === "rejected") {
+      if (this.dot()?.currentSessionId !== oldSessionId) return;
+      throw new Error(`换会话被拒绝：${out.message}`);
+    }
+    if (oldSessionId) cleanupSessionResources(oldSessionId);
+  }
+
+  // ================= 抽水 =================
+
+  private endsWithInput(): boolean {
+    const msgs = this.agent?.state.messages ?? [];
+    const last = msgs[msgs.length - 1];
+    return last !== undefined && last.role !== "assistant" && msgs.some((m) => m.role !== "system");
+  }
+
+  /** 同一时间只有一个抽水在跑（3.2 第 4 步）。 */
+  private kick(): void {
+    if (!this.agent || this.stopped) return;
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
+    const gen = this.gen;
+    this.pumpAgain = false;
+    const p: Promise<void> = this.pump(gen)
+      .catch((err) => this.log.error(`Dot ${this.dotId} 抽水出错`, err))
+      .then(() => {
+        if (this.pumping === p) this.pumping = null;
+        if (this.pumpAgain && gen === this.gen) this.kick();
+      });
+    this.pumping = p;
+  }
+
+  private async pump(gen: number): Promise<void> {
+    const agent = this.agent;
+    if (!agent) return;
+    await agent.waitForIdle();
+    while (gen === this.gen && !this.stopped) {
+      this.pumpAgain = false;
+      if (this.isBlocked()) return;
+      const fromContext = this.forceContinue && this.endsWithInput();
+      if (!agent.hasQueuedMessages() && !fromContext) return;
+      this.forceContinue = false;
+      try {
+        if (agent.state.messages.every((m) => m.role === "system")) {
+          // 新会话的第一批：continue() 不接受只有系统消息的上下文，改用 prompt() 送进队列里的那条。
+          // 它已不在 pi 的队列里，按 3.2 第 3 步算"在途"。
+          const first = agent.peekQueuedMessages();
+          agent.clearSteeringQueue();
+          await agent.prompt(first);
+        } else await agent.continue();
+      } catch (err) {
+        this.log.warn(`Dot ${this.dotId} continue() 失败`, errText(err));
+        return;
+      }
+      if (!(await this.afterRun(gen))) return;
+    }
+  }
+
+  /**
+   * 一次运行结束后：移出出错或中断的 assistant 消息、补齐工具结果，再决定退避重试还是结束这一轮。
+   * 返回 false 表示不再继续抽水。
+   */
+  private async afterRun(gen: number): Promise<boolean> {
+    if (gen !== this.gen) return false;
+    await this.settleSubmits();
+    const failure = await this.excludeTrailingFailures(gen);
+    if (gen !== this.gen) return false;
+    if (!(await this.fillMissingToolResults(gen, ABORTED_TOOL_TEXT))) return false;
+    const info = this.runAbort;
+    let kind: TurnErrorKind = null;
+    let message: string | null = null;
+    if (info) {
+      kind = info.kind === "context_overflow" ? "context_overflow" : "aborted";
+      message = info.message;
+    } else if (failure) {
+      message = failure.errorMessage ?? (failure.stopReason === "aborted" ? "运行被中止" : "模型调用失败");
+      if (failure.stopReason === "aborted") kind = "aborted";
+      else if (isContextOverflow(failure, this.contextWindow)) kind = "context_overflow";
+      else if (isRetryableAssistantError(failure)) {
+        const delay = this.delays[this.retryAttempt];
+        if (delay !== undefined) {
+          // 退避重试：同一轮，计数清零（3.7）。
+          this.retryAttempt++;
+          const ok = await this.sleep(delay);
+          if (!ok || gen !== this.gen) return false;
+          this.resetBatch();
+          this.forceContinue = true;
+          return true;
+        }
+        kind = "retry_exhausted";
+      } else kind = "other";
+    }
+    this.retryAttempt = 0;
+    await this.endTurn(kind, message);
+    return kind === null;
+  }
+
+  private sleep(ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const handle = this.timers.setTimeout(() => {
+        this.sleeping = null;
+        resolve(true);
+      }, ms);
+      this.sleeping = { handle, resolve };
+    });
+  }
+
+  private cancelSleep(): void {
+    const s = this.sleeping;
+    if (!s) return;
+    this.sleeping = null;
+    this.timers.clearTimeout(s.handle);
+    s.resolve(false);
+  }
+
+  private resetBatch(): void {
+    this.batch = { toolCalls: 0, modelRequests: 0 };
+    this.memo.clear();
+  }
+
+  // ================= 消息落库 =================
+
+  private async onAgentEvent(gen: number, e: AgentEvent): Promise<void> {
+    if (gen !== this.gen) return;
+    try {
+      if (e.type === "agent_start") await this.ensureTurn(gen);
+      else if (e.type === "message_end") await this.onMessageEnd(gen, e.message);
+    } catch (err) {
+      this.log.error(`Dot ${this.dotId} 处理 ${e.type} 出错`, err);
+    }
+  }
+
+  private async ensureTurn(gen: number): Promise<void> {
+    const session = this.session;
+    if (this.turn || !session) return;
+    const id = this.deps.ids.newId("dotTurn");
+    this.turn = { id, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null };
+    const out = await this.submit(ids.dotTurnStart(id), "runtime", this.turnRecord(session.id, "start", this.turn, null, null));
+    if (out.status === "rejected") this.broken(gen, `记录轮次开始被拒绝：${out.message}`);
+  }
+
+  /** pi 发出 message_end：提交 dot.message.append，同时把拼进它的投递标为送达（3.2 第 5 步、D-163）。 */
+  private async onMessageEnd(gen: number, message: AgentMessage): Promise<void> {
+    const session = this.session;
+    if (!session) return;
+    const ordinal = this.nextOrdinal++;
+    const deliveryIds = this.carried.get(message) ?? [];
+    if (this.queued?.message === message) this.queued = null;
+    for (const id of deliveryIds) this.inFlight.add(id);
+    // 一批投递送进上下文：每批的计数清零（D-157）。
+    if (deliveryIds.length > 0) this.resetBatch();
+    if (message.role === "assistant") {
+      this.ordinals.set(message, ordinal);
+      this.accumulate(message);
+    }
+    const out = await this.submit(ids.dotMessageAppend(session.id, ordinal), "runtime", {
+      type: "dot.message.append",
+      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds },
+    });
+    if (out.status === "accepted") {
+      for (const id of deliveryIds) this.inFlight.delete(id);
+      this.brokenCount = 0;
+    } else this.broken(gen, `消息 ${ordinal} 落库被拒绝：${out.message}`);
+  }
+
+  private accumulate(m: AssistantMessage): void {
+    const t = this.turn;
+    const u = m.usage;
+    if (!t || !u) return;
+    t.input += u.input;
+    t.output += u.output;
+    t.cacheRead += u.cacheRead;
+    t.cacheWrite += u.cacheWrite;
+    if (this.model) t.cost += costOf(this.model, u);
+    if (!isFailedAssistant(m)) {
+      const tokens = usageTokens(u);
+      if (tokens > 0) t.contextTokens = tokens;
+    }
+  }
+
+  /** 内存和数据库对不上了：中止，下次从数据库重建。连续出错时不再自动重建，等下次唤醒。 */
+  private broken(gen: number, reason: string): void {
+    this.log.error(`Dot ${this.dotId} ${reason}`);
+    if (gen !== this.gen) return;
+    this.needsRebuild = true;
+    this.agent?.abort();
+    this.brokenCount++;
+    if (this.brokenCount <= 3) void this.reconcile();
+  }
+
+  /** 移出末尾以出错或中断结尾的 assistant 消息，在 dot_messages 里标为不进入上下文（D-163）。返回最后那条。 */
+  private async excludeTrailingFailures(gen: number): Promise<AssistantMessage | null> {
+    let failure: AssistantMessage | null = null;
+    for (;;) {
+      const agent = this.agent;
+      const session = this.session;
+      if (!agent || !session || gen !== this.gen) return failure;
+      const msgs = agent.state.messages;
+      const last = msgs[msgs.length - 1];
+      if (!isFailedAssistant(last)) return failure;
+      failure ??= last;
+      agent.state.messages = msgs.slice(0, -1);
+      const ordinal = this.ordinals.get(last);
+      if (ordinal === undefined) continue;
+      const out = await this.submit(ids.dotMessageExclude(session.id, ordinal), "runtime", {
+        type: "dot.message.exclude",
+        payload: { dotId: this.dotId, sessionId: session.id, ordinal },
+      });
+      if (out.status === "rejected") this.log.warn(`Dot ${this.dotId} 标记消息 ${ordinal} 不进入上下文被拒绝：${out.message}`);
+    }
+  }
+
+  /**
+   * 最后一条带工具调用的 assistant 消息缺工具结果时补上（3.10 第 2 步）：
+   * 查命令回执，查到了补真实结果，查不到补 missingText。返回 false 表示中途作废。
+   */
+  private async fillMissingToolResults(gen: number, missingText: string): Promise<boolean> {
+    const agent = this.agent;
+    const session = this.session;
+    if (!agent || !session) return false;
+    const msgs = agent.state.messages;
+    let i = msgs.length - 1;
+    while (i >= 0 && msgs[i]!.role === "toolResult") i--;
+    const a = msgs[i];
+    if (!a || a.role !== "assistant") return true;
+    const calls = toolCallsOf(a);
+    const have = msgs.length - 1 - i;
+    const ordinal = this.ordinals.get(a);
+    if (calls.length <= have || ordinal === undefined) return true;
+    for (let k = have; k < calls.length; k++) {
+      const call = calls[k]!;
+      const receipt = this.deps.store.receipt(ids.dotToolCommand(session.id, ordinal, k));
+      let text = missingText;
+      let isError = true;
+      if (receipt?.status === "accepted") {
+        text = formatCommandResult(receipt.result);
+        isError = false;
+      } else if (receipt?.status === "rejected") text = receipt.error ?? "命令被拒绝";
+      const result = {
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text }],
+        details: {},
+        isError,
+        timestamp: this.deps.clock.nowMs(),
+      } as AgentMessage;
+      agent.state.messages = [...agent.state.messages, result];
+      const ord = this.nextOrdinal++;
+      const out = await this.submit(ids.dotMessageAppend(session.id, ord), "runtime", {
+        type: "dot.message.append",
+        payload: { dotId: this.dotId, sessionId: session.id, ordinal: ord, role: "toolResult", message: result, deliveryIds: [] },
+      });
+      if (out.status === "rejected") {
+        this.broken(gen, `补工具结果 ${ord} 被拒绝：${out.message}`);
+        return false;
+      }
+      if (gen !== this.gen) return false;
+    }
+    return true;
+  }
+
+  private turnRecord(
+    sessionId: string,
+    phase: "start" | "end",
+    t: TurnAcc,
+    errorKind: TurnErrorKind,
+    errorMessage: string | null,
+  ): CommandBody {
+    const end = phase === "end";
+    return {
+      type: "dot.turn.record",
+      payload: {
+        dotId: this.dotId,
+        sessionId,
+        dotTurnId: t.id,
+        phase,
+        inputTokens: end ? t.input : null,
+        outputTokens: end ? t.output : null,
+        cacheReadTokens: end ? t.cacheRead : null,
+        cacheWriteTokens: end ? t.cacheWrite : null,
+        costUsd: end ? t.cost : null,
+        toolCalls: end ? t.toolCalls : 0,
+        modelRequests: end ? t.modelRequests : 0,
+        contextTokens: end ? t.contextTokens : null,
+        contextWindow: end && this.contextWindow > 0 ? this.contextWindow : null,
+        errorKind: end ? errorKind : null,
+        errorMessage: end ? errorMessage : null,
+      },
+    };
+  }
+
+  private async endTurn(kind: TurnErrorKind, message: string | null): Promise<void> {
+    const t = this.turn;
+    const session = this.session;
+    this.turn = null;
+    this.runAbort = null;
+    if (!t || !session) return;
+    await this.submit(ids.dotTurnEnd(t.id), "runtime", this.turnRecord(session.id, "end", t, kind, message));
+  }
+
+  // ================= 请求前的检查（3.7、3.8） =================
+
+  private streamRequest(
+    gen: number,
+    base: StreamFn,
+    model: Model<any>,
+    context: TranscriptContext,
+    options: SimpleStreamOptions | undefined,
+  ): ReturnType<StreamFn> {
+    const now = this.deps.clock.nowMs();
+    if (gen !== this.gen) return abortedStream(model, "运行已中止", now);
+    const refusal = this.checkBeforeRequest(context);
+    if (refusal) return abortedStream(model, refusal, now);
+    this.batch.modelRequests++;
+    if (this.turn) this.turn.modelRequests++;
+    return base(model, context, { ...options, cacheRetention: "long" });
+  }
+
+  /** 返回拒绝的原因（这次请求不发），或者 null。 */
+  private checkBeforeRequest(context: TranscriptContext): string | null {
+    const s = this.deps.store.settings();
+    if (this.runAbort) return this.runAbort.message;
+    if (this.pendingRunaway) return this.triggerRunaway(this.pendingRunaway);
+    if (this.batch.modelRequests >= s.runaway.modelRequestsPerBatch) return this.triggerRunaway("runaway_model_requests");
+    const daily = s.runaway.dailyCostUsd;
+    if (daily !== null && this.costToday() >= daily) return this.triggerRunaway("daily_cost");
+    if (this.contextWindow > 0) {
+      const estimate = estimateContextTokens(context.messages);
+      const hard = s.usage.hardFraction * this.contextWindow;
+      if (estimate > hard) {
+        const message = `上下文估算约 ${estimate} token，超过上限 ${Math.floor(hard)}（窗口 ${this.contextWindow} 的 ${Math.round(s.usage.hardFraction * 100)}%），请新开会话`;
+        this.runAbort = { kind: "context_overflow", message };
+        return message;
+      }
+    }
+    return null;
+  }
+
+  /** 触发失控保护：先 abort()，再提交 dot.pause（3.7）。 */
+  private triggerRunaway(reason: Exclude<DotPauseReason, "user">): string {
+    const message = RUNAWAY_TEXT[reason];
+    this.runAbort = { kind: "runaway", reason, message };
+    this.pendingRunaway = null;
+    const agent = this.agent;
+    if (agent) {
+      agent.clearSteeringQueue();
+      agent.abort();
+    }
+    this.queued = null;
+    this.inFlight.clear();
+    const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
+    void this.submit(ids.dotPause(turnId), "runtime", {
+      type: "dot.pause",
+      payload: { dotId: this.dotId, reason, dotTurnId: this.turn?.id ?? null },
+    }).then((out) => {
+      if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
+    });
+    return message;
+  }
+
+  /** 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的。 */
+  private costToday(): number {
+    const today = localDate(this.deps.clock.nowMs());
+    let sum = this.turn?.cost ?? 0;
+    for (const t of this.deps.store.find("dotTurns", { dotId: this.dotId })) {
+      if (t.id === this.turn?.id || t.costUsd === null) continue;
+      if (localDate(Date.parse(t.startedAt)) === today) sum += t.costUsd;
+    }
+    return sum;
+  }
+
+  // ================= 工具 =================
+
+  private async beforeToolCall(gen: number, ctx: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> {
+    if (gen !== this.gen) return { block: true, reason: "运行已中止，这个调用没有执行" };
+    const limit = this.deps.store.settings().runaway.toolCallsPerBatch;
+    if (this.batch.toolCalls >= limit) {
+      // 这一批的工具调用到了上限：不执行，等这批工具结束、下一次请求前 abort 并暂停。
+      this.pendingRunaway ??= "runaway_tool_calls";
+      return { block: true, reason: `失控保护：这一批投递的工具调用已达上限（${limit} 次），这个调用没有执行，Dot 将暂停` };
+    }
+    const ordinal = this.ordinals.get(ctx.assistantMessage);
+    const index = toolCallsOf(ctx.assistantMessage).indexOf(ctx.toolCall);
+    if (ordinal === undefined || index < 0) return { block: true, reason: "内部错误：找不到这个工具调用所在的消息，没有执行" };
+    this.batch.toolCalls++;
+    if (this.turn) this.turn.toolCalls++;
+    const key = `${ctx.toolCall.name}\0${ctx.toolCall.id}`;
+    const list = this.positions.get(key) ?? [];
+    list.push({ ordinal, index });
+    this.positions.set(key, list);
+    return undefined;
+  }
+
+  private takePosition(name: string, toolCallId: string): { ordinal: number; index: number } | null {
+    const key = `${name}\0${toolCallId}`;
+    const list = this.positions.get(key);
+    const pos = list?.shift() ?? null;
+    if (list && list.length === 0) this.positions.delete(key);
+    return pos;
+  }
+
+  private async execTool(gen: number, name: string, toolCallId: string, params: unknown, _signal: AbortSignal | undefined): Promise<string> {
+    const pos = this.takePosition(name, toolCallId);
+    const session = this.session;
+    const dot = this.dot();
+    if (gen !== this.gen || !session || !dot) throw new Error("运行已中止，这个调用没有执行");
+    if (!isDotTool(name)) throw new Error(`没有工具 ${name}`);
+    if (isMutatingTool(name)) {
+      if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
+      const body = toolCommand(name, this.dotId, params);
+      // 命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。同一编号再提交命中回执。
+      const out = await this.submit(ids.dotToolCommand(session.id, pos.ordinal, pos.index), "dot", body);
+      if (out.status === "rejected") throw new Error(out.message);
+      return formatCommandResult(out.result);
+    }
+    if (MEMO_TOOLS.includes(name)) {
+      const key = `${name}\0${stableStringify(params)}`;
+      const seq = this.changeSeq;
+      if (this.memo.get(key) === seq) return NO_CHANGE_TEXT;
+      const text = await this.runRead(name, params, dot, session);
+      this.memo.set(key, seq);
+      return text;
+    }
+    return this.runRead(name, params, dot, session);
+  }
+
+  private async runRead(name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
+    const ctx: ReadToolContext = {
+      store: this.deps.store,
+      dot,
+      nonce: session.nonce,
+      nowMs: this.deps.clock.nowMs(),
+      workspaceRead: this.deps.workspaceRead,
+      docDiff: this.deps.docDiff,
+      readTextFile: this.deps.readTextFile,
+    };
+    switch (name) {
+      case "capabilities":
+        return capabilities(ctx, parseToolParams(name, params));
+      case "agent_list":
+        return agentList(ctx, parseToolParams(name, params));
+      case "agent_read":
+        return agentRead(ctx, parseToolParams(name, params));
+      case "work_order_read":
+        return workOrderRead(ctx, parseToolParams(name, params));
+      case "workspace_read":
+        return workspaceRead(ctx, parseToolParams(name, params));
+      default:
+        throw new Error(`没有工具 ${name}`);
+    }
+  }
+
+  // ================= 提交命令 =================
+
+  /** 提交一条命令。不会抛错：提交本身失败也当作被拒绝。在途的提交记下来，拆掉和换会话时等它们完成。 */
+  private submit(commandId: string, actor: Actor, body: CommandBody): Promise<CommandOutcome> {
+    const cmd: Command = { commandId, actor, issuedAt: this.deps.clock.now(), body };
+    const p = (async (): Promise<CommandOutcome> => {
+      try {
+        return await this.deps.sink.submit(cmd);
+      } catch (err) {
+        return { status: "rejected", commandId, code: "internal", message: errText(err), duplicate: false };
+      }
+    })();
+    this.pendingSubmits.add(p);
+    void p.then(() => this.pendingSubmits.delete(p));
+    return p;
+  }
+
+  private async settleSubmits(): Promise<void> {
+    while (this.pendingSubmits.size > 0) await Promise.allSettled([...this.pendingSubmits]);
+  }
+}
+
+function thinkingLevelOf(reasoning: string | null): ThinkingLevel {
+  return reasoning && (THINKING_LEVELS as readonly string[]).includes(reasoning) ? (reasoning as ThinkingLevel) : "off";
+}
