@@ -212,7 +212,9 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
     },
     async cleanupOrphans() {},
     async cleanupPlatform() {
+      // odjob kill 等 Job 里的进程都结束才返回；失败会抛错。
       await killJob(platformJob);
+      return true;
     },
   };
 }

@@ -6,7 +6,9 @@ import type { ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import type { Command, CommandOutcome, ManagedProcess, SpawnSpec } from "@opendots/contracts";
 import type { Backend, ContainerHandle, LaunchInput, Launched } from "./backend.ts";
+import { createLinuxBackend } from "./linux.ts";
 import { createProcessManager } from "./manager.ts";
+import { createPgroupBackend } from "./pgroup.ts";
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -60,7 +62,9 @@ function fakeBackend() {
       return rec.id !== "prc_fail";
     },
     async cleanupOrphans() {},
-    async cleanupPlatform() {},
+    async cleanupPlatform() {
+      return true;
+    },
   };
   return { backend, launches, cleaned };
 }
@@ -166,5 +170,21 @@ describe("进程管理器的流程", () => {
     await p;
     expect(await s.pm.cleanupLeftovers([rec("prc_old"), rec("prc_done", "exited"), rec("prc_fail"), rec("prc_1")])).toEqual(["prc_old"]);
     expect(s.cleaned).toEqual(["prc_old", "prc_fail"]);
+  });
+});
+
+describe("平台 git 的容器清理：如实报告能不能确认平台的 git 都已结束（6.7）", () => {
+  it("进程管理器原样转交后端的结论", async () => {
+    const s = setup();
+    expect(await s.pm.cleanupPlatformContainer()).toBe(true);
+    s.backend.cleanupPlatform = async () => false;
+    expect(await s.pm.cleanupPlatformContainer()).toBe(false);
+  });
+
+  it("进程组方式（macOS、Linux 的回退）没有平台容器，确认不了：返回 false", async () => {
+    const table = { startTime: async () => null, argv: async () => null } as unknown as Parameters<typeof createPgroupBackend>[0]["table"];
+    expect(await createPgroupBackend({ table, platform: "darwin", name: "darwin-pgroup" }).cleanupPlatform()).toBe(false);
+    // Linux 指定（或者探测后回退到）进程组：同样确认不了。指定时不做任何探测。
+    expect(await createLinuxBackend({ dataDir: "/tmp/odpm-unused", force: "pgroup" }).cleanupPlatform()).toBe(false);
   });
 });

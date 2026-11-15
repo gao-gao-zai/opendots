@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 平台留下的 index.lock（6.7）：只删平台能证明是自己留下的；你的目录里的从不删，只报告、附上差异。
-import { existsSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkpointCommit } from "./checkpoint.ts";
 import { defaultExec, type Exec } from "./exec.ts";
-import { Git, GitError } from "./git.ts";
+import { Git, GitError, minimalGitEnv } from "./git.ts";
 import { clearPlatformIndexLock, gitSubcommand, indexLockPathOf, PlatformLockTracker, stampOf, writesIndex } from "./locks.ts";
 import { applyMerge, MERGE_PLATFORM_LOCK, MERGE_TARGET_LOCKED, prepareMerge } from "./merge.ts";
+import { gitStatus } from "./status.ts";
 import { commitAll, initRepo, makeTestEnv, rawGit, write } from "./test-helpers.ts";
 import type { TestEnv } from "./test-helpers.ts";
 import { createWorktree } from "./worktree.ts";
@@ -260,6 +261,29 @@ describe("合并的快进（6.6 第 3 步、6.7）", () => {
 });
 
 describe("读的命令不拿锁（GIT_OPTIONAL_LOCKS=0）", () => {
+  it("平台给 git 的环境里 GIT_OPTIONAL_LOCKS 是 0", () => {
+    expect(minimalGitEnv(env.hostEnv, root).GIT_OPTIONAL_LOCKS).toBe("0");
+  });
+
+  it("索引里的文件信息过期了，平台的 git status 也不顺手刷新、写回索引", async () => {
+    const index = path.join(root, ".git", "index");
+    // a.txt 内容不变、修改时间变了：索引里记的文件信息过期。拿得到锁的普通 git status 会刷新它、写回索引。
+    const past = (file: string, ms: number) => {
+      const t = new Date(Date.now() - ms);
+      utimesSync(file, t, t);
+    };
+    past(path.join(root, "a.txt"), 3_600_000);
+    past(index, 60_000);
+    const before = { bytes: readFileSync(index), mtimeMs: statSync(index).mtimeMs };
+    expect(await env.git.repo(root).out(["status", "--porcelain"])).toBe("");
+    expect(await gitStatus(env.git.repo(root))).toEqual([]);
+    expect(statSync(index).mtimeMs).toBe(before.mtimeMs);
+    expect(readFileSync(index).equals(before.bytes)).toBe(true);
+    // 对照：不带这个变量的 git status 确实会写回索引（说明上面测到了）。
+    rawGit(env, root, ["status", "--porcelain"]);
+    expect(readFileSync(index).equals(before.bytes)).toBe(false);
+  });
+
   it("平台的 git status 在有锁的目录里照常能跑", async () => {
     writeFileSync(path.join(root, ".git", "index.lock"), "");
     write(root, "a.txt", "changed\n");

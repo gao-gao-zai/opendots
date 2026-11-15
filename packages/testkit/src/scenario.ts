@@ -308,7 +308,9 @@ export class Scenario {
   // ---------- 重启 ----------
 
   /** 关掉整个服务再对同一个数据目录重新启动。crash 为 true 时不走正常退出（5.8）。 */
-  async restart(opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel; fakeCodex?: ScenarioOptions["fakeCodex"] } = {}): Promise<Scenario> {
+  async restart(
+    opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel; fakeCodex?: ScenarioOptions["fakeCodex"]; app?: ScenarioOptions["app"] } = {},
+  ): Promise<Scenario> {
     await this.app.stop({ crash: opts.crash ?? false });
     this.closed = true;
     const next = await Scenario.create({
@@ -318,6 +320,7 @@ export class Scenario {
       clock: this.clock ?? "real",
       ...(opts.script ? { script: opts.script } : {}),
       ...(opts.fakeCodex ? { fakeCodex: opts.fakeCodex } : {}),
+      ...(opts.app ? { app: opts.app } : {}),
     });
     next.ownsRoot = this.ownsRoot;
     return next;

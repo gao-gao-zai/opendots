@@ -356,16 +356,20 @@ describe.skipIf(!isLinux).each(strategies)("Linux 进程管理器：%s", (strate
     expect(alive(pid2)).toBe(false);
   });
 
-  it.runIf(strategy !== "pgroup")("cleanupPlatformContainer 结束平台容器里的所有进程", async () => {
+  it.runIf(strategy !== "pgroup")("cleanupPlatformContainer 结束平台容器里的所有进程，确认之后返回 true", async () => {
     const pm = make();
     const fifo = path.join(dataDir, `fifo-${randomUUID()}`);
     execFileSync("mkfifo", [fifo]);
     const p = pm.runPlatform("sh", ["-c", `echo $$ > ${fifo}; exec sleep 310`], { cwd: dataDir, env: { PATH: PATH_ENV } });
     const pid = Number((await readFile(fifo, "utf8")).trim());
     expect(alive(pid)).toBe(true);
-    await pm.cleanupPlatformContainer();
+    expect(await pm.cleanupPlatformContainer()).toBe(true);
     expect(alive(pid)).toBe(false);
     expect((await p).code).toBe(null);
+  });
+
+  it.runIf(strategy === "pgroup")("进程组方式下 cleanupPlatformContainer 确认不了平台的 git 都已结束：返回 false", async () => {
+    expect(await make().cleanupPlatformContainer()).toBe(false);
   });
 
   it.runIf(strategy !== "pgroup")("releaseInstance：进程都结束后收掉本实例的空容器；还有进程时不动", async () => {

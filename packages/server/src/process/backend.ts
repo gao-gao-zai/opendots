@@ -46,7 +46,11 @@ export interface Backend {
   cleanupRecord(rec: ManagedProcess): Promise<boolean>;
   /** 清掉本实例目录下没有记录的容器（只有 Linux 的 cgroup 方案做得到）。 */
   cleanupOrphans(): Promise<void>;
-  cleanupPlatform(): Promise<void>;
+  /**
+   * 结束平台 git 的容器里的所有进程（5.8 第 1 步）。返回 true 表示确认平台的 git 都已结束；
+   * 没有平台容器的方式（进程组：macOS、Linux 的回退）做不到，返回 false（6.7：不能据此删锁）。
+   */
+  cleanupPlatform(): Promise<boolean>;
   /**
    * 正常关闭时，所有进程都结束之后，收掉本实例自己的空容器（Linux：systemd 的实例 slice 或自建的实例目录）。
    * 里面还有进程就不动。下次启动时会重新建。
