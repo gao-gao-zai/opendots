@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  AgentDriver,
+  AgentEvent,
+  AgentSession,
+  Command,
+  CommandOutcome,
+  ManagedChild,
+  OpenSessionInput,
+  OutputDelta,
+  ProcessManager,
+  SpawnSpec,
+} from "@opendots/contracts";
+import { CoreSim } from "@opendots/core/testing";
+import { AgentSupervisor, SpawnRecorder } from "./supervisor.ts";
+import { MemoryOutputFeed, resolvePaths } from "../runtime/basics.ts";
+import type { ReadStore } from "../types.ts";
+
+class FakeSession implements AgentSession {
+  readonly nativeThreadId = "thr-1";
+  ev: ((e: AgentEvent, seq: number) => void)[] = [];
+  out: ((d: OutputDelta) => void)[] = [];
+  exits: ((i: { code: number | null; signal: string | null }) => void)[] = [];
+  turns: { turnId: string; text: string }[] = [];
+  onEvent(l: (e: AgentEvent, seq: number) => void) {
+    this.ev.push(l);
+  }
+  onOutput(l: (d: OutputDelta) => void) {
+    this.out.push(l);
+  }
+  onExit(l: (i: { code: number | null; signal: string | null }) => void) {
+    this.exits.push(l);
+  }
+  async startTurn(i: { turnId: string; text: string }) {
+    this.turns.push(i);
+  }
+  async steer() {
+    return "steered" as const;
+  }
+  async interrupt() {}
+  async respond() {}
+  async close() {}
+  emit(e: AgentEvent, seq: number) {
+    for (const l of this.ev) l(e, seq);
+  }
+}
+
+function setup() {
+  const sim = new CoreSim();
+  const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
+  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+  sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
+  const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
+  const submitted: Command[] = [];
+  const sink = {
+    async submit(cmd: Command): Promise<CommandOutcome> {
+      submitted.push(cmd);
+      return { status: "accepted", commandId: cmd.commandId, sequence: 1, result: null, duplicate: false };
+    },
+  };
+  const session = new FakeSession();
+  const opened: OpenSessionInput[] = [];
+  const inner: ProcessManager = {
+    async spawn(spec: SpawnSpec): Promise<ManagedChild> {
+      return { processId: `prc_${spec.generation}`, pid: 1, write() {}, closeStdin() {}, onStdout() {}, onStderr() {}, exited: new Promise(() => {}) };
+    },
+    async terminate() {},
+  };
+  const recorder = new SpawnRecorder(inner);
+  const driver: AgentDriver = {
+    kind: "codex",
+    capabilities: {} as AgentDriver["capabilities"],
+    async probe() {
+      return { version: null, loggedIn: null, models: [], windowsSandbox: null, message: null };
+    },
+    async openSession(input) {
+      opened.push(input);
+      await recorder.spawn({ owner: { kind: "agent", id: input.agentId }, agentId: input.agentId, generation: input.generation, command: "codex", args: [], cwd: input.cwd, env: {} });
+      return session;
+    },
+  };
+  const dataDir = mkdtempSync(join(tmpdir(), "od-sup-"));
+  const touched: string[] = [];
+  const sup = new AgentSupervisor(
+    {
+      driver,
+      store: sim.state as unknown as ReadStore,
+      sink,
+      clock: { now: () => sim.now, nowMs: () => Date.parse(sim.now) },
+      paths: resolvePaths(dataDir),
+      output: new MemoryOutputFeed(),
+      activity: { touch: (id) => touched.push(id), lastActivity: () => null },
+      mcp: { url: () => "http://127.0.0.1:1/mcp", issueToken: () => "tok", revokeAgent() {} },
+      processes: inner,
+      denyRead: () => ["/secret"],
+      networkEnv: () => ({ HTTPS_PROXY: "http://proxy" }),
+      headCommit: async () => "head1",
+    },
+    recorder,
+  );
+  return { sim, agentId, sup, session, submitted, opened, touched };
+}
+
+describe("AgentSupervisor", () => {
+  it("agent.start 开会话、发简报、事件转成去重编号的 ingest 命令", async () => {
+    const { sim, agentId, sup, session, submitted, opened, touched } = setup();
+    const eff = sim.one("agent.start");
+    const res = await sup.handlers()["agent.start"](eff as never, { attempt: 1, signal: new AbortController().signal });
+    expect(res).toEqual({ nativeThreadId: "thr-1", processId: "prc_1", headCommit: "head1" });
+    expect(session.turns[0]!.text).toBe("做事");
+    expect(opened[0]!.mcpServers[0]!.bearerToken).toBe("tok");
+    expect(opened[0]!.denyRead).toEqual(["/secret"]);
+    expect(opened[0]!.env).toEqual({});
+    session.emit({ type: "turn.updated", turnId: "agt_x", status: "running", nativeTurnId: "n1" }, 7);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(submitted[0]!.commandId).toBe(`cmd:ing:${agentId}:1:7`);
+    expect(touched).toContain(agentId);
+  });
+
+  it("超长输出存成文件，事件里只留最后一部分", async () => {
+    const { sim, sup, session, submitted } = setup();
+    await sup.handlers()["agent.start"](sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
+    const big = "x".repeat(20_000) + "END";
+    session.emit(
+      {
+        type: "item.updated",
+        turnId: null,
+        item: { id: "itm:codex:a:1", nativeId: "1", type: "command", status: "completed", text: null, command: "ls", cwd: null, exitCode: 0, output: big, files: null, requestId: null },
+      },
+      1,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const ev = (submitted[0]!.body as { payload: { event: { item: { output: string; outputFile: string } } } }).payload.event;
+    expect(ev.item.output.length).toBe(8192);
+    expect(ev.item.output.endsWith("END")).toBe(true);
+    expect(readFileSync(ev.item.outputFile, "utf8")).toBe(big);
+  });
+
+  it("进程不在时 agent.send 以 no_session 失败，不重试", async () => {
+    const { sup } = setup();
+    await expect(
+      sup.handlers()["agent.send"]({ body: { type: "agent.send", payload: { agentId: "ag_x", turnId: "t", text: "hi", outboxIds: [] } } } as never, {
+        attempt: 1,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ failureKind: "no_session" });
+  });
+});

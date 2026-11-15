@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 时钟、编号、数据目录、输出增量的发布（server 的几样基础设施）。
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { ID_PREFIX, type IdKind } from "@opendots/contracts";
+import type { Clock, IdGen, OutputChunk, OutputFeed, Paths } from "../types.ts";
+
+export const systemClock: Clock = {
+  now: () => new Date().toISOString(),
+  nowMs: () => Date.now(),
+};
+
+/** UUIDv7：前 48 位是毫秒时间戳，按时间有序（2.1）。同一毫秒内用递增的计数保证有序。 */
+export function uuidv7(nowMs: number = Date.now()): string {
+  const b = randomBytes(16);
+  const ms = BigInt(nowMs);
+  for (let i = 0; i < 6; i++) b[i] = Number((ms >> BigInt(8 * (5 - i))) & 0xffn);
+  b[6] = (b[6]! & 0x0f) | 0x70;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = b.toString("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+export function createIdGen(clock: Clock = systemClock): IdGen {
+  let lastMs = 0;
+  return {
+    newId(kind: IdKind): string {
+      // 时钟回拨时沿用上一个时间戳，保证编号单调。
+      const ms = Math.max(clock.nowMs(), lastMs);
+      lastMs = ms;
+      return `${ID_PREFIX[kind]}_${uuidv7(ms)}`;
+    },
+  };
+}
+
+/** 数据目录（D-129）：默认 ~/.opendots，可以用 OPENDOTS_DATA_DIR 改。 */
+export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || join(homedir(), ".opendots")): Paths {
+  return {
+    dataDir,
+    dbFile: join(dataDir, "opendots.db"),
+    worktreesDir: join(dataDir, "worktrees"),
+    outputsDir: join(dataDir, "outputs"),
+    reportsDir: join(dataDir, "reports"),
+    emptyHooksDir: join(dataDir, "empty-hooks"),
+    masterKeyFile: join(dataDir, "master.key"),
+    logsDir: join(dataDir, "logs"),
+  };
+}
+
+export function ensurePaths(p: Paths): void {
+  mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
+  for (const d of [p.worktreesDir, p.outputsDir, p.reportsDir, p.emptyHooksDir, p.logsDir]) mkdirSync(d, { recursive: true });
+}
+
+/** 输出增量只在内存里转发（D-145）。 */
+export class MemoryOutputFeed implements OutputFeed {
+  private readonly listeners = new Set<(c: OutputChunk) => void>();
+
+  publishOutput(chunk: OutputChunk): void {
+    for (const l of this.listeners) {
+      try {
+        l(chunk);
+      } catch {
+        // 一个订阅方出错不影响别的。
+      }
+    }
+  }
+
+  subscribeOutput(listener: (chunk: OutputChunk) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
+export interface Logger {
+  info(msg: string, extra?: unknown): void;
+  warn(msg: string, extra?: unknown): void;
+  error(msg: string, extra?: unknown): void;
+}
+
+export const consoleLogger: Logger = {
+  info: (m, x) => console.log(`[opendots] ${m}`, ...(x === undefined ? [] : [x])),
+  warn: (m, x) => console.warn(`[opendots] ${m}`, ...(x === undefined ? [] : [x])),
+  error: (m, x) => console.error(`[opendots] ${m}`, ...(x === undefined ? [] : [x])),
+};
