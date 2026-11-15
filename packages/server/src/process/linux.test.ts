@@ -41,7 +41,7 @@ function makePaths(dataDir: string): Paths {
     outputsDir: path.join(dataDir, "outputs"),
     reportsDir: path.join(dataDir, "reports"),
     emptyHooksDir: path.join(dataDir, "hooks"),
-    masterKeyFile: path.join(dataDir, "master.key"),
+    masterKeyFile: path.join(dataDir, "..", `${path.basename(dataDir)}-master.key`),
     logsDir: path.join(dataDir, "logs"),
     tmpDir: path.join(dataDir, "tmp"),
   };

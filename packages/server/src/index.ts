@@ -4,5 +4,6 @@ export { createOpenDots, VERSION, type OpenDots, type OpenDotsOptions } from "./
 export { resolvePaths, systemClock, consoleLogger, type Logger } from "./runtime/basics.ts";
 export type { Clock, Paths } from "./types.ts";
 export { codexBaseEnv } from "./runtime/env.ts";
+export { defaultMasterKeyFile, legacyMasterKeyFile, MasterKeyConflictError } from "./runtime/master-key.ts";
 export type { Scheduler } from "./executor/index.ts";
 export type { PlatformProcessManager, ProcessManagerDeps } from "./process/index.ts";

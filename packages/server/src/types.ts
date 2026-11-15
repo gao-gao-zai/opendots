@@ -55,7 +55,7 @@ export interface ReadStore extends StateView {
   items(agentId: string, after: number, limit: number): Item[];
 }
 
-/** 数据目录下的固定位置。 */
+/** 数据目录下的固定位置，加上单独存放的主密钥文件。 */
 export interface Paths {
   dataDir: string;
   dbFile: string;
@@ -66,6 +66,7 @@ export interface Paths {
   reportsDir: string;
   /** git 加固用的空 hooks 目录（6.7）。 */
   emptyHooksDir: string;
+  /** 主密钥文件：不在数据目录里（D-78 第 2 点），位置由调用方给定。 */
   masterKeyFile: string;
   logsDir: string;
   /** 私有临时目录（D-170）：agents/<Agent 编号>、runs/<运行编号>-<序号>。 */

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 命令行入口：node packages/server/src/main.ts
 // 数据目录取 OPENDOTS_DATA_DIR（默认 ~/.opendots，D-129），端口取 OPENDOTS_PORT（默认 7787）。
+// 主密钥文件取 OPENDOTS_MASTER_KEY_FILE，默认放在系统的配置目录里，和数据目录分开（D-78 第 2 点）。
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createOpenDots } from "./app.ts";
 import { resolvePaths } from "./runtime/basics.ts";
+import { defaultMasterKeyFile } from "./runtime/master-key.ts";
 
 const DEFAULT_PORT = 7787;
 
@@ -21,14 +23,15 @@ function portFromEnv(): number {
 }
 
 async function main(): Promise<void> {
-  const paths = resolvePaths();
+  const paths = resolvePaths(undefined, defaultMasterKeyFile());
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
   const staticDir = existsSync(webDist) ? webDist : null;
-  const app = createOpenDots({ dataDir: paths.dataDir, port: portFromEnv(), staticDir });
+  const app = createOpenDots({ dataDir: paths.dataDir, masterKeyFile: paths.masterKeyFile, port: portFromEnv(), staticDir });
   await app.start();
   const port = app.http?.port ?? null;
   console.log(`OpenDots ${process.env.npm_package_version ?? "0.1.0"} 已启动：http://127.0.0.1:${port}`);
   console.log(`数据目录：${app.paths.dataDir}`);
+  console.log(`主密钥文件：${app.paths.masterKeyFile}`);
   if (!staticDir) console.log("还没有构建网页：先运行 pnpm build:web。");
 
   // 配对链接只打印在终端里，不写进日志（7.4）。还没有配对过的，启动时直接给一个。

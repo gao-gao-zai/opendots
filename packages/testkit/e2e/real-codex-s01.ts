@@ -82,6 +82,8 @@ const env = hostEnv();
 const model = new FauxDotModel();
 const app = createOpenDots({
   dataDir,
+  // 主密钥也放在临时目录里（数据目录外面），不碰真的 ~/.config。
+  masterKeyFile: join(root, "keys", "master.key"),
   port: null,
   hostEnv: env,
   logger: { info: (m, d) => log("info", m, d), warn: (m, d) => log("warn", m, d), error: (m, d) => log("error", m, d) },

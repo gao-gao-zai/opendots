@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type {
   AgentDriver,
   AgentEvent,
@@ -94,7 +94,7 @@ function setup() {
       store: sim.state as unknown as ReadStore,
       sink,
       clock: { now: () => sim.now, nowMs: () => Date.parse(sim.now) },
-      paths: resolvePaths(dataDir),
+      paths: resolvePaths(dataDir, join(dataDir, "..", `${basename(dataDir)}-master.key`)),
       output: new MemoryOutputFeed(),
       activity: { touch: (id) => touched.push(id), lastActivity: () => null },
       mcp: { url: () => "http://127.0.0.1:1/mcp", issueToken: () => "tok", revokeAgent() {} },
