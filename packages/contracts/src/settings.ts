@@ -13,7 +13,7 @@ export const ProviderConfig = z.object({
 export type ProviderConfig = z.infer<typeof ProviderConfig>;
 
 export const Settings = z.object({
-  maxConcurrentAgents: z.number().int().positive().default(4),
+  maxConcurrentAgents: z.number().int().positive().default(6),
   runaway: z
     .object({
       toolCallsPerBatch: z.number().int().positive().default(30),

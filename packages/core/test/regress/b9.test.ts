@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from "vitest";
 import { setup, spawn, boot, endTurn, report, worktree } from "./helpers.ts";
 
