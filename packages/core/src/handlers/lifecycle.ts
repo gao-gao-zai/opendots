@@ -318,7 +318,7 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
     }
     const cr = f.checkRunId ? d.get("checkRuns", f.checkRunId) : null;
     if (cr) {
-      const lines = cr.results.map((r) => `- ${r.name}：${r.status}${r.exitCode !== null ? `（退出码 ${r.exitCode}）` : ""}，${Math.round(r.durationMs / 1000)} 秒`);
+      const lines = cr.results.map((r) => `- ${r.name}：${r.status}${r.exitCode !== null ? `（退出码 ${r.exitCode}）` : ""}，${r.durationMs < 1000 ? "不到 1 秒" : `${Math.round(r.durationMs / 1000)} 秒`}`);
       const failed = cr.results.filter((r) => r.status !== "passed" && r.status !== "skipped");
       const tails = failed.map((r) => `【${r.name} 输出末尾】\n${clip(r.outputTail, 3000)}`);
       deliverToAgentDot(d, a, "check_result", "platform", [`项目检查：${cr.status}`, ...lines, ...tails].join("\n"), { turn: turn.id, check: cr.id });

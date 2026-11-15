@@ -366,4 +366,38 @@ describe.skipIf(!isLinux).each(strategies)("Linux 进程管理器：%s", (strate
     expect(alive(pid)).toBe(false);
     expect((await p).code).toBe(null);
   });
+
+  it.runIf(strategy !== "pgroup")("releaseInstance：进程都结束后收掉本实例的空容器；还有进程时不动", async () => {
+    // 用单独的数据目录（单独的实例），不影响这一组别的用例。
+    const own = await mkdtemp(path.join(tmpdir(), "odpm-rel-"));
+    try {
+      const pm = createProcessManager({
+        sink,
+        ids: { newId: (k) => (k === "process" ? `prc_${randomUUID()}` : `x_${randomUUID()}`) },
+        clock: { now: () => new Date().toISOString(), nowMs: () => Date.now() },
+        platform: "linux",
+        paths: makePaths(own),
+        logger: { warn: () => {}, error: (m, meta) => console.error(m, meta) },
+        linux: { force: strategy },
+      });
+      const child = await pm.spawn(spec(["-c", "exec sleep 311"], { cwd: own }));
+      const container = sink.commands.find((c) => c.commandId === `cmd:proc:${child.processId}:started`)!;
+      if (container.body.type !== "process.started") throw new Error();
+      const scopeDir = container.body.payload.container.slice("cgroup:".length);
+      // systemd：…/opendots-K.slice/opendots-K-prc_….scope；自建：…/opendots-K/prc_…
+      const instanceDir = path.posix.dirname(scopeDir);
+      expect(path.posix.basename(instanceDir)).toMatch(new RegExp(`^opendots-${instanceKey(own)}(\\.slice)?$`));
+
+      // 还有进程：不动。
+      await pm.releaseInstance?.();
+      expect(existsSync(instanceDir)).toBe(true);
+      expect(alive(child.pid)).toBe(true);
+
+      await pm.terminate(child.processId, "stop");
+      await pm.releaseInstance?.();
+      expect(existsSync(instanceDir)).toBe(false);
+    } finally {
+      await rm(own, { recursive: true, force: true });
+    }
+  });
 });

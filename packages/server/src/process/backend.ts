@@ -47,6 +47,11 @@ export interface Backend {
   /** 清掉本实例目录下没有记录的容器（只有 Linux 的 cgroup 方案做得到）。 */
   cleanupOrphans(): Promise<void>;
   cleanupPlatform(): Promise<void>;
+  /**
+   * 正常关闭时，所有进程都结束之后，收掉本实例自己的空容器（Linux：systemd 的实例 slice 或自建的实例目录）。
+   * 里面还有进程就不动。下次启动时会重新建。
+   */
+  releaseInstance?(): Promise<void>;
 }
 
 /** 读第一行（不含换行）。流结束还没读到换行就返回 null；rest 是这一行之后已经读到的字节。 */

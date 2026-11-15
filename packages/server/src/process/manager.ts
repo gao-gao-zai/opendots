@@ -347,6 +347,9 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     cleanupLeftovers,
     runPlatform,
     cleanupPlatformContainer: () => backend.cleanupPlatform(),
+    releaseInstance: async () => {
+      await backend.releaseInstance?.();
+    },
     strategy: () => backend.strategy(),
   };
 }

@@ -3,6 +3,7 @@
 // 优先 systemd-run --scope（root 用系统的 systemd，否则 --user）；不行就在本进程所在的 cgroup 下自建子树；
 // 都不行才退回到进程组，并打一条警告。
 // 进程先由一个 sh 包装进入 cgroup、经 fd 3 报告所在的 cgroup，再 exec 成真正的命令，所以真正的命令一开始就在容器里。
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -362,6 +363,26 @@ export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
       else if (mode.kind === "cgroup") {
         const dir = path.posix.join(mode.baseDir, "platform");
         await cgroupTerminate(dir, { remove: true, onSlow: onSlow(dir) });
+      }
+    },
+    async releaseInstance() {
+      // 没探测过就没建过容器。
+      if (!modePromise) return;
+      const mode = await getMode();
+      if (mode.kind === "systemd") {
+        // 实例的 slice（平台 git 的 slice 在它下面）是 systemd-run 按名字建的，不收的话每个数据目录都留一个。
+        if (!mode.sliceDir || (await cgroupPopulated(mode.sliceDir))) return;
+        const ctl = await firstExisting(["/usr/bin/systemctl", "/bin/systemctl"]);
+        if (!ctl) return;
+        await new Promise<void>((resolve) => {
+          execFile(ctl, [...(mode.user ? ["--user"] : []), "stop", mode.slice], { env: { ...mode.busEnv, PATH: "/usr/bin:/bin" }, timeout: 10_000 }, (err) => {
+            if (err) logger?.info?.("收掉实例的 slice 失败", { slice: mode.slice, error: String(err) });
+            resolve();
+          });
+        });
+      } else if (mode.kind === "cgroup") {
+        if (await cgroupPopulated(mode.baseDir)) return;
+        await cgroupRemove(mode.baseDir).catch((e: unknown) => logger?.info?.("删掉实例的 cgroup 目录失败", { dir: mode.baseDir, error: String(e) }));
       }
     },
   };

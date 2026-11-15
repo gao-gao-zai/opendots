@@ -3,5 +3,6 @@
 export { createOpenDots, VERSION, type OpenDots, type OpenDotsOptions } from "./app.ts";
 export { resolvePaths, systemClock, consoleLogger, type Logger } from "./runtime/basics.ts";
 export type { Clock, Paths } from "./types.ts";
+export { codexBaseEnv } from "./runtime/env.ts";
 export type { Scheduler } from "./executor/index.ts";
 export type { PlatformProcessManager, ProcessManagerDeps } from "./process/index.ts";

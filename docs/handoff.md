@@ -74,7 +74,7 @@ Claude 独立进程和 ACP 相关的验证放到里程碑 4。
 
 ### 3.5 正式写代码（第一版已完成）
 
-按 m1-spec 第 10 节的顺序做的：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成。决策函数由上下文全新的审查 Agent 做了对抗审查，找到 15 个问题，都已修好，每个都有回归测试（`packages/core/test/regress`）。9.4 的 32 个场景都写成了场景测试（`packages/testkit/test`），真的数据库、执行器、git、进程管理器、MCP 服务和 DotRuntime，只换掉 Codex 和 Dot 的模型；项目检查和初始化在真的 `codex sandbox` 里跑。场景测试又找到 11 个问题，已修好，见 `docs/m1-impl-notes.md` 第 4 节。
+按 m1-spec 第 10 节的顺序做的：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成。决策函数由上下文全新的审查 Agent 做了对抗审查，找到 15 个问题，都已修好，每个都有回归测试（`packages/core/test/regress`）。9.4 的 32 个场景都写成了场景测试（`packages/testkit/test`），真的数据库、执行器、git、进程管理器、MCP 服务和 DotRuntime，只换掉 Codex 和 Dot 的模型；项目检查和初始化在真的 `codex sandbox` 里跑。场景测试又找到 11 个问题，已修好，见 `docs/m1-impl-notes.md` 第 4 节。之后用真的 Codex 跑了一次场景 1 的端到端验收（经用户同意，会调用模型），全部通过，又找到 1 个问题，已修好。
 
 **怎么跑：**
 
@@ -103,8 +103,8 @@ pnpm lint
 **还没做的：**
 
 - 打包分发（第 10 节第 4 步）和 Windows、macOS 上的实机运行：进程管理器的 Windows 部分（odjob）和 macOS 部分只做了单元测试。
-- 真实模型的验收：m1-spec 第 11 节里要用真实模型确认的几项（app-server 里拒绝读取是否生效、前缀缓存命中率等）。这些会调用模型，要先征得用户同意。
-- `docs/m1-impl-notes.md` 里标了"建议改契约"的几处，等用户确认。
+- 真实模型的验收：场景 1 用真的 Codex 跑过一次，全部通过，还找到并修好一个问题（`docs/m1-impl-notes.md` 第 4 节）。第 11 节里其余要用真实模型确认的几项（app-server 里拒绝读取是否生效、Dot 用真实模型、前缀缓存命中率等）还没做。这些会调用模型，每次都要先征得用户同意；脚本 `packages/testkit/e2e/real-codex-s01.ts` 可以照着扩展。
+- `docs/m1-impl-notes.md` 第 5 节列的几件事等用户确认，其中第 1 条（沙箱能写整个 `/tmp`）比较要紧。
 
 ## 4. 不可违反的原则
 

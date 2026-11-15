@@ -384,6 +384,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
         await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
       }
       await processes.cleanupPlatformContainer().catch(() => {});
+      await processes.releaseInstance?.().catch(() => {});
       await mcp.stop().catch(() => {});
       await bus.idle();
       db.close();

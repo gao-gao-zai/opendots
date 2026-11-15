@@ -130,6 +130,36 @@ test("场景 26：空闲 10 分钟后进程关闭；再发消息时先恢复同�
   expect(sc.get("agents", a).generation).toBe(first.input.generation + 1);
 });
 
+test("场景 26：这一轮跑了项目检查：检查进程正常退出不算 Agent 的进程退出，会话照常留着，空闲 10 分钟后才关闭", async () => {
+  // 真 Codex 端到端验收发现的问题：检查进程登记在 Agent 名下，正常退出被当成 Agent 的进程意外退出，
+  // 会话被标为没加载，空闲关闭就不会发生，下次发消息还要多换一次代次、恢复一次会话。
+  const { sc, ws } = await setup();
+  await sc.approveCommand("check", "test", "true");
+  const a = await spawn(sc, ws, "带检查的", "workspace_write", false);
+  await sc.until("检查跑完、这一轮结束", () => status(sc, a) === "completed" && sc.find("checkRuns", { agentId: a, status: "passed" }).length === 1);
+  const first = sc.codex.session(a)!;
+
+  // 检查进程挂在检查运行名下（带着 Agent 编号，停止 Agent 时一起结束），不算 Agent 自己的进程。
+  const checkProc = sc.find("processes").find((p) => p.agentId === a && p.ownerKind !== "agent");
+  expect(checkProc).toMatchObject({ ownerKind: "check_run", status: "exited", exitCode: 0 });
+  const agentProc = sc.one("processes", { agentId: a, ownerKind: "agent" });
+  expect(agentProc.status).toBe("running");
+  const agent = sc.get("agents", a);
+  expect(agent.sessionLoaded).toBe(true);
+  expect(agent.idleSince).not.toBeNull();
+  expect(agent.finishing?.followupSkippedReason ?? null).toBeNull();
+
+  // 空闲 10 分钟后照常关闭。
+  await step(sc, 11 * 60_000);
+  await sc.until("进程关闭", () => !sc.get("agents", a).sessionLoaded && sc.get("processes", agentProc.id).status === "exited");
+  expect(sc.get("processes", agentProc.id).terminateReason).toBe("idle_close");
+
+  // 再发消息：恢复同一个会话，只换一次代次。
+  await sc.run("user", { type: "agent.message.send", payload: { agentId: a, text: "再看一眼", mode: "queue", from: "user" } });
+  await sc.until("第二轮结束", () => sc.find("agentTurns", { agentId: a, status: "completed" }).length === 2);
+  expect(sc.get("agents", a).generation).toBe(first.input.generation + 1);
+});
+
 /** 看门狗每 30 秒看一次：按看门狗的间隔一步一步推进时间（一次推很久只会触发一次检查）。 */
 async function step(sc: Scenario, ms: number): Promise<void> {
   for (let t = 0; t < ms; t += 30_000) await sc.advance(Math.min(30_000, ms - t));

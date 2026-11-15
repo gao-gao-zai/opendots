@@ -133,7 +133,10 @@ export interface RunChecksInput extends SandboxContext {
   checkRunId: string;
   agentId: string | null;
   generation?: number;
-  /** 默认：有 Agent 时挂在 Agent 名下（4.5），否则挂在这次检查运行名下。 */
+  /**
+   * 默认挂在这次检查运行名下，带上 Agent 编号（4.5）：停止 Agent 时按 Agent 编号一起结束（terminateOwner），
+   * 但检查进程正常退出不算 Agent 自己的进程退出（不能当成 Codex 进程意外退出）。
+   */
   owner?: { kind: ProcessOwnerKind; id: string };
   /** 已知的检查产物：判断"工作区干净"时不算（6.4）。 */
   knownArtifacts?: readonly string[];
@@ -155,7 +158,7 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
   const repo = input.git.repo(input.workspacePath);
   const before = new Set(await untrackedFiles(repo));
   const tree = await cleanTree(repo, input.knownArtifacts ?? []).catch(() => null);
-  const owner = input.owner ?? (input.agentId ? { kind: "agent" as const, id: input.agentId } : { kind: "check_run" as const, id: input.checkRunId });
+  const owner = input.owner ?? { kind: "check_run" as const, id: input.checkRunId };
   const results = await runList({
     ...input,
     cwd: input.workspacePath,

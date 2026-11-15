@@ -56,6 +56,8 @@ export interface PlatformProcessManager extends ProcessManager {
   runPlatform(file: string, args: string[], opts: RunPlatformOptions): Promise<PlatformRunResult>;
   /** 结束平台容器里的所有进程（5.8 第 1 步）。 */
   cleanupPlatformContainer(): Promise<void>;
+  /** 正常关闭的最后一步：收掉本实例自己的空容器（见 Backend.releaseInstance）。 */
+  releaseInstance?(): Promise<void>;
   /** 实际用的隔离方式，给日志和系统状态看。 */
   strategy(): Promise<string>;
 }
