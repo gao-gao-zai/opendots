@@ -11,6 +11,7 @@ import type { Collection, Entities } from "@opendots/core";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
 import { FauxDotModel } from "./faux-dot.ts";
+import { ManualClock } from "./manual-clock.ts";
 
 type Row<C extends Collection> = Entities[C];
 
@@ -29,6 +30,8 @@ export interface ScenarioOptions {
   http?: boolean;
   /** 项目目录里的初始文件。 */
   files?: Record<string, string>;
+  /** 时钟：默认手动推进的时钟（ManualClock）；"real" 用真实时间。 */
+  clock?: ManualClock | "real";
   /** 传给 createOpenDots 的其他选项。 */
   app?: Partial<OpenDotsOptions>;
 }
@@ -82,6 +85,8 @@ export class Scenario {
   readonly app: OpenDots;
   readonly codex: FakeCodex;
   readonly model: FauxDotModel;
+  /** 手动时钟；用真实时间时为 null。 */
+  readonly clock: ManualClock | null;
   readonly dataDir: string;
   readonly repo: string;
   readonly root: string;
@@ -91,10 +96,11 @@ export class Scenario {
   ownsRoot: boolean;
   private closed = false;
 
-  private constructor(app: OpenDots, codex: FakeCodex, model: FauxDotModel, root: string, dataDir: string, repo: string, ownsRoot: boolean) {
+  private constructor(app: OpenDots, codex: FakeCodex, model: FauxDotModel, clock: ManualClock | null, root: string, dataDir: string, repo: string, ownsRoot: boolean) {
     this.app = app;
     this.codex = codex;
     this.model = model;
+    this.clock = clock;
     this.root = root;
     this.dataDir = dataDir;
     this.repo = repo;
@@ -107,6 +113,7 @@ export class Scenario {
     const dataDir = opts.dataDir ?? join(root, "data");
     const repo = opts.repo ?? makeRepo(join(root, "repo"), opts.files);
     const model = opts.model ?? new FauxDotModel();
+    const clock = opts.clock === "real" ? null : (opts.clock ?? new ManualClock());
     let codex: FakeCodex | null = null;
     const app = createOpenDots({
       dataDir,
@@ -117,11 +124,12 @@ export class Scenario {
         codex = new FakeCodex({ processManager: pm, ...(opts.script ? { script: opts.script } : {}), ...opts.fakeCodex });
         return codex;
       },
-      dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0] },
-      executor: { backoff: () => 0 },
+      dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0], ...(clock ? { timers: clock } : {}) },
+      executor: { backoff: () => 0, ...(clock ? { scheduler: clock } : {}) },
+      ...(clock ? { clock, watchdog: { scheduler: clock } } : {}),
       ...opts.app,
     });
-    const s = new Scenario(app, codex!, model, root, dataDir, repo, ownsRoot);
+    const s = new Scenario(app, codex!, model, clock, root, dataDir, repo, ownsRoot);
     await app.start();
     if (!opts.bare && !opts.dataDir) await s.setupProjectAndDot();
     else {
@@ -200,6 +208,7 @@ export class Scenario {
     let stable = 0;
     for (let i = 0; i < maxRounds; i++) {
       const before = this.app.store.lastSequence();
+      this.clock?.runDue();
       await this.codex.idle();
       await this.app.bus.idle();
       await this.app.executor.drain();
@@ -212,6 +221,14 @@ export class Scenario {
       } else stable = 0;
     }
     throw new ScenarioError("系统一直没有停下来");
+  }
+
+  /** 时间往前推（手动时钟），触发到点的定时器，再 settle。 */
+  async advance(ms: number): Promise<void> {
+    if (!this.clock) throw new ScenarioError("用的是真实时钟，不能推进时间");
+    await this.settle();
+    this.clock.advance(ms);
+    await this.settle();
   }
 
   /** 先 settle，再断言条件成立。条件不成立时把最近的事件带进错误信息，方便排查。 */
@@ -241,14 +258,16 @@ export class Scenario {
   // ---------- 重启 ----------
 
   /** 关掉整个服务再对同一个数据目录重新启动。crash 为 true 时不走正常退出（5.8）。 */
-  async restart(opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel } = {}): Promise<Scenario> {
+  async restart(opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel; fakeCodex?: ScenarioOptions["fakeCodex"] } = {}): Promise<Scenario> {
     await this.app.stop({ crash: opts.crash ?? false });
     this.closed = true;
     const next = await Scenario.create({
       dataDir: this.dataDir,
       repo: this.repo,
       model: opts.model ?? this.model,
+      clock: this.clock ?? "real",
       ...(opts.script ? { script: opts.script } : {}),
+      ...(opts.fakeCodex ? { fakeCodex: opts.fakeCodex } : {}),
     });
     next.ownsRoot = this.ownsRoot;
     return next;

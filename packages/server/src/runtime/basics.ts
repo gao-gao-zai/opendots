@@ -12,12 +12,16 @@ export const systemClock: Clock = {
   nowMs: () => Date.now(),
 };
 
-/** UUIDv7：前 48 位是毫秒时间戳，按时间有序（2.1）。同一毫秒内用递增的计数保证有序。 */
-export function uuidv7(nowMs: number = Date.now()): string {
+/** UUIDv7：前 48 位是毫秒时间戳，按时间有序（2.1）。同一毫秒内用递增的计数（rand_a 的 12 位）保证有序。 */
+export function uuidv7(nowMs: number = Date.now(), seq: number | null = null): string {
   const b = randomBytes(16);
   const ms = BigInt(nowMs);
   for (let i = 0; i < 6; i++) b[i] = Number((ms >> BigInt(8 * (5 - i))) & 0xffn);
-  b[6] = (b[6]! & 0x0f) | 0x70;
+  if (seq === null) b[6] = (b[6]! & 0x0f) | 0x70;
+  else {
+    b[6] = 0x70 | ((seq >> 8) & 0x0f);
+    b[7] = seq & 0xff;
+  }
   b[8] = (b[8]! & 0x3f) | 0x80;
   const h = b.toString("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
@@ -25,12 +29,20 @@ export function uuidv7(nowMs: number = Date.now()): string {
 
 export function createIdGen(clock: Clock = systemClock): IdGen {
   let lastMs = 0;
+  let seq = 0;
   return {
     newId(kind: IdKind): string {
-      // 时钟回拨时沿用上一个时间戳，保证编号单调。
-      const ms = Math.max(clock.nowMs(), lastMs);
+      // 时钟回拨时沿用上一个时间戳，保证编号单调；同一毫秒内计数递增，用完了借下一毫秒。
+      let ms = Math.max(clock.nowMs(), lastMs);
+      if (ms === lastMs) {
+        seq += 1;
+        if (seq > 0xfff) {
+          ms += 1;
+          seq = 0;
+        }
+      } else seq = 0;
       lastMs = ms;
-      return `${ID_PREFIX[kind]}_${uuidv7(ms)}`;
+      return `${ID_PREFIX[kind]}_${uuidv7(ms, seq)}`;
     },
   };
 }
