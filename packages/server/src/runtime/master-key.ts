@@ -107,6 +107,59 @@ export class MasterKeyConflictError extends Error {
   }
 }
 
+/**
+ * 数据库里已经有加密保存的密钥，主密钥文件却不存在：新建一把主密钥解不开它们（脱敏时也认不出这些值），所以拒绝启动。
+ * 默认位置按数据目录区分，移动过数据目录、换了路径写法时最容易遇到：原来那把还在原来的位置。
+ */
+export class MasterKeyMissingError extends Error {
+  constructor(keyFile: string, storedSecrets: number, candidates: readonly string[]) {
+    super(
+      `主密钥文件 ${keyFile} 不存在，但数据库里已经加密保存了 ${storedSecrets} 个密钥。新建主密钥会让它们再也解不开，OpenDots 拒绝启动，什么都没有改。` +
+        `主密钥的默认位置按数据目录区分：如果移动过数据目录（或者换了个路径写法），原来的主密钥还在原来那个数据目录对应的位置。` +
+        (candidates.length > 0 ? `配置目录里现有的主密钥文件：${candidates.join("、")}。` : "") +
+        `找到能解开这些密钥的那一份后，设环境变量 ${MASTER_KEY_ENV} 指向它（或者把它挪到 ${keyFile}）再启动。`,
+    );
+    this.name = "MasterKeyMissingError";
+  }
+}
+
+/** 配置目录里现有的主密钥文件（<配置目录>/master.key 和 keys/<编号>/master.key），只列路径、不读内容，给报错当线索。 */
+export function existingMasterKeyFiles(configDir: string): string[] {
+  const found: string[] = [];
+  const isFile = (f: string) => {
+    try {
+      return statSync(f).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const top = join(configDir, "master.key");
+  if (isFile(top)) found.push(top);
+  let ids: string[] = [];
+  try {
+    ids = readdirSync(join(configDir, "keys")).sort();
+  } catch {
+    // 没有 keys/ 子目录
+  }
+  for (const id of ids) {
+    const f = join(configDir, "keys", id, "master.key");
+    if (isFile(f)) found.push(f);
+  }
+  return found;
+}
+
+/** 启动时、建密钥库之前调用：主密钥文件不存在而库里已有密文时抛 MasterKeyMissingError。 */
+export function assertMasterKeyPresent(input: { keyFile: string; storedSecrets: number; configDir: string }): void {
+  if (input.storedSecrets <= 0) return;
+  try {
+    statSync(input.keyFile);
+    return;
+  } catch (e) {
+    if (errCode(e) !== "ENOENT") return; // 读得到读不到交给 loadOrCreateMasterKey 报
+  }
+  throw new MasterKeyMissingError(input.keyFile, input.storedSecrets, existingMasterKeyFiles(input.configDir));
+}
+
 function errCode(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException).code;
 }

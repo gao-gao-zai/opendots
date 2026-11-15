@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createOpenDots } from "../app.ts";
+import { createOpenDots, type OpenDotsOptions } from "../app.ts";
 import { resolvePaths } from "./basics.ts";
 import { denyReadPaths } from "./env.ts";
 import {
@@ -13,6 +13,7 @@ import {
   isInsideDir,
   legacyMasterKeyFile,
   MasterKeyConflictError,
+  MasterKeyMissingError,
   migrateLegacyMasterKey,
   prepareMasterKeyFile,
 } from "./master-key.ts";
@@ -339,6 +340,42 @@ describe("从数据目录搬主密钥", () => {
     logs.length = 0;
     expect(prepareMasterKeyFile({ dataDir: s.dataDir, masterKeyFile: join(s.dataDir, "keys", "k") }, logger)).toBe("none");
     expect(logs[0]).toMatch(/^warn 主密钥文件在数据目录里/);
+  });
+
+  it("库里已有密文、主密钥文件却不见了（比如移动过数据目录，默认位置跟着变了）：不悄悄新建主密钥，拒绝启动", async () => {
+    const s = setup();
+    const quiet = { info() {}, warn() {}, error() {} };
+    const cfg = join(s.keyFile, "..", "..");
+    // 配置目录指到临时目录（只有 Linux 用 XDG_CONFIG_HOME），报错里列出现有的主密钥文件
+    const opts: OpenDotsOptions = { dataDir: s.dataDir, masterKeyFile: s.keyFile, port: null, logger: quiet, watchdog: false, createDriver: () => ({}) as never, hostEnv: { XDG_CONFIG_HOME: cfg } };
+    const app = createOpenDots(opts);
+    await app.run("user", { type: "secret.put", payload: { name: "DEMO_TOKEN", ...app.vault.encrypt("demo-value") } });
+    await app.stop();
+    const moved = join(cfg, "opendots", "keys", "0123456789abcdef", "master.key");
+    let err: unknown = null;
+    try {
+      createOpenDots({ ...opts, masterKeyFile: moved });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MasterKeyMissingError);
+    const msg = (err as Error).message;
+    expect(msg).toContain(moved);
+    expect(msg).toContain("OPENDOTS_MASTER_KEY_FILE");
+    if (process.platform === "linux") expect(msg).toContain(s.keyFile);
+    expect(existsSync(moved)).toBe(false);
+    // 原来的主密钥没动，指回去照样能解开；实例锁也放开了
+    const again = createOpenDots(opts);
+    expect(again.vault.reveal("DEMO_TOKEN")).toBe("demo-value");
+    await again.stop();
+  });
+
+  it("库里没有密文时，主密钥文件不存在就照常新建", async () => {
+    const s = setup();
+    const quiet = { info() {}, warn() {}, error() {} };
+    const app = createOpenDots({ dataDir: s.dataDir, masterKeyFile: s.keyFile, port: null, logger: quiet, watchdog: false, createDriver: () => ({}) as never });
+    expect(existsSync(s.keyFile)).toBe(true);
+    await app.stop();
   });
 
   it("createOpenDots 启动前就搬好；冲突时拒绝启动", async () => {

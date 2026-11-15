@@ -35,7 +35,7 @@ import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
-import { prepareMasterKeyFile } from "./runtime/master-key.ts";
+import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
 import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
@@ -144,6 +144,17 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const db = openDatabase(paths.dbFile);
   ensureProjections(db);
+  // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
+  try {
+    assertMasterKeyPresent({
+      keyFile: paths.masterKeyFile,
+      storedSecrets: db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0,
+      configDir: masterKeyConfigDir({ env: hostEnv, platform, home: homedir() }),
+    });
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   const store = new SqliteStore(db);
   const effectStore = new SqliteEffectStore(db.raw);
   const output = new MemoryOutputFeed();

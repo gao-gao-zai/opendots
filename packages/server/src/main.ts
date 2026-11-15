@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
 import { resolvePaths } from "./runtime/basics.ts";
-import { defaultDataDir, defaultMasterKeyFile, MasterKeyConflictError } from "./runtime/master-key.ts";
+import { defaultDataDir, defaultMasterKeyFile, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
 import { installCrashHandlers } from "./runtime/crash-log.ts";
 import { createFileLogger } from "./runtime/file-logger.ts";
 import { InstanceLockedError } from "./runtime/instance-lock.ts";
@@ -27,9 +27,9 @@ function portFromEnv(): number {
   return n;
 }
 
-/** 已知的启动失败（数据目录被占用、自检没通过、主密钥冲突）：只打印原因，不打印调用栈。 */
+/** 已知的启动失败（数据目录被占用、自检没通过、主密钥冲突或不见了）：只打印原因，不打印调用栈。 */
 function startupFailure(e: unknown): string | null {
-  if (e instanceof InstanceLockedError || e instanceof StartupCheckError || e instanceof MasterKeyConflictError) return e.message;
+  if (e instanceof InstanceLockedError || e instanceof StartupCheckError || e instanceof MasterKeyConflictError || e instanceof MasterKeyMissingError) return e.message;
   return null;
 }
 
