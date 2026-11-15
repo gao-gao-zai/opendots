@@ -149,7 +149,7 @@ describe("applyCacheOps", () => {
       qc,
       stored({
         type: "system.updated",
-        payload: { codex: { version: "0.169.0", loggedIn: true, windowsSandbox: null, message: null }, updatedAt: "x" },
+        payload: { codex: { version: "0.169.0", loggedIn: true, models: [], windowsSandbox: null, message: null }, updatedAt: "x" },
       }),
     );
     expect(qc.getQueryData<SystemInfo>(qk.system())).toMatchObject({ version: "0.1.0", codex: { version: "0.169.0", loggedIn: true } });

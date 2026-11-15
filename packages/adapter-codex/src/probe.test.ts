@@ -159,7 +159,7 @@ describe("probeCodex", () => {
   it("Linux：版本、登录、分页的模型列表（去掉隐藏的），收尾时关掉 app-server", async () => {
     const f = fakeSpawn({});
     const r = await probeCodex(opts(f.spawn));
-    expect(r).toEqual({ version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null });
+    expect(r).toEqual({ version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null, versionMessage: null });
     expect(f.children.map((c) => c.args)).toEqual([["--version"], ["login", "status"], ["app-server"]]);
     const app = f.children[2];
     expect(app?.ended).toBe(true);
@@ -176,12 +176,14 @@ describe("probeCodex", () => {
     expect(r.loggedIn).toBe(false);
     expect(r.version).toBe("0.171.2");
     expect(r.message).toBe("Codex 0.171.2 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）；Codex 没有登录，请在终端里运行 codex login");
+    // 单独的版本提示，用来发 driver_version 通知
+    expect(r.versionMessage).toBe("Codex 0.171.2 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）");
   });
 
   it("找不到 codex：不再往下查", async () => {
     const f = fakeSpawn({ version: (c) => c.fail(Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" })) });
     const r = await probeCodex(opts(f.spawn));
-    expect(r).toEqual({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "找不到 codex，或者读不到它的版本" });
+    expect(r).toEqual({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "找不到 codex，或者读不到它的版本", versionMessage: null });
     expect(f.children).toHaveLength(1);
   });
 
@@ -238,5 +240,30 @@ describe("probeCodex", () => {
     const r = await driver.probe();
     expect(r.models).toEqual(["gpt-6-luna", "gpt-6-sol"]);
     expect(f.children.every((c) => c.command === "/opt/codex" && c.env.CODEX_HOME === "/data/codex-home")).toBe(true);
+  });
+
+  it("驱动的依赖可以是取值函数：每次 probe 时重新取（改了设置不用重启）", async () => {
+    const f = fakeSpawn({});
+    let binary = "/opt/codex-a";
+    let home: string | null = null;
+    let sandbox: "mxc" | "elevated" | null = null;
+    const driver = createCodexDriver({
+      processManager: { spawn: () => Promise.reject(new Error("不该启动")), terminate: () => Promise.resolve() },
+      codexBinary: () => binary,
+      codexHome: () => home,
+      platform: "win32",
+      windowsSandbox: () => sandbox,
+      baseEnv: { PATH: "/usr/bin" },
+      probe: { spawn: f.spawn, timers: manualTimers().timers },
+    });
+    await driver.probe();
+    expect(f.children[0]?.command).toBe("/opt/codex-a");
+    expect(f.children[2]?.args).toEqual(["app-server"]);
+    binary = "/opt/codex-b";
+    home = "/data/h2";
+    sandbox = "mxc";
+    await driver.probe();
+    expect(f.children[3]).toMatchObject({ command: "/opt/codex-b", env: { CODEX_HOME: "/data/h2" } });
+    expect(f.children[5]?.args).toEqual(["app-server", "-c", 'windows.sandbox="mxc"']);
   });
 });

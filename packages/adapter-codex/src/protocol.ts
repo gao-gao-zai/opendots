@@ -36,6 +36,7 @@ import type {
   TurnSteerResponse,
   UserInput,
   WindowsSandboxReadinessResponse,
+  WindowsSandboxSetupStartResponse,
 } from "../gen/0.169.0/v2/index.ts";
 
 export type * from "../gen/0.169.0/v2/index.ts";
@@ -71,6 +72,7 @@ export interface ResponseMap {
   "turn/steer": TurnSteerResponse;
   "turn/interrupt": TurnInterruptResponse;
   "windowsSandbox/readiness": WindowsSandboxReadinessResponse;
+  "windowsSandbox/setupStart": WindowsSandboxSetupStartResponse;
 }
 export type ResultOf<M extends ClientMethod> = M extends keyof ResponseMap ? ResponseMap[M] : unknown;
 

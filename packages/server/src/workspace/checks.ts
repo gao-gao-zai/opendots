@@ -30,6 +30,11 @@ export interface SandboxContext {
   codexHome?: string | null;
   hostEnv?: Readonly<Record<string, string | undefined>>;
   extraConfig?: readonly string[];
+  /**
+   * 沙箱用不了的原因（Windows 上没有选定实现或就绪检查没通过，D-164、D-165）：
+   * 不在没有沙箱的情况下跑命令，每条直接算失败，原因写在输出尾巴里。
+   */
+  unavailable?: string | null;
   /** 命令能看到的额外变量（不要放密钥）。 */
   env?: Record<string, string>;
   /** 完整输出存盘前脱敏（D-134 第 4 点）。 */
@@ -56,6 +61,10 @@ function itemFrom(cfg: CommandConfig, r: SandboxRunResult): CheckResultItem {
     outputTail: r.outputTail,
     outputFile: r.outputFile,
   };
+}
+
+function unavailableItem(cfg: CommandConfig, why: string): CheckResultItem {
+  return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "failed", exitCode: null, durationMs: 0, outputTail: why, outputFile: null };
 }
 
 function skippedItem(cfg: CommandConfig): CheckResultItem {
@@ -92,6 +101,11 @@ async function runList(input: RunListInput): Promise<CheckResultItem[]> {
   for (const [i, cfg] of input.configs.entries()) {
     if (stopped || input.signal?.aborted) {
       items.push(skippedItem(cfg));
+      continue;
+    }
+    if (input.unavailable) {
+      items.push(unavailableItem(cfg, input.unavailable));
+      if (input.stopOnFailure) stopped = true;
       continue;
     }
     const r = await runSandboxed({

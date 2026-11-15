@@ -3,7 +3,7 @@
 import { DEFAULT_DOC_RULES, Settings, type CommandConfig, type SystemStatus } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
-import { must, newRequest, reject } from "./helpers.ts";
+import { must, newRequest, notify, reject } from "./helpers.ts";
 
 type H = Pick<
   HandlerMap,
@@ -27,7 +27,38 @@ function deepMerge(base: unknown, patch: unknown): unknown {
 }
 
 export function emptySystem(d: Draft): SystemStatus {
-  return { codex: { version: null, loggedIn: null, windowsSandbox: null, message: null }, updatedAt: d.now };
+  return { codex: { version: null, loggedIn: null, models: [], windowsSandbox: null, message: null }, updatedAt: d.now };
+}
+
+/** system.status 带来的外部智能体状态；versionMessage 只用来发通知，不进读模型。 */
+type CodexStatusInput = Partial<SystemStatus["codex"]> & { versionMessage?: string | null };
+
+function pickCodex(c: CodexStatusInput): Partial<SystemStatus["codex"]> {
+  const out: Partial<SystemStatus["codex"]> = {};
+  if (c.version !== undefined) out.version = c.version;
+  if (c.loggedIn !== undefined) out.loggedIn = c.loggedIn;
+  if (c.models !== undefined) out.models = c.models;
+  if (c.windowsSandbox !== undefined) out.windowsSandbox = c.windowsSandbox;
+  if (c.message !== undefined) out.message = c.message;
+  return out;
+}
+
+/**
+ * 探测结果引起的通知（4.4）：从"已登录或未知"变成"没登录"时发一次 codex_login_required，一直没登录不重复发；
+ * 读到的版本和测试过的不同，每个版本发一次 driver_version。
+ */
+function probeNotifications(d: Draft, prev: SystemStatus["codex"], c: CodexStatusInput): void {
+  if (c.loggedIn === false && prev.loggedIn !== false) {
+    notify(d, "codex_login_required", "Codex 没有登录", "请在终端里运行 codex login，登录之后新的 Agent 才能启动。");
+  }
+  if (c.version && c.versionMessage && c.version !== prev.version) {
+    notify(d, "driver_version", `Codex 版本 ${c.version}`, c.versionMessage);
+  }
+}
+
+/** 这几项设置变了要重新探测：codex 的位置、CODEX_HOME、Windows 沙箱的实现。 */
+function codexSettingsChanged(a: Settings["codex"], b: Settings["codex"]): boolean {
+  return a.binary !== b.binary || a.codexHome !== b.codexHome || a.windowsSandbox !== b.windowsSandbox;
 }
 
 export const projectHandlers: H = {
@@ -121,7 +152,9 @@ export const projectHandlers: H = {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
     if (!parsed.success) reject("bad_request", "设置不合法", parsed.error.issues);
+    const before = d.settings().codex;
     d.emit({ type: "settings.updated", payload: parsed.data });
+    if (codexSettingsChanged(before, parsed.data.codex)) d.effect({ type: "system.probe", payload: {} });
     d.result = parsed.data;
   },
 
@@ -163,9 +196,12 @@ export const projectHandlers: H = {
   },
 
   "system.status"(d, cmd) {
-    const c = cmd.body.payload.codex as Partial<SystemStatus["codex"]> | null;
+    const c = (cmd.body.payload.codex ?? {}) as CodexStatusInput;
     const sys = d.system() ?? emptySystem(d);
-    d.emit({ type: "system.updated", payload: { codex: { ...sys.codex, ...(c ?? {}) }, updatedAt: d.now } });
+    // 旧数据里没有 models。
+    const prev = { ...sys.codex, models: sys.codex.models ?? [] };
+    d.emit({ type: "system.updated", payload: { codex: { ...prev, ...pickCodex(c) }, updatedAt: d.now } });
+    probeNotifications(d, prev, c);
   },
 
   "notification.read"(d, cmd) {

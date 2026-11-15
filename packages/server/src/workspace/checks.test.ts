@@ -103,6 +103,46 @@ describe("overallStatus", () => {
   });
 });
 
+describe("沙箱用不了（Windows 上没有选定实现，D-164）", () => {
+  it("检查和初始化不在没有沙箱的情况下跑：每条直接失败，原因写在输出里；不启动进程", async () => {
+    const w = await worktree();
+    const spawned: string[] = [];
+    const processes = { spawn: (s: { command: string }) => (spawned.push(s.command), Promise.reject(new Error("不该启动"))), terminate: () => Promise.resolve() };
+    const why = "Windows 上没有选定 Codex 沙箱实现";
+    const checks = await runChecks({
+      ...sandbox(),
+      processes,
+      unavailable: why,
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "true"), cfg("check", "lint", "true")],
+      preset: "workspace_write",
+      checkRunId: "chk_u",
+      agentId: null,
+    });
+    expect(checks.status).toBe("failed");
+    expect(checks.results.map((r) => [r.status, r.outputTail, r.exitCode])).toEqual([
+      ["failed", why, null],
+      ["failed", why, null],
+    ]);
+    const init = await runInit({
+      ...sandbox(),
+      processes,
+      unavailable: why,
+      git: env.git,
+      workspacePath: w.path,
+      projectRoot: root,
+      copyIgnored: [],
+      configs: [cfg("init", "install", "true"), cfg("init", "build", "true")],
+      runId: "chk_ui",
+      owner: { kind: "workspace", id: "ws_1" },
+    });
+    expect(init.results.map((r) => r.status)).toEqual(["failed", "skipped"]);
+    expect(init.message).toContain(why);
+    expect(spawned).toEqual([]);
+  });
+});
+
 describe.skipIf(!hasCodex())("沙箱里的检查和初始化", () => {
   it("runChecks：每条都跑，结果和产物；产物不含被忽略的和原有的未跟踪文件", async () => {
     const w = await worktree();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 设置 → 系统和 Codex：版本、登录、自检结果、Windows 沙箱是否就绪和初始化入口（GET /system）。
+// 设置 → 系统和 Codex：版本、登录、可选模型、自检结果、Windows 沙箱是否就绪和初始化入口（GET /system）。
 import type { SystemStatus } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -64,6 +64,10 @@ export function CodexStatus() {
           <dd>{s.codex.version ?? <span className="muted">没找到 codex</span>}</dd>
           <dt>登录</dt>
           <dd><Ok ok={s.codex.loggedIn} yes="已登录" no="没登录，请在终端里运行 codex login" /></dd>
+          <dt>可选模型</dt>
+          <dd>
+            {(s.codex.models ?? []).length > 0 ? (s.codex.models ?? []).join("、") : <span className="muted">还没有读到模型列表</span>}
+          </dd>
           {s.codex.message && (
             <>
               <dt>提示</dt>

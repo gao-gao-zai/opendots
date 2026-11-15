@@ -25,13 +25,22 @@ export const CODEX_CAPABILITIES: AgentCapabilities = {
 
 export const CLIENT_INFO = { name: "opendots", title: "OpenDots", version: "0.1.0" } as const;
 
+/** 固定值，或者每次用的时候再取（设置会变，Windows 沙箱的实现要等探测完才知道）。 */
+export type DriverDep<T> = T | (() => T);
+
+function resolveDep<T>(v: DriverDep<T>): T {
+  return typeof v === "function" ? (v as () => T)() : v;
+}
+
 export interface CodexDriverDeps {
   processManager: ProcessManager;
-  codexBinary: string;
+  /** 每次 openSession、probe 时取值，改了设置不用重启。 */
+  codexBinary: DriverDep<string>;
   /** 为空用 Codex 默认的 ~/.codex（D-166）。 */
-  codexHome: string | null;
+  codexHome: DriverDep<string | null>;
   platform: string;
-  windowsSandbox: "mxc" | "elevated" | null;
+  /** 当前选定的 Windows 沙箱实现（探测结果，D-164、D-165）。 */
+  windowsSandbox: DriverDep<"mxc" | "elevated" | null>;
   /** 已经按白名单构造好的 app-server 进程环境变量（4.4）。 */
   baseEnv: Record<string, string>;
   logger?: AdapterLogger;
@@ -53,7 +62,8 @@ export class CodexOpenError extends Error {
 }
 
 export function appServerEnv(deps: Pick<CodexDriverDeps, "baseEnv" | "codexHome">): Record<string, string> {
-  return deps.codexHome ? { ...deps.baseEnv, CODEX_HOME: deps.codexHome } : { ...deps.baseEnv };
+  const home = resolveDep(deps.codexHome);
+  return home ? { ...deps.baseEnv, CODEX_HOME: home } : { ...deps.baseEnv };
 }
 
 /** 一个 Agent 的 app-server 环境：私有临时目录作为 TMPDIR（D-170，`:tmpdir` 由它决定）。 */
@@ -69,16 +79,17 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
   const openTimeoutMs = deps.openTimeoutMs ?? 120_000;
 
   async function openSession(input: OpenSessionInput): Promise<AgentSession> {
-    if (deps.platform === "win32" && deps.windowsSandbox === null && input.preset !== "full_access") {
-      // 不设 windows.sandbox 时没有沙箱（D-164）。
-      throw new CodexOpenError("Windows 上没有选定 Codex 沙箱实现（mxc 或 elevated）", "");
+    const windowsSandbox = resolveDep(deps.windowsSandbox);
+    if (deps.platform === "win32" && windowsSandbox === null && input.preset !== "full_access") {
+      // 不设 windows.sandbox 时没有沙箱（D-164）；就绪检查没通过也是 null（D-165）。
+      throw new CodexOpenError("Windows 上没有选定 Codex 沙箱实现（mxc 或 elevated），或者沙箱的就绪检查没通过，见设置里的 Codex 状态", "");
     }
     const child = await deps.processManager.spawn({
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,
-      command: deps.codexBinary,
-      args: appServerArgs(deps.platform, deps.windowsSandbox),
+      command: resolveDep(deps.codexBinary),
+      args: appServerArgs(deps.platform, windowsSandbox),
       cwd: input.cwd,
       env: sessionEnv(deps, input),
     });
@@ -127,10 +138,10 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
     openSession,
     probe(): Promise<DriverProbe> {
       return probeCodex({
-        codexBinary: deps.codexBinary,
+        codexBinary: resolveDep(deps.codexBinary),
         env: appServerEnv(deps),
         platform: deps.platform,
-        windowsSandbox: deps.windowsSandbox,
+        windowsSandbox: resolveDep(deps.windowsSandbox),
         logger,
         ...deps.probe,
       });

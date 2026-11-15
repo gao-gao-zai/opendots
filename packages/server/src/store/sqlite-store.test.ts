@@ -268,7 +268,7 @@ describe("其他读取", () => {
     emit({ type: "settings.updated", payload: s });
     expect(store.settings()).toEqual(s);
     expect(store.settings()).toBe(store.settings());
-    const sys: C.SystemStatus = { codex: { version: "0.169.0", loggedIn: true, windowsSandbox: null, message: null }, updatedAt: T };
+    const sys: C.SystemStatus = { codex: { version: "0.169.0", loggedIn: true, models: ["gpt-a"], windowsSandbox: null, message: null }, updatedAt: T };
     emit({ type: "system.updated", payload: sys });
     expect(store.system()).toEqual(sys);
     expect(store.settings()).toEqual(s);

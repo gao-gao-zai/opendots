@@ -106,6 +106,8 @@ export function capabilities(ctx: ReadToolContext, p: DotToolParams<"capabilitie
   const login = codex?.loggedIn === true ? "已登录" : codex?.loggedIn === false ? "未登录" : "登录状态未知";
   lines.push(`外部智能体：codex（版本 ${codex?.version ?? "未知"}，${login}${codex?.message ? `，${codex.message}` : ""}）`);
   lines.push(`模型：默认 ${s.codex.defaultModel ?? "Codex 自己的默认模型"}；agent_spawn 的 model 参数可以指定其他 Codex 模型`);
+  const models = codex?.models ?? [];
+  lines.push(models.length > 0 ? `可选模型：${models.join("、")}` : "可选模型：还没有读到 Codex 的模型列表");
   const used = store.find("agents", {}).filter(holdsSlot).length;
   lines.push(`并发名额：上限 ${s.maxConcurrentAgents}，占用 ${used}，剩余 ${Math.max(0, s.maxConcurrentAgents - used)}（名额满了新 Agent 会排队）`);
   const accounts = store.find("accounts", {});

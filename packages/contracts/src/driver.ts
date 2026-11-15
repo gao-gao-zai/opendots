@@ -130,6 +130,8 @@ export interface DriverProbe {
     probeMessage: string | null;
   };
   message: string | null;
+  /** 只关于版本的那一句提示（比如和测试过的版本不同），用来发 driver_version 通知；message 里也有。 */
+  versionMessage?: string | null;
 }
 
 export interface OpenSessionInput {

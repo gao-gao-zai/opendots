@@ -209,5 +209,6 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
     windowsSandbox:
       opts.platform === "win32" ? { readiness, effective: opts.windowsSandbox, probeOk: null, probeMessage: null } : null,
     message: messages.length ? messages.join("；") : null,
+    versionMessage: version === null ? null : vm,
   };
 }

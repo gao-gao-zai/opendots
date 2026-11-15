@@ -4,6 +4,7 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
   ids,
@@ -16,7 +17,7 @@ import {
   type SystemInfo,
 } from "@opendots/contracts";
 import { decide } from "@opendots/core";
-import { createCodexDriver } from "@opendots/adapter-codex";
+import { appServerEnv, createCodexDriver, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, sqliteVersion, type Db } from "./db/index.ts";
@@ -33,7 +34,9 @@ import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/i
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
-import { agentTmpDir, cleanupTmpOnStart } from "./runtime/tmp.ts";
+import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
+import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
+import { probeSandbox } from "./workspace/sandbox-probe.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
@@ -151,22 +154,50 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   const settings = () => store.settings();
   const codexBinary = () => opts.codexBinary ?? settings().codex.binary ?? "codex";
   const codexHome = () => settings().codex.codexHome;
-  const windowsSandbox = (): "mxc" | "elevated" | null => {
-    if (platform !== "win32") return null;
-    const eff = store.system()?.codex.windowsSandbox?.effective ?? null;
-    return eff;
-  };
+  const baseEnv = codexBaseEnv(hostEnv, platform);
+  // Windows 沙箱（D-164、D-165）：实现由就绪检查选出来，Agent 和项目检查都按当时的结果用，不用重启。
+  const winSandbox = createWindowsSandboxRuntime({
+    platform,
+    mode: () => settings().codex.windowsSandbox,
+    stored: () => store.system()?.codex.windowsSandbox,
+    probe: (impl) =>
+      probeSandbox({
+        platform,
+        impl,
+        processes,
+        git,
+        workDir: join(paths.tmpDir, "runs", tmpName(`sandbox-probe:${impl}`)),
+        denyRead: denyRead(),
+        deniedFile: paths.masterKeyFile,
+        outputFile: join(paths.outputsDir, "checks", "sandbox-probe", `${impl}.log`),
+        codexBinary: codexBinary(),
+        codexHome: codexHome(),
+        hostEnv,
+      }),
+    setup: (signal) =>
+      setupWindowsSandbox({
+        processManager: processes,
+        codexBinary: codexBinary(),
+        env: appServerEnv({ baseEnv, codexHome: codexHome() }),
+        cwd: paths.tmpDir,
+        platform,
+        owner: { kind: "check_run", id: "sandbox_setup" },
+        signal,
+        logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
+      }),
+  });
 
   const recorder = new SpawnRecorder(processes);
   const driver =
     opts.createDriver?.(recorder) ??
     createCodexDriver({
       processManager: recorder,
-      codexBinary: codexBinary(),
-      codexHome: codexHome(),
+      // 取值函数：改了设置、探测完沙箱之后不用重启。
+      codexBinary,
+      codexHome,
       platform,
-      windowsSandbox: windowsSandbox(),
-      baseEnv: codexBaseEnv(hostEnv, platform),
+      windowsSandbox: () => winSandbox.effective(),
+      baseEnv,
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
     });
 
@@ -219,9 +250,10 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
     logger: { warn: (m, d) => logger.warn(`[dot] ${m}`, d as Record<string, unknown>), error: (m, d) => logger.error(`[dot] ${m}`, d as Record<string, unknown>) },
   });
 
-  const probe = async () => {
-    const p = await driver.probe().catch((e: unknown) => ({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: `探测失败：${(e as Error).message}` }));
-    const prev = store.system()?.codex;
+  const probeOnce = async () => {
+    // 先选沙箱实现，app-server 的 readiness 按选出来的实现读（4.4）。
+    const sel = await winSandbox.select();
+    const p = await driver.probe().catch((e: unknown) => ({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: `探测失败：${(e as Error).message}`, versionMessage: null }));
     await bus.submit({
       commandId: `cmd:probe:${idGen.newId("event")}`,
       actor: "runtime",
@@ -232,16 +264,42 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
           codex: {
             version: p.version,
             loggedIn: p.loggedIn,
+            models: p.models,
             message: p.message,
-            windowsSandbox: platform === "win32" ? { ...(prev?.windowsSandbox ?? {}), ...(p.windowsSandbox ?? {}) } : null,
+            versionMessage: p.versionMessage ?? null,
+            windowsSandbox: winSandbox.status(sel, p.windowsSandbox?.readiness ?? null),
           },
         },
       },
     });
   };
+  // 启动、设置改了、初始化完成都会探测，一次跑完再跑下一次。
+  let probing: Promise<void> = Promise.resolve();
+  const probe = (): Promise<void> => {
+    const next = probing.then(probeOnce, probeOnce);
+    probing = next.catch(() => {});
+    return next;
+  };
 
-  const sandboxOptions = (): SandboxOptions => ({ denyRead: denyRead(), codexBinary: codexBinary(), codexHome: codexHome(), hostEnv, redactText: (t) => vault.redactText(t) });
-  const handlers = createEffectHandlers({ store, paths, git, processes, supervisor, dots, sandbox: sandboxOptions, probe });
+  const sandboxOptions = (): SandboxOptions => ({
+    denyRead: denyRead(),
+    codexBinary: codexBinary(),
+    codexHome: codexHome(),
+    hostEnv,
+    redactText: (t) => vault.redactText(t),
+    ...winSandbox.checkSandbox(),
+  });
+  const handlers = createEffectHandlers({
+    store,
+    paths,
+    git,
+    processes,
+    supervisor,
+    dots,
+    sandbox: sandboxOptions,
+    probe,
+    ...(winSandbox.setup ? { windowsSandboxSetup: winSandbox.setup } : {}),
+  });
   const executor = new EffectExecutor({
     effects: effectStore,
     sink: bus,
@@ -283,6 +341,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       codex: {
         version: sys?.codex.version ?? null,
         loggedIn: sys?.codex.loggedIn ?? null,
+        models: sys?.codex.models ?? [],
         windowsSandbox: sys?.codex.windowsSandbox ?? null,
         message: sys?.codex.message ?? null,
       },
