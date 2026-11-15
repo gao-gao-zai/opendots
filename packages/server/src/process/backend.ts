@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 各平台的实现共用的内部接口：启动一个放进容器的进程，结束整个容器，启动时清理残留。
+import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as path from "node:path";
+import type { Readable, Writable } from "node:stream";
+import type { ManagedProcess } from "@opendots/contracts";
+
+export interface LaunchInput {
+  /** 已解析成绝对路径的命令和参数。 */
+  argv: [string, ...string[]];
+  cwd: string;
+  env: Record<string, string>;
+  /** managed：一个登记的受管进程，processId 用来给容器起名；platform：放进平台 git 用的容器。 */
+  target: { kind: "managed"; processId: string } | { kind: "platform" };
+}
+
+export interface ContainerHandle {
+  pid: number;
+  /** 记进 processes.container：`cgroup:<路径>`、`job:<Job 名>` 或 `pgid:<进程组号>`。 */
+  container: string;
+  startedAtOs: string;
+  /**
+   * 结束容器里还在的所有进程，等到确认没有了才返回。
+   * rootExited 为 true 时根进程已经自己退出，只清理剩下的后代。可以重复调用。
+   */
+  ensureGone(rootExited: boolean): Promise<void>;
+  /** 确认结束之后的收尾，比如删掉空的 cgroup 目录。 */
+  release(): Promise<void>;
+}
+
+export interface Launched {
+  child: ChildProcess;
+  stdin: Writable;
+  stdout: Readable;
+  stderr: Readable;
+  /** 进程已经进了容器、开始运行真正的命令。失败时 reject，子进程和容器已经收拾掉。 */
+  ready: Promise<ContainerHandle>;
+}
+
+export interface Backend {
+  /** systemd / cgroup / pgroup / job / darwin-pgroup。 */
+  strategy(): Promise<string>;
+  launch(input: LaunchInput): Promise<Launched>;
+  /** 按记录清理一个残留进程（5.8 第 1 步）；返回 true 表示确认已经没有残留。 */
+  cleanupRecord(rec: ManagedProcess): Promise<boolean>;
+  /** 清掉本实例目录下没有记录的容器（只有 Linux 的 cgroup 方案做得到）。 */
+  cleanupOrphans(): Promise<void>;
+  cleanupPlatform(): Promise<void>;
+}
+
+/** 读第一行（不含换行）。流结束还没读到换行就返回 null；rest 是这一行之后已经读到的字节。 */
+export function readFirstLine(stream: Readable, maxBytes = 8192): Promise<{ line: string; rest: Buffer } | null> {
+  return new Promise((resolve) => {
+    let buf = Buffer.alloc(0);
+    let done = false;
+    const finish = (v: { line: string; rest: Buffer } | null) => {
+      if (done) return;
+      done = true;
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("close", onEnd);
+      stream.off("error", onEnd);
+      resolve(v);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buf = Buffer.concat([buf, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
+      const nl = buf.indexOf(0x0a);
+      if (nl >= 0) {
+        stream.pause();
+        finish({ line: buf.subarray(0, nl).toString("utf8").replace(/\r$/, ""), rest: buf.subarray(nl + 1) });
+      } else if (buf.length > maxBytes) finish(null);
+    };
+    const onEnd = () => finish(null);
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("close", onEnd);
+    stream.on("error", onEnd);
+  });
+}
+
+/** 子进程退出（exit 事件）；已经退出时立即返回。 */
+export function waitExit(child: ChildProcess): Promise<{ code: number | null; signal: string | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
+  return new Promise((resolve) => {
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+}
+
+/** 等一段时间；定时器不挡住进程退出。 */
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+}
+
+export function isErrno(e: unknown, ...codes: string[]): boolean {
+  return typeof e === "object" && e !== null && codes.includes(String((e as { code?: unknown }).code));
+}
+
+/** 本实例的短名字（按数据目录算），用在 slice、cgroup 目录和 Job 的名字里，几个实例互不干扰。 */
+export function instanceKey(dataDir: string): string {
+  return createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 8);
+}

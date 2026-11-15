@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 检查点提交（m1-spec 6.2，D-136、D-153、D-158）：平台在沙箱外 `git add -A` 加 `git commit`。
+// 不提交检查产物和超过大小上限的新文件（只排除这些文件本身）。可重放（5.5）：HEAD 已经带着对应的那一行就不再提交。
+import { lstat } from "node:fs/promises";
+import path from "node:path";
+import type { EffectResultOf } from "@opendots/contracts";
+import type { Git, GitRepo } from "./git.ts";
+import { DIFF_SAFE } from "./git.ts";
+import { gitStatus, splitZ } from "./status.ts";
+
+export type CheckpointMarker = "turn" | "stop";
+export type CheckpointResult = EffectResultOf<"checkpoint.commit">;
+
+export interface CheckpointInput {
+  git: Git;
+  /** 工作区目录。 */
+  path: string;
+  agentId: string;
+  turnId: string;
+  turnOrdinal: number;
+  marker: CheckpointMarker;
+  /** 工作区快照里的检查产物（相对路径；以 `/` 结尾的表示目录）。 */
+  artifacts: readonly string[];
+  maxNewFileMB: number;
+  /** 是 OpenDots 建的 worktree。直接在项目目录（或已有目录）里干活的不自动提交（6.2）。 */
+  isPlatformWorktree: boolean;
+  signal?: AbortSignal;
+}
+
+export function trailerLine(marker: CheckpointMarker, turnId: string): string {
+  return `${marker === "turn" ? "OpenDots-Turn" : "OpenDots-Stop"}: ${turnId}`;
+}
+
+export function checkpointMessage(agentId: string, turnOrdinal: number, marker: CheckpointMarker, turnId: string): string {
+  return `opendots checkpoint: ${agentId} turn ${turnOrdinal}\n\n${trailerLine(marker, turnId)}\n`;
+}
+
+/** HEAD 的提交信息里是否已经有这一行。 */
+export async function headHasTrailer(repo: GitRepo, marker: CheckpointMarker, turnId: string): Promise<boolean> {
+  const msg = await repo.out(["log", "-1", "--format=%B", "HEAD"]);
+  const want = trailerLine(marker, turnId);
+  return msg.split(/\r?\n/).some((l) => l.trim() === want);
+}
+
+/** 路径是否属于某个检查产物（文件本身，或者产物目录下面）。 */
+export function isArtifact(artifacts: readonly string[], rel: string): boolean {
+  return artifacts.some((a) => {
+    const d = a.replace(/\/+$/, "");
+    return rel === d || rel.startsWith(`${d}/`);
+  });
+}
+
+const literal = (p: string) => `:(literal)${p}`;
+const excluded = (p: string) => `:(exclude,literal)${p}`;
+
+export async function checkpointCommit(input: CheckpointInput): Promise<CheckpointResult> {
+  const repo = input.git.repo(input.path);
+  const sig = input.signal ? { signal: input.signal } : {};
+  const empty = { excludedLarge: [] as string[], excludedArtifacts: [] as string[] };
+  if (!input.isPlatformWorktree) {
+    const head = await repo.head().catch(() => null);
+    return { commit: null, skipped: "not_platform_worktree", head, ...empty };
+  }
+  await repo.assertToplevel();
+  const head = await repo.head();
+  if (head && (await headHasTrailer(repo, input.marker, input.turnId))) {
+    return { commit: null, skipped: "already_committed", head, ...empty };
+  }
+
+  const entries = await gitStatus(repo);
+  const limit = input.maxNewFileMB * 1024 * 1024;
+  const excludedArtifacts: string[] = [];
+  const excludedLarge: string[] = [];
+  for (const e of entries) {
+    if (isArtifact(input.artifacts, e.path)) {
+      excludedArtifacts.push(e.path);
+      continue;
+    }
+    const isNew = e.x === "?" || e.x === "A";
+    if (!isNew || e.path.endsWith("/")) continue;
+    const st = await lstat(path.join(input.path, e.path)).catch(() => null);
+    if (st?.isFile() && st.size > limit) excludedLarge.push(e.path);
+  }
+  const exclude = [...excludedArtifacts, ...excludedLarge];
+
+  if (exclude.length === 0) {
+    await repo.run(["add", "-A"], sig);
+  } else {
+    const spec = [".", ...exclude.map(excluded)].join("\0");
+    await repo.run(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...sig, input: spec });
+  }
+  // 以前就在暂存区里的排除文件，从暂存区拿掉（工作目录里的文件保留）
+  if (head && exclude.length > 0) {
+    const stagedNew = splitZ(await repo.out(["diff", ...DIFF_SAFE, "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD"]));
+    const drop = stagedNew.filter((p) => exclude.includes(p) || isArtifact(input.artifacts, p));
+    if (drop.length > 0) {
+      await repo.run(["rm", "--cached", "--quiet", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+        ...sig,
+        input: drop.map(literal).join("\0"),
+      });
+    }
+  }
+
+  const hasStaged = head
+    ? !(await repo.test(["diff", ...DIFF_SAFE, "--cached", "--quiet", "HEAD"], sig))
+    : splitZ(await repo.out(["ls-files", "-z"])).length > 0;
+  if (!hasStaged) {
+    return { commit: null, skipped: "no_changes", head, excludedLarge, excludedArtifacts };
+  }
+  await repo.run(["commit", "--quiet", "--no-verify", "--no-edit", "--cleanup=strip", "-F", "-"], {
+    ...sig,
+    identity: true,
+    input: checkpointMessage(input.agentId, input.turnOrdinal, input.marker, input.turnId),
+  });
+  const commit = await repo.head();
+  return { commit, skipped: null, head: commit, excludedLarge, excludedArtifacts };
+}

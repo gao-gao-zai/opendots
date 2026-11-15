@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 项目检查（m1-spec 6.4，D-95、D-133、D-158）、工作区初始化（6.1，D-139）和合并检查（6.6 第 2 步，D-152）。
+// 命令一律在 Codex 沙箱里跑：检查默认断网，初始化允许联网；环境变量只带最少的，不注入密钥。
+import path from "node:path";
+import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind } from "@opendots/contracts";
+import type { Git } from "../git/git.ts";
+import { untrackedFiles } from "../git/status.ts";
+import { addDetachedWorktree, removeWorktree } from "../git/worktree.ts";
+import { copyIgnoredFiles } from "./copy.ts";
+import type { CopyResult } from "./copy.ts";
+import { proxyEnv, runSandboxed, windowsCoreExtras } from "./sandbox.ts";
+import type { SandboxPreset, SandboxRunResult, Schedule } from "./sandbox.ts";
+
+export type CheckRunResult = EffectResultOf<"check_run.execute">;
+export type InitResult = EffectResultOf<"workspace.init">;
+export type MergeCheckResult = EffectResultOf<"merge.check">;
+export type CheckResultItem = CheckRunResult["results"][number];
+type RunStatus = CheckRunResult["status"];
+
+/** 跑沙箱命令共用的参数。 */
+export interface SandboxContext {
+  processes: ProcessManager;
+  denyRead: readonly string[];
+  /** 输出文件放在 <outputsDir>/checks/<runId>/ 下。 */
+  outputsDir: string;
+  codexBinary?: string;
+  codexHome?: string | null;
+  hostEnv?: Readonly<Record<string, string | undefined>>;
+  extraConfig?: readonly string[];
+  /** 命令能看到的额外变量（不要放密钥）。 */
+  env?: Record<string, string>;
+  signal?: AbortSignal;
+  schedule?: Schedule;
+  now?: () => number;
+  onSpawn?: (child: ManagedChild) => void;
+}
+
+function outputFileFor(outputsDir: string, runId: string, index: number, name: string): string {
+  const safe = name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 40) || "cmd";
+  return path.join(outputsDir, "checks", runId, `${index + 1}-${safe}.log`);
+}
+
+function itemFrom(cfg: CommandConfig, r: SandboxRunResult): CheckResultItem {
+  return {
+    commandConfigId: cfg.id,
+    name: cfg.name,
+    commandLine: cfg.commandLine,
+    status: r.status,
+    exitCode: r.exitCode,
+    durationMs: r.durationMs,
+    outputTail: r.outputTail,
+    outputFile: r.outputFile,
+  };
+}
+
+function skippedItem(cfg: CommandConfig): CheckResultItem {
+  return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "skipped", exitCode: null, durationMs: 0, outputTail: "", outputFile: null };
+}
+
+/** 整体结果：被取消 > 失败 > 超时 > 通过。 */
+export function overallStatus(items: readonly CheckResultItem[], cancelled: boolean): RunStatus {
+  if (cancelled || items.some((i) => i.status === "cancelled")) return "cancelled";
+  if (items.some((i) => i.status === "failed")) return "failed";
+  if (items.some((i) => i.status === "timed_out")) return "timed_out";
+  return "passed";
+}
+
+interface RunListInput extends SandboxContext {
+  cwd: string;
+  configs: readonly CommandConfig[];
+  preset: SandboxPreset;
+  network: boolean;
+  runId: string;
+  owner: { kind: ProcessOwnerKind; id: string };
+  agentId: string | null;
+  generation?: number;
+  /** 一条失败后停下（初始化）；否则每条都跑（检查）。 */
+  stopOnFailure: boolean;
+  timeoutReason: "check_timeout" | "command_timeout";
+}
+
+async function runList(input: RunListInput): Promise<CheckResultItem[]> {
+  const hostEnv = input.hostEnv ?? process.env;
+  const env = { ...windowsCoreExtras(hostEnv), ...(input.network ? proxyEnv(hostEnv) : {}), ...input.env };
+  const items: CheckResultItem[] = [];
+  let stopped = false;
+  for (const [i, cfg] of input.configs.entries()) {
+    if (stopped || input.signal?.aborted) {
+      items.push(skippedItem(cfg));
+      continue;
+    }
+    const r = await runSandboxed({
+      cwd: input.cwd,
+      commandLine: cfg.commandLine,
+      preset: input.preset,
+      network: input.network,
+      denyRead: input.denyRead,
+      timeoutMs: cfg.timeoutSec * 1000,
+      env,
+      processes: input.processes,
+      owner: input.owner,
+      agentId: input.agentId,
+      generation: input.generation ?? 0,
+      outputFile: outputFileFor(input.outputsDir, input.runId, i, cfg.name),
+      timeoutReason: input.timeoutReason,
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.codexBinary ? { codexBinary: input.codexBinary } : {}),
+      ...(input.codexHome !== undefined ? { codexHome: input.codexHome } : {}),
+      hostEnv,
+      ...(input.extraConfig ? { extraConfig: input.extraConfig } : {}),
+      ...(input.schedule ? { schedule: input.schedule } : {}),
+      ...(input.now ? { now: input.now } : {}),
+      ...(input.onSpawn ? { onSpawn: input.onSpawn } : {}),
+    });
+    items.push(itemFrom(cfg, r));
+    if (r.status === "cancelled" || (input.stopOnFailure && r.status !== "passed")) stopped = true;
+  }
+  return items;
+}
+
+export interface RunChecksInput extends SandboxContext {
+  git: Git;
+  workspacePath: string;
+  /** 已批准的检查命令。 */
+  configs: readonly CommandConfig[];
+  /** 不比交回汇报的那个 Agent 宽（完全访问的 Agent 用 workspace_write）。 */
+  preset: SandboxPreset;
+  /** 默认断网。 */
+  network?: boolean;
+  checkRunId: string;
+  agentId: string | null;
+  generation?: number;
+  /** 默认：有 Agent 时挂在 Agent 名下（4.5），否则挂在这次检查运行名下。 */
+  owner?: { kind: ProcessOwnerKind; id: string };
+}
+
+/**
+ * check_run.execute。检查产物（D-158）：跑之前记下未跟踪的文件，跑完后新出现的（不含被忽略的）算作产物；
+ * 检查被停止时同样计算。
+ */
+export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> {
+  const repo = input.git.repo(input.workspacePath);
+  const before = new Set(await untrackedFiles(repo));
+  const owner = input.owner ?? (input.agentId ? { kind: "agent" as const, id: input.agentId } : { kind: "check_run" as const, id: input.checkRunId });
+  const results = await runList({
+    ...input,
+    cwd: input.workspacePath,
+    network: input.network ?? false,
+    runId: input.checkRunId,
+    owner,
+    stopOnFailure: false,
+    timeoutReason: "check_timeout",
+  });
+  const after = await untrackedFiles(repo);
+  const artifacts = after.filter((f) => !before.has(f));
+  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts };
+}
+
+/** 检查产物清单的维护（6.4）：文件被删掉、被加进 .gitignore 或者已经被跟踪的，从清单里移除。 */
+export async function pruneArtifacts(git: Git, workspacePath: string, artifacts: readonly string[]): Promise<string[]> {
+  const current = new Set(await untrackedFiles(git.repo(workspacePath)));
+  return artifacts.filter((a) => {
+    const d = a.replace(/\/+$/, "");
+    return current.has(d) || [...current].some((c) => c.startsWith(`${d}/`));
+  });
+}
+
+export interface RunInitInput extends SandboxContext {
+  git: Git;
+  workspacePath: string;
+  projectRoot: string;
+  /** 项目声明的要复制的被忽略文件。 */
+  copyIgnored: readonly string[];
+  /** 已批准的初始化命令。 */
+  configs: readonly CommandConfig[];
+  /** 这次初始化的检查运行编号（workspace.init 的 checkRunId）。 */
+  runId: string;
+  /** 初始化命令挂在工作区名下（4.5）。 */
+  owner: { kind: ProcessOwnerKind; id: string };
+  /** 默认允许联网（D-139）。 */
+  network?: boolean;
+}
+
+export interface InitOutcome extends InitResult {
+  copy: CopyResult;
+}
+
+function initMessage(results: readonly CheckResultItem[], copy: CopyResult): string | null {
+  const parts: string[] = [];
+  const bad = results.find((r) => r.status !== "passed" && r.status !== "skipped");
+  if (bad) {
+    const what = bad.status === "timed_out" ? "超时" : bad.status === "cancelled" ? "被取消" : `失败（退出码 ${bad.exitCode ?? "无"}）`;
+    parts.push(`初始化命令"${bad.name}"${what}`);
+    if (bad.outputTail) parts.push(bad.outputTail.split("\n").slice(-10).join("\n"));
+  }
+  if (copy.missing.length > 0) parts.push(`项目里没有这些要复制的文件：${copy.missing.join("、")}`);
+  if (copy.skipped.length > 0) parts.push(`没有复制：${copy.skipped.join("、")}`);
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+/** workspace.init（D-139）：先复制被忽略的文件，再依次跑初始化命令（工作区可写，默认联网），一条失败就停。可重放。 */
+export async function runInit(input: RunInitInput): Promise<InitOutcome> {
+  const copy = await copyIgnoredFiles(input.git, input.projectRoot, input.workspacePath, input.copyIgnored);
+  const results = await runList({
+    ...input,
+    cwd: input.workspacePath,
+    preset: "workspace_write",
+    network: input.network ?? true,
+    agentId: null,
+    stopOnFailure: true,
+    timeoutReason: "command_timeout",
+  });
+  const status = overallStatus(results, input.signal?.aborted ?? false);
+  return { status, results, message: initMessage(results, copy), copy };
+}
+
+export interface RunMergeCheckInput extends SandboxContext {
+  git: Git;
+  projectRoot: string;
+  /** 临时 worktree 的路径（比如 <worktreesDir>/<项目>/<mergeId>）。 */
+  tempPath: string;
+  mergeCommit: string;
+  copyIgnored: readonly string[];
+  initConfigs: readonly CommandConfig[];
+  checkConfigs: readonly CommandConfig[];
+  checkRunId: string;
+  /** 调试用：不删临时 worktree。 */
+  keepWorktree?: boolean;
+}
+
+/**
+ * merge.check（6.6 第 2 步）：在临时 worktree 里签出合并提交，复制被忽略的文件、跑初始化（联网），
+ * 再跑项目检查（工作区可写，断网）。临时 worktree 用完就删。进程挂在这次检查运行名下。
+ */
+export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeCheckResult> {
+  const owner = { kind: "check_run" as const, id: input.checkRunId };
+  await addDetachedWorktree(input.git, input.projectRoot, input.tempPath, input.mergeCommit);
+  try {
+    const init = await runInit({
+      ...input,
+      workspacePath: input.tempPath,
+      configs: input.initConfigs,
+      runId: `${input.checkRunId}-init`,
+      owner,
+    });
+    if (init.status !== "passed") return { status: init.status, results: init.results, phase: "init" };
+    const checks = await runChecks({
+      ...input,
+      workspacePath: input.tempPath,
+      configs: input.checkConfigs,
+      preset: "workspace_write",
+      network: false,
+      agentId: null,
+      owner,
+    });
+    return { status: checks.status, results: [...init.results, ...checks.results], phase: "check" };
+  } finally {
+    if (!input.keepWorktree) await removeWorktree(input.git, input.projectRoot, input.tempPath);
+  }
+}

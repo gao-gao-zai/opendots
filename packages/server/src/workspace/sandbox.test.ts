@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 真实的 codex sandbox（不调模型）。本机没有 codex 时跳过。
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { ManagedChild } from "@opendots/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { initRepo, makeTestEnv } from "../git/test-helpers.ts";
+import type { TestEnv } from "../git/test-helpers.ts";
+import { localProcessManager } from "./process.ts";
+import type { LocalProcessManager } from "./process.ts";
+import { permissionProfileToml, runSandboxed, sandboxArgs, tailOf } from "./sandbox.ts";
+import type { SandboxRunInput, Schedule } from "./sandbox.ts";
+
+function hasCodex(): boolean {
+  try {
+    execFileSync("codex", ["sandbox", "--help"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("sandboxArgs", () => {
+  it("权限配置、环境变量策略和命令", () => {
+    expect(permissionProfileToml("workspace_write", false, ['/a "b"', "C:\\x"])).toBe(
+      '{extends=":workspace", filesystem={"/a \\"b\\""="deny", "C:\\\\x"="deny"}, network={enabled=false}}',
+    );
+    expect(permissionProfileToml("read_only", true, [])).toBe('{extends=":read-only", network={enabled=true}}');
+    const args = sandboxArgs({ cwd: "/w", commandLine: "pnpm test", preset: "read_only", network: false, denyRead: [], env: { CI: "1" }, platform: "linux" });
+    expect(args.slice(0, 3)).toEqual(["sandbox", "-C", "/w"]);
+    expect(args).toContain('shell_environment_policy.inherit="core"');
+    expect(args).toContain('shell_environment_policy.set={"CI"="1"}');
+    expect(args.slice(-5)).toEqual(["opendots_check", "--", "sh", "-c", "pnpm test"]);
+    expect(sandboxArgs({ cwd: "C:\\w", commandLine: "npm test", preset: "workspace_write", network: false, denyRead: [], platform: "win32" }).slice(-5)).toEqual([
+      "powershell",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "npm test",
+    ]);
+  });
+
+  it("tailOf 取最后若干行", () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    const t = tailOf(`${text}\n`, 50).split("\n");
+    expect(t).toHaveLength(50);
+    expect(t[0]).toBe("line 30");
+    expect(t[49]).toBe("line 79");
+  });
+});
+
+describe.skipIf(!hasCodex())("runSandboxed（真实 codex sandbox）", () => {
+  let env: TestEnv;
+  let ws: string;
+  let pm: LocalProcessManager;
+  beforeEach(() => {
+    env = makeTestEnv("od-sbx-");
+    ws = initRepo(env, "ws");
+    pm = localProcessManager();
+  });
+  afterEach(() => env.cleanup());
+
+  let n = 0;
+  const run = (commandLine: string, over: Partial<SandboxRunInput> = {}) =>
+    runSandboxed({
+      cwd: ws,
+      commandLine,
+      preset: "workspace_write",
+      network: false,
+      denyRead: [],
+      timeoutMs: 60_000,
+      processes: pm,
+      owner: { kind: "agent", id: "ag_1" },
+      agentId: "ag_1",
+      outputFile: path.join(env.dir, "out", `${++n}.log`),
+      hostEnv: process.env,
+      ...over,
+    });
+
+  it("退出码原样传出，完整输出写进文件", async () => {
+    const r = await run("echo hello; echo oops >&2; exit 7");
+    expect(r).toMatchObject({ status: "failed", exitCode: 7 });
+    expect(r.outputTail).toContain("hello");
+    expect(readFileSync(r.outputFile, "utf8")).toContain("oops");
+    expect(await run("true")).toMatchObject({ status: "passed", exitCode: 0 });
+  });
+
+  it("能写工作区，写不了 .git（包括 linked worktree 指向的 git 目录）", async () => {
+    const r = await run("echo x > made.txt && touch .git/evil");
+    expect(r.status).toBe("failed");
+    expect(existsSync(path.join(ws, "made.txt"))).toBe(true);
+    expect(existsSync(path.join(ws, ".git/evil"))).toBe(false);
+    expect(r.outputTail).toMatch(/Read-only file system|Permission denied/);
+
+    execFileSync("git", ["-C", ws, "worktree", "add", "-q", "--detach", path.join(env.dir, "wt")], { env: { PATH: process.env.PATH, HOME: env.home } });
+    const gitDir = readFileSync(path.join(env.dir, "wt", ".git"), "utf8").replace(/^gitdir:\s*/, "").trim();
+    const w = await run(`touch '${gitDir}/evil'`, { cwd: path.join(env.dir, "wt") });
+    expect(w.status).toBe("failed");
+    expect(existsSync(path.join(gitDir, "evil"))).toBe(false);
+  });
+
+  it("只读预设写不了工作区", async () => {
+    const r = await run("echo x > ro.txt", { preset: "read_only" });
+    expect(r.status).toBe("failed");
+    expect(existsSync(path.join(ws, "ro.txt"))).toBe(false);
+  });
+
+  it("拒绝读取的文件和目录读不到（包括 ~/.ssh）", async () => {
+    const secretDir = path.join(env.dir, "secrets");
+    mkdirSync(secretDir);
+    writeFileSync(path.join(secretDir, "key"), "TOPSECRET");
+    const secretFile = path.join(env.dir, "secret.txt");
+    writeFileSync(secretFile, "TOPSECRET");
+    const ssh = path.join(homedir(), ".ssh");
+    const deny = [secretFile, secretDir, ...(existsSync(ssh) ? [ssh] : [])];
+    const control = await run(`cat '${secretFile}'`);
+    expect(control).toMatchObject({ status: "passed" });
+    expect(control.outputTail).toContain("TOPSECRET");
+
+    const f = await run(`cat '${secretFile}'`, { denyRead: deny });
+    expect(f.status).toBe("failed");
+    expect(f.outputTail).not.toContain("TOPSECRET");
+    const d = await run(`cat '${path.join(secretDir, "key")}'`, { denyRead: deny });
+    expect(d.status).toBe("failed");
+    if (existsSync(ssh)) {
+      const s = await run(`ls '${ssh}'`, { denyRead: deny });
+      expect(s.status).toBe("failed");
+      expect(s.outputTail).toMatch(/Permission denied/);
+    }
+  });
+
+  it("断网时连不上（连本机端口也不行），联网时能连上", async () => {
+    const server = createServer((c) => {
+      c.on("error", () => undefined);
+      c.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    // 沙箱里 node 的标准输出是异步的，process.exit 前要同步写
+    const probe = `node -e "require('net').connect(${port},'127.0.0.1').on('connect',()=>process.exit(0)).on('error',e=>{require('fs').writeSync(1,String(e.code));process.exit(3)})"`;
+    try {
+      const off = await run(probe, { network: false });
+      expect(off).toMatchObject({ status: "failed", exitCode: 3 });
+      expect(off.outputTail).toMatch(/EPERM|EACCES|ECONNREFUSED|ENETUNREACH/);
+      expect(await run(probe, { network: true })).toMatchObject({ status: "passed" });
+    } finally {
+      server.close();
+    }
+  });
+
+  it("环境变量只带最少的：平台环境里的密钥进不去，额外变量用 set 传入", async () => {
+    const r = await run("env", {
+      hostEnv: { ...process.env, MY_API_KEY: "leak1", OPENDOTS_TOKEN: "leak2", HTTPS_PROXY: "http://leak:1" },
+      env: { CI: "1" },
+    });
+    expect(r.status).toBe("passed");
+    expect(r.outputTail).toContain("CI=1");
+    expect(r.outputTail).not.toMatch(/leak/);
+  });
+
+  /** 不用真实时间：注入的定时器在子进程打印 started 之后手动触发。 */
+  function manualTimer(): { schedule: Schedule; fire: () => void; armedMs: () => number | null } {
+    let fn: (() => void) | null = null;
+    let ms: number | null = null;
+    return {
+      schedule: (m, f) => {
+        ms = m;
+        fn = f;
+        return () => {
+          fn = null;
+        };
+      },
+      fire: () => fn?.(),
+      armedMs: () => ms,
+    };
+  }
+  const whenPrinted = (child: ManagedChild, marker: string) =>
+    new Promise<void>((resolve) => {
+      let buf = "";
+      child.onStdout((c) => {
+        buf += c;
+        if (buf.includes(marker)) resolve();
+      });
+    });
+  const deferred = () => {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve: () => resolve() };
+  };
+  /** 宿主上命令行为 `sleep <marker>` 的进程。 */
+  const sleepers = (marker: string) =>
+    readdirSync("/proc")
+      .filter((d) => /^\d+$/.test(d))
+      .filter((d) => {
+        try {
+          return readFileSync(`/proc/${d}/cmdline`, "utf8") === `sleep\0${marker}\0`;
+        } catch {
+          return false;
+        }
+      });
+
+  it("超时结束整棵进程树（沙箱里的命令在新会话里）", async () => {
+    const timer = manualTimer();
+    const started = deferred();
+    // 沙箱可能在新的进程号命名空间里，$! 不是宿主上的进程号，所以按命令行在 /proc 里找
+    const marker = String(30_000 + Math.floor(Math.random() * 9_999));
+    const p = run(`sleep ${marker} & echo started; wait`, {
+      timeoutMs: 1234,
+      schedule: timer.schedule,
+      onSpawn: (c) => void whenPrinted(c, "started").then(started.resolve),
+    });
+    await started.promise;
+    expect(timer.armedMs()).toBe(1234);
+    expect(sleepers(marker).length).toBe(1);
+    timer.fire();
+    const r = await p;
+    expect(r).toMatchObject({ status: "timed_out", exitCode: null });
+    expect(sleepers(marker)).toEqual([]);
+    expect(pm.terminations.map((t) => t.reason)).toEqual(["check_timeout"]);
+    expect(pm.aliveCount()).toBe(0);
+  });
+
+  it("被停止时取消", async () => {
+    const ac = new AbortController();
+    const started = deferred();
+    const p = run("echo started; sleep 300", {
+      signal: ac.signal,
+      onSpawn: (c) => void whenPrinted(c, "started").then(started.resolve),
+    });
+    await started.promise;
+    ac.abort();
+    expect(await p).toMatchObject({ status: "cancelled", exitCode: null });
+    expect(pm.terminations.map((t) => t.reason)).toEqual(["stop"]);
+  });
+});

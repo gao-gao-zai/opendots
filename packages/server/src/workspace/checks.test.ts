@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 项目检查、初始化、合并检查：真实 git + 真实 codex sandbox（不调模型）。本机没有 codex 时跳过沙箱部分。
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import path from "node:path";
+import type { CommandConfig } from "@opendots/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { prepareMerge } from "../git/merge.ts";
+import { commitAll, initRepo, makeTestEnv, rawGit, write } from "../git/test-helpers.ts";
+import type { TestEnv } from "../git/test-helpers.ts";
+import { createWorktree } from "../git/worktree.ts";
+import { overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
+import { copyIgnoredFiles } from "./copy.ts";
+import { localProcessManager } from "./process.ts";
+import type { LocalProcessManager } from "./process.ts";
+
+function hasCodex(): boolean {
+  try {
+    execFileSync("codex", ["sandbox", "--help"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let env: TestEnv;
+let root: string;
+let pm: LocalProcessManager;
+beforeEach(() => {
+  env = makeTestEnv("od-chk-");
+  root = initRepo(env, "project", { "README.md": "# hi\n", ".gitignore": ".env\n*.log\nnode_modules/\nconfig/*.local\n" });
+  write(root, ".env", "SECRET=1\n");
+  write(root, "config/a.local", "a\n");
+  write(root, "config/b.local", "b\n");
+  write(root, "node_modules/x/index.js", "x\n");
+  pm = localProcessManager();
+});
+afterEach(() => env.cleanup());
+
+let seq = 0;
+function cfg(kind: "check" | "init", name: string, commandLine: string, timeoutSec = 600): CommandConfig {
+  return {
+    id: `cfg_${++seq}`,
+    projectId: "prj_1",
+    kind,
+    name,
+    commandLine,
+    timeoutSec,
+    status: "approved",
+    requestId: null,
+    supersededBy: null,
+    createdAt: "2026-11-15T00:00:00.000Z",
+    updatedAt: "2026-11-15T00:00:00.000Z",
+  };
+}
+
+async function worktree(id = "ws_1") {
+  return createWorktree({
+    git: env.git,
+    projectRoot: root,
+    worktreesDir: path.join(env.dir, "wt"),
+    projectId: "prj_1",
+    workspaceId: id,
+    workOrderId: "wo_1",
+    shortName: id,
+    baseRef: null,
+    defaultBranch: "main",
+  });
+}
+
+const sandbox = () => ({ processes: pm, denyRead: [], outputsDir: path.join(env.dir, "outputs"), hostEnv: process.env });
+
+describe("copyIgnoredFiles（6.1）", () => {
+  it("复制声明的被忽略文件，支持 glob；不覆盖被跟踪的，不跟随跳出项目的符号链接", async () => {
+    const w = await worktree();
+    symlinkSync(path.join(env.dir, "home"), path.join(root, "escape"));
+    const r = await copyIgnoredFiles(env.git, root, w.path, [".env", "config/*.local", "README.md", "missing.txt", "../x", "escape"]);
+    expect(r.copied.sort()).toEqual([".env", "config/a.local", "config/b.local"]);
+    expect(r.missing).toEqual(["missing.txt"]);
+    expect(r.skipped.sort()).toEqual(["../x", "README.md", "escape"]);
+    expect(readFileSync(path.join(w.path, ".env"), "utf8")).toBe("SECRET=1\n");
+    // 重放：再复制一次也没事
+    expect((await copyIgnoredFiles(env.git, root, w.path, [".env"])).copied).toEqual([".env"]);
+  });
+});
+
+describe("overallStatus", () => {
+  it("被取消 > 失败 > 超时 > 通过", () => {
+    const item = (status: "passed" | "failed" | "timed_out" | "cancelled" | "skipped") => ({
+      commandConfigId: null,
+      name: "x",
+      commandLine: "x",
+      status,
+      exitCode: null,
+      durationMs: 0,
+      outputTail: "",
+      outputFile: null,
+    });
+    expect(overallStatus([item("passed"), item("skipped")], false)).toBe("passed");
+    expect(overallStatus([item("timed_out"), item("failed")], false)).toBe("failed");
+    expect(overallStatus([item("timed_out")], false)).toBe("timed_out");
+    expect(overallStatus([item("failed")], true)).toBe("cancelled");
+  });
+});
+
+describe.skipIf(!hasCodex())("沙箱里的检查和初始化", () => {
+  it("runChecks：每条都跑，结果和产物；产物不含被忽略的和原有的未跟踪文件", async () => {
+    const w = await worktree();
+    write(w.path, "preexisting.txt", "p\n");
+    const r = await runChecks({
+      ...sandbox(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "build", "mkdir -p out && echo report > out/report.txt && echo log > build.log && echo built"), cfg("check", "test", "echo failing; exit 3")],
+      preset: "workspace_write",
+      checkRunId: "chk_1",
+      agentId: "ag_1",
+    });
+    expect(r.status).toBe("failed");
+    expect(r.results.map((x) => [x.name, x.status, x.exitCode])).toEqual([
+      ["build", "passed", 0],
+      ["test", "failed", 3],
+    ]);
+    expect(r.results[0]?.outputTail).toBe("built");
+    expect(r.results[0]?.commandConfigId).toMatch(/^cfg_/);
+    expect(readFileSync(r.results[1]?.outputFile as string, "utf8")).toBe("failing\n");
+    expect(r.artifacts).toEqual(["out/report.txt"]);
+    // 检查的进程挂在 Agent 名下（4.5）
+    expect(pm.aliveCount()).toBe(0);
+
+    expect(await pruneArtifacts(env.git, w.path, ["out/report.txt", "gone.txt", "build.log"])).toEqual(["out/report.txt"]);
+  });
+
+  it("runChecks：只读预设下写不了工作区，默认断网", async () => {
+    const w = await worktree();
+    const r = await runChecks({
+      ...sandbox(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "write", "echo x > x.txt")],
+      preset: "read_only",
+      checkRunId: "chk_2",
+      agentId: "ag_1",
+    });
+    expect(r.status).toBe("failed");
+    expect(r.artifacts).toEqual([]);
+  });
+
+  it("runInit：先复制被忽略的文件，再跑初始化命令；一条失败就停", async () => {
+    const w = await worktree();
+    const ok = await runInit({
+      ...sandbox(),
+      git: env.git,
+      workspacePath: w.path,
+      projectRoot: root,
+      copyIgnored: [".env", "nope.env"],
+      configs: [cfg("init", "install", "test -f .env && echo installed > installed.txt")],
+      runId: "chk_init1",
+      owner: { kind: "workspace", id: "ws_1" },
+    });
+    expect(ok.status).toBe("passed");
+    expect(existsSync(path.join(w.path, "installed.txt"))).toBe(true);
+    expect(ok.message).toContain("nope.env");
+
+    const bad = await runInit({
+      ...sandbox(),
+      git: env.git,
+      workspacePath: w.path,
+      projectRoot: root,
+      copyIgnored: [],
+      configs: [cfg("init", "install", "echo boom; exit 2"), cfg("init", "after", "touch after.txt")],
+      runId: "chk_init2",
+      owner: { kind: "workspace", id: "ws_1" },
+    });
+    expect(bad.status).toBe("failed");
+    expect(bad.results.map((x) => x.status)).toEqual(["failed", "skipped"]);
+    expect(bad.message).toContain('初始化命令"install"失败（退出码 2）');
+    expect(bad.message).toContain("boom");
+    expect(existsSync(path.join(w.path, "after.txt"))).toBe(false);
+  });
+
+  it("runMergeCheck：在临时 worktree 里初始化、检查，用完就删", async () => {
+    rawGit(env, root, ["checkout", "-q", "-b", "feat"]);
+    write(root, "feature.txt", "f\n");
+    commitAll(env, root, "feat");
+    rawGit(env, root, ["checkout", "-q", "main"]);
+    const p = await prepareMerge({ git: env.git, projectRoot: root, source: "feat", target: "main", passedTrees: [] });
+    const tempPath = path.join(env.dir, "wt", "prj_1", "mrg_1");
+    const r = await runMergeCheck({
+      ...sandbox(),
+      git: env.git,
+      projectRoot: root,
+      tempPath,
+      mergeCommit: p.mergeCommit as string,
+      copyIgnored: [".env"],
+      initConfigs: [cfg("init", "install", "test -f .env")],
+      checkConfigs: [cfg("check", "test", "test -f feature.txt && test -f .env")],
+      checkRunId: "chk_m1",
+    });
+    expect(r).toMatchObject({ status: "passed", phase: "check" });
+    expect(r.results).toHaveLength(2);
+    expect(existsSync(tempPath)).toBe(false);
+    expect(rawGit(env, root, ["worktree", "list"])).not.toContain("mrg_1");
+
+    const failedInit = await runMergeCheck({
+      ...sandbox(),
+      git: env.git,
+      projectRoot: root,
+      tempPath,
+      mergeCommit: p.mergeCommit as string,
+      copyIgnored: [],
+      initConfigs: [cfg("init", "install", "exit 1")],
+      checkConfigs: [cfg("check", "test", "true")],
+      checkRunId: "chk_m2",
+    });
+    expect(failedInit).toMatchObject({ status: "failed", phase: "init" });
+    expect(existsSync(tempPath)).toBe(false);
+  });
+});

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 合并（m1-spec 6.6，D-93、D-136、D-152）：先算出合并提交、不移动分支；检查通过后再移动目标分支。
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { EffectResultOf } from "@opendots/contracts";
+import { mergeTree } from "./conflicts.ts";
+import type { Git, GitRepo } from "./git.ts";
+import { GitError } from "./git.ts";
+import { gitStatus } from "./status.ts";
+import { checkedOutAt } from "./worktree.ts";
+
+export type MergePrepareResult = EffectResultOf<"merge.prepare">;
+export type MergeApplyResult = EffectResultOf<"merge.apply">;
+
+export function mergeMessage(source: string, target: string): string {
+  return `Merge ${source} into ${target} (OpenDots)\n`;
+}
+
+/** 目标分支被可写的 Agent 占着时 merge.apply 返回的 message 前缀（结果的 outcome 是 dirty）。 */
+export const MERGE_TARGET_BUSY = "target_busy";
+/** 目标目录里有残留的 index.lock 时的 message 前缀（快进到一半时崩溃，6.7；outcome 是 dirty）。 */
+export const MERGE_TARGET_LOCKED = "target_locked";
+
+export interface PrepareMergeInput {
+  git: Git;
+  projectRoot: string;
+  source: string;
+  target: string;
+  /** 已经检查通过的提交的文件树（6.6 第 2 步）。 */
+  passedTrees: readonly string[];
+}
+
+async function treeOf(repo: GitRepo, commit: string): Promise<string> {
+  return repo.out(["rev-parse", "--verify", `${commit}^{tree}`]);
+}
+
+/**
+ * 第 1 步：`git merge-tree --write-tree <目标> <分支>`；没有冲突时 `git commit-tree <树> -p <目标> -p <分支>`。
+ * skipCheck：合并树等于某个检查通过的提交的树（passedTrees），或者等于目标分支现在的树。
+ * 分支已经包含在目标里时不生成新提交：mergeCommit 就是目标当前的提交，apply 会直接返回 merged。
+ */
+export async function prepareMerge(input: PrepareMergeInput): Promise<MergePrepareResult> {
+  const repo = input.git.repo(input.projectRoot);
+  const oldTarget = await repo.resolveBranch(input.target);
+  if (!oldTarget) throw new GitError("failed", `目标分支 ${input.target} 不存在`);
+  const source = await repo.resolveBranch(input.source);
+  if (!source) throw new GitError("failed", `分支 ${input.source} 不存在`);
+  const where = await checkedOutAt(repo, input.target);
+
+  if (await repo.test(["merge-base", "--is-ancestor", source, oldTarget])) {
+    const tree = await treeOf(repo, oldTarget);
+    return { conflicted: false, conflictFiles: [], mergeCommit: oldTarget, tree, oldTarget, skipCheck: true, checkedOutAt: where };
+  }
+  const r = await mergeTree(repo, oldTarget, source);
+  if (!r.clean) {
+    return { conflicted: true, conflictFiles: r.conflictFiles, mergeCommit: null, tree: null, oldTarget, skipCheck: false, checkedOutAt: where };
+  }
+  // 合并结果和目标分支现在的内容完全一样（比如改动已经以别的方式进了目标），检查不出新东西
+  const targetTree = await treeOf(repo, oldTarget);
+  const mergeCommit = await repo.out(["commit-tree", r.tree, "-p", oldTarget, "-p", source, "-F", "-"], {
+    identity: true,
+    input: mergeMessage(input.source, input.target),
+  });
+  return {
+    conflicted: false,
+    conflictFiles: [],
+    mergeCommit,
+    tree: r.tree,
+    oldTarget,
+    skipCheck: input.passedTrees.includes(r.tree) || r.tree === targetTree,
+    checkedOutAt: where,
+  };
+}
+
+export interface ApplyMergeInput {
+  git: Git;
+  projectRoot: string;
+  target: string;
+  mergeCommit: string;
+  oldTarget: string;
+  /** prepare 时记下的签出位置，只作参考：执行时重新查。 */
+  checkedOutAt?: string | null;
+  /** 目标分支签出所在的工作区，写锁是否空着（没有可写的 Agent 在里面干活）。由调用方按状态给出。 */
+  isWriteLockFree: boolean;
+}
+
+const result = (outcome: MergeApplyResult["outcome"], mergeCommit: string | null, message: string | null): MergeApplyResult => ({
+  outcome,
+  mergeCommit,
+  message,
+});
+
+/**
+ * 第 3 步。可重放（5.5）：目标分支已经包含合并提交就返回 merged。
+ * - 没有签出：`git update-ref refs/heads/<目标> <合并提交> <旧值>`，旧值对不上返回 stale（回到第 1 步）；
+ * - 签出在某个目录里：写锁空着、工作目录干净、HEAD 仍是旧值，再 `git merge --ff-only`；
+ *   HEAD 变了返回 head_moved，不干净返回 dirty，被 Agent 占着返回 dirty（message 以 target_busy 开头）。
+ */
+export async function applyMerge(input: ApplyMergeInput): Promise<MergeApplyResult> {
+  const repo = input.git.repo(input.projectRoot);
+  const ref = `refs/heads/${input.target}`;
+  const current = await repo.resolveCommit(ref);
+  if (!current) throw new GitError("failed", `目标分支 ${input.target} 不存在`);
+  if (current === input.mergeCommit || (await repo.test(["merge-base", "--is-ancestor", input.mergeCommit, current]))) {
+    return result("merged", input.mergeCommit, null);
+  }
+  const where = await checkedOutAt(repo, input.target);
+  if (!where) {
+    if (current !== input.oldTarget) return result("stale", null, `目标分支已经从 ${input.oldTarget} 变为 ${current}`);
+    const r = await repo.run(["update-ref", "-m", `opendots merge ${input.mergeCommit}`, ref, input.mergeCommit, input.oldTarget], {
+      allowCodes: [1, 128],
+    });
+    if (r.code === 0) return result("merged", input.mergeCommit, null);
+    const now = await repo.resolveCommit(ref);
+    if (now === input.mergeCommit) return result("merged", input.mergeCommit, null);
+    if (now !== input.oldTarget) return result("stale", null, `目标分支已经从 ${input.oldTarget} 变为 ${now}`);
+    throw new GitError("failed", `update-ref 失败：${r.stderr.trim()}`, [], r.code, r.stderr);
+  }
+  return fastForwardIn(input, where);
+}
+
+async function fastForwardIn(input: ApplyMergeInput, where: string): Promise<MergeApplyResult> {
+  if (!input.isWriteLockFree) return result("dirty", null, `${MERGE_TARGET_BUSY}: 目标分支正在被 Agent 使用（${where}）`);
+  const wt = input.git.repo(where);
+  const gitDir = await wt.gitDir();
+  if (existsSync(path.join(gitDir, "index.lock"))) {
+    return result("dirty", null, `${MERGE_TARGET_LOCKED}: ${where} 里有残留的 index.lock，可能是上次快进到一半时中断，请先处理`);
+  }
+  const dirty = await gitStatus(wt, { untracked: "no" });
+  if (dirty.length > 0) {
+    return result("dirty", null, `合并前请先处理工作目录（${where} 有 ${dirty.length} 处未提交的改动）`);
+  }
+  const head = await wt.head();
+  if (head !== input.oldTarget) return result("head_moved", null, `${where} 的 HEAD 已经从 ${input.oldTarget} 变为 ${head}`);
+  const r = await wt.run(["merge", "--ff-only", "--no-stat", "--no-verify", "--no-edit", "--quiet", input.mergeCommit], {
+    allowCodes: [1, 128],
+  });
+  const after = await wt.head();
+  if (after === input.mergeCommit) return result("merged", input.mergeCommit, null);
+  if (after !== input.oldTarget) return result("head_moved", null, `${where} 的 HEAD 已经变为 ${after}`);
+  const stillDirty = await gitStatus(wt, { untracked: "no" });
+  const reason = r.stderr.trim();
+  if (stillDirty.length > 0 || /untracked|overwritten/i.test(reason)) {
+    return result("dirty", null, `合并前请先处理工作目录（${where}）：${reason}`);
+  }
+  throw new GitError("failed", `快进失败：${reason}`, [], r.code, r.stderr);
+}

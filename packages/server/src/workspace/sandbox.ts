@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 在 Codex 沙箱里跑一条不可信的命令（m1-spec 6.4，D-133、D-134、D-166、D-167）：
+// `codex sandbox -C <目录> -c permissions.<名字>={...} -c shell_environment_policy.* -P <名字> -- sh -c <命令>`。
+// 本机实测（Codex 0.169.0，Linux）：退出码原样传出；拒绝读取对文件和目录都生效；`.git` 只读；
+// network.enabled=false 时连本机端口也连不上（EPERM）；inherit="core" 只留 HOME、PATH 等，额外的变量用 set 传。
+// 沙箱里的命令在新的会话里（setsid），结束时必须结束整棵进程树（进程管理器负责，4.5）。
+import { createWriteStream, mkdirSync } from "node:fs";
+import path from "node:path";
+import type { ManagedChild, ProcessManager, ProcessOwnerKind, TerminateReason } from "@opendots/contracts";
+import { pickEnv } from "../git/git.ts";
+
+export type SandboxPreset = "read_only" | "workspace_write";
+export type SandboxStatus = "passed" | "failed" | "timed_out" | "cancelled";
+
+/** 定时器（测试里注入，不用真实时间）。返回取消函数。 */
+export type Schedule = (ms: number, fn: () => void) => () => void;
+export const realSchedule: Schedule = (ms, fn) => {
+  const t = setTimeout(fn, ms);
+  return () => clearTimeout(t);
+};
+
+export const SANDBOX_PROFILE = "opendots_check";
+
+/** TOML 基本字符串（JSON 的转义规则是它的子集）。 */
+export function tomlString(s: string): string {
+  return JSON.stringify(s);
+}
+
+export function tomlInlineTable(obj: Record<string, string>): string {
+  return `{${Object.entries(obj)
+    .map(([k, v]) => `${tomlString(k)}=${tomlString(v)}`)
+    .join(", ")}}`;
+}
+
+/** 权限配置：只读继承 :read-only，工作区可写继承 :workspace，加上拒绝读取和联网开关（4.6）。 */
+export function permissionProfileToml(preset: SandboxPreset, network: boolean, denyRead: readonly string[]): string {
+  const parts = [`extends=${tomlString(preset === "read_only" ? ":read-only" : ":workspace")}`];
+  if (denyRead.length > 0) {
+    parts.push(`filesystem={${denyRead.map((p) => `${tomlString(p)}="deny"`).join(", ")}}`);
+  }
+  parts.push(`network={enabled=${network ? "true" : "false"}}`);
+  return `{${parts.join(", ")}}`;
+}
+
+/** D-167：沙箱里不留代理、Codex 和 OpenDots 自己的变量（联网时代理用 set 显式补上）。 */
+export const SANDBOX_ENV_EXCLUDE = ["*_PROXY", "CODEX_*", "OPENDOTS_*"];
+
+export interface SandboxArgsInput {
+  cwd: string;
+  commandLine: string;
+  preset: SandboxPreset;
+  network: boolean;
+  denyRead: readonly string[];
+  /** 沙箱里的命令能看到的额外变量。 */
+  env?: Record<string, string>;
+  /** 额外的 -c 配置，比如 Windows 上的 `windows.sandbox="mxc"`（D-164）。 */
+  extraConfig?: readonly string[];
+  platform?: NodeJS.Platform;
+}
+
+export function shellFor(platform: NodeJS.Platform, commandLine: string): string[] {
+  return platform === "win32" ? ["powershell", "-NoProfile", "-NonInteractive", "-Command", commandLine] : ["sh", "-c", commandLine];
+}
+
+export function sandboxArgs(input: SandboxArgsInput): string[] {
+  const c = (kv: string) => ["-c", kv];
+  return [
+    "sandbox",
+    "-C",
+    input.cwd,
+    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead)}`),
+    ...c(`shell_environment_policy.inherit="core"`),
+    ...c(`shell_environment_policy.ignore_default_excludes=false`),
+    ...c(`shell_environment_policy.exclude=[${SANDBOX_ENV_EXCLUDE.map(tomlString).join(", ")}]`),
+    ...(input.env && Object.keys(input.env).length > 0 ? c(`shell_environment_policy.set=${tomlInlineTable(input.env)}`) : []),
+    ...(input.extraConfig ?? []).flatMap(c),
+    "-P",
+    SANDBOX_PROFILE,
+    "--",
+    ...shellFor(input.platform ?? process.platform, input.commandLine),
+  ];
+}
+
+const CODEX_HOST_ENV_POSIX = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"];
+const CODEX_HOST_ENV_WIN = [
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "SYSTEMDRIVE",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "TEMP",
+  "TMP",
+  "USERNAME",
+  "USERDOMAIN",
+  "OS",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "PSMODULEPATH",
+  "ALLUSERSPROFILE",
+  "PUBLIC",
+];
+
+/** 启动 codex 自己用的干净环境（D-167 第 3 点）：不继承平台的环境，只挑最少的变量。 */
+export function codexHostEnv(hostEnv: Readonly<Record<string, string | undefined>>, codexHome: string | null): Record<string, string> {
+  const env = pickEnv(hostEnv, process.platform === "win32" ? CODEX_HOST_ENV_WIN : CODEX_HOST_ENV_POSIX);
+  if (codexHome) env.CODEX_HOME = codexHome;
+  return env;
+}
+
+const PROXY_VARS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+
+/** 联网的命令要显式带上代理设置（D-162 第 4 点）。 */
+export function proxyEnv(hostEnv: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of PROXY_VARS) {
+    const v = hostEnv[k];
+    if (v !== undefined && v !== "") out[k] = v;
+  }
+  return out;
+}
+
+/** Windows 上 inherit="core" 会去掉的几个系统变量，用 set 补上（D-167 第 1 点）。 */
+export function windowsCoreExtras(hostEnv: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  if (process.platform !== "win32") return {};
+  return pickEnv(hostEnv, ["OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PSModulePath", "ALLUSERSPROFILE", "PUBLIC"]);
+}
+
+export interface SandboxRunInput {
+  cwd: string;
+  commandLine: string;
+  preset: SandboxPreset;
+  network: boolean;
+  denyRead: readonly string[];
+  timeoutMs: number;
+  /** 沙箱里的命令能看到的额外变量（不要放密钥）。 */
+  env?: Record<string, string>;
+  signal?: AbortSignal;
+  processes: ProcessManager;
+  owner: { kind: ProcessOwnerKind; id: string };
+  agentId: string | null;
+  generation?: number;
+  codexBinary?: string;
+  codexHome?: string | null;
+  /** 平台自己的环境，只用来挑 codex 进程需要的最少变量。默认 process.env。 */
+  hostEnv?: Readonly<Record<string, string | undefined>>;
+  extraConfig?: readonly string[];
+  /** 完整输出写到这里。 */
+  outputFile: string;
+  schedule?: Schedule;
+  now?: () => number;
+  tailLines?: number;
+  /** 超时结束进程时记的原因：检查用 check_timeout（默认），初始化用 command_timeout。 */
+  timeoutReason?: TerminateReason;
+  /** 子进程启动后回调（测试用来等事件）。 */
+  onSpawn?: (child: ManagedChild) => void;
+}
+
+export interface SandboxRunResult {
+  status: SandboxStatus;
+  exitCode: number | null;
+  durationMs: number;
+  outputTail: string;
+  outputFile: string;
+}
+
+const TAIL_BYTES = 64 * 1024;
+const TAIL_MAX_CHARS = 8000;
+
+/** 输出的最后若干行（6.4：约 50 行）。 */
+export function tailOf(text: string, lines: number): string {
+  const all = text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
+  let tail = all.slice(-lines).join("\n");
+  if (tail.length > TAIL_MAX_CHARS) tail = tail.slice(-TAIL_MAX_CHARS);
+  return tail;
+}
+
+export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunResult> {
+  const now = input.now ?? Date.now;
+  const schedule = input.schedule ?? realSchedule;
+  const started = now();
+  mkdirSync(path.dirname(input.outputFile), { recursive: true });
+  const out = createWriteStream(input.outputFile);
+  let tail = "";
+  const append = (chunk: string) => {
+    out.write(chunk);
+    tail = (tail + chunk).slice(-TAIL_BYTES);
+  };
+  const finishOutput = () => new Promise<void>((resolve) => out.end(() => resolve()));
+  const result = (status: SandboxStatus, exitCode: number | null): SandboxRunResult => ({
+    status,
+    exitCode,
+    durationMs: Math.max(0, Math.round(now() - started)),
+    outputTail: tailOf(tail, input.tailLines ?? 50),
+    outputFile: input.outputFile,
+  });
+
+  if (input.signal?.aborted) {
+    await finishOutput();
+    return result("cancelled", null);
+  }
+  const args = sandboxArgs({
+    cwd: input.cwd,
+    commandLine: input.commandLine,
+    preset: input.preset,
+    network: input.network,
+    denyRead: input.denyRead,
+    ...(input.env ? { env: input.env } : {}),
+    ...(input.extraConfig ? { extraConfig: input.extraConfig } : {}),
+  });
+  let child: ManagedChild;
+  try {
+    child = await input.processes.spawn({
+      owner: input.owner,
+      agentId: input.agentId,
+      generation: input.generation ?? 0,
+      command: input.codexBinary ?? "codex",
+      args,
+      cwd: input.cwd,
+      env: codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null),
+    });
+  } catch (e) {
+    await finishOutput();
+    throw e;
+  }
+  child.onStdout(append);
+  child.onStderr(append);
+  child.closeStdin();
+  input.onSpawn?.(child);
+
+  let ended: "timeout" | "abort" | null = null;
+  const stop = (why: "timeout" | "abort", reason: TerminateReason) => {
+    if (ended) return;
+    ended = why;
+    void input.processes.terminate(child.processId, reason).catch(() => undefined);
+  };
+  const cancelTimer = schedule(input.timeoutMs, () => stop("timeout", input.timeoutReason ?? "check_timeout"));
+  const onAbort = () => stop("abort", "stop");
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const exit = await child.exited;
+    await finishOutput();
+    if (ended === "abort") return result("cancelled", null);
+    if (ended === "timeout") return result("timed_out", null);
+    return result(exit.code === 0 ? "passed" : "failed", exit.code);
+  } finally {
+    cancelTimer();
+    input.signal?.removeEventListener("abort", onAbort);
+  }
+}
