@@ -353,6 +353,20 @@ function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
         finishMerge(d, id, "blocked", "target_branch_busy", `目标分支 ${m.targetBranch} 签出的工作区里有可写的 Agent 正在干活，没有合并。等它结束后再请求合并。`);
         return;
       }
+      if (r.message?.startsWith("platform_lock:")) {
+        // 平台上次在你的目录里快进时被中断（留下了锁文件，或者 HEAD 没变、工作目录却不干净，6.7）：不自动处理，
+        // 通知你、附上差异，由你决定；Dot 那边说明情况，你处理完后再请求合并。
+        const body = r.message.slice("platform_lock:".length).trim();
+        notify(d, "platform_lock_file", "项目目录里有平台留下的锁文件", `${m.targetBranch} 所在的目录：${body}`, { dotId: m.dotId });
+        finishMerge(
+          d,
+          id,
+          "blocked",
+          "merge_result",
+          `目标分支 ${m.targetBranch} 所在的目录里有平台上次快进时中断留下的锁文件或改动，没有合并。已经通知用户检查处理，处理完后请重新请求合并。\n${clip(body, 1500)}`,
+        );
+        return;
+      }
       notify(d, "merge_needs_clean_worktree", "合并前请先处理工作目录", `${m.targetBranch} 所在的工作目录有未提交的改动：${r.message ?? ""}`, { dotId: m.dotId });
       finishMerge(d, id, "blocked", "merge_result", `目标分支所在的工作目录有未提交的改动，没有合并。已经通知用户处理，处理完后请重新请求合并。${r.message ? `\n${r.message}` : ""}`);
       return;

@@ -10,6 +10,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { defaultExec } from "./exec.ts";
 import type { Exec, ExecResult } from "./exec.ts";
+import { PlatformLockTracker, indexLockPathOf, stampOf, writesIndex } from "./locks.ts";
 
 export const DIFF_SAFE = ["--no-textconv", "--no-ext-diff", "--no-color"] as const;
 
@@ -108,6 +109,8 @@ export function minimalGitEnv(hostEnv: Readonly<Record<string, string | undefine
     LANG: "C",
     LC_ALL: "C",
     GIT_TERMINAL_PROMPT: "0",
+    // 读的命令（status、diff）不顺手刷新索引、不拿 index.lock：平台只在真要写索引时才拿锁（6.7）
+    GIT_OPTIONAL_LOCKS: "0",
     GIT_PAGER: "cat",
     PAGER: "cat",
     GIT_EDITOR: ":",
@@ -146,6 +149,8 @@ export class Git {
   readonly hostEnv: Readonly<Record<string, string | undefined>>;
   readonly allowFilters: readonly string[];
   readonly timeoutMs: number;
+  /** 平台 git 的记账：哪些目录里有平台 git 在跑、哪里留下了平台的锁文件（6.7）。 */
+  readonly locks = new PlatformLockTracker();
 
   constructor(opts: GitOptions) {
     this.binary = opts.binary ?? "git";
@@ -229,6 +234,13 @@ export function neutralizingConfig(entries: readonly ConfigEntry[], allowFilters
   return out;
 }
 
+/** exec 因为超时或取消把 git 结束了（不是没启动起来）。 */
+function isKilled(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const x = e as { kind?: unknown; name?: unknown };
+  return x.kind === "aborted" || x.kind === "timeout" || x.name === "AbortError";
+}
+
 export class GitRepo {
   readonly git: Git;
   readonly cwd: string;
@@ -246,14 +258,31 @@ export class GitRepo {
 
   private async rawRun(args: readonly string[], opts: RunOptions & { env: Record<string, string> }): Promise<ExecResult> {
     const full = [...hardeningArgs(this.git.hooksDir), ...args];
-    const r = await this.git.exec(this.git.binary, full, {
-      cwd: this.cwd,
-      env: opts.env,
-      timeoutMs: opts.timeoutMs ?? this.git.timeoutMs,
-      ...(opts.signal ? { signal: opts.signal } : {}),
-      ...(opts.input !== undefined ? { input: opts.input } : {}),
-    });
-    if (r.timedOut) throw new GitError("timeout", `git ${args.join(" ")} 超时`, args, null, r.stderr);
+    const tracker = this.git.locks;
+    // 写索引的命令：记下开始前锁文件的样子，被结束后据此认出它留下的锁（6.7）。
+    const writer = writesIndex(args);
+    const lockPath = writer ? await indexLockPathOf(this.cwd) : null;
+    const before = lockPath ? await stampOf(lockPath) : null;
+    const leave = tracker.enter(this.cwd);
+    let r: ExecResult;
+    try {
+      r = await this.git.exec(this.git.binary, full, {
+        cwd: this.cwd,
+        env: opts.env,
+        timeoutMs: opts.timeoutMs ?? this.git.timeoutMs,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        ...(opts.input !== undefined ? { input: opts.input } : {}),
+      });
+    } catch (e) {
+      leave();
+      if (writer && isKilled(e)) await tracker.noteKilled(this.cwd, before);
+      throw e;
+    }
+    leave();
+    if (r.timedOut) {
+      if (writer) await tracker.noteKilled(this.cwd, before);
+      throw new GitError("timeout", `git ${args.join(" ")} 超时`, args, null, r.stderr);
+    }
     if (r.code !== 0 && !(r.code !== null && opts.allowCodes?.includes(r.code))) {
       throw new GitError("failed", `git ${args.join(" ")} 失败（退出码 ${r.code}）：${r.stderr.trim()}`, args, r.code, r.stderr);
     }

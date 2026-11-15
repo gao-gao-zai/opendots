@@ -34,6 +34,7 @@ import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart } from "./runtime/tmp.ts";
+import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
@@ -109,6 +110,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   ensurePaths(paths);
   const idGen = createIdGen(clock);
   const startedAt = clock.now();
+  // 真实时间（不跟测试的假时钟走）：重启时比锁文件的修改时间用（6.7）。
+  const bootWallMs = Date.now();
 
   const db = openDatabase(paths.dbFile);
   ensureProjections(db);
@@ -321,7 +324,24 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
         logger.error("清理残留进程失败", { error: String(e) });
         return [] as string[];
       });
-      await processes.cleanupPlatformContainer().catch((e: unknown) => logger.warn("清理平台容器失败", { error: String(e) }));
+      const platformGitDead = await processes.cleanupPlatformContainer().then(
+        () => true,
+        (e: unknown) => {
+          logger.warn("清理平台容器失败", { error: String(e) });
+          return false;
+        },
+      );
+      // 再按 6.7 处理平台自己留下的锁文件（同在第 1 步，Agent 还没启动）。
+      await handleStaleLocksOnStart({
+        git,
+        store,
+        openEffects: () => effectStore.listOpen(),
+        worktreesDir: paths.worktreesDir,
+        unconfirmed: leftovers.filter((p) => !cleaned.includes(p.id)),
+        platformGitDead,
+        bootWallMs,
+        logger,
+      }).catch((e: unknown) => logger.error("处理残留的锁文件失败", { error: String(e) }));
       // 2. 对账（5.8 第 2–8 步）。
       const rec = await bus.submit({
         commandId: ids.reconcile(startedAt),

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 合并（m1-spec 6.6，D-93、D-136、D-152）：先算出合并提交、不移动分支；检查通过后再移动目标分支。
-import { existsSync } from "node:fs";
-import path from "node:path";
 import type { EffectResultOf } from "@opendots/contracts";
 import { mergeTree } from "./conflicts.ts";
 import type { Git, GitRepo } from "./git.ts";
 import { GitError } from "./git.ts";
+import { clearPlatformIndexLock, describeWorkTree, indexLockPathOf, stampOf } from "./locks.ts";
 import { gitStatus } from "./status.ts";
 import { checkedOutAt } from "./worktree.ts";
 
@@ -20,6 +19,11 @@ export function mergeMessage(source: string, target: string): string {
 export const MERGE_TARGET_BUSY = "target_busy";
 /** 目标目录里有残留的 index.lock 时的 message 前缀（快进到一半时崩溃，6.7；outcome 是 dirty）。 */
 export const MERGE_TARGET_LOCKED = "target_locked";
+/**
+ * 目标在你的目录里，平台上次在那里快进时被中断（6.7）：留下了平台的锁文件，或者 HEAD 没变、工作目录却不干净。
+ * 不自动处理；message 里附上差异，决策函数据此给你一条"项目目录里有平台留下的锁文件"的通知（outcome 是 dirty）。
+ */
+export const MERGE_PLATFORM_LOCK = "platform_lock";
 
 export interface PrepareMergeInput {
   git: Git;
@@ -82,6 +86,11 @@ export interface ApplyMergeInput {
   checkedOutAt?: string | null;
   /** 目标分支签出所在的工作区，写锁是否空着（没有可写的 Agent 在里面干活）。由调用方按状态给出。 */
   isWriteLockFree: boolean;
+  /**
+   * 这个目录是不是 OpenDots 建的 worktree（只有那里才会删平台留下的锁，6.7）。
+   * 不给就一律当作你的目录：从不删锁。
+   */
+  isPlatformDir?: (dir: string) => boolean | Promise<boolean>;
 }
 
 const result = (outcome: MergeApplyResult["outcome"], mergeCommit: string | null, message: string | null): MergeApplyResult => ({
@@ -122,15 +131,26 @@ export async function applyMerge(input: ApplyMergeInput): Promise<MergeApplyResu
 async function fastForwardIn(input: ApplyMergeInput, where: string): Promise<MergeApplyResult> {
   if (!input.isWriteLockFree) return result("dirty", null, `${MERGE_TARGET_BUSY}: 目标分支正在被 Agent 使用（${where}）`);
   const wt = input.git.repo(where);
-  const gitDir = await wt.gitDir();
-  if (existsSync(path.join(gitDir, "index.lock"))) {
+  const owned = (await input.isPlatformDir?.(where)) ?? false;
+  const tracker = input.git.locks;
+  const lockPath = await indexLockPathOf(where);
+  if (lockPath && owned) await clearPlatformIndexLock(wt);
+  const stamp = lockPath ? await stampOf(lockPath) : null;
+  if (lockPath && stamp) {
+    if (!owned && tracker.owns(where, lockPath, stamp)) return platformLockResult(wt, where, `${where} 里有平台上次快进时留下的锁文件（${lockPath}）`);
     return result("dirty", null, `${MERGE_TARGET_LOCKED}: ${where} 里有残留的 index.lock，可能是上次快进到一半时中断，请先处理`);
   }
   const dirty = await gitStatus(wt, { untracked: "no" });
+  const head = await wt.head();
   if (dirty.length > 0) {
+    // 平台在这里快进时被中断过、HEAD 没变、工作目录却不干净：多半是快进到一半（6.7）。不自动处理。
+    if (!owned && tracker.interrupted(where) && head === input.oldTarget) {
+      return platformLockResult(wt, where, `${where} 的 HEAD 没变，工作目录却不干净，可能是平台上次快进到一半时中断`);
+    }
     return result("dirty", null, `合并前请先处理工作目录（${where} 有 ${dirty.length} 处未提交的改动）`);
   }
-  const head = await wt.head();
+  // 干净：上次中断的快进没有留下什么，不用再记着。
+  tracker.clear(where);
   if (head !== input.oldTarget) return result("head_moved", null, `${where} 的 HEAD 已经从 ${input.oldTarget} 变为 ${head}`);
   const r = await wt.run(["merge", "--ff-only", "--no-stat", "--no-verify", "--no-edit", "--quiet", input.mergeCommit], {
     allowCodes: [1, 128],
@@ -144,4 +164,11 @@ async function fastForwardIn(input: ApplyMergeInput, where: string): Promise<Mer
     return result("dirty", null, `合并前请先处理工作目录（${where}）：${reason}`);
   }
   throw new GitError("failed", `快进失败：${reason}`, [], r.code, r.stderr);
+}
+
+/** 报告一次就不再记着：之后你处理没处理，都按普通的锁文件或未提交的改动对待。 */
+async function platformLockResult(wt: GitRepo, where: string, what: string): Promise<MergeApplyResult> {
+  wt.git.locks.clear(where);
+  const diff = await describeWorkTree(wt);
+  return result("dirty", null, `${MERGE_PLATFORM_LOCK}: ${what}。平台不会自动处理，请你检查后决定（比如删掉锁文件、还原或提交这些改动）。\n${diff}`);
 }

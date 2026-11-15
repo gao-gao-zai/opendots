@@ -394,6 +394,26 @@ describe("合并", () => {
     expect(deliveries(s, dotId, "target_branch_busy")).toHaveLength(1);
     expect(s.state.find("notifications", { kind: "merge_needs_clean_worktree" })).toHaveLength(0);
   });
+
+  it("平台上次在项目目录里快进时中断（platform_lock）：不合并，通知你附上差异，投递给 Dot", () => {
+    const { s, dotId, projectId } = setup();
+    const m = s.run("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "a" } }).result as { mergeId: string };
+    s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1", oldTarget: "o1", skipCheck: true, checkedOutAt: "/tmp/demo" });
+    const msg = "platform_lock: /tmp/demo 里有平台上次快进时留下的锁文件（/tmp/demo/.git/index.lock）。平台不会自动处理。\ngit status --short：\n M a.txt";
+    s.succeed(s.one("merge.apply"), { outcome: "dirty", mergeCommit: null, message: msg });
+    expect(s.get("merges", m.mergeId).status).toBe("blocked");
+    const n = s.state.find("notifications", { kind: "platform_lock_file" });
+    expect(n).toHaveLength(1);
+    expect(n[0]!.dotId).toBe(dotId);
+    expect(n[0]!.body).toContain("index.lock");
+    expect(n[0]!.body).toContain(" M a.txt");
+    expect(n[0]!.body).not.toContain("platform_lock:");
+    expect(s.state.find("notifications", { kind: "merge_needs_clean_worktree" })).toHaveLength(0);
+    const dl = deliveries(s, dotId, "merge_result");
+    expect(dl).toHaveLength(1);
+    expect(dl[0]!.text).toContain("没有合并");
+    expect(dl[0]!.text).toContain("index.lock");
+  });
 });
 
 describe("重启对账", () => {
