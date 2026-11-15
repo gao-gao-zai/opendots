@@ -21,7 +21,14 @@ export {
 export { JsonRpcConnection, RpcClosedError, RpcError, type RpcTransport, type InboundRequest, type InboundNotification } from "./jsonrpc.ts";
 export { probeCodex, compareVersions, parseVersion, versionMessage, type ProbeOptions, type ProbeSpawn, type ProbeChild } from "./probe.ts";
 export { TESTED_CODEX_VERSION } from "./protocol.ts";
-export { WindowsSandboxSetupError, setupWindowsSandbox, type WindowsSandboxSetupOptions, type WindowsSandboxSetupResult } from "./windows-setup.ts";
+export {
+  WindowsSandboxSetupError,
+  readWindowsSandboxReadiness,
+  setupWindowsSandbox,
+  type WindowsSandboxReadinessOptions,
+  type WindowsSandboxSetupOptions,
+  type WindowsSandboxSetupResult,
+} from "./windows-setup.ts";
 export {
   countDiffLines,
   countLines,

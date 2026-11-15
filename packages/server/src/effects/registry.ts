@@ -40,7 +40,8 @@ export interface EffectRegistryDeps {
   processes: PlatformProcessManager;
   supervisor: AgentSupervisor;
   dots: DotRuntimeManager;
-  sandbox: () => SandboxOptions;
+  /** 每次跑沙箱命令时取（Windows 上要等沙箱实现选完，所以可以是异步的）。 */
+  sandbox: () => SandboxOptions | Promise<SandboxOptions>;
   /** 重新探测外部智能体并提交 system.status。 */
   probe: () => Promise<void>;
   /** Windows 上初始化 Codex 沙箱（D-164、D-165）；其他平台不会产生这个动作。 */
@@ -68,7 +69,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
   const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
-  const sandbox = (signal: AbortSignal): SandboxContext => ({ ...deps.sandbox(), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
+  const sandbox = async (signal: AbortSignal): Promise<SandboxContext> => ({ ...(await deps.sandbox()), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
 
   return {
     ...deps.supervisor.handlers(),
@@ -114,7 +115,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const w = ws(e.body.payload.workspaceId);
       const prj = project(w.projectId);
       const r = await runInit({
-        ...sandbox(ctx.signal),
+        ...(await sandbox(ctx.signal)),
         git,
         workspacePath: w.path,
         projectRoot: prj.rootPath,
@@ -162,7 +163,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const w = ws(p.workspaceId);
       const agent = p.agentId ? store.get("agents", p.agentId) : null;
       return runChecks({
-        ...sandbox(ctx.signal),
+        ...(await sandbox(ctx.signal)),
         git,
         workspacePath: w.path,
         // 和决策函数用同一个规则挑这个 Agent 交回汇报后要跑的（6.4）。
@@ -212,7 +213,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
       const prj = project(m.projectId);
       return runMergeCheck({
-        ...sandbox(ctx.signal),
+        ...(await sandbox(ctx.signal)),
         git,
         projectRoot: prj.rootPath,
         tempPath: join(paths.worktreesDir, prj.id, m.id),

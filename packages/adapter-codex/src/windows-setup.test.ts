@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { createReplay } from "./replay/player.ts";
 import type { TranscriptEntry } from "./replay/transcript.ts";
-import { WindowsSandboxSetupError, setupWindowsSandbox, type WindowsSandboxSetupOptions } from "./windows-setup.ts";
+import { WindowsSandboxSetupError, readWindowsSandboxReadiness, setupWindowsSandbox, type WindowsSandboxSetupOptions } from "./windows-setup.ts";
 
 const init: TranscriptEntry[] = [
   {
@@ -143,5 +143,45 @@ describe("setupWindowsSandbox", () => {
     const { player, p } = run([], { signal: ac.signal });
     await expect(p).rejects.toMatchObject({ kind: "cancelled" });
     expect(player.spawned).toEqual([]);
+  });
+});
+
+describe("readWindowsSandboxReadiness", () => {
+  function read(entries: TranscriptEntry[]) {
+    const { player, processManager } = createReplay(entries);
+    const t = manualTimers();
+    const p = readWindowsSandboxReadiness({
+      processManager,
+      codexBinary: "codex.exe",
+      env: { PATH: "C:\\bin", CODEX_HOME: "C:\\Users\\u\\.codex" },
+      cwd: "C:\\data",
+      platform: "win32",
+      owner: { kind: "check_run", id: "sandbox_readiness" },
+      timers: t.timers,
+    });
+    p.catch(() => {});
+    return { player, p, t };
+  }
+
+  it("只读 elevated 的 readiness，不 setupStart（不会弹 UAC），读完结束进程", async () => {
+    const { player, p } = read([...init, ...readiness("r1", "notConfigured")]);
+    expect(await p).toBe("notConfigured");
+    player.assertComplete();
+    expect(player.spawned[0]).toMatchObject({ args: ["app-server", "-c", 'windows.sandbox="elevated"'], owner: { kind: "check_run", id: "sandbox_readiness" } });
+    expect(player.terminated).toEqual([{ processId: "prc_replay", reason: "stop" }]);
+  });
+
+  it("超时或 app-server 提前退出：抛错，说清楚是读状态失败", async () => {
+    const a = read([...init, { type: "expect_outbound", frame: { id: "$id:r1", method: "windowsSandbox/readiness" } }]);
+    await a.player.done;
+    a.t.fireAll();
+    await expect(a.p).rejects.toThrow("读取 elevated 的 Windows 沙箱状态超时（20 秒内没有完成）");
+    expect(a.player.terminated).toHaveLength(1);
+
+    const b = read([...init, { type: "expect_outbound", frame: { id: "$id:r1", method: "windowsSandbox/readiness" } }]);
+    await b.player.done;
+    b.player.child?.pushStderr("error: bad config\n");
+    b.player.child?.exit({ code: 1, signal: null });
+    await expect(b.p).rejects.toThrow("读不到 elevated 的 Windows 沙箱状态：codex app-server 提前退出：error: bad config");
   });
 });

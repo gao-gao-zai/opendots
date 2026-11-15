@@ -12,12 +12,13 @@ import {
   type AgentDriver,
   type CommandBodyInput,
   type CommandOutcome,
+  type DriverProbe,
   type Command,
   type ProcessManager,
   type SystemInfo,
 } from "@opendots/contracts";
 import { decide } from "@opendots/core";
-import { appServerEnv, createCodexDriver, setupWindowsSandbox } from "@opendots/adapter-codex";
+import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, sqliteVersion, type Db } from "./db/index.ts";
@@ -33,7 +34,7 @@ import { FileSecretVault, purgeLeak } from "./secrets/index.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
-import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
+import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
@@ -202,6 +203,25 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         codexHome: codexHome(),
         hostEnv,
       }),
+    elevatedReadiness: () =>
+      readWindowsSandboxReadiness({
+        processManager: processes,
+        codexBinary: codexBinary(),
+        env: appServerEnv({ baseEnv, codexHome: codexHome() }),
+        cwd: paths.tmpDir,
+        platform,
+        owner: { kind: "check_run", id: "sandbox_readiness" },
+      }),
+    prepareElevated: () => {
+      // elevated 会把不存在的拒绝读取文件建成同名目录（docs/spikes/windows.md 4.1、D-166），先建好空文件。
+      try {
+        const created = ensureFilesExist(denyReadFilesToCreate({ paths, home: homedir(), codexHome: codexHome() }));
+        if (created.length > 0) logger.info("用 elevated 之前先建好了拒绝读取的文件", { created });
+      } catch (e) {
+        logger.warn("用 elevated 之前没能建好拒绝读取的文件，不用 elevated", { error: String(e) });
+        throw e;
+      }
+    },
     setup: (signal) =>
       setupWindowsSandbox({
         processManager: processes,
@@ -216,7 +236,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   });
 
   const recorder = new SpawnRecorder(processes);
-  const driver =
+  const driver: AgentDriver =
     opts.createDriver?.(recorder) ??
     createCodexDriver({
       processManager: recorder,
@@ -229,13 +249,25 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
     });
 
+  // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
+  const gatedDriver: AgentDriver = {
+    kind: driver.kind,
+    capabilities: driver.capabilities,
+    probe: () => driver.probe(),
+    openSession: async (input) => {
+      const a = await winSandbox.acquire();
+      if (a.unavailable && input.preset !== "full_access") throw new CodexOpenError(a.unavailable, "");
+      return driver.openSession(input);
+    },
+  };
+
   const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
   let mcpUrl = "";
   const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome() });
 
   const supervisor = new AgentSupervisor(
     {
-      driver,
+      driver: gatedDriver,
       store,
       sink: bus,
       clock,
@@ -281,41 +313,45 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const probeOnce = async () => {
     // 先选沙箱实现，app-server 的 readiness 按选出来的实现读（4.4）。
     const sel = await winSandbox.select();
-    const p = await driver.probe().catch((e: unknown) => ({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: `探测失败：${(e as Error).message}`, versionMessage: null }));
+    let p: DriverProbe | null = null;
+    let failure: string | null = null;
+    try {
+      p = await driver.probe();
+    } catch (e) {
+      failure = `探测失败：${(e as Error).message}`;
+    }
+    // 探测本身出错时不知道版本和登录状态，不拿 null 冲掉上一次的（免得之后同一版本、一直没登录又发一次通知）。
+    const codex = p
+      ? { version: p.version, loggedIn: p.loggedIn, models: p.models, message: p.message, versionMessage: p.versionMessage ?? null }
+      : { message: failure };
     await bus.submit({
       commandId: `cmd:probe:${idGen.newId("event")}`,
       actor: "runtime",
       issuedAt: clock.now(),
       body: {
         type: "system.status",
-        payload: {
-          codex: {
-            version: p.version,
-            loggedIn: p.loggedIn,
-            models: p.models,
-            message: p.message,
-            versionMessage: p.versionMessage ?? null,
-            windowsSandbox: winSandbox.status(sel, p.windowsSandbox?.readiness ?? null),
-          },
-        },
+        payload: { codex: { ...codex, windowsSandbox: winSandbox.status(sel, p?.windowsSandbox?.readiness ?? null) } },
       },
     });
   };
   // 启动、设置改了、初始化完成都会探测，一次跑完再跑下一次。
   let probing: Promise<void> = Promise.resolve();
   const probe = (): Promise<void> => {
+    // 马上回到"待定"：在这次选完之前，Agent 打开和项目检查都等着，不用旧的结果（D-165）。
+    winSandbox.invalidate();
     const next = probing.then(probeOnce, probeOnce);
     probing = next.catch(() => {});
     return next;
   };
 
-  const sandboxOptions = (): SandboxOptions => ({
+  const sandboxOptions = async (): Promise<SandboxOptions> => ({
     denyRead: denyRead(),
     codexBinary: codexBinary(),
     codexHome: codexHome(),
     hostEnv,
     redactText: (t) => vault.redactText(t),
-    ...winSandbox.checkSandbox(),
+    // 等这次的沙箱选择跑完再定用哪个实现。
+    ...(await winSandbox.checkSandbox()),
   });
   const handlers = createEffectHandlers({
     store,
@@ -453,10 +489,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       await dots.start();
       offs.push(connectActivity({ activity, clock, events: bus, output }));
       await executor.recoverOnStart();
+      // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
+      // 其他动作照常跑；不是 Windows 时不用等。
+      const firstProbe = probe();
       executor.start();
       timers.start();
       watchdog?.start();
-      void probe().catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
+      void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
       if (opts.port !== undefined && opts.port !== null) {
         const port = opts.port === 0 ? await freePort() : opts.port;
         const pairing = new PairingManager({ port, clock });

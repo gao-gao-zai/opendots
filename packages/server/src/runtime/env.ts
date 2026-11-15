@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
-import { join } from "node:path";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Paths } from "../types.ts";
 import { legacyMasterKeyFile } from "./master-key.ts";
 import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
@@ -26,39 +27,100 @@ export function agentEnvFrom(
   return { ...windowsCoreExtras(hostEnv, platform), ...(network ? proxyEnv(hostEnv) : {}) };
 }
 
+/** 拒绝读取列表里的一条：是文件还是目录（elevated 遇到不存在的文件会建一个同名目录，见 denyReadFilesToCreate）。 */
+export interface DenyReadEntry {
+  path: string;
+  kind: "file" | "dir";
+}
+
+type DenyReadInput = { paths: Paths; home: string; codexHome: string | null };
+
+function codexAuthFile(input: DenyReadInput): string {
+  return join(input.codexHome ?? join(input.home, ".codex"), "auth.json");
+}
+
 /**
  * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据、其他 CLI 的凭据。
- * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。
+ * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。每条标出是文件还是目录。
  */
-export function denyReadPaths(input: { paths: Paths; home: string; codexHome: string | null }): string[] {
+export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
   const h = input.home;
-  const codexHome = input.codexHome ?? join(h, ".codex");
   const p = input.paths;
+  const file = (path: string): DenyReadEntry => ({ path, kind: "file" });
+  const dir = (path: string): DenyReadEntry => ({ path, kind: "dir" });
   // 数据目录里除了 worktree 以外的部分（worktree 就在数据目录下，是 Agent 干活的地方，不能整个拒绝）。
   const list = [
-    p.dbFile,
-    `${p.dbFile}-wal`,
-    `${p.dbFile}-shm`,
-    p.masterKeyFile,
-    legacyMasterKeyFile(p.dataDir),
-    p.outputsDir,
-    p.reportsDir,
-    p.logsDir,
-    join(h, ".ssh"),
-    join(codexHome, "auth.json"),
-    join(h, ".aws"),
-    join(h, ".azure"),
-    join(h, ".config", "gcloud"),
-    join(h, ".config", "gh"),
-    join(h, ".docker", "config.json"),
-    join(h, ".kube", "config"),
-    join(h, ".netrc"),
-    join(h, ".git-credentials"),
-    join(h, ".npmrc"),
-    join(h, ".pypirc"),
-    join(h, ".gnupg"),
-    join(h, ".claude", ".credentials.json"),
-    join(h, ".config", "opendots"),
+    file(p.dbFile),
+    file(`${p.dbFile}-wal`),
+    file(`${p.dbFile}-shm`),
+    file(p.masterKeyFile),
+    file(legacyMasterKeyFile(p.dataDir)),
+    dir(p.outputsDir),
+    dir(p.reportsDir),
+    dir(p.logsDir),
+    dir(join(h, ".ssh")),
+    file(codexAuthFile(input)),
+    dir(join(h, ".aws")),
+    dir(join(h, ".azure")),
+    dir(join(h, ".config", "gcloud")),
+    dir(join(h, ".config", "gh")),
+    file(join(h, ".docker", "config.json")),
+    file(join(h, ".kube", "config")),
+    file(join(h, ".netrc")),
+    file(join(h, ".git-credentials")),
+    file(join(h, ".npmrc")),
+    file(join(h, ".pypirc")),
+    dir(join(h, ".gnupg")),
+    file(join(h, ".claude", ".credentials.json")),
+    dir(join(h, ".config", "opendots")),
   ];
-  return [...new Set(list)];
+  const seen = new Set<string>();
+  return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
+}
+
+export function denyReadPaths(input: DenyReadInput): string[] {
+  return denyReadEntries(input).map((e) => e.path);
+}
+
+/** 先建好的空文件里写什么：.json 写 `{}`（docker 等工具解析空文件会报错）；Codex 的 auth.json 留空（写 `{}` 会被当成"已用 ChatGPT 登录"）。 */
+function placeholderFor(file: string, input: DenyReadInput): string {
+  if (file === codexAuthFile(input)) return "";
+  return file.endsWith(".json") ? "{}\n" : "";
+}
+
+/**
+ * 用 elevated 之前要先建好的文件（docs/spikes/windows.md 4.1、D-166）：拒绝读取的路径如果是一个不存在的文件，
+ * elevated 会在那里建一个同名目录，之后 npm、git 之类读它就坏了。主密钥文件这时已经存在；
+ * 旧位置的主密钥不建（建出来的空文件会被当成要迁移的旧密钥）。
+ */
+export function denyReadFilesToCreate(input: DenyReadInput): { path: string; content: string }[] {
+  const skip = new Set([input.paths.masterKeyFile, legacyMasterKeyFile(input.paths.dataDir)]);
+  return denyReadEntries(input)
+    .filter((e) => e.kind === "file" && !skip.has(e.path))
+    .map((e) => ({ path: e.path, content: placeholderFor(e.path, input) }));
+}
+
+/**
+ * 把不存在的文件建出来（父目录 mkdir -p，文件用 `wx` 打开，已经有了就不动）。返回这次新建的文件；
+ * 有一个建不了（比如那里已经是个目录）就抛错，不能带着缺口用 elevated。
+ */
+export function ensureFilesExist(files: readonly { path: string; content: string }[]): string[] {
+  const created: string[] = [];
+  const problems: string[] = [];
+  for (const f of files) {
+    try {
+      if (existsSync(f.path)) {
+        if (!statSync(f.path).isFile()) problems.push(`${f.path} 不是文件`);
+        continue;
+      }
+      mkdirSync(dirname(f.path), { recursive: true });
+      writeFileSync(f.path, f.content, { flag: "wx", mode: 0o600 });
+      created.push(f.path);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+      problems.push(`${f.path}：${(e as Error).message}`);
+    }
+  }
+  if (problems.length > 0) throw new Error(`没能先建好拒绝读取的文件：${problems.join("；")}`);
+  return created;
 }

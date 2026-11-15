@@ -203,15 +203,28 @@ export interface WindowsSandboxSelection {
   effective: WindowsSandboxImpl | null;
   probeOk: boolean;
   probeMessage: string | null;
+  /** 这次读到的 elevated 的 readiness（没读就没有这项）。 */
+  elevatedReadiness?: string | null;
+}
+
+/** 用 elevated 跑 `codex sandbox` 之前要做的两件事（D-164 第 4 点、D-166）。 */
+export interface ElevatedPreflight {
+  /** elevated 的 `windowsSandbox/readiness`；读不到时抛错。 */
+  readiness: () => Promise<string | null>;
+  /** 把拒绝读取列表里不存在的文件先建好（docs/spikes/windows.md 4.1）；建不了时抛错。 */
+  prepare: () => void | Promise<void>;
 }
 
 /**
  * 按设置选实现（D-164）：指定了 mxc 或 elevated 就只检查它；auto 先检查 mxc，通过就用它，
  * 否则检查 elevated，都不通过就不选（不派需要沙箱的 Agent，D-165）。
+ * elevated 没就绪时 Codex 跑起来会自己去初始化、弹 UAC，所以先读 readiness，不是 ready 就不跑它的就绪检查，
+ * 只提示你在网页上点"初始化 Windows 沙箱"；跑之前还要先建好拒绝读取的文件。
  */
 export async function selectWindowsSandbox(
   mode: WindowsSandboxMode,
   probe: (impl: WindowsSandboxImpl) => Promise<SandboxProbeOutcome>,
+  elevated: ElevatedPreflight,
 ): Promise<WindowsSandboxSelection> {
   const tryOne = async (impl: WindowsSandboxImpl): Promise<SandboxProbeOutcome> => {
     try {
@@ -220,17 +233,37 @@ export async function selectWindowsSandbox(
       return { ok: false, message: `${impl} 的就绪检查出错：${(e as Error).message}` };
     }
   };
+  let elevatedReadiness: string | null | undefined;
+  const tryElevated = async (): Promise<SandboxProbeOutcome> => {
+    try {
+      elevatedReadiness = await elevated.readiness();
+    } catch (e) {
+      elevatedReadiness = null;
+      return { ok: false, message: `${(e as Error).message}。没有跑 elevated 的就绪检查（免得 Codex 自己弹出管理员授权）` };
+    }
+    if (elevatedReadiness !== "ready") {
+      return { ok: false, message: `elevated 还没初始化（readiness 是 ${elevatedReadiness ?? "未知"}），没有跑它的就绪检查；点"初始化 Windows 沙箱"` };
+    }
+    try {
+      await elevated.prepare();
+    } catch (e) {
+      return { ok: false, message: `elevated 的就绪检查没通过：${(e as Error).message}` };
+    }
+    return tryOne("elevated");
+  };
+  const withReadiness = (sel: WindowsSandboxSelection): WindowsSandboxSelection =>
+    elevatedReadiness !== undefined ? { ...sel, elevatedReadiness } : sel;
   if (mode !== "auto") {
-    const r = await tryOne(mode);
-    return r.ok ? { effective: mode, probeOk: true, probeMessage: null } : { effective: null, probeOk: false, probeMessage: r.message };
+    const r = mode === "elevated" ? await tryElevated() : await tryOne(mode);
+    return withReadiness(r.ok ? { effective: mode, probeOk: true, probeMessage: null } : { effective: null, probeOk: false, probeMessage: r.message });
   }
   const mxc = await tryOne("mxc");
   if (mxc.ok) return { effective: "mxc", probeOk: true, probeMessage: null };
-  const elevated = await tryOne("elevated");
-  if (elevated.ok) return { effective: "elevated", probeOk: true, probeMessage: `mxc 不可用，改用 elevated（${mxc.message}）` };
-  return {
+  const el = await tryElevated();
+  if (el.ok) return withReadiness({ effective: "elevated", probeOk: true, probeMessage: `mxc 不可用，改用 elevated（${mxc.message}）` });
+  return withReadiness({
     effective: null,
     probeOk: false,
-    probeMessage: `mxc 和 elevated 都没通过就绪检查，需要沙箱的 Agent 和项目检查都不能运行。elevated 没初始化的话，点"初始化 Windows 沙箱"。\n${mxc.message}\n${elevated.message}`,
-  };
+    probeMessage: `mxc 和 elevated 都没通过就绪检查，需要沙箱的 Agent 和项目检查都不能运行。elevated 没初始化的话，点"初始化 Windows 沙箱"。\n${mxc.message}\n${el.message}`,
+  });
 }

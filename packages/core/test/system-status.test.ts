@@ -60,6 +60,31 @@ describe("system.status", () => {
     status(s, { ...OK, version: null, versionMessage: "找不到 codex，或者读不到它的版本" });
     expect(notes(s, "driver_version")).toHaveLength(2);
   });
+  it("版本读不到（改错了 codex 的位置、探测出错）之后恢复：同一个版本不再发 driver_version", () => {
+    const s = new CoreSim();
+    const vm = "Codex 0.170.0 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）";
+    status(s, { ...OK, version: "0.170.0", versionMessage: vm });
+    expect(notes(s, "driver_version")).toHaveLength(1);
+    status(s, { ...OK, version: null, loggedIn: null, versionMessage: null, message: "找不到 codex，或者读不到它的版本" });
+    expect(s.state.system()!.codex.version).toBeNull();
+    status(s, { ...OK, version: "0.170.0", versionMessage: vm });
+    expect(notes(s, "driver_version")).toHaveLength(1);
+    // 通知已读了也不再发
+    s.run("user", { type: "notification.read", payload: { notificationId: notes(s, "driver_version")[0]!.id } });
+    status(s, { ...OK, version: null, versionMessage: null });
+    status(s, { ...OK, version: "0.170.0", versionMessage: vm });
+    expect(notes(s, "driver_version")).toHaveLength(1);
+  });
+
+  it("探测本身出错时只带 message：不冲掉已知的版本和登录状态，一直没登录不重复发", () => {
+    const s = new CoreSim();
+    status(s, { ...OK, loggedIn: false });
+    expect(notes(s, "codex_login_required")).toHaveLength(1);
+    status(s, { message: "探测失败：超时" });
+    expect(s.state.system()!.codex).toMatchObject({ version: "0.169.0", loggedIn: false, message: "探测失败：超时" });
+    status(s, { ...OK, loggedIn: false });
+    expect(notes(s, "codex_login_required")).toHaveLength(1);
+  });
 });
 
 describe("重新探测（system.probe）", () => {

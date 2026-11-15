@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTestEnv } from "../git/test-helpers.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { localProcessManager } from "./process.ts";
-import { parseProbeOutput, probeSandbox, sandboxProbeCommand, selectWindowsSandbox, type SandboxProbeInput, type SandboxProbeOutcome } from "./sandbox-probe.ts";
+import { parseProbeOutput, probeSandbox, sandboxProbeCommand, selectWindowsSandbox, type ElevatedPreflight, type SandboxProbeInput, type SandboxProbeOutcome } from "./sandbox-probe.ts";
 
 function hasCodex(): boolean {
   try {
@@ -44,7 +44,7 @@ describe("探测命令", () => {
 });
 
 describe("selectWindowsSandbox", () => {
-  const fake = (results: Record<string, SandboxProbeOutcome | Error>) => {
+  const fake = (results: Record<string, SandboxProbeOutcome | Error>, readiness: string | null | Error = "ready", prepare: Error | null = null) => {
     const calls: string[] = [];
     const probe = async (impl: "mxc" | "elevated") => {
       calls.push(impl);
@@ -52,26 +52,42 @@ describe("selectWindowsSandbox", () => {
       if (r instanceof Error) throw r;
       return r;
     };
-    return { calls, probe };
+    const elevated: ElevatedPreflight = {
+      readiness: async () => {
+        calls.push("readiness");
+        if (readiness instanceof Error) throw readiness;
+        return readiness;
+      },
+      prepare: () => {
+        calls.push("prepare");
+        if (prepare) throw prepare;
+      },
+    };
+    return { calls, probe, elevated };
   };
   const OK = { ok: true, message: null };
   const BAD = (m: string) => ({ ok: false, message: m });
 
-  it("auto：mxc 通过就用 mxc，不再检查 elevated", async () => {
+  it("auto：mxc 通过就用 mxc，不再检查 elevated（也不读它的 readiness）", async () => {
     const f = fake({ mxc: OK, elevated: OK });
-    expect(await selectWindowsSandbox("auto", f.probe)).toEqual({ effective: "mxc", probeOk: true, probeMessage: null });
+    expect(await selectWindowsSandbox("auto", f.probe, f.elevated)).toEqual({ effective: "mxc", probeOk: true, probeMessage: null });
     expect(f.calls).toEqual(["mxc"]);
   });
 
-  it("auto：mxc 不通过时用 elevated，并说明原因", async () => {
+  it("auto：mxc 不通过时先读 elevated 的 readiness、建好拒绝读取的文件，再检查 elevated", async () => {
     const f = fake({ mxc: BAD("mxc 的就绪检查没通过：超时"), elevated: OK });
-    expect(await selectWindowsSandbox("auto", f.probe)).toEqual({ effective: "elevated", probeOk: true, probeMessage: "mxc 不可用，改用 elevated（mxc 的就绪检查没通过：超时）" });
-    expect(f.calls).toEqual(["mxc", "elevated"]);
+    expect(await selectWindowsSandbox("auto", f.probe, f.elevated)).toEqual({
+      effective: "elevated",
+      probeOk: true,
+      probeMessage: "mxc 不可用，改用 elevated（mxc 的就绪检查没通过：超时）",
+      elevatedReadiness: "ready",
+    });
+    expect(f.calls).toEqual(["mxc", "readiness", "prepare", "elevated"]);
   });
 
   it("auto：都不通过（或者出错）就不选，说清楚", async () => {
     const f = fake({ mxc: new Error("炸了"), elevated: BAD("elevated 的就绪检查没通过：写不了工作区") });
-    const r = await selectWindowsSandbox("auto", f.probe);
+    const r = await selectWindowsSandbox("auto", f.probe, f.elevated);
     expect(r).toMatchObject({ effective: null, probeOk: false });
     expect(r.probeMessage).toContain("mxc 和 elevated 都没通过就绪检查");
     expect(r.probeMessage).toContain("mxc 的就绪检查出错：炸了");
@@ -80,11 +96,41 @@ describe("selectWindowsSandbox", () => {
 
   it("指定了实现就只检查它；不通过就不选", async () => {
     const a = fake({ mxc: OK, elevated: OK });
-    expect(await selectWindowsSandbox("elevated", a.probe)).toEqual({ effective: "elevated", probeOk: true, probeMessage: null });
-    expect(a.calls).toEqual(["elevated"]);
+    expect(await selectWindowsSandbox("elevated", a.probe, a.elevated)).toEqual({ effective: "elevated", probeOk: true, probeMessage: null, elevatedReadiness: "ready" });
+    expect(a.calls).toEqual(["readiness", "prepare", "elevated"]);
     const b = fake({ mxc: BAD("mxc 的就绪检查没通过：能写 .git"), elevated: OK });
-    expect(await selectWindowsSandbox("mxc", b.probe)).toEqual({ effective: null, probeOk: false, probeMessage: "mxc 的就绪检查没通过：能写 .git" });
+    expect(await selectWindowsSandbox("mxc", b.probe, b.elevated)).toEqual({ effective: null, probeOk: false, probeMessage: "mxc 的就绪检查没通过：能写 .git" });
     expect(b.calls).toEqual(["mxc"]);
+  });
+
+  it("elevated 没就绪（notConfigured、updateRequired）：不跑 codex sandbox（免得 Codex 自己弹 UAC），提示初始化", async () => {
+    for (const mode of ["auto", "elevated"] as const) {
+      for (const readiness of ["notConfigured", "updateRequired", null]) {
+        const f = fake({ mxc: BAD("mxc 的就绪检查没通过：超时"), elevated: OK }, readiness);
+        const r = await selectWindowsSandbox(mode, f.probe, f.elevated);
+        expect(f.calls).not.toContain("elevated");
+        expect(f.calls).not.toContain("prepare");
+        expect(r).toMatchObject({ effective: null, probeOk: false, elevatedReadiness: readiness });
+        expect(r.probeMessage).toContain(`elevated 还没初始化（readiness 是 ${readiness ?? "未知"}）`);
+        expect(r.probeMessage).toContain("初始化 Windows 沙箱");
+      }
+    }
+  });
+
+  it("读不到 elevated 的 readiness：同样不跑", async () => {
+    const f = fake({ mxc: OK, elevated: OK }, new Error("读不到 elevated 的 Windows 沙箱状态：超时"));
+    const r = await selectWindowsSandbox("elevated", f.probe, f.elevated);
+    expect(f.calls).toEqual(["readiness"]);
+    expect(r).toMatchObject({ effective: null, probeOk: false, elevatedReadiness: null });
+    expect(r.probeMessage).toContain("读不到 elevated 的 Windows 沙箱状态：超时");
+  });
+
+  it("拒绝读取的文件建不了：不带着缺口跑 elevated", async () => {
+    const f = fake({ mxc: BAD("mxc 的就绪检查没通过：超时"), elevated: OK }, "ready", new Error("没能先建好拒绝读取的文件：C:\\Users\\u\\.npmrc 不是文件"));
+    const r = await selectWindowsSandbox("auto", f.probe, f.elevated);
+    expect(f.calls).toEqual(["mxc", "readiness", "prepare"]);
+    expect(r).toMatchObject({ effective: null, probeOk: false });
+    expect(r.probeMessage).toContain(".npmrc 不是文件");
   });
 });
 
