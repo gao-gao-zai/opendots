@@ -109,7 +109,8 @@ export const DotTools = {
     }),
   },
   plan_update: {
-    description: "维护任务单的计划：给出完整的步骤列表（步骤、依赖、负责的 Agent、状态）。",
+    description:
+      "维护任务单的计划：给出完整的步骤列表（步骤、依赖、负责的 Agent、状态）。带 id 的沿用原步骤，没写的字段不变；不在列表里的步骤会被删掉。依赖不能指向自己或绕成环。某一步的依赖全部完成（done 或 skipped）后，平台会提醒你可以开始它，派不派由你决定。",
     parameters: z.object({
       workOrderId: S,
       steps: z.array(
