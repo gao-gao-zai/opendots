@@ -1,0 +1,10 @@
+{
+  "name": "@opendots/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@opendots/contracts": "workspace:*" }
+}

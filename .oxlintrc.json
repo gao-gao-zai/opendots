@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "rules": {
+    "no-unused-vars": "warn"
+  },
+  "overrides": [
+    {
+      "files": ["packages/core/src/**/*.ts", "packages/contracts/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": ["error", { "patterns": [{ "group": ["node:*"], "message": "core 和 contracts 不能依赖 Node API（m1-spec 9.1）" }] }]
+      }
+    }
+  ]
+}

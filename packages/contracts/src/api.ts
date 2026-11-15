@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// REST API 的约定（m1-spec 7.1、7.2）。请求体大多直接复用命令的 payload。
+import { z } from "zod";
+
+export const ErrorCode = z.enum([
+  "bad_request",
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "rejected",
+  "invalid_state",
+  "limit_exceeded",
+  "internal",
+]);
+export type ErrorCode = z.infer<typeof ErrorCode>;
+
+export const ApiError = z.object({
+  error: z.object({ code: ErrorCode, message: z.string(), details: z.unknown().optional() }),
+});
+export type ApiError = z.infer<typeof ApiError>;
+
+export const CommandResponse = z.object({
+  commandId: z.string(),
+  sequence: z.number().int(),
+  result: z.unknown().optional(),
+});
+export type CommandResponse = z.infer<typeof CommandResponse>;
+
+/** 决策函数拒绝命令时用的错误（被拒绝的命令只写回执，7.1）。 */
+export class CommandRejected extends Error {
+  readonly code: ErrorCode;
+  readonly details: unknown;
+  constructor(code: ErrorCode, message: string, details?: unknown) {
+    super(message);
+    this.name = "CommandRejected";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export const Page = <T extends z.ZodType>(item: T) =>
+  z.object({ items: z.array(item), nextCursor: z.string().nullable() });
+
+/** SSE 帧（7.3）。 */
+export type SseFrame =
+  | { kind: "event"; id: number; data: unknown }
+  | { kind: "output"; data: { agentId: string; itemId: string; chunk: string; stream: string } }
+  | { kind: "resync"; data: { sequence: number } }
+  | { kind: "synchronized"; data: { sequence: number } };

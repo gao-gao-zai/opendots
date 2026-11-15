@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 待执行动作（m1-spec 5.5）。决策函数产生动作，执行器执行，结果作为 effect.result 命令送回。
+import { z } from "zod";
+import { TerminateReason } from "./enums.ts";
+
+const S = z.string();
+
+function eff<T extends string, P extends z.ZodType>(type: T, payload: P) {
+  return z.object({ type: z.literal(type), payload });
+}
+
+export const EffectBody = z.discriminatedUnion("type", [
+  /** 开进程、开线程、发任务简报。工作区 ready 之后才产生。 */
+  eff("agent.start", z.object({ agentId: S, generation: z.number().int(), turnId: S, text: S })),
+  /** 开进程、thread/resume（完整配置），可选地接着开一轮（4.9）。 */
+  eff(
+    "agent.ensure_session",
+    z.object({ agentId: S, generation: z.number().int(), turn: z.object({ turnId: S, text: S }).nullable() }),
+  ),
+  /** 进程在、没有进行中的轮次：开新一轮发消息。 */
+  eff("agent.send", z.object({ agentId: S, turnId: S, text: S, outboxIds: z.array(S) })),
+  /** 插话：执行时把同一个 Agent 排队中的几条合并成一次 turn/steer（4.4）。 */
+  eff("agent.steer", z.object({ agentId: S, turnId: S, text: S, outboxIds: z.array(S) })),
+  eff("agent.interrupt", z.object({ agentId: S, turnId: S })),
+  eff(
+    "agent.respond",
+    z.object({
+      agentId: S,
+      requestId: S,
+      response: z.union([
+        z.object({ kind: z.literal("decision"), optionId: S }),
+        z.object({ kind: z.literal("answer"), text: S }),
+      ]),
+    }),
+  ),
+  eff("agent.followup_report", z.object({ agentId: S, turnId: S, text: S })),
+  eff("agent.close_idle", z.object({ agentId: S, generation: z.number().int() })),
+  /** 结束整棵进程树。不排队，立即执行（5.5）。 */
+  eff(
+    "process.terminate",
+    z.object({
+      /** 指定进程；为空时结束这个所有者名下所有活着的进程。 */
+      processId: S.nullable(),
+      ownerKind: z.enum(["agent", "check_run", "workspace"]),
+      ownerId: S,
+      reason: TerminateReason,
+    }),
+  ),
+  eff("workspace.create_worktree", z.object({ workspaceId: S })),
+  eff("workspace.init", z.object({ workspaceId: S, checkRunId: S })),
+  eff("workspace.remove", z.object({ workspaceId: S })),
+  eff(
+    "checkpoint.commit",
+    z.object({
+      agentId: S,
+      workspaceId: S,
+      turnId: S,
+      turnOrdinal: z.number().int(),
+      /** turn：一轮结束的检查点；stop：停止、意外退出、重启后的那一次（6.2）。 */
+      marker: z.enum(["turn", "stop"]),
+    }),
+  ),
+  eff("check_run.execute", z.object({ checkRunId: S, agentId: S.nullable(), workspaceId: S, kind: z.enum(["check", "merge_check"]) })),
+  eff("scope_check.execute", z.object({ agentId: S, turnId: S, workspaceId: S })),
+  eff("conflict_check.execute", z.object({ projectId: S })),
+  eff("merge.prepare", z.object({ mergeId: S, projectId: S, targetBranch: S })),
+  eff("merge.check", z.object({ mergeId: S, projectId: S, targetBranch: S })),
+  eff("merge.apply", z.object({ mergeId: S, projectId: S, targetBranch: S })),
+  eff("dot.wake", z.object({ dotId: S })),
+  eff("dot.session.rotate", z.object({ dotId: S, oldSessionId: S.nullable() })),
+  eff("codex.windows_sandbox_setup", z.object({})),
+  /** 重新探测外部智能体（版本、登录、Windows 沙箱）。 */
+  eff("system.probe", z.object({})),
+]);
+export type EffectBody = z.infer<typeof EffectBody>;
+export type EffectType = EffectBody["type"];
+export type EffectOf<T extends EffectType> = Extract<EffectBody, { type: T }>;
+
+/** 绑定进程的动作：重启后取消（5.5）。 */
+export const PROCESS_BOUND_EFFECTS: readonly EffectType[] = [
+  "agent.start",
+  "agent.ensure_session",
+  "agent.send",
+  "agent.steer",
+  "agent.interrupt",
+  "agent.respond",
+  "agent.followup_report",
+  "agent.close_idle",
+];
+
+export function isProcessBound(type: EffectType): boolean {
+  return PROCESS_BOUND_EFFECTS.includes(type);
+}
+
+/** 排队键（5.5、5.7）。 */
+export function effectQueueKey(body: EffectBody, effectId: string): string {
+  const p = body.payload as Record<string, unknown>;
+  switch (body.type) {
+    case "process.terminate":
+      return `immediate:${effectId}`;
+    case "workspace.create_worktree":
+    case "workspace.init":
+    case "workspace.remove":
+      return `workspace:${String(p.workspaceId)}`;
+    case "conflict_check.execute":
+      return `project:${String(p.projectId)}`;
+    case "merge.prepare":
+    case "merge.check":
+    case "merge.apply":
+      return `merge:${String(p.projectId)}:${String(p.targetBranch)}`;
+    case "dot.wake":
+    case "dot.session.rotate":
+      return `dot:${String(p.dotId)}`;
+    case "codex.windows_sandbox_setup":
+    case "system.probe":
+      return "system";
+    case "check_run.execute":
+      return p.agentId ? `agent:${String(p.agentId)}` : `checkrun:${String(p.checkRunId)}`;
+    default:
+      return `agent:${String(p.agentId)}`;
+  }
+}
+
+/** 动作记录（effects 表）。 */
+export interface EffectRecord {
+  effectId: string;
+  commandId: string;
+  queueKey: string;
+  body: EffectBody;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  attemptCount: number;
+  stopRequested: boolean;
+  availableAt: string;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+// ---------- 动作结果（effect.result 的 result 字段）。决策函数和执行器都按这里的格式。 ----------
+
+const CheckResultItem = z.object({
+  commandConfigId: S.nullable(),
+  name: S,
+  commandLine: S,
+  status: z.enum(["passed", "failed", "timed_out", "cancelled", "skipped"]),
+  exitCode: z.number().int().nullable(),
+  durationMs: z.number().int(),
+  outputTail: S,
+  outputFile: S.nullable(),
+});
+
+export const EffectResults = {
+  "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable() }),
+  "agent.ensure_session": z.object({ nativeThreadId: S, processId: S }),
+  "agent.send": z.object({}),
+  "agent.steer": z.object({ steerResult: z.enum(["steered", "no_active_turn", "not_steerable"]), outboxIds: z.array(S) }),
+  "agent.interrupt": z.object({}),
+  "agent.respond": z.object({}),
+  "agent.followup_report": z.object({}),
+  "agent.close_idle": z.object({}),
+  "process.terminate": z.object({ terminated: z.array(S) }),
+  "workspace.create_worktree": z.object({ path: S, branch: S.nullable(), headCommit: S.nullable() }),
+  "workspace.init": z.object({
+    status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
+    results: z.array(CheckResultItem),
+    message: S.nullable(),
+  }),
+  "workspace.remove": z.object({}),
+  "checkpoint.commit": z.object({
+    /** 新提交；没有改动或已经提交过时为 null。 */
+    commit: S.nullable(),
+    skipped: z.enum(["no_changes", "already_committed", "not_platform_worktree"]).nullable(),
+    head: S.nullable(),
+    excludedLarge: z.array(S),
+    excludedArtifacts: z.array(S),
+  }),
+  "check_run.execute": z.object({
+    status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
+    results: z.array(CheckResultItem),
+    artifacts: z.array(S),
+  }),
+  "scope_check.execute": z.object({ changed: z.array(S), outOfScope: z.array(S), declared: z.boolean() }),
+  "conflict_check.execute": z.object({
+    conflicts: z.array(z.object({ branchA: S, branchB: S, files: z.array(S), fingerprint: S })),
+  }),
+  "merge.prepare": z.object({
+    conflicted: z.boolean(),
+    conflictFiles: z.array(S),
+    mergeCommit: S.nullable(),
+    tree: S.nullable(),
+    oldTarget: S.nullable(),
+    /** 合并结果的文件树和某个检查通过的提交相同，可以跳过检查（6.6 第 2 步）。 */
+    skipCheck: z.boolean(),
+    /** 目标分支签出在哪个目录里（项目目录或某个 worktree），没有签出为 null。 */
+    checkedOutAt: S.nullable(),
+  }),
+  "merge.check": z.object({
+    status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
+    results: z.array(CheckResultItem),
+    phase: z.enum(["init", "check"]),
+  }),
+  "merge.apply": z.object({
+    outcome: z.enum(["merged", "stale", "dirty", "head_moved"]),
+    mergeCommit: S.nullable(),
+    message: S.nullable(),
+  }),
+  "dot.wake": z.object({}),
+  "dot.session.rotate": z.object({}),
+  "codex.windows_sandbox_setup": z.object({ readiness: S.nullable(), message: S.nullable() }),
+  "system.probe": z.object({}),
+} as const satisfies Record<EffectType, z.ZodType>;
+
+export type EffectResultOf<T extends EffectType> = z.infer<(typeof EffectResults)[T]>;
+
+/** 动作失败时 result 里可以带的分类（比如沙箱核对不一致）。 */
+export const EffectFailure = z.object({
+  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "auth", "git", "timeout", "other"]),
+  message: S,
+});
+export type EffectFailure = z.infer<typeof EffectFailure>;

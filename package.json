@@ -1,0 +1,21 @@
+{
+  "name": "opendots",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "engines": { "node": ">=24.15" },
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "typecheck": "pnpm -r --parallel typecheck",
+    "test": "vitest run",
+    "lint": "oxlint packages",
+    "dev": "node packages/server/src/main.ts",
+    "build:web": "pnpm --filter @opendots/web build"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "oxlint": "1.93.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}
