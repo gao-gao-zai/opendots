@@ -9,3 +9,4 @@ export * from "./events.ts";
 export * from "./effects.ts";
 export * from "./tools.ts";
 export * from "./api.ts";
+export * from "./routes.ts";

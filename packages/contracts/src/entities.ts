@@ -248,6 +248,8 @@ export const Agent = z.object({
   /** 为什么在排队（2.3）。 */
   queuedReason: z.enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval"]).nullable(),
   spawnApprovalRequestId: z.string().nullable(),
+  /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */
+  queuedAt: Iso.nullable(),
   /** queued 之后要做什么（D-146、D-156）。 */
   pendingIntent: z.enum(["start", "send", "limit_resume"]).nullable(),
   finishing: AgentFinishing.nullable(),

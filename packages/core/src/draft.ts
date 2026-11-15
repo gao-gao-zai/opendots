@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 草稿：决策函数在它上面读和写（m1-spec 5.1）。
+// 写入只记在草稿里：每个实体的最终快照变成一条事件，另外收集动作、要取消的动作和返回结果。
+// 决策函数是纯函数：时间和编号都从 ctx 来，不读时钟、不用随机数。
+import {
+  effectQueueKey,
+  type EffectBody,
+  type EffectRecord,
+  type EventBody,
+  type IdKind,
+  type Settings,
+  type SystemStatus,
+  ID_PREFIX,
+} from "@opendots/contracts";
+import {
+  type Collection,
+  type EffectWhere,
+  type Entities,
+  type FindOptions,
+  type StateView,
+  type Where,
+  keyOf,
+  matches,
+  sortAndLimit,
+} from "./state.ts";
+
+export interface DecideContext {
+  /** 这条命令的处理时间（ISO 8601）。 */
+  now: string;
+  /** 分配新编号（server 用 UUIDv7，测试里用计数器）。 */
+  newId(kind: IdKind): string;
+}
+
+export interface NewEffect {
+  effectId: string;
+  body: EffectBody;
+  queueKey: string;
+  availableAt: string;
+}
+
+export interface DecideOutput {
+  events: EventBody[];
+  effects: NewEffect[];
+  cancelEffectIds: string[];
+  /** 正在执行、要标为"已被停止"的动作（4.5）。 */
+  stopRequestedEffectIds: string[];
+  result: unknown;
+}
+
+const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => EventBody["type"] } = {
+  projects: (n) => (n ? "project.created" : "project.updated"),
+  commandConfigs: () => "command_config.updated",
+  workspaces: () => "workspace.updated",
+  dots: (n) => (n ? "dot.created" : "dot.updated"),
+  dotSessions: (n, e) => (n ? "dot_session.started" : e.status === "ended" ? "dot_session.ended" : "dot_session.updated"),
+  dotMessages: (n) => (n ? "dot.message.appended" : "dot.message.excluded"),
+  dotTurns: () => "dot.turn.updated",
+  deliveries: () => "delivery.updated",
+  workOrders: () => "work_order.updated",
+  agents: () => "agent.updated",
+  agentTurns: () => "agent_turn.updated",
+  items: () => "item.updated",
+  requests: () => "request.updated",
+  notifications: () => "notification.updated",
+  accounts: () => "account.updated",
+  checkRuns: () => "check_run.updated",
+  merges: () => "merge.updated",
+  processes: () => "process.updated",
+};
+
+function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {
+  const type = SNAPSHOT_EVENT[c](isNew, e);
+  if (type === "dot.message.excluded") {
+    const m = e as Entities["dotMessages"];
+    return { type, payload: { dotId: m.dotId, sessionId: m.sessionId, ordinal: m.ordinal, messageId: m.messageId } };
+  }
+  return { type, payload: e } as EventBody;
+}
+
+export class Draft implements StateView {
+  readonly base: StateView;
+  readonly ctx: DecideContext;
+  private readonly writes = new Map<Collection, Map<string, unknown>>();
+  /** 事件按第一次写入的顺序排列；同一实体多次写入，事件里放最终快照。 */
+  private readonly events: { body: EventBody; key: string | null; isNew: boolean }[] = [];
+  private readonly eventIndex = new Map<string, number>();
+  private readonly newEffects: NewEffect[] = [];
+  private readonly cancelled = new Set<string>();
+  private readonly stopRequested = new Set<string>();
+  private settingsOverride: Settings | null = null;
+  private systemOverride: SystemStatus | null = null;
+  private readonly conflicts = new Set<string>();
+  result: unknown = null;
+
+  constructor(base: StateView, ctx: DecideContext) {
+    this.base = base;
+    this.ctx = ctx;
+  }
+
+  get now(): string {
+    return this.ctx.now;
+  }
+
+  newId(kind: IdKind): string {
+    return this.ctx.newId(kind);
+  }
+
+  // ---------- 读 ----------
+
+  get<C extends Collection>(c: C, id: string): Entities[C] | null {
+    const w = this.writes.get(c);
+    if (w?.has(id)) return w.get(id) as Entities[C];
+    return this.base.get(c, id);
+  }
+
+  find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
+    const w = this.writes.get(c) as Map<string, Entities[C]> | undefined;
+    // 有写入时先不限条数地读出来，覆盖之后再排序截断。
+    const baseRows = this.base.find(c, where, w && w.size > 0 ? { ...opts, limit: undefined } : opts);
+    if (!w || w.size === 0) return baseRows;
+    const out: Entities[C][] = [];
+    for (const row of baseRows) if (!w.has(keyOf(c, row))) out.push(row);
+    for (const row of w.values()) if (matches(row, where)) out.push(row);
+    return sortAndLimit(out, opts, (e) => keyOf(c, e));
+  }
+
+  settings(): Settings {
+    return this.settingsOverride ?? this.base.settings();
+  }
+
+  system(): SystemStatus | null {
+    return this.systemOverride ?? this.base.system();
+  }
+
+  effects(where: EffectWhere): EffectRecord[] {
+    const rows = this.base.effects(where).filter((e) => !this.cancelled.has(e.effectId));
+    for (const e of this.newEffects) {
+      if (this.cancelled.has(e.effectId)) continue;
+      const rec: EffectRecord = {
+        effectId: e.effectId,
+        commandId: "",
+        queueKey: e.queueKey,
+        body: e.body,
+        status: "pending",
+        attemptCount: 0,
+        stopRequested: false,
+        availableAt: e.availableAt,
+        lastError: null,
+        createdAt: this.now,
+        updatedAt: this.now,
+        completedAt: null,
+      };
+      if (where.status && !where.status.includes("pending")) continue;
+      if (where.queueKey !== undefined && where.queueKey !== rec.queueKey) continue;
+      if (where.type && !where.type.includes(rec.body.type)) continue;
+      rows.push(rec);
+    }
+    return rows.map((r) => (this.stopRequested.has(r.effectId) ? { ...r, stopRequested: true } : r));
+  }
+
+  conflictReported(projectId: string, a: string, b: string, fp: string): boolean {
+    return this.conflicts.has(`${projectId}\0${a}\0${b}\0${fp}`) || this.base.conflictReported(projectId, a, b, fp);
+  }
+
+  lastSequence(): number {
+    return this.base.lastSequence();
+  }
+
+  secretNames(): string[] {
+    return this.base.secretNames();
+  }
+
+  // ---------- 写 ----------
+
+  /** 写入一个实体的新快照，产生对应的快照事件。 */
+  put<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
+    const key = keyOf(c, e);
+    let w = this.writes.get(c);
+    if (!w) {
+      w = new Map();
+      this.writes.set(c, w);
+    }
+    const ek = `${c}\0${key}`;
+    const idx = this.eventIndex.get(ek);
+    w.set(key, e);
+    if (idx === undefined) {
+      const isNew = this.base.get(c, key) === null;
+      this.eventIndex.set(ek, this.events.length);
+      this.events.push({ body: snapshotEvent(c, isNew, e), key: ek, isNew });
+    } else {
+      const slot = this.events[idx]!;
+      slot.body = snapshotEvent(c, slot.isNew, e);
+    }
+    return e;
+  }
+
+  /** 改一个实体：读出当前快照，套用修改，写回。 */
+  update<C extends Collection>(c: C, id: string, patch: Partial<Entities[C]> | ((e: Entities[C]) => Partial<Entities[C]>)): Entities[C] {
+    const cur = this.get(c, id);
+    if (!cur) throw new Error(`update: ${c} ${id} 不存在`);
+    const p = typeof patch === "function" ? patch(cur) : patch;
+    const next = { ...cur, ...p } as Entities[C];
+    if ("updatedAt" in (next as object)) (next as { updatedAt: string }).updatedAt = this.now;
+    return this.put(c, next);
+  }
+
+  /** 非快照事件（effect.settled、timer.skipped 等），按产生顺序追加。 */
+  emit(body: EventBody): void {
+    if (body.type === "settings.updated") this.settingsOverride = body.payload;
+    if (body.type === "system.updated") this.systemOverride = body.payload;
+    if (body.type === "conflict_check.recorded") {
+      for (const x of body.payload.conflicts) this.conflicts.add(`${body.payload.projectId}\0${x.branchA}\0${x.branchB}\0${x.fingerprint}`);
+    }
+    this.events.push({ body, key: null, isNew: false });
+  }
+
+  /** 产生一个待执行动作，返回动作编号。 */
+  effect(body: EffectBody, opts?: { availableAt?: string; effectId?: string }): string {
+    const effectId = opts?.effectId ?? this.newId("effect");
+    this.newEffects.push({ effectId, body, queueKey: effectQueueKey(body, effectId), availableAt: opts?.availableAt ?? this.now });
+    return effectId;
+  }
+
+  /** 取消动作：还没执行的直接取消；正在执行的标为"已被停止"（4.5）。 */
+  cancelEffect(rec: EffectRecord): void {
+    if (rec.status === "running") this.stopRequested.add(rec.effectId);
+    else this.cancelled.add(rec.effectId);
+  }
+
+  get eventCount(): number {
+    return this.events.length;
+  }
+
+  output(): DecideOutput {
+    const newIds = new Set(this.newEffects.map((e) => e.effectId));
+    return {
+      events: this.events.map((e) => e.body),
+      effects: this.newEffects.filter((e) => !this.cancelled.has(e.effectId)),
+      cancelEffectIds: [...this.cancelled].filter((id) => !newIds.has(id)),
+      stopRequestedEffectIds: [...this.stopRequested],
+      result: this.result,
+    };
+  }
+}
+
+export function isIdOf(kind: IdKind, id: string): boolean {
+  const p = ID_PREFIX[kind];
+  return id.startsWith(`${p}_`) || id.startsWith(`${p}:`);
+}

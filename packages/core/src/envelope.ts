@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 信封（m1-spec 3.3，D-135）：平台生成，让 Dot 分清"谁说的"和"内容从哪里来"。
+import type { Delivery, DeliverySource } from "@opendots/contracts";
+
+/** 来源不是 user 的正文里，`<<od:` 一律转义成 `<\<od:`。 */
+export function escapeEnvelope(text: string): string {
+  return text.replaceAll("<<od:", "<\\<od:");
+}
+
+function attrString(attrs: Record<string, string>): string {
+  return Object.entries(attrs)
+    .filter(([, v]) => v !== "")
+    .map(([k, v]) => ` ${k}=${v.replace(/[\s>]/g, "_")}`)
+    .join("");
+}
+
+export function renderItem(nonce: string, source: DeliverySource, kind: string, attrs: Record<string, string>, text: string): string {
+  const body = source === "user" ? text : escapeEnvelope(text);
+  return `<<od:${nonce}:item source=${source} kind=${kind}${attrString(attrs)}>>\n${body}`;
+}
+
+/** 把一批投递拼成一条消息（3.2 第 3 步、3.3）。`at` 是带时区的本地时间。 */
+export function renderBatch(nonce: string, at: string, deliveries: readonly Delivery[]): string {
+  const parts = [`<<od:${nonce}:batch ${at}>>`];
+  for (const d of deliveries) {
+    let text = d.text;
+    const folded = d.attrs.folded_before;
+    if (d.kind === "interim" && folded) {
+      text = `（这个 Agent 另有 ${folded} 条更早的中间消息已折叠，可用 agent_read 查看）\n${text}`;
+    }
+    const attrs = { ...d.attrs };
+    delete attrs.folded_before;
+    parts.push(renderItem(nonce, d.source, d.kind, attrs, text));
+  }
+  parts.push(`<<od:${nonce}:end>>`);
+  return parts.join("\n");
+}
+
+/** 工具结果里的外部内容或 Agent 内容同样包起来（3.3）。 */
+export function wrapToolContent(nonce: string, source: "external" | "agent", kind: string, attrs: Record<string, string>, text: string): string {
+  return `${renderItem(nonce, source, kind, attrs, text)}\n<<od:${nonce}:end>>`;
+}
+
+/** 一批里只有平台通知时，可以用 system 角色（3.4）。 */
+export function batchIsPlatformOnly(deliveries: readonly Delivery[]): boolean {
+  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && d.kind === "platform_notice");
+}
+
+/** 生成 8 位的信封标记。随机字节由调用方给（core 里不用随机数）。 */
+export function nonceFromBytes(bytes: Uint8Array): string {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  let s = "";
+  for (let i = 0; i < 8; i++) s += alphabet[(bytes[i] ?? 0) % alphabet.length];
+  return s;
+}

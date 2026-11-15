@@ -17,6 +17,7 @@ export const EventBody = z.discriminatedUnion("type", [
   ev("dot.updated", En.Dot),
   ev("dot_session.started", En.DotSession),
   ev("dot_session.ended", En.DotSession),
+  ev("dot_session.updated", En.DotSession),
   ev("dot.message.appended", En.DotMessage),
   ev("dot.message.excluded", z.object({ dotId: z.string(), sessionId: z.string(), ordinal: z.number().int(), messageId: z.string() })),
   ev("dot.turn.updated", En.DotTurn),
@@ -89,6 +90,7 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
       return { kind: "dot", id: String(p.id) };
     case "dot_session.started":
     case "dot_session.ended":
+    case "dot_session.updated":
     case "dot.turn.updated":
     case "delivery.updated":
     case "work_order.updated":
