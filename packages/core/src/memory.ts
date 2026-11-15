@@ -3,6 +3,7 @@
 // server 的 SQLite 投影用同一个 projectionOf，保证两边写法一致。
 import {
   DEFAULT_SETTINGS,
+  checkRunOn,
   type EffectRecord,
   type EventBody,
   type Settings,
@@ -57,6 +58,7 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
 
 export function projectionOf(e: EventBody): Projection {
   const c = EVENT_COLLECTION[e.type];
+  if (e.type === "command_config.updated") return { kind: "upsert", collection: "commandConfigs", entity: upcastCommandConfig(e.payload) };
   if (c) return { kind: "upsert", collection: c, entity: e.payload as Entities[Collection] };
   switch (e.type) {
     case "dot.message.excluded":
@@ -72,6 +74,12 @@ export function projectionOf(e: EventBody): Projection {
     default:
       return { kind: "none" };
   }
+}
+
+/** 早期的命令快照没有 runOn（6.4）：重放时补上，检查命令用默认值，初始化命令为 null。 */
+function upcastCommandConfig(cfg: Entities["commandConfigs"]): Entities["commandConfigs"] {
+  if ((cfg as { runOn?: unknown }).runOn !== undefined) return cfg;
+  return { ...cfg, runOn: checkRunOn(cfg) };
 }
 
 /** 内存读模型。测试里代替 SQLite；apply() 的写法和 server 的事务一致。 */

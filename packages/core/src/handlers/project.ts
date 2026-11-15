@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目、检查命令、设置、密钥、系统状态（5.3）。
-import { DEFAULT_DOC_RULES, Settings, type CommandConfig, type SystemStatus } from "@opendots/contracts";
+import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
 import { must, newRequest, notify, reject } from "./helpers.ts";
@@ -118,8 +118,10 @@ export const projectHandlers: H = {
       const old = must(d, "commandConfigs", p.replaces, "命令");
       if (old.projectId !== p.projectId) reject("bad_request", "要取代的命令不属于这个项目");
     }
+    if (p.kind === "init" && p.runOn) reject("bad_request", "初始化命令没有运行时机，只有检查命令能设置");
     const id = d.newId("commandConfig");
     const settings = d.settings();
+    const runOn = p.kind === "check" ? normalizeRunOn(p.runOn) : null;
     const req = newRequest(d, {
       kind: "command_config_approval",
       responseCapability: "platform",
@@ -129,7 +131,7 @@ export const projectHandlers: H = {
         { id: "approve", label: "批准" },
         { id: "reject", label: "拒绝" },
       ],
-      data: { commandConfigId: id, projectId: p.projectId, kind: p.kind, replaces: p.replaces },
+      data: { commandConfigId: id, projectId: p.projectId, kind: p.kind, replaces: p.replaces, ...(runOn ? { runOn } : {}) },
     });
     const cfg: CommandConfig = {
       id,
@@ -138,6 +140,7 @@ export const projectHandlers: H = {
       name: p.name,
       commandLine: p.commandLine,
       timeoutSec: p.timeoutSec ?? (p.kind === "init" ? settings.workspace.initTimeoutMin : settings.workspace.checkTimeoutMin) * 60,
+      runOn,
       status: "proposed",
       requestId: req.id,
       supersededBy: null,
@@ -213,3 +216,9 @@ export const projectHandlers: H = {
     d.put("notifications", { ...n, status: "read", readAt: d.now });
   },
 };
+
+/** 没给的项用默认值；"只读 Agent 也跑"只在"交回汇报后跑"打开时有意义，关掉时一并关掉（6.4）。 */
+function normalizeRunOn(r: Partial<CheckRunOn> | undefined): CheckRunOn {
+  const v = { ...DEFAULT_CHECK_RUN_ON, ...r };
+  return { afterReport: v.afterReport, readOnlyAgents: v.afterReport && v.readOnlyAgents, beforeMerge: v.beforeMerge };
+}

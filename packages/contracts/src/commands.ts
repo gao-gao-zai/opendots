@@ -3,7 +3,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
-import { ModelRef, Report, PlanStep } from "./entities.ts";
+import { CheckRunOn, ModelRef, Report, PlanStep } from "./entities.ts";
 
 
 const S = z.string();
@@ -50,6 +50,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       name: S,
       commandLine: S,
       timeoutSec: z.number().int().positive().optional(),
+      /** 检查命令在哪些情况下跑（6.4），没给的项用默认值；初始化命令不能给。 */
+      runOn: CheckRunOn.optional(),
       /** 取代哪一条（改命令要重新批准）。 */
       replaces: S.nullable().default(null),
     }),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
+import { selectChecks } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import {
   agentAttrs,
@@ -236,8 +237,10 @@ export function advanceFinishing(d: Draft, agentId: string): void {
             scopeEffectId = d.effect({ type: "scope_check.execute", payload: { agentId: a.id, turnId: turn.id, workspaceId: a.workspaceId } });
           }
           const ws = d.get("workspaces", a.workspaceId);
-          const checks = ws ? d.find("commandConfigs", { projectId: ws.projectId, kind: "check", status: "approved" }) : [];
-          if (a.preset !== "read_only" && checks.length > 0) {
+          // 按每条命令的运行时机挑（6.4）：只读预设的 Agent 只跑打开了"只读 Agent 也跑"的。
+          const approved = ws ? d.find("commandConfigs", { projectId: ws.projectId, kind: "check", status: "approved" }) : [];
+          const checks = selectChecks(approved, { when: "after_report", preset: a.preset });
+          if (checks.length > 0) {
             checkRunId = d.newId("checkRun");
             d.put("checkRuns", {
               id: checkRunId,

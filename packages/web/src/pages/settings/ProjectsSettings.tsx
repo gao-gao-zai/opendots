@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 项目：登记、修改文档规则和要复制的被忽略文件；检查命令和初始化命令的列表和提议（批准在收件箱里）。
 import { useState } from "react";
-import type { CommandConfig, CommandConfigKind, Project } from "@opendots/contracts";
+import type { CheckRunOn, CommandConfig, CommandConfigKind, Project } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useCommandConfigs, useProjects } from "../../api/queries.ts";
-import { NumberField, SelectField, TextArea, TextField } from "../../components/fields.tsx";
+import { CheckField, NumberField, SelectField, TextArea, TextField } from "../../components/fields.tsx";
 import { Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
+import { DEFAULT_RUN_ON, RUN_ON_LABEL, runOnOf, runOnText } from "../../lib/checkRunOn.ts";
 import { splitLines } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { commandConfigKind, commandConfigStatus, label, t } from "../../i18n/zh.ts";
@@ -120,7 +121,9 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
   const [name, setName] = useState(replacing?.name ?? "");
   const [commandLine, setCommandLine] = useState(replacing?.commandLine ?? "");
   const [timeoutSec, setTimeoutSec] = useState<number | null>(replacing?.timeoutSec ?? null);
+  const [runOn, setRunOn] = useState<CheckRunOn>((replacing && runOnOf(replacing)) ?? { ...DEFAULT_RUN_ON });
   const [sent, setSent] = useState(false);
+  const toggle = (k: keyof CheckRunOn) => (v: boolean) => setRunOn((r) => ({ ...r, [k]: v }));
   const propose = useCommand(
     () =>
       commands.commandConfigPropose(projectId, {
@@ -128,6 +131,8 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
         name: name.trim(),
         commandLine: commandLine.trim(),
         timeoutSec: timeoutSec && timeoutSec > 0 ? Math.round(timeoutSec) : undefined,
+        // 运行时机只对检查命令有意义（6.4）。
+        runOn: kind === "check" ? { ...runOn, readOnlyAgents: runOn.afterReport && runOn.readOnlyAgents } : undefined,
         replaces: replacing?.id ?? null,
       }),
     {
@@ -137,6 +142,7 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
         setName("");
         setCommandLine("");
         setTimeoutSec(null);
+        setRunOn({ ...DEFAULT_RUN_ON });
         onClear();
       },
     },
@@ -161,6 +167,16 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
         <NumberField label="超时（秒）" hint="为空用设置里的默认值" value={timeoutSec} min={1} step={1} onChange={setTimeoutSec} />
       </div>
       <TextField label="命令" hint="一行，由平台的 shell 执行（Linux/macOS 用 sh -c，Windows 用 PowerShell）" value={commandLine} onChange={setCommandLine} placeholder="pnpm test" />
+      {kind === "check" && (
+        <fieldset className="form-row" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="muted small">在哪些情况下跑</legend>
+          <CheckField label={RUN_ON_LABEL.afterReport.label} hint={RUN_ON_LABEL.afterReport.hint} checked={runOn.afterReport} onChange={toggle("afterReport")} />
+          {runOn.afterReport && (
+            <CheckField label={RUN_ON_LABEL.readOnlyAgents.label} hint={RUN_ON_LABEL.readOnlyAgents.hint} checked={runOn.readOnlyAgents} onChange={toggle("readOnlyAgents")} />
+          )}
+          <CheckField label={RUN_ON_LABEL.beforeMerge.label} hint={RUN_ON_LABEL.beforeMerge.hint} checked={runOn.beforeMerge} onChange={toggle("beforeMerge")} />
+        </fieldset>
+      )}
       <p className="muted small" style={{ margin: 0 }}>提议后会进收件箱等你批准；{replacing ? "批准后取代原来那条。" : "批准前不会执行。"}</p>
       <ErrorBox error={propose.error} />
       <div className="actions-row">
@@ -170,6 +186,12 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
       </div>
     </form>
   );
+}
+
+/** 列表里"什么时候跑"一栏：检查命令按运行时机，初始化命令固定在新建工作区时。 */
+function whenText(c: CommandConfig): string {
+  const r = runOnOf(c);
+  return r ? runOnText(r) : "新建工作区时";
 }
 
 function CommandConfigs({ projectId }: { projectId: string }) {
@@ -192,6 +214,7 @@ function CommandConfigs({ projectId }: { projectId: string }) {
               <th>名字</th>
               <th>命令</th>
               <th>超时</th>
+              <th>什么时候跑</th>
               <th>状态</th>
               <th>更新</th>
               <th />
@@ -204,6 +227,7 @@ function CommandConfigs({ projectId }: { projectId: string }) {
                 <td>{c.name}</td>
                 <td><code>{c.commandLine}</code></td>
                 <td>{c.timeoutSec} 秒</td>
+                <td className="small">{whenText(c)}</td>
                 <td><StatusBadge status={c.status} text={label(commandConfigStatus, c.status)} /></td>
                 <td><Time iso={c.updatedAt} /></td>
                 <td className="actions">

@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
+import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
 import { dataString, requestData, responseUi } from "../lib/requests.ts";
 import type { ResponseOption } from "../lib/requests.ts";
 import {
@@ -93,6 +94,7 @@ function WorkspaceDetails({ r }: { r: Request }) {
 function CommandConfigDetails({ r }: { r: Request }) {
   const d = requestData(r);
   const kind = dataString(d, "kind");
+  const runOn = kind === "check" ? runOnOf({ kind: "check", runOn: d.runOn }) : null;
   return (
     <>
       <dl className="kv">
@@ -112,12 +114,27 @@ function CommandConfigDetails({ r }: { r: Request }) {
             <dd>{dataString(d, "timeoutSec")} 秒</dd>
           </>
         )}
+        {runOn && (
+          <>
+            <dt>什么时候跑</dt>
+            <dd>
+              {runOnText(runOn)}
+              <ul className="small muted" style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                {(["afterReport", "readOnlyAgents", "beforeMerge"] as const).map((k) => (
+                  <li key={k}>
+                    {RUN_ON_LABEL[k].label}：{runOn[k] ? "是" : "否"}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
       </dl>
       {dataString(d, "commandLine") && <div className="terminal">{dataString(d, "commandLine")}</div>}
       <div className="notice">
         {kind === "init"
           ? "批准后，每次新建工作区时，平台会在沙箱里用这条命令初始化它（比如安装依赖）。"
-          : "批准后，Agent 每一轮收尾时，平台会在沙箱里跑这条检查命令，通过了才算这一轮完成，也是合并前的必经检查。"}
+          : "批准后，平台按上面的时机在沙箱里跑这条检查命令：交回汇报后跑的，结果附在汇报里交给 Dot；合并前跑的，通过了才合并。"}
       </div>
     </>
   );

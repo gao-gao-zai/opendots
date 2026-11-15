@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fts5Available, openDatabase, sqliteVersion, type Db } from "./database.ts";
-import { listMigrations, runMigrations } from "./migrate.ts";
+import { CommandConfig, DEFAULT_CHECK_RUN_ON } from "@opendots/contracts";
+import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -54,9 +55,10 @@ describe("迁移", () => {
   it("只执行一次，记录在 schema_migrations", () => {
     const file = join(tmp(), "m.db");
     const db = open(file);
-    expect(db.all<{ version: number; name: string }>("SELECT version, name FROM schema_migrations")).toEqual([
-      { version: 1, name: "001_init.sql" },
-    ]);
+    expect(db.all<{ version: number; name: string }>("SELECT version, name FROM schema_migrations ORDER BY version")).toEqual(
+      listMigrations().map((m) => ({ version: m.version, name: m.name })),
+    );
+    expect(listMigrations()[0]!.name).toBe("001_init.sql");
     db.close();
     const again = open(file);
     expect(runMigrations(again)).toEqual([]);
@@ -95,6 +97,34 @@ describe("迁移", () => {
     runMigrations(db, { dir: dir2 });
     db.run("INSERT INTO schema_migrations VALUES (7, '007_future.sql', 'T')");
     expect(() => runMigrations(db, { dir: dir2 })).toThrow(/比程序新/);
+  });
+});
+
+describe("002_command_config_run_on（6.4）", () => {
+  it("给已有的命令快照补上运行时机：检查命令用默认值，初始化命令为 null，已经有的不动", () => {
+    // 先只跑 001，造出老数据库里的命令快照，再跑全部迁移。
+    const dir = tmp();
+    copyFileSync(join(MIGRATIONS_DIR, "001_init.sql"), join(dir, "001_init.sql"));
+    const db = open(":memory:", { migrate: false });
+    runMigrations(db, { dir });
+    const legacy = (id: string, kind: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ id, projectId: "prj_1", kind, name: id, commandLine: "true", timeoutSec: 600, status: "approved", requestId: null, supersededBy: null, createdAt: "T", updatedAt: "T", ...extra });
+    const insert = (id: string, kind: string, payload: string) =>
+      db.run("INSERT INTO command_configs (command_config_id, project_id, kind, status, payload_json) VALUES (?, 'prj_1', ?, 'approved', ?)", id, kind, payload);
+    insert("chk_old", "check", legacy("chk_old", "check"));
+    insert("ini_old", "init", legacy("ini_old", "init"));
+    const custom = { afterReport: false, readOnlyAgents: false, beforeMerge: true };
+    insert("chk_new", "check", legacy("chk_new", "check", { runOn: custom }));
+
+    expect(runMigrations(db)).toEqual(listMigrations().slice(1).map((m) => m.name));
+    const runOn = (id: string) =>
+      JSON.parse(db.get<{ p: string }>("SELECT payload_json AS p FROM command_configs WHERE command_config_id = ?", id)!.p).runOn;
+    expect(runOn("chk_old")).toEqual({ afterReport: true, readOnlyAgents: false, beforeMerge: true });
+    expect(runOn("ini_old")).toBeNull();
+    expect(runOn("chk_new")).toEqual(custom);
+    // 补完的快照能按 contracts 解析。
+    const row = db.get<{ p: string }>("SELECT payload_json AS p FROM command_configs WHERE command_config_id = 'chk_old'")!;
+    expect(CommandConfig.parse(JSON.parse(row.p)).runOn).toEqual(DEFAULT_CHECK_RUN_ON);
   });
 });
 

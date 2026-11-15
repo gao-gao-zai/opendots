@@ -24,6 +24,22 @@ export type Project = z.infer<typeof Project>;
 
 export const DEFAULT_DOC_RULES = ["*.md", "*.txt", "docs/**", "README*", "AGENTS.md", "CLAUDE.md"];
 
+/**
+ * 检查命令在哪些情况下跑（6.4）。只对检查命令有意义，初始化命令没有。
+ * readOnlyAgents 只在 afterReport 打开时起作用：只读预设的 Agent 交回汇报后也跑（在只读沙箱里）。
+ */
+export const CheckRunOn = z.object({
+  /** 每次交回汇报后跑。 */
+  afterReport: z.boolean().default(true),
+  /** 只读预设的 Agent 交回汇报后也跑（默认不跑，D-158）。 */
+  readOnlyAgents: z.boolean().default(false),
+  /** 合并前的合并检查里跑（6.6 第 2 步）。 */
+  beforeMerge: z.boolean().default(true),
+});
+export type CheckRunOn = z.infer<typeof CheckRunOn>;
+
+export const DEFAULT_CHECK_RUN_ON: Readonly<CheckRunOn> = Object.freeze({ afterReport: true, readOnlyAgents: false, beforeMerge: true });
+
 export const CommandConfig = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -32,6 +48,8 @@ export const CommandConfig = z.object({
   /** 一行命令，由平台的 shell 执行（Linux/macOS: sh -c；Windows: powershell -Command）。 */
   commandLine: z.string(),
   timeoutSec: z.number().int().positive(),
+  /** 检查命令在哪些情况下跑；初始化命令为 null。早期的检查命令没有这一项，按默认值算（见 checkRunOn）。 */
+  runOn: CheckRunOn.nullable().default(null),
   status: E.CommandConfigStatus,
   requestId: z.string().nullable(),
   /** 被哪一条新的取代。 */
@@ -40,6 +58,25 @@ export const CommandConfig = z.object({
   updatedAt: Iso,
 });
 export type CommandConfig = z.infer<typeof CommandConfig>;
+
+/** 检查命令实际生效的运行时机：没有记录（早期数据）的按默认值；初始化命令返回 null。 */
+export function checkRunOn(cfg: Pick<CommandConfig, "kind"> & { runOn?: CheckRunOn | null | undefined }): CheckRunOn | null {
+  if (cfg.kind !== "check") return null;
+  return { ...DEFAULT_CHECK_RUN_ON, ...cfg.runOn };
+}
+
+/** 什么时候挑检查命令：交回汇报后（看交回汇报的 Agent 的预设），或者合并前。 */
+export type CheckOccasion = { when: "after_report"; preset: E.AgentPreset } | { when: "before_merge" };
+
+/** 从已批准的检查命令里挑出这个时机要跑的，保持原来的顺序（6.4）。决策函数和执行器用同一个规则。 */
+export function selectChecks<T extends Pick<CommandConfig, "kind"> & { runOn?: CheckRunOn | null | undefined }>(configs: readonly T[], occasion: CheckOccasion): T[] {
+  return configs.filter((c) => {
+    const r = checkRunOn(c);
+    if (!r) return false;
+    if (occasion.when === "before_merge") return r.beforeMerge;
+    return r.afterReport && (occasion.preset !== "read_only" || r.readOnlyAgents);
+  });
+}
 
 export const Workspace = z.object({
   id: z.string(),
