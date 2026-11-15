@@ -59,6 +59,10 @@ export const BLOCKED_STATUSES: readonly DotStatus[] = ["paused", "error", "conte
 export const RESTART_TOOL_TEXT = "平台重启，这个工具调用没有执行，需要的话请重新调用";
 /** 运行中途被中止、没有执行的工具调用。 */
 export const ABORTED_TOOL_TEXT = "运行被中止，这个工具调用没有执行，需要的话请重新调用";
+/** 清除泄露内容时中止了运行，补给没有执行的工具调用（D-134 第 5 点）。 */
+export const PURGE_TOOL_TEXT = "清除泄露内容时运行被中止，这个工具调用没有执行，需要的话请重新调用";
+/** 清除泄露内容时中止的那一轮，记在轮次的错误信息里。 */
+export const PURGE_ABORT_TEXT = "清除泄露内容，运行被中止";
 export const DEFAULT_RETRY_DELAYS_MS = [2000, 8000, 30000];
 
 const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
@@ -145,6 +149,8 @@ export class DotRuntime {
   private nextOrdinal = 0;
   private needsRebuild = false;
   private brokenCount = 0;
+  /** 清除泄露内容期间为 true（D-134 第 5 点）：不建 Agent、不投递，等 resume 按改写后的数据库重建。 */
+  private suspended = false;
 
   // 投递（3.2 第 3 步）
   private queued: { message: AgentMessage; deliveryIds: string[] } | null = null;
@@ -204,6 +210,30 @@ export class DotRuntime {
   async stop(): Promise<void> {
     this.stopped = true;
     await this.serial(() => this.teardown());
+  }
+
+  /**
+   * 清除泄露内容之前（D-134 第 5 点）：中止当前运行，等在途的命令都提交完，丢掉内存里的上下文和
+   * pi-ai 按会话留着的请求状态；之后不再重建、不再投递，直到 resume。
+   */
+  suspend(): Promise<void> {
+    return this.serial(async () => {
+      this.suspended = true;
+      const sessionIds = new Set([this.session?.id, this.dot()?.currentSessionId]);
+      await this.teardown(PURGE_ABORT_TEXT);
+      // pi-ai 按会话留着上一次请求（OpenAI Codex 的 WebSocket 续接、Anthropic 的线程续接），里面有旧的上下文；
+      // 清掉后下一次请求按改写后的上下文整段重发。
+      for (const id of sessionIds) if (id) forgetSessionResources(id, this.log);
+    });
+  }
+
+  /** 清除之后：按改写过的数据库重建，和重启恢复走同一条路（3.10），再投递或续跑。 */
+  resume(): Promise<void> {
+    return this.serial(async () => {
+      this.suspended = false;
+      this.needsRebuild = true;
+      await this.doReconcile(PURGE_TOOL_TEXT);
+    }).catch((err) => this.log.error(`Dot ${this.dotId} 清除泄露内容后重建失败`, err));
   }
 
   /** 等抽水、命令提交、对齐都停下来（测试和集成用）。 */
@@ -293,8 +323,8 @@ export class DotRuntime {
     return this.deps.store.find("deliveries", { dotId: this.dotId, status: ["pending", "held"] });
   }
 
-  private async doReconcile(): Promise<void> {
-    if (this.stopped) return;
+  private async doReconcile(missingToolText = RESTART_TOOL_TEXT): Promise<void> {
+    if (this.stopped || this.suspended) return;
     const dot = this.dot();
     if (!dot || dot.rotating || dot.currentSessionId === null || BLOCKED_STATUSES.includes(dot.status)) {
       // 进入 paused / error / context_full、正在换会话：中止，清空内存里的两份记录（3.2 第 7 步）。
@@ -303,7 +333,7 @@ export class DotRuntime {
     }
     if (!this.agent || this.needsRebuild || this.session?.id !== dot.currentSessionId) {
       await this.teardown();
-      await this.build(dot);
+      await this.build(dot, missingToolText);
       return;
     }
     if (!sameModel(this.modelRef, dot.model)) await this.switchModel(dot);
@@ -326,8 +356,11 @@ export class DotRuntime {
     }
   }
 
-  /** 3.10：按存下的系统提示词、工具集和消息重建 pi 的 Agent，补齐工具结果，再投递或续跑。 */
-  private async build(dot: Dot): Promise<void> {
+  /**
+   * 3.10：按存下的系统提示词、工具集和消息重建 pi 的 Agent，补齐工具结果，再投递或续跑。
+   * missingToolText：没有回执的工具调用补的结果（重启时是"平台重启"，清除泄露内容时另有说法）。
+   */
+  private async build(dot: Dot, missingToolText: string): Promise<void> {
     const store = this.deps.store;
     const session = dot.currentSessionId ? store.get("dotSessions", dot.currentSessionId) : null;
     if (!session) {
@@ -399,7 +432,7 @@ export class DotRuntime {
     // 第 3 步：以出错或中断结尾的 assistant 消息标为不进入上下文；第 2 步：补工具结果。
     await this.excludeTrailingFailures(gen);
     if (gen !== this.gen) return;
-    if (!(await this.fillMissingToolResults(gen, RESTART_TOOL_TEXT))) return;
+    if (!(await this.fillMissingToolResults(gen, missingToolText))) return;
 
     // 第 4、5 步
     if (this.isBlocked()) return;
@@ -423,8 +456,8 @@ export class DotRuntime {
     await this.submit(ids.dotTurnEnd(turnId), "runtime", this.turnRecord(session.id, "end", acc, "other", message));
   }
 
-  /** 中止当前运行，清空内存里的记录，等在途的提交都完成（3.2 第 7 步、3.8 第 3 步）。 */
-  private async teardown(): Promise<void> {
+  /** 中止当前运行，清空内存里的记录，等在途的提交都完成（3.2 第 7 步、3.8 第 3 步）。abortText：中止的那一轮记下的原因。 */
+  private async teardown(abortText = "运行被中止"): Promise<void> {
     this.gen++;
     const agent = this.agent;
     this.agent = null;
@@ -441,7 +474,7 @@ export class DotRuntime {
     await this.settleSubmits();
     if (this.turn && this.session) {
       const info = this.runAbort;
-      await this.endTurn(info?.kind === "context_overflow" ? "context_overflow" : "aborted", info?.message ?? "运行被中止");
+      await this.endTurn(info?.kind === "context_overflow" ? "context_overflow" : "aborted", info?.message ?? abortText);
     }
     this.turn = null;
     this.runAbort = null;
@@ -947,6 +980,15 @@ export class DotRuntime {
 
   private async settleSubmits(): Promise<void> {
     while (this.pendingSubmits.size > 0) await Promise.allSettled([...this.pendingSubmits]);
+  }
+}
+
+/** 丢掉 pi-ai 按会话编号留着的资源；出错只记日志。 */
+function forgetSessionResources(sessionId: string, log: DotLogger): void {
+  try {
+    cleanupSessionResources(sessionId);
+  } catch (err) {
+    log.warn(`清理会话 ${sessionId} 的请求状态失败`, errText(err));
   }
 }
 

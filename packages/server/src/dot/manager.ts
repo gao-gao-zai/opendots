@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 所有 Dot 的运行时（m1-spec 3.1、3.10）：启动时恢复每个 Dot，订阅事件把投递和状态变化转给对应的 DotRuntime，
-// 并提供 dot.wake、dot.session.rotate 两个动作的执行函数（5.5）。
+// 并提供 dot.wake、dot.session.rotate 两个动作的执行函数（5.5）。清除泄露内容时让各 Dot 按改写后的数据库重建（D-134 第 5 点）。
 import type { StoredEvent } from "@opendots/contracts";
 import type { EffectHandlers } from "../types.ts";
 import type { DotRuntimeDeps } from "./deps.ts";
@@ -11,6 +11,10 @@ export class DotRuntimeManager {
   private readonly runtimes = new Map<string, DotRuntime>();
   private unsubscribe: (() => void) | null = null;
   private stopped = false;
+  /** 清除泄露内容一次只做一个。 */
+  private purging: Promise<unknown> = Promise.resolve();
+  /** purgeLeak 已经重建过、还没收到对应 leak.purged 的次数：收到时不再重建一遍。 */
+  private rebuiltPurges = 0;
 
   constructor(deps: DotRuntimeDeps) {
     this.deps = deps;
@@ -42,6 +46,34 @@ export class DotRuntimeManager {
     this.unsubscribe?.();
     this.unsubscribe = null;
     await Promise.all([...this.runtimes.values()].map((r) => r.stop()));
+  }
+
+  /**
+   * 清除泄露内容（D-134 第 5 点）：先让每个 Dot 停下（中止运行、等在途命令提交完、丢掉内存里的上下文），
+   * 再执行 rewrite 改写数据库和文件，最后按改写后的数据库重建、续跑（和重启恢复同一条路，3.10）。
+   * 停下期间 Dot 不发请求、不落库，改写前后不会有带着旧值的消息写进来。
+   */
+  purgeLeak<T>(rewrite: () => T | Promise<T>): Promise<T> {
+    const run = this.purging.then(() => this.doPurge(rewrite));
+    this.purging = run.catch(() => undefined);
+    return run;
+  }
+
+  private async doPurge<T>(rewrite: () => T | Promise<T>): Promise<T> {
+    const rts = this.stopped ? [] : [...this.runtimes.values()];
+    await Promise.all(rts.map((r) => r.suspend()));
+    try {
+      const out = await rewrite();
+      this.rebuiltPurges++;
+      return out;
+    } finally {
+      await Promise.all(rts.map((r) => r.resume()));
+    }
+  }
+
+  /** 不是经 purgeLeak 改写的 leak.purged：每个 Dot 停下再按数据库重建一次。 */
+  private rebuildAll(): void {
+    for (const rt of this.runtimes.values()) void rt.suspend().then(() => rt.resume());
   }
 
   /** 等这个 Dot 的抽水和命令提交都停下来（测试和集成用）。 */
@@ -98,6 +130,11 @@ export class DotRuntimeManager {
         if (dotId) this.runtimes.get(dotId)?.noteChange();
         break;
       }
+      case "leak.purged":
+        // 事件里不说涉及哪些 Dot：全部重建。经 purgeLeak 改写的已经重建过，不再来一遍。
+        if (this.rebuiltPurges > 0) this.rebuiltPurges--;
+        else this.rebuildAll();
+        break;
       default:
         break;
     }

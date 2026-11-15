@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { fauxAssistantMessage, fauxToolCall, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { ids, type DotMessage } from "@opendots/contracts";
-import { RESTART_TOOL_TEXT } from "./runtime.ts";
+import { PURGE_ABORT_TEXT, PURGE_TOOL_TEXT, RESTART_TOOL_TEXT } from "./runtime.ts";
 import { NO_CHANGE_TEXT, formatCommandResult } from "./tools.ts";
 import { createDotEnv, gated, Gate, type DotEnv } from "./testing/faux.ts";
 
@@ -244,6 +244,158 @@ describe("重启恢复（3.10）", () => {
     expect(msgs.map((m) => m.role)).toEqual(["user", "user", "assistant"]);
     expect(text(msgs[1]!.message)).toContain("重启前又来一条");
     expect(text(msgs[2]!.message)).toBe("重启后回答");
+  });
+});
+
+const LEAK = "ghp_leakedTOKEN_abcdef123456";
+const PLACEHOLDER = "‹secret:leaked›";
+
+/**
+ * 模拟清除泄露内容对数据库的改写（真的改写在 secrets/purge.ts）：Dot 的消息和投递里的泄露值原地换成占位符。
+ * 和真的一样只改读模型，不追加事件，也不推给订阅方。
+ */
+function rewriteHost(env: DotEnv): void {
+  const scrub = <T>(row: T): T | null => {
+    const json = JSON.stringify(row);
+    return json.includes(LEAK) ? (JSON.parse(json.split(LEAK).join(PLACEHOLDER)) as T) : null;
+  };
+  for (const m of env.host.state.find("dotMessages", {})) {
+    const after = scrub(m);
+    if (after) env.host.state.applyEvent({ type: "dot.message.appended", payload: after });
+  }
+  for (const dl of env.host.state.find("deliveries", {})) {
+    const after = scrub(dl);
+    if (after) env.host.state.applyEvent({ type: "delivery.updated", payload: after });
+  }
+}
+
+function purgedEvent(env: DotEnv): void {
+  env.host.mutate((d) => d.emit({ type: "leak.purged", payload: { secretNames: [], valueCount: 1, rewrittenEvents: 1, rewrittenFiles: 0 } }));
+}
+
+describe("清除泄露内容（D-134 第 5 点）", () => {
+  test("运行中：中止这次运行，按改写后的消息重建，下一次请求里没有泄露值，没送进去的投递照样送一次", async () => {
+    const env = await setup();
+    const gate = new Gate();
+    const contexts: Message[][] = [];
+    env.faux.setResponses([
+      fauxAssistantMessage(`记下了 ${LEAK}`),
+      gated(gate, fauxAssistantMessage("不会落库")),
+      (ctx) => {
+        contexts.push(ctx.messages);
+        return fauxAssistantMessage("接着来");
+      },
+    ]);
+    env.send(`密钥是 ${LEAK}`);
+    await env.idle();
+    env.send("第二条");
+    await gate.entered;
+    const before = env.manager.inspect(env.dotId)!.agent!;
+    expect(JSON.stringify(before.state.messages)).toContain(LEAK);
+
+    // 请求在途时清除；中止后又来一条投递，停下期间不拼进去，重建后送。
+    await env.manager.purgeLeak(() => {
+      expect(env.manager.inspect(env.dotId)!.agent).toBeNull();
+      env.send("清除中又来一条");
+      rewriteHost(env);
+    });
+    gate.open();
+    await env.idle();
+
+    expect(gate.aborted).toBe(true);
+    // 内存里的上下文是新建的，不含泄露值；发给模型的那次请求里也没有。
+    const after = env.manager.inspect(env.dotId)!.agent!;
+    expect(after).not.toBe(before);
+    expect(JSON.stringify(after.state.messages)).not.toContain(LEAK);
+    expect(contexts).toHaveLength(1);
+    expect(JSON.stringify(contexts[0])).not.toContain(LEAK);
+    expect(JSON.stringify(contexts[0])).toContain(PLACEHOLDER);
+    expect(text(contexts[0]!.at(-1))).toContain("清除中又来一条");
+    // 被中止的那一轮记成 aborted，Dot 照常回到 idle。
+    const turns = env.host.commandsOf("dot.turn.record").map((p) => p.cmd.body.payload).filter((t) => t.phase === "end");
+    expect(turns.some((t) => t.errorKind === "aborted" && t.errorMessage === PURGE_ABORT_TEXT)).toBe(true);
+    const msgs = liveMessages(env);
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "user", "user", "assistant"]);
+    expect(text(msgs[4]!.message)).toBe("接着来");
+    for (const d of env.host.state.find("deliveries", { dotId: env.dotId })) expect(d.status).toBe("delivered");
+    expect(env.host.dot(env.dotId).status).toBe("idle");
+
+    // 随后到达的 leak.purged 不再重建一遍。
+    purgedEvent(env);
+    await env.idle();
+    expect(env.manager.inspect(env.dotId)!.agent).toBe(after);
+  });
+
+  test("工具调用中途清除：已经提交的命令按回执补结果，不重复执行；没执行的补清除的说法", async () => {
+    const env = await setup();
+    env.faux.setResponses([
+      toolUse(
+        fauxToolCall("agent_spawn", { title: `用 ${LEAK}`, brief: "修好", workspaceId: "ws_1", preset: "workspace_write" }, { id: "s" }),
+        fauxToolCall("capabilities", {}, { id: "q" }),
+      ),
+    ]);
+    // 工具命令提交到一半时开始清除：清除要等它提交完。
+    const hold = env.host.hold((c) => c.body.type === "agent.spawn");
+    env.send("去改");
+    await hold.reached;
+    const contexts: Message[][] = [];
+    env.faux.setResponses([
+      (ctx) => {
+        contexts.push(ctx.messages);
+        return fauxAssistantMessage("接着来");
+      },
+    ]);
+    let rewritten = false;
+    const purge = env.manager.purgeLeak(() => {
+      rewriteHost(env);
+      rewritten = true;
+    });
+    await Promise.resolve();
+    expect(rewritten).toBe(false);
+    hold.release();
+    await purge;
+    await env.idle();
+
+    const sid = env.sessionId();
+    const spawnReceipt = env.host.store.receipt(ids.dotToolCommand(sid, 1, 0));
+    expect(spawnReceipt?.status).toBe("accepted");
+    expect(env.host.commandsOf("agent.spawn")).toHaveLength(1);
+    expect(env.host.state.find("agents", { dotId: env.dotId })).toHaveLength(1);
+    const msgs = liveMessages(env);
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "toolResult", "assistant"]);
+    expect(text(msgs[2]!.message)).toBe(formatCommandResult(spawnReceipt!.result));
+    // 只读工具的结果在中止时丢了：补"清除泄露内容时运行被中止"，不是"平台重启"。
+    expect(text(msgs[3]!.message)).toBe(PURGE_TOOL_TEXT);
+    expect(contexts).toHaveLength(1);
+    expect(JSON.stringify(contexts[0])).not.toContain(LEAK);
+    expect(JSON.stringify(contexts[0])).toContain(PLACEHOLDER);
+  });
+
+  test("不经 purgeLeak 到达的 leak.purged：空闲的 Dot 也按数据库重建", async () => {
+    const env = await setup();
+    const contexts: Message[][] = [];
+    env.faux.setResponses([
+      fauxAssistantMessage(`记下了 ${LEAK}`),
+      (ctx) => {
+        contexts.push(ctx.messages);
+        return fauxAssistantMessage("好的");
+      },
+    ]);
+    env.send(`密钥是 ${LEAK}`);
+    await env.idle();
+    const before = env.manager.inspect(env.dotId)!.agent!;
+    rewriteHost(env);
+    purgedEvent(env);
+    await env.idle();
+    const after = env.manager.inspect(env.dotId)!.agent!;
+    expect(after).not.toBe(before);
+    expect(JSON.stringify(after.state.messages)).not.toContain(LEAK);
+    // 空闲时重建不续跑、不记轮次；下一条投递照常处理。
+    expect(env.faux.state.callCount).toBe(1);
+    env.send("还在吗");
+    await env.idle();
+    expect(JSON.stringify(contexts[0])).not.toContain(LEAK);
+    expect(text(liveMessages(env).at(-1)!.message)).toBe("好的");
   });
 });
 
