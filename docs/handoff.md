@@ -1,0 +1,162 @@
+# OpenDots 交接文档
+
+交接日期：2026-11-15。接手方可以是新的会话、别的工具，也可以是另一位开发者。按本文从上往下做即可，不需要看之前的聊天记录。
+
+## 1. 现状
+
+OpenDots 还没有一行代码，只有设计。设计已经走完这几步：需求拷问、两轮修订、改用 TypeScript、两项技术验证、里程碑 1 细化设计、两次开工前的设计审查。所有决定都写进了文档，最新的是 D-163。
+
+**下一步：** 先在 Windows 上补做几项开工前的验证（D-148，见 3.3），然后按 `docs/m1-spec.md` 第 10 节开始写代码。
+
+项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
+
+| 文件 | 内容 |
+| --- | --- |
+| `docs/design.md` | 设计文档草案 v0.9，中文，17 节，**这是事实来源** |
+| `docs/decisions.md` | 决策记录，D-01 到 D-163，每条注明来由，以及是否已被取代或修订 |
+| `docs/m1-spec.md` | 里程碑 1 细化设计 v0.4：内部接口、状态机、命令和事件、SQLite 表结构、API、工程结构、实现顺序、要验证的事 |
+| `docs/handoff.md` | 本文 |
+| `docs/research/t3code-notes.md` | T3 Code 源码调研笔记（提交 `f12527e`），m1-spec 引用的源码位置都在这里 |
+| `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md` |
+| `spikes/` | 技术验证的一次性代码和原始日志，每个子目录自带 package.json，可按结论文档里的命令复现 |
+| `README.md` | README 草稿 |
+| `LICENSE` | GPL v3 官方全文（项目按 GPL-3.0-or-later 发布，D-103） |
+| `.gitignore` | TS（Node）项目版本 |
+
+接手后先通读 `design.md`，遇到"为什么这么定"的疑问时再查 `decisions.md`；要写代码，再读 `m1-spec.md`。已定下的决定不要自行推翻。确实有新理由要改，先和用户确认；改的时候不删原条目，在原条目的"依据"里注明"已被 D-xx 取代"或"已被 D-xx 修订"，再在末尾追加新条目。
+
+## 2. 一分钟了解设计
+
+- **定位：** 本地优先、单用户、GPL-3.0-or-later 开源的多智能体编排平台，借鉴 OpenAI dots，但砍掉了云电脑。**多 Agent 编排是重中之重，其次是 Dot 的记忆。**
+- **层级：** 用户 → 总 Dot → 专业 Dot → Agent，固定三层。规则按执行力度分成"平台强制 / 尽力而为 / 只靠提示词"三类，如实标注（D-147）。Agent 可以有外部智能体自带的子 Agent。
+- **Dot：**
+  - 只负责管理：不改文件，不执行命令，**不读源码**。只读项目结构信息和按章节读文档；需要了解代码时，派 Agent 去读（里程碑 1 用只读的 Codex Agent，里程碑 2 起用内置信息搜集 Agent）。
+  - 每个 Dot 只有一个连续的对话，事件驱动：派 Agent 一律"派完就走"，用户随时可以插话。
+  - **两次压缩之间上下文只追加、不改写**，以保护前缀缓存；默认用 1 小时的长缓存（D-143）。
+- **Agent：**
+  - 跑在外部智能体上：Codex（App Server）、Claude Code（自写的 MIT 许可 TS 独立进程，内部引入官方 SDK，以 API 密钥认证为主）、DeepSeek Harness，以及其他 ACP 智能体。
+  - 汇报通过 `submit_report` 提交，以"一轮结束"为准处理（D-137）。平台代为提交和合并（D-136），在沙箱里跑项目检查（D-133），并核对改动有没有超出声明的范围。
+- **任务单：** 生命周期对齐 A2A 协议，带一份计划。用户直接交代给 Dot 的事，也登记成任务单。
+- **记忆：** 分三层，每条记忆一个 Markdown 文件，用 isomorphic-git 做版本管理。Dot 主动写入，压缩前强制存一次，用 FTS5 做关键词检索。
+- **可靠性：** 事件溯源（先写进 SQLite 再执行）、去重、重启后对账、看门狗（里程碑 1）、模型巡检和停滞检测（里程碑 2）、cgroup 或 Job 对象管住进程树、单独处理额度受限。
+- **安全：** 威胁模型见 design.md 10.4。真正的边界是 Agent 的沙箱：平台不在沙箱外跑 Agent 写的代码；密钥不流到 Agent；外部内容进 Dot 之前用带随机标记的信封分隔，只有用户的消息算指令。
+- **技术栈：** TypeScript 核心（Node 24.15+，安装包附带运行时），普通 TS 加 zod，不用 Effect；模型接口和 Agent 循环直接用 pi 官方的 `pi-ai` 和 `pi-agent-core`；HTTP 用 Hono，实时推送用 SSE，有 OpenAPI 描述；React 网页界面；第一版提供 MCP 适配层，第二版再加 A2A。
+
+## 3. 接下来要做的事
+
+### 3.1 删除旧代码（✅ 已完成）
+
+旧项目 dot-codex-controller 的残留（`src/`、`test/`、`config/`、`package.json`、旧 `.gitignore`）已经删掉，`.gitignore` 按 TS 项目重写了。
+
+### 3.2 确认 design.md 第 16 节的待定项（✅ 已完成）
+
+全部采纳推荐，记为 D-102 到 D-107。
+
+### 3.3 技术验证（部分完成）
+
+设计里有几条关键假设是从文档和别人的 issue 推出来的，要先用一次性的小程序验证，结论写成 `docs/spikes/*.md`。验证不通过，就回头修改设计。
+
+| 验证项 | 状态 | 结论或要做什么 |
+| --- | --- | --- |
+| pi-agent-core 当库用 | ✅ Linux，假模型 | 可以用，但要自己写投递逻辑（D-117），中途消息角色和工具集由 OpenDots 控制（D-118）。见 `docs/spikes/pi-agent-core.md` |
+| Codex App Server | ✅ Linux，0.169.0，`gpt-6-luna` | 插话会立刻进入上下文、不杀命令（D-120、D-121）；`turn/interrupt` 停不掉命令（D-122）；类型能用；用量判定见 D-123。见 `docs/spikes/codex-app-server.md` |
+| Codex 沙箱的几项行为 | ✅ Linux，`codex sandbox -P :workspace`，不调模型 | `.git` 只读，Agent 提交不了（D-136）；沙箱外的文件能读到、`*_API_KEY` 会传进去（D-134）；默认不能联网（D-139）；命令在独立的会话里（D-138） |
+| **Windows 上的开工前验证** | ⏳ 未做，**下一步** | 平台代为提交、停掉进程树、Codex 的 Windows 沙箱就绪检查、`node:sqlite` 的 FTS5。见 m1-spec 第 11 节"开工前"的几项（D-148） |
+| 打包分发 | ⏳ 未做 | 里程碑 1 实现中在 Windows 上做 |
+| 前缀缓存命中率 | ⏳ 未做 | 需要一个模型 API 密钥；作为里程碑 1 的验收条件（D-143、D-160） |
+| 第二次审查的接口核对 | ✅ Linux，不调模型 | 按线程设置环境变量策略、按线程注入 MCP 都可行；`thread/resume` 不保留配置（D-162）；Codex 的 MCP 工具默认要审批（D-159）；pi 取走插话和写进上下文之间有空档（D-163）。还要用真实模型确认的几项，列在 m1-spec 第 11 节 |
+
+Claude 独立进程和 ACP 相关的验证放到里程碑 4。
+
+### 3.4 写里程碑 1 的细化设计（✅ 已完成）
+
+`docs/m1-spec.md` v0.4。用户先确认了其中 9 个问题（D-124 到 D-132），第一次设计审查修订了 17 处（D-133 到 D-149），第二次设计审查又定了 14 条（D-150 到 D-163），并改正了约 30 处错漏。第 11 节列了里程碑 1 里还要验证的 15 件事，其中 4 件要在开工前、在 Windows 上做。
+
+### 3.5 正式写代码
+
+按 m1-spec 第 10 节的顺序：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成 → 打包 → 验收。
+
+组织方式照 `design.md` 6.7 的默认编排指引：先写契约，再并行，最后集成；改动交给上下文全新的审查 Agent 去审；最难的两块（事件存储、DotRuntime）可以让两家模型各做一份，择优采用。
+
+## 4. 不可违反的原则
+
+这些是用户明确强调过、或者反复否决过替代方案的。
+
+- **前缀缓存优先：** 两次压缩之间只追加，不改写。用户曾两次以这个理由否决设计：一次是在上下文开头反复重写状态板，一次是把看过的细节替换成占位符。设计任何上下文相关的功能，都要先说明它如何保持前缀不变，以及缓存会不会在两次唤醒之间过期。
+- **编排第一，记忆第二。**
+- **Dot 和 Agent 必须分清：** Dot 不改文件、不执行命令、不读源码，只读结构信息和文档；审批只能由用户来批；权限只能逐层收紧。
+- **不依赖某个平台专有的功能：** 用户否决过用 Windows 凭据管理器存密钥，所以改成了自己加密保存。
+- **大多数功能只靠网页界面就能完成，** 不要求用户手动改配置文件。
+- **许可证边界：** OpenDots 本身用 GPL-3.0-or-later。可以照抄 MIT 和 Apache-2.0 的代码，但要保留原声明。不照抄 Crush（FSL 许可）。不打包、不分发 Claude Agent SDK，它是 Anthropic 的商业条款。闭源组件只能作为独立进程调用。
+- **预算、限额这类设置：** 支持配置，但不强制要求用户配置。
+- **如实标注：** 哪些规则是平台强制的、哪些只是尽力或靠提示词，要写清楚，不要统称"由平台强制"（D-147）。
+
+## 5. 和用户协作的方式
+
+- 用中文交流。用户在 Windows 上开发，原来偏好 Go，对比后同意本项目核心用 TypeScript（D-108），熟悉 Codex、Claude Code、DeepSeek Harness、pi、T3 Code。
+- 用户说"你去研究一下"时，先调研真实开源项目的做法，带上来源链接汇报，再给建议。用户很看重"别人是怎么做的"。
+- 表述要精确，并说明适用条件。例如"Claude 不支持插话"只在走 ACP 时成立，用户当场追问过。版本和功能变化很快，引用前要重新核实；能在本机不花钱验证的，先验证再下结论。
+- 要用户拍板的设计问题，用 /grill-me 那种编号问题的形式：每题附上推荐答案，让用户回"yes"就能采纳推荐。用户通常按编号简短回答，并会顺带补充新要求，比如"1.是 2.可以 3.需要额外研究"。
+- 用户会挑战设计假设，比如问过"读文档还有必要吗"。回答时要讲清判断标准和取舍，不要一味附和。
+- 推荐答案事后发现有错，要主动说出来并改正（比如 D-143 第 4 点）。
+
+## 6. 已核实的关键事实（截至 2026-11-15，用之前请重新核实）
+
+- **pi：**
+  - 包名已经改为 `@earendil-works/pi-ai` 和 `@earendil-works/pi-agent-core`（1.5.2），仓库在 `earendil-works/pi`。
+  - 插话（steer）要等当前这批工具调用全部结束后才进入上下文；空闲时调用 `steer()` 只入队、不会开始新一轮（实测）。
+  - 压缩功能在 pi-coding-agent 里，从包根 import 会把 CLI 和 TUI 一起加载。
+  - pi-ai 默认缓存是 `cacheRetention: "short"`；设为 `"long"` 时，Anthropic 上是 1 小时。缓存保温模块 `cache-warming` 只负责计算，不负责定时重发。
+  - pi 在 `turn_end` 之后就取走插话，要等监听器跑完才发出 `message_end`。`abort()` 不清插话队列；最后一条是出错的 assistant 消息时，`continue()` 会抛错。
+  - `toolCallId` 由模型供应商给出，不保证唯一。
+- **Codex（0.169.0）：**
+  - `thread/compact/start` 主动压缩，但不能附加自定义要求。
+  - 用量通过 `thread/tokenUsage/updated` 上报。压缩后报的是估计值；恢复会话后会推送上次读数。
+  - `turn/steer` 会立刻进入上下文，`turn/interrupt` 不杀命令。
+  - `workspace-write` 沙箱：`.git` 只读、沙箱外可读、默认断网、环境变量里的密钥会传进去（本机实测）。
+  - 审批策略 `untrusted` 已不再支持（官方配置参考）。`item/tool/requestUserInput` 的参数标为实验性。服务端请求共 10 种。
+  - TS 类型用 `codex app-server generate-ts --out <目录>` 生成。
+  - `thread/resume` 不带配置时，按线程设置的沙箱、环境变量策略、MCP 服务都不保留（本机实测），每次都要重发。
+  - 平台附加的指令用 `developerInstructions`；`baseInstructions` 的含义是替换内置的整段指令。
+  - 没有标注的 MCP 工具默认要审批：审批策略为 `never` 时直接拒绝，其他情况发 `mcpServer/elicitation/request`。可以用 `default_tools_approval_mode = "approve"` 免审批（0.169.0 源码）。
+  - `account/rateLimits/updated` 每次采样后都会来一条，不代表受限；真正受限看 `codexErrorInfo` 的 `usageLimitExceeded` 和 `rateLimitReachedType`。
+  - 拒绝读取用权限配置（`permissions.<名字>.filesystem.<路径> = "deny"`），不能和 `sandbox` 参数同时用，也不能继承 `:danger-full-access`。
+  - `turn/steer` 必须带 `expectedTurnId`；关闭线程用 `thread/unsubscribe`；`initialize` 之后要发 `initialized` 通知。
+  - `codex sandbox -P :workspace -C <目录> -- <命令>` 可以不调模型、直接在沙箱里跑命令，适合做验证。
+- **Claude：**
+  - Agent SDK 只有 TS 和 Python 两个版本，TS 版用的是 Anthropic 商业条款。
+  - `SDKUserMessage.priority` 设为 `'next'` 时，消息会等当前工具结束再插入；设为 `'now'` 会立即打断。OpenDots 用 `'next'`。
+  - 发 `/compact` 主动压缩，完成后会收到 `compact_boundary`。有 PreCompact 和 PostCompact 钩子可用。
+  - 旧版 Claude Code 会忽略运行途中送进来的消息。
+  - Anthropic 法务页：用 Agent SDK 的开发者应使用 API 密钥认证，不允许代用户通过 Free、Pro、Max、Ultra 计划的凭据转发请求；但允许终端用户用自己的订阅登录未修改的 Claude Code 程序（D-149）。
+- **缓存价格：** Anthropic 默认缓存 5 分钟，写入 1.25 倍；1 小时缓存写入 2 倍；读取 0.1 倍。从缓存断点往前最多查 20 个内容块。OpenAI 新模型默认缓存 30 分钟。
+- **T3 Code（pingdotgg/t3code，MIT）：** 主要参考对象，笔记见 `docs/research/t3code-notes.md`。
+- **ACP：** 用官方的 `@agentclientprotocol/sdk`（Apache-2.0，核对时 2.7.0）。DeepSeek Harness 的 ACP 模式用 `dsh --profile acp` 启动。
+- **其他依赖（npm 核对于 2026-11-15）：** MCP 用 `@modelcontextprotocol/sdk`（MIT，1.32.2）；A2A 用 `@a2a-js/sdk`（Apache-2.0，1.3.0）；记忆版本管理用 isomorphic-git（MIT）；加密用 @noble/ciphers（MIT）；HTTP 用 hono 4.13 和 @hono/zod-openapi 1.6；zod 4.6。
+- **Node：**
+  - `node:sqlite` 从 24.15 起是"候选稳定"（Stability 1.2），接口是同步的；官方构建从 22.16 和 24.0 起默认带 FTS5，但仍建议启动时自检。
+  - `crypto.argon2` 从 24.7 起提供；内置 crypto 没有 XChaCha20。
+  - 单可执行文件（SEA）在官方文档里仍是 Stability 1.1（开发中），体积 100MB 以上，`--build-sea` 从 25.5 起提供。
+
+`design.md` 第 17 节有完整的参考资料链接。
+
+## 7. 环境备注
+
+- 当前 Linux 机器：Node 26.13.1（nodesource 源改成了 `node_26.x`，原来的源文件备份在 `/tmp/nodesource.list.bak`），Codex CLI 0.169.0 已装好，并已用 ChatGPT 账号登录；网络走本机 10808 端口的代理（环境变量里已配好）。
+- Windows 相关的验证项要在 Windows 上做；前缀缓存的验证需要一个模型 API 密钥。
+- 上一个会话写过一份关于项目和用户偏好的记忆，但没能同步最新进展。不要依赖那份记忆，以本文和两份设计文档为准。
+
+## 8. 讨论过程（供参考）
+
+1. 调研了 OpenAI dots 的功能和原理。
+2. 装了 mattpocock 的 grilling 和 grill-me 技能。
+3. 调研了 T3 Code：它怎么调用其他智能体，怎么编排多个 Agent。
+4. 用 /grill-me 拷问出 OpenDots 的整体设计，产出 v0.1：D-01 到 D-89。
+5. 推演"用 OpenDots 的方案来编排 OpenDots 自身的开发"，发现 7 处缺口，产出 v0.2：D-90 到 D-98。
+6. 用户质疑 Dot 该不该读代码。调研后定为：不读源码，只读结构信息和文档章节，产出 v0.3：D-99 到 D-101。
+7. 删除旧代码，用户确认第 16 节待定项，产出 v0.4：D-102 到 D-107。
+8. 对比 Go 和 TypeScript 后，用户决定核心改用 TypeScript，产出 v0.5：D-108 到 D-116。
+9. 做了 pi-agent-core 和 Codex App Server 两项技术验证，用户确认据此修订设计，产出 v0.6：D-117 到 D-123。
+10. 调研 T3 Code 源码后写了里程碑 1 细化设计，用户确认 9 个问题，产出 design.md v0.7 和 m1-spec v0.2：D-124 到 D-132。
+11. 开工前做了一次设计审查（跨文档一致性 29 条、设计问题 18 条，关键结论本机实测或查官方文档核实），用户确认 17 处修订，产出 design.md v0.8 和 m1-spec v0.3：D-133 到 D-149。
+12. 第二次设计审查：三个子 Agent 分别按场景推演、查机械一致性、对照源码和生成类型核对外部接口，去重后约 45 处问题。用户确认 12 个设计问题和全部改正，产出 design.md v0.9 和 m1-spec v0.4：D-150 到 D-163。

@@ -1,0 +1,51 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 构建产物（TypeScript 编译、网页打包、安装包）
+dist/
+build/
+out/
+release/
+*.tsbuildinfo
+.vite/
+.turbo/
+*.exe
+*.blob
+
+# 测试与覆盖率
+coverage/
+.nyc_output/
+
+# 运行数据（默认在 ~/.opendots，这里防止在仓库内调试时误提交）
+/data/
+.opendots/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# 密钥与本地配置
+.env
+.env.*
+!.env.example
+*.key
+*.local.*
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+pnpm-debug.log*
+tmp/
+
+# 编辑器与系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# spike 生成的 Codex 协议类型（用 `codex app-server generate-ts` 重新生成）
+spikes/codex-app-server/gen/
+spikes/*/output/

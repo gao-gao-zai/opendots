@@ -1,0 +1,11 @@
+{
+  "name": "opendots-spike-pi-agent-core",
+  "private": true,
+  "type": "module",
+  "description": "One-off spike: pi-agent-core steering/followUp/prefix behaviour with a fake model",
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.5.2",
+    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-coding-agent": "1.5.2"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "opendots-spike-codex-app-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "rm -rf gen && codex app-server generate-ts --out gen/stable && codex app-server generate-ts --experimental --out gen/experimental",
+    "typecheck": "tsc --noEmit -p .",
+    "typecheck:experimental": "tsc --noEmit -p tsconfig.experimental.json",
+    "typecheck:nodenext": "tsc --noEmit -p tsconfig.nodenext.json",
+    "models": "node src/models.ts",
+    "steer": "node src/steer.ts steer",
+    "steer:no-cmi": "node src/steer.ts steer-no-cmi --disable code_mode_interrupt",
+    "interrupt": "node src/interrupt.ts",
+    "compact": "node src/compact.ts compact",
+    "resume": "node src/compact.ts resume",
+    "timeline": "node src/timeline.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}
