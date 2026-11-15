@@ -149,8 +149,10 @@ export class DotRuntime {
   private nextOrdinal = 0;
   private needsRebuild = false;
   private brokenCount = 0;
-  /** 清除泄露内容期间为 true（D-134 第 5 点）：不建 Agent、不投递，等 resume 按改写后的数据库重建。 */
+  /** 清除泄露内容期间为 true（D-134 第 5 点）：不建 Agent、不投递、不换会话，等 resume 按改写后的数据库重建。 */
   private suspended = false;
+  /** 停下期间排着的换会话，resume（或 stop）时放行。 */
+  private resumeWaiters: (() => void)[] = [];
 
   // 投递（3.2 第 3 步）
   private queued: { message: AgentMessage; deliveryIds: string[] } | null = null;
@@ -196,9 +198,16 @@ export class DotRuntime {
     return this.serial(() => this.doReconcile()).catch((err) => this.log.error(`Dot ${this.dotId} 对齐失败`, err));
   }
 
-  /** dot.session.rotate 动作（3.8 第 3 步）。被拒绝时抛错，让执行器重试。 */
+  /**
+   * dot.session.rotate 动作（3.8 第 3 步）。被拒绝时抛错，让执行器重试。
+   * 清除泄露内容期间（停下了）不换会话：新会话的系统提示词要按改写后的数据库算，等 resume 之后再做；
+   * 等的时候不占这个 Dot 的串行队列，也不算执行器的一次失败。
+   */
   async rotate(oldSessionId: string | null): Promise<void> {
-    await this.serial(() => this.doRotate(oldSessionId));
+    while (!(await this.serial(() => this.doRotate(oldSessionId)))) {
+      await this.untilResumed();
+      if (this.stopped) throw new Error("DotRuntime 已经停止");
+    }
     await this.reconcile();
   }
 
@@ -209,7 +218,17 @@ export class DotRuntime {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.releaseResumeWaiters();
     await this.serial(() => this.teardown());
+  }
+
+  private untilResumed(): Promise<void> {
+    if (!this.suspended || this.stopped) return Promise.resolve();
+    return new Promise((resolve) => this.resumeWaiters.push(resolve));
+  }
+
+  private releaseResumeWaiters(): void {
+    for (const w of this.resumeWaiters.splice(0)) w();
   }
 
   /**
@@ -231,6 +250,8 @@ export class DotRuntime {
   resume(): Promise<void> {
     return this.serial(async () => {
       this.suspended = false;
+      // 排着的换会话在这次重建之后进串行队列，按改写后的数据库算系统提示词。
+      this.releaseResumeWaiters();
       this.needsRebuild = true;
       await this.doReconcile(PURGE_TOOL_TEXT);
     }).catch((err) => this.log.error(`Dot ${this.dotId} 清除泄露内容后重建失败`, err));
@@ -485,12 +506,15 @@ export class DotRuntime {
     this.forceContinue = false;
   }
 
-  private async doRotate(oldSessionId: string | null): Promise<void> {
+  /** 换会话。停下了（清除泄露内容期间）返回 false，什么都不做；其余情况返回 true。 */
+  private async doRotate(oldSessionId: string | null): Promise<boolean> {
+    // 停下期间算出的系统提示词可能带着还没改写掉的泄露值，而提交可能落在改写之后（D-134 第 5 点）。
+    if (this.suspended) return false;
     const store = this.deps.store;
     const dot = this.dot();
-    if (!dot) return;
+    if (!dot) return true;
     // 已经换过（动作重放）：什么都不做。
-    if (dot.currentSessionId !== oldSessionId) return;
+    if (dot.currentSessionId !== oldSessionId) return true;
     // 先停下：abort，等在途的命令都提交完成（3.8 第 3 步）。
     await this.teardown();
     const fresh = this.dot() ?? dot;
@@ -508,10 +532,11 @@ export class DotRuntime {
       payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, systemPrompt, tools } },
     });
     if (out.status === "rejected") {
-      if (this.dot()?.currentSessionId !== oldSessionId) return;
+      if (this.dot()?.currentSessionId !== oldSessionId) return true;
       throw new Error(`换会话被拒绝：${out.message}`);
     }
     if (oldSessionId) cleanupSessionResources(oldSessionId);
+    return true;
   }
 
   // ================= 抽水 =================

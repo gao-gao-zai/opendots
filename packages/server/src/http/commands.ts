@@ -62,27 +62,33 @@ export function registerCommandRoutes(app: Hono, deps: HttpAppDeps): void {
     app.on(route.method, API_PREFIX + route.path, async (c) => {
       const body = await readJsonObject(c);
       const commandId = commandIdOf(body, c.req.header("idempotency-key"));
-      const payload = await payloadFor(route, body, commandId, c, deps);
-      const parsed = Command.safeParse({
-        commandId,
-        actor: "user",
-        issuedAt: deps.clock.now(),
-        body: { type: route.command, payload },
-      });
-      if (!parsed.success) {
-        const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
-        throw badRequest("请求参数不对", zodDetails(issues));
+      const purge = { rewrote: false };
+      try {
+        const payload = await payloadFor(route, body, commandId, c, deps, purge);
+        const parsed = Command.safeParse({
+          commandId,
+          actor: "user",
+          issuedAt: deps.clock.now(),
+          body: { type: route.command, payload },
+        });
+        if (!parsed.success) {
+          const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
+          throw badRequest("请求参数不对", zodDetails(issues));
+        }
+        const outcome = await deps.sink.submit(parsed.data);
+        if (outcome.status === "accepted") {
+          return c.json({ commandId: outcome.commandId, sequence: outcome.sequence, result: outcome.result ?? null });
+        }
+        return apiErrorResponse(normalizeCode(outcome.code), outcome.message);
+      } finally {
+        // 这次请求改写过：命令提交完了（成没成都算），告诉 Dot 运行时别再等对应的 leak.purged。
+        if (purge.rewrote) deps.purgeSettled?.(commandId);
       }
-      const outcome = await deps.sink.submit(parsed.data);
-      if (outcome.status === "accepted") {
-        return c.json({ commandId: outcome.commandId, sequence: outcome.sequence, result: outcome.result ?? null });
-      }
-      return apiErrorResponse(normalizeCode(outcome.code), outcome.message);
     });
   }
 }
 
-async function payloadFor(route: CommandRoute, body: Json, commandId: string, c: Context, deps: HttpAppDeps): Promise<Json> {
+async function payloadFor(route: CommandRoute, body: Json, commandId: string, c: Context, deps: HttpAppDeps, purge: { rewrote: boolean }): Promise<Json> {
   const param = (name: string) => c.req.param(name) as string | undefined;
   switch (route.command) {
     case "secret.put": {
@@ -97,10 +103,12 @@ async function payloadFor(route: CommandRoute, body: Json, commandId: string, c:
       const values = stringArray(body.values, "values");
       const secretNames = stringArray(body.secretNames, "secretNames");
       if (values.length === 0 && secretNames.length === 0) throw badRequest("values 和 secretNames 至少给一个");
-      // 同一命令重试时不再改写一遍，命令队列会直接返回原结果
+      // 同一命令重试时不再改写一遍，命令队列会直接返回原结果。并发的重试由 purgeLeak 在排上队之后再查一次，
+      // 不改写时返回 null。
       let report: unknown = null;
       if (deps.purgeLeak && deps.store.receipt(commandId) === null) {
-        report = (await deps.purgeLeak({ values, secretNames })) ?? null;
+        report = (await deps.purgeLeak(commandId, { values, secretNames })) ?? null;
+        purge.rewrote = report !== null;
       }
       // 泄露的原值不放进命令（命令可能出现在日志里），只带个数
       const r = (report ?? {}) as Record<string, unknown>;

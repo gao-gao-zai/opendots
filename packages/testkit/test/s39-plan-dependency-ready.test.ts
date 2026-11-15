@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 39（design.md 6.4、D-105）：计划里某一步的依赖全部完成后，平台提醒 Dot 可以开始下一步；
-// 每一步只提醒一次，不相关的计划更新不再提醒。派不派由 Dot 决定，平台不自动派活。
+// 不相关的计划更新不再提醒；依赖退回后又全部完成时再提醒一次。派不派由 Dot 决定，平台不自动派活。
 import { afterEach, expect, test } from "vitest";
 import { Scenario, allText } from "../src/index.ts";
 
@@ -16,7 +16,7 @@ const steps = (a: string, b: string, notes?: string): Record<string, string>[] =
   { id: "s3", title: "写页面", ...(notes ? { notes } : {}) },
 ];
 
-test("场景 39：最后一个依赖完成时，Dot 被唤醒，收到一条计划依赖满足提醒；之后不再重复", async () => {
+test("场景 39：最后一个依赖完成时，Dot 被唤醒，收到一条计划依赖满足提醒；不相关的更新不重复，依赖重新完成时再提醒", async () => {
   s = await Scenario.create();
   const sc = s;
   const wo = await sc.dotTool<{ workOrderId: string }>("work_order_open", {
@@ -44,9 +44,16 @@ test("场景 39：最后一个依赖完成时，Dot 被唤醒，收到一条计�
   // 平台不自动派活。
   expect(sc.find("agents")).toEqual([]);
 
-  // 不相关的更新、依赖退回再完成：都不再提醒。
+  // 不相关的更新：不再提醒。
   await plan(steps("done", "done", "等设计评审"));
-  await plan(steps("done", "in_progress"));
-  await plan(steps("done", "done"));
   expect(sc.deliveries({ kind: "plan_dependency_ready" })).toHaveLength(1);
+  // 依赖退回再完成：依赖重新全部完成，再提醒一次。
+  await plan(steps("done", "in_progress"));
+  expect(sc.deliveries({ kind: "plan_dependency_ready" })).toHaveLength(1);
+  await plan(steps("done", "done"));
+  await sc.settle();
+  const again = sc.deliveries({ kind: "plan_dependency_ready" });
+  expect(again).toHaveLength(2);
+  expect(again[1]).toMatchObject({ status: "delivered", attrs: { work_order: wo.workOrderId, steps: "s3" } });
+  expect(sc.find("agents")).toEqual([]);
 });

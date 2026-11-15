@@ -252,12 +252,15 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
     r?.results ??
     [{ commandConfigId: null, name: "项目检查", commandLine: "", status: "failed" as const, exitCode: null, durationMs: 0, outputTail: failText(x), outputFile: null }];
   const kept = x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
-  d.put("checkRuns", { ...cr, status, results: kept, artifacts: r?.artifacts ?? [], tree: status === "passed" ? (r?.tree ?? null) : null, completedAt: d.now });
-  if (r?.artifacts.length) {
-    const ws = d.get("workspaces", cr.workspaceId);
-    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...r.artifacts])] });
-  }
   const a = cr.agentId ? d.get("agents", cr.agentId) : null;
+  // 只读 Agent 的检查写不了工作区：跑之前和跑之后差出来的未跟踪文件只能是同一工作区里别的写入者写的，不算产物，
+  // 也不进工作区的产物清单（不然它们会被检查点提交排除掉）。
+  const artifacts = a?.preset === "read_only" ? [] : (r?.artifacts ?? []);
+  d.put("checkRuns", { ...cr, status, results: kept, artifacts, tree: status === "passed" ? (r?.tree ?? null) : null, completedAt: d.now });
+  if (artifacts.length > 0) {
+    const ws = d.get("workspaces", cr.workspaceId);
+    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...artifacts])] });
+  }
   if (a && a.status === "finishing" && a.finishing?.checkRunId === cr.id) advanceFinishing(d, a.id);
 }
 

@@ -43,6 +43,9 @@ const logger = createFileLogger({ dir: paths.logsDir, redact });
 /** 启动、关闭这类记录：终端上已经有给人看的提示，这里只写文件。 */
 const fileLog = createFileLogger({ dir: paths.logsDir, redact, console: null });
 
+/** main() 里已经把启动失败写进日志文件了（服务关掉之前写的），外面不再写一遍。 */
+let startupFailureLogged = false;
+
 /** 启动到一半失败时尽量收干净（已经起来的子进程不能留着没人管），最多等 10 秒。 */
 async function stopQuietly(app: OpenDots): Promise<void> {
   await Promise.race([app.stop().catch(() => {}), new Promise((r) => setTimeout(r, 10_000).unref())]);
@@ -57,6 +60,9 @@ async function main(): Promise<void> {
   try {
     await app.start();
   } catch (e) {
+    // 先写日志再关：关掉之后数据库也关了，脱敏要读密钥库会失败，整条记录只剩"脱敏失败"，启动失败的原因就丢了。
+    fileLog.error("启动失败", { error: e });
+    startupFailureLogged = true;
     await stopQuietly(app);
     throw e;
   }
@@ -103,7 +109,7 @@ async function main(): Promise<void> {
 
 main().catch((e: unknown) => {
   const known = startupFailure(e);
-  fileLog.error("启动失败", { error: e });
+  if (!startupFailureLogged) fileLog.error("启动失败", { error: e });
   if (known) console.error(`OpenDots 没有启动：${known}`);
   else console.error("OpenDots 启动失败：", e);
   process.exit(1);

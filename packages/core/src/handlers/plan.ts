@@ -89,25 +89,18 @@ export function newlyReadySteps(prev: readonly PlanStep[], next: readonly PlanSt
   });
 }
 
-/** 这张任务单已经提醒过的步骤（每一步只提醒一次）。 */
-function remindedSteps(d: Draft, wo: WorkOrder): Set<string> {
-  const ids = new Set<string>();
-  for (const x of d.find("deliveries", { dotId: wo.dotId, kind: "plan_dependency_ready" })) {
-    if (x.attrs.work_order !== wo.id) continue;
-    for (const id of (x.attrs.steps ?? "").split(",")) if (id) ids.add(id);
-  }
-  return ids;
-}
-
 function stepLabel(plan: readonly PlanStep[], id: string): string {
   const i = plan.findIndex((s) => s.id === id);
   return i < 0 ? id : `第 ${i + 1} 步「${clip(plan[i]!.title, 120)}」（${id}）`;
 }
 
-/** 计划更新后，依赖刚刚全部完成的步骤投一条"计划依赖满足提醒"（3.3、D-105）。派不派由 Dot 决定。 */
+/**
+ * 计划更新后，依赖刚刚全部完成的步骤投一条"计划依赖满足提醒"（3.3、D-105）。派不派由 Dot 决定。
+ * 不按"每步只提醒一次"去重：newlyReadySteps 只认"上次依赖没全部完成、这次全部完成"，同一状态不会重复提醒；
+ * 依赖退回后再完成、或者新加的依赖完成了，都是依赖重新全部完成，照样提醒。
+ */
 export function remindReadySteps(d: Draft, wo: WorkOrder, prev: readonly PlanStep[], next: readonly PlanStep[]): void {
-  const reminded = remindedSteps(d, wo);
-  const ready = newlyReadySteps(prev, next).filter((s) => !reminded.has(s.id));
+  const ready = newlyReadySteps(prev, next);
   if (ready.length === 0) return;
   const lines = [`任务单「${clip(wo.title, 120)}」（${wo.id}）的计划里，这些步骤的依赖都已完成，可以开始了。派不派、怎么派，由你决定：`];
   for (const s of ready) lines.push(`- ${stepLabel(next, s.id)}：依赖 ${s.dependsOn.map((id) => stepLabel(next, id)).join("、")}`);

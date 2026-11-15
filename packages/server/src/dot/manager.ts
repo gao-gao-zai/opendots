@@ -13,8 +13,11 @@ export class DotRuntimeManager {
   private stopped = false;
   /** 清除泄露内容一次只做一个。 */
   private purging: Promise<unknown> = Promise.resolve();
-  /** purgeLeak 已经重建过、还没收到对应 leak.purged 的次数：收到时不再重建一遍。 */
-  private rebuiltPurges = 0;
+  /**
+   * purgeLeak 已经改写、重建过，还没收到对应 leak.purged 的命令编号：收到时不再重建一遍。
+   * 按命令编号记，命令没提交成（被拒绝、算重复、根本没提交）时由 purgeSettled 删掉，不会残留下来吞掉后面的重建。
+   */
+  private readonly rebuiltPurges = new Set<string>();
 
   constructor(deps: DotRuntimeDeps) {
     this.deps = deps;
@@ -52,19 +55,32 @@ export class DotRuntimeManager {
    * 清除泄露内容（D-134 第 5 点）：先让每个 Dot 停下（中止运行、等在途命令提交完、丢掉内存里的上下文），
    * 再执行 rewrite 改写数据库和文件，最后按改写后的数据库重建、续跑（和重启恢复同一条路，3.10）。
    * 停下期间 Dot 不发请求、不落库，改写前后不会有带着旧值的消息写进来。
+   * commandId 是随后要提交的 secret.purge_leak 命令：同一命令的重试（并发的也算）只改写一次，
+   * 已经有回执、或者已经改写过还没了结的，直接返回 null，不再中止各 Dot。
+   * 调用方提交完命令（不管成没成）要调 purgeSettled。
    */
-  purgeLeak<T>(rewrite: () => T | Promise<T>): Promise<T> {
-    const run = this.purging.then(() => this.doPurge(rewrite));
+  purgeLeak<T>(commandId: string, rewrite: () => T | Promise<T>): Promise<T | null> {
+    const run = this.purging.then(() => this.doPurge(commandId, rewrite));
     this.purging = run.catch(() => undefined);
     return run;
   }
 
-  private async doPurge<T>(rewrite: () => T | Promise<T>): Promise<T> {
+  /**
+   * 这条 secret.purge_leak 命令提交完了（被接受、被拒绝、算重复，或者没提交成）。被接受时 leak.purged 已经在提交时
+   * 同步发布、处理过；其余情况不会再有对应的 leak.purged，把记录删掉。
+   */
+  purgeSettled(commandId: string): void {
+    this.rebuiltPurges.delete(commandId);
+  }
+
+  private async doPurge<T>(commandId: string, rewrite: () => T | Promise<T>): Promise<T | null> {
+    // 拿到锁之后再查一次：排在前面的同一命令已经改写过（可能已经提交了），这次不再中止、不再改写。
+    if (this.rebuiltPurges.has(commandId) || this.deps.store.receipt(commandId) !== null) return null;
     const rts = this.stopped ? [] : [...this.runtimes.values()];
     await Promise.all(rts.map((r) => r.suspend()));
     try {
       const out = await rewrite();
-      this.rebuiltPurges++;
+      this.rebuiltPurges.add(commandId);
       return out;
     } finally {
       await Promise.all(rts.map((r) => r.resume()));
@@ -131,9 +147,9 @@ export class DotRuntimeManager {
         break;
       }
       case "leak.purged":
-        // 事件里不说涉及哪些 Dot：全部重建。经 purgeLeak 改写的已经重建过，不再来一遍。
-        if (this.rebuiltPurges > 0) this.rebuiltPurges--;
-        else this.rebuildAll();
+        // 事件里不说涉及哪些 Dot：全部重建。经 purgeLeak 改写的（按命令编号对）已经重建过，不再来一遍。
+        if (e.commandId !== null && this.rebuiltPurges.delete(e.commandId)) break;
+        this.rebuildAll();
         break;
       default:
         break;

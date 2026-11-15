@@ -6,7 +6,7 @@
 // - 日志：服务交给各模块的日志先脱敏（D-134）再写进 logs/opendots-<日期>.log。
 // 不调用任何模型，Codex 用的是假的；另起的 main.ts 的 PATH 里只有 node，找不到 codex。
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,10 +125,10 @@ async function runningAgentPid(sc: Scenario): Promise<number> {
   return sc.find("processes", { status: "running" })[0]!.pid;
 }
 
-/** 另起一个真的 node packages/server/src/main.ts，指向同一个数据目录。 */
-function runMain(dataDir: string, home: string): Promise<{ code: number | null; stderr: string }> {
+/** 另起一个真的 node packages/server/src/main.ts，指向同一个数据目录。PATH 默认只有 node 所在的目录。 */
+function runMain(dataDir: string, home: string, path = dirname(process.execPath)): Promise<{ code: number | null; stderr: string }> {
   const child = spawn(process.execPath, [MAIN_TS], {
-    env: { PATH: dirname(process.execPath), HOME: home, OPENDOTS_DATA_DIR: dataDir, OPENDOTS_PORT: "0", LANG: "C.UTF-8" },
+    env: { PATH: path, HOME: home, OPENDOTS_DATA_DIR: dataDir, OPENDOTS_PORT: "0", LANG: "C.UTF-8" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
@@ -208,6 +208,30 @@ test("场景 37：Node 版本太低时不启动，残留进程也不清理；/sy
   const again = bareApp(join(root, "data"));
   await again.start();
   expect((await again.systemInfo()).checks.node.ok).toBe(true);
+});
+
+test.runIf(process.platform === "linux")("场景 37：main.ts 启动自检没通过：日志文件里记下具体原因（服务关掉之前写，不是“脱敏失败”）", async () => {
+  const root = tempRoot();
+  const dataDir = join(root, "data");
+  // PATH 指向一个空目录：找不到 git，自检不通过。主密钥按 HOME 放在临时目录里。
+  const emptyBin = join(root, "bin");
+  mkdirSync(emptyBin);
+  const r = await runMain(dataDir, root, emptyBin);
+  expect(r.code).toBe(1);
+  expect(r.stderr).toContain("OpenDots 没有启动");
+  expect(r.stderr).toContain("git 不可用");
+  const logs = join(dataDir, "logs");
+  const lines = readdirSync(logs)
+    .filter((n) => n.startsWith("opendots-"))
+    .flatMap((n) => readFileSync(join(logs, n), "utf8").trim().split("\n"))
+    .map((l) => JSON.parse(l) as { level: string; msg: string; meta?: { error?: { name: string; message: string } } });
+  const failed = lines.filter((l) => l.msg === "启动失败");
+  // 只写一次。
+  expect(failed).toHaveLength(1);
+  expect(failed[0]!.level).toBe("error");
+  expect(failed[0]!.meta?.error?.name).toBe("StartupCheckError");
+  expect(failed[0]!.meta?.error?.message).toContain("git 不可用");
+  expect(JSON.stringify(lines)).not.toContain("脱敏失败");
 });
 
 test("场景 37：git 低于 2.38 时不启动", async () => {

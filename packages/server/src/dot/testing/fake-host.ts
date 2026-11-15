@@ -246,15 +246,15 @@ export class FakeHost implements CommandSink, EventFeed {
     }
   }
 
-  /** 在命令之外直接改状态（模拟别的模块产生的事件，比如 Agent 的汇报投递）。 */
-  mutate(fn: (d: Draft) => void): void {
+  /** 在命令之外直接改状态（模拟别的模块产生的事件，比如 Agent 的汇报投递）。commandId：发布出去的事件带的命令编号。 */
+  mutate(fn: (d: Draft) => void, commandId: string | null = null): void {
     const now = this.clock.now();
     const d = new Draft(this.state, { now, newId: (k) => this.ids.newId(k) });
     fn(d);
     const out = d.output();
     const before = this.state.sequence;
-    this.state.apply(out, `test:${now}`, now);
-    this.publishSince(before, null, now);
+    this.state.apply(out, commandId ?? `test:${now}`, now);
+    this.publishSince(before, commandId, now);
   }
 
   /** 扣住下一条符合条件的命令，直到 release。 */

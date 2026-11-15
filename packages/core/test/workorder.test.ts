@@ -205,7 +205,7 @@ describe("计划依赖满足提醒（D-105）", () => {
     expect(ready[0]!.text).toContain("由你决定");
   });
 
-  it("之后不相关的计划更新不再提醒；依赖退回再完成也只提醒一次", () => {
+  it("之后不相关的计划更新不再提醒；依赖退回再完成时再提醒一次", () => {
     const { s, dotId } = setup();
     const wo = threeSteps(s, dotId);
     const all = (sa: PlanStepStatus, sb: PlanStepStatus, sc: PlanStepStatus = "pending", notes?: string) => [
@@ -215,10 +215,46 @@ describe("计划依赖满足提醒（D-105）", () => {
     ];
     planUpdate(s, dotId, wo, all("done", "done"));
     expect(deliveries(s, dotId, "plan_dependency_ready")).toHaveLength(1);
+    // 依赖一直是完成状态：只改备注、原样再提交一遍，都不提醒。
     planUpdate(s, dotId, wo, all("done", "done", "pending", "等设计评审"));
-    planUpdate(s, dotId, wo, all("done", "in_progress"));
     planUpdate(s, dotId, wo, all("done", "done"));
     expect(deliveries(s, dotId, "plan_dependency_ready")).toHaveLength(1);
+    // 依赖退回、再完成：依赖重新全部完成，再提醒一次。
+    planUpdate(s, dotId, wo, all("done", "in_progress"));
+    expect(deliveries(s, dotId, "plan_dependency_ready")).toHaveLength(1);
+    planUpdate(s, dotId, wo, all("done", "done"));
+    const ready = deliveries(s, dotId, "plan_dependency_ready");
+    expect(ready).toHaveLength(2);
+    expect(ready.map((x) => x.attrs.steps)).toEqual(["c", "c"]);
+  });
+
+  it("提醒过的步骤又加了新依赖：新依赖完成时再提醒", () => {
+    const { s, dotId } = setup();
+    const wo = threeSteps(s, dotId);
+    planUpdate(s, dotId, wo, [
+      { id: "a", title: "设计接口", status: "done" },
+      { id: "b", title: "写数据库迁移", status: "done" },
+      { id: "c", title: "写页面" },
+    ]);
+    expect(deliveries(s, dotId, "plan_dependency_ready")).toHaveLength(1);
+    // 还缺一步：新加 x，c 改成也依赖 x。这时 c 又在等依赖，不提醒。
+    planUpdate(s, dotId, wo, [
+      { id: "a", title: "设计接口" },
+      { id: "b", title: "写数据库迁移" },
+      { id: "x", title: "补鉴权中间件" },
+      { id: "c", title: "写页面", dependsOn: ["a", "b", "x"] },
+    ]);
+    expect(deliveries(s, dotId, "plan_dependency_ready")).toHaveLength(1);
+    planUpdate(s, dotId, wo, [
+      { id: "a", title: "设计接口" },
+      { id: "b", title: "写数据库迁移" },
+      { id: "x", title: "补鉴权中间件", status: "done" },
+      { id: "c", title: "写页面" },
+    ]);
+    const ready = deliveries(s, dotId, "plan_dependency_ready");
+    expect(ready).toHaveLength(2);
+    expect(ready[1]!.attrs.steps).toBe("c");
+    expect(ready[1]!.text).toContain("第 3 步「补鉴权中间件」（x）");
   });
 
   it("一次更新让几步同时可以开始：合成一条；已经开始或做完的步骤不提醒", () => {

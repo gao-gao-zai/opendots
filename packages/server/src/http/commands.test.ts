@@ -206,8 +206,8 @@ describe("清除泄露内容", () => {
   it("先改写，再把报告随 secret.purge_leak 提交", async () => {
     const calls: unknown[] = [];
     const h = await makeHarness({
-      purgeLeak: async (input) => {
-        calls.push(input);
+      purgeLeak: async (commandId, input) => {
+        calls.push({ commandId, ...input });
         return { rewrittenEvents: 3 };
       },
     });
@@ -215,7 +215,7 @@ describe("清除泄露内容", () => {
       body: { commandId: "p-1", values: ["leaked"], secretNames: ["K"] },
     });
     expect(res.status).toBe(200);
-    expect(calls).toEqual([{ values: ["leaked"], secretNames: ["K"] }]);
+    expect(calls).toEqual([{ commandId: "p-1", values: ["leaked"], secretNames: ["K"] }]);
     expect(h.sink.last?.body).toEqual({
       type: "secret.purge_leak",
       payload: { values: [], secretNames: ["K"], report: { rewrittenEvents: 3, valueCount: 1 } },
@@ -224,7 +224,7 @@ describe("清除泄露内容", () => {
 
   it("同一命令重试时不再改写", async () => {
     const calls: unknown[] = [];
-    const h = await makeHarness({ purgeLeak: async (i) => calls.push(i) });
+    const h = await makeHarness({ purgeLeak: async (_id, i) => calls.push(i) });
     h.store.receipts.set("p-2", {
       commandId: "p-2",
       commandType: "secret.purge_leak",
@@ -239,9 +239,28 @@ describe("清除泄露内容", () => {
     expect(h.sink.last?.body).toMatchObject({ type: "secret.purge_leak", payload: { values: [], secretNames: [], report: { valueCount: 1 } } });
   });
 
+  it("改写过的命令提交完（被接受或被拒绝）告诉 Dot 运行时了结；没改写的不告诉", async () => {
+    const settled: string[] = [];
+    const h = await makeHarness({
+      purgeLeak: async (commandId) => (commandId === "p-skip" ? null : { rewrittenEvents: 1 }),
+      purgeSettled: (commandId) => {
+        // 提交之后才了结（被接受时 leak.purged 已经在提交时处理过）。
+        expect(h.sink.commands.at(-1)?.commandId).toBe(commandId);
+        settled.push(commandId);
+      },
+    });
+    expect((await h.request("POST", "/api/v1/maintenance/purge-leak", { body: { commandId: "p-ok", values: ["v"] } })).status).toBe(200);
+    h.sink.respond = rejected("bad_request", "不行");
+    expect((await h.request("POST", "/api/v1/maintenance/purge-leak", { body: { commandId: "p-bad", values: ["v"] } })).status).toBe(400);
+    h.sink.respond = (cmd) => ({ status: "accepted", commandId: cmd.commandId, sequence: 7, result: null, duplicate: false });
+    // 排上队之后发现同一命令已经改写过：purgeLeak 返回 null，不了结别人的记录。
+    expect((await h.request("POST", "/api/v1/maintenance/purge-leak", { body: { commandId: "p-skip", values: ["v"] } })).status).toBe(200);
+    expect(settled).toEqual(["p-ok", "p-bad"]);
+  });
+
   it("参数不对返回 400，不改写", async () => {
     const calls: unknown[] = [];
-    const h = await makeHarness({ purgeLeak: async (i) => calls.push(i) });
+    const h = await makeHarness({ purgeLeak: async (_id, i) => calls.push(i) });
     expect((await h.request("POST", "/api/v1/maintenance/purge-leak", { body: { commandId: "p-3" } })).status).toBe(400);
     expect((await h.request("POST", "/api/v1/maintenance/purge-leak", { body: { commandId: "p-4", values: "x" } })).status).toBe(400);
     expect(

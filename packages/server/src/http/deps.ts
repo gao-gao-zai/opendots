@@ -43,8 +43,13 @@ export interface HttpAppDeps {
   readTextFile: (path: string) => Promise<string>;
   /** worktree 的磁盘占用（字节），算不出来返回 null。 */
   workspaceDiskUsage?: (ws: Workspace) => Promise<number | null>;
-  /** 清除泄露内容（D-134）：改写事件和文件，返回的报告放进 secret.purge_leak 命令。 */
-  purgeLeak?: (input: PurgeLeakInput) => Promise<unknown>;
+  /**
+   * 清除泄露内容（D-134）：改写事件和文件，返回的报告放进 secret.purge_leak 命令。
+   * commandId 是这条命令的编号：同一命令已经改写过（并发的重试）时不再改写，返回 null。
+   */
+  purgeLeak?: (commandId: string, input: PurgeLeakInput) => Promise<unknown>;
+  /** purgeLeak 改写过的命令提交完了（被接受、被拒绝、算重复或者没提交成）。 */
+  purgeSettled?: (commandId: string) => void;
   /** 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。 */
   probeProject?: (rootPath: string) => Promise<{ isGitRepo: boolean; defaultBranch: string }>;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
