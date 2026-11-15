@@ -4,9 +4,9 @@
 
 ## 1. 现状
 
-OpenDots 还没有一行代码，只有设计。设计已经走完这几步：需求拷问、两轮修订、改用 TypeScript、两项技术验证、里程碑 1 细化设计、两次开工前的设计审查。所有决定都写进了文档，最新的是 D-169。Windows 上的开工前验证已经做完（`docs/spikes/windows.md`）。
+里程碑 1 的第一版代码已经写完并提交（见 3.5）：契约、决策函数、事件存储和执行器、Codex 适配器、进程管理器、MCP 汇报服务、DotRuntime、工作区和 git、HTTP 层、网页、服务的组装和命令行入口，以及场景测试。设计阶段的所有决定都写进了文档，最新的是 D-169；写代码时对 spec 的补充和细化记在 `docs/m1-impl-notes.md`。
 
-**下一步：** 按 `docs/m1-spec.md` 第 10 节写代码（进度见 3.5）。
+**下一步：** 见 3.5 末尾"还没做的"。
 
 项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
 
@@ -72,11 +72,39 @@ Claude 独立进程和 ACP 相关的验证放到里程碑 4。
 
 `docs/m1-spec.md` v0.4。用户先确认了其中 9 个问题（D-124 到 D-132），第一次设计审查修订了 17 处（D-133 到 D-149），第二次设计审查又定了 14 条（D-150 到 D-163），并改正了约 30 处错漏。第 11 节列了里程碑 1 里还要验证的 15 件事，其中 4 件要在开工前、在 Windows 上做。
 
-### 3.5 正式写代码
+### 3.5 正式写代码（第一版已完成）
 
-按 m1-spec 第 10 节的顺序：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成 → 打包 → 验收。
+按 m1-spec 第 10 节的顺序做的：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成。决策函数由上下文全新的审查 Agent 做了对抗审查，找到 15 个问题，都已修好，每个都有回归测试（`packages/core/test/regress`）。
 
-组织方式照 `design.md` 6.7 的默认编排指引：先写契约，再并行，最后集成；改动交给上下文全新的审查 Agent 去审；最难的两块（事件存储、DotRuntime）可以让两家模型各做一份，择优采用。
+**怎么跑：**
+
+```bash
+pnpm install
+pnpm build:web
+pnpm dev            # 等于 node packages/server/src/main.ts；数据目录 OPENDOTS_DATA_DIR（默认 ~/.opendots），端口 OPENDOTS_PORT（默认 7787）
+pnpm test           # 全部测试；项目检查相关的测试要本机装了 codex（只用 codex sandbox，不调模型）
+pnpm typecheck
+pnpm lint
+```
+
+启动后终端里打印一次性的配对链接，用浏览器打开即可。
+
+**代码在哪里：**
+
+| 包 | 内容 |
+| --- | --- |
+| `packages/contracts` | 实体、命令、事件、动作和结果、Dot 工具参数、HTTP 路由、外部智能体接口（zod） |
+| `packages/core` | 纯决策函数 `decide`、每条命令之后的 `schedule`、内存读模型和 `CoreSim` 测试工具 |
+| `packages/adapter-codex` | Codex App Server 适配器（JSON-RPC、线程配置、事件翻译、审批、插话）、0.169.0 的生成类型、回放测试 |
+| `packages/server` | 数据库和投影、命令总线、执行器、密钥、进程管理器（Linux cgroup/systemd、Windows Job、macOS 进程组）、git 加固和工作区、沙箱里的检查、MCP 汇报服务、DotRuntime（pi-agent-core）、看门狗、HTTP 和 SSE、组装（`app.ts`）、入口（`main.ts`） |
+| `packages/web` | 网页（React），四个页面 |
+| `packages/testkit` | 假 Codex、假 Dot 模型、手动时钟、场景测试外壳和第 9.4 节的场景测试 |
+
+**还没做的：**
+
+- 打包分发（第 10 节第 4 步）和 Windows、macOS 上的实机运行：进程管理器的 Windows 部分（odjob）和 macOS 部分只做了单元测试。
+- 真实模型的验收：m1-spec 第 11 节里要用真实模型确认的几项（app-server 里拒绝读取是否生效、前缀缓存命中率等）。这些会调用模型，要先征得用户同意。
+- `docs/m1-impl-notes.md` 里标了"建议改契约"的几处，等用户确认。
 
 ## 4. 不可违反的原则
 

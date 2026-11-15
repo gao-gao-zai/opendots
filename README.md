@@ -1,6 +1,6 @@
 # OpenDots
 
-> 状态：设计阶段，还没有代码。本 README 是草稿，项目公开前会改成英文，中文版另存。
+> 状态：里程碑 1 的第一版（Codex Agent + 直接调模型 API 的 Dot）。本 README 是草稿，项目公开前会改成英文，中文版另存。
 
 OpenDots 是一个开源的、本地优先的多智能体编排平台。它借鉴 OpenAI dots 的思路：用长期存在、带记忆的 **Dot** 去管理真正干活的 **Agent**。和 dots 不同的是，它不绑定任何一家模型厂商，也没有云电脑。所有东西都跑在你自己的电脑上，Dot 的记忆是你能直接打开、修改的 Markdown 文件。
 
@@ -29,6 +29,18 @@ Dot 只负责管理：拆任务、派 Agent、跟进、验收、记住该记住�
 
 - [设计文档](docs/design.md)
 - [决策记录](docs/decisions.md)
+
+## 试用（里程碑 1）
+
+需要 Node 24.15 以上（开发用的是 26）、pnpm、git 2.38 以上，以及登录过的 Codex CLI（0.169.0）。
+
+```bash
+pnpm install
+pnpm build:web
+pnpm dev
+```
+
+启动后终端里会打印一次性的配对链接（5 分钟有效），用浏览器打开即可。数据目录默认是 `~/.opendots`（`OPENDOTS_DATA_DIR`），端口默认 7787（`OPENDOTS_PORT`）。
 
 ## 许可证
 
