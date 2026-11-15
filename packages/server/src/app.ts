@@ -166,6 +166,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       platform,
       windowsSandbox: windowsSandbox(),
       baseEnv: codexBaseEnv(hostEnv, platform),
+      logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
     });
 
   const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger });

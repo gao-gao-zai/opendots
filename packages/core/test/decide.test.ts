@@ -384,6 +384,16 @@ describe("合并", () => {
     s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1", oldTarget: "o1", skipCheck: true, checkedOutAt: "/tmp/demo" });
     expect(deliveries(s, dotId, "target_branch_busy")).toHaveLength(1);
   });
+
+  it("应用时才发现写锁被占（target_busy）：按目标分支忙处理，不当成工作目录脏", () => {
+    const { s, dotId, projectId } = setup();
+    const m = s.run("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "a" } }).result as { mergeId: string };
+    s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1", oldTarget: "o1", skipCheck: true, checkedOutAt: null });
+    s.succeed(s.one("merge.apply"), { outcome: "dirty", mergeCommit: null, message: "target_busy: 目标分支正在被 Agent 使用（/tmp/demo）" });
+    expect(s.get("merges", m.mergeId).status).toBe("blocked");
+    expect(deliveries(s, dotId, "target_branch_busy")).toHaveLength(1);
+    expect(s.state.find("notifications", { kind: "merge_needs_clean_worktree" })).toHaveLength(0);
+  });
 });
 
 describe("重启对账", () => {

@@ -20,6 +20,11 @@
 | `EffectResults` | 每种动作的结果格式（zod），决策函数和执行器共用 | spec 只写了动作，没写结果 |
 | `EffectFailure` | 失败时的分类：`config_mismatch`、`spawn_failed`、`no_session`、`auth`、`git`、`timeout`、`other` | 决策函数按分类给 Dot 写说明 |
 | `routes.ts` | 7.2 的每条写接口对应哪条命令、哪些字段由 server 固定（比如 `by: "user"`） | 网页、HTTP 层、OpenAPI 共用一份 |
+| `Agent.queuedFrom` | 因为"有存着的消息"而进入 `queued` 之前的状态 | 重启清空待发列表后（5.8 第 3 步），排队的理由没了，要退回原来的状态，不能凭空开新一轮 |
+| `workspaces.path` | 不唯一，只建索引 | 项目目录本身是一个工作区，你又批准把同一个目录当工作区时直接复用；清理掉的 worktree 目录也可能被新的工作区重新用到 |
+| `merge.apply` 的 `dirty` 结果 | `message` 以 `target_busy:` 开头表示目标分支所在的工作区有可写的 Agent（写锁被占），以 `target_locked:` 开头表示残留的 `index.lock`；其余是真的有未提交改动 | 结果枚举里没有"忙"，不为这一个值改契约；决策函数按前缀分别处理 |
+| 命令 `secret.purge_leak` | `values` 恒为空：泄露的值只在 HTTP 层用来改写，命令里只记密钥名和改写的条数 | 不然泄露的值会再被写进事件 |
+| `effect.result` | 决策函数按 `EffectResults` 校验成功结果，格式不对的按失败处理，备注里写明哪个字段不对 | 防止执行器的结果缺字段时决策函数读到 `undefined` 出错 |
 
 ## 2. 决策函数的细化（`packages/core`）
 
@@ -32,6 +37,24 @@
 - **请求的提醒次数**（`reminders`）同时当看门狗的"对象版本"用：每提醒一次加一，同一次只提醒一回。
 - **重启对账**里，处在 `live` 且已经回答、还没送到的提问，改为 `message`，保持 `answered`，下次开新一轮时附上（D-155）。
 
-## 3. 测试
+- **停止**（4.5）：停止时取消这个 Agent 排着的动作，但**检查点提交照做**（包括进程意外退出后排着的那一次），改动要留在提交里；还没开始的项目检查直接把检查记录改为 `cancelled`（正在跑的由执行器以"已取消"提交结果）。只有在排队等工作区的 Agent 被停止、又没有别的 Agent 在等时，才一并取消工作区初始化；被取消的初始化结束时，如果又有 Agent 在等，就重新初始化。
+- **请求和进程代次**：Agent 不再等（轮次结束、进程退出、停止）时，已经回答、但回复没送到的提问也改为 `message`，下次开新一轮时附上，和重启对账一致。"还有没有阻塞式请求在等"只算当前进程这一代的请求。
+- **额度**：没有自动续跑时间的受限 Agent，账号受限到期时，如果存着消息或答案，转为 `idle`，由 `schedule` 按存着的消息开新一轮。
+- **Dot 的身份**：以 `dot` 身份提交的 `agent.message.send`、`agent.stop`、`request.respond` 必须写 `from`/`by: "dot"`，并且一律核对会话（3.8），不能借 `user` 的身份绕过。
+- **插话合并**：同一轮里还在等合并窗口的 `agent.steer`，新产生的插话用同一个执行时间，执行器把它们合成一次发出（4.4）。
+
+## 3. 服务的组装（`packages/server`）
+
+- **入口**：`createOpenDots(options)`（`src/app.ts`）把所有模块接起来，`main.ts` 和场景测试都用它。数据目录取 `OPENDOTS_DATA_DIR`（默认 `~/.opendots`，D-129），端口取 `OPENDOTS_PORT`，默认 **7787**（spec 没定端口）。
+- **启动顺序**照 5.8：结束残留进程、清理平台容器 → `runtime.reconcile` → 起 MCP 汇报服务（Agent 启动前要有地址）→ 恢复各个 Dot → 接上活动跟踪 → 执行器先处理上次留下的 `running` 动作再开始认领 → 定时器、看门狗 → 后台探测 Codex → HTTP。
+- **关闭**：正常关闭时不再认领动作，结束所有登记在案的子进程（不然 Codex 会在没人管的情况下接着跑），等总线空了再关数据库。`stop({ crash: true })` 模拟崩溃：什么结果都不提交、子进程不管，直接断开，供重启测试用。
+- **配对链接**（7.4）：只打印在终端里，不写日志。还没有有效的网页会话时启动就打印一个；终端里输入 `p` 回车再生成一个。spec 写的是"首次启动时"，这里按"没有有效会话"判断，效果相同，数据目录换了也能用。
+- **拒绝读取的路径**（4.4、D-134）：spec 写"OpenDots 数据目录"，但平台建的 worktree 就在数据目录里，整个拒绝的话 Agent 读不了自己的工作区。实际拒绝的是数据目录里除了 `worktrees/` 以外的部分：数据库文件和它的 `-wal`、`-shm`，主密钥文件，`outputs/`、`reports/`、`logs/`；再加上 `~/.ssh`、`~/.codex/auth.json`（或 `CODEX_HOME` 下的），以及 `~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.config/gh`、`~/.docker/config.json`、`~/.kube/config`、`~/.netrc`、`~/.git-credentials`、`~/.npmrc`、`~/.pypirc`、`~/.gnupg`、`~/.claude/.credentials.json`、`~/.config/opendots`。不存在的路径照样写进配置，`codex sandbox` 实测不受影响。
+- **app-server 的环境变量**：只从平台自己的环境里挑白名单（`codexHostEnv`），加上代理变量；联网的 Agent 额外带代理变量和 Windows 需要的几个系统变量（4.4）。
+- **编号**：UUIDv7 同一毫秒内用递增计数填 `rand_a`，保证按生成顺序有序（2.1 写了"按时间有序"，没写同一毫秒内怎么办）。
+
+## 4. 测试
 
 - `packages/core/src/testing.ts` 的 `CoreSim`：内存读模型 + 固定时钟 + 确定性编号，跑命令序列、模拟执行器的结果和适配器事件。core 的状态机测试和 testkit 的场景测试都用它。
+- `packages/core/test/regress/`：对抗审查找到的问题，每个一条回归测试（编号 B1–B15）。
+- `packages/testkit`：场景测试（9.4）。`Scenario` 起一个完整的 OpenDots（临时数据目录、真的数据库、总线、执行器、git、进程管理器、MCP 服务、DotRuntime），只换掉 Codex 适配器（`FakeCodex`，进程照样经进程管理器启动、汇报照样走真的 MCP 服务）和 Dot 的模型（pi 的 faux provider）。`settle()` 等总线、执行器、Dot、假 Codex 的脚本都停下来、并且连续两遍没有新事件；时钟默认是手动推进的 `ManualClock`，看门狗、额度定时器、插话合并窗口都只在 `advance()` 时触发，测试里没有 sleep。项目检查用真的 `codex sandbox`（不调模型）。

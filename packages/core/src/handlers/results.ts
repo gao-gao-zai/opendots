@@ -343,6 +343,11 @@ function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
     case "head_moved":
       return retryMerge(d, id, r.message ?? r.outcome);
     case "dirty":
+      if (r.message?.startsWith("target_busy:")) {
+        // 应用时才发现目标分支所在的工作区有可写的 Agent（写锁被占）：不算"工作目录脏"，不打扰你（6.6 第 3 步）。
+        finishMerge(d, id, "blocked", "target_branch_busy", `目标分支 ${m.targetBranch} 签出的工作区里有可写的 Agent 正在干活，没有合并。等它结束后再请求合并。`);
+        return;
+      }
       notify(d, "merge_needs_clean_worktree", "合并前请先处理工作目录", `${m.targetBranch} 所在的工作目录有未提交的改动：${r.message ?? ""}`, { dotId: m.dotId });
       finishMerge(d, id, "blocked", "merge_result", `目标分支所在的工作目录有未提交的改动，没有合并。已经通知用户处理，处理完后请重新请求合并。${r.message ? `\n${r.message}` : ""}`);
       return;
