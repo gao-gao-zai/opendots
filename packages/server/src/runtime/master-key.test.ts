@@ -134,7 +134,7 @@ describe("从数据目录搬主密钥", () => {
     expect(existsSync(s.legacyFile)).toBe(false);
     const enc = app.vault.encrypt("v");
     expect(app.vault.decrypt(enc.ciphertext, enc.nonce)).toBe("v");
-    app.db.close();
+    await app.stop();
     writeFileSync(s.legacyFile, KEY_B);
     expect(() => createOpenDots({ dataDir: s.dataDir, masterKeyFile: s.keyFile, port: null, logger: quiet, watchdog: false, createDriver: () => ({}) as never })).toThrow(MasterKeyConflictError);
   });
