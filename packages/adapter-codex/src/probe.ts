@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// probe（m1-spec 4.4）：`codex --version`、`codex login status`，再起一个短命的 app-server 读 `model/list`；
+// Windows 上加 `windowsSandbox/readiness`（只作参考，D-165）。这几个进程不经过进程管理器，各有超时。
+import { spawn as nodeSpawn } from "node:child_process";
+import type { DriverProbe } from "@opendots/contracts";
+import { appServerArgs } from "./config.ts";
+import { JsonRpcConnection, type RpcTransport } from "./jsonrpc.ts";
+import { errorMessage, type AdapterLogger } from "./logger.ts";
+import { TESTED_CODEX_VERSION, type ModelListResponse } from "./protocol.ts";
+
+interface Readableish {
+  on(event: "data", cb: (chunk: Buffer | string) => void): unknown;
+}
+
+/** probe 用到的子进程接口（node:child_process 的子集，测试里可以换成假的）。 */
+export interface ProbeChild {
+  stdout: Readableish;
+  stderr: Readableish;
+  stdin: { write(data: string): unknown; end(): unknown };
+  on(event: "exit", cb: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(event: "error", cb: (err: Error) => void): unknown;
+  kill(signal?: NodeJS.Signals): unknown;
+}
+
+export type ProbeSpawn = (command: string, args: string[], opts: { env: Record<string, string> }) => ProbeChild;
+
+export interface ProbeOptions {
+  codexBinary: string;
+  env: Record<string, string>;
+  platform: string;
+  windowsSandbox: "mxc" | "elevated" | null;
+  logger: AdapterLogger;
+  spawn: ProbeSpawn;
+  /** 每一步的超时，默认 20 秒。 */
+  timeoutMs: number;
+  timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+}
+
+export const defaultProbeSpawn: ProbeSpawn = (command, args, opts) =>
+  nodeSpawn(command, args, { env: opts.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+
+class ProbeTimeout extends Error {
+  constructor(what: string, ms: number) {
+    super(`${what} 超时（${ms} 毫秒）`);
+    this.name = "ProbeTimeout";
+  }
+}
+
+function withTimeout<T>(o: Pick<ProbeOptions, "timers" | "timeoutMs">, what: string, p: Promise<T>, onTimeout: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = o.timers.setTimeout(() => {
+      onTimeout();
+      reject(new ProbeTimeout(what, o.timeoutMs));
+    }, o.timeoutMs);
+    p.then(
+      (v) => {
+        o.timers.clearTimeout(t);
+        resolve(v);
+      },
+      (e: unknown) => {
+        o.timers.clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** 跑一条命令，收集输出。 */
+export function runCommand(
+  o: Pick<ProbeOptions, "spawn" | "timers" | "timeoutMs">,
+  command: string,
+  args: string[],
+  env: Record<string, string>,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = o.spawn(command, args, { env });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (c) => (stdout += String(c)));
+  child.stderr.on("data", (c) => (stderr += String(c)));
+  const done = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout, stderr }));
+  });
+  try {
+    child.stdin.end();
+  } catch {
+    // 有的实现没有 stdin
+  }
+  return withTimeout(o, `${command} ${args.join(" ")}`, done, () => child.kill());
+}
+
+export function parseVersion(text: string): string | null {
+  const m = /(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/.exec(text);
+  return m?.[1] ?? null;
+}
+
+/** 比较两个版本号的数字部分：负数表示 a 较低。 */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = b.split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+export function versionMessage(version: string | null): string | null {
+  if (version === null) return "找不到 codex，或者读不到它的版本";
+  const c = compareVersions(version, TESTED_CODEX_VERSION);
+  if (c < 0) return `Codex ${version} 低于测试过的 ${TESTED_CODEX_VERSION}，建议升级`;
+  if (c > 0) return `Codex ${version} 高于测试过的 ${TESTED_CODEX_VERSION}，建议先跑一遍回放测试（D-142）`;
+  return null;
+}
+
+/** 起一个短命的 app-server：model/list，Windows 上加 windowsSandbox/readiness。 */
+export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[]; readiness: string | null }> {
+  const child = o.spawn(o.codexBinary, appServerArgs(o.platform, o.windowsSandbox), { env: o.env });
+  const stdoutListeners: ((c: string) => void)[] = [];
+  child.stdout.on("data", (c) => {
+    for (const l of stdoutListeners) l(String(c));
+  });
+  child.stderr.on("data", () => {});
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+    child.on("exit", (code, signal) => resolve({ code, signal }));
+    child.on("error", () => resolve({ code: null, signal: null }));
+  });
+  const transport: RpcTransport = {
+    write: (d) => void child.stdin.write(d),
+    onStdout: (l) => void stdoutListeners.push(l),
+    exited,
+  };
+  const conn = new JsonRpcConnection(transport, {
+    onRequest: (r) => conn.respondError(r.id, -32601, "probe 不处理服务端请求"),
+  });
+  const work = async () => {
+    await conn.request("initialize", {
+      clientInfo: { name: "opendots", title: "OpenDots", version: "0.1.0" },
+      capabilities: { experimentalApi: false, requestAttestation: false },
+    });
+    conn.notify("initialized");
+    const models: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page++) {
+      const r: ModelListResponse = await conn.request("model/list", cursor ? { cursor } : {});
+      for (const m of r.data) if (!m.hidden) models.push(m.id);
+      cursor = r.nextCursor;
+      if (!cursor) break;
+    }
+    let readiness: string | null = null;
+    if (o.platform === "win32") {
+      const r = await conn.request("windowsSandbox/readiness", undefined);
+      readiness = r.status;
+    }
+    return { models, readiness };
+  };
+  try {
+    return await withTimeout(o, "codex app-server model/list", work(), () => child.kill());
+  } finally {
+    try {
+      child.stdin.end();
+    } catch {
+      // 已经关了
+    }
+    child.kill();
+  }
+}
+
+export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick<ProbeOptions, "codexBinary" | "env" | "platform" | "windowsSandbox" | "logger">)): Promise<DriverProbe> {
+  const opts: ProbeOptions = {
+    spawn: defaultProbeSpawn,
+    timeoutMs: 20_000,
+    timers: { setTimeout, clearTimeout },
+    ...o,
+  };
+  const messages: string[] = [];
+  let version: string | null = null;
+  try {
+    const r = await runCommand(opts, opts.codexBinary, ["--version"], opts.env);
+    version = r.code === 0 ? parseVersion(r.stdout + r.stderr) : null;
+  } catch (e) {
+    opts.logger.warn("codex --version 失败", { error: errorMessage(e) });
+  }
+  const vm = versionMessage(version);
+  if (vm) messages.push(vm);
+
+  let loggedIn: boolean | null = null;
+  let models: string[] = [];
+  let readiness: string | null = null;
+  if (version !== null) {
+    try {
+      // 0.169.0 把结果写在 stderr 上：已登录时退出码为 0。
+      const r = await runCommand(opts, opts.codexBinary, ["login", "status"], opts.env);
+      loggedIn = r.code === 0;
+      if (!loggedIn) messages.push("Codex 没有登录，请在终端里运行 codex login");
+    } catch (e) {
+      messages.push(`读不到 Codex 的登录状态：${errorMessage(e)}`);
+    }
+    try {
+      ({ models, readiness } = await queryAppServer(opts));
+    } catch (e) {
+      messages.push(`读取 Codex 模型列表失败：${errorMessage(e)}`);
+    }
+  }
+  return {
+    version,
+    loggedIn,
+    models,
+    windowsSandbox:
+      opts.platform === "win32" ? { readiness, effective: opts.windowsSandbox, probeOk: null, probeMessage: null } : null,
+    message: messages.length ? messages.join("；") : null,
+  };
+}
