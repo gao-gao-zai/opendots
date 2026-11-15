@@ -112,6 +112,10 @@ export class SqliteStore implements ReadStore {
     const statuses = where.status ?? ["pending", "running"];
     let sql = "SELECT * FROM effects WHERE status IN (SELECT value FROM json_each(?))";
     const params: (string | number)[] = [JSON.stringify(statuses)];
+    if (where.effectId !== undefined) {
+      sql += " AND effect_id = ?";
+      params.push(where.effectId);
+    }
     if (where.queueKey !== undefined) {
       sql += " AND queue_key = ?";
       params.push(where.queueKey);

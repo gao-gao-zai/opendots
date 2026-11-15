@@ -37,6 +37,11 @@ export class SqliteWebSessionStore implements WebSessionStore {
     this.db.run("DELETE FROM web_sessions WHERE session_hash = ?", sessionHash);
   }
 
+  /** 还有效的会话数（启动时决定要不要打印配对链接）。 */
+  activeCount(now: string): number {
+    return this.db.get<{ n: number }>("SELECT count(*) AS n FROM web_sessions WHERE expires_at > ?", now)?.n ?? 0;
+  }
+
   /** 删掉已过期的会话，返回删掉的条数。 */
   deleteExpired(now: string): number {
     return this.db.run("DELETE FROM web_sessions WHERE expires_at <= ?", now).changes;

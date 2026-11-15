@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 动作的执行函数（5.5）：把执行器的每种动作接到对应的模块上。
+// 这里只做"按编号读实体 → 调用模块 → 返回结果"，判断都在决策函数里。
+import { join } from "node:path";
+import {
+  AGENT_HOLDS_WRITE_LOCK,
+  type CommandConfig,
+  type CommandConfigKind,
+  type EffectResultOf,
+  type Project,
+  type Workspace,
+} from "@opendots/contracts";
+import type { AgentSupervisor } from "../agents/supervisor.ts";
+import { dotEffectHandlers, type DotRuntimeManager } from "../dot/index.ts";
+import {
+  GitError,
+  applyMerge,
+  checkpointCommit,
+  conflictCheck,
+  createWorktree,
+  prepareMerge,
+  removeWorktree,
+  scopeCheck,
+  type Git,
+} from "../git/index.ts";
+import type { PlatformProcessManager } from "../process/index.ts";
+import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
+import { runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
+
+/** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
+export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "signal">;
+
+export interface EffectRegistryDeps {
+  store: ReadStore;
+  paths: Paths;
+  git: Git;
+  processes: PlatformProcessManager;
+  supervisor: AgentSupervisor;
+  dots: DotRuntimeManager;
+  sandbox: () => SandboxOptions;
+  /** 重新探测外部智能体并提交 system.status。 */
+  probe: () => Promise<void>;
+  /** Windows 上初始化 Codex 沙箱（D-164、D-165）；其他平台不会产生这个动作。 */
+  windowsSandboxSetup?: (signal: AbortSignal) => Promise<EffectResultOf<"codex.windows_sandbox_setup">>;
+}
+
+function need<T>(v: T | null | undefined, what: string): T {
+  if (v === null || v === undefined) throw new EffectFatalError("other", `${what}不存在`);
+  return v;
+}
+
+/** git 的确定性失败（起点不存在、仓库不安全）重试也没用，直接失败；超时照常重试。 */
+async function gitOp<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof GitError && e.kind !== "timeout") throw new EffectFatalError("git", e.message);
+    throw e;
+  }
+}
+
+export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
+  const { store, paths, git } = deps;
+  const ws = (id: string): Workspace => need(store.get("workspaces", id), `工作区 ${id} `);
+  const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
+  const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
+    store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
+  const sandbox = (signal: AbortSignal): SandboxContext => ({ ...deps.sandbox(), processes: deps.processes, outputsDir: paths.outputsDir, signal });
+
+  return {
+    ...deps.supervisor.handlers(),
+    ...dotEffectHandlers(deps.dots),
+
+    "process.terminate": async (e) => {
+      const p = e.body.payload;
+      if (p.ownerKind === "agent") deps.supervisor.forgetIf(p.ownerId, p.processId);
+      if (p.processId) {
+        await deps.processes.terminate(p.processId, p.reason);
+        return { terminated: [p.processId] };
+      }
+      return { terminated: await deps.processes.terminateOwner(p.ownerKind, p.ownerId, p.reason) };
+    },
+
+    "workspace.create_worktree": async (e) => {
+      const w = ws(e.body.payload.workspaceId);
+      const prj = project(w.projectId);
+      return gitOp(() =>
+        createWorktree({
+          git,
+          projectRoot: prj.rootPath,
+          worktreesDir: paths.worktreesDir,
+          projectId: prj.id,
+          workspaceId: w.id,
+          workOrderId: w.workOrderId,
+          shortName: w.shortName,
+          baseRef: w.baseRef,
+          defaultBranch: prj.defaultBranch,
+        }),
+      );
+    },
+
+    "workspace.init": async (e, ctx) => {
+      const w = ws(e.body.payload.workspaceId);
+      const prj = project(w.projectId);
+      const r = await runInit({
+        ...sandbox(ctx.signal),
+        git,
+        workspacePath: w.path,
+        projectRoot: prj.rootPath,
+        copyIgnored: prj.copyIgnoredFiles,
+        configs: configs(prj.id, "init"),
+        runId: e.body.payload.checkRunId,
+        owner: { kind: "workspace", id: w.id },
+      });
+      return { status: r.status, results: r.results, message: r.message };
+    },
+
+    "workspace.remove": async (e) => {
+      const w = ws(e.body.payload.workspaceId);
+      if (w.kind === "worktree" && !w.path.startsWith("pending:")) {
+        const prj = project(w.projectId);
+        await gitOp(() => removeWorktree(git, prj.rootPath, w.path));
+      }
+      return {};
+    },
+
+    "checkpoint.commit": async (e, ctx) => {
+      const p = e.body.payload;
+      const w = ws(p.workspaceId);
+      return gitOp(() =>
+        checkpointCommit({
+          git,
+          path: w.path,
+          agentId: p.agentId,
+          turnId: p.turnId,
+          turnOrdinal: p.turnOrdinal,
+          marker: p.marker,
+          artifacts: w.artifacts,
+          maxNewFileMB: store.settings().workspace.maxNewFileMB,
+          isPlatformWorktree: w.kind === "worktree",
+          signal: ctx.signal,
+        }),
+      );
+    },
+
+    "check_run.execute": async (e, ctx) => {
+      const p = e.body.payload;
+      const w = ws(p.workspaceId);
+      const agent = p.agentId ? store.get("agents", p.agentId) : null;
+      return runChecks({
+        ...sandbox(ctx.signal),
+        git,
+        workspacePath: w.path,
+        configs: configs(w.projectId, "check"),
+        // 不比交回汇报的那个 Agent 宽（D-133）。
+        preset: agent?.preset === "read_only" ? "read_only" : "workspace_write",
+        network: false,
+        checkRunId: p.checkRunId,
+        agentId: p.agentId,
+        ...(agent ? { generation: agent.generation } : {}),
+      });
+    },
+
+    "scope_check.execute": async (e) => {
+      const p = e.body.payload;
+      const w = ws(p.workspaceId);
+      const agent = need(store.get("agents", p.agentId), `Agent ${p.agentId} `);
+      return gitOp(() => scopeCheck({ git, path: w.path, startCommit: agent.startCommit, changeScope: agent.changeScope, artifacts: w.artifacts }));
+    },
+
+    "conflict_check.execute": async (e) => {
+      const prj = project(e.body.payload.projectId);
+      const branches = store
+        .find("workspaces", { projectId: prj.id, kind: "worktree" })
+        .filter((w) => w.status !== "removed" && w.status !== "removing" && w.branch)
+        .map((w) => w.branch!);
+      return gitOp(() => conflictCheck({ git, projectRoot: prj.rootPath, branches, targetBranch: prj.defaultBranch }));
+    },
+
+    "merge.prepare": async (e) => {
+      const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
+      const prj = project(m.projectId);
+      const inProject = new Set(store.find("workspaces", { projectId: prj.id }).map((w) => w.id));
+      const passedTrees = store
+        .find("checkRuns", { kind: "check", status: "passed" })
+        .filter((c) => c.tree && inProject.has(c.workspaceId))
+        .map((c) => c.tree!);
+      return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch, passedTrees }));
+    },
+
+    "merge.check": async (e, ctx) => {
+      const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
+      const prj = project(m.projectId);
+      return runMergeCheck({
+        ...sandbox(ctx.signal),
+        git,
+        projectRoot: prj.rootPath,
+        tempPath: join(paths.worktreesDir, prj.id, m.id),
+        mergeCommit: need(m.mergeCommit, "合并提交 "),
+        copyIgnored: prj.copyIgnoredFiles,
+        initConfigs: configs(prj.id, "init"),
+        checkConfigs: configs(prj.id, "check"),
+        checkRunId: need(m.checkRunId, "合并检查 "),
+      });
+    },
+
+    "merge.apply": async (e) => {
+      const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
+      const prj = project(m.projectId);
+      const holder = m.checkedOutAt ? store.find("workspaces", { path: m.checkedOutAt }).find((w) => w.status !== "removed") : null;
+      const isWriteLockFree = !holder
+        || !store.find("agents", { workspaceId: holder.id, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((a) => a.preset !== "read_only");
+      return gitOp(() =>
+        applyMerge({
+          git,
+          projectRoot: prj.rootPath,
+          target: m.targetBranch,
+          mergeCommit: need(m.mergeCommit, "合并提交 "),
+          oldTarget: need(m.oldTarget, "目标分支的旧值 "),
+          checkedOutAt: m.checkedOutAt,
+          isWriteLockFree,
+        }),
+      );
+    },
+
+    "codex.windows_sandbox_setup": async (_e, ctx) => {
+      if (!deps.windowsSandboxSetup) return { readiness: null, message: "只有 Windows 上需要初始化 Codex 沙箱" };
+      return deps.windowsSandboxSetup(ctx.signal);
+    },
+
+    "system.probe": async () => {
+      await deps.probe();
+      return {};
+    },
+  };
+}

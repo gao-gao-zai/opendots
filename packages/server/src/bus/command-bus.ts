@@ -113,6 +113,14 @@ export class CommandBus implements CommandSink, EventFeed {
     return this.queue.length;
   }
 
+  private idleWaiters: (() => void)[] = [];
+
+  /** 队列清空时 resolve（关闭服务前用）。 */
+  idle(): Promise<void> {
+    if (this.queue.length === 0 && !this.scheduled && !this.draining) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
   private schedule(): void {
     if (this.draining || this.scheduled) return;
     this.scheduled = true;
@@ -144,6 +152,9 @@ export class CommandBus implements CommandSink, EventFeed {
       }
     } finally {
       this.draining = false;
+      if (this.queue.length === 0 && !this.scheduled && this.idleWaiters.length > 0) {
+        for (const w of this.idleWaiters.splice(0)) w();
+      }
     }
   }
 

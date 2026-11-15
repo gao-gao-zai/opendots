@@ -107,6 +107,22 @@ export class AgentSupervisor {
     this.deps.mcp.revokeAgent(agentId);
   }
 
+  /**
+   * process.terminate 之前：结束的是这个 Agent 的全部进程（processId 为空），或者正好是现在这个会话的进程时，忘掉会话。
+   * 结束的是旧一代留下的进程时，不动现在的会话。
+   */
+  forgetIf(agentId: string, processId: string | null): void {
+    const l = this.live.get(agentId);
+    if (!l) {
+      if (processId === null) this.deps.mcp.revokeAgent(agentId);
+      return;
+    }
+    if (processId === null || processId === l.processId) {
+      this.forget(agentId);
+      void l.session.close().catch(() => {});
+    }
+  }
+
   private agentAndCwd(agentId: string) {
     const a = this.deps.store.get("agents", agentId);
     if (!a) throw new EffectFatalError("other", `Agent ${agentId} 不存在`);

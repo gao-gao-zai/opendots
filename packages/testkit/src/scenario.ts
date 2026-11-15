@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 场景测试的外壳（m1-spec 9.4）：真的 OpenDots（数据库、总线、执行器、git、进程管理器、MCP、DotRuntime 全是真代码），
+// 只换掉最外层的两个边界：Codex 适配器（FakeCodex）和 Dot 的模型（FauxDotModel）。
+// 等待一律用"等某个状态出现"或"等执行器、Dot、总线都停下来"，不 sleep、不轮询时间。
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Actor, CommandBodyInput, CommandOutcome } from "@opendots/contracts";
+import type { Collection, Entities } from "@opendots/core";
+import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
+import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
+import { FauxDotModel } from "./faux-dot.ts";
+
+type Row<C extends Collection> = Entities[C];
+
+export interface ScenarioOptions {
+  /** 每开一轮调用一次的 Codex 脚本。 */
+  script?: TurnScript;
+  fakeCodex?: Omit<FakeCodexOptions, "processManager" | "script">;
+  /** 复用已有的数据目录（重启测试）。 */
+  dataDir?: string;
+  /** 复用已有的项目目录。 */
+  repo?: string;
+  model?: FauxDotModel;
+  /** 不建项目和 Dot。 */
+  bare?: boolean;
+  /** 起 HTTP（端口 0 = 随便找一个）。 */
+  http?: boolean;
+  /** 项目目录里的初始文件。 */
+  files?: Record<string, string>;
+  /** 传给 createOpenDots 的其他选项。 */
+  app?: Partial<OpenDotsOptions>;
+}
+
+const QUIET = { info: () => {}, warn: () => {}, error: () => {} };
+
+/** OPENDOTS_TEST_LOG=<文件> 时把平台日志追加到这个文件（排查用）。 */
+function testLogger() {
+  const file = process.env.OPENDOTS_TEST_LOG;
+  if (!file) return QUIET;
+  const w = (level: string) => (msg: string, data?: Record<string, unknown>) => appendFileSync(file, `${level} ${msg} ${data ? JSON.stringify(data) : ""}\n`);
+  return { info: w("info"), warn: w("warn"), error: w("error") };
+}
+
+/** 平台自己的环境：只给最少的几个变量，测试不受开发机环境影响。 */
+function testHostEnv(): Record<string, string> {
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", LANG: "C.UTF-8" };
+  if (process.platform === "win32") {
+    for (const k of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"]) {
+      const v = process.env[k];
+      if (v) env[k] = v;
+    }
+  }
+  return env;
+}
+
+export function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...testHostEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  }).trim();
+}
+
+/** 建一个带一次提交的 git 仓库。 */
+export function makeRepo(dir: string, files: Record<string, string> = { "README.md": "# demo\n" }): string {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  for (const [p, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, p)), { recursive: true });
+    writeFileSync(join(dir, p), text);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "init");
+  return dir;
+}
+
+export class ScenarioError extends Error {}
+
+export class Scenario {
+  readonly app: OpenDots;
+  readonly codex: FakeCodex;
+  readonly model: FauxDotModel;
+  readonly dataDir: string;
+  readonly repo: string;
+  readonly root: string;
+  projectId = "";
+  dotId = "";
+  /** 临时目录归这个场景管：close 时删掉。重启出来的新场景接着管。 */
+  ownsRoot: boolean;
+  private closed = false;
+
+  private constructor(app: OpenDots, codex: FakeCodex, model: FauxDotModel, root: string, dataDir: string, repo: string, ownsRoot: boolean) {
+    this.app = app;
+    this.codex = codex;
+    this.model = model;
+    this.root = root;
+    this.dataDir = dataDir;
+    this.repo = repo;
+    this.ownsRoot = ownsRoot;
+  }
+
+  static async create(opts: ScenarioOptions = {}): Promise<Scenario> {
+    const ownsRoot = !opts.dataDir;
+    const root = opts.dataDir ? dirname(opts.dataDir) : realpathSync(mkdtempSync(join(tmpdir(), "opendots-scn-")));
+    const dataDir = opts.dataDir ?? join(root, "data");
+    const repo = opts.repo ?? makeRepo(join(root, "repo"), opts.files);
+    const model = opts.model ?? new FauxDotModel();
+    let codex: FakeCodex | null = null;
+    const app = createOpenDots({
+      dataDir,
+      port: opts.http ? 0 : null,
+      hostEnv: testHostEnv(),
+      logger: testLogger(),
+      createDriver: (pm) => {
+        codex = new FakeCodex({ processManager: pm, ...(opts.script ? { script: opts.script } : {}), ...opts.fakeCodex });
+        return codex;
+      },
+      dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0] },
+      executor: { backoff: () => 0 },
+      ...opts.app,
+    });
+    const s = new Scenario(app, codex!, model, root, dataDir, repo, ownsRoot);
+    await app.start();
+    if (!opts.bare && !opts.dataDir) await s.setupProjectAndDot();
+    else {
+      s.projectId = app.store.find("projects", {})[0]?.id ?? "";
+      s.dotId = app.store.find("dots", {})[0]?.id ?? "";
+    }
+    await s.settle();
+    return s;
+  }
+
+  private async setupProjectAndDot(): Promise<void> {
+    const prj = (await this.run("user", { type: "project.create", payload: { name: "demo", rootPath: this.repo, isGitRepo: true, defaultBranch: "main" } })) as { projectId: string };
+    this.projectId = prj.projectId;
+    const dot = (await this.run("user", {
+      type: "dot.create",
+      payload: { name: "小点", charter: "帮你管项目", model: { provider: "faux", modelId: "faux-1" }, projectIds: [this.projectId] },
+    })) as { dotId: string };
+    this.dotId = dot.dotId;
+  }
+
+  // ---------- 命令 ----------
+
+  /** 提交命令；被拒绝就抛错。返回命令的结果。 */
+  async run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<unknown> {
+    const out = await this.app.run(actor, body, commandId);
+    if (out.status === "rejected") throw new ScenarioError(`${body.type} 被拒绝：${out.code} ${out.message}`);
+    return out.result;
+  }
+
+  try(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome> {
+    return this.app.run(actor, body, commandId);
+  }
+
+  /** 你给 Dot 发消息。 */
+  async tell(text: string): Promise<void> {
+    await this.run("user", { type: "dot.message.send", payload: { dotId: this.dotId, text } });
+  }
+
+  // ---------- 读模型 ----------
+
+  get<C extends Collection>(c: C, id: string): Row<C> {
+    const r = this.app.store.get(c, id);
+    if (!r) throw new ScenarioError(`${c} ${id} 不存在`);
+    return r;
+  }
+
+  find<C extends Collection>(c: C, where: Record<string, unknown> = {}): Row<C>[] {
+    return this.app.store.find(c, where as never) as Row<C>[];
+  }
+
+  one<C extends Collection>(c: C, where: Record<string, unknown> = {}): Row<C> {
+    const rows = this.find(c, where);
+    if (rows.length !== 1) throw new ScenarioError(`${c} 期望一条，实际 ${rows.length} 条：${JSON.stringify(where)}`);
+    return rows[0]!;
+  }
+
+  events(type?: string): { type: string; payload: unknown; sequence: number }[] {
+    return this.app.store
+      .eventsAfter(0, 1_000_000)
+      .map((e) => ({ type: e.body.type, payload: e.body.payload as unknown, sequence: e.sequence }))
+      .filter((e) => !type || e.type === type);
+  }
+
+  /** 送到某个 Dot 的投递（按顺序）。 */
+  deliveries(where: Record<string, unknown> = {}): Row<"deliveries">[] {
+    return this.find("deliveries", { dotId: this.dotId, ...where }).sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  }
+
+  // ---------- 等待 ----------
+
+  /**
+   * 等整个系统停下来：总线空了、执行器没有能跑的动作、每个 Dot 都不在抽水、也没有新事件。
+   * 连续两遍都没有新事件才算停下来（适配器的事件是异步转发的）。
+   */
+  async settle(maxRounds = 200): Promise<void> {
+    let stable = 0;
+    for (let i = 0; i < maxRounds; i++) {
+      const before = this.app.store.lastSequence();
+      await this.codex.idle();
+      await this.app.bus.idle();
+      await this.app.executor.drain();
+      for (const d of this.app.store.find("dots", {})) await this.app.dots.whenIdle(d.id);
+      await this.app.bus.idle();
+      await new Promise<void>((r) => setImmediate(r));
+      if (this.app.store.lastSequence() === before && this.app.executor.runningEffectIds().length === 0) {
+        stable += 1;
+        if (stable >= 2) return;
+      } else stable = 0;
+    }
+    throw new ScenarioError("系统一直没有停下来");
+  }
+
+  /** 先 settle，再断言条件成立。条件不成立时把最近的事件带进错误信息，方便排查。 */
+  async until(what: string, cond: () => boolean): Promise<void> {
+    await this.settle();
+    if (!cond()) {
+      const errs = this.codex.errors.map((e) => String((e as Error).stack ?? e)).join("\n");
+      throw new ScenarioError(`等不到：${what}\n脚本出错：${errs || "（没有）"}\n动作：\n${this.openEffects()}\n最近的事件：\n${this.recentEvents(25)}`);
+    }
+  }
+
+  /** 还没结束的动作（排查用）。 */
+  openEffects(): string {
+    const rows = this.app.db.raw
+      .prepare("SELECT effect_id, effect_type, status, attempt_count, available_at, last_error FROM effects WHERE status IN ('pending', 'running') ORDER BY created_at")
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => `${String(r.effect_type)} ${String(r.status)} 第${String(r.attempt_count)}次 ${String(r.available_at)} ${String(r.last_error ?? "")}`).join("\n") || "（没有）";
+  }
+
+  recentEvents(n: number): string {
+    return this.events()
+      .slice(-n)
+      .map((e) => `#${e.sequence} ${e.type} ${JSON.stringify(e.payload).slice(0, 300)}`)
+      .join("\n");
+  }
+
+  // ---------- 重启 ----------
+
+  /** 关掉整个服务再对同一个数据目录重新启动。crash 为 true 时不走正常退出（5.8）。 */
+  async restart(opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel } = {}): Promise<Scenario> {
+    await this.app.stop({ crash: opts.crash ?? false });
+    this.closed = true;
+    const next = await Scenario.create({
+      dataDir: this.dataDir,
+      repo: this.repo,
+      model: opts.model ?? this.model,
+      ...(opts.script ? { script: opts.script } : {}),
+    });
+    next.ownsRoot = this.ownsRoot;
+    return next;
+  }
+
+  async close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      await this.settle().catch(() => {});
+      await this.app.stop();
+    }
+    if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true });
+  }
+}

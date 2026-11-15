@@ -22,7 +22,7 @@ export class FauxDotModel {
   readonly requests: TranscriptContext[] = [];
   private readonly waiters: Waiter[] = [];
   /** 脚本用完时的回复；默认一句普通的文字，不调工具，这一轮就结束了。 */
-  fallback: () => AssistantMessage = () => fauxAssistantMessage("好的。");
+  fallback: (ctx: TranscriptContext) => AssistantMessage = () => fauxAssistantMessage("好的。");
 
   constructor() {
     this.models.setProvider(this.faux.provider);
@@ -43,7 +43,7 @@ export class FauxDotModel {
       if (w.n <= n) w.resolve(context);
       else this.waiters.push(w);
     }
-    if (this.faux.getPendingResponseCount() === 0) this.faux.appendResponses([this.fallback()]);
+    if (this.faux.getPendingResponseCount() === 0) this.faux.appendResponses([(ctx) => this.fallback(ctx)]);
     return this.models.streamSimple(model, context, options);
   };
 
@@ -93,4 +93,19 @@ export function textOf(m: unknown): string {
 /** 所有请求里出现过的文字（调试和断言用）。 */
 export function allText(ctx: TranscriptContext): string {
   return ctx.messages.map(textOf).join("\n");
+}
+
+/** 上下文里最近一条工具结果（JSON 的解析成对象）。 */
+export function lastToolResult<T = Record<string, unknown>>(ctx: TranscriptContext, toolName?: string): T {
+  for (let i = ctx.messages.length - 1; i >= 0; i--) {
+    const m = ctx.messages[i] as { role?: string; toolName?: string };
+    if (m.role !== "toolResult" || (toolName && m.toolName !== toolName)) continue;
+    const text = textOf(m);
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return { text } as T;
+    }
+  }
+  throw new Error(`上下文里没有${toolName ? ` ${toolName} 的` : ""}工具结果`);
 }

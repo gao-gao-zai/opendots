@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 把各模块接成一个完整的 OpenDots 服务。main.ts 和 testkit 的场景测试都用它：
+// 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
+import { randomBytes as nodeRandomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import type { StreamFn } from "@earendil-works/pi-agent-core";
+import {
+  ids,
+  type Actor,
+  type AgentDriver,
+  type CommandBodyInput,
+  type CommandOutcome,
+  type Command,
+  type ProcessManager,
+  type SystemInfo,
+} from "@opendots/contracts";
+import { decide } from "@opendots/core";
+import { createCodexDriver } from "@opendots/adapter-codex";
+import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
+import { CommandBus } from "./bus/index.ts";
+import { openDatabase, fts5Available, sqliteVersion, type Db } from "./db/index.ts";
+import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
+import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
+import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
+import { Git } from "./git/index.ts";
+import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
+import { McpReportServer } from "./mcp/index.ts";
+import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
+import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
+import { FileSecretVault, purgeLeak } from "./secrets/index.ts";
+import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
+import type { Clock, IdGen, Paths } from "./types.ts";
+import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
+import { denyReadPaths, networkEnvFrom, codexBaseEnv } from "./runtime/env.ts";
+import { resolveDotModel } from "./runtime/models.ts";
+import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
+
+export const VERSION = "0.1.0";
+
+export interface OpenDotsOptions {
+  dataDir: string;
+  /** HTTP 端口；0 表示随便找一个空闲的。不给就不起 HTTP。 */
+  port?: number | null;
+  clock?: Clock;
+  platform?: NodeJS.Platform;
+  /** 平台自己的环境变量（默认 process.env），只从里面挑白名单（4.4）。 */
+  hostEnv?: Readonly<Record<string, string | undefined>>;
+  logger?: Logger;
+  /** 构造外部智能体的适配器；参数是登记进程用的进程管理器。默认真的 Codex。 */
+  createDriver?: (processes: ProcessManager) => AgentDriver;
+  /** Dot 的模型（测试里换成 faux）。 */
+  dot?: {
+    resolveModel?: DotRuntimeDeps["resolveModel"];
+    streamSimple?: StreamFn;
+    retryDelaysMs?: number[];
+    timers?: DotTimers;
+  };
+  /** 进程管理器（默认按平台选）。 */
+  processManager?: (deps: ProcessManagerDeps) => PlatformProcessManager;
+  /** 构建好的网页目录。 */
+  staticDir?: string | null;
+  executor?: { backoff?: (attempt: number) => number; scheduler?: Scheduler };
+  /** 看门狗和定时器用的定时器（测试注入假的）；false 表示不开看门狗。 */
+  watchdog?: { scheduler?: Scheduler } | false;
+  randomBytes?: (n: number) => Uint8Array;
+  /** 检查命令用的 codex（`codex sandbox`）；默认 settings.codex.binary 或 PATH 里的 codex。 */
+  codexBinary?: string;
+}
+
+export interface OpenDots {
+  readonly paths: Paths;
+  readonly db: Db;
+  readonly store: SqliteStore;
+  readonly bus: CommandBus;
+  readonly executor: EffectExecutor;
+  readonly supervisor: AgentSupervisor;
+  readonly dots: DotRuntimeManager;
+  readonly mcp: McpReportServer;
+  readonly processes: PlatformProcessManager;
+  readonly vault: FileSecretVault;
+  readonly output: MemoryOutputFeed;
+  readonly driver: AgentDriver;
+  readonly git: Git;
+  readonly clock: Clock;
+  readonly ids: IdGen;
+  readonly startedAt: string;
+  readonly webSessions: SqliteWebSessionStore;
+  http: RunningHttpServer | null;
+  pairing: PairingManager | null;
+  /** 启动（5.8 的顺序）。 */
+  start(): Promise<void>;
+  /** 正常关闭。crash 为 true 时模拟崩溃：不等动作结束、不结束子进程，只断开（重启测试用）。 */
+  stop(opts?: { crash?: boolean }): Promise<void>;
+  submit(cmd: Command): Promise<CommandOutcome>;
+  /** 方便测试和脚本：自动生成命令编号。 */
+  run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome>;
+  systemInfo(): Promise<SystemInfo>;
+}
+
+export function createOpenDots(opts: OpenDotsOptions): OpenDots {
+  const clock = opts.clock ?? systemClock;
+  const platform = opts.platform ?? process.platform;
+  const hostEnv = opts.hostEnv ?? process.env;
+  const logger = opts.logger ?? consoleLogger;
+  const randomBytes = opts.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
+  const paths = resolvePaths(opts.dataDir);
+  ensurePaths(paths);
+  const idGen = createIdGen(clock);
+  const startedAt = clock.now();
+
+  const db = openDatabase(paths.dbFile);
+  ensureProjections(db);
+  const store = new SqliteStore(db);
+  const effectStore = new SqliteEffectStore(db.raw);
+  const output = new MemoryOutputFeed();
+  const webSessions = new SqliteWebSessionStore(db);
+  const activity = new InMemoryActivityTracker();
+
+  // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
+  let executorRef: EffectExecutor | null = null;
+  let vaultRef: FileSecretVault | null = null;
+  const bus = new CommandBus({
+    db,
+    store,
+    decide,
+    clock,
+    ids: idGen,
+    redact: (b) => (vaultRef ? vaultRef.redact(b) : b),
+    onCommitted: (info) => executorRef?.notifyCommitted(info),
+    logger: { error: (m, d) => logger.error(m, d as Record<string, unknown>), warn: (m, d) => logger.warn(m, d as Record<string, unknown>) },
+  });
+  const vault = new FileSecretVault({ keyFile: paths.masterKeyFile, db, feed: bus });
+  vaultRef = vault;
+
+  const processes = (opts.processManager ?? createProcessManager)({ sink: bus, ids: idGen, clock, platform, paths, logger });
+  const git = new Git({
+    hooksDir: paths.emptyHooksDir,
+    hostEnv,
+    exec: (file, args, o) =>
+      processes.runPlatform(file, [...args], { cwd: o.cwd, env: o.env, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}), ...(o.signal ? { signal: o.signal } : {}), ...(o.input !== undefined ? { input: o.input } : {}) }).then(
+        (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr, timedOut: false }),
+        (e: unknown) => {
+          if (e && typeof e === "object" && (e as { kind?: string }).kind === "timeout") return { code: null, stdout: "", stderr: String((e as Error).message), timedOut: true };
+          throw e;
+        },
+      ),
+  });
+
+  const settings = () => store.settings();
+  const codexBinary = () => opts.codexBinary ?? settings().codex.binary ?? "codex";
+  const codexHome = () => settings().codex.codexHome;
+  const windowsSandbox = (): "mxc" | "elevated" | null => {
+    if (platform !== "win32") return null;
+    const eff = store.system()?.codex.windowsSandbox?.effective ?? null;
+    return eff;
+  };
+
+  const recorder = new SpawnRecorder(processes);
+  const driver =
+    opts.createDriver?.(recorder) ??
+    createCodexDriver({
+      processManager: recorder,
+      codexBinary: codexBinary(),
+      codexHome: codexHome(),
+      platform,
+      windowsSandbox: windowsSandbox(),
+      baseEnv: codexBaseEnv(hostEnv, platform),
+    });
+
+  const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger });
+  let mcpUrl = "";
+  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome() });
+
+  const supervisor = new AgentSupervisor(
+    {
+      driver,
+      store,
+      sink: bus,
+      clock,
+      paths,
+      output,
+      activity,
+      mcp: { url: () => mcpUrl, issueToken: (a, g) => mcp.issueToken(a, g), revokeAgent: (a) => mcp.revokeAgent(a) },
+      processes,
+      denyRead,
+      networkEnv: () => networkEnvFrom(hostEnv),
+      headCommit: async (cwd) => {
+        try {
+          return (await git.repo(cwd).out(["rev-parse", "--verify", "HEAD"])) || null;
+        } catch {
+          return null;
+        }
+      },
+      logger,
+    },
+    recorder,
+  );
+
+  const readTextFile = (p: string) => readFile(p, "utf8");
+  const dots = new DotRuntimeManager({
+    sink: bus,
+    feed: bus,
+    store,
+    clock,
+    ids: idGen,
+    randomBytes,
+    resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+    workspaceRead: workspaceReadFor({ git, store }),
+    docDiff: docDiffFor({ git, store }),
+    readTextFile,
+    ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
+    ...(opts.dot?.retryDelaysMs ? { retryDelaysMs: opts.dot.retryDelaysMs } : {}),
+    ...(opts.dot?.timers ? { timers: opts.dot.timers } : {}),
+    logger: { warn: (m, d) => logger.warn(`[dot] ${m}`, d as Record<string, unknown>), error: (m, d) => logger.error(`[dot] ${m}`, d as Record<string, unknown>) },
+  });
+
+  const probe = async () => {
+    const p = await driver.probe().catch((e: unknown) => ({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: `探测失败：${(e as Error).message}` }));
+    const prev = store.system()?.codex;
+    await bus.submit({
+      commandId: `cmd:probe:${idGen.newId("event")}`,
+      actor: "runtime",
+      issuedAt: clock.now(),
+      body: {
+        type: "system.status",
+        payload: {
+          codex: {
+            version: p.version,
+            loggedIn: p.loggedIn,
+            message: p.message,
+            windowsSandbox: platform === "win32" ? { ...(prev?.windowsSandbox ?? {}), ...(p.windowsSandbox ?? {}) } : null,
+          },
+        },
+      },
+    });
+  };
+
+  const sandboxOptions = (): SandboxOptions => ({ denyRead: denyRead(), codexBinary: codexBinary(), codexHome: codexHome(), hostEnv });
+  const handlers = createEffectHandlers({ store, paths, git, processes, supervisor, dots, sandbox: sandboxOptions, probe });
+  const executor = new EffectExecutor({
+    effects: effectStore,
+    sink: bus,
+    handlers,
+    clock,
+    maxAttempts: () => settings().executor.maxAttempts,
+    ...(opts.executor?.backoff ? { backoff: opts.executor.backoff } : {}),
+    ...(opts.executor?.scheduler ? { scheduler: opts.executor.scheduler } : {}),
+    logger,
+  });
+  executorRef = executor;
+
+  const wdScheduler = opts.watchdog ? opts.watchdog.scheduler : undefined;
+  const timers = new Timers({ store, sink: bus, clock, feed: bus, ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
+  const watchdog = opts.watchdog === false ? null : new Watchdog({ store, sink: bus, clock, activity, settings, ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
+  const offs: (() => void)[] = [];
+
+  const systemInfo = async (): Promise<SystemInfo> => {
+    let gitVersion: string | null = null;
+    let gitOk = false;
+    try {
+      const v = await git.requireGit238();
+      gitVersion = v.raw;
+      gitOk = true;
+    } catch (e) {
+      gitVersion = (e as Error).message;
+    }
+    const sys = store.system();
+    const s = settings();
+    return {
+      version: VERSION,
+      dataDir: paths.dataDir,
+      platform,
+      checks: {
+        node: { version: process.versions.node, ok: Number(process.versions.node.split(".")[0]) >= 24 },
+        sqlite: { version: sqliteVersion(db), fts5: fts5Available(db) },
+        git: { version: gitVersion, ok: gitOk },
+      },
+      codex: {
+        version: sys?.codex.version ?? null,
+        loggedIn: sys?.codex.loggedIn ?? null,
+        windowsSandbox: sys?.codex.windowsSandbox ?? null,
+        message: sys?.codex.message ?? null,
+      },
+      maxConcurrentAgents: s.maxConcurrentAgents,
+      runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
+    };
+  };
+
+  let counter = 0;
+  const app: OpenDots = {
+    paths,
+    db,
+    store,
+    bus,
+    executor,
+    supervisor,
+    dots,
+    mcp,
+    processes,
+    vault,
+    output,
+    driver,
+    git,
+    clock,
+    ids: idGen,
+    startedAt,
+    webSessions,
+    http: null,
+    pairing: null,
+
+    async start() {
+      // 1. 清理残留进程（5.8 第 1 步），完成前不启动任何 Agent。
+      const leftovers = store.find("processes", { status: "running" });
+      const cleaned = await processes.cleanupLeftovers(leftovers).catch((e: unknown) => {
+        logger.error("清理残留进程失败", { error: String(e) });
+        return [] as string[];
+      });
+      await processes.cleanupPlatformContainer().catch((e: unknown) => logger.warn("清理平台容器失败", { error: String(e) }));
+      // 2. 对账（5.8 第 2–8 步）。
+      const rec = await bus.submit({
+        commandId: ids.reconcile(startedAt),
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned } },
+      });
+      if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
+      // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
+      mcpUrl = (await mcp.start()).url;
+      await dots.start();
+      offs.push(connectActivity({ activity, clock, events: bus, output }));
+      await executor.recoverOnStart();
+      executor.start();
+      timers.start();
+      watchdog?.start();
+      void probe().catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
+      if (opts.port !== undefined && opts.port !== null) {
+        const port = opts.port === 0 ? await freePort() : opts.port;
+        const pairing = new PairingManager({ port, clock });
+        const httpApp = createHttpApp({
+          sink: bus,
+          feed: bus,
+          output,
+          store,
+          clock,
+          ids: idGen,
+          vault,
+          sessions: webSessions,
+          pairing,
+          systemInfo,
+          port,
+          readTextFile,
+          purgeLeak: async (input) => purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input),
+          probeProject: (root) => probeProjectDir(git, root),
+          staticDir: opts.staticDir ?? null,
+          logger,
+        });
+        app.http = await startHttpServer(httpApp, port);
+        app.pairing = pairing;
+      }
+    },
+
+    async stop(o = {}) {
+      watchdog?.stop();
+      timers.stop();
+      for (const off of offs.splice(0)) off();
+      if (app.http) await app.http.close().catch(() => {});
+      app.http = null;
+      if (o.crash) {
+        // 模拟崩溃：不提交任何结果、不结束子进程，数据库直接关掉。
+        await executor.stop({ abort: true });
+        await dots.stop().catch(() => {});
+        await mcp.stop().catch(() => {});
+        db.close();
+        return;
+      }
+      // 正常关闭：不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑），再关数据库。
+      await executor.stop({ abort: true });
+      await dots.stop().catch(() => {});
+      for (const p of store.find("processes", { status: "running" })) {
+        await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
+      }
+      await processes.cleanupPlatformContainer().catch(() => {});
+      await mcp.stop().catch(() => {});
+      await bus.idle();
+      db.close();
+    },
+
+    submit: (cmd) => bus.submit(cmd),
+
+    run(actor, body, commandId) {
+      counter += 1;
+      return bus.submit({ commandId: commandId ?? `cmd:local:${startedAt}:${counter}`, actor, issuedAt: clock.now(), body: body as Command["body"] });
+    },
+
+    systemInfo,
+  };
+  return app;
+}
+
+async function freePort(): Promise<number> {
+  const { createServer } = await import("node:net");
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+

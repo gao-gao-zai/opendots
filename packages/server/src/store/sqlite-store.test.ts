@@ -326,6 +326,8 @@ describe("其他读取", () => {
     expect(store.effects({}).map((e) => e.effectId)).toEqual(["eff_z", "eff_a"]);
     expect(store.effects({ queueKey: "agent:ag_1" }).map((e) => e.effectId)).toEqual(["eff_a"]);
     expect(store.effects({ type: ["dot.wake"], status: ["pending", "succeeded"] }).map((e) => e.effectId)).toEqual(["eff_z", "eff_m"]);
+    expect(store.effects({ effectId: "eff_m", status: ["pending", "succeeded"] }).map((e) => e.effectId)).toEqual(["eff_m"]);
+    expect(store.effects({ effectId: "eff_nope", status: ["pending", "running", "succeeded"] })).toEqual([]);
     expect(store.effects({})[1]).toEqual({
       effectId: "eff_a",
       commandId: "c",

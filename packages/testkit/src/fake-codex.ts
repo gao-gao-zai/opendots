@@ -101,7 +101,7 @@ export class FakeAgentSession implements AgentSession {
     this.activeTurnId = input.turnId;
     this.emit({ type: "turn.updated", turnId: input.turnId, status: "running", nativeTurnId: `nt-${this.turns.length}` });
     const script = this.driver.options.script;
-    if (script) void Promise.resolve(script(this, { ...input, index: this.turns.length - 1 })).catch((e) => this.driver.errors.push(e));
+    if (script) this.driver.track(Promise.resolve().then(() => script(this, { ...input, index: this.turns.length - 1 })));
   }
 
   async steer(input: { turnId: string; text: string }): Promise<SteerResult> {
@@ -294,6 +294,25 @@ export class FakeCodex implements AgentDriver {
       else this.waiters.push(w);
     }
     return s;
+  }
+
+  private readonly running = new Set<Promise<void>>();
+
+  /** 记下一段异步的脚本，出错的记进 errors。 */
+  track(p: Promise<unknown>): void {
+    const t: Promise<void> = p.then(
+      () => {},
+      (e: unknown) => {
+        this.errors.push(e);
+      },
+    );
+    this.running.add(t);
+    void t.finally(() => this.running.delete(t));
+  }
+
+  /** 等所有轮次脚本跑完（场景测试的 settle 用）。 */
+  async idle(): Promise<void> {
+    while (this.running.size > 0) await Promise.all([...this.running]);
   }
 
   session(agentId: string): FakeAgentSession | null {
