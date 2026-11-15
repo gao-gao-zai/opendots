@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 写操作（routes.ts 的 COMMAND_ROUTES）。请求体就是命令的 payload，路径参数和服务端补上的字段不用传。
+// 请求体的类型取自 contracts 里命令 schema 的输入类型，和服务端校验的是同一份。
+import { useMutation } from "@tanstack/react-query";
+import type { QueryKey } from "@tanstack/react-query";
+import type { CommandBody, CommandResponse, CommandType, SendMode } from "@opendots/contracts";
+import type { CommandMethod } from "./client.ts";
+import { useServices } from "./services.ts";
+
+type CommandInput = (typeof CommandBody)["_zod"]["input"];
+/** 命令 payload 的输入类型（带默认值的字段可以不传）。 */
+export type InputOf<T extends CommandType> = Extract<CommandInput, { type: T }>["payload"];
+
+export interface CommandSpec {
+  method: CommandMethod;
+  path: string;
+  body?: Record<string, unknown>;
+}
+
+const e = encodeURIComponent;
+const post = (path: string, body?: Record<string, unknown>): CommandSpec => ({ method: "POST", path, body: body ?? {} });
+
+export const commands = {
+  projectCreate: (b: InputOf<"project.create">) => post("/projects", b),
+  projectUpdate: (projectId: string, b: Omit<InputOf<"project.update">, "projectId">): CommandSpec => ({
+    method: "PATCH",
+    path: `/projects/${e(projectId)}`,
+    body: b,
+  }),
+  commandConfigPropose: (projectId: string, b: Omit<InputOf<"command_config.propose">, "projectId">) =>
+    post(`/projects/${e(projectId)}/command-configs`, b),
+  workspaceRemove: (workspaceId: string): CommandSpec => ({ method: "DELETE", path: `/workspaces/${e(workspaceId)}` }),
+  workspaceReinit: (workspaceId: string) => post(`/workspaces/${e(workspaceId)}/reinit`),
+  dotCreate: (b: InputOf<"dot.create">) => post("/dots", b),
+  dotUpdate: (dotId: string, b: Omit<InputOf<"dot.update">, "dotId">): CommandSpec => ({
+    method: "PATCH",
+    path: `/dots/${e(dotId)}`,
+    body: b,
+  }),
+  dotPause: (dotId: string) => post(`/dots/${e(dotId)}/pause`),
+  dotResume: (dotId: string) => post(`/dots/${e(dotId)}/resume`),
+  dotRetry: (dotId: string) => post(`/dots/${e(dotId)}/retry`),
+  dotNewSession: (dotId: string) => post(`/dots/${e(dotId)}/sessions`),
+  dotSend: (dotId: string, text: string) =>
+    post(`/dots/${e(dotId)}/messages`, { text } satisfies Omit<InputOf<"dot.message.send">, "dotId">),
+  workOrderCancel: (workOrderId: string, reason = "") =>
+    post(`/work-orders/${e(workOrderId)}/cancel`, { reason } satisfies Omit<InputOf<"work_order.cancel">, "workOrderId">),
+  agentSend: (agentId: string, text: string, mode: SendMode) =>
+    post(`/agents/${e(agentId)}/messages`, { text, mode } satisfies Omit<InputOf<"agent.message.send">, "agentId" | "from">),
+  agentInterrupt: (agentId: string) => post(`/agents/${e(agentId)}/interrupt`),
+  agentStop: (agentId: string, reason = "") =>
+    post(`/agents/${e(agentId)}/stop`, { reason } satisfies Omit<InputOf<"agent.stop">, "agentId" | "by">),
+  agentReopen: (agentId: string) => post(`/agents/${e(agentId)}/reopen`),
+  requestRespond: (requestId: string, answer: { optionId?: string | null; text?: string | null }) =>
+    post(`/requests/${e(requestId)}/respond`, {
+      optionId: answer.optionId ?? null,
+      text: answer.text ?? null,
+    } satisfies Omit<InputOf<"request.respond">, "requestId" | "by">),
+  notificationRead: (notificationId: string) => post(`/notifications/${e(notificationId)}/read`),
+  settingsUpdate: (patch: Record<string, unknown>): CommandSpec => ({
+    method: "PATCH",
+    path: "/settings",
+    body: { patch } satisfies InputOf<"settings.update">,
+  }),
+  /** 服务端先加密再提交 secret.put，请求体只有明文值（D-72）。 */
+  secretPut: (name: string, value: string): CommandSpec => ({ method: "PUT", path: `/secrets/${e(name)}`, body: { value } }),
+  secretDelete: (name: string): CommandSpec => ({ method: "DELETE", path: `/secrets/${e(name)}` }),
+  purgeLeak: (values: string[], secretNames: string[]) =>
+    post("/maintenance/purge-leak", { values, secretNames } satisfies Omit<InputOf<"secret.purge_leak">, "report">),
+  windowsSandboxSetup: () => post("/system/codex/windows-sandbox/setup"),
+};
+
+export interface UseCommandOptions<V> {
+  /** 事件流断开时，命令成功后要手动刷新的查询。 */
+  invalidate?: (v: V) => QueryKey[];
+  onSuccess?: (res: CommandResponse, v: V) => void;
+}
+
+export function useCommand<V = void>(toSpec: (v: V) => CommandSpec, opts: UseCommandOptions<V> = {}) {
+  const { api, live, queryClient } = useServices();
+  return useMutation<CommandResponse, Error, V>({
+    mutationFn: (v) => {
+      const s = toSpec(v);
+      return api.command(s.method, s.path, s.body);
+    },
+    onSuccess: (res, v) => {
+      // 事件流实时的时候，命令产生的事件会自己更新缓存。
+      if (!live.isLive()) for (const key of opts.invalidate?.(v) ?? []) void queryClient.invalidateQueries({ queryKey: key });
+      opts.onSuccess?.(res, v);
+    },
+  });
+}

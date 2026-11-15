@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SSE 事件 → 本地缓存（m1-spec 8：SSE 事件到达时按序号更新本地缓存）。
+// planCacheOps 是纯函数：事件带的多是实体完整快照，按编号覆盖到对应的单个实体和各个列表里；
+// 认不出、或者改写了历史的事件（重启对账、清除泄露）直接让全部查询重新拉取。
+import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query";
+import type { StoredEvent } from "@opendots/contracts";
+import { qk } from "./keys.ts";
+import type { ListFilter, ListName, ListPage } from "./keys.ts";
+
+export type Entity = Record<string, unknown>;
+
+export type CacheOp =
+  /** 列表 [name, filter]：快照符合筛选条件就按编号替换或追加，不符合就移出。 */
+  | { op: "list"; name: ListName; idField: string; entity: Entity }
+  /** 单个实体。ifPresent：缓存里没有就不写（没人看过的不必建缓存）。 */
+  | { op: "entity"; key: QueryKey; entity: Entity; ifPresent: boolean }
+  /** 分页列表（useInfiniteQuery）：已有的替换；已经读到末尾的，追加到最后一页。 */
+  | { op: "paged"; key: QueryKey; idField: string; orderField: string; entity: Entity }
+  /** 分页列表里按编号改几个字段。 */
+  | { op: "pagedPatch"; key: QueryKey; idField: string; id: unknown; patch: Entity }
+  /** 单个对象改几个字段（缓存里有才改）。 */
+  | { op: "patch"; key: QueryKey; patch: Entity }
+  /** 重新拉取；key 为 null 表示全部。 */
+  | { op: "invalidate"; key: QueryKey | null };
+
+function entityOps(listName: ListName, key: QueryKey, entity: Entity): CacheOp[] {
+  return [
+    { op: "list", name: listName, idField: "id", entity },
+    { op: "entity", key, entity, ifPresent: true },
+  ];
+}
+
+export function planCacheOps(event: StoredEvent): CacheOp[] {
+  const body = event.body;
+  switch (body.type) {
+    case "project.created":
+    case "project.updated":
+      return entityOps("projects", qk.project(body.payload.id), body.payload);
+    case "command_config.updated":
+      return [{ op: "list", name: "commandConfigs", idField: "id", entity: body.payload }];
+    case "dot.created":
+    case "dot.updated":
+      return entityOps("dots", qk.dot(body.payload.id), body.payload);
+    case "dot_session.started":
+    case "dot_session.ended":
+    case "dot_session.updated":
+      return [{ op: "list", name: "dotSessions", idField: "id", entity: body.payload }];
+    case "dot.message.appended": {
+      const m = body.payload;
+      return [{ op: "paged", key: qk.dotMessages(m.dotId, m.sessionId), idField: "ordinal", orderField: "ordinal", entity: m }];
+    }
+    case "dot.message.excluded": {
+      const p = body.payload;
+      return [{ op: "pagedPatch", key: qk.dotMessages(p.dotId, p.sessionId), idField: "ordinal", id: p.ordinal, patch: { excluded: true } }];
+    }
+    case "delivery.updated":
+      return [{ op: "list", name: "deliveries", idField: "id", entity: body.payload }];
+    case "work_order.updated":
+      return entityOps("workOrders", qk.workOrder(body.payload.id), body.payload);
+    case "workspace.updated":
+      // 快照里没有磁盘占用；列表合并写入，保留读模型里已有的 diskUsageBytes。
+      return [{ op: "list", name: "workspaces", idField: "id", entity: body.payload }];
+    case "agent.updated":
+      return entityOps("agents", qk.agent(body.payload.id), body.payload);
+    case "agent_turn.updated": {
+      const turn = body.payload;
+      return [
+        { op: "list", name: "agentTurns", idField: "id", entity: turn },
+        { op: "invalidate", key: qk.turnReport(turn.agentId, turn.id) },
+      ];
+    }
+    case "item.updated": {
+      const item = body.payload;
+      return [{ op: "paged", key: qk.agentItems(item.agentId), idField: "id", orderField: "ordinal", entity: item }];
+    }
+    case "request.updated":
+      return [{ op: "list", name: "requests", idField: "id", entity: body.payload }];
+    case "notification.updated":
+      return [{ op: "list", name: "notifications", idField: "id", entity: body.payload }];
+    case "check_run.updated":
+      return [{ op: "entity", key: qk.checkRun(body.payload.id), entity: body.payload, ifPresent: true }];
+    case "merge.updated":
+      return entityOps("merges", qk.merge(body.payload.id), body.payload);
+    case "settings.updated":
+      return [{ op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false }];
+    case "system.updated":
+      return [{ op: "patch", key: qk.system(), patch: { codex: body.payload.codex } }];
+    case "runtime.reconciled":
+    case "leak.purged":
+      return [{ op: "invalidate", key: null }];
+    // 不在网页上显示的：账号额度、进程、看门狗、动作结果、定时器、冲突预检、密钥（只有名字和密文，不显示）。
+    case "account.updated":
+    case "process.updated":
+    case "watchdog.fired":
+    case "effect.settled":
+    case "timer.skipped":
+    case "conflict_check.recorded":
+    case "secret.updated":
+    case "dot.turn.updated":
+      return [];
+    default:
+      return [{ op: "invalidate", key: null }];
+  }
+}
+
+export function matchesFilter(entity: Entity, filter: ListFilter): boolean {
+  for (const [k, v] of Object.entries(filter)) {
+    if (v === undefined) continue;
+    if (entity[k] !== v) return false;
+  }
+  return true;
+}
+
+function upsertList(data: ListPage<Entity>, entity: Entity, idField: string, keep: boolean): ListPage<Entity> {
+  const id = entity[idField];
+  const idx = data.items.findIndex((x) => x[idField] === id);
+  if (keep) {
+    const items = [...data.items];
+    if (idx >= 0) items[idx] = { ...items[idx], ...entity };
+    else items.push(entity);
+    return { ...data, items };
+  }
+  if (idx < 0) return data;
+  return { ...data, items: data.items.filter((_, i) => i !== idx) };
+}
+
+function orderValue(e: Entity, field: string): number {
+  const v = e[field];
+  return typeof v === "number" ? v : Number.POSITIVE_INFINITY;
+}
+
+function upsertPaged(
+  data: InfiniteData<ListPage<Entity>>,
+  idField: string,
+  orderField: string,
+  entity: Entity,
+): InfiniteData<ListPage<Entity>> {
+  const id = entity[idField];
+  for (let p = 0; p < data.pages.length; p++) {
+    const page = data.pages[p]!;
+    const idx = page.items.findIndex((x) => x[idField] === id);
+    if (idx < 0) continue;
+    const items = [...page.items];
+    items[idx] = { ...items[idx], ...entity };
+    const pages = [...data.pages];
+    pages[p] = { ...page, items };
+    return { ...data, pages };
+  }
+  const last = data.pages[data.pages.length - 1];
+  // 还没读到末尾：新条目会在之后的分页里读到。
+  if (!last || (last.nextCursor !== null && last.nextCursor !== undefined)) return data;
+  const items = [...last.items];
+  const ord = orderValue(entity, orderField);
+  let at = items.length;
+  while (at > 0 && orderValue(items[at - 1]!, orderField) > ord) at--;
+  items.splice(at, 0, entity);
+  const pages = [...data.pages];
+  pages[pages.length - 1] = { ...last, items };
+  return { ...data, pages };
+}
+
+function patchPaged(data: InfiniteData<ListPage<Entity>>, idField: string, id: unknown, patch: Entity): InfiniteData<ListPage<Entity>> {
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    if (!page.items.some((x) => x[idField] === id)) return page;
+    changed = true;
+    return { ...page, items: page.items.map((x) => (x[idField] === id ? { ...x, ...patch } : x)) };
+  });
+  return changed ? { ...data, pages } : data;
+}
+
+export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
+  for (const op of ops) {
+    switch (op.op) {
+      case "list":
+        for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (!data || !Array.isArray(data.items)) continue;
+          const filter = (key[1] ?? {}) as ListFilter;
+          const next = upsertList(data, op.entity, op.idField, matchesFilter(op.entity, filter));
+          if (next !== data) qc.setQueryData(key, next);
+        }
+        break;
+      case "entity": {
+        const old = qc.getQueryData<Entity>(op.key);
+        if (old === undefined && op.ifPresent) break;
+        qc.setQueryData(op.key, old ? { ...old, ...op.entity } : op.entity);
+        break;
+      }
+      case "paged": {
+        const data = qc.getQueryData<InfiniteData<ListPage<Entity>>>(op.key);
+        if (!data || !Array.isArray(data.pages)) break;
+        const next = upsertPaged(data, op.idField, op.orderField, op.entity);
+        if (next !== data) qc.setQueryData(op.key, next);
+        break;
+      }
+      case "pagedPatch": {
+        const data = qc.getQueryData<InfiniteData<ListPage<Entity>>>(op.key);
+        if (!data || !Array.isArray(data.pages)) break;
+        const next = patchPaged(data, op.idField, op.id, op.patch);
+        if (next !== data) qc.setQueryData(op.key, next);
+        break;
+      }
+      case "patch": {
+        const old = qc.getQueryData<Entity>(op.key);
+        if (old !== undefined) qc.setQueryData(op.key, { ...old, ...op.patch });
+        break;
+      }
+      case "invalidate":
+        void qc.invalidateQueries(op.key ? { queryKey: op.key } : undefined);
+        break;
+    }
+  }
+}

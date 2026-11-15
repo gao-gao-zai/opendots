@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 界面文案（m1-spec 1.2：先只有中文，但文案从第一天起放进语言文件）。
+import type {
+  AgentPreset,
+  AgentStatus,
+  CheckRunStatus,
+  CommandConfigKind,
+  CommandConfigStatus,
+  DeliveryKind,
+  DeliverySource,
+  DeliveryStatus,
+  DotPauseReason,
+  DotStatus,
+  ItemStatus,
+  ItemType,
+  MergeStatus,
+  NotificationKind,
+  PlanStepStatus,
+  RequestKind,
+  RequestStatus,
+  ResponseCapability,
+  SendMode,
+  TurnEndKind,
+  WindowsSandboxMode,
+  WorkOrderStatus,
+  WorkspaceKind,
+  WorkspaceStatus,
+  Agent,
+  AgentTurn,
+} from "@opendots/contracts";
+
+export const dotStatus: Record<DotStatus, string> = {
+  idle: "空闲",
+  running: "运行中",
+  paused: "已暂停",
+  error: "出错",
+  context_full: "上下文已满",
+};
+
+export const dotPauseReason: Record<DotPauseReason, string> = {
+  user: "你暂停的",
+  runaway_tool_calls: "失控保护：这一批的工具调用次数到了上限",
+  runaway_model_requests: "失控保护：这一批的模型请求次数到了上限",
+  daily_cost: "失控保护：今天的花费到了上限",
+};
+
+export const workOrderStatus: Record<WorkOrderStatus, string> = {
+  submitted: "已提交",
+  working: "进行中",
+  input_required: "需要补充信息",
+  completed: "完成",
+  partially_completed: "部分完成",
+  failed: "失败",
+  canceled: "已取消",
+  rejected: "已拒绝",
+};
+
+export const planStepStatus: Record<PlanStepStatus, string> = {
+  pending: "待办",
+  in_progress: "进行中",
+  done: "完成",
+  blocked: "受阻",
+  skipped: "跳过",
+};
+
+export const workspaceKind: Record<WorkspaceKind, string> = {
+  project_root: "项目根目录",
+  existing_dir: "现有目录",
+  worktree: "worktree",
+  merge_temp: "合并检查（临时）",
+};
+
+export const workspaceStatus: Record<WorkspaceStatus, string> = {
+  creating: "创建中",
+  initializing: "初始化中",
+  ready: "就绪",
+  init_failed: "初始化失败",
+  removing: "清理中",
+  removed: "已清理",
+};
+
+export const agentStatus: Record<AgentStatus, string> = {
+  queued: "排队中",
+  starting: "启动中",
+  running: "运行中",
+  waiting: "等待回复",
+  finishing: "收尾中",
+  idle: "空闲",
+  completed: "已汇报",
+  limited: "额度受限",
+  stopping: "停止中",
+  stopped: "已停止",
+  interrupted: "已中断",
+  failed: "失败",
+  archived: "已归档",
+};
+
+export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = {
+  concurrency: "并发名额已满",
+  account_limited: "账号额度受限",
+  workspace_not_ready: "工作区还没就绪",
+  write_lock: "工作区被另一个可写 Agent 占用",
+  spawn_approval: "等你批准派活",
+};
+
+export const preset: Record<AgentPreset, string> = {
+  read_only: "只读",
+  workspace_write: "工作区可写",
+  full_access: "完全访问",
+};
+
+/** 预设的实际含义（m1-spec 4.6、D-141）。 */
+export const presetMeaning: Record<AgentPreset, string> = {
+  read_only: "只读沙箱，不能改任何文件，也不会来问你要权限。用来读代码、做规划。",
+  workspace_write: "能改工作区里的文件，默认不联网；越出沙箱的操作会来问你。日常改代码用。",
+  full_access:
+    "不在沙箱里运行：能读写你电脑上所有的文件（包括 ~/.ssh、浏览器数据这类私密文件），能执行任何命令，平台做不到拒绝读取。",
+};
+
+export const networkMeaning =
+  "联网：Agent 运行的命令可以访问网络，能下载依赖，也能把工作区里（以及它读得到的）内容发到外面。";
+
+export const turnStatus: Record<AgentTurn["status"], string> = {
+  running: "进行中",
+  completed: "完成",
+  interrupted: "中断",
+  failed: "失败",
+};
+
+export const turnKind: Record<AgentTurn["kind"], string> = {
+  brief: "任务简报",
+  message: "消息",
+  followup: "追问汇报",
+  limit_resume: "受限后续跑",
+  answer: "回答提问",
+};
+
+export const turnEndKind: Record<TurnEndKind, string> = {
+  normal: "正常结束",
+  interrupt: "被中断",
+  usage_limit: "额度受限",
+  failure: "出错",
+};
+
+export const reportStatus: Record<string, string> = {
+  done: "完成",
+  partial: "部分完成",
+  blocked: "受阻",
+  failed: "失败",
+};
+
+export const itemType: Record<ItemType, string> = {
+  user_message: "发给 Agent",
+  assistant_message: "Agent 回复",
+  reasoning: "推理",
+  command: "命令",
+  file_change: "文件改动",
+  approval_request: "审批请求",
+  question: "提问",
+  compaction: "上下文压缩",
+  error: "错误",
+  notice: "说明",
+};
+
+export const itemStatus: Record<ItemStatus, string> = {
+  in_progress: "进行中",
+  completed: "完成",
+  failed: "失败",
+  declined: "已拒绝",
+};
+
+export const requestKind: Record<RequestKind, string> = {
+  agent_approval: "Agent 审批",
+  agent_question: "Agent 提问",
+  dot_question: "Dot 向你提问",
+  workspace_request: "工作区申请",
+  spawn_approval: "派活批准",
+  command_config_approval: "命令批准",
+};
+
+export const requestStatus: Record<RequestStatus, string> = {
+  pending: "待处理",
+  answered: "已回答",
+  resolved: "已送达",
+  expired: "已过期",
+  cancelled: "已撤销",
+};
+
+export const responseCapability: Record<ResponseCapability, string> = {
+  live: "对方正在等，回复会直接送到",
+  message: "对方已不在等这个回调，你的答案会作为一条新消息发给它",
+  not_resumable: "已经没法回复了",
+  platform: "平台请求",
+};
+
+export const notificationKind: Record<NotificationKind, string> = {
+  usage_warning: "用量提醒",
+  dot_auto_paused: "Dot 自动暂停",
+  dot_error: "Dot 出错",
+  context_full: "上下文已满",
+  stop_timed_out: "停止超时",
+  approval_waiting: "审批在等你",
+  question_waiting: "提问在等回答",
+  merge_needs_clean_worktree: "合并前请先处理工作目录",
+  platform_lock_file: "项目目录里有平台留下的锁文件",
+  init_failed: "初始化失败",
+  agent_limited_no_reset: "Agent 受限且没有恢复时间",
+  codex_login_required: "Codex 需要重新登录",
+  driver_version: "外部智能体版本提示",
+  restart_summary: "重启摘要",
+  checkpoint_failed: "检查点提交失败",
+};
+
+export const deliveryKind: Record<DeliveryKind, string> = {
+  user_message: "你的消息",
+  user_reply: "你的回复",
+  user_agent_action: "你操作了 Agent",
+  agent_report: "Agent 汇报",
+  agent_no_report: "Agent 未汇报",
+  interim: "Agent 中间消息",
+  agent_question: "Agent 提问",
+  agent_error: "Agent 异常",
+  agent_limited: "Agent 受限",
+  agent_stopped: "Agent 已停止",
+  agent_message_undelivered: "Agent 消息未送达",
+  check_result: "项目检查结果",
+  check_artifacts: "检查产物提醒",
+  scope_violation: "改动越界提醒",
+  conflict_warning: "冲突预检提醒",
+  merge_result: "合并结果",
+  merge_conflict: "合并冲突",
+  merge_check_failed: "合并检查失败",
+  target_branch_busy: "目标分支正在被 Agent 使用",
+  init_failed: "初始化失败",
+  plan_dependency_ready: "计划依赖已满足",
+  watchdog: "看门狗提醒",
+  platform_notice: "平台通知",
+};
+
+export const deliverySource: Record<DeliverySource, string> = {
+  user: "你",
+  platform: "平台",
+  agent: "Agent",
+  external: "外部内容",
+};
+
+export const deliveryStatus: Record<DeliveryStatus, string> = {
+  held: "暂存",
+  pending: "待送达",
+  delivered: "已送达",
+  dropped: "已丢弃",
+};
+
+export const commandConfigKind: Record<CommandConfigKind, string> = {
+  check: "检查命令",
+  init: "初始化命令",
+};
+
+export const commandConfigStatus: Record<CommandConfigStatus, string> = {
+  proposed: "待批准",
+  approved: "已批准",
+  rejected: "已拒绝",
+  superseded: "已取代",
+};
+
+export const checkRunStatus: Record<CheckRunStatus, string> = {
+  running: "进行中",
+  passed: "通过",
+  failed: "失败",
+  timed_out: "超时",
+  cancelled: "已取消",
+};
+
+export const mergeStatus: Record<MergeStatus, string> = {
+  queued: "排队中",
+  preparing: "准备中",
+  checking: "检查中",
+  applying: "合并中",
+  merged: "已合并",
+  conflicted: "有冲突",
+  check_failed: "检查未通过",
+  blocked: "受阻",
+  failed: "失败",
+};
+
+export const sendMode: Record<SendMode, string> = {
+  queue: "排队",
+  steer: "插话",
+  interrupt_then_send: "打断后发送",
+};
+
+export const sendModeHint: Record<SendMode, string> = {
+  queue: "这一轮收尾后再发；Agent 空闲时立刻开新一轮",
+  steer: "立即送进正在进行的这一轮",
+  interrupt_then_send: "先中断这一轮，命令都结束后开新一轮发出去",
+};
+
+export const windowsSandboxMode: Record<WindowsSandboxMode, string> = {
+  auto: "自动",
+  mxc: "mxc",
+  elevated: "elevated",
+};
+
+/** 按种类取标签，取不到时原样显示。 */
+export function label(map: Readonly<Record<string, string>>, key: string | null | undefined): string {
+  if (!key) return "—";
+  return map[key] ?? key;
+}
+
+export const t = {
+  appName: "OpenDots",
+  nav: { dots: "Dot 对话", agents: "Agent", inbox: "收件箱", settings: "设置" },
+  stream: {
+    connecting: "正在连接",
+    replaying: "正在补齐",
+    live: "实时",
+    reconnecting: "重新连接中",
+    closed: "已断开",
+  },
+  auth: {
+    title: "请在终端里打开配对链接",
+    body: "OpenDots 启动时会在终端里打印一个一次性的配对链接（5 分钟内有效）。用这个浏览器打开它，就能继续使用。",
+    hint: "链接过期了？在终端里重新生成一个。",
+    retry: "我已经配对了，重新检查",
+  },
+  common: {
+    loading: "加载中…",
+    empty: "暂无",
+    save: "保存",
+    saving: "正在保存…",
+    saved: "已保存",
+    cancel: "取消",
+    confirm: "确认",
+    create: "新建",
+    send: "发送",
+    sending: "正在发送…",
+    retry: "重试",
+    close: "关闭",
+    edit: "修改",
+    remove: "删除",
+    approve: "批准",
+    reject: "拒绝",
+    markRead: "标为已读",
+    yes: "是",
+    no: "否",
+    none: "无",
+    showJson: "原始数据",
+    loadMore: "加载更多",
+    unknownError: "出错了",
+    networkError: "无法连接到 OpenDots 服务",
+  },
+} as const;
