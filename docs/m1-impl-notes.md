@@ -27,7 +27,7 @@
 | `merge.apply` 的 `dirty` 结果（补充） | `platform_lock:` 前缀表示平台上次在你的目录里快进时被中断（留下了平台的锁，或者 HEAD 没变、工作目录却不干净），`message` 附上 `git status --short` 和 `git diff --stat HEAD`（约 4000 字符）；决策函数据此发 `platform_lock_file` 通知、合并转为 `blocked`。`target_locked:` 只指不能证明是平台的锁（D-174） | 同上，不为它改结果枚举 |
 | `CommandConfig.runOn` | 检查命令的三个开关 `afterReport`、`readOnlyAgents`、`beforeMerge`；初始化命令为 null。存在 `payload_json` 里，迁移 `002_command_config_run_on.sql` 给已有行补默认值，重放旧事件时 `projectionOf` 补同样的值（D-172） | 6.4 的"在哪些情况下跑" |
 | `SystemStatus.codex.models` | `model/list` 的结果，`capabilities` 工具和网页都读；`system.status` 可以带 `versionMessage`，只用来发 `driver_version` 通知，不进读模型 | Dot 要知道 Codex 能用哪些模型 |
-| `ProcessManager.cleanupPlatformContainer()` | 返回 `boolean`：能确认平台的 git 都已结束时为 true（systemd、cgroup、Windows Job），进程组方式为 false（D-174） | 重启删锁要有依据 |
+| `PlatformProcessManager.cleanupPlatformContainer()`（`server/src/process/api.ts`，后端层叫 `cleanupPlatform()`） | 返回 `boolean`：能确认平台的 git 都已结束时为 true（systemd、cgroup、Windows Job），进程组方式为 false（D-174） | 重启删锁要有依据 |
 | `effect.result` | 决策函数按 `EffectResults` 校验成功结果，格式不对的按失败处理，备注里写明哪个字段不对 | 防止执行器的结果缺字段时决策函数读到 `undefined` 出错 |
 
 ## 2. 决策函数的细化（`packages/core`）
@@ -50,7 +50,7 @@
 ## 3. 服务的组装（`packages/server`）
 
 - **入口**：`createOpenDots(options)`（`src/app.ts`）把所有模块接起来，`main.ts` 和场景测试都用它。数据目录取 `OPENDOTS_DATA_DIR`（默认 `~/.opendots`，D-129），端口取 `OPENDOTS_PORT`，默认 **7787**（spec 没定端口）。
-- **启动顺序**照 5.8：拿单实例锁（在 `createOpenDots` 里、打开数据库之前）→ 搬主密钥、核对主密钥 → 自检（Node、FTS5、git）→ 结束残留进程、清理平台容器 → `runtime.reconcile` → 起 MCP 汇报服务（Agent 启动前要有地址）→ 恢复各个 Dot → 接上活动跟踪 → 执行器先处理上次留下的 `running` 动作再开始认领 → 定时器、看门狗 → 后台探测 Codex → HTTP。Windows 上探测在执行器开始认领之前发起（进入"待定"），用沙箱的动作等它选完（D-175）。
+- **启动顺序**照 5.8：拿单实例锁（在 `createOpenDots` 里、打开数据库之前）→ 搬主密钥、核对主密钥 → 自检（Node、FTS5、git）→ 结束残留进程、清理平台容器 → `runtime.reconcile` → 起 MCP 汇报服务（Agent 启动前要有地址）→ 恢复各个 Dot → 接上活动跟踪 → 执行器先处理上次留下的 `running` 动作 → 后台发起 Codex 探测 → 执行器开始认领 → 定时器、看门狗 → HTTP。探测在所有平台上都在执行器开始认领之前发起；Windows 上同时回到"待定"，用沙箱的动作要等它选完（D-175）。
 - **关闭**：正常关闭时不再认领动作，结束所有登记在案的子进程（不然 Codex 会在没人管的情况下接着跑），等总线空了再关数据库。`stop({ crash: true })` 模拟崩溃：什么结果都不提交、子进程不管，直接断开，供重启测试用。
 - **配对链接**（7.4）：只打印在终端里，不写日志。还没有有效的网页会话时启动就打印一个；终端里输入 `p` 回车再生成一个。spec 写的是"首次启动时"，这里按"没有有效会话"判断，效果相同，数据目录换了也能用。
 - **拒绝读取的路径**（4.4、D-134）：spec 写"OpenDots 数据目录"，但平台建的 worktree 就在数据目录里，整个拒绝的话 Agent 读不了自己的工作区。实际拒绝的是数据目录里除了 `worktrees/` 以外的部分：数据库文件和它的 `-wal`、`-shm`，主密钥文件，`outputs/`、`reports/`、`logs/`；再加上 `~/.ssh`、`~/.codex/auth.json`（或 `CODEX_HOME` 下的），以及 `~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.config/gh`、`~/.docker/config.json`、`~/.kube/config`、`~/.netrc`、`~/.git-credentials`、`~/.npmrc`、`~/.pypirc`、`~/.gnupg`、`~/.claude/.credentials.json`、`~/.config/opendots`。不存在的路径照样写进配置，`codex sandbox` 实测不受影响（Windows 的 elevated 例外：用它之前先把不存在的文件建成空文件，D-175）。主密钥这部分后来改成：旧位置 `<数据目录>/master.key` 只在还存在时列入，`~/.config/opendots` 这类 OpenDots 专用配置目录在主密钥放在里面或目录已存在时才列入（D-171）。
@@ -94,16 +94,16 @@
 
 盘点出的 10 项缺口都补上了，之后做了一轮对抗审查（30 条疑点，确认 21 条，全部修掉并各有回归测试），全量测试 915 条通过。涉及取舍的写进了 `decisions.md` D-171 到 D-175，这里记实现上的细节。
 
-1. **Windows 沙箱接线**（D-164、D-165、D-175）：`runtime/windows-sandbox.ts` 管选择和"待定"，`workspace/sandbox-probe.ts` 是就绪检查（sh 和 PowerShell 两个版本），`adapter-codex/src/windows-setup.ts` 做初始化（`setupStart` 只用 elevated，默认超时 10 分钟，失败不自动重试）和只读 readiness。指定 mxc 或 elevated 时只检查它；auto 先 mxc，不行再 elevated；都不通过时 effective 为 null，不派需要沙箱的 Agent，项目检查、初始化、合并检查的每条命令直接判失败。探测进程挂在 `check_run` 名下，编号 `sandbox_probe:<实现>`，临时工作区在 `<数据目录>/tmp/runs/` 下。驱动依赖 `codexBinary`、`codexHome`、`windowsSandbox` 可以传取值函数（`DriverDep<T>`），每次打开会话时取值。
+1. **Windows 沙箱接线**（D-164、D-165、D-175）：`runtime/windows-sandbox.ts` 管选择和"待定"，`workspace/sandbox-probe.ts` 是就绪检查（sh 和 PowerShell 两个版本），`adapter-codex/src/windows-setup.ts` 做初始化（`setupStart` 只用 elevated，默认超时 10 分钟，失败不自动重试）和只读 readiness。指定 mxc 或 elevated 时只检查它；auto 先 mxc，不行再 elevated；都不通过时 effective 为 null，不派需要沙箱的 Agent；项目检查的每条命令直接判失败，初始化第一条判失败、其余跳过，合并检查有初始化命令时停在初始化阶段（没有时检查命令每条判失败）。探测进程挂在 `check_run` 名下，编号 `sandbox_probe:<实现>`，临时工作区在 `<数据目录>/tmp/runs/` 下。驱动依赖 `codexBinary`、`codexHome`、`windowsSandbox` 可以传取值函数（`DriverDep<T>`），每次打开会话时取值。
 2. **单实例和自检**：`<数据目录>/instance.lock` 用 SQLite 的 `locking_mode=EXCLUSIVE` 加一个不提交的 `BEGIN EXCLUSIVE`，持有者写在 `instance.json`（只用来报错）。持有锁的进程里不能用 fs 打开再关闭这个文件（POSIX 上关闭任意一个描述符会丢掉本进程在它上面的所有锁）。退出码：已知的启动失败（数据目录被占用、自检没通过、主密钥冲突或缺失）为 1，只打印原因；其他启动失败也是 1，打印完整错误；运行中没接住的异常为 70；`OPENDOTS_PORT` 无效为 2。
-3. **日志**：`<数据目录>/logs/opendots-YYYY-MM-DD.log`，每行一个 JSON（`time`、`level`、`msg`、`meta`），保留 14 天，同时打到终端。所有模块的 logger 先经过密钥库脱敏，配对码抹掉；脱敏本身出错时整条换成"‹脱敏失败，内容已省略›"，所以启动失败的日志要在关掉服务（数据库）之前写。崩溃日志 `logs/crash-<时间>.log` 同步写、脱敏、不自动清理，只存在本地（D-79）。
+3. **日志**：`<数据目录>/logs/opendots-YYYY-MM-DD.log`，每行一个 JSON（`time`、`level`、`msg`、`meta`），保留 14 天，同时打到终端。所有模块的 logger 先经过密钥库脱敏，配对码抹掉；脱敏本身出错时，这条日志里的每段文字（`msg` 和 `meta` 里的字符串）都换成"‹脱敏失败，内容已省略›"，所以启动失败的日志要在关掉服务（数据库）之前写。崩溃日志 `logs/crash-<时间>.log` 同步写、脱敏、不自动清理，只存在本地（D-79）。
 4. **清除泄露时 Dot 的内存**：改写包在 `DotRuntimeManager.purgeLeak` 里：所有 Dot 先停下（中止运行、等在途命令提交完、丢掉内存上下文和 pi-ai 的会话状态）→ 总线空了 → 改写 → 所有 Dot 按改写后的库重建、续跑。按命令编号去重，同一 Idempotency-Key 的并发重试只中止、改写一次；停下期间的换会话等恢复后再做。不经这条路来的 `leak.purged` 让所有 Dot 重建。私有临时目录和 worktree 不改写（是 Agent 自己的工作文件）。
 5. **取消任务单、计划依赖提醒**：见 D-173。提醒总在 Dot 自己调 `plan_update` 之后产生，会进下一批投递，可能多唤醒一次 Dot；嫌成本高的话可以改成写进 `plan_update` 的工具结果里。网页的计划里每步显示它依赖的是哪几步和它们的状态。
 6. **Dot 看到 Codex 模型列表**：探测时调 `model/list`，结果进 `SystemStatus.codex.models`，`capabilities` 工具返回。`codex_login_required`（从"不是没登录"变成"没登录"才发）和 `driver_version`（按版本去重，读过的也算）两种通知由 `system.status` 的处理函数发。
 7. **主密钥移出数据目录**：见 D-171。`createOpenDots` 的 `masterKeyFile` 是必填项，默认位置只由 `main.ts` 算，测试和其他调用方不会在不知情时写到真实的配置目录；testkit 把它放在 `<临时根目录>/keys/master.key`。`main.ts` 启动时打印主密钥路径。
 8. **检查的运行时机**：见 D-172。网页上三个开关是"每次交回汇报后跑""只读 Agent 交回汇报后也跑""合并前跑"，命令列表多一栏"什么时候跑"（初始化命令显示"新建工作区时"）。三个都关等于停用，显示"不自动跑"。
 9. **`index.lock`**：见 D-174。`git/locks.ts` 的 `PlatformLockTracker` 只在内存里，记每个目录里正在跑的平台 git 和"中断标记"，每个标记只报告一次。重启时删了哪些锁、留了哪些，只写日志，没进重启摘要。
-10. **测试**：新场景 s33（Codex 探测和通知）、s34（主密钥位置和迁移）、s35（清除泄露时重建 Dot）、s36（重启时的 `index.lock`）、s37（单实例和启动失败）、s38（取消任务单通知）、s39（计划依赖提醒），以及 `s18-check-run-on`；单元测试覆盖选择、就绪检查、补建文件、锁的认定、主密钥迁移的各种边界。
+10. **测试**：新场景（m1-spec 9.4 第 33–39 条）s33（Codex 探测和通知）、s34（主密钥位置和迁移）、s35（清除泄露时重建 Dot）、s36（重启时的 `index.lock`）、s37（单实例和启动失败）、s38（取消任务单通知）、s39（计划依赖提醒），以及 `s18-check-run-on`；单元测试覆盖选择、就绪检查、补建文件、锁的认定、主密钥迁移的各种边界。
 
 **还留着的**（没做，或者要你决定）：
 
@@ -111,6 +111,6 @@
 - elevated 的 readiness 挡不住"沙箱账户密码被另一个 `CODEX_HOME` 重置"的情况。
 - 清除泄露不覆盖 Codex 那边：运行中的 app-server 线程历史和 `CODEX_HOME/sessions` 里的记录仍有泄露值，后续轮次还会发给模型。要彻底清除，得决定是重开这些 Agent 的线程，还是提示你。
 - macOS 和 Linux 进程组方式下，崩溃后 OpenDots worktree 里的残留锁要你手动处理（D-174 第 3 点）。`update-ref` 留下的 ref 锁、`HEAD.lock` 没处理。
-- 挪数据目录后主密钥位置会变，启动时会以"主密钥缺失"拒绝，要设 `OPENDOTS_MASTER_KEY_FILE` 指回去；主密钥真丢了的话，目前没有不删 `secrets` 表就能启动的办法。
+- 挪数据目录后主密钥位置会变：库里已有密钥时，启动会以"主密钥缺失"拒绝，要设 `OPENDOTS_MASTER_KEY_FILE` 指回去；库里还没有密钥时会在新位置新建一把，旧的那把留在原处；主密钥真丢了的话，目前没有不删 `secrets` 表就能启动的办法。
 - 只读 Agent 的检查和同一工作区的可写 Agent 并发时，结果可能不稳定；检查期间先改、跑完前又改回，核对不出来。
-- 审批卡一直不显示检查命令的名字和超时（`command_config.propose` 没把它们放进请求的 `data`）。
+- 审批卡看不到检查命令的超时：`command_config.propose` 没把 `timeoutSec`（还有 `name`）放进请求的 `data`，详情里"名字""超时"两行一直是空的，名字只出现在标题里。
