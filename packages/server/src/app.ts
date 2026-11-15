@@ -188,6 +188,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const winSandbox = createWindowsSandboxRuntime({
     platform,
     mode: () => settings().codex.windowsSandbox,
+    // 这三项改了都会重新探测（core 的 codexSettingsChanged）；探测还没开始时也不用按旧设置选出来的实现。
+    selectionKey: () => JSON.stringify([settings().codex.windowsSandbox, codexBinary(), codexHome()]),
     stored: () => store.system()?.codex.windowsSandbox,
     probe: (impl) =>
       probeSandbox({
@@ -255,9 +257,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     capabilities: driver.capabilities,
     probe: () => driver.probe(),
     openSession: async (input) => {
-      const a = await winSandbox.acquire();
-      if (a.unavailable && input.preset !== "full_access") throw new CodexOpenError(a.unavailable, "");
-      return driver.openSession(input);
+      for (;;) {
+        const a = await winSandbox.acquire();
+        if (a.unavailable) {
+          if (input.preset !== "full_access") throw new CodexOpenError(a.unavailable, "");
+          return driver.openSession(input);
+        }
+        // driver 同步读 effective()；拿到结果和真正打开之间又回到了"待定"（设置又改了）就再等一次，不带着 null 去开。
+        if (winSandbox.effective() === a.impl) return driver.openSession(input);
+      }
     },
   };
 

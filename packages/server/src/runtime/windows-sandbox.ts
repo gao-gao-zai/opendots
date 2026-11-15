@@ -12,6 +12,11 @@ export interface WindowsSandboxRuntimeDeps {
   platform: NodeJS.Platform;
   /** 设置里的 codex.windowsSandbox。 */
   mode: () => WindowsSandboxMode;
+  /**
+   * 选实现要看的设置（默认只有 mode；app 里还带上 codex 的位置和 CODEX_HOME）。和上一次选的时候不一样，
+   * 就说明设置改了、重新探测还没开始（比如排在一个正在等 UAC 的初始化后面），这时不用上一次的结果。
+   */
+  selectionKey?: () => string;
   /** 读模型里上一次的状态（只用来保留自检结果和正在初始化的标记；实现一定要这次运行自己选，D-165）。 */
   stored: () => SystemStatus["codex"]["windowsSandbox"] | null | undefined;
   /** 对一种实现做一次就绪检查（`codex sandbox -P`，D-165）。 */
@@ -67,9 +72,40 @@ export function createWindowsSandboxRuntime(deps: WindowsSandboxRuntimeDeps): Wi
     while (gate) await gate.promise;
   };
 
+  const keyNow = deps.selectionKey ?? (() => deps.mode());
+  /** selected 是按哪份设置选出来的；还没选过为 null。 */
+  let selectedFor: string | null = null;
+
+  const select = async (): Promise<WindowsSandboxSelection | null> => {
+    if (!isWin) return null;
+    const my = markPending();
+    const key = keyNow();
+    let sel: WindowsSandboxSelection | null = null;
+    try {
+      sel = await selectWindowsSandbox(deps.mode(), deps.probe, { readiness: deps.elevatedReadiness, prepare: deps.prepareElevated });
+      return sel;
+    } finally {
+      // 选的过程中又有了新的请求（设置又改了）：这次的结果可能已经过时，接着等下一次。
+      if (my === epoch) {
+        selected = sel?.effective ?? null;
+        selectedFor = key;
+        const g = gate;
+        gate = null;
+        g?.resolve();
+      }
+    }
+  };
+
   const acquire = async (): Promise<{ impl: WindowsSandboxImpl | null; unavailable?: string }> => {
     if (!isWin) return { impl: null };
     await ready();
+    // 还没选过，或者设置改了而重新探测还没开始（system 队列里排在别的动作后面）：先自己选一次，不用旧的结果（D-165）。
+    // 之后的探测会照常再选一次并更新状态。
+    while (selectedFor !== keyNow()) {
+      // 已经有人在选就跟着等，不再多跑一次就绪检查。
+      if (!gate) void select().catch(() => undefined);
+      await ready();
+    }
     const impl = selected;
     if (impl === "elevated") {
       try {
@@ -87,23 +123,7 @@ export function createWindowsSandboxRuntime(deps: WindowsSandboxRuntimeDeps): Wi
     invalidate() {
       if (isWin) markPending();
     },
-    async select() {
-      if (!isWin) return null;
-      const my = markPending();
-      let sel: WindowsSandboxSelection | null = null;
-      try {
-        sel = await selectWindowsSandbox(deps.mode(), deps.probe, { readiness: deps.elevatedReadiness, prepare: deps.prepareElevated });
-        return sel;
-      } finally {
-        // 选的过程中又有了新的请求（设置又改了）：这次的结果可能已经过时，接着等下一次。
-        if (my === epoch) {
-          selected = sel?.effective ?? null;
-          const g = gate;
-          gate = null;
-          g?.resolve();
-        }
-      }
-    },
+    select,
     acquire,
     status(sel, readiness) {
       if (!isWin) return null;

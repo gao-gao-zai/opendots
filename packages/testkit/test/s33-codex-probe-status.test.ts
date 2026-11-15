@@ -79,3 +79,30 @@ test("探测结果：可选模型、没登录和版本通知（去重）、改�
   expect(notes(sc2, "codex_login_required")).toHaveLength(2);
   expect(notes(sc2, "driver_version")).toHaveLength(1);
 });
+
+test("探测本身出错：只更新提示，不拿 null 冲掉已知的版本和登录状态，恢复后不重复发通知", async () => {
+  let broken = false;
+  let probes = 0;
+  const fakeCodex = {
+    probe: () => {
+      probes++;
+      if (broken) throw new Error("app-server 没有响应");
+      return probeResult(false);
+    },
+  };
+  s = await Scenario.create({ fakeCodex });
+  const sc = s;
+  await sc.waitFor("启动时的探测", () => sc.app.store.system()?.codex.version === "0.170.0");
+  await sc.settle();
+  broken = true;
+  const before = probes;
+  await sc.run("user", { type: "settings.update", payload: { patch: { codex: { binary: "/opt/codex-broken" } } } });
+  await sc.settle();
+  expect(probes).toBe(before + 1);
+  expect(sc.app.store.system()?.codex).toMatchObject({ version: "0.170.0", loggedIn: false, models: ["gpt-6-luna", "gpt-6-sol"], message: "探测失败：app-server 没有响应" });
+  broken = false;
+  await sc.run("user", { type: "settings.update", payload: { patch: { codex: { binary: null } } } });
+  await sc.settle();
+  expect(notes(sc, "codex_login_required")).toHaveLength(1);
+  expect(notes(sc, "driver_version")).toHaveLength(1);
+});

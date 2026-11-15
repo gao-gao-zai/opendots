@@ -43,14 +43,14 @@ function pickCodex(c: CodexStatusInput): Partial<SystemStatus["codex"]> {
   return out;
 }
 
-/**
- * 探测结果引起的通知（4.4）：从"已登录或未知"变成"没登录"时发一次 codex_login_required，一直没登录不重复发；
- * 读到的版本和测试过的不同，每个版本发一次 driver_version（中间读不到版本、改回来也不再发）。
- */
 function driverVersionTitle(version: string): string {
   return `Codex 版本 ${version}`;
 }
 
+/**
+ * 探测结果引起的通知（4.4）：从"已登录或未知"变成"没登录"时发一次 codex_login_required，一直没登录不重复发；
+ * 读到的版本和测试过的不同，每个版本发一次 driver_version（中间读不到版本、改回来也不再发）。
+ */
 function probeNotifications(d: Draft, prev: SystemStatus["codex"], c: CodexStatusInput): void {
   if (c.loggedIn === false && prev.loggedIn !== false) {
     notify(d, "codex_login_required", "Codex 没有登录", "请在终端里运行 codex login，登录之后新的 Agent 才能启动。");

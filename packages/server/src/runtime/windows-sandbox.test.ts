@@ -74,10 +74,9 @@ describe("createWindowsSandboxRuntime", () => {
     expect(calls).toEqual([]);
   });
 
-  it("全新安装：探测完之前没有实现（检查直接失败），选出来之后马上生效", async () => {
+  it("全新安装：选出来之后马上生效", async () => {
     const t = make();
     expect(t.rt.effective()).toBeNull();
-    expect(await t.rt.checkSandbox()).toEqual({ unavailable: NO_WINDOWS_SANDBOX });
     const sel = await t.rt.select();
     expect(sel).toMatchObject({ effective: "elevated", probeOk: true });
     expect(t.calls).toEqual(["mxc", "readiness", "prepare", "elevated"]);
@@ -146,6 +145,46 @@ describe("createWindowsSandboxRuntime", () => {
     const b = t.rt.select();
     await m.release("elevated", true);
     await b;
+    expect(await check).toEqual({ extraConfig: ['windows.sandbox="elevated"'] });
+  });
+
+  it("还没选过就要用沙箱：先自己选一次，不直接判失败（D-165）", async () => {
+    const t = make();
+    const [check, open] = await Promise.all([t.rt.checkSandbox(), t.rt.acquire()]);
+    expect(check).toEqual({ extraConfig: ['windows.sandbox="elevated"'] });
+    expect(open).toEqual({ impl: "elevated" });
+    // 两个一起等的只跑一次就绪检查（acquire 里还会补建一次文件）。
+    expect(t.calls.filter((c) => c === "mxc" || c === "elevated")).toEqual(["mxc", "elevated"]);
+  });
+
+  it("设置改了、重新探测还没开始（排在正在等 UAC 的初始化后面）：不用按旧设置选出来的实现", async () => {
+    const m = manualProbe();
+    const t = make({ probe: m.probe });
+    const first = t.rt.select();
+    await m.release("mxc", true);
+    await first;
+    expect(await t.rt.checkSandbox()).toEqual({ extraConfig: ['windows.sandbox="mxc"'] });
+    t.setMode("elevated"); // 没有 invalidate：system.probe 还在队列里
+    const check = t.rt.checkSandbox();
+    expect(await settled(check)).toBe(false);
+    await m.release("elevated", true);
+    expect(await check).toEqual({ extraConfig: ['windows.sandbox="elevated"'] });
+    // 之后排到的探测照常再选一次
+    const again = t.rt.select();
+    await m.release("elevated", true);
+    expect(await again).toMatchObject({ effective: "elevated" });
+  });
+
+  it("设置没变、初始化完成后重新探测：也回到待定，等这次选完（不按初始化之前的结果判失败）", async () => {
+    let readiness = "notConfigured";
+    const t = make({ elevatedReadiness: async () => readiness });
+    await t.rt.select();
+    expect(await t.rt.checkSandbox()).toEqual({ unavailable: NO_WINDOWS_SANDBOX });
+    readiness = "ready";
+    t.rt.invalidate();
+    const check = t.rt.checkSandbox();
+    expect(await settled(check)).toBe(false);
+    await t.rt.select();
     expect(await check).toEqual({ extraConfig: ['windows.sandbox="elevated"'] });
   });
 
