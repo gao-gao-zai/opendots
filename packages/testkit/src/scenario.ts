@@ -169,7 +169,7 @@ export class Scenario {
   }
 
   /** 让 Dot 调一次工具（先让系统停下来），返回工具结果。 */
-  async dotTool<T = Record<string, unknown>>(tool: string, args: Record<string, unknown>): Promise<T> {
+  async dotTool<T = Record<string, unknown>>(tool: string, args: Parameters<typeof fauxToolCall>[1]): Promise<T> {
     await this.settle();
     let got: T | null = null;
     this.model.script(fauxAssistantMessage(fauxToolCall(tool, args)), (ctx) => {

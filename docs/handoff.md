@@ -74,7 +74,7 @@ Claude 独立进程和 ACP 相关的验证放到里程碑 4。
 
 ### 3.5 正式写代码（第一版已完成）
 
-按 m1-spec 第 10 节的顺序做的：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成。决策函数由上下文全新的审查 Agent 做了对抗审查，找到 15 个问题，都已修好，每个都有回归测试（`packages/core/test/regress`）。
+按 m1-spec 第 10 节的顺序做的：Windows 前置验证 → 骨架和契约 → 六块并行（事件存储、Codex 适配器和进程管理器、DotRuntime、工作区和 git、网页、HTTP 层）→ 决策函数 → 集成。决策函数由上下文全新的审查 Agent 做了对抗审查，找到 15 个问题，都已修好，每个都有回归测试（`packages/core/test/regress`）。9.4 的 32 个场景都写成了场景测试（`packages/testkit/test`），真的数据库、执行器、git、进程管理器、MCP 服务和 DotRuntime，只换掉 Codex 和 Dot 的模型；项目检查和初始化在真的 `codex sandbox` 里跑。场景测试又找到 11 个问题，已修好，见 `docs/m1-impl-notes.md` 第 4 节。
 
 **怎么跑：**
 

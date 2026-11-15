@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 场景 26（9.4，D-150）：并发名额已满、写锁被占时排队，释放后按先来先到启动；
+// idle 的 Agent 不占名额；空闲 10 分钟后进程关闭，再发消息时先恢复会话（thread/resume）再开新一轮。
+import { afterEach, expect, test } from "vitest";
+import type { Workspace } from "@opendots/contracts";
+import { Scenario, type TurnScript } from "../src/index.ts";
+
+let s: Scenario | null = null;
+afterEach(async () => {
+  await s?.close();
+  s = null;
+});
+
+const HOLD = "[hold]";
+
+/** brief 里带 [hold] 的那一轮不结束（Agent 一直 running），由测试用 finish() 结束；其余的轮次直接交汇报结束。 */
+const script: TurnScript = async (sess, turn) => {
+  sess.message(`收到：${turn.text.slice(0, 20)}`);
+  if (turn.text.includes(HOLD)) return;
+  await sess.submitReport({ status: "done", summary: `做完了：${turn.text.slice(0, 20)}` });
+  sess.endTurn("completed");
+};
+
+async function setup(): Promise<{ sc: Scenario; ws: Workspace }> {
+  s = await Scenario.create({ script });
+  const sc = s;
+  const r = await sc.dotTool<{ workspaceId: string }>("workspace_request", { projectId: sc.projectId, kind: "worktree", shortName: "pool" });
+  await sc.until("worktree 建好", () => sc.get("workspaces", r.workspaceId).status === "ready");
+  return { sc, ws: sc.get("workspaces", r.workspaceId) };
+}
+
+async function spawn(sc: Scenario, ws: Workspace, title: string, preset: "read_only" | "workspace_write", hold = true): Promise<string> {
+  const r = await sc.dotTool<{ agentId: string }>("agent_spawn", {
+    title,
+    brief: `${title}${hold ? ` ${HOLD}` : ""}。完成后用 submit_report 汇报。`,
+    workspaceId: ws.id,
+    preset,
+  });
+  return r.agentId;
+}
+
+/** 结束一个被 hold 住的轮次：交汇报、结束这一轮，等收尾完。 */
+async function finish(sc: Scenario, agentId: string): Promise<void> {
+  const sess = sc.codex.session(agentId);
+  if (!sess) throw new Error(`${agentId} 没有会话`);
+  await sess.submitReport({ status: "done", summary: "做完了" });
+  sess.endTurn("completed");
+  await sc.until(`${agentId} 这一轮收尾完`, () => sc.get("agents", agentId).status === "completed");
+}
+
+const status = (sc: Scenario, id: string) => sc.get("agents", id).status;
+const reason = (sc: Scenario, id: string) => sc.get("agents", id).queuedReason;
+
+test("场景 26：名额满了排队，释放后按先来先到启动；跑完一轮的 Agent 不占名额", async () => {
+  const { sc, ws } = await setup();
+  await sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+
+  // 只读的 Agent 不抢写锁，只受名额限制。
+  const a = await spawn(sc, ws, "甲", "read_only");
+  const b = await spawn(sc, ws, "乙", "read_only");
+  await sc.until("甲乙都在跑", () => status(sc, a) === "running" && status(sc, b) === "running");
+  const c = await spawn(sc, ws, "丙", "read_only");
+  const d = await spawn(sc, ws, "丁", "read_only");
+  expect([status(sc, c), reason(sc, c)]).toEqual(["queued", "concurrency"]);
+  expect([status(sc, d), reason(sc, d)]).toEqual(["queued", "concurrency"]);
+  expect(sc.codex.sessions.map((x) => x.input.agentId)).toEqual([a, b]);
+
+  // 甲跑完这一轮：进程还在（sessionLoaded），但不占名额，先来的丙启动，丁接着等。
+  await finish(sc, a);
+  expect(sc.get("agents", a).sessionLoaded).toBe(true);
+  await sc.until("丙启动", () => status(sc, c) === "running");
+  expect([status(sc, d), reason(sc, d)]).toEqual(["queued", "concurrency"]);
+
+  // 乙跑完：丁启动。
+  await finish(sc, b);
+  await sc.until("丁启动", () => status(sc, d) === "running");
+  expect(sc.codex.sessions.map((x) => x.input.agentId)).toEqual([a, b, c, d]);
+  await finish(sc, c);
+  await finish(sc, d);
+  // 任何时候在跑的都不超过 2 个。
+  expect(maxRunning(sc)).toBe(2);
+});
+
+test("场景 26：写锁被占时排队；只读的不受写锁限制；写锁释放后按先来先到", async () => {
+  const { sc, ws } = await setup();
+  const w1 = await spawn(sc, ws, "写一", "workspace_write");
+  await sc.until("写一在跑", () => status(sc, w1) === "running");
+  const w2 = await spawn(sc, ws, "写二", "workspace_write");
+  const w3 = await spawn(sc, ws, "写三", "workspace_write");
+  const r = await spawn(sc, ws, "只读", "read_only");
+  expect([status(sc, w2), reason(sc, w2)]).toEqual(["queued", "write_lock"]);
+  expect([status(sc, w3), reason(sc, w3)]).toEqual(["queued", "write_lock"]);
+  await sc.until("只读的直接启动", () => status(sc, r) === "running");
+
+  // 写一结束：写二（先来的）拿到写锁，写三接着等。
+  await finish(sc, w1);
+  await sc.until("写二启动", () => status(sc, w2) === "running");
+  expect([status(sc, w3), reason(sc, w3)]).toEqual(["queued", "write_lock"]);
+  await finish(sc, w2);
+  await sc.until("写三启动", () => status(sc, w3) === "running");
+  await finish(sc, w3);
+  await finish(sc, r);
+});
+
+test("场景 26：空闲 10 分钟后进程关闭；再发消息时先恢复同一个会话，再开新一轮", async () => {
+  const { sc, ws } = await setup();
+  const a = await spawn(sc, ws, "空闲的", "workspace_write", false);
+  await sc.until("这一轮结束", () => status(sc, a) === "completed");
+  const first = sc.codex.session(a)!;
+  const proc = sc.one("processes", { agentId: a, status: "running" });
+
+  // 9 分钟：还不关。
+  await step(sc, 9 * 60_000);
+  expect(sc.get("agents", a).sessionLoaded).toBe(true);
+  expect(sc.get("processes", proc.id).status).toBe("running");
+  // 过了 10 分钟：关闭进程，Agent 仍是 completed，下次要先恢复会话。
+  await step(sc, 2 * 60_000);
+  await sc.until("进程关闭", () => !sc.get("agents", a).sessionLoaded && sc.get("processes", proc.id).status === "exited");
+  expect(status(sc, a)).toBe("completed");
+  expect(sc.get("processes", proc.id).terminateReason).toBe("idle_close");
+
+  // 你给它发消息：先 thread/resume 同一个会话，再开新一轮。
+  await sc.run("user", { type: "agent.message.send", payload: { agentId: a, text: "再看一眼 README", mode: "queue", from: "user" } });
+  await sc.until("第二轮结束", () => sc.find("agentTurns", { agentId: a, status: "completed" }).length === 2);
+  const sessions = sc.codex.sessions.filter((x) => x.input.agentId === a);
+  expect(sessions).toHaveLength(2);
+  expect(sessions[1]!.input.resume).toEqual({ nativeThreadId: first.nativeThreadId });
+  expect(sessions[1]!.nativeThreadId).toBe(first.nativeThreadId);
+  expect(sessions[1]!.turns.map((t) => t.text).join("\n")).toContain("再看一眼 README");
+  expect(sc.get("agents", a).generation).toBe(first.input.generation + 1);
+});
+
+/** 看门狗每 30 秒看一次：按看门狗的间隔一步一步推进时间（一次推很久只会触发一次检查）。 */
+async function step(sc: Scenario, ms: number): Promise<void> {
+  for (let t = 0; t < ms; t += 30_000) await sc.advance(Math.min(30_000, ms - t));
+}
+
+/** 从事件里还原：同一时刻最多有几个 Agent 占着名额。 */
+function maxRunning(sc: Scenario): number {
+  const cur = new Map<string, string>();
+  let max = 0;
+  for (const e of sc.events("agent.updated")) {
+    const p = e.payload as { id: string; status: string };
+    cur.set(p.id, p.status);
+    const n = [...cur.values()].filter((x) => ["starting", "running", "waiting", "finishing", "stopping"].includes(x)).length;
+    if (n > max) max = n;
+  }
+  return max;
+}

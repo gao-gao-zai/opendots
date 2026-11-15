@@ -60,3 +60,8 @@
 - `packages/core/src/testing.ts` 的 `CoreSim`：内存读模型 + 固定时钟 + 确定性编号，跑命令序列、模拟执行器的结果和适配器事件。core 的状态机测试和 testkit 的场景测试都用它。
 - `packages/core/test/regress/`：对抗审查找到的问题，每个一条回归测试（编号 B1–B15）。
 - `packages/testkit`：场景测试（9.4）。`Scenario` 起一个完整的 OpenDots（临时数据目录、真的数据库、总线、执行器、git、进程管理器、MCP 服务、DotRuntime），只换掉 Codex 适配器（`FakeCodex`，进程照样经进程管理器启动、汇报照样走真的 MCP 服务）和 Dot 的模型（pi 的 faux provider）。`settle()` 等总线、执行器、Dot、假 Codex 的脚本都停下来、并且连续两遍没有新事件；时钟默认是手动推进的 `ManualClock`，看门狗、额度定时器、插话合并窗口都只在 `advance()` 时触发，测试里没有 sleep。项目检查用真的 `codex sandbox`（不调模型）。
+- **场景覆盖**：9.4 的 32 个场景都有测试（`packages/testkit/test/sNN-*.test.ts`，一个场景可能拆成几个文件）。有两处只覆盖了一部分：
+  - 场景 22（不认识的服务端请求）：`FakeCodex` 换掉了整个 Codex 适配器，测试里把真适配器的翻译结果经 `sess.emit` 接进来，没有走真的 app-server 进程。适配器本身的处理由 `packages/adapter-codex` 的回放测试覆盖。
+  - 场景 23（恢复会话时的保护）：同样只能检查平台交给适配器的 `OpenSessionInput`，再用适配器的 `buildThreadResumeParams` 算出请求参数来核对，没有看到真的 `thread/resume` 报文。
+- **场景测试找到并修好的问题**：审批提醒只提醒一次（5.6）；停止时没有先 `interrupt()`（4.5 第 2 步）；被结束的检查留下的文件进了停止时的检查点提交（4.5 第 4 步）；检查产物清单从不清理（6.4）；合并树和检查通过的树相同也不跳过检查（6.6 第 2 步）；崩溃后重放的检查点提交丢了提交号（5.5）；平台拼的 source=user 条目里引用的 Agent 原文没转义（3.3）；另存的长输出、汇报全文、检查输出没脱敏，清除泄露后 WAL 里还留着旧字节（D-134）；Windows 上不联网的 Agent 缺 D-167 的系统变量；全新安装第一次启动也发"已重启"通知。
+- **外壳的已知限制**（以后补）：没有"卡住某个动作、某条命令、某个 Dot 事件"的钩子，重启测试只能替换实例方法来制造崩溃点；`settle()` 在有动作故意一直跑、或者 Dot 的模型请求被卡住时会一直等，这时用 `waitFor()`；看门狗跑完一次才排下一次，`advance()` 一次推很久只触发一次检查，要按 30 秒一步推进；`restart()` 不转交 `app`、`http` 选项。
