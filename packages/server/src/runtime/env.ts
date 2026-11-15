@@ -2,6 +2,7 @@
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
 import { join } from "node:path";
 import type { Paths } from "../types.ts";
+import { legacyMasterKeyFile } from "./master-key.ts";
 import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
 
 /**
@@ -26,7 +27,7 @@ export function agentEnvFrom(
 }
 
 /**
- * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件、~/.ssh、Codex 的登录凭据、其他 CLI 的凭据。
+ * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据、其他 CLI 的凭据。
  * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。
  */
 export function denyReadPaths(input: { paths: Paths; home: string; codexHome: string | null }): string[] {
@@ -39,6 +40,7 @@ export function denyReadPaths(input: { paths: Paths; home: string; codexHome: st
     `${p.dbFile}-wal`,
     `${p.dbFile}-shm`,
     p.masterKeyFile,
+    legacyMasterKeyFile(p.dataDir),
     p.outputsDir,
     p.reportsDir,
     p.logsDir,

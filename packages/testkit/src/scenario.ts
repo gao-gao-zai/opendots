@@ -79,6 +79,11 @@ export function makeRepo(dir: string, files: Record<string, string> = { "README.
   return dir;
 }
 
+/** 场景的主密钥文件：<临时根目录>/keys/master.key，和数据目录（<临时根目录>/data）分开。 */
+export function scenarioMasterKeyFile(root: string): string {
+  return join(root, "keys", "master.key");
+}
+
 export class ScenarioError extends Error {}
 
 export class Scenario {
@@ -117,6 +122,8 @@ export class Scenario {
     let codex: FakeCodex | null = null;
     const app = createOpenDots({
       dataDir,
+      // 主密钥放在数据目录外面的临时位置（D-78 第 2 点），绝不碰真的 ~/.config；重启时 root 不变，主密钥也不变。
+      masterKeyFile: scenarioMasterKeyFile(root),
       port: opts.http ? 0 : null,
       hostEnv: testHostEnv(),
       logger: testLogger(),

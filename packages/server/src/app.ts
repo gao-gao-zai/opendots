@@ -34,6 +34,7 @@ import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart } from "./runtime/tmp.ts";
+import { prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
@@ -41,6 +42,8 @@ export const VERSION = "0.1.0";
 
 export interface OpenDotsOptions {
   dataDir: string;
+  /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile()，测试用临时路径。 */
+  masterKeyFile: string;
   /** HTTP 端口；0 表示随便找一个空闲的。不给就不起 HTTP。 */
   port?: number | null;
   clock?: Clock;
@@ -105,8 +108,9 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   const hostEnv = opts.hostEnv ?? process.env;
   const logger = opts.logger ?? consoleLogger;
   const randomBytes = opts.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
-  const paths = resolvePaths(opts.dataDir);
+  const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
   ensurePaths(paths);
+  prepareMasterKeyFile(paths, logger);
   const idGen = createIdGen(clock);
   const startedAt = clock.now();
 

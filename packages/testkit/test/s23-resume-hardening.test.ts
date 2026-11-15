@@ -119,10 +119,10 @@ function expectHardened(input: OpenSessionInput, sc: Scenario): void {
   expect(input.env).toEqual({ HTTP_PROXY: PROXY, HTTPS_PROXY: PROXY, NO_PROXY: "localhost,127.0.0.1" });
   expect(JSON.stringify(input)).not.toContain(SECRET);
   expect(JSON.stringify(input)).not.toContain(GH_SECRET);
-  // 拒绝读取（D-134 第 3 点）
+  // 拒绝读取（D-134 第 3 点）：主密钥的新位置（数据目录外面）和数据目录里的旧位置都挡住
   const home = homedir();
   expect(input.denyRead).toEqual(
-    expect.arrayContaining([join(home, ".ssh"), join(home, ".codex", "auth.json"), join(sc.dataDir, "opendots.db"), join(sc.dataDir, "master.key")]),
+    expect.arrayContaining([join(home, ".ssh"), join(home, ".codex", "auth.json"), join(sc.dataDir, "opendots.db"), sc.app.paths.masterKeyFile, join(sc.dataDir, "master.key")]),
   );
   // 平台附加的汇报要求走 developerInstructions（D-162 第 2 点）
   expect(input.developerInstructions).toContain("submit_report");
