@@ -6,6 +6,7 @@ import path from "node:path";
 import type { EffectResultOf } from "@opendots/contracts";
 import type { Git, GitRepo } from "./git.ts";
 import { DIFF_SAFE } from "./git.ts";
+import { clearPlatformIndexLock } from "./locks.ts";
 import { gitStatus, splitZ } from "./status.ts";
 
 export type CheckpointMarker = "turn" | "stop";
@@ -67,6 +68,8 @@ export async function checkpointCommit(input: CheckpointInput): Promise<Checkpoi
     return { commit: null, skipped: "already_committed", head, ...empty };
   }
 
+  // 重放之前：平台上次被结束的 git 留下的 index.lock 先删掉（6.7）；不是平台的锁不碰，下面的 git add 会照常报错。
+  await clearPlatformIndexLock(repo);
   const entries = await gitStatus(repo);
   const limit = input.maxNewFileMB * 1024 * 1024;
   const excludedArtifacts: string[] = [];

@@ -27,6 +27,7 @@ import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
 import { pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
 import { agentTmpDir, removeDir } from "../runtime/tmp.ts";
+import { isPlatformWorktreeDir } from "../runtime/stale-locks.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
 export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "signal">;
@@ -233,6 +234,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
           oldTarget: need(m.oldTarget, "目标分支的旧值 "),
           checkedOutAt: m.checkedOutAt,
           isWriteLockFree,
+          isPlatformDir: (dir) => isPlatformWorktreeDir(paths.worktreesDir, dir),
         }),
       );
     },

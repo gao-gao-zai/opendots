@@ -177,6 +177,7 @@ describe("git 加固（6.7）", () => {
       "GIT_CEILING_DIRECTORIES",
       "GIT_CONFIG_NOSYSTEM",
       "GIT_EDITOR",
+      "GIT_OPTIONAL_LOCKS",
       "GIT_PAGER",
       "GIT_SEQUENCE_EDITOR",
       "GIT_TERMINAL_PROMPT",
