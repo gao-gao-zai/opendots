@@ -35,6 +35,9 @@ import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./wa
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart } from "./runtime/tmp.ts";
 import { resolveDotModel } from "./runtime/models.ts";
+import { redactingLogger } from "./runtime/file-logger.ts";
+import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
+import { StartupCheckError, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
 export const VERSION = "0.1.0";
@@ -67,6 +70,8 @@ export interface OpenDotsOptions {
   randomBytes?: (n: number) => Uint8Array;
   /** 检查命令用的 codex（`codex sandbox`）；默认 settings.codex.binary 或 PATH 里的 codex。 */
   codexBinary?: string;
+  /** 启动自检用的事实（测试里假装别的 Node 版本）；默认取本进程的。 */
+  selfCheck?: { nodeVersion?: string };
 }
 
 export interface OpenDots {
@@ -99,14 +104,30 @@ export interface OpenDots {
   systemInfo(): Promise<SystemInfo>;
 }
 
+/**
+ * 组装服务。第一件事是拿数据目录的实例锁（单实例保护）：在打开数据库、清理残留进程之前，
+ * 已经有实例在用这个数据目录时直接抛 InstanceLockedError，什么都不动。锁在 stop() 时释放。
+ */
 export function createOpenDots(opts: OpenDotsOptions): OpenDots {
+  const paths = resolvePaths(opts.dataDir);
+  ensurePaths(paths);
+  const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
+  try {
+    return buildOpenDots(opts, paths, lock);
+  } catch (e) {
+    lock.release();
+    throw e;
+  }
+}
+
+function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock): OpenDots {
   const clock = opts.clock ?? systemClock;
   const platform = opts.platform ?? process.platform;
   const hostEnv = opts.hostEnv ?? process.env;
-  const logger = opts.logger ?? consoleLogger;
+  // 所有日志先脱敏（D-134）：密钥值换成占位符，再交给控制台或日志文件。
+  let vaultRef: FileSecretVault | null = null;
+  const logger = redactingLogger(opts.logger ?? consoleLogger, (t) => (vaultRef ? vaultRef.redactText(t) : t));
   const randomBytes = opts.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
-  const paths = resolvePaths(opts.dataDir);
-  ensurePaths(paths);
   const idGen = createIdGen(clock);
   const startedAt = clock.now();
 
@@ -120,7 +141,6 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
 
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
   let executorRef: EffectExecutor | null = null;
-  let vaultRef: FileSecretVault | null = null;
   const bus = new CommandBus({
     db,
     store,
@@ -259,16 +279,22 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   const watchdog = opts.watchdog === false ? null : new Watchdog({ store, sink: bus, clock, activity, settings, ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
   const offs: (() => void)[] = [];
 
-  const systemInfo = async (): Promise<SystemInfo> => {
-    let gitVersion: string | null = null;
-    let gitOk = false;
+  const nodeVersion = opts.selfCheck?.nodeVersion ?? process.versions.node;
+  const checkGit = async (): Promise<{ ok: boolean; message: string }> => {
     try {
-      const v = await git.requireGit238();
-      gitVersion = v.raw;
-      gitOk = true;
+      return { ok: true, message: (await git.requireGit238()).raw };
     } catch (e) {
-      gitVersion = (e as Error).message;
+      return { ok: false, message: (e as Error).message };
     }
+  };
+  /** 启动自检（D-112、6.1）：Node、FTS5、git 有一项不满足就不启动。 */
+  const selfCheck = async () => {
+    const problems = startupProblems({ nodeVersion, fts5: fts5Available(db), git: await checkGit() });
+    if (problems.length > 0) throw new StartupCheckError(problems);
+  };
+
+  const systemInfo = async (): Promise<SystemInfo> => {
+    const g = await checkGit();
     const sys = store.system();
     const s = settings();
     return {
@@ -276,9 +302,9 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       dataDir: paths.dataDir,
       platform,
       checks: {
-        node: { version: process.versions.node, ok: Number(process.versions.node.split(".")[0]) >= 24 },
+        node: { version: nodeVersion, ok: nodeVersionOk(nodeVersion) },
         sqlite: { version: sqliteVersion(db), fts5: fts5Available(db) },
-        git: { version: gitVersion, ok: gitOk },
+        git: { version: g.message, ok: g.ok },
       },
       codex: {
         version: sys?.codex.version ?? null,
@@ -314,6 +340,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
     pairing: null,
 
     async start() {
+      // 0. 启动自检，不通过就不动任何东西（实例锁在 createOpenDots 里已经拿到）。
+      await selfCheck();
       const firstStart = store.lastSequence() === 0;
       // 1. 清理残留进程（5.8 第 1 步），完成前不启动任何 Agent。
       const leftovers = store.find("processes", { status: "running" });
@@ -383,6 +411,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
         await dots.stop().catch(() => {});
         await mcp.stop().catch(() => {});
         db.close();
+        // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
+        lock.release();
         return;
       }
       // 正常关闭：不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑），再关数据库。
@@ -394,8 +424,12 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       await processes.cleanupPlatformContainer().catch(() => {});
       await processes.releaseInstance?.().catch(() => {});
       await mcp.stop().catch(() => {});
-      await bus.idle();
-      db.close();
+      try {
+        await bus.idle();
+        db.close();
+      } finally {
+        lock.release();
+      }
     },
 
     submit: (cmd) => bus.submit(cmd),

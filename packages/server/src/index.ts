@@ -6,3 +6,7 @@ export type { Clock, Paths } from "./types.ts";
 export { codexBaseEnv } from "./runtime/env.ts";
 export type { Scheduler } from "./executor/index.ts";
 export type { PlatformProcessManager, ProcessManagerDeps } from "./process/index.ts";
+export { createProcessManager } from "./process/index.ts";
+export { createFileLogger, type FileLogger, type FileLoggerOptions } from "./runtime/file-logger.ts";
+export { InstanceLockedError, acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
+export { StartupCheckError } from "./runtime/self-check.ts";
