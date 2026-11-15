@@ -106,7 +106,7 @@ error ──你点重试──▶ idle
 
 从 `paused`、`error` 回到 `idle` 时，每批的调用计数清零（3.7），再和重建时一样判断一次（3.10 第 4、5 步）：最后一条是你的消息或工具结果，或者还有 `pending` 的投递，就立刻开始新的一轮（只有 `held` 的中间消息时不开，3.2）。`paused`、`error`、`context_full` 期间，投递照常写进数据库，只是不送进去。
 
-**任务单**：照 design.md 6.4，状态是"已提交 / 进行中 / 需要补充信息 / 完成 / 部分完成 / 失败 / 已取消 / 已拒绝"。来源为你的任务单由 Dot 用 `work_order_open` 登记，直接进入"进行中"。Dot 用 `work_order_update` 把它转为"需要补充信息"、转回"进行中"，或者交回结果。只有你能取消任务单。任务单进入任何结束状态（完成、部分完成、失败、已取消、已拒绝）时，决策函数一次性处理它当时名下的 Agent（D-49），给每个都记上"待归档"（快照里的 `archivePending`）：还在跑的（`starting`、`running`、`waiting`、`finishing`）照 4.5 停止；`limited` 的照下面停止 `limited` 的规则停止，所以不会再被续跑；`queued` 的直接停止。带"待归档"的 Agent 一旦到了 `idle`、`completed`、`interrupted`、`failed`、`stopped` 之一，就转为 `archived` 并清掉这个标记；进程还在的先关掉（`process.terminate`，原因"归档"）。`stopping` 的（包括停止超时的）等确认停下后再归档。你重新打开的 Agent 不带这个标记，不会再被归档。
+**任务单**：照 design.md 6.4，状态是"已提交 / 进行中 / 需要补充信息 / 完成 / 部分完成 / 失败 / 已取消 / 已拒绝"。来源为你的任务单由 Dot 用 `work_order_open` 登记，直接进入"进行中"。Dot 用 `work_order_update` 把它转为"需要补充信息"、转回"进行中"，或者交回结果。只有你能取消任务单。任务单进入任何结束状态（完成、部分完成、失败、已取消、已拒绝）时，决策函数一次性处理它当时名下的 Agent（D-49），给每个都记上"待归档"（快照里的 `archivePending`）：还在跑的（`starting`、`running`、`waiting`、`finishing`）照 4.5 停止；`limited` 的照下面停止 `limited` 的规则停止，所以不会再被续跑；`queued` 的直接停止。带"待归档"的 Agent 一旦到了 `idle`、`completed`、`interrupted`、`failed`、`stopped` 之一，就转为 `archived` 并清掉这个标记；同时发出 `process.terminate`（原因"归档"），进程还在的借此关掉，没有进程时这一步只删掉它的私有临时目录（D-170）。`stopping` 的（包括停止超时的）等确认停下后再归档。你重新打开的 Agent 不带这个标记，不会再被归档。
 
 **工作区**
 
@@ -562,13 +562,14 @@ Windows 上已验证：Codex 沙箱自己的 Job 嵌套在我们的 Job 里，�
 | 预设 | 怎么下发 | `approvalPolicy` | 用途 |
 | --- | --- | --- | --- |
 | 只读 `read_only` | 权限配置：继承 `:read-only`，加上拒绝读取 | `never` | 读代码、做规划（D-130） |
-| 工作区可写 `workspace_write` | 权限配置：继承 `:workspace`，加上拒绝读取；联网由 `permissions.<名字>.network.enabled` 决定，默认 false | `on-request` | 日常改代码 |
+| 工作区可写 `workspace_write` | 权限配置：继承 `:workspace`，加上拒绝读取和 `":slash_tmp" = "read"`（D-170）；联网由 `permissions.<名字>.network.enabled` 决定，默认 false | `on-request` | 日常改代码 |
 | 完全访问 `full_access` | `sandbox: danger-full-access`（权限配置不能继承它）。**做不到拒绝读取**，能读到你所有的文件，包括 `~/.ssh`，网页上写明 | `never` | 需要改工作区以外的东西时 |
 
 - Dot 的权限上限是三个预设之一。派活时选的预设不能超过上限，超出的请求，决策函数直接拒绝。
 - 派"完全访问"，或打开联网开关时，即使没超过上限，也先进你的收件箱等批准（D-135）。批准页面写明这个预设的实际含义。
 - 所有预设都设 `approvalsReviewer: "user"`；OpenDots 自己的 MCP 工具免审批（4.7，D-159）。
 - 所有预设下，Agent 都不需要写 `.git`：提交和合并由平台做（6.2、6.6）。
+- **临时目录（D-170）：** `:workspace` 默认能写整个 `/tmp` 和 `$TMPDIR`，工作区可写的配置把 `/tmp` 改为只读。每个工作区可写的 Agent 有一个私有临时目录 `<数据目录>/tmp/agents/<名字>`，作为 app-server 进程的 `TMPDIR`（`:tmpdir` 保持可写），Agent 执行的命令看到的也是它；Agent 归档时删掉（归档那一步的时候被你重新打开了的不删），重新打开时重建。名字取 Agent 编号的 sha256 前 12 个十六进制字符：很多工具在 `$TMPDIR` 下建 Unix 套接字，路径不能超过 108 字节（比如 Chromium 的 SingletonSocket），完整编号太长。打开会话时核对响应里 `workspaceWrite` 的 `excludeSlashTmp` 为 true。只读、完全访问不变；Windows 先不变。
 - 如果权限配置在 app-server 里不生效（第 11 节），退回到 `sandbox` 参数：`read-only` 和 `workspace-write`，联网用 `config.sandbox_workspace_write.network_access`，拒绝读取改用专用 `CODEX_HOME`，保护范围变小，网页上明确提示（4.4）。Windows 的 elevated 下专用 `CODEX_HOME` 不可行（D-166），只能用 mxc。
 - 字段的取值以生成的类型为准，实际行为在第 11 节验证。
 
@@ -1069,7 +1070,8 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 - 命令由你在网页上添加；先是"提议"状态，你在收件箱里批准后才生效。命令改动后要重新批准。
 - **检查等于执行不可信代码。** 命令实际执行的是 Agent 能改的文件，所以在沙箱里跑：用 `codex sandbox -P <权限配置>`，预设不比交回汇报的那个 Agent 宽，默认断网；环境变量只带最少的那些，不注入任何密钥。本机实测 `codex sandbox` 可以当执行器用：退出码原样传出，权限配置里的拒绝读取规则生效。
 - **检查产物：** 跑之前记下工作区里现有的未跟踪文件；跑完后新出现的，算作检查产物：不进检查点提交，不算越界，在投递里提醒 Dot 把它们加进 `.gitignore`（D-158）。产物清单记在工作区的快照里，跨轮次保留：检查点提交在项目检查之前，这一次的产物要到之后的提交才排除。文件被删掉或被加进 `.gitignore` 后，从清单里移除。
-- 检查的进程挂在这个 Agent 名下（4.5），停止 Agent 时一起结束。检查期间 Agent 处在 `finishing`，写锁照常持有。
+- 检查的进程挂在这个 Agent 名下（4.5），停止 Agent 时一起结束：记录上属于这次检查运行（`owner_kind = 'check_run'`），带着 Agent 编号，所以检查进程退出不算 Agent 自己的进程退出（4.8）。检查期间 Agent 处在 `finishing`，写锁照常持有。
+- 临时目录（D-170）：检查和初始化的权限配置同样把 `/tmp` 改为只读；每条命令一个私有临时目录 `<数据目录>/tmp/runs/<名字>`（名字取"<运行编号>#<序号>"的 sha256 前 12 个十六进制字符，理由同 4.6），作为 `codex sandbox` 进程的 `TMPDIR`，跑完就删。启动时清掉 `tmp/runs/` 的残留，以及已归档、找不到的 Agent 的临时目录；命令把目录改成只读的，删之前先改回可写（不跟随符号链接），一项删不掉只记警告，不影响别的。
 - 结果：通过/失败/超时、退出码、耗时、输出的最后约 50 行作为摘要，完整输出存成文件。
 
 ### 6.5 `workspace_read`

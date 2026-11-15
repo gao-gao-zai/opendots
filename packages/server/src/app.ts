@@ -33,6 +33,7 @@ import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/i
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
+import { agentTmpDir, cleanupTmpOnStart } from "./runtime/tmp.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
@@ -186,6 +187,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       processes,
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
+      agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       redactText: (t) => vault.redactText(t),
       headCommit: async (cwd) => {
         try {
@@ -328,6 +330,12 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
         body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned, firstStart } },
       });
       if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
+      // 私有临时目录的残留（D-170）：检查的全删；Agent 的只留还没归档的。
+      await cleanupTmpOnStart(
+        paths.tmpDir,
+        store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
+        (dir, e) => logger.warn("清理临时目录失败", { dir, error: String(e) }),
+      ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
       // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
       mcpUrl = (await mcp.start()).url;
       await dots.start();

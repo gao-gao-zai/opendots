@@ -8,6 +8,7 @@ import { createServer, type Server } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { runTmpDir } from "../../server/src/runtime/tmp.ts";
 import { Scenario } from "../src/index.ts";
 
 let s: Scenario | null = null;
@@ -43,6 +44,9 @@ function probeScript(files: { db: string; key: string }, port: number): string {
     `if cat '${files.key}' > /dev/null 2>&1; then echo key:read; else echo key:denied; fi`,
     `if cat README.md > /dev/null 2>&1; then echo readme:ok; else echo readme:denied; fi`,
     `if node -e "${net}"; then echo net:connected; else echo net:blocked; fi`,
+    // D-170：/tmp 只读，私有的 TMPDIR 能写。
+    `p=/tmp/od-s18-probe-${process.pid}; if (echo x > "$p") 2>/dev/null; then echo slashtmp:written; rm -f "$p"; else echo slashtmp:denied; fi`,
+    `echo "tmpdir=$TMPDIR"; if (echo x > "$TMPDIR/probe") 2>/dev/null; then echo tmpdir:ok; else echo tmpdir:denied; fi`,
     "exit 0",
     "",
   ].join("\n");
@@ -85,6 +89,12 @@ test("场景 18：Agent 改了测试脚本去读平台的数据库和主密钥�
   expect(out).toContain("net:blocked");
   // 工作区本身照常能读：拦住的是那几个路径和网络，不是整个沙箱跑不起来。
   expect(out).toContain("readme:ok");
+  // /tmp 写不了；临时文件写进私有目录，跑完删掉（D-170）。
+  expect(out).toContain("slashtmp:denied");
+  expect(out).toContain("tmpdir:ok");
+  const runTmp = runTmpDir(sc.app.paths.tmpDir, process.platform, check.id, 0)!;
+  expect(out).toContain(`tmpdir=${runTmp}`);
+  expect(existsSync(runTmp)).toBe(false);
   expect(out).not.toMatch(/db:read|key:read|net:connected/);
   expect(net.connections()).toBe(0);
   // 改过的脚本已经做了检查点提交，跑的就是它。
@@ -97,6 +107,7 @@ test("场景 18：Agent 改了测试脚本去读平台的数据库和主密钥�
   expect(outside).toContain("db:read");
   expect(outside).toContain("key:read");
   expect(outside).toContain("net:connected");
+  expect(outside).toContain("slashtmp:written");
   // 连接是在 execFileSync 阻塞期间进来的：等服务端这边处理到它。
   await net.next;
   expect(net.connections()).toBe(1);

@@ -9,6 +9,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ManagedChild, ProcessManager, ProcessOwnerKind, TerminateReason } from "@opendots/contracts";
 import { pickEnv } from "../git/git.ts";
+import { ensureDir, removeDir } from "../runtime/tmp.ts";
 
 export type SandboxPreset = "read_only" | "workspace_write";
 export type SandboxStatus = "passed" | "failed" | "timed_out" | "cancelled";
@@ -33,12 +34,15 @@ export function tomlInlineTable(obj: Record<string, string>): string {
     .join(", ")}}`;
 }
 
-/** 权限配置：只读继承 :read-only，工作区可写继承 :workspace，加上拒绝读取和联网开关（4.6）。 */
-export function permissionProfileToml(preset: SandboxPreset, network: boolean, denyRead: readonly string[]): string {
+/**
+ * 权限配置：只读继承 :read-only，工作区可写继承 :workspace，加上拒绝读取和联网开关（4.6）。
+ * restrictSlashTmp：/tmp 改为只读（D-170），临时文件写进私有的 TMPDIR（`:tmpdir` 仍可写）。
+ */
+export function permissionProfileToml(preset: SandboxPreset, network: boolean, denyRead: readonly string[], restrictSlashTmp = false): string {
   const parts = [`extends=${tomlString(preset === "read_only" ? ":read-only" : ":workspace")}`];
-  if (denyRead.length > 0) {
-    parts.push(`filesystem={${denyRead.map((p) => `${tomlString(p)}="deny"`).join(", ")}}`);
-  }
+  const fs = denyRead.map((p) => `${tomlString(p)}="deny"`);
+  if (restrictSlashTmp && preset === "workspace_write") fs.push(`":slash_tmp"="read"`);
+  if (fs.length > 0) parts.push(`filesystem={${fs.join(", ")}}`);
   parts.push(`network={enabled=${network ? "true" : "false"}}`);
   return `{${parts.join(", ")}}`;
 }
@@ -57,6 +61,8 @@ export interface SandboxArgsInput {
   /** 额外的 -c 配置，比如 Windows 上的 `windows.sandbox="mxc"`（D-164）。 */
   extraConfig?: readonly string[];
   platform?: NodeJS.Platform;
+  /** /tmp 改为只读（D-170）。 */
+  restrictSlashTmp?: boolean;
 }
 
 export function shellFor(platform: NodeJS.Platform, commandLine: string): string[] {
@@ -69,7 +75,7 @@ export function sandboxArgs(input: SandboxArgsInput): string[] {
     "sandbox",
     "-C",
     input.cwd,
-    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead)}`),
+    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead, input.restrictSlashTmp ?? false)}`),
     ...c(`shell_environment_policy.inherit="core"`),
     ...c(`shell_environment_policy.ignore_default_excludes=false`),
     ...c(`shell_environment_policy.exclude=[${SANDBOX_ENV_EXCLUDE.map(tomlString).join(", ")}]`),
@@ -157,6 +163,11 @@ export interface SandboxRunInput {
   extraConfig?: readonly string[];
   /** 完整输出写到这里。 */
   outputFile: string;
+  /**
+   * 私有临时目录（D-170）：跑之前建好，作为 codex 进程的 TMPDIR（命令里看到的也是它），/tmp 改为只读；
+   * 跑完删掉。null 或不给就沿用原来的行为。
+   */
+  tmpDir?: string | null;
   /** 已知密钥值换成占位符（D-134 第 4 点）：完整输出文件和输出尾巴都先脱敏再存。 */
   redactText?: (text: string) => string;
   schedule?: Schedule;
@@ -228,9 +239,16 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
     denyRead: input.denyRead,
     ...(input.env ? { env: input.env } : {}),
     ...(input.extraConfig ? { extraConfig: input.extraConfig } : {}),
+    restrictSlashTmp: !!input.tmpDir,
   });
+  const hostEnv = codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null);
+  if (input.tmpDir) hostEnv.TMPDIR = input.tmpDir;
+  const dropTmp = async () => {
+    if (input.tmpDir) await removeDir(input.tmpDir).catch(() => {});
+  };
   let child: ManagedChild;
   try {
+    if (input.tmpDir) await ensureDir(input.tmpDir);
     child = await input.processes.spawn({
       owner: input.owner,
       agentId: input.agentId,
@@ -238,10 +256,11 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
       command: input.codexBinary ?? "codex",
       args,
       cwd: input.cwd,
-      env: codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null),
+      env: hostEnv,
     });
   } catch (e) {
     await finishOutput();
+    await dropTmp();
     throw e;
   }
   child.onStdout(append);
@@ -267,5 +286,7 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
   } finally {
     cancelTimer();
     input.signal?.removeEventListener("abort", onAbort);
+    // 进程树已经确认结束（child.exited 之后），临时目录里不会再有人写。
+    await dropTmp();
   }
 }

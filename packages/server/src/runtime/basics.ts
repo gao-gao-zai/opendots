@@ -58,6 +58,7 @@ export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || join(hom
     emptyHooksDir: join(dataDir, "empty-hooks"),
     masterKeyFile: join(dataDir, "master.key"),
     logsDir: join(dataDir, "logs"),
+    tmpDir: join(dataDir, "tmp"),
   };
 }
 

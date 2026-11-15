@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { ENV_EXCLUDE, buildThreadResumeParams, buildThreadStartParams } from "@opendots/adapter-codex";
 import type { AgentEvent, OpenSessionInput } from "@opendots/contracts";
+import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { ManualClock, Scenario, fauxAssistantMessage, fauxToolCall, type FakeAgentSession, type ScenarioOptions, type TurnScript } from "../src/index.ts";
 
 const MIN = 60_000;
@@ -125,6 +126,8 @@ function expectHardened(input: OpenSessionInput, sc: Scenario): void {
   );
   // 平台附加的汇报要求走 developerInstructions（D-162 第 2 点）
   expect(input.developerInstructions).toContain("submit_report");
+  // 私有临时目录：每代都是同一个（D-170）
+  expect(input.tmpDir).toBe(agentTmpDir(join(sc.dataDir, "tmp"), process.platform, input.agentId, "workspace_write"));
   // MCP 注入（4.7）
   expect(input.mcpServers).toHaveLength(1);
   expect(input.mcpServers[0]!.name).toBe("opendots");
@@ -144,7 +147,12 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
   // 权限配置不能和 sandbox 参数同时用（4.4）
   expect((p as { sandbox?: unknown }).sandbox ?? null).toBeNull();
   const config = p.config as Record<string, any>;
-  expect(config.shell_environment_policy).toEqual({ inherit: "core", ignore_default_excludes: false, exclude: [...ENV_EXCLUDE], set: input.env });
+  expect(config.shell_environment_policy).toEqual({
+    inherit: "core",
+    ignore_default_excludes: false,
+    exclude: [...ENV_EXCLUDE],
+    set: { ...input.env, TMPDIR: input.tmpDir },
+  });
   expect(config.mcp_servers).toEqual({
     opendots: { url: input.mcpServers[0]!.url, http_headers: { Authorization: `Bearer ${input.mcpServers[0]!.bearerToken}` }, default_tools_approval_mode: "approve" },
   });
@@ -152,6 +160,8 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
   expect(config.permissions.opendots.extends).toBe(":workspace");
   expect(config.permissions.opendots.network).toEqual({ enabled: true });
   for (const path of input.denyRead) expect(config.permissions.opendots.filesystem[path]).toBe("deny");
+  // /tmp 只读（D-170）
+  expect(config.permissions.opendots.filesystem[":slash_tmp"]).toBe("read");
 }
 
 /** 去掉每代都会变的部分（令牌、代次、恢复编号，重启后还有 MCP 端口），剩下的应该和第一次开会话时一模一样。 */

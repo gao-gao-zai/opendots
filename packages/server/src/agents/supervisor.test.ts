@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -18,6 +18,7 @@ import type {
 import { CoreSim } from "@opendots/core/testing";
 import { AgentSupervisor, SpawnRecorder } from "./supervisor.ts";
 import { MemoryOutputFeed, resolvePaths } from "../runtime/basics.ts";
+import { agentTmpDir } from "../runtime/tmp.ts";
 import type { ReadStore } from "../types.ts";
 
 class FakeSession implements AgentSession {
@@ -101,15 +102,16 @@ function setup() {
       denyRead: () => ["/secret"],
       agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
       headCommit: async () => "head1",
+      agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
     recorder,
   );
-  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched };
+  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir };
 }
 
 describe("AgentSupervisor", () => {
   it("agent.start 开会话、发简报、事件转成去重编号的 ingest 命令", async () => {
-    const { sim, agentId, sup, session, submitted, opened, touched } = setup();
+    const { sim, agentId, sup, session, submitted, opened, touched, dataDir } = setup();
     const eff = sim.one("agent.start");
     const res = await sup.handlers()["agent.start"](eff as never, { attempt: 1, signal: new AbortController().signal });
     expect(res).toEqual({ nativeThreadId: "thr-1", processId: "prc_1", headCommit: "head1" });
@@ -117,6 +119,11 @@ describe("AgentSupervisor", () => {
     expect(opened[0]!.mcpServers[0]!.bearerToken).toBe("tok");
     expect(opened[0]!.denyRead).toEqual(["/secret"]);
     expect(opened[0]!.env).toEqual({});
+    // 工作区可写：私有临时目录先建好（只有自己能进），交给适配器（D-170）。
+    const tmp = agentTmpDir(join(dataDir, "tmp"), "linux", agentId, "workspace_write")!;
+    expect(opened[0]!.tmpDir).toBe(tmp);
+    expect(statSync(tmp).isDirectory()).toBe(true);
+    expect(statSync(tmp).mode & 0o777).toBe(0o700);
     session.emit({ type: "turn.updated", turnId: "agt_x", status: "running", nativeTurnId: "n1" }, 7);
     await new Promise((r) => setTimeout(r, 0));
     expect(submitted[0]!.commandId).toBe(`cmd:ing:${agentId}:1:7`);

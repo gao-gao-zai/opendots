@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
 import type { AgentCapabilities, AgentDriver, AgentSession, DriverProbe, OpenSessionInput, ProcessManager } from "@opendots/contracts";
-import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, expectedSandbox } from "./config.ts";
+import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, expectedSandbox, restrictsSlashTmp } from "./config.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
 import { probeCodex, type ProbeOptions } from "./probe.ts";
@@ -56,6 +56,13 @@ export function appServerEnv(deps: Pick<CodexDriverDeps, "baseEnv" | "codexHome"
   return deps.codexHome ? { ...deps.baseEnv, CODEX_HOME: deps.codexHome } : { ...deps.baseEnv };
 }
 
+/** 一个 Agent 的 app-server 环境：私有临时目录作为 TMPDIR（D-170，`:tmpdir` 由它决定）。 */
+export function sessionEnv(deps: Pick<CodexDriverDeps, "baseEnv" | "codexHome">, input: Pick<OpenSessionInput, "preset" | "tmpDir">): Record<string, string> {
+  const env = appServerEnv(deps);
+  if (restrictsSlashTmp(input)) env.TMPDIR = input.tmpDir!;
+  return env;
+}
+
 export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
   const logger = deps.logger ?? silentAdapterLogger;
   const timers = deps.timers ?? { setTimeout, clearTimeout };
@@ -73,7 +80,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       command: deps.codexBinary,
       args: appServerArgs(deps.platform, deps.windowsSandbox),
       cwd: input.cwd,
-      env: appServerEnv(deps),
+      env: sessionEnv(deps, input),
     });
     const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger });
     const conn = session.connection;

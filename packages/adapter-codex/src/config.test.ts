@@ -62,6 +62,23 @@ describe("线程配置", () => {
     });
   });
 
+  it("workspace_write 带私有临时目录（D-170）：/tmp 只读，TMPDIR 指向私有目录；其他预设不受影响", () => {
+    const p = buildThreadStartParams({ ...INPUT, tmpDir: "/data/tmp/agents/ag_1" });
+    const cfg = p.config as Record<string, any>;
+    expect(cfg.permissions.opendots.filesystem).toEqual({ "/data": "deny", "/home/u/.ssh": "deny", ":slash_tmp": "read" });
+    expect(cfg.shell_environment_policy.set).toEqual({ HTTP_PROXY: "http://127.0.0.1:10808", LANG: "C.UTF-8", TMPDIR: "/data/tmp/agents/ag_1" });
+    // 恢复时同样的配置。
+    expect((buildThreadResumeParams({ ...INPUT, tmpDir: "/data/tmp/agents/ag_1" }, "th").config as Record<string, any>).permissions).toEqual(cfg.permissions);
+    for (const preset of ["read_only", "full_access"] as const) {
+      const o = buildThreadStartParams({ ...INPUT, preset, tmpDir: "/data/tmp/agents/ag_1" }).config as Record<string, any>;
+      expect(o.permissions?.opendots?.filesystem?.[":slash_tmp"]).toBeUndefined();
+      expect(o.shell_environment_policy.set.TMPDIR).toBeUndefined();
+    }
+    // 没给（比如 Windows）：照旧。
+    const plain = buildThreadStartParams({ ...INPUT, tmpDir: null }).config as Record<string, any>;
+    expect(plain.permissions.opendots.filesystem[":slash_tmp"]).toBeUndefined();
+  });
+
   it("read_only 继承 :read-only，从不审批", () => {
     const p = buildThreadStartParams({ ...INPUT, preset: "read_only", network: false });
     expect(p.approvalPolicy).toBe("never");
@@ -131,6 +148,19 @@ describe("沙箱核对", () => {
     delete r.activePermissionProfile;
     expect(checkSandbox(r, ws).matches).toBe(true);
     expect(checkSandbox({ ...r, activePermissionProfile: { id: "other", extends: null } }, ws).message).toContain("权限配置是 other，预期 opendots");
+  });
+
+  it("带私有临时目录时核对 /tmp 是否确实只读（D-170）", () => {
+    const wt = expectedSandbox({ preset: "workspace_write", network: false, tmpDir: "/d/tmp/agents/ag_1" });
+    expect(wt.excludeSlashTmp).toBe(true);
+    const sb = (excludeSlashTmp: boolean) => resp({ sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp } });
+    expect(checkSandbox(sb(true), wt).matches).toBe(true);
+    const bad = checkSandbox(sb(false), wt);
+    expect(bad.matches).toBe(false);
+    expect(bad.message).toContain("/tmp 仍然可写");
+    // 没给临时目录时不核对这一项。
+    expect(checkSandbox(sb(false), ws).matches).toBe(true);
+    expect(expectedSandbox({ preset: "read_only", network: false, tmpDir: "/x" }).excludeSlashTmp).toBeNull();
   });
 
   it("完全访问：dangerFullAccess，没有权限配置，不核对联网", () => {

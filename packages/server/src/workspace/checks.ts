@@ -10,6 +10,7 @@ import { copyIgnoredFiles } from "./copy.ts";
 import type { CopyResult } from "./copy.ts";
 import { proxyEnv, runSandboxed, windowsCoreExtras } from "./sandbox.ts";
 import type { SandboxPreset, SandboxRunResult, Schedule } from "./sandbox.ts";
+import { runTmpDir } from "../runtime/tmp.ts";
 
 export type CheckRunResult = EffectResultOf<"check_run.execute">;
 export type InitResult = EffectResultOf<"workspace.init">;
@@ -23,6 +24,8 @@ export interface SandboxContext {
   denyRead: readonly string[];
   /** 输出文件放在 <outputsDir>/checks/<runId>/ 下。 */
   outputsDir: string;
+  /** 私有临时目录的根（D-170）：每条命令用 <tmpRoot>/runs/<runId>-<序号>，跑完删掉。不给就不用。 */
+  tmpRoot?: string;
   codexBinary?: string;
   codexHome?: string | null;
   hostEnv?: Readonly<Record<string, string | undefined>>;
@@ -104,6 +107,7 @@ async function runList(input: RunListInput): Promise<CheckResultItem[]> {
       agentId: input.agentId,
       generation: input.generation ?? 0,
       outputFile: outputFileFor(input.outputsDir, input.runId, i, cfg.name),
+      tmpDir: input.tmpRoot && input.preset === "workspace_write" ? runTmpDir(input.tmpRoot, process.platform, input.runId, i) : null,
       timeoutReason: input.timeoutReason,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.codexBinary ? { codexBinary: input.codexBinary } : {}),

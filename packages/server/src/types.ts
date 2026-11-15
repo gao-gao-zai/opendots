@@ -68,6 +68,8 @@ export interface Paths {
   emptyHooksDir: string;
   masterKeyFile: string;
   logsDir: string;
+  /** 私有临时目录（D-170）：agents/<Agent 编号>、runs/<运行编号>-<序号>。 */
+  tmpDir: string;
 }
 
 export interface EffectContext {

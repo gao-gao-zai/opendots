@@ -73,9 +73,8 @@ export function setAgent(d: Draft, agentId: string, patch: Partial<Agent>): Agen
 const ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped"];
 
 function archiveNow(d: Draft, a: Agent): Agent {
-  if (a.sessionLoaded || hasLiveProcesses(d, a.id)) {
-    d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "archive" } });
-  }
+  // 没有会话、没有进程时也发：结束进程那一步什么都不用做，但平台要借这一步删掉它的私有临时目录（D-170）。
+  d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "archive" } });
   const next: Agent = { ...a, status: "archived", archivePending: false, version: a.version + 1, idleSince: null, updatedAt: d.now };
   return d.put("agents", next);
 }

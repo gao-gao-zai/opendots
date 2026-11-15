@@ -73,7 +73,12 @@
 
 真实 Codex 端到端验收时发现的，都还没改：
 
-1. **Agent 和检查的沙箱都能写整个 `/tmp`**（还有 `$TMPDIR`，设了的话）。"工作区可写"的权限配置继承 Codex 的 `:workspace`，它默认给 `/tmp` 和 `$TMPDIR` 写权限；哪条决定都没提到这一点。默认安装（数据目录 `~/.opendots`）下，风险是 Agent 能改 `/tmp` 里同一用户的其他东西（别的工具的缓存、会话目录等）；数据目录或项目放在 `/tmp` 下时（测试和这次验收都是），Agent 还能改项目目录和它的 `.git`、别的 worktree，以及平台 git 用作 `core.hooksPath` 的 `empty-hooks` 目录，在那里放的 hook 会在下次检查点提交时在沙箱外执行。建议：两个权限配置都加 `":slash_tmp" = "read"`，再给每个 Agent、每次检查一个数据目录下的私有临时目录作为 `TMPDIR`，保留 `":tmpdir" = "write"`；`checkSandbox` 一并核对。已用 `codex sandbox`（不调模型）验证：加了这一项后写 `/tmp` 被拒绝，工作区和私有 `TMPDIR` 照常可写；`thread/start` 那条路还没验证。这会修订 D-134、D-141、D-162。
+1. ~~**Agent 和检查的沙箱都能写整个 `/tmp`**~~ **已按 D-170 改掉**（你确认过）。工作区可写的两个权限配置都加了 `":slash_tmp" = "read"`；每个工作区可写的 Agent 有 `<数据目录>/tmp/agents/<名字>`，每条检查、初始化命令有 `<数据目录>/tmp/runs/<名字>`，作为 `TMPDIR`（`:tmpdir` 仍可写）。名字是编号的 12 位短哈希（D-170 本身没定命名，这是实现时定的）：评审时发现用完整编号的路径有 70 多字节，Chromium、Playwright 在 `$TMPDIR` 下建的套接字会超过 108 字节的上限，检查会无故失败。实现上：
+   - Agent：监管器在打开会话前建好目录（权限 0700），适配器把它设成 app-server 进程的 `TMPDIR`（Codex 的 `:tmpdir` 按这个进程的环境算），也通过 `shell_environment_policy.set` 传给命令；打开会话时核对 Codex 回报的 `excludeSlashTmp` 是 `true`，不是就报沙箱不一致。归档时（结束进程那一步）删掉。为此决策函数改成归档时总是发 `process.terminate`（原因"归档"），以前只在会话还在或有进程时发；没有进程时结束进程那一步什么都不做，只删目录（m1-spec 2.3 相应改了一句）。删之前再看一眼：Agent 已经被重新打开、有新会话的不删。平台启动时删掉已归档、找不到的 Agent 的目录，再删掉整个 `tmp/runs/`；命令留下的只读目录先改回可写再删（不跟随符号链接），一项删不掉只记警告，不影响别的。
+   - 检查、初始化、合并检查：`codex sandbox` 进程的 `TMPDIR` 设成私有目录，命令跑完（进程树确认结束后）删掉，启动失败也删。
+   - 只读、完全访问和 Windows 不变。
+   - 验证：`codex sandbox`（单元测试和场景 18）里写 `/tmp` 被拒绝，`$TMPDIR` 和工作区（即使在 `/tmp` 下）照常能写；用真的 app-server 只做 `thread/start`（不开轮次、不调模型，`packages/testkit/e2e/real-codex-slash-tmp-probe.ts`）核对过 `excludeSlashTmp: true` 和 app-server 的 `TMPDIR`。
+   - 还留着的：各 Agent 的临时目录互相读得到（以前共用 `/tmp` 也一样）；要拦的话可以把别的 Agent 的目录加进拒绝读取，没做。
 2. **Agent 的最后一条回复会作为中间消息投给 Dot**，和汇报一起到。没有汇报的那一轮，"未汇报"里又附了同一条最后消息（D-137），Dot 会在同一批里看到两遍。可以不把这一轮最后那条回复当中间消息投递。
 3. **归档时先记 `archived`，同一个事务里才发结束进程的动作**，进程大约 0.2 秒后才退出。m1-spec 第 2 节写的是"进程还在的先关掉"，4.8 写的是收到原因为"归档"的退出时再转为 `archived`。实际影响很小（`archived` 的 Agent 新起的进程会立即被结束），要不要照 spec 改成等进程退出再转？
 4. **Codex 0.169 默认允许 Agent 再开子 Agent**（多 Agent v2，提示里说有 4 个并发名额）。这符合 D-09（默认能力）和 D-13（不归 OpenDots 管，权限跟随父 Agent）；但 D-13 要的"只读显示在父 Agent 下面"里程碑 1 没做，子 Agent 的条目在时间线上只显示成通用的"Codex 条目"。确认一下：里程碑 1 先这样，还是要补上显示？

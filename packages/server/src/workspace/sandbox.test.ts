@@ -30,6 +30,11 @@ describe("sandboxArgs", () => {
       '{extends=":workspace", filesystem={"/a \\"b\\""="deny", "C:\\\\x"="deny"}, network={enabled=false}}',
     );
     expect(permissionProfileToml("read_only", true, [])).toBe('{extends=":read-only", network={enabled=true}}');
+    // D-170：/tmp 改为只读，只对工作区可写的预设生效。
+    expect(permissionProfileToml("workspace_write", false, ["/s"], true)).toBe(
+      '{extends=":workspace", filesystem={"/s"="deny", ":slash_tmp"="read"}, network={enabled=false}}',
+    );
+    expect(permissionProfileToml("read_only", false, [], true)).toBe('{extends=":read-only", network={enabled=false}}');
     const args = sandboxArgs({ cwd: "/w", commandLine: "pnpm test", preset: "read_only", network: false, denyRead: [], env: { CI: "1" }, platform: "linux" });
     expect(args.slice(0, 3)).toEqual(["sandbox", "-C", "/w"]);
     expect(args).toContain('shell_environment_policy.inherit="core"');
@@ -101,6 +106,25 @@ describe.skipIf(!hasCodex())("runSandboxed（真实 codex sandbox）", () => {
     const w = await run(`touch '${gitDir}/evil'`, { cwd: path.join(env.dir, "wt") });
     expect(w.status).toBe("failed");
     expect(existsSync(path.join(gitDir, "evil"))).toBe(false);
+  });
+
+  it("私有临时目录（D-170）：/tmp 写不了，TMPDIR 指向私有目录、能写，跑完删掉；不给时 /tmp 照旧可写", async () => {
+    const probe = `/tmp/od-slash-tmp-probe-${process.pid}-${++n}`;
+    const tmpDir = path.join(env.dir, "data", "tmp", "runs", "0123456789ab");
+    const r = await run(`echo "tmp=$TMPDIR"; f=$(mktemp) && echo "made=$f"; echo x > "$TMPDIR/a" && echo okprivate; echo x > '${probe}'`, { tmpDir });
+    expect(r.status).toBe("failed");
+    expect(r.outputTail).toContain(`tmp=${tmpDir}`);
+    expect(r.outputTail).toContain(`made=${tmpDir}/`);
+    expect(r.outputTail).toContain("okprivate");
+    expect(r.outputTail).toMatch(/Read-only file system|Permission denied/);
+    expect(existsSync(probe)).toBe(false);
+    expect(existsSync(tmpDir)).toBe(false);
+    // 工作区（这里也在 /tmp 下）照样能写。
+    expect(await run("echo x > in-ws.txt", { tmpDir })).toMatchObject({ status: "passed" });
+    expect(existsSync(path.join(ws, "in-ws.txt"))).toBe(true);
+
+    const control = await run(`echo x > '${probe}' && rm '${probe}'`);
+    expect(control.status).toBe("passed");
   });
 
   it("只读预设写不了工作区", async () => {

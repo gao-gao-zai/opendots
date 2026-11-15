@@ -18,7 +18,7 @@ export const ENV_EXCLUDE: readonly string[] = ["*_PROXY", "CODEX_*", "OPENDOTS_*
 
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
-  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "denyRead" | "developerInstructions" | "mcpServers"
+  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers"
 >;
 
 type ConfigObject = { [key in string]?: JsonValue };
@@ -34,6 +34,15 @@ export function profileBaseFor(preset: AgentPreset): ":read-only" | ":workspace"
   return null;
 }
 
+/**
+ * 工作区可写、并且给了私有临时目录时，权限配置把 /tmp 改为只读（D-170）。`:workspace` 默认能写整个 /tmp；
+ * 私有目录作为 app-server 的 TMPDIR，由 `:tmpdir` 保持可写。0.169.0 实测：thread/start 的响应报
+ * `workspaceWrite`、`excludeSlashTmp: true`，没有退成 readOnly；工作区和 TMPDIR 本身在 /tmp 下也照常可写。
+ */
+export function restrictsSlashTmp(input: Pick<ThreadConfigInput, "preset" | "tmpDir">): boolean {
+  return input.preset === "workspace_write" && !!input.tmpDir;
+}
+
 /** `config` 字段：环境变量策略、MCP 注入、权限配置、思考强度。 */
 export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
   const config: ConfigObject = {};
@@ -42,7 +51,8 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
     inherit: "core",
     ignore_default_excludes: false,
     exclude: [...ENV_EXCLUDE],
-    set: { ...input.env },
+    // 命令里看到的 TMPDIR 也是私有目录（inherit=core 本来就会从 app-server 的环境带过去，这里写明）。
+    set: { ...input.env, ...(restrictsSlashTmp(input) ? { TMPDIR: input.tmpDir! } : {}) },
   };
   const mcp: ConfigObject = {};
   for (const s of input.mcpServers) {
@@ -57,6 +67,7 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
   if (base) {
     const filesystem: ConfigObject = {};
     for (const p of input.denyRead) filesystem[p] = "deny";
+    if (restrictsSlashTmp(input)) filesystem[":slash_tmp"] = "read";
     config.permissions = {
       [OPENDOTS_PERMISSION_PROFILE]: { extends: base, filesystem, network: { enabled: input.network } },
     };
@@ -96,17 +107,25 @@ export interface SandboxExpectation {
   networkAccess: boolean | null;
   permissionProfile: string | null;
   approvalPolicy: AskForApproval;
+  /** true：/tmp 必须不可写（D-170）；null 表示不核对。 */
+  excludeSlashTmp: boolean | null;
 }
 
-export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network">): SandboxExpectation {
+export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir">): SandboxExpectation {
   const approvalPolicy = approvalPolicyFor(input.preset);
   switch (input.preset) {
     case "read_only":
-      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy };
+      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy, excludeSlashTmp: null };
     case "workspace_write":
-      return { policyType: "workspaceWrite", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy };
+      return {
+        policyType: "workspaceWrite",
+        networkAccess: input.network,
+        permissionProfile: OPENDOTS_PERMISSION_PROFILE,
+        approvalPolicy,
+        excludeSlashTmp: restrictsSlashTmp(input) ? true : null,
+      };
     case "full_access":
-      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy };
+      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy, excludeSlashTmp: null };
   }
 }
 
@@ -152,6 +171,9 @@ export function checkSandbox(resp: ThreadOpenResponse, expect: SandboxExpectatio
     problems.push(`审批策略是 ${JSON.stringify(resp.approvalPolicy)}，预期 ${JSON.stringify(expect.approvalPolicy)}`);
   }
   if (resp.approvalsReviewer !== "user") problems.push(`审批人是 ${resp.approvalsReviewer}，预期 user`);
+  if (expect.excludeSlashTmp === true && resp.sandbox.type === "workspaceWrite" && resp.sandbox.excludeSlashTmp !== true) {
+    problems.push(`/tmp 仍然可写（excludeSlashTmp 是 ${String(resp.sandbox.excludeSlashTmp)}，预期 true）`);
+  }
   return {
     matches: problems.length === 0,
     reported,

@@ -6,6 +6,7 @@ import {
   ids,
   type AgentDriver,
   type AgentEvent,
+  type AgentPreset,
   type AgentSession,
   type ManagedChild,
   type ProcessManager,
@@ -13,6 +14,7 @@ import {
   type TerminateReason,
 } from "@opendots/contracts";
 import type { Logger } from "../runtime/basics.ts";
+import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 
 /** 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。 */
@@ -53,6 +55,8 @@ export interface SupervisorDeps {
   denyRead: () => string[];
   /** Agent 执行命令时补上的变量：Windows 的系统变量每个都有，代理变量只给联网的（4.4、D-162、D-167）。 */
   agentEnv: (network: boolean) => Record<string, string>;
+  /** 这个 Agent 的私有临时目录（D-170），不给或返回 null 就不用。打开会话前建好。 */
+  agentTmpDir?: (agentId: string, preset: AgentPreset) => string | null;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
@@ -151,6 +155,8 @@ export class AgentSupervisor {
     } else if (old) {
       return old;
     }
+    const tmpDir = this.deps.agentTmpDir?.(agentId, a.preset) ?? null;
+    if (tmpDir) await ensureDir(tmpDir);
     const token = this.deps.mcp.issueToken(agentId, generation);
     let session: AgentSession;
     try {
@@ -164,6 +170,7 @@ export class AgentSupervisor {
         network: a.network,
         env: this.deps.agentEnv(a.network),
         denyRead: this.deps.denyRead(),
+        tmpDir,
         developerInstructions: DEVELOPER_INSTRUCTIONS,
         mcpServers: [{ name: "opendots", url: this.deps.mcp.url(), bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,

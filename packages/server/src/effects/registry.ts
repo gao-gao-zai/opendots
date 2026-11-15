@@ -26,6 +26,7 @@ import {
 import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
 import { pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
+import { agentTmpDir, removeDir } from "../runtime/tmp.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
 export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "signal">;
@@ -65,7 +66,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
   const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
-  const sandbox = (signal: AbortSignal): SandboxContext => ({ ...deps.sandbox(), processes: deps.processes, outputsDir: paths.outputsDir, signal });
+  const sandbox = (signal: AbortSignal): SandboxContext => ({ ...deps.sandbox(), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
 
   return {
     ...deps.supervisor.handlers(),
@@ -79,7 +80,14 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         await deps.processes.terminate(p.processId, p.reason);
         return { terminated: [p.processId] };
       }
-      return { terminated: await deps.processes.terminateOwner(p.ownerKind, p.ownerId, p.reason) };
+      const terminated = await deps.processes.terminateOwner(p.ownerKind, p.ownerId, p.reason);
+      // 归档的 Agent 不再用它的私有临时目录（D-170）。这期间被重新打开了的不删（新会话正在用）；
+      // 删不掉的下次启动时再清理。
+      if (p.ownerKind === "agent" && p.reason === "archive" && store.get("agents", p.ownerId)?.status === "archived" && !deps.supervisor.isLive(p.ownerId)) {
+        const dir = agentTmpDir(paths.tmpDir, process.platform, p.ownerId, "workspace_write");
+        if (dir) await removeDir(dir).catch(() => {});
+      }
+      return { terminated };
     },
 
     "workspace.create_worktree": async (e) => {

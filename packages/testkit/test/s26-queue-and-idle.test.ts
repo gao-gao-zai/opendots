@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 26（9.4，D-150）：并发名额已满、写锁被占时排队，释放后按先来先到启动；
 // idle 的 Agent 不占名额；空闲 10 分钟后进程关闭，再发消息时先恢复会话（thread/resume）再开新一轮。
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { Workspace } from "@opendots/contracts";
+import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { Scenario, type TurnScript } from "../src/index.ts";
 
 let s: Scenario | null = null;
@@ -158,6 +161,32 @@ test("场景 26：这一轮跑了项目检查：检查进程正常退出不算 A
   await sc.run("user", { type: "agent.message.send", payload: { agentId: a, text: "再看一眼", mode: "queue", from: "user" } });
   await sc.until("第二轮结束", () => sc.find("agentTurns", { agentId: a, status: "completed" }).length === 2);
   expect(sc.get("agents", a).generation).toBe(first.input.generation + 1);
+});
+
+test("场景 26：任务单结束时归档：进程已经空闲关闭的、会话还在的，私有临时目录都删掉（D-170）", async () => {
+  const { sc, ws } = await setup();
+  const wo = await sc.dotTool<{ workOrderId: string }>("work_order_open", { title: "整理", description: "整理一下" });
+  const spawnIn = async (title: string) =>
+    (await sc.dotTool<{ agentId: string }>("agent_spawn", { title, brief: `${title}。完成后用 submit_report 汇报。`, workspaceId: ws.id, preset: "workspace_write", workOrderId: wo.workOrderId }))
+      .agentId;
+  const tmpOf = (id: string) => agentTmpDir(sc.app.paths.tmpDir, process.platform, id, "workspace_write")!;
+
+  const a = await spawnIn("先做的");
+  await sc.until("先做的这一轮结束", () => status(sc, a) === "completed");
+  expect(sc.codex.session(a)!.input.tmpDir).toBe(tmpOf(a));
+  expect(existsSync(tmpOf(a))).toBe(true);
+  writeFileSync(join(tmpOf(a), "scratch"), "x");
+  await step(sc, 11 * 60_000);
+  await sc.until("空闲关闭", () => !sc.get("agents", a).sessionLoaded);
+
+  const b = await spawnIn("后做的");
+  await sc.until("后做的这一轮结束", () => status(sc, b) === "completed");
+  expect(sc.get("agents", b).sessionLoaded).toBe(true);
+  expect(existsSync(tmpOf(b))).toBe(true);
+
+  await sc.dotTool("work_order_update", { workOrderId: wo.workOrderId, status: "completed", result: "好了" });
+  await sc.until("都归档", () => status(sc, a) === "archived" && status(sc, b) === "archived");
+  await sc.until("临时目录都删掉", () => !existsSync(tmpOf(a)) && !existsSync(tmpOf(b)));
 });
 
 /** 看门狗每 30 秒看一次：按看门狗的间隔一步一步推进时间（一次推很久只会触发一次检查）。 */

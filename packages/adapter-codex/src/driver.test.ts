@@ -2,7 +2,7 @@
 // 打开会话失败的几种情况，转录直接写在这里（正常打开见 replay/replay.test.ts）。
 import { describe, expect, it } from "vitest";
 import type { OpenSessionInput } from "@opendots/contracts";
-import { CodexOpenError, createCodexDriver, type CodexDriverDeps } from "./driver.ts";
+import { CodexOpenError, createCodexDriver, sessionEnv, type CodexDriverDeps } from "./driver.ts";
 import { createReplay } from "./replay/player.ts";
 import type { TranscriptEntry } from "./replay/transcript.ts";
 
@@ -53,6 +53,16 @@ function driverFor(entries: TranscriptEntry[], over: Partial<CodexDriverDeps> = 
   });
   return { player, driver, timers: t };
 }
+
+describe("app-server 的环境变量", () => {
+  it("工作区可写且有私有临时目录时 TMPDIR 指向它（D-170，:tmpdir 由它决定）；其他情况沿用平台环境", () => {
+    const deps = { baseEnv: { PATH: "/bin", TMPDIR: "/tmp" }, codexHome: null };
+    expect(sessionEnv(deps, { preset: "workspace_write", tmpDir: "/d/tmp/agents/ag_1" }).TMPDIR).toBe("/d/tmp/agents/ag_1");
+    expect(sessionEnv(deps, { preset: "workspace_write", tmpDir: null }).TMPDIR).toBe("/tmp");
+    expect(sessionEnv(deps, { preset: "read_only", tmpDir: "/d/tmp/agents/ag_1" }).TMPDIR).toBe("/tmp");
+    expect(deps.baseEnv.TMPDIR).toBe("/tmp");
+  });
+});
 
 describe("打开会话失败", () => {
   it("Windows 上没选沙箱实现：不启动进程", async () => {

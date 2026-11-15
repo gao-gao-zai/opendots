@@ -143,6 +143,11 @@ export interface OpenSessionInput {
   /** 给 Agent 执行的命令补上的环境变量（D-162、D-167）。 */
   env: Record<string, string>;
   denyRead: string[];
+  /**
+   * 私有临时目录（D-170）：作为 app-server 的 TMPDIR，权限配置里 /tmp 改为只读。
+   * 只给工作区可写的 Agent（Windows 除外）；不给就是 null 或不传，沿用原来的行为。
+   */
+  tmpDir?: string | null;
   developerInstructions: string;
   mcpServers: McpServerSpec[];
   resume: { nativeThreadId: string } | null;
