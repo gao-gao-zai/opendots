@@ -269,9 +269,12 @@ function rewriteHost(env: DotEnv): void {
   }
 }
 
-function purgedEvent(env: DotEnv): void {
-  env.host.mutate((d) => d.emit({ type: "leak.purged", payload: { secretNames: [], valueCount: 1, rewrittenEvents: 1, rewrittenFiles: 0 } }));
+/** 发布一条 leak.purged；commandId 是它所属的 secret.purge_leak 命令（不给就是不经 purgeLeak 来的）。 */
+function purgedEvent(env: DotEnv, commandId: string | null = null): void {
+  env.host.mutate((d) => d.emit({ type: "leak.purged", payload: { secretNames: [], valueCount: 1, rewrittenEvents: 1, rewrittenFiles: 0 } }), commandId);
 }
+
+const PURGE_CMD = "cmd:purge:1";
 
 describe("清除泄露内容（D-134 第 5 点）", () => {
   test("运行中：中止这次运行，按改写后的消息重建，下一次请求里没有泄露值，没送进去的投递照样送一次", async () => {
@@ -294,7 +297,7 @@ describe("清除泄露内容（D-134 第 5 点）", () => {
     expect(JSON.stringify(before.state.messages)).toContain(LEAK);
 
     // 请求在途时清除；中止后又来一条投递，停下期间不拼进去，重建后送。
-    await env.manager.purgeLeak(() => {
+    await env.manager.purgeLeak(PURGE_CMD, () => {
       expect(env.manager.inspect(env.dotId)!.agent).toBeNull();
       env.send("清除中又来一条");
       rewriteHost(env);
@@ -320,8 +323,8 @@ describe("清除泄露内容（D-134 第 5 点）", () => {
     for (const d of env.host.state.find("deliveries", { dotId: env.dotId })) expect(d.status).toBe("delivered");
     expect(env.host.dot(env.dotId).status).toBe("idle");
 
-    // 随后到达的 leak.purged 不再重建一遍。
-    purgedEvent(env);
+    // 随后到达的同一命令的 leak.purged 不再重建一遍。
+    purgedEvent(env, PURGE_CMD);
     await env.idle();
     expect(env.manager.inspect(env.dotId)!.agent).toBe(after);
   });
@@ -346,7 +349,7 @@ describe("清除泄露内容（D-134 第 5 点）", () => {
       },
     ]);
     let rewritten = false;
-    const purge = env.manager.purgeLeak(() => {
+    const purge = env.manager.purgeLeak(PURGE_CMD, () => {
       rewriteHost(env);
       rewritten = true;
     });
@@ -396,6 +399,102 @@ describe("清除泄露内容（D-134 第 5 点）", () => {
     await env.idle();
     expect(JSON.stringify(contexts[0])).not.toContain(LEAK);
     expect(text(liveMessages(env).at(-1)!.message)).toBe("好的");
+  });
+});
+
+describe("清除泄露内容：同一命令只改写一次、和换会话错开（D-134 第 5 点）", () => {
+  function abortedTurns(env: DotEnv): number {
+    return env.host
+      .commandsOf("dot.turn.record")
+      .map((p) => p.cmd.body.payload)
+      .filter((t) => t.phase === "end" && t.errorKind === "aborted" && t.errorMessage === PURGE_ABORT_TEXT).length;
+  }
+
+  test("同一命令并发重试：只中止、改写一次；第二次直接返回 null；之后不经 purgeLeak 的 leak.purged 照样重建", async () => {
+    const env = await setup();
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage("不会落库")), fauxAssistantMessage("接着来"), fauxAssistantMessage("又来")]);
+    env.send(`密钥是 ${LEAK}`);
+    await gate.entered;
+    let rewrites = 0;
+    const rewrite = () => {
+      rewrites++;
+      rewriteHost(env);
+      return { rewritten: rewrites };
+    };
+    // 第一次还在停下（等运行中止）时，带同一个 Idempotency-Key 的重试也排进来了。
+    const first = env.manager.purgeLeak(PURGE_CMD, rewrite);
+    const second = env.manager.purgeLeak(PURGE_CMD, rewrite);
+    gate.open();
+    expect(await first).toEqual({ rewritten: 1 });
+    expect(await second).toBeNull();
+    await env.idle();
+    expect(rewrites).toBe(1);
+    expect(abortedTurns(env)).toBe(1);
+    const after = env.manager.inspect(env.dotId)!.agent!;
+
+    // 命令提交了：对应的 leak.purged 不再重建；两个请求都了结。
+    purgedEvent(env, PURGE_CMD);
+    env.manager.purgeSettled(PURGE_CMD);
+    env.manager.purgeSettled(PURGE_CMD);
+    await env.idle();
+    expect(env.manager.inspect(env.dotId)!.agent).toBe(after);
+
+    // 已经有回执的命令：排上队后直接返回 null，不中止。
+    const receipted = env.host.processed.find((p) => p.outcome.status === "accepted")!.cmd.commandId;
+    expect(await env.manager.purgeLeak(receipted, rewrite)).toBeNull();
+    expect(rewrites).toBe(1);
+    expect(env.manager.inspect(env.dotId)!.agent).toBe(after);
+
+    // 没有残留的计数：不经 purgeLeak 来的 leak.purged 照样让 Dot 重建。
+    purgedEvent(env);
+    await env.idle();
+    expect(env.manager.inspect(env.dotId)!.agent).not.toBe(after);
+  });
+
+  test("改写过但命令没提交成（purgeSettled 了结）：不会吞掉后面的 leak.purged", async () => {
+    const env = await setup();
+    env.faux.setResponses([fauxAssistantMessage("好")]);
+    env.send("你好");
+    await env.idle();
+    expect(await env.manager.purgeLeak(PURGE_CMD, () => "ok")).toBe("ok");
+    await env.idle();
+    const after = env.manager.inspect(env.dotId)!.agent!;
+    // 命令被拒绝：没有 leak.purged，请求了结。
+    env.manager.purgeSettled(PURGE_CMD);
+    purgedEvent(env, "cmd:purge:other");
+    await env.idle();
+    expect(env.manager.inspect(env.dotId)!.agent).not.toBe(after);
+  });
+
+  test("停下期间到达的换会话等改写完、各 Dot 重建之后才做：系统提示词按改写后的数据库算", async () => {
+    const env = await setup();
+    env.faux.setResponses([fauxAssistantMessage("好")]);
+    env.send("你好");
+    await env.idle();
+    const oldSession = env.sessionId();
+    const rotatedBefore = env.host.commandsOf("dot.session.rotated").length;
+    let rotate: Promise<void> | null = null;
+    let rewritten = false;
+    const rotatedAt: boolean[] = [];
+    // 换会话必须落在改写之后。
+    env.host.onCommand = (cmd) => {
+      if (cmd.body.type === "dot.session.rotated") rotatedAt.push(rewritten);
+    };
+    await env.manager.purgeLeak(PURGE_CMD, async () => {
+      rotate = env.manager.rotate(env.dotId, oldSession);
+      // 给换会话足够的时间：修之前它会在这里算好提示词、提交。
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
+      expect(env.host.commandsOf("dot.session.rotated")).toHaveLength(rotatedBefore);
+      rewriteHost(env);
+      rewritten = true;
+    });
+    await rotate;
+    await env.idle();
+    env.host.onCommand = null;
+    expect(rotatedAt).toEqual([true]);
+    expect(env.host.commandsOf("dot.session.rotated")).toHaveLength(rotatedBefore + 1);
+    expect(env.sessionId()).not.toBe(oldSession);
   });
 });
 

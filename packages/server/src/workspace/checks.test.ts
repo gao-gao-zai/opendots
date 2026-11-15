@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目检查、初始化、合并检查：真实 git + 真实 codex sandbox（不调模型）。本机没有 codex 时跳过沙箱部分。
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import type { CommandConfig } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -199,6 +199,74 @@ describe.skipIf(!hasCodex())("沙箱里的检查和初始化", () => {
     });
     expect(r.status).toBe("failed");
     expect(r.artifacts).toEqual([]);
+  });
+
+  /** 用临时的 HOME 和 CODEX_HOME 跑沙箱，不碰真的 ~/.codex。 */
+  const isolated = () => {
+    const codexHome = path.join(env.dir, "codex-home");
+    mkdirSync(codexHome, { recursive: true });
+    return { ...sandbox(), codexHome, hostEnv: { ...process.env, HOME: env.home } };
+  };
+  const headTree = (dir: string) => rawGit(env, dir, ["rev-parse", "HEAD^{tree}"]).trim();
+
+  it("runChecks：只读检查期间同一工作区里别人新建的未跟踪文件不算产物，也不给通过的树", async () => {
+    const w = await worktree();
+    const r = await runChecks({
+      ...isolated(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "echo ok")],
+      preset: "read_only",
+      checkRunId: "chk_ro",
+      agentId: "ag_ro",
+      // 只读 Agent 不受写锁限制：检查进行中，同一工作区的可写 Agent 新建了一个源文件。
+      onSpawn: () => write(w.path, "src/new.ts", "export const x = 1;\n"),
+    });
+    expect(r.status).toBe("passed");
+    expect(r.artifacts).toEqual([]);
+    expect(r.tree).toBeNull();
+  });
+
+  it("runChecks：跑完工作区仍然干净、HEAD 没变才给通过的树；检查自己留下的产物不算改动", async () => {
+    const w = await worktree();
+    const tree = headTree(w.path);
+    const ro = await runChecks({
+      ...isolated(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "echo ok")],
+      preset: "read_only",
+      checkRunId: "chk_t1",
+      agentId: "ag_1",
+    });
+    expect(ro).toMatchObject({ status: "passed", artifacts: [], tree });
+    const rw = await runChecks({
+      ...isolated(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "build", "mkdir -p out && echo report > out/report.txt")],
+      preset: "workspace_write",
+      checkRunId: "chk_t2",
+      agentId: "ag_1",
+    });
+    expect(rw).toMatchObject({ status: "passed", artifacts: ["out/report.txt"], tree });
+  });
+
+  it("runChecks：检查期间有人改了被跟踪的文件：结果照旧，但不给通过的树", async () => {
+    const w = await worktree();
+    const r = await runChecks({
+      ...isolated(),
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "echo ok")],
+      preset: "read_only",
+      checkRunId: "chk_t3",
+      agentId: "ag_1",
+      onSpawn: () => write(w.path, "README.md", "# 改过了\n"),
+    });
+    expect(r.status).toBe("passed");
+    expect(r.results.map((x) => x.status)).toEqual(["passed"]);
+    expect(r.tree).toBeNull();
   });
 
   it("runInit：先复制被忽略的文件，再跑初始化命令；一条失败就停", async () => {

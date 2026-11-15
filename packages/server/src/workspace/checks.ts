@@ -175,12 +175,17 @@ async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]
 
 /**
  * check_run.execute。检查产物（D-158）：跑之前记下未跟踪的文件，跑完后新出现的（不含被忽略的）算作产物；
- * 检查被停止时同样计算。
+ * 检查被停止时同样计算。只读预设的检查写不了工作区，新出现的文件只能是同一工作区里别的写入者写的
+ * （只读 Agent 不受写锁限制，6.6），一律不算产物。
+ * 通过的树（6.6 第 2 步）：跑之前和跑完后各核对一次，两次工作区都干净、树也没变才给出；中途有人改了工作区或者
+ * 移动了 HEAD，就给 null，合并时不拿它跳过检查。
  */
 export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> {
   const repo = input.git.repo(input.workspacePath);
-  const before = new Set(await untrackedFiles(repo));
-  const tree = await cleanTree(repo, input.knownArtifacts ?? []).catch(() => null);
+  const known = input.knownArtifacts ?? [];
+  const readOnly = input.preset === "read_only";
+  const before = readOnly ? null : new Set(await untrackedFiles(repo));
+  const tree = await cleanTree(repo, known).catch(() => null);
   const owner = input.owner ?? { kind: "check_run" as const, id: input.checkRunId };
   const results = await runList({
     ...input,
@@ -191,9 +196,10 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
     stopOnFailure: false,
     timeoutReason: "check_timeout",
   });
-  const after = await untrackedFiles(repo);
-  const artifacts = after.filter((f) => !before.has(f));
-  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts, tree };
+  const artifacts = before ? (await untrackedFiles(repo)).filter((f) => !before.has(f)) : [];
+  // 检查自己留下的产物不算改了工作区。
+  const treeAfter = tree === null ? null : await cleanTree(repo, [...known, ...artifacts]).catch(() => null);
+  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts, tree: treeAfter === tree ? tree : null };
 }
 
 /** 检查产物清单的维护（6.4）：文件被删掉、被加进 .gitignore 或者已经被跟踪的，从清单里移除。 */

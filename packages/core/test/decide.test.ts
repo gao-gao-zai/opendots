@@ -418,6 +418,24 @@ describe("检查命令的运行时机（6.4）", () => {
     expect(s.get("agents", ro.agentId).status).toBe("finishing");
   });
 
+  it("只读 Agent 的检查报回的新文件不算产物：不进工作区的产物清单，也不提醒加进 .gitignore", () => {
+    const { s, dotId, projectId, rootWs } = setup();
+    approveCheck(s, projectId, "audit", { readOnlyAgents: true });
+    const ro = reportAndCheck(s, dotId, rootWs, "read_only");
+    const before = s.get("workspaces", rootWs).artifacts;
+    s.succeed(ro.effs[0]!, {
+      status: "passed",
+      results: [{ commandConfigId: null, name: "audit", commandLine: "run audit", status: "passed", exitCode: 0, durationMs: 10, outputTail: "", outputFile: null }],
+      artifacts: ["src/new.ts"],
+      tree: null,
+    });
+    expect(s.get("workspaces", rootWs).artifacts).toEqual(before);
+    expect(s.get("checkRuns", ro.checkRunId!).artifacts).toEqual([]);
+    expect(s.get("agents", ro.agentId).status).toBe("completed");
+    expect(deliveries(s, dotId, "check_artifacts")).toHaveLength(0);
+    expect(deliveries(s, dotId, "check_result")).toHaveLength(1);
+  });
+
   it("可写的 Agent：只有关掉「交回汇报后跑」的命令时不跑检查", () => {
     const { s, dotId, projectId, rootWs } = setup();
     approveCheck(s, projectId, "slow", { afterReport: false });
