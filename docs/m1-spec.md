@@ -485,7 +485,7 @@ interface AgentCapabilities {
 
 **版本：** `probe` 读到的版本低于或高于测试过的版本，都在网页上提示；高于时建议先跑一遍回放测试（D-142）。
 
-**Windows 沙箱：** `probe` 调用 `windowsSandbox/readiness`，结果是 `ready`、`notConfigured`、`updateRequired` 之一。没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，参数 `mode` 为 `elevated` 或 `unelevated`，完成时收到 `windowsSandbox/setupCompleted` 通知。具体行为在 Windows 上验证（D-148）。
+**Windows 沙箱（D-164、D-165、D-166）：** 启动 app-server 和 `codex sandbox` 时都显式传 `-c windows.sandbox="<实现>"`，不打开 `features.prefer_mxc`，不用 `unelevated`。实现按设置选：默认先探测 `mxc`，通过就用它，否则用 `elevated`。`probe` 调用 `windowsSandbox/readiness`（`ready`、`notConfigured`、`updateRequired`），但只当参考：真正的就绪检查是用 `codex sandbox -P <平台的配置>` 在临时工作区里跑一条探测命令，确认能写工作区、写不了 `.git`、读不到拒绝的路径、断网时连不上外网。elevated 没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，`mode` 只用 `elevated`（要你在 UAC 里点一次），立即返回，完成时收到 `windowsSandbox/setupCompleted` 通知，平台自己设超时。所有 Agent 和项目检查共用一个 `CODEX_HOME`、一份拒绝列表，拒绝的文件先建好。验证结果见 `docs/spikes/windows.md`。
 
 **方法对应：**
 
@@ -538,7 +538,7 @@ interface AgentCapabilities {
 | 平台 | 怎么管住整棵进程树 | 怎么结束 |
 | --- | --- | --- |
 | Linux | 每个进程放进一个独立的 cgroup v2：优先用 `systemd-run --user --scope` 创建，没有 systemd 时用委派给当前用户的 cgroup | 写 `cgroup.kill` |
-| Windows | 先创建一个设了 `KILL_ON_JOB_CLOSE` 的 Job 对象，再把进程放进去（不用 `detached`，避免脱离） | 关闭 Job 对象 |
+| Windows | 由一个 C# 小程序 `odjob` 建命名 Job（只设 `KILL_ON_JOB_CLOSE`，不设 `BREAKAWAY_OK` 和 UI 限制），挂起启动进程、放进 Job 后再恢复；根进程设 `DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`（D-168） | 先按父进程号结束跳出 Job 的后代，再结束 Job |
 | macOS | 进程组，加上按进程树逐个核对 | 逐个结束 |
 
 每个受管进程在 `processes` 表里记下：属于谁（Agent、某次检查运行，或者工作区，即初始化命令）、代次、进程号、启动时间、命令行、cgroup 路径或 Job 对象名。项目检查的进程挂在对应的 Agent 名下，停止 Agent 时一起结束；初始化命令的进程挂在工作区名下（2.3），停止规则见下面第 3 步。每次结束进程，`process.terminate` 都记下原因：停止、命令超时、空闲关闭、归档、配置核对失败、重启清理。平台自己调用的 git 放进一个专用的容器，不逐条登记（6.7）。
@@ -553,7 +553,7 @@ interface AgentCapabilities {
 
 **空闲进程：** `idle`、`completed`、`limited` 的 Agent，进程空闲 10 分钟后，先 `close()` 退订线程，再结束进程（D-150）。
 
-杀进程后，会话还能不能用 `thread/resume` 恢复，要验证。Codex 在 Windows 上的沙箱自己也用 Job 对象，嵌套后能否一起结束，也要验证（第 11 节）。
+Windows 上已验证：Codex 沙箱自己的 Job 嵌套在我们的 Job 里，结束外层时一起结束；杀进程后 `thread/resume` 能恢复，旧进程完全退出前可能遇到写入冲突，退避重试几秒即可（`docs/spikes/windows.md`）。
 
 ### 4.6 权限预设（Codex，D-141、D-162）
 
@@ -569,7 +569,7 @@ interface AgentCapabilities {
 - 派"完全访问"，或打开联网开关时，即使没超过上限，也先进你的收件箱等批准（D-135）。批准页面写明这个预设的实际含义。
 - 所有预设都设 `approvalsReviewer: "user"`；OpenDots 自己的 MCP 工具免审批（4.7，D-159）。
 - 所有预设下，Agent 都不需要写 `.git`：提交和合并由平台做（6.2、6.6）。
-- 如果权限配置在 app-server 里不生效（第 11 节），退回到 `sandbox` 参数：`read-only` 和 `workspace-write`，联网用 `config.sandbox_workspace_write.network_access`，拒绝读取改用专用 `CODEX_HOME`，保护范围变小，网页上明确提示（4.4）。
+- 如果权限配置在 app-server 里不生效（第 11 节），退回到 `sandbox` 参数：`read-only` 和 `workspace-write`，联网用 `config.sandbox_workspace_write.network_access`，拒绝读取改用专用 `CODEX_HOME`，保护范围变小，网页上明确提示（4.4）。Windows 的 elevated 下专用 `CODEX_HOME` 不可行（D-166），只能用 mxc。
 - 字段的取值以生成的类型为准，实际行为在第 11 节验证。
 
 ### 4.7 汇报：`submit_report`
@@ -1010,7 +1010,7 @@ CREATE TABLE projection_meta (name TEXT PRIMARY KEY, schema_version INTEGER NOT 
 - `processes.started_at_os` 和 `command_line` 只在 macOS 上用来核对，防止进程号被复用后杀错；Linux 和 Windows 以 cgroup、Job 对象为准（D-151）。
 - 大块内容（汇报全文、命令完整输出、检查完整输出）存成数据目录下的文件，表里只放路径和摘要。流式增量不入库（D-145）。
 - 迁移是按编号命名的 SQL 文件（`001_init.sql`、`002_xxx.sql`），启动时按顺序执行，记录在 `schema_migrations` 表里。已发布的迁移不改，只追加新的。
-- 打开数据库时设置 `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`，并检查 FTS5 是否可用（里程碑 3 才用，但启动自检从里程碑 1 开始做，D-112）。
+- 打开数据库时设置 `journal_mode=WAL`、`synchronous=FULL`（D-169）、`foreign_keys=ON`，并检查 FTS5 是否可用（里程碑 3 才用，但启动自检从里程碑 1 开始做，D-112）。
 
 ### 5.8 重启恢复（D-126、D-151）
 
@@ -1133,7 +1133,7 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/system` | 版本、数据目录、自检结果（Node、SQLite、FTS5、git、Codex 版本和登录状态、Windows 沙箱是否就绪） |
-| POST | `/system/codex/windows-sandbox/setup` | 初始化 Codex 的 Windows 沙箱（`mode: elevated / unelevated`，4.4） |
+| POST | `/system/codex/windows-sandbox/setup` | 初始化 Codex 的 Windows 沙箱（只有 `elevated`，D-164，4.4） |
 | GET / POST | `/projects` | 列出、登记项目 |
 | GET / PATCH | `/projects/{id}` | 查看、修改（文档规则等） |
 | GET / POST | `/projects/{id}/command-configs` | 检查命令和初始化命令：列出、提议（`kind: check / init`）。提议后进收件箱，批准和拒绝都走 `/requests/{id}/respond` |
@@ -1325,10 +1325,10 @@ npm 上核对的版本（2026-11-15）：hono 4.13.18、@hono/node-server 2.1.8�
 
 | 验证项 | 要回答的问题 | 什么时候 | 影响 |
 | --- | --- | --- | --- |
-| 平台代为提交 | Windows 上，平台在沙箱外提交 Agent 的改动是否正常；Agent 在沙箱里确实提交不了 | 开工前 | 6.2、D-136 |
-| 停掉进程树 | Linux 的 cgroup、Windows 的 Job 对象，能否可靠结束 app-server 和沙箱里的命令；嵌套 Codex 自己的 Job 对象是否有问题；之后能否 `thread/resume` | 开工前 | 4.5、D-138 |
-| Codex 的 Windows 沙箱 | `windowsSandbox/readiness` 和 `setupStart` 的行为；没就绪时 workspace-write 会怎样；`inherit = "core"` 在 Windows 上保留哪些变量 | 开工前 | 4.4 |
-| `node:sqlite` 在 Windows 上 | FTS5、WAL、性能 | 开工前 | D-112 |
+| 平台代为提交 | Windows 上，平台在沙箱外提交 Agent 的改动是否正常；Agent 在沙箱里确实提交不了 | 开工前，✅ 通过 | 6.2、D-136 |
+| 停掉进程树 | Linux 的 cgroup、Windows 的 Job 对象，能否可靠结束 app-server 和沙箱里的命令；嵌套 Codex 自己的 Job 对象是否有问题；之后能否 `thread/resume` | 开工前，✅ 通过；商店版 PowerShell 在沙箱外会跳出 Job，按 D-168 补救，实现时再验证 | 4.5、D-138、D-168 |
+| Codex 的 Windows 沙箱 | `windowsSandbox/readiness` 和 `setupStart` 的行为；没就绪时 workspace-write 会怎样；`inherit = "core"` 在 Windows 上保留哪些变量 | 开工前，✅ 已查清，改了设计 | 4.4、D-164 到 D-167 |
+| `node:sqlite` 在 Windows 上 | FTS5、WAL、性能 | 开工前，✅ 通过 | D-112、D-169 |
 | 拒绝读取 | 通过 `config.default_permissions` 指定的权限配置，对 app-server 里模型执行的命令是否生效；只拒绝 `~/.codex/auth.json` 时 Codex 是否正常；不行的话，专用 `CODEX_HOME` 是否可行 | 实现中 | 4.4、4.6、D-162 |
 | 模型调用 `submit_report` | 设了免审批之后，三个预设下模型都能调用成功，不会收到交互请求或被拒绝 | 实现中 | 4.7、D-159 |
 | 恢复会话时重发配置 | `thread/resume` 带上完整配置后，沙箱、权限配置、环境变量策略、MCP 都和新开时一样 | 实现中 | 4.4、D-162 |

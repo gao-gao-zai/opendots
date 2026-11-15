@@ -4,20 +4,20 @@
 
 ## 1. 现状
 
-OpenDots 还没有一行代码，只有设计。设计已经走完这几步：需求拷问、两轮修订、改用 TypeScript、两项技术验证、里程碑 1 细化设计、两次开工前的设计审查。所有决定都写进了文档，最新的是 D-163。
+OpenDots 还没有一行代码，只有设计。设计已经走完这几步：需求拷问、两轮修订、改用 TypeScript、两项技术验证、里程碑 1 细化设计、两次开工前的设计审查。所有决定都写进了文档，最新的是 D-169。Windows 上的开工前验证已经做完（`docs/spikes/windows.md`）。
 
-**下一步：** 先在 Windows 上补做几项开工前的验证（D-148，见 3.3），然后按 `docs/m1-spec.md` 第 10 节开始写代码。
+**下一步：** 按 `docs/m1-spec.md` 第 10 节写代码（进度见 3.5）。
 
 项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
 
 | 文件 | 内容 |
 | --- | --- |
 | `docs/design.md` | 设计文档草案 v0.9，中文，17 节，**这是事实来源** |
-| `docs/decisions.md` | 决策记录，D-01 到 D-163，每条注明来由，以及是否已被取代或修订 |
+| `docs/decisions.md` | 决策记录，D-01 到 D-169，每条注明来由，以及是否已被取代或修订 |
 | `docs/m1-spec.md` | 里程碑 1 细化设计 v0.4：内部接口、状态机、命令和事件、SQLite 表结构、API、工程结构、实现顺序、要验证的事 |
 | `docs/handoff.md` | 本文 |
 | `docs/research/t3code-notes.md` | T3 Code 源码调研笔记（提交 `f12527e`），m1-spec 引用的源码位置都在这里 |
-| `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md` |
+| `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md`、`windows.md` |
 | `spikes/` | 技术验证的一次性代码和原始日志，每个子目录自带 package.json，可按结论文档里的命令复现 |
 | `README.md` | README 草稿 |
 | `LICENSE` | GPL v3 官方全文（项目按 GPL-3.0-or-later 发布，D-103） |
@@ -61,7 +61,7 @@ OpenDots 还没有一行代码，只有设计。设计已经走完这几步：�
 | pi-agent-core 当库用 | ✅ Linux，假模型 | 可以用，但要自己写投递逻辑（D-117），中途消息角色和工具集由 OpenDots 控制（D-118）。见 `docs/spikes/pi-agent-core.md` |
 | Codex App Server | ✅ Linux，0.169.0，`gpt-6-luna` | 插话会立刻进入上下文、不杀命令（D-120、D-121）；`turn/interrupt` 停不掉命令（D-122）；类型能用；用量判定见 D-123。见 `docs/spikes/codex-app-server.md` |
 | Codex 沙箱的几项行为 | ✅ Linux，`codex sandbox -P :workspace`，不调模型 | `.git` 只读，Agent 提交不了（D-136）；沙箱外的文件能读到、`*_API_KEY` 会传进去（D-134）；默认不能联网（D-139）；命令在独立的会话里（D-138） |
-| **Windows 上的开工前验证** | ⏳ 未做，**下一步** | 平台代为提交、停掉进程树、Codex 的 Windows 沙箱就绪检查、`node:sqlite` 的 FTS5。见 m1-spec 第 11 节"开工前"的几项（D-148） |
+| Windows 上的开工前验证 | ✅ Windows 11 26200，Codex 0.169.0，不调模型 | 平台代为提交、`node:sqlite` 通过；进程树能结束，但沙箱外的商店版 PowerShell 会跳出 Job（D-168）；沙箱只能用 mxc 或 elevated（D-164 到 D-167）；`synchronous=FULL`（D-169）。见 `docs/spikes/windows.md` |
 | 打包分发 | ⏳ 未做 | 里程碑 1 实现中在 Windows 上做 |
 | 前缀缓存命中率 | ⏳ 未做 | 需要一个模型 API 密钥；作为里程碑 1 的验收条件（D-143、D-160） |
 | 第二次审查的接口核对 | ✅ Linux，不调模型 | 按线程设置环境变量策略、按线程注入 MCP 都可行；`thread/resume` 不保留配置（D-162）；Codex 的 MCP 工具默认要审批（D-159）；pi 取走插话和写进上下文之间有空档（D-163）。还要用真实模型确认的几项，列在 m1-spec 第 11 节 |
