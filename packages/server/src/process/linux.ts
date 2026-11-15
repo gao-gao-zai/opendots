@@ -359,11 +359,18 @@ export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
     },
     async cleanupPlatform() {
       const mode = await getMode();
-      if (mode.kind === "systemd") await cgroupTerminate(mode.platformSliceDir, { remove: false, onSlow: onSlow(mode.platformSliceDir) });
-      else if (mode.kind === "cgroup") {
+      // cgroupTerminate 等到容器里一个进程都不剩才返回。
+      if (mode.kind === "systemd") {
+        await cgroupTerminate(mode.platformSliceDir, { remove: false, onSlow: onSlow(mode.platformSliceDir) });
+        return true;
+      }
+      if (mode.kind === "cgroup") {
         const dir = path.posix.join(mode.baseDir, "platform");
         await cgroupTerminate(dir, { remove: true, onSlow: onSlow(dir) });
+        return true;
       }
+      // 回退到进程组：平台的 git 起在各自的进程组里、不登记，崩溃前的那些找不到，确认不了。
+      return false;
     },
     async releaseInstance() {
       // 没探测过就没建过容器。

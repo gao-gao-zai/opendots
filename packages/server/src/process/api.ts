@@ -54,8 +54,11 @@ export interface PlatformProcessManager extends ProcessManager {
   cleanupLeftovers(records: ManagedProcess[]): Promise<string[]>;
   /** 在平台专用的容器里跑一条短命令（git，6.7）。不登记、不提交命令。 */
   runPlatform(file: string, args: string[], opts: RunPlatformOptions): Promise<PlatformRunResult>;
-  /** 结束平台容器里的所有进程（5.8 第 1 步）。 */
-  cleanupPlatformContainer(): Promise<void>;
+  /**
+   * 结束平台容器里的所有进程（5.8 第 1 步）。返回 true 表示确认平台的 git 都已结束（systemd、cgroup、Windows 的 Job）；
+   * 进程组方式（macOS、Linux 的回退）没有平台容器，崩溃前的平台 git 可能还活着，返回 false。
+   */
+  cleanupPlatformContainer(): Promise<boolean>;
   /** 正常关闭的最后一步：收掉本实例自己的空容器（见 Backend.releaseInstance）。 */
   releaseInstance?(): Promise<void>;
   /** 实际用的隔离方式，给日志和系统状态看。 */

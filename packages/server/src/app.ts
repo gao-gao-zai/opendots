@@ -460,8 +460,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         logger.error("清理残留进程失败", { error: String(e) });
         return [] as string[];
       });
+      // 只有后端确认了平台的 git 都已结束才算（6.7）；进程组方式（macOS、Linux 的回退）确认不了，一个锁都不删。
       const platformGitDead = await processes.cleanupPlatformContainer().then(
-        () => true,
+        (confirmed) => {
+          if (!confirmed) logger.info("这种进程隔离方式确认不了崩溃前平台的 git 都已结束，工作区里的锁文件一律不删");
+          return confirmed;
+        },
         (e: unknown) => {
           logger.warn("清理平台容器失败", { error: String(e) });
           return false;
@@ -474,6 +478,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         openEffects: () => effectStore.listOpen(),
         worktreesDir: paths.worktreesDir,
         unconfirmed: leftovers.filter((p) => !cleaned.includes(p.id)),
+        ended: leftovers.filter((p) => cleaned.includes(p.id)),
         platformGitDead,
         bootWallMs,
         logger,

@@ -119,7 +119,10 @@ export function createPgroupBackend(opts: PgroupBackendOptions): Backend {
       return true;
     },
     async cleanupOrphans() {},
-    async cleanupPlatform() {},
+    // 平台的 git 起在各自的进程组里（detached）、不登记，崩溃前的那些找不到，确认不了它们已经结束（6.7）。
+    async cleanupPlatform() {
+      return false;
+    },
   };
 }
 
