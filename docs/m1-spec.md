@@ -106,7 +106,7 @@ error ──你点重试──▶ idle
 
 从 `paused`、`error` 回到 `idle` 时，每批的调用计数清零（3.7），再和重建时一样判断一次（3.10 第 4、5 步）：最后一条是你的消息或工具结果，或者还有 `pending` 的投递，就立刻开始新的一轮（只有 `held` 的中间消息时不开，3.2）。`paused`、`error`、`context_full` 期间，投递照常写进数据库，只是不送进去。
 
-**任务单**：照 design.md 6.4，状态是"已提交 / 进行中 / 需要补充信息 / 完成 / 部分完成 / 失败 / 已取消 / 已拒绝"。来源为你的任务单由 Dot 用 `work_order_open` 登记，直接进入"进行中"。Dot 用 `work_order_update` 把它转为"需要补充信息"、转回"进行中"，或者交回结果。只有你能取消任务单。任务单进入任何结束状态（完成、部分完成、失败、已取消、已拒绝）时，决策函数一次性处理它当时名下的 Agent（D-49），给每个都记上"待归档"（快照里的 `archivePending`）：还在跑的（`starting`、`running`、`waiting`、`finishing`）照 4.5 停止；`limited` 的照下面停止 `limited` 的规则停止，所以不会再被续跑；`queued` 的直接停止。带"待归档"的 Agent 一旦到了 `idle`、`completed`、`interrupted`、`failed`、`stopped` 之一，就转为 `archived` 并清掉这个标记；同时发出 `process.terminate`（原因"归档"），进程还在的借此关掉，没有进程时这一步只删掉它的私有临时目录（D-170）。`stopping` 的（包括停止超时的）等确认停下后再归档。你重新打开的 Agent 不带这个标记，不会再被归档。
+**任务单**：照 design.md 6.4，状态是"已提交 / 进行中 / 需要补充信息 / 完成 / 部分完成 / 失败 / 已取消 / 已拒绝"。来源为你的任务单由 Dot 用 `work_order_open` 登记，直接进入"进行中"。Dot 用 `work_order_update` 把它转为"需要补充信息"、转回"进行中"，或者交回结果。只有你能取消任务单；你取消时，平台给它的 Dot 投一条平台通知，说明哪些 Agent 会停下（D-173）。任务单进入任何结束状态（完成、部分完成、失败、已取消、已拒绝）时，决策函数一次性处理它当时名下的 Agent（D-49），给每个都记上"待归档"（快照里的 `archivePending`）：还在跑的（`starting`、`running`、`waiting`、`finishing`）照 4.5 停止；`limited` 的照下面停止 `limited` 的规则停止，所以不会再被续跑；`queued` 的直接停止。带"待归档"的 Agent 一旦到了 `idle`、`completed`、`interrupted`、`failed`、`stopped` 之一，就转为 `archived` 并清掉这个标记；同时发出 `process.terminate`（原因"归档"），进程还在的借此关掉，没有进程时这一步只删掉它的私有临时目录（D-170）。`stopping` 的（包括停止超时的）等确认停下后再归档。你重新打开的 Agent 不带这个标记，不会再被归档。
 
 **工作区**
 
@@ -282,7 +282,7 @@ design.md 6.2 里，专业 Dot 在里程碑 1 能用的工具：
 | `work_order_open` | 登记来源为你的任务单 |
 | `work_order_read` | 查看自己的任务单和计划（D-146） |
 | `work_order_update` | 汇报进度、交回结果（交回给你）、要求补充信息。Dot 不能取消任务单 |
-| `plan_update` | 维护计划 |
+| `plan_update` | 维护计划。拒绝编号重复、依赖不存在、依赖自己、依赖成环。某一步的依赖这次全部完成（`done` 或 `skipped`）时，平台投一条"计划依赖满足提醒"（D-173） |
 | `branch_merge` | 请平台把某个分支合并到目标分支。平台先在临时 worktree 里跑检查，通过了才合并；有冲突或检查失败时，交回 Dot（6.6，D-152） |
 | `ask_user` | 向你提问，进收件箱 |
 
@@ -485,7 +485,7 @@ interface AgentCapabilities {
 
 **版本：** `probe` 读到的版本低于或高于测试过的版本，都在网页上提示；高于时建议先跑一遍回放测试（D-142）。
 
-**Windows 沙箱（D-164、D-165、D-166）：** 启动 app-server 和 `codex sandbox` 时都显式传 `-c windows.sandbox="<实现>"`，不打开 `features.prefer_mxc`，不用 `unelevated`。实现按设置选：默认先探测 `mxc`，通过就用它，否则用 `elevated`。`probe` 调用 `windowsSandbox/readiness`（`ready`、`notConfigured`、`updateRequired`），但只当参考：真正的就绪检查是用 `codex sandbox -P <平台的配置>` 在临时工作区里跑一条探测命令，确认能写工作区、写不了 `.git`、读不到拒绝的路径、断网时连不上外网。elevated 没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，`mode` 只用 `elevated`（要你在 UAC 里点一次），立即返回，完成时收到 `windowsSandbox/setupCompleted` 通知，平台自己设超时。所有 Agent 和项目检查共用一个 `CODEX_HOME`、一份拒绝列表，拒绝的文件先建好。验证结果见 `docs/spikes/windows.md`。
+**Windows 沙箱（D-164、D-165、D-166）：** 启动 app-server 和 `codex sandbox` 时都显式传 `-c windows.sandbox="<实现>"`，不打开 `features.prefer_mxc`，不用 `unelevated`。实现按设置选：默认先探测 `mxc`，通过就用它，否则用 `elevated`。`probe` 调用 `windowsSandbox/readiness`（`ready`、`notConfigured`、`updateRequired`），但只当参考：真正的就绪检查是用 `codex sandbox -P <平台的配置>` 在临时工作区里跑一条探测命令，确认能写工作区、写不了 `.git`、读不到拒绝的路径、断网时连不上外网。elevated 没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，`mode` 只用 `elevated`（要你在 UAC 里点一次），立即返回，完成时收到 `windowsSandbox/setupCompleted` 通知，平台自己设超时。所有 Agent 和项目检查共用一个 `CODEX_HOME`、一份拒绝列表，拒绝的文件先建好。验证结果见 `docs/spikes/windows.md`。实现细节（D-175）：每次运行重新选实现，选完之前派 Agent、跑检查都等着；用 elevated 之前先读它的 readiness，不是 `ready` 就不跑探测命令，只提示初始化；每次用 elevated 之前把拒绝列表里不存在的文件建成空文件。
 
 **方法对应：**
 
@@ -1017,7 +1017,8 @@ CREATE TABLE projection_meta (name TEXT PRIMARY KEY, schema_version INTEGER NOT 
 
 T3 Code 的做法是不重新接上进程。OpenDots 也这样做（D-126，取代 D-69 第 2 点），但不能假定子进程会随服务退出：Codex 在沙箱里跑的命令在独立的会话里，OpenDots 崩溃时它们可能还活着（D-138）。
 
-1. **先清理残留进程。** 对 `processes` 表里没结束的记录：Linux 读它所在 cgroup 的 `cgroup.procs`，非空就写 `cgroup.kill`；Windows 结束记录的 Job 对象；macOS 核对同一进程号的启动时间和命令行，对得上才结束。平台调用 git 用的容器也清理一遍，再按 6.7 处理平台自己留下的锁文件。清理完成前，不启动任何 Agent。
+0. **自检。** 先拿单实例锁（`<数据目录>/instance.lock`，同一个数据目录只能有一个 OpenDots，在打开数据库之前拿），再检查 Node 不低于 24.15、SQLite 带 FTS5、git 不低于 2.38，不满足就以退出码 1 退出，什么都不动。Codex 的版本和登录状态不挡启动，只在网页上报告。
+1. **先清理残留进程。** 对 `processes` 表里没结束的记录：Linux 读它所在 cgroup 的 `cgroup.procs`，非空就写 `cgroup.kill`；Windows 结束记录的 Job 对象；macOS 核对同一进程号的启动时间和命令行，对得上才结束。平台调用 git 用的容器也清理一遍，再按 6.7 处理平台自己留下的锁文件（进程组方式确认不了平台的 git 已结束，不删锁，D-174）。清理完成前，不启动任何 Agent。
 2. **对账命令 `runtime.reconcile`**，编号是 `cmd:reconcile:startup:<启动时间>`，一次性产生下面所有事件。
 3. **Agent：** 第 1 步已经结束了所有进程，所以所有 Agent 的 `sessionLoaded` 一律改为 false。再按状态处理：
    - `starting` 的：带"额度续跑"意图的，退回 `queued`，保留意图，按名额和写锁重新续跑（D-146、D-156）；任务简报还没发出去的（没有原生线程，或者第一轮还没开始），退回 `queued`，按名额重新启动；其余的，按 `running` 处理。
@@ -1066,7 +1067,7 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 
 ### 6.4 项目检查（D-95、D-133、D-158）
 
-- 每个项目可以有几条检查命令，每条有名字、命令行、超时（默认 10 分钟）、在哪些情况下跑（默认每次交回汇报后都跑）。只读预设的 Agent 交回汇报后，默认不跑。
+- 每个项目可以有几条检查命令，每条有名字、命令行、超时（默认 10 分钟）、在哪些情况下跑：三个开关"每次交回汇报后跑"（默认开）、"只读 Agent 交回汇报后也跑"（默认关）、"合并前跑"（默认开）（D-172）。只读预设的 Agent 交回汇报后，只跑打开了第二个开关的命令，在只读沙箱里跑，不计检查产物。
 - 命令由你在网页上添加；先是"提议"状态，你在收件箱里批准后才生效。命令改动后要重新批准。
 - **检查等于执行不可信代码。** 命令实际执行的是 Agent 能改的文件，所以在沙箱里跑：用 `codex sandbox -P <权限配置>`，预设不比交回汇报的那个 Agent 宽，默认断网；环境变量只带最少的那些，不注入任何密钥。本机实测 `codex sandbox` 可以当执行器用：退出码原样传出，权限配置里的拒绝读取规则生效。
 - **检查产物：** 跑之前记下工作区里现有的未跟踪文件；跑完后新出现的，算作检查产物：不进检查点提交，不算越界，在投递里提醒 Dot 把它们加进 `.gitignore`（D-158）。产物清单记在工作区的快照里，跨轮次保留：检查点提交在项目检查之前，这一次的产物要到之后的提交才排除。文件被删掉或被加进 `.gitignore` 后，从清单里移除。
@@ -1100,7 +1101,7 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 1. **准备：** 执行 `git merge-tree --write-tree <目标> <分支>`。
    - 有冲突：这次合并以 `conflicted` 结束，投递"合并冲突"给 Dot，列出冲突文件。由 Dot 派一个集成 Agent 在新的 worktree 里解决，平台照常做检查点提交；之后由 Dot 对集成分支重新调用 `branch_merge`，这是一次新的合并。
    - 没有冲突：用 `git commit-tree <树> -p <目标> -p <分支>` 生成合并提交，记下这时目标分支指向的提交（旧值）。不移动任何分支。
-2. **检查：** 合并提交的文件树，和某个已经检查通过的提交的文件树完全相同时（比如目标分支在这个分支创建之后没动过），跳过。否则建一个临时工作区（`git worktree add --detach <路径> <合并提交>`），复制被忽略的文件，照 6.1 跑初始化命令（允许联网），再跑项目检查（权限用"工作区可写"，断网）。检查失败的，投递"合并检查失败"给 Dot，附上结果，不合并。临时工作区用完就删。
+2. **检查：** 只跑打开了"合并前跑"的命令，一条都没有就直接应用。合并提交的文件树，和某个已经检查通过的提交的文件树完全相同时（比如目标分支在这个分支创建之后没动过），跳过；那次检查要跑过并通过了现在每一条"合并前跑"的命令，跑前跑后工作区都干净、树没变（D-172）。否则建一个临时工作区（`git worktree add --detach <路径> <合并提交>`），复制被忽略的文件，照 6.1 跑初始化命令（允许联网），再跑项目检查（权限用"工作区可写"，断网）。检查失败的，投递"合并检查失败"给 Dot，附上结果，不合并。临时工作区用完就删。
 3. **应用：**
    - 目标分支没有在任何工作目录里签出：`git update-ref refs/heads/<目标> <合并提交> <旧值>`。旧值对不上（期间有别的提交进来），回到第 1 步。
    - 目标分支签出在你的项目目录里：确认项目根目录这个工作区的写锁空着（没有可写的 Agent 直接在里面干活，否则投"目标分支正在被 Agent 使用"）、工作目录干净、HEAD 仍等于旧值，再执行 `git merge --ff-only <合并提交>`（照 6.7 加固）。合并提交的第一个父提交就是旧值，所以这是一次快进，不会在你的目录里产生冲突。HEAD 变了，回到第 1 步；工作目录有未提交的改动，就不合并，给你一条通知"合并前请先处理工作目录"，同时投递给 Dot，你处理完后由 Dot 重新请求。
@@ -1117,7 +1118,7 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 - 环境变量只带最少的那些，并设 `GIT_CONFIG_NOSYSTEM=1`；
 - 不读取 worktree 里的 `.gitattributes` 过滤器（`-c filter.<name>.process=` 这类配置一律不执行，具体做法实现时确认）。
 
-**进程和残留：** 平台调用的 git 子进程都放进一个专用的 cgroup 或 Job 对象，重启时先清理（5.8 第 1 步）。重放 git 类的动作之前，先检查平台自己留下的 `index.lock`：确认没有存活的 git 进程后再删掉。如果发现你的项目目录里有平台留下的锁文件、HEAD 没变、工作目录却不干净（快进到一半时崩溃），不自动处理，给你一条通知，附上差异，由你决定。
+**进程和残留：** 平台调用的 git 子进程都放进一个专用的 cgroup 或 Job 对象，重启时先清理（5.8 第 1 步）。重放 git 类的动作之前，先检查平台自己留下的 `index.lock`：确认没有存活的 git 进程后再删掉。如果发现你的项目目录里有平台留下的锁文件、HEAD 没变、工作目录却不干净（快进到一半时崩溃），不自动处理，给你一条通知，附上差异，由你决定。怎么认定"平台留下的"见 D-174：平台调 git 一律设 `GIT_OPTIONAL_LOCKS=0`；重启时只有能确认平台的 git 都已结束（systemd、cgroup、Windows Job）、崩溃时平台确实在这个工作区干活、锁早于本次启动，才删 OpenDots worktree 里的锁；项目目录里的锁从不删，锁或索引的修改时间落在崩溃时那次快进的时间窗口里，才认作平台的。
 
 ---
 
