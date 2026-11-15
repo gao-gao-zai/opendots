@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 61（design.md 6.4、D-105）：计划里某一步的依赖全部完成后，平台提醒 Dot 可以开始下一步；
+// 场景 39（design.md 6.4、D-105）：计划里某一步的依赖全部完成后，平台提醒 Dot 可以开始下一步；
 // 每一步只提醒一次，不相关的计划更新不再提醒。派不派由 Dot 决定，平台不自动派活。
 import { afterEach, expect, test } from "vitest";
 import { Scenario, allText } from "../src/index.ts";
@@ -16,7 +16,7 @@ const steps = (a: string, b: string, notes?: string): Record<string, string>[] =
   { id: "s3", title: "写页面", ...(notes ? { notes } : {}) },
 ];
 
-test("场景 61：最后一个依赖完成时，Dot 被唤醒，收到一条计划依赖满足提醒；之后不再重复", async () => {
+test("场景 39：最后一个依赖完成时，Dot 被唤醒，收到一条计划依赖满足提醒；之后不再重复", async () => {
   s = await Scenario.create();
   const sc = s;
   const wo = await sc.dotTool<{ workOrderId: string }>("work_order_open", {

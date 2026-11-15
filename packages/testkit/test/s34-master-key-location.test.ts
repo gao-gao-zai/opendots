@@ -25,7 +25,7 @@ async function putSecret(sc: Scenario, name: string, value: string): Promise<voi
   await sc.run("user", { type: "secret.put", payload: { name, ...sc.app.vault.encrypt(value) } });
 }
 
-test("场景 33：主密钥文件在数据目录外面，重启后已保存的密钥照样能解开", async () => {
+test("场景 34：主密钥文件在数据目录外面，重启后已保存的密钥照样能解开", async () => {
   const root = newRoot();
   s = await Scenario.create({ bare: true, dataDir: join(root, "data") });
   const keyFile = s.app.paths.masterKeyFile;
@@ -42,7 +42,7 @@ test("场景 33：主密钥文件在数据目录外面，重启后已保存的�
   expect(s.app.vault.reveal("DEMO_TOKEN")).toBe("demo-token-value-0123456789");
 });
 
-test("场景 33：旧版本放在数据目录里的主密钥，启动时搬到单独的位置，密钥仍能解开", async () => {
+test("场景 34：旧版本放在数据目录里的主密钥，启动时搬到单独的位置，密钥仍能解开", async () => {
   const root = newRoot();
   s = await Scenario.create({ bare: true, dataDir: join(root, "data") });
   await putSecret(s, "DEMO_TOKEN", "old-layout-secret-value");
@@ -61,7 +61,7 @@ test("场景 33：旧版本放在数据目录里的主密钥，启动时搬到�
   expect(s.app.vault.reveal("DEMO_TOKEN")).toBe("old-layout-secret-value");
 });
 
-test("场景 33：数据目录里和单独位置各有一份不同的主密钥：拒绝启动，两份都不动", async () => {
+test("场景 34：数据目录里和单独位置各有一份不同的主密钥：拒绝启动，两份都不动", async () => {
   const root = newRoot();
   s = await Scenario.create({ bare: true, dataDir: join(root, "data") });
   await putSecret(s, "DEMO_TOKEN", "conflict-secret-value");

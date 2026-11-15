@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 33：单实例保护、启动自检、日志文件。
+// 场景 37：单实例保护、启动自检、日志文件。
 // - 同一个数据目录已经有实例在跑时，第二个实例（同一进程里再建一个，或者另起一个真的 node main.ts）拒绝启动，
 //   而且不会把第一个实例的子进程当残留清掉（5.8 第 1 步之前就拦住）。
 // - 启动自检（D-112、6.1）：Node 低于 24.15、git 低于 2.38 时不启动，什么都不动；GET /system 照样报告。
@@ -92,6 +92,8 @@ const QUIET: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 function bareApp(dataDir: string, extra: Partial<OpenDotsOptions> = {}): OpenDots {
   const app = createOpenDots({
     dataDir,
+    // 主密钥放在数据目录外面（D-78 第 2 点），测试里也不碰真的配置目录。
+    masterKeyFile: join(dirname(dataDir), "keys", "master.key"),
     port: null,
     hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dirname(dataDir), LANG: "C.UTF-8" },
     logger: QUIET,
@@ -141,7 +143,7 @@ function runMain(dataDir: string, home: string): Promise<{ code: number | null; 
   );
 }
 
-test.runIf(process.platform === "linux")("场景 33：同一个数据目录的第二个实例拒绝启动，不动第一个实例的子进程", async () => {
+test.runIf(process.platform === "linux")("场景 37：同一个数据目录的第二个实例拒绝启动，不动第一个实例的子进程", async () => {
   s = await Scenario.create({ script: async (sess) => sess.message("开始做了") });
   const sc = s;
   const pid = await runningAgentPid(sc);
@@ -184,7 +186,7 @@ test.runIf(process.platform === "linux")("场景 33：同一个数据目录的�
   expect(s.find("agents")[0]?.status).not.toBe("running");
 });
 
-test("场景 33：Node 版本太低时不启动，残留进程也不清理；/system 照样报告", async () => {
+test("场景 37：Node 版本太低时不启动，残留进程也不清理；/system 照样报告", async () => {
   const root = tempRoot();
   const spy: Spy = { cleanupLeftovers: 0, factory: 0, logger: null };
   const app = bareApp(join(root, "data"), { processManager: spyingProcessManager(spy), selfCheck: { nodeVersion: "24.14.0" } });
@@ -208,7 +210,7 @@ test("场景 33：Node 版本太低时不启动，残留进程也不清理；/sy
   expect((await again.systemInfo()).checks.node.ok).toBe(true);
 });
 
-test("场景 33：git 低于 2.38 时不启动", async () => {
+test("场景 37：git 低于 2.38 时不启动", async () => {
   const root = tempRoot();
   const spy: Spy = { cleanupLeftovers: 0, factory: 0, logger: null };
   const app = bareApp(join(root, "data"), { processManager: spyingProcessManager(spy, "2.30.1") });
@@ -217,7 +219,7 @@ test("场景 33：git 低于 2.38 时不启动", async () => {
   expect((await app.systemInfo()).checks.git).toEqual({ version: "需要 git 2.38 以上，当前是 2.30.1", ok: false });
 });
 
-test("场景 33：交给各模块的日志先脱敏，再写进 logs/opendots-<日期>.log", async () => {
+test("场景 37：交给各模块的日志先脱敏，再写进 logs/opendots-<日期>.log", async () => {
   const root = tempRoot();
   const dataDir = join(root, "data");
   const logsDir = join(dataDir, "logs");

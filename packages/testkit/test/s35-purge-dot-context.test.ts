@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 33（9.4）：清除泄露内容也要清掉内存里的副本（D-134 第 5 点、m1-spec 5.4）。
+// 场景 35（9.4）：清除泄露内容也要清掉内存里的副本（D-134 第 5 点、m1-spec 5.4）。
 // Dot 的上下文里有泄露值，你点"清除泄露内容"：正在跑的那次运行被中止，Dot 按改写后的数据库重建，
 // 之后发给模型的请求里不再有这个值，没做完的事接着做。
 import { request as httpRequest } from "node:http";
@@ -67,7 +67,7 @@ async function yieldUntil(what: string, cond: () => boolean): Promise<void> {
   throw new Error(`等不到：${what}`);
 }
 
-test("场景 33：Dot 的上下文里有泄露值，清除后下一次模型请求里没有了，在途的运行中止后接着做", async () => {
+test("场景 35：Dot 的上下文里有泄露值，清除后下一次模型请求里没有了，在途的运行中止后接着做", async () => {
   s = await Scenario.create({ http: true });
   const sc = s;
   const cookie = await pair(sc);

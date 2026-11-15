@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 33（5.8 第 1 步、6.7）：崩溃后重启，平台自己留下的 index.lock。
+// 场景 36（5.8 第 1 步、6.7）：崩溃后重启，平台自己留下的 index.lock。
 // - OpenDots 的 worktree 里：进程都清理完以后删掉，重放的检查点提交照常保住改动；
 // - 你的项目目录里：崩溃时平台正在那里快进，留下了锁文件和改到一半的工作目录：不删、不合并，
 //   给你一条"项目目录里有平台留下的锁文件"的通知，附上差异，由你决定；Dot 也收到说明。
@@ -67,7 +67,7 @@ function gitDirOf(wt: string): string {
 
 // ---------- 测试 ----------
 
-test("场景 33：OpenDots 的 worktree 里崩溃留下的 index.lock：重启时删掉，检查点提交保住改动", async () => {
+test("场景 36：OpenDots 的 worktree 里崩溃留下的 index.lock：重启时删掉，检查点提交保住改动", async () => {
   const script: TurnScript = async (sess) => {
     writeFileSync(join(sess.input.cwd, "wip.txt"), "改到一半\n");
     sess.command("npm test", "in_progress");
@@ -102,7 +102,7 @@ test("场景 33：OpenDots 的 worktree 里崩溃留下的 index.lock：重启�
   expect(git(wsPath, "status", "--porcelain")).toBe("");
 }, 60_000);
 
-test("场景 33：崩溃时平台正在你的项目目录里快进，留下锁文件和改到一半的文件：不删、不合并，通知你并附上差异", async () => {
+test("场景 36：崩溃时平台正在你的项目目录里快进，留下锁文件和改到一半的文件：不删、不合并，通知你并附上差异", async () => {
   s = await Scenario.create({ files: { "README.md": "# demo\n", "app.txt": "v1\n" } });
   const sc = s;
   // 不经过 Agent，直接用 git 开一个分支并提交。

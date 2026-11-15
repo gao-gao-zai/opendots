@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 60：你取消任务单（2.3）。Dot 被唤醒，收到一条平台通知，写明任务单已取消、名下的 Agent 各自怎样了；
+// 场景 38：你取消任务单（2.3）。Dot 被唤醒，收到一条平台通知，写明任务单已取消、名下的 Agent 各自怎样了；
 // 在跑的 Agent 停下后另有一条"Agent 已停止"，不重复、不矛盾。
 import { afterEach, expect, test } from "vitest";
 import type { Workspace } from "@opendots/contracts";
@@ -27,7 +27,7 @@ function dotSaw(sc: Scenario, text: string): boolean {
   return sc.model.requests.map(allText).join("\n").includes(text);
 }
 
-test("场景 60：取消没有 Agent 的任务单，Dot 被唤醒，收到平台通知", async () => {
+test("场景 38：取消没有 Agent 的任务单，Dot 被唤醒，收到平台通知", async () => {
   s = await Scenario.create();
   const sc = s;
   const wo = await sc.dotTool<{ workOrderId: string }>("work_order_open", { title: "写周报", description: "整理本周进展" });
@@ -48,7 +48,7 @@ test("场景 60：取消没有 Agent 的任务单，Dot 被唤醒，收到平台
   expect(sc.deliveries({ kind: "agent_stopped" })).toEqual([]);
 });
 
-test("场景 60：取消有在跑 Agent 的任务单：先收到取消通知，停下后收到一条\"Agent 已停止\"，然后归档", async () => {
+test("场景 38：取消有在跑 Agent 的任务单：先收到取消通知，停下后收到一条\"Agent 已停止\"，然后归档", async () => {
   s = await Scenario.create({ script: hold });
   const sc = s;
   const ws = await worktree(sc);
