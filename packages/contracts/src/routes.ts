@@ -87,6 +87,8 @@ export interface SystemInfo {
   codex: {
     version: string | null;
     loggedIn: boolean | null;
+    /** 可选模型（model/list）。 */
+    models: string[];
     windowsSandbox: unknown;
     message: string | null;
   };

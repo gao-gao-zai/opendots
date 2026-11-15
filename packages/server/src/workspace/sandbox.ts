@@ -161,6 +161,8 @@ export interface SandboxRunInput {
   /** 平台自己的环境，只用来挑 codex 进程需要的最少变量。默认 process.env。 */
   hostEnv?: Readonly<Record<string, string | undefined>>;
   extraConfig?: readonly string[];
+  /** 决定用 sh 还是 PowerShell 跑命令，默认 process.platform。 */
+  platform?: NodeJS.Platform;
   /** 完整输出写到这里。 */
   outputFile: string;
   /**
@@ -239,6 +241,7 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
     denyRead: input.denyRead,
     ...(input.env ? { env: input.env } : {}),
     ...(input.extraConfig ? { extraConfig: input.extraConfig } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
     restrictSlashTmp: !!input.tmpDir,
   });
   const hostEnv = codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null);

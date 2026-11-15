@@ -236,7 +236,7 @@ export async function makeHarness(overrides: Partial<HttpAppDeps> = {}): Promise
         sqlite: { version: "3.50", fts5: true },
         git: { version: "2.50", ok: true },
       },
-      codex: { version: "0.169.0", loggedIn: true, windowsSandbox: null, message: null },
+      codex: { version: "0.169.0", loggedIn: true, models: [], windowsSandbox: null, message: null },
       maxConcurrentAgents: 4,
       runningAgents: 0,
     }),

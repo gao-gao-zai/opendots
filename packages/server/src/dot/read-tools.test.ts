@@ -153,6 +153,13 @@ describe("查询类工具（3.5）", () => {
     expect(c).toContain("外部智能体：codex");
     expect(c).toContain(`并发名额：上限 ${env.host.store.settings().maxConcurrentAgents}`);
     expect(c).toContain("没有绑定项目。");
+    expect(c).toContain("可选模型：还没有读到 Codex 的模型列表");
+    // 测试宿主不跑 core 的 system.status，这里直接换掉读模型里的系统状态。
+    const sys = { codex: { version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null }, updatedAt: "x" };
+    const store = Object.create(env.host.store, { system: { value: () => sys } }) as ReadToolContext["store"];
+    const c2 = capabilities({ ...ctx(), store }, {});
+    expect(c2).toContain("可选模型：gpt-6-luna、gpt-6-sol");
+    expect(c2).toContain("外部智能体：codex（版本 0.169.0，已登录）");
     await expect(workspaceRead(ctx(), { workspaceId: "ws_nope", op: "tree" })).rejects.toThrow(/只能看你绑定的项目/);
   });
 });

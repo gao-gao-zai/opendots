@@ -503,6 +503,8 @@ export const SystemStatus = z.object({
   codex: z.object({
     version: z.string().nullable(),
     loggedIn: z.boolean().nullable(),
+    /** model/list 读到的可选模型（隐藏的不算）。 */
+    models: z.array(z.string()).default([]),
     windowsSandbox: z
       .object({
         mode: E.WindowsSandboxMode,

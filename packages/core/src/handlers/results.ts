@@ -404,6 +404,8 @@ const HANDLE: ResultHandlers = {
       type: "system.updated",
       payload: { ...sys, codex: { ...sys.codex, windowsSandbox: { ...ws, setupInProgress: false, readiness, probeMessage: message ?? ws.probeMessage } }, updatedAt: d.now },
     });
+    // 初始化完成后重新做就绪检查（D-165）；失败时不探测，免得把失败原因冲掉。
+    if (x.outcome === "succeeded") d.effect({ type: "system.probe", payload: {} });
   },
   "system.probe": () => {},
 };

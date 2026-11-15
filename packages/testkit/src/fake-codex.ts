@@ -38,6 +38,8 @@ export interface FakeCodexOptions {
   script?: TurnScript;
   /** 模拟沙箱核对不一致。 */
   sandboxMismatch?: (input: OpenSessionInput) => boolean;
+  /** 探测结果（版本、登录、模型列表）；不给就是已登录的 0.169.0。每次探测都调用。 */
+  probe?: () => DriverProbe | Promise<DriverProbe>;
 }
 
 export class FakeAgentSession implements AgentSession {
@@ -262,6 +264,7 @@ export class FakeCodex implements AgentDriver {
   }
 
   async probe(): Promise<DriverProbe> {
+    if (this.options.probe) return this.options.probe();
     return { version: "0.169.0", loggedIn: true, models: ["gpt-fake"], windowsSandbox: null, message: null };
   }
 

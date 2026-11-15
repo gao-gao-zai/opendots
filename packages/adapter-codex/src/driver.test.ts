@@ -71,6 +71,17 @@ describe("打开会话失败", () => {
     expect(player.spawned).toEqual([]);
   });
 
+  it("Windows 沙箱实现每次 openSession 时重新取：启动时还没探测完，探测完之后不用重启就能派 Agent", async () => {
+    let sandbox: "mxc" | "elevated" | null = null;
+    const { player, driver } = driverFor(init, { platform: "win32", windowsSandbox: () => sandbox, codexBinary: () => "codex-now.exe" });
+    await expect(driver.openSession(INPUT)).rejects.toBeInstanceOf(CodexOpenError);
+    expect(player.spawned).toEqual([]);
+    sandbox = "elevated";
+    void driver.openSession(INPUT).catch(() => {});
+    await player.done;
+    expect(player.spawned[0]).toMatchObject({ command: "codex-now.exe", args: ["app-server", "-c", 'windows.sandbox="elevated"'] });
+  });
+
   it("Windows 上完全访问不需要沙箱；选了沙箱实现时加在命令行上", async () => {
     const entries: TranscriptEntry[] = [
       ...init,
