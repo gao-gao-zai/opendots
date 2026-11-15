@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Command, EventBody, IdKind } from "@opendots/contracts";
+import type { DecideOutput } from "@opendots/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { CommandBus } from "../bus/command-bus.ts";
+import { openDatabase, type Db } from "../db/database.ts";
+import { appendEvent } from "../store/event-log.ts";
+import { fx } from "../store/fixtures.ts";
+import { Projector } from "../store/projector.ts";
+import { SqliteStore } from "../store/sqlite-store.ts";
+import { decryptValue, encryptValue, loadOrCreateMasterKey } from "./crypto.ts";
+import { purgeLeak } from "./purge.ts";
+import { createRedactor, redactEvent } from "./redact.ts";
+import { FileSecretVault } from "./vault.ts";
+
+const T = "2026-11-15T00:00:00.000Z";
+const dirs: string[] = [];
+const dbs: Db[] = [];
+function tmp(): string {
+  const d = mkdtempSync(join(tmpdir(), "opendots-sec-"));
+  dirs.push(d);
+  return d;
+}
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+function db(): Db {
+  const d = openDatabase(":memory:");
+  dbs.push(d);
+  return d;
+}
+
+/** 直接写事件并投影（不经过总线）。 */
+function emitter(d: Db) {
+  const p = new Projector(d);
+  let n = 0;
+  return (...bodies: EventBody[]) =>
+    d.tx(() => {
+      for (const body of bodies) p.apply(appendEvent(d, { eventId: `evt_${++n}`, body, commandId: null, occurredAt: T }));
+    });
+}
+
+describe("主密钥和加解密", () => {
+  it("没有就创建 32 字节、权限 0600 的主密钥，之后复用", () => {
+    const file = join(tmp(), "keys", "master.key");
+    const k1 = loadOrCreateMasterKey(file);
+    expect(k1.length).toBe(32);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(loadOrCreateMasterKey(file).equals(k1)).toBe(true);
+  });
+
+  it("长度不对报错", () => {
+    const file = join(tmp(), "bad.key");
+    writeFileSync(file, Buffer.alloc(7));
+    expect(() => loadOrCreateMasterKey(file)).toThrow(/长度不对/);
+  });
+
+  it("AES-256-GCM：12 字节随机数，密文带 16 字节标签；改动密文或换主密钥都解不开", () => {
+    const key = Buffer.alloc(32, 1);
+    const { ciphertext, nonce } = encryptValue(key, "sk-测试-value");
+    expect(Buffer.from(nonce, "base64").length).toBe(12);
+    expect(Buffer.from(ciphertext, "base64").length).toBe(Buffer.byteLength("sk-测试-value") + 16);
+    expect(decryptValue(key, ciphertext, nonce)).toBe("sk-测试-value");
+    const bad = Buffer.from(ciphertext, "base64");
+    bad[0] = bad[0]! ^ 1;
+    expect(() => decryptValue(key, bad, nonce)).toThrow();
+    expect(() => decryptValue(Buffer.alloc(32, 2), ciphertext, nonce)).toThrow();
+    // 每次随机数不同
+    expect(encryptValue(key, "x").nonce).not.toBe(encryptValue(key, "x").nonce);
+  });
+});
+
+describe("脱敏", () => {
+  const values = [
+    { name: "OPENAI", value: "sk-abcdef123456" },
+    { name: "SHORT", value: "abc" },
+    { name: "INNER", value: "secret" },
+    { name: "DUP", value: "sk-abcdef123456" },
+  ];
+
+  it("深度替换所有字符串，长的优先，占位符不会被再次替换，少于 4 字符的忽略", () => {
+    const body: EventBody = {
+      type: "notification.updated",
+      payload: fx.notification({ title: "key sk-abcdef123456 and secret", body: "abc abc" }),
+    };
+    const out = redactEvent(body, values);
+    expect(out.payload).toMatchObject({ title: "key ‹secret:OPENAI› and ‹secret:INNER›", body: "abc abc" });
+    expect(body.payload).toMatchObject({ title: "key sk-abcdef123456 and secret" });
+  });
+
+  it("嵌套对象和数组里的字符串也替换；键不动；没变化时返回原对象", () => {
+    const msg: EventBody = {
+      type: "dot.message.appended",
+      payload: fx.dotMessage({ message: { role: "user", content: [{ type: "text", text: "use sk-abcdef123456" }], meta: { "sk-abcdef123456": 1 } } }),
+    };
+    const out = redactEvent(msg, values);
+    expect((out.payload as { message: unknown }).message).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "use ‹secret:OPENAI›" }],
+      meta: { "sk-abcdef123456": 1 },
+    });
+    const clean: EventBody = { type: "notification.updated", payload: fx.notification() };
+    expect(redactEvent(clean, values)).toBe(clean);
+    expect(redactEvent(clean, [])).toBe(clean);
+  });
+
+  it("不动 secret.updated", () => {
+    const b: EventBody = { type: "secret.updated", payload: { name: "secret", deleted: false, ciphertext: "secret==", nonce: "secret" } };
+    expect(redactEvent(b, values)).toBe(b);
+  });
+
+  it("正则特殊字符按字面匹配", () => {
+    const r = createRedactor([{ name: "R", value: "a.b*c(d)" }]);
+    expect(r.text("xa.b*c(d)y aXbbc(d)")).toBe("x‹secret:R›y aXbbc(d)");
+    expect(r.size).toBe(1);
+  });
+});
+
+describe("FileSecretVault", () => {
+  function setup() {
+    const d = db();
+    const dir = tmp();
+    const store = new SqliteStore(d);
+    let n = 0;
+    const ids = { newId: (k: IdKind) => `${k}_${++n}` };
+    let pending: EventBody[] = [];
+    const bus = new CommandBus({
+      db: d,
+      store,
+      decide: (): DecideOutput => ({ events: pending, effects: [], cancelEffectIds: [], stopRequestedEffectIds: [], result: null }),
+      clock: { now: () => T, nowMs: () => 0 },
+      ids,
+      redact: (b) => vault.redact(b),
+      logger: { error: () => {} },
+    });
+    const vault = new FileSecretVault({ keyFile: join(dir, "master.key"), db: d, feed: bus });
+    const submit = (events: EventBody[]) => {
+      pending = events;
+      const c: Command = { commandId: `c${++n}`, actor: "user", issuedAt: T, body: { type: "notification.read", payload: { notificationId: "x" } } };
+      return bus.submit(c);
+    };
+    const put = (name: string, value: string) => {
+      const e = vault.encrypt(value);
+      return submit([{ type: "secret.updated", payload: { name, deleted: false, ...e } }]);
+    };
+    return { d, dir, store, vault, submit, put };
+  }
+
+  it("reveal / values 从 secrets 表解密；收到 secret.updated 后缓存刷新", async () => {
+    const { vault, put, submit, store } = setup();
+    expect(vault.values()).toEqual([]);
+    expect(vault.reveal("K")).toBeNull();
+    await put("K", "sk-live-0001");
+    expect(vault.reveal("K")).toBe("sk-live-0001");
+    expect(vault.values()).toEqual([{ name: "K", value: "sk-live-0001" }]);
+    // 通过总线入库时脱敏
+    await submit([{ type: "notification.updated", payload: fx.notification({ body: "token sk-live-0001" }) }]);
+    expect(store.get("notifications", "ntf_1")?.body).toBe("token ‹secret:K›");
+    await put("K", "sk-live-0002");
+    expect(vault.values()).toEqual([{ name: "K", value: "sk-live-0002" }]);
+    await submit([{ type: "secret.updated", payload: { name: "K", deleted: true, ciphertext: null, nonce: null } }]);
+    expect(vault.values()).toEqual([]);
+    expect(vault.reveal("K")).toBeNull();
+  });
+
+  it("没有订阅事件流时每次重新读表；主密钥换了 reveal 报错、values 跳过", async () => {
+    const { d, dir, put } = setup();
+    await put("K", "sk-live-0001");
+    const plain = new FileSecretVault({ keyFile: join(dir, "master.key"), db: d });
+    expect(plain.values()).toEqual([{ name: "K", value: "sk-live-0001" }]);
+    const warns: unknown[] = [];
+    const other = new FileSecretVault({ keyFile: join(dir, "other.key"), db: d, logger: { warn: (m) => warns.push(m) } });
+    expect(() => other.reveal("K")).toThrow(/解密失败/);
+    expect(other.values()).toEqual([]);
+    expect(warns.length).toBe(1);
+  });
+});
+
+describe("purgeLeak", () => {
+  it("改写事件、读模型（含索引列）、设置、动作、回执和文本文件；secret.updated 不动", () => {
+    const d = db();
+    const dir = tmp();
+    const vault = new FileSecretVault({ keyFile: join(dir, "master.key"), db: d });
+    const emit = emitter(d);
+    const enc = vault.encrypt("sk-live-AAAA");
+    emit({ type: "secret.updated", payload: { name: "OPENAI", deleted: false, ...enc } });
+    emit(
+      { type: "notification.updated", payload: fx.notification({ body: "leaked sk-live-AAAA" }) },
+      { type: "dot.message.appended", payload: fx.dotMessage({ message: { content: "old-key-ZZZZ here" } }) },
+      { type: "process.updated", payload: fx.process({ commandLine: "run --key sk-live-AAAA" }) },
+      { type: "notification.updated", payload: fx.notification({ id: "ntf_clean" }) },
+    );
+    d.run(
+      "INSERT INTO effects (effect_id, command_id, queue_key, effect_type, payload_json, status, available_at, created_at, updated_at) VALUES ('eff_1', 'c', 'agent:ag_1', 'agent.send', ?, 'pending', ?, ?, ?)",
+      JSON.stringify({ agentId: "ag_1", turnId: "t", text: "key is old-key-ZZZZ", outboxIds: [] }),
+      T,
+      T,
+      T,
+    );
+    d.run(
+      "INSERT INTO command_receipts (command_id, command_type, status, result_sequence, result_json, error, accepted_at) VALUES ('c9', 'x', 'rejected', NULL, NULL, ?, ?)",
+      JSON.stringify({ code: "rejected", message: "bad sk-live-AAAA" }),
+      T,
+    );
+    const outputs = join(dir, "outputs");
+    const reports = join(dir, "reports");
+    mkdirSync(join(outputs, "ag_1"), { recursive: true });
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(outputs, "ag_1", "itm_1.log"), "line1\nexport KEY=sk-live-AAAA\n");
+    writeFileSync(join(outputs, "clean.log"), "nothing here");
+    writeFileSync(join(outputs, "bin.dat"), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from("sk-live-AAAA")]));
+    writeFileSync(join(reports, "r.md"), "report: old-key-ZZZZ");
+
+    const report = purgeLeak(d, vault, { outputsDir: outputs, reportsDir: join(dir, "reports") }, {
+      values: ["old-key-ZZZZ", "ab"],
+      secretNames: ["OPENAI", "MISSING"],
+    });
+    expect(report).toEqual({ secretNames: ["OPENAI"], valueCount: 2, rewrittenEvents: 3, rewrittenFiles: 2 });
+
+    const store = new SqliteStore(d);
+    expect(store.get("notifications", "ntf_1")?.body).toBe("leaked ‹secret:OPENAI›");
+    expect(store.get("dotMessages", "dss_1:0")?.message).toEqual({ content: "‹secret:leaked› here" });
+    expect(store.get("processes", "prc_1")?.commandLine).toBe("run --key ‹secret:OPENAI›");
+    expect(d.get("SELECT command_line FROM processes")).toEqual({ command_line: "run --key ‹secret:OPENAI›" });
+    const evs = store.eventsAfter(0, 100);
+    expect(JSON.stringify(evs)).not.toMatch(/sk-live-AAAA|old-key-ZZZZ/);
+    expect(evs[0]!.body).toEqual({ type: "secret.updated", payload: { name: "OPENAI", deleted: false, ...enc } });
+    expect(store.effect("eff_1")?.body.payload).toMatchObject({ text: "key is ‹secret:leaked›" });
+    expect(JSON.parse(store.receipt("c9")!.error!)).toEqual({ code: "rejected", message: "bad ‹secret:OPENAI›" });
+    expect(readFileSync(join(outputs, "ag_1", "itm_1.log"), "utf8")).toBe("line1\nexport KEY=‹secret:OPENAI›\n");
+    expect(readFileSync(join(reports, "r.md"), "utf8")).toBe("report: ‹secret:leaked›");
+    expect(readFileSync(join(outputs, "bin.dat")).includes(Buffer.from("sk-live-AAAA"))).toBe(true);
+    // 密钥本身还在
+    expect(vault.reveal("OPENAI")).toBe("sk-live-AAAA");
+  });
+
+  it("直接给出的值如果是已保存的密钥，用它的名字；什么都没有时不改", () => {
+    const d = db();
+    const dir = tmp();
+    const vault = new FileSecretVault({ keyFile: join(dir, "k"), db: d });
+    const emit = emitter(d);
+    emit({ type: "secret.updated", payload: { name: "GH", deleted: false, ...vault.encrypt("ghp_123456") } });
+    emit({ type: "notification.updated", payload: fx.notification({ body: "ghp_123456" }) });
+    const paths = { outputsDir: join(dir, "none"), reportsDir: join(dir, "none2") };
+    expect(purgeLeak(d, vault, paths, { values: [], secretNames: [] })).toEqual({ secretNames: [], valueCount: 0, rewrittenEvents: 0, rewrittenFiles: 0 });
+    expect(purgeLeak(d, vault, paths, { values: ["ghp_123456"], secretNames: [] })).toMatchObject({ valueCount: 1, rewrittenEvents: 1 });
+    expect(new SqliteStore(d).get("notifications", "ntf_1")?.body).toBe("‹secret:GH›");
+  });
+});

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 投影（m1-spec 5.1 的"更新投影"）：用 core 的 projectionOf 把一条事件写进读模型表，和内存读模型同一套映射。
+// 读模型随时能从事件重建（D-129）：rebuildProjections 清空读模型表、按序号重放全部事件。
+import type { StoredEvent } from "@opendots/contracts";
+import { projectionOf, type Collection, type Entities } from "@opendots/core";
+import type { Db, SqlValue } from "../db/database.ts";
+import { SYSTEM_STATUS_KEY } from "./sqlite-store.ts";
+import { READ_MODEL_TABLES, TABLES, entityRow } from "./tables.ts";
+
+export const PROJECTION_NAME = "read_model";
+/** 投影写法变了就加一，启动时发现不一致会重建。 */
+export const PROJECTION_SCHEMA_VERSION = 1;
+
+export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
+
+export class Projector {
+  readonly db: Db;
+  private readonly upsertSql = new Map<Collection, { sql: string; cols: string[] }>();
+
+  constructor(db: Db) {
+    this.db = db;
+  }
+
+  /** 应用一条已入库的事件。调用方负责事务。 */
+  apply(e: ProjectableEvent): void {
+    const p = projectionOf(e.body);
+    switch (p.kind) {
+      case "upsert":
+        this.upsert(p.collection, p.entity);
+        break;
+      case "exclude_message":
+        this.db.run("UPDATE dot_messages SET excluded = 1 WHERE dot_session_id = ? AND ordinal = ?", p.sessionId, p.ordinal);
+        break;
+      case "settings":
+        this.db.run("DELETE FROM settings WHERE substr(key, 1, 1) <> '$'");
+        for (const [k, v] of Object.entries(p.settings)) {
+          if (v === undefined) continue;
+          this.db.run("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)", k, JSON.stringify(v), e.occurredAt);
+        }
+        break;
+      case "system":
+        this.db.run(
+          "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+          SYSTEM_STATUS_KEY,
+          JSON.stringify(p.system),
+          e.occurredAt,
+        );
+        break;
+      case "conflicts":
+        for (const x of p.conflicts) {
+          this.db.run(
+            "INSERT OR IGNORE INTO conflict_reports (project_id, branch_a, branch_b, fingerprint, reported_at) VALUES (?, ?, ?, ?, ?)",
+            p.projectId,
+            x.branchA,
+            x.branchB,
+            x.fingerprint,
+            e.occurredAt,
+          );
+        }
+        break;
+      case "secret":
+        if (p.deleted) {
+          this.db.run("DELETE FROM secrets WHERE secret_id = ?", p.name);
+        } else if (p.ciphertext !== null && p.nonce !== null) {
+          this.db.run(
+            "INSERT INTO secrets (secret_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?) " +
+              "ON CONFLICT (secret_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at",
+            p.name,
+            Buffer.from(p.ciphertext, "base64"),
+            Buffer.from(p.nonce, "base64"),
+            e.occurredAt,
+          );
+        }
+        break;
+      case "none":
+        break;
+    }
+    this.db.run(
+      "INSERT INTO projection_meta (name, schema_version, last_sequence) VALUES (?, ?, ?) " +
+        "ON CONFLICT (name) DO UPDATE SET schema_version = excluded.schema_version, last_sequence = excluded.last_sequence",
+      PROJECTION_NAME,
+      PROJECTION_SCHEMA_VERSION,
+      e.sequence,
+    );
+  }
+
+  /** 按主键覆盖写入一个实体快照，同时填好索引列。 */
+  upsert<C extends Collection>(c: C, entity: Entities[C]): void {
+    const spec = TABLES[c];
+    let stmt = this.upsertSql.get(c);
+    if (!stmt) {
+      const cols = [...Object.keys(spec.columns), ...(spec.payload ? ["payload_json"] : [])];
+      const sets = cols.filter((x) => !spec.pk.includes(x)).map((x) => `${x} = excluded.${x}`);
+      const sql =
+        `INSERT INTO ${spec.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ` +
+        `ON CONFLICT (${spec.pk.join(", ")}) DO UPDATE SET ${sets.join(", ")}`;
+      stmt = { sql, cols };
+      this.upsertSql.set(c, stmt);
+    }
+    const row = entityRow(spec, entity);
+    this.db.run(stmt.sql, ...stmt.cols.map((x) => row[x] as SqlValue));
+    if (c === "dots") {
+      const dot = entity as Entities["dots"];
+      this.db.run("DELETE FROM dot_projects WHERE dot_id = ?", dot.id);
+      for (const pid of new Set(dot.projectIds)) this.db.run("INSERT INTO dot_projects (dot_id, project_id) VALUES (?, ?)", dot.id, pid);
+    }
+  }
+}
+
+/** 清空读模型表，按序号重放全部事件（D-129）。返回重放的事件数。 */
+export function rebuildProjections(db: Db): number {
+  const projector = new Projector(db);
+  return db.tx(() => {
+    for (const t of READ_MODEL_TABLES) db.exec(`DELETE FROM ${t}`);
+    let n = 0;
+    const it = db.raw.prepare("SELECT sequence, event_type, occurred_at, payload_json FROM events ORDER BY sequence").iterate();
+    for (const r of it) {
+      projector.apply({
+        sequence: Number(r.sequence),
+        occurredAt: String(r.occurred_at),
+        body: { type: String(r.event_type), payload: JSON.parse(String(r.payload_json)) } as StoredEvent["body"],
+      });
+      n++;
+    }
+    db.run(
+      "INSERT INTO projection_meta (name, schema_version, last_sequence) VALUES (?, ?, ?) " +
+        "ON CONFLICT (name) DO UPDATE SET schema_version = excluded.schema_version, last_sequence = excluded.last_sequence",
+      PROJECTION_NAME,
+      PROJECTION_SCHEMA_VERSION,
+      Number(db.get<{ s: number }>("SELECT COALESCE(MAX(sequence), 0) AS s FROM events")?.s ?? 0),
+    );
+    return n;
+  });
+}
+
+export function projectionMeta(db: Db): { schemaVersion: number; lastSequence: number } | null {
+  const r = db.get<{ schema_version: number; last_sequence: number }>(
+    "SELECT schema_version, last_sequence FROM projection_meta WHERE name = ?",
+    PROJECTION_NAME,
+  );
+  return r ? { schemaVersion: Number(r.schema_version), lastSequence: Number(r.last_sequence) } : null;
+}
+
+/** 启动时调用：投影版本不对或者落后于事件，就重建。返回是否重建了。 */
+export function ensureProjections(db: Db): boolean {
+  const meta = projectionMeta(db);
+  const last = Number(db.get<{ s: number }>("SELECT COALESCE(MAX(sequence), 0) AS s FROM events")?.s ?? 0);
+  if (meta && meta.schemaVersion === PROJECTION_SCHEMA_VERSION && meta.lastSequence === last) return false;
+  rebuildProjections(db);
+  return true;
+}

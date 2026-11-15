@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { CommandRejected, type Command, type EventBody, type IdKind, type StoredEvent } from "@opendots/contracts";
+import type { DecideContext, DecideOutput, StateView } from "@opendots/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { openDatabase, type Db } from "../db/database.ts";
+import { fx } from "../store/fixtures.ts";
+import { SqliteStore } from "../store/sqlite-store.ts";
+import type { Clock, IdGen } from "../types.ts";
+import { CommandBus, type CommandBusDeps, type CommittedInfo } from "./command-bus.ts";
+
+const T0 = Date.parse("2026-11-15T00:00:00.000Z");
+
+function fakeClock(): Clock {
+  let ms = T0;
+  return {
+    now: () => new Date((ms += 1000)).toISOString(),
+    nowMs: () => ms,
+  };
+}
+
+function fakeIds(): IdGen {
+  const n = new Map<string, number>();
+  return {
+    newId(kind: IdKind) {
+      const v = (n.get(kind) ?? 0) + 1;
+      n.set(kind, v);
+      return `${kind}_${v}`;
+    },
+  };
+}
+
+function cmd(commandId: string, notificationId = "ntf_1"): Command {
+  return { commandId, actor: "user", issuedAt: "2026-11-15T00:00:00.000Z", body: { type: "notification.read", payload: { notificationId } } };
+}
+
+function out(p: Partial<DecideOutput>): DecideOutput {
+  return { events: [], effects: [], cancelEffectIds: [], stopRequestedEffectIds: [], result: null, ...p };
+}
+
+type DecideFn = (view: StateView, c: Command, ctx: DecideContext) => DecideOutput;
+
+const dbs: Db[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+});
+
+function setup(decide: DecideFn, extra: Partial<CommandBusDeps> = {}) {
+  const db = openDatabase(":memory:");
+  dbs.push(db);
+  const store = new SqliteStore(db);
+  const errors: unknown[] = [];
+  const spy = vi.fn(decide);
+  const bus = new CommandBus({
+    db,
+    store,
+    decide: spy,
+    clock: fakeClock(),
+    ids: fakeIds(),
+    logger: { error: (m, d) => errors.push([m, d]) },
+    ...extra,
+  });
+  return { db, store, bus, decide: spy, errors };
+}
+
+const ntf = (id: string, o: Parameters<typeof fx.notification>[0] = {}): EventBody => ({
+  type: "notification.updated",
+  payload: fx.notification({ id, ...o }),
+});
+
+describe("CommandBus：接受", () => {
+  it("写事件、投影、回执；分配事件编号和流版本", async () => {
+    const { bus, store, db, decide } = setup((_v, _c, ctx) =>
+      out({
+        events: [
+          { type: "dot.created", payload: fx.dot({ createdAt: ctx.now }) },
+          { type: "dot_session.started", payload: fx.dotSession() },
+          ntf("ntf_1", { dotId: "dot_1" }),
+          { type: "agent.updated", payload: fx.agent() },
+        ],
+        result: { dotId: "dot_1", at: ctx.now, id: ctx.newId("delivery") },
+      }),
+    );
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toEqual({
+      status: "accepted",
+      commandId: "c1",
+      sequence: 4,
+      result: { dotId: "dot_1", at: "2026-11-15T00:00:01.000Z", id: "delivery_1" },
+      duplicate: false,
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide.mock.calls[0]![0]).toBe(store);
+    const evs = store.eventsAfter(0, 100);
+    expect(evs.map((e) => [e.sequence, e.eventId, e.streamKind, e.streamId, e.streamVersion, e.commandId, e.occurredAt])).toEqual([
+      [1, "event_1", "dot", "dot_1", 1, "c1", "2026-11-15T00:00:01.000Z"],
+      [2, "event_2", "dot", "dot_1", 2, "c1", "2026-11-15T00:00:01.000Z"],
+      [3, "event_3", "dot", "dot_1", 3, "c1", "2026-11-15T00:00:01.000Z"],
+      [4, "event_4", "agent", "ag_1", 1, "c1", "2026-11-15T00:00:01.000Z"],
+    ]);
+    expect(store.get("dots", "dot_1")?.createdAt).toBe("2026-11-15T00:00:01.000Z");
+    expect(store.get("agents", "ag_1")?.id).toBe("ag_1");
+    expect(store.receipt("c1")).toEqual({
+      commandId: "c1",
+      commandType: "notification.read",
+      status: "accepted",
+      resultSequence: 4,
+      result: { dotId: "dot_1", at: "2026-11-15T00:00:01.000Z", id: "delivery_1" },
+      error: null,
+    });
+    expect(db.get("SELECT accepted_at FROM command_receipts")).toEqual({ accepted_at: "2026-11-15T00:00:01.000Z" });
+
+    // 第二条命令接着同一个流的版本
+    decide.mockImplementation(() => out({ events: [{ type: "dot.updated", payload: fx.dot({ status: "running" }) }] }));
+    const o2 = await bus.submit(cmd("c2"));
+    expect(o2).toMatchObject({ status: "accepted", sequence: 5, result: null });
+    expect(store.eventsAfter(4, 10)[0]).toMatchObject({ streamKind: "dot", streamId: "dot_1", streamVersion: 4, eventId: "event_5" });
+  });
+
+  it("同一编号再来：直接返回原结果，不再执行", async () => {
+    const { bus, decide } = setup(() => out({ events: [ntf("ntf_1")], result: { x: 1 } }));
+    const a = await bus.submit(cmd("c1"));
+    const b = await bus.submit(cmd("c1", "ntf_other"));
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(b).toEqual({ ...a, duplicate: true });
+  });
+
+  it("没有事件的接受视为内部错误", async () => {
+    const { bus, store } = setup(() => out({}));
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toMatchObject({ status: "rejected", code: "internal" });
+    expect(store.receipt("c1")).toBeNull();
+  });
+});
+
+describe("CommandBus：拒绝和出错", () => {
+  it("CommandRejected：只写回执，不产生事件；重复提交返回原来的拒绝", async () => {
+    const { bus, store, decide, db } = setup(() => {
+      throw new CommandRejected("invalid_state", "Agent 不在运行", { status: "stopped" });
+    });
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toEqual({ status: "rejected", commandId: "c1", code: "invalid_state", message: "Agent 不在运行", duplicate: false });
+    expect(store.lastSequence()).toBe(0);
+    const r = store.receipt("c1");
+    expect(r).toMatchObject({ status: "rejected", resultSequence: null, result: null });
+    expect(JSON.parse(r!.error!)).toEqual({ code: "invalid_state", message: "Agent 不在运行", details: { status: "stopped" } });
+    expect(db.get("SELECT result_json FROM command_receipts")).toEqual({ result_json: null });
+    const again = await bus.submit(cmd("c1"));
+    expect(again).toEqual({ ...o, duplicate: true });
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+
+  it("其他异常：整体回滚、不写回执，重试可以成功", async () => {
+    let fail = true;
+    const { bus, store, errors } = setup(() => {
+      if (fail) throw new Error("bug");
+      return out({ events: [ntf("ntf_1")] });
+    });
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toEqual({ status: "rejected", commandId: "c1", code: "internal", message: "bug", duplicate: false });
+    expect(store.receipt("c1")).toBeNull();
+    expect(errors.length).toBe(1);
+    fail = false;
+    expect(await bus.submit(cmd("c1"))).toMatchObject({ status: "accepted", sequence: 1, duplicate: false });
+  });
+
+  it("写到一半失败（唯一约束）：事件、投影、动作都回滚", async () => {
+    const { bus, store, db } = setup(() =>
+      out({
+        events: [
+          { type: "project.created", payload: fx.project({ id: "prj_1", rootPath: "/same" }) },
+          { type: "project.created", payload: fx.project({ id: "prj_2", rootPath: "/same" }) },
+        ],
+        effects: [{ effectId: "eff_1", body: { type: "dot.wake", payload: { dotId: "dot_1" } }, queueKey: "dot:dot_1", availableAt: "T" }],
+      }),
+    );
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toMatchObject({ status: "rejected", code: "internal" });
+    expect(store.lastSequence()).toBe(0);
+    expect(store.find("projects", {})).toEqual([]);
+    expect(db.all("SELECT * FROM effects")).toEqual([]);
+    expect(db.all("SELECT * FROM projection_meta")).toEqual([]);
+    expect(db.inTransaction).toBe(false);
+  });
+
+  it("不合法的事件：内部错误", async () => {
+    const { bus, store } = setup(() => out({ events: [{ type: "dot.updated", payload: { id: "dot_1" } } as unknown as EventBody] }));
+    const o = await bus.submit(cmd("c1"));
+    expect(o).toMatchObject({ status: "rejected", code: "internal" });
+    expect((o as { message: string }).message).toMatch(/不合法/);
+    expect(store.lastSequence()).toBe(0);
+  });
+
+  it("不合法的命令：bad_request，不写回执，不调 decide", async () => {
+    const { bus, store, decide } = setup(() => out({ events: [ntf("ntf_1")] }));
+    const o = await bus.submit({ commandId: "c1", actor: "user", issuedAt: "x", body: { type: "nope", payload: {} } } as unknown as Command);
+    expect(o).toMatchObject({ status: "rejected", commandId: "c1", code: "bad_request", duplicate: false });
+    const o2 = await bus.submit(null as unknown as Command);
+    expect(o2).toMatchObject({ status: "rejected", commandId: "", code: "bad_request" });
+    expect(store.receipt("c1")).toBeNull();
+    expect(decide).not.toHaveBeenCalled();
+  });
+});
+
+describe("CommandBus：串行和发布顺序", () => {
+  it("全局串行：后一条命令看到前一条的结果", async () => {
+    const seen: number[] = [];
+    const { bus } = setup((view, c) => {
+      seen.push(view.lastSequence());
+      const id = (c.body.payload as { notificationId: string }).notificationId;
+      return out({ events: [ntf(id), ntf(`${id}_b`)] });
+    });
+    const outs = await Promise.all([bus.submit(cmd("a", "n1")), bus.submit(cmd("b", "n2")), bus.submit(cmd("c", "n3"))]);
+    expect(seen).toEqual([0, 2, 4]);
+    expect(outs.map((o) => (o.status === "accepted" ? o.sequence : -1))).toEqual([2, 4, 6]);
+  });
+
+  it("提交后按序号发布；监听器里提交的命令排在后面；监听器出错互不影响", async () => {
+    const { bus, errors } = setup((_v, c) => {
+      const id = (c.body.payload as { notificationId: string }).notificationId;
+      return out({ events: [ntf(id), ntf(`${id}_2`), ntf(`${id}_3`)] });
+    });
+    const got: number[] = [];
+    const nested: Promise<unknown>[] = [];
+    bus.subscribe(() => {
+      throw new Error("bad listener");
+    });
+    bus.subscribe((e) => {
+      got.push(e.sequence);
+      if (e.sequence === 1) nested.push(bus.submit(cmd("nested", "n9")));
+    });
+    const late: StoredEvent[] = [];
+    const off = bus.subscribe((e) => {
+      late.push(e);
+      if (e.sequence === 3) off();
+    });
+    await bus.submit(cmd("first", "n1"));
+    await Promise.all(nested);
+    expect(got).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(late.map((e) => e.sequence)).toEqual([1, 2, 3]);
+    expect(errors.length).toBe(6);
+  });
+
+  it("发布在提交之后：监听器里读得到这条事件和回执", async () => {
+    const { bus, store } = setup(() => out({ events: [ntf("ntf_1")] }));
+    const seen: unknown[] = [];
+    bus.subscribe((e) => seen.push([store.lastSequence(), store.receipt("c1")?.status, e.body.type]));
+    await bus.submit(cmd("c1"));
+    expect(seen).toEqual([[1, "accepted", "notification.updated"]]);
+  });
+
+  it("onCommitted 在发布之后调用，带上动作和事件；出错不影响结果", async () => {
+    const order: string[] = [];
+    const infos: CommittedInfo[] = [];
+    const { bus, errors } = setup(
+      () =>
+        out({
+          events: [ntf("ntf_1")],
+          effects: [{ effectId: "eff_1", body: { type: "dot.wake", payload: { dotId: "dot_1" } }, queueKey: "dot:dot_1", availableAt: "A" }],
+          cancelEffectIds: ["eff_x"],
+          stopRequestedEffectIds: ["eff_y"],
+        }),
+      {
+        onCommitted: (info) => {
+          order.push("committed");
+          infos.push(info);
+          throw new Error("executor down");
+        },
+      },
+    );
+    bus.subscribe(() => order.push("event"));
+    const o = await bus.submit(cmd("c1"));
+    expect(o.status).toBe("accepted");
+    expect(order).toEqual(["event", "committed"]);
+    expect(infos[0]).toMatchObject({ commandId: "c1", cancelEffectIds: ["eff_x"], stopRequestedEffectIds: ["eff_y"] });
+    expect(infos[0]!.effects.map((e) => e.effectId)).toEqual(["eff_1"]);
+    expect(infos[0]!.events.map((e) => e.sequence)).toEqual([1]);
+    expect(errors.length).toBe(1);
+  });
+
+  it("一批命令处理完一定条数后让出事件循环", async () => {
+    const deferred: (() => void)[] = [];
+    const { bus } = setup(
+      (_v, c) => out({ events: [ntf((c.body.payload as { notificationId: string }).notificationId)] }),
+      { batchSize: 2, defer: (fn) => deferred.push(fn) },
+    );
+    const ps = [1, 2, 3, 4, 5].map((i) => bus.submit(cmd(`c${i}`, `n${i}`)));
+    await Promise.resolve();
+    expect(bus.pending).toBe(3);
+    expect(deferred.length).toBe(1);
+    deferred.shift()!();
+    expect(bus.pending).toBe(1);
+    deferred.shift()!();
+    expect(bus.pending).toBe(0);
+    const outs = await Promise.all(ps);
+    expect(outs.map((o) => o.status)).toEqual(["accepted", "accepted", "accepted", "accepted", "accepted"]);
+  });
+});
+
+describe("CommandBus：动作", () => {
+  it("写入新动作；取消只动 pending/running；标记已被停止", async () => {
+    let step = 0;
+    const { bus, store, db } = setup(() => {
+      step++;
+      if (step === 1) {
+        return out({
+          events: [ntf("ntf_1")],
+          effects: [
+            { effectId: "eff_1", body: { type: "agent.interrupt", payload: { agentId: "ag_1", turnId: "t1" } }, queueKey: "agent:ag_1", availableAt: "2026-11-15T00:10:00.000Z" },
+            { effectId: "eff_2", body: { type: "dot.wake", payload: { dotId: "dot_1" } }, queueKey: "dot:dot_1", availableAt: "2026-11-15T00:00:01.000Z" },
+            { effectId: "eff_3", body: { type: "dot.wake", payload: { dotId: "dot_2" } }, queueKey: "dot:dot_2", availableAt: "2026-11-15T00:00:01.000Z" },
+            { effectId: "eff_4", body: { type: "dot.wake", payload: { dotId: "dot_3" } }, queueKey: "dot:dot_3", availableAt: "2026-11-15T00:00:01.000Z" },
+          ],
+        });
+      }
+      return out({ events: [ntf("ntf_2")], cancelEffectIds: ["eff_1", "eff_2", "eff_missing"], stopRequestedEffectIds: ["eff_3"] });
+    });
+    await bus.submit(cmd("c1"));
+    expect(store.effects({})).toEqual([
+      {
+        effectId: "eff_1",
+        commandId: "c1",
+        queueKey: "agent:ag_1",
+        body: { type: "agent.interrupt", payload: { agentId: "ag_1", turnId: "t1" } },
+        status: "pending",
+        attemptCount: 0,
+        stopRequested: false,
+        availableAt: "2026-11-15T00:10:00.000Z",
+        lastError: null,
+        createdAt: "2026-11-15T00:00:01.000Z",
+        updatedAt: "2026-11-15T00:00:01.000Z",
+        completedAt: null,
+      },
+      expect.objectContaining({ effectId: "eff_2" }),
+      expect.objectContaining({ effectId: "eff_3" }),
+      expect.objectContaining({ effectId: "eff_4" }),
+    ]);
+    // 执行器已经跑完 eff_2、正在跑 eff_3
+    db.run("UPDATE effects SET status = 'succeeded', completed_at = 'X' WHERE effect_id = 'eff_2'");
+    db.run("UPDATE effects SET status = 'running' WHERE effect_id = 'eff_3'");
+    await bus.submit(cmd("c2"));
+    const all = store.effects({ status: ["pending", "running", "succeeded", "failed", "cancelled"] });
+    const by = Object.fromEntries(all.map((e) => [e.effectId, e]));
+    expect(by.eff_1).toMatchObject({ status: "cancelled", completedAt: "2026-11-15T00:00:02.000Z", updatedAt: "2026-11-15T00:00:02.000Z" });
+    expect(by.eff_2).toMatchObject({ status: "succeeded", completedAt: "X" });
+    expect(by.eff_3).toMatchObject({ status: "running", stopRequested: true, updatedAt: "2026-11-15T00:00:02.000Z" });
+    expect(by.eff_4).toMatchObject({ status: "pending", stopRequested: false });
+  });
+});
+
+describe("CommandBus：脱敏", () => {
+  it("入库和发布的都是脱敏后的事件", async () => {
+    const { bus, store } = setup(() => out({ events: [ntf("ntf_1", { body: "key=sk-SECRET-1234" })] }), {
+      redact: (b) => JSON.parse(JSON.stringify(b).replaceAll("sk-SECRET-1234", "‹secret:K›")) as EventBody,
+    });
+    const pub: StoredEvent[] = [];
+    bus.subscribe((e) => pub.push(e));
+    await bus.submit(cmd("c1"));
+    expect(store.get("notifications", "ntf_1")?.body).toBe("key=‹secret:K›");
+    expect(store.eventsAfter(0, 10)[0]!.body).toMatchObject({ payload: { body: "key=‹secret:K›" } });
+    expect(pub[0]!.body).toMatchObject({ payload: { body: "key=‹secret:K›" } });
+  });
+});

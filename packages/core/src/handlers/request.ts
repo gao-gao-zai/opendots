@@ -53,6 +53,13 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       const dec = decision(optionId, null);
       resolvePlatform(d, r, { decision: dec, note: text });
       if (dec === "approve") {
+        // 这个目录已经是一个在用的工作区（比如项目目录本身）：直接告诉 Dot 用它。
+        const same = d.find("workspaces", { path: String(data.path) }).find((w) => w.status !== "removed" && w.status !== "removing");
+        if (same) {
+          d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: same.id } });
+          replyToDot(d, r, `你批准了使用目录 ${String(data.path)}。它已经是工作区 ${same.id}，直接用它。${text ? `\n说明：${text}` : ""}`);
+          return;
+        }
         const wsId = d.newId("workspace");
         d.put("workspaces", {
           id: wsId,

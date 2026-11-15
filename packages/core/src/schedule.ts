@@ -61,8 +61,12 @@ function steerAgents(d: Draft): void {
     const steerMsgs = a.outbox.filter((m) => m.mode === "steer");
     if (steerMsgs.length === 0 && a.pendingAnswerRequestIds.length === 0) continue;
     const tried = new Set<string>();
+    // 还在等合并窗口的插话：新的这条用同一个执行时间，执行器会把它们合成一次（4.4）。
+    let pendingAt: string | null = null;
     for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.steer"], status: ["pending", "running", "succeeded", "failed"] })) {
-      if (rec.body.type === "agent.steer" && rec.body.payload.turnId === a.currentTurnId) for (const id of rec.body.payload.outboxIds) tried.add(id);
+      if (rec.body.type !== "agent.steer" || rec.body.payload.turnId !== a.currentTurnId) continue;
+      for (const id of rec.body.payload.outboxIds) tried.add(id);
+      if (rec.status === "pending" && rec.availableAt > d.now && (pendingAt === null || rec.availableAt < pendingAt)) pendingAt = rec.availableAt;
     }
     const msgs = steerMsgs.filter((m) => !tried.has(m.id));
     const answers = a.pendingAnswerRequestIds.filter((id) => !tried.has(id)).map((id) => d.get("requests", id)).filter((r) => !!r && r.status === "answered");
@@ -74,7 +78,7 @@ function steerAgents(d: Draft): void {
       parts.push(`【你之前的提问】${r!.body}\n【回答（来自${r!.answeredBy === "user" ? "用户" : "Dot"}）】${ans}`);
     }
     for (const m of msgs) parts.push(m.from === "user" ? `【用户】${m.text}` : m.text);
-    const availableAt = new Date(Date.parse(d.now) + windowMs).toISOString();
+    const availableAt = pendingAt ?? new Date(Date.parse(d.now) + windowMs).toISOString();
     d.effect(
       {
         type: "agent.steer",

@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 读模型集合到表的映射（m1-spec 5.7）：哪些字段有单独的列、怎么从实体填列、怎么从行还原实体。
+// 采用"索引列 + payload_json"的写法；dot_messages 例外：message_json 只放 pi 的消息，dotId 从 dot_sessions 连接得到。
+import type { Collection, Entities } from "@opendots/core";
+import type { SqlValue } from "../db/database.ts";
+
+type Getter = (e: Record<string, unknown>) => SqlValue;
+
+export interface TableSpec {
+  collection: Collection;
+  table: string;
+  /** 主键列。 */
+  pk: readonly string[];
+  /** 列 → 从实体取值。不含 payload_json。 */
+  columns: Record<string, Getter>;
+  /** 实体字段 → SQL 表达式（筛选、排序用）。字段在列里原样存放时才登记。 */
+  fields: Record<string, string>;
+  /** 有没有 payload_json 列。 */
+  payload: boolean;
+  /** SELECT 的 FROM 部分，别名统一用 t。 */
+  from: string;
+  /** SELECT 的列。 */
+  select: string;
+  /** 主键表达式（排序时的次序和 keyOf 一致）。 */
+  keyExpr: string;
+  /** 行还原成实体。 */
+  fromRow(row: Record<string, unknown>): unknown;
+}
+
+/** undefined 变成 null，布尔变成 1/0，其余原样。 */
+export function sqlValue(v: unknown): SqlValue {
+  if (v === undefined || v === null) return null;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "number" || typeof v === "string" || typeof v === "bigint") return v;
+  return JSON.stringify(v);
+}
+
+const f =
+  (field: string): Getter =>
+  (e) =>
+    sqlValue(e[field]);
+
+/** 列名 → 字段名，生成 columns 和 fields。 */
+function plain(map: Record<string, string>): { columns: Record<string, Getter>; fields: Record<string, string> } {
+  const columns: Record<string, Getter> = {};
+  const fields: Record<string, string> = {};
+  for (const [col, field] of Object.entries(map)) {
+    columns[col] = f(field);
+    fields[field] = `t.${col}`;
+  }
+  return { columns, fields };
+}
+
+function payloadTable(collection: Collection, table: string, pkCol: string, map: Record<string, string>): TableSpec {
+  const { columns, fields } = plain({ [pkCol]: "id", ...map });
+  return {
+    collection,
+    table,
+    pk: [pkCol],
+    columns,
+    fields,
+    payload: true,
+    from: `${table} t`,
+    select: "t.payload_json AS payload_json",
+    keyExpr: `t.${pkCol}`,
+    fromRow: (row) => JSON.parse(String(row.payload_json)),
+  };
+}
+
+const dotMessages: TableSpec = (() => {
+  const { columns, fields } = plain({
+    dot_session_id: "sessionId",
+    ordinal: "ordinal",
+    message_id: "messageId",
+    role: "role",
+    excluded: "excluded",
+    created_at: "createdAt",
+  });
+  columns.message_json = (e) => JSON.stringify(e.message ?? null);
+  fields.dotId = "s.dot_id";
+  return {
+    collection: "dotMessages",
+    table: "dot_messages",
+    pk: ["dot_session_id", "ordinal"],
+    columns,
+    fields,
+    payload: false,
+    from: "dot_messages t LEFT JOIN dot_sessions s ON s.dot_session_id = t.dot_session_id",
+    select:
+      "s.dot_id AS dot_id, t.dot_session_id AS dot_session_id, t.ordinal AS ordinal, t.message_id AS message_id, t.role AS role, t.excluded AS excluded, t.created_at AS created_at, t.message_json AS message_json",
+    keyExpr: "(t.dot_session_id || ':' || t.ordinal)",
+    fromRow: (row) => ({
+      dotId: row.dot_id === null || row.dot_id === undefined ? "" : String(row.dot_id),
+      sessionId: String(row.dot_session_id),
+      ordinal: Number(row.ordinal),
+      messageId: String(row.message_id),
+      role: String(row.role),
+      excluded: Number(row.excluded) === 1,
+      createdAt: String(row.created_at),
+      message: JSON.parse(String(row.message_json)),
+    }),
+  };
+})();
+
+const dotSessions: TableSpec = (() => {
+  const spec = payloadTable("dotSessions", "dot_sessions", "dot_session_id", {
+    dot_id: "dotId",
+    status: "status",
+    nonce: "nonce",
+    system_prompt: "systemPrompt",
+    started_at: "startedAt",
+    ended_at: "endedAt",
+  });
+  spec.columns.tools_json = (e) => JSON.stringify(e.tools ?? []);
+  return spec;
+})();
+
+export const TABLES: { [C in Collection]: TableSpec } = {
+  projects: payloadTable("projects", "projects", "project_id", { root_path: "rootPath", updated_at: "updatedAt" }),
+  commandConfigs: payloadTable("commandConfigs", "command_configs", "command_config_id", {
+    project_id: "projectId",
+    kind: "kind",
+    status: "status",
+  }),
+  workspaces: payloadTable("workspaces", "workspaces", "workspace_id", {
+    project_id: "projectId",
+    path: "path",
+    kind: "kind",
+    status: "status",
+  }),
+  dots: payloadTable("dots", "dots", "dot_id", {
+    status: "status",
+    current_session_id: "currentSessionId",
+    updated_at: "updatedAt",
+  }),
+  dotSessions,
+  dotMessages,
+  dotTurns: payloadTable("dotTurns", "dot_turns", "dot_turn_id", {
+    dot_session_id: "sessionId",
+    started_at: "startedAt",
+    ended_at: "endedAt",
+    input_tokens: "inputTokens",
+    output_tokens: "outputTokens",
+    cost_usd: "costUsd",
+    error_kind: "errorKind",
+  }),
+  deliveries: payloadTable("deliveries", "deliveries", "delivery_id", {
+    dot_id: "dotId",
+    dot_session_id: "sessionId",
+    status: "status",
+    kind: "kind",
+    source: "source",
+    created_at: "createdAt",
+    delivered_at: "deliveredAt",
+  }),
+  workOrders: payloadTable("workOrders", "work_orders", "work_order_id", {
+    dot_id: "dotId",
+    status: "status",
+    origin: "origin",
+    updated_at: "updatedAt",
+  }),
+  agents: payloadTable("agents", "agents", "agent_id", {
+    dot_id: "dotId",
+    work_order_id: "workOrderId",
+    workspace_id: "workspaceId",
+    account_id: "accountId",
+    driver: "driver",
+    status: "status",
+    dedupe_key: "dedupeKey",
+    native_thread_id: "nativeThreadId",
+    updated_at: "updatedAt",
+  }),
+  agentTurns: payloadTable("agentTurns", "agent_turns", "turn_id", {
+    agent_id: "agentId",
+    ordinal: "ordinal",
+    status: "status",
+    native_turn_id: "nativeTurnId",
+    checkpoint_commit: "checkpointCommit",
+    started_at: "startedAt",
+    completed_at: "completedAt",
+  }),
+  items: payloadTable("items", "items", "item_id", {
+    agent_id: "agentId",
+    turn_id: "turnId",
+    ordinal: "ordinal",
+    type: "type",
+    status: "status",
+    updated_at: "updatedAt",
+  }),
+  requests: payloadTable("requests", "requests", "request_id", {
+    agent_id: "agentId",
+    dot_id: "dotId",
+    kind: "kind",
+    status: "status",
+    response_capability: "responseCapability",
+    created_at: "createdAt",
+    resolved_at: "resolvedAt",
+  }),
+  notifications: payloadTable("notifications", "notifications", "notification_id", {
+    dot_id: "dotId",
+    agent_id: "agentId",
+    kind: "kind",
+    status: "status",
+    created_at: "createdAt",
+  }),
+  accounts: payloadTable("accounts", "accounts", "account_id", {
+    driver: "driver",
+    limited_until: "limitedUntil",
+    updated_at: "updatedAt",
+  }),
+  checkRuns: payloadTable("checkRuns", "check_runs", "check_run_id", {
+    kind: "kind",
+    agent_id: "agentId",
+    merge_id: "mergeId",
+    workspace_id: "workspaceId",
+    status: "status",
+    started_at: "startedAt",
+    completed_at: "completedAt",
+  }),
+  merges: payloadTable("merges", "merges", "merge_id", {
+    project_id: "projectId",
+    target_branch: "targetBranch",
+    source_branch: "sourceBranch",
+    status: "status",
+    merge_commit: "mergeCommit",
+    updated_at: "updatedAt",
+  }),
+  processes: payloadTable("processes", "processes", "process_id", {
+    owner_kind: "ownerKind",
+    owner_id: "ownerId",
+    agent_id: "agentId",
+    generation: "generation",
+    pid: "pid",
+    started_at_os: "startedAtOs",
+    command_line: "commandLine",
+    container: "container",
+    status: "status",
+    updated_at: "updatedAt",
+  }),
+};
+
+/** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions 不是投影，不在这里。 */
+export const READ_MODEL_TABLES: readonly string[] = [
+  ...Object.values(TABLES).map((t) => t.table),
+  "dot_projects",
+  "conflict_reports",
+  "settings",
+  "secrets",
+  "projection_meta",
+];
+
+/** 实体对应的整行（列名 → 值），upsert 用。 */
+export function entityRow<C extends Collection>(spec: TableSpec, e: Entities[C]): Record<string, SqlValue> {
+  const src = e as unknown as Record<string, unknown>;
+  const row: Record<string, SqlValue> = {};
+  for (const [col, get] of Object.entries(spec.columns)) row[col] = get(src);
+  if (spec.payload) row.payload_json = JSON.stringify(e);
+  return row;
+}

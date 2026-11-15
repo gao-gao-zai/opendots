@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 清除泄露内容（D-134 第 5 点、m1-spec 5.4）：把含有泄露值的事件、读模型和数据目录下的文本文件原地改写成脱敏版本。
+// 这是"事件永久保留"之下唯一允许的改写（D-129）。HTTP 层先调用它，再提交带着这份报告的 secret.purge_leak 命令，
+// 决策函数据此追加 leak.purged。必须在命令总线的同一个线程里同步调用（不和命令处理交错）。
+import { lstatSync, readdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import type { Collection } from "@opendots/core";
+import type { Db } from "../db/database.ts";
+import { Projector } from "../store/projector.ts";
+import { TABLES } from "../store/tables.ts";
+import type { Paths, SecretVault } from "../types.ts";
+import { createRedactor, SECRET_MIN_LENGTH, type Redactor, type SecretValue } from "./redact.ts";
+
+export interface PurgeLeakRequest {
+  /** 直接给出的泄露值（比如已经换掉的旧密钥）。 */
+  values: readonly string[];
+  /** 按名字取当前保存的值。 */
+  secretNames: readonly string[];
+}
+
+export interface PurgeLeakReport {
+  secretNames: string[];
+  valueCount: number;
+  rewrittenEvents: number;
+  rewrittenFiles: number;
+}
+
+/** 直接给出、又不是任何已保存密钥的值，用这个名字做占位符。 */
+export const LEAKED_VALUE_NAME = "leaked";
+
+export function purgeLeak(
+  db: Db,
+  vault: Pick<SecretVault, "reveal" | "values">,
+  paths: Pick<Paths, "outputsDir" | "reportsDir">,
+  req: PurgeLeakRequest,
+): PurgeLeakReport {
+  const list: SecretValue[] = [];
+  const names: string[] = [];
+  for (const name of req.secretNames) {
+    const v = vault.reveal(name);
+    if (v === null || v.length < SECRET_MIN_LENGTH) continue;
+    list.push({ name, value: v });
+    names.push(name);
+  }
+  const known = new Map(vault.values().map((x) => [x.value, x.name]));
+  for (const v of req.values) list.push({ name: known.get(v) ?? LEAKED_VALUE_NAME, value: v });
+  const redactor = createRedactor(list);
+  const report: PurgeLeakReport = { secretNames: names, valueCount: redactor.size, rewrittenEvents: 0, rewrittenFiles: 0 };
+  if (redactor.size === 0) return report;
+
+  // JSON 文本里的写法（转义按字符进行，子串关系不变），用来在 SQL 里先粗筛。
+  const needles = JSON.stringify([...new Set(list.filter((x) => x.value.length >= SECRET_MIN_LENGTH).map((x) => JSON.stringify(x.value).slice(1, -1)))]);
+
+  db.tx(() => {
+    report.rewrittenEvents = rewriteJsonColumn(db, redactor, needles, {
+      table: "events",
+      key: "sequence",
+      column: "payload_json",
+      extraWhere: "event_type <> 'secret.updated'",
+    });
+    rewriteReadModels(db, redactor, needles);
+    rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });
+    rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
+    rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });
+    rewriteTextColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "error" });
+  });
+
+  for (const dir of [paths.outputsDir, paths.reportsDir]) report.rewrittenFiles += rewriteFiles(dir, redactor);
+  return report;
+}
+
+function candidates(column: string): string {
+  return `EXISTS (SELECT 1 FROM json_each(?) n WHERE instr(${column}, n.value) > 0)`;
+}
+
+function rewriteJsonColumn(
+  db: Db,
+  redactor: Redactor,
+  needles: string,
+  t: { table: string; key: string; column: string; extraWhere?: string },
+): number {
+  const where = [`${t.column} IS NOT NULL`, candidates(t.column), ...(t.extraWhere ? [t.extraWhere] : [])].join(" AND ");
+  const rows = db.all<Record<string, string | number>>(`SELECT ${t.key} AS k, ${t.column} AS v FROM ${t.table} WHERE ${where}`, needles);
+  let n = 0;
+  for (const r of rows) {
+    const before = JSON.parse(String(r.v)) as unknown;
+    const after = redactor.value(before);
+    if (after === before) continue;
+    db.run(`UPDATE ${t.table} SET ${t.column} = ? WHERE ${t.key} = ?`, JSON.stringify(after), r.k!);
+    n++;
+  }
+  return n;
+}
+
+function rewriteTextColumn(db: Db, redactor: Redactor, needles: string, t: { table: string; key: string; column: string }): number {
+  const rows = db.all<Record<string, string>>(
+    `SELECT ${t.key} AS k, ${t.column} AS v FROM ${t.table} WHERE ${t.column} IS NOT NULL AND ${candidates(t.column)}`,
+    needles,
+  );
+  let n = 0;
+  for (const r of rows) {
+    const after = redactor.text(String(r.v));
+    if (after === r.v) continue;
+    db.run(`UPDATE ${t.table} SET ${t.column} = ? WHERE ${t.key} = ?`, after, r.k!);
+    n++;
+  }
+  return n;
+}
+
+/** 读模型：取出实体、脱敏、按投影的写法整行写回（索引列一起更新）。 */
+function rewriteReadModels(db: Db, redactor: Redactor, needles: string): void {
+  const projector = new Projector(db);
+  for (const c of Object.keys(TABLES) as Collection[]) {
+    const spec = TABLES[c];
+    const col = spec.payload ? "t.payload_json" : "t.message_json";
+    const rows = db.all(`SELECT ${spec.select} FROM ${spec.from} WHERE ${candidates(col)}`, needles);
+    for (const r of rows) {
+      const before = spec.fromRow(r);
+      const after = redactor.value(before);
+      if (after !== before) projector.upsert(c, after as never);
+    }
+  }
+}
+
+function rewriteFiles(dir: string, redactor: Redactor): number {
+  if (!existsSync(dir)) return 0;
+  let n = 0;
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, ent.name);
+    if (ent.isSymbolicLink()) continue;
+    if (ent.isDirectory()) {
+      n += rewriteFiles(p, redactor);
+      continue;
+    }
+    if (!ent.isFile()) continue;
+    const buf = readFileSync(p);
+    // 二进制文件（前 8KB 里有 NUL）跳过。
+    if (buf.subarray(0, 8192).includes(0)) continue;
+    const text = buf.toString("utf8");
+    const after = redactor.text(text);
+    if (after === text) continue;
+    const tmp = `${p}.purge-${process.pid}.tmp`;
+    writeFileSync(tmp, after, { mode: lstatSync(p).mode & 0o777 });
+    renameSync(tmp, p);
+    n++;
+  }
+  return n;
+}

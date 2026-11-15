@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 命令总线（m1-spec 5.1、5.2、D-144）：全局一个队列，逐条串行处理。
+// 每条命令：查回执去重 → BEGIN IMMEDIATE → decide → 同一个事务里追加事件、更新投影、写动作、取消动作、写回执 → COMMIT
+// → 提交后按序号同步发布事件给订阅者 → 通知 onCommitted（动作执行器）。
+import {
+  Command,
+  CommandRejected,
+  EventBody,
+  type CommandOutcome,
+  type StoredEvent,
+} from "@opendots/contracts";
+import type { DecideContext, DecideOutput, NewEffect, StateView } from "@opendots/core";
+import type { Db } from "../db/database.ts";
+import { appendEvent } from "../store/event-log.ts";
+import { Projector } from "../store/projector.ts";
+import type { Clock, CommandSink, EventFeed, IdGen, ReadStore } from "../types.ts";
+
+export interface BusLogger {
+  error(message: string, data?: unknown): void;
+  warn?(message: string, data?: unknown): void;
+}
+
+export interface CommittedInfo {
+  commandId: string;
+  effects: NewEffect[];
+  cancelEffectIds: string[];
+  stopRequestedEffectIds: string[];
+  events: StoredEvent[];
+}
+
+export interface CommandBusDeps {
+  db: Db;
+  store: ReadStore;
+  decide: (view: StateView, cmd: Command, ctx: DecideContext) => DecideOutput;
+  clock: Clock;
+  ids: IdGen;
+  /** 入库前脱敏（D-134）。secret.updated 由它自己跳过。 */
+  redact?: (body: EventBody) => EventBody;
+  /** 事务提交、事件发布之后调用（通知动作执行器）。 */
+  onCommitted?: (info: CommittedInfo) => void;
+  logger?: BusLogger;
+  /** 入库前按 contracts 校验事件，默认开。 */
+  validateEvents?: boolean;
+  /** 连续处理多少条命令后让出事件循环，默认 64。 */
+  batchSize?: number;
+  /** 让出事件循环的方式，默认 setImmediate（测试可以换成同步或假的）。 */
+  defer?: (fn: () => void) => void;
+}
+
+interface Job {
+  cmd: unknown;
+  resolve: (o: CommandOutcome) => void;
+}
+
+/** 在模块加载时拿到真的 setImmediate，测试装上假定时器也不影响队列。 */
+const realSetImmediate: (fn: () => void) => void = globalThis.setImmediate.bind(globalThis);
+
+/** 解析失败时用的报错：只列前几条。 */
+function describeIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
+  return issues
+    .slice(0, 5)
+    .map((i) => `${i.path.map(String).join(".") || "(root)"}: ${i.message}`)
+    .join("; ");
+}
+
+class InternalError extends Error {
+  readonly details: unknown;
+  constructor(message: string, details?: unknown) {
+    super(message);
+    this.name = "InternalError";
+    this.details = details;
+  }
+}
+
+type TxResult =
+  | { kind: "duplicate"; outcome: CommandOutcome }
+  | { kind: "rejected"; outcome: CommandOutcome }
+  | { kind: "accepted"; outcome: CommandOutcome; info: CommittedInfo };
+
+export class CommandBus implements CommandSink, EventFeed {
+  private readonly deps: CommandBusDeps;
+  private readonly projector: Projector;
+  private readonly listeners = new Set<(e: StoredEvent) => void>();
+  private readonly queue: Job[] = [];
+  private draining = false;
+  private scheduled = false;
+  private readonly log: BusLogger;
+
+  constructor(deps: CommandBusDeps) {
+    this.deps = deps;
+    this.projector = new Projector(deps.db);
+    this.log = deps.logger ?? { error: (m, d) => console.error(`[bus] ${m}`, d) };
+  }
+
+  submit(cmd: Command): Promise<CommandOutcome> {
+    return new Promise<CommandOutcome>((resolve) => {
+      this.queue.push({ cmd, resolve });
+      this.schedule();
+    });
+  }
+
+  subscribe(listener: (e: StoredEvent) => void): () => void {
+    // 用包一层的函数做键，同一个监听器订阅两次也能分别取消。
+    const wrapped = (e: StoredEvent) => listener(e);
+    this.listeners.add(wrapped);
+    return () => {
+      this.listeners.delete(wrapped);
+    };
+  }
+
+  /** 还在排队、没处理的命令数。 */
+  get pending(): number {
+    return this.queue.length;
+  }
+
+  private schedule(): void {
+    if (this.draining || this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.drain();
+    });
+  }
+
+  private drain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    const batch = this.deps.batchSize ?? 64;
+    let n = 0;
+    try {
+      while (this.queue.length > 0) {
+        if (n >= batch) {
+          // 让出事件循环，免得一大批命令把 HTTP 请求饿死。
+          this.scheduled = true;
+          (this.deps.defer ?? realSetImmediate)(() => {
+            this.scheduled = false;
+            this.drain();
+          });
+          return;
+        }
+        const job = this.queue.shift()!;
+        n++;
+        job.resolve(this.process(job.cmd));
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  /** 处理一条命令。同步完成：提交、发布、通知都在这里。不抛错。 */
+  private process(input: unknown): CommandOutcome {
+    const parsed = Command.safeParse(input);
+    if (!parsed.success) {
+      const id = (input as { commandId?: unknown } | null)?.commandId;
+      return {
+        status: "rejected",
+        commandId: typeof id === "string" ? id : "",
+        code: "bad_request",
+        message: describeIssues(parsed.error.issues),
+        duplicate: false,
+      };
+    }
+    const cmd = parsed.data;
+    let res: TxResult;
+    try {
+      res = this.deps.db.tx(() => this.decideAndWrite(cmd));
+    } catch (err) {
+      // decide 出错（不是拒绝）、事件不合法、写库失败：整体回滚，不写回执，重试可以成功。
+      this.log.error(`命令 ${cmd.body.type} (${cmd.commandId}) 处理失败，已回滚`, err);
+      return {
+        status: "rejected",
+        commandId: cmd.commandId,
+        code: "internal",
+        message: err instanceof Error ? err.message : String(err),
+        duplicate: false,
+      };
+    }
+    if (res.kind === "accepted") {
+      this.publish(res.info.events);
+      if (this.deps.onCommitted) {
+        try {
+          this.deps.onCommitted(res.info);
+        } catch (err) {
+          this.log.error(`onCommitted 出错（命令 ${cmd.commandId}）`, err);
+        }
+      }
+    }
+    return res.outcome;
+  }
+
+  private decideAndWrite(cmd: Command): TxResult {
+    const { db, store, clock, ids } = this.deps;
+    const dup = store.receipt(cmd.commandId);
+    if (dup) {
+      if (dup.commandType !== cmd.body.type) {
+        this.log.warn?.(`命令编号 ${cmd.commandId} 重复，但种类不同（${dup.commandType} / ${cmd.body.type}），按原结果返回`);
+      }
+      if (dup.status === "accepted") {
+        return {
+          kind: "duplicate",
+          outcome: { status: "accepted", commandId: cmd.commandId, sequence: dup.resultSequence ?? 0, result: dup.result, duplicate: true },
+        };
+      }
+      const e = parseReceiptError(dup.error);
+      return { kind: "duplicate", outcome: { status: "rejected", commandId: cmd.commandId, code: e.code, message: e.message, duplicate: true } };
+    }
+
+    const now = clock.now();
+    const ctx: DecideContext = { now, newId: (kind) => ids.newId(kind) };
+    let out: DecideOutput;
+    try {
+      out = this.deps.decide(store, cmd, ctx);
+    } catch (err) {
+      if (!(err instanceof CommandRejected)) throw err;
+      db.run(
+        "INSERT INTO command_receipts (command_id, command_type, status, result_sequence, result_json, error, accepted_at) VALUES (?, ?, 'rejected', NULL, NULL, ?, ?)",
+        cmd.commandId,
+        cmd.body.type,
+        JSON.stringify({ code: err.code, message: err.message, details: err.details ?? null }),
+        now,
+      );
+      return { kind: "rejected", outcome: { status: "rejected", commandId: cmd.commandId, code: err.code, message: err.message, duplicate: false } };
+    }
+
+    if (out.events.length === 0) throw new InternalError(`命令 ${cmd.body.type} 被接受但没有产生事件`);
+
+    const stored: StoredEvent[] = [];
+    for (const raw of out.events) {
+      let body = raw;
+      if (this.deps.validateEvents !== false) {
+        const v = EventBody.safeParse(body);
+        if (!v.success) throw new InternalError(`事件 ${String(body?.type)} 不合法：${describeIssues(v.error.issues)}`, v.error.issues);
+        body = v.data;
+      }
+      if (this.deps.redact) body = this.deps.redact(body);
+      const e = appendEvent(db, { eventId: ids.newId("event"), body, commandId: cmd.commandId, occurredAt: now });
+      this.projector.apply(e);
+      stored.push(e);
+    }
+
+    for (const eff of out.effects) {
+      db.run(
+        "INSERT INTO effects (effect_id, command_id, queue_key, effect_type, payload_json, status, attempt_count, stop_requested, available_at, last_error, created_at, updated_at, completed_at) " +
+          "VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, ?, NULL, ?, ?, NULL)",
+        eff.effectId,
+        cmd.commandId,
+        eff.queueKey,
+        eff.body.type,
+        JSON.stringify(eff.body.payload),
+        eff.availableAt,
+        now,
+        now,
+      );
+    }
+    for (const id of out.cancelEffectIds) {
+      db.run(
+        "UPDATE effects SET status = 'cancelled', updated_at = ?, completed_at = ? WHERE effect_id = ? AND status IN ('pending', 'running')",
+        now,
+        now,
+        id,
+      );
+    }
+    for (const id of out.stopRequestedEffectIds) {
+      db.run("UPDATE effects SET stop_requested = 1, updated_at = ? WHERE effect_id = ?", now, id);
+    }
+
+    const last = stored[stored.length - 1]!.sequence;
+    const result = out.result === undefined ? null : out.result;
+    db.run(
+      "INSERT INTO command_receipts (command_id, command_type, status, result_sequence, result_json, error, accepted_at) VALUES (?, ?, 'accepted', ?, ?, NULL, ?)",
+      cmd.commandId,
+      cmd.body.type,
+      last,
+      JSON.stringify(result),
+      now,
+    );
+    return {
+      kind: "accepted",
+      outcome: { status: "accepted", commandId: cmd.commandId, sequence: last, result, duplicate: false },
+      info: {
+        commandId: cmd.commandId,
+        effects: out.effects,
+        cancelEffectIds: out.cancelEffectIds,
+        stopRequestedEffectIds: out.stopRequestedEffectIds,
+        events: stored,
+      },
+    };
+  }
+
+  /** 按序号同步发布；一个监听器出错不影响别的；中途取消订阅的不再收到。 */
+  private publish(events: StoredEvent[]): void {
+    const ls = [...this.listeners];
+    for (const e of events) {
+      for (const l of ls) {
+        if (!this.listeners.has(l)) continue;
+        try {
+          l(e);
+        } catch (err) {
+          this.log.error(`事件监听器出错（序号 ${e.sequence}）`, err);
+        }
+      }
+    }
+  }
+}
+
+/** 回执里的 error 列是 JSON {code, message, details}。 */
+export function parseReceiptError(error: string | null): { code: string; message: string; details: unknown } {
+  if (!error) return { code: "rejected", message: "", details: null };
+  try {
+    const v = JSON.parse(error) as { code?: unknown; message?: unknown; details?: unknown };
+    return {
+      code: typeof v.code === "string" ? v.code : "rejected",
+      message: typeof v.message === "string" ? v.message : "",
+      details: v.details ?? null,
+    };
+  } catch {
+    return { code: "rejected", message: error, details: null };
+  }
+}

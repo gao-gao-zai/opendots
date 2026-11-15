@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HTTP 层入口（m1-spec 7）：Host/Origin 校验、配对、会话 Cookie、REST、SSE、OpenAPI、静态文件。
+import { StreamKind } from "@opendots/contracts";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import {
+  allowedHosts,
+  allowedOrigins,
+  createWebSession,
+  readSessionToken,
+  verifyWebSession,
+} from "./auth.ts";
+import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
+import type { HttpAppDeps } from "./deps.ts";
+import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
+import { buildOpenApiDocument } from "./openapi.ts";
+import { registerReadRoutes } from "./reads.ts";
+import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
+import { registerStatic } from "./static.ts";
+
+const STATE_CHANGING = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+/** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
+export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+function isApiPath(path: string): boolean {
+  return path === "/api" || path.startsWith("/api/");
+}
+
+export function createHttpApp(deps: HttpAppDeps): Hono {
+  const app = new Hono();
+  const hosts = allowedHosts(deps.port);
+  const origins = allowedOrigins(deps.port);
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return apiErrorResponse(err.code, err.message, err.details);
+    // 只记方法和路径：查询串里可能有配对码（7.4）
+    deps.logger?.error("HTTP 请求处理失败", { method: c.req.method, path: c.req.path, error: String(err) });
+    return apiErrorResponse("internal", "内部错误");
+  });
+  app.notFound((c) => (isApiPath(c.req.path) ? apiErrorResponse("not_found", "没有这个接口") : c.text("Not Found", 404)));
+
+  // 通用的安全响应头
+  app.use("*", async (c, next) => {
+    await next();
+    try {
+      c.res.headers.set("X-Content-Type-Options", "nosniff");
+      c.res.headers.set("X-Frame-Options", "DENY");
+      c.res.headers.set("Referrer-Policy", "no-referrer");
+      if (isApiPath(c.req.path) && !c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "no-store");
+    } catch {
+      // 不可变的响应头（极少见）就不加了
+    }
+  });
+
+  // Host 每个请求都校验（防 DNS 重绑定）；会改变状态的请求再校验 Origin（7.4，D-77）
+  app.use("*", async (c, next) => {
+    const host = (c.req.header("host") ?? new URL(c.req.url).host).toLowerCase();
+    if (!hosts.has(host)) return apiErrorResponse("forbidden", "Host 不被允许");
+    if (STATE_CHANGING.has(c.req.method)) {
+      const origin = c.req.header("origin")?.toLowerCase();
+      if (!origin || !origins.has(origin)) return apiErrorResponse("forbidden", "Origin 不被允许");
+    }
+    return next();
+  });
+
+  // 配对：一次性配对码换会话 Cookie
+  app.get("/pair", (c) => {
+    const code = c.req.query("code") ?? "";
+    const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+    if (!deps.pairing.consume(code)) {
+      return c.text("配对链接无效或已过期，请在终端或托盘里重新生成。", 403, headers);
+    }
+    const { cookie } = createWebSession(deps.sessions, deps.clock);
+    return c.body(null, 302, { ...headers, Location: "/", "Set-Cookie": cookie });
+  });
+
+  // /api/* 都要会话 Cookie
+  app.use("/api/*", async (c, next) => {
+    const token = readSessionToken(c.req.header("cookie"));
+    if (!verifyWebSession(deps.sessions, deps.clock, token)) return apiErrorResponse("unauthorized", "没有配对或会话已过期");
+    return next();
+  });
+  app.use(
+    "/api/*",
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: () => {
+        const r = apiErrorResponse("bad_request", "请求体太大");
+        return new Response(r.body, { status: 413, headers: r.headers });
+      },
+    }),
+  );
+
+  let openapi: Record<string, unknown> | null = null;
+  app.get(`${API_PREFIX}/openapi.json`, (c) => c.json((openapi ??= buildOpenApiDocument())));
+
+  const SSE_HEADERS = {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-store",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  };
+  app.get(`${API_PREFIX}/events`, (c) => {
+    const after = parseAfter(c.req.header("last-event-id"), c.req.query("after"));
+    if (after === null) throw badRequest("after 或 Last-Event-ID 必须是非负整数");
+    const streams = parseStreams(c.req.query("streams"), StreamKind.options);
+    if (streams !== null && !Array.isArray(streams)) throw badRequest(streams.error);
+    // HEAD 的响应体会被丢掉、不会取消，开了流就收不回来
+    if (c.req.raw.method === "HEAD") return new Response(null, { status: 200, headers: SSE_HEADERS });
+    const body = openEventStream({
+      feed: deps.feed,
+      output: deps.output,
+      store: deps.store,
+      after,
+      streams,
+      heartbeatMs: deps.heartbeatMs,
+      scheduler: deps.scheduler,
+      signal: c.req.raw.signal,
+      onError: (err) => deps.logger?.error("SSE 补发失败", { error: String(err) }),
+    });
+    return new Response(body, { status: 200, headers: SSE_HEADERS });
+  });
+
+  registerReadRoutes(app, deps);
+  registerCommandRoutes(app, deps);
+  app.all("/api/*", () => apiErrorResponse("not_found", "没有这个接口"));
+
+  if (deps.staticDir) registerStatic(app, deps.staticDir);
+  return app;
+}
