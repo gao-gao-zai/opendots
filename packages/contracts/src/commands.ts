@@ -279,6 +279,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       startedAt: S,
       /** 第 1 步清理掉的残留进程（5.8）。 */
       cleanedProcessIds: z.array(S).default([]),
+      /** 全新的数据目录第一次启动：照样对账，但不发"已重启"的通知。 */
+      firstStart: z.boolean().default(false),
     }),
   ),
   // ---- 设置和密钥 ----

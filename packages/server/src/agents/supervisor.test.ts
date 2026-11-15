@@ -56,9 +56,11 @@ function setup() {
   sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
   const submitted: Command[] = [];
+  const submitWaiters: (() => void)[] = [];
   const sink = {
     async submit(cmd: Command): Promise<CommandOutcome> {
       submitted.push(cmd);
+      for (const w of submitWaiters.splice(0)) w();
       return { status: "accepted", commandId: cmd.commandId, sequence: 1, result: null, duplicate: false };
     },
   };
@@ -97,12 +99,12 @@ function setup() {
       mcp: { url: () => "http://127.0.0.1:1/mcp", issueToken: () => "tok", revokeAgent() {} },
       processes: inner,
       denyRead: () => ["/secret"],
-      networkEnv: () => ({ HTTPS_PROXY: "http://proxy" }),
+      agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
       headCommit: async () => "head1",
     },
     recorder,
   );
-  return { sim, agentId, sup, session, submitted, opened, touched };
+  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched };
 }
 
 describe("AgentSupervisor", () => {
@@ -122,7 +124,7 @@ describe("AgentSupervisor", () => {
   });
 
   it("超长输出存成文件，事件里只留最后一部分", async () => {
-    const { sim, sup, session, submitted } = setup();
+    const { sim, sup, session, submitted, submitWaiters } = setup();
     await sup.handlers()["agent.start"](sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
     const big = "x".repeat(20_000) + "END";
     session.emit(
@@ -133,7 +135,8 @@ describe("AgentSupervisor", () => {
       },
       1,
     );
-    await new Promise((r) => setTimeout(r, 20));
+    // 存文件是异步的：等这条事件真的提交了再看。
+    if (submitted.length === 0) await new Promise<void>((r) => submitWaiters.push(r));
     const ev = (submitted[0]!.body as { payload: { event: { item: { output: string; outputFile: string } } } }).payload.event;
     expect(ev.item.output.length).toBe(8192);
     expect(ev.item.output.endsWith("END")).toBe(true);

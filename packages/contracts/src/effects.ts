@@ -44,6 +44,8 @@ export const EffectBody = z.discriminatedUnion("type", [
       ownerKind: z.enum(["agent", "check_run", "workspace"]),
       ownerId: S,
       reason: TerminateReason,
+      /** 停止时有进行中的轮次：先对它调 interrupt()，不等结束就接着结束进程（4.5 第 2 步、D-153 第 2 点）。 */
+      interruptTurnId: S.nullable().optional(),
     }),
   ),
   eff("workspace.create_worktree", z.object({ workspaceId: S })),
@@ -174,6 +176,8 @@ export const EffectResults = {
     head: S.nullable(),
     excludedLarge: z.array(S),
     excludedArtifacts: z.array(S),
+    /** 检查产物清单里已经被删掉或加进 .gitignore 的条目，从清单里移除（6.4、D-158）。 */
+    artifactsRemoved: z.array(S).optional(),
   }),
   "check_run.execute": z.object({
     status: z.enum(["passed", "failed", "timed_out", "cancelled"]),

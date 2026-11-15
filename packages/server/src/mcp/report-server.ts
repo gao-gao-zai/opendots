@@ -22,6 +22,8 @@ export interface McpReportServerDeps {
   clock: Clock;
   paths: Paths;
   logger?: Logger;
+  /** 汇报全文存盘前脱敏（D-134 第 4 点）。 */
+  redactText?: (text: string) => string;
 }
 
 export const MCP_SERVER_NAME = "opendots";
@@ -286,7 +288,7 @@ export class McpReportServer {
     // 文件名由命令编号决定，同一个请求重试时覆盖同一个文件。
     const file = path.join(dir, `g${binding.generation}-${safeName(String(mcpRequestId))}.md`);
     const tmp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-    await writeFile(tmp, text, "utf8");
+    await writeFile(tmp, this.#deps.redactText ? this.#deps.redactText(text) : text, "utf8");
     await rename(tmp, file);
     return file;
   }

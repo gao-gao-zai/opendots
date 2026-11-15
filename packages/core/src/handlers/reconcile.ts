@@ -162,12 +162,14 @@ export const reconcileHandlers: H = {
       parts.push("是否续跑、是否重发由你决定：用 agent_send 发消息，平台会先恢复会话再开新一轮。");
       deliver(d, { dotId, kind: "platform_notice", source: "platform", text: parts.join("\n"), attrs: { restart: p.startedAt } });
     }
-    notify(
-      d,
-      "restart_summary",
-      "OpenDots 已重启",
-      `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
-    );
+    if (!p.firstStart) {
+      notify(
+        d,
+        "restart_summary",
+        "OpenDots 已重启",
+        `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
+      );
+    }
     d.emit({
       type: "runtime.reconciled",
       payload: { startedAt: p.startedAt, agents: agentCount, requests: requestCount, effects: effectCount, cleanedProcesses: Math.max(cleaned, p.cleanedProcessIds.length) },

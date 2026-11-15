@@ -205,10 +205,12 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
   const p = x.body.payload;
   const turn = d.get("agentTurns", p.turnId);
   const r = x.outcome === "succeeded" ? x.result : null;
+  // 崩溃后重放时提交已经做过（HEAD 带着这一轮的标记）：那次提交就是这一轮的检查点（5.5、6.2）。
+  const commit = r ? (r.commit ?? (r.skipped === "already_committed" ? r.head : null)) : null;
   const notes: string[] = [];
   if (turn) {
     if (r) {
-      d.put("agentTurns", { ...turn, checkpointCommit: r.commit ?? turn.checkpointCommit, checkpointError: null });
+      d.put("agentTurns", { ...turn, checkpointCommit: commit ?? turn.checkpointCommit, checkpointError: null });
       if (r.excludedLarge.length > 0) notes.push(`这些新文件超过大小上限，没有提交：\n${r.excludedLarge.slice(0, 50).join("\n")}`);
     } else {
       const err = x.outcome === "cancelled" ? "已取消" : failText(x);
@@ -217,13 +219,15 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
       notify(d, "checkpoint_failed", "检查点提交失败", `${a?.title ?? p.agentId}：${err}。改动还在工作目录里。`, { dotId: a?.dotId ?? null, agentId: p.agentId });
     }
   }
-  if (r?.excludedArtifacts.length) {
+  const removed = r?.artifactsRemoved ?? [];
+  if (r && (r.excludedArtifacts.length > 0 || removed.length > 0)) {
+    // 只去掉这次确认已经不算产物的条目，不整个替换：共享工作区上别的检查可能刚加了新的。
     const ws = d.get("workspaces", p.workspaceId);
-    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...r.excludedArtifacts])] });
+    if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts.filter((f) => !removed.includes(f)), ...r.excludedArtifacts])] });
   }
   const a = d.get("agents", p.agentId);
   if (a && notes.length > 0) deliverToAgentDot(d, a, "platform_notice", "platform", notes.join("\n"), { turn: p.turnId });
-  if (r?.commit) {
+  if (commit) {
     const ws = d.get("workspaces", p.workspaceId);
     if (ws) maybeConflictCheck(d, ws.projectId);
   }
@@ -234,7 +238,7 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     return;
   }
   if (p.marker === "stop" && a.status === "stopping" && a.stopping?.checkpointEffectId === x.effectId) {
-    const note = r ? (r.commit ? `已做检查点提交 ${r.commit.slice(0, 12)}。` : null) : `检查点提交失败，改动还在工作目录里：${failText(x)}`;
+    const note = r ? (commit ? `已做检查点提交 ${commit.slice(0, 12)}。` : null) : `检查点提交失败，改动还在工作目录里：${failText(x)}`;
     finalizeStop(d, a.id, note);
   }
 }
@@ -247,7 +251,8 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
   const results =
     r?.results ??
     [{ commandConfigId: null, name: "项目检查", commandLine: "", status: "failed" as const, exitCode: null, durationMs: 0, outputTail: failText(x), outputFile: null }];
-  d.put("checkRuns", { ...cr, status, results: x.outcome === "cancelled" ? cr.results : results, artifacts: r?.artifacts ?? [], tree: r?.tree ?? null, completedAt: d.now });
+  const kept = x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
+  d.put("checkRuns", { ...cr, status, results: kept, artifacts: r?.artifacts ?? [], tree: status === "passed" ? (r?.tree ?? null) : null, completedAt: d.now });
   if (r?.artifacts.length) {
     const ws = d.get("workspaces", cr.workspaceId);
     if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...r.artifacts])] });
@@ -416,14 +421,18 @@ export const resultHandlers: H = {
     let outcome = p.outcome;
     let result: unknown = null;
     let error = p.error;
-    if (outcome === "succeeded") {
+    // 被取消的动作也可能带回部分结果（比如被结束的检查记下的检查产物，4.5 第 4 步），一并收下。
+    if (outcome === "succeeded" || (outcome === "cancelled" && p.result != null)) {
       // 结果按动作类型校验；格式不对的按失败处理，免得后面读到缺字段的结果（5.5）。
       const parsed = (EffectResults[body.type] as unknown as ResultSchema).safeParse(p.result ?? {});
       if (parsed.success) result = parsed.data;
       else {
-        outcome = "failed";
-        error = `动作结果格式不对：${parsed.error.issues.map((i) => `${i.path.map(String).join(".") || "(根)"} ${i.message}`).join("；")}`;
-        notes.push(error);
+        const why = parsed.error.issues.map((i) => `${i.path.map(String).join(".") || "(根)"} ${i.message}`).join("；");
+        if (outcome === "succeeded") {
+          outcome = "failed";
+          error = `动作结果格式不对：${why}`;
+          notes.push(error);
+        } else notes.push(`取消时带回的结果格式不对，没有用：${why}`);
       }
     }
     const failure = outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : null;

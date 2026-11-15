@@ -51,8 +51,10 @@ export interface SupervisorDeps {
   processes: Pick<ProcessManager, "terminate">;
   /** 拒绝读取的路径（D-134、D-162）。 */
   denyRead: () => string[];
-  /** 联网的 Agent 执行命令时补上的代理变量（4.4）。 */
-  networkEnv: () => Record<string, string>;
+  /** Agent 执行命令时补上的变量：Windows 的系统变量每个都有，代理变量只给联网的（4.4、D-162、D-167）。 */
+  agentEnv: (network: boolean) => Record<string, string>;
+  /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
+  redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
   logger?: Logger;
 }
@@ -107,6 +109,13 @@ export class AgentSupervisor {
     this.deps.mcp.revokeAgent(agentId);
   }
 
+  /** 停止时先中断进行中的轮次：只发出去，不等它结束（4.5 第 2 步）。 */
+  interruptNoWait(agentId: string, turnId: string): void {
+    const l = this.live.get(agentId);
+    if (!l) return;
+    void l.session.interrupt({ turnId }).catch(() => {});
+  }
+
   /**
    * process.terminate 之前：结束的是这个 Agent 的全部进程（processId 为空），或者正好是现在这个会话的进程时，忘掉会话。
    * 结束的是旧一代留下的进程时，不动现在的会话。
@@ -153,7 +162,7 @@ export class AgentSupervisor {
         reasoningEffort: a.reasoningEffort,
         preset: a.preset,
         network: a.network,
-        env: a.network ? this.deps.networkEnv() : {},
+        env: this.deps.agentEnv(a.network),
         denyRead: this.deps.denyRead(),
         developerInstructions: DEVELOPER_INSTRUCTIONS,
         mcpServers: [{ name: "opendots", url: this.deps.mcp.url(), bearerToken: token }],
@@ -203,8 +212,9 @@ export class AgentSupervisor {
     const dir = join(this.deps.paths.outputsDir, agentId.replace(/[^\w.-]/g, "_"));
     await mkdir(dir, { recursive: true });
     const file = join(dir, `${itemId.replace(/[^\w.-]/g, "_")}.log`);
-    await writeFile(file, output, "utf8");
-    return { output: output.slice(-OUTPUT_INLINE_LIMIT), outputFile: file };
+    const clean = this.deps.redactText ? this.deps.redactText(output) : output;
+    await writeFile(file, clean, "utf8");
+    return { output: clean.slice(-OUTPUT_INLINE_LIMIT), outputFile: file };
   }
 
   private need(agentId: string): Live {

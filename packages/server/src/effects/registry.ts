@@ -25,7 +25,7 @@ import {
 } from "../git/index.ts";
 import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
-import { runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
+import { pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
 export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "signal">;
@@ -73,6 +73,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
 
     "process.terminate": async (e) => {
       const p = e.body.payload;
+      if (p.ownerKind === "agent" && p.interruptTurnId) deps.supervisor.interruptNoWait(p.ownerId, p.interruptTurnId);
       if (p.ownerKind === "agent") deps.supervisor.forgetIf(p.ownerId, p.processId);
       if (p.processId) {
         await deps.processes.terminate(p.processId, p.reason);
@@ -127,20 +128,23 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "checkpoint.commit": async (e, ctx) => {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
-      return gitOp(() =>
-        checkpointCommit({
+      return gitOp(async () => {
+        // 检查产物清单的维护（6.4、D-158）：已经删掉、加进 .gitignore 或被跟踪的，不再按产物排除。
+        const kept = w.kind === "worktree" && w.artifacts.length > 0 ? await pruneArtifacts(git, w.path, w.artifacts) : [...w.artifacts];
+        const r = await checkpointCommit({
           git,
           path: w.path,
           agentId: p.agentId,
           turnId: p.turnId,
           turnOrdinal: p.turnOrdinal,
           marker: p.marker,
-          artifacts: w.artifacts,
+          artifacts: kept,
           maxNewFileMB: store.settings().workspace.maxNewFileMB,
           isPlatformWorktree: w.kind === "worktree",
           signal: ctx.signal,
-        }),
-      );
+        });
+        return { ...r, artifactsRemoved: w.artifacts.filter((a) => !kept.includes(a)) };
+      });
     },
 
     "check_run.execute": async (e, ctx) => {
@@ -158,6 +162,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         checkRunId: p.checkRunId,
         agentId: p.agentId,
         ...(agent ? { generation: agent.generation } : {}),
+        knownArtifacts: w.artifacts,
       });
     },
 
@@ -181,9 +186,10 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
       const prj = project(m.projectId);
       const inProject = new Set(store.find("workspaces", { projectId: prj.id }).map((w) => w.id));
+      // 检查通过过的文件树：Agent 的项目检查，以及这个项目之前通过的合并检查（6.6 第 2 步、D-152 第 2 点）。
       const passedTrees = store
-        .find("checkRuns", { kind: "check", status: "passed" })
-        .filter((c) => c.tree && inProject.has(c.workspaceId))
+        .find("checkRuns", { status: "passed" })
+        .filter((c) => c.tree && (c.kind === "merge_check" ? (c.mergeId ? store.get("merges", c.mergeId)?.projectId === prj.id : false) : c.kind === "check" && inProject.has(c.workspaceId)))
         .map((c) => c.tree!);
       return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch, passedTrees }));
     },

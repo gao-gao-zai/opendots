@@ -3,6 +3,7 @@
 import type { Agent, Request } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
+import { escapeEnvelope } from "../envelope.ts";
 import { userActedOnAgent } from "./agent.ts";
 import { accountLimited, checkDotCommand, clip, deliver, must, reject, setAgent } from "./helpers.ts";
 import { stopAgent } from "./lifecycle.ts";
@@ -21,7 +22,8 @@ function replyToDot(d: Draft, r: Request, text: string): void {
     dotId: r.dotId,
     kind: "user_reply",
     source: "user",
-    text,
+    // 正文由平台拼成，会引用 Dot 写的提问、路径：整段转义（3.3、D-135）。
+    text: escapeEnvelope(text),
     attrs: { request: r.id, ...(r.agentId ? { agent: r.agentId } : {}) },
     agentId: r.agentId,
   });

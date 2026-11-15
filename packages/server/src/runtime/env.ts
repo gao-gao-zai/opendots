@@ -7,15 +7,22 @@ import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.
 /**
  * app-server 进程自己的环境：白名单里的系统变量，加上代理设置（它要连模型服务）。
  * 模型执行的命令看不到代理变量：线程配置里 shell_environment_policy 排除了 *_PROXY（ENV_EXCLUDE），
- * 联网的 Agent 再通过 networkEnv 显式补上（D-162 第 4 点）。
+ * 联网的 Agent 再通过 agentEnv 显式补上（D-162 第 4 点）。
  */
 export function codexBaseEnv(hostEnv: Readonly<Record<string, string | undefined>>, _platform: NodeJS.Platform): Record<string, string> {
   return { ...codexHostEnv(hostEnv, null), ...proxyEnv(hostEnv) };
 }
 
-/** 联网的 Agent 执行命令时补上的变量。 */
-export function networkEnvFrom(hostEnv: Readonly<Record<string, string | undefined>>): Record<string, string> {
-  return { ...proxyEnv(hostEnv), ...windowsCoreExtras(hostEnv) };
+/**
+ * Agent 执行命令时补上的变量（shell_environment_policy.set）：Windows 上每个 Agent 都补 D-167 第 1 点那几个系统变量，
+ * 代理变量只给联网的 Agent（D-162 第 4 点）。
+ */
+export function agentEnvFrom(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  network: boolean,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  return { ...windowsCoreExtras(hostEnv, platform), ...(network ? proxyEnv(hostEnv) : {}) };
 }
 
 /**

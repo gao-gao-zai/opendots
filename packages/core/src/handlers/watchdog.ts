@@ -38,18 +38,25 @@ export const watchdogHandlers: H = {
         });
         return;
       }
-      case "approval_waiting":
+      case "approval_waiting": {
+        const r = d.get("requests", p.objectId);
+        // 审批提醒会重复（第一次之后每 approvalRepeatMin 分钟一次）：用提醒序号去重，每个序号只提醒一回。
+        const nth = p.repeat ?? 1;
+        if (!r || r.status !== "pending" || r.kind !== "agent_approval" || nth <= r.reminders) return skip(d, "watchdog.fire", p.objectId, "已经处理过");
+        fired();
+        d.put("requests", { ...r, reminders: nth });
+        const a = r.agentId ? d.get("agents", r.agentId) : null;
+        const again = nth > 1 ? `（第 ${nth} 次提醒）` : "";
+        notify(d, "approval_waiting", `有审批在等你：${r.title}${again}`, a ? `Agent「${a.title}」在等你的审批。` : r.body.slice(0, 200), { dotId: r.dotId, agentId: r.agentId });
+        return;
+      }
       case "question_waiting": {
         const r = d.get("requests", p.objectId);
-        // 请求的"版本"用提醒次数：每提醒一次加一，同一次只提醒一回。
+        // 提问只提醒一次：版本用提醒次数（0），提醒过就加一。
         if (!r || r.status !== "pending" || r.reminders !== p.version) return skip(d, "watchdog.fire", p.objectId, "已经处理过");
         fired();
         d.put("requests", { ...r, reminders: r.reminders + 1 });
         const a = r.agentId ? d.get("agents", r.agentId) : null;
-        if (p.rule === "approval_waiting") {
-          notify(d, "approval_waiting", `有审批在等你：${r.title}`, a ? `Agent「${a.title}」在等你的审批。` : r.body.slice(0, 200), { dotId: r.dotId, agentId: r.agentId });
-          return;
-        }
         if (r.isBlocking) {
           notify(d, "question_waiting", `Agent 的提问在等回答：${r.title}`, r.body.slice(0, 500), { dotId: r.dotId, agentId: r.agentId });
         } else if (a) {

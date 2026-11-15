@@ -2,6 +2,7 @@
 // Agent 的命令：派活、发消息、中断、停止、重新打开、交回汇报（3.6、4.5、4.7、4.9）。
 import { PRESET_RANK, WORK_ORDER_TERMINAL, type Agent, type OutboxMessage } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
+import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -23,9 +24,12 @@ const DEAD: readonly Agent["status"][] = ["interrupted", "failed", "stopped", "a
 
 const PRESET_LABEL = { read_only: "只读", workspace_write: "工作区可写", full_access: "完全访问" } as const;
 
-/** 你对 Agent 的任何操作都唤醒 Dot（D-50、D-146）。 */
+/**
+ * 你对 Agent 的任何操作都唤醒 Dot（D-50、D-146）。
+ * 这条投递来源是你，但正文是平台拼的，会引用 Agent 写的提问、Dot 起的标题：整段转义，免得被引用的内容伪造信封（3.3、D-135）。
+ */
 export function userActedOnAgent(d: Draft, a: Agent, what: string): void {
-  deliver(d, { dotId: a.dotId, kind: "user_agent_action", source: "user", text: what, attrs: agentAttrs(a), agentId: a.id });
+  deliver(d, { dotId: a.dotId, kind: "user_agent_action", source: "user", text: escapeEnvelope(what), attrs: agentAttrs(a), agentId: a.id });
 }
 
 export const agentHandlers: H = {

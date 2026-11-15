@@ -4,7 +4,7 @@
 import path from "node:path";
 import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind } from "@opendots/contracts";
 import type { Git } from "../git/git.ts";
-import { untrackedFiles } from "../git/status.ts";
+import { gitStatus, untrackedFiles } from "../git/status.ts";
 import { addDetachedWorktree, removeWorktree } from "../git/worktree.ts";
 import { copyIgnoredFiles } from "./copy.ts";
 import type { CopyResult } from "./copy.ts";
@@ -29,6 +29,8 @@ export interface SandboxContext {
   extraConfig?: readonly string[];
   /** 命令能看到的额外变量（不要放密钥）。 */
   env?: Record<string, string>;
+  /** 完整输出存盘前脱敏（D-134 第 4 点）。 */
+  redactText?: (text: string) => string;
   signal?: AbortSignal;
   schedule?: Schedule;
   now?: () => number;
@@ -111,6 +113,7 @@ async function runList(input: RunListInput): Promise<CheckResultItem[]> {
       ...(input.schedule ? { schedule: input.schedule } : {}),
       ...(input.now ? { now: input.now } : {}),
       ...(input.onSpawn ? { onSpawn: input.onSpawn } : {}),
+      ...(input.redactText ? { redactText: input.redactText } : {}),
     });
     items.push(itemFrom(cfg, r));
     if (r.status === "cancelled" || (input.stopOnFailure && r.status !== "passed")) stopped = true;
@@ -132,6 +135,16 @@ export interface RunChecksInput extends SandboxContext {
   generation?: number;
   /** 默认：有 Agent 时挂在 Agent 名下（4.5），否则挂在这次检查运行名下。 */
   owner?: { kind: ProcessOwnerKind; id: string };
+  /** 已知的检查产物：判断"工作区干净"时不算（6.4）。 */
+  knownArtifacts?: readonly string[];
+}
+
+/** 工作区和 HEAD 一致（已知的检查产物除外）时，HEAD 的文件树；否则 null（6.6 第 2 步跳过检查用）。 */
+async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]): Promise<string | null> {
+  const isKnown = (f: string) => known.some((a) => f === a.replace(/\/+$/, "") || f.startsWith(a.endsWith("/") ? a : `${a}/`));
+  const dirty = (await gitStatus(repo)).filter((e) => !(e.x === "?" && isKnown(e.path)));
+  if (dirty.length > 0) return null;
+  return (await repo.out(["rev-parse", "--verify", "HEAD^{tree}"])).trim() || null;
 }
 
 /**
@@ -141,6 +154,7 @@ export interface RunChecksInput extends SandboxContext {
 export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> {
   const repo = input.git.repo(input.workspacePath);
   const before = new Set(await untrackedFiles(repo));
+  const tree = await cleanTree(repo, input.knownArtifacts ?? []).catch(() => null);
   const owner = input.owner ?? (input.agentId ? { kind: "agent" as const, id: input.agentId } : { kind: "check_run" as const, id: input.checkRunId });
   const results = await runList({
     ...input,
@@ -153,7 +167,7 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
   });
   const after = await untrackedFiles(repo);
   const artifacts = after.filter((f) => !before.has(f));
-  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts };
+  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts, tree };
 }
 
 /** 检查产物清单的维护（6.4）：文件被删掉、被加进 .gitignore 或者已经被跟踪的，从清单里移除。 */

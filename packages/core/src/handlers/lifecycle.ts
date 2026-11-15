@@ -427,7 +427,9 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
       turnIdAtStop: busy ? a.currentTurnId : null,
     },
   });
-  d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
+  // 有进行中的轮次、会话也在：先 interrupt()，不等它结束（4.5 第 2 步）；结束进程树紧跟着做。
+  const interruptTurnId = (a.status === "running" || a.status === "waiting") && a.currentTurnId && a.sessionLoaded ? a.currentTurnId : null;
+  d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop", interruptTurnId } });
   return next;
 }
 

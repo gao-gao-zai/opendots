@@ -68,6 +68,11 @@ export class FileSecretVault implements SecretVault {
     return this.load().redactor.event(body);
   }
 
+  /** 给另存成文件的完整输出、汇报全文用的脱敏函数（D-134 第 4 点）。 */
+  redactText(text: string): string {
+    return this.load().redactor.text(text);
+  }
+
   /** 丢掉缓存，下次重新读表。 */
   refresh(): void {
     this.cache = null;

@@ -51,6 +51,23 @@ export function purgeLeak(
   // JSON 文本里的写法（转义按字符进行，子串关系不变），用来在 SQL 里先粗筛。
   const needles = JSON.stringify([...new Set(list.filter((x) => x.value.length >= SECRET_MIN_LENGTH).map((x) => JSON.stringify(x.value).slice(1, -1)))]);
 
+  // 改写时把被覆盖、被释放的页清零（secure_delete）；改完再把 WAL 并回主文件并截断、整理一遍，
+  // 免得旧的页面映像还留在 WAL 或空闲页里（D-134 第 5 点）。
+  db.exec("PRAGMA secure_delete=ON");
+  try {
+    rewriteAll(db, redactor, needles, report);
+    db.get("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.exec("VACUUM");
+    db.get("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.exec("PRAGMA secure_delete=OFF");
+  }
+
+  for (const dir of [paths.outputsDir, paths.reportsDir]) report.rewrittenFiles += rewriteFiles(dir, redactor);
+  return report;
+}
+
+function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLeakReport): void {
   db.tx(() => {
     report.rewrittenEvents = rewriteJsonColumn(db, redactor, needles, {
       table: "events",
@@ -64,9 +81,6 @@ export function purgeLeak(
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });
     rewriteTextColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "error" });
   });
-
-  for (const dir of [paths.outputsDir, paths.reportsDir]) report.rewrittenFiles += rewriteFiles(dir, redactor);
-  return report;
 }
 
 function candidates(column: string): string {

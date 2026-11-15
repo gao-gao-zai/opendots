@@ -5,6 +5,7 @@
 // network.enabled=false 时连本机端口也连不上（EPERM）；inherit="core" 只留 HOME、PATH 等，额外的变量用 set 传。
 // 沙箱里的命令在新的会话里（setsid），结束时必须结束整棵进程树（进程管理器负责，4.5）。
 import { createWriteStream, mkdirSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ManagedChild, ProcessManager, ProcessOwnerKind, TerminateReason } from "@opendots/contracts";
 import { pickEnv } from "../git/git.ts";
@@ -130,8 +131,8 @@ export function proxyEnv(hostEnv: Readonly<Record<string, string | undefined>>):
 }
 
 /** Windows 上 inherit="core" 会去掉的几个系统变量，用 set 补上（D-167 第 1 点）。 */
-export function windowsCoreExtras(hostEnv: Readonly<Record<string, string | undefined>>): Record<string, string> {
-  if (process.platform !== "win32") return {};
+export function windowsCoreExtras(hostEnv: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  if (platform !== "win32") return {};
   return pickEnv(hostEnv, ["OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PSModulePath", "ALLUSERSPROFILE", "PUBLIC"]);
 }
 
@@ -156,6 +157,8 @@ export interface SandboxRunInput {
   extraConfig?: readonly string[];
   /** 完整输出写到这里。 */
   outputFile: string;
+  /** 已知密钥值换成占位符（D-134 第 4 点）：完整输出文件和输出尾巴都先脱敏再存。 */
+  redactText?: (text: string) => string;
   schedule?: Schedule;
   now?: () => number;
   tailLines?: number;
@@ -195,7 +198,16 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
     out.write(chunk);
     tail = (tail + chunk).slice(-TAIL_BYTES);
   };
-  const finishOutput = () => new Promise<void>((resolve) => out.end(() => resolve()));
+  // 密钥可能被拆在两块输出之间，所以不按块脱敏：写完之后整份文件再过一遍。
+  const finishOutput = async () => {
+    await new Promise<void>((resolve) => out.end(() => resolve()));
+    if (!input.redactText) return;
+    const raw = await readFile(input.outputFile, "utf8");
+    const clean = input.redactText(raw);
+    if (clean !== raw) await writeFile(input.outputFile, clean, "utf8");
+    // 尾巴也从脱敏后的全文里取，免得截断处留下半个密钥。
+    tail = clean.slice(-TAIL_BYTES);
+  };
   const result = (status: SandboxStatus, exitCode: number | null): SandboxRunResult => ({
     status,
     exitCode,

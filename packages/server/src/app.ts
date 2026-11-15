@@ -32,7 +32,7 @@ import { FileSecretVault, purgeLeak } from "./secrets/index.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
-import { denyReadPaths, networkEnvFrom, codexBaseEnv } from "./runtime/env.ts";
+import { agentEnvFrom, codexBaseEnv, denyReadPaths } from "./runtime/env.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
@@ -169,7 +169,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
     });
 
-  const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger });
+  const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
   let mcpUrl = "";
   const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome() });
 
@@ -185,7 +185,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
       mcp: { url: () => mcpUrl, issueToken: (a, g) => mcp.issueToken(a, g), revokeAgent: (a) => mcp.revokeAgent(a) },
       processes,
       denyRead,
-      networkEnv: () => networkEnvFrom(hostEnv),
+      agentEnv: (network) => agentEnvFrom(hostEnv, network),
+      redactText: (t) => vault.redactText(t),
       headCommit: async (cwd) => {
         try {
           return (await git.repo(cwd).out(["rev-parse", "--verify", "HEAD"])) || null;
@@ -237,7 +238,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
     });
   };
 
-  const sandboxOptions = (): SandboxOptions => ({ denyRead: denyRead(), codexBinary: codexBinary(), codexHome: codexHome(), hostEnv });
+  const sandboxOptions = (): SandboxOptions => ({ denyRead: denyRead(), codexBinary: codexBinary(), codexHome: codexHome(), hostEnv, redactText: (t) => vault.redactText(t) });
   const handlers = createEffectHandlers({ store, paths, git, processes, supervisor, dots, sandbox: sandboxOptions, probe });
   const executor = new EffectExecutor({
     effects: effectStore,
@@ -311,6 +312,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
     pairing: null,
 
     async start() {
+      const firstStart = store.lastSequence() === 0;
       // 1. 清理残留进程（5.8 第 1 步），完成前不启动任何 Agent。
       const leftovers = store.find("processes", { status: "running" });
       const cleaned = await processes.cleanupLeftovers(leftovers).catch((e: unknown) => {
@@ -323,7 +325,7 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
         commandId: ids.reconcile(startedAt),
         actor: "runtime",
         issuedAt: clock.now(),
-        body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned } },
+        body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned, firstStart } },
       });
       if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
       // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。

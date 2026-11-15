@@ -10,7 +10,7 @@ import type { Actor, CommandBodyInput, CommandOutcome } from "@opendots/contract
 import type { Collection, Entities } from "@opendots/core";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
-import { FauxDotModel } from "./faux-dot.ts";
+import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from "./faux-dot.ts";
 import { ManualClock } from "./manual-clock.ts";
 
 type Row<C extends Collection> = Entities[C];
@@ -168,6 +168,28 @@ export class Scenario {
     await this.run("user", { type: "dot.message.send", payload: { dotId: this.dotId, text } });
   }
 
+  /** 让 Dot 调一次工具（先让系统停下来），返回工具结果。 */
+  async dotTool<T = Record<string, unknown>>(tool: string, args: Record<string, unknown>): Promise<T> {
+    await this.settle();
+    let got: T | null = null;
+    this.model.script(fauxAssistantMessage(fauxToolCall(tool, args)), (ctx) => {
+      got = lastToolResult<T>(ctx, tool);
+      return fauxAssistantMessage("好的。");
+    });
+    await this.tell(`请调用 ${tool}`);
+    await this.settle();
+    if (got === null) throw new ScenarioError(`${tool} 没有返回结果`);
+    return got;
+  }
+
+  /** 你批准一条命令配置（检查、初始化）。 */
+  async approveCommand(kind: "check" | "init", name: string, commandLine: string): Promise<void> {
+    await this.run("user", { type: "command_config.propose", payload: { projectId: this.projectId, kind, name, commandLine } });
+    const req = this.find("requests", { kind: "command_config_approval", status: "pending" }).at(-1);
+    if (!req) throw new ScenarioError("没有待批准的命令配置");
+    await this.run("user", { type: "request.respond", payload: { requestId: req.id, by: "user", optionId: "approve", text: null } });
+  }
+
   // ---------- 读模型 ----------
 
   get<C extends Collection>(c: C, id: string): Row<C> {
@@ -221,6 +243,27 @@ export class Scenario {
       } else stable = 0;
     }
     throw new ScenarioError("系统一直没有停下来");
+  }
+
+  /**
+   * 不 settle 地等某个状态出现：每提交一个事件检查一次（订阅总线，不轮询）。
+   * 有动作故意一直在跑（比如检查正在沙箱里跑）时用它，settle 会等那个动作结束。
+   */
+  waitFor(what: string, cond: () => boolean, timeoutMs = 30_000): Promise<void> {
+    if (cond()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off();
+        reject(new ScenarioError(`等不到：${what}\n最近的事件：\n${this.recentEvents(15)}`));
+      }, timeoutMs);
+      const off = this.app.bus.subscribe(() => {
+        if (cond()) {
+          clearTimeout(timer);
+          off();
+          resolve();
+        }
+      });
+    });
   }
 
   /** 时间往前推（手动时钟），触发到点的定时器，再 settle。 */
