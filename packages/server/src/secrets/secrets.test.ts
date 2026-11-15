@@ -59,16 +59,21 @@ describe("主密钥和加解密", () => {
     expect(() => loadOrCreateMasterKey(file)).toThrow(/长度不对/);
   });
 
-  it("AES-256-GCM：12 字节随机数，密文带 16 字节标签；改动密文或换主密钥都解不开", () => {
+  it("XChaCha20-Poly1305（D-114）：24 字节随机数，密文带 16 字节标签；改动密文、随机数或换主密钥都解不开", () => {
     const key = Buffer.alloc(32, 1);
     const { ciphertext, nonce } = encryptValue(key, "sk-测试-value");
-    expect(Buffer.from(nonce, "base64").length).toBe(12);
+    expect(Buffer.from(nonce, "base64").length).toBe(24);
     expect(Buffer.from(ciphertext, "base64").length).toBe(Buffer.byteLength("sk-测试-value") + 16);
     expect(decryptValue(key, ciphertext, nonce)).toBe("sk-测试-value");
     const bad = Buffer.from(ciphertext, "base64");
     bad[0] = bad[0]! ^ 1;
     expect(() => decryptValue(key, bad, nonce)).toThrow();
     expect(() => decryptValue(Buffer.alloc(32, 2), ciphertext, nonce)).toThrow();
+    const badNonce = Buffer.from(nonce, "base64");
+    badNonce[0] = badNonce[0]! ^ 1;
+    expect(() => decryptValue(key, ciphertext, badNonce)).toThrow();
+    // 旧格式的 12 字节随机数直接拒绝
+    expect(() => decryptValue(key, ciphertext, Buffer.alloc(12))).toThrow("随机数长度不对");
     // 每次随机数不同
     expect(encryptValue(key, "x").nonce).not.toBe(encryptValue(key, "x").nonce);
   });
