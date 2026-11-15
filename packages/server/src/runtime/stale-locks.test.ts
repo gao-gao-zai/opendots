@@ -269,6 +269,11 @@ describe("你的目录：崩溃时平台正在快进", () => {
     // 上次失败不是 git merge 超时（比如读状态超时）、一次都没执行过、平台的 git 没能确认结束：不记。
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut({ lastError: "git status --porcelain 超时" })] }));
     expect(env.git.locks.interrupted(root)).toBe(false);
+    // merge-base、merge-tree 只读不写索引，名字也以 git merge 开头：它们超时说明那一次还没走到快进。
+    await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut({ lastError: "git merge-base --is-ancestor abc def 超时" })] }));
+    expect(env.git.locks.interrupted(root)).toBe(false);
+    await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut({ lastError: "git merge-tree --write-tree main feat 超时" })] }));
+    expect(env.git.locks.interrupted(root)).toBe(false);
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut({ attemptCount: 0, lastError: null })] }));
     expect(env.git.locks.interrupted(root)).toBe(false);
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut()], platformGitDead: false }));

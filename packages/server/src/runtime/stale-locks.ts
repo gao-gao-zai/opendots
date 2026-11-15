@@ -167,8 +167,11 @@ async function clearOwnedWorktrees(deps: StaleLockDeps, report: StaleLockReport)
   }
 }
 
-/** 上一次执行是因为 git merge 超时才在等重试的（平台的 git 被结束了，6.7）。消息格式见 git.ts 的 rawRun。 */
-const ffTimedOut = (rec: EffectRecord): boolean => rec.lastError !== null && /^git merge\b.*超时$/.test(rec.lastError);
+/**
+ * 上一次执行是因为快进的 git merge --ff-only 超时才在等重试的（平台的 git 被结束了，6.7）。消息格式见 git.ts 的 rawRun。
+ * 只认快进本身：merge-base、merge-tree 名字也以 git merge 开头，但不写索引，它们超时说明那一次还没走到快进。
+ */
+const ffTimedOut = (rec: EffectRecord): boolean => rec.lastError !== null && /^git merge --ff-only .*超时$/.test(rec.lastError);
 
 /**
  * 平台的快进可能在什么时间段里留下锁文件、改写索引（真实时间，毫秒）。没执行过的、等重试但不是快进超时的为 null。
