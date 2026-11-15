@@ -49,7 +49,7 @@ export const VERSION = "0.1.0";
 
 export interface OpenDotsOptions {
   dataDir: string;
-  /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile()，测试用临时路径。 */
+  /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile(数据目录)，测试用临时路径。 */
   masterKeyFile: string;
   /** HTTP 端口；0 表示随便找一个空闲的。不给就不起 HTTP。 */
   port?: number | null;
@@ -231,7 +231,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
   let mcpUrl = "";
-  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome() });
+  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform });
 
   const supervisor = new AgentSupervisor(
     {

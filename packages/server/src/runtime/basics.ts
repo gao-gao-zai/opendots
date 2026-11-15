@@ -2,11 +2,10 @@
 // 时钟、编号、数据目录、输出增量的发布（server 的几样基础设施）。
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { ID_PREFIX, type IdKind } from "@opendots/contracts";
 import type { Clock, IdGen, OutputChunk, OutputFeed, Paths } from "../types.ts";
-import { defaultMasterKeyFile } from "./master-key.ts";
+import { defaultDataDir, defaultMasterKeyFile } from "./master-key.ts";
 
 export const systemClock: Clock = {
   now: () => new Date().toISOString(),
@@ -50,9 +49,9 @@ export function createIdGen(clock: Clock = systemClock): IdGen {
 
 /**
  * 数据目录（D-129）：默认 ~/.opendots，可以用 OPENDOTS_DATA_DIR 改。
- * 主密钥文件和数据目录分开放（D-78 第 2 点），默认位置见 defaultMasterKeyFile；测试一律显式传临时路径。
+ * 主密钥文件和数据目录分开放（D-78 第 2 点），默认位置按数据目录区分，见 defaultMasterKeyFile；测试一律显式传临时路径。
  */
-export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || join(homedir(), ".opendots"), masterKeyFile = defaultMasterKeyFile()): Paths {
+export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || defaultDataDir(), masterKeyFile = defaultMasterKeyFile(dataDir)): Paths {
   return {
     dataDir,
     dbFile: join(dataDir, "opendots.db"),
