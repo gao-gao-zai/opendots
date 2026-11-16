@@ -11,7 +11,7 @@ import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { ConfirmButton, ErrorBox, Fold, Id, Loading, StatusBadge, Time } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
-import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveResultNote } from "../../lib/status.ts";
+import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { agentStatus, label, preset, queuedReason, sendMode, sendModeHint } from "../../i18n/zh.ts";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
@@ -69,7 +69,8 @@ function AgentActions({ a }: { a: Agent }) {
           重新打开
         </button>
       )}
-      {archiveNote && a.status !== "archived" && <span className="muted small">{archiveNote}</span>}
+      {/* 只在还在停下时显示：归档以后又重新打开，这句就过时了。 */}
+      {archiveNoteShown(archiveNote, a.status) && <span className="muted small">{archiveNote}</span>}
       {(interrupt.error || stop.error || reopen.error || archive.error) && (
         <ErrorBox error={interrupt.error ?? stop.error ?? reopen.error ?? archive.error} />
       )}

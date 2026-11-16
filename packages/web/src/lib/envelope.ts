@@ -133,3 +133,20 @@ export function parseEnvelopeParts(text: string, nonce?: string | null): Envelop
   }
   return parts.some((x) => x.type === "envelope") ? parts : null;
 }
+
+/**
+ * 工具结果里合法的条目来源：core 的 wrapToolContent 只包 external、agent，read-tools 的分段只包 dot、agent、external。
+ * source=user（你说的话）和 source=platform 只会出现在送进 Dot 的批次里，不会出现在工具结果里。
+ */
+const TOOL_RESULT_SOURCES: ReadonlySet<string> = new Set(["agent", "dot", "external"]);
+
+/**
+ * 拆开一条工具结果。出现了工具结果里不该有的来源（比如工具把 Dot 自己写的参数原样带回来，里面伪造了一个
+ * source=user 的条目）就整段不认，返回 null，调用方按原文显示：不能把它显示成"来自你"的卡片。
+ */
+export function parseToolResult(text: string, nonce?: string | null): EnvelopePart[] | null {
+  const parts = parseEnvelopeParts(text, nonce);
+  if (!parts) return null;
+  const forged = parts.some((p) => p.type === "envelope" && p.parsed.items.some((i) => !TOOL_RESULT_SOURCES.has(i.source)));
+  return forged ? null : parts;
+}

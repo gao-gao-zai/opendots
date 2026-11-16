@@ -33,10 +33,15 @@ function json(v: unknown): string {
   }
 }
 
-/** 网址规范化后比较（fetch_url 的参数是原样写的，每一跳记的是规范化后的）；不是网址的原样返回。 */
+/**
+ * 网址规范化后比较：fetch_url 的参数是原样写的，每一跳记的是服务端规范化后的（server/src/info/ssrf.ts 的
+ * checkFetchUrl：new URL 解析、去掉 #片段）。不是网址的原样返回。
+ */
 function normUrl(s: string): string {
   try {
-    return new URL(s).href;
+    const u = new URL(s);
+    u.hash = "";
+    return u.href;
   } catch {
     return s;
   }
@@ -79,6 +84,17 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
     out.push({ seq: e.seq, at: e.at, kind, tool: e.tool, value, error: e.error });
   }
   return out;
+}
+
+/**
+ * 服务端没有这个任务的工具调用记录文件时（/info-tasks/:id/log 回 404）怎么说。没开始跑、还没调过工具的就是还没有；
+ * 用量里记着调过工具却没有记录文件，是记录找不到了（比如服务端没接上信息搜集的数据目录），
+ * 这时不能说成"没有发出去的内容"。
+ */
+export function missingLogText(t: Pick<InfoTask, "startedAt" | "usage">): string {
+  if (t.startedAt === null) return "还没开始跑，没有工具调用记录";
+  if (t.usage.toolCalls > 0) return `服务端找不到这次的工具调用记录（用量里记着调过 ${t.usage.toolCalls} 次工具）：发出去的内容无从核对`;
+  return "还没有工具调用记录（还没调过工具）";
 }
 
 /** 按种类计数（标题旁边的小结）。 */

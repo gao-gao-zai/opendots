@@ -19,6 +19,7 @@ import {
   formatCost,
   formatDuration,
   infoDurationMs,
+  missingLogText,
   outboundCounts,
   outboundRows,
 } from "./info.ts";
@@ -113,24 +114,32 @@ function UsageView({ t }: { t: InfoTask }) {
   );
 }
 
-/** 工具调用记录和"发出去的内容"（日志里 outbound 的条目，m2-spec 4.1 第 7 条）。 */
-function LogView({ taskId }: { taskId: string }) {
-  const log = useInfoLog(taskId);
+/**
+ * 工具调用记录和"发出去的内容"（日志里 outbound 的条目，m2-spec 4.1 第 7 条）。
+ * 服务端没有记录文件（missing）时只说没有记录，不显示计数、不说"没有发出去的内容"。
+ */
+function LogView({ t }: { t: InfoTask }) {
+  const log = useInfoLog(t.id);
   const entries = flattenPages(log.data);
+  const missing = log.data?.pages.some((p) => p.missing) ?? false;
   const out = outboundRows(entries);
   const counts = outboundCounts(out);
   return (
     <>
       <h3 className="section-head">
         发出去的内容
-        <span className="muted small" style={{ fontWeight: 400 }}>
-          {" "}
-          搜索词 {counts.query} · 网址 {counts.url} · MCP 参数 {counts.mcp}
-        </span>
+        {!missing && (
+          <span className="muted small" style={{ fontWeight: 400 }}>
+            {" "}
+            搜索词 {counts.query} · 网址 {counts.url} · MCP 参数 {counts.mcp}
+          </span>
+        )}
       </h3>
       <ErrorBox error={log.error} />
       {log.isPending ? (
         <Loading />
+      ) : missing ? (
+        <Empty>{missingLogText(t)}</Empty>
       ) : out.length === 0 ? (
         <Empty>没有发出去的内容</Empty>
       ) : (
@@ -162,7 +171,7 @@ function LogView({ taskId }: { taskId: string }) {
       )}
       <Fold summary={`工具调用记录（${entries.length}）`}>
         {entries.length === 0 ? (
-          <Empty>还没有工具调用</Empty>
+          <Empty>{missing ? missingLogText(t) : "还没有工具调用"}</Empty>
         ) : (
           <table className="grid">
             <thead>
@@ -284,7 +293,7 @@ export function InfoDetail({ infoTaskId }: { infoTaskId: string }) {
         {t.result ? <ResultView r={t.result} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
         <h3 className="section-head">用量和上限</h3>
         <UsageView t={t} />
-        <LogView taskId={t.id} />
+        <LogView t={t} />
         {t.mode === "web" && (
           <>
             <h3 className="section-head">抓到的网页（{pages.length}）</h3>

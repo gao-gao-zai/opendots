@@ -259,15 +259,19 @@ export function useInfoTask(infoTaskId: string | null) {
   });
 }
 
+/** 一页工具调用记录。missing 为真：服务端没有这个任务的记录文件（回了 404）。 */
+export type InfoLogPage = ListPage<InfoLogEntry> & { missing?: true };
+
 /**
- * 读一页工具调用记录。任务还没开始跑（等批准、排队）时服务端还没有记录文件，回 404 not_found：
- * 这时当作还没有记录（空的一页），不算出错；任务本身不存在的 404 由任务详情的查询报出来。
+ * 读一页工具调用记录。服务端没有记录文件时回 404 not_found：任务还没开始跑（等批准、排队），或者还没调过工具；
+ * 这时当作空的一页、不算出错，但标上 missing，页面据此写"没有记录"，不说成"没有发出去的内容"
+ * （服务端找不到文件的原因不止这两种）。任务本身不存在的 404 由任务详情的查询报出来。
  */
-export async function fetchInfoLogPage(api: ApiClient, infoTaskId: string, after: string | null): Promise<ListPage<InfoLogEntry>> {
+export async function fetchInfoLogPage(api: ApiClient, infoTaskId: string, after: string | null): Promise<InfoLogPage> {
   try {
     return await api.get<ListPage<InfoLogEntry>>(`/info-tasks/${enc(infoTaskId)}/log`, { after, limit: PAGE_SIZE });
   } catch (e) {
-    if (e instanceof ApiRequestError && e.status === 404) return { items: [], nextCursor: null };
+    if (e instanceof ApiRequestError && e.status === 404) return { items: [], nextCursor: null, missing: true };
     throw e;
   }
 }

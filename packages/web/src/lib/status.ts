@@ -45,6 +45,14 @@ export function archiveResultNote(result: unknown): string | null {
   return status === "stopping" ? "它还在停下，停下后自动归档" : null;
 }
 
+/**
+ * 归档结果的提示什么时候还显示：只在它还在停下的时候。停下归档了、或者归档后又重新打开了，
+ * 那句"停下后自动归档"就过时了，不能再挂着。
+ */
+export function archiveNoteShown(note: string | null, status: AgentStatus): string | null {
+  return note !== null && status === "stopping" ? note : null;
+}
+
 /** 可以直接给 Agent 发消息的状态（4.9 表：stopping、archived 拒绝）。 */
 export function agentAcceptsMessages(s: AgentStatus): boolean {
   return s !== "stopping" && s !== "archived";
