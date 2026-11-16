@@ -145,4 +145,6 @@ test("场景 68：Dot 记一条、改、删：工具结果、写入记录、git 
   expect(repoHistoryMismatch(sc, dot)).toBeNull();
 });
 
-test.todo("场景 68 后半：下次压缩后系统提示词的索引里出现新条目（等 D2 块的压缩运行时；dot.compact 现在是 notYet）");
+// 待 D2 块合入后在本文件补上（负责：D2 合入时的集成清单）。上面"手动新开会话后系统提示词有新索引"走的是 dot.session.rotated，
+// 压缩换会话走 dot.session.compacted，要单独核对：触发一次压缩（手动 dot.compact 即可），新会话的系统提示词的记忆索引里有这次新建的条目、没有删掉的。
+test.todo("场景 68 后半【D2 合入时补，本文件】：压缩后（dot.session.compacted）新会话系统提示词的索引里出现新条目、没有删掉的条目");

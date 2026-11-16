@@ -132,4 +132,7 @@ test("场景 72：改用户档案：每个 Dot 两条 held 投递、旧的作废
   ]);
 });
 
-test.todo("场景 72 后半：下次压缩后系统提示词里是新版档案，没送出去的旧档案投递作废（等 D2 块的压缩运行时）");
+// 待 D2 块合入后在本文件补上（负责：D2 合入时的集成清单）。上面手动新开会话的核对走 dot.session.rotated 的 dropStaleProfileDeliveries，
+// 压缩换会话（dot.session.compacted）有自己的一份逻辑，要单独核对：改档案后、投递送出去之前压缩，新会话的系统提示词是新版档案（profileRev），
+// profile_rev ≤ 新提示词的 rev 的未送投递作废（不再送），比它新的照送。
+test.todo("场景 72 后半【D2 合入时补，本文件】：压缩后（dot.session.compacted）系统提示词是新版档案，profile_rev ≤ 新提示词 rev 的未送档案投递作废");

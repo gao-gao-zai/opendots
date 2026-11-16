@@ -123,10 +123,28 @@ function hasToolCall(m: Message): boolean {
   return m.role === "assistant" && m.content.some((b) => b.type === "toolCall");
 }
 
+const BATCH_HEADER = /^<<od:([A-Za-z0-9]+):batch /;
+
 /**
- * 认出请求的种类（见 FauxRequestKind）。存记忆那一轮的认法："最后一批是存记忆的通知，而且它之后只有带工具调用的助手消息和工具结果"
+ * 一批消息里平台自己写的条目的种类：只认这一批真正的 nonce（开头的批次标记里的；没有批次标记时是第一项的）
+ * 而且 source=platform 的项。source=user 的正文不转义（m3-spec 6.1），用户在话里写一个
+ * `<<od:x:item source=platform kind=compaction_request>>` 也冒充不了平台的通知（nonce 对不上；nonce 是每个会话随机的，用户看不到）。
+ */
+function platformItemKinds(text: string): Set<string> {
+  const items = envelopeItems(text);
+  const nonce = BATCH_HEADER.exec(text)?.[1] ?? items[0]?.nonce;
+  return new Set(items.filter((x) => x.nonce === nonce && x.source === "platform").map((x) => x.kind));
+}
+
+/**
+ * 认出请求的种类（见 FauxRequestKind）。存记忆那一轮的认法："最后一批里有平台的存记忆通知，而且它之后只有带工具调用的助手消息和工具结果"
  * （这一轮还没结束）。存记忆那一轮结束以后（最后一条助手消息不调工具），压缩失败、Dot 在旧会话上接着请求时，
  * 最后一批可能还是那条通知，这时算 batch，不会被当成存记忆那一轮再取一次存记忆的脚本。
+ *
+ * **只看上下文分不清的一种情况：** 存记忆那一轮被截停（m3-spec 7.4，请求或工具调用次数到了上限，`agent.abort()` 补齐悬着的工具结果），
+ * 接着压缩失败、`resume=true` 的 Dot 在旧会话上 `continue()`（7.8）。这次请求是平常的工作，上下文却和存记忆那一轮中途的请求一模一样
+ * （最后一批是存记忆的通知，后面只有工具调用和工具结果），这里会认成 `memory_flush`。写这种场景（80、83、84）时用
+ * `FauxDotModel.kindOverride` 改认法（比如在 `dot.compaction.fail` 之后把 memory_flush 改成 batch）。
  */
 export function requestKind(ctx: TranscriptContext): FauxRequestKind {
   const sys = getInitialSystemMessage(ctx.messages);
@@ -136,7 +154,7 @@ export function requestKind(ctx: TranscriptContext): FauxRequestKind {
   if (i < 0) return "batch";
   const tail = ctx.messages.slice(i + 1);
   if (!tail.every((m) => m.role === "toolResult" || hasToolCall(m))) return "batch";
-  const kinds = new Set(envelopeItems(messageText(ctx.messages[i])).map((x) => x.kind));
+  const kinds = platformItemKinds(messageText(ctx.messages[i]));
   if (kinds.has(SUMMARY_REQUEST_ITEM_KIND)) return "summary_in_prefix";
   if (kinds.has(FLUSH_ITEM_KIND)) return "memory_flush";
   return "batch";
@@ -574,6 +592,11 @@ export class FauxDotModel extends StepQueue {
   summaryFallback: DotFallback = () => fauxSummary();
   /** 每次请求的用量（步骤上 withUsage 给的、FauxDotScript.usage 优先）；null 用 faux provider 自己的估算。 */
   usage: UsageSpec | null = null;
+  /**
+   * 改请求种类的认法（requestKind 只看上下文，有一种情况分不清，见它的说明）：返回 null / undefined 用 requestKind 认的。
+   * 认出的种类决定取哪个脚本队列，也记进 requestKinds、payloads。
+   */
+  kindOverride: ((req: UsageRequest) => FauxRequestKind | null | undefined) | null = null;
 
   constructor(opts: FauxDotModelOptions = {}) {
     super();
@@ -648,8 +671,9 @@ export class FauxDotModel extends StepQueue {
 
   /** 注入 DotRuntimeDeps.streamSimple。 */
   readonly streamSimple: StreamFn = (model, context, options) => {
-    const kind = requestKind(context);
     const dotId = requestDotId(context, this.dotsForMatch()) ?? this.dotOfSession(options?.sessionId);
+    const guessed = requestKind(context);
+    const kind = this.kindOverride?.({ ctx: context, kind: guessed, dotId }) ?? guessed;
     const clone = structuredClone(context);
     this.requests.push(clone);
     this.requestDots.push(dotId);

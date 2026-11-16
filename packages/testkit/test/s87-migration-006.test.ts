@@ -154,6 +154,8 @@ test("场景 87：里程碑 2 的库升级到 006：新表、读模型按事件�
   const m2Snapshot = join(sc1.root, "m2-snapshot.db");
   let failedStart: unknown = null;
   let rawMigrationError = "";
+  /** 启动被挡住之后，数据目录里那个真的库（不是快照）的样子。 */
+  let afterFailed: { versions: number[]; m3Tables: string[]; projection: number; dotHasCompacting: boolean } | null = null;
 
   const s2 = await sc1.restart({
     beforeStart: (dataDir) => {
@@ -167,6 +169,18 @@ test("场景 87：里程碑 2 的库升级到 006：新表、读模型按事件�
           createOpenDots({ dataDir, masterKeyFile: scenarioMasterKeyFile(sc1.root), port: null, logger: { info() {}, warn() {}, error() {} } });
         } catch (err) {
           failedStart = err;
+        }
+        // 自检挡住以后直接看数据目录里的库：没有迁移、没有新表、投影版本还是 4
+        const live = openDatabase(join(dataDir, "opendots.db"), { migrate: false });
+        try {
+          afterFailed = {
+            versions: versions(live),
+            m3Tables: M3_TABLES.filter((t) => live.all("SELECT name FROM sqlite_master WHERE name = ?", t).length > 0),
+            projection: live.get<{ v: number }>("SELECT schema_version AS v FROM projection_meta WHERE name = ?", PROJECTION_NAME)!.v,
+            dotHasCompacting: "compacting" in (JSON.parse(live.get<{ p: string }>("SELECT payload_json AS p FROM dots WHERE dot_id = ?", dotId)!.p) as object),
+          };
+        } finally {
+          live.close();
         }
         // 对照：不经过自检直接跑迁移，006 报的是 SQLite 的原始错误
         const copy = join(sc1.root, "m2-copy.db");
@@ -188,6 +202,8 @@ test("场景 87：里程碑 2 的库升级到 006：新表、读模型按事件�
   expect((failedStart as StartupCheckError).problems).toEqual(["Node 自带的 SQLite 不支持 trigram 分词，换用官方构建的 Node"]);
   expect((failedStart as Error).message).not.toContain("no such tokenizer");
   expect(rawMigrationError).toContain("no such tokenizer");
+  expect(afterFailed).toEqual({ versions: [1, 2, 3, 4, 5], m3Tables: [], projection: 4, dotHasCompacting: false });
+  // 快照（启动之前抄的）是同一个样子：降级本身造对了
   const m2 = open(m2Snapshot);
   expect(versions(m2)).toEqual([1, 2, 3, 4, 5]);
   for (const t of M3_TABLES) expect(m2.all("SELECT name FROM sqlite_master WHERE name = ?", t), t).toEqual([]);
