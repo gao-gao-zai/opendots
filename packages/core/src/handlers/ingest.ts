@@ -5,6 +5,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { agentAttrs, clip, deliver, deliverToAgentDot, ensureAccount, lastLines, must, newRequest, releaseLiveRequests, setAgent } from "./helpers.ts";
 import { advanceFinishing, enterFinishing } from "./lifecycle.ts";
+import { noteNewItem, noteTurnOutcome, settleReportStreak } from "../patrol.ts";
 
 type H = Pick<HandlerMap, "agent.event.ingest">;
 
@@ -55,6 +56,8 @@ function onItem(d: Draft, a: Agent, turnId: string | null, it: Extract<AgentEven
     tool: it.tool ?? prev?.tool ?? null,
   };
   d.put("items", item);
+  // 第一次出现时算工具调用次数和命令连跑（m2-spec 5.2、5.4）。
+  if (!prev) noteNewItem(d, a, item);
   if (it.type === "assistant_message" && it.status === "completed" && it.text) {
     const t = item.turnId ? d.get("agentTurns", item.turnId) : null;
     if (t) d.put("agentTurns", { ...t, lastAgentMessage: it.text });
@@ -123,6 +126,8 @@ function onTurnTerminal(d: Draft, a: Agent, ev: Extract<AgentEvent, { type: "tur
   if (a.status === "stopping") return; // 由停止流程处理（4.5）
   if (a.currentTurnId !== turn.id) return;
   releaseLiveRequests(d, a.id, "这一轮已结束", turn.id);
+  // 规则检查（m2-spec 5.4）：同一个错误反复出现、连续失败的轮次。
+  noteTurnOutcome(d, a.id, d.get("agentTurns", turn.id)!);
   const endKind = a.interruptRequested
     ? "interrupt"
     : ev.status === "completed"
@@ -141,6 +146,8 @@ export const ingestHandlers: H = {
     if (p.generation !== a.generation) return skip(d, a.id, `过期的进程代次 ${p.generation}`);
     const before = d.eventCount;
     applyEvent(d, a, p.event);
+    // 交回 done 或 partial 的汇报、这一轮收尾过了项目检查：清空 errorStreak（m2-spec 5.4）。
+    settleReportStreak(d, a.id);
     // 什么都没变（比如不认识的请求结束了）：也要有一个事件，命令才算受理。
     if (d.eventCount === before) skip(d, a.id, `${p.event.type} 没有引起变化`);
   },

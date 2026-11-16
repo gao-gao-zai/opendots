@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 看门狗的规则（m1-spec 5.6）：纯函数，读读模型和内存里的最后活动时间，算出这一次要提交的 watchdog.fire。
 // 去重靠命令编号（5.2）：编号里带对象版本，同一个状态只触发一次；审批提醒再带提醒序号，按间隔重复。
-import { ids, type Agent, type Command, type CommandPayload, type Settings } from "@opendots/contracts";
+// 里程碑 2 加了模型巡检、截止时间、一直没接受三条（m2-spec 5.2、5.4），要读整份设置和 Dot、任务单。
+import { WORK_ORDER_TERMINAL, WorkOrderStatus, ids, type Agent, type Command, type CommandPayload, type Settings } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import type { ActivityTracker } from "../types.ts";
 
@@ -11,9 +12,13 @@ export type WatchdogSettings = Settings["watchdog"];
 
 export interface WatchdogInput {
   nowMs: number;
-  settings: WatchdogSettings;
+  /** 整份设置：M1 的规则用 watchdog，巡检用 patrol，截止时间和一直没接受用 rules（m2-spec 5.2）。 */
+  settings: Settings;
   activity: ActivityTracker;
 }
+
+/** 看门狗要读的读模型：M1 的规则只用 find，巡检要按编号读 Dot 和轮次。 */
+export type WatchdogView = Pick<StateView, "find" | "get">;
 
 const MINUTE_MS = 60_000;
 
@@ -35,8 +40,77 @@ export function lastActivityMs(agent: Agent, activity: ActivityTracker): number 
   return best;
 }
 
-export function evaluateWatchdog(view: Pick<StateView, "find">, input: WatchdogInput): WatchdogFire[] {
-  const { nowMs, settings: s } = input;
+/** 运行中：starting、running、finishing（m2-spec 5.2）。waiting、queued、limited 不算。 */
+const PATROL_RUNNING = ["starting", "running", "finishing"] as const;
+
+/**
+ * Agent 这次开始运行的时间：runningSince，从 M1 升级上来还没有的回退到当前一轮的开始时间，再没有就用 updatedAt（m2-spec 5.2）。
+ * 和 core/src/patrol.ts 的 runStartOf 是同一个规则，改的时候两边一起改：core 处理 model_patrol 时还要再核对一遍。
+ */
+function runStartMs(view: WatchdogView, a: Agent): number | null {
+  if (a.runningSince) return parseMs(a.runningSince);
+  const t = a.currentTurnId ? view.get("agentTurns", a.currentTurnId) : null;
+  return parseMs(t?.startedAt ?? a.updatedAt);
+}
+
+/**
+ * 模型巡检（m2-spec 5.2）：专业 Dot、idle 或 running、名下有运行中的 Agent；基线是上次巡检和这些 Agent 里
+ * 最早开始运行的时间中较晚的那个，现在减基线不小于间隔就触发。命令编号用 patrol.seq，复核不通过 core 也会推进它。
+ * 顺带把内存里的活动时间带进去（extra.activity），摘要里写"最后一次动静"；带不进来就不写，不用 updatedAt 充数。
+ */
+function patrolFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
+  const byDot = new Map<string, Agent[]>();
+  for (const a of view.find("agents", { status: [...PATROL_RUNNING] })) {
+    if (!a.dotId) continue;
+    const list = byDot.get(a.dotId) ?? [];
+    list.push(a);
+    byDot.set(a.dotId, list);
+  }
+  for (const [dotId, agents] of byDot) {
+    const dot = view.get("dots", dotId);
+    if (!dot || (dot.role ?? "specialist") !== "specialist") continue; // 总 Dot 不巡检
+    if (dot.status !== "idle" && dot.status !== "running") continue;
+    const starts = agents.map((a) => runStartMs(view, a)).filter((t): t is number => t !== null);
+    if (starts.length === 0) continue;
+    const lastAt = parseMs(dot.patrol?.lastAt);
+    const earliest = Math.min(...starts);
+    const base = lastAt === null ? earliest : Math.max(lastAt, earliest);
+    const interval = (dot.patrolIntervalMin ?? input.settings.patrol.intervalMin) * MINUTE_MS;
+    if (input.nowMs - base < interval) continue;
+    const activity: Record<string, string> = {};
+    for (const a of agents) {
+      let last: number | null = null;
+      for (const t of [input.activity.lastActivity(a.id), parseMs(a.lastActivityAt)]) if (t !== null && (last === null || t > last)) last = t;
+      if (last !== null) activity[a.id] = new Date(last).toISOString();
+    }
+    fire({ rule: "model_patrol", objectId: dot.id, version: dot.patrol?.seq ?? 0, repeat: null, extra: { activity } });
+  }
+}
+
+/** 没结束的任务单状态。 */
+const OPEN_WORK_ORDER = WorkOrderStatus.options.filter((st) => !WORK_ORDER_TERMINAL.includes(st));
+
+/**
+ * 过了截止时间、一直没接受（m2-spec 5.4）：都只提醒一次，版本固定是 0，靠 deadlineWarned、unacceptedWarned 不再重复。
+ * 一直没接受只看总 Dot 下的单：你交代的单直接是 working，不会停在 submitted。
+ */
+function workOrderFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
+  const unacceptedMs = input.settings.rules.unacceptedHours * 60 * MINUTE_MS;
+  for (const wo of view.find("workOrders", { status: [...OPEN_WORK_ORDER] })) {
+    const deadline = parseMs(wo.deadline);
+    if (!wo.deadlineWarned && deadline !== null && input.nowMs >= deadline) {
+      fire({ rule: "work_order_deadline", objectId: wo.id, version: 0, repeat: null });
+    }
+    const created = parseMs(wo.createdAt);
+    if (wo.status === "submitted" && wo.origin === "dot" && !wo.unacceptedWarned && created !== null && input.nowMs - created >= unacceptedMs) {
+      fire({ rule: "work_order_unaccepted", objectId: wo.id, version: 0, repeat: null });
+    }
+  }
+}
+
+export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): WatchdogFire[] {
+  const { nowMs } = input;
+  const s = input.settings.watchdog;
   const out: WatchdogFire[] = [];
   const fire = (rule: WatchdogRule, objectId: string, version: number, repeat: number | null = null) =>
     out.push({ rule, objectId, version, repeat });
@@ -93,6 +167,8 @@ export function evaluateWatchdog(view: Pick<StateView, "find">, input: WatchdogI
     if (age !== null && age >= limit) fire("question_waiting", r.id, 0);
   }
 
+  patrolFires(view, input, (f) => out.push(f));
+  workOrderFires(view, input, (f) => out.push(f));
   return out;
 }
 

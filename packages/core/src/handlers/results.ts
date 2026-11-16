@@ -8,6 +8,7 @@ import { onInfoRunResult } from "./info.ts";
 import { clip, deliver, deliverToAgentDot, hasLiveProcesses, notify, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
 import { emptySystem } from "./project.ts";
+import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
 import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
 
 type H = Pick<HandlerMap, "effect.result">;
@@ -265,6 +266,8 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
     const ws = d.get("workspaces", cr.workspaceId);
     if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...artifacts])] });
   }
+  // 项目检查以同样的方式失败，也算同一个错误又出现了一次（m2-spec 5.4）。合并前的检查不挂在 Agent 的轮次上，不算。
+  if (a && cr.kind === "check" && cr.turnId && (status === "failed" || status === "timed_out")) noteAgentError(d, a.id, checkOccurrence(kept));
   if (a && a.status === "finishing" && a.finishing?.checkRunId === cr.id) advanceFinishing(d, a.id);
 }
 
@@ -477,6 +480,9 @@ export const resultHandlers: H = {
       note: (s: string) => notes.push(s),
     };
     (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);
+    // 收尾往下走了（检查点提交、项目检查有了结果）：交回 done 或 partial 汇报的，清空 errorStreak（m2-spec 5.4）。
+    const agentId = (body.payload as { agentId?: unknown }).agentId;
+    if (typeof agentId === "string") settleReportStreak(d, agentId);
     d.emit({ type: "effect.settled", payload: { effectId: rec.effectId, effectType: body.type, outcome, note: notes.length ? notes.join("；") : (error ?? null) } });
   },
 };

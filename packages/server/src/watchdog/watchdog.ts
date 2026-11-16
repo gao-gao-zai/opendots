@@ -10,7 +10,7 @@ import { evaluateWatchdog, watchdogCommand } from "./rules.ts";
 
 export interface WatchdogDeps {
   /** 读模型（ReadStore 即可）。 */
-  store: Pick<StateView, "find">;
+  store: Pick<StateView, "find" | "get">;
   sink: CommandSink;
   clock: Clock;
   activity: ActivityTracker;
@@ -74,7 +74,7 @@ export class Watchdog {
     try {
       fires = evaluateWatchdog(this.deps.store, {
         nowMs: this.deps.clock.nowMs(),
-        settings: this.deps.settings().watchdog,
+        settings: this.deps.settings(),
         activity: this.deps.activity,
       });
     } catch (e) {

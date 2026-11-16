@@ -7,6 +7,7 @@ import type {
   NotificationParams,
   RateLimitWindow,
   ThreadItem,
+  ThreadItemOf,
   Turn,
   TurnError,
 } from "./protocol.ts";
@@ -82,6 +83,26 @@ function baseItem(agentId: string, nativeId: string, type: DriverItem["type"], s
   };
 }
 
+/** 联网搜索在 tool_call 条目里的工具名（m2-spec 2.2）：它不属于任何 MCP 服务器，server 为 null。 */
+export const WEB_SEARCH_TOOL = "web_search";
+
+/** 联网搜索条目的说明：搜索写查询词，打开网页写网址，页内查找写查找的内容。 */
+function webSearchText(item: ThreadItemOf<"webSearch">): string {
+  const a = item.action;
+  switch (a?.type) {
+    case "search": {
+      const qs = a.queries && a.queries.length > 0 ? a.queries.join("；") : (a.query ?? item.query);
+      return `网页搜索：${qs}`;
+    }
+    case "openPage":
+      return `打开网页：${a.url ?? item.query}`;
+    case "findInPage":
+      return `在网页里查找「${a.pattern ?? ""}」：${a.url ?? item.query}`;
+    default:
+      return `网页搜索：${item.query}`;
+  }
+}
+
 /** 不进时间线的条目种类。 */
 const SKIPPED_ITEM_TYPES: ReadonlySet<string> = new Set(["hookPrompt", "functionCallOutput"]);
 
@@ -120,17 +141,25 @@ export function translateItem(agentId: string, item: ThreadItem, phase: "started
       };
     case "contextCompaction":
       return { ...baseItem(agentId, item.id, "compaction", phaseStatus(phase)), text: phase === "completed" ? "上下文已压缩" : "正在压缩上下文" };
+    // MCP 工具、动态工具、联网搜索都翻成 tool_call（m2-spec 2.2），按条目算工具调用次数（5.2）。
+    // OpenDots 自己注入的报告服务（submit_report）照样记成条目，server 就是注入时的名字 opendots，平台据此不计数。
     case "mcpToolCall": {
       const status: ItemStatus = item.status === "inProgress" ? "in_progress" : item.status;
       const err = item.error ? `：${item.error.message}` : "";
-      return { ...baseItem(agentId, item.id, "notice", status), text: `调用 MCP 工具 ${item.server}.${item.tool}${err}` };
+      return {
+        ...baseItem(agentId, item.id, "tool_call", status),
+        text: `调用 MCP 工具 ${item.server}.${item.tool}${err}`,
+        tool: { server: item.server, name: item.tool },
+      };
     }
     case "dynamicToolCall": {
-      const status: ItemStatus = item.status === "inProgress" ? "in_progress" : item.status;
-      return { ...baseItem(agentId, item.id, "notice", status), text: `调用工具 ${item.tool}` };
+      // success 为 false 时，条目状态可能仍是 completed：以 success 为准。
+      const status: ItemStatus = item.status === "inProgress" ? "in_progress" : item.success === false ? "failed" : item.status;
+      const name = item.namespace ? `${item.namespace}.${item.tool}` : item.tool;
+      return { ...baseItem(agentId, item.id, "tool_call", status), text: `调用工具 ${name}`, tool: { server: item.namespace, name: item.tool } };
     }
     case "webSearch":
-      return { ...baseItem(agentId, item.id, "notice", phaseStatus(phase)), text: `网页搜索：${item.query}` };
+      return { ...baseItem(agentId, item.id, "tool_call", phaseStatus(phase)), text: webSearchText(item), tool: { server: null, name: WEB_SEARCH_TOOL } };
     case "plan":
       return { ...baseItem(agentId, item.id, "notice", phaseStatus(phase)), text: nonEmpty(item.text) };
     case "imageView":
