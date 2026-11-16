@@ -247,6 +247,15 @@ describe("upcast：M1 的快照补上新字段的默认值（m2-spec 7.7）", ()
     m.applyEvent({ type: "settings.updated", payload: { maxConcurrentAgents: 2 } as never });
     expect(m.settings().patrol.intervalMin).toBe(15);
     expect(m.settings().maxConcurrentAgents).toBe(2);
+    // 回复链层数和待处理建议数（D-181）：M1 的设置里没有 dots 这一段，按默认值补
+    expect(m.settings().dots).toMatchObject({ mailMaxDepth: 8, pendingProposalsMax: 3 });
+  });
+
+  it("早先里程碑 2 的 dots 段没有 mailMaxDepth、pendingProposalsMax：按默认值补，别的项原样", () => {
+    const m = new MemoryState();
+    const oldDots = { mailPerPairPerHour: 5, dotWakesPerHour: 30, workOrdersPerHour: 20, boardMaxChars: 12000, forwardedReportMaxChars: 8000, forwardedReportsMax: 5 };
+    m.applyEvent({ type: "settings.updated", payload: { maxConcurrentAgents: 2, dots: oldDots } as never });
+    expect(m.settings().dots).toEqual({ ...oldDots, mailMaxDepth: 8, pendingProposalsMax: 3 });
   });
 });
 

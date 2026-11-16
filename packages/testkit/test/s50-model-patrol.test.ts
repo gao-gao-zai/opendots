@@ -95,7 +95,7 @@ describe("场景 50：模型巡检", () => {
     expect(p1).toMatchObject({ source: "platform", kind: "patrol", attrs: { patrol: "0" } });
     expect(p1.text).toMatch(/^模型巡检（第 1 次）。手下运行中的 Agent：\n/);
     const line1 = agentLine(p1.text, a);
-    expect(line1.startsWith(`- ${a}「补齐登录接口」[running] 未挂任务单：`)).toBe(true);
+    expect(line1.startsWith(`- ${a}「补齐登录接口」[running] 没有任务单：`)).toBe(true);
     expect(line1).toContain("这次连续运行 15 分钟（不含等审批的时间）");
     expect(line1).toContain("自上次巡检调用工具 3 次（这一轮共 3 次）");
     expect(line1).toContain("新的中间消息 2 条，随本批送达");

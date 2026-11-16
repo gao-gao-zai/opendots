@@ -3,7 +3,7 @@
 // 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
@@ -652,8 +652,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
             ...(opts.info?.listMcpTools ? { mcpTools: opts.info.listMcpTools } : {}),
             ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
           }),
-          // /info-tasks/:id/log、/pages/:n 只读这里面的文件（InfoTask.logFile 相对数据目录）
+          // /info-tasks/:id/log、/pages、/pages/:n 只读这里面的文件（InfoTask.logFile 相对数据目录）
           infoDir: infoRootDir(paths.dataDir),
+          // /info-tasks/:id/pages 列出实际存下的网页（抓取失败的不存，编号可能不连续）
+          listDir: (dir) => readdir(dir),
           staticDir: opts.staticDir ?? null,
           logger,
         });

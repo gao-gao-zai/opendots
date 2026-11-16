@@ -16,6 +16,7 @@ import type {
   DotSession,
   InfoLogEntry,
   InfoPage,
+  InfoPageSummary,
   InfoTask,
   Item,
   Merge,
@@ -287,6 +288,19 @@ export function useInfoLog(infoTaskId: string) {
   });
   useLoadAll(q);
   return q;
+}
+
+/**
+ * 实际存下的网页（编号、网址、标题，不含正文），按编号从小到大。抓取失败的占了编号、计入 pagesFetched，但不在里面。
+ * 任务每次更新时重新拉（cacheUpdates.ts）。
+ */
+export function useInfoPages(infoTaskId: string, enabled: boolean) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.infoPages(infoTaskId),
+    queryFn: () => api.get<ListPage<InfoPageSummary>>(`/info-tasks/${enc(infoTaskId)}/pages`),
+    enabled,
+  });
 }
 
 /** 抓到的第 n 个网页（JSON，正文按纯文本显示）。展开时才拉。 */

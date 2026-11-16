@@ -2,6 +2,7 @@
 // C 块：模型巡检（m2-spec 5.2）和停滞检测（5.3）。CoreSim 加手动时间，命令直接提交 watchdog.fire。
 import { describe, expect, it } from "vitest";
 import { ids, type WorkOrder } from "@opendots/contracts";
+import { isUntrackedAgent } from "../src/board.ts";
 import { Draft } from "../src/draft.ts";
 import { CoreSim, MODEL, boot, deliveries, endTurn, report, setup, spawn } from "./regress/helpers.ts";
 
@@ -196,7 +197,7 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     s.advance(15 * MIN);
     patrol(s, dotId, { [agentId]: new Date(Date.parse(s.now) - MIN).toISOString() });
     const first = texts(s, dotId, "patrol")[0]!;
-    expect(first).toContain(`- ${agentId}「写代码」[running] 未挂任务单：这次连续运行 15 分钟（不含等审批的时间）`);
+    expect(first).toContain(`- ${agentId}「写代码」[running] 没有任务单：这次连续运行 15 分钟（不含等审批的时间）`);
     expect(first).toContain("自上次巡检调用工具 2 次（这一轮共 2 次）");
     expect(first).toContain("新的中间消息 1 条，随本批送达");
     expect(first).toContain("最后一次动静在 1 分钟前");
@@ -211,7 +212,7 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     expect(second).not.toContain("最后一次动静");
   });
 
-  it("交接过来、还没登记进任务单的写\"交接过来、未挂任务单\"，和 Dot 自己没挂单派的分开（和状态板同一个条件）", () => {
+  it("交接过来、还没登记进任务单的写\"交接过来、未挂任务单\"；Dot 自己没挂单派的写\"没有任务单\"，不写\"未挂任务单\"（和状态板、dot_status 同一个条件）", () => {
     const { s, dotId, rootWs } = setup();
     const own = startAgent(s, dotId, rootWs, { title: "自己派的", preset: "read_only" });
     const handed = startAgent(s, dotId, rootWs, { title: "交过来的" });
@@ -224,8 +225,13 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     patrol(s, dotId);
     const text = texts(s, dotId, "patrol")[0]!;
     expect(text).toContain(`- ${handed}「交过来的」[running] 交接过来、未挂任务单：`);
-    expect(text).toContain(`- ${own}「自己派的」[running] 未挂任务单：`);
+    expect(text).toContain(`- ${own}「自己派的」[running] 没有任务单：`);
     expect(text).not.toContain(`- ${own}「自己派的」[running] 交接过来`);
+    // "未挂任务单"只出现在交接过来的那一行（core 的 isUntrackedAgent）
+    for (const id of [own, handed]) {
+      const line = text.split("\n").find((l) => l.startsWith(`- ${id}「`))!;
+      expect(line.includes("未挂任务单"), id).toBe(isUntrackedAgent(s.get("agents", id)));
+    }
   });
 
   it("收尾中的写第几步；在等你的单独列出，不算运行中", () => {
@@ -243,7 +249,7 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     s.advance(12 * MIN);
     patrol(s, dotId);
     const text = texts(s, dotId, "patrol")[0]!;
-    expect(text).toContain(`- ${a}「写代码」[finishing] 未挂任务单：收尾第 4 步（项目检查），已 12 分钟。`);
+    expect(text).toContain(`- ${a}「写代码」[finishing] 没有任务单：收尾第 4 步（项目检查），已 12 分钟。`);
     expect(text).toContain(`在等你的（不算运行中）：${b}「查资料」等审批 12 分钟。`);
     expect(text).not.toContain(`- ${b}`);
   });

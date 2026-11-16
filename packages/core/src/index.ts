@@ -10,3 +10,5 @@ export * from "./board.ts";
 export { formatInfoResult, infoCostOf } from "./handlers/info.ts";
 // 模型巡检到没到点的纯计算（m2-spec 5.2）：看门狗（server/src/watchdog/rules.ts）和决策函数用同一份。
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
+// 任务单截止时间的解析和核对（m2-spec 2.4）：测试用的假宿主（server/src/dot/testing/fake-host.ts）照同一份拒绝。
+export { parseDeadline } from "./handlers/workorder-rules.ts";

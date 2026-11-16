@@ -10,6 +10,7 @@
 // 信息搜集任务并把它自己登记的写进结果（infoTasks）。拒绝的错误码和文字照 core。
 import {
   Command as CommandSchema,
+  CommandRejected,
   ID_PREFIX,
   PATROL_MIN_INTERVAL_MIN,
   TOOLSET_VERSION,
@@ -41,6 +42,7 @@ import {
   Draft,
   MemoryState,
   USER_ONLY_COMMANDS,
+  parseDeadline,
   upcastEntity,
   type Collection,
   type EffectWhere,
@@ -60,6 +62,16 @@ class Rejection extends Error {
 
 function reject(code: string, message: string): never {
   throw new Rejection(code, message);
+}
+
+/** 直接用 core 的一条规则（比如 parseDeadline）：它拒绝时抛的 CommandRejected 换成这里的拒绝，错误码和文字原样。 */
+function coreRule<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof CommandRejected) reject(e.code, e.message);
+    throw e;
+  }
 }
 
 /** 每次 now() 前进 1 毫秒，保证先后顺序。 */
@@ -1062,6 +1074,9 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         return;
       }
     }
+    // 截止时间照 core（m2-spec 2.4）：带时区、合法、在将来，存成 UTC；不合格的按 core 的文字拒绝（bad_request），
+    // 不能拿 new Date(...).toISOString() 去转：格式不对时抛 RangeError，成了内部错误。
+    const deadline = p.deadline === null ? null : coreRule(() => parseDeadline(p.deadline!, d.now));
     if (p.basedOnWorkOrderId) must(d, "workOrders", p.basedOnWorkOrderId, "任务单");
     rejectOldSession(d, to);
     const id = d.newId("workOrder");
@@ -1076,7 +1091,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       acceptanceCriteria: p.acceptanceCriteria,
       decisionsNeeded: p.decisionsNeeded,
       refs: p.refs,
-      deadline: p.deadline === null ? null : new Date(p.deadline).toISOString(),
+      deadline,
       dedupeKey: p.dedupeKey,
       basedOnWorkOrderId: p.basedOnWorkOrderId,
       status: "submitted",

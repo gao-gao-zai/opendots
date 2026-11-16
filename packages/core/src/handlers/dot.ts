@@ -66,9 +66,6 @@ function requireCurrentSession(d: Draft, dot: Dot, sessionId: string): void {
   if (dot.currentSessionId !== sessionId) reject("conflict", "这个会话已经结束");
 }
 
-/** 待处理的建议最多几条（m2-spec 3.2、3.5 防来回）。 */
-export const MAX_PENDING_PROPOSALS = 3;
-
 const ROLE_LABEL = { chief: "总 Dot", specialist: "专业 Dot" } as const;
 
 /** 名册里的项目写"名字（编号）"（m2-spec 3.4、3.6 第 4 条）。 */
@@ -438,7 +435,9 @@ export const dotHandlers: H = {
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     const pending = d.find("requests", { kind: "dot_proposal", status: "pending" }, { orderBy: "createdAt" });
     if (pending.some((r) => proposalName(r).trim() === name)) reject("conflict", `「${clip(name, 60)}」已经有一条待处理的建议`);
-    if (pending.length >= MAX_PENDING_PROPOSALS) reject("limit_exceeded", `待处理的建议已有 ${MAX_PENDING_PROPOSALS} 条，等用户处理后再提`);
+    // 待处理的建议最多 settings.dots.pendingProposalsMax 条（m2-spec 3.2、3.5 防来回，D-181）。
+    const maxPending = d.settings().dots.pendingProposalsMax;
+    if (pending.length >= maxPending) reject("limit_exceeded", `待处理的建议已有 ${pending.length} 条，等用户处理后再提`);
     const req = newRequest(d, {
       kind: "dot_proposal",
       responseCapability: "platform",

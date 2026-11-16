@@ -41,6 +41,11 @@ export type McpServerConfig = z.infer<typeof McpServerConfig>;
 /** 模型巡检间隔的下限（分钟，m2-spec 5.2）。 */
 export const PATROL_MIN_INTERVAL_MIN = 5;
 
+/** 回复链层数上限 settings.dots.mailMaxDepth 的取值范围（D-181）。 */
+export const MAIL_MAX_DEPTH_RANGE = { min: 1, max: 50 } as const;
+/** 待处理的 dot_propose 上限 settings.dots.pendingProposalsMax 的取值范围（D-181）。 */
+export const PENDING_PROPOSALS_MAX_RANGE = { min: 1, max: 20 } as const;
+
 export const Settings = z.object({
   maxConcurrentAgents: z.number().int().positive().default(6),
   runaway: z
@@ -124,6 +129,13 @@ export const Settings = z.object({
       boardMaxChars: z.number().int().positive().default(12000),
       forwardedReportMaxChars: z.number().int().positive().default(8000),
       forwardedReportsMax: z.number().int().positive().default(5),
+      /**
+       * 回复链最多几层（m2-spec 3.5 防来回，D-181）：不是回复的为 0，回复为被回复那条加一，超过就拒绝。
+       * 旧设置里没有这一项时按默认值补（外层 prefault、这里 default）。
+       */
+      mailMaxDepth: z.number().int().min(MAIL_MAX_DEPTH_RANGE.min).max(MAIL_MAX_DEPTH_RANGE.max).default(8),
+      /** 待处理的 dot_propose 最多几条（m2-spec 3.2、3.5，D-181）。旧设置里没有时按默认值补。 */
+      pendingProposalsMax: z.number().int().min(PENDING_PROPOSALS_MAX_RANGE.min).max(PENDING_PROPOSALS_MAX_RANGE.max).default(3),
     })
     .prefault({}),
   /** 信息搜集（m2-spec 4.6）。 */

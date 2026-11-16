@@ -2,7 +2,8 @@
 // E2 块：假宿主的身份检查（m2-spec 3.2"平台怎么强制"第 2 层的简化版），和总 Dot 下单、取消、专业 Dot 更新任务单的最少语义。
 // Dot 的单元测试靠它代替 core 的决策函数，这里核对它和 core 的规则一致。
 import { beforeEach, describe, expect, test } from "vitest";
-import type { CommandOutcome } from "@opendots/contracts";
+import { CommandRejected, type CommandOutcome } from "@opendots/contracts";
+import { parseDeadline } from "@opendots/core";
 import { toolCommand } from "./tools.ts";
 import { FakeHost } from "./testing/fake-host.ts";
 import { addAgent, addDot, addInfoTask, addTurn, addWorkOrder } from "./testing/e2-fixtures.ts";
@@ -118,6 +119,29 @@ describe("总 Dot 下发的任务单", () => {
     const again = ok(host.runAsDot(chief, "work_order.create", { dotId: chief, toDotId: s1, title: "空串 2", description: "d", acceptanceCriteria: "a", dedupeKey: "  " }));
     expect((again as { workOrderId: string; deduplicated?: boolean }).deduplicated).toBeUndefined();
     expect((again as { workOrderId: string }).workOrderId).not.toBe(wo.id);
+  });
+
+  test("截止时间格式不对、没写时区、日期不合法、不在将来：照 core 的 parseDeadline 拒绝（bad_request，文字一样），不是内部错误", () => {
+    // 假宿主的时钟每次 now() 前进 1 毫秒：拿它前一刻的时间算 core 的文字，"不在将来"的那条也对得上（文字里不带现在的时间）。
+    const coreMessage = (raw: string): string => {
+      try {
+        parseDeadline(raw, new Date(host.clock.ms).toISOString());
+      } catch (e) {
+        if (e instanceof CommandRejected) {
+          expect(e.code).toBe("bad_request");
+          return e.message;
+        }
+        throw e;
+      }
+      throw new Error(`core 没有拒绝 ${raw}`);
+    };
+    for (const raw of ["明天下午六点", "2026-11-20 18:00", "2026-02-30T10:00:00Z", "2026-11-20T25:00:00+08:00", "2026-11-01T00:00:00Z"]) {
+      const expected = coreMessage(raw);
+      const out = host.runAsDot(chief, "work_order.create", { dotId: chief, toDotId: s1, title: "t", description: "d", acceptanceCriteria: "a", deadline: raw });
+      expect(out, raw).toMatchObject({ status: "rejected", code: "bad_request", message: expected });
+    }
+    expect(host.internalErrors).toEqual([]);
+    expect(host.state.find("workOrders", {})).toEqual([]);
   });
 
   test("先接受再干活：submitted 时不能派活、改计划、交结果；接受后可以", () => {

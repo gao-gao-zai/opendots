@@ -699,7 +699,7 @@ export const DotMail = z.object({
   kind: E.DotMailKind,
   workOrderId: z.string().nullable(),
   replyToMailId: z.string().nullable(),
-  /** 回复链的层数：不是回复的为 0，回复为被回复那条加一（超过 8 层拒绝）。 */
+  /** 回复链的层数：不是回复的为 0，回复为被回复那条加一（超过 settings.dots.mailMaxDepth 层拒绝，默认 8）。 */
   depth: z.number().int().nonnegative(),
   title: z.string(),
   body: z.string(),

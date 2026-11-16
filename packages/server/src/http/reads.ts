@@ -23,7 +23,7 @@ import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, notFound } from "./errors.ts";
-import { infoPageOf, infoTaskFiles, pageInfoLog, parseInfoLog } from "./info-files.ts";
+import { infoPageOf, infoPageSummaryOf, infoTaskFiles, pageInfoLog, parseInfoLog, savedPageNumbers } from "./info-files.ts";
 import {
   AGENTS_QUERY,
   DOT_MAILS_QUERY,
@@ -350,6 +350,15 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     const text = files ? await readInfoFileOrNull(files.log) : null;
     return c.json(pageInfoLog(text === null ? [] : parseInfoLog(text), after, limit));
   });
+  get("/info-tasks/:id/pages", async (c) => {
+    const task = mustGet("infoTasks", param(c, "id"));
+    // 只列实际存下的网页（pages/<n>.md）：抓取失败的也占编号、计入 pagesFetched，但没有文件（info-files.ts 的 savedPageNumbers）。
+    // 还没抓到网页（没开始、目录还没建、找不到文件）时返回空列表，和 /log 一样不报 404
+    const files = infoTaskFiles(task, deps.infoDir);
+    const names = files ? await listInfoDirOrEmpty(files.pagesDir) : [];
+    const items = await Promise.all(savedPageNumbers(names).map(async (n) => infoPageSummaryOf(n, await readInfoFileOrNull(files!.pageMeta(n)))));
+    return c.json(list(items));
+  });
   get("/info-tasks/:id/pages/:n", async (c) => {
     const n = pageNumber(param(c, "n"));
     const task = mustGet("infoTasks", param(c, "id"));
@@ -366,6 +375,16 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     const text = await readInfoFileOrNull(file);
     if (text === null) throw notFound(missing);
     return text;
+  }
+
+  async function listInfoDirOrEmpty(dir: string): Promise<string[]> {
+    if (!deps.listDir) return [];
+    try {
+      return await deps.listDir(dir);
+    } catch (err) {
+      if (!isMissingFile(err)) deps.logger?.warn("列出信息搜集的网页失败", { dir, error: String(err) });
+      return [];
+    }
   }
 
   async function readInfoFileOrNull(file: string): Promise<string | null> {

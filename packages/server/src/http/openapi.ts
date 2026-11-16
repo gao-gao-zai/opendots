@@ -44,6 +44,7 @@ import {
   DotListItemSchema,
   InfoLogEntrySchema,
   InfoPageSchema,
+  InfoPageSummarySchema,
   InfoSearchTestRequestSchema,
   InfoSearchTestResponseSchema,
   McpToolsResponseSchema,
@@ -92,6 +93,7 @@ const COMPONENTS = {
   WorkOrderDetail: WorkOrderDetailSchema,
   InfoLogEntry: InfoLogEntrySchema,
   InfoPage: InfoPageSchema,
+  InfoPageSummary: InfoPageSummarySchema,
   SearchHit: SearchHitSchema,
   InfoSearchTestResponse: InfoSearchTestResponseSchema,
   McpAllowedTool,
@@ -192,6 +194,13 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
     description: "after 是上一页最后一条的 seq。任务还没有记录（没开始、还没调过工具）时返回空列表；任务不存在时 404。",
     query: PAGE,
     json: listOf(ref("InfoLogEntry")),
+  },
+  "/info-tasks/:id/pages": {
+    summary: "信息搜集实际存下的网页，按编号从小到大（不含正文）",
+    description:
+      "抓取失败（HTTP 错误、连不上、内容类型不支持、转换失败）也计入 usage.pagesFetched、占掉一个编号，但不存网页，不在这里列：编号可能不连续。" +
+      "url、title 取网页的元数据文件，没有时为空串。还没抓到网页时返回空列表；任务不存在时 404。",
+    json: listOf(ref("InfoPageSummary")),
   },
   "/info-tasks/:id/pages/:n": {
     summary: "信息搜集抓到的第 n 个网页（n 从 1 开始）",

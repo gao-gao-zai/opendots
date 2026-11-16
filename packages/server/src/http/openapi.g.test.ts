@@ -27,6 +27,7 @@ describe("G 块：OpenAPI", () => {
     expect(schemaOf(doc.paths["/work-orders/{id}"]?.get)).toEqual({ $ref: "#/components/schemas/WorkOrderDetail" });
     expect(schemaOf(doc.paths["/info-tasks/{id}/log"]?.get)).toMatchObject({ properties: { items: { items: { $ref: "#/components/schemas/InfoLogEntry" } } } });
     expect(schemaOf(doc.paths["/info-tasks/{id}/pages/{n}"]?.get)).toEqual({ $ref: "#/components/schemas/InfoPage" });
+    expect(schemaOf(doc.paths["/info-tasks/{id}/pages"]?.get)).toMatchObject({ properties: { items: { items: { $ref: "#/components/schemas/InfoPageSummary" } } } });
     expect(schemaOf(doc.paths["/dot-mails"]?.get)).toMatchObject({ properties: { items: { items: { $ref: "#/components/schemas/DotMail" } } } });
 
     const s = doc.components.schemas;
@@ -36,6 +37,7 @@ describe("G 块：OpenAPI", () => {
     expect(s.WorkOrderDetail?.required).toEqual(expect.arrayContaining(["agents", "infoTasks", "dotMails", "issuerDotId", "forwardedReports", "stall"]));
     expect(Object.keys(s.InfoLogEntry?.properties ?? {}).sort()).toEqual(["at", "durationMs", "error", "outbound", "params", "resultChars", "seq", "tool"]);
     expect(Object.keys(s.InfoPage?.properties ?? {}).sort()).toEqual(["markdown", "n", "title", "url"]);
+    expect(Object.keys(s.InfoPageSummary?.properties ?? {}).sort()).toEqual(["n", "title", "url"]);
   });
 
   it("查询参数带取值范围：能列几个的用逗号隔开，只能写一个的是枚举", () => {

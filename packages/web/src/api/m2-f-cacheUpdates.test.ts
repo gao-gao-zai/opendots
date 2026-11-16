@@ -41,13 +41,16 @@ describe("planCacheOps：里程碑 2 的事件", () => {
     ]);
   });
 
-  it("信息搜集任务更新时重新拉它的工具调用记录", () => {
+  it("信息搜集任务更新时重新拉它的工具调用记录和存下的网页列表", () => {
     const t = infoTask({ workOrderId: "wo_1" });
     const ops = planCacheOps(stored({ type: "info_task.updated", payload: t }));
     expect(ops).toContainEqual({ op: "list", name: "infoTasks", idField: "id", entity: t });
     expect(ops).toContainEqual({ op: "entity", key: qk.infoTask("info_1"), entity: t, ifPresent: true });
     expect(ops).toContainEqual({ op: "child", key: qk.workOrder("wo_1"), field: "infoTasks", idField: "id", entity: t });
     expect(ops).toContainEqual({ op: "invalidate", key: qk.infoLog("info_1") });
+    expect(ops).toContainEqual({ op: "invalidate", key: qk.infoPages("info_1") });
+    // 网页列表的键和单个网页的键不重叠：重新拉列表不会把已经展开的网页正文也重新拉一遍
+    expect(qk.infoPages("info_1")[0]).not.toBe(qk.infoPage("info_1", 1)[0]);
   });
 
   it("Dot 之间的消息进列表；挂了单的也进单的详情", () => {

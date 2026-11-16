@@ -8,9 +8,6 @@ import { decisionsLines, refsLines, resolveForwardReports } from "./workorder-ru
 
 type H = Pick<HandlerMap, "dot.mail.send">;
 
-/** 回复链最多几层（m2-spec 3.5 防来回）：不是回复的为 0，回复为被回复那条加一。 */
-export const MAX_MAIL_DEPTH = 8;
-
 const KIND_LABEL = { help: "求助", notice: "通知" } as const;
 
 /** 正文由平台拼：标题、正文、待决策问题、引用（m2-spec 3.5）。来源是 dot，渲染信封时整段转义（D-135）。 */
@@ -39,12 +36,14 @@ export const dotMailHandlers: H = {
       const wo = must(d, "workOrders", p.workOrderId, "任务单");
       if (wo.dotId !== from.id && wo.issuerDotId !== from.id) reject("forbidden", "这张任务单不是你办理或下发的");
     }
+    // 回复链最多 settings.dots.mailMaxDepth 层（m2-spec 3.5 防来回，D-181）：不是回复的为 0，回复为被回复那条加一。
     let depth = 0;
     if (p.replyToMailId) {
       const parent = must(d, "dotMails", p.replyToMailId, "消息");
       if (parent.toDotId !== from.id) reject("forbidden", "只能回复发给你的消息");
       depth = parent.depth + 1;
-      if (depth > MAX_MAIL_DEPTH) reject("limit_exceeded", "来回太多次，先用 ask_user 问用户");
+      const maxDepth = d.settings().dots.mailMaxDepth;
+      if (depth > maxDepth) reject("limit_exceeded", `回复链最多 ${maxDepth} 层，来回太多次，先用 ask_user 问用户`);
     }
     // 原始报告只有专业 Dot 能转交，Agent 必须是它自己的（m2-spec 3.5）；refs.agentIds 只是引用，不校验，收件方照样不能操作那些 Agent。
     if (p.forwardReports.length > 0 && roleOf(from) !== "specialist") reject("forbidden", "只有专业 Dot 能转交 Agent 的原始报告");

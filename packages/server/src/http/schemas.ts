@@ -20,6 +20,7 @@ import {
   type HierarchyDot,
   type InfoLogEntry,
   type InfoPage,
+  type InfoPageSummary,
   type InfoSearchTestRequest,
   type InfoSearchTestResponse,
   type McpToolsResponse,
@@ -88,6 +89,13 @@ export const InfoLogEntrySchema = z.object({
 
 export const InfoPageSchema = z.object({ n: z.number().int().positive(), url: z.string(), title: z.string(), markdown: z.string() });
 
+/** GET /info-tasks/:id/pages 的一项：实际存下的网页（不含正文）。 */
+export const InfoPageSummarySchema = z.object({
+  n: z.number().int().positive(),
+  url: z.string().describe("pages/<n>.json 里的 finalUrl（没有时 url）；没有元数据文件时为空串"),
+  title: z.string(),
+});
+
 /** 试搜的关键词上限（字）。 */
 export const SEARCH_TEST_QUERY_MAX = 1000;
 const ID_MAX = 200;
@@ -139,6 +147,7 @@ export type SchemasMatchContracts = [
   Assert<Same<z.infer<typeof WorkOrderDetailSchema>, WorkOrderDetail>>,
   Assert<Same<z.infer<typeof InfoLogEntrySchema>, InfoLogEntry>>,
   Assert<Same<z.infer<typeof InfoPageSchema>, InfoPage>>,
+  Assert<Same<z.infer<typeof InfoPageSummarySchema>, InfoPageSummary>>,
   Assert<Same<Omit<z.infer<typeof InfoSearchTestRequestSchema>, "commandId">, InfoSearchTestRequest>>,
   Assert<Same<z.infer<typeof SearchHitSchema>, SearchHit>>,
   Assert<Same<z.infer<typeof InfoSearchTestResponseSchema>, InfoSearchTestResponse>>,
