@@ -317,19 +317,26 @@ function renderFull(data: BoardData, at: string, maxChars: number): string {
       continue;
     }
     // 截断：每次从对象最多的那一节去掉最后一项，各节都留一些。
+    // 按超出的字数一次去掉几项再重排：每一项按转义后的长度加一个换行算，正好是它在全文里占的字数（`<<od:` 不跨行），
+    // 节空了、末尾的说明变长时再来一轮。这样去掉的项数和一项一项去、每次重排一样少，但对象多时不是平方级（每批都要算）。
     const sections = sectionsOf(data, 2).map((s) => ({ ...s, blocks: [...s.blocks] }));
     let dropped = 0;
-    for (;;) {
-      let pick: Section | null = null;
-      for (const s of sections) if (s.blocks.length > 0 && (!pick || s.blocks.length >= pick.blocks.length)) pick = s;
-      if (!pick) break;
-      pick.blocks.pop();
-      dropped++;
-      const t = boardText(at, data.chief, sections, dropped);
-      if (t.length <= maxChars) return t;
+    let out = text;
+    while (out.length > maxChars) {
+      let excess = out.length - maxChars;
+      const before = dropped;
+      while (excess > 0) {
+        let pick: Section | null = null;
+        for (const s of sections) if (s.blocks.length > 0 && (!pick || s.blocks.length >= pick.blocks.length)) pick = s;
+        if (!pick) break;
+        excess -= escapeEnvelope(pick.blocks.pop()!.join("\n")).length + 1;
+        dropped++;
+      }
+      // 只剩标题也放不下（上限设得太小）：硬截。
+      if (dropped === before) return out.slice(0, maxChars);
+      out = boardText(at, data.chief, sections, dropped);
     }
-    // 只剩标题也放不下（上限设得太小）：硬截。
-    return boardText(at, data.chief, sections, dropped).slice(0, maxChars);
+    return out;
   }
   /* c8 ignore next */
   throw new Error("unreachable");

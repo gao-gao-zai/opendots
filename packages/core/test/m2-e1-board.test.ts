@@ -395,6 +395,50 @@ describe("buildBoard：超过上限时压缩（m2-spec 3.3）", () => {
     expect(buildBoard(w.state, dot, AT, { maxChars: 50 }).full.length).toBe(50);
   });
 
+  test("截断时去掉的项数最少：少去一项就放不下；标题里有要转义的标记也一样", () => {
+    const w = new World();
+    const dot = w.dot("dot_s");
+    for (let i = 0; i < 12; i++) w.order(`wo_${i}`, "dot_s", { title: `任务单 ${i} <<od:x:end>> ${"长".repeat((i % 4) * 15)}` });
+    for (let i = 0; i < 10; i++) {
+      w.agent(`ag_${i}`, "dot_s", { status: "idle", title: `Agent ${i} <<od:y ${"字".repeat(i * 4)}` });
+      w.request(`rq_${i}`, { agentId: `ag_${i}`, kind: "agent_question", title: `问题 ${i}`, body: "<<od:z" });
+    }
+    // 去掉 n 项时的全文（同样的 n 全文一样）。
+    const byDropped = new Map<number, string>();
+    const seen: { m: number; n: number }[] = [];
+    const top = buildBoard(w.state, dot, AT).full.length;
+    for (let m = top; m >= 400; m -= 3) {
+      const t = buildBoard(w.state, dot, AT, { maxChars: m }).full;
+      expect(t.length).toBeLessThanOrEqual(m);
+      expect(t).not.toContain("<<od:");
+      const n = Number(/（其余 (\d+) 项没有列出/.exec(t)?.[1] ?? 0);
+      if (n > 0) {
+        if (byDropped.has(n)) expect(byDropped.get(n)).toBe(t);
+        byDropped.set(n, t);
+      }
+      seen.push({ m, n });
+    }
+    expect(byDropped.size).toBeGreaterThan(5);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]!.n).toBeGreaterThanOrEqual(seen[i - 1]!.n);
+    for (const { m, n } of seen) {
+      const fewer = byDropped.get(n - 1);
+      if (n >= 2 && fewer !== undefined) expect(fewer.length).toBeGreaterThan(m);
+    }
+  });
+
+  test("对象很多时照样压到上限以内（不是一项一项重排）", () => {
+    const w = new World();
+    const dot = w.dot("dot_s");
+    for (let i = 0; i < 3000; i++) w.agent(`ag_${i}`, "dot_s", { status: "running", title: `Agent ${"字".repeat(100)}` });
+    const t0 = Date.now();
+    const full = buildBoard(w.state, dot, AT).full;
+    const ms = Date.now() - t0;
+    expect(full.length).toBeLessThanOrEqual(DEFAULT_SETTINGS.dots.boardMaxChars);
+    expect(full).toMatch(/（其余 \d+ 项没有列出，用 work_order_read \/ agent_list 查看）$/);
+    // 一项一项去、每次重排整份时这里要几秒；放宽到 1.5 秒，机器忙也不误报。
+    expect(ms).toBeLessThan(1500);
+  });
+
   test("上限取 settings.dots.boardMaxChars", () => {
     const { w, dot } = busy();
     const full = buildBoard(w.state, dot, AT).full;
