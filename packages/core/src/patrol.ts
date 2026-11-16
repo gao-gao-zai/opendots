@@ -119,7 +119,16 @@ function turnsSince(d: Draft, agentId: string, since: string): AgentTurn[] {
   }
 }
 
-/** 这段时间里最后一个失败的签名：失败的轮次、错误条目、失败的项目检查，取时间最晚的（5.3）。 */
+/** 这一轮因为额度受限而失败（D-96、D-156）。 */
+function limitedTurn(t: AgentTurn): boolean {
+  return t.status === "failed" && t.failure?.kind === "usage_limit";
+}
+
+/**
+ * 这段时间里最后一个失败的签名：失败的轮次、错误条目、失败的项目检查，取时间最晚的（5.3）。
+ * 因为额度受限而失败的轮次整轮不看（D-96 受限期间不计数，和 noteTurnOutcome 一样）：Codex 撞上额度时会先发一条错误通知，
+ * 只跳过失败原因、仍算它的错误条目的话，反复撞额度会被当成"一直报同一个错"。
+ */
 function lastFailureSignature(d: Draft, turns: readonly AgentTurn[], since: string): string | null {
   let best: { at: string; sig: string } | null = null;
   const consider = (at: string | null, sig: string) => {
@@ -127,7 +136,8 @@ function lastFailureSignature(d: Draft, turns: readonly AgentTurn[], since: stri
     if (!best || !later(best.at, at)) best = { at, sig };
   };
   for (const t of turns) {
-    if (t.status === "failed" && t.failure && t.failure.kind !== "usage_limit") consider(t.completedAt, errorSignature("error", t.failure.message));
+    if (limitedTurn(t)) continue;
+    if (t.status === "failed" && t.failure) consider(t.completedAt, errorSignature("error", t.failure.message));
     for (const it of d.find("items", { agentId: t.agentId, turnId: t.id, type: "error" }, { orderBy: "ordinal" })) {
       if (it.text) consider(it.createdAt, errorSignature("error", it.text));
     }
@@ -145,6 +155,15 @@ function checkpointPending(d: Draft, t: AgentTurn): boolean {
   return d
     .effects({ queueKey: `agent:${t.agentId}`, type: ["checkpoint.commit"] })
     .some((e) => e.body.type === "checkpoint.commit" && e.body.payload.turnId === t.id);
+}
+
+/**
+ * 这一轮结束时没交汇报，平台正在追问（收尾第 3 步开的 followup 轮次还在跑）：汇报会记在追问的那一轮上，
+ * 等它结束才知道有没有 done 或 partial 的结论。追问的那一轮紧跟着这一轮（ordinal 加一）。
+ */
+function followupPending(d: Draft, a: Agent, t: AgentTurn): boolean {
+  const cur = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  return cur !== null && cur.kind === "followup" && cur.status === "running" && cur.ordinal === t.ordinal + 1;
 }
 
 interface StallCheck {
@@ -191,11 +210,13 @@ function checkWorkOrder(d: Draft, wo: WorkOrder): StallCheck | null {
   if (!progress && !sameError) {
     // 有一轮刚结束、检查点或汇报还没出来：这次先不算，下次连同它一起看。除了收尾中的这一轮，还有停止、进程意外退出、
     // 重启时做的那次检查点提交（marker=stop）：结果出来时这一轮早已结束，过了这次检查就再也算不进进展。
+    // 还有收尾第 3 步追问汇报（lifecycle.ts）：这时 Agent 回到 running、finishing 已经清掉，汇报要等追问的那一轮交回。
     const byId = new Map(agents.map((a) => [a.id, a]));
     const pending = ended.some((t) => {
       const a = byId.get(t.agentId);
       if (a?.status === "finishing" && a.finishing?.turnId === t.id) return true;
       if (a?.status === "stopping" && a.stopping && !a.stopping.timedOut && a.stopping.turnIdAtStop === t.id) return true;
+      if (a && followupPending(d, a, t)) return true;
       return checkpointPending(d, t);
     });
     if (pending) return keep("pending");
@@ -501,8 +522,7 @@ export function settleReportStreak(d: Draft, agentId: string): void {
  * 连续失败的轮次加一，正常结束清零，到了 failedTurnsCount 提醒一次。因为额度受限而失败的轮次两样都不算（D-96）。
  */
 export function noteTurnOutcome(d: Draft, agentId: string, turn: AgentTurn): void {
-  const limited = turn.status === "failed" && turn.failure?.kind === "usage_limit";
-  if (limited) return;
+  if (limitedTurn(turn)) return;
   const seen = new Set<string>();
   const occs: ErrorOccurrence[] = [];
   for (const it of d.find("items", { agentId, turnId: turn.id, type: "error" }, { orderBy: "ordinal" })) {

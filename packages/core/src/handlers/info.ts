@@ -22,6 +22,7 @@ import { escapeEnvelope } from "../envelope.ts";
 import type { StateView } from "../state.ts";
 import { callerDot, clip, deliver, must, newRequest, notify, reject, roleOf } from "./helpers.ts";
 import type { ResultCtx } from "./results.ts";
+import { shortHash } from "../signature.ts";
 
 type H = Pick<HandlerMap, "info.start" | "info.usage" | "info.stop">;
 
@@ -229,7 +230,7 @@ function localScope(d: Draft, dot: Dot, workspaceIds: readonly string[], paths: 
   let roots: string[];
   let wsIds: string[];
   if (roleOf(dot) === "chief") {
-    if (workspaceIds.length > 0) reject("forbidden", "总 Dot 不能读工作区（D-99）：本地模式只读用户在设置里允许的目录");
+    if (workspaceIds.length > 0) reject("forbidden", "总 Dot 不能读工作区：本地模式只读用户在设置里允许的目录");
     roots = [...new Set(d.settings().info.allowedDirs)];
     wsIds = [];
     if (roots.length === 0) reject("invalid_state", "没有可读的根目录：用户还没在设置里允许任何目录（信息搜集的 allowedDirs），请让用户在设置里配置");
@@ -429,7 +430,7 @@ export const infoHandlers: H = {
     }
     const s = d.settings().info;
     if (!s.model) {
-      reject("invalid_state", "还没有配置信息搜集模型，请让用户在设置里配置。需要读代码时，也可以先派一个只读的 Codex Agent（D-130）");
+      reject("invalid_state", "还没有配置信息搜集模型，请让用户在设置里配置。需要读代码时，也可以先派一个只读的 Codex Agent");
     }
     const question = p.question.trim();
     if (!question) reject("bad_request", "问题不能为空");
@@ -629,11 +630,28 @@ const MCP_CHANGE_REASON: Record<InfoMcpChange["tools"][number]["reason"], string
   missing: "服务上已经没有了",
 };
 
+/** info_mcp_changed 通知编号的前缀：后面跟这组变化的指纹（mcpChangeFingerprint）和一个新编号。 */
+const MCP_NOTICE_ID_PREFIX = "ntf:mcp:";
+
+/**
+ * 一组 MCP 工具变化的指纹：按服务编号、工具名、原因（变了 / 没了）去重排序后取 shortHash。服务名是你起的、会改，不算在内。
+ * 执行器只交回原因，不交回说明的哈希，所以"说明又变了一次"认不出来；在你重新确认之前，它和上一次是同一件事。
+ */
+export function mcpChangeFingerprint(changed: readonly InfoMcpChange[]): string {
+  const keys = changed.flatMap((c) => (c.tools.length === 0 ? [JSON.stringify([c.serverId])] : c.tools.map((x) => JSON.stringify([c.serverId, x.name, x.reason]))));
+  return shortHash(JSON.stringify([...new Set(keys)].sort()));
+}
+
 /**
  * info_mcp_changed 通知（m2-spec 4.3 第 4 条、2.9）：执行器在任务开始时重新列工具，变了的、没了的这次不提供。
  * 服务名、工具名来自远程 MCP 服务，只当作信息，截短后写进通知。
+ * 去重：在你重新确认勾选之前，每个联网任务都会报同一处变化。已经有一条同样变化（指纹相同）的未读通知时不再发；
+ * 你读过了、还没去确认的，下一个任务照样再发一条。指纹放在通知编号里（`ntf:mcp:<指纹>:<新编号>`），不用改通知的结构。
  */
 function notifyMcpChanged(d: Draft, t: InfoTask, changed: readonly InfoMcpChange[]): void {
+  const idHead = `${MCP_NOTICE_ID_PREFIX}${mcpChangeFingerprint(changed)}:`;
+  const unread = d.find("notifications", { kind: "info_mcp_changed", status: "unread" });
+  if (unread.some((n) => n.id.startsWith(idHead))) return;
   const lines: string[] = [];
   for (const c of changed.slice(0, 20)) {
     const tools = c.tools.slice(0, 20).map((x) => `${short(x.name, 80)}（${MCP_CHANGE_REASON[x.reason]}）`);
@@ -651,7 +669,7 @@ function notifyMcpChanged(d: Draft, t: InfoTask, changed: readonly InfoMcpChange
       ...lines,
       "去信息搜集设置里重新确认后，之后的任务才会再用它们。",
     ].join("\n"),
-    { dotId: t.dotId, workOrderId: t.workOrderId },
+    { dotId: t.dotId, workOrderId: t.workOrderId, id: `${idHead}${d.newId("notification")}` },
   );
 }
 

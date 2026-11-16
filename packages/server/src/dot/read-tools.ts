@@ -432,7 +432,8 @@ export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
       if (chief) extra.push(a.dotId ? `归属 ${dotLabel(ctx, a.dotId)}` : "归属 用户（直接建的，还没交给 Dot）");
       extra.push(`工作区 ${a.workspaceId}`, a.preset);
       if (a.workOrderId) extra.push(`任务单 ${a.workOrderId}`);
-      else if (a.dotId !== null && a.takenOverAt !== null) extra.push("交接过来、未挂任务单");
+      // "未挂任务单"和状态板同一个条件（core 的 isUntrackedAgent，m2-spec 2.3、3.3、6.3）：交接过来、没挂任务单、没归档。
+      else if (a.dotId !== null && a.takenOverAt !== null && a.status !== "archived") extra.push("交接过来、未挂任务单");
       if (a.queuedReason) extra.push(`排队原因 ${a.queuedReason}`);
       if (a.limited?.resumeAt) extra.push(`预计 ${a.limited.resumeAt} 恢复`);
       if (a.failReason) extra.push(`失败原因：${text(a.failReason, 120)}`);

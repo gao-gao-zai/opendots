@@ -264,9 +264,9 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
       where.workOrderId = null;
     }
     let rows = store.find("agents", where as Where<Agent>);
-    // 交接过来、还没挂任务单（m2-spec 2.3、3.3）：有 Dot、没挂任务单、没归档，和状态板、层级图、
-    // work_order_open 的 adoptAgentIds 的条件一致。"有 Dot""没归档"在 Where 里写不出来，查出来再筛
-    if (untracked !== undefined) rows = rows.filter((a) => a.dotId !== null && a.status !== "archived");
+    // 交接过来、还没挂任务单（m2-spec 2.3、3.3、6.3）：有 Dot、交接过来（takenOverAt 有值）、没挂任务单、没归档，
+    // 和状态板（core 的 isUntrackedAgent）、层级图、Dot 的 agent_list 的条件一致。这几条在 Where 里写不出来，查出来再筛
+    if (untracked !== undefined) rows = rows.filter((a) => a.dotId !== null && a.takenOverAt !== null && a.status !== "archived");
     return c.json(list(rows));
   });
   get("/agents/:id", (c) => c.json(mustGet("agents", param(c, "id"))));
@@ -392,7 +392,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
       title: a.title,
       status: a.status,
       workOrderId: a.workOrderId,
-      untracked: a.dotId !== null && a.workOrderId === null,
+      untracked: a.dotId !== null && a.takenOverAt !== null && a.workOrderId === null,
     });
     const dotNode = (d: Dot): HierarchyDot => ({
       id: d.id,

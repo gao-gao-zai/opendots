@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 任务单和计划（2.3、design.md 6.4）；里程碑 2 的完整状态机、总 Dot 下单和取消（m2-spec 2.4、3.2、3.5）。
-import { type Command, type Dot, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
+import { type Command, type Delivery, type Dot, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
@@ -26,6 +26,11 @@ import {
 } from "./workorder-rules.ts";
 
 type H = Pick<HandlerMap, "work_order.open" | "work_order.update" | "work_order.cancel" | "plan.update" | "work_order.create">;
+
+/** 可选的文字字段：null、空串、只有空白的都当没写。 */
+function blankToNull(s: string | null): string | null {
+  return s === null || s.trim() === "" ? null : s;
+}
 
 /** 新任务单的快照：没给的里程碑 2 字段取 contracts 的默认值（m2-spec 2.2）。work_order.open 和 work_order.create 共用。 */
 export function newWorkOrderRecord(
@@ -72,19 +77,35 @@ function infoSection(infos: readonly InfoTaskStopOutcome[], head = "你挂在这
   return `${head}\n${infos.map(infoOutcomeLine).join("\n")}`;
 }
 
+/** 结束状态的说法（给 Dot 看的平台通知，不写英文的状态值）。 */
+const ENDED_LABEL: Record<string, string> = {
+  completed: "已完成",
+  partially_completed: "部分完成",
+  failed: "失败",
+  rejected: "被拒绝",
+  canceled: "已取消",
+};
+
 /**
  * 别的 Dot 挂在这张单上的信息搜集任务也停了（总 Dot 给自己下发的单登记的，4.2）：各投一条 source=platform 的通知，
  * 不然它不知道自己的任务为什么不回结果（2.4 只投给结束任务单的那一方）。
+ * heldFor：这次给它的主投递（结果、拒绝）过了总闸、改成了 held 的 Dot（3.5）。这条通知跟着一起 held，不单独唤醒它，随下一批送进去。
  */
-function noticeOthersInfos(d: Draft, wo: WorkOrder, others: ReadonlyMap<string, readonly InfoTaskStopOutcome[]>): void {
+function noticeOthersInfos(
+  d: Draft,
+  wo: WorkOrder,
+  others: ReadonlyMap<string, readonly InfoTaskStopOutcome[]>,
+  heldFor: ReadonlySet<string> = new Set(),
+): void {
   for (const [dotId, list] of others) {
     if (!d.get("dots", dotId)) continue;
     deliver(d, {
       dotId,
       kind: "platform_notice",
       source: "platform",
-      text: [`任务单「${clip(wo.title, 120)}」（${wo.id}）已经结束（${wo.status}）。`, infoSection(list)].join("\n"),
+      text: [`任务单「${clip(wo.title, 120)}」（${wo.id}）已经结束：${ENDED_LABEL[wo.status] ?? wo.status}。`, infoSection(list)].join("\n"),
       attrs: { work_order: wo.id },
+      held: heldFor.has(dotId),
     });
   }
 }
@@ -232,7 +253,7 @@ export const workOrderHandlers: H = {
     // 空串和 null 一样表示清掉（模型常把可选字段写成空串）。
     const blockedReason = p.blockedReason === undefined ? undefined : p.blockedReason?.trim() ? p.blockedReason : null;
     if (blockedReason && nextStatus !== "working") {
-      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required（D-102）");
+      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required");
     }
     const blocking = !!blockedReason && nextStatus === "working";
     if (p.refs) {
@@ -275,13 +296,15 @@ export const workOrderHandlers: H = {
     // 总 Dot 下单时写的 decisionsNeeded 是问你的，不算你在等对方拍板。
     const writesDecisions = (p.decisionsNeeded?.length ?? 0) > 0;
     if (merged.status === "working" && merged.blockedReason && writesDecisions) {
-      reject("bad_request", "需要对方拍板的，请转 input_required（D-102）；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
+      reject("bad_request", "需要对方拍板的，请转 input_required；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
     }
     if (isTerminal(merged.status)) patch.closedAt = d.now;
     const next = d.update("workOrders", wo.id, patch);
 
     // ---- 总 Dot 下发的单：投给下单的总 Dot（m2-spec 3.5 的表）。接受、进度更新不投递。 ----
     const chief = next.origin === "dot" && next.issuerDotId ? d.get("dots", next.issuerDotId) : null;
+    /** 主投递过了总闸、改成 held 的 Dot：之后给它的平台通知跟着 held。 */
+    const heldFor = new Set<string>();
     if (chief) {
       const item = (kind: "work_order_update" | "work_order_result", text: string) => ({
         kind,
@@ -291,10 +314,12 @@ export const workOrderHandlers: H = {
       const reportAttrs = { work_order: next.id };
       // 待拍板的问题只放这次写的：没重写时 next.decisionsNeeded 可能还是总 Dot 下单时问专业 Dot 的（见 updateBody）。
       const ds = p.decisionsNeeded ?? [];
-      if (to === "rejected") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forwarded, reportAttrs);
-      else if (to === "input_required") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forwarded, reportAttrs);
-      else if (isResultStatus(to)) deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forwarded, reportAttrs);
-      else if (blocking) deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forwarded, reportAttrs);
+      let main: Delivery | null = null;
+      if (to === "rejected") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forwarded, reportAttrs);
+      else if (to === "input_required") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forwarded, reportAttrs);
+      else if (isResultStatus(to)) main = deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forwarded, reportAttrs);
+      else if (blocking) main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forwarded, reportAttrs);
+      if (main?.status === "held") heldFor.add(chief.id);
     }
 
     let infos: InfoTaskStopOutcome[] = [];
@@ -303,7 +328,7 @@ export const workOrderHandlers: H = {
       const split = splitInfos(afterClosed(d, next, { notify: true }), dot.id);
       infos = split.mine;
       // 下单的总 Dot 自己挂在这张单上的信息搜集任务：在结果那条投递之后另告诉它。
-      noticeOthersInfos(d, next, split.others);
+      noticeOthersInfos(d, next, split.others, heldFor);
     }
     d.result = { workOrderId: wo.id, status: next.status, ...infoOutcomesResult(infos) };
   },
@@ -383,8 +408,10 @@ export const workOrderHandlers: H = {
   },
 
   "work_order.create"(d, cmd) {
-    // 可选的去重键、原单编号写成空串的，当成没写（存 null，不存空串）。
-    const p = { ...cmd.body.payload, dedupeKey: cmd.body.payload.dedupeKey || null, basedOnWorkOrderId: cmd.body.payload.basedOnWorkOrderId || null };
+    // 可选的去重键、原单编号、截止时间写成空串（只有空白的也算）的，当成没写（存 null，不存空串），
+    // 和 server 的工具层一样（server/src/dot/tools.ts 的 optId）。
+    const raw = cmd.body.payload;
+    const p = { ...raw, dedupeKey: blankToNull(raw.dedupeKey), basedOnWorkOrderId: blankToNull(raw.basedOnWorkOrderId), deadline: blankToNull(raw.deadline) };
     const chief = chiefOf(d, cmd, p.dotId);
     // 去重（D-59 第 5 点）：同一个总 Dot、相同 dedupeKey、还没结束的单直接返回原单；办理方不同就拒绝，免得悄悄拿回别人的单。
     if (p.dedupeKey) {

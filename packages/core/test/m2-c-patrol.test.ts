@@ -436,6 +436,70 @@ describe("C 块：停滞检测（m2-spec 5.3）", () => {
     expect(texts(s, dotId, "patrol").at(-1)).toContain("自上次巡检有新的检查点提交 1 个");
   });
 
+  it("撞额度失败的轮次整轮不看：反复撞额度、照样有提交，不算一直报同一个错（D-96）", () => {
+    const { s, dotId, rootWs, projectId } = setup({ maxAgents: 10 });
+    const wo = openWorkOrder(s, dotId);
+    startAgent(s, dotId, rootWs, { title: "别的活", preset: "read_only" });
+    // 挂在单上、一直在跑的 Agent：名下不全是等额度的，不冻结。
+    startAgent(s, dotId, rootWs, { workOrderId: wo, preset: "read_only", title: "查资料" });
+    const LIMIT = "You've hit your usage limit. Try again at 3:05 PM.";
+    /** 在新 worktree 里跑一轮：Codex 先发额度错误的通知，这一轮因为额度受限失败，检查点提交成功。 */
+    const limitedTurn = (name: string, commit: string) => {
+      const ws = worktreeNamed(s, dotId, projectId, name);
+      const a = startAgent(s, dotId, ws, { workOrderId: wo });
+      item(s, a, "error", { status: "failed", text: LIMIT });
+      endTurn(s, a, "failed", { kind: "usage_limit", message: LIMIT });
+      s.succeed(s.one("checkpoint.commit", (e) => (e.body.payload as { agentId: string }).agentId === a), {
+        commit,
+        skipped: null,
+        head: commit,
+        excludedLarge: [],
+        excludedArtifacts: [],
+      });
+      expect(s.get("agents", a).status).toBe("limited");
+      return a;
+    };
+    s.advance(5 * MIN);
+    limitedTurn("w1", "c1");
+    s.advance(10 * MIN);
+    patrol(s, dotId);
+    expect(stall(s, wo)).toMatchObject({ count: 0, lastErrorSignature: null });
+
+    s.advance(5 * MIN);
+    const a2 = limitedTurn("w2", "c2");
+    s.advance(10 * MIN);
+    patrol(s, dotId);
+    expect(stall(s, wo)).toMatchObject({ count: 0, lastErrorSignature: null });
+    expect(texts(s, dotId, "patrol").at(-1)).toContain("自上次巡检有新的检查点提交 1 个");
+    // 规则检查也不算（noteTurnOutcome 同一条规则）。
+    expect(s.get("agents", a2)).toMatchObject({ errorStreak: null, failedTurnStreak: 0 });
+  });
+
+  it("一轮结束没汇报、平台在追问：这次不计数，追问交回 done 的汇报算进展", () => {
+    const { s, dotId, rootWs } = setup();
+    const wo = openWorkOrder(s, dotId);
+    startAgent(s, dotId, rootWs, { title: "别的活", preset: "read_only" });
+    const a = startAgent(s, dotId, rootWs, { workOrderId: wo });
+    s.advance(15 * MIN);
+    endTurn(s, a);
+    // 收尾第 3 步开了追问的那一轮：Agent 回到 running，finishing 已经清掉。
+    const cur = s.get("agents", a);
+    expect(cur).toMatchObject({ status: "running", finishing: null });
+    expect(s.get("agentTurns", cur.currentTurnId!).kind).toBe("followup");
+    patrol(s, dotId);
+    expect(stall(s, wo)).toEqual({ count: 0, level: 0, lastCheckedAt: null, lastErrorSignature: null });
+    expect(texts(s, dotId, "patrol").at(-1)).toContain("有一轮刚结束，结果还没出来，这次不计数");
+
+    s.succeed(s.one("agent.followup_report"));
+    report(s, a);
+    endTurn(s, a);
+    expect(s.get("agents", a).status).toBe("completed");
+    s.advance(15 * MIN);
+    patrol(s, dotId);
+    expect(stall(s, wo)).toMatchObject({ count: 0, lastCheckedAt: s.now });
+    expect(texts(s, dotId, "patrol").at(-1)).toContain("自上次巡检有done 或 partial 的汇报 1 份");
+  });
+
   it("submitted 和 input_required 的单不在检查范围里", () => {
     const { s, dotId, rootWs } = setup();
     const wo = openWorkOrder(s, dotId);

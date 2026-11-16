@@ -32,7 +32,7 @@ async function setup(): Promise<Harness> {
     { type: "work_order.updated", payload: fx.workOrder({ id: "wo_1", dotId: "dot_s", origin: "dot", issuerDotId: "dot_c", status: "working", createdAt: T(2) }) },
     { type: "work_order.updated", payload: fx.workOrder({ id: "wo_2", dotId: "dot_s", status: "completed", createdAt: T(3) }) },
     { type: "agent.updated", payload: fx.agent({ id: "ag_1", dotId: "dot_s", workOrderId: "wo_1", status: "running", createdAt: T(4) }) },
-    { type: "agent.updated", payload: fx.agent({ id: "ag_2", dotId: "dot_s", workOrderId: null, status: "idle", createdAt: T(5) }) },
+    { type: "agent.updated", payload: fx.agent({ id: "ag_2", dotId: "dot_s", workOrderId: null, status: "idle", takenOverAt: T(5), createdAt: T(5) }) },
     { type: "agent.updated", payload: fx.agent({ id: "ag_3", dotId: null, workOrderId: null, status: "running", createdBy: "user", createdAt: T(6) }) },
     { type: "agent.updated", payload: fx.agent({ id: "ag_4", dotId: null, workOrderId: null, status: "archived", createdBy: "user", createdAt: T(7) }) },
     { type: "dot_mail.updated", payload: fx.dotMail({ id: "dml_2", fromDotId: "dot_c", toDotId: "dot_s", workOrderId: "wo_1", createdAt: T(8) }) },

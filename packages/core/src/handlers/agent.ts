@@ -194,7 +194,7 @@ function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrde
     "- 简报：",
     clip(a.brief, HANDOVER_BRIEF_CHARS),
   );
-  if (!wo) lines.push("", "这个 Agent 没挂任务单。除了闲聊或只问问题，请用 work_order_open 的 adoptAgentIds 登记（D-92）。");
+  if (!wo) lines.push("", "这个 Agent 没挂任务单。除了闲聊或只问问题，请用 work_order_open 的 adoptAgentIds 登记。");
   return escapeEnvelope(lines.join("\n"));
 }
 
@@ -483,7 +483,10 @@ export const agentHandlers: H = {
       // 进程退出、停止走完（检查点提交）就自动归档。还是不退出的，平台重启时清理残留进程，之后照样归档。
       const cur = setAgent(d, a.id, { archivePending: true });
       d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
-      userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
+      // 已经记了待归档的（你又点了一次）：再结束一次进程树就够了，不再给 Dot 投一条同样的说明、也不再唤醒它。
+      if (!a.archivePending) {
+        userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
+      }
       d.result = { agentId: a.id, status: cur.status };
       return;
     }

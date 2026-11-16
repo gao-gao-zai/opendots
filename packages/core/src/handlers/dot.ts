@@ -404,7 +404,7 @@ export const dotHandlers: H = {
       const threshold = Math.min(s.warnAbsoluteTokens, window ? window * s.warnFraction : Infinity);
       if (p.contextTokens >= threshold) {
         setDot(d, dot.id, { usageWarned: true });
-        notify(d, "usage_warning", `${dot.name} 的上下文用量较高`, `当前约 ${p.contextTokens} token。里程碑 1 没有压缩，可以\"新开会话\"。`, { dotId: dot.id });
+        notify(d, "usage_warning", `${dot.name} 的上下文用量较高`, `当前约 ${p.contextTokens} token。里程碑 1 没有压缩，可以"新开会话"。`, { dotId: dot.id });
       }
     }
     // 专业 Dot 出错、上下文满了：告诉给它下过单的总 Dot（m2-spec 3.5）。

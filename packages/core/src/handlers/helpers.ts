@@ -246,10 +246,11 @@ export function notify(
   kind: NotificationKind,
   title: string,
   body: string,
-  refs: { dotId?: string | null; agentId?: string | null; workOrderId?: string | null } = {},
+  refs: { dotId?: string | null; agentId?: string | null; workOrderId?: string | null; id?: string } = {},
 ): void {
   d.put("notifications", {
-    id: d.newId("notification"),
+    // id：要按编号认出同一件事时由调用方拼（`ntf:<确定性的部分>`，contracts 的 idSchema 认这种写法），比如 info_mcp_changed 的去重。
+    id: refs.id ?? d.newId("notification"),
     kind,
     status: "unread",
     dotId: refs.dotId ?? null,
@@ -340,7 +341,7 @@ export function roleOf(dot: Pick<Dot, "role">): DotRole {
  */
 export function requireRole(_d: Draft, dot: Pick<Dot, "role">, role: DotRole): void {
   if (roleOf(dot) === role) return;
-  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看（D-104）");
+  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看");
   reject("forbidden", "只有总 Dot 能这样做");
 }
 

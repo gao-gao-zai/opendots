@@ -11,7 +11,7 @@ import {
   type Request,
   type WorkOrder,
 } from "@opendots/contracts";
-import { Draft, MemoryState, buildBoard, diffBoard, renderBatch, upcastEntity, type Collection, type Entities } from "../src/index.ts";
+import { Draft, MemoryState, buildBoard, diffBoard, isUntrackedAgent, renderBatch, upcastEntity, type Collection, type Entities } from "../src/index.ts";
 
 const NOW = "2026-11-15T10:00:00.000Z";
 const AT = "2026-11-15T18:00:00+08:00";
@@ -237,7 +237,9 @@ describe("buildBoard：专业 Dot（m2-spec 3.3）", () => {
     w.order("wo_done", "dot_s", { status: "completed", title: "已完成的单" });
     w.order("wo_other", "dot_x", { title: "别人的单" });
     w.agent("ag_1", "dot_s", { workOrderId: "wo_1" });
-    w.agent("ag_h", "dot_s", { createdBy: "user", status: "idle", title: "交接过来的" });
+    w.agent("ag_h", "dot_s", { createdBy: "user", takenOverAt: NOW, status: "idle", title: "交接过来的" });
+    // Dot 自己没挂任务单就派的：不算"未挂任务单"，列在"Agent"一节。
+    w.agent("ag_free", "dot_s", { status: "idle", title: "没挂单的" });
     w.agent("ag_arch", "dot_s", { status: "archived", title: "归档了" });
     w.agent("ag_other", "dot_x", { title: "别人的 Agent" });
     w.info("if_1", "dot_s", { mode: "local", status: "queued" });
@@ -263,6 +265,7 @@ describe("buildBoard：专业 Dot（m2-spec 3.3）", () => {
     expect(b.snapshot.agents).toEqual({
       ag_1: { status: "running", title: "Agent ag_1", untracked: false },
       ag_h: { status: "idle", title: "交接过来的", untracked: true },
+      ag_free: { status: "idle", title: "没挂单的", untracked: false },
     });
     expect(b.snapshot.dots).toEqual({});
     expect(b.snapshot.infoTasks).toEqual({ if_1: { status: "queued", mode: "local" } });
@@ -278,6 +281,8 @@ describe("buildBoard：专业 Dot（m2-spec 3.3）", () => {
     const untracked = b.full.slice(b.full.indexOf("## 未挂任务单的 Agent"));
     expect(untracked.indexOf("ag_h")).toBeGreaterThan(0);
     expect(b.full.indexOf("ag_h")).toBe(b.full.lastIndexOf("ag_h"));
+    expect(untracked).not.toContain("ag_free");
+    expect(b.full.slice(b.full.indexOf("## Agent"), b.full.indexOf("## 未挂任务单的 Agent"))).toContain("- ag_free [idle] 没挂单的（工作区 ws_1，read_only，已跑 2 轮）");
     expect(b.full).toContain("- if_1 [queued] local");
     expect(b.full).toContain("- rq_2 [agent_approval，来自 ag_1] 要批准：跑 rm");
     for (const s of ["已完成的单", "别人的单", "归档了", "别人的 Agent", "if_done", "别人的审批", "处理过的"]) expect(b.full).not.toContain(s);
@@ -343,6 +348,18 @@ describe("buildBoard：总 Dot（m2-spec 3.3）", () => {
     expect(b.full).not.toContain("前端");
     expect(b.full).not.toContain("## Agent");
     for (const s of ["专业 Dot 写的", "专业 Dot 问的", "用户交代的单", "结束了的", "专业 Dot 的提问", "步骤 s1"]) expect(b.full).not.toContain(s);
+  });
+});
+
+describe("“未挂任务单”的定义（m2-spec 2.3、3.3、6.3）", () => {
+  test("交给 Dot 接管、还没挂任务单、没归档的才算；Dot 自己没挂单派的、你直接管的、归档了的、挂了单的都不算", () => {
+    const base = { dotId: "dot_s", workOrderId: null, takenOverAt: NOW, status: "idle" } as const;
+    expect(isUntrackedAgent(base)).toBe(true);
+    expect(isUntrackedAgent({ ...base, status: "running" })).toBe(true);
+    expect(isUntrackedAgent({ ...base, takenOverAt: null })).toBe(false);
+    expect(isUntrackedAgent({ ...base, dotId: null })).toBe(false);
+    expect(isUntrackedAgent({ ...base, workOrderId: "wo_1" })).toBe(false);
+    expect(isUntrackedAgent({ ...base, status: "archived" })).toBe(false);
   });
 });
 
@@ -439,6 +456,45 @@ describe("buildBoard：超过上限时压缩（m2-spec 3.3）", () => {
     expect(ms).toBeLessThan(1500);
   });
 
+  test("截断时只有真被截掉内容的节写“见末尾”，本来就没有的照样写“没有。”", () => {
+    const w = new World();
+    const dot = w.dot("dot_s");
+    for (let i = 0; i < 8; i++) w.order(`wo_${i}`, "dot_s", { title: `任务单 ${i} ${"长".repeat(100)}` });
+    w.request("rq_1", { dotId: "dot_s", title: "我的提问", body: "正文".repeat(200) });
+    /** 一节的正文：从标题到下一节（最后一节到末尾的说明为止）。 */
+    const section = (t: string, h: string) => {
+      const i = t.indexOf(`## ${h}\n`);
+      expect(i).toBeGreaterThan(0);
+      const j = t.indexOf("\n## ", i + 1);
+      return t.slice(i, j < 0 ? t.indexOf("\n\n（其余 ") : j);
+    };
+    const EMPTY = ["Agent", "未挂任务单的 Agent（用户交给你、还没登记进任务单）", "信息搜集"];
+    const full = buildBoard(w.state, dot, AT).full;
+
+    // 截掉一部分：任务单一节还剩几项，没截到的请求照常列出。
+    const cut = buildBoard(w.state, dot, AT, { maxChars: Math.floor(full.length * 0.7) }).full;
+    expect(cut).toMatch(/（其余 \d+ 项没有列出/);
+    expect(section(cut, "在办的任务单")).toContain("- wo_0 ");
+    expect(section(cut, "待处理的请求")).toContain("- rq_1 ");
+    for (const h of EMPTY) {
+      expect(section(cut, h)).toContain("没有。");
+      expect(section(cut, h)).not.toContain("见末尾");
+    }
+
+    // 上限很小：有内容的两节都被截空，写"见末尾"；本来就没有的还是"没有。"。
+    const tiny = buildBoard(w.state, dot, AT, { maxChars: 300 }).full;
+    expect(tiny.length).toBeLessThanOrEqual(300);
+    expect(tiny).toMatch(/（其余 9 项没有列出，用 work_order_read \/ agent_list 查看）$/);
+    expect(section(tiny, "在办的任务单")).toContain("（没有列出，见末尾）");
+    expect(section(tiny, "待处理的请求")).toContain("（没有列出，见末尾）");
+    for (const h of EMPTY) {
+      expect(section(tiny, h)).toContain("没有。");
+      expect(section(tiny, h)).not.toContain("见末尾");
+    }
+    // 同样的数据、同样的上限，全文逐字一样（完整版写进系统提示词后不再变）。
+    expect(buildBoard(w.state, dot, AT, { maxChars: 300 }).full).toBe(tiny);
+  });
+
   test("上限取 settings.dots.boardMaxChars", () => {
     const { w, dot } = busy();
     const full = buildBoard(w.state, dot, AT).full;
@@ -464,7 +520,7 @@ describe("diffBoard（m2-spec 3.3，纯函数）", () => {
     const w = new World();
     const dot = w.dot("dot_s");
     w.order("wo_1", "dot_s", { plan: [step("s1", "pending"), step("s2", "pending")] });
-    w.agent("ag_h", "dot_s", { createdBy: "user", status: "idle" });
+    w.agent("ag_h", "dot_s", { createdBy: "user", takenOverAt: NOW, status: "idle" });
     w.request("rq_old", { dotId: "dot_s" });
     const a = buildBoard(w.state, dot, AT);
 
