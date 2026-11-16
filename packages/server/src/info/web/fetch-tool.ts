@@ -10,7 +10,7 @@ import { FetchRefusedError, type FetchHop, type FetchResult } from "../net/fetch
 import { HttpClientError } from "../net/http.ts";
 import type { WorkerOutcome } from "../worker-run.ts";
 import { cleanText } from "../scan.ts";
-import { LIMIT_TEXT, platformResult, textResult } from "../tool-results.ts";
+import { LIMIT_TEXT, markNotSent, NOT_SENT, platformResult, textResult } from "../tool-results.ts";
 
 export const PAGE_CHARS = 20_000;
 
@@ -125,26 +125,32 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       const sig = signal ? AbortSignal.any([signal, ctx.signal]) : ctx.signal;
       const raw = String(params.url ?? "").trim();
       const page = Math.max(1, Math.floor(params.page ?? 1));
-      if (ctx.redact(raw) !== raw) return platformResult("网址里含有已知的密钥，不能发出去。");
+      if (ctx.redact(raw) !== raw) return platformResult("网址里含有已知的密钥，不能发出去。", false, NOT_SENT);
       const checked = checkFetchUrl(raw);
       if (!checked.ok) {
         ctx.log({ kind: "fetch_hop", detail: { url: raw, error: checked.reason, outbound: false } });
-        return platformResult(`不能抓取：${checked.reason}`);
+        return platformResult(`不能抓取：${checked.reason}`, false, NOT_SENT);
       }
       const key = checked.value.url.href;
       const hit = cache.get(key);
-      if (hit) return render(hit, page);
-      if (!ctx.budget.take("page")) return platformResult(LIMIT_TEXT);
+      // 这次任务里抓过的（翻页、重复抓）：读缓存，不再发请求
+      if (hit) return markNotSent(render(hit, page));
+      if (!ctx.budget.take("page")) return platformResult(LIMIT_TEXT, false, NOT_SENT);
       const n = ++pageNo;
       let res: FetchResult;
+      let connected = false;
       try {
-        res = await deps.fetch(key, ctx.task.limits.fetchMaxBytes, sig, (hop) =>
-          ctx.log({ kind: "fetch_hop", detail: { url: hop.url, address: hop.address, via: hop.via, status: hop.status, error: hop.error, outbound: hop.address !== "" } }),
-        );
+        res = await deps.fetch(key, ctx.task.limits.fetchMaxBytes, sig, (hop) => {
+          if (hop.address !== "") connected = true;
+          ctx.log({ kind: "fetch_hop", detail: { url: hop.url, address: hop.address, via: hop.via, status: hop.status, error: hop.error, outbound: hop.address !== "" } });
+        });
       } catch (e) {
-        if (e instanceof FetchRefusedError) return platformResult(`不能抓取：${e.message}`);
-        if (e instanceof HttpClientError) return platformResult(`抓取失败：${e.message}`, true);
-        return platformResult(`抓取失败：${errText(e)}`, true);
+        // 一跳都没连出去、地址又是 IP（没查 DNS）：什么都没发出去，日志不标外发。
+        // 主机名查过 DNS 的照样算外发：主机名本身发给了解析服务器，可能带着拼进去的内容。
+        const quiet = !connected && checked.value.literal ? NOT_SENT : {};
+        if (e instanceof FetchRefusedError) return platformResult(`不能抓取：${e.message}`, false, quiet);
+        if (e instanceof HttpClientError) return platformResult(`抓取失败：${e.message}`, true, quiet);
+        return platformResult(`抓取失败：${errText(e)}`, true, quiet);
       }
       if (res.status >= 400) return platformResult(`抓取失败：网页返回 HTTP ${res.status}（${res.url}）`, true);
       if (res.status >= 300) return platformResult(`抓取失败：网页返回 HTTP ${res.status}，没有可跟随的重定向地址（${res.url}）`, true);

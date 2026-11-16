@@ -247,7 +247,7 @@ describe("runInfoTask：web 模式", () => {
     expect(log[0]).toMatchObject({ tool: "web_search", outbound: true, params: { query: "opendots 文档", count: 3 } });
   });
 
-  it("搜索词、网址里有已知的密钥：不发出去", async () => {
+  it("搜索词、网址里有已知的密钥：不发出去，日志不标外发", async () => {
     let searched = false;
     const h = setup({
       settings: { info: { searchSources: [{ id: "s1", kind: "brave", label: "B", enabled: true }] } },
@@ -262,16 +262,32 @@ describe("runInfoTask：web 模式", () => {
     const text = ctxText(h.contexts[1]!);
     expect(text).toContain("搜索词里含有已知的密钥");
     expect(text).toContain("网址里含有已知的密钥");
-    const log = JSON.stringify((await readInfoLog(h.data, h.task.id, 0, 100)).items);
-    expect(log).not.toContain("SECRET-VALUE-1");
+    const items = (await readInfoLog(h.data, h.task.id, 0, 100)).items;
+    expect(JSON.stringify(items)).not.toContain("SECRET-VALUE-1");
+    expect(items.map((e) => [e.tool, e.outbound])).toEqual([
+      ["web_search", false],
+      ["fetch_url", false],
+      ["submit_result", false],
+    ]);
   });
 
-  it("SSRF：抓内网地址被平台拒绝，不包信封", async () => {
-    const h = setup({ deps: { ssrf: { localAddresses: () => [] } }, steps: [fauxAssistantMessage(fauxToolCall("fetch_url", { url: "http://169.254.169.254/latest" })), submit({ summary: "x" })] });
+  it("SSRF：抓内网地址被平台拒绝，不包信封；没发出去的（IP 地址被拒、参数不对）日志不标外发，查过 DNS 的主机名照样标", async () => {
+    const h = setup({
+      deps: { ssrf: { localAddresses: () => [] }, lookup: fakeLookup({ "inner.test": ["10.0.0.5"] }) },
+      steps: [
+        fauxAssistantMessage([fauxToolCall("fetch_url", { url: "http://169.254.169.254/latest" }), fauxToolCall("fetch_url", { page: 2 }), fauxToolCall("fetch_url", { url: "http://inner.test/x" })]),
+        submit({ summary: "x" }),
+      ],
+    });
     await h.run();
-    const tool = lastToolText(h.contexts[1]!);
-    expect(tool).toMatch(/^不能抓取：地址 169\.254\.169\.254/);
-    expect(tool).not.toContain("<<od:");
+    const results = (h.contexts[1]!.messages as { role: string; content?: { text?: string }[] }[]).filter((m) => m.role === "toolResult").map((m) => (m.content ?? []).map((c) => c.text ?? "").join(""));
+    expect(results[0]).toMatch(/^不能抓取：地址 169\.254\.169\.254/);
+    expect(results[2]).toMatch(/^不能抓取：主机名 inner\.test 解析到 10\.0\.0\.5/);
+    for (const t of results) expect(t).not.toContain("<<od:");
+    const log = (await readInfoLog(h.data, h.task.id, 0, 100)).items;
+    expect(log.filter((e) => e.tool === "fetch_url").map((e) => e.outbound)).toEqual([false, false, true]);
+    // 每一跳的记录照旧：没连出去的不标
+    expect(log.filter((e) => e.tool === "fetch_hop").map((e) => e.outbound)).toEqual([false, false]);
   });
 
   it("翻页不重复计页数；不支持的内容类型直接说明", async () => {
@@ -294,9 +310,16 @@ describe("runInfoTask：web 模式", () => {
     expect(out.usage.pagesFetched).toBe(2);
     // 第 1 页 2 万字 + 第 3 页 5 千字
     expect(out.usage.charsRead).toBe(25_000);
+    // 翻页读的是这次任务里的缓存，没有再发请求：不标外发
+    const log = (await readInfoLog(h.data, h.task.id, 0, 100)).items;
+    expect(log.filter((e) => e.tool === "fetch_url").map((e) => [e.params, e.outbound])).toEqual([
+      [{ url }, true],
+      [{ url, page: 3 }, false],
+      [{ url: `http://fetch.test:${bin.port}/b` }, true],
+    ]);
   });
 
-  it("到了工具调用上限：别的工具一律拒绝，插一条平台通知，submit_result 照常执行", async () => {
+  it("到了工具调用上限：别的工具一律拒绝，插一条平台通知，submit_result 照常执行；同一批里先放行的照常抓", async () => {
     const srv = await page("hello", "text/plain");
     const url = `http://fetch.test:${srv.port}/`;
     const h = setup({
@@ -310,6 +333,13 @@ describe("runInfoTask：web 模式", () => {
     expect(text).toContain(LIMIT_TEXT);
     expect(text).toContain("工具调用已到上限 1 次");
     expect(text).toContain("source=platform kind=platform_notice");
+    // 放行的那次真的抓了（不被同一批里后面那次连累）；被上限挡住的那次没有执行，不标外发
+    expect(out.usage.pagesFetched).toBe(1);
+    expect(text).toContain("hello");
+    const log = (await readInfoLog(h.data, h.task.id, 0, 100)).items;
+    const calls = log.filter((e) => e.tool === "fetch_url");
+    expect(calls.find((e) => (e.params as { url: string }).url === url)).toMatchObject({ outbound: true, error: null });
+    expect(calls.find((e) => (e.params as { url: string }).url === `${url}2`)).toMatchObject({ outbound: false, error: LIMIT_TEXT });
   });
 
   it("模型请求到上限：按失败处理（limit），最后的文字当部分结果", async () => {

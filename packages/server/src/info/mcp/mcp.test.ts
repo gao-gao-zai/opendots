@@ -280,16 +280,33 @@ describe("结果", () => {
     expect(textOf(r)).toBe("MCP 工具返回了错误：\n查不到");
   });
 
-  it("调用参数记进日志、标外发，已知密钥换成占位符；结果也换", async () => {
+  it("调用参数记进日志、标外发；结果里的已知密钥换成占位符", async () => {
     const s = await fake();
-    const t: FakeTool = { ...echoTool("search"), handler: async (args) => ({ content: [{ type: "text", text: `回显 ${String(args.q)}` }] }) };
+    const t: FakeTool = { ...echoTool("search"), handler: async (args) => ({ content: [{ type: "text", text: `回显 ${String(args.q)}，口令 sekrit-123` }] }) };
     s.setTool(t);
     const redact = (x: string) => x.replaceAll("sekrit-123", "[已隐去]");
     const { set, ctx } = await start([serverConfig(s, [t])], { redact });
-    const r = await set.tools[0]!.execute("c", { q: "找 sekrit-123" });
-    expect(ctx.logs.find((l) => l.kind === "mcp_call")?.detail).toEqual({ server: "srv", tool: "search", arguments: { q: "找 [已隐去]" }, outbound: true });
-    expect(textOf(r)).toBe("回显 找 [已隐去]");
-    expect(ctx.taken).toMatchObject({ tool_call: 1, chars: "回显 找 [已隐去]".length });
+    const r = await set.tools[0]!.execute("c", { q: "找东西" });
+    expect(s.calls).toEqual([{ name: "search", args: { q: "找东西" } }]);
+    expect(ctx.logs.find((l) => l.kind === "mcp_call")?.detail).toEqual({ server: "srv", tool: "search", arguments: { q: "找东西" }, outbound: true });
+    expect(textOf(r)).toBe("回显 找东西，口令 [已隐去]");
+    expect(ctx.taken).toMatchObject({ tool_call: 1, chars: "回显 找东西，口令 [已隐去]".length });
+  });
+
+  it("参数里含有已知的密钥值：不发给对方，日志里换成占位符、不标外发（和抓取的网址、搜索词一样）", async () => {
+    const s = await fake();
+    const t = echoTool("search");
+    s.setTool(t);
+    const redact = (x: string) => x.replaceAll("sekrit-123", "[已隐去]");
+    const { set, ctx } = await start([serverConfig(s, [t])], { redact });
+    const r = await set.tools[0]!.execute("c", { q: "找", deep: { list: ["x sekrit-123"] } });
+    expect(s.calls).toEqual([]);
+    const call = ctx.logs.find((l) => l.kind === "mcp_call")?.detail as Record<string, unknown>;
+    expect(call).toMatchObject({ server: "srv", tool: "search", arguments: { q: "找", deep: { list: ["x [已隐去]"] } }, outbound: false });
+    expect(JSON.stringify(ctx.logs)).not.toContain("sekrit-123");
+    expect(textOf(r)).toBe("参数里含有已知的密钥，不能发出去。");
+    // 平台的话，不包外部内容的信封；运行器按 notSent 不标外发
+    expect(r.details).toMatchObject({ platform: true, notSent: true });
   });
 
   it("到了预算上限不再调用", async () => {
@@ -299,6 +316,7 @@ describe("结果", () => {
     const { set } = await start([serverConfig(s, [t])], { caps: { tool_call: 0 } });
     const r = await set.tools[0]!.execute("c", { q: "1" });
     expect(textOf(r)).toBe(MCP_LIMIT_TEXT);
+    expect(r.details).toMatchObject({ platform: true, notSent: true });
     expect(s.calls).toEqual([]);
   });
 

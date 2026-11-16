@@ -26,7 +26,7 @@ import { buildInfoQuestion, buildInfoSystemPrompt, finalNotice } from "./prompt.
 import type { InfoToolContext, InfoToolSet } from "./provider.ts";
 import { fitInfoResult, renderInfoResultText } from "./result.ts";
 import { enabledSources, type SearchSource } from "./search/index.ts";
-import { isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
+import { isNotSent, isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
 import { webToolProvider } from "./web/provider.ts";
 import type { HtmlConversion } from "./html.ts";
 import { HTML_WORKER_SLOTS, runWorkerJob } from "./worker-run.ts";
@@ -176,6 +176,8 @@ class InfoRun {
   private handles: unknown[] = [];
   private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
   private readonly starts = new Map<string, { name: string; args: unknown }>();
+  /** 过了 beforeToolCall、真的交给工具执行的调用。没过的（参数不对、到上限、任务已结束）什么都没发出去，日志不标外发。 */
+  private readonly admitted = new Set<string>();
   /** 远程 MCP 服务上勾选的工具变了的（按服务编号，以最后一次为准），进 info.run 结果的 mcpChanged。 */
   private readonly mcpChanges = new Map<string, InfoMcpChange>();
   private offOuter: (() => void) | null = null;
@@ -447,6 +449,7 @@ class InfoRun {
     if (c.toolCall.name === "submit_result") return undefined;
     if (this.stopInfo) return { block: true, reason: "任务已经结束。" };
     if (!this.budget.admitToolCall()) return { block: true, reason: LIMIT_TEXT };
+    this.admitted.add(c.toolCall.id);
     return undefined;
   }
 
@@ -462,9 +465,12 @@ class InfoRun {
     return { content: [{ type: "text", text: wrapToolContent(this.nonce, "external", "tool_result", { tool: name }, this.redact(text)) }] };
   }
 
-  private logTool(toolCallId: string, name: string, result: { content?: { type: string; text?: string }[] } | undefined, isError: boolean, durationMs: number): void {
+  private logTool(toolCallId: string, name: string, result: { content?: { type: string; text?: string }[]; details?: unknown } | undefined, isError: boolean, durationMs: number): void {
     const start = this.starts.get(toolCallId);
     this.starts.delete(toolCallId);
+    const admitted = this.admitted.delete(toolCallId);
+    // 外发：联网的工具、真的执行了、工具没说"什么都没发出去"（NOT_SENT）。拿不准时算外发。
+    const outbound = OUTBOUND(name) && admitted && !isNotSent(result?.details);
     const args = start?.args ?? null;
     const text = contentText(result?.content);
     const params =
@@ -476,7 +482,7 @@ class InfoRun {
       params,
       resultChars: text.length,
       durationMs: Math.round(durationMs),
-      outbound: OUTBOUND(name),
+      outbound,
       error: isError ? this.redact(text).slice(0, 1000) : null,
     });
   }

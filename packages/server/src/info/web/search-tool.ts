@@ -4,7 +4,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { InfoToolContext } from "../provider.ts";
 import { SearchError, type SearchSource } from "../search/index.ts";
-import { platformResult, textResult } from "../tool-results.ts";
+import { NOT_SENT, platformResult, textResult } from "../tool-results.ts";
 
 export const QUERY_MAX_CHARS = 400;
 
@@ -27,11 +27,11 @@ export function webSearchTool(ctx: InfoToolContext, sources: readonly SearchSour
     async execute(_id: string, params: { query: string; sourceId?: string; count?: number }, signal?: AbortSignal) {
       const sig = signal ? AbortSignal.any([signal, ctx.signal]) : ctx.signal;
       const query = String(params.query ?? "").trim();
-      if (!query) return platformResult("搜索词不能为空。", true);
-      if (query.length > QUERY_MAX_CHARS) return platformResult(`搜索词太长（最多 ${QUERY_MAX_CHARS} 字）。`, true);
-      if (ctx.redact(query) !== query) return platformResult("搜索词里含有已知的密钥，不能发出去。", true);
+      if (!query) return platformResult("搜索词不能为空。", true, NOT_SENT);
+      if (query.length > QUERY_MAX_CHARS) return platformResult(`搜索词太长（最多 ${QUERY_MAX_CHARS} 字）。`, true, NOT_SENT);
+      if (ctx.redact(query) !== query) return platformResult("搜索词里含有已知的密钥，不能发出去。", true, NOT_SENT);
       const source = params.sourceId ? sources.find((s) => s.id === params.sourceId) : sources[0];
-      if (!source) return platformResult(`没有这个搜索来源：${params.sourceId}。可用的有：${ids.join("、")}`, true);
+      if (!source) return platformResult(`没有这个搜索来源：${params.sourceId}。可用的有：${ids.join("、")}`, true, NOT_SENT);
       const count = Math.min(20, Math.max(1, Math.floor(params.count ?? 8)));
       let outcome;
       try {
