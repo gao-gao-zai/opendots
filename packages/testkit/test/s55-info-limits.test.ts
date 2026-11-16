@@ -6,12 +6,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, hit, htmlPage, type InfoStep, type TurnScript } from "../src/index.ts";
-import { call, heldStep, infoRunEffects, pair, toolExchanges } from "./helpers/g4-info.ts";
+import { call, heldStep, infoRunEffects, pair, releaseAllHeld, toolExchanges } from "./helpers/g4-info.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
 let s: Scenario | null = null;
 afterEach(async () => {
+  releaseAllHeld();
   await s?.close();
   s = null;
 });
@@ -273,17 +274,21 @@ describe("场景 55：并发和排队", () => {
     held[0]!.release();
     await sc.waitFor("第 4 个开始", () => statusOf(ids[3]!) === "running");
     expect(statusOf(ids[0]!)).toBe("completed");
-    expect([...ids.map(statusOf), statusOf(other.infoTaskId)].filter((x) => x === "running")).toHaveLength(3);
+    const runningInfo = () => [...ids, other.infoTaskId].filter((id) => statusOf(id) === "running");
+    expect(runningInfo()).toHaveLength(3);
 
-    // 都放掉：全部跑完。Codex 那边不受影响：乙还在排队，甲结束后乙才开始。
-    for (const h of [...held, lineHeld]) h.release();
-    await sc.settle();
-    expect([...ids, other.infoTaskId].map(statusOf).every((x) => x === "completed")).toBe(true);
+    // Codex 那边也不受信息搜集影响：3 个信息搜集还在跑的时候，甲结束，乙照样拿到名额开始（信息搜集不占 Codex 的名额）。
     expect(sc.get("agents", agentB).status).toBe("queued");
     const sess = sc.codex.session(agentA)!;
     await sess.submitReport({ status: "done", summary: "做完了" });
     sess.endTurn("completed");
-    await sc.until("乙开始", () => sc.get("agents", agentB).status === "running");
+    await sc.waitFor("乙开始", () => sc.get("agents", agentB).status === "running");
+    expect(runningInfo()).toHaveLength(3);
+
+    // 都放掉：全部跑完。
+    for (const h of [...held, lineHeld]) h.release();
+    await sc.settle();
+    expect([...ids, other.infoTaskId].map(statusOf).every((x) => x === "completed")).toBe(true);
   });
 
   it("场景 55：你在网页上停止 queued 的任务（当场停下）和 running 的任务（停下执行，结果按停止处理）；Dot 都收到 info_failed（reason=stopped）", async () => {

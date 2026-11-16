@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 53～56、62（信息搜集：联网、本地、上限、SSRF、远程 MCP）共用的便利方法：
 // HTTP 调用和配对、停在半路的模型回复、工具调用和结果配对、找含某个字符串的文件和数据库行、info.run 的动作记录、
-// 把 CONNECT 映射到本机服务器的假代理。都不联网：服务器只听 127.0.0.1。
+// 把 CONNECT 映射到本机服务器的假代理、解压不完的压缩流。都不联网：服务器只听 127.0.0.1。
+import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
+import { createGzip } from "node:zlib";
 import { getCurrentTools, getInitialSystemMessage, getSystemMessageText, type AssistantMessage, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, textOf, type InfoStep, type Scenario } from "../../src/index.ts";
 
@@ -66,14 +68,29 @@ export function heldStep(): HeldStep {
   let reach!: (ctx: TranscriptContext) => void;
   const answer = new Promise<AssistantMessage>((r) => (give = r));
   const reached = new Promise<TranscriptContext>((r) => (reach = r));
-  return {
+  const held: HeldStep = {
     step: (ctx) => {
       reach(ctx);
       return answer;
     },
     reached,
-    release: (msg = fauxAssistantMessage("先到这里。")) => give(msg),
+    release: (msg = fauxAssistantMessage("先到这里。")) => {
+      unreleased.delete(held);
+      give(msg);
+    },
   };
+  unreleased.add(held);
+  return held;
+}
+
+const unreleased = new Set<HeldStep>();
+
+/**
+ * 放掉所有还挂着的模型回复。每个用 heldStep 的文件在 afterEach 里、close 之前调：断言半路失败时挂着的回复没人放，
+ * 平台关闭时要等信息搜集的运行器收尾（每个任务真实地等 5 秒），场景关得很慢，还可能超过钩子的时限、留下临时目录。
+ */
+export function releaseAllHeld(): void {
+  for (const h of unreleased) h.release(); // 遍历 Set 时删掉当前项是安全的
 }
 
 // ---------- 工具调用和结果配对 ----------
@@ -212,4 +229,88 @@ export async function startMappingProxy(map: Record<string, number>): Promise<Ma
 /** 平台自己的环境变量（和外壳默认的一样只给最少的几个），加上代理。 */
 export function proxyHostEnv(proxyUrl: string): Record<string, string> {
   return { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", LANG: "C.UTF-8", HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl };
+}
+
+// ---------- 解压不完的压缩流（场景 56 的压缩炸弹） ----------
+
+export interface EndlessGzip {
+  port: number;
+  /** 收到的请求数。 */
+  readonly requests: number;
+  /** 写进压缩流的解压后字节数（每次 1 MB）。 */
+  readonly plainBytesWritten: number;
+  /** 全部写完了（没被客户端提前断开）。 */
+  readonly finished: boolean;
+  /** 客户端在写完之前就断开了连接。 */
+  readonly clientClosed: Promise<void>;
+  close(): Promise<void>;
+}
+
+/**
+ * 一个只听 127.0.0.1 的服务器：回 `Content-Encoding: gzip` 的纯文本，解压后是 totalMb MB 的随机字母数字（base64），
+ * 按 1 MB 一块边压边发（每块之后 flush），客户端断开就停。内容几乎压不小，所以发送受 TCP 背压牵制：
+ * 平台按解压后的字节计数、到 fetchMaxBytes 就中止的话，服务器远没写完就看到连接断开；读完再截断的话会写到结尾。
+ * （高压缩比的那一面由场景里 20 MB 的静态压缩炸弹测：压缩后远小于上限，解压后远超过上限。）
+ */
+export async function startEndlessGzip(totalMb = 64): Promise<EndlessGzip> {
+  const sockets = new Set<Socket>();
+  const block = Buffer.from(randomBytes(768 * 1024).toString("base64"));
+  let requests = 0;
+  let plain = 0;
+  let finished = false;
+  let markClosed!: () => void;
+  const clientClosed = new Promise<void>((r) => (markClosed = r));
+  const server = createServer((_req, res) => {
+    requests++;
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-encoding": "gzip" });
+    const gz = createGzip();
+    gz.pipe(res);
+    let stopped = false;
+    res.on("close", () => {
+      if (!finished) markClosed();
+      stopped = true;
+      gz.destroy();
+    });
+    let left = totalMb;
+    const pump = (): void => {
+      while (!stopped && left > 0) {
+        left--;
+        plain += block.length;
+        const more = gz.write(block);
+        gz.flush();
+        if (!more) {
+          gz.once("drain", pump);
+          return;
+        }
+      }
+      if (!stopped && left === 0) {
+        finished = true;
+        gz.end();
+      }
+    };
+    pump();
+  });
+  server.on("connection", (s: Socket) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    port: (server.address() as AddressInfo).port,
+    get requests() {
+      return requests;
+    },
+    get plainBytesWritten() {
+      return plain;
+    },
+    get finished() {
+      return finished;
+    },
+    clientClosed,
+    close: () =>
+      new Promise<void>((r) => {
+        for (const s of sockets) s.destroy();
+        server.close(() => r());
+      }),
+  };
 }

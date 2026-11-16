@@ -13,13 +13,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, hit, htmlPage, infoToolNames, makeRepo } from "../src/index.ts";
-import { call, heldStep, pair, systemPromptOf, toolExchanges } from "./helpers/g4-info.ts";
+import { call, heldStep, pair, releaseAllHeld, systemPromptOf, toolExchanges } from "./helpers/g4-info.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
 let s: Scenario | null = null;
 const scratch: string[] = [];
 afterEach(async () => {
+  releaseAllHeld();
   await s?.close();
   s = null;
   for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -165,6 +166,20 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(dflt.results[0]).toContain("是 OpenDots 的数据目录，不读");
     // 被拒的读取记进日志（local_denied）。
     expect(sc.info.log(both.id).filter((e) => e.tool === "local_denied").length).toBe(3);
+
+    // 只能选自己绑定的项目里的工作区：别的项目（不归小点管）的项目目录选不了，任务没建起来。
+    const otherProj = tempDir("opendots-s54-other-");
+    writeFileSync(join(otherProj, "README.md"), "别的项目的说明。\n");
+    const p2 = (await sc.run("user", { type: "project.create", payload: { name: "other", rootPath: otherProj } })) as { projectId: string };
+    await sc.settle();
+    const otherWs = sc.one("workspaces", { projectId: p2.projectId, kind: "project_root" });
+    const before = sc.info.tasks().length;
+    const foreign = await sc.try("dot", {
+      type: "info.start",
+      payload: { dotId: sc.dotId, mode: "local", question: "读别的项目", workspaceIds: [otherWs.id], paths: [], workOrderId: null, dedupeKey: null },
+    });
+    expect(foreign).toMatchObject({ status: "rejected", code: "forbidden", message: `工作区 ${otherWs.id} 不属于你绑定的项目` });
+    expect(sc.info.tasks()).toHaveLength(before);
   });
 
   it("场景 54：.env、.git/config、.bash_history、主密钥、..、指向外面的符号链接、硬链接到外面的文件、FIFO 都被拒；打开 FIFO 不卡住；私钥换成占位符", async () => {
@@ -184,8 +199,11 @@ describe("场景 54：信息搜集（本地）", () => {
       { tool: "grep", args: { pattern: "秘密" } },
       read("config/deploy.txt"),
       { tool: "grep", args: { pattern: "AAAA" } },
+      // 主密钥（不在默认位置时拒绝的是文件本身）：所在的目录能列，主密钥文件标"不可读"。
+      { tool: "list_dir", args: { path: "keys" } },
+      { tool: "list_dir", args: { path: "." } },
     ]);
-    const [env, gitConfig, history, masterKey, up, upInside, symlink, hard, fifo, listing, grepOutside, deploy, grepKey] = r.results;
+    const [env, gitConfig, history, masterKey, up, upInside, symlink, hard, fifo, listing, grepOutside, deploy, grepKey, keysDir, rootListing] = r.results;
     expect(env).toContain("按名字拒绝读取（.env：可能有密钥或凭据）");
     expect(gitConfig).toContain("按名字拒绝读取（.git：可能有密钥或凭据）");
     expect(history).toContain("按名字拒绝读取（.bash_history：可能有密钥或凭据）");
@@ -195,8 +213,15 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(symlink).toContain("outside-link.txt 是符号链接，指向可读范围以外");
     expect(hard).toContain("是硬链接（同一个文件还有别的名字），不读");
     expect(fifo).toContain("不是普通文件（命名管道），不读");
-    // 列目录照常（FIFO、链接只列名字）；grep 不进链接、不读硬链接和 FIFO，外面的内容一个字都没读到。
+    expect(keysDir).toMatch(/master\.key +（不可读）/);
+    // 列目录照常，被拒的名字照样列出、标"不可读"（4.3 第 3 条）：FIFO、硬链接、指向外面的链接只列名字；
+    // grep 不进链接、不读硬链接和 FIFO，外面的内容一个字都没读到。
     expect(listing).toContain("guide.md");
+    expect(listing).toMatch(/hard\.txt +\d+ 字节（硬链接，不可读）/);
+    expect(listing).toMatch(/pipe +（命名管道，不可读）/);
+    expect(listing).toMatch(/outside-link\.txt +（符号链接，指向可读范围以外，不可读）/);
+    expect(rootListing).toMatch(/\.env +（不可读）/);
+    expect(rootListing).toMatch(/\.bash_history +（不可读）/);
     expect(grepOutside).toContain("0 条");
     // 私钥换成占位符：块里的内容不出来，grep 也不返回私钥里的行。
     expect(deploy).toContain("部署说明");
@@ -333,7 +358,9 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(t.status).toBe("failed");
     expect(t.failure?.kind).toBe("other");
     expect(t.failure?.message).toContain("读取范围不对");
-    expect(t.failure?.message).toContain(w.id);
+    // 原因是开始时重新核对出来的：这个工作区已经不是 ready（不只是"目录不在了"）。
+    expect(t.failure?.message).toContain(`工作区 ${w.id}`);
+    expect(t.failure?.message).toMatch(/不是 ready[^\n]*removed|removed[^\n]*不是 ready/);
     // 没有去读，也没有请求模型。
     expect(sc.info.model.requestsOf(local.infoTaskId)).toHaveLength(0);
     const f = sc.find("deliveries", { dotId: sc.dotId, kind: "info_failed" }).filter((d) => d.attrs.info === local.infoTaskId);
