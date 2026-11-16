@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A 块：一键撤销（m3-spec 3.6）。撤销是写一次新的写入，把内容恢复成被撤销那次之前的样子；只许你发，带 baseRev。
+import { MEMORY_REASON_MAX } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { localMinute } from "../src/agent-memory/index-text.ts";
 import { deliveriesOf } from "./m2-a-helpers.ts";
@@ -23,13 +24,13 @@ describe("撤销每一种写入（3.6）", () => {
     expect(deliveriesOf(s, spec, "memory_changed").map((x) => x.text)).toEqual([`用户删除了你的记忆 ${c.memoryId}「甲」。需要时用 memory_view 查看最新内容。`]);
   });
 
-  it("撤销 update：恢复成 prevWriteId 那次的内容（op=update）；你写的理由优先", () => {
+  it("撤销 update：恢复成 prevWriteId 那次的内容（op=update）；你写的说明接在'撤销 <写入编号>（<时间>）'后面", () => {
     const { s, spec } = setupA();
     const c = dotCreate(s, spec, "甲", { origin: "external" });
     const u = ok<MemResult>(asDot(s, spec, { type: "memory.update", payload: { memoryId: c.memoryId, title: "甲改", body: "改过的", origin: "self", reason: "改", by: "dot" } }));
     const r = ok<MemResult>(revert(s, u.writeId, 2, "Dot 改错了"));
     expect(s.get("memories", c.memoryId)).toMatchObject({ rev: 3, status: "live", title: "甲", body: "甲的正文", origin: "external" });
-    expect(s.get("memoryWrites", r.writeId)).toMatchObject({ op: "update", revertOf: u.writeId, prevWriteId: u.writeId, reason: "Dot 改错了", after: { title: "甲", body: "甲的正文" } });
+    expect(s.get("memoryWrites", r.writeId)).toMatchObject({ op: "update", revertOf: u.writeId, prevWriteId: u.writeId, reason: `撤销 ${u.writeId}（${localMinute(s.get("memoryWrites", u.writeId).at)}）：Dot 改错了`, after: { title: "甲", body: "甲的正文" } });
     expect(deliveriesOf(s, spec, "memory_changed")[0]!.text).toContain("用户修改了你的记忆");
   });
 
@@ -143,6 +144,46 @@ describe("撤销的拒绝（3.6）：都不产生写入", () => {
     expect(revert(s, "mwr_00000000-0000-7000-8000-999999999999", 1)).toMatchObject({ ok: false, code: "not_found" });
     expect(revert(s, c.writeId, 1, "一\n二")).toMatchObject({ ok: false, code: "bad_request" });
     expect(s.try("runtime", { type: "memory.revert", payload: { writeId: c.writeId, baseRev: 1 } })).toMatchObject({ ok: false, code: "forbidden" });
+  });
+
+  it("说明太长：截短接在后面，合起来不超过理由的上限，撤销标记保留", () => {
+    const { s, spec } = setupA();
+    const c = dotCreate(s, spec, "甲");
+    const r = ok<MemResult>(revert(s, c.writeId, 1, "长".repeat(MEMORY_REASON_MAX)));
+    const reason = s.get("memoryWrites", r.writeId).reason;
+    const head = `撤销 ${c.writeId}（${localMinute(s.get("memoryWrites", c.writeId).at)}）：`;
+    expect(reason.startsWith(head)).toBe(true);
+    expect(reason.endsWith("长…")).toBe(true);
+    expect(reason.length).toBe(MEMORY_REASON_MAX);
+    // 只有空白的说明当没填。
+    const c2 = dotCreate(s, spec, "乙");
+    const r2 = ok<MemResult>(revert(s, c2.writeId, 1, "   "));
+    expect(s.get("memoryWrites", r2.writeId).reason).toBe(`撤销 ${c2.writeId}（${localMinute(s.get("memoryWrites", c2.writeId).at)}）`);
+  });
+
+  it("调小 entryMaxChars 后：撤销旧长记忆的改名、撤销它的删除照样接受（恢复的是写入时核对过的内容，8.6）", () => {
+    const { s, spec } = setupA();
+    const c = dotCreate(s, spec, "甲", { body: "长".repeat(3000) });
+    const u = ok<MemResult>(asDot(s, spec, { type: "memory.update", payload: { memoryId: c.memoryId, title: "甲二", reason: "改名", by: "dot" } }));
+    s.run("user", { type: "settings.update", payload: { patch: { memory: { entryMaxChars: 1000 } } } });
+    // 往前改名照样能改，撤销改名也一样。
+    ok(asDot(s, spec, { type: "memory.update", payload: { memoryId: c.memoryId, title: "甲三", reason: "改名", by: "dot" } }));
+    const back = ok<MemResult>(asDot(s, spec, { type: "memory.update", payload: { memoryId: c.memoryId, title: "甲二", reason: "改回", by: "dot" } }));
+    expect(back.rev).toBe(4);
+    ok(revert(s, u.writeId, 4));
+    expect(s.get("memories", c.memoryId)).toMatchObject({ title: "甲", body: "长".repeat(3000), rev: 5 });
+    const del = ok<MemResult>(asDot(s, spec, { type: "memory.delete", payload: { memoryId: c.memoryId, reason: "删", by: "dot" } }));
+    expect(ok<MemResult>(revert(s, del.writeId, 6))).toMatchObject({ status: "live", rev: 7 });
+    expect(s.get("memories", c.memoryId).body).toHaveLength(3000);
+  });
+
+  it("调小 profileMaxChars 后：撤销总 Dot 的改动、恢复出较长的上一版照样接受", () => {
+    const { s, chief } = setupA();
+    ok(s.try("user", { type: "user_profile.update", payload: { body: "长".repeat(100), baseRev: 0, by: "user" } }));
+    const w = ok<{ writeId: string }>(asDot(s, chief, { type: "user_profile.update", payload: { body: "短", reason: "精简", by: "dot" } }));
+    s.run("user", { type: "settings.update", payload: { patch: { memory: { profileMaxChars: 10 } } } });
+    expect(ok<{ rev: number }>(revert(s, w.writeId, 2)).rev).toBe(3);
+    expect(s.get("userProfile", "profile").body).toBe("长".repeat(100));
   });
 
   it("你撤销你自己新建的也可以；撤销产生的写入照样排 memory.commit", () => {

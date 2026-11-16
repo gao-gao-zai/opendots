@@ -105,9 +105,9 @@ export function wrapToolContent(nonce: string, source: "external" | "agent" | "d
   return `${renderItem(nonce, source, kind, attrs, text)}\n<<od:${nonce}:end>>`;
 }
 
-/** 一批里只有平台通知时，可以用 system 角色（3.4）。 */
+/** 一批里只有平台通知（含记忆被你改了的通知 memory_changed，m3-spec 6.3）时，可以用 system 角色（3.4）。 */
 export function batchIsPlatformOnly(deliveries: readonly Delivery[]): boolean {
-  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && d.kind === "platform_notice");
+  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && (d.kind === "platform_notice" || d.kind === "memory_changed"));
 }
 
 /** 生成 8 位的信封标记。随机字节由调用方给（core 里不用随机数）。 */

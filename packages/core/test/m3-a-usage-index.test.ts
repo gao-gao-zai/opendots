@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A 块：使用次数（m3-spec 4.6）、记忆索引（4.4）、档案那一节（4.5）、triggerOf（7.6）、仓库提交结果（3.3、8.2）。
+// A 块：使用次数（m3-spec 4.6）、记忆索引（4.4）、档案那一节（4.5）、triggerOf（7.6）。仓库提交结果归 B 块。
 import { DEFAULT_SETTINGS, type Memory, type Settings } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { buildMemoryIndex, formatMemoryLine, localDay, localMinute } from "../src/agent-memory/index-text.ts";
@@ -230,39 +230,5 @@ describe("triggerOf（7.6）：只认你发的消息、你的回答、你对 Age
     // kind 只是前缀相同的不算。
     expect(triggerAfter([["user", "user_message_old"]])).toBe("other");
     expect(triggerAfter([["dot", "user_message"]])).toBe("other");
-  });
-});
-
-describe("memory.commit、memory.repo.rebuild 的结果（3.3、8.2）", () => {
-  it("成功：committedRev、headOid 写回，清掉 lastError；失败：记 lastError，版本不动；取消：不改", () => {
-    const { s, spec } = setupA();
-    dotCreate(s, spec, "甲");
-    dotCreate(s, spec, "乙");
-    const e1 = pendingCommits(s, spec)[0]!;
-    s.fail(e1, "磁盘满了", { failureKind: "other", message: "ENOSPC：磁盘满了" });
-    expect(s.get("memoryRepos", spec)).toMatchObject({ headRev: 2, committedRev: 0, headOid: null, lastError: "ENOSPC：磁盘满了" });
-    dotCreate(s, spec, "丙");
-    const e2 = pendingCommits(s, spec)[0]!;
-    s.succeed(e2, { committedRev: 3, headOid: "abc123" });
-    expect(s.get("memoryRepos", spec)).toMatchObject({ headRev: 3, committedRev: 3, headOid: "abc123", lastError: null });
-
-    s.state.effectRows.set("eff_rebuild", { ...e2, effectId: "eff_rebuild", status: "pending", body: { type: "memory.repo.rebuild", payload: { scope: spec } } });
-    s.succeed(s.state.effectRows.get("eff_rebuild")!, { committedRev: 3, headOid: "def456" });
-    expect(s.get("memoryRepos", spec)).toMatchObject({ committedRev: 3, headOid: "def456" });
-
-    s.state.effectRows.set("eff_cancel", { ...e2, effectId: "eff_cancel", status: "pending" });
-    s.state.setEffectStatus("eff_cancel", "running", s.now);
-    s.run("executor", { type: "effect.result", payload: { effectId: "eff_cancel", effectType: "memory.commit", outcome: "cancelled", result: null, error: "停了" } }, "cmd:eff:eff_cancel");
-    expect(s.get("memoryRepos", spec)).toMatchObject({ committedRev: 3, headOid: "def456", lastError: null });
-  });
-
-  it("仓库不存在：只记一笔，不建仓库", () => {
-    const { s, spec } = setupA();
-    dotCreate(s, spec, "甲");
-    const e = pendingCommits(s, spec)[0]!;
-    s.state.effectRows.set("eff_x", { ...e, effectId: "eff_x", body: { type: "memory.commit", payload: { scope: "dot_nope" } } });
-    const r = s.succeed(s.state.effectRows.get("eff_x")!, { committedRev: 1, headOid: "a" });
-    expect(s.state.get("memoryRepos", "dot_nope")).toBeNull();
-    expect(r.events.find((x) => x.type === "effect.settled")).toMatchObject({ payload: { note: "没有记忆仓库 dot_nope" } });
   });
 });

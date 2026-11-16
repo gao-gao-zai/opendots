@@ -144,6 +144,35 @@ describe("确认档案（5.3）", () => {
   });
 });
 
+describe("总 Dot 自己改档案时它手上的旧档案投递（6.3）", () => {
+  it("你改了（第 1 版）、总 Dot 还没收到就又改（第 2 版）：总 Dot 那组第 1 版作废、不给它新的；专业 Dot 换成第 2 版", () => {
+    const { s, spec, chief } = setupA();
+    ok(userSave(s, "v1 by user", 0));
+    s.advance(1000);
+    ok(asDot(s, chief, { type: "user_profile.update", payload: { body: "v2 by chief", reason: "补充", by: "dot", baseRev: 1 } }));
+    const chiefDls = profileDeliveries(s, chief);
+    expect(chiefDls.map((x) => [x.attrs.profile_rev, x.kind, x.status])).toEqual([
+      ["1", "platform_notice", "dropped"],
+      ["1", "user_profile", "dropped"],
+    ]);
+    expect(chiefDls[0]!.droppedReason).toBe("已有更新的用户档案（第 2 版）");
+    expect(profileDeliveries(s, spec).map((x) => [x.attrs.profile_rev, x.status])).toEqual([
+      ["1", "dropped"],
+      ["1", "dropped"],
+      ["2", "held"],
+      ["2", "held"],
+    ]);
+  });
+
+  it("已经送出去的旧档案投递不动", () => {
+    const { s, chief } = setupA();
+    ok(userSave(s, "v1", 0));
+    appendBatch(s, chief, profileDeliveries(s, chief));
+    ok(asDot(s, chief, { type: "user_profile.update", payload: { body: "v2", reason: "补充", by: "dot" } }));
+    expect(profileDeliveries(s, chief).map((x) => x.status)).toEqual(["delivered", "delivered"]);
+  });
+});
+
 describe("你改档案的冲突和上限", () => {
   it("要带 baseRev；过期返回 conflict；上限按设置", () => {
     const { s } = setupA();

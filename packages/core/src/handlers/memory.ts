@@ -5,6 +5,7 @@
 // → 改 MemoryRepo → 排 memory.commit（同一个仓库已有还没开始的就不再排）。文件和 git 随后由执行器按 MemoryWrite 写出。
 // 你改了某个 Dot 的记忆：给它一条 held 的 memory_changed；档案改了：给每个 Dot 两条 held 的投递，旧的作废（6.3）。
 import {
+  MEMORY_REASON_MAX,
   MEMORY_USAGE_MAX_PER_TURN,
   PROFILE_SCOPE,
   emptyUserProfile,
@@ -119,10 +120,9 @@ function checkEntryCount(d: Draft, dotId: string): void {
   if (n >= max) reject("limit_exceeded", `记忆已经有 ${n} 条，到了上限（设置里的上限 ${max} 条），先删掉或合并不用的`);
 }
 
-/** 正文和标题按设置、同名核对（新建、修改、撤销出来的内容都要过）。 */
-function checkContent(d: Draft, dotId: string, c: MemoryContent, exceptId: string | null, dupHint: string): void {
-  checkBodyLength(c.body, "正文", d.settings().memory.entryMaxChars);
-  const dup = sameTitle(liveMemories(d, dotId), c.title, exceptId);
+/** 同名核对（新建、修改、撤销出来的内容都要过）：同一个 Dot 的 live 记忆里不能有同名的。 */
+function checkTitleFree(d: Draft, dotId: string, title: string, exceptId: string | null, dupHint: string): void {
+  const dup = sameTitle(liveMemories(d, dotId), title, exceptId);
   if (dup) reject("invalid_state", `已有同名的记忆 ${dup.id}，${dupHint}`);
 }
 
@@ -262,8 +262,10 @@ function writeProfile(d: Draft, cmd: Command, w: Writer, x: { body: string; reas
   d.result = { rev: profile.rev, writeId };
   if (x.confirm) return profile;
   for (const dot of d.find("dots", {}, { orderBy: "createdAt" })) {
-    if (w.dot && dot.id === w.dot.id) continue;
-    deliverProfile(d, dot.id, profile);
+    // 总 Dot 自己改的不给它投新的（它刚写过，知道内容），但它手上还没送出去的旧版照样作废：
+    // 否则下一批里还有"第 N-1 版取代系统提示词里那一版"，把它刚改的又盖回去（6.3 只送最新的一版）。
+    if (w.dot && dot.id === w.dot.id) dropOldProfileDeliveries(d, dot.id, profile.rev);
+    else deliverProfile(d, dot.id, profile);
   }
   if (w.dot) {
     notify(d, "user_profile_changed", `总 Dot 改了用户档案：${oneLine(x.reason, 200)}`, `第 ${profile.rev} 版。可以在记忆页的档案历史里查看改了什么、一键撤销。`, {
@@ -276,10 +278,7 @@ function writeProfile(d: Draft, cmd: Command, w: Writer, x: { body: string; reas
 /** 给一个 Dot 投新档案（6.3）：先作废它还没送出去的旧档案投递，再投"平台的一句话 + 新档案全文"两条 held 的。 */
 function deliverProfile(d: Draft, dotId: string, profile: UserProfile): void {
   const rev = String(profile.rev);
-  for (const old of d.find("deliveries", { dotId, status: ["held", "pending"], kind: ["user_profile", "platform_notice"] })) {
-    if (old.attrs.profile_rev === undefined) continue;
-    d.put("deliveries", { ...old, status: "dropped", droppedReason: `已有更新的用户档案（第 ${rev} 版）` });
-  }
+  dropOldProfileDeliveries(d, dotId, profile.rev);
   deliver(d, {
     dotId,
     kind: "platform_notice",
@@ -292,10 +291,27 @@ function deliverProfile(d: Draft, dotId: string, profile: UserProfile): void {
   deliver(d, { dotId, kind: "user_profile", source: src.source, text: renderProfile(profile), attrs: { ...src.attrs, profile_rev: rev }, held: true });
 }
 
+/** 作废一个 Dot 还没送出去的旧档案投递（带 profile_rev 的 platform_notice 和 user_profile，6.3）。 */
+function dropOldProfileDeliveries(d: Draft, dotId: string, rev: number): void {
+  for (const old of d.find("deliveries", { dotId, status: ["held", "pending"], kind: ["user_profile", "platform_notice"] })) {
+    if (old.attrs.profile_rev === undefined) continue;
+    d.put("deliveries", { ...old, status: "dropped", droppedReason: `已有更新的用户档案（第 ${rev} 版）` });
+  }
+}
+
 // ---------- 撤销（3.6） ----------
 
-function revertReason(w: Pick<MemoryWrite, "id" | "at">): string {
-  return `撤销 ${w.id}（${localMinute(w.at)}）`;
+/**
+ * 撤销的理由（3.6）：总是"撤销 <写入编号>（<时间>）"，网页和 git 历史靠它认出撤销；你填了说明的接在后面
+ * （"撤销 mwr_…（时间）：说明"），合起来超过理由的上限时把说明截短。
+ */
+function revertReason(target: Pick<MemoryWrite, "id" | "at">, raw: string | undefined): string {
+  const head = `撤销 ${target.id}（${localMinute(target.at)}）`;
+  if ((raw ?? "").trim() === "") return head;
+  const note = checkMemoryReason(raw ?? "");
+  const room = MEMORY_REASON_MAX - head.length - 1;
+  if (room <= 1) return head;
+  return `${head}：${note.length <= room ? note : `${note.slice(0, room - 1)}…`}`;
 }
 
 function revertMemory(d: Draft, cmd: Command, user: Writer, target: MemoryWrite, baseRev: number, reason: string): void {
@@ -314,7 +330,8 @@ function revertMemory(d: Draft, cmd: Command, user: Writer, target: MemoryWrite,
       if (m.status === "deleted") reject("invalid_state", "这条记忆已经删除了，先撤销那次删除");
       const content = previousContent(d, target);
       if (sameContent(content, contentOf(m))) reject("bad_request", "撤销后的内容和现在一样，不用撤销");
-      checkContent(d, m.dotId, content, m.id, dupHint);
+      // 不按现在的 entryMaxChars 核对：恢复的是写入时已经核对过的内容，调小上限不追溯已有的（8.6），撤销也不例外。
+      checkTitleFree(d, m.dotId, content.title, m.id, dupHint);
       writeMemory(d, cmd, user, { ...base, op: "update", content });
       return;
     }
@@ -322,7 +339,7 @@ function revertMemory(d: Draft, cmd: Command, user: Writer, target: MemoryWrite,
       if (m.status !== "deleted") reject("invalid_state", "这条记忆现在没有删除，不用撤销那次删除");
       // 恢复成删除前的内容：那次删除之前的写入（后来又删过一次、中间改过的，以被撤销的那次为准）。
       const content = previousContent(d, target);
-      checkContent(d, m.dotId, content, m.id, dupHint);
+      checkTitleFree(d, m.dotId, content.title, m.id, dupHint);
       checkEntryCount(d, m.dotId);
       writeMemory(d, cmd, user, { ...base, op: "restore", content });
       return;
@@ -350,7 +367,7 @@ function revertProfile(d: Draft, cmd: Command, user: Writer, target: MemoryWrite
   }
   const body = prev?.after?.body ?? "";
   if (body === cur.body) reject("bad_request", "撤销后的档案和现在一样，不用撤销");
-  checkBodyLength(body, "用户档案", d.settings().memory.profileMaxChars);
+  // 不按现在的 profileMaxChars 核对：恢复的是写入时已经核对过的一版（和记忆的撤销一样）。
   writeProfile(d, cmd, user, { body, reason, confirm: false, revertOf: target.id });
 }
 
@@ -371,7 +388,8 @@ export const memoryHandlers: H = {
       originRef: checkOriginRef(p.originRef),
     };
     const reason = reasonOf(w, p.reason, USER_EDIT_REASON);
-    checkContent(d, dot.id, content, null, w.by === "dot" ? "用 memory_update 修改它" : "改那一条，或者换一个标题");
+    checkBodyLength(content.body, "正文", d.settings().memory.entryMaxChars);
+    checkTitleFree(d, dot.id, content.title, null, w.by === "dot" ? "用 memory_update 修改它" : "改那一条，或者换一个标题");
     checkEntryCount(d, dot.id);
     writeMemory(d, cmd, w, { prev: null, dotId: dot.id, op: "create", content, reason });
   },
@@ -395,8 +413,7 @@ export const memoryHandlers: H = {
     if (sameContent(next, cur)) reject("bad_request", "什么都没改：至少改一个字段");
     // 正文没改的不按现在的上限核对：调小了 entryMaxChars，已有的长记忆照样能改标题（8.6"下次改时要改短"指的是改正文）。
     if (p.body !== undefined) checkBodyLength(next.body, "正文", d.settings().memory.entryMaxChars);
-    const dup = sameTitle(liveMemories(d, m.dotId), next.title, m.id);
-    if (dup) reject("invalid_state", `已有同名的记忆 ${dup.id}，换一个标题`);
+    checkTitleFree(d, m.dotId, next.title, m.id, "换一个标题");
     writeMemory(d, cmd, w, { prev: m, dotId: m.dotId, op: "update", content: next, reason });
   },
 
@@ -416,7 +433,7 @@ export const memoryHandlers: H = {
     const user: Writer = { by: "user", dot: null };
     const target = d.get("memoryWrites", p.writeId);
     if (!target) reject("not_found", `写入 ${p.writeId} 不存在`);
-    const reason = reasonOf(user, p.reason, revertReason(target));
+    const reason = revertReason(target, p.reason);
     if (target.scope === PROFILE_SCOPE) revertProfile(d, cmd, user, target, p.baseRev, reason);
     else revertMemory(d, cmd, user, target, p.baseRev, reason);
   },
