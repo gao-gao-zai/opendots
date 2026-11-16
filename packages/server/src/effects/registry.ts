@@ -25,6 +25,7 @@ import {
   type Git,
 } from "../git/index.ts";
 import { createInfoRunHandler, type InfoEffectDeps } from "../info/index.ts";
+import { MemoryRepoWriter } from "../memory/index.ts";
 import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
 import { coversChecks, pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
@@ -49,6 +50,8 @@ export interface EffectRegistryDeps {
   windowsSandboxSetup?: (signal: AbortSignal) => Promise<EffectResultOf<"codex.windows_sandbox_setup">>;
   /** 信息搜集的运行器（m2-spec 第 4 节，D 块接上）。 */
   info?: InfoEffectDeps;
+  /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
+  memory?: MemoryRepoWriter;
 }
 
 function need<T>(v: T | null | undefined, what: string): T {
@@ -72,6 +75,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
   const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
+  const memory = deps.memory ?? new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
   const sandbox = async (signal: AbortSignal): Promise<SandboxContext> => ({ ...(await deps.sandbox()), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
 
   return {
@@ -80,8 +84,8 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "info.run": createInfoRunHandler(deps.info),
     // 里程碑 3 第 0 步只占位，什么都不做：记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作的执行器归 D 块，它调用的压缩引擎（dot/compaction/，除 summarize-in-prefix.ts）归 C 块（m3-spec 第 11 节）。
     // 占位返回仓库现在已经提交到的版本，结果处理函数也不改任何东西。
-    "memory.commit": async (e) => ({ committedRev: store.get("memoryRepos", e.body.payload.scope)?.committedRev ?? 0, headOid: null }),
-    "memory.repo.rebuild": async (e) => ({ committedRev: store.get("memoryRepos", e.body.payload.scope)?.committedRev ?? 0, headOid: null }),
+    "memory.commit": (e) => memory.commit(e.body.payload.scope), // B 块（m3-spec 3.3）：编号不对是确定性失败，磁盘满、权限照默认策略重试
+    "memory.repo.rebuild": (e) => memory.rebuild(e.body.payload.scope), // B 块（m3-spec 3.7）
     "dot.compact": async () => ({}),
 
     "process.terminate": async (e) => {

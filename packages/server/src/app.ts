@@ -49,7 +49,8 @@ import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
-import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest } from "./secrets/index.ts";
+import { memoryDirProblem, MemoryRepoWriter, rebuildReposAfterPurge } from "./memory/index.ts";
+import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
@@ -464,10 +465,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.info?.retryDelaysMs ? { retryDelaysMs: opts.info.retryDelaysMs } : {}),
     logger: { warn: (m, d) => logger.warn(`[info] ${m}`, d) },
   };
+  // 记忆仓库（m3-spec 3.3）：动作执行器和清除泄露共用一个，按 scope 的锁才管得住两边。
+  const memoryRepos = new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
   const handlers = createEffectHandlers({
     store,
     paths,
     git,
+    memory: memoryRepos,
     processes,
     supervisor,
     dots,
@@ -504,6 +508,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   /** 启动自检（D-112、6.1）：Node、FTS5、git 有一项不满足就不启动。 */
   const selfCheck = async () => {
     const problems = startupProblems({ nodeVersion, fts5: fts5Available(db), trigram: fts5TrigramAvailable(db), git: await checkGit() });
+    // 记忆目录可写（m3-spec 8.8 第 3 条）：记忆的 git 仓库写在这里。
+    const memDir = memoryDirProblem(paths.memoryDir);
+    if (memDir) problems.push(memDir);
     if (problems.length > 0) throw new StartupCheckError(problems);
   };
 
@@ -595,6 +602,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned, firstStart } },
       });
       if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
+      // 上次清除泄露没把记忆仓库重建完就退出了：执行器启动之前先重建完（m3-spec 3.7），失败的留着，下次提交或再清除时接着做。
+      await rebuildReposAfterPurge(db, memoryRepos, new Set()).then(
+        (r) => {
+          if (r.rebuilt > 0) logger.info(`重建了 ${r.rebuilt} 个上次清除泄露时没重建完的记忆仓库`);
+          if (r.failed.length > 0) logger.warn("上次清除泄露时没重建完的记忆仓库，这次还是没重建成", { failed: r.failed });
+        },
+        (e: unknown) => logger.warn("重建上次清除泄露时没重建完的记忆仓库失败", { error: String(e) }),
+      );
+      // 数据目录里有、读模型里没有的记忆仓库目录不动，只记日志（m3-spec 8.8 第 1 条）。
+      try {
+        const orphans = memoryRepos.orphanDirs(new Set(store.find("memoryRepos", {}).map((r) => r.id)));
+        if (orphans.length > 0) logger.warn("记忆目录里有读模型不认识的仓库，没有动它们", { dirs: orphans });
+      } catch (e) {
+        logger.warn("检查记忆目录失败", { error: String(e) });
+      }
       // 私有临时目录的残留（D-170）：检查的全删；Agent 的只留还没归档的。
       await cleanupTmpOnStart(
         paths.tmpDir,
@@ -633,7 +655,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
               await bus.idle();
-              return purgeLeakEverywhere(db, vault, paths, input);
+              return purgeLeakEverywhere(db, vault, paths, input, memoryRepos);
             }),
           purgeSettled: (commandId) => dots.purgeSettled(commandId),
           probeProject: (root) => probeProjectDir(git, root),
@@ -720,10 +742,21 @@ export async function purgeLeakEverywhere(
   vault: Pick<FileSecretVault, "reveal" | "values">,
   paths: Pick<Paths, "outputsDir" | "reportsDir" | "dataDir">,
   input: PurgeLeakRequest,
+  memory?: MemoryRepoWriter,
 ): Promise<PurgeLeakReport> {
-  const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+  // 有要重建的记忆仓库时，在改写数据库的事务里先记到库外（purge-pending）：重建中途失败或进程退出，之后也有人接着做（m3-spec 3.7）。
+  const touched: PurgeTouched = { memoryScopes: new Set(), ...(memory ? { persist: (s: ReadonlySet<string>) => memory.markPurgePending(s) } : {}) };
+  const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input, touched);
   report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
+  // 记忆仓库的 git 历史（m3-spec 3.7）：这次改写过写入记录的仓库，加上之前没重建完的，按脱敏后的写入从 rev 1 起重新提交。
+  // 清除不经过命令，没有地方排动作，所以在这里同步做完、占着那个仓库的锁（memory.commit 等它），再报告完成。
+  // 一个仓库失败不影响其余的；有失败的，整个清除报错（不提交 secret.purge_leak），再清除一次会接着重建。
+  const rebuilt = memory ? await rebuildReposAfterPurge(db, memory, touched.memoryScopes) : null;
   await infoPurgeSettled(paths.dataDir);
+  if (rebuilt && rebuilt.rebuilt > 0) report.rebuiltMemoryRepos = rebuilt.rebuilt;
+  if (rebuilt && rebuilt.failed.length > 0) {
+    throw new Error(`记忆仓库的 git 历史没有清干净（${rebuilt.failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`);
+  }
   return report;
 }
 
