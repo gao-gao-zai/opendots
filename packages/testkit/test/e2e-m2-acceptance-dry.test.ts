@@ -9,6 +9,7 @@ import type { DotMessage, DotSession } from "@opendots/contracts";
 import {
   aggregate,
   batchKinds,
+  costByDot,
   extractDotRequests,
   filesContainingSecret,
   hitRate,
@@ -16,7 +17,7 @@ import {
   statusUpdateCacheProbes,
 } from "../e2e/m2-acceptance/analyze.ts";
 import { runDryAcceptance } from "../e2e/m2-acceptance/dry.ts";
-import { ANSWER_TEXT, Scrubber, decideResponse, pickHostEnv, readKeyFile } from "../e2e/m2-acceptance/run.ts";
+import { ANSWER_TEXT, Scrubber, decideResponse, pickHostEnv, readKeyFile, secretExposure } from "../e2e/m2-acceptance/run.ts";
 
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -36,6 +37,13 @@ describe("验收脚本的小工具", () => {
     expect(decideResponse({ kind: "info_approval", options: opts("approve", "reject") })).toEqual({ optionId: "approve", text: null });
     expect(decideResponse({ kind: "agent_approval", options: opts("accept", "acceptForSession", "decline", "cancel") })).toEqual({ optionId: "decline", text: null });
     expect(decideResponse({ kind: "agent_approval", options: opts("accept", "cancel") })?.optionId).toBe("cancel");
+    // Codex 的几套选项（adapter-codex 的 requests.ts）：旧版审批、额外权限（含联网）都选拒绝
+    expect(decideResponse({ kind: "agent_approval", options: opts("approved", "denied", "abort") })?.optionId).toBe("denied");
+    expect(decideResponse({ kind: "agent_approval", options: opts("grant", "decline") })?.optionId).toBe("decline");
+    // 没有拒绝、取消这类选项：不回（不能按位置挑，挑到的可能正好是"批准"）
+    expect(decideResponse({ kind: "agent_approval", options: opts("accept", "acceptForSession") })).toBeNull();
+    expect(decideResponse({ kind: "agent_approval", options: opts("grant") })).toBeNull();
+    expect(decideResponse({ kind: "agent_approval", options: [] })).toBeNull();
     for (const kind of ["spawn_approval", "workspace_request", "command_config_approval"] as const) {
       expect(decideResponse({ kind, options: [] })?.optionId).toBe("reject");
     }
@@ -47,6 +55,44 @@ describe("验收脚本的小工具", () => {
   it("平台的环境只留 PATH、HOME、LANG、USER 和代理变量", () => {
     const env = pickHostEnv({ PATH: "/bin", HOME: "/h", USER: "u", https_proxy: "http://p:1", NO_PROXY: "localhost", OPENAI_API_KEY: "x", ALL_PROXY: "socks5://p", AWS_SECRET: "y" });
     expect(env).toEqual({ PATH: "/bin", HOME: "/h", USER: "u", https_proxy: "http://p:1", NO_PROXY: "localhost", LANG: "C.UTF-8" });
+    // 你的 shell 里有 DEEPSEEK_API_KEY 也不带给平台
+    expect(pickHostEnv({ PATH: "/bin", DEEPSEEK_API_KEY: "sk-shell-0001" })).toEqual({ PATH: "/bin", LANG: "C.UTF-8" });
+  });
+
+  it("密钥出现在哪些环境变量、命令行里：只报位置，不报值", () => {
+    const key = "sk-expose-0001";
+    expect(secretExposure(key, { hostEnv: { PATH: "/bin" }, codexEnv: { HOME: "/h" }, commandLines: ["codex app-server"] })).toEqual([]);
+    const hits = secretExposure(key, {
+      hostEnv: { PATH: "/bin", X: `a${key}b` },
+      codexEnv: { OPENAI_API_KEY: key },
+      ownEnv: { DEEPSEEK_API_KEY: key },
+      commandLines: ["codex app-server", `curl -H "Authorization: Bearer ${key}"`],
+    });
+    expect(hits).toEqual(["平台环境 X", "Codex 的基础环境 OPENAI_API_KEY", "脚本自己的环境 DEEPSEEK_API_KEY", "进程命令行 #1"]);
+    expect(hits.join("\n")).not.toContain(key);
+    expect(secretExposure("", { hostEnv: { A: "" } })).toEqual([]);
+  });
+
+  it("每个 Dot 的花费：自己的模型请求加上它发起的信息搜集（日花费上限的口径）", () => {
+    const out = costByDot(
+      [
+        { id: "c", name: "总管" },
+        { id: "s", name: "仓库管家" },
+      ],
+      [
+        { dotId: "c", costUsd: 0.01 },
+        { dotId: "c", costUsd: 0.02 },
+        { dotId: "s", costUsd: 0.5 },
+      ],
+      [
+        { dotId: "c", usage: { costUsd: 0.1 } },
+        { dotId: "x", usage: { costUsd: 9 } },
+      ],
+    );
+    expect(out).toEqual([
+      { dotId: "c", dotName: "总管", dotCostUsd: 0.03, infoCostUsd: 0.1, totalUsd: 0.13 },
+      { dotId: "s", dotName: "仓库管家", dotCostUsd: 0.5, infoCostUsd: 0, totalUsd: 0.5 },
+    ]);
   });
 
   it("读密钥文件：去掉首尾空白；权限比 600 宽时提醒；空文件、多行报错且不带内容", () => {
@@ -135,7 +181,10 @@ describe("验收脚本的干跑", () => {
   it("走完两步：联网查资料（经本机假的 DeepSeek 搜索）→ 下单 → Agent 改仓库 → 交回结果 → 触发巡检；请求自动处理；报告写好、密钥哪里都没有", async () => {
     const root = tempRoot("opendots-m2-dry-");
     const lines: string[] = [];
-    const r = await runDryAcceptance({ root, print: (l) => lines.push(l) });
+    const scrubber = new Scrubber();
+    const r = await runDryAcceptance({ root, print: (l) => lines.push(l), scrubber });
+    // 入口脚本传进去的去密钥工具读到了密钥：未捕获的异常打印前也会去掉它
+    expect(scrubber.scrub("probe", `x ${r.fakeKey} y`)).toBe("x ‹secret:deepseek_api_key› y");
     const failed = r.checks.filter((c) => !c.ok);
     expect(r.failure, r.summary).toBeNull();
     expect(failed.filter((c) => !c.soft), r.summary).toEqual([]);
@@ -172,6 +221,13 @@ describe("验收脚本的干跑", () => {
 
     // 密钥：报告、日志、数据目录里都没有（脚本自己查过一遍，这里再从外面查一遍）
     expect(r.checks.find((c) => c.name === "数据目录、项目、日志里没有密钥原文")?.ok).toBe(true);
+    expect(r.checks.find((c) => c.name === "平台子进程和 Codex 的环境变量、命令行里没有密钥")?.ok).toBe(true);
+    // 花费保护写进了设置，检查按每个 Dot 算
+    expect(report.settings.runaway.dailyCostUsd).toBe(2);
+    expect(report.settings.info.maxCostUsd).toBe(0.3);
+    expect(report.settings.patrol.intervalMin).toBe(5);
+    expect(report.totals.perDot.map((d: { dotName: string }) => d.dotName).sort()).toEqual(["仓库管家", "总管"]);
+    expect(r.checks.some((c) => c.name.startsWith("每个 Dot 的花费") && c.ok)).toBe(true);
     const leak = filesContainingSecret([root], r.fakeKey, { exclude: [r.keyFile] });
     expect(leak.hits).toEqual([]);
     expect(leak.scanned).toBeGreaterThan(5);

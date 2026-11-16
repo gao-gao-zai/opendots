@@ -222,6 +222,27 @@ export function statusUpdateCacheProbes(list: readonly DotRequestUsage[]): DotRe
   return list.filter((r) => r.statusUpdate && r.requestInBatch === 0 && !r.firstOfSession);
 }
 
+/** 每个 Dot 的花费：它自己的模型请求加上它发起的信息搜集（平台的日花费上限就是这么算的，m2-spec 3.7）。 */
+export interface DotCost {
+  dotId: string;
+  dotName: string;
+  dotCostUsd: number;
+  infoCostUsd: number;
+  totalUsd: number;
+}
+
+export function costByDot(
+  dots: readonly Pick<Dot, "id" | "name">[],
+  requests: readonly Pick<DotRequestUsage, "dotId" | "costUsd">[],
+  infoTasks: readonly { dotId: string; usage: { costUsd: number } }[],
+): DotCost[] {
+  return dots.map((d) => {
+    const dotCostUsd = round6(requests.filter((r) => r.dotId === d.id).reduce((s, r) => s + r.costUsd, 0));
+    const infoCostUsd = round6(infoTasks.filter((t) => t.dotId === d.id).reduce((s, t) => s + num(t.usage.costUsd), 0));
+    return { dotId: d.id, dotName: d.name, dotCostUsd, infoCostUsd, totalUsd: round6(dotCostUsd + infoCostUsd) };
+  });
+}
+
 // ---------------- 模型巡检 ----------------
 
 export interface PatrolRound {

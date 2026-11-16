@@ -204,8 +204,13 @@ function SearchSourcesEditor({ list, saved, onChange }: { list: SearchSourceConf
           <div className="card-body form">
             <div className="form-row">
               <TextField label="名字" value={s.label} onChange={(v) => update(i, { label: v })} />
-              {(s.kind === "searxng" || s.baseUrl) && (
-                <TextField label="地址" hint={s.kind === "searxng" ? "要在 SearXNG 里开 json 输出" : "可选"} value={s.baseUrl ?? ""} onChange={(v) => update(i, { baseUrl: v.trim() || null })} />
+              {(s.kind === "searxng" || s.kind === "deepseek" || s.baseUrl) && (
+                <TextField
+                  label="地址"
+                  hint={s.kind === "searxng" ? "要在 SearXNG 里开 json 输出" : s.kind === "deepseek" ? "可选，留空用 https://api.deepseek.com（填到域名为止，不带 /v1）" : "可选"}
+                  value={s.baseUrl ?? ""}
+                  onChange={(v) => update(i, { baseUrl: v.trim() || null })}
+                />
               )}
               {s.kind !== "model_native" && (
                 <TextField label="密钥名" hint={s.kind === "searxng" ? "可选" : "密钥存进密钥库，这里填名字"} value={s.apiKeySecret ?? ""} onChange={(v) => update(i, { apiKeySecret: v.trim() || null })} />

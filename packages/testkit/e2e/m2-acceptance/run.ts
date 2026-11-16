@@ -6,16 +6,18 @@
 // 流程：读密钥文件 → 平台起来、确认 Codex 已登录 → 密钥加密存进密钥库（secret.put，之后只用名字）→ 改设置（供应商、
 // 信息搜集、搜索来源、花费上限、巡检间隔）→ 建项目、总 Dot、专业 Dot → 让总 Dot 先联网查一个事实、再给专业 Dot 下单，
 // 专业 Dot 派 Agent 改仓库并交回结果 → 还没巡检过的话，再下一张让 Agent 等几分钟的单，触发模型巡检 → 收集用量、
-// 写报告（<根目录>/report.json）→ 关闭平台 → 检查报告、日志、数据目录里都没有密钥原文。
-// 请求自动处理：信息搜集批准；Agent 的审批选最保守的（拒绝）；完全访问、联网的派活审批和别的平台审批不批准；
-// 新建 Dot 的建议不建；Dot 问你的问题答"按你的判断办"。每条都记进报告。
+// 写报告（<根目录>/report.json）→ 关闭平台 → 检查报告、日志、数据目录、平台子进程和 Codex 的环境与命令行里都没有密钥原文。
+// 请求自动处理：信息搜集批准；Agent 的审批选最保守的（拒绝，其次取消），没有这两类选项的不回、留给你；完全访问、联网的
+// 派活审批和别的平台审批不批准；新建 Dot 的建议不建；Dot 问你的问题答"按你的判断办"。每条都记进报告。
+// 第一步卡住（太久没动静）时不做第二步。
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCodexDriver } from "@opendots/adapter-codex";
-import type { CommandBodyInput, Request, SearchSourceConfig, StoredEvent } from "@opendots/contracts";
+import { PATROL_MIN_INTERVAL_MIN, type CommandBodyInput, type Request, type SearchSourceConfig, type StoredEvent } from "@opendots/contracts";
 import { codexBaseEnv, createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { git, makeRepo } from "../../src/index.ts";
 import {
+  costByDot,
   countOccurrences,
   extractDotRequests,
   filesContainingSecret,
@@ -45,6 +47,15 @@ export const STEP2_MARKER = "[M2 验收·第二步]";
 export const NOTE_FILE = "docs/semver-note.md";
 /** Dot 问你的问题、Agent 的提问一律这样答。 */
 export const ANSWER_TEXT = "按你的判断办";
+/**
+ * 花费保护和巡检间隔（写进设置，检查也按这一份）。dailyCostUsd 是每个 Dot 各自的日上限（含它发起的信息搜集，
+ * m2-spec 3.7），两个 Dot 合计最多约 2 倍；maxCostUsd 是每个信息搜集任务的上限。巡检间隔取允许的最小值。
+ */
+export const LIMITS = {
+  dailyCostUsdPerDot: 2,
+  infoMaxCostUsd: 0.3,
+  patrolIntervalMin: PATROL_MIN_INTERVAL_MIN,
+} as const;
 /** 报告和日志里密钥原文换成这个。 */
 const KEY_PLACEHOLDER = `‹secret:${SECRET_NAME}›`;
 
@@ -94,6 +105,11 @@ export interface AcceptanceConfig {
   onReady?: (ctx: ReadyContext) => void | Promise<void>;
   /** 进度输出（每行已经去掉密钥）；默认 console.log。 */
   print?: (line: string) => void;
+  /**
+   * 去掉密钥原文用的（读到密钥后 setSecret）。入口脚本传进来同一个，未捕获的异常、顶层的报错打印前也过一遍它；
+   * 不给就自己建一个。
+   */
+  scrubber?: Scrubber;
   /** 中止（Ctrl-C）：不再等，照常关闭平台、写报告。 */
   signal?: AbortSignal;
   /** 报告里附加的内容（干跑的假服务器记录）。 */
@@ -200,9 +216,10 @@ export function decideResponse(r: Pick<Request, "kind" | "options">): { optionId
     case "info_approval":
       return { optionId: "approve", text: null };
     case "agent_approval": {
-      // 最保守的：优先"拒绝"，其次"取消/中止"（会结束这一轮），都没有就选最后一个
+      // 最保守的：优先"拒绝"（decline、denied……），其次"取消/中止"（会结束这一轮）。两样都没有就不回，留在收件箱里，
+      // 报告里记一笔：不能按位置随便挑一个，那可能正好是"批准"或"本会话内都批准"（联网、完全访问也走这里）
       const ids = r.options.map((o) => o.id);
-      const pick = ids.find((id) => /^(decline|denied|deny|reject)$/i.test(id)) ?? ids.find((id) => /^(cancel|abort)$/i.test(id)) ?? ids.at(-1) ?? null;
+      const pick = ids.find((id) => /^(decline|declined|denied|deny|reject|rejected)$/i.test(id)) ?? ids.find((id) => /^(cancel|abort)$/i.test(id)) ?? null;
       return pick ? { optionId: pick, text: null } : null;
     }
     case "spawn_approval":
@@ -297,6 +314,33 @@ function logProblems(logFile: string, n = 200): { warn: number; error: number; l
   return { warn, error, lines };
 }
 
+/**
+ * 密钥原文出现在哪些环境变量、命令行里：只返回位置（变量名、第几条命令行），不返回值。
+ */
+export function secretExposure(
+  secret: string,
+  where: {
+    hostEnv?: Readonly<Record<string, string | undefined>>;
+    codexEnv?: Readonly<Record<string, string | undefined>>;
+    ownEnv?: Readonly<Record<string, string | undefined>>;
+    commandLines?: readonly string[];
+  },
+): string[] {
+  if (!secret) return [];
+  const out: string[] = [];
+  for (const [label, env] of [
+    ["平台环境", where.hostEnv],
+    ["Codex 的基础环境", where.codexEnv],
+    ["脚本自己的环境", where.ownEnv],
+  ] as const) {
+    for (const [k, v] of Object.entries(env ?? {})) if (typeof v === "string" && v.includes(secret)) out.push(`${label} ${k}`);
+  }
+  (where.commandLines ?? []).forEach((c, i) => {
+    if (c.includes(secret)) out.push(`进程命令行 #${i}`);
+  });
+  return out;
+}
+
 /** 进程容器里还有没有进程：cgroup 看 cgroup.procs，进程组看能不能给整组发信号 0。 */
 function containerAlive(container: string): boolean {
   if (container.startsWith("cgroup:")) {
@@ -335,7 +379,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
   const progressFile = join(root, "progress.log");
   const reportFile = join(root, "report.json");
   const model = cfg.model ?? DEFAULT_MODEL;
-  const scrubber = new Scrubber();
+  const scrubber = cfg.scrubber ?? new Scrubber();
   const print = cfg.print ?? ((l: string) => console.log(l));
   const probeTimeoutMs = cfg.probeTimeoutMs ?? 60_000;
   const settleTimeoutMs = cfg.settleTimeoutMs ?? 60_000;
@@ -354,7 +398,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
     try {
       appendFileSync(logFile, `${scrubber.scrub("log", `${new Date().toISOString()} ${level} ${msg} ${serialize(data)}`)}\n`);
     } catch (e) {
-      print(`写平台日志失败：${String(e)}`);
+      print(scrubber.scrub("progress", `写平台日志失败：${String(e)}`));
     }
   };
 
@@ -431,8 +475,12 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
       return out.result;
     };
 
-    /** 等某个状态出现：每个事件、每秒检查一次；超时、太久没动静、总时间到、被中止就返回原因。 */
-    const waitUntil = (what: string, cond: () => boolean, timeoutMs: number): Promise<WaitOutcome> => {
+    /**
+     * 等某个状态出现：每个事件、每秒检查一次；超时、太久没动静、总时间到、被中止就返回原因。
+     * idleMs：这么久平台没有任何事件就算"没动静"，默认 cfg.idleTimeoutMs（第二步 Agent 一条 sleep 跑几分钟、中间可能
+     * 没有事件，调用方会放宽）。
+     */
+    const waitUntil = (what: string, cond: () => boolean, timeoutMs: number, idleMs = cfg.idleTimeoutMs): Promise<WaitOutcome> => {
       if (cfg.signal?.aborted) return Promise.resolve("aborted");
       if (cond()) return Promise.resolve("ok");
       const limitMs = Math.min(Date.now() + timeoutMs, deadlineMs);
@@ -444,7 +492,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
           clearInterval(timer);
           off();
           cfg.signal?.removeEventListener("abort", onAbort);
-          if (o !== "ok") progress(`等不到：${what}（${o === "timeout" ? "超时" : o === "idle" ? `${Math.round(cfg.idleTimeoutMs / 1000)} 秒没有动静` : o === "deadline" ? "总时间到了" : "被中止"}）`);
+          if (o !== "ok") progress(`等不到：${what}（${o === "timeout" ? "超时" : o === "idle" ? `${Math.round(idleMs / 1000)} 秒没有动静` : o === "deadline" ? "总时间到了" : "被中止"}）`);
           resolveWait(o);
         };
         const check = () => {
@@ -456,7 +504,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
           const now = Date.now();
           if (now >= deadlineMs) return finish("deadline");
           if (now >= limitMs) return finish("timeout");
-          if (now - lastActivityMs >= cfg.idleTimeoutMs) return finish("idle");
+          if (now - lastActivityMs >= idleMs) return finish("idle");
         };
         const onAbort = () => finish("aborted");
         cfg.signal?.addEventListener("abort", onAbort, { once: true });
@@ -464,12 +512,30 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
         const timer = setInterval(check, 1000);
       });
     };
+    /** 给一个可能一直不结束的等待加上限：到时间、被中止（Ctrl-C）就不再等；出错只记一笔，接着收尾。 */
     const bounded = async (what: string, p: Promise<unknown>, ms: number): Promise<void> => {
       let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<"timeout">((r) => (timer = setTimeout(() => r("timeout"), ms)));
-      const r = await Promise.race([p.then(() => "ok" as const), timeout]);
+      let onAbort: (() => void) | undefined;
+      const timeout = new Promise<"timeout" | "aborted">((r) => {
+        timer = setTimeout(() => r("timeout"), ms);
+        onAbort = () => r("aborted");
+        if (cfg.signal?.aborted) onAbort();
+        else cfg.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      const r = await Promise.race([
+        p.then(
+          () => "ok" as const,
+          (e: unknown) => {
+            progress(`${what} 出错：${e instanceof Error ? e.message : String(e)}`);
+            return "error" as const;
+          },
+        ),
+        timeout,
+      ]);
       clearTimeout(timer);
+      if (onAbort) cfg.signal?.removeEventListener("abort", onAbort);
       if (r === "timeout") progress(`${what} 超过 ${Math.round(ms / 1000)} 秒还没结束，不再等`);
+      if (r === "aborted") progress(`${what}：被中止，不再等`);
     };
 
     // ---------- 自动处理请求 ----------
@@ -509,8 +575,8 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
       payload: {
         patch: {
           providers: [{ provider: model.provider, label: "DeepSeek", baseUrl: null, apiKeySecret: SECRET_NAME }],
-          patrol: { intervalMin: 5 },
-          runaway: { dailyCostUsd: 2, toolCallsPerBatch: 20, modelRequestsPerBatch: 20 },
+          patrol: { intervalMin: LIMITS.patrolIntervalMin },
+          runaway: { dailyCostUsd: LIMITS.dailyCostUsdPerDot, toolCallsPerBatch: 20, modelRequestsPerBatch: 20 },
           info: {
             model: modelRef,
             maxConcurrent: 1,
@@ -518,7 +584,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
             maxModelRequests: 8,
             maxToolCalls: 10,
             maxPages: 3,
-            maxCostUsd: 0.3,
+            maxCostUsd: LIMITS.infoMaxCostUsd,
             timeoutMin: 5,
             webRequiresApproval: true,
             searchSources: [source],
@@ -576,9 +642,12 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
     if (!cfg.patrol.enabled) stepDone("第二步（巡检）", "关掉了（OPENDOTS_E2E_PATROL=0），跳过");
     else if (patrolDeliveries().length > 0) stepDone("第二步（巡检）", "第一步里已经巡检过，不再下单");
     else if (phase1 === "aborted" || phase1 === "deadline" || cfg.signal?.aborted || Date.now() >= deadlineMs) stepDone("第二步（巡检）", "时间到了或被中止，跳过");
+    // 第一步卡住了（太久没动静）：多半是有请求没人回、Dot 暂停了这类问题，再下一张单也会卡在同一处，只是多花钱
+    else if (phase1 !== "ok") stepDone("第二步（巡检）", `第一步没走完（${phase1}），跳过`);
     else {
       const before = new Set(orders().map((o) => o.id));
       await run({ type: "dot.message.send", payload: { dotId: chief.dotId, text: step2Instruction(specialist, cfg.patrol.sleepSec) } });
+      // Agent 一条 sleep 跑几分钟，中间平台可能一个事件都没有：没动静的上限放宽到 sleep 的时长再加 3 分钟
       const p2 = await waitUntil(
         "模型巡检送达专业 Dot、它回了这一批",
         () => {
@@ -586,10 +655,11 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
           return patrolAnswered();
         },
         cfg.totalTimeoutMs,
+        Math.max(cfg.idleTimeoutMs, cfg.patrol.sleepSec * 1000 + 3 * MIN),
       );
       stepDone("第二步（巡检）", p2 === "ok" ? `巡检了 ${patrolDeliveries().length} 次` : `没等到巡检（${p2}）`);
       if (p2 === "ok" && secondOrderId) {
-        const g = await waitUntil("第二张任务单结束", () => orderDone(secondOrderId), cfg.patrol.graceMs);
+        const g = await waitUntil("第二张任务单结束", () => orderDone(secondOrderId), cfg.patrol.graceMs, Math.max(cfg.idleTimeoutMs, cfg.patrol.graceMs));
         stepDone("第二张任务单", g === "ok" ? `结束：${a.store.get("workOrders", secondOrderId)?.status}` : `没有在 ${Math.round(cfg.patrol.graceMs / 1000)} 秒里结束（${g}），关闭时停下`);
       }
     }
@@ -637,6 +707,20 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
     survivors = processes.filter((p) => containerAlive(p.container)).map((p) => `${p.container} ${p.commandLine.slice(0, 80)}`);
     expectThat("关闭后没有残留进程", survivors.length === 0, survivors);
     expectThat("正常关闭", stopError === null, stopError);
+    if (secret) {
+      // 平台的子进程（Codex app-server、沙箱里的命令）的环境都从 hostEnv 来：hostEnv、Codex 的基础环境、登记过的命令行里都不该有密钥
+      const exposed = secretExposure(secret, {
+        hostEnv: cfg.hostEnv,
+        codexEnv: codexBaseEnv(cfg.hostEnv, process.platform),
+        commandLines: processes.map((p) => p.commandLine),
+      });
+      expectThat("平台子进程和 Codex 的环境变量、命令行里没有密钥", exposed.length === 0, exposed);
+    }
+  }
+  if (secret) {
+    // 脚本自己的环境（你的 shell 带进来的）：有的话平台进程本身能看到它（子进程不带），提醒一下，不算失败
+    const own = secretExposure(secret, { ownEnv: process.env });
+    expectThat("运行脚本的 shell 环境变量里没有这个密钥", own.length === 0, own, true);
   }
 
   // ---------- 密钥原文：数据目录、项目、日志里都不该有（密钥文件本身不算） ----------
@@ -667,7 +751,17 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
   // 报告序列化后先查一遍密钥原文（有就换成占位符，并记一条不通过的检查），写进文件后再从磁盘读一遍报告和日志
   const reportScrub = new Scrubber();
   if (secret) reportScrub.setSecret(secret);
-  const render = () => reportScrub.scrub("report", JSON.stringify(JSON.parse(serialize(build())), null, 2));
+  // 序列化失败（serialize 退回成一句说明、不是 JSON）时也写出一份最小的报告：检查、步骤、出错原因
+  const render = () => {
+    const full = serialize(build());
+    let text: string;
+    try {
+      text = JSON.stringify(JSON.parse(full), null, 2);
+    } catch {
+      text = JSON.stringify({ mode: cfg.mode, root, renderError: full.slice(0, 2000), failure, steps, approvals, checks }, null, 2);
+    }
+    return reportScrub.scrub("report", text);
+  };
   const writeReport = (text: string) => {
     try {
       writeFileSync(reportFile, text);
@@ -713,7 +807,22 @@ function startResponder(app: OpenDots, progress: (m: string) => void, approvals:
     const current = app.store.get("requests", r.id);
     if (!current || current.status !== "pending" || handled.has(r.id)) return;
     const d = decideResponse(current);
-    if (!d) return;
+    if (!d) {
+      // 不认识的请求、没有拒绝项的审批：不替你回，留在收件箱里（报告里记一笔，只记一次）
+      handled.add(r.id);
+      approvals.push({
+        at: new Date().toISOString(),
+        requestId: r.id,
+        kind: r.kind,
+        title: oneLine(current.title, 200),
+        options: current.options.map((o) => o.id),
+        optionId: null,
+        text: null,
+        outcome: "没有回：不认识这种请求，或者没有拒绝的选项（留给你处理）",
+      });
+      progress(`请求 ${r.kind}「${oneLine(current.title, 60)}」没有自动回（选项 ${current.options.map((o) => o.id).join("/") || "无"}），留在收件箱里`);
+      return;
+    }
     handled.add(r.id);
     const entry = {
       at: new Date().toISOString(),
@@ -961,9 +1070,12 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
   const infoCost = round6(infoTasks.reduce((s, t) => s + t.usage.costUsd, 0));
   const searchesSent = infoTasks.reduce((s, t) => s + t.searchesSent, 0);
   const searchCostMax = round6(searchesSent * SEARCH_USD_PER_REQUEST);
+  const perDotCost = costByDot(dots, requests, infoTasks);
   const totals = {
     dotCostUsd: dotCost,
     infoCostUsd: infoCost,
+    perDot: perDotCost,
+    limits: LIMITS,
     searchesSent,
     searchCostUsdUpperBound: searchCostMax,
     totalUsd: round6(dotCost + infoCost + searchCostMax),
@@ -1005,7 +1117,19 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
   }
   expectThat("没有失败的动作", failedEffects.length === 0, failedEffects);
   expectThat("项目目录本身没被动过", c.repo ? safeGit(c.repo, "status", "--porcelain") === "" : false);
-  expectThat("Dot 和信息搜集的总花费没超过预设的上限（$2.3）", dotCost + infoCost <= 2.3, totals, true);
+  // 平台的日花费上限是每个 Dot 各算各的（含它发起的信息搜集），到了上限才暂停，最后一次请求可能略超：软检查
+  expectThat(
+    `每个 Dot 的花费（含它发起的信息搜集）没超过日上限 $${LIMITS.dailyCostUsdPerDot}`,
+    perDotCost.every((d) => d.totalUsd <= LIMITS.dailyCostUsdPerDot),
+    perDotCost,
+    true,
+  );
+  expectThat(
+    `每个信息搜集任务的花费没超过上限 $${LIMITS.infoMaxCostUsd}`,
+    infoTasks.every((t) => t.usage.costUsd <= LIMITS.infoMaxCostUsd),
+    infoTasks.map((t) => ({ id: t.id, costUsd: t.usage.costUsd })),
+    true,
+  );
 
   return {
     ids,

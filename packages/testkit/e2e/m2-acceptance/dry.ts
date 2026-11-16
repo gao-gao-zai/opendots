@@ -21,7 +21,7 @@ import {
   textOf,
   type TurnScript,
 } from "../../src/index.ts";
-import { ANSWER_TEXT, NOTE_FILE, STEP1_MARKER, STEP2_MARKER, runM2Acceptance, type AcceptanceResult, type ReadyContext } from "./run.ts";
+import { ANSWER_TEXT, NOTE_FILE, STEP1_MARKER, STEP2_MARKER, runM2Acceptance, type AcceptanceResult, type ReadyContext, type Scrubber } from "./run.ts";
 
 /** 假服务器收到的一次请求（不存请求头原文，只记密钥对不对）。 */
 export interface FakeSearchRequest {
@@ -38,6 +38,8 @@ export interface DryOptions {
   totalTimeoutMs?: number;
   print?: (line: string) => void;
   signal?: AbortSignal;
+  /** 和入口脚本共用的去密钥工具（入口的未捕获异常处理也用它）。 */
+  scrubber?: Scrubber;
 }
 
 export interface DryResult extends AcceptanceResult {
@@ -275,6 +277,7 @@ export async function runDryAcceptance(opts: DryOptions): Promise<DryResult> {
       },
       ...(opts.print ? { print: opts.print } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.scrubber ? { scrubber: opts.scrubber } : {}),
       extraReport: () => ({
         fakeSearch: server.requests.map((r) => ({ url: r.url, bearerOk: r.bearerOk, body: r.body })),
         fakeCodexErrors: (codex?.errors ?? []).map((e) => String((e as Error)?.stack ?? e)),

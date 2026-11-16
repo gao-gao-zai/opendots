@@ -13,7 +13,7 @@ import { HttpError } from "../http/errors.ts";
 import { isNotSent } from "./tool-results.ts";
 import { webSearchTool } from "./web/search-tool.ts";
 import type { InfoToolContext } from "./provider.ts";
-import { startHttp, type TestServer } from "./testing/servers.ts";
+import { startConnectProxy, startHttp, type TestServer } from "./testing/servers.ts";
 
 const servers: TestServer[] = [];
 afterEach(async () => {
@@ -148,6 +148,21 @@ describe("deepseek：请求和结果", () => {
     await deepseekSource(cfg(null), KEY, http).search({ query: "q", count: 3 }, sig());
     await deepseekSource(cfg(null, { baseUrl: "https://gw.example.com/deepseek/" }), KEY, http).search({ query: "q", count: 3 }, sig());
     expect(urls).toEqual(["https://api.deepseek.com/v1/tools/search", "https://gw.example.com/deepseek/v1/tools/search"]);
+  });
+
+  it("代理：照平台环境里的代理变量走 CONNECT（和别的搜索来源同一个可信客户端）", async () => {
+    const s = await serve((_n, _req, res) => json(res, 200, RESPONSE));
+    const proxy = await startConnectProxy();
+    try {
+      const out = await createSearchSource(cfg(s), { ...deps, env: { HTTP_PROXY: proxy.url } }).search({ query: "q", count: 1 }, sig());
+      expect(out.hits.map((h) => h.url)).toEqual(["https://semver.org/"]);
+      expect(proxy.connects).toEqual([`127.0.0.1:${s.port}`]);
+      expect(s.requests[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
+      // 密钥只在发给对方的请求头里，不进 CONNECT（代理看不到）
+      expect(proxy.auths).toEqual([null]);
+    } finally {
+      await proxy.close();
+    }
   });
 });
 
