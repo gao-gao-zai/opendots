@@ -324,6 +324,8 @@ export function callerDot(d: Draft, cmd: Command): Dot | null {
   if (!session) reject("forbidden", "找不到这个调用所属的会话");
   const dot = must(d, "dots", session.dotId, "Dot");
   if (dot.rotating) reject("conflict", "Dot 正在换会话，这个调用已作废");
+  // compacting 时不拒绝（和 rotating 不同，m3-spec 7.14 第 3 条）：存记忆那一轮的记忆工具、
+  // 手动压缩时正在跑完的那一轮的工具都要能提交；"只放行记忆工具"由 runtime 的 beforeToolCall 强制。
   if (sid !== dot.currentSessionId) reject("conflict", "这个调用属于已经结束的会话");
   const claimed = (cmd.body.payload as { dotId?: unknown }).dotId;
   if (typeof claimed === "string" && claimed !== dot.id) reject("forbidden", "命令里的 dotId 不是调用方自己");

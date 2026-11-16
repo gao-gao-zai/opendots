@@ -188,7 +188,14 @@ describe("专业 Dot 出异常、恢复时通知下单的总 Dot（3.5，第 12 
 
   it("上下文满了：投 pending；新开会话后投 held", () => {
     const { a, health } = withOrder();
+    // 里程碑 3：供应商报超长不再直接进 context_full，紧急压缩失败才进（m3-spec 7.9）。
     turn(a.s, a.spec, "context_overflow");
+    expect(a.s.get("dots", a.spec).status).toBe("idle");
+    const { compactionId } = a.s.run("runtime", { type: "dot.compact", payload: { dotId: a.spec, trigger: "emergency", resume: true } }).result as {
+      compactionId: string;
+    };
+    a.s.run("runtime", { type: "dot.compaction.fail", payload: { compactionId, error: "摘要请求出错", toContextFull: true } });
+    a.s.succeed(a.s.one("dot.compact"));
     expect(a.s.get("dots", a.spec).status).toBe("context_full");
     expect(health().map((x) => x.status)).toEqual(["pending"]);
     const old = a.s.get("dots", a.spec).currentSessionId;

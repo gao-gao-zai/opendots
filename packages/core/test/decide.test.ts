@@ -604,7 +604,7 @@ describe("Dot", () => {
     expect(r.ok).toBe(false);
   });
 
-  it("出错后重试回到 idle；上下文超长转为 context_full", () => {
+  it("出错后重试回到 idle；上下文超长不再改状态（里程碑 3 改走紧急压缩，m3-spec 8.2）", () => {
     const { s, dotId } = setup();
     const dot = s.get("dots", dotId);
     s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId: dot.currentSessionId!, dotTurnId: "dtn_1", phase: "start" } });
@@ -615,7 +615,8 @@ describe("Dot", () => {
     expect(s.get("dots", dotId).status).toBe("idle");
     s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId: dot.currentSessionId!, dotTurnId: "dtn_2", phase: "start" } });
     s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId: dot.currentSessionId!, dotTurnId: "dtn_2", phase: "end", errorKind: "context_overflow" } });
-    expect(s.get("dots", dotId).status).toBe("context_full");
+    expect(s.get("dots", dotId).status).toBe("idle");
+    expect(s.state.find("notifications", {}).filter((n) => n.kind === "context_full" || n.kind === "usage_warning")).toEqual([]);
   });
 
   it("中间消息每个 Agent 只保留最近 3 条", () => {

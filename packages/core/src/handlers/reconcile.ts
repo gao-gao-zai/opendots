@@ -3,6 +3,7 @@
 import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
+import { reconcileCompactions } from "./compaction.ts";
 import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
 import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
@@ -168,6 +169,8 @@ export const reconcileHandlers: H = {
     }
 
     reconcileMemoryRepos(d);
+    // 压缩（m3-spec 7.10、8.8 第 2 条）：排着的 dot.compact 照常重跑；compacting 却没有动作的记失败。
+    const compactions = reconcileCompactions(d);
 
     // 还在跑的信息搜集任务（m2-spec 4.8、7.8 第 1 条，D 块）：返回写进重启摘要的行。
     const info = reconcileInfoTasks(d);
@@ -194,6 +197,7 @@ export const reconcileHandlers: H = {
           `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affectedDots.size} 个 Dot。`,
           ...userAgentSections(userNotes),
           ...(infoLines.length > 0 ? [`信息搜集：\n${infoLines.join("\n")}`] : []),
+          ...(compactions > 0 ? [`${compactions} 个 Dot 的压缩在重启后接着做。`] : []),
         ].join("\n\n"),
       );
     }
