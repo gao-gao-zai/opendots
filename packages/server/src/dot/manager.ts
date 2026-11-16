@@ -223,6 +223,13 @@ export class DotRuntimeManager {
       case "dot_mail.updated":
         chief = true;
         break;
+      case "memory.updated":
+      case "memory_usage.updated":
+        // memory_view、memory_search 只看自己的记忆（m3-spec 5.2）；总 Dot 的 dot_memory_index 看专业 Dot 现在的索引，
+        // 索引的顺序还看使用时间，所以使用次数变了也算。总 Dot 自己的记忆只让它自己的缓存失效（上面那句已经加了）。
+        changed.add(b.payload.dotId);
+        if (b.payload.dotId !== this.chiefDotId) chief = true;
+        break;
       case "dot_session.started":
       case "dot_session.ended":
       case "dot_session.updated":

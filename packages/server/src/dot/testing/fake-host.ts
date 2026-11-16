@@ -9,12 +9,18 @@
 // 再跟上 core 的几条：Dot 名字的核对（新建、改名、dot.propose）、Dot 写的标题不能有换行（agent.spawn、work_order.open、
 // work_order.create）、专业 Dot 的巡检间隔、总 Dot 取消时停下挂在单上的信息搜集任务并把它自己登记的写进结果（infoTasks）。
 // 拒绝的错误码和文字照 core。
+// 里程碑 3（D 块，m3-spec 10.1）：记忆和用户档案的最少语义（新建、修改、删除、使用次数、改写档案，只能写自己的、
+// 只有总 Dot 能改档案），换会话时作废旧的档案投递（6.3），searchMemories 的逐条扫描实现（4.2 第 3、4 步）。
+// 记忆的真正决策在 core（A 块），这里只为 runtime 的单测，不发投递和通知、不排 memory.commit。
 import {
   Command as CommandSchema,
   CommandRejected,
   ID_PREFIX,
   PATROL_MIN_INTERVAL_MIN,
   DOT_WORK_MIN_TOOLSET,
+  MEMORY_USAGE_MAX_PER_TURN,
+  PROFILE_SCOPE,
+  emptyUserProfile,
   WORK_ORDER_TERMINAL,
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
@@ -33,14 +39,18 @@ import {
   type EffectBody,
   type IdKind,
   type InfoTask,
+  type Memory,
+  type MemoryUsage,
   type ModelRef,
   type Settings,
+  type UserProfile,
   type StoredEvent,
   type WorkOrder,
 } from "@opendots/contracts";
 import {
   DOT_COMMANDS,
   Draft,
+  escapeEnvelope,
   MemoryState,
   USER_ONLY_COMMANDS,
   checkTitle,
@@ -430,9 +440,13 @@ class FakeStore implements ReadStore {
       .filter((e) => e.sequence > after && (!streams || streams.length === 0 || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId)))
       .slice(0, limit);
   }
-  /** 记忆搜索（m3-spec 4.2）。TODO(D 块)：逐条扫描；第 0 步只为满足 ReadStore 接口先返回空。 */
-  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
-    return { hits: [], method: "scan" };
+  /**
+   * 记忆搜索（m3-spec 4.2）：一律逐条扫描（scanMemorySearch）。method 照 SQLite 的规则报（词都 ≥ 3 个字报 fts），
+   * 让 memory_search 的输出和 SQLite 的实现一样；只是排序没有 bm25，都按更新时间倒序。
+   */
+  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
+    const live = this.host.state.find("memories", { dotId, status: "live" }, { orderBy: "updatedAt", desc: true, limit: MEMORY_SCAN_MAX });
+    return scanMemorySearch(structuredClone(live), query, opts);
   }
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {
     return this.find("dotMessages", { sessionId }, { orderBy: "ordinal" })
@@ -444,6 +458,85 @@ class FakeStore implements ReadStore {
       .filter((m) => m.ordinal > after)
       .slice(0, limit);
   }
+}
+
+// ---------------- 记忆搜索的逐条扫描（m3-spec 4.2 第 1、3、4 步） ----------------
+
+/** 一次查询最多几个词、每个词最多几个字（按码点，4.2 第 1 步）。 */
+export const MEMORY_SEARCH_MAX_TERMS = 8;
+export const MEMORY_SEARCH_TERM_MAX = 64;
+/** 不到这么多字（按码点）的词 FTS5 的 trigram 找不到，要逐条扫描（4.2 第 2、3 步）。 */
+export const MEMORY_FTS_MIN_TERM = 3;
+/** 逐条扫描最多读一个 Dot 的多少条记忆（4.2 第 3 步）。 */
+export const MEMORY_SCAN_MAX = 500;
+/** 片段：命中位置前后各多少字（4.2 第 4 步）。 */
+export const MEMORY_SNIPPET_RADIUS = 40;
+
+/** 查询词：按空白切开，去掉空的，最多 8 个，每个截到 64 字（按码点，不截断代理对）。 */
+export function memorySearchTerms(query: string): string[] {
+  return query
+    .split(/\s+/)
+    .filter((t) => t !== "")
+    .slice(0, MEMORY_SEARCH_MAX_TERMS)
+    .map((t) => Array.from(t).slice(0, MEMORY_SEARCH_TERM_MAX).join(""));
+}
+
+/** 这次查询 SQLite 会用哪种办法：每个词都 ≥ 3 个字（按码点）用 FTS5，否则逐条扫描（4.2 第 2、3 步）。没有词时算 scan。 */
+export function memorySearchMethod(terms: readonly string[]): "fts" | "scan" {
+  return terms.length > 0 && terms.every((t) => Array.from(t).length >= MEMORY_FTS_MIN_TERM) ? "fts" : "scan";
+}
+
+/**
+ * 命中位置前后各 40 字的片段（4.2 第 4 步）：按码点截（不截断代理对），折成一行，转义信封标记；截掉的一头写"…"。
+ * 先在正文里找，正文里没有的依次找描述、标题；找最早出现的那个词。
+ */
+export function memorySnippet(m: Pick<Memory, "title" | "description" | "body">, terms: readonly string[]): string {
+  for (const text of [m.body, m.description, m.title]) {
+    const chars = Array.from(text);
+    const lower = Array.from(text.toLowerCase());
+    // toLowerCase 改了长度的（极少数字符）就在小写的那一份上截。
+    const src = lower.length === chars.length ? chars : lower;
+    const hay = lower.join("");
+    let best = -1;
+    let bestLen = 0;
+    for (const t of terms) {
+      const i = hay.indexOf(t.toLowerCase());
+      if (i < 0) continue;
+      // indexOf 给的是 UTF-16 下标，换成码点下标。
+      const cp = Array.from(hay.slice(0, i)).length;
+      if (best < 0 || cp < best) {
+        best = cp;
+        bestLen = Array.from(t.toLowerCase()).length;
+      }
+    }
+    if (best < 0) continue;
+    const from = Math.max(0, best - MEMORY_SNIPPET_RADIUS);
+    const to = Math.min(src.length, best + bestLen + MEMORY_SNIPPET_RADIUS);
+    const body = src.slice(from, to).join("").replace(/\s+/g, " ").trim();
+    return escapeEnvelope(`${from > 0 ? "…" : ""}${body}${to < src.length ? "…" : ""}`);
+  }
+  return "";
+}
+
+/**
+ * 逐条扫描（4.2 第 3 步）：标题、描述、正文合起来包含所有词（不分大小写）的算命中，按更新时间倒序，取 limit 条。
+ * memories 是这个 Dot 的 live 记忆（调用方取，最多 500 条）。method 照第 2 步的规则报（见 FakeStore.searchMemories）。
+ */
+export function scanMemorySearch(memories: readonly Memory[], query: string, opts: MemorySearchOptions): MemorySearchResult {
+  const terms = memorySearchTerms(query);
+  const method = memorySearchMethod(terms);
+  if (terms.length === 0) return { hits: [], method };
+  const needles = terms.map((t) => t.toLowerCase());
+  const hits = memories
+    .filter((m) => m.status === "live" && (opts.type === undefined || m.type === opts.type))
+    .filter((m) => {
+      const hay = `${m.title}\n${m.description}\n${m.body}`.toLowerCase();
+      return needles.every((t) => hay.includes(t));
+    })
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : -1))
+    .slice(0, opts.limit)
+    .map((memory) => ({ memory, snippet: memorySnippet(memory, terms) }));
+  return { hits, method };
 }
 
 // ---------------- 最少的决策语义（照 core/handlers/dot.ts） ----------------
@@ -469,6 +562,8 @@ const COMMAND_ROLE: Partial<Record<CommandType, DotRole>> = {
   "work_order.create": "chief",
   "work_order.cancel": "chief",
   "dot.propose": "chief",
+  // 里程碑 3（m3-spec 5.3）：Dot 里只有总 Dot 能改用户档案。你（actor=user）发的载荷里没有 dotId，不查。
+  "user_profile.update": "chief",
 };
 
 function payloadOf(cmd: Command): Record<string, unknown> {
@@ -553,6 +648,18 @@ function checkOwnership(d: Draft, cmd: Command, caller: Dot): void {
     case "branch.merge":
       checkWorkOrderRef(d, caller, p.workOrderId);
       break;
+    case "memory.update":
+    case "memory.delete": {
+      // 只能写自己的记忆（m3-spec 2.4、5.2）。
+      const m = must(d, "memories", String(p.memoryId), "记忆");
+      if (m.dotId !== caller.id) reject("forbidden", "这条记忆不是你的");
+      if (p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份写记忆");
+      break;
+    }
+    case "memory.create":
+    case "user_profile.update":
+      if (p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份写记忆");
+      break;
     case "work_order.cancel": {
       // 照 agent.stop 的写法：Dot 只能以自己的身份取消，而且只能取消自己下发的单。
       if (p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份取消任务单");
@@ -582,6 +689,24 @@ function checkIdentity(d: Draft, cmd: Command): void {
     if (target) requireRole(target, role);
   }
   if (caller) checkOwnership(d, cmd, caller);
+}
+
+/** actor=dot 的命令是哪个 Dot 发的（按命令编号里的会话认，checkIdentity 已经核对过）。 */
+function callerIdOf(d: Draft, cmd: Command): string | null {
+  if (cmd.actor !== "dot") return null;
+  const sid = dotToolCommandSessionId(cmd.commandId);
+  return sid ? (d.get("dotSessions", sid)?.dotId ?? null) : null;
+}
+
+/** 照 core 的 dropStaleProfileDeliveries（m3-spec 6.3）。 */
+function dropStaleProfileDeliveries(d: Draft, dotId: string, profileRev: number): void {
+  if (profileRev <= 0) return;
+  for (const x of d.find("deliveries", { dotId, status: ["held", "pending"] })) {
+    if (x.kind !== "user_profile" && x.kind !== "platform_notice") continue;
+    const raw = x.attrs.profile_rev;
+    if (raw === undefined || !/^\d+$/.test(raw) || Number(raw) > profileRev) continue;
+    d.put("deliveries", { ...x, status: "dropped", droppedReason: "新会话的系统提示词里已经是这一版或更新的用户档案" });
+  }
 }
 
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
@@ -853,6 +978,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       pauseReason: keepPaused ? "user" : null,
       errorMessage: null,
     });
+    // 照 core：新系统提示词里已经是 profileRev 那一版档案，不大于它的档案投递作废（m3-spec 6.3）。
+    dropStaleProfileDeliveries(d, dot.id, p.newSession.profileRev);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, sessionId: sid };
   },
@@ -1248,5 +1375,93 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     const name = checkDotName(p.name);
     if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
     d.result = { requestId: d.newId("request") };
+  },
+  // ---- 里程碑 3：记忆和用户档案的最少语义（m3-spec 2.4、5.2、5.3）。真正的规则在 core（A 块），这里只为 runtime 的单测 ----
+  "memory.create"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "memory.create" }>).payload;
+    must(d, "dots", p.dotId, "Dot");
+    const title = p.title.trim();
+    if (!title) reject("bad_request", "标题不能为空");
+    const same = d.find("memories", { dotId: p.dotId, status: "live" }).find((m) => m.title.trim().toLowerCase() === title.toLowerCase());
+    if (same) reject("conflict", `已有同名的记忆 ${same.id}，用 memory_update 修改它`);
+    const writeId = d.newId("memoryWrite");
+    const m: Memory = {
+      id: d.newId("memory"),
+      dotId: p.dotId,
+      rev: 1,
+      status: "live",
+      type: p.type,
+      title,
+      description: p.description.trim(),
+      body: p.body,
+      origin: p.origin,
+      originRef: p.originRef,
+      createdAt: d.now,
+      updatedAt: d.now,
+      createdBy: p.by,
+      updatedBy: p.by,
+      lastWriteId: writeId,
+    };
+    d.put("memories", m);
+    d.result = { memoryId: m.id, rev: m.rev, writeId };
+  },
+  "memory.update"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "memory.update" }>).payload;
+    const m = must(d, "memories", p.memoryId, "记忆");
+    if (m.status === "deleted") reject("invalid_state", "这条记忆已经删除了，要用就新建一条");
+    if (p.baseRev !== undefined && p.baseRev !== m.rev) reject("conflict", `这条记忆已经被改过（现在是第 ${m.rev} 版），请重新加载`);
+    const patch: Partial<Memory> = {
+      ...(p.type !== undefined ? { type: p.type } : {}),
+      ...(p.title !== undefined ? { title: p.title.trim() } : {}),
+      ...(p.description !== undefined ? { description: p.description.trim() } : {}),
+      ...(p.body !== undefined ? { body: p.body } : {}),
+      ...(p.origin !== undefined ? { origin: p.origin } : {}),
+      ...(p.originRef !== undefined ? { originRef: p.originRef } : {}),
+    };
+    if (Object.entries(patch).every(([k, v]) => m[k as keyof Memory] === v)) reject("bad_request", "什么都没改");
+    const writeId = d.newId("memoryWrite");
+    const next = d.put("memories", { ...m, ...patch, rev: m.rev + 1, updatedAt: d.now, updatedBy: p.by, lastWriteId: writeId });
+    d.result = { memoryId: next.id, rev: next.rev, writeId };
+  },
+  "memory.delete"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "memory.delete" }>).payload;
+    const m = must(d, "memories", p.memoryId, "记忆");
+    if (m.status === "deleted") reject("invalid_state", "这条记忆已经删除了");
+    const writeId = d.newId("memoryWrite");
+    const next = d.put("memories", { ...m, status: "deleted", rev: m.rev + 1, updatedAt: d.now, updatedBy: p.by, lastWriteId: writeId });
+    d.result = { memoryId: next.id, rev: next.rev, writeId };
+  },
+  // 使用次数（m3-spec 4.6）：去重，一轮最多 50 条；不是这个 Dot 的、不存在的跳过。
+  "memory.usage"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "memory.usage" }>).payload;
+    const used = [...new Set(p.memoryIds)].slice(0, MEMORY_USAGE_MAX_PER_TURN);
+    for (const id of used) {
+      const m = d.get("memories", id);
+      if (!m || m.dotId !== p.dotId) continue;
+      const prev = d.get("memoryUsage", id);
+      const u: MemoryUsage = { id, dotId: p.dotId, useCount: (prev?.useCount ?? 0) + 1, lastUsedAt: p.at };
+      d.put("memoryUsage", u);
+    }
+    d.result = {};
+  },
+  // 改写用户档案（m3-spec 5.3）：总 Dot 的身份在 checkIdentity 里查过。不发投递和通知（A 块）。
+  "user_profile.update"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "user_profile.update" }>).payload;
+    const cur = d.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
+    if (p.baseRev !== undefined && p.baseRev !== cur.rev) reject("conflict", `用户档案已经被改过（现在是第 ${cur.rev} 版），请重新加载`);
+    const confirming = p.by === "user" && cur.updatedBy === "dot";
+    if (p.body === cur.body && !confirming) reject("bad_request", "内容没有变化");
+    const writeId = d.newId("memoryWrite");
+    const next: UserProfile = {
+      id: PROFILE_SCOPE,
+      rev: cur.rev + 1,
+      body: p.body,
+      updatedAt: d.now,
+      updatedBy: p.by,
+      updatedByDotId: p.by === "dot" ? callerIdOf(d, cmd) : null,
+      lastWriteId: writeId,
+    };
+    d.put("userProfile", next);
+    d.result = { rev: next.rev, writeId };
   },
 };

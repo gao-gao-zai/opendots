@@ -22,8 +22,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
-  TOOLSET_VERSION,
-  dotToolJsonSchemas,
+  MEMORY_USAGE_MAX_PER_TURN,
   ids,
   type Actor,
   type BoardSnapshot,
@@ -43,7 +42,7 @@ import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, type BoardExtra } 
 import { readInfoResultText } from "../info/files.ts";
 import { buildBatchMessage, localDayRange, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
-import { buildSystemPrompt } from "./prompt.ts";
+import { buildSessionContent } from "./prompt.ts";
 import { runReadTool } from "./read-tools.ts";
 import type { ReadToolContext } from "./read-tools.ts";
 import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
@@ -51,11 +50,12 @@ import {
   MEMO_TOOLS,
   NO_CHANGE_TEXT,
   buildAgentTools,
-  formatCommandResult,
   isDotTool,
   isMutatingTool,
-  toolCommand,
+  prepareToolCommand,
   toolErrorText,
+  toolResultText,
+  type PreparedToolCommand,
 } from "./tools.ts";
 
 /** 这几种状态下不拼、不入队、不续跑（3.2 第 3 步、3.10 第 4 步）。 */
@@ -96,6 +96,12 @@ interface TurnAcc {
   toolCalls: number;
   modelRequests: number;
   contextTokens: number | null;
+  /** 这一轮 memory_view 读过的记忆（m3-spec 4.6）：去重，最多 MEMORY_USAGE_MAX_PER_TURN 条，endTurn 时提交 memory.usage。 */
+  memoryIds: string[];
+}
+
+function newTurnAcc(id: string): TurnAcc {
+  return { id, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null, memoryIds: [] };
 }
 
 type RunAbort =
@@ -597,7 +603,7 @@ export class DotRuntime {
     const hasWork = selectBatch(this.undelivered(), new Set()) !== null || (last !== undefined && last.role !== "assistant");
     if (!hasWork) return;
     const turnId = this.deps.ids.newId("dotTurn");
-    const acc: TurnAcc = { id: turnId, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null };
+    const acc = newTurnAcc(turnId);
     const start = await this.submit(ids.dotTurnStart(turnId), "runtime", this.turnRecord(session.id, "start", acc, null, null));
     if (start.status === "rejected") return;
     await this.submit(ids.dotTurnEnd(turnId), "runtime", this.turnRecord(session.id, "end", acc, "other", message));
@@ -647,30 +653,13 @@ export class DotRuntime {
     // 先停下：abort，等在途的命令都提交完成（3.8 第 3 步）。
     await this.teardown();
     const fresh = this.dot() ?? dot;
-    // 按身份生成系统提示词和工具集（m2-spec 3.4、3.6）。M1 留下的 Dot 没有 role，按专业 Dot。
-    const role: DotRole = fresh.role ?? "specialist";
-    const nowMs = this.deps.clock.nowMs();
+    // 系统提示词（含用户档案、记忆索引、完整状态板）、工具集、状态板快照和档案版本（m2-spec 3.3、3.4、3.6，m3-spec 6.1、6.2）。
+    // 和压缩换会话共用 buildSessionContent；手动新开会话换新的信封标记。
     const nonce = nonceFromBytes(this.deps.randomBytes(8));
-    const projects =
-      role === "chief"
-        ? store.find("projects", {}, { orderBy: "createdAt" })
-        : fresh.projectIds.flatMap((id) => {
-            const p = store.get("projects", id);
-            return p ? [p] : [];
-          });
-    const otherDots = store.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== this.dotId);
-    // 完整状态板放在系统提示词的最后一节，快照存进新会话，是这个会话的第一份基线（m2-spec 3.3）。第一个会话也放。
-    const board = buildBoard(store, fresh, localTimeWithOffset(nowMs));
-    const systemPrompt = buildSystemPrompt({ dot: fresh, projects, otherDots, settings: store.settings(), nonce, board: board.full });
-    const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    const content = buildSessionContent(store, fresh, { nonce, nowMs: this.deps.clock.nowMs() });
     const out = await this.submit(ids.dotRotate(oldSessionId ?? `init:${this.dotId}`), "runtime", {
       type: "dot.session.rotated",
-      payload: {
-        dotId: this.dotId,
-        oldSessionId,
-        // profileRev：系统提示词里还没有用户档案，先写 0（里程碑 3 D 块接上 renderProfile 后填当时的 rev）。
-        newSession: { nonce, systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: 0 },
-      },
+      payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, ...content } },
     });
     if (out.status === "rejected") {
       if (this.dot()?.currentSessionId !== oldSessionId) return true;
@@ -823,7 +812,7 @@ export class DotRuntime {
     const session = this.session;
     if (this.turn || !session) return;
     const id = this.deps.ids.newId("dotTurn");
-    this.turn = { id, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null };
+    this.turn = newTurnAcc(id);
     const out = await this.submit(ids.dotTurnStart(id), "runtime", this.turnRecord(session.id, "start", this.turn, null, null));
     if (out.status === "rejected") this.broken(gen, `记录轮次开始被拒绝：${out.message}`);
   }
@@ -933,7 +922,8 @@ export class DotRuntime {
       let text = missingText;
       let isError = true;
       if (receipt?.status === "accepted") {
-        text = formatCommandResult(receipt.result);
+        const prepared = this.reparse(call);
+        text = toolResultText(call.name, receipt.result, prepared?.body ?? null, prepared?.redactions ?? 0, prepared?.knownSecrets ?? 0);
         isError = false;
       } else if (receipt?.status === "rejected") text = toolErrorText(receipt.error ?? "命令被拒绝");
       const result = {
@@ -958,6 +948,16 @@ export class DotRuntime {
       if (gen !== this.gen) return false;
     }
     return true;
+  }
+
+  /** 重启补结果时按原来的参数再解析一遍命令（结果文字要用命令里的编号和隐去的处数）。解析不了的返回 null。 */
+  private reparse(call: ToolCall): PreparedToolCommand | null {
+    if (!isMutatingTool(call.name)) return null;
+    try {
+      return prepareToolCommand(call.name, this.dotId, call.arguments, this.deps.redactText ? { redactText: this.deps.redactText } : {});
+    } catch {
+      return null;
+    }
   }
 
   private turnRecord(
@@ -998,6 +998,27 @@ export class DotRuntime {
     this.runAbort = null;
     if (!t || !session) return;
     await this.submit(ids.dotTurnEnd(t.id), "runtime", this.turnRecord(session.id, "end", t, kind, message));
+    await this.submitMemoryUsage(t);
+  }
+
+  /**
+   * 这一轮 memory_view 读过的记忆记一次使用（m3-spec 4.6）：命令编号按轮次（ids.memoryUsage），重放不会重复计数。
+   * 没读过的不提交。被拒绝只记日志：使用次数只影响索引的排序，不该让这一轮出错。
+   */
+  private async submitMemoryUsage(t: TurnAcc): Promise<void> {
+    if (t.memoryIds.length === 0) return;
+    const out = await this.submit(ids.memoryUsage(t.id), "runtime", {
+      type: "memory.usage",
+      payload: { dotId: this.dotId, memoryIds: [...t.memoryIds], at: this.deps.clock.now() },
+    });
+    if (out.status === "rejected") this.log.warn(`Dot ${this.dotId} 记录记忆使用次数被拒绝：${out.message}`);
+  }
+
+  /** memory_view 读到了自己的一条记忆：记进这一轮（去重，最多 MEMORY_USAGE_MAX_PER_TURN 条，再多的忽略）。 */
+  private noteMemoryUsed(memoryId: string): void {
+    const t = this.turn;
+    if (!t || t.memoryIds.includes(memoryId) || t.memoryIds.length >= MEMORY_USAGE_MAX_PER_TURN) return;
+    t.memoryIds.push(memoryId);
   }
 
   // ================= 请求前的检查（3.7、3.8） =================
@@ -1142,21 +1163,28 @@ export class DotRuntime {
     if (!isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     if (isMutatingTool(name)) {
       if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
-      const body = toolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
+      const { body, redactions, knownSecrets } = prepareToolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
       // 命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。同一编号再提交命中回执。
       const out = await this.submit(ids.dotToolCommand(session.id, pos.ordinal, pos.index), "dot", body);
       if (out.status === "rejected") throw new Error(out.message);
-      return formatCommandResult(out.result);
+      return toolResultText(name, out.result, body, redactions, knownSecrets);
     }
+    let text: string;
     if (MEMO_TOOLS.includes(name)) {
       const key = `${name}\0${stableStringify(params)}`;
       const seq = this.changeSeq;
-      if (this.memo.get(key) === seq) return NO_CHANGE_TEXT;
-      const text = await this.runRead(role, name, params, dot, session);
-      this.memo.set(key, seq);
-      return text;
+      if (this.memo.get(key) === seq) text = NO_CHANGE_TEXT;
+      else {
+        text = await this.runRead(role, name, params, dot, session);
+        this.memo.set(key, seq);
+      }
+    } else text = await this.runRead(role, name, params, dot, session);
+    // memory_view 读到了（出错的已经抛出去了）：这一轮记一次使用（m3-spec 4.6）。"没有变化"也算：它在这一轮又用了这条。
+    if (name === "memory_view") {
+      const memoryId = (params as { memoryId?: unknown } | null)?.memoryId;
+      if (typeof memoryId === "string") this.noteMemoryUsed(memoryId);
     }
-    return this.runRead(role, name, params, dot, session);
+    return text;
   }
 
   /** 查询工具：转调 read-tools.ts 的 runReadTool，两种身份都走这里；工具表和参数按身份核对（m2-spec 3.1、3.2）。 */

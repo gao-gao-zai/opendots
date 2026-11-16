@@ -40,6 +40,9 @@ export function selectBatch(rows: readonly Delivery[], inFlight: ReadonlySet<str
   return picked.sort(byArrival);
 }
 
+// batchIsPlatformOnly 只有 core 的 envelope.ts 一份（m3-spec 6.3 已在那里认 memory_changed），这里转出，旧的调用方不用改。
+export { batchIsPlatformOnly };
+
 /** 只含平台通知、而且模型支持中途 system 消息时用 system，否则一律 user（3.4）。 */
 export function batchRole(deliveries: readonly Delivery[], model: Model<any>): "user" | "system" {
   const compat = (model as { compat?: { supportsMidConvoSystemMessages?: boolean } }).compat;

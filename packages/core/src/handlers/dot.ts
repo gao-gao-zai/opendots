@@ -49,6 +49,26 @@ export function checkDotName(raw: string): string {
   return name;
 }
 
+/** 作废档案投递时写的原因。 */
+export const STALE_PROFILE_DROPPED_REASON = "新会话的系统提示词里已经是这一版或更新的用户档案";
+
+/**
+ * 新会话开始时（dot.session.rotated；压缩换会话 dot.session.compacted 也该调它），这个 Dot 还没送出去的档案投递
+ * （held / pending 的 user_profile 和配套的 platform_notice，用 attrs.profile_rev 认）里，profile_rev 不大于
+ * 新系统提示词里那一版的改成 dropped（m3-spec 6.3）：新系统提示词里已经是它了，再送就是重复的全文。
+ * profileRev 为 0（还没有档案、旧版 runtime 提交的）时什么都不做。
+ */
+export function dropStaleProfileDeliveries(d: Draft, dotId: string, profileRev: number): void {
+  if (profileRev <= 0) return;
+  for (const x of d.find("deliveries", { dotId, status: ["held", "pending"] })) {
+    if (x.kind !== "user_profile" && x.kind !== "platform_notice") continue;
+    const raw = x.attrs.profile_rev;
+    if (raw === undefined || !/^\d+$/.test(raw)) continue;
+    if (Number(raw) > profileRev) continue;
+    d.put("deliveries", { ...x, status: "dropped", droppedReason: STALE_PROFILE_DROPPED_REASON });
+  }
+}
+
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
   return d.update("dots", id, patch);
 }
@@ -287,6 +307,8 @@ export const dotHandlers: H = {
       errorMessage: null,
     });
     noteDotHealthChange(d, dot, rotated);
+    // 新系统提示词里已经是 profileRev 那一版档案：不大于它的档案投递作废（m3-spec 6.3、8.2）。
+    dropStaleProfileDeliveries(d, dot.id, p.newSession.profileRev);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, sessionId: sid };
   },
