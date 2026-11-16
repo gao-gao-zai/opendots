@@ -130,6 +130,11 @@ export interface FauxDotModelOptions {
    * 全记成缓存读、缓存写）。
    */
   cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+  /**
+   * 模型编号，不给时只有 faux-1。给了几个时，Dot 的 ModelRef.modelId 是其中哪个就用哪个（不认识的用第一个），
+   * 对话里那条回复的模型就显示成这个编号；演示实例（e2e/demo-ui.ts）用它显示像样的模型名。价格（cost）每个都一样。
+   */
+  modelIds?: string[];
 }
 
 export class FauxDotModel extends StepQueue {
@@ -148,18 +153,18 @@ export class FauxDotModel extends StepQueue {
   constructor(opts: FauxDotModelOptions = {}) {
     super();
     const c = opts.cost;
+    const ids = opts.modelIds?.length ? opts.modelIds : null;
     // 定价的模型沿用默认模型的编号（场景里 Dot 的 ModelRef 是 faux-1），只是价格不同。
-    this.faux = c
-      ? fauxProvider({
-          models: [
-            {
-              id: "faux-1",
-              cost: { input: c.input, output: c.output, cacheRead: c.cacheRead ?? c.input, cacheWrite: c.cacheWrite ?? c.input },
+    this.faux =
+      c || ids
+        ? fauxProvider({
+            models: (ids ?? ["faux-1"]).map((id) => ({
+              id,
+              ...(c ? { cost: { input: c.input, output: c.output, cacheRead: c.cacheRead ?? c.input, cacheWrite: c.cacheWrite ?? c.input } } : {}),
               contextWindow: 128_000,
-            },
-          ],
-        })
-      : fauxProvider();
+            })),
+          })
+        : fauxProvider();
     this.models.setProvider(this.faux.provider);
   }
 
@@ -192,7 +197,10 @@ export class FauxDotModel extends StepQueue {
   }
 
   /** 注入 DotRuntimeDeps.resolveModel。 */
-  readonly resolveModel = async (): Promise<{ model: Model<any>; apiKey?: string }> => ({ model: this.faux.getModel(), apiKey: "faux" });
+  readonly resolveModel = async (ref?: { modelId: string }): Promise<{ model: Model<any>; apiKey?: string }> => ({
+    model: (ref ? this.faux.getModel(ref.modelId) : undefined) ?? this.faux.getModel(),
+    apiKey: "faux",
+  });
 
   /** 注入 DotRuntimeDeps.streamSimple。 */
   readonly streamSimple: StreamFn = (model, context, options) => {
