@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 记忆索引（m3-spec 4.4）：系统提示词、dot_memory_index、网页的"Dot 看到的索引"三处共用，保证一样。
-// 归 A 块。第 0 步先交出签名和一版简单实现（排序、截断、来源标注、单行化都照 4.4 写了），A 块补单测、按需修改。
-import type { Memory, MemoryOrigin, Settings } from "@opendots/contracts";
+// 归 A 块。日期一律是本地日期（平台进程的时区），和批次的时间、状态板的生成时间、日花费的"今天"一样（见 localDay）。
+import { MEMORY_DESCRIPTION_MAX, MEMORY_TITLE_MAX, type Memory, type MemoryOrigin, type Settings } from "@opendots/contracts";
+import { localDate } from "../cost.ts";
 import { escapeEnvelope } from "../envelope.ts";
+import { oneLine } from "../handlers/helpers.ts";
 import type { StateView } from "../state.ts";
 
 export interface MemoryIndex {
@@ -27,18 +29,34 @@ const ORIGIN_NOTE: Partial<Record<MemoryOrigin, string>> = {
   dot: "（来源：其他 Dot）",
 };
 
-/** 折成一行：换行和连续空白换成一个空格。 */
-function oneLine(s: string): string {
-  return s.replace(/\s+/g, " ").trim();
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/**
+ * ISO 时间在本地的日期 `YYYY-MM-DD`。平台写给 Dot 的时间都是本地时间：批次头（`localTimeWithOffset`）、
+ * 状态板的生成时间、日花费的"今天"（cost.ts 的 localDate），记忆的文件头也写本地时间（m3-spec 3.2 的例子带 +08:00）。
+ * 索引里写 UTC 日期的话，东八区早上 8 点前改的记忆会显示成前一天，和批次头的日期对不上。
+ */
+export function localDay(iso: string): string {
+  return localDate(Date.parse(iso));
+}
+
+/** ISO 时间在本地的 `YYYY-MM-DD HH:MM`（撤销的理由"撤销 mwr_…（<时间>）"等平台写的文字用）。 */
+export function localMinute(iso: string): string {
+  const d = new Date(Date.parse(iso));
+  return `${localDay(iso)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /**
  * 索引里的一行（4.4）：`- mem_… [preference] 标题 — 描述（更新 2026-11-17）`，来源不是 self、user 的行尾加来源。
- * 仓库里的 index.md 也用它（3.3）。日期取 updatedAt 的日期部分（UTC），A 块定是否改成本地日期。
+ * 仓库里的 index.md 也用它（3.3）。标题和描述折成一行（D-208：以前存下的、没经过单行核对的也折）、转义信封标记；
+ * 日期是 updatedAt 的本地日期（localDay）。
  */
 export function formatMemoryLine(m: Pick<Memory, "id" | "type" | "title" | "description" | "origin" | "updatedAt">): string {
-  const head = `- ${m.id} [${m.type}] ${escapeEnvelope(oneLine(m.title))} — ${escapeEnvelope(oneLine(m.description))}（更新 ${m.updatedAt.slice(0, 10)}）`;
-  return head + (ORIGIN_NOTE[m.origin] ?? "");
+  const title = escapeEnvelope(oneLine(m.title, MEMORY_TITLE_MAX));
+  const description = escapeEnvelope(oneLine(m.description, MEMORY_DESCRIPTION_MAX));
+  return `- ${m.id} [${m.type}] ${title} — ${description}（更新 ${localDay(m.updatedAt)}）` + (ORIGIN_NOTE[m.origin] ?? "");
 }
 
 /** 按 UTF-8 算的字节数（core 不依赖 Node API，不用 Buffer）。 */
@@ -61,15 +79,20 @@ export function buildMemoryIndex(view: StateView, dotId: string, settings: Setti
   if (all.length === 0) {
     return { text: EMPTY_MEMORY_INDEX_TEXT, lines: 1, bytes: utf8Bytes(EMPTY_MEMORY_INDEX_TEXT), total: 0, shown: 0, truncated: false };
   }
+  // 使用次数一次查出来（每条一次 get 的话，500 条就是 500 次查询）。
+  const lastUsed = new Map<string, string>();
+  for (const u of view.find("memoryUsage", { dotId })) if (u.lastUsedAt) lastUsed.set(u.id, u.lastUsedAt);
   const recent = (m: Memory): string => {
-    const used = view.get("memoryUsage", m.id)?.lastUsedAt ?? null;
+    const used = lastUsed.get(m.id) ?? null;
     return used !== null && used > m.createdAt ? used : m.createdAt;
   };
   const sorted = [...all].sort((a, b) => {
     const ra = recent(a);
     const rb = recent(b);
     if (ra !== rb) return ra < rb ? 1 : -1;
-    return a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0;
+    if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
+    // 时间都相同（同一条命令里写的）：按编号倒序，SQLite 和内存的读模型排出来一样。
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
   });
   const { indexMaxLines, indexMaxBytes } = settings.memory;
   const lines = sorted.map(formatMemoryLine);
