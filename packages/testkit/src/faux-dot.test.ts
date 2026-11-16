@@ -40,7 +40,7 @@ function ctx(...messages: Message[]): TranscriptContext {
 
 async function ask(faux: FauxDotModel, c: TranscriptContext, options: Record<string, unknown> = {}): Promise<AssistantMessage> {
   const { model } = await faux.resolveModel();
-  return faux.streamSimple(model, c, options).result();
+  return (await faux.streamSimple(model, c, options)).result();
 }
 
 describe("请求的种类", () => {

@@ -206,7 +206,7 @@ export async function webClient(sc: Scenario): Promise<WebClient> {
     if (method !== "GET") {
       headers.origin = base;
       headers["content-type"] = "application/json";
-      data = JSON.stringify({ commandId: `web-${randomUUID()}`, ...(body ?? {}) });
+      data = JSON.stringify({ commandId: `web-${randomUUID()}`, ...body });
     }
     const r = await fetch(`${base}/api/v1${path}`, { method, headers, ...(data !== undefined ? { body: data } : {}) });
     const text = await r.text();

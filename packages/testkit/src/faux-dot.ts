@@ -642,7 +642,7 @@ export class FauxDotModel extends StepQueue {
   /** 注入 DotRuntimeDeps.resolveModel。 */
   readonly resolveModel = async (ref?: { modelId: string }): Promise<{ model: Model<any>; apiKey?: string }> => {
     const model = (ref ? this.faux.getModel(ref.modelId) : undefined) ?? this.faux.getModel();
-    const compat = this.compat ? { ...((model as { compat?: object }).compat ?? {}), ...this.compat } : null;
+    const compat = this.compat ? { ...(model as { compat?: object }).compat, ...this.compat } : null;
     return { model: compat ? ({ ...model, compat } as Model<any>) : model, apiKey: "faux" };
   };
 
