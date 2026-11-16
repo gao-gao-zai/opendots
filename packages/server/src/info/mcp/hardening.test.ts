@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { McpServerConfig } from "@opendots/contracts";
 import { infoTask, settingsWith, testCtx, textOf } from "../local/testing.ts";
 import { FakeMcpServer, type FakeTool } from "./fake-server.ts";
-import { createMcpToolProvider, listMcpServerTools, mcpToolHash, safeInputSchema } from "./index.ts";
+import { createMcpToolProvider, listMcpServerTools, MCP_RESULT_MAX_CHARS, mcpToolHash, renderMcpContent, safeInputSchema } from "./index.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -52,9 +52,9 @@ function cfg(s: { url: string }, tools: FakeTool[], over: Partial<McpServerConfi
   };
 }
 
-async function start(configs: McpServerConfig[], opts: Partial<Parameters<typeof createMcpToolProvider>[0]> = {}) {
+async function start(configs: McpServerConfig[], opts: Partial<Parameters<typeof createMcpToolProvider>[0]> = {}, redact?: (s: string) => string) {
   const provider = createMcpToolProvider({ getToken: () => null, ...opts });
-  const ctx = testCtx(infoTask({ mode: "web" }), { dataDir: "/nonexistent-data-dir", settings: settingsWith({ mcpServers: configs }) });
+  const ctx = testCtx(infoTask({ mode: "web" }), { dataDir: "/nonexistent-data-dir", settings: settingsWith({ mcpServers: configs }), ...(redact ? { redact } : {}) });
   const set = await provider(ctx);
   cleanups.push(() => set.close());
   return { set, ctx };
@@ -109,7 +109,154 @@ describe("inputSchema 里的正则不在主线程上跑", () => {
   });
 });
 
+/** 用清理过的 schema 校验参数（和 pi-agent-core 一样调 validateToolArguments）：通过返回 true。 */
+function accepts(schema: unknown, args: Record<string, unknown>): boolean {
+  const tool = { name: "t", label: "t", description: "", parameters: safeInputSchema(schema) as Record<string, unknown> };
+  try {
+    validateToolArguments(tool as never, { type: "toolCall", id: "1", name: "t", arguments: args as never });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 一层套一层的数组，嵌套 depth 层（不用递归造）。 */
+function nestedArrays(depth: number): unknown {
+  let v: unknown = [];
+  for (let i = 1; i < depth; i++) v = [v];
+  return v;
+}
+
+describe("$ref 绕不过 safeInputSchema（审查 info-2）", () => {
+  // 这些放在哪里都会被 pi-schema 当规则跑（如果 $ref 指得到）：q = "a" 不匹配 ^x$、不是邮箱；{ ab: 1 } 的键匹配 ^a
+  const EVIL = { type: "string", pattern: "^x$" };
+  const EVIL_FORMAT = { type: "string", format: "email" };
+  const EVIL_PP = { type: "object", patternProperties: { "^a": false } };
+
+  it("$ref 指进不认识的关键字、examples、default、enum、名字表本身、别的文档、百分号编码的指针：都去掉，正则一个都跑不到", () => {
+    const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+      ["不认识的关键字", { type: "object", properties: { q: { $ref: "#/x" } }, x: EVIL }, { q: "a" }],
+      ["examples", { type: "object", properties: { q: { $ref: "#/properties/p/examples/0" }, p: { type: "string", examples: [EVIL] } } }, { q: "a" }],
+      ["default", { type: "object", properties: { q: { $ref: "#/properties/p/default" }, p: { type: "string", default: EVIL } } }, { q: "a" }],
+      ["enum", { type: "object", properties: { q: { $ref: "#/properties/p/enum/0" }, p: { enum: [EVIL] } } }, { q: "a" }],
+      ["$defs 里子 schema 的不认识的关键字", { type: "object", properties: { q: { $ref: "#/$defs/d/x" } }, $defs: { d: { type: "string", x: EVIL } } }, { q: "a" }],
+      ["名字表本身当 schema", { type: "object", properties: { q: { $ref: "#/$defs" } }, $defs: { pattern: "^x$" } }, { q: "a" }],
+      ["items 是对象时的 0 键", { type: "object", properties: { q: { $ref: "#/properties/p/items/0" }, p: { type: "array", items: { 0: EVIL } } } }, { q: "a" }],
+      ["allOf 不是数组", { type: "object", properties: { q: { $ref: "#/allOf" } }, allOf: EVIL }, { q: "a" }],
+      ["contentSchema", { type: "object", properties: { q: { $ref: "#/contentSchema" } }, contentSchema: EVIL }, { q: "a" }],
+      ["百分号编码的指针", { type: "object", properties: { q: { $ref: "#/%78" } }, x: EVIL }, { q: "a" }],
+      ["$id 换了基准的别的文档", { type: "object", properties: { q: { $ref: "http://e.test/y#/x" } }, $defs: { y: { $id: "http://e.test/y", x: EVIL } } }, { q: "a" }],
+      ["$dynamicRef", { type: "object", properties: { q: { $dynamicRef: "#/x" } }, x: EVIL }, { q: "a" }],
+      ["指进去的 format", { type: "object", properties: { q: { $ref: "#/x" } }, x: EVIL_FORMAT }, { q: "a" }],
+      ["指进去的 patternProperties", { type: "object", properties: { q: { $ref: "#/x" } }, x: EVIL_PP }, { q: { ab: 1 } }],
+      ["直接写的 format", { type: "object", properties: { q: EVIL_FORMAT } }, { q: "a" }],
+    ];
+    for (const [what, schema, args] of cases) expect(accepts(schema, args), what).toBe(true);
+  });
+
+  it("指到清理过的子 schema 的 $ref 照留：$defs、definitions、properties、items 数组、带转义的名字、anyOf 里的、根", () => {
+    // maxLength: 0 不是正则，留着：$ref 还在的话 q = "a" 被拒
+    const short = { type: "string", maxLength: 0, pattern: "^x$", format: "email" };
+    const kept: [string, Record<string, unknown>][] = [
+      ["#/$defs/s", { type: "object", properties: { q: { $ref: "#/$defs/s" } }, $defs: { s: short } }],
+      ["#/definitions/s", { type: "object", properties: { q: { $ref: "#/definitions/s" } }, definitions: { s: short } }],
+      ["#/properties/p", { type: "object", properties: { q: { $ref: "#/properties/p" }, p: short } }],
+      ["#/$defs/t/items/0", { type: "object", properties: { q: { $ref: "#/$defs/t/items/0" } }, $defs: { t: { type: "array", items: [short] } } }],
+      ["#/$defs/a~1b", { type: "object", properties: { q: { $ref: "#/$defs/a~1b" } }, $defs: { "a/b": short } }],
+      ["#/$defs/s/anyOf/1", { type: "object", properties: { q: { $ref: "#/$defs/s/anyOf/1" } }, $defs: { s: { anyOf: [{ type: "number" }, short] } } }],
+    ];
+    for (const [ref, schema] of kept) {
+      const clean = safeInputSchema(schema) as { properties: { q: { $ref?: string } } };
+      expect(clean.properties.q.$ref, ref).toBe(ref);
+      expect(accepts(schema, { q: "a" }), ref).toBe(false);
+      expect(accepts(schema, { q: "" }), ref).toBe(true);
+    }
+    // 指回根的递归
+    const tree = { type: "object", required: ["must"], properties: { must: { type: "number" }, child: { $ref: "#" } } };
+    expect(accepts(tree, { must: 1, child: { must: 2 } })).toBe(true);
+    expect(accepts(tree, { must: 1, child: {} })).toBe(false);
+  });
+
+  it("审查里的例子：$ref 指到 x 或 examples 里的 ^(a+)+$，a×25 加 ! 的校验不再要几秒", () => {
+    const viaKeyword = { type: "object", properties: { q: { $ref: "#/x" } }, x: { type: "string", pattern: "^(a+)+$" } };
+    const viaExamples = { type: "object", properties: { q: { $ref: "#/properties/p/examples/0" }, p: { type: "string", examples: [{ type: "string", pattern: "^(a+)+$" }] } } };
+    for (const schema of [viaKeyword, viaExamples]) {
+      expect(JSON.stringify((safeInputSchema(schema) as { properties: unknown }).properties)).not.toContain("$ref");
+      // 原来：清理后 pattern 还在，这一次校验要 6 秒左右
+      const t0 = performance.now();
+      expect(accepts(schema, { q: `${"a".repeat(25)}!` })).toBe(true);
+      expect(performance.now() - t0).toBeLessThan(1000);
+    }
+  });
+
+  it("一层套一层的数组也算深度：不会递归到栈溢出", () => {
+    // 原来先看是不是数组、再看深度：allOf 里套十万层数组就栈溢出，整个 MCP 准备失败
+    const schema = { type: "object", allOf: nestedArrays(100_000), properties: { q: { type: "string" } } };
+    expect(() => safeInputSchema(schema)).not.toThrow();
+  });
+});
+
+describe("structuredContent 写成文字有上限（审查 info-3）", () => {
+  it("10 KB 的 [[[…]]] 不再写成 5000 万字；嵌套十万层不栈溢出；都很快", () => {
+    const t0 = performance.now();
+    // 原来：JSON.stringify(x, null, 2) 写出 5000 万字（一秒多）；十万层直接抛 RangeError
+    const wide = renderMcpContent({ content: [], structuredContent: { x: JSON.parse(`${"[".repeat(5000)}${"]".repeat(5000)}`) } });
+    const deep = renderMcpContent({ content: [], structuredContent: { x: nestedArrays(100_000) } });
+    expect(performance.now() - t0).toBeLessThan(500);
+    for (const r of [wide, deep]) {
+      expect(r.truncated).toBe(true);
+      expect(r.text.length).toBeLessThanOrEqual(MCP_RESULT_MAX_CHARS * 2);
+    }
+    expect(renderMcpContent({ content: [], structuredContent: { n: 1 } })).toEqual({ text: '{\n  "n": 1\n}', omitted: 0, truncated: false });
+  });
+
+  it("经过工具调用：截到上限、标已截断，不算出错", async () => {
+    const s = await fake();
+    let deep: unknown = "底";
+    for (let i = 0; i < 3000; i++) deep = [deep];
+    const t: FakeTool = { name: "deep", description: "深", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [], structuredContent: { deep } }) };
+    s.setTool(t);
+    const { set } = await start([cfg(s, [t])]);
+    const r = await set.tools[0]!.execute("c", {});
+    expect(r.isError).toBeUndefined();
+    expect(textOf(r)).toContain("（结果太长，已截断）");
+    expect(textOf(r).length).toBeLessThanOrEqual(MCP_RESULT_MAX_CHARS + 20);
+    expect(r.details).toMatchObject({ truncated: true });
+  });
+
+  it("结果处理不了（这里让脱敏抛错）：按这次调用出错交回，不抛到运行器那边", async () => {
+    const s = await fake();
+    const t: FakeTool = { name: "boom", description: "炸", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [{ type: "text", text: "boom" }] }) };
+    s.setTool(t);
+    const redact = (x: string) => {
+      if (x.includes("boom")) throw new Error("脱敏出错");
+      return x;
+    };
+    const { set, ctx } = await start([cfg(s, [t])], {}, redact);
+    const r = await set.tools[0]!.execute("c", {});
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toBe("MCP 工具返回的结果无法处理。");
+    expect(String(ctx.logs.find((l) => l.kind === "mcp_result")?.detail.error)).toContain("脱敏出错");
+  });
+});
+
 describe("出错不拖垮整个任务", () => {
+  it("勾选的工具现在的 inputSchema 嵌套几万层（算哈希时栈溢出）：这个工具按变了处理，别的照常", async () => {
+    const s = await fake();
+    const a: FakeTool = { name: "a", description: "a", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [{ type: "text", text: "a" }] }) };
+    const b: FakeTool = { ...a, name: "b", description: "b" };
+    s.setTool(a);
+    s.setTool(b);
+    const c = cfg(s, [a, b]);
+    let deep: Record<string, unknown> = { type: "string" };
+    for (let i = 0; i < 20_000; i++) deep = { type: "array", items: deep };
+    s.setTool({ ...b, inputSchema: { type: "object", properties: { q: deep } } });
+    // 原来：mcpToolHash 栈溢出，整个 MCP 准备失败，两个工具都没有
+    const { set, ctx } = await start([c]);
+    expect(set.tools.map((x) => x.name)).toEqual(["mcp__srv__a"]);
+    expect(ctx.logs.find((l) => l.kind === "mcp_tools_changed")?.detail.tools).toEqual([{ name: "b", reason: "changed" }]);
+  });
+
   it("令牌读不出来（密钥库抛错）：这个服务跳过，别的照常", async () => {
     const good = await fake();
     const t: FakeTool = { name: "search", description: "搜", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [{ type: "text", text: "ok" }] }) };

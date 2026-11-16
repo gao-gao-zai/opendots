@@ -7,11 +7,13 @@ export interface HtmlJob {
   kind: "html";
   html: string;
   baseUrl: string;
+  /** 转出来的 Markdown 最多这么多字，超过的在 worker 里就截掉。不给就不截。 */
+  maxChars?: number;
 }
 export type WorkerJob = HtmlJob;
 
 function run(job: WorkerJob): unknown {
-  if (job.kind === "html") return htmlToMarkdown(job.html, job.baseUrl);
+  if (job.kind === "html") return htmlToMarkdown(job.html, job.baseUrl, job.maxChars);
   throw new Error(`不认识的任务：${String((job as { kind?: unknown }).kind)}`);
 }
 
