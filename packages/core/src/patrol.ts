@@ -81,6 +81,8 @@ export function patrolDueAt(
 ): { agents: Agent[] } | string {
   if (roleOf(dot) !== "specialist") return "总 Dot 不巡检";
   if (dot.status !== "idle" && dot.status !== "running") return `Dot 处于 ${dot.status}，不巡检`;
+  // 压缩期间跳过巡检，记 timer.skipped（m3-spec 7.7）。
+  if (dot.compacting) return "正在压缩";
   const agents = view.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" });
   if (agents.length === 0) return "没有运行中的 Agent";
   const starts = agents.map((a) => ms(runStartOf(view, a))).filter((t) => !Number.isNaN(t));

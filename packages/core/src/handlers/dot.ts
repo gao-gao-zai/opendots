@@ -263,6 +263,8 @@ export const dotHandlers: H = {
   "dot.session.start_new"(d, cmd) {
     const dot = must(d, "dots", cmd.body.payload.dotId, "Dot");
     if (dot.rotating) reject("conflict", "正在换会话");
+    // 压缩期间不能新开（m3-spec 7.7、8.2）。
+    if (dot.compacting) reject("conflict", "正在压缩，等它做完再新开");
     setDot(d, dot.id, { rotating: true });
     d.effect({ type: "dot.session.rotate", payload: { dotId: dot.id, oldSessionId: dot.currentSessionId } });
     d.result = { dotId: dot.id };
@@ -301,7 +303,6 @@ export const dotHandlers: H = {
     const rotated = setDot(d, dot.id, {
       currentSessionId: sid,
       rotating: false,
-      usageWarned: false,
       status: keepPaused ? "paused" : "idle",
       pauseReason: keepPaused ? "user" : null,
       errorMessage: null,
@@ -380,10 +381,11 @@ export const dotHandlers: H = {
         modelRequests: 0,
         errorKind: null,
         errorMessage: null,
-        // 这一轮的用途（m3-spec 7.11）：第 0 步只记下来，不是 batch 的怎么处理归 D 块。
+        // 这一轮的用途（m3-spec 7.11）。
         purpose: p.purpose,
       });
-      if (dot.status === "idle") setDot(d, dot.id, { status: "running" });
+      // purpose 不是 batch 的（存记忆那一轮、摘要那一轮）不改状态（m3-spec 7.14 第 4 条）。
+      if (p.purpose === "batch" && dot.status === "idle") setDot(d, dot.id, { status: "running" });
       d.result = { dotTurnId: p.dotTurnId };
       return;
     }
@@ -401,31 +403,21 @@ export const dotHandlers: H = {
       errorKind: p.errorKind,
       errorMessage: p.errorMessage,
     });
+    // 拿到供应商的读数以后，lastContextTokens 不再是平台的估算（m3-spec 2.2）。
     const sess = d.get("dotSessions", p.sessionId);
-    if (sess && p.contextTokens !== null) d.put("dotSessions", { ...sess, lastContextTokens: p.contextTokens });
-    let cur = d.get("dots", dot.id)!;
+    if (sess && p.contextTokens !== null) d.put("dotSessions", { ...sess, lastContextTokens: p.contextTokens, contextTokensEstimated: false });
+    // purpose 不是 batch 的：不改状态、不发通知，失败由压缩自己处理（m3-spec 7.14 第 4 条）。
+    if (p.purpose !== "batch") return;
+    const cur = d.get("dots", dot.id)!;
     if (p.errorKind === "retry_exhausted" || p.errorKind === "other") {
       if (cur.status === "running" || cur.status === "idle") {
-        cur = setDot(d, dot.id, { status: "error", errorMessage: p.errorMessage ?? "模型调用失败" });
+        setDot(d, dot.id, { status: "error", errorMessage: p.errorMessage ?? "模型调用失败" });
         notify(d, "dot_error", `${dot.name} 出错了`, p.errorMessage ?? "模型调用失败，可以在对话页点重试。", { dotId: dot.id });
       }
-    } else if (p.errorKind === "context_overflow") {
-      if (cur.status !== "paused") {
-        cur = setDot(d, dot.id, { status: "context_full" });
-        notify(d, "context_full", `${dot.name} 的上下文已满`, "请点\"新开会话\"继续（3.8）。", { dotId: dot.id });
-      }
     } else if (cur.status === "running") {
-      cur = setDot(d, dot.id, { status: "idle" });
-    }
-    // 用量提醒（3.8）：取绝对上限和实际上限约八成中较小的一个。
-    if (p.contextTokens !== null && !cur.usageWarned) {
-      const s = d.settings().usage;
-      const window = p.contextWindow ?? dot.model.contextWindow;
-      const threshold = Math.min(s.warnAbsoluteTokens, window ? window * s.warnFraction : Infinity);
-      if (p.contextTokens >= threshold) {
-        setDot(d, dot.id, { usageWarned: true });
-        notify(d, "usage_warning", `${dot.name} 的上下文用量较高`, `当前约 ${p.contextTokens} token。里程碑 1 没有压缩，可以"新开会话"。`, { dotId: dot.id });
-      }
+      // context_overflow 在里程碑 3 起改走紧急压缩（m3-spec 7.9、8.2）：不再设 context_full、不再通知，由 DotRuntime 提交 dot.compact。
+      // 用量提醒（usage_warning）去掉了（m3-spec 7.12）。
+      setDot(d, dot.id, { status: "idle" });
     }
     // 专业 Dot 出错、上下文满了：告诉给它下过单的总 Dot（m2-spec 3.5）。
     noteDotHealthChange(d, dot, d.get("dots", dot.id)!);

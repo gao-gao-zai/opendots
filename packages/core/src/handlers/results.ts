@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 动作结果（5.5）：执行器把每个动作的结果作为 effect.result 送回，决策函数按动作种类推进状态。
-import { EffectFailure, EffectResults, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
+import { COMPACTION_TERMINAL, EffectFailure, EffectResults, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
 import { onInfoRunResult } from "./info.ts";
 import { clip, deliver, deliverToAgentDot, hasLiveProcesses, notify, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
+import { failCompaction } from "./compaction.ts";
 import { emptySystem } from "./project.ts";
 import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
 import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
@@ -470,8 +471,14 @@ const HANDLE: ResultHandlers = {
   "system.probe": () => {},
   "memory.commit": memoryRepoResult,
   "memory.repo.rebuild": memoryRepoResult,
-  // 里程碑 3 第 0 步只占位：压缩的结果归 D 块。
-  "dot.compact": () => {},
+  // 压缩（m3-spec 8.5）：处理函数自己提交 dot.compaction.fail 后正常返回；动作本身失败或被取消、压缩还没结束的，
+  // 在这里记失败，免得 Dot 一直 compacting。紧急压缩失败照 7.9 进 context_full。
+  "dot.compact": (d, x) => {
+    if (x.outcome === "succeeded") return;
+    const c = d.get("dotCompactions", x.body.payload.compactionId);
+    if (!c || COMPACTION_TERMINAL.includes(c.status)) return;
+    failCompaction(d, c, `压缩动作${x.outcome === "cancelled" ? "被取消" : "失败"}：${failText(x)}`, c.trigger === "emergency");
+  },
 };
 
 export const resultHandlers: H = {
