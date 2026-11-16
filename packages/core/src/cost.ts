@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 的日花费（m1-spec 3.7，m2-spec 3.7）：只有这一份算法。server 的 DotRuntime.costToday（每次模型请求前、信息搜集用量更新时，
 // 另外加上在跑的这一轮手上的值）和 schedule 的 startInfoTasks（启动排着的信息搜集前核对上限）都用它。
-// 只查那一天开始的行：Dot 轮次走 dot_turns(dot_id, started_at, dot_turn_id)，信息搜集走 info_tasks(dot_id, started_at)
-// （004_history_indexes.sql），读的行数只和那一天的量有关，不随几个月的历史变慢（D-03）。
-import type { StateView } from "./state.ts";
+// 只查那一天开始的行：Dot 轮次走 dot_turns(dot_id, started_at, dot_turn_id)（004_history_indexes.sql），信息搜集走
+// info_tasks(dot_id, started_at, cost_usd)（005_info_task_cost.sql），读的行数只和那一天的量有关，不随几个月的历史变慢（D-03）。
+// 只要和：用 StateView.sum，SQLite 只读花费那一列，不把整行（信息搜集带着最多 20 万字的结果）读出来解析（第三轮审查 storage-1）。
+import type { DotTurn } from "@opendots/contracts";
+import { matches, numberAt, type StateView, type Where } from "./state.ts";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -38,24 +40,23 @@ export function localDayRange(ms: number): DayRange {
 
 /**
  * 一个 Dot 某一天的信息搜集花费（3.7）：按 InfoTask.startedAt 算是哪一天，结束的取最终用量，在跑的取最新一次 info.usage 带的值，
- * 中断的取最后一次的。没开始的（startedAt 为 null）不算。只查这一天开始的，不把这个 Dot 全部的历史任务连结果一起读出来。
+ * 中断的取最后一次的。没开始的（startedAt 为 null）不算。只对这一天开始的求和，不把任务连结果一起读出来。
  */
-export function infoCostOf(view: Pick<StateView, "find">, dotId: string, day: DayRange): number {
-  let sum = 0;
-  for (const t of view.find("infoTasks", { dotId, startedAt: { gte: day.from, lt: day.to } })) sum += t.usage.costUsd;
-  return sum;
+export function infoCostOf(view: Pick<StateView, "sum">, dotId: string, day: DayRange): number {
+  return view.sum("infoTasks", "usage.costUsd", { dotId, startedAt: { gte: day.from, lt: day.to } });
 }
 
 /**
  * 一个 Dot 在 day 这一天已经花的钱：那天开始的 Dot 轮次的 costUsd（还没记花费的不算），加上那天开始的信息搜集的花费（infoCostOf）。
- * skipTurnId：调用方另算的那一轮（DotRuntime 在跑的这一轮，它手上的值比存下的新），这里跳过。
+ * skipTurnId：调用方另算的那一轮（DotRuntime 在跑的这一轮，它手上的值比存下的新），这里减掉它存下的那一版（只读这一行）。
  * 结果和"读出这个 Dot 的全部轮次、全部信息搜集再按本地日期筛"一样（store/day-cost.test.ts 拿随机的多天历史核对）。
  */
-export function dotCostOnDay(view: Pick<StateView, "find">, dotId: string, day: DayRange, opts: { skipTurnId?: string | null } = {}): number {
-  let sum = 0;
-  for (const t of view.find("dotTurns", { dotId, startedAt: { gte: day.from, lt: day.to } })) {
-    if (t.id === opts.skipTurnId || t.costUsd === null) continue;
-    sum += t.costUsd;
+export function dotCostOnDay(view: Pick<StateView, "sum" | "get">, dotId: string, day: DayRange, opts: { skipTurnId?: string | null } = {}): number {
+  const where: Where<DotTurn> = { dotId, startedAt: { gte: day.from, lt: day.to } };
+  let sum = view.sum("dotTurns", "costUsd", where);
+  if (opts.skipTurnId) {
+    const skipped = view.get("dotTurns", opts.skipTurnId);
+    if (skipped && matches(skipped, where)) sum -= numberAt(skipped, "costUsd") ?? 0;
   }
   return sum + infoCostOf(view, dotId, day);
 }

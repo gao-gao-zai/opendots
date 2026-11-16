@@ -123,7 +123,7 @@ describe("场景 63：信息搜集的花费", () => {
     expect(cost).toBeGreaterThan(0);
     expect(sc.get("dots", sc.dotId).status).toBe("idle");
 
-    // 上限设到已经花了的数以下：设置本身不暂停谁，Dot 下一次要发请求时才发现。
+    // 上限设到已经花了的数以下：它没有排着的信息搜集，设置本身不暂停它（有排着的会当场暂停，第三轮审查 core-cap-1），Dot 下一次要发请求时才发现。
     await sc.run("user", { type: "settings.update", payload: { patch: { runaway: { dailyCostUsd: cost / 2 } } } });
     expect(sc.get("dots", sc.dotId).status).toBe("idle");
     const before = sc.model.for(sc.dotId).requests.length;

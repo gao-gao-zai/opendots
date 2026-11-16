@@ -2,7 +2,8 @@
 // 所有 Dot 的运行时（m1-spec 3.1、3.10）：启动时恢复每个 Dot，订阅事件把投递和状态变化转给对应的 DotRuntime，
 // 并提供 dot.wake、dot.session.rotate 两个动作的执行函数（5.5）。清除泄露内容时让各 Dot 按改写后的数据库重建（D-134 第 5 点）。
 // 里程碑 2（m2-spec 3.2）：总 Dot 的查询工具看全部数据，相关的变化都让总 Dot 的查询缓存失效（D-140）。
-import type { Dot, StoredEvent } from "@opendots/contracts";
+// 日花费上限挡住排着的信息搜集时让发起的 Dot 暂停并通知你（m2-spec 3.7，第三轮审查 core-cap-1，见 noteQueuedInfoCost）。
+import { INFO_TASK_TERMINAL, type Dot, type StoredEvent } from "@opendots/contracts";
 import type { EffectHandlers } from "../types.ts";
 import type { DotRuntimeDeps } from "./deps.ts";
 import { BASED_ON_MAX_DEPTH } from "./read-tools.ts";
@@ -27,12 +28,17 @@ export class DotRuntimeManager {
     this.deps = deps;
   }
 
-  /** 订阅事件，恢复每个 Dot（3.10）。返回时各 Dot 已经重建好；续跑在后台进行。 */
+  /**
+   * 订阅事件，恢复每个 Dot（3.10）。返回时各 Dot 已经重建好；续跑在后台进行。
+   * 启动对齐（runtime.reconcile）在这之前提交：崩溃前 Dot 已经花到上限、还没来得及暂停的，排着的信息搜集被挡住了，
+   * 这里查一次，同样暂停并通知你（noteQueuedInfoCost）。
+   */
   async start(): Promise<void> {
     if (!this.unsubscribe) this.unsubscribe = this.deps.feed.subscribe((e) => this.onEvent(e));
     const dots = this.deps.store.find("dots", {});
     for (const d of dots) this.noteRole(d);
     await Promise.all(dots.map((d) => this.runtime(d.id)?.reconcile()));
+    this.noteQueuedInfoCost();
   }
 
   /** dot.wake 动作：对齐状态，有投递就拼一批、抽水。不等这一轮跑完。 */
@@ -122,6 +128,19 @@ export class DotRuntimeManager {
     return this.deps.store.get("agents", agentId)?.dotId ?? null;
   }
 
+  /**
+   * 还有排着的信息搜集的 Dot 各查一次日花费（DotRuntime.noteInfoCost）：schedule 的 dailyCostCap 挡住今天已经花到上限的
+   * Dot 排着的任务（m2-spec 3.7），这个 Dot 要暂停并通知你，"挡住"和"暂停"成对（第三轮审查 core-cap-1）。
+   * 别的 Dot 的任务结束、名额空出来时（它的任务这时本该启动），改了设置时（上限调低了），启动对齐之后调。
+   * 没设上限的不查；排着的任务每个 Dot 最多几个，按 info_tasks_by_status 索引读，不随历史变多。
+   * Dot 不空闲（正在跑一轮、换会话、上下文满了）时 noteInfoCost 照旧不当场暂停：跑着的那一轮下一次请求前、或者抽水结束时再查。
+   */
+  private noteQueuedInfoCost(): void {
+    if (this.stopped || this.deps.store.settings().runaway.dailyCostUsd === null) return;
+    const dotIds = new Set(this.deps.store.find("infoTasks", { status: "queued" }).map((t) => t.dotId));
+    for (const dotId of dotIds) this.runtimes.get(dotId)?.noteInfoCost();
+  }
+
   /** 记下总 Dot 是谁。身份建好后不能改（m2-spec 2.4），这里只是跟着数据走。 */
   private noteRole(d: Pick<Dot, "id" | "role">): void {
     if (d.role === "chief") this.chiefDotId = d.id;
@@ -198,6 +217,8 @@ export class DotRuntimeManager {
         chief = true;
         // 用量变了：发起的 Dot 空闲时日花费到了上限，当场暂停（3.7）。
         this.runtimes.get(b.payload.dotId)?.noteInfoCost();
+        // 结束了，名额空出来：排着的任务里被日花费上限挡住的，它们的 Dot 也暂停（core-cap-1）。
+        if (INFO_TASK_TERMINAL.includes(b.payload.status)) this.noteQueuedInfoCost();
         break;
       case "dot_mail.updated":
         chief = true;
@@ -213,6 +234,10 @@ export class DotRuntimeManager {
       case "project.updated":
         // dot_list 列专业 Dot 绑定的项目名。
         chief = true;
+        break;
+      case "settings.updated":
+        // 日花费上限调低了：已经到新上限、有排着的信息搜集的 Dot 暂停（core-cap-1）。调高了的，这条命令的调度已经启动了它们。
+        this.noteQueuedInfoCost();
         break;
       case "leak.purged":
         // 事件里不说涉及哪些 Dot：全部重建。经 purgeLeak 改写的（按命令编号对）已经重建过，不再来一遍。

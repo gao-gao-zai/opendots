@@ -200,6 +200,11 @@ export class DotRuntime {
   private infoCostQueued = false;
   /** 抽水期间来过信息搜集的用量更新、noteInfoCost 跳过了：抽水结束时补查一次（只为这个，不改里程碑 1 的检查时机）。 */
   private infoCostDeferred = false;
+  /**
+   * 这次抽水发过模型请求（花了钱）：抽水结束时，有排着的信息搜集就补查一次日花费（第三轮审查 core-cap-1）。
+   * 只是被唤醒、什么都没发的（比如你刚恢复它）不算，不当场又暂停。
+   */
+  private spentInPump = false;
   private retryAttempt = 0;
   private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
   private readonly pendingSubmits = new Set<Promise<unknown>>();
@@ -247,6 +252,13 @@ export class DotRuntime {
    * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查；
    * 这一轮没再发请求就结束的，抽水结束时（kick）再补查一次。只有抽水期间真的来过用量更新才补查：
    * Dot 自己这一轮花过了上限、没有信息搜集的，照里程碑 1 等下一次请求前再查。
+   *
+   * "挡住"和"暂停并通知你"成对（第三轮审查 core-cap-1）：schedule 的 dailyCostCap 不启动今天已经到上限的 Dot
+   * 排着的信息搜集，这个 Dot 也要暂停（dot.pause 写 dot_auto_paused 通知），不能只是一声不响地一直排着。
+   * 所以下面几处也调它，都只对还有排着的信息搜集的 Dot：Dot 自己这一轮花到了上限（抽水结束时，kick）、
+   * 名额空出来、改了设置、启动对齐之后（后三处在 manager.ts）。你恢复它不算：恢复时今天仍到上限的照 3.7 留在 queued，
+   * 等上面这几处下一次检查，或者它下一次请求前再暂停。
+   *
    * 在事件发布的回调里调用：检查和提交都放到微任务里，不在别的命令的处理中途嵌套提交；同一个 tick 里来的多次用量更新
    * （每次模型请求一次 info.usage，几个任务并发）合并成一次检查，查的是那时最新的用量。
    */
@@ -688,10 +700,17 @@ export class DotRuntime {
       .catch((err) => this.log.error(`Dot ${this.dotId} 抽水出错`, err))
       .then(() => {
         if (this.pumping === p) this.pumping = null;
-        if (this.pumpAgain && gen === this.gen) this.kick();
-        else if (this.infoCostDeferred) {
+        if (this.pumpAgain && gen === this.gen) {
+          this.kick();
+          return;
+        }
+        const spent = this.spentInPump;
+        this.spentInPump = false;
+        if (this.infoCostDeferred || (spent && this.hasQueuedInfoTasks())) {
           // 在跑的这一轮期间信息搜集的用量变了（noteInfoCost 那时跳过了），这一轮又没再发请求就结束了：
           // 现在空闲了，补查一次，免得超了上限的 Dot 一直不暂停、它排着的任务照常启动（m2-spec 3.7）。
+          // 或者这一轮自己花到了上限、它还有排着的信息搜集：schedule 已经不启动它们了，这里补上暂停和通知
+          // （第三轮审查 core-cap-1）。没有排着的照里程碑 1，等下一次请求前再查。
           this.infoCostDeferred = false;
           this.noteInfoCost();
         }
@@ -992,6 +1011,7 @@ export class DotRuntime {
     if (gen !== this.gen) return abortedStream(model, "运行已中止", now);
     const refusal = this.checkBeforeRequest(context);
     if (refusal) return abortedStream(model, refusal, now);
+    this.spentInPump = true;
     this.batch.modelRequests++;
     if (this.turn) this.turn.modelRequests++;
     return base(model, context, { ...options, cacheRetention: "long" });
@@ -1042,13 +1062,20 @@ export class DotRuntime {
   /**
    * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
    * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
-   * 那一天的算法是 core 的 dotCostOnDay（schedule 启动排着的信息搜集前也用它）：只查今天开始的（本地 0 点到次日 0 点，
-   * localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at) 索引，每次请求前、
-   * 每次信息搜集用量更新都要算，不能随几个月的历史变慢（D-03）。在跑的这一轮用手上的值（比存下的新），存下的那一版跳过。
+   * 那一天的算法是 core 的 dotCostOnDay（schedule 启动排着的信息搜集前也用它）：只对今天开始的求和（本地 0 点到次日 0 点，
+   * localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at, cost_usd) 索引，不读出行（005），
+   * 每次请求前、每次信息搜集用量更新都要算，不能随几个月的历史、结果全文的长短变慢（D-03）。
+   * 在跑的这一轮用手上的值（比存下的新），存下的那一版跳过。
    */
   private costToday(): number {
     const today = localDayRange(this.deps.clock.nowMs());
     return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
+  }
+
+  /** 设了日花费上限，这个 Dot 还有排着的信息搜集（按 info_tasks(dot_id, status) 索引数个数）。 */
+  private hasQueuedInfoTasks(): boolean {
+    if (this.deps.store.settings().runaway.dailyCostUsd === null) return false;
+    return this.deps.store.count("infoTasks", { dotId: this.dotId, status: "queued" }) > 0;
   }
 
   // ================= 工具 =================

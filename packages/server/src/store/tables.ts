@@ -249,17 +249,27 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     work_order_id: "workOrderId",
     created_at: "createdAt",
   }),
-  infoTasks: payloadTable("infoTasks", "info_tasks", "info_task_id", {
-    dot_id: "dotId",
-    work_order_id: "workOrderId",
-    mode: "mode",
-    status: "status",
-    dedupe_key: "dedupeKey",
-    created_at: "createdAt",
-    started_at: "startedAt",
-    completed_at: "completedAt",
-    updated_at: "updatedAt",
-  }),
+  infoTasks: (() => {
+    const spec = payloadTable("infoTasks", "info_tasks", "info_task_id", {
+      dot_id: "dotId",
+      work_order_id: "workOrderId",
+      mode: "mode",
+      status: "status",
+      dedupe_key: "dedupeKey",
+      created_at: "createdAt",
+      started_at: "startedAt",
+      completed_at: "completedAt",
+      updated_at: "updatedAt",
+    });
+    // 005_info_task_cost.sql：日花费只对 usage.costUsd 求和（StateView.sum），走 (dot_id, started_at, cost_usd) 覆盖索引，
+    // 不读 payload_json（已完成的带着结果全文）。不是数的写 NULL，求和时不计，和内存读模型一样。
+    spec.columns.cost_usd = (e) => {
+      const v = (e.usage as { costUsd?: unknown } | null | undefined)?.costUsd;
+      return typeof v === "number" && Number.isFinite(v) ? v : null;
+    };
+    spec.fields["usage.costUsd"] = "t.cost_usd";
+    return spec;
+  })(),
   processes: payloadTable("processes", "processes", "process_id", {
     owner_kind: "ownerKind",
     owner_id: "ownerId",

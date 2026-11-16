@@ -24,9 +24,11 @@ import {
   type Entities,
   type FindOptions,
   type StateView,
+  type SumField,
   type Where,
   keyOf,
   matches,
+  numberAt,
   sortAndLimit,
 } from "./state.ts";
 
@@ -188,6 +190,12 @@ export class MemoryState implements StateView {
     let n = 0;
     for (const r of this.table(c).values()) if (matches(r, where)) n++;
     return n;
+  }
+
+  sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {
+    let s = 0;
+    for (const r of this.table(c).values()) if (matches(r, where)) s += numberAt(r, field) ?? 0;
+    return s;
   }
 
   settings(): Settings {

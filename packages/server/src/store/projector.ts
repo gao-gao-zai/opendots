@@ -13,8 +13,9 @@ export const PROJECTION_NAME = "read_model";
  * 2：里程碑 2（m2-spec 7.7）。新列（dots.role、work_orders.issuer_dot_id 等）和 payload 里的新字段靠重建写上，
  * 默认值由 core/memory.ts 的 upcastEntity 补。
  * 3：004_history_indexes.sql 加的索引列（dot_turns.dot_id、work_orders.created_at、work_orders.based_on_work_order_id）靠重建写上。
+ * 4：005_info_task_cost.sql 加的 info_tasks.cost_usd（日花费求和用）靠重建写上。
  */
-export const PROJECTION_SCHEMA_VERSION = 3;
+export const PROJECTION_SCHEMA_VERSION = 4;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

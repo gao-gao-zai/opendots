@@ -7,7 +7,7 @@ import type { Collection, FindOptions } from "@opendots/core";
 import { afterAll, describe, expect, it } from "vitest";
 import { openDatabase } from "../db/database.ts";
 import { TABLES } from "./tables.ts";
-import { countSql, findSql, type SqlPart } from "./where.ts";
+import { countSql, findSql, sumSql, type SqlPart } from "./where.ts";
 
 const db = openDatabase(":memory:");
 afterAll(() => db.close());
@@ -22,6 +22,7 @@ function planOf(q: SqlPart): string {
 const find = (c: Collection, where: Record<string, unknown>, opts?: FindOptions<Record<string, unknown>>) =>
   planOf(findSql(TABLES[c], where, opts as FindOptions<unknown> | undefined));
 const count = (c: Collection, where: Record<string, unknown>) => planOf(countSql(TABLES[c], where));
+const sum = (c: Collection, field: string, where: Record<string, unknown>) => planOf(sumSql(TABLES[c], field, where));
 
 /** 正则里的特殊字符按字面量对待。 */
 const lit = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -54,12 +55,17 @@ describe("状态板（每批投递都算一次，m2-spec 3.3）只读在办的",
   });
 });
 
-describe("日花费（每次请求前、每次信息搜集用量更新都算，m2-spec 3.7）只读今天的", () => {
+describe("日花费（每次请求前、每次信息搜集用量更新都算，m2-spec 3.7）只对今天的求和", () => {
   it("今天开始的 Dot 轮次：dot_turns_by_dot 的范围查找", () => {
-    expectIndexed(find("dotTurns", { dotId: "dot_s", startedAt: TODAY }), "dot_turns_by_dot", "dot_id=? AND started_at>? AND started_at<?");
+    expectIndexed(sum("dotTurns", "costUsd", { dotId: "dot_s", startedAt: TODAY }), "dot_turns_by_dot", "dot_id=? AND started_at>? AND started_at<?");
   });
-  it("今天开始的信息搜集：info_tasks_by_dot_started 的范围查找", () => {
-    expectIndexed(find("infoTasks", { dotId: "dot_s", startedAt: TODAY }), "info_tasks_by_dot_started", "dot_id=? AND started_at>? AND started_at<?");
+  it("今天开始的信息搜集：info_tasks_by_dot_started 的范围查找，花费在索引里（覆盖索引，不回表读结果全文，第三轮审查 storage-1）", () => {
+    const plan = sum("infoTasks", "usage.costUsd", { dotId: "dot_s", startedAt: TODAY });
+    expectIndexed(plan, "info_tasks_by_dot_started", "dot_id=? AND started_at>? AND started_at<?");
+    expect(plan).toMatch(/^SEARCH t USING COVERING INDEX info_tasks_by_dot_started /);
+  });
+  it("日花费检查找还有排队信息搜集的 Dot（腾出名额、改设置、启动时）：按状态查排队的（info_tasks_by_status），不扫全表", () => {
+    expectIndexed(find("infoTasks", { status: "queued" }), "info_tasks_by_status", "status=?");
   });
 });
 

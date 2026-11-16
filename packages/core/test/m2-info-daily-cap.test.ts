@@ -116,4 +116,25 @@ describe("日花费到上限：排着的信息搜集不启动（3.7）", () => {
     s.run("user", { type: "dot.resume", payload: { dotId } });
     expect(task(s, mine.infoTaskId).status).toBe("running");
   });
+
+  it("先看暂停：已经暂停了的 Dot 排着的任务跳过时不算它的花费；只对花费求和，不读出轮次和信息搜集（第三轮审查 storage-1）", () => {
+    const { s, dotId, projectId } = infoSetup();
+    const other = addDot(s, { projectIds: [projectId] });
+    setCap(s, 1);
+    spend(s, dotId, 1);
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "daily_cost" } });
+    const mine = infoStart(s, dotId, { question: "我的" });
+    expect(mine.status).toBe("queued");
+    const sum = vi.spyOn(s.state, "sum");
+    const find = vi.spyOn(s.state, "find");
+    const theirs = infoStart(s, other, { question: "别人的" });
+    expect(theirs.status).toBe("running");
+    expect(task(s, mine.infoTaskId).status).toBe("queued");
+    // 只算了启动的那个 Dot 的：轮次和信息搜集各求一次和。
+    expect(sum.mock.calls.map(([c, field, where]) => [c, field, (where as { dotId?: string }).dotId])).toEqual([
+      ["dotTurns", "costUsd", other],
+      ["infoTasks", "usage.costUsd", other],
+    ]);
+    expect(find.mock.calls.filter(([c]) => c === "dotTurns")).toEqual([]);
+  });
 });

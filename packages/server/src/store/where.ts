@@ -77,3 +77,22 @@ export function countSql(spec: TableSpec, where: Record<string, unknown>): SqlPa
   const w = whereSql(spec, where);
   return { sql: `SELECT COUNT(*) AS n FROM ${spec.from}${w.sql}`, params: w.params };
 }
+
+const PATH_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+/**
+ * 和 findSql 同样的条件，对一个数值字段求和（core 的 StateView.sum）。字段可以是一层路径（"usage.costUsd"）：
+ * 有单独的列时只读这一列（日花费：info_tasks.cost_usd 在覆盖索引里，不回表；dot_turns.cost_usd 排在 payload_json 前面，
+ * 回表也不读 payload），没有的按 json_extract 取（要解析 payload，只给不在热路径上的用）。
+ * 用 TOTAL：NULL 不计，一行都没有时是 0.0，不会整数溢出；和内存读模型逐行相加的语义一样。
+ */
+export function sumSql(spec: TableSpec, field: string, where: Record<string, unknown>): SqlPart {
+  let expr = spec.fields[field];
+  if (!expr) {
+    if (!PATH_RE.test(field)) throw new Error(`不能对字段 ${JSON.stringify(field)} 求和`);
+    if (!spec.payload) throw new Error(`${spec.collection} 不能对字段 ${field} 求和`);
+    expr = `json_extract(t.payload_json, '$.${field}')`;
+  }
+  const w = whereSql(spec, where);
+  return { sql: `SELECT TOTAL(${expr}) AS s FROM ${spec.from}${w.sql}`, params: w.params };
+}

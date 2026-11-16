@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as C from "@opendots/contracts";
 import type { EventBody } from "@opendots/contracts";
-import { Draft, MemoryState, type Collection } from "@opendots/core";
+import { Draft, MemoryState, type Collection, type StateView } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "../db/database.ts";
 import { appendEvent } from "./event-log.ts";
@@ -313,6 +313,92 @@ describe("范围条件和 count：SqliteStore、内存读模型、草稿三者�
     expect(db.get("SELECT dot_id, started_at FROM dot_turns WHERE dot_turn_id = 'dtn_4'")).toEqual({ dot_id: "dot_2", started_at: H(6) });
     expect(db.get("SELECT created_at, based_on_work_order_id FROM work_orders WHERE work_order_id = 'wo_5'")).toEqual({ created_at: H(1), based_on_work_order_id: "wo_4" });
     expect(db.get("SELECT created_at, based_on_work_order_id FROM work_orders WHERE work_order_id = 'wo_1'")).toEqual({ created_at: T, based_on_work_order_id: null });
+  });
+
+  describe("sum（日花费求和，第三轮审查 storage-1）", () => {
+    const usage = (costUsd: number, inputTokens = 0) => ({ ...C.emptyInfoUsage(), costUsd, inputTokens });
+    function withCosts() {
+      const s = seeded();
+      s.emit(
+        { type: "dot.turn.updated", payload: fx.dotTurn({ id: "dtn_6", startedAt: H(7), costUsd: null, toolCalls: 3 }) },
+        { type: "info_task.updated", payload: fx.infoTask({ id: "inf_4", status: "completed", startedAt: H(1), completedAt: H(2), usage: usage(0.25, 7) }) },
+        { type: "info_task.updated", payload: fx.infoTask({ id: "inf_5", dotId: "dot_2", status: "failed", startedAt: H(3), completedAt: H(4), usage: usage(1.5, 11) }) },
+      );
+      return s;
+    }
+    const sums: [Collection, string, Record<string, unknown>][] = [
+      ["dotTurns", "costUsd", { dotId: "dot_1", startedAt: { gte: T, lt: H(24) } }],
+      ["dotTurns", "costUsd", { dotId: "dot_1" }],
+      ["dotTurns", "costUsd", {}],
+      ["dotTurns", "costUsd", { dotId: "dot_9" }],
+      ["dotTurns", "inputTokens", { dotId: "dot_1" }],
+      // 没有单独列的字段按 json_extract 取。
+      ["dotTurns", "toolCalls", { startedAt: { gte: H(-48) } }],
+      ["infoTasks", "usage.costUsd", { dotId: "dot_1", startedAt: { gte: H(-24), lt: H(24) } }],
+      ["infoTasks", "usage.costUsd", { status: [...C.INFO_TASK_TERMINAL] }],
+      ["infoTasks", "usage.costUsd", { dotId: "dot_9" }],
+      ["infoTasks", "usage.inputTokens", { dotId: "dot_1" }],
+    ];
+    /** 对照：把 find 出来的行逐行相加，不是数的不算。 */
+    const byRows = (view: Pick<StateView, "find">, c: Collection, field: string, where: Record<string, unknown>) =>
+      view.find(c, where as never).reduce((a, r) => {
+        const v = field.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown> | null | undefined)?.[k], r);
+        return a + (typeof v === "number" ? v : 0);
+      }, 0);
+    const sumOf = (view: Pick<StateView, "sum">, c: Collection, field: string, where: Record<string, unknown>) =>
+      (view.sum as (c: Collection, f: string, w: object) => number)(c, field, where);
+
+    it.each(sums)("%s %s %j：SQLite 和内存都等于逐行相加", (c, field, where) => {
+      const { store, mem } = withCosts();
+      const expected = byRows(mem, c, field, where);
+      expect(sumOf(store, c, field, where)).toBeCloseTo(expected, 12);
+      expect(sumOf(mem, c, field, where)).toBeCloseTo(expected, 12);
+      expect(byRows(store, c, field, where)).toBeCloseTo(expected, 12);
+    });
+
+    it("null 不算，一行都没有是 0", () => {
+      const { store, mem } = withCosts();
+      for (const view of [store, mem]) {
+        // dtn_1 0.5 + dtn_3 2；dtn_6 的花费是 null；dtn_5 在范围外（lt 不含）。
+        expect(view.sum("dotTurns", "costUsd", { dotId: "dot_1", startedAt: { gte: T, lt: H(24) } })).toBe(2.5);
+        expect(view.sum("dotTurns", "costUsd", { dotId: "dot_9" })).toBe(0);
+        expect(view.sum("infoTasks", "usage.costUsd", { dotId: "dot_1", startedAt: { gte: H(-24), lt: H(24) } })).toBe(0.25);
+        expect(view.sum("infoTasks", "usage.costUsd", { status: "stopped" })).toBe(0);
+      }
+    });
+
+    it("草稿的 sum 算上这条命令里改过的行：改了值的、改得不再符合条件的、新符合条件的、新建的", () => {
+      const { store, mem } = withCosts();
+      for (const base of [store, mem]) {
+        const d = new Draft(base, { now: H(8), newId: (k) => `${k}_new` });
+        d.put("dotTurns", { ...base.get("dotTurns", "dtn_3")!, costUsd: 20 });
+        d.put("dotTurns", { ...base.get("dotTurns", "dtn_5")!, startedAt: H(9) });
+        d.put("dotTurns", { ...base.get("dotTurns", "dtn_4")!, dotId: "dot_1" });
+        d.put("dotTurns", { ...base.get("dotTurns", "dtn_1")!, dotId: "dot_2" });
+        d.put("dotTurns", { ...base.get("dotTurns", "dtn_6")!, costUsd: 0.125 });
+        d.put("dotTurns", fx.dotTurn({ id: "dtn_7", startedAt: H(2), costUsd: 0.0625 }));
+        d.put("infoTasks", { ...base.get("infoTasks", "inf_4")!, usage: usage(3) });
+        d.put("infoTasks", { ...base.get("infoTasks", "inf_2")!, startedAt: null });
+        d.put("infoTasks", fx.infoTask({ id: "inf_6", status: "running", startedAt: H(5), usage: usage(0.5) }));
+        // 同一行写两次：只算最后一版。
+        d.put("infoTasks", { ...d.get("infoTasks", "inf_6")!, usage: usage(0.75) });
+        for (const [c, field, where] of sums) expect(sumOf(d, c, field, where), `${c} ${field} ${JSON.stringify(where)}`).toBeCloseTo(byRows(d, c, field, where), 12);
+        // dtn_3 20 + dtn_5 8 + dtn_4 4 + dtn_6 0.125 + dtn_7 0.0625；dtn_1 挪去了 dot_2。
+        expect(d.sum("dotTurns", "costUsd", { dotId: "dot_1", startedAt: { gte: T, lt: H(24) } })).toBe(32.1875);
+        expect(d.sum("infoTasks", "usage.costUsd", { dotId: "dot_1", startedAt: { gte: H(-24), lt: H(24) } })).toBe(3.75);
+      }
+    });
+
+    it("005 的列从实体填好：info_tasks.cost_usd", () => {
+      const { db } = withCosts();
+      expect(db.all("SELECT info_task_id, cost_usd FROM info_tasks ORDER BY info_task_id")).toEqual([
+        { info_task_id: "inf_1", cost_usd: 0 },
+        { info_task_id: "inf_2", cost_usd: 0 },
+        { info_task_id: "inf_3", cost_usd: 0 },
+        { info_task_id: "inf_4", cost_usd: 0.25 },
+        { info_task_id: "inf_5", cost_usd: 1.5 },
+      ]);
+    });
   });
 });
 

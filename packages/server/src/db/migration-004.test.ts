@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 迁移 004（长期运行的索引）：拿跑完 003、投影版本 2 的库跑 004：新列、新索引在，旧行还在（新列先是 NULL）；
 // 启动时按事件重建读模型，新列从实体填好，按新列的查询和内存读模型一致；表结构和新装的库一样。
+// 004 本身只在放着 001–004 的目录上跑（之后的迁移另有测试，比如 005 改了 004 建的 info_tasks_by_dot_started）；
+// 重建和表结构这两条跟着跑完全部迁移，升级上来的库就是这样。
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,11 +36,17 @@ const EVENTS: EventBody[] = [
   { type: "agent.updated", payload: fx.agent({ status: "archived" }) },
 ];
 
-/** 只跑 001–003，造出 004 之前的库：事件、读模型（003 的列）、投影版本 2。 */
-function m2Database(): Db {
+/** 放着 001–upTo 的迁移目录。 */
+function migrationsUpTo(upTo: number): string {
   const dir = mkdtempSync(join(tmpdir(), "opendots-m004-"));
   dirs.push(dir);
-  for (const m of listMigrations().filter((x) => x.version <= 3)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= upTo)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  return dir;
+}
+
+/** 只跑 001–003，造出 004 之前的库：事件、读模型（003 的列）、投影版本 2。 */
+function m2Database(): Db {
+  const dir = migrationsUpTo(3);
   const db = openDatabase(":memory:", { migrate: false });
   dbs.push(db);
   expect(runMigrations(db, { dir })).toEqual(["001_init.sql", "002_command_config_run_on.sql", "003_chief_dot.sql"]);
@@ -67,7 +75,8 @@ const indexes = (db: Db, table: string) =>
 describe("004_history_indexes.sql", () => {
   it("跑完 003 的库跑 004：新列和索引在，旧行还在、新列先是 NULL", () => {
     const db = m2Database();
-    expect(runMigrations(db)).toEqual(["004_history_indexes.sql"]);
+    const upTo4 = migrationsUpTo(4);
+    expect(runMigrations(db, { dir: upTo4 })).toEqual(["004_history_indexes.sql"]);
     expect(columns(db, "dot_turns")).toContain("dot_id");
     expect(columns(db, "work_orders")).toEqual(expect.arrayContaining(["created_at", "based_on_work_order_id"]));
     const names = (t: string) => indexes(db, t).map((i) => i.name);
@@ -90,16 +99,16 @@ describe("004_history_indexes.sql", () => {
     expect(indexColumns("dot_turns_by_dot")).toEqual(["dot_id", "started_at", "dot_turn_id"]);
     expect(indexColumns("info_tasks_by_dot_started")).toEqual(["dot_id", "started_at"]);
     // 再跑一遍什么都不做。
-    expect(runMigrations(db)).toEqual([]);
+    expect(runMigrations(db, { dir: upTo4 })).toEqual([]);
   });
 
-  it("启动时按事件重建读模型（投影版本 2 → 3）：新列填好，按新列查和内存读模型一致", () => {
+  it("启动时按事件重建读模型（投影版本 2 → 现在的版本）：新列填好，按新列查和内存读模型一致", () => {
     const db = m2Database();
     runMigrations(db);
     expect(projectionMeta(db)?.schemaVersion).toBe(2);
-    expect(PROJECTION_SCHEMA_VERSION).toBe(3);
+    expect(PROJECTION_SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
     expect(ensureProjections(db)).toBe(true);
-    expect(projectionMeta(db)).toEqual({ schemaVersion: 3, lastSequence: EVENTS.length });
+    expect(projectionMeta(db)).toEqual({ schemaVersion: PROJECTION_SCHEMA_VERSION, lastSequence: EVENTS.length });
     expect(ensureProjections(db)).toBe(false);
 
     expect(db.all("SELECT dot_turn_id, dot_id FROM dot_turns ORDER BY dot_turn_id")).toEqual([

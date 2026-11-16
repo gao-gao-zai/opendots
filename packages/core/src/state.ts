@@ -104,6 +104,32 @@ export interface FindOptions<T> {
   limit?: number;
 }
 
+/** T 上值为数（或者可以为 null）的顶层字段。 */
+type NumericKey<T> = { [K in keyof T & string]-?: NonNullable<T[K]> extends number ? K : never }[keyof T & string];
+/**
+ * 能求和的字段：顶层的数值字段（比如 DotTurn 的 costUsd），或者"对象字段.数值字段"这样的一层路径
+ * （比如 InfoTask 的 usage.costUsd）。数组字段不算。
+ */
+export type SumField<T> =
+  | NumericKey<T>
+  | {
+      [K in keyof T & string]-?: NonNullable<T[K]> extends readonly unknown[]
+        ? never
+        : NonNullable<T[K]> extends object
+          ? `${K}.${NumericKey<NonNullable<T[K]>>}`
+          : never;
+    }[keyof T & string];
+
+/** 实体上 path（"a" 或 "a.b"）处的数；不是有限的数（null、缺的、别的类型）时返回 null，求和时不计。 */
+export function numberAt(e: unknown, path: string): number | null {
+  let v: unknown = e;
+  for (const k of path.split(".")) {
+    if (typeof v !== "object" || v === null) return null;
+    v = (v as Record<string, unknown>)[k];
+  }
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
 /** 条件里的值是不是范围（数组和 null 不是）。 */
 export function isRange(want: unknown): want is Range<string | number | boolean> {
   return typeof want === "object" && want !== null && !Array.isArray(want);
@@ -158,6 +184,12 @@ export interface StateView {
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][];
   /** 符合条件的有几条（和 find 同样的条件）。只要个数时用它：SQLite 用 COUNT，不读出、不解析整行。 */
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number;
+  /**
+   * 符合条件的行（和 find 同样的条件）里 field 的和：值为 null、缺的不计（和 SQL 的 SUM 一样），一行都没有时是 0。
+   * 只要和时用它：SQLite 用 TOTAL 只读这一列（日花费：dot_turns.cost_usd、info_tasks.cost_usd，见 005_info_task_cost.sql），
+   * 不读出、不解析整行，信息搜集的结果全文再长也不读（D-03）。浮点数相加的次序可能和逐行相加不同，末几位可能有出入。
+   */
+  sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number;
   settings(): Settings;
   system(): SystemStatus | null;
   /** 还没结束的动作（pending、running），用于取消（5.1）和判断"在等什么"。 */

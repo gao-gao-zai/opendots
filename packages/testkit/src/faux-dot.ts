@@ -123,8 +123,17 @@ export class FauxDotScript extends StepQueue {
   }
 }
 
+export interface FauxDotModelOptions {
+  /**
+   * 每百万 token 的价格（美元），Dot 自己的日花费用（m2-spec 3.7、场景 67）；不给时用 faux provider 默认的模型，全是 0。
+   * cacheRead、cacheWrite 不写时按 input 的价算（和 FauxInfoModel 一样：请求带 sessionId 时 faux provider 把输入 token
+   * 全记成缓存读、缓存写）。
+   */
+  cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+}
+
 export class FauxDotModel extends StepQueue {
-  private readonly faux = fauxProvider();
+  private readonly faux;
   private readonly models = createModels();
   /** 每次模型请求收到的上下文（按顺序）。 */
   readonly requests: TranscriptContext[] = [];
@@ -136,8 +145,21 @@ export class FauxDotModel extends StepQueue {
   /** 脚本用完时的回复；默认一句普通的文字，不调工具，这一轮就结束了。 */
   fallback: DotFallback = () => fauxAssistantMessage("好的。");
 
-  constructor() {
+  constructor(opts: FauxDotModelOptions = {}) {
     super();
+    const c = opts.cost;
+    // 定价的模型沿用默认模型的编号（场景里 Dot 的 ModelRef 是 faux-1），只是价格不同。
+    this.faux = c
+      ? fauxProvider({
+          models: [
+            {
+              id: "faux-1",
+              cost: { input: c.input, output: c.output, cacheRead: c.cacheRead ?? c.input, cacheWrite: c.cacheWrite ?? c.input },
+              contextWindow: 128_000,
+            },
+          ],
+        })
+      : fauxProvider();
     this.models.setProvider(this.faux.provider);
   }
 

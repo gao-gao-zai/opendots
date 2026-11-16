@@ -50,6 +50,7 @@ import {
   type EffectWhere,
   type Entities,
   type FindOptions,
+  type SumField,
   type Where,
 } from "@opendots/core";
 import type { Clock, CommandSink, EventFeed, IdGen, ReadStore, Receipt } from "../../types.ts";
@@ -398,6 +399,9 @@ class FakeStore implements ReadStore {
   }
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
     return this.host.state.count(c, where);
+  }
+  sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {
+    return this.host.state.sum(c, field, where);
   }
   settings() {
     return this.host.state.settings();

@@ -119,6 +119,7 @@ function counting(view: StateView): { view: StateView; stats: { rows: number; ge
       return rows;
     },
     count: (c, where) => view.count(c, where),
+    sum: (c, field, where) => view.sum(c, field, where),
     settings: () => view.settings(),
     system: () => view.system(),
     effects: (w) => view.effects(w),
