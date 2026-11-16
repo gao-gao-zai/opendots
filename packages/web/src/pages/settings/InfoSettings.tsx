@@ -23,6 +23,7 @@ import {
   MCP_STATE_LABEL,
   emptyInfoModel,
   infoSettingsProblems,
+  linesDraft,
   mergeMcpTools,
   newMcpServer,
   newSearchSource,
@@ -358,6 +359,24 @@ function McpServersEditor({ list, saved, onChange }: { list: McpServerConfig[]; 
   );
 }
 
+/** 允许读的目录：输入框里留着你打的原文（不然每打一个回车就被拆掉），改动时再拆成列表。 */
+function AllowedDirsArea({ value, onChange }: { value: readonly string[]; onChange: (v: string[]) => void }) {
+  const [raw, setRaw] = useState(() => value.join("\n"));
+  return (
+    <TextArea
+      label="目录"
+      hint="一行一个绝对路径。只给总 Dot 的本地信息搜集用；专业 Dot 只能读它绑定的项目的工作区。.git、.env、密钥文件这些一律不读"
+      rows={3}
+      mono
+      value={linesDraft(raw, value)}
+      onChange={(v) => {
+        setRaw(v);
+        onChange(splitLines(v));
+      }}
+    />
+  );
+}
+
 export function InfoSettings() {
   const section = useSettingsSection(INFO_KEYS);
   const { settings, server, form, setForm, patch } = section;
@@ -395,14 +414,7 @@ export function InfoSettings() {
       </fieldset>
       <fieldset>
         <legend>允许读的目录</legend>
-        <TextArea
-          label="目录"
-          hint="一行一个绝对路径。只给总 Dot 的本地信息搜集用；专业 Dot 只能读它绑定的项目的工作区。.git、.env、密钥文件这些一律不读"
-          rows={3}
-          mono
-          value={info.allowedDirs.join("\n")}
-          onChange={(v) => setInfo({ allowedDirs: splitLines(v) })}
-        />
+        <AllowedDirsArea value={info.allowedDirs} onChange={(v) => setInfo({ allowedDirs: v })} />
       </fieldset>
       <SearchSourcesEditor list={info.searchSources} saved={server.info.searchSources} onChange={(l) => setInfo({ searchSources: l })} />
       <McpServersEditor list={info.mcpServers} saved={server.info.mcpServers} onChange={(l) => setInfo({ mcpServers: l })} />

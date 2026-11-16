@@ -15,6 +15,7 @@ import { RequestCard } from "./components/RequestCard.tsx";
 import { AgentsPage } from "./pages/agents/AgentsPage.tsx";
 import { DotBanners } from "./pages/dots/DotHeader.tsx";
 import { DotForm } from "./pages/dots/DotForm.tsx";
+import { DotSidePanel } from "./pages/dots/DotSidePanel.tsx";
 import { HierarchyPage } from "./pages/hierarchy/HierarchyPage.tsx";
 import { InfoPage } from "./pages/info/InfoPage.tsx";
 import { InfoSettings } from "./pages/settings/InfoSettings.tsx";
@@ -156,6 +157,31 @@ describe("新的设置分区", () => {
     expect(out).toContain("默认间隔（分钟）");
     expect(out).toContain("Dot 之间的限频和总闸");
     expect(out).toContain("不确定这些 Dot 的模型缓存多久：甲");
+  });
+});
+
+describe("专业 Dot 的右栏", () => {
+  const panel = (agents: ReturnType<typeof agent>[]) =>
+    setup((qc) => {
+      qc.setQueryData(qk.workOrders({ dotId: "dot_1" }), empty);
+      qc.setQueryData(qk.agents({ dotId: "dot_1" }), { items: agents, nextCursor: null });
+      qc.setQueryData(qk.merges({}), empty);
+      qc.setQueryData(qk.dotMails({ dotId: "dot_1" }), empty);
+      qc.setQueryData(qk.infoTasks({ dotId: "dot_1" }), empty);
+    })(createElement(DotSidePanel, { dotId: "dot_1" }));
+
+  it("只有未挂任务单的 Agent 时，不说'没有在用的 Agent'", () => {
+    const out = panel([agent({ id: "ag_9", workOrderId: null, title: "接管来的" })]);
+    expect(out).toContain("未挂任务单的 Agent");
+    expect(out).toContain("接管来的");
+    expect(out).not.toContain("没有在用的 Agent");
+    expect(out).toContain("没有挂在任务单上的 Agent");
+  });
+
+  it("一个 Agent 都没有时照旧写'没有在用的 Agent'", () => {
+    const out = panel([]);
+    expect(out).toContain("没有在用的 Agent");
+    expect(out).not.toContain("未挂任务单的 Agent");
   });
 });
 

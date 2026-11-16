@@ -22,6 +22,7 @@ import { sortDots } from "./dots/DotsPage.tsx";
 import { fetchedPageNumbers, findingSources, formatCost, formatDuration, infoDurationMs, outboundCounts, outboundRows } from "./info/info.ts";
 import {
   infoSettingsProblems,
+  linesDraft,
   mcpServerProblems,
   mergeMcpTools,
   newMcpServer,
@@ -232,6 +233,10 @@ describe("Dot 表单：总 Dot、照建议建、巡检间隔", () => {
     expect(body.projectIds).toEqual([]);
     expect("patrolIntervalMin" in body).toBe(false);
     expect(body.name).toBe("总 Dot");
+    // 总 Dot 的权限上限恒为 read_only，带别的值服务端会拒绝（m2-spec 2.2、2.4）。
+    expect(EMPTY_CHIEF_FORM.permissionCeiling).toBe("read_only");
+    expect(body.permissionCeiling).toBe("read_only");
+    expect(dotCreateBody({ ...EMPTY_DOT_FORM, name: "c", modelId: "m", role: "chief", permissionCeiling: "full_access" }).permissionCeiling).toBe("read_only");
   });
 
   it("专业 Dot 默认值不带新字段；设了巡检间隔、照建议建的才带", () => {
@@ -265,10 +270,12 @@ describe("Dot 表单：总 Dot、照建议建、巡检间隔", () => {
     expect(formFromDot({ ...d, role: undefined, patrolIntervalMin: undefined } as never)).toMatchObject({ role: "specialist", patrolIntervalMin: null });
   });
 
-  it("Dot 列表里总 Dot 排第一，其余按名字", () => {
+  it("Dot 列表里总 Dot 排第一，其余照服务端的顺序（里程碑 1 的顺序不变）", () => {
     const list = [listItem({ id: "b", name: "乙" }), listItem({ id: "a", name: "甲" }), listItem({ id: "c", name: "丙", role: "chief" })];
-    expect(sortDots(list).map((d) => d.id)[0]).toBe("c");
-    expect(sortDots(list)).toHaveLength(3);
+    expect(sortDots(list).map((d) => d.id)).toEqual(["c", "b", "a"]);
+    const noChief = [listItem({ id: "z", name: "Z" }), listItem({ id: "y", name: "A" })];
+    expect(sortDots(noChief).map((d) => d.id)).toEqual(["z", "y"]);
+    expect(list.map((d) => d.id)).toEqual(["b", "a", "c"]);
   });
 });
 
@@ -331,6 +338,17 @@ describe("信息搜集的设置", () => {
     const dup = { ...DEFAULT_SETTINGS.info, searchSources: [{ ...brave, enabled: false }, { ...brave, enabled: false }] };
     expect(infoSettingsProblems(dup)).toContain(`搜索来源编号重复：${brave.id}`);
     expect(infoSettingsProblems({ ...DEFAULT_SETTINGS.info, allowedDirs: ["/a", " "] })).toContain("允许读的目录里有空行");
+  });
+
+  it("允许读的目录：打回车、行尾空格不被吞掉；外面的值变了才换掉输入框里的字", () => {
+    // 刚打了回车，还没开始打第二行。
+    expect(linesDraft("/srv/a\n", ["/srv/a"])).toBe("/srv/a\n");
+    // 路径里有空格，空格是正在打的最后一个字。
+    expect(linesDraft("/srv/my ", ["/srv/my"])).toBe("/srv/my ");
+    expect(linesDraft("/srv/a\n\n/srv/b", ["/srv/a", "/srv/b"])).toBe("/srv/a\n\n/srv/b");
+    // 放弃改动、服务端的设置变了：换成现在的值。
+    expect(linesDraft("/srv/a\n/srv/b", ["/srv/a"])).toBe("/srv/a");
+    expect(linesDraft("", ["/x", "/y"])).toBe("/x\n/y");
   });
 
   it("试搜、列出工具只给已保存且没改过的", () => {

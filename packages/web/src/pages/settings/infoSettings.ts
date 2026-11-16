@@ -2,11 +2,21 @@
 // 设置 → 信息搜集（m2-spec 4.3、4.6、8.2）的纯函数：搜索来源、远程 MCP 服务的校验，"列出工具"之后和已勾选的比对。
 import type { McpAllowedTool, McpServerConfig, ModelRef, SearchSourceConfig, Settings } from "@opendots/contracts";
 import { safeHref } from "../../lib/externalLink.ts";
+import { splitLines } from "../../lib/format.ts";
 
 type InfoSettings = Settings["info"];
 
 function rand(): string {
   return Math.random().toString(36).slice(2, 10);
+}
+
+/**
+ * 一行一项的输入框该显示什么。你正在打的文字（raw）拆出来和现在的值一样，就照原样显示，
+ * 这样能打回车换行、能在行尾打空格；不一样（放弃改动了、服务端的设置变了）就换成现在的值。
+ */
+export function linesDraft(raw: string, value: readonly string[]): string {
+  const joined = value.join("\n");
+  return splitLines(raw).join("\n") === joined ? raw : joined;
 }
 
 export function newSourceId(): string {

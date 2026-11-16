@@ -43,8 +43,8 @@ export const EMPTY_DOT_FORM: DotFormState = {
   proposalRequestId: null,
 };
 
-/** 新建总 Dot 的空表单。 */
-export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief" };
+/** 新建总 Dot 的空表单。总 Dot 的权限上限恒为 read_only（m2-spec 2.2）。 */
+export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief", permissionCeiling: "read_only" };
 
 /** 照总 Dot 的建议预填：名字、职责、项目来自建议，模型和密钥由你选。 */
 export function formFromProposal(p: DotProposal, requestId: string, base: DotFormState = EMPTY_DOT_FORM): DotFormState {
@@ -99,7 +99,10 @@ export function dotFormProblems(f: DotFormState, defaultPatrolMin = 15): string[
   return out;
 }
 
-/** 带默认值的新字段只在和默认值不同时才带上（M1 的请求体不变）。总 Dot 不绑项目、不设巡检间隔。 */
+/**
+ * 带默认值的新字段只在和默认值不同时才带上（M1 的请求体不变）。
+ * 总 Dot 不绑项目、不设巡检间隔，权限上限恒为 read_only（m2-spec 2.2、2.4：带别的值服务端会拒绝）。
+ */
 export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
   const chief = f.role === "chief";
   const body: InputOf<"dot.create"> = {
@@ -107,7 +110,7 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
     charter: f.charter,
     model: modelOf(f),
     projectIds: chief ? [] : f.projectIds,
-    permissionCeiling: f.permissionCeiling,
+    permissionCeiling: chief ? "read_only" : f.permissionCeiling,
     orchestrationGuide: orNull(f.orchestrationGuide),
   };
   if (chief) body.role = "chief";

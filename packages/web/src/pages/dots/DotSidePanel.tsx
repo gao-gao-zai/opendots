@@ -163,7 +163,8 @@ export function DotSidePanel({ dotId }: { dotId: string }) {
         Agent <a className="small" href={links.agents({ dotId })} style={{ fontWeight: 400 }}>全部</a>
       </h3>
       <ErrorBox error={agents.error} />
-      {tracked.length ? <AgentList agents={tracked} /> : <Empty>没有在用的 Agent</Empty>}
+      {/* 只有未挂任务单的 Agent 时，不能写"没有在用的 Agent"。 */}
+      {tracked.length ? <AgentList agents={tracked} /> : <Empty>{untracked.length ? "没有挂在任务单上的 Agent" : "没有在用的 Agent"}</Empty>}
       {archived > 0 && <div className="muted small" style={{ marginTop: 4 }}>另有 {archived} 个已归档</div>}
       {untracked.length > 0 && (
         <>

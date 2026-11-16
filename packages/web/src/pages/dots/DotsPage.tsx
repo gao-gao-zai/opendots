@@ -11,9 +11,9 @@ import type { Route } from "../../lib/router.ts";
 import { DotForm } from "./DotForm.tsx";
 import { DotView } from "./DotView.tsx";
 
-/** 总 Dot 排最前，其余按名字。 */
+/** 总 Dot 排最前（m2-spec 8.2），其余照服务端给的顺序（创建先后，和里程碑 1 一样；默认选中的也还是最早建的那个）。 */
 export function sortDots(list: readonly DotListItem[]): DotListItem[] {
-  return [...list].sort((a, b) => Number(b.role === "chief") - Number(a.role === "chief") || a.name.localeCompare(b.name));
+  return [...list].sort((a, b) => Number(b.role === "chief") - Number(a.role === "chief"));
 }
 
 function DotRow({ d, selected }: { d: DotListItem; selected: boolean }) {
