@@ -11,3 +11,4 @@ export { createProcessManager } from "./process/index.ts";
 export { createFileLogger, type FileLogger, type FileLoggerOptions } from "./runtime/file-logger.ts";
 export { InstanceLockedError, acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 export { StartupCheckError } from "./runtime/self-check.ts";
+export { ROLE_LINE_RE, roleLine } from "./dot/prompt.ts";

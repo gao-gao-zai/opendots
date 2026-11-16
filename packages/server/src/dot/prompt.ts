@@ -67,6 +67,20 @@ function envelopeRules(nonce: string): string {
   ].join("\n");
 }
 
+/**
+ * "你的角色"一节的第一句，格式固定（m2-spec 3.4）：测试外壳按 ROLE_LINE_RE 认出请求属于哪个 Dot。
+ * 专业 Dot 的这一句和 M1 逐字相同。
+ */
+export function roleLine(dot: Pick<Dot, "id" | "name" | "role">): string {
+  return dot.role === "chief" ? `你是 OpenDots 的总 Dot「${dot.name}」（${dot.id}）。` : `你是 OpenDots 里的专业 Dot「${dot.name}」（${dot.id}）。`;
+}
+
+/**
+ * 匹配 roleLine 生成的那一句；第 1 组是 Dot 的编号。名字是贪婪匹配：名字里就算写了"」（dot_…）。"，
+ * 取到的也是同一行最后那个、平台写的编号（这一行名字后面只有平台的固定文字）。
+ */
+export const ROLE_LINE_RE = /^你是 OpenDots (?:里的专业|的总) Dot「.*」（(dot_[^）]+)）。/m;
+
 export function buildSystemPrompt(input: PromptInput): string {
   const { dot, projects, settings, nonce } = input;
   const guide = dot.orchestrationGuide ?? settings.defaultOrchestrationGuide ?? DEFAULT_ORCHESTRATION_GUIDE;
@@ -80,7 +94,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     section(
       "你的角色",
       [
-        `你是 OpenDots 里的专业 Dot「${dot.name}」（${dot.id}）。你负责理解用户要做的事、拆分任务、派外部 Agent（Codex）去做、跟进进度、验收结果并向用户汇报。`,
+        `${roleLine(dot)}你负责理解用户要做的事、拆分任务、派外部 Agent（Codex）去做、跟进进度、验收结果并向用户汇报。`,
         "- 你只管理，不动手：你不改文件、不执行命令，实际工作都派 Agent 去做。",
         "- 你不读源码：你能直接看的只有项目结构信息和文档（workspace_read），以及 Agent 的消息、执行过程、改动统计、文档类文件的 diff 和汇报（agent_read）。",
         `- 你派出的 Agent 权限不能超过 ${dot.permissionCeiling}。`,

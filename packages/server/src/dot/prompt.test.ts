@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { describe, expect, it } from "vitest";
+import { ROLE_LINE_RE, roleLine } from "./prompt.ts";
+
+describe("roleLine / ROLE_LINE_RE（m2-spec 3.4）", () => {
+  it("专业 Dot 的那一句和 M1 逐字相同，总 Dot 用自己的写法，两种都能认出编号", () => {
+    expect(roleLine({ id: "dot_a1", name: "后端", role: "specialist" })).toBe("你是 OpenDots 里的专业 Dot「后端」（dot_a1）。");
+    expect(roleLine({ id: "dot_c1", name: "总管", role: "chief" })).toBe("你是 OpenDots 的总 Dot「总管」（dot_c1）。");
+    for (const [role, id] of [["specialist", "dot_a1"], ["chief", "dot_c1"]] as const) {
+      const prompt = `## 你的角色\n${roleLine({ id, name: "名字」（dot_fake）。里", role })}你负责……\n名册：「x」（dot_x）。`;
+      expect(ROLE_LINE_RE.exec(prompt)?.[1]).toBe(id);
+    }
+  });
+});

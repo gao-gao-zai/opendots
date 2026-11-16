@@ -409,7 +409,7 @@ BoardSnapshot = {
 | 信封格式 | 五种来源（见下） | 同左 |
 | 状态板 | 完整版 | 完整版 |
 
-"你的角色"第一行由 `prompt.ts` 导出的 `roleLine(dot)` 生成，格式固定；同一个文件导出匹配它的正则 `ROLE_LINE_RE`（`^你是 OpenDots (?:里的专业|的总) Dot「.*?」（(dot_[^）]+)）`），测试外壳按它认 Dot（9.1）。专业 Dot 的这一行和 M1 逐字相同。
+"你的角色"第一行由 `prompt.ts` 导出的 `roleLine(dot)` 生成，格式固定；同一个文件导出匹配它的正则 `ROLE_LINE_RE`（`^你是 OpenDots (?:里的专业|的总) Dot「.*」（(dot_[^）]+)）。`，名字用贪婪匹配，名字里写了"」（dot_…）。"也认不错），测试外壳按它认 Dot（9.1）。专业 Dot 的这一行和 M1 逐字相同。
 
 `DEFAULT_CHIEF_GUIDE`（`server/src/dot/prompt.ts`，网页上可改）：
 
