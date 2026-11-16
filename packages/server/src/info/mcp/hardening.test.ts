@@ -310,6 +310,63 @@ describe("structuredContent 写成文字有上限（审查 info-3）", () => {
   });
 });
 
+describe("结构化结果截过的：脱敏之后变短，截断处的半截密钥也不挪进上限以内（审查 info-r3-2）", () => {
+  // 写成文字先截到 2 × 60000 = 120000 字；一个 2000 字的已知密钥出现 58 次，脱敏后短了十一万多字
+  const LONG = "L".repeat(2000);
+  const SECOND = `${"W".repeat(10)}0123456789abcdefghijklmnopqrstuvwxyz`;
+  const redact = (s: string) => s.replaceAll(LONG, "‹secret:LONG›").replaceAll(SECOND, "‹secret:TWO›");
+  const PREFIX = '{\n  "s": "';
+  const STRUCTURED_MAX = MCP_RESULT_MAX_CHARS * 2;
+  /** {s: …}：前 60000 字里 29 个 LONG 加填充，后面再 29 个 LONG，SECOND 跨在第 120000 字上（截断处只剩前 20 个字）。 */
+  function value(): { s: string } {
+    const head = `${LONG.repeat(29)}${"x".repeat(MCP_RESULT_MAX_CHARS - PREFIX.length - 29 * LONG.length)}`;
+    const mid = `${LONG.repeat(29)}`;
+    const pad = "y".repeat(STRUCTURED_MAX - 20 - PREFIX.length - head.length - mid.length);
+    return { s: `${head}${mid}${pad}${SECOND}${"z".repeat(5000)}` };
+  }
+  const half = SECOND.slice(0, 20);
+
+  it("renderMcpContent：只留和只脱敏前 60000 字相同的那段，半截的第二个密钥不留", () => {
+    const v = value();
+    const raw = renderMcpContent({ content: [], structuredContent: v });
+    expect(raw.truncated).toBe(true);
+    expect(raw.text.length).toBe(MCP_RESULT_MAX_CHARS);
+    const full = `${PREFIX}${v.s}`.slice(0, STRUCTURED_MAX);
+    expect(full.endsWith(half)).toBe(true);
+    // 原来：先写到 120000 字，脱敏后短了十一万多字，末尾的半截挪到上限以内
+    expect(redact(full).slice(0, MCP_RESULT_MAX_CHARS)).toContain(half);
+    const r = renderMcpContent({ content: [], structuredContent: v }, redact);
+    expect(r.truncated).toBe(true);
+    expect(r.text).not.toContain(half.slice(0, 8));
+    expect(r.text).not.toContain("LLLLLLLL");
+    expect(r.text).toBe(redact(full.slice(0, MCP_RESULT_MAX_CHARS)));
+  });
+
+  it("经过工具调用：交给模型的没有半截密钥，标已截断", async () => {
+    const s = await fake();
+    const t: FakeTool = { name: "big", description: "大", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [], structuredContent: value() }) };
+    s.setTool(t);
+    const { set } = await start([cfg(s, [t])], {}, redact);
+    const r = await set.tools[0]!.execute("c", {});
+    expect(r.isError).toBeUndefined();
+    expect(textOf(r)).not.toContain(half.slice(0, 8));
+    expect(textOf(r)).not.toContain("LLLLLLLL");
+    expect(textOf(r)).toContain("‹secret:LONG›");
+    expect(textOf(r)).toContain("（结果太长，已截断）");
+    expect(r.details).toMatchObject({ truncated: true });
+  });
+
+  it("对照：没有密钥的照旧留满 60000 字；文字内容是完整的，整段脱敏，第二个密钥换成占位符", async () => {
+    const plain = renderMcpContent({ content: [], structuredContent: { s: "a".repeat(200_000) } }, redact);
+    expect(plain.text).toBe(`${PREFIX}${"a".repeat(MCP_RESULT_MAX_CHARS - PREFIX.length)}`);
+    const v = value();
+    const text = renderMcpContent({ content: [{ type: "text", text: v.s }] }, redact);
+    expect(text.truncated).toBe(false);
+    expect(text.text).toBe(redact(v.s));
+    expect(text.text.slice(0, MCP_RESULT_MAX_CHARS)).toContain("‹secret:TWO›");
+  });
+});
+
 describe("出错不拖垮整个任务", () => {
   it("勾选的工具现在的 inputSchema 嵌套几万层（算哈希时栈溢出）：这个工具按变了处理，别的照常", async () => {
     const s = await fake();
