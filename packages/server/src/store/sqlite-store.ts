@@ -13,7 +13,7 @@ import {
 } from "@opendots/contracts";
 import type { Collection, EffectWhere, Entities, FindOptions, SumField, Where } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
-import type { ReadStore, Receipt } from "../types.ts";
+import type { MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
 import { countSql, findSql, sumSql } from "./where.ts";
 
@@ -189,6 +189,11 @@ export class SqliteStore implements ReadStore {
         .map(rowToEvent);
     }
     return this.db.all(`SELECT ${EVENT_COLUMNS} FROM events WHERE sequence > ? ORDER BY sequence LIMIT ?`, after, limit).map(rowToEvent);
+  }
+
+  /** 记忆搜索（m3-spec 4.2）。TODO(B 块)：FTS5 和逐条扫描；第 0 步只占位。 */
+  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
+    throw new Error("未实现（里程碑 3 第 1 步）：searchMemories");
   }
 
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {

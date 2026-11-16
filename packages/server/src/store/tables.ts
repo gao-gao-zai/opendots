@@ -282,6 +282,47 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     status: "status",
     updated_at: "updatedAt",
   }),
+  // ---- 里程碑 3（006_memory_compaction.sql） ----
+  memories: payloadTable("memories", "memories", "memory_id", {
+    dot_id: "dotId",
+    status: "status",
+    type: "type",
+    title: "title",
+    updated_at: "updatedAt",
+  }),
+  // 主键是记忆编号（MemoryUsage.id 就是记忆编号）。
+  memoryUsage: payloadTable("memoryUsage", "memory_usage", "memory_id", {
+    dot_id: "dotId",
+    use_count: "useCount",
+    last_used_at: "lastUsedAt",
+  }),
+  memoryWrites: payloadTable("memoryWrites", "memory_writes", "memory_write_id", {
+    scope: "scope",
+    rev: "rev",
+    memory_id: "memoryId",
+    op: "op",
+    by_kind: "by",
+    at: "at",
+  }),
+  // 主键是仓库的 scope（Dot 编号或 profile），MemoryRepo.id 就是它。
+  memoryRepos: payloadTable("memoryRepos", "memory_repos", "scope", {
+    head_rev: "headRev",
+    committed_rev: "committedRev",
+    updated_at: "updatedAt",
+  }),
+  userProfile: payloadTable("userProfile", "user_profile", "profile_id", {
+    rev: "rev",
+    updated_at: "updatedAt",
+  }),
+  dotCompactions: payloadTable("dotCompactions", "dot_compactions", "dot_compaction_id", {
+    dot_id: "dotId",
+    dot_session_id: "sessionId",
+    trigger: "trigger",
+    status: "status",
+    started_at: "startedAt",
+    ended_at: "endedAt",
+    cost_usd: "costUsd",
+  }),
 };
 
 /** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions 不是投影，不在这里。 */
@@ -292,6 +333,9 @@ export const READ_MODEL_TABLES: readonly string[] = [
   "settings",
   "secrets",
   "projection_meta",
+  // 记忆全文索引（006_memory_compaction.sql，m3-spec 4.1）：Projector 写 memories 时同步维护，重建时一起清空。
+  "memory_fts",
+  "memory_fts_rows",
 ];
 
 /** 实体对应的整行（列名 → 值），upsert 用。 */

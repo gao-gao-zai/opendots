@@ -3,6 +3,7 @@
 // 以及里程碑 2 你直接管的 Agent：新建、交给 Dot 接管、归档（m2-spec 第 6 节）。
 import {
   AGENT_HOLDS_SLOT,
+  DOT_WORK_MIN_TOOLSET,
   PRESET_RANK,
   WORK_ORDER_TERMINAL,
   type Agent,
@@ -149,8 +150,8 @@ export function userActedOnAgent(d: Draft, a: Agent, what: string): void {
 
 // ---------- 你直接管的 Agent：交给 Dot 接管（m2-spec 6.3） ----------
 
-/** 认识 agent_handover 和 adoptAgentIds 的最低工具集版本（m2-spec 3.6 第 3 条）。 */
-const HANDOVER_MIN_TOOLSET = 2;
+/** 认识 agent_handover 和 adoptAgentIds 的最低工具集版本（m2-spec 3.6 第 3 条、m3-spec 5.1）。 */
+const HANDOVER_MIN_TOOLSET = DOT_WORK_MIN_TOOLSET;
 /** 交接说明里简报最多放多少字。 */
 const HANDOVER_BRIEF_CHARS = 4000;
 /** 交接时转过去的每条请求原文最多多少字。 */

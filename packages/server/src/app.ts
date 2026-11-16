@@ -26,7 +26,7 @@ import { decide } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
-import { openDatabase, fts5Available, sqliteVersion, type Db } from "./db/index.ts";
+import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
@@ -503,7 +503,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
   /** 启动自检（D-112、6.1）：Node、FTS5、git 有一项不满足就不启动。 */
   const selfCheck = async () => {
-    const problems = startupProblems({ nodeVersion, fts5: fts5Available(db), git: await checkGit() });
+    const problems = startupProblems({ nodeVersion, fts5: fts5Available(db), trigram: fts5TrigramAvailable(db), git: await checkGit() });
     if (problems.length > 0) throw new StartupCheckError(problems);
   };
 
@@ -517,7 +517,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       platform,
       checks: {
         node: { version: nodeVersion, ok: nodeVersionOk(nodeVersion) },
-        sqlite: { version: sqliteVersion(db), fts5: fts5Available(db) },
+        sqlite: { version: sqliteVersion(db), fts5: fts5Available(db), trigram: fts5TrigramAvailable(db) },
         git: { version: g.message, ok: g.ok },
       },
       codex: {

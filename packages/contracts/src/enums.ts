@@ -160,6 +160,9 @@ export const NotificationKind = z.enum([
   "agent_update",
   "dot_wake_limited",
   "info_mcp_changed",
+  // 里程碑 3（m3-spec 8.4）。usage_warning 保留（旧通知照常显示），不再产生。
+  "compaction_failed",
+  "user_profile_changed",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 export const NotificationStatus = z.enum(["unread", "read"]);
@@ -205,8 +208,46 @@ export const DeliveryKind = z.enum([
   "stall_detected",
   "info_result",
   "info_failed",
+  // 里程碑 3（m3-spec 6.3、8.4）：你改了 Dot 的记忆；用户档案改了（新档案全文）。
+  "memory_changed",
+  "user_profile",
 ]);
 export type DeliveryKind = z.infer<typeof DeliveryKind>;
+
+// ---------- 里程碑 3：记忆、用户档案、压缩（m3-spec 8.4） ----------
+
+/** 一条记忆的类型（第 13 节第 5 题）：偏好和约定、事实和现状、做法和步骤、教训、去哪里找。数据库有 CHECK（memories.type）。 */
+export const MemoryType = z.enum(["preference", "fact", "procedure", "lesson", "reference"]);
+export type MemoryType = z.infer<typeof MemoryType>;
+/** 记忆的内容从哪来（m3-spec 2.1、6.5）：用户告诉的、自己总结的、Agent 汇报的、其他 Dot 说的、外部内容。 */
+export const MemoryOrigin = z.enum(["user", "self", "agent", "dot", "external"]);
+export type MemoryOrigin = z.infer<typeof MemoryOrigin>;
+/** 删除只改状态，正文留着，撤销时用（m3-spec 3.6）。数据库有 CHECK（memories.status）。 */
+export const MemoryStatus = z.enum(["live", "deleted"]);
+export type MemoryStatus = z.infer<typeof MemoryStatus>;
+/** 一次写入的操作（m3-spec 2.1）。数据库有 CHECK（memory_writes.op）。 */
+export const MemoryWriteOp = z.enum(["create", "update", "delete", "restore", "profile"]);
+export type MemoryWriteOp = z.infer<typeof MemoryWriteOp>;
+/** 谁写的（m3-spec 2.1）。数据库有 CHECK（memory_writes.by_kind）。 */
+export const MemoryAuthor = z.enum(["dot", "user"]);
+export type MemoryAuthor = z.infer<typeof MemoryAuthor>;
+/** 压缩的触发原因（m3-spec 2.1）：到触发点、紧急、你点了"现在压缩"。数据库有 CHECK（dot_compactions.trigger）。 */
+export const CompactionTrigger = z.enum(["threshold", "emergency", "manual"]);
+export type CompactionTrigger = z.infer<typeof CompactionTrigger>;
+/** 压缩走到哪一步（m3-spec 2.4）。数据库有 CHECK（dot_compactions.status）。 */
+export const CompactionStatus = z.enum(["saving_memory", "summarizing", "swapping", "completed", "failed"]);
+export type CompactionStatus = z.infer<typeof CompactionStatus>;
+/** 压缩的结束状态。 */
+export const COMPACTION_TERMINAL: readonly CompactionStatus[] = ["completed", "failed"];
+/** 摘要怎么生成的（m3-spec 7.5）：沿用前缀，或者照 pi 把对话序列化成文字。 */
+export const CompactionMethod = z.enum(["in_prefix", "serialized"]);
+export type CompactionMethod = z.infer<typeof CompactionMethod>;
+/** 压缩前存记忆那一轮的结果（m3-spec 2.1、7.4）。 */
+export const MemoryFlushResult = z.enum(["pending", "done", "cut_short", "skipped"]);
+export type MemoryFlushResult = z.infer<typeof MemoryFlushResult>;
+/** Dot 一轮的用途（m3-spec 2.2、7.11）：正常处理投递、压缩前存记忆、生成摘要。 */
+export const DotTurnPurpose = z.enum(["batch", "memory_flush", "compaction_summary"]);
+export type DotTurnPurpose = z.infer<typeof DotTurnPurpose>;
 
 export const CommandConfigKind = z.enum(["check", "init"]);
 export type CommandConfigKind = z.infer<typeof CommandConfigKind>;

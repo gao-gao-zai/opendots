@@ -9,6 +9,8 @@ import type {
   CommandSink,
   EventFeed,
   OutputChunk,
+  MemorySearchOptions,
+  MemorySearchResult,
   OutputFeed,
   ReadStore,
   Receipt,
@@ -77,6 +79,11 @@ export class FakeReadStore extends MemoryState implements ReadStore {
       .filter((e) => e.sequence > after)
       .filter((e) => !streams || streams.length === 0 || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId))
       .slice(0, limit);
+  }
+
+  /** 记忆搜索（m3-spec 4.2）：HTTP 测试用不到，第 0 步先返回空。 */
+  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
+    return { hits: [], method: "scan" };
   }
 
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {
@@ -234,7 +241,7 @@ export async function makeHarness(overrides: Partial<HttpAppDeps> = {}): Promise
       platform: "linux",
       checks: {
         node: { version: "26.0.0", ok: true },
-        sqlite: { version: "3.50", fts5: true },
+        sqlite: { version: "3.50", fts5: true, trigram: true },
         git: { version: "2.50", ok: true },
       },
       codex: { version: "0.169.0", loggedIn: true, models: [], windowsSandbox: null, message: null },

@@ -8,12 +8,17 @@ import {
   Dot,
   DotMail,
   DotRole,
+  DotCompaction,
   DotStatus,
   InfoTask,
   McpAllowedTool,
+  Memory,
+  MemoryUsage,
+  MemoryWrite,
   WorkOrder,
   WorkOrderOrigin,
   WorkOrderStatus,
+  type DotCompactionListItem,
   type DotHierarchy,
   type DotListItem,
   type HierarchyAgent,
@@ -24,6 +29,10 @@ import {
   type InfoSearchTestRequest,
   type InfoSearchTestResponse,
   type McpToolsResponse,
+  type MemoryDetail,
+  type MemoryIndexResponse,
+  type MemoryListItem,
+  type MemoryWriteDetail,
   type SearchHit,
   type WorkOrderDetail,
 } from "@opendots/contracts";
@@ -33,7 +42,24 @@ import { z } from "zod";
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
 
-export const DotListItemSchema = Dot.extend({ toolsetVersion: z.number().int().nullable() });
+export const DotListItemSchema = Dot.extend({
+  toolsetVersion: z.number().int().nullable(),
+  /** 当前会话的压缩触发点（token 数），网页算百分比用（m3-spec 9）；没有会话或不知道窗口时为 null。 */
+  compactionTrigger: z.number().int().nullable(),
+});
+
+// ---- 里程碑 3 读接口的返回（m3-spec 9.1） ----
+export const MemoryListItemSchema = Memory.omit({ body: true }).extend({ useCount: z.number().int(), lastUsedAt: z.string().nullable() });
+export const MemoryDetailSchema = z.object({ memory: Memory, usage: MemoryUsage.nullable() });
+export const MemoryIndexResponseSchema = z.object({
+  text: z.string(),
+  total: z.number().int(),
+  shown: z.number().int(),
+  truncated: z.boolean(),
+  bytes: z.number().int(),
+});
+export const MemoryWriteDetailSchema = z.object({ write: MemoryWrite, previous: MemoryWrite.nullable() });
+export const DotCompactionListItemSchema = DotCompaction.omit({ summary: true });
 
 export const HierarchyAgentSchema = z.object({
   id: z.string(),
@@ -141,6 +167,11 @@ export const McpToolsResponseSchema = z.object({
 /** 和 contracts/routes.ts 的类型逐个核对：哪个对不上，这里就报类型错误。 */
 export type SchemasMatchContracts = [
   Assert<Same<z.infer<typeof DotListItemSchema>, DotListItem>>,
+  Assert<Same<z.infer<typeof MemoryListItemSchema>, MemoryListItem>>,
+  Assert<Same<z.infer<typeof MemoryDetailSchema>, MemoryDetail>>,
+  Assert<Same<z.infer<typeof MemoryIndexResponseSchema>, MemoryIndexResponse>>,
+  Assert<Same<z.infer<typeof MemoryWriteDetailSchema>, MemoryWriteDetail>>,
+  Assert<Same<z.infer<typeof DotCompactionListItemSchema>, DotCompactionListItem>>,
   Assert<Same<z.infer<typeof HierarchyAgentSchema>, HierarchyAgent>>,
   Assert<Same<z.infer<typeof HierarchyDotSchema>, HierarchyDot>>,
   Assert<Same<z.infer<typeof DotHierarchySchema>, DotHierarchy>>,

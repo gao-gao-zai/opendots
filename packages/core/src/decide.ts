@@ -40,6 +40,8 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "secret.delete",
   "secret.purge_leak",
   "codex.windows_sandbox.setup",
+  // 里程碑 3：一键撤销只许你发（m3-spec 3.6）
+  "memory.revert",
 ]);
 
 /**
@@ -67,6 +69,11 @@ export const DOT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
   "dot.mail.send",
   "info.start",
   "dot.ask_user",
+  // 里程碑 3（m3-spec 8.2）：两种都行的记忆工具；user_profile.update 只有总 Dot（处理函数里按身份核对）
+  "memory.create",
+  "memory.update",
+  "memory.delete",
+  "user_profile.update",
 ]);
 
 /**

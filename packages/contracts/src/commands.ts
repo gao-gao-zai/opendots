@@ -36,6 +36,37 @@ export const WatchdogRule = z.enum([
 ]);
 export type WatchdogRule = z.infer<typeof WatchdogRule>;
 
+/** 会话开始时由 DotRuntime 生成的内容（m1-spec 3.8、m2-spec 3.3、3.6、m3-spec 6.2）：换会话和压缩共用。 */
+const NewSessionContent = z.object({
+  nonce: S,
+  systemPrompt: S,
+  tools: z.array(z.object({ name: S, description: S, parameters: z.unknown() })),
+  /** 系统提示词里那份完整状态板的快照（m2-spec 3.3）。 */
+  board: BoardSnapshot.nullable().default(null),
+  /** 生成工具集时的版本（m2-spec 3.6）。 */
+  toolsetVersion: z.number().int().positive().default(1),
+  /**
+   * 系统提示词里那一版用户档案的 rev（m3-spec 6.3）：同一个事务里把 profile_rev 不大于它的档案投递作废。
+   * 还没有档案、或者旧版 runtime 提交的为 0。
+   */
+  profileRev: z.number().int().nonnegative().default(0),
+});
+
+/**
+ * 压缩出来的新会话的一条消息（m3-spec 7.6、8.2）：按顺序就是新会话的第 0、1、2…条，序号由决策函数排。
+ * 状态板快照一律为 null（完整状态板只在系统提示词里，D-182）。
+ */
+export const DotMessageInput = z.object({ role: S, message: z.unknown(), board: z.null() });
+export type DotMessageInput = z.infer<typeof DotMessageInput>;
+
+/** 记忆的标题、描述、理由、正文的字面上限（m3-spec 5.2）。可调的上限（settings.memory）由决策函数再按设置核对。 */
+export const MEMORY_TITLE_MAX = 80;
+export const MEMORY_DESCRIPTION_MAX = 200;
+export const MEMORY_REASON_MAX = 200;
+export const MEMORY_BODY_MAX = 20_000;
+/** 一轮最多计多少条记忆的使用（m3-spec 4.6），再多的忽略。 */
+export const MEMORY_USAGE_MAX_PER_TURN = 50;
+
 export const CommandBody = z.discriminatedUnion("type", [
   // ---- 项目 ----
   cmd(
@@ -122,16 +153,8 @@ export const CommandBody = z.discriminatedUnion("type", [
     z.object({
       dotId: S,
       oldSessionId: S.nullable(),
-      /** DotRuntime 生成的新会话内容（3.8、3.9）。 */
-      newSession: z.object({
-        nonce: S,
-        systemPrompt: S,
-        tools: z.array(z.object({ name: S, description: S, parameters: z.unknown() })),
-        /** 系统提示词里那份完整状态板的快照（m2-spec 3.3）。 */
-        board: BoardSnapshot.nullable().default(null),
-        /** 生成工具集时的版本（m2-spec 3.6）。 */
-        toolsetVersion: z.number().int().positive().default(1),
-      }),
+      /** DotRuntime 生成的新会话内容（3.8、3.9）。profileRev 是里程碑 3 加的（m3-spec 8.2）。 */
+      newSession: NewSessionContent,
     }),
   ),
   cmd("dot.message.send", z.object({ dotId: S, text: S.min(1) })),
@@ -146,6 +169,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       deliveryIds: z.array(S).default([]),
       /** 这条消息里带的状态板快照（m2-spec 3.3）。 */
       board: BoardSnapshot.optional(),
+      /** 一条命令里就标好"不进入之后的请求"（m3-spec 7.5）：只有 runtime 发的影子消息用。 */
+      excluded: z.boolean().default(false),
     }),
   ),
   cmd("dot.message.exclude", z.object({ dotId: S, sessionId: S, ordinal: z.number().int().nonnegative() })),
@@ -165,9 +190,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       modelRequests: z.number().int().default(0),
       contextTokens: z.number().int().nullable().default(null),
       contextWindow: z.number().int().nullable().default(null),
-      /** 结束时的错误：retry_exhausted → error；context_overflow → context_full。 */
+      /** 结束时的错误：retry_exhausted → error；context_overflow 在里程碑 3 起改走紧急压缩（m3-spec 8.2，D 块）。 */
       errorKind: z.enum(["retry_exhausted", "context_overflow", "aborted", "other"]).nullable().default(null),
       errorMessage: S.nullable().default(null),
+      /** 这一轮的用途（m3-spec 7.11、7.14）：不是 batch 的，start 不改状态，end 不改状态、不发通知。 */
+      purpose: E.DotTurnPurpose.default("batch"),
     }),
   ),
   cmd(
@@ -358,6 +385,99 @@ export const CommandBody = z.discriminatedUnion("type", [
   /** 运行器每次模型请求之后提交，带累计的用量（actor=runtime）。 */
   cmd("info.usage", z.object({ infoTaskId: S, usage: InfoUsage })),
   cmd("info.stop", z.object({ infoTaskId: S })),
+  // ---- 记忆和用户档案（m3-spec 8.2） ----
+  cmd(
+    "memory.create",
+    z.object({
+      /** 记忆属于哪个 Dot。Dot 只能写自己的（callerDot）；你能给任何 Dot 新建。 */
+      dotId: S,
+      type: E.MemoryType,
+      title: S,
+      description: S,
+      body: S,
+      origin: E.MemoryOrigin.default("self"),
+      originRef: S.nullable().default(null),
+      /** 一行。Dot 写的必填；你在网页上写时可以不填。 */
+      reason: S.default(""),
+      /** 由路由或工具固定，不信负载（m3-spec 8.2）。 */
+      by: E.MemoryAuthor,
+    }),
+  ),
+  cmd(
+    "memory.update",
+    z.object({
+      memoryId: S,
+      /** 你打开时看到的版本，和当前 rev 不等返回 conflict。user 必须带。 */
+      baseRev: z.number().int().positive().optional(),
+      type: E.MemoryType.optional(),
+      title: S.optional(),
+      description: S.optional(),
+      /** 整段替换。 */
+      body: S.optional(),
+      origin: E.MemoryOrigin.optional(),
+      originRef: S.nullable().optional(),
+      reason: S.default(""),
+      by: E.MemoryAuthor,
+    }),
+  ),
+  cmd(
+    "memory.delete",
+    z.object({ memoryId: S, baseRev: z.number().int().positive().optional(), reason: S.default(""), by: E.MemoryAuthor }),
+  ),
+  /** 一键撤销（m3-spec 3.6）：只许你发。baseRev 是那条记忆（或档案）当前的版本。 */
+  cmd("memory.revert", z.object({ writeId: S, baseRev: z.number().int().nonnegative(), reason: S.optional() })),
+  /** 一轮结束时的使用次数（m3-spec 4.6），actor=runtime，命令编号 ids.memoryUsage。 */
+  cmd("memory.usage", z.object({ dotId: S, memoryIds: z.array(S), at: S })),
+  cmd(
+    "user_profile.update",
+    z.object({
+      /** 整份新档案（原地改写）。 */
+      body: S,
+      /** user 带：你打开时看到的版本，不对返回 conflict。 */
+      baseRev: z.number().int().nonnegative().optional(),
+      reason: S.default(""),
+      by: E.MemoryAuthor,
+    }),
+  ),
+  // ---- 压缩（m3-spec 7.2、8.2） ----
+  cmd(
+    "dot.compact",
+    z.object({
+      dotId: S,
+      trigger: E.CompactionTrigger,
+      resume: z.boolean().default(false),
+      /** runtime 填发起时的估算和窗口；你手动发的由路由固定为 null。 */
+      tokensEstimate: z.number().int().nonnegative().nullable().default(null),
+      contextWindow: z.number().int().nonnegative().nullable().default(null),
+    }),
+  ),
+  cmd(
+    "dot.compaction.update",
+    z.object({
+      compactionId: S,
+      /** 只能往前走。 */
+      status: z.enum(["saving_memory", "summarizing", "swapping"]),
+      memoryFlush: E.MemoryFlushResult.optional(),
+      flushFromOrdinal: z.number().int().nonnegative().nullable().optional(),
+      method: E.CompactionMethod.optional(),
+      summary: S.optional(),
+      tokensBefore: z.number().int().nonnegative().optional(),
+      turnIds: z.array(S).optional(),
+    }),
+  ),
+  cmd(
+    "dot.session.compacted",
+    z.object({
+      compactionId: S,
+      /** 新会话的内容。信封标记沿用旧会话的（m3-spec 7.2），所以不带 nonce；contextTokens 是平台的估算。 */
+      newSession: NewSessionContent.omit({ nonce: true }).extend({ contextTokens: z.number().int().nonnegative() }),
+      /** 前 seedCount 条是种子，其余是复制的原文。 */
+      messages: z.array(DotMessageInput),
+      seedCount: z.number().int().nonnegative(),
+      cutOrdinal: z.number().int().nonnegative().nullable(),
+    }),
+  ),
+  cmd("dot.compaction.fail", z.object({ compactionId: S, error: S, toContextFull: z.boolean().default(false) })),
   // ---- 执行器、进程、看门狗、定时器 ----
   cmd(
     "effect.result",

@@ -135,6 +135,7 @@ export const dotHandlers: H = {
       currentSessionId: null,
       rotating: true,
       usageWarned: false,
+      compacting: false,
       createdAt: d.now,
       updatedAt: d.now,
       role: p.role,
@@ -268,6 +269,12 @@ export const dotHandlers: H = {
       lastContextTokens: null,
       board: p.newSession.board,
       toolsetVersion: p.newSession.toolsetVersion,
+      // 里程碑 3（m3-spec 2.2）：换会话开的新会话不是压缩出来的。
+      compactionId: null,
+      parentSessionId: null,
+      seedCount: 0,
+      contextTokensEstimated: false,
+      compactFailures: 0,
     });
     // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
@@ -305,7 +312,8 @@ export const dotHandlers: H = {
       ordinal: p.ordinal,
       messageId: d.newId("dotMessage"),
       role: p.role,
-      excluded: false,
+      // 影子 Agent 的消息一条命令里就标好（m3-spec 7.5）。
+      excluded: p.excluded === true,
       createdAt: d.now,
       message: p.message,
       board: p.board ?? null,
@@ -350,6 +358,8 @@ export const dotHandlers: H = {
         modelRequests: 0,
         errorKind: null,
         errorMessage: null,
+        // 这一轮的用途（m3-spec 7.11）：第 0 步只记下来，不是 batch 的怎么处理归 D 块。
+        purpose: p.purpose,
       });
       if (dot.status === "idle") setDot(d, dot.id, { status: "running" });
       d.result = { dotTurnId: p.dotTurnId };

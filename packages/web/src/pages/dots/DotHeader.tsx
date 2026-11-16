@@ -8,7 +8,7 @@ import { useNotifications } from "../../api/queries.ts";
 import { ErrorBox, StatusBadge } from "../../components/ui.tsx";
 import { formatTime, formatTokens } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
-import { isOldToolset } from "../../lib/status.ts";
+import { isOldToolset, lacksMemoryTools } from "../../lib/status.ts";
 import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
 
 function sessionLabel(s: DotSession, currentId: string | null): string {
@@ -106,9 +106,16 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
   const showUsage = !contextFull && (dot.usageWarned || !!warning);
   // M1 留下的会话没有新工具（m2-spec 3.6 第 3 条）：总 Dot 不给它下单、发消息，接管 Agent 也不行。
   const oldToolset = !!current && current.status === "active" && isOldToolset(current.toolsetVersion);
-  if (!contextFull && !showUsage && !oldToolset) return null;
+  // 会话还没有记忆工具（m3-spec 5.1）：不挡事，只提示一行。
+  const noMemoryTools = !oldToolset && !!current && current.status === "active" && lacksMemoryTools(current.toolsetVersion);
+  if (!contextFull && !showUsage && !oldToolset && !noMemoryTools) return null;
   return (
     <>
+      {noMemoryTools && (
+        <div className="banner tone-muted">
+          <span className="grow">这个会话还没有记忆工具，下次压缩时自动升级。</span>
+        </div>
+      )}
       {oldToolset && (
         <div className="banner tone-warn">
           <span className="grow">

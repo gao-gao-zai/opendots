@@ -8,6 +8,7 @@ import { Buffer } from "node:buffer";
 import {
   AGENT_HOLDS_SLOT,
   AGENT_NOT_ARCHIVED,
+  DOT_WORK_MIN_TOOLSET,
   DEFAULT_DOC_RULES,
   INFO_TASK_ACTIVE,
   INFO_TASK_TERMINAL,
@@ -37,8 +38,8 @@ import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 export const PAGE_CHARS = 30_000;
 /** 列表最多列多少行，其余的提示用参数筛选。 */
 export const LIST_MAX = 200;
-/** 能接总 Dot 的任务单和 Dot 之间消息的最低工具集版本（m2-spec 3.6 第 3 条）。 */
-const MIN_TOOLSET_FOR_DOT_WORK = 2;
+/** 能接总 Dot 的任务单和 Dot 之间消息的最低工具集版本（m2-spec 3.6 第 3 条、m3-spec 5.1）。 */
+const MIN_TOOLSET_FOR_DOT_WORK = DOT_WORK_MIN_TOOLSET;
 /** 引用链最多 3 层（m2-spec 2.4）：专业 Dot 沿 basedOnWorkOrderId 最多往上看这么多层（第 12 节第 28 题）。 */
 export const BASED_ON_MAX_DEPTH = 3;
 /** 在跑的 Agent（和 core 的 AGENT_RUNNING 一样，m2-spec 2.2）。 */

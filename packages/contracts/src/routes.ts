@@ -6,7 +6,7 @@
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
 import type { AgentStatus, DotRole, DotStatus, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
-import type { Agent, Dot, DotMail, InfoTask, WorkOrder } from "./entities.ts";
+import type { Agent, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, WorkOrder } from "./entities.ts";
 import type { McpAllowedTool } from "./settings.ts";
 
 export interface CommandRoute {
@@ -44,6 +44,19 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/agents/:id/archive", command: "agent.archive", params: { id: "agentId" } },
   { method: "POST", path: "/workspaces", command: "workspace.create", params: {} },
   { method: "POST", path: "/info-tasks/:id/stop", command: "info.stop", params: { id: "infoTaskId" } },
+  // ---- 里程碑 3（m3-spec 9.1）：你在网页上写记忆和档案，by 固定为 user ----
+  { method: "POST", path: "/dots/:id/memories", command: "memory.create", params: { id: "dotId" }, fixed: { by: "user" } },
+  { method: "PATCH", path: "/memories/:id", command: "memory.update", params: { id: "memoryId" }, fixed: { by: "user" } },
+  { method: "POST", path: "/memories/:id/delete", command: "memory.delete", params: { id: "memoryId" }, fixed: { by: "user" } },
+  { method: "POST", path: "/memory-writes/:id/revert", command: "memory.revert", params: { id: "writeId" } },
+  { method: "PATCH", path: "/user-profile", command: "user_profile.update", params: {}, fixed: { by: "user" } },
+  {
+    method: "POST",
+    path: "/dots/:id/compact",
+    command: "dot.compact",
+    params: { id: "dotId" },
+    fixed: { trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null },
+  },
   { method: "POST", path: "/requests/:id/respond", command: "request.respond", params: { id: "requestId" }, fixed: { by: "user" } },
   { method: "POST", path: "/notifications/:id/read", command: "notification.read", params: { id: "notificationId" } },
   { method: "PATCH", path: "/settings", command: "settings.update", params: {} },
@@ -87,6 +100,16 @@ export const READ_ROUTES = [
   "/info-tasks/:id/log", // ?after=&limit= → { items: InfoLogEntry[], nextCursor }
   "/info-tasks/:id/pages", // { items: InfoPageSummary[], nextCursor: null }：实际存下的网页，按编号（抓取失败的不在里面）
   "/info-tasks/:id/pages/:n", // InfoPage（JSON，不按 HTML 返回，m2-spec 8.2）
+  // ---- 里程碑 3（m3-spec 9.1） ----
+  "/dots/:id/memories", // ?q=&type=&status=&sort= → { items: MemoryListItem[] }（status 默认 live；sort 是 updated、used、title）
+  "/dots/:id/memory-index", // MemoryIndexResponse："Dot 看到的索引"（现在生成的）
+  "/dots/:id/compactions", // { items: DotCompactionListItem[] }，新的在前，不带摘要全文
+  "/memories/:id", // MemoryDetail
+  "/memory-writes", // ?scope=&memoryId=&before=&limit= → { items: MemoryWrite[], nextCursor }，新的在前
+  "/memory-writes/:id", // MemoryWriteDetail
+  "/memory-repos", // { items: MemoryRepo[] }
+  "/user-profile", // UserProfile
+  "/dot-compactions/:id", // DotCompaction（带摘要全文）
   "/events", // SSE（7.3）
 ] as const;
 
@@ -126,8 +149,34 @@ export interface McpToolsResponse {
   })[];
 }
 
-/** GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null）。 */
-export type DotListItem = Dot & { toolsetVersion: number | null };
+/**
+ * GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null），
+ * 和当前会话的压缩触发点 token 数（m3-spec 9.1，网页算百分比用；算不出时为 null）。
+ */
+export type DotListItem = Dot & { toolsetVersion: number | null; compactionTrigger: number | null };
+
+/** GET /dots/:id/memories 的每一项（m3-spec 9.1）：Memory 去掉正文，加上使用次数和最后使用时间。 */
+export type MemoryListItem = Omit<Memory, "body"> & { useCount: number; lastUsedAt: string | null };
+/** GET /memories/:id 的返回：全文和使用次数（还没被读过时为 null）。 */
+export interface MemoryDetail {
+  memory: Memory;
+  usage: MemoryUsage | null;
+}
+/** GET /dots/:id/memory-index 的返回：buildMemoryIndex 现在生成的索引（m3-spec 4.4）。 */
+export interface MemoryIndexResponse {
+  text: string;
+  total: number;
+  shown: number;
+  truncated: boolean;
+  bytes: number;
+}
+/** GET /memory-writes/:id 的返回：这次写入和上一次（prevWriteId，网页比较前后）。 */
+export interface MemoryWriteDetail {
+  write: MemoryWrite;
+  previous: MemoryWrite | null;
+}
+/** GET /dots/:id/compactions 的每一项：不带摘要全文。 */
+export type DotCompactionListItem = Omit<DotCompaction, "summary">;
 
 /**
  * GET /work-orders/:id 的返回（m2-spec 8.1）。计划、结果、待决策问题、引用、转交的报告清单（`forwardedReports`）、
@@ -209,7 +258,8 @@ export interface SystemInfo {
   platform: string;
   checks: {
     node: { version: string; ok: boolean };
-    sqlite: { version: string | null; fts5: boolean };
+    /** trigram：FTS5 的 trigram 分词器（m3-spec 4.3），记忆的全文检索要它。 */
+    sqlite: { version: string | null; fts5: boolean; trigram: boolean };
     git: { version: string | null; ok: boolean };
   };
   codex: {

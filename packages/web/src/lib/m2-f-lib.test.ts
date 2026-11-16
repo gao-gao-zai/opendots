@@ -7,6 +7,7 @@ import {
   PATROL_MIN_INTERVAL_MIN as C_PATROL_MIN,
   PRESET_RANK as C_PRESET_RANK,
   TOOLSET_VERSION as C_TOOLSET_VERSION,
+  DOT_WORK_MIN_TOOLSET as C_DOT_WORK_MIN_TOOLSET,
   WORK_ORDER_TERMINAL,
   cacheTtlMin as cCacheTtlMin,
   patrolIntervalProblem as cPatrolIntervalProblem,
@@ -18,7 +19,18 @@ import { CACHE_TTL_MARGIN_MIN, PATROL_MIN_INTERVAL_MIN, cacheTtlMin, patrolInter
 import { DOT_PROPOSAL_DECLINE, REQUEST_KIND_ORDER, dotProposalOf, infoApprovalOf, responseUi, sortRequests } from "./requests.ts";
 import { hrefFor, links, parseHash } from "./router.ts";
 import type { Route } from "./router.ts";
-import { INFO_TASK_DONE, OPENDOTS_TOOL_SERVER, PRESET_RANK, TOOLSET_VERSION, WORK_ORDER_DONE, agentArchiveBlock, archiveResultNote, isOldToolset } from "./status.ts";
+import {
+  DOT_WORK_MIN_TOOLSET,
+  INFO_TASK_DONE,
+  OPENDOTS_TOOL_SERVER,
+  PRESET_RANK,
+  TOOLSET_VERSION,
+  WORK_ORDER_DONE,
+  agentArchiveBlock,
+  archiveResultNote,
+  isOldToolset,
+  lacksMemoryTools,
+} from "./status.ts";
 import { toolCallName } from "./timeline.ts";
 import { agent, request } from "../test/fixtures.ts";
 
@@ -62,6 +74,7 @@ describe("和 contracts 核对的常量（网页只引类型，另写了一份�
     expect([...WORK_ORDER_DONE].sort()).toEqual([...WORK_ORDER_TERMINAL].sort());
     expect([...INFO_TASK_DONE].sort()).toEqual([...INFO_TASK_TERMINAL].sort());
     expect(TOOLSET_VERSION).toBe(C_TOOLSET_VERSION);
+    expect(DOT_WORK_MIN_TOOLSET).toBe(C_DOT_WORK_MIN_TOOLSET);
     expect(PRESET_RANK).toEqual(C_PRESET_RANK);
     expect(PATROL_MIN_INTERVAL_MIN).toBe(C_PATROL_MIN);
     expect(CACHE_TTL_MARGIN_MIN).toBe(C_MARGIN);
@@ -96,11 +109,16 @@ describe("patrolIntervalCheck：表单上当场的提示", () => {
 });
 
 describe("旧会话和归档", () => {
-  it("工具集版本低于当前的是旧会话，没有会话的不算", () => {
+  it("工具集版本低于 DOT_WORK_MIN_TOOLSET 的是旧会话，没有会话的不算；第 2 版不算旧会话、只是没有记忆工具", () => {
     expect(isOldToolset(1)).toBe(true);
+    expect(isOldToolset(DOT_WORK_MIN_TOOLSET)).toBe(false);
     expect(isOldToolset(TOOLSET_VERSION)).toBe(false);
     expect(isOldToolset(null)).toBe(false);
     expect(isOldToolset(undefined)).toBe(false);
+    expect(lacksMemoryTools(2)).toBe(true);
+    expect(lacksMemoryTools(1)).toBe(true);
+    expect(lacksMemoryTools(TOOLSET_VERSION)).toBe(false);
+    expect(lacksMemoryTools(null)).toBe(false);
   });
 
   it("能归档空闲的，以及排队中、额度受限的（core 先停下再归档）；占名额的、正在停止的不行", () => {

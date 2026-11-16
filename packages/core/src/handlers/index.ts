@@ -2,10 +2,12 @@
 // 所有命令的处理函数（5.3）。缺了哪一种，类型检查就过不了。
 import type { HandlerMap } from "../decide.ts";
 import { agentHandlers } from "./agent.ts";
+import { compactionHandlers } from "./compaction.ts";
 import { dotHandlers } from "./dot.ts";
 import { dotMailHandlers } from "./dotmail.ts";
 import { infoHandlers } from "./info.ts";
 import { ingestHandlers } from "./ingest.ts";
+import { memoryHandlers } from "./memory.ts";
 import { processHandlers } from "./process.ts";
 import { projectHandlers } from "./project.ts";
 import { reconcileHandlers } from "./reconcile.ts";
@@ -30,4 +32,7 @@ export const HANDLERS: HandlerMap = {
   // 里程碑 2（m2-spec 第 10 节）：占位处理函数放在各块自己的文件里，这里之后不用再改。
   ...dotMailHandlers,
   ...infoHandlers,
+  // 里程碑 3（m3-spec 第 11 节）：同样先放占位，A 块填 memory.ts，D 块填 compaction.ts。
+  ...memoryHandlers,
+  ...compactionHandlers,
 };

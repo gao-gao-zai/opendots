@@ -10,6 +10,8 @@ import {
   CheckRunStatus,
   CommandConfigKind,
   CommandConfigStatus,
+  CompactionStatus,
+  CompactionTrigger,
   DeliverySource,
   DeliveryStatus,
   DotMailKind,
@@ -19,6 +21,10 @@ import {
   EffectStatus,
   InfoMode,
   InfoTaskStatus,
+  MemoryAuthor,
+  MemoryStatus,
+  MemoryType,
+  MemoryWriteOp,
   MergeStatus,
   NotificationStatus,
   ProcessOwnerKind,
@@ -102,6 +108,13 @@ const EXPECTED_CHECKS: Record<string, readonly (string | number)[]> = {
   "dot_mails.kind": DotMailKind.options,
   "info_tasks.mode": InfoMode.options,
   "info_tasks.status": InfoTaskStatus.options,
+  // 里程碑 3（006_memory_compaction.sql）。user_profile.profile_id 是 CHECK (列 = '值')，这里的解析办法不认，schema.test.ts 里核对。
+  "memories.status": MemoryStatus.options,
+  "memories.type": MemoryType.options,
+  "memory_writes.op": MemoryWriteOp.options,
+  "memory_writes.by_kind": MemoryAuthor.options,
+  "dot_compactions.trigger": CompactionTrigger.options,
+  "dot_compactions.status": CompactionStatus.options,
 };
 
 function checksOf(db: Db): Map<string, (string | number)[]> {
@@ -232,11 +245,11 @@ describe("场景 61：从里程碑 1 升级", () => {
     expect(m1Session.system_prompt).not.toContain("# 状态板（平台在 ");
     expect(JSON.parse(m1Session.tools_json)).toEqual(dotToolJsonSchemasV1());
 
-    // ---------- 3. 在一份拷贝上单独跑 003（和之后的 004、005）、按事件重建：新字段都有默认值，CHECK 和枚举一致 ----------
+    // ---------- 3. 在一份拷贝上单独跑 003（和之后的 004、005、006）、按事件重建：新字段都有默认值，CHECK 和枚举一致 ----------
     const upFile = join(s2.root, "m1-upgrade.db");
     copyFileSync(m1Snapshot, upFile);
     const up = open(upFile);
-    expect(runMigrations(up)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql"]);
+    expect(runMigrations(up)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql", "006_memory_compaction.sql"]);
     expect(projectionMeta(up)?.schemaVersion).toBe(1);
     expect(ensureProjections(up)).toBe(true);
     expect(projectionMeta(up)).toEqual({ schemaVersion: PROJECTION_SCHEMA_VERSION, lastSequence: events.at(-1)!.sequence });
@@ -318,7 +331,7 @@ describe("场景 61：从里程碑 1 升级", () => {
 
     // ---------- 4. 平台直接在这个 M1 的数据目录上启动 ----------
     const db = s2.app.db;
-    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5]);
+    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6]);
     expect(projectionMeta(db)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
     expect(checksOf(db)).toEqual(checks);
     expect(s2.get("dots", dotId)).toMatchObject({ name: "小点", role: "specialist", patrolIntervalMin: null });

@@ -14,7 +14,7 @@ import {
   CommandRejected,
   ID_PREFIX,
   PATROL_MIN_INTERVAL_MIN,
-  TOOLSET_VERSION,
+  DOT_WORK_MIN_TOOLSET,
   WORK_ORDER_TERMINAL,
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
@@ -53,7 +53,7 @@ import {
   type SumField,
   type Where,
 } from "@opendots/core";
-import type { Clock, CommandSink, EventFeed, IdGen, ReadStore, Receipt } from "../../types.ts";
+import type { Clock, CommandSink, EventFeed, IdGen, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../../types.ts";
 
 class Rejection extends Error {
   readonly code: string;
@@ -430,6 +430,10 @@ class FakeStore implements ReadStore {
       .filter((e) => e.sequence > after && (!streams || streams.length === 0 || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId)))
       .slice(0, limit);
   }
+  /** 记忆搜索（m3-spec 4.2）。TODO(D 块)：逐条扫描；第 0 步只为满足 ReadStore 接口先返回空。 */
+  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
+    return { hits: [], method: "scan" };
+  }
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {
     return this.find("dotMessages", { sessionId }, { orderBy: "ordinal" })
       .filter((m) => m.ordinal > after)
@@ -620,11 +624,11 @@ function rosterNotice(d: Draft, dot: Dot, text: string): void {
   }
 }
 
-/** 收件方还在旧会话（toolsetVersion < 2）：收不了任务单和 Dot 之间的消息（m2-spec 3.6 第 3 条，照 core 的 oldSessionProblem）。 */
+/** 收件方还在旧会话（toolsetVersion < DOT_WORK_MIN_TOOLSET）：收不了任务单和 Dot 之间的消息（m2-spec 3.6 第 3 条，照 core 的 oldSessionProblem）。 */
 function rejectOldSession(d: Draft, to: Dot): void {
   if (!to.currentSessionId) return;
   const s = d.get("dotSessions", to.currentSessionId);
-  if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${clip(to.name, 60)}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
+  if (s && s.toolsetVersion < DOT_WORK_MIN_TOOLSET) reject("invalid_state", `「${clip(to.name, 60)}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
 }
 
 /** 可选的文字字段：null、空串、只有空白的都当没写（照 core 的 handlers/workorder.ts 的 blankToNull）。 */
@@ -739,6 +743,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       currentSessionId: null,
       rotating: true,
       usageWarned: false,
+      compacting: false,
       createdAt: d.now,
       updatedAt: d.now,
       role: p.role,
@@ -833,6 +838,11 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       lastContextTokens: null,
       board: p.newSession.board,
       toolsetVersion: p.newSession.toolsetVersion,
+      compactionId: null,
+      parentSessionId: null,
+      seedCount: 0,
+      contextTokensEstimated: false,
+      compactFailures: 0,
     });
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
     setDot(d, dot.id, {
@@ -879,7 +889,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       ordinal: p.ordinal,
       messageId: d.newId("dotMessage"),
       role: p.role,
-      excluded: false,
+      excluded: p.excluded === true,
       createdAt: d.now,
       // 和 SQLite 一样存成 JSON：之后读出的是新对象。
       message: JSON.parse(JSON.stringify(p.message)),
@@ -922,6 +932,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         modelRequests: 0,
         errorKind: null,
         errorMessage: null,
+        purpose: p.purpose,
       });
       if (dot.status === "idle") setDot(d, dot.id, { status: "running" });
       return;

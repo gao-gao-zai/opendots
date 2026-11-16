@@ -251,7 +251,7 @@ rev: 3
 
 ### 3.3 git 仓库和提交（D-113）
 
-- **依赖：** `isomorphic-git` 加进 `packages/server` 的 `dependencies`，钉死 1.44.x 里开工时最新的一个补丁版本（照现有依赖写确切版本号）。开工前在 npm 上核实版本、MIT 许可证和它的间接依赖的许可证（第 12 节第 1 项）。只用它的 `init`、`add`、`remove`、`commit`、`log`、`resolveRef`、`readCommit`，文件系统传 `node:fs`。不用 isomorphic-git 的网络功能（不 import `isomorphic-git/http/*`）。传给它的 `filepath` 一律是仓库内的 POSIX 写法（`entries/mem_….md`，用 `/` 拼，不用 `path.join`），不然 Windows 上会变成反斜杠的文件名。
+- **依赖：** `isomorphic-git` 加进 `packages/server` 的 `dependencies`，钉死 1.44.x 里开工时已经过了 pnpm 发布时间保护的最新补丁版本（照现有依赖写确切版本号；定为 1.44.14，见第 12 节第 1 项）。开工前在 npm 上核实版本、MIT 许可证和它的间接依赖的许可证（第 12 节第 1 项）。只用它的 `init`、`add`、`remove`、`commit`、`log`、`resolveRef`、`readCommit`，文件系统传 `node:fs`。不用 isomorphic-git 的网络功能（不 import `isomorphic-git/http/*`）。传给它的 `filepath` 一律是仓库内的 POSIX 写法（`entries/mem_….md`，用 `/` 拼，不用 `path.join`），不然 Windows 上会变成反斜杠的文件名。
 - **新文件 `server/src/memory/repo.ts`：** `class MemoryRepoWriter`，一个仓库同一时间只有一个写入（动作按排队键 `memory:<scope>` 串行，进程里再加一把按 scope 的锁兜底）。
 - **动作 `memory.commit { scope }`**（排队键 `memory:<scope>`，不绑定进程，重启后照常重跑）。处理函数：
   1. 仓库目录不存在或 `.git` 坏了：走 3.7 的重建，结束。
@@ -343,7 +343,7 @@ CREATE TABLE memory_fts_rows (memory_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT 
 
 ### 4.2 查询（D-67 第 3 点）
 
-`searchMemories(dotId, query, { type?, limit })` 加进 server 的 `ReadStore` 接口（`read-tools.ts` 的查询工具和 HTTP 层通过它查；不进 `StateView`，决策函数用不到），第 0 步定好签名。两个实现：`SqliteStore` 照下面 1～4 用 FTS5（B 块）；内存的 `MemoryState`/`FakeStore`（runtime 单测的 FakeHost 用）一律按第 3 步逐条扫描（D 块），结果的格式一样：
+`searchMemories(dotId, query, { type?, limit })` 加进 server 的 `ReadStore` 接口（`read-tools.ts` 的查询工具和 HTTP 层通过它查；不进 `StateView`，决策函数用不到），第 0 步定好签名。两个实现：`SqliteStore` 照下面 1～4 用 FTS5（B 块）；内存的 `MemoryState`/`FakeStore`（runtime 单测的 FakeHost 用）一律按第 3 步逐条扫描（D 块），结果的格式一样。返回 `{ hits, method }`：`method` 是 `fts` 或 `scan`，由实现按下面第 2、3 步定，`memory_search` 照它写"按逐条扫描找的"，不在工具里再切一遍词：
 
 1. 查询词按空白切开，去掉空的，最多 8 个，每个 ≤ 64 字。
 2. 每个词都 ≥ 3 个字（按 Unicode 码点算）：用 FTS5。每个词包成双引号短语（词里的 `"` 写成 `""`），用 AND 连起来：`memory_fts MATCH ? AND dot_id = ?`，按 `bm25(memory_fts)` 排序，取 `limit`。不把查询原样交给 FTS5 语法，免得 `*`、`NEAR`、`:` 这些写法出错或被利用。
@@ -1127,7 +1127,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 
 | 验证项 | 要回答的问题 | 什么时候 | 影响 |
 | --- | --- | --- | --- |
-| 1. isomorphic-git | 1.44.x 的最新补丁版本号、MIT 许可证、间接依赖（`pako`、`sha.js`、`diff3` 等）的许可证和体积；在 Windows 上 `node:fs` 下一次提交要多久（500 个文件的仓库） | 开工前；速度在实现中测。**2026-11-17 已核实（只读 npm 元数据）：** 最新补丁 1.44.15，MIT，要求 Node ≥ 14.17，解包约 5.1MB；直接依赖 `pako`（MIT AND Zlib）、`pify`、`diff3`、`ignore`、`async-lock`、`minimisted`、`simple-get`（MIT）、`sha.js`（MIT AND BSD-3-Clause）、`crc-32`、`clean-git-ref`（Apache-2.0），都和 GPL-3.0-or-later 兼容 | 3.3；许可证边界 |
+| 1. isomorphic-git | 1.44.x 的最新补丁版本号、MIT 许可证、间接依赖（`pako`、`sha.js`、`diff3` 等）的许可证和体积；在 Windows 上 `node:fs` 下一次提交要多久（500 个文件的仓库） | 开工前；速度在实现中测。**2026-11-17 已核实（只读 npm 元数据）：** 最新补丁 1.44.15，MIT，要求 Node ≥ 14.17，解包约 5.1MB；直接依赖 `pako`（MIT AND Zlib）、`pify`、`diff3`、`ignore`、`async-lock`、`minimisted`、`simple-get`（MIT）、`sha.js`（MIT AND BSD-3-Clause）、`crc-32`、`clean-git-ref`（Apache-2.0），都和 GPL-3.0-or-later 兼容。**定版（第 0 步审查）：** 钉 1.44.14（2026-11-14 发布），不用 1.44.15：1.44.15 发布不到一天，装它要在 `pnpm-workspace.yaml` 里加 `minimumReleaseAgeExclude` 关掉 pnpm 的发布时间保护，这个口子会一直留在仓库里。两版的直接依赖一样。"开工时最新的补丁"改成"开工时已经过了 pnpm 发布时间保护（默认 1 天）的最新补丁"；以后升级同样等它过了保护期，不加例外 | 3.3；许可证边界 |
 | 2. trigram 分词器 | Windows 上 Node 26 自带的 SQLite 有没有 trigram；中文、英文混合时的召回；500 条、每条 8000 字时一次查询多久 | 实现中（本机已确认 Linux 上 Node 26.13.1 / SQLite 3.54.1 能用） | 4.2、4.3 |
 | 3. pi 的许可证 | pi-coding-agent 1.5.2 的 npm 包里没有 LICENSE 文件；到 pi 的源码仓库核对 MIT 许可证全文和版权行（是不是 "Copyright (c) 2025 Mario Zechner"） | 开工前。**2026-11-17 已核实：** pi 源码仓库（github.com/earendil-works/pi）根目录的 LICENSE 是 MIT，版权行 "Copyright (c) 2025 Mario Zechner" | 7.13 |
 | 4. 上下文超长的识别 | pi-ai 的 `isContextOverflow` 认得哪些供应商的报错（DeepSeek、OpenAI、Anthropic、OpenRouter 的原文）；静默超长怎么判断 | 实现中（读 pi-ai 源码，不调模型） | 7.9 |

@@ -318,12 +318,14 @@ describe("没有 Dot 的 Agent（m2-spec 6.2）", () => {
 });
 
 describe("Dot 能提交的命令（DOT_COMMANDS）和集中认调用方（m2-spec 3.2）", () => {
-  it("正好是 3.2 表里专业 Dot、总 Dot、两种都行的十六条，和只许你发的命令不相交", () => {
+  it("正好是 3.2 表里专业 Dot、总 Dot、两种都行的十六条（加上里程碑 3 的四条），和只许你发的命令不相交", () => {
     expect([...DOT_COMMANDS].sort()).toEqual(
       [
         "agent.spawn", "agent.message.send", "agent.stop", "request.respond", "request.cancel", "workspace.request", "work_order.open",
         "work_order.update", "plan.update", "branch.merge", "work_order.create", "work_order.cancel", "dot.propose", "dot.mail.send", "info.start",
         "dot.ask_user",
+        // 里程碑 3（m3-spec 8.2）：记忆工具和改写用户档案
+        "memory.create", "memory.update", "memory.delete", "user_profile.update",
       ].sort(),
     );
     for (const t of DOT_COMMANDS) expect(USER_ONLY_COMMANDS.has(t), t).toBe(false);

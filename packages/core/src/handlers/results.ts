@@ -443,6 +443,10 @@ const HANDLE: ResultHandlers = {
     if (x.outcome === "succeeded") d.effect({ type: "system.probe", payload: {} });
   },
   "system.probe": () => {},
+  // 里程碑 3 第 0 步只占位：记忆仓库的提交结果归 B 块（更新 MemoryRepo），压缩的结果归 D 块。
+  "memory.commit": () => {},
+  "memory.repo.rebuild": () => {},
+  "dot.compact": () => {},
 };
 
 export const resultHandlers: H = {

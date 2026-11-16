@@ -27,6 +27,10 @@ export const ID_PREFIX = {
   outbox: "obx",
   dotMail: "dml",
   infoTask: "inf",
+  // 里程碑 3（m3-spec 8.1）
+  memory: "mem",
+  memoryWrite: "mwr",
+  dotCompaction: "dcp",
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -58,6 +62,9 @@ export const ProcessId = idSchema("process");
 export const EffectId = idSchema("effect");
 export const DotMailId = idSchema("dotMail");
 export const InfoTaskId = idSchema("infoTask");
+export const MemoryId = idSchema("memory");
+export const MemoryWriteId = idSchema("memoryWrite");
+export const DotCompactionId = idSchema("dotCompaction");
 
 /** 命令编号：调用方给的任意非空字符串（网页每次操作生成），或者平台的确定性拼法 `cmd:…`。 */
 export const CommandId = z.string().min(1).max(512);
@@ -88,6 +95,17 @@ export const ids = {
     `cmd:wd:${rule}:${objectId}:${version}` + (repeat === undefined ? "" : `:${repeat}`),
   /** 信息搜集运行器每次模型请求之后的用量（m2-spec 4.1、7.1）。 */
   infoUsage: (infoTaskId: string, modelRequests: number) => `cmd:info:${infoTaskId}:${modelRequests}`,
+  // ---- 里程碑 3（m3-spec 8.1） ----
+  /** 一轮结束时的记忆使用次数（m3-spec 4.6）：重放不会重复计数。 */
+  memoryUsage: (dotTurnId: string) => `cmd:memuse:${dotTurnId}`,
+  /** runtime 发起的压缩（m3-spec 7.1）：ordinal 是发起时旧会话最后一条消息的序号（在库里，重启后不变）。 */
+  dotCompactRequest: (sessionId: string, ordinal: number) => `cmd:dotcmp:req:${sessionId}:${ordinal}`,
+  /** 压缩的阶段推进（m3-spec 7.2）。 */
+  dotCompactionPhase: (dotCompactionId: string, phase: "saving_memory" | "summarizing" | "swapping") => `cmd:dotcmp:${dotCompactionId}:${phase}`,
+  /** 压缩换会话（m3-spec 7.6）。 */
+  dotCompactionSwap: (dotCompactionId: string) => `cmd:dotcmp:${dotCompactionId}:swap`,
+  /** 压缩失败（m3-spec 7.8）。 */
+  dotCompactionFail: (dotCompactionId: string) => `cmd:dotcmp:${dotCompactionId}:fail`,
   limitResume: (agentId: string, limitedSinceSeq: number) => `cmd:limit:${agentId}:${limitedSinceSeq}`,
   accountLimitExpired: (accountId: string, limitedUntil: string) => `cmd:acclimit:${accountId}:${limitedUntil}`,
   processExited: (processId: string) => `cmd:proc:${processId}:exited`,

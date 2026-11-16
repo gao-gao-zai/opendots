@@ -8,6 +8,7 @@ import {
   Dot,
   DotMessage,
   DotSession,
+  DotTurn,
   Item,
   Notification,
   Settings,
@@ -66,6 +67,12 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   "process.updated": "processes",
   "dot_mail.updated": "dotMails",
   "info_task.updated": "infoTasks",
+  "memory.updated": "memories",
+  "memory_usage.updated": "memoryUsage",
+  "memory_write.recorded": "memoryWrites",
+  "memory_repo.updated": "memoryRepos",
+  "user_profile.updated": "userProfile",
+  "dot_compaction.updated": "dotCompactions",
 };
 
 export function projectionOf(e: EventBody): Projection {
@@ -131,16 +138,27 @@ const M2_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   notifications: { schema: Notification, keys: ["workOrderId"] },
 };
 
-/** 补上里程碑 2 的新字段（m2-spec 7.7）。字段都在时原样返回同一个对象。 */
+/**
+ * 里程碑 3 给已有实体加的字段（m3-spec 2.2）。写法同 M2_FIELDS：默认值取 contracts 的 zod 默认值，
+ * 迁移 006 不回填（PROJECTION_SCHEMA_VERSION 升到 5，启动时按事件重建读模型）。
+ */
+const M3_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  dots: { schema: Dot, keys: ["compacting"] },
+  dotSessions: { schema: DotSession, keys: ["compactionId", "parentSessionId", "seedCount", "contextTokensEstimated", "compactFailures"] },
+  dotTurns: { schema: DotTurn, keys: ["purpose"] },
+};
+
+/** 补上里程碑 2、3 的新字段（m2-spec 7.7、m3-spec 2.2）。字段都在时原样返回同一个对象。 */
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
-  const spec = M2_FIELDS[c];
-  if (!spec) return e;
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const k of spec.keys) {
-    if (row[k] !== undefined) continue;
-    out ??= { ...row };
-    out[k] = spec.schema.shape[k]!.parse(undefined);
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c]]) {
+    if (!spec) continue;
+    for (const k of spec.keys) {
+      if ((out ?? row)[k] !== undefined) continue;
+      out ??= { ...row };
+      out[k] = spec.schema.shape[k]!.parse(undefined);
+    }
   }
   return (out ?? e) as Entities[C];
 }

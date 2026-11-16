@@ -70,6 +70,12 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   processes: () => "process.updated",
   dotMails: () => "dot_mail.updated",
   infoTasks: () => "info_task.updated",
+  memories: () => "memory.updated",
+  memoryUsage: () => "memory_usage.updated",
+  memoryWrites: () => "memory_write.recorded",
+  memoryRepos: () => "memory_repo.updated",
+  userProfile: () => "user_profile.updated",
+  dotCompactions: () => "dot_compaction.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {

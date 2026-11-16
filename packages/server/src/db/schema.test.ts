@@ -9,6 +9,8 @@ import {
   CheckRunStatus,
   CommandConfigKind,
   CommandConfigStatus,
+  CompactionStatus,
+  CompactionTrigger,
   DeliverySource,
   DeliveryStatus,
   DotMailKind,
@@ -18,8 +20,13 @@ import {
   EffectStatus,
   InfoMode,
   InfoTaskStatus,
+  MemoryAuthor,
+  MemoryStatus,
+  MemoryType,
+  MemoryWriteOp,
   MergeStatus,
   NotificationStatus,
+  PROFILE_SCOPE,
   ProcessOwnerKind,
   ProcessStatus,
   RequestKind,
@@ -64,17 +71,29 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "dot_mails.kind": DotMailKind.options,
   "info_tasks.mode": InfoMode.options,
   "info_tasks.status": InfoTaskStatus.options,
+  // 里程碑 3（006_memory_compaction.sql）
+  "memories.status": MemoryStatus.options,
+  "memories.type": MemoryType.options,
+  "memory_writes.op": MemoryWriteOp.options,
+  "memory_writes.by_kind": MemoryAuthor.options,
+  "user_profile.profile_id": [PROFILE_SCOPE],
+  "dot_compactions.trigger": CompactionTrigger.options,
+  "dot_compactions.status": CompactionStatus.options,
 };
+
+/** FTS5 自己建的影子表（memory_fts 的数据、索引、内容、文档长度、配置），不是迁移写的，不扫描。 */
+const FTS_SHADOW_TABLES = new Set(["memory_fts_data", "memory_fts_idx", "memory_fts_content", "memory_fts_docsize", "memory_fts_config"]);
 
 function stripComments(sql: string): string {
   return sql.replace(/--[^\n]*/g, "");
 }
 
-/** 找出一张表的建表语句里的 CHECK (列 IN (...))。 */
+/** 找出一张表的建表语句里的 CHECK (列 IN (...))，以及只许一个值的 CHECK (列 = '值')（user_profile.profile_id）。 */
 function extractChecks(table: string, createSql: string, out: Map<string, (string | number)[]>): void {
   const body = stripComments(createSql);
-  const checkRe = /CHECK\s*\(\s*(\w+)\s+IN\s*\(([^)]*)\)\s*\)/g;
-  for (const c of body.matchAll(checkRe)) {
+  const checkRe = /CHECK\s*\(\s*(\w+)\s+(?:IN\s*\(([^)]*)\)|=\s*('[^']*'|-?\d+))\s*\)/g;
+  for (const m of body.matchAll(checkRe)) {
+    const c = [m[0], m[1], m[2] ?? m[3]] as const;
     const key = `${table}.${c[1]}`;
     if (out.has(key)) throw new Error(`重复的 CHECK：${key}`);
     const values = c[2]!.split(",").map((s) => {
@@ -93,6 +112,7 @@ function migratedChecks(): Map<string, (string | number)[]> {
   try {
     const out = new Map<string, (string | number)[]>();
     for (const t of db.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY name")) {
+      if (FTS_SHADOW_TABLES.has(t.name)) continue;
       extractChecks(t.name, t.sql, out);
     }
     return out;

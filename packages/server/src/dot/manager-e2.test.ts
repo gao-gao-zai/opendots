@@ -151,6 +151,7 @@ describe("总 Dot 的缓存失效", () => {
           modelRequests: 0,
           errorKind: null,
           errorMessage: null,
+          purpose: "batch",
         });
       });
     expect(invalidated(chiefTurn)).toEqual([]);

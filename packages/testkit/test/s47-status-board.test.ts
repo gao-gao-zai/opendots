@@ -5,6 +5,7 @@
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scenario, envelopeItems, fauxAssistantMessage, fauxToolCall, textOf } from "../src/index.ts";
+import { TOOLSET_VERSION } from "@opendots/contracts";
 import {
   batchWith,
   boardExtraOf,
@@ -84,7 +85,7 @@ describe("场景 47：状态板", () => {
     for (const h of SPECIALIST_SECTIONS) expect(board).toContain(`## ${h}\n没有。`);
     // 快照记进 DotSession.board，和系统提示词一起存进 dot_sessions。
     expect(session.board).toEqual({ at: session.board!.at, workOrders: {}, agents: {}, dots: {}, infoTasks: {}, requests: {} });
-    expect(session.toolsetVersion).toBe(2);
+    expect(session.toolsetVersion).toBe(TOOLSET_VERSION);
     const started = sc.events("dot_session.started").map((e) => e.payload as { id: string; board: unknown; systemPrompt: string });
     expect(started.find((e) => e.id === session.id)).toMatchObject({ board: session.board, systemPrompt: sys });
 

@@ -2,7 +2,7 @@
 // 场景 49（m2-spec 9.2）：M1 留下的会话。工具集和请求不变，第一批追加完整状态板，网页提示新开会话；给它下单、发消息、
 // 交接 Agent 都被拒，提示先新开会话；新开会话后拿到新工具，下单成功（3.6，D-118）。
 // "M1 留下的会话"照 M1 的 doRotate 写进去（toolsetVersion、board 取默认值 1、null），再重启一次，模拟升级到里程碑 2 后启动。
-import { SpecialistDotTools, type DotHierarchy, type DotListItem, type DotSession } from "@opendots/contracts";
+import { SpecialistDotTools, TOOLSET_VERSION, type DotHierarchy, type DotListItem, type DotSession } from "@opendots/contracts";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Scenario, envelopeItems, type TurnScript } from "../src/index.ts";
 import {
@@ -120,13 +120,13 @@ describe("场景 49：M1 留下的会话", () => {
   it("场景 49：网页提示新开会话：Dot 列表、层级图、会话列表里它的当前会话 toolsetVersion 是 1；总 Dot 的 dot_list 也标出来", async () => {
     const dots = await web.get<{ items: DotListItem[] }>("/dots");
     expect(dots.items.find((d) => d.id === be)).toMatchObject({ id: be, currentSessionId: m1.id, toolsetVersion: 1 });
-    expect(dots.items.find((d) => d.id === chief)?.toolsetVersion).toBe(2);
+    expect(dots.items.find((d) => d.id === chief)?.toolsetVersion).toBe(TOOLSET_VERSION);
     const sessions = await web.get<{ items: DotSession[] }>(`/dots/${be}/sessions`);
     // 网页的横幅照这个判断：当前会话 active，toolsetVersion 低于 2。
     expect(sessions.items.find((s) => s.id === m1.id)).toMatchObject({ status: "active", toolsetVersion: 1 });
     const tree = await web.get<DotHierarchy>("/dots/hierarchy");
     expect(tree.specialists.find((d) => d.id === be)?.toolsetVersion).toBe(1);
-    expect(tree.chief?.toolsetVersion).toBe(2);
+    expect(tree.chief?.toolsetVersion).toBe(TOOLSET_VERSION);
 
     const list = await sc.chiefTool<{ text: string }>("dot_list", {});
     // dot_list 每个专业 Dot 两行：第一行是名字和状态，第二行末尾写会话是不是旧版。标在后端那一块上。
@@ -185,14 +185,14 @@ describe("场景 49：M1 留下的会话", () => {
     await sc.settle();
     const fresh = currentSession(sc, be);
     expect(fresh.id).not.toBe(m1.id);
-    expect(fresh.toolsetVersion).toBe(2);
+    expect(fresh.toolsetVersion).toBe(TOOLSET_VERSION);
     expect(fresh.board).not.toBeNull();
     expect(fresh.tools.map((t) => t.name).sort()).toEqual(Object.keys(SpecialistDotTools).sort());
     expect(fresh.systemPrompt).toContain("source 有五种");
     expect(fresh.systemPrompt).toContain("# 状态板（平台在 ");
     expect(sc.get("dotSessions", m1.id).status).not.toBe("active");
     const dots = await web.get<{ items: DotListItem[] }>("/dots");
-    expect(dots.items.find((d) => d.id === be)?.toolsetVersion).toBe(2);
+    expect(dots.items.find((d) => d.id === be)?.toolsetVersion).toBe(TOOLSET_VERSION);
 
     // 总 Dot 下单成功：返回 submitted，后端被唤醒，第一次请求就带着新工具。
     const order = await sc.issueWorkOrder({ title: "加一个健康检查接口", toDotId: be, acceptanceCriteria: "GET /health 返回 200" });

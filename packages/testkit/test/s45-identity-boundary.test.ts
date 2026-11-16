@@ -4,7 +4,7 @@
 // 被决策函数拒绝；命令编号不带会话的、载荷里的 dotId 冒充别的 Dot 的、专业 Dot 操作别的 Dot 的 Agent 的，都返回 forbidden；
 // 以 actor=dot 提交 agent.create、work_order.cancel(by=user) 被拒；专业 Dot 提交 work_order.create 被拒；第二个总 Dot 建不了；
 // 总 Dot 改不了身份、项目和权限上限。
-import { ChiefDotTools, SpecialistDotTools } from "@opendots/contracts";
+import { ChiefDotTools, SpecialistDotTools, TOOLSET_VERSION } from "@opendots/contracts";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Scenario } from "../src/index.ts";
 import { FAUX_MODEL, asDot, currentSession, declaredTools, expectRejected } from "./helpers/g2-identity-mail.ts";
@@ -26,6 +26,14 @@ const CHIEF_TOOLS = [
   "info_read",
   "dot_propose",
   "ask_user",
+  // 里程碑 3（m3-spec 5.1、5.4）
+  "memory_create",
+  "memory_update",
+  "memory_delete",
+  "memory_view",
+  "memory_search",
+  "dot_memory_index",
+  "user_profile_update",
 ];
 /** 操作 Agent、工作区、计划和合并的工具：只有专业 Dot 有（D-104）。 */
 const SPECIALIST_ONLY = [
@@ -100,7 +108,7 @@ describe("场景 45：身份边界由平台强制", () => {
   it("场景 45：总 Dot 会话里没有 agent_spawn 等工具，调了也只得到\"工具不存在\"", async () => {
     // 会话里存的工具集就是 3.2 那张表，没有操作 Agent、工作区、计划和合并的工具。
     const session = currentSession(sc, chief);
-    expect(session.toolsetVersion).toBe(2);
+    expect(session.toolsetVersion).toBe(TOOLSET_VERSION);
     const names = session.tools.map((t) => t.name);
     expect([...names].sort()).toEqual([...CHIEF_TOOLS].sort());
     expect([...names].sort()).toEqual(Object.keys(ChiefDotTools).sort());

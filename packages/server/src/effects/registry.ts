@@ -78,6 +78,11 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
     "info.run": createInfoRunHandler(deps.info),
+    // 里程碑 3 第 0 步只占位，什么都不做：记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作的执行器归 D 块，它调用的压缩引擎（dot/compaction/，除 summarize-in-prefix.ts）归 C 块（m3-spec 第 11 节）。
+    // 占位返回仓库现在已经提交到的版本，结果处理函数也不改任何东西。
+    "memory.commit": async (e) => ({ committedRev: store.get("memoryRepos", e.body.payload.scope)?.committedRev ?? 0, headOid: null }),
+    "memory.repo.rebuild": async (e) => ({ committedRev: store.get("memoryRepos", e.body.payload.scope)?.committedRev ?? 0, headOid: null }),
+    "dot.compact": async () => ({}),
 
     "process.terminate": async (e) => {
       const p = e.body.payload;

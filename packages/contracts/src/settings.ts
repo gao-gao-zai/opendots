@@ -167,6 +167,39 @@ export const Settings = z.object({
     .prefault({}),
   /** 总 Dot 的默认编排指引（m2-spec 3.4），为空用内置的。 */
   defaultChiefOrchestrationGuide: z.string().nullable().default(null),
+  // ---- 里程碑 3（m3-spec 8.6）。usage 组的键名不变，只改网页上的说明（7.1）。 ----
+  /** 上下文压缩（m3-spec 第 7 节）。改了下次压缩时生效。 */
+  compaction: z
+    .object({
+      /** 保留的原文（7.6）。 */
+      keepRecentTokens: z.number().int().min(0).default(20_000),
+      /** 给摘要回复留的空间（7.5、7.9）。 */
+      reserveTokens: z.number().int().positive().default(16_384),
+      /** 存记忆那一轮最多几次模型请求、几次工具调用（7.4）。 */
+      flushMaxModelRequests: z.number().int().positive().default(8),
+      flushMaxToolCalls: z.number().int().positive().default(20),
+      /** 带过去的用户原话总共多少字（7.6）。 */
+      userMessagesMaxChars: z.number().int().min(0).default(6_000),
+      summaryMaxChars: z.number().int().positive().default(30_000),
+      /** 一个会话里自动压缩失败几次后不再自动压缩（7.8）。 */
+      autoFailuresMax: z.number().int().positive().default(3),
+      /** 一小时内自动和紧急压缩的次数上限（7.8）。 */
+      maxPerHour: z.number().int().positive().default(6),
+    })
+    .prefault({}),
+  /** 记忆和用户档案（m3-spec 第 3、4 节）。条数、字数上限对之后的写入立即生效；索引的上限下次压缩或新开会话时生效。 */
+  memory: z
+    .object({
+      /** 记忆索引最多几行、多少字节（按 UTF-8，4.4）。 */
+      indexMaxLines: z.number().int().positive().default(200),
+      indexMaxBytes: z.number().int().positive().default(25_600),
+      /** 一条记忆的正文最多多少字。 */
+      entryMaxChars: z.number().int().positive().max(20_000).default(8_000),
+      maxEntriesPerDot: z.number().int().positive().default(500),
+      /** 用户档案最多多少字：每个 Dot 的每次请求都带着它。 */
+      profileMaxChars: z.number().int().positive().max(20_000).default(4_000),
+    })
+    .prefault({}),
 });
 export type Settings = z.infer<typeof Settings>;
 
