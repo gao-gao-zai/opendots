@@ -14,6 +14,7 @@ import {
   type WorkOrder,
   type WorkOrderStall,
 } from "@opendots/contracts";
+import { isUntrackedAgent } from "./board.ts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { AGENT_RUNNING, agentAttrs, clip, deliver, noteAgentUpdate, notify, roleOf } from "./handlers/helpers.ts";
@@ -160,10 +161,13 @@ function checkpointPending(d: Draft, t: AgentTurn): boolean {
 /**
  * 这一轮结束时没交汇报，平台正在追问（收尾第 3 步开的 followup 轮次还在跑）：汇报会记在追问的那一轮上，
  * 等它结束才知道有没有 done 或 partial 的结论。追问的那一轮紧跟着这一轮（ordinal 加一）。
+ * 只等一次巡检：追问不晚于上次巡检开始、到这次还没交回的，照常计数。追问的那一轮 Agent 也能一直干下去，
+ * 不设这个界，它一直不结束，停滞检测就一直不算（普通的一轮跑很久是照常计数的）。lastPatrolAt 是这次之前那次巡检的时间。
  */
-function followupPending(d: Draft, a: Agent, t: AgentTurn): boolean {
+function followupPending(d: Draft, a: Agent, t: AgentTurn, lastPatrolAt: string | null): boolean {
   const cur = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
-  return cur !== null && cur.kind === "followup" && cur.status === "running" && cur.ordinal === t.ordinal + 1;
+  if (cur === null || cur.kind !== "followup" || cur.status !== "running" || cur.ordinal !== t.ordinal + 1) return false;
+  return lastPatrolAt === null || later(cur.startedAt, lastPatrolAt);
 }
 
 interface StallCheck {
@@ -177,8 +181,11 @@ interface StallCheck {
   triggeredLevel: number | null;
 }
 
-/** 检查一张任务单（5.3）。不在检查范围里的返回 null；冻结或结果还没出来的不改计数。 */
-function checkWorkOrder(d: Draft, wo: WorkOrder): StallCheck | null {
+/**
+ * 检查一张任务单（5.3）。不在检查范围里的返回 null；冻结或结果还没出来的不改计数。
+ * lastPatrolAt：这个 Dot 上一次巡检的时间（这次的还没记上），追问汇报只等一次巡检用它。
+ */
+function checkWorkOrder(d: Draft, wo: WorkOrder, lastPatrolAt: string | null): StallCheck | null {
   const threshold = d.settings().patrol.stallPatrols;
   const prev = wo.stall;
   const since = prev.lastCheckedAt ?? wo.acceptedAt ?? wo.createdAt;
@@ -210,13 +217,13 @@ function checkWorkOrder(d: Draft, wo: WorkOrder): StallCheck | null {
   if (!progress && !sameError) {
     // 有一轮刚结束、检查点或汇报还没出来：这次先不算，下次连同它一起看。除了收尾中的这一轮，还有停止、进程意外退出、
     // 重启时做的那次检查点提交（marker=stop）：结果出来时这一轮早已结束，过了这次检查就再也算不进进展。
-    // 还有收尾第 3 步追问汇报（lifecycle.ts）：这时 Agent 回到 running、finishing 已经清掉，汇报要等追问的那一轮交回。
+    // 还有收尾第 3 步追问汇报（lifecycle.ts）：这时 Agent 回到 running、finishing 已经清掉，汇报要等追问的那一轮交回（只等一次巡检）。
     const byId = new Map(agents.map((a) => [a.id, a]));
     const pending = ended.some((t) => {
       const a = byId.get(t.agentId);
       if (a?.status === "finishing" && a.finishing?.turnId === t.id) return true;
       if (a?.status === "stopping" && a.stopping && !a.stopping.timedOut && a.stopping.turnIdAtStop === t.id) return true;
-      if (a && followupPending(d, a, t)) return true;
+      if (a && followupPending(d, a, t, lastPatrolAt)) return true;
       return checkpointPending(d, t);
     });
     if (pending) return keep("pending");
@@ -323,7 +330,10 @@ interface AgentLines {
 
 function agentLines(d: Draft, dot: Dot, a: Agent, activity: Readonly<Record<string, string>>): AgentLines {
   const now = ms(d.now);
-  const head = `${a.id}「${short(a.title)}」[${a.status}]${a.workOrderId ? ` 任务单 ${a.workOrderId}` : " 未挂任务单"}`;
+  // 交接过来、还没登记进任务单的（状态板里单列的"未挂任务单"，board.ts 的 isUntrackedAgent）写法和 agent_list 一样，
+  // 和 Dot 自己没挂单就派的分开。
+  const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 未挂任务单";
+  const head = `${a.id}「${short(a.title)}」[${a.status}]${wo}`;
   const ran = durationText(now - ms(runStartOf(d, a)));
   const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
   const total = turn?.toolCalls ?? 0;
@@ -369,7 +379,7 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
   const threshold = d.settings().patrol.stallPatrols;
   const checks: StallCheck[] = [];
   for (const wo of d.find("workOrders", { dotId: dot.id, status: "working" }, { orderBy: "createdAt" })) {
-    const c = checkWorkOrder(d, wo);
+    const c = checkWorkOrder(d, wo, dot.patrol?.lastAt ?? null);
     if (!c) continue;
     if (c.stall !== wo.stall) d.put("workOrders", { ...wo, stall: c.stall });
     checks.push({ ...c, wo: d.get("workOrders", wo.id) ?? wo });

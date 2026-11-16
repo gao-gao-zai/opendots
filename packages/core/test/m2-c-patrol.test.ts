@@ -211,6 +211,23 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     expect(second).not.toContain("最后一次动静");
   });
 
+  it("交接过来、还没登记进任务单的写\"交接过来、未挂任务单\"，和 Dot 自己没挂单派的分开（和状态板同一个条件）", () => {
+    const { s, dotId, rootWs } = setup();
+    const own = startAgent(s, dotId, rootWs, { title: "自己派的", preset: "read_only" });
+    const handed = startAgent(s, dotId, rootWs, { title: "交过来的" });
+    // 交接过来的：直接改读模型造出来（agent.handover 只收你建的 Agent）。
+    mutate(s, (d) => {
+      const a = d.get("agents", handed)!;
+      d.put("agents", { ...a, createdBy: "user", takenOverAt: s.now });
+    });
+    s.advance(15 * MIN);
+    patrol(s, dotId);
+    const text = texts(s, dotId, "patrol")[0]!;
+    expect(text).toContain(`- ${handed}「交过来的」[running] 交接过来、未挂任务单：`);
+    expect(text).toContain(`- ${own}「自己派的」[running] 未挂任务单：`);
+    expect(text).not.toContain(`- ${own}「自己派的」[running] 交接过来`);
+  });
+
   it("收尾中的写第几步；在等你的单独列出，不算运行中", () => {
     const { s, dotId, rootWs, projectId } = setup();
     s.run("user", { type: "command_config.propose", payload: { projectId, kind: "check", name: "test", commandLine: "pnpm test" } });
@@ -498,6 +515,30 @@ describe("C 块：停滞检测（m2-spec 5.3）", () => {
     patrol(s, dotId);
     expect(stall(s, wo)).toMatchObject({ count: 0, lastCheckedAt: s.now });
     expect(texts(s, dotId, "patrol").at(-1)).toContain("自上次巡检有done 或 partial 的汇报 1 份");
+  });
+
+  it("追问只等一次巡检：追问的那一轮跨过一次巡检还没交回，下一次照常计数", () => {
+    const { s, dotId, rootWs } = setup();
+    const wo = openWorkOrder(s, dotId);
+    startAgent(s, dotId, rootWs, { title: "别的活", preset: "read_only" });
+    const a = startAgent(s, dotId, rootWs, { workOrderId: wo });
+    s.advance(15 * MIN);
+    endTurn(s, a);
+    const followup = s.get("agents", a).currentTurnId!;
+    expect(s.get("agentTurns", followup).kind).toBe("followup");
+    patrol(s, dotId);
+    expect(stall(s, wo)).toMatchObject({ count: 0, lastCheckedAt: null });
+    expect(texts(s, dotId, "patrol").at(-1)).toContain("有一轮刚结束，结果还没出来，这次不计数");
+
+    // 追问的那一轮一直在跑（Agent 在追问里接着干活）：它不晚于上次巡检开始，这次不再当成"结果还没出来"。
+    s.advance(15 * MIN);
+    patrol(s, dotId);
+    expect(s.get("agents", a)).toMatchObject({ status: "running", currentTurnId: followup });
+    expect(stall(s, wo)).toMatchObject({ count: 1, lastCheckedAt: s.now });
+    expect(texts(s, dotId, "patrol").at(-1)).toContain("没有新提交，也没有新结论。连续没有实质进展：1/3。");
+    s.advance(15 * MIN);
+    patrol(s, dotId);
+    expect(stall(s, wo)).toMatchObject({ count: 2 });
   });
 
   it("submitted 和 input_required 的单不在检查范围里", () => {
