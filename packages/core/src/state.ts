@@ -84,10 +84,18 @@ export function keyOf<C extends Collection>(c: C, e: Entities[C]): string {
 
 type Scalar = string | number | boolean | null;
 /**
- * 结构化的筛选条件：每个字段等于某个值，或者（给数组时）属于这组值之一。
+ * 范围条件：gte ≤ 字段值 < lt，两头都可以不给。字段值为 null 的不算在内（和 SQL 的比较一样）。
+ * 用来只取某一段时间的行（比如今天开始的 Dot 轮次），时间都是 ISO 8601 的 UTC 字符串，按字符串比较。
+ */
+export interface Range<V> {
+  gte?: V;
+  lt?: V;
+}
+/**
+ * 结构化的筛选条件：每个字段等于某个值，或者（给数组时）属于这组值之一，或者（给 Range 时）落在一段范围里。
  * 只用顶层的标量字段，这样 SQLite 实现可以翻译成列比较或 json_extract。
  */
-export type Where<T> = { [K in keyof T]?: T[K] extends Scalar ? T[K] | readonly T[K][] : never };
+export type Where<T> = { [K in keyof T]?: T[K] extends Scalar ? T[K] | readonly T[K][] | Range<NonNullable<T[K]>> : never };
 
 export interface FindOptions<T> {
   /** 排序字段（顶层标量字段）。默认按主键。 */
@@ -96,12 +104,27 @@ export interface FindOptions<T> {
   limit?: number;
 }
 
+/** 条件里的值是不是范围（数组和 null 不是）。 */
+export function isRange(want: unknown): want is Range<string | number | boolean> {
+  return typeof want === "object" && want !== null && !Array.isArray(want);
+}
+
+function inRange(have: unknown, r: Range<string | number | boolean>): boolean {
+  if (have === null || have === undefined) return false;
+  const v = have as string | number | boolean;
+  if (r.gte !== undefined && !(v >= r.gte)) return false;
+  if (r.lt !== undefined && !(v < r.lt)) return false;
+  return true;
+}
+
 export function matches<T>(e: T, where: Where<T>): boolean {
   for (const k in where) {
     const want = where[k] as unknown;
     const have = (e as Record<string, unknown>)[k];
     if (Array.isArray(want)) {
       if (!want.includes(have)) return false;
+    } else if (isRange(want)) {
+      if (!inRange(have, want)) return false;
     } else if (have !== want) return false;
   }
   return true;
@@ -133,6 +156,8 @@ export interface EffectWhere {
 export interface StateView {
   get<C extends Collection>(c: C, id: string): Entities[C] | null;
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][];
+  /** 符合条件的有几条（和 find 同样的条件）。只要个数时用它：SQLite 用 COUNT，不读出、不解析整行。 */
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number;
   settings(): Settings;
   system(): SystemStatus | null;
   /** 还没结束的动作（pending、running），用于取消（5.1）和判断"在等什么"。 */

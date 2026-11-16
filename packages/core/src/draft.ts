@@ -128,6 +128,19 @@ export class Draft implements StateView {
     return sortAndLimit(out, opts, (e) => keyOf(c, e));
   }
 
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
+    let n = this.base.count(c, where);
+    const w = this.writes.get(c) as Map<string, Entities[C]> | undefined;
+    if (!w) return n;
+    // 被这条命令改过的行：读模型里那一版符合的减掉，草稿里这一版符合的加上。
+    for (const [key, row] of w) {
+      const old = this.base.get(c, key);
+      if (old && matches(old, where)) n--;
+      if (matches(row, where)) n++;
+    }
+    return n;
+  }
+
   settings(): Settings {
     return this.settingsOverride ?? this.base.settings();
   }

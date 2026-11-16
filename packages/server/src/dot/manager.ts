@@ -131,6 +131,7 @@ export class DotRuntimeManager {
   /**
    * 沿 basedOnWorkOrderId 引用这张任务单的单（往下最多 3 层，m2-spec 2.4）的办理 Dot：
    * 专业 Dot 能只读查看自己办理的单引用的原单（read-tools 的 work_order_read），原单变了它的缓存也要失效。
+   * 每个 work_order.updated 都要查：按 based_on_work_order_id 列的索引（004）查，不随全部任务单的数量变慢（D-03）。
    */
   private citingDots(workOrderId: string, out: Set<string>): void {
     let frontier = [workOrderId];

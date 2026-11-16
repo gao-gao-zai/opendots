@@ -38,6 +38,8 @@ export const WORK_ORDER_TERMINAL: readonly WorkOrderStatus[] = [
   "canceled",
   "rejected",
 ];
+/** 没结束的任务单（WORK_ORDER_TERMINAL 的补集）。查询时把它当状态条件下推，走 (…, status) 索引，不读已结束的历史。 */
+export const WORK_ORDER_OPEN: readonly WorkOrderStatus[] = WorkOrderStatus.options.filter((s) => !WORK_ORDER_TERMINAL.includes(s));
 
 /** Dot 之间的消息（m2-spec 3.5，D-58）：求助、通知。 */
 export const DotMailKind = z.enum(["help", "notice"]);
@@ -49,6 +51,8 @@ export type InfoMode = z.infer<typeof InfoMode>;
 export const InfoTaskStatus = z.enum(["awaiting_approval", "queued", "running", "completed", "failed", "stopped", "interrupted"]);
 export type InfoTaskStatus = z.infer<typeof InfoTaskStatus>;
 export const INFO_TASK_TERMINAL: readonly InfoTaskStatus[] = ["completed", "failed", "stopped", "interrupted"];
+/** 没结束的信息搜集任务（INFO_TASK_TERMINAL 的补集）：等批准、排队、在跑。 */
+export const INFO_TASK_ACTIVE: readonly InfoTaskStatus[] = InfoTaskStatus.options.filter((s) => !INFO_TASK_TERMINAL.includes(s));
 export const InfoFailureKind = z.enum(["timeout", "limit", "model", "interrupted", "stopped", "other"]);
 export type InfoFailureKind = z.infer<typeof InfoFailureKind>;
 
@@ -76,6 +80,9 @@ export const AgentStatus = z.enum([
   "archived",
 ]);
 export type AgentStatus = z.infer<typeof AgentStatus>;
+
+/** 没归档的 Agent。状态板、agent_list 默认只列这些；查询时当状态条件下推，不读已归档的历史。 */
+export const AGENT_NOT_ARCHIVED: readonly AgentStatus[] = AgentStatus.options.filter((s) => s !== "archived");
 
 /** 占并发名额的状态（2.3）。`stopping` 另看 `stopTimedOut`。 */
 export const AGENT_HOLDS_SLOT: readonly AgentStatus[] = ["starting", "running", "waiting", "finishing", "stopping"];

@@ -420,9 +420,12 @@ describe("info.usage 和日花费（4.1 第 5 条、3.7）", () => {
     s.run("runtime", { type: "info.usage", payload: { infoTaskId: s.state.find("infoTasks", { dotId: other })[0]!.id, usage: usage({ costUsd: 9 }) } });
     const queued = infoStart(s, dotId, { question: "3" });
     expect(task(s, queued.infoTaskId).status).toBe("queued");
-    const today = s.now.slice(0, 10);
-    expect(infoCostOf(s.state, dotId, (at) => at.slice(0, 10) === today)).toBeCloseTo(0.55);
-    expect(infoCostOf(s.state, dotId, () => false)).toBe(0);
+    const from = `${s.now.slice(0, 10)}T00:00:00.000Z`;
+    const to = new Date(Date.parse(from) + 86_400_000).toISOString();
+    expect(infoCostOf(s.state, dotId, { from, to })).toBeCloseTo(0.55);
+    // 只看这一天开始的：前一天、后一天都是 0（范围是 [from, to)）。
+    expect(infoCostOf(s.state, dotId, { from: to, to: new Date(Date.parse(to) + 86_400_000).toISOString() })).toBe(0);
+    expect(infoCostOf(s.state, dotId, { from: new Date(Date.parse(from) - 86_400_000).toISOString(), to: from })).toBe(0);
   });
 });
 

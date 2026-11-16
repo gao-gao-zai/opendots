@@ -32,7 +32,7 @@ describe("重启对账：信息搜集任务（4.8）", () => {
     const body = summary(s);
     expect(body).toContain("信息搜集：");
     expect(body).toContain(`「查一下 多行的问题」（${r.infoTaskId}，小点，联网）：被中断`);
-    expect(infoCostOf(s.state, dotId, () => true)).toBeCloseTo(0.12);
+    expect(infoCostOf(s.state, dotId, { from: "2000-01-01T00:00:00.000Z", to: "2100-01-01T00:00:00.000Z" })).toBeCloseTo(0.12);
   });
 
   it("你停止过、还没停下的转 stopped：Dot 收到 reason=stopped，不说要不要重做；摘要里写“你停止了它”", () => {

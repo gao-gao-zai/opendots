@@ -15,7 +15,7 @@ import type { Collection, EffectWhere, Entities, FindOptions, Where } from "@ope
 import type { Db, Row } from "../db/database.ts";
 import type { ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
-import { findSql } from "./where.ts";
+import { countSql, findSql } from "./where.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -84,6 +84,11 @@ export class SqliteStore implements ReadStore {
     const spec = TABLES[c];
     const q = findSql(spec, where as Record<string, unknown>, opts as FindOptions<unknown> | undefined);
     return this.db.all(q.sql, ...q.params).map((r) => spec.fromRow(r) as Entities[C]);
+  }
+
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
+    const q = countSql(TABLES[c], where as Record<string, unknown>);
+    return Number(this.db.get<{ n: number }>(q.sql, ...q.params)?.n ?? 0);
   }
 
   /** 设置按顶层键一行存放；用 contracts 的 Settings 解析，缺的补默认值。 */

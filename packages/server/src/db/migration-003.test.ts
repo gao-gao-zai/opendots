@@ -88,7 +88,8 @@ const columns = (db: Db, table: string) => db.all<{ name: string; notnull: numbe
 describe("003_chief_dot.sql", () => {
   it("M1 的库跑完 003：新列、新表、整表重建的两张表数据还在、CHECK 放宽", () => {
     const db = m1Database();
-    expect(runMigrations(db)).toEqual(["003_chief_dot.sql"]);
+    // 之后的迁移跟着一起跑（升级上来的库就是这样）；004 只加索引列和索引，见 migration-004.test.ts。
+    expect(runMigrations(db)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql"]);
 
     const role = columns(db, "dots").find((c) => c.name === "role");
     expect(role).toMatchObject({ notnull: 1, dflt_value: "'specialist'" });
