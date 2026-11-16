@@ -1,25 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 查询类工具（m1-spec 3.5）：capabilities、agent_list、agent_read、work_order_read、workspace_read。
-// 只读读模型；Agent 写的内容和外部内容用信封包起来（3.3）；不返回源码（D-99、D-107、D-147）。
+// 查询类工具（m1-spec 3.5、m2-spec 3.2）：capabilities、agent_list、agent_read、work_order_read、workspace_read，
+// 里程碑 2 加上总 Dot 的 work_order_list、dot_list、dot_status，和两种 Dot 都有的 info_read。
+// 只读读模型。按调用方的身份决定能看多少（m2-spec 3.2"平台怎么强制"第 3 层）：专业 Dot 只看自己的 Agent 和任务单，
+// 总 Dot 看全部、只读（D-146）。Agent 写的内容、外部内容、别的 Dot 写的成段文字用信封包起来，标原来的来源
+// （m1-spec 3.3、m2-spec 3.5"来源标注"）；不返回源码（D-99、D-107、D-147）。
 import { Buffer } from "node:buffer";
 import {
   AGENT_HOLDS_SLOT,
   DEFAULT_DOC_RULES,
+  INFO_TASK_TERMINAL,
   WORK_ORDER_TERMINAL,
   type Agent,
+  type AgentStatus,
+  type DeliverySource,
   type Dot,
   type DotRole,
   type DotToolParams,
+  type InfoResult,
+  type InfoTask,
   type Item,
+  type Project,
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
-import { wrapToolContent } from "@opendots/core";
+import { escapeEnvelope, renderItem, wrapToolContent, type Where } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
+import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 
 /** 每页最多约 3 万字（3.5）。 */
 export const PAGE_CHARS = 30_000;
+/** 列表最多列多少行，其余的提示用参数筛选。 */
+export const LIST_MAX = 200;
+/** 能接总 Dot 的任务单和 Dot 之间消息的最低工具集版本（m2-spec 3.6 第 3 条）。 */
+const MIN_TOOLSET_FOR_DOT_WORK = 2;
+/** 引用链最多 3 层（m2-spec 2.4）：专业 Dot 沿 basedOnWorkOrderId 最多往上看这么多层（第 12 节第 28 题）。 */
+export const BASED_ON_MAX_DEPTH = 3;
+/** 在跑的 Agent（和 core 的 AGENT_RUNNING 一样，m2-spec 2.2）。 */
+const AGENT_RUNNING: readonly AgentStatus[] = ["starting", "running", "finishing"];
+/** 旧会话的说明（m2-spec 3.6 第 3 条）。 */
+const LEGACY_SESSION_TEXT = "会话是旧版：收不了任务单和 Dot 之间的消息，要请用户先给它新开会话";
 
 export interface ReadToolContext {
   store: ReadStore;
@@ -65,6 +85,16 @@ function oneLine(text: string, max: number): string {
   return clip(text.replace(/\s+/g, " ").trim(), max);
 }
 
+/** 别人写的短文字（标题、名字、职责）放进平台写的列表：压成一行、截断、转义信封标记。 */
+function short(text: string, max = 120): string {
+  return escapeEnvelope(oneLine(text, max));
+}
+
+/** 第一行非空的文字（职责说明的第一行，m2-spec 3.2 的 dot_list）。 */
+function firstLine(text: string, max = 120): string {
+  return short(text.split("\n").find((l) => l.trim() !== "") ?? "", max);
+}
+
 function pageFooter(kind: string, next: number | null): string {
   return next === null ? "（已经是最后一页）" : `（还有更多，下一页请带 cursor="${encodeCursor({ k: kind, o: next })}"）`;
 }
@@ -74,7 +104,78 @@ function pageText(text: string, offset: number): { body: string; next: number | 
   return { body: text.slice(offset, end), next: end < text.length ? end : null };
 }
 
-// ---------- 归属检查 ----------
+// ---------- 分段输出：平台写的照原样放，别人写的包进信封（m2-spec 3.5"来源标注"） ----------
+
+type ItemSource = Exclude<DeliverySource, "user" | "platform">;
+
+/** 一段输出。没有 item 的是平台写的、或者读的人自己写的；有 item 的包进信封，标原来的来源。 */
+interface Seg {
+  text: string;
+  item?: { source: ItemSource; kind: string; attrs: Record<string, string> };
+}
+
+function sameItem(a: Seg["item"], b: Seg["item"]): boolean {
+  if (!a || !b) return a === b;
+  return a.source === b.source && a.kind === b.kind && JSON.stringify(a.attrs) === JSON.stringify(b.attrs);
+}
+
+/**
+ * 按作者追加几行。author 是写这些字的 Dot，平台写的为 null：读的人自己写的照原样放，
+ * 别的 Dot 写的包成 source=dot（attrs 带 from_dot）。和前一段来源相同的并进前一段。
+ */
+function addLines(ctx: ReadToolContext, segs: Seg[], author: string | null, kind: string, attrs: Record<string, string>, lines: string[]): void {
+  if (lines.length === 0) return;
+  const item: Seg["item"] = author === null || author === ctx.dot.id ? undefined : { source: "dot", kind, attrs: { ...attrs, from_dot: author } };
+  const last = segs[segs.length - 1];
+  if (last && sameItem(last.item, item)) {
+    last.text = `${last.text}\n${lines.join("\n")}`;
+    return;
+  }
+  segs.push(item ? { text: lines.join("\n"), item } : { text: lines.join("\n") });
+}
+
+function renderSeg(nonce: string, s: Seg, text: string): string {
+  return s.item ? `${renderItem(nonce, s.item.source, s.item.kind, s.item.attrs, text)}\n<<od:${nonce}:end>>` : text;
+}
+
+/** 按字数分页（每页约 3 万字），页码从 1 开始；跨页的段在每一页里各自包好信封。 */
+function pageSegs(nonce: string, segs: readonly Seg[], page: number): { text: string; pages: number } {
+  const total = segs.reduce((n, s) => n + s.text.length, 0);
+  const pages = Math.max(1, Math.ceil(total / PAGE_CHARS));
+  if (page > pages) throw new Error(`只有 ${pages} 页，没有第 ${page} 页`);
+  const from = (page - 1) * PAGE_CHARS;
+  const to = from + PAGE_CHARS;
+  const out: string[] = [];
+  let off = 0;
+  for (const s of segs) {
+    const a = Math.max(from, off);
+    const b = Math.min(to, off + s.text.length);
+    if (a < b) out.push(renderSeg(nonce, s, s.text.slice(a - off, b - off)));
+    off += s.text.length;
+  }
+  return { text: out.join("\n"), pages };
+}
+
+/** 分页输出；只有一页时不加页脚（M1 的 work_order_read 只有一页，写法不变）。 */
+function withPages(nonce: string, segs: readonly Seg[], page: number | undefined): string {
+  const p = page ?? 1;
+  const { text, pages } = pageSegs(nonce, segs, p);
+  if (pages <= 1) return text;
+  const note = p < pages ? `（第 ${p}/${pages} 页，下一页请带 page=${p + 1}）` : `（第 ${p}/${pages} 页，已经是最后一页）`;
+  return `${text}\n${note}`;
+}
+
+// ---------- 身份、归属和名册 ----------
+
+/** 没有 role 的 Dot（M1 留下的）一律算专业 Dot。 */
+function roleOf(dot: Pick<Dot, "role">): DotRole {
+  return dot.role ?? "specialist";
+}
+
+/** 只有总 Dot 才有的工具：会话的工具集里本来就没有（第 1 层），这里再挡一次（第 3 层）。 */
+function requireChief(ctx: ReadToolContext, tool: string): void {
+  if (ctx.role !== "chief") throw new Error(`没有工具 ${tool}`);
+}
 
 function boundProjectIds(dot: Dot): Set<string> {
   return new Set(dot.projectIds);
@@ -92,32 +193,134 @@ function docRulesForAgent(ctx: ReadToolContext, a: Agent): string[] {
   return p?.docRules ?? DEFAULT_DOC_RULES;
 }
 
-// ---------- capabilities ----------
+/** "名字（编号）"；调用方自己写"你"。 */
+function dotLabel(ctx: ReadToolContext, dotId: string | null): string {
+  if (!dotId) return "（没有）";
+  if (dotId === ctx.dot.id) return "你";
+  const d = ctx.store.get("dots", dotId);
+  return d ? `${short(d.name, 60)}（${d.id}）` : `${dotId}（已不存在）`;
+}
+
+function projectLabel(p: Project): string {
+  return `${short(p.name, 60)}（${p.id}）`;
+}
+
+/** 当前会话是 M1 留下的旧会话（m2-spec 3.6 第 3 条）。还没有会话的按新会话算。 */
+function legacySession(ctx: ReadToolContext, dot: Dot): boolean {
+  if (!dot.currentSessionId) return false;
+  const s = ctx.store.get("dotSessions", dot.currentSessionId);
+  return s !== null && (s.toolsetVersion ?? 1) < MIN_TOOLSET_FOR_DOT_WORK;
+}
+
+function specialistDots(ctx: ReadToolContext): Dot[] {
+  return ctx.store.find("dots", {}, { orderBy: "createdAt" }).filter((d) => roleOf(d) === "specialist");
+}
+
+function dotStatusText(d: Dot): string {
+  if (d.status === "paused") return `paused，原因 ${d.pauseReason ?? "未知"}`;
+  if (d.status === "error") return `error${d.errorMessage ? `：${short(d.errorMessage, 200)}` : ""}`;
+  return d.status;
+}
+
+function planProgress(w: WorkOrder): string {
+  const done = w.plan.filter((s) => s.status === "done" || s.status === "skipped").length;
+  return `${done}/${w.plan.length}`;
+}
+
+function isOpen(w: WorkOrder): boolean {
+  return !WORK_ORDER_TERMINAL.includes(w.status);
+}
 
 function holdsSlot(a: Agent): boolean {
   if (!AGENT_HOLDS_SLOT.includes(a.status)) return false;
   return !(a.status === "stopping" && a.stopping?.timedOut);
 }
 
-export function capabilities(ctx: ReadToolContext, p: DotToolParams<"specialist", "capabilities">): string {
-  const { store, dot } = ctx;
+// ---------- capabilities ----------
+
+function codexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
+  const { store } = ctx;
   const s = store.settings();
-  const sys = store.system();
-  const q = p.query?.trim().toLowerCase() ?? "";
+  const codex = store.system()?.codex;
   const lines: string[] = [];
-  const codex = sys?.codex;
   const login = codex?.loggedIn === true ? "已登录" : codex?.loggedIn === false ? "未登录" : "登录状态未知";
   lines.push(`外部智能体：codex（版本 ${codex?.version ?? "未知"}，${login}${codex?.message ? `，${codex.message}` : ""}）`);
-  lines.push(`模型：默认 ${s.codex.defaultModel ?? "Codex 自己的默认模型"}；agent_spawn 的 model 参数可以指定其他 Codex 模型`);
-  const models = codex?.models ?? [];
-  lines.push(models.length > 0 ? `可选模型：${models.join("、")}` : "可选模型：还没有读到 Codex 的模型列表");
-  const used = store.find("agents", {}).filter(holdsSlot).length;
-  lines.push(`并发名额：上限 ${s.maxConcurrentAgents}，占用 ${used}，剩余 ${Math.max(0, s.maxConcurrentAgents - used)}（名额满了新 Agent 会排队）`);
-  const accounts = store.find("accounts", {});
-  for (const acc of accounts) {
+  if (forSpawning) {
+    lines.push(`模型：默认 ${s.codex.defaultModel ?? "Codex 自己的默认模型"}；agent_spawn 的 model 参数可以指定其他 Codex 模型`);
+    const models = codex?.models ?? [];
+    lines.push(models.length > 0 ? `可选模型：${models.join("、")}` : "可选模型：还没有读到 Codex 的模型列表");
+  }
+  const agents = store.find("agents", {});
+  const used = agents.filter(holdsSlot).length;
+  const slot = `并发名额：上限 ${s.maxConcurrentAgents}，占用 ${used}，剩余 ${Math.max(0, s.maxConcurrentAgents - used)}`;
+  if (forSpawning) lines.push(`${slot}（名额满了新 Agent 会排队）`);
+  else {
+    const running = agents.filter((a) => AGENT_RUNNING.includes(a.status)).length;
+    const queued = agents.filter((a) => a.status === "queued").length;
+    lines.push(`${slot}；在跑的 Agent ${running} 个，排队 ${queued} 个（你不能派 Agent，只能用 agent_list 只读查看）`);
+  }
+  for (const acc of store.find("accounts", {})) {
     const limited = acc.limitedUntil !== null && Date.parse(acc.limitedUntil) > ctx.nowMs;
     lines.push(`账号 ${acc.label}（${acc.id}）：${limited ? `受限，预计 ${acc.limitedUntil} 恢复` : "可用"}`);
   }
+  return lines;
+}
+
+/** 信息搜集的情况（m2-spec 3.2 的 capabilities、4.6）。 */
+function infoLines(ctx: ReadToolContext): string[] {
+  const s = ctx.store.settings().info;
+  const lines: string[] = [];
+  lines.push(s.model ? `模型：${s.model.provider}/${s.model.modelId}` : "模型：用户还没有配置信息搜集模型，现在用不了 info_search");
+  const running = ctx.store.find("infoTasks", { status: "running" }).length;
+  const waiting = ctx.store.find("infoTasks", { status: ["queued", "awaiting_approval"] }).length;
+  lines.push(`在跑 ${running} 个，排队 ${waiting} 个，同时最多跑 ${s.maxConcurrent} 个`);
+  const mine = ctx.store.find("infoTasks", { dotId: ctx.dot.id }).filter((t) => !INFO_TASK_TERMINAL.includes(t.status)).length;
+  lines.push(`你发起、还没结束的 ${mine} 个；每个 Dot 排着的和在跑的合计最多 ${s.maxQueuedPerDot} 个`);
+  const sources = s.searchSources.filter((x) => x.enabled);
+  lines.push(
+    sources.length > 0
+      ? `搜索来源：${sources.map((x) => `${short(x.label, 60)}（${x.id}，${x.kind}）`).join("、")}`
+      : "搜索来源：没有启用的，web 模式只能抓取已知网址",
+  );
+  const mcp = s.mcpServers.filter((m) => m.enabled && m.allowedTools.length > 0);
+  lines.push(
+    mcp.length > 0
+      ? `MCP 工具（web 模式）：${mcp.map((m) => `${short(m.label, 60)}：${m.allowedTools.map((t) => short(t.name, 60)).join("、")}`).join("；")}`
+      : "MCP 工具：没有",
+  );
+  if (ctx.role === "chief") {
+    lines.push(
+      s.allowedDirs.length > 0
+        ? `本地模式能读的目录：${s.allowedDirs.join("、")}`
+        : "本地模式能读的目录：没有（用户没有设置允许读的目录），现在用不了 mode=local",
+    );
+  } else {
+    lines.push("本地模式能读的：只有你绑定项目的工作区（用 workspaceIds 指定，不填用项目目录）");
+  }
+  if (s.webRequiresApproval) lines.push("web 模式要先等用户批准");
+  return lines.map((l) => `- ${l}`);
+}
+
+/** 专业 Dot 的"其他 Dot"名册（给 dot_send 用，D-57 第 2 条）。 */
+function otherDotLines(ctx: ReadToolContext): string[] {
+  const others = ctx.store
+    .find("dots", {}, { orderBy: "createdAt" })
+    .filter((d) => d.id !== ctx.dot.id)
+    .sort((a, b) => Number(roleOf(b) === "chief") - Number(roleOf(a) === "chief"));
+  if (others.length === 0) return ["没有。"];
+  return others.map((d) => {
+    const legacy = legacySession(ctx, d) ? `（${LEGACY_SESSION_TEXT}）` : "";
+    if (roleOf(d) === "chief") return `- 总 Dot ${dotLabel(ctx, d.id)}${legacy}`;
+    const charter = firstLine(d.charter);
+    return `- 专业 Dot ${dotLabel(ctx, d.id)}${charter ? `：${charter}` : ""}${legacy}`;
+  });
+}
+
+/** 专业 Dot 的 capabilities：M1 的内容不变，后面加其他 Dot 的名册和信息搜集的情况（m2-spec 3.2）。 */
+function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | undefined }): string {
+  const { store, dot } = ctx;
+  const q = p.query?.trim().toLowerCase() ?? "";
+  const lines = codexLines(ctx, true);
   lines.push(`你的权限上限：${dot.permissionCeiling}`);
   lines.push("", "绑定的项目和工作区：");
   let shown = 0;
@@ -142,28 +345,89 @@ export function capabilities(ctx: ReadToolContext, p: DotToolParams<"specialist"
     }
   }
   if (shown === 0) lines.push(q === "" ? "没有绑定项目。" : `没有和"${p.query}"匹配的项目或工作区。`);
+  lines.push("", "其他 Dot（dot_send 用这里的编号）：", ...otherDotLines(ctx));
+  lines.push("", "信息搜集（info_search）：", ...infoLines(ctx));
   return lines.join("\n");
+}
+
+/**
+ * 总 Dot 的 capabilities（m2-spec 3.2）：所有项目（没人绑定的也列，只读，design 5.6）、专业 Dot 名册、
+ * Codex 的全局名额和在跑的 Agent 数、信息搜集的情况。
+ */
+function chiefCapabilities(ctx: ReadToolContext): string {
+  const { store } = ctx;
+  const lines = codexLines(ctx, false);
+  const dots = specialistDots(ctx);
+  lines.push("", "项目（你只能只读查看，读不到仓库里的内容；要了解代码请给负责的专业 Dot 下任务单）：");
+  const projects = store.find("projects", {}, { orderBy: "createdAt" });
+  if (projects.length === 0) lines.push("还没有项目。");
+  for (const proj of projects) {
+    const bound = dots.filter((d) => d.projectIds.includes(proj.id)).map((d) => dotLabel(ctx, d.id));
+    const desc = short(proj.description, 200) || "没有简介";
+    const git = proj.isGitRepo ? "" : "，不是 git 仓库";
+    lines.push(`- ${projectLabel(proj)}${git}：${desc}；${bound.length > 0 ? `绑定的专业 Dot：${bound.join("、")}` : "没有专业 Dot 绑定"}`);
+  }
+  lines.push("", "专业 Dot 名册：");
+  if (dots.length === 0) lines.push("还没有专业 Dot。需要时用 dot_propose 建议用户新建。");
+  for (const d of dots) {
+    const projs = d.projectIds.flatMap((id) => {
+      const p = store.get("projects", id);
+      return p ? [projectLabel(p)] : [];
+    });
+    const sess = legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版";
+    lines.push(`- ${dotLabel(ctx, d.id)} [${dotStatusText(d)}]：${projs.length > 0 ? `项目 ${projs.join("、")}` : "没有绑定项目"}；${sess}`);
+  }
+  lines.push("", "信息搜集（info_search）：", ...infoLines(ctx));
+  return lines.join("\n");
+}
+
+export function capabilities(ctx: ReadToolContext, p: { query?: string | undefined }): string {
+  return ctx.role === "chief" ? chiefCapabilities(ctx) : specialistCapabilities(ctx, p);
 }
 
 // ---------- agent_list ----------
 
-export function agentList(ctx: ReadToolContext, p: DotToolParams<"specialist", "agent_list">): string {
+interface AgentListParams {
+  /** 只有总 Dot 有：按归属的专业 Dot 筛。 */
+  dotId?: string | undefined;
+  workOrderId?: string | undefined;
+  status?: string | undefined;
+}
+
+function listCapped(rows: string[], what: string): string {
+  if (rows.length <= LIST_MAX) return rows.join("\n");
+  return [...rows.slice(0, LIST_MAX), `（其余 ${rows.length - LIST_MAX} ${what}没有列出，请加筛选条件）`].join("\n");
+}
+
+/**
+ * 专业 Dot 只列自己的 Agent（M1 不变）；总 Dot 列所有 Agent，只读（D-104、design 6.2），
+ * 用户直接建、还没交给 Dot 的，归属写"用户"（m2-spec 3.2）。默认都不列归档的。
+ */
+export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
+  const chief = ctx.role === "chief";
+  const where: Where<Agent> = chief ? {} : { dotId: ctx.dot.id };
+  if (chief && p.dotId !== undefined) where.dotId = p.dotId;
+  if (p.workOrderId !== undefined) where.workOrderId = p.workOrderId;
   const rows = ctx.store
-    .find("agents", { dotId: ctx.dot.id }, { orderBy: "createdAt" })
-    .filter((a) => (p.workOrderId === undefined || a.workOrderId === p.workOrderId))
+    .find("agents", where, { orderBy: "createdAt" })
     .filter((a) => (p.status === undefined ? a.status !== "archived" : a.status === p.status));
   if (rows.length === 0) return "没有符合条件的 Agent。";
-  return rows
-    .map((a) => {
-      const extra: string[] = [`工作区 ${a.workspaceId}`, a.preset];
+  const text = (s: string, max: number) => (chief ? short(s, max) : oneLine(s, max));
+  return listCapped(
+    rows.map((a) => {
+      const extra: string[] = [];
+      if (chief) extra.push(a.dotId ? `归属 ${dotLabel(ctx, a.dotId)}` : "归属 用户（直接建的，还没交给 Dot）");
+      extra.push(`工作区 ${a.workspaceId}`, a.preset);
       if (a.workOrderId) extra.push(`任务单 ${a.workOrderId}`);
+      else if (a.dotId !== null && a.takenOverAt !== null) extra.push("交接过来、未挂任务单");
       if (a.queuedReason) extra.push(`排队原因 ${a.queuedReason}`);
       if (a.limited?.resumeAt) extra.push(`预计 ${a.limited.resumeAt} 恢复`);
-      if (a.failReason) extra.push(`失败原因：${oneLine(a.failReason, 120)}`);
+      if (a.failReason) extra.push(`失败原因：${text(a.failReason, 120)}`);
       extra.push(`已跑 ${a.turnCount} 轮`);
-      return `- ${a.id} [${a.status}] ${oneLine(a.title, 120)}（${extra.join("，")}）`;
-    })
-    .join("\n");
+      return `- ${a.id} [${a.status}] ${text(a.title, 120)}（${extra.join("，")}）`;
+    }),
+    "个 Agent ",
+  );
 }
 
 // ---------- agent_read ----------
@@ -271,10 +535,11 @@ function renderChanges(ctx: ReadToolContext, a: Agent): string {
   return lines.join("\n");
 }
 
-async function renderReport(ctx: ReadToolContext, a: Agent, turnId: string | undefined): Promise<string> {
-  const turns = ctx.store.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true });
+/** 一轮汇报的全文（agent_read 的 report，和任务单里转交的报告共用）。turnId 为空取最近一份有汇报的。 */
+async function renderReport(ctx: ReadToolContext, agentId: string, turnId: string | undefined): Promise<string> {
+  const turns = ctx.store.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true });
   const turn = turnId ? turns.find((t) => t.id === turnId) : turns.find((t) => t.report !== null || t.reportFile !== null);
-  if (!turn) throw new Error(turnId ? `${a.id} 没有轮次 ${turnId}` : `${a.id} 还没有交过汇报`);
+  if (!turn) throw new Error(turnId ? `${agentId} 没有轮次 ${turnId}` : `${agentId} 还没有交过汇报`);
   const lines = [`第 ${turn.ordinal} 轮（${turn.id}，${turn.status}）的汇报`];
   const r = turn.report;
   if (r) {
@@ -326,7 +591,7 @@ export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"speciali
       break;
     }
     case "report":
-      page = pageText(await renderReport(ctx, a, p.turnId), start ?? 0);
+      page = pageText(await renderReport(ctx, a.id, p.turnId), start ?? 0);
       break;
   }
   if (p.what === "doc_diff" && p.path) attrs.path = p.path;
@@ -335,14 +600,22 @@ export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"speciali
 
 // ---------- work_order_read ----------
 
-function renderWorkOrder(w: WorkOrder): string {
-  const lines = [`${w.id} [${w.status}] ${w.title}`];
-  if (w.description) lines.push(`说明：${w.description}`);
-  if (w.progress) lines.push(`进度：${w.progress}`);
-  if (w.inputRequired) lines.push(`需要补充：${w.inputRequired}`);
-  if (w.result) lines.push(`结果：${w.result}`);
-  if (w.plan.length === 0) lines.push("计划：还没有");
-  else lines.push("计划：");
+interface WorkOrderReadParams {
+  /** 总 Dot 必须带（m2-spec 第 12 节第 10 题）；专业 Dot 不带时列出在办的（M1）。 */
+  workOrderId?: string | undefined;
+  forwardedReport?: { agentId: string; turnId: string } | undefined;
+  page?: number | undefined;
+}
+
+/**
+ * 怎么看一张任务单：full 是全文（总 Dot 看任何一张、专业 Dot 看自己办理的）；
+ * origin 是专业 Dot 看自己办理的单沿 basedOnWorkOrderId 引用的原单，只有结果、待决策问题、引用和转交的报告，
+ * 看不到计划和对方的 Agent 详情（m2-spec 3.2，第 12 节第 28 题）。
+ */
+type WorkOrderView = "full" | "origin";
+
+function planLines(w: WorkOrder): string[] {
+  const lines = [w.plan.length === 0 ? "计划：还没有" : "计划："];
   for (const s of w.plan) {
     const extra: string[] = [];
     if (s.dependsOn.length > 0) extra.push(`依赖 ${s.dependsOn.join("、")}`);
@@ -350,20 +623,286 @@ function renderWorkOrder(w: WorkOrder): string {
     if (s.notes) extra.push(`备注：${oneLine(s.notes, 300)}`);
     lines.push(`- ${s.id} [${s.status}] ${s.title}${extra.length > 0 ? `（${extra.join("，")}）` : ""}`);
   }
+  return lines;
+}
+
+function refsLines(w: WorkOrder): string[] {
+  const lines: string[] = [];
+  if (w.decisionsNeeded.length > 0) lines.push("待决策问题：", ...w.decisionsNeeded.map((q) => `- ${q}`));
+  const r = w.refs;
+  const parts: string[] = [];
+  if (r.branches.length > 0) parts.push(`分支 ${r.branches.join("、")}`);
+  if (r.commits.length > 0) parts.push(`提交 ${r.commits.join("、")}`);
+  if (r.paths.length > 0) parts.push(`路径 ${r.paths.join("、")}`);
+  if (r.agentIds.length > 0) parts.push(`Agent ${r.agentIds.join("、")}`);
+  if (parts.length > 0) lines.push(`引用：${parts.join("；")}`);
+  return lines;
+}
+
+function forwardedLines(ctx: ReadToolContext, w: WorkOrder): string[] {
+  if (w.forwardedReports.length === 0) return [];
+  const lines = [`转交的报告（${w.forwardedReports.length} 份，读全文请带 forwardedReport: { agentId, turnId }）：`];
+  for (const f of w.forwardedReports) {
+    const t = ctx.store.get("agentTurns", f.turnId);
+    lines.push(`- Agent ${f.agentId}${t ? ` 第 ${t.ordinal} 轮` : ""}（turnId ${f.turnId}）`);
+  }
+  return lines;
+}
+
+function workOrderPlatformLines(ctx: ReadToolContext, w: WorkOrder, view: WorkOrderView): string[] {
+  const lines: string[] = [];
+  if (w.dotId !== ctx.dot.id) lines.push(`办理：${dotLabel(ctx, w.dotId)}`);
+  if (w.origin === "dot") {
+    const who = w.issuerDotId === ctx.dot.id ? "你下发" : `总 Dot ${dotLabel(ctx, w.issuerDotId)}下发`;
+    lines.push(`来源：${who}${w.trigger ? `（trigger=${w.trigger}）` : ""}`);
+  } else lines.push("来源：用户交代");
+  if (w.deadline) lines.push(`截止时间：${w.deadline}（UTC）${Date.parse(w.deadline) <= ctx.nowMs ? "，已经过了" : ""}`);
+  if (view === "full") {
+    if (w.plan.length > 0) lines.push(`计划进度：${planProgress(w)}`);
+    if (w.acceptedAt) lines.push(`接受时间：${w.acceptedAt}`);
+    if (w.stall.count > 0) lines.push(`停滞计数：${w.stall.count}`);
+  }
+  if (w.closedAt) lines.push(`结束时间：${w.closedAt}`);
+  if (w.canceledBy) lines.push(`取消的是：${w.canceledBy === "user" ? "用户" : "下单的总 Dot"}`);
+  if (w.basedOnWorkOrderId) lines.push(`引用的原单：${w.basedOnWorkOrderId}（可以用 work_order_read 查看）`);
+  return lines;
+}
+
+/**
+ * 一张任务单分成几段，按谁写的标来源（m2-spec 3.5"来源标注"）：
+ * 标题、说明、验收标准是下单的一方写的（总 Dot 下发的是总 Dot，用户交代的是办理的 Dot 登记时写的）；
+ * 进度、受阻、结果、拒绝理由、计划是办理的 Dot 写的；待决策问题和引用以最近一次写的为准，
+ * 总 Dot 下发的单两边都可能写过，读的人一律当作对方写的。
+ */
+function workOrderSegs(ctx: ReadToolContext, w: WorkOrder, view: WorkOrderView): Seg[] {
+  const me = ctx.dot.id;
+  const textAuthor = w.origin === "dot" ? w.issuerDotId : w.dotId;
+  const sharedAuthor = w.origin === "dot" ? (me === w.dotId ? w.issuerDotId : w.dotId) : w.dotId;
+  const attrs = { work_order: w.id };
+  const segs: Seg[] = [];
+  const add = (author: string | null, lines: string[]) => addLines(ctx, segs, author, "work_order", attrs, lines);
+  const titleOwn = textAuthor === me;
+  add(null, [titleOwn ? `${w.id} [${w.status}] ${w.title}` : `${w.id} [${w.status}]`]);
+  if (view === "origin") add(null, ["（这是你办理的任务单引用的原单：只能看结果、待决策问题、引用和转交的报告）"]);
+  add(null, workOrderPlatformLines(ctx, w, view));
+  const head: string[] = [];
+  if (!titleOwn) head.push(`标题：${w.title}`);
+  if (view === "full") {
+    if (w.description) head.push(`说明：${w.description}`);
+    if (w.acceptanceCriteria) head.push(`验收标准：${w.acceptanceCriteria}`);
+  }
+  add(textAuthor, head);
+  const body: string[] = [];
+  if (view === "full") {
+    if (w.progress) body.push(`进度：${w.progress}`);
+    if (w.inputRequired) body.push(`需要补充：${w.inputRequired}`);
+    if (w.blockedReason) body.push(`受阻原因：${w.blockedReason}`);
+  }
+  if (w.result) body.push(`结果：${w.result}`);
+  if (w.rejectReason) body.push(`拒绝理由：${w.rejectReason}`);
+  if (view === "full") body.push(...planLines(w));
+  add(w.dotId, body);
+  add(sharedAuthor, refsLines(w));
+  add(null, forwardedLines(ctx, w));
+  return segs;
+}
+
+/** 这张单是不是调用方办理的某张单沿 basedOnWorkOrderId 引用的原单（最多 3 层）。 */
+function isCitedOrigin(ctx: ReadToolContext, targetId: string): boolean {
+  for (const w of ctx.store.find("workOrders", { dotId: ctx.dot.id })) {
+    let cur = w.basedOnWorkOrderId;
+    for (let depth = 0; cur !== null && depth < BASED_ON_MAX_DEPTH; depth++) {
+      if (cur === targetId) return true;
+      cur = ctx.store.get("workOrders", cur)?.basedOnWorkOrderId ?? null;
+    }
+  }
+  return false;
+}
+
+/** 任务单上转交的一份原始报告的全文，分页（m2-spec 3.2、3.5）。只能读这张单转交过的。 */
+async function forwardedReportRead(ctx: ReadToolContext, w: WorkOrder, ref: { agentId: string; turnId: string }, page: number | undefined): Promise<string> {
+  if (!w.forwardedReports.some((f) => f.agentId === ref.agentId && f.turnId === ref.turnId)) {
+    throw new Error(`任务单 ${w.id} 没有转交过 ${ref.agentId} 在 ${ref.turnId} 的报告（不带 forwardedReport 读这张单，能看到转交的报告清单）`);
+  }
+  const text = await renderReport(ctx, ref.agentId, ref.turnId);
+  const segs: Seg[] = [
+    { text: `任务单 ${w.id} 转交的报告：Agent ${ref.agentId}，轮次 ${ref.turnId}` },
+    { text, item: { source: "agent", kind: "forwarded_report", attrs: { agent: ref.agentId, turn: ref.turnId, work_order: w.id } } },
+  ];
+  return withPages(ctx.nonce, segs, page);
+}
+
+/**
+ * 总 Dot：必须带编号，能看任何一张（D-146、第 12 节第 10 题）。
+ * 专业 Dot：不带编号列出在办的（M1）；带编号只能看自己办理的，和它们引用的原单（第 12 节第 28 题）。
+ * 带 forwardedReport 时分页读那份报告的全文，否则分页读任务单全文；只有一页时和 M1 一样不带页脚。
+ * 读报告要读文件，那时返回 Promise；其余同步返回。
+ */
+export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): string | Promise<string> {
+  if (ctx.role === "chief") {
+    if (!p.workOrderId) throw new Error("work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list");
+    const w = ctx.store.get("workOrders", p.workOrderId);
+    if (!w) throw new Error(`找不到任务单 ${p.workOrderId}（用 work_order_list 查看）`);
+    if (p.forwardedReport) return forwardedReportRead(ctx, w, p.forwardedReport, p.page);
+    return withPages(ctx.nonce, workOrderSegs(ctx, w, "full"), p.page);
+  }
+  if (!p.workOrderId) {
+    if (p.forwardedReport) throw new Error("读转交的报告要带 workOrderId");
+    const open = ctx.store.find("workOrders", { dotId: ctx.dot.id }, { orderBy: "createdAt" }).filter(isOpen);
+    if (open.length === 0) return "没有在办的任务单。";
+    return open.map((w) => pageSegs(ctx.nonce, workOrderSegs(ctx, w, "full"), 1).text).join("\n\n");
+  }
+  const w = ctx.store.get("workOrders", p.workOrderId);
+  const view: WorkOrderView | null = !w ? null : w.dotId === ctx.dot.id ? "full" : isCitedOrigin(ctx, w.id) ? "origin" : null;
+  if (!w || !view) throw new Error(`找不到你的任务单 ${p.workOrderId}`);
+  if (p.forwardedReport) return forwardedReportRead(ctx, w, p.forwardedReport, p.page);
+  return withPages(ctx.nonce, workOrderSegs(ctx, w, view), p.page);
+}
+
+// ---------- work_order_list（总 Dot） ----------
+
+/** 总 Dot 列出全部任务单的摘要（m2-spec 3.2，D-146）。不按状态筛时只列没结束的，另写已结束的有几张。 */
+export function workOrderList(ctx: ReadToolContext, p: DotToolParams<"chief", "work_order_list">): string {
+  requireChief(ctx, "work_order_list");
+  const where: Where<WorkOrder> = {};
+  if (p.dotId !== undefined) where.dotId = p.dotId;
+  if (p.status !== undefined) where.status = p.status;
+  if (p.origin !== undefined) where.origin = p.origin;
+  if (p.issuedByMe === true) where.issuerDotId = ctx.dot.id;
+  const all = ctx.store.find("workOrders", where, { orderBy: "createdAt" });
+  const rows = p.status === undefined ? all.filter(isOpen) : all;
+  const closed = all.length - rows.length;
+  const tail = closed > 0 ? `另有 ${closed} 张已经结束，用 status 筛选查看。` : "";
+  if (rows.length === 0) return ["没有符合条件的任务单。", tail].filter((x) => x !== "").join("\n");
+  const lines = rows.map((w) => {
+    const origin = w.origin === "dot" ? (w.issuerDotId === ctx.dot.id ? "你下发" : `总 Dot ${dotLabel(ctx, w.issuerDotId)}下发`) : "用户交代";
+    const extra = [`办理 ${dotLabel(ctx, w.dotId)}`, `来源 ${origin}`, `计划 ${planProgress(w)}`, `截止 ${w.deadline ?? "无"}`, `停滞计数 ${w.stall.count}`];
+    if (w.blockedReason) extra.push("受阻");
+    return `- ${w.id} [${w.status}] ${short(w.title)}（${extra.join("，")}）`;
+  });
+  return [listCapped(lines, "张任务单"), tail].filter((x) => x !== "").join("\n");
+}
+
+// ---------- dot_list、dot_status（总 Dot） ----------
+
+/** 每个专业 Dot 的概况（m2-spec 3.2）。 */
+export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_list">): string {
+  requireChief(ctx, "dot_list");
+  const dots = specialistDots(ctx);
+  if (dots.length === 0) return "还没有专业 Dot。需要时用 dot_propose 建议用户新建。";
+  return dots
+    .map((d) => {
+      const charter = firstLine(d.charter);
+      const projs = d.projectIds.flatMap((id) => {
+        const p = ctx.store.get("projects", id);
+        return p ? [projectLabel(p)] : [];
+      });
+      const open = ctx.store.find("workOrders", { dotId: d.id }).filter(isOpen);
+      const fromUser = open.filter((w) => w.origin !== "dot").length;
+      const fromMe = open.filter((w) => w.origin === "dot" && w.issuerDotId === ctx.dot.id).length;
+      const running = ctx.store.find("agents", { dotId: d.id, status: AGENT_RUNNING }).length;
+      const sess = legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版";
+      return [
+        `- ${dotLabel(ctx, d.id)} [${dotStatusText(d)}]${charter ? `：${charter}` : ""}`,
+        `  项目：${projs.length > 0 ? projs.join("、") : "没有绑定"}；在办任务单：用户交代的 ${fromUser} 张，你下发的 ${fromMe} 张；在跑的 Agent ${running} 个；${sess}`,
+      ].join("\n");
+    })
+    .join("\n");
+}
+
+/** 一个专业 Dot 的状态（m2-spec 3.2）：暂停原因、上下文用量、在办任务单和计划进度、Agent 摘要、待处理请求数、最近一轮。 */
+export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_status">): string {
+  requireChief(ctx, "dot_status");
+  const { store } = ctx;
+  const d = store.get("dots", p.dotId);
+  if (!d || roleOf(d) !== "specialist") throw new Error(`${p.dotId} 不是专业 Dot（名册用 dot_list 查看）`);
+  const lines = [`专业 Dot ${dotLabel(ctx, d.id)}：${dotStatusText(d)}${d.rotating ? "，正在换会话" : ""}`];
+  const sess = d.currentSessionId ? store.get("dotSessions", d.currentSessionId) : null;
+  const used = sess?.lastContextTokens ?? null;
+  const win = d.model.contextWindow;
+  const pct = used !== null && win ? `，约 ${Math.round((used / win) * 100)}%` : "";
+  lines.push(`上下文用量：${used === null ? "未知" : `${used} token`}${win ? `，窗口 ${win}` : ""}${pct}`);
+  lines.push(legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版");
+  const last = store.find("dotTurns", { dotId: d.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+  lines.push(last ? `最近一轮：${last.startedAt} 开始，${last.endedAt ? `${last.endedAt} 结束` : "还没结束"}` : "最近一轮：还没有跑过");
+
+  const open = store.find("workOrders", { dotId: d.id }, { orderBy: "createdAt" }).filter(isOpen);
+  lines.push("", `在办的任务单（${open.length} 张）：`);
+  if (open.length === 0) lines.push("没有。");
+  for (const w of open) {
+    const origin = w.origin === "dot" ? (w.issuerDotId === ctx.dot.id ? "你下发" : "总 Dot 下发") : "用户交代";
+    const steps = w.plan.length > 0 ? `，步骤 ${w.plan.map((s) => `${s.id} ${s.status}`).join("、")}` : "";
+    lines.push(`- ${w.id} [${w.status}] ${short(w.title)}（${origin}，计划 ${planProgress(w)}${steps}，停滞计数 ${w.stall.count}，受阻：${w.blockedReason ? "是" : "否"}）`);
+  }
+
+  const agents = store.find("agents", { dotId: d.id }, { orderBy: "createdAt" }).filter((a) => a.status !== "archived");
+  const counts = new Map<string, number>();
+  for (const a of agents) counts.set(a.status, (counts.get(a.status) ?? 0) + 1);
+  const summary = [...counts.entries()].map(([s, n]) => `${s} ${n}`).join("、");
+  lines.push("", `Agent（没归档的 ${agents.length} 个${summary ? `：${summary}` : ""}）：`);
+  if (agents.length === 0) lines.push("没有。");
+  const shown = agents.slice(0, 50);
+  for (const a of shown) lines.push(`- ${a.id} [${a.status}] ${short(a.title)}（${a.workOrderId ? `任务单 ${a.workOrderId}` : "未挂任务单"}，已跑 ${a.turnCount} 轮）`);
+  if (agents.length > shown.length) lines.push(`（其余 ${agents.length - shown.length} 个用 agent_list 查看）`);
+
+  const agentIds = new Set(agents.map((a) => a.id));
+  const reqs = store.find("requests", { status: "pending" }).filter((r) => r.dotId === d.id || (r.agentId !== null && agentIds.has(r.agentId)));
+  const kinds = new Map<string, number>();
+  for (const r of reqs) kinds.set(r.kind, (kinds.get(r.kind) ?? 0) + 1);
+  lines.push("", `待处理的请求：${reqs.length} 个${reqs.length > 0 ? `（${[...kinds.entries()].map(([k, n]) => `${k} ${n}`).join("、")}）` : ""}`);
   return lines.join("\n");
 }
 
-export function workOrderRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "work_order_read">): string {
-  if (p.workOrderId) {
-    const w = ctx.store.get("workOrders", p.workOrderId);
-    if (!w || w.dotId !== ctx.dot.id) throw new Error(`找不到你的任务单 ${p.workOrderId}`);
-    return renderWorkOrder(w);
+// ---------- info_read（两种 Dot） ----------
+
+/** 信息搜集结果的全文（m2-spec 4.5）。 */
+function renderInfoResult(r: InfoResult): string {
+  const lines = ["摘要：", r.summary];
+  if (r.findings.length > 0) {
+    lines.push("", "发现：");
+    for (const f of r.findings) lines.push(`- ${f.claim}${f.sourceRefs.length > 0 ? `（来源 ${f.sourceRefs.join("、")}）` : ""}`);
   }
-  const open = ctx.store
-    .find("workOrders", { dotId: ctx.dot.id }, { orderBy: "createdAt" })
-    .filter((w) => !WORK_ORDER_TERMINAL.includes(w.status));
-  if (open.length === 0) return "没有在办的任务单。";
-  return open.map(renderWorkOrder).join("\n\n");
+  if (r.sources.length > 0) {
+    lines.push("", "来源：");
+    for (const s of r.sources) lines.push(`[${s.n}] ${s.kind} ${s.ref}${s.title ? ` — ${s.title}` : ""}`);
+  }
+  if (r.gaps.length > 0) {
+    lines.push("", "没查到的：");
+    for (const g of r.gaps) lines.push(`- ${g}`);
+  }
+  return lines.join("\n");
+}
+
+function infoHeader(t: InfoTask): string {
+  const u = t.usage;
+  const lines = [
+    `信息搜集 ${t.id}（${t.mode}，${t.status}${t.workOrderId ? `，任务单 ${t.workOrderId}` : ""}）`,
+    `问题：${oneLine(t.question, 300)}`,
+    `用量：模型请求 ${u.modelRequests} 次，工具调用 ${u.toolCalls} 次，抓取 ${u.pagesFetched} 页，读入 ${u.charsRead} 字，花费 $${u.costUsd.toFixed(4)}`,
+  ];
+  if (t.failure) lines.push(`没有正常结束：${t.failure.kind}`);
+  if (!t.result) lines.push("这次没有结果。");
+  else {
+    if (t.status !== "completed") lines.push("下面是部分结果。");
+    if (!t.result.submitted) lines.push("（它没有用 submit_result 交回，下面取的是它最后一条回复）");
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 分页读信息搜集结果的全文，每页约 3 万字（m2-spec 4.5，第 12 节第 29 题）。只能看自己发起的、已经结束的。
+ * 结果是信息搜集 Agent 写的，标 source=agent；失败原因可能是外部返回的文字，标 source=external（3.5"来源标注"）。
+ */
+export function infoRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "info_read">): string {
+  const t = ctx.store.get("infoTasks", p.infoTaskId);
+  if (!t || t.dotId !== ctx.dot.id) throw new Error(`找不到你的信息搜集任务 ${p.infoTaskId}（只能看你发起的）`);
+  if (!INFO_TASK_TERMINAL.includes(t.status)) throw new Error(`信息搜集任务 ${t.id} 还没结束（${t.status}），结束后结果会作为投递送回`);
+  const attrs: Record<string, string> = { info: t.id, mode: t.mode };
+  if (t.workOrderId) attrs.work_order = t.workOrderId;
+  const segs: Seg[] = [{ text: infoHeader(t) }];
+  if (t.failure?.message) segs.push({ text: clip(t.failure.message, 1000), item: { source: "external", kind: "info_failure", attrs: { info: t.id } } });
+  if (t.result) segs.push({ text: renderInfoResult(t.result), item: { source: "agent", kind: "info_result", attrs } });
+  return withPages(ctx.nonce, segs, p.page);
 }
 
 // ---------- workspace_read ----------
@@ -374,4 +913,37 @@ export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"spec
   if (ws.status === "removed" || ws.status === "removing") throw new Error(`工作区 ${ws.id} 已经删除`);
   const text = await ctx.workspaceRead(ws, p);
   return wrapToolContent(ctx.nonce, "external", `workspace_${p.op}`, { workspace: ws.id, ...(p.path ? { path: p.path } : {}) }, text);
+}
+
+// ---------- 分派 ----------
+
+/**
+ * 按名字分派查询工具：按调用方的身份查表、解析参数（m2-spec 3.1、3.2）。DotRuntime 的 runRead 可以直接转调它，
+ * 两种身份共用一个入口。这个身份没有的工具、改状态的工具报"没有工具"。
+ */
+export async function runReadTool(ctx: ReadToolContext, name: string, raw: unknown): Promise<string> {
+  const role = ctx.role;
+  if (!isDotTool(role, name) || isMutatingTool(name)) throw new Error(`没有工具 ${name}`);
+  switch (name) {
+    case "capabilities":
+      return capabilities(ctx, parseToolParams(role, name, raw));
+    case "agent_list":
+      return agentList(ctx, parseToolParams(role, name, raw));
+    case "work_order_read":
+      return workOrderRead(ctx, parseToolParams(role, name, raw));
+    case "info_read":
+      return infoRead(ctx, parseToolParams(role, name, raw));
+    case "agent_read":
+      return agentRead(ctx, parseToolParams("specialist", name, raw));
+    case "workspace_read":
+      return workspaceRead(ctx, parseToolParams("specialist", name, raw));
+    case "work_order_list":
+      return workOrderList(ctx, parseToolParams("chief", name, raw));
+    case "dot_list":
+      return dotList(ctx, parseToolParams("chief", name, raw));
+    case "dot_status":
+      return dotStatus(ctx, parseToolParams("chief", name, raw));
+    default:
+      throw new Error(`没有工具 ${name}`);
+  }
 }

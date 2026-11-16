@@ -2,10 +2,16 @@
 // 测试用的假宿主：CommandSink + EventFeed + ReadStore，建在 core 的 MemoryState 上，
 // 只实现 Dot 测试要用的最少语义（dot.*、agent.spawn、work_order.open 等），写法照 core 的决策函数。
 // core 的 decide 还在别人手里写，所以这里不依赖它。
+// 里程碑 2：每条命令先过一遍身份检查（m2-spec 3.2"平台怎么强制"第 2 层的简化版）：只许用户发的、Dot 能发的、
+// 命令编号认准调用方、按身份分的命令、Agent / 请求 / 任务单的归属；另加总 Dot 下单、取消和专业 Dot 更新任务单的最少语义。
 import {
   Command as CommandSchema,
   ID_PREFIX,
+  WORK_ORDER_TERMINAL,
+  dotToolCommandSessionId,
+  emptyWorkOrderRefs,
   eventStream,
+  ids,
   type Command,
   type CommandOutcome,
   type CommandType,
@@ -14,12 +20,25 @@ import {
   type DeliverySource,
   type Dot,
   type DotMessage,
+  type DotRole,
   type EffectBody,
   type IdKind,
   type Settings,
   type StoredEvent,
+  type WorkOrder,
 } from "@opendots/contracts";
-import { Draft, MemoryState, upcastEntity, type Collection, type EffectWhere, type Entities, type FindOptions, type Where } from "@opendots/core";
+import {
+  DOT_COMMANDS,
+  Draft,
+  MemoryState,
+  USER_ONLY_COMMANDS,
+  upcastEntity,
+  type Collection,
+  type EffectWhere,
+  type Entities,
+  type FindOptions,
+  type Where,
+} from "@opendots/core";
 import type { Clock, CommandSink, EventFeed, IdGen, ReadStore, Receipt } from "../../types.ts";
 
 class Rejection extends Error {
@@ -100,6 +119,8 @@ export class FakeHost implements CommandSink, EventFeed {
   private holds: HoldSlot[] = [];
   private forced: { pred: (c: Command) => boolean; code: string; message: string }[] = [];
   private waiters: { pred: (p: ProcessedCommand) => boolean; resolve: (p: ProcessedCommand) => void }[] = [];
+  /** runAsDot 用的调用序号。 */
+  private asDotSeq = 0;
 
   constructor() {
     this.store = new FakeStore(this);
@@ -176,6 +197,7 @@ export class FakeHost implements CommandSink, EventFeed {
         reject(x.code, x.message);
       }
       const d = new Draft(this.state, { now, newId: (k) => this.ids.newId(k) });
+      checkIdentity(d, parsed.data);
       const h = HANDLERS[cmd.body.type] ?? defaultHandler;
       h(d, parsed.data, this);
       const out = d.output();
@@ -285,6 +307,18 @@ export class FakeHost implements CommandSink, EventFeed {
     return this.process(cmd);
   }
 
+  /**
+   * 方便：以某个 Dot 的身份提交（actor=dot），命令编号用它当前会话的格式（`cmd:dot:<会话>:…`，m2-spec 3.2），
+   * 和运行时提交工具调用一样过身份检查。payload 里没写 dotId 的不补。
+   */
+  runAsDot<T extends CommandType>(dotId: string, type: T, payload: unknown): CommandOutcome {
+    const sid = this.state.get("dots", dotId)?.currentSessionId ?? `none_${dotId}`;
+    this.asDotSeq += 1;
+    const commandId = ids.dotToolCommand(sid, 1_000_000 + this.asDotSeq, 0);
+    const cmd = { commandId, actor: "dot", issuedAt: this.clock.now(), body: { type, payload } } as Command;
+    return this.process(cmd);
+  }
+
   commandsOf<T extends CommandType>(type: T): (ProcessedCommand & { cmd: Command & { body: Extract<Command["body"], { type: T }> } })[] {
     return this.processed.filter((p) => p.cmd.body.type === type) as never;
   }
@@ -386,16 +420,134 @@ function must<C extends Collection>(d: Draft, c: C, id: string, what: string): E
   return e;
 }
 
-/** Dot 工具调用的身份校验：正在换会话、或者属于已经结束的会话，一律拒绝。 */
-function checkDotCommand(d: Draft, cmd: Command): void {
-  if (cmd.actor !== "dot") return;
-  const m = /^cmd:dot:([^:]+):/.exec(cmd.commandId);
-  if (!m) return;
-  const sess = d.get("dotSessions", m[1]!);
-  const dot = sess ? d.get("dots", sess.dotId) : null;
-  if (!dot) reject("conflict", "找不到这个调用所属的会话");
+/** Dot 能发、按身份分的命令（m2-spec 3.2 那张表）。两种都行的（dot.mail.send、info.start、dot.ask_user）不在这里。 */
+const COMMAND_ROLE: Partial<Record<CommandType, DotRole>> = {
+  "agent.spawn": "specialist",
+  "agent.message.send": "specialist",
+  "agent.stop": "specialist",
+  "request.respond": "specialist",
+  "request.cancel": "specialist",
+  "workspace.request": "specialist",
+  "work_order.open": "specialist",
+  "work_order.update": "specialist",
+  "plan.update": "specialist",
+  "branch.merge": "specialist",
+  "work_order.create": "chief",
+  "work_order.cancel": "chief",
+  "dot.propose": "chief",
+};
+
+function payloadOf(cmd: Command): Record<string, unknown> {
+  return cmd.body.payload as Record<string, unknown>;
+}
+
+function roleOf(dot: Pick<Dot, "role">): DotRole {
+  return dot.role ?? "specialist";
+}
+
+/**
+ * 认准调用方（照 core 的 callerDot）：actor 不是 dot 时返回 null。命令编号必须是 `cmd:dot:<会话>:…`，否则 forbidden；
+ * 会话正在换、或者不是当前会话，conflict（3.8）；载荷里的 dotId 不是调用方自己，forbidden。
+ */
+function callerDot(d: Draft, cmd: Command): Dot | null {
+  if (cmd.actor !== "dot") return null;
+  const sid = dotToolCommandSessionId(cmd.commandId);
+  if (!sid) reject("forbidden", "Dot 的命令必须来自它的会话");
+  const sess = d.get("dotSessions", sid);
+  if (!sess) reject("forbidden", "找不到这个调用所属的会话");
+  const dot = must(d, "dots", sess.dotId, "Dot");
   if (dot.rotating) reject("conflict", "Dot 正在换会话，这个调用已作废");
-  if (dot.currentSessionId !== m[1]) reject("conflict", "这个调用属于已经结束的会话");
+  if (dot.currentSessionId !== sid) reject("conflict", "这个调用属于已经结束的会话");
+  const claimed = payloadOf(cmd).dotId;
+  if (typeof claimed === "string" && claimed !== dot.id) reject("forbidden", "命令里的 dotId 不是调用方自己");
+  return dot;
+}
+
+function requireRole(dot: Pick<Dot, "role">, role: DotRole): void {
+  if (roleOf(dot) === role) return;
+  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看（D-104）");
+  reject("forbidden", "只有总 Dot 能这样做");
+}
+
+/** 先接受再干活（m2-spec 2.4）。 */
+function requireAccepted(wo: Pick<WorkOrder, "status">): void {
+  if (wo.status === "submitted") reject("invalid_state", "先用 work_order_update 接受任务单");
+}
+
+/** 调用方办理的任务单：不存在 not_found，别人的 forbidden。 */
+function ownWorkOrder(d: Draft, dotId: string, workOrderId: string): WorkOrder {
+  const wo = must(d, "workOrders", workOrderId, "任务单");
+  if (wo.dotId !== dotId) reject("forbidden", "这张任务单不属于你");
+  return wo;
+}
+
+/** 命令里带的任务单（可选）必须是调用方办理的、没结束、已经接受。 */
+function checkWorkOrderRef(d: Draft, caller: Dot, workOrderId: unknown): void {
+  if (typeof workOrderId !== "string") return;
+  const wo = ownWorkOrder(d, caller.id, workOrderId);
+  if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+  requireAccepted(wo);
+}
+
+/** Dot 发的命令的归属检查（m2-spec 3.2）：Agent、请求、任务单必须是调用方自己的。 */
+function checkOwnership(d: Draft, cmd: Command, caller: Dot): void {
+  const p = payloadOf(cmd);
+  switch (cmd.body.type) {
+    case "agent.message.send":
+    case "agent.stop": {
+      const a = must(d, "agents", String(p.agentId), "Agent");
+      if (a.dotId !== caller.id) reject("forbidden", "这个 Agent 不归你管");
+      break;
+    }
+    case "request.respond":
+    case "request.cancel": {
+      const r = must(d, "requests", String(p.requestId), "请求");
+      const owner = r.dotId ?? (r.agentId ? (d.get("agents", r.agentId)?.dotId ?? null) : null);
+      if (owner !== caller.id) reject("forbidden", "这个请求不归你管");
+      break;
+    }
+    case "work_order.update":
+      ownWorkOrder(d, caller.id, String(p.workOrderId));
+      break;
+    case "plan.update": {
+      const wo = ownWorkOrder(d, caller.id, String(p.workOrderId));
+      requireAccepted(wo);
+      break;
+    }
+    case "agent.spawn":
+    case "workspace.request":
+    case "branch.merge":
+      checkWorkOrderRef(d, caller, p.workOrderId);
+      break;
+    case "work_order.cancel": {
+      // 照 agent.stop 的写法：Dot 只能以自己的身份取消，而且只能取消自己下发的单。
+      if (p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份取消任务单");
+      const wo = must(d, "workOrders", String(p.workOrderId), "任务单");
+      if (wo.origin !== "dot" || wo.issuerDotId !== caller.id) reject("forbidden", "这张任务单不是你下发的");
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
+ * 每条命令先过的身份检查（m2-spec 3.2"平台怎么强制"第 2 层的简化版，照 core 的 decide 和各处理函数）：
+ * 只许用户发的命令别人发 forbidden；Dot 只能发 Dot 能发的；actor=dot 先认准调用方；按身份分的命令核对身份
+ * （Dot 发的看调用方，别人发的看载荷里 dotId 指的 Dot）；Dot 发的再查归属。
+ */
+function checkIdentity(d: Draft, cmd: Command): void {
+  const type = cmd.body.type;
+  if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(type)) reject("forbidden", "这条命令只能由用户发");
+  if (cmd.actor === "dot" && !DOT_COMMANDS.has(type)) reject("forbidden", "Dot 不能提交这条命令");
+  const caller = callerDot(d, cmd);
+  const role = COMMAND_ROLE[type];
+  if (role) {
+    const dotId = payloadOf(cmd).dotId;
+    const target = caller ?? (typeof dotId === "string" ? d.get("dots", dotId) : null);
+    if (target) requireRole(target, role);
+  }
+  if (caller) checkOwnership(d, cmd, caller);
 }
 
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
@@ -403,7 +555,6 @@ function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
 }
 
 const defaultHandler: HandlerFn = (d, cmd) => {
-  checkDotCommand(d, cmd);
   d.result = { ok: true, type: cmd.body.type };
 };
 
@@ -615,7 +766,6 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "dot.ask_user"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.ask_user" }>).payload;
     must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd);
     const id = d.newId("request");
     d.put("requests", {
       id,
@@ -647,7 +797,6 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "agent.spawn"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "agent.spawn" }>).payload;
     must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd);
     const id = d.newId("agent");
     d.put("agents", {
       id,
@@ -705,7 +854,6 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "work_order.open"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "work_order.open" }>).payload;
     must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd);
     const id = d.newId("workOrder");
     d.put("workOrders", upcastEntity("workOrders", {
       id,
@@ -729,5 +877,107 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       updatedAt: d.now,
     } as Entities["workOrders"]));
     d.result = { workOrderId: id, status: "working" };
+  },
+  // ---- 里程碑 2 的任务单（m2-spec 2.4、3.2），只有最少的状态变化，不发投递、不停 Agent ----
+  "work_order.create"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "work_order.create" }>).payload;
+    must(d, "dots", p.dotId, "Dot");
+    const to = must(d, "dots", p.toDotId, "Dot");
+    if (roleOf(to) !== "specialist") reject("bad_request", "任务单只能下给专业 Dot");
+    if (p.dedupeKey) {
+      const same = d
+        .find("workOrders", { issuerDotId: p.dotId, dedupeKey: p.dedupeKey })
+        .find((w) => !WORK_ORDER_TERMINAL.includes(w.status));
+      if (same) {
+        d.put("workOrders", same);
+        d.result = { workOrderId: same.id, status: same.status, deduplicated: true };
+        return;
+      }
+    }
+    if (p.basedOnWorkOrderId) must(d, "workOrders", p.basedOnWorkOrderId, "任务单");
+    const id = d.newId("workOrder");
+    d.put("workOrders", upcastEntity("workOrders", {
+      id,
+      dotId: to.id,
+      origin: "dot",
+      issuerDotId: p.dotId,
+      trigger: "other",
+      title: p.title,
+      description: p.description,
+      acceptanceCriteria: p.acceptanceCriteria,
+      decisionsNeeded: p.decisionsNeeded,
+      refs: p.refs,
+      deadline: p.deadline === null ? null : new Date(p.deadline).toISOString(),
+      dedupeKey: p.dedupeKey,
+      basedOnWorkOrderId: p.basedOnWorkOrderId,
+      status: "submitted",
+      plan: [],
+      progress: null,
+      inputRequired: null,
+      result: null,
+      createdAt: d.now,
+      updatedAt: d.now,
+    } as Partial<WorkOrder> as Entities["workOrders"]));
+    d.result = { workOrderId: id, status: "submitted" };
+  },
+  "work_order.update"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "work_order.update" }>).payload;
+    must(d, "dots", p.dotId, "Dot");
+    const wo = ownWorkOrder(d, p.dotId, p.workOrderId);
+    if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    const patch: Partial<WorkOrder> = { updatedAt: d.now };
+    if (wo.status === "submitted") {
+      // 总 Dot 下发、还没接受的：只能接受（working）或拒绝。
+      if (p.status !== "working" && p.status !== "rejected") requireAccepted(wo);
+      if (p.status === "working") patch.acceptedAt = d.now;
+    }
+    if (p.status === "rejected") {
+      if (wo.status !== "submitted") reject("invalid_state", "只有总 Dot 下发、还没接受的任务单能拒绝");
+      if (!p.rejectReason) reject("bad_request", "拒绝时请写明理由（rejectReason）");
+    }
+    if (p.status === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
+    if ((p.status === "completed" || p.status === "partially_completed" || p.status === "failed") && !(p.result ?? wo.result)) {
+      reject("bad_request", "交回结果时请带上 result");
+    }
+    if (p.progress !== undefined) patch.progress = p.progress;
+    if (p.inputRequired !== undefined) patch.inputRequired = p.inputRequired;
+    if (p.result !== undefined) patch.result = p.result;
+    if (p.rejectReason !== undefined) patch.rejectReason = p.rejectReason;
+    if (p.blockedReason !== undefined) patch.blockedReason = p.blockedReason;
+    if (p.decisionsNeeded !== undefined) patch.decisionsNeeded = p.decisionsNeeded;
+    if (p.refs !== undefined) patch.refs = { ...emptyWorkOrderRefs(), ...p.refs };
+    if (p.forwardReports !== undefined && p.forwardReports.length > 0) {
+      const list = [...wo.forwardedReports];
+      for (const f of p.forwardReports) {
+        const a = must(d, "agents", f.agentId, "Agent");
+        if (a.dotId !== wo.dotId) reject("forbidden", "这个 Agent 不归你管");
+        const turn = f.turnId
+          ? must(d, "agentTurns", f.turnId, "轮次")
+          : d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true }).find((t) => t.report !== null || t.reportFile !== null);
+        if (!turn || turn.agentId !== a.id) reject("bad_request", `${a.id} 没有可以转交的报告`);
+        if (!list.some((x) => x.agentId === a.id && x.turnId === turn.id)) list.push({ agentId: a.id, turnId: turn.id });
+      }
+      patch.forwardedReports = list;
+    }
+    if (p.status) {
+      patch.status = p.status;
+      if (p.status === "working") patch.inputRequired = p.inputRequired ?? null;
+      if (WORK_ORDER_TERMINAL.includes(p.status)) patch.closedAt = d.now;
+    }
+    const next = d.update("workOrders", wo.id, patch);
+    d.result = { workOrderId: wo.id, status: next.status };
+  },
+  "work_order.cancel"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "work_order.cancel" }>).payload;
+    const wo = must(d, "workOrders", p.workOrderId, "任务单");
+    if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    d.update("workOrders", wo.id, {
+      status: "canceled",
+      canceledBy: p.by,
+      closedAt: d.now,
+      updatedAt: d.now,
+      result: p.reason ? `已取消：${p.reason}` : "已取消",
+    });
+    d.result = { workOrderId: wo.id, status: "canceled" };
   },
 };

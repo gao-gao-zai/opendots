@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 所有 Dot 的运行时（m1-spec 3.1、3.10）：启动时恢复每个 Dot，订阅事件把投递和状态变化转给对应的 DotRuntime，
 // 并提供 dot.wake、dot.session.rotate 两个动作的执行函数（5.5）。清除泄露内容时让各 Dot 按改写后的数据库重建（D-134 第 5 点）。
-import type { StoredEvent } from "@opendots/contracts";
+// 里程碑 2（m2-spec 3.2）：总 Dot 的查询工具看全部数据，相关的变化都让总 Dot 的查询缓存失效（D-140）。
+import type { Dot, StoredEvent } from "@opendots/contracts";
 import type { EffectHandlers } from "../types.ts";
 import type { DotRuntimeDeps } from "./deps.ts";
+import { BASED_ON_MAX_DEPTH } from "./read-tools.ts";
 import { DotRuntime } from "./runtime.ts";
 
 export class DotRuntimeManager {
@@ -18,6 +20,8 @@ export class DotRuntimeManager {
    * 按命令编号记，命令没提交成（被拒绝、算重复、根本没提交）时由 purgeSettled 删掉，不会残留下来吞掉后面的重建。
    */
   private readonly rebuiltPurges = new Set<string>();
+  /** 总 Dot 的编号（最多一个，m2-spec 2.4）。启动时从数据库读，之后跟着 dot.created / dot.updated 更新。 */
+  private chiefDotId: string | null = null;
 
   constructor(deps: DotRuntimeDeps) {
     this.deps = deps;
@@ -27,6 +31,7 @@ export class DotRuntimeManager {
   async start(): Promise<void> {
     if (!this.unsubscribe) this.unsubscribe = this.deps.feed.subscribe((e) => this.onEvent(e));
     const dots = this.deps.store.find("dots", {});
+    for (const d of dots) this.noteRole(d);
     await Promise.all(dots.map((d) => this.runtime(d.id)?.reconcile()));
   }
 
@@ -117,36 +122,95 @@ export class DotRuntimeManager {
     return this.deps.store.get("agents", agentId)?.dotId ?? null;
   }
 
+  /** 记下总 Dot 是谁。身份建好后不能改（m2-spec 2.4），这里只是跟着数据走。 */
+  private noteRole(d: Pick<Dot, "id" | "role">): void {
+    if (d.role === "chief") this.chiefDotId = d.id;
+    else if (this.chiefDotId === d.id) this.chiefDotId = null;
+  }
+
+  /**
+   * 沿 basedOnWorkOrderId 引用这张任务单的单（往下最多 3 层，m2-spec 2.4）的办理 Dot：
+   * 专业 Dot 能只读查看自己办理的单引用的原单（read-tools 的 work_order_read），原单变了它的缓存也要失效。
+   */
+  private citingDots(workOrderId: string, out: Set<string>): void {
+    let frontier = [workOrderId];
+    const seen = new Set(frontier);
+    for (let depth = 0; depth < BASED_ON_MAX_DEPTH && frontier.length > 0; depth++) {
+      const next: string[] = [];
+      for (const w of this.deps.store.find("workOrders", { basedOnWorkOrderId: frontier })) {
+        if (seen.has(w.id)) continue;
+        seen.add(w.id);
+        out.add(w.dotId);
+        next.push(w.id);
+      }
+      frontier = next;
+    }
+  }
+
   private onEvent(e: StoredEvent): void {
     if (this.stopped) return;
     const b = e.body;
+    /** 查询缓存要失效的 Dot（D-140）。最后每个调一次 noteChange。 */
+    const changed = new Set<string>();
+    /** 总 Dot 的查询工具看全部数据（m2-spec 3.2）：下面这些变化也让总 Dot 的缓存失效。 */
+    let chief = false;
     switch (b.type) {
       case "dot.created":
       case "dot.updated":
+        this.noteRole(b.payload);
         // 进入 paused / error / context_full 时中止；回到 idle 时从数据库重建并抽水；换会话时重建。
         void this.runtime(b.payload.id)?.reconcile();
+        // dot_list、dot_status 列的是专业 Dot 的状态；新建的也算（名册变了）。
+        chief = true;
         break;
       case "delivery.updated":
         if (b.payload.status === "pending" || b.payload.status === "held") this.runtimes.get(b.payload.dotId)?.deliver();
         break;
       case "work_order.updated":
-        this.runtimes.get(b.payload.dotId)?.noteChange();
+        // 办理的专业 Dot、下单的总 Dot（m2-spec 2.4），和引用这张单的单的办理 Dot。
+        changed.add(b.payload.dotId);
+        if (b.payload.issuerDotId) changed.add(b.payload.issuerDotId);
+        this.citingDots(b.payload.id, changed);
+        chief = true;
         break;
       case "agent.updated":
-        // 没有 Dot 的 Agent（你直接建的，m2-spec 6.2）不影响任何 Dot。
-        if (b.payload.dotId) this.runtimes.get(b.payload.dotId)?.noteChange();
+        // 没有 Dot 的 Agent（你直接建的，m2-spec 6.2）不影响任何专业 Dot，但总 Dot 的 agent_list 列它们。
+        if (b.payload.dotId) changed.add(b.payload.dotId);
+        chief = true;
         break;
       case "agent_turn.updated":
       case "item.updated": {
         const dotId = this.agentDot(b.payload.agentId);
-        if (dotId) this.runtimes.get(dotId)?.noteChange();
+        if (dotId) changed.add(dotId);
+        chief = true;
         break;
       }
       case "request.updated": {
         const dotId = b.payload.dotId ?? this.agentDot(b.payload.agentId);
-        if (dotId) this.runtimes.get(dotId)?.noteChange();
+        if (dotId) changed.add(dotId);
+        chief = true;
         break;
       }
+      case "info_task.updated":
+        // info_read 只看自己发起的（m2-spec 4.5）。
+        changed.add(b.payload.dotId);
+        chief = true;
+        break;
+      case "dot_mail.updated":
+        chief = true;
+        break;
+      case "dot_session.started":
+      case "dot_session.ended":
+      case "dot_session.updated":
+      case "dot.turn.updated":
+        // dot_status 列专业 Dot 的会话（新旧、上下文用量）和最近一轮。总 Dot 自己的不算，免得每一轮都让缓存失效。
+        if (b.payload.dotId !== this.chiefDotId) chief = true;
+        break;
+      case "project.created":
+      case "project.updated":
+        // dot_list 列专业 Dot 绑定的项目名。
+        chief = true;
+        break;
       case "leak.purged":
         // 事件里不说涉及哪些 Dot：全部重建。经 purgeLeak 改写的（按命令编号对）已经重建过，不再来一遍。
         if (e.commandId !== null && this.rebuiltPurges.delete(e.commandId)) break;
@@ -155,6 +219,8 @@ export class DotRuntimeManager {
       default:
         break;
     }
+    if (chief && this.chiefDotId) changed.add(this.chiefDotId);
+    for (const dotId of changed) this.runtimes.get(dotId)?.noteChange();
   }
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 的工具（m1-spec 3.5、3.6）：改状态的工具提交一条命令，等提交完成后返回结果；查询类工具读读模型。
+// Dot 的工具（m1-spec 3.5、3.6，m2-spec 3.2）：改状态的工具提交一条命令，等提交完成后返回结果；查询类工具读读模型。
+// 工具按身份分两张表（contracts 的 DOT_TOOLS），这里只管"工具 → 命令"的映射；身份核对在决策函数里（m2-spec 3.2"平台怎么强制"）。
 import {
   DOT_TOOLS,
   isDotToolOf,
@@ -8,12 +9,15 @@ import {
   type DotSession,
   type DotToolName,
   type DotToolParams,
+  type ForwardReportInput,
+  type WorkOrderRefs,
 } from "@opendots/contracts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { z } from "zod";
 
-/** 提交命令的工具。 */
+/** 提交命令的工具。两种身份的都在这里：会话的工具集里只有这个身份的，execTool 之前已经按身份查过表（m2-spec 3.1）。 */
 export const MUTATING_TOOLS = [
+  // 专业 Dot
   "agent_spawn",
   "agent_send",
   "agent_stop",
@@ -23,12 +27,31 @@ export const MUTATING_TOOLS = [
   "work_order_update",
   "plan_update",
   "branch_merge",
+  // 两种都有
   "ask_user",
-] as const satisfies readonly DotToolName<"specialist">[];
+  "dot_send",
+  "info_search",
+  // 总 Dot（m2-spec 3.2）
+  "work_order_create",
+  "work_order_cancel",
+  "dot_propose",
+] as const satisfies readonly DotToolName[];
 export type MutatingTool = (typeof MUTATING_TOOLS)[number];
 
-/** 没有新变化时可以直接回"没有变化"的查询工具（D-140）。 */
-export const MEMO_TOOLS: readonly DotToolName[] = ["agent_list", "agent_read", "work_order_read"];
+/**
+ * 没有新变化时可以直接回"没有变化"的查询工具（D-140）。M1 的三个加上里程碑 2 的查询工具（m2-spec 3.2）。
+ * 总 Dot 查的是别人的对象，它的变化计数由 manager.ts 按它能看到的范围推进（3.2"总 Dot 的缓存失效"）。
+ * capabilities 不在里面：账号、Codex 探测、设置的变化不经过 noteChange。
+ */
+export const MEMO_TOOLS: readonly DotToolName[] = [
+  "agent_list",
+  "agent_read",
+  "work_order_read",
+  "work_order_list",
+  "dot_list",
+  "dot_status",
+  "info_read",
+];
 
 export const NO_CHANGE_TEXT = "没有变化，请结束这一轮，有新进展平台会唤醒你";
 
@@ -50,11 +73,34 @@ export function parseToolParams<R extends DotRole, N extends DotToolName<R>>(rol
   const def = Object.hasOwn(table, name) ? table[name] : undefined;
   if (!def) throw new Error(`没有工具 ${name}`);
   const r = def.parameters.safeParse(raw ?? {});
-  if (!r.success) throw new Error(`参数不对：${r.error.issues.map((i) => `${i.path.join(".") || "(根)"} ${i.message}`).join("；")}`);
+  if (!r.success) {
+    const hint = PARAM_HINTS[`${role}:${name}`];
+    throw new Error(`参数不对：${r.error.issues.map((i) => `${i.path.join(".") || "(根)"} ${i.message}`).join("；")}${hint ? `。${hint}` : ""}`);
+  }
   return r.data as DotToolParams<R, N>;
 }
 
-/** 改状态的工具对应的命令（3.6）。 */
+/** 参数不对时附在后面的提示：一类操作只有一种调法（D-57 第 1 条），指给模型该用哪个工具。 */
+const PARAM_HINTS: Readonly<Record<string, string>> = {
+  // m2-spec 3.2、第 12 节第 10 题：总 Dot 的 work_order_read 必须带编号，列表用 work_order_list。
+  "chief:work_order_read": "work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list",
+};
+
+/** 工具的引用参数（每项可选）补成命令要的完整结构（WorkOrderRefs 每项都有默认空数组）。 */
+function refsOf(r: { branches?: string[]; commits?: string[]; paths?: string[]; agentIds?: string[] } | undefined): WorkOrderRefs {
+  return { branches: r?.branches ?? [], commits: r?.commits ?? [], paths: r?.paths ?? [], agentIds: r?.agentIds ?? [] };
+}
+
+/** 转交的报告：turnId 没写就不带，由决策函数取最近一份有汇报的轮次（m2-spec 3.2）。 */
+function forwardsOf(list: { agentId: string; turnId?: string | undefined }[] | undefined): ForwardReportInput[] {
+  return (list ?? []).map((f) => (f.turnId !== undefined ? { agentId: f.agentId, turnId: f.turnId } : { agentId: f.agentId }));
+}
+
+/**
+ * 改状态的工具对应的命令（m1-spec 3.6、m2-spec 3.2）。dotId 是调用方自己：决策函数用命令编号认准调用方，
+ * 载荷里的 dotId 必须和它一致（callerDot）。同名工具在两种身份下参数一样的（ask_user、dot_send、info_search）
+ * 是同一份定义，按哪张表解析都一样；只在一种身份下有的，按那张表解析。
+ */
 export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): CommandBody {
   switch (name) {
     case "agent_spawn": {
@@ -115,7 +161,10 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
         ...(s.dependsOn !== undefined ? { dependsOn: s.dependsOn } : {}),
         ...(s.notes !== undefined ? { notes: s.notes } : {}),
       }));
-      return { type: "work_order.open", payload: { dotId, title: p.title, description: p.description ?? "", plan, adoptAgentIds: [] } };
+      return {
+        type: "work_order.open",
+        payload: { dotId, title: p.title, description: p.description ?? "", plan, adoptAgentIds: p.adoptAgentIds ?? [] },
+      };
     }
     case "work_order_update": {
       const p = parseToolParams("specialist", name, raw);
@@ -128,6 +177,13 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
           ...(p.progress !== undefined ? { progress: p.progress } : {}),
           ...(p.inputRequired !== undefined ? { inputRequired: p.inputRequired } : {}),
           ...(p.result !== undefined ? { result: p.result } : {}),
+          // 里程碑 2 的新参数（m2-spec 3.2）：没写的不带，旧会话按旧结构调用，命令和 M1 一样。
+          ...(p.rejectReason !== undefined ? { rejectReason: p.rejectReason } : {}),
+          // blockedReason 写 null 是清掉，照样传下去。
+          ...(p.blockedReason !== undefined ? { blockedReason: p.blockedReason } : {}),
+          ...(p.decisionsNeeded !== undefined ? { decisionsNeeded: p.decisionsNeeded } : {}),
+          ...(p.refs !== undefined ? { refs: refsOf(p.refs) } : {}),
+          ...(p.forwardReports !== undefined ? { forwardReports: forwardsOf(p.forwardReports) } : {}),
         },
       };
     }
@@ -161,6 +217,69 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
       return {
         type: "dot.ask_user",
         payload: { dotId, question: p.question, options: p.options ?? [], workOrderId: p.workOrderId ?? null },
+      };
+    }
+    case "dot_send": {
+      const p = parseToolParams("specialist", name, raw);
+      return {
+        type: "dot.mail.send",
+        payload: {
+          dotId,
+          toDotId: p.toDotId,
+          kind: p.kind,
+          title: p.title,
+          body: p.body,
+          workOrderId: p.workOrderId ?? null,
+          decisionsNeeded: p.decisionsNeeded ?? [],
+          refs: refsOf(p.refs),
+          forwardReports: forwardsOf(p.forwardReports),
+          replyToMailId: p.replyToMailId ?? null,
+        },
+      };
+    }
+    case "info_search": {
+      const p = parseToolParams("specialist", name, raw);
+      return {
+        type: "info.start",
+        payload: {
+          dotId,
+          mode: p.mode,
+          question: p.question,
+          workspaceIds: p.workspaceIds ?? [],
+          paths: p.paths ?? [],
+          workOrderId: p.workOrderId ?? null,
+          dedupeKey: p.dedupeKey ?? null,
+        },
+      };
+    }
+    case "work_order_create": {
+      const p = parseToolParams("chief", name, raw);
+      return {
+        type: "work_order.create",
+        payload: {
+          dotId,
+          toDotId: p.toDotId,
+          title: p.title,
+          description: p.description,
+          acceptanceCriteria: p.acceptanceCriteria,
+          decisionsNeeded: p.decisionsNeeded ?? [],
+          refs: refsOf(p.refs),
+          deadline: p.deadline ?? null,
+          dedupeKey: p.dedupeKey ?? null,
+          basedOnWorkOrderId: p.basedOnWorkOrderId ?? null,
+        },
+      };
+    }
+    case "work_order_cancel": {
+      const p = parseToolParams("chief", name, raw);
+      // 总 Dot 取消它下发的单：by 固定为 dot，dotId 是调用方（m2-spec 3.2；actor=dot 时 by 必须是 dot）。
+      return { type: "work_order.cancel", payload: { workOrderId: p.workOrderId, reason: p.reason, by: "dot", dotId } };
+    }
+    case "dot_propose": {
+      const p = parseToolParams("chief", name, raw);
+      return {
+        type: "dot.propose",
+        payload: { dotId, name: p.name, charter: p.charter, projectIds: p.projectIds ?? [], reason: p.reason },
       };
     }
   }
