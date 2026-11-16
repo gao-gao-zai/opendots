@@ -5,12 +5,15 @@
 // 停止的说法照 m2-impl-notes D 块（core）：Dot 收到的 info_failed 写"用户停止了它"，"你停止了它"只写在给你看的重启摘要里。
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FauxInfoModel, Scenario } from "../src/index.ts";
-import { crashRestart, dotItems, effectsOf, hold, settledNotes } from "./helpers/g5-agents-info2.ts";
+import { crashRestart, dotItems, effectsOf, hold, settledNotes, type Hold } from "./helpers/g5-agents-info2.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
 let s: Scenario | null = null;
+/** 卡住的模型步骤：断言在重启之前就失败时也先放开，免得关闭时一直等它们。 */
+const holds: Hold[] = [];
 afterEach(async () => {
+  for (const h of holds.splice(0)) h.release();
   await s?.close();
   s = null;
 });
@@ -39,6 +42,7 @@ async function prepareAndCrash(): Promise<Prepared> {
   await sc0.info.enable({ sources: [], settings: { maxConcurrent: 2 } });
   const holdRunning = hold();
   const holdStopped = hold();
+  holds.push(holdRunning, holdStopped);
   model.when("问题甲").call({ tool: "fetch_url", args: { url: "http://nowhere.example.test/left-pad" } }).script(holdRunning.step);
   model.when("问题丙").script(holdStopped.step);
   model.when("问题乙").submit({ summary: "center-pad 的作者是某某（重启后才跑的）" });
@@ -81,6 +85,13 @@ describe("场景 57：重启时的信息搜集任务", () => {
     expect(ds[0]!.source).toBe("platform");
     expect(ds[0]!.attrs.reason).toBe("interrupted");
     expect(ds[0]!.text).toContain(`信息搜集任务 ${running}（联网）没有正常结束：平台重启时它还在跑，已经中断，不会自动重跑。要不要重做由你决定。`);
+    // 正文还写着已经用掉的量（4.5）：重启前最后一次 info.usage 记下的，花费不为 0。
+    const u = t.usage;
+    expect(u.modelRequests).toBeGreaterThanOrEqual(1);
+    expect(u.costUsd).toBeGreaterThan(0);
+    expect(ds[0]!.text).toContain(
+      `已经用掉：模型请求 ${u.modelRequests} 次，工具调用 ${u.toolCalls} 次，抓取 ${u.pagesFetched} 页，读入 ${u.charsRead} 字，输入 ${u.inputTokens} token、输出 ${u.outputTokens} token，花费 $${u.costUsd.toFixed(4)}。`,
+    );
     // 确实送进了 Dot 的模型请求。
     const seen = dotItems(sc, sc.dotId).filter((i) => i.kind === "info_failed" && i.attrs.info === running);
     expect(seen).toHaveLength(1);
@@ -94,7 +105,11 @@ describe("场景 57：重启时的信息搜集任务", () => {
     const body = summaries[0]!.body;
     expect(body).toContain("信息搜集：");
     expect(body).toContain(`- 「${Q_RUNNING}」（${running}，小点，联网）：被中断，已告诉 Dot，不会自动重跑`);
-    expect(body.split("\n")[0]).toMatch(/^清理残留进程 \d+ 个；/);
+    // 第一行的"通知了 N 个 Dot"把只收到 info_failed 的 Dot 也算上，同一个 Dot 只算一次（impl-notes D 块"重启对账"第 3 条）：
+    // 这里只有小点，它收到了两条 info_failed（中断的、你停止的），没有别的重启说明。
+    // 取消的动作是两个 info.run：它绑在平台进程上（PROCESS_BOUND_EFFECTS，4.8），对账按进程绑定的动作取消、计数。
+    expect(body.split("\n")[0]).toMatch(/^清理残留进程 \d+ 个；中断或恢复的 Agent 0 个；过期或转换的请求 0 个；取消的动作 2 个；通知了 1 个 Dot。$/);
+    expect(sc.deliveries({ kind: "platform_notice" })).toHaveLength(0);
     // 没有自动重跑：重启后这个任务没有新的模型请求，也没有新的 info.run。
     expect(effectsOf(sc, `info:${running}`).filter((e) => e.type === "info.run")).toHaveLength(1);
     await sc.advance(30 * 60_000);

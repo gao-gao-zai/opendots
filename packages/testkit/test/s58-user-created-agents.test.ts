@@ -28,10 +28,12 @@ function byTag(plans: Record<string, (sess: FakeAgentSession) => Promise<void> |
   };
 }
 
+const LONG_TAIL = `${"安装步骤的细节。".repeat(100)}【汇报结尾】`;
+
 const SCRIPT = byTag({
   report: async (sess) => {
     sess.message("改好了。");
-    await sess.submitReport({ status: "done", summary: "汇报：README 里补上了安装步骤" });
+    await sess.submitReport({ status: "done", summary: `汇报：README 里补上了安装步骤。${LONG_TAIL}` });
     sess.endTurn("completed");
   },
   error: (sess) => {
@@ -120,6 +122,10 @@ describe("场景 58：你直接新建 Agent", () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]!.title).toBe("Agent「写说明」交回了汇报");
     expect(notes[0]!.body).toContain("汇报：README 里补上了安装步骤");
+    // 正文只取汇报的前 500 字（6.2），中间消息"改好了。"丢掉，不另发通知。
+    expect(notes[0]!.body).not.toContain("【汇报结尾】");
+    expect(notes[0]!.body).toMatch(/\n…（已截断，共 \d+ 字）$/);
+    expect(notes[0]!.body.length).toBeLessThan(560);
     expect(notes[0]!.dotId).toBeNull();
     const listed = await web.get("/notifications?status=unread");
     const items = ((await listed.json()) as { items: { kind: string; agentId: string | null }[] }).items;
