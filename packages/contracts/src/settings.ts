@@ -13,10 +13,13 @@ export const ProviderConfig = z.object({
 });
 export type ProviderConfig = z.infer<typeof ProviderConfig>;
 
-/** 信息搜集的搜索来源（m2-spec 4.3 第 1 条、4.6）。 */
+/**
+ * 信息搜集的搜索来源（m2-spec 4.3 第 1 条、4.6）。deepseek 是 DeepSeek 的 Search API（验收时加的）：
+ * baseUrl 可选，默认 https://api.deepseek.com，可以改成别的兼容地址；密钥名必填。
+ */
 export const SearchSourceConfig = z.object({
   id: z.string(),
-  kind: z.enum(["brave", "tavily", "searxng", "model_native"]),
+  kind: z.enum(["brave", "tavily", "searxng", "model_native", "deepseek"]),
   label: z.string(),
   baseUrl: z.string().nullable().optional(),
   apiKeySecret: z.string().nullable().optional(),

@@ -42,7 +42,8 @@ export function webSearchTool(ctx: InfoToolContext, sources: readonly SearchSour
         // 平台的说明照常给；对方的原文（供应商、搜索服务的错误文字，来路不明的异常）脱敏、截短，由运行器另包进外部内容的信封
         if (e instanceof SearchError) {
           const ext = e.external ? { from: e.external.from, text: clipExternal(e.external.text, ctx.redact) } : null;
-          return platformResultWithExternal(ext ? `${e.message}${EXTERNAL_NOTE}` : e.message, ext, true, { sourceId: source.id });
+          // 来源确定什么都没发出去（搜索词不合对方的规定、没配密钥）：日志里这次不算外发
+          return platformResultWithExternal(ext ? `${e.message}${EXTERNAL_NOTE}` : e.message, ext, true, { sourceId: source.id, ...(e.notSent ? NOT_SENT : {}) });
         }
         const text = e instanceof Error ? e.message : String(e);
         return platformResultWithExternal(`搜索失败。${EXTERNAL_NOTE}`, { from: source.id, text: clipExternal(text, ctx.redact) }, true, { sourceId: source.id });

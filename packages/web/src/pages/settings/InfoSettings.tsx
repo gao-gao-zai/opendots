@@ -217,6 +217,11 @@ function SearchSourcesEditor({ list, saved, onChange }: { list: SearchSourceConf
                 用信息搜集模型自带的搜索：单独发一次模型请求，计入请求次数和花费。能不能拿到引用的网址还在验证，默认不启用。
               </div>
             )}
+            {s.kind === "deepseek" && (
+              <div className="notice">
+                DeepSeek 的搜索接口，按次计费（有结果的每次约 0.00075 美元）。这笔钱不计入信息搜集的花费和 Dot 的日花费上限；搜索词最多 128 字。
+              </div>
+            )}
             <CheckField label="启用" checked={s.enabled} onChange={(v) => update(i, { enabled: v })} />
             <SearchTest source={s} saved={savedSame(saved, s)} />
           </div>
