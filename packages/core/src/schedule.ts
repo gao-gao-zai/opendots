@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 排队的 Agent、存着的消息、待送答案、排队的合并：每条命令之后检查一遍（5.1、4.9、6.6）。
+// 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
 import type { Agent } from "@opendots/contracts";
 import type { Draft } from "./draft.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
+import { startInfoTask } from "./handlers/info.ts";
 import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
 import { MERGE_ACTIVE, startMerge } from "./handlers/workspace.ts";
 
@@ -103,8 +104,27 @@ function startMerges(d: Draft): void {
   }
 }
 
+/**
+ * 排队的信息搜集任务（m2-spec 2.4、4.6）：按 createdAt 先来先启动，在跑的不超过 settings.info.maxConcurrent，
+ * 和 Codex 的名额分开计（D-61）。发起它的 Dot 暂停（含日花费到上限的自动暂停，3.7）或出错时不启动，
+ * 跳过它、照样启动后面别的 Dot 的；等它恢复，下一条命令再看。
+ */
+function startInfoTasks(d: Draft): void {
+  const max = d.settings().info.maxConcurrent;
+  let running = d.find("infoTasks", { status: "running" }).length;
+  if (running >= max) return;
+  for (const t of d.find("infoTasks", { status: "queued" }, { orderBy: "createdAt" })) {
+    if (running >= max) return;
+    const dot = d.get("dots", t.dotId);
+    if (!dot || dot.status === "paused" || dot.status === "error") continue;
+    startInfoTask(d, t.id);
+    running++;
+  }
+}
+
 export function schedule(d: Draft): void {
   startAgents(d);
   steerAgents(d);
   startMerges(d);
+  startInfoTasks(d);
 }
