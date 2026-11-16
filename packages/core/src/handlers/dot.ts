@@ -33,14 +33,19 @@ export function checkPatrolInterval(d: Draft, intervalMin: number | null, model:
   if (problem) reject("bad_request", problem);
 }
 
+/** Dot 名字的字数上限：名字原样进每个 Dot 的系统提示词（角色行、名册），总 Dot 用 dot_propose 也能写。 */
+export const DOT_NAME_MAX_CHARS = 100;
+
 /**
- * Dot 的名字（dot.create、dot.update、dot.propose）：不能为空，不能有换行和别的控制字符。名字原样拼进系统提示词的角色行、
- * 名册和各种平台文字，带换行就能在提示词里另起一行，冒充平台写的角色行（测试外壳也按角色行认 Dot）。返回去掉首尾空白的名字。
+ * Dot 的名字（dot.create、dot.update、dot.propose）：不能为空，不能有换行和别的控制字符，不超过 DOT_NAME_MAX_CHARS 字。
+ * 名字原样拼进系统提示词的角色行、名册和各种平台文字，带换行就能在提示词里另起一行，冒充平台写的角色行（测试外壳也按角色行认 Dot）；
+ * 太长的名字会撑大每个 Dot 的系统提示词。返回去掉首尾空白的名字。
  */
 export function checkDotName(raw: string): string {
   const name = raw.trim();
   if (!name) reject("bad_request", "Dot 的名字不能为空");
   if (hasControlChar(name)) reject("bad_request", "Dot 的名字不能有换行或控制字符");
+  if (name.length > DOT_NAME_MAX_CHARS) reject("bad_request", `Dot 的名字不能超过 ${DOT_NAME_MAX_CHARS} 字（现在 ${name.length} 字）`);
   return name;
 }
 
@@ -188,7 +193,8 @@ export const dotHandlers: H = {
       if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
     }
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
-    const name = p.name === undefined ? undefined : checkDotName(p.name);
+    // 名字没改（网页整份提交原样写回）不核对：里程碑 1 留下的名字可能不合现在的规则，不能因此改不了别的设置。
+    const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
     // 只有专业 Dot 巡检（m2-spec 5.2）。
     if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
       checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
