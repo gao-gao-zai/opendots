@@ -20,6 +20,7 @@ import type {
 } from "../types.ts";
 import { PairingManager } from "./auth.ts";
 import { createHttpApp } from "./app.ts";
+import { memoryMatches, searchTerms } from "./memory-reads.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import type { Scheduler } from "./sse.ts";
 
@@ -81,9 +82,17 @@ export class FakeReadStore extends MemoryState implements ReadStore {
       .slice(0, limit);
   }
 
-  /** 记忆搜索（m3-spec 4.2）：HTTP 测试用不到，第 0 步先返回空。 */
-  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
-    return { hits: [], method: "scan" };
+  /** searchMemories 收到的参数（测试核对用）。 */
+  readonly searchCalls: { dotId: string; query: string; opts: MemorySearchOptions }[] = [];
+  /** 逐条扫描 live 的记忆（和 SQLite 版的扫描办法一样，按更新时间倒序）。 */
+  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
+    this.searchCalls.push({ dotId, query, opts });
+    const terms = searchTerms(query);
+    const rows = this.find("memories", { dotId, status: "live" }, { orderBy: "updatedAt", desc: true })
+      .filter((m) => !opts.type || m.type === opts.type)
+      .filter((m) => memoryMatches(m, terms))
+      .slice(0, opts.limit);
+    return { hits: rows.map((memory) => ({ memory, snippet: memory.description })), method: "scan" };
   }
 
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {
@@ -167,8 +176,10 @@ export class FakeVault implements SecretVault {
   reveal(): string | null {
     return null;
   }
+  /** 已知的密钥值（测试脱敏用）。 */
+  secretValues: { name: string; value: string }[] = [];
   values(): { name: string; value: string }[] {
-    return [];
+    return this.secretValues;
   }
 }
 

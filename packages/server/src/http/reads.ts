@@ -18,6 +18,8 @@ import {
   type HierarchyDot,
   type InfoTask,
   type MemoryDetail,
+  type MemoryStatus,
+  type MemoryType,
   type MemoryIndexResponse,
   type MemoryWriteDetail,
   type WorkOrder,
@@ -35,11 +37,16 @@ import {
   DOT_MAILS_QUERY,
   DOTS_QUERY,
   INFO_TASKS_QUERY,
+  MEMORIES_QUERY,
+  MEMORY_QUERY_MAX,
+  MEMORY_WRITES_QUERY,
   QUERY_VALUE_MAX,
   QUERY_VALUES_MAX,
   WORK_ORDERS_QUERY,
+  type MemorySort,
   type QueryParam,
 } from "./read-filters.ts";
+import { builtinContextWindow, compactionTriggerOf, listMemories, listMemoryWrites, memoryWritesPage } from "./memory-reads.ts";
 
 export const DEFAULT_PAGE_LIMIT = 100;
 export const MAX_PAGE_LIMIT = 1000;
@@ -218,10 +225,24 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   });
 
   // ---- Dot ----
-  get("/dots", (c) => {
+  get("/dots", async (c) => {
     const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>);
-    // compactionTrigger：TODO(E 块) 按 settings.compaction 和当前会话的窗口算触发点（m3-spec 9）；第 0 步先给 null。
-    return c.json(list(rows.map((d): DotListItem => ({ ...d, toolsetVersion: toolsetVersionOf(d), compactionTrigger: null }))));
+    const settings = store.settings();
+    const lookup = deps.contextWindowOf ?? ((d: Dot) => builtinContextWindow(d.model, settings));
+    // 查不到窗口不影响列表：当成不知道窗口（触发点就是 warnAbsoluteTokens）
+    const windowOf = (d: Dot): Promise<number> => (d.model ? lookup(d).catch(() => 0) : Promise.resolve(0));
+    // 压缩触发点按当前会话的模型窗口算（m3-spec 7.1、9.1）；没有当前会话时为 null
+    const items = await Promise.all(
+      rows.map(
+        async (d): Promise<DotListItem> => ({
+          ...d,
+          compacting: d.compacting ?? false,
+          toolsetVersion: toolsetVersionOf(d),
+          compactionTrigger: d.currentSessionId ? compactionTriggerOf(settings.usage, await windowOf(d)) : null,
+        }),
+      ),
+    );
+    return c.json(list(items));
   });
   // /dots/hierarchy 要在 /dots/:id 前面注册
   get("/dots/hierarchy", (c) => c.json(hierarchy()));
@@ -380,8 +401,24 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
 
   // ---- 里程碑 3（m3-spec 9.1）。第 0 步：简单的直接读出来；要搜索、排序、分页的两个先占位，E 块再做。 ----
   get("/dots/:id/memories", (c) => {
-    mustGet("dots", param(c, "id"));
-    throw badRequest("未实现（里程碑 3 第 1 步）");
+    const dotId = mustGet("dots", param(c, "id")).id;
+    const f = filterFrom(c, MEMORIES_QUERY);
+    const arr = <T extends string>(v: string | string[] | undefined): T[] => (v === undefined ? [] : ((Array.isArray(v) ? v : [v]) as T[]));
+    const rawQ = c.req.query("q");
+    let q: string | null = null;
+    if (rawQ !== undefined && rawQ.trim() !== "") {
+      q = rawQ.trim();
+      if ([...q].length > MEMORY_QUERY_MAX || hasControlChar(q)) throw badRequest(`q 最多 ${MEMORY_QUERY_MAX} 字，不能有控制字符`);
+    }
+    const statuses = arr<MemoryStatus>(f.status);
+    const items = listMemories(store, {
+      dotId,
+      q,
+      types: arr<MemoryType>(f.type),
+      statuses: statuses.length > 0 ? statuses : ["live"],
+      sort: (f.sort as MemorySort | undefined) ?? null,
+    });
+    return c.json(list(items));
   });
   get("/dots/:id/memory-index", (c) => {
     const dot = mustGet("dots", param(c, "id"));
@@ -397,8 +434,11 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     const memory = mustGet("memories", param(c, "id"));
     return c.json({ memory, usage: store.get("memoryUsage", memory.id) } satisfies MemoryDetail);
   });
-  get("/memory-writes", () => {
-    throw badRequest("未实现（里程碑 3 第 1 步）");
+  get("/memory-writes", (c) => {
+    const f = filterFrom(c, MEMORY_WRITES_QUERY) as { scope?: string; memoryId?: string };
+    if (f.scope === undefined && f.memoryId === undefined) throw badRequest("要给 scope（Dot 编号或者 profile）或者 memoryId");
+    const pageOpts = memoryWritesPage({ before: c.req.query("before"), limit: c.req.query("limit") });
+    return c.json(listMemoryWrites(store, f, pageOpts));
   });
   get("/memory-writes/:id", (c) => {
     const write = mustGet("memoryWrites", param(c, "id"));

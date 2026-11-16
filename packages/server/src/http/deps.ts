@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层的依赖（由 main.ts 接起来）。
-import type { InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
+import type { Dot, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type {
   Clock,
   CommandSink,
@@ -102,6 +102,11 @@ export interface HttpAppDeps {
    * （info-files.ts）。不给时读不到这些文件：记录是空列表，网页 404。
    */
   infoDir?: string | null;
+  /**
+   * Dot 当前模型的上下文窗口（token；不知道时 0），`GET /dots` 算压缩触发点用（m3-spec 7.1、9.1）。
+   * 不给时按 runtime/models.ts 的办法查 pi-ai 的内置目录（http/memory-reads.ts 的 builtinContextWindow）。
+   */
+  contextWindowOf?: (dot: Dot) => Promise<number>;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 读接口的查询参数（m2-spec 8.1）：reads.ts 按它校验、筛选，openapi.ts 按它写文档，两边不会对不上。
 // 只覆盖里程碑 2 改过或新加的列表；M1 的其他列表照旧（reads.ts 的 whereFrom）。
-import { AgentStatus, DotMailKind, DotRole, DotStatus, InfoMode, InfoTaskStatus, WorkOrderOrigin, WorkOrderStatus } from "@opendots/contracts";
+import {
+  AgentStatus,
+  DotMailKind,
+  DotRole,
+  DotStatus,
+  InfoMode,
+  InfoTaskStatus,
+  MemoryStatus,
+  MemoryType,
+  WorkOrderOrigin,
+  WorkOrderStatus,
+} from "@opendots/contracts";
 
 export interface QueryParam {
   name: string;
@@ -45,6 +56,28 @@ export const INFO_TASKS_QUERY: readonly QueryParam[] = [
   { name: "workOrderId" },
   { name: "mode", values: InfoMode.options },
 ];
+
+// ---- 里程碑 3（m3-spec 9.1） ----
+
+/** 记忆列表的排序：更新时间（新的在前）、使用次数（多的在前）、标题。 */
+export const MEMORY_SORTS = ["updated", "used", "title"] as const;
+export type MemorySort = (typeof MEMORY_SORTS)[number];
+
+/** GET /dots/:id/memories。q 单独取（可以带逗号），不在这里。 */
+export const MEMORIES_QUERY: readonly QueryParam[] = [
+  { name: "type", values: MemoryType.options },
+  { name: "status", values: MemoryStatus.options, description: "默认 live；live,deleted 连删掉的一起列" },
+  { name: "sort", values: MEMORY_SORTS, single: true, description: "updated（默认，新的在前）、used（使用次数多的在前）、title" },
+];
+
+/** GET /memory-writes。before、limit 是分页，不在这里。 */
+export const MEMORY_WRITES_QUERY: readonly QueryParam[] = [
+  { name: "scope", single: true, description: "仓库：Dot 编号，或者 profile" },
+  { name: "memoryId", single: true, description: "一条记忆的历史" },
+];
+
+/** 记忆搜索词的上限（字，和 memory_search 的 query 一样，m3-spec 5.2）。 */
+export const MEMORY_QUERY_MAX = 200;
 
 /** 编号类参数的长度上限和一次最多列几个，免得一个请求拼出很大的查询。 */
 export const QUERY_VALUE_MAX = 200;
