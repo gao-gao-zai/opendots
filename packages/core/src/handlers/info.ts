@@ -206,7 +206,7 @@ function scopePath(raw: string, roots: readonly string[]): string {
   const norm = normalizeSegments(p);
   let rel = norm;
   if (isAbsolute(p)) {
-    // 绝对路径只对包含它的那个根目录生效（运行器取第一个）。
+    // 绝对路径要落在某个根目录下（这里只拿相对路径查 glob 的复杂度）；运行器只对包含它的最里面那个根目录生效。
     const root = roots.find((r) => within(norm, r));
     if (root === undefined) reject("bad_request", `路径不在可读的根目录里：${shown}`);
     rel = relativeTo(norm, root);

@@ -4,7 +4,7 @@
 import type { InfoTask, Settings } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import { compileGlob, type GlobMatcher } from "./glob.ts";
-import { isWithin, pathApi, pathStringProblem, relPosix } from "./paths.ts";
+import { innermostRoot, isWithin, pathApi, pathStringProblem, relPosix } from "./paths.ts";
 
 /** 开始时核对不过：运行器按失败处理，把 message 写进 failure（排队期间工作区被删、项目解绑等）。 */
 export class InfoScopeError extends Error {
@@ -97,7 +97,8 @@ export class ScopeFilter {
       let targets: number[];
       let rel: string;
       if (api.isAbsolute(p)) {
-        const i = roots.findIndex((r) => isWithin(r, p, platform));
+        // 根目录套在一起时，只对最里面那个根目录生效（innermostRoot）
+        const i = innermostRoot(roots, p, platform);
         if (i < 0) continue;
         targets = [i];
         rel = relPosix(roots[i]!, p, platform);
