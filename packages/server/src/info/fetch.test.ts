@@ -207,13 +207,14 @@ describe("trustedFetch（MCP 的 SDK 用的 fetch，和 trustedRequest 同一套
         held.res = res;
       }),
     );
-    const r = await trustedFetch({ env: {}, headersTimeoutMs: 50 })(`http://127.0.0.1:${srv.port}/mcp`, { method: "POST", body: "{}" });
+    // 时限留足：机器负载高时连上本机、等到响应头也可能要几百毫秒（太紧会在拿到响应头之前就超时，测的就不是这件事了）
+    const r = await trustedFetch({ env: {}, headersTimeoutMs: 1000 })(`http://127.0.0.1:${srv.port}/mcp`, { method: "POST", body: "{}" });
     expect(r.status).toBe(200);
     const reader = r.body!.getReader();
     const first = await reader.read();
     expect(Buffer.from(first.value!).toString()).toBe("data: 1\n\n");
     // 等过了响应头的时限再给剩下的
-    await new Promise((done) => setTimeout(done, 150));
+    await new Promise((done) => setTimeout(done, 1300));
     held.res!.end("data: 2\n\n");
     let tail = "";
     for (;;) {
@@ -261,6 +262,26 @@ describe("trustedFetch（MCP 的 SDK 用的 fetch，和 trustedRequest 同一套
     await reader.read();
     ac.abort();
     await expect(reader.read()).rejects.toThrow();
+  });
+
+  it("对方的状态码 Response 不认（HTTP 999）：报 HttpClientError，连接当场断开，不挂着等对方关", async () => {
+    let closed: () => void = () => {};
+    const gone = new Promise<void>((r) => (closed = r));
+    const srv = await keep(
+      startHttp((req, res) => {
+        req.socket.once("close", () => closed());
+        res.writeHead(999, { "content-type": "text/event-stream" });
+        res.write("data: 1\n\n");
+      }),
+    );
+    const err = await trustedFetch({ env: {} })(`http://127.0.0.1:${srv.port}/`, { method: "POST", body: "{}" }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(HttpClientError);
+    expect((err as HttpClientError).message).toContain("999");
+    // 服务端从不结束响应：连接断开只能是客户端这边断的
+    await gone;
   });
 
   it("重定向：redirect 为 error 时报错，别的照原样交回 3xx，都不跟过去；不支持的代理协议、请求体、网址报错", async () => {

@@ -115,7 +115,9 @@ export const LOG_DETAIL = "detail";
 
 function detailParams(d: Record<string, unknown>, redact: (s: string) => string): Record<string, unknown> {
   const p = logParams(d, redact);
-  return { ...(p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : { value: p }), level: LOG_DETAIL };
+  // 太长的明细整个截成 { truncated, json }：parent 照样放在外面，网页按它把明细挂到那次工具调用下面
+  const parent = typeof d.parent === "string" ? { parent: redact(d.parent) } : {};
+  return { ...(p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : { value: p }), ...parent, level: LOG_DETAIL };
 }
 
 function contentText(content: readonly { type: string; text?: string }[] | undefined): string {
@@ -222,6 +224,10 @@ class InfoRun {
       // 兜底：按"其他错误"结算，绝不抛出去。
       this.stop("other", `信息搜集出错：${errText(e)}`);
       return await this.finish();
+    } finally {
+      // finish 里已经 close 过；这里兜底 finish 自己出错的情况：不然这个任务的写入者一直登记着（files.ts），
+      // 之后每次清除泄露都把它当成还在跑的任务。不等它：写盘卡住时 finish 已经按时限放弃等待了。
+      void this.files.close();
     }
   }
 

@@ -246,16 +246,24 @@ export function trustedFetch(o: TrustedFetchOptions): FetchLike {
       res.body.destroy();
       throw new HttpClientError("redirect", `对方返回了重定向（HTTP ${res.status}），不跟随重定向`);
     }
-    const out = new Headers();
-    for (const [k, v] of Object.entries(res.headers)) {
-      if (v === undefined) continue;
-      // 解压过的响应体：原来的压缩方式和长度对不上了
-      if (res.decoded && (k === "content-encoding" || k === "content-length")) continue;
-      for (const x of Array.isArray(v) ? v : [v]) out.append(k, x);
+    // 对方给的状态码、状态说明、响应头 Response 不认（比如 HTTP 999）：构造会抛错，这时连接要一并断开，不然一直挂着等对方关
+    try {
+      if (res.status < 200 || res.status > 599) throw new HttpClientError("status", `对方返回的状态码不对：${res.status}`);
+      const out = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (v === undefined) continue;
+        // 解压过的响应体：原来的压缩方式和长度对不上了
+        if (res.decoded && (k === "content-encoding" || k === "content-length")) continue;
+        for (const x of Array.isArray(v) ? v : [v]) out.append(k, x);
+      }
+      const empty = NULL_BODY.has(res.status) || method === "HEAD";
+      if (empty) res.body.destroy();
+      const body = empty ? null : (Readable.toWeb(res.body) as ReadableStream<Uint8Array>);
+      return new Response(body, { status: res.status, statusText: res.statusText, headers: out });
+    } catch (e) {
+      res.body.destroy();
+      if (e instanceof HttpClientError) throw e;
+      throw new HttpClientError("response", `对方的响应格式不对：${e instanceof Error ? e.message : String(e)}`);
     }
-    const empty = NULL_BODY.has(res.status) || method === "HEAD";
-    if (empty) res.body.destroy();
-    const body = empty ? null : (Readable.toWeb(res.body) as ReadableStream<Uint8Array>);
-    return new Response(body, { status: res.status, statusText: res.statusText, headers: out });
   };
 }
