@@ -29,7 +29,7 @@ export function infoTaskDir(dataDir: string, infoTaskId: string): string {
   return join(infoRootDir(dataDir), safeSegment(infoTaskId));
 }
 
-/** InfoTask.logFile 的值。 */
+/** 任务日志 log.jsonl 的绝对路径。InfoTask.logFile 存的是 core 写的相对数据目录的 `info/<id>/log.jsonl`，读接口按数据目录解析（http/info-files.ts）。 */
 export function infoLogFile(dataDir: string, infoTaskId: string): string {
   return join(infoTaskDir(dataDir, infoTaskId), "log.jsonl");
 }

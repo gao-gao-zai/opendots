@@ -108,6 +108,38 @@ describe("结果的文字版和截断", () => {
     const refs = new Set(mid.findings.flatMap((f) => f.sourceRefs));
     for (const n of refs) expect(mid.sources.some((s) => s.n === n)).toBe(true);
   });
+
+  it("maxChars 小到结论都放不下：结论截到放得下为止（放不下就只剩占位）", () => {
+    const r = result({ summary: "结".repeat(300) });
+    for (const max of [12, 9, 3]) {
+      const fit = fitInfoResult(r, max);
+      expect(renderInfoResultText(fit).length).toBeLessThanOrEqual(Math.max(max, "结论：\n（没有写结论）".length));
+      expect(fit).toMatchObject({ findings: [], sources: [], gaps: [], truncated: true });
+    }
+  });
+
+  it("几万条很短的项、按存储上限 20 万字截：字数按部分累加，不是每放一项重拼全文（平方级会卡住事件循环几十秒）", () => {
+    const max = 200_000;
+    const many = 40_000;
+    const cases = [
+      result({ findings: Array.from({ length: many }, (_, i) => ({ claim: `发现${i}`, sourceRefs: [] })), sources: [], gaps: [] }),
+      result({ findings: [], sources: Array.from({ length: many }, (_, i) => ({ n: many - i, kind: "url" as const, ref: `u${i}`, title: "" })), gaps: [] }),
+      result({ findings: [], sources: [], gaps: Array.from({ length: many }, (_, i) => `缺${i}`) }),
+    ];
+    for (const r of cases) {
+      const t0 = performance.now();
+      const fit = fitInfoResult(r, max);
+      expect(performance.now() - t0).toBeLessThan(3000);
+      const text = renderInfoResultText(fit);
+      expect(text.length).toBeLessThanOrEqual(max);
+      // 放到快满为止（剩下的空放不下下一项）
+      expect(text.length).toBeGreaterThan(max - 100);
+      expect(fit.truncated).toBe(true);
+    }
+    // 来源照编号排
+    const ns = fitInfoResult(cases[1]!, max).sources.map((s) => s.n);
+    expect(ns).toEqual([...ns].sort((a, b) => a - b));
+  });
 });
 
 describe("checkInfoSettingsPatch：allowedDirs", () => {
@@ -136,6 +168,19 @@ describe("checkInfoSettingsPatch：allowedDirs", () => {
   it("按 realpath 再查一遍：符号链接指向主目录也拒绝", () => {
     const e = { ...env, realpath: (p: string) => (p === "/srv/link" ? "/home/u" : null) };
     expect(checkInfoSettingsPatch({ info: { allowedDirs: ["/srv/link"] } }, e)).toMatch(/主目录/);
+  });
+
+  it("受保护的目录本身是符号链接：按它指向的位置也挡住（包含它、在它里面）", () => {
+    const real: Record<string, string> = { "/home/u": "/mnt/disk/u", "/home/u/.local/share/opendots": "/mnt/fast/opendots" };
+    const e = { ...env, realpath: (p: string) => real[p] ?? null };
+    const bad = (d: string) => checkInfoSettingsPatch({ info: { allowedDirs: [d] } }, e);
+    expect(bad("/mnt/disk")).toMatch(/不能包含主目录/);
+    expect(bad("/mnt/disk/u")).toMatch(/不能是主目录/);
+    expect(bad("/mnt/fast")).toMatch(/不能包含数据目录/);
+    expect(bad("/mnt/fast/opendots/worktrees")).toMatch(/在数据目录里面/);
+    // 主目录里面的项目照样能填
+    expect(bad("/mnt/disk/u/projects")).toBeNull();
+    expect(bad("/mnt/other")).toBeNull();
   });
 
   it("Windows：不区分大小写，拒绝 UNC、设备路径和盘符相对路径", () => {

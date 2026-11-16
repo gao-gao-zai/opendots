@@ -5,6 +5,8 @@
 //   字数按"读之前还没到上限"放行，最后一次可能超出一点（一页、一次读取）。
 // - 模型请求在 streamFn 外面计，重试和 model_native 搜索的请求也算。
 // - 到了上限进入"收尾"：submit_result 以外的工具一律拒绝，再给 2 次模型请求（不超过 maxModelRequests）。
+//   工具调用次数到了上限时，同一批里已经放行的调用照常执行（pi 先对一批调用逐个过 beforeToolCall 再一起执行，
+//   后面那个被挡住不能连累前面放行了、计了数的），页数、字数照样按各自的上限检查。
 import type { InfoLimits, InfoUsage } from "@opendots/contracts";
 import { emptyInfoUsage } from "@opendots/contracts";
 import type { InfoBudgetKind } from "./provider.ts";
@@ -17,6 +19,8 @@ export class InfoBudget {
   finalReason: string | null = null;
   /** 进入收尾时已经发出的模型请求数。 */
   private finalAt = 0;
+  /** 收尾是因为工具调用次数到了上限（这时放行过的调用还能 take）。 */
+  private finalByCallCap = false;
 
   readonly limits: InfoLimits;
 
@@ -40,6 +44,7 @@ export class InfoBudget {
     if (this.final) return false;
     if (this.usage.toolCalls >= this.limits.maxToolCalls) {
       this.enterFinal(`工具调用已到上限 ${this.limits.maxToolCalls} 次`);
+      this.finalByCallCap = true;
       return false;
     }
     this.usage.toolCalls++;
@@ -48,7 +53,8 @@ export class InfoBudget {
 
   /** InfoToolContext.budget.take。 */
   take(kind: InfoBudgetKind, n = 1): boolean {
-    if (this.final) return false;
+    // 只有放行了的调用会走到这里：次数到上限之后不会再放行新的，所以不用再挡
+    if (this.final && !this.finalByCallCap) return false;
     const L = this.limits;
     const u = this.usage;
     switch (kind) {

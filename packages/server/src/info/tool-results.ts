@@ -22,3 +22,19 @@ export function textResult(text: string, details: Record<string, unknown> = {}):
 export function isPlatformResult(details: unknown): boolean {
   return typeof details === "object" && details !== null && (details as { platform?: unknown }).platform === true;
 }
+
+/**
+ * 工具还没发出任何东西就返回了（参数不对、含有已知的密钥、到了上限、用的是这次任务里已经抓过的缓存）：
+ * details 里带上它，日志里这次调用不标外发（m2-spec 4.1 第 7 条的"发出去的内容"一栏）。
+ * 只在确定什么都没发出去时用；拿不准（比如已经查过 DNS、连过对方）就不要标，宁可多标外发。
+ */
+export const NOT_SENT = { notSent: true } as const;
+
+export function isNotSent(details: unknown): boolean {
+  return typeof details === "object" && details !== null && (details as { notSent?: unknown }).notSent === true;
+}
+
+/** 给一个结果补上 NOT_SENT。 */
+export function markNotSent<R extends AgentToolResult<any>>(r: R): R {
+  return { ...r, details: { ...(r.details as Record<string, unknown> | undefined), ...NOT_SENT } };
+}

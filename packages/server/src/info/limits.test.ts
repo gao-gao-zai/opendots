@@ -123,16 +123,34 @@ describe("上限：页数、字数、输入 token、花费", () => {
 });
 
 describe("InfoBudget", () => {
-  it("工具调用在入口计数；到上限进入收尾，之后 take 一律 false", () => {
-    const b = new InfoBudget({ ...LIMITS, maxToolCalls: 2 });
+  it("工具调用在入口计数；到上限进入收尾，不再放行；已经放行的（同一批里的）照常 take，页数、字数照各自的上限", () => {
+    const b = new InfoBudget({ ...LIMITS, maxToolCalls: 2, maxPages: 1 });
     expect(b.admitToolCall()).toBe(true);
     expect(b.admitToolCall()).toBe(true);
     expect(b.take("tool_call")).toBe(true);
     expect(b.admitToolCall()).toBe(false);
     expect(b.final).toBe(true);
+    expect(b.admitToolCall()).toBe(false);
+    expect(b.take("tool_call")).toBe(true);
+    expect(b.take("page")).toBe(true);
     expect(b.take("page")).toBe(false);
-    expect(b.take("chars", 1)).toBe(false);
+    expect(b.take("chars", 1)).toBe(true);
     expect(b.usage.toolCalls).toBe(2);
+    expect(b.finalReason).toContain("工具调用已到上限 2 次");
+  });
+
+  it("别的原因进入收尾（页数、字数、token、花费）：之后 take 一律 false", () => {
+    const b = new InfoBudget({ ...LIMITS, maxCharsRead: 10 });
+    expect(b.admitToolCall()).toBe(true);
+    expect(b.admitToolCall()).toBe(true);
+    expect(b.take("chars", 10)).toBe(true);
+    expect(b.final).toBe(true);
+    expect(b.take("page")).toBe(false);
+    expect(b.take("tool_call")).toBe(false);
+    expect(b.admitToolCall()).toBe(false);
+    const s = new InfoBudget(LIMITS);
+    s.enterFinal("花费已到上限");
+    expect(s.take("page")).toBe(false);
   });
 
   it("页数到上限才拒；字数读之前没到就放行，加上之后到了就收尾", () => {

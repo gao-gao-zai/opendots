@@ -110,7 +110,25 @@ export const SearchHitSchema = z.object({
 
 export const InfoSearchTestResponseSchema = z.object({ hits: z.array(SearchHitSchema) });
 
-export const McpToolsResponseSchema = z.object({ tools: z.array(McpAllowedTool) });
+/**
+ * 列出的工具除了 McpAllowedTool 的字段，还可以带对方自己标的 title 和 annotations（info/mcp 的 McpListedTool）：
+ * 网页拿 readOnlyHint 给你参考。只放行这几个字段，别的照旧丢掉；存进设置时 McpAllowedTool 会再丢掉它们。
+ */
+export const McpToolsResponseSchema = z.object({
+  tools: z.array(
+    McpAllowedTool.extend({
+      title: z.string().optional(),
+      annotations: z
+        .object({
+          readOnlyHint: z.boolean().optional(),
+          destructiveHint: z.boolean().optional(),
+          idempotentHint: z.boolean().optional(),
+          openWorldHint: z.boolean().optional(),
+        })
+        .optional(),
+    }),
+  ),
+});
 
 /** 和 contracts/routes.ts 的类型逐个核对：哪个对不上，这里就报类型错误。 */
 export type SchemasMatchContracts = [

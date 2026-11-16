@@ -189,7 +189,7 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/info-tasks/:id": { summary: "信息搜集任务的详情和结果", json: ref("InfoTask") },
   "/info-tasks/:id/log": {
     summary: "信息搜集的工具调用记录（log.jsonl），按 seq 分页；外发的条目 outbound 为 true",
-    description: "after 是上一页最后一条的 seq。任务还没有记录时 404。",
+    description: "after 是上一页最后一条的 seq。任务还没有记录（没开始、还没调过工具）时返回空列表；任务不存在时 404。",
     query: PAGE,
     json: listOf(ref("InfoLogEntry")),
   },

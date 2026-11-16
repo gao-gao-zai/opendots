@@ -32,7 +32,17 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
-import { checkInfoSettingsPatch, createInfoProbes, infoRootDir, leakRedactor, purgeInfoFiles, type InfoEffectDeps, type InfoToolProvider } from "./info/index.ts";
+import {
+  checkInfoSettingsPatch,
+  createInfoProbes,
+  createLocalToolProvider,
+  createMcpToolProvider,
+  infoRootDir,
+  leakRedactor,
+  purgeInfoFiles,
+  type InfoEffectDeps,
+  type InfoToolProvider,
+} from "./info/index.ts";
 import type { SearchSource } from "./info/search/index.ts";
 import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
@@ -77,8 +87,9 @@ export interface OpenDotsOptions {
     timers?: DotTimers;
   };
   /**
-   * 信息搜集（m2-spec 第 4 节）。测试里换成假的模型和搜索来源；mcpTools、localTools、listMcpTools 由 D-local 接上，
-   * 没接时 web 任务没有 MCP 工具、local 任务失败"本地读取还没接上"、列出 MCP 工具报"还没接上"。
+   * 信息搜集（m2-spec 第 4 节）。测试里换成假的模型和搜索来源。mcpTools、localTools、listMcpTools 不给时用平台的实现：
+   * 远程 MCP 工具（info/mcp，令牌从密钥库取）、本地读取（info/local，拒绝读取列表同 Agent）、
+   * 设置页列出 MCP 工具（连上设置里的服务 listTools）。测试可以换成假的。
    */
   info?: {
     resolveModel?: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
@@ -434,8 +445,16 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.info?.lookup ? { lookup: opts.info.lookup } : {}),
     ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
     ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
-    ...(opts.info?.mcpTools ? { mcpTools: opts.info.mcpTools } : {}),
-    ...(opts.info?.localTools ? { localTools: opts.info.localTools } : {}),
+    // 勾选的 MCP 工具变了：提供者已经记进任务日志、报给运行器（进 info.run 结果的 mcpChanged，决策函数据此通知你），这里只记平台日志
+    mcpTools:
+      opts.info?.mcpTools ??
+      createMcpToolProvider({
+        getToken: (name) => vault.reveal(name),
+        onToolsChanged: (c) => logger.warn("[info] 勾选的 MCP 工具变了，这次不提供", { infoTaskId: c.infoTaskId, serverId: c.serverId, tools: c.tools }),
+      }),
+    localTools:
+      opts.info?.localTools ??
+      createLocalToolProvider({ store, denyRead, home: homedir(), env: hostEnv, platform, masterKeyFile: paths.masterKeyFile }),
     ...(opts.info?.timers ? { timers: opts.info.timers } : {}),
     ...(opts.info?.retryDelaysMs ? { retryDelaysMs: opts.info.retryDelaysMs } : {}),
     logger: { warn: (m, d) => logger.warn(`[info] ${m}`, d) },
@@ -627,9 +646,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
             resolveModel: infoResolveModel,
             streamSimple: async () => opts.info?.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple,
             ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
+            // 不给时连上设置里的服务列出工具（info/probes.ts 的 mcpToolsProbe），令牌从密钥库取
             ...(opts.info?.listMcpTools ? { mcpTools: opts.info.listMcpTools } : {}),
             ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
           }),
+          // /info-tasks/:id/log、/pages/:n 只读这里面的文件（InfoTask.logFile 相对数据目录）
+          infoDir: infoRootDir(paths.dataDir),
           staticDir: opts.staticDir ?? null,
           logger,
         });

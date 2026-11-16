@@ -2,7 +2,7 @@
 // 按内容扫描常见的密钥格式（m2-spec 4.3 第 3 条）：读出的内容先过 createRedactor（已知的密钥值，由调用方做），
 // 再过这里，命中的换成占位符。扫不全，标为尽力而为（3.2"执行力度"）。
 // 所有正则都是线性的（没有嵌套量词），在主线程跑没有回溯风险。
-// web 模式的问题（4.2）也用 scanSecrets：spec 写的位置是 server/src/info/scan.ts，由那边转出这里的函数。
+// web 模式的问题（4.2）、抓到的网页也用 scanSecrets：spec 写的位置是 server/src/info/scan.ts，由那边转出这里的函数。
 
 export const SECRET_PLACEHOLDER = "[已隐去：疑似密钥]";
 

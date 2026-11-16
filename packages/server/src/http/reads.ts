@@ -264,8 +264,9 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
       where.workOrderId = null;
     }
     let rows = store.find("agents", where as Where<Agent>);
-    // 有 Dot、没挂任务单（m2-spec 2.3）："有 Dot"在 Where 里写不出来，查出来再筛
-    if (untracked !== undefined) rows = rows.filter((a) => a.dotId !== null);
+    // 交接过来、还没挂任务单（m2-spec 2.3、3.3）：有 Dot、没挂任务单、没归档，和状态板、层级图、
+    // work_order_open 的 adoptAgentIds 的条件一致。"有 Dot""没归档"在 Where 里写不出来，查出来再筛
+    if (untracked !== undefined) rows = rows.filter((a) => a.dotId !== null && a.status !== "archived");
     return c.json(list(rows));
   });
   get("/agents/:id", (c) => c.json(mustGet("agents", param(c, "id"))));
@@ -343,11 +344,11 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   get("/info-tasks/:id/log", async (c) => {
     const task = mustGet("infoTasks", param(c, "id"));
     const { after, limit } = pageParams(c);
-    const missing = `信息搜集任务 ${task.id} 还没有记录`;
+    // 还没有记录（任务没开始、还没调过工具、文件找不到）时返回空列表，不报 404：和网页的约定（m2-spec 8.2），
+    // 任务存在就能读，排队中的任务和刚开始的任务看起来一样，网页照常轮询
     const files = infoTaskFiles(task, deps.infoDir);
-    if (!files) throw notFound(missing);
-    const text = await readInfoFile(files.log, missing);
-    return c.json(pageInfoLog(parseInfoLog(text), after, limit));
+    const text = files ? await readInfoFileOrNull(files.log) : null;
+    return c.json(pageInfoLog(text === null ? [] : parseInfoLog(text), after, limit));
   });
   get("/info-tasks/:id/pages/:n", async (c) => {
     const n = pageNumber(param(c, "n"));
