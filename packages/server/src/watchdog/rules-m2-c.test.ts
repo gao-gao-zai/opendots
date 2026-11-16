@@ -82,7 +82,7 @@ describe("C 块：看门狗的模型巡检规则", () => {
     expect(only(evalNow(s), "model_patrol")).toEqual([{ rule: "model_patrol", objectId: dotId, version: 0, repeat: null, extra: { activity: {} } }]);
   });
 
-  it("总 Dot、暂停的 Dot、没有运行中 Agent 的 Dot 不触发；等审批的不算运行中", () => {
+  it("暂停的 Dot、没有运行中 Agent 的 Dot 不触发；等审批的不算运行中", () => {
     const { s, dotId, startAgent } = world();
     const agentId = startAgent();
     s.advance(20 * MIN);
@@ -98,6 +98,29 @@ describe("C 块：看门狗的模型巡检规则", () => {
     });
     expect(s.get("agents", agentId).status).toBe("waiting");
     expect(only(evalNow(s), "model_patrol")).toEqual([]);
+  });
+
+  it("总 Dot 名下就算有运行中的 Agent 也不触发", () => {
+    const { s, dotId, startAgent } = world();
+    startAgent();
+    s.advance(20 * MIN);
+    expect(only(evalNow(s), "model_patrol")).toHaveLength(1);
+    // 总 Dot 不派 Agent；这里直接改读模型，只核对规则按身份跳过
+    s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", dotId), role: "chief" } }, null);
+    expect(only(evalNow(s), "model_patrol")).toEqual([]);
+  });
+
+  it("从 M1 升级上来没有 runningSince：先回退到当前一轮的开始时间，再回退到 updatedAt", () => {
+    const { s, startAgent } = world();
+    const agentId = startAgent();
+    s.advance(10 * MIN);
+    s.state.applyEvent({ type: "agent.updated", payload: { ...s.get("agents", agentId), runningSince: null, updatedAt: s.now } }, null);
+    s.advance(5 * MIN);
+    expect(only(evalNow(s), "model_patrol")).toHaveLength(1);
+    s.state.applyEvent({ type: "agent.updated", payload: { ...s.get("agents", agentId), currentTurnId: null } }, null);
+    expect(only(evalNow(s), "model_patrol")).toEqual([]);
+    s.advance(10 * MIN);
+    expect(only(evalNow(s), "model_patrol")).toHaveLength(1);
   });
 });
 
@@ -117,6 +140,12 @@ describe("C 块：过了截止时间、一直没接受", () => {
     expect(watchdogCommand(f!, s.now).commandId).toBe(`cmd:wd:work_order_deadline:${wo}:0`);
     submit(s, f!);
     expect(s.get("workOrders", wo).deadlineWarned).toBe(true);
+    expect(only(evalNow(s), "work_order_deadline")).toEqual([]);
+
+    // 已经结束的单不触发
+    const done = (s.run("dot", { type: "work_order.open", payload: { dotId, title: "做完了的" } }).result as { workOrderId: string }).workOrderId;
+    const d0 = s.get("workOrders", done);
+    s.state.applyEvent({ type: "work_order.updated", payload: { ...d0, status: "completed", result: "好了", deadline: new Date(Date.parse(s.now) - MIN).toISOString() } }, null);
     expect(only(evalNow(s), "work_order_deadline")).toEqual([]);
   });
 
