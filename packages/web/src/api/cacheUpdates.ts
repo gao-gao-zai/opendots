@@ -25,6 +25,12 @@ export type CacheOp =
   | { op: "patch"; key: QueryKey; patch: Entity }
   /** 列表 [name, *] 里按编号改几个字段（比如 Dot 列表的 toolsetVersion，快照里没有它）。 */
   | { op: "listPatch"; name: ListName; idField: string; id: unknown; patch: Entity }
+  /**
+   * 列表 [name, *] 里这一条的某些字段和快照不一样时，整个列表重新拉（列表上有服务端按这些字段算出来的值，
+   * 比如 Dot 列表的 compactionTrigger 跟着模型和当前会话变）。要排在合并快照的 list 之前（比的是合并前的旧值）；
+   * 重新拉放到这一批都做完之后，免得后面的 setQueryData 把"已过期"又清掉。
+   */
+  | { op: "listRefetchIfChanged"; name: ListName; idField: string; id: unknown; fields: Entity }
   /** 单个对象里的一个子列表（任务单详情的 agents、infoTasks、dotMails）：缓存里有才按编号替换或追加。 */
   | { op: "child"; key: QueryKey; field: string; idField: string; entity: Entity }
   /** 层级图就地修补（lib/hierarchy.ts），认不出时重新拉。 */
@@ -53,8 +59,21 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "command_config.updated":
       return [{ op: "list", name: "commandConfigs", idField: "id", entity: body.payload }];
     case "dot.created":
-    case "dot.updated":
-      return [...entityOps("dots", qk.dot(body.payload.id), body.payload), { op: "hierarchy", change: { kind: "dot", entity: body.payload } }];
+      // 新 Dot 的快照里没有列表上服务端算的字段（toolsetVersion、compactionTrigger）：列表重新拉
+      return [
+        ...entityOps("dots", qk.dot(body.payload.id), body.payload),
+        { op: "hierarchy", change: { kind: "dot", entity: body.payload } },
+        { op: "invalidate", key: qk.dots() },
+      ];
+    case "dot.updated": {
+      const d = body.payload;
+      return [
+        // 压缩触发点按模型的上下文窗口算，没有当前会话时为 null（m3-spec 7.1）：这两样变了就重新拉 Dot 列表
+        { op: "listRefetchIfChanged", name: "dots", idField: "id", id: d.id, fields: { model: d.model, currentSessionId: d.currentSessionId } },
+        ...entityOps("dots", qk.dot(d.id), d),
+        { op: "hierarchy", change: { kind: "dot", entity: d } },
+      ];
+    }
     case "dot_session.started": {
       // 新开的会话就是这个 Dot 的当前会话：Dot 列表和层级图里的 toolsetVersion 跟着变（m2-spec 3.6）。
       const s = body.payload;
@@ -125,9 +144,46 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       ];
     }
     case "settings.updated":
-      return [{ op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false }];
+      // Dot 列表的压缩触发点按 usage.* 算（m3-spec 7.1）：设置变了重新拉
+      return [
+        { op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false },
+        { op: "invalidate", key: qk.dots() },
+      ];
     case "system.updated":
       return [{ op: "patch", key: qk.system(), patch: { codex: body.payload.codex } }];
+    // 里程碑 3（m3-spec 8.3）。记忆列表有搜索和排序，本地算不准，整个 Dot 的记忆列表重新拉。
+    case "memory.updated": {
+      const m = body.payload;
+      return [
+        { op: "invalidate", key: qk.memoriesOf(m.dotId) },
+        { op: "patch", key: qk.memory(m.id), patch: { memory: m } },
+        { op: "invalidate", key: qk.memoryIndex(m.dotId) },
+      ];
+    }
+    case "memory_usage.updated": {
+      const u = body.payload;
+      return [
+        { op: "invalidate", key: qk.memoriesOf(u.dotId) },
+        { op: "patch", key: qk.memory(u.id), patch: { usage: u } },
+        // 索引按 max(lastUsedAt, createdAt) 排、超上限截断（m3-spec 4.4）：用过之后顺序会变
+        { op: "invalidate", key: qk.memoryIndex(u.dotId) },
+      ];
+    }
+    case "memory_write.recorded":
+      // 历史按仓库或者按一条记忆分页，新的在前：重新拉
+      return [{ op: "invalidate", key: ["memoryWrites"] }];
+    case "memory_repo.updated":
+      return [{ op: "list", name: "memoryRepos", idField: "id", entity: body.payload }];
+    case "user_profile.updated":
+      return [{ op: "entity", key: qk.userProfile(), entity: body.payload, ifPresent: true }];
+    case "dot_compaction.updated": {
+      // 列表不带摘要全文：合并写入后多出 summary 不影响显示
+      const cp = body.payload;
+      return [
+        { op: "list", name: "dotCompactions", idField: "id", entity: cp },
+        { op: "entity", key: qk.dotCompaction(cp.id), entity: cp, ifPresent: true },
+      ];
+    }
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];
@@ -241,6 +297,7 @@ function patchPaged(data: InfiniteData<ListPage<Entity>>, idField: string, id: u
 }
 
 export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
+  const refetchAfter: QueryKey[] = [];
   for (const op of ops) {
     switch (op.op) {
       case "list":
@@ -282,6 +339,15 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
           qc.setQueryData(key, { ...data, items: data.items.map((x) => (x[op.idField] === op.id ? { ...x, ...op.patch } : x)) });
         }
         break;
+      case "listRefetchIfChanged": {
+        let changed = false;
+        for (const [, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          const item = data && Array.isArray(data.items) ? data.items.find((x) => x[op.idField] === op.id) : undefined;
+          if (item && Object.entries(op.fields).some(([k, v]) => JSON.stringify(item[k]) !== JSON.stringify(v))) changed = true;
+        }
+        if (changed) refetchAfter.push([op.name]);
+        break;
+      }
       case "child": {
         const old = qc.getQueryData<Entity>(op.key);
         const children = old?.[op.field];
@@ -306,4 +372,5 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
         break;
     }
   }
+  for (const queryKey of refetchAfter) void qc.invalidateQueries({ queryKey });
 }

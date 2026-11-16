@@ -2,6 +2,8 @@
 // Dot 对话里的一条消息：user/system 是平台拼的信封，assistant 是文字、思考和工具调用，工具结果挂在调用下面。
 import type { ReactNode } from "react";
 import { parseEnvelope, parseToolResult } from "../lib/envelope.ts";
+import { links } from "../lib/router.ts";
+import { memoryToolSummary } from "../lib/memoryTool.ts";
 import { textOf } from "../lib/piMessage.ts";
 import type { Block, TranscriptEntry, ViewMessage } from "../lib/piMessage.ts";
 import { EnvelopeCards, EnvelopeParts } from "./EnvelopeCards.tsx";
@@ -27,18 +29,38 @@ function ToolResultBody({ result, nonce }: { result: ViewMessage; nonce: string 
   return parts.length ? <>{parts}</> : <span className="muted">（空）</span>;
 }
 
+/**
+ * 记忆工具、档案工具的卡片标题（m3-spec 9.2）：操作和记忆标题，链到记忆页的那一条。
+ * 链接放在折叠区的标题里，点链接不展开（stopPropagation）。
+ */
+function MemoryToolTitle({ block, result, dotId }: { block: Extract<Block, { type: "toolCall" }>; result: ViewMessage | undefined; dotId: string | null }) {
+  const s = memoryToolSummary(block.name, block.args, result && !result.isError ? textOf(result) : null);
+  if (!s) return null;
+  const href = s.memoryId === "profile" ? links.profile(true) : s.memoryId && dotId ? links.memoryOf(dotId, s.memoryId) : null;
+  const text = s.title ? `${s.op}：${s.title}` : s.op;
+  return href ? (
+    <a href={href} onClick={(e) => e.stopPropagation()}>
+      {text}
+    </a>
+  ) : (
+    <span>{text}</span>
+  );
+}
+
 function ToolCallView({
   block,
   result,
   nonce,
+  dotId,
 }: {
   block: Extract<Block, { type: "toolCall" }>;
   result: ViewMessage | undefined;
   nonce: string | null;
+  dotId: string | null;
 }) {
   const state = !result ? <span className="badge tone-wait">等待结果</span> : result.isError ? <span className="badge tone-bad">出错</span> : <span className="badge tone-ok">完成</span>;
   return (
-    <Fold className={result?.isError ? "error" : ""} summary={<><code>{block.name}</code>{state}</>}>
+    <Fold className={result?.isError ? "error" : ""} summary={<><code>{block.name}</code><MemoryToolTitle block={block} result={result} dotId={dotId} />{state}</>}>
       <h4>参数</h4>
       <pre>{prettyJson(block.args)}</pre>
       {block.argsError && <div className="error-box">{block.argsError}</div>}
@@ -52,7 +74,7 @@ function ToolCallView({
   );
 }
 
-function AssistantBody({ entry, nonce }: { entry: TranscriptEntry; nonce: string | null }) {
+function AssistantBody({ entry, nonce, dotId }: { entry: TranscriptEntry; nonce: string | null; dotId: string | null }) {
   const m = entry.message;
   return (
     <div className="msg-body">
@@ -67,7 +89,7 @@ function AssistantBody({ entry, nonce }: { entry: TranscriptEntry; nonce: string
               </Fold>
             );
           case "toolCall":
-            return <ToolCallView key={i} block={b} result={entry.results[b.id]} nonce={nonce} />;
+            return <ToolCallView key={i} block={b} result={entry.results[b.id]} nonce={nonce} dotId={dotId} />;
           case "image":
             return <div key={i} className="muted">［图片 {b.mimeType}］</div>;
           default:
@@ -99,10 +121,11 @@ function roleLabel(m: ViewMessage): string {
   }
 }
 
-export function DotMessageView({ entry, nonce }: { entry: TranscriptEntry; nonce: string | null }) {
+/** dotId：记忆工具的卡片链到这个 Dot 的记忆页（m3-spec 9.2）。 */
+export function DotMessageView({ entry, nonce, dotId = null }: { entry: TranscriptEntry; nonce: string | null; dotId?: string | null }) {
   const m = entry.message;
   let body: ReactNode;
-  if (m.role === "assistant") body = <AssistantBody entry={entry} nonce={nonce} />;
+  if (m.role === "assistant") body = <AssistantBody entry={entry} nonce={nonce} dotId={dotId} />;
   else if (m.role === "toolResult")
     body = (
       <Fold className={m.isError ? "error" : ""} summary={<code>{m.toolName ?? "?"}</code>}>

@@ -42,6 +42,8 @@ import {
   DOT_MAILS_QUERY,
   DOTS_QUERY,
   INFO_TASKS_QUERY,
+  MEMORIES_QUERY,
+  MEMORY_WRITES_QUERY,
   WORK_ORDERS_QUERY,
   type QueryParam,
 } from "./read-filters.ts";
@@ -233,8 +235,10 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   // ---- 里程碑 3（m3-spec 9.1） ----
   "/dots/:id/memories": {
     summary: "一个 Dot 的记忆列表（不带正文，带使用次数）",
-    description: "status 默认 live；sort 是 updated、used、title；q 全文搜索标题、描述和正文。",
-    query: ["q", "type", "status", "sort"],
+    description:
+      "status 默认 live；sort 是 updated、used、title；q 搜索标题、描述和正文（最多 200 字，按空白分词，所有词都要命中），" +
+      "有 q 且不给 sort 时按相关程度排。删掉的记忆不在全文索引里，status 含 deleted 时逐条扫描。",
+    query: ["q", ...MEMORIES_QUERY],
     json: listOf(ref("MemoryListItem")),
   },
   "/dots/:id/memory-index": { summary: "Dot 看到的记忆索引（现在生成的，和系统提示词里的格式一样）", json: ref("MemoryIndexResponse") },
@@ -242,7 +246,8 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/memories/:id": { summary: "一条记忆的全文和使用次数", json: ref("MemoryDetail") },
   "/memory-writes": {
     summary: "记忆和用户档案的修改历史，新的在前",
-    query: ["scope", "memoryId", "before", "limit"],
+    description: "scope 和 memoryId 至少给一个。按 rev 从大到小分页：before 是上一页 nextCursor（上一页最后一条的 rev），limit 默认 50、最多 500。",
+    query: [...MEMORY_WRITES_QUERY, "before", "limit"],
     json: listOf(ref("MemoryWrite")),
   },
   "/memory-writes/:id": { summary: "一次写入和同一条记忆（或档案）的上一次写入，看差异用", json: ref("MemoryWriteDetail") },

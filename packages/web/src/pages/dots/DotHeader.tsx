@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 对话页顶部：状态、会话选择、暂停/恢复/重试/新开会话；横幅显示用量提醒和"上下文已满"（m1-spec 3.8）。
+// Dot 对话页顶部：状态、会话选择、暂停/恢复/重试/新开会话；横幅显示"上下文已满"（m1-spec 3.8）。
 // 里程碑 2：标出总 Dot；M1 留下的旧会话（toolsetVersion 低于当前版本）提示新开会话（m2-spec 3.6）。
+// 里程碑 3（m3-spec 7.8、7.9、7.12、9.2）：用量显示"上下文 N / 触发点 M"，"正在压缩：…"徽标，"现在压缩"按钮，
+// "新开会话"先确认；去掉"用量快满了"的横幅，context_full 横幅改成"重试压缩"和"新开会话"，自动压缩失败到上限的横幅。
 import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useNotifications } from "../../api/queries.ts";
+import { useDotCompactions, useDots, useNotifications, useSettings } from "../../api/queries.ts";
 import { ErrorBox, StatusBadge } from "../../components/ui.tsx";
-import { formatTime, formatTokens } from "../../lib/format.ts";
+import { formatTime } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { isOldToolset, lacksMemoryTools } from "../../lib/status.ts";
 import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
+import { confirmCompact } from "../../lib/compactConfirm.ts";
+import {
+  NEW_SESSION_CONFIRM,
+  activeCompaction,
+  autoFailLimitText,
+  compactingBadgeText,
+  contextFullText,
+  lastFailedCompaction,
+  usageText,
+} from "./compaction.ts";
 
 function sessionLabel(s: DotSession, currentId: string | null): string {
   if (s.id === currentId) return `当前会话 · ${formatTime(s.startedAt)} 开始`;
@@ -26,15 +38,27 @@ function useDotActions(dot: Dot) {
       invalidate: () => [...inv(), qk.dotSessions(dot.id)],
       onSuccess: () => navigate(links.dot(dot.id)),
     }),
+    compact: useCommand(() => commands.dotCompact(dot.id), { invalidate: () => [...inv(), qk.dotCompactions(dot.id)] }),
   };
+}
+
+/** "新开会话"先确认（m3-spec 7.12）：新会话里没有摘要。 */
+function confirmNewSession(go: () => void): void {
+  if (window.confirm(NEW_SESSION_CONFIRM)) go();
 }
 
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
   const a = useDotActions(dot);
-  const busy = a.pause.isPending || a.resume.isPending || a.retry.isPending || a.newSession.isPending;
+  const dots = useDots();
+  const compactions = useDotCompactions(dot.id);
+  const busy = a.pause.isPending || a.resume.isPending || a.retry.isPending || a.newSession.isPending || a.compact.isPending;
   const sorted = [...sessions].sort((x, y) => y.startedAt.localeCompare(x.startedAt));
   const current = sessions.find((s) => s.id === dot.currentSessionId);
-  const error = a.pause.error ?? a.resume.error ?? a.retry.error ?? a.newSession.error;
+  const error = a.pause.error ?? a.resume.error ?? a.retry.error ?? a.newSession.error ?? a.compact.error;
+  const trigger = dots.data?.items.find((d) => d.id === dot.id)?.compactionTrigger ?? null;
+  const usage = usageText(current?.lastContextTokens, trigger);
+  const active = activeCompaction(compactions.data?.items ?? []);
+  const compacting = dot.compacting || active !== null;
   return (
     <>
       <div className="column-head" style={{ flexWrap: "wrap" }}>
@@ -43,10 +67,13 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
         <StatusBadge status={dot.status} text={label(dotStatus, dot.status)} />
         {dot.status === "paused" && dot.pauseReason && <span className="muted small">{label(dotPauseReason, dot.pauseReason)}</span>}
         {dot.rotating && <span className="badge tone-active">正在换会话</span>}
-        {current?.lastContextTokens !== null && current?.lastContextTokens !== undefined && (
-          <span className="muted small" title="最近一次读到的上下文用量">
-            上下文 {formatTokens(current.lastContextTokens)}
-            {dot.model.contextWindow ? ` / ${formatTokens(dot.model.contextWindow)}` : ""}
+        {compacting && <span className="badge tone-active">{compactingBadgeText(active)}</span>}
+        {usage && (
+          <span
+            className="muted small"
+            title={`最近一次读到的上下文用量${current?.contextTokensEstimated ? "（平台估的）" : ""}；到触发点自动压缩（先存记忆，再写摘要、换会话）`}
+          >
+            {usage}
           </span>
         )}
         <span className="spacer" />
@@ -79,7 +106,22 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
             重试
           </button>
         )}
-        <button type="button" disabled={busy || dot.rotating} onClick={() => a.newSession.mutate()} title="结束当前会话，用当前配置开一个新会话（3.8）">
+        {dot.currentSessionId && dot.status !== "context_full" && (
+          <button
+            type="button"
+            disabled={busy || dot.rotating || compacting}
+            onClick={() => confirmCompact(() => a.compact.mutate())}
+            title="先存一次记忆，再写摘要、换成新会话（m3-spec 7.12）。Dot 正在跑的这一轮会先做完"
+          >
+            现在压缩
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy || dot.rotating || compacting}
+          onClick={() => confirmNewSession(() => a.newSession.mutate())}
+          title="不要摘要、从头开始：新会话里只有记忆、用户档案和状态板（m3-spec 7.12）"
+        >
           新开会话
         </button>
       </div>
@@ -99,16 +141,26 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
 
 export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | null }) {
   const unread = useNotifications("unread");
-  const warning = unread.data?.items.find((n) => n.kind === "usage_warning" && n.dotId === dot.id);
+  const compactions = useDotCompactions(dot.id);
+  const settings = useSettings();
   const newSession = useCommand(() => commands.dotNewSession(dot.id), { invalidate: () => [qk.dot(dot.id), qk.dotSessions(dot.id)] });
-  const read = useCommand((id: string) => commands.notificationRead(id), { invalidate: () => [qk.notifications({ status: "unread" })] });
+  const compact = useCommand(() => commands.dotCompact(dot.id), { invalidate: () => [qk.dot(dot.id), qk.dots(), qk.dotCompactions(dot.id)] });
   const contextFull = dot.status === "context_full";
-  const showUsage = !contextFull && (dot.usageWarned || !!warning);
+  const list = compactions.data?.items ?? [];
+  // 自动压缩失败到上限（m3-spec 7.8）：正在压缩、上下文已满时不显示（那时另有徽标、横幅）
+  const failLimit =
+    !contextFull && !dot.compacting && current?.status === "active"
+      ? autoFailLimitText(current, settings.data?.compaction.autoFailuresMax ?? 3, list)
+      : null;
   // M1 留下的会话没有新工具（m2-spec 3.6 第 3 条）：总 Dot 不给它下单、发消息，接管 Agent 也不行。
   const oldToolset = !!current && current.status === "active" && isOldToolset(current.toolsetVersion);
   // 会话还没有记忆工具（m3-spec 5.1）：不挡事，只提示一行。
   const noMemoryTools = !oldToolset && !!current && current.status === "active" && lacksMemoryTools(current.toolsetVersion);
-  if (!contextFull && !showUsage && !oldToolset && !noMemoryTools) return null;
+  if (!contextFull && !failLimit && !oldToolset && !noMemoryTools) return null;
+  const busy = newSession.isPending || compact.isPending || dot.rotating || dot.compacting;
+  // context_full 的文字（m3-spec 7.9）：通知里有按估算写好的那句就照用，没有时按最近一次失败的压缩写
+  const fullNotice = contextFull ? (unread.data?.items.find((n) => n.kind === "context_full" && n.dotId === dot.id) ?? null) : null;
+  const lastFailed = lastFailedCompaction(list);
   return (
     <>
       {noMemoryTools && (
@@ -122,7 +174,7 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
             <strong>这是里程碑 1 留下的会话。</strong>工具有更新，新开会话后才能用新工具。
             新开会话之前，总 Dot 不能给它下单、发消息{dot.role === "specialist" ? "，也不能把你的 Agent 交给它接管" : ""}。
           </span>
-          <button type="button" className="primary" disabled={newSession.isPending || dot.rotating} onClick={() => newSession.mutate()}>
+          <button type="button" className="primary" disabled={busy} onClick={() => confirmNewSession(() => newSession.mutate())}>
             新开会话
           </button>
         </div>
@@ -130,32 +182,28 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
       {contextFull && (
         <div className="banner tone-bad">
           <span className="grow">
-            <strong>上下文已满。</strong>这个会话已经接近模型的上限，新的投递会先存着，不送进去。请新开会话继续（旧会话保留，只读可查）。
+            <strong>上下文已满。</strong>
+            {contextFullText(dot.name, fullNotice, lastFailed)}新的投递会先存着，不送进去。
           </span>
-          <button type="button" className="primary" disabled={newSession.isPending || dot.rotating} onClick={() => newSession.mutate()}>
+          <button type="button" className="primary" disabled={busy} onClick={() => confirmCompact(() => compact.mutate())}>
+            重试压缩
+          </button>
+          <button type="button" disabled={busy} onClick={() => confirmNewSession(() => newSession.mutate())}>
             新开会话
           </button>
         </div>
       )}
-      {showUsage && (
+      {failLimit && (
         <div className="banner tone-warn">
-          <span className="grow">
-            <strong>用量提醒：</strong>
-            {warning?.body || "这个会话的上下文已经到了提醒点。里程碑 1 还没有压缩，建议找个空档新开会话。"}
-          </span>
-          {warning && (
-            <button type="button" className="small" disabled={read.isPending} onClick={() => read.mutate(warning.id)}>
-              知道了
-            </button>
-          )}
-          <button type="button" disabled={newSession.isPending || dot.rotating} onClick={() => newSession.mutate()}>
-            新开会话
+          <span className="grow">{failLimit}</span>
+          <button type="button" disabled={busy} onClick={() => confirmCompact(() => compact.mutate())}>
+            现在压缩
           </button>
         </div>
       )}
-      {(newSession.error || read.error) && (
+      {(newSession.error || compact.error) && (
         <div style={{ padding: "6px 12px" }}>
-          <ErrorBox error={newSession.error ?? read.error} />
+          <ErrorBox error={newSession.error ?? compact.error} />
         </div>
       )}
     </>

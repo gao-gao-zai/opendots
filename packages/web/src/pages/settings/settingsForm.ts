@@ -42,15 +42,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
     ],
   },
   {
-    title: "用量提醒",
-    hint: "取绝对上限和实际上限的比例中较小的那个作为提醒点；到实际上限的停止比例时，Dot 进入\"上下文已满\"。",
-    fields: [
-      { path: "usage.warnAbsoluteTokens", label: "提醒的绝对上限（token）", kind: "int", min: 1 },
-      { path: "usage.warnFraction", label: "提醒比例", hint: "0.8 即八成", kind: "number", min: 0, max: 1, step: 0.01 },
-      { path: "usage.hardFraction", label: "停止比例", hint: "0.95 即九成五", kind: "number", min: 0, max: 1, step: 0.01 },
-    ],
-  },
-  {
     title: "看门狗",
     hint: "时间单位是分钟（检查间隔是秒）。",
     fields: [
@@ -156,7 +147,6 @@ export function pickPatch(original: Settings, edited: Settings, keys: readonly (
 export const GENERAL_KEYS: readonly (keyof Settings)[] = [
   "maxConcurrentAgents",
   "runaway",
-  "usage",
   "watchdog",
   "workspace",
   "executor",
@@ -282,3 +272,50 @@ export function patrolDefaultConflicts(
   }
   return out;
 }
+
+// ---------- 里程碑 3：记忆和压缩（m3-spec 8.6、7.1、9.2） ----------
+
+/** "记忆和压缩"分区管的顶层段：usage 从"常规"挪到这里（键名不变，标签改成"压缩触发点"、"硬上限"）。 */
+export const MEMORY_KEYS: readonly (keyof Settings)[] = ["usage", "compaction", "memory"];
+
+/** 设置结构的上限（contracts 的 settings.ts：entryMaxChars、profileMaxChars 最多 20000）。 */
+const MEMORY_TEXT_MAX = 20_000;
+
+export const MEMORY_GROUPS: SettingGroup[] = [
+  {
+    title: "压缩触发点",
+    hint:
+      "上下文到 min(绝对值, 窗口 × 比例) 时，先让 Dot 存一次记忆，再写摘要、换成新会话（自动压缩）。模型没有窗口信息时就按绝对值。" +
+      "请求前估算超过 窗口 × 硬上限 时走紧急压缩（不存记忆，直接写摘要）。默认 15 万、0.8、0.95。",
+    fields: [
+      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", min: 1 },
+      { path: "usage.warnFraction", label: "压缩触发点（占窗口的比例）", hint: "默认 0.8，即八成", kind: "number", min: 0, max: 1, step: 0.01 },
+      { path: "usage.hardFraction", label: "硬上限（占窗口的比例）", hint: "默认 0.95；超过就紧急压缩", kind: "number", min: 0, max: 1, step: 0.01 },
+    ],
+  },
+  {
+    title: "压缩",
+    hint: "改了不影响正在用的会话，下次压缩时生效。",
+    fields: [
+      { path: "compaction.keepRecentTokens", label: "保留的原文（token）", hint: "新会话里保留最近这么多原文，默认 20000；0 表示全部换成摘要", kind: "int", min: 0 },
+      { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16384", kind: "int", min: 1 },
+      { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30000", kind: "int", min: 1 },
+      { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6000；0 表示不带", kind: "int", min: 0 },
+      { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", min: 1 },
+      { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", min: 1 },
+      { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", min: 1 },
+      { path: "compaction.maxPerHour", label: "每个 Dot 每小时最多压缩几次", hint: "默认 6；自动和紧急的加起来算，手动的不算。到了以后不再自动压缩", kind: "int", min: 1 },
+    ],
+  },
+  {
+    title: "记忆",
+    hint: "索引是每个 Dot 系统提示词里的那份目录（标题和描述）。条数、字数上限对之后的写入立即生效，已有的超长记忆不动，下次改时要改短。",
+    fields: [
+      { path: "memory.indexMaxLines", label: "索引最多（行）", hint: "默认 200", kind: "int", min: 1 },
+      { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25600", kind: "int", min: 1 },
+      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", min: 1, max: MEMORY_TEXT_MAX },
+      { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", min: 1 },
+      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", min: 1, max: MEMORY_TEXT_MAX },
+    ],
+  },
+];

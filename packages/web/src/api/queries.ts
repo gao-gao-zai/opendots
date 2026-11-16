@@ -9,6 +9,8 @@ import type {
   CommandConfig,
   Delivery,
   Dot,
+  DotCompaction,
+  DotCompactionListItem,
   DotHierarchy,
   DotListItem,
   DotMail,
@@ -19,6 +21,12 @@ import type {
   InfoPageSummary,
   InfoTask,
   Item,
+  MemoryDetail,
+  MemoryIndexResponse,
+  MemoryListItem,
+  MemoryRepo,
+  MemoryWrite,
+  MemoryWriteDetail,
   Merge,
   Notification,
   Project,
@@ -28,12 +36,13 @@ import type {
   SystemInfo,
   WorkOrder,
   WorkOrderDetail,
+  UserProfile,
   Workspace,
 } from "@opendots/contracts";
 import { ApiRequestError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import { qk } from "./keys.ts";
-import type { AgentListFilter, ListPage, WorkOrderListFilter } from "./keys.ts";
+import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter } from "./keys.ts";
 import { useServices } from "./services.ts";
 
 export type WorkspaceRow = Workspace & { diskUsageBytes?: number | null };
@@ -317,4 +326,90 @@ export function useInfoPage(infoTaskId: string, n: number, enabled: boolean) {
 /** 把分页结果摊平。 */
 export function flattenPages<T>(data: { pages: ListPage<T>[] } | undefined): T[] {
   return data ? data.pages.flatMap((p) => p.items) : [];
+}
+
+// ---- 里程碑 3：记忆、用户档案、压缩（m3-spec 9.1、9.2） ----
+
+/** 一个 Dot 的记忆列表（不带正文，带使用次数）。 */
+export function useMemories(dotId: string | null, filter: MemoryListFilter = {}, enabled = true) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.memories(dotId ?? "", filter),
+    queryFn: () => api.get<ListPage<MemoryListItem>>(`/dots/${enc(dotId ?? "")}/memories`, filter),
+    enabled: !!dotId && enabled,
+  });
+}
+
+export function useMemory(memoryId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.memory(memoryId ?? ""),
+    queryFn: () => api.get<MemoryDetail>(`/memories/${enc(memoryId ?? "")}`),
+    enabled: !!memoryId,
+  });
+}
+
+/** "Dot 看到的索引"：展开时才拉。 */
+export function useMemoryIndex(dotId: string, enabled: boolean) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.memoryIndex(dotId),
+    queryFn: () => api.get<MemoryIndexResponse>(`/dots/${enc(dotId)}/memory-index`),
+    enabled,
+  });
+}
+
+/** 写入历史，新的在前；不自动读到底，页面上"再往前"按钮翻页。 */
+export function useMemoryWrites(filter: { scope?: string; memoryId?: string }, enabled = true) {
+  const { api } = useServices();
+  return useInfiniteQuery({
+    queryKey: qk.memoryWrites(filter),
+    queryFn: ({ pageParam }) => api.get<ListPage<MemoryWrite>>("/memory-writes", { ...filter, before: pageParam, limit: 50 }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled,
+  });
+}
+
+/** 一次写入和上一次（展开看差异时才拉；写入只增不改）。 */
+export function useMemoryWrite(writeId: string, enabled: boolean) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.memoryWrite(writeId),
+    queryFn: () => api.get<MemoryWriteDetail>(`/memory-writes/${enc(writeId)}`),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+export function useMemoryRepos() {
+  const { api } = useServices();
+  return useQuery({ queryKey: qk.memoryRepos(), queryFn: () => api.get<ListPage<MemoryRepo>>("/memory-repos") });
+}
+
+export function useUserProfile() {
+  const { api } = useServices();
+  return useQuery({ queryKey: qk.userProfile(), queryFn: () => api.get<UserProfile>("/user-profile") });
+}
+
+/** 一个 Dot 的压缩记录（新的在前，不带摘要）。 */
+export function useDotCompactions(dotId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.dotCompactions(dotId ?? ""),
+    queryFn: () => api.get<ListPage<DotCompactionListItem>>(`/dots/${enc(dotId ?? "")}/compactions`),
+    enabled: !!dotId,
+    // SSE 推来的新记录追加在缓存列表末尾：按开始时间重新排成新的在前（和服务端一致）
+    select: (d) => ({ ...d, items: [...d.items].sort((a, b) => b.startedAt.localeCompare(a.startedAt)) }),
+  });
+}
+
+/** 一次压缩（带摘要全文），展开时才拉。 */
+export function useDotCompaction(compactionId: string | null, enabled = true) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.dotCompaction(compactionId ?? ""),
+    queryFn: () => api.get<DotCompaction>(`/dot-compactions/${enc(compactionId ?? "")}`),
+    enabled: !!compactionId && enabled,
+  });
 }

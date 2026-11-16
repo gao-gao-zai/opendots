@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 极简的 hash 路由：#/dots/<id>、#/agents/<id>?dot=…、#/inbox、#/settings/<section>，
-// 以及里程碑 2 的 #/hierarchy、#/work-orders/<id>、#/info/<id>（m2-spec 8.2）。
+// 以及里程碑 2 的 #/hierarchy、#/work-orders/<id>、#/info/<id>（m2-spec 8.2），
+// 里程碑 3 的 #/memory、#/memory/<dotId>[/<记忆编号>|/new][?tab=history]、#/memory/profile[?tab=history]（m3-spec 9.2）。
 import { useMemo, useSyncExternalStore } from "react";
 
-export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "purge"] as const;
+export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export interface AgentFilter {
@@ -49,7 +50,17 @@ export type Route =
   | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter }
   | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
+  | { page: "memory"; target: MemoryTarget }
   | { page: "settings"; section: SettingsSection; itemId: string | null };
+
+/**
+ * 记忆页选中的东西（m3-spec 9.2）：什么都没选；用户档案；一个 Dot 的记忆（memoryId 是选中的那条，
+ * "new" 是新建）。history：看历史标签页（档案的历史；Dot 选了一条记忆时是那一条的历史，没选时是整个仓库的）。
+ */
+export type MemoryTarget =
+  | { kind: "none" }
+  | { kind: "profile"; history: boolean }
+  | { kind: "dot"; dotId: string; memoryId: string | null; creating: boolean; history: boolean };
 
 const DEFAULT_ROUTE: Route = { page: "dots", dotId: null, sessionId: null, creating: false };
 
@@ -116,6 +127,15 @@ export function parseHash(hash: string): Route {
     }
     case "inbox":
       return { page: "inbox" };
+    case "memory": {
+      const history = q.get("tab") === "history";
+      if (parts[1] === "profile") return { page: "memory", target: { kind: "profile", history } };
+      const dotId = dec(parts[1]);
+      if (!dotId) return { page: "memory", target: { kind: "none" } };
+      const creating = parts[2] === "new";
+      const memoryId = creating ? null : dec(parts[2]);
+      return { page: "memory", target: { kind: "dot", dotId, memoryId, creating, history: history && !creating } };
+    }
     case "settings": {
       const s = parts[1] as SettingsSection | undefined;
       const section = s && (SETTINGS_SECTIONS as readonly string[]).includes(s) ? s : "general";
@@ -172,6 +192,14 @@ export function hrefFor(route: Route): string {
     }
     case "inbox":
       return "#/inbox";
+    case "memory": {
+      const m = route.target;
+      if (m.kind === "none") return "#/memory";
+      const tab = m.history ? "?tab=history" : "";
+      if (m.kind === "profile") return `#/memory/profile${tab}`;
+      if (m.creating) return `#/memory/${enc(m.dotId)}/new`;
+      return `${m.memoryId ? `#/memory/${enc(m.dotId)}/${enc(m.memoryId)}` : `#/memory/${enc(m.dotId)}`}${tab}`;
+    }
     case "settings":
       return route.itemId ? `#/settings/${route.section}/${enc(route.itemId)}` : `#/settings/${route.section}`;
   }
@@ -192,6 +220,12 @@ export const links = {
   infoTasks: (filter: InfoFilter = {}) => hrefFor({ page: "info", infoTaskId: null, filter }),
   infoTask: (infoTaskId: string) => hrefFor({ page: "info", infoTaskId, filter: {} }),
   inbox: () => "#/inbox",
+  memory: () => "#/memory",
+  /** 一个 Dot 的记忆；给了 memoryId 就选中那一条。 */
+  memoryOf: (dotId: string, memoryId?: string | null, history = false) =>
+    hrefFor({ page: "memory", target: { kind: "dot", dotId, memoryId: memoryId ?? null, creating: false, history } }),
+  newMemory: (dotId: string) => hrefFor({ page: "memory", target: { kind: "dot", dotId, memoryId: null, creating: true, history: false } }),
+  profile: (history = false) => hrefFor({ page: "memory", target: { kind: "profile", history } }),
   settings: (section: SettingsSection, itemId?: string | null) =>
     hrefFor({ page: "settings", section, itemId: itemId ?? null }),
 };

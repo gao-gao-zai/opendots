@@ -77,6 +77,18 @@ export const commands = {
   purgeLeak: (values: string[], secretNames: string[]) =>
     post("/maintenance/purge-leak", { values, secretNames } satisfies Omit<InputOf<"secret.purge_leak">, "report">),
   windowsSandboxSetup: () => post("/system/codex/windows-sandbox/setup"),
+  // ---- 里程碑 3（m3-spec 3.6、5.3、7.12）：by、trigger 这些由服务端固定，这里不传 ----
+  memoryCreate: (dotId: string, b: Omit<InputOf<"memory.create">, "dotId" | "by">) => post(`/dots/${e(dotId)}/memories`, b),
+  memoryUpdate: (memoryId: string, b: Omit<InputOf<"memory.update">, "memoryId" | "by">): CommandSpec => ({
+    method: "PATCH",
+    path: `/memories/${e(memoryId)}`,
+    body: b,
+  }),
+  memoryDelete: (memoryId: string, b: Omit<InputOf<"memory.delete">, "memoryId" | "by">) => post(`/memories/${e(memoryId)}/delete`, b),
+  memoryRevert: (writeId: string, b: Omit<InputOf<"memory.revert">, "writeId">) => post(`/memory-writes/${e(writeId)}/revert`, b),
+  userProfileUpdate: (b: Omit<InputOf<"user_profile.update">, "by">): CommandSpec => ({ method: "PATCH", path: "/user-profile", body: b }),
+  /** "现在压缩"、"重试压缩"（m3-spec 7.12、7.9）。 */
+  dotCompact: (dotId: string) => post(`/dots/${e(dotId)}/compact`),
 };
 
 export interface UseCommandOptions<V> {

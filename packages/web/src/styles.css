@@ -257,6 +257,28 @@ h4 {
 .split.agents {
   grid-template-columns: 300px minmax(0, 1fr);
 }
+/* 记忆页（m3-spec 9.2）：Dot 列表、记忆列表、详情；选档案或者没选时右边两栏合成一栏（.wide）。 */
+.split.memory {
+  grid-template-columns: 220px 300px minmax(0, 1fr);
+}
+.split.memory > .wide {
+  grid-column: 2 / 4;
+}
+/* 页面里贴边的横幅（抵掉 .page 的内边距）；.top 放在页面最上面。 */
+.page > .page-banner {
+  margin: 0 -20px 12px;
+}
+.page > .page-banner.top {
+  margin-top: -16px;
+}
+/* 前后对比：加上的、删掉的行。 */
+.diff-add {
+  background: color-mix(in srgb, var(--tone-ok) 14%, transparent);
+}
+.diff-del {
+  background: color-mix(in srgb, var(--tone-bad) 12%, transparent);
+  text-decoration: line-through;
+}
 
 .column {
   min-height: 0;
@@ -1123,6 +1145,9 @@ td.ext-cell {
   }
   .split.agents {
     grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .split.memory {
+    grid-template-columns: 180px 240px minmax(0, 1fr);
   }
   .inbox {
     grid-template-columns: 1fr;
