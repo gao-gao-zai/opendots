@@ -312,7 +312,8 @@ export const dotHandlers: H = {
       ordinal: p.ordinal,
       messageId: d.newId("dotMessage"),
       role: p.role,
-      excluded: false,
+      // 影子 Agent 的消息一条命令里就标好（m3-spec 7.5）。
+      excluded: p.excluded === true,
       createdAt: d.now,
       message: p.message,
       board: p.board ?? null,

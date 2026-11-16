@@ -54,6 +54,9 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
     expect(kindOf(join(i.codexHome, "auth.json"))).toBe("file");
     expect(kindOf(join(i.home, ".ssh"))).toBe("dir");
     expect(kindOf(i.paths.outputsDir)).toBe("dir");
+    // 记忆和用户档案的 git 仓库（m3-spec 3.2）：整个目录拒绝读取，Agent 读不到 Dot 的记忆和你的档案。
+    expect(entries).toContainEqual({ path: join(i.paths.dataDir, "memory"), kind: "dir" });
+    expect(kindOf(i.paths.memoryDir)).toBe("dir");
   });
 
   it("要先建的文件：不含主密钥（新旧位置都不建）和目录；.json 写 {}，Codex 的 auth.json 留空", () => {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 3 第 0 步（m3-spec 第 11 节）：信封的 user_profile 特例、ITEM_KINDS 登记、新字段的默认值、占位命令。
-import { DeliveryKind } from "@opendots/contracts";
+import { DEFAULT_SETTINGS, DeliveryKind, type Memory, type Settings } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
-import { ITEM_KINDS, renderItem, upcastEntity } from "../src/index.ts";
+import { buildMemoryIndex, formatMemoryLine, ITEM_KINDS, renderItem, upcastEntity } from "../src/index.ts";
 import { Draft } from "../src/draft.ts";
 import { oldSessionProblem } from "../src/handlers/dotmail-deliver.ts";
 import { setup } from "./regress/helpers.ts";
@@ -110,5 +110,87 @@ describe("C9：工具集升到第 3 版后，第 2 版的会话照常能接活�
     expect(at(1)).toContain("还在旧会话");
     expect(at(2)).toBeNull();
     expect(at(3)).toBeNull();
+  });
+});
+
+describe("dot.message.append 的 excluded（m3-spec 7.5、8.2）：一条命令里就标好，不丢", () => {
+  it("带 excluded=true 的存成排除的，不带的照旧", () => {
+    const { s, dotId } = setup();
+    const sid = s.get("dots", dotId).currentSessionId!;
+    const last = s.state.find("dotMessages", { sessionId: sid }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+    const first = last ? last.ordinal + 1 : 0;
+    s.run("runtime", { type: "dot.message.append", payload: { dotId, sessionId: sid, ordinal: first, role: "user", message: { role: "user", content: "请总结" }, excluded: true } });
+    s.run("runtime", { type: "dot.message.append", payload: { dotId, sessionId: sid, ordinal: first + 1, role: "assistant", message: { role: "assistant", content: "好" } } });
+    expect(s.state.get("dotMessages", `${sid}:${first}`)?.excluded).toBe(true);
+    expect(s.state.get("dotMessages", `${sid}:${first + 1}`)?.excluded).toBe(false);
+  });
+});
+
+describe("buildMemoryIndex 的截断（m3-spec 4.4）：一次算出能列几条，和逐条去掉的结果一样", () => {
+  const mem = (i: number, title: string, description: string): Memory => {
+    const at = new Date(Date.UTC(2026, 10, 1) + i * 60_000).toISOString();
+    return {
+      id: `mem_${String(i).padStart(4, "0")}`,
+      dotId: "dot_x",
+      type: "fact",
+      title,
+      description,
+      body: "正文",
+      origin: i % 3 === 0 ? "external" : "self",
+      originRef: null,
+      rev: 1,
+      status: "live",
+      createdAt: at,
+      updatedAt: at,
+      createdBy: "dot",
+      updatedBy: "dot",
+      lastWriteId: `mwr_${i}`,
+    };
+  };
+  /** UTF-8 字节数（core 的测试没有 Node 和 DOM 的类型，手算）。 */
+  const bytesOf = (t: string) => [...t].reduce((n, ch) => n + (ch.codePointAt(0)! < 0x80 ? 1 : ch.codePointAt(0)! < 0x800 ? 2 : ch.codePointAt(0)! < 0x10000 ? 3 : 4), 0);
+  /** 照 4.4 的字面写法：从末尾一条条去掉，直到行数和字节都不超。 */
+  const reference = (lines: string[], maxLines: number, maxBytes: number): string => {
+    for (let n = lines.length; n > 0; n--) {
+      const out = n < lines.length ? [...lines.slice(0, n), `还有 ${lines.length - n} 条没有列出，用 memory_search 查找`] : lines;
+      if (out.length <= maxLines && bytesOf(out.join("\n")) <= maxBytes) return out.join("\n");
+    }
+    return `还有 ${lines.length} 条没有列出，用 memory_search 查找`;
+  };
+  const build = (memories: Memory[], maxLines: number, maxBytes: number) => {
+    const { s } = setup();
+    const d = new Draft(s.state, { now: s.now, newId: (k) => s.newId(k) });
+    for (const m of memories) d.put("memories", m);
+    const settings: Settings = { ...DEFAULT_SETTINGS, memory: { ...DEFAULT_SETTINGS.memory, indexMaxLines: maxLines, indexMaxBytes: maxBytes } };
+    return buildMemoryIndex(d, "dot_x", settings);
+  };
+
+  it("各种行数、字节上限下和逐条去掉的写法逐字一样", () => {
+    const memories = Array.from({ length: 40 }, (_, i) => mem(i, `标题${i}`.repeat(1 + (i % 4)), `描述 ${i} 有中文也有 English`.repeat(1 + (i % 3))));
+    // 新建时间倒序：最新的在最前。
+    const lines = [...memories].reverse().map(formatMemoryLine);
+    for (const maxLines of [1, 2, 5, 39, 40, 41, 200]) {
+      for (const maxBytes of [10, 100, 500, 1000, 3000, 25_600]) {
+        const idx = build(memories, maxLines, maxBytes);
+        const want = reference(lines, maxLines, maxBytes);
+        expect(idx.text).toBe(want);
+        expect(idx.bytes).toBe(bytesOf(want));
+        expect(idx.lines).toBe(want.split("\n").length);
+        expect(idx.truncated).toBe(idx.shown < 40);
+      }
+    }
+  });
+
+  it("500 条、标题和描述都到上限：很快算完，结果不超上限", () => {
+    const memories = Array.from({ length: 500 }, (_, i) => mem(i, "长".repeat(80), "述".repeat(200)));
+    const t0 = Date.now();
+    const idx = build(memories, DEFAULT_SETTINGS.memory.indexMaxLines, DEFAULT_SETTINGS.memory.indexMaxBytes);
+    const ms = Date.now() - t0;
+    expect(idx.bytes).toBeLessThanOrEqual(DEFAULT_SETTINGS.memory.indexMaxBytes);
+    expect(idx.lines).toBeLessThanOrEqual(DEFAULT_SETTINGS.memory.indexMaxLines);
+    expect(idx.shown).toBeGreaterThan(0);
+    expect(idx.text.endsWith(`还有 ${500 - idx.shown} 条没有列出，用 memory_search 查找`)).toBe(true);
+    // 原来逐条去掉的写法这里要几百毫秒；宽松地卡一下，避免机器忙时误报。
+    expect(ms).toBeLessThan(150);
   });
 });

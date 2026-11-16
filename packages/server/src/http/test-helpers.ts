@@ -9,8 +9,8 @@ import type {
   CommandSink,
   EventFeed,
   OutputChunk,
-  MemorySearchHit,
   MemorySearchOptions,
+  MemorySearchResult,
   OutputFeed,
   ReadStore,
   Receipt,
@@ -82,8 +82,8 @@ export class FakeReadStore extends MemoryState implements ReadStore {
   }
 
   /** 记忆搜索（m3-spec 4.2）：HTTP 测试用不到，第 0 步先返回空。 */
-  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchHit[] {
-    return [];
+  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
+    return { hits: [], method: "scan" };
   }
 
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {

@@ -58,8 +58,17 @@ export interface ReadStore extends StateView {
   /**
    * 在一个 Dot 自己的 live 记忆里全文搜索（m3-spec 4.2）：memory_search 工具和 HTTP 层用。不进 StateView，决策函数用不到。
    * SqliteStore 用 FTS5（词都 ≥ 3 个字时）或逐条扫描（B 块）；内存的实现一律逐条扫描（D 块）。两种结果的格式一样。
+   * 用了哪种办法由实现决定并在结果里说明（method），调用方（memory_search 的"按逐条扫描找的"）不再自己切词判断。
    */
-  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchHit[];
+  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult;
+}
+
+/** searchMemories 的结果（m3-spec 4.2）。 */
+export interface MemorySearchResult {
+  /** 命中的记忆，FTS5 按 bm25 排，逐条扫描按更新时间倒序；最多 limit 条。 */
+  hits: MemorySearchHit[];
+  /** fts：FTS5；scan：有不到三个字的词（或内存的实现），逐条扫描。 */
+  method: "fts" | "scan";
 }
 
 export interface MemorySearchOptions {
@@ -90,7 +99,7 @@ export interface Paths {
   logsDir: string;
   /** 私有临时目录（D-170）：agents/<Agent 编号>、runs/<运行编号>-<序号>。 */
   tmpDir: string;
-  /** 记忆和用户档案的 git 仓库（m3-spec 3.3）：memory/<Dot 编号>、memory/profile。 */
+  /** 记忆和用户档案的 git 仓库（m3-spec 3.2）：memory/dots/<Dot 编号>/、memory/profile/。 */
   memoryDir: string;
 }
 

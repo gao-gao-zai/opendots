@@ -73,14 +73,26 @@ export function buildMemoryIndex(view: StateView, dotId: string, settings: Setti
   });
   const { indexMaxLines, indexMaxBytes } = settings.memory;
   const lines = sorted.map(formatMemoryLine);
-  const render = (n: number): string[] => (n < lines.length ? [...lines.slice(0, n), tailLine(lines.length - n)] : lines);
-  let shown = lines.length;
-  while (shown > 0) {
-    const out = render(shown);
-    if (out.length <= indexMaxLines && utf8Bytes(out.join("\n")) <= indexMaxBytes) break;
-    shown -= 1;
-  }
-  const out = render(shown);
+  const shown = fitCount(lines.map(utf8Bytes), indexMaxLines, indexMaxBytes);
+  const out = shown < lines.length ? [...lines.slice(0, shown), tailLine(lines.length - shown)] : lines;
   const text = out.join("\n");
   return { text, lines: out.length, bytes: utf8Bytes(text), total: all.length, shown, truncated: shown < lines.length };
+}
+
+/**
+ * 能列出的最多条数：前 n 行加上（n 不到全部时）末尾那行"还有 N 条"，行数不超过 maxLines、按 "\n" 连起来的字节数不超过 maxBytes。
+ * 每行的字节数只算一次，前缀和从多往少找，O(n)（500 条时不会卡住事件循环）。一条都放不下时为 0，只剩末尾那行。
+ */
+function fitCount(lineBytes: readonly number[], maxLines: number, maxBytes: number): number {
+  const total = lineBytes.length;
+  // prefix[n] = 前 n 行的字节数加上它们之间的 n-1 个换行。
+  const prefix: number[] = [0];
+  for (let i = 0; i < total; i++) prefix.push(prefix[i]! + lineBytes[i]! + (i > 0 ? 1 : 0));
+  for (let n = total; n > 0; n--) {
+    const rest = total - n;
+    const lineCount = n + (rest > 0 ? 1 : 0);
+    const bytes = prefix[n]! + (rest > 0 ? 1 + utf8Bytes(tailLine(rest)) : 0);
+    if (lineCount <= maxLines && bytes <= maxBytes) return n;
+  }
+  return 0;
 }

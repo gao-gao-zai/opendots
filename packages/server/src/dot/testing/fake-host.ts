@@ -53,7 +53,7 @@ import {
   type SumField,
   type Where,
 } from "@opendots/core";
-import type { Clock, CommandSink, EventFeed, IdGen, MemorySearchHit, MemorySearchOptions, ReadStore, Receipt } from "../../types.ts";
+import type { Clock, CommandSink, EventFeed, IdGen, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../../types.ts";
 
 class Rejection extends Error {
   readonly code: string;
@@ -431,8 +431,8 @@ class FakeStore implements ReadStore {
       .slice(0, limit);
   }
   /** 记忆搜索（m3-spec 4.2）。TODO(D 块)：逐条扫描；第 0 步只为满足 ReadStore 接口先返回空。 */
-  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchHit[] {
-    return [];
+  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
+    return { hits: [], method: "scan" };
   }
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {
     return this.find("dotMessages", { sessionId }, { orderBy: "ordinal" })
@@ -889,7 +889,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       ordinal: p.ordinal,
       messageId: d.newId("dotMessage"),
       role: p.role,
-      excluded: false,
+      excluded: p.excluded === true,
       createdAt: d.now,
       // 和 SQLite 一样存成 JSON：之后读出的是新对象。
       message: JSON.parse(JSON.stringify(p.message)),
