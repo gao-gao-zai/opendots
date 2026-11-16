@@ -119,8 +119,9 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [
         ...entityOps("infoTasks", qk.infoTask(t.id), t),
         ...detailChild(t.workOrderId, "infoTasks", t),
-        // 工具调用记录不发事件；任务每次更新（每次模型请求后的用量）时重新拉。
+        // 工具调用记录、存下的网页列表不发事件；任务每次更新（每次模型请求后的用量）时重新拉。
         { op: "invalidate", key: qk.infoLog(t.id) },
+        { op: "invalidate", key: qk.infoPages(t.id) },
       ];
     }
     case "settings.updated":

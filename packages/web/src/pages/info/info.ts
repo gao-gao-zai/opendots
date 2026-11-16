@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 信息搜集页（m2-spec 4.1、8.2）的纯函数：发出去的内容按种类列出、用时、花费、来源编号的对应。
-import type { InfoLogEntry, InfoResult, InfoTask } from "@opendots/contracts";
+import type { InfoLogEntry, InfoPageSummary, InfoResult, InfoTask } from "@opendots/contracts";
 import { INFO_TASK_DONE } from "../../lib/status.ts";
 
 export type OutboundKind = "query" | "url" | "mcp" | "other";
@@ -341,8 +341,23 @@ export function findingSources(result: InfoResult, refs: readonly number[]): { n
   return refs.map((n) => ({ n, source: result.sources.find((s) => s.n === n) ?? null }));
 }
 
-/** 抓到的网页的编号：1..pagesFetched（pages/<n>.md）。 */
-export function fetchedPageNumbers(t: Pick<InfoTask, "usage">): number[] {
-  const n = t.usage?.pagesFetched ?? 0;
-  return Array.from({ length: Math.max(0, n) }, (_, i) => i + 1);
+/**
+ * 抓到的网页：按服务端列出的实际存下的网页（GET /info-tasks/:id/pages），按编号从小到大、同一编号只列一次。
+ * 不按 1..pagesFetched 推算：抓取失败（HTTP 错误、连不上、内容类型不支持、转换失败）也计入 pagesFetched、
+ * 占掉一个编号，但没有存网页，按编号去读是 404。
+ */
+export function fetchedPages(list: readonly InfoPageSummary[] | undefined): InfoPageSummary[] {
+  const byN = new Map<number, InfoPageSummary>();
+  for (const p of list ?? []) if (Number.isSafeInteger(p.n) && p.n >= 1 && !byN.has(p.n)) byN.set(p.n, p);
+  return [...byN.values()].sort((a, b) => a.n - b.n);
+}
+
+/**
+ * 计入抓取页数（pagesFetched，含抓取失败的）比存下的网页多时，说一句差在哪里；没差别时为 null。
+ * 还没结束的任务不说：页数在发请求之前就计上了，这一页可能还在抓、还没存。
+ */
+export function unsavedFetchText(t: Pick<InfoTask, "status" | "usage">, saved: number): string | null {
+  if (!INFO_TASK_DONE.includes(t.status)) return null;
+  const k = (t.usage?.pagesFetched ?? 0) - saved;
+  return k > 0 ? `另有 ${k} 次抓取没有存下网页（抓取失败也计入抓取的网页数）` : null;
 }

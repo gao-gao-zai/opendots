@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A 块：Dot 之间的消息（dot.mail.send，m2-spec 3.5）——拒绝、回复链、限频、转交报告、转义、总闸。
+import { DEFAULT_SETTINGS } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { renderBatch } from "../src/envelope.ts";
-import { MAX_MAIL_DEPTH } from "../src/handlers/dotmail.ts";
 import { accept, agentWithReport, createOrder, deliveriesOf, notificationsOf, setupA } from "./m2-a-helpers.ts";
 import type { CoreSim } from "./m2-a-helpers.ts";
 
@@ -53,7 +53,8 @@ describe("dot.mail.send", () => {
     expect(send(a.s, a.spec2, a.spec, { replyToMailId: first })).toMatchObject({ ok: false, code: "forbidden" });
     let prev = first;
     let [from, to] = [a.chief, a.spec];
-    for (let depth = 1; depth <= MAX_MAIL_DEPTH; depth++) {
+    expect(DEFAULT_SETTINGS.dots.mailMaxDepth).toBe(8);
+    for (let depth = 1; depth <= DEFAULT_SETTINGS.dots.mailMaxDepth; depth++) {
       const r = send(a.s, from, to, { replyToMailId: prev });
       expect(r.ok, `第 ${depth} 层`).toBe(true);
       prev = mailId(r);
@@ -63,6 +64,34 @@ describe("dot.mail.send", () => {
     const r = send(a.s, from, to, { replyToMailId: prev });
     expect(r).toMatchObject({ ok: false, code: "limit_exceeded" });
     expect((r as { message: string }).message).toContain("ask_user");
+  });
+
+  it("回复链的层数上限按 settings.dots.mailMaxDepth（D-181 网页上可调）：调小、调大都跟着变", () => {
+    const a = setupA();
+    // 来回回复，直到被拒；返回被拒之前最深的一层。
+    const chain = () => {
+      let prev = mailId(send(a.s, a.spec, a.chief));
+      let [from, to] = [a.chief, a.spec];
+      for (let depth = 1; depth <= 20; depth++) {
+        const r = send(a.s, from, to, { replyToMailId: prev });
+        if (!r.ok) {
+          expect(r).toMatchObject({ code: "limit_exceeded" });
+          expect((r as { message: string }).message).toContain("ask_user");
+          return depth - 1;
+        }
+        prev = mailId(r);
+        [from, to] = [to, from];
+      }
+      return 20;
+    };
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { mailMaxDepth: 2 } } } });
+    expect(chain()).toBe(2);
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { mailMaxDepth: 10 } } } });
+    expect(chain()).toBe(10);
+    // 超出取值范围的拒绝
+    for (const v of [0, 51, 2.5]) {
+      expect(a.s.try("user", { type: "settings.update", payload: { patch: { dots: { mailMaxDepth: v } } } })).toMatchObject({ ok: false, code: "bad_request" });
+    }
   });
 
   it("同一对 Dot 一小时最多 mailPerPairPerHour 条；反方向另算", () => {

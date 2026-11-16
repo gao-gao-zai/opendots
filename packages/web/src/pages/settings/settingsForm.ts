@@ -163,6 +163,9 @@ export const GENERAL_KEYS: readonly (keyof Settings)[] = [
 
 /** 巡检间隔的下限（contracts 的 PATROL_MIN_INTERVAL_MIN，m2-spec 5.2）。 */
 const PATROL_MIN = 5;
+/** 回复链层数、待处理建议数的取值范围（contracts 的 MAIL_MAX_DEPTH_RANGE、PENDING_PROPOSALS_MAX_RANGE，D-181）。 */
+const MAIL_MAX_DEPTH = { min: 1, max: 50 } as const;
+const PENDING_PROPOSALS_MAX = { min: 1, max: 20 } as const;
 
 export const PATROL_KEYS: readonly (keyof Settings)[] = ["patrol", "rules", "dots"];
 
@@ -193,6 +196,22 @@ export const PATROL_GROUPS: SettingGroup[] = [
       { path: "dots.mailPerPairPerHour", label: "每对 Dot 每个方向每小时的消息", kind: "int", min: 1 },
       { path: "dots.dotWakesPerHour", label: "总闸：每个 Dot 每小时被其他 Dot 唤醒", kind: "int", min: 1 },
       { path: "dots.workOrdersPerHour", label: "总 Dot 每小时下单", kind: "int", min: 1 },
+      {
+        path: "dots.mailMaxDepth",
+        label: "Dot 之间的回复链最多（层）",
+        hint: "回复一封消息算一层，再往下回就被拒，Dot 得先问你",
+        kind: "int",
+        min: MAIL_MAX_DEPTH.min,
+        max: MAIL_MAX_DEPTH.max,
+      },
+      {
+        path: "dots.pendingProposalsMax",
+        label: "总 Dot 待处理的建新 Dot 建议最多（条）",
+        hint: "你还没处理的建议到这么多条时，总 Dot 不能再提",
+        kind: "int",
+        min: PENDING_PROPOSALS_MAX.min,
+        max: PENDING_PROPOSALS_MAX.max,
+      },
     ],
   },
   {

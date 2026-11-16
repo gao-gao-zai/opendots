@@ -72,6 +72,11 @@ export interface HttpAppDeps {
   port: number;
   /** 读数据目录下的大块内容（命令完整输出、汇报全文、检查输出，D-145、4.7）。 */
   readTextFile: (path: string) => Promise<string>;
+  /**
+   * 列出目录里的名字（不递归）。目前只给 `/info-tasks/:id/pages` 列存下的网页用，目录不存在时抛 code=ENOENT 的错误。
+   * 不给时列不出网页：返回空列表。
+   */
+  listDir?: (dir: string) => Promise<string[]>;
   /** worktree 的磁盘占用（字节），算不出来返回 null。 */
   workspaceDiskUsage?: (ws: Workspace) => Promise<number | null>;
   /**
@@ -92,7 +97,7 @@ export interface HttpAppDeps {
   /** 两个探测接口（m2-spec 8.1），见 InfoProbes。 */
   infoProbes?: InfoProbes;
   /**
-   * 信息搜集任务的目录 `<数据目录>/info`（m2-spec 4.1 第 7 条）：`/info-tasks/:id/log`、`/pages/:n` 只读这里面的文件。
+   * 信息搜集任务的目录 `<数据目录>/info`（m2-spec 4.1 第 7 条）：`/info-tasks/:id/log`、`/pages`、`/pages/:n` 只读这里面的文件。
    * InfoTask.logFile（相对数据目录的 `info/<编号>/log.jsonl`）按它的上一级解析，为空时用 `<infoDir>/<任务编号>/`
    * （info-files.ts）。不给时读不到这些文件：记录是空列表，网页 404。
    */

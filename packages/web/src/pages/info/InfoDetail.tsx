@@ -3,10 +3,10 @@
 // awaiting_approval、queued、running 的可以停止。
 // 来源、搜索结果、网页正文都来自外部网页和模型：一律按纯文本显示，链接只认 http/https（components/External.tsx）。
 import { useState } from "react";
-import type { InfoResult, InfoTask } from "@opendots/contracts";
+import type { InfoPageSummary, InfoResult, InfoTask } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { flattenPages, useInfoLog, useInfoPage, useInfoTask } from "../../api/queries.ts";
+import { flattenPages, useInfoLog, useInfoPage, useInfoPages, useInfoTask } from "../../api/queries.ts";
 import { ExternalLink, ExternalText } from "../../components/External.tsx";
 import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { ConfirmButton, Empty, ErrorBox, Fold, Loading, MetaLine, StatusBadge, Time, prettyJson } from "../../components/ui.tsx";
@@ -14,7 +14,7 @@ import { INFO_TASK_STOPPABLE } from "../../lib/status.ts";
 import { infoFailureKind, infoMode, infoSourceKind, infoTaskStatus, label } from "../../i18n/zh.ts";
 import {
   OUTBOUND_LABEL,
-  fetchedPageNumbers,
+  fetchedPages,
   findingSources,
   formatCost,
   formatDuration,
@@ -24,6 +24,7 @@ import {
   outboundRows,
   redirectTargets,
   truncatedResultText,
+  unsavedFetchText,
 } from "./info.ts";
 import type { FetchHop, OutboundRow } from "./info.ts";
 
@@ -249,13 +250,15 @@ function LogView({ t }: { t: InfoTask }) {
 }
 
 /** 抓到的一个网页：展开时才拉；正文按纯文本显示（Markdown 里的 HTML 不渲染）。 */
-function FetchedPage({ taskId, n }: { taskId: string; n: number }) {
+function FetchedPage({ taskId, page: saved }: { taskId: string; page: InfoPageSummary }) {
+  const n = saved.n;
   const [open, setOpen] = useState(false);
   const page = useInfoPage(taskId, n, open);
+  const name = page.data ? page.data.title || page.data.url : saved.title || saved.url;
   return (
     <details className="fold" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        第 {n} 页{page.data ? <span className="muted small"> · {page.data.title || page.data.url}</span> : null}
+        第 {n} 页{name ? <span className="muted small"> · {name}</span> : null}
       </summary>
       <div className="fold-body">
         {open && page.isPending && <Loading />}
@@ -270,6 +273,22 @@ function FetchedPage({ taskId, n }: { taskId: string; n: number }) {
         )}
       </div>
     </details>
+  );
+}
+
+/** 抓到的网页：只列服务端实际存下的（抓取失败的占了编号、计入抓取页数，但没有网页，不列）。 */
+function FetchedPages({ t }: { t: InfoTask }) {
+  const list = useInfoPages(t.id, true);
+  const pages = fetchedPages(list.data?.items);
+  const unsaved = list.data ? unsavedFetchText(t, pages.length) : null;
+  return (
+    <>
+      <h3 className="section-head">抓到的网页（{list.data ? pages.length : "…"}）</h3>
+      {list.isPending && <Loading />}
+      <ErrorBox error={list.error} />
+      {list.data && (pages.length ? pages.map((p) => <FetchedPage key={p.n} taskId={t.id} page={p} />) : <Empty>没有存下网页</Empty>)}
+      {unsaved && <div className="muted small">{unsaved}</div>}
+    </>
   );
 }
 
@@ -291,7 +310,6 @@ export function InfoDetail({ infoTaskId }: { infoTaskId: string }) {
   if (task.isPending) return <section className="column center"><Loading /></section>;
   if (task.error) return <section className="column center" style={{ padding: 16 }}><ErrorBox error={task.error} /></section>;
   const t = task.data;
-  const pages = fetchedPageNumbers(t);
   return (
     <section className="column center">
       <div className="column-head" style={{ flexWrap: "wrap" }}>
@@ -336,12 +354,7 @@ export function InfoDetail({ infoTaskId }: { infoTaskId: string }) {
         <h3 className="section-head">用量和上限</h3>
         <UsageView t={t} />
         <LogView t={t} />
-        {t.mode === "web" && (
-          <>
-            <h3 className="section-head">抓到的网页（{pages.length}）</h3>
-            {pages.length ? pages.map((n) => <FetchedPage key={n} taskId={t.id} n={n} />) : <Empty>没有抓网页</Empty>}
-          </>
-        )}
+        {t.mode === "web" && <FetchedPages t={t} />}
       </div>
     </section>
   );

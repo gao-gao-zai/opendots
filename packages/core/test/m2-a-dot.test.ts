@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A 块：总 Dot 的创建和限制、名册变化通知（m2-spec 2.4、3.6 第 4 条）、dot.propose 和"不建"（3.2）、
 // 专业 Dot 出异常时通知下单的总 Dot（3.5，第 12 节第 9 题）。
+import { DEFAULT_SETTINGS } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
-import { MAX_PENDING_PROPOSALS } from "../src/handlers/dot.ts";
 import { CoreSim, MODEL, accept, createDot, createOrder, deliveriesOf, setupA } from "./m2-a-helpers.ts";
 
 function propose(s: CoreSim, chief: string, extra: Record<string, unknown> = {}) {
@@ -94,8 +94,22 @@ describe("dot.propose（3.2）", () => {
     expect(propose(a.s, a.chief, { projectIds: ["prj_nope"] })).toMatchObject({ ok: false, code: "not_found" });
     expect(propose(a.s, a.chief).ok).toBe(true);
     expect(propose(a.s, a.chief, { name: " 测试 " })).toMatchObject({ ok: false, code: "conflict" });
-    for (let i = 1; i < MAX_PENDING_PROPOSALS; i++) expect(propose(a.s, a.chief, { name: `测试${i}` }).ok).toBe(true);
-    expect(propose(a.s, a.chief, { name: "再一个" })).toMatchObject({ ok: false, code: "limit_exceeded" });
+    expect(DEFAULT_SETTINGS.dots.pendingProposalsMax).toBe(3);
+    for (let i = 1; i < DEFAULT_SETTINGS.dots.pendingProposalsMax; i++) expect(propose(a.s, a.chief, { name: `测试${i}` }).ok).toBe(true);
+    expect(propose(a.s, a.chief, { name: "再一个" })).toMatchObject({ ok: false, code: "limit_exceeded", message: "待处理的建议已有 3 条，等用户处理后再提" });
+  });
+
+  it("待处理建议的上限按 settings.dots.pendingProposalsMax（D-181 网页上可调）", () => {
+    const a = setupA();
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { pendingProposalsMax: 5 } } } });
+    for (let i = 1; i <= 5; i++) expect(propose(a.s, a.chief, { name: `测试${i}` }).ok, `第 ${i} 条`).toBe(true);
+    expect(propose(a.s, a.chief, { name: "第六个" })).toMatchObject({ ok: false, code: "limit_exceeded" });
+    // 调小到比已有的还少：照样拒绝，写的是实际有几条
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { pendingProposalsMax: 1 } } } });
+    expect(propose(a.s, a.chief, { name: "第六个" })).toMatchObject({ ok: false, code: "limit_exceeded", message: "待处理的建议已有 5 条，等用户处理后再提" });
+    for (const v of [0, 21, 1.5]) {
+      expect(a.s.try("user", { type: "settings.update", payload: { patch: { dots: { pendingProposalsMax: v } } } })).toMatchObject({ ok: false, code: "bad_request" });
+    }
   });
 
   it("照建议创建：请求转 resolved，总 Dot 收到一条平台通知（不再重复收名册通知），其他 Dot 收到名册通知", () => {

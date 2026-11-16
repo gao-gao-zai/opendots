@@ -330,9 +330,9 @@ interface AgentLines {
 
 function agentLines(d: Draft, dot: Dot, a: Agent, activity: Readonly<Record<string, string>>): AgentLines {
   const now = ms(d.now);
-  // 交接过来、还没登记进任务单的（状态板里单列的"未挂任务单"，board.ts 的 isUntrackedAgent）写法和 agent_list 一样，
-  // 和 Dot 自己没挂单就派的分开。
-  const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 未挂任务单";
+  // "未挂任务单"只给交接过来、还没登记进任务单的（状态板里单列的那些，board.ts 的 isUntrackedAgent），写法和 agent_list、
+  // dot_status 一样；Dot 自己没挂单就派的、M1 留下的写中性的"没有任务单"（和 dot_status 一样，server/src/dot/read-tools.ts）。
+  const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 没有任务单";
   const head = `${a.id}「${short(a.title)}」[${a.status}]${wo}`;
   const ran = durationText(now - ms(runStartOf(d, a)));
   const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;

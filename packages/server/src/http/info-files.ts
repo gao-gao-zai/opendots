@@ -4,7 +4,7 @@
 // 文件由 D 块的运行器写，这里只负责找到和读懂它们。路径只用读模型里的任务（编号、logFile）和校验过的页号拼，
 // 不直接用请求里的参数（m2-spec 8.1）。
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { InfoLogEntry, InfoPage, InfoTask } from "@opendots/contracts";
+import type { InfoLogEntry, InfoPage, InfoPageSummary, InfoTask } from "@opendots/contracts";
 
 export const INFO_LOG_FILE = "log.jsonl";
 export const INFO_PAGES_DIR = "pages";
@@ -14,6 +14,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 
 export interface InfoTaskFiles {
   log: string;
+  /** 网页所在的目录 `pages/`（列出存下了哪些网页用，见 savedPageNumbers）。 */
+  pagesDir: string;
   /** 第 n 个网页的正文 `pages/<n>.md`。 */
   page(n: number): string;
   /** 第 n 个网页的元数据 `pages/<n>.json`（可以没有，见 infoPageOf）。 */
@@ -49,7 +51,7 @@ export function infoTaskFiles(task: Pick<InfoTask, "id" | "logFile">, infoDir: s
     if (!Number.isSafeInteger(n) || n < 1) throw new Error(`页号不对：${n}`);
     return join(dir, INFO_PAGES_DIR, `${n}${ext}`);
   };
-  return { log, page: (n) => pageFile(n, ".md"), pageMeta: (n) => pageFile(n, ".json") };
+  return { log, pagesDir: join(dir, INFO_PAGES_DIR), page: (n) => pageFile(n, ".md"), pageMeta: (n) => pageFile(n, ".json") };
 }
 
 /** child 在 root 下面（不等于 root，也不靠 .. 跑出去）。两个都是 resolve 过的绝对路径。 */
@@ -158,6 +160,29 @@ export function parseInfoPageMeta(text: string): { url: string; title: string } 
   const title = str(v.title);
   if (url === null && title === null) return null;
   return { url: url ?? "", title: title ?? "" };
+}
+
+/** `pages/` 里网页正文的文件名：`<n>.md`，n 是正整数（和网页接口的页号一样最多 9 位）。 */
+const PAGE_FILE = /^([1-9][0-9]{0,8})\.md$/;
+
+/**
+ * 实际存下的网页的编号（`pages/` 里的 `<n>.md`），从小到大。抓取失败（HTTP 错误、连不上、内容类型不支持、转换失败）
+ * 也计入 usage.pagesFetched、占掉一个编号，但不存网页（info/web/fetch-tool.ts），所以不能按 1..pagesFetched 列。
+ * 只有 `<n>.json`、没有正文的不算（网页接口读不到正文时也是 404）。
+ */
+export function savedPageNumbers(names: readonly string[]): number[] {
+  const out = new Set<number>();
+  for (const name of names) {
+    const m = PAGE_FILE.exec(name);
+    if (m?.[1]) out.add(Number(m[1]));
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** 网页列表的一项：网址和标题取元数据文件 `<n>.json`（parseInfoPageMeta），没有或读不懂时为空串（不为了标题去读整篇正文）。 */
+export function infoPageSummaryOf(n: number, metaFile: string | null): InfoPageSummary {
+  const meta = metaFile === null ? null : parseInfoPageMeta(metaFile);
+  return { n, url: meta?.url ?? "", title: meta?.title ?? "" };
 }
 
 /** 网页接口的返回：有能用的元数据文件时以它为准，正文是整个 `<n>.md`；没有时按说明行读（parseInfoPageFile）。 */

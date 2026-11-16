@@ -8,6 +8,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_SETTINGS } from "@opendots/contracts";
+import type { InfoPageSummary } from "@opendots/contracts";
 // 用 core 里真正拼信封的函数，保证两边格式一致。
 import { escapeEnvelope, renderItem, wrapToolContent } from "../../core/src/envelope.ts";
 import { ApiRequestError } from "./api/client.ts";
@@ -229,12 +230,13 @@ describe("归档结果的提示（审查补充）", () => {
 });
 
 describe("信息搜集任务没有记录文件（审查补充）", () => {
-  function detail(t: ReturnType<typeof infoTask>, pages: InfoLogPage[]): string {
+  function detail(t: ReturnType<typeof infoTask>, pages: InfoLogPage[], saved: InfoPageSummary[] = []): string {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
     qc.setQueryData(qk.settings(), DEFAULT_SETTINGS);
     qc.setQueryData(qk.dots(), { items: [{ ...dot({ id: "dot_1", name: "前端 Dot" }), toolsetVersion: 2 }], nextCursor: null });
     qc.setQueryData(qk.infoTask(t.id), t);
     qc.setQueryData(qk.infoLog(t.id), { pages, pageParams: pages.map(() => null) });
+    qc.setQueryData(qk.infoPages(t.id), { items: saved, nextCursor: null });
     const never = () => new Promise<never>(() => {});
     const services = { api: { url: (p: string) => p, get: never, getText: never, post: never, command: never }, live: { isLive: () => true }, queryClient: qc } as unknown as Services;
     return renderToStaticMarkup(
@@ -254,6 +256,18 @@ describe("信息搜集任务没有记录文件（审查补充）", () => {
     const fresh = detail(infoTask(), [{ items: [], nextCursor: null, missing: true }]);
     expect(fresh).toContain("还没调过工具");
     expect(fresh).not.toContain("无从核对");
+  });
+
+  it("抓到的网页按服务端列出的存下的网页列：第 1 次抓取失败（占了编号、计入 pagesFetched）不列，计数也不按 pagesFetched", () => {
+    const t = infoTask({ status: "completed", completedAt: "2026-11-15T12:05:00.000Z", usage: { ...infoTask().usage, pagesFetched: 2 } });
+    const out = detail(t, [{ items: [], nextCursor: null }], [{ n: 2, url: "https://ok.example/", title: "能打开的" }]);
+    expect(out).toContain("抓到的网页（1）");
+    expect(out).toContain("第 2 页");
+    expect(out).toContain("能打开的");
+    expect(out).not.toContain("第 1 页");
+    expect(out).toContain("另有 1 次抓取没有存下网页");
+    // 一页都没存下
+    expect(detail(t, [{ items: [], nextCursor: null }])).toContain("没有存下网页");
   });
 
   it("还没开始跑的写还没有记录；有记录文件但没有外发的照旧写没有发出去的内容", () => {

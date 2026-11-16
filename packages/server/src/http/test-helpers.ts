@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层测试用的假实现：读模型（基于 core 的 MemoryState）、命令队列、事件源、时钟、定时器。
+import { sep } from "node:path";
 import { eventStream, type Command, type CommandOutcome, type EventBody, type Item, type DotMessage, type StoredEvent } from "@opendots/contracts";
 // 直接引用 memory.ts：core 的入口还会加载 decide 和各 handler，这里用不到
 import { MemoryState } from "../../../core/src/memory.ts";
@@ -245,6 +246,14 @@ export async function makeHarness(overrides: Partial<HttpAppDeps> = {}): Promise
       const v = files.get(p);
       if (v === undefined) throw new Error(`ENOENT: ${p}`);
       return v;
+    },
+    // 按 files 里的路径列出目录下一层的名字；一个都没有时当目录不存在（code=ENOENT，和 fs.readdir 一样）
+    listDir: async (dir) => {
+      const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+      const names = new Set<string>();
+      for (const k of files.keys()) if (k.startsWith(prefix)) names.add(k.slice(prefix.length).split(sep)[0]!);
+      if (names.size === 0) throw Object.assign(new Error(`ENOENT: ${dir}`), { code: "ENOENT" });
+      return [...names];
     },
     scheduler,
     ...overrides,

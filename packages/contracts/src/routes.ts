@@ -85,6 +85,7 @@ export const READ_ROUTES = [
   "/info-tasks", // ?dotId=&status= → { items: InfoTask[] }
   "/info-tasks/:id", // InfoTask
   "/info-tasks/:id/log", // ?after=&limit= → { items: InfoLogEntry[], nextCursor }
+  "/info-tasks/:id/pages", // { items: InfoPageSummary[], nextCursor: null }：实际存下的网页，按编号（抓取失败的不在里面）
   "/info-tasks/:id/pages/:n", // InfoPage（JSON，不按 HTML 返回，m2-spec 8.2）
   "/events", // SSE（7.3）
 ] as const;
@@ -179,6 +180,18 @@ export interface InfoLogEntry {
   /** 发出去的内容（搜索词、抓取的网址、MCP 工具的参数）。 */
   outbound: boolean;
   error: string | null;
+}
+
+/**
+ * GET /info-tasks/:id/pages 的每一项：实际存下的一个网页（`pages/<n>.md`），按 n 从小到大。
+ * 抓取失败（HTTP 错误、连不上、内容类型不支持、转换失败）也计入 usage.pagesFetched、占掉一个编号，但不存网页，
+ * 所以编号可能不连续，个数也可能比 pagesFetched 少；网页按这个列表列"抓到的网页"，不按 1..pagesFetched 推算。
+ * url、title 取元数据文件 `pages/<n>.json`，没有时为空串（正文和完整的元数据用 `/info-tasks/:id/pages/:n` 读）。
+ */
+export interface InfoPageSummary {
+  n: number;
+  url: string;
+  title: string;
 }
 
 /** GET /info-tasks/:id/pages/:n 的返回：抓到的网页。 */

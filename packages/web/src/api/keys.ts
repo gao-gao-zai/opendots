@@ -75,6 +75,8 @@ export const qk = {
   /** 分页（useInfiniteQuery），工具调用记录没有事件，任务更新时重新拉。 */
   infoLog: (id: string) => ["infoLog", id] as const,
   infoPage: (id: string, n: number) => ["infoPage", id, n] as const,
+  /** 实际存下的网页（不含正文）：没有事件，任务更新时重新拉。 */
+  infoPages: (id: string) => ["infoPages", id] as const,
 };
 
 /** 列表接口的返回（routes.ts：{ items, nextCursor }）。 */

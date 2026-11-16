@@ -2,7 +2,7 @@
 // 块 F：各页面的纯函数——任务单看板、信息搜集页、新建 Agent、交给 Dot 接管、Dot 表单（总 Dot、照建议建、巡检间隔）、
 // 设置的分区保存、巡检和信息搜集的设置、MCP 工具的勾选。
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS } from "@opendots/contracts";
+import { DEFAULT_SETTINGS, MAIL_MAX_DEPTH_RANGE, PENDING_PROPOSALS_MAX_RANGE, Settings as SettingsSchema } from "@opendots/contracts";
 import type { DotListItem, McpAllowedTool, Settings } from "@opendots/contracts";
 import { agent, dot, workspace } from "../test/fixtures.ts";
 import { infoTask, logEntry, workOrder } from "../test/m2-f-fixtures.ts";
@@ -19,7 +19,17 @@ import {
 import { handoverAgentProblem, handoverChoices, handoverDotProblem, handoverWorkOrders } from "./agents/handover.ts";
 import { EMPTY_CHIEF_FORM, EMPTY_DOT_FORM, dotCreateBody, dotFormProblems, dotUpdateBody, formFromDot, formFromProposal } from "./dots/dotForm.ts";
 import { sortDots } from "./dots/DotsPage.tsx";
-import { fetchedPageNumbers, findingSources, formatCost, formatDuration, infoDurationMs, outboundCounts, outboundRows, redirectTargets } from "./info/info.ts";
+import {
+  fetchedPages,
+  findingSources,
+  formatCost,
+  formatDuration,
+  infoDurationMs,
+  outboundCounts,
+  outboundRows,
+  redirectTargets,
+  unsavedFetchText,
+} from "./info/info.ts";
 import {
   infoSettingsProblems,
   linesDraft,
@@ -161,8 +171,30 @@ describe("信息搜集页", () => {
       [1, "例子"],
       [7, null],
     ]);
-    expect(fetchedPageNumbers(infoTask({ usage: { ...infoTask().usage, pagesFetched: 3 } }))).toEqual([1, 2, 3]);
-    expect(fetchedPageNumbers(infoTask())).toEqual([]);
+    expect(fetchedPages(undefined)).toEqual([]);
+  });
+
+  it("抓到的网页只列服务端实际存下的：抓取失败占了编号、计入 pagesFetched，但不列出来（展开会是 404）", () => {
+    // 第 1 次抓取 404、第 2 次成功：pagesFetched 是 2，盘上只有 pages/2.md
+    const t = infoTask({ status: "completed", usage: { ...infoTask().usage, pagesFetched: 2 } });
+    const saved = [{ n: 2, url: "https://ok.example/", title: "能打开的" }];
+    expect(fetchedPages(saved).map((p) => p.n)).toEqual([2]);
+    expect(unsavedFetchText(t, 1)).toBe("另有 1 次抓取没有存下网页（抓取失败也计入抓取的网页数）");
+    // 按编号排、同一编号只列一次、不认不是正整数的编号
+    const messy = [
+      { n: 7, url: "", title: "" },
+      { n: 3, url: "u3", title: "t3" },
+      { n: 3, url: "dup", title: "dup" },
+      { n: 0, url: "", title: "" },
+      { n: 1.5, url: "", title: "" },
+    ];
+    expect(fetchedPages(messy)).toEqual([
+      { n: 3, url: "u3", title: "t3" },
+      { n: 7, url: "", title: "" },
+    ]);
+    // 都存下了、还没结束（这一页可能正在抓）：不说
+    expect(unsavedFetchText(t, 2)).toBeNull();
+    expect(unsavedFetchText({ ...t, status: "running" }, 0)).toBeNull();
   });
 });
 
@@ -309,6 +341,33 @@ describe("设置：分区保存、巡检、信息搜集的上限", () => {
     const s = setPath(DEFAULT_SETTINGS, "patrol.intervalMin", 2);
     expect(settingsProblems(s, PATROL_GROUPS)).toHaveLength(1);
     expect(settingsProblems(setPath(DEFAULT_SETTINGS, "info.maxCostUsd", null), INFO_LIMIT_GROUPS)).toEqual([]);
+  });
+
+  it("回复链层数和待处理建议数在「Dot 之间的限频和总闸」里可调（D-181），取值范围和 contracts 的一致", () => {
+    const group = PATROL_GROUPS.find((g) => g.title === "Dot 之间的限频和总闸")!;
+    const field = (path: string) => group.fields.find((f) => f.path === path);
+    const depth = field("dots.mailMaxDepth");
+    const proposals = field("dots.pendingProposalsMax");
+    expect(depth).toMatchObject({ kind: "int", min: MAIL_MAX_DEPTH_RANGE.min, max: MAIL_MAX_DEPTH_RANGE.max });
+    expect(proposals).toMatchObject({ kind: "int", min: PENDING_PROPOSALS_MAX_RANGE.min, max: PENDING_PROPOSALS_MAX_RANGE.max });
+    expect(getPath(DEFAULT_SETTINGS, "dots.mailMaxDepth")).toBe(8);
+    expect(getPath(DEFAULT_SETTINGS, "dots.pendingProposalsMax")).toBe(3);
+    // 网页拦下的和服务端的设置结构拒绝的一致：边界上的能存，越界的、小数都拦下
+    for (const [path, range] of [
+      ["dots.mailMaxDepth", MAIL_MAX_DEPTH_RANGE],
+      ["dots.pendingProposalsMax", PENDING_PROPOSALS_MAX_RANGE],
+    ] as const) {
+      for (const v of [range.min, range.max]) {
+        const s = setPath(DEFAULT_SETTINGS, path, v);
+        expect(settingsProblems(s, PATROL_GROUPS), `${path}=${v}`).toEqual([]);
+        expect(SettingsSchema.safeParse(s).success, `${path}=${v}`).toBe(true);
+      }
+      for (const v of [range.min - 1, range.max + 1, range.min + 0.5]) {
+        const s = setPath(DEFAULT_SETTINGS, path, v);
+        expect(settingsProblems(s, PATROL_GROUPS), `${path}=${v}`).toHaveLength(1);
+        expect(SettingsSchema.safeParse(s).success, `${path}=${v}`).toBe(false);
+      }
+    }
   });
 
   it("每个分区只保存自己管的顶层段，不会把别的分区的改动带上", () => {

@@ -2,7 +2,17 @@
 // G 块：信息搜集任务的文件（info-files.ts）——找文件、读 log.jsonl、分页、网页文件的说明行。
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatInfoPageFile, infoPageOf, infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile, parseInfoPageMeta } from "./info-files.ts";
+import {
+  formatInfoPageFile,
+  infoPageOf,
+  infoPageSummaryOf,
+  infoTaskFiles,
+  pageInfoLog,
+  parseInfoLog,
+  parseInfoPageFile,
+  parseInfoPageMeta,
+  savedPageNumbers,
+} from "./info-files.ts";
 
 describe("G 块：infoTaskFiles", () => {
   it("logFile 是相对数据目录的路径（core 写的 info/<编号>/log.jsonl）：按 infoDir 的上一级解析，网页在旁边的 pages/ 里", () => {
@@ -137,5 +147,27 @@ describe("G 块：网页的元数据文件 pages/<n>.json", () => {
     expect(infoPageOf(3, md, null)).toEqual({ n: 3, url: "https://h.example/", title: "H", markdown: "正文" });
     expect(infoPageOf(4, md, "坏的")).toEqual({ n: 4, url: "https://h.example/", title: "H", markdown: "正文" });
     expect(infoPageOf(5, "只有正文", null)).toEqual({ n: 5, url: "", title: "", markdown: "只有正文" });
+  });
+});
+
+describe("存下的网页的编号 pages/<n>.md（/info-tasks/:id/pages）", () => {
+  it("只认 <正整数>.md，去重后从小到大；只有元数据、编号不对、临时文件都不算", () => {
+    const names = ["10.md", "2.md", "2.json", "4.md", "5.json", "0.md", "01.md", "-1.md", "1.5.md", "x.md", "3.md.purge-1.tmp", "7.MD", "1234567890.md", "999999999.md"];
+    expect(savedPageNumbers(names)).toEqual([2, 4, 10, 999999999]);
+    expect(savedPageNumbers([])).toEqual([]);
+    // 和网页接口的页号同样的范围：列出来的都是 /pages/:n 收的页号，infoTaskFiles 也拼得出路径
+    const f = infoTaskFiles({ id: "inf_1", logFile: null }, "/d/info")!;
+    expect(f.pagesDir).toBe(join("/d/info", "inf_1", "pages"));
+    for (const n of savedPageNumbers(names)) expect(f.page(n)).toBe(join(f.pagesDir, `${n}.md`));
+  });
+
+  it("列表的一项：网址、标题取元数据文件，没有或读不懂时为空串", () => {
+    expect(infoPageSummaryOf(2, JSON.stringify({ n: 2, url: "https://a.example/", finalUrl: "https://a.example/x", title: "A" }))).toEqual({
+      n: 2,
+      url: "https://a.example/x",
+      title: "A",
+    });
+    expect(infoPageSummaryOf(3, null)).toEqual({ n: 3, url: "", title: "" });
+    expect(infoPageSummaryOf(4, "坏的")).toEqual({ n: 4, url: "", title: "" });
   });
 });

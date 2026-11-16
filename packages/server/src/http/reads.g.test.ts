@@ -11,6 +11,7 @@ import type {
   EventBody,
   InfoLogEntry,
   InfoPage,
+  InfoPageSummary,
   InfoTask,
   WorkOrder,
   WorkOrderDetail,
@@ -333,6 +334,57 @@ describe("G 块：信息搜集任务", () => {
     // 只有元数据、没有正文：还是 404
     h.files.set("/data/info/inf_3/pages/2.json", JSON.stringify({ url: "https://d.example/", title: "D" }));
     expect(await error(h, "/api/v1/info-tasks/inf_3/pages/2", 404)).toContain("没有第 2 页");
+  });
+
+  it("存下的网页列表：只列 pages/ 里实际有正文的编号（抓取失败占了编号但没存的不列），从小到大；url、title 取元数据文件", async () => {
+    const h = await makeHarness({ infoDir: "/data/info" });
+    seed(h);
+    // 第 1、3 次抓取失败（占了编号、计入 pagesFetched，但没存网页）；第 2、4 次存下了；第 10 页只有正文、没有元数据
+    h.files.set("/data/info/inf_2/pages/2.md", "二");
+    h.files.set("/data/info/inf_2/pages/2.json", JSON.stringify({ n: 2, url: "https://a.example/", finalUrl: "https://a.example/final", title: "A" }));
+    h.files.set("/data/info/inf_2/pages/10.md", "十");
+    h.files.set("/data/info/inf_2/pages/4.md", "四");
+    h.files.set("/data/info/inf_2/pages/4.json", JSON.stringify({ n: 4, url: "https://b.example/", finalUrl: "https://b.example/", title: "B" }));
+    // 不算网页的：只有元数据、编号不对、改写用的临时文件
+    h.files.set("/data/info/inf_2/pages/5.json", JSON.stringify({ n: 5, url: "https://c.example/", title: "C" }));
+    for (const name of ["0.md", "01.md", "x.md", "3.md.purge-1.tmp", "1.txt"]) h.files.set(`/data/info/inf_2/pages/${name}`, "?");
+    h.files.set("/data/info/inf_2/log.jsonl", LOG);
+    const listed = await json<{ items: InfoPageSummary[]; nextCursor: null }>(h, "/api/v1/info-tasks/inf_2/pages");
+    expect(listed).toEqual({
+      items: [
+        { n: 2, url: "https://a.example/final", title: "A" },
+        { n: 4, url: "https://b.example/", title: "B" },
+        { n: 10, url: "", title: "" },
+      ],
+      nextCursor: null,
+    });
+    // 列出来的每一页都读得到
+    for (const { n } of listed.items) expect((await h.request("GET", `/api/v1/info-tasks/inf_2/pages/${n}`)).status, String(n)).toBe(200);
+    // 还没有网页（目录都没有）、没给 infoDir：空列表；任务不存在才 404
+    expect(await json(h, "/api/v1/info-tasks/inf_3/pages")).toEqual({ items: [], nextCursor: null });
+    const bare = await makeHarness();
+    seed(bare);
+    bare.files.set("/data/info/inf_2/pages/2.md", "二");
+    expect(await json(bare, "/api/v1/info-tasks/inf_2/pages")).toEqual({ items: [], nextCursor: null });
+    expect(await error(h, "/api/v1/info-tasks/nope/pages", 404)).toContain("不存在");
+  });
+
+  it("存下的网页列表：logFile 越出 info/ 时不列那个目录", async () => {
+    const h = await makeHarness({ infoDir: "/data/info" });
+    seed(h);
+    h.store.append({
+      type: "info_task.updated",
+      payload: ent<InfoTask>({ id: "inf_x", dotId: "dot_s1", workOrderId: null, mode: "web", status: "running", logFile: "info/../outputs/log.jsonl", createdAt: at(43) }),
+    } as EventBody);
+    h.files.set("/data/outputs/pages/1.md", "不该被列出来");
+    const listed: string[] = [];
+    const base = h.deps.listDir!;
+    h.deps.listDir = async (dir) => {
+      listed.push(dir);
+      return base(dir);
+    };
+    expect(await json(h, "/api/v1/info-tasks/inf_x/pages")).toEqual({ items: [], nextCursor: null });
+    expect(listed).toEqual([]);
   });
 
   it("网页的页号必须是正整数，任务必须存在，不拿参数拼路径", async () => {
