@@ -64,7 +64,7 @@
 | `kind` | `"help" \| "notice"` | 求助、通知（D-58） |
 | `workOrderId` | string \| null | 关联的任务单 |
 | `replyToMailId` | string \| null | 回复哪一条消息 |
-| `depth` | number | 回复链的层数：不是回复的为 0，回复为被回复那条加一。超过 8 层拒绝（3.5） |
+| `depth` | number | 回复链的层数：不是回复的为 0，回复为被回复那条加一。超过 `settings.dots.mailMaxDepth` 层（默认 8）拒绝（3.5） |
 | `title`、`body` | string | 标题 ≤ 200 字，正文 ≤ 8000 字 |
 | `decisionsNeeded` | string[] | 待对方拍板的问题（D-58），最多 10 条，每条 ≤ 500 字 |
 | `refs` | `WorkOrderRefs` | 引用：分支、提交、文件路径、Agent 编号（D-60 第 1 条） |
@@ -281,7 +281,7 @@ Dot 派的：dotId = 这个 Dot
 | `dot_send` | 见 3.5 | `{ mailId }` | 见 3.5 |
 | `info_search` | 见 4.2 | `{ infoTaskId, status, deduplicated? }` | 见 4.2 |
 | `info_read` | `infoTaskId`、`page?` | 信息搜集结果的全文，分页，每页约 3 万字（4.5） | 不是你发起的；还没结束 |
-| `dot_propose` | `name`、`charter`、`projectIds?`（从 `capabilities` 取编号）、`reason` | `{ requestId }` | 名字和现有 Dot 重复；项目不存在；同一个名字已经有待处理的建议；待处理的建议已有 3 条 |
+| `dot_propose` | `name`、`charter`、`projectIds?`（从 `capabilities` 取编号）、`reason` | `{ requestId }` | 名字和现有 Dot 重复；项目不存在；同一个名字已经有待处理的建议；待处理的建议已有 `settings.dots.pendingProposalsMax` 条（默认 3） |
 | `ask_user` | M1 不变，`workOrderId` 可以是它下发的单 | M1 不变 | — |
 
 查询类工具 `agent_list`、`work_order_list`、`work_order_read`、`dot_list`、`dot_status`、`info_read` 都进 `MEMO_TOOLS`：这一轮查过、之后没有新事件时，返回 `NO_CHANGE_TEXT`（D-140 第 4 点）。总 Dot 查的都是别人的对象，所以"有没有新事件"要按它能看到的范围算，不能只看事件里的 `dotId`（见本节末尾"总 Dot 的缓存失效"）。
@@ -467,7 +467,7 @@ D-58 的四种类型各走一条路，一类操作只有一种调法（D-57 第 
 
 - 参数：`toDotId`、`kind`、`title`（≤ 200 字）、`body`（≤ 8000 字）、`workOrderId?`、`decisionsNeeded?`、`refs?`、`forwardReports?`、`replyToMailId?`。返回 `{ mailId }`；收件方暂停、出错、上下文满时附一句"它恢复后才会看到"。
 - 谁能发给谁：总 Dot 和每个专业 Dot 之间双向，专业 Dot 之间双向（design 第 3 节"像同事一样"）。不能发给自己。
-- 校验：收件方存在；收件方不在旧会话（3.6）；`workOrderId` 是发件方办理的或下发的单；`replyToMailId` 那条消息的收件方是你；回复链超过 8 层拒绝，提示"来回太多次，先用 ask_user 问用户"；`refs.agentIds` 只是引用，收件方照样不能操作那些 Agent；`forwardReports` 只有专业 Dot 能带，Agent 必须是它自己的，份数照 3.2。
+- 校验：收件方存在；收件方不在旧会话（3.6）；`workOrderId` 是发件方办理的或下发的单；`replyToMailId` 那条消息的收件方是你；回复链超过 `settings.dots.mailMaxDepth` 层（默认 8）拒绝，提示"回复链最多 N 层，来回太多次，先用 ask_user 问用户"；`refs.agentIds` 只是引用，收件方照样不能操作那些 Agent；`forwardReports` 只有专业 Dot 能带，Agent 必须是它自己的，份数照 3.2。
 - 限频：同一对 Dot（发件 → 收件）一小时最多 `settings.dots.mailPerPairPerHour` 条（默认 20），超了拒绝，提示"消息太频繁，先等对方回复"。查法只用现有的 `Where`：`find("dotMails", { fromDotId, toDotId }, { orderBy: "createdAt", desc: true, limit: N })`，取满 N 条而且最早那条在一小时以内，就拒绝。
 - 投递：`kind=dot_mail`，source=dot，attrs `from_dot`、`mail`、`mail_kind`、`work_order?`、`reply_to?`。正文由平台拼：标题、正文、待决策问题、引用。转交的报告照下表每份单独成条。会唤醒收件方（受下面的总闸约束）。
 - 总 Dot 回答"需要补充信息"也用它（`kind=notice`，带 `workOrderId`）；专业 Dot 拿到回答后自己把任务单改回 `working`。
@@ -479,7 +479,7 @@ D-58 的四种类型各走一条路，一类操作只有一种调法（D-57 第 
 | 总 Dot 下单 | 专业 Dot | `work_order` | dot | `work_order`、`from_dot`、`trigger`、`based_on?`、`deadline?` | 标题、描述、验收标准、待决策问题、引用。有 `based_on` 时末尾加一句平台写的"原单可以用 work_order_read 查看"（3.2） |
 | 拒绝、要求补充、受阻 | 总 Dot | `work_order_update` | dot | `work_order`、`from_dot`、`status` | 理由、需要什么、受阻原因、待决策问题 |
 | 交回结果 | 总 Dot | `work_order_result` | dot | `work_order`、`from_dot`、`status` | 结果、待决策问题、引用 |
-| 上面三种附的原始报告 | 总 Dot | `forwarded_report` | agent | `agent`、`turn`、`work_order`、`from_dot` | 报告原文，用和 M1 `agent_report` 投递同一个渲染函数；超过 `settings.dots.forwardedReportMaxChars`（默认 8000 字）截断，写明用 `work_order_read` 看全文 |
+| 上面三种附的原始报告 | 总 Dot | `forwarded_report` | agent | `agent`、`turn`、`work_order`、`from_dot` | 报告原文，用和 M1 `agent_report` 投递同一个渲染函数；超过 `settings.dots.forwardedReportMaxChars`（默认 8000 字）截断，写明用 `work_order_read` 看全文，以及 `workOrderId` 填什么：任务单转交的填那张单；`dot_send` 转交的填消息挂的任务单，消息没挂单的填空串（总 Dot 的 `work_order_read` 里 `workOrderId` 必填） |
 | 你或总 Dot 取消 | 专业 Dot | `platform_notice` | platform | `work_order` | M1 的 `cancelNotice`："你 / 总 Dot X 取消了任务单"、名下各 Agent 和信息搜集任务的去向（2.4）。你取消的照 M1 带你写的理由；总 Dot 取消的不带理由，理由另投一条 |
 | 总 Dot 取消时的理由 | 专业 Dot | `work_order_canceled` | dot | `work_order`、`from_dot` | 总 Dot 写的理由 |
 | 你取消总 Dot 下发的单 | 总 Dot | `platform_notice` | platform | `work_order`、`dot` | "用户取消了你下发给 X 的任务单"，附你写的理由 |
@@ -509,10 +509,10 @@ M1 已有的条目不改。
 `dot_send` 限频按"一对、一个方向"算，两个 Dot 互相客气地回复，一对就是每小时几十次唤醒；总 Dot 加 N 个专业 Dot 有 N(N+1) 个方向。D-157 只管一批之内，每次唤醒都是新的一批，管不到。日花费上限默认不设（D-140 第 3 点），没有兜底。所以再加：
 
 - **按收件方的总闸：** 每个 Dot 过去一小时收到的 source=dot 投递（`work_order`、`work_order_update`、`work_order_result`、`work_order_canceled`、`dot_mail`，每个事务恰好一条；转交的报告是 source=agent，不算）已有 `settings.dots.dotWakesPerHour` 条（默认 30）时，新的这一条和同一事务里的转交报告都改成 held，不唤醒，随下一批送进去（3.6 第 5 条）；同时给你一条通知 `dot_wake_limited`"Dot 之间可能在来回"，每个 Dot 每小时最多一条。查法照 `dot_send` 限频，按 `deliveries` 的 `dotId`、`source` 等值查，按 `createdAt` 倒序取 N 条。
-- **回复链：** 超过 8 层拒绝（上面"校验"）。
+- **回复链：** 超过 `settings.dots.mailMaxDepth` 层（默认 8）拒绝（上面"校验"）。
 - **下单：** 每个总 Dot 每小时最多 `settings.dots.workOrdersPerHour` 张（默认 20）；引用链超过 3 层拒绝（2.4）。
 - **停滞上报：** 到 level 2 以后不再升级，有了实质进展、计数清零之后才会再触发（5.3）。
-- **建议新 Dot：** 待处理的 `dot_propose` 最多 3 条（3.2）。
+- **建议新 Dot：** 待处理的 `dot_propose` 最多 `settings.dots.pendingProposalsMax` 条（默认 3，3.2）。
 - **巡检间隔：** 不小于 5 分钟（5.2）。
 
 这些都是平台强制。要不要在有总 Dot 时给日花费上限一个默认值，见第 12 节第 31 题。
@@ -1006,6 +1006,7 @@ rules: { repeatedErrorCount: 3, commandLoopCount: 5, failedTurnsCount: 3, stepAg
 dots: {
   mailPerPairPerHour: 20, dotWakesPerHour: 30, workOrdersPerHour: 20,
   boardMaxChars: 12000, forwardedReportMaxChars: 8000, forwardedReportsMax: 5,
+  mailMaxDepth: 8, pendingProposalsMax: 3,                    // 整数，前者 1–50，后者 1–20（3.5）
 },
 info: {
   model: null, maxConcurrent: 3, maxQueuedPerDot: 5, maxModelRequests: 25, maxToolCalls: 50, maxPages: 20,
@@ -1113,7 +1114,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 - `core/src/memory.ts`：照 `upcastCommandConfig` 的写法，给 `projectionOf` 加 `upcastDot`、`upcastDotSession`、`upcastDotMessage`、`upcastWorkOrder`、`upcastAgent`、`upcastAgentTurn`、`upcastItem`，补第 2 节新字段的默认值（`origin` 原来恒为 `user`，`createdBy` 恒为 `dot`，`toolsetVersion` 恒为 1，其余为 null、0、空数组或 false）。SQLite 和 `MemoryState` 共用这一份。
 - 为什么不像 002 那样写 `json_set`：重建会把读模型的每一行按事件重写一遍，`json_set` 写的会被覆盖；默认值只写在 upcast 一处，不会出现 SQL 和 TS 两份对不上（D-129：读模型随时能从事件重建）。
 - `server/src/db/schema.test.ts` 现在只读 `001_init.sql` 核对 CHECK。改成在空库上跑完所有迁移，再从 `sqlite_master` 读表结构核对。
-- **清除泄露（D-134 第 5 点）的范围：** `secret.purge_leak` 原地改写的范围加上 `<数据目录>/info/` 目录（`log.jsonl` 和 `pages/*.md`，里面有网页原文和本地读到的源码），以及 `dot_mails`、`info_tasks` 两张表的 `payload_json`。只在入库、写文件前脱敏不够：泄露的值可能是之后才登记成密钥的。
+- **清除泄露（D-134 第 5 点）的范围：** `secret.purge_leak` 原地改写的范围加上 `<数据目录>/info/` 目录（`log.jsonl` 和 `pages/*.md`，里面有网页原文和本地读到的源码），以及 `dot_mails`、`info_tasks` 两张表的 `payload_json`。只在入库、写文件前脱敏不够：泄露的值可能是之后才登记成密钥的。还在跑的信息搜集任务目录正好有写入没做完时，那个目录的改写排在这些写入后面；排着的改写都做完，才算清除完成（提交 `secret.purge_leak`、发布 `leak.purged`），不然报告"清除了"的时候，盘上还留着带泄露值的文件。
 
 ### 7.8 重启恢复的增量（m1-spec 5.8）
 
@@ -1142,6 +1143,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 | GET | `/info-tasks?dotId=&status=` | 信息搜集任务列表 |
 | GET | `/info-tasks/{id}` | 详情和结果 |
 | GET | `/info-tasks/{id}/log` | 工具调用记录（`log.jsonl`，分页），外发的条目带 `outbound` |
+| GET | `/info-tasks/{id}/pages` | 实际存下的网页（`{ items: { n, url, title }[], nextCursor: null }`，不含正文），按编号从小到大。抓取失败的也计入 `usage.pagesFetched`、占掉一个编号，但没有存网页，不列：编号可能不连续。还没有网页时返回空列表 |
 | GET | `/info-tasks/{id}/pages/{n}` | 抓到的网页。返回 JSON（`{ url, title, markdown }`）；`{id}` 必须是 `info_tasks` 里有的编号，`{n}` 必须是正整数，不拿参数直接拼路径 |
 | POST | `/info-tasks/{id}/stop` | `info.stop` |
 | POST | `/info/search-test` | `{ sourceId, query }`：用一个搜索来源试搜一次，直接返回结果。不登记任务，不产生事件 |
@@ -1149,7 +1151,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 | POST | `/agents` | `agent.create` |
 | POST | `/agents/{id}/handover` | `agent.handover` |
 | POST | `/agents/{id}/archive` | `agent.archive` |
-| GET | `/agents` | 加 `owner=none` 筛出没有 Dot 的，`untracked=1` 筛出有 Dot、没挂任务单的 |
+| GET | `/agents` | 加 `owner=none` 筛出没有 Dot 的，`untracked=1` 筛出未挂任务单的：交给 Dot 接管过（`takenOverAt` 有值）、没挂任务单、没归档，和状态板里单列的"未挂任务单"同一个条件（3.3）。Dot 自己没挂单就派的不算 |
 | POST | `/workspaces` | `workspace.create` |
 | PATCH | `/settings` | 照旧，多了 7.6 的设置项 |
 
