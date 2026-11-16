@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { CommandBody, SpecialistDotTools, dotToolJsonSchemasV1 } from "@opendots/contracts";
+import { ChiefDotTools, CommandBody, SpecialistDotTools, dotToolJsonSchemasV1 } from "@opendots/contracts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { MEMO_TOOLS, MUTATING_TOOLS, buildAgentTools, formatCommandResult, isDotTool, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
 import { DEFAULT_DOC_RULES } from "@opendots/contracts";
@@ -19,6 +19,11 @@ describe("工具对应的命令（3.6）", () => {
       plan_update: { workOrderId: "wo_1", steps: [{ id: "s1", title: "第一步", status: "done" }] },
       branch_merge: { projectId: "prj_1", sourceBranch: "feat/x" },
       ask_user: { question: "要合并吗？", options: ["要", "不要"] },
+      dot_send: { toDotId: "dot_2", kind: "help", title: "求助", body: "帮我看看" },
+      info_search: { mode: "web", question: "查一下" },
+      work_order_create: { toDotId: "dot_2", title: "t", description: "d", acceptanceCriteria: "a" },
+      work_order_cancel: { workOrderId: "wo_1", reason: "不做了" },
+      dot_propose: { name: "新 Dot", charter: "负责 X", reason: "没人管 X" },
     };
     for (const name of MUTATING_TOOLS) {
       const body = toolCommand(name, "dot_1", samples[name]);
@@ -70,9 +75,9 @@ describe("工具对应的命令（3.6）", () => {
     expect(isDotTool("specialist", "toString")).toBe(false);
     expect(isDotTool("chief", "toString")).toBe(false);
     expect(isDotTool("chief", "agent_spawn")).toBe(false);
-    for (const n of MEMO_TOOLS) expect(isDotTool("specialist", n)).toBe(true);
-    // 所有工具不是改状态的就是查询类的，都在专业 Dot 的工具表里。
-    for (const n of MUTATING_TOOLS) expect(Object.hasOwn(SpecialistDotTools, n)).toBe(true);
+    // 里程碑 2：查询工具和改状态的工具分属两种身份，每个都至少在一张表里（m2-spec 3.2）。
+    for (const n of MEMO_TOOLS) expect(isDotTool("specialist", n) || isDotTool("chief", n)).toBe(true);
+    for (const n of MUTATING_TOOLS) expect(Object.hasOwn(SpecialistDotTools, n) || Object.hasOwn(ChiefDotTools, n)).toBe(true);
     expect(formatCommandResult({ agentId: "ag_1" })).toBe('{"agentId":"ag_1"}');
     expect(formatCommandResult(null)).toBe('{"ok":true}');
   });
