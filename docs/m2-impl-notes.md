@@ -270,7 +270,7 @@ B 块填了 `agent.create`、`agent.handover`、`agent.archive`、`workspace.cre
 **`agent.archive`**
 
 1. 拒绝：已归档"Agent 已经归档了"；其余占名额的状态"…还占着并发名额：请先停止它"。`stopping` 的按下面的顺序分三种（停止超时这一种是集成时加的，第一种是收尾时改的）：
-   - 已经记着待归档（`archivePending` 为真：停止超时后归档过一次，或者 `queued`、`limited` 的归档时进程还没停完）：不管停止有没有超时，直接返回 `{ agentId, status: "stopping" }`，只记一条 `timer.skipped`（理由"已经要求归档了：停下后自动归档"），Agent 不动，不再结束进程，也不再给 Dot 投 `user_agent_action`、不唤醒它。被接受的命令至少要有一个事件，所以记这一条。
+   - 已经记着待归档（`archivePending` 为真：停止超时后归档过一次；`queued`、`limited` 的归档时进程还没停完；任务单结束时名下的 Agent 还没停完：`lifecycle.ts` 的 `archiveWorkOrderAgents` 先记它再停）：不管停止有没有超时，直接返回 `{ agentId, status: "stopping" }`，只记一条 `timer.skipped`（理由"已经要求归档了：停下后自动归档"），Agent 不动，不再结束进程，也不再给 Dot 投 `user_agent_action`、不唤醒它。被接受的命令至少要有一个事件，所以记这一条。
    - 没记待归档、停止已经超时（`stopping.timedOut`）：记 `archivePending`，再发一次 `process.terminate`，返回 `status: "stopping"`，停下后自动归档；给 Dot 投"你归档了 Agent「标题」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。"。
    - 没记待归档、也没超时：拒绝"Agent 正在停止：等它停下后再归档"。
 2. `AGENT_RESUMABLE_IDLE` 里的五种状态直接归档。
@@ -781,7 +781,7 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
 
 **外部内容**：只用 React 的文字节点输出，网页代码里没有 `dangerouslySetInnerHTML`。链接要经 `safeHref` 检查：先去掉首尾空白，用 `new URL` 解析、不给 base，只认 `http:`、`https:`，而且要有主机名；相对地址和 `//host` 一律当文字显示。外链都带 `rel="noopener noreferrer"`。CSP 由服务端加（见 G 块）。
 
-**常量**：网页只从 contracts 引类型，下面这些常量在网页里另写一份，由测试（`lib/m2-f-lib.test.ts`）核对两边一致：`TOOLSET_VERSION`、`PRESET_RANK`、`PATROL_MIN_INTERVAL_MIN`、`CACHE_TTL_MARGIN_MIN`、`cacheTtlMin`、`patrolIntervalProblem` 同名；两个结束状态的列表在网页里叫 `WORK_ORDER_DONE`、`INFO_TASK_DONE`，对应 contracts 的 `WORK_ORDER_TERMINAL`、`INFO_TASK_TERMINAL`。
+**常量**：网页只从 contracts 引类型，下面这些常量在网页里另写一份，由测试（`lib/m2-f-lib.test.ts`）核对两边一致：`TOOLSET_VERSION`、`PRESET_RANK`、`PATROL_MIN_INTERVAL_MIN`、`CACHE_TTL_MARGIN_MIN`、`cacheTtlMin`、`patrolIntervalProblem` 同名；两个结束状态的列表在网页里叫 `WORK_ORDER_DONE`、`INFO_TASK_DONE`，对应 contracts 的 `WORK_ORDER_TERMINAL`、`INFO_TASK_TERMINAL`。回复链层数、待处理建议数的取值范围也另写一份（`settingsForm.ts`），由 `pages/m2-f-pages.test.ts` 核对（见"收尾和审查修复"一节）。
 
 **其他**
 
@@ -874,7 +874,7 @@ A–H 各块合并到 `main` 之后做了两轮集成。第一轮按各块记下
 
 | 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
 | --- | --- | --- | --- |
-| `/agents?untracked=1`、层级图的 `untracked` | 8.1：`untracked=1` 筛出有 Dot、没挂任务单的 | 还要交给 Dot 接管过（`takenOverAt` 有值）、没归档，和 core 的 `isUntrackedAgent` 是同一个条件（见下面"未挂任务单"）。层级图的 `untracked` 不看归档：图里本来不列已归档的 Agent。收尾时 spec 8.1 已经改成这个条件 | 2.3、3.3、6.3 说的"未挂任务单"都是你交给 Dot、还没登记的 Agent。Dot 自己没挂单就派的不算 |
+| `/agents?untracked=1`、层级图的 `untracked` | 8.1：`untracked=1` 筛出有 Dot、没挂任务单的 | 还要交给 Dot 接管过（`takenOverAt` 有值）、没归档，和 core 的 `isUntrackedAgent` 是同一个条件（见下面"未挂任务单"）。层级图的 `untracked` 不看归档：图里本来不列已归档的 Agent。spec 8.1 现在已经照这个条件改了 | 2.3、3.3、6.3 说的"未挂任务单"都是你交给 Dot、还没登记的 Agent。Dot 自己没挂单就派的不算 |
 | 停滞检测的计数 | 5.3：没有进展，`count` 加一 | 有四种情况记 `pending`：这次不计数，也不推进 `lastCheckedAt`（见下面"停滞检测的 pending"） | 这几种情况下检查点或汇报还没出结果，跳过这次检查就再也算不进进展 |
 | `info_mcp_changed` | 4.3 第 4 条：每个任务开始时发现工具变了，给你一条通知 | 同一组变化已经有一条未读通知时不再发；你读过之后再出现，照样发 | 你重新确认勾选之前，每个联网任务都会报同一处变化 |
 | `agent.archive` 停止中的 Agent | 6.4：占名额的拒绝；没写 `stopping` | 已经记着待归档（`archivePending`）的，直接返回 `status: "stopping"`，只记一条 `timer.skipped`。没记待归档、没超时的拒绝"Agent 正在停止：等它停下后再归档"。停止超时的（`stopping.timedOut`）接受：记 `archivePending`，再发一次 `process.terminate`，返回 `status: "stopping"`，停下后自动归档。详见 B 块"`agent.archive`"第 1 条 | 进程一直不退出，停止就走不完，Agent 也就一直归档不了；记过待归档的再点一次，不该再结束一次进程、再告诉 Dot 一遍 |

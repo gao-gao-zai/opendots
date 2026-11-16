@@ -1143,7 +1143,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 | GET | `/info-tasks?dotId=&status=` | 信息搜集任务列表 |
 | GET | `/info-tasks/{id}` | 详情和结果 |
 | GET | `/info-tasks/{id}/log` | 工具调用记录（`log.jsonl`，分页），外发的条目带 `outbound` |
-| GET | `/info-tasks/{id}/pages` | 实际存下的网页（`{ items: { n, url, title }[] }`，不含正文），按编号从小到大。抓取失败的也计入 `usage.pagesFetched`、占掉一个编号，但没有存网页，不列：编号可能不连续。还没有网页时返回空列表 |
+| GET | `/info-tasks/{id}/pages` | 实际存下的网页（`{ items: { n, url, title }[], nextCursor: null }`，不含正文），按编号从小到大。抓取失败的也计入 `usage.pagesFetched`、占掉一个编号，但没有存网页，不列：编号可能不连续。还没有网页时返回空列表 |
 | GET | `/info-tasks/{id}/pages/{n}` | 抓到的网页。返回 JSON（`{ url, title, markdown }`）；`{id}` 必须是 `info_tasks` 里有的编号，`{n}` 必须是正整数，不拿参数直接拼路径 |
 | POST | `/info-tasks/{id}/stop` | `info.stop` |
 | POST | `/info/search-test` | `{ sourceId, query }`：用一个搜索来源试搜一次，直接返回结果。不登记任务，不产生事件 |
