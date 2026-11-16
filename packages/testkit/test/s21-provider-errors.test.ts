@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 场景 21（9.4）：模型供应商返回临时错误：退避重试后成功；返回"上下文超长"：Dot 进入 context_full（3.7、3.8）。
+// 场景 21（9.4）：模型供应商返回临时错误：退避重试后成功；返回"上下文超长"或请求前估算超过九成五：紧急压缩后重试（3.7、3.8、m3-spec 7.9、10.2）。
 import { afterEach, expect, test } from "vitest";
 import { FauxDotModel, ManualClock, Scenario, allText, fauxAssistantMessage, textOf } from "../src/index.ts";
 
@@ -133,15 +133,112 @@ test("场景 21：额度、计费类错误不重试，直接进入 error（3.7�
   expect(sc.find("notifications", { dotId: sc.dotId, kind: "dot_error" })).toHaveLength(1);
 });
 
-test("场景 21：供应商返回\"上下文超长\"：不重试，Dot 进入 context_full 并通知你；新开会话后投递送进新会话", async () => {
+/** 摘要请求的回复（结构照 pi 的格式，内容随便）。 */
+const SUMMARY = "## Goal\n和你打招呼、收下你发的长文本\n\n## Progress\n### Done\n- [x] 回答了第一句";
+
+/** 用小窗口起场景：窗口 40000，reserveTokens 调小到 1000，压缩预算为正（m3-spec 7.9、10.2）。 */
+async function smallWindow(): Promise<Scenario> {
+  const sc = await Scenario.create();
+  await sc.run("user", { type: "dot.update", payload: { dotId: sc.dotId, model: { provider: "faux", modelId: "faux-1", contextWindow: 40_000 } } });
+  await sc.run("user", { type: "settings.update", payload: { patch: { compaction: { reserveTokens: 1000, userMessagesMaxChars: 200 } } } });
+  await sc.settle();
+  return sc;
+}
+
+test("场景 21：供应商返回\"上下文超长\"：不重试、不进 context_full，紧急压缩后在新会话上重试成功（m3-spec 7.9）", async () => {
   const { sc, sleeps } = await withRealBackoff();
   s = sc;
-  sc.model.script(transient("prompt is too long: 213462 tokens > 200000 maximum"));
+  sc.model.script(fauxAssistantMessage("在的"), transient("prompt is too long: 213462 tokens > 200000 maximum"), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("你好呀"));
+  await sc.tell("在吗");
+  await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
+  const oldSession = sc.get("dots", sc.dotId).currentSessionId;
   await sc.tell("你好");
-  await sc.until("Dot 进入 context_full", () => sc.get("dots", sc.dotId).status === "context_full");
+  await sc.until("新会话里回答了", () => sc.model.requests.length === 4 && sc.get("dots", sc.dotId).currentSessionId !== oldSession);
+  await sc.settle();
+
+  // 不退避重试；出错的那一轮记 context_overflow，不进 context_full、不通知你
   expect(sleeps).toEqual([]);
-  expect(sc.model.requests).toHaveLength(1);
-  expect(sc.one("dotTurns", { dotId: sc.dotId }).errorKind).toBe("context_overflow");
+  const dot = sc.get("dots", sc.dotId);
+  expect(dot).toMatchObject({ status: "idle", compacting: false, errorMessage: null });
+  const turns = sc.find("dotTurns", { sessionId: oldSession }).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  expect(turns.map((t) => [t.purpose, t.errorKind])).toEqual([
+    ["batch", null],
+    ["batch", "context_overflow"],
+    ["compaction_summary", null],
+  ]);
+  expect(sc.find("notifications", { dotId: sc.dotId, kind: "context_full" })).toHaveLength(0);
+  expect(sc.one("dotCompactions", { dotId: sc.dotId })).toMatchObject({
+    trigger: "emergency",
+    resume: true,
+    status: "completed",
+    memoryFlush: "skipped",
+    method: "serialized",
+    newSessionId: dot.currentSessionId,
+  });
+
+  // 新会话的那次请求：带着摘要和触发它的那一批，接着做
+  const retried = allText(sc.model.requests[3]!);
+  expect(retried).toContain("和你打招呼");
+  expect(retried).toContain("你好");
+  const live = sc.find("dotMessages", { sessionId: dot.currentSessionId }).sort((a, b) => a.ordinal - b.ordinal);
+  expect(textOf(live.at(-1)!.message)).toBe("你好呀");
+  // 投递不丢：两条都送达了
+  expect(sc.deliveries({ kind: "user_message" }).map((d) => d.status)).toEqual(["delivered", "delivered"]);
+});
+
+test("场景 21：请求前估算超过实际上限的九成五：不发请求，紧急压缩，新会话上重试成功（3.8 第 2 条、m3-spec 7.9）", async () => {
+  s = await smallWindow();
+  const sc = s;
+  sc.model.script(fauxAssistantMessage("收到第一段"), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("收到第二段"));
+  // 第一段约 20000 token：放得下
+  await sc.tell(`第一段：${"a".repeat(80_000)}`);
+  await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
+  const oldSession = sc.get("dots", sc.dotId).currentSessionId;
+  // 第二段约 18000 token：加上前面的超过 40000 的九成五，这一批的请求不发
+  await sc.tell(`第二段：${"b".repeat(72_000)}`);
+  await sc.until("新会话里回答了", () => sc.model.requests.length === 3 && sc.get("dots", sc.dotId).currentSessionId !== oldSession);
+  await sc.settle();
+
+  // 第二次请求是摘要请求（摘的是第一段），不是那一批的请求
+  const summaryRequest = allText(sc.model.requests[1]!);
+  expect(summaryRequest).toContain("a".repeat(1000));
+  expect(summaryRequest).not.toContain("b".repeat(1000));
+  const old = sc.find("dotTurns", { sessionId: oldSession }).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  expect(old.map((t) => [t.purpose, t.errorKind, t.modelRequests])).toEqual([
+    ["batch", null, 1],
+    ["batch", "context_overflow", 0],
+    ["compaction_summary", null, 1],
+  ]);
+  const dot = sc.get("dots", sc.dotId);
+  expect(dot).toMatchObject({ status: "idle", compacting: false });
+  expect(sc.one("dotCompactions", { dotId: sc.dotId })).toMatchObject({ trigger: "emergency", status: "completed", method: "serialized" });
+  expect(sc.find("notifications", { dotId: sc.dotId, kind: "context_full" })).toHaveLength(0);
+  // 新会话上那一批重新发出：带着第二段，不带第一段的原文
+  const retried = allText(sc.model.requests[2]!);
+  expect(retried).toContain("b".repeat(1000));
+  expect(retried).not.toContain("a".repeat(1000));
+  expect(sc.deliveries({ kind: "user_message" }).map((d) => d.status)).toEqual(["delivered", "delivered"]);
+});
+
+test("场景 21：紧急压缩后仍然超长才进 context_full 并通知你；投递留着，新开会话后恢复", async () => {
+  s = await smallWindow();
+  const sc = s;
+  sc.model.script(fauxAssistantMessage("在的"), fauxAssistantMessage(SUMMARY));
+  await sc.tell("在吗");
+  await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
+  const oldSession = sc.get("dots", sc.dotId).currentSessionId;
+  // 这一批本身约 50000 token，比窗口还大：压缩后新会话的第一次请求前仍然超过
+  await sc.tell(`长文本：${"x".repeat(200_000)}`);
+  await sc.until("Dot 进入 context_full", () => sc.get("dots", sc.dotId).status === "context_full");
+  await sc.settle();
+
+  // 只发了摘要请求，那一批的请求一次都没发
+  expect(sc.model.requests).toHaveLength(2);
+  expect(allText(sc.model.requests[1]!)).not.toContain("x".repeat(200_000));
+  expect(sc.one("dotCompactions", { dotId: sc.dotId })).toMatchObject({ trigger: "emergency", status: "completed" });
+  const compacted = sc.get("dots", sc.dotId).currentSessionId;
+  expect(compacted).not.toBe(oldSession);
+  expect(sc.find("dotTurns", { sessionId: compacted }).map((t) => t.errorKind)).toEqual(["context_overflow"]);
   expect(sc.find("notifications", { dotId: sc.dotId, kind: "context_full" })).toHaveLength(1);
   // 不能点重试（只有 error 能重试）。
   expect((await sc.try("user", { type: "dot.retry", payload: { dotId: sc.dotId } })).status).toBe("rejected");
@@ -149,32 +246,19 @@ test("场景 21：供应商返回\"上下文超长\"：不重试，Dot 进入 co
   // context_full 期间投递留在数据库里。
   await sc.tell("还在吗");
   await sc.settle();
-  expect(sc.model.requests).toHaveLength(1);
-  const oldSession = sc.get("dots", sc.dotId).currentSessionId;
+  expect(sc.model.requests).toHaveLength(2);
+  expect(sc.deliveries({ kind: "user_message" })[2]!.status).toBe("pending");
 
   // 你点新开会话：Dot 回到 idle，没送达的投递进新会话的第一批。
   sc.model.script(fauxAssistantMessage("新会话里收到了"));
   await sc.run("user", { type: "dot.session.start_new", payload: { dotId: sc.dotId } });
-  await sc.until("新会话里回答了", () => sc.model.requests.length === 2 && sc.get("dots", sc.dotId).status === "idle");
+  await sc.until("新会话里回答了", () => sc.model.requests.length === 3 && sc.get("dots", sc.dotId).status === "idle");
   const dot = sc.get("dots", sc.dotId);
-  expect(dot.currentSessionId).not.toBe(oldSession);
-  const second = allText(sc.model.requests[1]!);
-  expect(second).toContain("还在吗");
-  expect(second).not.toContain("你好");
-  const later = sc.deliveries({ kind: "user_message" })[1]!;
+  expect(dot.currentSessionId).not.toBe(compacted);
+  const third = allText(sc.model.requests[2]!);
+  expect(third).toContain("还在吗");
+  expect(third).not.toContain("xxxxxxxx");
+  const later = sc.deliveries({ kind: "user_message" })[2]!;
   expect(later.status).toBe("delivered");
   expect(later.sessionId).toBe(dot.currentSessionId);
-});
-
-test("场景 21：请求前估算超过实际上限的九成五：不发请求，Dot 进入 context_full（3.8 第 2 条）", async () => {
-  s = await Scenario.create();
-  const sc = s;
-  // 窗口设得很小：系统提示词和工具集本身就超过九成五。
-  await sc.run("user", { type: "dot.update", payload: { dotId: sc.dotId, model: { provider: "faux", modelId: "faux-1", contextWindow: 2000 } } });
-  await sc.settle();
-  await sc.tell("你好");
-  await sc.until("Dot 进入 context_full", () => sc.get("dots", sc.dotId).status === "context_full");
-  expect(sc.model.requests).toHaveLength(0);
-  expect(sc.one("dotTurns", { dotId: sc.dotId }).errorKind).toBe("context_overflow");
-  expect(sc.find("notifications", { dotId: sc.dotId, kind: "context_full" })).toHaveLength(1);
 });

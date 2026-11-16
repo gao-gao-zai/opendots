@@ -38,6 +38,18 @@ function costOfTurns(d: Draft, turnIds: readonly string[]): number {
 }
 
 /**
+ * 结束时（完成、失败）汇总这次压缩的轮次：记下的 turnIds，加上旧会话上压缩开始以后 purpose 不是 batch 的轮次
+ * （摘要那一轮失败时 runtime 没有机会再推进一次阶段把它记上；重启后重新生成摘要的那一轮也一样）。
+ */
+function settleTurns(d: Draft, c: DotCompaction): { turnIds: string[]; costUsd: number } {
+  const turnIds = [...c.turnIds];
+  for (const t of d.find("dotTurns", { sessionId: c.sessionId, startedAt: { gte: c.startedAt } }, { orderBy: "startedAt" })) {
+    if (t.purpose !== "batch" && !turnIds.includes(t.id)) turnIds.push(t.id);
+  }
+  return { turnIds, costUsd: costOfTurns(d, turnIds) };
+}
+
+/**
  * 把 Dot 设成 context_full 并通知你（m3-spec 7.8、7.9）。你暂停的保持 paused，状态变了照 noteDotHealthChange 告诉总 Dot。
  */
 function toContextFull(d: Draft, dot: Dot, title: string, body: string): void {
@@ -218,7 +230,7 @@ export const compactionHandlers: H = {
       newSessionId: sid,
       tokensAfter: p.newSession.contextTokens,
       cutOrdinal: p.cutOrdinal,
-      costUsd: costOfTurns(d, c.turnIds),
+      ...settleTurns(d, c),
       endedAt: d.now,
     });
     // context_full、error、running 回到 idle；paused 不论谁暂停的都保持（m3-spec 7.6）。
@@ -255,7 +267,7 @@ export const compactionHandlers: H = {
  */
 export function failCompaction(d: Draft, c: DotCompaction, reason: string, toFull: boolean): void {
   const error = oneLine(reason, 500);
-  d.put("dotCompactions", { ...c, status: "failed", error, costUsd: costOfTurns(d, c.turnIds), endedAt: d.now });
+  d.put("dotCompactions", { ...c, status: "failed", error, ...settleTurns(d, c), endedAt: d.now });
   const dot = d.get("dots", c.dotId);
   if (!dot) return;
   d.update("dots", dot.id, { compacting: false });

@@ -205,7 +205,9 @@ export async function createDotEnv(opts: DotEnvOptions = {}): Promise<DotEnv> {
           ? m.rotate(e.payload.dotId, e.payload.oldSessionId)
           : e.type === "dot.wake"
             ? m.wake(e.payload.dotId)
-            : Promise.resolve();
+            : e.type === "dot.compact"
+              ? m.compact(e.payload.dotId, e.payload.compactionId)
+              : Promise.resolve();
       p.catch((err: unknown) => effectErrors.push(err));
     });
   };

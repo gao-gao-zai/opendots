@@ -6,6 +6,9 @@ import {
   Agent as PiAgent,
   type AgentEvent,
   type AgentMessage,
+  type AgentOptions,
+  type AgentTurnContext,
+  type AgentTurnDecision,
   type BeforeToolCallContext,
   type BeforeToolCallResult,
   type StreamFn,
@@ -19,9 +22,11 @@ import {
   type Model,
   type SimpleStreamOptions,
   type ToolCall,
+  type Message,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
+  COMPACTION_TERMINAL,
   MEMORY_USAGE_MAX_PER_TURN,
   ids,
   type Actor,
@@ -32,14 +37,23 @@ import {
   type CommandPayload,
   type Delivery,
   type Dot,
+  type DotCompaction,
+  type DotMessage,
   type DotPauseReason,
   type DotRole,
   type DotSession,
   type DotStatus,
+  type DotTurnPurpose,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, renderBatch, type BoardExtra } from "@opendots/core";
+import { compactionTriggerOf } from "../http/memory-reads.ts";
 import { readInfoResultText } from "../info/files.ts";
+import { cleanText } from "../info/scan.ts";
+import { collectUserMessages, messagesForSummary, emergencyStartOrdinal, prepareNewSession, previousSummaryOf } from "./compaction/prepare.ts";
+import { buildSummaryPrompt } from "./compaction/pi-prompts.ts";
+import { generateInPrefixSummary, type ShadowHooks } from "./compaction/summarize-in-prefix.ts";
+import { generateSerializedSummary } from "./compaction/summarize-serialized.ts";
 import { buildBatchMessage, localDayRange, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSessionContent } from "./prompt.ts";
@@ -70,6 +84,18 @@ export const PURGE_TOOL_TEXT = "清除泄露内容时运行被中止，这个工
 export const PURGE_ABORT_TEXT = "清除泄露内容，运行被中止";
 export const DEFAULT_RETRY_DELAYS_MS = [2000, 8000, 30000];
 
+/** 存记忆那一轮的平台通知（m3-spec 7.4，kind=compaction_flush）。 */
+export const COMPACTION_FLUSH_TEXT = [
+  "上下文快满了，平台马上要压缩：压缩后你只看得到系统提示词、你写的摘要和最近的一段原文。",
+  "在这之前，把以后还用得上、还没有记下的东西存进记忆（memory_create、memory_update）：",
+  '用户的偏好和约定、做过的决定和理由、踩过的坑、项目的情况。没有要存的就直接说"没有要存的"。',
+  "这一轮只能用记忆工具，其他工具会被拒绝；不要回复用户、不要派活。",
+].join("\n");
+/** 存记忆那一轮挡下记忆工具以外的调用时的理由（m3-spec 7.4）。 */
+export const FLUSH_TOOL_BLOCK_TEXT = "压缩前这一轮只能用记忆工具";
+/** 序列化的摘要请求在旧会话上留的占位（请求正文是整段对话的文字，不再存一遍）。 */
+export const SERIALIZED_REQUEST_NOTE = "[平台] 用序列化的办法另发了一次摘要请求（系统提示词是摘要专用的，正文是这段对话的文字，这里不再存一遍）。";
+
 const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
   runaway_tool_calls: "失控保护：这一批投递的工具调用次数达到上限，Dot 已暂停",
   runaway_model_requests: "失控保护：这一批投递的模型请求次数达到上限，Dot 已暂停",
@@ -88,6 +114,8 @@ type TurnErrorKind = CommandPayload<"dot.turn.record">["errorKind"];
 
 interface TurnAcc {
   id: string;
+  /** 这一轮的用途（m3-spec 7.11、7.14 第 4 条）。 */
+  purpose: DotTurnPurpose;
   input: number;
   output: number;
   cacheRead: number;
@@ -100,12 +128,12 @@ interface TurnAcc {
   memoryIds: string[];
 }
 
-function newTurnAcc(id: string): TurnAcc {
-  return { id, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null, memoryIds: [] };
+function newTurnAcc(id: string, purpose: DotTurnPurpose = "batch"): TurnAcc {
+  return { id, purpose, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, toolCalls: 0, modelRequests: 0, contextTokens: null, memoryIds: [] };
 }
 
 type RunAbort =
-  | { kind: "context_overflow"; message: string }
+  | { kind: "context_overflow"; message: string; tokens: number | null }
   | { kind: "runaway"; reason: Exclude<DotPauseReason, "user">; message: string };
 
 function errText(err: unknown): string {
@@ -119,6 +147,40 @@ function isFailedAssistant(m: AgentMessage | undefined): m is AssistantMessage {
 function toolCallsOf(m: AssistantMessage): ToolCall[] {
   return m.content.filter((c): c is ToolCall => c.type === "toolCall");
 }
+
+/**
+ * 静默超长（m3-spec 7.9 第 3 种）：pi-ai 的 isContextOverflow 只认停止原因 stop（和 length 且没有输出）；
+ * 带工具调用的回复（停止原因 toolUse）读数超过窗口同样算，spec 要求这时 resume=true。
+ */
+function silentOverflow(m: AssistantMessage, contextWindow: number): boolean {
+  if (m.stopReason === "error" || m.stopReason === "aborted") return false;
+  if (isContextOverflow(m, contextWindow)) return true;
+  return m.stopReason === "toolUse" && m.usage.input + m.usage.cacheRead > contextWindow;
+}
+
+/** 记忆工具（m3-spec 5.2）：存记忆那一轮只放行它们（7.4）。 */
+function isMemoryTool(name: string): boolean {
+  return name.startsWith("memory_");
+}
+
+/** runtime 自己发起的压缩（m3-spec 7.1、7.9）：触发原因、要不要在新会话上接着做、发起时的估算。 */
+interface PendingCompact {
+  trigger: "threshold" | "emergency";
+  resume: boolean;
+  tokens: number | null;
+}
+
+/** 存记忆那一轮的计数和上限（m3-spec 7.4）。cut：被截停（到了上限、硬上限、暂停）。 */
+interface FlushRun {
+  requests: number;
+  toolCalls: number;
+  maxRequests: number;
+  maxToolCalls: number;
+  cut: boolean;
+}
+
+/** 压缩的一步做完了怎么办：接着看下一步、等清除泄露内容做完再来、整个结束。 */
+type StepOutcome = "next" | "suspended" | "done";
 
 function stableStringify(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
@@ -164,6 +226,8 @@ export class DotRuntime {
   private apiKey: string | undefined;
   private contextWindow = 0;
   private nextOrdinal = 0;
+  /** 正式 Agent 的 state.messages 开头几条是 pi 自己的（系统提示词和工具集那条），之后才是会话的消息。 */
+  private leading = 0;
   private needsRebuild = false;
   private brokenCount = 0;
   /** 清除泄露内容期间为 true（D-134 第 5 点）：不建 Agent、不投递、不换会话，等 resume 按改写后的数据库重建。 */
@@ -216,6 +280,26 @@ export class DotRuntime {
   private readonly pendingSubmits = new Set<Promise<unknown>>();
   private chain: Promise<void> = Promise.resolve();
 
+  // 压缩（m3-spec 第 7 节、7.14）
+  /** 这一轮里决定要压缩（finishTurn 停下、静默超长、请求前超过硬上限、供应商报超长）：一轮结束后提交 dot.compact。 */
+  private pendingCompact: PendingCompact | null = null;
+  /** 到触发点的自动压缩被拒绝了（每小时上限、失败次数）：这一批里不再试，下一批投递进来、或者换了会话再试。 */
+  private thresholdSuppressed = false;
+  /** 下一轮（ensureTurn）的用途：存记忆那一轮是 memory_flush。 */
+  private turnPurpose: DotTurnPurpose = "batch";
+  /** 存记忆那一轮正在跑（m3-spec 7.4）。 */
+  private flush: FlushRun | null = null;
+  /** 正在发摘要请求的影子 Agent（停止时中止它）。 */
+  private shadow: PiAgent | null = null;
+  /** 序列化的摘要请求的中止开关（停止时中止它）。 */
+  private summaryAbort: AbortController | null = null;
+  /** 正在执行的 dot.compact 动作的中止信号（执行器关停时中止）。 */
+  private compactSignal: AbortSignal | null = null;
+  /** 正在执行的 dot.compact 动作（whenSettled 等它）。 */
+  private readonly compactTasks = new Set<Promise<unknown>>();
+  /** 序列化的摘要覆盖的最早时间（紧急压缩时写进种子，m3-spec 7.6）。重启后没有了，按 null 写。 */
+  private readonly coveredFrom = new Map<string, string | null>();
+
   // "没有变化"（D-140）：查询的键 → 查询时的变化计数
   private memo = new Map<string, number>();
   private changeSeq = 0;
@@ -245,6 +329,48 @@ export class DotRuntime {
       await this.untilResumed();
       if (this.stopped) throw new Error("DotRuntime 已经停止");
     }
+    await this.reconcile();
+  }
+
+  /**
+   * dot.compact 动作（m3-spec 7.2、7.10、8.5）：先等这一轮和它的提交都结束（Dot.compacting=true 以后不再取新批，7.14），
+   * 再按 DotCompaction 的 status 一步步做：存记忆（7.4）→ 生成摘要（7.5）→ 换会话（7.6）。重启后照 status 接着做。
+   * 每一步在串行队列里做，清除泄露内容（suspend）只会落在两步之间；停下期间等 resume 再接着做（7.14 第 7 条）。
+   * 失败时提交 dot.compaction.fail 后正常返回，不让执行器重试（8.5）。停止了（关机）抛错：执行器放弃这次执行，重启后重跑。
+   */
+  async compact(compactionId: string, signal?: AbortSignal): Promise<void> {
+    const task = this.runCompaction(compactionId, signal);
+    this.compactTasks.add(task);
+    try {
+      await task;
+    } finally {
+      this.compactTasks.delete(task);
+    }
+  }
+
+  private async runCompaction(compactionId: string, signal: AbortSignal | undefined): Promise<void> {
+    const onAbort = () => {
+      this.shadow?.abort();
+      this.summaryAbort?.abort();
+      if (this.flush) this.agent?.abort();
+    };
+    signal?.addEventListener("abort", onAbort);
+    this.compactSignal = signal ?? null;
+    try {
+      // 手动压缩时可能正跑着一轮：等它自然结束（不中途打断，7.12）。自动压缩是一轮结束时自己提交的，马上返回。
+      await this.whenIdle();
+      for (;;) {
+        if (this.stopped || signal?.aborted) throw new Error("DotRuntime 已经停止");
+        await this.untilResumed();
+        if (this.stopped) throw new Error("DotRuntime 已经停止");
+        if ((await this.serial(() => this.compactStep(compactionId))) === "done") break;
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      if (this.compactSignal === signal) this.compactSignal = null;
+    }
+    this.coveredFrom.delete(compactionId);
+    // 换完会话或失败、compacting 回到 false：照常对齐（新会话建 Agent 续跑，失败的在旧会话上接着做，暂停的拆掉）。
     await this.reconcile();
   }
 
@@ -291,7 +417,8 @@ export class DotRuntime {
     const daily = this.deps.store.settings().runaway.dailyCostUsd;
     if (daily === null) return;
     const dot = this.dot();
-    if (!dot || dot.status !== "idle" || dot.rotating) return;
+    // 压缩期间不因日花费暂停（m3-spec 7.7、7.14 第 5 条）。
+    if (!dot || dot.status !== "idle" || dot.rotating || dot.compacting) return;
     if (this.costToday() < daily) return;
     this.costPausing = true;
     void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
@@ -309,6 +436,10 @@ export class DotRuntime {
   async stop(): Promise<void> {
     this.stopped = true;
     this.releaseResumeWaiters();
+    // 正在做的压缩：中止摘要请求和存记忆那一轮，压缩那一步结束后 compact() 抛错，重启后接着做（7.10）。
+    this.shadow?.abort();
+    this.summaryAbort?.abort();
+    if (this.flush) this.agent?.abort();
     await this.serial(() => this.teardown());
   }
 
@@ -347,7 +478,16 @@ export class DotRuntime {
     }).catch((err) => this.log.error(`Dot ${this.dotId} 清除泄露内容后重建失败`, err));
   }
 
-  /** 等抽水、命令提交、对齐都停下来（测试和集成用）。 */
+  /** 等抽水、命令提交、对齐都停下来，正在做的压缩也做完（测试和集成用）。 */
+  async whenSettled(): Promise<void> {
+    for (;;) {
+      await this.whenIdle();
+      if (this.compactTasks.size === 0) return;
+      await Promise.allSettled(this.compactTasks);
+    }
+  }
+
+  /** 等抽水、命令提交、对齐都停下来（压缩开始前等这一轮跑完，m3-spec 7.2）。 */
   async whenIdle(): Promise<void> {
     for (;;) {
       const c = this.chain;
@@ -395,6 +535,14 @@ export class DotRuntime {
     const agent = this.agent;
     const session = this.session;
     if (!agent || !session || !this.model || this.stopped || this.runAbort || this.isBlocked()) return;
+    if (this.dot()?.compacting) {
+      // 压缩期间不取新批（m3-spec 7.14 第 1 条）：还在 pi 插话队列里的那一批拿回来，投递留在库里，换完会话后送进新会话。
+      if (this.queued && agent.peekQueuedMessages().includes(this.queued.message)) {
+        agent.clearSteeringQueue();
+        this.queued = null;
+      }
+      return;
+    }
     if (this.queued && !agent.peekQueuedMessages().includes(this.queued.message)) {
       // pi 已经取走，正要写进上下文：这些投递在途，不再拼进新的一批；它带的快照成了在途的基线（takenBoard）。
       for (const id of this.queued.deliveryIds) this.inFlight.add(id);
@@ -474,6 +622,17 @@ export class DotRuntime {
   private async doReconcile(missingToolText = RESTART_TOOL_TEXT): Promise<void> {
     if (this.stopped || this.suspended) return;
     const dot = this.dot();
+    if (dot?.compacting && !dot.rotating && dot.currentSessionId !== null) {
+      // 压缩期间（m3-spec 7.14 第 2 条）：不拆 Agent（暂停了也先不拆，存记忆那一轮自己截停），不投递；
+      // 没有正式 Agent 的（重启）照常重建、补工具结果，但不续跑（7.10）。从 paused / error / context_full 开始的不建。
+      if (this.flush) return;
+      const stale = !this.agent || this.needsRebuild || this.session?.id !== dot.currentSessionId;
+      if (stale && !BLOCKED_STATUSES.includes(dot.status)) {
+        await this.teardown();
+        await this.build(dot, missingToolText);
+      }
+      return;
+    }
     if (!dot || dot.rotating || dot.currentSessionId === null || BLOCKED_STATUSES.includes(dot.status)) {
       // 进入 paused / error / context_full、正在换会话：中止，清空内存里的两份记录（3.2 第 7 步）。
       await this.teardown();
@@ -486,6 +645,8 @@ export class DotRuntime {
     }
     if (!sameModel(this.modelRef, dot.model)) await this.switchModel(dot);
     this.deliver();
+    // 压缩失败、resume 的在旧会话上接着做（m3-spec 7.8）。
+    if (this.forceContinue) this.kick();
   }
 
   /** 换模型不换会话：下一次运行起生效，系统提示词和工具集不变。 */
@@ -526,22 +687,7 @@ export class DotRuntime {
     const base = this.deps.streamSimple ?? (await defaultStreamSimple());
     if (gen !== this.gen || this.stopped) return;
 
-    const tools = buildAgentTools(session.tools, (name, toolCallId, params, signal) =>
-      this.execTool(gen, name, toolCallId, params, signal),
-    );
-    const agent = new PiAgent({
-      initialState: {
-        systemPrompt: session.systemPrompt,
-        model: resolved.model,
-        tools,
-        thinkingLevel: thinkingLevelOf(dot.model.reasoning),
-      },
-      streamFn: (model, context, options) => this.streamRequest(gen, base, model, context, options),
-      getApiKey: () => this.apiKey,
-      beforeToolCall: async (ctx) => this.beforeToolCall(gen, ctx),
-      sessionId: session.id,
-      toolExecution: "parallel",
-    });
+    const agent = new PiAgent(this.agentOptions(gen, session, dot, resolved.model, base, () => this.apiKey, null));
 
     // 第 1 步：按顺序读出消息，跳过不进入上下文的。
     const rows = [];
@@ -565,6 +711,7 @@ export class DotRuntime {
     }
     this.baseBoard = saved;
     this.takenBoard = null;
+    this.leading = agent.state.messages.length;
     agent.state.messages = [...agent.state.messages, ...restored];
 
     this.agent = agent;
@@ -579,6 +726,10 @@ export class DotRuntime {
     this.runAbort = null;
     this.pendingRunaway = null;
     this.retryAttempt = 0;
+    this.pendingCompact = null;
+    this.thresholdSuppressed = false;
+    this.flush = null;
+    this.turnPurpose = "batch";
     this.resetBatch();
     agent.subscribe((e) => this.onAgentEvent(gen, e));
 
@@ -587,11 +738,49 @@ export class DotRuntime {
     if (gen !== this.gen) return;
     if (!(await this.fillMissingToolResults(gen, missingToolText))) return;
 
-    // 第 4、5 步
-    if (this.isBlocked()) return;
+    // 第 4、5 步。压缩期间到此为止（m3-spec 7.10、7.14 第 6 条）：旧会话归 dot.compact 动作管。
+    if (this.isBlocked() || this.dot()?.compacting) return;
     this.deliver();
-    if (this.endsWithInput()) this.forceContinue = true;
+    // 压缩出来的新会话：resume 时直接 continue()（7.6），不是 resume 的（手动压缩、一轮结束时的自动压缩）等新投递。
+    if (this.endsWithInput() && !this.holdAfterCompaction(session)) this.forceContinue = true;
     this.kick();
+  }
+
+  /** 新会话是不接着做（resume=false）的压缩产生的，还没成功过一次请求：不因为以种子消息结尾就 continue()。 */
+  private holdAfterCompaction(session: DotSession): boolean {
+    if (!session.compactionId || !session.contextTokensEstimated) return false;
+    const c = this.deps.store.get("dotCompactions", session.compactionId);
+    return c !== null && !c.resume;
+  }
+
+  /**
+   * 正式 Agent 的选项（m3-spec 7.5 第 1 步）：影子 Agent 用同一个拼法，只换发请求的函数和 beforeToolCall，
+   * 系统提示词、工具集、模型、思考级别、sessionId 都一样，请求负载逐字节一样（除了 disableContinuation）。
+   */
+  private agentOptions(
+    gen: number,
+    session: DotSession,
+    dot: Dot,
+    model: Model<any>,
+    base: StreamFn,
+    getApiKey: () => string | undefined,
+    hooks: ShadowHooks | null,
+  ): AgentOptions {
+    const tools = buildAgentTools(session.tools, (name, toolCallId, params, signal) => this.execTool(gen, name, toolCallId, params, signal));
+    return {
+      initialState: {
+        systemPrompt: session.systemPrompt,
+        model,
+        tools,
+        thinkingLevel: thinkingLevelOf(dot.model.reasoning),
+      },
+      streamFn: hooks?.streamFn ?? ((m, context, options) => this.streamRequest(gen, base, m, context, options)),
+      getApiKey,
+      beforeToolCall: hooks?.beforeToolCall ?? (async (ctx) => this.beforeToolCall(gen, ctx)),
+      finishTurn: hooks?.finishTurn ?? ((turn: AgentTurnContext) => this.finishTurn(gen, turn)),
+      sessionId: session.id,
+      toolExecution: "parallel",
+    };
   }
 
   /** 模型配置有问题：有活要干时记一轮错误，让 Dot 进入 error、通知你；没活就等下次唤醒再试。 */
@@ -635,6 +824,7 @@ export class DotRuntime {
     this.turn = null;
     this.runAbort = null;
     this.pendingRunaway = null;
+    this.pendingCompact = null;
     this.session = null;
     this.model = null;
     this.modelRef = null;
@@ -714,7 +904,8 @@ export class DotRuntime {
     await agent.waitForIdle();
     while (gen === this.gen && !this.stopped) {
       this.pumpAgain = false;
-      if (this.isBlocked()) return;
+      // 压缩期间不开始普通的一轮（m3-spec 7.14 第 1 条）。
+      if (this.isBlocked() || this.dot()?.compacting) return;
       const fromContext = this.forceContinue && this.endsWithInput();
       if (!agent.hasQueuedMessages() && !fromContext) return;
       this.forceContinue = false;
@@ -730,8 +921,85 @@ export class DotRuntime {
         this.log.warn(`Dot ${this.dotId} continue() 失败`, errText(err));
         return;
       }
-      if (!(await this.afterRun(gen))) return;
+      const go = await this.afterRun(gen);
+      if (gen !== this.gen) return;
+      // 一轮结束时（m3-spec 7.1 第 1 处）、finishTurn 停下或者超长之后：要压缩就提交 dot.compact，不取下一批。
+      if (await this.compactCheck(gen, go)) return;
+      if (!go) return;
     }
+  }
+
+  /** 到了触发点的自动压缩这时候能不能发起（m3-spec 7.1、7.8）。 */
+  private thresholdAllowed(): boolean {
+    if (this.thresholdSuppressed || this.flush || this.runAbort || this.pendingRunaway) return false;
+    const dot = this.dot();
+    return dot !== null && !dot.compacting && !dot.rotating && !BLOCKED_STATUSES.includes(dot.status);
+  }
+
+  /** 触发点（m3-spec 7.1）：和网页上显示的同一个算法（http/memory-reads.ts）。 */
+  private triggerTokens(): number {
+    return compactionTriggerOf(this.deps.store.settings().usage, this.contextWindow);
+  }
+
+  /** 正式 Agent 现在的上下文估算（最近一次读数加上之后的消息，m3-spec 7.1）。 */
+  private estimateNow(): number {
+    return estimateContextTokens((this.agent?.state.messages ?? []) as Message[]);
+  }
+
+  /**
+   * pi-agent-core 的 finishTurn（m3-spec 7.1 第 2 处、7.9 静默超长）：一次模型回复和它的工具结果都处理完以后调用。
+   * 已经决定要压缩（静默超长）、或者估算到了触发点而这一轮还要继续（回复里有工具调用），让这一轮在这里停下。
+   * 存记忆那一轮不检查（7.1）。
+   */
+  private finishTurn(gen: number, turn: AgentTurnContext): AgentTurnDecision | undefined {
+    if (gen !== this.gen || this.flush) return undefined;
+    if (this.pendingCompact) return { action: "end" };
+    if (toolCallsOf(turn.message).length === 0 || !this.thresholdAllowed()) return undefined;
+    const tokens = this.estimateNow();
+    if (tokens < this.triggerTokens()) return undefined;
+    this.pendingCompact = { trigger: "threshold", resume: true, tokens };
+    return { action: "end" };
+  }
+
+  /**
+   * 一次运行结束后看要不要压缩（m3-spec 7.1、7.9）：这一轮里决定了的（finishTurn、静默超长、超长）提交；
+   * 这一轮正常结束（turnEnded）时估算到了触发点也提交。提交了（或者已经在压缩）返回 true：不取下一批。
+   */
+  private async compactCheck(gen: number, turnEnded: boolean): Promise<boolean> {
+    const session = this.session;
+    if (!session || gen !== this.gen) return false;
+    let pc = this.pendingCompact;
+    this.pendingCompact = null;
+    if (!pc && turnEnded && !this.turn && this.thresholdAllowed()) {
+      const tokens = this.estimateNow();
+      if (tokens >= this.triggerTokens()) pc = { trigger: "threshold", resume: false, tokens };
+    }
+    if (!pc) return false;
+    const dot = this.dot();
+    if (!dot || dot.rotating) return false;
+    // 你手动压缩的已经在做：它会处理（7.12）。
+    if (dot.compacting) return true;
+    // 编号用旧会话最后一条消息的序号（在库里，重启后不变，8.1）。
+    const ordinal = Math.max(this.nextOrdinal - 1, 0);
+    const out = await this.submit(ids.dotCompactRequest(session.id, ordinal), "runtime", {
+      type: "dot.compact",
+      payload: {
+        dotId: this.dotId,
+        trigger: pc.trigger,
+        resume: pc.resume,
+        tokensEstimate: pc.tokens === null ? null : Math.max(0, Math.round(pc.tokens)),
+        contextWindow: this.contextWindow > 0 ? this.contextWindow : null,
+      },
+    });
+    if (out.status === "accepted") return true;
+    this.log.warn(`Dot ${this.dotId} 发起压缩被拒绝：${out.message}`);
+    if (pc.trigger === "threshold") {
+      // 每小时上限、失败次数到了：这一批里不再试（下一批投递进来、换了会话再试），照常接着做。
+      this.thresholdSuppressed = true;
+      if (pc.resume && this.endsWithInput()) this.forceContinue = true;
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -750,11 +1018,16 @@ export class DotRuntime {
     if (info) {
       kind = info.kind === "context_overflow" ? "context_overflow" : "aborted";
       message = info.message;
+      // 请求前估算超过硬上限（m3-spec 7.9 第 2 种）：这一轮中止，接着紧急压缩，换完会话接着做。
+      if (info.kind === "context_overflow") this.pendingCompact = { trigger: "emergency", resume: true, tokens: info.tokens };
     } else if (failure) {
       message = failure.errorMessage ?? (failure.stopReason === "aborted" ? "运行被中止" : "模型调用失败");
       if (failure.stopReason === "aborted") kind = "aborted";
-      else if (isContextOverflow(failure, this.contextWindow)) kind = "context_overflow";
-      else if (isRetryableAssistantError(failure)) {
+      else if (isContextOverflow(failure, this.contextWindow)) {
+        // 供应商报超长（m3-spec 7.9 第 1 种）：Dot 不再进 context_full，接着紧急压缩。
+        kind = "context_overflow";
+        this.pendingCompact = { trigger: "emergency", resume: true, tokens: this.estimateNow() };
+      } else if (isRetryableAssistantError(failure)) {
         const delay = this.delays[this.retryAttempt];
         if (delay !== undefined) {
           // 退避重试：同一轮，计数清零（3.7）。
@@ -812,7 +1085,7 @@ export class DotRuntime {
     const session = this.session;
     if (this.turn || !session) return;
     const id = this.deps.ids.newId("dotTurn");
-    this.turn = newTurnAcc(id);
+    this.turn = newTurnAcc(id, this.turnPurpose);
     const out = await this.submit(ids.dotTurnStart(id), "runtime", this.turnRecord(session.id, "start", this.turn, null, null));
     if (out.status === "rejected") this.broken(gen, `记录轮次开始被拒绝：${out.message}`);
   }
@@ -831,11 +1104,18 @@ export class DotRuntime {
     for (const id of deliveryIds) this.inFlight.add(id);
     // 落库之前，这一批带的快照就是在途的基线（takenBoard）：这期间拼的新一批相对于它比。
     if (board) this.takenBoard = board;
-    // 一批投递送进上下文：每批的计数清零（D-157）。
-    if (deliveryIds.length > 0) this.resetBatch();
+    // 一批投递送进上下文：每批的计数清零（D-157）；被拒绝过的自动压缩这一批再试（m3-spec 7.8）。
+    if (deliveryIds.length > 0) {
+      this.resetBatch();
+      this.thresholdSuppressed = false;
+    }
     if (message.role === "assistant") {
       this.ordinals.set(message, ordinal);
       this.accumulate(message);
+      // 静默超长（m3-spec 7.9 第 3 种）：正常结束的回复，读数却超过窗口。回复照常保留，finishTurn 让这一轮停下，紧急压缩。
+      if (!this.flush && !this.pendingCompact && this.contextWindow > 0 && silentOverflow(message, this.contextWindow)) {
+        this.pendingCompact = { trigger: "emergency", resume: toolCallsOf(message).length > 0, tokens: usageTokens(message.usage) };
+      }
     }
     // 快照随这条消息落库，和标记送达在同一个事务里（m2-spec 3.3，D-163 第 2 点）；没附状态更新的不带。
     const out = await this.submit(ids.dotMessageAppend(session.id, ordinal), "runtime", {
@@ -986,7 +1266,7 @@ export class DotRuntime {
         contextWindow: end && this.contextWindow > 0 ? this.contextWindow : null,
         errorKind: end ? errorKind : null,
         errorMessage: end ? errorMessage : null,
-        purpose: "batch",
+        purpose: t.purpose,
       },
     };
   }
@@ -1032,12 +1312,52 @@ export class DotRuntime {
   ): ReturnType<StreamFn> {
     const now = this.deps.clock.nowMs();
     if (gen !== this.gen) return abortedStream(model, "运行已中止", now);
-    const refusal = this.checkBeforeRequest(context);
+    // 压缩期间走压缩用的请求检查（m3-spec 7.14 第 5 条）：不查失控保护和日花费，不写 runAbort。
+    const compacting = this.flush !== null || this.dot()?.compacting === true;
+    const refusal = this.flush ? this.checkFlushRequest(this.flush, context) : compacting ? this.hardLimitText(context) : this.checkBeforeRequest(context);
     if (refusal) return abortedStream(model, refusal, now);
     this.spentInPump = true;
-    this.batch.modelRequests++;
+    if (!compacting) this.batch.modelRequests++;
     if (this.turn) this.turn.modelRequests++;
     return base(model, context, { ...options, cacheRetention: "long" });
+  }
+
+  /** 估算超过硬上限时返回估算和上限（窗口为 0 时不查，m3-spec 7.1）。 */
+  private hardLimit(context: TranscriptContext): { estimate: number; hard: number } | null {
+    if (this.contextWindow <= 0) return null;
+    const estimate = estimateContextTokens(context.messages);
+    const hard = this.deps.store.settings().usage.hardFraction * this.contextWindow;
+    return estimate > hard ? { estimate, hard } : null;
+  }
+
+  private hardLimitText(context: TranscriptContext): string | null {
+    const h = this.hardLimit(context);
+    if (!h) return null;
+    const pct = Math.round(this.deps.store.settings().usage.hardFraction * 100);
+    return `上下文估算约 ${h.estimate} token，超过上限 ${Math.floor(h.hard)}（窗口 ${this.contextWindow} 的 ${pct}%）`;
+  }
+
+  /**
+   * 存记忆那一轮的请求检查（m3-spec 7.4）：暂停了、请求次数到了 flushMaxModelRequests、超过硬上限就截停（cut_short），
+   * 不写 runAbort、不转紧急压缩。
+   */
+  private checkFlushRequest(f: FlushRun, context: TranscriptContext): string | null {
+    if (f.cut) return "存记忆那一轮已经截停";
+    if (this.dot()?.status === "paused") {
+      f.cut = true;
+      return "Dot 已暂停，存记忆那一轮截停";
+    }
+    if (f.requests >= f.maxRequests) {
+      f.cut = true;
+      return `存记忆那一轮的模型请求达到上限（${f.maxRequests} 次），截停`;
+    }
+    const hard = this.hardLimitText(context);
+    if (hard) {
+      f.cut = true;
+      return `${hard}，存记忆那一轮截停`;
+    }
+    f.requests++;
+    return null;
   }
 
   /** 返回拒绝的原因（这次请求不发），或者 null。 */
@@ -1048,14 +1368,12 @@ export class DotRuntime {
     if (this.batch.modelRequests >= s.runaway.modelRequestsPerBatch) return this.triggerRunaway("runaway_model_requests");
     const daily = s.runaway.dailyCostUsd;
     if (daily !== null && this.costToday() >= daily) return this.triggerRunaway("daily_cost");
-    if (this.contextWindow > 0) {
-      const estimate = estimateContextTokens(context.messages);
-      const hard = s.usage.hardFraction * this.contextWindow;
-      if (estimate > hard) {
-        const message = `上下文估算约 ${estimate} token，超过上限 ${Math.floor(hard)}（窗口 ${this.contextWindow} 的 ${Math.round(s.usage.hardFraction * 100)}%），请新开会话`;
-        this.runAbort = { kind: "context_overflow", message };
-        return message;
-      }
+    const h = this.hardLimit(context);
+    if (h) {
+      // 取完一批、发出之前超过硬上限（m3-spec 7.1 第 3 处、7.9 第 2 种）：这一轮中止，紧急压缩。
+      const message = `${this.hardLimitText(context)}，转紧急压缩`;
+      this.runAbort = { kind: "context_overflow", message, tokens: Math.round(h.estimate) };
+      return message;
     }
     return null;
   }
@@ -1115,8 +1433,18 @@ export class DotRuntime {
 
   private async beforeToolCall(gen: number, ctx: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> {
     if (gen !== this.gen) return { block: true, reason: "运行已中止，这个调用没有执行" };
+    const f = this.flush;
     const limit = this.deps.store.settings().runaway.toolCallsPerBatch;
-    if (this.batch.toolCalls >= limit) {
+    if (f) {
+      // 存记忆那一轮只放行记忆工具（m3-spec 7.4，平台强制）；flushMaxToolCalls 代替每批的上限。
+      if (!isMemoryTool(ctx.toolCall.name)) return { block: true, reason: FLUSH_TOOL_BLOCK_TEXT };
+      if (f.cut) return { block: true, reason: "存记忆那一轮已经截停，这个调用没有执行", terminate: true };
+      if (f.toolCalls >= f.maxToolCalls) {
+        f.cut = true;
+        return { block: true, reason: `存记忆那一轮的工具调用达到上限（${f.maxToolCalls} 次），这个调用没有执行`, terminate: true };
+      }
+      f.toolCalls++;
+    } else if (this.batch.toolCalls >= limit) {
       // 这一批的工具调用到了上限：不执行，等这批工具结束、下一次请求前 abort 并暂停。
       this.pendingRunaway ??= "runaway_tool_calls";
       return { block: true, reason: `失控保护：这一批投递的工具调用已达上限（${limit} 次），这个调用没有执行，Dot 将暂停` };
@@ -1124,7 +1452,7 @@ export class DotRuntime {
     const ordinal = this.ordinals.get(ctx.assistantMessage);
     const index = toolCallsOf(ctx.assistantMessage).indexOf(ctx.toolCall);
     if (ordinal === undefined || index < 0) return { block: true, reason: "内部错误：找不到这个工具调用所在的消息，没有执行" };
-    this.batch.toolCalls++;
+    if (!f) this.batch.toolCalls++;
     if (this.turn) this.turn.toolCalls++;
     const key = `${ctx.toolCall.name}\0${ctx.toolCall.id}`;
     const list = this.positions.get(key) ?? [];
@@ -1202,6 +1530,397 @@ export class DotRuntime {
     const dataDir = this.deps.dataDir;
     if (dataDir !== undefined) ctx.readInfoResult = (infoTaskId) => readInfoResultText(dataDir, infoTaskId);
     return runReadTool(ctx, name, params);
+  }
+
+  // ================= 压缩（m3-spec 第 7 节） =================
+
+  /** 关停了（DotRuntime 停止、执行器中止这次动作）：压缩不记失败，抛错，重启后接着做（7.10）。 */
+  private cancelled(): boolean {
+    return this.stopped || this.compactSignal?.aborted === true;
+  }
+
+  /** 按 DotCompaction 的 status 做一步（在串行队列里）。 */
+  private async compactStep(compactionId: string): Promise<StepOutcome> {
+    // 清除泄露内容期间不提交（7.14 第 7 条）：等 resume 之后按改写后的数据库再来。
+    if (this.suspended) return "suspended";
+    if (this.cancelled()) throw new Error("DotRuntime 已经停止");
+    const c = this.deps.store.get("dotCompactions", compactionId);
+    if (!c || COMPACTION_TERMINAL.includes(c.status)) return "done";
+    const dot = this.dot();
+    if (!dot) return "done";
+    if (dot.currentSessionId !== c.sessionId) return this.failCompaction(c, "会话已经换过了", false);
+    try {
+      switch (c.status) {
+        case "saving_memory":
+          return await this.stepFlush(c, dot);
+        case "summarizing":
+          return await this.stepSummarize(c, dot);
+        case "swapping":
+          return await this.stepSwap(c, dot);
+        default:
+          return "done";
+      }
+    } catch (err) {
+      if (this.cancelled()) throw err;
+      this.log.error(`Dot ${this.dotId} 压缩 ${compactionId} 出错`, err);
+      const cur = this.deps.store.get("dotCompactions", compactionId);
+      if (!cur || COMPACTION_TERMINAL.includes(cur.status)) return "done";
+      return this.failCompaction(cur, `压缩出错：${errText(err)}`, cur.trigger === "emergency");
+    }
+  }
+
+  /**
+   * 这次压缩失败（m3-spec 7.8、7.9）：提交 dot.compaction.fail。紧急压缩的进 context_full。
+   * resume 的、正式 Agent 还在旧会话上而且上下文以输入结尾的，对齐时接着 continue()。
+   */
+  private async failCompaction(c: DotCompaction, error: string, toContextFull: boolean): Promise<StepOutcome> {
+    if (this.cancelled()) throw new Error("DotRuntime 已经停止");
+    this.log.warn(`Dot ${this.dotId} 压缩 ${c.id} 失败：${error}`);
+    const out = await this.submit(ids.dotCompactionFail(c.id), "runtime", {
+      type: "dot.compaction.fail",
+      payload: { compactionId: c.id, error, toContextFull },
+    });
+    if (out.status === "rejected") {
+      const cur = this.deps.store.get("dotCompactions", c.id);
+      if (cur && COMPACTION_TERMINAL.includes(cur.status)) return "done";
+      throw new Error(`记录压缩失败被拒绝：${out.message}`);
+    }
+    if (c.resume && this.agent && this.session?.id === c.sessionId && this.endsWithInput()) this.forceContinue = true;
+    return "done";
+  }
+
+  /** 推进阶段（dot.compaction.update，编号 cmd:dotcmp:<编号>:<阶段>，8.1）。被拒绝时抛错。 */
+  private async advance(c: DotCompaction, patch: Omit<CommandPayload<"dot.compaction.update">, "compactionId">): Promise<void> {
+    const out = await this.submit(ids.dotCompactionPhase(c.id, patch.status), "runtime", {
+      type: "dot.compaction.update",
+      payload: { compactionId: c.id, ...patch },
+    });
+    if (out.status === "rejected") throw new Error(`推进压缩阶段被拒绝：${out.message}`);
+  }
+
+  /** 一个会话的全部消息（含 excluded 的），按序号。 */
+  private sessionRows(sessionId: string): DotMessage[] {
+    const rows: DotMessage[] = [];
+    for (let after = -1; ; ) {
+      const page = this.deps.store.dotMessages(sessionId, after, 500);
+      if (page.length === 0) break;
+      rows.push(...page);
+      after = page[page.length - 1]!.ordinal;
+    }
+    return rows;
+  }
+
+  /** 旧会话里最后一条成功的助手回复的序号（种子之后，跳过 excluded 的）；没有时是 seedCount - 1。 */
+  private lastGoodAssistant(rows: readonly DotMessage[], seedCount: number): number {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!;
+      if (r.ordinal < seedCount) break;
+      if (r.excluded || r.role !== "assistant") continue;
+      if (!isFailedAssistant(r.message as AgentMessage)) return r.ordinal;
+    }
+    return seedCount - 1;
+  }
+
+  /**
+   * 第一步：存记忆（m3-spec 7.4）。在正式 Agent 上追加一条平台通知（kind=compaction_flush），prompt() 跑一轮
+   * （purpose=memory_flush），只放行记忆工具，到了上限、超过硬上限、暂停了就截停。
+   */
+  private async stepFlush(c: DotCompaction, dot: Dot): Promise<StepOutcome> {
+    // 重启时它正在跑（flushFromOrdinal 已经记下）：不重做，记 cut_short（7.10）。
+    if (c.flushFromOrdinal !== null) {
+      await this.advance(c, { status: "summarizing", memoryFlush: "cut_short" });
+      return "next";
+    }
+    const agent = this.agent;
+    const session = this.session;
+    const model = this.model;
+    if (dot.status === "paused") {
+      // 开始前就暂停了：截停在第一次请求前（7.7）。
+      await this.advance(c, { status: "summarizing", memoryFlush: "cut_short" });
+      return "next";
+    }
+    if (!agent || !session || !model || session.id !== c.sessionId || this.needsRebuild || BLOCKED_STATUSES.includes(dot.status)) {
+      // 没有正式 Agent（重建失败、手动压缩时运行时已经拆掉）：跳过（7.4、7.14 第 2 条）。
+      await this.advance(c, { status: "summarizing", memoryFlush: "skipped" });
+      return "next";
+    }
+    await agent.waitForIdle();
+    const gen = this.gen;
+    // 已经塞进插话队列、还没落库的那一批不能被带进存记忆那一轮（7.4）：投递留在库里，换完会话后送进新会话。
+    agent.clearSteeringQueue();
+    this.queued = null;
+    this.inFlight.clear();
+    const from = this.nextOrdinal;
+    await this.advance(c, { status: "saving_memory", flushFromOrdinal: from });
+    if (gen !== this.gen) return "next";
+
+    const nowMs = this.deps.clock.nowMs();
+    const text = renderBatch(session.nonce, localTimeWithOffset(nowMs), [], [{ kind: "compaction_flush", text: COMPACTION_FLUSH_TEXT }]);
+    // 角色照 batchRole 对"只含平台通知"的判断（7.4）。
+    const compat = (model as { compat?: { supportsMidConvoSystemMessages?: boolean } }).compat;
+    const message: AgentMessage =
+      compat?.supportsMidConvoSystemMessages === true ? { role: "system", content: text, timestamp: nowMs } : { role: "user", content: [{ type: "text", text }], timestamp: nowMs };
+    const settings = this.deps.store.settings().compaction;
+    const flush: FlushRun = { requests: 0, toolCalls: 0, maxRequests: settings.flushMaxModelRequests, maxToolCalls: settings.flushMaxToolCalls, cut: false };
+    this.flush = flush;
+    this.turnPurpose = "memory_flush";
+    // 这一轮开头每批的计数清零（7.4）。
+    this.resetBatch();
+    let turnId: string | null = null;
+    let failure: AssistantMessage | null = null;
+    try {
+      try {
+        await agent.prompt(message);
+      } catch (err) {
+        this.log.warn(`Dot ${this.dotId} 存记忆那一轮出错`, errText(err));
+        flush.cut = true;
+      }
+      if (gen === this.gen) {
+        await this.settleSubmits();
+        failure = await this.excludeTrailingFailures(gen);
+        if (gen === this.gen) await this.fillMissingToolResults(gen, ABORTED_TOOL_TEXT);
+      }
+      turnId = this.turn?.id ?? null;
+      const cut = flush.cut || failure !== null;
+      if (gen === this.gen) await this.endTurn(cut ? "aborted" : null, cut ? (failure?.errorMessage ?? "存记忆那一轮截停") : null);
+    } finally {
+      this.flush = null;
+      this.turnPurpose = "batch";
+    }
+    if (this.cancelled()) throw new Error("DotRuntime 已经停止");
+    // 中途被拆掉（内存和数据库对不上）：flushFromOrdinal 已经记下，下一步照"重启时正在跑"记 cut_short。
+    if (gen !== this.gen) return "next";
+    const cut = flush.cut || failure !== null;
+    await this.advance(c, { status: "summarizing", memoryFlush: cut ? "cut_short" : "done", ...(turnId ? { turnIds: [turnId] } : {}) });
+    return "next";
+  }
+
+  /**
+   * 第二步：生成摘要（m3-spec 7.5）。默认沿用前缀（影子 Agent），失败一次再试一次；紧急压缩、放不下摘要、两次都失败时
+   * 用序列化的办法。都失败：这次压缩失败。影子 Agent 和序列化请求的消息记成旧会话上 excluded 的 DotMessage，
+   * 属于一个 purpose=compaction_summary 的轮次（压缩代码自己提交 dot.turn.record）。
+   */
+  private async stepSummarize(c: DotCompaction, dot: Dot): Promise<StepOutcome> {
+    const store = this.deps.store;
+    const session = store.get("dotSessions", c.sessionId);
+    if (!session) return this.failCompaction(c, "旧会话不存在", c.trigger === "emergency");
+    const emergency = c.trigger === "emergency";
+    const settings = store.settings();
+    const formal = this.agent && this.session?.id === c.sessionId && !this.needsRebuild && this.model ? this.agent : null;
+    let model: Model<any>;
+    let apiKey: string | undefined;
+    if (formal) {
+      model = formal.state.model;
+      apiKey = this.apiKey;
+    } else {
+      try {
+        const r = await this.deps.resolveModel(dot.model);
+        model = r.model;
+        apiKey = r.apiKey;
+      } catch (err) {
+        return this.failCompaction(c, `模型不可用：${errText(err)}`, emergency);
+      }
+    }
+    const base = this.deps.streamSimple ?? (await defaultStreamSimple());
+    const window = dot.model.contextWindow ?? model.contextWindow ?? 0;
+    const rows = this.sessionRows(c.sessionId);
+    // 影子 Agent 的消息：正式 Agent 当前消息的副本；正式 Agent 已经拆掉时从读模型重建，跳过 excluded 的（7.5 第 1 步）。
+    const prefix: AgentMessage[] = formal ? formal.state.messages.slice(this.leading) : rows.filter((r) => !r.excluded).map((r) => r.message as AgentMessage);
+    const systemMsg = { role: "system", content: `${session.systemPrompt}\n${JSON.stringify(session.tools)}`, timestamp: 0 } as unknown as Message;
+    const estimate = estimateContextTokens([systemMsg, ...(prefix as Message[])]);
+    const previous = previousSummaryOf(rows, session.seedCount, session.nonce);
+    let method: "in_prefix" | "serialized" = emergency || (window > 0 && estimate + settings.compaction.reserveTokens > window) ? "serialized" : "in_prefix";
+
+    const turnId = this.deps.ids.newId("dotTurn");
+    const acc = newTurnAcc(turnId, "compaction_summary");
+    const start = await this.submit(ids.dotTurnStart(turnId), "runtime", this.turnRecord(c.sessionId, "start", acc, null, null));
+    if (start.status === "rejected") throw new Error(`记录摘要那一轮被拒绝：${start.message}`);
+    const add = (cost: number, usage: { input: number; output: number; cacheRead: number; cacheWrite: number } | null, sent: boolean) => {
+      acc.cost += cost;
+      if (usage) {
+        acc.input += usage.input;
+        acc.output += usage.output;
+        acc.cacheRead += usage.cacheRead;
+        acc.cacheWrite += usage.cacheWrite;
+      }
+      if (sent) acc.modelRequests++;
+    };
+    let summary: string | null = null;
+    let lastError = "没有生成摘要";
+    try {
+      if (method === "in_prefix") {
+        for (let attempt = 0; attempt < 2 && summary === null; attempt++) {
+          if (this.cancelled()) throw new Error("DotRuntime 已经停止");
+          const nowMs = this.deps.clock.nowMs();
+          const prompt = buildSummaryPrompt({ method: "in_prefix", update: previous !== null, retry: attempt > 0 });
+          const text = renderBatch(session.nonce, localTimeWithOffset(nowMs), [], [{ kind: "compaction_request", text: prompt }]);
+          const request: AgentMessage = { role: "user", content: [{ type: "text", text }], timestamp: nowMs };
+          const r = await generateInPrefixSummary({
+            createAgent: (hooks) => new PiAgent(this.agentOptions(this.gen, session, dot, model, base, () => apiKey, hooks)),
+            base,
+            messages: prefix,
+            request,
+            model,
+            summaryMaxChars: settings.compaction.summaryMaxChars,
+            onAgent: (a) => {
+              this.shadow = a;
+            },
+          });
+          add(r.costUsd, r.usage, r.response !== null);
+          await this.appendExcluded(c.sessionId, r.newMessages);
+          if (r.ok) summary = r.summary;
+          else lastError = r.error ?? lastError;
+        }
+        if (summary === null) method = "serialized";
+      }
+      if (summary === null) {
+        // 紧急压缩时触发它的那段输入不进摘要（7.9）。
+        const beforeOrdinal = emergency ? emergencyStartOrdinal(rows, this.lastGoodAssistant(rows, session.seedCount) + 1, session.seedCount) : null;
+        const messages = messagesForSummary(rows, { seedCount: session.seedCount, nonce: session.nonce, beforeOrdinal });
+        const level = thinkingLevelOf(dot.model.reasoning);
+        // 紧急压缩只有这一种办法：失败了再试一次；其他的是 in_prefix 两次都失败之后的最后一次（7.5 第 4 步）。
+        const attempts = method === "serialized" && emergency ? 2 : 1;
+        for (let attempt = 0; attempt < attempts && summary === null; attempt++) {
+          if (this.cancelled()) throw new Error("DotRuntime 已经停止");
+          const abort = new AbortController();
+          this.summaryAbort = abort;
+          let r: Awaited<ReturnType<typeof generateSerializedSummary>>;
+          try {
+            r = await generateSerializedSummary({
+              messages,
+              previousSummary: previous,
+              model,
+              ...(apiKey !== undefined ? { apiKey } : {}),
+              streamSimple: base,
+              contextWindow: window,
+              reserveTokens: settings.compaction.reserveTokens,
+              summaryMaxChars: settings.compaction.summaryMaxChars,
+              checkRequest: (tokens) =>
+                window > 0 && tokens > settings.usage.hardFraction * window ? `摘要请求估算约 ${tokens} token，超过上限 ${Math.floor(settings.usage.hardFraction * window)}` : null,
+              signal: abort.signal,
+              now: this.deps.clock.nowMs(),
+              ...(level !== "off" ? { reasoning: level as NonNullable<SimpleStreamOptions["reasoning"]> } : {}),
+              sessionId: c.sessionId,
+              retry: attempt > 0,
+            });
+          } finally {
+            if (this.summaryAbort === abort) this.summaryAbort = null;
+          }
+          add(r.costUsd, r.usage, r.response !== null);
+          if (r.response) {
+            const note: AgentMessage = { role: "user", content: [{ type: "text", text: SERIALIZED_REQUEST_NOTE }], timestamp: this.deps.clock.nowMs() };
+            await this.appendExcluded(c.sessionId, [note, r.response]);
+          }
+          if (r.ok) {
+            summary = r.summary;
+            this.coveredFrom.set(c.id, r.coveredFrom);
+          } else {
+            lastError = r.error;
+            // 没发出请求（窗口放不下摘要请求）：再试也一样。
+            if (r.response === null) break;
+          }
+        }
+      }
+    } finally {
+      // 花费照常记到这一轮上（7.11）；读数不记：摘要请求的上下文不是正式会话的。
+      await this.submit(ids.dotTurnEnd(turnId), "runtime", this.turnRecord(c.sessionId, "end", acc, summary === null ? "other" : null, summary === null ? lastError : null));
+    }
+    if (summary === null) return this.failCompaction(c, lastError, emergency);
+    const clean = cleanText(this.deps.redactText ?? ((t: string) => t), summary);
+    await this.advance(c, { status: "swapping", summary: clean, method, turnIds: [turnId] });
+    return "next";
+  }
+
+  /** 影子 Agent、序列化请求的消息追加到旧会话，标 excluded（7.5）。正式 Agent 在这个会话上时把 nextOrdinal 往后推。 */
+  private async appendExcluded(sessionId: string, messages: readonly AgentMessage[]): Promise<void> {
+    if (messages.length === 0) return;
+    const rows = this.deps.store.dotMessages(sessionId, -1, 100_000);
+    let ordinal = rows.length === 0 ? 0 : rows[rows.length - 1]!.ordinal + 1;
+    if (this.session?.id === sessionId) ordinal = Math.max(ordinal, this.nextOrdinal);
+    for (const message of messages) {
+      const out = await this.submit(ids.dotMessageAppend(sessionId, ordinal), "runtime", {
+        type: "dot.message.append",
+        payload: { dotId: this.dotId, sessionId, ordinal, role: message.role, message, deliveryIds: [], excluded: true },
+      });
+      if (out.status === "rejected") {
+        this.log.warn(`Dot ${this.dotId} 记录摘要请求的消息 ${ordinal} 被拒绝：${out.message}`);
+        break;
+      }
+      ordinal++;
+    }
+    if (this.session?.id === sessionId) this.nextOrdinal = Math.max(this.nextOrdinal, ordinal);
+  }
+
+  /**
+   * 第三步：换会话（m3-spec 7.6）。按现在的档案、索引、状态板重建系统提示词（沿用旧会话的信封标记），
+   * 拼种子、选原文（prepare.ts），一条 dot.session.compacted 做完。之后对齐建新的正式 Agent。
+   */
+  private async stepSwap(c: DotCompaction, dot: Dot): Promise<StepOutcome> {
+    const store = this.deps.store;
+    const old = store.get("dotSessions", c.sessionId);
+    if (!old) return this.failCompaction(c, "旧会话不存在", c.trigger === "emergency");
+    const settings = store.settings();
+    const rows = this.sessionRows(c.sessionId);
+    const nowMs = this.deps.clock.nowMs();
+    const content = buildSessionContent(store, dot, { nonce: old.nonce, nowMs });
+    const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" });
+    const userMessages = collectUserMessages({ messages: rows, seedCount: old.seedCount, nonce: old.nonce, deliveries });
+    const window = await this.windowOf(dot);
+    const emergency =
+      c.trigger === "emergency" ? { fromOrdinal: this.lastGoodAssistant(rows, old.seedCount) + 1, summaryFrom: this.coveredFrom.get(c.id) ?? null } : null;
+    const otherPayloadBytes = Buffer.byteLength(
+      JSON.stringify({ compactionId: c.id, newSession: { ...content, contextTokens: 0 }, seedCount: 1, cutOrdinal: 0 }),
+      "utf8",
+    );
+    const prep = prepareNewSession({
+      dotId: this.dotId,
+      compactionId: c.id,
+      trigger: c.trigger,
+      nonce: old.nonce,
+      messages: rows,
+      seedCount: old.seedCount,
+      summary: c.summary ?? "",
+      flushFromOrdinal: c.flushFromOrdinal,
+      userMessages,
+      emergency,
+      systemPrompt: content.systemPrompt,
+      tools: content.tools,
+      keepRecentTokens: settings.compaction.keepRecentTokens,
+      userMessagesMaxChars: settings.compaction.userMessagesMaxChars,
+      triggerTokens: compactionTriggerOf(settings.usage, window),
+      now: nowMs,
+      otherPayloadBytes,
+    });
+    if (!prep.ok) return this.failCompaction(c, prep.error, c.trigger === "emergency");
+    const out = await this.submit(ids.dotCompactionSwap(c.id), "runtime", {
+      type: "dot.session.compacted",
+      payload: {
+        compactionId: c.id,
+        newSession: { ...content, contextTokens: prep.tokensAfter },
+        messages: prep.messages,
+        seedCount: prep.seedCount,
+        cutOrdinal: prep.cutOrdinal,
+      },
+    });
+    if (out.status === "rejected") {
+      const cur = store.get("dotCompactions", c.id);
+      if (cur && COMPACTION_TERMINAL.includes(cur.status)) return "done";
+      throw new Error(`换会话被拒绝：${out.message}`);
+    }
+    // 旧会话在 pi-ai 那边留着的请求状态没用了（3.8）。
+    forgetSessionResources(c.sessionId, this.log);
+    return "done";
+  }
+
+  /** 模型的上下文窗口：模型配置里写了的优先，否则按解析出的模型（和 build 一样）；解析不了为 0。 */
+  private async windowOf(dot: Dot): Promise<number> {
+    if (dot.model.contextWindow) return dot.model.contextWindow;
+    if (this.model && sameModel(this.modelRef, dot.model)) return this.contextWindow;
+    try {
+      return (await this.deps.resolveModel(dot.model)).model.contextWindow ?? 0;
+    } catch {
+      return 0;
+    }
   }
 
   // ================= 提交命令 =================

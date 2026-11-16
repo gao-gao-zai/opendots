@@ -54,6 +54,7 @@ import {
   MemoryState,
   USER_ONLY_COMMANDS,
   checkTitle,
+  compactionHandlers,
   parseDeadline,
   upcastEntity,
   type Collection,
@@ -939,6 +940,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.session.start_new" }>).payload;
     const dot = must(d, "dots", p.dotId, "Dot");
     if (dot.rotating) reject("conflict", "正在换会话");
+    if (dot.compacting) reject("conflict", "正在压缩，等它做完再新开");
     setDot(d, dot.id, { rotating: true });
     d.effect({ type: "dot.session.rotate", payload: { dotId: dot.id, oldSessionId: dot.currentSessionId } });
   },
@@ -973,7 +975,6 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     setDot(d, dot.id, {
       currentSessionId: sid,
       rotating: false,
-      usageWarned: false,
       status: keepPaused ? "paused" : "idle",
       pauseReason: keepPaused ? "user" : null,
       errorMessage: null,
@@ -1061,7 +1062,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         errorMessage: null,
         purpose: p.purpose,
       });
-      if (dot.status === "idle") setDot(d, dot.id, { status: "running" });
+      // 照 core：purpose 不是 batch 的不改状态（m3-spec 7.14 第 4 条）。
+      if (p.purpose === "batch" && dot.status === "idle") setDot(d, dot.id, { status: "running" });
       return;
     }
     const t = must(d, "dotTurns", p.dotTurnId, "Dot 轮次");
@@ -1080,13 +1082,26 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       errorMessage: p.errorMessage,
     });
     const sess = d.get("dotSessions", p.sessionId);
-    if (sess && p.contextTokens !== null) d.put("dotSessions", { ...sess, lastContextTokens: p.contextTokens });
+    if (sess && p.contextTokens !== null) d.put("dotSessions", { ...sess, lastContextTokens: p.contextTokens, contextTokensEstimated: false });
+    // 照 core：purpose 不是 batch 的不改状态；上下文超长不再进 context_full，由 runtime 发起紧急压缩（m3-spec 7.9、7.14）。
+    if (p.purpose !== "batch") return;
     const cur = d.get("dots", dot.id)!;
     if (p.errorKind === "retry_exhausted" || p.errorKind === "other") {
       if (cur.status === "running" || cur.status === "idle") setDot(d, dot.id, { status: "error", errorMessage: p.errorMessage ?? "模型调用失败" });
-    } else if (p.errorKind === "context_overflow") {
-      if (cur.status !== "paused") setDot(d, dot.id, { status: "context_full" });
     } else if (cur.status === "running") setDot(d, dot.id, { status: "idle" });
+  },
+  // 压缩（m3-spec 7、8.2）：直接用 core 的决策函数（发起、各种上限、换会话、失败），拒绝照原样转过来。
+  "dot.compact"(d, cmd) {
+    coreRule(() => compactionHandlers["dot.compact"](d, cmd as Extract<Command, { body: { type: "dot.compact" } }>));
+  },
+  "dot.compaction.update"(d, cmd) {
+    coreRule(() => compactionHandlers["dot.compaction.update"](d, cmd as Extract<Command, { body: { type: "dot.compaction.update" } }>));
+  },
+  "dot.session.compacted"(d, cmd) {
+    coreRule(() => compactionHandlers["dot.session.compacted"](d, cmd as Extract<Command, { body: { type: "dot.session.compacted" } }>));
+  },
+  "dot.compaction.fail"(d, cmd) {
+    coreRule(() => compactionHandlers["dot.compaction.fail"](d, cmd as Extract<Command, { body: { type: "dot.compaction.fail" } }>));
   },
   "dot.ask_user"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.ask_user" }>).payload;

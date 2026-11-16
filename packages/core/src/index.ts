@@ -14,6 +14,8 @@ export { dotCostOnDay, infoCostOf, localDate, localDayRange, type DayRange } fro
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 // 任务单截止时间的解析和核对（m2-spec 2.4）：测试用的假宿主（server/src/dot/testing/fake-host.ts）照同一份拒绝。
 export { parseDeadline } from "./handlers/workorder-rules.ts";
+// 压缩的决策函数（m3-spec 8.2，D 块）：测试用的假宿主照同一份处理。
+export { compactionHandlers } from "./handlers/compaction.ts";
 // Dot 写的标题不能有换行和控制字符（agent.spawn、work_order.open、work_order.create）：假宿主照同一份拒绝。
 export { checkTitle } from "./handlers/helpers.ts";
 // 记忆索引和用户档案的文字（m3-spec 4.4、4.5，A 块）：系统提示词、dot_memory_index、网页共用。

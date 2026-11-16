@@ -597,29 +597,64 @@ describe("失控保护和错误（3.7）", () => {
     expect(liveMessages(env).map((m) => m.role)).toEqual(["user", "assistant"]);
   });
 
-  test("供应商报上下文超长：不重试，进入 context_full", async () => {
+  test("供应商报上下文超长：不重试，不进 context_full，提交紧急压缩，换会话后接着做（m3-spec 7.9）", async () => {
     const env = await setup();
-    env.faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "prompt is too long: 213462 tokens > 200000 maximum" })]);
+    env.faux.setResponses([
+      fauxAssistantMessage("第一轮"),
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "prompt is too long: 213462 tokens > 200000 maximum" }),
+      fauxAssistantMessage("## Goal\n回答用户的问候"),
+      fauxAssistantMessage("你好呀"),
+    ]);
+    const old = env.sessionId();
+    env.send("在吗");
+    await env.idle();
     env.send("你好");
     await env.idle();
     expect(env.timers.size).toBe(0);
-    expect(env.host.dot(env.dotId).status).toBe("context_full");
-    expect(env.host.state.find("dotTurns", { dotId: env.dotId })[0]!.errorKind).toBe("context_overflow");
+    const turns = env.host.state.find("dotTurns", { sessionId: old }, { orderBy: "startedAt" });
+    expect(turns.map((t) => [t.purpose, t.errorKind])).toEqual([
+      ["batch", null],
+      ["batch", "context_overflow"],
+      ["compaction_summary", null],
+    ]);
+    const req = env.host.commandsOf("dot.compact")[0]!;
+    expect(req.cmd.commandId).toBe(ids.dotCompactRequest(old, 3));
+    expect(req.cmd.body.payload).toMatchObject({ dotId: env.dotId, trigger: "emergency", resume: true });
+    expect(env.host.state.find("dotCompactions", { dotId: env.dotId })[0]).toMatchObject({
+      status: "completed",
+      memoryFlush: "skipped",
+      method: "serialized",
+    });
+    expect(env.sessionId()).not.toBe(old);
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
+    // 触发它的那一批原样带进新会话，新会话上接着做
+    const live = liveMessages(env);
+    expect(live.some((m) => m.role === "user" && text(m.message).includes("你好"))).toBe(true);
+    expect(text(live.at(-1)!.message)).toBe("你好呀");
+    expect(env.host.state.find("notifications", { kind: "context_full" })).toHaveLength(0);
   });
 
-  test("请求前估算超过上限的九成五：不发请求，进入 context_full（3.8）", async () => {
+  test("请求前估算超过上限的九成五：不发请求，提交紧急压缩；新会话第一次请求前仍超过才进 context_full（3.8、m3-spec 7.9）", async () => {
     const env = await setup({ model: { contextWindow: 20_000 } });
-    env.faux.setResponses([fauxAssistantMessage("第一轮"), fauxAssistantMessage("不会发出")]);
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, reserveTokens: 1000 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮"), fauxAssistantMessage("## Goal\n摘要"), fauxAssistantMessage("不会发出")]);
     env.send("你好");
     await env.idle();
     expect(env.faux.state.callCount).toBe(1);
+    const old = env.sessionId();
     env.send("x".repeat(60_000));
     await env.idle();
-    expect(env.faux.state.callCount).toBe(1);
-    expect(env.host.dot(env.dotId).status).toBe("context_full");
-    const turns = env.host.state.find("dotTurns", { dotId: env.dotId }, { orderBy: "startedAt" });
+    // 只多了一次摘要请求：那一批的请求两次都没发出
+    expect(env.faux.state.callCount).toBe(2);
+    const turns = env.host.state.find("dotTurns", { sessionId: old }, { orderBy: "startedAt" });
     expect(turns[1]).toMatchObject({ errorKind: "context_overflow", endedAt: expect.any(String) });
-    expect(env.host.commandsOf("dot.turn.record").at(-1)!.cmd.body.payload).toMatchObject({ errorKind: "context_overflow", contextWindow: 20_000 });
+    const records = env.host.commandsOf("dot.turn.record").filter((p) => p.cmd.body.payload.errorKind === "context_overflow");
+    expect(records[0]!.cmd.body.payload).toMatchObject({ contextWindow: 20_000 });
+    expect(env.host.commandsOf("dot.compact").map((p) => p.cmd.body.payload.trigger)).toEqual(["emergency", "emergency"]);
+    expect(env.host.state.find("dotCompactions", { dotId: env.dotId })).toHaveLength(1);
+    expect(env.host.dot(env.dotId).status).toBe("context_full");
+    // 那一批在新会话里，对话页能看到
+    expect(liveMessages(env).some((m) => text(m.message).includes("xxxxxxxx"))).toBe(true);
   });
 });
 

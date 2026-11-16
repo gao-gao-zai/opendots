@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 所有 Dot 的运行时（m1-spec 3.1、3.10）：启动时恢复每个 Dot，订阅事件把投递和状态变化转给对应的 DotRuntime，
-// 并提供 dot.wake、dot.session.rotate 两个动作的执行函数（5.5）。清除泄露内容时让各 Dot 按改写后的数据库重建（D-134 第 5 点）。
+// 并提供 dot.wake、dot.session.rotate、dot.compact 三个动作的执行函数（5.5、m3-spec 8.5）。清除泄露内容时让各 Dot 按改写后的数据库重建（D-134 第 5 点）。
 // 里程碑 2（m2-spec 3.2）：总 Dot 的查询工具看全部数据，相关的变化都让总 Dot 的查询缓存失效（D-140）。
 // 日花费上限挡住排着的信息搜集时让发起的 Dot 暂停并通知你（m2-spec 3.7，第三轮审查 core-cap-1，见 noteQueuedInfoCost）。
 import { INFO_TASK_TERMINAL, type Dot, type StoredEvent } from "@opendots/contracts";
@@ -55,6 +55,17 @@ export class DotRuntimeManager {
     await rt.rotate(oldSessionId);
   }
 
+  /**
+   * dot.compact 动作（m3-spec 7.2、8.5）：交给这个 Dot 的 runtime，先等这一轮跑完，再按阶段做。
+   * 执行器关停时 signal 中止：runtime 中止摘要请求，抛错，重启后重跑（7.10）。
+   */
+  async compact(dotId: string, compactionId: string, signal?: AbortSignal): Promise<void> {
+    if (!this.deps.store.get("dots", dotId)) return;
+    const rt = this.runtime(dotId);
+    if (!rt) throw new Error("DotRuntime 已经停止");
+    await rt.compact(compactionId, signal);
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.unsubscribe?.();
@@ -103,9 +114,9 @@ export class DotRuntimeManager {
     for (const rt of this.runtimes.values()) void rt.suspend().then(() => rt.resume());
   }
 
-  /** 等这个 Dot 的抽水和命令提交都停下来（测试和集成用）。 */
+  /** 等这个 Dot 的抽水和命令提交都停下来，正在做的压缩也做完（测试和集成用）。 */
   async whenIdle(dotId: string): Promise<void> {
-    await this.runtimes.get(dotId)?.whenIdle();
+    await this.runtimes.get(dotId)?.whenSettled();
   }
 
   /** 测试用：看某个 Dot 内部的 pi Agent。 */
@@ -259,8 +270,8 @@ export class DotRuntimeManager {
   }
 }
 
-/** 两个 Dot 动作的执行函数，交给执行器（5.5）。 */
-export function dotEffectHandlers(m: DotRuntimeManager): Pick<EffectHandlers, "dot.wake" | "dot.session.rotate"> {
+/** 三个 Dot 动作的执行函数，交给执行器（5.5、m3-spec 8.5）。 */
+export function dotEffectHandlers(m: DotRuntimeManager): Pick<EffectHandlers, "dot.wake" | "dot.session.rotate" | "dot.compact"> {
   return {
     "dot.wake": async (effect) => {
       await m.wake(effect.body.payload.dotId);
@@ -268,6 +279,10 @@ export function dotEffectHandlers(m: DotRuntimeManager): Pick<EffectHandlers, "d
     },
     "dot.session.rotate": async (effect) => {
       await m.rotate(effect.body.payload.dotId, effect.body.payload.oldSessionId);
+      return {};
+    },
+    "dot.compact": async (effect, ctx) => {
+      await m.compact(effect.body.payload.dotId, effect.body.payload.compactionId, ctx.signal);
       return {};
     },
   };
