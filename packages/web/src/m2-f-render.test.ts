@@ -65,20 +65,38 @@ describe("收件箱的卡片", () => {
     expect(out).toContain("接口的单子多");
   });
 
-  it("联网信息搜集的批准：问题全文按纯文本显示", () => {
+  it("联网信息搜集的批准：问题全文（请求正文）按纯文本显示，搜索来源和 MCP 服务分开列", () => {
     const render = setup();
+    // core 的 info.start 写的形状：标题、正文是问题，data 是 { infoTaskId, mode, searchSources, mcpServers }。
     const r = request({
       kind: "info_approval",
       responseCapability: "platform",
       agentId: null,
-      data: { infoTaskId: "info_1", question: "查 <b>X</b> 的版本", mode: "web", sources: ["Brave"] },
+      title: "批准联网信息搜集：前端 Dot",
+      body: "查 <b>X</b> 的版本",
+      options: [
+        { id: "approve", label: "批准" },
+        { id: "reject", label: "不批准" },
+      ],
+      data: { infoTaskId: "info_1", mode: "web", searchSources: ["Brave"], mcpServers: ["文档 MCP"] },
     });
     const out = render(createElement(RequestCard, { request: r }));
     expect(out).toContain("查 &lt;b&gt;X&lt;/b&gt; 的版本");
     expect(out).not.toContain("<b>X</b>");
+    expect(out).toContain("搜索来源");
     expect(out).toContain("Brave");
+    expect(out).toContain("MCP 服务");
+    expect(out).toContain("文档 MCP");
+    expect(out).not.toContain("当前设置里启用的");
+    expect(out).toContain('href="#/info/info_1"');
     expect(out).toContain("批准");
-    expect(out).toContain("不批");
+    expect(out).toContain("不批准");
+  });
+
+  it("联网信息搜集的批准：请求里没带来源列表时，标明列的是当前设置里启用的", () => {
+    const render = setup();
+    const r = request({ kind: "info_approval", responseCapability: "platform", agentId: null, body: "问题", data: { infoTaskId: "info_1", mode: "web" } });
+    expect(render(createElement(RequestCard, { request: r }))).toContain("当前设置里启用的");
   });
 });
 

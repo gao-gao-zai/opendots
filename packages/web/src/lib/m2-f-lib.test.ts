@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   INFO_TASK_TERMINAL,
+  OPENDOTS_TOOL_SERVER as C_OPENDOTS_TOOL_SERVER,
   PATROL_MIN_INTERVAL_MIN as C_PATROL_MIN,
   PRESET_RANK as C_PRESET_RANK,
   TOOLSET_VERSION as C_TOOLSET_VERSION,
@@ -17,7 +18,8 @@ import { CACHE_TTL_MARGIN_MIN, PATROL_MIN_INTERVAL_MIN, cacheTtlMin, patrolInter
 import { DOT_PROPOSAL_DECLINE, REQUEST_KIND_ORDER, dotProposalOf, infoApprovalOf, responseUi, sortRequests } from "./requests.ts";
 import { hrefFor, links, parseHash } from "./router.ts";
 import type { Route } from "./router.ts";
-import { INFO_TASK_DONE, PRESET_RANK, TOOLSET_VERSION, WORK_ORDER_DONE, agentArchiveBlock, isOldToolset } from "./status.ts";
+import { INFO_TASK_DONE, OPENDOTS_TOOL_SERVER, PRESET_RANK, TOOLSET_VERSION, WORK_ORDER_DONE, agentArchiveBlock, archiveResultNote, isOldToolset } from "./status.ts";
+import { toolCallName } from "./timeline.ts";
 import { request } from "../test/fixtures.ts";
 
 describe("safeHref：外部内容里的链接", () => {
@@ -63,6 +65,7 @@ describe("和 contracts 核对的常量（网页只引类型，另写了一份�
     expect(PRESET_RANK).toEqual(C_PRESET_RANK);
     expect(PATROL_MIN_INTERVAL_MIN).toBe(C_PATROL_MIN);
     expect(CACHE_TTL_MARGIN_MIN).toBe(C_MARGIN);
+    expect(OPENDOTS_TOOL_SERVER).toBe(C_OPENDOTS_TOOL_SERVER);
   });
 
   it("缓存有效期和巡检间隔的判断和服务端是同一句", () => {
@@ -100,12 +103,28 @@ describe("旧会话和归档", () => {
     expect(isOldToolset(undefined)).toBe(false);
   });
 
-  it("只能归档空闲或排队的 Agent", () => {
-    expect(agentArchiveBlock("idle")).toBeNull();
-    expect(agentArchiveBlock("queued")).toBeNull();
-    expect(agentArchiveBlock("stopped")).toBeNull();
-    expect(agentArchiveBlock("running")).toMatch(/先停止/);
+  it("能归档空闲的，以及排队中、额度受限的（core 先停下再归档）；占名额的、正在停止的不行", () => {
+    for (const s of ["idle", "completed", "interrupted", "failed", "stopped", "queued", "limited"] as const) expect(agentArchiveBlock(s), s).toBeNull();
+    for (const s of ["starting", "running", "waiting", "finishing"] as const) expect(agentArchiveBlock(s), s).toMatch(/先停止/);
+    expect(agentArchiveBlock("stopping")).toMatch(/等它停下后再归档/);
     expect(agentArchiveBlock("archived")).toMatch(/已经归档/);
+  });
+
+  it("归档的结果是 stopping 时提示停下后才归档", () => {
+    expect(archiveResultNote({ agentId: "ag_1", status: "stopping" })).toMatch(/停下后自动归档/);
+    expect(archiveResultNote({ agentId: "ag_1", status: "archived" })).toBeNull();
+    expect(archiveResultNote(null)).toBeNull();
+    expect(archiveResultNote("stopping")).toBeNull();
+  });
+});
+
+describe("toolCallName：tool_call 条目上的工具名", () => {
+  it("有 server 写成 server.name，没有的只写名字；OpenDots 自己的报告服务标出来", () => {
+    expect(toolCallName({ server: "github", name: "search" })).toEqual({ name: "github.search", platform: false });
+    expect(toolCallName({ server: null, name: "web_search" })).toEqual({ name: "web_search", platform: false });
+    expect(toolCallName({ server: "opendots", name: "submit_report" })).toEqual({ name: "opendots.submit_report", platform: true });
+    expect(toolCallName(null)).toBeNull();
+    expect(toolCallName(undefined)).toBeNull();
   });
 });
 
@@ -146,18 +165,31 @@ describe("收件箱：建新 Dot 的建议和联网信息搜集的批准", () =>
     });
   });
 
-  it("读联网批准的内容：问题全文、模式、来源名", () => {
+  it("读联网批准的内容：问题全文在正文里，搜索来源和 MCP 服务分开", () => {
+    // core 的 info.start：data 是 { infoTaskId, mode, searchSources, mcpServers }，问题全文是请求正文。
     const r = request({
       kind: "info_approval",
-      body: "（摘要）",
-      data: { infoTaskId: "info_1", question: "查一下 X 的发布时间", mode: "web", sources: ["Brave", { label: "文档 MCP" }, { id: "src_2" }, 3] },
+      body: "查一下 X 的发布时间",
+      data: { infoTaskId: "info_1", mode: "web", searchSources: ["Brave", { label: "Tavily" }, 3], mcpServers: [{ id: "mcp_2" }] },
     });
-    expect(infoApprovalOf(r)).toEqual({ infoTaskId: "info_1", question: "查一下 X 的发布时间", mode: "web", sources: ["Brave", "文档 MCP", "src_2"] });
+    expect(infoApprovalOf(r)).toEqual({
+      infoTaskId: "info_1",
+      question: "查一下 X 的发布时间",
+      mode: "web",
+      searchSources: ["Brave", "Tavily"],
+      mcpServers: ["mcp_2"],
+    });
     expect(infoApprovalOf(request({ kind: "info_approval", body: "问题", data: { mode: "other" } }))).toEqual({
       infoTaskId: null,
       question: "问题",
       mode: null,
-      sources: [],
+      searchSources: null,
+      mcpServers: null,
+    });
+    // 启用的列表是空的（不是没带）：照实显示"没有启用的"，不拿当前设置顶上。
+    expect(infoApprovalOf(request({ kind: "info_approval", body: "问题", data: { searchSources: [], mcpServers: [] } }))).toMatchObject({
+      searchSources: [],
+      mcpServers: [],
     });
   });
 

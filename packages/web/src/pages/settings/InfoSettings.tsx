@@ -27,7 +27,7 @@ import {
   mergeMcpTools,
   newMcpServer,
   newSearchSource,
-  readOnlyHintOf,
+  mcpToolClaimsOf,
   savedSame,
   secretNameOk,
   toggleMcpTool,
@@ -257,7 +257,7 @@ function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved:
       <ErrorBox error={list.error} />
       <div className="notice danger">
         <strong>勾选即表示你确认它没有副作用；勾选的工具能把参数发给对方。</strong>
-        工具自己标的"只读"是对方的说法，只给你参考。说明或参数格式变了的工具不再提供，要你重新确认。
+        工具自己报的标题和"只读""会访问外部"这类提示是对方的说法，只给你参考。说明或参数格式变了的工具不再提供，要你重新确认。
       </div>
       {rows.length === 0 ? (
         <Empty>{list.data ? "这个服务没有列出工具" : "还没有勾选的工具。点\"列出工具\"看它提供什么"}</Empty>
@@ -274,7 +274,7 @@ function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved:
           <tbody>
             {rows.map((r) => {
               const tool = r.listed ?? r.confirmed;
-              const hint = readOnlyHintOf(r.listed);
+              const claims = mcpToolClaimsOf(r.listed);
               const checked = r.state === "allowed";
               return (
                 <tr key={r.name}>
@@ -289,7 +289,13 @@ function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved:
                   </td>
                   <td>
                     <code>{r.name}</code>
-                    {hint !== null && <div className="small muted">对方自称：{hint ? "只读" : "不是只读"}</div>}
+                    {claims && (
+                      <div className="small muted">
+                        对方自称：{claims.title && <span className="msg-text">{claims.title}</span>}
+                        {claims.title && claims.hints.length > 0 && "；"}
+                        {claims.hints.join("、")}
+                      </div>
+                    )}
                   </td>
                   <td className="ext-cell">
                     <ExternalText text={tool?.description} block />
@@ -395,7 +401,9 @@ export function InfoSettings() {
       }}
     >
       <div className="notice">
-        走代理时抓取的内网防护是尽力而为：配了代理（HTTPS_PROXY）时，主机名交给代理解析，平台对本机和内网地址的检查不一定作数。
+        走代理时抓取的内网防护是尽力而为：配了代理（HTTPS_PROXY / HTTP_PROXY）时，平台先自己解析网址、检查不是本机和内网地址，
+        再让代理连到检查过的 IP；但会按 SNI 或 Host 重新解析的代理（比如 xray、v2ray 开了 destOverride）会自己决定实际连哪里，
+        平台的检查就管不住了。只用你信得过的代理。只支持 http:// 的代理，socks 等别的协议会报错，不会悄悄直连。
       </div>
       <ModelEditor model={info.model} onChange={(m) => setInfo({ model: m })} />
       <GroupFieldsets groups={INFO_LIMIT_GROUPS} form={form} setForm={setForm} />

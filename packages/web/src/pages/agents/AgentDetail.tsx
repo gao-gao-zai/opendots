@@ -11,7 +11,7 @@ import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { ConfirmButton, ErrorBox, Fold, Id, Loading, StatusBadge, Time } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
-import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable } from "../../lib/status.ts";
+import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { agentStatus, label, preset, queuedReason, sendMode, sendModeHint } from "../../i18n/zh.ts";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
@@ -27,7 +27,8 @@ function statusNote(a: Agent): string | null {
   if (a.status === "stopped" && a.stopReason) return a.stopReason;
   if (a.status === "failed" && a.failReason) return a.failReason;
   if (a.interruptRequested) return "已要求中断";
-  if (a.archivePending) return "任务单已结束，收尾后归档";
+  // archivePending：你归档了它，或者它的任务单结束了（m2-spec 6.4、3.4），两种都是停下或收尾后归档，这里分不出是哪种。
+  if (a.archivePending) return a.status === "stopping" ? "正在停下，停下后归档" : "收尾后归档";
   return null;
 }
 
@@ -36,7 +37,8 @@ function AgentActions({ a }: { a: Agent }) {
   const interrupt = useCommand(() => commands.agentInterrupt(a.id), { invalidate: inv });
   const stop = useCommand(() => commands.agentStop(a.id, "你在网页上停止"), { invalidate: inv });
   const reopen = useCommand(() => commands.agentReopen(a.id), { invalidate: inv });
-  const archive = useCommand(() => commands.agentArchive(a.id), { invalidate: inv });
+  const [archiveNote, setArchiveNote] = useState<string | null>(null);
+  const archive = useCommand(() => commands.agentArchive(a.id), { invalidate: inv, onSuccess: (res) => setArchiveNote(archiveResultNote(res.result)) });
   const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
   const archiveBlock = agentArchiveBlock(a.status);
   return (
@@ -67,6 +69,8 @@ function AgentActions({ a }: { a: Agent }) {
           重新打开
         </button>
       )}
+      {/* 只在还在停下时显示：归档以后又重新打开，这句就过时了。 */}
+      {archiveNoteShown(archiveNote, a.status) && <span className="muted small">{archiveNote}</span>}
       {(interrupt.error || stop.error || reopen.error || archive.error) && (
         <ErrorBox error={interrupt.error ?? stop.error ?? reopen.error ?? archive.error} />
       )}

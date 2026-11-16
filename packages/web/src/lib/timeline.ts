@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 时间线按轮次分组。
-import type { AgentTurn, Item } from "@opendots/contracts";
+import type { AgentTurn, Item, ItemTool } from "@opendots/contracts";
+import { OPENDOTS_TOOL_SERVER } from "./status.ts";
 
 export interface TurnGroup {
   turn: AgentTurn | null;
@@ -25,4 +26,13 @@ export function groupByTurn(turns: readonly AgentTurn[], items: readonly Item[])
   const groups: TurnGroup[] = loose.length ? [{ turn: null, index: 0, items: loose }] : [];
   sortedTurns.forEach((t, i) => groups.push({ turn: t, index: i + 1, items: byTurn.get(t.id) ?? [] }));
   return groups;
+}
+
+/**
+ * tool_call 条目上的工具名（m2-spec 2.2）：有 server 写成 server.name，联网搜索这类没有 server 的只写名字。
+ * platform 为真表示是 OpenDots 自己注入的报告服务（server 是 opendots），平台不把它算进工具调用次数（5.2）。
+ */
+export function toolCallName(tool: ItemTool | null | undefined): { name: string; platform: boolean } | null {
+  if (!tool) return null;
+  return { name: tool.server ? `${tool.server}.${tool.name}` : tool.name, platform: tool.server === OPENDOTS_TOOL_SERVER };
 }

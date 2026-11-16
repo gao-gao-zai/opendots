@@ -34,10 +34,32 @@ function json(v: unknown): string {
 }
 
 /**
+ * 网址规范化后比较：fetch_url 的参数是原样写的，每一跳记的是服务端规范化后的（server/src/info/ssrf.ts 的
+ * checkFetchUrl：new URL 解析、去掉 #片段）。不是网址的原样返回。
+ */
+function normUrl(s: string): string {
+  try {
+    const u = new URL(s);
+    u.hash = "";
+    return u.href;
+  } catch {
+    return s;
+  }
+}
+
+/**
  * "发出去的内容"一栏：日志里 outbound 的条目。web_search 取 query，fetch_url 取 url，
  * mcp__<服务>__<工具> 取整个参数。参数结构对不上时按 JSON 原样列出。
+ * fetch_hop 是抓取时实际连出去的每一跳（server/src/info/web/fetch-tool.ts）：和某次 fetch_url 的网址相同的、
+ * 同一个网址换地址重试的不再重复列，剩下的是重定向到的网址，按网址列出。
  */
 export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
+  const fetched = new Set<string>();
+  for (const e of entries) {
+    const u = e.tool === "fetch_url" ? obj(e.params).url : undefined;
+    if (typeof u === "string") fetched.add(normUrl(u));
+  }
+  const hops = new Set<string>();
   const out: OutboundRow[] = [];
   for (const e of entries) {
     if (!e.outbound) continue;
@@ -50,12 +72,29 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
     } else if (e.tool === "fetch_url" && typeof p.url === "string") {
       kind = "url";
       value = p.url;
+    } else if (e.tool === "fetch_hop" && typeof p.url === "string") {
+      const u = normUrl(p.url);
+      if (fetched.has(u) || hops.has(u)) continue;
+      hops.add(u);
+      kind = "url";
+      value = p.url;
     } else if (e.tool.startsWith("mcp__")) {
       kind = "mcp";
     }
     out.push({ seq: e.seq, at: e.at, kind, tool: e.tool, value, error: e.error });
   }
   return out;
+}
+
+/**
+ * 服务端没有这个任务的工具调用记录文件时（/info-tasks/:id/log 回 404）怎么说。没开始跑、还没调过工具的就是还没有；
+ * 用量里记着调过工具却没有记录文件，是记录找不到了（比如服务端没接上信息搜集的数据目录），
+ * 这时不能说成"没有发出去的内容"。
+ */
+export function missingLogText(t: Pick<InfoTask, "startedAt" | "usage">): string {
+  if (t.startedAt === null) return "还没开始跑，没有工具调用记录";
+  if (t.usage.toolCalls > 0) return `服务端找不到这次的工具调用记录（用量里记着调过 ${t.usage.toolCalls} 次工具）：发出去的内容无从核对`;
+  return "还没有工具调用记录（还没调过工具）";
 }
 
 /** 按种类计数（标题旁边的小结）。 */

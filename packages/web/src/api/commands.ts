@@ -53,10 +53,11 @@ export const commands = {
   agentStop: (agentId: string, reason = "") =>
     post(`/agents/${e(agentId)}/stop`, { reason } satisfies Omit<InputOf<"agent.stop">, "agentId" | "by">),
   agentReopen: (agentId: string) => post(`/agents/${e(agentId)}/reopen`),
-  /** 你直接新建 Agent（m2-spec 6.1）：提交表单就是批准；结果是 { agentId }。 */
+  /** 你直接新建 Agent（m2-spec 6.1）：提交表单就是批准；结果是 { agentId, status, queuedReason }。 */
   agentCreate: (b: InputOf<"agent.create">) => post("/agents", b),
   /** 交给 Dot 接管（m2-spec 6.3）。 */
   agentHandover: (agentId: string, b: Omit<InputOf<"agent.handover">, "agentId">) => post(`/agents/${e(agentId)}/handover`, b),
+  /** 归档（m2-spec 6.4）：结果是 { agentId, status }，status 为 stopping 时停下后才归档。 */
   agentArchive: (agentId: string) => post(`/agents/${e(agentId)}/archive`),
   infoStop: (infoTaskId: string) => post(`/info-tasks/${e(infoTaskId)}/stop`),
   requestRespond: (requestId: string, answer: { optionId?: string | null; text?: string | null }) =>

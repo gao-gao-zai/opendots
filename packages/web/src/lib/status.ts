@@ -11,6 +11,9 @@ export const INFO_TASK_DONE: readonly InfoTaskStatus[] = ["completed", "failed",
 /** 你能在网页上停止的信息搜集任务（m2-spec 7.2 的 info.stop）。 */
 export const INFO_TASK_STOPPABLE: readonly InfoTaskStatus[] = ["awaiting_approval", "queued", "running"];
 
+/** OpenDots 自己注入的报告服务在 tool_call 条目 tool.server 里的名字（contracts 的 OPENDOTS_TOOL_SERVER）。 */
+export const OPENDOTS_TOOL_SERVER = "opendots";
+
 /** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6）。 */
 export const TOOLSET_VERSION = 2;
 
@@ -22,14 +25,32 @@ export function isOldToolset(toolsetVersion: number | null | undefined): boolean
 /** 预设的权限高低（contracts 的 PRESET_RANK）：权限只能逐层收紧（D-45）。 */
 export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspace_write: 1, full_access: 2 };
 
-/** 可以直接归档的 Agent（m2-spec 6.4）：空闲的（AGENT_RESUMABLE_IDLE），以及排队中的（先当场停下再归档）。 */
-const AGENT_ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped", "queued"];
+/**
+ * 可以直接归档的 Agent（m2-spec 6.4，core 的 agent.archive）：空闲的（AGENT_RESUMABLE_IDLE）当场归档；
+ * 排队中、额度受限的先停下再归档（D-173），有进程的停下后才归档。
+ */
+const AGENT_ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped", "queued", "limited"];
 
-/** 能不能归档；不能时返回原因。 */
+/** 能不能归档；不能时返回原因（和 core 拒绝的情形一致：已归档、正在停止、还占着并发名额）。 */
 export function agentArchiveBlock(s: AgentStatus): string | null {
   if (s === "archived") return "已经归档了";
   if (AGENT_ARCHIVABLE.includes(s)) return null;
+  if (s === "stopping") return "正在停止：等它停下后再归档";
   return "它正在占用名额，先停止再归档";
+}
+
+/** agent.archive 的结果（core 回 { agentId, status }）：status 是 stopping 表示还在停下，停下后才归档。 */
+export function archiveResultNote(result: unknown): string | null {
+  const status = typeof result === "object" && result !== null ? (result as { status?: unknown }).status : undefined;
+  return status === "stopping" ? "它还在停下，停下后自动归档" : null;
+}
+
+/**
+ * 归档结果的提示什么时候还显示：只在它还在停下的时候。停下归档了、或者归档后又重新打开了，
+ * 那句"停下后自动归档"就过时了，不能再挂着。
+ */
+export function archiveNoteShown(note: string | null, status: AgentStatus): string | null {
+  return note !== null && status === "stopping" ? note : null;
 }
 
 /** 可以直接给 Agent 发消息的状态（4.9 表：stopping、archived 拒绝）。 */
