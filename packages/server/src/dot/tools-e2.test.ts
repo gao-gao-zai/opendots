@@ -2,7 +2,7 @@
 // E2 块：里程碑 2 新工具到命令的映射（m2-spec 3.2、9.3"工具到命令的映射"）。
 import { describe, expect, test } from "vitest";
 import { ChiefDotTools, CommandBody, SpecialistDotTools } from "@opendots/contracts";
-import { MEMO_TOOLS, MUTATING_TOOLS, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
+import { MEMO_TOOLS, MUTATING_TOOLS, cleanWebQuestion, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
 
 const EMPTY_REFS = { branches: [], commits: [], paths: [], agentIds: [] };
 
@@ -190,5 +190,86 @@ describe("查询工具的分类（D-140、m2-spec 3.2）", () => {
       forwardedReport: { agentId: "ag_1", turnId: "tu_1" },
       page: 2,
     });
+  });
+});
+
+describe("空串等于没写（work_order_update 的工具说明）", () => {
+  test("work_order_update：文字参数写空串不带；decisionsNeeded、refs 去掉空串；blockedReason 空串照样传（决策函数当清掉）", () => {
+    const body = accepted(
+      toolCommand("work_order_update", "dot_1", {
+        workOrderId: "wo_1",
+        status: "working",
+        progress: "",
+        inputRequired: "  ",
+        result: "",
+        rejectReason: "",
+        blockedReason: "",
+        decisionsNeeded: ["", "选 A 还是 B？", " "],
+        refs: { branches: ["", "feat/x"], paths: [" "] },
+        forwardReports: [{ agentId: "ag_1", turnId: "" }],
+      }),
+    );
+    expect(body.payload).toEqual({
+      dotId: "dot_1",
+      workOrderId: "wo_1",
+      status: "working",
+      blockedReason: "",
+      decisionsNeeded: ["选 A 还是 B？"],
+      refs: { ...EMPTY_REFS, branches: ["feat/x"] },
+      forwardReports: [{ agentId: "ag_1" }],
+    });
+    // 全是空串的 decisionsNeeded 当没写；写的就是空数组的照样传（清掉上次的问题）。
+    expect(toolCommand("work_order_update", "dot_1", { workOrderId: "wo_1", decisionsNeeded: [""] }).payload).not.toHaveProperty("decisionsNeeded");
+    expect(toolCommand("work_order_update", "dot_1", { workOrderId: "wo_1", decisionsNeeded: [] }).payload).toHaveProperty("decisionsNeeded", []);
+  });
+
+  test("work_order_create、dot_send、info_search 的可选编号和去重键写空串当没写（null）", () => {
+    const wo = accepted(
+      toolCommand("work_order_create", "dot_chief", {
+        toDotId: "dot_2",
+        title: "t",
+        description: "d",
+        acceptanceCriteria: "a",
+        decisionsNeeded: ["", "q"],
+        deadline: "",
+        dedupeKey: " ",
+        basedOnWorkOrderId: "",
+      }),
+    );
+    expect(wo.payload).toMatchObject({ decisionsNeeded: ["q"], deadline: null, dedupeKey: null, basedOnWorkOrderId: null });
+    const mail = accepted(toolCommand("dot_send", "dot_1", { toDotId: "dot_2", kind: "notice", title: "t", body: "b", workOrderId: "", replyToMailId: "" }));
+    expect(mail.payload).toMatchObject({ workOrderId: null, replyToMailId: null });
+    const info = accepted(toolCommand("info_search", "dot_1", { mode: "local", question: "q", workOrderId: "", dedupeKey: "", paths: [""] }));
+    expect(info.payload).toMatchObject({ workOrderId: null, dedupeKey: null, paths: [] });
+  });
+
+  test("工具说明写明：待决策问题只带这次写的、没定的每次列全；写空串等于没写", () => {
+    const d = SpecialistDotTools.work_order_update.description;
+    expect(d).toContain("投给总 Dot 的待决策问题只带这次调用写的 decisionsNeeded");
+    expect(d).toContain("还没定的问题每次都要重新列全");
+    expect(d).toContain("写空串等于没写");
+  });
+});
+
+describe("info_search 的 web 问题提交前先清理（m2-spec 4.2）", () => {
+  const token = `sk-${"a".repeat(32)}`;
+
+  test("web 模式：先换掉已知的密钥值，再按内容扫描密钥格式", () => {
+    const body = accepted(
+      toolCommand(
+        "info_search",
+        "dot_1",
+        { mode: "web", question: `用 my-db-password 和 ${token} 查一下 X` },
+        { redactText: (t) => t.replaceAll("my-db-password", "[已隐去：DB]") },
+      ),
+    );
+    const q = (body.payload as { question: string }).question;
+    expect(q).toBe("用 [已隐去：DB] 和 [已隐去：疑似密钥] 查一下 X");
+    expect(cleanWebQuestion(`token ${token}`)).toBe("token [已隐去：疑似密钥]");
+  });
+
+  test("local 模式的问题不出本机，原样交", () => {
+    const body = toolCommand("info_search", "dot_1", { mode: "local", question: `找 ${token} 在哪用到` }, { redactText: () => "x" });
+    expect((body.payload as { question: string }).question).toBe(`找 ${token} 在哪用到`);
   });
 });

@@ -4,9 +4,12 @@
 // core 的 decide 还在别人手里写，所以这里不依赖它。
 // 里程碑 2：每条命令先过一遍身份检查（m2-spec 3.2"平台怎么强制"第 2 层的简化版）：只许用户发的、Dot 能发的、
 // 命令编号认准调用方、按身份分的命令、Agent / 请求 / 任务单的归属；另加总 Dot 下单、取消和专业 Dot 更新任务单的最少语义。
+// 跟上 A 块的规则（m2-spec 2.4、3.2、3.6）：总 Dot 每个用户最多一个、不绑项目、权限上限只读；任务单的状态机和字段校验；
+// 新建、修改 Dot 时给其他 Dot 投 held 的名册通知；收件方还在旧会话时拒绝下单和发消息。任务单和消息仍不发投递。
 import {
   Command as CommandSchema,
   ID_PREFIX,
+  TOOLSET_VERSION,
   WORK_ORDER_TERMINAL,
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
@@ -554,6 +557,52 @@ function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
   return d.update("dots", id, patch);
 }
 
+const ROLE_LABEL = { chief: "总 Dot", specialist: "专业 Dot" } as const;
+
+/** 两组编号是不是同一个集合（不看顺序和重复）。 */
+function sameSet(a: readonly string[], b: readonly string[]): boolean {
+  return a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
+}
+
+/** 职责第一行（名册的写法）。 */
+function charterHead(charter: string): string {
+  return charter.split("\n").find((l) => l.trim() !== "")?.trim() ?? "（没写）";
+}
+
+/**
+ * 名册变化（m2-spec 3.6 第 4 条，照 core 的 rosterNotice）：给其他 Dot 各投一条 held 的 platform_notice，attrs 带 dot，
+ * 随下一批送进去，不单独唤醒。正文是简化的。
+ */
+function rosterNotice(d: Draft, dot: Dot, text: string): void {
+  for (const other of d.find("dots", {}, { orderBy: "createdAt" })) {
+    if (other.id === dot.id) continue;
+    d.put("deliveries", {
+      id: d.newId("delivery"),
+      dotId: other.id,
+      sessionId: null,
+      status: "held",
+      kind: "platform_notice",
+      source: "platform",
+      attrs: { dot: dot.id },
+      text,
+      agentId: null,
+      droppedReason: null,
+      createdAt: d.now,
+      deliveredAt: null,
+    });
+  }
+}
+
+/** 收件方还在旧会话（toolsetVersion < 2）：收不了任务单和 Dot 之间的消息（m2-spec 3.6 第 3 条，照 core 的 oldSessionProblem）。 */
+function rejectOldSession(d: Draft, to: Dot): void {
+  if (!to.currentSessionId) return;
+  const s = d.get("dotSessions", to.currentSessionId);
+  if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${to.name}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
+}
+
+const RESULT_STATUSES: readonly WorkOrder["status"][] = ["completed", "partially_completed", "failed"];
+const OFFLINE: Partial<Record<Dot["status"], string>> = { paused: "暂停了", error: "出错了", context_full: "上下文满了" };
+
 const defaultHandler: HandlerFn = (d, cmd) => {
   d.result = { ok: true, type: cmd.body.type };
 };
@@ -561,14 +610,20 @@ const defaultHandler: HandlerFn = (d, cmd) => {
 const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "dot.create"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.create" }>).payload;
+    // 总 Dot（m2-spec 2.4、3.2）：每个用户最多一个，不绑项目，权限上限固定只读。
+    const chief = p.role === "chief";
+    if (chief) {
+      if (d.find("dots", {}).some((x) => roleOf(x) === "chief")) reject("conflict", "已经有总 Dot 了：每个用户最多一个");
+      if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
+    }
     const id = d.newId("dot");
-    d.put("dots", {
+    const dot = d.put("dots", {
       id,
       name: p.name,
       charter: p.charter,
       model: p.model,
       projectIds: p.projectIds,
-      permissionCeiling: p.permissionCeiling,
+      permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",
       pauseReason: null,
@@ -583,16 +638,34 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       patrol: { seq: 0, lastAt: null },
     });
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
+    rosterNotice(d, dot, `名册有变化：用户新建了${ROLE_LABEL[p.role]}「${p.name}」（${id}）。职责第一行：${charterHead(p.charter)}。`);
     d.result = { dotId: id };
   },
   "dot.update"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.update" }>).payload;
-    must(d, "dots", p.dotId, "Dot");
+    const dot = must(d, "dots", p.dotId, "Dot");
+    if (p.role !== undefined) reject("bad_request", "Dot 的身份建好后不能改");
+    // 总 Dot 的项目和权限上限不能改（m2-spec 2.4）；原样写回（空项目、只读）照样放行。
+    if (roleOf(dot) === "chief") {
+      if (p.projectIds !== undefined && p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
+      if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
+    }
     const patch: Partial<Dot> = {};
+    if (p.name !== undefined) patch.name = p.name;
     if (p.model !== undefined) patch.model = p.model;
     if (p.charter !== undefined) patch.charter = p.charter;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
-    setDot(d, p.dotId, patch);
+    if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
+    if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
+    if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
+    const next = setDot(d, p.dotId, patch);
+    // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
+    const changes: string[] = [];
+    if (next.name !== dot.name) changes.push(`名字从「${dot.name}」改成「${next.name}」`);
+    if (next.charter !== dot.charter) changes.push(`职责改了，第一行：${charterHead(next.charter)}`);
+    if (!sameSet(next.projectIds, dot.projectIds)) changes.push(`绑定的项目改成：${next.projectIds.join("、") || "没有绑定项目"}`);
+    if (changes.length > 0) rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${next.name}」（${next.id}）：${changes.join("；")}。`);
+    d.result = { dotId: p.dotId };
   },
   "dot.pause"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.pause" }>).payload;
@@ -878,7 +951,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     } as Entities["workOrders"]));
     d.result = { workOrderId: id, status: "working" };
   },
-  // ---- 里程碑 2 的任务单（m2-spec 2.4、3.2），只有最少的状态变化，不发投递、不停 Agent ----
+  // ---- 里程碑 2 的任务单（m2-spec 2.4、3.2）：状态机和字段校验照 core，不发投递、不停 Agent ----
   "work_order.create"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "work_order.create" }>).payload;
     must(d, "dots", p.dotId, "Dot");
@@ -895,6 +968,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       }
     }
     if (p.basedOnWorkOrderId) must(d, "workOrders", p.basedOnWorkOrderId, "任务单");
+    rejectOldSession(d, to);
     const id = d.newId("workOrder");
     d.put("workOrders", upcastEntity("workOrders", {
       id,
@@ -924,31 +998,44 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     const p = (cmd.body as Extract<Command["body"], { type: "work_order.update" }>).payload;
     must(d, "dots", p.dotId, "Dot");
     const wo = ownWorkOrder(d, p.dotId, p.workOrderId);
+    // 状态机（m2-spec 2.4 的表，照 core 的 updateTransitionProblem）：结束了的不能再改；rejected 只对 origin=dot；
+    // submitted 只能接受（working）或拒绝，其余（含只改进度）一律先接受。working、input_required 能转到别的任何状态。
+    const to = p.status ?? null;
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    if (to === "rejected" && wo.origin !== "dot") reject("bad_request", "用户交代的任务单不能拒绝：有不同意见，直接跟用户说（D-92）");
+    if (wo.status === "submitted" && to !== "working" && to !== "rejected") requireAccepted(wo);
+    const nextStatus = to ?? wo.status;
+    // 字段校验（m2-spec 3.2"work_order_update 的新校验"）。
+    if (p.rejectReason !== undefined && to !== "rejected") reject("bad_request", "rejectReason 只在拒绝任务单（status=rejected）时写");
+    if (to === "rejected" && !p.rejectReason?.trim()) reject("bad_request", "拒绝任务单时请写明理由（rejectReason）");
+    if (to === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
+    if (to !== null && RESULT_STATUSES.includes(to) && !(p.result ?? wo.result)) reject("bad_request", "交回结果时请带上 result");
+    // 空串和 null 一样表示清掉。
+    const blockedReason = p.blockedReason === undefined ? undefined : p.blockedReason?.trim() ? p.blockedReason : null;
+    if (blockedReason && nextStatus !== "working") {
+      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required（D-102）");
+    }
+    const blocking = !!blockedReason && nextStatus === "working";
+    if (p.refs) {
+      for (const agentId of p.refs.agentIds ?? []) {
+        const a = d.get("agents", agentId);
+        if (!a || a.workOrderId !== wo.id) reject("bad_request", `refs.agentIds 里的 ${agentId} 不是这张任务单上的 Agent`);
+      }
+    }
+    const forwards = p.forwardReports ?? [];
+    if (forwards.length > 0 && !(to === "input_required" || (to !== null && RESULT_STATUSES.includes(to)) || blocking)) {
+      reject("bad_request", "forwardReports 只能在转 input_required、写 blockedReason、交回结果（completed、partially_completed、failed）时附");
+    }
     const patch: Partial<WorkOrder> = { updatedAt: d.now };
-    if (wo.status === "submitted") {
-      // 总 Dot 下发、还没接受的：只能接受（working）或拒绝。
-      if (p.status !== "working" && p.status !== "rejected") requireAccepted(wo);
-      if (p.status === "working") patch.acceptedAt = d.now;
-    }
-    if (p.status === "rejected") {
-      if (wo.status !== "submitted") reject("invalid_state", "只有总 Dot 下发、还没接受的任务单能拒绝");
-      if (!p.rejectReason) reject("bad_request", "拒绝时请写明理由（rejectReason）");
-    }
-    if (p.status === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
-    if ((p.status === "completed" || p.status === "partially_completed" || p.status === "failed") && !(p.result ?? wo.result)) {
-      reject("bad_request", "交回结果时请带上 result");
-    }
     if (p.progress !== undefined) patch.progress = p.progress;
     if (p.inputRequired !== undefined) patch.inputRequired = p.inputRequired;
     if (p.result !== undefined) patch.result = p.result;
-    if (p.rejectReason !== undefined) patch.rejectReason = p.rejectReason;
-    if (p.blockedReason !== undefined) patch.blockedReason = p.blockedReason;
     if (p.decisionsNeeded !== undefined) patch.decisionsNeeded = p.decisionsNeeded;
     if (p.refs !== undefined) patch.refs = { ...emptyWorkOrderRefs(), ...p.refs };
-    if (p.forwardReports !== undefined && p.forwardReports.length > 0) {
+    if (blockedReason !== undefined) patch.blockedReason = blockedReason;
+    if (forwards.length > 0) {
       const list = [...wo.forwardedReports];
-      for (const f of p.forwardReports) {
+      for (const f of forwards) {
         const a = must(d, "agents", f.agentId, "Agent");
         if (a.dotId !== wo.dotId) reject("forbidden", "这个 Agent 不归你管");
         const turn = f.turnId
@@ -959,11 +1046,25 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       }
       patch.forwardedReports = list;
     }
-    if (p.status) {
-      patch.status = p.status;
-      if (p.status === "working") patch.inputRequired = p.inputRequired ?? null;
-      if (WORK_ORDER_TERMINAL.includes(p.status)) patch.closedAt = d.now;
+    if (to) {
+      patch.status = to;
+      if (to === "working") {
+        patch.inputRequired = p.inputRequired ?? null;
+        if (wo.status === "submitted") patch.acceptedAt = d.now;
+        // 拿到回答、转回 working：上次待拍板的问题已经有了答案，没重写就清掉。
+        if (wo.status === "input_required" && p.decisionsNeeded === undefined) patch.decisionsNeeded = [];
+      } else {
+        // 转 input_required 或结束时，"受阻但不需要拍板"自动清空（D-102）。
+        patch.blockedReason = null;
+      }
+      if (to === "rejected") patch.rejectReason = p.rejectReason!;
     }
+    const merged = { ...wo, ...patch };
+    // working 时不能同时受阻又待拍板（D-102）：只看这次写的。
+    if (merged.status === "working" && merged.blockedReason && (p.decisionsNeeded?.length ?? 0) > 0) {
+      reject("bad_request", "需要对方拍板的，请转 input_required（D-102）；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
+    }
+    if (WORK_ORDER_TERMINAL.includes(merged.status)) patch.closedAt = d.now;
     const next = d.update("workOrders", wo.id, patch);
     d.result = { workOrderId: wo.id, status: next.status };
   },
@@ -979,5 +1080,17 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       result: p.reason ? `已取消：${p.reason}` : "已取消",
     });
     d.result = { workOrderId: wo.id, status: "canceled" };
+  },
+  // Dot 之间的消息（m2-spec 3.2）：只做收件方的核对，不存消息、不发投递。收件方暂停、出错、上下文满时结果带 note（照 core 的 recipientNote）。
+  "dot.mail.send"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "dot.mail.send" }>).payload;
+    const from = must(d, "dots", p.dotId, "Dot");
+    const to = d.get("dots", p.toDotId);
+    if (!to) reject("not_found", `收件方 ${p.toDotId} 不存在`);
+    if (to.id === from.id) reject("bad_request", "不能发给自己");
+    rejectOldSession(d, to);
+    if (p.forwardReports.length > 0 && roleOf(from) !== "specialist") reject("forbidden", "只有专业 Dot 能转交 Agent 的原始报告");
+    const st = OFFLINE[to.status];
+    d.result = { mailId: d.newId("dotMail"), ...(st ? { note: `「${to.name}」（${to.id}）现在${st}，它恢复后才会看到` } : {}) };
   },
 };

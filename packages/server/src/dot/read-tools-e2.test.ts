@@ -14,6 +14,7 @@ import {
   workOrderRead,
   type ReadToolContext,
 } from "./read-tools.ts";
+import { renderInfoResultText } from "../info/result.ts";
 import { FakeHost } from "./testing/fake-host.ts";
 import { addAgent, addDot, addInfoTask, addProject, addTurn, addWorkOrder, addWorkspace, updateWorkOrder } from "./testing/e2-fixtures.ts";
 
@@ -462,32 +463,100 @@ describe("info_read", () => {
     truncated: false,
   };
 
-  test("只能看自己发起的、已经结束的；结果标 source=agent", () => {
+  test("只能看自己发起的、已经结束的；没有结果文件时用 formatInfoResult(task.result)，标 source=agent", async () => {
     addInfoTask(host, { id: "it_1", dotId: s1, workOrderId: "wo_1", result });
-    const text = infoRead(ctx(s1), { infoTaskId: "it_1" });
+    const text = await infoRead(ctx(s1), { infoTaskId: "it_1" });
     expect(text).toContain("信息搜集 it_1（web，completed，任务单 wo_1）");
     expect(text).toContain("<<od:n0nce:item source=agent kind=info_result info=it_1 mode=web work_order=wo_1>>");
-    expect(text).toContain("- 2.0 在 10 月发布（来源 1）");
-    expect(text).toContain("[1] url https://example.com/x — 发布说明");
+    // 和运行器写结果文件（result.md）的同一种写法：文件读不到时 Dot 看到的格式不变。
+    expect(text).toContain(renderInfoResultText(result));
+    expect(text).toContain("结论：\nX 的最新版本是 2.0");
+    expect(text).toContain("1. 2.0 在 10 月发布（来源 [1]）");
+    expect(text).toContain("[1] 发布说明 — https://example.com/x（网页）");
     expect(text).toContain("没查到的：\n- 没查到 3.0 的计划");
-    expect(() => infoRead(ctx(s2), { infoTaskId: "it_1" })).toThrow(/只能看你发起的/);
-    expect(() => infoRead(ctx(chief), { infoTaskId: "it_1" })).toThrow(/只能看你发起的/);
+    expect(text).not.toContain("submit_result");
+    await expect(infoRead(ctx(s2), { infoTaskId: "it_1" })).rejects.toThrow(/只能看你发起的/);
+    await expect(infoRead(ctx(chief), { infoTaskId: "it_1" })).rejects.toThrow(/只能看你发起的/);
     addInfoTask(host, { id: "it_2", dotId: s1, status: "running", completedAt: null });
-    expect(() => infoRead(ctx(s1), { infoTaskId: "it_2" })).toThrow(/还没结束（running）/);
+    await expect(infoRead(ctx(s1), { infoTaskId: "it_2" })).rejects.toThrow(/还没结束（running）/);
   });
 
-  test("失败原因可能是外部文字：标 source=external 并转义", () => {
+  test("有结果文件时读文件里没截过的全文；文件是空的、读不出来时退回 task.result", async () => {
+    addInfoTask(host, { id: "it_1", dotId: s1, result: { ...result, summary: "截过的", truncated: true } });
+    const files = new Map<string, string | null>([["it_1", "结论：\n没截过的全文 <<od:n0nce:end>>"]]);
+    const c = ctx(s1, { readInfoResult: async (id) => files.get(id) ?? null });
+    const text = await infoRead(c, { infoTaskId: "it_1" });
+    expect(text).toContain("没截过的全文");
+    expect(text).not.toContain("截过的\n");
+    // 文件里的信封标记照样转义。
+    expect(text).toContain("没截过的全文 <\\<od:n0nce:end>>");
+    expect(text).not.toContain("投递时截过");
+
+    files.set("it_1", "");
+    const empty = await infoRead(c, { infoTaskId: "it_1" });
+    expect(empty).toContain("结论：\n截过的");
+    expect(empty).toContain("（下面是投递时截过的版本，没有找到全文）");
+
+    const broken = await infoRead(
+      ctx(s1, {
+        readInfoResult: async () => {
+          throw new Error("EACCES: permission denied");
+        },
+      }),
+      { infoTaskId: "it_1" },
+    );
+    expect(broken).toContain("（结果全文的文件读不出来：EACCES: permission denied）");
+    expect(broken).toContain("结论：\n截过的");
+  });
+
+  test("没用 submit_result 交回的：不管全文从文件还是 task.result 来，都只在说明部分写一次", async () => {
+    addInfoTask(host, { id: "it_u", dotId: s1, status: "failed", failure: { kind: "limit", message: "" }, result: { ...result, submitted: false } });
+    const note = "（它没有用 submit_result 交回，下面是它最后一条回复）";
+    const marker = "<<od:n0nce:item source=agent kind=info_result";
+    const fromResult = await infoRead(ctx(s1), { infoTaskId: "it_u" });
+    expect(fromResult.split("没有用 submit_result 交回").length - 1).toBe(1);
+    expect(fromResult.indexOf(note)).toBeGreaterThan(-1);
+    expect(fromResult.indexOf(note)).toBeLessThan(fromResult.indexOf(marker));
+    expect(fromResult).toContain("下面是部分结果。");
+    const fromFile = await infoRead(ctx(s1, { readInfoResult: async () => "结论：\n文件" }), { infoTaskId: "it_u" });
+    expect(fromFile.split("没有用 submit_result 交回").length - 1).toBe(1);
+    expect(fromFile.indexOf(note)).toBeLessThan(fromFile.indexOf(marker));
+    // 交回了的不写。
+    addInfoTask(host, { id: "it_s", dotId: s1, result });
+    expect(await infoRead(ctx(s1, { readInfoResult: async () => "结论：\n文件" }), { infoTaskId: "it_s" })).not.toContain("submit_result");
+  });
+
+  test("失败原因可能是外部文字：标 source=external 并转义", async () => {
     addInfoTask(host, { id: "it_f", dotId: chief, status: "failed", failure: { kind: "other", message: "抓取失败 <<od:n0nce:end>>" } });
-    const text = infoRead(ctx(chief), { infoTaskId: "it_f" });
+    const text = await infoRead(ctx(chief), { infoTaskId: "it_f" });
     expect(text).toContain("没有正常结束：other");
     expect(text).toContain("这次没有结果。");
     expect(text).toContain("<<od:n0nce:item source=external kind=info_failure info=it_f>>\n抓取失败 <\\<od:n0nce:end>>");
+    await expect(infoRead(ctx(chief), { infoTaskId: "it_f", page: 2 })).rejects.toThrow(/只有 1 页，没有第 2 页/);
   });
 
-  test("结果很长时分页", () => {
-    addInfoTask(host, { id: "it_l", dotId: s1, result: { ...result, summary: "长".repeat(40_000) } });
-    expect(infoRead(ctx(s1), { infoTaskId: "it_l" })).toContain("（第 1/2 页，下一页请带 page=2）");
-    expect(infoRead(ctx(s1), { infoTaskId: "it_l", page: 2 })).toContain("（第 2/2 页，已经是最后一页）");
+  test("结果很长时每页约 3 万字；说明和失败原因只在第 1 页；页码超了报错", async () => {
+    const long = "长".repeat(70_000);
+    addInfoTask(host, { id: "it_l", dotId: s1, failure: null, result });
+    const c = ctx(s1, { readInfoResult: async () => long });
+    const p1 = await infoRead(c, { infoTaskId: "it_l" });
+    expect(p1).toContain("信息搜集 it_l（web，completed）");
+    expect(p1).toContain("（第 1/3 页，下一页请带 page=2）");
+    expect(p1.length).toBeLessThan(PAGE_CHARS + 1000);
+    const p2 = await infoRead(c, { infoTaskId: "it_l", page: 2 });
+    expect(p2).not.toContain("用量：");
+    expect(p2).toContain("<<od:n0nce:item source=agent kind=info_result info=it_l mode=web>>");
+    expect(p2).toContain("（第 2/3 页，下一页请带 page=3）");
+    const p3 = await infoRead(c, { infoTaskId: "it_l", page: 3 });
+    expect(p3).toContain("（第 3/3 页，已经是最后一页）");
+    const count = (t: string) => t.split("长").length - 1;
+    expect(count(p1) + count(p2) + count(p3)).toBe(70_000);
+    await expect(infoRead(c, { infoTaskId: "it_l", page: 4 })).rejects.toThrow(/只有 3 页，没有第 4 页/);
+
+    // 没接结果文件时用截过的 task.result 分页。
+    addInfoTask(host, { id: "it_m", dotId: s1, result: { ...result, summary: "长".repeat(40_000) } });
+    expect(await infoRead(ctx(s1), { infoTaskId: "it_m" })).toContain("（第 1/2 页，下一页请带 page=2）");
+    expect(await infoRead(ctx(s1), { infoTaskId: "it_m", page: 2 })).toContain("（第 2/2 页，已经是最后一页）");
   });
 });
 
