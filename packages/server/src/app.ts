@@ -365,6 +365,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     workspaceRead: workspaceReadFor({ git, store }),
     docDiff: docDiffFor({ git, store }),
     readTextFile,
+    // info_read 从任务目录的 result.md 读全文；info_search 的 web 问题提交前先去掉已知密钥（m2-spec 4.2、4.5）
+    dataDir: paths.dataDir,
+    redactText: (t) => vault.redactText(t),
     ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
     ...(opts.dot?.retryDelaysMs ? { retryDelaysMs: opts.dot.retryDelaysMs } : {}),
     ...(opts.dot?.timers ? { timers: opts.dot.timers } : {}),
