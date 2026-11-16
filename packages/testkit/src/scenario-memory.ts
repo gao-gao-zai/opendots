@@ -29,6 +29,7 @@ function gitIn(dir: string, args: string[], maxBuffer = 64 * 1024 * 1024): strin
     cwd: dir,
     encoding: "utf8",
     maxBuffer,
+    stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", LANG: "C.UTF-8" },
   });
 }
@@ -104,6 +105,7 @@ export function gitObjectsContain(dir: string, needle: string): boolean {
   const all = execFileSync("git", ["cat-file", "--batch-all-objects", "--batch"], {
     cwd: dir,
     maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   });
   return all.includes(Buffer.from(needle, "utf8"));
