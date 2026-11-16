@@ -92,6 +92,11 @@ describe("场景 48：状态板的基线", () => {
     await updateWorkOrder(sc, woA, { progress: "甲单进度一" });
     expect(changeLines(boardExtraOf(await tellAndGetBatch(sc, "第二批")))).toEqual([`- 任务单 ${woA} 进度更新：甲单进度一`]);
     const lastDelivered = batchWith(sc, "第二批").row;
+    expect(lastDelivered.board).not.toBeNull();
+    // 之后又送了一批，没有变化、不带快照：读基线时跳过它，取最后一条带快照的。
+    expect(boardExtraOf(await tellAndGetBatch(sc, "第三批没有变化"))).toBeNull();
+    const lastBatch = batchWith(sc, "第三批没有变化").row;
+    expect(lastBatch.board).toBeNull();
     // 这张单开了，还没送进去就崩溃了。
     const woB = await openWorkOrder(sc, "乙单");
     await sc.settle();
@@ -103,7 +108,7 @@ describe("场景 48：状态板的基线", () => {
     expect(inspect(s2).baseBoard).toEqual(lastDelivered.board);
     await s2.tell("重启后第一条");
     await s2.settle();
-    const after = storedBatches(s2).filter((m) => m.ordinal > lastDelivered.ordinal);
+    const after = storedBatches(s2).filter((m) => m.ordinal > lastBatch.ordinal);
     expect(after.length).toBeGreaterThan(0);
     const first = textOf(after[0]!.message);
     expect(changeLines(boardExtraOf(first))).toEqual([`- 新任务单 ${woB} [working] 乙单`]);

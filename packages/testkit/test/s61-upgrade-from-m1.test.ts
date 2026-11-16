@@ -4,6 +4,7 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  DEFAULT_SETTINGS,
   AgentStatus,
   CheckRunKind,
   CheckRunStatus,
@@ -226,6 +227,7 @@ describe("场景 61：从里程碑 1 升级", () => {
       if (e.event_type === "dot.created" || e.event_type === "dot.updated") expect(m2KeysIn("dots", p)).toEqual([]);
       if (e.event_type === "settings.updated") for (const k of M2_SETTINGS_KEYS) expect(Object.hasOwn(p, k), k).toBe(false);
     }
+    for (const k of M2_SETTINGS_KEYS) expect(m1.get("SELECT key FROM settings WHERE key = ?", k), k).toBeUndefined();
     const m1Session = m1.get<{ system_prompt: string; tools_json: string }>("SELECT system_prompt, tools_json FROM dot_sessions")!;
     expect(m1Session.system_prompt).not.toContain("# 状态板（平台在 ");
     expect(JSON.parse(m1Session.tools_json)).toEqual(dotToolJsonSchemasV1());
@@ -289,6 +291,10 @@ describe("场景 61：从里程碑 1 升级", () => {
     const settings = store.settings();
     expect(settings.patrol).toEqual({ intervalMin: 15, stallPatrols: 3 });
     expect(settings.rules).toEqual({ repeatedErrorCount: 3, commandLoopCount: 5, failedTurnsCount: 3, stepAgentsWarn: 4, unacceptedHours: 2 });
+    expect(settings.dots).toEqual(DEFAULT_SETTINGS.dots);
+    expect(settings.dots.boardMaxChars).toBe(12000);
+    expect(settings.info).toEqual(DEFAULT_SETTINGS.info);
+    expect(settings.defaultChiefOrchestrationGuide).toBeNull();
     // M1 就有的设置原样留着。
     expect(settings.watchdog.runningSilentMin).toBe(24 * 60);
 

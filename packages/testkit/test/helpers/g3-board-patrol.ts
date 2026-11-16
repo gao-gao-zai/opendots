@@ -315,8 +315,8 @@ const TABLE_KEYS: Record<string, keyof typeof M2_KEYS> = {
   notifications: "notifications",
 };
 
-/** 里程碑 2 加的设置（m2-spec 7.6）：M1 的 settings.updated 和 settings 表里没有。 */
-export const M2_SETTINGS_KEYS = ["patrol", "rules", "dots", "info"] as const;
+/** 里程碑 2 加的设置（m2-spec 7.6，contracts/src/settings.ts）：M1 的 settings.updated 和 settings 表里没有。 */
+export const M2_SETTINGS_KEYS = ["patrol", "rules", "dots", "info", "defaultChiefOrchestrationGuide"] as const;
 
 /** M1 的批次里没有状态更新、完整状态板这两种平台附加项（m2-spec 3.3）：从信封里去掉。 */
 export function stripBoardItems(text: string): string {

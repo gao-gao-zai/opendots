@@ -5,7 +5,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Scenario } from "../src/index.ts";
+import { Scenario, textOf } from "../src/index.ts";
 import {
   errorItem,
   nextPatrol,
@@ -114,6 +114,9 @@ describe("场景 51：停滞检测", () => {
     expect(a1[0]!.text).toContain(`任务单「加登录」（${wo}）连续 3 次巡检没有实质进展`);
     expect(a1[0]!.text).toContain("1. 用 plan_update 重新规划");
     expect(a1[0]!.text).not.toContain("这是第二次提醒");
+    // 专业 Dot 真的收到了：随这次巡检那一批送进了它的模型请求。
+    expect(sc.get("deliveries", a1[0]!.id).status).toBe("delivered");
+    expect(sc.model.for(be).requests.some((r) => textOf(r.messages.at(-1)).includes(`任务单「加登录」（${wo}）连续 3 次巡检没有实质进展`))).toBe(true);
     // 你收到通知；第一次不上报总 Dot。
     const n1 = stalledNotices(sc);
     expect(n1).toHaveLength(1);
@@ -144,6 +147,9 @@ describe("场景 51：停滞检测", () => {
     expect(up).toHaveLength(1);
     expect(up[0]).toMatchObject({ source: "platform", attrs: { work_order: wo, dot: be } });
     expect(up[0]!.text).toContain(`你下发给「后端」（${be}）的任务单「加登录」（${wo}）停滞了`);
+    // 总 Dot 真的收到了上报：被唤醒、送进了它的模型请求。
+    expect(sc.get("deliveries", up[0]!.id).status).toBe("delivered");
+    expect(sc.model.for(chief).requests.some((r) => textOf(r.messages.at(-1)).includes(`的任务单「加登录」（${wo}）停滞了`))).toBe(true);
     const n2 = stalledNotices(sc);
     expect(n2).toHaveLength(1);
     expect(n2[0]).toMatchObject({ id: n1[0]!.id, status: "unread", readAt: null });

@@ -320,5 +320,17 @@ describe("场景 50：模型巡检", () => {
     expect(await update(openaiDot, { patrolIntervalMin: 20 })).toMatchObject({ status: "accepted" });
     expect(sc.get("dots", openaiDot).patrolIntervalMin).toBe(20);
     expect(sc.get("dots", sc.dotId).model.provider).toBe("faux");
+
+    // 没设自己间隔的 Dot 用默认间隔：新建、改模型时按默认间隔核对。己有了自己的间隔，默认间隔可以改成 40（Anthropic 的 55 以内）。
+    await patchSettings(sc, { patrol: { intervalMin: 40 } });
+    expect(sc.app.store.settings().patrol.intervalMin).toBe(40);
+    expect(await create("庚", "openai", null)).toMatchObject({ status: "rejected", message: expect.stringContaining("巡检间隔 40 分钟太长") });
+    expect(await create("庚", "openai", 20)).toMatchObject({ status: "accepted" });
+    const anthropicDot = (dA as { result: { dotId: string } }).result.dotId;
+    expect(await update(anthropicDot, { model: { provider: "openai", modelId: "gpt-x" } })).toMatchObject({
+      status: "rejected",
+      message: expect.stringContaining("巡检间隔 40 分钟太长"),
+    });
+    expect(sc.get("dots", anthropicDot).model.provider).toBe("anthropic");
   });
 });

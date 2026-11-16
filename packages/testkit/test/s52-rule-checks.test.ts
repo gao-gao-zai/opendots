@@ -124,6 +124,7 @@ describe("场景 52：规则检查", () => {
       "Agent「跑测试」在这一轮里把同一条命令连续跑了 5 次，中间没有改文件，可能在兜圈子。可以用 agent_read 看看它在做什么，用 agent_send 纠正，或者用 agent_stop 停掉。",
     );
     expect(alerts[1]!.text).toBe(`命令：npm test\n目录：${sess.input.cwd}`);
+    expect(alerts.every((d) => sc.get("deliveries", d.id).status === "delivered")).toBe(true);
     expect(fired(sc, "command_loop", a)).toBe(1);
     expect(turnOf()).toMatchObject({ toolCalls: 5, repeat: { count: 5, warned: true } });
 
@@ -167,6 +168,7 @@ describe("场景 52：规则检查", () => {
     expect(alert).toMatchObject({ source: "platform", attrs: { rule: "turn_failures", agent: a } });
     expect(alert!.text).toBe("Agent「跑迁移」已经连续 3 轮失败了。可以用 agent_read 看看每一轮失败的原因，必要时换个做法，或者用 agent_stop 停掉。");
     expect(fired(sc, "turn_failures", a)).toBe(1);
+    expect(sc.get("deliveries", alert!.id).status).toBe("delivered");
     expect(ruleAlerts(sc, "repeated_error")).toHaveLength(0);
   });
 
@@ -251,6 +253,7 @@ describe("场景 52：规则检查", () => {
     expect(overdue[0]).toMatchObject({ workOrderId: woD, dotId: be, title: "任务单过了截止时间：修线上告警" });
     expect(sc.get("workOrders", woD)).toMatchObject({ status: "working", deadlineWarned: true });
     expect(fired(sc, "work_order_deadline", woD)).toBe(1);
+    for (const d of [...dl, ...dlChief]) expect(sc.get("deliveries", d.id).status).toBe("delivered");
 
     // 下发快 2 小时：还不提醒没接受。
     await sc.advanceBy(t0 + 2 * HOUR - sc.clock!.nowMs() - MIN);
@@ -267,6 +270,7 @@ describe("场景 52：规则检查", () => {
     expect(ruleAlerts(sc, "work_order_unaccepted", chief)).toHaveLength(0);
     expect(sc.get("workOrders", woU)).toMatchObject({ status: "submitted", unacceptedWarned: true });
     expect(sc.get("workOrders", woA).unacceptedWarned).toBe(false);
+    expect(sc.get("deliveries", un[0]!.id).status).toBe("delivered");
 
     // 再过一个小时：都不再提醒。
     await sc.advanceBy(HOUR);
