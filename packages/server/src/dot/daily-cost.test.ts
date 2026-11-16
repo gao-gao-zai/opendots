@@ -259,4 +259,31 @@ describe("日花费上限挡住排着的信息搜集时，Dot 也暂停（m2-spe
     expect(env.faux.state.callCount).toBe(0);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
   });
+
+  test("抽水结束时查排着的任务读库出错：只记下，抽水照常收尾（不成为没人接的 rejection），不暂停", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 100 } }));
+    queued(env, "it_q");
+    await env.idle();
+    const count = env.host.store.count.bind(env.host.store);
+    const spy = vi.spyOn(env.host.store, "count").mockImplementation((c, where) => {
+      if (c === "infoTasks" && (where as { status?: unknown }).status === "queued") throw new Error("读库出错");
+      return count(c, where);
+    });
+    env.faux.setResponses([fauxAssistantMessage("好的")]);
+    env.send("开始");
+    await env.idle();
+    expect(env.faux.state.callCount).toBe(1);
+    expect(spy).toHaveBeenCalled();
+    expect(env.logger.lines.filter((l) => l.includes("查排着的信息搜集出错"))).toEqual([`error Dot ${env.dotId} 查排着的信息搜集出错 读库出错`]);
+    expect(pauses(env)).toEqual([]);
+    expect(env.host.dot(env.dotId).status).toBe("idle");
+    spy.mockRestore();
+    // 之后照常：下一轮结束时再查。
+    env.faux.setResponses([fauxAssistantMessage("好的")]);
+    env.send("再来");
+    await env.idle();
+    expect(env.faux.state.callCount).toBe(2);
+    expect(env.host.dot(env.dotId).status).toBe("idle");
+  });
 });

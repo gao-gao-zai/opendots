@@ -1072,10 +1072,20 @@ export class DotRuntime {
     return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
   }
 
-  /** 设了日花费上限，这个 Dot 还有排着的信息搜集（按 info_tasks(dot_id, status) 索引数个数）。 */
+  /**
+   * 设了日花费上限，这个 Dot 还有排着的信息搜集（按 info_tasks(dot_id, status) 索引数个数）。
+   * 在抽水结束的回调（kick）里同步调用，不在 noteInfoCost 那个带 try 的微任务里：读出错只记下、按没有算，
+   * 抛出去就成了没人接的 rejection（进程按未处理的 rejection 退出）；停了的不再读库，关停时也不会再查。
+   */
   private hasQueuedInfoTasks(): boolean {
-    if (this.deps.store.settings().runaway.dailyCostUsd === null) return false;
-    return this.deps.store.count("infoTasks", { dotId: this.dotId, status: "queued" }) > 0;
+    if (this.stopped) return false;
+    try {
+      if (this.deps.store.settings().runaway.dailyCostUsd === null) return false;
+      return this.deps.store.count("infoTasks", { dotId: this.dotId, status: "queued" }) > 0;
+    } catch (err) {
+      this.log.error(`Dot ${this.dotId} 查排着的信息搜集出错`, err);
+      return false;
+    }
   }
 
   // ================= 工具 =================
