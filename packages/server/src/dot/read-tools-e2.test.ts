@@ -602,6 +602,18 @@ describe("info_read", () => {
     // 没记 truncated 的：存的就是全文，不加说明。
     addInfoTask(host, { id: "it_full", dotId: s1, result });
     expect(await infoRead(ctx(s1), { infoTaskId: "it_full" })).not.toContain("任务记录里存的结果");
+    // 因为任务单结束而停下的没有投递（core 的 deliverOutcome）：结果再长，truncated 也只能是存的时候截的，不说"投递给你的那份截过"。
+    addInfoTask(host, {
+      id: "it_wo",
+      dotId: s1,
+      status: "stopped",
+      stopRequestedBy: "work_order",
+      failure: { kind: "stopped", message: "" },
+      result: { ...result, summary: long, truncated: true },
+    });
+    const wo = await infoRead(ctx(s1, { readInfoResult: async () => null }), { infoTaskId: "it_wo" });
+    expect(wo).toContain("（没有找到结果全文的文件，下面是任务记录里存的结果：结果超过了 200000 字的存储上限，存的时候已经截掉了超出的部分）");
+    expect(wo).not.toContain("投递给你的那份");
   });
 
   test("没用 submit_result 交回的：不管全文从文件还是 task.result 来，都只在说明部分写一次", async () => {

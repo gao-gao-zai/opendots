@@ -15,7 +15,7 @@ import type { Services } from "../../api/services.ts";
 import { dot } from "../../test/fixtures.ts";
 import { infoTask, logEntry } from "../../test/m2-f-fixtures.ts";
 import { InfoDetail } from "./InfoDetail.tsx";
-import { logGapText, missingLogText, outboundCounts, outboundRows, redirectTargets } from "./info.ts";
+import { logGapText, missingLogText, outboundCounts, outboundRows, redirectTargets, truncatedResultText } from "./info.ts";
 
 /** fetch-tool.ts 每一跳记的条目：detail 里带 outbound，runner 把 error 也提到条目上。 */
 function hop(seq: number, url: string, o: { address?: string; via?: string; status?: number | null; error?: string | null } = {}): InfoLogEntry {
@@ -285,6 +285,21 @@ describe("信息搜集详情的渲染", () => {
     expect(out).not.toContain("没有发出去的内容");
     expect(out).not.toContain("网址 0");
     expect(out).toContain("工具调用记录读不出来");
+  });
+
+  it("结果记了截断：说明投给 Dot 的那份按上限截过，这里显示的是存下的结果（m2-impl-notes D 块：存的是全文）", () => {
+    const result = { summary: "结论很长", findings: [], sources: [], gaps: [], submitted: true, truncated: true };
+    const done = { status: "completed" as const, completedAt: "2026-11-15T12:05:00.000Z", result };
+    const out = detail(infoTask(done), [{ items: [], nextCursor: null }]);
+    expect(out).toContain(truncatedResultText(infoTask(done)));
+    expect(out).toContain("投给 Dot 时超过 8000 字上限的部分截掉了（Dot 可以用 info_read 看存下的结果）。这里显示的是存下的结果，没有按这个上限截");
+    // 原来的说法把存下的结果说成截断后的那份，和 core 的语义不符。
+    expect(out).not.toContain("投给 Dot 的也是截断后的");
+    // 任务单结束时停下的不投递：那时的截断只能是存的时候截的。
+    const stopped = infoTask({ ...done, status: "stopped", stopRequestedBy: "work_order" });
+    expect(detail(stopped, [{ items: [], nextCursor: null }])).toContain("结果超过了存储上限，存的时候截掉了超出的部分（任务单结束时停下的，没有投给 Dot）。");
+    // 没记截断的不加说明。
+    expect(detail(infoTask({ ...done, result: { ...result, truncated: false } }), [{ items: [], nextCursor: null }])).not.toContain("截掉");
   });
 
   it("记录是空的、用量里却调过工具：不说没有发出去的内容", () => {

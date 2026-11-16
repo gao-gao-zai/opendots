@@ -994,11 +994,12 @@ interface InfoFullText {
  * 存的是运行器交回的结果，不是投递给 Dot 的那份。投递时按 resultMaxChars 截短的，决策函数在存的结果上记 truncated，
  * 存的仍是全文；运行器只在结果超过存储上限（infoResultStoreMax，默认 20 万字）时才截短再交回，也记 truncated。
  * 两种都记同一个标记：渲染出来超过 resultMaxChars 的，投递时一定截过，存的时候可能也截过；没超过的只能是存的时候截的。
+ * 因为任务单结束而停下的不投递（core 的 deliverOutcome，m2-spec 2.4）：那时的 truncated 也只能是存的时候截的。
  */
 function storedResultNote(t: InfoTask, text: string): string {
   const deliverMax = t.limits.resultMaxChars;
   const storeMax = infoResultStoreMax(deliverMax);
-  if (text.length > deliverMax) {
+  if (text.length > deliverMax && t.stopRequestedBy !== "work_order") {
     return `（没有找到结果全文的文件，下面是任务记录里存的结果：投递给你的那份按 ${deliverMax} 字截过，这里没有按它截；结果超过 ${storeMax} 字的存储上限时，超出的部分存的时候就截掉了）`;
   }
   return `（没有找到结果全文的文件，下面是任务记录里存的结果：结果超过了 ${storeMax} 字的存储上限，存的时候已经截掉了超出的部分）`;

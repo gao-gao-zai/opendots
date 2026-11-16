@@ -112,7 +112,7 @@ describe("G 块：Dot 列表和层级图", () => {
     });
     expect(tree.specialists.map((d) => d.id)).toEqual(["dot_s1", "dot_s2", "dot_s3"]);
     const s1 = tree.specialists[0]!;
-    // 结束了的 wo_4 不在；归档的 ag_3 不在；ag_2 有 Dot、没挂任务单
+    // 结束了的 wo_4 不在；归档的 ag_3 不在；ag_2 是交接过来（takenOverAt 有值）、没挂任务单的
     expect(s1.workOrders.map((w) => w.id)).toEqual(["wo_1", "wo_2"]);
     expect(s1.agents).toEqual([
       { id: "ag_1", title: "a1", status: "running", workOrderId: "wo_1", untracked: false },
@@ -166,12 +166,12 @@ describe("G 块：任务单", () => {
 });
 
 describe("G 块：Agent 的新筛选", () => {
-  it("owner=none 是没有 Dot 的；untracked=1 是有 Dot、没挂任务单、没归档的；可以和 status 一起用", async () => {
+  it("owner=none 是没有 Dot 的；untracked=1 是交接过来、没挂任务单、没归档的；可以和 status 一起用", async () => {
     const h = await makeHarness();
     seed(h);
     expect(ids(await json(h, "/api/v1/agents?owner=none"))).toEqual(["ag_4", "ag_5"]);
     expect(ids(await json(h, "/api/v1/agents?owner=none&status=running"))).toEqual(["ag_4"]);
-    // ag_6 有 Dot、没挂任务单，但已经归档：不算（和状态板、层级图、adoptAgentIds 一致）
+    // ag_6 交接过来、没挂任务单，但已经归档：不算（和状态板、层级图、adoptAgentIds 一致）
     expect(ids(await json(h, "/api/v1/agents?untracked=1"))).toEqual(["ag_2"]);
     expect(ids(await json(h, "/api/v1/agents?untracked=1&status=archived"))).toEqual([]);
     expect(ids(await json(h, "/api/v1/agents?untracked=1&dotId=dot_s1"))).toEqual(["ag_2"]);

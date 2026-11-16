@@ -23,6 +23,7 @@ import {
   outboundCounts,
   outboundRows,
   redirectTargets,
+  truncatedResultText,
 } from "./info.ts";
 import type { FetchHop, OutboundRow } from "./info.ts";
 
@@ -36,11 +37,12 @@ function SourceRef({ s }: { s: InfoResult["sources"][number] }) {
   );
 }
 
-function ResultView({ r }: { r: InfoResult }) {
+function ResultView({ r, t }: { r: InfoResult; t: Pick<InfoTask, "limits" | "stopRequestedBy"> }) {
   return (
     <>
       {!r.submitted && <div className="notice">模型没有用 submit_result 交回，下面是它最后一条回复。</div>}
-      {r.truncated && <div className="notice">结果超过上限被截断了；投给 Dot 的也是截断后的。</div>}
+      {/* 这里显示的是存下的结果：投递时截短的不在这里截（truncatedResultText）。 */}
+      {r.truncated && <div className="notice">{truncatedResultText(t)}</div>}
       <ExternalText text={r.summary} block />
       {r.findings.length > 0 && (
         <>
@@ -330,7 +332,7 @@ export function InfoDetail({ infoTaskId }: { infoTaskId: string }) {
           </div>
         )}
         <h3 className="section-head">结果</h3>
-        {t.result ? <ResultView r={t.result} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
+        {t.result ? <ResultView r={t.result} t={t} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
         <h3 className="section-head">用量和上限</h3>
         <UsageView t={t} />
         <LogView t={t} />
