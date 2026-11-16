@@ -19,8 +19,20 @@ export function renderItem(nonce: string, source: DeliverySource, kind: string, 
   return `<<od:${nonce}:item source=${source} kind=${kind}${attrString(attrs)}>>\n${body}`;
 }
 
-/** 把一批投递拼成一条消息（3.2 第 3 步、3.3）。`at` 是带时区的本地时间。 */
-export function renderBatch(nonce: string, at: string, deliveries: readonly Delivery[]): string {
+/**
+ * 一批消息末尾平台附加的一项（m2-spec 3.3）：状态更新（kind=status_update）或完整状态板（kind=status_board）。
+ * 它不是投递，不单独唤醒 Dot，也不参与 batchIsPlatformOnly 的判断。
+ */
+export interface BatchExtra {
+  kind: string;
+  text: string;
+}
+
+/**
+ * 把一批投递拼成一条消息（3.2 第 3 步、3.3）。`at` 是带时区的本地时间。
+ * `extras` 以 source=platform 接在投递后面、结束标记前面（m2-spec 3.3）。
+ */
+export function renderBatch(nonce: string, at: string, deliveries: readonly Delivery[], extras: readonly BatchExtra[] = []): string {
   const parts = [`<<od:${nonce}:batch ${at}>>`];
   for (const d of deliveries) {
     let text = d.text;
@@ -32,6 +44,7 @@ export function renderBatch(nonce: string, at: string, deliveries: readonly Deli
     delete attrs.folded_before;
     parts.push(renderItem(nonce, d.source, d.kind, attrs, text));
   }
+  for (const e of extras) parts.push(renderItem(nonce, "platform", e.kind, {}, e.text));
   parts.push(`<<od:${nonce}:end>>`);
   return parts.join("\n");
 }
@@ -53,3 +66,7 @@ export function nonceFromBytes(bytes: Uint8Array): string {
   for (let i = 0; i < 8; i++) s += alphabet[(bytes[i] ?? 0) % alphabet.length];
   return s;
 }
+
+// 状态板（board.ts）挂在这里导出：core/src/index.ts 不归 E 块改，它已经导出 envelope.ts。
+// board.ts 反过来从本文件取 escapeEnvelope；ESM 的循环引用在这里没问题（导出都是函数声明，用到时才调用）。
+export * from "./board.ts";

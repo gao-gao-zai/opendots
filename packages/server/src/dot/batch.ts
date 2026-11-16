@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一批投递（m1-spec 3.2 第 3 步、3.3、3.4）：挑出要拼的投递，拼成一条消息，决定用什么角色。
 import type { Delivery } from "@opendots/contracts";
-import { batchIsPlatformOnly, renderBatch } from "@opendots/core";
+import { batchIsPlatformOnly, renderBatch, type BatchExtra } from "@opendots/core";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 
@@ -33,13 +33,12 @@ function byArrival(a: Delivery, b: Delivery): number {
 }
 
 /**
- * 从这个 Dot 的投递里挑出新的一批：pending 的和 held 的中间消息，去掉在途的，按到达顺序。
- * 去掉在途的之后一条 pending 都没有时返回 null（只有 held 的不拼，等别的投递来唤醒）。
+ * 从这个 Dot 的投递里挑出新的一批：pending 的和所有 held 的，去掉在途的，按到达顺序。
+ * held 的都随下一批送进去（m2-spec 第 12 节第 26 题，补充 D-29）：中间消息、名册变化、专业 Dot 恢复正常、
+ * 总闸挡下的投递都是 held，不单独唤醒。去掉在途的之后一条 pending 都没有时返回 null（只有 held 的不拼，等别的投递来唤醒）。
  */
 export function selectBatch(rows: readonly Delivery[], inFlight: ReadonlySet<string>): Delivery[] | null {
-  const picked = rows.filter(
-    (d) => !inFlight.has(d.id) && (d.status === "pending" || (d.status === "held" && d.kind === "interim")),
-  );
+  const picked = rows.filter((d) => !inFlight.has(d.id) && (d.status === "pending" || d.status === "held"));
   if (!picked.some((d) => d.status === "pending")) return null;
   return picked.sort(byArrival);
 }
@@ -50,9 +49,15 @@ export function batchRole(deliveries: readonly Delivery[], model: Model<any>): "
   return batchIsPlatformOnly(deliveries) && compat?.supportsMidConvoSystemMessages === true ? "system" : "user";
 }
 
-/** 拼成一条 pi 消息。 */
-export function buildBatchMessage(nonce: string, atMs: number, deliveries: readonly Delivery[], model: Model<any>): AgentMessage {
-  const text = renderBatch(nonce, localTimeWithOffset(atMs), deliveries);
+/** 拼成一条 pi 消息。`extras` 是平台附在末尾的状态更新或完整状态板（m2-spec 3.3），不影响用什么角色。 */
+export function buildBatchMessage(
+  nonce: string,
+  atMs: number,
+  deliveries: readonly Delivery[],
+  model: Model<any>,
+  extras: readonly BatchExtra[] = [],
+): AgentMessage {
+  const text = renderBatch(nonce, localTimeWithOffset(atMs), deliveries, extras);
   if (batchRole(deliveries, model) === "system") return { role: "system", content: text, timestamp: atMs };
   return { role: "user", content: [{ type: "text", text }], timestamp: atMs };
 }

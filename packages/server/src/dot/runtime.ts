@@ -22,9 +22,11 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
-  dotToolJsonSchemasV1,
+  TOOLSET_VERSION,
+  dotToolJsonSchemas,
   ids,
   type Actor,
+  type BoardSnapshot,
   type Command,
   type CommandBody,
   type CommandOutcome,
@@ -37,11 +39,12 @@ import {
   type DotStatus,
   type ModelRef,
 } from "@opendots/contracts";
-import { nonceFromBytes } from "@opendots/core";
+import { buildBoard, diffBoard, nonceFromBytes, type BoardExtra } from "@opendots/core";
 import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
-import { buildCurrentState, buildSystemPrompt } from "./prompt.ts";
-import { agentList, agentRead, capabilities, workOrderRead, workspaceRead, type ReadToolContext } from "./read-tools.ts";
+import { buildSystemPrompt } from "./prompt.ts";
+import * as readTools from "./read-tools.ts";
+import type { ReadToolContext } from "./read-tools.ts";
 import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
 import {
   MEMO_TOOLS,
@@ -73,6 +76,30 @@ const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
 };
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * 查询工具 → read-tools.ts 里实现它的函数名（m2-spec 3.2）。两种身份共用这张表：同名工具（capabilities、agent_list、
+ * work_order_read）由函数自己按 ctx.role 决定能看多少。工具是否属于这个身份，按工具表另外核对。
+ */
+const READ_TOOL_FNS: Readonly<Record<string, string>> = {
+  capabilities: "capabilities",
+  agent_list: "agentList",
+  agent_read: "agentRead",
+  work_order_read: "workOrderRead",
+  workspace_read: "workspaceRead",
+  work_order_list: "workOrderList",
+  dot_list: "dotList",
+  dot_status: "dotStatus",
+  info_read: "infoRead",
+};
+
+type ReadToolFn = (ctx: ReadToolContext, params: never) => string | Promise<string>;
+
+/** 拼进一条消息的东西：投递，和这一批带的状态板快照（没有附加状态更新时为 null）。 */
+interface Carried {
+  deliveryIds: string[];
+  board: BoardSnapshot | null;
+}
 
 type TurnErrorKind = CommandPayload<"dot.turn.record">["errorKind"];
 
@@ -155,10 +182,19 @@ export class DotRuntime {
   /** 停下期间排着的换会话，resume（或 stop）时放行。 */
   private resumeWaiters: (() => void)[] = [];
 
-  // 投递（3.2 第 3 步）
-  private queued: { message: AgentMessage; deliveryIds: string[] } | null = null;
+  // 投递（3.2 第 3 步）。queued.board 就是 m2-spec 3.3 的 queuedBoard。
+  private queued: ({ message: AgentMessage } & Carried) | null = null;
   private readonly inFlight = new Set<string>();
-  private carried = new WeakMap<object, string[]>();
+  private carried = new WeakMap<object, Carried>();
+
+  // 状态板的基线（m2-spec 3.3）
+  /**
+   * 已经落库的基线：这个会话里最后一条带快照、没有被排除的消息上的那份；没有的话是系统提示词里那份
+   * （DotSession.board）；M1 留下的会话两样都没有，为 null，第一批放完整版。build() 从数据库读，落库成功时前进。
+   */
+  private baseBoard: BoardSnapshot | null = null;
+  /** takenBoard：pi 已经取走、还没写进上下文的那一批带的快照（D-163 第 1 点）。那批的 dot.message.append 提交后清掉。 */
+  private takenBoard: BoardSnapshot | null = null;
   /** assistant 消息对象 → 它在 dot_messages 里的序号（工具调用的命令编号要用）。 */
   private ordinals = new WeakMap<object, number>();
   /** beforeToolCall 记下的调用位置，execute 按"工具名 + toolCallId"先进先出取。 */
@@ -277,13 +313,24 @@ export class DotRuntime {
     }
   }
 
-  /** 测试用：看内部的 pi Agent 和当前会话。 */
-  inspect(): { agent: PiAgent | null; sessionId: string | null; queuedDeliveryIds: string[] | null; inFlight: string[] } {
+  /** 测试用：看内部的 pi Agent、当前会话和状态板的几份基线。 */
+  inspect(): {
+    agent: PiAgent | null;
+    sessionId: string | null;
+    queuedDeliveryIds: string[] | null;
+    inFlight: string[];
+    queuedBoard: BoardSnapshot | null;
+    takenBoard: BoardSnapshot | null;
+    baseBoard: BoardSnapshot | null;
+  } {
     return {
       agent: this.agent,
       sessionId: this.session?.id ?? null,
       queuedDeliveryIds: this.queued?.deliveryIds ?? null,
       inFlight: [...this.inFlight],
+      queuedBoard: this.queued?.board ?? null,
+      takenBoard: this.takenBoard,
+      baseBoard: this.baseBoard,
     };
   }
 
@@ -296,8 +343,9 @@ export class DotRuntime {
     const session = this.session;
     if (!agent || !session || !this.model || this.stopped || this.runAbort || this.isBlocked()) return;
     if (this.queued && !agent.peekQueuedMessages().includes(this.queued.message)) {
-      // pi 已经取走，正要写进上下文：这些投递在途，不再拼进新的一批。
+      // pi 已经取走，正要写进上下文：这些投递在途，不再拼进新的一批；它带的快照成了在途的基线（takenBoard）。
       for (const id of this.queued.deliveryIds) this.inFlight.add(id);
+      if (this.queued.board) this.takenBoard = this.queued.board;
       this.queued = null;
     }
     const rows = selectBatch(this.undelivered(), this.inFlight);
@@ -313,12 +361,37 @@ export class DotRuntime {
       this.kick();
       return;
     }
-    const message = buildBatchMessage(session.nonce, this.deps.clock.nowMs(), rows, this.model);
+    // 队列里那一批要换掉（D-163 第 3 点清空插话队列）：它带的快照模型不会看到，跟着丢掉，基线退回 takenBoard ?? 落库的基线。
     if (this.queued) agent.clearSteeringQueue();
+    this.queued = null;
+    const nowMs = this.deps.clock.nowMs();
+    const { extras, board } = this.boardExtra(nowMs);
+    const message = buildBatchMessage(session.nonce, nowMs, rows, this.model, extras);
     agent.steer(message);
-    this.carried.set(message, deliveryIds);
-    this.queued = { message, deliveryIds };
+    const carried: Carried = { deliveryIds, board };
+    this.carried.set(message, carried);
+    this.queued = { message, ...carried };
     this.kick();
+  }
+
+  /**
+   * 这一批末尾要附的状态更新（m2-spec 3.3）：当前快照和基线比，有变化才附，返回这一批带的快照；没有变化不附，快照为 null。
+   * 基线是 m2-spec 的 `queuedBoard ?? takenBoard ?? 读出的基线`。拼新的一批之前，队列里那一批总是先被清掉（deliver），
+   * queuedBoard 已经丢掉，所以这里只剩 takenBoard ?? baseBoard。
+   */
+  private boardExtra(nowMs: number): { extras: BoardExtra[]; board: BoardSnapshot | null } {
+    const dot = this.dot();
+    if (!dot) return { extras: [], board: null };
+    const prev = this.takenBoard ?? this.baseBoard;
+    try {
+      const next = buildBoard(this.deps.store, dot, localTimeWithOffset(nowMs), { prev });
+      const extra = diffBoard(prev, next.snapshot, next.full);
+      return extra ? { extras: [extra], board: next.snapshot } : { extras: [], board: null };
+    } catch (err) {
+      // 投递照常送；基线不动，下一批再比，变化不会丢。
+      this.log.error(`Dot ${this.dotId} 生成状态更新出错，这一批不附`, err);
+      return { extras: [], board: null };
+    }
   }
 
   // ================= 对齐、重建、拆掉 =================
@@ -428,12 +501,17 @@ export class DotRuntime {
     this.ordinals = new WeakMap();
     this.carried = new WeakMap();
     const restored: AgentMessage[] = [];
+    // 读基线（m2-spec 3.3）：最后一条带快照、没有被排除的消息；没有的话取系统提示词里那份。重启后照这个接着比。
+    let saved: BoardSnapshot | null = session.board ?? null;
     for (const row of rows) {
       if (row.excluded) continue;
       const m = row.message as AgentMessage;
       if (m.role === "assistant") this.ordinals.set(m, row.ordinal);
+      if (row.board) saved = row.board;
       restored.push(m);
     }
+    this.baseBoard = saved;
+    this.takenBoard = null;
     agent.state.messages = [...agent.state.messages, ...restored];
 
     this.agent = agent;
@@ -494,6 +572,9 @@ export class DotRuntime {
     if (agent) await agent.waitForIdle();
     while (this.pumping) await this.pumping;
     await this.settleSubmits();
+    // 基线下次 build() 从数据库重新读。
+    this.baseBoard = null;
+    this.takenBoard = null;
     if (this.turn && this.session) {
       const info = this.runAbort;
       await this.endTurn(info?.kind === "context_overflow" ? "context_overflow" : "aborted", info?.message ?? abortText);
@@ -519,19 +600,29 @@ export class DotRuntime {
     // 先停下：abort，等在途的命令都提交完成（3.8 第 3 步）。
     await this.teardown();
     const fresh = this.dot() ?? dot;
+    // 按身份生成系统提示词和工具集（m2-spec 3.4、3.6）。M1 留下的 Dot 没有 role，按专业 Dot。
+    const role: DotRole = fresh.role ?? "specialist";
     const nowMs = this.deps.clock.nowMs();
     const nonce = nonceFromBytes(this.deps.randomBytes(8));
-    const projects = fresh.projectIds.flatMap((id) => {
-      const p = store.get("projects", id);
-      return p ? [p] : [];
-    });
-    const currentState = oldSessionId === null ? null : buildCurrentState(store, fresh, localTimeWithOffset(nowMs));
-    const systemPrompt = buildSystemPrompt({ dot: fresh, projects, settings: store.settings(), nonce, currentState });
-    // 第 0 步：工具集照旧是 M1 那一份（toolsetVersion 1），按身份生成和状态板（m2-spec 3.3、3.6）由 E 块做。
-    const tools = dotToolJsonSchemasV1().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    const projects =
+      role === "chief"
+        ? store.find("projects", {}, { orderBy: "createdAt" })
+        : fresh.projectIds.flatMap((id) => {
+            const p = store.get("projects", id);
+            return p ? [p] : [];
+          });
+    const otherDots = store.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== this.dotId);
+    // 完整状态板放在系统提示词的最后一节，快照存进新会话，是这个会话的第一份基线（m2-spec 3.3）。第一个会话也放。
+    const board = buildBoard(store, fresh, localTimeWithOffset(nowMs));
+    const systemPrompt = buildSystemPrompt({ dot: fresh, projects, otherDots, settings: store.settings(), nonce, board: board.full });
+    const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
     const out = await this.submit(ids.dotRotate(oldSessionId ?? `init:${this.dotId}`), "runtime", {
       type: "dot.session.rotated",
-      payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, systemPrompt, tools, board: null, toolsetVersion: 1 } },
+      payload: {
+        dotId: this.dotId,
+        oldSessionId,
+        newSession: { nonce, systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION },
+      },
     });
     if (out.status === "rejected") {
       if (this.dot()?.currentSessionId !== oldSessionId) return true;
@@ -681,22 +772,31 @@ export class DotRuntime {
     const session = this.session;
     if (!session) return;
     const ordinal = this.nextOrdinal++;
-    const deliveryIds = this.carried.get(message) ?? [];
+    const carried = this.carried.get(message);
+    const deliveryIds = carried?.deliveryIds ?? [];
+    const board = carried?.board ?? null;
     if (this.queued?.message === message) this.queued = null;
     for (const id of deliveryIds) this.inFlight.add(id);
+    // 落库之前，这一批带的快照就是在途的基线（takenBoard）：这期间拼的新一批相对于它比。
+    if (board) this.takenBoard = board;
     // 一批投递送进上下文：每批的计数清零（D-157）。
     if (deliveryIds.length > 0) this.resetBatch();
     if (message.role === "assistant") {
       this.ordinals.set(message, ordinal);
       this.accumulate(message);
     }
+    // 快照随这条消息落库，和标记送达在同一个事务里（m2-spec 3.3，D-163 第 2 点）；没附状态更新的不带。
     const out = await this.submit(ids.dotMessageAppend(session.id, ordinal), "runtime", {
       type: "dot.message.append",
-      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds },
+      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds, ...(board ? { board } : {}) },
     });
     if (out.status === "accepted") {
       for (const id of deliveryIds) this.inFlight.delete(id);
       this.brokenCount = 0;
+      if (board && gen === this.gen) {
+        this.baseBoard = board;
+        if (this.takenBoard === board) this.takenBoard = null;
+      }
     } else this.broken(gen, `消息 ${ordinal} 落库被拒绝：${out.message}`);
   }
 
@@ -896,13 +996,20 @@ export class DotRuntime {
     return message;
   }
 
-  /** 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的。 */
+  /**
+   * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
+   * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
+   */
   private costToday(): number {
     const today = localDate(this.deps.clock.nowMs());
     let sum = this.turn?.cost ?? 0;
     for (const t of this.deps.store.find("dotTurns", { dotId: this.dotId })) {
       if (t.id === this.turn?.id || t.costUsd === null) continue;
       if (localDate(Date.parse(t.startedAt)) === today) sum += t.costUsd;
+    }
+    for (const t of this.deps.store.find("infoTasks", { dotId: this.dotId })) {
+      if (t.startedAt === null) continue;
+      if (localDate(Date.parse(t.startedAt)) === today) sum += t.usage.costUsd;
     }
     return sum;
   }
@@ -964,9 +1071,11 @@ export class DotRuntime {
     return this.runRead(role, name, params, dot, session);
   }
 
+  /** 查询工具：按 READ_TOOL_FNS 转调 read-tools.ts，两种身份都走这里（m2-spec 3.1、3.2）。 */
   private async runRead(role: DotRole, name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
-    // 总 Dot 的查询工具（m2-spec 3.1、3.2）由 E 块加。
-    if (role !== "specialist") throw new Error(`没有工具 ${name}`);
+    const fnName = Object.hasOwn(READ_TOOL_FNS, name) ? READ_TOOL_FNS[name]! : null;
+    const fn = fnName ? ((readTools as unknown as Record<string, unknown>)[fnName] as ReadToolFn | undefined) : undefined;
+    if (typeof fn !== "function" || !isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     const ctx: ReadToolContext = {
       store: this.deps.store,
       dot,
@@ -977,20 +1086,8 @@ export class DotRuntime {
       docDiff: this.deps.docDiff,
       readTextFile: this.deps.readTextFile,
     };
-    switch (name) {
-      case "capabilities":
-        return capabilities(ctx, parseToolParams(role, name, params));
-      case "agent_list":
-        return agentList(ctx, parseToolParams(role, name, params));
-      case "agent_read":
-        return agentRead(ctx, parseToolParams(role, name, params));
-      case "work_order_read":
-        return workOrderRead(ctx, parseToolParams(role, name, params));
-      case "workspace_read":
-        return workspaceRead(ctx, parseToolParams(role, name, params));
-      default:
-        throw new Error(`没有工具 ${name}`);
-    }
+    // 参数按这个身份的工具表解析；解析出的类型由 read-tools.ts 里对应的函数按 ctx.role 处理。
+    return fn(ctx, parseToolParams(role, name, params) as never);
   }
 
   // ================= 提交命令 =================
