@@ -46,6 +46,7 @@ const PATROL_RUNNING = ["starting", "running", "finishing"] as const;
 /**
  * Agent 这次开始运行的时间：runningSince，从 M1 升级上来还没有的回退到当前一轮的开始时间，再没有就用 updatedAt（m2-spec 5.2）。
  * 和 core/src/patrol.ts 的 runStartOf 是同一个规则，改的时候两边一起改：core 处理 model_patrol 时还要再核对一遍。
+ * @opendots/core 的 index.ts 还没导出 patrol.ts（第 0 步的文件）：导出 runStartOf、patrolIntervalMs 之后，这里和下面的到点判断改成调用它们。
  */
 function runStartMs(view: WatchdogView, a: Agent): number | null {
   if (a.runningSince) return parseMs(a.runningSince);

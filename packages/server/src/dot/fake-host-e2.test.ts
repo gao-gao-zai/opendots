@@ -118,47 +118,83 @@ describe("总 Dot 下发的任务单", () => {
     ok(tool(s1, "agent_spawn", { title: "t", brief: "b", workspaceId: "ws_1", preset: "read_only", workOrderId: id }));
   });
 
-  test("拒绝：只能在接受之前，要写理由", () => {
+  test("拒绝：要写理由；接受之后照样能拒绝（origin=dot）；你交代的单不能拒绝；rejectReason 只在拒绝时写", () => {
     const id = create();
     rejected(tool(s1, "work_order_update", { workOrderId: id, status: "rejected" }), "bad_request", /rejectReason/);
+    rejected(host.runAsDot(s1, "work_order.update", { dotId: s1, workOrderId: id, status: "rejected", rejectReason: "  " }), "bad_request", /写明理由/);
     ok(tool(s1, "work_order_update", { workOrderId: id, status: "rejected", rejectReason: "不归我管" }));
     expect(host.state.get("workOrders", id)).toMatchObject({ status: "rejected", rejectReason: "不归我管" });
     expect(host.state.get("workOrders", id)!.closedAt).not.toBeNull();
+    // 照 core 的状态机：working、input_required 的单（origin=dot）也能转 rejected。
     const id2 = create();
     ok(tool(s1, "work_order_update", { workOrderId: id2, status: "working" }));
-    rejected(tool(s1, "work_order_update", { workOrderId: id2, status: "rejected", rejectReason: "r" }), "invalid_state", /还没接受的任务单能拒绝/);
+    rejected(host.runAsDot(s1, "work_order.update", { dotId: s1, workOrderId: id2, progress: "p", rejectReason: "r" }), "bad_request", /只在拒绝任务单/);
+    ok(tool(s1, "work_order_update", { workOrderId: id2, status: "rejected", rejectReason: "做不了" }));
+    expect(host.state.get("workOrders", id2)).toMatchObject({ status: "rejected" });
+    addWorkOrder(host, { id: "wo_user", dotId: s1 });
+    rejected(tool(s1, "work_order_update", { workOrderId: "wo_user", status: "rejected", rejectReason: "r" }), "bad_request", /用户交代的任务单不能拒绝/);
+    // 工具把空串的 rejectReason 当没写：只更新进度的调用不会因为它被拒。
+    ok(tool(s1, "work_order_update", { workOrderId: "wo_user", progress: "一半", rejectReason: "" }));
   });
 
-  test("更新的新字段：受阻原因可以清掉，待决策问题和引用以最近一次为准，转交的报告累计", () => {
+  test("submitted 时只能接受或拒绝：只改进度也要先接受；结束后不能再改", () => {
+    const id = create();
+    rejected(tool(s1, "work_order_update", { workOrderId: id, progress: "看了一下" }), "invalid_state", /先用 work_order_update 接受任务单/);
+    rejected(tool(s1, "work_order_update", { workOrderId: id, status: "input_required", inputRequired: "要什么？" }), "invalid_state", /先用 work_order_update 接受/);
+    ok(tool(s1, "work_order_update", { workOrderId: id, status: "working" }));
+    ok(tool(s1, "work_order_update", { workOrderId: id, status: "failed", result: "做不成" }));
+    rejected(tool(s1, "work_order_update", { workOrderId: id, status: "working" }), "invalid_state", /已经结束/);
+  });
+
+  test("更新的新字段：受阻原因可以清掉（null 或空串），待决策问题和引用以最近一次为准，转交的报告累计", () => {
     const id = create();
     ok(tool(s1, "work_order_update", { workOrderId: id, status: "working" }));
     addAgent(host, { id: "ag_1", dotId: s1, workOrderId: id });
     addAgent(host, { id: "ag_2", dotId: s2 });
     addTurn(host, { id: "tu_1", agentId: "ag_1", ordinal: 1, report: { status: "done", summary: "s", changes: "", openIssues: "", decisionsNeeded: "" } });
     addTurn(host, { id: "tu_2", agentId: "ag_1", ordinal: 2 });
-    ok(tool(s1, "work_order_update", { workOrderId: id, blockedReason: "等账号", decisionsNeeded: ["A 还是 B？"], refs: { branches: ["feat/x"] }, forwardReports: [{ agentId: "ag_1" }] }));
+    ok(tool(s1, "work_order_update", { workOrderId: id, decisionsNeeded: ["A 还是 B？"], refs: { branches: ["feat/x"] } }));
+    ok(tool(s1, "work_order_update", { workOrderId: id, blockedReason: "等账号", forwardReports: [{ agentId: "ag_1" }] }));
     expect(host.state.get("workOrders", id)).toMatchObject({
       blockedReason: "等账号",
       decisionsNeeded: ["A 还是 B？"],
       refs: { branches: ["feat/x"], commits: [], paths: [], agentIds: [] },
       forwardedReports: [{ agentId: "ag_1", turnId: "tu_1" }],
     });
-    ok(tool(s1, "work_order_update", { workOrderId: id, blockedReason: null, forwardReports: [{ agentId: "ag_1", turnId: "tu_2" }, { agentId: "ag_1", turnId: "tu_1" }] }));
+    // 受阻又待拍板（D-102）：要转 input_required。只看这次写的 decisionsNeeded。
+    rejected(tool(s1, "work_order_update", { workOrderId: id, decisionsNeeded: ["C？"] }), "bad_request", /D-102/);
+    rejected(tool(s1, "work_order_update", { workOrderId: id, refs: { agentIds: ["ag_2"] } }), "bad_request", /不是这张任务单上的 Agent/);
+    // 转交报告只能在受阻、要求补充信息、交回结果时附；清掉受阻的那次不行。
+    rejected(tool(s1, "work_order_update", { workOrderId: id, blockedReason: "", forwardReports: [{ agentId: "ag_1" }] }), "bad_request", /forwardReports 只能/);
+    ok(tool(s1, "work_order_update", { workOrderId: id, blockedReason: "" }));
+    expect(host.state.get("workOrders", id)!.blockedReason).toBeNull();
+    // 受阻时写 blockedReason 不能转别的状态。
+    rejected(tool(s1, "work_order_update", { workOrderId: id, status: "input_required", inputRequired: "x", blockedReason: "等" }), "bad_request", /blockedReason 只用于/);
+    rejected(tool(s1, "work_order_update", { workOrderId: id, status: "input_required", inputRequired: "x", forwardReports: [{ agentId: "ag_2" }] }), "forbidden", /不归你管/);
+    ok(
+      tool(s1, "work_order_update", {
+        workOrderId: id,
+        status: "input_required",
+        inputRequired: "选哪个？",
+        decisionsNeeded: ["A 还是 B？"],
+        forwardReports: [{ agentId: "ag_1", turnId: "tu_2" }, { agentId: "ag_1", turnId: "tu_1" }],
+      }),
+    );
     expect(host.state.get("workOrders", id)).toMatchObject({
-      blockedReason: null,
-      decisionsNeeded: ["A 还是 B？"],
+      status: "input_required",
       forwardedReports: [
         { agentId: "ag_1", turnId: "tu_1" },
         { agentId: "ag_1", turnId: "tu_2" },
       ],
     });
-    rejected(tool(s1, "work_order_update", { workOrderId: id, forwardReports: [{ agentId: "ag_2" }] }), "forbidden", /不归你管/);
+    // 拿到回答转回 working：没重写的待拍板问题清掉，inputRequired 清掉。
+    ok(tool(s1, "work_order_update", { workOrderId: id, status: "working" }));
+    expect(host.state.get("workOrders", id)).toMatchObject({ status: "working", decisionsNeeded: [], inputRequired: null });
     rejected(tool(s1, "work_order_update", { workOrderId: id, status: "completed" }), "bad_request", /result/);
     ok(tool(s1, "work_order_update", { workOrderId: id, status: "completed", result: "好了" }));
     expect(host.state.get("workOrders", id)!.closedAt).not.toBeNull();
     rejected(tool(s1, "work_order_update", { workOrderId: id, progress: "p" }), "invalid_state", /已经结束/);
   });
-
   test("取消：总 Dot 只能以自己的身份取消自己下发的；你随时可以取消", () => {
     const id = create();
     addWorkOrder(host, { id: "wo_user", dotId: s1 });
@@ -169,5 +205,64 @@ describe("总 Dot 下发的任务单", () => {
     expect(host.state.get("workOrders", id)).toMatchObject({ status: "canceled", canceledBy: "dot" });
     ok(host.run("work_order.cancel", { workOrderId: "wo_user", reason: "" }));
     expect(host.state.get("workOrders", "wo_user")).toMatchObject({ status: "canceled", canceledBy: "user" });
+  });
+});
+
+describe("总 Dot、名册通知、旧会话（跟上 A 块的规则）", () => {
+  const model = { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null };
+  const heldNotices = (dotId: string) => host.state.find("deliveries", { dotId, kind: "platform_notice" }).filter((x) => x.status === "held");
+
+  test("总 Dot 每个用户最多一个、不绑项目、权限上限固定只读", () => {
+    rejected(host.run("dot.create", { name: "第二个总 Dot", charter: "", model, role: "chief" }), "conflict", /已经有总 Dot 了/);
+    expect(host.dot(chief).permissionCeiling).toBe("read_only");
+    rejected(host.run("dot.update", { dotId: chief, projectIds: ["prj_1"] }), "bad_request", /总 Dot 不绑项目/);
+    rejected(host.run("dot.update", { dotId: chief, permissionCeiling: "workspace_write" }), "bad_request", /权限上限固定是只读/);
+    // 原样写回照样放行。
+    ok(host.run("dot.update", { dotId: chief, projectIds: [], permissionCeiling: "read_only" }));
+    rejected(host.run("dot.update", { dotId: s1, role: "chief" }), "bad_request", /身份建好后不能改/);
+
+    const other = new FakeHost();
+    rejected(other.run("dot.create", { name: "c", charter: "", model, projectIds: ["prj_1"], role: "chief" }), "bad_request", /总 Dot 不绑项目/);
+    const c = ok(other.run("dot.create", { name: "c", charter: "", model, permissionCeiling: "full_access", role: "chief" })) as { dotId: string };
+    expect(other.dot(c.dotId).permissionCeiling).toBe("read_only");
+  });
+
+  test("新建、修改 Dot 时给其他 Dot 投 held 的名册通知（attrs 带 dot）；没变的不投", () => {
+    // beforeEach 里先建总 Dot，再建前端、后端：总 Dot 收到两条，前端收到后端那条，后端一条也没有。
+    expect(heldNotices(chief).map((x) => x.attrs)).toEqual([{ dot: s1 }, { dot: s2 }]);
+    expect(heldNotices(s1).map((x) => x.attrs)).toEqual([{ dot: s2 }]);
+    expect(heldNotices(s2)).toEqual([]);
+    expect(heldNotices(chief)[0]!.text).toContain(`名册有变化：用户新建了专业 Dot「前端 Dot」（${s1}）`);
+    expect(heldNotices(chief)[0]!.source).toBe("platform");
+
+    ok(host.run("dot.update", { dotId: s1, name: "前端 Dot", charter: "" }));
+    expect(heldNotices(s2)).toEqual([]);
+    ok(host.run("dot.update", { dotId: s1, model }));
+    expect(heldNotices(s2)).toEqual([]);
+    ok(host.run("dot.update", { dotId: s1, name: "网页 Dot", charter: "负责网页\n细节" }));
+    const n = heldNotices(s2);
+    expect(n).toHaveLength(1);
+    expect(n[0]!.text).toContain("名字从「前端 Dot」改成「网页 Dot」");
+    expect(n[0]!.text).toContain("职责改了，第一行：负责网页");
+    expect(heldNotices(chief)).toHaveLength(3);
+    // 绑定的项目只看集合，换个顺序不算变化。
+    ok(host.run("dot.update", { dotId: s2, projectIds: ["prj_a", "prj_b"] }));
+    expect(heldNotices(s1).at(-1)!.text).toContain("绑定的项目改成：prj_a、prj_b");
+    const before = heldNotices(s1).length;
+    ok(host.run("dot.update", { dotId: s2, projectIds: ["prj_b", "prj_a"] }));
+    expect(heldNotices(s1)).toHaveLength(before);
+  });
+
+  test("收件方还在旧会话：不能下单、不能发消息；还没有会话的放行；收件方暂停时结果带 note", () => {
+    const legacy = addDot(host, { name: "旧会话 Dot", toolsetVersion: 1 });
+    rejected(tool(chief, "work_order_create", { toDotId: legacy, title: "t", description: "d", acceptanceCriteria: "a" }), "invalid_state", /还在旧会话/);
+    rejected(tool(chief, "dot_send", { toDotId: legacy, kind: "notice", title: "t", body: "b" }), "invalid_state", /还在旧会话/);
+    const fresh = addDot(host, { name: "没会话", toolsetVersion: null });
+    ok(tool(chief, "work_order_create", { toDotId: fresh, title: "t", description: "d", acceptanceCriteria: "a" }));
+    rejected(tool(s1, "dot_send", { toDotId: s1, kind: "notice", title: "t", body: "b" }), "bad_request", /不能发给自己/);
+    rejected(tool(chief, "dot_send", { toDotId: s1, kind: "help", title: "t", body: "b", forwardReports: [{ agentId: "ag_1" }] }), "forbidden", /只有专业 Dot 能转交/);
+    host.mutate((d) => d.update("dots", s2, { status: "paused", pauseReason: "user" }));
+    expect(ok(tool(s1, "dot_send", { toDotId: s2, kind: "notice", title: "t", body: "b" }))).toMatchObject({ note: `「后端 Dot」（${s2}）现在暂停了，它恢复后才会看到` });
+    expect(ok(tool(s2, "dot_send", { toDotId: s1, kind: "notice", title: "t", body: "b" }))).not.toHaveProperty("note");
   });
 });

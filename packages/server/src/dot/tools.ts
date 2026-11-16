@@ -14,6 +14,7 @@ import {
 } from "@opendots/contracts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { z } from "zod";
+import { scanSecrets } from "../info/local/scan.ts";
 
 /** 提交命令的工具。两种身份的都在这里：会话的工具集里只有这个身份的，execTool 之前已经按身份查过表（m2-spec 3.1）。 */
 export const MUTATING_TOOLS = [
@@ -86,14 +87,63 @@ const PARAM_HINTS: Readonly<Record<string, string>> = {
   "chief:work_order_read": "work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list",
 };
 
-/** 工具的引用参数（每项可选）补成命令要的完整结构（WorkOrderRefs 每项都有默认空数组）。 */
-function refsOf(r: { branches?: string[]; commits?: string[]; paths?: string[]; agentIds?: string[] } | undefined): WorkOrderRefs {
-  return { branches: r?.branches ?? [], commits: r?.commits ?? [], paths: r?.paths ?? [], agentIds: r?.agentIds ?? [] };
+// ---------- 空串等于没写（work_order_update 的工具说明） ----------
+// 模型常把可选参数写成空串：里程碑 2 的新参数和 work_order_update 的文字参数，空串（只有空白的也算）一律当没写，
+// 免得"rejectReason 只在拒绝时写""交回结果时请带上 result"这类拒绝。blockedReason 例外：写空串照样传下去，
+// 决策函数把它和 null 一样当作清掉受阻（core 的 work_order.update）。
+
+function isBlank(s: string | undefined | null): boolean {
+  return s === undefined || s === null || s.trim() === "";
 }
 
-/** 转交的报告：turnId 没写就不带，由决策函数取最近一份有汇报的轮次（m2-spec 3.2）。 */
+/** 可选的文字参数：空串当没写，返回 undefined。 */
+function optText(s: string | undefined): string | undefined {
+  return isBlank(s) ? undefined : s;
+}
+
+/** 可选的编号、去重键之类：空串当没写，返回 null。 */
+function optId(s: string | undefined): string | null {
+  return isBlank(s) ? null : s!;
+}
+
+/** 文字列表去掉空串。 */
+function nonBlank(list: readonly string[] | undefined): string[] {
+  return (list ?? []).filter((s) => !isBlank(s));
+}
+
+/**
+ * 待决策问题：去掉空串。写了、但全是空串的当没写（undefined）；写的就是空数组的照样是空数组（清掉上次的问题）。
+ */
+function decisionsOf(list: readonly string[] | undefined): string[] | undefined {
+  if (list === undefined) return undefined;
+  const out = nonBlank(list);
+  return out.length === 0 && list.length > 0 ? undefined : out;
+}
+
+/** 工具的引用参数（每项可选）补成命令要的完整结构（WorkOrderRefs 每项都有默认空数组）。空串去掉。 */
+function refsOf(r: { branches?: string[]; commits?: string[]; paths?: string[]; agentIds?: string[] } | undefined): WorkOrderRefs {
+  return { branches: nonBlank(r?.branches), commits: nonBlank(r?.commits), paths: nonBlank(r?.paths), agentIds: nonBlank(r?.agentIds) };
+}
+
+/** 转交的报告：turnId 没写（或写了空串）就不带，由决策函数取最近一份有汇报的轮次（m2-spec 3.2）。 */
 function forwardsOf(list: { agentId: string; turnId?: string | undefined }[] | undefined): ForwardReportInput[] {
-  return (list ?? []).map((f) => (f.turnId !== undefined ? { agentId: f.agentId, turnId: f.turnId } : { agentId: f.agentId }));
+  return (list ?? []).map((f) => (!isBlank(f.turnId) ? { agentId: f.agentId, turnId: f.turnId! } : { agentId: f.agentId }));
+}
+
+// ---------- 联网问题的清理（m2-spec 4.2） ----------
+
+/**
+ * web 模式的问题会作为搜索词发出去：提交 info.start 之前先换掉已知的密钥值（vault.redactText，由调用方给），
+ * 再按内容扫描常见的密钥格式（info 块的 scanSecrets）。命令本身会进事件和回执，所以必须在提交前做（4.2）。
+ * core 拿不到密钥值，做不了这一步。
+ */
+export function cleanWebQuestion(question: string, redactText?: (text: string) => string): string {
+  return scanSecrets(redactText ? redactText(question) : question);
+}
+
+export interface ToolCommandOptions {
+  /** 已知密钥值换成占位符（vault.redactText）。没给时只做内容扫描。 */
+  redactText?: (text: string) => string;
 }
 
 /**
@@ -101,7 +151,7 @@ function forwardsOf(list: { agentId: string; turnId?: string | undefined }[] | u
  * 载荷里的 dotId 必须和它一致（callerDot）。同名工具在两种身份下参数一样的（ask_user、dot_send、info_search）
  * 是同一份定义，按哪张表解析都一样；只在一种身份下有的，按那张表解析。
  */
-export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): CommandBody {
+export function toolCommand(name: MutatingTool, dotId: string, raw: unknown, opts: ToolCommandOptions = {}): CommandBody {
   switch (name) {
     case "agent_spawn": {
       const p = parseToolParams("specialist", name, raw);
@@ -168,20 +218,26 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
     }
     case "work_order_update": {
       const p = parseToolParams("specialist", name, raw);
+      // 文字参数写空串等于没写（工具说明）：progress、inputRequired、result、rejectReason 空串都不带。
+      const progress = optText(p.progress);
+      const inputRequired = optText(p.inputRequired);
+      const result = optText(p.result);
+      const rejectReason = optText(p.rejectReason);
+      const decisionsNeeded = decisionsOf(p.decisionsNeeded);
       return {
         type: "work_order.update",
         payload: {
           dotId,
           workOrderId: p.workOrderId,
           ...(p.status !== undefined ? { status: p.status } : {}),
-          ...(p.progress !== undefined ? { progress: p.progress } : {}),
-          ...(p.inputRequired !== undefined ? { inputRequired: p.inputRequired } : {}),
-          ...(p.result !== undefined ? { result: p.result } : {}),
+          ...(progress !== undefined ? { progress } : {}),
+          ...(inputRequired !== undefined ? { inputRequired } : {}),
+          ...(result !== undefined ? { result } : {}),
           // 里程碑 2 的新参数（m2-spec 3.2）：没写的不带，旧会话按旧结构调用，命令和 M1 一样。
-          ...(p.rejectReason !== undefined ? { rejectReason: p.rejectReason } : {}),
-          // blockedReason 写 null 是清掉，照样传下去。
+          ...(rejectReason !== undefined ? { rejectReason } : {}),
+          // blockedReason 写 null 或空串是清掉，照样传下去（决策函数把空串当 null）。
           ...(p.blockedReason !== undefined ? { blockedReason: p.blockedReason } : {}),
-          ...(p.decisionsNeeded !== undefined ? { decisionsNeeded: p.decisionsNeeded } : {}),
+          ...(decisionsNeeded !== undefined ? { decisionsNeeded } : {}),
           ...(p.refs !== undefined ? { refs: refsOf(p.refs) } : {}),
           ...(p.forwardReports !== undefined ? { forwardReports: forwardsOf(p.forwardReports) } : {}),
         },
@@ -229,11 +285,11 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
           kind: p.kind,
           title: p.title,
           body: p.body,
-          workOrderId: p.workOrderId ?? null,
-          decisionsNeeded: p.decisionsNeeded ?? [],
+          workOrderId: optId(p.workOrderId),
+          decisionsNeeded: nonBlank(p.decisionsNeeded),
           refs: refsOf(p.refs),
           forwardReports: forwardsOf(p.forwardReports),
-          replyToMailId: p.replyToMailId ?? null,
+          replyToMailId: optId(p.replyToMailId),
         },
       };
     }
@@ -244,11 +300,12 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
         payload: {
           dotId,
           mode: p.mode,
-          question: p.question,
-          workspaceIds: p.workspaceIds ?? [],
-          paths: p.paths ?? [],
-          workOrderId: p.workOrderId ?? null,
-          dedupeKey: p.dedupeKey ?? null,
+          // web 模式的问题会发到外面：提交前换掉密钥（4.2）。local 模式的问题不出本机，原样交。
+          question: p.mode === "web" ? cleanWebQuestion(p.question, opts.redactText) : p.question,
+          workspaceIds: nonBlank(p.workspaceIds),
+          paths: nonBlank(p.paths),
+          workOrderId: optId(p.workOrderId),
+          dedupeKey: optId(p.dedupeKey),
         },
       };
     }
@@ -262,11 +319,11 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
           title: p.title,
           description: p.description,
           acceptanceCriteria: p.acceptanceCriteria,
-          decisionsNeeded: p.decisionsNeeded ?? [],
+          decisionsNeeded: nonBlank(p.decisionsNeeded),
           refs: refsOf(p.refs),
-          deadline: p.deadline ?? null,
-          dedupeKey: p.dedupeKey ?? null,
-          basedOnWorkOrderId: p.basedOnWorkOrderId ?? null,
+          deadline: optId(p.deadline),
+          dedupeKey: optId(p.dedupeKey),
+          basedOnWorkOrderId: optId(p.basedOnWorkOrderId),
         },
       };
     }
@@ -279,7 +336,7 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown): Co
       const p = parseToolParams("chief", name, raw);
       return {
         type: "dot.propose",
-        payload: { dotId, name: p.name, charter: p.charter, projectIds: p.projectIds ?? [], reason: p.reason },
+        payload: { dotId, name: p.name, charter: p.charter, projectIds: nonBlank(p.projectIds), reason: p.reason },
       };
     }
   }

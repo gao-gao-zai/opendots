@@ -40,8 +40,10 @@ import {
   type ModelRef,
 } from "@opendots/contracts";
 import { buildBoard, diffBoard, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { readInfoResultText } from "../info/files.ts";
 import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
+import { infoCostOf } from "./info-shared.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { runReadTool } from "./read-tools.ts";
 import type { ReadToolContext } from "./read-tools.ts";
@@ -53,7 +55,6 @@ import {
   formatCommandResult,
   isDotTool,
   isMutatingTool,
-  parseToolParams,
   toolCommand,
 } from "./tools.ts";
 
@@ -193,6 +194,8 @@ export class DotRuntime {
   private batch = { toolCalls: 0, modelRequests: 0 };
   private pendingRunaway: Exclude<DotPauseReason, "user"> | null = null;
   private runAbort: RunAbort | null = null;
+  /** noteInfoCost 提交的日花费暂停还没提交完：同一段时间里多次用量更新只提交一次。 */
+  private costPausing = false;
   private retryAttempt = 0;
   private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
   private readonly pendingSubmits = new Set<Promise<unknown>>();
@@ -233,6 +236,33 @@ export class DotRuntime {
   /** 这个 Dot 的 Agent 或任务单有了新事件（D-140）。 */
   noteChange(): void {
     this.changeSeq++;
+  }
+
+  /**
+   * 它发起的信息搜集用量变了（m2-spec 3.7）：Dot 空闲时，在跑的信息搜集让今天的花费到了上限，当场暂停，
+   * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查。
+   * 在事件发布的回调里调用，提交放到微任务里，不在别的命令的处理中途嵌套提交。
+   */
+  noteInfoCost(): void {
+    if (this.stopped || this.suspended || this.pumping || this.costPausing) return;
+    const daily = this.deps.store.settings().runaway.dailyCostUsd;
+    if (daily === null) return;
+    const dot = this.dot();
+    if (!dot || dot.status !== "idle" || dot.rotating) return;
+    if (this.costToday() < daily) return;
+    this.costPausing = true;
+    queueMicrotask(() => {
+      void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
+        type: "dot.pause",
+        payload: { dotId: this.dotId, reason: "daily_cost", dotTurnId: null },
+      })
+        .then((out) => {
+          if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
+        })
+        .finally(() => {
+          this.costPausing = false;
+        });
+    });
   }
 
   async stop(): Promise<void> {
@@ -989,10 +1019,7 @@ export class DotRuntime {
       if (t.id === this.turn?.id || t.costUsd === null) continue;
       if (localDate(Date.parse(t.startedAt)) === today) sum += t.costUsd;
     }
-    for (const t of this.deps.store.find("infoTasks", { dotId: this.dotId })) {
-      if (t.startedAt === null) continue;
-      if (localDate(Date.parse(t.startedAt)) === today) sum += t.usage.costUsd;
-    }
+    sum += infoCostOf(this.deps.store, this.dotId, (at) => localDate(Date.parse(at)) === today);
     return sum;
   }
 
@@ -1036,7 +1063,7 @@ export class DotRuntime {
     if (!isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     if (isMutatingTool(name)) {
       if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
-      const body = toolCommand(name, this.dotId, params);
+      const body = toolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
       // 命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。同一编号再提交命中回执。
       const out = await this.submit(ids.dotToolCommand(session.id, pos.ordinal, pos.index), "dot", body);
       if (out.status === "rejected") throw new Error(out.message);
@@ -1065,6 +1092,8 @@ export class DotRuntime {
       docDiff: this.deps.docDiff,
       readTextFile: this.deps.readTextFile,
     };
+    const dataDir = this.deps.dataDir;
+    if (dataDir !== undefined) ctx.readInfoResult = (infoTaskId) => readInfoResultText(dataDir, infoTaskId);
     return runReadTool(ctx, name, params);
   }
 

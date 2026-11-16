@@ -16,7 +16,6 @@ import {
   type Dot,
   type DotRole,
   type DotToolParams,
-  type InfoResult,
   type InfoTask,
   type Item,
   type Project,
@@ -25,7 +24,9 @@ import {
 } from "@opendots/contracts";
 import { escapeEnvelope, renderItem, wrapToolContent, type Where } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
+import { pageOf } from "../info/files.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
+import { formatInfoResult } from "./info-shared.ts";
 import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 
 /** 每页最多约 3 万字（3.5）。 */
@@ -51,6 +52,11 @@ export interface ReadToolContext {
   workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
   docDiff(agent: Agent, path: string): Promise<string>;
   readTextFile(path: string): Promise<string>;
+  /**
+   * info_read 用：信息搜集结果的全文（运行器写的 `<dataDir>/info/<id>/result.md`，m2-spec 4.5）。
+   * 没有文件返回 null；没给这个函数（没接数据目录）时只能读截过的 InfoTask.result。
+   */
+  readInfoResult?(infoTaskId: string): Promise<string | null>;
 }
 
 // ---------- 分页游标：对模型是不透明的字符串 ----------
@@ -878,25 +884,7 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
 
 // ---------- info_read（两种 Dot） ----------
 
-/** 信息搜集结果的全文（m2-spec 4.5）。 */
-function renderInfoResult(r: InfoResult): string {
-  const lines = ["摘要：", r.summary];
-  if (r.findings.length > 0) {
-    lines.push("", "发现：");
-    for (const f of r.findings) lines.push(`- ${f.claim}${f.sourceRefs.length > 0 ? `（来源 ${f.sourceRefs.join("、")}）` : ""}`);
-  }
-  if (r.sources.length > 0) {
-    lines.push("", "来源：");
-    for (const s of r.sources) lines.push(`[${s.n}] ${s.kind} ${s.ref}${s.title ? ` — ${s.title}` : ""}`);
-  }
-  if (r.gaps.length > 0) {
-    lines.push("", "没查到的：");
-    for (const g of r.gaps) lines.push(`- ${g}`);
-  }
-  return lines.join("\n");
-}
-
-function infoHeader(t: InfoTask): string {
+function infoHeader(t: InfoTask, fromFile: boolean): string {
   const u = t.usage;
   const lines = [
     `信息搜集 ${t.id}（${t.mode}，${t.status}${t.workOrderId ? `，任务单 ${t.workOrderId}` : ""}）`,
@@ -904,28 +892,69 @@ function infoHeader(t: InfoTask): string {
     `用量：模型请求 ${u.modelRequests} 次，工具调用 ${u.toolCalls} 次，抓取 ${u.pagesFetched} 页，读入 ${u.charsRead} 字，花费 $${u.costUsd.toFixed(4)}`,
   ];
   if (t.failure) lines.push(`没有正常结束：${t.failure.kind}`);
-  if (!t.result) lines.push("这次没有结果。");
+  if (!t.result && !fromFile) lines.push("这次没有结果。");
   else {
     if (t.status !== "completed") lines.push("下面是部分结果。");
-    if (!t.result.submitted) lines.push("（它没有用 submit_result 交回，下面取的是它最后一条回复）");
+    // formatInfoResult 自己会写这一句；结果文件（info 块 renderInfoResultText 的写法）不写，这里补上。
+    if (fromFile && t.result && !t.result.submitted) lines.push("（它没有用 submit_result 交回，下面取的是它最后一条回复）");
   }
   return lines.join("\n");
 }
 
+interface InfoFullText {
+  text: string | null;
+  /** 全文来自运行器写的结果文件（没截过）。 */
+  fromFile: boolean;
+  /** 平台的说明：文件读不出来、只能给截过的版本。 */
+  note: string | null;
+}
+
+/** 结果全文：先读运行器写的结果文件（没截过的），读不到再用投递时截过的 InfoTask.result。 */
+async function infoFullText(ctx: ReadToolContext, t: InfoTask): Promise<InfoFullText> {
+  const notes: string[] = [];
+  if (ctx.readInfoResult) {
+    try {
+      const file = await ctx.readInfoResult(t.id);
+      // 运行器没有结果时也会写一个空文件：当作没有。
+      if (file !== null && file.trim() !== "") return { text: file, fromFile: true, note: null };
+    } catch (err) {
+      notes.push(`（结果全文的文件读不出来：${oneLine(err instanceof Error ? err.message : String(err), 200)}）`);
+    }
+  }
+  if (!t.result) return { text: null, fromFile: false, note: notes.length > 0 ? notes.join("") : null };
+  if (t.result.truncated) notes.push("（下面是投递时截过的版本，没有找到全文）");
+  return { text: formatInfoResult(t.result), fromFile: false, note: notes.length > 0 ? notes.join("") : null };
+}
+
 /**
  * 分页读信息搜集结果的全文，每页约 3 万字（m2-spec 4.5，第 12 节第 29 题）。只能看自己发起的、已经结束的。
+ * 全文优先读运行器写的结果文件，读不到用 formatInfoResult(task.result)（core 投递用的同一份写法）。
  * 结果是信息搜集 Agent 写的，标 source=agent；失败原因可能是外部返回的文字，标 source=external（3.5"来源标注"）。
+ * 任务的说明和失败原因只放在第 1 页。
  */
-export function infoRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "info_read">): string {
+export async function infoRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "info_read">): Promise<string> {
   const t = ctx.store.get("infoTasks", p.infoTaskId);
   if (!t || t.dotId !== ctx.dot.id) throw new Error(`找不到你的信息搜集任务 ${p.infoTaskId}（只能看你发起的）`);
   if (!INFO_TASK_TERMINAL.includes(t.status)) throw new Error(`信息搜集任务 ${t.id} 还没结束（${t.status}），结束后结果会作为投递送回`);
   const attrs: Record<string, string> = { info: t.id, mode: t.mode };
   if (t.workOrderId) attrs.work_order = t.workOrderId;
-  const segs: Seg[] = [{ text: infoHeader(t) }];
-  if (t.failure?.message) segs.push({ text: clip(t.failure.message, 1000), item: { source: "external", kind: "info_failure", attrs: { info: t.id } } });
-  if (t.result) segs.push({ text: renderInfoResult(t.result), item: { source: "agent", kind: "info_result", attrs } });
-  return withPages(ctx.nonce, segs, p.page);
+  const full = await infoFullText(ctx, t);
+  const page = p.page ?? 1;
+  const pages = full.text === null ? 1 : Math.max(1, Math.ceil(full.text.length / PAGE_CHARS));
+  if (page > pages) throw new Error(`只有 ${pages} 页，没有第 ${page} 页`);
+  const segs: Seg[] = [];
+  if (page === 1) {
+    const header = infoHeader(t, full.fromFile);
+    segs.push({ text: full.note ? `${header}\n${full.note}` : header });
+    if (t.failure?.message) segs.push({ text: clip(t.failure.message, 1000), item: { source: "external", kind: "info_failure", attrs: { info: t.id } } });
+  } else {
+    segs.push({ text: `信息搜集 ${t.id} 的结果（接上一页）` });
+  }
+  if (full.text !== null) segs.push({ text: pageOf(full.text, page, PAGE_CHARS).text, item: { source: "agent", kind: "info_result", attrs } });
+  const out = segs.map((s) => renderSeg(ctx.nonce, s, s.text)).join("\n");
+  if (pages <= 1) return out;
+  const footer = page < pages ? `（第 ${page}/${pages} 页，下一页请带 page=${page + 1}）` : `（第 ${page}/${pages} 页，已经是最后一页）`;
+  return `${out}\n${footer}`;
 }
 
 // ---------- workspace_read ----------

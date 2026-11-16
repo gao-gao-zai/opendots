@@ -31,6 +31,13 @@ export interface DotRuntimeDeps {
   docDiff(agent: Agent, path: string): Promise<string>;
   /** 读汇报全文之类的文本文件（4.7）。 */
   readTextFile(path: string): Promise<string>;
+  /**
+   * 数据目录（m2-spec 4.5）：info_read 从 `<dataDir>/info/<id>/result.md` 读信息搜集结果的全文。
+   * 没给时只能读截过的 InfoTask.result。
+   */
+  dataDir?: string;
+  /** 已知密钥值换成占位符（vault.redactText）：web 模式的信息搜集问题提交前先过它（m2-spec 4.2）。没给时只做内容扫描。 */
+  redactText?: (text: string) => string;
   /** 发请求的函数；默认用 `@earendil-works/pi-ai/compat` 的 streamSimple。测试里传假模型的。 */
   streamSimple?: StreamFn;
   /** 供应商临时错误的退避间隔，默认 2、8、30 秒（3.7）。 */

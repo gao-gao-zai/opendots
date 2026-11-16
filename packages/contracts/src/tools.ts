@@ -242,7 +242,7 @@ export const SpecialistDotTools = {
   },
   work_order_update: {
     description:
-      "更新任务单：汇报进度（progress）、要求补充信息（status=input_required）、转回进行中（working）、交回结果（completed / partially_completed / failed，带 result）。总 Dot 下发的单：从 submitted 改成 working 就是接受；拒绝用 status=rejected 并写 rejectReason。受阻但不需要对方拍板时写 blockedReason，状态保持 working；需要拍板的转 input_required 并写 decisionsNeeded。不能取消任务单。",
+      "更新任务单：汇报进度（progress）、要求补充信息（status=input_required）、转回进行中（working）、交回结果（completed / partially_completed / failed，带 result）。总 Dot 下发的单：从 submitted 改成 working 就是接受；拒绝用 status=rejected 并写 rejectReason。受阻但不需要对方拍板时写 blockedReason，状态保持 working；需要拍板的转 input_required 并写 decisionsNeeded。投给总 Dot 的待决策问题只带这次调用写的 decisionsNeeded：还没定的问题每次都要重新列全。可选的文字参数写空串等于没写（blockedReason 例外：写空串或 null 都是清掉受阻）。不能取消任务单。",
     parameters: V1.work_order_update.parameters.extend({
       status: z
         .enum(["working", "input_required", "completed", "partially_completed", "failed", "rejected"])

@@ -195,6 +195,8 @@ export class DotRuntimeManager {
         // info_read 只看自己发起的（m2-spec 4.5）。
         changed.add(b.payload.dotId);
         chief = true;
+        // 用量变了：发起的 Dot 空闲时日花费到了上限，当场暂停（3.7）。
+        this.runtimes.get(b.payload.dotId)?.noteInfoCost();
         break;
       case "dot_mail.updated":
         chief = true;
