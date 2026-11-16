@@ -160,6 +160,7 @@ export const itemType: Record<ItemType, string> = {
   compaction: "上下文压缩",
   error: "错误",
   notice: "说明",
+  tool_call: "工具调用",
 };
 
 export const itemStatus: Record<ItemStatus, string> = {
@@ -176,6 +177,8 @@ export const requestKind: Record<RequestKind, string> = {
   workspace_request: "工作区申请",
   spawn_approval: "派活批准",
   command_config_approval: "命令批准",
+  dot_proposal: "新建 Dot 的建议",
+  info_approval: "信息搜集批准",
 };
 
 export const requestStatus: Record<RequestStatus, string> = {
@@ -209,6 +212,13 @@ export const notificationKind: Record<NotificationKind, string> = {
   driver_version: "外部智能体版本提示",
   restart_summary: "重启摘要",
   checkpoint_failed: "检查点提交失败",
+  work_order_stalled: "任务单停滞",
+  work_order_overdue: "任务单超时",
+  work_order_unaccepted: "任务单没人接",
+  work_order_closed: "任务单已结束",
+  agent_update: "Agent 有新情况",
+  dot_wake_limited: "Dot 唤醒太频繁",
+  info_mcp_changed: "MCP 工具有变化",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
@@ -235,6 +245,18 @@ export const deliveryKind: Record<DeliveryKind, string> = {
   plan_dependency_ready: "计划依赖已满足",
   watchdog: "看门狗提醒",
   platform_notice: "平台通知",
+  work_order: "新任务单",
+  work_order_update: "任务单更新",
+  work_order_result: "任务单结果",
+  work_order_canceled: "任务单已取消",
+  forwarded_report: "转交的汇报",
+  dot_mail: "Dot 消息",
+  agent_handover: "交接的 Agent",
+  handover_requests: "交接的请求",
+  patrol: "巡检",
+  stall_detected: "停滞提醒",
+  info_result: "信息搜集结果",
+  info_failed: "信息搜集失败",
 };
 
 export const deliverySource: Record<DeliverySource, string> = {
@@ -242,6 +264,7 @@ export const deliverySource: Record<DeliverySource, string> = {
   platform: "平台",
   agent: "Agent",
   external: "外部内容",
+  dot: "Dot",
 };
 
 export const deliveryStatus: Record<DeliveryStatus, string> = {

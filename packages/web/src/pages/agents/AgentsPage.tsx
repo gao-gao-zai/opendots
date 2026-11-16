@@ -46,7 +46,8 @@ export function AgentsPage({ route }: { route: Extract<Route, { page: "agents" }
   const { filter, agentId } = route;
   const agents = useAgents(filter);
   const dots = useDots();
-  const dotName = (id: string) => dots.data?.items.find((d) => d.id === id)?.name ?? "";
+  // 没有 Dot 的 Agent（你直接建的，m2-spec 6.1）显示为空，F 块改成"你直接管"。
+  const dotName = (id: string | null) => (id ? (dots.data?.items.find((d) => d.id === id)?.name ?? "") : "");
   const items = [...(agents.data?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
     <div className="split agents">

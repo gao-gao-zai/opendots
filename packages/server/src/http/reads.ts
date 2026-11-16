@@ -5,7 +5,7 @@ import type { Collection, Entities, Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
-import { badRequest, notFound } from "./errors.ts";
+import { HttpError, badRequest, notFound } from "./errors.ts";
 
 export const DEFAULT_PAGE_LIMIT = 100;
 export const MAX_PAGE_LIMIT = 1000;
@@ -123,6 +123,11 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
 
   // ---- Dot ----
   get("/dots", (c) => c.json(list(store.find("dots", whereFrom<"dots">(c, ["status"])))));
+  // 里程碑 2 的读接口（m2-spec 8.1）先占好位置，G 块实现。/dots/hierarchy 要在 /dots/:id 前面注册。
+  const notYet = (): Response => {
+    throw new HttpError("bad_request", "未实现");
+  };
+  get("/dots/hierarchy", notYet);
   get("/dots/:id", (c) => c.json(mustGet("dots", param(c, "id"))));
   get("/dots/:id/sessions", (c) => {
     const dotId = mustGet("dots", param(c, "id")).id;
@@ -208,4 +213,11 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   });
   get("/merges", (c) => c.json(list(store.find("merges", whereFrom<"merges">(c, ["projectId", "dotId", "status"])))));
   get("/merges/:id", (c) => c.json(mustGet("merges", param(c, "id"))));
+
+  // ---- 里程碑 2：Dot 之间的消息、信息搜集（m2-spec 8.1，G 块实现） ----
+  get("/dot-mails", notYet);
+  get("/info-tasks", notYet);
+  get("/info-tasks/:id", notYet);
+  get("/info-tasks/:id/log", notYet);
+  get("/info-tasks/:id/pages/:n", notYet);
 }

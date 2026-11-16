@@ -16,7 +16,7 @@ function docRulesOf(store: ReadStore, ws: Workspace): string[] {
 }
 
 export function workspaceReadFor(deps: { git: Git; store: ReadStore }) {
-  return async (ws: Workspace, params: DotToolParams<"workspace_read">): Promise<string> => {
+  return async (ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string> => {
     const { workspaceId: _id, ...rest } = params;
     const r = await workspaceRead({ git: deps.git, workspacePath: ws.path, docRules: docRulesOf(deps.store, ws), params: rest });
     return textOrThrow(r);

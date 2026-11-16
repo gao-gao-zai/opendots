@@ -133,8 +133,47 @@ export const Dot = z.object({
   usageWarned: z.boolean(),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 2（m2-spec 2.2）。旧事件重放时由 core/src/memory.ts 的 upcast 按这里的默认值补上。 ----
+  /** 身份：建好后不能改（m2-spec 2.4）。总 Dot 最多一个。 */
+  role: E.DotRole.default("specialist"),
+  /** 模型巡检间隔（分钟），不小于 5；null 用 settings.patrol.intervalMin（m2-spec 5.2）。 */
+  patrolIntervalMin: z.number().nullable().default(null),
+  /** 模型巡检：看门狗命令编号用 seq，lastAt 是上次真正巡检的时间（m2-spec 5.2）。 */
+  patrol: z
+    .object({ seq: z.number().int().nonnegative(), lastAt: Iso.nullable() })
+    .default(() => ({ seq: 0, lastAt: null })),
 });
 export type Dot = z.infer<typeof Dot>;
+
+/**
+ * 状态板的快照（m2-spec 3.3）：只存比较需要的东西，标题截到 120 字。
+ * 总 Dot 的快照里 progress、inputRequired、blockedReason 恒为 null；dots 只有总 Dot 有。
+ */
+export const BoardSnapshot = z.object({
+  at: Iso,
+  workOrders: z.record(
+    z.string(),
+    z.object({
+      status: E.WorkOrderStatus,
+      title: z.string(),
+      progress: z.string().nullable(),
+      inputRequired: z.string().nullable(),
+      blocked: z.boolean(),
+      blockedReason: z.string().nullable(),
+      toDotId: z.string().nullable(),
+      steps: z.record(z.string(), E.PlanStepStatus),
+    }),
+  ),
+  /** untracked：交接过来、还没挂任务单（m2-spec 2.3）。 */
+  agents: z.record(z.string(), z.object({ status: E.AgentStatus, title: z.string(), untracked: z.boolean() })),
+  dots: z.record(z.string(), z.object({ health: z.enum(["ok", "paused", "error", "context_full"]) })),
+  infoTasks: z.record(z.string(), z.object({ status: E.InfoTaskStatus, mode: E.InfoMode })),
+  requests: z.record(z.string(), z.object({ kind: E.RequestKind, title: z.string() })),
+});
+export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
+
+/** 工具集的当前版本（m2-spec 3.6）：M1 的会话是 1，M2 新建的是 2。 */
+export const TOOLSET_VERSION = 2;
 
 export const DotSession = z.object({
   id: z.string(),
@@ -148,6 +187,10 @@ export const DotSession = z.object({
   endedAt: Iso.nullable(),
   /** 最近一次读到的上下文 token 数（3.8）。 */
   lastContextTokens: z.number().int().nullable(),
+  /** 系统提示词里那份完整状态板的快照，只在会话开始时写一次（m2-spec 3.3）。M1 留下的会话为 null。 */
+  board: BoardSnapshot.nullable().default(null),
+  /** 生成工具集时的版本（m2-spec 3.6）。M1 的会话是 1。 */
+  toolsetVersion: z.number().int().positive().default(1),
 });
 export type DotSession = z.infer<typeof DotSession>;
 
@@ -161,6 +204,8 @@ export const DotMessage = z.object({
   createdAt: Iso,
   /** pi 的消息原样存下（AgentMessage）。 */
   message: Json,
+  /** 这一批消息里带的状态板快照，是之后的基线（m2-spec 3.3）。没带的为 null。 */
+  board: BoardSnapshot.nullable().default(null),
 });
 export type DotMessage = z.infer<typeof DotMessage>;
 
@@ -210,10 +255,33 @@ export const PlanStep = z.object({
 });
 export type PlanStep = z.infer<typeof PlanStep>;
 
+const RefList = z.array(z.string().max(300)).max(50).default([]);
+/** 引用：分支、提交、文件路径、Agent 编号（m2-spec 2.1，D-60 第 1 条）。任务单和 DotMail 共用。 */
+export const WorkOrderRefs = z.object({ branches: RefList, commits: RefList, paths: RefList, agentIds: RefList });
+export type WorkOrderRefs = z.infer<typeof WorkOrderRefs>;
+export function emptyWorkOrderRefs(): WorkOrderRefs {
+  return { branches: [], commits: [], paths: [], agentIds: [] };
+}
+
+/** 原样转交的 Agent 原始报告（m2-spec 2.1，D-60 第 2 条）。 */
+export const ForwardedReportRef = z.object({ agentId: z.string(), turnId: z.string() });
+export type ForwardedReportRef = z.infer<typeof ForwardedReportRef>;
+
+/** 停滞检测的计数（m2-spec 5.3）。 */
+export const WorkOrderStall = z.object({
+  count: z.number().int().nonnegative().default(0),
+  level: z.number().int().nonnegative().default(0),
+  lastCheckedAt: Iso.nullable().default(null),
+  lastErrorSignature: z.string().nullable().default(null),
+});
+export type WorkOrderStall = z.infer<typeof WorkOrderStall>;
+
 export const WorkOrder = z.object({
   id: z.string(),
+  /** 办理它的专业 Dot（m2-spec 2.3）。 */
   dotId: z.string(),
-  origin: z.literal("user"),
+  /** user：你交代、Dot 登记；dot：总 Dot 下发（m2-spec 2.2）。 */
+  origin: E.WorkOrderOrigin.default("user"),
   title: z.string(),
   description: z.string(),
   status: E.WorkOrderStatus,
@@ -223,6 +291,34 @@ export const WorkOrder = z.object({
   result: z.string().nullable(),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 2（m2-spec 2.2）。旧事件重放时由 core/src/memory.ts 的 upcast 按这里的默认值补上。 ----
+  /** 下单的总 Dot；origin=user 时为 null。 */
+  issuerDotId: z.string().nullable().default(null),
+  /** 平台判断这张单是不是由你的消息引起的（m2-spec 3.4）。origin=user 时为 null。 */
+  trigger: E.WorkOrderTrigger.nullable().default(null),
+  /** 验收标准，总 Dot 下单时必填（D-58）。 */
+  acceptanceCriteria: z.string().nullable().default(null),
+  /** 待对方拍板的问题（D-58），以最近一次写的为准。 */
+  decisionsNeeded: z.array(z.string()).default([]),
+  /** 引用（D-60 第 1 条），以最近一次写的为准。 */
+  refs: WorkOrderRefs.prefault({}),
+  /** 截止时间，UTC 的 toISOString()（m2-spec 2.4）。 */
+  deadline: Iso.nullable().default(null),
+  deadlineWarned: z.boolean().default(false),
+  unacceptedWarned: z.boolean().default(false),
+  /** 总 Dot 下单的去重键（D-59 第 5 点）。 */
+  dedupeKey: z.string().nullable().default(null),
+  /** 返工或改派时引用的原单（D-59 第 3 点）。 */
+  basedOnWorkOrderId: z.string().nullable().default(null),
+  rejectReason: z.string().nullable().default(null),
+  /** "受阻但不需要拍板"的原因，任务单保持 working（D-102）。 */
+  blockedReason: z.string().nullable().default(null),
+  /** 历次更新附过的原始报告，按先后累计（D-60 第 2 条）。 */
+  forwardedReports: z.array(ForwardedReportRef).default([]),
+  stall: WorkOrderStall.prefault({}),
+  acceptedAt: Iso.nullable().default(null),
+  closedAt: Iso.nullable().default(null),
+  canceledBy: z.enum(["user", "dot"]).nullable().default(null),
 });
 export type WorkOrder = z.infer<typeof WorkOrder>;
 
@@ -255,7 +351,8 @@ export type AgentFinishing = z.infer<typeof AgentFinishing>;
 
 export const Agent = z.object({
   id: z.string(),
-  dotId: z.string(),
+  /** 你直接建的 Agent 为 null，直到交给某个 Dot（m2-spec 第 6 节）。为 null 时 workOrderId 也为 null。 */
+  dotId: z.string().nullable(),
   workOrderId: z.string().nullable(),
   workspaceId: z.string(),
   accountId: z.string(),
@@ -336,6 +433,21 @@ export const Agent = z.object({
   version: z.number().int().nonnegative(),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 2（m2-spec 2.2）。旧事件重放时由 core/src/memory.ts 的 upcast 按这里的默认值补上。 ----
+  createdBy: z.enum(["dot", "user"]).default("dot"),
+  /** 交给 Dot 的时间（m2-spec 6.3）。 */
+  takenOverAt: Iso.nullable().default(null),
+  /** 从别的状态进入 starting、running、finishing 时记下，在这三个状态之间不变，进入别的状态时清空（setAgent 维护，m2-spec 2.2）。 */
+  runningSince: Iso.nullable().default(null),
+  /** 上次巡检时这一轮的工具调用数（m2-spec 5.2）。 */
+  patrolMark: z.object({ turnId: z.string(), toolCalls: z.number().int().nonnegative() }).nullable().default(null),
+  /** 同一错误连续出现的次数（m2-spec 5.4）。 */
+  errorStreak: z
+    .object({ signature: z.string(), count: z.number().int().nonnegative(), warned: z.boolean() })
+    .nullable()
+    .default(null),
+  /** 连续失败的轮次（m2-spec 5.4）。 */
+  failedTurnStreak: z.number().int().nonnegative().default(0),
 });
 export type Agent = z.infer<typeof Agent>;
 
@@ -373,6 +485,11 @@ export const AgentTurn = z.object({
   lastAgentMessage: z.string().nullable(),
   startedAt: Iso,
   completedAt: Iso.nullable(),
+  // ---- 里程碑 2（m2-spec 2.2） ----
+  /** 这一轮的工具调用次数：command、file_change、tool_call 条目第一次出现时各加一；tool.server 为 opendots 的不算（m2-spec 5.2）。 */
+  toolCalls: z.number().int().nonnegative().default(0),
+  /** 同一条命令连续跑的次数（m2-spec 5.4）。 */
+  repeat: z.object({ hash: z.string(), count: z.number().int().nonnegative(), warned: z.boolean() }).nullable().default(null),
 });
 export type AgentTurn = z.infer<typeof AgentTurn>;
 
@@ -382,6 +499,12 @@ export const FileChange = z.object({
   added: z.number().int().nullable(),
   removed: z.number().int().nullable(),
 });
+
+/** tool_call 条目的工具（m2-spec 2.2）。OpenDots 自己注入的报告服务 server 写 "opendots"。 */
+export const ItemTool = z.object({ server: z.string().nullable(), name: z.string() });
+export type ItemTool = z.infer<typeof ItemTool>;
+/** OpenDots 自己注入的报告服务在 ItemTool.server 里的名字（m2-spec 2.2）。 */
+export const OPENDOTS_TOOL_SERVER = "opendots";
 
 export const Item = z.object({
   id: z.string(),
@@ -402,6 +525,8 @@ export const Item = z.object({
   requestId: z.string().nullable(),
   createdAt: Iso,
   updatedAt: Iso,
+  /** tool_call 条目的工具（m2-spec 2.2）；别的条目为 null。 */
+  tool: ItemTool.nullable().default(null),
 });
 export type Item = z.infer<typeof Item>;
 
@@ -557,3 +682,111 @@ export const SystemStatus = z.object({
   updatedAt: Iso,
 });
 export type SystemStatus = z.infer<typeof SystemStatus>;
+
+// ---------- 里程碑 2 的新实体（m2-spec 2.1） ----------
+
+/** Dot 之间的一条求助或通知（m2-spec 2.1、3.5）。 */
+export const DotMail = z.object({
+  id: z.string(),
+  fromDotId: z.string(),
+  toDotId: z.string(),
+  kind: E.DotMailKind,
+  workOrderId: z.string().nullable(),
+  replyToMailId: z.string().nullable(),
+  /** 回复链的层数：不是回复的为 0，回复为被回复那条加一（超过 8 层拒绝）。 */
+  depth: z.number().int().nonnegative(),
+  title: z.string(),
+  body: z.string(),
+  decisionsNeeded: z.array(z.string()),
+  refs: WorkOrderRefs,
+  forwardedReports: z.array(ForwardedReportRef),
+  /** 给收件方的那条投递。 */
+  deliveryId: z.string(),
+  createdAt: Iso,
+});
+export type DotMail = z.infer<typeof DotMail>;
+
+/** 信息搜集 local 模式能读的范围（m2-spec 2.1、4.3 第 3 条）；web 模式为空。 */
+export const InfoScope = z.object({
+  /** 登记时算好的绝对路径。 */
+  roots: z.array(z.string()),
+  /** 对应的工作区（开始时重新核对）。 */
+  workspaceIds: z.array(z.string()),
+  /** 进一步限定的路径或 glob。 */
+  paths: z.array(z.string()),
+});
+export type InfoScope = z.infer<typeof InfoScope>;
+
+/** 登记时取的上限快照（m2-spec 4.6）。 */
+export const InfoLimits = z.object({
+  maxModelRequests: z.number().int().positive(),
+  maxToolCalls: z.number().int().positive(),
+  maxPages: z.number().int().nonnegative(),
+  maxCharsRead: z.number().int().positive(),
+  maxInputTokens: z.number().int().positive(),
+  maxCostUsd: z.number().positive().nullable(),
+  timeoutMin: z.number().positive(),
+  resultMaxChars: z.number().int().positive(),
+  fetchMaxBytes: z.number().int().positive(),
+});
+export type InfoLimits = z.infer<typeof InfoLimits>;
+
+/** 信息搜集的结果（m2-spec 2.1）。submitted 为 false 表示模型没用 submit_result，取的是最后一条回复。 */
+export const InfoResult = z.object({
+  summary: z.string(),
+  findings: z.array(z.object({ claim: z.string(), sourceRefs: z.array(z.number().int()) })),
+  sources: z.array(
+    z.object({ n: z.number().int(), kind: z.enum(["url", "file", "mcp"]), ref: z.string(), title: z.string() }),
+  ),
+  gaps: z.array(z.string()),
+  submitted: z.boolean(),
+  truncated: z.boolean(),
+});
+export type InfoResult = z.infer<typeof InfoResult>;
+
+export const InfoFailure = z.object({ kind: E.InfoFailureKind, message: z.string() });
+export type InfoFailure = z.infer<typeof InfoFailure>;
+
+/** 信息搜集的累计用量（m2-spec 2.1、4.1）。 */
+export const InfoUsage = z.object({
+  modelRequests: z.number().int().nonnegative().default(0),
+  toolCalls: z.number().int().nonnegative().default(0),
+  pagesFetched: z.number().int().nonnegative().default(0),
+  charsRead: z.number().int().nonnegative().default(0),
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  costUsd: z.number().nonnegative().default(0),
+});
+export type InfoUsage = z.infer<typeof InfoUsage>;
+export function emptyInfoUsage(): InfoUsage {
+  return { modelRequests: 0, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+}
+
+/** 一次信息搜集任务（m2-spec 2.1、第 4 节）。 */
+export const InfoTask = z.object({
+  id: z.string(),
+  dotId: z.string(),
+  workOrderId: z.string().nullable(),
+  mode: E.InfoMode,
+  question: z.string(),
+  scope: InfoScope,
+  status: E.InfoTaskStatus,
+  /** 开了"联网信息搜集要我批准"时的请求（m2-spec 4.2）。 */
+  approvalRequestId: z.string().nullable(),
+  /** 登记时取 settings.info.model 的快照。 */
+  model: ModelRef,
+  limits: InfoLimits,
+  result: InfoResult.nullable(),
+  failure: InfoFailure.nullable(),
+  usage: InfoUsage,
+  dedupeKey: z.string().nullable(),
+  /** 谁要求停下：你在网页上点了停止，或者它挂的任务单结束了（m2-spec 2.4）。 */
+  stopRequestedBy: z.enum(["user", "work_order"]).nullable(),
+  /** `<数据目录>/info/<id>/log.jsonl`。 */
+  logFile: z.string().nullable(),
+  createdAt: Iso,
+  updatedAt: Iso,
+  startedAt: Iso.nullable(),
+  completedAt: Iso.nullable(),
+});
+export type InfoTask = z.infer<typeof InfoTask>;

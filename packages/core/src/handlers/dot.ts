@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 的命令（2.3、3.2、3.7、3.8）。
-import type { Dot } from "@opendots/contracts";
+import { PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, type Dot, type ModelRef } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { checkDotCommand, deliver, must, newRequest, notify, reject } from "./helpers.ts";
+import { callerDot, deliver, must, newRequest, notify, reject } from "./helpers.ts";
 
 type H = Pick<
   HandlerMap,
@@ -19,7 +19,18 @@ type H = Pick<
   | "dot.message.exclude"
   | "dot.turn.record"
   | "dot.ask_user"
+  | "dot.propose"
 >;
+
+/**
+ * 巡检间隔（m2-spec 5.2）：不小于 5 分钟，并且比 Dot 模型的缓存有效期至少短 5 分钟（有效期未知的不校验）。
+ * intervalMin 为 null 时用设置里的默认间隔核对。
+ */
+export function checkPatrolInterval(d: Draft, intervalMin: number | null, model: ModelRef): void {
+  if (intervalMin !== null && intervalMin < PATROL_MIN_INTERVAL_MIN) reject("bad_request", `巡检间隔不能小于 ${PATROL_MIN_INTERVAL_MIN} 分钟`);
+  const problem = patrolIntervalProblem(intervalMin ?? d.settings().patrol.intervalMin, model);
+  if (problem) reject("bad_request", problem);
+}
 
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
   return d.update("dots", id, patch);
@@ -32,7 +43,11 @@ function requireCurrentSession(d: Draft, dot: Dot, sessionId: string): void {
 export const dotHandlers: H = {
   "dot.create"(d, cmd) {
     const p = cmd.body.payload;
+    // 总 Dot（m2-spec 2.4、3.2）由 A 块实现：已有总 Dot 就拒绝、projectIds 必须为空、proposalRequestId、名册通知。
+    if (p.role === "chief") reject("bad_request", "未实现：总 Dot");
+    if (p.proposalRequestId !== null) reject("bad_request", "未实现：按建议创建");
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
+    checkPatrolInterval(d, p.patrolIntervalMin, p.model);
     const id = d.newId("dot");
     d.put("dots", {
       id,
@@ -50,6 +65,9 @@ export const dotHandlers: H = {
       usageWarned: false,
       createdAt: d.now,
       updatedAt: d.now,
+      role: p.role,
+      patrolIntervalMin: p.patrolIntervalMin,
+      patrol: { seq: 0, lastAt: null },
     });
     // 第一个会话由 DotRuntime 生成系统提示词和信封标记（3.8、3.9）。
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
@@ -58,8 +76,13 @@ export const dotHandlers: H = {
 
   "dot.update"(d, cmd) {
     const p = cmd.body.payload;
-    must(d, "dots", p.dotId, "Dot");
+    const dot = must(d, "dots", p.dotId, "Dot");
+    // 身份建好后不能改（m2-spec 2.4）：工具集按身份生成、存进会话，换身份等于中途换工具集（D-118）。
+    if (p.role !== undefined) reject("bad_request", "Dot 的身份建好后不能改");
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
+    if (p.patrolIntervalMin !== undefined || p.model !== undefined) {
+      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
+    }
     const patch: Partial<Dot> = {};
     if (p.name !== undefined) patch.name = p.name;
     if (p.charter !== undefined) patch.charter = p.charter;
@@ -67,6 +90,7 @@ export const dotHandlers: H = {
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
+    if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
     setDot(d, p.dotId, patch);
     d.result = { dotId: p.dotId };
   },
@@ -130,6 +154,8 @@ export const dotHandlers: H = {
       startedAt: d.now,
       endedAt: null,
       lastContextTokens: null,
+      board: p.newSession.board,
+      toolsetVersion: p.newSession.toolsetVersion,
     });
     // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
@@ -169,6 +195,7 @@ export const dotHandlers: H = {
       excluded: false,
       createdAt: d.now,
       message: p.message,
+      board: p.board ?? null,
     });
     // 同一个事务里把拼进这条消息的投递标为送达（D-163）。
     for (const id of p.deliveryIds) {
@@ -260,7 +287,7 @@ export const dotHandlers: H = {
   "dot.ask_user"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
     const req = newRequest(d, {
       kind: "dot_question",
       responseCapability: "platform",
@@ -271,5 +298,11 @@ export const dotHandlers: H = {
       data: { workOrderId: p.workOrderId },
     });
     d.result = { requestId: req.id, status: "pending" };
+  },
+
+  // ---- 里程碑 2：A 块填（m2-spec 3.2） ----
+
+  "dot.propose"() {
+    reject("bad_request", "未实现");
   },
 };

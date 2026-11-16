@@ -3,8 +3,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
-import { CheckRunOn, ModelRef, Report, PlanStep } from "./entities.ts";
-
+import { BoardSnapshot, CheckRunOn, InfoUsage, ModelRef, Report, PlanStep, WorkOrderRefs } from "./entities.ts";
 
 const S = z.string();
 
@@ -15,6 +14,27 @@ function cmd<T extends string, P extends z.ZodType>(type: T, payload: P) {
 export const PlanStepInput = PlanStep.partial({ status: true, agentIds: true, notes: true, dependsOn: true }).extend({
   id: S.optional(),
 });
+
+/** 待对方拍板的问题（m2-spec 3.2，D-58）：最多 10 条，每条 ≤ 500 字。 */
+export const DecisionsNeeded = z.array(S.max(500)).max(10);
+/** 要转交的原始报告（m2-spec 3.2）：turnId 省略时取这个 Agent 最近一份有汇报的轮次。 */
+export const ForwardReportInput = z.object({ agentId: S, turnId: S.optional() });
+export type ForwardReportInput = z.infer<typeof ForwardReportInput>;
+
+/** 看门狗定时检查的规则（m1-spec 5.6、m2-spec 7.5）。按事件算的规则不经过 watchdog.fire。 */
+export const WatchdogRule = z.enum([
+  "running_silent",
+  "stopping_timeout",
+  "approval_waiting",
+  "question_waiting",
+  "drain_commands",
+  "finishing_stuck",
+  "idle_close",
+  "model_patrol",
+  "work_order_deadline",
+  "work_order_unaccepted",
+]);
+export type WatchdogRule = z.infer<typeof WatchdogRule>;
 
 export const CommandBody = z.discriminatedUnion("type", [
   // ---- 项目 ----
@@ -66,6 +86,12 @@ export const CommandBody = z.discriminatedUnion("type", [
       projectIds: z.array(S).default([]),
       permissionCeiling: E.AgentPreset.default("workspace_write"),
       orchestrationGuide: S.nullable().default(null),
+      /** 身份（m2-spec 2.4），建好后不能改。 */
+      role: E.DotRole.default("specialist"),
+      /** 模型巡检间隔（分钟），null 用设置里的（m2-spec 5.2）。 */
+      patrolIntervalMin: z.number().nullable().default(null),
+      /** 照总 Dot 的建议创建时，那条 dot_proposal 请求（m2-spec 3.2）。 */
+      proposalRequestId: S.nullable().default(null),
     }),
   ),
   cmd(
@@ -78,7 +104,14 @@ export const CommandBody = z.discriminatedUnion("type", [
       projectIds: z.array(S).optional(),
       permissionCeiling: E.AgentPreset.optional(),
       orchestrationGuide: S.nullable().optional(),
+      patrolIntervalMin: z.number().nullable().optional(),
+      /** 身份不能改（m2-spec 2.4）：带了就拒绝。留在结构里是为了给出明确的拒绝理由。 */
+      role: E.DotRole.optional(),
     }),
+  ),
+  cmd(
+    "dot.propose",
+    z.object({ dotId: S, name: S.min(1), charter: S, projectIds: z.array(S).default([]), reason: S.min(1) }),
   ),
   cmd("dot.pause", z.object({ dotId: S, reason: E.DotPauseReason.default("user"), dotTurnId: S.nullable().default(null) })),
   cmd("dot.resume", z.object({ dotId: S })),
@@ -94,6 +127,10 @@ export const CommandBody = z.discriminatedUnion("type", [
         nonce: S,
         systemPrompt: S,
         tools: z.array(z.object({ name: S, description: S, parameters: z.unknown() })),
+        /** 系统提示词里那份完整状态板的快照（m2-spec 3.3）。 */
+        board: BoardSnapshot.nullable().default(null),
+        /** 生成工具集时的版本（m2-spec 3.6）。 */
+        toolsetVersion: z.number().int().positive().default(1),
       }),
     }),
   ),
@@ -107,6 +144,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       role: S,
       message: z.unknown(),
       deliveryIds: z.array(S).default([]),
+      /** 这条消息里带的状态板快照（m2-spec 3.3）。 */
+      board: BoardSnapshot.optional(),
     }),
   ),
   cmd("dot.message.exclude", z.object({ dotId: S, sessionId: S, ordinal: z.number().int().nonnegative() })),
@@ -135,23 +174,80 @@ export const CommandBody = z.discriminatedUnion("type", [
     "dot.ask_user",
     z.object({ dotId: S, question: S, options: z.array(S).default([]), workOrderId: S.nullable().default(null) }),
   ),
+  cmd(
+    "dot.mail.send",
+    z.object({
+      dotId: S,
+      toDotId: S,
+      kind: E.DotMailKind,
+      title: S.min(1).max(200),
+      body: S.max(8000),
+      workOrderId: S.nullable().default(null),
+      decisionsNeeded: DecisionsNeeded.default([]),
+      refs: WorkOrderRefs.prefault({}),
+      forwardReports: z.array(ForwardReportInput).default([]),
+      replyToMailId: S.nullable().default(null),
+    }),
+  ),
   // ---- 任务单 ----
   cmd(
     "work_order.open",
-    z.object({ dotId: S, title: S, description: S.default(""), plan: z.array(PlanStepInput).default([]) }),
+    z.object({
+      dotId: S,
+      title: S,
+      description: S.default(""),
+      plan: z.array(PlanStepInput).default([]),
+      /** 把交给它、还没挂任务单的 Agent 挂到这张新单上（m2-spec 6.3）。 */
+      adoptAgentIds: z.array(S).default([]),
+    }),
+  ),
+  cmd(
+    "work_order.create",
+    z.object({
+      /** 下单的总 Dot。 */
+      dotId: S,
+      /** 办理的专业 Dot。 */
+      toDotId: S,
+      title: S.min(1).max(200),
+      description: S.max(20_000),
+      acceptanceCriteria: S,
+      decisionsNeeded: DecisionsNeeded.default([]),
+      refs: WorkOrderRefs.prefault({}),
+      /** 带时区的时间，存成 UTC 的 toISOString()（m2-spec 2.4）。 */
+      deadline: S.nullable().default(null),
+      dedupeKey: S.nullable().default(null),
+      basedOnWorkOrderId: S.nullable().default(null),
+    }),
   ),
   cmd(
     "work_order.update",
     z.object({
       dotId: S,
       workOrderId: S,
-      status: z.enum(["working", "input_required", "completed", "partially_completed", "failed"]).optional(),
+      status: z.enum(["working", "input_required", "completed", "partially_completed", "failed", "rejected"]).optional(),
       progress: S.optional(),
       inputRequired: S.optional(),
       result: S.optional(),
+      // ---- 里程碑 2（m2-spec 3.2）：都是可选的，旧会话按旧结构调用照样能过。 ----
+      rejectReason: S.optional(),
+      /** 受阻但不需要拍板的原因；写 null 清掉（D-102）。 */
+      blockedReason: S.nullable().optional(),
+      decisionsNeeded: DecisionsNeeded.optional(),
+      refs: WorkOrderRefs.optional(),
+      forwardReports: z.array(ForwardReportInput).optional(),
     }),
   ),
-  cmd("work_order.cancel", z.object({ workOrderId: S, reason: S.default("") })),
+  cmd(
+    "work_order.cancel",
+    z.object({
+      workOrderId: S,
+      reason: S.default(""),
+      /** 谁取消（m2-spec 3.2）。HTTP 路由固定为 user；actor=dot 时必须是 dot。 */
+      by: z.enum(["user", "dot"]).default("user"),
+      /** by=dot 时是下单的总 Dot（也就是调用方）。 */
+      dotId: S.nullable().default(null),
+    }),
+  ),
   cmd("plan.update", z.object({ dotId: S, workOrderId: S, steps: z.array(PlanStepInput) })),
   // ---- 工作区和合并 ----
   cmd(
@@ -168,6 +264,10 @@ export const CommandBody = z.discriminatedUnion("type", [
       path: S.nullable().default(null),
       reason: S.default(""),
     }),
+  ),
+  cmd(
+    "workspace.create",
+    z.object({ projectId: S, baseRef: S.nullable().default(null), shortName: S.nullable().default(null) }),
   ),
   cmd("workspace.remove", z.object({ workspaceId: S })),
   cmd("workspace.reinit", z.object({ workspaceId: S })),
@@ -201,6 +301,25 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd("agent.stop", z.object({ agentId: S, by: z.enum(["user", "dot"]), reason: S.default("") })),
   cmd("agent.reopen", z.object({ agentId: S })),
   cmd(
+    "agent.create",
+    z.object({
+      workspaceId: S,
+      title: S,
+      brief: S,
+      preset: E.AgentPreset,
+      network: z.boolean().default(false),
+      model: S.nullable().default(null),
+      reasoningEffort: S.nullable().default(null),
+      changeScope: z.array(S).nullable().default(null),
+      allowSharedWrite: z.boolean().default(false),
+    }),
+  ),
+  cmd(
+    "agent.handover",
+    z.object({ agentId: S, dotId: S, workOrderId: S.nullable().default(null), note: S.nullable().default(null) }),
+  ),
+  cmd("agent.archive", z.object({ agentId: S })),
+  cmd(
     "agent.event.ingest",
     z.object({ agentId: S, generation: z.number().int(), seq: z.number().int(), at: S, event: AgentEvent }),
   ),
@@ -221,6 +340,24 @@ export const CommandBody = z.discriminatedUnion("type", [
   ),
   cmd("request.cancel", z.object({ requestId: S, dotId: S })),
   cmd("notification.read", z.object({ notificationId: S })),
+  // ---- 信息搜集（m2-spec 第 4 节） ----
+  cmd(
+    "info.start",
+    z.object({
+      dotId: S,
+      mode: E.InfoMode,
+      question: S.min(1),
+      /** 只有专业 Dot、只在 local 模式；为空取它绑定项目的项目目录工作区。 */
+      workspaceIds: z.array(S).default([]),
+      /** local 模式：在范围里再限定的路径或 glob。 */
+      paths: z.array(S).default([]),
+      workOrderId: S.nullable().default(null),
+      dedupeKey: S.nullable().default(null),
+    }),
+  ),
+  /** 运行器每次模型请求之后提交，带累计的用量（actor=runtime）。 */
+  cmd("info.usage", z.object({ infoTaskId: S, usage: InfoUsage })),
+  cmd("info.stop", z.object({ infoTaskId: S })),
   // ---- 执行器、进程、看门狗、定时器 ----
   cmd(
     "effect.result",
@@ -259,18 +396,12 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "watchdog.fire",
     z.object({
-      rule: z.enum([
-        "running_silent",
-        "stopping_timeout",
-        "approval_waiting",
-        "question_waiting",
-        "drain_commands",
-        "finishing_stuck",
-        "idle_close",
-      ]),
+      rule: WatchdogRule,
       objectId: S,
       version: z.number().int(),
       repeat: z.number().int().nullable().default(null),
+      /** 看门狗带进来的内存数据（m2-spec 5.2）：Agent 最后一次动静的时间。命令编号不含它。 */
+      extra: z.object({ activity: z.record(S, S) }).optional(),
     }),
   ),
   cmd("limit.resume_due", z.object({ agentId: S, sinceSequence: z.number().int() })),

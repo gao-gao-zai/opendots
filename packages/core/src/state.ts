@@ -8,10 +8,12 @@ import type {
   CommandConfig,
   Delivery,
   Dot,
+  DotMail,
   DotMessage,
   DotSession,
   DotTurn,
   EffectRecord,
+  InfoTask,
   Item,
   ManagedProcess,
   Merge,
@@ -44,6 +46,8 @@ export interface Entities {
   checkRuns: CheckRun;
   merges: Merge;
   processes: ManagedProcess;
+  dotMails: DotMail;
+  infoTasks: InfoTask;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -65,6 +69,8 @@ export const COLLECTIONS: readonly Collection[] = [
   "checkRuns",
   "merges",
   "processes",
+  "dotMails",
+  "infoTasks",
 ];
 
 /** 实体的主键。Dot 消息用 `<sessionId>:<ordinal>`，其余用 `id`。 */

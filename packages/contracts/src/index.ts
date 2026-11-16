@@ -10,3 +10,4 @@ export * from "./effects.ts";
 export * from "./tools.ts";
 export * from "./api.ts";
 export * from "./routes.ts";
+export * from "./cache.ts";

@@ -18,6 +18,7 @@ function ctx(): ReadToolContext {
   return {
     store: env.host.store,
     dot: env.host.dot(env.dotId),
+    role: "specialist",
     nonce: "n0nce",
     nowMs: env.host.clock.nowMs(),
     workspaceRead: async () => "结构",
@@ -54,6 +55,7 @@ function putItems(agentId: string, rows: Partial<Item>[]): void {
         requestId: null,
         createdAt: d.now,
         updatedAt: d.now,
+        tool: null,
         ...r,
       });
     });

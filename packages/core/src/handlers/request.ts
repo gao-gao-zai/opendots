@@ -5,7 +5,8 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { userActedOnAgent } from "./agent.ts";
-import { accountLimited, checkDotCommand, clip, deliver, must, reject, setAgent } from "./helpers.ts";
+import { accountLimited, callerDot, clip, deliver, must, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
+import { respondInfoApproval } from "./info.ts";
 import { stopAgent } from "./lifecycle.ts";
 import { reinitWorkspace } from "./workspace.ts";
 
@@ -126,6 +127,13 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       }
       return;
     }
+    // 里程碑 2：总 Dot 建议新建 Dot（A 块，m2-spec 3.2）、联网信息搜集要你批准（D 块，m2-spec 4.2）。
+    case "dot_proposal":
+      reject("bad_request", "未实现");
+      return;
+    case "info_approval":
+      respondInfoApproval(d, r, optionId, text);
+      return;
     default:
       reject("bad_request", "这种请求不能这样回复");
   }
@@ -144,7 +152,10 @@ export const requestHandlers: H = {
       // Dot 只能回答自己的 Agent 的提问（D-45）。
       if (r.kind !== "agent_question") reject("forbidden", "只有你本人能回复审批和平台请求");
       const dot = must(d, "dots", r.dotId ?? "", "Dot");
-      checkDotCommand(d, cmd, dot);
+      // 调用方必须是这个请求所属的专业 Dot（m2-spec 3.2）。
+      const caller = callerDot(d, cmd);
+      requireRole(d, caller ?? dot, "specialist");
+      if (caller) requireOwnedBy(caller, r.dotId, "请求");
     }
     // 回复前一律重新读取最新状态，只有 pending 才接受（D-44）。
     if (r.status !== "pending") reject("invalid_state", `这个请求已经是 ${r.status}`);
@@ -190,7 +201,8 @@ export const requestHandlers: H = {
   "request.cancel"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    const caller = callerDot(d, cmd);
+    requireRole(d, caller ?? dot, "specialist");
     const r = must(d, "requests", p.requestId, "请求");
     if (r.dotId !== dot.id) reject("forbidden", "这个请求不属于你");
     if (r.kind !== "agent_question") reject("forbidden", "只能撤销 Agent 的提问");

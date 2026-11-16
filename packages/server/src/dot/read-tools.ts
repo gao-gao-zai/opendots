@@ -8,6 +8,7 @@ import {
   WORK_ORDER_TERMINAL,
   type Agent,
   type Dot,
+  type DotRole,
   type DotToolParams,
   type Item,
   type WorkOrder,
@@ -23,9 +24,11 @@ export const PAGE_CHARS = 30_000;
 export interface ReadToolContext {
   store: ReadStore;
   dot: Dot;
+  /** 调用方的身份（m2-spec 3.2 第 3 层）：查询工具按它决定能看多少。由 DotRuntime 从 dot.role 填。 */
+  role: DotRole;
   nonce: string;
   nowMs: number;
-  workspaceRead(ws: Workspace, params: DotToolParams<"workspace_read">): Promise<string>;
+  workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
   docDiff(agent: Agent, path: string): Promise<string>;
   readTextFile(path: string): Promise<string>;
 }
@@ -96,7 +99,7 @@ function holdsSlot(a: Agent): boolean {
   return !(a.status === "stopping" && a.stopping?.timedOut);
 }
 
-export function capabilities(ctx: ReadToolContext, p: DotToolParams<"capabilities">): string {
+export function capabilities(ctx: ReadToolContext, p: DotToolParams<"specialist", "capabilities">): string {
   const { store, dot } = ctx;
   const s = store.settings();
   const sys = store.system();
@@ -144,7 +147,7 @@ export function capabilities(ctx: ReadToolContext, p: DotToolParams<"capabilitie
 
 // ---------- agent_list ----------
 
-export function agentList(ctx: ReadToolContext, p: DotToolParams<"agent_list">): string {
+export function agentList(ctx: ReadToolContext, p: DotToolParams<"specialist", "agent_list">): string {
   const rows = ctx.store
     .find("agents", { dotId: ctx.dot.id }, { orderBy: "createdAt" })
     .filter((a) => (p.workOrderId === undefined || a.workOrderId === p.workOrderId))
@@ -294,7 +297,7 @@ async function renderReport(ctx: ReadToolContext, a: Agent, turnId: string | und
   return lines.join("\n");
 }
 
-export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"agent_read">): Promise<string> {
+export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "agent_read">): Promise<string> {
   const a = ownAgent(ctx, p.agentId);
   const attrs: Record<string, string> = { agent: a.id };
   if (a.workOrderId) attrs.work_order = a.workOrderId;
@@ -350,7 +353,7 @@ function renderWorkOrder(w: WorkOrder): string {
   return lines.join("\n");
 }
 
-export function workOrderRead(ctx: ReadToolContext, p: DotToolParams<"work_order_read">): string {
+export function workOrderRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "work_order_read">): string {
   if (p.workOrderId) {
     const w = ctx.store.get("workOrders", p.workOrderId);
     if (!w || w.dotId !== ctx.dot.id) throw new Error(`找不到你的任务单 ${p.workOrderId}`);
@@ -365,7 +368,7 @@ export function workOrderRead(ctx: ReadToolContext, p: DotToolParams<"work_order
 
 // ---------- workspace_read ----------
 
-export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"workspace_read">): Promise<string> {
+export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "workspace_read">): Promise<string> {
   const ws = ctx.store.get("workspaces", p.workspaceId);
   if (!ws || !boundProjectIds(ctx.dot).has(ws.projectId)) throw new Error(`找不到工作区 ${p.workspaceId}（只能看你绑定的项目的工作区）`);
   if (ws.status === "removed" || ws.status === "removing") throw new Error(`工作区 ${ws.id} 已经删除`);

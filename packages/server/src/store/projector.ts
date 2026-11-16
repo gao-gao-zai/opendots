@@ -8,8 +8,12 @@ import { SYSTEM_STATUS_KEY } from "./sqlite-store.ts";
 import { READ_MODEL_TABLES, TABLES, entityRow } from "./tables.ts";
 
 export const PROJECTION_NAME = "read_model";
-/** 投影写法变了就加一，启动时发现不一致会重建。 */
-export const PROJECTION_SCHEMA_VERSION = 1;
+/**
+ * 投影写法变了就加一，启动时发现不一致会重建。
+ * 2：里程碑 2（m2-spec 7.7）。新列（dots.role、work_orders.issuer_dot_id 等）和 payload 里的新字段靠重建写上，
+ * 默认值由 core/memory.ts 的 upcastEntity 补。
+ */
+export const PROJECTION_SCHEMA_VERSION = 2;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

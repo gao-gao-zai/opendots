@@ -3,6 +3,8 @@
 import type { HandlerMap } from "../decide.ts";
 import { agentHandlers } from "./agent.ts";
 import { dotHandlers } from "./dot.ts";
+import { dotMailHandlers } from "./dotmail.ts";
+import { infoHandlers } from "./info.ts";
 import { ingestHandlers } from "./ingest.ts";
 import { processHandlers } from "./process.ts";
 import { projectHandlers } from "./project.ts";
@@ -25,4 +27,7 @@ export const HANDLERS: HandlerMap = {
   ...processHandlers,
   ...watchdogHandlers,
   ...reconcileHandlers,
+  // 里程碑 2（m2-spec 第 10 节）：占位处理函数放在各块自己的文件里，这里之后不用再改。
+  ...dotMailHandlers,
+  ...infoHandlers,
 };

@@ -5,6 +5,7 @@ import {
   AGENT_HOLDS_WRITE_LOCK,
   AGENT_RESUMABLE_IDLE,
   CommandRejected,
+  dotToolCommandSessionId,
   type Agent,
   type AgentStatus,
   type Command,
@@ -12,8 +13,10 @@ import {
   type DeliveryKind,
   type DeliverySource,
   type Dot,
+  type DotRole,
   type NotificationKind,
   type Request,
+  type WorkOrder,
 } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { Collection, Entities } from "../state.ts";
@@ -52,8 +55,21 @@ export function accountLimited(d: Draft, accountId: string): boolean {
 const RESTING: readonly AgentStatus[] = ["idle", "completed", "limited"];
 
 /**
+ * 算"在跑"的状态（m2-spec 2.2、5.2）：runningSince 从别的状态进入这三个时记下，在它们之间转换不变。
+ * 不用 AGENT_HOLDS_SLOT：那个集合含 waiting、stopping，等你审批的时间会被算成"在跑"。
+ */
+export const AGENT_RUNNING: readonly AgentStatus[] = ["starting", "running", "finishing"];
+
+/** 按状态变化算 runningSince（m2-spec 2.2）。 */
+export function nextRunningSince(prev: Pick<Agent, "status" | "runningSince">, status: AgentStatus, now: string): string | null {
+  if (!AGENT_RUNNING.includes(status)) return null;
+  if (AGENT_RUNNING.includes(prev.status)) return prev.runningSince;
+  return now;
+}
+
+/**
  * 改 Agent：状态变了版本号加一（看门狗用，5.2）；进入 idle/completed/limited 且进程在时记下空闲开始的时间。
- * 到了可以归档的状态、带着"待归档"的，顺带归档（2.3）。
+ * 维护 runningSince（m2-spec 2.2）。到了可以归档的状态、带着"待归档"的，顺带归档（2.3）。
  */
 export function setAgent(d: Draft, agentId: string, patch: Partial<Agent>): Agent {
   const cur = must(d, "agents", agentId);
@@ -61,6 +77,7 @@ export function setAgent(d: Draft, agentId: string, patch: Partial<Agent>): Agen
   if (next.status !== cur.status) {
     next.version = cur.version + 1;
     if (next.status !== "queued") next.queuedReason = null;
+    next.runningSince = nextRunningSince(cur, next.status, d.now);
   }
   const resting = RESTING.includes(next.status) && next.sessionLoaded;
   if (resting && (!next.idleSince || !RESTING.includes(cur.status) || !cur.sessionLoaded)) next.idleSince = d.now;
@@ -75,7 +92,15 @@ const ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", 
 function archiveNow(d: Draft, a: Agent): Agent {
   // 没有会话、没有进程时也发：结束进程那一步什么都不用做，但平台要借这一步删掉它的私有临时目录（D-170）。
   d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "archive" } });
-  const next: Agent = { ...a, status: "archived", archivePending: false, version: a.version + 1, idleSince: null, updatedAt: d.now };
+  const next: Agent = {
+    ...a,
+    status: "archived",
+    archivePending: false,
+    version: a.version + 1,
+    idleSince: null,
+    runningSince: null,
+    updatedAt: d.now,
+  };
   return d.put("agents", next);
 }
 
@@ -122,6 +147,8 @@ export interface DeliverInput {
 }
 
 export function deliver(d: Draft, x: DeliverInput): Delivery {
+  // 没有 Dot 的 Agent（m2-spec 6.2）要在调用点分流；漏掉的话 deliveries.dot_id NOT NULL 会让整条命令的事务失败。
+  if (!x.dotId) throw new Error(`内部错误：${x.kind} 投递没有 dotId`);
   const dl: Delivery = {
     id: d.newId("delivery"),
     dotId: x.dotId,
@@ -161,7 +188,57 @@ export function agentAttrs(a: Agent, extra?: Record<string, string>): Record<str
 }
 
 export function deliverToAgentDot(d: Draft, a: Agent, kind: DeliveryKind, source: DeliverySource, text: string, extra?: Record<string, string>): void {
+  if (!a.dotId) {
+    noteAgentUpdate(d, a, kind, text);
+    return;
+  }
   deliver(d, { dotId: a.dotId, kind, source, text, attrs: agentAttrs(a, extra), agentId: a.id });
+}
+
+/** 没有 Dot 时并进汇报那条通知、不单独发的种类（m2-spec 6.2）。 */
+const MERGED_INTO_REPORT: readonly DeliveryKind[] = ["check_result", "check_artifacts", "scope_violation"];
+/** 没有 Dot 时直接丢掉的种类（m2-spec 6.2）：中间消息你在时间线上能看到；你自己的操作不用再告诉你。 */
+const DROPPED_WITHOUT_DOT: readonly DeliveryKind[] = ["interim", "user_agent_action"];
+/** 通知正文取原文的前多少字（m2-spec 6.2）。 */
+const AGENT_UPDATE_BODY_CHARS = 500;
+
+function agentUpdateTitle(a: Agent, kind: DeliveryKind): string {
+  const name = `Agent「${clip(a.title, 120)}」`;
+  switch (kind) {
+    case "agent_report":
+      return `${name}交回了汇报`;
+    case "agent_no_report":
+      return `${name}一轮结束，没有汇报`;
+    case "agent_error":
+      return `${name}出错了`;
+    case "agent_limited":
+      return `${name}额度受限`;
+    case "agent_message_undelivered":
+      return `${name}有消息没有送到`;
+    case "agent_stopped":
+      return `${name}已停止`;
+    case "watchdog":
+      return `${name}的看门狗提醒`;
+    default:
+      return `${name}有新情况`;
+  }
+}
+
+/**
+ * 没有 Dot 的 Agent（你直接建的，m2-spec 6.2）：原来投给 Dot 的，改成给你的通知 agent_update（带 agentId），或者丢掉。
+ * 检查结果、检查产物、改动范围并进同一条命令里刚产生的那条汇报通知，不单独发。
+ */
+export function noteAgentUpdate(d: Draft, a: Agent, kind: DeliveryKind, text: string): void {
+  if (DROPPED_WITHOUT_DOT.includes(kind)) return;
+  const body = clip(text, AGENT_UPDATE_BODY_CHARS);
+  if (MERGED_INTO_REPORT.includes(kind)) {
+    const n = d
+      .find("notifications", { agentId: a.id, kind: "agent_update" }, { orderBy: "createdAt", desc: true })
+      .find((x) => d.isNewInDraft("notifications", x.id));
+    if (n) d.put("notifications", { ...n, body: `${n.body}\n\n${body}` });
+    return;
+  }
+  notify(d, "agent_update", agentUpdateTitle(a, kind), body, { agentId: a.id });
 }
 
 export function notify(
@@ -230,14 +307,50 @@ export function releaseLiveRequests(d: Draft, agentId: string, reason: string, t
   }
 }
 
-// ---------- Dot 会话 ----------
+// ---------- Dot 会话和调用方（m2-spec 3.2"平台怎么强制"） ----------
 
-/** Dot 工具调用的命令编号里带着会话编号（3.6）；旧会话的命令一律拒绝（3.8）。 */
-export function checkDotCommand(d: Draft, cmd: Command, dot: Dot): void {
-  if (cmd.actor !== "dot") return;
-  const m = /^cmd:dot:([^:]+):/.exec(cmd.commandId);
+/**
+ * 认准调用方：actor 不是 dot 时返回 null（你、运行时这些，照 M1 的规则）。
+ * actor=dot 时命令编号必须是 `cmd:dot:<sessionId>:…`（D-163），否则 forbidden；用 sessionId 找到调用方 Dot。
+ * 会话不是它的当前会话、或者它在换会话，照 M1 返回 conflict（3.8）。载荷里带 dotId 的必须等于调用方，否则 forbidden。
+ */
+export function callerDot(d: Draft, cmd: Command): Dot | null {
+  if (cmd.actor !== "dot") return null;
+  const sid = dotToolCommandSessionId(cmd.commandId);
+  if (!sid) reject("forbidden", "Dot 的命令必须来自它的会话");
+  const session = d.get("dotSessions", sid);
+  if (!session) reject("forbidden", "找不到这个调用所属的会话");
+  const dot = must(d, "dots", session.dotId, "Dot");
   if (dot.rotating) reject("conflict", "Dot 正在换会话，这个调用已作废");
-  if (m && m[1] !== dot.currentSessionId) reject("conflict", "这个调用属于已经结束的会话");
+  if (sid !== dot.currentSessionId) reject("conflict", "这个调用属于已经结束的会话");
+  const claimed = (cmd.body.payload as { dotId?: unknown }).dotId;
+  if (typeof claimed === "string" && claimed !== dot.id) reject("forbidden", "命令里的 dotId 不是调用方自己");
+  return dot;
+}
+
+/** 没有 role 的 Dot（M1 留下的）一律算专业 Dot。 */
+export function roleOf(dot: Pick<Dot, "role">): DotRole {
+  return dot.role ?? "specialist";
+}
+
+/**
+ * 按身份核对（m2-spec 3.2）。传调用方（callerDot 的结果）；不是 Dot 发的命令，传命令作用的那个 Dot。
+ * d 留着给以后按状态核对用。
+ */
+export function requireRole(_d: Draft, dot: Pick<Dot, "role">, role: DotRole): void {
+  if (roleOf(dot) === role) return;
+  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看（D-104）");
+  reject("forbidden", "只有总 Dot 能这样做");
+}
+
+/** Agent 或请求必须是调用方自己的（m2-spec 3.2）。不返回 conflict：模型看到"会话已结束"可能去重试。 */
+export function requireOwnedBy(caller: Pick<Dot, "id">, ownerDotId: string | null, what: "Agent" | "请求" = "Agent"): void {
+  if (ownerDotId !== caller.id) reject("forbidden", what === "Agent" ? "这个 Agent 不归你管" : `这个${what}不归你管`);
+}
+
+/** 先接受再干活（m2-spec 2.4）：总 Dot 下发、还在 submitted 的单，不能派活、申请工作区、合并、改计划、交回结果。 */
+export function requireAccepted(_d: Draft, wo: Pick<WorkOrder, "status">): void {
+  if (wo.status === "submitted") reject("invalid_state", "先用 work_order_update 接受任务单");
 }
 
 export function clip(text: string, max: number): string {

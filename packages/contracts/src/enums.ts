@@ -10,6 +10,10 @@ export type DotPauseReason = z.infer<typeof DotPauseReason>;
 
 export const DotSessionStatus = z.enum(["active", "ended"]);
 
+/** Dot 的身份（m2-spec 2.2、2.4）：总 Dot 最多一个；建好后不能改。 */
+export const DotRole = z.enum(["chief", "specialist"]);
+export type DotRole = z.infer<typeof DotRole>;
+
 export const WorkOrderStatus = z.enum([
   "submitted",
   "working",
@@ -21,6 +25,12 @@ export const WorkOrderStatus = z.enum([
   "rejected",
 ]);
 export type WorkOrderStatus = z.infer<typeof WorkOrderStatus>;
+/** 任务单的来源（m2-spec 2.2）：你交代、Dot 登记的，或者总 Dot 下发的。 */
+export const WorkOrderOrigin = z.enum(["user", "dot"]);
+export type WorkOrderOrigin = z.infer<typeof WorkOrderOrigin>;
+/** 总 Dot 下的单是不是由你的消息引起的（m2-spec 3.4）。 */
+export const WorkOrderTrigger = z.enum(["user", "other"]);
+export type WorkOrderTrigger = z.infer<typeof WorkOrderTrigger>;
 export const WORK_ORDER_TERMINAL: readonly WorkOrderStatus[] = [
   "completed",
   "partially_completed",
@@ -28,6 +38,19 @@ export const WORK_ORDER_TERMINAL: readonly WorkOrderStatus[] = [
   "canceled",
   "rejected",
 ];
+
+/** Dot 之间的消息（m2-spec 3.5，D-58）：求助、通知。 */
+export const DotMailKind = z.enum(["help", "notice"]);
+export type DotMailKind = z.infer<typeof DotMailKind>;
+
+/** 信息搜集任务（m2-spec 第 4 节）：只读本地，或只联网，二选一。 */
+export const InfoMode = z.enum(["local", "web"]);
+export type InfoMode = z.infer<typeof InfoMode>;
+export const InfoTaskStatus = z.enum(["awaiting_approval", "queued", "running", "completed", "failed", "stopped", "interrupted"]);
+export type InfoTaskStatus = z.infer<typeof InfoTaskStatus>;
+export const INFO_TASK_TERMINAL: readonly InfoTaskStatus[] = ["completed", "failed", "stopped", "interrupted"];
+export const InfoFailureKind = z.enum(["timeout", "limit", "model", "interrupted", "stopped", "other"]);
+export type InfoFailureKind = z.infer<typeof InfoFailureKind>;
 
 export const PlanStepStatus = z.enum(["pending", "in_progress", "done", "blocked", "skipped"]);
 export type PlanStepStatus = z.infer<typeof PlanStepStatus>;
@@ -85,6 +108,7 @@ export const ItemType = z.enum([
   "compaction",
   "error",
   "notice",
+  "tool_call",
 ]);
 export type ItemType = z.infer<typeof ItemType>;
 export const ItemStatus = z.enum(["in_progress", "completed", "failed", "declined"]);
@@ -97,6 +121,8 @@ export const RequestKind = z.enum([
   "workspace_request",
   "spawn_approval",
   "command_config_approval",
+  "dot_proposal",
+  "info_approval",
 ]);
 export type RequestKind = z.infer<typeof RequestKind>;
 export const RequestStatus = z.enum(["pending", "answered", "resolved", "expired", "cancelled"]);
@@ -120,13 +146,20 @@ export const NotificationKind = z.enum([
   "driver_version",
   "restart_summary",
   "checkpoint_failed",
+  "work_order_stalled",
+  "work_order_overdue",
+  "work_order_unaccepted",
+  "work_order_closed",
+  "agent_update",
+  "dot_wake_limited",
+  "info_mcp_changed",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 export const NotificationStatus = z.enum(["unread", "read"]);
 
 export const DeliveryStatus = z.enum(["held", "pending", "delivered", "dropped"]);
 export type DeliveryStatus = z.infer<typeof DeliveryStatus>;
-export const DeliverySource = z.enum(["user", "platform", "agent", "external"]);
+export const DeliverySource = z.enum(["user", "platform", "agent", "external", "dot"]);
 export type DeliverySource = z.infer<typeof DeliverySource>;
 /** 投递种类（3.3）。 */
 export const DeliveryKind = z.enum([
@@ -153,6 +186,18 @@ export const DeliveryKind = z.enum([
   "plan_dependency_ready",
   "watchdog",
   "platform_notice",
+  "work_order",
+  "work_order_update",
+  "work_order_result",
+  "work_order_canceled",
+  "forwarded_report",
+  "dot_mail",
+  "agent_handover",
+  "handover_requests",
+  "patrol",
+  "stall_detected",
+  "info_result",
+  "info_failed",
 ]);
 export type DeliveryKind = z.infer<typeof DeliveryKind>;
 

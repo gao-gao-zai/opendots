@@ -19,7 +19,7 @@ import {
   type Settings,
   type StoredEvent,
 } from "@opendots/contracts";
-import { Draft, MemoryState, type Collection, type EffectWhere, type Entities, type FindOptions, type Where } from "@opendots/core";
+import { Draft, MemoryState, upcastEntity, type Collection, type EffectWhere, type Entities, type FindOptions, type Where } from "@opendots/core";
 import type { Clock, CommandSink, EventFeed, IdGen, ReadStore, Receipt } from "../../types.ts";
 
 class Rejection extends Error {
@@ -427,6 +427,9 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       usageWarned: false,
       createdAt: d.now,
       updatedAt: d.now,
+      role: p.role,
+      patrolIntervalMin: p.patrolIntervalMin,
+      patrol: { seq: 0, lastAt: null },
     });
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
     d.result = { dotId: id };
@@ -490,6 +493,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       startedAt: d.now,
       endedAt: null,
       lastContextTokens: null,
+      board: p.newSession.board,
+      toolsetVersion: p.newSession.toolsetVersion,
     });
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
     setDot(d, dot.id, {
@@ -540,6 +545,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       createdAt: d.now,
       // 和 SQLite 一样存成 JSON：之后读出的是新对象。
       message: JSON.parse(JSON.stringify(p.message)),
+      board: p.board ?? null,
     });
     for (const id of p.deliveryIds) {
       const dl = d.get("deliveries", id);
@@ -687,6 +693,12 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       version: 0,
       createdAt: d.now,
       updatedAt: d.now,
+      createdBy: "dot",
+      takenOverAt: null,
+      runningSince: null,
+      patrolMark: null,
+      errorStreak: null,
+      failedTurnStreak: 0,
     });
     d.result = { agentId: id, status: "queued" };
   },
@@ -695,7 +707,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     must(d, "dots", p.dotId, "Dot");
     checkDotCommand(d, cmd);
     const id = d.newId("workOrder");
-    d.put("workOrders", {
+    d.put("workOrders", upcastEntity("workOrders", {
       id,
       dotId: p.dotId,
       origin: "user",
@@ -715,7 +727,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       result: null,
       createdAt: d.now,
       updatedAt: d.now,
-    });
+    } as Entities["workOrders"]));
     d.result = { workOrderId: id, status: "working" };
   },
 };

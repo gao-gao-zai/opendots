@@ -1,24 +1,115 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 的命令：派活、发消息、中断、停止、重新打开、交回汇报（3.6、4.5、4.7、4.9）。
-import { PRESET_RANK, WORK_ORDER_TERMINAL, type Agent, type OutboxMessage } from "@opendots/contracts";
+import { PRESET_RANK, WORK_ORDER_TERMINAL, type Agent, type OutboxMessage, type WorkOrder } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
+import { upcastEntity } from "../memory.ts";
+import { stepAgentWarning } from "../patrol.ts";
 import {
   DEFAULT_ACCOUNT_ID,
   agentAttrs,
-  checkDotCommand,
+  callerDot,
   clip,
   deliver,
   ensureAccount,
   must,
   newRequest,
   reject,
+  requireAccepted,
+  requireOwnedBy,
+  requireRole,
   setAgent,
 } from "./helpers.ts";
 import { stopAgent } from "./lifecycle.ts";
 
-type H = Pick<HandlerMap, "agent.spawn" | "agent.message.send" | "agent.interrupt" | "agent.stop" | "agent.reopen" | "agent.report.submit">;
+type H = Pick<
+  HandlerMap,
+  | "agent.spawn"
+  | "agent.message.send"
+  | "agent.interrupt"
+  | "agent.stop"
+  | "agent.reopen"
+  | "agent.report.submit"
+  | "agent.create"
+  | "agent.handover"
+  | "agent.archive"
+>;
+
+/** 新 Agent 的初始快照：排队等启动。agent.spawn 和 agent.create（B 块）共用。里程碑 2 的字段取 contracts 的默认值。 */
+export type NewAgentFields = Pick<
+  Agent,
+  | "id"
+  | "dotId"
+  | "workOrderId"
+  | "workspaceId"
+  | "title"
+  | "brief"
+  | "model"
+  | "reasoningEffort"
+  | "preset"
+  | "network"
+  | "changeScope"
+  | "allowSharedWrite"
+  | "dedupeKey"
+  | "queuedReason"
+  | "spawnApprovalRequestId"
+> &
+  Partial<Agent>;
+
+export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
+  const base = {
+    accountId: DEFAULT_ACCOUNT_ID,
+    driver: "codex",
+    status: "queued",
+    nativeThreadId: null,
+    generation: 0,
+    sessionLoaded: false,
+    startCommit: null,
+    currentTurnId: null,
+    turnCount: 0,
+    briefSent: false,
+    outbox: [],
+    pendingAnswerRequestIds: [],
+    queuedAt: d.now,
+    pendingIntent: "start",
+    queuedFrom: null,
+    finishing: null,
+    interruptRequested: false,
+    limited: null,
+    stopping: null,
+    stopReason: null,
+    failReason: null,
+    archivePending: false,
+    usage: null,
+    lastActivityAt: null,
+    idleSince: null,
+    version: 0,
+    createdAt: d.now,
+    updatedAt: d.now,
+  } as const;
+  return upcastEntity("agents", { ...base, ...f } as Agent);
+}
+
+/**
+ * 以 Dot 的身份操作 Agent（发消息、停止，m2-spec 3.2）：Dot 发的，调用方必须是专业 Dot、而且是这个 Agent 的 Dot；
+ * 别人以 Dot 的名义发的（比如运行时），Agent 的 Dot 要存在、是专业 Dot。
+ */
+function checkDotActsOnAgent(d: Draft, cmd: Parameters<H["agent.stop"]>[1] | Parameters<H["agent.message.send"]>[1], a: Agent): void {
+  const caller = callerDot(d, cmd);
+  if (caller) {
+    requireRole(d, caller, "specialist");
+    requireOwnedBy(caller, a.dotId);
+    return;
+  }
+  if (!a.dotId) reject("invalid_state", "这个 Agent 没有 Dot");
+  requireRole(d, must(d, "dots", a.dotId, "Dot"), "specialist");
+}
+
+/** 计划某一步负责的 Agent 太多时的提醒（m2-spec 5.4），写进工具结果；没有时不加这个字段，结果和 M1 一样。 */
+function withStepWarning<T extends object>(result: T, warning: string | null): T | (T & { warning: string }) {
+  return warning ? { ...result, warning } : result;
+}
 
 const DEAD: readonly Agent["status"][] = ["interrupted", "failed", "stopped", "archived"];
 
@@ -29,6 +120,8 @@ const PRESET_LABEL = { read_only: "只读", workspace_write: "工作区可写", 
  * 这条投递来源是你，但正文是平台拼的，会引用 Agent 写的提问、Dot 起的标题：整段转义，免得被引用的内容伪造信封（3.3、D-135）。
  */
 export function userActedOnAgent(d: Draft, a: Agent, what: string): void {
+  // 没有 Dot 的 Agent：你自己的操作不用再告诉你（m2-spec 6.2）。
+  if (!a.dotId) return;
   deliver(d, { dotId: a.dotId, kind: "user_agent_action", source: "user", text: escapeEnvelope(what), attrs: agentAttrs(a), agentId: a.id });
 }
 
@@ -36,7 +129,8 @@ export const agentHandlers: H = {
   "agent.spawn"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
       if (same) {
@@ -53,10 +147,12 @@ export const agentHandlers: H = {
     if (PRESET_RANK[p.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `权限超过上限：你的上限是"${PRESET_LABEL[dot.permissionCeiling]}"`);
     }
+    let wo: WorkOrder | null = null;
     if (p.workOrderId) {
-      const wo = must(d, "workOrders", p.workOrderId, "任务单");
+      wo = must(d, "workOrders", p.workOrderId, "任务单");
       if (wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+      requireAccepted(d, wo);
     }
     ensureAccount(d);
     const id = d.newId("agent");
@@ -79,55 +175,32 @@ export const agentHandlers: H = {
         data: { preset: p.preset, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title: p.title },
       }).id;
     }
-    d.put("agents", {
-      id,
-      dotId: dot.id,
-      workOrderId: p.workOrderId,
-      workspaceId: ws.id,
-      accountId: DEFAULT_ACCOUNT_ID,
-      driver: "codex",
-      status: "queued",
-      title: p.title,
-      brief: p.brief,
-      model: p.model,
-      reasoningEffort: p.reasoningEffort,
-      preset: p.preset,
-      network: p.network,
-      changeScope: p.changeScope,
-      allowSharedWrite: p.allowSharedWrite,
-      dedupeKey: p.dedupeKey,
-      nativeThreadId: null,
-      generation: 0,
-      sessionLoaded: false,
-      startCommit: null,
-      currentTurnId: null,
-      turnCount: 0,
-      briefSent: false,
-      outbox: [],
-      pendingAnswerRequestIds: [],
-      queuedReason: approvalId ? "spawn_approval" : null,
-      spawnApprovalRequestId: approvalId,
-      queuedAt: d.now,
-      pendingIntent: "start",
-      queuedFrom: null,
-      finishing: null,
-      interruptRequested: false,
-      limited: null,
-      stopping: null,
-      stopReason: null,
-      failReason: null,
-      archivePending: false,
-      usage: null,
-      lastActivityAt: null,
-      idleSince: null,
-      version: 0,
-      createdAt: d.now,
-      updatedAt: d.now,
-    });
+    d.put(
+      "agents",
+      newAgentRecord(d, {
+        id,
+        dotId: dot.id,
+        workOrderId: p.workOrderId,
+        workspaceId: ws.id,
+        title: p.title,
+        brief: p.brief,
+        model: p.model,
+        reasoningEffort: p.reasoningEffort,
+        preset: p.preset,
+        network: p.network,
+        changeScope: p.changeScope,
+        allowSharedWrite: p.allowSharedWrite,
+        dedupeKey: p.dedupeKey,
+        queuedReason: approvalId ? "spawn_approval" : null,
+        spawnApprovalRequestId: approvalId,
+      }),
+    );
     // 名额、写锁、工作区是否 ready 由 schedule 判断；返回的是判断之后的状态。
+    // 同一步派了太多 Agent 的提醒（m2-spec 5.4，C 块）：agent.spawn 不指定步骤，传 null。
+    const warning = wo ? stepAgentWarning(d, wo, null) : null;
     d.result = () => {
       const a = d.get("agents", id)!;
-      return { agentId: id, status: a.status, queuedReason: a.queuedReason, approvalRequestId: approvalId };
+      return withStepWarning({ agentId: id, status: a.status, queuedReason: a.queuedReason, approvalRequestId: approvalId }, warning);
     };
   },
 
@@ -136,8 +209,7 @@ export const agentHandlers: H = {
     const a = must(d, "agents", p.agentId, "Agent");
     if (cmd.actor === "dot" && p.from !== "dot") reject("forbidden", "Dot 只能以自己的身份发消息");
     if (p.from === "dot") {
-      const dot = must(d, "dots", a.dotId, "Dot");
-      if (cmd.actor === "dot") checkDotCommand(d, cmd, dot);
+      checkDotActsOnAgent(d, cmd, a);
     }
     if (a.status === "stopping" || a.status === "archived") reject("invalid_state", `Agent 处于 ${a.status}，不能发消息`);
     const ws = d.get("workspaces", a.workspaceId);
@@ -183,8 +255,7 @@ export const agentHandlers: H = {
     const a = must(d, "agents", p.agentId, "Agent");
     if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份停止 Agent");
     if (p.by === "dot") {
-      const dot = must(d, "dots", a.dotId, "Dot");
-      if (cmd.actor === "dot") checkDotCommand(d, cmd, dot);
+      checkDotActsOnAgent(d, cmd, a);
     }
     if (a.status === "stopping") reject("invalid_state", "Agent 已经在停止");
     if (a.status === "stopped" || a.status === "archived") reject("invalid_state", `Agent 已经是 ${a.status}`);
@@ -210,5 +281,19 @@ export const agentHandlers: H = {
     // 只记录，不触发检查（D-137）。
     d.put("agentTurns", { ...turn, report: p.report, reportFile: p.fullTextFile });
     d.result = { turnId: turn.id };
+  },
+
+  // ---- 里程碑 2 的新命令：B 块填（m2-spec 6.1、6.3、6.4） ----
+
+  "agent.create"() {
+    reject("bad_request", "未实现");
+  },
+
+  "agent.handover"() {
+    reject("bad_request", "未实现");
+  },
+
+  "agent.archive"() {
+    reject("bad_request", "未实现");
   },
 };

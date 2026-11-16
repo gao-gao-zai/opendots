@@ -24,6 +24,7 @@ import {
   scopeCheck,
   type Git,
 } from "../git/index.ts";
+import { createInfoRunHandler, type InfoEffectDeps } from "../info/index.ts";
 import type { PlatformProcessManager } from "../process/index.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
 import { coversChecks, pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
@@ -46,6 +47,8 @@ export interface EffectRegistryDeps {
   probe: () => Promise<void>;
   /** Windows 上初始化 Codex 沙箱（D-164、D-165）；其他平台不会产生这个动作。 */
   windowsSandboxSetup?: (signal: AbortSignal) => Promise<EffectResultOf<"codex.windows_sandbox_setup">>;
+  /** 信息搜集的运行器（m2-spec 第 4 节，D 块接上）。 */
+  info?: InfoEffectDeps;
 }
 
 function need<T>(v: T | null | undefined, what: string): T {
@@ -74,6 +77,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   return {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
+    "info.run": createInfoRunHandler(deps.info),
 
     "process.terminate": async (e) => {
       const p = e.body.payload;

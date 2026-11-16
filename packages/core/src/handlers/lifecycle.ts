@@ -11,6 +11,7 @@ import {
   ensureAccount,
   hasLiveProcesses,
   must,
+  noteAgentUpdate,
   notify,
   releaseLiveRequests,
   setAgent,
@@ -47,6 +48,8 @@ export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: stri
     lastAgentMessage: null,
     startedAt: d.now,
     completedAt: null,
+    toolCalls: 0,
+    repeat: null,
   });
 }
 
@@ -491,6 +494,11 @@ function deliverStopped(d: Draft, a: Agent, dropped: OutboxMessage[], turn: Agen
   if (dropped.length > 0) parts.push(`这些消息没有发出去：\n${dropped.map((m) => `- ${clip(m.text, 500)}`).join("\n")}`);
   if (turn?.report) parts.push(`这一轮交过汇报（检查没做完）：\n${formatReport(turn.report, turn.reportFile)}`);
   if (checkpointNote) parts.push(checkpointNote);
+  // 没有 Dot 的 Agent：改成给你的通知（m2-spec 6.2）。
+  if (!a.dotId) {
+    noteAgentUpdate(d, a, "agent_stopped", parts.join("\n"));
+    return;
+  }
   deliver(d, { dotId: a.dotId, kind: "agent_stopped", source: "platform", text: parts.join("\n"), attrs: agentAttrs(a), agentId: a.id });
 }
 

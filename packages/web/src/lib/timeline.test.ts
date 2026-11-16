@@ -25,6 +25,8 @@ function turn(id: string, ordinal: number): AgentTurn {
     lastAgentMessage: null,
     startedAt: "2026-11-15T10:00:00Z",
     completedAt: null,
+    toolCalls: 0,
+    repeat: null,
   };
 }
 

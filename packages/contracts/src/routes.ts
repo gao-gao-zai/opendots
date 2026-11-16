@@ -5,6 +5,9 @@
 // 成功返回 CommandResponse；失败返回 ApiError（400 bad_request、401、403、404 not_found、409 rejected/invalid_state/conflict）。
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
+import type { AgentStatus, DotRole, DotStatus, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
+import type { Dot } from "./entities.ts";
+import type { McpAllowedTool } from "./settings.ts";
 
 export interface CommandRoute {
   method: "POST" | "PATCH" | "PUT" | "DELETE";
@@ -30,11 +33,17 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/dots/:id/retry", command: "dot.retry", params: { id: "dotId" } },
   { method: "POST", path: "/dots/:id/sessions", command: "dot.session.start_new", params: { id: "dotId" } },
   { method: "POST", path: "/dots/:id/messages", command: "dot.message.send", params: { id: "dotId" } },
-  { method: "POST", path: "/work-orders/:id/cancel", command: "work_order.cancel", params: { id: "workOrderId" } },
+  { method: "POST", path: "/work-orders/:id/cancel", command: "work_order.cancel", params: { id: "workOrderId" }, fixed: { by: "user" } },
   { method: "POST", path: "/agents/:id/messages", command: "agent.message.send", params: { id: "agentId" }, fixed: { from: "user" } },
   { method: "POST", path: "/agents/:id/interrupt", command: "agent.interrupt", params: { id: "agentId" } },
   { method: "POST", path: "/agents/:id/stop", command: "agent.stop", params: { id: "agentId" }, fixed: { by: "user" } },
   { method: "POST", path: "/agents/:id/reopen", command: "agent.reopen", params: { id: "agentId" } },
+  // ---- 里程碑 2（m2-spec 8.1） ----
+  { method: "POST", path: "/agents", command: "agent.create", params: {} },
+  { method: "POST", path: "/agents/:id/handover", command: "agent.handover", params: { id: "agentId" } },
+  { method: "POST", path: "/agents/:id/archive", command: "agent.archive", params: { id: "agentId" } },
+  { method: "POST", path: "/workspaces", command: "workspace.create", params: {} },
+  { method: "POST", path: "/info-tasks/:id/stop", command: "info.stop", params: { id: "infoTaskId" } },
   { method: "POST", path: "/requests/:id/respond", command: "request.respond", params: { id: "requestId" }, fixed: { by: "user" } },
   { method: "POST", path: "/notifications/:id/read", command: "notification.read", params: { id: "notificationId" } },
   { method: "PATCH", path: "/settings", command: "settings.update", params: {} },
@@ -51,14 +60,15 @@ export const READ_ROUTES = [
   "/projects/:id", // Project
   "/projects/:id/command-configs", // { items: CommandConfig[] }
   "/workspaces", // ?projectId= → { items: (Workspace & { diskUsageBytes: number | null })[] }
-  "/dots", // { items: Dot[] }
+  "/dots", // ?status=&role= → { items: DotListItem[] }
+  "/dots/hierarchy", // DotHierarchy（m2-spec 8.1）
   "/dots/:id", // Dot
   "/dots/:id/sessions", // { items: DotSession[] }
   "/dots/:id/sessions/:sid/messages", // ?after=&limit= → { items: DotMessage[], nextCursor }
   "/dots/:id/deliveries", // ?status= → { items: Delivery[] }
-  "/work-orders", // ?dotId=&status= → { items: WorkOrder[] }
+  "/work-orders", // ?dotId=&status=&issuerDotId=&origin= → { items: WorkOrder[] }
   "/work-orders/:id", // WorkOrder
-  "/agents", // ?dotId=&workOrderId=&status= → { items: Agent[] }
+  "/agents", // ?dotId=&workOrderId=&status=&owner=none&untracked=1 → { items: Agent[] }
   "/agents/:id", // Agent
   "/agents/:id/turns", // { items: AgentTurn[] }
   "/agents/:id/items", // ?after=&limit= → { items: Item[], nextCursor }
@@ -71,8 +81,95 @@ export const READ_ROUTES = [
   "/merges", // ?projectId= → { items: Merge[] }
   "/merges/:id", // Merge
   "/settings", // Settings
+  "/dot-mails", // ?dotId=&workOrderId= → { items: DotMail[] }（dotId 匹配发件方或收件方）
+  "/info-tasks", // ?dotId=&status= → { items: InfoTask[] }
+  "/info-tasks/:id", // InfoTask
+  "/info-tasks/:id/log", // ?after=&limit= → { items: InfoLogEntry[], nextCursor }
+  "/info-tasks/:id/pages/:n", // InfoPage（JSON，不按 HTML 返回，m2-spec 8.2）
   "/events", // SSE（7.3）
 ] as const;
+
+/**
+ * 不是命令、但会联网或可能花钱的 POST 接口（m2-spec 8.1）。和写接口一样校验 Origin，不产生事件。
+ * 实现在 server/src/http/info-probes.ts。
+ */
+export const PROBE_ROUTES = [
+  { method: "POST", path: "/info/search-test" }, // InfoSearchTestRequest → InfoSearchTestResponse
+  { method: "POST", path: "/info/mcp-servers/:id/tools" }, // 无请求体 → McpToolsResponse
+] as const;
+
+/** POST /info/search-test 的请求体：用一个搜索来源试搜一次。 */
+export interface InfoSearchTestRequest {
+  sourceId: string;
+  query: string;
+}
+/** 搜索来源返回的一条结果（m2-spec 4.3 第 1 条）。 */
+export interface SearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+  publishedAt?: string;
+}
+export interface InfoSearchTestResponse {
+  hits: SearchHit[];
+}
+/** POST /info/mcp-servers/:id/tools 的返回：服务列出的工具和它们的哈希，给你勾选。 */
+export interface McpToolsResponse {
+  tools: McpAllowedTool[];
+}
+
+/** GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null）。 */
+export type DotListItem = Dot & { toolsetVersion: number | null };
+
+/** GET /dots/hierarchy 的返回（m2-spec 8.1、8.2 的层级图）。 */
+export interface DotHierarchy {
+  chief: HierarchyDot | null;
+  specialists: HierarchyDot[];
+  /** 没有 Dot 的 Agent（你直接建的，还没交给 Dot）。 */
+  unownedAgents: HierarchyAgent[];
+}
+export interface HierarchyDot {
+  id: string;
+  name: string;
+  role: DotRole;
+  status: DotStatus;
+  toolsetVersion: number | null;
+  /** 在办的任务单（办理的；总 Dot 是它下发的）。 */
+  workOrders: { id: string; title: string; status: WorkOrderStatus; origin: WorkOrderOrigin; dotId: string; issuerDotId: string | null }[];
+  /** 没归档的 Agent。 */
+  agents: HierarchyAgent[];
+}
+export interface HierarchyAgent {
+  id: string;
+  title: string;
+  status: AgentStatus;
+  workOrderId: string | null;
+  /** 有 Dot、没挂任务单（m2-spec 2.3）。 */
+  untracked: boolean;
+}
+
+/** 信息搜集的一条工具调用记录（`<数据目录>/info/<id>/log.jsonl` 的一行，m2-spec 4.1 第 7 条）。 */
+export interface InfoLogEntry {
+  /** 从 1 开始的序号，分页用。 */
+  seq: number;
+  at: string;
+  tool: string;
+  /** 脱敏后的参数。 */
+  params: unknown;
+  resultChars: number;
+  durationMs: number;
+  /** 发出去的内容（搜索词、抓取的网址、MCP 工具的参数）。 */
+  outbound: boolean;
+  error: string | null;
+}
+
+/** GET /info-tasks/:id/pages/:n 的返回：抓到的网页。 */
+export interface InfoPage {
+  n: number;
+  url: string;
+  title: string;
+  markdown: string;
+}
 
 /** GET /system 的返回。 */
 export interface SystemInfo {

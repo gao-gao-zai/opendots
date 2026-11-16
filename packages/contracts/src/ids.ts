@@ -25,6 +25,8 @@ export const ID_PREFIX = {
   event: "evt",
   effect: "eff",
   outbox: "obx",
+  dotMail: "dml",
+  infoTask: "inf",
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -54,9 +56,20 @@ export const MergeId = idSchema("merge");
 export const AccountId = idSchema("account");
 export const ProcessId = idSchema("process");
 export const EffectId = idSchema("effect");
+export const DotMailId = idSchema("dotMail");
+export const InfoTaskId = idSchema("infoTask");
 
 /** 命令编号：调用方给的任意非空字符串（网页每次操作生成），或者平台的确定性拼法 `cmd:…`。 */
 export const CommandId = z.string().min(1).max(512);
+
+/**
+ * Dot 工具调用的命令编号里的会话编号（`cmd:dot:<dotSessionId>:…`，m2-spec 3.2）；不是这个格式返回 null。
+ * actor=dot 的命令必须是这个格式，决策函数靠它认准调用方（core/src/handlers/helpers.ts 的 callerDot）。
+ */
+export function dotToolCommandSessionId(commandId: string): string | null {
+  const m = /^cmd:dot:([^:]+):/.exec(commandId);
+  return m ? m[1]! : null;
+}
 
 /** 确定性的编号拼法（5.2）。 */
 export const ids = {
@@ -73,6 +86,8 @@ export const ids = {
   mcp: (agentId: string, generation: number, mcpRequestId: string | number) => `cmd:mcp:${agentId}:${generation}:${mcpRequestId}`,
   watchdog: (rule: string, objectId: string, version: number | string, repeat?: number) =>
     `cmd:wd:${rule}:${objectId}:${version}` + (repeat === undefined ? "" : `:${repeat}`),
+  /** 信息搜集运行器每次模型请求之后的用量（m2-spec 4.1、7.1）。 */
+  infoUsage: (infoTaskId: string, modelRequests: number) => `cmd:info:${infoTaskId}:${modelRequests}`,
   limitResume: (agentId: string, limitedSinceSeq: number) => `cmd:limit:${agentId}:${limitedSinceSeq}`,
   accountLimitExpired: (accountId: string, limitedUntil: string) => `cmd:acclimit:${accountId}:${limitedUntil}`,
   processExited: (processId: string) => `cmd:proc:${processId}:exited`,

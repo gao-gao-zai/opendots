@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目、检查命令、设置、密钥、系统状态（5.3）。
-import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
+import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, patrolIntervalProblem, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
 import { must, newRequest, notify, reject } from "./helpers.ts";
@@ -161,6 +161,15 @@ export const projectHandlers: H = {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
     if (!parsed.success) reject("bad_request", "设置不合法", parsed.error.issues);
+    // 巡检间隔改了：没设自己间隔的 Dot 都按新值核对模型的缓存有效期（m2-spec 5.2）。小于 5 分钟由 Settings 结构拒绝。
+    const interval = parsed.data.patrol.intervalMin;
+    if (interval !== d.settings().patrol.intervalMin) {
+      for (const dot of d.find("dots", {})) {
+        if (dot.patrolIntervalMin !== null && dot.patrolIntervalMin !== undefined) continue;
+        const problem = patrolIntervalProblem(interval, dot.model);
+        if (problem) reject("bad_request", `${dot.name}：${problem}`);
+      }
+    }
     const before = d.settings().codex;
     d.emit({ type: "settings.updated", payload: parsed.data });
     if (codexSettingsChanged(before, parsed.data.codex)) d.effect({ type: "system.probe", payload: {} });

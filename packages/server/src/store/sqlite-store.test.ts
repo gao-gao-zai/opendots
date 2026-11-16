@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "../db/database.ts";
 import { appendEvent } from "./event-log.ts";
 import { fx } from "./fixtures.ts";
-import { Projector, ensureProjections, projectionMeta, rebuildProjections } from "./projector.ts";
+import { PROJECTION_SCHEMA_VERSION, Projector, ensureProjections, projectionMeta, rebuildProjections } from "./projector.ts";
 import { SqliteStore } from "./sqlite-store.ts";
 import { SqliteWebSessionStore } from "./web-sessions.ts";
 
@@ -79,6 +79,24 @@ function seedEvents(): EventBody[] {
     // 同一实体再写一次：覆盖
     { type: "agent.updated", payload: fx.agent({ status: "starting", version: 1 }) },
     { type: "dot.message.excluded", payload: { dotId: "dot_1", sessionId: "dss_1", ordinal: 1, messageId: "x" } },
+    // 里程碑 2：总 Dot、带状态板的消息、下发的单、Dot 消息、信息搜集任务。
+    { type: "dot.created", payload: fx.dot({ id: "dot_3", name: "chief", role: "chief", projectIds: [], currentSessionId: null }) },
+    { type: "dot_session.started", payload: fx.dotSession({ id: "dss_3", dotId: "dot_3", toolsetVersion: 2, board: { at: T, workOrders: {}, agents: {}, dots: {}, infoTasks: {}, requests: {} } }) },
+    {
+      type: "dot.message.appended",
+      payload: fx.dotMessage({
+        dotId: "dot_3",
+        sessionId: "dss_3",
+        ordinal: 0,
+        messageId: "dmsg_b",
+        board: { at: T, workOrders: { wo_3: { status: "submitted", title: "t", progress: null, inputRequired: null, blocked: false, blockedReason: null, toDotId: "dot_1", steps: {} } }, agents: {}, dots: {}, infoTasks: {}, requests: {} },
+      }),
+    },
+    { type: "work_order.updated", payload: fx.workOrder({ id: "wo_3", origin: "dot", issuerDotId: "dot_3", dedupeKey: "k", status: "submitted" }) },
+    { type: "dot_mail.updated", payload: fx.dotMail() },
+    { type: "dot_mail.updated", payload: fx.dotMail({ id: "dml_2", kind: "help", fromDotId: "dot_2", toDotId: "dot_3", workOrderId: "wo_3" }) },
+    { type: "info_task.updated", payload: fx.infoTask() },
+    { type: "info_task.updated", payload: fx.infoTask({ id: "inf_2", mode: "local", status: "running", workOrderId: "wo_1", startedAt: T }) },
   ];
 }
 
@@ -101,6 +119,8 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   checkRuns: C.CheckRun,
   merges: C.Merge,
   processes: C.ManagedProcess,
+  dotMails: C.DotMail,
+  infoTasks: C.InfoTask,
 };
 
 describe("fixtures", () => {
@@ -415,7 +435,7 @@ describe("重建（D-129）", () => {
     db.run("UPDATE dots SET payload_json = '{}'");
     expect(rebuildProjections(db)).toBe(store.lastSequence());
     expect(snapshot()).toEqual(before);
-    expect(projectionMeta(db)).toEqual({ schemaVersion: 1, lastSequence: store.lastSequence() });
+    expect(projectionMeta(db)).toEqual({ schemaVersion: PROJECTION_SCHEMA_VERSION, lastSequence: store.lastSequence() });
     // web_sessions 不是投影，不受影响
   });
 

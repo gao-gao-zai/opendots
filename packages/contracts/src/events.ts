@@ -31,6 +31,8 @@ export const EventBody = z.discriminatedUnion("type", [
   ev("notification.updated", En.Notification),
   ev("account.updated", En.Account),
   ev("check_run.updated", En.CheckRun),
+  ev("dot_mail.updated", En.DotMail),
+  ev("info_task.updated", En.InfoTask),
   ev(
     "conflict_check.recorded",
     z.object({
@@ -97,6 +99,10 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
       return { kind: "dot", id: String(p.dotId) };
     case "dot.message.appended":
     case "dot.message.excluded":
+      return { kind: "dot", id: String(p.dotId) };
+    case "dot_mail.updated":
+      return { kind: "dot", id: String(p.toDotId) };
+    case "info_task.updated":
       return { kind: "dot", id: String(p.dotId) };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };

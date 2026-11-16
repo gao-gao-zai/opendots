@@ -53,6 +53,12 @@ export function makeAgent(over: Partial<Agent> = {}): Agent {
     version: 3,
     createdAt: T0,
     updatedAt: T0,
+    createdBy: "dot",
+    takenOverAt: null,
+    runningSince: null,
+    patrolMark: null,
+    errorStreak: null,
+    failedTurnStreak: 0,
     ...over,
   };
 }

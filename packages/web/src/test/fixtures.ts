@@ -49,6 +49,12 @@ export function agent(over: Partial<Agent> = {}): Agent {
     version: 1,
     createdAt: AT,
     updatedAt: AT,
+    createdBy: "dot",
+    takenOverAt: null,
+    runningSince: null,
+    patrolMark: null,
+    errorStreak: null,
+    failedTurnStreak: 0,
     ...over,
   };
 }
@@ -70,6 +76,9 @@ export function dot(over: Partial<Dot> = {}): Dot {
     usageWarned: false,
     createdAt: AT,
     updatedAt: AT,
+    role: "specialist",
+    patrolIntervalMin: null,
+    patrol: { seq: 0, lastAt: null },
     ...over,
   };
 }
@@ -158,6 +167,7 @@ export function item(over: Partial<Item> = {}): Item {
     requestId: null,
     createdAt: AT,
     updatedAt: AT,
+    tool: null,
     ...over,
   };
 }
@@ -172,6 +182,7 @@ export function dotMessage(over: Partial<DotMessage> = {}): DotMessage {
     excluded: false,
     createdAt: AT,
     message: { role: "user", content: "你好", timestamp: 0 },
+    board: null,
     ...over,
   };
 }

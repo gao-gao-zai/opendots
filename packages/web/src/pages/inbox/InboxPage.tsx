@@ -20,6 +20,9 @@ const KIND_ORDER: Record<RequestKind, number> = {
   workspace_request: 3,
   agent_question: 4,
   dot_question: 5,
+  // 里程碑 2 的平台请求（F 块定位置）。
+  dot_proposal: 3,
+  info_approval: 3,
 };
 
 function RequestsColumn() {

@@ -77,6 +77,8 @@ const dotMessages: TableSpec = (() => {
     created_at: "createdAt",
   });
   columns.message_json = (e) => JSON.stringify(e.message ?? null);
+  // 状态板快照（m2-spec 3.3）：这张表没有 payload_json，单放一列（003_chief_dot.sql）。
+  columns.board_json = (e) => (e.board === undefined || e.board === null ? null : JSON.stringify(e.board));
   fields.dotId = "s.dot_id";
   return {
     collection: "dotMessages",
@@ -87,7 +89,7 @@ const dotMessages: TableSpec = (() => {
     payload: false,
     from: "dot_messages t LEFT JOIN dot_sessions s ON s.dot_session_id = t.dot_session_id",
     select:
-      "s.dot_id AS dot_id, t.dot_session_id AS dot_session_id, t.ordinal AS ordinal, t.message_id AS message_id, t.role AS role, t.excluded AS excluded, t.created_at AS created_at, t.message_json AS message_json",
+      "s.dot_id AS dot_id, t.dot_session_id AS dot_session_id, t.ordinal AS ordinal, t.message_id AS message_id, t.role AS role, t.excluded AS excluded, t.created_at AS created_at, t.message_json AS message_json, t.board_json AS board_json",
     keyExpr: "(t.dot_session_id || ':' || t.ordinal)",
     fromRow: (row) => ({
       dotId: row.dot_id === null || row.dot_id === undefined ? "" : String(row.dot_id),
@@ -98,6 +100,7 @@ const dotMessages: TableSpec = (() => {
       excluded: Number(row.excluded) === 1,
       createdAt: String(row.created_at),
       message: JSON.parse(String(row.message_json)),
+      board: row.board_json === null || row.board_json === undefined ? null : JSON.parse(String(row.board_json)),
     }),
   };
 })();
@@ -128,11 +131,17 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     kind: "kind",
     status: "status",
   }),
-  dots: payloadTable("dots", "dots", "dot_id", {
-    status: "status",
-    current_session_id: "currentSessionId",
-    updated_at: "updatedAt",
-  }),
+  dots: (() => {
+    const spec = payloadTable("dots", "dots", "dot_id", {
+      status: "status",
+      current_session_id: "currentSessionId",
+      updated_at: "updatedAt",
+    });
+    // 身份（m2-spec 2.4）：M1 留下、还没 upcast 的实体没有 role，按专业 Dot 写。
+    spec.columns.role = (e) => sqlValue(e.role ?? "specialist");
+    spec.fields.role = "t.role";
+    return spec;
+  })(),
   dotSessions,
   dotMessages,
   dotTurns: payloadTable("dotTurns", "dot_turns", "dot_turn_id", {
@@ -158,6 +167,8 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     status: "status",
     origin: "origin",
     updated_at: "updatedAt",
+    issuer_dot_id: "issuerDotId",
+    dedupe_key: "dedupeKey",
   }),
   agents: payloadTable("agents", "agents", "agent_id", {
     dot_id: "dotId",
@@ -223,6 +234,25 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     source_branch: "sourceBranch",
     status: "status",
     merge_commit: "mergeCommit",
+    updated_at: "updatedAt",
+  }),
+  // ---- 里程碑 2（003_chief_dot.sql） ----
+  dotMails: payloadTable("dotMails", "dot_mails", "dot_mail_id", {
+    from_dot_id: "fromDotId",
+    to_dot_id: "toDotId",
+    kind: "kind",
+    work_order_id: "workOrderId",
+    created_at: "createdAt",
+  }),
+  infoTasks: payloadTable("infoTasks", "info_tasks", "info_task_id", {
+    dot_id: "dotId",
+    work_order_id: "workOrderId",
+    mode: "mode",
+    status: "status",
+    dedupe_key: "dedupeKey",
+    created_at: "createdAt",
+    started_at: "startedAt",
+    completed_at: "completedAt",
     updated_at: "updatedAt",
   }),
   processes: payloadTable("processes", "processes", "process_id", {

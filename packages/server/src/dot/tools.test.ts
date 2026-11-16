@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { CommandBody, DotTools, dotToolJsonSchemas } from "@opendots/contracts";
+import { CommandBody, SpecialistDotTools, dotToolJsonSchemasV1 } from "@opendots/contracts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
-import { MEMO_TOOLS, MUTATING_TOOLS, buildAgentTools, formatCommandResult, isDotTool, isMutatingTool, toolCommand } from "./tools.ts";
+import { MEMO_TOOLS, MUTATING_TOOLS, buildAgentTools, formatCommandResult, isDotTool, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
 import { DEFAULT_DOC_RULES } from "@opendots/contracts";
 
 describe("工具对应的命令（3.6）", () => {
@@ -65,17 +66,19 @@ describe("工具对应的命令（3.6）", () => {
   test("工具分类和结果写法", () => {
     expect(isMutatingTool("agent_spawn")).toBe(true);
     expect(isMutatingTool("agent_list")).toBe(false);
-    expect(isDotTool("agent_list")).toBe(true);
-    expect(isDotTool("toString")).toBe(false);
-    for (const n of MEMO_TOOLS) expect(isDotTool(n)).toBe(true);
-    // 所有工具不是改状态的就是查询类的，都在 DotTools 里。
-    for (const n of MUTATING_TOOLS) expect(Object.hasOwn(DotTools, n)).toBe(true);
+    expect(isDotTool("specialist", "agent_list")).toBe(true);
+    expect(isDotTool("specialist", "toString")).toBe(false);
+    expect(isDotTool("chief", "toString")).toBe(false);
+    expect(isDotTool("chief", "agent_spawn")).toBe(false);
+    for (const n of MEMO_TOOLS) expect(isDotTool("specialist", n)).toBe(true);
+    // 所有工具不是改状态的就是查询类的，都在专业 Dot 的工具表里。
+    for (const n of MUTATING_TOOLS) expect(Object.hasOwn(SpecialistDotTools, n)).toBe(true);
     expect(formatCommandResult({ agentId: "ag_1" })).toBe('{"agentId":"ag_1"}');
     expect(formatCommandResult(null)).toBe('{"ok":true}');
   });
 
   test("按会话里存下的工具集生成 pi 工具", async () => {
-    const defs = dotToolJsonSchemas();
+    const defs = dotToolJsonSchemasV1();
     const calls: unknown[] = [];
     const tools = buildAgentTools(defs, async (name, id, params) => {
       calls.push([name, id, params]);
@@ -85,6 +88,28 @@ describe("工具对应的命令（3.6）", () => {
     const r = await tools[0]!.execute("call_1", { a: 1 });
     expect(r.content).toEqual([{ type: "text", text: "结果" }]);
     expect(calls).toEqual([[defs[0]!.name, "call_1", { a: 1 }]]);
+  });
+});
+
+describe("工具集和参数解析带身份（m2-spec 3.1、3.6、第 10 节第 0 步）", () => {
+  test("V1 工具集和 M1 逐字节相同（M1 留下的会话、第 0 步新开的会话都用它）", () => {
+    // M1 的 dotToolJsonSchemas() 输出的 JSON 的 SHA-256（第 0 步开工前从 M1 的代码算出）。
+    const json = JSON.stringify(dotToolJsonSchemasV1());
+    expect(createHash("sha256").update(json).digest("hex")).toBe("b7d11b467e23b4e3729d6ff6c257d3552c7191c531e27536501d248d99c27a2a");
+  });
+
+  test("parseToolParams 按身份查工具表", () => {
+    expect(parseToolParams("specialist", "agent_stop", { agentId: "ag_1" })).toEqual({ agentId: "ag_1" });
+    expect(parseToolParams("chief", "ask_user", { question: "q" })).toEqual({ question: "q" });
+    // 总 Dot 没有 agent_spawn：类型上不让写，运行时也报"没有工具"。
+    expect(() => parseToolParams("chief", "agent_spawn" as never, { title: "t" })).toThrow(/没有工具 agent_spawn/);
+    expect(() => parseToolParams("specialist", "toString" as never, {})).toThrow(/没有工具/);
+    // 旧的调法（不带新参数）照样能过。
+    expect(parseToolParams("specialist", "work_order_update", { workOrderId: "wo_1", status: "completed", result: "好了" })).toEqual({
+      workOrderId: "wo_1",
+      status: "completed",
+      result: "好了",
+    });
   });
 });
 

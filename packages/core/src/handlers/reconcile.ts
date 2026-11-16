@@ -4,6 +4,7 @@ import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { clip, deliver, notify, setAgent } from "./helpers.ts";
+import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
 
 type H = Pick<HandlerMap, "runtime.reconcile">;
@@ -27,6 +28,16 @@ export const reconcileHandlers: H = {
         notes.set(dotId, n);
       }
       return n;
+    };
+    // 没有 Dot 的 Agent（你直接建的，m2-spec 6.2、7.8）：按 Agent 分段写进重启摘要，不产生投递。
+    const userNotes = new Map<string, { title: string; note: DotNote }>();
+    const userNoteOf = (agentId: string, title: string): DotNote => {
+      let u = userNotes.get(agentId);
+      if (!u) {
+        u = { title, note: { interrupted: [], undelivered: [], answers: [] } };
+        userNotes.set(agentId, u);
+      }
+      return u.note;
     };
 
     // 第 1 步已经结束了所有残留进程：登记为已退出。
@@ -73,7 +84,7 @@ export const reconcileHandlers: H = {
       if (a.sessionLoaded || dropped.length > 0 || answerIds.length > 0) {
         a = setAgent(d, a.id, { sessionLoaded: false, outbox: [], pendingAnswerRequestIds: [] });
       }
-      const n = noteOf(a.dotId);
+      const n = a.dotId ? noteOf(a.dotId) : userNoteOf(a.id, a.title);
       for (const m of dropped) n.undelivered.push(`- 给「${a.title}」：${clip(m.text, 300)}`);
       for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给「${a.title}」：${clip(t.trim(), 300)}`);
       for (const rid of answerIds) {
@@ -150,6 +161,9 @@ export const reconcileHandlers: H = {
       }
     }
 
+    // 还在跑的信息搜集任务（m2-spec 4.8、7.8 第 1 条，D 块）：返回写进重启摘要的行。
+    const infoLines = reconcileInfoTasks(d);
+
     // 第 6 步：通知 Dot 和你。
     let affected = 0;
     for (const [dotId, n] of notes) {
@@ -167,7 +181,11 @@ export const reconcileHandlers: H = {
         d,
         "restart_summary",
         "OpenDots 已重启",
-        `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
+        [
+          `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
+          ...userAgentSections(userNotes),
+          ...(infoLines.length > 0 ? [`信息搜集：\n${infoLines.join("\n")}`] : []),
+        ].join("\n\n"),
       );
     }
     d.emit({
@@ -176,6 +194,20 @@ export const reconcileHandlers: H = {
     });
   },
 };
+
+/** 没有 Dot 的 Agent 在重启摘要里的段落，每个 Agent 一段；什么都没有的不写。 */
+function userAgentSections(userNotes: ReadonlyMap<string, { title: string; note: DotNote }>): string[] {
+  const out: string[] = [];
+  for (const [agentId, { title, note: n }] of userNotes) {
+    if (n.interrupted.length + n.undelivered.length + n.answers.length === 0) continue;
+    const parts = [`你直接管的 Agent「${clip(title, 120)}」（${agentId}）：`];
+    if (n.interrupted.length) parts.push(`被中断：\n${n.interrupted.join("\n")}`);
+    if (n.undelivered.length) parts.push(`没有送达的消息：\n${n.undelivered.join("\n")}`);
+    if (n.answers.length) parts.push(`还没送到的答案：\n${n.answers.join("\n")}`);
+    out.push(parts.join("\n"));
+  }
+  return out;
+}
 
 /** running / waiting 的：这一轮改为 interrupted，Agent 改为 interrupted，做一次检查点提交（5.8 第 3 步）。 */
 function interruptAgent(d: Draft, agentId: string, n: DotNote): void {

@@ -22,7 +22,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
-  dotToolJsonSchemas,
+  dotToolJsonSchemasV1,
   ids,
   type Actor,
   type Command,
@@ -32,6 +32,7 @@ import {
   type Delivery,
   type Dot,
   type DotPauseReason,
+  type DotRole,
   type DotSession,
   type DotStatus,
   type ModelRef,
@@ -526,10 +527,11 @@ export class DotRuntime {
     });
     const currentState = oldSessionId === null ? null : buildCurrentState(store, fresh, localTimeWithOffset(nowMs));
     const systemPrompt = buildSystemPrompt({ dot: fresh, projects, settings: store.settings(), nonce, currentState });
-    const tools = dotToolJsonSchemas().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    // 第 0 步：工具集照旧是 M1 那一份（toolsetVersion 1），按身份生成和状态板（m2-spec 3.3、3.6）由 E 块做。
+    const tools = dotToolJsonSchemasV1().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
     const out = await this.submit(ids.dotRotate(oldSessionId ?? `init:${this.dotId}`), "runtime", {
       type: "dot.session.rotated",
-      payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, systemPrompt, tools } },
+      payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, systemPrompt, tools, board: null, toolsetVersion: 1 } },
     });
     if (out.status === "rejected") {
       if (this.dot()?.currentSessionId !== oldSessionId) return true;
@@ -940,7 +942,9 @@ export class DotRuntime {
     const session = this.session;
     const dot = this.dot();
     if (gen !== this.gen || !session || !dot) throw new Error("运行已中止，这个调用没有执行");
-    if (!isDotTool(name)) throw new Error(`没有工具 ${name}`);
+    // 按调用方的身份查工具表（m2-spec 3.1）。M1 留下的 Dot 没有 role，一律是专业 Dot。
+    const role = dot.role ?? "specialist";
+    if (!isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     if (isMutatingTool(name)) {
       if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
       const body = toolCommand(name, this.dotId, params);
@@ -953,17 +957,20 @@ export class DotRuntime {
       const key = `${name}\0${stableStringify(params)}`;
       const seq = this.changeSeq;
       if (this.memo.get(key) === seq) return NO_CHANGE_TEXT;
-      const text = await this.runRead(name, params, dot, session);
+      const text = await this.runRead(role, name, params, dot, session);
       this.memo.set(key, seq);
       return text;
     }
-    return this.runRead(name, params, dot, session);
+    return this.runRead(role, name, params, dot, session);
   }
 
-  private async runRead(name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
+  private async runRead(role: DotRole, name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
+    // 总 Dot 的查询工具（m2-spec 3.1、3.2）由 E 块加。
+    if (role !== "specialist") throw new Error(`没有工具 ${name}`);
     const ctx: ReadToolContext = {
       store: this.deps.store,
       dot,
+      role,
       nonce: session.nonce,
       nowMs: this.deps.clock.nowMs(),
       workspaceRead: this.deps.workspaceRead,
@@ -972,15 +979,15 @@ export class DotRuntime {
     };
     switch (name) {
       case "capabilities":
-        return capabilities(ctx, parseToolParams(name, params));
+        return capabilities(ctx, parseToolParams(role, name, params));
       case "agent_list":
-        return agentList(ctx, parseToolParams(name, params));
+        return agentList(ctx, parseToolParams(role, name, params));
       case "agent_read":
-        return agentRead(ctx, parseToolParams(name, params));
+        return agentRead(ctx, parseToolParams(role, name, params));
       case "work_order_read":
-        return workOrderRead(ctx, parseToolParams(name, params));
+        return workOrderRead(ctx, parseToolParams(role, name, params));
       case "workspace_read":
-        return workspaceRead(ctx, parseToolParams(name, params));
+        return workspaceRead(ctx, parseToolParams(role, name, params));
       default:
         throw new Error(`没有工具 ${name}`);
     }

@@ -3,11 +3,20 @@
 import { WORK_ORDER_TERMINAL, type WorkOrder } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { checkDotCommand, clip, deliver, must, reject } from "./helpers.ts";
+import { upcastEntity } from "../memory.ts";
+import { stepAgentWarning } from "../patrol.ts";
+import { callerDot, clip, deliver, must, reject, requireAccepted, requireRole } from "./helpers.ts";
 import { archiveWorkOrderAgents, type WorkOrderAgentOutcome } from "./lifecycle.ts";
 import { mergeSteps, remindReadySteps, validatePlan } from "./plan.ts";
 
-type H = Pick<HandlerMap, "work_order.open" | "work_order.update" | "work_order.cancel" | "plan.update">;
+type H = Pick<HandlerMap, "work_order.open" | "work_order.update" | "work_order.cancel" | "plan.update" | "work_order.create">;
+
+/** 新任务单的快照：没给的里程碑 2 字段取 contracts 的默认值（m2-spec 2.2）。work_order.open 和 work_order.create（A 块）共用。 */
+export function newWorkOrderRecord(
+  f: Pick<WorkOrder, "id" | "dotId" | "title" | "description" | "status" | "plan" | "createdAt" | "updatedAt"> & Partial<WorkOrder>,
+): WorkOrder {
+  return upcastEntity("workOrders", { origin: "user", progress: null, inputRequired: null, result: null, ...f } as WorkOrder);
+}
 
 function ownWorkOrder(d: Draft, dotId: string, workOrderId: string): WorkOrder {
   const wo = must(d, "workOrders", workOrderId, "任务单");
@@ -40,33 +49,39 @@ export const workOrderHandlers: H = {
   "work_order.open"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
+    // 把交接过来的 Agent 挂到新单上（m2-spec 6.3）由 A 块实现。
+    if (p.adoptAgentIds.length > 0) reject("bad_request", "未实现：adoptAgentIds");
     const id = d.newId("workOrder");
     const plan = mergeSteps(d, p.plan);
     validatePlan(plan);
-    d.put("workOrders", {
-      id,
-      dotId: dot.id,
-      origin: "user",
-      title: p.title,
-      description: p.description,
-      status: "working",
-      plan,
-      progress: null,
-      inputRequired: null,
-      result: null,
-      createdAt: d.now,
-      updatedAt: d.now,
-    });
+    d.put(
+      "workOrders",
+      newWorkOrderRecord({
+        id,
+        dotId: dot.id,
+        origin: "user",
+        title: p.title,
+        description: p.description,
+        status: "working",
+        plan,
+        createdAt: d.now,
+        updatedAt: d.now,
+      }),
+    );
     d.result = { workOrderId: id, status: "working" };
   },
 
   "work_order.update"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
     const wo = ownWorkOrder(d, dot.id, p.workOrderId);
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    // 总 Dot 下发的单的完整状态机（接受、拒绝、受阻、待决策问题、引用、转交报告，m2-spec 2.4、3.2）由 A 块实现。
+    if (p.status === "rejected") reject("bad_request", "未实现：拒绝任务单");
     const patch: Partial<WorkOrder> = {};
     if (p.progress !== undefined) patch.progress = p.progress;
     if (p.inputRequired !== undefined) patch.inputRequired = p.inputRequired;
@@ -84,6 +99,10 @@ export const workOrderHandlers: H = {
 
   "work_order.cancel"(d, cmd) {
     const p = cmd.body.payload;
+    // 照 agent.stop 的写法（m2-spec 3.2）：Dot 只能以自己的身份取消。
+    if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份取消任务单");
+    // 下单的总 Dot 取消（by=dot）由 A 块实现。
+    if (p.by === "dot") reject("bad_request", "未实现：总 Dot 取消任务单");
     const wo = must(d, "workOrders", p.workOrderId, "任务单");
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
     const next = d.update("workOrders", wo.id, { status: "canceled", result: p.reason ? `已取消：${p.reason}` : "已取消" });
@@ -102,13 +121,27 @@ export const workOrderHandlers: H = {
   "plan.update"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
     const wo = ownWorkOrder(d, dot.id, p.workOrderId);
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    requireAccepted(d, wo);
     const steps = mergeSteps(d, p.steps, wo.plan);
     validatePlan(steps);
     const next = d.update("workOrders", wo.id, { plan: steps });
     remindReadySteps(d, next, wo.plan, steps);
-    d.result = { workOrderId: wo.id, steps: steps.map((s) => ({ id: s.id, title: s.title, status: s.status })) };
+    // 同一步派了太多 Agent 的提醒（m2-spec 5.4，C 块）：逐步问一遍，有提醒才加 warnings，没有时结果和 M1 一样。
+    const warnings = steps.map((st) => stepAgentWarning(d, next, st.id)).filter((w): w is string => w !== null);
+    d.result = {
+      workOrderId: wo.id,
+      steps: steps.map((s) => ({ id: s.id, title: s.title, status: s.status })),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  },
+
+  // ---- 里程碑 2：A 块填（m2-spec 2.4、3.2） ----
+
+  "work_order.create"() {
+    reject("bad_request", "未实现");
   },
 };

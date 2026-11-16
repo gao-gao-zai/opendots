@@ -133,7 +133,8 @@ export class DotRuntimeManager {
         this.runtimes.get(b.payload.dotId)?.noteChange();
         break;
       case "agent.updated":
-        this.runtimes.get(b.payload.dotId)?.noteChange();
+        // 没有 Dot 的 Agent（你直接建的，m2-spec 6.2）不影响任何 Dot。
+        if (b.payload.dotId) this.runtimes.get(b.payload.dotId)?.noteChange();
         break;
       case "agent_turn.updated":
       case "item.updated": {

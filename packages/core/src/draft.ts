@@ -66,6 +66,8 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   checkRuns: () => "check_run.updated",
   merges: () => "merge.updated",
   processes: () => "process.updated",
+  dotMails: () => "dot_mail.updated",
+  infoTasks: () => "info_task.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {
@@ -169,6 +171,11 @@ export class Draft implements StateView {
 
   secretNames(): string[] {
     return this.base.secretNames();
+  }
+
+  /** 这个实体是不是这条命令里新建的（读模型里原来没有）。 */
+  isNewInDraft<C extends Collection>(c: C, id: string): boolean {
+    return !!this.writes.get(c)?.has(id) && this.base.get(c, id) === null;
   }
 
   // ---------- 写 ----------

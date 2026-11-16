@@ -4,6 +4,7 @@ import { EffectFailure, EffectResults, type EffectBody, type EffectOf, type Effe
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
+import { onInfoRunResult } from "./info.ts";
 import { clip, deliver, deliverToAgentDot, hasLiveProcesses, notify, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
 import { emptySystem } from "./project.ts";
@@ -17,7 +18,8 @@ interface ResultSchema {
   safeParse(v: unknown): { success: true; data: unknown } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } };
 }
 
-interface Ctx<T extends EffectType> {
+/** 一条动作结果在各个处理函数里的样子（info.ts 的 onInfoRunResult 也用它）。 */
+export interface ResultCtx<T extends EffectType> {
   effectId: string;
   body: EffectOf<T>;
   outcome: Outcome;
@@ -26,6 +28,8 @@ interface Ctx<T extends EffectType> {
   failure: EffectFailure | null;
   note: (s: string) => void;
 }
+
+type Ctx<T extends EffectType> = ResultCtx<T>;
 
 type ResultHandlers = { [T in EffectType]: (d: Draft, x: Ctx<T>) => void };
 
@@ -283,7 +287,13 @@ function conflictResult(d: Draft, x: Ctx<"conflict_check.execute">): void {
   // 投给在这些分支上有 Agent 的 Dot；找不到的，投给绑定了这个项目的所有 Dot。
   const branches = new Set(fresh.flatMap((c) => [c.branchA, c.branchB]));
   const wsIds = d.find("workspaces", { projectId }).filter((w) => w.branch && branches.has(w.branch)).map((w) => w.id);
-  const dotIds = new Set(d.find("agents", { workspaceId: wsIds }).map((a) => a.dotId));
+  // 没有 Dot 的 Agent 跳过（m2-spec 6.2）：不然 null 混进集合，下面"投给绑定项目的 Dot"的回退就不会触发。
+  const dotIds = new Set(
+    d
+      .find("agents", { workspaceId: wsIds })
+      .map((a) => a.dotId)
+      .filter((id): id is string => id !== null),
+  );
   if (dotIds.size === 0) for (const dot of d.find("dots", {})) if (dot.projectIds.includes(projectId)) dotIds.add(dot.id);
   const text = `冲突预检发现这些分支之间会冲突：\n${fresh.map((c) => `- ${c.branchA} ↔ ${c.branchB}：${c.files.slice(0, 20).join("、")}`).join("\n")}`;
   for (const dotId of dotIds) deliver(d, { dotId, kind: "conflict_warning", source: "platform", text, attrs: { project: projectId } });
@@ -404,6 +414,8 @@ const HANDLE: ResultHandlers = {
   "merge.check": mergeCheckResult,
   "merge.apply": applyResult,
   "dot.wake": () => {},
+  // 信息搜集的结果归 D 块（handlers/info.ts）。
+  "info.run": onInfoRunResult,
   "dot.session.rotate": (d, x) => {
     if (x.outcome === "succeeded") return;
     const dot = d.get("dots", x.body.payload.dotId);

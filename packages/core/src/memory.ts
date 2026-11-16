@@ -2,11 +2,18 @@
 // 事件到读模型的映射（5.1 的"更新投影"），以及内存里的读模型（测试和回放用）。
 // server 的 SQLite 投影用同一个 projectionOf，保证两边写法一致。
 import {
+  Agent,
+  AgentTurn,
   DEFAULT_SETTINGS,
+  Dot,
+  DotMessage,
+  DotSession,
+  Item,
+  Settings,
+  WorkOrder,
   checkRunOn,
   type EffectRecord,
   type EventBody,
-  type Settings,
   type SystemStatus,
 } from "@opendots/contracts";
 import type { DecideOutput } from "./draft.ts";
@@ -54,17 +61,19 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   "check_run.updated": "checkRuns",
   "merge.updated": "merges",
   "process.updated": "processes",
+  "dot_mail.updated": "dotMails",
+  "info_task.updated": "infoTasks",
 };
 
 export function projectionOf(e: EventBody): Projection {
   const c = EVENT_COLLECTION[e.type];
   if (e.type === "command_config.updated") return { kind: "upsert", collection: "commandConfigs", entity: upcastCommandConfig(e.payload) };
-  if (c) return { kind: "upsert", collection: c, entity: e.payload as Entities[Collection] };
+  if (c) return { kind: "upsert", collection: c, entity: upcastEntity(c, e.payload as Entities[Collection]) };
   switch (e.type) {
     case "dot.message.excluded":
       return { kind: "exclude_message", sessionId: e.payload.sessionId, ordinal: e.payload.ordinal };
     case "settings.updated":
-      return { kind: "settings", settings: e.payload };
+      return { kind: "settings", settings: upcastSettings(e.payload) };
     case "system.updated":
       return { kind: "system", system: e.payload };
     case "conflict_check.recorded":
@@ -74,6 +83,68 @@ export function projectionOf(e: EventBody): Projection {
     default:
       return { kind: "none" };
   }
+}
+
+interface ObjectSchema {
+  shape: Record<string, { parse(input: unknown): unknown }>;
+}
+
+/**
+ * 里程碑 2 给已有实体加的字段（m2-spec 2.2、7.7）。旧事件重放时补上默认值。
+ * 默认值就是 contracts 里这些字段的 zod 默认值（`schema.shape[k].parse(undefined)`），只写在那一处：
+ * SQL 迁移不回填（PROJECTION_SCHEMA_VERSION 升到 2，启动时按事件重建读模型），这里也不另写一份。
+ * 已有的值（包括 null）一律不动。
+ */
+const M2_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  dots: { schema: Dot, keys: ["role", "patrolIntervalMin", "patrol"] },
+  dotSessions: { schema: DotSession, keys: ["board", "toolsetVersion"] },
+  dotMessages: { schema: DotMessage, keys: ["board"] },
+  workOrders: {
+    schema: WorkOrder,
+    keys: [
+      "origin",
+      "issuerDotId",
+      "trigger",
+      "acceptanceCriteria",
+      "decisionsNeeded",
+      "refs",
+      "deadline",
+      "deadlineWarned",
+      "unacceptedWarned",
+      "dedupeKey",
+      "basedOnWorkOrderId",
+      "rejectReason",
+      "blockedReason",
+      "forwardedReports",
+      "stall",
+      "acceptedAt",
+      "closedAt",
+      "canceledBy",
+    ],
+  },
+  agents: { schema: Agent, keys: ["createdBy", "takenOverAt", "runningSince", "patrolMark", "errorStreak", "failedTurnStreak"] },
+  agentTurns: { schema: AgentTurn, keys: ["toolCalls", "repeat"] },
+  items: { schema: Item, keys: ["tool"] },
+};
+
+/** 补上里程碑 2 的新字段（m2-spec 7.7）。字段都在时原样返回同一个对象。 */
+export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
+  const spec = M2_FIELDS[c];
+  if (!spec) return e;
+  const row = e as Record<string, unknown>;
+  let out: Record<string, unknown> | null = null;
+  for (const k of spec.keys) {
+    if (row[k] !== undefined) continue;
+    out ??= { ...row };
+    out[k] = spec.schema.shape[k]!.parse(undefined);
+  }
+  return (out ?? e) as Entities[C];
+}
+
+/** 旧的 settings.updated 没有里程碑 2 的设置项（m2-spec 7.6）：按 Settings 补默认值。解析不了的原样返回。 */
+function upcastSettings(s: Settings): Settings {
+  const parsed = Settings.safeParse(s);
+  return parsed.success ? parsed.data : s;
 }
 
 /** 早期的命令快照没有 runOn（6.4）：重放时补上，检查命令用默认值，初始化命令为 null。 */

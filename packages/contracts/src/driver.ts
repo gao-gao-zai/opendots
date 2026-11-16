@@ -3,7 +3,7 @@
 // 适配器只依赖这个文件；进程管理器由 server 实现，构造适配器时注入。
 import { z } from "zod";
 import * as E from "./enums.ts";
-import { FileChange } from "./entities.ts";
+import { FileChange, ItemTool } from "./entities.ts";
 
 // ---------- 统一事件（4.3） ----------
 
@@ -23,6 +23,8 @@ export const DriverItem = z.object({
   outputFile: z.string().nullable().optional(),
   files: z.array(FileChange).nullable(),
   requestId: z.string().nullable(),
+  /** tool_call 条目的工具（MCP 工具、动态工具、联网搜索，m2-spec 2.2）；别的条目不给或为 null。 */
+  tool: ItemTool.nullable().optional(),
 });
 export type DriverItem = z.infer<typeof DriverItem>;
 

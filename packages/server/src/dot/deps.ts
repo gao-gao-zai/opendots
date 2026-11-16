@@ -26,7 +26,7 @@ export interface DotRuntimeDeps {
   /** 按 Dot 的模型配置找到 pi-ai 的模型和密钥。 */
   resolveModel(ref: ModelRef): Promise<{ model: Model<any>; apiKey?: string }>;
   /** workspace_read 的实际读取（6.5），由工作区模块提供。归属已经检查过。 */
-  workspaceRead(ws: Workspace, params: DotToolParams<"workspace_read">): Promise<string>;
+  workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
   /** 文档类文件的 diff（D-107）。路径已经按文档规则检查过。 */
   docDiff(agent: Agent, path: string): Promise<string>;
   /** 读汇报全文之类的文本文件（4.7）。 */

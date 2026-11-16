@@ -3,7 +3,7 @@
 import type { Agent, AgentEvent, Item } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { agentAttrs, clip, deliver, ensureAccount, lastLines, must, newRequest, releaseLiveRequests, setAgent } from "./helpers.ts";
+import { agentAttrs, clip, deliver, deliverToAgentDot, ensureAccount, lastLines, must, newRequest, releaseLiveRequests, setAgent } from "./helpers.ts";
 import { advanceFinishing, enterFinishing } from "./lifecycle.ts";
 
 type H = Pick<HandlerMap, "agent.event.ingest">;
@@ -52,13 +52,15 @@ function onItem(d: Draft, a: Agent, turnId: string | null, it: Extract<AgentEven
     requestId: it.requestId ?? prev?.requestId ?? null,
     createdAt: prev?.createdAt ?? d.now,
     updatedAt: d.now,
+    tool: it.tool ?? prev?.tool ?? null,
   };
   d.put("items", item);
   if (it.type === "assistant_message" && it.status === "completed" && it.text) {
     const t = item.turnId ? d.get("agentTurns", item.turnId) : null;
     if (t) d.put("agentTurns", { ...t, lastAgentMessage: it.text });
     // Agent 的中间消息：攒着，等 Dot 因为别的原因被唤醒时一起送进去（D-29、D-146）。
-    deliver(d, { dotId: a.dotId, kind: "interim", source: "agent", text: clip(it.text, 4000), attrs: agentAttrs(a), agentId: a.id, held: true });
+    // 没有 Dot 的 Agent 丢掉：中间消息你在时间线上能看到（m2-spec 6.2）。
+    if (a.dotId) deliver(d, { dotId: a.dotId, kind: "interim", source: "agent", text: clip(it.text, 4000), attrs: agentAttrs(a), agentId: a.id, held: true });
   }
   if (it.type === "command" && it.status !== "in_progress" && a.status === "finishing" && a.finishing?.step === 1) {
     advanceFinishing(d, a.id);
@@ -87,7 +89,8 @@ function onRequest(d: Draft, a: Agent, turnId: string | null, r: Extract<AgentEv
       data: { grantsNetwork: r.grantsNetwork, itemNativeId: r.itemNativeId },
     });
     if (req.isBlocking && a.status === "running") setAgent(d, a.id, { status: "waiting" });
-    if (req.kind === "agent_question") {
+    // 没有 Dot 的 Agent：提问照旧进收件箱（Request.dotId 为空），不投递（m2-spec 6.2）。
+    if (req.kind === "agent_question" && a.dotId) {
       const opts = req.options.length ? `\n选项：${req.options.map((o) => `${o.id}=${o.label}`).join("，")}` : "";
       deliver(d, {
         dotId: a.dotId,
@@ -151,14 +154,7 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
           // 沙箱核对不一致：关闭会话，Agent 转为 failed（4.4）。
           d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "config_mismatch" } });
           const next = setAgent(d, a.id, { status: "failed", failReason: "沙箱核对不一致", sessionLoaded: false });
-          deliver(d, {
-            dotId: a.dotId,
-            kind: "agent_error",
-            source: "platform",
-            text: `Agent 的沙箱和预期不一致，已关闭：${ev.message ?? ""}`,
-            attrs: agentAttrs(next),
-            agentId: a.id,
-          });
+          deliverToAgentDot(d, next, "agent_error", "platform", `Agent 的沙箱和预期不一致，已关闭：${ev.message ?? ""}`);
           return;
         }
         setAgent(d, a.id, { nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true });

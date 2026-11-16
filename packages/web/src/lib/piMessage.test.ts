@@ -14,6 +14,7 @@ function msg(ordinal: number, message: unknown, over: Partial<DotMessage> = {}):
     excluded: false,
     createdAt: "2026-11-15T10:00:00Z",
     message,
+    board: null,
     ...over,
   };
 }

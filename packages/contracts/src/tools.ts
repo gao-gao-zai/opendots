@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 专业 Dot 在里程碑 1 的工具参数（m1-spec 3.5、design.md 6.2）。
+// Dot 的工具参数（m1-spec 3.5、m2-spec 3.1、3.2、design.md 6.2）。
 // 一份 zod 定义，同时生成 pi 要的 JSON Schema 和 OpenAPI 文档。
+// 工具集按身份分两张表：SpecialistDotTools、ChiefDotTools。两种身份都一样的工具只定义一次，两张表引用同一份。
+// SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
+// 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
-import { AgentPreset, SendMode } from "./enums.ts";
+import { AgentPreset, DotMailKind, DotRole, InfoMode, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
 
-export const DotTools = {
+/** 里程碑 1 的专业 Dot 工具集（toolsetVersion 1），冻结不改。 */
+export const SpecialistDotToolsV1 = {
   capabilities: {
     description:
       "查询可用的外部智能体、模型、你绑定的项目和工作区、剩余并发名额、账号是否受限、你的权限上限。默认返回简短列表。",
@@ -141,14 +145,251 @@ export const DotTools = {
   },
 } as const;
 
-export type DotToolName = keyof typeof DotTools;
-export type DotToolParams<N extends DotToolName> = z.infer<(typeof DotTools)[N]["parameters"]>;
+const V1 = SpecialistDotToolsV1;
 
-/** 生成 pi 工具要的 JSON Schema。 */
-export function dotToolJsonSchemas(): { name: DotToolName; description: string; parameters: unknown }[] {
-  return (Object.keys(DotTools) as DotToolName[]).map((name) => ({
+// ---------- 两种身份共用的工具（m2-spec 3.1）：只定义一次 ----------
+
+const refsParam = z
+  .object({
+    branches: z.array(S).optional(),
+    commits: z.array(S).optional(),
+    paths: z.array(S).optional(),
+    agentIds: z.array(S).optional(),
+  })
+  .describe("引用：分支、提交、文件路径、Agent 编号。每项最多 50 条，每条不超过 300 字");
+const decisionsParam = z.array(S).describe("待对方拍板的问题，最多 10 条，每条不超过 500 字");
+const forwardReportsParam = z
+  .array(z.object({ agentId: S, turnId: S.optional().describe("不填为这个 Agent 最近一份有汇报的轮次") }))
+  .describe("原样转交 Agent 的原始报告（平台不经你改写，直接转给对方）");
+
+const ask_user = {
+  description: "向用户提问，进用户的收件箱。立刻返回，用户的回答之后作为投递送回。",
+  parameters: z.object({ question: S, options: z.array(S).optional(), workOrderId: S.optional() }),
+};
+
+const dot_send = {
+  description:
+    "给另一个 Dot 发一条求助（help）或通知（notice），送达后立刻返回。只用来求助和通知：派活、转派任务单、转交审批都不能用它。同一对 Dot 每小时有条数上限；回复链太长会被拒绝，这时先用 ask_user 问用户。",
+  parameters: z.object({
+    toDotId: S.describe("收件的 Dot 编号（从名册或 capabilities 取）"),
+    kind: DotMailKind.describe("help 求助；notice 通知"),
+    title: S.describe("标题，不超过 200 字"),
+    body: S.describe("正文，不超过 8000 字"),
+    workOrderId: S.optional().describe("关联的任务单：你办理的或你下发的"),
+    decisionsNeeded: decisionsParam.optional(),
+    refs: refsParam.optional(),
+    forwardReports: forwardReportsParam.optional().describe("只有专业 Dot 能带：附上你的 Agent 的原始报告"),
+    replyToMailId: S.optional().describe("回复哪一条消息（那条消息的收件方必须是你）"),
+  }),
+};
+
+const info_search = {
+  description:
+    "派一个内置的信息搜集 Agent 去查资料，派完就走：立刻返回编号，结果之后作为投递送回。mode=web 只联网（搜索、抓取网页），mode=local 只读本地文件，一次只能选一种。它只读、没有副作用，但会花信息搜集模型的 token。联网的问题会作为搜索词发出去，不要放本地读到的代码、文件内容和用户的私人信息。",
+  parameters: z.object({
+    mode: InfoMode.describe("web 联网；local 读本地文件"),
+    question: S.describe("要搜集什么、交回什么。web 模式要短（默认不超过 2000 字）"),
+    workspaceIds: z.array(S).optional().describe("只有专业 Dot、只在 local 模式：要读的工作区，不填用绑定项目的项目目录"),
+    paths: z.array(S).optional().describe("local 模式：在范围里再限定的路径或 glob"),
+    workOrderId: S.optional().describe("挂到哪张任务单上"),
+    dedupeKey: S.optional().describe("语义去重键：同一件事别查两次"),
+  }),
+};
+
+const info_read = {
+  description: "分页读一次信息搜集的结果全文，每页约 3 万字。只能看你发起的、已经结束的任务。",
+  parameters: z.object({ infoTaskId: S, page: z.number().int().positive().optional() }),
+};
+
+// ---------- 专业 Dot（m2-spec 3.2"专业 Dot 的工具增量"） ----------
+
+/** 专业 Dot 的工具集（toolsetVersion 2）：M1 的工具加上新参数和新工具，新参数都是可选的。 */
+export const SpecialistDotTools = {
+  capabilities: {
+    description:
+      "查询可用的外部智能体、模型、你绑定的项目和工作区、剩余并发名额、账号是否受限、你的权限上限，以及其他 Dot 的名册（给 dot_send 用）和信息搜集的情况。默认返回简短列表。",
+    parameters: V1.capabilities.parameters,
+  },
+  agent_spawn: {
+    description: `${V1.agent_spawn.description}总 Dot 下发、你还没接受的任务单，不能为它派 Agent。`,
+    parameters: V1.agent_spawn.parameters,
+  },
+  agent_send: V1.agent_send,
+  agent_stop: V1.agent_stop,
+  agent_list: V1.agent_list,
+  agent_read: V1.agent_read,
+  agent_answer: V1.agent_answer,
+  workspace_request: {
+    description: `${V1.workspace_request.description}总 Dot 下发、你还没接受的任务单，不能为它申请。`,
+    parameters: V1.workspace_request.parameters,
+  },
+  workspace_read: V1.workspace_read,
+  work_order_open: {
+    description:
+      "把用户直接交代的事登记成一张任务单（来源为用户），可以同时给出计划。用户交给你、还没挂任务单的 Agent，用 adoptAgentIds 挂到这张单上。",
+    parameters: V1.work_order_open.parameters.extend({
+      adoptAgentIds: z.array(S).optional().describe("把交给你、还没挂任务单的 Agent 挂到这张新单上"),
+    }),
+  },
+  work_order_read: {
+    description:
+      "查看你的任务单和计划（含来源、下单的 Dot、验收标准、截止时间）。不填编号时列出在办的。你办理的单引用的原单（basedOnWorkOrderId）也能只读查看；带 forwardedReport 时分页读那份转交报告的全文。",
+    parameters: z.object({
+      workOrderId: S.optional(),
+      forwardedReport: z.object({ agentId: S, turnId: S }).optional().describe("要读全文的转交报告"),
+      page: z.number().int().positive().optional(),
+    }),
+  },
+  work_order_update: {
+    description:
+      "更新任务单：汇报进度（progress）、要求补充信息（status=input_required）、转回进行中（working）、交回结果（completed / partially_completed / failed，带 result）。总 Dot 下发的单：从 submitted 改成 working 就是接受；拒绝用 status=rejected 并写 rejectReason。受阻但不需要对方拍板时写 blockedReason，状态保持 working；需要拍板的转 input_required 并写 decisionsNeeded。不能取消任务单。",
+    parameters: V1.work_order_update.parameters.extend({
+      status: z
+        .enum(["working", "input_required", "completed", "partially_completed", "failed", "rejected"])
+        .optional(),
+      rejectReason: S.optional().describe("拒绝的理由，status=rejected 时必填"),
+      blockedReason: S.nullable().optional().describe("受阻但不需要拍板的原因；写 null 清掉"),
+      decisionsNeeded: decisionsParam.optional(),
+      refs: refsParam.optional(),
+      forwardReports: forwardReportsParam
+        .optional()
+        .describe("要求补充信息、受阻、交回结果时，附上 Agent 的原始报告，每次最多 5 份；Agent 必须挂在这张单上"),
+    }),
+  },
+  plan_update: {
+    description: `${V1.plan_update.description}总 Dot 下发、你还没接受的任务单不能改计划。`,
+    parameters: V1.plan_update.parameters,
+  },
+  branch_merge: {
+    description: `${V1.branch_merge.description}总 Dot 下发、你还没接受的任务单不能合并。`,
+    parameters: V1.branch_merge.parameters,
+  },
+  ask_user,
+  dot_send,
+  info_search,
+  info_read,
+} as const;
+
+// ---------- 总 Dot（m2-spec 3.2"总 Dot 的工具"） ----------
+
+/** 总 Dot 的工具集。它不能派 Agent，也不能给它们发消息，只能只读查看（D-104）。 */
+export const ChiefDotTools = {
+  capabilities: {
+    description:
+      "查询项目列表（被哪些专业 Dot 绑定）、专业 Dot 名册（状态、绑定的项目、会话是不是旧版）、外部智能体的全局名额和在跑的 Agent 数，以及信息搜集的情况（模型、在跑几个、上限、搜索来源、本地模式能读的目录）。",
+    parameters: z.object({}),
+  },
+  agent_list: {
+    description: "只读列出所有 Agent 的状态摘要。你不能操作 Agent。",
+    parameters: z.object({ dotId: S.optional(), workOrderId: S.optional(), status: S.optional() }),
+  },
+  work_order_create: {
+    description:
+      "给一个专业 Dot 下一张任务单，派完就走：立刻返回编号和 submitted 状态，对方接受、拒绝和交回的结果之后作为投递送回。下单有成本：每张任务单都会让专业 Dot 派 Agent，花外部智能体的额度和时间，也花两个 Dot 自己的 token。简单的问题直接回答，不下单；同一件没结束的事不要重复下单，用同一个 dedupeKey。写目标、约束和验收标准，不写实现。返工、改派开新单，用 basedOnWorkOrderId 引用已经结束的原单。",
+    parameters: z.object({
+      toDotId: S.describe("办理的专业 Dot 编号"),
+      title: S.describe("标题，不超过 200 字"),
+      description: S.describe("目标、背景和约束，不超过 2 万字"),
+      acceptanceCriteria: S.describe("验收标准，必填"),
+      decisionsNeeded: decisionsParam.optional(),
+      refs: refsParam.optional(),
+      deadline: S.optional().describe("可选的截止时间，必须带时区，比如 2026-06-01T18:00:00+08:00。到了只提醒，不作废"),
+      dedupeKey: S.optional().describe("语义去重键：同一件没结束的事别下两次"),
+      basedOnWorkOrderId: S.optional().describe("返工或改派时引用的原单（必须已经结束）"),
+    }),
+  },
+  work_order_cancel: {
+    description: "取消你下发的、还没结束的任务单，当场返回。名下的 Agent 会被停下。",
+    parameters: z.object({ workOrderId: S, reason: S.describe("取消的理由，必填") }),
+  },
+  work_order_list: {
+    description: "列出全部任务单的摘要：编号、状态、办理的 Dot、来源、标题、计划进度、截止时间、停滞计数。",
+    parameters: z.object({
+      dotId: S.optional().describe("办理的专业 Dot"),
+      status: WorkOrderStatus.optional(),
+      origin: WorkOrderOrigin.optional(),
+      issuedByMe: z.boolean().optional().describe("只看你下发的"),
+    }),
+  },
+  work_order_read: {
+    description:
+      "读一张任务单的全文：描述、验收标准、计划、进度、结果、待决策问题、引用、原样转交的报告清单。带 forwardedReport 时分页读那份报告的全文，每页约 3 万字。列表用 work_order_list。",
+    parameters: z.object({
+      workOrderId: S,
+      forwardedReport: z.object({ agentId: S, turnId: S }).optional().describe("要读全文的转交报告"),
+      page: z.number().int().positive().optional(),
+    }),
+  },
+  dot_list: {
+    description:
+      "列出每个专业 Dot：编号、名字、职责第一行、状态、项目、在办任务单数（分用户交代的和你下的）、在跑的 Agent 数、会话是不是旧版。",
+    parameters: z.object({}),
+  },
+  dot_status: {
+    description: "查看一个专业 Dot 的状态：暂停原因、上下文用量、在办任务单和计划进度、Agent 摘要、待处理请求数、最近一轮的时间。",
+    parameters: z.object({ dotId: S }),
+  },
+  dot_send,
+  info_search,
+  info_read,
+  dot_propose: {
+    description:
+      "建议用户新建一个专业 Dot，进用户的收件箱，由用户决定建不建、用什么模型。立刻返回请求编号。",
+    parameters: z.object({
+      name: S,
+      charter: S.describe("职责说明"),
+      projectIds: z.array(S).optional().describe("要绑定的项目编号（从 capabilities 取）"),
+      reason: S.describe("为什么需要它"),
+    }),
+  },
+  ask_user,
+} as const;
+
+/** 按身份取工具表。 */
+export const DOT_TOOLS = { chief: ChiefDotTools, specialist: SpecialistDotTools } as const;
+type DotToolTable = typeof DOT_TOOLS;
+
+/** 某个身份的工具名。不给身份时是两种身份的并集。 */
+export type DotToolName<R extends DotRole = DotRole> = R extends DotRole ? keyof DotToolTable[R] & string : never;
+type ToolParamsOf<T, N> = N extends keyof T
+  ? T[N] extends { parameters: infer P extends z.ZodType }
+    ? z.infer<P>
+    : never
+  : never;
+/** 某个身份下某个工具解析后的参数。 */
+export type DotToolParams<R extends DotRole, N extends DotToolName<R>> = R extends DotRole
+  ? ToolParamsOf<DotToolTable[R], N>
+  : never;
+/** 里程碑 1 的工具名（toolsetVersion 1）。 */
+export type DotToolNameV1 = keyof typeof SpecialistDotToolsV1;
+
+/** 这个身份有没有这个工具。 */
+export function isDotToolOf<R extends DotRole>(role: R, name: string): name is DotToolName<R> {
+  return Object.hasOwn(DOT_TOOLS[role], name);
+}
+
+export interface DotToolJsonSchema<N extends string = string> {
+  name: N;
+  description: string;
+  parameters: unknown;
+}
+
+function jsonSchemasOf<T extends Record<string, { description: string; parameters: z.ZodType }>>(
+  table: T,
+): DotToolJsonSchema<keyof T & string>[] {
+  return (Object.keys(table) as (keyof T & string)[]).map((name) => ({
     name,
-    description: DotTools[name].description,
-    parameters: z.toJSONSchema(DotTools[name].parameters, { target: "draft-7" }),
+    description: table[name]!.description,
+    parameters: z.toJSONSchema(table[name]!.parameters, { target: "draft-7" }),
   }));
+}
+
+/** 生成 pi 工具要的 JSON Schema：按身份（toolsetVersion 2，m2-spec 3.6）。 */
+export function dotToolJsonSchemas<R extends DotRole>(role: R): DotToolJsonSchema<DotToolName<R>>[] {
+  return jsonSchemasOf(DOT_TOOLS[role]) as DotToolJsonSchema<DotToolName<R>>[];
+}
+
+/** 里程碑 1 的工具集（toolsetVersion 1），和 M1 的 dotToolJsonSchemas() 逐字节相同。 */
+export function dotToolJsonSchemasV1(): DotToolJsonSchema<DotToolNameV1>[] {
+  return jsonSchemasOf(SpecialistDotToolsV1);
 }

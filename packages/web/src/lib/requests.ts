@@ -60,6 +60,9 @@ export function responseUi(r: Request): ResponseUi {
     case "workspace_request":
     case "spawn_approval":
     case "command_config_approval":
+    // 里程碑 2 的平台请求（m2-spec 3.2、4.2），F 块细化。
+    case "dot_proposal":
+    case "info_approval":
       return {
         canRespond,
         options: withTone(r.options.length ? r.options : PLATFORM_DEFAULT),

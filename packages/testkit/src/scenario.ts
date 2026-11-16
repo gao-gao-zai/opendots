@@ -3,11 +3,13 @@
 // 只换掉最外层的两个边界：Codex 适配器（FakeCodex）和 Dot 的模型（FauxDotModel）。
 // 等待一律用"等某个状态出现"或"等执行器、Dot、总线都停下来"，不 sleep、不轮询时间。
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Actor, CommandBodyInput, CommandOutcome } from "@opendots/contracts";
 import type { Collection, Entities } from "@opendots/core";
+import { dotCommandIdFor } from "@opendots/core/testing";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
 import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from "./faux-dot.ts";
@@ -161,13 +163,18 @@ export class Scenario {
 
   /** 提交命令；被拒绝就抛错。返回命令的结果。 */
   async run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<unknown> {
-    const out = await this.app.run(actor, body, commandId);
+    const out = await this.try(actor, body, commandId);
     if (out.status === "rejected") throw new ScenarioError(`${body.type} 被拒绝：${out.code} ${out.message}`);
     return out.result;
   }
 
+  /**
+   * 以 actor=dot 提交、没给命令编号时，照 Dot 工具调用补一个 cmd:dot:<当前会话>:…（m2-spec 3.2：决策函数从命令编号认调用方）。
+   * 中间那段用随机串：重启后的新场景接着用同一个数据目录，编号不能和之前的撞上（撞上会命中旧回执）。
+   */
   try(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome> {
-    return this.app.run(actor, body, commandId);
+    const id = commandId ?? (actor === "dot" ? (dotCommandIdFor(this.app.store, body, randomUUID()) ?? undefined) : undefined);
+    return this.app.run(actor, body, id);
   }
 
   /** 你给 Dot 发消息。 */

@@ -15,6 +15,7 @@ import {
 } from "@opendots/contracts";
 import { decide } from "./decide.ts";
 import { MemoryState } from "./memory.ts";
+import type { StateView } from "./state.ts";
 
 type CommandInput = CommandBodyInput;
 
@@ -28,6 +29,25 @@ export interface SubmitRejected {
   ok: false;
   code: string;
   message: string;
+}
+
+/**
+ * 测试里以 actor=dot 提交、没给命令编号的命令：照 Dot 工具调用的写法补一个 cmd:dot:<会话>:<序号>:0（m2-spec 3.2，
+ * 决策函数从命令编号认调用方）。调用方按载荷猜：dotId，或者 Agent、请求所属的 Dot；只有一个 Dot 时就是它。
+ * 猜不出来、或者它还没有会话，返回 null，由调用方退回原来的编号（决策函数会以 forbidden 拒绝）。
+ */
+export function dotCommandIdFor(view: Pick<StateView, "get" | "find">, body: CommandInput, position: string | number): string | null {
+  const p = (body.payload ?? {}) as Record<string, unknown>;
+  const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  let dotId = str(p.dotId);
+  if (!dotId && str(p.agentId)) dotId = view.get("agents", str(p.agentId)!)?.dotId ?? null;
+  if (!dotId && str(p.requestId)) dotId = view.get("requests", str(p.requestId)!)?.dotId ?? null;
+  if (!dotId) {
+    const dots = view.find("dots", {});
+    if (dots.length === 1) dotId = dots[0]!.id;
+  }
+  const sid = dotId ? view.get("dots", dotId)?.currentSessionId : null;
+  return sid ? `cmd:dot:${sid}:${position}:0` : null;
 }
 
 export class CoreSim {
@@ -56,7 +76,8 @@ export class CoreSim {
   /** 提交一条命令；被拒绝时返回 ok: false。 */
   try(actor: Actor, body: CommandInput, commandId?: string): SubmitOk | SubmitRejected {
     this.cmdCounter += 1;
-    const cmd = Command.parse({ commandId: commandId ?? `cmd:test:${this.cmdCounter}`, actor, issuedAt: this.now, body });
+    const id = commandId ?? (actor === "dot" ? dotCommandIdFor(this.state, body, this.cmdCounter) : null) ?? `cmd:test:${this.cmdCounter}`;
+    const cmd = Command.parse({ commandId: id, actor, issuedAt: this.now, body });
     try {
       const out = decide(this.state, cmd, { now: this.now, newId: (k) => this.newId(k) });
       this.state.apply(out, cmd.commandId, this.now);

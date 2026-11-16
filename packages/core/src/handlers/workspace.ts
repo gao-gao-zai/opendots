@@ -4,9 +4,22 @@ import type { CheckRun, Merge, Workspace } from "@opendots/contracts";
 import { selectChecks } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { checkDotCommand, clip, deliver, must, newRequest, notify, reject, setAgent, workspaceWriteLockHeld } from "./helpers.ts";
+import {
+  callerDot,
+  clip,
+  deliver,
+  must,
+  newRequest,
+  noteAgentUpdate,
+  notify,
+  reject,
+  requireAccepted,
+  requireRole,
+  setAgent,
+  workspaceWriteLockHeld,
+} from "./helpers.ts";
 
-type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge">;
+type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge" | "workspace.create">;
 
 /** 还没建好的 worktree 用占位路径，建好后由 workspace.create_worktree 的结果填上（6.1）。 */
 export const PENDING_PATH_PREFIX = "pending:";
@@ -62,11 +75,16 @@ export function workspaceInitFailed(d: Draft, wsId: string, reason: string, summ
     return;
   }
   const byDot = new Map<string, string[]>();
+  const detail = summary ? `\n输出摘要：\n${clip(summary, 3000)}` : "";
   for (const a of waiting) {
-    setAgent(d, a.id, { status: "failed", failReason: `工作区初始化失败：${reason}`, pendingIntent: null, queuedAt: null });
+    const next = setAgent(d, a.id, { status: "failed", failReason: `工作区初始化失败：${reason}`, pendingIntent: null, queuedAt: null });
+    // 没有 Dot 的 Agent（你直接建的，m2-spec 6.2）：归组时跳过，改成给你的通知。
+    if (!a.dotId) {
+      noteAgentUpdate(d, next, "init_failed", `工作区 ${ws.id} 初始化失败（${reason}），Agent 已转为 failed。修好初始化命令后可以重新初始化这个工作区。${detail}`);
+      continue;
+    }
     byDot.set(a.dotId, [...(byDot.get(a.dotId) ?? []), `「${a.title}」（${a.id}）`]);
   }
-  const detail = summary ? `\n输出摘要：\n${clip(summary, 3000)}` : "";
   for (const [dotId, names] of byDot) {
     deliver(d, {
       dotId,
@@ -141,12 +159,14 @@ export const workspaceHandlers: H = {
   "workspace.request"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
     const prj = must(d, "projects", p.projectId, "项目");
     if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
     if (p.workOrderId) {
       const wo = must(d, "workOrders", p.workOrderId, "任务单");
       if (wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
+      requireAccepted(d, wo);
     }
     if (p.kind === "project_root") {
       const ws = d.find("workspaces", { projectId: prj.id, kind: "project_root" })[0];
@@ -222,10 +242,13 @@ export const workspaceHandlers: H = {
   "branch.merge"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    checkDotCommand(d, cmd, dot);
+    callerDot(d, cmd);
+    requireRole(d, dot, "specialist");
     const prj = must(d, "projects", p.projectId, "项目");
     if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
     if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库");
+    const wo = p.workOrderId ? d.get("workOrders", p.workOrderId) : null;
+    if (wo) requireAccepted(d, wo);
     const target = p.targetBranch ?? prj.defaultBranch;
     if (target === p.sourceBranch) reject("bad_request", "来源分支和目标分支相同");
     const id = d.newId("merge");
@@ -251,5 +274,11 @@ export const workspaceHandlers: H = {
     });
     // 同一个"项目 + 目标分支"一次只处理一个，由 schedule 开始（6.6）。
     d.result = () => ({ mergeId: id, status: d.get("merges", id)!.status });
+  },
+
+  // ---- 里程碑 2：B 块填（m2-spec 6.1） ----
+
+  "workspace.create"() {
+    reject("bad_request", "未实现");
   },
 };

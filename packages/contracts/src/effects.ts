@@ -2,6 +2,7 @@
 // 待执行动作（m1-spec 5.5）。决策函数产生动作，执行器执行，结果作为 effect.result 命令送回。
 import { z } from "zod";
 import { TerminateReason } from "./enums.ts";
+import { InfoFailure, InfoResult, InfoUsage } from "./entities.ts";
 
 const S = z.string();
 
@@ -73,6 +74,8 @@ export const EffectBody = z.discriminatedUnion("type", [
   eff("codex.windows_sandbox_setup", z.object({})),
   /** 重新探测外部智能体（版本、登录、Windows 沙箱）。 */
   eff("system.probe", z.object({})),
+  /** 跑一次信息搜集（m2-spec 4.1）。绑在平台进程里，重启后取消。 */
+  eff("info.run", z.object({ infoTaskId: S })),
 ]);
 export type EffectBody = z.infer<typeof EffectBody>;
 export type EffectType = EffectBody["type"];
@@ -88,6 +91,7 @@ export const PROCESS_BOUND_EFFECTS: readonly EffectType[] = [
   "agent.respond",
   "agent.followup_report",
   "agent.close_idle",
+  "info.run",
 ];
 
 export function isProcessBound(type: EffectType): boolean {
@@ -118,6 +122,8 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
       return "system";
     case "check_run.execute":
       return p.agentId ? `agent:${String(p.agentId)}` : `checkrun:${String(p.checkRunId)}`;
+    case "info.run":
+      return `info:${String(p.infoTaskId)}`;
     default:
       return `agent:${String(p.agentId)}`;
   }
@@ -215,6 +221,11 @@ export const EffectResults = {
   "dot.session.rotate": z.object({}),
   "codex.windows_sandbox_setup": z.object({ readiness: S.nullable(), message: S.nullable() }),
   "system.probe": z.object({}),
+  /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
+  "info.run": z.discriminatedUnion("status", [
+    z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage }),
+    z.object({ status: z.enum(["failed", "stopped"]), failure: InfoFailure, partial: InfoResult.nullable(), usage: InfoUsage }),
+  ]),
 } as const satisfies Record<EffectType, z.ZodType>;
 
 export type EffectResultOf<T extends EffectType> = z.infer<(typeof EffectResults)[T]>;
