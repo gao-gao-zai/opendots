@@ -184,6 +184,12 @@ export class MemoryState implements StateView {
     return sortAndLimit(rows, opts, (e) => keyOf(c, e));
   }
 
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
+    let n = 0;
+    for (const r of this.table(c).values()) if (matches(r, where)) n++;
+    return n;
+  }
+
   settings(): Settings {
     return this._settings;
   }

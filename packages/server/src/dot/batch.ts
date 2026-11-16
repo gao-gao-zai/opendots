@@ -27,6 +27,19 @@ export function localDate(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/**
+ * ms 所在的本地这一天，换成 UTC 的 ISO 时间范围 [from, to)：本地 0 点到次日本地 0 点（夏令时那天不一定是 24 小时）。
+ * 时间戳都是 Clock.now() 写的 `toISOString()` 形式（UTC、毫秒精度、定长），按字符串比较和按时间比较一样，
+ * 所以 `from ≤ t < to` 和 `localDate(Date.parse(t)) === localDate(ms)` 是同一个条件，查询能走 (…, started_at) 索引。
+ */
+export function localDayRange(ms: number): { from: string; to: string } {
+  const d = new Date(ms);
+  return {
+    from: new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString(),
+    to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).toISOString(),
+  };
+}
+
 function byArrival(a: Delivery, b: Delivery): number {
   if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;

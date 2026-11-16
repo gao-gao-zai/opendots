@@ -7,8 +7,11 @@
 import { Buffer } from "node:buffer";
 import {
   AGENT_HOLDS_SLOT,
+  AGENT_NOT_ARCHIVED,
   DEFAULT_DOC_RULES,
+  INFO_TASK_ACTIVE,
   INFO_TASK_TERMINAL,
+  WORK_ORDER_OPEN,
   WORK_ORDER_TERMINAL,
   type Agent,
   type AgentStatus,
@@ -23,7 +26,7 @@ import {
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
-import { escapeEnvelope, formatInfoResult, isUntrackedAgent, renderItem, wrapToolContent, type Where } from "@opendots/core";
+import { escapeEnvelope, formatInfoResult, isUntrackedAgent, renderItem, sortAndLimit, wrapToolContent, type Where } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { pageOf } from "../info/files.ts";
 import { infoResultStoreMax } from "../info/result.ts";
@@ -233,13 +236,14 @@ function dotStatusText(d: Dot): string {
   return d.status;
 }
 
+/** 按 (createdAt, 编号) 升序排，和读模型 find 的 orderBy: "createdAt" 同一个次序（core 的 sortAndLimit）。 */
+function byCreated<T extends { id: string; createdAt: string }>(rows: T[]): T[] {
+  return sortAndLimit(rows, { orderBy: "createdAt" }, (e) => e.id);
+}
+
 function planProgress(w: WorkOrder): string {
   const done = w.plan.filter((s) => s.status === "done" || s.status === "skipped").length;
   return `${done}/${w.plan.length}`;
-}
-
-function isOpen(w: WorkOrder): boolean {
-  return !WORK_ORDER_TERMINAL.includes(w.status);
 }
 
 function holdsSlot(a: Agent): boolean {
@@ -261,13 +265,13 @@ function codexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
     const models = codex?.models ?? [];
     lines.push(models.length > 0 ? `可选模型：${models.join("、")}` : "可选模型：还没有读到 Codex 的模型列表");
   }
-  const agents = store.find("agents", {});
-  const used = agents.filter(holdsSlot).length;
+  // 只读出占名额状态的那几个（stopping 还要看是不是超时了），其余只数个数：不读几个月来已归档的 Agent（D-03）。
+  const used = store.find("agents", { status: AGENT_HOLDS_SLOT }).filter(holdsSlot).length;
   const slot = `并发名额：上限 ${s.maxConcurrentAgents}，占用 ${used}，剩余 ${Math.max(0, s.maxConcurrentAgents - used)}`;
   if (forSpawning) lines.push(`${slot}（名额满了新 Agent 会排队）`);
   else {
-    const running = agents.filter((a) => AGENT_RUNNING.includes(a.status)).length;
-    const queued = agents.filter((a) => a.status === "queued").length;
+    const running = store.count("agents", { status: AGENT_RUNNING });
+    const queued = store.count("agents", { status: "queued" });
     lines.push(`${slot}；在跑的 Agent ${running} 个，排队 ${queued} 个（你不能派 Agent，只能用 agent_list 只读查看）`);
   }
   for (const acc of store.find("accounts", {})) {
@@ -282,10 +286,10 @@ function infoLines(ctx: ReadToolContext): string[] {
   const s = ctx.store.settings().info;
   const lines: string[] = [];
   lines.push(s.model ? `模型：${s.model.provider}/${s.model.modelId}` : "模型：用户还没有配置信息搜集模型，现在用不了 info_search");
-  const running = ctx.store.find("infoTasks", { status: "running" }).length;
-  const waiting = ctx.store.find("infoTasks", { status: ["queued", "awaiting_approval"] }).length;
+  const running = ctx.store.count("infoTasks", { status: "running" });
+  const waiting = ctx.store.count("infoTasks", { status: ["queued", "awaiting_approval"] });
   lines.push(`在跑 ${running} 个，排队 ${waiting} 个，同时最多跑 ${s.maxConcurrent} 个`);
-  const mine = ctx.store.find("infoTasks", { dotId: ctx.dot.id }).filter((t) => !INFO_TASK_TERMINAL.includes(t.status)).length;
+  const mine = ctx.store.count("infoTasks", { dotId: ctx.dot.id, status: INFO_TASK_ACTIVE });
   lines.push(`你发起、还没结束的 ${mine} 个；每个 Dot 排着的和在跑的合计最多 ${s.maxQueuedPerDot} 个`);
   const sources = s.searchSources.filter((x) => x.enabled);
   lines.push(
@@ -431,9 +435,9 @@ export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
   const where: Where<Agent> = chief ? {} : { dotId: ctx.dot.id };
   if (chief && p.dotId !== undefined) where.dotId = p.dotId;
   if (p.workOrderId !== undefined) where.workOrderId = p.workOrderId;
-  const rows = ctx.store
-    .find("agents", where, { orderBy: "createdAt" })
-    .filter((a) => (p.status === undefined ? a.status !== "archived" : a.status === p.status));
+  // 状态条件下推到查询（走 agents_by_status / agents_by_dot），不把已归档的历史读出来再筛（D-03）。
+  where.status = p.status === undefined ? AGENT_NOT_ARCHIVED : (p.status as AgentStatus);
+  const rows = ctx.store.find("agents", where, { orderBy: "createdAt" });
   if (rows.length === 0) return "没有符合条件的 Agent。";
   const text = (s: string, max: number) => (chief ? short(s, max) : oneLine(s, max));
   return platformText(listCapped(
@@ -840,7 +844,7 @@ export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): str
     return withPages(ctx.nonce, workOrderSegs(ctx, w, "full"), p.page);
   }
   if (!p.workOrderId) {
-    const open = ctx.store.find("workOrders", { dotId: ctx.dot.id }, { orderBy: "createdAt" }).filter(isOpen);
+    const open = ctx.store.find("workOrders", { dotId: ctx.dot.id, status: WORK_ORDER_OPEN }, { orderBy: "createdAt" });
     if (open.length === 0) return "没有在办的任务单。";
     // 列表里每张单只放第一页；超过一页的写明怎么翻页，不悄悄截掉。
     return open
@@ -865,9 +869,11 @@ export function workOrderList(ctx: ReadToolContext, p: DotToolParams<"chief", "w
   if (p.status !== undefined) where.status = p.status;
   if (p.origin !== undefined) where.origin = p.origin;
   if (p.issuedByMe === true) where.issuerDotId = ctx.dot.id;
-  const all = ctx.store.find("workOrders", where, { orderBy: "createdAt" });
-  const rows = p.status === undefined ? all.filter(isOpen) : all;
-  const closed = all.length - rows.length;
+  // 不按状态筛时只读没结束的，已结束的只数个数（COUNT，不读出、不解析）：已结束的单会一直累积（D-03）。
+  // 查询不带 orderBy，取出后按 (createdAt, 编号) 排，和原来 orderBy: "createdAt" 的次序一样：带上的话，
+  // issuedByMe 时规划器会为了省掉排序改走 (issuer_dot_id, created_at) 索引，把这个总 Dot 全部的单读一遍。
+  const rows = byCreated(ctx.store.find("workOrders", p.status === undefined ? { ...where, status: WORK_ORDER_OPEN } : where));
+  const closed = p.status === undefined ? ctx.store.count("workOrders", { ...where, status: WORK_ORDER_TERMINAL }) : 0;
   const tail = closed > 0 ? `另有 ${closed} 张已经结束，用 status 筛选查看。` : "";
   if (rows.length === 0) return ["没有符合条件的任务单。", tail].filter((x) => x !== "").join("\n");
   const lines = rows.map((w) => {
@@ -893,10 +899,10 @@ export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_li
         const p = ctx.store.get("projects", id);
         return p ? [projectLabel(p)] : [];
       });
-      const open = ctx.store.find("workOrders", { dotId: d.id }).filter(isOpen);
+      const open = ctx.store.find("workOrders", { dotId: d.id, status: WORK_ORDER_OPEN });
       const fromUser = open.filter((w) => w.origin !== "dot").length;
       const fromMe = open.filter((w) => w.origin === "dot" && w.issuerDotId === ctx.dot.id).length;
-      const running = ctx.store.find("agents", { dotId: d.id, status: AGENT_RUNNING }).length;
+      const running = ctx.store.count("agents", { dotId: d.id, status: AGENT_RUNNING });
       const sess = legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版";
       return [
         `- ${dotLabel(ctx, d.id)} [${dotStatusText(d)}]${charter ? `：${charter}` : ""}`,
@@ -920,10 +926,11 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
   const pct = used !== null && win ? `，约 ${Math.round((used / win) * 100)}%` : "";
   lines.push(`上下文用量：${used === null ? "未知" : `${used} token`}${win ? `，窗口 ${win}` : ""}${pct}`);
   lines.push(legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版");
+  // dot_turns(dot_id, started_at, dot_turn_id) 索引（004）：只读最后一条，不扫全部 Dot 的轮次。
   const last = store.find("dotTurns", { dotId: d.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
   lines.push(last ? `最近一轮：${last.startedAt} 开始，${last.endedAt ? `${last.endedAt} 结束` : "还没结束"}` : "最近一轮：还没有跑过");
 
-  const open = store.find("workOrders", { dotId: d.id }, { orderBy: "createdAt" }).filter(isOpen);
+  const open = store.find("workOrders", { dotId: d.id, status: WORK_ORDER_OPEN }, { orderBy: "createdAt" });
   lines.push("", `在办的任务单（${open.length} 张）：`);
   if (open.length === 0) lines.push("没有。");
   for (const w of open) {
@@ -932,7 +939,7 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
     lines.push(`- ${w.id} [${w.status}] ${short(w.title)}（${origin}，计划 ${planProgress(w)}${steps}，停滞计数 ${w.stall.count}，受阻：${w.blockedReason ? "是" : "否"}）`);
   }
 
-  const agents = store.find("agents", { dotId: d.id }, { orderBy: "createdAt" }).filter((a) => a.status !== "archived");
+  const agents = store.find("agents", { dotId: d.id, status: AGENT_NOT_ARCHIVED }, { orderBy: "createdAt" });
   const counts = new Map<string, number>();
   for (const a of agents) counts.set(a.status, (counts.get(a.status) ?? 0) + 1);
   const summary = [...counts.entries()].map(([s, n]) => `${s} ${n}`).join("、");

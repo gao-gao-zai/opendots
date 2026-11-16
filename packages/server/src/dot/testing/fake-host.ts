@@ -382,6 +382,9 @@ class FakeStore implements ReadStore {
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
     return structuredClone(this.host.state.find(c, where, opts));
   }
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
+    return this.host.state.count(c, where);
+  }
   settings() {
     return this.host.state.settings();
   }

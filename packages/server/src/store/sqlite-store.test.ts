@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as C from "@opendots/contracts";
 import type { EventBody } from "@opendots/contracts";
-import { MemoryState, type Collection } from "@opendots/core";
+import { Draft, MemoryState, type Collection } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "../db/database.ts";
 import { appendEvent } from "./event-log.ts";
@@ -223,6 +223,96 @@ describe("SqliteStore 和内存读模型一致", () => {
     const { store } = setup();
     expect(() => store.find("agents", { "a') OR 1=1 --": 1 } as never)).toThrow();
     expect(() => store.find("dotMessages", { message: "x" } as never)).toThrow();
+  });
+});
+
+describe("范围条件和 count：SqliteStore、内存读模型、草稿三者一致", () => {
+  /** T 之后 h 小时。 */
+  const H = (h: number) => new Date(Date.parse(T) + h * 3_600_000).toISOString();
+  function seeded() {
+    const s = setup();
+    s.emit(
+      ...seedEvents(),
+      { type: "dot.turn.updated", payload: fx.dotTurn({ id: "dtn_2", startedAt: H(-30), costUsd: 1 }) },
+      { type: "dot.turn.updated", payload: fx.dotTurn({ id: "dtn_3", startedAt: H(5), costUsd: 2 }) },
+      { type: "dot.turn.updated", payload: fx.dotTurn({ id: "dtn_4", dotId: "dot_2", sessionId: "dss_2", startedAt: H(6), costUsd: 4 }) },
+      { type: "dot.turn.updated", payload: fx.dotTurn({ id: "dtn_5", startedAt: H(24), costUsd: 8 }) },
+      { type: "info_task.updated", payload: fx.infoTask({ id: "inf_3", status: "completed", startedAt: H(-2), completedAt: H(-1) }) },
+      // 同一时间建的两张单：按主键排。
+      { type: "work_order.updated", payload: fx.workOrder({ id: "wo_5", origin: "dot", issuerDotId: "dot_3", basedOnWorkOrderId: "wo_4", status: "working", createdAt: H(1) }) },
+      { type: "work_order.updated", payload: fx.workOrder({ id: "wo_4", origin: "dot", issuerDotId: "dot_3", basedOnWorkOrderId: "wo_3", status: "completed", createdAt: H(1) }) },
+      { type: "agent.updated", payload: fx.agent({ id: "ag_5", status: "archived" }) },
+    );
+    return s;
+  }
+
+  const queries: [Collection, Record<string, unknown>, Record<string, unknown>?][] = [
+    ["dotTurns", { dotId: "dot_1", startedAt: { gte: T, lt: H(24) } }],
+    ["dotTurns", { dotId: "dot_1", startedAt: { gte: H(-48), lt: H(48) } }, { orderBy: "startedAt", desc: true }],
+    ["dotTurns", { startedAt: { gte: H(5) } }, { orderBy: "startedAt" }],
+    ["dotTurns", { startedAt: { lt: H(5) } }],
+    ["dotTurns", { endedAt: {} }],
+    ["dotTurns", { dotId: "dot_1" }, { orderBy: "startedAt", desc: true, limit: 1 }],
+    ["infoTasks", { dotId: "dot_1", startedAt: { gte: H(-24), lt: H(24) } }],
+    ["infoTasks", { startedAt: {} }],
+    ["infoTasks", { dotId: "dot_1", status: [...C.INFO_TASK_ACTIVE] }],
+    ["workOrders", { basedOnWorkOrderId: ["wo_3", "wo_4"] }],
+    ["workOrders", { basedOnWorkOrderId: null }],
+    ["workOrders", { issuerDotId: "dot_3" }, { orderBy: "createdAt", desc: true, limit: 2 }],
+    ["workOrders", { issuerDotId: "dot_3", status: [...C.WORK_ORDER_OPEN] }],
+    ["workOrders", { status: [...C.WORK_ORDER_OPEN] }, { orderBy: "createdAt" }],
+    ["workOrders", { status: [...C.WORK_ORDER_TERMINAL] }],
+    ["workOrders", { createdAt: { gte: H(1), lt: H(2) } }],
+    ["agents", { status: [...C.AGENT_NOT_ARCHIVED] }, { orderBy: "createdAt" }],
+    ["agents", { dotId: "dot_1", status: [...C.AGENT_NOT_ARCHIVED] }],
+    ["agents", { workOrderId: "wo_1", status: "running" }],
+    ["agents", { generation: { gte: 1, lt: 4 } }],
+    ["dots", { createdAt: { gte: T } }],
+  ];
+
+  it.each(queries)("find %s %j %j", (c, where, opts) => {
+    const { store, mem } = seeded();
+    expect(store.find(c, where as never, opts as never)).toEqual(mem.find(c, where as never, opts as never));
+  });
+
+  it("范围是 gte ≤ 值 < lt，值为 null 的不算", () => {
+    const { store } = seeded();
+    expect(store.find("dotTurns", { dotId: "dot_1", startedAt: { gte: T, lt: H(24) } }).map((t) => t.id)).toEqual(["dtn_1", "dtn_3"]);
+    expect(store.find("infoTasks", { startedAt: {} }).map((t) => t.id)).toEqual(["inf_2", "inf_3"]);
+    expect(store.find("workOrders", { issuerDotId: "dot_3" }, { orderBy: "createdAt", desc: true }).map((w) => w.id)).toEqual(["wo_5", "wo_4", "wo_3"]);
+  });
+
+  it("count 和 find(...).length 一样，SQLite 和内存一致", () => {
+    const { store, mem } = seeded();
+    for (const [c, where] of queries) {
+      const n = mem.find(c, where as never).length;
+      expect(store.count(c, where as never), `${c} ${JSON.stringify(where)}`).toBe(n);
+      expect(mem.count(c, where as never), `${c} ${JSON.stringify(where)}`).toBe(n);
+    }
+    expect(store.count("agents", {})).toBe(mem.find("agents", {}).length);
+    expect(store.count("dotMessages", { dotId: "dot_1" })).toBe(mem.find("dotMessages", { dotId: "dot_1" }).length);
+  });
+
+  it("草稿的 find、count 算上这条命令里改过的行（改了状态的、新建的）", () => {
+    const { store, mem } = seeded();
+    for (const base of [store, mem]) {
+      const d = new Draft(base, { now: H(3), newId: (k) => `${k}_new` });
+      d.put("workOrders", { ...base.get("workOrders", "wo_5")!, status: "completed" });
+      d.put("workOrders", fx.workOrder({ id: "wo_6", origin: "dot", issuerDotId: "dot_3", status: "submitted", createdAt: H(2) }));
+      const open = { issuerDotId: "dot_3", status: [...C.WORK_ORDER_OPEN] } as const;
+      expect(d.find("workOrders", open).map((w) => w.id)).toEqual(["wo_3", "wo_6"]);
+      expect(d.count("workOrders", open)).toBe(2);
+      expect(d.count("workOrders", { issuerDotId: "dot_3", status: [...C.WORK_ORDER_TERMINAL] })).toBe(2);
+      expect(d.count("workOrders", { issuerDotId: "dot_3" })).toBe(d.find("workOrders", { issuerDotId: "dot_3" }).length);
+      expect(d.find("workOrders", { issuerDotId: "dot_3" }, { orderBy: "createdAt", desc: true, limit: 2 }).map((w) => w.id)).toEqual(["wo_6", "wo_5"]);
+    }
+  });
+
+  it("004 的索引列从实体填好：dot_turns.dot_id、work_orders.created_at、work_orders.based_on_work_order_id", () => {
+    const { db } = seeded();
+    expect(db.get("SELECT dot_id, started_at FROM dot_turns WHERE dot_turn_id = 'dtn_4'")).toEqual({ dot_id: "dot_2", started_at: H(6) });
+    expect(db.get("SELECT created_at, based_on_work_order_id FROM work_orders WHERE work_order_id = 'wo_5'")).toEqual({ created_at: H(1), based_on_work_order_id: "wo_4" });
+    expect(db.get("SELECT created_at, based_on_work_order_id FROM work_orders WHERE work_order_id = 'wo_1'")).toEqual({ created_at: T, based_on_work_order_id: null });
   });
 });
 

@@ -732,13 +732,13 @@ export function reconcileInfoTasks(d: Draft): { lines: string[]; notifiedDotIds:
 }
 
 /**
- * 一个 Dot 某一天的信息搜集花费（3.7）：按 InfoTask.startedAt 算是哪一天（onDay 由调用方给，DotRuntime 用本地日期），
- * 结束的取最终用量，在跑的取最新一次 info.usage 带的值，中断的取最后一次的。DotRuntime 的日花费上限要加上它（E 块）。
+ * 一个 Dot 某一天的信息搜集花费（3.7）：按 InfoTask.startedAt 算是哪一天，结束的取最终用量，在跑的取最新一次 info.usage 带的值，
+ * 中断的取最后一次的。DotRuntime 的日花费上限要加上它（E 块）。
+ * day 是那一天的范围 [from, to)，两头都是 ISO 8601 的 UTC 时间（DotRuntime 给本地日期的 0 点到次日 0 点）：只查这一天开始的，
+ * 走 info_tasks(dot_id, started_at) 索引，不把这个 Dot 全部的历史任务连结果一起读出来（D-03）。没开始的（startedAt 为 null）不算。
  */
-export function infoCostOf(view: Pick<StateView, "find">, dotId: string, onDay: (startedAt: string) => boolean): number {
+export function infoCostOf(view: Pick<StateView, "find">, dotId: string, day: { from: string; to: string }): number {
   let sum = 0;
-  for (const t of view.find("infoTasks", { dotId })) {
-    if (t.startedAt && onDay(t.startedAt)) sum += t.usage.costUsd;
-  }
+  for (const t of view.find("infoTasks", { dotId, startedAt: { gte: day.from, lt: day.to } })) sum += t.usage.costUsd;
   return sum;
 }

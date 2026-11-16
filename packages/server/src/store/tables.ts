@@ -146,6 +146,8 @@ export const TABLES: { [C in Collection]: TableSpec } = {
   dotMessages,
   dotTurns: payloadTable("dotTurns", "dot_turns", "dot_turn_id", {
     dot_session_id: "sessionId",
+    // 004_history_indexes.sql：按 Dot 查今天的轮次、最近一轮。
+    dot_id: "dotId",
     started_at: "startedAt",
     ended_at: "endedAt",
     input_tokens: "inputTokens",
@@ -169,6 +171,9 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     updated_at: "updatedAt",
     issuer_dot_id: "issuerDotId",
     dedupe_key: "dedupeKey",
+    // 004_history_indexes.sql：每小时下单数按建单时间取；引用原单的单按原单编号查。
+    created_at: "createdAt",
+    based_on_work_order_id: "basedOnWorkOrderId",
   }),
   agents: payloadTable("agents", "agents", "agent_id", {
     dot_id: "dotId",
