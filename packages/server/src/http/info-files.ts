@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 信息搜集任务留在数据目录里的文件（m2-spec 4.1 第 7 条、4.8）：`<数据目录>/info/<任务编号>/` 下的
-// `log.jsonl`（每行一条工具调用记录）和 `pages/<n>.md`（抓到的第 n 个网页，n 从 1 开始）。
+// `log.jsonl`（每行一条工具调用记录）和 `pages/<n>.md`（抓到的第 n 个网页，n 从 1 开始；元数据在说明行或旁边的 `<n>.json` 里）。
 // 文件由 D 块的运行器写，这里只负责找到和读懂它们。路径只用读模型里的任务（编号、logFile）和校验过的页号拼，
 // 不直接用请求里的参数（m2-spec 8.1）。
 import { dirname, isAbsolute, join } from "node:path";
@@ -14,7 +14,10 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 
 export interface InfoTaskFiles {
   log: string;
+  /** 第 n 个网页的正文 `pages/<n>.md`。 */
   page(n: number): string;
+  /** 第 n 个网页的元数据 `pages/<n>.json`（可以没有，见 infoPageOf）。 */
+  pageMeta(n: number): string;
 }
 
 /**
@@ -33,13 +36,11 @@ export function infoTaskFiles(task: Pick<InfoTask, "id" | "logFile">, infoDir: s
   } else {
     return null;
   }
-  return {
-    log,
-    page: (n) => {
-      if (!Number.isSafeInteger(n) || n < 1) throw new Error(`页号不对：${n}`);
-      return join(dir, INFO_PAGES_DIR, `${n}.md`);
-    },
+  const pageFile = (n: number, ext: string) => {
+    if (!Number.isSafeInteger(n) || n < 1) throw new Error(`页号不对：${n}`);
+    return join(dir, INFO_PAGES_DIR, `${n}${ext}`);
   };
+  return { log, page: (n) => pageFile(n, ".md"), pageMeta: (n) => pageFile(n, ".json") };
 }
 
 // ---- log.jsonl ----
@@ -95,11 +96,16 @@ export function pageInfoLog(entries: readonly InfoLogEntry[], after: number, lim
  * 网页文件的第一行可以是平台写的一行说明：`<!-- opendots-page {"url":"…","title":"…"} -->`，
  * 后面是 Markdown 正文。没有这一行时整个文件都是正文，url 和 title 为空。
  */
-const PAGE_HEADER = /^<!-- opendots-page (\{.*\}) -->$/;
+// s：外部网页的标题里可能有 U+2028、U+2029，`.` 默认不匹配它们（第一行已经按 \n 切好，不会跨行）
+const PAGE_HEADER = /^<!-- opendots-page (\{.*\}) -->$/s;
 
-/** 写网页文件用（D 块的运行器）：说明行 + 正文。JSON 里没有换行，说明行一定只占一行。 */
+/**
+ * 写网页文件用（D 块的运行器）：说明行 + 正文。JSON 里没有换行，说明行一定只占一行；
+ * JSON.stringify 不转义的 U+2028、U+2029 也写成 \u 转义，按别的换行规则切行的工具读到的也是一行。
+ */
 export function formatInfoPageFile(page: { url: string; title: string; markdown: string }): string {
-  return `<!-- opendots-page ${JSON.stringify({ url: page.url, title: page.title })} -->\n${page.markdown}`;
+  const meta = JSON.stringify({ url: page.url, title: page.title }).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  return `<!-- opendots-page ${meta} -->\n${page.markdown}`;
 }
 
 export function parseInfoPageFile(n: number, text: string): InfoPage {
@@ -118,4 +124,28 @@ export function parseInfoPageFile(n: number, text: string): InfoPage {
     }
   }
   return { n, url: "", title: "", markdown: text };
+}
+
+/**
+ * 网页的元数据也可以单放在 `pages/<n>.json`：一个 JSON 对象，取其中的 url、title（都是字符串才算），别的字段不管。
+ * 这时 `<n>.md` 整个是正文。解析不了、不是对象、url 和 title 都不是字符串时返回 null，退回看说明行。
+ */
+export function parseInfoPageMeta(text: string): { url: string; title: string } | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(v)) return null;
+  const url = str(v.url);
+  const title = str(v.title);
+  if (url === null && title === null) return null;
+  return { url: url ?? "", title: title ?? "" };
+}
+
+/** 网页接口的返回：有能用的元数据文件时以它为准，正文是整个 `<n>.md`；没有时按说明行读（parseInfoPageFile）。 */
+export function infoPageOf(n: number, markdownFile: string, metaFile: string | null): InfoPage {
+  const meta = metaFile === null ? null : parseInfoPageMeta(metaFile);
+  return meta ? { n, url: meta.url, title: meta.title, markdown: markdownFile } : parseInfoPageFile(n, markdownFile);
 }

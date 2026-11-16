@@ -2,13 +2,14 @@
 // G 块：信息搜集任务的文件（info-files.ts）——找文件、读 log.jsonl、分页、网页文件的说明行。
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatInfoPageFile, infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile } from "./info-files.ts";
+import { formatInfoPageFile, infoPageOf, infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile, parseInfoPageMeta } from "./info-files.ts";
 
 describe("G 块：infoTaskFiles", () => {
   it("logFile 是绝对路径时以它为准，网页在旁边的 pages/ 里", () => {
     const f = infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/other");
     expect(f?.log).toBe("/d/info/inf_1/log.jsonl");
     expect(f?.page(3)).toBe(join("/d/info/inf_1", "pages", "3.md"));
+    expect(f?.pageMeta(3)).toBe(join("/d/info/inf_1", "pages", "3.json"));
   });
 
   it("logFile 为空或不是绝对路径时用 infoDir/<编号>/；编号不能当目录名、或没有 infoDir 时返回 null", () => {
@@ -22,7 +23,10 @@ describe("G 块：infoTaskFiles", () => {
 
   it("页号只收正整数", () => {
     const f = infoTaskFiles({ id: "inf_1", logFile: null }, "/d/info");
-    for (const n of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => f?.page(n), String(n)).toThrow();
+    for (const n of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => f?.page(n), String(n)).toThrow();
+      expect(() => f?.pageMeta(n), String(n)).toThrow();
+    }
   });
 });
 
@@ -64,11 +68,39 @@ describe("G 块：网页文件", () => {
     expect(parseInfoPageFile(1, formatInfoPageFile({ url: "u", title: "t", markdown: "" }))).toEqual({ n: 1, url: "u", title: "t", markdown: "" });
   });
 
+  it("标题里有 U+2028、U+2029：写成转义，读回来不丢；别人写的、没转义的说明行也认", () => {
+    const page = { url: "https://example.com/", title: "上\u2028中\u2029下", markdown: "正文" };
+    const file = formatInfoPageFile(page);
+    expect(file).not.toMatch(/[\u2028\u2029]/);
+    expect(parseInfoPageFile(1, file)).toEqual({ n: 1, ...page });
+    const raw = `<!-- opendots-page ${JSON.stringify({ url: page.url, title: page.title })} -->\n正文`;
+    expect(parseInfoPageFile(2, raw)).toEqual({ n: 2, ...page });
+  });
+
   it("没有说明行、说明行坏了：整个文件当正文，url 和 title 为空", () => {
     expect(parseInfoPageFile(1, "# 只有正文")).toEqual({ n: 1, url: "", title: "", markdown: "# 只有正文" });
     const broken = '<!-- opendots-page {"url": -->\n正文';
     expect(parseInfoPageFile(2, broken)).toEqual({ n: 2, url: "", title: "", markdown: broken });
     expect(parseInfoPageFile(3, '<!-- opendots-page {"url":5,"title":"T"} -->\r\n正文')).toEqual({ n: 3, url: "", title: "T", markdown: "正文" });
     expect(parseInfoPageFile(4, "")).toEqual({ n: 4, url: "", title: "", markdown: "" });
+  });
+});
+
+describe("G 块：网页的元数据文件 pages/<n>.json", () => {
+  it("取 url、title（都是字符串才算），别的字段不管；解析不了、不是对象、两个都没有时为 null", () => {
+    const meta = { n: 1, url: "https://a.example/", finalUrl: "https://a.example/x", title: "A", contentType: "text/html", chars: 9, truncated: false };
+    expect(parseInfoPageMeta(JSON.stringify(meta) + "\n")).toEqual({ url: "https://a.example/", title: "A" });
+    expect(parseInfoPageMeta(JSON.stringify({ url: "u", title: 5 }))).toEqual({ url: "u", title: "" });
+    for (const bad of ["", "not json", "[1]", "null", JSON.stringify({ url: 1, title: null }), JSON.stringify({ chars: 3 })]) {
+      expect(parseInfoPageMeta(bad), bad).toBeNull();
+    }
+  });
+
+  it("有能用的元数据文件时以它为准，.md 整个是正文；没有或用不了时按说明行读", () => {
+    const md = formatInfoPageFile({ url: "https://h.example/", title: "H", markdown: "正文" });
+    expect(infoPageOf(2, "# 正文", JSON.stringify({ url: "https://m.example/", title: "M" }))).toEqual({ n: 2, url: "https://m.example/", title: "M", markdown: "# 正文" });
+    expect(infoPageOf(3, md, null)).toEqual({ n: 3, url: "https://h.example/", title: "H", markdown: "正文" });
+    expect(infoPageOf(4, md, "坏的")).toEqual({ n: 4, url: "https://h.example/", title: "H", markdown: "正文" });
+    expect(infoPageOf(5, "只有正文", null)).toEqual({ n: 5, url: "", title: "", markdown: "只有正文" });
   });
 });

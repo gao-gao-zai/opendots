@@ -150,6 +150,31 @@ describe("G 块：POST /info/search-test", () => {
     expect(res.status).toBe(500);
     expect(await errorOf(res)).toEqual({ code: "internal", message: "探测结果的格式不对" });
   });
+
+  it("实现自己抛的 HttpError、ApiError 形状的错误：保留错误码，文字和 details 照样脱敏、截断", async () => {
+    const probes = new FakeProbes();
+    const h = await setup(probes, [{ name: "BRAVE_KEY", value: "sk-very-secret-key" }]);
+    const body = { sourceId: "src_brave", query: "q" };
+
+    probes.searchImpl = async () => {
+      throw new HttpError("rejected", `Brave 返回 401：invalid token sk-very-secret-key ${"y".repeat(2000)}`, { echoed: "sk-very-secret-key" });
+    };
+    let res = await h.request("POST", SEARCH, { body });
+    expect(res.status).toBe(409);
+    let err = await errorOf(res);
+    expect(err.code).toBe("rejected");
+    expect(err.message).toContain("invalid token ‹secret:BRAVE_KEY›");
+    expect(err.message.length).toBeLessThanOrEqual(500);
+    expect(JSON.stringify(err)).not.toContain("sk-very-secret-key");
+
+    probes.searchImpl = async () => {
+      throw { error: { code: "forbidden", message: "密钥 sk-very-secret-key 无效" } };
+    };
+    res = await h.request("POST", SEARCH, { body });
+    expect(res.status).toBe(403);
+    err = await errorOf(res);
+    expect(err.message).toBe("密钥 ‹secret:BRAVE_KEY› 无效");
+  });
 });
 
 describe("G 块：POST /info/mcp-servers/:id/tools", () => {

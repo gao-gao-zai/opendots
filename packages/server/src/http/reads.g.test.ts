@@ -298,6 +298,20 @@ describe("G 块：信息搜集任务", () => {
     expect(await json<InfoPage>(h, "/api/v1/info-tasks/inf_3/pages/1")).toMatchObject({ url: "https://b.example/", markdown: "b" });
   });
 
+  it("抓到的网页：元数据单放在 pages/<n>.json 时，url、title 取它，.md 整个是正文", async () => {
+    const h = await makeHarness({ infoDir: "/data/info" });
+    seed(h);
+    h.files.set("/data/info/inf_3/pages/1.md", "# 原文\n\n<img src=x onerror=alert(1)>");
+    h.files.set("/data/info/inf_3/pages/1.json", JSON.stringify({ n: 1, url: "https://c.example/", finalUrl: "https://c.example/final", title: "C", contentType: "text/html" }));
+    const res = await h.request("GET", "/api/v1/info-tasks/inf_3/pages/1");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect((await res.json()) as InfoPage).toEqual({ n: 1, url: "https://c.example/", title: "C", markdown: "# 原文\n\n<img src=x onerror=alert(1)>" });
+    // 只有元数据、没有正文：还是 404
+    h.files.set("/data/info/inf_3/pages/2.json", JSON.stringify({ url: "https://d.example/", title: "D" }));
+    expect(await error(h, "/api/v1/info-tasks/inf_3/pages/2", 404)).toContain("没有第 2 页");
+  });
+
   it("网页的页号必须是正整数，任务必须存在，不拿参数拼路径", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);

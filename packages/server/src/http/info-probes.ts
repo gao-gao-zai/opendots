@@ -31,17 +31,21 @@ export function registerProbeRoutes(app: Hono, deps: HttpAppDeps): void {
     return deps.infoProbes;
   }
 
-  /** 调探测实现：HttpError（或 ApiError 形状的对象）照原样返回；别的错误当成对方出错，脱敏、截断后返回 rejected。 */
+  /**
+   * 调探测实现：HttpError（或 ApiError 形状的对象）保留错误码；别的错误当成对方出错，按 rejected 返回。
+   * 文字一律脱敏、截断：实现里包进 HttpError 的往往是对方返回的原文，可能带着我们发出去的密钥。
+   */
   async function call<T>(path: ProbePath, schema: z.ZodType<T>, fn: () => Promise<unknown>): Promise<T> {
     let out: unknown;
     try {
       out = await fn();
     } catch (err) {
-      if (err instanceof HttpError) throw err;
+      const redactor = createRedactor(deps.vault.values());
+      const clean = (s: string) => redactor.text(s).slice(0, PROBE_ERROR_MAX);
+      if (err instanceof HttpError) throw new HttpError(err.code, clean(err.message), redactor.value(err.details));
       const api = (err as { error?: { code?: unknown; message?: unknown } } | null)?.error;
-      if (api && typeof api.code === "string" && typeof api.message === "string") throw new HttpError(normalizeCode(api.code), api.message);
-      const raw = err instanceof Error ? err.message : String(err);
-      const text = createRedactor(deps.vault.values()).text(raw).slice(0, PROBE_ERROR_MAX);
+      if (api && typeof api.code === "string" && typeof api.message === "string") throw new HttpError(normalizeCode(api.code), clean(api.message));
+      const text = clean(err instanceof Error ? err.message : String(err));
       deps.logger?.warn("信息搜集探测失败", { path, error: text });
       throw new HttpError("rejected", `探测失败：${text}`);
     }

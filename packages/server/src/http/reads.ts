@@ -23,7 +23,7 @@ import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, notFound } from "./errors.ts";
-import { infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile } from "./info-files.ts";
+import { infoPageOf, infoTaskFiles, pageInfoLog, parseInfoLog } from "./info-files.ts";
 import {
   AGENTS_QUERY,
   DOT_MAILS_QUERY,
@@ -356,16 +356,23 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     const files = infoTaskFiles(task, deps.infoDir);
     if (!files) throw notFound(missing);
     const text = await readInfoFile(files.page(n), missing);
+    const meta = await readInfoFileOrNull(files.pageMeta(n));
     // 抓到的网页是外部内容：只按 JSON 返回，不按 HTML 或 Markdown 直接返回（m2-spec 8.2 末尾）
-    return c.json(parseInfoPageFile(n, text));
+    return c.json(infoPageOf(n, text, meta));
   });
 
   async function readInfoFile(file: string, missing: string): Promise<string> {
+    const text = await readInfoFileOrNull(file);
+    if (text === null) throw notFound(missing);
+    return text;
+  }
+
+  async function readInfoFileOrNull(file: string): Promise<string | null> {
     try {
       return await deps.readTextFile(file);
     } catch (err) {
       if (!isMissingFile(err)) deps.logger?.warn("读取信息搜集文件失败", { file, error: String(err) });
-      throw notFound(missing);
+      return null;
     }
   }
 
