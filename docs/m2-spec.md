@@ -19,7 +19,7 @@
 5. 模型巡检和停滞检测，以及规则检查里程碑 1 没做的几项（第 5 节，D-30、D-31）。
 6. 内置信息搜集 Agent（第 4 节，D-51、D-52、D-99）。它上线后，m1-spec 3.5"派只读 Codex Agent 读代码"的临时做法退为后备（D-130）。
 7. 你不经过 Dot 直接新建 Agent，之后交给某个 Dot 接管（第 6 节，D-50、D-146 第 4 点）。
-8. 对应的命令、事件、表、API 和网页（第 7、8 节），场景测试 40–66（第 9 节）。
+8. 对应的命令、事件、表、API 和网页（第 7、8 节），场景测试 40–66（第 9 节；第三轮审查又加了 67）。
 
 ### 1.2 不做的，以及临时怎么处理
 
@@ -235,7 +235,7 @@ awaiting_approval ──你批准──▶ queued ──schedule 启动──▶
 ```
 
 - `awaiting_approval`：只在开了 `settings.info.webRequiresApproval`、而且是 web 模式时有（4.2）。
-- `queued → running`：`core/src/schedule.ts` 按 `createdAt` 先来先启动，在跑的不超过 `settings.info.maxConcurrent`（默认 3，和 Codex 的名额分开，D-61），同时产生动作 `info.run`。发起它的 Dot 处在 `paused` 或 `error` 时不启动，等它恢复（3.7）。设了日花费上限、这个 Dot 今天的花费已经到上限的也不启动，留在 `queued`（3.7，实现时补充）。
+- `queued → running`：`core/src/schedule.ts` 按 `createdAt` 先来先启动，在跑的不超过 `settings.info.maxConcurrent`（默认 3，和 Codex 的名额分开，D-61），同时产生动作 `info.run`。发起它的 Dot 处在 `paused` 或 `error` 时不启动，等它恢复（3.7）。设了日花费上限、这个 Dot 今天的花费已经到上限的也不启动，留在 `queued`。Dot 空闲时由 server 让它暂停并通知你，时机和例外见 3.7（实现时补充）。
 - `running → completed`：`info.run` 成功，带结果。到了上限但已经交回结果的，也算 `completed`。
 - `running → failed`：超时、到了上限还没交结果、模型出错且重试用尽（4.6）。
 - `stopped`：你在网页上停（`info.stop`），或者它挂的任务单结束了（上一节）。Dot 没有停止它的工具：任务最长 10 分钟，又有 4.6 的上限，多一个工具不值得。
@@ -505,7 +505,7 @@ platform 和 user 条目的正文里，只放平台生成的文字、你写的�
   - Dot 写的标题（`work_order_create`、`work_order_open`、`agent_spawn` 的 `title`）先去掉首尾空白，有换行或控制字符（C0、DEL、C1、U+2028、U+2029）的拒绝，措辞照 Dot 名字的校验："任务单的标题不能有换行或控制字符"、"Agent 的标题不能有换行或控制字符"。在去重之前核对；`work_order_create` 去掉首尾空白后为空的也拒绝。
   - 平台拼进 platform、user 条目的 Agent 标题、任务单和计划步骤的标题、项目名、Dot 名字，一律折成一行（换行和连着的空白压成一个空格），超长截断加"…"，兜住以前存下的。
 
-M1 已有的条目除了标题和名字折成一行，不改（D-208）。
+M1 已有的条目除了标题和名字折成一行，不改（D-208）。重启摘要里"以下消息没有送达""以下答案还没送到"两段，在折过、截到 120 字的 Agent 标题后面带上编号"（ag_…）"，标题前 120 字相同的两个 Agent 也分得清（第三轮审查）。
 
 #### 防来回：Dot 之间的总闸
 
@@ -538,6 +538,12 @@ M1 已有的条目除了标题和名字折成一行，不改（D-208）。
 - 日花费上限（`runtime.ts` 的 `costToday`）加上这个 Dot 发起的信息搜集任务当天的花费，按 `InfoTask.startedAt` 的本地日期算：结束的取最终 `usage.costUsd`，在跑的取最新一次 `info.usage` 带的值（4.1）。重启后照读模型算，中断的任务也有最后一次的用量。不然 Dot 能借信息搜集绕过上限（D-62、D-140 第 3 点）。
 - "今天"（实现时补充）：平台进程本地时区的 0 点到次日 0 点，换成 UTC 的时间范围 `[from, to)`。夏令时那天不一定是 24 小时；0 点不存在的那天从那天最早的时刻算起。Dot 的轮次和信息搜集都按开始时间落没落在这个范围里算，只读这一天开始的行（7.7 的迁移 004）。决策函数里用命令的时间换算，不读时钟。
 - Dot 因为日上限暂停之后，它排着的信息搜集不再启动（2.4）。还没来得及暂停的也一样（实现时补充）：设了日花费上限、这个 Dot 今天的花费已经到上限时，`schedule.ts` 不启动它排着的信息搜集，任务留在 `queued`，`info_search` 返回的状态是 `queued`。比如 Dot 正在跑一轮（这时不当场暂停），或者崩溃重启前没来得及暂停。
+- 挡住和暂停成对（实现时补充，第三轮审查）：schedule 只挡、不暂停，暂停由 server 补上。Dot 还有 `queued` 的信息搜集时，下面四个时机各查一次今天的花费，到了上限、Dot 空闲、不在换会话，就提交 `dot.pause(daily_cost)`，你收到 `dot_auto_paused`：
+  - 这一轮抽水结束时，这次发过模型请求；
+  - 信息搜集结束、名额空出来时（对所有有排着的任务的 Dot）；
+  - 改设置时；
+  - 启动对齐之后。
+  没有排着的任务的 Dot 照里程碑 1，等下一次请求前再查。你恢复它时今天仍到上限的，恢复本身不暂停，任务留在 `queued`；下一个触发点会再暂停、再通知一次。当时是 `context_full` 或正在换会话的 Dot 不暂停。细节见 m2-impl-notes"第三轮：日花费上限挡住排着的信息搜集时，Dot 也暂停"。
 - 这项检查看不到在跑那一轮还没记下的花费，那部分仍由 DotRuntime 每次模型请求之前查。跨了天之后，要等下一条命令（随便哪条）触发调度才启动，没有专门的定时器；你恢复它、调高上限，这两条命令本身就会触发调度，恢复时今天仍到上限的，继续留在 `queued`。
 
 ---
@@ -593,7 +599,7 @@ web 模式的问题在登记时先过 `createRedactor`（已知的密钥值换�
 ```ts
 interface SearchSource {
   id: string;                                   // 设置里的编号
-  kind: "brave" | "tavily" | "searxng" | "model_native";
+  kind: "brave" | "tavily" | "searxng" | "deepseek" | "model_native";
   search(q: { query: string; count: number }, signal: AbortSignal): Promise<SearchHit[]>;
 }
 interface SearchHit { title: string; url: string; snippet: string; publishedAt?: string }
@@ -602,8 +608,9 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 - `brave`：Brave Search 的网页搜索接口，密钥放在请求头里。
 - `tavily`：Tavily 的搜索接口，密钥放在请求体里。
 - `searxng`：`<baseUrl>/search?format=json`，要在 SearXNG 里开 json 输出。
+- `deepseek`：DeepSeek 的 Search API（`POST <baseUrl>/v1/tools/search`，`baseUrl` 默认 `https://api.deepseek.com`），密钥放在请求头里。搜索词最多 128 字，超了报错让模型改短，不截断。对方按次计费（返回了结果的请求每 1000 次 0.75 美元），平台不计进信息搜集的花费，设置页写明。里程碑 2 收尾时加的，细节见 m2-impl-notes"DeepSeek 搜索来源"。
 - `model_native`：用信息搜集模型单独发一次请求，在 pi-ai 的 `onPayload` 里给请求加上供应商自带的搜索工具，把模型的回答和它引用的网址整理成 `SearchHit`。这次请求计入 `maxModelRequests` 和 `costUsd`。pi-ai 1.5.2 的 Anthropic 和 OpenAI Responses 适配器会丢掉服务端搜索的结果块，能不能拿到引用要验证（第 11 节第 1 项）。验证通过前，这个来源在设置里标"实验"，默认不启用（第 12 节第 19 题）。
-- 三个接口的具体地址和参数以各家官方文档为准，实现时核对。
+- brave、tavily、searxng 的具体地址和参数以各家官方文档为准，实现时核对。deepseek 的已经核对过，见 `search/deepseek.ts` 文件头。
 - 默认用设置里排第一的启用来源，`sourceId` 可以指定别的。`count` 默认 8，最多 20。一次搜索算一次工具调用，不算抓取页数。
 - 搜索来源和 MCP 服务用另一个 HTTP 客户端：只连你配置的地址，不跟随重定向，不做 SSRF 过滤（地址是你配的，SearXNG 常部署在 127.0.0.1）。`SearchHit` 里的网址要抓取时，照样过 `fetch_url` 的检查。
 - 一个启用的来源都没有时，不提供这个工具（工具集在任务开始时定，任务里不变），系统提示词写明只能抓取已知网址。
@@ -1116,7 +1123,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 配套的代码改动：
 
 - `server/src/store/tables.ts`：`TABLES` 里 `dots` 加 `role` 列，`work_orders` 加 `issuer_dot_id`、`dedupe_key` 列，新加 `dot_mails`、`info_tasks`。`READ_MODEL_TABLES` 由 `TABLES` 派生，不用另加。
-- `server/src/store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 1 升到 2（迁移 004 又升到 3，见下面"`004_history_indexes.sql`"）。`ensureProjections` 看到版本不同会调 `rebuildProjections`，按事件重放全部读模型。
+- `server/src/store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 1 升到 2（迁移 004 又升到 3、005 升到 4，见下面"`004_history_indexes.sql`""`005_info_task_cost.sql`"）。`ensureProjections` 看到版本不同会调 `rebuildProjections`，按事件重放全部读模型。
 - `core/src/memory.ts`：照 `upcastCommandConfig` 的写法，给 `projectionOf` 加 `upcastDot`、`upcastDotSession`、`upcastDotMessage`、`upcastWorkOrder`、`upcastAgent`、`upcastAgentTurn`、`upcastItem`，补第 2 节新字段的默认值（`origin` 原来恒为 `user`，`createdBy` 恒为 `dot`，`toolsetVersion` 恒为 1，其余为 null、0、空数组或 false）。SQLite 和 `MemoryState` 共用这一份。
 - 为什么不像 002 那样写 `json_set`：重建会把读模型的每一行按事件重写一遍，`json_set` 写的会被覆盖；默认值只写在 upcast 一处，不会出现 SQL 和 TS 两份对不上（D-129：读模型随时能从事件重建）。
 - `server/src/db/schema.test.ts` 现在只读 `001_init.sql` 核对 CHECK。改成在空库上跑完所有迁移，再从 `sqlite_master` 读表结构核对。
@@ -1129,7 +1136,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 ```sql
 ALTER TABLE dot_turns ADD COLUMN dot_id TEXT;
 CREATE INDEX dot_turns_by_dot ON dot_turns(dot_id, started_at, dot_turn_id);   -- 日花费、dot_status 的最近一轮
-CREATE INDEX info_tasks_by_dot_started ON info_tasks(dot_id, started_at);       -- 日花费（3.7）
+CREATE INDEX info_tasks_by_dot_started ON info_tasks(dot_id, started_at);       -- 日花费（3.7）；005 改成覆盖索引
 ALTER TABLE work_orders ADD COLUMN created_at TEXT;
 CREATE INDEX work_orders_by_issuer_created ON work_orders(issuer_dot_id, created_at, work_order_id) WHERE issuer_dot_id IS NOT NULL;   -- 每小时下单数（3.5）
 DROP INDEX work_orders_by_dedupe;
@@ -1145,6 +1152,19 @@ CREATE INDEX agents_by_work_order ON agents(work_order_id, status);
 - 新列不回填：`PROJECTION_SCHEMA_VERSION` 从 2 升到 3，升级后第一次启动按事件重建读模型，新列由 Projector 按 `store/tables.ts` 写上（照 003 的做法，D-200）。`schema_migrations` 记到 4。
 - 读模型的 `Where` 加范围条件 `{ gte, lt }`：`gte ≤ 值 < lt`，值为 null 的不算。`StateView` 加 `count`，SQLite 用 `COUNT(*)`。热路径的查询把状态条件下推（contracts 的 `WORK_ORDER_OPEN`、`INFO_TASK_ACTIVE`、`AGENT_NOT_ARCHIVED`），不先读出全部再筛。
 - 为什么按状态的索引只放一列、去重索引带上建单时间和主键、`agents_by_work_order` 带上状态，见 m2-impl-notes"第二轮：长期运行的查询"。
+
+#### `005_info_task_cost.sql`（实现时补充）
+
+第三轮审查修复加的迁移。日花费原来把今天开始的信息搜集整行读出来解析，只为把 `usage.costUsd` 加起来，已完成的带着结果全文。现在读模型加 `StateView.sum`（SQLite 用 `TOTAL`），日花费只对花费那一列求和：
+
+```sql
+ALTER TABLE info_tasks ADD COLUMN cost_usd REAL;
+DROP INDEX info_tasks_by_dot_started;
+CREATE INDEX info_tasks_by_dot_started ON info_tasks(dot_id, started_at, cost_usd);   -- 日花费求和的覆盖索引
+```
+
+- 新列不回填：`PROJECTION_SCHEMA_VERSION` 从 3 升到 4，升级后第一次启动按事件重建读模型。`schema_migrations` 记到 5。
+- `cost_usd` 一定要放进索引：`ADD COLUMN` 加的列排在 `payload_json` 后面，回表读它要先走完结果全文占的溢出页。细节见 m2-impl-notes"第三轮：日花费只对花费求和（迁移 005）"。
 
 ### 7.8 重启恢复的增量（m1-spec 5.8）
 
@@ -1251,6 +1271,7 @@ CREATE INDEX agents_by_work_order ON agents(work_order_id, status);
 64. Dot 之间的总闸：两个 Dot 一直互相回消息，收件方一小时收到第 31 条时改成 held、不唤醒，你收到一条 `dot_wake_limited`；总 Dot 一小时第 21 张单被拒（3.5）。
 65. 专业 Dot 出异常：手上有总 Dot 的单时因失控保护暂停，总 Dot 被唤醒；你手动暂停时总 Dot 不被唤醒，下一批才看到；任务单完成、失败、被拒绝时你收到 `work_order_closed`（3.5，D-28、D-76）。
 66. 全文和原单：信息搜集结果超过 8000 字时，送进 Dot 的是前一部分，`info_read` 能分页看全文；改派后，接手的专业 Dot 用 `work_order_read` 能看原单的结果和转交的报告，看不到原单的计划（3.2、4.5）。
+67. 日花费上限挡住排着的信息搜集（实现时补充，第三轮审查）：Dot 自己这一轮花到上限、它更早排着的任务还在等名额，这一轮结束时就暂停、通知你一次，名额空出来时仍挡住、不再通知，别的 Dot 照常，重启之后不变；崩溃前暂停没来得及提交的，重启对齐之后暂停、通知一次；你恢复时仍到上限的，恢复本身不暂停，名额空出来、再被挡住时再暂停、再通知一次（3.7）。
 
 ### 9.3 单元测试
 
@@ -1316,11 +1337,11 @@ CREATE INDEX agents_by_work_order ON agents(work_order_id, status);
 | 2. 新引入的库 | `@mozilla/readability`、`linkedom`、`turndown`、`ipaddr.js` 的版本、许可证、体积、速度 | 开工前（npm 核实） | 4.3 第 2 条，许可证边界 |
 | 3. 代理和 SSRF | Node 自带的 fetch（undici）怎么走 `HTTPS_PROXY`；能不能让 CONNECT 写检查过的 IP 字面量，同时 SNI 和 `Host` 用原主机名。做不到时，走代理的 SSRF 防护保持"尽力而为" | 实现中（开发机走本机 10808 的代理，handoff 第 7 节） | 4.3 第 2 条、4.7 |
 | 4. 远程 MCP | SDK 1.32.2 的 Streamable HTTP 客户端、`listTools` 的注解、令牌的传法；怎么不声明 `sampling`、`roots`、`elicitation`；能不能在 SDK 读完响应前按字节截断 | 实现中 | 4.3 第 4 条 |
-| 5. 状态更新和缓存 | 每批带状态更新时，相邻两次请求的前缀是否逐字节相同；真实模型下的命中率 | 实现中（假模型逐字节比）；验收（真实模型） | 3.3、3.6 |
-| 6. 巡检的花费和缓存时长 | 1 小时缓存下一次巡检的实际花费；OpenAI 默认缓存是不是 30 分钟 | 验收 | 5.2 |
+| 5. 状态更新和缓存 | 每批带状态更新时，相邻两次请求的前缀是否逐字节相同；真实模型下的命中率 | 实现中（假模型逐字节比）；验收（真实模型）。验收时用 DeepSeek 测了：除了会话的第一批，带状态更新的四批，每批第一次请求命中 91.8%–95.3%，前缀没失效（m2-impl-notes"真实验收"） | 3.3、3.6 |
+| 6. 巡检的花费和缓存时长 | 1 小时缓存下一次巡检的实际花费；OpenAI 默认缓存是不是 30 分钟 | 验收。验收时用 DeepSeek、5 分钟间隔测了：一次巡检约 0.00037 美元，命中 93.3%；Anthropic 1 小时缓存和 OpenAI 的没测 | 5.2 |
 | 7. 停滞的误报 | 默认 3 次会不会误报，比如 Agent 一直在跑长测试、没有提交 | 验收（真实任务） | 5.3 |
 | 8. `ADD COLUMN` 带 CHECK | node:sqlite 内置的 SQLite 版本下，`ADD COLUMN` 带 `CHECK` 和 `NOT NULL DEFAULT`、部分唯一索引都能执行 | 开工前（本机，不调模型） | 7.7 |
-| 9. 读模型重建要多久 | 事件很多的库，升到 `PROJECTION_SCHEMA_VERSION` 2 时重建要多久（迁移 004 升到 3 时同样要重建一次） | 实现中 | 7.7 |
+| 9. 读模型重建要多久 | 事件很多的库，升到 `PROJECTION_SCHEMA_VERSION` 2 时重建要多久（迁移 004 升到 3、005 升到 4 时同样要重建一次） | 实现中 | 7.7 |
 | 10. `Where` 里的 null | 已确认：`store/where.ts` 把 null 翻成 `IS NULL`（文件头注释和实现），和 core 的 `matches` 一致，`find("agents", { dotId: null })` 可以直接用 | 已确认 | 6.2 |
 | 11. Codex 的工具条目 | 0.169.0 里 MCP 工具、动态工具、联网搜索各是什么条目；翻成 `tool_call` 后计数准不准；`submit_report` 的服务器名 | 实现中（回放测试） | 5.2、5.4 |
 | 12. 改中性写法后的恢复 | 开发者指令、`submit_report` 的说明、`FOLLOWUP_TEXT` 换成中性写法后，M1 留下的 Agent 恢复会话是否正常（D-162 每次重发配置） | 实现中 | 6.3 |

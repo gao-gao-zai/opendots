@@ -1100,12 +1100,12 @@ m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结�
    - 不用 `JSON.stringify(v, null, 2)`：缩进随嵌套深度平方增长，10 KB 的 `[[[…]]]` 能写成 5000 万字；它还是递归的，嵌套几千层就栈溢出。
 2. `fetch_url` 的 `application/json`（`web/fetch-tool.ts` 的 `formatJsonPage`）：原文不超过 `min(fetchMaxBytes, 512000)` 字（`JSON_PRETTY_MAX_CHARS`）、括号嵌套不超过 64 层（`JSON_PRETTY_MAX_DEPTH`）、写出来也不超过这个上限的才格式化，否则原样返回，解析不了的也原样返回。
 3. `fetch_url` 的整页正文（HTML 转换结果、JSON、文字）最多 `fetchMaxBytes` 个字（`pageMax`，和抓取的字节上限同一个数：解码出来的字数不会超过字节数，只有转换能把它撑大）：
-   - 先截到 `pageMax + 4096`（`CUT_SLACK`），脱敏、按格式扫描（`cleanText`），再截到 `pageMax`。直接截到上限，正好在边上的密钥会被截成半截，脱敏认不出来。
+   - 先截到 `pageMax + 4096`（`CUT_SLACK`），脱敏、按格式扫描（`cleanText`），再截到 `pageMax`。直接截到上限，正好在边上的密钥会被截成半截，脱敏认不出来。（第三轮改了截过之后怎么清理，见"第三轮：截过的文字不留半截密钥"。）
    - HTML 在 worker 里就按 `pageMax + 4096` 截（`HtmlJob.maxChars`，`htmlToMarkdown` 的第 3 个参数），截过的 `HtmlConversion.truncated` 为真。
    - 截过的在每页开头写"（转换出来的正文超过 N 字，只保留了前面的部分）"，`pages/<n>.json` 的 `truncated` 也为真（原来只表示下载被截）。
 4. MCP 的结果（`mcp/index.ts`）：
    - `renderMcpContent` 退回 `structuredContent` 时用 `jsonText` 写，最多 12 万字（`STRUCTURED_MAX_CHARS`，`MCP_RESULT_MAX_CHARS` 的两倍），写的时候出错写"（结构化内容无法显示）"。返回 `{ text, omitted, truncated }`。
-   - 之后照旧先脱敏、再截到 6 万字；结构化内容截过的也写"（结果太长，已截断）"。先截到 12 万再脱敏：和上一条一样不把边上的密钥截成半截，又不让脱敏去处理没有上限的文字。原来用 `JSON.stringify(x, null, 2)`，不到 1 MB 的响应能卡主线程 30 秒再抛错。
+   - 之后照旧先脱敏、再截到 6 万字（第三轮起脱敏挪进 `renderMcpContent`，见"第三轮：截过的文字不留半截密钥"）；结构化内容截过的也写"（结果太长，已截断）"。先截到 12 万再脱敏：和上一条一样不把边上的密钥截成半截，又不让脱敏去处理没有上限的文字。原来用 `JSON.stringify(x, null, 2)`，不到 1 MB 的响应能卡主线程 30 秒再抛错。
    - 渲染或脱敏抛错时，这次调用按工具出错交回"MCP 工具返回的结果无法处理。"，`mcp_result` 日志记"结果无法处理：…"，不抛到运行器。
    - 任务开始比对哈希（`sameHash`）抛错的工具按"变了"处理：这次不提供，别的工具照常。原来对方把一个勾选的工具的 `inputSchema` 改成嵌套几万层，`mcpToolHash` 栈溢出，整个 MCP 准备失败。
 5. MCP 工具的参数 schema（`safeInputSchema(schema)`，原来是 `safeInputSchema(node, depth = 0)`）：pi-agent-core 在主线程上用 pi-schema 校验模型给的参数。
@@ -1114,6 +1114,7 @@ m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结�
    - 展开之后的大小（`limitRefs`）：照 pi-schema 校验时的走法，从根开始把 `$ref` 展开着数子 schema（`$defs`、`definitions` 只在被指到时算），用显式的栈，数过的记下个数。指回正在展开的那条路上的 `$ref`（递归）去掉；展开超过 1 万个（`MAX_EXPANDED_SCHEMAS`），或者圈是从不带 `$ref` 的边绕回去的，`$ref` 全部去掉。原因：pi-schema 不记校验结果，共用的子 schema 被几条路指到就跑几遍，每层翻一倍的 `$defs` 二十来层、两千字，模型给一个不对的值就能跑好几分钟。展开不大的（Pydantic 那样一个模型被几处用到）照旧。
    - 深度上限仍是 64（`MAX_SCHEMA_DEPTH`），更深的换成 `{}`；现在数组套数组也算一层。原来先处理数组再看深度，`allOf: [[[…]]]` 能递归到栈溢出。
    - 代价是校验放宽：去掉的 `pattern`、`format`，递归的那一层，都不再校验，对方服务自己照样校验。你确认过的那一份和哈希不变，只在交给模型时用清理过的副本。
+   - 第三轮发现"只放宽"并不成立：`oneOf`、`not`、`if` 这几处去掉东西之后反而收紧，合法的参数被拒。见"第三轮：MCP 参数 schema 只放宽"。
 6. 搜索来源（Brave、Tavily、SearXNG 的 `requestJson`，`search/types.ts`）：解析之前数括号，嵌套超过 256 层（`SEARCH_JSON_MAX_DEPTH`）报"…返回的 JSON 嵌套太深"，不解析。
 7. 测试：`info/json-text.test.ts`、`info/html.test.ts`、`info/web/fetch-tool.test.ts`、`info/mcp/hardening.test.ts`、`info/search.test.ts`。
 
@@ -1165,7 +1166,7 @@ server 内部（不在 contracts 里）：
 1. 新列：`dot_turns.dot_id`、`work_orders.created_at`、`work_orders.based_on_work_order_id`。`store/tables.ts` 加了这三列的映射（`dotId`、`createdAt`、`basedOnWorkOrderId`），Projector 写行时填上。
 2. 新索引：
    - `dot_turns_by_dot(dot_id, started_at, dot_turn_id)`：日花费只看今天开始的轮次，`dot_status` 的最近一轮。原来 `dot_turns` 没有 `dot_id` 列，按 Dot 查只能整表 `json_extract`。
-   - `info_tasks_by_dot_started(dot_id, started_at)`：日花费只看今天开始的信息搜集。
+   - `info_tasks_by_dot_started(dot_id, started_at)`：日花费只看今天开始的信息搜集。（迁移 005 改成带 `cost_usd` 的覆盖索引，见"第三轮：日花费只对花费求和"。）
    - `work_orders_by_issuer_created(issuer_dot_id, created_at, work_order_id) WHERE issuer_dot_id IS NOT NULL`：每小时下单数按建单时间倒序取前 N 张。
    - `work_orders_by_status(status)`：总 Dot 的 `work_order_list` 不带办理方时按状态查。
    - `work_orders_by_based_on(based_on_work_order_id) WHERE based_on_work_order_id IS NOT NULL`：原单变了，找引用它的单（`manager.ts` 的 `citingDots`）。
@@ -1199,7 +1200,7 @@ server 内部（不在 contracts 里）：
 3. `agents_by_work_order` 带上 `status`。`agent_list` 同时带 `workOrderId` 和 `status`（比如 `archived`）时走它，不会改走 `agents_by_status`、读出这个状态的全部 Agent。只按任务单查的照样能用（前缀）。
 4. 按 `issuerDotId` 加状态查、再按 `createdAt` 排的查询，会被排到 `work_orders_by_issuer_created` 上，读出这个总 Dot 下过的全部单。所以状态板和 `work_order_list` 这类查询不带 `orderBy`，取出后在 JS 里按 `(createdAt, 编号)` 排，次序一样。
 5. 以后加索引、改热路径上的查询，都要用 `EXPLAIN QUERY PLAN` 核对。`server/src/store/query-plans.test.ts` 用 `where.ts` 拼出和 `SqliteStore` 一模一样的 SQL，在跑完全部迁移的表上核对计划是 `SEARCH t USING (COVERING )?INDEX …`，没有 `SCAN t`。
-6. `dotCostOnDay` 的两个查询不带 `orderBy`，SQLite 默认按主键排结果，所以计划里有 `USE TEMP B-TREE FOR ORDER BY`。要排的只是那一天查到的几行，不随历史增长，所以不另加带主键的索引。`store/day-cost.test.ts` 核对这两个查询是 `SEARCH … (dot_id=? AND started_at>? AND started_at<?)`，不整表扫描。
+6. `dotCostOnDay` 的两个查询不带 `orderBy`，SQLite 默认按主键排结果，所以计划里有 `USE TEMP B-TREE FOR ORDER BY`。要排的只是那一天查到的几行，不随历史增长，所以不另加带主键的索引。`store/day-cost.test.ts` 核对这两个查询是 `SEARCH … (dot_id=? AND started_at>? AND started_at<?)`，不整表扫描。（第三轮起日花费改成两个求和查询，没有 `ORDER BY`，也就没有 `TEMP B-TREE`，见"第三轮：日花费只对花费求和"。）
 
 **测试**：`store/query-plans.test.ts`；`store/sqlite-store.test.ts` 加了范围条件和 `count` 在 `SqliteStore`、内存读模型、草稿三者一致，004 的索引列从实体填好；`db/migration-004.test.ts`（跑完 003、投影版本 2 的库跑 004，新列先是 NULL；启动时重建，投影版本 2 → 3；升级上来的库和新装的库表结构一样）；`dot/board-history.test.ts`、`dot/read-tools-history.test.ts`（几百、几千条历史和没有历史，文字逐字一样，读出的行数一样）。`migration-003.test.ts` 和 testkit 的 `s61-upgrade-from-m1` 期望的迁移列表加上了 004。
 
@@ -1212,6 +1213,7 @@ server 内部（不在 contracts 里）：
    - `DayRange { from, to }`、`localDayRange(ms)`：`ms` 所在的本地这一天，换成 UTC 的 ISO 时间范围 `[from, to)`。
    - `infoCostOf(view, dotId, day)`：`find("infoTasks", { dotId, startedAt: { gte: day.from, lt: day.to } })`，加起 `usage.costUsd`。从 `handlers/info.ts` 挪过来，第 3 个参数从判断哪一天的函数改成 `DayRange`。
    - `dotCostOnDay(view, dotId, day, { skipTurnId })`：`find("dotTurns", { dotId, startedAt: { gte, lt } })` 的 `costUsd`（跳过 `skipTurnId` 那一轮，`costUsd` 为 null 的不算），加上 `infoCostOf`。
+   - 第三轮起这两个函数不再 `find`，改用 `StateView.sum`，见"第三轮：日花费只对花费求和"。
    - server 的 `dot/batch.ts` 从 core 再导出 `localDate`、`localDayRange`（`localDate` 原来写在 `batch.ts` 里），`localTimeWithOffset` 用它；`dot/index.ts` 照旧导出 `localDate`。
 2. "今天"是平台进程本地时区的 0 点到次日 0 点，换成 UTC 的范围 `[from, to)`：
    - 夏令时那天不一定是 24 小时；0 点不存在的那天（比如哈瓦那切夏令时那天）从那天最早的时刻算起。
@@ -1219,7 +1221,7 @@ server 内部（不在 contracts 里）：
    - core 里用命令的时间（`d.now`）换算，不读时钟。
 3. DotRuntime 的 `costToday()` = 在跑这一轮手上的值（`this.turn.cost`）+ `dotCostOnDay(store, dotId, localDayRange(clock.nowMs()), { skipTurnId: 在跑这一轮的编号 })`。手上的值比存下的新，所以跳过存下的那一版。
 4. `noteInfoCost()`：检查和提交 `dot.pause` 都放到微任务里。同一个 tick 里来的多次用量更新（命令总线一次处理一串命令；每次模型请求一次 `info.usage`，几个任务并发）只排一次检查（`infoCostQueued`），查的是那时最新的用量。检查出错只记日志，下一次用量更新或请求前再查。原来是收到就同步算一遍，只有提交放在微任务里。
-5. schedule 也挡（`core/src/schedule.ts` 的 `dailyCostCap`）：设了 `runaway.dailyCostUsd`、这个 Dot 今天（`localDayRange(Date.parse(d.now))`）的 `dotCostOnDay` 已经到上限的，`startInfoTasks` 不启动它排着的信息搜集，任务留在 `queued`，`info.start` 返回的 `status` 是 `queued`。没设上限的不算；同一遍里每个 Dot 只算一次（这一遍启动的任务还没有用量）。原来只靠 `dot.pause(daily_cost)` 挡：崩溃重启前没来得及暂停的，Dot 正在跑一轮（这时不当场暂停）的，排着的任务会先跑起来。
+5. schedule 也挡（`core/src/schedule.ts` 的 `dailyCostCap`）：设了 `runaway.dailyCostUsd`、这个 Dot 今天（`localDayRange(Date.parse(d.now))`）的 `dotCostOnDay` 已经到上限的，`startInfoTasks` 不启动它排着的信息搜集，任务留在 `queued`，`info.start` 返回的 `status` 是 `queued`。没设上限的不算；同一遍里每个 Dot 只算一次（这一遍启动的任务还没有用量）。原来只靠 `dot.pause(daily_cost)` 挡：崩溃重启前没来得及暂停的，Dot 正在跑一轮（这时不当场暂停）的，排着的任务会先跑起来。第三轮起挡住时 server 也让 Dot 暂停、通知你，见"第三轮：日花费上限挡住排着的信息搜集时，Dot 也暂停"。
 6. 局限：
    - schedule 看不到在跑那一轮还没记下的花费（轮次结束才写 `costUsd`），这部分仍由 DotRuntime 每次模型请求前查。
    - 没有专门的定时器：跨了天之后，要等下一条命令（随便哪条）进来触发 schedule，排着的任务才启动。你恢复被 `daily_cost` 暂停的 Dot（`dot.resume`）、调高上限（`settings.update`），这两条命令本身就会触发 schedule，那时没到上限的当场启动；恢复时今天的花费仍到上限的，任务继续留在 `queued`，等调高上限或第二天。
@@ -1287,6 +1289,171 @@ server 内部（不在 contracts 里）：
 3. `dot/batch.ts`：`localDate` 改成从 core 再导出，加再导出 `localDayRange`。
 4. 假宿主的 `FakeStore.count`；`agent.spawn`、`work_order.open`、`work_order.create` 用 core 的 `checkTitle`。
 
+### 第三轮：MCP 参数 schema 只放宽
+
+第三轮整体审查确认（info-r3-1，中）：`safeInputSchema` 去掉递归的 `$ref`、去掉 `format` 和 `pattern` 之后，有几处校验反而变严，原来合法的参数被拒。例如 `oneOf: [{format: "date"}, {format: "date-time"}]` 去掉 `format` 后两个分支都匹配，`oneOf` 要求恰好一个，于是全拒；zod 4 的递归判别联合、Pydantic 的递归过滤器也一样。代码在 `info/mcp/index.ts`。
+
+1. 清理时记下自己改过（只会放宽）的子 schema：去掉了 `pattern` 或 `format`、去掉了 `patternProperties`、有字符串 `$dynamicRef`、深度到上限换成 `{}` 的。`limitRefs` 和清理去掉 `$ref` 的位置也记上。
+2. `widenOnly` 从这些位置沿树往上、沿 `$ref` 往回，找出校验时会走到它们的位置。`$defs` 下面的只在被 `$ref` 指到时才算。只改这几处，没改过的位置一个字不动：
+   - 有分支改过的 `oneOf` 换成 `anyOf`。同一层已经有 `anyOf` 的，包成一项加进 `allOf`。
+   - 里面改过的 `not` 去掉。
+   - 条件改过的 `if`，连同 `then`、`else` 一起去掉。
+   - `contains` 改过的，去掉 `maxContains`。
+   - 这一层自己改过，或者就地的子 schema（含 `$ref` 指到的）改过，去掉 `unevaluatedProperties`、`unevaluatedItems`。
+3. 去掉的子 schema 里有被 `$ref` 指到的地方，就挪进这一层的 `$defs`（名字 `removed_<k>`），指过去的 `$ref` 按新位置重写（JSON 指针转义、百分号编码），再用 `refTarget` 逐个核对。对不上的，退回去掉全部 `$ref` 的那一遍。
+4. 顺手堵了一个绕过：`contentSchema` 原来当数据原样留着，里面一个和根地址相同的 `$id` 能让 pi-schema 换掉根，`$ref` 就能指进没清理的 `pattern`（一次校验 26.7 秒）。现在去掉 `contentSchema`。根以外只要有字符串 `$id`（包括整个扔掉的子树里），`$ref` 全部去掉。
+5. 给模型看的和校验用的仍是同一份（工具的 `parameters`）。防卡死的上限（`limitRefs`、深度 64）照旧。
+6. 复核时又修了一处：收集扔掉的 `patternProperties` 值用了 `push(...Object.values(v))`，12.5 万个键（不到 1 MB）就栈溢出，整个 MCP 准备失败。现在逐个加。
+7. 耗时：1 MB 的刁钻 schema 清理约 0.5 秒（原来 0.1–0.3 秒）；正常的 schema 是原来的 1.2–1.4 倍。6000 个分支的联合校验不比原来慢。
+8. 和原来的一处不同（不改）：pi-agent-core 校验前会转换类型（coerce）。`format` 去掉、`oneOf` 换成 `anyOf` 之后，类型不对的值可能落进字符串分支，原样发给对方，而不是被转成数字。例如 `oneOf: [integer, date]` 收到 `"5"`。严格合法的值不受影响，对方服务自己照样校验。
+9. 测试：`info/mcp/safe-schema.test.ts`。审查列的复现全部写成用例。随机生成的 schema（`$ref` 能指到任何子 schema，允许成圈）验证"原来接受的值清理后都接受"。去掉 `widenOnly` 或其中任何一条规则，都有用例失败。
+
+### 第三轮：截过的文字不留半截密钥
+
+第三轮整体审查确认（info-r3-2，低）：截过一次的文字，末尾可能留下半截密钥（已知密钥的值只剩前几个字，或者令牌不够长），清理认不出来。原来"多留 4096 字、清理、再截到上限"只在清理不怎么改变长度时成立：前面两个私钥块各换成一句话，文字就短了六千多字，半截密钥挪进了上限以内；已知密钥换成 `‹secret:名字›` 又可能变长。
+
+1. 新函数 `cleanTruncated(clean, text, trusted)`（`info/tool-results.ts`）：分别清理全文和全文的前 `trusted` 个字，只返回两者从头开始相同的那一段。
+   - 结果是"前一段清理后"的前缀，`trusted` 以后的字一个也进不来。
+   - 跨在 `trusted` 上的密钥，在全文里换成了占位符，在前一段里是半截，两边从它的开头就不同，也留不下。
+   - 比较时先按 4096 字一块比，遇到不同的块再逐字比：5 MB 的页面整个调用约 95 毫秒。
+2. `fetch_url`：正文截过的（worker 交回 `truncated`，或者主线程按 `pageMax + 4096` 截过），`trusted` 取截断处往前 4096 字，清理后再截到 `pageMax`。所以前面有私钥块被换掉时，留下的正文可能比上限短。没截过的照旧。
+3. MCP：`renderMcpContent(res, clean)` 自己脱敏。文字部分是完整的，整段脱敏；结构化结果截过的（先写到 2 倍上限），`trusted` 取截断处往前 6 万字。平台的说明在清理之后加。
+4. 已知的例外，写在 `cleanTruncated` 的注释里：
+   - 比留的余量（`fetch_url` 4096 字，MCP 6 万字）还长的密钥跨在截断处，或者密钥开头几个字恰好和它的占位符开头相同，仍可能留下一段。
+   - 截断处往前 4096 字以内有一个前面没有 BEGIN 的私钥 END 标记时，全文的清理从开头就换成占位符，这一页什么都不留。不是泄露，而且要转换出来的正文超过 `pageMax + 4096` 字（`fetchMaxBytes` 用默认的 5 MiB 时约 5 MB），标记还要正好落在那个位置。
+   - 只按字节截过的响应（`fetchMaxBytes` 截了下载，而转换出来的正文没超过 `pageMax + 4096`）不用这条规则，末尾的半截密钥仍可能留下。用这条规则就总要扔掉最后 4096 字，场景 56 要求炸弹页面正好留 `BOMB_LIMIT` 字。
+5. 测试：`info/tool-results.test.ts`（清理变长、变短、代理对、`trusted` ≤ 0、块边界）、`info/web/fetch-tool.test.ts`（私钥块在前、已知密钥和 `ghp_` 令牌跨在截断处，worker 截和主线程截两种）、`info/mcp/hardening.test.ts`（直接调和经过工具调用两种）。撤掉修复，这些用例会失败。复核时另跑了 5 万段随机文字随机截断，输出总是全文清理结果的前缀，没有留下 8 个字以上的密钥片段。
+
+### 第三轮：日花费上限挡住排着的信息搜集时，Dot 也暂停
+
+第三轮整体审查确认（core-cap-1，和 conc-1 重复，低）：第二轮让 schedule 挡住今天已到上限的 Dot 排着的信息搜集，但 Dot 没暂停时任务就一声不响地一直排着，你也收不到通知。现在"挡住"和"暂停并通知你"成对出现。
+
+1. core 的 schedule 照旧只挡、不暂停：决策函数不知道 Dot 是不是正在跑一轮。
+2. 暂停由 server 补上。设了上限、Dot 还有 `queued` 的信息搜集时，下面四个时机各查一次 `costToday()`。到了上限、Dot 空闲、不在换会话，就照原来的 `checkInfoCost` 提交 `dot.pause(daily_cost)`，core 写 `dot_auto_paused` 通知：
+   - DotRuntime 抽水结束时，这次抽水发过模型请求（`spentInPump`），并且这个 Dot 有排着的任务（`hasQueuedInfoTasks`，按 `info_tasks(dot_id, status)` 数）。
+   - 信息搜集结束、名额空出来时：manager 收到结束状态的 `info_task.updated`，对所有有排着的任务的 Dot 各查一次（`noteQueuedInfoCost`，按 `info_tasks_by_status` 找）。
+   - 改设置时：manager 新处理 `settings.updated`。
+   - 启动对齐之后：`manager.start()` 在各 Dot 对齐之后查一次（`app.ts` 里 `runtime.reconcile` 先于 `dots.start()`）。崩溃前没来得及提交暂停的，重启后同样收敛。
+3. 没有排着的任务的 Dot 照里程碑 1：等下一次请求前再查。所以"改设置本身不暂停谁"现在只对没有排着的信息搜集的 Dot 成立。
+4. 不会反复提交：已暂停的看状态就返回，不求和；`costPausing` 去重；同一个 tick 的检查合并（`infoCostQueued`）。core 对已暂停的 Dot 再收到 `dot.pause` 不再写通知。抽水期间的检查推迟到抽水结束，和 `checkBeforeRequest` 不打架。关停后不提交。
+5. 抽水结束时查排着的任务是同步读库：读库出错只记一条错误日志，按没有排着的算；Dot 停了不读库。（复核时补的：原来读库抛错会让抽水的 promise 变成没人接的 rejection。）
+6. 你恢复一个今天仍到上限的 Dot：恢复本身不暂停，任务留在 `queued`（第二轮的规定不变）。下一个触发点（名额空出来、改设置、重启）会再暂停它、再通知一次；它下一次请求前也会暂停。每次恢复最多多一条通知，不会循环：自动回到空闲只有你恢复、你新开会话两条路。重启时分不出"你恢复过"还是"崩溃前没来得及暂停"，所以也会再暂停。
+7. 局限：到了上限、但抽水结束时 Dot 是 `context_full` 或者正在换会话，`checkInfoCost` 不暂停它（原来就这样）。你新开会话、它回到空闲也不触发检查，排着的任务会被静静挡住，要等别的触发点。要不要在换会话后也查一次，留给以后定。
+8. 测试：
+   - `server/src/dot/daily-cost.test.ts` 加 7 条：这一轮自己花到上限（抽水结束时暂停）、没有排着的任务的对照（照里程碑 1）、别的 Dot 的任务结束空出名额、调低上限（没设上限时不求和）、重启（再重启一次不重复暂停）、恢复（不当场暂停，下一次请求前暂停）、抽水结束时读库出错。
+   - testkit 场景 67（`s67-daily-cap-queued.test.ts`，3 条）：Dot 自己这一轮花到上限、它更早排着的任务还在等名额，这一轮结束时就暂停、通知一次，名额空出来时仍挡住、不再通知，别的 Dot 照常，重启之后不变；崩溃前暂停没来得及提交的，重启对齐之后暂停、通知一次；你恢复时仍到上限的，恢复不暂停，名额空出来、再被挡住时再暂停、再通知一次。
+   - `FauxDotModel` 可以给 Dot 自己的模型定价（`FauxDotModelOptions.cost`）。
+   - 撤掉抽水结束时的检查，或者撤掉名额空出来时的检查，都有用例失败。
+
+### 第三轮：日花费只对花费求和（迁移 005）
+
+第三轮整体审查确认（storage-1，低）：日花费原来用 `find` 把今天开始的信息搜集整行读出来、解析 JSON，只为把 `usage.costUsd` 加起来。已完成的任务带着结果全文（最多 20 万字），schedule 在"到上限、没暂停、有排着的任务"时每条命令都要算一遍。
+
+1. 读模型接口加 `StateView.sum(c, field, where)`：
+   - `field` 是 `SumField<T>`：顶层的数值字段，或者一层路径（如 `usage.costUsd`）。null、缺的、不是有限的数都不计；一行都没有时是 0。
+   - `MemoryState` 逐行加。
+   - `Draft` 先取读模型的和，再对这条命令写过的行修正：读模型那一版符合条件的减掉，草稿这一版符合条件的加上（和 `count` 一样）。
+   - `SqliteStore` 用 `where.ts` 的 `sumSql`：`SELECT TOTAL(列或 json_extract)`。有单独列的只读列；路径格式先校验。
+   - 假宿主的 `FakeStore`、`board-history.test.ts` 里数查询次数的包装都转给底层。
+   - 浮点数相加的次序和逐行相加不同，末几位可能有出入。
+2. `infoCostOf`、`dotCostOnDay`（`core/src/cost.ts`）改用 `sum`，参数类型改成 `Pick<StateView, "sum">`、`Pick<StateView, "sum" | "get">`。`skipTurnId` 只 `get` 那一轮，符合条件就减掉它存下的 `costUsd`。结果和原来一样。
+3. `startInfoTasks` 先看 Dot 是不是暂停、出错，再算花费（加了测试确认：被 `daily_cost` 暂停的 Dot，schedule 不求和、不读它的轮次）。
+4. 迁移 005（`server/src/db/migrations/005_info_task_cost.sql`），只改表结构：
+   - `info_tasks` 加 `cost_usd REAL`。Projector 按 `store/tables.ts` 从 `usage.costUsd` 写入，不是有限的数写 NULL；字段 `usage.costUsd` 映射到这一列。
+   - `info_tasks_by_dot_started` 重建成 `(dot_id, started_at, cost_usd)`，成了日花费求和的覆盖索引，只读索引不读表。必须放进索引：`ADD COLUMN` 加的列排在 `payload_json` 后面，回表读它要先走完结果全文占的溢出页。前两列不变，原来按 `(dot_id, started_at)` 查的照样能用。
+   - 不回填：`PROJECTION_SCHEMA_VERSION` 从 3 升到 4，升级后第一次启动按事件重建读模型，新列从实体填上（照 003、004 的做法）。`schema_migrations` 记到 5。
+5. 查询计划：日花费现在是两个求和查询，没有 `ORDER BY`。信息搜集走 `COVERING INDEX info_tasks_by_dot_started`；轮次走 `dot_turns_by_dot`，回表读 `cost_usd`（这一列在 `payload_json` 前面）。
+6. 实测：当天 300 个轮次、20 个已完成的信息搜集，`dotCostOnDay` 每次约 0.05 毫秒，结果是 1 字还是 15 万字都一样。审查记录里修复前是 4 到 56 毫秒。
+7. 只有日花费用了单独的列。别的按 `json_extract` 求和的字段（没有单独的列）仍要解析 payload。
+8. 测试：
+   - `store/day-cost.test.ts`：随机的多天、多时区历史，`Draft` 带写入时也和 `MemoryState` 一致；历史增长时只有 2 次求和、不读出行；结果全文 1 字和 15 万字，`JSON.parse` 次数一样（SQLite 上不解析）；`EXPLAIN` 走覆盖索引；核对拼出的 SQL。
+   - `store/sqlite-store.test.ts`：`sum` 在 SQLite、内存、两种底的 `Draft` 上一致（null 不计、空集是 0、一层路径、`json_extract` 的退路、一行写两次），005 的列填好。
+   - `db/migration-005.test.ts`；`migration-003`、`migration-004` 的测试和 testkit 的 `s61-upgrade-from-m1` 跟着改了迁移列表；`store/query-plans.test.ts` 加上求和和按状态找排着的任务的计划。
+
+### 第三轮：重启摘要带 Agent 编号
+
+第三轮整体审查确认（core-title-2，低）：重启摘要（`core/src/handlers/reconcile.ts`）里"以下消息没有送达"和"以下答案还没送到"两段只写 Agent 的标题，标题折成一行、截到 120 字（D-208）之后，前 120 字相同的两个 Agent 分不清，Dot 要用 `agent_send` 重发时也不知道原来发给谁。
+
+1. 这两段现在写成"「标题」（ag_…）"，和"被中断"那一行一样。
+2. D-208 别的截到 120 字的地方也核对过：都已经带编号，或者是只对一个 Agent 的投递、通知（属性或字段里有编号），没有改。
+3. 测试：`core/test/m2-title-one-line.test.ts`，两个标题前 120 字相同的 Agent，撤掉修复会失败。
+
+### 第三轮：contracts 和导出的增量改动
+
+1. core：`StateView` 加 `sum<C>(c, field: SumField<Entities[C]>, where): number`，所有 `StateView`、`ReadStore` 的实现都要有（`MemoryState`、`Draft`、`SqliteStore`、`FakeStore` 已加）。`state.ts` 新导出类型 `SumField<T>` 和 `numberAt(e, path)`。
+2. core 的 `cost.ts`：`infoCostOf` 的 `view` 从要 `find` 改成要 `sum`，`dotCostOnDay` 改成要 `sum` 和 `get`。
+3. server 的 `store`：`where.ts` 和 `store/index.ts` 新导出 `sumSql(spec, field, where)`。
+4. 数据库：迁移 005，投影版本 4（见上）。
+5. server 的行为：`DotRuntimeManager` 新处理 `settings.updated`；收到结束状态的 `info_task.updated` 时、`start()` 之后查日花费上限；DotRuntime 抽水结束时，发过模型请求、又有排着的信息搜集就查。这几种情况下 Dot 现在可能因为 `daily_cost` 暂停、收到 `dot_auto_paused`，原来是停在空闲。
+6. testkit：`new FauxDotModel(opts?)`，`FauxDotModelOptions.cost` 是每百万 token 的价格（缓存读、缓存写默认按输入价）。新导出类型 `FauxDotModelOptions`。
+7. server 的信息搜集（"第三轮：MCP 参数 schema 只放宽""第三轮：截过的文字不留半截密钥"两节）：`tool-results.ts` 新导出 `cleanTruncated(clean, text, trusted)`；`renderMcpContent(res, clean)` 多一个脱敏函数参数，交回的文字已经脱敏。
+
+### DeepSeek 搜索来源
+
+收尾时加的一种搜索来源，和 Brave、Tavily、SearXNG 并列（m2-spec 4.3 第 1 条），为了用真实的搜索来源做验收。代码在 `server/src/info/search/deepseek.ts`，文件头记着核对过的官方接口。
+
+1. contracts：`SearchSourceConfig.kind` 加 `"deepseek"`。`baseUrl` 可以不填，默认 `https://api.deepseek.com`；要配密钥（`apiKeySecret`）。
+2. 请求：`POST <baseUrl>/v1/tools/search`，请求头 `Authorization: Bearer <key>`，请求体带 `query`、`count`（限在 1–20，和别的来源一样）、`need_content: false`。全文用 `fetch_url` 抓，照常过 SSRF 检查、计页数。
+3. 搜索词：超过 128 个 Unicode 字符、是空的、没配密钥，都不发出去，报错让模型改（`SearchError.notSent`）。不截断，免得把 `site:`、带引号的短语截坏。
+4. `ori_question`（原始问题）：`SearchRequest.question` 给了才发，截到 128 字。`web_search` 现在不给：原始问题也是外发内容，要发就得记进外发日志、在网页的"发出去的内容"里列出来，留到以后。
+5. 重试：408、429、5xx 最多重试 2 次（先等 1 秒，再等 3 秒），等的时候能被中止。402（余额不足）和别的 4xx 不重试。连不上、超时这类网络错误也不重试。
+6. 错误：对方的错误文字是外部内容，放进 `SearchError.external`，不拼进平台的说明。
+7. 结果：摘要优先用 `summary`（对方给模型读的那段），没有再用 `snippet`；`date` 写进 `publishedAt`。`types.ts` 新导出共用的 `parseSearchJson`。
+8. 花费：对方按次计费（返回了结果的请求每 1000 次 0.75 美元），平台还没有把搜索来源的按次计费计进信息搜集用量的机制，不算钱。设置页加了一句提示。
+9. 网页：信息搜集设置页的来源类型加"DeepSeek 搜索"，归入要填密钥的类型（`infoSettings.ts` 的 `KEYED_KINDS`），地址一栏可以不填。
+10. 测试：`server/src/info/search-deepseek.test.ts`。用本机的 HTTP 服务器回放照官方文档写的响应，走真的可信客户端，也测了走代理。不联网。
+
+### 真实验收
+
+m2-spec 第 10 节第 3 步。你同意后在 2026-11-17 跑了一次，结论：通过。
+
+**脚本：** `packages/testkit/e2e/real-m2-acceptance.ts`，流程在 `e2e/m2-acceptance/run.ts`，结果分析在 `analyze.ts`。它不在 `pnpm test` 里，只能手动跑：
+
+```bash
+OPENDOTS_E2E_REAL_M2=1 node packages/testkit/e2e/real-m2-acceptance.ts
+```
+
+- 干跑：`OPENDOTS_E2E_DRY=1`。用假模型、假 Codex、本机的假搜索服务，不联网；密钥用临时目录里的假密钥文件，不读真的密钥文件。`packages/testkit/test/e2e-m2-acceptance-dry.test.ts` 在测试里跑这条干跑。
+- 环境变量见脚本文件头。
+- 密钥只从文件读一次（默认 `<workspace>/deepseek.key`），读进来直接加密存进密钥库。跑完之后，脚本再查一遍：传给平台和 Codex 的环境变量、登记的命令行、数据目录、日志和报告里出现了密钥原文，都算验收失败；运行脚本的 shell 自己的环境变量里有，只提醒，不算失败。
+- 收件箱里的请求由脚本代你回（`run.ts` 的 `decideResponse`、`startResponder`）：联网信息搜集自动批准；派活、工作区、命令配置的审批一律不批准；新建 Dot 的建议不建；Agent 的审批选拒绝，没有就选取消，两样都没有的不答，留在收件箱里；提问一律答"按你的判断办"，其中 Agent 的提问先留给 Dot，2 分钟没人答才由脚本答。
+- 数据目录和项目目录建在临时目录里，跑完不删，报告写在 `<临时目录>/report.json`。
+
+**这次的配置：**
+
+- Dot 和信息搜集都用 `deepseek/deepseek-flash`（pi-ai 自带的 deepseek 供应商）。
+- 搜索用上面的 DeepSeek 来源。
+- Agent 用本机已登录的 Codex 0.169.0。
+- 巡检间隔 5 分钟。
+- 每个 Dot 的日花费上限 2 美元。
+- 信息搜集：上限 0.3 美元，模型请求 8 次，工具调用 10 次，抓取 3 页，5 分钟超时。
+
+**流程和结果（全程 8 分钟，所有检查项都通过）：**
+
+1. 脚本以你的身份给总 Dot（"总管"）发指令（`run.ts` 的 `step1Instruction`）：先联网查 SemVer 2.0.0 里预发布版本号用什么符号接在补丁版本号后面，再给专业 Dot 下一张单，把结果记进仓库。
+2. 总管用 `info_search` 发起联网信息搜集，脚本自动批准。11 秒完成：模型请求 2 次，搜索 1 次，抓取 1 页，花费 0.0036 美元。来源有四个：semver.org、semver.org/spec/v2.0.0.html、Ubuntu 的 SemVer 手册页，以及 GitHub 上 semver 仓库的 issue #147（进度输出只列前三个）。
+3. 总管给专业 Dot（"仓库管家"）下单「记录 SemVer 预发布分隔符」。仓库管家接单，派了一个 Codex Agent。Agent 在 worktree 里写了 `docs/semver-note.md`，内容带来源网址，用 `submit_report` 交回汇报。任务单完成，结果和转交的报告都投给了总管。从下单到结果送回约 40 秒（从脚本发第一条指令算起不到 1 分钟）。
+4. 第二张单「巡检验收：等待 390 秒」让 Agent 连续运行 6 分半钟。运行满 5 分钟后，仓库管家收到一次模型巡检（停滞计数 1/3），这一轮的用量也记下了。之后单子正常完成。
+
+**花费和缓存：**
+
+| | 模型请求 | 花费 | 缓存命中：第一次 | 之后 | 合计 |
+| --- | --- | --- | --- | --- | --- |
+| 总管 | 8 次 | 0.0040 美元 | 0% | 93.6% | 85.1% |
+| 仓库管家 | 13 次 | 0.0080 美元 | 0% | 96.5% | 91.2% |
+
+- 合计约 0.0164 美元：Dot 0.0120，信息搜集 0.0036，再加搜索 1 次的估计上限 0.00075（搜索费平台不算，按发出去的次数估）。
+- 仓库管家带状态更新的批次共五批。会话第一批是第一次请求，命中 0%；之后四批，每批第一次请求的缓存命中都在 91.8%–95.3%。前缀没有因为追加状态更新而失效（m2-spec 第 11 节第 5 项，用 DeepSeek 实测）。总管这次没有带状态更新的批次：状态板没变化时不追加。
+- 巡检那一轮：1 次请求，输入 828 个 token，缓存读 11520 个，输出 42 个，0.00037 美元，命中 93.3%（第 11 节第 6 项，用 DeepSeek 实测，巡检间隔 5 分钟）。
+- 没有失败的动作，关闭后没有残留进程，项目目录本身没被动过。
+
+**这次没覆盖的：**
+
+- 第 11 节第 5、6 项只测了 DeepSeek。Anthropic 1 小时缓存下巡检的花费、OpenAI 默认缓存是不是 30 分钟，都没测。
+- 第 7 项（停滞会不会误报）要连续 3 次巡检没有进展，这次只巡检了 1 次。
+- 第 1 项（模型自带的搜索）和第 13 项（Windows 上的本地读取）没跑。
+- 远程 MCP 没有接真实的 MCP 服务跑过；本地读取（mode=local）没有用真实模型跑过，场景 54 用的是假模型。
+
 ## 还没做的（里程碑 2 之后再说）
 
 1. 待决策问题的提问方：`WorkOrder.decisionsNeeded` 是字符串数组，不记是谁写的。读的人一律当作对方写的（E2"来源标注"第 2 条），要分清得在 contracts 上加字段。
@@ -1309,7 +1476,12 @@ server 内部（不在 contracts 里）：
    - `GET /dots/:id/sessions`（`http/reads.ts`）按 `dotId` 列会话，`dot_sessions` 没有 `dot_id` 的索引，整表扫描。会话数量小。
    - `work_order_list`、`agent_list` 明确筛已结束的状态或 `archived` 时，照旧读出全部这些再截到 200 行，这是请求本身要的。
    - `startInfoTasks` 数在跑的信息搜集仍是 `find(…).length`，没改成 `count`；在跑的只有几个。
-15. 日花费上限挡排着的信息搜集（"第二轮：日花费只有一份"第 5、6 条）：没有专门的定时器，跨天之后要等下一条命令触发 schedule（恢复、调高上限本身是命令，当场就会再看一遍）；schedule 看不到在跑那一轮还没记下的花费。
+   - 名额空出来时找有排着的任务的 Dot（`manager.ts` 的 `noteQueuedInfoCost`）按 `info_tasks_by_status` 读出全部 `queued` 的信息搜集；排着的只有几个。
+15. 日花费上限挡排着的信息搜集（"第二轮：日花费只有一份"第 5、6 条，"第三轮：日花费上限挡住排着的信息搜集时，Dot 也暂停"）：
+   - 没有专门的定时器：跨天之后要等下一条命令触发 schedule（恢复、调高上限本身是命令，当场就会再看一遍）。
+   - schedule 看不到在跑那一轮还没记下的花费。
+   - 到了上限、但当时是 `context_full` 或正在换会话的 Dot 不暂停，排着的任务静静挡着，等别的触发点。
+   - 你恢复的、今天仍到上限的 Dot，会在下一个触发点再暂停、再通知一次。
 16. 还没折成一行的别人写的文字（"第二轮：Dot 写的标题不许换行"第 4 条）：
    - 提问和审批的正文 `Request.body`：回答 Dot 提问后的回复（source=user）引用提问原文，看门狗"提问还没人回答"的平台提醒带正文前 1000 字，都是多段的。要处理得照"来源标注"另起一项。
    - source=dot 条目里的 `orderLabel`，`work_order_closed`、`dot_wake_limited` 通知里的标题和名字，照旧用 `clip`，超长时还是换行加"…（已截断，共 N 字）"。
