@@ -8,11 +8,13 @@ import {
   type EffectRecord,
   type EventBody,
   type Item,
+  type Memory,
   type StoredEvent,
   type SystemStatus,
 } from "@opendots/contracts";
 import type { Collection, EffectWhere, Entities, FindOptions, SumField, Where } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
+import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms } from "../memory/search.ts";
 import type { MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
 import { countSql, findSql, sumSql } from "./where.ts";
@@ -191,9 +193,36 @@ export class SqliteStore implements ReadStore {
     return this.db.all(`SELECT ${EVENT_COLUMNS} FROM events WHERE sequence > ? ORDER BY sequence LIMIT ?`, after, limit).map(rowToEvent);
   }
 
-  /** 记忆搜索（m3-spec 4.2）。TODO(B 块)：FTS5 和逐条扫描；第 0 步只占位。 */
-  searchMemories(_dotId: string, _query: string, _opts: MemorySearchOptions): MemorySearchResult {
-    throw new Error("未实现（里程碑 3 第 1 步）：searchMemories");
+  /**
+   * 在一个 Dot 自己的 live 记忆里搜索（m3-spec 4.2）。查询词按空白切开（最多 8 个、每个 ≤ 64 字）：
+   * 都 ≥ 3 个字时用 FTS5（每个词一个加引号的短语，AND 连起来，按 bm25 排）；有更短的词时逐条扫描（按更新时间倒序）。
+   * 片段在 JS 里截（memory/search.ts），不用 FTS5 的 snippet()。
+   */
+  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
+    const terms = searchTerms(query);
+    const limit = Math.max(0, Math.floor(opts.limit));
+    if (!canUseFts(terms)) {
+      const live = this.find("memories", { dotId, status: "live", ...(opts.type ? { type: opts.type } : {}) }, { orderBy: "updatedAt", desc: true, limit: SCAN_MAX });
+      return { hits: scanMemories(live, terms, { ...opts, limit }), method: "scan" };
+    }
+    if (terms.length === 0 || limit === 0) return { hits: [], method: "fts" };
+    const spec = TABLES.memories;
+    const rows = this.db.all(
+      `SELECT ${spec.select} FROM memory_fts f JOIN ${spec.from} ON t.memory_id = f.memory_id ` +
+        "WHERE memory_fts MATCH ? AND f.dot_id = ? AND t.dot_id = ? AND t.status = 'live'" +
+        (opts.type ? " AND t.type = ?" : "") +
+        " ORDER BY bm25(memory_fts), t.memory_id LIMIT ?",
+      ftsQuery(terms),
+      dotId,
+      dotId,
+      ...(opts.type ? [opts.type] : []),
+      limit,
+    );
+    const hits = rows.map((r) => {
+      const memory = spec.fromRow(r) as Memory;
+      return { memory, snippet: memorySnippet(memory, terms) };
+    });
+    return { hits, method: "fts" };
   }
 
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {

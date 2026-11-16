@@ -167,6 +167,14 @@ export const reconcileHandlers: H = {
       }
     }
 
+    // 记忆仓库（m3-spec 8.8 第 1 条）：git 里落后于读模型、又没有排着的提交或重建的，补排一个 memory.commit。
+    // 排着的（pending、running）不绑定进程，执行器重启后照常重跑（m3-spec 8.5）。
+    for (const repo of d.find("memoryRepos", {})) {
+      if (repo.committedRev >= repo.headRev) continue;
+      if (d.effects({ queueKey: `memory:${repo.id}`, type: ["memory.commit", "memory.repo.rebuild"] }).length > 0) continue;
+      d.effect({ type: "memory.commit", payload: { scope: repo.id } });
+    }
+
     // 还在跑的信息搜集任务（m2-spec 4.8、7.8 第 1 条，D 块）：返回写进重启摘要的行。
     const info = reconcileInfoTasks(d);
     const infoLines = info.lines;

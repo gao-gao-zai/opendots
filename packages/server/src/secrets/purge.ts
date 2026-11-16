@@ -23,16 +23,25 @@ export interface PurgeLeakReport {
   valueCount: number;
   rewrittenEvents: number;
   rewrittenFiles: number;
+  /** 重建了几个记忆仓库（m3-spec 3.7，app.ts 的 purgeLeakEverywhere 填；没有重建时不出现）。 */
+  rebuiltMemoryRepos?: number;
 }
 
 /** 直接给出、又不是任何已保存密钥的值，用这个名字做占位符。 */
 export const LEAKED_VALUE_NAME = "leaked";
+
+/** 清除时顺带收集的东西（不进报告）。 */
+export interface PurgeTouched {
+  /** 改写过写入记录（memory_writes）的记忆仓库：它们的 git 历史里也有泄露值，要重建（m3-spec 3.7）。 */
+  memoryScopes: Set<string>;
+}
 
 export function purgeLeak(
   db: Db,
   vault: Pick<SecretVault, "reveal" | "values">,
   paths: Pick<Paths, "outputsDir" | "reportsDir">,
   req: PurgeLeakRequest,
+  touched?: PurgeTouched,
 ): PurgeLeakReport {
   const list: SecretValue[] = [];
   const names: string[] = [];
@@ -55,7 +64,11 @@ export function purgeLeak(
   // 免得旧的页面映像还留在 WAL 或空闲页里（D-134 第 5 点）。
   db.exec("PRAGMA secure_delete=ON");
   try {
-    rewriteAll(db, redactor, needles, report);
+    rewriteAll(db, redactor, needles, report, touched);
+    // 记忆全文索引（m3-spec 3.7）：FTS5 删一行只记删除标记，旧的 trigram 词条留在 memory_fts_data 的段里，
+    // secure_delete 和 VACUUM 都清不掉还在用的页。按现在（已脱敏）的内容整个重建，旧段全部删掉，再由它们清干净。
+    // 不管这次改没改到记忆都做：早先删掉的记忆，词条也可能还留在旧段里。
+    db.exec("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')");
     db.get("PRAGMA wal_checkpoint(TRUNCATE)");
     db.exec("VACUUM");
     db.get("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -67,7 +80,7 @@ export function purgeLeak(
   return report;
 }
 
-function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLeakReport): void {
+function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLeakReport, touched?: PurgeTouched): void {
   db.tx(() => {
     report.rewrittenEvents = rewriteJsonColumn(db, redactor, needles, {
       table: "events",
@@ -75,7 +88,7 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
       column: "payload_json",
       extraWhere: "event_type <> 'secret.updated'",
     });
-    rewriteReadModels(db, redactor, needles);
+    rewriteReadModels(db, redactor, needles, touched);
     rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });
@@ -130,7 +143,7 @@ const PLAIN_JSON_COLUMNS: Partial<Record<Collection, readonly string[]>> = {
 };
 
 /** 读模型：取出实体、脱敏、按投影的写法整行写回（索引列一起更新）。 */
-function rewriteReadModels(db: Db, redactor: Redactor, needles: string): void {
+function rewriteReadModels(db: Db, redactor: Redactor, needles: string, touched?: PurgeTouched): void {
   const projector = new Projector(db);
   for (const c of Object.keys(TABLES) as Collection[]) {
     const spec = TABLES[c];
@@ -141,7 +154,9 @@ function rewriteReadModels(db: Db, redactor: Redactor, needles: string): void {
     for (const r of rows) {
       const before = spec.fromRow(r);
       const after = redactor.value(before);
-      if (after !== before) projector.upsert(c, after as never);
+      if (after === before) continue;
+      projector.upsert(c, after as never);
+      if (c === "memoryWrites") touched?.memoryScopes.add((after as { scope: string }).scope);
     }
   }
 }

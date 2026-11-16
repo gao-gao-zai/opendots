@@ -390,6 +390,26 @@ function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
   }
 }
 
+// ---------- 记忆仓库（m3-spec 3.3、8.2） ----------
+
+/**
+ * memory.commit、memory.repo.rebuild 的结果：成功时写回 committedRev、headOid，清掉 lastError；
+ * 重试用尽还失败时记 lastError（网页记忆页显示"git 历史落后了：原因"），不影响 Dot。
+ * committedRev 不往回改：重跑或者晚到的结果（比如清除泄露已经重建过）不会让它倒退。
+ */
+function memoryRepoResult(d: Draft, x: Ctx<"memory.commit"> | Ctx<"memory.repo.rebuild">): void {
+  const repo = d.get("memoryRepos", x.body.payload.scope);
+  if (!repo) return x.note("记忆仓库不存在");
+  if (x.outcome === "succeeded" && x.result) {
+    const r = x.result;
+    if (r.committedRev < repo.committedRev) return x.note(`结果的版本 ${r.committedRev} 比已经记下的 ${repo.committedRev} 旧`);
+    if (r.committedRev === repo.committedRev && r.headOid === repo.headOid && repo.lastError === null) return;
+    d.update("memoryRepos", repo.id, { committedRev: r.committedRev, headOid: r.headOid, lastError: null });
+    return;
+  }
+  if (x.outcome === "failed") d.update("memoryRepos", repo.id, { lastError: failText(x) });
+}
+
 // ---------- 其余 ----------
 
 const HANDLE: ResultHandlers = {
@@ -443,9 +463,9 @@ const HANDLE: ResultHandlers = {
     if (x.outcome === "succeeded") d.effect({ type: "system.probe", payload: {} });
   },
   "system.probe": () => {},
-  // 里程碑 3 第 0 步只占位：记忆仓库的提交结果归 B 块（更新 MemoryRepo），压缩的结果归 D 块。
-  "memory.commit": () => {},
-  "memory.repo.rebuild": () => {},
+  "memory.commit": memoryRepoResult,
+  "memory.repo.rebuild": memoryRepoResult,
+  // 里程碑 3 第 0 步只占位：压缩的结果归 D 块。
   "dot.compact": () => {},
 };
 

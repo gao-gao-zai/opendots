@@ -117,10 +117,27 @@ export class Projector {
   }
 
   /**
-   * 记忆全文索引（m3-spec 4.1）：写 memories 时同步 memory_fts，只放 live 的，按 memory_fts_rows 里记的 rowid 删改。
-   * TODO(B 块)：第 0 步只留这个钩子，什么都不做；B 块在这里维护 memory_fts 和 memory_fts_rows。
+   * 记忆全文索引（m3-spec 4.1）：写 memories 时同步 memory_fts，只放 live 的。
+   * FTS5 只按 rowid 和 MATCH 查得快，所以按 memory_fts_rows 里记的 rowid 删掉旧的一行、去掉映射；live 的再插入，记下新的 rowid。
+   * 清除泄露改写 memories 时也走这里（secrets/purge.ts），索引的行随之换成脱敏后的内容。
    */
-  private syncMemoryFts(_memory: Entities["memories"]): void {}
+  private syncMemoryFts(m: Entities["memories"]): void {
+    const old = this.db.get<{ fts_rowid: number }>("SELECT fts_rowid FROM memory_fts_rows WHERE memory_id = ?", m.id);
+    if (old) {
+      this.db.run("DELETE FROM memory_fts WHERE rowid = ?", Number(old.fts_rowid));
+      this.db.run("DELETE FROM memory_fts_rows WHERE memory_id = ?", m.id);
+    }
+    if (m.status !== "live") return;
+    const r = this.db.run(
+      "INSERT INTO memory_fts (memory_id, dot_id, title, description, body) VALUES (?, ?, ?, ?, ?)",
+      m.id,
+      m.dotId,
+      m.title,
+      m.description,
+      m.body,
+    );
+    this.db.run("INSERT INTO memory_fts_rows (memory_id, fts_rowid) VALUES (?, ?)", m.id, r.lastInsertRowid);
+  }
 }
 
 /** 清空读模型表，按序号重放全部事件（D-129）。返回重放的事件数。 */
