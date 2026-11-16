@@ -177,9 +177,6 @@ describe("新命令的占位（各块填）", () => {
     const { s, dotId, projectId } = setup();
     const sid = sessionOf(s, dotId);
     const cases: [Command["actor"], CommandBodyInput][] = [
-      ["dot", { type: "dot.mail.send", payload: { dotId, toDotId: "dot_x", kind: "notice", title: "t", body: "" } }],
-      ["dot", { type: "work_order.create", payload: { dotId, toDotId: "dot_x", title: "t", description: "", acceptanceCriteria: "a" } }],
-      ["dot", { type: "dot.propose", payload: { dotId, name: "n", charter: "c", reason: "r" } }],
       ["dot", { type: "info.start", payload: { dotId, mode: "web", question: "q" } }],
       ["runtime", { type: "info.usage", payload: { infoTaskId: "inf_1", usage: {} } }],
       ["user", { type: "info.stop", payload: { infoTaskId: "inf_1" } }],

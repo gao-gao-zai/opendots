@@ -128,9 +128,16 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       return;
     }
     // 里程碑 2：总 Dot 建议新建 Dot（A 块，m2-spec 3.2）、联网信息搜集要你批准（D 块，m2-spec 4.2）。
-    case "dot_proposal":
-      reject("bad_request", "未实现");
+    case "dot_proposal": {
+      // 总 Dot 的建议（m2-spec 3.2）："按建议创建"走带 proposalRequestId 的 dot.create，这里只处理"不建"。
+      if (optionId !== "decline") reject("bad_request", "按建议创建请提交带 proposalRequestId 的 dot.create；不建请选 decline");
+      const reason = text?.trim() ?? "";
+      resolvePlatform(d, r, { decision: "decline", reason: reason || null });
+      const name = typeof data.name === "string" ? data.name : "";
+      // 理由是你写的，以 source=user 投给总 Dot；replyToDot 整段转义（引用了总 Dot 写的名字）。
+      replyToDot(d, r, `你建议新建的 Dot「${clip(name, 60)}」，用户决定不建。${reason ? `理由：\n${reason}` : "没有写理由。"}`);
       return;
+    }
     case "info_approval":
       respondInfoApproval(d, r, optionId, text);
       return;

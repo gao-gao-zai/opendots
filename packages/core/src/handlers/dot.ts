@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 的命令（2.3、3.2、3.7、3.8）。
-import { PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, type Dot, type ModelRef } from "@opendots/contracts";
+import { PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, type Dot, type ModelRef, type Request } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { callerDot, deliver, must, newRequest, notify, reject } from "./helpers.ts";
+import { callerDot, clip, deliver, must, newRequest, notify, reject, requireRole, roleOf } from "./helpers.ts";
+import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
   HandlerMap,
@@ -40,22 +41,77 @@ function requireCurrentSession(d: Draft, dot: Dot, sessionId: string): void {
   if (dot.currentSessionId !== sessionId) reject("conflict", "这个会话已经结束");
 }
 
+/** 待处理的建议最多几条（m2-spec 3.2、3.5 防来回）。 */
+export const MAX_PENDING_PROPOSALS = 3;
+
+const ROLE_LABEL = { chief: "总 Dot", specialist: "专业 Dot" } as const;
+
+/** 名册里的项目写"名字（编号）"（m2-spec 3.4、3.6 第 4 条）。 */
+function projectsLabel(d: Draft, ids: readonly string[]): string {
+  if (ids.length === 0) return "没有绑定项目";
+  return ids.map((id) => `${clip(d.get("projects", id)?.name ?? id, 60)}（${id}）`).join("、");
+}
+
+/** 职责第一行（名册的写法，m2-spec 3.4）。 */
+function charterHead(charter: string): string {
+  const first = charter.split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
+  return first ? clip(first, 200) : "（没写）";
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/** 名册上的一行：职责第一行；专业 Dot 再写绑定的项目。 */
+function rosterLine(d: Draft, dot: Pick<Dot, "charter" | "projectIds" | "role">): string {
+  const projects = roleOf(dot) === "chief" ? "" : `；绑定的项目：${projectsLabel(d, dot.projectIds)}`;
+  return `职责第一行：${charterHead(dot.charter)}${projects}`;
+}
+
+/**
+ * 名册变化（m2-spec 3.6 第 4 条）：中途的变化一律追加，不改系统提示词。给其他 Dot 各投一条 held 的 platform_notice，
+ * 随下一批送进去，不单独唤醒。skip：已经另外收到通知的 Dot（照建议创建时的总 Dot）。
+ */
+function rosterNotice(d: Draft, dot: Dot, text: string, skip: string | null = null): void {
+  for (const other of d.find("dots", {}, { orderBy: "createdAt" })) {
+    if (other.id === dot.id || other.id === skip) continue;
+    deliver(d, { dotId: other.id, kind: "platform_notice", source: "platform", text, attrs: { dot: dot.id }, held: true });
+  }
+}
+
+/** 建议里的名字（dot.propose 存在 data 里）。 */
+function proposalName(r: Request): string {
+  const data = (r.data ?? {}) as { name?: unknown };
+  return typeof data.name === "string" ? data.name : "";
+}
+
+/** 照建议创建时引用的 dot_proposal 请求（m2-spec 3.2）：必须是待处理的建议。 */
+function pendingProposal(d: Draft, requestId: string): Request {
+  const r = must(d, "requests", requestId, "建议");
+  if (r.kind !== "dot_proposal") reject("bad_request", "这条请求不是新建 Dot 的建议");
+  if (r.status !== "pending") reject("invalid_state", `这条建议已经处理过了（${r.status}）`);
+  return r;
+}
+
 export const dotHandlers: H = {
   "dot.create"(d, cmd) {
     const p = cmd.body.payload;
-    // 总 Dot（m2-spec 2.4、3.2）由 A 块实现：已有总 Dot 就拒绝、projectIds 必须为空、proposalRequestId、名册通知。
-    if (p.role === "chief") reject("bad_request", "未实现：总 Dot");
-    if (p.proposalRequestId !== null) reject("bad_request", "未实现：按建议创建");
+    // 总 Dot（m2-spec 2.4、3.2）：每个用户最多一个，不绑项目，权限上限固定只读（它不派 Agent，这个字段只为保持类型一致）。
+    const chief = p.role === "chief";
+    if (chief) {
+      if (d.find("dots", {}).some((x) => roleOf(x) === "chief")) reject("conflict", "已经有总 Dot 了：每个用户最多一个");
+      if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
+      if (p.proposalRequestId !== null) reject("bad_request", "总 Dot 的建议只能用来建专业 Dot");
+    }
+    const proposal = p.proposalRequestId !== null ? pendingProposal(d, p.proposalRequestId) : null;
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     checkPatrolInterval(d, p.patrolIntervalMin, p.model);
     const id = d.newId("dot");
-    d.put("dots", {
+    const dot = d.put("dots", {
       id,
       name: p.name,
       charter: p.charter,
       model: p.model,
       projectIds: p.projectIds,
-      permissionCeiling: p.permissionCeiling,
+      permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",
       pauseReason: null,
@@ -71,6 +127,30 @@ export const dotHandlers: H = {
     });
     // 第一个会话由 DotRuntime 生成系统提示词和信封标记（3.8、3.9）。
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
+    const label = `${ROLE_LABEL[p.role]}「${clip(p.name, 60)}」（${id}）`;
+    let notified: string | null = null;
+    if (proposal) {
+      // 照建议创建（m2-spec 3.2）：请求直接转 resolved，给总 Dot 投一条平台通知。不用 answered：平台请求没有后续动作把它推到 resolved。
+      d.put("requests", {
+        ...proposal,
+        status: "resolved",
+        response: { decision: "created", dotId: id },
+        answeredBy: "user",
+        answeredAt: d.now,
+        resolvedAt: d.now,
+      });
+      if (proposal.dotId && d.get("dots", proposal.dotId)) {
+        notified = proposal.dotId;
+        deliver(d, {
+          dotId: proposal.dotId,
+          kind: "platform_notice",
+          source: "platform",
+          text: `用户照你的建议创建了${label}。${rosterLine(d, dot)}。它的会话准备好之后，就可以给它下任务单。`,
+          attrs: { request: proposal.id, dot: id },
+        });
+      }
+    }
+    rosterNotice(d, dot, `名册有变化：用户新建了${label}。${rosterLine(d, dot)}。`, notified);
     d.result = { dotId: id };
   },
 
@@ -79,6 +159,11 @@ export const dotHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     // 身份建好后不能改（m2-spec 2.4）：工具集按身份生成、存进会话，换身份等于中途换工具集（D-118）。
     if (p.role !== undefined) reject("bad_request", "Dot 的身份建好后不能改");
+    // 总 Dot 的项目和权限上限不能改（m2-spec 2.4）。原样写回（空项目、只读）照样放行，网页的表单可以整份提交。
+    if (roleOf(dot) === "chief") {
+      if (p.projectIds !== undefined && p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
+      if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
+    }
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     if (p.patrolIntervalMin !== undefined || p.model !== undefined) {
       checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
@@ -91,7 +176,15 @@ export const dotHandlers: H = {
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
-    setDot(d, p.dotId, patch);
+    const next = setDot(d, p.dotId, patch);
+    // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
+    const changes: string[] = [];
+    if (next.name !== dot.name) changes.push(`名字从「${clip(dot.name, 60)}」改成「${clip(next.name, 60)}」`);
+    if (next.charter !== dot.charter) changes.push(`职责改了，第一行：${charterHead(next.charter)}`);
+    if (!sameSet(next.projectIds, dot.projectIds)) changes.push(`绑定的项目改成：${projectsLabel(d, next.projectIds)}`);
+    if (changes.length > 0) {
+      rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${clip(next.name, 60)}」（${next.id}）：${changes.join("；")}。`);
+    }
     d.result = { dotId: p.dotId };
   },
 
@@ -103,7 +196,7 @@ export const dotHandlers: H = {
       d.put("dots", dot);
       return;
     }
-    setDot(d, p.dotId, { status: "paused", pauseReason: p.reason });
+    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason }));
     if (p.reason !== "user") {
       const why = { runaway_tool_calls: "这一批工具调用次数超过上限", runaway_model_requests: "这一批模型请求次数超过上限", daily_cost: "今天的花费达到上限" }[p.reason];
       notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${why}（失控保护，3.7）。检查对话后可以恢复。`, { dotId: dot.id });
@@ -114,7 +207,7 @@ export const dotHandlers: H = {
   "dot.resume"(d, cmd) {
     const dot = must(d, "dots", cmd.body.payload.dotId, "Dot");
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
-    setDot(d, dot.id, { status: "idle", pauseReason: null });
+    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, status: "idle" };
   },
@@ -122,7 +215,7 @@ export const dotHandlers: H = {
   "dot.retry"(d, cmd) {
     const dot = must(d, "dots", cmd.body.payload.dotId, "Dot");
     if (dot.status !== "error") reject("invalid_state", "Dot 没有出错");
-    setDot(d, dot.id, { status: "idle", errorMessage: null });
+    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", errorMessage: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, status: "idle" };
   },
@@ -159,7 +252,7 @@ export const dotHandlers: H = {
     });
     // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
-    setDot(d, dot.id, {
+    const rotated = setDot(d, dot.id, {
       currentSessionId: sid,
       rotating: false,
       usageWarned: false,
@@ -167,6 +260,7 @@ export const dotHandlers: H = {
       pauseReason: keepPaused ? "user" : null,
       errorMessage: null,
     });
+    noteDotHealthChange(d, dot, rotated);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, sessionId: sid };
   },
@@ -282,6 +376,8 @@ export const dotHandlers: H = {
         notify(d, "usage_warning", `${dot.name} 的上下文用量较高`, `当前约 ${p.contextTokens} token。里程碑 1 没有压缩，可以\"新开会话\"。`, { dotId: dot.id });
       }
     }
+    // 专业 Dot 出错、上下文满了：告诉给它下过单的总 Dot（m2-spec 3.5）。
+    noteDotHealthChange(d, dot, d.get("dots", dot.id)!);
   },
 
   "dot.ask_user"(d, cmd) {
@@ -300,9 +396,28 @@ export const dotHandlers: H = {
     d.result = { requestId: req.id, status: "pending" };
   },
 
-  // ---- 里程碑 2：A 块填（m2-spec 3.2） ----
-
-  "dot.propose"() {
-    reject("bad_request", "未实现");
+  "dot.propose"(d, cmd) {
+    const p = cmd.body.payload;
+    // 总 Dot 建议新建专业 Dot（m2-spec 3.2，D-14）：只进你的收件箱，平台不替你建，模型和密钥由你在网页上选。
+    const chief = callerDot(d, cmd) ?? must(d, "dots", p.dotId, "Dot");
+    requireRole(d, chief, "chief");
+    const name = p.name.trim();
+    if (!name) reject("bad_request", "请写建议的名字");
+    if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
+    for (const pid of p.projectIds) must(d, "projects", pid, "项目");
+    const pending = d.find("requests", { kind: "dot_proposal", status: "pending" }, { orderBy: "createdAt" });
+    if (pending.some((r) => proposalName(r).trim() === name)) reject("conflict", `「${clip(name, 60)}」已经有一条待处理的建议`);
+    if (pending.length >= MAX_PENDING_PROPOSALS) reject("limit_exceeded", `待处理的建议已有 ${MAX_PENDING_PROPOSALS} 条，等用户处理后再提`);
+    const req = newRequest(d, {
+      kind: "dot_proposal",
+      responseCapability: "platform",
+      dotId: chief.id,
+      title: `总 Dot 建议新建 Dot「${clip(name, 60)}」`,
+      body: p.reason,
+      // "按建议创建"由网页打开预填的新建 Dot 表单，提交带 proposalRequestId 的 dot.create；"不建"走 request.respond。
+      options: [{ id: "decline", label: "不建" }],
+      data: { name, charter: p.charter, projectIds: p.projectIds, reason: p.reason },
+    });
+    d.result = { requestId: req.id };
   },
 };
