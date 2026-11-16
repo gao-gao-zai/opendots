@@ -27,7 +27,7 @@ const model = createFaux().faux.getModel();
 const withSystem = { ...model, compat: { supportsMidConvoSystemMessages: true } } as unknown as Model<any>;
 
 describe("selectBatch", () => {
-  test("按到达顺序挑 pending 和 held 的中间消息，去掉在途的", () => {
+  test("按到达顺序挑 pending 和所有 held 的，去掉在途的", () => {
     const rows = [
       dlv("d3", { createdAt: "2026-11-15T10:00:02.000Z" }),
       dlv("d1", { createdAt: "2026-11-15T10:00:01.000Z" }),
@@ -35,7 +35,8 @@ describe("selectBatch", () => {
       dlv("d4", { status: "held", kind: "agent_report", source: "agent" }),
       dlv("d0"),
     ];
-    expect(selectBatch(rows, new Set(["d0"]))!.map((d) => d.id)).toEqual(["d1", "d2", "d3"]);
+    // held 的都随批（m2-spec 第 12 节第 26 题），不只中间消息。
+    expect(selectBatch(rows, new Set(["d0"]))!.map((d) => d.id)).toEqual(["d4", "d1", "d2", "d3"]);
   });
 
   test("只剩 held 的、或者都在途时返回 null", () => {
