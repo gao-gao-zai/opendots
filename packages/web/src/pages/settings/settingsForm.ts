@@ -239,13 +239,16 @@ export const INFO_LIMIT_GROUPS: SettingGroup[] = [
 
 /**
  * 默认巡检间隔改了之后，哪些没设自己间隔的专业 Dot 会和模型的缓存有效期不合（服务端会拒绝这次保存）。
- * check 是 lib/patrol.ts 的 patrolIntervalProblem。
+ * check 是 lib/patrol.ts 的 patrolIntervalProblem。和 core 的 settings.update 一样：总 Dot 不巡检，不核对；
+ * 给了 savedIntervalMin（服务端现在的默认间隔）而且没改时不核对，只改别的巡检设置不会因为老 Dot 的模型被拦下。
  */
 export function patrolDefaultConflicts(
   intervalMin: number,
   dots: readonly { name: string; role?: string; patrolIntervalMin?: number | null; model: { provider: string } }[],
   check: (interval: number, model: { provider: string }) => string | null,
+  savedIntervalMin?: number,
 ): string[] {
+  if (savedIntervalMin !== undefined && intervalMin === savedIntervalMin) return [];
   const out: string[] = [];
   for (const d of dots) {
     if (d.role === "chief" || (d.patrolIntervalMin ?? null) !== null) continue;

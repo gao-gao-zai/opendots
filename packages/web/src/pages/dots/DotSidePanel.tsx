@@ -10,7 +10,7 @@ import { DotMailCard } from "../../components/DotMailCard.tsx";
 import { ConfirmButton, Empty, ErrorBox, StatusBadge, Time } from "../../components/ui.tsx";
 import { dependencyLabel, planDependencies } from "../../lib/plan.ts";
 import { links } from "../../lib/router.ts";
-import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { WORK_ORDER_DONE, isUntrackedAgent } from "../../lib/status.ts";
 import { agentStatus, label, mergeStatus, planStepStatus, preset, queuedReason, workOrderStatus } from "../../i18n/zh.ts";
 import { InfoTaskList } from "../info/InfoBits.tsx";
 import { PlanProgress, WorkOrderTags } from "../work-orders/WorkOrderBits.tsx";
@@ -149,8 +149,8 @@ export function DotSidePanel({ dotId }: { dotId: string }) {
   const archived = agentList.length - liveAgents.length;
   const sortedAgents = [...liveAgents].sort((a, b) => ACTIVE_FIRST(a, b, (s) => s === "stopped"));
   // 有 Dot、没挂任务单的单列（m2-spec 2.3）：登记前状态板也单列它们。
-  const tracked = sortedAgents.filter((a) => a.workOrderId !== null);
-  const untracked = sortedAgents.filter((a) => a.workOrderId === null);
+  const untracked = sortedAgents.filter(isUntrackedAgent);
+  const tracked = sortedAgents.filter((a) => !isUntrackedAgent(a));
   const mailList = [...(mails.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10);
   const infoList = [...(infos.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10);
   const myMerges = (merges.data?.items ?? []).filter((m) => m.dotId === dotId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

@@ -239,6 +239,25 @@ function SearchSourcesEditor({ list, saved, onChange }: { list: SearchSourceConf
   );
 }
 
+/**
+ * 工具自己报的标题和提示（对方自称，只给你参考）："不是只读""可能删改已有的东西"这类会改东西的说法标醒目。
+ * 对方没报的不显示，也不按 MCP 规范的默认值补。
+ */
+export function McpToolClaimsView({ tool }: { tool: unknown }) {
+  const claims = mcpToolClaimsOf(tool);
+  if (!claims) return null;
+  return (
+    <div className="small muted">
+      对方自称：{claims.title && <span className="msg-text">{claims.title}</span>}
+      {claims.hints.map((h) => (
+        <span key={h.text} className={h.caution ? "tag warn" : "tag"} style={{ marginLeft: 4 }}>
+          {h.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** 列出工具（POST /info/mcp-servers/:id/tools），逐个勾选。 */
 function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved: boolean; onChange: (m: McpServerConfig) => void }) {
   const { api } = useServices();
@@ -274,7 +293,6 @@ function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved:
           <tbody>
             {rows.map((r) => {
               const tool = r.listed ?? r.confirmed;
-              const claims = mcpToolClaimsOf(r.listed);
               const checked = r.state === "allowed";
               return (
                 <tr key={r.name}>
@@ -289,13 +307,7 @@ function McpTools({ server, saved, onChange }: { server: McpServerConfig; saved:
                   </td>
                   <td>
                     <code>{r.name}</code>
-                    {claims && (
-                      <div className="small muted">
-                        对方自称：{claims.title && <span className="msg-text">{claims.title}</span>}
-                        {claims.title && claims.hints.length > 0 && "；"}
-                        {claims.hints.join("、")}
-                      </div>
-                    )}
+                    <McpToolClaimsView tool={r.listed} />
                   </td>
                   <td className="ext-cell">
                     <ExternalText text={tool?.description} block />

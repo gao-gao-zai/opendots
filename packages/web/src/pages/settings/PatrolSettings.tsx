@@ -17,7 +17,7 @@ export function PatrolSettings() {
   if (!form) return <Loading />;
   const interval = form.patrol.intervalMin;
   const list = dots.data?.items ?? [];
-  const conflicts = Number.isFinite(interval) ? patrolDefaultConflicts(interval, list, patrolIntervalProblem) : [];
+  const conflicts = Number.isFinite(interval) ? patrolDefaultConflicts(interval, list, patrolIntervalProblem, settings.data?.patrol.intervalMin) : [];
   const unknownTtl = list.filter((d) => d.role !== "chief" && (d.patrolIntervalMin ?? null) === null && cacheTtlMin(d.model) === null);
   const problems = [...settingsProblems(form, PATROL_GROUPS), ...conflicts];
   return (

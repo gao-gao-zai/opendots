@@ -263,9 +263,9 @@ export function useInfoTask(infoTaskId: string | null) {
 export type InfoLogPage = ListPage<InfoLogEntry> & { missing?: true };
 
 /**
- * 读一页工具调用记录。服务端没有记录文件时回 404 not_found：任务还没开始跑（等批准、排队），或者还没调过工具；
- * 这时当作空的一页、不算出错，但标上 missing，页面据此写"没有记录"，不说成"没有发出去的内容"
- * （服务端找不到文件的原因不止这两种）。任务本身不存在的 404 由任务详情的查询报出来。
+ * 读一页工具调用记录。现在的服务端找不到记录文件时回空列表（server/src/http/reads.ts），页面按用量判断记录是不是丢了
+ * （pages/info/info.ts 的 logGapText）。以前的服务端回 404 not_found：当作空的一页、不算出错，但标上 missing，
+ * 页面据此写"没有记录"，不说成"没有发出去的内容"。任务本身不存在的 404 由任务详情的查询报出来。
  */
 export async function fetchInfoLogPage(api: ApiClient, infoTaskId: string, after: string | null): Promise<InfoLogPage> {
   try {

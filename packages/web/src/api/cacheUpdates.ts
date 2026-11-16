@@ -6,6 +6,7 @@ import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query"
 import type { DotHierarchy, StoredEvent } from "@opendots/contracts";
 import { patchHierarchy } from "../lib/hierarchy.ts";
 import type { HierarchyChange } from "../lib/hierarchy.ts";
+import { isUntrackedAgent } from "../lib/status.ts";
 import { qk } from "./keys.ts";
 import type { ListFilter, ListName, ListPage } from "./keys.ts";
 
@@ -159,8 +160,8 @@ const LIST_MATCHERS: Partial<Record<ListName, Record<string, FieldMatcher>>> = {
   agents: {
     // owner=none：没有 Dot 的。
     owner: (e, v) => v !== "none" || e.dotId === null,
-    // untracked=1：有 Dot、没挂任务单的。
-    untracked: (e, v) => v !== "1" || (e.dotId !== null && e.dotId !== undefined && e.workOrderId === null),
+    // untracked=1：有 Dot、没挂任务单、没归档的（和服务端一致，判断在 lib/status.ts 的 isUntrackedAgent）。
+    untracked: (e, v) => v !== "1" || isUntrackedAgent(e as Parameters<typeof isUntrackedAgent>[0]),
   },
   dotMails: {
     // dotId 匹配发件方或收件方。

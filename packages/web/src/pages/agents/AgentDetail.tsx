@@ -40,7 +40,15 @@ function AgentActions({ a }: { a: Agent }) {
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
   const archive = useCommand(() => commands.agentArchive(a.id), { invalidate: inv, onSuccess: (res) => setArchiveNote(archiveResultNote(res.result)) });
   const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
-  const archiveBlock = agentArchiveBlock(a.status);
+  const archiveBlock = agentArchiveBlock(a);
+  // 停止超时的也能归档：平台再结束一次进程，停下后自动归档（core 的 agent.archive 返回 status=stopping）。
+  const archiveTitle =
+    archiveBlock ??
+    (a.status === "stopping"
+      ? "停止已经超时：归档后平台再结束一次进程，停下后自动归档"
+      : a.dotId
+        ? "归档后会告诉它的 Dot"
+        : "归档后不再占工作区；可以重新打开");
   return (
     <>
       {agentInterruptible(a.status) && (
@@ -54,7 +62,7 @@ function AgentActions({ a }: { a: Agent }) {
         </ConfirmButton>
       )}
       {a.status !== "archived" && (
-        <span title={archiveBlock ?? (a.dotId ? "归档后会告诉它的 Dot" : "归档后不再占工作区；可以重新打开")}>
+        <span title={archiveTitle}>
           <ConfirmButton
             disabled={busy || archiveBlock !== null}
             confirmText={a.dotId ? "确认归档（会告诉 Dot）" : "确认归档"}

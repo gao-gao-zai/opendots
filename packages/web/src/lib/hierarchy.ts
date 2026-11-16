@@ -10,7 +10,7 @@ import type {
   HierarchyDot,
   WorkOrder,
 } from "@opendots/contracts";
-import { WORK_ORDER_DONE } from "./status.ts";
+import { WORK_ORDER_DONE, isUntrackedAgent } from "./status.ts";
 
 /** 事件带来的变化。 */
 export type HierarchyChange =
@@ -20,7 +20,7 @@ export type HierarchyChange =
   | { kind: "workOrder"; entity: WorkOrder };
 
 function agentNode(a: Agent): HierarchyAgent {
-  return { id: a.id, title: a.title, status: a.status, workOrderId: a.workOrderId, untracked: a.dotId !== null && a.workOrderId === null };
+  return { id: a.id, title: a.title, status: a.status, workOrderId: a.workOrderId, untracked: isUntrackedAgent(a) };
 }
 
 function upsert<T extends { id: string }>(list: readonly T[], item: T): T[] {
