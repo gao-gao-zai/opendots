@@ -5,6 +5,7 @@ import { trustedRequest } from "../net/fetcher.ts";
 import type { HttpRequestOptions } from "../net/http.ts";
 import type { ProxyEnv } from "../net/proxy.ts";
 import { braveSource } from "./brave.ts";
+import { deepseekSource } from "./deepseek.ts";
 import { modelNativeSource, type ModelNativeDeps } from "./model-native.ts";
 import { searxngSource } from "./searxng.ts";
 import { tavilySource } from "./tavily.ts";
@@ -53,6 +54,8 @@ export function createSearchSource(cfg: SearchSourceConfig, deps: SearchSourceDe
       return braveSource(cfg, key, http);
     case "tavily":
       return tavilySource(cfg, key, http);
+    case "deepseek":
+      return deepseekSource(cfg, key, http);
     case "searxng":
       return searxngSource(cfg, http);
     case "model_native": {

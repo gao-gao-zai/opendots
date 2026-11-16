@@ -122,6 +122,7 @@ export const searchSourceKind: Record<SearchSourceConfig["kind"], string> = {
   tavily: "Tavily",
   searxng: "SearXNG",
   model_native: "模型自带的搜索",
+  deepseek: "DeepSeek 搜索",
 };
 
 export const infoSourceKind: Record<"url" | "file" | "mcp", string> = {

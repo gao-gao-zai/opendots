@@ -397,6 +397,8 @@ describe("信息搜集的设置", () => {
     expect(newSearchSource("model_native")).toMatchObject({ kind: "model_native", enabled: false });
     expect(newSearchSource("searxng")).toMatchObject({ baseUrl: "http://127.0.0.1:8888", enabled: true });
     expect(newSearchSource("brave").id).toMatch(/^src_/);
+    // DeepSeek 搜索：默认用官方地址（baseUrl 留空），启用，密钥名要你填
+    expect(newSearchSource("deepseek")).toMatchObject({ kind: "deepseek", label: "DeepSeek", baseUrl: null, apiKeySecret: null, enabled: true });
     expect(newMcpServer().id).toMatch(/^mcp_/);
   });
 
@@ -405,6 +407,12 @@ describe("信息搜集的设置", () => {
     expect(searchSourceProblems(brave)).toEqual(["Brave：要填密钥名"]);
     expect(searchSourceProblems({ ...brave, enabled: false })).toEqual([]);
     expect(searchSourceProblems({ ...brave, apiKeySecret: "brave key" })[0]).toMatch(/空格和斜杠/);
+    // DeepSeek 和 Brave、Tavily 一样要密钥；地址可以改成别的兼容地址，照样只认 http/https
+    const ds = { ...newSearchSource("deepseek"), label: "DS" };
+    expect(searchSourceProblems(ds)).toEqual(["DS：要填密钥名"]);
+    expect(searchSourceProblems({ ...ds, apiKeySecret: "deepseek_api_key" })).toEqual([]);
+    expect(searchSourceProblems({ ...ds, apiKeySecret: "deepseek_api_key", baseUrl: "https://proxy.example.com/deepseek" })).toEqual([]);
+    expect(searchSourceProblems({ ...ds, apiKeySecret: "deepseek_api_key", baseUrl: "ftp://x" })[0]).toMatch(/http/);
     expect(searchSourceProblems({ ...newSearchSource("searxng"), baseUrl: "javascript:alert(1)" })[0]).toMatch(/http/);
     expect(searchSourceProblems({ ...newSearchSource("searxng"), baseUrl: null })[0]).toMatch(/要填地址/);
     const m = { ...newMcpServer(), label: "文档", url: "file:///x" };

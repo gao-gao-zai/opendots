@@ -204,8 +204,13 @@ function SearchSourcesEditor({ list, saved, onChange }: { list: SearchSourceConf
           <div className="card-body form">
             <div className="form-row">
               <TextField label="名字" value={s.label} onChange={(v) => update(i, { label: v })} />
-              {(s.kind === "searxng" || s.baseUrl) && (
-                <TextField label="地址" hint={s.kind === "searxng" ? "要在 SearXNG 里开 json 输出" : "可选"} value={s.baseUrl ?? ""} onChange={(v) => update(i, { baseUrl: v.trim() || null })} />
+              {(s.kind === "searxng" || s.kind === "deepseek" || s.baseUrl) && (
+                <TextField
+                  label="地址"
+                  hint={s.kind === "searxng" ? "要在 SearXNG 里开 json 输出" : s.kind === "deepseek" ? "可选，留空用 https://api.deepseek.com（填到域名为止，不带 /v1）" : "可选"}
+                  value={s.baseUrl ?? ""}
+                  onChange={(v) => update(i, { baseUrl: v.trim() || null })}
+                />
               )}
               {s.kind !== "model_native" && (
                 <TextField label="密钥名" hint={s.kind === "searxng" ? "可选" : "密钥存进密钥库，这里填名字"} value={s.apiKeySecret ?? ""} onChange={(v) => update(i, { apiKeySecret: v.trim() || null })} />
@@ -215,6 +220,11 @@ function SearchSourcesEditor({ list, saved, onChange }: { list: SearchSourceConf
             {s.kind === "model_native" && (
               <div className="notice">
                 用信息搜集模型自带的搜索：单独发一次模型请求，计入请求次数和花费。能不能拿到引用的网址还在验证，默认不启用。
+              </div>
+            )}
+            {s.kind === "deepseek" && (
+              <div className="notice">
+                DeepSeek 的搜索接口，按次计费（有结果的每次约 0.00075 美元）。这笔钱不计入信息搜集的花费和 Dot 的日花费上限；搜索词最多 128 字。
               </div>
             )}
             <CheckField label="启用" checked={s.enabled} onChange={(v) => update(i, { enabled: v })} />

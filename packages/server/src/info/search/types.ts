@@ -11,6 +11,11 @@ export const SEARCH_JSON_MAX_DEPTH = 256;
 export interface SearchRequest {
   query: string;
   count: number;
+  /**
+   * 原始问题（可选）：认得的来源（deepseek 的 ori_question）一起发出去，帮对方给结果排序。
+   * 这也是外发内容：调用方给了它，就要像搜索词一样记进外发日志。web_search 现在不给（见 deepseek.ts 的说明）。
+   */
+  question?: string;
 }
 
 export interface SearchOutcome {
@@ -32,10 +37,13 @@ export interface SearchSource {
  */
 export class SearchError extends Error {
   readonly external: { from: string; text: string } | null;
-  constructor(message: string, external?: { from: string; text: string } | null) {
+  /** 确定什么都没发出去（搜索词不合对方的规定、没配密钥）：web_search 的结果标 NOT_SENT，日志里不算外发。 */
+  readonly notSent: boolean;
+  constructor(message: string, external?: { from: string; text: string } | null, opts: { notSent?: boolean } = {}) {
     super(message);
     this.name = "SearchError";
     this.external = external && external.text ? external : null;
+    this.notSent = opts.notSent === true;
   }
 }
 
@@ -95,7 +103,11 @@ export async function requestJson(
   if (res.status === 429) throw new SearchError(`${what}限流了（HTTP 429），稍后再试`);
   if (res.status >= 400) throw new SearchError(hints[res.status] ?? `${what}返回 HTTP ${res.status}`);
   if (res.truncated) throw new SearchError(`${what}的响应太大`);
-  const text = res.body.toString("utf8");
+  return parseSearchJson(res.body.toString("utf8"), what);
+}
+
+/** 解析搜索接口返回的 JSON；嵌套太深、不是 JSON 都报 SearchError。 */
+export function parseSearchJson(text: string, what: string): unknown {
   // JSON.parse 在主线程上：响应最多 2 MB，但一层套一层的数组光解析就要一秒左右。搜索接口的结果没有这么深的，先数一遍括号挡掉
   if (jsonNestingDepth(text, SEARCH_JSON_MAX_DEPTH) > SEARCH_JSON_MAX_DEPTH) throw new SearchError(`${what}返回的 JSON 嵌套太深`);
   try {

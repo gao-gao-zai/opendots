@@ -34,6 +34,7 @@ export function newSearchSource(kind: SearchSourceConfig["kind"]): SearchSourceC
     tavily: "Tavily",
     searxng: "SearXNG",
     model_native: "模型自带的搜索（实验）",
+    deepseek: "DeepSeek",
   };
   return {
     id: newSourceId(),
@@ -61,13 +62,16 @@ export function secretNameOk(name: string | null | undefined): boolean {
 
 const isHttp = (s: string | null | undefined): boolean => !!s && safeHref(s) !== null;
 
+/** 必须有密钥才能用的来源（启用时要填密钥名）。 */
+const KEYED_KINDS: readonly SearchSourceConfig["kind"][] = ["brave", "tavily", "deepseek"];
+
 export function searchSourceProblems(s: SearchSourceConfig): string[] {
   const out: string[] = [];
   const name = s.label.trim() || s.id;
   if (!s.label.trim()) out.push(`搜索来源 ${s.id}：请填名字`);
   if (s.kind === "searxng" && !s.baseUrl?.trim()) out.push(`${name}：SearXNG 要填地址`);
   if (s.baseUrl?.trim() && !isHttp(s.baseUrl)) out.push(`${name}：地址要以 http:// 或 https:// 开头`);
-  if ((s.kind === "brave" || s.kind === "tavily") && s.enabled && !s.apiKeySecret?.trim()) out.push(`${name}：要填密钥名`);
+  if (KEYED_KINDS.includes(s.kind) && s.enabled && !s.apiKeySecret?.trim()) out.push(`${name}：要填密钥名`);
   if (!secretNameOk(s.apiKeySecret)) out.push(`${name}：密钥名不能有空格和斜杠`);
   return out;
 }
