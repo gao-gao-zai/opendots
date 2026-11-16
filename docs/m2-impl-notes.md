@@ -4,7 +4,7 @@
 
 ## 第 0 步：契约、迁移和横切的钩子
 
-第 0 步把第 7 节列出的命令、事件、动作、设置字段、路由一次在 `packages/contracts` 里定全，迁移 003 和投影版本 2 做完，横切的钩子挂好。后面并行的 A–H 块不再改 contracts，只填自己文件里的空实现。
+第 0 步把第 7 节列出的命令、事件、动作、设置字段、路由一次在 `packages/contracts` 里定全，迁移 003 和投影版本 2 做完（第二轮审查修复又加了迁移 004，投影版本升到 3，见"收尾和审查修复"一节"第二轮：长期运行的查询"），横切的钩子挂好。后面并行的 A–H 块不再改 contracts，只填自己文件里的空实现。
 
 第 0 步之后 M1 的行为不变：没有 role 的 Dot 一律是专业 Dot；不调用新命令时，投递、提示词、工具集和 M1 逐字节相同（工具集有测试：`server/src/dot/tools.test.ts` 核对 V1 工具集 JSON 的 SHA-256 和 M1 的一样）。例外见下面第 1 条。
 
@@ -63,7 +63,7 @@
 | --- | --- | --- |
 | `callerDot(d, cmd)`、`roleOf(dot)`、`requireRole(d, dot, role)`、`requireOwnedBy(caller, ownerDotId, what)`、`requireAccepted(d, wo)` | `handlers/helpers.ts` | 3.2、2.4。拒绝的文字：总 Dot 做专业 Dot 的事 →"总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看"（集成时去掉了文字里的"（D-104）"）；不是自己的 →"这个 Agent 不归你管"/"这个请求不归你管"；没接受 →"先用 work_order_update 接受任务单"（`invalid_state`） |
 | `AGENT_RUNNING`、`nextRunningSince(prev, status, now)` | `handlers/helpers.ts` | `starting`、`running`、`finishing` 算在跑；进入时记时间，在三者之间转不变，离开清空。`setAgent` 状态变了就算一次，归档清空 |
-| `noteAgentUpdate(d, a, kind, text)` | `handlers/helpers.ts` | 没有 Dot 的 Agent（6.2）：`interim`、`user_agent_action` 丢掉；`check_result`、`check_artifacts`、`scope_violation` 并进**同一条命令里**刚写的那条 `agent_update` 通知（找不到就不发）；其余发 `agent_update`，标题按种类（"Agent「标题」交回了汇报"等），正文取前 500 字 |
+| `noteAgentUpdate(d, a, kind, text)` | `handlers/helpers.ts` | 没有 Dot 的 Agent（6.2）：`interim`、`user_agent_action` 丢掉；`check_result`、`check_artifacts`、`scope_violation` 并进**同一条命令里**刚写的那条 `agent_update` 通知（找不到就不发）；其余发 `agent_update`，标题按种类（"Agent「标题」交回了汇报"等，Agent 标题折成一行、截到 120 字），正文取前 500 字 |
 | `Draft.isNewInDraft(c, id)` | `draft.ts` | 这个实体是这条命令里新建的（上面的合并用） |
 | `checkDotActsOnAgent` | `handlers/agent.ts` | `agent.message.send`（from dot）、`agent.stop`（by dot）共用：有调用方时要专业 Dot、Agent 归它；没有调用方时要 Agent 有 Dot 且是专业 Dot |
 | `newAgentRecord(d, f)`、`newWorkOrderRecord(f)` | `handlers/agent.ts`、`handlers/workorder.ts` | 新建实体时补默认值，B 块的 `agent.create` 和 A 块的 `work_order.create` 可以直接用 |
@@ -100,7 +100,7 @@
 | `runRead(role, …)` | `dot/runtime.ts` | 第 0 步总 Dot 一律报"没有工具"（E 块加总 Dot 的查询工具） |
 | `InfoEffectDeps`、`createInfoRunHandler(deps)` | 新目录 `info/index.ts` | `EffectRegistryDeps.info?` 带进来 |
 | 表映射 | `store/tables.ts` | `dots.role`（M1 留下还没 upcast 的按 `specialist` 写）；`work_orders.issuer_dot_id`、`dedupe_key`；`dot_messages.board_json`；`dot_mails`、`info_tasks` 两张新表 |
-| `PROJECTION_SCHEMA_VERSION = 2` | `store/projector.ts` | 启动时 `ensureProjections` 看到版本不同就按事件重建 |
+| `PROJECTION_SCHEMA_VERSION = 3` | `store/projector.ts` | 第 0 步为迁移 003 升到 2，第二轮审查修复为迁移 004 升到 3。启动时 `ensureProjections` 看到版本不同就按事件重建 |
 | `HttpAppDeps.checkSettingsPatch?(patch)` | `http/deps.ts`、`http/commands.ts` | 见第 1 节。返回拒绝理由（400 `bad_request`），null 放行 |
 | `InfoProbes { searchTest(req), mcpTools(serverId) }`、`HttpAppDeps.infoProbes?` | `http/deps.ts` | 两个探测接口的实现由 D 块给（`server/src/info/`），G 块的 `info-probes.ts` 注册路由时调用，这样 G 不用直接依赖 D 的文件。没接上时路由返回"未实现" |
 
@@ -153,7 +153,7 @@
 - `contracts/test/m2-contracts.test.ts`：工具表按身份分开、共用的工具同一份定义、`work_order_create` 写了成本；M1 形状的实体、命令、设置、通知照样解析并取默认值；`cacheTtlMin`、`patrolIntervalProblem`；新命令、事件、`info.run` 的结果；路由、`WorkOrderDetail`。
 - `core/test/m2-step0.test.ts`：`callerDot`、`requireRole`、`requireOwnedBy`、`requireAccepted`、`USER_ONLY_COMMANDS`、`DOT_COMMANDS`（正好 16 条、和只许你发的不相交、冒充看门狗和运行时被拒）、集中认调用方（占位命令也先认调用方）、`work_order.cancel` 的身份、占位命令、看门狗三条新规则的占位、`branch.merge` 挂别人的单、`Notification.workOrderId`、巡检间隔、`runningSince`、upcast、没有 Dot 的 Agent（通知、合并、停止、重启摘要）。
 - `server/src/http/commands.test.ts`：`checkSettingsPatch` 有理由时 400 且不提交，没接上时照 M1 提交。
-- `server/src/db/migration-003.test.ts`：只跑 001、002 造出 M1 的库（事件、读模型、投影版本 1），再跑 003：新列、新表、整表重建后旧行还在、CHECK 放宽、总 Dot 唯一；`ensureProjections` 按事件重建，实体带默认值。
+- `server/src/db/migration-003.test.ts`：只跑 001、002 造出 M1 的库（事件、读模型、投影版本 1），再跑 003（004 跟着一起跑，它自己的核对在 `migration-004.test.ts`）：新列、新表、整表重建后旧行还在、CHECK 放宽、总 Dot 唯一；`ensureProjections` 按事件重建，实体带默认值。
 - `server/src/db/schema.test.ts`：改成在空库上跑完所有迁移，从 `sqlite_master` 读表结构核对 CHECK，加了 `dots.role`、`dot_mails.kind`、`info_tasks.mode`、`info_tasks.status`；所有迁移文件都核对单引号。
 - `server/src/dot/tools.test.ts`：V1 工具集 JSON 的 SHA-256 和 M1 一样；`parseToolParams` 按身份查表。
 - `server/src/store/sqlite-store.test.ts`：种子事件加了总 Dot、带状态板的会话和消息、总 Dot 下发的单、Dot 消息、信息搜集任务，SQLite 和内存读模型逐个集合比对；重建后的投影版本改成读 `PROJECTION_SCHEMA_VERSION`。
@@ -199,7 +199,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 
 **`work_order.create`**
 
-1. 核对顺序：认总 Dot，查去重，然后是收件方、验收标准、截止时间、原单、旧会话、每小时上限。
+1. 核对顺序：认总 Dot，核对标题（`checkTitle`：去掉首尾空白，有换行或控制字符的拒绝，剩下为空的拒绝"任务单的标题不能为空"；第二轮审查修复加的），查去重，然后是收件方、验收标准、截止时间、原单、旧会话、每小时上限。
 2. 去重：按 `createdAt` 取同一个总 Dot、相同 `dedupeKey`、没结束的第一张单。办理方和这次的 `toDotId` 不同返回 `conflict`；相同时 `d.put` 原单产生事件，返回 `{ workOrderId, status, deduplicated: true }`，不投递，也不附 note。
 3. `trigger`（`triggerOf`）：用 `/^cmd:dot:([^:]+):(\d+):/` 从命令编号取会话和消息序号。在这个会话里 role 为 `user` 或 `system` 的消息中，按 ordinal 倒序最多取 50 条，找第一条序号比它小、没被排除的；消息 JSON 里出现 `<<od:<nonce>:item source=user `（带尾随空格）就记 `user`，否则记 `other`。命令编号不是这个格式（比如你在网页上操作）、或者找不到会话，记 `other`。
 4. 截止时间（`DEADLINE_RE`）：时区写 `Z`、`±HH:MM` 或 `±HHMM`；日期和时间之间用 `T` 或空格；秒可以省，小数秒只能跟在秒后面（1–9 位）；不分大小写。先去掉首尾空白，存成 `toISOString()`。日期用 `Date.UTC` 回算核对（2 月 31 日拒绝），时、分、秒、时区各自核对范围。拒绝分四种，都是 `bad_request`："没写时区"、"解析不了"、"不是合法的日期和时间"、"不在将来"。
@@ -230,7 +230,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 1. 判断是不是已经有总 Dot，在内存里按 `roleOf` 过滤（M1 留下的实体可能没有 `role`）；已有时 `dot.create` 返回 `conflict`。带 `proposalRequestId` 建总 Dot 返回 `bad_request`"总 Dot 的建议只能用来建专业 Dot"。
 2. 照建议创建时，总 Dot 收到一条 pending 的 `platform_notice`："用户照你的建议创建了…。职责第一行：…。它的会话准备好之后，就可以给它下任务单。"attrs 是 `{ request, dot }`；它不再另收名册通知。
 3. 修改时比较名字、职责、项目，项目按集合比，不看顺序和重复；改模型、权限上限、编排指引、巡检间隔不发。
-4. 名册通知是 held 的 `platform_notice`，attrs `{ dot }`。新建时正文"名册有变化：用户新建了<身份>「名」（编号）。职责第一行：…"（取第一个非空行，截到 200 字），专业 Dot 再接"；绑定的项目：名字（编号）、…"，没有时写"没有绑定项目"。修改时只列变了的："名字从「a」改成「b」"、"职责改了，第一行：…"、"绑定的项目改成：…"。
+4. 名册通知是 held 的 `platform_notice`，attrs `{ dot }`。新建时正文"名册有变化：用户新建了<身份>「名」（编号）。职责第一行：…"（取第一个非空行，折成一行、截到 200 字），专业 Dot 再接"；绑定的项目：名字（编号）、…"，没有时写"没有绑定项目"。修改时只列变了的："名字从「a」改成「b」"、"职责改了，第一行：…"、"绑定的项目改成：…"。名字和项目名折成一行（`oneLine`）、截到 60 字（第二轮审查修复改的，原来用 `clip`）。
 
 **`dot.propose` 和建议的处理**
 
@@ -274,7 +274,7 @@ B 块填了 `agent.create`、`agent.handover`、`agent.archive`、`workspace.cre
    - 没记待归档、停止已经超时（`stopping.timedOut`）：记 `archivePending`，再发一次 `process.terminate`，返回 `status: "stopping"`，停下后自动归档；给 Dot 投"你归档了 Agent「标题」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。"。
    - 没记待归档、也没超时：拒绝"Agent 正在停止：等它停下后再归档"。
 2. `AGENT_RESUMABLE_IDLE` 里的五种状态直接归档。
-3. Dot 的 Agent 归档时给 Dot 投 `user_agent_action`（source=user）。当场停下的写"你归档了 Agent「标题」：它原来是 X，已当场停下，有 N 条排着的消息没有发出去。"，N 为 0 时省掉后半句；进程还在的写"…正在停下，停下后归档"。只写条数，不写消息原文：那些消息可能是 Dot 自己写的，按第 12 节第 32 题不夹进 source=user 的条目。标题截到 120 字。当场停下的不另投"Agent 已停止"（`stopAgent` 的 silent）。
+3. Dot 的 Agent 归档时给 Dot 投 `user_agent_action`（source=user）。当场停下的写"你归档了 Agent「标题」：它原来是 X，已当场停下，有 N 条排着的消息没有发出去。"，N 为 0 时省掉后半句；进程还在的写"…正在停下，停下后归档"。只写条数，不写消息原文：那些消息可能是 Dot 自己写的，按第 12 节第 32 题不夹进 source=user 的条目。标题折成一行、截到 120 字，超了加"…"（第二轮审查修复改的：原来用 `clip`，超了换行写"…（已截断，共 N 字）"）。当场停下的不另投"Agent 已停止"（`stopAgent` 的 silent）。
 
 **`agent.handover`**
 
@@ -289,7 +289,7 @@ B 块填了 `agent.create`、`agent.handover`、`agent.archive`、`workspace.cre
 2. 请求：`pending` 和 `answered`（已经回答、等着随新消息送出的提问）的 `Request.dotId` 都改成新 Dot；交接正文和 `handover_requests` 只列 `pending` 的。审批仍然只能你批：`request.respond` 对 `by=dot` 只接受 `agent_question`。
 3. `handover_requests`（source=agent，attrs `{ agent }`）照 M1 的 `agent_question` 投递写：每条是"【种类】标题"（截到 200 字）、正文（截到 2000 字）、选项，再加一句平台写的"（用 agent_answer 回答，requestId=…）"或"（审批只能由用户处理，requestId=…）"。
 4. 附的"最近一份汇报"（`lastDeliveredReport`）：按 ordinal 倒序，取第一份有汇报、已经投出去的轮次。跳过还在跑的（`status=running`）、收尾中的（`finishing.turnId`）、停止时还在跑的（`stopping.turnIdAtStop`）：这几轮收尾时照常投给新 Dot，停止的那一轮写在 `agent_stopped` 里，不跳过 Dot 就会看到两次。正文用 M1 的 `formatReport`，attrs 是 `agent`、`work_order?`、`turn`、`handover=1`。
-5. 交接正文（`handoverText`，整段 `escapeEnvelope`）："用户把 Agent「标题」（编号）交给你接管。"，然后是"用户的说明："和"现状（平台生成）："，下面依次是状态和已跑轮数、预设和联网、项目、工作区路径和分支、任务单、待处理的请求（"编号（种类）"）、简报（截到 4000 字）。没给 `workOrderId` 的，末尾加 6.3 里那句提示。Agent 标题、项目名、任务单标题截到 200 字。
+5. 交接正文（`handoverText`，整段 `escapeEnvelope`）："用户把 Agent「标题」（编号）交给你接管。"，然后是"用户的说明："和"现状（平台生成）："，下面依次是状态和已跑轮数、预设和联网、项目、工作区路径和分支、任务单、待处理的请求（"编号（种类）"）、简报（截到 4000 字）。没给 `workOrderId` 的，末尾加 6.3 里那句提示。Agent 标题、项目名、任务单标题折成一行、截到 200 字（`oneLine`，第二轮审查修复改的）。
 
 **`workspace.create`**
 
@@ -397,13 +397,13 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 **`info.start` 的核对**
 
-1. 顺序：先定 Dot；然后按 `dedupeKey` 去重（同一个 Dot、还没结束的任务，不看 `mode`），放在所有校验之前，和 `agent.spawn` 一样；再依次是模型（没配返回 `invalid_state`）、问题（去掉首尾空白再存）、范围、任务单、每个 Dot 的上限。`maxQueuedPerDot` 把 `awaiting_approval`、`queued`、`running`（`INFO_ACTIVE`）都算上，超了返回 `limit_exceeded`。
+1. 顺序：先定 Dot；然后按 `dedupeKey` 去重（同一个 Dot、还没结束的任务，不看 `mode`），放在所有校验之前，和 `agent.spawn` 原来一样（第二轮审查修复起 `agent.spawn` 在去重之前先核对标题）；再依次是模型（没配返回 `invalid_state`）、问题（去掉首尾空白再存）、范围、任务单、每个 Dot 的上限。`maxQueuedPerDot` 把 `awaiting_approval`、`queued`、`running`（`INFO_ACTIVE`）都算上，超了返回 `limit_exceeded`。
 2. `web` 带 `workspaceIds` 或 `paths` 直接拒绝（`bad_request`）。
 3. `local` 模式的专业 Dot：`workspaceIds` 每个都要存在、属于绑定的项目（否则 `forbidden`）、不是 `merge_temp`（否则 `bad_request`）、状态 `ready`（否则 `invalid_state`）；省略时取绑定项目里 ready 的 `project_root`，一个都没有返回 `invalid_state`。总 Dot 带 `workspaceIds` 返回 `forbidden`；`settings.info.allowedDirs` 为空返回 `invalid_state`。根目录和 `workspaceIds` 都去重。`local` 模式问题的上限是常量 8000 字（`LOCAL_QUESTION_MAX_CHARS`）。
 4. `paths`（4.2"跑出根目录"，`scopePath`，只做字符串检查）：先去掉首尾空白，拒绝空路径、超过 1000 字的（`MAX_SCOPE_PATH_CHARS`）、带 NUL 的、`\\` 或 `//` 开头的（UNC、`\\?\`、`\\.\`）、只带盘符的相对路径（`C:foo`）、任何一段是 `..` 的（不管有没有跑出去）。然后规范化成 `/` 分隔，去掉 `.` 和空段，相对路径为空时存 `.`。相对路径相对每个根目录；绝对路径必须落在某个根目录下，带盘符的比较时不分大小写。最多 50 条（`MAX_SCOPE_PATHS`），去重，存规范化后的形式。是 glob 的，再按运行器的上限核对：超过 256 字（`GLOB_MAX_LENGTH`）、或花括号展开超过 32 个（`GLOB_MAX_ALTERNATIVES`），拒绝"glob 太复杂（…）"（集成时加的）。冒号（备用数据流）、设备名、realpath 和文件类型留给运行器按 4.3 第 3 条检查。
 5. 命令结果：`info.start` 返回 `{ infoTaskId, status }`，`status` 是 schedule 判断之后的，可能直接是 `running`；去重命中时加 `deduplicated: true`。`info.stop` 返回 `{ infoTaskId, status }`，在跑、要等结果的加 `stopRequested: true`。
 
-**调度**（`schedule.ts` 的 `startInfoTasks`）：按 `createdAt` 依次启动，不超过 `maxConcurrent`。Dot 不存在、`paused` 或 `error` 时跳过它的任务（`context_full` 照常启动），后面别的 Dot 的照样启动。`logFile` 在开始跑时写成相对数据目录的 `info/<编号>/log.jsonl`（core 不知道数据目录在哪里），开始之前为 null。
+**调度**（`schedule.ts` 的 `startInfoTasks`）：按 `createdAt` 依次启动，不超过 `maxConcurrent`。Dot 不存在、`paused` 或 `error` 时跳过它的任务（`context_full` 照常启动），后面别的 Dot 的照样启动。设了 `runaway.dailyCostUsd`、这个 Dot 今天的花费已经到上限的也跳过（`dailyCostCap`，第二轮审查修复加的，见"收尾和审查修复"一节"第二轮：日花费只有一份"）：任务留在 `queued`，`info.start` 返回的 `status` 是 `queued`。`logFile` 在开始跑时写成相对数据目录的 `info/<编号>/log.jsonl`（core 不知道数据目录在哪里），开始之前为 null。
 
 **结果**
 
@@ -418,7 +418,7 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 2. 重启摘要"信息搜集："一段每行写成"- 「问题前 60 字」（编号，Dot 名，联网/本地）：…"。
 3. 摘要里"通知了 N 个 Dot"把只收到 `info_failed` 的 Dot 也算上，同一个 Dot 只算一次（集成时改的）。任务单结束停下的不投递，不算。
 
-**日花费**：core 导出 `infoCostOf(view, dotId, onDay)`，按 `startedAt` 那天算，`startedAt` 为 null 的不算。DotRuntime 的 `costToday()` 用它加上信息搜集的花费（见 E 块 E1），上限在 Dot 每次模型请求之前检查。Dot 空闲时，信息搜集的用量一变（`info_task.updated`），`noteInfoCost()` 就检查一次，到了上限当场以 `actor=runtime` 提交 `dot.pause(daily_cost)`；暂停之后 `schedule.ts` 不再启动它排着的任务。Dot 正在跑一轮时，等它下一次请求之前检查。
+**日花费**：算法只有一份，在 core 的 `cost.ts`（第二轮审查修复从 `handlers/info.ts` 挪过去，见"收尾和审查修复"一节"第二轮：日花费只有一份"）。`infoCostOf(view, dotId, day)` 算 `startedAt` 落在 `day`（`{ from, to }`，本地 0 点到次日本地 0 点）里的信息搜集花费，`startedAt` 为 null 的不算；`dotCostOnDay` 再加上那天开始的 Dot 轮次。DotRuntime 的 `costToday()` 是在跑这一轮手上的值加上 `dotCostOnDay`（见 E 块 E1），上限在 Dot 每次模型请求之前检查。Dot 空闲时，信息搜集的用量一变（`info_task.updated`），`noteInfoCost()` 就在微任务里检查一次，到了上限以 `actor=runtime` 提交 `dot.pause(daily_cost)`；暂停之后 `schedule.ts` 不再启动它排着的任务。还没暂停、但今天已经到上限的 Dot，`schedule.ts` 也不启动它排着的任务（上面"调度"）。Dot 正在跑一轮时，等它下一次请求之前检查。
 
 ## D 块（net）：信息搜集运行器、搜索和抓取
 
@@ -640,8 +640,8 @@ E1 做了状态板（新文件 `core/src/board.ts`）、`takenBoard` 和 `queued
 **批次和花费**
 
 1. 第 12 节第 26 题：`selectBatch` 把所有 held 的投递（不限 `interim`）随下一批送进去，至少有一条 pending 才拼。M1 里只有 `interim` 会是 held，不影响 M1 的行为；里程碑 2 里 held 的还有名册通知、专业 Dot 恢复正常或被你手动暂停时给总 Dot 的通知（见 A 块）。
-2. `costToday()` 是这一轮的花费，加上今天（本地日期）开始的 `dotTurns.costUsd`，再加上 core 的 `infoCostOf` 算的信息搜集花费：这个 Dot 发起、`startedAt` 的本地日期是今天的 `InfoTask.usage.costUsd`，在跑的取当前值，结束的取最终值，`startedAt` 为 null 的不算。
-3. `manager.ts` 收到 `info_task.updated` 时调发起的 Dot 的 `noteInfoCost()`：Dot 空闲、不在换会话、日花费到了上限，就在微任务里提交 `dot.pause(daily_cost)`，同一段时间只提交一次。Dot 正在跑一轮时不管，下一次请求之前照常检查（集成时加的）。
+2. `costToday()` 是这一轮手上的花费，加上 core 的 `dotCostOnDay` 算的今天的花费：今天（本地 0 点到次日本地 0 点，`localDayRange`）开始的 `dotTurns.costUsd`（跳过在跑这一轮存下的那一版，还没记花费的不算），加上这个 Dot 发起、`startedAt` 落在今天的 `InfoTask.usage.costUsd`，在跑的取当前值，结束的取最终值，`startedAt` 为 null 的不算。第二轮审查修复之前是读出这个 Dot 全部的轮次和信息搜集、按 `localDate` 筛，结果一样（见"收尾和审查修复"一节"第二轮：日花费只有一份"）。
+3. `manager.ts` 收到 `info_task.updated` 时调发起的 Dot 的 `noteInfoCost()`：在微任务里检查，Dot 空闲、不在换会话、日花费到了上限，就提交 `dot.pause(daily_cost)`，同一段时间只提交一次（`costPausing`）。Dot 正在跑一轮时不管，下一次请求之前照常检查；这一轮没再发请求就结束的，抽水结束时（`kick`）补查一次（`infoCostDeferred`）（集成时加的）。同一个 tick 里的多次用量更新只排一次检查（`infoCostQueued`），是第二轮审查修复加的。
 
 ## E 块（E2）：查询工具、分页和缓存失效
 
@@ -694,8 +694,8 @@ E2 做了总 Dot 的查询工具（`dot_list`、`dot_status`、`work_order_list`
 
 1. 本地模式的范围：总 Dot 列 `settings.info.allowedDirs`，没有就写现在用不了 `mode=local`；专业 Dot 写"只有你绑定项目的工作区（用 workspaceIds 指定，不填用项目目录）"。
 2. 总 Dot 不列 Codex 可选模型和权限上限（它不派 Agent）；列 Codex 版本和登录状态、全局名额（上限、占用、剩余）、"在跑的 Agent N 个，排队 M 个"和各账号的状态。
-3. 总 Dot 的 `work_order_list` 不筛状态时只列没结束的单，末尾写"另有 N 张已经结束，用 status 筛选查看。"。`work_order_list` 和 `agent_list` 最多 200 行（`LIST_MAX`），`dot_list` 不截。
-4. `dot_status`：上下文用量是当前会话的 `lastContextTokens` 对比 `dot.model.contextWindow`；最近一轮是 `dotTurns` 按 `startedAt` 取最新的一条；待处理请求是 `status=pending`、属于这个 Dot 或它没归档的 Agent 的，按种类计数；Agent 最多列 50 个。只能查专业 Dot，传总 Dot 或不存在的编号报"X 不是专业 Dot（名册用 dot_list 查看）"。
+3. 总 Dot 的 `work_order_list` 不筛状态时只列没结束的单，末尾写"另有 N 张已经结束，用 status 筛选查看。"。第二轮审查修复起只查没结束的（`WORK_ORDER_OPEN`），N 用 `count` 数，不读出已结束的单。`work_order_list` 和 `agent_list` 最多 200 行（`LIST_MAX`），`dot_list` 不截。
+4. `dot_status`：上下文用量是当前会话的 `lastContextTokens` 对比 `dot.model.contextWindow`；最近一轮是 `dotTurns` 按 `startedAt` 取最新的一条（第二轮审查修复起走 `dot_turns_by_dot` 索引，只读这一行）；待处理请求是 `status=pending`、属于这个 Dot 或它没归档的 Agent 的，按种类计数；Agent 最多列 50 个。只能查专业 Dot，传总 Dot 或不存在的编号报"X 不是专业 Dot（名册用 dot_list 查看）"。
 
 **假宿主**（`server/src/dot/testing/fake-host.ts`）：身份核对是 core 规则的简化版，错误码和文案照 core（`forbidden`、`conflict`、`invalid_state`"先用 work_order_update 接受任务单"等）。和 core 一样，找不到会话报 `forbidden`（M1 的假宿主原来报 `conflict`），在 `rotating` 或不是当前会话报 `conflict`。`work_order.create`、`update`、`cancel` 只改状态：不发投递、不停 Agent，`trigger` 固定为 `other`。集成时又跟上了 core 的几条：
 
@@ -706,6 +706,7 @@ E2 做了总 Dot 的查询工具（`dot_list`、`dot_status`、`work_order_list`
 5. `dot.propose` 只做名字和重名检查，返回 `requestId`，不建请求（不核对待处理建议的条数）。
 6. 拒绝文字照 core 逐字写，不带 D-编号（`requireRole` 的"总 Dot 不能这样做：…"、`work_order.update` 的三处）；`work_order.create` 的 `dedupeKey`、`basedOnWorkOrderId`、`deadline` 写空串或只有空白都当没写（`blankToNull`）。这两条是收尾时跟上的。
 7. `work_order.create` 的截止时间直接用 core 的 `parseDeadline`（`core/src/index.ts` 为此导出它）核对：写错时按 core 的错误码（`bad_request`）和文字拒绝（`coreRule` 把 core 的 `CommandRejected` 换成假宿主的拒绝）。原来用 `new Date(...).toISOString()`，非空但格式不对的值抛 `RangeError`，算内部错误。这条是审查修复时跟上的。
+8. `agent.spawn`、`work_order.open`、`work_order.create` 的标题直接用 core 的 `checkTitle`（`core/src/index.ts` 为此导出它）核对，`coreRule` 包一层：去掉首尾空白，有换行或控制字符的按 core 的文字拒绝；`work_order.create` 去掉首尾空白后为空的拒绝"任务单的标题不能为空"，都在去重之前。这条是第二轮审查修复合并时跟上的。名字放进文字时仍用假宿主自己的 `clip`，不折成一行。
 
 ### 3. 测试
 
@@ -769,6 +770,7 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
    - 信息搜集：`info`。
 2. 巡检的默认间隔和某个没设自己间隔的专业 Dot 的缓存有效期不合时（`patrolDefaultConflicts`），网页把它算作错误、不让保存，因为服务端会拒绝这次 `settings.update`。核对的范围和服务端一样（集成时改的）：巡检页只在默认间隔改了时核对（`PatrolSettings` 传入服务端现在的值 `savedIntervalMin`）；Dot 表单新建专业 Dot 时都核对，修改时只在改了模型或巡检间隔时核对（`dotFormProblems`）；总 Dot 都不核对。
 3. 设置表单在缓存里已有设置时直接用它起步。密钥输入框和试搜输入框按回车只执行各自的操作，不会提交整个设置表单。
+4. 两个花费上限（"每个 Dot 的日花费上限（美元）"`runaway.dailyCostUsd`，信息搜集的"花费（美元）"`info.maxCostUsd`）的下限和步长是 0.01（`settingsForm.ts` 的 `COST_MIN_USD`），填 0 时表单在保存前就提示；不设请留空。服务端要求大于 0。原来下限是 0，填 0 要等服务端拒绝（第二轮审查修复改的）。
 
 **信息搜集设置**
 
@@ -995,10 +997,10 @@ m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结�
 
 ### Dot 名字的校验
 
-1. core 的 `checkDotName`（`core/src/handlers/dot.ts`）：先去掉首尾空白；空的拒绝"Dot 的名字不能为空"；有 C0、DEL、C1 控制字符或 U+2028、U+2029 的拒绝"Dot 的名字不能有换行或控制字符"；超过 100 字（`DOT_NAME_MAX_CHARS`，按 UTF-16 码元算）拒绝"Dot 的名字不能超过 100 字（现在 N 字）"。都是 `bad_request`。存去掉首尾空白之后的名字。
+1. core 的 `checkDotName`（`core/src/handlers/dot.ts`）：先去掉首尾空白；空的拒绝"Dot 的名字不能为空"；有 C0、DEL、C1 控制字符或 U+2028、U+2029 的拒绝"Dot 的名字不能有换行或控制字符"（`hasControlChar`，第二轮审查修复挪到 `handlers/helpers.ts`，和 Dot 写的标题的 `checkTitle` 共用）；超过 100 字（`DOT_NAME_MAX_CHARS`，按 UTF-16 码元算）拒绝"Dot 的名字不能超过 100 字（现在 N 字）"。都是 `bad_request`。存去掉首尾空白之后的名字。
 2. 用在 `dot.create`、`dot.update`、`dot.propose`。`dot.update` 只在给了名字、而且和原来的不同时核对，所以里程碑 1 留下的名字不会挡住别的修改。`dot.propose` 在这之前先拒绝空名字"请写建议的名字"。
 3. 原因：名字原样拼进每个 Dot 的系统提示词（角色行、名册），带换行就能冒充平台写的角色行；太长会撑大每个 Dot 的提示词。
-4. 里程碑 1 留下的旧名字由 `server/src/dot/prompt.ts` 的 `nameText` 兜住：角色行、名册、项目列表里的名字，同一范围的字符连着的压成一个空格。项目名没处理。
+4. 里程碑 1 留下的旧名字由 `server/src/dot/prompt.ts` 的 `nameText` 兜住：角色行、名册、项目列表里的名字，同一范围的字符连着的压成一个空格。系统提示词里的项目名没处理。core 拼进平台条目的 Dot 名字和项目名，第二轮审查修复起用 `oneLine` 折成一行（"收尾和审查修复"一节"第二轮：Dot 写的标题不许换行"）。
 5. 网页照同样的规则当场核对（`lib/dotName.ts` 的 `dotNameProblem`），措辞相同，只有空名字仍写"请填写名字"；名字输入框 `maxLength=100`；修改时名字没改不核对。总 Dot 的建议还待处理、名字不合规则时，收件箱卡片上先说明。
 6. 假宿主（`dot/testing/fake-host.ts`）有一份同样的核对，名字放进文字时照 core 截到 60 字。
 
@@ -1031,7 +1033,7 @@ m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结�
 
 **server**
 
-1. 日花费：DotRuntime 的 `costToday()` 用 core 的 `infoCostOf` 加上信息搜集的花费。信息搜集的用量变了（`info_task.updated`），`manager.ts` 调 `noteInfoCost()`：Dot 空闲、没在换会话、今天的花费到了上限时，以 `actor=runtime` 提交一次 `dot.pause(daily_cost)`。
+1. 日花费：DotRuntime 的 `costToday()` 加上信息搜集的花费（第二轮审查修复起整个用 core 的 `dotCostOnDay`，见"收尾和审查修复"一节"第二轮：日花费只有一份"）。信息搜集的用量变了（`info_task.updated`），`manager.ts` 调 `noteInfoCost()`：Dot 空闲、没在换会话、今天的花费到了上限时，以 `actor=runtime` 提交一次 `dot.pause(daily_cost)`。
 2. `info_search` 的 web 模式问题提交 `info.start` 之前，先换掉已知的密钥值，再用 `scanSecrets` 换掉疑似密钥（`dot/tools.ts` 的 `cleanWebQuestion`）。`info/scan.ts` 转出 `local/scan.ts` 的实现。
 3. web 模式抓到的网页，标题和正文先脱敏再按内容扫描（`cleanText`），再进模型和 `pages/<n>.md`。
 4. 本地读取的 `scope.paths`：不带 `/` 的 glob 只按文件名（最后一段）匹配，`*.md` 选中 `a/b/readme.md`，不选中 `x.md/secret.txt`。`dot/glob.ts` 改成不回溯的 `GlobMatcher`（按状态集合逐个字符推进）。
@@ -1071,7 +1073,7 @@ m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结�
 
 ## 收尾和审查修复
 
-集成之后又做了两批：一批收尾小项（集成时记下的七处遗留），一批第一轮审查的修复（信息搜集的主线程上限、杂项）。前面各块和"集成"一节里被改掉的写法已经就地改正，这里写新加的东西和原因。
+集成之后又做了三批：一批收尾小项（集成时记下的七处遗留），一批第一轮审查的修复（信息搜集的主线程上限、杂项），一批第二轮审查的修复（长期运行的查询、日花费、Dot 写的标题、设置的拒绝说明，见标"第二轮"的几节）。前面各块和"集成"一节里被改掉的写法已经就地改正，这里写新加的东西和原因。
 
 ### 回复链层数和待处理建议数进设置
 
@@ -1154,6 +1156,137 @@ server 内部（不在 contracts 里）：
 5. `info/result.ts` 加 `infoResultStoreMax(resultMaxChars)`，`INFO_RESULT_STORE_MAX_CHARS` 也搬到这里，`runner.ts` 转出。
 6. `runtime/env.ts` 加 `hostHomeDir`；`app.ts` 导出 `purgeLeakEverywhere`。
 
+### 第二轮：长期运行的查询
+
+读模型不裁剪（D-129），已结束的任务单、已归档的 Agent、以前的 Dot 轮次和信息搜集会一直累积。第二轮审查找出几处热路径（每次模型请求前、每个事件、每次拼状态板）上的查询先读出某个 Dot 或某种对象的全部历史，再在 JS 里筛，跑几个月就越来越慢（D-03）。现在热路径上的查询只和"在办的"或"今天的"有关，返回的文字不变。
+
+**迁移 004**（`server/src/db/migrations/004_history_indexes.sql`），只改表结构：
+
+1. 新列：`dot_turns.dot_id`、`work_orders.created_at`、`work_orders.based_on_work_order_id`。`store/tables.ts` 加了这三列的映射（`dotId`、`createdAt`、`basedOnWorkOrderId`），Projector 写行时填上。
+2. 新索引：
+   - `dot_turns_by_dot(dot_id, started_at, dot_turn_id)`：日花费只看今天开始的轮次，`dot_status` 的最近一轮。原来 `dot_turns` 没有 `dot_id` 列，按 Dot 查只能整表 `json_extract`。
+   - `info_tasks_by_dot_started(dot_id, started_at)`：日花费只看今天开始的信息搜集。
+   - `work_orders_by_issuer_created(issuer_dot_id, created_at, work_order_id) WHERE issuer_dot_id IS NOT NULL`：每小时下单数按建单时间倒序取前 N 张。
+   - `work_orders_by_status(status)`：总 Dot 的 `work_order_list` 不带办理方时按状态查。
+   - `work_orders_by_based_on(based_on_work_order_id) WHERE based_on_work_order_id IS NOT NULL`：原单变了，找引用它的单（`manager.ts` 的 `citingDots`）。
+   - `agents_by_status(status)`：`capabilities` 数占名额的，`agent_list` 默认不列归档的。
+3. 重建的索引：`work_orders_by_dedupe` 改成 `(issuer_dot_id, dedupe_key, created_at, work_order_id) WHERE dedupe_key IS NOT NULL`；`agents_by_work_order` 改成 `(work_order_id, status)`。
+4. 迁移不回填新列：`PROJECTION_SCHEMA_VERSION` 从 2 升到 3（`store/projector.ts`），升级后第一次启动 `ensureProjections` 按事件重建读模型，新列从实体填上。做法和 003 一样（D-200）。`schema_migrations` 记到 4。
+
+**读模型接口**
+
+1. `Where` 的字段值可以是范围 `{ gte?, lt? }`（`core/src/state.ts` 的 `Range`、`isRange`）：`gte ≤ 值 < lt`，两头都可以不给，值为 null 的不算（和 SQL 的比较一样）。SQLite 里翻成 `>= ?`、`< ?`（`store/where.ts`），两头都没给时翻成 `IS NOT NULL`。时间都是 `toISOString()` 写的 UTC 字符串，按字符串比较就是按时间比较。
+2. `StateView.count(c, where)`：和 `find(c, where).length` 一样。`MemoryState` 数行；`Draft` 先取读模型的个数，再按这条命令写过的行增减（读模型里那一版符合的减一，草稿里这一版符合的加一）；`SqliteStore` 用 `SELECT COUNT(*)`（`store/where.ts` 的 `countSql`）；假宿主的 `FakeStore` 也有。
+3. contracts 的 `enums.ts` 加 `WORK_ORDER_OPEN`（`WORK_ORDER_TERMINAL` 的补集）、`INFO_TASK_ACTIVE`（`awaiting_approval`、`queued`、`running`）、`AGENT_NOT_ARCHIVED`。热路径的查询把它们当状态条件下推，走 `(…, status)` 索引，不先读出全部再在 JS 里筛。
+
+**改了的查询**
+
+1. 状态板（`core/src/board.ts` 的 `collect`）：信息搜集按 `INFO_TASK_ACTIVE`、任务单按 `WORK_ORDER_OPEN`、Agent 按 `AGENT_NOT_ARCHIVED` 查；不带 `orderBy`，取出后按 `(createdAt, 编号)` 排（`byCreated`，和 `orderBy: "createdAt"` 同一个次序）。结果集只有在办的那几个；Agent 的 `createdAt` 没有单独的列，按它排要逐行 `json_extract`，任务单的原因见下面"查询规划器的陷阱"第 4 条。刚结束、要在状态更新里说一次"已结束"的，`snapshotOf` 按基线逐个 `get`，不受影响。
+2. 查询工具（`server/src/dot/read-tools.ts`）：
+   - `capabilities`：只读出占名额状态（`AGENT_HOLDS_SLOT`）的 Agent，`stopping` 的还要看有没有超时；在跑、排队的 Agent 数，在跑、等着、自己发起的信息搜集数，都用 `count`。
+   - `agent_list`：没给 `status` 时按 `AGENT_NOT_ARCHIVED` 查，给了就按那个状态查。
+   - 专业 Dot 的 `work_order_read` 不带编号时，按 `WORK_ORDER_OPEN` 查。
+   - `work_order_list`：不筛状态时按 `WORK_ORDER_OPEN` 查，不带 `orderBy`，取出后按 `byCreated` 排；末尾"另有 N 张已经结束"的 N 用 `count(…, { status: WORK_ORDER_TERMINAL })`。
+   - `dot_list`、`dot_status`：在办的单按 `WORK_ORDER_OPEN`、Agent 按 `AGENT_NOT_ARCHIVED` 查，在跑的 Agent 数用 `count`。`dot_status` 的最近一轮照旧 `find("dotTurns", { dotId }, { orderBy: "startedAt", desc: true, limit: 1 })`，走 `dot_turns_by_dot`，只读一行。没改成先按当前会话查：旧会话里有同样或更晚 `startedAt` 的轮次时，文字可能和原来不同。
+3. 原单变了找引用它的单（`manager.ts` 的 `citingDots`，每个 `work_order.updated` 都要查）：`find("workOrders", { basedOnWorkOrderId: frontier })`（一层一层往下，同一层的编号一起用 IN 查）没变，现在走 `work_orders_by_based_on`。原来 `based_on_work_order_id` 不是列，是整表 `json_extract`。
+4. 每小时下单数（`work_order.create`）：`find("workOrders", { issuerDotId }, { orderBy: "createdAt", desc: true, limit: N })` 没变，现在整个次序由 `work_orders_by_issuer_created` 给出，不排序这个总 Dot 全部的单。
+5. 日花费：见下一节。
+
+**查询规划器的陷阱**：库里没跑过 `ANALYZE`，SQLite 按默认的代价估计选索引，会优先选能直接给出 `ORDER BY` 次序的索引，为了省掉排序读出全部历史。所以：
+
+1. 按状态的索引只放 `status` 一列（`work_orders_by_status`、`agents_by_status`）。带上 `created_at` 的话，按办理方和单个状态查、按建单时间排的查询会被改走它，读出所有 Dot 这个状态的单。
+2. 去重索引带上 `created_at` 和主键。去重查询（同一个总 Dot、同一个 `dedupeKey`）按 `createdAt` 排，不带的话规划器会为了省掉排序改走 `work_orders_by_issuer_created`，把这个总 Dot 全部的单读一遍。
+3. `agents_by_work_order` 带上 `status`。`agent_list` 同时带 `workOrderId` 和 `status`（比如 `archived`）时走它，不会改走 `agents_by_status`、读出这个状态的全部 Agent。只按任务单查的照样能用（前缀）。
+4. 按 `issuerDotId` 加状态查、再按 `createdAt` 排的查询，会被排到 `work_orders_by_issuer_created` 上，读出这个总 Dot 下过的全部单。所以状态板和 `work_order_list` 这类查询不带 `orderBy`，取出后在 JS 里按 `(createdAt, 编号)` 排，次序一样。
+5. 以后加索引、改热路径上的查询，都要用 `EXPLAIN QUERY PLAN` 核对。`server/src/store/query-plans.test.ts` 用 `where.ts` 拼出和 `SqliteStore` 一模一样的 SQL，在跑完全部迁移的表上核对计划是 `SEARCH t USING (COVERING )?INDEX …`，没有 `SCAN t`。
+6. `dotCostOnDay` 的两个查询不带 `orderBy`，SQLite 默认按主键排结果，所以计划里有 `USE TEMP B-TREE FOR ORDER BY`。要排的只是那一天查到的几行，不随历史增长，所以不另加带主键的索引。`store/day-cost.test.ts` 核对这两个查询是 `SEARCH … (dot_id=? AND started_at>? AND started_at<?)`，不整表扫描。
+
+**测试**：`store/query-plans.test.ts`；`store/sqlite-store.test.ts` 加了范围条件和 `count` 在 `SqliteStore`、内存读模型、草稿三者一致，004 的索引列从实体填好；`db/migration-004.test.ts`（跑完 003、投影版本 2 的库跑 004，新列先是 NULL；启动时重建，投影版本 2 → 3；升级上来的库和新装的库表结构一样）；`dot/board-history.test.ts`、`dot/read-tools-history.test.ts`（几百、几千条历史和没有历史，文字逐字一样，读出的行数一样）。`migration-003.test.ts` 和 testkit 的 `s61-upgrade-from-m1` 期望的迁移列表加上了 004。
+
+### 第二轮：日花费只有一份
+
+原来日花费算两遍。DotRuntime 的 `costToday()` 读出这个 Dot 全部的轮次和信息搜集，再按 `localDate` 筛。core 的 `infoCostOf` 在 `handlers/info.ts`，参数是判断哪一天的函数。每次模型请求前、每次信息搜集用量更新都要算，跑几个月就越来越慢。现在只有一份，在 `core/src/cost.ts`，只读那一天开始的行。
+
+1. 导出（`core/src/index.ts`）：
+   - `localDate(ms)`：本地日期 `YYYY-MM-DD`。
+   - `DayRange { from, to }`、`localDayRange(ms)`：`ms` 所在的本地这一天，换成 UTC 的 ISO 时间范围 `[from, to)`。
+   - `infoCostOf(view, dotId, day)`：`find("infoTasks", { dotId, startedAt: { gte: day.from, lt: day.to } })`，加起 `usage.costUsd`。从 `handlers/info.ts` 挪过来，第 3 个参数从判断哪一天的函数改成 `DayRange`。
+   - `dotCostOnDay(view, dotId, day, { skipTurnId })`：`find("dotTurns", { dotId, startedAt: { gte, lt } })` 的 `costUsd`（跳过 `skipTurnId` 那一轮，`costUsd` 为 null 的不算），加上 `infoCostOf`。
+   - server 的 `dot/batch.ts` 从 core 再导出 `localDate`、`localDayRange`（`localDate` 原来写在 `batch.ts` 里），`localTimeWithOffset` 用它；`dot/index.ts` 照旧导出 `localDate`。
+2. "今天"是平台进程本地时区的 0 点到次日 0 点，换成 UTC 的范围 `[from, to)`：
+   - 夏令时那天不一定是 24 小时；0 点不存在的那天（比如哈瓦那切夏令时那天）从那天最早的时刻算起。
+   - 时间戳都是 `Clock.now()` 写的 `toISOString()` 形式（UTC、毫秒、定长），按字符串比较和按时间比较一样，所以 `from ≤ startedAt < to` 和"`startedAt` 的本地日期是今天"是同一个条件，查询能走 `(…, started_at)` 索引。
+   - core 里用命令的时间（`d.now`）换算，不读时钟。
+3. DotRuntime 的 `costToday()` = 在跑这一轮手上的值（`this.turn.cost`）+ `dotCostOnDay(store, dotId, localDayRange(clock.nowMs()), { skipTurnId: 在跑这一轮的编号 })`。手上的值比存下的新，所以跳过存下的那一版。
+4. `noteInfoCost()`：检查和提交 `dot.pause` 都放到微任务里。同一个 tick 里来的多次用量更新（命令总线一次处理一串命令；每次模型请求一次 `info.usage`，几个任务并发）只排一次检查（`infoCostQueued`），查的是那时最新的用量。检查出错只记日志，下一次用量更新或请求前再查。原来是收到就同步算一遍，只有提交放在微任务里。
+5. schedule 也挡（`core/src/schedule.ts` 的 `dailyCostCap`）：设了 `runaway.dailyCostUsd`、这个 Dot 今天（`localDayRange(Date.parse(d.now))`）的 `dotCostOnDay` 已经到上限的，`startInfoTasks` 不启动它排着的信息搜集，任务留在 `queued`，`info.start` 返回的 `status` 是 `queued`。没设上限的不算；同一遍里每个 Dot 只算一次（这一遍启动的任务还没有用量）。原来只靠 `dot.pause(daily_cost)` 挡：崩溃重启前没来得及暂停的，Dot 正在跑一轮（这时不当场暂停）的，排着的任务会先跑起来。
+6. 局限：
+   - schedule 看不到在跑那一轮还没记下的花费（轮次结束才写 `costUsd`），这部分仍由 DotRuntime 每次模型请求前查。
+   - 没有专门的定时器：跨了天之后，要等下一条命令（随便哪条）进来触发 schedule，排着的任务才启动。你恢复被 `daily_cost` 暂停的 Dot（`dot.resume`）、调高上限（`settings.update`），这两条命令本身就会触发 schedule，那时没到上限的当场启动；恢复时今天的花费仍到上限的，任务继续留在 `queued`，等调高上限或第二天。
+   - `costToday()` 的 `skipTurnId` 是防御性的：在跑这一轮存下的 `costUsd` 从开始到结束记录之前都是 null，`endTurn` 又在提交结束记录之前清掉 `this.turn`，所以去掉它结果也一样，DotRuntime 没有测试能发现。`dotCostOnDay` 自己的 `skipTurnId` 在 `day-cost.test.ts` 里测了。
+7. 测试：
+   - `server/src/store/day-cost.test.ts`：`localDayRange` 在几个时区（含 0 点不存在的哈瓦那、有 25 小时那天的圣地亚哥）和按 `localDate` 比较是同一个条件；随机的多天历史，`MemoryState`、`SqliteStore`、带写入的 `Draft` 和"读出全部再按本地日期筛"的结果一样；`skipTurnId`；40 天和 400 天的历史读的行数一样；两个查询走 004 的索引。
+   - `server/src/dot/daily-cost.test.ts`：昨天的不算、今天开始的（在跑的也算）算；以前的几百条一条都不读出来；同一个 tick 里的多次用量更新合并成一次检查。
+   - `core/test/m2-info-daily-cap.test.ts`：到了上限排着的不启动、别的 Dot 照常、调高上限后启动；口径和 `costToday` 一样；按命令的时间算今天；恢复之后今天仍到上限的仍留在 `queued`。
+
+### 第二轮：Dot 写的标题不许换行
+
+审查 inj-1：Dot 写的标题原样拼进平台写的条目。比如交接说明（`agent_handover`，source=user）里写"任务单：「标题」"，标题带换行就能在你的条目里另起一段"用户的说明：…"，冒充你写的话（3.5"来源标注"，第 12 节第 32 题）。现在新的标题挡在入口，以前存下的在拼的时候折成一行。
+
+1. 入口（`handlers/helpers.ts` 的 `checkTitle(raw, "任务单" | "Agent")`）：
+   - 用在 `agent.spawn`、`work_order.open`、`work_order.create`。写法照 `checkDotName`：先去掉首尾空白再核对，存去掉首尾空白的标题。
+   - 有换行或别的控制字符（C0、DEL、C1、U+2028、U+2029，`hasControlChar`，从 `handlers/dot.ts` 挪到 `helpers.ts`，和 `checkDotName` 共用）的拒绝，`bad_request`："任务单的标题不能有换行或控制字符"、"Agent 的标题不能有换行或控制字符"。
+   - `work_order.create` 去掉首尾空白后为空的另外拒绝"任务单的标题不能为空"。
+   - 都在去重之前核对：同样的标题不会因为命中了去重就通过、没命中就被拒绝。`agent.spawn`、`work_order.open` 在认调用方、核对身份之后；`work_order.create` 在认总 Dot（`chiefOf`）之后。`agent.spawn` 的批准请求标题、`data.title` 和存下的 Agent 都用去掉首尾空白的标题。
+   - 你建的 Agent（`agent.create`）不核对。
+2. 出口（`helpers.ts` 的 `oneLine(text, max)`）：控制字符换成空格，连着的空白压成一个，去掉首尾空白；超过 `max` 字截断，加"…"，省略号也在这一行里。平台拼进 platform、user 条目的 Agent 标题、任务单和计划步骤的标题、项目名、Dot 名字，一律用它：
+   - 交接说明（`handoverText`）：Agent 标题、项目名、任务单标题，截到 200 字。
+   - 你对 Agent 的操作（`user_agent_action`：发消息、中断、停止、归档）、批准或不批派出 Agent 的回复、处理 Agent 的审批和提问后给 Dot 的回复、不建 Dot 的建议给总 Dot 的回复（`request.ts`）：Agent 标题截到 120 字，审批标题截到 200 字，Dot 名字截到 60 字。
+   - 平台通知：取消任务单（给专业 Dot 的、给总 Dot 的）、任务单结束时说明停下的信息搜集（`noticeOthersInfos`）、计划依赖满足（`plan.ts`）、专业 Dot 状态变化告诉总 Dot（`workorder-health.ts`）、工作区初始化失败（`workspace.ts`）、看门狗提醒（没动静、提问没人回答、收尾卡住、过了截止时间、没接受）、重启摘要、名册通知、照建议创建。标题截到 120 字，Dot 名字一般截到 60 字（看门狗截止时间那条是 120 字）。
+   - 给你的通知里只有几条跟着折：`agent_update` 的标题（`noteAgentUpdate`，Agent 标题截到 120 字），`work_order_overdue`、`work_order_unaccepted` 里的任务单标题（和看门狗提醒共用同一个折好的标题）。别的通知见下面第 4 条。
+   - 里程碑 1 的几处原来不截（发消息、中断、停止、看门狗、重启摘要里直接放 `a.title`），现在也折成一行、截到 120 字。`watchdog.ts` 原来自己的 `clip1` 删掉了。
+3. 截断的写法变了：上面这些地方原来用 `clip`，超了换行写"…（已截断，共 N 字）"；现在是行内的"…"。正文、理由、问题这些本来就是多段的照旧用 `clip`。
+4. 没折的：
+   - 提问和审批的正文（`Request.body`）：回答 Dot 提问后的回复里引用提问原文用 `clip`；看门狗"提问还没人回答"的平台提醒带正文前 1000 字。本来就是多段的。
+   - 检查命令的名字：是你配的，不是 Dot 写的。
+   - source=dot 的条目（任务单、更新、结果，标题用 `orderLabel`）和 `work_order_closed`、`dot_wake_limited` 通知里的标题、名字（`orderLabel`、`notifyClosed`、`dotmail-deliver.ts`）：照旧 `clip`。source=dot 本来就不是你写的话；新标题已经挡在入口，只有以前存下的才可能带换行。
+   - 别的给你的通知（网页上看，不投给 Dot）照旧放原样的标题和名字：`stop_timed_out`、`approval_waiting`、`question_waiting`、`agent_limited_no_reset`、`checkpoint_failed` 里的 Agent 标题和请求标题，`dot_auto_paused`、`dot_error`、`context_full`、`usage_warning`、`work_order_stalled` 等里的 Dot 名字。
+   - 拒绝说明和工具结果里附的话（比如"「名字」（编号）还在旧会话"、"它恢复后才会看到"、`dedupeKey` 用在别人的单上）：Dot 名字照旧 `clip` 截到 60 字，有的不截。
+   - 状态板（`board.ts`）和巡检的提醒（`patrol.ts` 的 `short`）有自己的写法，原来就把空白（含换行）折成一个空格、截断加"…"；别的控制字符不换。
+   - 系统提示词里的名字由 server 的 `nameText` 兜（"Dot 名字的校验"第 4 条）。
+5. 假宿主照同一份：`core/src/index.ts` 导出 `checkTitle`，`fake-host.ts` 用 `coreRule` 包一层（E2 一节"假宿主"第 8 条）。
+6. 测试：`core/test/m2-title-one-line.test.ts`（`oneLine`、`checkTitle`；三条命令拒绝多行标题，命中去重的也拒绝；交接说明里复现 inj-1；各处 source=user、platform 条目里的多行标题和名字都折成一行，包括旧数据）；`fake-host-e2.test.ts`。
+
+### 第二轮：设置不合法时说明哪一项，网页下限 0.01
+
+审查 journey-1：`settings.update` 不合法时原来只回"设置不合法"，网页上看不出该改哪一项，直接调 API 的人也一样。
+
+1. 拒绝的 `message` 改成"设置不合法：<路径> <原因>"（`handlers/project.ts` 的 `settingsProblemText(issues)`），取 zod 的第一个问题，仍是 `bad_request`。全部问题照旧放在拒绝的 `details` 里，设置不变。
+2. 原因（`issueReason`）按问题的种类写：数字太小、太大（"必须大于 0"、"不能小于 5"、"不能大于 1"，按上限是否包含选说法），字符串和列表的长度（"至少 N 个字"、"最多 N 项"），类型不对（"必须是整数"、"必须是数字"、"必须是 true 或 false"），取值不在范围里（"只能是 auto、mxc、elevated"），不是倍数（"必须是 N 的倍数"），多了字段（"有不认识的字段：…"）；别的用 zod 自己的说明。路径为空时不写路径；没有问题列表时退回"设置不合法"。
+3. 例子："设置不合法：info.maxCostUsd 必须大于 0"、"设置不合法：patrol.intervalMin 不能小于 5"、"设置不合法：dots.mailPerPairPerHour 必须是整数"、"设置不合法：codex.windowsSandbox 只能是 auto、mxc、elevated"。
+4. 网页（`pages/settings/settingsForm.ts`）：两个花费上限的下限和步长都改成 0.01（`COST_MIN_USD`），见 F 块"设置"第 4 条。
+5. 测试：`core/test/m2-settings-message.test.ts`、`web` 的 `pages/settings/settingsForm.test.ts`（每个数字字段表单允许的最小值设置结构也收；花费上限填 0 在保存前就提示）。testkit 的 `s50-model-patrol` 期望的拒绝说明跟着改成"设置不合法：patrol.intervalMin 不能小于 5"。
+
+### 第二轮：contracts 和导出的增量改动
+
+contracts 只加了常量：
+
+1. `enums.ts`：`WORK_ORDER_OPEN`、`INFO_TASK_ACTIVE`、`AGENT_NOT_ARCHIVED`。
+
+core：
+
+1. `state.ts`：`Where` 的字段值可以是 `Range { gte?, lt? }`，新导出 `Range`、`isRange`；`StateView` 加 `count(c, where)`，`MemoryState`、`Draft` 实现了。别处实现 `StateView` 的也要加 `count`。
+2. 新文件 `cost.ts`，`index.ts` 导出 `localDate`、`localDayRange`、`DayRange`、`infoCostOf`、`dotCostOnDay`。`infoCostOf` 原来从 `handlers/info.ts` 导出，参数从 `(view, dotId, onDay)`（判断哪一天的函数）改成 `(view, dotId, { from, to })`。
+3. `index.ts` 新导出 `checkTitle`（给假宿主用）。
+4. 内部：`handlers/helpers.ts` 加 `oneLine`、`checkTitle`，`hasControlChar` 从 `handlers/dot.ts` 挪过来；`watchdog.ts` 的 `clip1` 删掉；`handlers/project.ts` 导出 `settingsProblemText`；`board.ts` 的查询不再带 `orderBy`，取出后用 `sortAndLimit` 排。
+
+server 内部（不在 contracts 里）：
+
+1. 迁移 `004_history_indexes.sql`；`store/tables.ts` 加 `dot_turns.dot_id`、`work_orders.created_at`、`work_orders.based_on_work_order_id`；`store/projector.ts` 的 `PROJECTION_SCHEMA_VERSION` 升到 3。
+2. `store/where.ts`：范围条件翻成 `>= ?`、`< ?`，两头都没给的翻成 `IS NOT NULL`；新导出 `countSql`，`store/index.ts` 也导出。`SqliteStore.count`。
+3. `dot/batch.ts`：`localDate` 改成从 core 再导出，加再导出 `localDayRange`。
+4. 假宿主的 `FakeStore.count`；`agent.spawn`、`work_order.open`、`work_order.create` 用 core 的 `checkTitle`。
+
 ## 还没做的（里程碑 2 之后再说）
 
 1. 待决策问题的提问方：`WorkOrder.decisionsNeeded` 是字符串数组，不记是谁写的。读的人一律当作对方写的（E2"来源标注"第 2 条），要分清得在 contracts 上加字段。
@@ -1169,3 +1302,17 @@ server 内部（不在 contracts 里）：
 11. turndown 遇到 `<pre>` 里很长的空白是平方时间。它在 worker 里跑，受 HTML 转换的时限挡住（`runner.ts` 的 `HTML_TIMEOUT_MS`，10 秒），超时交回"页面太复杂，转换超时。"，不卡主线程。影响：这一页抓不到，还占一个 worker 名额最多 10 秒。可以做的：转换之前把 `<pre>` 里连续的长空白压短。
 12. `GET /info-tasks/:id/pages` 一次读所有元数据：每个存下的网页读一个 `<n>.json`，`Promise.all` 一起读，没有并发上限；`settings.info.maxPages` 也没有上限，页数很多时会同时打开很多文件。读不出来的按空的 `url`、`title` 算（`readInfoFileOrNull` 吞掉错误），不会出错，只是变慢或者网址、标题变空。可以做的：限并发（比如一次读 16 个），给 `maxPages` 定上限，或者给这个接口分页。
 13. `info/mcp/hardening.test.ts` 的"经过工具调用：截到上限、标已截断，不算出错"在审查修复之前的代码上也能通过（原来最后也截到 6 万字、标截断），测不出结构化结果在主线程上的上限。真正测这条的是同一文件里 `renderMcpContent` 的单元测试（"10 KB 的 [[[…]]] 不再写成 5000 万字……"）。可以做的：让这条端到端测试用嵌套很深或者缩进会撑大的 `structuredContent`，原来的写法会栈溢出或者写出几千万字。
+14. 还要读历史的查询（都不在热路径上，第二轮没改）：
+   - 专业 Dot 的 `work_order_read` 看原单时，`isCitedOrigin`（`dot/read-tools.ts`）读出这个 Dot 全部的任务单，再沿引用链往上找。可以做的：用 `work_orders_by_based_on` 从目标单往下反查（最多 3 层）。
+   - `workorder-health.ts` 的 `openChiefOrders` 读出这个专业 Dot 全部 `origin=dot` 的单，再筛没结束的；只在它的状态在正常和异常之间变化时查。
+   - 重启对账（`reconcile.ts`）的 `find("dotTurns", { dotId, endedAt: null })` 走 `dot_turns_by_dot`，读出这个 Dot 全部的轮次；只在重启时查。
+   - `GET /dots/:id/sessions`（`http/reads.ts`）按 `dotId` 列会话，`dot_sessions` 没有 `dot_id` 的索引，整表扫描。会话数量小。
+   - `work_order_list`、`agent_list` 明确筛已结束的状态或 `archived` 时，照旧读出全部这些再截到 200 行，这是请求本身要的。
+   - `startInfoTasks` 数在跑的信息搜集仍是 `find(…).length`，没改成 `count`；在跑的只有几个。
+15. 日花费上限挡排着的信息搜集（"第二轮：日花费只有一份"第 5、6 条）：没有专门的定时器，跨天之后要等下一条命令触发 schedule（恢复、调高上限本身是命令，当场就会再看一遍）；schedule 看不到在跑那一轮还没记下的花费。
+16. 还没折成一行的别人写的文字（"第二轮：Dot 写的标题不许换行"第 4 条）：
+   - 提问和审批的正文 `Request.body`：回答 Dot 提问后的回复（source=user）引用提问原文，看门狗"提问还没人回答"的平台提醒带正文前 1000 字，都是多段的。要处理得照"来源标注"另起一项。
+   - source=dot 条目里的 `orderLabel`，`work_order_closed`、`dot_wake_limited` 通知里的标题和名字，照旧用 `clip`，超长时还是换行加"…（已截断，共 N 字）"。
+   - 别的给你的通知（`stop_timed_out`、`approval_waiting`、`question_waiting`、`dot_auto_paused` 等）里的 Agent 标题、请求标题、Dot 名字照旧原样，不投给 Dot。
+   - 检查命令的名字不折（你配的）。
+17. DotRuntime 的 `costToday()` 去掉 `skipTurnId` 没有测试能发现：在跑这一轮存下的 `costUsd` 一直是 null，结果一样（"第二轮：日花费只有一份"第 6 条）。

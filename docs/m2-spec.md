@@ -235,7 +235,7 @@ awaiting_approval ──你批准──▶ queued ──schedule 启动──▶
 ```
 
 - `awaiting_approval`：只在开了 `settings.info.webRequiresApproval`、而且是 web 模式时有（4.2）。
-- `queued → running`：`core/src/schedule.ts` 按 `createdAt` 先来先启动，在跑的不超过 `settings.info.maxConcurrent`（默认 3，和 Codex 的名额分开，D-61），同时产生动作 `info.run`。发起它的 Dot 处在 `paused` 或 `error` 时不启动，等它恢复（3.7）。
+- `queued → running`：`core/src/schedule.ts` 按 `createdAt` 先来先启动，在跑的不超过 `settings.info.maxConcurrent`（默认 3，和 Codex 的名额分开，D-61），同时产生动作 `info.run`。发起它的 Dot 处在 `paused` 或 `error` 时不启动，等它恢复（3.7）。设了日花费上限、这个 Dot 今天的花费已经到上限的也不启动，留在 `queued`（3.7，实现时补充）。
 - `running → completed`：`info.run` 成功，带结果。到了上限但已经交回结果的，也算 `completed`。
 - `running → failed`：超时、到了上限还没交结果、模型出错且重试用尽（4.6）。
 - `stopped`：你在网页上停（`info.stop`），或者它挂的任务单结束了（上一节）。Dot 没有停止它的工具：任务最长 10 分钟，又有 4.6 的上限，多一个工具不值得。
@@ -272,7 +272,7 @@ Dot 派的：dotId = 这个 Dot
 | --- | --- | --- | --- |
 | `capabilities` | 无 | 项目列表（编号、名字、被哪些专业 Dot 绑定；没人绑定的也列，只读，design 5.6）；专业 Dot 名册（编号、名字、状态、绑定的项目"名字（编号）"、会话是不是旧版，3.6）；Codex 的全局名额和在跑的 Agent 数（design 6.2）；信息搜集：是否配置了模型、在跑几个、上限、启用的搜索来源、勾选的 MCP 工具、本地模式能读的目录（`settings.info.allowedDirs`） | — |
 | `agent_list` | `dotId?`、`workOrderId?`、`status?` | 所有 Agent 的状态摘要，只读；你直接建的，归属写"你" | —（只能看，不能操作，D-104） |
-| `work_order_create` | `toDotId`、`title`、`description`、`acceptanceCriteria`、`decisionsNeeded?`、`refs?`、`deadline?`（带时区）、`dedupeKey?`、`basedOnWorkOrderId?` | `{ workOrderId, status: "submitted", deduplicated? }`；收件方暂停、出错、上下文满时附一句"它恢复后才会看到" | 收件方不存在或不是专业 Dot；收件方还在旧会话（3.6）；验收标准为空；截止时间解析不了、没写时区或不在将来（2.4）；原单不存在或没结束；引用链超过 3 层；去重命中的单办理方不同（2.4）；这一小时下单超过 `settings.dots.workOrdersPerHour`（默认 20，3.5）；标题超过 200 字、描述超过 2 万字 |
+| `work_order_create` | `toDotId`、`title`、`description`、`acceptanceCriteria`、`decisionsNeeded?`、`refs?`、`deadline?`（带时区）、`dedupeKey?`、`basedOnWorkOrderId?` | `{ workOrderId, status: "submitted", deduplicated? }`；收件方暂停、出错、上下文满时附一句"它恢复后才会看到" | 收件方不存在或不是专业 Dot；收件方还在旧会话（3.6）；验收标准为空；截止时间解析不了、没写时区或不在将来（2.4）；原单不存在或没结束；引用链超过 3 层；去重命中的单办理方不同（2.4）；这一小时下单超过 `settings.dots.workOrdersPerHour`（默认 20，3.5）；标题超过 200 字、有换行或控制字符、去掉首尾空白后为空（3.5"来源标注"）；描述超过 2 万字 |
 | `work_order_cancel` | `workOrderId`、`reason` | 当场返回 `{ workOrderId, status: "canceled" }` | 不是你下发的；已经结束；理由为空 |
 | `work_order_list` | `dotId?`、`status?`、`origin?`、`issuedByMe?` | 全部任务单的摘要（D-146）：编号、状态、办理的 Dot、来源、标题、计划进度 x/y、截止时间、停滞计数 | — |
 | `work_order_read` | `workOrderId`（必填）、`forwardedReport?: { agentId, turnId }`、`page?` | 任务单全文：描述、验收标准、计划、进度、结果、待决策问题、引用、原样转交的报告清单。带 `forwardedReport` 时分页返回那份报告的全文，每页约 3 万字 | 不带编号时报错，提示用 `work_order_list`（D-57 第 1 条：列表只有一种调法） |
@@ -294,9 +294,9 @@ Dot 派的：dotId = 这个 Dot
 | --- | --- |
 | `capabilities` | 多返回：其他 Dot 的名册（总 Dot 和其他专业 Dot 的编号、名字，给 `dot_send` 用，D-57 第 2 条）；信息搜集的情况同上，本地模式能读的只有它绑定项目的工作区（4.3 第 3 条） |
 | `work_order_update` | `status` 加 `rejected`；从 `submitted` 改成 `working` 就是接受。新参数 `rejectReason`、`blockedReason`、`decisionsNeeded`、`refs`、`forwardReports: { agentId, turnId? }[]` |
-| `work_order_open` | 加 `adoptAgentIds`：把交给它、还没挂任务单的 Agent 挂到这张新单上（6.3） |
+| `work_order_open` | 加 `adoptAgentIds`：把交给它、还没挂任务单的 Agent 挂到这张新单上（6.3）。标题有换行或控制字符时拒绝（3.5"来源标注"） |
 | `work_order_read` | 列表和详情多出来源、下单的 Dot、验收标准、截止时间。仍只看自己办理的单（D-146 第 3 点）；例外：自己办理的单沿 `basedOnWorkOrderId` 引用的原单（最多 3 层），可以只读查看结果、待决策问题、引用和转交的报告（带 `forwardedReport` 看全文），看不到原单的计划和对方的 Agent 详情（第 12 节第 28 题，建议补充 D-146 第 3 点，待你确认） |
-| `agent_spawn`、`workspace_request`、`branch_merge`、`plan_update` | 任务单还在 `submitted` 时拒绝（2.4）。`agent_spawn`、`plan_update` 让计划的某一步负责的 Agent 到了 4 个时，在工具结果里提醒（5.4） |
+| `agent_spawn`、`workspace_request`、`branch_merge`、`plan_update` | 任务单还在 `submitted` 时拒绝（2.4）。`agent_spawn`、`plan_update` 让计划的某一步负责的 Agent 到了 4 个时，在工具结果里提醒（5.4）。`agent_spawn` 的标题有换行或控制字符时拒绝（3.5"来源标注"） |
 | `info_search`、`info_read`、`dot_send` | 新增 |
 
 `work_order_update` 的新校验：
@@ -501,8 +501,11 @@ platform 和 user 条目的正文里，只放平台生成的文字、你写的�
 - 交接（`agent_handover`，6.3）的现状里，待处理的请求只列编号和种类；请求原文另投一条 source=agent。
 - 总 Dot 的状态更新只写状态、计数和编号（3.3）。
 - `info_failed` 里外部返回的错误文字（MCP 服务、模型供应商），截断后另起一项 source=external（4.5）。
+- 标题和名字只占一行（实现时补充，第二轮审查）。不然带换行的标题能在你的条目里另起一段（比如交接说明里的"用户的说明："），冒充你写的话。
+  - Dot 写的标题（`work_order_create`、`work_order_open`、`agent_spawn` 的 `title`）先去掉首尾空白，有换行或控制字符（C0、DEL、C1、U+2028、U+2029）的拒绝，措辞照 Dot 名字的校验："任务单的标题不能有换行或控制字符"、"Agent 的标题不能有换行或控制字符"。在去重之前核对；`work_order_create` 去掉首尾空白后为空的也拒绝。
+  - 平台拼进 platform、user 条目的 Agent 标题、任务单和计划步骤的标题、项目名、Dot 名字，一律折成一行（换行和连着的空白压成一个空格），超长截断加"…"，兜住以前存下的。
 
-M1 已有的条目不改。
+M1 已有的条目除了标题和名字折成一行，不改（D-208）。
 
 #### 防来回：Dot 之间的总闸
 
@@ -533,7 +536,9 @@ M1 已有的条目不改。
 
 - 每批投递的工具调用和模型请求上限（D-157）不变，总 Dot 同样适用。Dot 之间的总闸见 3.5。
 - 日花费上限（`runtime.ts` 的 `costToday`）加上这个 Dot 发起的信息搜集任务当天的花费，按 `InfoTask.startedAt` 的本地日期算：结束的取最终 `usage.costUsd`，在跑的取最新一次 `info.usage` 带的值（4.1）。重启后照读模型算，中断的任务也有最后一次的用量。不然 Dot 能借信息搜集绕过上限（D-62、D-140 第 3 点）。
-- Dot 因为日上限暂停之后，它排着的信息搜集不再启动（2.4）。
+- "今天"（实现时补充）：平台进程本地时区的 0 点到次日 0 点，换成 UTC 的时间范围 `[from, to)`。夏令时那天不一定是 24 小时；0 点不存在的那天从那天最早的时刻算起。Dot 的轮次和信息搜集都按开始时间落没落在这个范围里算，只读这一天开始的行（7.7 的迁移 004）。决策函数里用命令的时间换算，不读时钟。
+- Dot 因为日上限暂停之后，它排着的信息搜集不再启动（2.4）。还没来得及暂停的也一样（实现时补充）：设了日花费上限、这个 Dot 今天的花费已经到上限时，`schedule.ts` 不启动它排着的信息搜集，任务留在 `queued`，`info_search` 返回的状态是 `queued`。比如 Dot 正在跑一轮（这时不当场暂停），或者崩溃重启前没来得及暂停。
+- 这项检查看不到在跑那一轮还没记下的花费，那部分仍由 DotRuntime 每次模型请求之前查。跨了天之后，要等下一条命令（随便哪条）触发调度才启动，没有专门的定时器；你恢复它、调高上限，这两条命令本身就会触发调度，恢复时今天仍到上限的，继续留在 `queued`。
 
 ---
 
@@ -695,7 +700,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 | `maxPages` | 20 | 每个任务抓取的网址数 |
 | `maxCharsRead` | 500000 | 每个任务读进来的字数（网页、文件、MCP 结果合计） |
 | `maxInputTokens` | 1500000 | 每个任务累计的输入 token |
-| `maxCostUsd` | null | 每个任务的花费上限，可选 |
+| `maxCostUsd` | null | 每个任务的花费上限，可选；设了要大于 0，网页上最小填 0.01（实现时补充，日花费上限也一样） |
 | `timeoutMin` | 10 | 每个任务 |
 | `resultMaxChars` | 8000 | 送进 Dot 的结果；全文用 `info_read` 看 |
 | `fetchMaxBytes` | 5242880 | 单次抓取，按解压后的字节算 |
@@ -805,7 +810,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 
 **不算进展的：** Dot 改了计划或进度那一句话、Agent 的中间消息、Agent 交回 `blocked` 或 `failed` 的汇报。这些都是"说了"，不是"做成了"；停滞检测要抓的正是说个不停、事情却没有进展的情况（Magentic-One 的做法，D-31）。
 
-**怎么查这段时间：** `Where` 只支持等值和 IN，按时间范围的条件在内存里比，但不读全部历史：对名下每个 Agent，`find("agentTurns", { agentId }, { orderBy: "startedAt", desc: true })` 逐条往下看，遇到早于 `lastCheckedAt` 开始的就停。合并按 `workOrderId` 等值查，条数本来就少。
+**怎么查这段时间：** 按时间的条件在内存里比，但不读全部历史：对名下每个 Agent，`find("agentTurns", { agentId }, { orderBy: "startedAt", desc: true })` 逐条往下看，遇到早于 `lastCheckedAt` 开始的就停。合并按 `workOrderId` 等值查，条数本来就少。写这一节时 `Where` 只支持等值和 IN；后来它也支持范围条件 `{ gte, lt }`（7.7 的迁移 004 那一段），这里没改（实现时补充）。
 
 **计数：** 有进展，`count` 和 `level` 清零；没有，`count` 加一。`count` 到 `settings.patrol.stallPatrols`（默认 3，网页可调，D-31）时触发，`count` 清零，`level` 加一。`level` 到 2 以后不再加，也不再触发，直到有了实质进展、清零之后重新累计（3.5 防来回）。
 
@@ -946,7 +951,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 | `watchdog.fire` | 看门狗 | `rule` 枚举加 `model_patrol`、`work_order_deadline`、`work_order_unaccepted`；加可选的 `extra: { activity: Record<agentId, string> }`（5.2）。命令编号不含 `extra` |
 | `dot.message.append` | DotRuntime | 加 `board?`，写进这条 DotMessage（3.3） |
 | `dot.session.rotated` | DotRuntime | `newSession` 加 `board`、`toolsetVersion`（3.3、3.6） |
-| `settings.update` | 你 | 新的设置项（7.6）；巡检间隔按 5.2 校验；`allowedDirs` 按 4.6 校验 |
+| `settings.update` | 你 | 新的设置项（7.6）；巡检间隔按 5.2 校验；`allowedDirs` 按 4.6 校验。设置结构不合法时，拒绝说明写"设置不合法：<路径> <原因>"，取第一个问题，比如"设置不合法：info.maxCostUsd 必须大于 0"，全部问题放在 `details` 里（实现时补充；原来只写"设置不合法"） |
 | `agent.spawn`、`workspace.request`、`branch.merge`、`plan.update` | 专业 Dot | 认准调用方和身份核对（3.2），"先接受任务单"（2.4） |
 | `agent.message.send`、`agent.stop`、`request.respond`、`request.cancel` | 专业 Dot | 调用方必须是 Agent 或请求所属的 Dot（3.2） |
 
@@ -1040,7 +1045,7 @@ ALTER TABLE work_orders ADD COLUMN issuer_dot_id TEXT;
 ALTER TABLE work_orders ADD COLUMN dedupe_key TEXT;
 CREATE INDEX work_orders_by_dot ON work_orders(dot_id, status);
 CREATE INDEX work_orders_by_issuer ON work_orders(issuer_dot_id, status) WHERE issuer_dot_id IS NOT NULL;
-CREATE INDEX work_orders_by_dedupe ON work_orders(issuer_dot_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX work_orders_by_dedupe ON work_orders(issuer_dot_id, dedupe_key) WHERE dedupe_key IS NOT NULL;   -- 004 重建，带上 created_at、work_order_id（见下面 004 那一段）
 
 -- 3. 投递：来源加 dot。
 CREATE TABLE deliveries_m2 (
@@ -1111,11 +1116,35 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 配套的代码改动：
 
 - `server/src/store/tables.ts`：`TABLES` 里 `dots` 加 `role` 列，`work_orders` 加 `issuer_dot_id`、`dedupe_key` 列，新加 `dot_mails`、`info_tasks`。`READ_MODEL_TABLES` 由 `TABLES` 派生，不用另加。
-- `server/src/store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 1 升到 2。`ensureProjections` 看到版本不同会调 `rebuildProjections`，按事件重放全部读模型。
+- `server/src/store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 1 升到 2（迁移 004 又升到 3，见下面"`004_history_indexes.sql`"）。`ensureProjections` 看到版本不同会调 `rebuildProjections`，按事件重放全部读模型。
 - `core/src/memory.ts`：照 `upcastCommandConfig` 的写法，给 `projectionOf` 加 `upcastDot`、`upcastDotSession`、`upcastDotMessage`、`upcastWorkOrder`、`upcastAgent`、`upcastAgentTurn`、`upcastItem`，补第 2 节新字段的默认值（`origin` 原来恒为 `user`，`createdBy` 恒为 `dot`，`toolsetVersion` 恒为 1，其余为 null、0、空数组或 false）。SQLite 和 `MemoryState` 共用这一份。
 - 为什么不像 002 那样写 `json_set`：重建会把读模型的每一行按事件重写一遍，`json_set` 写的会被覆盖；默认值只写在 upcast 一处，不会出现 SQL 和 TS 两份对不上（D-129：读模型随时能从事件重建）。
 - `server/src/db/schema.test.ts` 现在只读 `001_init.sql` 核对 CHECK。改成在空库上跑完所有迁移，再从 `sqlite_master` 读表结构核对。
 - **清除泄露（D-134 第 5 点）的范围：** `secret.purge_leak` 原地改写的范围加上 `<数据目录>/info/` 目录（`log.jsonl` 和 `pages/*.md`，里面有网页原文和本地读到的源码），以及 `dot_mails`、`info_tasks` 两张表的 `payload_json`。只在入库、写文件前脱敏不够：泄露的值可能是之后才登记成密钥的。还在跑的信息搜集任务目录正好有写入没做完时，那个目录的改写排在这些写入后面；排着的改写都做完，才算清除完成（提交 `secret.purge_leak`、发布 `leak.purged`），不然报告"清除了"的时候，盘上还留着带泄露值的文件。
+
+#### `004_history_indexes.sql`（实现时补充）
+
+第二轮审查修复加的迁移。读模型不裁剪（D-129），已结束的任务单、已归档的 Agent、以前的 Dot 轮次会一直累积；热路径上的查询（日花费、状态板、查询工具、每小时下单数、缓存失效）只该和"在办的"或"今天的"有关（D-03）。和 003 一样只改表结构：
+
+```sql
+ALTER TABLE dot_turns ADD COLUMN dot_id TEXT;
+CREATE INDEX dot_turns_by_dot ON dot_turns(dot_id, started_at, dot_turn_id);   -- 日花费、dot_status 的最近一轮
+CREATE INDEX info_tasks_by_dot_started ON info_tasks(dot_id, started_at);       -- 日花费（3.7）
+ALTER TABLE work_orders ADD COLUMN created_at TEXT;
+CREATE INDEX work_orders_by_issuer_created ON work_orders(issuer_dot_id, created_at, work_order_id) WHERE issuer_dot_id IS NOT NULL;   -- 每小时下单数（3.5）
+DROP INDEX work_orders_by_dedupe;
+CREATE INDEX work_orders_by_dedupe ON work_orders(issuer_dot_id, dedupe_key, created_at, work_order_id) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX work_orders_by_status ON work_orders(status);                      -- work_order_list 按状态
+ALTER TABLE work_orders ADD COLUMN based_on_work_order_id TEXT;
+CREATE INDEX work_orders_by_based_on ON work_orders(based_on_work_order_id) WHERE based_on_work_order_id IS NOT NULL;   -- 原单变了找引用它的单
+CREATE INDEX agents_by_status ON agents(status);
+DROP INDEX agents_by_work_order;
+CREATE INDEX agents_by_work_order ON agents(work_order_id, status);
+```
+
+- 新列不回填：`PROJECTION_SCHEMA_VERSION` 从 2 升到 3，升级后第一次启动按事件重建读模型，新列由 Projector 按 `store/tables.ts` 写上（照 003 的做法，D-200）。`schema_migrations` 记到 4。
+- 读模型的 `Where` 加范围条件 `{ gte, lt }`：`gte ≤ 值 < lt`，值为 null 的不算。`StateView` 加 `count`，SQLite 用 `COUNT(*)`。热路径的查询把状态条件下推（contracts 的 `WORK_ORDER_OPEN`、`INFO_TASK_ACTIVE`、`AGENT_NOT_ARCHIVED`），不先读出全部再筛。
+- 为什么按状态的索引只放一列、去重索引带上建单时间和主键、`agents_by_work_order` 带上状态，见 m2-impl-notes"第二轮：长期运行的查询"。
 
 ### 7.8 重启恢复的增量（m1-spec 5.8）
 
@@ -1291,7 +1320,7 @@ CREATE INDEX info_tasks_by_dedupe ON info_tasks(dot_id, dedupe_key) WHERE dedupe
 | 6. 巡检的花费和缓存时长 | 1 小时缓存下一次巡检的实际花费；OpenAI 默认缓存是不是 30 分钟 | 验收 | 5.2 |
 | 7. 停滞的误报 | 默认 3 次会不会误报，比如 Agent 一直在跑长测试、没有提交 | 验收（真实任务） | 5.3 |
 | 8. `ADD COLUMN` 带 CHECK | node:sqlite 内置的 SQLite 版本下，`ADD COLUMN` 带 `CHECK` 和 `NOT NULL DEFAULT`、部分唯一索引都能执行 | 开工前（本机，不调模型） | 7.7 |
-| 9. 读模型重建要多久 | 事件很多的库，升到 `PROJECTION_SCHEMA_VERSION` 2 时重建要多久 | 实现中 | 7.7 |
+| 9. 读模型重建要多久 | 事件很多的库，升到 `PROJECTION_SCHEMA_VERSION` 2 时重建要多久（迁移 004 升到 3 时同样要重建一次） | 实现中 | 7.7 |
 | 10. `Where` 里的 null | 已确认：`store/where.ts` 把 null 翻成 `IS NULL`（文件头注释和实现），和 core 的 `matches` 一致，`find("agents", { dotId: null })` 可以直接用 | 已确认 | 6.2 |
 | 11. Codex 的工具条目 | 0.169.0 里 MCP 工具、动态工具、联网搜索各是什么条目；翻成 `tool_call` 后计数准不准；`submit_report` 的服务器名 | 实现中（回放测试） | 5.2、5.4 |
 | 12. 改中性写法后的恢复 | 开发者指令、`submit_report` 的说明、`FOLLOWUP_TEXT` 换成中性写法后，M1 留下的 Agent 恢复会话是否正常（D-162 每次重发配置） | 实现中 | 6.3 |
