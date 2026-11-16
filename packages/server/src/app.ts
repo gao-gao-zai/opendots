@@ -2,10 +2,12 @@
 // 把各模块接成一个完整的 OpenDots 服务。main.ts 和 testkit 的场景测试都用它：
 // 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
 import { randomBytes as nodeRandomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
+import type { Model } from "@earendil-works/pi-ai";
 import {
   ids,
   type Actor,
@@ -14,6 +16,9 @@ import {
   type CommandOutcome,
   type DriverProbe,
   type Command,
+  type McpToolsResponse,
+  type ModelRef,
+  type SearchSourceConfig,
   type ProcessManager,
   type SystemInfo,
 } from "@opendots/contracts";
@@ -27,6 +32,9 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
+import { checkInfoSettingsPatch, createInfoProbes, infoRootDir, leakRedactor, purgeInfoFiles, type InfoEffectDeps, type InfoToolProvider } from "./info/index.ts";
+import type { SearchSource } from "./info/search/index.ts";
+import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
@@ -67,6 +75,27 @@ export interface OpenDotsOptions {
     streamSimple?: StreamFn;
     retryDelaysMs?: number[];
     timers?: DotTimers;
+  };
+  /**
+   * 信息搜集（m2-spec 第 4 节）。测试里换成假的模型和搜索来源；mcpTools、localTools、listMcpTools 由 D-local 接上，
+   * 没接时 web 任务没有 MCP 工具、local 任务失败"本地读取还没接上"、列出 MCP 工具报"还没接上"。
+   */
+  info?: {
+    resolveModel?: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
+    streamSimple?: StreamFn;
+    /** 测试替换搜索来源：返回非 null 就用它。 */
+    searchSource?: (cfg: SearchSourceConfig) => SearchSource | null;
+    /** 只给测试：抓取放行回环地址（测试里起的本机 HTTP 服务器）。OpenDots 自己的端口照样挡住。不进设置（m2-spec 9.1）。 */
+    allowLoopbackForTests?: boolean;
+    /** 只给测试：主机名解析。 */
+    lookup?: LookupFn;
+    /** 只给测试：信任的自签证书。 */
+    tlsCa?: string | Buffer | readonly (string | Buffer)[];
+    timers?: DotTimers;
+    retryDelaysMs?: number[];
+    mcpTools?: InfoToolProvider;
+    localTools?: InfoToolProvider;
+    listMcpTools?: (serverId: string) => Promise<McpToolsResponse>;
   };
   /** 进程管理器（默认按平台选）。 */
   processManager?: (deps: ProcessManagerDeps) => PlatformProcessManager;
@@ -119,6 +148,8 @@ export interface OpenDots {
 export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
   ensurePaths(paths);
+  // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
+  mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
   const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
   try {
     return buildOpenDots(opts, paths, lock);
@@ -372,6 +403,43 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 等这次的沙箱选择跑完再定用哪个实现。
     ...(await winSandbox.checkSandbox()),
   });
+  // 信息搜集（m2-spec 第 4 节）：抓取挡住 OpenDots 自己的接口（HTTP 和汇报服务的端口），测试放行回环时也一样。
+  const ownPorts = (): number[] => {
+    const ports: number[] = [];
+    if (app.http) ports.push(app.http.port);
+    if (typeof opts.port === "number" && opts.port > 0) ports.push(opts.port);
+    if (mcpUrl) {
+      try {
+        const u = new URL(mcpUrl);
+        ports.push(Number(u.port || (u.protocol === "https:" ? 443 : 80)));
+      } catch {
+        // 地址不对就不加。
+      }
+    }
+    return ports;
+  };
+  const infoResolveModel = opts.info?.resolveModel ?? ((ref: ModelRef) => resolveDotModel(ref, { vault, settings }));
+  const infoDeps: InfoEffectDeps = {
+    store,
+    sink: bus,
+    clock,
+    dataDir: paths.dataDir,
+    randomBytes,
+    resolveModel: infoResolveModel,
+    ...(opts.info?.streamSimple ? { streamSimple: opts.info.streamSimple } : {}),
+    redact: (t) => vault.redactText(t),
+    revealSecret: (name) => vault.reveal(name),
+    env: hostEnv,
+    ssrf: { allowLoopbackForTests: opts.info?.allowLoopbackForTests === true, ownPorts },
+    ...(opts.info?.lookup ? { lookup: opts.info.lookup } : {}),
+    ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
+    ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
+    ...(opts.info?.mcpTools ? { mcpTools: opts.info.mcpTools } : {}),
+    ...(opts.info?.localTools ? { localTools: opts.info.localTools } : {}),
+    ...(opts.info?.timers ? { timers: opts.info.timers } : {}),
+    ...(opts.info?.retryDelaysMs ? { retryDelaysMs: opts.info.retryDelaysMs } : {}),
+    logger: { warn: (m, d) => logger.warn(`[info] ${m}`, d) },
+  };
   const handlers = createEffectHandlers({
     store,
     paths,
@@ -381,6 +449,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     dots,
     sandbox: sandboxOptions,
     probe,
+    info: infoDeps,
     ...(winSandbox.setup ? { windowsSandboxSetup: winSandbox.setup } : {}),
   });
   const executor = new EffectExecutor({
@@ -540,10 +609,27 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
               await bus.idle();
-              return purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+              const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+              // 信息搜集的日志、网页和结果全文也改写（m2-spec 7.7）。
+              report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
+              return report;
             }),
           purgeSettled: (commandId) => dots.purgeSettled(commandId),
           probeProject: (root) => probeProjectDir(git, root),
+          // settings.info.allowedDirs 的核对（m2-spec 4.6）。
+          checkSettingsPatch: (patch) =>
+            checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: homedir(), masterKeyFile: paths.masterKeyFile, platform }),
+          infoProbes: createInfoProbes({
+            settings,
+            revealSecret: (name) => vault.reveal(name),
+            env: hostEnv,
+            redact: (t) => vault.redactText(t),
+            resolveModel: infoResolveModel,
+            streamSimple: async () => opts.info?.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple,
+            ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
+            ...(opts.info?.listMcpTools ? { mcpTools: opts.info.listMcpTools } : {}),
+            ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
+          }),
           staticDir: opts.staticDir ?? null,
           logger,
         });

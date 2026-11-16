@@ -68,6 +68,8 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(p.outputsDir),
     dir(p.reportsDir),
     dir(p.logsDir),
+    // 信息搜集任务的文件（m2-spec 4.8）：本地模式读到的内容、抓到的网页存在这里，不该让 Codex Agent 读到。
+    dir(join(p.dataDir, "info")),
     dir(join(h, ".ssh")),
     file(codexAuthFile(input)),
     dir(join(h, ".aws")),
