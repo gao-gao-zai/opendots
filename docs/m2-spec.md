@@ -901,6 +901,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 ### 6.4 归档
 
 - 新命令 `agent.archive`（actor 为 user）。Agent 处在 `AGENT_RESUMABLE_IDLE`（`idle`、`completed`、`interrupted`、`failed`、`stopped`）时直接归档；`queued` 的先按 D-173 当场停下再归档；占名额的状态拒绝，提示先停止。走 M1 的 `archiveNow`。
+- 正在 `stopping` 的（实现时补充）：已经记着待归档（`archivePending`）的，照实返回 `status: "stopping"`，不再结束进程，也不再告诉 Dot；停止已经超时（`stopping.timedOut`，已经不占名额）的，记下待归档，再结束一次进程树，返回 `status: "stopping"`，停下后自动归档；其余的拒绝"Agent 正在停止：等它停下后再归档"。否则进程一直不退出的 Agent 永远归档不了。
 - Dot 派的 Agent 也能用（M1 只在任务单结束时自动归档）。归档 Dot 的 Agent 时，给 Dot 投一条 `user_agent_action`：你的任何操作都告诉 Dot（D-50、D-146 第 1 点）。
 - 归档后照旧能 `agent.reopen`。
 
