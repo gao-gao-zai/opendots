@@ -19,6 +19,11 @@ export const DEFAULT_READ_LIMITS: ReadLimits = { maxLines: 2000, maxChars: 60_00
 const CHUNK = 64 * 1024;
 /** 跳过的行只留开头这么多字符，用来认私钥块的标记。 */
 const HEAD_CHARS = 200;
+/**
+ * 太长被截断的那一行，末尾再去掉这么多字：截断处正好落在一个令牌或已知密钥值中间时，露出来的前半截
+ * 内容扫描和 createRedactor 都认不出（只认完整的值），去掉一段就不会把前半截交给模型。
+ */
+export const CUT_TAIL_CHARS = 512;
 
 export type ReadPage =
   | { kind: "binary"; size: number }
@@ -85,8 +90,9 @@ export async function readFilePage(
       if (startedInsideKey && out.length === 0 && st === "inside") {
         out.push(`${lineNo}\t${SECRET_PLACEHOLDER}（这一段在私钥块里）`);
       } else if (st === "normal") {
-        out.push(`${lineNo}\t${line}${cut ? "…（这一行太长，已截断）" : ""}`);
-        chars += line.length + 1;
+        const shown = cut ? line.slice(0, Math.max(0, line.length - CUT_TAIL_CHARS)) : line;
+        out.push(`${lineNo}\t${shown}${cut ? "…（这一行太长，已截断）" : ""}`);
+        chars += shown.length + 1;
       } else if (st === "begin") {
         out.push(`${lineNo}\t${SECRET_PLACEHOLDER}`);
       }

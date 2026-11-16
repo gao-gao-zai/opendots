@@ -33,7 +33,7 @@ export function pathStringProblem(input: string, platform: NodeJS.Platform, opts
     if (s.startsWith("\\??\\")) return "不能读 NT 设备路径";
     let rest = s;
     if (/^[A-Za-z]:/.test(s)) {
-      if (s.length > 2 && s[2] !== "\\") return "不能用盘符相对路径（C:foo），请写完整的路径";
+      if (s.length === 2 || s[2] !== "\\") return "不能用盘符相对路径（C:、C:foo），请写完整的路径";
       rest = s.slice(2);
     } else if (s.startsWith("\\")) return "Windows 上的绝对路径要带盘符";
     if (rest.includes(":")) return "路径里不能有 :（备用数据流或设备）";
@@ -136,6 +136,11 @@ export function extraDenyPaths(input: { home: string; env?: Readonly<Record<stri
     j(h, "Library", "Keychains"),
     j(h, "Library", "Cookies"),
   ];
+  if (input.platform !== "win32") {
+    // 内核和设备的伪文件系统：/proc/<pid>/environ 是普通文件、nlink 为 1，能读出平台进程的环境变量（模型供应商的密钥）；
+    // /dev/shm 里是别的进程的共享内存。总 Dot 的 allowedDirs 指到这些地方时照样不读。
+    out.push("/proc", "/sys", "/dev");
+  }
   if (input.platform === "win32") {
     const appData = env.APPDATA || j(h, "AppData", "Roaming");
     const local = env.LOCALAPPDATA || j(h, "AppData", "Local");

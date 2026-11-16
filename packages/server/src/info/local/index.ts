@@ -2,11 +2,12 @@
 // 信息搜集的本地读取（m2-spec 4.3 第 3 条、4.7、第 12 节第 30 题）：local 模式的工具提供者。
 // 力度（3.2"执行力度"）：根目录、路径检查、文件类型检查、照列表和照名字的拒绝读取是平台强制；
 // 列表挡不挡得全、按内容扫描能不能认出所有密钥，是尽力而为——"读不到凭据"不作保证。
+import { realpath } from "node:fs/promises";
 import type { StateView } from "@opendots/core";
 import { masterKeyConfigDir } from "../../runtime/master-key.ts";
 import type { InfoToolProvider } from "../provider.ts";
 import { LocalGuard, PathDenied } from "./fsguard.ts";
-import { extraDenyPaths } from "./paths.ts";
+import { extraDenyPaths, isWithin, pathApi } from "./paths.ts";
 import { InfoScopeError, localScopeProblem, ScopeFilter } from "./scope.ts";
 import { DEFAULT_LOCAL_LIMITS, localTools, type LocalLimits, type LocalToolsContext } from "./tools.ts";
 
@@ -66,6 +67,19 @@ export function createLocalToolProvider(opts: LocalToolProviderOptions): InfoToo
     } catch (e) {
       if (e instanceof PathDenied) throw new InfoScopeError(e.message);
       throw e;
+    }
+    // 总 Dot：上面 localScopeProblem 只在字符串上核对了"根目录在 allowedDirs 里"。根目录本身如果是个符号链接
+    // （比如 allowedDirs 里的某个子目录被 Agent 换成了指向主目录的链接），realpath 之后就跑到外面去了，这里按真实路径再核对一次。
+    if (ctx.task.scope.workspaceIds.length === 0) {
+      const api = pathApi(platform);
+      const allowed = await Promise.all(
+        ctx.settings.info.allowedDirs.filter((d) => api.isAbsolute(d)).map((d) => realpath(api.resolve(d)).catch(() => null)),
+      );
+      for (const r of guard.roots) {
+        if (!allowed.some((a) => a !== null && isWithin(a, r.real, platform))) {
+          throw new InfoScopeError(`根目录 ${r.path} 实际指向 ${r.real}，不在允许总 Dot 读取的目录里`);
+        }
+      }
     }
     // 根目录本身就在拒绝读取的位置（总 Dot 的 allowedDirs 指到了 ~/.ssh 之类）：照样拒绝，按失败处理
     for (let i = 0; i < guard.roots.length; i++) {

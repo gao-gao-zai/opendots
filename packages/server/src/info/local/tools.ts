@@ -2,11 +2,12 @@
 // 本地读取的三个工具（m2-spec 4.3 第 3 条）：list_dir、read_file、grep。只读，没有副作用。
 // 每个工具入口先计一次工具调用（4.6）；交给模型的文字先过 ctx.redact（已知密钥值）再过内容扫描，字数计入 maxCharsRead。
 // 到了上限返回"已到上限"的文字，不抛错（provider.ts 的约定）。路径被拒时抛错（模型看到的是错误结果），并记进任务日志。
-import { lstat, readdir } from "node:fs/promises";
-import { matchesGlob } from "node:path";
+import type { Stats } from "node:fs";
+import { lstat } from "node:fs/promises";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { InfoToolContext } from "../provider.ts";
 import { kindOf, PathDenied, type LocalGuard } from "./fsguard.ts";
+import { compileGlob, type GlobMatcher } from "./glob.ts";
 import { pathApi } from "./paths.ts";
 import { DEFAULT_READ_LIMITS, isBinary, readFilePage, type ReadLimits } from "./read.ts";
 import { RegexRunner, regexSyntaxProblem } from "./regex.ts";
@@ -84,7 +85,7 @@ async function runTool(
     out = await body(sig);
   } catch (e) {
     if (e instanceof PathDenied) {
-      ctx.log({ kind: "local_denied", detail: { tool, path: requested ?? ".", reason: e.message } });
+      ctx.log({ kind: "local_denied", detail: { tool, path: ctx.redact(requested ?? "."), reason: ctx.redact(e.message) } });
       throw new Error(e.message);
     }
     throw e;
@@ -147,13 +148,14 @@ async function listDir(tc: LocalToolsContext, p: { path?: string; depth?: number
   let truncated = false;
   const api = pathApi(guard.platform);
 
-  const visit = async (root: number, absDir: string, rel: string, level: number): Promise<void> => {
+  const visit = async (root: number, absDir: string, dirSt: Stats, rel: string, level: number): Promise<void> => {
     checkAbort(signal);
     let names: string[];
     try {
-      names = (await readdir(absDir)).sort();
+      names = await guard.readDir(absDir, dirSt, Math.max(1, limits.scanMaxEntries - budget.entries + 1));
     } catch (e) {
-      lines.push(`${guard.displayPath(root, rel)}/  （读不了：${(e as NodeJS.ErrnoException).code ?? "错误"}）`);
+      const why = e instanceof PathDenied ? e.message : ((e as NodeJS.ErrnoException).code ?? "错误");
+      lines.push(`${guard.displayPath(root, rel)}/  （读不了：${why}）`);
       return;
     }
     for (const name of names) {
@@ -185,7 +187,7 @@ async function listDir(tc: LocalToolsContext, p: { path?: string; depth?: number
           continue;
         }
         lines.push(`${disp}/`);
-        if (level + 1 < depth) await visit(root, childAbs, childRel, level + 1);
+        if (level + 1 < depth) await visit(root, childAbs, st, childRel, level + 1);
         if (truncated || budget.hit) return;
         continue;
       }
@@ -209,7 +211,7 @@ async function listDir(tc: LocalToolsContext, p: { path?: string; depth?: number
       continue;
     }
     if (starts.length > 1) lines.push(`${guard.displayPath(s.root, s.rel)}/`);
-    await visit(s.root, s.abs, s.rel, 0);
+    await visit(s.root, s.abs, st, s.rel, 0);
     if (truncated || budget.hit) break;
   }
   const header = `${starts.length === 1 ? guard.displayPath(starts[0]!.root, starts[0]!.rel) : "可读的根目录"}（深度 ${depth}，${lines.length} 项）：`;
@@ -270,12 +272,21 @@ interface FileEntry {
 }
 
 /** 递归列出要搜的文件：不跟符号链接、跳过 node_modules 和 .git、被拒的和 scope.paths 之外的不进。 */
-async function* walkFiles(tc: LocalToolsContext, root: number, absDir: string, rel: string, budget: ScanBudget, stats: GrepStats, signal: AbortSignal): AsyncGenerator<FileEntry> {
-  const { guard } = tc;
+async function* walkFiles(
+  tc: LocalToolsContext,
+  root: number,
+  absDir: string,
+  dirSt: Stats,
+  rel: string,
+  budget: ScanBudget,
+  stats: GrepStats,
+  signal: AbortSignal,
+): AsyncGenerator<FileEntry> {
+  const { guard, limits } = tc;
   const api = pathApi(guard.platform);
   let names: string[];
   try {
-    names = (await readdir(absDir)).sort();
+    names = await guard.readDir(absDir, dirSt, Math.max(1, limits.scanMaxEntries - budget.entries + 1));
   } catch {
     stats.unreadable++;
     return;
@@ -298,7 +309,7 @@ async function* walkFiles(tc: LocalToolsContext, root: number, absDir: string, r
         continue;
       }
       if (guard.outOfScope(root, childAbs, true)) continue;
-      yield* walkFiles(tc, root, childAbs, childRel, budget, stats, signal);
+      yield* walkFiles(tc, root, childAbs, st, childRel, budget, stats, signal);
       if (budget.hit) return;
       continue;
     }
@@ -315,12 +326,17 @@ async function* walkFiles(tc: LocalToolsContext, root: number, absDir: string, r
   }
 }
 
-function globMatches(glob: string, rel: string, platform: NodeJS.Platform): boolean {
+/** grep 的 glob 参数：不带 / 的按文件名，带 / 的按相对路径。用 glob.ts（不会回溯爆炸），写法太复杂时报错给模型。 */
+function grepGlob(glob: string, platform: NodeJS.Platform): (rel: string) => boolean {
   const g = glob.replaceAll("\\", "/");
-  const r = platform === "win32" ? rel.toLowerCase() : rel;
-  const gg = platform === "win32" ? g.toLowerCase() : g;
-  if (!gg.includes("/")) return matchesGlob(r.slice(r.lastIndexOf("/") + 1), gg);
-  return matchesGlob(r, gg.replace(/^\.\//, ""));
+  let m: GlobMatcher;
+  try {
+    m = compileGlob(g, { nocase: platform === "win32" });
+  } catch (e) {
+    throw new Error(`glob 写法不能用：${(e as Error).message}`);
+  }
+  if (!g.includes("/")) return (rel) => m(rel.slice(rel.lastIndexOf("/") + 1));
+  return m;
 }
 
 /** 只读一个已经解析好的文件的前 max+1 字节（文件在扫描之后变大了也不多读）。 */
@@ -362,6 +378,7 @@ async function grep(
   }
   const max = clampInt(p.maxResults, 1, limits.grepMaxResults, limits.grepDefaultResults);
   const glob = typeof p.glob === "string" && p.glob.trim() !== "" ? p.glob.trim() : null;
+  const globOk = glob ? grepGlob(glob, guard.platform) : null;
   const budget = new ScanBudget(limits);
   const stats: GrepStats = { files: 0, large: 0, binary: 0, denied: 0, links: 0, special: 0, unreadable: 0 };
   const hits: string[] = [];
@@ -373,7 +390,7 @@ async function grep(
   async function* targets(): AsyncGenerator<FileEntry> {
     for (const s of starts) {
       const st = await lstat(s.abs);
-      if (st.isDirectory()) yield* walkFiles(tc, s.root, s.abs, s.rel, budget, stats, signal);
+      if (st.isDirectory()) yield* walkFiles(tc, s.root, s.abs, st, s.rel, budget, stats, signal);
       else {
         // 直接指定的文件：resolve 只核对了"通往范围"，这里再按文件核对一遍
         if (guard.outOfScope(s.root, s.abs, false)) throw new PathDenied(`${p.path}：不在这次任务限定的路径里`);
@@ -390,7 +407,7 @@ async function grep(
     for await (const f of targets()) {
       if (hits.length >= max) break;
       checkAbort(signal);
-      if (glob && !globMatches(glob, f.rel, guard.platform)) continue;
+      if (globOk && !globOk(f.rel)) continue;
       if (f.size > limits.grepMaxFileBytes) {
         stats.large++;
         continue;
@@ -431,7 +448,8 @@ async function grep(
       const disp = guard.displayPath(f.root, f.rel);
       for (const i of idx) {
         if (hidden?.has(i)) continue;
-        const line = lines[i]!.replace(/\r$/, "").trim();
+        // 先清洗再截断：截在令牌或已知密钥值中间时，前半截就认不出了
+        const line = cleanText(tc.ctx.redact, lines[i]!.replace(/\r$/, "").trim());
         hits.push(`${disp}:${i + 1}: ${cutLine(line, limits.grepLineChars)}`);
         if (hits.length >= max) break;
       }

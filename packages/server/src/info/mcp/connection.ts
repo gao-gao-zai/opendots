@@ -18,6 +18,11 @@ export const MCP_REQUEST_TIMEOUT_MS = 60_000;
 export const MCP_CONNECT_TIMEOUT_MS = 15_000;
 /** listTools 最多翻几页。 */
 const MAX_LIST_PAGES = 20;
+/**
+ * 一个连接上服务端最多反过来发几个请求：每个都要 POST 一次错误回去，对方可以在每个 POST 的响应里再塞一批，
+ * 来回放大。超过就断开这个连接（之后这个服务的工具调用都报错）。
+ */
+export const MCP_MAX_SERVER_REQUESTS = 100;
 
 export class McpResponseTooLarge extends Error {
   override readonly name = "McpResponseTooLarge";
@@ -44,6 +49,8 @@ export interface McpConnectOptions {
   connectTimeoutMs?: number;
   /** 服务端发来请求时（已经回了错误），给调用方记日志。 */
   onServerRequest?: (method: string) => void;
+  /** 服务端反过来发的请求超过这么多就断开（默认 MCP_MAX_SERVER_REQUESTS）。 */
+  maxServerRequests?: number;
 }
 
 function guardedFetch(base: FetchLike, maxBytes: number, onOversize: () => void): FetchLike {
@@ -114,8 +121,11 @@ export class McpConnection {
     const client = new Client({ name: "opendots-info", version: "0.2.0" }, { capabilities: {}, jsonSchemaValidator: NO_VALIDATION });
     // 服务端反过来发的请求一律回错误：去掉 SDK 默认的 ping 应答，其余方法本来就没有处理函数，交给兜底。
     client.removeRequestHandler("ping");
+    const maxServerRequests = opts.maxServerRequests ?? MCP_MAX_SERVER_REQUESTS;
+    let serverRequests = 0;
     client.fallbackRequestHandler = async (req) => {
       opts.onServerRequest?.(req.method);
+      if (++serverRequests > maxServerRequests) void holder.conn?.close(new Error("MCP 服务反过来发了太多请求，已断开"));
       throw new McpError(ErrorCode.MethodNotFound, "OpenDots 不接受服务端发来的请求");
     };
     client.onerror = () => {};
@@ -173,10 +183,10 @@ export class McpConnection {
     return out;
   }
 
-  async close(): Promise<void> {
+  async close(reason: Error = new Error("MCP 连接已关闭")): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.current?.abort(new Error("MCP 连接已关闭"));
+    this.current?.abort(reason);
     await this.client.close().catch(() => {});
   }
 }

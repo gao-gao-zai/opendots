@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 本地读取的范围（m2-spec 4.3 第 3 条"根目录""开始时重新核对"，第 12 节第 30 题）。
 // 根目录在登记时算好存进 InfoTask.scope（D 块）；这里在任务开始时重新核对一遍，再按 scope.paths 进一步限定。
-import { matchesGlob } from "node:path";
 import type { InfoTask, Settings } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
+import { compileGlob, type GlobMatcher } from "./glob.ts";
 import { isWithin, pathApi, pathStringProblem, relPosix } from "./paths.ts";
 
 /** 开始时核对不过：运行器按失败处理，把 message 写进 failure（排队期间工作区被删、项目解绑等）。 */
@@ -69,6 +69,8 @@ interface ScopeRule {
   basename: boolean;
   /** glob 里第一个通配段之前的部分（目录导航用）。 */
   prefix: string;
+  /** glob 的匹配函数（glob.ts，不用会回溯爆炸的 matchesGlob）。 */
+  match: GlobMatcher | null;
 }
 
 /**
@@ -78,11 +80,14 @@ interface ScopeRule {
 export class ScopeFilter {
   private readonly rules: ScopeRule[][];
   private readonly platform: NodeJS.Platform;
+  /** 给了限定（哪怕一条都用不上）：用不上的写法（带 ..、不在任何根目录下、glob 太复杂）不放宽，一律什么都不匹配。 */
+  private readonly limited: boolean;
 
   constructor(paths: readonly string[], roots: readonly string[], platform: NodeJS.Platform) {
     this.platform = platform;
     const api = pathApi(platform);
     this.rules = roots.map(() => []);
+    this.limited = paths.some((p) => p.trim() !== "");
     for (const raw of paths) {
       const p = raw.trim();
       if (p === "") continue;
@@ -101,6 +106,14 @@ export class ScopeFilter {
       if (platform === "win32") rel = rel.toLowerCase();
       if (rel.split("/").includes("..")) continue;
       const glob = GLOB_CHARS.test(rel);
+      let match: GlobMatcher | null = null;
+      if (glob) {
+        try {
+          match = compileGlob(rel);
+        } catch {
+          continue; // 太复杂的 glob：这条不生效（limited 仍为 true，不会因此放宽）
+        }
+      }
       const segs = rel.split("/");
       const firstGlob = segs.findIndex((s) => GLOB_CHARS.test(s));
       const rule: ScopeRule = {
@@ -108,13 +121,14 @@ export class ScopeFilter {
         glob,
         basename: glob && !rel.includes("/"),
         prefix: glob ? segs.slice(0, Math.max(0, firstGlob)).join("/") : rel,
+        match,
       };
       for (const t of targets) this.rules[t]!.push(rule);
     }
   }
 
   get active(): boolean {
-    return this.rules.some((r) => r.length > 0);
+    return this.limited;
   }
 
   private norm(rel: string): string {
@@ -129,10 +143,11 @@ export class ScopeFilter {
     return rules.some((r) => {
       if (r.pattern === "") return true;
       if (!r.glob) return rel === r.pattern || rel.startsWith(r.pattern + "/");
-      if (r.basename) return rel.split("/").some((seg) => matchesGlob(seg, r.pattern));
+      const m = r.match!;
+      if (r.basename) return rel.split("/").some((seg) => m(seg));
       // 本身匹配，或者某一层上级目录匹配（"src/*" 选中的目录下面的文件也算）。
       const segs = rel.split("/");
-      for (let i = segs.length; i >= 1; i--) if (matchesGlob(segs.slice(0, i).join("/"), r.pattern)) return true;
+      for (let i = segs.length; i >= 1; i--) if (m(segs.slice(0, i).join("/"))) return true;
       return false;
     });
   }
