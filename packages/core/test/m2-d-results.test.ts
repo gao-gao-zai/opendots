@@ -123,6 +123,17 @@ describe("info.run 结果的映射", () => {
     expect(x!.text).toContain("要不要重做由你决定");
   });
 
+  it("运行器自己交回 stopped（没人要求停）：转 stopped，info_failed 写“它被停下了”，运行器的说明附在后面，不另起 external", () => {
+    const { s, dotId, id, e } = running();
+    settle(s, e, "succeeded", { status: "stopped", failure: { kind: "stopped", message: "收到了中止信号" }, partial: null, usage: usage() });
+    expect(task(s, id)).toMatchObject({ status: "stopped", stopRequestedBy: null, failure: { kind: "stopped", message: "收到了中止信号" } });
+    const got = deliveriesOf(s, dotId);
+    expect(got.map((x) => [x.kind, x.source, x.attrs.reason])).toEqual([["info_failed", "platform", "stopped"]]);
+    expect(got[0]!.text).toContain("它被停下了");
+    expect(got[0]!.text).toContain("说明：收到了中止信号");
+    expect(got[0]!.text).not.toContain("用户停止了它");
+  });
+
   it("执行器判为 failed（处理函数抛了致命错误）：转 failed（kind=other），错误原文另起一项 source=external", () => {
     const { s, dotId, id, e } = running();
     s.fail(e, "EffectFatalError: 运行器坏了", { failureKind: "other", message: "运行器坏了" });
