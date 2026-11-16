@@ -2,19 +2,21 @@
 // 场景测试的外壳（m1-spec 9.4）：真的 OpenDots（数据库、总线、执行器、git、进程管理器、MCP、DotRuntime 全是真代码），
 // 只换掉最外层的两个边界：Codex 适配器（FakeCodex）和 Dot 的模型（FauxDotModel）。
 // 等待一律用"等某个状态出现"或"等执行器、Dot、总线都停下来"，不 sleep、不轮询时间。
-// 里程碑 2（m2-spec 9.1）：`dots` 选项建总 Dot 和几个专业 Dot；tell、dotTool 可以指定 Dot；advanceBy 按看门狗的步长推进时间。
+// 里程碑 2（m2-spec 9.1）：`dots` 选项建总 Dot 和几个专业 Dot（`chief` 是建总 Dot 的快捷方式）；tell、dotTool 可以指定 Dot；
+// advanceBy 按看门狗的步长推进时间；`sc.info` 是信息搜集的假模型、假搜索来源、本机网页和假 MCP 服务（scenario-info.ts）。
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Actor, CommandBodyInput, CommandOutcome } from "@opendots/contracts";
+import type { Actor, CommandBodyInput, CommandOutcome, DotToolName } from "@opendots/contracts";
 import type { Collection, Entities } from "@opendots/core";
 import { dotCommandIdFor } from "@opendots/core/testing";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
 import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from "./faux-dot.ts";
 import { ManualClock } from "./manual-clock.ts";
+import { ScenarioInfo, type ScenarioInfoOptions } from "./scenario-info.ts";
 
 type Row<C extends Collection> = Entities[C];
 
@@ -32,7 +34,17 @@ export type ScenarioDot = Omit<DotCreateInput, "model" | "projectIds" | "proposa
 
 /** 不传 `dots` 时建的那一个专业 Dot（和 M1 一样）。 */
 const DEFAULT_DOTS: ScenarioDot[] = [{ name: "小点", charter: "帮你管项目" }];
+/** `chief: true` 时建的总 Dot。 */
+const DEFAULT_CHIEF: ScenarioDot = { name: "总管", charter: "统筹各个专业 Dot", role: "chief" };
 const FAUX_MODEL = { provider: "faux", modelId: "faux-1" } as const;
+
+/** 要建的 Dot：`dots`（默认「小点」），给了 `chief` 时前面加一个总 Dot。 */
+function dotSpecs(opts: ScenarioOptions): ScenarioDot[] {
+  const dots = opts.dots ?? DEFAULT_DOTS;
+  if (!opts.chief) return dots;
+  const chief: ScenarioDot = opts.chief === true ? DEFAULT_CHIEF : { ...DEFAULT_CHIEF, ...opts.chief, role: "chief" };
+  return [chief, ...dots];
+}
 
 /** 指定这次操作对哪个 Dot；不写用 `Scenario.dotId`。 */
 export interface DotTarget {
@@ -56,6 +68,13 @@ export interface ScenarioOptions {
    * 和 `bare`、`dataDir` 不能一起给（那两种都不建 Dot）。
    */
   dots?: ScenarioDot[];
+  /**
+   * 建总 Dot 的快捷方式：在 `dots`（不传时是默认的专业 Dot「小点」）前面加一个总 Dot。
+   * true 用默认的「总管」；也可以给名字、职责等（role 固定是 chief）。编号在 `Scenario.chiefDotId`。
+   */
+  chief?: boolean | Omit<ScenarioDot, "role">;
+  /** 信息搜集的假模型、抓取放行回环（`sc.info`）；重启时传原来的 ScenarioInfo 接着用。 */
+  info?: ScenarioInfoOptions | ScenarioInfo;
   /** 起 HTTP（端口 0 = 随便找一个）。 */
   http?: boolean;
   /** 项目目录里的初始文件。 */
@@ -116,10 +135,22 @@ export function scenarioMasterKeyFile(root: string): string {
 
 export class ScenarioError extends Error {}
 
+/** work_order_create 的工具结果。 */
+export interface WorkOrderCreated {
+  workOrderId: string;
+  status: string;
+  deduplicated?: boolean;
+  note?: string;
+  /** 被拒时工具结果不是 JSON，这里是 Dot 看到的拒绝说明（lastToolResult 的写法）。 */
+  text?: string;
+}
+
 export class Scenario {
   readonly app: OpenDots;
   readonly codex: FakeCodex;
   readonly model: FauxDotModel;
+  /** 信息搜集：假模型、假搜索来源、本机网页、假 MCP 服务（m2-spec 9.1）。 */
+  readonly info: ScenarioInfo;
   /** 手动时钟；用真实时间时为 null。 */
   readonly clock: ManualClock | null;
   readonly dataDir: string;
@@ -136,10 +167,21 @@ export class Scenario {
   ownsRoot: boolean;
   private closed = false;
 
-  private constructor(app: OpenDots, codex: FakeCodex, model: FauxDotModel, clock: ManualClock | null, root: string, dataDir: string, repo: string, ownsRoot: boolean) {
+  private constructor(
+    app: OpenDots,
+    codex: FakeCodex,
+    model: FauxDotModel,
+    info: ScenarioInfo,
+    clock: ManualClock | null,
+    root: string,
+    dataDir: string,
+    repo: string,
+    ownsRoot: boolean,
+  ) {
     this.app = app;
     this.codex = codex;
     this.model = model;
+    this.info = info;
     this.clock = clock;
     this.root = root;
     this.dataDir = dataDir;
@@ -148,15 +190,19 @@ export class Scenario {
   }
 
   static async create(opts: ScenarioOptions = {}): Promise<Scenario> {
-    if (opts.bare && opts.dots) throw new ScenarioError("bare 不建项目和 Dot，不能同时给 dots");
+    if (opts.bare && (opts.dots || opts.chief)) throw new ScenarioError("bare 不建项目和 Dot，不能同时给 dots、chief");
     // 复用数据目录时不建项目和 Dot（库里有什么用什么），给了 dots 也不会建：不悄悄丢掉。
-    if (opts.dataDir && opts.dots) throw new ScenarioError("复用数据目录（dataDir）时不建 Dot，不能同时给 dots");
+    if (opts.dataDir && (opts.dots || opts.chief)) throw new ScenarioError("复用数据目录（dataDir）时不建 Dot，不能同时给 dots、chief");
+    const specs = dotSpecs(opts);
     const ownsRoot = !opts.dataDir;
     const root = opts.dataDir ? dirname(opts.dataDir) : realpathSync(mkdtempSync(join(tmpdir(), "opendots-scn-")));
     const dataDir = opts.dataDir ?? join(root, "data");
     const repo = opts.repo ?? makeRepo(join(root, "repo"), opts.files);
     const model = opts.model ?? new FauxDotModel();
     const clock = opts.clock === "real" ? null : (opts.clock ?? new ManualClock());
+    const info = opts.info instanceof ScenarioInfo ? opts.info : new ScenarioInfo(opts.info);
+    // options.info 按字段合并：opts.app.info 里给的（比如 mcpTools）盖过外壳的默认，没给的照样用假模型、假来源。
+    const { info: appInfo, ...appRest } = opts.app ?? {};
     let codex: FakeCodex | null = null;
     const app = createOpenDots({
       dataDir,
@@ -170,14 +216,19 @@ export class Scenario {
         return codex;
       },
       dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0], ...(clock ? { timers: clock } : {}) },
+      // 信息搜集用自己的假模型（FauxInfoModel），请求不会落进 FauxDotModel 的队列（m2-spec 9.1）。
+      info: { ...info.appOptions(clock), ...appInfo },
       executor: { backoff: () => 0, ...(clock ? { scheduler: clock } : {}) },
       ...(clock ? { clock, watchdog: { scheduler: clock } } : {}),
-      ...opts.app,
+      ...appRest,
     });
-    const s = new Scenario(app, codex!, model, clock, root, dataDir, repo, ownsRoot);
+    const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot);
+    // 认 Dot 时先按库里每个 Dot 的 roleLine 原样比对（名字里带换行、伪造编号也认得对）；重启后换成新服务的库。
+    model.useDots(() => app.store.find("dots", {}));
+    info.attach(s);
     await app.start();
     try {
-      if (!opts.bare && !opts.dataDir) await s.setupProjectAndDots(opts.dots ?? DEFAULT_DOTS);
+      if (!opts.bare && !opts.dataDir) await s.setupProjectAndDots(specs);
       else {
         s.projectId = app.store.find("projects", {})[0]?.id ?? "";
         const dots = app.store.find("dots", {});
@@ -254,6 +305,29 @@ export class Scenario {
     await this.settle();
     if (got === null) throw new ScenarioError(`${tool} 没有返回结果`);
     return got;
+  }
+
+  /**
+   * 让总 Dot 调一次工具（`dotTool` 指定 `chiefDotId`），返回工具结果。没有总 Dot 时抛错。
+   */
+  async chiefTool<T = Record<string, unknown>>(tool: DotToolName<"chief">, args: Parameters<typeof fauxToolCall>[1]): Promise<T> {
+    if (!this.chiefDotId) throw new ScenarioError("这个场景没有总 Dot：Scenario.create 时给 chief 或 dots 里放一个 role=chief 的");
+    return this.dotTool<T>(tool, args, { dotId: this.chiefDotId });
+  }
+
+  /**
+   * 总 Dot 下一张任务单（调 work_order_create）。不写办理方时给 `this.dotId`，描述默认空、验收标准默认"做完"。
+   * 返回工具结果（`workOrderId`、`status`，去重时带 `deduplicated`）；被拒时不抛错，结果里只有 `text`（拒绝的说明），调用方自己看。
+   */
+  async issueWorkOrder(input: { title: string; toDotId?: string; description?: string; acceptanceCriteria?: string } & Record<string, unknown>): Promise<WorkOrderCreated> {
+    const args = { toDotId: this.dotId, description: "", acceptanceCriteria: "做完", ...input };
+    return this.chiefTool<WorkOrderCreated>("work_order_create", args as Parameters<typeof fauxToolCall>[1]);
+  }
+
+  /** 存一个密钥（照 HTTP 的 PUT /secrets/:name：先加密，再提交 secret.put）。 */
+  async putSecret(name: string, value: string): Promise<void> {
+    const { ciphertext, nonce } = this.app.vault.encrypt(value);
+    await this.run("user", { type: "secret.put", payload: { name, ciphertext, nonce } });
   }
 
   /** 你批准一条命令配置（检查、初始化）。 */
@@ -400,6 +474,8 @@ export class Scenario {
       dataDir: this.dataDir,
       repo: this.repo,
       model: opts.model ?? this.model,
+      // 信息搜集的脚本、假来源、解析表、起的服务器都接着用。
+      info: this.info,
       clock: this.clock ?? "real",
       ...(opts.script ? { script: opts.script } : {}),
       ...(opts.fakeCodex ? { fakeCodex: opts.fakeCodex } : {}),
@@ -419,6 +495,8 @@ export class Scenario {
       await this.settle().catch(() => {});
       await this.app.stop();
     }
+    // 起的网页服务器、假 MCP 服务归最后接手的那个场景（重启后的新场景）关。
+    if (this.info.owner === this) await this.info.closeResources();
     if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true });
   }
 }

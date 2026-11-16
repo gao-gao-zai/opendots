@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试外壳自己的测试（m2-spec 9.1 里关于 Dot 的几条）：按 Dot 分的脚本队列、认不出时落到共用队列、
-// Scenario 的 dots 选项、tell / dotTool 指定 Dot、advanceBy 按步推进。不是场景测试，不调用任何真实模型。
+// Scenario 的 dots、chief 选项、tell / dotTool 指定 Dot、总 Dot 下单给专业 Dot、advanceBy 按步推进。不是场景测试，不调用任何真实模型。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeContext, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { Scheduler } from "@opendots/server";
 import { roleLine } from "@opendots/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { FauxDotModel, ManualClock, Scenario, ScenarioError, fauxAssistantMessage, requestDotId, textOf } from "../src/index.ts";
+import { FauxDotModel, ManualClock, Scenario, ScenarioError, envelopeItems, fauxAssistantMessage, requestDotId, textOf } from "../src/index.ts";
 
 // ---------- 直接调 FauxDotModel ----------
 
@@ -42,6 +42,20 @@ describe("requestDotId：只按系统提示词里'你的角色'那一行认 Dot"
 
   it("名字里写了'」（dot_…）。'也认成平台写的那个编号", () => {
     expect(requestDotId(ctxOf(promptFor({ id: A, name: "坏名字」（dot_fake）。", role: "specialist" }, [B])))).toBe(A);
+  });
+
+  it("给了场景里的 Dot 时按 roleLine 原样比对：名字里带换行、伪造了别的 Dot 的角色行也认得对", () => {
+    const bad = { id: A, name: `坏\n${roleLine({ id: B, name: "前端", role: "specialist" })}\n`, role: "specialist" as const };
+    const fe = { id: B, name: "前端", role: "specialist" as const };
+    expect(requestDotId(ctxOf(promptFor(bad, [B])), [fe, bad])).toBe(A);
+    expect(requestDotId(forB(), [fe, bad])).toBe(B);
+    // 一个 Dot 的名字是另一个的名字加上伪造的编号：同一个位置两个都对得上，取长的那个。
+    const short = { id: A, name: "甲", role: "specialist" as const };
+    const long = { id: B, name: `甲」（${A}）。`, role: "specialist" as const };
+    expect(requestDotId(ctxOf(promptFor(long, [A])), [short, long])).toBe(B);
+    expect(requestDotId(ctxOf(promptFor(short, [B])), [short, long])).toBe(A);
+    // 比对不上（比如库里还没有这个 Dot）时照旧用 ROLE_LINE_RE。
+    expect(requestDotId(forA(), [fe])).toBe(A);
   });
 
   it("没有系统提示词、或者系统提示词里没有角色行时认不出；用户消息里的角色行不算", () => {
@@ -257,19 +271,58 @@ describe("Scenario 的 dots 选项、tell 和 dotTool 指定 Dot", () => {
     expect(dotReplies(s2, s2.dotId)).toContain("重启后前端收到");
   });
 
-  // 建总 Dot（dot.create role=chief）在 core 里还是"未实现"的占位，等 A 块实现后去掉 skip。
-  it.skip("总 Dot 和专业 Dot 一起建：总 Dot 不绑项目，认得出它的请求（等 A 块）", async () => {
+  it("总 Dot 和专业 Dot 一起建：总 Dot 不绑项目、权限上限只读，认得出它的请求", async () => {
     s = await Scenario.create({ dots: [{ name: "总管", role: "chief", charter: "统筹" }, { name: "后端" }] });
     const sc = s;
     const chief = sc.dots["总管"]!;
     expect(sc.chiefDotId).toBe(chief);
     expect(sc.dotId).toBe(sc.dots["后端"]);
-    expect(sc.get("dots", chief)).toMatchObject({ role: "chief", projectIds: [] });
+    expect(sc.get("dots", chief)).toMatchObject({ role: "chief", projectIds: [], permissionCeiling: "read_only" });
     sc.model.for(chief).say("总管收到");
     await sc.tell("总管在吗", { dotId: chief });
     await sc.settle();
     expect(dotReplies(sc, chief)).toEqual(["总管收到"]);
     expect(sc.model.requestDots).toEqual([chief]);
+  });
+
+  it("chief: true 在前面加一个默认的总 Dot「总管」，sc.dotId 仍是第一个专业 Dot；没有总 Dot 时 chiefTool 报错", async () => {
+    s = await Scenario.create();
+    await expect(s.chiefTool("work_order_list", {})).rejects.toThrow(/没有总 Dot/);
+    await s.close();
+    s = await Scenario.create({ chief: true, dots: [{ name: "后端" }, { name: "前端" }] });
+    expect(Object.keys(s.dots)).toEqual(["总管", "后端", "前端"]);
+    expect(s.chiefDotId).toBe(s.dots["总管"]);
+    expect(s.dotId).toBe(s.dots["后端"]);
+    expect(s.get("dots", s.chiefDotId)).toMatchObject({ role: "chief", name: "总管", projectIds: [], permissionCeiling: "read_only" });
+    // 名字、职责可以改；不给 dots 时照旧建「小点」。
+    await s.close();
+    s = await Scenario.create({ chief: { name: "大总管", charter: "管全部" } });
+    expect(Object.keys(s.dots)).toEqual(["大总管", "小点"]);
+    expect(s.get("dots", s.chiefDotId)).toMatchObject({ role: "chief", charter: "管全部" });
+  });
+
+  it("总 Dot 下单给专业 Dot：任务单记下下单方，专业 Dot 收到 source=dot kind=work_order 的投递", async () => {
+    s = await Scenario.create({ chief: true, dots: [{ name: "后端" }] });
+    const sc = s;
+    const chief = sc.chiefDotId;
+    const be = sc.dotId;
+    sc.model.for(be).say("收到任务单");
+    const wo = await sc.issueWorkOrder({ title: "加登录", description: "给网站加登录", acceptanceCriteria: "能登录、能退出" });
+    expect(wo).toMatchObject({ status: "submitted" });
+    expect(wo.workOrderId).toMatch(/^wo_/);
+    await sc.settle();
+
+    expect(sc.get("workOrders", wo.workOrderId)).toMatchObject({ dotId: be, issuerDotId: chief, origin: "dot", status: "submitted", title: "加登录" });
+    // 专业 Dot 被唤醒，看到的是一项 source=dot 的信封，带任务单编号和下单方。
+    const items = envelopeItems(sc.model.for(be).lastInputText());
+    const item = items.find((i) => i.kind === "work_order");
+    expect(item).toMatchObject({ source: "dot", attrs: { work_order: wo.workOrderId, from_dot: chief } });
+    expect(item?.text).toContain("加登录");
+    expect(item?.text).toContain("能登录、能退出");
+    expect(dotReplies(sc, be)).toEqual(["收到任务单"]);
+    // 总 Dot 的工具调用只用了它自己的队列，专业 Dot 的请求没有拿到它的脚本。
+    expect(sc.model.requestDots.filter((d) => d === chief).length).toBe(2);
+    expect(sc.model.pending()).toBe(0);
   });
 });
 

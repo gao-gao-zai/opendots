@@ -5,12 +5,15 @@
 // 脚本按 Dot 分（m2-spec 9.1）：`faux.for(dotId).call(...)` 只给这个 Dot 的请求用。
 // 认 Dot 只看请求的系统提示词（开头那条 system 消息）里"你的角色"那一行，用 ROLE_LINE_RE 取编号；
 // 不按"提示词里出现了哪个编号"认：名册里有好几个 Dot 的编号。
+// 场景里知道有哪些 Dot（`useDots`）时，先按每个 Dot 的 roleLine(dot) 原样比对，取最先出现的那个：
+// 名字里带换行、名字里伪造了"」（dot_…）。"时 ROLE_LINE_RE（逐行匹配）会认错，原样比对不会；比对不上再用 ROLE_LINE_RE。
 // 每次请求先取这个 Dot 自己的脚本，没有就取共用队列（`faux.script(...)`，M1 的写法），再没有就用 fallback。
 // 认不出 Dot 的请求直接取共用队列。
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, getInitialSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Model, TranscriptContext } from "@earendil-works/pi-ai";
-import { ROLE_LINE_RE } from "@opendots/server";
+import type { Dot } from "@opendots/contracts";
+import { ROLE_LINE_RE, roleLine } from "@opendots/server";
 
 export { fauxAssistantMessage, fauxText, fauxToolCall };
 
@@ -30,14 +33,30 @@ interface Waiter {
 /** 这次请求选好的那一步，跟着请求的选项一起传到 faux provider（不靠两边排队的先后配对）。 */
 const STEP = Symbol("opendots.faux.step");
 
+/** 认 Dot 时要知道的几项。 */
+export type KnownDot = Pick<Dot, "id" | "name" | "role">;
+
 /**
- * 认出请求属于哪个 Dot：只看系统提示词里"你的角色"那一行（ROLE_LINE_RE 的第 1 组）。
- * 没有系统提示词、或者没有这一行时返回 null。
+ * 认出请求属于哪个 Dot：只看系统提示词里"你的角色"那一行。
+ * 给了 dots 时，先找哪个 Dot 的 roleLine(dot) 原样出现在某一行的开头，取最先出现的那个（同一个位置取长的）；
+ * 都比对不上（或者没给 dots）时用 ROLE_LINE_RE 的第 1 组。没有系统提示词、或者没有这一行时返回 null。
  */
-export function requestDotId(ctx: TranscriptContext): string | null {
+export function requestDotId(ctx: TranscriptContext, dots: readonly KnownDot[] = []): string | null {
   const sys = getInitialSystemMessage(ctx.messages);
   if (!sys) return null;
-  return ROLE_LINE_RE.exec(getSystemMessageText(sys))?.[1] ?? null;
+  const text = getSystemMessageText(sys);
+  let best: { id: string; at: number; len: number } | null = null;
+  for (const d of dots) {
+    const line = roleLine(d);
+    for (let at = text.indexOf(line); at >= 0; at = text.indexOf(line, at + 1)) {
+      if (at > 0 && text[at - 1] !== "\n") continue;
+      // 同一个位置上有两个 Dot 都对得上（一个的名字是另一个的名字加上伪造的编号）时取长的那个：短的只是它的开头。
+      if (!best || at < best.at || (at === best.at && line.length > best.len)) best = { id: d.id, at, len: line.length };
+      break;
+    }
+  }
+  if (best) return best.id;
+  return ROLE_LINE_RE.exec(text)?.[1] ?? null;
 }
 
 /** 一个脚本队列：先进先出。共用队列和每个 Dot 的队列都是它。 */
@@ -113,6 +132,7 @@ export class FauxDotModel extends StepQueue {
   readonly requestDots: (string | null)[] = [];
   private readonly perDot = new Map<string, FauxDotScript>();
   private readonly waiters: Waiter[] = [];
+  private knownDots: () => readonly KnownDot[] = () => [];
   /** 脚本用完时的回复；默认一句普通的文字，不调工具，这一轮就结束了。 */
   fallback: DotFallback = () => fauxAssistantMessage("好的。");
 
@@ -123,6 +143,20 @@ export class FauxDotModel extends StepQueue {
 
   get model(): Model<string> {
     return this.faux.getModel();
+  }
+
+  /** 告诉它场景里有哪些 Dot（Scenario 建好服务后调用；重启后换成新服务的）：认 Dot 时先按 roleLine 原样比对。 */
+  useDots(dots: () => readonly KnownDot[]): void {
+    this.knownDots = dots;
+  }
+
+  /** 读不出场景里的 Dot（服务正在停、库已经关了）时不按名字比对，退回 ROLE_LINE_RE。 */
+  private dotsForMatch(): readonly KnownDot[] {
+    try {
+      return this.knownDots();
+    } catch {
+      return [];
+    }
   }
 
   /** 某个 Dot 的脚本队列；同一个编号每次拿到的是同一个。 */
@@ -140,7 +174,7 @@ export class FauxDotModel extends StepQueue {
 
   /** 注入 DotRuntimeDeps.streamSimple。 */
   readonly streamSimple: StreamFn = (model, context, options) => {
-    const dotId = requestDotId(context);
+    const dotId = requestDotId(context, this.dotsForMatch());
     this.requests.push(structuredClone(context));
     this.requestDots.push(dotId);
     this.wakeWaiters();
