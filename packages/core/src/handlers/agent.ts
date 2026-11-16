@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Agent 的命令：派活、发消息、中断、停止、重新打开、交回汇报（3.6、4.5、4.7、4.9）。
-import { PRESET_RANK, WORK_ORDER_TERMINAL, type Agent, type OutboxMessage, type WorkOrder } from "@opendots/contracts";
+// Agent 的命令：派活、发消息、中断、停止、重新打开、交回汇报（3.6、4.5、4.7、4.9），
+// 以及里程碑 2 你直接管的 Agent：新建、交给 Dot 接管、归档（m2-spec 第 6 节）。
+import {
+  AGENT_HOLDS_SLOT,
+  PRESET_RANK,
+  WORK_ORDER_TERMINAL,
+  type Agent,
+  type AgentTurn,
+  type Dot,
+  type OutboxMessage,
+  type Request,
+  type WorkOrder,
+  type Workspace,
+} from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
@@ -19,9 +31,10 @@ import {
   requireAccepted,
   requireOwnedBy,
   requireRole,
+  roleOf,
   setAgent,
 } from "./helpers.ts";
-import { stopAgent } from "./lifecycle.ts";
+import { formatReport, stopAgent } from "./lifecycle.ts";
 
 type H = Pick<
   HandlerMap,
@@ -113,6 +126,13 @@ function withStepWarning<T extends object>(result: T, warning: string | null): T
 
 const DEAD: readonly Agent["status"][] = ["interrupted", "failed", "stopped", "archived"];
 
+/** Agent 能不能在这个工作区里干活（m1-spec 3.6、2.3）。agent.spawn 和 agent.create（m2-spec 6.1）共用。 */
+function requireAgentWorkspace(ws: Workspace): void {
+  if (ws.kind === "merge_temp") reject("bad_request", "合并检查用的临时工作区不能派 Agent");
+  if (ws.status === "init_failed") reject("invalid_state", "工作区初始化失败：请先修好初始化命令，或者换一个工作区");
+  if (ws.status === "removing" || ws.status === "removed") reject("invalid_state", "工作区已被清理");
+}
+
 const PRESET_LABEL = { read_only: "只读", workspace_write: "工作区可写", full_access: "完全访问" } as const;
 
 /**
@@ -124,6 +144,75 @@ export function userActedOnAgent(d: Draft, a: Agent, what: string): void {
   if (!a.dotId) return;
   deliver(d, { dotId: a.dotId, kind: "user_agent_action", source: "user", text: escapeEnvelope(what), attrs: agentAttrs(a), agentId: a.id });
 }
+
+// ---------- 你直接管的 Agent：交给 Dot 接管（m2-spec 6.3） ----------
+
+/** 认识 agent_handover 和 adoptAgentIds 的最低工具集版本（m2-spec 3.6 第 3 条）。 */
+const HANDOVER_MIN_TOOLSET = 2;
+/** 交接说明里简报最多放多少字。 */
+const HANDOVER_BRIEF_CHARS = 4000;
+/** 交接时转过去的每条请求原文最多多少字。 */
+const HANDOVER_REQUEST_CHARS = 2000;
+
+/** 交接的目标 Dot 不能还在旧会话：旧会话不认识 agent_handover，也没有 adoptAgentIds（m2-spec 3.6 第 3 条）。还没有会话的按新会话算。 */
+function requireHandoverSession(d: Draft, dot: Dot): void {
+  const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : null;
+  if (!session || session.toolsetVersion >= HANDOVER_MIN_TOOLSET) return;
+  if (dot.rotating) reject("conflict", `「${dot.name}」正在新开会话，开好之后再交接`);
+  reject("invalid_state", `「${dot.name}」还在旧会话里，认不出交接过来的 Agent：请先给它新开会话`);
+}
+
+/**
+ * 交接时附给 Dot 的最近一份汇报（m2-spec 6.3）。还没投出去的那一轮不算：它收尾时会照常投给新的 Dot，
+ * 不然 Dot 会收到两遍（在跑或收尾中的轮次、停止时还在跑的那一轮）。
+ */
+function lastDeliveredReport(d: Draft, a: Agent): AgentTurn | null {
+  const pending = new Set([a.finishing?.turnId, a.stopping?.turnIdAtStop].filter((x): x is string => !!x));
+  return (
+    d
+      .find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true })
+      .find((t) => t.report !== null && t.status !== "running" && !pending.has(t.id)) ?? null
+  );
+}
+
+/**
+ * agent_handover 的正文（source=user）：你的说明加上平台拼的现状。只放你写的、平台生成的文字、编号和截断后的标题
+ * （第 12 节第 32 题）：待处理的请求只列编号和种类，原文另投一条 source=agent。整段转义，和 userActedOnAgent 一样（D-135）。
+ */
+function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrder | null, note: string | null, pending: readonly Request[]): string {
+  const lines = [`用户把 Agent「${clip(a.title, 200)}」（${a.id}）交给你接管。`];
+  if (note && note.trim()) lines.push("", "用户的说明：", note.trim());
+  lines.push(
+    "",
+    "现状（平台生成）：",
+    `- 状态：${a.status}，已跑 ${a.turnCount} 轮`,
+    `- 预设：${PRESET_LABEL[a.preset]}${a.network ? "，联网" : ""}`,
+    `- 项目：${clip(projectName, 200)}（${ws.projectId}）`,
+    `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`,
+    `- 任务单：${wo ? `「${clip(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
+    `- 待处理的请求：${pending.length ? `${pending.map((r) => `${r.id}（${r.kind}）`).join("、")}，原文见紧接着的一条` : "没有"}`,
+    "- 简报：",
+    clip(a.brief, HANDOVER_BRIEF_CHARS),
+  );
+  if (!wo) lines.push("", "这个 Agent 没挂任务单。除了闲聊或只问问题，请用 work_order_open 的 adoptAgentIds 登记（D-92）。");
+  return escapeEnvelope(lines.join("\n"));
+}
+
+/** handover_requests 的正文（source=agent）：Agent 写的提问、审批的原文，写法照 M1 的 agent_question 投递。 */
+function handoverRequestsText(pending: readonly Request[]): string {
+  return pending
+    .map((r) => {
+      const opts = r.options.length ? `\n选项：${r.options.map((o) => `${o.id}=${o.label}`).join("，")}` : "";
+      const how = r.kind === "agent_question" ? `用 agent_answer 回答，requestId=${r.id}` : `审批只能由用户处理，requestId=${r.id}`;
+      return `【${r.kind}】${clip(r.title, 200)}\n${clip(r.body, HANDOVER_REQUEST_CHARS)}${opts}\n（${how}）`;
+    })
+    .join("\n\n");
+}
+
+// ---------- 归档（m2-spec 6.4） ----------
+
+/** 归档前要先当场停下的状态：没有占名额，停下就能归档（D-173 的"queued、没有会话的 limited"）。 */
+const STOP_THEN_ARCHIVE: readonly Agent["status"][] = ["queued", "limited"];
 
 export const agentHandlers: H = {
   "agent.spawn"(d, cmd) {
@@ -141,9 +230,7 @@ export const agentHandlers: H = {
     }
     const ws = must(d, "workspaces", p.workspaceId, "工作区");
     if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", "这个工作区不属于你绑定的项目");
-    if (ws.kind === "merge_temp") reject("bad_request", "合并检查用的临时工作区不能派 Agent");
-    if (ws.status === "init_failed") reject("invalid_state", "工作区初始化失败：请先修好初始化命令，或者换一个工作区");
-    if (ws.status === "removing" || ws.status === "removed") reject("invalid_state", "工作区已被清理");
+    requireAgentWorkspace(ws);
     if (PRESET_RANK[p.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `权限超过上限：你的上限是"${PRESET_LABEL[dot.permissionCeiling]}"`);
     }
@@ -283,17 +370,126 @@ export const agentHandlers: H = {
     d.result = { turnId: turn.id };
   },
 
-  // ---- 里程碑 2 的新命令：B 块填（m2-spec 6.1、6.3、6.4） ----
+  // ---- 里程碑 2：你直接管的 Agent（m2-spec 6.1、6.3、6.4） ----
 
-  "agent.create"() {
-    reject("bad_request", "未实现");
+  /**
+   * 你直接新建 Agent（m2-spec 6.1）：没有 Dot、不挂任务单、没有去重键。提交表单就是批准，完全访问和联网都不另要批准；
+   * 你是最高一层，没有权限上限（D-45）。名额、写锁、账号受限、工作区初始化和 Dot 派的一样，由 schedule 判断。
+   */
+  "agent.create"(d, cmd) {
+    const p = cmd.body.payload;
+    const ws = must(d, "workspaces", p.workspaceId, "工作区");
+    must(d, "projects", ws.projectId, "项目");
+    requireAgentWorkspace(ws);
+    ensureAccount(d);
+    const id = d.newId("agent");
+    d.put(
+      "agents",
+      newAgentRecord(d, {
+        id,
+        dotId: null,
+        workOrderId: null,
+        workspaceId: ws.id,
+        title: p.title,
+        brief: p.brief,
+        model: p.model,
+        reasoningEffort: p.reasoningEffort,
+        preset: p.preset,
+        network: p.network,
+        changeScope: p.changeScope,
+        allowSharedWrite: p.allowSharedWrite,
+        dedupeKey: null,
+        queuedReason: null,
+        spawnApprovalRequestId: null,
+        createdBy: "user",
+      }),
+    );
+    d.result = () => {
+      const a = d.get("agents", id)!;
+      return { agentId: id, status: a.status, queuedReason: a.queuedReason };
+    };
   },
 
-  "agent.handover"() {
-    reject("bad_request", "未实现");
+  /**
+   * 把你建的 Agent 交给专业 Dot 接管（m2-spec 6.3）：只能交一次，只能交给专业 Dot，项目要已经绑定，预设不能超过 Dot 的上限。
+   * Agent 自己的状态不变，之后的投递照 M1 投给这个 Dot。没给任务单的由 Dot 用 adoptAgentIds 登记，平台不自动开单（D-92）。
+   */
+  "agent.handover"(d, cmd) {
+    const p = cmd.body.payload;
+    const a = must(d, "agents", p.agentId, "Agent");
+    // 先看归属：已经归 Dot 管的，重新打开也交不了，不要提示"先重新打开"。
+    if (a.dotId) reject("invalid_state", "这个 Agent 已经归 Dot 管了：只能交接一次，也不能在 Dot 之间转");
+    if (a.status === "archived") reject("invalid_state", "Agent 已归档：先重新打开再交接");
+    const dot = must(d, "dots", p.dotId, "Dot");
+    if (roleOf(dot) !== "specialist") reject("forbidden", "只能交给专业 Dot：总 Dot 不能有 Agent（D-104）");
+    const ws = must(d, "workspaces", a.workspaceId, "工作区");
+    const prj = must(d, "projects", ws.projectId, "项目");
+    if (!dot.projectIds.includes(prj.id)) reject("forbidden", `「${dot.name}」没有绑定项目「${prj.name}」：先在这个 Dot 的设置里绑定它，再交接`);
+    if (PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling]) {
+      reject("forbidden", `Agent 的预设"${PRESET_LABEL[a.preset]}"超过了「${dot.name}」的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"：权限只能逐层收紧（D-45）`);
+    }
+    let wo: WorkOrder | null = null;
+    if (p.workOrderId) {
+      wo = must(d, "workOrders", p.workOrderId, "任务单");
+      if (wo.dotId !== dot.id) reject("forbidden", `这张任务单不是「${dot.name}」办理的`);
+      if (wo.status !== "working" && wo.status !== "input_required") reject("invalid_state", `任务单处于 ${wo.status}：只能挂到办理中（working、input_required）的单上`);
+    }
+    requireHandoverSession(d, dot);
+
+    const next = setAgent(d, a.id, { dotId: dot.id, workOrderId: wo?.id ?? null, takenOverAt: d.now });
+    // 名下还没了结的请求改归这个 Dot；审批仍然只能你批（D-45，request.respond 里核对）。
+    const open = d.find("requests", { agentId: a.id, status: ["pending", "answered"] }, { orderBy: "createdAt" });
+    for (const r of open) if (r.dotId !== dot.id) d.put("requests", { ...r, dotId: dot.id });
+    const pending = open.filter((r) => r.status === "pending");
+
+    deliver(d, {
+      dotId: dot.id,
+      kind: "agent_handover",
+      source: "user",
+      text: handoverText(next, ws, prj.name, wo, p.note, pending),
+      attrs: agentAttrs(next),
+      agentId: a.id,
+    });
+    // 请求原文是 Agent 写的：另起一条，标 source=agent（3.5"来源标注"、第 12 节第 32 题）。
+    if (pending.length > 0) {
+      deliver(d, { dotId: dot.id, kind: "handover_requests", source: "agent", text: handoverRequestsText(pending), attrs: { agent: a.id }, agentId: a.id });
+    }
+    // 最近一份汇报的原文，让 Dot 看到 Agent 自己写的（第 12 节第 22 题）。
+    const turn = lastDeliveredReport(d, next);
+    if (turn?.report) {
+      deliver(d, {
+        dotId: dot.id,
+        kind: "agent_report",
+        source: "agent",
+        text: formatReport(turn.report, turn.reportFile),
+        attrs: agentAttrs(next, { turn: turn.id, handover: "1" }),
+        agentId: a.id,
+      });
+    }
+    d.result = { agentId: a.id, dotId: dot.id, workOrderId: wo?.id ?? null };
   },
 
-  "agent.archive"() {
-    reject("bad_request", "未实现");
+  /**
+   * 手动归档（m2-spec 6.4）：空闲的直接归档；queued、limited 的先当场停下再归档（D-173）；占名额的拒绝，要先停止。
+   * Dot 派的也能用，归档 Dot 的 Agent 时告诉 Dot（D-50）。归档后照旧能 agent.reopen。
+   */
+  "agent.archive"(d, cmd) {
+    const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
+    if (a.status === "archived") reject("invalid_state", "Agent 已经归档了");
+    if (a.status === "stopping") reject("invalid_state", "Agent 正在停止：等它停下后再归档");
+    if (AGENT_HOLDS_SLOT.includes(a.status)) reject("invalid_state", `Agent 处于 ${a.status}，还占着并发名额：请先停止它`);
+    // 空闲的（AGENT_RESUMABLE_IDLE）在 setAgent 里当场归档（helpers.ts 的 archiveNow，结束进程、删私有临时目录）。
+    let cur = setAgent(d, a.id, { archivePending: true });
+    let how = "";
+    if (STOP_THEN_ARCHIVE.includes(cur.status)) {
+      const dropped = cur.outbox.length;
+      // 当场停下的不另投"Agent 已停止"，由下面这条一并告诉 Dot（D-173）；进程还在的照 4.5 停下，停下后归档、仍投"Agent 已停止"。
+      cur = stopAgent(d, cur.id, { by: "user", reason: "你归档了它", silent: true });
+      const lost = dropped > 0 ? `，有 ${dropped} 条排着的消息没有发出去` : "";
+      how = cur.status === "archived" ? `：它原来是 ${a.status}，已当场停下${lost}` : `：它原来是 ${a.status}，正在停下，停下后归档`;
+    }
+    // 标题是 Dot 起的：截断后再放进这条 source=user 的条目（3.5"来源标注"、第 12 节第 32 题）。
+    userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」${how}。`);
+    d.result = { agentId: a.id, status: cur.status };
   },
 };

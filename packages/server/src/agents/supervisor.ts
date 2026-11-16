@@ -17,12 +17,16 @@ import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 
-/** 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。 */
+/**
+ * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
+ * 不预设有 Dot（m2-spec 6.3）：你直接建的 Agent 也用这一份；它开线程时下发、恢复会话时重发（D-162），
+ * 按归属切换的话交接前后就不一致了。M1 留下的 Agent 恢复会话时照样换成这一份。
+ */
 export const DEVELOPER_INSTRUCTIONS = [
-  "你在 OpenDots 平台里工作，任务由编排者 Dot 派给你。",
-  "每一轮工作结束前，必须调用 MCP 服务 opendots 的工具 submit_report 交回汇报：状态（done / partial / blocked / failed）、做了什么、改动在哪里、遗留问题、需要 Dot 决定的事。",
+  "你在 OpenDots 平台里工作，任务由安排你工作的人（Dot 或用户）交给你。",
+  "每一轮工作结束前，必须调用 MCP 服务 opendots 的工具 submit_report 交回汇报：状态（done / partial / blocked / failed）、做了什么、改动在哪里、遗留问题、需要别人决定的事。",
   "不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。",
-  "只改和任务有关的文件。遇到需要别人决定的问题，可以提问，或者写进汇报的“需要 Dot 决定的事”。",
+  "只改和任务有关的文件。遇到需要别人决定的问题，可以提问，或者写进汇报的“需要别人决定的事”。",
 ].join("\n");
 
 /** 超过这个长度的命令输出存成文件，事件里只留最后一部分（D-145）。 */

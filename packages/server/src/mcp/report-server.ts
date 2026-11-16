@@ -32,11 +32,15 @@ export const SUBMIT_REPORT_TOOL = "submit_report";
 /** 一个令牌最多同时开几个会话；超出时关掉最早的。 */
 const MAX_SESSIONS_PER_TOKEN = 8;
 
+/**
+ * submit_report 的说明。不预设有 Dot（m2-spec 6.3）：你直接建的 Agent 也看得到，汇报的读者可能是 Dot，也可能是你。
+ * 说法和 supervisor.ts 的开发者指令、core 的 FOLLOWUP_TEXT 一致。
+ */
 export const SUBMIT_REPORT_DESCRIPTION = [
   "向 OpenDots 提交这一轮工作的汇报。做完这一轮的工作、结束之前调用一次；只做记录，不会触发其他操作，也不需要等待审批。",
   "字段：status 状态（done 完成、partial 部分完成、blocked 被卡住、failed 失败）；summary 做了什么；",
-  "changes 改动在哪里（分支、文件）；openIssues 遗留问题；decisionsNeeded 需要 Dot 决定的事。",
-  `请写得简洁；超过约 ${REPORT_TEXT_LIMIT} 字时全文会另存，Dot 先只看到前面一部分。`,
+  "changes 改动在哪里（分支、文件）；openIssues 遗留问题；decisionsNeeded 需要别人决定的事。",
+  `请写得简洁；超过约 ${REPORT_TEXT_LIMIT} 字时全文会另存，对方先只看到前面一部分。`,
 ].join("");
 
 /** 工具参数：照 contracts 的 Report，加上中文说明。 */
@@ -45,7 +49,7 @@ export const submitReportInput = {
   summary: Report.shape.summary.describe("做了什么"),
   changes: Report.shape.changes.describe("改动在哪里：分支、文件"),
   openIssues: Report.shape.openIssues.describe("遗留问题"),
-  decisionsNeeded: Report.shape.decisionsNeeded.describe("需要 Dot 决定的事"),
+  decisionsNeeded: Report.shape.decisionsNeeded.describe("需要别人决定的事"),
 };
 
 interface TokenBinding {
@@ -278,7 +282,8 @@ export class McpReportServer {
       return errorResult("OpenDots 暂时没能记录这份汇报，请稍后重试。");
     }
     if (outcome.status === "rejected") return errorResult(`汇报没有被接受：${outcome.message}`);
-    const note = fullTextFile ? `全文 ${length} 字已另存，Dot 会先看到前面一部分。` : "";
+    // 中性写法（m2-spec 6.3）：读汇报的可能是 Dot，也可能是用户。
+    const note = fullTextFile ? `全文 ${length} 字已另存，对方会先看到前面一部分。` : "";
     return { content: [{ type: "text", text: `汇报已记录。${note}` }] };
   }
 

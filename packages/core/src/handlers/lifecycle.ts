@@ -17,8 +17,12 @@ import {
   setAgent,
 } from "./helpers.ts";
 
+/**
+ * 追问汇报（4.8）。不预设有 Dot（m2-spec 6.3）：你直接建的 Agent 也会收到，交接前后写法一致。
+ * 和 supervisor.ts 的开发者指令、report-server.ts 的 submit_report 说明用同一个说法"需要别人决定的事"。
+ */
 export const FOLLOWUP_TEXT =
-  "这一轮你还没有调用 submit_report 交回汇报。请现在调用 submit_report：写明状态、做了什么、改动在哪里、遗留问题、需要 Dot 决定的事。不要再做别的改动。";
+  "这一轮你还没有调用 submit_report 交回汇报。请现在调用 submit_report：写明状态、做了什么、改动在哪里、遗留问题、需要别人决定的事。不要再做别的改动。";
 export const LIMIT_RESUME_TEXT = "额度已恢复，请继续之前的工作。";
 
 export function isPlatformWorktree(d: Draft, workspaceId: string): boolean {

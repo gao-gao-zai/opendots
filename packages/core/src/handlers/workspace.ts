@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
-import type { CheckRun, Merge, Workspace } from "@opendots/contracts";
+import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
 import { selectChecks } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
@@ -155,6 +155,39 @@ export function retryMerge(d: Draft, mergeId: string, why: string): void {
   startMerge(d, m.id);
 }
 
+/**
+ * 登记一个新 worktree，等 workspace.create_worktree 建好（6.1）。Dot 的 workspace.request 和你的 workspace.create（m2-spec 6.1）共用：
+ * 建好之后照样走 workspace.init。起点为空用项目默认分支（D-93）。
+ */
+function newWorktree(d: Draft, prj: Project, x: { baseRef: string | null; shortName: string | null; workOrderId: string | null }): Workspace {
+  if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库，不能新开 worktree");
+  const id = d.newId("workspace");
+  const ws = d.put("workspaces", {
+    id,
+    projectId: prj.id,
+    path: `${PENDING_PATH_PREFIX}${id}`,
+    kind: "worktree",
+    status: "creating",
+    branch: null,
+    baseRef: x.baseRef ?? prj.defaultBranch,
+    shortName: x.shortName,
+    workOrderId: x.workOrderId,
+    mergeId: null,
+    initFailReason: null,
+    initCheckRunId: null,
+    artifacts: [],
+    createdAt: d.now,
+    updatedAt: d.now,
+  });
+  d.effect({ type: "workspace.create_worktree", payload: { workspaceId: id } });
+  return ws;
+}
+
+/** 网页表单里没填的项会是空字符串：当作没给。 */
+function blankToNull(v: string | null): string | null {
+  return v && v.trim() ? v.trim() : null;
+}
+
 export const workspaceHandlers: H = {
   "workspace.request"(d, cmd) {
     const p = cmd.body.payload;
@@ -176,27 +209,8 @@ export const workspaceHandlers: H = {
       return;
     }
     if (p.kind === "worktree") {
-      if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库，不能新开 worktree");
-      const id = d.newId("workspace");
-      d.put("workspaces", {
-        id,
-        projectId: prj.id,
-        path: `${PENDING_PATH_PREFIX}${id}`,
-        kind: "worktree",
-        status: "creating",
-        branch: null,
-        baseRef: p.baseRef ?? prj.defaultBranch,
-        shortName: p.shortName,
-        workOrderId: p.workOrderId,
-        mergeId: null,
-        initFailReason: null,
-        initCheckRunId: null,
-        artifacts: [],
-        createdAt: d.now,
-        updatedAt: d.now,
-      });
-      d.effect({ type: "workspace.create_worktree", payload: { workspaceId: id } });
-      d.result = { workspaceId: id, status: "creating" };
+      const ws = newWorktree(d, prj, { baseRef: p.baseRef, shortName: p.shortName, workOrderId: p.workOrderId });
+      d.result = { workspaceId: ws.id, status: ws.status };
       return;
     }
     if (!p.path) reject("bad_request", "用其他目录时请给出 path");
@@ -278,9 +292,14 @@ export const workspaceHandlers: H = {
     d.result = () => ({ mergeId: id, status: d.get("merges", id)!.status });
   },
 
-  // ---- 里程碑 2：B 块填（m2-spec 6.1） ----
-
-  "workspace.create"() {
-    reject("bad_request", "未实现");
+  /**
+   * 你直接新开 worktree（m2-spec 6.1）：和 Dot 的 workspace_request 走同一套动作（workspace.create_worktree、workspace.init），
+   * 只是不带 Dot、不挂任务单（分支名用 adhoc，D-132），也不用批准。建好之后可以在上面新建 Agent（agent.create）。
+   */
+  "workspace.create"(d, cmd) {
+    const p = cmd.body.payload;
+    const prj = must(d, "projects", p.projectId, "项目");
+    const ws = newWorktree(d, prj, { baseRef: blankToNull(p.baseRef), shortName: blankToNull(p.shortName), workOrderId: null });
+    d.result = { workspaceId: ws.id, status: ws.status };
   },
 };

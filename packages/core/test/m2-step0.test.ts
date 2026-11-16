@@ -174,7 +174,7 @@ describe("只许你发的命令（USER_ONLY_COMMANDS）", () => {
 
 describe("新命令的占位（各块填）", () => {
   it("一律 bad_request 未实现", () => {
-    const { s, dotId, projectId } = setup();
+    const { s, dotId } = setup();
     const sid = sessionOf(s, dotId);
     const cases: [Command["actor"], CommandBodyInput][] = [
       ["dot", { type: "dot.mail.send", payload: { dotId, toDotId: "dot_x", kind: "notice", title: "t", body: "" } }],
@@ -183,10 +183,7 @@ describe("新命令的占位（各块填）", () => {
       ["dot", { type: "info.start", payload: { dotId, mode: "web", question: "q" } }],
       ["runtime", { type: "info.usage", payload: { infoTaskId: "inf_1", usage: {} } }],
       ["user", { type: "info.stop", payload: { infoTaskId: "inf_1" } }],
-      ["user", { type: "agent.create", payload: { workspaceId: "ws_1", title: "t", brief: "b", preset: "read_only" } }],
-      ["user", { type: "agent.handover", payload: { agentId: "ag_1", dotId } }],
-      ["user", { type: "agent.archive", payload: { agentId: "ag_1" } }],
-      ["user", { type: "workspace.create", payload: { projectId } }],
+      // agent.create、agent.handover、agent.archive、workspace.create 已由 B 块实现，见 m2-b-agent.test.ts。
     ];
     for (const [actor, body] of cases) {
       const r = s.try(actor, body, actor === "dot" ? `cmd:dot:${sid}:${body.type}:0` : undefined);
