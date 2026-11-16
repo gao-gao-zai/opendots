@@ -350,13 +350,12 @@ describe("Dot 能提交的命令（DOT_COMMANDS）和集中认调用方（m2-spe
   });
 });
 
-describe("看门狗的新规则占位（C 块）", () => {
-  it("model_patrol、work_order_deadline、work_order_unaccepted：bad_request 未实现，不是“被接受但没有产生事件”", () => {
+describe("看门狗的新规则（C 块已实现，详见 m2-c-*.test.ts）", () => {
+  it("model_patrol、work_order_deadline、work_order_unaccepted：条件不成立时也被受理，记 timer.skipped，不是“被接受但没有产生事件”", () => {
     const { s, dotId } = setup();
     for (const rule of ["model_patrol", "work_order_deadline", "work_order_unaccepted"] as const) {
       const r = s.try("watchdog", { type: "watchdog.fire", payload: { rule, objectId: dotId, version: 0 } });
-      expect(r, rule).toMatchObject({ ok: false, code: "bad_request" });
-      expect((r as { message: string }).message, rule).toMatch(/^未实现/);
+      expect(r, rule).toMatchObject({ ok: true });
     }
   });
 });

@@ -5,7 +5,7 @@ import { InMemoryActivityTracker } from "./activity.ts";
 import { evaluateWatchdog, watchdogCommand, type WatchdogFire } from "./rules.ts";
 import { FakeWorld, MIN, T0, atMs, makeAgent, makeRequest } from "./testing.ts";
 
-const settings = DEFAULT_SETTINGS.watchdog;
+const settings = DEFAULT_SETTINGS;
 
 function evalAt(world: FakeWorld, ms: number, activity = new InMemoryActivityTracker()): WatchdogFire[] {
   return evaluateWatchdog(world.state, { nowMs: Date.parse(T0) + ms, settings, activity });

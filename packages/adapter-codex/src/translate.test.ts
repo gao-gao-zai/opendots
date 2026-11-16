@@ -59,10 +59,12 @@ describe("translateItem", () => {
 
   it("压缩、MCP 调用、计划、不认识的种类", () => {
     expect(translateItem("ag", item({ type: "contextCompaction", id: "k" }), "started")).toMatchObject({ type: "compaction", status: "in_progress", text: "正在压缩上下文" });
+    // 里程碑 2 起 MCP 调用是 tool_call 条目（m2-spec 2.2），详见 translate-m2-c.test.ts。
     expect(translateItem("ag", item({ type: "mcpToolCall", id: "m", server: "opendots", tool: "submit_report", status: "failed", error: { message: "boom" } }), "completed")).toMatchObject({
-      type: "notice",
+      type: "tool_call",
       status: "failed",
       text: "调用 MCP 工具 opendots.submit_report：boom",
+      tool: { server: "opendots", name: "submit_report" },
     });
     expect(translateItem("ag", item({ type: "plan", id: "p", text: "" }), "completed")).toMatchObject({ type: "notice", text: null });
     expect(translateItem("ag", item({ type: "sleep", id: "s" }), "completed")).toMatchObject({ type: "notice", text: "Codex 条目：sleep" });
