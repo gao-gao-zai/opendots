@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // TanStack Query 的查询键。列表一律是 [名字, 筛选条件]，筛选条件的字段名和实体字段同名，
 // 这样事件带来的快照可以直接判断"该不该出现在这个列表里"（见 cacheUpdates.ts）。
+// 不是实体字段的筛选（Agent 的 owner、untracked，Dot 消息的 dotId）在 cacheUpdates.ts 的 LIST_MATCHERS 里另算。
 
 export type ListFilter = Readonly<Record<string, string | undefined>>;
 
@@ -17,9 +18,26 @@ export type ListName =
   | "agentTurns"
   | "requests"
   | "notifications"
-  | "merges";
+  | "merges"
+  | "dotMails"
+  | "infoTasks";
 
 const list = (name: ListName, filter: ListFilter = {}) => [name, filter] as const;
+
+export type AgentListFilter = {
+  dotId?: string;
+  workOrderId?: string;
+  status?: string;
+  owner?: "none";
+  untracked?: "1";
+};
+
+export type WorkOrderListFilter = {
+  dotId?: string;
+  status?: string;
+  issuerDotId?: string;
+  origin?: string;
+};
 
 export const qk = {
   system: () => ["system"] as const,
@@ -30,13 +48,16 @@ export const qk = {
   workspaces: (filter: { projectId?: string } = {}) => list("workspaces", filter),
   dots: () => list("dots"),
   dot: (id: string) => ["dot", id] as const,
+  /** 层级图（GET /dots/hierarchy），由事件就地修补（lib/hierarchy.ts）。 */
+  hierarchy: () => ["hierarchy"] as const,
   dotSessions: (dotId: string) => list("dotSessions", { dotId }),
   /** 分页（useInfiniteQuery）。 */
   dotMessages: (dotId: string, sessionId: string) => ["dotMessages", dotId, sessionId] as const,
   deliveries: (dotId: string, status?: string) => list("deliveries", { dotId, status }),
-  workOrders: (filter: { dotId?: string; status?: string } = {}) => list("workOrders", filter),
+  workOrders: (filter: WorkOrderListFilter = {}) => list("workOrders", filter),
+  /** WorkOrderDetail：任务单本身加上名下的 Agent、信息搜集任务和 Dot 消息。 */
   workOrder: (id: string) => ["workOrder", id] as const,
-  agents: (filter: { dotId?: string; workOrderId?: string; status?: string } = {}) => list("agents", filter),
+  agents: (filter: AgentListFilter = {}) => list("agents", filter),
   agent: (id: string) => ["agent", id] as const,
   agentTurns: (agentId: string) => list("agentTurns", { agentId }),
   /** 分页（useInfiniteQuery）。 */
@@ -47,6 +68,13 @@ export const qk = {
   merges: (filter: { projectId?: string } = {}) => list("merges", filter),
   merge: (id: string) => ["merge", id] as const,
   checkRun: (id: string) => ["checkRun", id] as const,
+  /** dotId 匹配发件方或收件方。 */
+  dotMails: (filter: { dotId?: string; workOrderId?: string } = {}) => list("dotMails", filter),
+  infoTasks: (filter: { dotId?: string; status?: string } = {}) => list("infoTasks", filter),
+  infoTask: (id: string) => ["infoTask", id] as const,
+  /** 分页（useInfiniteQuery），工具调用记录没有事件，任务更新时重新拉。 */
+  infoLog: (id: string) => ["infoLog", id] as const,
+  infoPage: (id: string, n: number) => ["infoPage", id, n] as const,
 };
 
 /** 列表接口的返回（routes.ts：{ items, nextCursor }）。 */

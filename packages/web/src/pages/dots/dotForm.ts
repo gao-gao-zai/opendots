@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 表单的数据：新建时拼 dot.create 的请求体，修改时只带改过的字段（dot.update）。纯函数，便于测试。
-import type { AgentPreset, Dot } from "@opendots/contracts";
+// 里程碑 2：身份（总 Dot / 专业 Dot，建好后不能改）、巡检间隔、照总 Dot 的建议创建（proposalRequestId，m2-spec 3.2）。
+import type { AgentPreset, Dot, DotRole } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
+import type { DotProposal } from "../../lib/requests.ts";
+import { patrolIntervalCheck } from "../../lib/patrol.ts";
 
 export interface DotFormState {
   name: string;
@@ -15,6 +18,12 @@ export interface DotFormState {
   projectIds: string[];
   permissionCeiling: AgentPreset;
   orchestrationGuide: string;
+  /** 总 Dot 只能有一个，不绑项目、不派 Agent（m2-spec 2.4）。 */
+  role: DotRole;
+  /** 巡检间隔（分钟），null 用设置里的默认值；只有专业 Dot 巡检（5.2）。 */
+  patrolIntervalMin: number | null;
+  /** 照这条 dot_proposal 请求建的。 */
+  proposalRequestId: string | null;
 }
 
 export const EMPTY_DOT_FORM: DotFormState = {
@@ -29,7 +38,18 @@ export const EMPTY_DOT_FORM: DotFormState = {
   projectIds: [],
   permissionCeiling: "workspace_write",
   orchestrationGuide: "",
+  role: "specialist",
+  patrolIntervalMin: null,
+  proposalRequestId: null,
 };
+
+/** 新建总 Dot 的空表单。 */
+export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief" };
+
+/** 照总 Dot 的建议预填：名字、职责、项目来自建议，模型和密钥由你选。 */
+export function formFromProposal(p: DotProposal, requestId: string, base: DotFormState = EMPTY_DOT_FORM): DotFormState {
+  return { ...base, name: p.name, charter: p.charter, projectIds: [...p.projectIds], role: "specialist", proposalRequestId: requestId };
+}
 
 export function formFromDot(dot: Dot): DotFormState {
   return {
@@ -44,6 +64,9 @@ export function formFromDot(dot: Dot): DotFormState {
     projectIds: [...dot.projectIds],
     permissionCeiling: dot.permissionCeiling,
     orchestrationGuide: dot.orchestrationGuide ?? "",
+    role: dot.role ?? "specialist",
+    patrolIntervalMin: dot.patrolIntervalMin ?? null,
+    proposalRequestId: null,
   };
 }
 
@@ -60,24 +83,37 @@ function modelOf(f: DotFormState) {
   };
 }
 
-/** 表单里还缺什么；空数组表示可以提交。 */
-export function dotFormProblems(f: DotFormState): string[] {
+/**
+ * 表单里还缺什么；空数组表示可以提交。defaultPatrolMin 是设置里的默认巡检间隔：
+ * 专业 Dot 的间隔（自己的，或者默认的）和模型的缓存有效期不合时，服务端会拒绝（m2-spec 5.2）。
+ */
+export function dotFormProblems(f: DotFormState, defaultPatrolMin = 15): string[] {
   const out: string[] = [];
   if (!f.name.trim()) out.push("请填写名字");
   if (!f.provider.trim()) out.push("请填写模型供应商");
   if (!f.modelId.trim()) out.push("请填写模型编号");
+  if (f.role === "specialist" && f.provider.trim()) {
+    const c = patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: f.provider.trim() });
+    if (c?.level === "error") out.push(c.text);
+  }
   return out;
 }
 
+/** 带默认值的新字段只在和默认值不同时才带上（M1 的请求体不变）。总 Dot 不绑项目、不设巡检间隔。 */
 export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
-  return {
+  const chief = f.role === "chief";
+  const body: InputOf<"dot.create"> = {
     name: f.name.trim(),
     charter: f.charter,
     model: modelOf(f),
-    projectIds: f.projectIds,
+    projectIds: chief ? [] : f.projectIds,
     permissionCeiling: f.permissionCeiling,
     orchestrationGuide: orNull(f.orchestrationGuide),
   };
+  if (chief) body.role = "chief";
+  if (!chief && f.patrolIntervalMin !== null) body.patrolIntervalMin = f.patrolIntervalMin;
+  if (f.proposalRequestId) body.proposalRequestId = f.proposalRequestId;
+  return body;
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
@@ -103,9 +139,12 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   ) {
     body.model = m;
   }
-  if (!sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
-  if (f.permissionCeiling !== dot.permissionCeiling) body.permissionCeiling = f.permissionCeiling;
+  // 总 Dot 改不了身份、项目和权限上限（m2-spec 3.2），这几项不带。
+  const chief = dot.role === "chief";
+  if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
+  if (!chief && f.permissionCeiling !== dot.permissionCeiling) body.permissionCeiling = f.permissionCeiling;
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;
+  if (!chief && f.patrolIntervalMin !== (dot.patrolIntervalMin ?? null)) body.patrolIntervalMin = f.patrolIntervalMin;
   return Object.keys(body).length ? body : null;
 }

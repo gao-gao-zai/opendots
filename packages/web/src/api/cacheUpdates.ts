@@ -3,7 +3,9 @@
 // planCacheOps 是纯函数：事件带的多是实体完整快照，按编号覆盖到对应的单个实体和各个列表里；
 // 认不出、或者改写了历史的事件（重启对账、清除泄露）直接让全部查询重新拉取。
 import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query";
-import type { StoredEvent } from "@opendots/contracts";
+import type { DotHierarchy, StoredEvent } from "@opendots/contracts";
+import { patchHierarchy } from "../lib/hierarchy.ts";
+import type { HierarchyChange } from "../lib/hierarchy.ts";
 import { qk } from "./keys.ts";
 import type { ListFilter, ListName, ListPage } from "./keys.ts";
 
@@ -20,6 +22,12 @@ export type CacheOp =
   | { op: "pagedPatch"; key: QueryKey; idField: string; id: unknown; patch: Entity }
   /** 单个对象改几个字段（缓存里有才改）。 */
   | { op: "patch"; key: QueryKey; patch: Entity }
+  /** 列表 [name, *] 里按编号改几个字段（比如 Dot 列表的 toolsetVersion，快照里没有它）。 */
+  | { op: "listPatch"; name: ListName; idField: string; id: unknown; patch: Entity }
+  /** 单个对象里的一个子列表（任务单详情的 agents、infoTasks、dotMails）：缓存里有才按编号替换或追加。 */
+  | { op: "child"; key: QueryKey; field: string; idField: string; entity: Entity }
+  /** 层级图就地修补（lib/hierarchy.ts），认不出时重新拉。 */
+  | { op: "hierarchy"; change: HierarchyChange }
   /** 重新拉取；key 为 null 表示全部。 */
   | { op: "invalidate"; key: QueryKey | null };
 
@@ -28,6 +36,11 @@ function entityOps(listName: ListName, key: QueryKey, entity: Entity): CacheOp[]
     { op: "list", name: listName, idField: "id", entity },
     { op: "entity", key, entity, ifPresent: true },
   ];
+}
+
+/** 挂在任务单上的子实体：写进那张单的详情（WorkOrderDetail）。 */
+function detailChild(workOrderId: string | null, field: "agents" | "infoTasks" | "dotMails", entity: Entity): CacheOp[] {
+  return workOrderId ? [{ op: "child", key: qk.workOrder(workOrderId), field, idField: "id", entity }] : [];
 }
 
 export function planCacheOps(event: StoredEvent): CacheOp[] {
@@ -40,8 +53,16 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [{ op: "list", name: "commandConfigs", idField: "id", entity: body.payload }];
     case "dot.created":
     case "dot.updated":
-      return entityOps("dots", qk.dot(body.payload.id), body.payload);
-    case "dot_session.started":
+      return [...entityOps("dots", qk.dot(body.payload.id), body.payload), { op: "hierarchy", change: { kind: "dot", entity: body.payload } }];
+    case "dot_session.started": {
+      // 新开的会话就是这个 Dot 的当前会话：Dot 列表和层级图里的 toolsetVersion 跟着变（m2-spec 3.6）。
+      const s = body.payload;
+      return [
+        { op: "list", name: "dotSessions", idField: "id", entity: s },
+        { op: "listPatch", name: "dots", idField: "id", id: s.dotId, patch: { toolsetVersion: s.toolsetVersion } },
+        { op: "hierarchy", change: { kind: "session", entity: s } },
+      ];
+    }
     case "dot_session.ended":
     case "dot_session.updated":
       return [{ op: "list", name: "dotSessions", idField: "id", entity: body.payload }];
@@ -56,12 +77,17 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "delivery.updated":
       return [{ op: "list", name: "deliveries", idField: "id", entity: body.payload }];
     case "work_order.updated":
-      return entityOps("workOrders", qk.workOrder(body.payload.id), body.payload);
+      // 详情（WorkOrderDetail）合并写入，保留 agents、infoTasks、dotMails。
+      return [...entityOps("workOrders", qk.workOrder(body.payload.id), body.payload), { op: "hierarchy", change: { kind: "workOrder", entity: body.payload } }];
     case "workspace.updated":
       // 快照里没有磁盘占用；列表合并写入，保留读模型里已有的 diskUsageBytes。
       return [{ op: "list", name: "workspaces", idField: "id", entity: body.payload }];
     case "agent.updated":
-      return entityOps("agents", qk.agent(body.payload.id), body.payload);
+      return [
+        ...entityOps("agents", qk.agent(body.payload.id), body.payload),
+        ...detailChild(body.payload.workOrderId, "agents", body.payload),
+        { op: "hierarchy", change: { kind: "agent", entity: body.payload } },
+      ];
     case "agent_turn.updated": {
       const turn = body.payload;
       return [
@@ -81,6 +107,21 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [{ op: "entity", key: qk.checkRun(body.payload.id), entity: body.payload, ifPresent: true }];
     case "merge.updated":
       return entityOps("merges", qk.merge(body.payload.id), body.payload);
+    // 里程碑 2 的新实体（m2-spec 7.3）。
+    case "dot_mail.updated":
+      return [
+        { op: "list", name: "dotMails", idField: "id", entity: body.payload },
+        ...detailChild(body.payload.workOrderId, "dotMails", body.payload),
+      ];
+    case "info_task.updated": {
+      const t = body.payload;
+      return [
+        ...entityOps("infoTasks", qk.infoTask(t.id), t),
+        ...detailChild(t.workOrderId, "infoTasks", t),
+        // 工具调用记录不发事件；任务每次更新（每次模型请求后的用量）时重新拉。
+        { op: "invalidate", key: qk.infoLog(t.id) },
+      ];
+    }
     case "settings.updated":
       return [{ op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false }];
     case "system.updated":
@@ -107,6 +148,33 @@ export function matchesFilter(entity: Entity, filter: ListFilter): boolean {
   for (const [k, v] of Object.entries(filter)) {
     if (v === undefined) continue;
     if (entity[k] !== v) return false;
+  }
+  return true;
+}
+
+type FieldMatcher = (entity: Entity, value: string) => boolean;
+
+/** 不是实体字段的筛选条件：和服务端的查询参数同名（routes.ts 的 READ_ROUTES）。 */
+const LIST_MATCHERS: Partial<Record<ListName, Record<string, FieldMatcher>>> = {
+  agents: {
+    // owner=none：没有 Dot 的。
+    owner: (e, v) => v !== "none" || e.dotId === null,
+    // untracked=1：有 Dot、没挂任务单的。
+    untracked: (e, v) => v !== "1" || (e.dotId !== null && e.dotId !== undefined && e.workOrderId === null),
+  },
+  dotMails: {
+    // dotId 匹配发件方或收件方。
+    dotId: (e, v) => e.fromDotId === v || e.toDotId === v,
+  },
+};
+
+/** 按列表名判断快照符不符合筛选条件。 */
+export function matchesListFilter(name: ListName, entity: Entity, filter: ListFilter): boolean {
+  const special = LIST_MATCHERS[name] ?? {};
+  for (const [k, v] of Object.entries(filter)) {
+    if (v === undefined) continue;
+    const m = special[k];
+    if (m ? !m(entity, v) : entity[k] !== v) return false;
   }
   return true;
 }
@@ -176,7 +244,7 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
         for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
           if (!data || !Array.isArray(data.items)) continue;
           const filter = (key[1] ?? {}) as ListFilter;
-          const next = upsertList(data, op.entity, op.idField, matchesFilter(op.entity, filter));
+          const next = upsertList(data, op.entity, op.idField, matchesListFilter(op.name, op.entity, filter));
           if (next !== data) qc.setQueryData(key, next);
         }
         break;
@@ -203,6 +271,31 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
       case "patch": {
         const old = qc.getQueryData<Entity>(op.key);
         if (old !== undefined) qc.setQueryData(op.key, { ...old, ...op.patch });
+        break;
+      }
+      case "listPatch":
+        for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (!data || !Array.isArray(data.items) || !data.items.some((x) => x[op.idField] === op.id)) continue;
+          qc.setQueryData(key, { ...data, items: data.items.map((x) => (x[op.idField] === op.id ? { ...x, ...op.patch } : x)) });
+        }
+        break;
+      case "child": {
+        const old = qc.getQueryData<Entity>(op.key);
+        const children = old?.[op.field];
+        if (!old || !Array.isArray(children)) break;
+        const list = children as Entity[];
+        const id = op.entity[op.idField];
+        const idx = list.findIndex((x) => x[op.idField] === id);
+        const next = idx < 0 ? [...list, op.entity] : list.map((x, i) => (i === idx ? { ...x, ...op.entity } : x));
+        qc.setQueryData(op.key, { ...old, [op.field]: next });
+        break;
+      }
+      case "hierarchy": {
+        const old = qc.getQueryData<DotHierarchy>(qk.hierarchy());
+        if (!old) break;
+        const next = patchHierarchy(old, op.change);
+        if (next === null) void qc.invalidateQueries({ queryKey: qk.hierarchy() });
+        else if (next !== old) qc.setQueryData(qk.hierarchy(), next);
         break;
       }
       case "invalidate":

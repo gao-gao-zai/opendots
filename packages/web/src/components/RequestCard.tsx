@@ -4,11 +4,14 @@ import { useState } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
+import { useSettings } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
-import { dataString, requestData, responseUi } from "../lib/requests.ts";
+import { dataString, dotProposalOf, infoApprovalOf, requestData, responseUi } from "../lib/requests.ts";
 import type { ResponseOption } from "../lib/requests.ts";
+import { links } from "../lib/router.ts";
 import {
   commandConfigKind,
+  infoMode,
   label,
   networkMeaning,
   preset as presetLabel,
@@ -17,7 +20,7 @@ import {
   requestStatus,
   responseCapability,
 } from "../i18n/zh.ts";
-import { AgentLink, DotLink, ProjectName } from "./links.tsx";
+import { AgentLink, DotLink, InfoTaskLink, ProjectName } from "./links.tsx";
 import { ErrorBox, JsonFold, MetaLine, StatusBadge, Time } from "./ui.tsx";
 
 const PRESETS: readonly string[] = ["read_only", "workspace_write", "full_access"];
@@ -140,6 +143,82 @@ function CommandConfigDetails({ r }: { r: Request }) {
   );
 }
 
+/** 总 Dot 建议新建 Dot（m2-spec 3.2）：名字、职责、项目、理由。平台不替你建，"按建议创建"打开预填的表单。 */
+function ProposalDetails({ r }: { r: Request }) {
+  const p = dotProposalOf(r);
+  return (
+    <>
+      <dl className="kv">
+        <dt>建议的名字</dt>
+        <dd>{p.name}</dd>
+        <dt>职责</dt>
+        <dd className="msg-text">{p.charter || <span className="muted">（没写）</span>}</dd>
+        <dt>项目</dt>
+        <dd>
+          {p.projectIds.length === 0 ? (
+            <span className="muted">不绑定项目</span>
+          ) : (
+            p.projectIds.map((id, i) => (
+              <span key={id}>
+                {i > 0 && "、"}
+                <ProjectName projectId={id} />
+              </span>
+            ))
+          )}
+        </dd>
+        <dt>理由</dt>
+        <dd className="msg-text">{p.reason || <span className="muted">（没写）</span>}</dd>
+      </dl>
+      {r.status === "pending" && (
+        <div className="actions-row">
+          <a className="button primary" href={links.newDot({ proposal: r.id })}>
+            按建议创建
+          </a>
+          <span className="muted small">打开预填好的新建 Dot 表单，模型和密钥由你选</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 联网信息搜集要你批准（m2-spec 4.2）：发起的 Dot、问题全文、启用的来源。 */
+function InfoApprovalDetails({ r }: { r: Request }) {
+  const a = infoApprovalOf(r);
+  const settings = useSettings();
+  // 请求里没带来源时，列出当前设置里启用的（批准后按任务开始时的设置走）。
+  const fallback = settings.data?.info
+    ? [
+        ...settings.data.info.searchSources.filter((s) => s.enabled).map((s) => s.label),
+        ...settings.data.info.mcpServers.filter((m) => m.enabled).map((m) => `${m.label}（MCP）`),
+      ]
+    : [];
+  const sources = a.sources.length ? a.sources : fallback;
+  return (
+    <>
+      <dl className="kv">
+        <dt>发起的 Dot</dt>
+        <dd><DotLink dotId={r.dotId} /></dd>
+        {a.mode && (
+          <>
+            <dt>模式</dt>
+            <dd>{label(infoMode, a.mode)}</dd>
+          </>
+        )}
+        <dt>{a.sources.length ? "用的来源" : "当前设置里启用的来源"}</dt>
+        <dd>{sources.length ? sources.join("、") : <span className="muted">没有启用的来源</span>}</dd>
+        {a.infoTaskId && (
+          <>
+            <dt>任务</dt>
+            <dd><InfoTaskLink infoTaskId={a.infoTaskId} /></dd>
+          </>
+        )}
+      </dl>
+      <div className="small muted">问题全文（批准后，搜索词和抓取的网址都从这里来，会发给上面的来源）：</div>
+      <pre className="ext-block">{a.question}</pre>
+    </>
+  );
+}
+
 function optionClass(o: ResponseOption): string {
   return o.tone === "approve" ? "primary" : o.tone === "reject" ? "danger" : "";
 }
@@ -168,7 +247,9 @@ export function RequestCard({ request: r }: { request: Request }) {
         />
       </div>
       <div className="card-body">
-        {r.body && <div className="msg-text">{r.body}</div>}
+        {r.body && r.kind !== "info_approval" && r.kind !== "dot_proposal" && <div className="msg-text">{r.body}</div>}
+        {r.kind === "dot_proposal" && <ProposalDetails r={r} />}
+        {r.kind === "info_approval" && <InfoApprovalDetails r={r} />}
         {r.kind === "spawn_approval" && <SpawnDetails r={r} />}
         {r.kind === "workspace_request" && <WorkspaceDetails r={r} />}
         {r.kind === "command_config_approval" && <CommandConfigDetails r={r} />}

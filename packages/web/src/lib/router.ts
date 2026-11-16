@@ -1,19 +1,53 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 极简的 hash 路由：#/dots/<id>、#/agents/<id>?dot=…、#/inbox、#/settings/<section>。
+// 极简的 hash 路由：#/dots/<id>、#/agents/<id>?dot=…、#/inbox、#/settings/<section>，
+// 以及里程碑 2 的 #/hierarchy、#/work-orders/<id>、#/info/<id>（m2-spec 8.2）。
 import { useMemo, useSyncExternalStore } from "react";
 
-export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "purge"] as const;
+export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "purge"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export interface AgentFilter {
   dotId?: string;
   workOrderId?: string;
   status?: string;
+  /** none：没有 Dot 的（你直接建的，m2-spec 6.1）。 */
+  owner?: "none";
+  /** "1"：有 Dot、没挂任务单的（m2-spec 2.3）。 */
+  untracked?: "1";
+}
+
+/** 已结束的任务单看多久以内的。 */
+export const CLOSED_WITHIN = ["1d", "7d", "30d", "all"] as const;
+export type ClosedWithin = (typeof CLOSED_WITHIN)[number];
+
+export interface WorkOrderFilter {
+  /** 办理的 Dot。 */
+  dotId?: string;
+  /** 下单的总 Dot。 */
+  issuerDotId?: string;
+  origin?: "user" | "dot";
+  /** 已结束一栏的时间范围，默认 7d。 */
+  closed?: ClosedWithin;
+}
+
+export interface InfoFilter {
+  dotId?: string;
+  status?: string;
+}
+
+/** 新建 Dot 时带的参数：建总 Dot，或者照总 Dot 的建议建（m2-spec 3.2）。 */
+export interface DotCreateParams {
+  role?: "chief";
+  /** dot_proposal 请求的编号。 */
+  proposal?: string;
 }
 
 export type Route =
-  | { page: "dots"; dotId: string | null; sessionId: string | null; creating: boolean }
-  | { page: "agents"; agentId: string | null; filter: AgentFilter }
+  | { page: "dots"; dotId: string | null; sessionId: string | null; creating: boolean; create?: DotCreateParams }
+  | { page: "agents"; agentId: string | null; filter: AgentFilter; creating?: true }
+  | { page: "hierarchy" }
+  | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter }
+  | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
   | { page: "settings"; section: SettingsSection; itemId: string | null };
 
@@ -28,6 +62,10 @@ function dec(s: string | undefined): string | null {
   }
 }
 
+function setIf<T extends object, K extends keyof T>(obj: T, key: K, value: T[K] | null | undefined): void {
+  if (value !== null && value !== undefined && value !== "") obj[key] = value;
+}
+
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#/, "");
   const [pathPart = "", queryPart = ""] = raw.split("?", 2);
@@ -36,20 +74,45 @@ export function parseHash(hash: string): Route {
   switch (parts[0]) {
     case undefined:
     case "dots": {
-      if (parts[1] === "new") return { page: "dots", dotId: null, sessionId: null, creating: true };
+      if (parts[1] === "new") {
+        const create: DotCreateParams = {};
+        if (q.get("role") === "chief") create.role = "chief";
+        setIf(create, "proposal", q.get("proposal"));
+        const route: Route = { page: "dots", dotId: null, sessionId: null, creating: true };
+        if (create.role || create.proposal) route.create = create;
+        return route;
+      }
       const dotId = dec(parts[1]);
       const sessionId = parts[2] === "sessions" ? dec(parts[3]) : null;
       return { page: "dots", dotId, sessionId, creating: false };
     }
     case "agents": {
       const filter: AgentFilter = {};
-      const dotId = q.get("dot");
-      const workOrderId = q.get("wo");
-      const status = q.get("status");
-      if (dotId) filter.dotId = dotId;
-      if (workOrderId) filter.workOrderId = workOrderId;
-      if (status) filter.status = status;
+      setIf(filter, "dotId", q.get("dot"));
+      setIf(filter, "workOrderId", q.get("wo"));
+      setIf(filter, "status", q.get("status"));
+      if (q.get("owner") === "none") filter.owner = "none";
+      if (q.get("untracked") === "1") filter.untracked = "1";
+      if (parts[1] === "new") return { page: "agents", agentId: null, filter, creating: true };
       return { page: "agents", agentId: dec(parts[1]), filter };
+    }
+    case "hierarchy":
+      return { page: "hierarchy" };
+    case "work-orders": {
+      const filter: WorkOrderFilter = {};
+      setIf(filter, "dotId", q.get("dot"));
+      setIf(filter, "issuerDotId", q.get("issuer"));
+      const origin = q.get("origin");
+      if (origin === "user" || origin === "dot") filter.origin = origin;
+      const closed = q.get("closed");
+      if (closed && (CLOSED_WITHIN as readonly string[]).includes(closed)) filter.closed = closed as ClosedWithin;
+      return { page: "workOrders", workOrderId: dec(parts[1]), filter };
+    }
+    case "info": {
+      const filter: InfoFilter = {};
+      setIf(filter, "dotId", q.get("dot"));
+      setIf(filter, "status", q.get("status"));
+      return { page: "info", infoTaskId: dec(parts[1]), filter };
     }
     case "inbox":
       return { page: "inbox" };
@@ -65,10 +128,20 @@ export function parseHash(hash: string): Route {
 
 const enc = encodeURIComponent;
 
+function withQuery(base: string, q: URLSearchParams): string {
+  const qs = q.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
 export function hrefFor(route: Route): string {
   switch (route.page) {
     case "dots":
-      if (route.creating) return "#/dots/new";
+      if (route.creating) {
+        const q = new URLSearchParams();
+        if (route.create?.role) q.set("role", route.create.role);
+        if (route.create?.proposal) q.set("proposal", route.create.proposal);
+        return withQuery("#/dots/new", q);
+      }
       if (!route.dotId) return "#/dots";
       return route.sessionId ? `#/dots/${enc(route.dotId)}/sessions/${enc(route.sessionId)}` : `#/dots/${enc(route.dotId)}`;
     case "agents": {
@@ -76,9 +149,26 @@ export function hrefFor(route: Route): string {
       if (route.filter.dotId) q.set("dot", route.filter.dotId);
       if (route.filter.workOrderId) q.set("wo", route.filter.workOrderId);
       if (route.filter.status) q.set("status", route.filter.status);
-      const qs = q.toString();
-      const base = route.agentId ? `#/agents/${enc(route.agentId)}` : "#/agents";
-      return qs ? `${base}?${qs}` : base;
+      if (route.filter.owner) q.set("owner", route.filter.owner);
+      if (route.filter.untracked) q.set("untracked", route.filter.untracked);
+      const base = route.creating ? "#/agents/new" : route.agentId ? `#/agents/${enc(route.agentId)}` : "#/agents";
+      return withQuery(base, q);
+    }
+    case "hierarchy":
+      return "#/hierarchy";
+    case "workOrders": {
+      const q = new URLSearchParams();
+      if (route.filter.dotId) q.set("dot", route.filter.dotId);
+      if (route.filter.issuerDotId) q.set("issuer", route.filter.issuerDotId);
+      if (route.filter.origin) q.set("origin", route.filter.origin);
+      if (route.filter.closed) q.set("closed", route.filter.closed);
+      return withQuery(route.workOrderId ? `#/work-orders/${enc(route.workOrderId)}` : "#/work-orders", q);
+    }
+    case "info": {
+      const q = new URLSearchParams();
+      if (route.filter.dotId) q.set("dot", route.filter.dotId);
+      if (route.filter.status) q.set("status", route.filter.status);
+      return withQuery(route.infoTaskId ? `#/info/${enc(route.infoTaskId)}` : "#/info", q);
     }
     case "inbox":
       return "#/inbox";
@@ -90,11 +180,17 @@ export function hrefFor(route: Route): string {
 /** 常用链接。 */
 export const links = {
   dots: () => "#/dots",
-  newDot: () => "#/dots/new",
+  newDot: (create?: DotCreateParams) => hrefFor({ page: "dots", dotId: null, sessionId: null, creating: true, create }),
   dot: (dotId: string, sessionId?: string | null) =>
     hrefFor({ page: "dots", dotId, sessionId: sessionId ?? null, creating: false }),
   agent: (agentId: string) => hrefFor({ page: "agents", agentId, filter: {} }),
   agents: (filter: AgentFilter = {}) => hrefFor({ page: "agents", agentId: null, filter }),
+  newAgent: () => hrefFor({ page: "agents", agentId: null, filter: {}, creating: true }),
+  hierarchy: () => "#/hierarchy",
+  workOrders: (filter: WorkOrderFilter = {}) => hrefFor({ page: "workOrders", workOrderId: null, filter }),
+  workOrder: (workOrderId: string) => hrefFor({ page: "workOrders", workOrderId, filter: {} }),
+  infoTasks: (filter: InfoFilter = {}) => hrefFor({ page: "info", infoTaskId: null, filter }),
+  infoTask: (infoTaskId: string) => hrefFor({ page: "info", infoTaskId, filter: {} }),
   inbox: () => "#/inbox",
   settings: (section: SettingsSection, itemId?: string | null) =>
     hrefFor({ page: "settings", section, itemId: itemId ?? null }),

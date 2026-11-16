@@ -7,8 +7,11 @@ import { useStore } from "./lib/store.ts";
 import { t } from "./i18n/zh.ts";
 import { AgentsPage } from "./pages/agents/AgentsPage.tsx";
 import { DotsPage } from "./pages/dots/DotsPage.tsx";
+import { HierarchyPage } from "./pages/hierarchy/HierarchyPage.tsx";
 import { InboxPage } from "./pages/inbox/InboxPage.tsx";
+import { InfoPage } from "./pages/info/InfoPage.tsx";
 import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
+import { WorkOrdersPage } from "./pages/work-orders/WorkOrdersPage.tsx";
 
 function PairingGate() {
   const { unauthorized, live, queryClient } = useServices();
@@ -44,7 +47,10 @@ export function App() {
       <Nav route={route} />
       <main className="main">
         {route.page === "dots" && <DotsPage route={route} />}
+        {route.page === "hierarchy" && <HierarchyPage />}
+        {route.page === "workOrders" && <WorkOrdersPage route={route} />}
         {route.page === "agents" && <AgentsPage route={route} />}
+        {route.page === "info" && <InfoPage route={route} />}
         {route.page === "inbox" && <InboxPage />}
         {route.page === "settings" && <SettingsPage route={route} />}
       </main>

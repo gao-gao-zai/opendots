@@ -1,14 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 新建和修改 Dot：名字、职责说明、模型、绑定的项目、权限上限、编排指引（m1-spec 8）。
-import { useState } from "react";
+// 里程碑 2：新建总 Dot（只能有一个，提示可以设日花费上限，m2-spec 第 12 节第 31 题）、照总 Dot 的建议预填（3.2）、
+// 专业 Dot 的巡检间隔（最小 5 分钟，超过缓存有效期当场提示，5.2）。
+import { useEffect, useState } from "react";
 import type { AgentPreset, Dot } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useProjects, useSettings } from "../../api/queries.ts";
+import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { CheckField, NumberField, TextArea, TextField } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
-import { preset as presetLabel, presetMeaning, t } from "../../i18n/zh.ts";
-import { EMPTY_DOT_FORM, dotCreateBody, dotFormProblems, dotUpdateBody, formFromDot } from "./dotForm.ts";
+import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
+import { dotProposalOf } from "../../lib/requests.ts";
+import { links } from "../../lib/router.ts";
+import type { DotCreateParams } from "../../lib/router.ts";
+import { dotRole, preset as presetLabel, presetMeaning, t } from "../../i18n/zh.ts";
+import {
+  EMPTY_CHIEF_FORM,
+  EMPTY_DOT_FORM,
+  dotCreateBody,
+  dotFormProblems,
+  dotUpdateBody,
+  formFromDot,
+  formFromProposal,
+} from "./dotForm.ts";
 import type { DotFormState } from "./dotForm.ts";
 
 const PRESETS: AgentPreset[] = ["read_only", "workspace_write", "full_access"];
@@ -22,18 +36,70 @@ function createdDotId(result: unknown): string | null {
   return null;
 }
 
-export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | null) => void }) {
-  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : EMPTY_DOT_FORM));
+/** 建总 Dot 时的说明和日花费上限的提示。 */
+function ChiefNotes({ dailyCostUsd }: { dailyCostUsd: number | null | undefined }) {
+  const cap = typeof dailyCostUsd === "number" ? `现在是每个 Dot 每天 ${dailyCostUsd} 美元。` : "现在没有设。";
+  return (
+    <>
+      <div className="notice">
+        总 Dot 负责把你交代的事分给各个专业 Dot、跟进它们的进展。它不绑项目、不派 Agent、不合并分支；
+        要新的专业 Dot 时，它会在收件箱里向你建议，由你决定建不建。总 Dot 只能有一个，建好后身份不能改。
+      </div>
+      <div className="notice">
+        <strong>日花费上限：</strong>
+        {cap}
+        总 Dot 会唤醒其他 Dot，一件事可能引起好几个 Dot 的模型请求。可以在
+        <a href={links.settings("general")}>设置的"通用"</a>
+        里设一个每天的上限，到了就暂停那个 Dot 并通知你。
+      </div>
+    </>
+  );
+}
+
+type ProposalState = "none" | "loading" | "applied" | "gone";
+
+/** 照建议创建：请求还在等你回复才预填、带上 proposalRequestId；已经处理过的给出提示。 */
+function useProposalPrefill(proposalId: string | undefined, apply: (f: (prev: DotFormState) => DotFormState) => void) {
+  const pending = useRequests("pending");
+  const [state, setState] = useState<ProposalState>(proposalId ? "loading" : "none");
+  const r = pending.data?.items.find((x) => x.id === proposalId && x.kind === "dot_proposal") ?? null;
+  useEffect(() => {
+    if (state !== "loading" || !proposalId || pending.isPending) return;
+    if (r) {
+      apply((prev) => formFromProposal(dotProposalOf(r), r.id, prev));
+      setState("applied");
+    } else setState("gone");
+  }, [state, proposalId, pending.isPending, r, apply]);
+  return { state, request: r };
+}
+
+export function DotForm({
+  dot,
+  onDone,
+  create: params,
+}: {
+  dot?: Dot;
+  onDone?: (dotId: string | null) => void;
+  create?: DotCreateParams;
+}) {
+  const chiefMode = !dot && params?.role === "chief";
+  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : chiefMode ? EMPTY_CHIEF_FORM : EMPTY_DOT_FORM));
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const projects = useProjects();
   const settings = useSettings();
+  const dots = useDots();
   const set = <K extends keyof DotFormState>(k: K, v: DotFormState[K]) => {
     setSavedAt(null);
     setForm((f) => ({ ...f, [k]: v }));
   };
+  const proposal = useProposalPrefill(dot || chiefMode ? undefined : params?.proposal, setForm);
+  const chief = form.role === "chief";
+  const existingChief = dot ? null : (dots.data?.items.find((d) => d.role === "chief") ?? null);
+  const defaultPatrol = settings.data?.patrol?.intervalMin ?? 15;
+  const patrolCheck = chief ? null : patrolIntervalCheck(form.patrolIntervalMin, defaultPatrol, { provider: form.provider.trim() || "?" });
 
   const create = useCommand(() => commands.dotCreate(dotCreateBody(form)), {
-    invalidate: () => [qk.dots()],
+    invalidate: () => [qk.dots(), qk.requests({ status: "pending" })],
     onSuccess: (res) => onDone?.(createdDotId(res.result)),
   });
   const update = useCommand(
@@ -47,10 +113,12 @@ export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | 
     },
   );
   const mutation = dot ? update : create;
-  const problems = dotFormProblems(form);
+  const problems = dotFormProblems(form, defaultPatrol);
+  if (chief && existingChief) problems.push("已经有总 Dot 了");
   const changes = dot ? dotUpdateBody(dot, form) : null;
   const providers = [...new Set([...(settings.data?.providers ?? []).map((p) => p.provider), ...KNOWN_PROVIDERS])];
   const configured = settings.data?.providers.find((p) => p.provider === form.provider.trim());
+  const proposalReason = proposal.request ? dotProposalOf(proposal.request).reason : "";
 
   const submit = () => {
     if (problems.length) return;
@@ -58,6 +126,14 @@ export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | 
       if (changes) update.mutate(changes);
     } else create.mutate();
   };
+
+  if (chiefMode && existingChief) {
+    return (
+      <div className="notice">
+        已经有总 Dot 了：<a href={links.dot(existingChief.id)}>{existingChief.name}</a>。总 Dot 只能有一个。
+      </div>
+    );
+  }
 
   return (
     <form
@@ -67,6 +143,15 @@ export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | 
         submit();
       }}
     >
+      {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
+      {dot && <div className="small muted">身份：{dotRole[form.role]}（建好后不能改）</div>}
+      {proposal.state === "applied" && (
+        <div className="notice">
+          按总 Dot 的建议预填好了名字、职责和项目，模型和密钥由你选。提交后这条建议就算处理完了，平台会告诉总 Dot。
+          {proposalReason && <div className="msg-text">它的理由：{proposalReason}</div>}
+        </div>
+      )}
+      {proposal.state === "gone" && <div className="notice">这条建议已经处理过或者不在了，下面是空白的新建表单。</div>}
       <TextField label="名字" value={form.name} onChange={(v) => set("name", v)} required />
       <TextArea
         label="职责说明"
@@ -106,50 +191,68 @@ export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | 
           </div>
         </div>
       </fieldset>
-      <fieldset>
-        <legend>绑定的项目</legend>
-        {projects.data?.items.length ? (
-          <div className="choice">
-            {projects.data.items.map((p) => (
-              <CheckField
-                key={p.id}
-                label={p.name}
-                hint={p.rootPath}
-                checked={form.projectIds.includes(p.id)}
-                onChange={(on) =>
-                  set("projectIds", on ? [...form.projectIds, p.id] : form.projectIds.filter((x) => x !== p.id))
-                }
-              />
+      {!chief && (
+        <fieldset>
+          <legend>绑定的项目</legend>
+          {projects.data?.items.length ? (
+            <div className="choice">
+              {projects.data.items.map((p) => (
+                <CheckField
+                  key={p.id}
+                  label={p.name}
+                  hint={p.rootPath}
+                  checked={form.projectIds.includes(p.id)}
+                  onChange={(on) =>
+                    set("projectIds", on ? [...form.projectIds, p.id] : form.projectIds.filter((x) => x !== p.id))
+                  }
+                />
+              ))}
+            </div>
+          ) : (
+            <span className="muted">还没有项目，可以先在设置里登记。</span>
+          )}
+        </fieldset>
+      )}
+      {!chief && (
+        <fieldset>
+          <legend>权限上限</legend>
+          <div className="choice" role="radiogroup">
+            {PRESETS.map((p) => (
+              <label key={p}>
+                <input
+                  type="radio"
+                  name="ceiling"
+                  checked={form.permissionCeiling === p}
+                  onChange={() => set("permissionCeiling", p)}
+                />
+                <span>
+                  <strong>{presetLabel[p]}</strong>
+                  <br />
+                  <small className="muted">{presetMeaning[p]}</small>
+                </span>
+              </label>
             ))}
           </div>
-        ) : (
-          <span className="muted">还没有项目，可以先在设置里登记。</span>
-        )}
-      </fieldset>
-      <fieldset>
-        <legend>权限上限</legend>
-        <div className="choice" role="radiogroup">
-          {PRESETS.map((p) => (
-            <label key={p}>
-              <input
-                type="radio"
-                name="ceiling"
-                checked={form.permissionCeiling === p}
-                onChange={() => set("permissionCeiling", p)}
-              />
-              <span>
-                <strong>{presetLabel[p]}</strong>
-                <br />
-                <small className="muted">{presetMeaning[p]}</small>
-              </span>
-            </label>
-          ))}
-        </div>
-        <small className="muted">Dot 派的 Agent 不能超过这个上限。派"完全访问"或联网的 Agent 时，仍然要你在收件箱里批准。</small>
-      </fieldset>
+          <small className="muted">Dot 派的 Agent 不能超过这个上限。派"完全访问"或联网的 Agent 时，仍然要你在收件箱里批准。</small>
+        </fieldset>
+      )}
+      {!chief && (
+        <>
+          <NumberField
+            label="巡检间隔（分钟）"
+            hint={`有 Agent 在跑时，每隔这么久让 Dot 看一眼进展。为空用设置里的默认值（${defaultPatrol} 分钟），最小 ${PATROL_MIN_INTERVAL_MIN} 分钟`}
+            value={form.patrolIntervalMin}
+            min={PATROL_MIN_INTERVAL_MIN}
+            step={1}
+            placeholder={String(defaultPatrol)}
+            onChange={(v) => set("patrolIntervalMin", v)}
+          />
+          {patrolCheck && <div className={`notice${patrolCheck.level === "error" ? " danger" : ""}`}>{patrolCheck.text}</div>}
+        </>
+      )}
       <TextArea
         label="编排指引"
-        hint="为空用平台默认的编排指引。"
+        hint={chief ? "为空用设置里总 Dot 的默认编排指引（再为空用内置的）。" : "为空用平台默认的编排指引。"}
         rows={4}
         value={form.orchestrationGuide}
         onChange={(v) => set("orchestrationGuide", v)}
@@ -158,7 +261,7 @@ export function DotForm({ dot, onDone }: { dot?: Dot; onDone?: (dotId: string | 
       <ErrorBox error={mutation.error} />
       <div className="actions-row">
         <button type="submit" className="primary" disabled={mutation.isPending || problems.length > 0 || (!!dot && !changes)}>
-          {mutation.isPending ? t.common.saving : dot ? t.common.save : "新建 Dot"}
+          {mutation.isPending ? t.common.saving : dot ? t.common.save : chief ? "新建总 Dot" : "新建 Dot"}
         </button>
         {dot && !changes && savedAt === null && <span className="muted small">没有改动</span>}
         {savedAt !== null && <span className="muted small">{t.common.saved}</span>}

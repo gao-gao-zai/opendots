@@ -26,6 +26,8 @@ export interface ApiClient {
   url(path: string, query?: Query): string;
   get<T>(path: string, query?: Query): Promise<T>;
   getText(path: string, query?: Query): Promise<string>;
+  /** 不是命令的 POST（routes.ts 的 PROBE_ROUTES：试搜、列出 MCP 工具），不带 commandId，不产生事件。 */
+  post<T>(path: string, body?: Record<string, unknown>): Promise<T>;
   command(method: CommandMethod, path: string, body?: Record<string, unknown>): Promise<CommandResponse>;
 }
 
@@ -86,6 +88,14 @@ export function createApiClient(opts: ApiClientOptions = {}): ApiClient {
     async getText(path, query) {
       const res = await send(buildUrl(base, path, query), { headers: { accept: "text/plain" } });
       return await res.text();
+    },
+    async post<T>(path: string, body?: Record<string, unknown>): Promise<T> {
+      const res = await send(buildUrl(base, path), {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body ?? {}),
+      });
+      return (await res.json()) as T;
     },
     async command(method, path, body) {
       const commandId = newId();

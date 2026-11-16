@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一个 Agent 的详情：状态和操作、待你处理的请求、时间线、待发列表、输入框（m1-spec 4.9、8）。
+// 里程碑 2：没有 Dot 的写"你直接管"，可以"交给 Dot 接管"（m2-spec 6.3）；任何 Agent 都能归档（6.4）。
 import { useState } from "react";
 import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useAgent, useRequests } from "../../api/queries.ts";
+import { useAgent, useDots, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
 import { Composer } from "../../components/Composer.tsx";
-import { DotLink } from "../../components/links.tsx";
+import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { ConfirmButton, ErrorBox, Fold, Id, Loading, StatusBadge, Time } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
-import { agentAcceptsMessages, agentInterruptible, agentStoppable } from "../../lib/status.ts";
+import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable } from "../../lib/status.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { agentStatus, label, preset, queuedReason, sendMode, sendModeHint } from "../../i18n/zh.ts";
+import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
 import { AgentTimeline } from "./Timeline.tsx";
 
 const MODES: SendMode[] = ["queue", "steer", "interrupt_then_send"];
@@ -34,7 +36,9 @@ function AgentActions({ a }: { a: Agent }) {
   const interrupt = useCommand(() => commands.agentInterrupt(a.id), { invalidate: inv });
   const stop = useCommand(() => commands.agentStop(a.id, "你在网页上停止"), { invalidate: inv });
   const reopen = useCommand(() => commands.agentReopen(a.id), { invalidate: inv });
-  const busy = interrupt.isPending || stop.isPending || reopen.isPending;
+  const archive = useCommand(() => commands.agentArchive(a.id), { invalidate: inv });
+  const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
+  const archiveBlock = agentArchiveBlock(a.status);
   return (
     <>
       {agentInterruptible(a.status) && (
@@ -47,12 +51,25 @@ function AgentActions({ a }: { a: Agent }) {
           停止
         </ConfirmButton>
       )}
+      {a.status !== "archived" && (
+        <span title={archiveBlock ?? (a.dotId ? "归档后会告诉它的 Dot" : "归档后不再占工作区；可以重新打开")}>
+          <ConfirmButton
+            disabled={busy || archiveBlock !== null}
+            confirmText={a.dotId ? "确认归档（会告诉 Dot）" : "确认归档"}
+            onConfirm={() => archive.mutate()}
+          >
+            归档
+          </ConfirmButton>
+        </span>
+      )}
       {a.status === "archived" && (
         <button type="button" disabled={busy} onClick={() => reopen.mutate()}>
           重新打开
         </button>
       )}
-      {(interrupt.error || stop.error || reopen.error) && <ErrorBox error={interrupt.error ?? stop.error ?? reopen.error} />}
+      {(interrupt.error || stop.error || reopen.error || archive.error) && (
+        <ErrorBox error={interrupt.error ?? stop.error ?? reopen.error ?? archive.error} />
+      )}
     </>
   );
 }
@@ -84,10 +101,20 @@ function AgentMeta({ a }: { a: Agent }) {
       <dl className="kv">
         <dt>编号</dt>
         <dd><code>{a.id}</code></dd>
-        <dt>Dot</dt>
-        <dd><DotLink dotId={a.dotId} /></dd>
+        <dt>归属</dt>
+        <dd>
+          {a.dotId ? <DotLink dotId={a.dotId} /> : "你直接管（没有 Dot）"}
+          {a.takenOverAt && (
+            <span className="muted small">
+              {" "}
+              · <Time iso={a.takenOverAt} /> 交给它接管
+            </span>
+          )}
+        </dd>
+        <dt>谁建的</dt>
+        <dd>{a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
         <dt>任务单</dt>
-        <dd><Id id={a.workOrderId} /></dd>
+        <dd>{a.workOrderId ? <WorkOrderLink workOrderId={a.workOrderId} /> : a.dotId ? <span className="tag">未挂任务单</span> : "—"}</dd>
         <dt>工作区</dt>
         <dd><Id id={a.workspaceId} /></dd>
         <dt>权限</dt>
@@ -111,6 +138,76 @@ function AgentMeta({ a }: { a: Agent }) {
         <dt>最近动静</dt>
         <dd><Time iso={a.lastActivityAt} /></dd>
       </dl>
+    </Fold>
+  );
+}
+
+/** "交给 Dot 接管"（m2-spec 6.3）：选专业 Dot、可选任务单、写一句话；不满足条件的选项灰掉并写原因。 */
+function Handover({ a }: { a: Agent }) {
+  const dots = useDots();
+  const workspaces = useWorkspaces();
+  const [dotId, setDotId] = useState("");
+  const [workOrderId, setWorkOrderId] = useState("");
+  const [note, setNote] = useState("");
+  const wos = useWorkOrders({ dotId }, !!dotId);
+  const handover = useCommand(
+    () => commands.agentHandover(a.id, { dotId, workOrderId: workOrderId || null, note: note.trim() || null }),
+    { invalidate: () => [qk.agent(a.id), qk.agents({})] },
+  );
+  const projectId = workspaces.data?.items.find((w) => w.id === a.workspaceId)?.projectId ?? null;
+  const choices = handoverChoices(a, dots.data?.items ?? [], projectId);
+  const picked = choices.find((c) => c.dot.id === dotId);
+  const orders = dotId ? handoverWorkOrders(dotId, wos.data?.items ?? []) : [];
+  const ok = !!picked && picked.problem === null;
+  return (
+    <Fold summary="交给 Dot 接管">
+      <div className="form">
+        <label className="field">
+          <span>专业 Dot</span>
+          <select
+            value={dotId}
+            onChange={(e) => {
+              setDotId(e.target.value);
+              setWorkOrderId("");
+            }}
+          >
+            <option value="">选一个专业 Dot</option>
+            {choices.map((c) => (
+              <option key={c.dot.id} value={c.dot.id} disabled={c.problem !== null}>
+                {c.dot.name}
+                {c.problem ? `（${c.problem}）` : ""}
+              </option>
+            ))}
+          </select>
+          {choices.length > 0 && choices.every((c) => c.problem !== null) && <small>现在没有能接管它的 Dot：原因写在每个选项后面</small>}
+        </label>
+        {ok && (
+          <label className="field">
+            <span>挂到任务单（可选）</span>
+            <select value={workOrderId} onChange={(e) => setWorkOrderId(e.target.value)}>
+              <option value="">不挂，让 Dot 自己登记</option>
+              {orders.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.title}
+                </option>
+              ))}
+            </select>
+            <small>只列出这个 Dot 进行中、需要补充信息的单。不挂的话，Dot 会用 work_order_open 把它登记进一张你交代的单</small>
+          </label>
+        )}
+        <label className="field">
+          <span>给 Dot 的话（可选）</span>
+          <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：接着把登录页的测试补完" />
+          <small>平台会附上它的标题、简报、状态、工作区和待处理的请求</small>
+        </label>
+        <div className="actions-row">
+          <button type="button" className="primary" disabled={!ok || handover.isPending} onClick={() => handover.mutate()}>
+            交给它
+          </button>
+          <span className="muted small">交出去之后，它的汇报和异常改投给这个 Dot；审批仍然只能你批</span>
+        </div>
+        <ErrorBox error={handover.error} />
+      </div>
     </Fold>
   );
 }
@@ -139,12 +236,14 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         {note && <span className="muted small">{note}</span>}
         {a.preset === "full_access" && <span className="tag danger">完全访问</span>}
         {a.network && <span className="tag danger">联网</span>}
+        {a.dotId === null && <span className="tag">你直接管</span>}
         <span className="spacer" />
         <AgentActions a={a} />
       </div>
       <div className="stream" ref={ref}>
         <div style={{ display: "grid", gap: 6, marginBottom: 12 }}>
           <AgentMeta a={a} />
+          {handoverAgentProblem(a) === null && <Handover a={a} />}
           <Fold summary="任务简报">
             <div className="msg-text">{a.brief}</div>
           </Fold>

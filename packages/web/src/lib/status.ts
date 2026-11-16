@@ -1,10 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 各种状态统一映射到几种色调，网页上同一种意思用同一种颜色（m1-spec 2.3）。
 // 网页只从 contracts 引类型：引它的值会把全部 zod schema 打进包里，所以几个常量在这里另写一份。
-import type { AgentStatus, WorkOrderStatus } from "@opendots/contracts";
+import type { AgentPreset, AgentStatus, InfoTaskStatus, WorkOrderStatus } from "@opendots/contracts";
 
 /** 任务单的结束状态（contracts 的 WORK_ORDER_TERMINAL）。 */
 export const WORK_ORDER_DONE: readonly WorkOrderStatus[] = ["completed", "partially_completed", "failed", "canceled", "rejected"];
+
+/** 信息搜集任务的结束状态（contracts 的 INFO_TASK_TERMINAL）。 */
+export const INFO_TASK_DONE: readonly InfoTaskStatus[] = ["completed", "failed", "stopped", "interrupted"];
+/** 你能在网页上停止的信息搜集任务（m2-spec 7.2 的 info.stop）。 */
+export const INFO_TASK_STOPPABLE: readonly InfoTaskStatus[] = ["awaiting_approval", "queued", "running"];
+
+/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6）。 */
+export const TOOLSET_VERSION = 2;
+
+/** 会话的工具集是旧版（M1 留下的）：新工具要新开会话后才有，总 Dot 也不能给它下单、发消息。没有会话的按新会话算。 */
+export function isOldToolset(toolsetVersion: number | null | undefined): boolean {
+  return typeof toolsetVersion === "number" && toolsetVersion < TOOLSET_VERSION;
+}
+
+/** 预设的权限高低（contracts 的 PRESET_RANK）：权限只能逐层收紧（D-45）。 */
+export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspace_write: 1, full_access: 2 };
+
+/** 可以直接归档的 Agent（m2-spec 6.4）：空闲的（AGENT_RESUMABLE_IDLE），以及排队中的（先当场停下再归档）。 */
+const AGENT_ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped", "queued"];
+
+/** 能不能归档；不能时返回原因。 */
+export function agentArchiveBlock(s: AgentStatus): string | null {
+  if (s === "archived") return "已经归档了";
+  if (AGENT_ARCHIVABLE.includes(s)) return null;
+  return "它正在占用名额，先停止再归档";
+}
 
 /** 可以直接给 Agent 发消息的状态（4.9 表：stopping、archived 拒绝）。 */
 export function agentAcceptsMessages(s: AgentStatus): boolean {
@@ -53,6 +79,7 @@ const TONES: Record<string, Tone> = {
   applying: "active",
   // 在等
   queued: "wait",
+  awaiting_approval: "wait",
   waiting: "wait",
   pending: "wait",
   submitted: "wait",

@@ -9,8 +9,13 @@ import type {
   DeliveryKind,
   DeliverySource,
   DeliveryStatus,
+  DotMailKind,
   DotPauseReason,
+  DotRole,
   DotStatus,
+  InfoFailureKind,
+  InfoMode,
+  InfoTaskStatus,
   ItemStatus,
   ItemType,
   MergeStatus,
@@ -22,11 +27,14 @@ import type {
   SendMode,
   TurnEndKind,
   WindowsSandboxMode,
+  WorkOrderOrigin,
   WorkOrderStatus,
+  WorkOrderTrigger,
   WorkspaceKind,
   WorkspaceStatus,
   Agent,
   AgentTurn,
+  SearchSourceConfig,
 } from "@opendots/contracts";
 
 export const dotStatus: Record<DotStatus, string> = {
@@ -45,7 +53,7 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
 };
 
 export const workOrderStatus: Record<WorkOrderStatus, string> = {
-  submitted: "已提交",
+  submitted: "待接受",
   working: "进行中",
   input_required: "需要补充信息",
   completed: "完成",
@@ -53,6 +61,73 @@ export const workOrderStatus: Record<WorkOrderStatus, string> = {
   failed: "失败",
   canceled: "已取消",
   rejected: "已拒绝",
+};
+
+// ---- 里程碑 2 的新枚举（m2-spec 7.3） ----
+
+export const dotRole: Record<DotRole, string> = {
+  chief: "总 Dot",
+  specialist: "专业 Dot",
+};
+
+/** 任务单的来源：谁交代的。 */
+export const workOrderOrigin: Record<WorkOrderOrigin, string> = {
+  user: "你交代的",
+  dot: "总 Dot 下发的",
+};
+
+/** 卡片上的短写：来源一栏只写"你""总 Dot"。 */
+export const workOrderOriginShort: Record<WorkOrderOrigin, string> = {
+  user: "你",
+  dot: "总 Dot",
+};
+
+/** 总 Dot 下的单是不是由你的消息引起的（m2-spec 3.4，平台尽力判断）。 */
+export const workOrderTrigger: Record<WorkOrderTrigger, string> = {
+  user: "由你的消息引起",
+  other: "不是你的消息直接引起的",
+};
+
+export const dotMailKind: Record<DotMailKind, string> = {
+  help: "求助",
+  notice: "通知",
+};
+
+export const infoMode: Record<InfoMode, string> = {
+  local: "读本地",
+  web: "联网",
+};
+
+export const infoTaskStatus: Record<InfoTaskStatus, string> = {
+  awaiting_approval: "等你批准",
+  queued: "排队中",
+  running: "进行中",
+  completed: "完成",
+  failed: "失败",
+  stopped: "已停止",
+  interrupted: "已中断",
+};
+
+export const infoFailureKind: Record<InfoFailureKind, string> = {
+  timeout: "超时",
+  limit: "到了上限",
+  model: "模型出错",
+  interrupted: "平台重启时被中断",
+  stopped: "被停下",
+  other: "其他原因",
+};
+
+export const searchSourceKind: Record<SearchSourceConfig["kind"], string> = {
+  brave: "Brave Search",
+  tavily: "Tavily",
+  searxng: "SearXNG",
+  model_native: "模型自带的搜索",
+};
+
+export const infoSourceKind: Record<"url" | "file" | "mcp", string> = {
+  url: "网页",
+  file: "文件",
+  mcp: "MCP 工具",
 };
 
 export const planStepStatus: Record<PlanStepStatus, string> = {
@@ -213,12 +288,12 @@ export const notificationKind: Record<NotificationKind, string> = {
   restart_summary: "重启摘要",
   checkpoint_failed: "检查点提交失败",
   work_order_stalled: "任务单停滞",
-  work_order_overdue: "任务单超时",
-  work_order_unaccepted: "任务单没人接",
+  work_order_overdue: "任务单过了截止时间",
+  work_order_unaccepted: "任务单一直没被接受",
   work_order_closed: "任务单已结束",
-  agent_update: "Agent 有新情况",
-  dot_wake_limited: "Dot 唤醒太频繁",
-  info_mcp_changed: "MCP 工具有变化",
+  agent_update: "你直接管的 Agent 有新情况",
+  dot_wake_limited: "Dot 之间可能在来回",
+  info_mcp_changed: "MCP 工具变了，要你重新确认",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
@@ -245,18 +320,25 @@ export const deliveryKind: Record<DeliveryKind, string> = {
   plan_dependency_ready: "计划依赖已满足",
   watchdog: "看门狗提醒",
   platform_notice: "平台通知",
-  work_order: "新任务单",
+  work_order: "总 Dot 下的任务单",
   work_order_update: "任务单更新",
   work_order_result: "任务单结果",
-  work_order_canceled: "任务单已取消",
-  forwarded_report: "转交的汇报",
-  dot_mail: "Dot 消息",
-  agent_handover: "交接的 Agent",
-  handover_requests: "交接的请求",
-  patrol: "巡检",
+  work_order_canceled: "总 Dot 取消的理由",
+  forwarded_report: "原样转交的 Agent 报告",
+  dot_mail: "Dot 之间的消息",
+  agent_handover: "你交来的 Agent",
+  handover_requests: "交接时待处理的请求",
+  patrol: "巡检摘要",
   stall_detected: "停滞提醒",
   info_result: "信息搜集结果",
-  info_failed: "信息搜集失败",
+  info_failed: "信息搜集没有完成",
+};
+
+/** 信封里除了投递以外的条目：状态板的状态更新和完整版（m2-spec 3.3），平台生成、不是投递。 */
+export const envelopeKind: Record<string, string> = {
+  ...deliveryKind,
+  status_update: "状态更新",
+  status_board: "完整状态板",
 };
 
 export const deliverySource: Record<DeliverySource, string> = {
@@ -264,7 +346,7 @@ export const deliverySource: Record<DeliverySource, string> = {
   platform: "平台",
   agent: "Agent",
   external: "外部内容",
-  dot: "Dot",
+  dot: "其他 Dot",
 };
 
 export const deliveryStatus: Record<DeliveryStatus, string> = {
@@ -332,7 +414,15 @@ export function label(map: Readonly<Record<string, string>>, key: string | null 
 
 export const t = {
   appName: "OpenDots",
-  nav: { dots: "Dot 对话", agents: "Agent", inbox: "收件箱", settings: "设置" },
+  nav: {
+    dots: "Dot 对话",
+    hierarchy: "层级图",
+    workOrders: "任务单",
+    agents: "Agent",
+    info: "信息搜集",
+    inbox: "收件箱",
+    settings: "设置",
+  },
   stream: {
     connecting: "正在连接",
     replaying: "正在补齐",

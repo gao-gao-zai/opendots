@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 信息搜集页（m2-spec 4.1、8.2）的纯函数：发出去的内容按种类列出、用时、花费、来源编号的对应。
+import type { InfoLogEntry, InfoResult, InfoTask } from "@opendots/contracts";
+
+export type OutboundKind = "query" | "url" | "mcp" | "other";
+
+export const OUTBOUND_LABEL: Record<OutboundKind, string> = {
+  query: "搜索词",
+  url: "网址",
+  mcp: "MCP 参数",
+  other: "其他",
+};
+
+export interface OutboundRow {
+  seq: number;
+  at: string;
+  kind: OutboundKind;
+  tool: string;
+  /** 搜索词、网址，或者 MCP 工具参数的 JSON。都是脱敏后的。 */
+  value: string;
+  error: string | null;
+}
+
+function obj(v: unknown): Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function json(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+}
+
+/**
+ * "发出去的内容"一栏：日志里 outbound 的条目。web_search 取 query，fetch_url 取 url，
+ * mcp__<服务>__<工具> 取整个参数。参数结构对不上时按 JSON 原样列出。
+ */
+export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
+  const out: OutboundRow[] = [];
+  for (const e of entries) {
+    if (!e.outbound) continue;
+    const p = obj(e.params);
+    let kind: OutboundKind = "other";
+    let value = json(e.params);
+    if (e.tool === "web_search" && typeof p.query === "string") {
+      kind = "query";
+      value = p.query;
+    } else if (e.tool === "fetch_url" && typeof p.url === "string") {
+      kind = "url";
+      value = p.url;
+    } else if (e.tool.startsWith("mcp__")) {
+      kind = "mcp";
+    }
+    out.push({ seq: e.seq, at: e.at, kind, tool: e.tool, value, error: e.error });
+  }
+  return out;
+}
+
+/** 按种类计数（标题旁边的小结）。 */
+export function outboundCounts(rows: readonly OutboundRow[]): Record<OutboundKind, number> {
+  const c: Record<OutboundKind, number> = { query: 0, url: 0, mcp: 0, other: 0 };
+  for (const r of rows) c[r.kind]++;
+  return c;
+}
+
+/** 用时（毫秒）：开始到结束；还在跑的到现在；没开始的返回 null。 */
+export function infoDurationMs(t: Pick<InfoTask, "startedAt" | "completedAt">, now: Date): number | null {
+  if (!t.startedAt) return null;
+  const end = t.completedAt ? new Date(t.completedAt).getTime() : now.getTime();
+  const ms = end - new Date(t.startedAt).getTime();
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+export function formatDuration(ms: number | null): string {
+  if (ms === null) return "—";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分 ${s % 60} 秒`;
+  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+}
+
+export function formatCost(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined) return "—";
+  if (usd === 0) return "$0";
+  return usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+}
+
+/** 一条结论依据的来源：按编号找到来源，找不到的保留编号。 */
+export function findingSources(result: InfoResult, refs: readonly number[]): { n: number; source: InfoResult["sources"][number] | null }[] {
+  return refs.map((n) => ({ n, source: result.sources.find((s) => s.n === n) ?? null }));
+}
+
+/** 抓到的网页的编号：1..pagesFetched（pages/<n>.md）。 */
+export function fetchedPageNumbers(t: Pick<InfoTask, "usage">): number[] {
+  const n = t.usage?.pagesFetched ?? 0;
+  return Array.from({ length: Math.max(0, n) }, (_, i) => i + 1);
+}

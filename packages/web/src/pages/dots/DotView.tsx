@@ -8,6 +8,7 @@ import { Composer } from "../../components/Composer.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { DotBanners, DotHeader } from "./DotHeader.tsx";
 import { DotConversation } from "./DotConversation.tsx";
+import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
 
 function composerBlock(dot: Dot, viewingId: string | null): string | null {
@@ -35,7 +36,7 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
     <>
       <section className="column center">
         <DotHeader dot={d} sessions={all} viewingId={viewingId} />
-        <DotBanners dot={d} />
+        <DotBanners dot={d} current={all.find((s) => s.id === d.currentSessionId) ?? null} />
         {viewingId ? (
           <DotConversation dotId={dotId} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} />
         ) : (
@@ -50,7 +51,8 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
         />
       </section>
       <aside className="column side right">
-        <DotSidePanel dotId={dotId} />
+        {/* 总 Dot 和专业 Dot 用同一个对话组件，右栏不同（m2-spec 8.2）。 */}
+        {d.role === "chief" ? <ChiefSidePanel dotId={dotId} /> : <DotSidePanel dotId={dotId} />}
       </aside>
     </>
   );

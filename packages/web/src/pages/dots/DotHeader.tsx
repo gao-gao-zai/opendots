@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 对话页顶部：状态、会话选择、暂停/恢复/重试/新开会话；横幅显示用量提醒和"上下文已满"（m1-spec 3.8）。
+// 里程碑 2：标出总 Dot；M1 留下的旧会话（toolsetVersion 低于当前版本）提示新开会话（m2-spec 3.6）。
 import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -7,7 +8,8 @@ import { useNotifications } from "../../api/queries.ts";
 import { ErrorBox, StatusBadge } from "../../components/ui.tsx";
 import { formatTime, formatTokens } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
-import { dotPauseReason, dotStatus, label } from "../../i18n/zh.ts";
+import { isOldToolset } from "../../lib/status.ts";
+import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
 
 function sessionLabel(s: DotSession, currentId: string | null): string {
   if (s.id === currentId) return `当前会话 · ${formatTime(s.startedAt)} 开始`;
@@ -37,6 +39,7 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
     <>
       <div className="column-head" style={{ flexWrap: "wrap" }}>
         <h1>{dot.name}</h1>
+        {dot.role === "chief" && <span className="tag">{dotRole.chief}</span>}
         <StatusBadge status={dot.status} text={label(dotStatus, dot.status)} />
         {dot.status === "paused" && dot.pauseReason && <span className="muted small">{label(dotPauseReason, dot.pauseReason)}</span>}
         {dot.rotating && <span className="badge tone-active">正在换会话</span>}
@@ -94,16 +97,29 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
   );
 }
 
-export function DotBanners({ dot }: { dot: Dot }) {
+export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | null }) {
   const unread = useNotifications("unread");
   const warning = unread.data?.items.find((n) => n.kind === "usage_warning" && n.dotId === dot.id);
   const newSession = useCommand(() => commands.dotNewSession(dot.id), { invalidate: () => [qk.dot(dot.id), qk.dotSessions(dot.id)] });
   const read = useCommand((id: string) => commands.notificationRead(id), { invalidate: () => [qk.notifications({ status: "unread" })] });
   const contextFull = dot.status === "context_full";
   const showUsage = !contextFull && (dot.usageWarned || !!warning);
-  if (!contextFull && !showUsage) return null;
+  // M1 留下的会话没有新工具（m2-spec 3.6 第 3 条）：总 Dot 不给它下单、发消息，接管 Agent 也不行。
+  const oldToolset = !!current && current.status === "active" && isOldToolset(current.toolsetVersion);
+  if (!contextFull && !showUsage && !oldToolset) return null;
   return (
     <>
+      {oldToolset && (
+        <div className="banner tone-warn">
+          <span className="grow">
+            <strong>这是里程碑 1 留下的会话。</strong>工具有更新，新开会话后才能用新工具。
+            新开会话之前，总 Dot 不能给它下单、发消息{dot.role === "specialist" ? "，也不能把你的 Agent 交给它接管" : ""}。
+          </span>
+          <button type="button" className="primary" disabled={newSession.isPending || dot.rotating} onClick={() => newSession.mutate()}>
+            新开会话
+          </button>
+        </div>
+      )}
       {contextFull && (
         <div className="banner tone-bad">
           <span className="grow">
