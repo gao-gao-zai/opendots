@@ -96,6 +96,20 @@ export function isWithin(parent: string, child: string, platform: NodeJS.Platfor
   return rel !== "" && rel !== ".." && !rel.startsWith(".." + api.sep) && !api.isAbsolute(rel);
 }
 
+/**
+ * 包含 child 的根目录里最里面的那个，没有返回 -1。根目录可能套在一起：项目目录里放着数据目录时，专业 Dot 同时选了
+ * 项目根目录和数据目录下的 worktree。取第一个的话，worktree 里的文件会算到外层的项目目录下，被当成数据目录拒掉
+ * （m2-spec 4.3 第 3 条"本任务的 worktree 除外"）；paths 里写的绝对路径也会挂错根目录。
+ */
+export function innermostRoot(roots: readonly string[], child: string, platform: NodeJS.Platform): number {
+  let best = -1;
+  for (let i = 0; i < roots.length; i++) {
+    if (!isWithin(roots[i]!, child, platform)) continue;
+    if (best < 0 || isWithin(roots[best]!, roots[i]!, platform)) best = i;
+  }
+  return best;
+}
+
 /** child 相对 parent 的路径，统一用 / 分隔（调用方先确认 isWithin）。 */
 export function relPosix(parent: string, child: string, platform: NodeJS.Platform): string {
   const api = pathApi(platform);

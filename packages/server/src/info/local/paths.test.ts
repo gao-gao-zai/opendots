@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { deniedSegment, extraDenyPaths, isDeniedName, isWithin, pathStringProblem } from "./paths.ts";
+import { deniedSegment, extraDenyPaths, innermostRoot, isDeniedName, isWithin, pathStringProblem } from "./paths.ts";
 
 describe("纯字符串检查（4.3 第 3 条路径检查第 1 步）", () => {
   it("所有平台都挡 .. 和 NUL", () => {
@@ -111,6 +111,18 @@ describe("根目录判断", () => {
     expect(isWithin("/r", "/", "linux")).toBe(false);
     expect(isWithin("/r", "/r/../etc", "linux")).toBe(false);
     expect(isWithin("/r/a", "/r/a/..foo", "linux")).toBe(true);
+  });
+
+  it("根目录套在一起时取包含它的最里面那个，和根目录的先后无关；都不包含时返回 -1", () => {
+    const roots = ["/p", "/p/data/worktrees/w", "/q"];
+    expect(innermostRoot(roots, "/p/data/worktrees/w/README.md", "linux")).toBe(1);
+    expect(innermostRoot(roots, "/p/data/worktrees/w", "linux")).toBe(1);
+    expect(innermostRoot([...roots].reverse(), "/p/data/worktrees/w/a", "linux")).toBe(1);
+    expect(innermostRoot(roots, "/p/data/worktrees/other/a", "linux")).toBe(0);
+    expect(innermostRoot(roots, "/p/README.md", "linux")).toBe(0);
+    expect(innermostRoot(roots, "/q/x", "linux")).toBe(2);
+    expect(innermostRoot(roots, "/r/x", "linux")).toBe(-1);
+    expect(innermostRoot(["C:\\Proj", "C:\\Proj\\Data\\W"], "c:\\proj\\data\\w\\a.ts", "win32")).toBe(1);
   });
 
   it("Windows 不区分大小写", () => {

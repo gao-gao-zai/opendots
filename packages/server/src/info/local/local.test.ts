@@ -343,6 +343,33 @@ describe("上限", () => {
   });
 });
 
+describe("根目录套在一起（项目目录里放着数据目录，又选了数据目录下本任务的 worktree）", () => {
+  // 项目根目录 base 里有数据目录 base/data，worktree wt1 在 base/data/worktrees 下。
+  const nestedStore = () =>
+    fakeStore({
+      dots: [dotEntity()],
+      workspaces: [workspaceEntity({ id: "ws_root", path: base, kind: "project_root" }), workspaceEntity({ id: "ws_1", path: wt1 }), workspaceEntity({ id: "ws_2", path: wt2 })],
+    });
+  const nestedTask = (paths: string[] = []) => infoTask({ mode: "local", scope: { roots: [base, wt1], workspaceIds: ["ws_root", "ws_1"], paths } });
+
+  it("本任务的 worktree 照常读（按最里面的根目录算），数据目录里别的一律不读", async () => {
+    const { call } = await open(nestedTask(), { store: nestedStore() });
+    expect(await call("read_file", { path: join(wt1, "src", "b.ts") })).toContain("import { hello }");
+    expect(await call("list_dir", { path: wt1 })).toContain("README.md");
+    expect(await call("read_file", { path: "outside/secret.txt" })).toContain("outside secret");
+    await denied(call, join(wt2, "other.txt"), /是 OpenDots 的数据目录，不读/);
+    await denied(call, "data/outputs/o.txt", /是 OpenDots 的数据目录，不读/);
+    await denied(call, join(wt1, ".env"), /按名字拒绝读取/);
+  });
+
+  it("scope.paths 里的绝对路径挂在最里面的根目录上", async () => {
+    const { call } = await open(nestedTask([join(wt1, "src")]), { store: nestedStore() });
+    expect(await call("read_file", { path: join(wt1, "src", "b.ts") })).toContain("import { hello }");
+    await denied(call, join(wt1, "README.md"), /不在这次任务限定的路径里/);
+    await denied(call, "outside/secret.txt", /不在这次任务限定的路径里/);
+  });
+});
+
 describe("scope.paths 进一步限定", () => {
   it("只能读限定的路径；列目录只列通往范围的项", async () => {
     const { call } = await open(specialistTask({ paths: ["src"] }));

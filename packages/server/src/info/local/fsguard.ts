@@ -11,7 +11,7 @@
 // 万一检查和打开之间被换成 FIFO，O_NONBLOCK 让 open 立即返回，fstat 再挡掉，不会占着 libuv 的线程池。
 import { constants, type Stats } from "node:fs";
 import { lstat, open, opendir, readlink, realpath, type FileHandle } from "node:fs/promises";
-import { deniedSegment, isWithin, pathApi, pathStringProblem, relPosix, type PathApi } from "./paths.ts";
+import { deniedSegment, innermostRoot, isWithin, pathApi, pathStringProblem, relPosix, type PathApi } from "./paths.ts";
 import type { ScopeFilter } from "./scope.ts";
 
 export interface LocalRoot {
@@ -143,20 +143,22 @@ export class LocalGuard {
     return { root: 0, abs: segs.length === 0 ? this.roots[0]!.real : api.join(this.roots[0]!.real, ...segs), rel: segs.join("/") };
   }
 
-  /** 绝对路径落在哪个根目录下（按 realpath 的写法），没有返回 -1。 */
+  /** 绝对路径落在哪个根目录下（按 realpath 的写法），没有返回 -1。根目录套在一起时取最里面的那个（innermostRoot）。 */
   rootOf(abs: string): number {
-    return this.roots.findIndex((r) => isWithin(r.real, abs, this.platform));
+    return innermostRoot(this.roots.map((r) => r.real), abs, this.platform);
   }
 
-  /** 绝对路径（realpath 的写法，或者登记时的写法）换成某个根目录下的 realpath 写法；不在任何根目录下返回 null。只在字符串上算。 */
+  /**
+   * 绝对路径（realpath 的写法，或者登记时的写法）换成某个根目录下的 realpath 写法；不在任何根目录下返回 null。只在字符串上算。
+   * 先按 realpath 的写法找，再按登记时的写法找；根目录套在一起时取最里面的那个（innermostRoot）。
+   */
   place(abs: string): Located | null {
-    for (let i = 0; i < this.roots.length; i++) {
+    for (const key of ["real", "path"] as const) {
+      const i = innermostRoot(this.roots.map((r) => r[key]), abs, this.platform);
+      if (i < 0) continue;
       const r = this.roots[i]!;
-      for (const base of [r.real, r.path]) {
-        if (!isWithin(base, abs, this.platform)) continue;
-        const rel = relPosix(base, abs, this.platform);
-        return { root: i, abs: rel === "" ? r.real : this.api.join(r.real, ...rel.split("/")), rel };
-      }
+      const rel = relPosix(r[key], abs, this.platform);
+      return { root: i, abs: rel === "" ? r.real : this.api.join(r.real, ...rel.split("/")), rel };
     }
     return null;
   }
