@@ -503,7 +503,7 @@ platform 和 user 条目的正文里，只放平台生成的文字、你写的�
 - `info_failed` 里外部返回的错误文字（MCP 服务、模型供应商），截断后另起一项 source=external（4.5）。
 - 标题和名字只占一行（实现时补充，第二轮审查）。不然带换行的标题能在你的条目里另起一段（比如交接说明里的"用户的说明："），冒充你写的话。
   - Dot 写的标题（`work_order_create`、`work_order_open`、`agent_spawn` 的 `title`）先去掉首尾空白，有换行或控制字符（C0、DEL、C1、U+2028、U+2029）的拒绝，措辞照 Dot 名字的校验："任务单的标题不能有换行或控制字符"、"Agent 的标题不能有换行或控制字符"。在去重之前核对；`work_order_create` 去掉首尾空白后为空的也拒绝。
-  - 平台拼进 platform、user 条目的 Agent 标题、任务单和计划步骤的标题、项目名、Dot 名字，一律把换行、控制字符和连着的空白压成一个空格，超长截断加"…"，兜住以前存下的。
+  - 平台拼进 platform、user 条目的 Agent 标题、任务单和计划步骤的标题、项目名、Dot 名字，一律折成一行（换行和连着的空白压成一个空格），超长截断加"…"，兜住以前存下的。
 
 M1 已有的条目除了标题和名字折成一行，不改（D-208）。
 
@@ -538,7 +538,7 @@ M1 已有的条目除了标题和名字折成一行，不改（D-208）。
 - 日花费上限（`runtime.ts` 的 `costToday`）加上这个 Dot 发起的信息搜集任务当天的花费，按 `InfoTask.startedAt` 的本地日期算：结束的取最终 `usage.costUsd`，在跑的取最新一次 `info.usage` 带的值（4.1）。重启后照读模型算，中断的任务也有最后一次的用量。不然 Dot 能借信息搜集绕过上限（D-62、D-140 第 3 点）。
 - "今天"（实现时补充）：平台进程本地时区的 0 点到次日 0 点，换成 UTC 的时间范围 `[from, to)`。夏令时那天不一定是 24 小时；0 点不存在的那天从那天最早的时刻算起。Dot 的轮次和信息搜集都按开始时间落没落在这个范围里算，只读这一天开始的行（7.7 的迁移 004）。决策函数里用命令的时间换算，不读时钟。
 - Dot 因为日上限暂停之后，它排着的信息搜集不再启动（2.4）。还没来得及暂停的也一样（实现时补充）：设了日花费上限、这个 Dot 今天的花费已经到上限时，`schedule.ts` 不启动它排着的信息搜集，任务留在 `queued`，`info_search` 返回的状态是 `queued`。比如 Dot 正在跑一轮（这时不当场暂停），或者崩溃重启前没来得及暂停。
-- 这项检查看不到在跑那一轮还没记下的花费，那部分仍由 DotRuntime 每次模型请求之前查。你恢复它、跨了天或者调高上限之后，要等下一条命令触发调度才启动；恢复时今天仍到上限的，继续留在 `queued`。
+- 这项检查看不到在跑那一轮还没记下的花费，那部分仍由 DotRuntime 每次模型请求之前查。跨了天之后，要等下一条命令（随便哪条）触发调度才启动，没有专门的定时器；你恢复它、调高上限，这两条命令本身就会触发调度，恢复时今天仍到上限的，继续留在 `queued`。
 
 ---
 
@@ -700,7 +700,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 | `maxPages` | 20 | 每个任务抓取的网址数 |
 | `maxCharsRead` | 500000 | 每个任务读进来的字数（网页、文件、MCP 结果合计） |
 | `maxInputTokens` | 1500000 | 每个任务累计的输入 token |
-| `maxCostUsd` | null | 每个任务的花费上限，可选 |
+| `maxCostUsd` | null | 每个任务的花费上限，可选；设了要大于 0，网页上最小填 0.01（实现时补充，日花费上限也一样） |
 | `timeoutMin` | 10 | 每个任务 |
 | `resultMaxChars` | 8000 | 送进 Dot 的结果；全文用 `info_read` 看 |
 | `fetchMaxBytes` | 5242880 | 单次抓取，按解压后的字节算 |
@@ -1045,7 +1045,7 @@ ALTER TABLE work_orders ADD COLUMN issuer_dot_id TEXT;
 ALTER TABLE work_orders ADD COLUMN dedupe_key TEXT;
 CREATE INDEX work_orders_by_dot ON work_orders(dot_id, status);
 CREATE INDEX work_orders_by_issuer ON work_orders(issuer_dot_id, status) WHERE issuer_dot_id IS NOT NULL;
-CREATE INDEX work_orders_by_dedupe ON work_orders(issuer_dot_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX work_orders_by_dedupe ON work_orders(issuer_dot_id, dedupe_key) WHERE dedupe_key IS NOT NULL;   -- 004 重建，带上 created_at、work_order_id（见下面 004 那一段）
 
 -- 3. 投递：来源加 dot。
 CREATE TABLE deliveries_m2 (
