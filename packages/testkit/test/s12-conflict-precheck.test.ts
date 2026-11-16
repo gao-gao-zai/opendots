@@ -169,4 +169,4 @@ test("场景 12：两个并行分支改了同一行，冲突预检发现并提�
   expect(all[1]!.text).toContain("main");
   expect(all[1]!.text).toContain("shared.txt");
   expect(all[1]!.text).not.toContain(wsA.branch!);
-}, 60_000);
+}, 180_000);

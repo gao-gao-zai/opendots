@@ -3,7 +3,10 @@
 // idle 的 Agent 不占名额；空闲 10 分钟后进程关闭，再发消息时先恢复会话（thread/resume）再开新一轮。
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+
+// 这几个场景要跑真的 git 和多个假 Codex 进程，整套测试并行跑、机器负载高时单个用例会超过 30 秒（和改动无关）。
+vi.setConfig({ testTimeout: 120_000 });
 import type { Workspace } from "@opendots/contracts";
 import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { Scenario, type TurnScript } from "../src/index.ts";

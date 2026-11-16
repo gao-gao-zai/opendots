@@ -184,7 +184,7 @@ test("场景 12：没有冲突的分支，在临时 worktree 里检查通过后�
   expect(r2.map((d) => d.kind)).toEqual(["merge_check_failed"]);
   expect(r2[0]!.text).toContain("a.flag 和 b.flag 不能同时存在");
   expect(sc.model.requests.map(allText).join("\n")).toContain("合并检查失败");
-}, 60_000);
+}, 180_000); // 整套并行跑、负载高时要 60 多秒（和改动无关）。
 
 test("场景 12：合并结果的文件树和检查通过的提交相同（目标分支没动过）时，不重复检查", async () => {
   const w = world();
@@ -208,4 +208,4 @@ test("场景 12：合并结果的文件树和检查通过的提交相同（目�
   expect(sc.find("checkRuns", { kind: "merge_check" })).toHaveLength(0);
   expect(mergeStatuses(sc, merge.id)).toEqual(["preparing", "applying", "merged"]);
   expect(head(sc)).toBe(merge.mergeCommit);
-}, 60_000);
+}, 180_000);
