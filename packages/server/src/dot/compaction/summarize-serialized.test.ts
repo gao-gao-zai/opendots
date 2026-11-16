@@ -76,8 +76,8 @@ describe("generateSerializedSummary：请求的样子（照 pi）", () => {
     expect(c.context.messages.filter((m) => m.role === "system")).toHaveLength(1);
     expect(JSON.stringify(c.context)).not.toContain("toolsAdded");
     expect(c.options?.cacheRetention).toBe("none");
-    // maxTokens 不超过模型的输出上限（8000 < reserveTokens）
-    expect(c.options?.maxTokens).toBe(8000);
+    // 不设 maxTokens（照 pi 1.5.2 的 #9512）：由 pi-ai 用模型的输出上限、按窗口收紧，思考不会把摘要挤到 length
+    expect(c.options).not.toHaveProperty("maxTokens");
     const text = userText(c);
     expect(text.startsWith("<conversation>\n[User]: <<od:")).toBe(true);
     expect(text).toContain("\n\n[Assistant]: 好的\n</conversation>\n\n");

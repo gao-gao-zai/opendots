@@ -8,6 +8,8 @@
 // 3. 不在种子消息（序号 < seedCount）、excluded 的消息上切，只看 beforeOrdinal 之前（存记忆那一批之前）。
 // 4. token 用 OpenDots 的 estimateTextTokens（对消息 JSON.stringify 后估，7.1），不用 pi 的 estimateTokens（4 个字符一个 token）。
 // 5. keepRecentTokens ≤ 0 时不保留原文；一个合法位置都没有时返回 null（pi 退回会话开头）。
+// 6. 每条消息的大小可以由调用方给（sizeOf）：prepare.ts 按复制后的样子算（读工具结果换成占位以后的大小），
+//    切点和新上下文的估算用同一个数，不让马上要换成占位的大结果占掉保留原文的预算。
 import type { DotMessage } from "@opendots/contracts";
 import { estimateTextTokens } from "../stream.ts";
 
@@ -18,6 +20,8 @@ export interface CutPointOptions {
   seedCount: number;
   /** 只看这个序号之前的消息（存记忆那一批之前；紧急压缩时是触发它的那段输入之前）；null 表示看到最后一条。 */
   beforeOrdinal: number | null;
+  /** 一条消息算多少 token；不给时用 estimateMessageTokens(m.message)。prepare.ts 传按复制后（换占位、usage 清零）算的。 */
+  sizeOf?: (m: DotMessage) => number;
 }
 
 /** 一条消息的估算（m3-spec 7.1）：pi 消息 JSON.stringify 后用 estimateTextTokens，和 estimateContextTokens 一样。 */
@@ -52,7 +56,7 @@ export function findCutPoint(messages: readonly DotMessage[], opts: CutPointOpti
   let cut = cutPoints[0]!;
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;
-    const tokens = estimateMessageTokens(m.message);
+    const tokens = opts.sizeOf ? opts.sizeOf(m) : estimateMessageTokens(m.message);
     if (tokens === 0) continue;
     accumulated += tokens;
     if (accumulated >= opts.keepRecentTokens) {

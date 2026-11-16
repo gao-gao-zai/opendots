@@ -6,7 +6,7 @@ import { renderItem } from "@opendots/core";
 import type { Message } from "@earendil-works/pi-ai";
 import { localTimeWithOffset } from "../batch.ts";
 import { estimateTextTokens } from "../stream.ts";
-import { estimateMessageTokens, findCutPoint } from "./cut-point.ts";
+import { cutCandidates, estimateMessageTokens, findCutPoint } from "./cut-point.ts";
 import { messageText, parseEnvelope } from "./envelope-items.ts";
 import { sliceHead } from "./serialize.ts";
 
@@ -71,6 +71,8 @@ export interface EmergencyInput {
   /**
    * 触发紧急压缩的那段输入从旧会话第几条开始（到最后一条为止）：
    * 最后一条成功的助手回复之后的消息。它们一定原样复制进新会话，不受"不保留原文"管，也不参加"到触发点就失败"的判断。
+   * 这里是工具结果（一轮中途超长、静默超长带工具调用）时，prepareNewSession 把发出这些调用的助手消息一起带上
+   * （见 emergencyStartOrdinal）。
    */
   fromOrdinal: number;
   /** 序列化的摘要覆盖的最早时间（generateSerializedSummary 的 coveredFrom），写进种子里那句话；null 见 emergencyNote。 */
@@ -121,7 +123,8 @@ export interface PreparedNewSession {
   seedCount: number;
   /**
    * 复制的原文从旧会话第几条开始；一条原文都不复制时为 null。
-   * 紧急压缩时普通的原文全部不保留、只带触发它的那段输入的，是那段输入的第一条。
+   * 紧急压缩时普通的原文全部不保留、只带触发它的那段输入的，是那段输入的第一条
+   * （那段输入以工具结果开头时是发出这些调用的助手消息，emergencyStartOrdinal）。
    */
   cutOrdinal: number | null;
   /** 新上下文的估算（系统提示词 + 工具 + 种子 + 原文，estimateTextTokens），写 lastContextTokens 和 DotCompaction.tokensAfter。 */
@@ -254,7 +257,7 @@ const ZERO_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-/** 复制一条原文（m3-spec 7.6）：board 清成 null；助手消息 usage 清零；读工具的结果（不是最新那条、不是紧急压缩的输入）换成占位。思考内容和签名原样。 */
+/** 复制一条原文（m3-spec 7.6）：board 清成 null；助手消息 usage 清零；placeholder 时读工具的结果换成占位。思考内容和签名原样。 */
 function copyMessage(m: DotMessage, placeholder: boolean): DotMessageInput {
   const msg = structuredClone(m.message) as Record<string, unknown>;
   if (msg && typeof msg === "object") {
@@ -265,6 +268,37 @@ function copyMessage(m: DotMessage, placeholder: boolean): DotMessageInput {
     }
   }
   return { role: m.role, message: msg, board: null };
+}
+
+/**
+ * 紧急压缩一定带过去的那段输入真正从哪条开始（m3-spec 7.6"紧急压缩例外"）。`fromOrdinal` 是最后一条成功的助手回复之后，
+ * 一轮中途超长或静默超长带工具调用时，那里是工具结果：发出这些调用的助手消息在它前面。只带工具结果的话，
+ * 新会话里工具结果前面没有对应的调用（切点规则"不能切在工具结果上"），供应商会拒绝请求。
+ * 所以那段输入以工具结果开头时往前找（跳过 excluded 的，不进种子）：中间的工具结果和它们前面的那条助手消息一起算进去。
+ * 找不到助手消息（不该出现）时原样返回 fromOrdinal。
+ */
+export function emergencyStartOrdinal(messages: readonly DotMessage[], fromOrdinal: number, seedCount: number): number {
+  const live = messages.filter((m) => !m.excluded && m.ordinal >= seedCount).sort((a, b) => a.ordinal - b.ordinal);
+  const first = live.find((m) => m.ordinal >= fromOrdinal);
+  if (!first || first.role !== "toolResult") return fromOrdinal;
+  for (let i = live.length - 1; i >= 0; i--) {
+    const m = live[i]!;
+    if (m.ordinal >= fromOrdinal || m.role === "toolResult") continue;
+    return m.role === "assistant" ? m.ordinal : fromOrdinal;
+  }
+  return fromOrdinal;
+}
+
+/**
+ * 最新的那组工具结果（m3-spec 7.6"最新一条工具结果不换"）：最新一条工具结果和紧挨在它前面的工具结果，
+ * 也就是最后一次（可能并行的）调用的全部结果。resume 时下一步要用的是它们全部，不只最后一条。
+ */
+function newestToolResultRun(sorted: readonly DotMessage[]): Set<number> {
+  const run = new Set<number>();
+  let i = sorted.length - 1;
+  while (i >= 0 && sorted[i]!.role !== "toolResult") i--;
+  for (; i >= 0 && sorted[i]!.role === "toolResult"; i--) run.add(sorted[i]!.ordinal);
+  return run;
 }
 
 /** 截一条原话：超过 2000 字截到 2000 字，末尾写说明。 */
@@ -349,29 +383,38 @@ function utf8Bytes(s: string): number {
 export function prepareNewSession(input: PrepareNewSessionInput): PrepareNewSessionResult {
   const sorted = [...input.messages].sort((a, b) => a.ordinal - b.ordinal);
   const em = input.emergency;
-  const bound = em ? em.fromOrdinal : input.flushFromOrdinal;
-  const cut = findCutPoint(sorted, { keepRecentTokens: input.keepRecentTokens, seedCount: input.seedCount, beforeOrdinal: bound });
+  // 紧急压缩的那段输入以工具结果开头时，连同发出调用的助手消息一起带（emergencyStartOrdinal）
+  const emStart = em ? emergencyStartOrdinal(sorted, em.fromOrdinal, input.seedCount) : null;
+  const bound = emStart ?? input.flushFromOrdinal;
+  const emergencyKept = emStart === null ? [] : sorted.filter((m) => m.ordinal >= Math.max(emStart, input.seedCount) && !m.excluded);
+  const emergencySet = new Set(emergencyKept.map((m) => m.ordinal));
+
+  // 每条可能复制的消息先按复制后的样子准备好：读工具的结果换占位（最新那组工具结果、紧急压缩的那段输入不换）。
+  // 切点也按复制后的大小算（findCutPoint 的 sizeOf），和 tokensAfter 用同一个数。
+  const pool = [...cutCandidates(sorted, { seedCount: input.seedCount, beforeOrdinal: bound }), ...emergencyKept];
+  const exempt = newestToolResultRun(pool);
+  const copies = new Map<number, DotMessageInput>();
+  for (const m of pool) copies.set(m.ordinal, copyMessage(m, !exempt.has(m.ordinal) && !emergencySet.has(m.ordinal)));
+  const sizeOf = (m: DotMessage) => estimateMessageTokens(copies.get(m.ordinal)?.message ?? m.message);
+
+  const cut = findCutPoint(sorted, { keepRecentTokens: input.keepRecentTokens, seedCount: input.seedCount, beforeOrdinal: bound, sizeOf });
   const regular = cut === null ? [] : sorted.filter((m) => m.ordinal >= cut && (bound === null || m.ordinal < bound) && !m.excluded);
-  const emergencyKept = em ? sorted.filter((m) => m.ordinal >= Math.max(em.fromOrdinal, input.seedCount) && !m.excluded) : [];
 
   const sysTokens = estimateTextTokens(input.systemPrompt) + estimateTextTokens(JSON.stringify(input.tools));
   const otherBytes = input.otherPayloadBytes ?? utf8Bytes(JSON.stringify({ systemPrompt: input.systemPrompt, tools: input.tools })) + DEFAULT_PAYLOAD_MARGIN_BYTES;
 
   const build = (kept: readonly DotMessage[]) => {
     const all = [...kept, ...emergencyKept];
-    let newestToolResult = -1;
-    for (const m of all) if (m.role === "toolResult") newestToolResult = m.ordinal;
-    const emergencySet = new Set(emergencyKept.map((m) => m.ordinal));
-    const copied = all.map((m) => copyMessage(m, m.ordinal !== newestToolResult && !emergencySet.has(m.ordinal)));
+    const copied = all.map((m) => copies.get(m.ordinal)!);
     const keptOrdinals = new Set(all.map((m) => m.ordinal));
     const users = selectUserMessages(input.userMessages, keptOrdinals, input.userMessagesMaxChars);
     const messages = placeSeed(input.nonce, input.now, seedItems(input, users), copied);
     const msgTokens = messages.map((m) => estimateMessageTokens(m.message));
     const tokensAfter = sysTokens + msgTokens.reduce((a, b) => a + b, 0);
     // 紧急压缩时那段输入不参加"到触发点"的判断（m3-spec 7.6"紧急压缩例外"）：它原样带过去，放不下由 7.9 的"一次输入只试一次"处理。
-    // 种子合进那段输入的第一条时，扣掉的是那一条原来的大小，剩下的仍是种子。
+    // 种子合进那段输入的第一条时，扣掉的是那一条复制后（没合种子）的大小，剩下的仍是种子。
     let emergencyTokens = 0;
-    for (const m of emergencyKept) emergencyTokens += estimateMessageTokens(m.message);
+    for (const m of emergencyKept) emergencyTokens += sizeOf(m);
     const checkTokens = tokensAfter - emergencyTokens;
     const payloadBytes = utf8Bytes(JSON.stringify(messages)) + otherBytes;
     const cutOrdinal = all[0]?.ordinal ?? null;

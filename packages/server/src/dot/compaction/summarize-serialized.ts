@@ -11,7 +11,8 @@
 //    末尾注明"…（后面省略）"）；预算 = 窗口（0 时按 128k）− reserveTokens − 系统提示词、摘要提示词和上一份摘要的估算 − 2000，
 //    都用 OpenDots 的 estimateTextTokens；预算 ≤ 0 直接失败。从一轮中间开始时序列化的文字开头加一行（serialize.ts 的 MID_TURN_NOTE）。
 // 4. 请求前问一次 7.14 的压缩请求检查（checkRequest）；用调用方给的 StreamFn（测试里是假模型），不走 pi 的 completeSimple 和重试。
-// 5. maxTokens 设成 min(reserveTokens, 模型的输出上限)：预算是按"留 reserveTokens 给回复"算的（pi 1.5.2 不设，用模型的输出上限）。
+// 5. 照 pi 1.5.2 不设 maxTokens（pi 的 #9512：设成 reserveTokens 时思考会吃掉输出上限、摘要以 length 结束而失败），
+//    由 pi-ai 用模型的输出上限并按窗口收紧；reserveTokens 只用来算输入的预算。
 // 6. 不追加 pi 的读写文件清单（pi-prompts.ts），提示词末尾加 OpenDots 的 Additional focus。
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { contentText, normalizeContext, type Api, type AssistantMessage, type Message, type Model, type SimpleStreamOptions, type Usage } from "@earendil-works/pi-ai";
@@ -78,7 +79,7 @@ export interface SerializedSummaryInput {
   streamSimple: StreamFn;
   /** 模型的上下文窗口；0 表示不知道，按 128k 算（7.9）。 */
   contextWindow: number;
-  /** settings.compaction.reserveTokens：给摘要留的输出空间，也是请求的 maxTokens（不超过模型的输出上限）。 */
+  /** settings.compaction.reserveTokens：算输入预算时给摘要留的输出空间。不当请求的 maxTokens（照 pi，见文件头第 5 条）。 */
   reserveTokens: number;
   /** settings.compaction.summaryMaxChars：回复超过它算失败（7.5 第 3 步）。 */
   summaryMaxChars: number;
@@ -251,12 +252,11 @@ export async function generateSerializedSummary(input: SerializedSummaryInput): 
     systemPrompt: SUMMARIZATION_SYSTEM_PROMPT,
     messages: [{ role: "user", content: [{ type: "text", text: promptText }], timestamp: input.now }],
   });
-  const modelMax = input.model.maxTokens > 0 ? input.model.maxTokens : input.reserveTokens;
   const options: SimpleStreamOptions = {
     signal: input.signal,
     // 一次性的大输入，写缓存只多花钱（照 pi，m3-spec 6.5 第 4 条）
     cacheRetention: "none",
-    maxTokens: Math.min(input.reserveTokens, modelMax),
+    // 不设 maxTokens（照 pi 1.5.2，文件头第 5 条）：pi-ai 用模型的输出上限、按窗口收紧，思考不会把摘要挤到 length
     ...(input.apiKey ? { apiKey: input.apiKey } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.model.reasoning && input.reasoning ? { reasoning: input.reasoning } : {}),

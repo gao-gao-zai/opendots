@@ -99,3 +99,14 @@ describe("中文的切点（estimateTextTokens：中文一个字一个 token）"
     expect(estimateTextTokens(zh)).toBe(zh.length);
   });
 });
+
+describe("findCutPoint：sizeOf", () => {
+  test("调用方给的大小代替 estimateMessageTokens", () => {
+    const m = session([userSays("一"), assistantSays("二"), userSays("三"), assistantSays("四")]);
+    // 每条算 10：预算 20 切在第 2 条，预算 30 切在第 1 条
+    expect(findCutPoint(m, { ...opts(20), sizeOf: () => 10 })).toBe(2);
+    expect(findCutPoint(m, { ...opts(30), sizeOf: () => 10 })).toBe(1);
+    // 第 3 条算成 100：预算 20 就落在它上面
+    expect(findCutPoint(m, { ...opts(20), sizeOf: (x) => (x.ordinal === 3 ? 100 : 10) })).toBe(3);
+  });
+});

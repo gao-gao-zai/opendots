@@ -9,6 +9,7 @@ import {
   clipUserMessage,
   collectUserMessages,
   emergencyNote,
+  emergencyStartOrdinal,
   MAX_SWAP_PAYLOAD_BYTES,
   messagesForSummary,
   prepareNewSession,
@@ -203,6 +204,60 @@ describe("prepareNewSession：复制原文", () => {
   });
 });
 
+describe("prepareNewSession：最新那组工具结果、按占位后的大小切", () => {
+  test("最后一次并行调用的读工具结果全都不换占位（resume 时下一步要用的是它们全部）", () => {
+    const msgs = session([
+      userSays("查两个"),
+      assistantCalls([{ id: "a", name: "agent_read" }, { id: "b", name: "agent_read" }]),
+      toolResult("a", "agent_read", "结果A"),
+      toolResult("b", "agent_read", "结果B"),
+      systemBatch([{ source: "platform", kind: "compaction_flush", text: "存记忆" }]),
+    ]);
+    const r = ok(prepareNewSession(input(msgs, { flushFromOrdinal: 4 })));
+    const byId = (id: string) => r.messages.map(msgOf).find((m) => m.role === "toolResult" && m.toolCallId === id)!;
+    expect(byId("a").content).toEqual([{ type: "text", text: "结果A" }]);
+    expect(byId("b").content).toEqual([{ type: "text", text: "结果B" }]);
+  });
+
+  test("更早那次调用的结果照样换占位，只有最后那组不换", () => {
+    const msgs = session([
+      userSays("查"),
+      assistantCalls([{ id: "a", name: "agent_read" }, { id: "b", name: "work_order_read" }]),
+      toolResult("a", "agent_read", "旧A"),
+      toolResult("b", "work_order_read", "旧B"),
+      assistantCalls([{ id: "c", name: "info_read" }, { id: "d", name: "memory_view" }]),
+      toolResult("c", "info_read", "新C"),
+      toolResult("d", "memory_view", "新D"),
+    ]);
+    const r = ok(prepareNewSession(input(msgs)));
+    const json = JSON.stringify(r.messages);
+    expect(json).not.toContain("旧A");
+    expect(json).not.toContain("旧B");
+    expect(json).toContain("新C");
+    expect(json).toContain("新D");
+  });
+
+  test("切点按换成占位以后的大小算：要换占位的大结果不占保留原文的预算", () => {
+    const text = "字".repeat(5000);
+    const msgs = session([
+      userSays(`一${text}`),
+      assistantSays(`二${text}`),
+      userSays(`三${text}`),
+      assistantCalls([{ id: "r", name: "agent_read" }]),
+      toolResult("r", "agent_read", "读".repeat(30_000)),
+      assistantCalls([{ id: "x", name: "dot_send" }]),
+      toolResult("x", "dot_send", "已发送"),
+      assistantSays("好了"),
+    ]);
+    const r = ok(prepareNewSession(input(msgs, { keepRecentTokens: 20_000 })));
+    // 按原来的大小，30000 字的 agent_read 结果一条就超过预算，切点越过它、前面的话全丢；按占位大小全都放得下
+    expect(r.cutOrdinal).toBe(0);
+    expect(JSON.stringify(r.messages)).toContain(readToolPlaceholder("agent_read"));
+    expect(r.tokensAfter).toBeGreaterThan(15_000);
+    expect(r.tokensAfter).toBeLessThan(20_000);
+  });
+});
+
 describe("prepareNewSession：估算和触发点", () => {
   test("tokensAfter = 系统提示词 + 工具 + 种子 + 原文（estimateTextTokens）", () => {
     const msgs = session([userSays("x"), assistantSays("y")]);
@@ -286,6 +341,63 @@ describe("prepareNewSession：紧急压缩", () => {
   });
 });
 
+describe("prepareNewSession：紧急压缩的那段输入以工具结果开头（一轮中途超长）", () => {
+  // 最后一条成功的助手回复是第 3 条（发出调用），那段输入是它的两条工具结果
+  const msgs = session([
+    userSays("旧种子"),
+    userSays("帮我查", T0 + 1000),
+    assistantSays("先看看", T0 + 2000),
+    assistantCalls([{ id: "a", name: "agent_read" }, { id: "b", name: "workspace_read" }], T0 + 3000),
+    toolResult("a", "agent_read", "结果A", T0 + 4000),
+    toolResult("b", "workspace_read", "结果B", T0 + 5000),
+  ]);
+  const em = { fromOrdinal: 4, summaryFrom: null };
+  const base = (x: Partial<PrepareNewSessionInput> = {}) => input(msgs, { seedCount: 1, trigger: "emergency", emergency: em, ...x });
+  const expectCallKept = (r: ReturnType<typeof ok>) => {
+    expect(r.cutOrdinal).toBe(3);
+    expect(r.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "toolResult"]);
+    const call = msgOf(r.messages[1]!);
+    expect((call.content as { type: string; id?: string }[]).filter((p) => p.type === "toolCall").map((p) => p.id)).toEqual(["a", "b"]);
+    // 那段输入（含发出调用的助手消息）原样，不换占位
+    expect(JSON.stringify(r.messages)).toContain("结果A");
+    expect(JSON.stringify(r.messages)).toContain("结果B");
+  };
+
+  test("emergencyStartOrdinal：以工具结果开头时往前带上发出调用的助手消息；以一批开头时不变", () => {
+    expect(emergencyStartOrdinal(msgs, 4, 1)).toBe(3);
+    expect(emergencyStartOrdinal(msgs, 5, 1)).toBe(3);
+    expect(emergencyStartOrdinal(msgs, 1, 1)).toBe(1);
+    // 跳过 excluded 的
+    const withExcluded = session([userSays("x"), assistantCalls([{ id: "a", name: "x" }]), assistantSays("出错的"), toolResult("a", "x", "r")], { excluded: [2] });
+    expect(emergencyStartOrdinal(withExcluded, 3, 0)).toBe(1);
+    // 前面不是助手消息（不该出现）时原样
+    expect(emergencyStartOrdinal(session([userSays("x"), toolResult("a", "x", "r")]), 1, 0)).toBe(1);
+  });
+
+  test("keepRecentTokens=0：普通原文不保留，调用和它的结果照样一起带过去", () => {
+    expectCallKept(ok(prepareNewSession(base({ keepRecentTokens: 0 }))));
+  });
+
+  test("到触发点去掉普通原文时，调用照样带上，也不参加触发点的判断", () => {
+    const full = ok(prepareNewSession(base()));
+    expect(full.cutOrdinal).toBe(1);
+    const trigger = full.tokensAfter - estimateMessageTokens(msgs[3]!.message) - estimateMessageTokens(msgs[4]!.message) - estimateMessageTokens(msgs[5]!.message);
+    expectCallKept(ok(prepareNewSession(base({ triggerTokens: trigger }))));
+  });
+
+  test("负载太大去掉普通原文时，调用照样带上", () => {
+    const big = session([
+      userSays("旧种子"),
+      userSays("x".repeat(MAX_SWAP_PAYLOAD_BYTES), T0 + 1000),
+      assistantSays("先看看", T0 + 2000),
+      assistantCalls([{ id: "a", name: "agent_read" }, { id: "b", name: "workspace_read" }], T0 + 3000),
+      toolResult("a", "agent_read", "结果A", T0 + 4000),
+      toolResult("b", "workspace_read", "结果B", T0 + 5000),
+    ]);
+    expectCallKept(ok(prepareNewSession(input(big, { seedCount: 1, trigger: "emergency", emergency: em }))));
+  });
+});
+
 describe("prepareNewSession：负载大小", () => {
   test("超过 2 MiB 先不保留原文；那段紧急输入本身太大就失败", () => {
     const huge = "x".repeat(MAX_SWAP_PAYLOAD_BYTES);
@@ -355,8 +467,11 @@ describe("用户原话（m3-spec 7.6）", () => {
       ["dlv_a", "第一句", 0],
       ["dlv_b", "第二句", 2],
     ]);
+    // 切点按复制后的大小算（助手消息 usage 清零以后）
+    const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const copied3 = { ...(first[3]!.message as Record<string, unknown>), usage: zeroUsage };
     const r1 = ok(
-      prepareNewSession(input(first, { userMessages: users1, keepRecentTokens: estimateMessageTokens(first[3]!.message) + estimateMessageTokens(first[2]!.message) })),
+      prepareNewSession(input(first, { userMessages: users1, keepRecentTokens: estimateMessageTokens(copied3) + estimateMessageTokens(first[2]!.message) })),
     );
     expect(r1.cutOrdinal).toBe(2);
     // 第二句在保留原文里（种子合进了它），第一句作为原话带过去
