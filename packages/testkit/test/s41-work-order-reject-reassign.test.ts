@@ -86,9 +86,23 @@ describe("场景 41：拒绝、改派、引用原单的规则", () => {
     expect(early.text).toContain(`原单 ${wo2.workOrderId} 还没结束`);
     expect(lastRejection(sc, "work_order.create")?.code).toBe("invalid_state");
     expect(sc.find("workOrders")).toHaveLength(orders);
+    // 接手的专业 Dot 接受了（working）也一样没结束：引用照样被拒。
+    await sc.dotTool("work_order_update", { workOrderId: wo2.workOrderId, status: "working" }, { dotId: fe });
+    const whileWorking = await sc.issueWorkOrder({ title: "返工", toDotId: be, basedOnWorkOrderId: wo2.workOrderId });
+    expect(whileWorking.workOrderId).toBeUndefined();
+    expect(whileWorking.text).toContain(`原单 ${wo2.workOrderId} 还没结束`);
+    expect(lastRejection(sc, "work_order.create")?.code).toBe("invalid_state");
+    expect(sc.find("workOrders")).toHaveLength(orders);
+
+    // 接受之后也能拒绝（2.4：submitted、working、input_required 都能转 rejected），总 Dot 同样收到理由。
+    const chief = sc.chiefDotId;
+    await reject(sc, fe, wo2.workOrderId, "前端也查过了，是浏览器插件的问题");
+    expect(sc.get("workOrders", wo2.workOrderId)).toMatchObject({ status: "rejected", rejectReason: "前端也查过了，是浏览器插件的问题" });
+    const wo2Updates = sc.find("deliveries", { dotId: chief, kind: "work_order_update" }).filter((d) => d.attrs.work_order === wo2.workOrderId);
+    expect(wo2Updates.map((d) => ({ source: d.source, status: d.attrs.status, from: d.attrs.from_dot }))).toEqual([{ source: "dot", status: "rejected", from: fe }]);
+    expect(wo2Updates[0]!.text).toContain("理由：\n前端也查过了，是浏览器插件的问题");
 
     // 引用链：wo1（0 层）← wo2（1）← wo3（2）← wo4（3），都结束后再引用 wo4 就是第 4 层，被拒。
-    await reject(sc, fe, wo2.workOrderId, "前端也查过了，是浏览器插件的问题");
     const wo3 = await sc.issueWorkOrder({ title: "返工 2", toDotId: be, basedOnWorkOrderId: wo2.workOrderId });
     expect(wo3.status).toBe("submitted");
     await reject(sc, be, wo3.workOrderId, "还是不归后端");
@@ -129,5 +143,46 @@ describe("场景 41：拒绝、改派、引用原单的规则", () => {
     // 单上什么都没变，总 Dot 也没有再收到投递。
     expect(sc.get("workOrders", wo.workOrderId)).toEqual(snapshot);
     expect(fromOthers()).toHaveLength(chiefDeliveries);
+  });
+
+  it("场景 41：完成了的、被取消了的单同样不能再改；已经完成的单取消不了，结果照样保留", async () => {
+    const { sc, chief, be } = await setup();
+    // 一张接受后交回结果（completed），一张被总 Dot 取消（canceled）。
+    const done = await sc.issueWorkOrder({ title: "写接口文档", toDotId: be });
+    await sc.dotTool("work_order_update", { workOrderId: done.workOrderId, status: "working" }, { dotId: be });
+    await sc.dotTool("work_order_update", { workOrderId: done.workOrderId, status: "completed", result: "文档写好了" }, { dotId: be });
+    const dropped = await sc.issueWorkOrder({ title: "改日志格式", toDotId: be });
+    expect(await sc.chiefTool("work_order_cancel", { workOrderId: dropped.workOrderId, reason: "不用改了" })).toEqual({
+      workOrderId: dropped.workOrderId,
+      status: "canceled",
+    });
+    const before = { done: sc.get("workOrders", done.workOrderId), dropped: sc.get("workOrders", dropped.workOrderId) };
+    expect(before.done).toMatchObject({ status: "completed", result: "文档写好了" });
+    expect(before.dropped).toMatchObject({ status: "canceled", canceledBy: "dot" });
+    const fromOthers = () => sc.find("deliveries", { dotId: chief }).filter((d) => d.source !== "user");
+    const chiefDeliveries = fromOthers().length;
+    const toBe = () => sc.find("deliveries", { dotId: be }).filter((d) => d.source !== "user").length;
+    const beDeliveries = toBe();
+
+    for (const id of [done.workOrderId, dropped.workOrderId]) {
+      const attempts: Record<string, string>[] = [{ status: "working" }, { progress: "再改改" }, { status: "failed", result: "其实没做完" }, { status: "rejected", rejectReason: "不想做了" }];
+      for (const args of attempts) {
+        const r = await sc.dotTool<{ text?: string }>("work_order_update", { workOrderId: id, ...args }, { dotId: be });
+        expect(r.text).toContain("任务单已经结束");
+        expect(lastRejection(sc, "work_order.update")).toEqual({ code: "invalid_state", message: "任务单已经结束" });
+      }
+      const cancel = await sc.chiefTool<{ text?: string }>("work_order_cancel", { workOrderId: id, reason: "再取消一次" });
+      expect(cancel.text).toContain("任务单已经结束");
+      expect(lastRejection(sc, "work_order.cancel")).toEqual({ code: "invalid_state", message: "任务单已经结束" });
+    }
+    // 你取消已经完成的单：同样被拒，结果照样保留（D-59 第 2 点）。
+    const byUser = await sc.try("user", { type: "work_order.cancel", payload: { workOrderId: done.workOrderId, reason: "不要了" } });
+    expect(byUser).toMatchObject({ status: "rejected", code: "invalid_state" });
+    await sc.settle();
+
+    expect(sc.get("workOrders", done.workOrderId)).toEqual(before.done);
+    expect(sc.get("workOrders", dropped.workOrderId)).toEqual(before.dropped);
+    expect(fromOthers()).toHaveLength(chiefDeliveries);
+    expect(toBe()).toBe(beDeliveries);
   });
 });

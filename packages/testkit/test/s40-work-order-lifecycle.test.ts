@@ -54,7 +54,10 @@ describe("场景 40：总 Dot 下单、专业 Dot 接受、派 Agent、交回结
     expect(woDelivery).toMatchObject({ source: "dot", status: "delivered", attrs: { work_order: woId, from_dot: chief, trigger: "user" } });
     const woItem = itemOf(batchesWith(sc, be, "work_order").at(-1)!, "work_order")!;
     expect(woItem).toMatchObject({ source: "dot", attrs: { work_order: woId, from_dot: chief, trigger: "user" } });
-    expect(woItem.text).toContain("能登录、密码错时有提示");
+    // 正文：标题、描述、验收标准（3.5 的表）。
+    expect(woItem.text).toContain(`任务单「加登录」（${woId}）`);
+    expect(woItem.text).toContain("描述：\n给网站加登录页");
+    expect(woItem.text).toContain("验收标准：\n能登录、密码错时有提示");
 
     // 总 Dot 再收到一批（你问它进展）：基线里有了这张 submitted 的单。
     await sc.tell("现在怎么样了", { dotId: chief });
@@ -114,11 +117,12 @@ describe("场景 40：总 Dot 下单、专业 Dot 接受、派 Agent、交回结
 
     // ---- 交回结果，附 Agent 的原始报告（forwardReports 省略 turnId：取最近一份有汇报的轮次） ----
     const before = sc.find("deliveries", { dotId: chief }).length;
+    const branch = sc.get("workspaces", ws.workspaceId).branch!;
     const done = await sc.dotTool("work_order_update", {
       workOrderId: woId,
       status: "completed",
       result: "登录页做好了，验收标准都满足",
-      refs: { branches: [sc.get("workspaces", ws.workspaceId).branch!], agentIds: [agentId] },
+      refs: { branches: [branch], agentIds: [agentId] },
       forwardReports: [{ agentId }],
     });
     expect(done).toMatchObject({ workOrderId: woId, status: "completed" });
@@ -133,7 +137,9 @@ describe("场景 40：总 Dot 下单、专业 Dot 接受、派 Agent、交回结
     const forwarded = sc.one("deliveries", { dotId: chief, kind: "forwarded_report" });
     expect(toChief.slice(before).map((d) => d.kind).sort()).toEqual(["forwarded_report", "work_order_result"]);
     expect(result).toMatchObject({ source: "dot", status: "delivered", attrs: { work_order: woId, from_dot: be, status: "completed" } });
-    expect(result.text).toContain("登录页做好了，验收标准都满足");
+    expect(result.text).toContain("结果：\n登录页做好了，验收标准都满足");
+    // 正文带引用（3.5 的表："结果、待决策问题、引用"）：分支和 Agent 编号。
+    expect(result.text).toContain(`引用：\n- 分支：${branch}\n- Agent：${agentId}`);
     expect(forwarded).toMatchObject({ source: "agent", status: "delivered", agentId, attrs: { agent: agentId, turn: turn.id, work_order: woId, from_dot: be } });
     // 原样转交：Agent 写的汇报原文都在，不经过专业 Dot 改写。
     for (const part of [REPORT.summary, REPORT.changes, REPORT.openIssues]) expect(forwarded.text).toContain(part);
@@ -147,7 +153,7 @@ describe("场景 40：总 Dot 下单、专业 Dot 接受、派 Agent、交回结
     const repItem = itemOf(batch, "forwarded_report")!;
     expect(resItem).toMatchObject({ source: "dot", attrs: { work_order: woId, from_dot: be, status: "completed" } });
     expect(repItem).toMatchObject({ source: "agent", attrs: { agent: agentId, turn: turn.id, work_order: woId, from_dot: be } });
-    expect(repItem.text).toContain(REPORT.summary);
+    for (const part of [REPORT.summary, REPORT.changes, REPORT.openIssues]) expect(repItem.text).toContain(part);
     expect(batch.items.indexOf(resItem)).toBeLessThan(batch.items.indexOf(repItem));
     expect(new Set(batch.items.map((i) => i.nonce)).size).toBe(1);
     // 这一批的状态更新写着这张单结束了。

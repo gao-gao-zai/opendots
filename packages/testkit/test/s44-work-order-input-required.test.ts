@@ -137,7 +137,8 @@ describe("场景 44：需要补充信息、受阻", () => {
     expect(sc.get("dotMails", mailId)).toMatchObject({ fromDotId: chief, toDotId: be, kind: "notice", workOrderId: woId, body: ANSWER, depth: 0 });
     const mail = sc.one("deliveries", { dotId: be, kind: "dot_mail" });
     expect(mail).toMatchObject({ source: "dot", status: "delivered", attrs: { from_dot: chief, mail: mailId, mail_kind: "notice", work_order: woId } });
-    expect(mail.text).toContain(ANSWER);
+    // 正文由平台拼：种类和标题，然后是正文（3.5、A 块 mailBody）。
+    expect(mail.text).toContain(`【通知】认证方式\n\n${ANSWER}`);
     // 消息可能作为新的一批送进去，也可能作为插话；不管哪种，送进模型的都是信封里 source=dot 的一项。
     const seenByBe = sc.model.for(be).requests.map(allText).join("\n");
     expect(seenByBe).toContain(`source=dot kind=dot_mail from_dot=${chief} mail=${mailId}`);
@@ -154,7 +155,7 @@ describe("场景 44：需要补充信息、受阻", () => {
   });
 
   it("场景 44：受阻但不需要拍板时状态保持 working，总 Dot 收到受阻原因；working 同时带受阻原因和待决策问题被拒", async () => {
-    const { sc, chief, woId } = await setup();
+    const { sc, chief, be, woId } = await setup();
     // 先让总 Dot 过一批（你问它进展），状态板的基线里就有这张 working 的单；下面的状态更新只写之后的变化。
     await sc.tell("登录那张单怎么样了", { dotId: chief });
     await sc.settle();
@@ -167,12 +168,12 @@ describe("场景 44：需要补充信息、受阻", () => {
     expect(sc.get("workOrders", woId)).toMatchObject({ status: "working", blockedReason: "等运维开通 SSO 的测试账号", inputRequired: null });
     // 总 Dot 收到 work_order_update（status=working），正文是受阻原因，被唤醒、看到了。
     const update = sc.one("deliveries", { dotId: chief, kind: "work_order_update" });
-    expect(update).toMatchObject({ source: "dot", status: "delivered", attrs: { work_order: woId, status: "working" } });
+    expect(update).toMatchObject({ source: "dot", status: "delivered", attrs: { work_order: woId, from_dot: be, status: "working" } });
     expect(update.text).toContain("受阻（不需要拍板）");
     expect(update.text).toContain("受阻原因：\n等运维开通 SSO 的测试账号");
     expect(sc.model.for(chief).requests.length).toBeGreaterThan(chiefRequests);
     const item = itemOf(batchesWith(sc, chief, "work_order_update", { work_order: woId }).at(-1)!, "work_order_update")!;
-    expect(item).toMatchObject({ source: "dot", attrs: { status: "working" } });
+    expect(item).toMatchObject({ source: "dot", attrs: { work_order: woId, from_dot: be, status: "working" } });
     expect(item.text).toContain("等运维开通 SSO 的测试账号");
     // 状态板（总 Dot 的状态更新）只写"受阻"，不写专业 Dot 的原话（3.3）：原话在上面那条 source=dot 的投递里。
     const statusUpdate = itemOf(batchesWith(sc, chief, "work_order_update", { work_order: woId }).at(-1)!, "status_update");
