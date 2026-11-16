@@ -9,3 +9,4 @@ export * from "./faux-info.ts";
 export * from "./manual-clock.ts";
 export * from "./scenario.ts";
 export * from "./scenario-info.ts";
+export * from "./scenario-memory.ts";
