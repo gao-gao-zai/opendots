@@ -133,7 +133,7 @@ test("场景 21：额度、计费类错误不重试，直接进入 error（3.7�
   expect(sc.find("notifications", { dotId: sc.dotId, kind: "dot_error" })).toHaveLength(1);
 });
 
-/** 摘要请求的回复（结构照 pi 的格式，内容随便）。 */
+/** 摘要请求的回复（结构照 pi 的格式，内容随便）。摘要请求只取 onSummary 的脚本（testkit 的假模型按请求种类分队列）。 */
 const SUMMARY = "## Goal\n和你打招呼、收下你发的长文本\n\n## Progress\n### Done\n- [x] 回答了第一句";
 
 /** 用小窗口起场景：窗口 40000，reserveTokens 调小到 1000，压缩预算为正（m3-spec 7.9、10.2）。 */
@@ -148,7 +148,8 @@ async function smallWindow(): Promise<Scenario> {
 test("场景 21：供应商返回\"上下文超长\"：不重试、不进 context_full，紧急压缩后在新会话上重试成功（m3-spec 7.9）", async () => {
   const { sc, sleeps } = await withRealBackoff();
   s = sc;
-  sc.model.script(fauxAssistantMessage("在的"), transient("prompt is too long: 213462 tokens > 200000 maximum"), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("你好呀"));
+  sc.model.script(fauxAssistantMessage("在的"), transient("prompt is too long: 213462 tokens > 200000 maximum"), fauxAssistantMessage("你好呀"));
+  sc.model.onSummary(fauxAssistantMessage(SUMMARY));
   await sc.tell("在吗");
   await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
   const oldSession = sc.get("dots", sc.dotId).currentSessionId;
@@ -189,7 +190,8 @@ test("场景 21：供应商返回\"上下文超长\"：不重试、不进 contex
 test("场景 21：请求前估算超过实际上限的九成五：不发请求，紧急压缩，新会话上重试成功（3.8 第 2 条、m3-spec 7.9）", async () => {
   s = await smallWindow();
   const sc = s;
-  sc.model.script(fauxAssistantMessage("收到第一段"), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("收到第二段"));
+  sc.model.script(fauxAssistantMessage("收到第一段"), fauxAssistantMessage("收到第二段"));
+  sc.model.onSummary(fauxAssistantMessage(SUMMARY));
   // 第一段约 20000 token：放得下
   await sc.tell(`第一段：${"a".repeat(80_000)}`);
   await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
@@ -223,7 +225,8 @@ test("场景 21：请求前估算超过实际上限的九成五：不发请求�
 test("场景 21：紧急压缩后仍然超长才进 context_full 并通知你；投递留着，新开会话后恢复", async () => {
   s = await smallWindow();
   const sc = s;
-  sc.model.script(fauxAssistantMessage("在的"), fauxAssistantMessage(SUMMARY));
+  sc.model.script(fauxAssistantMessage("在的"));
+  sc.model.onSummary(fauxAssistantMessage(SUMMARY));
   await sc.tell("在吗");
   await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
   const oldSession = sc.get("dots", sc.dotId).currentSessionId;
