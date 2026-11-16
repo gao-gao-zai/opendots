@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层入口（m1-spec 7）：Host/Origin 校验、配对、会话 Cookie、REST、SSE、OpenAPI、静态文件。
+// 里程碑 2（m2-spec 8.1）：CSP、两个探测接口（info-probes.ts）。
 import { StreamKind } from "@opendots/contracts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -13,6 +14,7 @@ import {
 import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
+import { registerProbeRoutes } from "./info-probes.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { registerReadRoutes } from "./reads.ts";
 import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
@@ -21,6 +23,21 @@ import { registerStatic } from "./static.ts";
 const STATE_CHANGING = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 /** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 网页的 CSP（m2-spec 8.1、8.2 末尾）：外部内容（抓到的网页、搜索结果、Dot 消息）万一被当成 HTML 渲染，
+ * 也执行不了内联脚本、加载不了别处的资源。在 spec 那四条之外：
+ * - `img-src 'self' data:`：网页的图标是 index.html 里的 data: SVG，不放行就加载不出来；
+ * - `frame-ancestors 'none'` 和 X-Frame-Options: DENY 一致，`form-action 'self'` 不让表单提交到别处。
+ * 构建出的网页只有同源的 /assets/*.js、*.css（vite build），没有内联脚本和样式。
+ */
+export const PAGE_CSP =
+  "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'";
+/**
+ * API 的响应（JSON、纯文本、SSE）不需要加载任何东西。被浏览器直接打开时（新标签页看命令输出）按沙箱处理：
+ * 没有同源身份，就算被当成 HTML，发出的请求也过不了 Origin 校验。
+ */
+export const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox";
 
 function isApiPath(path: string): boolean {
   return path === "/api" || path.startsWith("/api/");
@@ -46,6 +63,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
       c.res.headers.set("X-Content-Type-Options", "nosniff");
       c.res.headers.set("X-Frame-Options", "DENY");
       c.res.headers.set("Referrer-Policy", "no-referrer");
+      c.res.headers.set("Content-Security-Policy", isApiPath(c.req.path) ? API_CSP : PAGE_CSP);
       if (isApiPath(c.req.path) && !c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "no-store");
     } catch {
       // 不可变的响应头（极少见）就不加了
@@ -123,6 +141,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
 
   registerReadRoutes(app, deps);
   registerCommandRoutes(app, deps);
+  registerProbeRoutes(app, deps);
   app.all("/api/*", () => apiErrorResponse("not_found", "没有这个接口"));
 
   if (deps.staticDir) registerStatic(app, deps.staticDir);

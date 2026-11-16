@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 里程碑 2 读接口和探测接口返回形状的 zod 版本（m2-spec 8.1）。contracts/routes.ts 里这些只是 TS 类型，
+// 这里照着写一份：OpenAPI 用它生成结构，探测接口用它核对 D 块给回来的结果，确保返回的一定是这个形状的 JSON。
+// 每个都有编译期的双向可赋值检查，和 contracts 对不上时类型检查就过不了。
+import {
+  Agent,
+  AgentStatus,
+  Dot,
+  DotMail,
+  DotRole,
+  DotStatus,
+  InfoTask,
+  McpAllowedTool,
+  WorkOrder,
+  WorkOrderOrigin,
+  WorkOrderStatus,
+  type DotHierarchy,
+  type DotListItem,
+  type HierarchyAgent,
+  type HierarchyDot,
+  type InfoLogEntry,
+  type InfoPage,
+  type InfoSearchTestRequest,
+  type InfoSearchTestResponse,
+  type McpToolsResponse,
+  type SearchHit,
+  type WorkOrderDetail,
+} from "@opendots/contracts";
+import { z } from "zod";
+
+/** 两个类型互相可以赋值（交叉类型和展开写法算相同）。 */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Assert<T extends true> = T;
+
+export const DotListItemSchema = Dot.extend({ toolsetVersion: z.number().int().nullable() });
+
+export const HierarchyAgentSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: AgentStatus,
+  workOrderId: z.string().nullable(),
+  untracked: z.boolean().describe("有 Dot、没挂任务单（m2-spec 2.3）"),
+});
+
+export const HierarchyDotSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: DotRole,
+  status: DotStatus,
+  toolsetVersion: z.number().int().nullable(),
+  workOrders: z
+    .array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        status: WorkOrderStatus,
+        origin: WorkOrderOrigin,
+        dotId: z.string(),
+        issuerDotId: z.string().nullable(),
+      }),
+    )
+    .describe("在办的任务单：专业 Dot 是它办理的，总 Dot 是它下发的"),
+  agents: z.array(HierarchyAgentSchema).describe("没归档的 Agent"),
+});
+
+export const DotHierarchySchema = z.object({
+  chief: HierarchyDotSchema.nullable(),
+  specialists: z.array(HierarchyDotSchema),
+  unownedAgents: z.array(HierarchyAgentSchema).describe("没有 Dot 的 Agent（你直接建的，还没交给 Dot）"),
+});
+
+export const WorkOrderDetailSchema = WorkOrder.extend({
+  agents: z.array(Agent),
+  infoTasks: z.array(InfoTask),
+  dotMails: z.array(DotMail),
+});
+
+export const InfoLogEntrySchema = z.object({
+  seq: z.number().int().positive(),
+  at: z.string(),
+  tool: z.string(),
+  params: z.unknown(),
+  resultChars: z.number().int().nonnegative(),
+  durationMs: z.number().nonnegative(),
+  outbound: z.boolean().describe("发出去的内容（搜索词、抓取的网址、MCP 工具的参数）"),
+  error: z.string().nullable(),
+});
+
+export const InfoPageSchema = z.object({ n: z.number().int().positive(), url: z.string(), title: z.string(), markdown: z.string() });
+
+/** 试搜的关键词上限（字）。 */
+export const SEARCH_TEST_QUERY_MAX = 1000;
+const ID_MAX = 200;
+
+/** POST /info/search-test 的请求体。commandId 可以带（网页的写接口客户端会自动加），不用。 */
+export const InfoSearchTestRequestSchema = z
+  .object({
+    sourceId: z.string().trim().min(1).max(ID_MAX),
+    query: z.string().trim().min(1).max(SEARCH_TEST_QUERY_MAX),
+    commandId: z.string().optional(),
+  })
+  .strict();
+
+export const SearchHitSchema = z.object({
+  title: z.string(),
+  url: z.string(),
+  snippet: z.string(),
+  publishedAt: z.string().optional(),
+});
+
+export const InfoSearchTestResponseSchema = z.object({ hits: z.array(SearchHitSchema) });
+
+export const McpToolsResponseSchema = z.object({ tools: z.array(McpAllowedTool) });
+
+/** 和 contracts/routes.ts 的类型逐个核对：哪个对不上，这里就报类型错误。 */
+export type SchemasMatchContracts = [
+  Assert<Same<z.infer<typeof DotListItemSchema>, DotListItem>>,
+  Assert<Same<z.infer<typeof HierarchyAgentSchema>, HierarchyAgent>>,
+  Assert<Same<z.infer<typeof HierarchyDotSchema>, HierarchyDot>>,
+  Assert<Same<z.infer<typeof DotHierarchySchema>, DotHierarchy>>,
+  Assert<Same<z.infer<typeof WorkOrderDetailSchema>, WorkOrderDetail>>,
+  Assert<Same<z.infer<typeof InfoLogEntrySchema>, InfoLogEntry>>,
+  Assert<Same<z.infer<typeof InfoPageSchema>, InfoPage>>,
+  Assert<Same<Omit<z.infer<typeof InfoSearchTestRequestSchema>, "commandId">, InfoSearchTestRequest>>,
+  Assert<Same<z.infer<typeof SearchHitSchema>, SearchHit>>,
+  Assert<Same<z.infer<typeof InfoSearchTestResponseSchema>, InfoSearchTestResponse>>,
+  Assert<Same<z.infer<typeof McpToolsResponseSchema>, McpToolsResponse>>,
+];

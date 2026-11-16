@@ -16,8 +16,10 @@ import {
   DotSession,
   InfoTask,
   Item,
+  McpAllowedTool,
   Merge,
   Notification,
+  PROBE_ROUTES,
   Project,
   READ_ROUTES,
   Report,
@@ -29,6 +31,25 @@ import {
   type CommandType,
 } from "@opendots/contracts";
 import { z } from "zod";
+import {
+  AGENTS_QUERY,
+  DOT_MAILS_QUERY,
+  DOTS_QUERY,
+  INFO_TASKS_QUERY,
+  WORK_ORDERS_QUERY,
+  type QueryParam,
+} from "./read-filters.ts";
+import {
+  DotHierarchySchema,
+  DotListItemSchema,
+  InfoLogEntrySchema,
+  InfoPageSchema,
+  InfoSearchTestRequestSchema,
+  InfoSearchTestResponseSchema,
+  McpToolsResponseSchema,
+  SearchHitSchema,
+  WorkOrderDetailSchema,
+} from "./schemas.ts";
 
 type JsonSchema = Record<string, unknown>;
 
@@ -65,6 +86,16 @@ const COMPONENTS = {
   Settings,
   ApiError,
   CommandResponse,
+  // ---- 里程碑 2 读接口和探测接口的返回（schemas.ts，照 contracts/routes.ts 的类型） ----
+  DotListItem: DotListItemSchema,
+  DotHierarchy: DotHierarchySchema,
+  WorkOrderDetail: WorkOrderDetailSchema,
+  InfoLogEntry: InfoLogEntrySchema,
+  InfoPage: InfoPageSchema,
+  SearchHit: SearchHitSchema,
+  InfoSearchTestResponse: InfoSearchTestResponseSchema,
+  McpAllowedTool,
+  McpToolsResponse: McpToolsResponseSchema,
 } as const;
 type ComponentName = keyof typeof COMPONENTS;
 
@@ -92,7 +123,9 @@ const SYSTEM_INFO: JsonSchema = {
 type ReadPath = (typeof READ_ROUTES)[number];
 interface ReadDoc {
   summary: string;
-  query?: string[];
+  description?: string;
+  /** 查询参数：只写名字的是任意字符串；read-filters.ts 里的带取值范围和说明。 */
+  query?: readonly (string | QueryParam)[];
   json?: JsonSchema;
   text?: boolean;
   sse?: boolean;
@@ -110,15 +143,27 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
     query: ["projectId", "status", "kind"],
     json: listOf({ allOf: [ref("Workspace"), { type: "object", properties: { diskUsageBytes: { type: ["integer", "null"] } } }] }),
   },
-  "/dots": { summary: "Dot 列表", query: ["status"], json: listOf(ref("Dot")) },
-  "/dots/hierarchy": { summary: "总 Dot、专业 Dot 和名下 Agent 的层级（m2-spec 8.1）", json: { type: "object" } },
+  "/dots": { summary: "Dot 列表（含当前会话的 toolsetVersion，没有会话为 null）", query: DOTS_QUERY, json: listOf(ref("DotListItem")) },
+  "/dots/hierarchy": {
+    summary: "层级图：总 Dot、专业 Dot、各自在办的任务单和没归档的 Agent，以及没有 Dot 的 Agent（m2-spec 8.1）",
+    json: ref("DotHierarchy"),
+  },
   "/dots/:id": { summary: "Dot", json: ref("Dot") },
   "/dots/:id/sessions": { summary: "Dot 的会话（含已结束的）", json: listOf(ref("DotSession")) },
   "/dots/:id/sessions/:sid/messages": { summary: "分页读 Dot 对话", query: PAGE, json: listOf(ref("DotMessage")) },
   "/dots/:id/deliveries": { summary: "投递", query: ["status", "kind", "agentId"], json: listOf(ref("Delivery")) },
-  "/work-orders": { summary: "任务单", query: ["dotId", "status"], json: listOf(ref("WorkOrder")) },
-  "/work-orders/:id": { summary: "任务单", json: ref("WorkOrder") },
-  "/agents": { summary: "Agent 列表", query: ["dotId", "workOrderId", "workspaceId", "status"], json: listOf(ref("Agent")) },
+  "/work-orders": { summary: "任务单", query: WORK_ORDERS_QUERY, json: listOf(ref("WorkOrder")) },
+  "/work-orders/:id": {
+    summary: "任务单详情：计划、结果、待决策问题、引用、转交的报告清单、停滞计数，加上名下的 Agent、信息搜集任务和相关的 Dot 消息",
+    description: "转交报告的全文用 /agents/{id}/turns/{turnId}/report。",
+    json: ref("WorkOrderDetail"),
+  },
+  "/agents": {
+    summary: "Agent 列表",
+    description: "owner=none 不能和 dotId、untracked=1 一起用；untracked=1 不能和 workOrderId 一起用。",
+    query: AGENTS_QUERY,
+    json: listOf(ref("Agent")),
+  },
   "/agents/:id": { summary: "Agent 详情", json: ref("Agent") },
   "/agents/:id/turns": { summary: "Agent 的轮次", json: listOf(ref("AgentTurn")) },
   "/agents/:id/items": { summary: "时间线", query: PAGE, json: listOf(ref("Item")) },
@@ -138,14 +183,46 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/merges": { summary: "合并记录", query: ["projectId", "dotId", "status"], json: listOf(ref("Merge")) },
   "/merges/:id": { summary: "合并", json: ref("Merge") },
   "/settings": { summary: "设置", json: ref("Settings") },
-  // ---- 里程碑 2（m2-spec 8.1）：G 块补全说明和结构 ----
-  "/dot-mails": { summary: "Dot 之间的消息", query: ["dotId", "workOrderId"], json: listOf(ref("DotMail")) },
-  "/info-tasks": { summary: "信息搜集任务", query: ["dotId", "status"], json: listOf(ref("InfoTask")) },
-  "/info-tasks/:id": { summary: "信息搜集任务", json: ref("InfoTask") },
-  "/info-tasks/:id/log": { summary: "信息搜集的过程记录", query: PAGE, json: listOf({ type: "object" }) },
-  "/info-tasks/:id/pages/:n": { summary: "信息搜集读过的一页", json: { type: "object" } },
+  // ---- 里程碑 2（m2-spec 8.1） ----
+  "/dot-mails": { summary: "Dot 之间的消息（求助和通知），按时间先后", query: DOT_MAILS_QUERY, json: listOf(ref("DotMail")) },
+  "/info-tasks": { summary: "信息搜集任务，按登记先后", query: INFO_TASKS_QUERY, json: listOf(ref("InfoTask")) },
+  "/info-tasks/:id": { summary: "信息搜集任务的详情和结果", json: ref("InfoTask") },
+  "/info-tasks/:id/log": {
+    summary: "信息搜集的工具调用记录（log.jsonl），按 seq 分页；外发的条目 outbound 为 true",
+    description: "after 是上一页最后一条的 seq。任务还没有记录时 404。",
+    query: PAGE,
+    json: listOf(ref("InfoLogEntry")),
+  },
+  "/info-tasks/:id/pages/:n": {
+    summary: "信息搜集抓到的第 n 个网页（n 从 1 开始）",
+    description: "抓到的网页是外部内容，只按 JSON 返回，网页上按纯文本显示（m2-spec 8.2）。n 必须是正整数；没有这一页时 404。",
+    json: ref("InfoPage"),
+  },
   "/events": { summary: "SSE 事件流（7.3）", query: ["after", "streams"], sse: true },
 };
+
+/** 探测接口（PROBE_ROUTES）：不是命令，不产生事件，但会联网、可能花钱，和写接口一样校验 Origin。 */
+const PROBE_DOCS: Record<(typeof PROBE_ROUTES)[number]["path"], { summary: string; requestBody: JsonSchema | null; response: JsonSchema }> = {
+  "/info/search-test": {
+    summary: "用一个搜索来源试搜一次，直接返回结果（不登记任务）",
+    requestBody: jsonSchemaOf(InfoSearchTestRequestSchema, "input"),
+    response: ref("InfoSearchTestResponse"),
+  },
+  "/info/mcp-servers/:id/tools": {
+    summary: "连上远程 MCP 服务，列出工具和它们的哈希，给你勾选",
+    requestBody: null,
+    response: ref("McpToolsResponse"),
+  },
+};
+
+function queryParameter(q: string | QueryParam): JsonSchema {
+  if (typeof q === "string") return { name: q, in: "query", required: false, schema: { type: "string" } };
+  const base = { name: q.name, in: "query", required: false, ...(q.description ? { description: q.description } : {}) };
+  if (!q.values) return { ...base, schema: { type: "string" } };
+  if (q.single) return { ...base, schema: { type: "string", enum: [...q.values] } };
+  // 逗号隔开的几个值
+  return { ...base, style: "form", explode: false, schema: { type: "array", items: { type: "string", enum: [...q.values] } } };
+}
 
 /** /dots/:id → /dots/{id}，并列出路径参数。 */
 function openApiPath(path: string): { path: string; params: string[] } {
@@ -200,10 +277,7 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
   for (const route of READ_ROUTES) {
     const doc = READ_DOCS[route];
     const { path, params } = openApiPath(route);
-    const parameters = [
-      ...pathParameters(params),
-      ...(doc.query ?? []).map((name) => ({ name, in: "query", required: false, schema: { type: "string" } })),
-    ];
+    const parameters = [...pathParameters(params), ...(doc.query ?? []).map(queryParameter)];
     const content = doc.sse
       ? { "text/event-stream": { schema: { type: "string" } } }
       : doc.text
@@ -211,8 +285,24 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
         : { "application/json": { schema: doc.json ?? {} } };
     at(path).get = {
       summary: doc.summary,
+      ...(doc.description ? { description: doc.description } : {}),
       parameters,
       responses: { "200": { description: "成功", content }, default: ERROR_RESPONSE },
+    };
+  }
+
+  for (const route of PROBE_ROUTES) {
+    const doc = PROBE_DOCS[route.path];
+    const { path, params } = openApiPath(route.path);
+    at(path)[route.method.toLowerCase()] = {
+      summary: doc.summary,
+      description: "不是命令，不产生事件；会联网、可能花钱，和写接口一样要带对的 Origin。",
+      parameters: pathParameters(params),
+      ...(doc.requestBody ? { requestBody: { required: true, content: { "application/json": { schema: doc.requestBody } } } } : {}),
+      responses: {
+        "200": { description: "成功", content: { "application/json": { schema: doc.response } } },
+        default: ERROR_RESPONSE,
+      },
     };
   }
 

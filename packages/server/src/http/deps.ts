@@ -71,6 +71,11 @@ export interface HttpAppDeps {
   checkSettingsPatch?: (patch: unknown) => string | null;
   /** 两个探测接口（m2-spec 8.1），见 InfoProbes。 */
   infoProbes?: InfoProbes;
+  /**
+   * 信息搜集任务的目录 `<数据目录>/info`（m2-spec 4.1 第 7 条）：InfoTask.logFile 为空时，
+   * `/info-tasks/:id/log`、`/pages/:n` 到 `<infoDir>/<任务编号>/` 下找文件（info-files.ts）。不给时只认 logFile。
+   */
+  infoDir?: string | null;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;
