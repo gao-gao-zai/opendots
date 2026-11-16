@@ -53,7 +53,8 @@ export class CitationCollector {
     const s = plainText(snippet);
     if (cur) {
       if (!cur.title && t) cur.title = t;
-      if (s && !cur.snippet.includes(s)) cur.snippet = cur.snippet ? `${cur.snippet} … ${s}` : s;
+      // 摘要最后只留 1000 字（cleanHits），够了就不再拼：同一个网址的引用可能有很多条。
+      if (s && cur.snippet.length < 1000 && !cur.snippet.includes(s)) cur.snippet = cur.snippet ? `${cur.snippet} … ${s}` : s;
       cur.cited ||= cited;
       return;
     }

@@ -2,6 +2,7 @@
 // 抓取的 SSRF 防护（m2-spec 4.3 第 2 条、4.7、第 49、56 条意见）：只许连"全球单播"地址。
 // 地址分类用 ipaddr.js（MIT），不自己维护一张大表；spec 点名的段另外逐条核一遍，理由写得具体些，
 // IPv6 再要求落在 2000::/3（全球单播的分配范围）里，ipaddr.js 当成 unicast 的 ::/96（IPv4 兼容）这类也挡住。
+// 除了本机网卡的地址，和本机网卡在同一网段的全球地址也挡住（局域网设备的全球 IPv6 地址是内网）。
 import { lookup as dnsLookup } from "node:dns/promises";
 import { networkInterfaces } from "node:os";
 import ipaddr from "ipaddr.js";
@@ -134,11 +135,47 @@ export function localInterfaceAddresses(): string[] {
   return [...out];
 }
 
+/**
+ * 本机网卡所在的网段（`地址/前缀`）。每次抓取前取一次。家里的 IPv6 网络常给局域网里的每台设备分一个全球地址
+ * （同一个 /64），路由器、NAS 的管理页用这些地址在局域网里照样能连，从外网却连不到：它们是内网，得挡住。
+ */
+export function localInterfaceNetworks(): string[] {
+  const out = new Set<string>();
+  for (const list of Object.values(networkInterfaces())) {
+    for (const i of list ?? []) if (i.cidr) out.add(i.cidr);
+  }
+  return [...out];
+}
+
+/** 网段太大（IPv4 短于 /16、IPv6 短于 /48）的不当成"同一网段"：多半是点对点、隧道之类的配置，挡了会误伤整片公网。 */
+const MIN_ONLINK_PREFIX = { ipv4: 16, ipv6: 48 } as const;
+
+/** 这个地址和本机某块网卡在同一网段。 */
+function onLocalNetwork(addr: IPv4 | IPv6, networks: readonly string[]): string | null {
+  for (const cidr of networks) {
+    const slash = cidr.lastIndexOf("/");
+    if (slash < 0) continue;
+    let net: [IPv4 | IPv6, number];
+    try {
+      // 网卡地址可能带区域编号（fe80::1%eth0/64），先去掉。
+      net = ipaddr.parseCIDR(`${bareAddress(cidr.slice(0, slash))}/${cidr.slice(slash + 1)}`);
+    } catch {
+      continue;
+    }
+    const [range, bits] = net;
+    if (range.kind() !== addr.kind() || bits < MIN_ONLINK_PREFIX[range.kind()]) continue;
+    if ((addr as IPv4).match(range as IPv4, bits)) return cidr;
+  }
+  return null;
+}
+
 export interface SsrfPolicy {
   /** 只给测试用：放行回环地址（127.0.0.0/8、::1）。由 createOpenDots 的选项传入，不进设置（m2-spec 9.1）。 */
   allowLoopbackForTests?: boolean;
   /** 本机网卡的地址；默认每次取 os.networkInterfaces()。 */
   localAddresses?: () => readonly string[];
+  /** 本机网卡所在的网段（`地址/前缀`）；默认每次取 os.networkInterfaces() 的 cidr。 */
+  localNetworks?: () => readonly string[];
   /** OpenDots 自己监听的端口（HTTP 接口、汇报服务）：放行回环时也不许连（m2-spec 4.7"OpenDots 自己的 API 抓不到"）。 */
   ownPorts?: () => readonly number[];
 }
@@ -156,7 +193,11 @@ export function checkAddress(address: string, port: number, policy: SsrfPolicy =
   const locals = new Set((policy.localAddresses ?? localInterfaceAddresses)().map(normalizeAddress));
   const mapped = parsed.kind() === "ipv6" && (parsed as IPv6).isIPv4MappedAddress() ? (parsed as IPv6).toIPv4Address().toString() : null;
   if (locals.has(norm) || (mapped && locals.has(mapped))) return { ok: false, reason: "本机网卡的地址" };
-  return classifyAddress(norm);
+  const verdict = classifyAddress(norm);
+  if (!verdict.ok) return verdict;
+  const lan = onLocalNetwork(parsed, (policy.localNetworks ?? localInterfaceNetworks)());
+  if (lan) return { ok: false, reason: `和本机在同一网段（${lan}），是内网地址` };
+  return verdict;
 }
 
 export interface CheckedUrl {

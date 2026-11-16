@@ -41,6 +41,8 @@ export function checkInfoSettingsPatch(patch: unknown, env: SettingsCheckEnv): s
 export function checkAllowedDir(d: unknown, env: SettingsCheckEnv): string | null {
   if (typeof d !== "string" || d.trim() === "") return "不是路径";
   const win = env.platform === "win32";
+  // macOS 的默认文件系统（APFS）也不区分大小写：/Users/Bob 和 /users/bob 是同一个目录。按不区分比较只会多拒绝，不会漏。
+  const fold = win || env.platform === "darwin";
   const P = win ? win32 : posix;
   if (d.includes("\0")) return "路径里有空字符";
   if (win && (/^[\\/]{2}/.test(d) || /^[a-z]:[^\\/]/i.test(d))) return "不能用 UNC 路径、设备路径或盘符相对路径";
@@ -48,7 +50,7 @@ export function checkAllowedDir(d: unknown, env: SettingsCheckEnv): string | nul
   const key = (p: string) => {
     let s = P.resolve(p);
     if (s.length > P.parse(s).root.length) s = s.replace(/[\\/]+$/, "");
-    return win ? s.toLowerCase() : s;
+    return fold ? s.toLowerCase() : s;
   };
   const inside = (child: string, parent: string) => {
     if (child === parent) return true;

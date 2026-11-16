@@ -44,10 +44,17 @@ export function endpoint(baseUrl: string | null | undefined, fallback: string, p
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'", "#x27": "'" };
 
+/**
+ * 进 plainText 的字数上限。标题、摘要最后只留 300、1000 字（cleanHits），先截短再跑正则：
+ * `<[^>]*>` 遇到一长串没有 `>` 的 `<` 会退化成平方级，在平台的主线程上跑（响应最多 2 MB）。
+ */
+export const PLAIN_TEXT_INPUT_MAX = 4000;
+
 /** 摘要里的 HTML 标签去掉、常见实体解码。 */
 export function plainText(s: unknown): string {
   if (typeof s !== "string") return "";
   return s
+    .slice(0, PLAIN_TEXT_INPUT_MAX)
     .replace(/<[^>]*>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
       const k = e.toLowerCase();

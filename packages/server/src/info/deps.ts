@@ -50,5 +50,7 @@ export interface InfoEffectDeps {
   retryDelaysMs?: number[];
   /** HTML 转换的时限，默认 10 秒。 */
   htmlTimeoutMs?: number;
+  /** 结束时等工具关闭（MCP 连接等）、等最后几次提交的最长时间，默认 5 秒。 */
+  closeGraceMs?: number;
   logger?: InfoLogger;
 }

@@ -32,7 +32,7 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
-import { checkInfoSettingsPatch, createInfoProbes, infoRootDir, type InfoEffectDeps, type InfoToolProvider } from "./info/index.ts";
+import { checkInfoSettingsPatch, createInfoProbes, infoRootDir, leakRedactor, purgeInfoFiles, type InfoEffectDeps, type InfoToolProvider } from "./info/index.ts";
 import type { SearchSource } from "./info/search/index.ts";
 import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
@@ -609,7 +609,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
               await bus.idle();
-              return purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+              const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+              // 信息搜集的日志、网页和结果全文也改写（m2-spec 7.7）。
+              report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
+              return report;
             }),
           purgeSettled: (commandId) => dots.purgeSettled(commandId),
           probeProject: (root) => probeProjectDir(git, root),

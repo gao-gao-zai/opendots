@@ -28,7 +28,7 @@ import { enabledSources, type SearchSource } from "./search/index.ts";
 import { isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
 import { webToolProvider } from "./web/provider.ts";
 import type { HtmlConversion } from "./html.ts";
-import { runWorkerJob } from "./worker-run.ts";
+import { HTML_WORKER_SLOTS, runWorkerJob } from "./worker-run.ts";
 
 export type InfoRunResult = EffectResultOf<"info.run">;
 
@@ -42,6 +42,24 @@ const WORKER_URL = new URL("./worker.ts", import.meta.url);
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** 中止之后等 Agent 停下的最长时间（工具不理 signal 时不至于卡住结算）。 */
 const IDLE_GRACE_MS = 5000;
+/** 结束时关工具（MCP 连接等）、等最后几次提交的最长时间：对方不响应时不至于让这次动作永远结算不了。 */
+const CLOSE_GRACE_MS = 5000;
+/** 失败原因的字数上限（里面可能夹着供应商、MCP 服务的错误文字）。 */
+const FAILURE_MAX_CHARS = 2000;
+
+/** 等 p，最多 ms 毫秒（不管 p 成败）。返回 p 是否按时结束。 */
+async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((r) => {
+    timer = setTimeout(() => r(false), ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([p.then(() => true, () => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 let compatStreamSimple: StreamFn | null = null;
 async function defaultStreamSimple(): Promise<StreamFn> {
@@ -250,7 +268,7 @@ class InfoRun {
             ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}),
           }),
         convertHtml: (html, baseUrl, signal) =>
-          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal }),
+          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal, slots: HTML_WORKER_SLOTS }),
         savePage: (meta, md) => this.files.writePage(meta, md),
         now: () => this.deps.clock.now(),
       })(ctx);
@@ -421,7 +439,8 @@ class InfoRun {
     const images = content.filter((x) => x.type !== "text").length;
     let text = contentText(content);
     if (images > 0) text += `${text ? "\n" : ""}（省略了 ${images} 个非文字内容）`;
-    if (isPlatformResult(c.result.details)) return { content: [{ type: "text", text: this.redact(text) }] };
+    // 平台的提示不包信封，但照样转义 <<od:：提示里偶尔夹着对方给的片段（内容类型、错误说明），不能让它伪造信封（m2-spec 4.7）。
+    if (isPlatformResult(c.result.details)) return { content: [{ type: "text", text: escapeEnvelope(this.redact(text)) }] };
     return { content: [{ type: "text", text: wrapToolContent(this.nonce, "external", "tool_result", { tool: name }, this.redact(text)) }] };
   }
 
@@ -453,10 +472,14 @@ class InfoRun {
     this.budget.countRequest();
     const out = base(model, context, { ...options, cacheRetention: "short", sessionId: this.task.id });
     const track = (s: AssistantMessageEventStream) => {
-      const p = s.result().then(
-        (msg) => this.afterRequest(msg, model),
-        () => {},
-      );
+      // afterRequest 出错（算花费、提交用量）只记下来：这个 Promise 没人等，抛出去就成了未处理的拒绝，整个平台会崩。
+      const p = s
+        .result()
+        .then(
+          (msg) => this.afterRequest(msg, model),
+          () => {},
+        )
+        .catch((e: unknown) => this.deps.logger?.warn("信息搜集：记用量失败", { infoTaskId: this.task.id, error: errText(e) }));
       this.pending.add(p);
       void p.finally(() => this.pending.delete(p));
       return s;
@@ -592,7 +615,9 @@ class InfoRun {
     if (this.submitted || (!this.stopInfo && full)) {
       out = { status: "completed", result: fitInfoResult(full!, this.task.limits.resultMaxChars), usage };
     } else {
-      const stop = this.stopInfo ?? { kind: "other" as const, message: "模型没有交回任何结果" };
+      const raw = this.stopInfo ?? { kind: "other" as const, message: "模型没有交回任何结果" };
+      // 原因里可能夹着异常、供应商的错误文字：脱敏、截短再交出去（会写进 result.json、投给 Dot）。
+      const stop = { kind: raw.kind, message: this.redact(raw.message).slice(0, FAILURE_MAX_CHARS) };
       out = {
         status: stop.kind === "stopped" ? "stopped" : "failed",
         failure: stop,
@@ -610,20 +635,25 @@ class InfoRun {
       },
       full ? renderInfoResultText(full) : "",
     );
+    const grace = this.deps.closeGraceMs ?? CLOSE_GRACE_MS;
     for (const s of this.sets.splice(0)) {
+      let closing: Promise<void>;
       try {
-        await s.close();
+        closing = s.close();
       } catch (e) {
-        this.deps.logger?.warn("信息搜集：关闭工具失败", { infoTaskId: this.task.id, error: errText(e) });
+        closing = Promise.reject(e);
       }
+      closing = closing.catch((e: unknown) => this.deps.logger?.warn("信息搜集：关闭工具失败", { infoTaskId: this.task.id, error: errText(e) }));
+      if (!(await within(closing, grace))) this.deps.logger?.warn("信息搜集：关闭工具超时，不再等", { infoTaskId: this.task.id });
     }
     try {
       cleanupSessionResources(this.task.id);
     } catch {
       // 只是缓存，忽略。
     }
-    while (this.pending.size > 0) await Promise.allSettled(this.pending);
-    await this.files.flush();
+    const deadline = Date.now() + grace;
+    while (this.pending.size > 0 && Date.now() < deadline) await within(Promise.allSettled(this.pending), Math.max(1, deadline - Date.now()));
+    if (!(await within(this.files.flush(), grace))) this.deps.logger?.warn("信息搜集：写任务文件超时，不再等", { infoTaskId: this.task.id });
     if (this.files.error) this.deps.logger?.warn("信息搜集：写任务文件失败", { infoTaskId: this.task.id, error: this.files.error });
     return out;
   }

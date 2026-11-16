@@ -65,6 +65,40 @@ function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function abortedBy(sig: AbortSignal): HttpClientError {
+  return sig.reason?.name === "TimeoutError" ? new HttpClientError("timeout", "请求超时") : new HttpClientError("aborted", "请求被中止");
+}
+
+/**
+ * 等 p，但中止或超时就不等了。系统解析器（dns.lookup）走线程池，打断不了：DNS 卡住时不至于把 30 秒的总时限撑破。
+ * 被放弃的 p 之后的结果丢掉。
+ */
+function untilAborted<T>(p: Promise<T>, sig: AbortSignal): Promise<T> {
+  if (sig.aborted) {
+    p.catch(() => {});
+    return Promise.reject(abortedBy(sig));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortedBy(sig));
+    sig.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        sig.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        sig.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** 对方给的文字（重定向地址）写进平台的提示前：只留可见的 ASCII，截短。不让对方借它往平台文字里塞内容。 */
+function echo(raw: string): string {
+  return raw.replace(/[^\x21-\x7e]/g, "?").replaceAll("<<", "<?").slice(0, 200);
+}
+
 /** 抓一个外部网址（逐跳检查）。检查不过抛 FetchRefusedError，网络错误抛 HttpClientError。 */
 export async function guardedFetch(rawUrl: string, maxBytes: number, signal: AbortSignal, o: GuardedFetchOptions): Promise<FetchResult> {
   const sig = withTimeout(signal, o.timeoutMs ?? FETCH_TIMEOUT_MS);
@@ -81,8 +115,7 @@ export async function guardedFetch(rawUrl: string, maxBytes: number, signal: Abo
     const target = checked.value;
     const href = target.url.href;
     chain.push(href);
-    const resolved = await resolveChecked(target, o.policy, lookup);
-    if (sig.aborted) throw new HttpClientError(sig.reason?.name === "TimeoutError" ? "timeout" : "aborted", sig.reason?.name === "TimeoutError" ? "请求超时" : "请求被中止");
+    const resolved = await untilAborted(resolveChecked(target, o.policy, lookup), sig);
     if (!resolved.ok) {
       o.onHop?.({ url: href, address: "", via: "direct", status: null, error: resolved.reason });
       throw new FetchRefusedError(hop === 0 ? resolved.reason : `重定向到 ${href}：${resolved.reason}`);
@@ -123,7 +156,7 @@ export async function guardedFetch(rawUrl: string, maxBytes: number, signal: Abo
       try {
         next = new URL(location, target.url);
       } catch {
-        throw new FetchRefusedError(`重定向的地址格式不对：${location.slice(0, 200)}`);
+        throw new FetchRefusedError(`重定向的地址格式不对：${echo(location)}`);
       }
       current = next.href;
       continue;

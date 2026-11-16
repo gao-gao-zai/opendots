@@ -154,7 +154,13 @@ export async function readInfoPage(dataDir: string, infoTaskId: string, n: numbe
   const dir = join(infoTaskDir(dataDir, infoTaskId), "pages");
   const [meta, md] = await Promise.all([readOrNull(join(dir, `${n}.json`)), readOrNull(join(dir, `${n}.md`))]);
   if (meta === null || md === null) return null;
-  const m = JSON.parse(meta) as PageMeta;
+  let m: PageMeta;
+  try {
+    m = JSON.parse(meta) as PageMeta;
+  } catch {
+    // 元数据写了一半（进程崩溃）：没有网址和标题，正文照样给。
+    return { n, url: "", title: "", markdown: md };
+  }
   return { n, url: m.finalUrl || m.url, title: m.title, markdown: md };
 }
 

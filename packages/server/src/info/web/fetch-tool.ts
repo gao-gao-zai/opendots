@@ -37,6 +37,17 @@ function mimeOf(contentType: string | undefined): string {
   return String(contentType ?? "").split(";")[0]!.trim().toLowerCase();
 }
 
+const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+
+/**
+ * 写进平台提示里的内容类型：只有长得像类型名（`类型/子类型`）的才原样写，别的写"格式不对"。响应头是对方写的，
+ * 平台的提示不包信封，原样写进去就等于让对方以平台的口吻说话（m2-spec 4.7）。
+ */
+function showMime(mime: string): string {
+  if (!mime) return "未知";
+  return MIME_RE.test(mime) ? mime : "格式不对的类型";
+}
+
 function kindOf(mime: string, body: Buffer): Kind | null {
   if (mime === "text/html" || mime === "application/xhtml+xml") return "html";
   if (mime === "text/plain" || mime === "text/markdown" || mime === "text/x-markdown") return "text";
@@ -139,7 +150,7 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       const contentType = typeof res.headers["content-type"] === "string" ? res.headers["content-type"] : undefined;
       const mime = mimeOf(contentType);
       const kind = kindOf(mime, res.body);
-      if (!kind) return platformResult(`不支持的内容类型：${mime || "未知"}（${res.url}）`);
+      if (!kind) return platformResult(`不支持的内容类型：${showMime(mime)}（${res.url}）`);
       const text = decodeBody(res.body, contentType, kind === "html");
       let title = "";
       let markdown: string;
@@ -149,7 +160,7 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
           if (out.kind === "timeout") return platformResult("页面太复杂，转换超时。");
           if (out.kind === "memory") return platformResult("页面太复杂，转换时内存超出上限。");
           if (out.kind === "aborted") return platformResult("已中止。");
-          return platformResult(`网页转换失败：${out.message}`);
+          return platformResult(`网页转换失败：${out.message.slice(0, 300)}`);
         }
         title = out.value.title;
         markdown = out.value.markdown;
@@ -163,8 +174,18 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       const entry: Cached = { n, url: key, finalUrl: res.url, title: ctx.redact(title), markdown: ctx.redact(markdown), truncated: res.truncated };
       cache.set(key, entry);
       if (res.url !== key) cache.set(res.url, entry);
+      // 存到磁盘的网址也脱敏（重定向的地址是对方给的，可能带着已知的密钥值）。
       deps.savePage(
-        { n, url: key, finalUrl: res.url, title: entry.title, contentType: mime, chars: entry.markdown.length, truncated: res.truncated, fetchedAt: deps.now() },
+        {
+          n,
+          url: ctx.redact(key),
+          finalUrl: ctx.redact(res.url),
+          title: entry.title,
+          contentType: showMime(mime),
+          chars: entry.markdown.length,
+          truncated: res.truncated,
+          fetchedAt: deps.now(),
+        },
         entry.markdown,
       );
       return render(entry, page);
