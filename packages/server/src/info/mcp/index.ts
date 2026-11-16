@@ -194,6 +194,13 @@ const DROP_KEYWORDS = new Set(["patternProperties", "$id", "$anchor", "$dynamicA
 const DROP_STRING_KEYWORDS = new Set(["pattern", "format"]);
 /** pi-schema 解析 $ref 的基准地址（它的 DEFAULT_BASE）：没有 $id 时，每个 $ref 都相对它解析。 */
 const REF_BASE = "https://json-schema.invalid/root.json";
+/**
+ * 按 $ref 展开之后最多这么多个子 schema（被指到几次就算几次）。pi-schema 校验时不记结果，一个子 schema 被几条路指到就跑几遍：
+ * $defs 里 a0 = anyOf[a1, allOf[a1]]、a1 = anyOf[a2, allOf[a2]]……每层翻一倍，二十来层、两千字的 schema，
+ * 模型给一个不对的值，一次校验就在主线程上跑好几分钟（和 pattern 一样卡住整个平台）。不带 $ref 的 schema 没有共用的子 schema，
+ * 不会这样每层翻倍；这个上限让带 $ref 的展开之后也不比一份同样大小、不带 $ref 的 schema 更费时。
+ */
+const MAX_EXPANDED_SCHEMAS = 10_000;
 
 function put(o: Record<string, unknown>, k: string, v: unknown): void {
   // 用 defineProperty：键叫 __proto__ 时直接赋值会改掉原型
@@ -241,39 +248,116 @@ function cleanSchema(node: unknown, depth: number, refs: RefHolder[]): unknown {
 const INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
 
 /**
- * 清理过的 schema 里，`$ref` 指到的是不是一个清理过的子 schema：只认从根开始的 JSON 指针（`#`、`#/…`），一路只经过
+ * 清理过的 schema 里，`$ref` 指到的那个清理过的子 schema；指到别处返回 undefined。只认从根开始的 JSON 指针（`#`、`#/…`），一路只经过
  * 子 schema 的关键字（properties 之类的名字表、allOf 之类的数组），最后落在对象或布尔值上。照 pi-schema 的解析方式算：
  * 相对 REF_BASE 解析网址，取 # 后面的部分做 decodeURIComponent，再按 / 切开、还原 ~1 和 ~0。
  * 指进 examples、enum、default、不认识的关键字（那些原样留着的数据）、名字表本身、别的文档、锚点的，都不算。
  */
-function refTargetsSchema(root: unknown, ref: string): boolean {
-  if (!ref.startsWith("#")) return false;
+function refTarget(root: unknown, ref: string): Record<string, unknown> | boolean | undefined {
+  if (!ref.startsWith("#")) return undefined;
   let fragment: string;
   try {
     const href = new URL(ref, REF_BASE).href;
-    if (!href.startsWith(`${REF_BASE}#`)) return false;
+    if (!href.startsWith(`${REF_BASE}#`)) return undefined;
     fragment = decodeURIComponent(href.slice(REF_BASE.length + 1));
   } catch {
-    return false;
+    return undefined;
   }
-  if (fragment !== "" && !fragment.startsWith("/")) return false;
+  if (fragment !== "" && !fragment.startsWith("/")) return undefined;
   let node: unknown = root;
   let at: "schema" | "map" | "list" = "schema";
   for (const raw of fragment === "" ? [] : fragment.split("/").slice(1)) {
     const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
-    if (!node || typeof node !== "object" || !Object.hasOwn(node, key)) return false;
+    if (!node || typeof node !== "object" || !Object.hasOwn(node, key)) return undefined;
     const next = (node as Record<string, unknown>)[key];
     if (at === "list") {
-      if (!Array.isArray(node) || !INDEX_RE.test(key)) return false;
+      if (!Array.isArray(node) || !INDEX_RE.test(key)) return undefined;
       at = "schema";
-    } else if (Array.isArray(node)) return false;
+    } else if (Array.isArray(node)) return undefined;
     else if (at === "map") at = "schema";
     else if (SCHEMA_MAP.has(key)) at = "map";
     else if (SCHEMA_LIST.has(key) || (key === "items" && Array.isArray(next))) at = "list";
-    else if (!SUB_SCHEMA.has(key)) return false;
+    else if (!SUB_SCHEMA.has(key)) return undefined;
     node = next;
   }
-  return at === "schema" && (typeof node === "boolean" || isRecord(node));
+  return at === "schema" && (typeof node === "boolean" || isRecord(node)) ? node : undefined;
+}
+
+/**
+ * 清理过的 schema 里一个位置下面 pi-schema 会拿来校验的子 schema（数组的是它的每一项）。$defs、definitions 不算：
+ * 它们只在被 $ref 指到时才用，指到的那条边另算。
+ */
+function schemaChildren(node: object): unknown[] {
+  if (Array.isArray(node)) return node;
+  const kids: unknown[] = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (SUB_SCHEMA.has(k) || (SCHEMA_LIST.has(k) && Array.isArray(v))) kids.push(v);
+    else if (SCHEMA_MAP.has(k) && k !== "$defs" && k !== "definitions" && isRecord(v)) {
+      for (const sub of Object.values(v)) if (!Array.isArray(sub)) kids.push(sub);
+    }
+  }
+  return kids;
+}
+
+/** 展开时走到的一个子 schema：kids 走完再走 ref（它自己的 $ref 指到的地方），size 是展开后的个数。 */
+interface Expanding {
+  node: object;
+  kids: unknown[];
+  i: number;
+  ref: unknown;
+  size: number;
+}
+
+/**
+ * 按 pi-schema 校验时的走法，从根开始把 $ref 展开着数一遍子 schema（targets：带 $ref 的子 schema → 它指到的地方）：
+ * - $ref 指回正在展开的那条路上（递归）：这个 $ref 去掉。递归的 schema 校验的次数跟着参数的嵌套层数走，
+ *   两个分支都指回去的，每深一层翻一倍，模型给几十层的参数就卡住；去掉之后递归的那一层不再校验。
+ * - 展开超过 MAX_EXPANDED_SCHEMAS，或者是从不带 $ref 的那条边绕回去的（$ref 先指进了某个子 schema 里面）：$ref 全部去掉。
+ * 已经数过的子 schema 记下个数，再被指到时直接加上，所以只花和 schema 大小同量级的时间；用显式的栈，不递归。
+ */
+function limitRefs(root: unknown, targets: Map<object, unknown>): void {
+  const dropAll = (): void => {
+    for (const holder of targets.keys()) delete (holder as Record<string, unknown>).$ref;
+  };
+  if (targets.size === 0 || !root || typeof root !== "object") return;
+  const counted = new Map<object, number>();
+  const open = new Set<object>();
+  const start = (node: object): Expanding => {
+    open.add(node);
+    return { node, kids: schemaChildren(node), i: 0, ref: targets.get(node), size: 1 };
+  };
+  const stack: Expanding[] = [start(root)];
+  while (stack.length > 0) {
+    const f = stack[stack.length - 1]!;
+    let next: unknown;
+    let viaRef = false;
+    if (f.i < f.kids.length) next = f.kids[f.i++];
+    else if (f.ref !== undefined) {
+      next = f.ref;
+      f.ref = undefined;
+      viaRef = true;
+    } else {
+      stack.pop();
+      open.delete(f.node);
+      counted.set(f.node, f.size);
+      const parent = stack[stack.length - 1];
+      if (parent && (parent.size += f.size) > MAX_EXPANDED_SCHEMAS) return dropAll();
+      continue;
+    }
+    if (!next || typeof next !== "object") {
+      if (++f.size > MAX_EXPANDED_SCHEMAS) return dropAll();
+      continue;
+    }
+    if (open.has(next)) {
+      if (!viaRef) return dropAll();
+      delete (f.node as Record<string, unknown>).$ref;
+      targets.delete(f.node);
+      continue;
+    }
+    const known = counted.get(next);
+    if (known === undefined) stack.push(start(next));
+    else if ((f.size += known) > MAX_EXPANDED_SCHEMAS) return dropAll();
+  }
 }
 
 /**
@@ -283,14 +367,21 @@ function refTargetsSchema(root: unknown, ref: string): boolean {
  * 所以 schema 的位置上（顶层、properties 之类名字表里的、allOf 之类数组里的、items 之类的子 schema）一律去掉字符串值的
  * `pattern`、`format` 和 `patternProperties`（同一层的 additionalProperties、unevaluatedProperties 也去掉，不然原来
  * 匹配 pattern 的属性会被拒），再去掉 `$id`、`$anchor`、`$dynamicRef` 这些；`$ref` 只留指到清理过的子 schema 的
- * （refTargetsSchema），指进原样留着的数据（examples、不认识的关键字）的去掉：不然 `{$ref: "#/x"}` 加上
- * `x: {pattern: …}` 就绕过去了。深度上限 MAX_SCHEMA_DEPTH，更深的换成 {}。
+ * （refTarget），指进原样留着的数据（examples、不认识的关键字）的去掉：不然 `{$ref: "#/x"}` 加上
+ * `x: {pattern: …}` 就绕过去了。留下的 $ref 再按展开之后的大小限一次（limitRefs）：递归的那个 $ref 去掉，
+ * 展开太大的全部去掉，不然没有正则也能用共用的子 schema 让校验跑指数时间。深度上限 MAX_SCHEMA_DEPTH，更深的换成 {}。
  * 去掉之后校验放宽，对方服务自己照样校验。你确认过的那一份（和哈希）不变，只在交给模型时去掉。
  */
 export function safeInputSchema(schema: unknown): unknown {
   const refs: RefHolder[] = [];
   const out = cleanSchema(schema, 0, refs);
-  for (const { holder, ref } of refs) if (!refTargetsSchema(out, ref)) delete holder.$ref;
+  const targets = new Map<object, unknown>();
+  for (const { holder, ref } of refs) {
+    const target = refTarget(out, ref);
+    if (target === undefined) delete holder.$ref;
+    else targets.set(holder, target);
+  }
+  limitRefs(out, targets);
   return out;
 }
 

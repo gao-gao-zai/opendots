@@ -171,10 +171,11 @@ describe("$ref 绕不过 safeInputSchema（审查 info-2）", () => {
       expect(accepts(schema, { q: "a" }), ref).toBe(false);
       expect(accepts(schema, { q: "" }), ref).toBe(true);
     }
-    // 指回根的递归
+    // 指回根的递归：递归的那个 $ref 去掉（见下面"共用的子 schema"），child 那一层不再校验
     const tree = { type: "object", required: ["must"], properties: { must: { type: "number" }, child: { $ref: "#" } } };
+    expect((safeInputSchema(tree) as { properties: { child: unknown } }).properties.child).toEqual({});
     expect(accepts(tree, { must: 1, child: { must: 2 } })).toBe(true);
-    expect(accepts(tree, { must: 1, child: {} })).toBe(false);
+    expect(accepts(tree, { must: "x" })).toBe(false);
   });
 
   it("审查里的例子：$ref 指到 x 或 examples 里的 ^(a+)+$，a×25 加 ! 的校验不再要几秒", () => {
@@ -193,6 +194,75 @@ describe("$ref 绕不过 safeInputSchema（审查 info-2）", () => {
     // 原来先看是不是数组、再看深度：allOf 里套十万层数组就栈溢出，整个 MCP 准备失败
     const schema = { type: "object", allOf: nestedArrays(100_000), properties: { q: { type: "string" } } };
     expect(() => safeInputSchema(schema)).not.toThrow();
+  });
+});
+
+/** $defs 里 a0 → a1 → … → an 一条链，每层是 anyOf[指下一层, allOf[指下一层]]，最后一层是 number：展开之后每层翻一倍。 */
+function doublingChain(n: number): Record<string, unknown> {
+  const defs: Record<string, unknown> = {};
+  for (let i = 0; i < n; i++) defs[`a${i}`] = { anyOf: [{ $ref: `#/$defs/a${i + 1}` }, { allOf: [{ $ref: `#/$defs/a${i + 1}` }] }] };
+  defs[`a${n}`] = { type: "number" };
+  return { type: "object", $defs: defs, properties: { q: { $ref: "#/$defs/a0" } } };
+}
+
+function timed<T>(f: () => T): { value: T; ms: number } {
+  const t0 = performance.now();
+  const value = f();
+  return { value, ms: performance.now() - t0 };
+}
+
+describe("共用的子 schema 不能让校验跑指数时间（审查 info-2 的变体：没有正则）", () => {
+  it("$ref 展开之后太大：$ref 全部去掉，模型给错的值也很快校验完", () => {
+    // pi-schema 校验时不记结果：两条路指到同一个子 schema 就跑两遍。原来（只查 $ref 指到哪里）这样的 schema 全部照留，
+    // 两千字、二十几层，q 给个字符串，一次校验在主线程上跑好几分钟（16 层也要一两秒）
+    const deep = safeInputSchema(doublingChain(24));
+    expect(JSON.stringify(deep)).not.toContain("$ref");
+    const r = timed(() => accepts(doublingChain(16), { q: "x" }));
+    expect(r.value).toBe(true);
+    expect(r.ms).toBeLessThan(500);
+  });
+
+  it("展开不大的照留，照常校验", () => {
+    const small = doublingChain(6);
+    expect(JSON.stringify(safeInputSchema(small)).match(/"\$ref"/g)).toHaveLength(13);
+    expect(accepts(small, { q: 1 })).toBe(true);
+    expect(accepts(small, { q: "x" })).toBe(false);
+    // Pydantic 那样一个模型被几处用到
+    const addr = { type: "object", properties: { city: { type: "string" } }, required: ["city"] };
+    const person = { type: "object", $defs: { Addr: addr }, properties: { home: { $ref: "#/$defs/Addr" }, work: { $ref: "#/$defs/Addr" }, all: { type: "array", items: { $ref: "#/$defs/Addr" } } } };
+    expect(JSON.stringify(safeInputSchema(person)).match(/"\$ref"/g)).toHaveLength(3);
+    expect(accepts(person, { home: { city: "x" }, all: [{ city: "y" }] })).toBe(true);
+    expect(accepts(person, { all: [{}] })).toBe(false);
+  });
+
+  it("递归的 $ref 去掉：两个分支都指回去的，模型给几十层的参数也不会每层翻一倍", () => {
+    const node = {
+      anyOf: [
+        { type: "object", properties: { c: { $ref: "#/$defs/n" } }, required: ["z"] },
+        { type: "object", properties: { c: { $ref: "#/$defs/n" } }, minProperties: 5 },
+      ],
+    };
+    const schema = { type: "object", $defs: { n: node }, properties: { q: { $ref: "#/$defs/n" } } };
+    const clean = safeInputSchema(schema) as { $defs: { n: { anyOf: { properties: { c: unknown } }[] } }; properties: { q: { $ref?: string } } };
+    // q 指到 n 的不是递归，留着；n 里面指回 n 的去掉
+    expect(clean.properties.q.$ref).toBe("#/$defs/n");
+    expect(clean.$defs.n.anyOf.map((b) => b.properties.c)).toEqual([{}, {}]);
+    let v: unknown = 1;
+    for (let i = 0; i < 18; i++) v = { c: v };
+    // 原来：每深一层翻一倍，18 层要一秒多，30 层一个多小时
+    const r = timed(() => accepts(schema, { q: v }));
+    expect(r.value).toBe(false);
+    expect(r.ms).toBeLessThan(500);
+  });
+
+  it("$ref 先指进一个子 schema 里面、再从外层绕回来的圈：$ref 全部去掉；很长的 $ref 链也不递归", () => {
+    const loop = { type: "object", properties: { x: { $ref: "#/properties/a/properties/b" }, a: { type: "object", properties: { b: { $ref: "#/properties/a" } } } } };
+    expect(JSON.stringify(safeInputSchema(loop))).not.toContain("$ref");
+    // 两万个 $defs 一个指一个：数展开大小的那一步用显式的栈，不会栈溢出；超过上限，$ref 全部去掉
+    const defs: Record<string, unknown> = {};
+    for (let i = 0; i < 20_000; i++) defs[`a${i}`] = { $ref: `#/$defs/a${i + 1}` };
+    defs.a20000 = { type: "number" };
+    expect(JSON.stringify(safeInputSchema({ type: "object", $defs: defs, properties: { q: { $ref: "#/$defs/a0" } } }))).not.toContain("$ref");
   });
 });
 
