@@ -451,9 +451,9 @@ describe("stopInfoTasksOf：任务单结束时停下（2.4）", () => {
     const reqId = task(s, waiting.infoTaskId).approvalRequestId!;
     const out = stopOf(s, wo);
     expect(out).toEqual([
-      { infoTaskId: running.infoTaskId, before: "running", outcome: "stopping" },
-      { infoTaskId: queued.infoTaskId, before: "queued", outcome: "stopped" },
-      { infoTaskId: waiting.infoTaskId, before: "awaiting_approval", outcome: "stopped" },
+      { infoTaskId: running.infoTaskId, dotId, before: "running", outcome: "stopping" },
+      { infoTaskId: queued.infoTaskId, dotId, before: "queued", outcome: "stopped" },
+      { infoTaskId: waiting.infoTaskId, dotId, before: "awaiting_approval", outcome: "stopped" },
     ]);
     expect(task(s, running.infoTaskId)).toMatchObject({ status: "running", stopRequestedBy: "work_order" });
     expect(s.state.effectRows.get(e.effectId)!.stopRequested).toBe(true);
@@ -476,7 +476,7 @@ describe("stopInfoTasksOf：任务单结束时停下（2.4）", () => {
     const e = runEffect(s, r.infoTaskId);
     claim(s, e);
     s.run("user", { type: "info.stop", payload: { infoTaskId: r.infoTaskId } });
-    expect(stopOf(s, wo)).toEqual([{ infoTaskId: r.infoTaskId, before: "running", outcome: "stopping" }]);
+    expect(stopOf(s, wo)).toEqual([{ infoTaskId: r.infoTaskId, dotId, before: "running", outcome: "stopping" }]);
     expect(task(s, r.infoTaskId).stopRequestedBy).toBe("work_order");
     settle(s, e, "cancelled", null, "已被停止");
     expect(task(s, r.infoTaskId).status).toBe("stopped");
@@ -489,7 +489,7 @@ describe("stopInfoTasksOf：任务单结束时停下（2.4）", () => {
     const r = infoStart(s, dotId, { workOrderId: wo });
     const e = runEffect(s, r.infoTaskId);
     claim(s, e);
-    expect(stopOf(s, wo)).toEqual([{ infoTaskId: r.infoTaskId, before: "running", outcome: "stopping" }]);
+    expect(stopOf(s, wo)).toEqual([{ infoTaskId: r.infoTaskId, dotId, before: "running", outcome: "stopping" }]);
     const out = s.run("user", { type: "info.stop", payload: { infoTaskId: r.infoTaskId } });
     expect(out.result).toEqual({ infoTaskId: r.infoTaskId, status: "running", stopRequested: true });
     expect(task(s, r.infoTaskId).stopRequestedBy).toBe("work_order");

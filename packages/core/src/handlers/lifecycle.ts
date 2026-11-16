@@ -3,6 +3,7 @@
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
 import { selectChecks } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
+import { noteTurnOutcome, settleReportStreak } from "../patrol.ts";
 import {
   agentAttrs,
   clip,
@@ -520,7 +521,10 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
     case "waiting": {
       const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
       if (turn && turn.status === "running") {
-        d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "Agent 进程意外退出" } });
+        const failed = d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "Agent 进程意外退出" } });
+        // 规则检查（m2-spec 5.4）：这一轮不经过 ingest 的 turn.terminal，这里照样计入同一个错误反复出现、连续失败的轮次，
+        // 不然同一个 Agent 连着崩几次也不会有提醒。
+        noteTurnOutcome(d, a.id, failed);
       }
       releaseLiveRequests(d, a.id, "Agent 进程已退出");
       if (turn && isPlatformWorktree(d, a.workspaceId)) {
@@ -539,6 +543,8 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
       const f = a.finishing;
       setAgent(d, a.id, { sessionLoaded: false, finishing: f ? { ...f, followupSkippedReason: f.followupSkippedReason ?? "进程退出，没有追问汇报" } : f });
       advanceFinishing(d, a.id);
+      // 收尾走过了项目检查、交过 done 或 partial 汇报的：清空 errorStreak（m2-spec 5.4）。
+      settleReportStreak(d, a.id);
       return;
     }
     case "stopping":

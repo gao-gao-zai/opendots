@@ -5,3 +5,8 @@ export * from "./draft.ts";
 export * from "./memory.ts";
 export * from "./decide.ts";
 export * from "./envelope.ts";
+export * from "./board.ts";
+// 信息搜集结果的文字版（info_result 投递、info_read、运行器另存的 result.md 共用一份）和一个 Dot 某天的信息搜集花费（3.7）。
+export { formatInfoResult, infoCostOf } from "./handlers/info.ts";
+// 模型巡检到没到点的纯计算（m2-spec 5.2）：看门狗（server/src/watchdog/rules.ts）和决策函数用同一份。
+export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";

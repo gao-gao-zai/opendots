@@ -66,7 +66,3 @@ export function nonceFromBytes(bytes: Uint8Array): string {
   for (let i = 0; i < 8; i++) s += alphabet[(bytes[i] ?? 0) % alphabet.length];
   return s;
 }
-
-// 状态板（board.ts）挂在这里导出：core/src/index.ts 不归 E 块改，它已经导出 envelope.ts。
-// board.ts 反过来从本文件取 escapeEnvelope；ESM 的循环引用在这里没问题（导出都是函数声明，用到时才调用）。
-export * from "./board.ts";

@@ -471,12 +471,22 @@ export const agentHandlers: H = {
 
   /**
    * 手动归档（m2-spec 6.4）：空闲的直接归档；queued、limited 的先当场停下再归档（D-173）；占名额的拒绝，要先停止。
+   * 正在停止的拒绝，停止超时的除外：记下待归档，停下后自动归档（返回 status=stopping）。
    * Dot 派的也能用，归档 Dot 的 Agent 时告诉 Dot（D-50）。归档后照旧能 agent.reopen。
    */
   "agent.archive"(d, cmd) {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
     if (a.status === "archived") reject("invalid_state", "Agent 已经归档了");
-    if (a.status === "stopping") reject("invalid_state", "Agent 正在停止：等它停下后再归档");
+    if (a.status === "stopping") {
+      if (!a.stopping?.timedOut) reject("invalid_state", "Agent 正在停止：等它停下后再归档");
+      // 停止超时的（4.5，已经不占名额）：进程一直不退出就一直停不下，也就一直归档不了。记下"待归档"，再结束一次进程树；
+      // 进程退出、停止走完（检查点提交）就自动归档。还是不退出的，平台重启时清理残留进程，之后照样归档。
+      const cur = setAgent(d, a.id, { archivePending: true });
+      d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
+      userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
+      d.result = { agentId: a.id, status: cur.status };
+      return;
+    }
     if (AGENT_HOLDS_SLOT.includes(a.status)) reject("invalid_state", `Agent 处于 ${a.status}，还占着并发名额：请先停止它`);
     // 空闲的（AGENT_RESUMABLE_IDLE）在 setAgent 里当场归档（helpers.ts 的 archiveNow，结束进程、删私有临时目录）。
     let cur = setAgent(d, a.id, { archivePending: true });

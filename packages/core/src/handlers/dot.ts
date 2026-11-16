@@ -33,6 +33,26 @@ export function checkPatrolInterval(d: Draft, intervalMin: number | null, model:
   if (problem) reject("bad_request", problem);
 }
 
+/**
+ * Dot 的名字（dot.create、dot.update、dot.propose）：不能为空，不能有换行和别的控制字符。名字原样拼进系统提示词的角色行、
+ * 名册和各种平台文字，带换行就能在提示词里另起一行，冒充平台写的角色行（测试外壳也按角色行认 Dot）。返回去掉首尾空白的名字。
+ */
+export function checkDotName(raw: string): string {
+  const name = raw.trim();
+  if (!name) reject("bad_request", "Dot 的名字不能为空");
+  if (hasControlChar(name)) reject("bad_request", "Dot 的名字不能有换行或控制字符");
+  return name;
+}
+
+/** C0、DEL、C1 控制字符和 Unicode 的行分隔符、段分隔符。 */
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return true;
+  }
+  return false;
+}
+
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
   return d.update("dots", id, patch);
 }
@@ -102,13 +122,15 @@ export const dotHandlers: H = {
       if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
       if (p.proposalRequestId !== null) reject("bad_request", "总 Dot 的建议只能用来建专业 Dot");
     }
+    const name = checkDotName(p.name);
     const proposal = p.proposalRequestId !== null ? pendingProposal(d, p.proposalRequestId) : null;
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
-    checkPatrolInterval(d, p.patrolIntervalMin, p.model);
+    // 只有专业 Dot 巡检（m2-spec 5.2）：总 Dot 的模型缓存有效期再短也不用核对巡检间隔。
+    if (!chief) checkPatrolInterval(d, p.patrolIntervalMin, p.model);
     const id = d.newId("dot");
     const dot = d.put("dots", {
       id,
-      name: p.name,
+      name,
       charter: p.charter,
       model: p.model,
       projectIds: p.projectIds,
@@ -128,7 +150,7 @@ export const dotHandlers: H = {
     });
     // 第一个会话由 DotRuntime 生成系统提示词和信封标记（3.8、3.9）。
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
-    const label = `${ROLE_LABEL[p.role]}「${clip(p.name, 60)}」（${id}）`;
+    const label = `${ROLE_LABEL[p.role]}「${clip(name, 60)}」（${id}）`;
     let notified: string | null = null;
     if (proposal) {
       // 照建议创建（m2-spec 3.2）：请求直接转 resolved，给总 Dot 投一条平台通知。不用 answered：平台请求没有后续动作把它推到 resolved。
@@ -166,11 +188,13 @@ export const dotHandlers: H = {
       if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
     }
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
-    if (p.patrolIntervalMin !== undefined || p.model !== undefined) {
+    const name = p.name === undefined ? undefined : checkDotName(p.name);
+    // 只有专业 Dot 巡检（m2-spec 5.2）。
+    if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
       checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
     }
     const patch: Partial<Dot> = {};
-    if (p.name !== undefined) patch.name = p.name;
+    if (name !== undefined) patch.name = name;
     if (p.charter !== undefined) patch.charter = p.charter;
     if (p.model !== undefined) patch.model = p.model;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
@@ -402,8 +426,8 @@ export const dotHandlers: H = {
     // 总 Dot 建议新建专业 Dot（m2-spec 3.2，D-14）：只进你的收件箱，平台不替你建，模型和密钥由你在网页上选。
     const chief = callerDot(d, cmd) ?? must(d, "dots", p.dotId, "Dot");
     requireRole(d, chief, "chief");
-    const name = p.name.trim();
-    if (!name) reject("bad_request", "请写建议的名字");
+    if (!p.name.trim()) reject("bad_request", "请写建议的名字");
+    const name = checkDotName(p.name);
     if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     const pending = d.find("requests", { kind: "dot_proposal", status: "pending" }, { orderBy: "createdAt" });

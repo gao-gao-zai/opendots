@@ -161,10 +161,12 @@ export const projectHandlers: H = {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
     if (!parsed.success) reject("bad_request", "设置不合法", parsed.error.issues);
-    // 巡检间隔改了：没设自己间隔的 Dot 都按新值核对模型的缓存有效期（m2-spec 5.2）。小于 5 分钟由 Settings 结构拒绝。
+    // 巡检间隔改了：没设自己间隔的专业 Dot 都按新值核对模型的缓存有效期（m2-spec 5.2）。小于 5 分钟由 Settings 结构拒绝。
+    // 总 Dot 不巡检，不核对。
     const interval = parsed.data.patrol.intervalMin;
     if (interval !== d.settings().patrol.intervalMin) {
       for (const dot of d.find("dots", {})) {
+        if ((dot.role ?? "specialist") !== "specialist") continue;
         if (dot.patrolIntervalMin !== null && dot.patrolIntervalMin !== undefined) continue;
         const problem = patrolIntervalProblem(interval, dot.model);
         if (problem) reject("bad_request", `${dot.name}：${problem}`);

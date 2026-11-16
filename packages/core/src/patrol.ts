@@ -15,6 +15,7 @@ import {
   type WorkOrderStall,
 } from "@opendots/contracts";
 import type { Draft } from "./draft.ts";
+import type { StateView } from "./state.ts";
 import { AGENT_RUNNING, agentAttrs, clip, deliver, noteAgentUpdate, notify, roleOf } from "./handlers/helpers.ts";
 import { checkSignature, commandHash, errorSignature } from "./signature.ts";
 
@@ -52,34 +53,47 @@ function later(a: string, b: string): boolean {
 
 /**
  * Agent 这次开始运行的时间：runningSince；从 M1 升级上来、还没有它的，回退到当前一轮的开始时间，再没有就用 updatedAt（5.2）。
- * server 的看门狗规则（server/src/watchdog/rules.ts）照同样的规则算，改这里要一起改。
+ * 由 index.ts 导出，server 的看门狗规则（server/src/watchdog/rules.ts）用同一份。
  */
-export function runStartOf(d: Pick<Draft, "get">, a: Agent): string {
+export function runStartOf(view: Pick<StateView, "get">, a: Agent): string {
   if (a.runningSince) return a.runningSince;
-  const t = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  const t = a.currentTurnId ? view.get("agentTurns", a.currentTurnId) : null;
   return t?.startedAt ?? a.updatedAt;
 }
 
-/** 巡检间隔（毫秒）：Dot 自己的，没有就用设置里的（5.2）。 */
-export function patrolIntervalMs(d: Pick<Draft, "settings">, dot: Pick<Dot, "patrolIntervalMin">): number {
-  return (dot.patrolIntervalMin ?? d.settings().patrol.intervalMin) * MINUTE_MS;
+/** 巡检间隔（毫秒）：Dot 自己的，没有就用默认间隔（settings.patrol.intervalMin，5.2）。 */
+export function patrolIntervalMs(dot: Pick<Dot, "patrolIntervalMin">, defaultIntervalMin: number): number {
+  return (dot.patrolIntervalMin ?? defaultIntervalMin) * MINUTE_MS;
 }
 
 /**
- * 处理 model_patrol 时再核对一遍（5.2）：专业 Dot、idle 或 running、有 starting/running/finishing 的 Agent，
+ * 模型巡检到没到点（5.2），纯计算：专业 Dot、idle 或 running、有 starting/running/finishing 的 Agent，
  * 而且现在减基线（上次巡检和运行中 Agent 最早开始运行的时间里较晚的那个）不小于间隔。
- * 返回运行中的 Agent，或者不巡检的理由。
+ * 返回运行中的 Agent，或者不巡检的理由。看门狗（server/src/watchdog/rules.ts）每 30 秒按它判断要不要提交 model_patrol，
+ * 决策函数处理 model_patrol 时再用它核对一遍（patrolDue），两边是同一份规则。时间解析不了的不参与比较。
  */
-export function patrolDue(d: Draft, dot: Dot): { agents: Agent[] } | string {
+export function patrolDueAt(
+  view: Pick<StateView, "get" | "find">,
+  dot: Dot,
+  nowMs: number,
+  defaultIntervalMin: number,
+): { agents: Agent[] } | string {
   if (roleOf(dot) !== "specialist") return "总 Dot 不巡检";
   if (dot.status !== "idle" && dot.status !== "running") return `Dot 处于 ${dot.status}，不巡检`;
-  const agents = d.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" });
+  const agents = view.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" });
   if (agents.length === 0) return "没有运行中的 Agent";
-  const earliest = Math.min(...agents.map((a) => ms(runStartOf(d, a))));
-  const lastAt = dot.patrol?.lastAt ?? null;
-  const base = lastAt === null ? earliest : Math.max(ms(lastAt), earliest);
-  if (ms(d.now) - base < patrolIntervalMs(d, dot)) return "还没到巡检时间";
+  const starts = agents.map((a) => ms(runStartOf(view, a))).filter((t) => !Number.isNaN(t));
+  if (starts.length === 0) return "取不到运行中的 Agent 开始运行的时间";
+  const earliest = Math.min(...starts);
+  const lastAt = dot.patrol?.lastAt ? ms(dot.patrol.lastAt) : Number.NaN;
+  const base = Number.isNaN(lastAt) ? earliest : Math.max(lastAt, earliest);
+  if (nowMs - base < patrolIntervalMs(dot, defaultIntervalMin)) return "还没到巡检时间";
   return { agents };
+}
+
+/** 处理 model_patrol 时的复核（5.2）：按这条命令的处理时间和当前设置算 patrolDueAt。 */
+export function patrolDue(d: Draft, dot: Dot): { agents: Agent[] } | string {
+  return patrolDueAt(d, dot, ms(d.now), d.settings().patrol.intervalMin);
 }
 
 // ---------- 停滞检测（5.3） ----------
@@ -125,6 +139,14 @@ function lastFailureSignature(d: Draft, turns: readonly AgentTurn[], since: stri
 
 type StallOutcome = "progress" | "no_progress" | "same_error" | "frozen" | "pending" | "settled";
 
+/** 这一轮的检查点提交还在等执行器（排着或在做）：结果出来之前算不出有没有新提交。 */
+function checkpointPending(d: Draft, t: AgentTurn): boolean {
+  if (t.checkpointCommit) return false;
+  return d
+    .effects({ queueKey: `agent:${t.agentId}`, type: ["checkpoint.commit"] })
+    .some((e) => e.body.type === "checkpoint.commit" && e.body.payload.turnId === t.id);
+}
+
 interface StallCheck {
   wo: WorkOrder;
   outcome: StallOutcome;
@@ -167,11 +189,14 @@ function checkWorkOrder(d: Draft, wo: WorkOrder): StallCheck | null {
     sameError = true;
   }
   if (!progress && !sameError) {
-    // 有一轮刚结束、检查点或汇报还没出来：这次先不算，下次连同它一起看。
+    // 有一轮刚结束、检查点或汇报还没出来：这次先不算，下次连同它一起看。除了收尾中的这一轮，还有停止、进程意外退出、
+    // 重启时做的那次检查点提交（marker=stop）：结果出来时这一轮早已结束，过了这次检查就再也算不进进展。
     const byId = new Map(agents.map((a) => [a.id, a]));
     const pending = ended.some((t) => {
       const a = byId.get(t.agentId);
-      return a?.status === "finishing" && a.finishing?.turnId === t.id;
+      if (a?.status === "finishing" && a.finishing?.turnId === t.id) return true;
+      if (a?.status === "stopping" && a.stopping && !a.stopping.timedOut && a.stopping.turnIdAtStop === t.id) return true;
+      return checkpointPending(d, t);
     });
     if (pending) return keep("pending");
   }

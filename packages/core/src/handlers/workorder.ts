@@ -56,6 +56,39 @@ function infoOutcomeLine(o: InfoTaskStopOutcome): string {
   return `- ${o.infoTaskId}：${o.before === "awaiting_approval" ? "还在等用户批准" : "还没开始"}，已停止。`;
 }
 
+/** 按登记的 Dot 分开：mine 是 dotId 登记的，others 按 Dot 分组（挂在总 Dot 下发的单上的，可能是总 Dot 自己登记的，4.2）。 */
+function splitInfos(infos: readonly InfoTaskStopOutcome[], dotId: string): { mine: InfoTaskStopOutcome[]; others: Map<string, InfoTaskStopOutcome[]> } {
+  const mine: InfoTaskStopOutcome[] = [];
+  const others = new Map<string, InfoTaskStopOutcome[]>();
+  for (const o of infos) {
+    if (o.dotId === dotId) mine.push(o);
+    else others.set(o.dotId, [...(others.get(o.dotId) ?? []), o]);
+  }
+  return { mine, others };
+}
+
+/** 信息搜集任务的去向写成一段，给登记它们的 Dot 看。 */
+function infoSection(infos: readonly InfoTaskStopOutcome[], head = "你挂在这张单上的信息搜集任务："): string {
+  return `${head}\n${infos.map(infoOutcomeLine).join("\n")}`;
+}
+
+/**
+ * 别的 Dot 挂在这张单上的信息搜集任务也停了（总 Dot 给自己下发的单登记的，4.2）：各投一条 source=platform 的通知，
+ * 不然它不知道自己的任务为什么不回结果（2.4 只投给结束任务单的那一方）。
+ */
+function noticeOthersInfos(d: Draft, wo: WorkOrder, others: ReadonlyMap<string, readonly InfoTaskStopOutcome[]>): void {
+  for (const [dotId, list] of others) {
+    if (!d.get("dots", dotId)) continue;
+    deliver(d, {
+      dotId,
+      kind: "platform_notice",
+      source: "platform",
+      text: [`任务单「${clip(wo.title, 120)}」（${wo.id}）已经结束（${wo.status}）。`, infoSection(list)].join("\n"),
+      attrs: { work_order: wo.id },
+    });
+  }
+}
+
 /** 写进 work_order_update 工具结果的信息搜集去向（m2-spec 2.4"Dot 自己结束的，写进这次 work_order_update 的工具结果"）。 */
 function infoOutcomesResult(infos: readonly InfoTaskStopOutcome[]): { infoTasks?: { infoTaskId: string; status: "stopped" | "stopping"; note: string }[] } {
   if (infos.length === 0) return {};
@@ -79,7 +112,7 @@ function cancelNotice(
   const parts = [who, "这张任务单已经结束：不用再交回结果，也不要再为它派 Agent 或更新计划。"];
   if (outcomes.length === 0) parts.push("它名下没有还在用的 Agent。");
   else parts.push(`它名下的 Agent：\n${outcomes.map(outcomeLine).join("\n")}`);
-  if (infos.length > 0) parts.push(`它名下的信息搜集任务：\n${infos.map(infoOutcomeLine).join("\n")}`);
+  if (infos.length > 0) parts.push(infoSection(infos, "它名下的信息搜集任务："));
   return parts.join("\n");
 }
 
@@ -267,7 +300,10 @@ export const workOrderHandlers: H = {
     let infos: InfoTaskStopOutcome[] = [];
     if (isTerminal(next.status)) {
       archiveWorkOrderAgents(d, next.id);
-      infos = afterClosed(d, next, { notify: true });
+      const split = splitInfos(afterClosed(d, next, { notify: true }), dot.id);
+      infos = split.mine;
+      // 下单的总 Dot 自己挂在这张单上的信息搜集任务：在结果那条投递之后另告诉它。
+      noticeOthersInfos(d, next, split.others);
     }
     d.result = { workOrderId: wo.id, status: next.status, ...infoOutcomesResult(infos) };
   },
@@ -294,7 +330,10 @@ export const workOrderHandlers: H = {
     // 当场停下的 Agent 不另投"Agent 已停止"，没发出去的消息并进这条通知；还在跑的停下后照常投（4.5、D-173）。
     const outcomes = archiveWorkOrderAgents(d, wo.id, { reason: chief ? "总 Dot 取消了任务单" : "用户取消了任务单", silentImmediateStop: true });
     // 你自己取消的不通知你；总 Dot 取消的通知你（m2-spec 3.5 work_order_closed）。
-    const infos = afterClosed(d, next, { notify: !!chief });
+    // 信息搜集任务按登记的 Dot 分开告诉：办理的 Dot 的写进取消通知；总 Dot 自己的，它取消的写进工具结果，你取消的写进给它的通知。
+    const { mine: infos, others } = splitInfos(afterClosed(d, next, { notify: !!chief }), wo.dotId);
+    const issuerInfos = wo.issuerDotId ? (others.get(wo.issuerDotId) ?? []) : [];
+    if (wo.issuerDotId) others.delete(wo.issuerDotId);
     deliver(d, {
       dotId: wo.dotId,
       kind: "platform_notice",
@@ -309,15 +348,17 @@ export const workOrderHandlers: H = {
     } else if (!chief && wo.origin === "dot" && wo.issuerDotId && d.get("dots", wo.issuerDotId)) {
       // 你取消总 Dot 下发的单：总 Dot 也收到一条（m2-spec 3.5）。
       const to = handler ? `「${clip(handler.name, 60)}」（${handler.id}）` : wo.dotId;
+      const head = `用户取消了你下发给${to}的任务单「${clip(wo.title, 120)}」（${wo.id}）${p.reason ? `，原因：${clip(p.reason, 500)}` : ""}。这张单已经结束，不会再有结果交回。`;
       deliver(d, {
         dotId: wo.issuerDotId,
         kind: "platform_notice",
         source: "platform",
-        text: `用户取消了你下发给${to}的任务单「${clip(wo.title, 120)}」（${wo.id}）${p.reason ? `，原因：${clip(p.reason, 500)}` : ""}。这张单已经结束，不会再有结果交回。`,
+        text: issuerInfos.length > 0 ? [head, infoSection(issuerInfos)].join("\n") : head,
         attrs: { work_order: wo.id, dot: wo.dotId },
       });
     }
-    d.result = { workOrderId: wo.id, status: "canceled" };
+    noticeOthersInfos(d, next, others);
+    d.result = { workOrderId: wo.id, status: "canceled", ...(chief ? infoOutcomesResult(issuerInfos) : {}) };
   },
 
   "plan.update"(d, cmd) {

@@ -10,6 +10,7 @@ import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./
 import { emptySystem } from "./project.ts";
 import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
 import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
+import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<HandlerMap, "effect.result">;
 
@@ -423,8 +424,10 @@ const HANDLE: ResultHandlers = {
     if (x.outcome === "succeeded") return;
     const dot = d.get("dots", x.body.payload.dotId);
     if (!dot || !dot.rotating || dot.currentSessionId !== x.body.payload.oldSessionId) return;
-    d.update("dots", dot.id, { rotating: false, status: "error", errorMessage: `新开会话失败：${failText(x)}` });
+    const next = d.update("dots", dot.id, { rotating: false, status: "error", errorMessage: `新开会话失败：${failText(x)}` });
     notify(d, "dot_error", `${dot.name} 新开会话失败`, failText(x), { dotId: dot.id });
+    // 专业 Dot 出错：告诉给它下过单的总 Dot（m2-spec 3.5）。
+    noteDotHealthChange(d, dot, next);
   },
   "codex.windows_sandbox_setup": (d, x) => {
     const sys = d.system() ?? emptySystem(d);
