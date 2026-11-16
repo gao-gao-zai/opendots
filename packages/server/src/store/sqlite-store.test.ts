@@ -298,6 +298,15 @@ describe("其他读取", () => {
     expect(store.settings().maxConcurrentAgents).toBe(7);
   });
 
+  it("settings：早先存下的 dots 段没有回复链层数和待处理建议数（D-181）：按默认值补，别的项原样，不整个退回默认设置", () => {
+    const { store, emit, db } = setup();
+    emit({ type: "settings.updated", payload: { ...C.DEFAULT_SETTINGS, maxConcurrentAgents: 7 } });
+    const oldDots = { mailPerPairPerHour: 5, dotWakesPerHour: 30, workOrdersPerHour: 20, boardMaxChars: 12000, forwardedReportMaxChars: 8000, forwardedReportsMax: 5 };
+    db.run("UPDATE settings SET value_json = ? WHERE key = 'dots'", JSON.stringify(oldDots));
+    expect(store.settings().dots).toEqual({ ...oldDots, mailMaxDepth: 8, pendingProposalsMax: 3 });
+    expect(store.settings().maxConcurrentAgents).toBe(7);
+  });
+
   it("conflict_check.recorded 写进 conflict_reports", () => {
     const { store, emit } = setup();
     emit({
