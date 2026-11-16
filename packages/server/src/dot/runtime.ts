@@ -43,7 +43,7 @@ import { buildBoard, diffBoard, nonceFromBytes, type BoardExtra } from "@opendot
 import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSystemPrompt } from "./prompt.ts";
-import * as readTools from "./read-tools.ts";
+import { runReadTool } from "./read-tools.ts";
 import type { ReadToolContext } from "./read-tools.ts";
 import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
 import {
@@ -76,24 +76,6 @@ const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
 };
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-/**
- * 查询工具 → read-tools.ts 里实现它的函数名（m2-spec 3.2）。两种身份共用这张表：同名工具（capabilities、agent_list、
- * work_order_read）由函数自己按 ctx.role 决定能看多少。工具是否属于这个身份，按工具表另外核对。
- */
-const READ_TOOL_FNS: Readonly<Record<string, string>> = {
-  capabilities: "capabilities",
-  agent_list: "agentList",
-  agent_read: "agentRead",
-  work_order_read: "workOrderRead",
-  workspace_read: "workspaceRead",
-  work_order_list: "workOrderList",
-  dot_list: "dotList",
-  dot_status: "dotStatus",
-  info_read: "infoRead",
-};
-
-type ReadToolFn = (ctx: ReadToolContext, params: never) => string | Promise<string>;
 
 /** 拼进一条消息的东西：投递，和这一批带的状态板快照（没有附加状态更新时为 null）。 */
 interface Carried {
@@ -1071,11 +1053,8 @@ export class DotRuntime {
     return this.runRead(role, name, params, dot, session);
   }
 
-  /** 查询工具：按 READ_TOOL_FNS 转调 read-tools.ts，两种身份都走这里（m2-spec 3.1、3.2）。 */
+  /** 查询工具：转调 read-tools.ts 的 runReadTool，两种身份都走这里；工具表和参数按身份核对（m2-spec 3.1、3.2）。 */
   private async runRead(role: DotRole, name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
-    const fnName = Object.hasOwn(READ_TOOL_FNS, name) ? READ_TOOL_FNS[name]! : null;
-    const fn = fnName ? ((readTools as unknown as Record<string, unknown>)[fnName] as ReadToolFn | undefined) : undefined;
-    if (typeof fn !== "function" || !isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     const ctx: ReadToolContext = {
       store: this.deps.store,
       dot,
@@ -1086,8 +1065,7 @@ export class DotRuntime {
       docDiff: this.deps.docDiff,
       readTextFile: this.deps.readTextFile,
     };
-    // 参数按这个身份的工具表解析；解析出的类型由 read-tools.ts 里对应的函数按 ctx.role 处理。
-    return fn(ctx, parseToolParams(role, name, params) as never);
+    return runReadTool(ctx, name, params);
   }
 
   // ================= 提交命令 =================
