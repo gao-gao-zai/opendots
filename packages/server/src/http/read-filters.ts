@@ -30,7 +30,7 @@ export const AGENTS_QUERY: readonly QueryParam[] = [
   { name: "workspaceId" },
   { name: "status", values: AgentStatus.options },
   { name: "owner", values: ["none"], single: true, description: "none：没有 Dot 的（你直接建的，还没交给 Dot）" },
-  { name: "untracked", values: ["1"], single: true, description: "1：有 Dot、没挂任务单的" },
+  { name: "untracked", values: ["1"], single: true, description: "1：交接给 Dot、还没挂任务单的（有 Dot、没挂任务单、没归档）" },
 ];
 
 export const DOT_MAILS_QUERY: readonly QueryParam[] = [

@@ -243,6 +243,43 @@ describe("purgeLeak", () => {
     expect(vault.reveal("OPENAI")).toBe("sk-live-AAAA");
   });
 
+  it("Dot 消息的状态板快照（board_json）也改写：泄露的值只在快照里时同样能找到", () => {
+    const d = db();
+    const dir = tmp();
+    const vault = new FileSecretVault({ keyFile: join(dir, "k"), db: d });
+    const emit = emitter(d);
+    const board = {
+      at: T,
+      workOrders: {
+        wo_1: {
+          status: "working" as const,
+          title: "换掉 tok-board-QQQQ",
+          progress: "旧值 tok-board-QQQQ 已作废",
+          inputRequired: null,
+          blocked: false,
+          blockedReason: null,
+          toDotId: null,
+          steps: {},
+        },
+      },
+      agents: {},
+      dots: {},
+      infoTasks: {},
+      requests: {},
+    };
+    emit({ type: "dot.message.appended", payload: fx.dotMessage({ board }) });
+    emit({ type: "dot.message.appended", payload: fx.dotMessage({ ordinal: 1, board: null }) });
+    const paths = { outputsDir: join(dir, "none"), reportsDir: join(dir, "none2") };
+    expect(purgeLeak(d, vault, paths, { values: ["tok-board-QQQQ"], secretNames: [] })).toMatchObject({ rewrittenEvents: 1 });
+    const store = new SqliteStore(d);
+    expect(store.get("dotMessages", "dss_1:0")?.board?.workOrders.wo_1).toMatchObject({
+      title: "换掉 ‹secret:leaked›",
+      progress: "旧值 ‹secret:leaked› 已作废",
+    });
+    expect(store.get("dotMessages", "dss_1:1")?.board).toBeNull();
+    expect(String(d.get<{ b: string }>("SELECT group_concat(board_json) AS b FROM dot_messages")?.b)).not.toContain("tok-board-QQQQ");
+  });
+
   it("直接给出的值如果是已保存的密钥，用它的名字；什么都没有时不改", () => {
     const d = db();
     const dir = tmp();

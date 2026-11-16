@@ -13,13 +13,14 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { emptyInfoUsage, ids, type Command, type EffectResultOf, type InfoFailureKind, type InfoResult, type InfoTask, type Settings } from "@opendots/contracts";
+import { emptyInfoUsage, ids, type Command, type EffectResultOf, type InfoFailureKind, type InfoMcpChange, type InfoResult, type InfoTask, type Settings } from "@opendots/contracts";
 import { escapeEnvelope, nonceFromBytes, wrapToolContent } from "@opendots/core";
 import { realTimers } from "../dot/deps.ts";
 import { abortedStream, costOf, estimateContextTokens } from "../dot/stream.ts";
 import { InfoBudget } from "./budget.ts";
 import type { InfoEffectDeps } from "./deps.ts";
 import { InfoTaskFiles } from "./files.ts";
+import { InfoScopeError } from "./local/scope.ts";
 import { guardedFetch } from "./net/fetcher.ts";
 import { buildInfoQuestion, buildInfoSystemPrompt, finalNotice } from "./prompt.ts";
 import type { InfoToolContext, InfoToolSet } from "./provider.ts";
@@ -46,6 +47,13 @@ const IDLE_GRACE_MS = 5000;
 const CLOSE_GRACE_MS = 5000;
 /** 失败原因的字数上限（里面可能夹着供应商、MCP 服务的错误文字）。 */
 const FAILURE_MAX_CHARS = 2000;
+/**
+ * 交回的结果（info.run 的 result、partial，进事件、读模型）的字数上限。不按 resultMaxChars 截：那是投给 Dot 的上限，
+ * 由决策函数投递时截断并注明"可用 info_read 查看全文"（m2-spec 4.5），info_read 和网页读的是读模型里的结果，
+ * 在这里截了全文就没处看了。这个上限只防模型交回特别大的结果把事件撑爆；resultMaxChars 设得比它大时以 resultMaxChars 为准。
+ * 没截断的全文另存 result.json、result.md。
+ */
+export const INFO_RESULT_STORE_MAX_CHARS = 200_000;
 
 /** 等 p，最多 ms 毫秒（不管 p 成败）。返回 p 是否按时结束。 */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -168,6 +176,8 @@ class InfoRun {
   private handles: unknown[] = [];
   private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
   private readonly starts = new Map<string, { name: string; args: unknown }>();
+  /** 远程 MCP 服务上勾选的工具变了的（按服务编号，以最后一次为准），进 info.run 结果的 mcpChanged。 */
+  private readonly mcpChanges = new Map<string, InfoMcpChange>();
   private offOuter: (() => void) | null = null;
 
   private readonly task: InfoTask;
@@ -291,7 +301,8 @@ class InfoRun {
         this.sets.push(local);
         tools.push(...local.tools);
       } catch (e) {
-        this.stop("other", `本地读取准备失败：${this.redact(errText(e))}`);
+        // 读取范围不满足（根目录不在允许的目录里、指向禁读的位置……）：按失败结束，原因写进 failure
+        this.stop("other", e instanceof InfoScopeError ? `读取范围不对：${this.redact(e.message)}` : `本地读取准备失败：${this.redact(errText(e))}`);
         return this.finish();
       }
     }
@@ -373,6 +384,13 @@ class InfoRun {
         });
       },
       budget: { take: (kind, n) => this.budget.take(kind, n) },
+      reportMcpChange: (change) => {
+        this.mcpChanges.set(change.serverId, {
+          serverId: change.serverId,
+          serverLabel: change.serverLabel,
+          tools: change.tools.map((t) => ({ name: t.name, reason: t.reason })),
+        });
+      },
     };
   }
 
@@ -611,9 +629,13 @@ class InfoRun {
     if (!this.abort.signal.aborted) this.abort.abort();
     const full = this.submitted ?? this.fromLastText();
     const usage = this.budget.snapshot();
+    const storeMax = Math.max(this.task.limits.resultMaxChars, INFO_RESULT_STORE_MAX_CHARS);
+    // 勾选的 MCP 工具变了：决策函数据此给你发 info_mcp_changed 通知（成败都带）
+    const changed = [...this.mcpChanges.values()];
+    const mcpChanged = changed.length > 0 ? { mcpChanged: changed } : {};
     let out: InfoRunResult;
     if (this.submitted || (!this.stopInfo && full)) {
-      out = { status: "completed", result: fitInfoResult(full!, this.task.limits.resultMaxChars), usage };
+      out = { status: "completed", result: fitInfoResult(full!, storeMax), usage, ...mcpChanged };
     } else {
       const raw = this.stopInfo ?? { kind: "other" as const, message: "模型没有交回任何结果" };
       // 原因里可能夹着异常、供应商的错误文字：脱敏、截短再交出去（会写进 result.json、投给 Dot）。
@@ -621,8 +643,9 @@ class InfoRun {
       out = {
         status: stop.kind === "stopped" ? "stopped" : "failed",
         failure: stop,
-        partial: full ? fitInfoResult(full, this.task.limits.resultMaxChars) : null,
+        partial: full ? fitInfoResult(full, storeMax) : null,
         usage,
+        ...mcpChanged,
       } as InfoRunResult;
     }
     this.files.writeResult(

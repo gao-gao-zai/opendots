@@ -2,7 +2,7 @@
 // settings.update 对 settings.info.allowedDirs 的核对（m2-spec 4.6，HttpAppDeps.checkSettingsPatch）：
 // 拒绝等于或包含文件系统根、主目录、数据目录、主密钥所在目录的项，也拒绝落在数据目录、主密钥目录里面的项。
 // 先做纯字符串检查（Windows 不区分大小写，拒绝 UNC 和设备路径：realpath 遇到 UNC 会先发起 SMB 连接），
-// 过了再按 realpath 查一遍（符号链接指过去的也挡住）。
+// 过了再按 realpath 查一遍（符号链接指过去的也挡住；受保护的目录本身是符号链接时，按它指向的位置也查一遍）。
 import { realpathSync } from "node:fs";
 import { posix, win32 } from "node:path";
 
@@ -57,14 +57,25 @@ export function checkAllowedDir(d: unknown, env: SettingsCheckEnv): string | nul
     const sep = win ? "\\" : "/";
     return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
   };
-  const protectedDirs: [string, string][] = [
-    [key(env.home), "主目录"],
-    [key(env.dataDir), "数据目录"],
-    [key(P.dirname(env.masterKeyFile)), "主密钥所在目录"],
-  ];
+  const realOf = (p: string): string | null => {
+    const r = (env.realpath ?? defaultRealpath)(P.resolve(p));
+    return r && !(win && /^[\\/]{2}/.test(r)) ? r : null;
+  };
+  // 受保护的目录也按 realpath 各算一份：主目录、数据目录本身是符号链接时（/home/bob → /data/bob），
+  // 填 /data 也要挡住
+  const protectedDirs: [string, string][] = [];
+  for (const [dir, what] of [
+    [env.home, "主目录"],
+    [env.dataDir, "数据目录"],
+    [P.dirname(env.masterKeyFile), "主密钥所在目录"],
+  ] as const) {
+    protectedDirs.push([key(dir), what]);
+    const r = realOf(dir);
+    if (r && key(r) !== key(dir)) protectedDirs.push([key(r), what]);
+  }
   const candidates = [key(d)];
-  const real = (env.realpath ?? defaultRealpath)(P.resolve(d));
-  if (real && !(win && /^[\\/]{2}/.test(real))) candidates.push(key(real));
+  const real = realOf(d);
+  if (real) candidates.push(key(real));
   for (const c of candidates) {
     if (c === key(P.parse(c).root)) return "不能是文件系统的根目录";
     for (const [p, what] of protectedDirs) {

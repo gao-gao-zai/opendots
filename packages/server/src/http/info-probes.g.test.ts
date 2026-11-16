@@ -211,6 +211,29 @@ describe("G 块：POST /info/mcp-servers/:id/tools", () => {
     expect((await errorOf(res)).message).toBe("未实现：列出 MCP 工具还没有接上");
   });
 
+  it("对方标的 title、annotations 原样带给网页（网页拿 readOnlyHint 给你参考），别的字段丢掉", async () => {
+    const probes = new FakeProbes();
+    const tool = TOOLS.tools[0]!;
+    probes.toolsImpl = async () => ({
+      tools: [
+        { ...tool, title: "查文档", annotations: { readOnlyHint: true, openWorldHint: false, extra: 1 }, extra: "x" },
+        { ...tool, name: "plain", hash: "h2" },
+      ],
+    });
+    const h = await setup(probes);
+    const res = await h.request("POST", TOOLS_PATH);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      tools: [
+        { ...tool, title: "查文档", annotations: { readOnlyHint: true, openWorldHint: false } },
+        { ...tool, name: "plain", hash: "h2" },
+      ],
+    });
+    // 标注的类型不对：形状不对
+    probes.toolsImpl = async () => ({ tools: [{ ...tool, annotations: { readOnlyHint: "yes" } }] });
+    expect((await h.request("POST", TOOLS_PATH)).status).toBe(500);
+  });
+
   it("实现给回的工具形状不对时 500", async () => {
     const probes = new FakeProbes();
     probes.toolsImpl = async () => ({ tools: [{ name: "x" }] });

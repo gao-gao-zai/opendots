@@ -54,7 +54,7 @@ function seed(h: Harness): void {
   ev("dot_mail.updated", ent<DotMail>({ id: "dml_a", fromDotId: "dot_s1", toDotId: "dot_c", kind: "help", workOrderId: "wo_1", createdAt: at(31) }));
   ev("dot_mail.updated", ent<DotMail>({ id: "dml_c", fromDotId: "dot_c", toDotId: "dot_s2", kind: "help", workOrderId: null, createdAt: at(32) }));
 
-  ev("info_task.updated", ent<InfoTask>({ id: "inf_2", dotId: "dot_s1", workOrderId: "wo_1", mode: "web", status: "running", logFile: "/data/info/inf_2/log.jsonl", createdAt: at(40) }));
+  ev("info_task.updated", ent<InfoTask>({ id: "inf_2", dotId: "dot_s1", workOrderId: "wo_1", mode: "web", status: "running", logFile: "info/inf_2/log.jsonl", createdAt: at(40) }));
   ev("info_task.updated", ent<InfoTask>({ id: "inf_1", dotId: "dot_c", workOrderId: null, mode: "local", status: "completed", logFile: null, createdAt: at(41) }));
   ev("info_task.updated", ent<InfoTask>({ id: "inf_3", dotId: "dot_s1", workOrderId: null, mode: "web", status: "queued", logFile: null, createdAt: at(42) }));
 }
@@ -166,12 +166,14 @@ describe("G 块：任务单", () => {
 });
 
 describe("G 块：Agent 的新筛选", () => {
-  it("owner=none 是没有 Dot 的；untracked=1 是有 Dot、没挂任务单的；可以和 status 一起用", async () => {
+  it("owner=none 是没有 Dot 的；untracked=1 是有 Dot、没挂任务单、没归档的；可以和 status 一起用", async () => {
     const h = await makeHarness();
     seed(h);
     expect(ids(await json(h, "/api/v1/agents?owner=none"))).toEqual(["ag_4", "ag_5"]);
     expect(ids(await json(h, "/api/v1/agents?owner=none&status=running"))).toEqual(["ag_4"]);
-    expect(ids(await json(h, "/api/v1/agents?untracked=1"))).toEqual(["ag_2", "ag_6"]);
+    // ag_6 有 Dot、没挂任务单，但已经归档：不算（和状态板、层级图、adoptAgentIds 一致）
+    expect(ids(await json(h, "/api/v1/agents?untracked=1"))).toEqual(["ag_2"]);
+    expect(ids(await json(h, "/api/v1/agents?untracked=1&status=archived"))).toEqual([]);
     expect(ids(await json(h, "/api/v1/agents?untracked=1&dotId=dot_s1"))).toEqual(["ag_2"]);
     expect(ids(await json(h, "/api/v1/agents?untracked=1&status=idle,running"))).toEqual(["ag_2"]);
     // M1 的筛选照旧
@@ -236,7 +238,7 @@ describe("G 块：信息搜集任务", () => {
   ].join("\n");
 
   it("工具调用记录：按 seq 分页，外发的带 outbound；没写完的行跳过", async () => {
-    const h = await makeHarness();
+    const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
     h.files.set("/data/info/inf_2/log.jsonl", LOG);
     type Page = { items: InfoLogEntry[]; nextCursor: string | null };
@@ -261,28 +263,49 @@ describe("G 块：信息搜集任务", () => {
     expect(await error(h, "/api/v1/info-tasks/inf_2/log?after=x", 400)).toContain("after");
   });
 
-  it("工具调用记录：logFile 为空时到 infoDir/<编号>/ 下找；都找不到 404", async () => {
+  it("工具调用记录：logFile 为空时到 infoDir/<编号>/ 下找；还没有记录时返回空列表，任务不存在才 404", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
     h.files.set("/data/info/inf_3/log.jsonl", JSON.stringify({ tool: "fetch_url", params: { url: "https://a.example/" }, outbound: true }));
     const page = await json<{ items: InfoLogEntry[] }>(h, "/api/v1/info-tasks/inf_3/log");
     expect(page.items).toEqual([{ seq: 1, at: "", tool: "fetch_url", params: { url: "https://a.example/" }, resultChars: 0, durationMs: 0, outbound: true, error: null }]);
-    // 文件还没有（任务还没开始）
-    expect(await error(h, "/api/v1/info-tasks/inf_1/log", 404)).toContain("还没有记录");
-    // 没有 infoDir、logFile 也为空
+    // 文件还没有（任务还没开始）：空列表，不是 404（和网页的约定）
+    expect(await json(h, "/api/v1/info-tasks/inf_1/log")).toEqual({ items: [], nextCursor: null });
+    expect(await error(h, "/api/v1/info-tasks/nope/log", 404)).toContain("不存在");
+    // 没有 infoDir：读不到文件，也是空列表
     const bare = await makeHarness();
     seed(bare);
-    expect(await error(bare, "/api/v1/info-tasks/inf_3/log", 404)).toContain("还没有记录");
+    bare.files.set("/data/info/inf_2/log.jsonl", LOG);
+    expect(await json(bare, "/api/v1/info-tasks/inf_2/log")).toEqual({ items: [], nextCursor: null });
+    expect(await json(bare, "/api/v1/info-tasks/inf_3/log")).toEqual({ items: [], nextCursor: null });
     expect(await error(bare, "/api/v1/info-tasks/nope/log", 404)).toContain("不存在");
   });
 
+  it("工具调用记录：logFile 越出 info/ 时不读，当成还没有记录", async () => {
+    const h = await makeHarness({ infoDir: "/data/info" });
+    seed(h);
+    h.store.append({
+      type: "info_task.updated",
+      payload: ent<InfoTask>({ id: "inf_x", dotId: "dot_s1", workOrderId: null, mode: "web", status: "running", logFile: "info/../outputs/log.jsonl", createdAt: at(43) }),
+    } as EventBody);
+    const read: string[] = [];
+    const base = h.deps.readTextFile;
+    h.deps.readTextFile = async (p) => {
+      read.push(p);
+      return base(p);
+    };
+    h.files.set("/data/outputs/log.jsonl", LOG);
+    expect(await json(h, "/api/v1/info-tasks/inf_x/log")).toEqual({ items: [], nextCursor: null });
+    expect(await error(h, "/api/v1/info-tasks/inf_x/pages/1", 404)).toContain("没有第 1 页");
+    expect(read).toEqual([]);
+  });
+
   it("抓到的网页：按 JSON 返回 url、title、markdown，HTML 原样当文字，带 CSP 和 nosniff", async () => {
-    const h = await makeHarness({ infoDir: "/elsewhere" });
+    const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
     const evil = '<script>alert(1)</script><a href="javascript:alert(2)">x</a>';
+    // inf_2 的 logFile 是 core 写的相对路径 info/inf_2/log.jsonl，按数据目录 /data 解析
     h.files.set("/data/info/inf_2/pages/1.md", formatInfoPageFile({ url: "https://example.com/", title: "示例 --> 标题", markdown: `# 标题\n\n${evil}` }));
-    // logFile 有值时以它为准，不看 infoDir
-    h.files.set("/elsewhere/inf_2/pages/1.md", "错的文件");
     const res = await h.request("GET", "/api/v1/info-tasks/inf_2/pages/1");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
@@ -294,11 +317,11 @@ describe("G 块：信息搜集任务", () => {
     expect(await json<InfoPage>(h, "/api/v1/info-tasks/inf_2/pages/2")).toEqual({ n: 2, url: "", title: "", markdown: "只有正文" });
     expect(await error(h, "/api/v1/info-tasks/inf_2/pages/3", 404)).toContain("没有第 3 页");
     // logFile 为空时到 infoDir 下找
-    h.files.set("/elsewhere/inf_3/pages/1.md", formatInfoPageFile({ url: "https://b.example/", title: "B", markdown: "b" }));
+    h.files.set("/data/info/inf_3/pages/1.md", formatInfoPageFile({ url: "https://b.example/", title: "B", markdown: "b" }));
     expect(await json<InfoPage>(h, "/api/v1/info-tasks/inf_3/pages/1")).toMatchObject({ url: "https://b.example/", markdown: "b" });
   });
 
-  it("抓到的网页：元数据单放在 pages/<n>.json 时，url、title 取它，.md 整个是正文", async () => {
+  it("抓到的网页：元数据单放在 pages/<n>.json 时（运行器的写法），网址取 finalUrl、title 取它，.md 整个是正文", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
     h.files.set("/data/info/inf_3/pages/1.md", "# 原文\n\n<img src=x onerror=alert(1)>");
@@ -306,7 +329,7 @@ describe("G 块：信息搜集任务", () => {
     const res = await h.request("GET", "/api/v1/info-tasks/inf_3/pages/1");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
-    expect((await res.json()) as InfoPage).toEqual({ n: 1, url: "https://c.example/", title: "C", markdown: "# 原文\n\n<img src=x onerror=alert(1)>" });
+    expect((await res.json()) as InfoPage).toEqual({ n: 1, url: "https://c.example/final", title: "C", markdown: "# 原文\n\n<img src=x onerror=alert(1)>" });
     // 只有元数据、没有正文：还是 404
     h.files.set("/data/info/inf_3/pages/2.json", JSON.stringify({ url: "https://d.example/", title: "D" }));
     expect(await error(h, "/api/v1/info-tasks/inf_3/pages/2", 404)).toContain("没有第 2 页");

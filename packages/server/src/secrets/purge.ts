@@ -121,13 +121,23 @@ function rewriteTextColumn(db: Db, redactor: Redactor, needles: string, t: { tab
   return n;
 }
 
+/**
+ * 没有 payload_json 的表里，可能放着文字的 JSON 列。dot_messages 除了 pi 的消息，还有状态板快照 board_json
+ * （m2-spec 3.3，迁移 003 加的列）：快照里有每张任务单、每个 Agent、每个请求的标题和进度，泄露的值可能只在这里。
+ */
+const PLAIN_JSON_COLUMNS: Partial<Record<Collection, readonly string[]>> = {
+  dotMessages: ["t.message_json", "t.board_json"],
+};
+
 /** 读模型：取出实体、脱敏、按投影的写法整行写回（索引列一起更新）。 */
 function rewriteReadModels(db: Db, redactor: Redactor, needles: string): void {
   const projector = new Projector(db);
   for (const c of Object.keys(TABLES) as Collection[]) {
     const spec = TABLES[c];
-    const col = spec.payload ? "t.payload_json" : "t.message_json";
-    const rows = db.all(`SELECT ${spec.select} FROM ${spec.from} WHERE ${candidates(col)}`, needles);
+    const cols = spec.payload ? ["t.payload_json"] : (PLAIN_JSON_COLUMNS[c] ?? ["t.message_json"]);
+    // 可空的列（board_json）：instr(NULL, …) 是 NULL，不算命中
+    const where = cols.map((col) => candidates(col)).join(" OR ");
+    const rows = db.all(`SELECT ${spec.select} FROM ${spec.from} WHERE ${where}`, ...cols.map(() => needles));
     for (const r of rows) {
       const before = spec.fromRow(r);
       const after = redactor.value(before);

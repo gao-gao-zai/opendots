@@ -12,3 +12,7 @@ export { createFileLogger, type FileLogger, type FileLoggerOptions } from "./run
 export { InstanceLockedError, acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 export { StartupCheckError } from "./runtime/self-check.ts";
 export { ROLE_LINE_RE, roleLine } from "./dot/prompt.ts";
+// 信息搜集（m2-spec 第 4 节）：场景测试给 OpenDotsOptions.info 换假的搜索来源、主机名解析、工具提供者时要用的类型
+export type { SearchOutcome, SearchRequest, SearchSource } from "./info/search/index.ts";
+export type { LookupFn } from "./info/ssrf.ts";
+export type { InfoToolContext, InfoToolProvider, InfoToolSet } from "./info/index.ts";

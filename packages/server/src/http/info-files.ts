@@ -3,7 +3,7 @@
 // `log.jsonl`（每行一条工具调用记录）和 `pages/<n>.md`（抓到的第 n 个网页，n 从 1 开始；元数据在说明行或旁边的 `<n>.json` 里）。
 // 文件由 D 块的运行器写，这里只负责找到和读懂它们。路径只用读模型里的任务（编号、logFile）和校验过的页号拼，
 // 不直接用请求里的参数（m2-spec 8.1）。
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { InfoLogEntry, InfoPage, InfoTask } from "@opendots/contracts";
 
 export const INFO_LOG_FILE = "log.jsonl";
@@ -21,17 +21,26 @@ export interface InfoTaskFiles {
 }
 
 /**
- * 任务的文件在哪里：InfoTask.logFile 是绝对路径时以它为准（网页在它旁边的 pages/ 里）；
- * 否则用 `<infoDir>/<任务编号>/`。都没有时返回 null。
+ * 任务的文件在哪里（都在 infoDir 里面，越不出去）：
+ * - InfoTask.logFile 有值时以它为准，网页在它旁边的 pages/ 里。core 写的是相对数据目录的 `info/<编号>/log.jsonl`，
+ *   按 infoDir 的上一级（数据目录）解析；绝对路径照用。解析出来的目录必须在 infoDir 里面（不能是 infoDir 本身），
+ *   文件名必须是 log.jsonl，否则当成没有文件。
+ * - logFile 为空（任务还没开始）时用 `<infoDir>/<任务编号>/`，编号要能直接当目录名用。
+ * - 没有 infoDir 时读不到任何文件。
+ * 都不满足时返回 null。只做路径上的判断；`<数据目录>/info` 在 Agent 和本地读取的禁读名单里（runtime/env.ts），
+ * 里面只有运行器写的文件。
  */
 export function infoTaskFiles(task: Pick<InfoTask, "id" | "logFile">, infoDir: string | null | undefined): InfoTaskFiles | null {
+  if (!infoDir) return null;
+  const root = resolve(infoDir);
   let dir: string;
   let log: string;
-  if (task.logFile && isAbsolute(task.logFile)) {
-    log = task.logFile;
-    dir = dirname(task.logFile);
-  } else if (infoDir && SAFE_ID.test(task.id)) {
-    dir = join(infoDir, task.id);
+  if (task.logFile) {
+    log = isAbsolute(task.logFile) ? resolve(task.logFile) : resolve(dirname(root), task.logFile);
+    dir = dirname(log);
+    if (basename(log) !== INFO_LOG_FILE || !strictlyInside(root, dir)) return null;
+  } else if (SAFE_ID.test(task.id)) {
+    dir = join(root, task.id);
     log = join(dir, INFO_LOG_FILE);
   } else {
     return null;
@@ -41,6 +50,12 @@ export function infoTaskFiles(task: Pick<InfoTask, "id" | "logFile">, infoDir: s
     return join(dir, INFO_PAGES_DIR, `${n}${ext}`);
   };
   return { log, page: (n) => pageFile(n, ".md"), pageMeta: (n) => pageFile(n, ".json") };
+}
+
+/** child 在 root 下面（不等于 root，也不靠 .. 跑出去）。两个都是 resolve 过的绝对路径。 */
+function strictlyInside(root: string, child: string): boolean {
+  const rel = relative(root, child);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 // ---- log.jsonl ----
@@ -127,8 +142,9 @@ export function parseInfoPageFile(n: number, text: string): InfoPage {
 }
 
 /**
- * 网页的元数据也可以单放在 `pages/<n>.json`：一个 JSON 对象，取其中的 url、title（都是字符串才算），别的字段不管。
- * 这时 `<n>.md` 整个是正文。解析不了、不是对象、url 和 title 都不是字符串时返回 null，退回看说明行。
+ * 网页的元数据也可以单放在 `pages/<n>.json`（运行器就是这样写的，info/files.ts 的 PageMeta）：一个 JSON 对象，
+ * 取其中的 finalUrl（跳转之后真正抓到的地址，有就优先，和 info/files.ts 的 readInfoPage 一致）或 url、title（都是字符串才算），别的字段不管。
+ * 这时 `<n>.md` 整个是正文。解析不了、不是对象、网址和 title 都不是字符串时返回 null，退回看说明行。
  */
 export function parseInfoPageMeta(text: string): { url: string; title: string } | null {
   let v: unknown;
@@ -138,7 +154,7 @@ export function parseInfoPageMeta(text: string): { url: string; title: string } 
     return null;
   }
   if (!isRecord(v)) return null;
-  const url = str(v.url);
+  const url = str(v.finalUrl) || str(v.url);
   const title = str(v.title);
   if (url === null && title === null) return null;
   return { url: url ?? "", title: title ?? "" };

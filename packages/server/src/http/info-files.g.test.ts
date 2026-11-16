@@ -5,17 +5,48 @@ import { describe, expect, it } from "vitest";
 import { formatInfoPageFile, infoPageOf, infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile, parseInfoPageMeta } from "./info-files.ts";
 
 describe("G 块：infoTaskFiles", () => {
-  it("logFile 是绝对路径时以它为准，网页在旁边的 pages/ 里", () => {
-    const f = infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/other");
-    expect(f?.log).toBe("/d/info/inf_1/log.jsonl");
-    expect(f?.page(3)).toBe(join("/d/info/inf_1", "pages", "3.md"));
-    expect(f?.pageMeta(3)).toBe(join("/d/info/inf_1", "pages", "3.json"));
+  it("logFile 是相对数据目录的路径（core 写的 info/<编号>/log.jsonl）：按 infoDir 的上一级解析，网页在旁边的 pages/ 里", () => {
+    const f = infoTaskFiles({ id: "inf_1", logFile: "info/inf_1/log.jsonl" }, "/d/info");
+    expect(f?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
+    expect(f?.page(3)).toBe(join("/d/info", "inf_1", "pages", "3.md"));
+    expect(f?.pageMeta(3)).toBe(join("/d/info", "inf_1", "pages", "3.json"));
+    // logFile 有值时以它为准，不看编号
+    expect(infoTaskFiles({ id: "inf_9", logFile: "info/inf_1/log.jsonl" }, "/d/info")?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
+    // infoDir 末尾带斜杠、写成相对路径也一样
+    expect(infoTaskFiles({ id: "inf_1", logFile: "info/inf_1/log.jsonl" }, "/d/info/")?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
   });
 
-  it("logFile 为空或不是绝对路径时用 infoDir/<编号>/；编号不能当目录名、或没有 infoDir 时返回 null", () => {
+  it("绝对路径的 logFile 照用，但必须在 infoDir 里面", () => {
+    expect(infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/d/info")?.page(1)).toBe(join("/d/info", "inf_1", "pages", "1.md"));
+    expect(infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/other")).toBeNull();
+  });
+
+  it("logFile 越出 infoDir、指向 infoDir 本身、或文件名不是 log.jsonl：当成没有文件", () => {
+    for (const logFile of [
+      "../outside/inf_1/log.jsonl",
+      "info/../secrets/log.jsonl",
+      "info/../../etc/log.jsonl",
+      "info/log.jsonl",
+      "log.jsonl",
+      "outputs/ag_1/log.jsonl",
+      "info/inf_1/result.json",
+      "info/inf_1/pages/1.md",
+      "/etc/log.jsonl",
+      "/d/info/../master/log.jsonl",
+      "/d/infox/inf_1/log.jsonl",
+    ]) {
+      expect(infoTaskFiles({ id: "inf_1", logFile }, "/d/info"), logFile).toBeNull();
+    }
+    // 在 infoDir 下面、名字以 .. 开头的目录不算越出
+    expect(infoTaskFiles({ id: "inf_1", logFile: "info/..x/log.jsonl" }, "/d/info")?.log).toBe(join("/d/info", "..x", "log.jsonl"));
+  });
+
+  it("logFile 为空时用 infoDir/<编号>/；编号不能当目录名、或没有 infoDir 时返回 null", () => {
     expect(infoTaskFiles({ id: "inf_0190-ab_c", logFile: null }, "/d/info")?.log).toBe(join("/d/info", "inf_0190-ab_c", "log.jsonl"));
-    expect(infoTaskFiles({ id: "inf_2", logFile: "info/inf_2/log.jsonl" }, "/d/info")?.page(1)).toBe(join("/d/info", "inf_2", "pages", "1.md"));
     expect(infoTaskFiles({ id: "inf_2", logFile: null }, null)).toBeNull();
+    // 没有 infoDir 时什么都读不到，绝对路径的 logFile 也一样（无从核对它在不在 info/ 里）
+    expect(infoTaskFiles({ id: "inf_2", logFile: "/d/info/inf_2/log.jsonl" }, undefined)).toBeNull();
+    expect(infoTaskFiles({ id: "inf_2", logFile: "info/inf_2/log.jsonl" }, "")).toBeNull();
     for (const id of ["../x", "a/b", "a\\b", "..", "", "x".repeat(201)]) {
       expect(infoTaskFiles({ id, logFile: null }, "/d/info"), id).toBeNull();
     }
@@ -87,9 +118,13 @@ describe("G 块：网页文件", () => {
 });
 
 describe("G 块：网页的元数据文件 pages/<n>.json", () => {
-  it("取 url、title（都是字符串才算），别的字段不管；解析不了、不是对象、两个都没有时为 null", () => {
-    const meta = { n: 1, url: "https://a.example/", finalUrl: "https://a.example/x", title: "A", contentType: "text/html", chars: 9, truncated: false };
-    expect(parseInfoPageMeta(JSON.stringify(meta) + "\n")).toEqual({ url: "https://a.example/", title: "A" });
+  it("取 finalUrl（没有时 url）、title（都是字符串才算），别的字段不管；解析不了、不是对象、都没有时为 null", () => {
+    // 运行器写的格式（info/files.ts 的 PageMeta）：跳转之后的 finalUrl 优先，和 info/files.ts 的 readInfoPage 一致
+    const meta = { n: 1, url: "https://a.example/", finalUrl: "https://a.example/x", title: "A", contentType: "text/html", chars: 9, truncated: false, fetchedAt: "t" };
+    expect(parseInfoPageMeta(JSON.stringify(meta) + "\n")).toEqual({ url: "https://a.example/x", title: "A" });
+    expect(parseInfoPageMeta(JSON.stringify({ ...meta, finalUrl: "" }))).toEqual({ url: "https://a.example/", title: "A" });
+    expect(parseInfoPageMeta(JSON.stringify({ ...meta, finalUrl: 3 }))).toEqual({ url: "https://a.example/", title: "A" });
+    expect(parseInfoPageMeta(JSON.stringify({ finalUrl: "https://f.example/" }))).toEqual({ url: "https://f.example/", title: "" });
     expect(parseInfoPageMeta(JSON.stringify({ url: "u", title: 5 }))).toEqual({ url: "u", title: "" });
     for (const bad of ["", "not json", "[1]", "null", JSON.stringify({ url: 1, title: null }), JSON.stringify({ chars: 3 })]) {
       expect(parseInfoPageMeta(bad), bad).toBeNull();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 信息搜集结果的文字版和截断（m2-spec 4.5）：送进 Dot 的不超过 resultMaxChars，全文另存（files.ts）。
+// 信息搜集结果的文字版和截断（m2-spec 4.5）。投给 Dot 的按 resultMaxChars 截断由决策函数做；运行器只在结果特别大时
+// 按存储上限截（runner.ts 的 INFO_RESULT_STORE_MAX_CHARS），没截断的全文另存（files.ts）。
 import type { InfoResult } from "@opendots/contracts";
 
 function clip(s: string, max: number): string {

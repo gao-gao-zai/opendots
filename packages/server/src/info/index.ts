@@ -10,7 +10,10 @@ export type { InfoBudgetKind, InfoToolContext, InfoToolProvider, InfoToolSet } f
 export { runInfoTask, checkLocalScope, type InfoRunResult } from "./runner.ts";
 export { infoLogFile, infoRootDir, infoTaskDir, pageOf, readInfoLog, readInfoPage, readInfoResultText } from "./files.ts";
 export { renderInfoResultText, fitInfoResult } from "./result.ts";
-export { createInfoProbes, type InfoProbeDeps } from "./probes.ts";
+export { createInfoProbes, mcpToolsProbe, type InfoProbeDeps } from "./probes.ts";
+export { createLocalToolProvider, InfoScopeError, type LocalToolProviderOptions } from "./local/index.ts";
+export { createMcpToolProvider, listMcpServerTools, mcpToolHash, type McpListedTool, type McpToolProviderOptions, type McpToolsChange } from "./mcp/index.ts";
+export { cleanText, scanSecrets, SECRET_PLACEHOLDER } from "./scan.ts";
 export { checkInfoSettingsPatch, type SettingsCheckEnv } from "./settings-check.ts";
 export { LIMIT_TEXT, platformResult, textResult } from "./tool-results.ts";
 export { leakRedactor, purgeInfoFiles } from "./purge.ts";

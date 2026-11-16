@@ -9,6 +9,7 @@ import { checkFetchUrl } from "../ssrf.ts";
 import { FetchRefusedError, type FetchHop, type FetchResult } from "../net/fetcher.ts";
 import { HttpClientError } from "../net/http.ts";
 import type { WorkerOutcome } from "../worker-run.ts";
+import { cleanText } from "../scan.ts";
 import { LIMIT_TEXT, platformResult, textResult } from "../tool-results.ts";
 
 export const PAGE_CHARS = 20_000;
@@ -171,7 +172,9 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
           markdown = text;
         }
       } else markdown = text;
-      const entry: Cached = { n, url: key, finalUrl: res.url, title: ctx.redact(title), markdown: ctx.redact(markdown), truncated: res.truncated };
+      // 已知的密钥值换成占位符，再按格式扫一遍（私钥块、常见令牌，m2-spec 4.3 第 3 条）：网页上贴着的私钥、
+      // 令牌不进模型、不存盘（尽力而为）。网址不扫：改了就和日志、来源对不上，已知的密钥值照样脱敏。
+      const entry: Cached = { n, url: key, finalUrl: res.url, title: cleanText(ctx.redact, title), markdown: cleanText(ctx.redact, markdown), truncated: res.truncated };
       cache.set(key, entry);
       if (res.url !== key) cache.set(res.url, entry);
       // 存到磁盘的网址也脱敏（重定向的地址是对方给的，可能带着已知的密钥值）。

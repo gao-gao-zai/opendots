@@ -138,6 +138,19 @@ describe("checkInfoSettingsPatch：allowedDirs", () => {
     expect(checkInfoSettingsPatch({ info: { allowedDirs: ["/srv/link"] } }, e)).toMatch(/主目录/);
   });
 
+  it("受保护的目录本身是符号链接：按它指向的位置也挡住（包含它、在它里面）", () => {
+    const real: Record<string, string> = { "/home/u": "/mnt/disk/u", "/home/u/.local/share/opendots": "/mnt/fast/opendots" };
+    const e = { ...env, realpath: (p: string) => real[p] ?? null };
+    const bad = (d: string) => checkInfoSettingsPatch({ info: { allowedDirs: [d] } }, e);
+    expect(bad("/mnt/disk")).toMatch(/不能包含主目录/);
+    expect(bad("/mnt/disk/u")).toMatch(/不能是主目录/);
+    expect(bad("/mnt/fast")).toMatch(/不能包含数据目录/);
+    expect(bad("/mnt/fast/opendots/worktrees")).toMatch(/在数据目录里面/);
+    // 主目录里面的项目照样能填
+    expect(bad("/mnt/disk/u/projects")).toBeNull();
+    expect(bad("/mnt/other")).toBeNull();
+  });
+
   it("Windows：不区分大小写，拒绝 UNC、设备路径和盘符相对路径", () => {
     const w = { dataDir: "C:\\Users\\U\\AppData\\Local\\OpenDots", home: "C:\\Users\\U", masterKeyFile: "C:\\Users\\U\\AppData\\Roaming\\OpenDots\\master.key", platform: "win32" as const, realpath: () => null };
     const bad = (d: string) => checkInfoSettingsPatch({ info: { allowedDirs: [d] } }, w);

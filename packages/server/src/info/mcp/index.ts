@@ -83,7 +83,10 @@ export async function listMcpServerTools(server: Pick<McpServerConfig, "url">, t
   }
 }
 
-/** 一个任务开始时发现变了的工具（D 块据此给你发 info_mcp_changed 通知，请你重新确认）。 */
+/**
+ * 一个任务开始时发现变了的工具。同样的内容（去掉 infoTaskId）经 ctx.reportMcpChange 进 info.run 结果的 mcpChanged，
+ * 决策函数据此给你发 info_mcp_changed 通知，请你重新确认。
+ */
 export interface McpToolsChange {
   infoTaskId: string;
   serverId: string;
@@ -303,6 +306,8 @@ export function createMcpToolProvider(opts: McpToolProviderOptions): InfoToolPro
       if (changed.length > 0) {
         ctx.log({ kind: "mcp_tools_changed", detail: { server: server.id, tools: changed } });
         try {
+          // 交给运行器放进 info.run 的结果（决策函数据此发 info_mcp_changed 通知）；onToolsChanged 另给调用方记日志
+          ctx.reportMcpChange?.({ serverId: server.id, serverLabel: server.label, tools: changed });
           opts.onToolsChanged?.({ infoTaskId: ctx.task.id, serverId: server.id, serverLabel: server.label, tools: changed });
         } catch (e) {
           // 发通知失败不影响这次任务（变了的工具已经不提供）

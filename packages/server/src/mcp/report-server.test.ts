@@ -141,7 +141,8 @@ describe("McpReportServer", () => {
     expect(p.report.decisionsNeeded).toBe("要不要合并？");
     const text = await readFile(p.fullTextFile!, "utf8");
     expect(text).toContain(summary);
-    expect(text).toContain("## 需要 Dot 决定的事");
+    expect(text).toContain("## 需要别人决定的事");
+    expect(text).not.toContain("Dot");
     await client.close();
   });
 

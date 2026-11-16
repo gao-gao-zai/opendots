@@ -35,7 +35,8 @@ export function renderReportText(r: Report, meta: { agentId: string; generation:
     ``,
     r.openIssues,
     ``,
-    `## 需要 Dot 决定的事`,
+    // 中性写法（m2-spec 6.3）：读汇报的可能是 Dot，也可能是你
+    `## 需要别人决定的事`,
     ``,
     r.decisionsNeeded,
     ``,
