@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import type { CommandOutcome } from "@opendots/contracts";
 import { toolCommand } from "./tools.ts";
 import { FakeHost } from "./testing/fake-host.ts";
-import { addAgent, addDot, addTurn, addWorkOrder } from "./testing/e2-fixtures.ts";
+import { addAgent, addDot, addInfoTask, addTurn, addWorkOrder } from "./testing/e2-fixtures.ts";
 
 let host: FakeHost;
 let chief: string;
@@ -264,5 +264,79 @@ describe("总 Dot、名册通知、旧会话（跟上 A 块的规则）", () => 
     host.mutate((d) => d.update("dots", s2, { status: "paused", pauseReason: "user" }));
     expect(ok(tool(s1, "dot_send", { toDotId: s2, kind: "notice", title: "t", body: "b" }))).toMatchObject({ note: `「后端 Dot」（${s2}）现在暂停了，它恢复后才会看到` });
     expect(ok(tool(s2, "dot_send", { toDotId: s1, kind: "notice", title: "t", body: "b" }))).not.toHaveProperty("note");
+  });
+});
+
+describe("跟上 core 的规则：Dot 的名字、巡检间隔、总 Dot 取消的结果", () => {
+  const faux = { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null };
+  const openai = { ...faux, provider: "openai" };
+
+  test("名字：去掉首尾空白；空的、带换行或控制字符的、超过 100 字的拒绝（bad_request，文字照 core）", () => {
+    const out = ok(host.run("dot.create", { name: "  文档 Dot  ", charter: "", model: faux })) as { dotId: string };
+    expect(host.dot(out.dotId).name).toBe("文档 Dot");
+    rejected(host.run("dot.create", { name: "  ", charter: "", model: faux }), "bad_request", /^Dot 的名字不能为空$/);
+    for (const bad of ["前端\n总 Dot", "a\u0007b", "a\u0085b", "a\u2028b", "a\u007fb"]) {
+      rejected(host.run("dot.create", { name: bad, charter: "", model: faux }), "bad_request", /^Dot 的名字不能有换行或控制字符$/);
+    }
+    rejected(host.run("dot.create", { name: "长".repeat(101), charter: "", model: faux }), "bad_request", /^Dot 的名字不能超过 100 字（现在 101 字）$/);
+    ok(host.run("dot.create", { name: "长".repeat(100), charter: "", model: faux }));
+    // 修改：名字真的改了才核对；原样写回（哪怕是里程碑 1 留下的、不合现在规则的名字）照样放行。
+    rejected(host.run("dot.update", { dotId: s1, name: "x\ny" }), "bad_request", /换行或控制字符/);
+    host.mutate((d) => d.update("dots", s1, { name: "旧名字\n第二行" }));
+    ok(host.run("dot.update", { dotId: s1, name: "旧名字\n第二行", charter: "改职责" }));
+    ok(host.run("dot.update", { dotId: s1, name: " 新名字 " }));
+    expect(host.dot(s1).name).toBe("新名字");
+  });
+
+  test("dot_propose 的名字同样核对；和现有 Dot 重名 conflict", () => {
+    rejected(tool(chief, "dot_propose", { name: " ", charter: "c", reason: "r" }), "bad_request", /^请写建议的名字$/);
+    rejected(tool(chief, "dot_propose", { name: "a\nb", charter: "c", reason: "r" }), "bad_request", /换行或控制字符/);
+    rejected(tool(chief, "dot_propose", { name: "后端 Dot", charter: "c", reason: "r" }), "conflict", /已经有叫「后端 Dot」的 Dot 了/);
+    expect(ok(tool(chief, "dot_propose", { name: "测试 Dot", charter: "c", reason: "r" }))).toHaveProperty("requestId");
+  });
+
+  test("巡检间隔只核对专业 Dot：小于 5 分钟、超过缓存有效期减 5 分钟的拒绝；总 Dot 不核对", () => {
+    rejected(host.run("dot.create", { name: "p1", charter: "", model: faux, patrolIntervalMin: 4 }), "bad_request", /^巡检间隔不能小于 5 分钟$/);
+    rejected(host.run("dot.create", { name: "p2", charter: "", model: openai, patrolIntervalMin: 26 }), "bad_request", /巡检间隔 26 分钟太长/);
+    ok(host.run("dot.create", { name: "p3", charter: "", model: openai, patrolIntervalMin: 25 }));
+    // 修改时改了间隔或模型才核对；换成缓存短的模型、间隔没写时按 Dot 自己的（或设置里的默认）核对。
+    rejected(host.run("dot.update", { dotId: s1, patrolIntervalMin: 3 }), "bad_request", /不能小于 5 分钟/);
+    ok(host.run("dot.update", { dotId: s1, patrolIntervalMin: 40 }));
+    rejected(host.run("dot.update", { dotId: s1, model: openai }), "bad_request", /巡检间隔 40 分钟太长/);
+    ok(host.run("dot.update", { dotId: s1, charter: "只改职责" }));
+    // 总 Dot：模型的缓存再短也不核对巡检间隔。
+    ok(host.run("dot.update", { dotId: chief, model: openai, patrolIntervalMin: 3 }));
+    const other = new FakeHost();
+    ok(other.run("dot.create", { name: "c", charter: "", model: openai, patrolIntervalMin: 2, role: "chief" }));
+  });
+
+  test("总 Dot 取消：要写理由；挂在单上的信息搜集任务一起停，它自己登记的写进工具结果（文字照 core）", () => {
+    const id = (ok(tool(chief, "work_order_create", { toDotId: s1, title: "做登录页", description: "d", acceptanceCriteria: "能登录" })) as { workOrderId: string }).workOrderId;
+    rejected(tool(chief, "work_order_cancel", { workOrderId: id, reason: "  " }), "bad_request", /^取消任务单时请写明理由（reason）$/);
+    addInfoTask(host, { id: "it_wait", dotId: chief, workOrderId: id, status: "awaiting_approval" });
+    addInfoTask(host, { id: "it_queue", dotId: chief, workOrderId: id, status: "queued" });
+    addInfoTask(host, { id: "it_run", dotId: chief, workOrderId: id, status: "running" });
+    addInfoTask(host, { id: "it_s1", dotId: s1, workOrderId: id, status: "queued" });
+    addInfoTask(host, { id: "it_done", dotId: chief, workOrderId: id, status: "completed" });
+    expect(ok(tool(chief, "work_order_cancel", { workOrderId: id, reason: "不做了" }))).toEqual({
+      workOrderId: id,
+      status: "canceled",
+      infoTasks: [
+        { infoTaskId: "it_wait", status: "stopped", note: "还在等用户批准，已停止。" },
+        { infoTaskId: "it_queue", status: "stopped", note: "还没开始，已停止。" },
+        { infoTaskId: "it_run", status: "stopping", note: "正在停止，停下后不另行通知；已有的部分结果可以用 info_read 查看。" },
+      ],
+    });
+    expect(host.state.get("infoTasks", "it_s1")).toMatchObject({ status: "stopped", stopRequestedBy: "work_order" });
+    expect(host.state.get("infoTasks", "it_run")).toMatchObject({ status: "running", stopRequestedBy: "work_order" });
+    expect(host.state.get("infoTasks", "it_done")!.status).toBe("completed");
+    expect(host.state.get("workOrders", id)).toMatchObject({ status: "canceled", canceledBy: "dot", result: "已取消：不做了" });
+    // 没有它自己登记的任务：结果里不带 infoTasks。你取消的也不带。
+    const id2 = (ok(tool(chief, "work_order_create", { toDotId: s1, title: "t2", description: "d", acceptanceCriteria: "a" })) as { workOrderId: string }).workOrderId;
+    expect(ok(tool(chief, "work_order_cancel", { workOrderId: id2, reason: "r" }))).toEqual({ workOrderId: id2, status: "canceled" });
+    const id3 = (ok(tool(chief, "work_order_create", { toDotId: s1, title: "t3", description: "d", acceptanceCriteria: "a" })) as { workOrderId: string }).workOrderId;
+    addInfoTask(host, { id: "it_3", dotId: chief, workOrderId: id3, status: "queued" });
+    expect(ok(host.run("work_order.cancel", { workOrderId: id3, reason: "" }))).toEqual({ workOrderId: id3, status: "canceled" });
+    expect(host.state.get("infoTasks", "it_3")!.status).toBe("stopped");
   });
 });

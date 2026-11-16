@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E2 块的测试数据：在假宿主上直接摆出 Dot、项目、工作区、任务单、Agent、轮次、信息搜集任务（m2-spec 9.3）。
+// E2 块的测试数据：在假宿主上直接摆出 Dot、项目、工作区、任务单、Agent、轮次、信息搜集任务、Dot 之间的消息（m2-spec 9.3）。
 // 只给单元测试用，不经过别的块还没实现的命令。
 import { upcastEntity } from "@opendots/core";
-import type { Agent, AgentTurn, DotRole, InfoTask, Project, Workspace, WorkOrder } from "@opendots/contracts";
+import type { Agent, AgentTurn, DotMail, DotRole, InfoTask, Project, Workspace, WorkOrder } from "@opendots/contracts";
 import type { FakeHost } from "./fake-host.ts";
 
 export interface DotFixture {
@@ -235,6 +235,28 @@ export function addInfoTask(host: FakeHost, f: Partial<InfoTask> & { id: string;
       updatedAt: d.now,
       startedAt: d.now,
       completedAt: d.now,
+      ...f,
+    });
+  });
+  return out;
+}
+
+/** 一条 Dot 之间的消息（m2-spec 3.5）：假宿主的 dot.mail.send 不存消息，测试里直接摆。 */
+export function addDotMail(host: FakeHost, f: Partial<DotMail> & { id: string; fromDotId: string; toDotId: string }): DotMail {
+  let out!: DotMail;
+  host.mutate((d) => {
+    out = d.put("dotMails", {
+      kind: "help",
+      workOrderId: null,
+      replyToMailId: null,
+      depth: 0,
+      title: "求助",
+      body: "正文",
+      decisionsNeeded: [],
+      refs: { branches: [], commits: [], paths: [], agentIds: [] },
+      forwardedReports: [],
+      deliveryId: "dlv_x",
+      createdAt: d.now,
       ...f,
     });
   });

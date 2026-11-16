@@ -8,13 +8,18 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { DotMessage } from "@opendots/contracts";
+import { openDatabase, type Db } from "../db/database.ts";
 import { infoTaskDir } from "../info/files.ts";
+import { FileSecretVault } from "../secrets/vault.ts";
+import { appendEvent } from "../store/event-log.ts";
+import { Projector } from "../store/projector.ts";
 import { NO_CHANGE_TEXT } from "./tools.ts";
 import { addInfoTask, addWorkOrder, updateWorkOrder } from "./testing/e2-fixtures.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
 
 const envs: DotEnv[] = [];
 const dirs: string[] = [];
+const dbs: Db[] = [];
 
 async function setup(opts?: Parameters<typeof createDotEnv>[0]): Promise<DotEnv> {
   const env = await createDotEnv(opts);
@@ -29,6 +34,7 @@ afterEach(async () => {
     expect(env.effectErrors).toEqual([]);
     await env.manager.stop();
   }
+  for (const db of dbs.splice(0)) db.close();
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
@@ -72,6 +78,36 @@ describe("info_search（web）提交前清理（m2-spec 4.2）", () => {
       { mode: "web", q: "数据库密码 [已隐去：DB_PASS]、令牌 [已隐去：疑似密钥] 报错怎么办" },
       { mode: "local", q: `找 ${token} 用在哪` },
     ]);
+  });
+
+  test("接真的密钥库（和 app.ts 一样传 vault.redactText）：密钥值换成 ‹secret:名字›，私钥块整段换掉", async () => {
+    // 主密钥文件放系统临时目录，secrets 表在内存库里，写法和服务端一样（secret.updated 事件投影）。
+    const dir = await mkdtemp(join(tmpdir(), "opendots-dot-vault-"));
+    dirs.push(dir);
+    const db = openDatabase(":memory:");
+    dbs.push(db);
+    const vault = new FileSecretVault({ keyFile: join(dir, "master.key"), db });
+    const projector = new Projector(db);
+    db.tx(() => {
+      const body = { type: "secret.updated" as const, payload: { name: "DB_PASS", deleted: false, ...vault.encrypt("pw-Zq81-very-secret") } };
+      projector.apply(appendEvent(db, { eventId: "evt_1", body, commandId: null, occurredAt: "2026-11-16T00:00:00.000Z" }));
+    });
+    const pem = ["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW", "-----END OPENSSH PRIVATE KEY-----"].join("\n");
+    const env = await setup({ deps: { redactText: (t) => vault.redactText(t) } });
+    env.faux.setResponses([
+      toolUse(fauxToolCall("info_search", { mode: "web", question: `用 pw-Zq81-very-secret 连库失败，私钥是\n${pem}\n怎么办` })),
+      fauxAssistantMessage("派出去了"),
+    ]);
+    env.send("查一下");
+    await env.idle();
+    const [q] = env.host.commandsOf("info.start").map((p) => p.cmd.body.payload.question);
+    expect(q).toContain("用 ‹secret:DB_PASS› 连库失败");
+    expect(q).toContain("[已隐去：疑似密钥]");
+    expect(q).not.toContain("pw-Zq81-very-secret");
+    expect(q).not.toContain("PRIVATE KEY");
+    expect(q).not.toContain("b3BlbnNzaC1rZXktdjEA");
+    expect(q).toContain("怎么办");
+    vault.close();
   });
 });
 

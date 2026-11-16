@@ -24,4 +24,12 @@ describe("roleLine / ROLE_LINE_RE（m2-spec 3.4）", () => {
     }
     expect(roleLine({ id: "dot_a1", name: "前端\n\n小组", role: "specialist" })).toBe("你是 OpenDots 里的专业 Dot「前端 小组」（dot_a1）。");
   });
+
+  it("别的控制字符（范围照 core 的 checkDotName：C0、DEL、C1）也压成空格，连着的压成一个；别的字符原样", () => {
+    for (const sep of ["\t", "\v", "\f", "\u0000", "\u001c", "\u007f", "\u0085", "\u009f", "\r\n\u2028\v"]) {
+      const line = roleLine({ id: "dot_a1", name: `前端${sep}小组`, role: "specialist" });
+      expect(line).toBe("你是 OpenDots 里的专业 Dot「前端 小组」（dot_a1）。");
+    }
+    expect(roleLine({ id: "dot_c1", name: "总管 😀\u00a0ü", role: "chief" })).toBe("你是 OpenDots 的总 Dot「总管 😀\u00a0ü」（dot_c1）。");
+  });
 });

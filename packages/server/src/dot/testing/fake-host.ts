@@ -6,15 +6,19 @@
 // 命令编号认准调用方、按身份分的命令、Agent / 请求 / 任务单的归属；另加总 Dot 下单、取消和专业 Dot 更新任务单的最少语义。
 // 跟上 A 块的规则（m2-spec 2.4、3.2、3.6）：总 Dot 每个用户最多一个、不绑项目、权限上限只读；任务单的状态机和字段校验；
 // 新建、修改 Dot 时给其他 Dot 投 held 的名册通知；收件方还在旧会话时拒绝下单和发消息。任务单和消息仍不发投递。
+// 再跟上 core 的几条：Dot 名字的核对（新建、改名、dot.propose）、专业 Dot 的巡检间隔、总 Dot 取消时停下挂在单上的
+// 信息搜集任务并把它自己登记的写进结果（infoTasks）。拒绝的错误码和文字照 core。
 import {
   Command as CommandSchema,
   ID_PREFIX,
+  PATROL_MIN_INTERVAL_MIN,
   TOOLSET_VERSION,
   WORK_ORDER_TERMINAL,
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
   eventStream,
   ids,
+  patrolIntervalProblem,
   type Command,
   type CommandOutcome,
   type CommandType,
@@ -26,6 +30,8 @@ import {
   type DotRole,
   type EffectBody,
   type IdKind,
+  type InfoTask,
+  type ModelRef,
   type Settings,
   type StoredEvent,
   type WorkOrder,
@@ -600,6 +606,74 @@ function rejectOldSession(d: Draft, to: Dot): void {
   if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${to.name}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
 }
 
+/** Dot 名字的字数上限（照 core 的 DOT_NAME_MAX_CHARS，core 的 index.ts 没导出）。 */
+const DOT_NAME_MAX_CHARS = 100;
+
+/**
+ * Dot 的名字（照 core 的 checkDotName）：去掉首尾空白后不能为空，不能有 C0、DEL、C1 控制字符和行分隔符、段分隔符，
+ * 不超过 100 字。返回去掉首尾空白的名字。
+ */
+function checkDotName(raw: string): string {
+  const name = raw.trim();
+  if (!name) reject("bad_request", "Dot 的名字不能为空");
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) reject("bad_request", "Dot 的名字不能有换行或控制字符");
+  }
+  if (name.length > DOT_NAME_MAX_CHARS) reject("bad_request", `Dot 的名字不能超过 ${DOT_NAME_MAX_CHARS} 字（现在 ${name.length} 字）`);
+  return name;
+}
+
+/** 巡检间隔（照 core 的 checkPatrolInterval，m2-spec 5.2）：不小于 5 分钟，比模型的缓存有效期至少短 5 分钟。只核对专业 Dot。 */
+function checkPatrolInterval(d: Draft, intervalMin: number | null, model: ModelRef): void {
+  if (intervalMin !== null && intervalMin < PATROL_MIN_INTERVAL_MIN) reject("bad_request", `巡检间隔不能小于 ${PATROL_MIN_INTERVAL_MIN} 分钟`);
+  const problem = patrolIntervalProblem(intervalMin ?? d.settings().patrol.intervalMin, model);
+  if (problem) reject("bad_request", problem);
+}
+
+/** 任务单结束时停下挂在它上面的信息搜集任务（照 core 的 stopInfoTasksOf；假宿主不跟踪 info.run，running 的一律算 stopping）。 */
+const INFO_ACTIVE: readonly InfoTask["status"][] = ["awaiting_approval", "queued", "running"];
+interface InfoStopOutcome {
+  infoTaskId: string;
+  dotId: string;
+  before: "awaiting_approval" | "queued" | "running";
+  outcome: "stopped" | "stopping";
+}
+function stopInfoTasksOf(d: Draft, workOrderId: string): InfoStopOutcome[] {
+  const out: InfoStopOutcome[] = [];
+  for (const t of d.find("infoTasks", { workOrderId, status: [...INFO_ACTIVE] }, { orderBy: "createdAt" })) {
+    const before = t.status as InfoStopOutcome["before"];
+    if (before === "running") {
+      d.update("infoTasks", t.id, { stopRequestedBy: "work_order" });
+      out.push({ infoTaskId: t.id, dotId: t.dotId, before, outcome: "stopping" });
+    } else {
+      d.update("infoTasks", t.id, {
+        status: "stopped",
+        stopRequestedBy: "work_order",
+        failure: { kind: "stopped", message: "它挂的任务单已经结束" },
+        completedAt: d.now,
+      });
+      out.push({ infoTaskId: t.id, dotId: t.dotId, before, outcome: "stopped" });
+    }
+  }
+  return out;
+}
+
+/** 总 Dot 取消时写进工具结果的信息搜集任务去向（照 core 的 infoOutcomesResult）。 */
+function infoOutcomesResult(infos: readonly InfoStopOutcome[]): { infoTasks?: { infoTaskId: string; status: "stopped" | "stopping"; note: string }[] } {
+  if (infos.length === 0) return {};
+  return {
+    infoTasks: infos.map((o) => ({
+      infoTaskId: o.infoTaskId,
+      status: o.outcome,
+      note:
+        o.outcome === "stopping"
+          ? "正在停止，停下后不另行通知；已有的部分结果可以用 info_read 查看。"
+          : `${o.before === "awaiting_approval" ? "还在等用户批准" : "还没开始"}，已停止。`,
+    })),
+  };
+}
+
 const RESULT_STATUSES: readonly WorkOrder["status"][] = ["completed", "partially_completed", "failed"];
 const OFFLINE: Partial<Record<Dot["status"], string>> = { paused: "暂停了", error: "出错了", context_full: "上下文满了" };
 
@@ -616,10 +690,13 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       if (d.find("dots", {}).some((x) => roleOf(x) === "chief")) reject("conflict", "已经有总 Dot 了：每个用户最多一个");
       if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
     }
+    const name = checkDotName(p.name);
+    // 只有专业 Dot 巡检（m2-spec 5.2）：总 Dot 不核对巡检间隔。
+    if (!chief) checkPatrolInterval(d, p.patrolIntervalMin, p.model);
     const id = d.newId("dot");
     const dot = d.put("dots", {
       id,
-      name: p.name,
+      name,
       charter: p.charter,
       model: p.model,
       projectIds: p.projectIds,
@@ -638,7 +715,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       patrol: { seq: 0, lastAt: null },
     });
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
-    rosterNotice(d, dot, `名册有变化：用户新建了${ROLE_LABEL[p.role]}「${p.name}」（${id}）。职责第一行：${charterHead(p.charter)}。`);
+    rosterNotice(d, dot, `名册有变化：用户新建了${ROLE_LABEL[p.role]}「${name}」（${id}）。职责第一行：${charterHead(p.charter)}。`);
     d.result = { dotId: id };
   },
   "dot.update"(d, cmd) {
@@ -650,8 +727,14 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       if (p.projectIds !== undefined && p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
       if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
     }
+    // 名字没改（原样写回）不核对，照 core：里程碑 1 留下的名字可能不合现在的规则。
+    const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
+    // 只有专业 Dot 巡检（m2-spec 5.2）：改了间隔或模型才核对。
+    if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
+      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
+    }
     const patch: Partial<Dot> = {};
-    if (p.name !== undefined) patch.name = p.name;
+    if (name !== undefined) patch.name = name;
     if (p.model !== undefined) patch.model = p.model;
     if (p.charter !== undefined) patch.charter = p.charter;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
@@ -1071,15 +1154,27 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "work_order.cancel"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "work_order.cancel" }>).payload;
     const wo = must(d, "workOrders", p.workOrderId, "任务单");
+    // 下单的总 Dot 取消（by=dot，归属在 checkOwnership 里查过）；别的都算你取消的。
+    const chief = p.by === "dot";
+    if (chief && cmd.actor !== "dot") {
+      // 不是 Dot 发的、但写了 by=dot（照 core 的 chiefOf）：载荷里的 dotId 必须是下单的总 Dot。身份在 checkIdentity 里查过。
+      if (!p.dotId) reject("bad_request", "总 Dot 的操作要带 dotId");
+      if (wo.issuerDotId !== must(d, "dots", p.dotId, "Dot").id) reject("forbidden", "这张任务单不是你下发的");
+    }
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    if (chief && !p.reason.trim()) reject("bad_request", "取消任务单时请写明理由（reason）");
     d.update("workOrders", wo.id, {
       status: "canceled",
-      canceledBy: p.by,
+      canceledBy: chief ? "dot" : "user",
+      blockedReason: null,
       closedAt: d.now,
       updatedAt: d.now,
       result: p.reason ? `已取消：${p.reason}` : "已取消",
     });
-    d.result = { workOrderId: wo.id, status: "canceled" };
+    // 挂在单上的信息搜集任务一起停（照 core 的 afterClosed）；总 Dot 自己登记的，去向写进它的工具结果。
+    const infos = stopInfoTasksOf(d, wo.id);
+    const issuerInfos = wo.issuerDotId ? infos.filter((o) => o.dotId === wo.issuerDotId && o.dotId !== wo.dotId) : [];
+    d.result = { workOrderId: wo.id, status: "canceled", ...(chief ? infoOutcomesResult(issuerInfos) : {}) };
   },
   // Dot 之间的消息（m2-spec 3.2）：只做收件方的核对，不存消息、不发投递。收件方暂停、出错、上下文满时结果带 note（照 core 的 recipientNote）。
   "dot.mail.send"(d, cmd) {
@@ -1092,5 +1187,13 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     if (p.forwardReports.length > 0 && roleOf(from) !== "specialist") reject("forbidden", "只有专业 Dot 能转交 Agent 的原始报告");
     const st = OFFLINE[to.status];
     d.result = { mailId: d.newId("dotMail"), ...(st ? { note: `「${to.name}」（${to.id}）现在${st}，它恢复后才会看到` } : {}) };
+  },
+  // 总 Dot 建议新建 Dot（照 core 的 dot.propose，只做名字的核对和重名检查，不建请求）。身份在 checkIdentity 里查过。
+  "dot.propose"(d, cmd) {
+    const p = (cmd.body as Extract<Command["body"], { type: "dot.propose" }>).payload;
+    if (!p.name.trim()) reject("bad_request", "请写建议的名字");
+    const name = checkDotName(p.name);
+    if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${name}」的 Dot 了`);
+    d.result = { requestId: d.newId("request") };
   },
 };
