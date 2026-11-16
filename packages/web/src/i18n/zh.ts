@@ -35,6 +35,11 @@ import type {
   Agent,
   AgentTurn,
   SearchSourceConfig,
+  CompactionStatus,
+  CompactionTrigger,
+  MemoryOrigin,
+  MemoryType,
+  MemoryWriteOp,
 } from "@opendots/contracts";
 
 export const dotStatus: Record<DotStatus, string> = {
@@ -365,6 +370,14 @@ export const envelopeKind: Record<string, string> = {
   workspace_diffstat: "工作区的改动统计",
   workspace_doc_toc: "文档目录",
   workspace_doc_section: "文档章节",
+  // 里程碑 3（m3-spec 6.1、7.4～7.6）
+  memory_index: "记忆索引",
+  memory: "一条记忆",
+  compaction: "压缩后的新会话",
+  compaction_flush: "压缩前存记忆",
+  compaction_request: "请 Dot 写摘要",
+  compaction_summary: "压缩摘要",
+  earlier_user_message: "你之前说过的话",
 };
 
 /** 投递 attrs 里的 rule（看门狗提醒，m2-spec 5.4、5.6）：core 实际写进 attrs 的几种。 */
@@ -442,6 +455,55 @@ export const windowsSandboxMode: Record<WindowsSandboxMode, string> = {
 };
 
 /** 按种类取标签，取不到时原样显示。 */
+// ---- 里程碑 3：记忆和压缩（m3-spec 2.1、9.2） ----
+
+export const memoryType: Record<MemoryType, string> = {
+  preference: "偏好",
+  fact: "事实",
+  procedure: "做法",
+  lesson: "教训",
+  reference: "参考",
+};
+
+export const memoryTypeHint: Record<MemoryType, string> = {
+  preference: "用户的偏好和要求",
+  fact: "项目、环境里的事实",
+  procedure: "怎么做一件事",
+  lesson: "踩过的坑、得到的教训",
+  reference: "去哪里找、找谁",
+};
+
+export const memoryOrigin: Record<MemoryOrigin, string> = {
+  user: "用户告诉的",
+  self: "自己总结的",
+  agent: "Agent 汇报的",
+  dot: "其他 Dot 说的",
+  external: "外部内容",
+};
+
+export const memoryWriteOp: Record<MemoryWriteOp, string> = {
+  create: "新建",
+  update: "修改",
+  delete: "删除",
+  restore: "恢复",
+  profile: "改档案",
+};
+
+export const compactionTrigger: Record<CompactionTrigger, string> = {
+  threshold: "自动",
+  emergency: "紧急",
+  manual: "手动",
+};
+
+/** 正在压缩的阶段（徽标"正在压缩：…"）。 */
+export const compactionPhase: Record<CompactionStatus, string> = {
+  saving_memory: "存记忆",
+  summarizing: "生成摘要",
+  swapping: "换会话",
+  completed: "完成",
+  failed: "失败",
+};
+
 export function label(map: Readonly<Record<string, string>>, key: string | null | undefined): string {
   if (!key) return "—";
   return map[key] ?? key;
@@ -456,6 +518,7 @@ export const t = {
     agents: "Agent",
     info: "信息搜集",
     inbox: "收件箱",
+    memory: "记忆",
     settings: "设置",
   },
   stream: {

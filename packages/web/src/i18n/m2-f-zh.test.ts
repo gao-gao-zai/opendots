@@ -95,8 +95,10 @@ describe("中文标签", () => {
       "report",
       ...["tree", "files", "branches", "log", "diffstat", "doc_toc", "doc_section"].map((op) => `workspace_${op}`),
     ];
-    expect(Object.keys(zh.envelopeKind).sort()).toEqual([...DeliveryKind.options, "status_update", "status_board", ...readTools].sort());
-    for (const k of readTools) expect(zh.envelopeKind[k]?.trim(), k).toBeTruthy();
+    // 里程碑 3（m3-spec 8.4，core 的 ITEM_KINDS）：记忆索引、记忆全文，压缩的几种
+    const m3 = ["memory_index", "memory", "compaction", "compaction_flush", "compaction_request", "compaction_summary", "earlier_user_message"];
+    expect(Object.keys(zh.envelopeKind).sort()).toEqual([...DeliveryKind.options, "status_update", "status_board", ...readTools, ...m3].sort());
+    for (const k of [...readTools, ...m3]) expect(zh.envelopeKind[k]?.trim(), k).toBeTruthy();
   });
 
   it("label 找不到时原样显示", () => {

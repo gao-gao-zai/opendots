@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2）。
+// 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2）。
 import type { ReactNode } from "react";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
@@ -7,6 +7,7 @@ import { CodexStatus } from "./CodexStatus.tsx";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
+import { MemorySettings } from "./MemorySettings.tsx";
 import { PatrolSettings } from "./PatrolSettings.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
@@ -20,6 +21,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "dots", label: "Dot" },
   { id: "patrol", label: "巡检" },
   { id: "info", label: "信息搜集" },
+  { id: "memory", label: "记忆和压缩" },
   { id: "codex", label: "系统和 Codex" },
   { id: "purge", label: "清除泄露" },
 ];
@@ -40,6 +42,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <PatrolSettings />;
     case "info":
       return <InfoSettings />;
+    case "memory":
+      return <MemorySettings />;
     case "codex":
       return <CodexStatus />;
     case "purge":

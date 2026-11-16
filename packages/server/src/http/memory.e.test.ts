@@ -321,7 +321,7 @@ describe("记忆和档案的写接口（m3-spec 3.6、3.7、5.3、7.12）", () =
     });
     expect(res.status).toBe(200);
     expect((await json<{ result: unknown }>(res)).result).toEqual({ memoryId: "mem_n", secretsHidden: 3 });
-    const p = (h.sink.last?.body as { payload: Record<string, string> }).payload;
+    const p = (h.sink.last!.body as { payload: Record<string, string> }).payload;
     expect(p.title).toBe("令牌 ‹secret:gh›");
     expect(p.body).toBe("钥匙：\n[已隐去：疑似密钥]\n完");
     expect(p.reason).not.toContain("super-secret-value");

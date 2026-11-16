@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 总 Dot 的右栏（m2-spec 8.2）：它下发的任务单（按状态）、各专业 Dot 的状态、信息搜集任务。
 // 总 Dot 不派 Agent、不合并（D-104），所以没有 Agent 和合并记录两栏。
+// 里程碑 3（m3-spec 9.2）：每个专业 Dot 加"记忆 N 条"，链接到记忆页。
 import type { WorkOrder } from "@opendots/contracts";
-import { useDots, useInfoTasks, useWorkOrders } from "../../api/queries.ts";
+import { useDots, useInfoTasks, useMemories, useWorkOrders } from "../../api/queries.ts";
 import { DotName } from "../../components/links.tsx";
 import { Empty, ErrorBox, StatusBadge, Time } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
@@ -28,6 +29,17 @@ function IssuedRow({ wo }: { wo: WorkOrder }) {
         </div>
       </a>
     </li>
+  );
+}
+
+/** 一个专业 Dot 的记忆条数（live 的），链到记忆页。 */
+function MemoryCount({ dotId }: { dotId: string }) {
+  const memories = useMemories(dotId);
+  const n = memories.data?.items.length;
+  return (
+    <a href={links.memoryOf(dotId)} className="small" style={{ padding: "0 8px 6px", display: "block" }}>
+      记忆 {n ?? "…"} 条
+    </a>
   );
 }
 
@@ -88,6 +100,7 @@ export function ChiefSidePanel({ dotId }: { dotId: string }) {
                   {(openBy.get(d.id) ?? 0) > 0 && <span>在办 {openBy.get(d.id)} 张</span>}
                 </div>
               </a>
+              <MemoryCount dotId={d.id} />
             </li>
           ))}
         </ul>

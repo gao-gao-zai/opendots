@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 设置 → 常规：并发、失控保护、用量提醒、看门狗、工作区、Codex、默认编排指引（GET/PATCH /settings）。
+// 设置 → 常规：并发、失控保护、看门狗、工作区、Codex、默认编排指引（GET/PATCH /settings）。用量（压缩触发点）在"记忆和压缩"里。
 // 里程碑 2 加总 Dot 的默认编排指引（m2-spec 3.4）。只保存这一页管的顶层段（GENERAL_KEYS）。
 import { TextArea } from "../../components/fields.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";

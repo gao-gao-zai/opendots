@@ -5,6 +5,7 @@ import {
   INFO_LIMIT_GROUPS,
   PATROL_GROUPS,
   SETTING_GROUPS,
+  MEMORY_GROUPS,
   fieldProblem,
   getPath,
   setPath,
@@ -17,6 +18,19 @@ describe("settingsForm", () => {
   it("字段路径都对得上默认设置", () => {
     for (const g of SETTING_GROUPS) for (const f of g.fields) expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
     expect(settingsProblems(DEFAULT_SETTINGS)).toEqual([]);
+  });
+
+  it("记忆和压缩（m3-spec 8.6）：字段路径都对得上默认设置；usage 挪到这一页，标签改成压缩触发点和硬上限", () => {
+    for (const g of MEMORY_GROUPS) for (const f of g.fields) expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
+    expect(settingsProblems(DEFAULT_SETTINGS, MEMORY_GROUPS)).toEqual([]);
+    const labels = MEMORY_GROUPS.flatMap((g) => g.fields).filter((f) => f.path.startsWith("usage.")).map((f) => f.label);
+    expect(labels.join("、")).toContain("压缩触发点");
+    expect(labels.join("、")).toContain("硬上限");
+    expect(SETTING_GROUPS.flatMap((g) => g.fields).some((f) => f.path.startsWith("usage."))).toBe(false);
+    // 上限按设置结构：每条记忆、档案最多 20000 字
+    const entry = MEMORY_GROUPS.flatMap((g) => g.fields).find((f) => f.path === "memory.entryMaxChars")!;
+    expect(fieldProblem(entry, 20_001)).toBe(`${entry.label}：不能大于 20000`);
+    expect(Settings.safeParse(setPath(DEFAULT_SETTINGS, "memory.entryMaxChars", 20_000)).success).toBe(true);
   });
 
   it("setPath 不改原对象", () => {
@@ -47,7 +61,7 @@ describe("settingsForm", () => {
 
   // 审查 journey-1：表单放行的值服务端也要收，不然只回"设置不合法"，表单里看不出问题。
   const numericFields = (): SettingField[] =>
-    [...SETTING_GROUPS, ...PATROL_GROUPS, ...INFO_LIMIT_GROUPS].flatMap((g) => g.fields).filter((f) => f.min !== undefined);
+    [...SETTING_GROUPS, ...PATROL_GROUPS, ...INFO_LIMIT_GROUPS, ...MEMORY_GROUPS].flatMap((g) => g.fields).filter((f) => f.min !== undefined);
 
   it("每个数字字段：表单允许的最小值，设置结构也收", () => {
     for (const f of numericFields()) {

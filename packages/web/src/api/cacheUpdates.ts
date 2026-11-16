@@ -128,6 +128,37 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [{ op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false }];
     case "system.updated":
       return [{ op: "patch", key: qk.system(), patch: { codex: body.payload.codex } }];
+    // 里程碑 3（m3-spec 8.3）。记忆列表有搜索和排序，本地算不准，整个 Dot 的记忆列表重新拉。
+    case "memory.updated": {
+      const m = body.payload;
+      return [
+        { op: "invalidate", key: qk.memoriesOf(m.dotId) },
+        { op: "patch", key: qk.memory(m.id), patch: { memory: m } },
+        { op: "invalidate", key: qk.memoryIndex(m.dotId) },
+      ];
+    }
+    case "memory_usage.updated": {
+      const u = body.payload;
+      return [
+        { op: "invalidate", key: qk.memoriesOf(u.dotId) },
+        { op: "patch", key: qk.memory(u.id), patch: { usage: u } },
+      ];
+    }
+    case "memory_write.recorded":
+      // 历史按仓库或者按一条记忆分页，新的在前：重新拉
+      return [{ op: "invalidate", key: ["memoryWrites"] }];
+    case "memory_repo.updated":
+      return [{ op: "list", name: "memoryRepos", idField: "id", entity: body.payload }];
+    case "user_profile.updated":
+      return [{ op: "entity", key: qk.userProfile(), entity: body.payload, ifPresent: true }];
+    case "dot_compaction.updated": {
+      // 列表不带摘要全文：合并写入后多出 summary 不影响显示
+      const cp = body.payload;
+      return [
+        { op: "list", name: "dotCompactions", idField: "id", entity: cp },
+        { op: "entity", key: qk.dotCompaction(cp.id), entity: cp, ifPresent: true },
+      ];
+    }
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];

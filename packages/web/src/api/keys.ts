@@ -20,7 +20,9 @@ export type ListName =
   | "notifications"
   | "merges"
   | "dotMails"
-  | "infoTasks";
+  | "infoTasks"
+  | "memoryRepos"
+  | "dotCompactions";
 
 const list = (name: ListName, filter: ListFilter = {}) => [name, filter] as const;
 
@@ -77,7 +79,25 @@ export const qk = {
   infoPage: (id: string, n: number) => ["infoPage", id, n] as const,
   /** 实际存下的网页（不含正文）：没有事件，任务更新时重新拉。 */
   infoPages: (id: string) => ["infoPages", id] as const,
+  // ---- 里程碑 3（m3-spec 9.2） ----
+  /** 一个 Dot 的记忆列表；filter 是查询参数（q、type、status、sort）。记忆的事件来了按 ["memories", dotId] 整个重新拉。 */
+  memories: (dotId: string, filter: MemoryListFilter = {}) => ["memories", dotId, filter] as const,
+  memoriesOf: (dotId: string) => ["memories", dotId] as const,
+  /** MemoryDetail：全文和使用次数。 */
+  memory: (id: string) => ["memory", id] as const,
+  memoryIndex: (dotId: string) => ["memoryIndex", dotId] as const,
+  /** 分页（useInfiniteQuery）：按仓库（scope）或者按一条记忆（memoryId）。 */
+  memoryWrites: (filter: { scope?: string; memoryId?: string }) => ["memoryWrites", filter] as const,
+  /** MemoryWriteDetail：一次写入和上一次，不会变。 */
+  memoryWrite: (id: string) => ["memoryWrite", id] as const,
+  memoryRepos: () => list("memoryRepos"),
+  userProfile: () => ["userProfile"] as const,
+  dotCompactions: (dotId: string) => list("dotCompactions", { dotId }),
+  /** DotCompaction（带摘要全文）。 */
+  dotCompaction: (id: string) => ["dotCompaction", id] as const,
 };
+
+export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };
 
 /** 列表接口的返回（routes.ts：{ items, nextCursor }）。 */
 export interface ListPage<T> {

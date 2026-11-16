@@ -14,6 +14,7 @@ import { DotSidePanel } from "./DotSidePanel.tsx";
 function composerBlock(dot: Dot, viewingId: string | null): string | null {
   if (viewingId && viewingId !== dot.currentSessionId) return "旧会话只读，回到当前会话才能发消息";
   if (dot.rotating) return "正在换会话，稍等";
+  // 正在压缩时照样能发（投递先排着，换完会话送进新会话，m3-spec 7.7），不挡输入框
   return null;
 }
 
@@ -38,7 +39,7 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
         <DotHeader dot={d} sessions={all} viewingId={viewingId} />
         <DotBanners dot={d} current={all.find((s) => s.id === d.currentSessionId) ?? null} />
         {viewingId ? (
-          <DotConversation dotId={dotId} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} />
+          <DotConversation dotId={dotId} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} session={viewing} />
         ) : (
           <div className="stream"><div className="empty">还没有会话。发出第一条消息后，Dot 会开始工作。</div></div>
         )}
