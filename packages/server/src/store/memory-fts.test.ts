@@ -153,6 +153,33 @@ describe("searchMemories（4.2）", () => {
     expect(e.store.searchMemories(dot, "提交*", { limit: 10 }).hits).toEqual([]);
   });
 
+  it("查询里有 NUL 和别的控制字符：不出错，走逐条扫描（FTS5 把 NUL 当字符串结尾）", () => {
+    const { e, dot, h } = seed();
+    const ctl = h.create(dot, { title: "控制字符", body: "abc 和 c\u0001d 在这里" });
+    for (const q of ["a\u0000bc", "\u0000\u0000\u0000", "c\u0000d", "abc \u0000", "\u0000", "c\u0001d", "提交信息\u0000"]) {
+      const r = e.store.searchMemories(dot, q, { limit: 10 });
+      expect(r.method).toBe("scan");
+      expect(Array.isArray(r.hits)).toBe(true);
+    }
+    // 按原样比较：带 NUL 的词谁都不含；控制字符本身在正文里的照样找得到
+    expect(e.store.searchMemories(dot, "a\u0000bc", { limit: 10 }).hits).toEqual([]);
+    expect(e.store.searchMemories(dot, "c\u0001d", { limit: 10 }).hits.map((x) => x.memory.id)).toEqual([ctl]);
+    expect(e.store.searchMemories(dot, "abc", { limit: 10 })).toMatchObject({ method: "fts" });
+  });
+
+  it("FTS5 查询本身出错时退回逐条扫描，不把 SQLite 的错误抛出去", () => {
+    const { e, dot } = seed();
+    // 模拟没想到的语法错误：只让 MATCH 那一句报错
+    const all = e.db.all.bind(e.db);
+    e.db.all = ((sql: string, ...args: never[]) => {
+      if (sql.includes("MATCH")) throw new Error("fts5: syntax error near \"x\"");
+      return all(sql, ...args);
+    }) as typeof e.db.all;
+    const r = e.store.searchMemories(dot, "提交信息", { limit: 10 });
+    expect(r.method).toBe("scan");
+    expect(r.hits.length).toBeGreaterThan(0);
+  });
+
   it("能比较的查询上，FTS5 和逐条扫描找到的一样", () => {
     const e = env();
     const h = new History(e);

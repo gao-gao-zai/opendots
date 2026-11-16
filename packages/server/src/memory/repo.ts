@@ -10,7 +10,7 @@ import { add, commit, init, readCommit, remove, resolveRef } from "isomorphic-gi
 import { PROFILE_SCOPE, type MemoryWrite } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import { RepoFold, commitMessage, entryText, gitTimestamp, indexText, parseTrailers, profileText } from "./format.ts";
-import { DOT_ID_RE, INDEX_FILE, PROFILE_FILE, entryFile, repoDir } from "./paths.ts";
+import { DOT_ID_RE, INDEX_FILE, PROFILE_FILE, entryFile, isMemoryScope, repoDir } from "./paths.ts";
 
 /** 动作结果（contracts 的 EffectResults["memory.commit"]）。 */
 export interface RepoCommitResult {
@@ -26,6 +26,17 @@ export interface MemoryRepoWriterDeps {
 }
 
 const AUTHOR = { name: "OpenDots", email: "opendots@localhost" } as const;
+
+/** 清除泄露还没重建完的仓库，记在记忆目录下的这个文件里（3.7）。 */
+export const PURGE_PENDING_FILE = "purge-pending.json";
+
+/** 环境问题（磁盘满、没权限、文件被占用、只读）：重建也没用，照常抛出让执行器重试。 */
+const ENVIRONMENT_CODES = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS", "EBUSY", "EMFILE", "ENFILE", "EIO", "EAGAIN"]);
+
+function isEnvironmentError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === "string" && ENVIRONMENT_CODES.has(code);
+}
 
 /** 按 scope 排队的锁：同一个 scope 的任务一个接一个跑，不同 scope 互不影响。 */
 class KeyedLock {
@@ -74,29 +85,120 @@ export class MemoryRepoWriter {
     const dir = this.dirOf(scope);
     return this.lock.run(scope, async () => {
       const writes = this.writesOf(scope);
+      // 清除泄露还没把这个仓库重建完（中途失败或者进程退出）：git 历史里可能还有泄露值，不能接着往上提交（3.7）。
+      if (this.purgePending().includes(scope)) return this.rebuildAndClear(scope, dir, writes);
       const head = await this.headState(dir);
       if (head === "broken") return this.rebuildLocked(scope, dir, writes);
       // HEAD 必须是读模型里同一个版本的那次写入，不然（数据库换过、仓库是别的东西）整个重建。
       const same = writes.find((x) => x.rev === head.rev);
       if (!same || same.id !== head.writeId) return this.rebuildLocked(scope, dir, writes);
-      const fold = new RepoFold();
-      for (const w of writes) if (w.rev <= head.rev) fold.apply(w);
-      let oid: string = head.oid;
-      let rev = head.rev;
-      const cache = {};
-      for (const w of writes) {
-        if (w.rev <= head.rev) continue;
-        oid = await this.commitOne(scope, dir, fold, w, cache);
-        rev = w.rev;
+      try {
+        return await this.appendLocked(scope, dir, writes, head);
+      } catch (e) {
+        // 磁盘满、没权限这类环境问题照常抛出，执行器按默认策略重试（3.3 第 5 步）。
+        // 其余的（.git/index 写到一半被截断、对象坏了，isomorphic-git 报 InternalError 之类）重试多少次都一样：
+        // 仓库能按 MemoryWrite 整个重新生成，当它坏了，重建一次（3.3 第 1 步）。重建也失败就抛出。
+        if (isEnvironmentError(e)) throw e;
+        return this.rebuildLocked(scope, dir, writes);
       }
-      return { committedRev: rev, headOid: oid };
     });
   }
 
   /** memory.repo.rebuild（3.7）：删掉 .git 和工作区，按 MemoryWrite 从 rev 1 起重新提交。清除泄露也用它。 */
   async rebuild(scope: string): Promise<RepoCommitResult> {
     const dir = this.dirOf(scope);
-    return this.lock.run(scope, () => this.rebuildLocked(scope, dir, this.writesOf(scope)));
+    return this.lock.run(scope, () => this.rebuildAndClear(scope, dir, this.writesOf(scope)));
+  }
+
+  /**
+   * 清除泄露要重建的仓库（3.7），在改写数据库的同一个事务里记下（secrets/purge.ts 的 PurgeTouched.persist）：
+   * 记在记忆目录里的一个小文件，和已有的合在一起。重建成功一个划掉一个；中途失败或进程退出时还留着，
+   * 再清除一次、这个仓库的下一次 memory.commit、或者下次启动（app.ts）都会先把它重建完。
+   * 写不进去就抛出，改写数据库的事务随之回滚，清除整个失败（不会出现库改了、却没人记得要重建 git 的情况）。
+   */
+  markPurgePending(scopes: Iterable<string>): void {
+    const all = new Set(this.purgePending());
+    for (const s of scopes) if (isMemoryScope(s)) all.add(s);
+    this.writePurgePending(all);
+  }
+
+  /**
+   * 还没重建完的仓库。文件不在就是没有；文件读不出来（坏了）时，盘上所有仓库都算：宁可多重建。
+   */
+  purgePending(): string[] {
+    const file = join(this.memoryDir, PURGE_PENDING_FILE);
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw e;
+    }
+    try {
+      const v = JSON.parse(text) as { scopes?: unknown };
+      if (Array.isArray(v.scopes) && v.scopes.every((x) => typeof x === "string")) return (v.scopes as string[]).filter(isMemoryScope).sort();
+    } catch {
+      // 落到下面
+    }
+    return this.repoDirsOnDisk();
+  }
+
+  private clearPurgePending(scope: string): void {
+    const all = new Set(this.purgePending());
+    if (!all.delete(scope)) return;
+    this.writePurgePending(all);
+  }
+
+  /** 原子地写（先写临时文件、落盘，再改名）；一个都不剩时删掉文件。 */
+  private writePurgePending(scopes: ReadonlySet<string>): void {
+    const file = join(this.memoryDir, PURGE_PENDING_FILE);
+    if (scopes.size === 0) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.mkdirSync(this.memoryDir, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp`;
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeSync(fd, `${JSON.stringify({ scopes: [...scopes].sort() })}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  }
+
+  /** 盘上所有仓库：memory/dots 下名字像 Dot 编号的目录，加上 memory/profile。 */
+  private repoDirsOnDisk(): string[] {
+    const out: string[] = [];
+    const dots = join(this.memoryDir, "dots");
+    if (fs.existsSync(dots)) {
+      for (const e of fs.readdirSync(dots, { withFileTypes: true })) if (e.isDirectory() && DOT_ID_RE.test(e.name)) out.push(e.name);
+    }
+    if (fs.existsSync(join(this.memoryDir, "profile"))) out.push(PROFILE_SCOPE);
+    return out.sort();
+  }
+
+  /** 整个重建，成功后从"清除泄露还没重建完"里划掉。 */
+  private async rebuildAndClear(scope: string, dir: string, writes: readonly MemoryWrite[]): Promise<RepoCommitResult> {
+    const r = await this.rebuildLocked(scope, dir, writes);
+    this.clearPurgePending(scope);
+    return r;
+  }
+
+  /** 在 HEAD（版本 head.rev）上接着提交更新的写入。 */
+  private async appendLocked(scope: string, dir: string, writes: readonly MemoryWrite[], head: { rev: number; oid: string }): Promise<RepoCommitResult> {
+    const fold = new RepoFold();
+    for (const w of writes) if (w.rev <= head.rev) fold.apply(w);
+    let oid: string = head.oid;
+    let rev = head.rev;
+    const cache = {};
+    for (const w of writes) {
+      if (w.rev <= head.rev) continue;
+      oid = await this.commitOne(scope, dir, fold, w, cache);
+      rev = w.rev;
+    }
+    return { committedRev: rev, headOid: oid };
   }
 
   /**

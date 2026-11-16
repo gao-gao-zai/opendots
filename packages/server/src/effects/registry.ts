@@ -82,11 +82,10 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
     "info.run": createInfoRunHandler(deps.info),
-    // 记忆仓库的提交和重建（m3-spec 3.3、3.7）：按 MemoryWrite 写文件、提交，结果处理函数更新 MemoryRepo。
-    // 编号不对（MemoryPathError）是确定性失败，不重试；磁盘满、权限这类照默认策略重试。
-    "memory.commit": (e) => memory.commit(e.body.payload.scope),
-    "memory.repo.rebuild": (e) => memory.rebuild(e.body.payload.scope),
-    // 里程碑 3 第 0 步只占位：`dot.compact` 动作的执行器归 D 块，它调用的压缩引擎（dot/compaction/，除 summarize-in-prefix.ts）归 C 块（m3-spec 第 11 节）。
+    // 里程碑 3 第 0 步只占位，什么都不做：记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作的执行器归 D 块，它调用的压缩引擎（dot/compaction/，除 summarize-in-prefix.ts）归 C 块（m3-spec 第 11 节）。
+    // 占位返回仓库现在已经提交到的版本，结果处理函数也不改任何东西。
+    "memory.commit": (e) => memory.commit(e.body.payload.scope), // B 块（m3-spec 3.3）：编号不对是确定性失败，磁盘满、权限照默认策略重试
+    "memory.repo.rebuild": (e) => memory.rebuild(e.body.payload.scope), // B 块（m3-spec 3.7）
     "dot.compact": async () => ({}),
 
     "process.terminate": async (e) => {

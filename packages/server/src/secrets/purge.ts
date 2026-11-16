@@ -34,6 +34,12 @@ export const LEAKED_VALUE_NAME = "leaked";
 export interface PurgeTouched {
   /** 改写过写入记录（memory_writes）的记忆仓库：它们的 git 历史里也有泄露值，要重建（m3-spec 3.7）。 */
   memoryScopes: Set<string>;
+  /**
+   * 在改写数据库的同一个事务里、提交之前调用（有要重建的仓库时）：把"这些仓库还要重建"记到库外（MemoryRepoWriter.markPurgePending）。
+   * 抛错时事务回滚，清除失败。这样库改写成功了，就一定有人记得 git 还没清：重建中途失败或进程退出后，
+   * 再清除一次（这时库里已经搜不到原值，memoryScopes 是空的）、下一次提交或下次启动都会接着重建。
+   */
+  persist?: (scopes: ReadonlySet<string>) => void;
 }
 
 export function purgeLeak(
@@ -93,6 +99,7 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
     rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });
     rewriteTextColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "error" });
+    if (touched?.persist && touched.memoryScopes.size > 0) touched.persist(touched.memoryScopes);
   });
 }
 

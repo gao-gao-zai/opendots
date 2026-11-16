@@ -49,9 +49,9 @@ import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
-import { isMemoryScope, memoryDirProblem, MemoryRepoWriter } from "./memory/index.ts";
+import { memoryDirProblem, MemoryRepoWriter, rebuildReposAfterPurge } from "./memory/index.ts";
 import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
-import { Projector, SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
+import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, hostHomeDir } from "./runtime/env.ts";
@@ -602,6 +602,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned, firstStart } },
       });
       if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
+      // 上次清除泄露没把记忆仓库重建完就退出了：执行器启动之前先重建完（m3-spec 3.7），失败的留着，下次提交或再清除时接着做。
+      await rebuildReposAfterPurge(db, memoryRepos, new Set()).then(
+        (r) => {
+          if (r.rebuilt > 0) logger.info(`重建了 ${r.rebuilt} 个上次清除泄露时没重建完的记忆仓库`);
+          if (r.failed.length > 0) logger.warn("上次清除泄露时没重建完的记忆仓库，这次还是没重建成", { failed: r.failed });
+        },
+        (e: unknown) => logger.warn("重建上次清除泄露时没重建完的记忆仓库失败", { error: String(e) }),
+      );
       // 数据目录里有、读模型里没有的记忆仓库目录不动，只记日志（m3-spec 8.8 第 1 条）。
       try {
         const orphans = memoryRepos.orphanDirs(new Set(store.find("memoryRepos", {}).map((r) => r.id)));
@@ -736,32 +744,20 @@ export async function purgeLeakEverywhere(
   input: PurgeLeakRequest,
   memory?: MemoryRepoWriter,
 ): Promise<PurgeLeakReport> {
-  const touched: PurgeTouched = { memoryScopes: new Set() };
+  // 有要重建的记忆仓库时，在改写数据库的事务里先记到库外（purge-pending）：重建中途失败或进程退出，之后也有人接着做（m3-spec 3.7）。
+  const touched: PurgeTouched = { memoryScopes: new Set(), ...(memory ? { persist: (s: ReadonlySet<string>) => memory.markPurgePending(s) } : {}) };
   const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input, touched);
   report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
-  // 记忆仓库的 git 历史（m3-spec 3.7）：改写过写入记录的仓库，按脱敏后的写入从 rev 1 起重新提交。
+  // 记忆仓库的 git 历史（m3-spec 3.7）：这次改写过写入记录的仓库，加上之前没重建完的，按脱敏后的写入从 rev 1 起重新提交。
   // 清除不经过命令，没有地方排动作，所以在这里同步做完、占着那个仓库的锁（memory.commit 等它），再报告完成。
-  if (memory && touched.memoryScopes.size > 0) report.rebuiltMemoryRepos = await rebuildMemoryReposForPurge(db, memory, touched.memoryScopes);
+  // 一个仓库失败不影响其余的；有失败的，整个清除报错（不提交 secret.purge_leak），再清除一次会接着重建。
+  const rebuilt = memory ? await rebuildReposAfterPurge(db, memory, touched.memoryScopes) : null;
   await infoPurgeSettled(paths.dataDir);
-  return report;
-}
-
-/**
- * 清除泄露时重建记忆仓库：提交的哈希会变，MemoryRepo.headOid（和 committedRev）在读模型里跟着改。
- * 没有别的东西引用 git 哈希。编号不对的仓库（不该有）跳过，不拼路径。
- */
-async function rebuildMemoryReposForPurge(db: Db, memory: MemoryRepoWriter, scopes: ReadonlySet<string>): Promise<number> {
-  const projector = new Projector(db);
-  const store = new SqliteStore(db);
-  let n = 0;
-  for (const scope of [...scopes].sort()) {
-    if (!isMemoryScope(scope)) continue;
-    const r = await memory.rebuild(scope);
-    n++;
-    const repo = store.get("memoryRepos", scope);
-    if (repo) db.tx(() => projector.upsert("memoryRepos", { ...repo, committedRev: r.committedRev, headOid: r.headOid, lastError: null }));
+  if (rebuilt && rebuilt.rebuilt > 0) report.rebuiltMemoryRepos = rebuilt.rebuilt;
+  if (rebuilt && rebuilt.failed.length > 0) {
+    throw new Error(`记忆仓库的 git 历史没有清干净（${rebuilt.failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`);
   }
-  return n;
+  return report;
 }
 
 async function freePort(): Promise<number> {

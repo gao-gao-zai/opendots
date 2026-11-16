@@ -27,9 +27,15 @@ export function searchTerms(query: string): string[] {
     });
 }
 
-/** 第 2 步的条件：每个词都 ≥ 3 个码点。没有词时也算（不会走到查询）。 */
+/** 控制字符：FTS5 的查询解析器把 U+0000 当成字符串结尾（加了引号也一样，报 unterminated string），其余的也不该交给它。 */
+const CONTROL = /\p{Cc}/u;
+
+/**
+ * 第 2 步的条件：每个词都 ≥ 3 个码点，而且不含控制字符（含的走逐条扫描，按原样比较，不报错，m3-spec 4.2、场景 70）。
+ * 没有词时也算（不会走到查询）。
+ */
 export function canUseFts(terms: readonly string[]): boolean {
-  return terms.every((t) => [...t].length >= FTS_MIN_TERM_CHARS);
+  return terms.every((t) => [...t].length >= FTS_MIN_TERM_CHARS && !CONTROL.test(t));
 }
 
 /** FTS5 的查询：每个词包成双引号短语（" 写成 ""），用 AND 连起来。不把查询原样交给 FTS5 语法（*、NEAR、: 都只是字）。 */

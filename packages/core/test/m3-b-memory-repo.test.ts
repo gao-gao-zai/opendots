@@ -41,6 +41,26 @@ describe("memory.commit / memory.repo.rebuild 的结果（3.3）", () => {
     expect(s.get("memoryRepos", "profile")).toMatchObject({ committedRev: 5, headOid: "new" });
   });
 
+  it("同一个版本、HEAD 不同（清除泄露重建前算出来的旧结果）：不改；记下的 HEAD 是空的时照常写", () => {
+    const s = new CoreSim();
+    repo(s, { id: "dot_a", headRev: 3, committedRev: 3, headOid: "after-purge" });
+    const e = enqueue(s, "memory.commit", "dot_a");
+    s.succeed<"memory.commit">(e, { committedRev: 3, headOid: "before-purge" });
+    expect(s.get("memoryRepos", "dot_a")).toMatchObject({ committedRev: 3, headOid: "after-purge" });
+    const rb = enqueue(s, "memory.repo.rebuild", "dot_a");
+    s.succeed<"memory.repo.rebuild">(rb, { committedRev: 3, headOid: "before-purge" });
+    expect(s.get("memoryRepos", "dot_a")).toMatchObject({ headOid: "after-purge" });
+    // 版本更高的照常写（清除之后又提交了新的写入）
+    mutate(s, (d) => d.update("memoryRepos", "dot_a", { headRev: 4 }));
+    const e2 = enqueue(s, "memory.commit", "dot_a");
+    s.succeed<"memory.commit">(e2, { committedRev: 4, headOid: "next" });
+    expect(s.get("memoryRepos", "dot_a")).toMatchObject({ committedRev: 4, headOid: "next" });
+    repo(s, { id: "dot_b", headRev: 2, committedRev: 2, headOid: null });
+    const e3 = enqueue(s, "memory.commit", "dot_b");
+    s.succeed<"memory.commit">(e3, { committedRev: 2, headOid: "filled" });
+    expect(s.get("memoryRepos", "dot_b")).toMatchObject({ headOid: "filled" });
+  });
+
   it("重试用尽还失败：记 lastError，版本不动", () => {
     const s = new CoreSim();
     repo(s, { id: "dot_a" });

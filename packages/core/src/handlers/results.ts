@@ -403,6 +403,11 @@ function memoryRepoResult(d: Draft, x: Ctx<"memory.commit"> | Ctx<"memory.repo.r
   if (x.outcome === "succeeded" && x.result) {
     const r = x.result;
     if (r.committedRev < repo.committedRev) return x.note(`结果的版本 ${r.committedRev} 比已经记下的 ${repo.committedRev} 旧`);
+    // 同一个版本、HEAD 却不同：提交是确定的（同样的写入写出同样的提交，补提交和重建也一样），只有写入的内容被改写过才会这样，
+    // 也就是清除泄露重建了仓库、直接记下了新的 HEAD（m3-spec 3.7），而这个结果是在那之前算出来的、HEAD 已经不存在了。不改。
+    if (r.committedRev === repo.committedRev && repo.headOid !== null && r.headOid !== repo.headOid) {
+      return x.note(`结果的 HEAD 和已经记下的不同（版本都是 ${r.committedRev}），是清除泄露重建之前的结果`);
+    }
     if (r.committedRev === repo.committedRev && r.headOid === repo.headOid && repo.lastError === null) return;
     d.update("memoryRepos", repo.id, { committedRev: r.committedRev, headOid: r.headOid, lastError: null });
     return;

@@ -201,23 +201,30 @@ export class SqliteStore implements ReadStore {
   searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
     const terms = searchTerms(query);
     const limit = Math.max(0, Math.floor(opts.limit));
-    if (!canUseFts(terms)) {
+    const scan = (): MemorySearchResult => {
       const live = this.find("memories", { dotId, status: "live", ...(opts.type ? { type: opts.type } : {}) }, { orderBy: "updatedAt", desc: true, limit: SCAN_MAX });
       return { hits: scanMemories(live, terms, { ...opts, limit }), method: "scan" };
-    }
+    };
+    if (!canUseFts(terms)) return scan();
     if (terms.length === 0 || limit === 0) return { hits: [], method: "fts" };
     const spec = TABLES.memories;
-    const rows = this.db.all(
-      `SELECT ${spec.select} FROM memory_fts f JOIN ${spec.from} ON t.memory_id = f.memory_id ` +
-        "WHERE memory_fts MATCH ? AND f.dot_id = ? AND t.dot_id = ? AND t.status = 'live'" +
-        (opts.type ? " AND t.type = ?" : "") +
-        " ORDER BY bm25(memory_fts), t.memory_id LIMIT ?",
-      ftsQuery(terms),
-      dotId,
-      dotId,
-      ...(opts.type ? [opts.type] : []),
-      limit,
-    );
+    let rows: Row[];
+    try {
+      rows = this.db.all(
+        `SELECT ${spec.select} FROM memory_fts f JOIN ${spec.from} ON t.memory_id = f.memory_id ` +
+          "WHERE memory_fts MATCH ? AND f.dot_id = ? AND t.dot_id = ? AND t.status = 'live'" +
+          (opts.type ? " AND t.type = ?" : "") +
+          " ORDER BY bm25(memory_fts), t.memory_id LIMIT ?",
+        ftsQuery(terms),
+        dotId,
+        dotId,
+        ...(opts.type ? [opts.type] : []),
+        limit,
+      );
+    } catch {
+      // 兜底：FTS5 的查询语法还有没想到的写法报错时，退回逐条扫描（结果的格式一样，method 写 scan），不把 SQLite 的错误抛给工具。
+      return scan();
+    }
     const hits = rows.map((r) => {
       const memory = spec.fromRow(r) as Memory;
       return { memory, snippet: memorySnippet(memory, terms) };

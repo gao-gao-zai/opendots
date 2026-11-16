@@ -4,7 +4,7 @@
 import fs, { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { log, readCommit, resolveRef } from "isomorphic-git";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PROFILE_SCOPE, type MemoryWrite } from "@opendots/contracts";
 import { commitMessage, entryText, indexText, parseTrailers, RepoFold, yamlQuote } from "./format.ts";
 import { MemoryPathError, entryFile, repoDir } from "./paths.ts";
@@ -114,7 +114,10 @@ describe("提交说明、作者和时间（3.3）", () => {
     };
     const long = "长".repeat(70);
     const msg = commitMessage(w, `${long}\n第二行`);
-    expect(msg.split("\n")[0]).toBe(`更新 mem_a：${"长".repeat(60)}…`);
+    expect(msg.split("\n")[0]).toBe(`更新 mem_a：${"长".repeat(60)}`);
+    // 正好 60 字的不截；😀 这类按一个字算，不截出半个代理对
+    expect(commitMessage(w, "长".repeat(60)).split("\n")[0]).toBe(`更新 mem_a：${"长".repeat(60)}`);
+    expect(commitMessage(w, "😀".repeat(61)).split("\n")[0]).toBe(`更新 mem_a：${"😀".repeat(60)}`);
     expect(parseTrailers(msg)).toEqual({ writeId: "mwr_a", rev: 7 });
     expect(parseTrailers("随便的说明\n\nOpenDots-Rev: 3\n")).toBeNull();
     expect(commitMessage({ ...w, op: "profile", memoryId: null, reason: "" }, null)).toBe("改写用户档案\n\nOpenDots-Write: mwr_a\nOpenDots-Rev: 7\nOpenDots-By: dot dot_x\n");
@@ -165,6 +168,28 @@ describe("frontmatter（3.2、10.3）", () => {
       ].join("\n"),
     );
     expect(yamlQuote("a b\u0000c")).toBe("'a b c'");
+  });
+
+  it("来源编号是平台编号的样子时照 3.2 的例子不加引号", () => {
+    const fold = new RepoFold();
+    const base = {
+      id: "mwr_1",
+      scope: "dot_x",
+      rev: 1,
+      memoryId: "mem_1",
+      op: "create" as const,
+      by: "dot" as const,
+      byDotId: "dot_x",
+      reason: "r",
+      revertOf: null,
+      prevWriteId: null,
+      commandId: "c",
+      at: "2026-11-17T01:00:00.000Z",
+    };
+    const m = fold.apply({ ...base, after: { type: "fact", title: "t", description: "d", body: "b", origin: "user", originRef: "dlv_0193aaaa-bbbb-7ccc-8ddd-000000000001" } })!;
+    expect(entryText(m)).toContain("\norigin_ref: dlv_0193aaaa-bbbb-7ccc-8ddd-000000000001\n");
+    const n = fold.apply({ ...base, memoryId: "mem_2", after: { type: "fact", title: "t", description: "d", body: "b", origin: "user", originRef: "dlv_1: x" } })!;
+    expect(entryText(n)).toContain("\norigin_ref: 'dlv_1: x'\n");
   });
 
   it("没有来源编号写 null；奇怪的时间也加引号", () => {
@@ -320,6 +345,41 @@ describe("崩溃后的一致性（3.4、场景 89）", () => {
     expect(existsSync(repoDir(e.memoryDir, dot))).toBe(false);
   });
 
+  it(".git/index 被截断（写到一半断电）：当仓库坏了，重建一次，之后照常提交", async () => {
+    for (const cut of [0, 20]) {
+      const { e, h, dot, a, w, dir } = await setup();
+      const index = join(dir, ".git", "index");
+      writeFileSync(index, readFileSync(index).subarray(0, cut));
+      h.update(a, { body: `截到 ${cut} 字节后的新正文` });
+      const r = await w.commit(dot);
+      expect(r.committedRev).toBe(3);
+      expect((await log({ fs, dir })).length).toBe(3);
+      await expectSameAsRebuild(e, dot, dir);
+      h.update(a, { body: "再改一次" });
+      expect((await w.commit(dot)).committedRev).toBe(4);
+      await expectSameAsRebuild(e, dot, dir);
+    }
+  });
+
+  it("磁盘满这类环境问题：照常抛出（执行器重试），不删仓库重建", async () => {
+    const { h, dot, a, w, dir } = await setup();
+    const oid = await resolveRef({ fs, dir, ref: "HEAD" });
+    h.update(a, { body: "写不进去" });
+    const real = fs.writeFileSync;
+    const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, opts) => {
+      if (String(file).endsWith(".md")) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      return real(file, data, opts);
+    });
+    try {
+      await expect(w.commit(dot)).rejects.toMatchObject({ code: "ENOSPC" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await resolveRef({ fs, dir, ref: "HEAD" })).toBe(oid);
+    expect((await log({ fs, dir })).length).toBe(2);
+    expect((await w.commit(dot)).committedRev).toBe(3);
+  });
+
   it("提交和重建并发：按 scope 的锁一个接一个，历史不乱", async () => {
     const { e, h, dot, a, w, dir } = await setup();
     h.update(a, { body: "x" });
@@ -327,6 +387,54 @@ describe("崩溃后的一致性（3.4、场景 89）", () => {
     for (const r of rs) expect(r.committedRev).toBe(3);
     expect((await log({ fs, dir })).length).toBe(3);
     await expectSameAsRebuild(e, dot, dir);
+  });
+});
+
+describe("清除泄露还没重建完的仓库（3.7）", () => {
+  it("记下以后，这个仓库的下一次提交先整个重建、再划掉；别的仓库照常接着提交", async () => {
+    const e = env();
+    const h = new History(e);
+    const a = fakeId("dot");
+    const b = fakeId("dot");
+    h.create(a, { title: "甲" });
+    h.create(b, { title: "乙" });
+    const w = new MemoryRepoWriter({ memoryDir: e.memoryDir, store: e.store });
+    await w.commit(a);
+    await w.commit(b);
+    // 盘上的历史里有库里已经没有的东西（模拟清除改写了库、git 还没重建）：多一个没人认的提交文件
+    const dirA = repoDir(e.memoryDir, a);
+    writeFileSync(join(dirA, "entries", "leak.md"), "泄露值");
+    const { add, commit } = await import("isomorphic-git");
+    await add({ fs, dir: dirA, filepath: "entries/leak.md" });
+    const head = (await log({ fs, dir: dirA, depth: 1 }))[0]!;
+    await commit({ fs, dir: dirA, message: head.commit.message, author: head.commit.author });
+    w.markPurgePending([a, "../evil"]);
+    expect(w.purgePending()).toEqual([a]);
+    // 再记一次是合并，不是覆盖
+    w.markPurgePending([b]);
+    expect(w.purgePending()).toEqual([a, b].sort());
+    const r = await w.commit(a);
+    expect(r.committedRev).toBe(1);
+    expect(existsSync(join(dirA, "entries", "leak.md"))).toBe(false);
+    expect((await log({ fs, dir: dirA })).length).toBe(1);
+    expect(w.purgePending()).toEqual([b]);
+    await w.rebuild(b);
+    expect(w.purgePending()).toEqual([]);
+    expect(existsSync(join(e.memoryDir, "purge-pending.json"))).toBe(false);
+  });
+
+  it("记录文件坏了：盘上所有仓库都算", async () => {
+    const e = env();
+    const h = new History(e);
+    const a = fakeId("dot");
+    h.create(a, { title: "甲" });
+    h.profile("档案");
+    const w = new MemoryRepoWriter({ memoryDir: e.memoryDir, store: e.store });
+    await w.commit(a);
+    await w.commit(PROFILE_SCOPE);
+    mkdirSync(join(e.memoryDir, "dots", "weird"), { recursive: true });
+    writeFileSync(join(e.memoryDir, "purge-pending.json"), "{坏");
+    expect(w.purgePending()).toEqual([a, PROFILE_SCOPE].sort());
   });
 });
 

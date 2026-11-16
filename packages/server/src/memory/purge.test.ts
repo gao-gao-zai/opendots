@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PROFILE_SCOPE } from "@opendots/contracts";
 import { purgeLeakEverywhere } from "../app.ts";
 import { openDatabase } from "../db/database.ts";
-import { MemoryRepoWriter } from "./repo.ts";
+import { rebuildProjections } from "../store/projector.ts";
+import { rebuildReposAfterPurge } from "./purge-rebuild.ts";
+import { MemoryRepoWriter, type RepoCommitResult } from "./repo.ts";
 import { repoDir } from "./paths.ts";
 import { History, fakeId, isolateHome, makeEnv, type TestEnv } from "./test-helpers.ts";
 
@@ -127,6 +129,10 @@ describe("清除泄露：记忆、全文索引、git 历史（3.7）", () => {
       const newOid = await resolveRef({ fs, dir: dotDir, ref: "HEAD" });
       expect(newOid).not.toBe(oldOid);
       expect(e.store.get("memoryRepos", dot)).toMatchObject({ headOid: newOid, committedRev: commits.length, lastError: null });
+      // 新的 headOid 也改写进了最后一条 memory_repo.updated：按事件重建读模型还是它，不回到已经不存在的提交
+      rebuildProjections(e.db);
+      expect(e.store.get("memoryRepos", dot)).toMatchObject({ headOid: newOid, committedRev: commits.length });
+      expect(existsSync(join(e.memoryDir, "purge-pending.json"))).toBe(false);
       // 之后的 memory.commit 照常：没有落后的，不再提交
       expect(await writer.commit(dot)).toEqual({ committedRev: commits.length, headOid: newOid });
     } finally {
@@ -178,5 +184,105 @@ describe("清除泄露：记忆、全文索引、git 历史（3.7）", () => {
     expect(report.rebuiltMemoryRepos).toBe(1);
     expect(gitContains(repoDir(e.memoryDir, dot), LEAK)).toBe(false);
     expect((await log({ fs, dir: repoDir(e.memoryDir, dot) })).length).toBe(5);
+  });
+
+  /** 第一次（或指定 scope 的）重建抛错的写入器：模拟 Windows 上 rmSync 的 EBUSY、磁盘满。 */
+  class FlakyWriter extends MemoryRepoWriter {
+    failures: string[] = [];
+    override async rebuild(scope: string): Promise<RepoCommitResult> {
+      const i = this.failures.indexOf(scope);
+      if (i >= 0) {
+        this.failures.splice(i, 1);
+        throw Object.assign(new Error("EBUSY: resource busy or locked, rmdir"), { code: "EBUSY" });
+      }
+      return super.rebuild(scope);
+    }
+  }
+
+  function twoLeakyDots(e: TestEnv) {
+    const h = new History(e);
+    const a = fakeId("dot");
+    const b = fakeId("dot");
+    h.create(a, { title: "甲", body: `令牌 ${LEAK}` });
+    h.create(b, { title: "乙", body: `令牌 ${LEAK}` });
+    return { h, a, b };
+  }
+  const purge = (e: TestEnv, w: MemoryRepoWriter) =>
+    purgeLeakEverywhere(e.db, NO_VAULT, { outputsDir: join(e.root, "outputs"), reportsDir: join(e.root, "reports"), dataDir: e.root }, { values: [LEAK], secretNames: [] }, w);
+
+  it("一个仓库重建失败：其余的照样重建，清除报错；再清除一次（库里已经没有原值）接着把它重建完", async () => {
+    const e = makeEnv();
+    envs.push(e);
+    const { a, b } = twoLeakyDots(e);
+    const flaky = new FlakyWriter({ memoryDir: e.memoryDir, store: e.store });
+    await flaky.commit(a);
+    await flaky.commit(b);
+    const [first, second] = [a, b].sort();
+    flaky.failures.push(first!);
+    await expect(purge(e, flaky)).rejects.toThrow(/记忆仓库的 git 历史没有清干净/);
+    expect(gitContains(repoDir(e.memoryDir, first!), LEAK)).toBe(true);
+    expect(gitContains(repoDir(e.memoryDir, second!), LEAK)).toBe(false);
+    expect(flaky.purgePending()).toEqual([first]);
+    // 重试：库里搜不到原值了，这次改写的记录是空的，按 purge-pending 接着重建
+    const report = await purge(e, flaky);
+    expect(report.rewrittenEvents).toBe(0);
+    expect(report.rebuiltMemoryRepos).toBe(1);
+    expect(gitContains(repoDir(e.memoryDir, first!), LEAK)).toBe(false);
+    expect(flaky.purgePending()).toEqual([]);
+  });
+
+  it("清除失败后没人重试：这个仓库的下一次提交先重建，不在带着原值的历史上接着提交", async () => {
+    const e = makeEnv();
+    envs.push(e);
+    const { h, a } = twoLeakyDots(e);
+    const flaky = new FlakyWriter({ memoryDir: e.memoryDir, store: e.store });
+    await flaky.commit(a);
+    flaky.failures.push(a);
+    await expect(purge(e, flaky)).rejects.toThrow();
+    expect(gitContains(repoDir(e.memoryDir, a), LEAK)).toBe(true);
+    h.create(a, { title: "新的一条" });
+    const r = await flaky.commit(a);
+    expect(r.committedRev).toBe(2);
+    expect(gitContains(repoDir(e.memoryDir, a), LEAK)).toBe(false);
+    expect((await log({ fs, dir: repoDir(e.memoryDir, a) })).length).toBe(2);
+    expect(flaky.purgePending()).toEqual([]);
+  });
+
+  it("重建中途进程退出（库已改写、purge-pending 还在）：下次启动时重建完，headOid 记进读模型和事件", async () => {
+    const e = makeEnv();
+    envs.push(e);
+    const { a, b } = twoLeakyDots(e);
+    const flaky = new FlakyWriter({ memoryDir: e.memoryDir, store: e.store });
+    await flaky.commit(a);
+    await flaky.commit(b);
+    flaky.failures.push(a, b);
+    await expect(purge(e, flaky)).rejects.toThrow();
+    // "重启"：新的写入器，同一个记忆目录（app.ts 的 start 在执行器启动前调它）
+    const w = new MemoryRepoWriter({ memoryDir: e.memoryDir, store: e.store });
+    expect(w.purgePending()).toEqual([a, b].sort());
+    const out = await rebuildReposAfterPurge(e.db, w, new Set());
+    expect(out).toEqual({ rebuilt: 2, failed: [] });
+    for (const d of [a, b]) {
+      const dir = repoDir(e.memoryDir, d);
+      expect(gitContains(dir, LEAK)).toBe(false);
+      const oid = await resolveRef({ fs, dir, ref: "HEAD" });
+      expect(e.store.get("memoryRepos", d)).toMatchObject({ committedRev: 1, headOid: oid, lastError: null });
+    }
+    rebuildProjections(e.db);
+    expect(e.store.get("memoryRepos", a)!.headOid).toBe(await resolveRef({ fs, dir: repoDir(e.memoryDir, a), ref: "HEAD" }));
+    expect(w.purgePending()).toEqual([]);
+  });
+
+  it("记 purge-pending 失败：改写数据库的事务回滚，库里还是原样，清除报错", async () => {
+    const e = makeEnv();
+    envs.push(e);
+    const { a } = twoLeakyDots(e);
+    const w = new MemoryRepoWriter({ memoryDir: e.memoryDir, store: e.store });
+    await w.commit(a);
+    w.markPurgePending = () => {
+      throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+    };
+    await expect(purge(e, w)).rejects.toThrow(/EROFS/);
+    expect(e.store.get("memories", e.store.find("memories", { dotId: a })[0]!.id)!.body).toContain(LEAK);
   });
 });

@@ -68,6 +68,12 @@ function yamlTime(s: string): string {
   return /^[0-9][0-9T:.+\-Z]*$/.test(s) ? s : yamlQuote(s);
 }
 
+/** 平台编号（`dlv_…`、`inf_…`、`dot_…` 这类，字母、数字、`_`、`-`）在 YAML 里是普通的纯量，照 3.2 的例子不加引号；别的加引号。 */
+function originRefValue(ref: string | null): string {
+  if (ref === null) return "null";
+  return /^[a-z]+_[0-9A-Za-z-]+$/.test(ref) ? ref : yamlQuote(ref);
+}
+
 /** entries/<记忆编号>.md 的内容（3.2）。正文原样，末尾补一个换行。 */
 export function entryText(m: FoldedMemory): string {
   const c = m.content;
@@ -78,7 +84,7 @@ export function entryText(m: FoldedMemory): string {
     `title: ${yamlQuote(c.title)}`,
     `description: ${yamlQuote(c.description)}`,
     `origin: ${c.origin}`,
-    `origin_ref: ${c.originRef === null ? "null" : yamlQuote(c.originRef)}`,
+    `origin_ref: ${originRefValue(c.originRef)}`,
     `created: ${yamlTime(m.createdAt)}`,
     `updated: ${yamlTime(m.updatedAt)}`,
     `rev: ${m.rev}`,
@@ -129,7 +135,8 @@ export function commitMessage(w: MemoryWrite, title: string | null): string {
   let head = VERB[w.op];
   if (w.op !== "profile") {
     const t = [...oneLine(title ?? "")];
-    head += ` ${w.memoryId ?? ""}：${t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX).join("")}…` : t.join("")}`;
+    // 照 3.3 截到 60 字（按码点），不另加省略号
+    head += ` ${w.memoryId ?? ""}：${t.slice(0, TITLE_MAX).join("")}`;
   }
   const reason = oneLine(w.reason);
   const by = w.by === "user" ? "user" : `dot${w.byDotId ? ` ${w.byDotId}` : ""}`;

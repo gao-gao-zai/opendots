@@ -4,3 +4,4 @@ export * from "./paths.ts";
 export * from "./format.ts";
 export * from "./repo.ts";
 export * from "./search.ts";
+export * from "./purge-rebuild.ts";
