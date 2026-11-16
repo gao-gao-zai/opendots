@@ -28,7 +28,7 @@
 | `allowedDirs` 的核对 | 7.2 的表：`settings.update` 按 4.6 校验 | 决策函数里不做；HTTP 层提交 `settings.update` 之前调 `HttpAppDeps.checkSettingsPatch(patch)`，返回理由就 400、不提交。第 0 步没接上，不核对 | 要知道文件系统根、主目录、数据目录、主密钥所在目录，决策函数是纯函数，拿不到。`settings.update` 只许你发，只从 HTTP 来 |
 | `watchdog.fire` 的三条新规则 | 第 10 节没写占位 | `model_patrol`、`work_order_deadline`、`work_order_unaccepted` 拒绝"未实现：<规则>" | `switch` 里没有这几种时命令被接受却没有事件，`decide` 会抛内部错误 |
 | 以 `actor=user` 提交 Dot 的命令 | 没写 | 照 M1 放行：`callerDot` 返回 null，`requireRole` 核对载荷里的那个 Dot | M1 的测试大量以 user 提交 `agent.spawn`；HTTP 路由里没有这些命令，网页提交不了 |
-| 巡检间隔的核对 | 5.2：`dot.create`、`dot.update`、`settings.update` 违反时拒绝 | 第 0 步就写好了：`handlers/dot.ts` 的 `checkPatrolInterval`；`settings.update` 改了默认间隔时，逐个核对没设自己间隔的 Dot | 三处的规则一样，不归哪一块；放到 A 块会和别的改动缠在一起 |
+| 巡检间隔的核对 | 5.2：`dot.create`、`dot.update`、`settings.update` 违反时拒绝 | 第 0 步就写好了：`handlers/dot.ts` 的 `checkPatrolInterval`；`settings.update` 改了默认间隔时，逐个核对没设自己间隔的 Dot。集成后三处都只核对专业 Dot（见"集成"一节"巡检到点判断只留 core 一份"第 4 条） | 三处的规则一样，不归哪一块；放到 A 块会和别的改动缠在一起 |
 
 ### 2. spec 没写清、自己定的名字和形状
 
@@ -61,7 +61,7 @@
 
 | 名字 | 位置 | 说明 |
 | --- | --- | --- |
-| `callerDot(d, cmd)`、`roleOf(dot)`、`requireRole(d, dot, role)`、`requireOwnedBy(caller, ownerDotId, what)`、`requireAccepted(d, wo)` | `handlers/helpers.ts` | 3.2、2.4。拒绝的文字：总 Dot 做专业 Dot 的事 →"总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看（D-104）"；不是自己的 →"这个 Agent 不归你管"/"这个请求不归你管"；没接受 →"先用 work_order_update 接受任务单"（`invalid_state`） |
+| `callerDot(d, cmd)`、`roleOf(dot)`、`requireRole(d, dot, role)`、`requireOwnedBy(caller, ownerDotId, what)`、`requireAccepted(d, wo)` | `handlers/helpers.ts` | 3.2、2.4。拒绝的文字：总 Dot 做专业 Dot 的事 →"总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看"（集成时去掉了文字里的"（D-104）"）；不是自己的 →"这个 Agent 不归你管"/"这个请求不归你管"；没接受 →"先用 work_order_update 接受任务单"（`invalid_state`） |
 | `AGENT_RUNNING`、`nextRunningSince(prev, status, now)` | `handlers/helpers.ts` | `starting`、`running`、`finishing` 算在跑；进入时记时间，在三者之间转不变，离开清空。`setAgent` 状态变了就算一次，归档清空 |
 | `noteAgentUpdate(d, a, kind, text)` | `handlers/helpers.ts` | 没有 Dot 的 Agent（6.2）：`interim`、`user_agent_action` 丢掉；`check_result`、`check_artifacts`、`scope_violation` 并进**同一条命令里**刚写的那条 `agent_update` 通知（找不到就不发）；其余发 `agent_update`，标题按种类（"Agent「标题」交回了汇报"等），正文取前 500 字 |
 | `Draft.isNewInDraft(c, id)` | `draft.ts` | 这个实体是这条命令里新建的（上面的合并用） |
@@ -73,8 +73,8 @@
 | `notify(d, kind, title, body, { dotId, agentId, workOrderId })` | `handlers/helpers.ts` | 加了 `workOrderId`。C 块的 `work_order_stalled`、`work_order_overdue`、`work_order_unaccepted`，A 块的 `work_order_closed` 都带上 |
 | `upcastEntity(c, e)` | `memory.ts` | 见第 1 节 |
 | `ResultCtx<T>` | `handlers/results.ts` | 导出给 `info.ts` 的 `onInfoRunResult` 用 |
-| `InfoTaskStopOutcome { infoTaskId, before, outcome }` | `handlers/info.ts` | `stopInfoTasksOf` 的返回：`outcome` 是 `stopped`（当场停下）或 `stopping`（在跑，等执行器停） |
-| `reconcileInfoTasks(d)` | `handlers/info.ts` | 7.8 第 1 条的钩子，返回写进重启摘要的行；为空时摘要和 M1 一样 |
+| `InfoTaskStopOutcome { infoTaskId, dotId, before, outcome }` | `handlers/info.ts` | `stopInfoTasksOf` 的返回：`outcome` 是 `stopped`（当场停下）或 `stopping`（在跑，等执行器停）。`dotId`（登记它的 Dot）是集成时加的 |
+| `reconcileInfoTasks(d)` | `handlers/info.ts` | 7.8 第 1 条的钩子，返回 `{ lines, notifiedDotIds }`：写进重启摘要的行（为空时摘要和 M1 一样），和收到了 `info_failed` 的 Dot |
 | `dotCommandIdFor(view, body, position)` | `testing.ts` | 测试外壳用：`actor=dot` 没给命令编号时补 `cmd:dot:<当前会话>:<position>:0`，调用方按载荷的 `dotId`、Agent 或请求所属的 Dot 猜，只有一个 Dot 时就是它。`CoreSim.try` 和 testkit 的 `Scenario.try` 都用它（Scenario 的中间段用随机串，重启后接着用同一个数据目录不会撞上旧回执）。不补的话 M1 测试里以 `actor=dot` 直接提交的命令都会被 `callerDot` 拒绝 |
 
 **重启摘要里没有 Dot 的 Agent**（7.8 第 2 条）：接在 M1 那句统计后面，每个 Agent 一段，空行隔开：
@@ -168,7 +168,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 | --- | --- | --- | --- |
 | `input_required` → `input_required` | 2.4 的表只有 `working → input_required` | 起点是 `working` 或 `input_required` 时，任何不是结束状态的目标都放行。每次转 `input_required` 都投一条 `work_order_update` 给总 Dot，问题没重写也投；这次没写 `inputRequired` 时用单上原有的 | 专业 Dot 重写问题时，要能再问总 Dot 一次 |
 | 转回 `working` | 2.2：`decisionsNeeded` 以最近一次写的为准 | 从 `input_required` 转回 `working`、而且这次没写 `decisionsNeeded` 时，清成 `[]`。只要转 `working`（包括接受、`working → working`），`inputRequired` 就写成这次的值，没写为 null | 上一轮的问题已经答过 |
-| 受阻又待拍板（D-102） | 2.4：`working` 时同时带 `blockedReason` 和非空 `decisionsNeeded`，拒绝 | 三个条件同时成立才拒：合并后 `status` 是 `working`；合并后 `blockedReason` 非空（这次写的或单上原有的都算）；这次写了非空 `decisionsNeeded`。拒绝是 `bad_request`"需要对方拍板的，请转 input_required（D-102）；只是受阻、不需要拍板的，decisionsNeeded 写空数组" | 总 Dot 下单时写进 `decisionsNeeded` 的问题是问专业 Dot 的，不算专业 Dot 在等对方拍板，所以 `decisionsNeeded` 只看这次写的 |
+| 受阻又待拍板（D-102） | 2.4：`working` 时同时带 `blockedReason` 和非空 `decisionsNeeded`，拒绝 | 三个条件同时成立才拒：合并后 `status` 是 `working`；合并后 `blockedReason` 非空（这次写的或单上原有的都算）；这次写了非空 `decisionsNeeded`。拒绝是 `bad_request`"需要对方拍板的，请转 input_required；只是受阻、不需要拍板的，decisionsNeeded 写空数组" | 总 Dot 下单时写进 `decisionsNeeded` 的问题是问专业 Dot 的，不算专业 Dot 在等对方拍板，所以 `decisionsNeeded` 只看这次写的 |
 | 投给总 Dot 的"待决策问题" | 3.5 的表：`work_order_update`、`work_order_result` 带待决策问题 | 正文里只放专业 Dot 这次 `work_order_update` 写的 `decisionsNeeded`，单上存的不回投 | 总 Dot 下单时问专业 Dot 的问题、上一轮已经答过的问题，不能当成"待你拍板"投回去 |
 | `work_order_closed` | 3.5：完成、部分完成、失败、已拒绝时发 | 总 Dot 取消的也发（`CLOSED_LABEL.canceled`"被总 Dot 取消了"），你交代的单也发，只有你取消的不发。带 `dotId`（办理方）和 `workOrderId` | 你自己的操作不用再告诉你 |
 | 转交报告的正文 | 3.5：和 `agent_report` 投递用同一个渲染函数 | `forwardedReportText` 照 `formatReport` 的几行自己拼（状态、做了什么、改动、遗留问题、需要你决定）。超过 `forwardedReportMaxChars` 截到这个长度，提示"全文可用 work_order_read 带 forwardedReport: { agentId, turnId } 查看"；汇报原文已经另存（`AgentTurn.reportFile` 非空）时，没超也加这句提示 | `formatReport` 超长时提示用 `agent_read`，总 Dot 没有这个工具 |
@@ -180,9 +180,9 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 **状态机**（`workorder-rules.ts` 的 `updateTransitionProblem`）
 
 1. 起点是 `submitted` 时只能转 `working` 或 `rejected`。不改状态、只更新进度也返回 `invalid_state`，提示 `MSG_ACCEPT_FIRST`"先用 work_order_update 接受任务单（status=working），或者拒绝（status=rejected，写明 rejectReason）"。`requireAccepted`（`plan.update` 等用）的提示是短句"先用 work_order_update 接受任务单"。
-2. 起点是结束状态时一律 `invalid_state`"任务单已经结束"，先于其他状态和字段的核对；身份和归属的核对仍在它前面。`origin=user` 的单写 `rejected` 返回 `bad_request` `MSG_USER_ORDER_NO_REJECT`"用户交代的任务单不能拒绝：有不同意见，直接跟用户说（D-92）"。
+2. 起点是结束状态时一律 `invalid_state`"任务单已经结束"，先于其他状态和字段的核对；身份和归属的核对仍在它前面。`origin=user` 的单写 `rejected` 返回 `bad_request` `MSG_USER_ORDER_NO_REJECT`"用户交代的任务单不能拒绝：有不同意见，直接跟用户说"。
 3. 转 `input_required` 或进入结束状态时，`blockedReason` 自动清空。
-4. 可选字段写空串等于没写：`work_order.create` 的 `dedupeKey`、`basedOnWorkOrderId`，`dot.mail.send` 的 `workOrderId`、`replyToMailId` 用 `|| null`，只认空串，全是空白的不算。`blockedReason` 写空串或全是空白等于清掉，有内容时原样存。
+4. 可选字段写空串等于没写：`work_order.create` 的 `deadline`、`dedupeKey`、`basedOnWorkOrderId` 写空串或全是空白都存 null（`blankToNull`，集成时加的）；`dot.mail.send` 的 `workOrderId`、`replyToMailId` 用 `|| null`，只认空串。`blockedReason` 写空串或全是空白等于清掉，有内容时原样存。
 
 **投给总 Dot**（3.5 的表）
 
@@ -234,7 +234,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 
 **`dot.propose` 和建议的处理**
 
-1. 名字去掉首尾空白后比较：为空 `bad_request`；和现有 Dot 同名、或和待处理的建议同名，`conflict`。
+1. 先拒绝空名字"请写建议的名字"，再过 `checkDotName`（见"集成"一节"Dot 名字的校验"），比较用去掉首尾空白的名字：和现有 Dot 同名、或和待处理的建议同名，`conflict`。
 2. 待处理的建议在全局统计（只有一个总 Dot），满 `MAX_PENDING_PROPOSALS`（3）条返回 `limit_exceeded`。
 3. 请求的 `options` 只有 `decline`（"不建"），`data` 是 `{ name, charter, projectIds, reason }`，`responseCapability: "platform"`，命令结果是 `{ requestId }`。
 4. 照建议创建：请求不存在 `not_found`，不是 `dot_proposal` `bad_request`，已经处理过 `invalid_state`。通过后请求转 `resolved`，`response` 写 `{ decision: "created", dotId }`。
@@ -244,7 +244,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 
 1. 只对专业 Dot；健康状况没变、或者在几种异常之间转换时不投。只在它手上有总 Dot 下发、没结束的单时投；按下单的总 Dot 分组，每个总 Dot 一条，总 Dot 已经不在的跳过。
 2. attrs 是 `{ dot, work_orders }`，`work_orders` 用逗号分隔。
-3. 文字只用平台的固定说法（`PAUSE_REASON`、"出错：模型调用失败，等用户在对话页点重试"、"上下文满了：等用户给它新开会话"），不引用供应商的错误原文。
+3. 文字只用平台的固定说法（`PAUSE_REASON`、"出错：模型调用失败，等用户在对话页点重试"、"出错：新开会话失败，等用户处理"（`errorMessage` 以 `ROTATE_FAILED_PREFIX` 开头时）、"上下文满了：等用户给它新开会话"），不引用供应商的错误原文。换会话失败转 `error` 的那一处（`results.ts`）也会调到这里。
 4. 恢复正常和你手动暂停投 held，其余异常投 pending。
 
 **`adoptAgentIds`**：先去重。Agent 不存在 `not_found`；别人的 `forbidden`"Agent X 不归你管"；已归档、已经挂在单上的 `invalid_state`。结果只在有挂上的 Agent 时才加 `adoptedAgentIds`，否则和 M1 一样。
@@ -269,7 +269,7 @@ B 块填了 `agent.create`、`agent.handover`、`agent.archive`、`workspace.cre
 
 **`agent.archive`**
 
-1. 拒绝：已归档"Agent 已经归档了"；`stopping`"Agent 正在停止：等它停下后再归档"，不设 `archivePending`，停止超时的也拒绝；其余占名额的状态"…还占着并发名额：请先停止它"。
+1. 拒绝：已归档"Agent 已经归档了"；`stopping` 而且没超时"Agent 正在停止：等它停下后再归档"；其余占名额的状态"…还占着并发名额：请先停止它"。停止超时的接受（集成时改的）：记 `archivePending`，再发一次 `process.terminate`，返回 `status: "stopping"`，停下后自动归档；给 Dot 投"你归档了 Agent「标题」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。"，`archivePending` 原来就为真（你又点了一次）时不再投、也不唤醒。
 2. `AGENT_RESUMABLE_IDLE` 里的五种状态直接归档。
 3. Dot 的 Agent 归档时给 Dot 投 `user_agent_action`（source=user）。当场停下的写"你归档了 Agent「标题」：它原来是 X，已当场停下，有 N 条排着的消息没有发出去。"，N 为 0 时省掉后半句；进程还在的写"…正在停下，停下后归档"。只写条数，不写消息原文：那些消息可能是 Dot 自己写的，按第 12 节第 32 题不夹进 source=user 的条目。标题截到 120 字。当场停下的不另投"Agent 已停止"（`stopAgent` 的 silent）。
 
@@ -295,7 +295,7 @@ B 块填了 `agent.create`、`agent.handover`、`agent.archive`、`workspace.cre
 
 **中性写法**
 
-1. 统一的说法："任务由安排你工作的人（Dot 或用户）交给你"、"需要别人决定的事"（`DEVELOPER_INSTRUCTIONS`、`decisionsNeeded` 的说明、`FOLLOWUP_TEXT`）；`submit_report` 的工具说明写"对方先只看到前面一部分"，它的回复写"对方会先看到前面一部分"。
+1. 统一的说法："任务由安排你工作的人（Dot 或用户）交给你"、"需要别人决定的事"（`DEVELOPER_INSTRUCTIONS`、`decisionsNeeded` 的说明、`FOLLOWUP_TEXT`，以及汇报原文 `server/src/mcp/report-text.ts` 里的小标题"## 需要别人决定的事"）；`submit_report` 的工具说明写"对方先只看到前面一部分"，它的回复写"对方会先看到前面一部分"。
 2. `supervisor.ts` 每次开会话（包括 `agent.ensure_session` 带 `nativeThreadId` 恢复）都传 `DEVELOPER_INSTRUCTIONS`，`buildThreadResumeParams` 原样带上（D-162），所以 M1 留下的 Agent 恢复会话时直接换成新的写法。`supervisor-m2-b.test.ts` 用假 driver 核对 `thread/resume` 的参数。
 
 ## C 块：巡检、停滞、规则检查
@@ -307,8 +307,8 @@ C 块填了 `stepAgentWarning`、`watchdog.fire` 的 `model_patrol`、`work_orde
 | 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
 | --- | --- | --- | --- |
 | 巡检摘要里收尾步骤的名字 | 5.2 的示例写"第 2 步（项目检查）" | 按 `lifecycle.ts` 的实际编号（`FINISHING_STEP`）：1 等命令结束、2 检查点提交、3 看汇报、4 项目检查、5 投递结果、6 结束收尾 | spec 的示例只是示意 |
-| `errorStreak` 清空的时机 | 5.4：交回 done 或 partial 汇报时清空 | `settleReportStreak`：当前这一轮已经结束、交了 `done` 或 `partial` 汇报，而且收尾已经过了第 4 步（项目检查），检查不存在、通过或被取消，才清空。检查 `failed`、`timed_out` 不清空，另记一次 `check:<命令名>:<退出码或状态>`。调用点有三处：`agent.event.ingest` 结尾；`effect.result` 里 payload 带 `agentId` 的，处理之后；`drain_commands` | "说做完了、检查却一直以同样方式失败"也能被发现 |
-| 停滞检测比较的失败 | 5.3：失败的轮次和错误条目 | 也算这段时间里失败或超时的项目检查（`check:<名>:<退出码或状态>`）；失败的轮次里，额度受限（`usage_limit`）的不算 | 检查一直以同样方式失败也是没有进展；额度受限不算停滞（D-96） |
+| `errorStreak` 清空的时机 | 5.4：交回 done 或 partial 汇报时清空 | `settleReportStreak`：当前这一轮已经结束、交了 `done` 或 `partial` 汇报，而且收尾已经过了第 4 步（项目检查），检查不存在、通过或被取消，才清空。检查 `failed`、`timed_out` 不清空，另记一次 `check:<命令名>:<退出码或状态>`。调用点有五处：`agent.event.ingest` 结尾；`effect.result` 里 payload 带 `agentId` 的，处理之后；`drain_commands`；收尾中进程意外退出（`lifecycle.ts` 的 `onUnexpectedExit`）；重启后接着收尾（`reconcile.ts`）。后两处是集成时加的 | "说做完了、检查却一直以同样方式失败"也能被发现 |
+| 停滞检测比较的失败 | 5.3：失败的轮次和错误条目 | 也算这段时间里失败或超时的项目检查（`check:<名>:<退出码或状态>`）；额度受限（`usage_limit`）而失败的轮次整轮不看，它的错误条目和项目检查也不算（集成时改的，原来只跳过失败原因） | 检查一直以同样方式失败也是没有进展；额度受限不算停滞（D-96） |
 
 ### 2. spec 没写清、自己定的名字和形状
 
@@ -316,16 +316,16 @@ C 块填了 `stepAgentWarning`、`watchdog.fire` 的 `model_patrol`、`work_orde
 
 1. 摘要标题"模型巡检（第 N 次…）"的 N 是 `patrol.seq + 1`，attrs 的 `patrol` 写处理时的 `seq`（加一之前）。复核不通过时只推进 `seq`、`lastAt` 不动，所以前面跳过过的话，第一份摘要可能写"第 2 次"。
 2. 巡检时 `patrolMark` 和 `patrol` 用 `d.put` 写，不动 `updatedAt`，免得巡检把 `running_silent`（多久没有动静）推后。复核不通过时写的 `dot.updated` 也不动 Dot 的 `updatedAt`。
-3. 到点的基线是 `max(patrol.lastAt, 运行中 Agent 最早的 runStartOf)`，`runStartOf` 依次取 `runningSince`、当前一轮的 `startedAt`、`updatedAt`。`server/src/watchdog/rules.ts` 的 `runStartMs`、`patrolFires` 复制了 `core/src/patrol.ts` 的这套算法（core 的 `index.ts` 不导出 `patrol.ts`），改一边要两边一起改。
+3. 到点的基线是 `max(patrol.lastAt, 运行中 Agent 最早的 runStartOf)`，`runStartOf` 依次取 `runningSince`、当前一轮的 `startedAt`、`updatedAt`。规则只有 `core/src/patrol.ts` 的 `patrolDueAt` 一份，看门狗（`server/src/watchdog/rules.ts`）和决策函数都调它（集成时改的，原来 `rules.ts` 抄了一份）。
 4. `extra.activity` 只取 `ActivityTracker` 和 `Agent.lastActivityAt`，不拿 `updatedAt` 充数；取不到的 Agent 在摘要里不写"最后一次动静"。
 
 **停滞检测**（5.3）
 
 1. 窗口起点：`stall.lastCheckedAt`，没有就用 `acceptedAt`，再没有就用 `createdAt`。名下没有运行中的 Agent、窗口里也没有结束的轮次时，这张单这次不检查。
 2. 实质进展三种：窗口里结束的轮次有 `checkpointCommit`；窗口里结束的轮次交了 `done` 或 `partial` 汇报；`merges` 里有这张单 `status=merged`、`updatedAt` 晚于起点的。
-3. 只有新提交、而且窗口里时间最晚的那个失败的签名等于 `lastErrorSignature` 时，算没有进展（`same_error`）。参与比较的失败：失败的轮次（额度受限的除外，签名 `error:…`）、错误条目（`error:…`）、失败或超时的项目检查。
+3. 只有新提交、而且窗口里时间最晚的那个失败的签名等于 `lastErrorSignature` 时，算没有进展（`same_error`）。参与比较的失败：失败的轮次（签名 `error:…`）、错误条目（`error:…`）、失败或超时的项目检查；额度受限而失败的轮次，这三样都不看。
 4. 冻结：名下没结束的 Agent 全是 `waiting`、`limited`、`queued`（`FROZEN`）。`idle`（跑完一轮、等 Dot 下一步）算没结束，名下有 `idle` 的就不冻结。
-5. 有一轮刚结束、Agent 还在 `finishing` 收尾这一轮（检查点、汇报、检查还没出结果），而且其他信号都不算进展时，记 `pending`：这次不计数，也不推进 `lastCheckedAt`，下次连同它一起看。
+5. 没有进展、也不是 `same_error` 时，以下几种情况记 `pending`：这次不计数，也不推进 `lastCheckedAt`，下次连同它一起看。一是 Agent 还在 `finishing` 收尾刚结束的这一轮（检查点、汇报、检查还没出结果）；另外三种（停止中、检查点提交还在排、平台在追问汇报）是集成时加的，见"集成"一节"停滞检测的 pending"。
 6. 没有进展、这段时间又没出错时，沿用上次记下的 `lastErrorSignature`，免得"提交加报错、空窗、又提交加同一个错"被当成新问题；有进展时按这段时间实际的签名重记，可以是 null。
 7. `level` 到 2 以后记 `settled`：不再加计数、不再触发，只更新 `lastCheckedAt` 和 `lastErrorSignature`，直到有了实质进展。
 8. `stall_detected`、截止时间提醒的正文只含平台的文字、编号和截到 120 字的标题、Dot 名（第 12 节第 32 题）。给你的 `work_order_stalled` 通知按 `{ workOrderId, kind }` 找已有的那条，改写标题和正文，`status` 改回 `unread`、`readAt` 清空，`createdAt` 不变。
@@ -341,7 +341,7 @@ C 块填了 `stepAgentWarning`、`watchdog.fire` 的 `model_patrol`、`work_orde
 1. 错误条目和失败的轮次在一轮结束时一起算（`onTurnTerminal`，在 `enterFinishing` 之前调 `noteTurnOutcome`）：按签名去重后逐个记进 `errorStreak`。签名的种类统一写 `error`（`errorSignature("error", …)`），这样错误条目和失败的轮次能认成同一个错：Codex 先发 error 通知、再报 turn/completed failed，同一个错只算一次。
 2. 停止中的、已经不是当前轮的轮次不算。额度受限而失败的轮次，错误条目和连续失败两样都不算（D-96）。`interrupted` 的轮次：错误条目照算，`failedTurnStreak` 不变。`completed` 把 `failedTurnStreak` 清零。
 3. 连续失败只在正好等于阈值（`failedTurnsCount`）时提醒一次；有一轮正常结束清零后重新计。
-4. 进程意外退出、由 `lifecycle.ts` 的 `onUnexpectedExit` 直接写成 failed 的轮次不经过 ingest，不计数（停滞检测仍会看到这一轮的失败）。
+4. 进程意外退出、由 `lifecycle.ts` 的 `onUnexpectedExit` 直接写成 failed 的轮次不经过 ingest，那里写完之后自己调 `noteTurnOutcome`，照样计入连续失败和同一个错（集成时加的）。
 5. 命令连跑（`command_loop`）：只看第一次出现的条目，同一个条目更新不重复计。指纹是 `shortHash(cwd + "\n" + 去掉首尾空白的命令行)`（两段 FNV-1a，16 位十六进制）。`file_change` 和别的命令重新计；不是 opendots 的 `tool_call` 只加 `toolCalls`，不打断连跑；`server` 是 `opendots` 的条目两样都不算。提醒里命令原文另起一项 source=agent。
 
 **`stepAgentWarning`**
@@ -388,7 +388,7 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 **`info_approval`**
 
-1. 请求：`kind: "info_approval"`，`responseCapability: "platform"`，标题"批准联网信息搜集：<Dot 名>"，正文是问题全文，选项 `approve`（"批准"）、`reject`（"不批准"），`data` 是 `{ infoTaskId, mode, searchSources, mcpServers }`，后两项是启用的搜索来源和 MCP 服务的 label。`request.ts` 的 `respondPlatform` 转调 `respondInfoApproval`。
+1. 请求：`kind: "info_approval"`，`responseCapability: "platform"`，标题"批准联网信息搜集：<Dot 名>"，正文是问题全文，选项 `approve`（"批准"）、`reject`（"不批准"），`data` 是 `{ infoTaskId, mode, searchSources, mcpServers, sources }`：`searchSources`、`mcpServers` 是启用的搜索来源和 MCP 服务的 label，`sources` 是两者合在一起（集成时加的）。`request.ts` 的 `respondPlatform` 转调 `respondInfoApproval`。
 2. 不批准：Dot 收到 `info_failed`，`reason=stopped`，正文"信息搜集任务 <编号>（联网）没有正常结束：用户没有批准这次联网信息搜集，它没有运行。"。你写的说明去掉空白后不为空时，再投一条 `user_reply`（source=user，attrs `{ request, info }`），正文是"你没有批准联网信息搜集 <编号>。"加"说明：<你写的>"，整段转义。批准时不投递，任务转 `queued`。
 
 **`info.start` 的核对**
@@ -396,15 +396,15 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 1. 顺序：先定 Dot；然后按 `dedupeKey` 去重（同一个 Dot、还没结束的任务，不看 `mode`），放在所有校验之前，和 `agent.spawn` 一样；再依次是模型（没配返回 `invalid_state`）、问题（去掉首尾空白再存）、范围、任务单、每个 Dot 的上限。`maxQueuedPerDot` 把 `awaiting_approval`、`queued`、`running`（`INFO_ACTIVE`）都算上，超了返回 `limit_exceeded`。
 2. `web` 带 `workspaceIds` 或 `paths` 直接拒绝（`bad_request`）。
 3. `local` 模式的专业 Dot：`workspaceIds` 每个都要存在、属于绑定的项目（否则 `forbidden`）、不是 `merge_temp`（否则 `bad_request`）、状态 `ready`（否则 `invalid_state`）；省略时取绑定项目里 ready 的 `project_root`，一个都没有返回 `invalid_state`。总 Dot 带 `workspaceIds` 返回 `forbidden`；`settings.info.allowedDirs` 为空返回 `invalid_state`。根目录和 `workspaceIds` 都去重。`local` 模式问题的上限是常量 8000 字（`LOCAL_QUESTION_MAX_CHARS`）。
-4. `paths`（4.2"跑出根目录"，`scopePath`，只做字符串检查）：先去掉首尾空白，拒绝空路径、超过 1000 字的（`MAX_SCOPE_PATH_CHARS`）、带 NUL 的、`\\` 或 `//` 开头的（UNC、`\\?\`、`\\.\`）、只带盘符的相对路径（`C:foo`）、任何一段是 `..` 的（不管有没有跑出去）。然后规范化成 `/` 分隔，去掉 `.` 和空段，相对路径为空时存 `.`。相对路径相对每个根目录；绝对路径必须落在某个根目录下，带盘符的比较时不分大小写。最多 50 条（`MAX_SCOPE_PATHS`），去重，存规范化后的形式。冒号（备用数据流）、设备名、realpath 和文件类型留给运行器按 4.3 第 3 条检查。
+4. `paths`（4.2"跑出根目录"，`scopePath`，只做字符串检查）：先去掉首尾空白，拒绝空路径、超过 1000 字的（`MAX_SCOPE_PATH_CHARS`）、带 NUL 的、`\\` 或 `//` 开头的（UNC、`\\?\`、`\\.\`）、只带盘符的相对路径（`C:foo`）、任何一段是 `..` 的（不管有没有跑出去）。然后规范化成 `/` 分隔，去掉 `.` 和空段，相对路径为空时存 `.`。相对路径相对每个根目录；绝对路径必须落在某个根目录下，带盘符的比较时不分大小写。最多 50 条（`MAX_SCOPE_PATHS`），去重，存规范化后的形式。是 glob 的，再按运行器的上限核对：超过 256 字（`GLOB_MAX_LENGTH`）、或花括号展开超过 32 个（`GLOB_MAX_ALTERNATIVES`），拒绝"glob 太复杂（…）"（集成时加的）。冒号（备用数据流）、设备名、realpath 和文件类型留给运行器按 4.3 第 3 条检查。
 5. 命令结果：`info.start` 返回 `{ infoTaskId, status }`，`status` 是 schedule 判断之后的，可能直接是 `running`；去重命中时加 `deduplicated: true`。`info.stop` 返回 `{ infoTaskId, status }`，在跑、要等结果的加 `stopRequested: true`。
 
 **调度**（`schedule.ts` 的 `startInfoTasks`）：按 `createdAt` 依次启动，不超过 `maxConcurrent`。Dot 不存在、`paused` 或 `error` 时跳过它的任务（`context_full` 照常启动），后面别的 Dot 的照样启动。`logFile` 在开始跑时写成相对数据目录的 `info/<编号>/log.jsonl`（core 不知道数据目录在哪里），开始之前为 null。
 
 **结果**
 
-1. 全文的格式（`formatInfoResult`）：没用 `submit_result` 交回的，开头写"（它没有用 submit_result 交回，下面是它最后一条回复）"；然后是"结论："、"发现："（每条带"［来源 n、m］"）、"来源："（"[n] 网页/文件/MCP ref「title」"）、"没查到的："。超长时在截断处写"…（已截断，共 N 字；全文已保存，可用 info_read 查看）"。
-2. 投递截断了时，存着的结果置 `InfoResult.truncated: true`，存的是全文。
+1. 全文的格式和截断见"集成"一节"信息搜集结果的文字版和截断"：文字版是 `formatInfoResult`；投递超过 `resultMaxChars` 时截到这个长度，加"（结果超过 N 字的上限，已截断。全文已保存，可用 info_read 查看）"。没用 `submit_result` 交回的，开头写"（它没有用 submit_result 交回，下面是它最后一条回复）"。
+2. 投递截断了时，存着的结果置 `InfoResult.truncated: true`，存的是运行器交回的那一份（只在超过 20 万字时截过）。
 3. 没有中间投递，只在任务结束时投（第 12 节第 27 题）。
 4. 执行器 `cancelled` 不带结果、又没人要求停的，正文写"它被取消了，没有交回结果，不会自动重跑。要不要重做由你决定。"。
 
@@ -412,9 +412,9 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 1. `running` 的任务先强制取消 `info.run`，再按 `stopRequestedBy` 分：`user` 转 `stopped`，`work_order` 转 `stopped` 且不投递，其余转 `interrupted`（"平台重启时它还在跑……要不要重做由你决定"）。不区分 `info.run` 有没有被认领过：对账第 5 步已经取消了动作，看不到原来的状态，所以还没被认领的也按 `interrupted` 处理。
 2. 重启摘要"信息搜集："一段每行写成"- 「问题前 60 字」（编号，Dot 名，联网/本地）：…"。
-3. 摘要里"通知了 N 个 Dot"沿用 M1 的计数，只收到 `info_failed` 的 Dot 不算在里面。
+3. 摘要里"通知了 N 个 Dot"把只收到 `info_failed` 的 Dot 也算上，同一个 Dot 只算一次（集成时改的）。任务单结束停下的不投递，不算。
 
-**日花费**：core 导出 `infoCostOf(view, dotId, onDay)`，按 `startedAt` 那天算，现在只有测试用；DotRuntime 的 `costToday()` 自己累加（见 E 块 E1），上限在 Dot 每次模型请求之前检查。所以 Dot 空闲时，在跑的信息搜集让日花费超了上限，要等 Dot 下次被唤醒（通常就是那条结果投递）才暂停它；在这之前结束一个任务，排着的下一个仍可能被启动。
+**日花费**：core 导出 `infoCostOf(view, dotId, onDay)`，按 `startedAt` 那天算，`startedAt` 为 null 的不算。DotRuntime 的 `costToday()` 用它加上信息搜集的花费（见 E 块 E1），上限在 Dot 每次模型请求之前检查。Dot 空闲时，信息搜集的用量一变（`info_task.updated`），`noteInfoCost()` 就检查一次，到了上限当场以 `actor=runtime` 提交 `dot.pause(daily_cost)`；暂停之后 `schedule.ts` 不再启动它排着的任务。Dot 正在跑一轮时，等它下一次请求之前检查。
 
 ## D 块（net）：信息搜集运行器、搜索和抓取
 
@@ -450,18 +450,18 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 2. 只支持 `http://` 代理（CONNECT 隧道）。socks 等其他协议报"不支持 X 代理，只支持 http 代理"，当成配置错误，不会悄悄直连。`Proxy-Authorization` 只放在发给代理的 CONNECT 请求里。
 3. CONNECT 的目标是核对过的 IP 字面地址，TLS SNI 和 `Host` 头用原来的主机名，有测试覆盖。http:// 的网址在配了代理时也走 CONNECT，不用转发式代理，这样能钉住 IP。`NO_PROXY` 命中的主机直接连钉住的 IP。
 4. 残留风险：会按 SNI 或 Host 重新解析域名的代理（比如 xray/v2ray 的 destOverride）能绕过 IP 钉住，平台这一层挡不住，代理必须可信。
-5. 搜索来源用 `trustedRequest`：不做 SSRF 检查、不跟随重定向（3xx 报错），走代理时 CONNECT 到主机名。MCP 不走这套客户端：`mcp/connection.ts` 用 `fetch`（默认是全局的），加 `redirect: "error"`，见 D 块（local）。
+5. 搜索来源用 `trustedRequest`：不做 SSRF 检查、不跟随重定向（3xx 报错），走代理时 CONNECT 到主机名。远程 MCP 集成时也改走这套客户端（`net/fetcher.ts` 的 `trustedFetch`），代理规则相同，见"集成"一节"MCP 走代理和可信 fetch"。
 
 **文件布局：`<数据目录>/info/<编号>/`**（`files.ts`）
 
 1. 编号经 `safeSegment` 转成目录名：`[A-Za-z0-9_.-]` 原样保留，其余字节写成 `~XX`（`~` 本身也编码）；全由点组成的名字（`.`、`..`）也编码。
 2. `log.jsonl`：每行是 `{ seq, at, tool, params, resultChars, durationMs, outbound, error }`。`params` 只对值脱敏，JSON 超过 4000 字时写成 `{ truncated: true, json: 前 4000 字 }`；`error` 截到 1000 字。除了每次工具调用一行，还有：
-   - `fetch_hop`：每一跳、每个地址的连接尝试各一条，网址字面检查不过的也记；`outbound` 表示试过连出去，连接失败也算。
+   - `fetch_hop`：每一跳、每个地址的连接尝试各一条，网址字面检查不过的也记；`outbound` 是连到的地址非空，网址检查不过的为 false。
    - `submit_result`：只记 `summaryChars`、`findings`、`sources` 这几个数。
    - `mcp_setup`，以及各工具提供者经 `ctx.log` 记的种类（见 D 块（local））。
-   - `web_search`、`fetch_url`、`mcp__*` 的工具行一律记 `outbound: true`。
-3. `pages/<n>.md`：脱敏后的网页全文。`pages/<n>.json`：`{ n, url, finalUrl, title, contentType, chars, truncated, fetchedAt }`，`url`、`finalUrl` 已脱敏；`contentType` 是合法的 MIME 类型，或者"格式不对的类型"，没有 content-type 时是"未知"。
-4. `result.json`：`{ status, result, failure, usage, finishedAt }`，`result` 是完整、没截断的 InfoResult 或 null。`result.md`：`renderInfoResultText` 生成的文字版，分"结论："、"发现："（每条后面标"（来源 [n]）"，没写来源的标"（没有注明来源）"）、"来源："（"[n] 标题 — 地址（网页/文件/MCP）"）、"没查到的："。
+   - 工具行的 `outbound`：联网的工具（`web_search`、`fetch_url`、`mcp__*`）、被放行执行了、结果没标 `NOT_SENT`，三条都满足才为真。工具执行中经 `ctx.log` 写的条目，`params` 里另有 `level: "detail"` 和 `parent`。这两条是集成时改的，见"集成"一节"日志的 outbound 分层"。
+3. `pages/<n>.md`：网页全文，标题和正文先脱敏、再按格式扫一遍密钥（`cleanText`）。`pages/<n>.json`：`{ n, url, finalUrl, title, contentType, chars, truncated, fetchedAt }`，`url`、`finalUrl` 已脱敏；`contentType` 是合法的 MIME 类型，或者"格式不对的类型"，没有 content-type 时是"未知"。
+4. `result.json`：`{ status, result, failure, usage, finishedAt }`，`result` 是完整、没截断的 InfoResult 或 null。`result.md` 是它的文字版，由 `renderInfoResultText` 生成，这个函数就是 core 的 `formatInfoResult`，格式见"集成"一节"信息搜集结果的文字版和截断"。
 5. 写文件失败只记下第一次的错误，结束时警告，不影响结算。
 6. `<数据目录>/info` 在 `createOpenDots` 启动时就建好，并加进 Codex Agent 的拒绝读取列表（`runtime/env.ts`）。
 
@@ -509,11 +509,11 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 1. 新的可选字段 `InfoEffectDeps.closeGraceMs`（默认 5 秒）：任务结束时，每个工具集的 `close()` 依次各等最多这么久，超时警告；最后几次 `info.usage` 的提交在截止之前循环等，超时不记日志；写任务文件最多等这么久，超时警告。
 2. `failure.message` 先脱敏，再截到 2000 字（`FAILURE_MAX_CHARS`）。
-3. 平台自己的工具结果（`isPlatformResult`）不包信封，但照样脱敏、`escapeEnvelope`。里面引用的对方文字：Content-Type 经 `showMime` 过滤；Location 只留可见 ASCII，`<<` 改成 `<?`，截到 200 字；worker 的错误截到 300 字。model_native 的 `errorMessage` 和 `SearchError` 的文字只脱敏、转义，不截断。
+3. 平台自己的工具结果（`isPlatformResult`）不包信封，但照样脱敏、`escapeEnvelope`。里面引用的对方文字：Content-Type 经 `showMime` 过滤；Location 只留可见 ASCII，`<<` 改成 `<?`，截到 200 字；worker 的错误截到 300 字。搜索服务和模型供应商的错误原文（`SearchError`、model_native 的 `errorMessage`）集成时改成另起一项 `source=external`，截到 1000 字，见"集成"一节"外部错误文字和试搜"。
 
-**清除泄露**（7.7）：`app.ts` 在 `purgeLeak` 之后调 `info/purge.ts` 的 `purgeInfoFiles(dataDir, leakRedactor(vault, input))`，改写的文件数加进 `rewrittenFiles`。它改写 `info/` 下所有文本文件，比 7.7 列的 `log.jsonl`、`pages/*.md` 更全：.json 和 .jsonl（逐行）按值脱敏，解析不了退回按文字脱敏；符号链接跳过，前 8 KB 有 NUL 的二进制文件跳过；先写临时文件再 rename，保留原文件的权限。
+**清除泄露**（7.7）：`app.ts` 在 `purgeLeak` 之后调 `info/purge.ts` 的 `purgeInfoFiles(dataDir, leakRedactor(vault, input))`，改写的文件数加进 `rewrittenFiles`。它改写 `info/` 下所有文本文件，比 7.7 列的 `log.jsonl`、`pages/*.md` 更全：.json 和 .jsonl（逐行）按值脱敏，解析不了退回按文字脱敏；符号链接跳过，前 8 KB 有 NUL 的二进制文件跳过；先写临时文件再 rename，保留原文件的权限。还在跑的任务怎么处理，见"集成"一节"清除泄露和在跑的信息搜集任务"。
 
-**测试用的选项**：`allowLoopbackForTests`、`lookup`、`tlsCa`、`searchSource`、`timers`、`retryDelaysMs`（还有 `resolveModel`、`streamSimple`）都通过 `createOpenDots(options.info)` 传入，不进设置。`info/testing/tls-fixture.ts` 里嵌了一个只给测试用的自签证书和私钥（EC P-256，CN `fetch.test`，SAN `fetch.test` 和 `other.test`），密钥扫描工具可能会报，这是预期的。
+**测试用的选项**：`allowLoopbackForTests`、`lookup`、`tlsCa`、`searchSource`、`timers`、`retryDelaysMs`（还有 `resolveModel`、`streamSimple`）都通过 `createOpenDots(options.info)` 传入，不进设置。`info/testing/tls-fixture.ts` 里嵌了一个只给测试用的自签证书和私钥（EC P-256，CN `fetch.test`，SAN `fetch.test` 和 `other.test`），密钥扫描工具可能会报，这是预期的。它们是 `TEST_CERT`、`TEST_KEY`，只经 `@opendots/server/testing` 导出。
 
 ### 3. 测试
 
@@ -542,14 +542,14 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 3. 推送流：SDK 在 initialized 之后会发 GET 开推送流；我们给的 `fetch` 对 GET 直接在本地回 405，SDK 照规范静默当作"服务端不提供"。重连也走 GET，所以 `reconnectionOptions.maxRetries` 设为 0。
 4. 按字节截断：SDK 整个读响应体（`response.json()` 或 SSE 的读取器），自己没有上限，但 transport 接受自定义的 `fetch`。我们的 `fetch` 在 SDK 读之前给响应体套一层计数的 `TransformStream`，计的是解压后的字节；超过 1 MB（`MCP_MAX_RESPONSE_BYTES`）就让流报错，并中止当前请求，统一报 `McpResponseTooLarge`；`Content-Length` 已经超过上限的直接取消。
 5. 坑：POST 的 SSE 流出错时，SDK 只触发 `onerror`，不会让挂着的请求失败，请求会挂到超时。所以同一个连接的请求串行执行，每个请求配一个 `AbortController`（和外部的 signal 合并），超了上限就主动 abort。
-6. `fetch` 强制 `redirect: "error"`，不跟随重定向，令牌不会被带到别的地址。令牌放进 `requestInit.headers` 的 `Authorization: Bearer`，不用 `authProvider`、OAuth。连接超时 15 秒（`MCP_CONNECT_TIMEOUT_MS`），单次请求超时 60 秒（`MCP_REQUEST_TIMEOUT_MS`）。
+6. `fetch` 强制 `redirect: "error"`，不跟随重定向，令牌不会被带到别的地址。底下的客户端集成时换成了 `net/fetcher.ts` 的 `trustedFetch`，按平台的环境变量走代理（见"集成"一节"MCP 走代理和可信 fetch"）。令牌放进 `requestInit.headers` 的 `Authorization: Bearer`，不用 `authProvider`、OAuth。连接超时 15 秒（`MCP_CONNECT_TIMEOUT_MS`），单次请求超时 60 秒（`MCP_REQUEST_TIMEOUT_MS`）。
 7. `Client` 默认用 Ajv 编译工具的 `outputSchema`，等于把对方给的 schema 编译成代码；换成一律放行的 `NO_VALIDATION`。`callTool` 会拒绝标了 `execution.taskSupport: "required"` 的工具（SDK 自己的行为）。
 8. 列出工具时，每一项是 `McpAllowedTool` 加上 `title` 和 `annotations` 里的 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`（只取布尔值），只给你参考。
 9. 每个连接最多接 100 个服务端发来的请求（`MCP_MAX_SERVER_REQUESTS`），超了就关掉连接；被拒的请求只逐个记前 20 个（`MAX_REJECT_LOGS`），之后记一条"后面的不再逐个记"。
 10. 工具名：`mcp__<服务编号>__<工具名>`，不是 `[A-Za-z0-9_-]` 的字符换成 `_`；超过 64 字或重名时截到 55 字，再加 `_` 和 8 位哈希。
 11. 哈希：`sha256(规范化 JSON [name, description ?? "", inputSchema ?? null])` 的十六进制；规范化时对象的键排序，值为 undefined 的键去掉。比对时既比当前的工具，也比存下来那一份自己的哈希。
 12. 结果一次最多 6 万字（`MCP_RESULT_MAX_CHARS`），超了截断并写"（结果太长，已截断）"；错误文字最多 1000 字。
-13. 日志的 kind：`local_denied`、`mcp_connect`、`mcp_ready`、`mcp_unavailable`、`mcp_tools_changed`、`mcp_server_request_rejected`、`mcp_call`（`outbound: true`）、`mcp_result`、`mcp_notify_failed`。工具提供者用 `info/provider.ts` 的 `InfoToolContext`（`task`、`settings`、`dataDir`、`signal`、`redact`、`log`、`budget`）。
+13. 日志的 kind：`local_denied`、`mcp_connect`、`mcp_ready`、`mcp_unavailable`、`mcp_tools_changed`、`mcp_server_request_rejected`、`mcp_call`、`mcp_result`、`mcp_notify_failed`。`mcp_call` 在参数真的发出去时 `outbound: true`；参数里有已知的密钥值时不发，记 `outbound: false` 和 `error`（集成时加的）。工具提供者用 `info/provider.ts` 的 `InfoToolContext`（`task`、`settings`、`dataDir`、`signal`、`redact`、`log`、`budget`）。
 
 **病态正则**（第 11 节第 14 项，`local/regex.ts`）
 
@@ -577,14 +577,14 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 **`scope.paths`**（`local/scope.ts`）
 
-1. 写字面路径或 glob。不带 `/` 的 glob 和路径的每一段比，所以名字匹配的目录下面整棵子树都在范围里；带 `/` 的 glob 只要本身或某一层上级目录匹配就算。绝对路径的条目只对第一个包含它的根目录生效。
+1. 写字面路径或 glob。不带 `/` 的 glob 只拿文件名（路径的最后一段）去比，上级目录的名字不算：`*.md` 选中 `a/b/readme.md`，不选中 `x.md/secret.txt`。带 `/` 的 glob 只要本身或某一层上级目录匹配就算。绝对路径的条目只对第一个包含它的根目录生效。
 2. 目录分三种：在范围里、通往范围（`ancestor`）、不相干。通往范围的照样能列，列出时再逐项过滤。
 3. 失败时关上：带 `..` 的条目、不在任何根目录下的绝对路径、太复杂的 glob，这条规则什么都不匹配，不再算"不限定"。
 
 **glob**（`local/glob.ts`）
 
 1. 支持 `*`（不跨 `/`）、`?`、`[...]`（含 `[!x]`、`[^x]` 和范围）、整段的 `**`、`{a,b}`（可以嵌套）。`*` 也匹配以 `.` 开头的名字，没有 minimatch 的 dot 规则。展开最多 32 个（`GLOB_MAX_ALTERNATIVES`，超了报 glob 太复杂），一条最长 256 字（`GLOB_MAX_LENGTH`）。
-2. 模型或 Dot 给的 glob 不能交给 `node:path` 的 `matchesGlob` 或 minimatch：`{a,b}` 重复 16 次会卡几分钟，8 对 `*a` 加 `b` 配 40 字的名字要 4 秒。E 块的 `dot/glob.ts` 把每个 `*` 换成 `[^/]*` 正则，也有多项式回溯的风险；它的规则来自你配置的文档规则，风险低。
+2. 模型或 Dot 给的 glob 不能交给 `node:path` 的 `matchesGlob` 或 minimatch：`{a,b}` 重复 16 次会卡几分钟，8 对 `*a` 加 `b` 配 40 字的名字要 4 秒。E 块的 `dot/glob.ts` 现在也不用正则：把规则编译成记号表，按状态集合逐个字符推进，不回溯，时间是路径长度乘记号数。
 
 **数据目录和根目录**
 
@@ -597,7 +597,7 @@ D 块在 core 里填了 `info.start`、`info.stop`、`info.usage`、`respondInfo
 
 ## E 块（E1）：状态板、doRotate 和系统提示词
 
-E1 做了状态板（新文件 `core/src/board.ts`）、`takenBoard` 和 `queuedBoard`、`doRotate` 按身份生成工具集和系统提示词、`roleLine`、held 都随批、日花费加上信息搜集。`board.ts` 由 `core/src/envelope.ts` 末尾的 `export * from "./board.ts"` 转出，`core/src/index.ts` 不直接导出它。
+E1 做了状态板（新文件 `core/src/board.ts`）、`takenBoard` 和 `queuedBoard`、`doRotate` 按身份生成工具集和系统提示词、`roleLine`、held 都随批、日花费加上信息搜集。`board.ts` 由 `core/src/index.ts` 直接 `export *` 导出（集成时从 `envelope.ts` 挪过来）。
 
 ### 1. 和 m2-spec 不一致的地方
 
@@ -615,9 +615,9 @@ E1 做了状态板（新文件 `core/src/board.ts`）、`takenBoard` 和 `queued
 
 1. 状态更新、状态板接在这一批各条投递之后，作为最后一项：`<<od:nonce:item source=platform kind=status_update|status_board>>`。它不是投递，不唤醒 Dot，也不影响 `batchRole`。`dot.message.append` 只在这批附了状态更新时才带 `board`，所以没附的 `DotMessage.board` 是 null。
 2. 生成状态更新出错时（`buildBoard` 或 `diffBoard` 抛错），这一批照常送、不附状态更新，基线不动，`log.error` 记一条；下一批再比，变化不会丢。
-3. "未挂任务单"（`isUntracked`）是 `createdBy=user` 而且 `workOrderId=null`，也就是交给 Dot、还没登记进任务单的 Agent，列在"未挂任务单的 Agent（用户交给你、还没登记进任务单）"一节。Dot 自己没开任务单就派的 Agent 留在"Agent"一节。
+3. "未挂任务单"（`isUntrackedAgent`）是有 Dot、交给 Dot 接管过（`takenOverAt` 有值）、`workOrderId=null`、没归档的 Agent，列在"未挂任务单的 Agent（用户交给你、还没登记进任务单）"一节。Dot 自己没开任务单就派的 Agent 留在"Agent"一节。这个定义是集成时统一的，见"集成"一节。
 4. 快照里的文字：任务单、Agent、请求的标题截到 120 字（`TITLE_MAX`）；专业 Dot 的进度、需要补充、受阻原因截到 300 字（`SENTENCE_MAX`），先把空白折成一行。总 Dot 的快照里这三项一律是 null；`toDotId` 只有总 Dot 的快照才写。
-5. 压缩照 3.3 的顺序：先把完成和跳过的步骤只写个数；再把 Agent 减到占名额的和有待处理请求的；还超就截掉对象。每次从对象最多的那一节去掉最后一项（一样多时取后面的节），按估算一次去掉几项再重排，去掉的项数最少。连各节标题都放不下时，硬截。
+5. 压缩照 3.3 的顺序：先把完成和跳过的步骤只写个数；再把 Agent 减到占名额的和有待处理请求的；还超就截掉对象。每次从对象最多的那一节去掉最后一项（一样多时取后面的节），按估算一次去掉几项再重排，去掉的项数最少。连各节标题都放不下时，硬截。截完变空的节写"（没有列出，见末尾）"，本来就没有内容的节写"没有。"（集成时改的）。
 6. 状态更新的措辞：
    - 新的对象："新任务单"、"新 Agent"、"新信息搜集"、"新的待处理请求"。
    - 状态变了："…：从 A 到 B"。
@@ -636,7 +636,8 @@ E1 做了状态板（新文件 `core/src/board.ts`）、`takenBoard` 和 `queued
 **批次和花费**
 
 1. 第 12 节第 26 题：`selectBatch` 把所有 held 的投递（不限 `interim`）随下一批送进去，至少有一条 pending 才拼。M1 里只有 `interim` 会是 held，不影响 M1 的行为；里程碑 2 里 held 的还有名册通知、专业 Dot 恢复正常或被你手动暂停时给总 Dot 的通知（见 A 块）。
-2. `costToday()` 是这一轮的花费，加上今天（本地日期）开始的 `dotTurns.costUsd`，再加上这个 Dot 发起、`startedAt` 的本地日期是今天的 `InfoTask.usage.costUsd`：在跑的取当前值，结束的取最终值，`startedAt` 为 null 的不算。
+2. `costToday()` 是这一轮的花费，加上今天（本地日期）开始的 `dotTurns.costUsd`，再加上 core 的 `infoCostOf` 算的信息搜集花费：这个 Dot 发起、`startedAt` 的本地日期是今天的 `InfoTask.usage.costUsd`，在跑的取当前值，结束的取最终值，`startedAt` 为 null 的不算。
+3. `manager.ts` 收到 `info_task.updated` 时调发起的 Dot 的 `noteInfoCost()`：Dot 空闲、不在换会话、日花费到了上限，就在微任务里提交 `dot.pause(daily_cost)`，同一段时间只提交一次。Dot 正在跑一轮时不管，下一次请求之前照常检查（集成时加的）。
 
 ## E 块（E2）：查询工具、分页和缓存失效
 
@@ -662,7 +663,7 @@ E2 做了总 Dot 的查询工具（`dot_list`、`dot_status`、`work_order_list`
 
 1. `work_order_read`、转交报告的全文、`info_read` 按字数分页，每页 3 万字（`PAGE_CHARS`），参数 `page` 从 1 开始。只有一页时不加页脚，和 M1 一样；多页时页脚写"（第 p/N 页，下一页请带 page=p+1）"或"（第 p/N 页，已经是最后一页）"；页码超出时报"只有 N 页，没有第 p 页"。跨页的信封段在每一页里各自包好。`agent_read` 仍用 M1 的不透明 cursor。
 2. 专业 Dot 不带编号调 `work_order_read`，照 M1 列出在办的单，每张单只放第一页，超过一页的写明"（这张单的全文共 N 页，后面的请用 work_order_read 带 workOrderId="…" 和 page=2 起翻页）"。
-3. 总 Dot 的 `work_order_read` 必须带 `workOrderId`；缺了时参数解析报错，后面附提示"work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list"（`tools.ts` 的 `PARAM_HINTS`）。
+3. 总 Dot 的 `work_order_read` 必须带 `workOrderId`；缺了时参数解析报错，后面附提示"work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list"（`tools.ts` 的 `PARAM_HINTS`）。带 `forwardedReport` 时 `workOrderId` 可以写空串（读消息转交的报告，见下面"原单和转交报告"）。
 
 **来源标注**（3.5 的分段规则用到查询结果上）
 
@@ -674,9 +675,10 @@ E2 做了总 Dot 的查询工具（`dot_list`、`dot_status`、`work_order_list`
 **原单和转交报告**
 
 1. 专业 Dot 查看原单：从自己办理的任意一张单（不论状态）沿 `basedOnWorkOrderId` 往上数，最多 3 层。自己的单上写"引用的原单：X（可以用 work_order_read 查看）"；引用的原单已经在第 3 层以外时写"（超过 3 层，你看不到）"。
-2. 转交报告只能读这张单 `forwardedReports` 里列出的那几份；正文复用 `agent_read` 的汇报写法（`renderReport`），标 source=agent kind=forwarded_report，attrs 带 `agent`、`turn`、`work_order`。
+2. 任务单转交的报告只能读这张单 `forwardedReports` 里列出的那几份；正文复用 `agent_read` 的汇报写法（`renderReport`），标 source=agent kind=forwarded_report，attrs 带 `agent`、`turn`、`work_order`。
+3. `dot_send` 转交的报告记在 `DotMail.forwardedReports`，集成时补了这条路：带的单上没有这一份时，在调用方收发的消息里找（`mailForwarding`），attrs 是 `agent`、`turn`、`mail`，消息挂了单的再带 `work_order`。细节见"集成"一节"转交报告的两条路"。
 
-**`info_read`**：两种 Dot 都只能看自己发起的、已经结束的任务，没结束的报"…还没结束（状态），结束后结果会作为投递送回"。结果标 source=agent kind=info_result（attrs 带 `info`、`mode`、`work_order`），失败原因标 source=external kind=info_failure，截到 1000 字。只有部分结果、或者没有用 `submit_result` 交回时，平台在开头说明："下面是部分结果。"、"（它没有用 submit_result 交回，下面取的是它最后一条回复）"。
+**`info_read`**：两种 Dot 都只能看自己发起的、已经结束的任务，没结束的报"…还没结束（状态），结束后结果会作为投递送回"。全文先读运行器写的 `result.md`，读不到或为空再用 `formatInfoResult(task.result)`。结果标 source=agent kind=info_result（attrs 带 `info`、`mode`、`work_order`），失败原因标 source=external kind=info_failure，截到 1000 字。只有部分结果、或者没有用 `submit_result` 交回时，平台在开头说明："下面是部分结果。"、"（它没有用 submit_result 交回，下面是它最后一条回复）"，后一句和 core 投递时写的相同。
 
 **旧会话**（3.6 第 3 条）
 
@@ -691,7 +693,14 @@ E2 做了总 Dot 的查询工具（`dot_list`、`dot_status`、`work_order_list`
 3. 总 Dot 的 `work_order_list` 不筛状态时只列没结束的单，末尾写"另有 N 张已经结束，用 status 筛选查看。"。`work_order_list` 和 `agent_list` 最多 200 行（`LIST_MAX`），`dot_list` 不截。
 4. `dot_status`：上下文用量是当前会话的 `lastContextTokens` 对比 `dot.model.contextWindow`；最近一轮是 `dotTurns` 按 `startedAt` 取最新的一条；待处理请求是 `status=pending`、属于这个 Dot 或它没归档的 Agent 的，按种类计数；Agent 最多列 50 个。只能查专业 Dot，传总 Dot 或不存在的编号报"X 不是专业 Dot（名册用 dot_list 查看）"。
 
-**假宿主**（`server/src/dot/testing/fake-host.ts`）：身份核对是 core 规则的简化版，错误码和文案照 core（`forbidden`、`conflict`、`invalid_state`"先用 work_order_update 接受任务单"等）。和 core 一样，找不到会话报 `forbidden`（M1 的假宿主原来报 `conflict`），在 `rotating` 或不是当前会话报 `conflict`。`work_order.create`、`update`、`cancel` 只改状态：不发投递、不停 Agent、不检查旧会话，`trigger` 固定为 `other`。
+**假宿主**（`server/src/dot/testing/fake-host.ts`）：身份核对是 core 规则的简化版，错误码和文案照 core（`forbidden`、`conflict`、`invalid_state`"先用 work_order_update 接受任务单"等）。和 core 一样，找不到会话报 `forbidden`（M1 的假宿主原来报 `conflict`），在 `rotating` 或不是当前会话报 `conflict`。`work_order.create`、`update`、`cancel` 只改状态：不发投递、不停 Agent，`trigger` 固定为 `other`。集成时又跟上了 core 的几条：
+
+1. 收件方还在旧会话时，`work_order.create` 和 `dot.mail.send` 拒绝（`rejectOldSession`，`invalid_state`）。
+2. Dot 名字照 core 的 `checkDotName` 核对：`dot.create`、改名的 `dot.update`（原样写回不核对）、`dot.propose`。名字放进文字时照 core 截到 60 字。
+3. 只有专业 Dot 核对巡检间隔：新建时核对，修改时给了间隔或模型才核对。
+4. 总 Dot 的 `work_order.cancel` 要写理由（"取消任务单时请写明理由（reason）"），停下挂在单上的信息搜集任务（排队和等批准的直接改成 `stopped`；在跑的只记 `stopRequestedBy: "work_order"`，去向写 `stopping`，假宿主不跑 `info.run`），结果里带总 Dot 自己登记的那些 `infoTasks`。
+5. `dot.propose` 只做名字和重名检查，返回 `requestId`，不建请求。
+6. 还没跟上的：`requireRole` 的拒绝文字和 `work_order.update` 的三处拒绝文字仍带 D-编号（见"还没做的"）。
 
 ### 3. 测试
 
@@ -705,7 +714,7 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
 
 | 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
 | --- | --- | --- | --- |
-| 信息搜集设置里的代理提示 | 8.2：配了代理而 SSRF 还没验证时显示 | 一直显示一段固定的文字："走代理时抓取的内网防护是尽力而为：配了代理（HTTPS_PROXY）时…" | — |
+| 信息搜集设置里的代理提示 | 8.2：配了代理而 SSRF 还没验证时显示 | 一直显示一段固定的文字："走代理时抓取的内网防护是尽力而为：配了代理（HTTPS_PROXY / HTTP_PROXY）时…" | — |
 
 ### 2. spec 没写清、自己定的名字和形状
 
@@ -713,7 +722,7 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
 
 1. 排序（`lib/requests.ts`）：阻塞的请求在最前，然后按种类：`agent_approval`、`spawn_approval`、`info_approval`、`command_config_approval`、`workspace_request`、`agent_question`、`dot_question`，`dot_proposal`（不急）排最后；同类按创建时间先后。
 2. `dot_proposal`："按建议创建"不是对请求的回复，而是打开 `#/dots/new?proposal=<请求编号>`。表单从待处理的请求里取 `data` 预填名字、职责、项目（没有名字时用请求的标题），提交的 `dot.create` 带 `proposalRequestId`。"不建"发 `request.respond`，`optionId` 固定为 `decline`，可附理由（"不建的理由（可选，会告诉总 Dot）"）。待处理列表里找不到这条建议时不预填，提示"这条建议已经处理过或者不在了，下面是空白的新建表单。"。
-3. `info_approval`：请求没带选项时，默认用 `approve`（批准）和 `reject`（不批）。问题全文按外部内容显示（`pre.ext-block`）。`data` 里没有 `sources` 时，用当前设置里启用的搜索来源和 MCP 服务（写成"label（MCP）"）顶上，标题写"当前设置里启用的来源"。
+3. `info_approval`：请求没带选项时，默认用 `approve`（批准）和 `reject`（不批）。问题全文按外部内容显示（`pre.ext-block`）。搜索来源和 MCP 服务分两栏，读 `data` 的 `searchSources`、`mcpServers`（不读 `sources`）。哪一栏的 `data` 缺了，就用当前设置里启用的顶上，那一栏的标题后面写"（当前设置里启用的）"。
 
 **直接新建 Agent**
 
@@ -727,7 +736,7 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
 1. 不能选的 Dot 在下拉框里灰掉，名字后面写原因（`handoverDotProblem`，依次判断）：总 Dot；没绑定 Agent 所在的项目（查不到项目时不拦，交给服务端）；Agent 的预设超过 Dot 的权限上限（`PRESET_RANK`）；Dot 还在旧会话上。能选的排前面，同类按名字排。
 2. 能挂的任务单只有这个 Dot 在办（`working`、`input_required`）的。
 
-**归档**：只有 `idle`、`completed`、`interrupted`、`failed`、`stopped`、`queued` 的 Agent 能归档（`AGENT_ARCHIVABLE`）；已归档的提示"已经归档了"，其他状态提示"它正在占用名额，先停止再归档"。
+**归档**（`lib/status.ts` 的 `agentArchiveBlock`）：`idle`、`completed`、`interrupted`、`failed`、`stopped`、`queued`、`limited` 的 Agent 能归档（`AGENT_ARCHIVABLE`）。`stopping` 的分三种：记着 `archivePending` 的提示"已经要求归档了：停下后自动归档"，不让再点；停止超时（`stopping.timedOut`）的能归档，core 返回 `status: "stopping"`，网页提示"它还在停下，停下后自动归档"；没超时的提示"正在停止：等它停下后再归档"。已归档的提示"已经归档了"，其他状态提示"它正在占用名额，先停止再归档"。停止超时和 `archivePending` 这两种是集成时加的。
 
 **任务单看板**
 
@@ -753,15 +762,17 @@ F 块做了 8.2 的全部（`packages/web/src/**`）。
    - 常规：`maxConcurrentAgents`、`runaway`、`usage`、`watchdog`、`workspace`、`executor`、`codex`，以及两条默认编排指引；
    - 巡检：`patrol`、`rules`、`dots`；
    - 信息搜集：`info`。
-2. 巡检的默认间隔和某个没设自己间隔的专业 Dot 的缓存有效期不合时（`patrolDefaultConflicts`），网页把它算作错误、不让保存，因为服务端会拒绝这次 `settings.update`。网页每次保存都核对。
+2. 巡检的默认间隔和某个没设自己间隔的专业 Dot 的缓存有效期不合时（`patrolDefaultConflicts`），网页把它算作错误、不让保存，因为服务端会拒绝这次 `settings.update`。核对的范围和服务端一样（集成时改的）：巡检页只在默认间隔改了时核对（`PatrolSettings` 传入服务端现在的值 `savedIntervalMin`）；Dot 表单新建专业 Dot 时都核对，修改时只在改了模型或巡检间隔时核对（`dotFormProblems`）；总 Dot 都不核对。
 3. 设置表单在缓存里已有设置时直接用它起步。密钥输入框和试搜输入框按回车只执行各自的操作，不会提交整个设置表单。
 
 **信息搜集设置**
 
 1. 只有已保存、和服务端那一份一样的来源和服务才能试搜、列出工具（`savedSame`），因为这两个探测接口按编号读服务端已保存的设置。MCP 服务比较时不看本地改过的勾选，改了勾选照样能列出工具。
-2. 勾选 MCP 工具时存下列出那一刻的名字、说明、`inputSchema` 和哈希；哈希变了的显示"说明变了，要重新确认"。工具的 `readOnlyHint` 拿不到时不显示"对方自称：只读"这类字样；存下的 `McpAllowedTool` 里没有这个字段。
+2. 勾选 MCP 工具时存下列出那一刻的名字、说明、`inputSchema` 和哈希；哈希变了的显示"说明变了，要重新确认"。对方自称的标题和提示（`mcpToolClaimsOf`）只读 `McpToolsResponse.tools` 每一项的顶层 `title`（去掉首尾空白，超过 200 字截断）和 `annotations` 里的 `readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`（只认布尔值）。缺了或类型不对就不显示，不按 MCP 规范补默认值。"不是只读"、"可能删改已有的东西"用醒目的 `tag warn` 显示。存下的 `McpAllowedTool` 里没有这些字段。
 3. 新加的 `model_native` 来源默认不启用，名字是"模型自带的搜索（实验）"，标"实验"；SearXNG 的默认地址是 `http://127.0.0.1:8888`。
 4. 地址只认 http、https（经 `safeHref`）；brave、tavily 启用时必须填密钥名，否则报"要填密钥名"。
+
+**Dot 名字**（集成时加的）：`lib/dotName.ts` 的 `dotNameProblem` 照 core 的 `checkDotName` 当场核对，措辞相同，只有空名字写"请填写名字"。名字输入框 `maxLength=100`（`DOT_NAME_MAX_CHARS`）。修改时名字没改不核对。见"集成"一节"Dot 名字的校验"。
 
 **外部内容**：只用 React 的文字节点输出，网页代码里没有 `dangerouslySetInnerHTML`。链接要经 `safeHref` 检查：先去掉首尾空白，用 `new URL` 解析、不给 base，只认 `http:`、`https:`，而且要有主机名；相对地址和 `//host` 一律当文字显示。外链都带 `rel="noopener noreferrer"`。CSP 由服务端加（见 G 块）。
 
@@ -789,7 +800,7 @@ G 块做了新的读接口（`server/src/http/reads.ts`、新文件 `read-filter
 
 1. 枚举值、长度（编号最长 200 字）、控制字符、个数（逗号列表最多 100 个）的校验只用在里程碑 2 动过的接口上：`/dots`、`/work-orders`、`/agents`、`/dot-mails`、`/info-tasks`。这几个接口的枚举值不对返回 400"… 只能是 …"（M1 是返回空列表）。M1 别的列表接口照旧（`whereFrom`），因为 M1 有测试用了不在枚举里的值（command-config 的 `status=pending`）。
 2. `owner`、`untracked` 只能写一个值。矛盾的组合返回 400：`owner=none` 和 `dotId`、`owner` 和 `untracked`、`untracked=1` 和 `workOrderId`。
-3. `untracked=1` 照 8.1 筛出有 Dot、没挂任务单的 Agent（`dotId` 有值、`workOrderId` 为空），包括 Dot 没开任务单就派的；不按状态筛，已归档的也在里面，要"没归档"就和 `status` 一起用。
+3. `untracked=1` 筛出交给 Dot 接管过、没挂任务单、没归档的 Agent（`dotId` 有值、`takenOverAt` 有值、`workOrderId` 为空、`status` 不是 `archived`），和 core 的 `isUntrackedAgent` 是同一个条件。Dot 没开任务单就派的不算。这是集成时改的，原来只看 `dotId` 和 `workOrderId`，已归档的也在里面（见"集成"一节）。
 4. spec 没写、自己加的筛选：`/dot-mails` 的 `kind`，`/info-tasks` 的 `workOrderId` 和 `mode`。
 
 **排序和层级图**
@@ -807,16 +818,16 @@ G 块做了新的读接口（`server/src/http/reads.ts`、新文件 `read-filter
 
 **信息搜集的文件**（`info-files.ts`）
 
-1. 文件位置（`infoTaskFiles`）：`InfoTask.logFile` 是绝对路径时以它为准，网页在它所在目录的 `pages/` 下；`logFile` 为空或是相对路径时，用 `HttpAppDeps.infoDir/<编号>/`，编号必须匹配 `^[A-Za-z0-9_-]{1,200}$`。都不满足时返回 404。加 `infoDir` 是因为 core 是纯的，不知道数据目录。
-2. 工具调用记录（`log.jsonl`）：每行一条 `InfoLogEntry`，宽松解析。坏的行、正在写的最后半行跳过，但照样占一个行号；没有合法 `seq` 的用行号补；也认 `{ kind, detail }` 形状的行（`kind` 当 tool、`detail` 当 params）。游标是 `seq`（`after` 是上一页最后一条的 `seq`），取完时 `nextCursor` 为 null；M1 的 `page()` 只要取满 limit 就给游标，这里不同。
-3. 网页全文：`pages/<n>.md` 是正文。`url`、`title` 先从 `pages/<n>.json` 取（是对象、而且 `url` 或 `title` 至少一个是字符串）；没有时看 `.md` 的第一行是不是 `<!-- opendots-page {"url","title"} -->`（`formatInfoPageFile` 写这一行，U+2028、U+2029 写成转义），是的话去掉这一行，后面是正文；都没有时 `url`、`title` 为空串，整个文件当正文。`.md` 不存在返回 404。
+1. 文件位置（`infoTaskFiles`）：没有 `HttpAppDeps.infoDir` 时读不到任何文件。`InfoTask.logFile` 有值时以它为准：相对路径（core 写的 `info/<编号>/log.jsonl`）按数据目录（`infoDir` 的上一级）解析，绝对路径照用；文件名必须是 `log.jsonl`，所在目录必须严格在 `infoDir` 里面，否则当成没有文件。网页在它旁边的 `pages/` 下。`logFile` 为空（任务还没开始）时用 `infoDir/<编号>/`，编号必须匹配 `^[A-Za-z0-9_-]{1,200}$`。加 `infoDir` 是因为 core 是纯的，不知道数据目录；`app.ts` 传 `infoRootDir(paths.dataDir)`。
+2. 工具调用记录（`log.jsonl`）：每行一条 `InfoLogEntry`，宽松解析。坏的行、正在写的最后半行跳过，但照样占一个行号；没有合法 `seq` 的用行号补；也认 `{ kind, detail }` 形状的行（`kind` 当 tool、`detail` 当 params）。游标是 `seq`（`after` 是上一页最后一条的 `seq`），取完时 `nextCursor` 为 null；M1 的 `page()` 只要取满 limit 就给游标，这里不同。任务存在、但还没有记录文件或找不到时返回空列表，不报 404（集成时改的），网页按 `logGapText` 判断该怎么说。
+3. 网页全文：`pages/<n>.md` 是正文。`url`、`title` 先从 `pages/<n>.json` 取（是对象、而且网址或 `title` 至少一个是字符串；网址优先取 `finalUrl`，没有才取 `url`）；没有时看 `.md` 的第一行是不是 `<!-- opendots-page {"url","title"} -->`（`formatInfoPageFile` 写这一行，U+2028、U+2029 写成转义），是的话去掉这一行，后面是正文；都没有时 `url`、`title` 为空串，整个文件当正文。`.md` 不存在返回 404。
 4. 页号必须匹配 `/^[1-9][0-9]{0,8}$/`，否则 400"页号必须是正整数"，在读任何文件之前就拒绝。网址里的 `%2e%2e` 在解析网址时就变成 `..`，请求落不到这个接口，返回 404。
 
 **`schemas.ts`**：照 `contracts/routes.ts` 的 TS 类型写了 zod 版本，编译期做双向可赋值检查（`SchemasMatchContracts`），contracts 改了这里没跟上时 typecheck 会报错。
 
 ## H 块：测试外壳
 
-H 块做了 9.1 里 Dot 那一部分：`testkit/src/faux-dot.ts` 按 Dot 分脚本，`testkit/src/scenario.ts` 建多个 Dot、`advanceBy`。
+H 块做了 9.1 里 Dot 那一部分：`testkit/src/faux-dot.ts` 按 Dot 分脚本，`testkit/src/scenario.ts` 建多个 Dot、`advanceBy`。信息搜集那一部分（假的信息搜集模型、假的搜索和网页）是集成时加的，见"集成"一节"外壳（testkit）的新件"。
 
 ### 1. 和 m2-spec 不一致的地方
 
@@ -828,13 +839,13 @@ H 块做了 9.1 里 Dot 那一部分：`testkit/src/faux-dot.ts` 按 Dot 分脚�
 
 **`FauxDotModel`**
 
-1. 认 Dot（`requestDotId(ctx)`）只看请求开头那条 system 消息（pi-ai 的 `getInitialSystemMessage`），用 `ROLE_LINE_RE.exec` 取第 1 组；后面的 system 消息、用户消息里的角色行都不算。`FauxDotModel.requestDots` 和 `requests` 一一对应。
+1. 认 Dot（`requestDotId(ctx, dots?)`）只看请求开头那条 system 消息（pi-ai 的 `getInitialSystemMessage`）；后面的 system 消息、用户消息里的角色行都不算。给了 `dots` 时，先找哪个 Dot 的 `roleLine(dot)` 原样出现在某一行的开头，取最先出现的那个（同一个位置取长的）；都比对不上再用 `ROLE_LINE_RE.exec` 取第 1 组。`Scenario` 建好服务后调 `FauxDotModel.useDots`，把库里的 Dot 交给它（集成时加的）。`FauxDotModel.requestDots` 和 `requests` 一一对应。
 2. 里程碑 2 的场景要么只用 `for(dotId)`，要么只给一个 Dot 用共用队列，不然先请求的 Dot 会拿走共用队列里的那一步。
 3. 每次请求在 `streamSimple` 被调用的那一刻同步选好一步，和 M1 一样，之后再追加的脚本留给下一次请求。选好的步骤放在请求选项的一个 Symbol 键里带到 faux provider，provider 的队列里每次只放一个转发的步骤。原因：pi-ai 的 `Models.streamSimple` 要先 await 完认证才调 provider，不靠两边排队的先后来配对，两个 Dot 的请求同时在途时就不会配错。前提是 pi-ai 1.5.2 的 `applyAuth` 用对象展开把不认识的选项键原样传下去（已经核实）；升级 pi-ai 后如果不再传下去，请求会以"FauxDotModel：这次请求没有带上脚本步骤"失败，不会悄悄配错。请求在到达 provider 之前就失败时，这一步算用掉了。
 4. `for(dotId)` 返回 `FauxDotScript`，有 `say`、`call`、`script`、`pending`、`requests`、`waitRequest`、`lastInputText`、`fallback`；同一个编号每次拿到同一个对象。
 5. `FauxDotModel.pending()` 数的是共用队列加上所有 Dot 的队列（"脚本有没有用完"）；只看某个 Dot 用 `for(dotId).pending()`。`fallback` 的类型放宽到可以返回 Promise。
-6. 新增的导出：`requestDotId(ctx)`、`FauxDotScript`、`DotFallback`、`FauxDotModel.requestDots`、`requestsOf(dotId)`、`waitRequestOf(dotId, n)`。
-7. 已知的限制：Dot 名字里有换行时，`ROLE_LINE_RE`（带 `/m`）可能认错 Dot，认成名字里伪造的编号或职责里的某一行。场景测试别用带换行的名字。
+6. 新增的导出：`requestDotId(ctx, dots?)`、`FauxDotScript`、`DotFallback`、`FauxDotModel.requestDots`、`requestsOf(dotId)`、`waitRequestOf(dotId, n)`，以及 `KnownDot`、`FauxDotModel.useDots`。
+7. 原来的限制：Dot 名字里有换行时，`ROLE_LINE_RE`（带 `/m`）可能认错 Dot。现在有三处兜住：场景里先按 `roleLine` 原样比对；core 的 `checkDotName` 拒绝带换行的新名字；`roleLine` 里的 `nameText` 把旧名字里的换行压成空格。没调 `useDots` 时仍只靠 `ROLE_LINE_RE`。
 
 **`Scenario`**
 
@@ -848,3 +859,214 @@ H 块做了 9.1 里 Dot 那一部分：`testkit/src/faux-dot.ts` 按 Dot 分脚�
 ### 3. 测试
 
 - `testkit/test/harness-m2.test.ts` 给看门狗的 scheduler 包了一层计数：`advance(15 分钟)` 看门狗只检查 1 次，`advanceBy(15 分钟)` 检查 30 次，相邻两次至少隔 30 秒（`ManualClock` 每读一次时间自己走 1 毫秒，所以不是正好 30 秒）。外壳的测试只统计 30 秒的定时器。
+
+## 集成（两轮）
+
+A–H 各块合并到 `main` 之后做了两轮集成。第一轮按各块记下的跨块需求接线、补漏；第二轮按区（core、server 的 dot 和信息搜集、网页）收尾，把几处各写一份的规则合成一份。下面按题目写现在 `main` 上的做法。前面各块里被这两轮改掉的写法已经就地改正。
+
+### 和 m2-spec 不一致的地方
+
+| 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
+| --- | --- | --- | --- |
+| `/agents?untracked=1`、层级图的 `untracked` | 8.1：`untracked=1` 筛出有 Dot、没挂任务单的 | 还要交给 Dot 接管过（`takenOverAt` 有值）、没归档，和 core 的 `isUntrackedAgent` 是同一个条件（见下面"未挂任务单"）。层级图的 `untracked` 不看归档：图里本来不列已归档的 Agent | 2.3、3.3、6.3 说的"未挂任务单"都是你交给 Dot、还没登记的 Agent。Dot 自己没挂单就派的不算 |
+| 停滞检测的计数 | 5.3：没有进展，`count` 加一 | 有四种情况记 `pending`：这次不计数，也不推进 `lastCheckedAt`（见下面"停滞检测的 pending"） | 这几种情况下检查点或汇报还没出结果，跳过这次检查就再也算不进进展 |
+| `info_mcp_changed` | 4.3 第 4 条：每个任务开始时发现工具变了，给你一条通知 | 同一组变化已经有一条未读通知时不再发；你读过之后再出现，照样发 | 你重新确认勾选之前，每个联网任务都会报同一处变化 |
+| `agent.archive` 停止中的 Agent | 6.4：占名额的拒绝；没写 `stopping` | 没超时的拒绝"Agent 正在停止：等它停下后再归档"。停止超时的（`stopping.timedOut`）接受：记 `archivePending`，再发一次 `process.terminate`，返回 `status: "stopping"`，停下后自动归档 | 进程一直不退出，停止就走不完，Agent 也就一直归档不了 |
+
+### 信息搜集结果的文字版和截断
+
+1. 文字版只有一份写法：core 的 `formatInfoResult`（`core/src/handlers/info.ts`，由 `core/src/index.ts` 导出）。`info_result` 投递、`info_read`、运行器另存的 `result.md` 都用它。`server/src/info/result.ts` 的 `renderInfoResultText` 就是这个函数；dot 区原来的副本 `dot/info-shared.ts` 删掉了。
+2. 格式，各部分之间空一行：
+   - "结论："，下面是结论；结论只有空白时写"（没有写结论）"。
+   - "发现："，每条写成"序号. 内容（来源 [1][2]）"，没写来源的写"（没有注明来源）"。
+   - "来源："，每条写成"[n] 标题 — 地址（网页、文件或 MCP）"，标题为空写"（无标题）"。
+   - "没查到的："，每条写成"- 内容"。
+   - 发现、来源、没查到的为空时，整段不写。
+3. 截断分两层：
+   - 运行器交回的结果（`info.run` 的 `result`、`partial`，会进事件和读模型）只按 `max(resultMaxChars, 200000)` 截（`runner.ts` 的 `INFO_RESULT_STORE_MAX_CHARS`）。截法是 `fitInfoResult`：结论最多占一半，然后依次放发现、发现引用的来源、其余来源、没查到的；截过的记 `truncated: true`。`result.json` 存没截过的全文，`result.md` 是全文的文字版。
+   - 投给 Dot 的 `info_result` 由 core 的 `deliverResult` 按 `resultMaxChars` 截：超了截到这个长度，末尾加"…"。这次截了、或者运行器记了 `truncated` 的，再加一行"（结果超过 N 字的上限，已截断。全文已保存，可用 info_read 查看）"。这次截了的，在存着的结果上记 `truncated: true`，存的仍是运行器交回的那一份。
+4. 没用 `submit_result` 交回的，投递开头写"（它没有用 submit_result 交回，下面是它最后一条回复）"。`result.md` 里没有这句。
+5. `fitInfoResult` 按部分累加字数（`renderedLength`），不每放一项就重拼全文，耗时和结果大小成正比。字数模型照 `formatInfoResult` 的格式写，改格式时 `result.ts` 里的分行函数要一起改；有一条测试用随机结果核对两边的长度。
+6. `info_read` 先读 `<数据目录>/info/<编号>/result.md`（`runtime.ts` 把 `readInfoResultText` 接进 `ReadToolContext.readInfoResult`）。文件不存在或是空的，退回 `formatInfoResult(task.result)`；文件读不出来时，第 1 页的说明里加"（结果全文的文件读不出来：…）"再退回。退回时 `task.result.truncated` 为真，再加"（下面是投递时截过的版本，没有找到全文）"。没用 `submit_result` 交回的说明只在第 1 页的说明里写一次。每页 3 万字，第 2 页起开头写"信息搜集 <编号> 的结果（接上一页）"。
+
+### 信封转义的范围
+
+m1-spec 3.3 的规则（`<<od:` 换成 `<\<od:`）现在覆盖进 Dot 工具结果的所有文字。重复转义结果不变。
+
+1. 命令被接受时的结果：`dot/tools.ts` 的 `formatCommandResult` 先逐个转义字符串（对象的键也转义），再 `JSON.stringify`，结果仍是合法 JSON。带 `toJSON` 的值（比如 `Date`）先调 `toJSON` 再转义，和 `JSON.stringify` 的结果一样。
+2. 出错文字：`runtime.ts` 的 `execTool` 拆成外层的 `try/catch` 和 `execToolUnsafe`，抛出的错误（命令被拒的理由、参数解析错误、查询工具出错）经 `toolErrorText` 转义后再抛。重启后补的被拒回执（`fillMissingToolResults`）也转义。
+3. pi 自己生成的出错结果：参数不合 JSON Schema 时回显的 Received arguments、工具不存在、被挡下、输出截断。`onMessageEnd` 在同步部分对 `isError` 的 `toolResult` 原地转义（`escapeToolError`）。pi 的 Agent 状态、下一次请求和落库用的是同一个对象，所以三处一致。
+4. 查询工具里平台拼的列表：`capabilities`、`agent_list`、`work_order_list`、`dot_list`、`dot_status` 整段转义（`read-tools.ts` 的 `platformText`）。`doc_diff`、`workspace_read` 的 `path` 放进信封头之前转义。任务单分段原来就转义（`renderSeg`）。
+5. 信息搜集这边：平台自己的工具结果不包信封，照样脱敏、转义；附带的对方错误原文另包信封（见下面"外部错误文字和试搜"）。
+6. 网页的 `lib/envelope.ts`：工具结果里出现 `agent`、`dot`、`external` 以外的来源（比如伪造的 `source=user`），整段不按信封拆，按原文显示（`parseToolResult`）。
+
+### 转交报告的两条路
+
+1. 任务单更新转交的报告记在 `WorkOrder.forwardedReports`，`dot_send` 转交的记在 `DotMail.forwardedReports`。两条路的投递里写的都是"全文可用 work_order_read 带 forwardedReport: { agentId, turnId } 查看"（core 的 `forwardedReportText`，没改）。
+2. `work_order_read` 带 `forwardedReport` 时（`read-tools.ts` 的 `forwardedRead`）：
+   - 先看带的那张单：调用方能看、单上转交过这一份，就读它。
+   - 否则在调用方收发的消息里找（`mailForwarding`）。`workOrderId` 写的是一条消息的编号，而且这条消息是调用方收发的、转交过这一份，就用它；否则在调用方作为收件方或发件方、转交过这一份的消息里，取挂在所带任务单上的那条，没有就取最近一条。
+   - 都找不到时照原来的报错。别人之间的消息读不到。
+3. 消息转交的报告标 source=agent kind=forwarded_report，attrs 是 `agent`、`turn`、`mail`，消息挂了任务单的再带 `work_order`；信封前一行写"消息 <编号> 转交的报告：Agent …，轮次 …"。
+4. `workOrderId` 的写法：总 Dot 可以写空串、消息编号或消息挂的任务单编号（contracts 里总 Dot 的这个参数必填，所以没有单时写空串）；专业 Dot 可以不带。
+
+### "未挂任务单"的定义
+
+1. 规则是 core `board.ts` 导出的 `isUntrackedAgent(a)`：`dotId` 有值、`takenOverAt` 有值（交给 Dot 接管过）、`workOrderId` 为空、没归档。原来按 `createdBy=user` 判断的 `isUntracked` 去掉了。
+2. 用这个规则的地方：状态板的"未挂任务单的 Agent（用户交给你、还没登记进任务单）"一节，巡检摘要（`patrol.ts` 的 `agentLines`），Dot 的 `agent_list`（`read-tools.ts`）。网页和 HTTP 的 `/agents?untracked=1` 筛选用同一个条件。
+3. 写法：巡检摘要和 `agent_list` 对交接过来、还没登记的写"交接过来、未挂任务单"；巡检摘要对 Dot 自己没挂单派的写"未挂任务单"。`dot_status` 的 Agent 列表对所有没挂单的都写"未挂任务单"，不区分这两种。
+4. Dot 自己没挂单就派的 Agent 不算，留在状态板的"Agent"一节。`work_order_open` 的 `adoptAgentIds` 仍接受这个 Dot 名下所有没挂单、没归档的 Agent，包括它自己派的。
+
+### 巡检到点判断只留 core 一份
+
+1. 规则只有 `core/src/patrol.ts` 的 `patrolDueAt(view, dot, nowMs, defaultIntervalMin)` 一份，`core/src/index.ts` 导出它和 `patrolIntervalMs`、`runStartOf`。
+2. 看门狗（`server/src/watchdog/rules.ts`）每 30 秒调它判断要不要提交 `model_patrol`；决策函数处理 `model_patrol` 时用同一个函数复核（`patrolDue`）。server 里抄的 `PATROL_RUNNING`、`runStartMs` 和到点判断删掉了，看门狗只把内存里的活动时间写进 `extra.activity`。
+3. 规则：只对专业 Dot；Dot 在 `idle` 或 `running`；有 `starting`、`running`、`finishing` 的 Agent；现在减基线不小于间隔。基线是 `patrol.lastAt` 和运行中 Agent 最早的 `runStartOf` 里较晚的那个，解析不了的时间不参与比较。
+4. 巡检间隔的核对也只对专业 Dot：`dot.create` 只对专业 Dot 调 `checkPatrolInterval`；`dot.update` 只对专业 Dot、而且这次给了模型或巡检间隔时核对；`settings.update` 改默认间隔时跳过总 Dot。网页的核对范围和这一样（见 F 块"设置"第 2 条）。
+
+### 停滞检测的 pending
+
+1. 只在没有进展、也不是"只有新提交、一直报同一个错"时才看。窗口里结束的轮次只要有一轮满足下面任意一种，这次记 `pending`：
+   - Agent 在 `finishing`，收尾的正是这一轮；
+   - Agent 在 `stopping`、还没超时，`stopping.turnIdAtStop` 是这一轮；
+   - 这一轮还没有 `checkpointCommit`，它的 `checkpoint.commit` 动作还在排着或在做（停止、进程意外退出、重启时做的那次提交，结果出来时这一轮早已结束）；
+   - 平台在追问汇报：Agent 当前一轮是 `kind=followup`、`status=running`，`ordinal` 是这一轮加一。
+2. 追问那一种只等一次巡检：`checkWorkOrder` 多收一个参数 `lastPatrolAt`（`runModelPatrol` 传 `dot.patrol.lastAt`，是这次巡检记上之前的值），追问的那一轮开始得晚于上次巡检才算 `pending`。跨过一次巡检还没交回的照常计数，免得 Agent 在追问里一直干活、躲过停滞检测（D-31）。
+3. `pending` 时这次不计数，也不推进 `lastCheckedAt`，下次连同这一轮一起看。
+
+### 规则检查的补漏（5.4）
+
+1. 因额度受限而失败的轮次（`failure.kind=usage_limit`，`patrol.ts` 的 `limitedTurn`）在停滞检测里整轮不看：失败原因、错误条目、项目检查都不参与"最后一个失败的签名"，和 `noteTurnOutcome` 的规则一样（D-96）。原来只跳过失败原因，Codex 撞额度时先发的那条错误通知还算，反复撞额度会被当成同一个错。这一轮的检查点提交仍算进展。
+2. 进程意外退出：`lifecycle.ts` 的 `onUnexpectedExit` 把 `starting`、`running`、`waiting` 的当前一轮写成 failed 之后调 `noteTurnOutcome`，计入连续失败和同一个错。
+3. `settleReportStreak`（清空 `errorStreak`）的调用点有五处：`agent.event.ingest` 结尾；`effect.result` 里 payload 带 `agentId` 的；看门狗 `drain_commands` 等命令超时；收尾中进程意外退出（`onUnexpectedExit` 的 `finishing` 分支）；重启后接着收尾（`reconcile.ts`）。
+
+### MCP 走代理和可信 fetch
+
+1. 远程 MCP 不再用全局 `fetch`。`mcp/connection.ts` 默认用 `net/fetcher.ts` 的 `trustedFetch`，规则和搜索来源的 `trustedRequest` 一样：代理照平台 `hostEnv` 里的 `https_proxy`、`HTTPS_PROXY`（https 网址）或 `http_proxy`、`HTTP_PROXY`（http 网址），排除列表读 `no_proxy`、`NO_PROXY`；只支持 `http://` 代理，别的协议报错，不悄悄直连；走代理时 CONNECT 到主机名；不做 SSRF 检查、不钉 IP（地址是你配的，m2-spec 4.3 第 1 条）。
+2. `redirect: "error"` 时遇到 3xx 直接报错，令牌不会被带到别的地址。响应体按流交出（`net/http.ts` 的 `httpStream`）：`headersTimeoutMs`（MCP 取单次请求的时限，默认 60 秒）只管到收到响应头为止，之后读响应体（SSE）只看调用方的中止信号。对方的状态码不在 200–599，或者 `Response` 不认它的状态说明、响应头，报 `HttpClientError` 并断开连接。只认字符串请求体。
+3. 每次请求都带 `Connection: close`，不复用连接：MCP 的每次请求都新建 TCP 连接，https 还要重新握手。MCP 的会话靠 `Mcp-Session-Id` 维持，功能不受影响。
+4. 配了代理时，本机或内网的 MCP 服务也走代理，要写进 `NO_PROXY`，和 SearXNG 一样。
+5. 运行器经 `InfoToolContext.net`（`env`、`ca`）把出网设置交给 MCP 提供者。设置页"列出工具"用的 `mcpToolsProbe` 也按 `deps.env` 走代理。
+6. `app.ts` 默认装上 `mcpTools`（`createMcpToolProvider`，令牌从密钥库取）、`localTools`（`createLocalToolProvider`，`env` 取 `hostEnv`）和设置页的列出工具（`mcpToolsProbe`）。`options.info` 里给了的才换成测试的实现。
+
+### 日志的 outbound 分层
+
+1. `log.jsonl` 分两层（`runner.ts` 的 `LOG_DETAIL`）：
+   - 工具层：运行器在工具调用结束时写的那一条（`logTool`）。`tool` 是工具名，`params` 是模型给的参数（`submit_result` 只记三个数）。
+   - 明细：工具执行中经 `ctx.log` 写的条目（`fetch_hop`、`mcp_call`、`mcp_result`、`mcp_connect`、`local_denied` 等）。运行器在 `params` 里加 `level: "detail"`；属于某次工具调用的另带 `parent`：`fetch_hop` 是 `"fetch_url"`，`mcp_call`、`mcp_result` 是 `mcp__<服务>__<工具>`，`local_denied` 是工具名。运行器自己写的 `mcp_setup`，`params` 是 `{ level: "detail" }`。明细超过 4000 字被截成 `{ truncated, json }` 时，`parent`、`level` 仍放在最外层。
+2. 工具层的 `outbound`：联网的工具（`web_search`、`fetch_url`、`mcp__*`）、被放行执行了、结果没标 `NOT_SENT`，三条都满足才为真。明细的 `outbound` 只说明这一跳真的连出去了：`fetch_hop` 是连到的地址非空，`mcp_call` 是参数真的发出去了。
+3. 标 `NOT_SENT`（`tool-results.ts`）的情况：`fetch_url` 的网址里有已知密钥、网址检查不过、页数到了上限、读的是缓存、一跳都没连出去而且主机是 IP 字面量；`web_search` 的搜索词为空、太长、含已知密钥，或者没有这个来源；MCP 工具次数到了上限、参数含已知密钥。主机名查过 DNS 的抓取失败照样算外发：主机名本身发给了解析服务器。
+4. MCP 工具的参数里有已知的密钥值时不发：记一条 `mcp_call`（参数脱敏，`outbound: false`，带 `error`），工具返回"参数里含有已知的密钥，不能发出去。"。
+5. 外发计数：只数工具层里 `outbound` 为真的条目。按工具名认工具层，不能按 `params.level` 认：工具层的 `params` 是模型给的，模型能把 `level` 塞进去。
+6. 网页（`pages/info/info.ts` 的 `outboundRows`）一次工具调用算一行：
+   - `fetch_hop` 按服务端的接续规则串起来：同一网址连接失败算换地址重试，3xx 后面接重定向到的网址，再往后看还有哪些 `fetch_url` 在等着认领。串好的挂在第一跳网址相同的 `fetch_url` 下面，折叠显示。
+   - `mcp_call` 由随后外发了、工具名对得上的 `mcp__*` 工具层条目认领，参数一样的优先；明细被截断时从 `json` 开头解析 `server`、`tool`。
+   - 找不到工具层条目的外发明细（任务中途停了）单独列出，不藏。日志里没有调用编号，这些都是按顺序和网址推断的。
+7. 记录为空、用量里 `toolCalls > 0` 时（`logGapText`）：任务结束了写服务端找不到这次的工具调用记录、无从核对；没结束写"正在调用工具，调用结束后才记进来……"。读记录出错时不显示计数。这几种情况都不说"没有发出去的内容"。
+8. 工具调用出错时，工具层的 `error` 取的是包过信封的文字，带着这个任务的 nonce。日志只有网页能看，信息搜集 Agent 和 Dot 都读不到，没改。
+
+### 外部错误文字和试搜
+
+1. `SearchError` 加了 `external: { from, text } | null`。搜索服务、模型供应商的错误原文（model_native 的 `errorMessage` 也是）和来路不明的异常文字不再拼进平台的说明：`web_search` 先脱敏、截到 1000 字（`clipExternal`，`EXTERNAL_TEXT_MAX`），运行器的 `afterToolCall` 把它另起一项 `source=external kind=tool_error`，attrs 是 `tool`、`from`。平台的说明在前，不包信封，照样转义。
+2. 试搜失败时附带的对方原文截到 300 字（`probes.ts`），HTTP 层整体再截到 500 字（`PROBE_ERROR_MAX`）。
+3. 两个探测接口都把 HTTP 请求的中止信号交给实现，和各自的时限合并：网页断开，探测就停。
+4. model_native 试搜的用量和花费（模型请求数、输入 token（含缓存读写）、输出 token、`costUsd`）经 `onUsage` 写进平台日志"[info] 试搜用了信息搜集模型"（`logger.info`，没有时用 `warn`）。不进返回值，不计入哪个 Dot 的日花费，不产生事件（8.1）。
+
+### 清除泄露和在跑的信息搜集任务
+
+1. 活着的写入者（`InfoTaskFiles`）按任务目录登记在 `info/files.ts`（`liveWriters`）。一个目录同时只有它自己的写入者，写入按顺序排队。
+2. `purgeInfoFiles` 先把这次的泄露值登记给 `info/` 下所有还在跑的写入者，目录还没建好的也算。正有一步写到一半的目录，只数要改写几个文件，真正的改写排进那个写入者的队列，等这一步写完再做，免得这一步写进被换掉的旧文件；别的目录当场改写。
+3. 之后这个任务写盘的日志、网页、结果，在真正写的那一刻过一遍这次的泄露值（`scrubText`、`scrubValue`）。运行器的 `redact`（交给模型的文字、日志、失败说明）、交回的结果、每次模型请求前的整个上下文也过同一遍。
+4. 运行器结束时注销写入者；`run()` 的 `finally` 里也注销，`finish` 自己出错时不会留下。
+5. `infoPurgeSettled(dataDir)` 等排进队列的改写做完。`app.ts` 现在不等它，报告里的改写文件数是清除那一刻数出来的；排队的改写照样会做。
+6. 清除也改写 `dot_messages` 的状态板快照：`secrets/purge.ts` 粗筛 `dotMessages` 时 `message_json`、`board_json` 两列都看。
+
+### Dot 名字的校验
+
+1. core 的 `checkDotName`（`core/src/handlers/dot.ts`）：先去掉首尾空白；空的拒绝"Dot 的名字不能为空"；有 C0、DEL、C1 控制字符或 U+2028、U+2029 的拒绝"Dot 的名字不能有换行或控制字符"；超过 100 字（`DOT_NAME_MAX_CHARS`，按 UTF-16 码元算）拒绝"Dot 的名字不能超过 100 字（现在 N 字）"。都是 `bad_request`。存去掉首尾空白之后的名字。
+2. 用在 `dot.create`、`dot.update`、`dot.propose`。`dot.update` 只在给了名字、而且和原来的不同时核对，所以里程碑 1 留下的名字不会挡住别的修改。`dot.propose` 在这之前先拒绝空名字"请写建议的名字"。
+3. 原因：名字原样拼进每个 Dot 的系统提示词（角色行、名册），带换行就能冒充平台写的角色行；太长会撑大每个 Dot 的提示词。
+4. 里程碑 1 留下的旧名字由 `server/src/dot/prompt.ts` 的 `nameText` 兜住：角色行、名册、项目列表里的名字，同一范围的字符连着的压成一个空格。项目名没处理。
+5. 网页照同样的规则当场核对（`lib/dotName.ts` 的 `dotNameProblem`），措辞相同，只有空名字仍写"请填写名字"；名字输入框 `maxLength=100`；修改时名字没改不核对。总 Dot 的建议还待处理、名字不合规则时，收件箱卡片上先说明。
+6. 假宿主（`dot/testing/fake-host.ts`）有一份同样的核对，名字放进文字时照 core 截到 60 字。
+
+### `info_mcp_changed` 的去重
+
+1. 运行器在任务开始时重新列工具，变了的、没了的这次不提供，按服务汇总进 `info.run` 结果的 `mcpChanged`，成败都带。core 的 `onInfoRunResult` 收到非空的 `mcpChanged` 就调 `notifyMcpChanged`，不管任务是什么状态。
+2. 指纹（`mcpChangeFingerprint`）：服务编号、工具名、原因（`changed` 或 `missing`）去重排序后取 `shortHash`。服务名是你起的、会改，不算在内。
+3. 通知编号写成 `ntf:mcp:<指纹>:<新编号>`（`notify` 可以由调用方传编号），通知的结构不变。已经有同指纹的未读 `info_mcp_changed` 时不再发；读过之后再出现同样的变化，照样发。
+4. 通知带 `dotId`（发起任务的 Dot）和 `workOrderId`。服务名、工具名截到 80 字，最多列 20 个服务、每个服务 20 个工具。
+5. 局限：执行器只交回原因，不交说明的哈希。旧通知还没读时，同一个工具的说明又变了一次，认不出来。
+
+### 给 Dot 看的文字不带决策编号
+
+1. 工具结果、拒绝文字、交接说明里的 D-编号去掉了：`requireRole`（D-104）、`MSG_USER_ORDER_NO_REJECT`（D-92）、`workorder.ts` 两处 `blockedReason` 的拒绝（D-102）、`info.ts` 里总 Dot 读工作区（D-99）和没配模型（D-130）、`agent.ts` 的交接说明（D-92）。
+2. 例外：`agent.handover` 只许你发（`USER_ONLY_COMMANDS`），它的拒绝文字只给你看，保留 D-104、D-45。代码注释和日志里的编号不动。
+
+### 其他补漏
+
+**core**
+
+1. `work_order.create` 的 `deadline`、`dedupeKey`、`basedOnWorkOrderId` 写空串或只有空白，都当没写，存 null（`blankToNull`）；写了但解析不了、或没写时区的照样拒绝。Dot 的工具层（`dot/tools.ts` 的 `optText`、`optId`、`nonBlank`、`decisionsOf`）对 `work_order_update`、`dot_send`、`info_search`、`work_order_create`、`dot_propose` 的可选参数也把空串当没写。
+2. 状态板截断：只有真被截掉内容的空节写"（没有列出，见末尾）"，本来就没有内容的写"没有。"。
+3. 专业 Dot 结束总 Dot 下发的单时，挂在单上、总 Dot 自己登记的信息搜集任务被停了，给总 Dot 另投一条平台通知（`noticeOthersInfos`）：结束状态写中文（`ENDED_LABEL`），主投递过了总闸变成 held 时它也 held。总 Dot 取消任务单时，结果里的 `infoTasks` 只列总 Dot 自己登记的。为此 `InfoTaskStopOutcome` 加了 `dotId`。
+4. 换会话失败转 `error` 时（`results.ts`）也调 `noteDotHealthChange`，给总 Dot 的说法是"出错：新开会话失败，等用户处理"（`ROTATE_FAILED_PREFIX`）。
+5. 停止超时的 Agent 你再点一次归档：照样发 `process.terminate`；`archivePending` 已经为真时，不再给 Dot 投说明，也不唤醒它。
+6. `info_approval` 请求的 `data` 加了 `sources`（启用的搜索来源和 MCP 服务的 label 合在一起），`searchSources`、`mcpServers` 照旧。
+7. `info.start` 的 `paths` 里的 glob 登记时就按运行器的上限核对：超过 256 字、或花括号展开超过 32 个，拒绝"glob 太复杂（…）"。
+8. 重启摘要"通知了 N 个 Dot"把只收到 `info_failed` 的 Dot 也算上：`reconcileInfoTasks` 返回 `{ lines, notifiedDotIds }`。
+
+**server**
+
+1. 日花费：DotRuntime 的 `costToday()` 用 core 的 `infoCostOf` 加上信息搜集的花费。信息搜集的用量变了（`info_task.updated`），`manager.ts` 调 `noteInfoCost()`：Dot 空闲、没在换会话、今天的花费到了上限时，以 `actor=runtime` 提交一次 `dot.pause(daily_cost)`。
+2. `info_search` 的 web 模式问题提交 `info.start` 之前，先换掉已知的密钥值，再用 `scanSecrets` 换掉疑似密钥（`dot/tools.ts` 的 `cleanWebQuestion`）。`info/scan.ts` 转出 `local/scan.ts` 的实现。
+3. web 模式抓到的网页，标题和正文先脱敏再按内容扫描（`cleanText`），再进模型和 `pages/<n>.md`。
+4. 本地读取的 `scope.paths`：不带 `/` 的 glob 只按文件名（最后一段）匹配，`*.md` 选中 `a/b/readme.md`，不选中 `x.md/secret.txt`。`dot/glob.ts` 改成不回溯的 `GlobMatcher`（按状态集合逐个字符推进）。
+5. grep 的正则 worker 全进程共用 4 个名额（`REGEX_WORKER_SLOTS`），名额从起 worker 占到它退出，等名额不算进单个文件的时限。
+6. 因为工具调用次数到上限而收尾时，已经放行的调用照样按页数、字数的额度执行（`budget.ts` 的 `finalByCallCap`）。
+7. 本地读取的提供者报范围错误（`InfoScopeError`）时，失败说明写"读取范围不对：…"；别的异常仍是"本地读取准备失败：…"。
+
+### contracts 的增量改动
+
+第 0 步之后约定不改 contracts。集成时改了三处，都只加可选字段或说明文字：
+
+1. `effects.ts`：新增 `InfoMcpChange { serverId, serverLabel, tools: { name, reason: "changed" | "missing" }[] }`，`info.run` 各种结果都加可选的 `mcpChanged`。
+2. `routes.ts`：`McpToolsResponse.tools` 的每项在 `McpAllowedTool` 之外加可选的 `title` 和 `annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）。勾选时存进设置的仍只是 `McpAllowedTool` 的字段。`http/schemas.ts` 的 `McpToolsResponseSchema` 放行这两项，`Same<>` 核对两边一致。
+3. `tools.ts`：`work_order_update` 的说明加了两句："投给总 Dot 的待决策问题只带这次调用写的 decisionsNeeded：还没定的问题每次都要重新列全。""可选的文字参数写空串等于没写（blockedReason 例外：写空串或 null 都是清掉受阻）。"
+
+### `@opendots/server` 的导出和 testing 子路径
+
+1. 主入口（`server/src/index.ts`）导出场景测试要用的：`createMcpToolProvider`、`listMcpServerTools`、`mcpToolHash`，类型 `McpListedTool`、`McpProbeOptions`、`McpToolProviderOptions`、`McpToolsChange`，以及类型 `SearchSource`、`SearchRequest`、`SearchOutcome`、`LookupFn`、`InfoToolContext`、`InfoToolProvider`、`InfoToolSet`。
+2. 测试用的自签证书 `TEST_CERT`、`TEST_KEY` 放在单独的子路径 `@opendots/server/testing`（`package.json` 的 `exports` 指向 `src/info/testing/index.ts`）。主入口不导出它们，生产代码不要引用。
+3. testkit 的 `scenario-info.ts`、`fake-web.ts`、`fake-search.ts`、`harness-mcp.test.ts` 都改用包名导入，不再用相对路径进 `server/src/info/`。
+
+### 外壳（testkit）的新件
+
+1. `FauxInfoModel`（`faux-info.ts`）：注入 `options.info.resolveModel`、`streamSimple`，和 `FauxDotModel` 分开。按请求的 `sessionId`（就是任务编号）认任务。每次请求取步骤的顺序：`for(任务编号)` 的队列；这个任务已经绑定的 `when` 队列；问题能匹配、还没绑定的第一个 `when` 队列（从此绑定这个任务）；共用队列；fallback。不带 `sessionId` 的请求只取共用队列。构造参数 `cost` 是每百万 token 的价格，`cacheRead`、`cacheWrite` 不写时按 `input` 的价：运行器的请求都带 `sessionId`，faux provider 会把输入记成缓存读写。
+2. `FakeSearchSource`、`fakeSearchSources`（`fake-search.ts`）：设置里的每个来源都换成假的，model_native 的也一样；没登记的来源一搜就报错，从不返回 null，所以不会建出真来源去联网。
+3. `FakeWebServer`、`fakeLookup`（`fake-web.ts`）：只听 127.0.0.1，默认主机名 `docs.example.test`，由假解析指到 127.0.0.1。`tls: true` 起 HTTPS，用 `@opendots/server/testing` 的证书，主机名只能是 `fetch.test` 或 `other.test`；平台经 `options.info.tlsCa` 只信任这张证书。
+4. `FakeMcpServer`（`fake-mcp.ts`）：SDK 的 `Server` 加 `StreamableHTTPServerTransport`，有会话，默认用 SSE 响应。能改说明、增删工具；能在工具调用中途反过来发请求（`ctx.sampling()`、`ctx.request()`，得到的回答记在 `serverRequests`）；能返回非文字内容和超长文字；只认 `Bearer` 令牌，不对的回 401；能给工具报 `title`。
+5. `sc.info`（`ScenarioInfo`，`scenario-info.ts`）：`Scenario.create` 把 `options.info` 注入成假模型、假来源、`allowLoopbackForTests`（默认 true，`info: { allowLoopback: false }` 关掉）、假解析、测试证书、`retryDelaysMs: [0, 0, 0]` 和场景的时钟；`opts.app.info` 里给的字段按字段盖过这些。方法：
+   - `enable`、`settings`、`addSource`、`resolve`；
+   - `serve`（起本机网页）、`startMcp`、`addMcpServer`（照设置页用 `listMcpServerTools` 列出工具、算哈希、勾选；令牌存进密钥库，默认密钥名 `mcp_<编号>_token`，设置里只写密钥名）；
+   - `start`（以 `actor=dot` 直接提交 `info.start`，不经过 `info_search` 的脱敏和扫描；要测这两步用 `dotTool("info_search", …)`）、`task`、`tasks`、`approve`、`stop`；
+   - 读任务文件的 `dir`、`log`、`page`、`resultFiles`。
+   重启时接着用同一个 `ScenarioInfo`，起的服务器由最后接手的场景关。
+6. `Scenario` 新增：`chief`（`true` 或 `{ name, charter… }`，在 `dots` 前面加一个总 Dot，默认叫"总管"）；`chiefTool`；`issueWorkOrder`（调 `work_order_create`，办理方默认 `sc.dotId`，验收标准默认"做完"，被拒时不抛错）；`putSecret`（照 `PUT /secrets/:name` 先加密再提交 `secret.put`）。`envelope.ts` 的 `envelopeItems` 把信封拆成 `{ nonce, source, kind, attrs, text }`。
+7. `FauxDotModel.useDots`：`Scenario` 把库里的 Dot 接给它。`requestDotId(ctx, dots)` 先按已知 Dot 的 `roleLine` 原样比对（要在行首，取最早出现的，同一位置取较长的），比对不上或库已关闭时退回 `ROLE_LINE_RE`。
+8. 已知限制：假解析只管主机名，IP 字面量的网址不经过它，公网 IP 字面量能过 SSRF 检查，场景里别抓，会真的连出去。`restart()` 不带上原来的 `opts.app`，注入过的东西重启时要再传。
+
+### 还没做的（里程碑 2 之后再说）
+
+1. 待决策问题的提问方：`WorkOrder.decisionsNeeded` 是字符串数组，不记是谁写的。读的人一律当作对方写的（E2"来源标注"第 2 条），要分清得在 contracts 上加字段。
+2. `/system` 不报现在走不走代理：`SystemInfo` 没有代理字段，信息搜集设置页的代理提示是固定文字。
+3. model_native 试搜的用量和花费只进平台日志：`InfoSearchTestResponse` 只有 `hits`，网页看不到这次花了多少。
+4. 日志条目没有调用编号：`InfoLogEntry` 没有 `callId` 这类字段，明细的 `parent` 只是工具名。网页按顺序和网址推断归属，有歧义时逐跳记录可能挂错行（比如 U 重定向到 V、连 V 失败，之后又单独抓 V），计数不受影响。
+5. `info_mcp_changed` 认不出"说明又变了一次"（见上）。
+6. `app.ts` 清除泄露时不等 `infoPurgeSettled`，报告里的改写文件数可能少算正写到一半的那个目录。
+7. 消息转交的报告：投递里的提示句只说带 `forwardedReport`，没说 `workOrderId` 怎么填。总 Dot 的 `work_order_read` 在 contracts 里 `workOrderId` 必填，照提示只带 `forwardedReport` 去调，会先被参数校验挡一次。
+8. `info_read` 退回 `task.result` 时写的"（下面是投递时截过的版本，没有找到全文）"不准：`task.result` 是运行器交回的那一份，只在超过 20 万字时截过；`truncated` 为真多半是因为投递时截了。
+9. `dot_status` 的 Agent 列表不区分交接过来的和 Dot 自己派的，没挂单的都写"未挂任务单"。
+10. 假宿主（`dot/testing/fake-host.ts`）还有四处拒绝文字带 D-编号（D-104、D-92、两处 D-102），core 已经去掉。
+11. `core/src/envelope.ts` 的 `attrString` 只把空白和 `>` 换成 `_`，不转义 `<<od:`，拼不出完整的标记。dot 区在 `path` 放进信封头之前自己转义；以后有外部或 Dot 写的值进 attrs，最好在这里统一转义。
+12. `createLocalToolProvider` 的 `home` 取 `homedir()`，不从 `hostEnv` 取，场景给不了干净的主目录。
