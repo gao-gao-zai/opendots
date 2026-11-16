@@ -34,6 +34,9 @@ function failed(m: Message): boolean {
 /**
  * 估算这次请求的上下文（3.8 第 2 条）：最后一条正常结束的 assistant 消息的用量读数，
  * 加上它之后新增的消息的估算。没有读数时整段估算（含系统提示词和工具集）。
+ * 系统提示词和工具集在哪：pi-ai 1.5.2 的 TranscriptContext 把它们放在消息开头那条 system 消息里
+ * （createInitialSystemMessage 的 content 和 toolsAdded），传进来的消息带着它，整段估算就含了它们
+ * （m3-spec 7.1 说的"吃整个 TranscriptContext"，TranscriptContext 只有 messages）。stream.test.ts 钉住这个依赖。
  */
 export function estimateContextTokens(messages: readonly Message[]): number {
   let base = 0;
