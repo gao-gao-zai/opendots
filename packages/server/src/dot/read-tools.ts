@@ -884,6 +884,9 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
 
 // ---------- info_read（两种 Dot） ----------
 
+/** 没用 submit_result 交回时，结果前面那句说明（D-137）。和 core 投递 info_result 时写的同一句。 */
+const NOT_SUBMITTED_NOTE = "（它没有用 submit_result 交回，下面是它最后一条回复）";
+
 function infoHeader(t: InfoTask, fromFile: boolean): string {
   const u = t.usage;
   const lines = [
@@ -895,8 +898,8 @@ function infoHeader(t: InfoTask, fromFile: boolean): string {
   if (!t.result && !fromFile) lines.push("这次没有结果。");
   else {
     if (t.status !== "completed") lines.push("下面是部分结果。");
-    // formatInfoResult 自己会写这一句；结果文件（info 块 renderInfoResultText 的写法）不写，这里补上。
-    if (fromFile && t.result && !t.result.submitted) lines.push("（它没有用 submit_result 交回，下面取的是它最后一条回复）");
+    // 结果文件和 formatInfoResult 都不写这一句，不管全文从哪里来，都在这里写一次。
+    if (t.result && !t.result.submitted) lines.push(NOT_SUBMITTED_NOTE);
   }
   return lines.join("\n");
 }
@@ -928,7 +931,7 @@ async function infoFullText(ctx: ReadToolContext, t: InfoTask): Promise<InfoFull
 
 /**
  * 分页读信息搜集结果的全文，每页约 3 万字（m2-spec 4.5，第 12 节第 29 题）。只能看自己发起的、已经结束的。
- * 全文优先读运行器写的结果文件，读不到用 formatInfoResult(task.result)（core 投递用的同一份写法）。
+ * 全文优先读运行器写的结果文件，读不到用 formatInfoResult(task.result)（和结果文件同一种写法）。
  * 结果是信息搜集 Agent 写的，标 source=agent；失败原因可能是外部返回的文字，标 source=external（3.5"来源标注"）。
  * 任务的说明和失败原因只放在第 1 页。
  */

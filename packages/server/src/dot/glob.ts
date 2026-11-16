@@ -149,10 +149,34 @@ export function isDocPath(rules: readonly string[], path: string): boolean {
 
 const READERS = new Set(["cat", "head", "tail", "sed", "nl", "less", "more", "bat", "batcat", "awk", "type", "get-content", "gc", "grep", "rg", "view"]);
 
-function unwrapShell(command: string): string {
-  // Codex 的命令常见写法：/bin/bash -lc 'sed -n 1,80p src/a.ts'
-  const m = /(?:^|\s)-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command);
-  return m ? m[2]! : command;
+const WS = /\s/;
+
+/**
+ * 去掉外面那层 shell：Codex 的命令常见写法是 /bin/bash -lc 'sed -n 1,80p src/a.ts'。
+ * 和原来的正则 /(?:^|\s)-l?c\s+(['"])([\s\S]*)\1\s*$/ 结果相同，但只扫一遍：
+ * 那个正则在命令里有很多个“ -c '”、结尾又不是引号时要回溯成平方级（15 万字的命令要跑十几秒，卡住整个服务）。
+ * 命令是 Agent 写的，长度不受控制。
+ */
+export function unwrapShell(command: string): string {
+  // 结尾（去掉空白后）必须是引号，前面配对的那个引号就是同一种。
+  let end = command.length - 1;
+  while (end >= 0 && WS.test(command[end]!)) end--;
+  const q = command[end];
+  if (q !== "'" && q !== '"') return command;
+  // 从左往右找第一个“行首或空白之后的 -c / -lc，再跟一段空白和同一种引号”。
+  // 每个候选后面那段空白互不重叠，总共只扫一遍。
+  for (let k = command.indexOf("-"); k !== -1 && k < end; k = command.indexOf("-", k + 1)) {
+    if (k > 0 && !WS.test(command[k - 1]!)) continue;
+    let i = k + 1;
+    if (command[i] === "l" && command[i + 1] === "c") i += 2;
+    else if (command[i] === "c") i += 1;
+    else continue;
+    const spaceFrom = i;
+    while (i < end && WS.test(command[i]!)) i++;
+    if (i === spaceFrom || i >= end) continue;
+    if (command[i] === q) return command.slice(i + 1, end);
+  }
+  return command;
 }
 
 function looksLikePath(arg: string): boolean {

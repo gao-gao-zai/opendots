@@ -14,6 +14,7 @@ import {
   workOrderRead,
   type ReadToolContext,
 } from "./read-tools.ts";
+import { renderInfoResultText } from "../info/result.ts";
 import { FakeHost } from "./testing/fake-host.ts";
 import { addAgent, addDot, addInfoTask, addProject, addTurn, addWorkOrder, addWorkspace, updateWorkOrder } from "./testing/e2-fixtures.ts";
 
@@ -467,11 +468,13 @@ describe("info_read", () => {
     const text = await infoRead(ctx(s1), { infoTaskId: "it_1" });
     expect(text).toContain("信息搜集 it_1（web，completed，任务单 wo_1）");
     expect(text).toContain("<<od:n0nce:item source=agent kind=info_result info=it_1 mode=web work_order=wo_1>>");
-    // core 投递用的同一份写法（formatInfoResult）。
+    // 和运行器写结果文件（result.md）的同一种写法：文件读不到时 Dot 看到的格式不变。
+    expect(text).toContain(renderInfoResultText(result));
     expect(text).toContain("结论：\nX 的最新版本是 2.0");
-    expect(text).toContain("- 2.0 在 10 月发布［来源 1］");
-    expect(text).toContain("[1] 网页 https://example.com/x「发布说明」");
+    expect(text).toContain("1. 2.0 在 10 月发布（来源 [1]）");
+    expect(text).toContain("[1] 发布说明 — https://example.com/x（网页）");
     expect(text).toContain("没查到的：\n- 没查到 3.0 的计划");
+    expect(text).not.toContain("submit_result");
     await expect(infoRead(ctx(s2), { infoTaskId: "it_1" })).rejects.toThrow(/只能看你发起的/);
     await expect(infoRead(ctx(chief), { infoTaskId: "it_1" })).rejects.toThrow(/只能看你发起的/);
     addInfoTask(host, { id: "it_2", dotId: s1, status: "running", completedAt: null });
@@ -506,13 +509,21 @@ describe("info_read", () => {
     expect(broken).toContain("结论：\n截过的");
   });
 
-  test("没用 submit_result 交回的：读文件时由平台补一句说明，读 task.result 时 formatInfoResult 自己写", async () => {
+  test("没用 submit_result 交回的：不管全文从文件还是 task.result 来，都只在说明部分写一次", async () => {
     addInfoTask(host, { id: "it_u", dotId: s1, status: "failed", failure: { kind: "limit", message: "" }, result: { ...result, submitted: false } });
+    const note = "（它没有用 submit_result 交回，下面是它最后一条回复）";
+    const marker = "<<od:n0nce:item source=agent kind=info_result";
     const fromResult = await infoRead(ctx(s1), { infoTaskId: "it_u" });
     expect(fromResult.split("没有用 submit_result 交回").length - 1).toBe(1);
+    expect(fromResult.indexOf(note)).toBeGreaterThan(-1);
+    expect(fromResult.indexOf(note)).toBeLessThan(fromResult.indexOf(marker));
     expect(fromResult).toContain("下面是部分结果。");
     const fromFile = await infoRead(ctx(s1, { readInfoResult: async () => "结论：\n文件" }), { infoTaskId: "it_u" });
     expect(fromFile.split("没有用 submit_result 交回").length - 1).toBe(1);
+    expect(fromFile.indexOf(note)).toBeLessThan(fromFile.indexOf(marker));
+    // 交回了的不写。
+    addInfoTask(host, { id: "it_s", dotId: s1, result });
+    expect(await infoRead(ctx(s1, { readInfoResult: async () => "结论：\n文件" }), { infoTaskId: "it_s" })).not.toContain("submit_result");
   });
 
   test("失败原因可能是外部文字：标 source=external 并转义", async () => {

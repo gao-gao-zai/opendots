@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 文档规则的 glob 匹配不回溯（dot/glob.ts）：和原来的正则逐条等价，病态规则配长路径也很快。
+// 文档规则的 glob 匹配和去掉外层 shell 都不回溯（dot/glob.ts）：和原来的正则逐条等价，病态输入也很快。
 import { describe, expect, test } from "vitest";
-import { GlobMatcher, isDocPath } from "./glob.ts";
+import { GlobMatcher, isDocPath, sourceFilesRead, unwrapShell } from "./glob.ts";
 
 /** 原来的实现（回溯的正则），只在测试里拿来对照。 */
 function oldGlobToRegExp(glob: string): RegExp {
@@ -87,5 +87,65 @@ describe("GlobMatcher", () => {
     expect(isDocPath([glob, "**/**/**/**/**/**/**/**/x"], `${"a/".repeat(5_000)}y`)).toBe(false);
     expect(performance.now() - t0).toBeLessThan(10_000);
     expect(new GlobMatcher(glob).test(`${path}b`)).toBe(true);
+  });
+});
+
+/** 原来去掉外层 shell 的正则，只在测试里拿来对照。 */
+function oldUnwrapShell(command: string): string {
+  const m = /(?:^|\s)-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command);
+  return m ? m[2]! : command;
+}
+
+describe("unwrapShell", () => {
+  test("常见写法", () => {
+    expect(unwrapShell("/bin/bash -lc 'sed -n 1,80p src/a.ts'")).toBe("sed -n 1,80p src/a.ts");
+    expect(unwrapShell('bash -c "cat a.ts"')).toBe("cat a.ts");
+    expect(unwrapShell("-c 'x'")).toBe("x");
+    expect(unwrapShell("bash -lc ''")).toBe("");
+    // 引号不配对、-c 不在词首、后面没有空白的都不拆。
+    expect(unwrapShell("bash -lc 'cat a.ts\"")).toBe("bash -lc 'cat a.ts\"");
+    expect(unwrapShell("bash x-c 'cat a.ts'")).toBe("bash x-c 'cat a.ts'");
+    expect(unwrapShell("bash -c'cat a.ts'")).toBe("bash -c'cat a.ts'");
+    expect(unwrapShell("bash -lc 'a' && grep -c 'b'")).toBe("a' && grep -c 'b");
+  });
+
+  test("和原来的正则逐条等价（随机命令，含各种空白）", () => {
+    const r = rng(1116);
+    const parts = ["-", "l", "c", "-c", "-lc", " ", "\t", "\n", "\u00a0", "\u2028", "'", '"', "a", "x-", "文"];
+    const diffs: string[] = [];
+    let hits = 0;
+    for (let i = 0; i < 40_000; i++) {
+      const some = (n: number) => Array.from({ length: Math.floor(r() * n) }, () => pick(r, parts)).join("");
+      // 一半纯随机，一半照“前缀 -c 空白 引号 内容 引号 结尾空白”拼（各段也会出错），拆得开的情况才够多。
+      const raw =
+        r() < 0.5
+          ? some(12)
+          : some(4) +
+            pick(r, ["", " ", "\t", "\n", "x"]) +
+            pick(r, ["-c", "-lc", "-l", "c", "-cl"]) +
+            pick(r, ["", " ", "  ", "\t\n", "\u00a0"]) +
+            pick(r, ["'", '"', "a"]) +
+            some(6) +
+            pick(r, ["'", '"', ""]) +
+            pick(r, ["", " ", "\n "]);
+      for (const cmd of [raw, raw.trim()]) {
+        const want = oldUnwrapShell(cmd);
+        if (unwrapShell(cmd) !== want) diffs.push(JSON.stringify(cmd));
+        if (want !== cmd) hits++;
+      }
+    }
+    expect(diffs.slice(0, 10)).toEqual([]);
+    // 拆得开的情况要有足够多，不然对照没有意义。
+    expect(hits).toBeGreaterThan(2_000);
+  });
+
+  test("很多个 -c 加很长的命令也不卡（原来的正则要回溯成平方级）", () => {
+    const cmd = `${"grep -c 'x' f; ".repeat(10_000)}echo`;
+    const t0 = performance.now();
+    expect(unwrapShell(cmd)).toBe(cmd);
+    expect(sourceFilesRead(cmd, [])).toEqual([]);
+    const wrapped = `bash -lc '${"grep -c x src/a.ts; ".repeat(10_000)}cat src/b.ts'`;
+    expect(sourceFilesRead(wrapped, []).length).toBe(10_001);
+    expect(performance.now() - t0).toBeLessThan(2_000);
   });
 });
