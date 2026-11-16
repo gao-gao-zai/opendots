@@ -19,8 +19,14 @@
 | `doRotate` | 3.6 第 2 条：改成 `dotToolJsonSchemas(dot.role)`，写入 `toolsetVersion: 2` 和 `board` | 第 0 步照旧用 M1 那一份：`dotToolJsonSchemasV1()`，`toolsetVersion: 1`，`board: null` | 第 0 步要求工具集逐字节不变；按身份生成工具集和状态板是 E 块的事 |
 | `parseToolParams` | 按身份取表 | 不管会话的 `toolsetVersion`，都按里程碑 2 的表解析 | 3.6：新参数都是可选的，旧会话按旧结构调用照样能过。`isDotTool(role, name)` 同理 |
 | `server/src/types.ts` 的 `EffectHandlers` | 第 10 节：`info.run` 在这里转调 | 不用改：它是 `{ [T in EffectType]: ... }`，contracts 一加 `info.run` 就要求有；实际的转调挂在 `effects/registry.ts` 的 `createEffectHandlers` | — |
-| `stepAgentWarning` 的调用点 | 第 10 节："`plan.ts` 的 `plan.update`" | `plan.update` 的处理函数在 `handlers/workorder.ts`（`plan.ts` 只有 `mergeSteps`、`validatePlan` 等辅助函数），调用点挂在那里：逐步问一遍，有提醒才在结果里加 `warnings`。`agent.spawn` 里传 `stepId: null`（`agent.spawn` 没有步骤参数） | 照代码的实际位置 |
+| `stepAgentWarning` 的调用点 | 第 10 节："`plan.ts` 的 `plan.update`" | `plan.update` 的处理函数在 `handlers/workorder.ts`（`plan.ts` 只有 `mergeSteps`、`validatePlan` 等辅助函数），调用点挂在那里：逐步问一遍，有提醒才在结果里加 `warnings`（字符串数组）。`agent.spawn` 里传 `stepId: null`（`agent.spawn` 没有步骤参数），有提醒才在结果里加 `warning`（一个字符串）。没有提醒时两处的结果都和 M1 一样 | 照代码的实际位置 |
 | `USER_ONLY_COMMANDS` | 3.2 的表列了八条，另说"把 M1 里只该由你发的其他命令也核一遍" | 核过之后加了 M1 的 16 条：`project.create`、`project.update`、`command_config.propose`、`dot.resume`、`dot.retry`、`dot.session.start_new`、`dot.message.send`、`agent.interrupt`、`agent.reopen`、`workspace.remove`、`workspace.reinit`、`notification.read`、`secret.put`、`secret.delete`、`secret.purge_leak`、`codex.windows_sandbox.setup`。`dot.pause` 不在里面（预算暂停由运行时以 `actor=runtime` 提交） | 源码和测试里都没有以别的身份提交它们的地方 |
+| `actor=dot` 能提交哪些命令 | 3.2 的表只说每条命令要哪种身份，没说别的命令 | `decide.ts` 加 `DOT_COMMANDS`：表里专业 Dot、总 Dot、两种都行三行的 16 条。`actor=dot` 提交别的命令（`watchdog.fire`、`dot.pause`、`runtime.reconcile`、`info.usage`、执行器回报等）一律 `forbidden`"Dot 不能提交这条命令" | 运行时只以 dot 身份提交工具调用（`runtime.ts` 里只有一处），不加这一条，绕过工具集的调用能冒充看门狗、执行器 |
+| `callerDot` 在哪里调 | 3.2：各处理函数里调 | `decide()` 对 `actor=dot` 的命令在调处理函数之前先调一次；处理函数里要用调用方时再调，结果一样 | 还没实现的命令（`dot.mail.send`、`info.start` 等占位）和以后新加的命令也先过这一关，不靠各块记得调。副作用：`actor=dot` 的载荷里写了不存在的 `dotId`，现在先返回 `forbidden`（以前是 `not_found`） |
+| `branch.merge` 挂的任务单 | 3.2：要专业 Dot；没单独说任务单 | 任务单存在、但不是这个 Dot 办理的，`forbidden`"这张任务单不属于你"（和 `workspace.request` 一样）；编号不存在时照 M1 放行 | 2.4"任务单只能由办理方更新"；M1 不核对，别的 Dot 的单会出现在合并结果和以后的任务单详情里 |
+| `Notification` | 第 2 节只加了 `kind` | 加 `workOrderId`（可空，默认 null；`notifications` 表不加列，按 payload 查）。`notify()` 的第五个参数可以带 `workOrderId`；`upcastEntity` 给 M1 的通知补 null | 5.3"同一张单的 `work_order_stalled` 通知只留一条"要按任务单找到那条通知；网页也要从通知链到任务单。contracts 在第 0 步之后不能改 |
+| `allowedDirs` 的核对 | 7.2 的表：`settings.update` 按 4.6 校验 | 决策函数里不做；HTTP 层提交 `settings.update` 之前调 `HttpAppDeps.checkSettingsPatch(patch)`，返回理由就 400、不提交。第 0 步没接上，不核对 | 要知道文件系统根、主目录、数据目录、主密钥所在目录，决策函数是纯函数，拿不到。`settings.update` 只许你发，只从 HTTP 来 |
+| `watchdog.fire` 的三条新规则 | 第 10 节没写占位 | `model_patrol`、`work_order_deadline`、`work_order_unaccepted` 拒绝"未实现：<规则>" | `switch` 里没有这几种时命令被接受却没有事件，`decide` 会抛内部错误 |
 | 以 `actor=user` 提交 Dot 的命令 | 没写 | 照 M1 放行：`callerDot` 返回 null，`requireRole` 核对载荷里的那个 Dot | M1 的测试大量以 user 提交 `agent.spawn`；HTTP 路由里没有这些命令，网页提交不了 |
 | 巡检间隔的核对 | 5.2：`dot.create`、`dot.update`、`settings.update` 违反时拒绝 | 第 0 步就写好了：`handlers/dot.ts` 的 `checkPatrolInterval`；`settings.update` 改了默认间隔时，逐个核对没设自己间隔的 Dot | 三处的规则一样，不归哪一块；放到 A 块会和别的改动缠在一起 |
 
@@ -47,6 +53,8 @@
 | `PATROL_MIN_INTERVAL_MIN = 5`、`SearchSourceConfig`、`McpServerConfig`、`McpAllowedTool` | `settings.ts` | 搜索来源 `kind`：`brave`、`tavily`、`searxng`、`model_native`。MCP 工具勾选时存 `name`、`description`、`inputSchema`、`hash` |
 | `PROBE_ROUTES` | `routes.ts` | `POST /info/search-test`、`POST /info/mcp-servers/:id/tools`，配套 `InfoSearchTestRequest`、`SearchHit`、`InfoSearchTestResponse`、`McpToolsResponse` |
 | `DotListItem`、`DotHierarchy`、`HierarchyDot`、`HierarchyAgent`、`InfoLogEntry`、`InfoPage` | `routes.ts` | 新读接口的返回形状（见文件里的注释）。`READ_ROUTES` 里 `/dots/hierarchy` 排在 `/dots/:id` 前面 |
+| `WorkOrderDetail` | `routes.ts` | `GET /work-orders/:id` 的返回：`WorkOrder & { agents, infoTasks, dotMails }`。计划、结果、待决策问题、引用、`forwardedReports`、`stall` 都在 WorkOrder 上；"相关的 Dot 消息"取挂在这张单上的 DotMail。WorkOrder 的字段照旧在最外层，M1 的网页照样能读 |
+| `Notification.workOrderId` | `entities.ts` | 见第 1 节 |
 | 新命令的写接口 | `routes.ts` | `POST /agents`（`agent.create`）、`/agents/:id/handover`、`/agents/:id/archive`、`POST /workspaces`（`workspace.create`）、`/info-tasks/:id/stop`（`info.stop`） |
 
 **core**
@@ -61,6 +69,8 @@
 | `newAgentRecord(d, f)`、`newWorkOrderRecord(f)` | `handlers/agent.ts`、`handlers/workorder.ts` | 新建实体时补默认值，B 块的 `agent.create` 和 A 块的 `work_order.create` 可以直接用 |
 | `checkPatrolInterval(d, interval, model)` | `handlers/dot.ts` | 见第 1 节 |
 | `USER_ONLY_COMMANDS` | `decide.ts` | 在调用处理函数之前核对，`forbidden`"这条命令只能由用户发" |
+| `DOT_COMMANDS` | `decide.ts` | 见第 1 节。和 `USER_ONLY_COMMANDS` 不相交（有测试） |
+| `notify(d, kind, title, body, { dotId, agentId, workOrderId })` | `handlers/helpers.ts` | 加了 `workOrderId`。C 块的 `work_order_stalled`、`work_order_overdue`、`work_order_unaccepted`，A 块的 `work_order_closed` 都带上 |
 | `upcastEntity(c, e)` | `memory.ts` | 见第 1 节 |
 | `ResultCtx<T>` | `handlers/results.ts` | 导出给 `info.ts` 的 `onInfoRunResult` 用 |
 | `InfoTaskStopOutcome { infoTaskId, before, outcome }` | `handlers/info.ts` | `stopInfoTasksOf` 的返回：`outcome` 是 `stopped`（当场停下）或 `stopping`（在跑，等执行器停） |
@@ -91,6 +101,8 @@
 | `InfoEffectDeps`、`createInfoRunHandler(deps)` | 新目录 `info/index.ts` | `EffectRegistryDeps.info?` 带进来 |
 | 表映射 | `store/tables.ts` | `dots.role`（M1 留下还没 upcast 的按 `specialist` 写）；`work_orders.issuer_dot_id`、`dedupe_key`；`dot_messages.board_json`；`dot_mails`、`info_tasks` 两张新表 |
 | `PROJECTION_SCHEMA_VERSION = 2` | `store/projector.ts` | 启动时 `ensureProjections` 看到版本不同就按事件重建 |
+| `HttpAppDeps.checkSettingsPatch?(patch)` | `http/deps.ts`、`http/commands.ts` | 见第 1 节。返回拒绝理由（400 `bad_request`），null 放行 |
+| `InfoProbes { searchTest(req), mcpTools(serverId) }`、`HttpAppDeps.infoProbes?` | `http/deps.ts` | 两个探测接口的实现由 D 块给（`server/src/info/`），G 块的 `info-probes.ts` 注册路由时调用，这样 G 不用直接依赖 D 的文件。没接上时路由返回"未实现" |
 
 **web**：新枚举值的中文名先给了最简单的（`i18n/zh.ts`），收件箱里两种新平台请求排在工作区申请那一档，Agent 列表里没有 Dot 的显示为空。F 块细化。
 
@@ -99,16 +111,19 @@
 | 块 | 文件 | 函数 / 位置 | 现在的样子 |
 | --- | --- | --- | --- |
 | A | `core/src/handlers/dot.ts` | `dot.propose` | `reject("bad_request", "未实现")` |
-| A | 同上 | `dot.create`：`role === "chief"`、`proposalRequestId` 非空 | 拒绝"未实现：总 Dot"/"未实现：按建议创建"，实现时去掉 |
+| A | 同上 | `dot.create`：`role === "chief"`、`proposalRequestId` 非空 | 拒绝"未实现：总 Dot"/"未实现：按建议创建"，实现时去掉；新建专业 Dot 给其他 Dot 投 held 的名册通知（3.6 第 4 条）还没做 |
+| A | 同上 | `dot.update`：总 Dot 改 `projectIds`、`permissionCeiling` 拒绝；名字、职责、`projectIds` 变了投 held 的 `platform_notice` | 还没做（改 `role` 已经拒绝，巡检间隔已经核对） |
 | A | `core/src/handlers/dotmail.ts` | `dot.mail.send` | 拒绝"未实现" |
 | A | `core/src/handlers/workorder.ts` | `work_order.create` | 拒绝"未实现" |
 | A | 同上 | `work_order.open` 的 `adoptAgentIds` 非空；`work_order.update` 的 `status: "rejected"`；`work_order.cancel` 的 `by: "dot"` | 拒绝"未实现：…"，实现时去掉；`work_order.update` 的新参数（`rejectReason`、`blockedReason`、`decisionsNeeded`、`refs`、`forwardReports`）现在收下但不处理 |
 | A | `core/src/handlers/request.ts` | `respondPlatform` 的 `dot_proposal` | 拒绝"未实现" |
 | A | 任务单结束处 | 转调 D 的 `stopInfoTasksOf(d, workOrderId)` | 还没调用（第 0 步返回空列表） |
+| A | 同上 | `work_order_closed` 通知（3.5） | 还没发；用 `notify(…, { workOrderId })` |
 | B | `core/src/handlers/agent.ts` | `agent.create`、`agent.handover`、`agent.archive` | 拒绝"未实现"；可用 `newAgentRecord` |
 | B | `core/src/handlers/workspace.ts` | `workspace.create` | 拒绝"未实现" |
 | C | `core/src/patrol.ts` | `stepAgentWarning(d, wo, stepId)` | 返回 null；调用点在 `agent.spawn`（`stepId: null`）和 `plan.update`（逐步） |
-| C | `core/src/handlers/watchdog.ts` | `watchdog.fire` 的 `model_patrol`、`work_order_deadline`、`work_order_unaccepted` | `switch` 里没有这几种，什么都不做 |
+| C | `core/src/handlers/watchdog.ts` | `watchdog.fire` 的 `model_patrol`、`work_order_deadline`、`work_order_unaccepted` | 拒绝"未实现：<规则>"；`server/src/watchdog/rules.ts` 还不产生这几条 |
+| C | 同上 | `work_order_stalled` 通知只留一条（5.3） | 按 `notifications` 的 `workOrderId`、`kind` 查（payload 字段，`Where` 走 `json_extract`） |
 | C | `core/src/handlers/ingest.ts`、`adapter-codex/src/translate.ts` | `tool_call` 条目 | `Item.tool` 已经按 `it.tool ?? prev?.tool ?? null` 存；适配器还不产生 `tool_call` |
 | D | `core/src/handlers/info.ts` | `info.start`、`info.usage`、`info.stop` | 拒绝"未实现" |
 | D | 同上 | `respondInfoApproval(d, r, optionId, text)` | 拒绝"未实现"；由 `request.ts` 的 `respondPlatform` 转调 |
@@ -117,21 +132,27 @@
 | D | 同上 | `reconcileInfoTasks(d)` | 返回 `[]`；由 `reconcile.ts` 调用，返回的行写进重启摘要的"信息搜集："一段 |
 | D | `server/src/info/index.ts` | `createInfoRunHandler(deps)`、`InfoEffectDeps` | 返回 `failed { kind: "other", message: "未实现" }`、零用量；`InfoEffectDeps` 现在是空类型，`app.ts` 没传 |
 | D | `core/src/schedule.ts` | 信息搜集的排队 | 没动 |
+| D | `server/src/app.ts` | 接上 `checkSettingsPatch`（`allowedDirs`，4.6）和 `infoProbes` | 都没传：不核对，探测接口没有实现 |
 | E | `server/src/dot/runtime.ts` | `doRotate` | 用 `dotToolJsonSchemasV1()`、`toolsetVersion: 1`、`board: null`；改成按身份 |
 | E | 同上 | `runRead` 的总 Dot 分支 | 一律"没有工具" |
 | E | `server/src/dot/tools.ts` | `MUTATING_TOOLS`、`toolCommand` | 只有 M1 的十个；新的改状态工具（`dot_send`、`info_search`、`work_order_create`、`work_order_cancel`、`dot_propose`）和 `info_read` 还没接 |
 | E | `server/src/dot/read-tools.ts` | 按 `ctx.role` 决定能看多少 | 还没用到 `ctx.role` |
 | E | `server/src/dot/testing/fake-host.ts` | 简化的决策语义 | 只补了新字段，没跟着加身份核对 |
+| E | `server/src/dot/manager.ts` | 总 Dot 的缓存失效（3.2 末尾）：`onEvent` 对八种事件再对总 Dot 调 `noteChange()`，`work_order.updated` 再按 `issuerDotId` 路由 | 还没做 |
+| E | `server/src/dot/batch.ts`、`prompt.ts` | 状态板、`roleLine`、held 随批 | 还没做 |
 | F | `web/src/i18n/zh.ts`、`pages/inbox/InboxPage.tsx`、`lib/requests.ts`、`pages/agents/AgentsPage.tsx` | 新枚举的中文名、`dot_proposal`/`info_approval` 的排序和回复界面、没有 Dot 的 Agent | 最简的写法 |
 | G | `server/src/http/reads.ts` | `/dots/hierarchy`、`/dot-mails`、`/info-tasks`、`/info-tasks/:id`、`/info-tasks/:id/log`、`/info-tasks/:id/pages/:n` | 统一 `notYet`：400"未实现"（`/dots/hierarchy` 已注册在 `/dots/:id` 前面） |
-| G | `server/src/http/openapi.ts` | 上面六条的 `READ_DOCS` | 只有简单的说明和结构 |
-| G | 新文件 `server/src/http/info-probes.ts` | `PROBE_ROUTES` 的两个接口 | 还没有 |
+| G | 同上 | `/dots` 返回 `DotListItem`（加 `toolsetVersion`）、`?role=`；`/work-orders` 的 `issuerDotId`、`origin`；`/work-orders/:id` 返回 `WorkOrderDetail`；`/agents` 的 `owner=none`、`untracked=1` | 照 M1：`/dots` 返回 Dot、只按 `status` 筛；`/work-orders` 只按 `dotId`、`status`；`/work-orders/:id` 返回 WorkOrder；`/agents` 没有新筛选 |
+| G | `server/src/http/openapi.ts` | 上面这些的 `READ_DOCS` | 只有简单的说明和结构 |
+| G | 新文件 `server/src/http/info-probes.ts` | `PROBE_ROUTES` 的两个接口：校验 `Origin`，调 `deps.infoProbes` | 还没有 |
+| G | `server/src/http/app.ts` | CSP（8.1） | 还只有 `nosniff` 和 `X-Frame-Options` |
 | H | `testkit/src/scenario.ts` | 9.1 的外壳 | 只加了 `actor=dot` 的命令编号补全；`faux-info.ts`、`fake-search.ts`、`fake-mcp.ts` 还没有 |
 
 ### 4. 测试
 
-- `contracts/test/m2-contracts.test.ts`：工具表按身份分开、共用的工具同一份定义、`work_order_create` 写了成本；M1 形状的实体、命令、设置照样解析并取默认值；`cacheTtlMin`、`patrolIntervalProblem`；新命令、事件、`info.run` 的结果；路由。
-- `core/test/m2-step0.test.ts`：`callerDot`、`requireRole`、`requireOwnedBy`、`requireAccepted`、`USER_ONLY_COMMANDS`、`work_order.cancel` 的身份、占位命令、巡检间隔、`runningSince`、upcast、没有 Dot 的 Agent（通知、合并、停止、重启摘要）。
+- `contracts/test/m2-contracts.test.ts`：工具表按身份分开、共用的工具同一份定义、`work_order_create` 写了成本；M1 形状的实体、命令、设置、通知照样解析并取默认值；`cacheTtlMin`、`patrolIntervalProblem`；新命令、事件、`info.run` 的结果；路由、`WorkOrderDetail`。
+- `core/test/m2-step0.test.ts`：`callerDot`、`requireRole`、`requireOwnedBy`、`requireAccepted`、`USER_ONLY_COMMANDS`、`DOT_COMMANDS`（正好 16 条、和只许你发的不相交、冒充看门狗和运行时被拒）、集中认调用方（占位命令也先认调用方）、`work_order.cancel` 的身份、占位命令、看门狗三条新规则的占位、`branch.merge` 挂别人的单、`Notification.workOrderId`、巡检间隔、`runningSince`、upcast、没有 Dot 的 Agent（通知、合并、停止、重启摘要）。
+- `server/src/http/commands.test.ts`：`checkSettingsPatch` 有理由时 400 且不提交，没接上时照 M1 提交。
 - `server/src/db/migration-003.test.ts`：只跑 001、002 造出 M1 的库（事件、读模型、投影版本 1），再跑 003：新列、新表、整表重建后旧行还在、CHECK 放宽、总 Dot 唯一；`ensureProjections` 按事件重建，实体带默认值。
 - `server/src/db/schema.test.ts`：改成在空库上跑完所有迁移，从 `sqlite_master` 读表结构核对 CHECK，加了 `dots.role`、`dot_mails.kind`、`info_tasks.mode`、`info_tasks.status`；所有迁移文件都核对单引号。
 - `server/src/dot/tools.test.ts`：V1 工具集 JSON 的 SHA-256 和 M1 一样；`parseToolParams` 按身份查表。

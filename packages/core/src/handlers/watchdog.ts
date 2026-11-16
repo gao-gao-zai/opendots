@@ -2,7 +2,7 @@
 // 看门狗（5.6）和两个定时器：额度续跑（D-156）、账号受限到期。
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { deliverToAgentDot, notify, setAgent } from "./helpers.ts";
+import { deliverToAgentDot, notify, reject, setAgent } from "./helpers.ts";
 import { advanceFinishing } from "./lifecycle.ts";
 
 type H = Pick<HandlerMap, "watchdog.fire" | "limit.resume_due" | "account.limit_expired">;
@@ -93,6 +93,11 @@ export const watchdogHandlers: H = {
         d.effect({ type: "agent.close_idle", payload: { agentId: a.id, generation: a.generation } });
         return;
       }
+      // 里程碑 2 的三条（m2-spec 5.2、5.4）由 C 块实现。不写的话命令被接受却没有事件，decide 会抛错。
+      case "model_patrol":
+      case "work_order_deadline":
+      case "work_order_unaccepted":
+        reject("bad_request", `未实现：${p.rule}`);
     }
   },
 

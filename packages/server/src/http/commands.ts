@@ -123,6 +123,13 @@ async function payloadFor(route: CommandRoute, body: Json, commandId: string, c:
       }
       return payload;
     }
+    case "settings.update": {
+      const payload = basePayload(route, body, param);
+      // allowedDirs 这类要看本机路径的核对（m2-spec 4.6），决策函数做不了，提交之前在这里做。
+      const problem = deps.checkSettingsPatch?.(payload.patch) ?? null;
+      if (problem) throw badRequest(problem);
+      return payload;
+    }
     default:
       return basePayload(route, body, param);
   }

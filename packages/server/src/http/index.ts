@@ -10,7 +10,7 @@ export {
   sessionHashOf,
   type PairingManagerOptions,
 } from "./auth.ts";
-export type { HttpAppDeps, HttpLogger, PurgeLeakInput } from "./deps.ts";
+export type { HttpAppDeps, HttpLogger, InfoProbes, PurgeLeakInput } from "./deps.ts";
 export { HttpError, STATUS_BY_CODE } from "./errors.ts";
 export { buildOpenApiDocument } from "./openapi.ts";
 export { HEARTBEAT_MS, RESYNC_THRESHOLD, formatSse, openEventStream, realScheduler, type Scheduler, type StreamFilter } from "./sse.ts";

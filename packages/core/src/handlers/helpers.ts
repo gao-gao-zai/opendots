@@ -246,7 +246,7 @@ export function notify(
   kind: NotificationKind,
   title: string,
   body: string,
-  refs: { dotId?: string | null; agentId?: string | null } = {},
+  refs: { dotId?: string | null; agentId?: string | null; workOrderId?: string | null } = {},
 ): void {
   d.put("notifications", {
     id: d.newId("notification"),
@@ -254,6 +254,7 @@ export function notify(
     status: "unread",
     dotId: refs.dotId ?? null,
     agentId: refs.agentId ?? null,
+    workOrderId: refs.workOrderId ?? null,
     title,
     body,
     createdAt: d.now,

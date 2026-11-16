@@ -119,6 +119,7 @@ export function notification(over: Partial<Notification> = {}): Notification {
     status: "unread",
     dotId: "dot_1",
     agentId: null,
+    workOrderId: null,
     title: "用量提醒",
     body: "已用 12 万 token",
     createdAt: AT,

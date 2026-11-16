@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层的依赖（由 main.ts 接起来）。
-import type { SystemInfo, Workspace } from "@opendots/contracts";
+import type { InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type {
   Clock,
   CommandSink,
@@ -23,6 +23,17 @@ export interface HttpLogger {
 export interface PurgeLeakInput {
   values: string[];
   secretNames: string[];
+}
+
+/**
+ * 两个探测接口的实现（m2-spec 8.1 `PROBE_ROUTES`）：会联网、可能花钱，不产生事件。
+ * D 块在 `server/src/info/` 里实现（搜索来源、远程 MCP），G 块的 `info-probes.ts` 注册路由时调用；没接上时路由返回"未实现"。
+ * 出错时抛 ApiError（`errors.ts`），文字里不带密钥。
+ */
+export interface InfoProbes {
+  searchTest(req: InfoSearchTestRequest): Promise<InfoSearchTestResponse>;
+  /** serverId 是 `settings.info.mcpServers` 里的编号。 */
+  mcpTools(serverId: string): Promise<McpToolsResponse>;
 }
 
 export interface HttpAppDeps {
@@ -52,6 +63,14 @@ export interface HttpAppDeps {
   purgeSettled?: (commandId: string) => void;
   /** 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。 */
   probeProject?: (rootPath: string) => Promise<{ isGitRepo: boolean; defaultBranch: string }>;
+  /**
+   * 提交 settings.update 之前的核对（m2-spec 7.6 `allowedDirs`、4.6）：传网页给的 patch，返回拒绝理由，没问题返回 null。
+   * 要知道文件系统根、主目录、数据目录、主密钥所在目录，决策函数是纯函数做不了，放在这里。D 块实现，在 `server/src/app.ts` 接上。
+   * 没接上时不核对（第 0 步）。
+   */
+  checkSettingsPatch?: (patch: unknown) => string | null;
+  /** 两个探测接口（m2-spec 8.1），见 InfoProbes。 */
+  infoProbes?: InfoProbes;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

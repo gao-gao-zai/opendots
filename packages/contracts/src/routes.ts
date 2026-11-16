@@ -6,7 +6,7 @@
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
 import type { AgentStatus, DotRole, DotStatus, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
-import type { Dot } from "./entities.ts";
+import type { Agent, Dot, DotMail, InfoTask, WorkOrder } from "./entities.ts";
 import type { McpAllowedTool } from "./settings.ts";
 
 export interface CommandRoute {
@@ -67,7 +67,7 @@ export const READ_ROUTES = [
   "/dots/:id/sessions/:sid/messages", // ?after=&limit= → { items: DotMessage[], nextCursor }
   "/dots/:id/deliveries", // ?status= → { items: Delivery[] }
   "/work-orders", // ?dotId=&status=&issuerDotId=&origin= → { items: WorkOrder[] }
-  "/work-orders/:id", // WorkOrder
+  "/work-orders/:id", // WorkOrderDetail（m2-spec 8.1）
   "/agents", // ?dotId=&workOrderId=&status=&owner=none&untracked=1 → { items: Agent[] }
   "/agents/:id", // Agent
   "/agents/:id/turns", // { items: AgentTurn[] }
@@ -120,6 +120,17 @@ export interface McpToolsResponse {
 
 /** GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null）。 */
 export type DotListItem = Dot & { toolsetVersion: number | null };
+
+/**
+ * GET /work-orders/:id 的返回（m2-spec 8.1）。计划、结果、待决策问题、引用、转交的报告清单（`forwardedReports`）、
+ * 停滞计数都在 WorkOrder 本身上；另外带上名下的 Agent、信息搜集任务和相关的 Dot 消息（挂在这张单上的 DotMail）。
+ * 转交报告的全文用已有的 `/agents/:id/turns/:turnId/report`。WorkOrder 的字段照旧放在最外层，M1 的网页照样能读。
+ */
+export type WorkOrderDetail = WorkOrder & {
+  agents: Agent[];
+  infoTasks: InfoTask[];
+  dotMails: DotMail[];
+};
 
 /** GET /dots/hierarchy 的返回（m2-spec 8.1、8.2 的层级图）。 */
 export interface DotHierarchy {

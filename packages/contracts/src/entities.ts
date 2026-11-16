@@ -568,6 +568,12 @@ export const Notification = z.object({
   status: E.NotificationStatus,
   dotId: z.string().nullable(),
   agentId: z.string().nullable(),
+  /**
+   * 里程碑 2：这条通知说的是哪张任务单（`work_order_stalled`、`work_order_overdue`、`work_order_unaccepted`、`work_order_closed`）。
+   * 5.3"同一张单的 work_order_stalled 通知只留一条"要按它找；网页按它链到任务单。M1 留下的取 null。
+   * `notifications` 表不加列（7.7），按 payload 查。
+   */
+  workOrderId: z.string().nullable().default(null),
   title: z.string(),
   body: z.string(),
   createdAt: Iso,

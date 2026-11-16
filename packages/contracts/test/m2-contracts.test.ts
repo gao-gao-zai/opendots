@@ -17,6 +17,7 @@ import {
   EventBody,
   ID_PREFIX,
   Item,
+  Notification,
   PROBE_ROUTES,
   READ_ROUTES,
   Settings,
@@ -33,6 +34,7 @@ import {
   isDotToolOf,
   isProcessBound,
   patrolIntervalProblem,
+  type WorkOrderDetail,
 } from "../src/index.ts";
 
 const T = "2026-11-15T00:00:00.000Z";
@@ -201,6 +203,14 @@ describe("新实体字段的默认值（m2-spec 2.2）", () => {
   });
 });
 
+describe("通知挂上任务单（m2-spec 5.3、5.4）", () => {
+  it("M1 的通知照样能解析，workOrderId 为 null；新的通知可以带上任务单", () => {
+    const m1 = { id: "ntf_1", kind: "restart_summary", status: "unread", dotId: null, agentId: null, title: "t", body: "b", createdAt: T, readAt: null };
+    expect(Notification.parse(m1).workOrderId).toBeNull();
+    expect(Notification.parse({ ...m1, kind: "work_order_stalled", workOrderId: "wo_1" }).workOrderId).toBe("wo_1");
+  });
+});
+
 describe("设置（m2-spec 7.6）", () => {
   it("默认值", () => {
     expect(DEFAULT_SETTINGS.patrol).toEqual({ intervalMin: 15, stallPatrols: 3 });
@@ -323,5 +333,11 @@ describe("路由（m2-spec 3.2、8.1）", () => {
     // /dots/hierarchy 要排在 /dots/:id 前面，不然会被当成编号。
     expect(READ_ROUTES.indexOf("/dots/hierarchy")).toBeLessThan(READ_ROUTES.indexOf("/dots/:id"));
     expect(PROBE_ROUTES.length).toBeGreaterThan(0);
+  });
+
+  it("任务单详情带上名下的 Agent、信息搜集任务和 Dot 消息（WorkOrderDetail）", () => {
+    // 只是类型：字段对不上时 typecheck 报错。
+    const detail = (wo: WorkOrder): WorkOrderDetail => ({ ...wo, agents: [], infoTasks: [], dotMails: [] });
+    expect(Object.keys(detail({} as WorkOrder)).sort()).toEqual(["agents", "dotMails", "infoTasks"]);
   });
 });

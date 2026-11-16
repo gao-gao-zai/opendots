@@ -5,6 +5,7 @@ import { Draft, type DecideContext, type DecideOutput } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { HANDLERS } from "./handlers/index.ts";
 import { schedule } from "./schedule.ts";
+import { callerDot } from "./handlers/helpers.ts";
 
 export type Handler<T extends CommandType> = (d: Draft, cmd: Command & { body: CommandOf<T> }) => void;
 export type HandlerMap = { [T in CommandType]: Handler<T> };
@@ -42,12 +43,43 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
 ]);
 
 /**
+ * Dot 能提交的命令（m2-spec 3.2 那张表里专业 Dot、总 Dot、两种都行的三行）。`actor=dot` 提交别的命令一律 forbidden：
+ * 运行时只以 dot 身份提交工具调用（`server/src/dot/runtime.ts`），其余命令（看门狗、适配器、执行器回报等）冒充不了。
+ * 按身份的核对（谁能发哪一条）在各处理函数里用 `requireRole` 做。
+ */
+export const DOT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
+  // 专业 Dot
+  "agent.spawn",
+  "agent.message.send",
+  "agent.stop",
+  "request.respond",
+  "request.cancel",
+  "workspace.request",
+  "work_order.open",
+  "work_order.update",
+  "plan.update",
+  "branch.merge",
+  // 总 Dot
+  "work_order.create",
+  "work_order.cancel",
+  "dot.propose",
+  // 两种都行
+  "dot.mail.send",
+  "info.start",
+  "dot.ask_user",
+]);
+
+/**
  * 处理一条命令。拒绝时抛出 CommandRejected（只写回执，不产生事件）。
  * 被接受的命令至少产生一个事件，否则视为错误（5.1）。
  */
 export function decide(view: StateView, cmd: Command, ctx: DecideContext): DecideOutput {
   if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
+  if (cmd.actor === "dot" && !DOT_COMMANDS.has(cmd.body.type)) reject("forbidden", "Dot 不能提交这条命令");
   const d = new Draft(view, ctx);
+  // actor=dot 的命令先认准调用方（m2-spec 3.2）：命令编号里的会话、载荷里的 dotId。处理函数里要用调用方时再调一次，结果一样。
+  // 放在这里，还没实现的命令（占位）和以后新加的命令也都先过这一关。
+  if (cmd.actor === "dot") callerDot(d, cmd);
   const h = HANDLERS[cmd.body.type] as Handler<CommandType>;
   h(d, cmd as Command & { body: CommandOf<CommandType> });
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。

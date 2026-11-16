@@ -158,6 +158,32 @@ describe("命令路由", () => {
     });
   });
 
+  it("改设置前按 checkSettingsPatch 核对本机路径（m2-spec 4.6）：有理由就 400，不提交", async () => {
+    const seen: unknown[] = [];
+    const h = await makeHarness({
+      checkSettingsPatch: (patch) => {
+        seen.push(patch);
+        const dirs = (patch as { info?: { allowedDirs?: string[] } }).info?.allowedDirs ?? [];
+        return dirs.includes("/") ? "不能允许读文件系统根" : null;
+      },
+    });
+    const bad = await h.request("PATCH", "/api/v1/settings", { body: { commandId: "c-s1", patch: { info: { allowedDirs: ["/"] } } } });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as ErrorJson).error.message).toBe("不能允许读文件系统根");
+    expect(h.sink.commands).toEqual([]);
+    const ok = await h.request("PATCH", "/api/v1/settings", { body: { commandId: "c-s2", patch: { info: { allowedDirs: ["/srv/docs"] } } } });
+    expect(ok.status).toBe(200);
+    expect(h.sink.last?.body).toEqual({ type: "settings.update", payload: { patch: { info: { allowedDirs: ["/srv/docs"] } } } });
+    expect(seen).toEqual([{ info: { allowedDirs: ["/"] } }, { info: { allowedDirs: ["/srv/docs"] } }]);
+  });
+
+  it("没接 checkSettingsPatch 时照 M1 直接提交", async () => {
+    const h = await makeHarness();
+    const res = await h.request("PATCH", "/api/v1/settings", { body: { commandId: "c-s3", patch: { maxConcurrentAgents: 3 } } });
+    expect(res.status).toBe(200);
+    expect(h.sink.last?.body).toEqual({ type: "settings.update", payload: { patch: { maxConcurrentAgents: 3 } } });
+  });
+
   it("COMMAND_ROUTES 里的每条路由都注册了", async () => {
     const h = await makeHarness();
     for (const r of COMMAND_ROUTES) {

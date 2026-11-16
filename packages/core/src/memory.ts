@@ -9,6 +9,7 @@ import {
   DotMessage,
   DotSession,
   Item,
+  Notification,
   Settings,
   WorkOrder,
   checkRunOn,
@@ -125,6 +126,7 @@ const M2_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   agents: { schema: Agent, keys: ["createdBy", "takenOverAt", "runningSince", "patrolMark", "errorStreak", "failedTurnStreak"] },
   agentTurns: { schema: AgentTurn, keys: ["toolCalls", "repeat"] },
   items: { schema: Item, keys: ["tool"] },
+  notifications: { schema: Notification, keys: ["workOrderId"] },
 };
 
 /** 补上里程碑 2 的新字段（m2-spec 7.7）。字段都在时原样返回同一个对象。 */

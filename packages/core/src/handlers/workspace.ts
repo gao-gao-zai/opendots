@@ -248,6 +248,8 @@ export const workspaceHandlers: H = {
     if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
     if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库");
     const wo = p.workOrderId ? d.get("workOrders", p.workOrderId) : null;
+    // 和 workspace.request 一样只能挂自己办理的单（m2-spec 2.4、3.2）；M1 不核对，编号不存在时照旧放行。
+    if (wo && wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
     if (wo) requireAccepted(d, wo);
     const target = p.targetBranch ?? prj.defaultBranch;
     if (target === p.sourceBranch) reject("bad_request", "来源分支和目标分支相同");

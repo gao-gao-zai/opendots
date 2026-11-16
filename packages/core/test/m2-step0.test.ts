@@ -3,9 +3,9 @@
 // 只许你发的命令、runningSince、upcast、没有 Dot 的 Agent 的去向。
 import { describe, expect, it } from "vitest";
 import { Command, CommandRejected, type Agent, type CommandBodyInput, type Dot, type WorkOrder } from "@opendots/contracts";
-import { USER_ONLY_COMMANDS } from "../src/decide.ts";
+import { DOT_COMMANDS, USER_ONLY_COMMANDS } from "../src/decide.ts";
 import { Draft } from "../src/draft.ts";
-import { callerDot, deliver, deliverToAgentDot, requireAccepted, requireOwnedBy, requireRole, roleOf, nextRunningSince } from "../src/handlers/helpers.ts";
+import { callerDot, deliver, deliverToAgentDot, notify, requireAccepted, requireOwnedBy, requireRole, roleOf, nextRunningSince } from "../src/handlers/helpers.ts";
 import { MemoryState, upcastEntity } from "../src/memory.ts";
 import { CoreSim, MODEL, boot, endTurn, report, setup, spawn } from "./regress/helpers.ts";
 
@@ -325,5 +325,88 @@ describe("没有 Dot 的 Agent（m2-spec 6.2）", () => {
     const summary = s.state.find("notifications", { kind: "restart_summary" })[0]!;
     expect(summary.body).toContain(`你直接管的 Agent「${a.title}」（${a.id}）：`);
     expect(summary.body).toContain("接着做第二步");
+  });
+});
+
+describe("Dot 能提交的命令（DOT_COMMANDS）和集中认调用方（m2-spec 3.2）", () => {
+  it("正好是 3.2 表里专业 Dot、总 Dot、两种都行的十六条，和只许你发的命令不相交", () => {
+    expect([...DOT_COMMANDS].sort()).toEqual(
+      [
+        "agent.spawn", "agent.message.send", "agent.stop", "request.respond", "request.cancel", "workspace.request", "work_order.open",
+        "work_order.update", "plan.update", "branch.merge", "work_order.create", "work_order.cancel", "dot.propose", "dot.mail.send", "info.start",
+        "dot.ask_user",
+      ].sort(),
+    );
+    for (const t of DOT_COMMANDS) expect(USER_ONLY_COMMANDS.has(t), t).toBe(false);
+  });
+
+  it("actor=dot 提交别的命令（冒充看门狗、运行时、执行器）：forbidden", () => {
+    const { s, dotId, rootWs } = setup();
+    const sid = sessionOf(s, dotId);
+    const { agentId } = spawn(s, dotId, rootWs);
+    const cases: CommandBodyInput[] = [
+      { type: "watchdog.fire", payload: { rule: "running_silent", objectId: agentId, version: 0 } },
+      { type: "dot.pause", payload: { dotId, reason: "daily_cost" } },
+      { type: "runtime.reconcile", payload: { startedAt: s.now } },
+      { type: "info.usage", payload: { infoTaskId: "inf_1", usage: {} } },
+    ];
+    for (const [i, body] of cases.entries()) {
+      const r = s.try("dot", body, `cmd:dot:${sid}:90:${i}`);
+      expect(r, body.type).toEqual({ ok: false, code: "forbidden", message: "Dot 不能提交这条命令" });
+    }
+  });
+
+  it("还没实现的命令也先认调用方：编号不带会话、冒充别的 Dot，都是 forbidden，不是“未实现”", () => {
+    const { s, dotId, projectId } = setup();
+    const other = secondDot(s, projectId);
+    const sid = sessionOf(s, dotId);
+    const mail: CommandBodyInput = { type: "dot.mail.send", payload: { dotId, toDotId: other, kind: "notice", title: "t", body: "" } };
+    expect(s.try("dot", mail, "cmd:test:raw")).toMatchObject({ ok: false, code: "forbidden" });
+    const info: CommandBodyInput = { type: "info.start", payload: { dotId: other, mode: "web", question: "q" } };
+    expect(s.try("dot", info, `cmd:dot:${sid}:91:0`)).toEqual({ ok: false, code: "forbidden", message: "命令里的 dotId 不是调用方自己" });
+    // 冒充一个不存在的 Dot：先认调用方，返回 forbidden（以前先查 Dot，返回 not_found）。
+    const open: CommandBodyInput = { type: "work_order.open", payload: { dotId: "dot_nope", title: "做事" } };
+    expect(s.try("dot", open, `cmd:dot:${sid}:92:0`)).toMatchObject({ ok: false, code: "forbidden" });
+  });
+});
+
+describe("看门狗的新规则占位（C 块）", () => {
+  it("model_patrol、work_order_deadline、work_order_unaccepted：bad_request 未实现，不是“被接受但没有产生事件”", () => {
+    const { s, dotId } = setup();
+    for (const rule of ["model_patrol", "work_order_deadline", "work_order_unaccepted"] as const) {
+      const r = s.try("watchdog", { type: "watchdog.fire", payload: { rule, objectId: dotId, version: 0 } });
+      expect(r, rule).toMatchObject({ ok: false, code: "bad_request" });
+      expect((r as { message: string }).message, rule).toMatch(/^未实现/);
+    }
+  });
+});
+
+describe("branch.merge 只能挂自己办理的任务单（m2-spec 2.4、3.2）", () => {
+  it("别的 Dot 的单：forbidden；自己的单照常排队", () => {
+    const { s, dotId, projectId } = setup();
+    const other = secondDot(s, projectId);
+    const theirs = (s.run("dot", { type: "work_order.open", payload: { dotId: other, title: "别人的事" } }).result as { workOrderId: string }).workOrderId;
+    const mine = (s.run("dot", { type: "work_order.open", payload: { dotId, title: "我的事" } }).result as { workOrderId: string }).workOrderId;
+    const merge = (workOrderId: string): CommandBodyInput => ({ type: "branch.merge", payload: { dotId, projectId, sourceBranch: "feat", workOrderId } });
+    expect(s.try("dot", merge(theirs))).toEqual({ ok: false, code: "forbidden", message: "这张任务单不属于你" });
+    expect(s.try("dot", merge(mine)).ok).toBe(true);
+  });
+});
+
+describe("Notification.workOrderId（m2-spec 5.3 同一张单的通知只留一条）", () => {
+  it("notify 可以带上任务单；不带时为 null", () => {
+    const { s, dotId } = setup();
+    const d = draft(s);
+    notify(d, "work_order_stalled", "停滞", "b", { dotId, workOrderId: "wo_1" });
+    notify(d, "agent_update", "t", "b");
+    const out = d.output().events.filter((e) => e.type === "notification.updated").map((e) => e.payload as { workOrderId: string | null });
+    expect(out.map((n) => n.workOrderId)).toEqual(["wo_1", null]);
+  });
+
+  it("M1 的通知快照补上 workOrderId: null", () => {
+    const m = new MemoryState();
+    const n = { id: "ntf_1", kind: "restart_summary", status: "unread", dotId: null, agentId: null, title: "t", body: "b", createdAt: "2026-01-01T00:00:00.000Z", readAt: null };
+    m.applyEvent({ type: "notification.updated", payload: n as never });
+    expect(m.get("notifications", "ntf_1")).toMatchObject({ workOrderId: null });
   });
 });
