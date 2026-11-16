@@ -668,7 +668,8 @@ export class DotRuntime {
       payload: {
         dotId: this.dotId,
         oldSessionId,
-        newSession: { nonce, systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION },
+        // profileRev：系统提示词里还没有用户档案，先写 0（里程碑 3 D 块接上 renderProfile 后填当时的 rev）。
+        newSession: { nonce, systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: 0 },
       },
     });
     if (out.status === "rejected") {
@@ -850,7 +851,7 @@ export class DotRuntime {
     // 快照随这条消息落库，和标记送达在同一个事务里（m2-spec 3.3，D-163 第 2 点）；没附状态更新的不带。
     const out = await this.submit(ids.dotMessageAppend(session.id, ordinal), "runtime", {
       type: "dot.message.append",
-      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds, ...(board ? { board } : {}) },
+      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds, excluded: false, ...(board ? { board } : {}) },
     });
     if (out.status === "accepted") {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -948,7 +949,7 @@ export class DotRuntime {
       const ord = this.nextOrdinal++;
       const out = await this.submit(ids.dotMessageAppend(session.id, ord), "runtime", {
         type: "dot.message.append",
-        payload: { dotId: this.dotId, sessionId: session.id, ordinal: ord, role: "toolResult", message: result, deliveryIds: [] },
+        payload: { dotId: this.dotId, sessionId: session.id, ordinal: ord, role: "toolResult", message: result, deliveryIds: [], excluded: false },
       });
       if (out.status === "rejected") {
         this.broken(gen, `补工具结果 ${ord} 被拒绝：${out.message}`);
@@ -985,6 +986,7 @@ export class DotRuntime {
         contextWindow: end && this.contextWindow > 0 ? this.contextWindow : null,
         errorKind: end ? errorKind : null,
         errorMessage: end ? errorMessage : null,
+        purpose: "batch",
       },
     };
   }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 之间的投递（m2-spec 3.5）：总闸、转交的原始报告单独成条、旧会话、收件方不在线时的提示。
 // 任务单相关的投递（workorder.ts）和 dot_send（dotmail.ts）共用。A 块的文件。
-import { TOOLSET_VERSION, type Delivery, type DeliveryKind, type Dot } from "@opendots/contracts";
+import { DOT_WORK_MIN_TOOLSET, type Delivery, type DeliveryKind, type Dot } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { clip, deliver, notify } from "./helpers.ts";
 import { forwardedReportText, forwardedViaAttrs, type ForwardedVia, type ResolvedReport } from "./workorder-rules.ts";
@@ -19,13 +19,13 @@ export function hourlyLimitHit<T extends { createdAt: string }>(d: Draft, latest
 }
 
 /**
- * 收件方当前会话是 M1 留下的（m2-spec 3.6 第 3 条）：旧系统提示词和工具集办不了总 Dot 的单和 Dot 的消息。
+ * 收件方当前会话是 M1 留下的（m2-spec 3.6 第 3 条；和 DOT_WORK_MIN_TOOLSET 比，m3-spec 5.1）：旧系统提示词和工具集办不了总 Dot 的单和 Dot 的消息。
  * 还没有会话的按新会话算。返回拒绝理由，null 表示可以。
  */
 export function oldSessionProblem(d: Draft, dot: Dot): string | null {
   if (!dot.currentSessionId) return null;
   const s = d.get("dotSessions", dot.currentSessionId);
-  if (!s || s.toolsetVersion >= TOOLSET_VERSION) return null;
+  if (!s || s.toolsetVersion >= DOT_WORK_MIN_TOOLSET) return null;
   return `「${clip(dot.name, 60)}」（${dot.id}）还在旧会话，请让用户先给它新开会话`;
 }
 

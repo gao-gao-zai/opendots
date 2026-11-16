@@ -129,7 +129,7 @@ export const Dot = z.object({
   currentSessionId: z.string().nullable(),
   /** "正在换会话"（3.8）。 */
   rotating: z.boolean(),
-  /** 这个会话已经提醒过用量（3.8）。 */
+  /** 这个会话已经提醒过用量（3.8）。里程碑 3 起废弃：不再写，也不再读，旧事件里的值照常读出（m3-spec 1.3）。 */
   usageWarned: z.boolean(),
   createdAt: Iso,
   updatedAt: Iso,
@@ -142,6 +142,12 @@ export const Dot = z.object({
   patrol: z
     .object({ seq: z.number().int().nonnegative(), lastAt: Iso.nullable() })
     .default(() => ({ seq: 0, lastAt: null })),
+  // ---- 里程碑 3（m3-spec 2.2）。旧事件重放时由 core/src/memory.ts 的 upcast（M3_FIELDS）补上。 ----
+  /**
+   * "正在压缩"（m3-spec 7.7、7.14）。写法照 rotating，但运行时和决策函数对它的处理不一样：
+   * 不算"挡住"、不拆 Agent、不拒绝 Dot 的工具调用。不加新的 DotStatus（第 13 节第 21 题）。
+   */
+  compacting: z.boolean().default(false),
 });
 export type Dot = z.infer<typeof Dot>;
 
@@ -172,8 +178,13 @@ export const BoardSnapshot = z.object({
 });
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
 
-/** 工具集的当前版本（m2-spec 3.6）：M1 的会话是 1，M2 新建的是 2。 */
-export const TOOLSET_VERSION = 2;
+/** 工具集的当前版本（m2-spec 3.6、m3-spec 5.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具）。 */
+export const TOOLSET_VERSION = 3;
+/**
+ * 能接总 Dot 的任务单、Dot 之间的消息和交接的最低工具集版本（m3-spec 5.1，第 13 节第 22 题）。
+ * "收件方是不是旧会话"一律和它比，不和 TOOLSET_VERSION 比：不然升版本会把所有 M2 的会话都当成旧会话。
+ */
+export const DOT_WORK_MIN_TOOLSET = 2;
 
 export const DotSession = z.object({
   id: z.string(),
@@ -191,6 +202,17 @@ export const DotSession = z.object({
   board: BoardSnapshot.nullable().default(null),
   /** 生成工具集时的版本（m2-spec 3.6）。M1 的会话是 1。 */
   toolsetVersion: z.number().int().positive().default(1),
+  // ---- 里程碑 3（m3-spec 2.2） ----
+  /** 由哪次压缩产生；你手动新开的、M1/M2 的会话为 null。 */
+  compactionId: z.string().nullable().default(null),
+  /** 压缩前的那个会话。手动新开会话不填，压缩链在这里断开。 */
+  parentSessionId: z.string().nullable().default(null),
+  /** 开头有几条平台写入的种子消息，不含复制过来的原文（m3-spec 7.6）。 */
+  seedCount: z.number().int().nonnegative().default(0),
+  /** lastContextTokens 是平台估的，不是供应商的读数（design 4.6 规则 3）。第一次拿到读数后改回 false。 */
+  contextTokensEstimated: z.boolean().default(false),
+  /** 这个会话里自动压缩失败了几次（m3-spec 7.8）。 */
+  compactFailures: z.number().int().nonnegative().default(0),
 });
 export type DotSession = z.infer<typeof DotSession>;
 
@@ -224,6 +246,9 @@ export const DotTurn = z.object({
   modelRequests: z.number().int(),
   errorKind: z.string().nullable(),
   errorMessage: z.string().nullable(),
+  // ---- 里程碑 3（m3-spec 2.2、7.11） ----
+  /** 这一轮是正常处理投递、压缩前存记忆，还是生成摘要。不是 batch 的轮次不改 Dot 的状态、不发通知（m3-spec 7.14）。 */
+  purpose: E.DotTurnPurpose.default("batch"),
 });
 export type DotTurn = z.infer<typeof DotTurn>;
 
@@ -796,3 +821,153 @@ export const InfoTask = z.object({
   completedAt: Iso.nullable(),
 });
 export type InfoTask = z.infer<typeof InfoTask>;
+
+// ---------- 里程碑 3 的新实体（m3-spec 2.1） ----------
+
+/** 用户档案的单例编号，也是它的记忆仓库（MemoryWrite.scope、MemoryRepo.id）。 */
+export const PROFILE_SCOPE = "profile";
+
+/** 一条记忆的内容（MemoryWrite.after 里也是这些，m3-spec 2.1）。 */
+export const MemoryContent = z.object({
+  type: E.MemoryType,
+  /** ≤ 80 字，一行。 */
+  title: z.string(),
+  /** ≤ 200 字，一行。索引里只放标题和这一句。 */
+  description: z.string(),
+  /** 正文，Markdown，≤ settings.memory.entryMaxChars。 */
+  body: z.string(),
+  origin: E.MemoryOrigin,
+  /** 来源的编号（ag_、wo_、inf_、dot_、dlv_），只收平台编号格式。 */
+  originRef: z.string().nullable(),
+});
+export type MemoryContent = z.infer<typeof MemoryContent>;
+
+/** 用户档案写入后的内容（MemoryWrite.after，op=profile）。 */
+export const ProfileContent = z.object({ body: z.string() });
+export type ProfileContent = z.infer<typeof ProfileContent>;
+
+/** 一条私有记忆的当前内容（m3-spec 2.1）。正文就在实体里，读模型能直接给工具和网页用。 */
+export const Memory = MemoryContent.extend({
+  /** mem_<uuidv7>，平台生成。 */
+  id: z.string(),
+  dotId: z.string(),
+  /** 这条记忆的版本，从 1 起，每次写入加一。 */
+  rev: z.number().int().positive(),
+  status: E.MemoryStatus,
+  createdAt: Iso,
+  updatedAt: Iso,
+  createdBy: E.MemoryAuthor,
+  updatedBy: E.MemoryAuthor,
+  /** 最近一次写入（mwr_）。 */
+  lastWriteId: z.string(),
+});
+export type Memory = z.infer<typeof Memory>;
+
+/** 一条记忆的使用次数和最后使用时间（m3-spec 2.1、4.6）。键是记忆编号；第一次被 memory_view 读时才有。 */
+export const MemoryUsage = z.object({
+  /** 记忆编号。 */
+  id: z.string(),
+  dotId: z.string(),
+  useCount: z.number().int().nonnegative(),
+  lastUsedAt: Iso.nullable(),
+});
+export type MemoryUsage = z.infer<typeof MemoryUsage>;
+
+/**
+ * 一次写入的记录（m3-spec 2.1）：谁、什么时候、为什么、写成了什么。只增不改。
+ * 它是 D-65 的"活动记录"，也是 git 提交和网页历史、一键撤销的依据。
+ */
+export const MemoryWrite = z.object({
+  /** mwr_<uuidv7>。 */
+  id: z.string(),
+  /** 仓库：Dot 编号，或者 profile（PROFILE_SCOPE）。 */
+  scope: z.string(),
+  /** 仓库里的第几次写入，从 1 起连续。git 提交按它排序。 */
+  rev: z.number().int().positive(),
+  /** 写用户档案时为 null。 */
+  memoryId: z.string().nullable(),
+  op: E.MemoryWriteOp,
+  by: E.MemoryAuthor,
+  /** by=dot 时是哪个 Dot。 */
+  byDotId: z.string().nullable(),
+  /** ≤ 200 字，一行。Dot 写的必填；你在网页上改时可以不填，平台写"用户在网页上修改"。 */
+  reason: z.string(),
+  /** 一键撤销产生的写入，指向被撤销的那次。 */
+  revertOf: z.string().nullable(),
+  /** 同一条记忆（或档案）的上一次写入，网页上看差异用。 */
+  prevWriteId: z.string().nullable(),
+  /** 写完以后的内容：记忆是 MemoryContent，档案只有 { body }；delete 为 null。 */
+  after: z.union([MemoryContent, ProfileContent]).nullable(),
+  /** 产生它的命令。 */
+  commandId: z.string(),
+  at: Iso,
+});
+export type MemoryWrite = z.infer<typeof MemoryWrite>;
+
+/** 一个记忆仓库的版本号（m3-spec 2.1、3.3）。键是 Dot 编号或 profile。 */
+export const MemoryRepo = z.object({
+  /** Dot 编号，或者 profile。 */
+  id: z.string(),
+  /** 平台已经记下的最新版本：写入命令里加一。 */
+  headRev: z.number().int().nonnegative(),
+  /** 已经提交进 git 的版本：由 memory.commit 动作的结果写回。 */
+  committedRev: z.number().int().nonnegative(),
+  headOid: z.string().nullable(),
+  /** 最近一次提交失败的原因，成功后清空。 */
+  lastError: z.string().nullable(),
+  updatedAt: Iso,
+});
+export type MemoryRepo = z.infer<typeof MemoryRepo>;
+
+/** 用户档案（m3-spec 2.1、5.3）。单例，键是 profile。还没写过时 rev=0、body=""。 */
+export const UserProfile = z.object({
+  id: z.literal(PROFILE_SCOPE),
+  rev: z.number().int().nonnegative(),
+  body: z.string(),
+  updatedAt: Iso.nullable(),
+  /** 最后保存的人：系统提示词里按它标 source=user 或 source=dot。 */
+  updatedBy: E.MemoryAuthor.nullable(),
+  updatedByDotId: z.string().nullable(),
+  lastWriteId: z.string().nullable(),
+});
+export type UserProfile = z.infer<typeof UserProfile>;
+
+/** 还没写过的用户档案（读模型里没有这一行时用它）。 */
+export function emptyUserProfile(): UserProfile {
+  return { id: PROFILE_SCOPE, rev: 0, body: "", updatedAt: null, updatedBy: null, updatedByDotId: null, lastWriteId: null };
+}
+
+/** 一次压缩（m3-spec 2.1、第 7 节）：触发原因、走到哪一步、摘要、花费、结果。 */
+export const DotCompaction = z.object({
+  /** dcp_<uuidv7>。 */
+  id: z.string(),
+  dotId: z.string(),
+  /** 被压缩的会话。 */
+  sessionId: z.string(),
+  /** 压缩出来的新会话。 */
+  newSessionId: z.string().nullable(),
+  trigger: E.CompactionTrigger,
+  /** 被打断的那一轮要不要在新会话上接着做（m3-spec 7.1、7.9）。 */
+  resume: z.boolean(),
+  status: E.CompactionStatus,
+  memoryFlush: E.MemoryFlushResult,
+  /** 存记忆那一轮从旧会话的第几条消息开始，重启时据此判断它做到哪了（m3-spec 7.10）。 */
+  flushFromOrdinal: z.number().int().nonnegative().nullable(),
+  method: E.CompactionMethod.nullable(),
+  /** 压缩前的上下文估算。 */
+  tokensBefore: z.number().int().nonnegative(),
+  /** 新上下文的估算。 */
+  tokensAfter: z.number().int().nonnegative().nullable(),
+  /** 旧会话里保留原文从第几条开始；全部换成摘要时为 null。 */
+  cutOrdinal: z.number().int().nonnegative().nullable(),
+  /** 摘要原文（已脱敏），swapping 时写入，重启后不用重新生成。 */
+  summary: z.string().nullable(),
+  /** 存记忆那一轮和摘要请求的花费之和（m3-spec 7.11）。 */
+  costUsd: z.number().nonnegative(),
+  /** 这次压缩产生的 Dot 轮次。 */
+  turnIds: z.array(z.string()),
+  error: z.string().nullable(),
+  startedAt: Iso,
+  endedAt: Iso.nullable(),
+});
+export type DotCompaction = z.infer<typeof DotCompaction>;

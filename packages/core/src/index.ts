@@ -16,3 +16,6 @@ export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 export { parseDeadline } from "./handlers/workorder-rules.ts";
 // Dot 写的标题不能有换行和控制字符（agent.spawn、work_order.open、work_order.create）：假宿主照同一份拒绝。
 export { checkTitle } from "./handlers/helpers.ts";
+// 记忆索引和用户档案的文字（m3-spec 4.4、4.5，A 块）：系统提示词、dot_memory_index、网页共用。
+export * from "./agent-memory/index-text.ts";
+export * from "./agent-memory/profile-text.ts";

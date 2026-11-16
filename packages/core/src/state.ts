@@ -8,6 +8,7 @@ import type {
   CommandConfig,
   Delivery,
   Dot,
+  DotCompaction,
   DotMail,
   DotMessage,
   DotSession,
@@ -16,12 +17,17 @@ import type {
   InfoTask,
   Item,
   ManagedProcess,
+  Memory,
+  MemoryRepo,
+  MemoryUsage,
+  MemoryWrite,
   Merge,
   Notification,
   Project,
   Request,
   Settings,
   SystemStatus,
+  UserProfile,
   WorkOrder,
   Workspace,
 } from "@opendots/contracts";
@@ -48,6 +54,13 @@ export interface Entities {
   processes: ManagedProcess;
   dotMails: DotMail;
   infoTasks: InfoTask;
+  // 里程碑 3（m3-spec 2.1）。memoryUsage、memoryRepos、userProfile 的键也是 id 字段（记忆编号、Dot 编号或 profile、profile）。
+  memories: Memory;
+  memoryUsage: MemoryUsage;
+  memoryWrites: MemoryWrite;
+  memoryRepos: MemoryRepo;
+  userProfile: UserProfile;
+  dotCompactions: DotCompaction;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -71,6 +84,12 @@ export const COLLECTIONS: readonly Collection[] = [
   "processes",
   "dotMails",
   "infoTasks",
+  "memories",
+  "memoryUsage",
+  "memoryWrites",
+  "memoryRepos",
+  "userProfile",
+  "dotCompactions",
 ];
 
 /** 实体的主键。Dot 消息用 `<sessionId>:<ordinal>`，其余用 `id`。 */

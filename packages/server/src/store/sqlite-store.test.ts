@@ -97,6 +97,16 @@ function seedEvents(): EventBody[] {
     { type: "dot_mail.updated", payload: fx.dotMail({ id: "dml_2", kind: "help", fromDotId: "dot_2", toDotId: "dot_3", workOrderId: "wo_3" }) },
     { type: "info_task.updated", payload: fx.infoTask() },
     { type: "info_task.updated", payload: fx.infoTask({ id: "inf_2", mode: "local", status: "running", workOrderId: "wo_1", startedAt: T }) },
+    // 里程碑 3：记忆、使用次数、写入记录、仓库、用户档案、压缩。
+    { type: "memory.updated", payload: fx.memory() },
+    { type: "memory.updated", payload: fx.memory({ id: "mem_2", title: "部署步骤", type: "procedure", status: "deleted", origin: "self" }) },
+    { type: "memory_usage.updated", payload: fx.memoryUsage() },
+    { type: "memory_write.recorded", payload: fx.memoryWrite() },
+    { type: "memory_write.recorded", payload: fx.memoryWrite({ id: "mwr_p1", scope: "profile", memoryId: null, op: "profile", by: "user", byDotId: null, after: { body: "档案" } }) },
+    { type: "memory_repo.updated", payload: fx.memoryRepo() },
+    { type: "user_profile.updated", payload: fx.userProfile() },
+    { type: "dot_compaction.updated", payload: fx.dotCompaction() },
+    { type: "dot_compaction.updated", payload: fx.dotCompaction({ id: "dcp_2", status: "completed", trigger: "manual", newSessionId: "dss_9", endedAt: T, costUsd: 0.01 }) },
   ];
 }
 
@@ -121,6 +131,12 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   processes: C.ManagedProcess,
   dotMails: C.DotMail,
   infoTasks: C.InfoTask,
+  memories: C.Memory,
+  memoryUsage: C.MemoryUsage,
+  memoryWrites: C.MemoryWrite,
+  memoryRepos: C.MemoryRepo,
+  userProfile: C.UserProfile,
+  dotCompactions: C.DotCompaction,
 };
 
 describe("fixtures", () => {

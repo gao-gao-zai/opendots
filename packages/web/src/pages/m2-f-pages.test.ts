@@ -56,7 +56,7 @@ import {
 import { boardColumns, closedCutoff, deadlineState, filterWorkOrders, planProgress, stallText, workOrderQuery } from "./work-orders/workOrders.ts";
 
 const NOW = new Date("2026-11-15T12:00:00.000Z");
-const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, ...over });
+const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, compactionTrigger: null, ...over });
 
 describe("任务单看板", () => {
   it("按状态分栏；进行中的按截止时间，再按最近更新", () => {
@@ -256,6 +256,11 @@ describe("交给 Dot 接管", () => {
     expect(handoverDotProblem(agent({ dotId: null, preset: "full_access" }), listItem(), "prj_1")).toMatch(/超过了它的上限/);
     expect(handoverDotProblem(mine, listItem({ toolsetVersion: 1 }), "prj_1")).toMatch(/旧会话/);
     expect(handoverDotProblem(mine, listItem({ toolsetVersion: null }), "prj_1")).toBeNull();
+  });
+
+  it("接管到第 2 版的 Dot 不被挡（C9：只有 M1 的旧会话才挡，m3-spec 5.1）", () => {
+    expect(handoverDotProblem(mine, listItem({ toolsetVersion: 2 }), "prj_1")).toBeNull();
+    expect(handoverDotProblem(mine, listItem({ toolsetVersion: 3 }), "prj_1")).toBeNull();
   });
 
   it("能选的排前面；能挂的任务单是这个 Dot 在办的", () => {

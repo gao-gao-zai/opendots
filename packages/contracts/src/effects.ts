@@ -76,6 +76,13 @@ export const EffectBody = z.discriminatedUnion("type", [
   eff("system.probe", z.object({})),
   /** 跑一次信息搜集（m2-spec 4.1）。绑在平台进程里，重启后取消。 */
   eff("info.run", z.object({ infoTaskId: S })),
+  // ---- 里程碑 3（m3-spec 8.5）：都不绑定进程，重启后照常重跑。 ----
+  /** 把一个记忆仓库落后的写入按 MemoryWrite 逐条提交进 git（m3-spec 3.3）。scope 是 Dot 编号或 profile。 */
+  eff("memory.commit", z.object({ scope: S })),
+  /** 删掉仓库按 MemoryWrite 从 rev 1 起重新提交（m3-spec 3.7）；仓库坏了时 memory.commit 也走这里。 */
+  eff("memory.repo.rebuild", z.object({ scope: S })),
+  /** 压缩（m3-spec 7.2）：由 DotRuntime 执行，按 DotCompaction 的阶段接着做。处理函数不抛错，失败时提交 dot.compaction.fail。 */
+  eff("dot.compact", z.object({ dotId: S, compactionId: S })),
 ]);
 export type EffectBody = z.infer<typeof EffectBody>;
 export type EffectType = EffectBody["type"];
@@ -116,7 +123,11 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
       return `merge:${String(p.projectId)}:${String(p.targetBranch)}`;
     case "dot.wake":
     case "dot.session.rotate":
+    case "dot.compact":
       return `dot:${String(p.dotId)}`;
+    case "memory.commit":
+    case "memory.repo.rebuild":
+      return `memory:${String(p.scope)}`;
     case "codex.windows_sandbox_setup":
     case "system.probe":
       return "system";
@@ -232,6 +243,10 @@ export const EffectResults = {
   "dot.session.rotate": z.object({}),
   "codex.windows_sandbox_setup": z.object({ readiness: S.nullable(), message: S.nullable() }),
   "system.probe": z.object({}),
+  /** 提交到哪个版本、HEAD 是哪个提交（m3-spec 3.3）。结果处理函数据此更新 MemoryRepo。 */
+  "memory.commit": z.object({ committedRev: z.number().int().nonnegative(), headOid: S.nullable() }),
+  "memory.repo.rebuild": z.object({ committedRev: z.number().int().nonnegative(), headOid: S.nullable() }),
+  "dot.compact": z.object({}),
   /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
   "info.run": z.discriminatedUnion("status", [
     z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage, mcpChanged: z.array(InfoMcpChange).optional() }),

@@ -5,7 +5,7 @@
 // SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
 // 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
-import { AgentPreset, DotMailKind, DotRole, InfoMode, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
+import { AgentPreset, DotMailKind, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
 
@@ -201,9 +201,71 @@ const info_read = {
   parameters: z.object({ infoTaskId: S, page: z.number().int().positive().optional() }),
 };
 
+// ---------- 记忆工具（m3-spec 5.2）：两种 Dot 都有，只能操作自己的 ----------
+// 长度上限写成字面量（标题 80、描述 200、理由 200、正文 20000）；可调的上限（settings.memory）由决策函数再按设置核对。
+
+const memoryTypeParam = MemoryType.describe(
+  "preference 偏好和约定；fact 事实和现状；procedure 做法和步骤；lesson 教训；reference 去哪里找",
+);
+const memoryOriginParam = MemoryOrigin.describe(
+  "内容从哪来：user 用户说的；self 你自己总结的；agent Agent 汇报的；dot 其他 Dot 说的；external 网页、文档、信息搜集结果等外部内容",
+);
+const memoryReasonParam = S.max(200).describe("为什么写，一行，不超过 200 字（会进记忆的修改历史）");
+
+const memory_create = {
+  description:
+    "新建一条你自己的记忆（长期笔记，跨压缩、跨会话都在）。记以后还用得上、又不在任务单和状态板里的东西；不记密钥、令牌、大段外部原文和代码。同一件事已有记忆时用 memory_update 改原来那条，不要重复建。系统提示词里的记忆索引在会话中途不刷新。",
+  parameters: z.object({
+    type: memoryTypeParam,
+    title: S.max(80).describe("标题，一行，不超过 80 字；同一个 Dot 里不能重名"),
+    description: S.max(200).describe("一句话说明，一行，不超过 200 字（索引里只放标题和这一句）"),
+    body: S.max(20_000).describe("正文，Markdown"),
+    origin: memoryOriginParam.optional().describe("内容从哪来，默认 self。用户的偏好只在用户（source=user）说过时写 user"),
+    originRef: S.optional().describe("来源的编号（ag_、wo_、inf_、dot_、dlv_ 开头），没有就不填"),
+    reason: memoryReasonParam,
+  }),
+};
+
+const memory_update = {
+  description: "修改你自己的一条记忆：只给要改的字段，正文整段替换。memoryId 照抄记忆索引、搜索结果或工具结果里的编号。",
+  parameters: z.object({
+    memoryId: S.describe("记忆编号（mem_ 开头）"),
+    type: memoryTypeParam.optional(),
+    title: S.max(80).optional().describe("新标题，一行，不超过 80 字"),
+    description: S.max(200).optional().describe("新的一句话说明，一行，不超过 200 字"),
+    body: S.max(20_000).optional().describe("新正文，整段替换"),
+    origin: memoryOriginParam.optional(),
+    originRef: S.optional().describe("来源的编号（ag_、wo_、inf_、dot_、dlv_ 开头）"),
+    reason: memoryReasonParam,
+  }),
+};
+
+const memory_delete = {
+  description: "删除你自己的一条记忆。用户可以在网页上恢复。",
+  parameters: z.object({ memoryId: S.describe("记忆编号（mem_ 开头）"), reason: memoryReasonParam }),
+};
+
+const memory_view = {
+  description: "读你自己的一条记忆的全文。删掉的照样能看。",
+  parameters: z.object({ memoryId: S.describe("记忆编号（mem_ 开头）") }),
+};
+
+const memory_search = {
+  description:
+    "在你自己的记忆里全文搜索标题、描述和正文：多个词用空格隔开，要全部包含。返回每条一行（和记忆索引的格式一样）加命中的片段；全文用 memory_view 读。",
+  parameters: z.object({
+    query: S.min(1).max(200).describe("要找的词，1～200 字"),
+    type: memoryTypeParam.optional().describe("只找这一类"),
+    limit: z.number().int().min(1).max(20).optional().describe("最多返回几条，默认 10，最多 20"),
+  }),
+};
+
 // ---------- 专业 Dot（m2-spec 3.2"专业 Dot 的工具增量"） ----------
 
-/** 专业 Dot 的工具集（toolsetVersion 2）：M1 的工具加上新参数和新工具，新参数都是可选的。 */
+/**
+ * 专业 Dot 的工具集（toolsetVersion 3）：M1 的工具加上新参数和新工具，新参数都是可选的；
+ * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）。
+ */
 export const SpecialistDotTools = {
   capabilities: {
     description:
@@ -268,11 +330,20 @@ export const SpecialistDotTools = {
   dot_send,
   info_search,
   info_read,
+  // 里程碑 3（m3-spec 5.2）
+  memory_create,
+  memory_update,
+  memory_delete,
+  memory_view,
+  memory_search,
 } as const;
 
 // ---------- 总 Dot（m2-spec 3.2"总 Dot 的工具"） ----------
 
-/** 总 Dot 的工具集。它不能派 Agent，也不能给它们发消息，只能只读查看（D-104）。 */
+/**
+ * 总 Dot 的工具集。它不能派 Agent，也不能给它们发消息，只能只读查看（D-104）。
+ * 里程碑 3 在末尾加了五个记忆工具和 dot_memory_index、user_profile_update（m3-spec 5.1、5.4）。
+ */
 export const ChiefDotTools = {
   capabilities: {
     description:
@@ -343,6 +414,25 @@ export const ChiefDotTools = {
     }),
   },
   ask_user,
+  // 里程碑 3（m3-spec 5.2、5.4）
+  memory_create,
+  memory_update,
+  memory_delete,
+  memory_view,
+  memory_search,
+  dot_memory_index: {
+    description:
+      "只读查看一个专业 Dot 现在的记忆索引（每条一行：编号、类型、标题、描述）。看不到全文；要它记住或改什么，用 dot_send 告诉它。",
+    parameters: z.object({ dotId: S.describe("专业 Dot 的编号") }),
+  },
+  user_profile_update: {
+    description:
+      "改写用户档案：给出整份新内容，替换旧的。档案写关于用户本人、对所有 Dot 都有用的稳定信息（身份、偏好、通用约定），只写用户自己说过的（source=user）。每次改都会通知用户，用户可以撤销；其他 Dot 会在下一批收到新版。",
+    parameters: z.object({
+      body: S.max(20_000).describe("整份新档案，Markdown"),
+      reason: S.max(200).describe("为什么改，一行，不超过 200 字（用户会在通知里看到）"),
+    }),
+  },
 } as const;
 
 /** 按身份取工具表。 */

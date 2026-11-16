@@ -190,7 +190,7 @@ export const presetMeaning: Record<AgentPreset, string> = {
   read_only: "只读沙箱，不能改任何文件，也不会来问你要权限。用来读代码、做规划。",
   workspace_write: "能改工作区里的文件，默认不联网；越出沙箱的操作会来问你。日常改代码用。",
   full_access:
-    "不在沙箱里运行：能读写你电脑上所有的文件（包括 ~/.ssh、浏览器数据这类私密文件），能执行任何命令，平台做不到拒绝读取。",
+    "不在沙箱里运行：能读写你电脑上所有的文件（包括 ~/.ssh、浏览器数据这类私密文件），能执行任何命令，平台做不到拒绝读取，也能读到 OpenDots 的记忆和用户档案。",
 };
 
 export const networkMeaning =
@@ -295,6 +295,9 @@ export const notificationKind: Record<NotificationKind, string> = {
   agent_update: "你直接管的 Agent 有新情况",
   dot_wake_limited: "Dot 之间可能在来回",
   info_mcp_changed: "MCP 工具变了，要你重新确认",
+  // 里程碑 3（m3-spec 6.3、7.8）
+  compaction_failed: "压缩失败",
+  user_profile_changed: "总 Dot 改了用户档案",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
@@ -333,6 +336,9 @@ export const deliveryKind: Record<DeliveryKind, string> = {
   stall_detected: "停滞提醒",
   info_result: "信息搜集结果",
   info_failed: "信息搜集没有完成",
+  // 里程碑 3（m3-spec 6.3）
+  memory_changed: "你改了它的记忆",
+  user_profile: "用户档案更新了",
 };
 
 /**

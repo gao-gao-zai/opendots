@@ -33,6 +33,14 @@ export const EventBody = z.discriminatedUnion("type", [
   ev("check_run.updated", En.CheckRun),
   ev("dot_mail.updated", En.DotMail),
   ev("info_task.updated", En.InfoTask),
+  // ---- 里程碑 3（m3-spec 8.3） ----
+  ev("memory.updated", En.Memory),
+  ev("memory_usage.updated", En.MemoryUsage),
+  /** 只增不改，用 recorded（照 conflict_check.recorded）。 */
+  ev("memory_write.recorded", En.MemoryWrite),
+  ev("memory_repo.updated", En.MemoryRepo),
+  ev("user_profile.updated", En.UserProfile),
+  ev("dot_compaction.updated", En.DotCompaction),
   ev(
     "conflict_check.recorded",
     z.object({
@@ -104,6 +112,17 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
       return { kind: "dot", id: String(p.toDotId) };
     case "info_task.updated":
       return { kind: "dot", id: String(p.dotId) };
+    // 里程碑 3：记忆和压缩跟着 Dot 走；用户档案的仓库和档案本身是全局的。
+    case "memory.updated":
+    case "memory_usage.updated":
+    case "dot_compaction.updated":
+      return { kind: "dot", id: String(p.dotId) };
+    case "memory_write.recorded":
+      return String(p.scope) === "profile" ? { kind: "system", id: "profile" } : { kind: "dot", id: String(p.scope) };
+    case "memory_repo.updated":
+      return String(p.id) === "profile" ? { kind: "system", id: "profile" } : { kind: "dot", id: String(p.id) };
+    case "user_profile.updated":
+      return { kind: "system", id: "profile" };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };
     case "agent_turn.updated":

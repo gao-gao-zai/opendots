@@ -3,3 +3,5 @@ packages:
 allowBuilds:
   "@google/genai": false
   protobufjs: false
+minimumReleaseAgeExclude:
+  - isomorphic-git@1.44.15

@@ -98,7 +98,8 @@ export function CodexStatus() {
           <dd><Ok ok={s.checks.node.ok} yes={s.checks.node.version} no={`${s.checks.node.version}（版本太低）`} /></dd>
           <dt>SQLite</dt>
           <dd>
-            {s.checks.sqlite.version ?? "—"} · FTS5 <Ok ok={s.checks.sqlite.fts5} yes="可用" no="不可用" />
+            {s.checks.sqlite.version ?? "—"} · FTS5 <Ok ok={s.checks.sqlite.fts5} yes="可用" no="不可用" /> · trigram 分词{" "}
+            <Ok ok={s.checks.sqlite.trigram} yes="可用" no="不可用" />
           </dd>
           <dt>git</dt>
           <dd><Ok ok={s.checks.git.ok} yes={s.checks.git.version ?? "可用"} no={s.checks.git.version ?? "没找到"} /></dd>

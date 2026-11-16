@@ -10,6 +10,8 @@ import type {
   EffectType,
   IdKind,
   Item,
+  Memory,
+  MemoryType,
   StoredEvent,
 } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
@@ -53,6 +55,23 @@ export interface ReadStore extends StateView {
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[];
   /** Agent 时间线里 ordinal 大于 after 的条目（7.2）。 */
   items(agentId: string, after: number, limit: number): Item[];
+  /**
+   * 在一个 Dot 自己的 live 记忆里全文搜索（m3-spec 4.2）：memory_search 工具和 HTTP 层用。不进 StateView，决策函数用不到。
+   * SqliteStore 用 FTS5（词都 ≥ 3 个字时）或逐条扫描（B 块）；内存的实现一律逐条扫描（D 块）。两种结果的格式一样。
+   */
+  searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchHit[];
+}
+
+export interface MemorySearchOptions {
+  type?: MemoryType;
+  /** 最多返回几条（memory_search 默认 10、最多 20）。 */
+  limit: number;
+}
+
+/** 一条命中：记忆全文和命中位置前后的片段（前后各 40 字，折成一行，已经 escapeEnvelope，m3-spec 4.2 第 4 步）。 */
+export interface MemorySearchHit {
+  memory: Memory;
+  snippet: string;
 }
 
 /** 数据目录下的固定位置，加上单独存放的主密钥文件。 */
@@ -71,6 +90,8 @@ export interface Paths {
   logsDir: string;
   /** 私有临时目录（D-170）：agents/<Agent 编号>、runs/<运行编号>-<序号>。 */
   tmpDir: string;
+  /** 记忆和用户档案的 git 仓库（m3-spec 3.3）：memory/<Dot 编号>、memory/profile。 */
+  memoryDir: string;
 }
 
 export interface EffectContext {

@@ -79,6 +79,7 @@ export function dot(over: Partial<Dot> = {}): Dot {
     role: "specialist",
     patrolIntervalMin: null,
     patrol: { seq: 0, lastAt: null },
+    compacting: false,
     ...over,
   };
 }

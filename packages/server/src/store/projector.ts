@@ -14,8 +14,10 @@ export const PROJECTION_NAME = "read_model";
  * 默认值由 core/memory.ts 的 upcastEntity 补。
  * 3：004_history_indexes.sql 加的索引列（dot_turns.dot_id、work_orders.created_at、work_orders.based_on_work_order_id）靠重建写上。
  * 4：005_info_task_cost.sql 加的 info_tasks.cost_usd（日花费求和用）靠重建写上。
+ * 5：里程碑 3（m3-spec 8.7）。006_memory_compaction.sql 的六张新表和 memory_fts 从事件重建；
+ * Dot、DotSession、DotTurn 的新字段由 core/memory.ts 的 upcastEntity 补默认值（M3_FIELDS）。
  */
-export const PROJECTION_SCHEMA_VERSION = 4;
+export const PROJECTION_SCHEMA_VERSION = 5;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 
@@ -111,7 +113,14 @@ export class Projector {
       this.db.run("DELETE FROM dot_projects WHERE dot_id = ?", dot.id);
       for (const pid of new Set(dot.projectIds)) this.db.run("INSERT INTO dot_projects (dot_id, project_id) VALUES (?, ?)", dot.id, pid);
     }
+    if (c === "memories") this.syncMemoryFts(entity as Entities["memories"]);
   }
+
+  /**
+   * 记忆全文索引（m3-spec 4.1）：写 memories 时同步 memory_fts，只放 live 的，按 memory_fts_rows 里记的 rowid 删改。
+   * TODO(B 块)：第 0 步只留这个钩子，什么都不做；B 块在这里维护 memory_fts 和 memory_fts_rows。
+   */
+  private syncMemoryFts(_memory: Entities["memories"]): void {}
 }
 
 /** 清空读模型表，按序号重放全部事件（D-129）。返回重放的事件数。 */

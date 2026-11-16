@@ -14,11 +14,21 @@ export const INFO_TASK_STOPPABLE: readonly InfoTaskStatus[] = ["awaiting_approva
 /** OpenDots 自己注入的报告服务在 tool_call 条目 tool.server 里的名字（contracts 的 OPENDOTS_TOOL_SERVER）。 */
 export const OPENDOTS_TOOL_SERVER = "opendots";
 
-/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6）。 */
-export const TOOLSET_VERSION = 2;
+/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6、m3-spec 5.1）。 */
+export const TOOLSET_VERSION = 3;
+/** 能接总 Dot 的单、消息和交接的最低工具集版本（contracts 的 DOT_WORK_MIN_TOOLSET，m3-spec 5.1）。 */
+export const DOT_WORK_MIN_TOOLSET = 2;
 
-/** 会话的工具集是旧版（M1 留下的）：新工具要新开会话后才有，总 Dot 也不能给它下单、发消息。没有会话的按新会话算。 */
+/**
+ * 会话的工具集是旧版（M1 留下的）：总 Dot 不能给它下单、发消息，也不能把 Agent 交给它接管，要新开会话。
+ * 和 DOT_WORK_MIN_TOOLSET 比，不和 TOOLSET_VERSION 比：M2 的会话（第 2 版）照常能接活（m3-spec 5.1）。没有会话的按新会话算。
+ */
 export function isOldToolset(toolsetVersion: number | null | undefined): boolean {
+  return typeof toolsetVersion === "number" && toolsetVersion < DOT_WORK_MIN_TOOLSET;
+}
+
+/** 会话还没有记忆工具（工具集比当前版本旧，m3-spec 5.1）：不挡事，下次压缩时自动升级。没有会话的按新会话算。 */
+export function lacksMemoryTools(toolsetVersion: number | null | undefined): boolean {
   return typeof toolsetVersion === "number" && toolsetVersion < TOOLSET_VERSION;
 }
 

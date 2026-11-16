@@ -62,12 +62,15 @@ export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || defaultD
     masterKeyFile,
     logsDir: join(dataDir, "logs"),
     tmpDir: join(dataDir, "tmp"),
+    memoryDir: join(dataDir, "memory"),
   };
 }
 
 export function ensurePaths(p: Paths): void {
   mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
   for (const d of [p.worktreesDir, p.outputsDir, p.reportsDir, p.emptyHooksDir, p.logsDir]) mkdirSync(d, { recursive: true });
+  // 记忆仓库只给 Dot 看（m3-spec 3.3），和数据目录一样只给自己读写。
+  mkdirSync(p.memoryDir, { recursive: true, mode: 0o700 });
 }
 
 /** 输出增量只在内存里转发（D-145）。 */

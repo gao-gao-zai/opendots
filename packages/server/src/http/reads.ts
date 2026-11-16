@@ -6,19 +6,25 @@ import {
   AgentStatus,
   WORK_ORDER_TERMINAL,
   WorkOrderStatus,
+  PROFILE_SCOPE,
+  emptyUserProfile,
   type Agent,
   type Dot,
+  type DotCompactionListItem,
   type DotHierarchy,
   type DotListItem,
   type DotMail,
   type HierarchyAgent,
   type HierarchyDot,
   type InfoTask,
+  type MemoryDetail,
+  type MemoryIndexResponse,
+  type MemoryWriteDetail,
   type WorkOrder,
   type WorkOrderDetail,
   type Workspace,
 } from "@opendots/contracts";
-import type { Collection, Entities, Where } from "@opendots/core";
+import { buildMemoryIndex, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
@@ -214,7 +220,8 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   // ---- Dot ----
   get("/dots", (c) => {
     const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>);
-    return c.json(list(rows.map((d): DotListItem => ({ ...d, toolsetVersion: toolsetVersionOf(d) }))));
+    // compactionTrigger：TODO(E 块) 按 settings.compaction 和当前会话的窗口算触发点（m3-spec 9）；第 0 步先给 null。
+    return c.json(list(rows.map((d): DotListItem => ({ ...d, toolsetVersion: toolsetVersionOf(d), compactionTrigger: null }))));
   });
   // /dots/hierarchy 要在 /dots/:id 前面注册
   get("/dots/hierarchy", (c) => c.json(hierarchy()));
@@ -370,6 +377,37 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     // 抓到的网页是外部内容：只按 JSON 返回，不按 HTML 或 Markdown 直接返回（m2-spec 8.2 末尾）
     return c.json(infoPageOf(n, text, meta));
   });
+
+  // ---- 里程碑 3（m3-spec 9.1）。第 0 步：简单的直接读出来；要搜索、排序、分页的两个先占位，E 块再做。 ----
+  get("/dots/:id/memories", (c) => {
+    mustGet("dots", param(c, "id"));
+    throw badRequest("未实现（里程碑 3 第 1 步）");
+  });
+  get("/dots/:id/memory-index", (c) => {
+    const dot = mustGet("dots", param(c, "id"));
+    const { text, total, shown, truncated, bytes } = buildMemoryIndex(store, dot.id, store.settings());
+    return c.json({ text, total, shown, truncated, bytes } satisfies MemoryIndexResponse);
+  });
+  get("/dots/:id/compactions", (c) => {
+    const dotId = mustGet("dots", param(c, "id")).id;
+    const rows = store.find("dotCompactions", { dotId }, { orderBy: "startedAt", desc: true });
+    return c.json(list(rows.map(({ summary: _summary, ...rest }): DotCompactionListItem => rest)));
+  });
+  get("/memories/:id", (c) => {
+    const memory = mustGet("memories", param(c, "id"));
+    return c.json({ memory, usage: store.get("memoryUsage", memory.id) } satisfies MemoryDetail);
+  });
+  get("/memory-writes", () => {
+    throw badRequest("未实现（里程碑 3 第 1 步）");
+  });
+  get("/memory-writes/:id", (c) => {
+    const write = mustGet("memoryWrites", param(c, "id"));
+    const previous = write.prevWriteId ? store.get("memoryWrites", write.prevWriteId) : null;
+    return c.json({ write, previous } satisfies MemoryWriteDetail);
+  });
+  get("/memory-repos", (c) => c.json(list(store.find("memoryRepos", {}))));
+  get("/user-profile", (c) => c.json(store.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile()));
+  get("/dot-compactions/:id", (c) => c.json(mustGet("dotCompactions", param(c, "id"))));
 
   async function readInfoFile(file: string, missing: string): Promise<string> {
     const text = await readInfoFileOrNull(file);

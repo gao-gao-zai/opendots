@@ -41,11 +41,13 @@ describe("openDatabase", () => {
     expect(db.all("SELECT name FROM temp.sqlite_master")).toEqual([]);
   });
 
-  it("所有表都是 STRICT", () => {
+  it("所有表都是 STRICT（FTS5 的虚拟表和它自己建的影子表不算，m3-spec 8.7）", () => {
     const db = open(":memory:");
     const rows = db.all<{ name: string; strict: number }>(
-      "SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%'",
+      "SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",
     );
+    expect(rows.map((r) => r.name)).toContain("memory_fts_rows");
+    expect(rows.map((r) => r.name)).not.toContain("memory_fts_data");
     expect(rows.length).toBeGreaterThan(20);
     for (const r of rows) expect([r.name, r.strict]).toEqual([r.name, 1]);
   });

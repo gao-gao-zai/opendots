@@ -4,6 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { StartupCheckError, sqliteProblems } from "../runtime/self-check.ts";
 import { runMigrations } from "./migrate.ts";
 
 export type SqlValue = SQLInputValue;
@@ -118,7 +119,13 @@ export function openDatabase(file: string, opts: OpenDatabaseOptions = {}): Db {
   try {
     db.get("PRAGMA journal_mode=WAL");
     db.exec(`PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${Math.max(0, Math.floor(busy))};`);
-    if (opts.migrate !== false) runMigrations(db, opts.migrationsDir === undefined ? {} : { dir: opts.migrationsDir });
+    if (opts.migrate !== false) {
+      // 迁移 006 要建 trigram 分词的 FTS5 表：先在内存库里探测，不可用就带着说明拒绝启动，
+      // 不让它在迁移里报 SQLite 的原始错误（"no such tokenizer"，m3-spec 4.3）。
+      const problems = sqliteProblems(probeSqliteFeatures());
+      if (problems.length > 0) throw new StartupCheckError(problems);
+      runMigrations(db, opts.migrationsDir === undefined ? {} : { dir: opts.migrationsDir });
+    }
   } catch (err) {
     db.close();
     throw err;
@@ -133,6 +140,26 @@ export function fts5Available(db: Db): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** trigram 分词器自检（m3-spec 4.3）：写法照 fts5Available，在 temp 库里建一张 tokenize='trigram' 的虚拟表再删掉。 */
+export function fts5TrigramAvailable(db: Db): boolean {
+  try {
+    db.exec("CREATE VIRTUAL TABLE temp.__opendots_trigram_probe USING fts5(x, tokenize = 'trigram'); DROP TABLE temp.__opendots_trigram_probe;");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 在一个新开的内存库（:memory:）里探测 FTS5 和 trigram，不碰数据库文件。 */
+export function probeSqliteFeatures(): { fts5: boolean; trigram: boolean } {
+  const probe = new Db(new DatabaseSync(":memory:"), ":memory:");
+  try {
+    return { fts5: fts5Available(probe), trigram: fts5TrigramAvailable(probe) };
+  } finally {
+    probe.close();
   }
 }
 

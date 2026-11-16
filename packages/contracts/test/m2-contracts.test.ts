@@ -59,6 +59,9 @@ const m1Dot = {
   updatedAt: T,
 };
 
+/** 里程碑 3 两种身份都加的记忆工具（m3-spec 5.1），按顺序。 */
+const M3_MEMORY_TOOLS = ["memory_create", "memory_update", "memory_delete", "memory_view", "memory_search"];
+
 describe("工具表按身份分开（m2-spec 3.1）", () => {
   const M1_NAMES = [
     "capabilities",
@@ -83,12 +86,12 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
     expect(Object.keys(SpecialistDotToolsV1).sort()).toEqual([...M1_NAMES].sort());
   });
 
-  it("专业 Dot 的表是 V1 加四个新工具，旧工具的参数都还能按旧的调法解析", () => {
+  it("专业 Dot 的表是 V1 加四个新工具（里程碑 3 再在末尾加五个记忆工具），旧工具的参数都还能按旧的调法解析", () => {
     const names = Object.keys(SpecialistDotTools);
     expect(names.slice(0, Object.keys(SpecialistDotToolsV1).length)).toEqual(Object.keys(SpecialistDotToolsV1));
-    expect(names.filter((n) => !M1_NAMES.includes(n)).sort()).toEqual(["dot_send", "info_read", "info_search"]);
-    // ask_user 在 V1 里就有；新表里排在最后（和 dot_send 等共用一份定义）。
-    expect(names.slice(-4)).toEqual(["ask_user", "dot_send", "info_search", "info_read"]);
+    expect(names.filter((n) => !M1_NAMES.includes(n) && !M3_MEMORY_TOOLS.includes(n)).sort()).toEqual(["dot_send", "info_read", "info_search"]);
+    // ask_user 在 V1 里就有；里程碑 2 的表里排在最后（和 dot_send 等共用一份定义），里程碑 3 的记忆工具接在后面（m3-spec 5.1）。
+    expect(names.slice(-9)).toEqual(["ask_user", "dot_send", "info_search", "info_read", ...M3_MEMORY_TOOLS]);
     const oldCalls: Record<string, unknown> = {
       agent_spawn: { title: "t", brief: "b", workspaceId: "ws_1", preset: "read_only" },
       work_order_update: { workOrderId: "wo_1", progress: "一半" },
@@ -100,7 +103,7 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
     }
   });
 
-  it("总 Dot 的表：13 个工具，不派 Agent、不办任务单", () => {
+  it("总 Dot 的表：里程碑 2 的 13 个工具加里程碑 3 的 7 个，不派 Agent、不办任务单", () => {
     expect(Object.keys(ChiefDotTools)).toEqual([
       "capabilities",
       "agent_list",
@@ -115,6 +118,10 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
       "info_read",
       "dot_propose",
       "ask_user",
+      // 里程碑 3（m3-spec 5.1、5.4）
+      ...M3_MEMORY_TOOLS,
+      "dot_memory_index",
+      "user_profile_update",
     ]);
     for (const n of ["agent_spawn", "agent_send", "agent_stop", "agent_answer", "workspace_request", "workspace_read", "work_order_open", "plan_update", "branch_merge"]) {
       expect(isDotToolOf("chief", n), n).toBe(false);
@@ -125,7 +132,7 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
   });
 
   it("两种身份都一样的工具只定义一次", () => {
-    for (const n of ["ask_user", "dot_send", "info_search", "info_read"] as const) {
+    for (const n of ["ask_user", "dot_send", "info_search", "info_read", "memory_create", "memory_update", "memory_delete", "memory_view", "memory_search"] as const) {
       expect(DOT_TOOLS.chief[n], n).toBe(DOT_TOOLS.specialist[n]);
     }
   });

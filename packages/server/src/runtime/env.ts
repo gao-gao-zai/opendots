@@ -86,6 +86,8 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(p.logsDir),
     // 信息搜集任务的文件（m2-spec 4.8）：本地模式读到的内容、抓到的网页存在这里，不该让 Codex Agent 读到。
     dir(join(p.dataDir, "info")),
+    // Dot 的记忆和用户档案的 git 仓库（m3-spec 3.3、6.6）：只给 Dot 看，Codex Agent 不该读到。
+    dir(join(p.dataDir, "memory")),
     dir(join(h, ".ssh")),
     file(codexAuthFile(input)),
     dir(join(h, ".aws")),

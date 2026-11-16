@@ -54,6 +54,7 @@ class World {
       role: "specialist",
       patrolIntervalMin: null,
       patrol: { seq: 0, lastAt: null },
+      compacting: false,
       ...x,
     });
   }
