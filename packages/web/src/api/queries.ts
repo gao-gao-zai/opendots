@@ -9,8 +9,14 @@ import type {
   CommandConfig,
   Delivery,
   Dot,
+  DotHierarchy,
+  DotListItem,
+  DotMail,
   DotMessage,
   DotSession,
+  InfoLogEntry,
+  InfoPage,
+  InfoTask,
   Item,
   Merge,
   Notification,
@@ -20,10 +26,11 @@ import type {
   Settings,
   SystemInfo,
   WorkOrder,
+  WorkOrderDetail,
   Workspace,
 } from "@opendots/contracts";
 import { qk } from "./keys.ts";
-import type { ListPage } from "./keys.ts";
+import type { AgentListFilter, ListPage, WorkOrderListFilter } from "./keys.ts";
 import { useServices } from "./services.ts";
 
 export type WorkspaceRow = Workspace & { diskUsageBytes?: number | null };
@@ -67,9 +74,16 @@ export function useWorkspaces(filter: { projectId?: string } = {}) {
   return useQuery({ queryKey: qk.workspaces(filter), queryFn: () => api.get<ListPage<WorkspaceRow>>("/workspaces", filter) });
 }
 
+/** Dot 列表带当前会话的 toolsetVersion（DotListItem）；M1 的服务端不带，按 undefined 处理。 */
 export function useDots() {
   const { api } = useServices();
-  return useQuery({ queryKey: qk.dots(), queryFn: () => api.get<ListPage<Dot>>("/dots") });
+  return useQuery({ queryKey: qk.dots(), queryFn: () => api.get<ListPage<DotListItem>>("/dots") });
+}
+
+/** 层级图（m2-spec 8.2）。 */
+export function useHierarchy() {
+  const { api } = useServices();
+  return useQuery({ queryKey: qk.hierarchy(), queryFn: () => api.get<DotHierarchy>("/dots/hierarchy") });
 }
 
 export function useDot(dotId: string | null) {
@@ -124,7 +138,7 @@ export function useDotMessages(dotId: string, sessionId: string | null) {
   return q;
 }
 
-export function useWorkOrders(filter: { dotId?: string; status?: string }, enabled = true) {
+export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
   const { api } = useServices();
   return useQuery({
     queryKey: qk.workOrders(filter),
@@ -133,7 +147,20 @@ export function useWorkOrders(filter: { dotId?: string; status?: string }, enabl
   });
 }
 
-export function useAgents(filter: { dotId?: string; workOrderId?: string; status?: string }, enabled = true) {
+/** 任务单详情（WorkOrderDetail）。M1 的服务端只返回 WorkOrder，缺的子列表按空的算。 */
+export function useWorkOrder(workOrderId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.workOrder(workOrderId ?? ""),
+    queryFn: async () => {
+      const w = await api.get<Partial<WorkOrderDetail> & WorkOrder>(`/work-orders/${enc(workOrderId ?? "")}`);
+      return { ...w, agents: w.agents ?? [], infoTasks: w.infoTasks ?? [], dotMails: w.dotMails ?? [] } satisfies WorkOrderDetail;
+    },
+    enabled: !!workOrderId,
+  });
+}
+
+export function useAgents(filter: AgentListFilter, enabled = true) {
   const { api } = useServices();
   return useQuery({ queryKey: qk.agents(filter), queryFn: () => api.get<ListPage<Agent>>("/agents", filter), enabled });
 }
@@ -202,6 +229,56 @@ export function useCheckRun(checkRunId: string | null) {
     queryKey: qk.checkRun(checkRunId ?? ""),
     queryFn: () => api.get<CheckRun>(`/check-runs/${enc(checkRunId ?? "")}`),
     enabled: !!checkRunId,
+  });
+}
+
+// ---------- 里程碑 2：Dot 消息、信息搜集 ----------
+
+export function useDotMails(filter: { dotId?: string; workOrderId?: string }, enabled = true) {
+  const { api } = useServices();
+  return useQuery({ queryKey: qk.dotMails(filter), queryFn: () => api.get<ListPage<DotMail>>("/dot-mails", filter), enabled });
+}
+
+export function useInfoTasks(filter: { dotId?: string; status?: string }, enabled = true) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.infoTasks(filter),
+    queryFn: () => api.get<ListPage<InfoTask>>("/info-tasks", filter),
+    enabled,
+  });
+}
+
+export function useInfoTask(infoTaskId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.infoTask(infoTaskId ?? ""),
+    queryFn: () => api.get<InfoTask>(`/info-tasks/${enc(infoTaskId ?? "")}`),
+    enabled: !!infoTaskId,
+  });
+}
+
+/** 工具调用记录：分页读到底。 */
+export function useInfoLog(infoTaskId: string) {
+  const { api } = useServices();
+  const q = useInfiniteQuery({
+    queryKey: qk.infoLog(infoTaskId),
+    queryFn: ({ pageParam }) =>
+      api.get<ListPage<InfoLogEntry>>(`/info-tasks/${enc(infoTaskId)}/log`, { after: pageParam, limit: PAGE_SIZE }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+  useLoadAll(q);
+  return q;
+}
+
+/** 抓到的第 n 个网页（JSON，正文按纯文本显示）。展开时才拉。 */
+export function useInfoPage(infoTaskId: string, n: number, enabled: boolean) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.infoPage(infoTaskId, n),
+    queryFn: () => api.get<InfoPage>(`/info-tasks/${enc(infoTaskId)}/pages/${n}`),
+    enabled,
+    staleTime: Infinity,
   });
 }
 

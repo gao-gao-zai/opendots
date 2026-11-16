@@ -11,26 +11,15 @@ import { NotificationCard } from "../../components/NotificationCard.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
 import { requestKind } from "../../i18n/zh.ts";
+import { REQUEST_KIND_ORDER, sortRequests } from "../../lib/requests.ts";
 
-/** 阻塞 Agent 的审批排在最前，其次是派活批准和其他平台请求，最后是提问；同类按时间先后。 */
-const KIND_ORDER: Record<RequestKind, number> = {
-  agent_approval: 0,
-  spawn_approval: 1,
-  command_config_approval: 2,
-  workspace_request: 3,
-  agent_question: 4,
-  dot_question: 5,
-  // 里程碑 2 的平台请求（F 块定位置）。
-  dot_proposal: 3,
-  info_approval: 3,
-};
+/** 筛选下拉框按排序的先后列出种类。 */
+const KINDS = (Object.keys(REQUEST_KIND_ORDER) as RequestKind[]).sort((a, b) => REQUEST_KIND_ORDER[a] - REQUEST_KIND_ORDER[b]);
 
 function RequestsColumn() {
   const requests = useRequests("pending");
   const [kind, setKind] = useState<RequestKind | "">("");
-  const items = [...(requests.data?.items ?? [])]
-    .filter((r) => !kind || r.kind === kind)
-    .sort((a, b) => Number(b.isBlocking) - Number(a.isBlocking) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.createdAt.localeCompare(b.createdAt));
+  const items = sortRequests((requests.data?.items ?? []).filter((r) => !kind || r.kind === kind));
   return (
     <section>
       <div className="col-head">
@@ -39,7 +28,7 @@ function RequestsColumn() {
         <span className="spacer" />
         <select style={{ width: "auto" }} value={kind} onChange={(e) => setKind(e.target.value as RequestKind | "")} aria-label="按种类筛选">
           <option value="">全部种类</option>
-          {(Object.keys(KIND_ORDER) as RequestKind[]).map((k) => (
+          {KINDS.map((k) => (
             <option key={k} value={k}>
               {requestKind[k]}
             </option>

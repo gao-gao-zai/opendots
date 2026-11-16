@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 工作区：状态、磁盘占用，重新初始化和清理（m1-spec 2.3、6.1）。
+// 里程碑 2 你可以直接新开 worktree（m2-spec 6.1、8.2）：不用批准，建好之后在"新建 Agent"里选它。
 import { useState } from "react";
 import type { Workspace } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useProjects, useWorkspaces } from "../../api/queries.ts";
 import type { WorkspaceRow } from "../../api/queries.ts";
-import { CheckField } from "../../components/fields.tsx";
-import { ConfirmButton, Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
+import { CheckField, SelectField } from "../../components/fields.tsx";
+import { ConfirmButton, Empty, ErrorBox, Fold, Loading, StatusBadge, Time } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
 import { label, workspaceKind, workspaceStatus } from "../../i18n/zh.ts";
+import { links } from "../../lib/router.ts";
+import { NewWorktree } from "../agents/AgentForm.tsx";
+
+/** 新开 worktree：先选项目。提交后列表里出现"正在创建"，初始化完成变 ready。 */
+function CreateWorktree({ defaultProjectId }: { defaultProjectId: string }) {
+  const projects = useProjects();
+  const [projectId, setProjectId] = useState(defaultProjectId);
+  const [created, setCreated] = useState<string | null>(null);
+  const options = [{ value: "", label: "选一个项目" }, ...(projects.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))];
+  return (
+    <Fold summary="新开 worktree">
+      <div className="form">
+        <SelectField label="项目" value={projectId} options={options} onChange={setProjectId} />
+        {projectId && <NewWorktree key={projectId} projectId={projectId} onCreated={(id) => setCreated(id ?? "")} />}
+        {created !== null && (
+          <div className="notice">
+            已经提交，正在创建。好了之后可以 <a href={links.newAgent()}>新建 Agent</a> 并选它。
+          </div>
+        )}
+      </div>
+    </Fold>
+  );
+}
 
 /** 只有平台建的 worktree 能清理；项目根目录和你批准的现有目录不删。 */
 function removable(w: Workspace): boolean {
@@ -49,7 +73,8 @@ export function WorkspacesSettings() {
   const total = rows.reduce((s, w) => s + (w.diskUsageBytes ?? 0), 0);
   return (
     <div className="section">
-      <div className="actions-row" style={{ marginBottom: 10 }}>
+      <CreateWorktree key={projectId} defaultProjectId={projectId} />
+      <div className="actions-row" style={{ margin: "10px 0" }}>
         <select style={{ width: "auto" }} value={projectId} onChange={(e) => setProjectId(e.target.value)} aria-label="按项目筛选">
           <option value="">全部项目</option>
           {projects.data?.items.map((p) => (

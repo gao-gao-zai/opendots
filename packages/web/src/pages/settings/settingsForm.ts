@@ -118,9 +118,9 @@ export function fieldProblem(f: SettingField, v: unknown): string | null {
   return null;
 }
 
-export function settingsProblems(s: Settings): string[] {
+export function settingsProblems(s: Settings, groups: readonly SettingGroup[] = SETTING_GROUPS): string[] {
   const out: string[] = [];
-  for (const g of SETTING_GROUPS) for (const f of g.fields) {
+  for (const g of groups) for (const f of g.fields) {
     const p = fieldProblem(f, getPath(s, f.path));
     if (p) out.push(p);
   }
@@ -134,4 +134,123 @@ export function settingsPatch(original: Settings, edited: Settings): Partial<Set
     if (JSON.stringify(original[key]) !== JSON.stringify(edited[key])) patch[key] = edited[key];
   }
   return patch as Partial<Settings>;
+}
+
+/**
+ * 只带这一页管的顶层段：各分区分开保存，别的分区在别处刚改过时，不会被这一页手上的旧值覆盖。
+ */
+export function pickPatch(original: Settings, edited: Settings, keys: readonly (keyof Settings)[]): Partial<Settings> {
+  const all = settingsPatch(original, edited) as Json;
+  const out: Json = {};
+  for (const k of keys) if (k in all) out[k] = all[k];
+  return out as Partial<Settings>;
+}
+
+/** "常规"分区管的顶层段。 */
+export const GENERAL_KEYS: readonly (keyof Settings)[] = [
+  "maxConcurrentAgents",
+  "runaway",
+  "usage",
+  "watchdog",
+  "workspace",
+  "executor",
+  "codex",
+  "defaultOrchestrationGuide",
+  "defaultChiefOrchestrationGuide",
+];
+
+// ---------- 里程碑 2：巡检（m2-spec 5.2–5.4、3.3、3.5）和信息搜集的上限（4.6） ----------
+
+/** 巡检间隔的下限（contracts 的 PATROL_MIN_INTERVAL_MIN，m2-spec 5.2）。 */
+const PATROL_MIN = 5;
+
+export const PATROL_KEYS: readonly (keyof Settings)[] = ["patrol", "rules", "dots"];
+
+export const PATROL_GROUPS: SettingGroup[] = [
+  {
+    title: "模型巡检",
+    hint: "有 Agent 在跑时，每隔一段时间让专业 Dot 看一眼进展；总 Dot 不巡检。Dot 可以单独设自己的间隔（在 Dot 的设置里）。",
+    fields: [
+      { path: "patrol.intervalMin", label: "默认间隔（分钟）", hint: `最小 ${PATROL_MIN} 分钟，要比模型的缓存有效期至少短 5 分钟`, kind: "number", min: PATROL_MIN, step: 1 },
+      { path: "patrol.stallPatrols", label: "停滞判定次数", hint: "连续这么多次巡检没有实质进展，就算停滞", kind: "int", min: 1 },
+    ],
+  },
+  {
+    title: "规则检查",
+    hint: "按事件实时检查，触发时提醒 Dot。",
+    fields: [
+      { path: "rules.repeatedErrorCount", label: "同一个错误连续出现", kind: "int", min: 1 },
+      { path: "rules.commandLoopCount", label: "同一条命令连续重复", kind: "int", min: 1 },
+      { path: "rules.failedTurnsCount", label: "连续失败的轮次", kind: "int", min: 1 },
+      { path: "rules.stepAgentsWarn", label: "一步计划派的 Agent 超过", kind: "int", min: 1 },
+      { path: "rules.unacceptedHours", label: "任务单多久没被接受（小时）", kind: "number", min: 0.1, step: 0.5 },
+    ],
+  },
+  {
+    title: "Dot 之间的限频和总闸",
+    hint: "防止 Dot 之间来回唤醒停不下来。超过时消息先存着，并通知你。",
+    fields: [
+      { path: "dots.mailPerPairPerHour", label: "每对 Dot 每个方向每小时的消息", kind: "int", min: 1 },
+      { path: "dots.dotWakesPerHour", label: "总闸：每个 Dot 每小时被其他 Dot 唤醒", kind: "int", min: 1 },
+      { path: "dots.workOrdersPerHour", label: "总 Dot 每小时下单", kind: "int", min: 1 },
+    ],
+  },
+  {
+    title: "状态板和转交",
+    fields: [
+      { path: "dots.boardMaxChars", label: "状态板最多（字）", kind: "int", min: 1 },
+      { path: "dots.forwardedReportMaxChars", label: "每份转交的报告最多（字）", kind: "int", min: 1 },
+      { path: "dots.forwardedReportsMax", label: "每次更新最多附几份报告", kind: "int", min: 1 },
+    ],
+  },
+];
+
+export const INFO_LIMIT_GROUPS: SettingGroup[] = [
+  {
+    title: "并发和排队",
+    hint: "信息搜集单独计数，不占 Codex 的名额。",
+    fields: [
+      { path: "info.maxConcurrent", label: "同时进行的任务", kind: "int", min: 1 },
+      { path: "info.maxQueuedPerDot", label: "每个 Dot 最多排着的任务", kind: "int", min: 1 },
+    ],
+  },
+  {
+    title: "每个任务的上限",
+    hint: "到上限后只能交回已有的结论。",
+    fields: [
+      { path: "info.maxModelRequests", label: "模型请求", kind: "int", min: 1 },
+      { path: "info.maxToolCalls", label: "工具调用（交回结果不算）", kind: "int", min: 1 },
+      { path: "info.maxPages", label: "抓取的网页", kind: "int", min: 0 },
+      { path: "info.maxCharsRead", label: "读入的字数", kind: "int", min: 1 },
+      { path: "info.maxInputTokens", label: "累计输入 token", kind: "int", min: 1 },
+      { path: "info.maxCostUsd", label: "花费（美元）", hint: "为空表示不设；花费也计入发起它的 Dot 的日花费", kind: "nullableNumber", min: 0, step: 0.01 },
+      { path: "info.timeoutMin", label: "超时（分钟）", kind: "number", min: 0.1, step: 1 },
+    ],
+  },
+  {
+    title: "大小",
+    fields: [
+      { path: "info.resultMaxChars", label: "投给 Dot 的结果最多（字）", kind: "int", min: 1 },
+      { path: "info.fetchMaxBytes", label: "单个网页最多（字节）", kind: "int", min: 1 },
+      { path: "info.webQuestionMaxChars", label: "联网问题最多（字）", kind: "int", min: 1 },
+    ],
+  },
+];
+
+/**
+ * 默认巡检间隔改了之后，哪些没设自己间隔的专业 Dot 会和模型的缓存有效期不合（服务端会拒绝这次保存）。
+ * check 是 lib/patrol.ts 的 patrolIntervalProblem。
+ */
+export function patrolDefaultConflicts(
+  intervalMin: number,
+  dots: readonly { name: string; role?: string; patrolIntervalMin?: number | null; model: { provider: string } }[],
+  check: (interval: number, model: { provider: string }) => string | null,
+): string[] {
+  const out: string[] = [];
+  for (const d of dots) {
+    if (d.role === "chief" || (d.patrolIntervalMin ?? null) !== null) continue;
+    const p = check(intervalMin, d.model);
+    if (p) out.push(`${d.name}：${p}`);
+  }
+  return out;
 }

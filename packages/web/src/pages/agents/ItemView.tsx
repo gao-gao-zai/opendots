@@ -105,6 +105,19 @@ function ItemBody({ item }: { item: Item }) {
           </div>
         </>
       );
+    // MCP 工具调用（m2-spec 2.2）：OpenDots 自己的报告工具 server 是 opendots。
+    case "tool_call":
+      return (
+        <>
+          <div className="cmdline">
+            {item.tool ? `${item.tool.server ? `${item.tool.server}.` : ""}${item.tool.name}` : "（工具调用）"}
+          </div>
+          <div className="actions-row small">
+            <StatusBadge status={item.status} text={label(itemStatus, item.status)} />
+          </div>
+          {item.text && <Fold summary="内容"><pre>{item.text}</pre></Fold>}
+        </>
+      );
     case "error":
       return <div className="error-box">{item.text}</div>;
     case "compaction":

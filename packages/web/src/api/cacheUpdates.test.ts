@@ -19,7 +19,8 @@ function apply(qc: QueryClient, ...events: Parameters<typeof planCacheOps>[0][])
 describe("planCacheOps", () => {
   it("快照事件写到列表和单个实体", () => {
     const a = agent();
-    expect(planCacheOps(stored({ type: "agent.updated", payload: a }))).toEqual([
+    // 里程碑 2 之后还会跟着任务单详情、层级视图的更新（见 m2-f-cacheUpdates.test.ts）。
+    expect(planCacheOps(stored({ type: "agent.updated", payload: a })).slice(0, 2)).toEqual([
       { op: "list", name: "agents", idField: "id", entity: a },
       { op: "entity", key: ["agent", "ag_1"], entity: a, ifPresent: true },
     ]);

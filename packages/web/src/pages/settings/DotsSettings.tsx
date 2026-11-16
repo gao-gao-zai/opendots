@@ -7,12 +7,13 @@ import { TextArea } from "../../components/fields.tsx";
 import { ConfirmButton, Empty, ErrorBox, JsonFold, Loading, StatusBadge } from "../../components/ui.tsx";
 import { splitLines } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
-import { dotStatus, label } from "../../i18n/zh.ts";
+import { dotRole, dotStatus, label } from "../../i18n/zh.ts";
 import { DotForm } from "../dots/DotForm.tsx";
+import { sortDots } from "../dots/DotsPage.tsx";
 
 export function DotsSettings({ itemId }: { itemId: string | null }) {
   const dots = useDots();
-  const list = dots.data?.items ?? [];
+  const list = sortDots(dots.data?.items ?? []);
   const selected = list.find((d) => d.id === itemId) ?? list[0] ?? null;
   if (dots.isPending) return <Loading />;
   if (dots.error) return <ErrorBox error={dots.error} />;
@@ -24,7 +25,10 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
           {list.map((d) => (
             <li key={d.id}>
               <a href={links.settings("dots", d.id)} className={d.id === selected.id ? "active" : undefined}>
-                <div className="title"><span>{d.name}</span></div>
+                <div className="title">
+                  <span>{d.name}</span>
+                  {d.role === "chief" && <span className="tag">{label(dotRole, d.role)}</span>}
+                </div>
                 <div className="sub">
                   <StatusBadge status={d.status} text={label(dotStatus, d.status)} />
                   <span>{d.model.provider}/{d.model.modelId}</span>

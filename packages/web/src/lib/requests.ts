@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 收件箱里一条请求怎么回复（m1-spec 2.3）：哪些按钮、要不要输入框。纯函数，便于测试。
-import type { Request } from "@opendots/contracts";
+// 里程碑 2 加 dot_proposal（总 Dot 建议新建 Dot，m2-spec 3.2）和 info_approval（联网信息搜集要你批准，4.2）。
+import type { InfoMode, Request, RequestKind } from "@opendots/contracts";
 
 export type OptionTone = "approve" | "reject" | "neutral";
 
@@ -60,9 +61,6 @@ export function responseUi(r: Request): ResponseUi {
     case "workspace_request":
     case "spawn_approval":
     case "command_config_approval":
-    // 里程碑 2 的平台请求（m2-spec 3.2、4.2），F 块细化。
-    case "dot_proposal":
-    case "info_approval":
       return {
         canRespond,
         options: withTone(r.options.length ? r.options : PLATFORM_DEFAULT),
@@ -70,7 +68,58 @@ export function responseUi(r: Request): ResponseUi {
         textOnly: false,
         textLabel: "附一句说明（可选，会告诉 Dot）",
       };
+    // "按建议创建"不是回复：它打开预填的新建 Dot 表单，提交的 dot.create 带 proposalRequestId（m2-spec 3.2）。
+    // 这里只有"不建"，optionId 固定是 decline，理由以 source=user 投给总 Dot。
+    case "dot_proposal":
+      return {
+        canRespond,
+        options: [{ id: DOT_PROPOSAL_DECLINE, label: "不建", tone: "reject" }],
+        allowText: true,
+        textOnly: false,
+        textLabel: "不建的理由（可选，会告诉总 Dot）",
+      };
+    // approve 转 queued；reject 转 stopped，理由以 source=user 投给发起的 Dot（m2-spec 4.2）。
+    case "info_approval":
+      return {
+        canRespond,
+        options: withTone(r.options.length ? r.options : INFO_APPROVAL_DEFAULT),
+        allowText: true,
+        textOnly: false,
+        textLabel: "附一句说明（可选，不批时会告诉 Dot）",
+      };
   }
+}
+
+/** dot_proposal 的"不建"（m2-spec 8.1 的 request.respond）。 */
+export const DOT_PROPOSAL_DECLINE = "decline";
+
+const INFO_APPROVAL_DEFAULT = [
+  { id: "approve", label: "批准" },
+  { id: "reject", label: "不批" },
+];
+
+/**
+ * 收件箱的排序：阻塞 Agent 的排最前；然后按种类——审批（Agent 在等）、派活批准、联网信息搜集（Dot 在等结果）、
+ * 命令批准、工作区申请、提问，最后是总 Dot 的建新 Dot 建议（不急）；同类按时间先后。
+ */
+export const REQUEST_KIND_ORDER: Record<RequestKind, number> = {
+  agent_approval: 0,
+  spawn_approval: 1,
+  info_approval: 2,
+  command_config_approval: 3,
+  workspace_request: 4,
+  agent_question: 5,
+  dot_question: 6,
+  dot_proposal: 7,
+};
+
+export function sortRequests(list: readonly Request[]): Request[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isBlocking) - Number(a.isBlocking) ||
+      REQUEST_KIND_ORDER[a.kind] - REQUEST_KIND_ORDER[b.kind] ||
+      a.createdAt.localeCompare(b.createdAt),
+  );
 }
 
 /** 请求附带的数据（派活批准、工作区申请、命令批准的参数），按对象读。 */
@@ -84,4 +133,58 @@ export function dataString(d: Record<string, unknown>, key: string): string | nu
   if (typeof v === "string") return v;
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return null;
+}
+
+function dataStrings(d: Record<string, unknown>, key: string): string[] {
+  const v = d[key];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** dot_proposal 的内容（dot.propose 的 { name, charter, projectIds, reason }，m2-spec 3.2）。缺的用标题和正文顶上。 */
+export interface DotProposal {
+  name: string;
+  charter: string;
+  projectIds: string[];
+  reason: string;
+}
+
+export function dotProposalOf(r: Request): DotProposal {
+  const d = requestData(r);
+  return {
+    name: dataString(d, "name") ?? r.title,
+    charter: dataString(d, "charter") ?? "",
+    projectIds: dataStrings(d, "projectIds"),
+    reason: dataString(d, "reason") ?? r.body,
+  };
+}
+
+/** info_approval 的内容（m2-spec 4.2）：问题全文、模式、启用的来源。sources 为空时页面用当前设置里启用的来源顶上。 */
+export interface InfoApproval {
+  infoTaskId: string | null;
+  question: string;
+  mode: InfoMode | null;
+  /** 来源的名字（搜索来源、MCP 服务）。 */
+  sources: string[];
+}
+
+export function infoApprovalOf(r: Request): InfoApproval {
+  const d = requestData(r);
+  const mode = dataString(d, "mode");
+  const raw = Array.isArray(d.sources) ? d.sources : [];
+  const sources = raw
+    .map((x) => {
+      if (typeof x === "string") return x;
+      if (typeof x === "object" && x !== null) {
+        const o = x as Record<string, unknown>;
+        for (const k of ["label", "name", "id"]) if (typeof o[k] === "string") return o[k] as string;
+      }
+      return null;
+    })
+    .filter((x): x is string => !!x);
+  return {
+    infoTaskId: dataString(d, "infoTaskId"),
+    question: dataString(d, "question") ?? r.body,
+    mode: mode === "web" || mode === "local" ? mode : null,
+    sources,
+  };
 }

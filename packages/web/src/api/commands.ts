@@ -31,6 +31,8 @@ export const commands = {
     post(`/projects/${e(projectId)}/command-configs`, b),
   workspaceRemove: (workspaceId: string): CommandSpec => ({ method: "DELETE", path: `/workspaces/${e(workspaceId)}` }),
   workspaceReinit: (workspaceId: string) => post(`/workspaces/${e(workspaceId)}/reinit`),
+  /** 你新开 worktree（m2-spec 6.1），不用批准；结果是 { workspaceId, status: "creating" }。 */
+  workspaceCreate: (b: InputOf<"workspace.create">) => post("/workspaces", b),
   dotCreate: (b: InputOf<"dot.create">) => post("/dots", b),
   dotUpdate: (dotId: string, b: Omit<InputOf<"dot.update">, "dotId">): CommandSpec => ({
     method: "PATCH",
@@ -44,13 +46,19 @@ export const commands = {
   dotSend: (dotId: string, text: string) =>
     post(`/dots/${e(dotId)}/messages`, { text } satisfies Omit<InputOf<"dot.message.send">, "dotId">),
   workOrderCancel: (workOrderId: string, reason = "") =>
-    post(`/work-orders/${e(workOrderId)}/cancel`, { reason } satisfies Omit<InputOf<"work_order.cancel">, "workOrderId">),
+    post(`/work-orders/${e(workOrderId)}/cancel`, { reason } satisfies Omit<InputOf<"work_order.cancel">, "workOrderId" | "by">),
   agentSend: (agentId: string, text: string, mode: SendMode) =>
     post(`/agents/${e(agentId)}/messages`, { text, mode } satisfies Omit<InputOf<"agent.message.send">, "agentId" | "from">),
   agentInterrupt: (agentId: string) => post(`/agents/${e(agentId)}/interrupt`),
   agentStop: (agentId: string, reason = "") =>
     post(`/agents/${e(agentId)}/stop`, { reason } satisfies Omit<InputOf<"agent.stop">, "agentId" | "by">),
   agentReopen: (agentId: string) => post(`/agents/${e(agentId)}/reopen`),
+  /** 你直接新建 Agent（m2-spec 6.1）：提交表单就是批准；结果是 { agentId }。 */
+  agentCreate: (b: InputOf<"agent.create">) => post("/agents", b),
+  /** 交给 Dot 接管（m2-spec 6.3）。 */
+  agentHandover: (agentId: string, b: Omit<InputOf<"agent.handover">, "agentId">) => post(`/agents/${e(agentId)}/handover`, b),
+  agentArchive: (agentId: string) => post(`/agents/${e(agentId)}/archive`),
+  infoStop: (infoTaskId: string) => post(`/info-tasks/${e(infoTaskId)}/stop`),
   requestRespond: (requestId: string, answer: { optionId?: string | null; text?: string | null }) =>
     post(`/requests/${e(requestId)}/respond`, {
       optionId: answer.optionId ?? null,
