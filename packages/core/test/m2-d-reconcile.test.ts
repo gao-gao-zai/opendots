@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // D 块：重启对账里的信息搜集任务（m2-spec 4.8、7.8 第 1 条、场景 57 的决策函数部分）。
 import { describe, expect, it } from "vitest";
-import { infoCostOf } from "../src/handlers/info.ts";
+import { infoCostOf } from "../src/cost.ts";
 import { claim, deliveriesOf, infoSetup, infoStart, mutate, result, runEffect, settle, task, usage } from "./m2-d-helpers.ts";
 
 function restart(s: ReturnType<typeof infoSetup>["s"], firstStart = false) {
@@ -32,7 +32,7 @@ describe("重启对账：信息搜集任务（4.8）", () => {
     const body = summary(s);
     expect(body).toContain("信息搜集：");
     expect(body).toContain(`「查一下 多行的问题」（${r.infoTaskId}，小点，联网）：被中断`);
-    expect(infoCostOf(s.state, dotId, () => true)).toBeCloseTo(0.12);
+    expect(infoCostOf(s.state, dotId, { from: "2000-01-01T00:00:00.000Z", to: "2100-01-01T00:00:00.000Z" })).toBeCloseTo(0.12);
   });
 
   it("你停止过、还没停下的转 stopped：Dot 收到 reason=stopped，不说要不要重做；摘要里写“你停止了它”", () => {

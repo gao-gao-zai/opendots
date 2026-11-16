@@ -6,8 +6,9 @@
 // 命令编号认准调用方、按身份分的命令、Agent / 请求 / 任务单的归属；另加总 Dot 下单、取消和专业 Dot 更新任务单的最少语义。
 // 跟上 A 块的规则（m2-spec 2.4、3.2、3.6）：总 Dot 每个用户最多一个、不绑项目、权限上限只读；任务单的状态机和字段校验；
 // 新建、修改 Dot 时给其他 Dot 投 held 的名册通知；收件方还在旧会话时拒绝下单和发消息。任务单和消息仍不发投递。
-// 再跟上 core 的几条：Dot 名字的核对（新建、改名、dot.propose）、专业 Dot 的巡检间隔、总 Dot 取消时停下挂在单上的
-// 信息搜集任务并把它自己登记的写进结果（infoTasks）。拒绝的错误码和文字照 core。
+// 再跟上 core 的几条：Dot 名字的核对（新建、改名、dot.propose）、Dot 写的标题不能有换行（agent.spawn、work_order.open、
+// work_order.create）、专业 Dot 的巡检间隔、总 Dot 取消时停下挂在单上的信息搜集任务并把它自己登记的写进结果（infoTasks）。
+// 拒绝的错误码和文字照 core。
 import {
   Command as CommandSchema,
   CommandRejected,
@@ -42,6 +43,7 @@ import {
   Draft,
   MemoryState,
   USER_ONLY_COMMANDS,
+  checkTitle,
   parseDeadline,
   upcastEntity,
   type Collection,
@@ -393,6 +395,9 @@ class FakeStore implements ReadStore {
   }
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
     return structuredClone(this.host.state.find(c, where, opts));
+  }
+  count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
+    return this.host.state.count(c, where);
   }
   settings() {
     return this.host.state.settings();
@@ -975,6 +980,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "agent.spawn"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "agent.spawn" }>).payload;
     must(d, "dots", p.dotId, "Dot");
+    // 标题照 core：去掉首尾空白，有换行或控制字符的拒绝（文字照 core 的 checkTitle）。
+    const title = coreRule(() => checkTitle(p.title, "Agent"));
     const id = d.newId("agent");
     d.put("agents", {
       id,
@@ -984,7 +991,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       accountId: "acc_default",
       driver: "codex",
       status: "queued",
-      title: p.title,
+      title,
       brief: p.brief,
       model: p.model,
       reasoningEffort: p.reasoningEffort,
@@ -1032,12 +1039,13 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   "work_order.open"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "work_order.open" }>).payload;
     must(d, "dots", p.dotId, "Dot");
+    const title = coreRule(() => checkTitle(p.title, "任务单"));
     const id = d.newId("workOrder");
     d.put("workOrders", upcastEntity("workOrders", {
       id,
       dotId: p.dotId,
       origin: "user",
-      title: p.title,
+      title,
       description: p.description,
       status: "working",
       plan: p.plan.map((s, i) => ({
@@ -1064,6 +1072,9 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     must(d, "dots", p.dotId, "Dot");
     const to = must(d, "dots", p.toDotId, "Dot");
     if (roleOf(to) !== "specialist") reject("bad_request", "任务单只能下给专业 Dot");
+    // 标题照 core：在去重之前核对，去掉首尾空白后为空的也拒绝。
+    const title = coreRule(() => checkTitle(p.title, "任务单"));
+    if (!title) reject("bad_request", "任务单的标题不能为空");
     if (p.dedupeKey) {
       const same = d
         .find("workOrders", { issuerDotId: p.dotId, dedupeKey: p.dedupeKey })
@@ -1086,7 +1097,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       origin: "dot",
       issuerDotId: p.dotId,
       trigger: "other",
-      title: p.title,
+      title,
       description: p.description,
       acceptanceCriteria: p.acceptanceCriteria,
       decisionsNeeded: p.decisionsNeeded,

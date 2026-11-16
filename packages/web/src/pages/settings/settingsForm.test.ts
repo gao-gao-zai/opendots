@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS } from "@opendots/contracts";
-import { SETTING_GROUPS, fieldProblem, getPath, setPath, settingsPatch, settingsProblems } from "./settingsForm.ts";
+import { DEFAULT_SETTINGS, Settings } from "@opendots/contracts";
+import {
+  INFO_LIMIT_GROUPS,
+  PATROL_GROUPS,
+  SETTING_GROUPS,
+  fieldProblem,
+  getPath,
+  setPath,
+  settingsPatch,
+  settingsProblems,
+  type SettingField,
+} from "./settingsForm.ts";
 
 describe("settingsForm", () => {
   it("字段路径都对得上默认设置", () => {
@@ -33,5 +43,30 @@ describe("settingsForm", () => {
     expect(fieldProblem(f, 1.5)).toBe("上限：请填整数");
     expect(fieldProblem(f, null)).toBe("上限：请填一个数");
     expect(fieldProblem({ ...f, kind: "nullableNumber" }, null)).toBeNull();
+  });
+
+  // 审查 journey-1：表单放行的值服务端也要收，不然只回"设置不合法"，表单里看不出问题。
+  const numericFields = (): SettingField[] =>
+    [...SETTING_GROUPS, ...PATROL_GROUPS, ...INFO_LIMIT_GROUPS].flatMap((g) => g.fields).filter((f) => f.min !== undefined);
+
+  it("每个数字字段：表单允许的最小值，设置结构也收", () => {
+    for (const f of numericFields()) {
+      const s = setPath(DEFAULT_SETTINGS, f.path, f.min);
+      expect(fieldProblem(f, f.min), f.path).toBeNull();
+      expect(Settings.safeParse(s).success, `${f.path} = ${f.min}`).toBe(true);
+    }
+  });
+
+  it("花费上限填 0：表单在保存前就提示（结构要求大于 0）；留空表示不设", () => {
+    for (const path of ["runaway.dailyCostUsd", "info.maxCostUsd"]) {
+      const groups = path.startsWith("info.") ? INFO_LIMIT_GROUPS : SETTING_GROUPS;
+      const f = groups.flatMap((g) => g.fields).find((x) => x.path === path)!;
+      const zero = setPath(DEFAULT_SETTINGS, path, 0);
+      expect(Settings.safeParse(zero).success, path).toBe(false);
+      expect(fieldProblem(f, 0), path).toBe(`${f.label}：不能小于 0.01`);
+      expect(settingsProblems(zero, groups), path).toEqual([`${f.label}：不能小于 0.01`]);
+      expect(settingsProblems(setPath(DEFAULT_SETTINGS, path, null), groups), path).toEqual([]);
+      expect(settingsProblems(setPath(DEFAULT_SETTINGS, path, 0.01), groups), path).toEqual([]);
+    }
   });
 });

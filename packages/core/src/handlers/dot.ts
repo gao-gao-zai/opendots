@@ -3,7 +3,7 @@
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, type Dot, type ModelRef, type Request } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { callerDot, clip, deliver, must, newRequest, notify, reject, requireRole, roleOf } from "./helpers.ts";
+import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
@@ -49,15 +49,6 @@ export function checkDotName(raw: string): string {
   return name;
 }
 
-/** C0、DEL、C1 控制字符和 Unicode 的行分隔符、段分隔符。 */
-function hasControlChar(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return true;
-  }
-  return false;
-}
-
 function setDot(d: Draft, id: string, patch: Partial<Dot>): Dot {
   return d.update("dots", id, patch);
 }
@@ -71,13 +62,13 @@ const ROLE_LABEL = { chief: "总 Dot", specialist: "专业 Dot" } as const;
 /** 名册里的项目写"名字（编号）"（m2-spec 3.4、3.6 第 4 条）。 */
 function projectsLabel(d: Draft, ids: readonly string[]): string {
   if (ids.length === 0) return "没有绑定项目";
-  return ids.map((id) => `${clip(d.get("projects", id)?.name ?? id, 60)}（${id}）`).join("、");
+  return ids.map((id) => `${oneLine(d.get("projects", id)?.name ?? id, 60)}（${id}）`).join("、");
 }
 
 /** 职责第一行（名册的写法，m2-spec 3.4）。 */
 function charterHead(charter: string): string {
   const first = charter.split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
-  return first ? clip(first, 200) : "（没写）";
+  return first ? oneLine(first, 200) : "（没写）";
 }
 
 /** 两组编号是不是同一个集合（不看顺序和重复）。 */
@@ -152,7 +143,7 @@ export const dotHandlers: H = {
     });
     // 第一个会话由 DotRuntime 生成系统提示词和信封标记（3.8、3.9）。
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
-    const label = `${ROLE_LABEL[p.role]}「${clip(name, 60)}」（${id}）`;
+    const label = `${ROLE_LABEL[p.role]}「${oneLine(name, 60)}」（${id}）`;
     let notified: string | null = null;
     if (proposal) {
       // 照建议创建（m2-spec 3.2）：请求直接转 resolved，给总 Dot 投一条平台通知。不用 answered：平台请求没有后续动作把它推到 resolved。
@@ -207,11 +198,11 @@ export const dotHandlers: H = {
     const next = setDot(d, p.dotId, patch);
     // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
     const changes: string[] = [];
-    if (next.name !== dot.name) changes.push(`名字从「${clip(dot.name, 60)}」改成「${clip(next.name, 60)}」`);
+    if (next.name !== dot.name) changes.push(`名字从「${oneLine(dot.name, 60)}」改成「${oneLine(next.name, 60)}」`);
     if (next.charter !== dot.charter) changes.push(`职责改了，第一行：${charterHead(next.charter)}`);
     if (!sameSet(next.projectIds, dot.projectIds)) changes.push(`绑定的项目改成：${projectsLabel(d, next.projectIds)}`);
     if (changes.length > 0) {
-      rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${clip(next.name, 60)}」（${next.id}）：${changes.join("；")}。`);
+      rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${oneLine(next.name, 60)}」（${next.id}）：${changes.join("；")}。`);
     }
     d.result = { dotId: p.dotId };
   },

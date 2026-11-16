@@ -4,7 +4,10 @@
 // 并进了 M1 换会话时的"现状"（buildCurrentState）。正文一律转义（D-135）。
 import {
   AGENT_HOLDS_SLOT,
+  AGENT_NOT_ARCHIVED,
+  INFO_TASK_ACTIVE,
   INFO_TASK_TERMINAL,
+  WORK_ORDER_OPEN,
   WORK_ORDER_TERMINAL,
   type Agent,
   type BoardSnapshot,
@@ -16,7 +19,7 @@ import {
   type WorkOrder,
 } from "@opendots/contracts";
 import { escapeEnvelope, type BatchExtra } from "./envelope.ts";
-import type { StateView } from "./state.ts";
+import { sortAndLimit, type StateView } from "./state.ts";
 
 /** 状态板在一批投递里的那一项：只写变化的状态更新，或者变化太长时的完整版（m2-spec 3.3）。 */
 export interface BoardExtra extends BatchExtra {
@@ -131,15 +134,24 @@ interface BoardData {
   requests: Request[];
 }
 
+/** 按 (createdAt, 主键) 升序排，和读模型 find 的 orderBy: "createdAt" 同一个次序（state.ts 的 sortAndLimit）。 */
+function byCreated<T extends { id: string; createdAt: string }>(rows: T[]): T[] {
+  return sortAndLimit(rows, { orderBy: "createdAt" }, (e) => e.id);
+}
+
+/**
+ * 只读还没结束的对象（任务单、信息搜集、没归档的 Agent）：状态条件下推到查询，走 (dot_id|issuer_dot_id, status) 索引，
+ * 不把几个月的历史整个读出来再筛（每批投递都要算一次，D-03）。查询不带 orderBy（Agent 的 createdAt 没有单独的列，
+ * 按它排序要逐行 json_extract），取出后在这里排：结果集只有在办的那几个。刚结束、要在状态更新里说一次"已结束"的，snapshotOf 按基线逐个 get，不受影响。
+ */
 function collect(view: StateView, dot: Dot): BoardData {
   const chief = isChief(dot);
-  const live = <T extends { status: string }>(ended: readonly string[]) => (x: T) => !ended.includes(x.status);
-  const infos = view.find("infoTasks", { dotId: dot.id }, { orderBy: "createdAt" }).filter(live(INFO_TASK_TERMINAL));
+  const infos = byCreated(view.find("infoTasks", { dotId: dot.id, status: INFO_TASK_ACTIVE }));
   const pending = view.find("requests", { status: "pending" }, { orderBy: "createdAt" });
   if (chief) {
     return {
       chief,
-      orders: view.find("workOrders", { issuerDotId: dot.id }, { orderBy: "createdAt" }).filter(live(WORK_ORDER_TERMINAL)),
+      orders: byCreated(view.find("workOrders", { issuerDotId: dot.id, status: WORK_ORDER_OPEN })),
       agents: [],
       dots: view
         .find("dots", {}, { orderBy: "createdAt" })
@@ -149,11 +161,11 @@ function collect(view: StateView, dot: Dot): BoardData {
       requests: pending.filter((r) => r.dotId === dot.id),
     };
   }
-  const agents = view.find("agents", { dotId: dot.id }, { orderBy: "createdAt" }).filter((a) => a.status !== "archived");
+  const agents = byCreated(view.find("agents", { dotId: dot.id, status: AGENT_NOT_ARCHIVED }));
   const agentIds = new Set(agents.map((a) => a.id));
   return {
     chief,
-    orders: view.find("workOrders", { dotId: dot.id }, { orderBy: "createdAt" }).filter(live(WORK_ORDER_TERMINAL)),
+    orders: byCreated(view.find("workOrders", { dotId: dot.id, status: WORK_ORDER_OPEN })),
     agents,
     dots: [],
     infos,

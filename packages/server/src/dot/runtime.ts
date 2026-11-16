@@ -39,9 +39,9 @@ import {
   type DotStatus,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, infoCostOf, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, type BoardExtra } from "@opendots/core";
 import { readInfoResultText } from "../info/files.ts";
-import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
+import { buildBatchMessage, localDayRange, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { runReadTool } from "./read-tools.ts";
@@ -196,6 +196,8 @@ export class DotRuntime {
   private runAbort: RunAbort | null = null;
   /** noteInfoCost 提交的日花费暂停还没提交完：同一段时间里多次用量更新只提交一次。 */
   private costPausing = false;
+  /** noteInfoCost 已经排了一次检查、还没跑：同一个 tick 里的多次用量更新（命令总线一次处理一串命令）只算一次今天的花费。 */
+  private infoCostQueued = false;
   /** 抽水期间来过信息搜集的用量更新、noteInfoCost 跳过了：抽水结束时补查一次（只为这个，不改里程碑 1 的检查时机）。 */
   private infoCostDeferred = false;
   private retryAttempt = 0;
@@ -245,9 +247,24 @@ export class DotRuntime {
    * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查；
    * 这一轮没再发请求就结束的，抽水结束时（kick）再补查一次。只有抽水期间真的来过用量更新才补查：
    * Dot 自己这一轮花过了上限、没有信息搜集的，照里程碑 1 等下一次请求前再查。
-   * 在事件发布的回调里调用，提交放到微任务里，不在别的命令的处理中途嵌套提交。
+   * 在事件发布的回调里调用：检查和提交都放到微任务里，不在别的命令的处理中途嵌套提交；同一个 tick 里来的多次用量更新
+   * （每次模型请求一次 info.usage，几个任务并发）合并成一次检查，查的是那时最新的用量。
    */
   noteInfoCost(): void {
+    if (this.infoCostQueued) return;
+    this.infoCostQueued = true;
+    queueMicrotask(() => {
+      this.infoCostQueued = false;
+      try {
+        this.checkInfoCost();
+      } catch (err) {
+        // 微任务里抛出去就成了未捕获的异常；这里只记下，下一次用量更新或请求前再查。
+        this.log.error(`Dot ${this.dotId} 检查日花费出错`, err);
+      }
+    });
+  }
+
+  private checkInfoCost(): void {
     if (this.stopped || this.suspended || this.costPausing) return;
     if (this.pumping) {
       this.infoCostDeferred = true;
@@ -259,18 +276,16 @@ export class DotRuntime {
     if (!dot || dot.status !== "idle" || dot.rotating) return;
     if (this.costToday() < daily) return;
     this.costPausing = true;
-    queueMicrotask(() => {
-      void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
-        type: "dot.pause",
-        payload: { dotId: this.dotId, reason: "daily_cost", dotTurnId: null },
+    void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
+      type: "dot.pause",
+      payload: { dotId: this.dotId, reason: "daily_cost", dotTurnId: null },
+    })
+      .then((out) => {
+        if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
       })
-        .then((out) => {
-          if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
-        })
-        .finally(() => {
-          this.costPausing = false;
-        });
-    });
+      .finally(() => {
+        this.costPausing = false;
+      });
   }
 
   async stop(): Promise<void> {
@@ -1027,16 +1042,13 @@ export class DotRuntime {
   /**
    * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
    * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
+   * 那一天的算法是 core 的 dotCostOnDay（schedule 启动排着的信息搜集前也用它）：只查今天开始的（本地 0 点到次日 0 点，
+   * localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at) 索引，每次请求前、
+   * 每次信息搜集用量更新都要算，不能随几个月的历史变慢（D-03）。在跑的这一轮用手上的值（比存下的新），存下的那一版跳过。
    */
   private costToday(): number {
-    const today = localDate(this.deps.clock.nowMs());
-    let sum = this.turn?.cost ?? 0;
-    for (const t of this.deps.store.find("dotTurns", { dotId: this.dotId })) {
-      if (t.id === this.turn?.id || t.costUsd === null) continue;
-      if (localDate(Date.parse(t.startedAt)) === today) sum += t.costUsd;
-    }
-    sum += infoCostOf(this.deps.store, this.dotId, (at) => localDate(Date.parse(at)) === today);
-    return sum;
+    const today = localDayRange(this.deps.clock.nowMs());
+    return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
   }
 
   // ================= 工具 =================

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一批投递（m1-spec 3.2 第 3 步、3.3、3.4）：挑出要拼的投递，拼成一条消息，决定用什么角色。
 import type { Delivery } from "@opendots/contracts";
-import { batchIsPlatformOnly, renderBatch, type BatchExtra } from "@opendots/core";
+import { batchIsPlatformOnly, localDate, renderBatch, type BatchExtra } from "@opendots/core";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 
@@ -21,11 +21,8 @@ export function localTimeWithOffset(ms: number): string {
   );
 }
 
-/** 本地日期 `YYYY-MM-DD`（日花费按本地的"今天"算）。 */
-export function localDate(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+// 本地日期 `YYYY-MM-DD` 和本地这一天的 UTC 时间范围：日花费按本地的"今天"算，core 的 cost.ts 和 schedule 用同一份，这里再导出。
+export { localDate, localDayRange } from "@opendots/core";
 
 function byArrival(a: Delivery, b: Delivery): number {
   if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;

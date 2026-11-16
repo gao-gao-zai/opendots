@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 把 core 的 Where / FindOptions 翻译成 SQL：有单独列的字段比较列，其余用 json_extract(payload_json, '$.字段')。
-// 语义和 core 的 matches / sortAndLimit 一致：数组表示"属于其中之一"，null 用 IS NULL，
-// 排序相同时按主键同方向排，NULL 在升序里排最前。值为 undefined 的条件忽略。
-import type { FindOptions, Where } from "@opendots/core";
+// 语义和 core 的 matches / sortAndLimit 一致：数组表示"属于其中之一"，null 用 IS NULL，范围（{ gte, lt }）是 gte ≤ 值 < lt、
+// 值为 NULL 的不算，排序相同时按主键同方向排，NULL 在升序里排最前。值为 undefined 的条件忽略。
+import { isRange, type FindOptions, type Where } from "@opendots/core";
 import type { SqlValue } from "../db/database.ts";
 import { sqlValue, type TableSpec } from "./tables.ts";
 
@@ -39,6 +39,17 @@ export function whereSql(spec: TableSpec, where: Where<unknown> | Record<string,
       clauses.push(ors.length === 0 ? "0" : `(${ors.join(" OR ")})`);
     } else if (want === null) {
       clauses.push(`${expr} IS NULL`);
+    } else if (isRange(want)) {
+      // 两头都没给也要排除 NULL，和内存读模型一致。
+      if (want.gte === undefined && want.lt === undefined) clauses.push(`${expr} IS NOT NULL`);
+      if (want.gte !== undefined) {
+        clauses.push(`${expr} >= ?`);
+        params.push(sqlValue(want.gte));
+      }
+      if (want.lt !== undefined) {
+        clauses.push(`${expr} < ?`);
+        params.push(sqlValue(want.lt));
+      }
     } else {
       clauses.push(`${expr} = ?`);
       params.push(sqlValue(want));
@@ -59,4 +70,10 @@ export function findSql(spec: TableSpec, where: Record<string, unknown>, opts?: 
   const w = whereSql(spec, where);
   const o = orderSql(spec, opts);
   return { sql: `SELECT ${spec.select} FROM ${spec.from}${w.sql}${o.sql}`, params: [...w.params, ...o.params] };
+}
+
+/** 和 findSql 同样的条件，只数个数（不读 payload）。 */
+export function countSql(spec: TableSpec, where: Record<string, unknown>): SqlPart {
+  const w = whereSql(spec, where);
+  return { sql: `SELECT COUNT(*) AS n FROM ${spec.from}${w.sql}`, params: w.params };
 }

@@ -19,7 +19,6 @@ import {
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
-import type { StateView } from "../state.ts";
 import { callerDot, clip, deliver, must, newRequest, notify, reject, roleOf } from "./helpers.ts";
 import type { ResultCtx } from "./results.ts";
 import { shortHash } from "../signature.ts";
@@ -729,16 +728,4 @@ export function reconcileInfoTasks(d: Draft): { lines: string[]; notifiedDotIds:
     if (next.stopRequestedBy !== "work_order") notified.add(next.dotId);
   }
   return { lines, notifiedDotIds: [...notified] };
-}
-
-/**
- * 一个 Dot 某一天的信息搜集花费（3.7）：按 InfoTask.startedAt 算是哪一天（onDay 由调用方给，DotRuntime 用本地日期），
- * 结束的取最终用量，在跑的取最新一次 info.usage 带的值，中断的取最后一次的。DotRuntime 的日花费上限要加上它（E 块）。
- */
-export function infoCostOf(view: Pick<StateView, "find">, dotId: string, onDay: (startedAt: string) => boolean): number {
-  let sum = 0;
-  for (const t of view.find("infoTasks", { dotId })) {
-    if (t.startedAt && onDay(t.startedAt)) sum += t.usage.costUsd;
-  }
-  return sum;
 }
