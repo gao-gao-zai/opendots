@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_SETTINGS } from "@opendots/contracts";
+import type { DotListItem, Settings } from "@opendots/contracts";
 // 用 core 里真正的核对函数，保证两边规则和措辞一致。
 import { checkDotName, DOT_NAME_MAX_CHARS as CORE_DOT_NAME_MAX_CHARS } from "../../../core/src/handlers/dot.ts";
 import { qk } from "../api/keys.ts";
@@ -13,6 +14,7 @@ import type { Services } from "../api/services.ts";
 import { RequestCard } from "../components/RequestCard.tsx";
 import { DotForm } from "../pages/dots/DotForm.tsx";
 import { EMPTY_DOT_FORM, dotFormProblems, formFromDot } from "../pages/dots/dotForm.ts";
+import { PatrolSettings } from "../pages/settings/PatrolSettings.tsx";
 import { patrolDefaultConflicts } from "../pages/settings/settingsForm.ts";
 import { dot, request } from "../test/fixtures.ts";
 import { DOT_NAME_MAX_CHARS, dotNameProblem } from "./dotName.ts";
@@ -97,10 +99,10 @@ describe("Dot 名字的前端校验", () => {
 });
 
 describe("名字的提示显示在表单和建议卡片上", () => {
-  function setup() {
+  function setup(o: { settings?: Settings; dots?: DotListItem[] } = {}) {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
-    qc.setQueryData(qk.settings(), DEFAULT_SETTINGS);
-    qc.setQueryData(qk.dots(), { items: [], nextCursor: null });
+    qc.setQueryData(qk.settings(), o.settings ?? DEFAULT_SETTINGS);
+    qc.setQueryData(qk.dots(), { items: o.dots ?? [], nextCursor: null });
     qc.setQueryData(qk.projects(), { items: [], nextCursor: null });
     qc.setQueryData(qk.requests({ status: "pending" }), { items: [], nextCursor: null });
     const never = () => new Promise<never>(() => {});
@@ -128,5 +130,23 @@ describe("名字的提示显示在表单和建议卡片上", () => {
     expect(render(createElement(RequestCard, { request: bad }))).toContain("建议的名字不能直接用：Dot 的名字不能有换行或控制字符");
     const ok = { ...bad, data: { name: "后端 Dot", charter: "", projectIds: [], reason: "" } };
     expect(render(createElement(RequestCard, { request: ok }))).not.toContain("建议的名字不能直接用");
+    // 已经处理过的建议（不会再按建议创建）不再提示改名字
+    expect(render(createElement(RequestCard, { request: { ...bad, status: "resolved" } }))).not.toContain("建议的名字不能直接用");
+  });
+
+  it("修改表单：名字是以前留下的、不合现在规则的，没改就不拦（DotForm 把原来的 Dot 传给核对）", () => {
+    const legacy = dot({ name: "旧\t名字", model: { ...dot().model, provider: "deepseek" } });
+    const out = setup()(createElement(DotForm, { dot: legacy }));
+    expect(out).not.toContain("Dot 的名字不能有换行或控制字符");
+  });
+
+  it("巡检设置页：默认间隔没改时，不因为老 Dot 的模型拦下保存（PatrolSettings 传入服务端现在的间隔）", () => {
+    const settings = { ...DEFAULT_SETTINGS, patrol: { ...DEFAULT_SETTINGS.patrol, intervalMin: 40 } };
+    const openai: DotListItem = { ...dot({ name: "甲", patrolIntervalMin: null, model: { ...dot().model, provider: "openai" } }), toolsetVersion: 2 };
+    const problem = patrolIntervalProblem(40, { provider: "openai" });
+    expect(problem).not.toBeNull();
+    const out = setup({ settings, dots: [openai] })(createElement(PatrolSettings));
+    expect(out).toContain("默认间隔（分钟）");
+    expect(out).not.toContain(`甲：${problem}`);
   });
 });

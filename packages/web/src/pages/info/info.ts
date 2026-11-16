@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 信息搜集页（m2-spec 4.1、8.2）的纯函数：发出去的内容按种类列出、用时、花费、来源编号的对应。
 import type { InfoLogEntry, InfoResult, InfoTask } from "@opendots/contracts";
+import { INFO_TASK_DONE } from "../../lib/status.ts";
 
 export type OutboundKind = "query" | "url" | "mcp" | "other";
 
@@ -115,6 +116,31 @@ function chainFor(chains: readonly HopChain[], hop: FetchHop, expectedNew: boole
   return null;
 }
 
+/** JSON 前缀里开头的一个字符串字段（`"key":"..."`），取不到返回 null。 */
+function leadingString(text: string, key: string): { value: string; rest: string } | null {
+  const head = `"${key}":`;
+  if (!text.startsWith(head)) return null;
+  const m = /^"(?:[^"\\]|\\.)*"/.exec(text.slice(head.length));
+  if (!m) return null;
+  try {
+    const value: unknown = JSON.parse(m[0]);
+    return typeof value === "string" ? { value, rest: text.slice(head.length + m[0].length) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * mcp_call 条目发给了哪个服务的哪个工具。参数太长时运行器把整条 detail 写成 { truncated, json: 前 4000 字 }
+ * （runner.ts 的 logParams），server、tool 就只在 json 的开头（detail 的键顺序是 server、tool、arguments）。
+ */
+function mcpCallTarget(p: Record<string, unknown>): { server: unknown; tool: unknown } {
+  if (p.truncated !== true || typeof p.json !== "string") return { server: p.server, tool: p.tool };
+  const s = p.json.startsWith("{") ? leadingString(p.json.slice(1), "server") : null;
+  const t = s && s.rest.startsWith(",") ? leadingString(s.rest.slice(1), "tool") : null;
+  return { server: s?.value, tool: t?.value };
+}
+
 /** mcp_call 条目（server/src/info/mcp/index.ts 在真的发出去之前记一条）对应的工具名：照服务端 toolNameFor 的拼法。 */
 function mcpToolMatches(toolName: string, server: unknown, tool: unknown): boolean {
   if (typeof server !== "string" || typeof tool !== "string") return false;
@@ -152,7 +178,7 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
     if (e.outbound) bump(later.out, fetchKey(e), 1);
   }
   const chains: HopChain[] = [];
-  const pendingMcp: { e: InfoLogEntry; args: string; claimed: boolean }[] = [];
+  const pendingMcp: { e: InfoLogEntry; args: string; target: { server: unknown; tool: unknown }; claimed: boolean }[] = [];
   const out: OutboundRow[] = [];
   for (const e of sorted) {
     const p = obj(e.params);
@@ -167,7 +193,7 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
       continue;
     }
     if (e.tool === "mcp_call") {
-      if (e.outbound) pendingMcp.push({ e, args: json(p.arguments), claimed: false });
+      if (e.outbound) pendingMcp.push({ e, args: json(p.arguments), target: mcpCallTarget(p), claimed: false });
       continue;
     }
     let hops: FetchHop[] = [];
@@ -181,14 +207,18 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
         c.claimed = true;
         hops = c.hops;
       }
-    } else if (e.tool.startsWith("mcp__")) {
+    } else if (e.tool.startsWith("mcp__") && e.outbound) {
+      // 只有发出去了的工具级条目才认领：没发出去的（参数含密钥、到了上限、被挡下）没有外发的 mcp_call，
+      // 让它认领会把并行的另一次调用的 mcp_call 藏掉（那次的工具级条目没来得及记时就看不到了）。
+      // 工具名对得上的才认领，参数也一样的优先；工具名取不到（截断的 json 解析不出来）的排在最后。
       const args = json(e.params);
       let best: (typeof pendingMcp)[number] | null = null;
       let bestScore = 0;
       for (const m of pendingMcp) {
         if (m.claimed) continue;
-        const mp = obj(m.e.params);
-        const score = (m.args === args ? 2 : 0) + (mcpToolMatches(e.tool, mp.server, mp.tool) ? 1 : 0);
+        const known = typeof m.target.server === "string" && typeof m.target.tool === "string";
+        if (known && !mcpToolMatches(e.tool, m.target.server, m.target.tool)) continue;
+        const score = known ? 2 + (m.args === args ? 1 : 0) : 1;
         if (score > bestScore) {
           best = m;
           bestScore = score;
@@ -252,10 +282,15 @@ export function missingLogText(t: Pick<InfoTask, "startedAt" | "usage">): string
 /**
  * 工具调用记录可不可信：不可信时返回该怎么说，可信时返回 null。
  * 服务端找不到记录文件时现在回空列表（server/src/http/reads.ts，不再 404）；以前回 404，网页标成 missing，两种都认。
- * 用量里记着调过工具、记录却一条都没有，就是记录找不到了：这时不能说成"没有发出去的内容"（m2-spec 8.2）。
+ * 用量里记着调过工具、记录却一条都没有：这时不能说成"没有发出去的内容"（m2-spec 8.2）。任务结束了还是这样，就是记录找不到了；
+ * 还没结束时多半是调用还没结束：工具级的那条在调用结束后才记，用量却在放行时就加了，模型自带的搜索在调用中途就会提交用量。
  */
-export function logGapText(t: Pick<InfoTask, "startedAt" | "usage">, entryCount: number, missing: boolean): string | null {
-  if (missing || (entryCount === 0 && t.usage.toolCalls > 0)) return missingLogText(t);
+export function logGapText(t: Pick<InfoTask, "status" | "startedAt" | "usage">, entryCount: number, missing: boolean): string | null {
+  if (missing) return missingLogText(t);
+  if (entryCount === 0 && t.usage.toolCalls > 0) {
+    if (!INFO_TASK_DONE.includes(t.status)) return `正在调用工具，调用结束后才记进来（用量里记着调过 ${t.usage.toolCalls} 次工具）：发出去的内容稍后才能核对`;
+    return missingLogText(t);
+  }
   return null;
 }
 

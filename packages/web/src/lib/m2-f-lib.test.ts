@@ -114,6 +114,8 @@ describe("旧会话和归档", () => {
   it("停止超时的可以归档（core 记待归档、再结束一次进程，返回 stopping）；已经记着待归档的不再让你点", () => {
     expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: true }, archivePending: false })).toBeNull();
     expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: true }, archivePending: true })).toMatch(/停下后自动归档/);
+    // 归档排队中、额度受限的 Agent 时它还有进程要停：没超时、已经记着待归档，也是停下后自动归档
+    expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: false }, archivePending: true })).toBe("已经要求归档了：停下后自动归档");
     // 拿完整的 Agent 快照也能直接传
     const a = agent({ status: "stopping", stopping: {
         requestedAt: "2026-11-15T12:00:00.000Z",

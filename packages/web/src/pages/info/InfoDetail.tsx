@@ -153,19 +153,21 @@ function HopFold({ r }: { r: OutboundRow }) {
 /**
  * 工具调用记录和"发出去的内容"（日志里 outbound 的条目，m2-spec 4.1 第 7 条）。
  * 记录找不到（logGapText）时只说没有记录，不显示计数、不说"没有发出去的内容"。
+ * 读记录出错（一页都没读到，或者读到一半）时也一样：只显示错误，记录不全，不能据此说没有发出去的内容。
  */
 function LogView({ t }: { t: InfoTask }) {
   const log = useInfoLog(t.id);
   const entries = flattenPages(log.data);
   const gap = log.data ? logGapText(t, entries.length, log.data.pages.some((p) => p.missing)) : null;
   const missing = gap !== null;
+  const failed = log.isError;
   const out = outboundRows(entries);
   const counts = outboundCounts(out);
   return (
     <>
       <h3 className="section-head">
         发出去的内容
-        {!missing && (
+        {!missing && !failed && (
           <span className="muted small" style={{ fontWeight: 400 }}>
             {" "}
             搜索词 {counts.query} · 网址 {counts.url} · MCP 参数 {counts.mcp}
@@ -178,7 +180,7 @@ function LogView({ t }: { t: InfoTask }) {
       ) : missing ? (
         <Empty>{gap}</Empty>
       ) : out.length === 0 ? (
-        <Empty>没有发出去的内容</Empty>
+        failed ? null : <Empty>没有发出去的内容</Empty>
       ) : (
         <table className="grid">
           <thead>
@@ -209,7 +211,7 @@ function LogView({ t }: { t: InfoTask }) {
       )}
       <Fold summary={`工具调用记录（${entries.length}）`}>
         {entries.length === 0 ? (
-          <Empty>{missing ? gap : "还没有工具调用"}</Empty>
+          <Empty>{missing ? gap : failed ? "工具调用记录读不出来" : "还没有工具调用"}</Empty>
         ) : (
           <table className="grid">
             <thead>

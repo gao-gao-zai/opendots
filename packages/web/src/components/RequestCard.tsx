@@ -148,7 +148,8 @@ function CommandConfigDetails({ r }: { r: Request }) {
 function ProposalDetails({ r }: { r: Request }) {
   const p = dotProposalOf(r);
   // 服务端收建议时已经核对过名字（dot.propose），这里再照同样的规则看一遍：以前收下的建议可能不合现在的规则。
-  const nameProblem = dotNameProblem(p.name);
+  // 只在还能"按建议创建"（待处理）时提示；处理过的建议不用再改名字。
+  const nameProblem = r.status === "pending" ? dotNameProblem(p.name) : null;
   return (
     <>
       {nameProblem && (

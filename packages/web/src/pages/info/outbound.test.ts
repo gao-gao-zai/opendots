@@ -163,16 +163,82 @@ describe("发出去的内容：MCP", () => {
     const rows = outboundRows([call(1, { q: "x" })]);
     expect(rows.map((r) => [r.seq, r.kind, r.tool, r.value])).toEqual([[1, "mcp", "mcp_call", '{"q":"x"}']]);
   });
+
+  it("没发出去的工具级条目不认领别的调用的 mcp_call：并行的那次中途停了，照样列出", () => {
+    // A 发出去了，工具级条目没来得及记（任务被停）；同一个工具并行的 B 参数含密钥没发出去，工具级条目标了不外发
+    const rows = outboundRows([
+      call(1, { q: "a" }),
+      call(2, { q: "sk-***" }, false),
+      logEntry({ seq: 3, tool: "mcp__docs__search", params: { q: "sk-***" }, outbound: false, error: "参数里含有已知的密钥，不能发出去。" }),
+      // 被上限挡下（没执行）的也一样
+      logEntry({ seq: 4, tool: "mcp__docs__search", params: { q: "c" }, outbound: false }),
+    ]);
+    expect(rows.map((r) => [r.seq, r.tool, r.value])).toEqual([[1, "mcp_call", '{"q":"a"}']]);
+  });
+
+  it("工具名对不上的不认领，哪怕参数一样", () => {
+    const other = logEntry({ seq: 1, tool: "mcp_call", params: { server: "docs", tool: "fetch", arguments: { q: "x" }, outbound: true } });
+    const rows = outboundRows([other, logEntry({ seq: 2, tool: "mcp__docs__search", params: { q: "x" } })]);
+    expect(rows.map((r) => [r.seq, r.tool])).toEqual([
+      [1, "mcp_call"],
+      [2, "mcp__docs__search"],
+    ]);
+  });
+
+  it("参数太长、整条 detail 被截成 { truncated, json } 时，从 json 开头认出服务和工具，照样只算一次", () => {
+    // runner.ts 的 logParams：JSON 超过 4000 字时整条写成 { truncated: true, json: 前 4000 字 }，server、tool 在开头
+    const big = "长".repeat(5000);
+    const detail = JSON.stringify({ server: "docs", tool: "search", arguments: { q: big }, outbound: true });
+    const toolArgs = JSON.stringify({ q: big });
+    const rows = outboundRows([
+      logEntry({ seq: 1, tool: "mcp_call", params: { truncated: true, json: detail.slice(0, 4000) }, outbound: true }),
+      logEntry({ seq: 2, tool: "mcp_result", params: { server: "docs", tool: "search", chars: 3 }, outbound: false }),
+      logEntry({ seq: 3, tool: "mcp__docs__search", params: { truncated: true, json: toolArgs.slice(0, 4000) } }),
+    ]);
+    expect(rows.map((r) => [r.seq, r.kind, r.tool])).toEqual([[3, "mcp", "mcp__docs__search"]]);
+    expect(outboundCounts(rows).mcp).toBe(1);
+    // 认出来的工具名照样要对得上：并行的另一个工具（也截断了）不会被认领
+    const other = JSON.stringify({ server: "docs", tool: "fetch", arguments: { q: big }, outbound: true });
+    const rows3 = outboundRows([
+      logEntry({ seq: 1, tool: "mcp_call", params: { truncated: true, json: other.slice(0, 4000) }, outbound: true }),
+      logEntry({ seq: 2, tool: "mcp_call", params: { truncated: true, json: detail.slice(0, 4000) }, outbound: true }),
+      logEntry({ seq: 3, tool: "mcp__docs__search", params: { truncated: true, json: toolArgs.slice(0, 4000) } }),
+    ]);
+    expect(rows3.map((r) => [r.seq, r.tool])).toEqual([
+      [1, "mcp_call"],
+      [3, "mcp__docs__search"],
+    ]);
+    // 服务名、工具名里有转义字符也能认
+    const odd = JSON.stringify({ server: 'd"o\\cs', tool: "se/arch", arguments: { q: big }, outbound: true });
+    const rows2 = outboundRows([
+      logEntry({ seq: 1, tool: "mcp_call", params: { truncated: true, json: other.slice(0, 4000) }, outbound: true }),
+      logEntry({ seq: 2, tool: "mcp_call", params: { truncated: true, json: odd.slice(0, 4000) }, outbound: true }),
+      logEntry({ seq: 3, tool: "mcp__d_o_cs__se_arch", params: { truncated: true, json: toolArgs.slice(0, 4000) } }),
+    ]);
+    expect(rows2.map((r) => [r.seq, r.tool])).toEqual([
+      [1, "mcp_call"],
+      [3, "mcp__d_o_cs__se_arch"],
+    ]);
+  });
 });
 
 describe("记录对不上用量", () => {
   it("服务端找不到记录文件时回空列表（不再 404）：用量里调过工具就说记录找不到", () => {
-    const used = infoTask({ usage: { ...infoTask().usage, toolCalls: 2 } });
+    const used = infoTask({ status: "completed", usage: { ...infoTask().usage, toolCalls: 2 } });
     expect(logGapText(used, 0, false)).toBe(missingLogText(used));
     expect(logGapText(used, 3, false)).toBeNull();
     expect(logGapText(infoTask(), 0, false)).toBeNull();
     // 以前的 404 照样认
     expect(logGapText(infoTask(), 0, true)).toBe(missingLogText(infoTask()));
+  });
+
+  it("还在跑：第一次调用还没结束（模型自带的搜索中途就提交用量）时不说记录找不到，也不说没有发出去的内容", () => {
+    const running = infoTask({ status: "running", usage: { ...infoTask().usage, toolCalls: 1 } });
+    const text = logGapText(running, 0, false);
+    expect(text).not.toBeNull();
+    expect(text).not.toBe(missingLogText(running));
+    expect(text).toContain("调用结束后才记进来");
+    expect(logGapText(running, 1, false)).toBeNull();
   });
 });
 
@@ -200,8 +266,29 @@ describe("信息搜集详情的渲染", () => {
     expect(out).toContain("→ 1.2.3.4:443（经代理）");
   });
 
+  it("读记录出错时不说没有发出去的内容，也不显示计数", () => {
+    const t = infoTask();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity, gcTime: Infinity } } });
+    qc.setQueryData(qk.settings(), DEFAULT_SETTINGS);
+    qc.setQueryData(qk.dots(), { items: [{ ...dot({ id: "dot_1", name: "前端 Dot" }), toolsetVersion: 2 }], nextCursor: null });
+    qc.setQueryData(qk.infoTask(t.id), t);
+    // 第一页就读失败了（比如服务端 500）：没有数据，只有错误
+    qc.getQueryCache()
+      .build(qc, { queryKey: qk.infoLog(t.id) })
+      .setState({ status: "error", error: new Error("服务端出错了"), data: undefined, fetchStatus: "idle", errorUpdateCount: 1, errorUpdatedAt: 1 });
+    const never = () => new Promise<never>(() => {});
+    const services = { api: { url: (p: string) => p, get: never, getText: never, post: never, command: never }, live: { isLive: () => true }, queryClient: qc } as unknown as Services;
+    const out = renderToStaticMarkup(
+      createElement(ServicesContext.Provider, { value: services }, createElement(QueryClientProvider, { client: qc }, createElement(InfoDetail, { infoTaskId: t.id }))),
+    );
+    expect(out).toContain("服务端出错了");
+    expect(out).not.toContain("没有发出去的内容");
+    expect(out).not.toContain("网址 0");
+    expect(out).toContain("工具调用记录读不出来");
+  });
+
   it("记录是空的、用量里却调过工具：不说没有发出去的内容", () => {
-    const t = infoTask({ usage: { ...infoTask().usage, toolCalls: 3 } });
+    const t = infoTask({ status: "completed", completedAt: "2026-11-15T12:05:00.000Z", usage: { ...infoTask().usage, toolCalls: 3 } });
     const out = detail(t, [{ items: [], nextCursor: null }]);
     expect(out).toContain("无从核对");
     expect(out).not.toContain("没有发出去的内容");
