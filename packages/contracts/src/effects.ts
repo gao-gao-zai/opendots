@@ -158,6 +158,17 @@ const CheckResultItem = z.object({
   outputFile: S.nullable(),
 });
 
+/**
+ * 任务开始时发现勾选的远程 MCP 工具说明或 schema 变了、或者服务上已经没有了（m2-spec 4.3 第 4 条）：
+ * 这次不提供这些工具；决策函数据此给你发 info_mcp_changed 通知，请你重新确认。
+ */
+export const InfoMcpChange = z.object({
+  serverId: S,
+  serverLabel: S,
+  tools: z.array(z.object({ name: S, reason: z.enum(["changed", "missing"]) })),
+});
+export type InfoMcpChange = z.infer<typeof InfoMcpChange>;
+
 export const EffectResults = {
   "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable() }),
   "agent.ensure_session": z.object({ nativeThreadId: S, processId: S }),
@@ -223,8 +234,14 @@ export const EffectResults = {
   "system.probe": z.object({}),
   /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
   "info.run": z.discriminatedUnion("status", [
-    z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage }),
-    z.object({ status: z.enum(["failed", "stopped"]), failure: InfoFailure, partial: InfoResult.nullable(), usage: InfoUsage }),
+    z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage, mcpChanged: z.array(InfoMcpChange).optional() }),
+    z.object({
+      status: z.enum(["failed", "stopped"]),
+      failure: InfoFailure,
+      partial: InfoResult.nullable(),
+      usage: InfoUsage,
+      mcpChanged: z.array(InfoMcpChange).optional(),
+    }),
   ]),
 } as const satisfies Record<EffectType, z.ZodType>;
 
