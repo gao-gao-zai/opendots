@@ -225,6 +225,8 @@ export class Scenario {
     const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot);
     // 认 Dot 时先按库里每个 Dot 的 roleLine 原样比对（名字里带换行、伪造编号也认得对）；重启后换成新服务的库。
     model.useDots(() => app.store.find("dots", {}));
+    // 序列化办法的摘要请求认不出"你的角色"那一行，按请求选项里的 sessionId（DotSession 编号）认（m3-spec 10.1）。
+    model.useSessions((sid) => app.store.get("dotSessions", sid)?.dotId ?? null);
     info.attach(s);
     await app.start();
     try {
