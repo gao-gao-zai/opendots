@@ -417,8 +417,9 @@ export const agentHandlers: H = {
   "agent.handover"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
-    if (a.status === "archived") reject("invalid_state", "Agent 已归档：先重新打开再交接");
+    // 先看归属：已经归 Dot 管的，重新打开也交不了，不要提示"先重新打开"。
     if (a.dotId) reject("invalid_state", "这个 Agent 已经归 Dot 管了：只能交接一次，也不能在 Dot 之间转");
+    if (a.status === "archived") reject("invalid_state", "Agent 已归档：先重新打开再交接");
     const dot = must(d, "dots", p.dotId, "Dot");
     if (roleOf(dot) !== "specialist") reject("forbidden", "只能交给专业 Dot：总 Dot 不能有 Agent（D-104）");
     const ws = must(d, "workspaces", a.workspaceId, "工作区");
@@ -487,7 +488,8 @@ export const agentHandlers: H = {
       const lost = dropped > 0 ? `，有 ${dropped} 条排着的消息没有发出去` : "";
       how = cur.status === "archived" ? `：它原来是 ${a.status}，已当场停下${lost}` : `：它原来是 ${a.status}，正在停下，停下后归档`;
     }
-    userActedOnAgent(d, cur, `你归档了 Agent「${a.title}」${how}。`);
+    // 标题是 Dot 起的：截断后再放进这条 source=user 的条目（3.5"来源标注"、第 12 节第 32 题）。
+    userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」${how}。`);
     d.result = { agentId: a.id, status: cur.status };
   },
 };
