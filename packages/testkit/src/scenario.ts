@@ -464,12 +464,23 @@ export class Scenario {
 
   // ---------- 重启 ----------
 
-  /** 关掉整个服务再对同一个数据目录重新启动。crash 为 true 时不走正常退出（5.8）。 */
+  /**
+   * 关掉整个服务再对同一个数据目录重新启动。crash 为 true 时不走正常退出（5.8）。
+   * beforeStart 在旧服务停下之后、新服务启动之前调用（比如把库换成旧版本的形状，m2-spec 9.2 场景 61）。
+   */
   async restart(
-    opts: { crash?: boolean; script?: TurnScript; model?: FauxDotModel; fakeCodex?: ScenarioOptions["fakeCodex"]; app?: ScenarioOptions["app"] } = {},
+    opts: {
+      crash?: boolean;
+      script?: TurnScript;
+      model?: FauxDotModel;
+      fakeCodex?: ScenarioOptions["fakeCodex"];
+      app?: ScenarioOptions["app"];
+      beforeStart?: (dataDir: string) => void | Promise<void>;
+    } = {},
   ): Promise<Scenario> {
     await this.app.stop({ crash: opts.crash ?? false });
     this.closed = true;
+    if (opts.beforeStart) await opts.beforeStart(this.dataDir);
     const next = await Scenario.create({
       dataDir: this.dataDir,
       repo: this.repo,
