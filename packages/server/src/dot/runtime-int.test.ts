@@ -138,7 +138,7 @@ describe("info_read 经过运行时读结果文件（m2-spec 4.5）", () => {
     expect(rs[2]).toContain("（第 2/2 页，已经是最后一页）");
   });
 
-  test("没接数据目录：用截过的 task.result", async () => {
+  test("没接数据目录：用任务记录里存的 task.result，说明它是存的时候截的（D 块对 truncated 的约定）", async () => {
     const env = await setup();
     addInfoTask(env.host, { id: "it_1", dotId: env.dotId, result: { summary: "截过的", findings: [], sources: [], gaps: [], submitted: true, truncated: true } });
     env.faux.setResponses([toolUse(fauxToolCall("info_read", { infoTaskId: "it_1" })), fauxAssistantMessage("好")]);
@@ -146,7 +146,8 @@ describe("info_read 经过运行时读结果文件（m2-spec 4.5）", () => {
     await env.idle();
     const [r] = toolResults(env, env.sessionId());
     expect(r).toContain("结论：\n截过的");
-    expect(r).toContain("（下面是投递时截过的版本，没有找到全文）");
+    expect(r).toContain("（没有找到结果全文的文件，下面是任务记录里存的结果：结果超过了 200000 字的存储上限，存的时候已经截掉了超出的部分）");
+    expect(r).not.toContain("投递时截过的版本");
   });
 });
 

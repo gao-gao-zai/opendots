@@ -65,31 +65,43 @@ describe("matchesListFilter：不是实体字段的筛选", () => {
     expect(matchesListFilter("agents", agent({ dotId: "dot_1" }), { owner: "none" })).toBe(false);
   });
 
-  it("untracked=1 只要有 Dot、没挂任务单的", () => {
-    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null }), { untracked: "1" })).toBe(true);
-    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: "wo_1" }), { untracked: "1" })).toBe(false);
+  const HANDED = "2026-11-15T09:00:00.000Z";
+
+  it("untracked=1 只要交接过来（takenOverAt 有值）、没挂任务单的", () => {
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED }), { untracked: "1" })).toBe(true);
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: "wo_1", takenOverAt: HANDED }), { untracked: "1" })).toBe(false);
     expect(matchesListFilter("agents", agent({ dotId: null, workOrderId: null }), { untracked: "1" })).toBe(false);
-    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null }), { untracked: "1", dotId: "dot_2" })).toBe(false);
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED }), { untracked: "1", dotId: "dot_2" })).toBe(false);
+    // Dot 自己没挂单就派的（takenOverAt 为空）不算：和 core 的 isUntrackedAgent、服务端 /agents?untracked=1 一致。
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: null, createdBy: "dot" }), { untracked: "1" })).toBe(false);
   });
 
   it("untracked=1 不含已归档的：和服务端 /agents?untracked=1 一样（server/src/http/reads.ts）", () => {
-    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: "archived" }), { untracked: "1" })).toBe(false);
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: "archived" }), { untracked: "1" })).toBe(false);
     // 状态和 untracked 一起筛时也一样：已归档的不算"未挂任务单"。
-    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: "archived" }), { untracked: "1", status: "archived" })).toBe(false);
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: "archived" }), { untracked: "1", status: "archived" })).toBe(false);
     for (const s of ["idle", "running", "stopping", "stopped", "queued"] as const) {
-      expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: s }), { untracked: "1" }), s).toBe(true);
+      expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: s }), { untracked: "1" }), s).toBe(true);
     }
     // 判断集中在 isUntrackedAgent：层级图修补、Dot 页右栏都用它。
-    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, status: "idle" })).toBe(true);
-    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, status: "archived" })).toBe(false);
-    expect(isUntrackedAgent({ dotId: "dot_1", status: "idle" })).toBe(true);
-    expect(isUntrackedAgent({ workOrderId: null, status: "idle" })).toBe(false);
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: "idle" })).toBe(true);
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: "archived" })).toBe(false);
+    expect(isUntrackedAgent({ dotId: "dot_1", takenOverAt: HANDED, status: "idle" })).toBe(true);
+    expect(isUntrackedAgent({ workOrderId: null, takenOverAt: HANDED, status: "idle" })).toBe(false);
+  });
+
+  it("isUntrackedAgent 和 core 同一个条件：要有 takenOverAt；缺 takenOverAt 的不完整快照按 null 算", () => {
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, takenOverAt: null, status: "idle" })).toBe(false);
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, status: "idle" })).toBe(false);
+    expect(isUntrackedAgent({ dotId: "dot_1", status: "idle" })).toBe(false);
+    // 不完整的快照走列表缓存的本地匹配时同样不算。
+    expect(matchesListFilter("agents", { id: "ag_x", dotId: "dot_1", workOrderId: null, status: "idle" }, { untracked: "1" })).toBe(false);
   });
 
   it("归档的 Agent 从 untracked=1 的列表缓存里移出", () => {
     const qc = client();
-    qc.setQueryData(qk.agents({ untracked: "1" }), { items: [agent({ dotId: "dot_1", workOrderId: null })], nextCursor: null });
-    apply(qc, stored({ type: "agent.updated", payload: agent({ dotId: "dot_1", workOrderId: null, status: "archived" }) }));
+    qc.setQueryData(qk.agents({ untracked: "1" }), { items: [agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED })], nextCursor: null });
+    apply(qc, stored({ type: "agent.updated", payload: agent({ dotId: "dot_1", workOrderId: null, takenOverAt: HANDED, status: "archived" }) }));
     expect(qc.getQueryData<ListPage<Agent>>(qk.agents({ untracked: "1" }))!.items).toEqual([]);
   });
 

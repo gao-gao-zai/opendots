@@ -311,14 +311,14 @@ export const workOrderHandlers: H = {
         text,
         attrs: { work_order: next.id, from_dot: dot.id, status: next.status },
       });
-      const reportAttrs = { work_order: next.id };
+      const forward = { reports: forwarded, via: { kind: "work_order", workOrderId: next.id } as const };
       // 待拍板的问题只放这次写的：没重写时 next.decisionsNeeded 可能还是总 Dot 下单时问专业 Dot 的（见 updateBody）。
       const ds = p.decisionsNeeded ?? [];
       let main: Delivery | null = null;
-      if (to === "rejected") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forwarded, reportAttrs);
-      else if (to === "input_required") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forwarded, reportAttrs);
-      else if (isResultStatus(to)) main = deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forwarded, reportAttrs);
-      else if (blocking) main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forwarded, reportAttrs);
+      if (to === "rejected") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forward);
+      else if (to === "input_required") main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forward);
+      else if (isResultStatus(to)) main = deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forward);
+      else if (blocking) main = deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forward);
       if (main?.status === "held") heldFor.add(chief.id);
     }
 

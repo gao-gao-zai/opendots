@@ -4,7 +4,7 @@ import { PROBE_ROUTES } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { buildOpenApiDocument } from "./openapi.ts";
 
-type Param = { name: string; in: string; schema: { type: string; enum?: string[]; items?: { enum?: string[] } }; style?: string; explode?: boolean };
+type Param = { name: string; in: string; description?: string; schema: { type: string; enum?: string[]; items?: { enum?: string[] } }; style?: string; explode?: boolean };
 type Op = {
   summary: string;
   parameters: Param[];
@@ -47,6 +47,10 @@ describe("G 块：OpenAPI", () => {
     const agents = doc.paths["/agents"]?.get;
     expect(param(agents, "owner")?.schema).toEqual({ type: "string", enum: ["none"] });
     expect(param(agents, "untracked")?.schema).toEqual({ type: "string", enum: ["1"] });
+    // "未挂任务单"的说明和 core 的 isUntrackedAgent 一致：交接过来（takenOverAt 有值）、没挂任务单、没归档，不是"有 Dot、没挂单"。
+    expect(param(agents, "untracked")?.description).toContain("交接过来（takenOverAt 有值）、没挂任务单、没归档");
+    const unowned = doc.components.schemas.DotHierarchy?.properties?.unownedAgents as { items: { properties: Record<string, { description?: string }> } };
+    expect(unowned.items.properties.untracked?.description).toContain("交接过来（takenOverAt 有值）、没挂任务单、没归档");
     expect(param(doc.paths["/info-tasks"]?.get, "status")?.schema.items?.enum).toContain("awaiting_approval");
     expect(param(doc.paths["/dot-mails"]?.get, "dotId")).toBeDefined();
     // M1 的参数照旧

@@ -11,7 +11,7 @@ import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { ConfirmButton, ErrorBox, Fold, Id, Loading, StatusBadge, Time } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
-import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
+import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote, isUntrackedAgent } from "../../lib/status.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { agentStatus, label, preset, queuedReason, sendMode, sendModeHint } from "../../i18n/zh.ts";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
@@ -126,7 +126,10 @@ function AgentMeta({ a }: { a: Agent }) {
         <dt>谁建的</dt>
         <dd>{a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
         <dt>任务单</dt>
-        <dd>{a.workOrderId ? <WorkOrderLink workOrderId={a.workOrderId} /> : a.dotId ? <span className="tag">未挂任务单</span> : "—"}</dd>
+        <dd>
+          {/* "未挂任务单"只指交接过来、还没登记进任务单的（isUntrackedAgent）；Dot 没挂单就派的写中性的"没有任务单"。 */}
+          {a.workOrderId ? <WorkOrderLink workOrderId={a.workOrderId} /> : isUntrackedAgent(a) ? <span className="tag">未挂任务单</span> : a.dotId ? "没有任务单" : "—"}
+        </dd>
         <dt>工作区</dt>
         <dd><Id id={a.workspaceId} /></dd>
         <dt>权限</dt>

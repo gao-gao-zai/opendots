@@ -141,6 +141,27 @@ describe("层级视图和任务单看板", () => {
     expect(out).toContain('href="#/work-orders/wo_1"');
   });
 
+  it("专业 Dot 下没挂单的分两组：交接过来的在'未挂任务单'，Dot 没挂单派的在'没有任务单'", () => {
+    const h = hierarchy({
+      specialists: [
+        hDot({
+          agents: [
+            { id: "ag_h", title: "交过来的", status: "idle", workOrderId: null, untracked: true },
+            { id: "ag_o", title: "自己派的", status: "running", workOrderId: null, untracked: false },
+          ],
+        }),
+      ],
+    });
+    const out = setup((qc) => qc.setQueryData(qk.hierarchy(), h))(createElement(HierarchyPage));
+    const untracked = out.indexOf(">未挂任务单<");
+    const none = out.indexOf(">没有任务单<");
+    expect(untracked).toBeGreaterThan(-1);
+    expect(none).toBeGreaterThan(untracked);
+    expect(out.indexOf("交过来的")).toBeGreaterThan(untracked);
+    expect(out.indexOf("交过来的")).toBeLessThan(none);
+    expect(out.indexOf("自己派的")).toBeGreaterThan(none);
+  });
+
   it("看板按状态分栏", () => {
     const list = [workOrder({ id: "wo_1", status: "submitted", title: "待接受的单" }), workOrder({ id: "wo_2", status: "input_required", title: "要补充的单" })];
     const render = setup((qc) => qc.setQueryData(qk.workOrders({}), { items: list, nextCursor: null }));
@@ -189,11 +210,17 @@ describe("专业 Dot 的右栏", () => {
     })(createElement(DotSidePanel, { dotId: "dot_1" }));
 
   it("只有未挂任务单的 Agent 时，不说'没有在用的 Agent'", () => {
-    const out = panel([agent({ id: "ag_9", workOrderId: null, title: "接管来的" })]);
+    const out = panel([agent({ id: "ag_9", workOrderId: null, takenOverAt: "2026-11-15T09:00:00.000Z", title: "接管来的" })]);
     expect(out).toContain("未挂任务单的 Agent");
     expect(out).toContain("接管来的");
     expect(out).not.toContain("没有在用的 Agent");
     expect(out).toContain("没有挂在任务单上的 Agent");
+  });
+
+  it("Dot 自己没挂单派的（没有 takenOverAt）留在 Agent 一栏，不列进'未挂任务单的 Agent'", () => {
+    const out = panel([agent({ id: "ag_8", workOrderId: null, takenOverAt: null, createdBy: "dot", title: "自己派的" })]);
+    expect(out).toContain("自己派的");
+    expect(out).not.toContain("未挂任务单的 Agent");
   });
 
   it("一个 Agent 都没有时照旧写'没有在用的 Agent'", () => {
@@ -204,8 +231,12 @@ describe("专业 Dot 的右栏", () => {
 });
 
 describe("Agent 列表和新建 Agent", () => {
-  it("没有 Dot 的 Agent 归属写'你'；有 Dot 没挂单的标出来", () => {
-    const list = [agent({ id: "ag_1", dotId: null, workOrderId: null, title: "我自己的" }), agent({ id: "ag_2", dotId: "dot_1", workOrderId: null, title: "Dot 的" })];
+  it("没有 Dot 的 Agent 归属写'你'；交接过来、没挂单的标出来，Dot 自己没挂单派的不标", () => {
+    const list = [
+      agent({ id: "ag_1", dotId: null, workOrderId: null, title: "我自己的" }),
+      agent({ id: "ag_2", dotId: "dot_1", workOrderId: null, takenOverAt: "2026-11-15T09:00:00.000Z", title: "Dot 的" }),
+      agent({ id: "ag_3", dotId: "dot_1", workOrderId: null, takenOverAt: null, createdBy: "dot", title: "Dot 派的" }),
+    ];
     const render = setup((qc) => {
       qc.setQueryData(qk.agents({}), { items: list, nextCursor: null });
       qc.setQueryData(qk.dots(), { items: [listItem()], nextCursor: null });
@@ -213,7 +244,11 @@ describe("Agent 列表和新建 Agent", () => {
     const out = render(createElement(AgentsPage, { route: { page: "agents", agentId: null, filter: {} } }));
     expect(out).toContain('title="没有 Dot，你直接管">你<');
     expect(out).toContain('title="归这个 Dot 管">前端 Dot<');
-    expect(out).toContain("未挂任务单");
+    // 标签只出现一次：只给 ag_2（交接过来的）；ag_3 是 Dot 自己没挂单派的。
+    expect(out.split(">未挂任务单</span>").length - 1).toBe(1);
+    const tag = out.indexOf(">未挂任务单</span>");
+    expect(tag).toBeGreaterThan(out.indexOf("Dot 的<"));
+    expect(tag).toBeLessThan(out.indexOf("Dot 派的<"));
     expect(out).toContain('href="#/agents/new"');
   });
 

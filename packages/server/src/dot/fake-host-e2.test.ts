@@ -108,6 +108,18 @@ describe("总 Dot 下发的任务单", () => {
     rejected(tool(chief, "work_order_create", { toDotId: chief, title: "t", description: "d", acceptanceCriteria: "a" }), "bad_request", /只能下给专业 Dot/);
   });
 
+  test("可选的截止时间、去重键、原单编号写空串（或只有空白）按没给处理，存 null（照 core 的 work_order.create）", () => {
+    // 直接发命令（不经工具层的 optId）：空串的截止时间不能当成时间去解析。
+    const r = ok(host.runAsDot(chief, "work_order.create", { dotId: chief, toDotId: s1, title: "空串", description: "d", acceptanceCriteria: "a", deadline: "", dedupeKey: "  ", basedOnWorkOrderId: "" }));
+    const wo = host.state.get("workOrders", (r as { workOrderId: string }).workOrderId)!;
+    expect(wo).toMatchObject({ deadline: null, dedupeKey: null, basedOnWorkOrderId: null, status: "submitted" });
+    expect(host.internalErrors).toEqual([]);
+    // 空白的去重键不参与去重：再下一张是新单。
+    const again = ok(host.runAsDot(chief, "work_order.create", { dotId: chief, toDotId: s1, title: "空串 2", description: "d", acceptanceCriteria: "a", dedupeKey: "  " }));
+    expect((again as { workOrderId: string; deduplicated?: boolean }).deduplicated).toBeUndefined();
+    expect((again as { workOrderId: string }).workOrderId).not.toBe(wo.id);
+  });
+
   test("先接受再干活：submitted 时不能派活、改计划、交结果；接受后可以", () => {
     const id = create();
     rejected(tool(s1, "agent_spawn", { title: "t", brief: "b", workspaceId: "ws_1", preset: "read_only", workOrderId: id }), "invalid_state", /先用 work_order_update 接受任务单/);
@@ -162,7 +174,7 @@ describe("总 Dot 下发的任务单", () => {
       forwardedReports: [{ agentId: "ag_1", turnId: "tu_1" }],
     });
     // 受阻又待拍板（D-102）：要转 input_required。只看这次写的 decisionsNeeded。
-    rejected(tool(s1, "work_order_update", { workOrderId: id, decisionsNeeded: ["C？"] }), "bad_request", /D-102/);
+    rejected(tool(s1, "work_order_update", { workOrderId: id, decisionsNeeded: ["C？"] }), "bad_request", /需要对方拍板的，请转 input_required/);
     rejected(tool(s1, "work_order_update", { workOrderId: id, refs: { agentIds: ["ag_2"] } }), "bad_request", /不是这张任务单上的 Agent/);
     // 转交报告只能在受阻、要求补充信息、交回结果时附；清掉受阻的那次不行。
     rejected(tool(s1, "work_order_update", { workOrderId: id, blockedReason: "", forwardReports: [{ agentId: "ag_1" }] }), "bad_request", /forwardReports 只能/);
@@ -353,5 +365,28 @@ describe("跟上 core 的规则：Dot 的名字、巡检间隔、总 Dot 取消�
     addInfoTask(host, { id: "it_3", dotId: chief, workOrderId: id3, status: "queued" });
     expect(ok(host.run("work_order.cancel", { workOrderId: id3, reason: "" }))).toEqual({ workOrderId: id3, status: "canceled" });
     expect(host.state.get("infoTasks", "it_3")!.status).toBe("stopped");
+  });
+});
+
+describe("拒绝的文字照 core 逐字写，不带 D-编号", () => {
+  test("总 Dot 不办的事、你交代的单不能拒绝、受阻和待拍板的两条", () => {
+    const messages: string[] = [];
+    const msg = (out: CommandOutcome): string => {
+      if (out.status !== "rejected") throw new Error("应该被拒绝");
+      messages.push(out.message);
+      return out.message;
+    };
+    // 和 core 的 handlers/helpers.ts、workorder-rules.ts、workorder.ts 里同一条文字逐字一致。
+    expect(msg(tool(chief, "work_order_open", { title: "t" }))).toBe("总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看");
+    addWorkOrder(host, { id: "wo_user", dotId: s1 });
+    expect(msg(tool(s1, "work_order_update", { workOrderId: "wo_user", status: "rejected", rejectReason: "r" }))).toBe("用户交代的任务单不能拒绝：有不同意见，直接跟用户说");
+    expect(msg(tool(s1, "work_order_update", { workOrderId: "wo_user", status: "input_required", inputRequired: "x", blockedReason: "等" }))).toBe(
+      "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required",
+    );
+    ok(tool(s1, "work_order_update", { workOrderId: "wo_user", blockedReason: "等账号" }));
+    expect(msg(tool(s1, "work_order_update", { workOrderId: "wo_user", decisionsNeeded: ["C？"] }))).toBe(
+      "需要对方拍板的，请转 input_required；只是受阻、不需要拍板的，decisionsNeeded 写空数组",
+    );
+    for (const m of messages) expect(m).not.toMatch(/D-\d/);
   });
 });

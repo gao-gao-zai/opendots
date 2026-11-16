@@ -170,18 +170,45 @@ export function appendForwarded(prev: readonly ForwardedReportRef[], add: readon
 }
 
 /**
+ * 报告是从哪条路转交的（m2-spec 3.5）：任务单的更新（work_order_update 的 forwardReports），
+ * 或者 dot_send 的消息（消息可能挂着一张任务单，也可能没挂）。决定投递的 attrs 和"怎么看全文"里 workOrderId 填什么。
+ */
+export type ForwardedVia = { kind: "work_order"; workOrderId: string } | { kind: "mail"; mailId: string; workOrderId: string | null };
+
+/** 转交报告投递的 attrs：任务单的写 work_order；消息的写 mail，挂了单的再写 work_order。 */
+export function forwardedViaAttrs(via: ForwardedVia): Record<string, string> {
+  if (via.kind === "work_order") return { work_order: via.workOrderId };
+  return { mail: via.mailId, ...(via.workOrderId ? { work_order: via.workOrderId } : {}) };
+}
+
+/**
+ * "怎么看全文"那一句。总 Dot 的 work_order_read 里 workOrderId 是必填的，只带 forwardedReport 会先被参数校验挡回去，
+ * 所以写明 workOrderId 填什么：任务单转交的填那张单；消息转交的填消息挂的任务单，没挂单的填空串
+ * （server/src/dot/read-tools.ts 的 forwardedRead 都认，也认消息编号）。
+ */
+function fullTextHint(ref: ForwardedReportRef, via: ForwardedVia): string {
+  const wo =
+    via.kind === "work_order"
+      ? `workOrderId 填这张任务单 "${via.workOrderId}"`
+      : via.workOrderId
+        ? `workOrderId 填这条消息挂的任务单 "${via.workOrderId}"`
+        : `workOrderId 填空串 ""（这条消息没挂任务单）`;
+  return `全文可用 work_order_read 查看：${wo}，forwardedReport 填 { agentId: "${ref.agentId}", turnId: "${ref.turnId}" }`;
+}
+
+/**
  * 转交报告的正文：和 M1 agent_report 投递的 formatReport 同样的几行（lifecycle.ts），
- * 超过 settings.dots.forwardedReportMaxChars 截断，写明用 work_order_read 看全文（m2-spec 3.5）。
+ * 超过 settings.dots.forwardedReportMaxChars 截断，写明用 work_order_read 看全文、workOrderId 填什么（m2-spec 3.5）。
  * 不直接调 formatReport：它超过 8000 字时写的是"用 agent_read 读取"，总 Dot 没有这个工具。
  * 汇报本来就太长、全文另存了的（fullTextSaved），存下的已经是截过的，同样写明怎么看全文。
  */
-export function forwardedReportText(r: Report, ref: ForwardedReportRef, max: number, fullTextSaved = false): string {
+export function forwardedReportText(r: Report, ref: ForwardedReportRef, via: ForwardedVia, max: number, fullTextSaved = false): string {
   const lines = [`状态：${r.status}`, `做了什么：${r.summary}`];
   if (r.changes) lines.push(`改动：${r.changes}`);
   if (r.openIssues) lines.push(`遗留问题：${r.openIssues}`);
   if (r.decisionsNeeded) lines.push(`需要你决定：${r.decisionsNeeded}`);
   const text = lines.join("\n");
-  const how = `全文可用 work_order_read 带 forwardedReport: { agentId: "${ref.agentId}", turnId: "${ref.turnId}" } 查看`;
+  const how = fullTextHint(ref, via);
   if (text.length <= max) return fullTextSaved ? `${text}\n…（这份汇报原文太长，上面是截短的版本。${how}）` : text;
   return `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字。${how}）`;
 }

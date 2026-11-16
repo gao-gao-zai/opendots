@@ -135,6 +135,16 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
     expect(ChiefDotTools.work_order_create.description).toContain("token");
   });
 
+  it("work_order_read 的说明写明读转交报告时 workOrderId 填什么（总 Dot 的 workOrderId 必填）；V1 不变", () => {
+    const rule = "任务单转交的，workOrderId 填那张单；消息转交的，填消息挂的任务单，没挂单的填空串";
+    expect(ChiefDotTools.work_order_read.description).toContain(rule);
+    expect(SpecialistDotTools.work_order_read.description).toContain(rule);
+    expect(SpecialistDotToolsV1.work_order_read.description).not.toContain("forwardedReport");
+    // 只改说明，参数结构不变：总 Dot 照样必须带 workOrderId（空串也算带了）。
+    expect(ChiefDotTools.work_order_read.parameters.safeParse({ forwardedReport: { agentId: "ag_1", turnId: "t_1" } }).success).toBe(false);
+    expect(ChiefDotTools.work_order_read.parameters.safeParse({ workOrderId: "", forwardedReport: { agentId: "ag_1", turnId: "t_1" } }).success).toBe(true);
+  });
+
   it("dotToolJsonSchemas(role) 按身份给出 JSON Schema", () => {
     expect(dotToolJsonSchemas("chief").map((t) => t.name)).toEqual(Object.keys(ChiefDotTools));
     expect(dotToolJsonSchemas("specialist").map((t) => t.name)).toEqual(Object.keys(SpecialistDotTools));

@@ -28,6 +28,19 @@ function findingLine(f: Finding, i: number): string {
 const sourceLine = (s: Source) => `[${s.n}] ${s.title.trim() || "（无标题）"} — ${s.ref}（${SOURCE_KIND[s.kind]}）`;
 const gapLine = (g: string) => `- ${g.trim()}`;
 
+/**
+ * 交回的结果（info.run 的 result、partial，进事件、读模型）的字数上限。不按 resultMaxChars 截：那是投给 Dot 的上限，
+ * 由决策函数投递时截断并注明"可用 info_read 查看全文"（m2-spec 4.5），info_read 和网页读的是读模型里的结果，
+ * 在运行器里截了全文就没处看了。这个上限只防模型交回特别大的结果把事件撑爆；resultMaxChars 设得比它大时以 resultMaxChars 为准。
+ * 只有超过它的才由运行器截短、记 truncated；没截断的全文另存 result.json、result.md。
+ */
+export const INFO_RESULT_STORE_MAX_CHARS = 200_000;
+
+/** 一个任务交回的结果存多少字（运行器按它截；info_read 读不到 result.md 时的说明也按它写）。 */
+export function infoResultStoreMax(resultMaxChars: number): number {
+  return Math.max(resultMaxChars, INFO_RESULT_STORE_MAX_CHARS);
+}
+
 /** 结果的文字版：结论、发现（注明来源编号）、来源、没查到的。就是 core 的 formatInfoResult（只留一份格式）。 */
 export const renderInfoResultText: (r: InfoResult) => string = formatInfoResult;
 

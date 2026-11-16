@@ -394,8 +394,9 @@ describe("work_order_read", () => {
   });
 
   test("dot_send 转交的报告（记在消息上）：收件方和发件方都能用 forwardedReport 读全文，别的 Dot 读不到", async () => {
-    // 消息转交的报告投递里写的是"全文可用 work_order_read 带 forwardedReport 查看"（core 的 forwardedReportText），
-    // 但报告只记在 DotMail.forwardedReports 上：照提示去读必须找得到（m2-spec 3.5、4.7）。
+    // 消息转交的报告投递里写的是"全文可用 work_order_read 查看：workOrderId 填……，forwardedReport 填……"
+    // （core 的 forwardedReportText：挂了单的填那张单，没挂单的填空串），但报告只记在 DotMail.forwardedReports 上：
+    // 照提示去读必须找得到（m2-spec 3.5、4.7）。
     addAgent(host, { id: "ag_m", dotId: s1 });
     addTurn(host, { id: "tu_m", agentId: "ag_m", ordinal: 1, report: { status: "done", summary: "查明了", changes: "", openIssues: "", decisionsNeeded: "" } });
     const other = addDot(host, { name: "第三个 Dot" });
@@ -430,6 +431,17 @@ describe("work_order_read", () => {
     await expect(workOrderRead(ctx(chief), { workOrderId: "wo_m", forwardedReport: { agentId: "ag_m", turnId: "tu_x" } })).rejects.toThrow(/任务单 wo_m 没有转交过/);
     // 总 Dot 不带 forwardedReport 时照旧必须带编号。
     expect(() => workOrderRead(ctx(chief), { workOrderId: "" })).toThrow(/必须带 workOrderId/);
+  });
+
+  test("照投递里的提示读：总 Dot 收到挂了单的消息转交的报告，workOrderId 填那张单就能读到（单上没转交过也行）", async () => {
+    addAgent(host, { id: "ag_m", dotId: s1 });
+    addTurn(host, { id: "tu_m", agentId: "ag_m", ordinal: 1, report: { status: "done", summary: "查明了", changes: "", openIssues: "", decisionsNeeded: "" } });
+    const ref = { agentId: "ag_m", turnId: "tu_m" };
+    addWorkOrder(host, { id: "wo_m", dotId: s1 });
+    addDotMail(host, { id: "dml_w", fromDotId: s1, toDotId: chief, workOrderId: "wo_m", forwardedReports: [ref] });
+    const text = await workOrderRead(ctx(chief), { workOrderId: "wo_m", forwardedReport: ref });
+    expect(text).toContain("消息 dml_w 转交的报告：Agent ag_m，轮次 tu_m");
+    expect(text).toContain("mail=dml_w work_order=wo_m>>");
   });
 
   test("同一份报告被几条消息转交过：workOrderId 写的是消息编号时用那一条；不是调用方收发的消息编号不算", async () => {
@@ -547,12 +559,14 @@ describe("info_read", () => {
     expect(text).not.toContain("截过的\n");
     // 文件里的信封标记照样转义。
     expect(text).toContain("没截过的全文 <\\<od:n0nce:end>>");
-    expect(text).not.toContain("投递时截过");
+    expect(text).not.toContain("任务记录里存的结果");
 
     files.set("it_1", "");
     const empty = await infoRead(c, { infoTaskId: "it_1" });
     expect(empty).toContain("结论：\n截过的");
-    expect(empty).toContain("（下面是投递时截过的版本，没有找到全文）");
+    // 存的结果没超过 resultMaxChars（投递时没截）却记了 truncated：只能是运行器存的时候截的（超过存储上限）。
+    expect(empty).toContain("（没有找到结果全文的文件，下面是任务记录里存的结果：结果超过了 200000 字的存储上限，存的时候已经截掉了超出的部分）");
+    expect(empty).not.toContain("投递时截过的版本");
 
     const broken = await infoRead(
       ctx(s1, {
@@ -564,6 +578,30 @@ describe("info_read", () => {
     );
     expect(broken).toContain("（结果全文的文件读不出来：EACCES: permission denied）");
     expect(broken).toContain("结论：\n截过的");
+  });
+
+  test("读不到结果文件、退回 task.result：存的是运行器交回的结果，不是投递时截短的那份（D 块对 truncated 的约定）", async () => {
+    // 投递给 Dot 时按 resultMaxChars（这里 8000）截过，决策函数在存的结果上记了 truncated；存的仍是运行器交回的全文。
+    const long = "长".repeat(9000);
+    addInfoTask(host, { id: "it_big", dotId: s1, result: { ...result, summary: long, truncated: true } });
+    const text = await infoRead(ctx(s1, { readInfoResult: async () => null }), { infoTaskId: "it_big" });
+    expect(text).toContain(
+      "（没有找到结果全文的文件，下面是任务记录里存的结果：投递给你的那份按 8000 字截过，这里没有按它截；结果超过 200000 字的存储上限时，超出的部分存的时候就截掉了）",
+    );
+    expect(text).not.toContain("投递时截过的版本");
+    // 存着的 9000 字都在，没有按投递的上限截短。
+    expect(text.split("长").length - 1).toBe(9000);
+    // resultMaxChars 比 20 万字大时，存储上限以它为准。
+    addInfoTask(host, {
+      id: "it_huge",
+      dotId: s1,
+      limits: { ...host.store.get("infoTasks", "it_big")!.limits, resultMaxChars: 300_000 },
+      result: { ...result, summary: "存的时候截过", truncated: true },
+    });
+    expect(await infoRead(ctx(s1), { infoTaskId: "it_huge" })).toContain("结果超过了 300000 字的存储上限，存的时候已经截掉了超出的部分");
+    // 没记 truncated 的：存的就是全文，不加说明。
+    addInfoTask(host, { id: "it_full", dotId: s1, result });
+    expect(await infoRead(ctx(s1), { infoTaskId: "it_full" })).not.toContain("任务记录里存的结果");
   });
 
   test("没用 submit_result 交回的：不管全文从文件还是 task.result 来，都只在说明部分写一次", async () => {

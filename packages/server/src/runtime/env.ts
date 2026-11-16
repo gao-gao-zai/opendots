@@ -1,10 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, posix, win32 } from "node:path";
 import type { Paths } from "../types.ts";
 import { isInsideDir, legacyMasterKeyFile, masterKeyConfigDir } from "./master-key.ts";
 import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
+
+/**
+ * 平台环境（hostEnv）里的主目录：Windows 取 USERPROFILE，其余取 HOME；没有、为空或者不是绝对路径时退回 fallback
+ * （默认 os.homedir()）。正式运行时 hostEnv 就是 process.env，两者一样；场景测试经 hostEnv 给一个干净的主目录，
+ * 信息搜集的本地读取按它算浏览器配置、凭据目录的位置，不碰开发机真的主目录。
+ */
+export function hostHomeDir(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+  fallback: () => string = homedir,
+): string {
+  const v = (platform === "win32" ? hostEnv.USERPROFILE : hostEnv.HOME)?.trim();
+  const api = platform === "win32" ? win32 : posix;
+  return v && api.isAbsolute(v) ? v : fallback();
+}
 
 /**
  * app-server 进程自己的环境：白名单里的系统变量，加上代理设置（它要连模型服务）。

@@ -315,7 +315,7 @@ function stopTask(d: Draft, t: InfoTask, by: StopBy): "stopped" | "stopping" {
 /**
  * 信息搜集结果的文字版（m2-spec 4.5）：结论、发现（注明来源编号）、来源、没查到的。由 index.ts 导出，给 info_read 用。
  * 格式和运行器的 renderInfoResultText（server/src/info/result.ts，另存 result.md、截断时按它计字数）逐字一致：
- * 运行器截到 resultMaxChars 以内的结果在这里渲染出来也不超过上限。两边改一边要同时改另一边。没用 submit_result 交回的说明由调用方加。
+ * 运行器按存储上限截短的结果在这里渲染出来也不超过那个上限。两边改一边要同时改另一边。没用 submit_result 交回的说明由调用方加。
  */
 export function formatInfoResult(r: InfoResult): string {
   const parts: string[] = [`结论：\n${r.summary.trim() || "（没有写结论）"}`];
@@ -338,9 +338,10 @@ export function formatInfoResult(r: InfoResult): string {
 const NOT_SUBMITTED_NOTE = "（它没有用 submit_result 交回，下面是它最后一条回复）";
 
 /**
- * 结果投递给 Dot（source=agent，D-135）。运行器交回的结果已经截到 resultMaxChars 以内（server/src/info/result.ts 的 fitInfoResult），
- * 截过的记了 truncated，全文另存在任务目录里：照它渲染，truncated 时写明"全文已保存，可用 info_read 查看"。
- * 渲染出来还是超过上限的（运行器没截够），这里再按字截断一次兜底。返回这里有没有截断。
+ * 结果投递给 Dot（source=agent，D-135）。运行器交回的是全文：只有超过存储上限（server/src/info/result.ts 的
+ * INFO_RESULT_STORE_MAX_CHARS，默认 20 万字）才截短、记 truncated，全文另存在任务目录里（result.md）。
+ * 投给 Dot 的这里按 resultMaxChars 截短；截了的、或者运行器截过的，写明"全文已保存，可用 info_read 查看"。
+ * 返回这里有没有截断（截了的，deliverOutcome 在存的结果上记 truncated，存的仍是运行器交回的那份）。
  */
 function deliverResult(d: Draft, t: InfoTask, r: InfoResult, partial: boolean): boolean {
   const body = formatInfoResult(r);

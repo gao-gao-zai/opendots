@@ -478,15 +478,20 @@ export const agentHandlers: H = {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
     if (a.status === "archived") reject("invalid_state", "Agent 已经归档了");
     if (a.status === "stopping") {
+      // 已经记着待归档的（停止超时后归档过一次；或者归档排队中、额度受限的 Agent，取消任务单时它还有进程要停）：
+      // 停下后本来就会自动归档。你又点了一次：照实回"还在停下"，不再结束一次进程树，也不再给 Dot 投同样的说明、唤醒它。
+      // Agent 不动（版本不变）；被接受的命令至少要有一个事件（5.1），记一条 timer.skipped（和 ingest 没引起变化时一样）。
+      if (a.archivePending) {
+        d.emit({ type: "timer.skipped", payload: { commandType: "agent.archive", objectId: a.id, reason: "已经要求归档了：停下后自动归档" } });
+        d.result = { agentId: a.id, status: a.status };
+        return;
+      }
       if (!a.stopping?.timedOut) reject("invalid_state", "Agent 正在停止：等它停下后再归档");
       // 停止超时的（4.5，已经不占名额）：进程一直不退出就一直停不下，也就一直归档不了。记下"待归档"，再结束一次进程树；
       // 进程退出、停止走完（检查点提交）就自动归档。还是不退出的，平台重启时清理残留进程，之后照样归档。
       const cur = setAgent(d, a.id, { archivePending: true });
       d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
-      // 已经记了待归档的（你又点了一次）：再结束一次进程树就够了，不再给 Dot 投一条同样的说明、也不再唤醒它。
-      if (!a.archivePending) {
-        userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
-      }
+      userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
       d.result = { agentId: a.id, status: cur.status };
       return;
     }

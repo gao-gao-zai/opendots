@@ -62,7 +62,7 @@ describe("转交的汇报原文太长、全文另存过（AgentTurn.reportFile�
     expect(update(a.s, a.spec, id, { status: "completed", result: "好了", forwardReports: [{ agentId }] }).ok).toBe(true);
     const text = deliveriesOf(a.s, a.chief, "forwarded_report")[0]!.text;
     expect(text).toContain("做了什么：改了很多");
-    expect(text).toContain(`work_order_read 带 forwardedReport: { agentId: "${agentId}", turnId: "${turnId}" }`);
+    expect(text).toContain(`全文可用 work_order_read 查看：workOrderId 填这张任务单 "${id}"，forwardedReport 填 { agentId: "${agentId}", turnId: "${turnId}" }`);
   });
 });
 

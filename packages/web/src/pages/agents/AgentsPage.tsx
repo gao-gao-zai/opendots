@@ -3,7 +3,7 @@
 // 里程碑 2（m2-spec 6.1、8.2）：没有 Dot 的 Agent 写"你"（你直接管）；加"没有 Dot 的""未挂任务单的"筛选和"新建 Agent"。
 import { useAgents, useDots, useWorkOrders } from "../../api/queries.ts";
 import { Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
-import { AGENT_STATUSES } from "../../lib/status.ts";
+import { AGENT_STATUSES, isUntrackedAgent } from "../../lib/status.ts";
 import { hrefFor, links, navigate } from "../../lib/router.ts";
 import type { AgentFilter, Route } from "../../lib/router.ts";
 import { agentStatus, label, preset } from "../../i18n/zh.ts";
@@ -34,7 +34,7 @@ function Filters({ filter, agentId }: { filter: AgentFilter; agentId: string | n
       <select aria-label="按归属筛选" value={owner} onChange={(e) => go(withOwner(filter, e.target.value as OwnerChoice))}>
         <option value="">全部归属</option>
         <option value="none">没有 Dot 的（你直接管）</option>
-        <option value="untracked">有 Dot、未挂任务单的</option>
+        <option value="untracked">交接过来、未挂任务单的</option>
       </select>
       <select aria-label="按 Dot 筛选" disabled={owner === "none"} value={filter.dotId ?? ""} onChange={(e) => go({ ...filter, dotId: e.target.value || undefined, workOrderId: undefined })}>
         <option value="">全部 Dot</option>
@@ -102,7 +102,7 @@ export function AgentsPage({ route }: { route: Extract<Route, { page: "agents" }
                   <div className="sub">
                     <StatusBadge status={a.status} text={label(agentStatus, a.status)} />
                     <span title={a.dotId ? "归这个 Dot 管" : "没有 Dot，你直接管"}>{dotName(a.dotId)}</span>
-                    {a.dotId !== null && a.workOrderId === null && a.status !== "archived" && <span className="tag">未挂任务单</span>}
+                    {isUntrackedAgent(a) && <span className="tag" title="交给 Dot 接管、还没登记进任务单">未挂任务单</span>}
                     <span>{label(preset, a.preset)}</span>
                     <span className="spacer" />
                     <Time iso={a.updatedAt} />

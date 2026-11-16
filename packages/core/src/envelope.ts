@@ -7,10 +7,15 @@ export function escapeEnvelope(text: string): string {
   return text.replaceAll("<<od:", "<\\<od:");
 }
 
+/**
+ * 信封头里的属性。值可能带着别人写的文字（Dot 写的路径、Agent 起的标题……）：空白和 > 换成 _（不让它截断或者冒充属性），
+ * `<<od:` 照正文的规则转义（escapeEnvelope），信封头里也不会出现能当成标记的写法。
+ * 调用方自己转义过一次的（比如 workspace_read、doc_diff 的 path）再转义一次不变：`<\<od:` 里没有 `<<od:`。
+ */
 function attrString(attrs: Record<string, string>): string {
   return Object.entries(attrs)
     .filter(([, v]) => v !== "")
-    .map(([k, v]) => ` ${k}=${v.replace(/[\s>]/g, "_")}`)
+    .map(([k, v]) => ` ${k}=${escapeEnvelope(v).replace(/[\s>]/g, "_")}`)
     .join("");
 }
 

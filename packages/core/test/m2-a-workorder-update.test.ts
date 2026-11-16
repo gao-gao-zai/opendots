@@ -107,14 +107,16 @@ describe("转交原始报告（3.5，D-60 第 2 条）", () => {
     expect(deliveriesOf(a.s, a.chief, "forwarded_report")).toHaveLength(1);
   });
 
-  it("超过 forwardedReportMaxChars 截断，写明用 work_order_read 看全文", () => {
+  it("超过 forwardedReportMaxChars 截断，写明用 work_order_read 看全文、workOrderId 填这张单", () => {
     const { a, id } = accepted();
     const ag = agentWithReport(a.s, a.spec, a.rootWs, id);
     a.s.run("user", { type: "settings.update", payload: { patch: { dots: { forwardedReportMaxChars: 5 } } } });
     update(a.s, a.spec, id, { status: "failed", result: "没做成", forwardReports: [{ agentId: ag.agentId }] });
-    const text = deliveriesOf(a.s, a.chief, "forwarded_report")[0]!.text;
-    expect(text).toContain("已截断");
-    expect(text).toContain(`work_order_read 带 forwardedReport: { agentId: "${ag.agentId}", turnId: "${ag.turnId}" }`);
+    const dl = deliveriesOf(a.s, a.chief, "forwarded_report")[0]!;
+    expect(dl.text).toContain("已截断");
+    // 总 Dot 的 work_order_read 里 workOrderId 必填：只写 forwardedReport 会先被参数校验挡回去（m2-spec 3.5）。
+    expect(dl.text).toContain(`全文可用 work_order_read 查看：workOrderId 填这张任务单 "${id}"，forwardedReport 填 { agentId: "${ag.agentId}", turnId: "${ag.turnId}" }`);
+    expect(dl.attrs).toMatchObject({ agent: ag.agentId, turn: ag.turnId, work_order: id, from_dot: a.spec });
   });
 });
 

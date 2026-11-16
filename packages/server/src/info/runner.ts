@@ -24,7 +24,7 @@ import { InfoScopeError } from "./local/scope.ts";
 import { guardedFetch } from "./net/fetcher.ts";
 import { buildInfoQuestion, buildInfoSystemPrompt, finalNotice } from "./prompt.ts";
 import type { InfoToolContext, InfoToolSet } from "./provider.ts";
-import { fitInfoResult, renderInfoResultText } from "./result.ts";
+import { fitInfoResult, infoResultStoreMax, renderInfoResultText } from "./result.ts";
 import { enabledSources, type SearchSource } from "./search/index.ts";
 import { clipExternal, externalOf, isNotSent, isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
 import { webToolProvider } from "./web/provider.ts";
@@ -47,13 +47,8 @@ const IDLE_GRACE_MS = 5000;
 const CLOSE_GRACE_MS = 5000;
 /** 失败原因的字数上限（里面可能夹着供应商、MCP 服务的错误文字）。 */
 const FAILURE_MAX_CHARS = 2000;
-/**
- * 交回的结果（info.run 的 result、partial，进事件、读模型）的字数上限。不按 resultMaxChars 截：那是投给 Dot 的上限，
- * 由决策函数投递时截断并注明"可用 info_read 查看全文"（m2-spec 4.5），info_read 和网页读的是读模型里的结果，
- * 在这里截了全文就没处看了。这个上限只防模型交回特别大的结果把事件撑爆；resultMaxChars 设得比它大时以 resultMaxChars 为准。
- * 没截断的全文另存 result.json、result.md。
- */
-export const INFO_RESULT_STORE_MAX_CHARS = 200_000;
+// 交回的结果的存储上限放在 result.ts（info_read 读不到 result.md 时的说明也要用），这里转出去给测试用。
+export { INFO_RESULT_STORE_MAX_CHARS } from "./result.ts";
 
 /** 等 p，最多 ms 毫秒（不管 p 成败）。返回 p 是否按时结束。 */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -668,7 +663,7 @@ class InfoRun {
     // 交回之后才清除的泄露值：结果里照样换掉（投给 Dot、写进 result.json 的都是这一份）
     const full = this.files.scrubValue(this.submitted ?? this.fromLastText());
     const usage = this.budget.snapshot();
-    const storeMax = Math.max(this.task.limits.resultMaxChars, INFO_RESULT_STORE_MAX_CHARS);
+    const storeMax = infoResultStoreMax(this.task.limits.resultMaxChars);
     // 勾选的 MCP 工具变了：决策函数据此给你发 info_mcp_changed 通知（成败都带）
     const changed = [...this.mcpChanges.values()];
     const mcpChanged = changed.length > 0 ? { mcpChanged: changed } : {};

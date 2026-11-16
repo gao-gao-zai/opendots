@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 2 收尾（core 区）：任务单的可选文字字段空串等于没给、给 Dot 看的拒绝文字不带决策编号、
-// info_mcp_changed 通知去重、停止超时的 Agent 再点一次归档不重复告诉 Dot。
+// info_mcp_changed 通知去重、已经记着待归档的 Agent 再点一次归档什么都不做（不再结束进程、不再告诉 Dot）。
 import { describe, expect, it } from "vitest";
 import { mcpChangeFingerprint } from "../src/handlers/info.ts";
-import { CoreSim, boot, deliveries, spawn } from "./regress/helpers.ts";
+import { CoreSim, boot, deliveries, endTurn, spawn } from "./regress/helpers.ts";
 import { createOrder, deliveriesOf, openOrder, setupA, tryCreate, update, wo } from "./m2-a-helpers.ts";
 import { claim, infoSetup, infoStart, result, runEffect, settle, tryStart, usage } from "./m2-d-helpers.ts";
 import type { InfoMcpChange } from "@opendots/contracts";
@@ -125,8 +125,8 @@ describe("info_mcp_changed 去重（m2-spec 4.3 第 4 条）", () => {
   });
 });
 
-describe("停止超时的 Agent 再点一次归档（4.5、6.4）", () => {
-  it("再结束一次进程树，但不再给 Dot 投一条同样的说明", () => {
+describe("已经记着待归档、还在停下的 Agent 再点一次归档（4.5、6.4）", () => {
+  it("停止超时后归档过一次的：直接回 stopping，不再结束一次进程树，也不再给 Dot 投同样的说明", () => {
     const a = setupA();
     const { agentId } = spawn(a.s, a.spec, a.rootWs);
     boot(a.s, agentId);
@@ -139,9 +139,43 @@ describe("停止超时的 Agent 再点一次归档（4.5、6.4）", () => {
     const notes = () => deliveriesOf(a.s, a.spec, "user_agent_action").filter((x) => x.text.includes("停止已经超时"));
     expect(notes()).toHaveLength(1);
     const terminates = a.s.pending("process.terminate").length;
+    const before = a.s.get("agents", agentId);
+    const allNotes = deliveriesOf(a.s, a.spec, "user_agent_action").length;
     const again = a.s.run("user", { type: "agent.archive", payload: { agentId } });
     expect(again.result).toEqual({ agentId, status: "stopping" });
-    expect(a.s.pending("process.terminate").length).toBe(terminates + 1);
+    expect(again.events.map((e) => e.type)).toEqual(["timer.skipped"]);
+    expect(a.s.pending("process.terminate").length).toBe(terminates);
     expect(notes()).toHaveLength(1);
+    expect(deliveriesOf(a.s, a.spec, "user_agent_action")).toHaveLength(allNotes);
+    // Agent 本身也没动：还是那个版本、还记着待归档
+    expect(a.s.get("agents", agentId)).toEqual(before);
+    expect(before).toMatchObject({ status: "stopping", archivePending: true });
+  });
+
+  it("没超时、但已经记着待归档的（归档额度受限、还有进程要停的 Agent）：也直接回 stopping，不拒绝", () => {
+    const a = setupA();
+    const { agentId } = spawn(a.s, a.spec, a.rootWs);
+    boot(a.s, agentId);
+    a.s.ingest(agentId, { type: "limit.reached", resetsAt: "2026-01-01T00:05:00.000Z", message: "limit" });
+    endTurn(a.s, agentId, "failed", { kind: "usage_limit", message: "usage limit" });
+    expect(a.s.get("agents", agentId)).toMatchObject({ status: "limited", sessionLoaded: true });
+    a.s.run("user", { type: "agent.archive", payload: { agentId } });
+    const before = a.s.get("agents", agentId);
+    expect(before).toMatchObject({ status: "stopping", archivePending: true });
+    expect(before.stopping?.timedOut).toBeFalsy();
+    const terminates = a.s.pending("process.terminate").length;
+    const notes = deliveriesOf(a.s, a.spec, "user_agent_action").length;
+    expect(a.s.try("user", { type: "agent.archive", payload: { agentId } })).toMatchObject({ ok: true, result: { agentId, status: "stopping" } });
+    expect(a.s.pending("process.terminate").length).toBe(terminates);
+    expect(deliveriesOf(a.s, a.spec, "user_agent_action")).toHaveLength(notes);
+    expect(a.s.get("agents", agentId)).toEqual(before);
+  });
+
+  it("没记待归档、正在停止也没超时的：照旧拒绝", () => {
+    const a = setupA();
+    const { agentId } = spawn(a.s, a.spec, a.rootWs);
+    boot(a.s, agentId);
+    a.s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } });
+    expect(a.s.try("user", { type: "agent.archive", payload: { agentId } })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("等它停下后再归档") });
   });
 });
