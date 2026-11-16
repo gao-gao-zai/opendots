@@ -252,6 +252,23 @@ describe("Agent 列表和新建 Agent", () => {
     expect(out).toContain('href="#/agents/new"');
   });
 
+  it("Agent 详情的任务单一栏：交接过来、没挂单的标'未挂任务单'，Dot 自己没挂单派的写'没有任务单'，没有 Dot 的写'—'", () => {
+    const detail = (a: ReturnType<typeof agent>) => {
+      const out = setup((qc) => {
+        qc.setQueryData(qk.agents({}), { items: [a], nextCursor: null });
+        qc.setQueryData(qk.agent(a.id), a);
+      })(createElement(AgentsPage, { route: { page: "agents", agentId: a.id, filter: {} } }));
+      const at = out.indexOf("<dt>任务单</dt>");
+      expect(at).toBeGreaterThan(-1);
+      return out.slice(at, out.indexOf("</dd>", at) + 5);
+    };
+    expect(detail(agent({ id: "ag_h", dotId: "dot_1", workOrderId: null, takenOverAt: "2026-11-15T09:00:00.000Z" }))).toContain(">未挂任务单</span>");
+    const own = detail(agent({ id: "ag_o", dotId: "dot_1", workOrderId: null, takenOverAt: null, createdBy: "dot" }));
+    expect(own).toContain("没有任务单");
+    expect(own).not.toContain("未挂任务单");
+    expect(detail(agent({ id: "ag_u", dotId: null, workOrderId: null }))).toContain("<dd>—</dd>");
+  });
+
   it("新建 Agent 的表单：提交就是批准", () => {
     const out = setup((qc) => qc.setQueryData(qk.agents({}), empty))(
       createElement(AgentsPage, { route: { page: "agents", agentId: null, filter: {}, creating: true } }),
