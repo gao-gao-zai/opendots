@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 日花费（3.7）只读那一天的：core 的 dotCostOnDay 和"读出这个 Dot 的全部轮次、全部信息搜集再按日期筛"（原来 costToday 的算法）
-// 结果一样，MemoryState 和 SqliteStore 也一样；读的行数不随历史增长；SQLite 里三个查询都走 004 的索引，不临时排序。
+// 日花费（3.7）只读那一天的：core 的 dotCostOnDay（schedule 启动排着的信息搜集前核对）和"读出这个 Dot 的全部轮次、
+// 全部信息搜集再按日期筛"（DotRuntime.costToday 的算法）结果一样，MemoryState 和 SqliteStore 也一样；
+// 读的行数不随历史增长；SQLite 里三个查询都走 004 的索引，不临时排序。
 import type { EventBody } from "@opendots/contracts";
 import { MemoryState, dotCostOnDay, infoCostOf, localDate, type Collection, type FindOptions, type StateView } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -90,7 +91,7 @@ function randomHistory(rand: () => number, dotId: string, hours: number): EventB
   return out;
 }
 
-/** 原来 DotRuntime.costToday 的算法：读出这个 Dot 的全部轮次、全部信息搜集，再按本地日期筛。 */
+/** DotRuntime.costToday 的算法（不含在跑的这一轮手上的值）：读出这个 Dot 的全部轮次、全部信息搜集，再按本地日期筛。 */
 function naive(view: View, dotId: string, day: string, skipTurnId: string | null = null): number {
   let sum = 0;
   for (const t of view.find("dotTurns", { dotId })) {
@@ -107,15 +108,15 @@ function daysBetween(from: number, to: number): string[] {
   return [...out];
 }
 
-/** 数一数读了多少行。 */
-function counting(view: View): { view: View; rows: () => number } {
-  let rows = 0;
+/** 数一数读了多少行（总数和每种各多少）。 */
+function counting(view: View): { view: View; rows: () => number; by: () => Record<string, number> } {
+  const by: Record<string, number> = {};
   const find = (c: Collection, where: object, opts?: object) => {
     const out = (view.find as (c: Collection, w: object, o?: object) => unknown[])(c, where, opts);
-    rows += out.length;
+    by[c] = (by[c] ?? 0) + out.length;
     return out;
   };
-  return { view: { find } as unknown as View, rows: () => rows };
+  return { view: { find } as unknown as View, rows: () => Object.values(by).reduce((a, b) => a + b, 0), by: () => ({ ...by }) };
 }
 
 describe("dotCostOnDay：和全量读取的结果一样", () => {
@@ -180,12 +181,16 @@ describe("dotCostOnDay：读的行数不随历史增长（审查 F2 的全表读
         const slow = counting(store);
         expect(cost).toBeCloseTo(naive(slow.view, "dot_1", today), 9);
         expect(cost).toBeGreaterThan(0);
-        return { fast: fast.rows(), slow: slow.rows() };
+        return { fast: fast.rows(), by: fast.by(), slow: slow.rows() };
       };
       const short = reads(40);
       const long = reads(400);
       expect(long.fast).toBe(short.fast);
+      expect(long.by).toEqual(short.by);
       expect(long.fast).toBeLessThan(120);
+      // 会话、信息搜集的行很大（系统提示词、工具定义、结果），每条命令都可能算一次：只取当前会话和前一个、最近几个信息搜集。
+      expect(long.by.dotSessions).toBeLessThanOrEqual(2);
+      expect(long.by.infoTasks).toBeLessThanOrEqual(4);
       // 对照：全量读取随历史线性增长。
       expect(long.slow).toBeGreaterThan(short.slow * 9);
     });

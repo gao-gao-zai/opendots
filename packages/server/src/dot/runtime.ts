@@ -39,7 +39,7 @@ import {
   type DotStatus,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { buildBoard, diffBoard, infoCostOf, nonceFromBytes, type BoardExtra } from "@opendots/core";
 import { readInfoResultText } from "../info/files.ts";
 import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
@@ -1027,12 +1027,16 @@ export class DotRuntime {
   /**
    * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
    * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
-   * 存下的部分用 core 的 dotCostOnDay（schedule 决定排着的信息搜集能不能启动也用它），只读今天的，不随历史变慢；
-   * 这一轮存下的花费跳过，用手上更新的值。
    */
   private costToday(): number {
     const today = localDate(this.deps.clock.nowMs());
-    return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
+    let sum = this.turn?.cost ?? 0;
+    for (const t of this.deps.store.find("dotTurns", { dotId: this.dotId })) {
+      if (t.id === this.turn?.id || t.costUsd === null) continue;
+      if (localDate(Date.parse(t.startedAt)) === today) sum += t.costUsd;
+    }
+    sum += infoCostOf(this.deps.store, this.dotId, (at) => localDate(Date.parse(at)) === today);
+    return sum;
   }
 
   // ================= 工具 =================

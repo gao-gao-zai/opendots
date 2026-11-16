@@ -390,7 +390,8 @@ export function oneLine(text: string, max: number): string {
  */
 export function checkTitle(raw: string, what: "任务单" | "Agent"): string {
   const title = raw.trim();
-  if (hasControlChar(title)) reject("bad_request", `${what}的标题不能有换行或控制字符`);
+  // 中英文之间空一格，照"Dot 的名字"的写法。
+  if (hasControlChar(title)) reject("bad_request", `${what === "Agent" ? "Agent 的" : "任务单的"}标题不能有换行或控制字符`);
   return title;
 }
 
