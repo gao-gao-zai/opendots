@@ -10,7 +10,7 @@ import { FetchRefusedError, type FetchHop, type FetchResult } from "../net/fetch
 import { HttpClientError } from "../net/http.ts";
 import type { WorkerOutcome } from "../worker-run.ts";
 import { cleanText } from "../scan.ts";
-import { LIMIT_TEXT, markNotSent, NOT_SENT, platformResult, textResult } from "../tool-results.ts";
+import { cleanTruncated, LIMIT_TEXT, markNotSent, NOT_SENT, platformResult, textResult } from "../tool-results.ts";
 import { jsonNestingDepth, jsonText } from "../json-text.ts";
 
 export const PAGE_CHARS = 20_000;
@@ -18,6 +18,7 @@ export const PAGE_CHARS = 20_000;
 /**
  * 截到整页字数上限之前多留的字数：先按"上限 + 这么多"截，脱敏、扫描之后再截到上限。直接截到上限会把正好截在边上的密钥
  * 截成半截，脱敏认不出来（和 tool-results.ts 的 clipExternal 先脱敏再截同一个道理）。
+ * 截过的，最后这么多字只用来认出跨在边上的密钥，本身不留（cleanTruncated）：比这还长的密钥照样会留下半截。
  */
 const CUT_SLACK = 4096;
 
@@ -221,7 +222,10 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       }
       // 已知的密钥值换成占位符，再按格式扫一遍（私钥块、常见令牌，m2-spec 4.3 第 3 条）：网页上贴着的私钥、
       // 令牌不进模型、不存盘（尽力而为）。网址不扫：改了就和日志、来源对不上，已知的密钥值照样脱敏。
-      let clean = cleanText(ctx.redact, markdown);
+      // 截过的（cut）末尾可能是半截密钥：只留和"只清理离截断处 CUT_SLACK 字以前那段"结果相同的部分（cleanTruncated）。
+      // 不能按清理后的长度截：前面的私钥块换成一句话会短几千字，已知的密钥值换成占位符又可能变长，半截密钥会挪进上限以内。
+      const scrub = (s: string) => cleanText(ctx.redact, s);
+      let clean = cut ? cleanTruncated(scrub, markdown, markdown.length - CUT_SLACK) : scrub(markdown);
       if (clean.length > pageMax) {
         clean = clean.slice(0, pageMax);
         cut = true;
