@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 信息搜集结果的文字版和截断（m2-spec 4.5）。投给 Dot 的按 resultMaxChars 截断由决策函数做；运行器只在结果特别大时
 // 按存储上限截（runner.ts 的 INFO_RESULT_STORE_MAX_CHARS），没截断的全文另存（files.ts）。
+// 文字版只有一份格式：@opendots/core 的 formatInfoResult。投给 Dot 的 info_result、info_read、运行器写的 result.md 都用它。
 import type { InfoResult } from "@opendots/contracts";
+import { formatInfoResult } from "@opendots/core";
 
 function clip(s: string, max: number): string {
   if (s.length <= max) return s;
@@ -16,7 +18,8 @@ const FINDINGS_HEAD = "发现：\n";
 const SOURCES_HEAD = "来源：\n";
 const GAPS_HEAD = "没查到的：\n";
 
-// 文字版的每一部分。renderInfoResultText 和 fitInfoResult 的字数核算共用这几个函数，两边不会对不上。
+// 文字版每一部分的字数模型（fitInfoResult 按部分累加字数用，不每放一项重拼全文）。写法和 core 的 formatInfoResult 逐字一致，
+// files.test.ts 拿随机的结果核对两边算出的长度相同；core 改了格式，这里要跟着改。
 const summaryPart = (summary: string) => `结论：\n${summary.trim() || "（没有写结论）"}`;
 function findingLine(f: Finding, i: number): string {
   const refs = f.sourceRefs.length > 0 ? `（来源 ${f.sourceRefs.map((n) => `[${n}]`).join("")}）` : "（没有注明来源）";
@@ -25,13 +28,14 @@ function findingLine(f: Finding, i: number): string {
 const sourceLine = (s: Source) => `[${s.n}] ${s.title.trim() || "（无标题）"} — ${s.ref}（${SOURCE_KIND[s.kind]}）`;
 const gapLine = (g: string) => `- ${g.trim()}`;
 
-/** 结果的文字版：结论、发现（注明来源编号）、来源、没查到的。 */
-export function renderInfoResultText(r: InfoResult): string {
-  const parts: string[] = [summaryPart(r.summary)];
-  if (r.findings.length > 0) parts.push(`${FINDINGS_HEAD}${r.findings.map(findingLine).join("\n")}`);
-  if (r.sources.length > 0) parts.push(`${SOURCES_HEAD}${r.sources.map(sourceLine).join("\n")}`);
-  if (r.gaps.length > 0) parts.push(`${GAPS_HEAD}${r.gaps.map(gapLine).join("\n")}`);
-  return parts.join("\n\n");
+/** 结果的文字版：结论、发现（注明来源编号）、来源、没查到的。就是 core 的 formatInfoResult（只留一份格式）。 */
+export const renderInfoResultText: (r: InfoResult) => string = formatInfoResult;
+
+/** 按字数模型算出的文字版长度（不拼全文）。测试拿它和 formatInfoResult 的实际长度核对。 */
+export function renderedLength(r: InfoResult): number {
+  const list = <T>(head: string, items: readonly T[], line: (x: T, i: number) => string) =>
+    items.length === 0 ? 0 : 2 + head.length + items.reduce((n, x, i) => n + line(x, i).length, 0) + items.length - 1;
+  return summaryPart(r.summary).length + list(FINDINGS_HEAD, r.findings, findingLine) + list(SOURCES_HEAD, r.sources, sourceLine) + list(GAPS_HEAD, r.gaps, gapLine);
 }
 
 /** 文字版里一个列表部分的字数：标题、每行、行间的换行，和前面那部分之间的空行。没有项时整个部分不出现。 */
@@ -72,7 +76,7 @@ class SectionSize<T> {
  * 模型交回几万条很短的发现时，每项重拼一次是平方级的，会把整个平台的事件循环卡住几十秒。
  */
 export function fitInfoResult(r: InfoResult, maxChars: number): InfoResult {
-  if (renderInfoResultText(r).length <= maxChars) return r;
+  if (renderedLength(r) <= maxChars) return r;
   let summary = "";
   let summarySize = 0;
   const setSummary = (s: string) => {

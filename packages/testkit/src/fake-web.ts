@@ -8,8 +8,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
 import type { OpenDotsOptions } from "@opendots/server";
-// 只给本机测试服务器用的自签证书：@opendots/server 不导出 info/testing，直接从源码取。
-import { TEST_CERT, TEST_KEY } from "../../server/src/info/testing/tls-fixture.ts";
+// 只给本机测试服务器用的自签证书（测试专用的子路径）。
+import { TEST_CERT, TEST_KEY } from "@opendots/server/testing";
 
 /** HTTPS 的 FakeWebServer 用的证书（CA:TRUE 的自签证书）：场景把它作为 options.info.tlsCa 传给平台。 */
 export const FAKE_WEB_TLS_CA: string = TEST_CERT;

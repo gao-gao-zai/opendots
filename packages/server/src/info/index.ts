@@ -16,7 +16,7 @@ export { createMcpToolProvider, listMcpServerTools, mcpToolHash, type McpListedT
 export { cleanText, scanSecrets, SECRET_PLACEHOLDER } from "./scan.ts";
 export { checkInfoSettingsPatch, type SettingsCheckEnv } from "./settings-check.ts";
 export { LIMIT_TEXT, platformResult, textResult } from "./tool-results.ts";
-export { leakRedactor, purgeInfoFiles } from "./purge.ts";
+export { infoPurgeSettled, leakRedactor, purgeInfoFiles } from "./purge.ts";
 
 /**
  * info.run 动作（m2-spec 4.1）：跑一次信息搜集，返回 completed / failed / stopped 和累计用量。

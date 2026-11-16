@@ -171,7 +171,9 @@ export function modelNativeSource(cfg: SearchSourceConfig, deps: ModelNativeDeps
       const msg = await stream.result();
       deps.afterRequest?.(msg, model);
       if (msg.stopReason === "error" || msg.stopReason === "aborted") {
-        throw new SearchError(`模型自带搜索失败：${msg.errorMessage ?? msg.stopReason}`);
+        // 供应商的错误文字是外部内容：不拼进平台的话，另放（交给模型时截短、包信封）
+        const why = msg.stopReason === "aborted" ? "请求被中止" : "模型供应商返回了错误";
+        throw new SearchError(`模型自带搜索失败（${why}）。`, msg.errorMessage ? { from: `${model.provider}/${model.id}`, text: msg.errorMessage } : null);
       }
       const answer = textOf(msg);
       return { hits: cleanHits(collector.hits(), clampCount(q.count)), ...(answer ? { answer } : {}) };

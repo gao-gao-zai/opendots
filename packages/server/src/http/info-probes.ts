@@ -2,13 +2,14 @@
 // 两个探测接口（m2-spec 8.1 PROBE_ROUTES）：用一个搜索来源试搜一次、连上远程 MCP 服务列出工具。
 // 不是命令、不产生事件，但会联网、可能花钱，所以和写接口一样校验 Origin（m1-spec 7.4）。
 // 实现由 D 块给（HttpAppDeps.infoProbes，server/src/info/），这里只管校验参数、核对结果的形状、统一错误。
+// HTTP 请求的中止信号交给实现：网页断开（关页面、刷新）时探测跟着停下，不占着连接等到默认时限。
 import { PROBE_ROUTES, type InfoSearchTestRequest } from "@opendots/contracts";
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
 import { createRedactor } from "../secrets/redact.ts";
 import { allowedOrigins } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
-import type { HttpAppDeps, InfoProbes } from "./deps.ts";
+import type { HttpAppDeps, InfoProbes, InfoProbeUsage } from "./deps.ts";
 import { HttpError, badRequest, normalizeCode, notFound, zodDetails } from "./errors.ts";
 import { InfoSearchTestRequestSchema, InfoSearchTestResponseSchema, McpToolsResponseSchema } from "./schemas.ts";
 
@@ -69,7 +70,12 @@ export function registerProbeRoutes(app: Hono, deps: HttpAppDeps): void {
         throw notFound(`搜索来源 ${req.sourceId} 不存在`);
       }
       const p = probes("搜索来源试搜");
-      return c.json(await call("/info/search-test", InfoSearchTestResponseSchema, () => p.searchTest(req)));
+      // model_native 试搜会调信息搜集模型：这次的用量和花费写进平台日志（试搜不登记任务、不产生事件，不计入哪个 Dot 的日花费）
+      const onUsage = (u: InfoProbeUsage) => {
+        const log = deps.logger?.info ?? deps.logger?.warn;
+        log?.call(deps.logger, "[info] 试搜用了信息搜集模型", { sourceId: req.sourceId, ...u });
+      };
+      return c.json(await call("/info/search-test", InfoSearchTestResponseSchema, () => p.searchTest(req, { signal: c.req.raw.signal, onUsage })));
     },
     "/info/mcp-servers/:id/tools": async (c) => {
       requireOrigin(c);
@@ -82,7 +88,7 @@ export function registerProbeRoutes(app: Hono, deps: HttpAppDeps): void {
         throw notFound(`MCP 服务 ${serverId} 不存在`);
       }
       const p = probes("列出 MCP 工具");
-      return c.json(await call("/info/mcp-servers/:id/tools", McpToolsResponseSchema, () => p.mcpTools(serverId)));
+      return c.json(await call("/info/mcp-servers/:id/tools", McpToolsResponseSchema, () => p.mcpTools(serverId, { signal: c.req.raw.signal })));
     },
   };
 

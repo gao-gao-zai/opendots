@@ -26,7 +26,7 @@ import { buildInfoQuestion, buildInfoSystemPrompt, finalNotice } from "./prompt.
 import type { InfoToolContext, InfoToolSet } from "./provider.ts";
 import { fitInfoResult, renderInfoResultText } from "./result.ts";
 import { enabledSources, type SearchSource } from "./search/index.ts";
-import { isNotSent, isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
+import { clipExternal, externalOf, isNotSent, isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
 import { webToolProvider } from "./web/provider.ts";
 import type { HtmlConversion } from "./html.ts";
 import { HTML_WORKER_SLOTS, runWorkerJob } from "./worker-run.ts";
@@ -101,6 +101,23 @@ function logParams(v: unknown, redact: (s: string) => string): unknown {
   const r = mapStrings(v, redact);
   const s = JSON.stringify(r) ?? "null";
   return s.length > 4000 ? { truncated: true, json: s.slice(0, 4000) } : r;
+}
+
+/**
+ * 日志分两层（外发计数的规则，网页按它数）：
+ * - 工具层：运行器在工具调用结束时写的那一条，tool 是工具名（web_search、fetch_url、mcp__<服务>__<工具>、本地读取的工具、submit_result），
+ *   params 是模型给的参数。一次外发的工具调用算一次，只数这一层里 outbound 为 true 的。
+ * - 明细：工具执行中写的（抓取的每一跳 fetch_hop、MCP 的 mcp_call / mcp_result、连接和准备的记录……），
+ *   params 里带 level: "detail"，属于某次工具调用的另带 parent: <那次的工具名>。明细的 outbound 只说明"这一跳确实连出去了"，
+ *   不再单独计一次外发。分层看 tool 名就够（明细的 tool 不会是工具名）；level 是给读日志的人看的标记。
+ */
+export const LOG_DETAIL = "detail";
+
+function detailParams(d: Record<string, unknown>, redact: (s: string) => string): Record<string, unknown> {
+  const p = logParams(d, redact);
+  // 太长的明细整个截成 { truncated, json }：parent 照样放在外面，网页按它把明细挂到那次工具调用下面
+  const parent = typeof d.parent === "string" ? { parent: redact(d.parent) } : {};
+  return { ...(p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : { value: p }), ...parent, level: LOG_DETAIL };
 }
 
 function contentText(content: readonly { type: string; text?: string }[] | undefined): string {
@@ -194,7 +211,8 @@ class InfoRun {
     this.files = new InfoTaskFiles(deps.dataDir, task.id, () => deps.clock.now());
     this.timers = deps.timers ?? realTimers;
     this.delays = deps.retryDelaysMs ?? DEFAULT_INFO_RETRY_DELAYS_MS;
-    this.redact = (s) => deps.redact(s);
+    // 已知密钥之外，再过一遍这个任务跑着时清除过的泄露值（purge.ts；没清除过时什么都不做）
+    this.redact = (s) => this.files.scrubText(deps.redact(s));
     this.nonce = nonceFromBytes(deps.randomBytes(8));
     this.startedMs = deps.clock.nowMs();
   }
@@ -206,6 +224,10 @@ class InfoRun {
       // 兜底：按"其他错误"结算，绝不抛出去。
       this.stop("other", `信息搜集出错：${errText(e)}`);
       return await this.finish();
+    } finally {
+      // finish 里已经 close 过；这里兜底 finish 自己出错的情况：不然这个任务的写入者一直登记着（files.ts），
+      // 之后每次清除泄露都把它当成还在跑的任务。不等它：写盘卡住时 finish 已经按时限放弃等待了。
+      void this.files.close();
     }
   }
 
@@ -293,7 +315,7 @@ class InfoRun {
           tools.push(...mcp.tools.filter((t) => t.name.startsWith("mcp__")));
         } catch (e) {
           // MCP 服务连不上：这次没有 MCP 工具，任务照常跑。
-          this.files.log({ tool: "mcp_setup", params: null, resultChars: 0, durationMs: 0, outbound: false, error: this.redact(errText(e)).slice(0, 1000) });
+          this.files.log({ tool: "mcp_setup", params: { level: LOG_DETAIL }, resultChars: 0, durationMs: 0, outbound: false, error: this.redact(errText(e)).slice(0, 1000) });
           this.deps.logger?.warn("信息搜集：MCP 工具准备失败", { infoTaskId: task.id, error: this.redact(errText(e)) });
         }
       }
@@ -374,11 +396,13 @@ class InfoRun {
       dataDir: this.deps.dataDir,
       signal: this.abort.signal,
       redact: this.redact,
+      net: { env: this.deps.env, ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}) },
       log: (entry) => {
         const d = entry.detail ?? {};
         this.files.log({
           tool: entry.kind,
-          params: logParams(d, this.redact),
+          // 工具写的都是明细（见 LOG_DETAIL）
+          params: detailParams(d, this.redact),
           resultChars: 0,
           durationMs: 0,
           outbound: d.outbound === true,
@@ -461,7 +485,14 @@ class InfoRun {
     let text = contentText(content);
     if (images > 0) text += `${text ? "\n" : ""}（省略了 ${images} 个非文字内容）`;
     // 平台的提示不包信封，但照样转义 <<od:：提示里偶尔夹着对方给的片段（内容类型、错误说明），不能让它伪造信封（m2-spec 4.7）。
-    if (isPlatformResult(c.result.details)) return { content: [{ type: "text", text: escapeEnvelope(this.redact(text)) }] };
+    // 附带的对方原文（details.external，比如供应商的错误文字）截到 1000 字，另起一项包进外部内容的信封（4.5）。
+    if (isPlatformResult(c.result.details)) {
+      const own = escapeEnvelope(this.redact(text));
+      const ext = externalOf(c.result.details);
+      if (!ext) return { content: [{ type: "text", text: own }] };
+      const wrapped = wrapToolContent(this.nonce, "external", "tool_error", { tool: name, from: ext.from }, clipExternal(ext.text, this.redact));
+      return { content: [{ type: "text", text: `${own}\n${wrapped}` }] };
+    }
     return { content: [{ type: "text", text: wrapToolContent(this.nonce, "external", "tool_result", { tool: name }, this.redact(text)) }] };
   }
 
@@ -494,7 +525,8 @@ class InfoRun {
     const refusal = this.requestRefusal(context);
     if (refusal) return abortedStream(model, refusal, now);
     this.budget.countRequest();
-    const out = base(model, context, { ...options, cacheRetention: "short", sessionId: this.task.id });
+    // 上下文里早先的工具结果可能含有之后清除的泄露值：每次请求前都过一遍（没清除过时原样）
+    const out = base(model, this.files.scrubValue(context), { ...options, cacheRetention: "short", sessionId: this.task.id });
     const track = (s: AssistantMessageEventStream) => {
       // afterRequest 出错（算花费、提交用量）只记下来：这个 Promise 没人等，抛出去就成了未处理的拒绝，整个平台会崩。
       const p = s
@@ -633,7 +665,8 @@ class InfoRun {
       await Promise.race([agent.waitForIdle(), new Promise<void>((r) => setTimeout(r, IDLE_GRACE_MS).unref())]).catch(() => {});
     }
     if (!this.abort.signal.aborted) this.abort.abort();
-    const full = this.submitted ?? this.fromLastText();
+    // 交回之后才清除的泄露值：结果里照样换掉（投给 Dot、写进 result.json 的都是这一份）
+    const full = this.files.scrubValue(this.submitted ?? this.fromLastText());
     const usage = this.budget.snapshot();
     const storeMax = Math.max(this.task.limits.resultMaxChars, INFO_RESULT_STORE_MAX_CHARS);
     // 勾选的 MCP 工具变了：决策函数据此给你发 info_mcp_changed 通知（成败都带）
@@ -682,7 +715,7 @@ class InfoRun {
     }
     const deadline = Date.now() + grace;
     while (this.pending.size > 0 && Date.now() < deadline) await within(Promise.allSettled(this.pending), Math.max(1, deadline - Date.now()));
-    if (!(await within(this.files.flush(), grace))) this.deps.logger?.warn("信息搜集：写任务文件超时，不再等", { infoTaskId: this.task.id });
+    if (!(await within(this.files.close(), grace))) this.deps.logger?.warn("信息搜集：写任务文件超时，不再等", { infoTaskId: this.task.id });
     if (this.files.error) this.deps.logger?.warn("信息搜集：写任务文件失败", { infoTaskId: this.task.id, error: this.files.error });
     return out;
   }

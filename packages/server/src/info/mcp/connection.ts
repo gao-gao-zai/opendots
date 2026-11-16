@@ -2,6 +2,9 @@
 // 远程 MCP 服务的连接（m2-spec 4.3 第 4 条、第 11 节第 4 项）：@modelcontextprotocol/sdk 1.32.2 的 Streamable HTTP 客户端。
 //
 // - 只接远程（Streamable HTTP），不跑本机进程（第 12 节第 18 题）。只连你配置的地址，不跟随重定向，不做 SSRF 过滤（4.3 第 1 条）。
+// - 和搜索来源用同一个可信客户端（net/fetcher.ts 的 trustedFetch，4.3 第 1 条"搜索来源和 MCP 服务用另一个 HTTP 客户端"）：
+//   照平台 hostEnv 里的 HTTPS_PROXY / HTTP_PROXY / NO_PROXY 走，只支持 http:// 代理（别的协议报错，不悄悄直连），
+//   走代理时 CONNECT 到主机名。不用 Node 自带的 fetch：它不认这几个环境变量，和搜索来源的出网路径不一致。
 // - 客户端能力：capabilities 为空，不声明 sampling、roots、elicitation；服务端发来的请求（包括 ping）一律回 MethodNotFound。
 //   不开 GET 的服务端推送流（fetch 里对 GET 直接回 405，SDK 照规范当作"服务端不提供"），服务端只能在请求的响应里说话。
 // - 响应在交给 SDK 之前按字节计数（fetch 的 body 外面套一层计数流，解压后的字节），单次响应超过上限（默认 1 MB）就中止：
@@ -12,6 +15,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { trustedFetch } from "../net/fetcher.ts";
+import type { HttpRequestOptions } from "../net/http.ts";
+import type { ProxyEnv } from "../net/proxy.ts";
 
 export const MCP_MAX_RESPONSE_BYTES = 1024 * 1024;
 export const MCP_REQUEST_TIMEOUT_MS = 60_000;
@@ -42,8 +48,12 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 
 export interface McpConnectOptions {
-  /** 测试注入；默认全局 fetch。 */
+  /** 测试注入；默认可信客户端（trustedFetch，按 env 走代理）。 */
   fetch?: FetchLike;
+  /** 读代理设置用的环境变量（平台自己的 hostEnv）；不给时按没配代理直连。 */
+  env?: ProxyEnv;
+  /** 只给测试：信任自签证书。 */
+  ca?: HttpRequestOptions["ca"];
   maxResponseBytes?: number;
   requestTimeoutMs?: number;
   connectTimeoutMs?: number;
@@ -112,8 +122,10 @@ export class McpConnection {
     if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("MCP 服务只接 http、https 地址（里程碑 2 只接远程服务）");
     const maxBytes = opts.maxResponseBytes ?? MCP_MAX_RESPONSE_BYTES;
     const holder: { conn: McpConnection | null } = { conn: null };
+    const requestTimeoutMs = opts.requestTimeoutMs ?? MCP_REQUEST_TIMEOUT_MS;
+    const base = opts.fetch ?? trustedFetch({ env: opts.env ?? {}, ...(opts.ca ? { ca: opts.ca } : {}), headersTimeoutMs: requestTimeoutMs });
     const transport = new StreamableHTTPClientTransport(u, {
-      fetch: guardedFetch(opts.fetch ?? fetch, maxBytes, () => holder.conn?.tooLarge()),
+      fetch: guardedFetch(base, maxBytes, () => holder.conn?.tooLarge()),
       requestInit: { headers: token ? { Authorization: `Bearer ${token}` } : {}, redirect: "error" },
       // 断了不重连：重连走 GET，而 GET 不开（见上）。
       reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
@@ -129,7 +141,7 @@ export class McpConnection {
       throw new McpError(ErrorCode.MethodNotFound, "OpenDots 不接受服务端发来的请求");
     };
     client.onerror = () => {};
-    const conn = new McpConnection(client, transport, maxBytes, opts.requestTimeoutMs ?? MCP_REQUEST_TIMEOUT_MS);
+    const conn = new McpConnection(client, transport, maxBytes, requestTimeoutMs);
     holder.conn = conn;
     const timeout = opts.connectTimeoutMs ?? MCP_CONNECT_TIMEOUT_MS;
     try {

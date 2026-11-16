@@ -14,6 +14,8 @@ export interface FakeTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** 对方自称的标题（MCP 的 Tool.title）。 */
+  title?: string;
   annotations?: Record<string, unknown>;
   /** extra.sendRequest 用来反过来发请求。 */
   handler: (args: Record<string, unknown>, extra: { sendRequest: (method: string, params?: Record<string, unknown>) => Promise<unknown> }) => Promise<CallToolResult>;
@@ -92,6 +94,7 @@ export class FakeMcpServer {
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema as { type: "object" },
+        ...(t.title ? { title: t.title } : {}),
         ...(t.annotations ? { annotations: t.annotations } : {}),
       })),
     }));

@@ -111,7 +111,7 @@ export const SearchHitSchema = z.object({
 export const InfoSearchTestResponseSchema = z.object({ hits: z.array(SearchHitSchema) });
 
 /**
- * 列出的工具除了 McpAllowedTool 的字段，还可以带对方自己标的 title 和 annotations（info/mcp 的 McpListedTool）：
+ * 列出的工具除了 McpAllowedTool 的字段，还可以带对方自己标的 title 和 annotations（contracts 的 McpToolsResponse）：
  * 网页拿 readOnlyHint 给你参考。只放行这几个字段，别的照旧丢掉；存进设置时 McpAllowedTool 会再丢掉它们。
  */
 export const McpToolsResponseSchema = z.object({
@@ -143,4 +143,7 @@ export type SchemasMatchContracts = [
   Assert<Same<z.infer<typeof SearchHitSchema>, SearchHit>>,
   Assert<Same<z.infer<typeof InfoSearchTestResponseSchema>, InfoSearchTestResponse>>,
   Assert<Same<z.infer<typeof McpToolsResponseSchema>, McpToolsResponse>>,
+  // 可选字段两边多一个少一个 Same 看不出来（可选的键互相可赋值）：去掉可选再比一遍，contracts 少了 title、annotations 就报错。
+  Assert<Same<Required<z.infer<typeof McpToolsResponseSchema>["tools"][number]>, Required<McpToolsResponse["tools"][number]>>>,
+  Assert<Same<Required<NonNullable<z.infer<typeof McpToolsResponseSchema>["tools"][number]["annotations"]>>, Required<NonNullable<McpToolsResponse["tools"][number]["annotations"]>>>>,
 ];

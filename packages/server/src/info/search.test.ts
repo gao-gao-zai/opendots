@@ -289,7 +289,14 @@ describe("model_native（第 11 节第 1 项的结论：pi-ai 丢掉的引用从
     expect(calls).toBe(0);
     const counted: AssistantMessage[] = [];
     const failing = modelNativeSource(cfg({ kind: "model_native" }), { resolveModel: async () => ({ model: MODEL("anthropic-messages") }), streamSimple: fn, afterRequest: (m) => counted.push(m) });
-    await expect(failing.search({ query: "q", count: 3 }, sig())).rejects.toThrow(/overloaded/);
+    const err = await failing.search({ query: "q", count: 3 }, sig()).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    // 供应商的错误文字是外部内容：不拼进平台的说明，另放在 external（交给模型时截短、包信封）
+    expect(err).toBeInstanceOf(SearchError);
+    expect((err as SearchError).message).toBe("模型自带搜索失败（模型供应商返回了错误）。");
+    expect((err as SearchError).external).toEqual({ from: "p/m", text: "overloaded" });
     expect(counted).toHaveLength(1);
   });
 

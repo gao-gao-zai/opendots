@@ -65,7 +65,10 @@ interface ScopeRule {
   /** 相对根目录、用 / 分隔，不带首尾的 /。 */
   pattern: string;
   glob: boolean;
-  /** 没有 / 的 glob 按文件名匹配（任意层级），和 dot/glob.ts 的规则写法一致。 */
+  /**
+   * 没有 / 的 glob 按文件名匹配：只拿路径的最后一段（文件名）去比，文件在哪一层都行；上级目录的名字不算，
+   * 所以 "*.md" 选中 a/b/readme.md，不选中 x.md/secret.txt。和 dot/glob.ts 的规则写法一致（不含 / 的取文件名比）。
+   */
   basename: boolean;
   /** glob 里第一个通配段之前的部分（目录导航用）。 */
   prefix: string;
@@ -144,7 +147,7 @@ export class ScopeFilter {
       if (r.pattern === "") return true;
       if (!r.glob) return rel === r.pattern || rel.startsWith(r.pattern + "/");
       const m = r.match!;
-      if (r.basename) return rel.split("/").some((seg) => m(seg));
+      if (r.basename) return m(rel.slice(rel.lastIndexOf("/") + 1));
       // 本身匹配，或者某一层上级目录匹配（"src/*" 选中的目录下面的文件也算）。
       const segs = rel.split("/");
       for (let i = segs.length; i >= 1; i--) if (m(segs.slice(0, i).join("/"))) return true;
@@ -158,7 +161,7 @@ export class ScopeFilter {
     const rel = this.norm(relIn);
     const rules = this.rules[root] ?? [];
     const leads = rules.some((r) => {
-      if (r.basename) return true; // 按文件名匹配，任何目录下都可能有
+      if (r.basename) return true; // 按文件名匹配：任何目录下都可能有匹配的文件（目录本身的名字匹配不算把整个目录选进来）
       if (rel === "") return true;
       if (r.prefix.startsWith(rel + "/") || r.prefix === rel) return true;
       // glob 的通配部分可能落在这个目录下面

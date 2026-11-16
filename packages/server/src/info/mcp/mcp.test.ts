@@ -4,6 +4,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { InfoMcpChange, McpServerConfig } from "@opendots/contracts";
 import { infoTask, settingsWith, testCtx, textOf, toolNamed } from "../local/testing.ts";
+import type { InfoToolContext } from "../provider.ts";
+import { startConnectProxy, startHttp } from "../testing/servers.ts";
 import { FakeMcpServer, type FakeTool } from "./fake-server.ts";
 import { createMcpToolProvider, listMcpServerTools, MCP_LIMIT_TEXT, mcpToolHash, renderMcpContent, type McpToolsChange } from "./index.ts";
 
@@ -44,7 +46,15 @@ function serverConfig(s: FakeMcpServer, tools: FakeTool[], over: Partial<McpServ
 
 async function start(
   configs: McpServerConfig[],
-  opts: { mode?: "web" | "local"; getToken?: (n: string) => string | null; caps?: Parameters<typeof testCtx>[1]["caps"]; redact?: (s: string) => string; maxResponseBytes?: number; requestTimeoutMs?: number } = {},
+  opts: {
+    mode?: "web" | "local";
+    getToken?: (n: string) => string | null;
+    caps?: Parameters<typeof testCtx>[1]["caps"];
+    redact?: (s: string) => string;
+    maxResponseBytes?: number;
+    requestTimeoutMs?: number;
+    net?: InfoToolContext["net"];
+  } = {},
 ) {
   const changes: McpToolsChange[] = [];
   const provider = createMcpToolProvider({
@@ -62,6 +72,7 @@ async function start(
     ...(opts.redact ? { redact: opts.redact } : {}),
   });
   ctx.reportMcpChange = (c) => reported.push(c);
+  if (opts.net) ctx.net = opts.net;
   const set = await provider(ctx);
   closers.push(() => set.close());
   return { set, ctx, changes, reported };
@@ -288,7 +299,9 @@ describe("结果", () => {
     const { set, ctx } = await start([serverConfig(s, [t])], { redact });
     const r = await set.tools[0]!.execute("c", { q: "找东西" });
     expect(s.calls).toEqual([{ name: "search", args: { q: "找东西" } }]);
-    expect(ctx.logs.find((l) => l.kind === "mcp_call")?.detail).toEqual({ server: "srv", tool: "search", arguments: { q: "找东西" }, outbound: true });
+    // 明细带 parent（它属于哪次工具调用）：外发只数工具层那一条，mcp_call 不再单独计一次
+    expect(ctx.logs.find((l) => l.kind === "mcp_call")?.detail).toEqual({ parent: set.tools[0]!.name, server: "srv", tool: "search", arguments: { q: "找东西" }, outbound: true });
+    expect(ctx.logs.find((l) => l.kind === "mcp_result")?.detail).toMatchObject({ parent: set.tools[0]!.name, server: "srv", tool: "search" });
     expect(textOf(r)).toBe("回显 找东西，口令 [已隐去]");
     expect(ctx.taken).toMatchObject({ tool_call: 1, chars: "回显 找东西，口令 [已隐去]".length });
   });
@@ -398,9 +411,81 @@ describe("列出工具（设置页探测）", () => {
     expect(s.httpMethods).not.toContain("GET");
   });
 
+  it("对方给了 title 和四个提示才带上（只取布尔值）；没给的工具没有这两项", async () => {
+    const s = await fake();
+    const a = { ...echoTool("search"), title: "查文档", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } };
+    s.setTool(a);
+    s.setTool(echoTool("lookup"));
+    const tools = await listMcpServerTools({ url: s.url }, null);
+    expect(tools[0]).toEqual({
+      name: "search",
+      description: "search 的说明",
+      inputSchema: qSchema,
+      hash: mcpToolHash(a),
+      title: "查文档",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    });
+    expect(Object.keys(tools[1]!).sort()).toEqual(["description", "hash", "inputSchema", "name"]);
+  });
+
   it("令牌不对、地址不是 http 时报错", async () => {
     const s = await fake({ token: "tok" });
     await expect(listMcpServerTools({ url: s.url }, "nope")).rejects.toThrow();
     await expect(listMcpServerTools({ url: "file:///etc/passwd" }, null)).rejects.toThrow(/只接 http、https/);
+  });
+});
+
+describe("出网：和搜索来源同一个可信客户端，照 HTTPS_PROXY / HTTP_PROXY / NO_PROXY 走（m2-spec 4.3 第 1 条）", () => {
+  async function proxy() {
+    const p = await startConnectProxy();
+    closers.push(() => p.close());
+    return p;
+  }
+  const target = (s: FakeMcpServer) => new URL(s.url).host;
+
+  it("列出工具：配了 HTTP_PROXY 就经代理 CONNECT 过去；NO_PROXY 命中的直连", async () => {
+    const s = await fake();
+    s.setTool(echoTool("search"));
+    const p = await proxy();
+    const tools = await listMcpServerTools({ url: s.url }, null, { env: { HTTP_PROXY: p.url } });
+    expect(tools.map((t) => t.name)).toEqual(["search"]);
+    expect(p.connects.length).toBeGreaterThan(0);
+    expect(p.connects.every((c) => c === target(s))).toBe(true);
+    const before = p.connects.length;
+    await listMcpServerTools({ url: s.url }, null, { env: { HTTP_PROXY: p.url, NO_PROXY: "127.0.0.1" } });
+    expect(p.connects).toHaveLength(before);
+  });
+
+  it("不支持的代理协议报错，不悄悄直连", async () => {
+    const s = await fake();
+    s.setTool(echoTool("search"));
+    await expect(listMcpServerTools({ url: s.url }, null, { env: { HTTP_PROXY: "socks5://127.0.0.1:1" } })).rejects.toThrow(/不支持 socks5/);
+    expect(s.authHeaders).toEqual([]);
+  });
+
+  it("任务里的工具：按 ctx.net 的环境变量走代理，令牌照样放在 Authorization 头里", async () => {
+    const s = await fake({ token: "tok-p" });
+    const t = echoTool("search");
+    s.setTool(t);
+    const p = await proxy();
+    const { set } = await start([serverConfig(s, [t], { tokenSecret: "mcp_tok" })], { getToken: () => "tok-p", net: { env: { HTTP_PROXY: p.url } } });
+    expect(textOf(await set.tools[0]!.execute("c", { q: "经代理" }))).toBe("search:经代理");
+    expect(p.connects.length).toBeGreaterThan(0);
+    expect(p.connects.every((c) => c === target(s))).toBe(true);
+    // 代理只看到 CONNECT 的目标，令牌在隧道里
+    expect(p.auths.every((a) => a === null)).toBe(true);
+    expect(s.authHeaders.every((h) => h === "Bearer tok-p")).toBe(true);
+  });
+
+  it("对方回重定向：报错，不跟过去", async () => {
+    let hits = 0;
+    const srv = await startHttp((_req, res) => {
+      hits++;
+      res.writeHead(307, { location: "http://127.0.0.1:1/elsewhere" });
+      res.end();
+    });
+    closers.push(() => srv.close());
+    await expect(listMcpServerTools({ url: `http://127.0.0.1:${srv.port}/mcp` }, null, { env: {} })).rejects.toThrow(/重定向/);
+    expect(hits).toBe(1);
   });
 });

@@ -6,9 +6,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CreateMessageRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
-// 平台的 MCP 工具提供方（m2-spec 4.3）。createOpenDots 默认还没接上它（见 app.ts 的 options.info 注释），这里照生产的样子注入。
-// @opendots/server 不导出 info/mcp，直接从源码取。
-import { createMcpToolProvider, listMcpServerTools } from "../../server/src/info/mcp/index.ts";
+// 平台的 MCP 工具提供方（m2-spec 4.3），这里照生产的样子注入。
+import { createMcpToolProvider, listMcpServerTools } from "@opendots/server";
 import { FakeMcpServer, Scenario, envelopeItems, infoToolNames, infoToolResultText, mcpImage, mcpLargeText, mcpText, mcpToolName } from "../src/index.ts";
 
 // ---------- 直接连 FakeMcpServer ----------

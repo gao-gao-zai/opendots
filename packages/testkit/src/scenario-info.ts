@@ -10,9 +10,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InfoLogEntry, InfoMode, InfoTask, McpServerConfig } from "@opendots/contracts";
-import type { OpenDotsOptions } from "@opendots/server";
-// 设置页"列出工具"用的同一个函数（算勾选时存的哈希）：@opendots/server 不导出 info/mcp，直接从源码取。
-import { listMcpServerTools } from "../../server/src/info/mcp/index.ts";
+// 设置页"列出工具"用的同一个函数（算勾选时存的哈希）。
+import { listMcpServerTools, type OpenDotsOptions } from "@opendots/server";
 import { FakeMcpServer, type FakeMcpServerOptions } from "./fake-mcp.ts";
 import { FakeSearchSource, fakeSearchSources } from "./fake-search.ts";
 import { FAKE_WEB_TLS_CA, FakeWebServer, fakeLookup, type FakeRoute, type LookupFn } from "./fake-web.ts";
