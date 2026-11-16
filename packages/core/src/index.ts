@@ -14,3 +14,5 @@ export { dotCostOnDay, infoCostOf, localDate, localDayRange, type DayRange } fro
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 // 任务单截止时间的解析和核对（m2-spec 2.4）：测试用的假宿主（server/src/dot/testing/fake-host.ts）照同一份拒绝。
 export { parseDeadline } from "./handlers/workorder-rules.ts";
+// Dot 写的标题不能有换行和控制字符（agent.spawn、work_order.open、work_order.create）：假宿主照同一份拒绝。
+export { checkTitle } from "./handlers/helpers.ts";

@@ -4,8 +4,8 @@
 // 0. "今天"的范围 localDayRange 和按 localDate 比较是同一个条件（几个时区、夏令时、0 点不存在的那天）。core 不依赖 Node，
 //    改 process.env.TZ 的测试放在这里。
 // 1. 和"读出这个 Dot 的全部轮次、全部信息搜集，再按本地日期筛"的全量算法（原来 costToday 的写法）结果一样：随机的多天历史，
-//    几个时区（夏令时开始、结束，半小时、45 分钟的偏移），每个时区的本地 0 点前后 1 毫秒都有数据；MemoryState、SqliteStore、
-//    带写入的 Draft（schedule 里用的）都比；跳过指定的那一轮。
+//    几个时区（夏令时开始、结束，0 点不存在的那天，半小时、45 分钟的偏移），每个时区的本地 0 点前后 1 毫秒都有数据；
+//    MemoryState、SqliteStore、带写入的 Draft（schedule 里用的）都比；跳过指定的那一轮。
 // 2. 读的行数只和那一天的量有关：40 天和 400 天的历史读的一样多，只读那一天开始的行（审查 F2 的全表读取）。
 // 3. SQLite 上它实际发的两个查询走 004 的 (dot_id, started_at) 索引做范围查找，不整表扫描。
 import type { EventBody } from "@opendots/contracts";
@@ -123,16 +123,20 @@ function localDays(from: number, to: number, margin: number): Map<string, DayRan
 }
 
 /**
- * 时区、2026-01-01 的 getTimezoneOffset()（确认改 TZ 生效了）、历史范围里那一天不是 24 小时的本地日期（夏令时开始或结束）。
- * 纽约 3 月 8 日、柏林 3 月 29 日开始夏令时（23 小时），豪勋爵岛 4 月 5 日结束（半小时的夏令时，24.5 小时）。
+ * 时区、2026-01-01 的 getTimezoneOffset()（确认改 TZ 生效了）、历史范围里那一天不是 24 小时的本地日期（夏令时开始或结束）、
+ * 那一天是从几点开始的（0 点不存在的那天不是 0）。
+ * 纽约 3 月 8 日、柏林 3 月 29 日开始夏令时（23 小时），豪勋爵岛 4 月 5 日结束（半小时的夏令时，24.5 小时）；
+ * 哈瓦那 3 月 8 日 0 点直接跳到 1 点（这一天没有 0 点），圣地亚哥 4 月 4 日夜里 0 点拨回 23 点（23 点那一小时过两遍，25 小时）。
  */
-const ZONES: [string, number, string | null][] = [
-  ["UTC", 0, null],
-  ["America/New_York", 300, "2026-03-08"],
-  ["Europe/Berlin", -60, "2026-03-29"],
-  ["Asia/Kathmandu", -345, null],
-  ["Australia/Lord_Howe", -660, "2026-04-05"],
-  ["Pacific/Kiritimati", -840, null],
+const ZONES: [string, number, string | null, number][] = [
+  ["UTC", 0, null, 0],
+  ["America/New_York", 300, "2026-03-08", 0],
+  ["Europe/Berlin", -60, "2026-03-29", 0],
+  ["Asia/Kathmandu", -345, null, 0],
+  ["Australia/Lord_Howe", -660, "2026-04-05", 0],
+  ["Pacific/Kiritimati", -840, null, 0],
+  ["America/Havana", 300, "2026-03-08", 1],
+  ["America/Santiago", 180, "2026-04-04", 0],
 ];
 
 function useZone(tz: string, offset: number): void {
@@ -177,7 +181,7 @@ describe("localDayRange：本地这一天换成 UTC 时间范围，和按 localD
 });
 
 describe("dotCostOnDay：和全量算法的结果一样", () => {
-  it("随机的多天历史、几个时区（含夏令时）、本地 0 点前后：MemoryState、SqliteStore、带写入的 Draft 都和全量算法一致", () => {
+  it("随机的多天历史、几个时区（含夏令时、0 点不存在的那天）、本地 0 点前后：MemoryState、SqliteStore、带写入的 Draft 都和全量算法一致", () => {
     const { store, mem, emit } = setup();
     const START = Date.parse("2026-03-01T00:00:00.000Z");
     const END = START + 40 * DAY;
@@ -214,13 +218,15 @@ describe("dotCostOnDay：和全量算法的结果一样", () => {
     draft.update("infoTasks", someInfos[1]!.id, (t) => ({ usage: { ...t.usage, costUsd: 11 } }));
     draft.put("infoTasks", fx.infoTask({ id: "inf_new", dotId: "dot_b", status: "running", startedAt: iso(START + 7 * DAY), usage: { ...fx.infoTask().usage, costUsd: 5 } }));
 
-    for (const [tz, offset, dstDay] of ZONES) {
+    for (const [tz, offset, dstDay, firstHour] of ZONES) {
       useZone(tz, offset);
       // 比的日子比放了数据的宽（别的时区的 0 点可能落在这个时区的前一天、后一天）：下面核对全部数据都落在这些天里。
       const days = localDays(START, END, 3);
       if (dstDay) {
         const r = days.get(dstDay)!;
         expect(Date.parse(r.to) - Date.parse(r.from), `${tz} ${dstDay}`).not.toBe(DAY);
+        // 这一天从本地几点开始：0 点不存在的那天，范围从 1 点（那天最早的时刻）算起。
+        expect(new Date(Date.parse(r.from)).getHours(), `${tz} ${dstDay}`).toBe(firstHour);
       }
       const want = fullByDay(mem, all);
       // 两个读模型里的数据一样（全量算法在 SQLite 上也是同样的结果）。
