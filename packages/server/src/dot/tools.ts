@@ -13,8 +13,9 @@ import {
   type WorkOrderRefs,
 } from "@opendots/contracts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { escapeEnvelope } from "@opendots/core";
 import type { z } from "zod";
-import { scanSecrets } from "../info/local/scan.ts";
+import { scanSecrets } from "../info/scan.ts";
 
 /** 提交命令的工具。两种身份的都在这里：会话的工具集里只有这个身份的，execTool 之前已经按身份查过表（m2-spec 3.1）。 */
 export const MUTATING_TOOLS = [
@@ -342,9 +343,32 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown, opt
   }
 }
 
-/** 命令被接受时给 Dot 的工具结果。实时执行和重启补结果（3.10 第 2 步）用同一个写法。 */
+/**
+ * 命令被接受时给 Dot 的工具结果。实时执行和重启补结果（3.10 第 2 步）用同一个写法。
+ * 结果里的文字可能回显 Dot 写的参数或别人写的名字（比如收件方暂停时 note 里的 Dot 名字）：每个字符串先转义信封标记
+ * （m1-spec 3.3，`<<od:` → `<\<od:`），再序列化。不在序列化之后整段替换：那样会在 JSON 字符串里留下 `\<`，JSON 就不合法了。
+ */
 export function formatCommandResult(result: unknown): string {
-  return JSON.stringify(result ?? { ok: true });
+  return JSON.stringify(escapeStrings(result ?? { ok: true }));
+}
+
+/** 递归转义所有字符串（对象的键也转义）。带 toJSON 的（比如 Date）先照 JSON.stringify 的规则转成它序列化的值。 */
+function escapeStrings(v: unknown): unknown {
+  if (v !== null && typeof v === "object" && typeof (v as { toJSON?: unknown }).toJSON === "function") v = (v as { toJSON: () => unknown }).toJSON();
+  if (typeof v === "string") return escapeEnvelope(v);
+  if (Array.isArray(v)) return v.map(escapeStrings);
+  if (v !== null && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [escapeEnvelope(k), escapeStrings(x)]));
+  }
+  return v;
+}
+
+/**
+ * 进工具结果的出错文字（命令被拒绝的理由、参数解析错误、查询工具的出错）：转义信封标记。
+ * 这些文字常回显 Dot 自己写的参数（编号、名字、标题），不转义的话 Dot 能借它在工具结果里种一条伪造的 source=user 条目。
+ */
+export function toolErrorText(message: string): string {
+  return escapeEnvelope(message);
 }
 
 /** 执行一次工具调用：由 DotRuntime 提供。返回给模型的文字；出错直接抛。 */

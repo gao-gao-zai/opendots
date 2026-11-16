@@ -39,11 +39,10 @@ import {
   type DotStatus,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { buildBoard, diffBoard, infoCostOf, nonceFromBytes, type BoardExtra } from "@opendots/core";
 import { readInfoResultText } from "../info/files.ts";
 import { buildBatchMessage, localDate, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
-import { infoCostOf } from "./info-shared.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { runReadTool } from "./read-tools.ts";
 import type { ReadToolContext } from "./read-tools.ts";
@@ -56,6 +55,7 @@ import {
   isDotTool,
   isMutatingTool,
   toolCommand,
+  toolErrorText,
 } from "./tools.ts";
 
 /** 这几种状态下不拼、不入队、不续跑（3.2 第 3 步、3.10 第 4 步）。 */
@@ -783,6 +783,8 @@ export class DotRuntime {
   private async onMessageEnd(gen: number, message: AgentMessage): Promise<void> {
     const session = this.session;
     if (!session) return;
+    // 落库、进下一次请求之前（这里是 message_end 的同步部分，pi 还没发下一次请求）转义 pi 自己写的出错结果。
+    if (message.role === "toolResult" && message.isError) escapeToolError(message);
     const ordinal = this.nextOrdinal++;
     const carried = this.carried.get(message);
     const deliveryIds = carried?.deliveryIds ?? [];
@@ -884,7 +886,7 @@ export class DotRuntime {
       if (receipt?.status === "accepted") {
         text = formatCommandResult(receipt.result);
         isError = false;
-      } else if (receipt?.status === "rejected") text = receipt.error ?? "命令被拒绝";
+      } else if (receipt?.status === "rejected") text = toolErrorText(receipt.error ?? "命令被拒绝");
       const result = {
         role: "toolResult",
         toolCallId: call.id,
@@ -1053,7 +1055,19 @@ export class DotRuntime {
     return pos;
   }
 
-  private async execTool(gen: number, name: string, toolCallId: string, params: unknown, _signal: AbortSignal | undefined): Promise<string> {
+  /**
+   * 执行一个工具调用。出错时抛出的文字会原样成为工具结果（pi 的 createErrorToolResult）：命令被拒绝的理由、
+   * 参数解析错误、查询工具的出错常回显 Dot 自己写的参数（编号、名字、标题），一律转义信封标记再抛（m1-spec 3.3）。
+   */
+  private async execTool(gen: number, name: string, toolCallId: string, params: unknown, signal: AbortSignal | undefined): Promise<string> {
+    try {
+      return await this.execToolUnsafe(gen, name, toolCallId, params, signal);
+    } catch (err) {
+      throw new Error(toolErrorText(errText(err)));
+    }
+  }
+
+  private async execToolUnsafe(gen: number, name: string, toolCallId: string, params: unknown, _signal: AbortSignal | undefined): Promise<string> {
     const pos = this.takePosition(name, toolCallId);
     const session = this.session;
     const dot = this.dot();
@@ -1117,6 +1131,15 @@ export class DotRuntime {
   private async settleSubmits(): Promise<void> {
     while (this.pendingSubmits.size > 0) await Promise.allSettled([...this.pendingSubmits]);
   }
+}
+
+/**
+ * pi 自己生成的出错结果（参数不合 JSON Schema 时附上"Received arguments"原样回显参数、工具不存在、被 beforeToolCall 挡下）
+ * 不经过 execTool：在 message_end 时原地转义信封标记。execTool 抛出的已经转义过，再转义一次不变。
+ * 出错结果里没有平台包的信封，整段转义不会误伤。
+ */
+function escapeToolError(message: AgentMessage & { role: "toolResult" }): void {
+  for (const c of message.content) if (c.type === "text") c.text = toolErrorText(c.text);
 }
 
 /** 丢掉 pi-ai 按会话编号留着的资源；出错只记日志。 */

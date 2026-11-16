@@ -14,6 +14,7 @@ import {
   type AgentStatus,
   type DeliverySource,
   type Dot,
+  type DotMail,
   type DotRole,
   type DotToolParams,
   type InfoTask,
@@ -22,11 +23,10 @@ import {
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
-import { escapeEnvelope, renderItem, wrapToolContent, type Where } from "@opendots/core";
+import { escapeEnvelope, formatInfoResult, renderItem, wrapToolContent, type Where } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { pageOf } from "../info/files.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
-import { formatInfoResult } from "./info-shared.ts";
 import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 
 /** 每页最多约 3 万字（3.5）。 */
@@ -394,8 +394,17 @@ function chiefCapabilities(ctx: ReadToolContext): string {
   return lines.join("\n");
 }
 
+/**
+ * 平台拼的列表里没有平台包的信封，整段转义信封标记（m1-spec 3.3）：里面有别人写的名字、标题、说明，
+ * 有 Codex 探测回来的文字，也有 Dot 自己写的编号、分支名；有的地方已经用 short() 转义过，再转义一次不变。
+ * capabilities、agent_list、work_order_list、dot_list、dot_status 都这样出。
+ */
+function platformText(text: string): string {
+  return escapeEnvelope(text);
+}
+
 export function capabilities(ctx: ReadToolContext, p: { query?: string | undefined }): string {
-  return ctx.role === "chief" ? chiefCapabilities(ctx) : specialistCapabilities(ctx, p);
+  return platformText(ctx.role === "chief" ? chiefCapabilities(ctx) : specialistCapabilities(ctx, p));
 }
 
 // ---------- agent_list ----------
@@ -426,7 +435,7 @@ export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
     .filter((a) => (p.status === undefined ? a.status !== "archived" : a.status === p.status));
   if (rows.length === 0) return "没有符合条件的 Agent。";
   const text = (s: string, max: number) => (chief ? short(s, max) : oneLine(s, max));
-  return listCapped(
+  return platformText(listCapped(
     rows.map((a) => {
       const extra: string[] = [];
       if (chief) extra.push(a.dotId ? `归属 ${dotLabel(ctx, a.dotId)}` : "归属 用户（直接建的，还没交给 Dot）");
@@ -440,7 +449,7 @@ export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
       return `- ${a.id} [${a.status}] ${text(a.title, 120)}（${extra.join("，")}）`;
     }),
     "个 Agent ",
-  );
+  ));
 }
 
 // ---------- agent_read ----------
@@ -607,7 +616,8 @@ export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"speciali
       page = pageText(await renderReport(ctx, a.id, p.turnId), start ?? 0);
       break;
   }
-  if (p.what === "doc_diff" && p.path) attrs.path = p.path;
+  // 路径是 Dot 写的参数，放进信封头之前也转义（attrs 的值只换掉空白和 >）。
+  if (p.what === "doc_diff" && p.path) attrs.path = escapeEnvelope(p.path);
   return `${wrapToolContent(ctx.nonce, source, p.what, attrs, page.body)}\n${pageFooter(kind, page.next)}`;
 }
 
@@ -742,17 +752,74 @@ function isCitedOrigin(ctx: ReadToolContext, targetId: string): boolean {
   return false;
 }
 
-/** 任务单上转交的一份原始报告的全文，分页（m2-spec 3.2、3.5）。只能读这张单转交过的。 */
-async function forwardedReportRead(ctx: ReadToolContext, w: WorkOrder, ref: { agentId: string; turnId: string }, page: number | undefined): Promise<string> {
-  if (!w.forwardedReports.some((f) => f.agentId === ref.agentId && f.turnId === ref.turnId)) {
-    throw new Error(`任务单 ${w.id} 没有转交过 ${ref.agentId} 在 ${ref.turnId} 的报告（不带 forwardedReport 读这张单，能看到转交的报告清单）`);
-  }
+type ReportRef = { agentId: string; turnId: string };
+
+function hasRef(list: readonly ReportRef[], ref: ReportRef): boolean {
+  return list.some((f) => f.agentId === ref.agentId && f.turnId === ref.turnId);
+}
+
+/** 转交的一份原始报告的全文，分页，标 source=agent（m2-spec 3.2、3.5）。head 是平台写的一行出处。 */
+async function reportPages(ctx: ReadToolContext, head: string, ref: ReportRef, attrs: Record<string, string>, page: number | undefined): Promise<string> {
   const text = await renderReport(ctx, ref.agentId, ref.turnId);
-  const segs: Seg[] = [
-    { text: `任务单 ${w.id} 转交的报告：Agent ${ref.agentId}，轮次 ${ref.turnId}` },
-    { text, item: { source: "agent", kind: "forwarded_report", attrs: { agent: ref.agentId, turn: ref.turnId, work_order: w.id } } },
-  ];
+  const segs: Seg[] = [{ text: head }, { text, item: { source: "agent", kind: "forwarded_report", attrs: { agent: ref.agentId, turn: ref.turnId, ...attrs } } }];
   return withPages(ctx.nonce, segs, page);
+}
+
+/** 任务单上转交的一份原始报告的全文，分页（m2-spec 3.2、3.5）。只能读这张单转交过的。 */
+function forwardedReportRead(ctx: ReadToolContext, w: WorkOrder, ref: ReportRef, page: number | undefined): Promise<string> {
+  return reportPages(ctx, `任务单 ${w.id} 转交的报告：Agent ${ref.agentId}，轮次 ${ref.turnId}`, ref, { work_order: w.id }, page);
+}
+
+/**
+ * 消息（dot_send）转交的报告（m2-spec 3.5）：报告记在 DotMail.forwardedReports 上，不在任务单上。调用方是收件方或发件方、
+ * 转交过这一份的消息里取最近一条；workOrderId 写的是消息编号的，就用那条消息；写的是任务单编号的，挂在这张单上的消息优先。
+ * 别人之间的消息看不到。
+ */
+function mailForwarding(ctx: ReadToolContext, ref: ReportRef, workOrderId: string | undefined): DotMail | null {
+  const me = ctx.dot.id;
+  const mine = (m: DotMail) => (m.toDotId === me || m.fromDotId === me) && hasRef(m.forwardedReports, ref);
+  if (workOrderId !== undefined) {
+    const named = ctx.store.get("dotMails", workOrderId);
+    if (named && mine(named)) return named;
+  }
+  const mails = [...ctx.store.find("dotMails", { toDotId: me }), ...ctx.store.find("dotMails", { fromDotId: me })]
+    .filter(mine)
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return mails.find((m) => workOrderId !== undefined && m.workOrderId === workOrderId) ?? mails[0] ?? null;
+}
+
+function mailReportRead(ctx: ReadToolContext, m: DotMail, ref: ReportRef, page: number | undefined): Promise<string> {
+  const attrs: Record<string, string> = { mail: m.id };
+  if (m.workOrderId) attrs.work_order = m.workOrderId;
+  return reportPages(ctx, `消息 ${m.id} 转交的报告：Agent ${ref.agentId}，轮次 ${ref.turnId}`, ref, attrs, page);
+}
+
+/** 调用方能看的任务单和看法（总 Dot 看哪张都行；专业 Dot 看自己办理的和它们引用的原单）。看不到的返回 null。 */
+function viewableWorkOrder(ctx: ReadToolContext, workOrderId: string): { w: WorkOrder; view: WorkOrderView } | null {
+  const w = ctx.store.get("workOrders", workOrderId);
+  if (!w) return null;
+  if (ctx.role === "chief" || w.dotId === ctx.dot.id) return { w, view: "full" };
+  return isCitedOrigin(ctx, w.id) ? { w, view: "origin" } : null;
+}
+
+function workOrderNotFound(ctx: ReadToolContext, workOrderId: string): Error {
+  return new Error(ctx.role === "chief" ? `找不到任务单 ${workOrderId}（用 work_order_list 查看）` : `找不到你的任务单 ${workOrderId}`);
+}
+
+/**
+ * 带 forwardedReport 读转交的报告全文。转交有两条路（m2-spec 3.5）：任务单的更新（记在 WorkOrder.forwardedReports）
+ * 和 dot_send（记在 DotMail.forwardedReports）。两条路投递里写的都是"全文可用 work_order_read 带 forwardedReport 查看"，
+ * 所以先看带的那张单（能看、转交过这一份），没有再找调用方收发的消息。workOrderId 可以不带（总 Dot 写空串）：
+ * 消息不一定挂任务单。都找不到时照原来的报错。
+ */
+async function forwardedRead(ctx: ReadToolContext, workOrderId: string | undefined, ref: ReportRef, page: number | undefined): Promise<string> {
+  const found = workOrderId ? viewableWorkOrder(ctx, workOrderId) : null;
+  if (found && hasRef(found.w.forwardedReports, ref)) return forwardedReportRead(ctx, found.w, ref, page);
+  const mail = mailForwarding(ctx, ref, workOrderId);
+  if (mail) return mailReportRead(ctx, mail, ref, page);
+  if (!workOrderId) throw new Error(`没有找到转交给你的这份报告（${ref.agentId} 在 ${ref.turnId}）：任务单转交的请带上那张单的 workOrderId`);
+  if (!found) throw workOrderNotFound(ctx, workOrderId);
+  throw new Error(`任务单 ${found.w.id} 没有转交过 ${ref.agentId} 在 ${ref.turnId} 的报告（不带 forwardedReport 读这张单，能看到转交的报告清单）`);
 }
 
 /**
@@ -762,15 +829,14 @@ async function forwardedReportRead(ctx: ReadToolContext, w: WorkOrder, ref: { ag
  * 读报告要读文件，那时返回 Promise；其余同步返回。
  */
 export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): string | Promise<string> {
+  if (p.forwardedReport) return forwardedRead(ctx, p.workOrderId || undefined, p.forwardedReport, p.page);
   if (ctx.role === "chief") {
     if (!p.workOrderId) throw new Error("work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list");
     const w = ctx.store.get("workOrders", p.workOrderId);
-    if (!w) throw new Error(`找不到任务单 ${p.workOrderId}（用 work_order_list 查看）`);
-    if (p.forwardedReport) return forwardedReportRead(ctx, w, p.forwardedReport, p.page);
+    if (!w) throw workOrderNotFound(ctx, p.workOrderId);
     return withPages(ctx.nonce, workOrderSegs(ctx, w, "full"), p.page);
   }
   if (!p.workOrderId) {
-    if (p.forwardedReport) throw new Error("读转交的报告要带 workOrderId");
     const open = ctx.store.find("workOrders", { dotId: ctx.dot.id }, { orderBy: "createdAt" }).filter(isOpen);
     if (open.length === 0) return "没有在办的任务单。";
     // 列表里每张单只放第一页；超过一页的写明怎么翻页，不悄悄截掉。
@@ -781,11 +847,9 @@ export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): str
       })
       .join("\n\n");
   }
-  const w = ctx.store.get("workOrders", p.workOrderId);
-  const view: WorkOrderView | null = !w ? null : w.dotId === ctx.dot.id ? "full" : isCitedOrigin(ctx, w.id) ? "origin" : null;
-  if (!w || !view) throw new Error(`找不到你的任务单 ${p.workOrderId}`);
-  if (p.forwardedReport) return forwardedReportRead(ctx, w, p.forwardedReport, p.page);
-  return withPages(ctx.nonce, workOrderSegs(ctx, w, view), p.page);
+  const found = viewableWorkOrder(ctx, p.workOrderId);
+  if (!found) throw workOrderNotFound(ctx, p.workOrderId);
+  return withPages(ctx.nonce, workOrderSegs(ctx, found.w, found.view), p.page);
 }
 
 // ---------- work_order_list（总 Dot） ----------
@@ -809,7 +873,7 @@ export function workOrderList(ctx: ReadToolContext, p: DotToolParams<"chief", "w
     if (w.blockedReason) extra.push("受阻");
     return `- ${w.id} [${w.status}] ${short(w.title)}（${extra.join("，")}）`;
   });
-  return [listCapped(lines, "张任务单"), tail].filter((x) => x !== "").join("\n");
+  return platformText([listCapped(lines, "张任务单"), tail].filter((x) => x !== "").join("\n"));
 }
 
 // ---------- dot_list、dot_status（总 Dot） ----------
@@ -819,7 +883,7 @@ export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_li
   requireChief(ctx, "dot_list");
   const dots = specialistDots(ctx);
   if (dots.length === 0) return "还没有专业 Dot。需要时用 dot_propose 建议用户新建。";
-  return dots
+  const text = dots
     .map((d) => {
       const charter = firstLine(d.charter);
       const projs = d.projectIds.flatMap((id) => {
@@ -837,6 +901,7 @@ export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_li
       ].join("\n");
     })
     .join("\n");
+  return platformText(text);
 }
 
 /** 一个专业 Dot 的状态（m2-spec 3.2）：暂停原因、上下文用量、在办任务单和计划进度、Agent 摘要、待处理请求数、最近一轮。 */
@@ -879,7 +944,7 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
   const kinds = new Map<string, number>();
   for (const r of reqs) kinds.set(r.kind, (kinds.get(r.kind) ?? 0) + 1);
   lines.push("", `待处理的请求：${reqs.length} 个${reqs.length > 0 ? `（${[...kinds.entries()].map(([k, n]) => `${k} ${n}`).join("、")}）` : ""}`);
-  return lines.join("\n");
+  return platformText(lines.join("\n"));
 }
 
 // ---------- info_read（两种 Dot） ----------
@@ -967,7 +1032,7 @@ export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"spec
   if (!ws || !boundProjectIds(ctx.dot).has(ws.projectId)) throw new Error(`找不到工作区 ${p.workspaceId}（只能看你绑定的项目的工作区）`);
   if (ws.status === "removed" || ws.status === "removing") throw new Error(`工作区 ${ws.id} 已经删除`);
   const text = await ctx.workspaceRead(ws, p);
-  return wrapToolContent(ctx.nonce, "external", `workspace_${p.op}`, { workspace: ws.id, ...(p.path ? { path: p.path } : {}) }, text);
+  return wrapToolContent(ctx.nonce, "external", `workspace_${p.op}`, { workspace: ws.id, ...(p.path ? { path: escapeEnvelope(p.path) } : {}) }, text);
 }
 
 // ---------- 分派 ----------

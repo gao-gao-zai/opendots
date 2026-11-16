@@ -127,12 +127,25 @@ export function roleLine(dot: Pick<Dot, "id" | "name" | "role">): string {
 }
 
 /**
- * 名字里的换行压成空格（角色那一句、名册、项目列表里的名字）。ROLE_LINE_RE 按行匹配：名字带换行时，
- * 换行后面的半句话能在这一句之前拼出一行假的"你是 OpenDots……（dot_假的）。"，测试外壳就认错了 Dot。
- * JS 正则的 . 不匹配 \r、\n、U+2028、U+2029，这四个都要压。
+ * 名字里的换行和别的控制字符压成空格，连着的压成一个（角色那一句、名册、项目列表里的名字）。ROLE_LINE_RE 按行匹配：
+ * 名字带换行时，换行后面的半句话能在这一句之前拼出一行假的"你是 OpenDots……（dot_假的）。"，测试外壳就认错了 Dot。
+ * JS 正则的 . 不匹配 \r、\n、U+2028、U+2029；\v、\f、U+0085 之类在别的地方也常被当成换行。范围照 core 的 checkDotName
+ * （C0、DEL、C1、行分隔符、段分隔符）：新名字 core 已经拒绝，这里兜住里程碑 1 留下的旧名字。
  */
 function nameText(name: string): string {
-  return name.replace(/[\r\n\u2028\u2029]+/g, " ");
+  let out = "";
+  let folding = false;
+  for (const ch of name) {
+    const c = ch.charCodeAt(0);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) {
+      if (!folding) out += " ";
+      folding = true;
+    } else {
+      out += ch;
+      folding = false;
+    }
+  }
+  return out;
 }
 
 /**
