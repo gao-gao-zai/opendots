@@ -53,6 +53,7 @@ export interface ScenarioOptions {
   /**
    * 场景开始时建的 Dot，按顺序建（m2-spec 9.1）。不传时照旧建一个专业 Dot「小点」；传空数组只建项目、不建 Dot。
    * `Scenario.dotId` 是其中第一个专业 Dot（没有专业 Dot 时是第一个 Dot），`Scenario.dots` 按键查编号。
+   * 和 `bare`、`dataDir` 不能一起给（那两种都不建 Dot）。
    */
   dots?: ScenarioDot[];
   /** 起 HTTP（端口 0 = 随便找一个）。 */
@@ -148,6 +149,8 @@ export class Scenario {
 
   static async create(opts: ScenarioOptions = {}): Promise<Scenario> {
     if (opts.bare && opts.dots) throw new ScenarioError("bare 不建项目和 Dot，不能同时给 dots");
+    // 复用数据目录时不建项目和 Dot（库里有什么用什么），给了 dots 也不会建：不悄悄丢掉。
+    if (opts.dataDir && opts.dots) throw new ScenarioError("复用数据目录（dataDir）时不建 Dot，不能同时给 dots");
     const ownsRoot = !opts.dataDir;
     const root = opts.dataDir ? dirname(opts.dataDir) : realpathSync(mkdtempSync(join(tmpdir(), "opendots-scn-")));
     const dataDir = opts.dataDir ?? join(root, "data");
@@ -352,6 +355,8 @@ export class Scenario {
   async advanceBy(ms: number, step = 30_000): Promise<void> {
     if (!this.clock) throw new ScenarioError("用的是真实时钟，不能推进时间");
     if (!(step > 0)) throw new ScenarioError(`advanceBy 的步长要大于 0，实际 ${step}`);
+    // Infinity 会让下面的循环停不下来，NaN 会什么都不推就返回：都当写错了。
+    if (!Number.isFinite(ms)) throw new ScenarioError(`advanceBy 的时长要是有限的数，实际 ${ms}`);
     await this.settle();
     for (let left = ms; left > 0; left -= step) {
       this.clock.advance(Math.min(step, left));

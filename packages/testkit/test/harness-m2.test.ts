@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试外壳自己的测试（m2-spec 9.1 里关于 Dot 的几条）：按 Dot 分的脚本队列、认不出时落到共用队列、
 // Scenario 的 dots 选项、tell / dotTool 指定 Dot、advanceBy 按步推进。不是场景测试，不调用任何真实模型。
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { normalizeContext, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { Scheduler } from "@opendots/server";
 import { roleLine } from "@opendots/server";
@@ -168,6 +170,9 @@ describe("Scenario 的 dots 选项、tell 和 dotTool 指定 Dot", () => {
     expect(s.find("dots")).toHaveLength(0);
     expect(s.dotId).toBe("");
     await expect(Scenario.create({ bare: true, dots: [] })).rejects.toThrow(ScenarioError);
+    // 复用数据目录时不建 Dot：给了 dots 就报错，不悄悄丢掉（在碰数据目录之前就报，这个路径不会被建出来）。
+    await expect(Scenario.create({ dataDir: join(s.root, "never-created", "data"), dots: [{ name: "甲" }] })).rejects.toThrow(/dataDir/);
+    expect(existsSync(join(s.root, "never-created"))).toBe(false);
   });
 
   it("两个同名的 Dot 要用 key 区分，否则建不起来", async () => {
@@ -219,6 +224,23 @@ describe("Scenario 的 dots 选项、tell 和 dotTool 指定 Dot", () => {
     await sc.tell("前端在吗", { dotId: sc.dots["前端"] });
     await sc.settle();
     expect(dotReplies(sc, sc.dots["前端"]!)).toEqual(["共用的回复"]);
+    expect(sc.model.pending()).toBe(0);
+  });
+
+  it("dotTool 的两步脚本只在这个 Dot 自己的队列里：共用队列里先排着的不会被它的请求拿走", async () => {
+    s = await Scenario.create({ dots: [{ name: "后端" }, { name: "前端" }] });
+    const sc = s;
+    const be = sc.dots["后端"]!;
+    const fe = sc.dots["前端"]!;
+    // 共用队列里先排一步。dotTool 的脚本要是也排进共用队列，前端的请求会先拿到这一步、调不了工具。
+    sc.model.say("共用的回复");
+    const caps = await sc.dotTool<{ text: string }>("capabilities", {}, { dotId: fe });
+    expect(caps.text).toContain("你的权限上限");
+    expect(sc.model.for(fe).pending()).toBe(0);
+    expect(sc.model.pending()).toBe(1);
+    await sc.tell("后端在吗", { dotId: be });
+    await sc.settle();
+    expect(dotReplies(sc, be)).toEqual(["共用的回复"]);
     expect(sc.model.pending()).toBe(0);
   });
 
@@ -298,14 +320,20 @@ describe("advanceBy：按步推进时间，每步之后 settle", () => {
 
     // 默认 30 秒一步：70 秒分成 30、30、10，10 秒的定时器每步只触发一次，共 3 次。
     steps.length = 0;
+    const t1 = clock.peekMs();
     await s.advanceBy(70_000);
     expect(steps).toHaveLength(3);
+    // 最后一步只推剩下的 10 秒，不是整整一步：一共推了 70 秒（加上读时间走掉的几毫秒），不到 90 秒。
+    expect(clock.peekMs() - t1).toBeGreaterThanOrEqual(70_000);
+    expect(clock.peekMs() - t1).toBeLessThan(80_000);
   });
 
-  it("真实时钟、步长不大于 0 时报错；时长不大于 0 时只 settle", async () => {
+  it("真实时钟、步长不大于 0、时长不是有限的数时报错；时长不大于 0 时只 settle", async () => {
     const clock = new ManualClock();
     s = await Scenario.create({ bare: true, clock });
     await expect(s.advanceBy(60_000, 0)).rejects.toThrow(ScenarioError);
+    await expect(s.advanceBy(Number.POSITIVE_INFINITY)).rejects.toThrow(/有限/);
+    await expect(s.advanceBy(Number.NaN)).rejects.toThrow(/有限/);
     const t0 = clock.peekMs();
     await s.advanceBy(0);
     expect(clock.peekMs() - t0).toBeLessThan(1000);
