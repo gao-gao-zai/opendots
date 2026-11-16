@@ -184,7 +184,9 @@ describe("agent.handover：交给 Dot 接管（m2-spec 6.3）", () => {
     expect(h.text).toContain("把 README 改好");
     expect(h.text).toContain("/tmp/demo");
     expect(h.text).toContain("待处理的请求：没有");
-    expect(h.text).toContain("请用 work_order_open 的 adoptAgentIds 登记（D-92）");
+    expect(h.text).toContain("请用 work_order_open 的 adoptAgentIds 登记。");
+    // 给 Dot 看的文字不带决策编号（系统提示词的规则）。
+    expect(h.text).not.toMatch(/D-\d/);
     // 状态板要能单列"未挂任务单"的：有 Dot、没任务单、交接过来的（E 块按这几个字段查）。
     expect(s.state.find("agents", { dotId: to, workOrderId: null }).filter((x) => x.takenOverAt !== null).map((x) => x.id)).toEqual([agentId]);
   });

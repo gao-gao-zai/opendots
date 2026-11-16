@@ -80,9 +80,13 @@ function isEndedInfo(status: InfoTask["status"]): boolean {
   return INFO_TASK_TERMINAL.includes(status);
 }
 
-/** 交接过来、还没挂任务单的 Agent（m2-spec 2.3、6.3）。 */
-function isUntracked(a: Agent): boolean {
-  return a.createdBy === "user" && a.workOrderId === null;
+/**
+ * "未挂任务单"（m2-spec 2.3、3.3、6.3）：交给 Dot 接管（takenOverAt 有值）、还没挂任务单、没归档的 Agent。
+ * Dot 自己没挂任务单就派的 Agent 不算（状态板列在"Agent"一节）。状态板、Dot 的 agent_list（server/src/dot/read-tools.ts）、
+ * `/agents?untracked=1` 和层级图（server/src/http/reads.ts）用同一个条件。
+ */
+export function isUntrackedAgent(a: Pick<Agent, "dotId" | "workOrderId" | "takenOverAt" | "status">): boolean {
+  return a.dotId !== null && a.takenOverAt !== null && a.workOrderId === null && a.status !== "archived";
 }
 
 function stepsOf(plan: readonly PlanStep[]): Record<string, PlanStep["status"]> {
@@ -106,7 +110,7 @@ function workOrderEntry(w: WorkOrder, chief: boolean): WorkOrderEntry {
 }
 
 function agentEntry(a: Agent): AgentEntry {
-  return { status: a.status, title: clip(a.title, TITLE_MAX), untracked: isUntracked(a) };
+  return { status: a.status, title: clip(a.title, TITLE_MAX), untracked: isUntrackedAgent(a) };
 }
 
 /** 计划进度 x/y：完成和跳过的步骤算 x。 */
@@ -193,6 +197,8 @@ interface Section {
   blocks: string[][];
   /** 压缩时没列出的说明。 */
   note: string | null;
+  /** 截断时从这一节去掉了几项（renderFull 里记）。 */
+  dropped?: number;
 }
 
 /**
@@ -277,10 +283,10 @@ function sectionsOf(data: BoardData, level: Level): Section[] {
   const withRequests = new Set(data.requests.flatMap((r) => (r.agentId ? [r.agentId] : [])));
   return [
     { heading: "在办的任务单", blocks: data.orders.map((w) => specialistOrderBlock(w, level)), note: null },
-    agentSection("Agent", data.agents.filter((a) => !isUntracked(a)), level, withRequests),
+    agentSection("Agent", data.agents.filter((a) => !isUntrackedAgent(a)), level, withRequests),
     agentSection(
       "未挂任务单的 Agent（用户交给你、还没登记进任务单）",
-      data.agents.filter(isUntracked),
+      data.agents.filter(isUntrackedAgent),
       level,
       withRequests,
     ),
@@ -297,7 +303,8 @@ function boardText(at: string, chief: boolean, sections: Section[], dropped: num
   ];
   for (const s of sections) {
     lines.push("", `## ${s.heading}`);
-    if (s.blocks.length === 0 && !s.note) lines.push(dropped > 0 ? "（没有列出，见末尾）" : "没有。");
+    // 只有真被截掉了内容的节才写"见末尾"；本来就没有的照样写"没有。"。
+    if (s.blocks.length === 0 && !s.note) lines.push((s.dropped ?? 0) > 0 ? "（没有列出，见末尾）" : "没有。");
     for (const b of s.blocks) lines.push(...b);
     if (s.note) lines.push(s.note);
   }
@@ -330,6 +337,7 @@ function renderFull(data: BoardData, at: string, maxChars: number): string {
         for (const s of sections) if (s.blocks.length > 0 && (!pick || s.blocks.length >= pick.blocks.length)) pick = s;
         if (!pick) break;
         excess -= escapeEnvelope(pick.blocks.pop()!.join("\n")).length + 1;
+        pick.dropped = (pick.dropped ?? 0) + 1;
         dropped++;
       }
       // 只剩标题也放不下（上限设得太小）：硬截。

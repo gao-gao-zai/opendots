@@ -85,6 +85,24 @@ describe("任务单结束时停下信息搜集任务", () => {
     expect(notice.text).not.toContain("inf_s");
   });
 
+  it("给总 Dot 的那条平台通知：结果过了总闸改成 held 时跟着 held，不单独唤醒它；状态写中文", () => {
+    const a = setupA();
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { dotWakesPerHour: 1 } } } });
+    const id = createOrder(a.s, a.chief, a.spec);
+    accept(a.s, a.spec, id);
+    // 先来一条受阻的更新（source=dot），用掉这一小时的名额。
+    expect(update(a.s, a.spec, id, { blockedReason: "等接口" }).ok).toBe(true);
+    stop.mockImplementation(() => [{ infoTaskId: "inf_c", dotId: a.chief, before: "running", outcome: "stopping" }]);
+    update(a.s, a.spec, id, { status: "completed", result: "好了" });
+    const mine = deliveriesOf(a.s, a.chief).filter((x) => x.attrs.work_order === id);
+    const result = mine.find((x) => x.kind === "work_order_result")!;
+    const notice = mine.find((x) => x.kind === "platform_notice")!;
+    expect(result.status).toBe("held");
+    expect(notice.status).toBe("held");
+    expect(notice.text).toContain("已经结束：已完成。");
+    expect(notice.text).not.toContain("completed");
+  });
+
   it("总 Dot 取消的：它自己的任务写进 work_order_cancel 的工具结果；你取消的：写进给总 Dot 的那条通知", () => {
     const a = setupA();
     const mixed = () => [

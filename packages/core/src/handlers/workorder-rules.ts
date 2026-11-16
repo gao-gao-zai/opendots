@@ -38,7 +38,7 @@ export interface Problem {
 
 export const MSG_ENDED = "任务单已经结束";
 export const MSG_ACCEPT_FIRST = "先用 work_order_update 接受任务单（status=working），或者拒绝（status=rejected，写明 rejectReason）";
-export const MSG_USER_ORDER_NO_REJECT = "用户交代的任务单不能拒绝：有不同意见，直接跟用户说（D-92）";
+export const MSG_USER_ORDER_NO_REJECT = "用户交代的任务单不能拒绝：有不同意见，直接跟用户说";
 
 /**
  * 办理方用 work_order.update 能不能从 from 转到 to（m2-spec 2.4 的表）。只看状态和来源，不看字段；身份另在处理函数里核对。
