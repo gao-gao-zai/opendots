@@ -454,7 +454,6 @@ export const windowsSandboxMode: Record<WindowsSandboxMode, string> = {
   elevated: "elevated",
 };
 
-/** 按种类取标签，取不到时原样显示。 */
 // ---- 里程碑 3：记忆和压缩（m3-spec 2.1、9.2） ----
 
 export const memoryType: Record<MemoryType, string> = {
@@ -504,6 +503,7 @@ export const compactionPhase: Record<CompactionStatus, string> = {
   failed: "失败",
 };
 
+/** 按种类取标签，取不到时原样显示。 */
 export function label(map: Readonly<Record<string, string>>, key: string | null | undefined): string {
   if (!key) return "—";
   return map[key] ?? key;

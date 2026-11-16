@@ -9,15 +9,27 @@ import { formatCost } from "../info/info.ts";
 /** "新开会话"的确认框（m3-spec 7.12）。 */
 export const NEW_SESSION_CONFIRM = "新会话里没有现在这段对话的摘要，只有记忆、用户档案和状态板。只是上下文太长的话，用“现在压缩”。";
 
-/** "现在压缩"的确认框。 */
-export const COMPACT_NOW_CONFIRM =
-  "现在压缩这个会话？Dot 正在跑的这一轮会先做完，然后先存一次记忆，再写摘要、换成新会话。存记忆和写摘要要花一次模型请求的钱。";
+/** "现在压缩"的确认框（和收件箱共用，放在 lib/compactConfirm.ts）。 */
+export { COMPACT_NOW_CONFIRM } from "../../lib/compactConfirm.ts";
 
 /** 头部的用量："上下文 N / 触发点 M"（m3-spec 9.2）。没有读数时为 null。 */
 export function usageText(lastContextTokens: number | null | undefined, trigger: number | null | undefined): string | null {
   if (lastContextTokens === null || lastContextTokens === undefined) return null;
   const base = `上下文 ${formatTokens(lastContextTokens)}`;
   return trigger ? `${base} / 触发点 ${formatTokens(trigger)}` : base;
+}
+
+/**
+ * 压缩记录按开始时间排成新的在前。服务端给的列表本来就是，但 SSE 推来的新记录会追加在缓存列表的末尾，
+ * 所以取"最近一次"时不能只看列表顺序。
+ */
+export function newestFirst<T extends Pick<DotCompactionListItem, "startedAt">>(list: readonly T[]): T[] {
+  return [...list].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+
+/** 最近一次失败的压缩（按开始时间，不看列表顺序）。 */
+export function lastFailedCompaction<T extends Pick<DotCompactionListItem, "startedAt" | "status">>(list: readonly T[]): T | null {
+  return newestFirst(list).find((c) => c.status === "failed") ?? null;
 }
 
 /** 还在进行的那次压缩（列表新的在前）。 */
@@ -32,15 +44,15 @@ export function compactingBadgeText(active: Pick<DotCompactionListItem, "status"
 
 /**
  * 自动压缩失败到上限时的横幅（m3-spec 7.8）："自动压缩已经失败 3 次，不再自动重试：<最后的原因>"。
- * 不到上限、或者 Dot 正在压缩时为 null。compactions 新的在前。
+ * 不到上限、或者 Dot 正在压缩时为 null。"最后的原因"按开始时间取最近的一次，不看列表顺序。
  */
 export function autoFailLimitText(
   session: Pick<DotSession, "id" | "compactFailures"> | null,
   autoFailuresMax: number,
-  compactions: readonly Pick<DotCompactionListItem, "sessionId" | "trigger" | "status" | "error">[],
+  compactions: readonly Pick<DotCompactionListItem, "sessionId" | "trigger" | "status" | "error" | "startedAt">[],
 ): string | null {
   if (!session || session.compactFailures < autoFailuresMax) return null;
-  const last = compactions.find((c) => c.sessionId === session.id && c.trigger === "threshold" && c.status === "failed");
+  const last = newestFirst(compactions).find((c) => c.sessionId === session.id && c.trigger === "threshold" && c.status === "failed");
   return `自动压缩已经失败 ${session.compactFailures} 次，不再自动重试：${last?.error ?? "原因没有记下"}`;
 }
 

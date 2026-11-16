@@ -12,13 +12,14 @@ import { formatTime } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { isOldToolset, lacksMemoryTools } from "../../lib/status.ts";
 import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
+import { confirmCompact } from "../../lib/compactConfirm.ts";
 import {
-  COMPACT_NOW_CONFIRM,
   NEW_SESSION_CONFIRM,
   activeCompaction,
   autoFailLimitText,
   compactingBadgeText,
   contextFullText,
+  lastFailedCompaction,
   usageText,
 } from "./compaction.ts";
 
@@ -44,11 +45,6 @@ function useDotActions(dot: Dot) {
 /** "新开会话"先确认（m3-spec 7.12）：新会话里没有摘要。 */
 function confirmNewSession(go: () => void): void {
   if (window.confirm(NEW_SESSION_CONFIRM)) go();
-}
-
-/** "现在压缩"、"重试压缩"先确认：要花一次模型请求的钱。 */
-function confirmCompact(go: () => void): void {
-  if (window.confirm(COMPACT_NOW_CONFIRM)) go();
 }
 
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
@@ -164,7 +160,7 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
   const busy = newSession.isPending || compact.isPending || dot.rotating || dot.compacting;
   // context_full 的文字（m3-spec 7.9）：通知里有按估算写好的那句就照用，没有时按最近一次失败的压缩写
   const fullNotice = contextFull ? (unread.data?.items.find((n) => n.kind === "context_full" && n.dotId === dot.id) ?? null) : null;
-  const lastFailed = list.find((c) => c.status === "failed") ?? null;
+  const lastFailed = lastFailedCompaction(list);
   return (
     <>
       {noMemoryTools && (

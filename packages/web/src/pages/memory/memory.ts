@@ -14,9 +14,12 @@ import {
 import { ApiRequestError } from "../../api/client.ts";
 import { formatTime } from "../../lib/format.ts";
 
-/** 409 conflict：别人（多半是 Dot）在你打开之后改过（m3-spec 3.6）。 */
+/**
+ * 版本对不上（m3-spec 3.6）：别人（多半是 Dot）在你打开之后改过。只认 code 为 conflict、或者 details 带 currentRev 的；
+ * 别的 409（invalid_state 的同名、已删除，limit_exceeded 的超上限等）不是"被改过"，照常显示服务端的原话。
+ */
 export function isConflict(err: unknown): boolean {
-  return err instanceof ApiRequestError && (err.status === 409 || err.code === "conflict");
+  return err instanceof ApiRequestError && (err.code === "conflict" || conflictRev(err) !== null);
 }
 
 /** 服务端 409 的 details 里带着现在的版本。 */

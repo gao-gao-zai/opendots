@@ -22,6 +22,9 @@ const SORTS = [
   { value: "title", label: "按标题" },
 ] as const;
 
+/** 搜索时多一个"按相关程度"（服务端带 q 不带 sort 时的顺序），也是搜索时的默认。 */
+const RELEVANCE = { value: "relevance", label: "按相关程度" } as const;
+
 function TargetList({ target }: { target: MemoryTarget }) {
   const dots = useDots();
   const items = sortDots(dots.data?.items ?? []);
@@ -94,12 +97,27 @@ function MemoryRow({ m, dotId, selected }: { m: MemoryListItem; dotId: string; s
   );
 }
 
-/** 列表的筛选：搜索框、类型、排序、显示已删除。 */
+/**
+ * 实际用的排序：没选过（""）时，搜索按相关程度、不搜索按最近更新；不搜索时选过的"按相关程度"不算数。
+ */
+export function effectiveMemorySort(q: string, sort: string): string {
+  const searching = q.trim() !== "";
+  if (!sort) return searching ? RELEVANCE.value : "updated";
+  if (sort === RELEVANCE.value && !searching) return "updated";
+  return sort;
+}
+
+/**
+ * 列表的筛选：搜索框、类型、排序、显示已删除。sort 是 effectiveMemorySort 的结果。
+ * 服务端不带 sort 时：带 q 按相关程度，不带 q 按最近更新；所以只有这两种情况省掉 sort，其余都明确带上
+ * （搜索时选"最近更新的在前"要带 sort=updated，不然回来的是相关程度的顺序）。
+ */
 export function memoryListFilter(q: string, type: string, sort: string, showDeleted: boolean): MemoryListFilter {
   const f: MemoryListFilter = {};
-  if (q.trim()) f.q = q.trim();
+  const query = q.trim();
+  if (query) f.q = query;
   if (type) f.type = type;
-  if (sort && sort !== "updated") f.sort = sort;
+  if (sort && sort !== RELEVANCE.value && !(sort === "updated" && !query)) f.sort = sort;
   if (showDeleted) f.status = "live,deleted";
   return f;
 }
@@ -107,9 +125,11 @@ export function memoryListFilter(q: string, type: string, sort: string, showDele
 function DotMemories({ target, chiefId, dotName }: { target: Extract<MemoryTarget, { kind: "dot" }>; chiefId: string | null; dotName: string }) {
   const [q, setQ] = useState("");
   const [type, setType] = useState("");
-  const [sort, setSort] = useState("updated");
+  const [sort, setSort] = useState("");
   const [showDeleted, setShowDeleted] = useState(false);
-  const filter = memoryListFilter(q, type, sort, showDeleted);
+  const shownSort = effectiveMemorySort(q, sort);
+  const sorts = q.trim() ? [RELEVANCE, ...SORTS] : SORTS;
+  const filter = memoryListFilter(q, type, shownSort, showDeleted);
   const memories = useMemories(target.dotId, filter);
   const items = memories.data?.items ?? [];
   const { dotId, memoryId } = target;
@@ -137,8 +157,8 @@ function DotMemories({ target, chiefId, dotName }: { target: Extract<MemoryTarge
               </option>
             ))}
           </select>
-          <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
-            {SORTS.map((s) => (
+          <select aria-label="排序" value={shownSort} onChange={(e) => setSort(e.target.value)}>
+            {sorts.map((s) => (
               <option key={s.value} value={s.value}>
                 {s.label}
               </option>
@@ -177,7 +197,7 @@ function DotMemories({ target, chiefId, dotName }: { target: Extract<MemoryTarge
               <div className="page-head">
                 <h1>{dotName} 的记忆历史</h1>
               </div>
-              <WriteHistory filter={{ scope: dotId }} chiefId={chiefId} onReload={() => undefined} />
+              <WriteHistory filter={{ scope: dotId }} chiefId={chiefId} />
             </>
           ) : (
             <>
@@ -224,16 +244,16 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
   const chiefId = list.find((d) => d.role === "chief")?.id ?? null;
   const dot = target.kind === "dot" ? list.find((d) => d.id === target.dotId) : undefined;
   return (
-    <div className="split dots" style={{ gridTemplateColumns: "220px 300px minmax(0, 1fr)" }}>
+    <div className="split memory">
       <TargetList target={target} />
       {target.kind === "profile" ? (
-        <section className="column" style={{ gridColumn: "2 / 4" }}>
+        <section className="column wide">
           <ProfileView history={target.history} chiefId={chiefId} />
         </section>
       ) : target.kind === "dot" ? (
         <DotMemories key={target.dotId} target={target} chiefId={chiefId} dotName={dot?.name ?? target.dotId} />
       ) : (
-        <section className="column" style={{ gridColumn: "2 / 4" }}>
+        <section className="column wide">
           <Empty>从左边选一个 Dot 看它的记忆，或者选"用户档案"。</Empty>
         </section>
       )}

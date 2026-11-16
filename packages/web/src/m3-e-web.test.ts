@@ -2,7 +2,7 @@
 // 块 E：里程碑 3 的网页（m3-spec 9.2、3.6、5.3、7.8、7.9、7.12、8.3）——记忆页、档案的确认、撤销的确认框、
 // 409 的提示、Dot 对话页的用量、徽标、横幅和按钮、会话分隔线、设置页、缓存更新。
 // 纯函数直接测；页面用服务端渲染跑一遍（node 环境，数据事先放进查询缓存，假的客户端不会被调用）。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -37,12 +37,15 @@ import {
   compactingBadgeText,
   compactionDividerText,
   contextFullText,
+  lastFailedCompaction,
+  newestFirst,
   savedMemoryCount,
   splitSeed,
   usageText,
 } from "./pages/dots/compaction.ts";
-import { SaveError, WriteHistory } from "./pages/memory/MemoryBits.tsx";
-import { MemoryPage, memoryListFilter } from "./pages/memory/MemoryPage.tsx";
+import { SaveError, WriteHistory, reloadAfterRevertConflict } from "./pages/memory/MemoryBits.tsx";
+import { MemoryPage, effectiveMemorySort, memoryListFilter } from "./pages/memory/MemoryPage.tsx";
+import { COMPACT_NOW_CONFIRM, compactRetryAllowed, confirmCompact } from "./lib/compactConfirm.ts";
 import { ProfileView } from "./pages/memory/ProfileView.tsx";
 import {
   canConfirmProfile,
@@ -512,7 +515,7 @@ describe("Dot 对话页（m3-spec 9.2）", () => {
 
 describe("通知和设置", () => {
   it("总 Dot 改了档案的通知链到档案历史；压缩失败的链到对话页，附重试压缩", () => {
-    const render = setup();
+    const render = setup((qc) => qc.setQueryData(qk.dot("dot_1"), dot()));
     const p = render(createElement(NotificationCard, { notification: notification({ kind: "user_profile_changed", title: "总 Dot 改了用户档案" }) }));
     expect(p).toContain('href="#/memory/profile?tab=history"');
     const c = render(createElement(NotificationCard, { notification: notification({ kind: "compaction_failed", body: "前端 Dot 压缩失败：超时。它会在原来的会话上继续。" }) }));
@@ -523,5 +526,139 @@ describe("通知和设置", () => {
   it("设置 → 记忆和压缩：三组，标签是压缩触发点和硬上限，写了默认值", () => {
     const out = setup()(createElement(MemorySettings));
     for (const s of ["压缩触发点", "硬上限", "保留的原文（token）", "自动压缩连续失败几次后不再自动重试", "每条记忆的字数上限", "用户档案的字数上限", "默认 20000"]) expect(out, s).toContain(s);
+  });
+});
+
+describe("审查修复", () => {
+  it("只有 conflict（或带 currentRev）才算被改过；别的 409 照常显示服务端的原话", () => {
+    expect(isConflict(new ApiRequestError(409, "conflict", "这条记忆已经被改过（现在是第 4 版），请重新加载", { currentRev: 4 }))).toBe(true);
+    expect(isConflict(new ApiRequestError(409, "conflict", "x"))).toBe(true);
+    const same = new ApiRequestError(409, "invalid_state", "已有同名的记忆 mem_x");
+    const limit = new ApiRequestError(409, "limit_exceeded", "这个 Dot 的记忆已经到上限");
+    expect(isConflict(same)).toBe(false);
+    expect(isConflict(limit)).toBe(false);
+    expect(isConflict(new ApiRequestError(409, "rejected", "x"))).toBe(false);
+    const render = setup();
+    for (const err of [same, limit]) {
+      const out = render(createElement(SaveError, { error: err, onReload: () => undefined }));
+      expect(out).toContain(err.message);
+      expect(out).not.toContain("已经被改过");
+      expect(out).not.toContain("重新加载");
+    }
+    expect(render(createElement(SaveError, { error: new ApiRequestError(409, "conflict", "x", { currentRev: 4 }), onReload: () => undefined }))).toContain("已经被改过");
+  });
+
+  it("通知上的重试压缩：只在 Dot 现在还需要时给", () => {
+    expect(compactRetryAllowed("context_full", dot({ status: "context_full" }))).toBe(true);
+    // 旧的 context_full 通知：Dot 后来新开会话、已经好了
+    expect(compactRetryAllowed("context_full", dot({ status: "idle" }))).toBe(false);
+    expect(compactRetryAllowed("compaction_failed", dot())).toBe(true);
+    expect(compactRetryAllowed("compaction_failed", dot({ compacting: true }))).toBe(false);
+    expect(compactRetryAllowed("compaction_failed", dot({ rotating: true }))).toBe(false);
+    expect(compactRetryAllowed("compaction_failed", dot({ currentSessionId: null }))).toBe(false);
+    expect(compactRetryAllowed("compaction_failed", undefined)).toBe(false);
+    expect(compactRetryAllowed("usage_warning", dot())).toBe(false);
+
+    const card = (d: ReturnType<typeof dot> | null, kind: "compaction_failed" | "context_full") =>
+      setup((qc) => {
+        if (d) qc.setQueryData(qk.dot("dot_1"), d);
+      })(createElement(NotificationCard, { notification: notification({ kind, status: "read" }) }));
+    expect(card(dot({ status: "idle" }), "context_full")).not.toContain("重试压缩");
+    expect(card(dot({ status: "idle" }), "context_full")).toContain('href="#/dots/dot_1"');
+    expect(card(dot({ status: "context_full" }), "context_full")).toContain(">重试压缩</button>");
+    expect(card(dot({ compacting: true }), "compaction_failed")).not.toContain("重试压缩");
+    expect(card(null, "compaction_failed")).not.toContain("重试压缩");
+  });
+
+  it("通知上的重试压缩先确认，取消就不发", () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("window", { confirm });
+    try {
+      const go = vi.fn();
+      // 和对话页共用同一个确认
+      confirmCompact(go);
+      expect(confirm).toHaveBeenCalledWith(COMPACT_NOW_CONFIRM);
+      expect(go).not.toHaveBeenCalled();
+      confirm.mockReturnValue(true);
+      confirmCompact(go);
+      expect(go).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("压缩记录不按列表顺序：取开始时间最近的那次失败", () => {
+    const s = dotSession({ id: "dss_1", compactFailures: 3 });
+    // SSE 推来的新记录追加在末尾：旧的在前
+    const list = [
+      compaction({ id: "old", sessionId: "dss_1", status: "failed", error: "旧原因", startedAt: "2026-11-15T09:00:00.000Z" }),
+      compaction({ id: "new", sessionId: "dss_1", status: "failed", error: "新原因", startedAt: "2026-11-15T11:00:00.000Z" }),
+    ];
+    expect(autoFailLimitText(s, 3, list)).toBe("自动压缩已经失败 3 次，不再自动重试：新原因");
+    expect(lastFailedCompaction(list)?.id).toBe("new");
+    expect(newestFirst(list).map((c) => c.id)).toEqual(["new", "old"]);
+    expect(lastFailedCompaction([compaction()])).toBeNull();
+  });
+
+  it("搜索时排序默认按相关程度，选了最近更新就明确带上", () => {
+    expect(effectiveMemorySort("", "")).toBe("updated");
+    expect(effectiveMemorySort("部署", "")).toBe("relevance");
+    expect(effectiveMemorySort("", "relevance")).toBe("updated");
+    expect(effectiveMemorySort("部署", "updated")).toBe("updated");
+    expect(memoryListFilter("部署", "", "relevance", false)).toEqual({ q: "部署" });
+    expect(memoryListFilter("部署", "", "updated", false)).toEqual({ q: "部署", sort: "updated" });
+    expect(memoryListFilter("", "", "updated", false)).toEqual({});
+    expect(memoryListFilter("部署", "", "title", false)).toEqual({ q: "部署", sort: "title" });
+  });
+
+  it("撤销遇到 409 后的重新加载：清掉错误、重新拉历史，外面没有要做的也行", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    qc.setQueryData(qk.memoryWrites({ scope: "dot_1" }), paged([write()]));
+    qc.setQueryData(qk.userProfile(), profile());
+    const reset = vi.fn();
+    reloadAfterRevertConflict(qc, reset);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryState(qk.memoryWrites({ scope: "dot_1" }))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.userProfile())?.isInvalidated).toBe(true);
+    const outer = vi.fn();
+    reloadAfterRevertConflict(qc, reset, outer);
+    expect(outer).toHaveBeenCalledTimes(1);
+  });
+
+  it("压缩触发点跟着设置、模型、当前会话、新 Dot 重新拉；用过记忆后索引重新拉", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const fresh = () => qc.setQueryData(qk.dots(), listOf([dotItem()]));
+    const stale = () => qc.getQueryState(qk.dots())?.isInvalidated;
+
+    fresh();
+    applyCacheOps(qc, planCacheOps(stored({ type: "settings.updated", payload: DEFAULT_SETTINGS })));
+    expect(stale()).toBe(true);
+
+    fresh();
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ status: "running" }) })));
+    expect(stale()).toBe(false);
+    expect(qc.getQueryData<{ items: DotListItem[] }>(qk.dots())?.items[0]?.compactionTrigger).toBe(120_000);
+
+    fresh();
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ model: { ...dot().model, contextWindow: 8_000 } }) })));
+    expect(stale()).toBe(true);
+
+    fresh();
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ currentSessionId: "dss_2" }) })));
+    expect(stale()).toBe(true);
+
+    fresh();
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.created", payload: dot({ id: "dot_9" }) })));
+    expect(stale()).toBe(true);
+
+    qc.setQueryData(qk.memoryIndex("dot_1"), { total: 1, shown: 1, bytes: 10, truncated: false, text: "x" });
+    applyCacheOps(qc, planCacheOps(stored({ type: "memory_usage.updated", payload: { id: "mem_1", dotId: "dot_1", useCount: 7, lastUsedAt: AT } })));
+    expect(qc.getQueryState(qk.memoryIndex("dot_1"))?.isInvalidated).toBe(true);
+  });
+
+  it("记忆页用自己的版式类，不用行内的列宽", () => {
+    const out = setup((qc) => qc.setQueryData(qk.dots(), listOf([dotItem()])))(createElement(MemoryPage, { route: { page: "memory", target: { kind: "profile", history: false } } }));
+    expect(out).toContain('class="split memory"');
+    expect(out).not.toContain("grid-template-columns");
   });
 });

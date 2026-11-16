@@ -399,6 +399,8 @@ export function useDotCompactions(dotId: string | null) {
     queryKey: qk.dotCompactions(dotId ?? ""),
     queryFn: () => api.get<ListPage<DotCompactionListItem>>(`/dots/${enc(dotId ?? "")}/compactions`),
     enabled: !!dotId,
+    // SSE 推来的新记录追加在缓存列表末尾：按开始时间重新排成新的在前（和服务端一致）
+    select: (d) => ({ ...d, items: [...d.items].sort((a, b) => b.startedAt.localeCompare(a.startedAt)) }),
   });
 }
 

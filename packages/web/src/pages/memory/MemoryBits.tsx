@@ -2,6 +2,7 @@
 // 记忆页和档案页共用的部件（m3-spec 3.6、9.2）：409 的提示、仓库落后的一行、写入历史（展开看前后对比、一键撤销）。
 import { useState } from "react";
 import type { ReactNode } from "react";
+import type { QueryClient } from "@tanstack/react-query";
 import type { MemoryDetail, MemoryWrite, UserProfile } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -48,7 +49,7 @@ export function RepoLagBanner({ scope }: { scope: string }) {
   const repos = useMemoryRepos();
   const text = repoLagText(repos.data?.items.find((r) => r.id === scope));
   return text ? (
-    <div className="banner tone-warn" style={{ margin: "-16px -20px 12px" }}>
+    <div className="banner tone-warn page-banner top">
       <span className="grow">{text}</span>
     </div>
   ) : null;
@@ -71,16 +72,7 @@ export function DiffView({ before, after }: { before: string; after: string }) {
   return (
     <pre>
       {lines.map((l, i) => (
-        <div
-          key={i}
-          style={
-            l.kind === "add"
-              ? { background: "color-mix(in srgb, var(--tone-ok) 14%, transparent)" }
-              : l.kind === "del"
-                ? { background: "color-mix(in srgb, var(--tone-bad) 12%, transparent)", textDecoration: "line-through" }
-                : undefined
-          }
-        >
+        <div key={i} className={l.kind === "add" ? "diff-add" : l.kind === "del" ? "diff-del" : undefined}>
           {l.kind === "add" ? "+ " : l.kind === "del" ? "- " : "  "}
           {l.text}
         </div>
@@ -114,6 +106,16 @@ export function LazyFold({ summary, children }: { summary: ReactNode; children: 
   );
 }
 
+/**
+ * 撤销遇到 409 后的"重新加载"：清掉撤销的错误提示，重新拉写入历史、记忆和档案，再让外面那一页做它自己的
+ * （仓库的历史页外面没有要做的）。
+ */
+export function reloadAfterRevertConflict(queryClient: QueryClient, resetRevert: () => void, onReload?: () => void): void {
+  resetRevert();
+  for (const queryKey of [["memoryWrites"], ["memories"], ["memory"], qk.userProfile()]) void queryClient.invalidateQueries({ queryKey });
+  onReload?.();
+}
+
 export interface HistoryProps {
   /** 按仓库（Dot 编号或 profile）或者按一条记忆。 */
   filter: { scope?: string; memoryId?: string };
@@ -122,8 +124,8 @@ export interface HistoryProps {
   profile?: Pick<UserProfile, "rev"> | null;
   /** 撤销成功（或者遇到 409 要重新加载）后调用。 */
   onReverted?: () => void;
-  /** 409 时"重新加载"。 */
-  onReload: () => void;
+  /** 409 时"重新加载"：撤销的错误和历史本身由 WriteHistory 清掉、重新拉，这里只管外面那一页要重新拉的。 */
+  onReload?: () => void;
 }
 
 /**
@@ -131,7 +133,7 @@ export interface HistoryProps {
  * 撤销前读这条记忆现在的版本作为 baseRev，确认框按 3.6 写清后果（之后还改过几次）。
  */
 export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }: HistoryProps) {
-  const { api } = useServices();
+  const { api, queryClient } = useServices();
   const writes = useMemoryWrites(filter);
   const all = flattenPages(writes.data);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -140,6 +142,8 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
     invalidate: () => [["memoryWrites"], ["memories"], ["memory"], qk.userProfile()],
     onSuccess: () => onReverted?.(),
   });
+
+  const reloadAfterConflict = () => reloadAfterRevertConflict(queryClient, revert.reset, onReload);
 
   async function onRevert(w: MemoryWrite) {
     setPrepError(null);
@@ -168,7 +172,7 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
   if (writes.error) return <ErrorBox error={writes.error} />;
   return (
     <div style={{ display: "grid", gap: 6 }}>
-      <SaveError error={revert.error} onReload={onReload} />
+      <SaveError error={revert.error} onReload={reloadAfterConflict} />
       <ErrorBox error={prepError} />
       <SecretsHiddenNotice result={revert.data?.result} />
       {revert.isSuccess && <div className="notice">已撤销，历史里多了一条写入。</div>}

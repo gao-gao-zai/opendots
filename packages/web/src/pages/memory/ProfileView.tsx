@@ -25,7 +25,7 @@ function ChiefBanner({ profile }: { profile: UserProfile }) {
   const text = profileChiefBanner(profile, last.data?.write.reason ?? null);
   if (!text) return null;
   return (
-    <div className="banner tone-warn" style={{ margin: "0 -20px 12px" }}>
+    <div className="banner tone-warn page-banner">
       <span className="grow">
         {text}。看过没问题就点"确认档案"；不同意就改掉，或者在 <a href={links.profile(true)}>历史</a> 里撤销。
       </span>
