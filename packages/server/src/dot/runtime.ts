@@ -240,7 +240,8 @@ export class DotRuntime {
 
   /**
    * 它发起的信息搜集用量变了（m2-spec 3.7）：Dot 空闲时，在跑的信息搜集让今天的花费到了上限，当场暂停，
-   * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查。
+   * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查；
+   * 这一轮没再发请求就结束的，抽水结束时（kick）再补查一次。
    * 在事件发布的回调里调用，提交放到微任务里，不在别的命令的处理中途嵌套提交。
    */
   noteInfoCost(): void {
@@ -666,6 +667,9 @@ export class DotRuntime {
       .then(() => {
         if (this.pumping === p) this.pumping = null;
         if (this.pumpAgain && gen === this.gen) this.kick();
+        // 在跑的这一轮期间信息搜集的用量过了上限（noteInfoCost 那时跳过了），这一轮又没再发请求就结束了：
+        // 现在空闲了，补查一次，免得超了上限的 Dot 一直不暂停、它排着的任务照常启动（m2-spec 3.7）。
+        else this.noteInfoCost();
       });
     this.pumping = p;
   }
