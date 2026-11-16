@@ -1,11 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 读接口（7.2，READ_ROUTES）：直接读读模型；列表返回 { items, nextCursor }。
-import type { Workspace } from "@opendots/contracts";
+// 里程碑 2 的读接口（m2-spec 8.1）：层级图、任务单详情、Dot 消息、信息搜集任务和它的记录、网页。
+// 网页接口一律返回 JSON、参数都校验（m2-spec 8.2 末尾：外部内容不能被浏览器当成 HTML）。
+import {
+  AgentStatus,
+  WORK_ORDER_TERMINAL,
+  WorkOrderStatus,
+  type Agent,
+  type Dot,
+  type DotHierarchy,
+  type DotListItem,
+  type DotMail,
+  type HierarchyAgent,
+  type HierarchyDot,
+  type InfoTask,
+  type WorkOrder,
+  type WorkOrderDetail,
+  type Workspace,
+} from "@opendots/contracts";
 import type { Collection, Entities, Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
-import { HttpError, badRequest, notFound } from "./errors.ts";
+import { badRequest, notFound } from "./errors.ts";
+import { infoTaskFiles, pageInfoLog, parseInfoLog, parseInfoPageFile } from "./info-files.ts";
+import {
+  AGENTS_QUERY,
+  DOT_MAILS_QUERY,
+  DOTS_QUERY,
+  INFO_TASKS_QUERY,
+  QUERY_VALUE_MAX,
+  QUERY_VALUES_MAX,
+  WORK_ORDERS_QUERY,
+  type QueryParam,
+} from "./read-filters.ts";
 
 export const DEFAULT_PAGE_LIMIT = 100;
 export const MAX_PAGE_LIMIT = 1000;
@@ -24,6 +52,42 @@ export function whereFrom<C extends Collection>(c: Context, fields: readonly str
     where[f] = parts.length === 1 ? (parts[0] as string) : parts;
   }
   return where as Where<Entities[C]>;
+}
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * 按 read-filters.ts 的说明取查询参数并校验：有取值范围的必须在范围里，编号类的不能太长、不能有控制字符。
+ * 值里有逗号就是"属于其中之一"（single 的除外）。不认识的参数忽略，和 M1 一样。
+ */
+export function filterFrom(c: Context, params: readonly QueryParam[]): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const p of params) {
+    const raw = c.req.query(p.name);
+    if (raw === undefined || raw === "") continue;
+    const parts = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
+    if (parts.length === 0) continue;
+    if (p.single && parts.length > 1) throw badRequest(`${p.name} 只能写一个值`);
+    if (parts.length > QUERY_VALUES_MAX) throw badRequest(`${p.name} 最多列 ${QUERY_VALUES_MAX} 个`);
+    for (const v of parts) {
+      if (p.values) {
+        if (!p.values.includes(v)) throw badRequest(`${p.name} 只能是 ${p.values.join("、")}`);
+      } else if (v.length > QUERY_VALUE_MAX || hasControlChar(v)) {
+        throw badRequest(`${p.name} 不对`);
+      }
+    }
+    out[p.name] = parts.length === 1 ? (parts[0] as string) : parts;
+  }
+  return out;
 }
 
 /** ?after=&limit=。after 缺省为 -1（序号从 0 开始也能读到第一条）。 */
@@ -67,7 +131,33 @@ const LABEL: Partial<Record<Collection, string>> = {
   items: "条目",
   checkRuns: "检查运行",
   merges: "合并",
+  dotMails: "Dot 消息",
+  infoTasks: "信息搜集任务",
 };
+
+/** 还没结束的任务单状态（层级图只列在办的）。 */
+const OPEN_WORK_ORDER: readonly WorkOrderStatus[] = WorkOrderStatus.options.filter((s) => !WORK_ORDER_TERMINAL.includes(s));
+/** 没归档的 Agent 状态。 */
+const NOT_ARCHIVED: readonly Agent["status"][] = AgentStatus.options.filter((s) => s !== "archived");
+
+/** 先按 createdAt，相同时按编号。 */
+function byCreated<T extends { id: string; createdAt: string }>(rows: T[]): T[] {
+  return rows.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/** 页号：正整数（m2-spec 8.1，不拿参数直接拼路径）。 */
+export function pageNumber(raw: string): number {
+  if (!/^[1-9][0-9]{0,8}$/.test(raw)) throw badRequest("页号必须是正整数");
+  return Number(raw);
+}
+
+/** 读不到的文件不算错误（任务还没开始、没抓到这一页），只有别的原因才记一笔。 */
+function isMissingFile(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === "ENOENT";
+}
 
 export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   const { store } = deps;
@@ -122,12 +212,12 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   });
 
   // ---- Dot ----
-  get("/dots", (c) => c.json(list(store.find("dots", whereFrom<"dots">(c, ["status"])))));
-  // 里程碑 2 的读接口（m2-spec 8.1）先占好位置，G 块实现。/dots/hierarchy 要在 /dots/:id 前面注册。
-  const notYet = (): Response => {
-    throw new HttpError("bad_request", "未实现");
-  };
-  get("/dots/hierarchy", notYet);
+  get("/dots", (c) => {
+    const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>);
+    return c.json(list(rows.map((d): DotListItem => ({ ...d, toolsetVersion: toolsetVersionOf(d) }))));
+  });
+  // /dots/hierarchy 要在 /dots/:id 前面注册
+  get("/dots/hierarchy", (c) => c.json(hierarchy()));
   get("/dots/:id", (c) => c.json(mustGet("dots", param(c, "id"))));
   get("/dots/:id/sessions", (c) => {
     const dotId = mustGet("dots", param(c, "id")).id;
@@ -147,13 +237,37 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   });
 
   // ---- 任务单 ----
-  get("/work-orders", (c) => c.json(list(store.find("workOrders", whereFrom<"workOrders">(c, ["dotId", "status"])))));
-  get("/work-orders/:id", (c) => c.json(mustGet("workOrders", param(c, "id"))));
+  get("/work-orders", (c) => c.json(list(store.find("workOrders", filterFrom(c, WORK_ORDERS_QUERY) as Where<WorkOrder>))));
+  get("/work-orders/:id", (c) => {
+    const wo = mustGet("workOrders", param(c, "id"));
+    const workOrderId = wo.id;
+    const detail: WorkOrderDetail = {
+      ...wo,
+      agents: byCreated(store.find("agents", { workOrderId })),
+      infoTasks: byCreated(store.find("infoTasks", { workOrderId })),
+      dotMails: byCreated(store.find("dotMails", { workOrderId })),
+    };
+    return c.json(detail);
+  });
 
   // ---- Agent ----
-  get("/agents", (c) =>
-    c.json(list(store.find("agents", whereFrom<"agents">(c, ["dotId", "workOrderId", "workspaceId", "status"])))),
-  );
+  get("/agents", (c) => {
+    const { owner, untracked, ...rest } = filterFrom(c, AGENTS_QUERY);
+    const where: Record<string, string | string[] | null> = { ...rest };
+    if (owner !== undefined) {
+      if (rest.dotId !== undefined) throw badRequest("owner=none 不能和 dotId 一起用");
+      where.dotId = null;
+    }
+    if (untracked !== undefined) {
+      if (owner !== undefined) throw badRequest("owner=none 和 untracked=1 不能一起用");
+      if (rest.workOrderId !== undefined) throw badRequest("untracked=1 不能和 workOrderId 一起用");
+      where.workOrderId = null;
+    }
+    let rows = store.find("agents", where as Where<Agent>);
+    // 有 Dot、没挂任务单（m2-spec 2.3）："有 Dot"在 Where 里写不出来，查出来再筛
+    if (untracked !== undefined) rows = rows.filter((a) => a.dotId !== null);
+    return c.json(list(rows));
+  });
   get("/agents/:id", (c) => c.json(mustGet("agents", param(c, "id"))));
   get("/agents/:id/turns", (c) => {
     const agentId = mustGet("agents", param(c, "id")).id;
@@ -214,10 +328,82 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   get("/merges", (c) => c.json(list(store.find("merges", whereFrom<"merges">(c, ["projectId", "dotId", "status"])))));
   get("/merges/:id", (c) => c.json(mustGet("merges", param(c, "id"))));
 
-  // ---- 里程碑 2：Dot 之间的消息、信息搜集（m2-spec 8.1，G 块实现） ----
-  get("/dot-mails", notYet);
-  get("/info-tasks", notYet);
-  get("/info-tasks/:id", notYet);
-  get("/info-tasks/:id/log", notYet);
-  get("/info-tasks/:id/pages/:n", notYet);
+  // ---- 里程碑 2：Dot 之间的消息、信息搜集（m2-spec 8.1） ----
+  get("/dot-mails", (c) => {
+    const { dotId, ...rest } = filterFrom(c, DOT_MAILS_QUERY);
+    if (dotId === undefined) return c.json(list(byCreated(store.find("dotMails", rest as Where<DotMail>))));
+    // dotId 匹配发件方或收件方：两次查询合起来，按编号去重
+    const byId = new Map<string, DotMail>();
+    for (const m of store.find("dotMails", { ...rest, fromDotId: dotId } as Where<DotMail>)) byId.set(m.id, m);
+    for (const m of store.find("dotMails", { ...rest, toDotId: dotId } as Where<DotMail>)) byId.set(m.id, m);
+    return c.json(list(byCreated([...byId.values()])));
+  });
+  get("/info-tasks", (c) => c.json(list(byCreated(store.find("infoTasks", filterFrom(c, INFO_TASKS_QUERY) as Where<InfoTask>)))));
+  get("/info-tasks/:id", (c) => c.json(mustGet("infoTasks", param(c, "id"))));
+  get("/info-tasks/:id/log", async (c) => {
+    const task = mustGet("infoTasks", param(c, "id"));
+    const { after, limit } = pageParams(c);
+    const missing = `信息搜集任务 ${task.id} 还没有记录`;
+    const files = infoTaskFiles(task, deps.infoDir);
+    if (!files) throw notFound(missing);
+    const text = await readInfoFile(files.log, missing);
+    return c.json(pageInfoLog(parseInfoLog(text), after, limit));
+  });
+  get("/info-tasks/:id/pages/:n", async (c) => {
+    const n = pageNumber(param(c, "n"));
+    const task = mustGet("infoTasks", param(c, "id"));
+    const missing = `信息搜集任务 ${task.id} 没有第 ${n} 页`;
+    const files = infoTaskFiles(task, deps.infoDir);
+    if (!files) throw notFound(missing);
+    const text = await readInfoFile(files.page(n), missing);
+    // 抓到的网页是外部内容：只按 JSON 返回，不按 HTML 或 Markdown 直接返回（m2-spec 8.2 末尾）
+    return c.json(parseInfoPageFile(n, text));
+  });
+
+  async function readInfoFile(file: string, missing: string): Promise<string> {
+    try {
+      return await deps.readTextFile(file);
+    } catch (err) {
+      if (!isMissingFile(err)) deps.logger?.warn("读取信息搜集文件失败", { file, error: String(err) });
+      throw notFound(missing);
+    }
+  }
+
+  function toolsetVersionOf(dot: Dot): number | null {
+    if (!dot.currentSessionId) return null;
+    return store.get("dotSessions", dot.currentSessionId)?.toolsetVersion ?? null;
+  }
+
+  /** 层级图（m2-spec 8.1、8.2）：你 → 总 Dot → 专业 Dot → Agent，另有一枝没有 Dot 的 Agent。 */
+  function hierarchy(): DotHierarchy {
+    const dots = byCreated(store.find("dots", {}));
+    const openOrders = byCreated(store.find("workOrders", { status: OPEN_WORK_ORDER }));
+    const agents = byCreated(store.find("agents", { status: NOT_ARCHIVED }));
+    const agentNode = (a: Agent): HierarchyAgent => ({
+      id: a.id,
+      title: a.title,
+      status: a.status,
+      workOrderId: a.workOrderId,
+      untracked: a.dotId !== null && a.workOrderId === null,
+    });
+    const dotNode = (d: Dot): HierarchyDot => ({
+      id: d.id,
+      name: d.name,
+      role: d.role,
+      status: d.status,
+      toolsetVersion: toolsetVersionOf(d),
+      // 专业 Dot 是它办理的单，总 Dot 是它下发的单
+      workOrders: openOrders
+        .filter((w) => (d.role === "chief" ? w.issuerDotId === d.id : w.dotId === d.id))
+        .map((w) => ({ id: w.id, title: w.title, status: w.status, origin: w.origin, dotId: w.dotId, issuerDotId: w.issuerDotId })),
+      agents: agents.filter((a) => a.dotId === d.id).map(agentNode),
+    });
+    // 总 Dot 最多一个（决策函数和 dots 表的部分唯一索引保证）；万一有多个，只取最早的
+    const chief = dots.find((d) => d.role === "chief") ?? null;
+    return {
+      chief: chief ? dotNode(chief) : null,
+      specialists: dots.filter((d) => d.role !== "chief").map(dotNode),
+      unownedAgents: agents.filter((a) => a.dotId === null).map(agentNode),
+    };
+  }
 }
