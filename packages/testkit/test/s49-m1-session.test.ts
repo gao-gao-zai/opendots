@@ -42,9 +42,15 @@ const script: TurnScript = (sess) => {
 beforeAll(async () => {
   const first = await Scenario.create({ chief: true, dots: [{ name: "后端", charter: "管后端的接口和数据库" }], http: true, script });
   be = first.dots["后端"]!;
-  m1 = await useM1Session(first, be);
-  history = await appendM1History(first, be, "你好，先熟悉一下项目", "好的，我先看看。");
-  // 升级到里程碑 2 后重启。
+  try {
+    m1 = await useM1Session(first, be);
+    history = await appendM1History(first, be, "你好，先熟悉一下项目", "好的，我先看看。");
+  } catch (err) {
+    // 还没交给 sc 之前出错：自己关掉，不留进程和临时目录。
+    await first.close();
+    throw err;
+  }
+  // 升级到里程碑 2 后重启（restart 接管临时目录，之后由 sc 关）。
   sc = await first.restart({ app: { port: 0 }, script });
   chief = sc.chiefDotId;
   web = await openWeb(sc);
@@ -123,9 +129,17 @@ describe("场景 49：M1 留下的会话", () => {
     expect(tree.chief?.toolsetVersion).toBe(2);
 
     const list = await sc.chiefTool<{ text: string }>("dot_list", {});
-    const line = list.text.split("\n").filter((l) => l.includes(be));
-    expect(line.join("\n")).toContain("后端");
-    expect(list.text).toContain("会话是旧版：收不了任务单和 Dot 之间的消息，要请用户先给它新开会话");
+    // dot_list 每个专业 Dot 两行：第一行是名字和状态，第二行末尾写会话是不是旧版。标在后端那一块上。
+    const lines = list.text.split("\n");
+    const at = lines.findIndex((l) => l.includes(`（${be}）`));
+    expect(at, list.text).toBeGreaterThanOrEqual(0);
+    expect(lines[at]).toContain("后端");
+    expect(lines[at + 1]).toContain("会话是旧版：收不了任务单和 Dot 之间的消息，要请用户先给它新开会话");
+    // capabilities 的专业 Dot 名册里也标出来（3.6 第 3 条）。
+    const caps = await sc.chiefTool<{ text: string }>("capabilities", {});
+    const capLine = caps.text.split("\n").find((l) => l.startsWith("- ") && l.includes(`（${be}）`) && l.includes("["));
+    expect(capLine, caps.text).toBeDefined();
+    expect(capLine).toContain("会话是旧版");
   });
 
   it("场景 49：给它下单、发消息、交接 Agent 都被拒，提示先新开会话", async () => {

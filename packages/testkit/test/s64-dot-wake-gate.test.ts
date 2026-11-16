@@ -10,6 +10,8 @@ vi.setConfig({ testTimeout: 120_000 });
 const HOUR = 3_600_000;
 /** 回复链最多 8 层（m2-spec 3.5）：到了就另起一封，不带 replyToMailId。 */
 const MAX_DEPTH = 8;
+/** 每个 Dot 最多发这么多封：总闸坏了时来回停不下来，到这里就不再发，测试照样失败，不会一直跑到超时。 */
+const SEND_CAP = 40;
 
 let sc: Scenario | null = null;
 afterEach(async () => {
@@ -24,7 +26,7 @@ afterEach(async () => {
 function pingPong(s: Scenario, name: string, other: string, state: { stop: boolean; sent: number }): DotFallback {
   return (ctx) => {
     const last = ctx.messages.at(-1) as { role?: string } | undefined;
-    if (state.stop || !last || (last.role !== "user" && last.role !== "system")) return fauxAssistantMessage("好的。");
+    if (state.stop || state.sent >= SEND_CAP || !last || (last.role !== "user" && last.role !== "system")) return fauxAssistantMessage("好的。");
     const items = envelopeItems(textOf(last));
     const mail = items.filter((i) => i.kind === "dot_mail").at(-1);
     if (!mail && !items.some((i) => i.kind === "user_message")) return fauxAssistantMessage("好的。");

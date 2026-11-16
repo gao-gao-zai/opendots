@@ -96,7 +96,7 @@ describe("场景 65：专业 Dot 出异常", () => {
     expect(s.get("deliveries", notes[0]!.id).status).toBe("delivered");
   });
 
-  it("场景 65：任务单完成、失败、被拒绝时你收到 work_order_closed（两种来源都发）；你自己取消的不发", async () => {
+  it("场景 65：任务单完成、失败、被拒绝时你收到 work_order_closed（两种来源都发）；你自己取消的不发；之后手上没有总 Dot 的单时暂停，不通知总 Dot", async () => {
     sc = await Scenario.create({ chief: true, dots: [{ name: "后端", charter: "管后端" }] });
     const s = sc;
     const be = s.dots["后端"]!;
@@ -143,5 +143,20 @@ describe("场景 65：专业 Dot 出异常", () => {
     expect(byOrder.get(partial)).toMatchObject({ title: `任务单「补文档」（${partial}）部分完成` });
     expect(byOrder.get(mine.workOrderId)).toMatchObject({ title: `任务单「看看慢查询」（${mine.workOrderId}）已完成` });
     expect(byOrder.get(mine.workOrderId)!.body).not.toContain("总 Dot");
+
+    // "手上有总 Dot 的单时"才唤醒总 Dot（3.5）：总 Dot 下发的单都已经结束，后端手上只剩一张你交代的单，
+    // 这时它因失控保护暂停，总 Dot 收不到通知、也不被唤醒。
+    const chief = s.chiefDotId;
+    const stillOpen = await s.dotTool<{ workOrderId: string }>("work_order_open", { title: "再看看索引" }, { dotId: be });
+    expect(s.get("workOrders", stillOpen.workOrderId)).toMatchObject({ status: "working", origin: "user" });
+    await s.run("user", { type: "settings.update", payload: { patch: { runaway: { toolCallsPerBatch: 5 } } } });
+    s.model.for(be).fallback = () => fauxAssistantMessage(fauxToolCall("capabilities", {}));
+    const chiefBefore = requestCount(s, chief);
+    await s.tell("看看现在能用哪些工具", { dotId: be });
+    await s.settle();
+    s.model.for(be).fallback = null;
+    expect(s.get("dots", be)).toMatchObject({ status: "paused", pauseReason: "runaway_tool_calls" });
+    expect(healthNotices(s, chief, be)).toEqual([]);
+    expect(requestCount(s, chief)).toBe(chiefBefore);
   });
 });
