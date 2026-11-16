@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 信息搜集的运行器（m2-spec 4.1–4.6）：在平台进程里用 pi-agent-core 的 Agent 跑一个只读的小循环。
+// runInfoTask 永不抛错：异常、abort、超时、到上限都在内部收住，返回 completed / failed / stopped 和累计用量。
+// 执行器对非致命异常会重试，每次从头搜索、重新花钱，还会覆盖日志，所以这里绝不把异常抛出去。
+import { Agent as PiAgent, type AgentMessage, type AgentTool, type AfterToolCallContext, type AfterToolCallResult, type BeforeToolCallContext, type BeforeToolCallResult, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import {
+  cleanupSessionResources,
+  isContextOverflow,
+  isRetryableAssistantError,
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  type Model,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import { emptyInfoUsage, ids, type Command, type EffectResultOf, type InfoFailureKind, type InfoResult, type InfoTask, type Settings } from "@opendots/contracts";
+import { escapeEnvelope, nonceFromBytes, wrapToolContent } from "@opendots/core";
+import { realTimers } from "../dot/deps.ts";
+import { abortedStream, costOf, estimateContextTokens } from "../dot/stream.ts";
+import { InfoBudget } from "./budget.ts";
+import type { InfoEffectDeps } from "./deps.ts";
+import { InfoTaskFiles } from "./files.ts";
+import { guardedFetch } from "./net/fetcher.ts";
+import { buildInfoQuestion, buildInfoSystemPrompt, finalNotice } from "./prompt.ts";
+import type { InfoToolContext, InfoToolSet } from "./provider.ts";
+import { fitInfoResult, renderInfoResultText } from "./result.ts";
+import { enabledSources, type SearchSource } from "./search/index.ts";
+import { isPlatformResult, LIMIT_TEXT, platformResult } from "./tool-results.ts";
+import { webToolProvider } from "./web/provider.ts";
+import type { HtmlConversion } from "./html.ts";
+import { runWorkerJob } from "./worker-run.ts";
+
+export type InfoRunResult = EffectResultOf<"info.run">;
+
+export const DEFAULT_INFO_RETRY_DELAYS_MS = [2000, 8000, 30000];
+export const HTML_TIMEOUT_MS = 10_000;
+/** 上下文估算超过模型窗口的这个比例，就要求立即交回（m2-spec 4.6"约八成"）。 */
+export const CONTEXT_FINAL_FRACTION = 0.8;
+/** 用时到了时限的这个比例，就要求立即交回。 */
+export const TIME_FINAL_FRACTION = 0.8;
+const WORKER_URL = new URL("./worker.ts", import.meta.url);
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** 中止之后等 Agent 停下的最长时间（工具不理 signal 时不至于卡住结算）。 */
+const IDLE_GRACE_MS = 5000;
+
+let compatStreamSimple: StreamFn | null = null;
+async function defaultStreamSimple(): Promise<StreamFn> {
+  if (!compatStreamSimple) {
+    const mod = await import("@earendil-works/pi-ai/compat");
+    compatStreamSimple = (model, context, options) => mod.streamSimple(model, context, options);
+  }
+  return compatStreamSimple;
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+const OUTBOUND = (tool: string) => tool === "web_search" || tool === "fetch_url" || tool.startsWith("mcp__");
+
+/** 深度替换所有字符串（脱敏 + 转义信封标记）。 */
+function mapStrings<T>(v: T, f: (s: string) => string): T {
+  if (typeof v === "string") return f(v) as T;
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f)) as T;
+  if (v !== null && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) out[k] = mapStrings(x, f);
+    return out as T;
+  }
+  return v;
+}
+
+/** 日志里的参数：脱敏，太长的截断。 */
+function logParams(v: unknown, redact: (s: string) => string): unknown {
+  const r = mapStrings(v, redact);
+  const s = JSON.stringify(r) ?? "null";
+  return s.length > 4000 ? { truncated: true, json: s.slice(0, 4000) } : r;
+}
+
+function contentText(content: readonly { type: string; text?: string }[] | undefined): string {
+  return (content ?? [])
+    .filter((c) => c.type === "text")
+    .map((c) => c.text ?? "")
+    .join("\n");
+}
+
+function lastAssistant(messages: readonly AgentMessage[]): AssistantMessage | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role === "assistant") return m as AssistantMessage;
+  }
+  return null;
+}
+
+/** 核对 local 模式的范围（m2-spec 4.3 第 3 条"开始时重新核对"）。返回不满足的原因，或者 null。 */
+export function checkLocalScope(task: InfoTask, store: InfoEffectDeps["store"]): string | null {
+  const dot = store.get("dots", task.dotId);
+  if (!dot) return "发起它的 Dot 不存在了";
+  const roots = task.scope.roots;
+  if (roots.length === 0) return "没有可读的根目录";
+  if (dot.role === "chief") {
+    const allowed = store.settings().info.allowedDirs;
+    for (const r of roots) if (!allowed.includes(r)) return `目录 ${r} 已经不在允许读取的目录（settings.info.allowedDirs）里了`;
+    return null;
+  }
+  if (task.scope.workspaceIds.length === 0) return "没有可读的工作区";
+  const paths = new Set<string>();
+  for (const wsId of task.scope.workspaceIds) {
+    const ws = store.get("workspaces", wsId);
+    if (!ws) return `工作区 ${wsId} 不存在了`;
+    if (ws.status !== "ready") return `工作区 ${wsId} 现在不是 ready（${ws.status}）`;
+    if (!dot.projectIds.includes(ws.projectId)) return `工作区 ${wsId} 已经不属于这个 Dot 绑定的项目`;
+    if (!roots.includes(ws.path)) return `工作区 ${wsId} 的路径变了`;
+    paths.add(ws.path);
+  }
+  for (const r of roots) if (!paths.has(r)) return `根目录 ${r} 不对应任何选定的工作区`;
+  return null;
+}
+
+interface StopInfo {
+  kind: InfoFailureKind;
+  message: string;
+}
+
+function failed(kind: InfoFailureKind, message: string, usage = emptyInfoUsage()): InfoRunResult {
+  return { status: kind === "stopped" ? "stopped" : "failed", failure: { kind, message }, partial: null, usage } as InfoRunResult;
+}
+
+class InfoRun {
+  private readonly budget: InfoBudget;
+  private readonly files: InfoTaskFiles;
+  private readonly abort = new AbortController();
+  private readonly timers;
+  private readonly delays: number[];
+  private readonly redact: (s: string) => string;
+  private readonly nonce: string;
+  private readonly startedMs: number;
+  private stopInfo: StopInfo | null = null;
+  private submitted: InfoResult | null = null;
+  private agent: PiAgent | null = null;
+  private model: Model<any> | null = null;
+  private contextWindow = 0;
+  private hardFraction = 0.95;
+  private readonly sets: InfoToolSet[] = [];
+  private readonly pending = new Set<Promise<unknown>>();
+  private completedRequests = 0;
+  private consecutiveFailures = 0;
+  private steered = false;
+  private softDeadline = false;
+  private handles: unknown[] = [];
+  private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
+  private readonly starts = new Map<string, { name: string; args: unknown }>();
+  private offOuter: (() => void) | null = null;
+
+  private readonly task: InfoTask;
+  private readonly deps: InfoEffectDeps;
+  private readonly outer: AbortSignal;
+
+  constructor(task: InfoTask, deps: InfoEffectDeps, outer: AbortSignal) {
+    this.task = task;
+    this.deps = deps;
+    this.outer = outer;
+    this.budget = new InfoBudget(task.limits);
+    this.files = new InfoTaskFiles(deps.dataDir, task.id, () => deps.clock.now());
+    this.timers = deps.timers ?? realTimers;
+    this.delays = deps.retryDelaysMs ?? DEFAULT_INFO_RETRY_DELAYS_MS;
+    this.redact = (s) => deps.redact(s);
+    this.nonce = nonceFromBytes(deps.randomBytes(8));
+    this.startedMs = deps.clock.nowMs();
+  }
+
+  async run(): Promise<InfoRunResult> {
+    try {
+      return await this.runInner();
+    } catch (e) {
+      // 兜底：按"其他错误"结算，绝不抛出去。
+      this.stop("other", `信息搜集出错：${errText(e)}`);
+      return await this.finish();
+    }
+  }
+
+  private async runInner(): Promise<InfoRunResult> {
+    const task = this.task;
+    const onOuter = () => this.stop("stopped", "已停止");
+    if (this.outer.aborted) onOuter();
+    else {
+      this.outer.addEventListener("abort", onOuter, { once: true });
+      this.offOuter = () => this.outer.removeEventListener("abort", onOuter);
+    }
+    if (this.stopInfo) return this.finish();
+
+    if (task.mode === "local") {
+      if (!this.deps.localTools) {
+        this.stop("other", "本地读取还没接上");
+        return this.finish();
+      }
+      const bad = checkLocalScope(task, this.deps.store);
+      if (bad) {
+        this.stop("other", `读取范围不对：${bad}`);
+        return this.finish();
+      }
+    }
+
+    let resolved: { model: Model<any>; apiKey?: string };
+    try {
+      resolved = await this.deps.resolveModel(task.model);
+    } catch (e) {
+      this.stop("model", `信息搜集模型用不了：${errText(e)}`);
+      return this.finish();
+    }
+    if (this.stopInfo) return this.finish();
+    const settings = this.deps.store.settings();
+    this.model = resolved.model;
+    this.contextWindow = task.model.contextWindow ?? resolved.model.contextWindow ?? 0;
+    this.hardFraction = settings.usage.hardFraction;
+    const base = this.deps.streamSimple ?? (await defaultStreamSimple());
+
+    // 时限：到八成要求交回，到了就中止（failure.timeout）。
+    const totalMs = task.limits.timeoutMin * 60_000;
+    this.handles.push(this.timers.setTimeout(() => (this.softDeadline = true), Math.floor(totalMs * TIME_FINAL_FRACTION)));
+    this.handles.push(this.timers.setTimeout(() => this.stop("timeout", `超过时限 ${task.limits.timeoutMin} 分钟`), totalMs));
+
+    const ctx = this.toolContext(settings);
+    const sources: SearchSource[] = [];
+    const tools: AgentTool<any>[] = [];
+    if (task.mode === "web") {
+      sources.push(
+        ...enabledSources(settings, {
+          revealSecret: (n) => this.deps.revealSecret(n),
+          env: this.deps.env,
+          override: this.deps.searchSource,
+          native: {
+            resolveModel: async () => resolved,
+            streamSimple: base,
+            beforeRequest: () => this.nativeRefusal(),
+            afterRequest: (msg, model) => this.afterRequest(msg, model, true),
+            now: () => this.deps.clock.nowMs(),
+          },
+          ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}),
+        }),
+      );
+      const web = await webToolProvider({
+        sources,
+        fetch: (url, maxBytes, signal, onHop) =>
+          guardedFetch(url, maxBytes, signal, {
+            policy: this.deps.ssrf,
+            env: this.deps.env,
+            onHop,
+            ...(this.deps.lookup ? { lookup: this.deps.lookup } : {}),
+            ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}),
+          }),
+        convertHtml: (html, baseUrl, signal) =>
+          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal }),
+        savePage: (meta, md) => this.files.writePage(meta, md),
+        now: () => this.deps.clock.now(),
+      })(ctx);
+      this.sets.push(web);
+      tools.push(...web.tools);
+      if (this.deps.mcpTools) {
+        try {
+          const mcp = await this.deps.mcpTools(ctx);
+          this.sets.push(mcp);
+          tools.push(...mcp.tools.filter((t) => t.name.startsWith("mcp__")));
+        } catch (e) {
+          // MCP 服务连不上：这次没有 MCP 工具，任务照常跑。
+          this.files.log({ tool: "mcp_setup", params: null, resultChars: 0, durationMs: 0, outbound: false, error: this.redact(errText(e)).slice(0, 1000) });
+          this.deps.logger?.warn("信息搜集：MCP 工具准备失败", { infoTaskId: task.id, error: this.redact(errText(e)) });
+        }
+      }
+    } else {
+      try {
+        const local = await this.deps.localTools!(ctx);
+        this.sets.push(local);
+        tools.push(...local.tools);
+      } catch (e) {
+        this.stop("other", `本地读取准备失败：${this.redact(errText(e))}`);
+        return this.finish();
+      }
+    }
+    if (this.stopInfo) return this.finish();
+    const seen = new Set<string>(["submit_result"]);
+    const finalTools = tools.filter((t) => (seen.has(t.name) ? false : (seen.add(t.name), true)));
+    finalTools.push(this.submitTool());
+
+    const agent = new PiAgent({
+      initialState: {
+        systemPrompt: buildInfoSystemPrompt(task, this.nonce, { sources: sources.map((s) => ({ id: s.id, label: s.label })), toolNames: finalTools.map((t) => t.name) }),
+        model: resolved.model,
+        tools: finalTools,
+        thinkingLevel: task.model.reasoning && (THINKING_LEVELS as readonly string[]).includes(task.model.reasoning) ? (task.model.reasoning as ThinkingLevel) : "off",
+      },
+      streamFn: (model, context, options) => this.streamRequest(base, model, context, options),
+      getApiKey: () => resolved.apiKey,
+      beforeToolCall: async (c) => this.beforeToolCall(c),
+      afterToolCall: async (c) => this.afterToolCall(c),
+      finishTurn: (turn) => this.finishTurn(turn.context.messages),
+      sessionId: task.id,
+      toolExecution: "parallel",
+    });
+    this.agent = agent;
+    agent.subscribe((e) => {
+      if (e.type === "tool_execution_start") this.starts.set(e.toolCallId, { name: e.toolName, args: e.args });
+      else if (e.type === "tool_execution_end") this.logTool(e.toolCallId, e.toolName, e.result, e.isError, e.durationMs ?? 0);
+    });
+    if (this.stopInfo) return this.finish();
+
+    try {
+      await agent.prompt({ role: "user", content: buildInfoQuestion(task, this.nonce), timestamp: this.deps.clock.nowMs() });
+    } catch (e) {
+      this.stop("other", `信息搜集出错：${errText(e)}`);
+    }
+    for (;;) {
+      if (this.stopInfo || this.submitted) break;
+      const last = lastAssistant(agent.state.messages);
+      if (!last || last.stopReason !== "error") break;
+      if (isContextOverflow(last, this.contextWindow)) {
+        this.stop("limit", "上下文超出了模型窗口");
+        break;
+      }
+      const delay = this.delays[this.consecutiveFailures - 1];
+      if (!isRetryableAssistantError(last) || delay === undefined) {
+        this.stop("model", `模型调用失败：${this.redact(last.errorMessage ?? "未知错误").slice(0, 1000)}`);
+        break;
+      }
+      // 退避重试：移出失败的那条，过一会儿接着跑（m1-spec 3.7）。每次重试都计入请求数和花费。
+      agent.state.messages = agent.state.messages.slice(0, agent.state.messages.lastIndexOf(last));
+      if (!(await this.sleep(delay))) break;
+      try {
+        await agent.continue();
+      } catch (e) {
+        this.stop("other", `信息搜集出错：${errText(e)}`);
+      }
+    }
+    return this.finish();
+  }
+
+  // ================= 工具 =================
+
+  private toolContext(settings: Settings): InfoToolContext {
+    return {
+      task: this.task,
+      settings,
+      dataDir: this.deps.dataDir,
+      signal: this.abort.signal,
+      redact: this.redact,
+      log: (entry) => {
+        const d = entry.detail ?? {};
+        this.files.log({
+          tool: entry.kind,
+          params: logParams(d, this.redact),
+          resultChars: 0,
+          durationMs: 0,
+          outbound: d.outbound === true,
+          error: typeof d.error === "string" ? this.redact(d.error).slice(0, 1000) : null,
+        });
+      },
+      budget: { take: (kind, n) => this.budget.take(kind, n) },
+    };
+  }
+
+  private submitTool(): AgentTool<any> {
+    return {
+      name: "submit_result",
+      label: "submit_result",
+      description: "交回结果，调了这次任务就结束。findings 每条写明依据的来源编号（sources 的 n）；查不到的写进 gaps；不要编造来源。",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: { type: "string", description: "结论，直接回答问题" },
+          findings: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { claim: { type: "string" }, sourceRefs: { type: "array", items: { type: "integer" } } },
+              required: ["claim", "sourceRefs"],
+            },
+          },
+          sources: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                n: { type: "integer" },
+                kind: { type: "string", enum: ["url", "file", "mcp"] },
+                ref: { type: "string" },
+                title: { type: "string" },
+              },
+              required: ["n", "kind", "ref", "title"],
+            },
+          },
+          gaps: { type: "array", items: { type: "string" } },
+        },
+        required: ["summary"],
+      },
+      execute: async (_id: string, p: { summary: string; findings?: InfoResult["findings"]; sources?: InfoResult["sources"]; gaps?: string[] }) => {
+        const clean = (s: string) => escapeEnvelope(this.redact(String(s)));
+        this.submitted = {
+          summary: clean(p.summary ?? ""),
+          findings: (p.findings ?? []).map((f) => ({ claim: clean(f.claim), sourceRefs: (f.sourceRefs ?? []).filter((n) => Number.isInteger(n)) })),
+          sources: (p.sources ?? []).map((s) => ({ n: Math.floor(s.n), kind: s.kind, ref: clean(s.ref), title: clean(s.title ?? "") })),
+          gaps: (p.gaps ?? []).map(clean),
+          submitted: true,
+          truncated: false,
+        };
+        return { ...platformResult("已收到结果，任务结束。"), terminate: true };
+      },
+    };
+  }
+
+  private async beforeToolCall(c: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> {
+    if (c.toolCall.name === "submit_result") return undefined;
+    if (this.stopInfo) return { block: true, reason: "任务已经结束。" };
+    if (!this.budget.admitToolCall()) return { block: true, reason: LIMIT_TEXT };
+    return undefined;
+  }
+
+  private async afterToolCall(c: AfterToolCallContext): Promise<AfterToolCallResult | undefined> {
+    const name = c.toolCall.name;
+    if (name === "submit_result") return undefined;
+    const content = c.result.content ?? [];
+    const images = content.filter((x) => x.type !== "text").length;
+    let text = contentText(content);
+    if (images > 0) text += `${text ? "\n" : ""}（省略了 ${images} 个非文字内容）`;
+    if (isPlatformResult(c.result.details)) return { content: [{ type: "text", text: this.redact(text) }] };
+    return { content: [{ type: "text", text: wrapToolContent(this.nonce, "external", "tool_result", { tool: name }, this.redact(text)) }] };
+  }
+
+  private logTool(toolCallId: string, name: string, result: { content?: { type: string; text?: string }[] } | undefined, isError: boolean, durationMs: number): void {
+    const start = this.starts.get(toolCallId);
+    this.starts.delete(toolCallId);
+    const args = start?.args ?? null;
+    const text = contentText(result?.content);
+    const params =
+      name === "submit_result" && args && typeof args === "object"
+        ? { summaryChars: String((args as { summary?: unknown }).summary ?? "").length, findings: ((args as { findings?: unknown[] }).findings ?? []).length, sources: ((args as { sources?: unknown[] }).sources ?? []).length }
+        : logParams(args, this.redact);
+    this.files.log({
+      tool: name,
+      params,
+      resultChars: text.length,
+      durationMs: Math.round(durationMs),
+      outbound: OUTBOUND(name),
+      error: isError ? this.redact(text).slice(0, 1000) : null,
+    });
+  }
+
+  // ================= 模型请求 =================
+
+  private streamRequest(base: StreamFn, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined): ReturnType<StreamFn> {
+    const now = this.deps.clock.nowMs();
+    const refusal = this.requestRefusal(context);
+    if (refusal) return abortedStream(model, refusal, now);
+    this.budget.countRequest();
+    const out = base(model, context, { ...options, cacheRetention: "short", sessionId: this.task.id });
+    const track = (s: AssistantMessageEventStream) => {
+      const p = s.result().then(
+        (msg) => this.afterRequest(msg, model),
+        () => {},
+      );
+      this.pending.add(p);
+      void p.finally(() => this.pending.delete(p));
+      return s;
+    };
+    return out instanceof Promise ? out.then(track) : track(out);
+  }
+
+  /** 请求前的检查：返回拒绝的原因（同时把任务转为失败），或者 null。 */
+  private requestRefusal(context: TranscriptContext): string | null {
+    if (this.stopInfo) return this.stopInfo.message;
+    const r = this.budget.requestRefusal();
+    if (r) {
+      this.stop("limit", r);
+      return r;
+    }
+    if (this.contextWindow > 0) {
+      const estimate = estimateContextTokens(context.messages);
+      const hard = this.hardFraction * this.contextWindow;
+      if (estimate > hard) {
+        const msg = `上下文估算约 ${estimate} token，超过模型窗口 ${this.contextWindow} 的 ${Math.round(this.hardFraction * 100)}%`;
+        this.stop("limit", msg);
+        return msg;
+      }
+    }
+    return null;
+  }
+
+  /** model_native 搜索的请求：收尾时不发，留一次请求给交回。 */
+  private nativeRefusal(): string | null {
+    if (this.stopInfo) return "任务已经结束";
+    if (this.budget.final) return LIMIT_TEXT;
+    const L = this.task.limits;
+    if (this.budget.usage.modelRequests >= L.maxModelRequests - 1) return "模型请求快到上限了，不能再用模型自带搜索";
+    this.budget.countRequest();
+    return null;
+  }
+
+  /** 一次请求结束：记用量、提交 info.usage，到了花费上限就进入收尾。native 是 model_native 搜索的请求（不参与退避计数）。 */
+  private afterRequest(msg: AssistantMessage, model: Model<any>, native = false): void {
+    const u = msg.usage;
+    if (u) this.budget.addUsage(u.input + u.cacheRead + u.cacheWrite, u.output, costOf(model, u));
+    if (!native) {
+      if (msg.stopReason === "error") this.consecutiveFailures++;
+      else if (msg.stopReason !== "aborted") this.consecutiveFailures = 0;
+    }
+    this.completedRequests++;
+    this.submitUsage(this.completedRequests);
+    const why = this.budget.spendReason();
+    if (why) this.budget.enterFinal(why);
+  }
+
+  private submitUsage(n: number): void {
+    const cmd: Command = {
+      commandId: ids.infoUsage(this.task.id, n),
+      actor: "runtime",
+      issuedAt: this.deps.clock.now(),
+      body: { type: "info.usage", payload: { infoTaskId: this.task.id, usage: this.budget.snapshot() } },
+    };
+    const p = this.deps.sink.submit(cmd).catch((e: unknown) => this.deps.logger?.warn("信息搜集：提交用量失败", { infoTaskId: this.task.id, error: errText(e) }));
+    this.pending.add(p);
+    void p.finally(() => this.pending.delete(p));
+  }
+
+  private finishTurn(messages: readonly AgentMessage[]): { action: "end" } | undefined {
+    if (this.submitted || this.stopInfo) return { action: "end" };
+    if (!this.budget.final) {
+      const why =
+        this.budget.spendReason() ??
+        (this.contextWindow > 0 && estimateContextTokens(messages as never) > CONTEXT_FINAL_FRACTION * this.contextWindow
+          ? `上下文已经超过模型窗口的 ${Math.round(CONTEXT_FINAL_FRACTION * 100)}%`
+          : null) ??
+        (this.softDeadline ? `用时快到时限 ${this.task.limits.timeoutMin} 分钟了` : null);
+      if (why) this.budget.enterFinal(why);
+    }
+    if (this.budget.final && !this.steered && this.agent) {
+      this.steered = true;
+      this.agent.steer({ role: "user", content: finalNotice(this.nonce, this.budget.finalReason!), timestamp: this.deps.clock.nowMs() });
+    }
+    return undefined;
+  }
+
+  // ================= 结束 =================
+
+  private stop(kind: InfoFailureKind, message: string): void {
+    if (this.stopInfo) return;
+    this.stopInfo = { kind, message };
+    this.abort.abort();
+    this.agent?.abort();
+    const s = this.sleeping;
+    if (s) {
+      this.sleeping = null;
+      this.timers.clearTimeout(s.handle);
+      s.resolve(false);
+    }
+  }
+
+  private sleep(ms: number): Promise<boolean> {
+    if (this.stopInfo) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const handle = this.timers.setTimeout(() => {
+        this.sleeping = null;
+        resolve(true);
+      }, ms);
+      this.sleeping = { handle, resolve };
+    });
+  }
+
+  /** 没调 submit_result 时：取最后一条回复的文字（D-137）。 */
+  private fromLastText(): InfoResult | null {
+    const messages = this.agent?.state.messages ?? [];
+    let text = "";
+    for (let i = messages.length - 1; i >= 0 && !text; i--) {
+      const m = messages[i]!;
+      if (m.role === "assistant") text = contentText(m.content as never).trim();
+    }
+    if (!text) return null;
+    return { summary: escapeEnvelope(this.redact(text)), findings: [], sources: [], gaps: [], submitted: false, truncated: false };
+  }
+
+  private async finish(): Promise<InfoRunResult> {
+    for (const h of this.handles) this.timers.clearTimeout(h);
+    this.handles = [];
+    this.offOuter?.();
+    const agent = this.agent;
+    if (agent) {
+      if (this.stopInfo) agent.abort();
+      await Promise.race([agent.waitForIdle(), new Promise<void>((r) => setTimeout(r, IDLE_GRACE_MS).unref())]).catch(() => {});
+    }
+    if (!this.abort.signal.aborted) this.abort.abort();
+    const full = this.submitted ?? this.fromLastText();
+    const usage = this.budget.snapshot();
+    let out: InfoRunResult;
+    if (this.submitted || (!this.stopInfo && full)) {
+      out = { status: "completed", result: fitInfoResult(full!, this.task.limits.resultMaxChars), usage };
+    } else {
+      const stop = this.stopInfo ?? { kind: "other" as const, message: "模型没有交回任何结果" };
+      out = {
+        status: stop.kind === "stopped" ? "stopped" : "failed",
+        failure: stop,
+        partial: full ? fitInfoResult(full, this.task.limits.resultMaxChars) : null,
+        usage,
+      } as InfoRunResult;
+    }
+    this.files.writeResult(
+      {
+        status: out.status,
+        result: full,
+        failure: out.status === "completed" ? null : out.failure,
+        usage,
+        finishedAt: this.deps.clock.now(),
+      },
+      full ? renderInfoResultText(full) : "",
+    );
+    for (const s of this.sets.splice(0)) {
+      try {
+        await s.close();
+      } catch (e) {
+        this.deps.logger?.warn("信息搜集：关闭工具失败", { infoTaskId: this.task.id, error: errText(e) });
+      }
+    }
+    try {
+      cleanupSessionResources(this.task.id);
+    } catch {
+      // 只是缓存，忽略。
+    }
+    while (this.pending.size > 0) await Promise.allSettled(this.pending);
+    await this.files.flush();
+    if (this.files.error) this.deps.logger?.warn("信息搜集：写任务文件失败", { infoTaskId: this.task.id, error: this.files.error });
+    return out;
+  }
+}
+
+/** 跑一次信息搜集（m2-spec 4.1 第 3、4 条）。永不抛错。 */
+export async function runInfoTask(task: InfoTask, deps: InfoEffectDeps, signal: AbortSignal): Promise<InfoRunResult> {
+  try {
+    return await new InfoRun(task, deps, signal).run();
+  } catch (e) {
+    return failed("other", `信息搜集出错：${errText(e)}`);
+  }
+}
+
+export { failed as infoFailedResult };

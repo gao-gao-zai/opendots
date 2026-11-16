@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 搜索来源的接口（m2-spec 4.3 第 1 条）。和 spec 的写法相比，search 多返回一个可选的 answer：
+// model_native 的模型回答放在这里，其余来源没有。
+import type { SearchHit, SearchSourceConfig } from "@opendots/contracts";
+import type { HttpResponse } from "../net/http.ts";
+
+export interface SearchRequest {
+  query: string;
+  count: number;
+}
+
+export interface SearchOutcome {
+  hits: SearchHit[];
+  /** 模型自带搜索的回答（model_native）。 */
+  answer?: string;
+}
+
+export interface SearchSource {
+  id: string;
+  kind: SearchSourceConfig["kind"];
+  label: string;
+  search(q: SearchRequest, signal: AbortSignal): Promise<SearchOutcome>;
+}
+
+/** 搜索失败：message 是给模型和网页看的中文说明，不含密钥。 */
+export class SearchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SearchError";
+  }
+}
+
+/** 搜索来源用的 HTTP（可信客户端，net/fetcher.ts 的 trustedRequest 包一层）。 */
+export type SourceHttp = (
+  req: { method: "GET" | "POST"; url: URL; headers?: Record<string, string>; body?: string },
+  signal: AbortSignal,
+) => Promise<HttpResponse>;
+
+/** 配置里的地址作为接口根地址，拼上路径。 */
+export function endpoint(baseUrl: string | null | undefined, fallback: string, path: string): URL {
+  const root = (baseUrl?.trim() || fallback).replace(/\/+$/, "");
+  return new URL(`${root}${path}`);
+}
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'", "#x27": "'" };
+
+/** 摘要里的 HTML 标签去掉、常见实体解码。 */
+export function plainText(s: unknown): string {
+  if (typeof s !== "string") return "";
+  return s
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      const k = e.toLowerCase();
+      if (ENTITIES[k] !== undefined) return ENTITIES[k]!;
+      if (k.startsWith("#x")) return String.fromCodePoint(Number.parseInt(k.slice(2), 16) || 32);
+      if (k.startsWith("#")) return String.fromCodePoint(Number(k.slice(1)) || 32);
+      return m;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 发请求、读 JSON。HTTP 错误换成说人话的 SearchError。 */
+export async function requestJson(
+  http: SourceHttp,
+  req: Parameters<SourceHttp>[0],
+  signal: AbortSignal,
+  what: string,
+  hints: Partial<Record<number, string>> = {},
+): Promise<unknown> {
+  let res: HttpResponse;
+  try {
+    res = await http(req, signal);
+  } catch (e) {
+    throw new SearchError(`${what}请求失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (res.status >= 300 && res.status < 400) throw new SearchError(`${what}返回了重定向（HTTP ${res.status}），搜索来源不跟随重定向，请检查地址`);
+  if (res.status === 401 || res.status === 403) throw new SearchError(hints[res.status] ?? `${what}拒绝了请求（HTTP ${res.status}），请检查密钥`);
+  if (res.status === 429) throw new SearchError(`${what}限流了（HTTP 429），稍后再试`);
+  if (res.status >= 400) throw new SearchError(hints[res.status] ?? `${what}返回 HTTP ${res.status}`);
+  if (res.truncated) throw new SearchError(`${what}的响应太大`);
+  try {
+    return JSON.parse(res.body.toString("utf8"));
+  } catch {
+    throw new SearchError(`${what}返回的不是 JSON`);
+  }
+}
+
+export function clampCount(n: number, max = 20): number {
+  return Math.min(max, Math.max(1, Math.floor(n)));
+}
+
+/** 去掉网址不合法、重复的结果。 */
+export function cleanHits(hits: SearchHit[], count: number): SearchHit[] {
+  const seen = new Set<string>();
+  const out: SearchHit[] = [];
+  for (const h of hits) {
+    let url: string;
+    try {
+      const u = new URL(h.url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+      url = u.href;
+    } catch {
+      continue;
+    }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({ title: h.title.slice(0, 300), url, snippet: h.snippet.slice(0, 1000), ...(h.publishedAt ? { publishedAt: h.publishedAt } : {}) });
+    if (out.length >= count) break;
+  }
+  return out;
+}
