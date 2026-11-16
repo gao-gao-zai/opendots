@@ -5,7 +5,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { userActedOnAgent } from "./agent.ts";
-import { accountLimited, callerDot, clip, deliver, must, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
+import { accountLimited, callerDot, clip, deliver, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
 import { stopAgent } from "./lifecycle.ts";
 import { reinitWorkspace } from "./workspace.ts";
@@ -94,13 +94,13 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       const a = r.agentId ? d.get("agents", r.agentId) : null;
       if (dec === "approve") {
         if (a && a.status === "queued" && a.spawnApprovalRequestId === r.id) setAgent(d, a.id, { spawnApprovalRequestId: null, queuedReason: null });
-        replyToDot(d, r, `你批准了派出 Agent「${String(data.title ?? a?.title ?? "")}」。${text ? `\n说明：${text}` : ""}`);
+        replyToDot(d, r, `你批准了派出 Agent「${oneLine(String(data.title ?? a?.title ?? ""), 120)}」。${text ? `\n说明：${text}` : ""}`);
       } else {
         if (a && a.status === "queued") {
           setAgent(d, a.id, { spawnApprovalRequestId: null });
           stopAgent(d, a.id, { by: "user", reason: "派活未获批准", silent: true });
         }
-        replyToDot(d, r, `你没有批准派出 Agent「${String(data.title ?? a?.title ?? "")}」，它已停止。${text ? `\n说明：${text}` : ""}`);
+        replyToDot(d, r, `你没有批准派出 Agent「${oneLine(String(data.title ?? a?.title ?? ""), 120)}」，它已停止。${text ? `\n说明：${text}` : ""}`);
       }
       return;
     }
@@ -135,7 +135,7 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       resolvePlatform(d, r, { decision: "decline", reason: reason || null });
       const name = typeof data.name === "string" ? data.name : "";
       // 理由是你写的，以 source=user 投给总 Dot；replyToDot 整段转义（引用了总 Dot 写的名字）。
-      replyToDot(d, r, `你建议新建的 Dot「${clip(name, 60)}」，用户决定不建。${reason ? `理由：\n${reason}` : "没有写理由。"}`);
+      replyToDot(d, r, `你建议新建的 Dot「${oneLine(name, 60)}」，用户决定不建。${reason ? `理由：\n${reason}` : "没有写理由。"}`);
       return;
     }
     case "info_approval":
@@ -199,7 +199,7 @@ export const requestHandlers: H = {
       wakeLimitedIfFree(d, d.get("agents", a.id)!);
     }
     if (p.by === "user") {
-      const what = r.kind === "agent_approval" ? `你处理了 Agent「${a.title}」的审批「${clip(r.title, 200)}」：${p.optionId}` : `你回答了 Agent「${a.title}」的提问「${clip(r.body, 300)}」：\n${answerText(r, p.optionId, p.text)}`;
+      const what = r.kind === "agent_approval" ? `你处理了 Agent「${oneLine(a.title, 120)}」的审批「${oneLine(r.title, 200)}」：${p.optionId}` : `你回答了 Agent「${oneLine(a.title, 120)}」的提问「${clip(r.body, 300)}」：\n${answerText(r, p.optionId, p.text)}`;
       userActedOnAgent(d, d.get("agents", a.id)!, what);
     }
     d.result = { requestId: answered.id, status: "answered" };

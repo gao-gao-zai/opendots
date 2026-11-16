@@ -8,5 +8,7 @@ export * from "./envelope.ts";
 export * from "./board.ts";
 // 信息搜集结果的文字版（info_result 投递、info_read、运行器另存的 result.md 共用一份）和一个 Dot 某天的信息搜集花费（3.7）。
 export { formatInfoResult, infoCostOf } from "./handlers/info.ts";
+// 一个 Dot 某天的花费和本地日期（3.7）：DotRuntime 的日花费上限和 schedule 启动排着的信息搜集共用一个口径。
+export { dotCostOnDay, localDate } from "./cost.ts";
 // 模型巡检到没到点的纯计算（m2-spec 5.2）：看门狗（server/src/watchdog/rules.ts）和决策函数用同一份。
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";

@@ -22,11 +22,13 @@ import {
   DEFAULT_ACCOUNT_ID,
   agentAttrs,
   callerDot,
+  checkTitle,
   clip,
   deliver,
   ensureAccount,
   must,
   newRequest,
+  oneLine,
   reject,
   requireAccepted,
   requireOwnedBy,
@@ -176,20 +178,21 @@ function lastDeliveredReport(d: Draft, a: Agent): AgentTurn | null {
 }
 
 /**
- * agent_handover 的正文（source=user）：你的说明加上平台拼的现状。只放你写的、平台生成的文字、编号和截断后的标题
+ * agent_handover 的正文（source=user）：你的说明加上平台拼的现状。只放你写的、平台生成的文字、编号和折成一行、截断后的标题
  * （第 12 节第 32 题）：待处理的请求只列编号和种类，原文另投一条 source=agent。整段转义，和 userActedOnAgent 一样（D-135）。
+ * 标题和项目名可能是 Dot 写的（总 Dot 下的单、专业 Dot 派的 Agent）：带换行就能在这条条目里另起一段"用户的说明"（inj-1）。
  */
 function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrder | null, note: string | null, pending: readonly Request[]): string {
-  const lines = [`用户把 Agent「${clip(a.title, 200)}」（${a.id}）交给你接管。`];
+  const lines = [`用户把 Agent「${oneLine(a.title, 200)}」（${a.id}）交给你接管。`];
   if (note && note.trim()) lines.push("", "用户的说明：", note.trim());
   lines.push(
     "",
     "现状（平台生成）：",
     `- 状态：${a.status}，已跑 ${a.turnCount} 轮`,
     `- 预设：${PRESET_LABEL[a.preset]}${a.network ? "，联网" : ""}`,
-    `- 项目：${clip(projectName, 200)}（${ws.projectId}）`,
+    `- 项目：${oneLine(projectName, 200)}（${ws.projectId}）`,
     `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`,
-    `- 任务单：${wo ? `「${clip(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
+    `- 任务单：${wo ? `「${oneLine(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
     `- 待处理的请求：${pending.length ? `${pending.map((r) => `${r.id}（${r.kind}）`).join("、")}，原文见紧接着的一条` : "没有"}`,
     "- 简报：",
     clip(a.brief, HANDOVER_BRIEF_CHARS),
@@ -220,6 +223,7 @@ export const agentHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
+    const title = checkTitle(p.title, "Agent");
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
       if (same) {
@@ -253,13 +257,13 @@ export const agentHandlers: H = {
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
-        title: `批准派出 Agent：${p.title}（${what}）`,
+        title: `批准派出 Agent：${title}（${what}）`,
         body: p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: p.preset, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title: p.title },
+        data: { preset: p.preset, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title },
       }).id;
     }
     d.put(
@@ -269,7 +273,7 @@ export const agentHandlers: H = {
         dotId: dot.id,
         workOrderId: p.workOrderId,
         workspaceId: ws.id,
-        title: p.title,
+        title,
         brief: p.brief,
         model: p.model,
         reasoningEffort: p.reasoningEffort,
@@ -319,7 +323,7 @@ export const agentHandlers: H = {
     const next = setAgent(d, a.id, patch);
     if (p.from === "user") {
       const how = { queue: "排队发送", steer: "插话", interrupt_then_send: "打断后发送" }[p.mode];
-      userActedOnAgent(d, next, `你给 Agent「${a.title}」发了消息（${how}）：\n${clip(p.text, 2000)}`);
+      userActedOnAgent(d, next, `你给 Agent「${oneLine(a.title, 120)}」发了消息（${how}）：\n${clip(p.text, 2000)}`);
     }
     // 插话：running 且进程在时由 schedule 立即产生 agent.steer；其余情况先存着（4.9）。
     d.result = () => {
@@ -333,7 +337,7 @@ export const agentHandlers: H = {
     if (!(a.status === "running" || a.status === "waiting") || !a.currentTurnId) reject("invalid_state", "Agent 没有进行中的轮次");
     setAgent(d, a.id, { interruptRequested: true });
     if (a.sessionLoaded) d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
-    userActedOnAgent(d, a, `你中断了 Agent「${a.title}」这一轮。`);
+    userActedOnAgent(d, a, `你中断了 Agent「${oneLine(a.title, 120)}」这一轮。`);
     d.result = { agentId: a.id };
   },
 
@@ -347,7 +351,7 @@ export const agentHandlers: H = {
     if (a.status === "stopping") reject("invalid_state", "Agent 已经在停止");
     if (a.status === "stopped" || a.status === "archived") reject("invalid_state", `Agent 已经是 ${a.status}`);
     const next = stopAgent(d, a.id, { by: p.by, reason: p.reason || (p.by === "user" ? "你停止了它" : "Dot 停止了它") });
-    if (p.by === "user") userActedOnAgent(d, next, `你停止了 Agent「${a.title}」。`);
+    if (p.by === "user") userActedOnAgent(d, next, `你停止了 Agent「${oneLine(a.title, 120)}」。`);
     d.result = { agentId: a.id, status: d.get("agents", a.id)!.status };
   },
 
@@ -491,7 +495,7 @@ export const agentHandlers: H = {
       // 进程退出、停止走完（检查点提交）就自动归档。还是不退出的，平台重启时清理残留进程，之后照样归档。
       const cur = setAgent(d, a.id, { archivePending: true });
       d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "stop" } });
-      userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
+      userActedOnAgent(d, cur, `你归档了 Agent「${oneLine(a.title, 120)}」：它的停止已经超时，进程还没全部退出；等进程退出、停止走完后自动归档。`);
       d.result = { agentId: a.id, status: cur.status };
       return;
     }
@@ -506,8 +510,8 @@ export const agentHandlers: H = {
       const lost = dropped > 0 ? `，有 ${dropped} 条排着的消息没有发出去` : "";
       how = cur.status === "archived" ? `：它原来是 ${a.status}，已当场停下${lost}` : `：它原来是 ${a.status}，正在停下，停下后归档`;
     }
-    // 标题是 Dot 起的：截断后再放进这条 source=user 的条目（3.5"来源标注"、第 12 节第 32 题）。
-    userActedOnAgent(d, cur, `你归档了 Agent「${clip(a.title, 120)}」${how}。`);
+    // 标题是 Dot 起的：折成一行、截断后再放进这条 source=user 的条目（3.5"来源标注"、第 12 节第 32 题）。
+    userActedOnAgent(d, cur, `你归档了 Agent「${oneLine(a.title, 120)}」${how}。`);
     d.result = { agentId: a.id, status: cur.status };
   },
 };

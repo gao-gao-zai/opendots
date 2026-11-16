@@ -4,16 +4,10 @@ import { WORK_ORDER_TERMINAL } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { patrolDue, runModelPatrol, settleReportStreak } from "../patrol.ts";
-import { deliver, deliverToAgentDot, notify, setAgent } from "./helpers.ts";
+import { deliver, deliverToAgentDot, notify, oneLine, setAgent } from "./helpers.ts";
 import { advanceFinishing } from "./lifecycle.ts";
 
 type H = Pick<HandlerMap, "watchdog.fire" | "limit.resume_due" | "account.limit_expired">;
-
-/** 标题放进一行里。 */
-function clip1(text: string, max = 120): string {
-  const t = text.replace(/\s+/g, " ").trim();
-  return t.length <= max ? t : `${t.slice(0, max)}…`;
-}
 
 function skip(d: Draft, commandType: string, objectId: string, reason: string): void {
   d.emit({ type: "timer.skipped", payload: { commandType, objectId, reason } });
@@ -29,7 +23,7 @@ export const watchdogHandlers: H = {
         const a = d.get("agents", p.objectId);
         if (!a || a.status !== "running" || a.version !== p.version) return skip(d, "watchdog.fire", p.objectId, "状态已经变了");
         fired();
-        deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${a.title}」已经 ${s.runningSilentMin} 分钟没有动静了。可以用 agent_read 看看它在做什么，必要时中断或停止。`);
+        deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${oneLine(a.title, 120)}」已经 ${s.runningSilentMin} 分钟没有动静了。可以用 agent_read 看看它在做什么，必要时中断或停止。`);
         return;
       }
       case "stopping_timeout": {
@@ -68,7 +62,7 @@ export const watchdogHandlers: H = {
         if (r.isBlocking) {
           notify(d, "question_waiting", `Agent 的提问在等回答：${r.title}`, r.body.slice(0, 500), { dotId: r.dotId, agentId: r.agentId });
         } else if (a) {
-          deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${a.title}」的提问还没人回答（requestId=${r.id}）：\n${r.body.slice(0, 1000)}`, { request: r.id });
+          deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${oneLine(a.title, 120)}」的提问还没人回答（requestId=${r.id}）：\n${r.body.slice(0, 1000)}`, { request: r.id });
         }
         return;
       }
@@ -90,7 +84,7 @@ export const watchdogHandlers: H = {
         const a = d.get("agents", p.objectId);
         if (!a || a.status !== "finishing" || a.version !== p.version) return skip(d, "watchdog.fire", p.objectId, "状态已经变了");
         fired();
-        deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${a.title}」的收尾已经 ${s.finishingStuckMin} 分钟没完成（第 ${a.finishing?.step ?? "?"} 步）。`);
+        deliverToAgentDot(d, a, "watchdog", "platform", `Agent「${oneLine(a.title, 120)}」的收尾已经 ${s.finishingStuckMin} 分钟没完成（第 ${a.finishing?.step ?? "?"} 步）。`);
         return;
       }
       case "idle_close": {
@@ -127,7 +121,7 @@ export const watchdogHandlers: H = {
         fired();
         d.put("workOrders", { ...wo, deadlineWarned: true });
         const dot = d.get("dots", wo.dotId);
-        const title = clip1(wo.title);
+        const title = oneLine(wo.title, 120);
         deliver(d, {
           dotId: wo.dotId,
           kind: "watchdog",
@@ -141,7 +135,7 @@ export const watchdogHandlers: H = {
             dotId: issuer.id,
             kind: "watchdog",
             source: "platform",
-            text: `你下发给「${clip1(dot?.name ?? wo.dotId)}」（${wo.dotId}）的任务单「${title}」（${wo.id}）已经过了截止时间（${wo.deadline}），现在是 ${wo.status}。可以用 work_order_read 看进展，决定等它、补充信息还是取消。`,
+            text: `你下发给「${oneLine(dot?.name ?? wo.dotId, 120)}」（${wo.dotId}）的任务单「${title}」（${wo.id}）已经过了截止时间（${wo.deadline}），现在是 ${wo.status}。可以用 work_order_read 看进展，决定等它、补充信息还是取消。`,
             attrs: { work_order: wo.id, rule: "work_order_deadline" },
           });
         }
@@ -159,7 +153,7 @@ export const watchdogHandlers: H = {
         fired();
         d.put("workOrders", { ...wo, unacceptedWarned: true });
         const dot = d.get("dots", wo.dotId);
-        const title = clip1(wo.title);
+        const title = oneLine(wo.title, 120);
         const hours = d.settings().rules.unacceptedHours;
         deliver(d, {
           dotId: wo.dotId,

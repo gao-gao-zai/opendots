@@ -4,7 +4,7 @@
 // 在异常状态之间转换不再投。
 import { WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
-import { clip, deliver, roleOf } from "./helpers.ts";
+import { deliver, oneLine, roleOf } from "./helpers.ts";
 
 export type DotHealth = "ok" | "paused" | "error" | "context_full";
 
@@ -62,8 +62,8 @@ export function noteDotHealthChange(d: Draft, before: Dot, after: Dot): void {
   const groups = openChiefOrders(d, after.id);
   for (const [chiefId, orders] of groups) {
     if (!d.get("dots", chiefId)) continue;
-    const list = orders.map((wo) => `- ${wo.id}「${clip(wo.title, 120)}」[${wo.status}]`).join("\n");
-    const name = `专业 Dot「${clip(after.name, 60)}」（${after.id}）`;
+    const list = orders.map((wo) => `- ${wo.id}「${oneLine(wo.title, 120)}」[${wo.status}]`).join("\n");
+    const name = `专业 Dot「${oneLine(after.name, 60)}」（${after.id}）`;
     const recovered = now === "ok";
     const manual = now === "paused" && after.pauseReason === "user";
     const text = recovered

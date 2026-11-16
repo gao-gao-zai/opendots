@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
 import type { Agent } from "@opendots/contracts";
+import { dotCostOnDay, localDate } from "./cost.ts";
 import type { Draft } from "./draft.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
@@ -108,18 +109,42 @@ function startMerges(d: Draft): void {
  * 排队的信息搜集任务（m2-spec 2.4、4.6）：按 createdAt 先来先启动，在跑的不超过 settings.info.maxConcurrent，
  * 和 Codex 的名额分开计（D-61）。发起它的 Dot 暂停（含日花费到上限的自动暂停，3.7）或出错时不启动，
  * 跳过它、照样启动后面别的 Dot 的；等它恢复，下一条命令再看。
+ * 设了日花费上限、这个 Dot 今天已经花到上限的也不启动（3.7）：自动暂停要等 DotRuntime 提交，崩溃重启前没来得及暂停、
+ * 或者 Dot 正在跑一轮（这时不当场暂停）的，排着的任务也不会先跑起来。留在 queued，等你恢复它或者第二天。
  */
 function startInfoTasks(d: Draft): void {
   const max = d.settings().info.maxConcurrent;
   let running = d.find("infoTasks", { status: "running" }).length;
   if (running >= max) return;
+  const atCap = dailyCostCap(d);
   for (const t of d.find("infoTasks", { status: "queued" }, { orderBy: "createdAt" })) {
     if (running >= max) return;
     const dot = d.get("dots", t.dotId);
     if (!dot || dot.status === "paused" || dot.status === "error") continue;
+    if (atCap(dot.id)) continue;
     startInfoTask(d, t.id);
     running++;
   }
+}
+
+/**
+ * 某个 Dot 今天的花费到没到 settings.runaway.dailyCostUsd（3.7）。口径和 DotRuntime 的 costToday 一样（dotCostOnDay），
+ * "今天"用命令的时间换算成本地日期；在跑的那一轮还没记下的花费这里看不到，由 DotRuntime 发下一次请求前自己查。
+ * 没设上限的不算。同一遍里每个 Dot 只算一次：这一遍启动的任务还没有用量，不改变结果。
+ */
+function dailyCostCap(d: Draft): (dotId: string) => boolean {
+  const daily = d.settings().runaway.dailyCostUsd;
+  if (daily === null) return () => false;
+  const today = localDate(Date.parse(d.now));
+  const seen = new Map<string, boolean>();
+  return (dotId) => {
+    let hit = seen.get(dotId);
+    if (hit === undefined) {
+      hit = dotCostOnDay(d, dotId, today) >= daily;
+      seen.set(dotId, hit);
+    }
+    return hit;
+  };
 }
 
 export function schedule(d: Draft): void {

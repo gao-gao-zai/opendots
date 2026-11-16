@@ -26,6 +26,65 @@ function deepMerge(base: unknown, patch: unknown): unknown {
   return out;
 }
 
+/** 设置结构校验出的一个问题（zod 的 issue，只取说明要用的字段）。 */
+interface SettingsIssue {
+  code: string;
+  path: readonly PropertyKey[];
+  message: string;
+  origin?: string;
+  minimum?: number | bigint;
+  maximum?: number | bigint;
+  inclusive?: boolean;
+  expected?: string;
+  values?: readonly unknown[];
+  keys?: readonly string[];
+  divisor?: number | bigint;
+}
+
+const EXPECTED_LABEL: Record<string, string> = { number: "数字", int: "整数", string: "文字", boolean: "true 或 false", array: "列表", object: "对象" };
+
+function issueReason(i: SettingsIssue): string {
+  const n = (v: number | bigint | undefined) => String(v);
+  switch (i.code) {
+    case "too_small":
+      if (i.origin === "number" || i.origin === "int") return i.inclusive ? `不能小于 ${n(i.minimum)}` : `必须大于 ${n(i.minimum)}`;
+      if (i.origin === "string") return `至少 ${n(i.minimum)} 个字`;
+      if (i.origin === "array") return `至少 ${n(i.minimum)} 项`;
+      break;
+    case "too_big":
+      if (i.origin === "number" || i.origin === "int") return i.inclusive ? `不能大于 ${n(i.maximum)}` : `必须小于 ${n(i.maximum)}`;
+      if (i.origin === "string") return `最多 ${n(i.maximum)} 个字`;
+      if (i.origin === "array") return `最多 ${n(i.maximum)} 项`;
+      break;
+    case "invalid_type":
+      if (i.expected) {
+        const label = EXPECTED_LABEL[i.expected] ?? i.expected;
+        return `必须是${/^[A-Za-z]/.test(label) ? " " : ""}${label}`;
+      }
+      break;
+    case "invalid_value":
+      if (i.values) return `只能是 ${i.values.map(String).join("、")}`;
+      break;
+    case "not_multiple_of":
+      return `必须是 ${n(i.divisor)} 的倍数`;
+    case "unrecognized_keys":
+      if (i.keys) return `有不认识的字段：${i.keys.join("、")}`;
+      break;
+  }
+  return i.message;
+}
+
+/**
+ * 设置不合法时说清是哪一项、为什么（审查 journey-1）：取第一个问题，写成"设置不合法：info.maxCostUsd 必须大于 0"。
+ * 只回"设置不合法"的话，网页上看不出该改哪一项，直接调 API 的人也一样。全部问题照旧放在拒绝的 details 里。
+ */
+export function settingsProblemText(issues: readonly SettingsIssue[]): string {
+  const first = issues[0];
+  if (!first) return "设置不合法";
+  const path = first.path.map(String).join(".");
+  return `设置不合法：${path ? `${path} ` : ""}${issueReason(first)}`;
+}
+
 export function emptySystem(d: Draft): SystemStatus {
   return { codex: { version: null, loggedIn: null, models: [], windowsSandbox: null, message: null }, updatedAt: d.now };
 }
@@ -160,7 +219,7 @@ export const projectHandlers: H = {
   "settings.update"(d, cmd) {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
-    if (!parsed.success) reject("bad_request", "设置不合法", parsed.error.issues);
+    if (!parsed.success) reject("bad_request", settingsProblemText(parsed.error.issues), parsed.error.issues);
     // 巡检间隔改了：没设自己间隔的专业 Dot 都按新值核对模型的缓存有效期（m2-spec 5.2）。小于 5 分钟由 Settings 结构拒绝。
     // 总 Dot 不巡检，不核对。
     const interval = parsed.data.patrol.intervalMin;

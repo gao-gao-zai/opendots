@@ -296,10 +296,10 @@ describe("场景 50：模型巡检", () => {
     expect(dO.status).toBe("accepted");
     const openaiDot = (dO as { result: { dotId: string } }).result.dotId;
 
-    // settings.update：小于 5 分钟由设置结构拒绝；改默认间隔时，没设自己间隔的 Dot 逐个按它的模型核对。
+    // settings.update：小于 5 分钟由设置结构拒绝（说明里写出是哪一项）；改默认间隔时，没设自己间隔的 Dot 逐个按它的模型核对。
     expect(await sc.try("user", { type: "settings.update", payload: { patch: { patrol: { intervalMin: 4 } } } })).toMatchObject({
       status: "rejected",
-      message: "设置不合法",
+      message: "设置不合法：patrol.intervalMin 不能小于 5",
     });
     expect(await sc.try("user", { type: "settings.update", payload: { patch: { patrol: { intervalMin: 40 } } } })).toMatchObject({
       status: "rejected",

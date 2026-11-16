@@ -203,7 +203,7 @@ const DROPPED_WITHOUT_DOT: readonly DeliveryKind[] = ["interim", "user_agent_act
 const AGENT_UPDATE_BODY_CHARS = 500;
 
 function agentUpdateTitle(a: Agent, kind: DeliveryKind): string {
-  const name = `Agent「${clip(a.title, 120)}」`;
+  const name = `Agent「${oneLine(a.title, 120)}」`;
   switch (kind) {
     case "agent_report":
       return `${name}交回了汇报`;
@@ -357,6 +357,41 @@ export function requireAccepted(_d: Draft, wo: Pick<WorkOrder, "status">): void 
 
 export function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`;
+}
+
+/** C0、DEL、C1 控制字符和 Unicode 的行分隔符、段分隔符。 */
+function isControlCode(c: number): boolean {
+  return c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029;
+}
+
+/** 有没有换行或别的控制字符（范围见 isControlCode）。Dot 的名字、Dot 写的标题都不许有。 */
+export function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) if (isControlCode(text.charCodeAt(i))) return true;
+  return false;
+}
+
+/**
+ * 别人写的标题、名字放进平台拼的一行里（m2-spec 3.5"来源标注"）：换行、别的控制字符和空白连着的压成一个空格，
+ * 超过 max 字截断加省略号。带换行的标题能在 source=user、platform 的条目里另起一段，冒充用户或平台写的话。
+ * 新的标题和名字 core 已经拒绝换行（checkTitle、checkDotName），这里兜住以前存下的。
+ */
+export function oneLine(text: string, max: number): string {
+  let s = "";
+  for (const ch of text) s += isControlCode(ch.charCodeAt(0)) ? " " : ch;
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length <= max ? t : `${t.slice(0, max)}…`;
+}
+
+/**
+ * Dot 写的标题（agent.spawn、work_order.open、work_order.create）：不能有换行和别的控制字符。
+ * 标题会拼进平台写的条目（交接说明、你对 Agent 的操作、平台通知），带换行就能在 source=user 的条目里另起一段，
+ * 冒充用户写的说明。写法照 checkDotName：先去掉首尾空白再核对，返回去掉首尾空白的标题。
+ * 在去重之前核对：同样的标题不会因为命中了去重就通过、没命中就被拒绝。
+ */
+export function checkTitle(raw: string, what: "任务单" | "Agent"): string {
+  const title = raw.trim();
+  if (hasControlChar(title)) reject("bad_request", `${what}的标题不能有换行或控制字符`);
+  return title;
 }
 
 export function lastLines(text: string, n: number): string {
