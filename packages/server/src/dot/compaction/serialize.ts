@@ -1,11 +1,101 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// 把对话序列化成文字（m3-spec 7.5、7.13），给序列化办法的摘要请求用。归 C 块（m3-spec 第 11 节）；第 0 步只交出暂定的签名，C 块第一天定稿。
-// C 块从 pi 1.5.2 的 utils.ts（serializeConversation）和 tools/truncate.ts（sliceHead）复制，
-// 加上 system 消息写成 `[Platform]: …`；复制后文件头改成 `GPL-3.0-or-later AND MIT` 并注明出处（7.13）。
-import type { Message } from "@earendil-works/pi-ai";
+// SPDX-License-Identifier: GPL-3.0-or-later AND MIT
+// 改编自 pi-coding-agent 1.5.2（Copyright (c) 2025 Mario Zechner，MIT），dist/core/compaction/utils.js（serializeConversation、
+// truncateForSummary、TOOL_RESULT_MAX_CHARS）和 dist/core/tools/truncate.js（sliceHead 和它用的两个代理对判断）。
+// OpenDots 的改动（m3-spec 7.5，GPL-3.0-or-later）：
+// 1. pi 只认 user、assistant、toolResult 三种消息；OpenDots 只含平台通知的批次可能是 system 角色，这里加一种：
+//    system 消息写成 `[Platform]: …`（正文用 pi-ai 的 getSystemMessageText，含 sections）。
+// 2. 可选的开头一行（startsMidTurn）：序列化办法从新往旧取的一段从一轮中间开始时加（MID_TURN_NOTE，7.5 最后一段）。
+// 3. 去掉 pi 的 convertToLlm 那一步：OpenDots 存的就是 pi-ai 的 Message，没有 pi-coding-agent 自己的消息类型。
+import { contentText, getSystemMessageText, type Message } from "@earendil-works/pi-ai";
 
-/** 对话序列化成 `[User]: …`、`[Assistant]: …`、`[Tool result]: …`、`[Platform]: …` 的文字；工具结果照 pi 截短。 */
-export function serializeConversation(_messages: readonly Message[]): string {
-  // TODO(C 块)
-  throw new Error("未实现（里程碑 3 第 1 步）：serializeConversation");
+// ---------------- 照抄 pi 的 tools/truncate.js ----------------
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** Returns at most the first `maxUnits` UTF-16 code units of `text`, without splitting a surrogate pair. */
+export function sliceHead(text: string, maxUnits: number): string {
+  const end = Math.max(0, maxUnits);
+  // A lone high surrogate before the cut would be invalid UTF-16; keep the whole character out instead.
+  return isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end)) ? text.slice(0, end - 1) : text.slice(0, end);
+}
+
+// ---------------- 照抄 pi 的 compaction/utils.js ----------------
+
+/** Maximum characters for a tool result in serialized summaries. */
+export const TOOL_RESULT_MAX_CHARS = 2000;
+
+/**
+ * Truncate text to a maximum character length for summarization.
+ * Keeps the beginning and appends a truncation marker.
+ */
+export function truncateForSummary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const truncatedChars = text.length - maxChars;
+  return `${sliceHead(text, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
+}
+
+/** 序列化的文字从一轮中间开始时加在最前面的一行（OpenDots，m3-spec 7.5）。 */
+export const MID_TURN_NOTE = "[Platform]: 下面的对话从一轮中间开始，更早的内容见上一份摘要，没有摘要的已经丢掉。";
+
+export interface SerializeOptions {
+  /** 这一段从一轮中间开始（第一条不是一批）：开头加 MID_TURN_NOTE。 */
+  startsMidTurn?: boolean;
+}
+
+/**
+ * Serialize LLM messages to text for summarization.
+ * This prevents the model from treating it as a conversation to continue.
+ *
+ * Tool results are truncated to keep the summarization request within
+ * reasonable token budgets. Full content is not needed for summarization.
+ *
+ * Thinking is omitted. Providers return summaries of the real reasoning, and
+ * replayed thinking is often not part of the model's live context: for example,
+ * a block that does not match its request is dropped. Including it can make the
+ * summarization request larger than the context it summarizes. Visible text,
+ * tool calls, and tool results record what happened.
+ *
+ * OpenDots：system 消息写成 `[Platform]: …`；startsMidTurn 时开头加 MID_TURN_NOTE。
+ */
+export function serializeConversation(messages: readonly Message[], opts: SerializeOptions = {}): string {
+  const parts: string[] = [];
+  if (opts.startsMidTurn) parts.push(MID_TURN_NOTE);
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const content = contentText(msg.content, "");
+      if (content) parts.push(`[User]: ${content}`);
+    } else if (msg.role === "system") {
+      // OpenDots：只含平台通知的批次（m1-spec 3.4）。
+      const content = getSystemMessageText(msg);
+      if (content) parts.push(`[Platform]: ${content}`);
+    } else if (msg.role === "assistant") {
+      const toolCalls: string[] = [];
+      for (const block of msg.content) {
+        if (block.type === "toolCall") {
+          const args = block.arguments;
+          const argsStr = Object.entries(args)
+            .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+            .join(", ");
+          toolCalls.push(`${block.name}(${argsStr})`);
+        }
+      }
+      if (msg.content.some((block) => block.type === "text")) {
+        parts.push(`[Assistant]: ${contentText(msg.content)}`);
+      }
+      if (toolCalls.length > 0) {
+        parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
+      }
+    } else if (msg.role === "toolResult") {
+      const content = contentText(msg.content, "");
+      if (content) {
+        parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);
+      }
+    }
+  }
+  return parts.join("\n\n");
 }
