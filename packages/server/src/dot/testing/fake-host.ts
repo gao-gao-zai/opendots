@@ -474,7 +474,7 @@ function callerDot(d: Draft, cmd: Command): Dot | null {
 
 function requireRole(dot: Pick<Dot, "role">, role: DotRole): void {
   if (roleOf(dot) === role) return;
-  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看（D-104）");
+  if (role === "specialist") reject("forbidden", "总 Dot 不能这样做：它不派 Agent、不办任务单，只能只读查看");
   reject("forbidden", "只有总 Dot 能这样做");
 }
 
@@ -604,6 +604,11 @@ function rejectOldSession(d: Draft, to: Dot): void {
   if (!to.currentSessionId) return;
   const s = d.get("dotSessions", to.currentSessionId);
   if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${clip(to.name, 60)}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
+}
+
+/** 可选的文字字段：null、空串、只有空白的都当没写（照 core 的 handlers/workorder.ts 的 blankToNull）。 */
+function blankToNull(s: string | null): string | null {
+  return s === null || s.trim() === "" ? null : s;
 }
 
 /** 名字放进文字里时的截断（照 core 的 helpers.ts clip，名字截到 60 字）。 */
@@ -1041,7 +1046,9 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
   },
   // ---- 里程碑 2 的任务单（m2-spec 2.4、3.2）：状态机和字段校验照 core，不发投递、不停 Agent ----
   "work_order.create"(d, cmd) {
-    const p = (cmd.body as Extract<Command["body"], { type: "work_order.create" }>).payload;
+    // 可选的去重键、原单编号、截止时间写成空串（只有空白的也算）的当成没写，存 null（照 core 的 handlers/workorder.ts）。
+    const raw = (cmd.body as Extract<Command["body"], { type: "work_order.create" }>).payload;
+    const p = { ...raw, dedupeKey: blankToNull(raw.dedupeKey), basedOnWorkOrderId: blankToNull(raw.basedOnWorkOrderId), deadline: blankToNull(raw.deadline) };
     must(d, "dots", p.dotId, "Dot");
     const to = must(d, "dots", p.toDotId, "Dot");
     if (roleOf(to) !== "specialist") reject("bad_request", "任务单只能下给专业 Dot");
@@ -1090,7 +1097,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     // submitted 只能接受（working）或拒绝，其余（含只改进度）一律先接受。working、input_required 能转到别的任何状态。
     const to = p.status ?? null;
     if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
-    if (to === "rejected" && wo.origin !== "dot") reject("bad_request", "用户交代的任务单不能拒绝：有不同意见，直接跟用户说（D-92）");
+    if (to === "rejected" && wo.origin !== "dot") reject("bad_request", "用户交代的任务单不能拒绝：有不同意见，直接跟用户说");
     if (wo.status === "submitted" && to !== "working" && to !== "rejected") requireAccepted(wo);
     const nextStatus = to ?? wo.status;
     // 字段校验（m2-spec 3.2"work_order_update 的新校验"）。
@@ -1101,7 +1108,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     // 空串和 null 一样表示清掉。
     const blockedReason = p.blockedReason === undefined ? undefined : p.blockedReason?.trim() ? p.blockedReason : null;
     if (blockedReason && nextStatus !== "working") {
-      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required（D-102）");
+      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required");
     }
     const blocking = !!blockedReason && nextStatus === "working";
     if (p.refs) {
@@ -1150,7 +1157,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     const merged = { ...wo, ...patch };
     // working 时不能同时受阻又待拍板（D-102）：只看这次写的。
     if (merged.status === "working" && merged.blockedReason && (p.decisionsNeeded?.length ?? 0) > 0) {
-      reject("bad_request", "需要对方拍板的，请转 input_required（D-102）；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
+      reject("bad_request", "需要对方拍板的，请转 input_required；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
     }
     if (WORK_ORDER_TERMINAL.includes(merged.status)) patch.closedAt = d.now;
     const next = d.update("workOrders", wo.id, patch);

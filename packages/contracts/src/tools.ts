@@ -233,7 +233,7 @@ export const SpecialistDotTools = {
   },
   work_order_read: {
     description:
-      "查看你的任务单和计划（含来源、下单的 Dot、验收标准、截止时间）。不填编号时列出在办的。你办理的单引用的原单（basedOnWorkOrderId）也能只读查看；带 forwardedReport 时分页读那份转交报告的全文。",
+      "查看你的任务单和计划（含来源、下单的 Dot、验收标准、截止时间）。不填编号时列出在办的。你办理的单引用的原单（basedOnWorkOrderId）也能只读查看；带 forwardedReport 时分页读那份转交报告的全文：任务单转交的，workOrderId 填那张单；消息转交的，填消息挂的任务单，没挂单的填空串。",
     parameters: z.object({
       workOrderId: S.optional(),
       forwardedReport: z.object({ agentId: S, turnId: S }).optional().describe("要读全文的转交报告"),
@@ -313,7 +313,7 @@ export const ChiefDotTools = {
   },
   work_order_read: {
     description:
-      "读一张任务单的全文：描述、验收标准、计划、进度、结果、待决策问题、引用、原样转交的报告清单。带 forwardedReport 时分页读那份报告的全文，每页约 3 万字。列表用 work_order_list。",
+      "读一张任务单的全文：描述、验收标准、计划、进度、结果、待决策问题、引用、原样转交的报告清单。带 forwardedReport 时分页读那份报告的全文，每页约 3 万字：任务单转交的，workOrderId 填那张单；消息转交的，填消息挂的任务单，没挂单的填空串。列表用 work_order_list。",
     parameters: z.object({
       workOrderId: S,
       forwardedReport: z.object({ agentId: S, turnId: S }).optional().describe("要读全文的转交报告"),

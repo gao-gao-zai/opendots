@@ -23,9 +23,10 @@ import {
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
-import { escapeEnvelope, formatInfoResult, renderItem, wrapToolContent, type Where } from "@opendots/core";
+import { escapeEnvelope, formatInfoResult, isUntrackedAgent, renderItem, wrapToolContent, type Where } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { pageOf } from "../info/files.ts";
+import { infoResultStoreMax } from "../info/result.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 
@@ -442,7 +443,7 @@ export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
       extra.push(`工作区 ${a.workspaceId}`, a.preset);
       if (a.workOrderId) extra.push(`任务单 ${a.workOrderId}`);
       // "未挂任务单"和状态板同一个条件（core 的 isUntrackedAgent，m2-spec 2.3、3.3、6.3）：交接过来、没挂任务单、没归档。
-      else if (a.dotId !== null && a.takenOverAt !== null && a.status !== "archived") extra.push("交接过来、未挂任务单");
+      else if (isUntrackedAgent(a)) extra.push("交接过来、未挂任务单");
       if (a.queuedReason) extra.push(`排队原因 ${a.queuedReason}`);
       if (a.limited?.resumeAt) extra.push(`预计 ${a.limited.resumeAt} 恢复`);
       if (a.failReason) extra.push(`失败原因：${text(a.failReason, 120)}`);
@@ -617,7 +618,7 @@ export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"speciali
       page = pageText(await renderReport(ctx, a.id, p.turnId), start ?? 0);
       break;
   }
-  // 路径是 Dot 写的参数，放进信封头之前也转义（attrs 的值只换掉空白和 >）。
+  // 路径是 Dot 写的参数，放进信封头之前也转义。core 的 renderItem 对 attrs 的值同样会转义一遍，再转义一次不变。
   if (p.what === "doc_diff" && p.path) attrs.path = escapeEnvelope(p.path);
   return `${wrapToolContent(ctx.nonce, source, p.what, attrs, page.body)}\n${pageFooter(kind, page.next)}`;
 }
@@ -809,7 +810,8 @@ function workOrderNotFound(ctx: ReadToolContext, workOrderId: string): Error {
 
 /**
  * 带 forwardedReport 读转交的报告全文。转交有两条路（m2-spec 3.5）：任务单的更新（记在 WorkOrder.forwardedReports）
- * 和 dot_send（记在 DotMail.forwardedReports）。两条路投递里写的都是"全文可用 work_order_read 带 forwardedReport 查看"，
+ * 和 dot_send（记在 DotMail.forwardedReports）。投递里写明了 workOrderId 填什么（core 的 forwardedReportText）：
+ * 任务单转交的填那张单；消息转交的填消息挂的任务单，没挂单的填空串（消息编号也认）。
  * 所以先看带的那张单（能看、转交过这一份），没有再找调用方收发的消息。workOrderId 可以不带（总 Dot 写空串）：
  * 消息不一定挂任务单。都找不到时照原来的报错。
  */
@@ -937,7 +939,7 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
   lines.push("", `Agent（没归档的 ${agents.length} 个${summary ? `：${summary}` : ""}）：`);
   if (agents.length === 0) lines.push("没有。");
   const shown = agents.slice(0, 50);
-  for (const a of shown) lines.push(`- ${a.id} [${a.status}] ${short(a.title)}（${a.workOrderId ? `任务单 ${a.workOrderId}` : "未挂任务单"}，已跑 ${a.turnCount} 轮）`);
+  for (const a of shown) lines.push(`- ${a.id} [${a.status}] ${short(a.title)}（${agentOrderLabel(a)}，已跑 ${a.turnCount} 轮）`);
   if (agents.length > shown.length) lines.push(`（其余 ${agents.length - shown.length} 个用 agent_list 查看）`);
 
   const agentIds = new Set(agents.map((a) => a.id));
@@ -946,6 +948,15 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
   for (const r of reqs) kinds.set(r.kind, (kinds.get(r.kind) ?? 0) + 1);
   lines.push("", `待处理的请求：${reqs.length} 个${reqs.length > 0 ? `（${[...kinds.entries()].map(([k, n]) => `${k} ${n}`).join("、")}）` : ""}`);
   return platformText(lines.join("\n"));
+}
+
+/**
+ * dot_status 里一个 Agent 挂在哪张单上。"未挂任务单"只给交接过来、还没登记进任务单的（core 的 isUntrackedAgent，
+ * 和状态板、agent_list、巡检摘要一样写"交接过来、未挂任务单"）；Dot 没挂单就派的、M1 留下的写中性的"没有任务单"。
+ */
+function agentOrderLabel(a: Agent): string {
+  if (a.workOrderId) return `任务单 ${a.workOrderId}`;
+  return isUntrackedAgent(a) ? "交接过来、未挂任务单" : "没有任务单";
 }
 
 // ---------- info_read（两种 Dot） ----------
@@ -974,11 +985,27 @@ interface InfoFullText {
   text: string | null;
   /** 全文来自运行器写的结果文件（没截过）。 */
   fromFile: boolean;
-  /** 平台的说明：文件读不出来、只能给截过的版本。 */
+  /** 平台的说明：文件读不出来；退回任务记录里存的结果时，它截没截过、比投递的那份多什么。 */
   note: string | null;
 }
 
-/** 结果全文：先读运行器写的结果文件（没截过的），读不到再用投递时截过的 InfoTask.result。 */
+/**
+ * 读不到结果文件、退回任务记录里存的结果（InfoTask.result）时，truncated 的说明（D 块的 core、net 两节）：
+ * 存的是运行器交回的结果，不是投递给 Dot 的那份。投递时按 resultMaxChars 截短的，决策函数在存的结果上记 truncated，
+ * 存的仍是全文；运行器只在结果超过存储上限（infoResultStoreMax，默认 20 万字）时才截短再交回，也记 truncated。
+ * 两种都记同一个标记：渲染出来超过 resultMaxChars 的，投递时一定截过，存的时候可能也截过；没超过的只能是存的时候截的。
+ * 因为任务单结束而停下的不投递（core 的 deliverOutcome，m2-spec 2.4）：那时的 truncated 也只能是存的时候截的。
+ */
+function storedResultNote(t: InfoTask, text: string): string {
+  const deliverMax = t.limits.resultMaxChars;
+  const storeMax = infoResultStoreMax(deliverMax);
+  if (text.length > deliverMax && t.stopRequestedBy !== "work_order") {
+    return `（没有找到结果全文的文件，下面是任务记录里存的结果：投递给你的那份按 ${deliverMax} 字截过，这里没有按它截；结果超过 ${storeMax} 字的存储上限时，超出的部分存的时候就截掉了）`;
+  }
+  return `（没有找到结果全文的文件，下面是任务记录里存的结果：结果超过了 ${storeMax} 字的存储上限，存的时候已经截掉了超出的部分）`;
+}
+
+/** 结果全文：先读运行器写的结果文件（没截过的），读不到再用任务记录里存的 InfoTask.result（运行器交回的，见 storedResultNote）。 */
 async function infoFullText(ctx: ReadToolContext, t: InfoTask): Promise<InfoFullText> {
   const notes: string[] = [];
   if (ctx.readInfoResult) {
@@ -991,13 +1018,15 @@ async function infoFullText(ctx: ReadToolContext, t: InfoTask): Promise<InfoFull
     }
   }
   if (!t.result) return { text: null, fromFile: false, note: notes.length > 0 ? notes.join("") : null };
-  if (t.result.truncated) notes.push("（下面是投递时截过的版本，没有找到全文）");
-  return { text: formatInfoResult(t.result), fromFile: false, note: notes.length > 0 ? notes.join("") : null };
+  const text = formatInfoResult(t.result);
+  if (t.result.truncated) notes.push(storedResultNote(t, text));
+  return { text, fromFile: false, note: notes.length > 0 ? notes.join("") : null };
 }
 
 /**
  * 分页读信息搜集结果的全文，每页约 3 万字（m2-spec 4.5，第 12 节第 29 题）。只能看自己发起的、已经结束的。
- * 全文优先读运行器写的结果文件，读不到用 formatInfoResult(task.result)（和结果文件同一种写法）。
+ * 全文优先读运行器写的结果文件，读不到用 formatInfoResult(task.result)（和结果文件同一种写法；存的是运行器交回的结果，
+ * 不是投递时截短的那份）。
  * 结果是信息搜集 Agent 写的，标 source=agent；失败原因可能是外部返回的文字，标 source=external（3.5"来源标注"）。
  * 任务的说明和失败原因只放在第 1 页。
  */

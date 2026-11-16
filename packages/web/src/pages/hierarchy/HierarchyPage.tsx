@@ -46,7 +46,7 @@ function SpecialistNode({ d, issued }: { d: HierarchyDot; issued: number }) {
           {groups.map((g) => {
             const wo = g.workOrderId ? d.workOrders.find((w) => w.id === g.workOrderId) : undefined;
             return (
-              <li key={g.workOrderId ?? "untracked"}>
+              <li key={g.key}>
                 {wo ? (
                   <a href={links.workOrder(wo.id)} className="tree-node">
                     <StatusBadge status={wo.status} text={label(workOrderStatus, wo.status)} />

@@ -23,13 +23,15 @@ export function isOldToolset(toolsetVersion: number | null | undefined): boolean
 }
 
 /**
- * "未挂任务单的 Agent"（m2-spec 2.3、8.1 的 untracked=1）：有 Dot、没挂任务单、没归档。
- * 和服务端 GET /agents?untracked=1（server/src/http/reads.ts）的判断一致，网页上用到这个说法的地方都调它：
- * 列表缓存的本地匹配（cacheUpdates.ts）、层级图修补、Dot 页右栏。以后定义变了只改这里。
- * dotId、workOrderId 缺了（不完整的快照）按没有算。
+ * "未挂任务单的 Agent"（m2-spec 2.3、3.3、6.3，8.1 的 untracked=1）：交给 Dot 接管（takenOverAt 有值）、还没挂任务单、没归档。
+ * Dot 自己没挂任务单就派的（和 M1 留下的）不算。条件照抄 core 的 isUntrackedAgent（core/src/board.ts）：
+ * 网页只依赖 contracts，不能引 core。服务端 GET /agents?untracked=1、层级图的 untracked（server/src/http/reads.ts）、
+ * 状态板、Dot 的 agent_list 都是这个条件。网页上用到这个说法的地方都调它：列表缓存的本地匹配（cacheUpdates.ts）、
+ * 层级图修补、Dot 页右栏、Agent 列表和详情。以后定义变了，这里跟着 core 改。
+ * dotId、workOrderId、takenOverAt 缺了（不完整的快照）按 null 算：没有 takenOverAt 的不算。
  */
-export function isUntrackedAgent(a: { dotId?: string | null; workOrderId?: string | null; status?: string }): boolean {
-  return typeof a.dotId === "string" && (a.workOrderId ?? null) === null && a.status !== "archived";
+export function isUntrackedAgent(a: { dotId?: string | null; workOrderId?: string | null; takenOverAt?: string | null; status?: string }): boolean {
+  return typeof a.dotId === "string" && typeof a.takenOverAt === "string" && (a.workOrderId ?? null) === null && a.status !== "archived";
 }
 
 /** 预设的权限高低（contracts 的 PRESET_RANK）：权限只能逐层收紧（D-45）。 */
@@ -44,8 +46,8 @@ const AGENT_ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrup
 /**
  * 能不能归档；不能时返回原因（和 core 的 agent.archive 拒绝的情形一致：已归档、正在停止而且没超时、还占着并发名额）。
  * 停止超时的（stopping.timedOut，已经不占名额）可以归档：core 记下待归档、再结束一次进程树，返回 status=stopping，停下后自动归档。
- * 已经记着待归档（archivePending）的不再让你点：再点一次只会重复结束进程、重复告诉 Dot；没超时、记着待归档的
- * （归档排队中、额度受限的 Agent 时它还有进程要停）也说"停下后自动归档"，不说"等它停下后再归档"。
+ * 已经记着待归档（archivePending）的不再让你点：停下后本来就会归档，再点一次 core 也只回 status=stopping、什么都不做；
+ * 没超时、记着待归档的（归档排队中、额度受限的 Agent 时它还有进程要停）也说"停下后自动归档"，不说"等它停下后再归档"。
  */
 export function agentArchiveBlock(a: { status: AgentStatus; stopping?: { timedOut?: boolean } | null; archivePending?: boolean }): string | null {
   const s = a.status;

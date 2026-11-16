@@ -71,8 +71,7 @@ export const dotMailHandlers: H = {
           ...(p.replyToMailId ? { reply_to: p.replyToMailId } : {}),
         },
       },
-      forwarded,
-      { mail: mailId, ...(p.workOrderId ? { work_order: p.workOrderId } : {}) },
+      { reports: forwarded, via: { kind: "mail", mailId, workOrderId: p.workOrderId } },
     );
     d.put("dotMails", {
       id: mailId,

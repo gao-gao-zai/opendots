@@ -14,8 +14,11 @@ describe("patchHierarchy", () => {
     const moved = patchHierarchy(h, { kind: "agent", entity: agent({ dotId: "dot_1", workOrderId: "wo_1" }) })!;
     expect(moved.unownedAgents).toEqual([]);
     expect(moved.specialists[0]!.agents).toEqual([{ id: "ag_1", title: "读代码", status: "running", workOrderId: "wo_1", untracked: false }]);
-    const untracked = patchHierarchy(moved, { kind: "agent", entity: agent({ dotId: "dot_1", workOrderId: null }) })!;
+    const untracked = patchHierarchy(moved, { kind: "agent", entity: agent({ dotId: "dot_1", workOrderId: null, takenOverAt: "2026-11-15T09:00:00.000Z" }) })!;
     expect(untracked.specialists[0]!.agents[0]!.untracked).toBe(true);
+    // Dot 自己没挂单就派的（takenOverAt 为空）不算"未挂任务单"：和 core 的 isUntrackedAgent、服务端层级图一致。
+    const own = patchHierarchy(moved, { kind: "agent", entity: agent({ dotId: "dot_1", workOrderId: null, takenOverAt: null, createdBy: "dot" }) })!;
+    expect(own.specialists[0]!.agents[0]!.untracked).toBe(false);
     const archived = patchHierarchy(moved, { kind: "agent", entity: agent({ dotId: "dot_1", status: "archived" }) })!;
     expect(archived.specialists[0]!.agents).toEqual([]);
   });
@@ -68,6 +71,23 @@ describe("层级图的显示", () => {
       [null, "未挂任务单", ["ag_3"]],
     ]);
     expect(groupAgentsByWorkOrder(hDot())).toEqual([]);
+  });
+
+  it("没挂单的只有 untracked 的列'未挂任务单'；其余没挂单的（Dot 没挂单派的、M1 留下的）另列'没有任务单'，不丢", () => {
+    const d = hDot({ agents: [hAgent("ag_own", null, false), hAgent("ag_handed", null, true), hAgent("ag_m1", null, false)] });
+    const groups = groupAgentsByWorkOrder(d);
+    expect(groups.map((g) => [g.key, g.workOrderId, g.title, g.agents.map((a) => a.id)])).toEqual([
+      ["untracked", null, "未挂任务单", ["ag_handed"]],
+      ["none", null, "没有任务单", ["ag_own", "ag_m1"]],
+    ]);
+    // 只有 Dot 自己没挂单派的：不出现"未挂任务单"这一组。
+    expect(groupAgentsByWorkOrder(hDot({ agents: [hAgent("ag_own", null, false)] })).map((g) => g.title)).toEqual(["没有任务单"]);
+    // 每组的 key 不重复（层级图拿它当 React 的 key）。
+    const all = groupAgentsByWorkOrder(hDot({
+      workOrders: [{ id: "wo_1", title: "a", status: "working", origin: "user", dotId: "dot_1", issuerDotId: null }],
+      agents: [hAgent("ag_1", "wo_1"), hAgent("ag_2", "wo_old"), hAgent("ag_3", null, true), hAgent("ag_4", null)],
+    }));
+    expect(new Set(all.map((g) => g.key)).size).toBe(all.length);
   });
 
   it("总 Dot 下发、在办的单按专业 Dot 计数", () => {

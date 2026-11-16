@@ -94,9 +94,24 @@ export function patchHierarchy(h: DotHierarchy, change: HierarchyChange): DotHie
 
 // ---------- 树的显示 ----------
 
-/** 一个专业 Dot 下的 Agent 按任务单分组：挂了单的按单，没挂的单列"未挂任务单"（m2-spec 2.3）。 */
-export function groupAgentsByWorkOrder(d: HierarchyDot): { workOrderId: string | null; title: string; agents: HierarchyAgent[] }[] {
-  const out: { workOrderId: string | null; title: string; agents: HierarchyAgent[] }[] = d.workOrders.map((w) => ({
+/** 层级图里一个专业 Dot 下的一组 Agent。 */
+export interface AgentGroup {
+  /** React 的 key：任务单编号，或者几个固定的组名。 */
+  key: string;
+  /** 挂的任务单；"已结束的任务单"一组是空串，两组没挂单的是 null。 */
+  workOrderId: string | null;
+  title: string;
+  agents: HierarchyAgent[];
+}
+
+/**
+ * 一个专业 Dot 下的 Agent 按任务单分组：挂了单的按单；挂在已结束单上的单列一组。没挂单的分两组：
+ * 交接过来、还没登记进任务单的（untracked，和状态板、core 的 isUntrackedAgent 同一个条件）列"未挂任务单"（m2-spec 2.3）；
+ * 其余没挂单的（Dot 没挂单就派的、M1 留下的）另列"没有任务单"，不混进"未挂任务单"，也不丢。
+ */
+export function groupAgentsByWorkOrder(d: HierarchyDot): AgentGroup[] {
+  const out: AgentGroup[] = d.workOrders.map((w) => ({
+    key: w.id,
     workOrderId: w.id,
     title: w.title,
     agents: d.agents.filter((a) => a.workOrderId === w.id),
@@ -104,9 +119,12 @@ export function groupAgentsByWorkOrder(d: HierarchyDot): { workOrderId: string |
   const known = new Set(d.workOrders.map((w) => w.id));
   // 挂在已结束的单上、还没归档的 Agent（正在收尾）也列出来，不丢。
   const orphaned = d.agents.filter((a) => a.workOrderId !== null && !known.has(a.workOrderId));
-  if (orphaned.length) out.push({ workOrderId: "", title: "已结束的任务单", agents: orphaned });
-  const untracked = d.agents.filter((a) => a.workOrderId === null);
-  if (untracked.length) out.push({ workOrderId: null, title: "未挂任务单", agents: untracked });
+  if (orphaned.length) out.push({ key: "ended", workOrderId: "", title: "已结束的任务单", agents: orphaned });
+  const loose = d.agents.filter((a) => a.workOrderId === null);
+  const untracked = loose.filter((a) => a.untracked);
+  if (untracked.length) out.push({ key: "untracked", workOrderId: null, title: "未挂任务单", agents: untracked });
+  const none = loose.filter((a) => !a.untracked);
+  if (none.length) out.push({ key: "none", workOrderId: null, title: "没有任务单", agents: none });
   return out;
 }
 

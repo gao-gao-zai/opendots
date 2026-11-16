@@ -12,7 +12,7 @@ export interface AgentFilter {
   status?: string;
   /** none：没有 Dot 的（你直接建的，m2-spec 6.1）。 */
   owner?: "none";
-  /** "1"：有 Dot、没挂任务单的（m2-spec 2.3）。 */
+  /** "1"：交接过来、还没挂任务单、没归档的（m2-spec 2.3，lib/status.ts 的 isUntrackedAgent）。 */
   untracked?: "1";
 }
 

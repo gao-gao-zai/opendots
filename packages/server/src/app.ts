@@ -37,6 +37,7 @@ import {
   createInfoProbes,
   createLocalToolProvider,
   createMcpToolProvider,
+  infoPurgeSettled,
   infoRootDir,
   leakRedactor,
   purgeInfoFiles,
@@ -48,11 +49,11 @@ import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
-import { FileSecretVault, purgeLeak } from "./secrets/index.ts";
+import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest } from "./secrets/index.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
-import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist } from "./runtime/env.ts";
+import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, hostHomeDir } from "./runtime/env.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
@@ -457,7 +458,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       }),
     localTools:
       opts.info?.localTools ??
-      createLocalToolProvider({ store, denyRead, home: homedir(), env: hostEnv, platform, masterKeyFile: paths.masterKeyFile }),
+      // 主目录从平台环境取（hostEnv 的 HOME / USERPROFILE，没有再退回 os.homedir()）：场景测试能给一个干净的主目录。
+      createLocalToolProvider({ store, denyRead, home: hostHomeDir(hostEnv, platform), env: hostEnv, platform, masterKeyFile: paths.masterKeyFile }),
     ...(opts.info?.timers ? { timers: opts.info.timers } : {}),
     ...(opts.info?.retryDelaysMs ? { retryDelaysMs: opts.info.retryDelaysMs } : {}),
     logger: { warn: (m, d) => logger.warn(`[info] ${m}`, d) },
@@ -631,10 +633,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
               await bus.idle();
-              const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
-              // 信息搜集的日志、网页和结果全文也改写（m2-spec 7.7）。
-              report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
-              return report;
+              return purgeLeakEverywhere(db, vault, paths, input);
             }),
           purgeSettled: (commandId) => dots.purgeSettled(commandId),
           probeProject: (root) => probeProjectDir(git, root),
@@ -706,6 +705,24 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     systemInfo,
   };
   return app;
+}
+
+/**
+ * 清除泄露时改写数据库和文件（D-134 第 5 点）：先改写库、outputs/、reports/（secrets/purge.ts），再改写信息搜集的
+ * 日志、网页和结果全文（m2-spec 7.7，info/purge.ts）。两步都在调用方的同一个线程里同步做。
+ * 还在跑的信息搜集任务目录正写到一半时，那个目录的改写排进它的写入队列：等这些也做完（infoPurgeSettled）再报告完成，
+ * 不然报告"清除了"的时候，盘上还留着带泄露值的文件。
+ */
+export async function purgeLeakEverywhere(
+  db: Db,
+  vault: Pick<FileSecretVault, "reveal" | "values">,
+  paths: Pick<Paths, "outputsDir" | "reportsDir" | "dataDir">,
+  input: PurgeLeakRequest,
+): Promise<PurgeLeakReport> {
+  const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input);
+  report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
+  await infoPurgeSettled(paths.dataDir);
+  return report;
 }
 
 async function freePort(): Promise<number> {

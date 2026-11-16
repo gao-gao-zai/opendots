@@ -148,7 +148,7 @@ export function DotSidePanel({ dotId }: { dotId: string }) {
   const liveAgents = agentList.filter((a) => a.status !== "archived");
   const archived = agentList.length - liveAgents.length;
   const sortedAgents = [...liveAgents].sort((a, b) => ACTIVE_FIRST(a, b, (s) => s === "stopped"));
-  // 有 Dot、没挂任务单的单列（m2-spec 2.3）：登记前状态板也单列它们。
+  // 交接过来、还没挂任务单的单列（m2-spec 2.3，isUntrackedAgent）：登记前状态板也单列它们。Dot 自己没挂单派的留在上面。
   const untracked = sortedAgents.filter(isUntrackedAgent);
   const tracked = sortedAgents.filter((a) => !isUntrackedAgent(a));
   const mailList = [...(mails.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10);
@@ -168,7 +168,7 @@ export function DotSidePanel({ dotId }: { dotId: string }) {
       {archived > 0 && <div className="muted small" style={{ marginTop: 4 }}>另有 {archived} 个已归档</div>}
       {untracked.length > 0 && (
         <>
-          <h3 title="有 Dot、还没登记进任务单的 Agent（比如你交给它接管的）">未挂任务单的 Agent</h3>
+          <h3 title="你交给它接管、还没登记进任务单的 Agent">未挂任务单的 Agent</h3>
           <AgentList agents={untracked} />
         </>
       )}

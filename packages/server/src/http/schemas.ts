@@ -39,7 +39,7 @@ export const HierarchyAgentSchema = z.object({
   title: z.string(),
   status: AgentStatus,
   workOrderId: z.string().nullable(),
-  untracked: z.boolean().describe("有 Dot、没挂任务单（m2-spec 2.3）"),
+  untracked: z.boolean().describe("交接过来（takenOverAt 有值）、没挂任务单、没归档（m2-spec 2.3，core 的 isUntrackedAgent）"),
 });
 
 export const HierarchyDotSchema = z.object({

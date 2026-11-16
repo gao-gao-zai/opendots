@@ -95,6 +95,29 @@ describe("dot.mail.send", () => {
     expect(a.s.get("dotMails", id).forwardedReports).toEqual([{ agentId: ag.agentId, turnId: ag.turnId }]);
   });
 
+  it("消息转交的报告截断时写明 workOrderId 填什么：挂了单的填那张单，没挂单的填空串", () => {
+    const a = setupA();
+    const wo = createOrder(a.s, a.chief, a.spec);
+    accept(a.s, a.spec, wo);
+    const ag = agentWithReport(a.s, a.spec, a.rootWs, wo);
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { forwardedReportMaxChars: 5 } } } });
+    const report = `forwardedReport 填 { agentId: "${ag.agentId}", turnId: "${ag.turnId}" }`;
+    // 挂着任务单的消息
+    const withWo = mailId(send(a.s, a.spec, a.chief, { workOrderId: wo, forwardReports: [{ agentId: ag.agentId }] }));
+    const first = deliveriesOf(a.s, a.chief, "forwarded_report").at(-1)!;
+    expect(first.text).toContain("已截断");
+    expect(first.text).toContain(`全文可用 work_order_read 查看：workOrderId 填这条消息挂的任务单 "${wo}"，${report}`);
+    expect(first.attrs).toMatchObject({ mail: withWo, work_order: wo });
+    // 没挂任务单的消息
+    const bare = mailId(send(a.s, a.spec, a.chief, { forwardReports: [{ agentId: ag.agentId }] }));
+    const second = deliveriesOf(a.s, a.chief, "forwarded_report").at(-1)!;
+    expect(second.text).toContain(`全文可用 work_order_read 查看：workOrderId 填空串 ""（这条消息没挂任务单），${report}`);
+    expect(second.attrs).toMatchObject({ mail: bare });
+    expect(second.attrs.work_order).toBeUndefined();
+    // 都不再是只写"带 forwardedReport 查看"
+    for (const t of [first.text, second.text]) expect(t).not.toContain("work_order_read 带 forwardedReport");
+  });
+
   it("正文里伪造的信封标记在拼批次时被转义（来源不是 user）", () => {
     const a = setupA();
     const nonce = a.s.get("dotSessions", a.s.get("dots", a.chief).currentSessionId!).nonce;

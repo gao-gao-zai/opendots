@@ -294,6 +294,18 @@ export function logGapText(t: Pick<InfoTask, "status" | "startedAt" | "usage">, 
   return null;
 }
 
+/**
+ * 结果记了截断（InfoResult.truncated）时怎么说。网页显示的是存下的结果（读模型里的 InfoTask.result），不是投给 Dot 的那份：
+ * 投递时按 resultMaxChars 截短的，core 在存的结果上记 truncated，存的仍是运行器交回的全文；运行器只在结果超过存储上限
+ * （server/src/info/result.ts 的 infoResultStoreMax，默认 20 万字）时才截短再交回，也记 truncated（m2-impl-notes D 块）。
+ * 和 info_read 读不到结果文件时的说明（server/src/dot/read-tools.ts 的 storedResultNote）同一个意思。
+ * 因为任务单结束而停下的不投递（m2-spec 2.4），那时的 truncated 只能是存的时候截的。
+ */
+export function truncatedResultText(t: Pick<InfoTask, "limits" | "stopRequestedBy">): string {
+  if (t.stopRequestedBy === "work_order") return "结果超过了存储上限，存的时候截掉了超出的部分（任务单结束时停下的，没有投给 Dot）。";
+  return `投给 Dot 时超过 ${t.limits.resultMaxChars} 字上限的部分截掉了（Dot 可以用 info_read 看存下的结果）。这里显示的是存下的结果，没有按这个上限截；只有超过存储上限的特别大的结果，存的时候才截掉超出的部分。`;
+}
+
 /** 按种类计数（标题旁边的小结）。 */
 export function outboundCounts(rows: readonly OutboundRow[]): Record<OutboundKind, number> {
   const c: Record<OutboundKind, number> = { query: 0, url: 0, mcp: 0, other: 0 };

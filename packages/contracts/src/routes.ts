@@ -162,7 +162,7 @@ export interface HierarchyAgent {
   title: string;
   status: AgentStatus;
   workOrderId: string | null;
-  /** 有 Dot、没挂任务单（m2-spec 2.3）。 */
+  /** 交接过来（takenOverAt 有值）、没挂任务单、没归档（m2-spec 2.3，core 的 isUntrackedAgent）。 */
   untracked: boolean;
 }
 

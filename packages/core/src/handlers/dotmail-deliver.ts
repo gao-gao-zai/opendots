@@ -4,7 +4,7 @@
 import { TOOLSET_VERSION, type Delivery, type DeliveryKind, type Dot } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { clip, deliver, notify } from "./helpers.ts";
-import { forwardedReportText, type ResolvedReport } from "./workorder-rules.ts";
+import { forwardedReportText, forwardedViaAttrs, type ForwardedVia, type ResolvedReport } from "./workorder-rules.ts";
 
 export const HOUR_MS = 3_600_000;
 
@@ -68,19 +68,28 @@ export interface DotItem {
 
 /**
  * 投一条 source=dot 的投递给 to，附上原样转交的报告：每份单独成条、标 source=agent、在同一个事务里，所以总在同一批里到（m2-spec 3.5）。
+ * forward.via 是报告从哪条路转交的（任务单的更新或消息），决定报告的 attrs 和"怎么看全文"里 workOrderId 填什么。
  * 过了总闸的一并改成 held。返回主投递。
  */
-export function deliverFromDot(d: Draft, to: Dot, from: Dot, item: DotItem, reports: readonly ResolvedReport[] = [], reportAttrs: Record<string, string> = {}): Delivery {
+export function deliverFromDot(
+  d: Draft,
+  to: Dot,
+  from: Dot,
+  item: DotItem,
+  forward: { reports: readonly ResolvedReport[]; via: ForwardedVia } | null = null,
+): Delivery {
   const held = dotWakeLimited(d, to);
   const main = deliver(d, { dotId: to.id, kind: item.kind, source: "dot", text: item.text, attrs: item.attrs, held });
+  if (!forward) return main;
+  const { reports, via } = forward;
   const max = d.settings().dots.forwardedReportMaxChars;
   for (const r of reports) {
     deliver(d, {
       dotId: to.id,
       kind: "forwarded_report",
       source: "agent",
-      text: forwardedReportText(r.report, r.ref, max, r.fullTextSaved),
-      attrs: { agent: r.ref.agentId, turn: r.ref.turnId, ...reportAttrs, from_dot: from.id },
+      text: forwardedReportText(r.report, r.ref, via, max, r.fullTextSaved),
+      attrs: { agent: r.ref.agentId, turn: r.ref.turnId, ...forwardedViaAttrs(via), from_dot: from.id },
       agentId: r.ref.agentId,
       held,
     });
