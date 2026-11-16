@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Dot 的日花费（m1-spec 3.7，m2-spec 3.7）：只有这一份算法。server 的 DotRuntime.costToday（每次模型请求前、信息搜集用量更新时，
+// 另外加上在跑的这一轮手上的值）和 schedule 的 startInfoTasks（启动排着的信息搜集前核对上限）都用它。
+// 只查那一天开始的行：Dot 轮次走 dot_turns(dot_id, started_at, dot_turn_id)，信息搜集走 info_tasks(dot_id, started_at)
+// （004_history_indexes.sql），读的行数只和那一天的量有关，不随几个月的历史变慢（D-03）。
+import type { StateView } from "./state.ts";
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** 本地日期 `YYYY-MM-DD`：日花费按本地的"今天"算，时区是平台进程的时区。 */
+export function localDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 一天的时间范围 [from, to)，两头都是 ISO 8601 的 UTC 时间。 */
+export interface DayRange {
+  from: string;
+  to: string;
+}
+
+/**
+ * ms 所在的本地这一天，换成 UTC 的 ISO 时间范围 [from, to)：本地 0 点到次日本地 0 点（夏令时那天不一定是 24 小时，
+ * 0 点不存在的那天从那天最早的时刻算起）。
+ * 时间戳都是 Clock.now() 写的 `toISOString()` 形式（UTC、毫秒精度、定长），按字符串比较和按时间比较一样，
+ * 所以 `from ≤ t < to` 和 `localDate(Date.parse(t)) === localDate(ms)` 是同一个条件，查询能走 (…, started_at) 索引。
+ * 决策函数里用命令的时间（d.now）换算，不读时钟。
+ */
+export function localDayRange(ms: number): DayRange {
+  const d = new Date(ms);
+  return {
+    from: new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString(),
+    to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).toISOString(),
+  };
+}
+
+/**
+ * 一个 Dot 某一天的信息搜集花费（3.7）：按 InfoTask.startedAt 算是哪一天，结束的取最终用量，在跑的取最新一次 info.usage 带的值，
+ * 中断的取最后一次的。没开始的（startedAt 为 null）不算。只查这一天开始的，不把这个 Dot 全部的历史任务连结果一起读出来。
+ */
+export function infoCostOf(view: Pick<StateView, "find">, dotId: string, day: DayRange): number {
+  let sum = 0;
+  for (const t of view.find("infoTasks", { dotId, startedAt: { gte: day.from, lt: day.to } })) sum += t.usage.costUsd;
+  return sum;
+}
+
+/**
+ * 一个 Dot 在 day 这一天已经花的钱：那天开始的 Dot 轮次的 costUsd（还没记花费的不算），加上那天开始的信息搜集的花费（infoCostOf）。
+ * skipTurnId：调用方另算的那一轮（DotRuntime 在跑的这一轮，它手上的值比存下的新），这里跳过。
+ * 结果和"读出这个 Dot 的全部轮次、全部信息搜集再按本地日期筛"一样（store/day-cost.test.ts 拿随机的多天历史核对）。
+ */
+export function dotCostOnDay(view: Pick<StateView, "find">, dotId: string, day: DayRange, opts: { skipTurnId?: string | null } = {}): number {
+  let sum = 0;
+  for (const t of view.find("dotTurns", { dotId, startedAt: { gte: day.from, lt: day.to } })) {
+    if (t.id === opts.skipTurnId || t.costUsd === null) continue;
+    sum += t.costUsd;
+  }
+  return sum + infoCostOf(view, dotId, day);
+}

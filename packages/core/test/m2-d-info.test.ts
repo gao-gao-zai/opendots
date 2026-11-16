@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // D 块：info.start 的校验和去重、联网要你批准、调度、你停止、用量和日花费、任务单结束时停下（m2-spec 2.4、4.2、4.6、3.7）。
 import { describe, expect, it } from "vitest";
-import { infoCostOf, stopInfoTasksOf, type InfoTaskStopOutcome } from "../src/handlers/info.ts";
+import { infoCostOf } from "../src/cost.ts";
+import { stopInfoTasksOf, type InfoTaskStopOutcome } from "../src/handlers/info.ts";
 import { addDot, claim, deliveriesOf, infoSetup, infoStart, mutate, result, runEffect, settle, task, tryStart, usage } from "./m2-d-helpers.ts";
 import { spawn } from "./regress/helpers.ts";
 

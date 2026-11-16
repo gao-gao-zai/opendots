@@ -3,7 +3,7 @@
 import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { clip, deliver, notify, setAgent } from "./helpers.ts";
+import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
 import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
 import { settleReportStreak } from "../patrol.ts";
@@ -86,11 +86,11 @@ export const reconcileHandlers: H = {
         a = setAgent(d, a.id, { sessionLoaded: false, outbox: [], pendingAnswerRequestIds: [] });
       }
       const n = a.dotId ? noteOf(a.dotId) : userNoteOf(a.id, a.title);
-      for (const m of dropped) n.undelivered.push(`- 给「${a.title}」：${clip(m.text, 300)}`);
-      for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给「${a.title}」：${clip(t.trim(), 300)}`);
+      for (const m of dropped) n.undelivered.push(`- 给「${oneLine(a.title, 120)}」：${clip(m.text, 300)}`);
+      for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给「${oneLine(a.title, 120)}」：${clip(t.trim(), 300)}`);
       for (const rid of answerIds) {
         const r = d.get("requests", rid);
-        if (r) n.answers.push(`- 「${a.title}」的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
+        if (r) n.answers.push(`- 「${oneLine(a.title, 120)}」的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
       }
       const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
       const interruptTurn = () => {
@@ -204,7 +204,7 @@ function userAgentSections(userNotes: ReadonlyMap<string, { title: string; note:
   const out: string[] = [];
   for (const [agentId, { title, note: n }] of userNotes) {
     if (n.interrupted.length + n.undelivered.length + n.answers.length === 0) continue;
-    const parts = [`你直接管的 Agent「${clip(title, 120)}」（${agentId}）：`];
+    const parts = [`你直接管的 Agent「${oneLine(title, 120)}」（${agentId}）：`];
     if (n.interrupted.length) parts.push(`被中断：\n${n.interrupted.join("\n")}`);
     if (n.undelivered.length) parts.push(`没有送达的消息：\n${n.undelivered.join("\n")}`);
     if (n.answers.length) parts.push(`还没送到的答案：\n${n.answers.join("\n")}`);
@@ -223,5 +223,5 @@ function interruptAgent(d: Draft, agentId: string, n: DotNote): void {
   }
   setAgent(d, a.id, { status: "interrupted", interruptRequested: false, finishing: null });
   const report = turn?.report ? `\n  这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
-  n.interrupted.push(`- 「${a.title}」（${a.id}）${report}`);
+  n.interrupted.push(`- 「${oneLine(a.title, 120)}」（${a.id}）${report}`);
 }

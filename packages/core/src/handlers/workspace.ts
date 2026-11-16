@@ -12,6 +12,7 @@ import {
   newRequest,
   noteAgentUpdate,
   notify,
+  oneLine,
   reject,
   requireAccepted,
   requireRole,
@@ -83,7 +84,7 @@ export function workspaceInitFailed(d: Draft, wsId: string, reason: string, summ
       noteAgentUpdate(d, next, "init_failed", `工作区 ${ws.id} 初始化失败（${reason}），Agent 已转为 failed。修好初始化命令后可以重新初始化这个工作区。${detail}`);
       continue;
     }
-    byDot.set(a.dotId, [...(byDot.get(a.dotId) ?? []), `「${a.title}」（${a.id}）`]);
+    byDot.set(a.dotId, [...(byDot.get(a.dotId) ?? []), `「${oneLine(a.title, 120)}」（${a.id}）`]);
   }
   for (const [dotId, names] of byDot) {
     deliver(d, {

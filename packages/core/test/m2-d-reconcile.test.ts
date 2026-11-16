@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // D 块：重启对账里的信息搜集任务（m2-spec 4.8、7.8 第 1 条、场景 57 的决策函数部分）。
 import { describe, expect, it } from "vitest";
-import { infoCostOf } from "../src/handlers/info.ts";
+import { infoCostOf } from "../src/cost.ts";
 import { claim, deliveriesOf, infoSetup, infoStart, mutate, result, runEffect, settle, task, usage } from "./m2-d-helpers.ts";
 
 function restart(s: ReturnType<typeof infoSetup>["s"], firstStart = false) {

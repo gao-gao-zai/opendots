@@ -21,6 +21,12 @@ export interface SettingGroup {
   fields: SettingField[];
 }
 
+/**
+ * 花费上限（美元）的下限：设置结构要求大于 0（contracts 的 positive），填 0 服务端会拒绝。
+ * 网页在保存前就提示，和输入框的步长一致（审查 journey-1）。要"不设"请留空。
+ */
+const COST_MIN_USD = 0.01;
+
 export const SETTING_GROUPS: SettingGroup[] = [
   {
     title: "并发",
@@ -32,7 +38,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
     fields: [
       { path: "runaway.toolCallsPerBatch", label: "每批工具调用次数", kind: "int", min: 1 },
       { path: "runaway.modelRequestsPerBatch", label: "每批模型请求次数", kind: "int", min: 1 },
-      { path: "runaway.dailyCostUsd", label: "每个 Dot 的日花费上限（美元）", hint: "为空表示不设", kind: "nullableNumber", min: 0, step: 0.01 },
+      { path: "runaway.dailyCostUsd", label: "每个 Dot 的日花费上限（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
     ],
   },
   {
@@ -242,7 +248,7 @@ export const INFO_LIMIT_GROUPS: SettingGroup[] = [
       { path: "info.maxPages", label: "抓取的网页", kind: "int", min: 0 },
       { path: "info.maxCharsRead", label: "读入的字数", kind: "int", min: 1 },
       { path: "info.maxInputTokens", label: "累计输入 token", kind: "int", min: 1 },
-      { path: "info.maxCostUsd", label: "花费（美元）", hint: "为空表示不设；花费也计入发起它的 Dot 的日花费", kind: "nullableNumber", min: 0, step: 0.01 },
+      { path: "info.maxCostUsd", label: "花费（美元）", hint: "为空表示不设；花费也计入发起它的 Dot 的日花费", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
       { path: "info.timeoutMin", label: "超时（分钟）", kind: "number", min: 0.1, step: 1 },
     ],
   },

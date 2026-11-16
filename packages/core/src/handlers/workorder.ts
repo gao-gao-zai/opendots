@@ -5,7 +5,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
 import { stepAgentWarning } from "../patrol.ts";
-import { callerDot, clip, deliver, must, notify, reject, requireAccepted, requireRole, roleOf, setAgent } from "./helpers.ts";
+import { callerDot, checkTitle, clip, deliver, must, notify, oneLine, reject, requireAccepted, requireRole, roleOf, setAgent } from "./helpers.ts";
 import { stopInfoTasksOf, type InfoTaskStopOutcome } from "./info.ts";
 import { archiveWorkOrderAgents, type WorkOrderAgentOutcome } from "./lifecycle.ts";
 import { mergeSteps, remindReadySteps, validatePlan } from "./plan.ts";
@@ -47,7 +47,7 @@ function ownWorkOrder(d: Draft, dotId: string, workOrderId: string): WorkOrder {
 
 /** 名下每个 Agent 的去向，写进取消通知。 */
 function outcomeLine(o: WorkOrderAgentOutcome): string {
-  const head = `- ${o.agent.id}「${clip(o.agent.title, 120)}」：`;
+  const head = `- ${o.agent.id}「${oneLine(o.agent.title, 120)}」：`;
   if (o.outcome === "stopping") return `${head}正在停止，停下后归档；停下时另有一条"Agent 已停止"。`;
   const stoppedNow = o.before === "queued" || o.before === "limited";
   const lines = [`${head}${stoppedNow ? "还没在跑，已停止并归档" : "已归档"}。`];
@@ -103,7 +103,7 @@ function noticeOthersInfos(
       dotId,
       kind: "platform_notice",
       source: "platform",
-      text: [`任务单「${clip(wo.title, 120)}」（${wo.id}）已经结束：${ENDED_LABEL[wo.status] ?? wo.status}。`, infoSection(list)].join("\n"),
+      text: [`任务单「${oneLine(wo.title, 120)}」（${wo.id}）已经结束：${ENDED_LABEL[wo.status] ?? wo.status}。`, infoSection(list)].join("\n"),
       attrs: { work_order: wo.id },
       held: heldFor.has(dotId),
     });
@@ -128,8 +128,8 @@ function cancelNotice(
 ): string {
   const who =
     by.kind === "user"
-      ? `用户取消了任务单「${clip(wo.title, 120)}」（${wo.id}）${by.reason ? `，原因：${clip(by.reason, 500)}` : ""}。`
-      : `总 Dot「${clip(by.chief.name, 60)}」（${by.chief.id}）取消了任务单「${clip(wo.title, 120)}」（${wo.id}）。它写的理由另有一条。`;
+      ? `用户取消了任务单「${oneLine(wo.title, 120)}」（${wo.id}）${by.reason ? `，原因：${clip(by.reason, 500)}` : ""}。`
+      : `总 Dot「${oneLine(by.chief.name, 60)}」（${by.chief.id}）取消了任务单「${oneLine(wo.title, 120)}」（${wo.id}）。它写的理由另有一条。`;
   const parts = [who, "这张任务单已经结束：不用再交回结果，也不要再为它派 Agent 或更新计划。"];
   if (outcomes.length === 0) parts.push("它名下没有还在用的 Agent。");
   else parts.push(`它名下的 Agent：\n${outcomes.map(outcomeLine).join("\n")}`);
@@ -205,6 +205,7 @@ export const workOrderHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
+    const title = checkTitle(p.title, "任务单");
     // 把交给它、还没挂任务单的 Agent 挂到这张新单上（m2-spec 6.3、D-92）。
     const adopt = [...new Set(p.adoptAgentIds)].map((agentId) => {
       const a = must(d, "agents", agentId, "Agent");
@@ -222,7 +223,7 @@ export const workOrderHandlers: H = {
         id,
         dotId: dot.id,
         origin: "user",
-        title: p.title,
+        title,
         description: p.description,
         status: "working",
         plan,
@@ -372,8 +373,8 @@ export const workOrderHandlers: H = {
       deliverFromDot(d, handler, chief, { kind: "work_order_canceled", text: p.reason, attrs: { work_order: wo.id, from_dot: chief.id } });
     } else if (!chief && wo.origin === "dot" && wo.issuerDotId && d.get("dots", wo.issuerDotId)) {
       // 你取消总 Dot 下发的单：总 Dot 也收到一条（m2-spec 3.5）。
-      const to = handler ? `「${clip(handler.name, 60)}」（${handler.id}）` : wo.dotId;
-      const head = `用户取消了你下发给${to}的任务单「${clip(wo.title, 120)}」（${wo.id}）${p.reason ? `，原因：${clip(p.reason, 500)}` : ""}。这张单已经结束，不会再有结果交回。`;
+      const to = handler ? `「${oneLine(handler.name, 60)}」（${handler.id}）` : wo.dotId;
+      const head = `用户取消了你下发给${to}的任务单「${oneLine(wo.title, 120)}」（${wo.id}）${p.reason ? `，原因：${clip(p.reason, 500)}` : ""}。这张单已经结束，不会再有结果交回。`;
       deliver(d, {
         dotId: wo.issuerDotId,
         kind: "platform_notice",
@@ -413,6 +414,8 @@ export const workOrderHandlers: H = {
     const raw = cmd.body.payload;
     const p = { ...raw, dedupeKey: blankToNull(raw.dedupeKey), basedOnWorkOrderId: blankToNull(raw.basedOnWorkOrderId), deadline: blankToNull(raw.deadline) };
     const chief = chiefOf(d, cmd, p.dotId);
+    const title = checkTitle(p.title, "任务单");
+    if (!title) reject("bad_request", "任务单的标题不能为空");
     // 去重（D-59 第 5 点）：同一个总 Dot、相同 dedupeKey、还没结束的单直接返回原单；办理方不同就拒绝，免得悄悄拿回别人的单。
     if (p.dedupeKey) {
       const same = d.find("workOrders", { issuerDotId: chief.id, dedupeKey: p.dedupeKey }, { orderBy: "createdAt" }).find((w) => !isTerminal(w.status));
@@ -449,7 +452,7 @@ export const workOrderHandlers: H = {
         origin: "dot",
         issuerDotId: chief.id,
         trigger,
-        title: p.title,
+        title,
         description: p.description,
         acceptanceCriteria: p.acceptanceCriteria,
         decisionsNeeded: p.decisionsNeeded,

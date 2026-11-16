@@ -2,7 +2,7 @@
 // 任务单的计划（design.md 6.4、D-91）：合并 plan_update 传来的步骤、校验依赖，依赖满足时提醒 Dot（D-105）。
 import type { CommandPayload, PlanStep, PlanStepStatus, WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
-import { clip, deliver, reject } from "./helpers.ts";
+import { deliver, oneLine, reject } from "./helpers.ts";
 
 type StepInput = CommandPayload<"plan.update">["steps"][number];
 
@@ -91,7 +91,7 @@ export function newlyReadySteps(prev: readonly PlanStep[], next: readonly PlanSt
 
 function stepLabel(plan: readonly PlanStep[], id: string): string {
   const i = plan.findIndex((s) => s.id === id);
-  return i < 0 ? id : `第 ${i + 1} 步「${clip(plan[i]!.title, 120)}」（${id}）`;
+  return i < 0 ? id : `第 ${i + 1} 步「${oneLine(plan[i]!.title, 120)}」（${id}）`;
 }
 
 /**
@@ -102,7 +102,7 @@ function stepLabel(plan: readonly PlanStep[], id: string): string {
 export function remindReadySteps(d: Draft, wo: WorkOrder, prev: readonly PlanStep[], next: readonly PlanStep[]): void {
   const ready = newlyReadySteps(prev, next);
   if (ready.length === 0) return;
-  const lines = [`任务单「${clip(wo.title, 120)}」（${wo.id}）的计划里，这些步骤的依赖都已完成，可以开始了。派不派、怎么派，由你决定：`];
+  const lines = [`任务单「${oneLine(wo.title, 120)}」（${wo.id}）的计划里，这些步骤的依赖都已完成，可以开始了。派不派、怎么派，由你决定：`];
   for (const s of ready) lines.push(`- ${stepLabel(next, s.id)}：依赖 ${s.dependsOn.map((id) => stepLabel(next, id)).join("、")}`);
   deliver(d, {
     dotId: wo.dotId,

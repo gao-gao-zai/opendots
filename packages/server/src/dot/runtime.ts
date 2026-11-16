@@ -39,7 +39,7 @@ import {
   type DotStatus,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, infoCostOf, nonceFromBytes, type BoardExtra } from "@opendots/core";
+import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, type BoardExtra } from "@opendots/core";
 import { readInfoResultText } from "../info/files.ts";
 import { buildBatchMessage, localDayRange, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
@@ -1042,18 +1042,13 @@ export class DotRuntime {
   /**
    * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
    * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
+   * 那一天的算法是 core 的 dotCostOnDay（schedule 启动排着的信息搜集前也用它）：只查今天开始的（本地 0 点到次日 0 点，
+   * localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at) 索引，每次请求前、
+   * 每次信息搜集用量更新都要算，不能随几个月的历史变慢（D-03）。在跑的这一轮用手上的值（比存下的新），存下的那一版跳过。
    */
   private costToday(): number {
-    // 只查今天开始的（本地 0 点到次日 0 点，localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at)
-    // 索引：每次请求前、每次信息搜集用量更新都要算，不能随几个月的历史变慢（D-03）。
     const today = localDayRange(this.deps.clock.nowMs());
-    let sum = this.turn?.cost ?? 0;
-    for (const t of this.deps.store.find("dotTurns", { dotId: this.dotId, startedAt: { gte: today.from, lt: today.to } })) {
-      if (t.id === this.turn?.id || t.costUsd === null) continue;
-      sum += t.costUsd;
-    }
-    sum += infoCostOf(this.deps.store, this.dotId, today);
-    return sum;
+    return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
   }
 
   // ================= 工具 =================

@@ -85,6 +85,12 @@ describe("004_history_indexes.sql", () => {
       { dot_turn_id: "dtn_2", dot_id: null },
     ]);
     expect(db.get("SELECT created_at, based_on_work_order_id FROM work_orders WHERE work_order_id = 'wo_1'")).toEqual({ created_at: null, based_on_work_order_id: null });
+    // 日花费按 Dot 和开始时间的范围查（core 的 dotCostOnDay）只要这两个索引的前两列。
+    const indexColumns = (index: string) => db.all<{ name: string }>(`PRAGMA index_info(${index})`).map((r) => r.name);
+    expect(indexColumns("dot_turns_by_dot")).toEqual(["dot_id", "started_at", "dot_turn_id"]);
+    expect(indexColumns("info_tasks_by_dot_started")).toEqual(["dot_id", "started_at"]);
+    // 再跑一遍什么都不做。
+    expect(runMigrations(db)).toEqual([]);
   });
 
   it("启动时按事件重建读模型（投影版本 2 → 3）：新列填好，按新列查和内存读模型一致", () => {
