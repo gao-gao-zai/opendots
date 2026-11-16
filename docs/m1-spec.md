@@ -1012,6 +1012,7 @@ CREATE TABLE projection_meta (name TEXT PRIMARY KEY, schema_version INTEGER NOT 
 - `processes.started_at_os` 和 `command_line` 只在 macOS 上用来核对，防止进程号被复用后杀错；Linux 和 Windows 以 cgroup、Job 对象为准（D-151）。
 - 大块内容（汇报全文、命令完整输出、检查完整输出）存成数据目录下的文件，表里只放路径和摘要。流式增量不入库（D-145）。
 - 迁移是按编号命名的 SQL 文件（`001_init.sql`、`002_xxx.sql`），启动时按顺序执行，记录在 `schema_migrations` 表里。已发布的迁移不改，只追加新的。
+- 里程碑 2 的迁移（里程碑 2 补充）：`003_chief_dot.sql`（总 Dot、Dot 之间的消息、信息搜集任务，见 m2-spec 7.7），`004_history_indexes.sql`（长期运行的查询，D-03）。004 加新列 `dot_turns.dot_id`、`work_orders.created_at`、`work_orders.based_on_work_order_id`；加索引 `dot_turns_by_dot(dot_id, started_at, dot_turn_id)`、`info_tasks_by_dot_started(dot_id, started_at)`、`work_orders_by_issuer_created(issuer_dot_id, created_at, work_order_id)`、`work_orders_by_status(status)`、`work_orders_by_based_on(based_on_work_order_id)`、`agents_by_status(status)`；`work_orders_by_dedupe` 重建成 `(issuer_dot_id, dedupe_key, created_at, work_order_id)`，上面的 `agents_by_work_order` 重建成 `(work_order_id, status)`。迁移不回填，投影版本（`projection_meta.schema_version`）升到 3，升级后第一次启动按事件重建读模型。
 - 打开数据库时设置 `journal_mode=WAL`、`synchronous=FULL`（D-169）、`foreign_keys=ON`，并检查 FTS5 是否可用（里程碑 3 才用，但启动自检从里程碑 1 开始做，D-112）。
 
 ### 5.8 重启恢复（D-126、D-151）
