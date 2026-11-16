@@ -153,6 +153,37 @@ export function readOnlyHintOf(tool: unknown): boolean | null {
   return typeof v === "boolean" ? v : null;
 }
 
+/** 工具自己报的标题和几个提示（MCP 的 title、annotations，对方自称，只给你参考）。 */
+export interface McpToolClaims {
+  title: string | null;
+  hints: string[];
+}
+
+const MCP_HINT_TEXT: readonly [key: string, yes: string, no: string][] = [
+  ["readOnlyHint", "只读", "不是只读"],
+  ["destructiveHint", "可能删改已有的东西", "不会删改已有的东西"],
+  ["idempotentHint", "重复调用结果一样", "重复调用结果可能不同"],
+  ["openWorldHint", "会访问它自己以外的地方", "只在它自己的范围里"],
+];
+
+/**
+ * 读列出来的工具里对方自称的标题和提示（服务端的 listMcpServerTools 带 title、annotations）。
+ * 字段缺了、类型不对的不显示；annotations 里的 title 也认（MCP 规范两处都能放）。什么都没有时返回 null。
+ */
+export function mcpToolClaimsOf(tool: unknown): McpToolClaims | null {
+  if (typeof tool !== "object" || tool === null) return null;
+  const t = tool as { title?: unknown; annotations?: unknown };
+  const ann = typeof t.annotations === "object" && t.annotations !== null ? (t.annotations as Record<string, unknown>) : {};
+  const rawTitle = typeof t.title === "string" ? t.title : typeof ann.title === "string" ? ann.title : "";
+  const title = rawTitle.trim() || null;
+  const hints: string[] = [];
+  for (const [key, yes, no] of MCP_HINT_TEXT) {
+    const v = ann[key] ?? (key === "readOnlyHint" ? (tool as { readOnlyHint?: unknown }).readOnlyHint : undefined);
+    if (typeof v === "boolean") hints.push(v ? yes : no);
+  }
+  return title || hints.length ? { title, hints } : null;
+}
+
 export const MCP_STATE_LABEL: Record<McpToolState, string> = {
   allowed: "已勾选",
   changed: "说明变了，要重新确认",

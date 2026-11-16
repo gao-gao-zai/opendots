@@ -158,20 +158,24 @@ export function dotProposalOf(r: Request): DotProposal {
   };
 }
 
-/** info_approval 的内容（m2-spec 4.2）：问题全文、模式、启用的来源。sources 为空时页面用当前设置里启用的来源顶上。 */
+/**
+ * info_approval 的内容（m2-spec 4.2；core 的 info.start 写的 data 是 { infoTaskId, mode, searchSources, mcpServers }，
+ * 两个来源列表是发起时启用的来源名，问题全文在请求正文里）。哪个列表没带就是 null，页面用当前设置里启用的顶上。
+ */
 export interface InfoApproval {
   infoTaskId: string | null;
   question: string;
   mode: InfoMode | null;
-  /** 来源的名字（搜索来源、MCP 服务）。 */
-  sources: string[];
+  /** 搜索来源的名字。 */
+  searchSources: string[] | null;
+  /** MCP 服务的名字。 */
+  mcpServers: string[] | null;
 }
 
-export function infoApprovalOf(r: Request): InfoApproval {
-  const d = requestData(r);
-  const mode = dataString(d, "mode");
-  const raw = Array.isArray(d.sources) ? d.sources : [];
-  const sources = raw
+/** 名字列表：字符串照用，对象取 label/name/id；不是数组返回 null。 */
+function nameList(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  return v
     .map((x) => {
       if (typeof x === "string") return x;
       if (typeof x === "object" && x !== null) {
@@ -181,10 +185,16 @@ export function infoApprovalOf(r: Request): InfoApproval {
       return null;
     })
     .filter((x): x is string => !!x);
+}
+
+export function infoApprovalOf(r: Request): InfoApproval {
+  const d = requestData(r);
+  const mode = dataString(d, "mode");
   return {
     infoTaskId: dataString(d, "infoTaskId"),
-    question: dataString(d, "question") ?? r.body,
+    question: r.body || (dataString(d, "question") ?? ""),
     mode: mode === "web" || mode === "local" ? mode : null,
-    sources,
+    searchSources: nameList(d.searchSources),
+    mcpServers: nameList(d.mcpServers),
   };
 }

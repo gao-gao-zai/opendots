@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 对话里的一条消息：user/system 是平台拼的信封，assistant 是文字、思考和工具调用，工具结果挂在调用下面。
 import type { ReactNode } from "react";
-import { parseEnvelope } from "../lib/envelope.ts";
+import { parseEnvelope, parseEnvelopeParts } from "../lib/envelope.ts";
 import { textOf } from "../lib/piMessage.ts";
 import type { Block, TranscriptEntry, ViewMessage } from "../lib/piMessage.ts";
-import { EnvelopeCards } from "./EnvelopeCards.tsx";
+import { EnvelopeCards, EnvelopeParts } from "./EnvelopeCards.tsx";
 import { Fold, Time, prettyJson } from "./ui.tsx";
 
-/** 正文里有信封（工具结果里包起来的外部内容）就显示成卡片，否则原样显示。 */
+/**
+ * 正文里有信封（工具结果里包起来的外部内容）就显示成卡片，否则原样显示。查询工具的结果可能是好几段
+ * 信封和平台文字交替出现，每段各自解析。
+ */
 function RichText({ text, nonce }: { text: string; nonce: string | null }) {
-  const parsed = parseEnvelope(text, nonce);
-  if (parsed) return <EnvelopeCards parsed={parsed} />;
+  const parts = parseEnvelopeParts(text, nonce);
+  if (parts) return <EnvelopeParts parts={parts} />;
   return <div className="msg-text">{text}</div>;
 }
 

@@ -29,6 +29,8 @@ import type {
   WorkOrderDetail,
   Workspace,
 } from "@opendots/contracts";
+import { ApiRequestError } from "./client.ts";
+import type { ApiClient } from "./client.ts";
 import { qk } from "./keys.ts";
 import type { AgentListFilter, ListPage, WorkOrderListFilter } from "./keys.ts";
 import { useServices } from "./services.ts";
@@ -257,13 +259,25 @@ export function useInfoTask(infoTaskId: string | null) {
   });
 }
 
+/**
+ * 读一页工具调用记录。任务还没开始跑（等批准、排队）时服务端还没有记录文件，回 404 not_found：
+ * 这时当作还没有记录（空的一页），不算出错；任务本身不存在的 404 由任务详情的查询报出来。
+ */
+export async function fetchInfoLogPage(api: ApiClient, infoTaskId: string, after: string | null): Promise<ListPage<InfoLogEntry>> {
+  try {
+    return await api.get<ListPage<InfoLogEntry>>(`/info-tasks/${enc(infoTaskId)}/log`, { after, limit: PAGE_SIZE });
+  } catch (e) {
+    if (e instanceof ApiRequestError && e.status === 404) return { items: [], nextCursor: null };
+    throw e;
+  }
+}
+
 /** 工具调用记录：分页读到底。 */
 export function useInfoLog(infoTaskId: string) {
   const { api } = useServices();
   const q = useInfiniteQuery({
     queryKey: qk.infoLog(infoTaskId),
-    queryFn: ({ pageParam }) =>
-      api.get<ListPage<InfoLogEntry>>(`/info-tasks/${enc(infoTaskId)}/log`, { after: pageParam, limit: PAGE_SIZE }),
+    queryFn: ({ pageParam }) => fetchInfoLogPage(api, infoTaskId, pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });

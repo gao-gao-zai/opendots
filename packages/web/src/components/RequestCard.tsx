@@ -181,18 +181,20 @@ function ProposalDetails({ r }: { r: Request }) {
   );
 }
 
-/** 联网信息搜集要你批准（m2-spec 4.2）：发起的 Dot、问题全文、启用的来源。 */
+/** 来源一栏：请求里带了就用请求的（发起时启用的），没带就列当前设置里启用的。 */
+function SourceList({ names }: { names: readonly string[] }) {
+  return <>{names.length ? names.join("、") : <span className="muted">没有启用的</span>}</>;
+}
+
+/** 联网信息搜集要你批准（m2-spec 4.2）：发起的 Dot、问题全文、发起时启用的搜索来源和 MCP 服务。 */
 function InfoApprovalDetails({ r }: { r: Request }) {
   const a = infoApprovalOf(r);
   const settings = useSettings();
-  // 请求里没带来源时，列出当前设置里启用的（批准后按任务开始时的设置走）。
-  const fallback = settings.data?.info
-    ? [
-        ...settings.data.info.searchSources.filter((s) => s.enabled).map((s) => s.label),
-        ...settings.data.info.mcpServers.filter((m) => m.enabled).map((m) => `${m.label}（MCP）`),
-      ]
-    : [];
-  const sources = a.sources.length ? a.sources : fallback;
+  const info = settings.data?.info;
+  // 请求里没带来源列表时，列出当前设置里启用的（批准后按任务开始时的设置走）。
+  const search = a.searchSources ?? info?.searchSources.filter((s) => s.enabled).map((s) => s.label) ?? [];
+  const mcp = a.mcpServers ?? info?.mcpServers.filter((m) => m.enabled).map((m) => m.label) ?? [];
+  const fromSettings = "（当前设置里启用的）";
   return (
     <>
       <dl className="kv">
@@ -204,8 +206,10 @@ function InfoApprovalDetails({ r }: { r: Request }) {
             <dd>{label(infoMode, a.mode)}</dd>
           </>
         )}
-        <dt>{a.sources.length ? "用的来源" : "当前设置里启用的来源"}</dt>
-        <dd>{sources.length ? sources.join("、") : <span className="muted">没有启用的来源</span>}</dd>
+        <dt>搜索来源{a.searchSources ? "" : fromSettings}</dt>
+        <dd><SourceList names={search} /></dd>
+        <dt>MCP 服务{a.mcpServers ? "" : fromSettings}</dt>
+        <dd><SourceList names={mcp} /></dd>
         {a.infoTaskId && (
           <>
             <dt>任务</dt>

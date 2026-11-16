@@ -24,6 +24,7 @@ import {
   infoSettingsProblems,
   linesDraft,
   mcpServerProblems,
+  mcpToolClaimsOf,
   mergeMcpTools,
   newMcpServer,
   newSearchSource,
@@ -121,6 +122,23 @@ describe("信息搜集页", () => {
     ]);
     expect(rows[3]!.error).toBe("失败");
     expect(outboundCounts(rows)).toEqual({ query: 1, url: 1, mcp: 1, other: 1 });
+  });
+
+  it("抓取的每一跳（fetch_hop）：和 fetch_url 同一个网址的、换地址重试的不重复列，重定向到的网址单列", () => {
+    // 顺序照服务端：每一跳在抓取过程中记，fetch_url 自己那条在工具结束后记。
+    const rows = outboundRows([
+      logEntry({ seq: 1, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.34", via: "direct", status: null }, error: "ECONNREFUSED" }),
+      logEntry({ seq: 2, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.35", via: "direct", status: 302 } }),
+      logEntry({ seq: 3, tool: "fetch_hop", params: { url: "https://cdn.example.net/a?x=1", address: "1.2.3.4:443", via: "proxy", status: 200 } }),
+      logEntry({ seq: 4, tool: "fetch_hop", params: { url: "https://cdn.example.net/a?x=1", address: "1.2.3.5:443", via: "proxy", status: 200 } }),
+      logEntry({ seq: 5, tool: "fetch_hop", params: { url: "http://127.0.0.1/x" }, outbound: false, error: "本机地址" }),
+      logEntry({ seq: 6, tool: "fetch_url", params: { url: "https://EXAMPLE.com/a" } }),
+    ]);
+    expect(rows.map((r) => [r.seq, r.kind, r.tool, r.value])).toEqual([
+      [3, "url", "fetch_hop", "https://cdn.example.net/a?x=1"],
+      [6, "url", "fetch_url", "https://EXAMPLE.com/a"],
+    ]);
+    expect(outboundCounts(rows).url).toBe(2);
   });
 
   it("用时、花费、来源编号、抓到的网页", () => {
@@ -382,6 +400,23 @@ describe("信息搜集的设置", () => {
     expect(toggleMcpTool(reconfirmed, row!, false)).toEqual([]);
     const [fresh] = mergeMcpTools([], [tool("write", "h4")]);
     expect(toggleMcpTool([], fresh!, true).map((t) => t.hash)).toEqual(["h4"]);
+  });
+
+  it("工具自报的标题和提示（title、annotations）列成'对方自称'，类型不对的不显示", () => {
+    expect(
+      mcpToolClaimsOf({
+        name: "search",
+        title: "搜索文档",
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      }),
+    ).toEqual({ title: "搜索文档", hints: ["只读", "不会删改已有的东西", "重复调用结果一样", "会访问它自己以外的地方"] });
+    expect(mcpToolClaimsOf({ annotations: { title: " 标题在 annotations 里 ", readOnlyHint: false, openWorldHint: "yes" } })).toEqual({
+      title: "标题在 annotations 里",
+      hints: ["不是只读"],
+    });
+    expect(mcpToolClaimsOf({ name: "x", title: "  ", annotations: null })).toBeNull();
+    expect(mcpToolClaimsOf({ name: "x", description: "d" })).toBeNull();
+    expect(mcpToolClaimsOf(null)).toBeNull();
   });
 
   it("工具自称的只读只作参考，没有就是 null", () => {

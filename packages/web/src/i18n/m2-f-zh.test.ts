@@ -81,8 +81,22 @@ describe("中文标签", () => {
     for (const v of values) expect(map[v]?.trim(), v).toBeTruthy();
   });
 
-  it("信封条目在投递种类之外加了状态更新和完整状态板", () => {
-    expect(Object.keys(zh.envelopeKind).sort()).toEqual([...DeliveryKind.options, "status_update", "status_board"].sort());
+  it("信封条目在投递种类之外加了状态更新、完整状态板，以及查询工具结果里包起来的几种", () => {
+    // server/src/dot/read-tools.ts：任务单里别的 Dot 写的段、引用的原单、信息搜集的出错原文；
+    // agent_read 的 what（contracts/src/tools.ts）；workspace_read 的 workspace_<op>。
+    const readTools = [
+      "work_order_text",
+      "work_order_origin",
+      "info_failure",
+      "messages",
+      "timeline",
+      "changes",
+      "doc_diff",
+      "report",
+      ...["tree", "files", "branches", "log", "diffstat", "doc_toc", "doc_section"].map((op) => `workspace_${op}`),
+    ];
+    expect(Object.keys(zh.envelopeKind).sort()).toEqual([...DeliveryKind.options, "status_update", "status_board", ...readTools].sort());
+    for (const k of readTools) expect(zh.envelopeKind[k]?.trim(), k).toBeTruthy();
   });
 
   it("label 找不到时原样显示", () => {

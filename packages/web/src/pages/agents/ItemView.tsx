@@ -6,6 +6,7 @@ import { useLiveOutput } from "../../api/outputStore.ts";
 import { useServices } from "../../api/services.ts";
 import { Fold, StatusBadge, Time } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
+import { toolCallName } from "../../lib/timeline.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { itemStatus, itemType, label } from "../../i18n/zh.ts";
 
@@ -105,19 +106,21 @@ function ItemBody({ item }: { item: Item }) {
           </div>
         </>
       );
-    // MCP 工具调用（m2-spec 2.2）：OpenDots 自己的报告工具 server 是 opendots。
-    case "tool_call":
+    // MCP 工具、动态工具、联网搜索（m2-spec 2.2）：正文是驱动写的一句说明（调用了什么、搜了什么、出错原因），直接显示；
+    // OpenDots 自己的报告工具 server 是 opendots。
+    case "tool_call": {
+      const tool = toolCallName(item.tool);
       return (
         <>
-          <div className="cmdline">
-            {item.tool ? `${item.tool.server ? `${item.tool.server}.` : ""}${item.tool.name}` : "（工具调用）"}
-          </div>
+          {(item.text || !tool) && <div className="msg-text">{item.text || "（工具调用）"}</div>}
           <div className="actions-row small">
             <StatusBadge status={item.status} text={label(itemStatus, item.status)} />
+            {tool && <code>{tool.name}</code>}
+            {tool?.platform && <span className="muted">OpenDots 自己的工具，不算进工具调用次数</span>}
           </div>
-          {item.text && <Fold summary="内容"><pre>{item.text}</pre></Fold>}
         </>
       );
+    }
     case "error":
       return <div className="error-box">{item.text}</div>;
     case "compaction":

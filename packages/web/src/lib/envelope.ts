@@ -105,3 +105,31 @@ export function parseEnvelope(text: string, nonce?: string | null): ParsedEnvelo
     after: afterStart < text.length ? text.slice(afterStart).trim() : "",
   };
 }
+
+/** 一段文字拆成的部分：信封外面的文字，或者一个信封（到它的 end 标记为止）。 */
+export type EnvelopePart = { type: "text"; text: string } | { type: "envelope"; parsed: ParsedEnvelope };
+
+/**
+ * 工具结果可能是好几段：平台写的文字和一个个包好的条目交替出现，每个条目各自带 end 标记
+ * （server/src/dot/read-tools.ts 的分段输出，比如 work_order_read、info_read）。parseEnvelope 只认第一个 end，
+ * 后面的条目会带着分隔行原样当文字显示，所以这里按 end 逐段切开、各自解析。整段必须用同一个标记；
+ * 没有任何条目时返回 null（调用方按普通文字显示）。
+ */
+export function parseEnvelopeParts(text: string, nonce?: string | null): EnvelopePart[] | null {
+  const parts: EnvelopePart[] = [];
+  let rest = text;
+  let used = nonce ?? null;
+  while (rest) {
+    const p = parseEnvelope(rest, used);
+    if (!p) {
+      const t = rest.trim();
+      if (t) parts.push({ type: "text", text: t });
+      break;
+    }
+    used = p.nonce;
+    if (p.before) parts.push({ type: "text", text: p.before });
+    parts.push({ type: "envelope", parsed: { ...p, before: "", after: "" } });
+    rest = p.after;
+  }
+  return parts.some((x) => x.type === "envelope") ? parts : null;
+}

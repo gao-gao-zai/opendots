@@ -334,11 +334,39 @@ export const deliveryKind: Record<DeliveryKind, string> = {
   info_failed: "信息搜集没有完成",
 };
 
-/** 信封里除了投递以外的条目：状态板的状态更新和完整版（m2-spec 3.3），平台生成、不是投递。 */
+/**
+ * 信封里除了投递以外的条目：状态板的状态更新和完整版（m2-spec 3.3），平台生成、不是投递；
+ * 以及查询工具结果里包起来的段落（server/src/dot/read-tools.ts：别的 Dot 写的任务单段落、引用的原单、
+ * 信息搜集的出错原文，agent_read 的几种内容，workspace_read 读到的文件）。
+ */
 export const envelopeKind: Record<string, string> = {
   ...deliveryKind,
   status_update: "状态更新",
   status_board: "完整状态板",
+  work_order_text: "任务单里对方写的",
+  work_order_origin: "引用的原单",
+  info_failure: "信息搜集出错的原文",
+  messages: "Agent 的消息",
+  timeline: "Agent 的执行记录",
+  changes: "Agent 的改动",
+  doc_diff: "文档的改动",
+  report: "Agent 的汇报",
+  workspace_tree: "工作区的目录树",
+  workspace_files: "工作区的文件清单",
+  workspace_branches: "工作区的分支",
+  workspace_log: "工作区的提交记录",
+  workspace_diffstat: "工作区的改动统计",
+  workspace_doc_toc: "文档目录",
+  workspace_doc_section: "文档章节",
+};
+
+/** 投递 attrs 里的 rule（看门狗提醒，m2-spec 5.4、5.6）：core 实际写进 attrs 的几种。 */
+export const watchdogRule: Record<string, string> = {
+  repeated_error: "同一个错误反复出现",
+  command_loop: "同一条命令反复跑",
+  turn_failures: "连续几轮失败",
+  work_order_deadline: "过了截止时间",
+  work_order_unaccepted: "一直没接受",
 };
 
 export const deliverySource: Record<DeliverySource, string> = {

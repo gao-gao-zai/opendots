@@ -33,11 +33,28 @@ function json(v: unknown): string {
   }
 }
 
+/** 网址规范化后比较（fetch_url 的参数是原样写的，每一跳记的是规范化后的）；不是网址的原样返回。 */
+function normUrl(s: string): string {
+  try {
+    return new URL(s).href;
+  } catch {
+    return s;
+  }
+}
+
 /**
  * "发出去的内容"一栏：日志里 outbound 的条目。web_search 取 query，fetch_url 取 url，
  * mcp__<服务>__<工具> 取整个参数。参数结构对不上时按 JSON 原样列出。
+ * fetch_hop 是抓取时实际连出去的每一跳（server/src/info/web/fetch-tool.ts）：和某次 fetch_url 的网址相同的、
+ * 同一个网址换地址重试的不再重复列，剩下的是重定向到的网址，按网址列出。
  */
 export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
+  const fetched = new Set<string>();
+  for (const e of entries) {
+    const u = e.tool === "fetch_url" ? obj(e.params).url : undefined;
+    if (typeof u === "string") fetched.add(normUrl(u));
+  }
+  const hops = new Set<string>();
   const out: OutboundRow[] = [];
   for (const e of entries) {
     if (!e.outbound) continue;
@@ -48,6 +65,12 @@ export function outboundRows(entries: readonly InfoLogEntry[]): OutboundRow[] {
       kind = "query";
       value = p.query;
     } else if (e.tool === "fetch_url" && typeof p.url === "string") {
+      kind = "url";
+      value = p.url;
+    } else if (e.tool === "fetch_hop" && typeof p.url === "string") {
+      const u = normUrl(p.url);
+      if (fetched.has(u) || hops.has(u)) continue;
+      hops.add(u);
       kind = "url";
       value = p.url;
     } else if (e.tool.startsWith("mcp__")) {
