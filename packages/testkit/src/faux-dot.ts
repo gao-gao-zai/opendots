@@ -1,55 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 假的 Dot 模型：用 pi-ai 自带的 faux provider，按脚本回复，不调用任何真实模型。
 // 场景测试把 `resolveModel` 和 `streamSimple` 注入 DotRuntime。
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
+//
+// 脚本按 Dot 分（m2-spec 9.1）：`faux.for(dotId).call(...)` 只给这个 Dot 的请求用。
+// 认 Dot 只看请求的系统提示词（开头那条 system 消息）里"你的角色"那一行，用 ROLE_LINE_RE 取编号；
+// 不按"提示词里出现了哪个编号"认：名册里有好几个 Dot 的编号。
+// 每次请求先取这个 Dot 自己的脚本，没有就取共用队列（`faux.script(...)`，M1 的写法），再没有就用 fallback。
+// 认不出 Dot 的请求直接取共用队列。
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, getInitialSystemMessage, getSystemMessageText } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Model, TranscriptContext } from "@earendil-works/pi-ai";
+import { ROLE_LINE_RE } from "@opendots/server";
 
 export { fauxAssistantMessage, fauxText, fauxToolCall };
 
 /** 一步脚本：固定的回复，或者看了请求内容再决定的回复。 */
 export type DotStep = AssistantMessage | ((ctx: TranscriptContext) => AssistantMessage | Promise<AssistantMessage>);
 
+/** 脚本用完时的回复。 */
+export type DotFallback = (ctx: TranscriptContext) => AssistantMessage | Promise<AssistantMessage>;
+
 interface Waiter {
   n: number;
+  /** 只数这个 Dot 的请求；undefined 数全部。 */
+  dotId: string | undefined;
   resolve: (ctx: TranscriptContext) => void;
 }
 
-export class FauxDotModel {
-  private readonly faux = fauxProvider();
-  private readonly models = createModels();
-  /** 每次模型请求收到的上下文（按顺序）。 */
-  readonly requests: TranscriptContext[] = [];
-  private readonly waiters: Waiter[] = [];
-  /** 脚本用完时的回复；默认一句普通的文字，不调工具，这一轮就结束了。 */
-  fallback: (ctx: TranscriptContext) => AssistantMessage = () => fauxAssistantMessage("好的。");
+/** 这次请求选好的那一步，跟着请求的选项一起传到 faux provider（不靠两边排队的先后配对）。 */
+const STEP = Symbol("opendots.faux.step");
 
-  constructor() {
-    this.models.setProvider(this.faux.provider);
-  }
+/**
+ * 认出请求属于哪个 Dot：只看系统提示词里"你的角色"那一行（ROLE_LINE_RE 的第 1 组）。
+ * 没有系统提示词、或者没有这一行时返回 null。
+ */
+export function requestDotId(ctx: TranscriptContext): string | null {
+  const sys = getInitialSystemMessage(ctx.messages);
+  if (!sys) return null;
+  return ROLE_LINE_RE.exec(getSystemMessageText(sys))?.[1] ?? null;
+}
 
-  get model(): Model<string> {
-    return this.faux.getModel();
-  }
-
-  /** 注入 DotRuntimeDeps.resolveModel。 */
-  readonly resolveModel = async (): Promise<{ model: Model<any>; apiKey?: string }> => ({ model: this.faux.getModel(), apiKey: "faux" });
-
-  /** 注入 DotRuntimeDeps.streamSimple。 */
-  readonly streamSimple: StreamFn = (model, context, options) => {
-    this.requests.push(structuredClone(context));
-    const n = this.requests.length;
-    for (const w of this.waiters.splice(0)) {
-      if (w.n <= n) w.resolve(context);
-      else this.waiters.push(w);
-    }
-    if (this.faux.getPendingResponseCount() === 0) this.faux.appendResponses([(ctx) => this.fallback(ctx)]);
-    return this.models.streamSimple(model, context, options);
-  };
+/** 一个脚本队列：先进先出。共用队列和每个 Dot 的队列都是它。 */
+abstract class StepQueue {
+  private readonly steps: DotStep[] = [];
 
   /** 追加脚本。 */
   script(...steps: DotStep[]): this {
-    this.faux.appendResponses(steps.map((s): FauxResponseStep => (typeof s === "function" ? (ctx) => s(ctx) : s)));
+    this.steps.push(...steps);
     return this;
   }
 
@@ -63,24 +60,154 @@ export class FauxDotModel {
     return this.script(fauxAssistantMessage(calls.map((c) => fauxToolCall(c.tool, c.args))));
   }
 
-  pending(): number {
-    return this.faux.getPendingResponseCount();
+  /** 内部用：取出下一步。 */
+  takeStep(): DotStep | undefined {
+    return this.steps.shift();
   }
 
-  /** 等到第 n 次模型请求（从 1 数），不轮询。 */
+  /** 这个队列里还没用掉的步数。 */
+  protected ownPending(): number {
+    return this.steps.length;
+  }
+}
+
+/** 某一个 Dot 的脚本（`faux.for(dotId)`）。 */
+export class FauxDotScript extends StepQueue {
+  readonly dotId: string;
+  private readonly owner: FauxDotModel;
+  /** 这个 Dot 自己的脚本和共用队列都用完时的回复；null 用 FauxDotModel 的 fallback。 */
+  fallback: DotFallback | null = null;
+
+  constructor(owner: FauxDotModel, dotId: string) {
+    super();
+    this.owner = owner;
+    this.dotId = dotId;
+  }
+
+  pending(): number {
+    return this.ownPending();
+  }
+
+  /** 这个 Dot 的模型请求（按顺序）。 */
+  get requests(): TranscriptContext[] {
+    return this.owner.requestsOf(this.dotId);
+  }
+
+  /** 等到这个 Dot 的第 n 次模型请求（从 1 数），不轮询。 */
   waitRequest(n: number): Promise<TranscriptContext> {
-    const ctx = this.requests[n - 1];
-    if (ctx) return Promise.resolve(ctx);
-    return new Promise((resolve) => this.waiters.push({ n, resolve }));
+    return this.owner.waitRequestOf(this.dotId, n);
+  }
+
+  /** 这个 Dot 最近一次请求里最后一条消息的文字。 */
+  lastInputText(): string {
+    return lastMessageText(this.requests.at(-1));
+  }
+}
+
+export class FauxDotModel extends StepQueue {
+  private readonly faux = fauxProvider();
+  private readonly models = createModels();
+  /** 每次模型请求收到的上下文（按顺序）。 */
+  readonly requests: TranscriptContext[] = [];
+  /** 每次请求认出的 Dot，和 requests 一一对应；认不出为 null。 */
+  readonly requestDots: (string | null)[] = [];
+  private readonly perDot = new Map<string, FauxDotScript>();
+  private readonly waiters: Waiter[] = [];
+  /** 脚本用完时的回复；默认一句普通的文字，不调工具，这一轮就结束了。 */
+  fallback: DotFallback = () => fauxAssistantMessage("好的。");
+
+  constructor() {
+    super();
+    this.models.setProvider(this.faux.provider);
+  }
+
+  get model(): Model<string> {
+    return this.faux.getModel();
+  }
+
+  /** 某个 Dot 的脚本队列；同一个编号每次拿到的是同一个。 */
+  for(dotId: string): FauxDotScript {
+    let q = this.perDot.get(dotId);
+    if (!q) {
+      q = new FauxDotScript(this, dotId);
+      this.perDot.set(dotId, q);
+    }
+    return q;
+  }
+
+  /** 注入 DotRuntimeDeps.resolveModel。 */
+  readonly resolveModel = async (): Promise<{ model: Model<any>; apiKey?: string }> => ({ model: this.faux.getModel(), apiKey: "faux" });
+
+  /** 注入 DotRuntimeDeps.streamSimple。 */
+  readonly streamSimple: StreamFn = (model, context, options) => {
+    const dotId = requestDotId(context);
+    this.requests.push(structuredClone(context));
+    this.requestDots.push(dotId);
+    this.wakeWaiters();
+    // 在请求发出的这一刻就选定这一步（和 M1 一样：之后再追加的脚本留给下一次请求）。
+    const own = dotId === null ? undefined : this.perDot.get(dotId);
+    const step: DotStep = own?.takeStep() ?? this.takeStep() ?? ((ctx) => (own?.fallback ?? this.fallback)(ctx));
+    // faux provider 的队列里每次放一个同样的"转发"步骤，真正的那一步跟着这次请求的选项走：
+    // 两个 Dot 的请求同时在途时，provider 取队列的先后和这里不一致也不会配错。
+    this.faux.appendResponses([(ctx, opts) => runStep((opts as Record<symbol, unknown> | undefined)?.[STEP] as DotStep | undefined, ctx)]);
+    const opts = { ...options, [STEP]: step };
+    return this.models.streamSimple(model, context, opts);
+  };
+
+  /** 还没用掉的脚本步数：共用队列加上每个 Dot 的队列。只看某个 Dot 的用 `for(dotId).pending()`。 */
+  pending(): number {
+    let n = this.ownPending();
+    for (const q of this.perDot.values()) n += q.pending();
+    return n;
+  }
+
+  /** 等到第 n 次模型请求（从 1 数，所有 Dot 一起数），不轮询。 */
+  waitRequest(n: number): Promise<TranscriptContext> {
+    return this.waitFor(undefined, n);
   }
 
   /** 最近一次请求里最后一条用户/工具结果消息的文字。 */
   lastInputText(): string {
-    const ctx = this.requests.at(-1);
-    if (!ctx) return "";
-    const m = ctx.messages.at(-1) as { content?: unknown } | undefined;
-    return textOf(m);
+    return lastMessageText(this.requests.at(-1));
   }
+
+  /** 某个 Dot 的模型请求（按顺序）。 */
+  requestsOf(dotId: string): TranscriptContext[] {
+    return this.requests.filter((_, i) => this.requestDots[i] === dotId);
+  }
+
+  /** 等到某个 Dot 的第 n 次模型请求。 */
+  waitRequestOf(dotId: string, n: number): Promise<TranscriptContext> {
+    return this.waitFor(dotId, n);
+  }
+
+  private waitFor(dotId: string | undefined, n: number): Promise<TranscriptContext> {
+    const ctx = this.nth(dotId, n);
+    if (ctx) return Promise.resolve(ctx);
+    return new Promise((resolve) => this.waiters.push({ n, dotId, resolve }));
+  }
+
+  private nth(dotId: string | undefined, n: number): TranscriptContext | undefined {
+    return dotId === undefined ? this.requests[n - 1] : this.requestsOf(dotId)[n - 1];
+  }
+
+  private wakeWaiters(): void {
+    for (const w of this.waiters.splice(0)) {
+      const ctx = this.nth(w.dotId, w.n);
+      if (ctx) w.resolve(ctx);
+      else this.waiters.push(w);
+    }
+  }
+}
+
+async function runStep(step: DotStep | undefined, ctx: TranscriptContext): Promise<AssistantMessage> {
+  if (step === undefined) throw new Error("FauxDotModel：这次请求没有带上脚本步骤");
+  return typeof step === "function" ? step(ctx) : step;
+}
+
+function lastMessageText(ctx: TranscriptContext | undefined): string {
+  if (!ctx) return "";
+  return textOf(ctx.messages.at(-1));
 }
 
 export function textOf(m: unknown): string {

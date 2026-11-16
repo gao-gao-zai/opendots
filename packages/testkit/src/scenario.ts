@@ -2,6 +2,7 @@
 // 场景测试的外壳（m1-spec 9.4）：真的 OpenDots（数据库、总线、执行器、git、进程管理器、MCP、DotRuntime 全是真代码），
 // 只换掉最外层的两个边界：Codex 适配器（FakeCodex）和 Dot 的模型（FauxDotModel）。
 // 等待一律用"等某个状态出现"或"等执行器、Dot、总线都停下来"，不 sleep、不轮询时间。
+// 里程碑 2（m2-spec 9.1）：`dots` 选项建总 Dot 和几个专业 Dot；tell、dotTool 可以指定 Dot；advanceBy 按看门狗的步长推进时间。
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +18,27 @@ import { ManualClock } from "./manual-clock.ts";
 
 type Row<C extends Collection> = Entities[C];
 
+type DotCreateInput = Extract<CommandBodyInput, { type: "dot.create" }>["payload"];
+
+/** 场景开始时建的一个 Dot（m2-spec 9.1）。没写的字段照 dot.create 的默认值。 */
+export type ScenarioDot = Omit<DotCreateInput, "model" | "projectIds" | "proposalRequestId"> & {
+  /** 在 `Scenario.dots` 里的键；不写用 name。 */
+  key?: string;
+  /** 默认 faux 模型。 */
+  model?: DotCreateInput["model"];
+  /** 绑定的项目：专业 Dot 默认绑定场景的项目，总 Dot 默认不绑（m2-spec 12.1）。 */
+  projectIds?: string[];
+};
+
+/** 不传 `dots` 时建的那一个专业 Dot（和 M1 一样）。 */
+const DEFAULT_DOTS: ScenarioDot[] = [{ name: "小点", charter: "帮你管项目" }];
+const FAUX_MODEL = { provider: "faux", modelId: "faux-1" } as const;
+
+/** 指定这次操作对哪个 Dot；不写用 `Scenario.dotId`。 */
+export interface DotTarget {
+  dotId?: string;
+}
+
 export interface ScenarioOptions {
   /** 每开一轮调用一次的 Codex 脚本。 */
   script?: TurnScript;
@@ -28,6 +50,12 @@ export interface ScenarioOptions {
   model?: FauxDotModel;
   /** 不建项目和 Dot。 */
   bare?: boolean;
+  /**
+   * 场景开始时建的 Dot，按顺序建（m2-spec 9.1）。不传时照旧建一个专业 Dot「小点」；传空数组只建项目、不建 Dot。
+   * `Scenario.dotId` 是其中第一个专业 Dot（没有专业 Dot 时是第一个 Dot），`Scenario.dots` 按键查编号。
+   * 和 `bare`、`dataDir` 不能一起给（那两种都不建 Dot）。
+   */
+  dots?: ScenarioDot[];
   /** 起 HTTP（端口 0 = 随便找一个）。 */
   http?: boolean;
   /** 项目目录里的初始文件。 */
@@ -98,7 +126,12 @@ export class Scenario {
   readonly repo: string;
   readonly root: string;
   projectId = "";
+  /** tell、dotTool 不指定 Dot 时用的那个 Dot。 */
   dotId = "";
+  /** 场景开始时建的 Dot：键（ScenarioDot.key，不写是名字）→ 编号。 */
+  dots: Record<string, string> = {};
+  /** 总 Dot 的编号；没有总 Dot 时为空串。 */
+  chiefDotId = "";
   /** 临时目录归这个场景管：close 时删掉。重启出来的新场景接着管。 */
   ownsRoot: boolean;
   private closed = false;
@@ -115,6 +148,9 @@ export class Scenario {
   }
 
   static async create(opts: ScenarioOptions = {}): Promise<Scenario> {
+    if (opts.bare && opts.dots) throw new ScenarioError("bare 不建项目和 Dot，不能同时给 dots");
+    // 复用数据目录时不建项目和 Dot（库里有什么用什么），给了 dots 也不会建：不悄悄丢掉。
+    if (opts.dataDir && opts.dots) throw new ScenarioError("复用数据目录（dataDir）时不建 Dot，不能同时给 dots");
     const ownsRoot = !opts.dataDir;
     const root = opts.dataDir ? dirname(opts.dataDir) : realpathSync(mkdtempSync(join(tmpdir(), "opendots-scn-")));
     const dataDir = opts.dataDir ?? join(root, "data");
@@ -140,23 +176,43 @@ export class Scenario {
     });
     const s = new Scenario(app, codex!, model, clock, root, dataDir, repo, ownsRoot);
     await app.start();
-    if (!opts.bare && !opts.dataDir) await s.setupProjectAndDot();
-    else {
-      s.projectId = app.store.find("projects", {})[0]?.id ?? "";
-      s.dotId = app.store.find("dots", {})[0]?.id ?? "";
+    try {
+      if (!opts.bare && !opts.dataDir) await s.setupProjectAndDots(opts.dots ?? DEFAULT_DOTS);
+      else {
+        s.projectId = app.store.find("projects", {})[0]?.id ?? "";
+        const dots = app.store.find("dots", {});
+        s.dotId = dots[0]?.id ?? "";
+        s.chiefDotId = dots.find((d) => d.role === "chief")?.id ?? "";
+      }
+      await s.settle();
+    } catch (err) {
+      // 建项目或 Dot 被拒绝时，不留下在跑的服务和临时目录。
+      await s.close().catch(() => {});
+      throw err;
     }
-    await s.settle();
     return s;
   }
 
-  private async setupProjectAndDot(): Promise<void> {
+  private async setupProjectAndDots(specs: ScenarioDot[]): Promise<void> {
     const prj = (await this.run("user", { type: "project.create", payload: { name: "demo", rootPath: this.repo, isGitRepo: true, defaultBranch: "main" } })) as { projectId: string };
     this.projectId = prj.projectId;
-    const dot = (await this.run("user", {
-      type: "dot.create",
-      payload: { name: "小点", charter: "帮你管项目", model: { provider: "faux", modelId: "faux-1" }, projectIds: [this.projectId] },
-    })) as { dotId: string };
-    this.dotId = dot.dotId;
+    let firstSpecialist = "";
+    let first = "";
+    for (const spec of specs) {
+      const { key, model, projectIds, ...rest } = spec;
+      const k = key ?? spec.name;
+      if (Object.hasOwn(this.dots, k)) throw new ScenarioError(`dots 里有两个 Dot 都叫「${k}」，用 key 区分`);
+      const chief = spec.role === "chief";
+      const dot = (await this.run("user", {
+        type: "dot.create",
+        payload: { ...rest, model: model ?? FAUX_MODEL, projectIds: projectIds ?? (chief ? [] : [this.projectId]) },
+      })) as { dotId: string };
+      this.dots[k] = dot.dotId;
+      if (chief) this.chiefDotId = dot.dotId;
+      else if (!firstSpecialist) firstSpecialist = dot.dotId;
+      if (!first) first = dot.dotId;
+    }
+    this.dotId = firstSpecialist || first;
   }
 
   // ---------- 命令 ----------
@@ -177,20 +233,24 @@ export class Scenario {
     return this.app.run(actor, body, id);
   }
 
-  /** 你给 Dot 发消息。 */
-  async tell(text: string): Promise<void> {
-    await this.run("user", { type: "dot.message.send", payload: { dotId: this.dotId, text } });
+  /** 你给 Dot 发消息；不指定 Dot 时发给 `this.dotId`。 */
+  async tell(text: string, to: DotTarget = {}): Promise<void> {
+    await this.run("user", { type: "dot.message.send", payload: { dotId: to.dotId ?? this.dotId, text } });
   }
 
-  /** 让 Dot 调一次工具（先让系统停下来），返回工具结果。 */
-  async dotTool<T = Record<string, unknown>>(tool: string, args: Parameters<typeof fauxToolCall>[1]): Promise<T> {
+  /**
+   * 让 Dot 调一次工具（先让系统停下来），返回工具结果。不指定 Dot 时用 `this.dotId`。
+   * 两步脚本放进这个 Dot 自己的队列（`model.for(dotId)`），别的 Dot 同时被唤醒也拿不走。
+   */
+  async dotTool<T = Record<string, unknown>>(tool: string, args: Parameters<typeof fauxToolCall>[1], to: DotTarget = {}): Promise<T> {
+    const dotId = to.dotId ?? this.dotId;
     await this.settle();
     let got: T | null = null;
-    this.model.script(fauxAssistantMessage(fauxToolCall(tool, args)), (ctx) => {
+    this.model.for(dotId).script(fauxAssistantMessage(fauxToolCall(tool, args)), (ctx) => {
       got = lastToolResult<T>(ctx, tool);
       return fauxAssistantMessage("好的。");
     });
-    await this.tell(`请调用 ${tool}`);
+    await this.tell(`请调用 ${tool}`, { dotId });
     await this.settle();
     if (got === null) throw new ScenarioError(`${tool} 没有返回结果`);
     return got;
@@ -288,6 +348,22 @@ export class Scenario {
     await this.settle();
   }
 
+  /**
+   * 时间往前推 ms 毫秒，每次最多推 step 毫秒，每步之后都 settle（m2-spec 9.1）。
+   * 看门狗检查完一次才排下一次，`advance()` 一次推很久只检查一次；巡检 15 分钟要按 30 秒一步推 30 步。
+   */
+  async advanceBy(ms: number, step = 30_000): Promise<void> {
+    if (!this.clock) throw new ScenarioError("用的是真实时钟，不能推进时间");
+    if (!(step > 0)) throw new ScenarioError(`advanceBy 的步长要大于 0，实际 ${step}`);
+    // Infinity 会让下面的循环停不下来，NaN 会什么都不推就返回：都当写错了。
+    if (!Number.isFinite(ms)) throw new ScenarioError(`advanceBy 的时长要是有限的数，实际 ${ms}`);
+    await this.settle();
+    for (let left = ms; left > 0; left -= step) {
+      this.clock.advance(Math.min(step, left));
+      await this.settle();
+    }
+  }
+
   /** 先 settle，再断言条件成立。条件不成立时把最近的事件带进错误信息，方便排查。 */
   async until(what: string, cond: () => boolean): Promise<void> {
     await this.settle();
@@ -330,6 +406,10 @@ export class Scenario {
       ...(opts.app ? { app: opts.app } : {}),
     });
     next.ownsRoot = this.ownsRoot;
+    // 重启前选好的 Dot 接着用（多个 Dot 时，库里的第一个不一定是它）。
+    if (this.dotId) next.dotId = this.dotId;
+    next.dots = { ...this.dots };
+    if (this.chiefDotId) next.chiefDotId = this.chiefDotId;
     return next;
   }
 
