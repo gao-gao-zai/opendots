@@ -238,6 +238,21 @@ describe("信息搜集让空闲的 Dot 超了日花费：当场暂停（m2-spec 
     expect(env.faux.state.callCount).toBe(1);
   });
 
+  test("没有信息搜集、只是 Dot 自己这一轮花过了上限：照里程碑 1，一轮结束时不暂停，下一次请求前才暂停", async () => {
+    const env = await setup({ models: [{ id: "pricey", cost: { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 }, contextWindow: 128000 }] });
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 0.5 } }));
+    env.faux.setResponses([fauxAssistantMessage("好的"), fauxAssistantMessage("不会发出")]);
+    env.send("你好");
+    await env.idle();
+    // 这一轮花的已经过了上限，但这一轮里没有信息搜集的用量更新：结束时不补查（m1-spec 3.7 的检查在每次请求前）。
+    expect(env.host.commandsOf("dot.pause")).toHaveLength(0);
+    expect(env.host.dot(env.dotId).status).toBe("idle");
+    env.send("再说一句");
+    await env.idle();
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
+    expect(env.faux.state.callCount).toBe(1);
+  });
+
   test("一轮结束时今天的花费没到上限：不暂停", async () => {
     const env = await setup();
     env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));

@@ -196,6 +196,8 @@ export class DotRuntime {
   private runAbort: RunAbort | null = null;
   /** noteInfoCost 提交的日花费暂停还没提交完：同一段时间里多次用量更新只提交一次。 */
   private costPausing = false;
+  /** 抽水期间来过信息搜集的用量更新、noteInfoCost 跳过了：抽水结束时补查一次（只为这个，不改里程碑 1 的检查时机）。 */
+  private infoCostDeferred = false;
   private retryAttempt = 0;
   private sleeping: { handle: unknown; resolve: (ok: boolean) => void } | null = null;
   private readonly pendingSubmits = new Set<Promise<unknown>>();
@@ -241,11 +243,16 @@ export class DotRuntime {
   /**
    * 它发起的信息搜集用量变了（m2-spec 3.7）：Dot 空闲时，在跑的信息搜集让今天的花费到了上限，当场暂停，
    * 不等下次被唤醒才发现。在跑的那一轮不管：发下一次请求前 checkBeforeRequest 自己会查；
-   * 这一轮没再发请求就结束的，抽水结束时（kick）再补查一次。
+   * 这一轮没再发请求就结束的，抽水结束时（kick）再补查一次。只有抽水期间真的来过用量更新才补查：
+   * Dot 自己这一轮花过了上限、没有信息搜集的，照里程碑 1 等下一次请求前再查。
    * 在事件发布的回调里调用，提交放到微任务里，不在别的命令的处理中途嵌套提交。
    */
   noteInfoCost(): void {
-    if (this.stopped || this.suspended || this.pumping || this.costPausing) return;
+    if (this.stopped || this.suspended || this.costPausing) return;
+    if (this.pumping) {
+      this.infoCostDeferred = true;
+      return;
+    }
     const daily = this.deps.store.settings().runaway.dailyCostUsd;
     if (daily === null) return;
     const dot = this.dot();
@@ -667,9 +674,12 @@ export class DotRuntime {
       .then(() => {
         if (this.pumping === p) this.pumping = null;
         if (this.pumpAgain && gen === this.gen) this.kick();
-        // 在跑的这一轮期间信息搜集的用量过了上限（noteInfoCost 那时跳过了），这一轮又没再发请求就结束了：
-        // 现在空闲了，补查一次，免得超了上限的 Dot 一直不暂停、它排着的任务照常启动（m2-spec 3.7）。
-        else this.noteInfoCost();
+        else if (this.infoCostDeferred) {
+          // 在跑的这一轮期间信息搜集的用量变了（noteInfoCost 那时跳过了），这一轮又没再发请求就结束了：
+          // 现在空闲了，补查一次，免得超了上限的 Dot 一直不暂停、它排着的任务照常启动（m2-spec 3.7）。
+          this.infoCostDeferred = false;
+          this.noteInfoCost();
+        }
       });
     this.pumping = p;
   }
