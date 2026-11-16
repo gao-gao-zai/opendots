@@ -15,7 +15,7 @@ import { appendEvent } from "../store/event-log.ts";
 import { Projector } from "../store/projector.ts";
 import { NO_CHANGE_TEXT } from "./tools.ts";
 import { addInfoTask, addWorkOrder, updateWorkOrder } from "./testing/e2-fixtures.ts";
-import { createDotEnv, type DotEnv } from "./testing/faux.ts";
+import { createDotEnv, gated, Gate, type DotEnv } from "./testing/faux.ts";
 
 const envs: DotEnv[] = [];
 const dirs: string[] = [];
@@ -210,5 +210,60 @@ describe("信息搜集让空闲的 Dot 超了日花费：当场暂停（m2-spec 
     env.host.mutate((d) => d.update("infoTasks", "it_1", { usage: { ...d.get("infoTasks", "it_1")!.usage, costUsd: 1.5 } }));
     await env.idle();
     expect(env.host.commandsOf("dot.pause")).toHaveLength(1);
+  });
+
+  test("用量过上限时 Dot 正在跑一轮、这一轮没再发请求就结束了：一结束就暂停（只提交一次）", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));
+    const startedAt = new Date(env.host.clock.nowMs()).toISOString();
+    addInfoTask(env.host, { id: "it_1", dotId: env.dotId, status: "running", completedAt: null, startedAt, usage: { modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 0, outputTokens: 0, costUsd: 0.4 } });
+    await env.idle();
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage("好的，我盯着。"))]);
+    env.send("帮我盯一下");
+    await gate.entered;
+    expect(env.host.dot(env.dotId).status).toBe("running");
+    // 这一轮的请求已经发出去了；这时信息搜集的用量过了上限：在跑的这一轮不当场暂停。
+    env.host.mutate((d) => d.update("infoTasks", "it_1", { usage: { ...d.get("infoTasks", "it_1")!.usage, costUsd: 1.2 } }));
+    await Promise.resolve();
+    expect(env.host.commandsOf("dot.pause")).toHaveLength(0);
+    expect(env.host.dot(env.dotId).status).toBe("running");
+    // 这一轮用一句话结束、没再发请求：结束后补查，暂停。
+    gate.open();
+    await env.idle();
+    const pauses = env.host.commandsOf("dot.pause");
+    expect(pauses).toHaveLength(1);
+    expect(pauses[0]!.cmd.actor).toBe("runtime");
+    expect(pauses[0]!.cmd.body.payload).toMatchObject({ dotId: env.dotId, reason: "daily_cost", dotTurnId: null });
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
+    expect(env.faux.state.callCount).toBe(1);
+  });
+
+  test("没有信息搜集、只是 Dot 自己这一轮花过了上限：照里程碑 1，一轮结束时不暂停，下一次请求前才暂停", async () => {
+    const env = await setup({ models: [{ id: "pricey", cost: { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 }, contextWindow: 128000 }] });
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 0.5 } }));
+    env.faux.setResponses([fauxAssistantMessage("好的"), fauxAssistantMessage("不会发出")]);
+    env.send("你好");
+    await env.idle();
+    // 这一轮花的已经过了上限，但这一轮里没有信息搜集的用量更新：结束时不补查（m1-spec 3.7 的检查在每次请求前）。
+    expect(env.host.commandsOf("dot.pause")).toHaveLength(0);
+    expect(env.host.dot(env.dotId).status).toBe("idle");
+    env.send("再说一句");
+    await env.idle();
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
+    expect(env.faux.state.callCount).toBe(1);
+  });
+
+  test("一轮结束时今天的花费没到上限：不暂停", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));
+    const startedAt = new Date(env.host.clock.nowMs()).toISOString();
+    addInfoTask(env.host, { id: "it_1", dotId: env.dotId, status: "running", completedAt: null, startedAt, usage: { modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 0, outputTokens: 0, costUsd: 0.4 } });
+    await env.idle();
+    env.faux.setResponses([fauxAssistantMessage("收到")]);
+    env.send("你好");
+    await env.idle();
+    expect(env.host.commandsOf("dot.pause")).toHaveLength(0);
+    expect(env.host.dot(env.dotId).status).toBe("idle");
   });
 });
