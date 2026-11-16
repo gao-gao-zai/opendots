@@ -923,7 +923,7 @@ export class DotRuntime {
       let isError = true;
       if (receipt?.status === "accepted") {
         const prepared = this.reparse(call);
-        text = toolResultText(call.name, receipt.result, prepared?.body ?? null, prepared?.redactions ?? 0);
+        text = toolResultText(call.name, receipt.result, prepared?.body ?? null, prepared?.redactions ?? 0, prepared?.knownSecrets ?? 0);
         isError = false;
       } else if (receipt?.status === "rejected") text = toolErrorText(receipt.error ?? "命令被拒绝");
       const result = {
@@ -1163,11 +1163,11 @@ export class DotRuntime {
     if (!isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
     if (isMutatingTool(name)) {
       if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
-      const { body, redactions } = prepareToolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
+      const { body, redactions, knownSecrets } = prepareToolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
       // 命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。同一编号再提交命中回执。
       const out = await this.submit(ids.dotToolCommand(session.id, pos.ordinal, pos.index), "dot", body);
       if (out.status === "rejected") throw new Error(out.message);
-      return toolResultText(name, out.result, body, redactions);
+      return toolResultText(name, out.result, body, redactions, knownSecrets);
     }
     let text: string;
     if (MEMO_TOOLS.includes(name)) {

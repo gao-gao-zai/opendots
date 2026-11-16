@@ -2,7 +2,7 @@
 // E1 块：按身份生成的系统提示词（m2-spec 3.4，快照测试）。原来 read-tools.test.ts 里的系统提示词测试也挪到这里。
 import { describe, expect, test } from "vitest";
 import { DEFAULT_SETTINGS, emptyUserProfile, type Dot, type Project } from "@opendots/contracts";
-import { buildBoard, MemoryState } from "@opendots/core";
+import { buildBoard, ITEM_KINDS, MemoryState } from "@opendots/core";
 import { DEFAULT_CHIEF_GUIDE, DEFAULT_ORCHESTRATION_GUIDE, ROLE_LINE_RE, buildSystemPrompt } from "./prompt.ts";
 import { toolCommand } from "./tools.ts";
 import { createDotEnv } from "./testing/faux.ts";
@@ -228,4 +228,25 @@ describe("系统提示词（m1-spec 3.9）", () => {
       await env.manager.stop();
     }
   });
+});
+
+describe("系统提示词里提到的信封 kind 都登记在 ITEM_KINDS 里（m3-spec 8.4）", () => {
+  const known = new Set<string>(ITEM_KINDS);
+  const kindsIn = (p: string): string[] => [...new Set([...p.matchAll(/kind=([a-z_]+)/g)].map((m) => m[1]!))];
+  const profile = { ...emptyUserProfile(), rev: 2, body: "用户喜欢简短", updatedBy: "dot" as const, updatedByDotId: "dot_c" };
+  const cases: [string, Dot, Dot[]][] = [
+    ["专业 Dot", backend, [chief, frontend]],
+    ["总 Dot", chief, [backend, frontend]],
+  ];
+  for (const [label, d, others] of cases) {
+    test(label, () => {
+      for (const pr of [emptyUserProfile(), profile]) {
+        const p = buildSystemPrompt({ dot: d, projects, otherDots: others, settings: DEFAULT_SETTINGS, nonce: "abcd2345", board: boardOf(d), profile: pr, memoryIndex: "还没有记忆。" });
+        const kinds = kindsIn(p);
+        // 至少认出了档案和记忆索引这两节（防止正则失效后测试空转）。
+        expect(kinds).toEqual(expect.arrayContaining(["user_profile", "memory_index"]));
+        expect(kinds.filter((k) => !known.has(k))).toEqual([]);
+      }
+    });
+  }
 });

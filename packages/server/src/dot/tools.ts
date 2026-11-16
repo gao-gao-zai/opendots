@@ -15,7 +15,8 @@ import {
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { escapeEnvelope } from "@opendots/core";
 import type { z } from "zod";
-import { SECRET_PLACEHOLDER, cleanText, scanSecrets } from "../info/scan.ts";
+import { SECRET_PLACEHOLDER, scanSecrets } from "../info/scan.ts";
+import { secretPlaceholder } from "../secrets/redact.ts";
 
 /** 提交命令的工具。两种身份的都在这里：会话的工具集里只有这个身份的，execTool 之前已经按身份查过表（m2-spec 3.1）。 */
 export const MUTATING_TOOLS = [
@@ -159,9 +160,14 @@ export interface ToolCommandOptions {
 /** 一条工具调用解析出的命令，和提交前按内容隐去的疑似密钥个数（m3-spec 3.7，写进工具结果）。 */
 export interface PreparedToolCommand {
   body: CommandBody;
-  /** cleanText 换成"[已隐去：疑似密钥]"的处数。只有记忆和用户档案的工具清理，其他工具为 0。 */
+  /** cleanText 的内容扫描换成"[已隐去：疑似密钥]"的处数。只有记忆和用户档案的工具清理，其他工具为 0。 */
   redactions: number;
+  /** cleanText 的第一步（vault.redactText）把已存的密钥值换成 ‹secret:名字› 的处数。同上，其他工具为 0。 */
+  knownSecrets: number;
 }
+
+/** vault 占位符 ‹secret:名字› 的开头，数已知密钥值换了几处用。 */
+const KNOWN_SECRET_PREFIX = secretPlaceholder("").slice(0, -1);
 
 function countOf(text: string, needle: string): number {
   let n = 0;
@@ -182,19 +188,25 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown, opt
  * 同 toolCommand，另外数出隐去了几处疑似密钥（m3-spec 3.7、5.2）：记忆的标题、描述、正文、理由和用户档案的正文、理由
  * 提交前先过 cleanText（已知密钥值换成占位符，再按内容扫描 PEM 块和常见令牌格式）。记忆会进系统提示词，凭据绝不该进去；
  * 理由会进 git 提交说明。命令本身会进事件，所以必须在提交前做，core 拿不到密钥值。
- * 重启补结果时（runtime 的 fillMissingToolResults）按原来的参数再算一遍，个数一样（cleanText 是确定的）。
+ * 重启补结果时（runtime 的 fillMissingToolResults）按原来的参数再算一遍：内容扫描是确定的，个数一样；已知密钥值的个数取决于当时 vault 里的值，
+ * 期间改过密钥的话可能和当初不同（只影响结果里那句话，存下的内容以当初提交的命令为准）。
  */
 export function prepareToolCommand(name: MutatingTool, dotId: string, raw: unknown, opts: ToolCommandOptions = {}): PreparedToolCommand {
   let redactions = 0;
+  let knownSecrets = 0;
   const redact = opts.redactText ?? ((t: string) => t);
+  // 就是 cleanText（先 redact 再 scanSecrets），拆开两步是为了两种替换分开数（m3-spec 3.7"换了几处写进工具结果"）。
+  // 已知密钥值的替换按新增的 ‹secret: 个数数；redactText 换了但认不出占位符的（调用方给的别的写法）至少算 1 处。
   const clean = (text: string): string => {
-    const out = cleanText(redact, text);
-    if (out !== text) redactions += Math.max(0, countOf(out, SECRET_PLACEHOLDER) - countOf(text, SECRET_PLACEHOLDER));
+    const known = redact(text);
+    if (known !== text) knownSecrets += Math.max(1, countOf(known, KNOWN_SECRET_PREFIX) - countOf(text, KNOWN_SECRET_PREFIX));
+    const out = scanSecrets(known);
+    if (out !== known) redactions += Math.max(0, countOf(out, SECRET_PLACEHOLDER) - countOf(known, SECRET_PLACEHOLDER));
     return out;
   };
   const cleanOpt = (text: string | undefined): string | undefined => (text === undefined ? undefined : clean(text));
   const body = commandOf(name, dotId, raw, opts, clean, cleanOpt);
-  return { body, redactions };
+  return { body, redactions, knownSecrets };
 }
 
 function commandOf(
@@ -446,9 +458,15 @@ function commandOf(
 
 // ---------- 改状态工具的结果文字 ----------
 
-/** 隐去了疑似密钥时，工具结果末尾加的一句（m3-spec 3.7、5.2）。 */
-export function redactionNote(n: number): string {
-  return n > 0 ? `正文里有 ${n} 处疑似密钥，已换成${SECRET_PLACEHOLDER}。` : "";
+/**
+ * 入库前换掉了密钥时，工具结果末尾加的话（m3-spec 3.7、5.2）。n 是内容扫描隐去的疑似密钥（句子照 5.2 原文），
+ * known 是已存的密钥值换成 vault 占位符的处数（5.2 没写这一句，3.7 要求换了几处都写进结果，这里补一句同样格式的）。
+ */
+export function redactionNote(n: number, known = 0): string {
+  const parts: string[] = [];
+  if (n > 0) parts.push(`正文里有 ${n} 处疑似密钥，已换成${SECRET_PLACEHOLDER}。`);
+  if (known > 0) parts.push(`正文里有 ${known} 处已存的密钥值，已换成${secretPlaceholder("名字")}。`);
+  return parts.join("");
 }
 
 function field(result: unknown, key: string): unknown {
@@ -468,12 +486,12 @@ function revField(result: unknown): number | null {
 /**
  * 命令被接受时给 Dot 的工具结果文字。实时执行和重启补结果（3.10 第 2 步）用同一个写法。
  * 记忆和用户档案的四个工具照 m3-spec 5.2、5.4 写成一句话，编号和版本取决策函数的结果（`{ memoryId, rev }`、`{ rev }`），
- * memory_update、memory_delete 的编号没在结果里时取命令里的；redactions 是 prepareToolCommand 数出的隐去处数。
+ * memory_update、memory_delete 的编号没在结果里时取命令里的；redactions、knownSecrets 是 prepareToolCommand 数出的两种替换的处数。
  * 结果里认不出编号的（决策函数的结果和约定的不一样），退回 formatCommandResult 的 JSON，信息不丢。
  * 其他工具照旧是结果的 JSON。
  */
-export function toolResultText(name: string, result: unknown, body: CommandBody | null, redactions = 0): string {
-  const note = redactionNote(redactions);
+export function toolResultText(name: string, result: unknown, body: CommandBody | null, redactions = 0, knownSecrets = 0): string {
+  const note = redactionNote(redactions, knownSecrets);
   const payloadId = body && (body.type === "memory.update" || body.type === "memory.delete") ? body.payload.memoryId : null;
   const memoryId = strField(result, "memoryId") ?? payloadId;
   const rev = revField(result);

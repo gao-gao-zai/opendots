@@ -105,9 +105,15 @@ export function wrapToolContent(nonce: string, source: "external" | "agent" | "d
   return `${renderItem(nonce, source, kind, attrs, text)}\n<<od:${nonce}:end>>`;
 }
 
-/** 一批里只有平台通知时，可以用 system 角色（3.4）。 */
+/**
+ * 只算"平台通知"的投递种类（m1-spec 3.4、m3-spec 6.3）：platform_notice，加上里程碑 3 的 memory_changed
+ * （你改了它的记忆，平台写的一句话，只有编号和标题）。档案那条 user_profile 是 source=user 或 dot，不算。
+ */
+const PLATFORM_ONLY_KINDS: ReadonlySet<string> = new Set<string>(["platform_notice", "memory_changed"]);
+
+/** 一批里只有平台通知时，可以用 system 角色（3.4）。server 的 batchRole 和压缩存记忆那条消息（m3-spec 7.4）都用这一份。 */
 export function batchIsPlatformOnly(deliveries: readonly Delivery[]): boolean {
-  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && d.kind === "platform_notice");
+  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && PLATFORM_ONLY_KINDS.has(d.kind));
 }
 
 /** 生成 8 位的信封标记。随机字节由调用方给（core 里不用随机数）。 */

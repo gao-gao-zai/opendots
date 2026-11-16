@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一批投递（m1-spec 3.2 第 3 步、3.3、3.4）：挑出要拼的投递，拼成一条消息，决定用什么角色。
-import type { Delivery, DeliveryKind } from "@opendots/contracts";
-import { localDate, renderBatch, type BatchExtra } from "@opendots/core";
+import type { Delivery } from "@opendots/contracts";
+import { batchIsPlatformOnly, localDate, renderBatch, type BatchExtra } from "@opendots/core";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 
@@ -40,19 +40,8 @@ export function selectBatch(rows: readonly Delivery[], inFlight: ReadonlySet<str
   return picked.sort(byArrival);
 }
 
-/**
- * 只算"平台通知"的投递种类（m1-spec 3.4、m3-spec 6.3）：platform_notice，加上里程碑 3 的 memory_changed
- * （你改了它的记忆，平台写的一句话，只有编号和标题）。档案那条 user_profile 是 source=user 或 dot，不算。
- */
-const PLATFORM_ONLY_KINDS: ReadonlySet<DeliveryKind> = new Set<DeliveryKind>(["platform_notice", "memory_changed"]);
-
-/**
- * 一批里只有平台通知时，可以用 system 角色（m1-spec 3.4）。core 的 envelope.ts 里同名的旧版只认 platform_notice，
- * batchRole 改用这一份（m3-spec 6.3）。
- */
-export function batchIsPlatformOnly(deliveries: readonly Delivery[]): boolean {
-  return deliveries.length > 0 && deliveries.every((d) => d.source === "platform" && PLATFORM_ONLY_KINDS.has(d.kind));
-}
+// batchIsPlatformOnly 只有 core 的 envelope.ts 一份（m3-spec 6.3 已在那里认 memory_changed），这里转出，旧的调用方不用改。
+export { batchIsPlatformOnly };
 
 /** 只含平台通知、而且模型支持中途 system 消息时用 system，否则一律 user（3.4）。 */
 export function batchRole(deliveries: readonly Delivery[], model: Model<any>): "user" | "system" {

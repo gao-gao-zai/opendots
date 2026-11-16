@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { PROFILE_SCOPE, TOOLSET_VERSION, emptyUserProfile, ids, type Delivery, type Memory, type MemoryUsage, type UserProfile } from "@opendots/contracts";
+import { batchIsPlatformOnly as coreBatchIsPlatformOnly } from "@opendots/core";
 import { batchIsPlatformOnly, batchRole, localTimeWithOffset } from "./batch.ts";
 import { MEMORY_INDEX_SECTION_NOTE, PROFILE_SECTION_NOTE, buildSessionContent, memoryIndexItem, profileItem } from "./prompt.ts";
 import {
@@ -25,6 +26,9 @@ const SECRET = "[已隐去：疑似密钥]";
 /** core 的 STALE_PROFILE_DROPPED_REASON（core 的入口没导出它，这里照抄，fake-host 用同一句）。 */
 const STALE_PROFILE_DROPPED_REASON = "新会话的系统提示词里已经是这一版或更新的用户档案";
 const TOKEN = "sk-abcdefghijklmnopqrstuvwx1234";
+/** 假的 vault.redactText：已存的密钥值 hunter2 换成和真 vault 一样写法的占位符。 */
+const KNOWN = "‹secret:db_password›";
+const vaultRedact = (t: string): string => t.replaceAll("hunter2", KNOWN);
 
 function putMemory(host: FakeHost, m: Partial<Memory> & { id: string; dotId: string }): Memory {
   let out!: Memory;
@@ -178,24 +182,36 @@ describe("记忆和档案工具对应的命令", () => {
     expect(p.originRef).toBe("dlv_1");
   });
 
-  test("PEM 私钥块换成占位符；redactText（已知密钥值）先换，不算进内容扫描的个数", () => {
+  test("PEM 私钥块换成占位符；redactText（已知密钥值）先换，两种替换分开数", () => {
     const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----";
     const out = prepareToolCommand(
       "memory_update",
       "dot_a",
-      { memoryId: "mem_1", body: `钥匙：\n${pem}\n密码 hunter2`, reason: "改" },
-      { redactText: (t) => t.replaceAll("hunter2", "«已知密钥»") },
+      { memoryId: "mem_1", body: `钥匙：\n${pem}\n密码 hunter2，再说一遍 hunter2`, reason: "改 hunter2" },
+      { redactText: vaultRedact },
     );
-    const p = (out.body as { payload: { body: string } }).payload;
+    const p = (out.body as { payload: { body: string; reason: string } }).payload;
     expect(p.body).not.toContain("MIIBOg");
-    expect(p.body).toContain("«已知密钥»");
+    expect(p.body).not.toContain("hunter2");
+    expect(p.reason).toBe(`改 ${KNOWN}`);
     expect(out.redactions).toBeGreaterThanOrEqual(1);
     expect(p.body.split(SECRET).length - 1).toBe(out.redactions);
+    // 正文两处、理由一处。
+    expect(out.knownSecrets).toBe(3);
+  });
+
+  test("原文里本来就有 vault 占位符：不重复计数；redactText 换了但不是 ‹secret:…› 的写法，至少算 1 处", () => {
+    const a = prepareToolCommand("memory_create", "dot_a", { type: "fact", title: "t", description: "d", body: `之前换过 ${KNOWN}`, reason: "r" }, { redactText: vaultRedact });
+    expect(a.knownSecrets).toBe(0);
+    const b = prepareToolCommand("memory_create", "dot_a", { type: "fact", title: "t", description: "d", body: "hunter2", reason: "r" }, { redactText: (t) => t.replaceAll("hunter2", "***") });
+    expect(b.knownSecrets).toBe(1);
+    expect(b.redactions).toBe(0);
   });
 
   test("原文里本来就有占位符：不重复计数", () => {
     const out = prepareToolCommand("memory_delete", "dot_a", { memoryId: "mem_1", reason: `之前隐去过 ${SECRET}` });
     expect(out.redactions).toBe(0);
+    expect(out.knownSecrets).toBe(0);
     expect(out.body).toEqual({ type: "memory.delete", payload: { memoryId: "mem_1", reason: `之前隐去过 ${SECRET}`, by: "dot" } });
   });
 
@@ -225,6 +241,16 @@ describe("记忆和档案工具的结果文字（5.2、5.4）", () => {
   test("有隐去的加一句；编号不在结果里时取命令里的", () => {
     expect(redactionNote(0)).toBe("");
     expect(toolResultText("memory_delete", {}, del as never, 2)).toBe(`已删除 mem_9。用户可以在网页上恢复。正文里有 2 处疑似密钥，已换成${SECRET}。`);
+  });
+
+  test("已存的密钥值换了几处也写进结果（3.7），和疑似密钥那句分开", () => {
+    expect(redactionNote(0, 2)).toBe("正文里有 2 处已存的密钥值，已换成‹secret:名字›。");
+    expect(toolResultText("memory_update", { memoryId: "mem_9", rev: 2 }, upd as never, 1, 2)).toBe(
+      `已更新 mem_9（第 2 版）。正文里有 1 处疑似密钥，已换成${SECRET}。正文里有 2 处已存的密钥值，已换成‹secret:名字›。`,
+    );
+    expect(toolResultText("user_profile_update", { rev: 2 }, null, 0, 1)).toBe(
+      "已更新用户档案（第 2 版）。其他 Dot 会在下一批收到新版；用户会收到通知，可以撤销。正文里有 1 处已存的密钥值，已换成‹secret:名字›。",
+    );
   });
 
   test("认不出编号时退回 JSON，隐去的那句照样带上", () => {
@@ -412,6 +438,11 @@ describe("batchIsPlatformOnly 也认 memory_changed", () => {
     const model = { ...createFaux().faux.getModel(), compat: { supportsMidConvoSystemMessages: true } };
     expect(batchRole([dl("memory_changed")], model as never)).toBe("system");
   });
+
+  test("只有一份：server 转出的就是 core 的，别处从 @opendots/core 取到的不会是只认 platform_notice 的旧版", () => {
+    expect(batchIsPlatformOnly).toBe(coreBatchIsPlatformOnly);
+    expect(coreBatchIsPlatformOnly([dl("memory_changed")])).toBe(true);
+  });
 });
 
 // ---------- 查询缓存失效（5.2） ----------
@@ -544,6 +575,23 @@ describe("经过运行时", () => {
     const id = memId();
     expect(toolResults()[0]).toBe(`已存为 ${id}（第 1 版）。记忆索引在会话中途不刷新，下次压缩时并入。正文里有 1 处疑似密钥，已换成${SECRET}。`);
     expect(env.host.commandsOf("memory.create")).toHaveLength(1);
+  });
+
+  test("已存的密钥值经过运行时的 redactText 换掉，结果里说换了几处；重启补的结果一样", async () => {
+    await env.manager.stop();
+    env = await createDotEnv({ deps: { redactText: vaultRedact } });
+    env.faux.setResponses([
+      call("memory_create", { type: "fact", title: "数据库", description: "怎么连", body: "密码 hunter2", reason: "记一下" }, "a"),
+    ]);
+    const hold = env.host.hold((c) => c.body.type === "dot.message.append" && c.body.payload.role === "toolResult");
+    env.send("记一下数据库密码");
+    await hold.reached;
+    env.faux.setResponses([fauxAssistantMessage("接着来")]);
+    const m2 = await env.restart();
+    await m2.whenIdle(env.dotId);
+    const id = memId();
+    expect(env.host.store.get("memories", id)?.body).toBe(`密码 ${KNOWN}`);
+    expect(toolResults()[0]).toBe(`已存为 ${id}（第 1 版）。记忆索引在会话中途不刷新，下次压缩时并入。正文里有 1 处已存的密钥值，已换成‹secret:名字›。`);
   });
 
   test("新开会话：系统提示词里是现在的档案，提交的 profileRev 是它的 rev", async () => {
