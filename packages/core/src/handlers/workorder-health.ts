@@ -20,13 +20,17 @@ const PAUSE_REASON: Record<NonNullable<Dot["pauseReason"]>, string> = {
   daily_cost: "今天的花费达到上限，平台自动暂停了它",
 };
 
+/** results.ts 里新开会话失败时 errorMessage 的开头。 */
+export const ROTATE_FAILED_PREFIX = "新开会话失败";
+
 /** 异常的说明只写平台的话，不引用模型供应商返回的错误原文（m2-spec 3.5"来源标注"，第 12 节第 32 题）。 */
 function healthText(dot: Dot): string {
   switch (healthOf(dot)) {
     case "paused":
       return `暂停：${PAUSE_REASON[dot.pauseReason ?? "user"]}`;
     case "error":
-      return "出错：模型调用失败，等用户在对话页点重试";
+      // 新开会话失败（results.ts 写的"新开会话失败：…"）和模型调用失败分开说；只看平台写的开头，不引用后面的原文。
+      return dot.errorMessage?.startsWith(ROTATE_FAILED_PREFIX) ? "出错：新开会话失败，等用户处理" : "出错：模型调用失败，等用户在对话页点重试";
     case "context_full":
       return "上下文满了：等用户给它新开会话";
     default:

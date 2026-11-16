@@ -26,8 +26,9 @@ describe("info.run 结果的映射", () => {
     expect(got[0]!.attrs).toEqual({ info: r.infoTaskId, mode: "web", work_order: wo });
     expect(got[0]!.status).toBe("pending");
     expect(got[0]!.text).toContain("结论：\nOpenDots 是一个多 Agent 编排平台");
-    expect(got[0]!.text).toContain("- 它用 Codex 跑 Agent［来源 1］");
-    expect(got[0]!.text).toContain("[1] 网页 https://example.com/opendots「OpenDots 介绍」");
+    // 和 info_read 显示的文字版一样（server/src/info/result.ts 的 renderInfoResultText）。
+    expect(got[0]!.text).toContain("发现：\n1. 它用 Codex 跑 Agent（来源 [1]）");
+    expect(got[0]!.text).toContain("来源：\n[1] OpenDots 介绍 — https://example.com/opendots（网页）");
     expect(got[0]!.text).toContain("没查到的：\n- 没查到发布时间");
     expect(out.events.some((e) => e.type === "effect.settled" && e.payload.outcome === "succeeded")).toBe(true);
   });
@@ -46,8 +47,23 @@ describe("info.run 结果的映射", () => {
     settle(s, e, "succeeded", { status: "completed", result: result({ summary: long }), usage: usage() });
     const [x] = deliveriesOf(s, dotId, "info_result");
     expect(x!.text.length).toBeLessThan(200);
-    expect(x!.text).toContain("info_read");
+    expect(x!.text).toContain("全文已保存，可用 info_read 查看");
     expect(task(s, id).result).toMatchObject({ summary: long, truncated: true });
+  });
+
+  it("运行器已经截过的结果（truncated=true，没超过上限）：照样写明全文已保存，可用 info_read 查看", () => {
+    const { s, dotId, e } = running();
+    settle(s, e, "succeeded", { status: "completed", result: result({ summary: "截过的结论…", truncated: true }), usage: usage() });
+    const [x] = deliveriesOf(s, dotId, "info_result");
+    expect(x!.text).toContain("截过的结论…");
+    expect(x!.text).toContain("全文已保存，可用 info_read 查看");
+  });
+
+  it("没截断的不带这句话", () => {
+    const { s, dotId, e } = running();
+    settle(s, e, "succeeded", { status: "completed", result: result(), usage: usage() });
+    const [x] = deliveriesOf(s, dotId, "info_result");
+    expect(x!.text).not.toContain("info_read");
   });
 
   it("失败（超时）带部分结果：转 failed；info_failed 写原因和用量，另投 partial=1 的 info_result", () => {

@@ -117,8 +117,10 @@ export class Draft implements StateView {
 
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
     const w = this.writes.get(c) as Map<string, Entities[C]> | undefined;
-    // 有写入时先不限条数地读出来，覆盖之后再排序截断。
-    const baseRows = this.base.find(c, where, w && w.size > 0 ? { ...opts, limit: undefined } : opts);
+    // 有写入时多读几条：被这条命令改过的行最多 w.size 条，从读模型里去掉它们之后，前 limit 条仍然都在多读的范围里
+    // （读模型和 sortAndLimit 的排序一样：先按 orderBy，再按主键）。不限条数的照旧全读。
+    const limit = opts?.limit !== undefined && w && w.size > 0 ? opts.limit + w.size : opts?.limit;
+    const baseRows = this.base.find(c, where, { ...opts, limit });
     if (!w || w.size === 0) return baseRows;
     const out: Entities[C][] = [];
     for (const row of baseRows) if (!w.has(keyOf(c, row))) out.push(row);

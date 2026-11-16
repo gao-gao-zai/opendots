@@ -6,6 +6,7 @@ import type { Draft } from "../draft.ts";
 import { clip, deliver, notify, setAgent } from "./helpers.ts";
 import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
+import { settleReportStreak } from "../patrol.ts";
 
 type H = Pick<HandlerMap, "runtime.reconcile">;
 
@@ -130,6 +131,8 @@ export const reconcileHandlers: H = {
               finishing: { ...f, drainForced: true, followupSkippedReason: f.followupSkippedReason ?? "平台重启，没有追问汇报" },
             });
             advanceFinishing(d, a.id);
+            // 重启后接着收尾，走过了项目检查、交过 done 或 partial 汇报的：清空 errorStreak（m2-spec 5.4）。
+            settleReportStreak(d, a.id);
           }
           break;
         }
@@ -162,13 +165,14 @@ export const reconcileHandlers: H = {
     }
 
     // 还在跑的信息搜集任务（m2-spec 4.8、7.8 第 1 条，D 块）：返回写进重启摘要的行。
-    const infoLines = reconcileInfoTasks(d);
+    const info = reconcileInfoTasks(d);
+    const infoLines = info.lines;
 
-    // 第 6 步：通知 Dot 和你。
-    let affected = 0;
+    // 第 6 步：通知 Dot 和你。"通知了几个 Dot"把只收到 info_failed 的也算上（同一个 Dot 只算一次）。
+    const affectedDots = new Set(info.notifiedDotIds);
     for (const [dotId, n] of notes) {
       if (n.interrupted.length + n.undelivered.length + n.answers.length === 0) continue;
-      affected++;
+      affectedDots.add(dotId);
       const parts = ["平台重启了。"];
       if (n.interrupted.length) parts.push(`以下 Agent 被中断：\n${n.interrupted.join("\n")}`);
       if (n.undelivered.length) parts.push(`以下消息没有送达：\n${n.undelivered.join("\n")}`);
@@ -182,7 +186,7 @@ export const reconcileHandlers: H = {
         "restart_summary",
         "OpenDots 已重启",
         [
-          `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affected} 个 Dot。`,
+          `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affectedDots.size} 个 Dot。`,
           ...userAgentSections(userNotes),
           ...(infoLines.length > 0 ? [`信息搜集：\n${infoLines.join("\n")}`] : []),
         ].join("\n\n"),

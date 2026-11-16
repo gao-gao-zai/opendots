@@ -7,6 +7,7 @@ import {
   emptyInfoUsage,
   type Dot,
   type InfoFailure,
+  type InfoMcpChange,
   type InfoMode,
   type InfoResult,
   type InfoTask,
@@ -19,7 +20,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { StateView } from "../state.ts";
-import { callerDot, clip, deliver, must, newRequest, reject, roleOf } from "./helpers.ts";
+import { callerDot, clip, deliver, must, newRequest, notify, reject, roleOf } from "./helpers.ts";
 import type { ResultCtx } from "./results.ts";
 
 type H = Pick<HandlerMap, "info.start" | "info.usage" | "info.stop">;
@@ -115,10 +116,81 @@ function within(path: string, root: string): boolean {
   return a.startsWith(b.endsWith("/") ? b : `${b}/`);
 }
 
+/** 落在 root 下的 path 去掉 root 之后的部分（用 / 分隔，root 本身为空串）。调用方已经用 within 核对过。 */
+function relativeTo(path: string, root: string): string {
+  const r = normalizeSegments(root);
+  return path.length <= r.length ? "" : path.slice(r.endsWith("/") ? r.length : r.length + 1);
+}
+
+/** 写法里有这些字符就按 glob 处理（和运行器 server/src/info/local/scope.ts 的判断一样）。 */
+const GLOB_CHARS = /[*?[\]{}]/;
+/** 运行器的 glob 实现（server/src/info/local/glob.ts）的上限：模式最长多少字、花括号最多展开成几个模式。两边要一致。 */
+const GLOB_MAX_LENGTH = 256;
+const GLOB_MAX_ALTERNATIVES = 32;
+
+/** 按顶层的逗号切开花括号里的内容（嵌套的花括号里的逗号不算）。 */
+function braceParts(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let j = 0; j < inner.length; j++) {
+    if (inner[j] === "{") depth++;
+    else if (inner[j] === "}" && depth > 0) depth--;
+    else if (inner[j] === "," && depth === 0) {
+      parts.push(inner.slice(from, j));
+      from = j + 1;
+    }
+  }
+  parts.push(inner.slice(from));
+  return parts;
+}
+
+/**
+ * 花括号展开成几个模式（照运行器的展开规则：第一个顶层、带逗号的 {…} 逐个替换后递归，{a} 当普通字符）。
+ * 超过 budget 就提前返回，不会先算完指数个再数。
+ */
+function braceExpansions(p: string, budget: number): number {
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (c === "}" && depth > 0) {
+      depth--;
+      if (depth !== 0) continue;
+      const parts = braceParts(p.slice(start + 1, i));
+      if (parts.length < 2) continue;
+      const head = p.slice(0, start);
+      const tail = p.slice(i + 1);
+      let n = 0;
+      for (const part of parts) {
+        n += braceExpansions(head + part + tail, budget - n);
+        if (n > budget) return n;
+      }
+      return n;
+    }
+  }
+  return 1;
+}
+
+/**
+ * glob 写法太复杂（4.2）：运行器遇到太长、花括号展开太多的 glob 时这一条不生效，任务什么都读不到（失败即关闭）。
+ * 登记时就拒绝，免得排了队、跑起来才发现。rel 是相对根目录的部分。没有问题返回 null。
+ */
+function globProblem(rel: string): string | null {
+  if (!GLOB_CHARS.test(rel)) return null;
+  if (rel.length > GLOB_MAX_LENGTH) return `glob 太长，最多 ${GLOB_MAX_LENGTH} 个字符`;
+  if (braceExpansions(rel, GLOB_MAX_ALTERNATIVES) > GLOB_MAX_ALTERNATIVES) return `花括号展开后超过 ${GLOB_MAX_ALTERNATIVES} 个模式`;
+  return null;
+}
+
 /**
  * paths 里的一条（4.2"paths 跑出了根目录"拒绝）：只做字符串检查，不碰文件系统。
  * 相对路径相对每个根目录；绝对路径必须落在某个根目录下。不许有 ".."（不管跑没跑出去，免得和 glob 混在一起说不清）、
  * 网络路径和设备路径（\\主机\…、//…、\\?\、\\.\）、只带盘符的相对路径（C:foo）。
+ * glob 写法太长、花括号展开太多的也拒绝（运行器那边这样的一条什么都不匹配）。
  * 真正读取时 server 的运行器还要按 4.3 第 3 条再查一遍（realpath、文件类型、拒绝读取）。
  */
 function scopePath(raw: string, roots: readonly string[]): string {
@@ -131,9 +203,16 @@ function scopePath(raw: string, roots: readonly string[]): string {
   if (/^[A-Za-z]:(?![\\/])/.test(p)) reject("bad_request", `不能用只带盘符的相对路径：${shown}`);
   if (p.split(/[\\/]+/).includes("..")) reject("bad_request", `路径里不能有 ".."，不能跑出根目录：${shown}`);
   const norm = normalizeSegments(p);
-  if (!isAbsolute(p)) return norm === "" ? "." : norm;
-  if (!roots.some((r) => within(norm, r))) reject("bad_request", `路径不在可读的根目录里：${shown}`);
-  return norm;
+  let rel = norm;
+  if (isAbsolute(p)) {
+    // 绝对路径只对包含它的那个根目录生效（运行器取第一个）。
+    const root = roots.find((r) => within(norm, r));
+    if (root === undefined) reject("bad_request", `路径不在可读的根目录里：${shown}`);
+    rel = relativeTo(norm, root);
+  }
+  const complex = globProblem(rel);
+  if (complex) reject("bad_request", `glob 太复杂（${complex}）：${shown}`);
+  return isAbsolute(p) ? norm : norm === "" ? "." : norm;
 }
 
 interface Scope {
@@ -232,32 +311,46 @@ function stopTask(d: Draft, t: InfoTask, by: StopBy): "stopped" | "stopping" {
 
 // ---------- 投递（4.5） ----------
 
-/** 信息搜集结果的全文（info_result 投递和 info_read 分页都用这一份）。 */
+/**
+ * 信息搜集结果的文字版（m2-spec 4.5）：结论、发现（注明来源编号）、来源、没查到的。由 index.ts 导出，给 info_read 用。
+ * 格式和运行器的 renderInfoResultText（server/src/info/result.ts，另存 result.md、截断时按它计字数）逐字一致：
+ * 运行器截到 resultMaxChars 以内的结果在这里渲染出来也不超过上限。两边改一边要同时改另一边。没用 submit_result 交回的说明由调用方加。
+ */
 export function formatInfoResult(r: InfoResult): string {
-  const parts: string[] = [];
-  if (!r.submitted) parts.push("（它没有用 submit_result 交回，下面是它最后一条回复）");
-  parts.push(`结论：\n${r.summary}`);
+  const parts: string[] = [`结论：\n${r.summary.trim() || "（没有写结论）"}`];
   if (r.findings.length > 0) {
-    const lines = r.findings.map((f) => `- ${f.claim}${f.sourceRefs.length > 0 ? `［来源 ${f.sourceRefs.join("、")}］` : ""}`);
+    const lines = r.findings.map((f, i) => {
+      const refs = f.sourceRefs.length > 0 ? `（来源 ${f.sourceRefs.map((n) => `[${n}]`).join("")}）` : "（没有注明来源）";
+      return `${i + 1}. ${f.claim.trim()}${refs}`;
+    });
     parts.push(`发现：\n${lines.join("\n")}`);
   }
   if (r.sources.length > 0) {
     const kind = { url: "网页", file: "文件", mcp: "MCP" } as const;
-    const lines = r.sources.map((s) => `[${s.n}] ${kind[s.kind]} ${s.ref}${s.title ? `「${s.title}」` : ""}`);
-    parts.push(`来源：\n${lines.join("\n")}`);
+    parts.push(`来源：\n${r.sources.map((x) => `[${x.n}] ${x.title.trim() || "（无标题）"} — ${x.ref}（${kind[x.kind]}）`).join("\n")}`);
   }
-  if (r.gaps.length > 0) parts.push(`没查到的：\n${r.gaps.map((g) => `- ${g}`).join("\n")}`);
-  return parts.join("\n");
+  if (r.gaps.length > 0) parts.push(`没查到的：\n${r.gaps.map((g) => `- ${g.trim()}`).join("\n")}`);
+  return parts.join("\n\n");
 }
 
-/** 结果投递给 Dot（source=agent，D-135）：超过 resultMaxChars 截断，写明全文能用 info_read 看。返回是否截断了。 */
+/** 没用 submit_result 交回时，结果前面那句说明（D-137）。 */
+const NOT_SUBMITTED_NOTE = "（它没有用 submit_result 交回，下面是它最后一条回复）";
+
+/**
+ * 结果投递给 Dot（source=agent，D-135）。运行器交回的结果已经截到 resultMaxChars 以内（server/src/info/result.ts 的 fitInfoResult），
+ * 截过的记了 truncated，全文另存在任务目录里：照它渲染，truncated 时写明"全文已保存，可用 info_read 查看"。
+ * 渲染出来还是超过上限的（运行器没截够），这里再按字截断一次兜底。返回这里有没有截断。
+ */
 function deliverResult(d: Draft, t: InfoTask, r: InfoResult, partial: boolean): boolean {
-  const full = formatInfoResult(r);
+  const body = formatInfoResult(r);
   const max = t.limits.resultMaxChars;
-  const truncated = full.length > max;
-  const text = truncated ? `${full.slice(0, max)}\n…（已截断，共 ${full.length} 字；全文已保存，可用 info_read 查看）` : full;
-  deliver(d, { dotId: t.dotId, kind: "info_result", source: "agent", text, attrs: infoAttrs(t, partial ? { partial: "1" } : undefined) });
-  return truncated;
+  const cut = body.length > max;
+  const parts: string[] = [];
+  if (!r.submitted) parts.push(NOT_SUBMITTED_NOTE);
+  parts.push(cut ? `${body.slice(0, max)}…` : body);
+  if (r.truncated || cut) parts.push(`（结果超过 ${max} 字的上限，已截断。全文已保存，可用 info_read 查看）`);
+  deliver(d, { dotId: t.dotId, kind: "info_result", source: "agent", text: parts.join("\n"), attrs: infoAttrs(t, partial ? { partial: "1" } : undefined) });
+  return cut;
 }
 
 /** 失败、停止、中断时平台对原因的说明（只放平台自己的话、编号和数字，3.5"来源标注"）。 */
@@ -381,7 +474,8 @@ export const infoHandlers: H = {
           { id: "approve", label: "批准" },
           { id: "reject", label: "不批准" },
         ],
-        data: { infoTaskId: id, mode: p.mode, searchSources: sources, mcpServers: mcp },
+        // sources 是两者合起来的名字（网页按它显示登记时启用的来源）。
+        data: { infoTaskId: id, mode: p.mode, searchSources: sources, mcpServers: mcp, sources: [...sources, ...mcp] },
       }).id;
     }
     d.put("infoTasks", {
@@ -485,6 +579,9 @@ export function respondInfoApproval(d: Draft, r: Request, optionId: string | nul
 export function onInfoRunResult(d: Draft, x: ResultCtx<"info.run">): void {
   const t = d.get("infoTasks", x.body.payload.infoTaskId);
   if (!t) return x.note("信息搜集任务不存在");
+  // 勾选的 MCP 工具变了（4.3 第 4 条）：不管任务后来怎样，这件事都要告诉你，请你重新确认。
+  const changed = x.result?.mcpChanged ?? [];
+  if (changed.length > 0) notifyMcpChanged(d, t, changed);
   if (INFO_TASK_TERMINAL.includes(t.status)) return x.note(`信息搜集任务已经是 ${t.status}，结果不再处理`);
   if (t.status !== "running") return x.note(`信息搜集任务是 ${t.status}，不在等这个结果`);
   const r = x.result;
@@ -527,16 +624,48 @@ export function onInfoRunResult(d: Draft, x: ResultCtx<"info.run">): void {
   deliverOutcome(d, next, runnerMessage);
 }
 
+const MCP_CHANGE_REASON: Record<InfoMcpChange["tools"][number]["reason"], string> = {
+  changed: "说明或参数格式变了",
+  missing: "服务上已经没有了",
+};
+
+/**
+ * info_mcp_changed 通知（m2-spec 4.3 第 4 条、2.9）：执行器在任务开始时重新列工具，变了的、没了的这次不提供。
+ * 服务名、工具名来自远程 MCP 服务，只当作信息，截短后写进通知。
+ */
+function notifyMcpChanged(d: Draft, t: InfoTask, changed: readonly InfoMcpChange[]): void {
+  const lines: string[] = [];
+  for (const c of changed.slice(0, 20)) {
+    const tools = c.tools.slice(0, 20).map((x) => `${short(x.name, 80)}（${MCP_CHANGE_REASON[x.reason]}）`);
+    const more = c.tools.length > 20 ? `，另有 ${c.tools.length - 20} 个` : "";
+    lines.push(`- 「${short(c.serverLabel, 80)}」（${short(c.serverId, 80)}）：${tools.join("、") || "（没有列出工具）"}${more}`);
+  }
+  if (changed.length > 20) lines.push(`- 另有 ${changed.length - 20} 个服务`);
+  const dotName = d.get("dots", t.dotId)?.name ?? t.dotId;
+  notify(
+    d,
+    "info_mcp_changed",
+    "MCP 工具变了，要你重新确认",
+    [
+      `信息搜集任务「${short(t.question, 60)}」（${t.id}，${dotName}）开始时发现，你勾选的这些 MCP 工具和你确认过的不一样，这次没有提供给它：`,
+      ...lines,
+      "去信息搜集设置里重新确认后，之后的任务才会再用它们。",
+    ].join("\n"),
+    { dotId: t.dotId, workOrderId: t.workOrderId },
+  );
+}
+
 /**
  * 任务单结束时停下挂在上面的信息搜集任务（m2-spec 2.4）：awaiting_approval、queued 的当场转 stopped，
  * running 的记 stopRequestedBy=work_order 并让执行器停下 info.run。都不投 info_failed（4.5）：
  * 返回每个任务的去向（按登记先后），A 块写进取消通知或工具结果。
+ * 挂在单上的可能是办理的专业 Dot 登记的，也可能是下单的总 Dot 登记的（4.2），按 dotId 分别告诉各自的 Dot。
  */
 export function stopInfoTasksOf(d: Draft, workOrderId: string): InfoTaskStopOutcome[] {
   const out: InfoTaskStopOutcome[] = [];
   for (const t of d.find("infoTasks", { workOrderId, status: [...INFO_ACTIVE] }, { orderBy: "createdAt" })) {
     const before = t.status as InfoTaskStopOutcome["before"];
-    out.push({ infoTaskId: t.id, before, outcome: stopTask(d, t, "work_order") });
+    out.push({ infoTaskId: t.id, dotId: t.dotId, before, outcome: stopTask(d, t, "work_order") });
   }
   return out;
 }
@@ -544,6 +673,8 @@ export function stopInfoTasksOf(d: Draft, workOrderId: string): InfoTaskStopOutc
 /** stopInfoTasksOf 返回的一项。 */
 export interface InfoTaskStopOutcome {
   infoTaskId: string;
+  /** 登记它的 Dot。 */
+  dotId: string;
   /** 停之前的状态。 */
   before: "awaiting_approval" | "queued" | "running";
   /** stopped：当场停下；stopping：在跑，等 info.run 的结果回来再转 stopped。 */
@@ -555,10 +686,11 @@ export interface InfoTaskStopOutcome {
  * 对账的第 5 步已经取消了它；这里再保险取消一次。你停的转 stopped，Dot 收到 info_failed（reason=stopped）；
  * 任务单结束停的转 stopped，不投；其余转 interrupted，Dot 收到 info_failed（reason=interrupted），不自动重跑（D-126 的思路）。
  * 用量照最后一次 info.usage，日花费照样算。awaiting_approval、queued 的不动：照常等批准、由 schedule 启动。
- * 返回写进重启摘要的行（给你看）；没有就返回空数组，摘要和 M1 一样。
+ * 返回写进重启摘要的行（给你看；没有就是空数组，摘要和 M1 一样），和收到了 info_failed 的 Dot（重启摘要的"通知了几个 Dot"要算上）。
  */
-export function reconcileInfoTasks(d: Draft): string[] {
+export function reconcileInfoTasks(d: Draft): { lines: string[]; notifiedDotIds: string[] } {
   const lines: string[] = [];
+  const notified = new Set<string>();
   for (const t of d.find("infoTasks", { status: "running" }, { orderBy: "createdAt" })) {
     for (const rec of d.effects({ queueKey: `info:${t.id}`, type: ["info.run"] })) d.cancelEffect(rec, { force: true });
     const dotName = d.get("dots", t.dotId)?.name ?? t.dotId;
@@ -575,8 +707,9 @@ export function reconcileInfoTasks(d: Draft): string[] {
       lines.push(`- ${label}：被中断，已告诉 Dot，不会自动重跑`);
     }
     deliverOutcome(d, next, null);
+    if (next.stopRequestedBy !== "work_order") notified.add(next.dotId);
   }
-  return lines;
+  return { lines, notifiedDotIds: [...notified] };
 }
 
 /**
