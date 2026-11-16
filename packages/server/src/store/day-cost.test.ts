@@ -7,7 +7,7 @@
 //    几个时区（夏令时开始、结束，半小时、45 分钟的偏移），每个时区的本地 0 点前后 1 毫秒都有数据；MemoryState、SqliteStore、
 //    带写入的 Draft（schedule 里用的）都比；跳过指定的那一轮。
 // 2. 读的行数只和那一天的量有关：40 天和 400 天的历史读的一样多，只读那一天开始的行（审查 F2 的全表读取）。
-// 3. SQLite 上它实际发的两个查询走 004 的 (dot_id, started_at) 索引做范围查找，不整表扫描、不临时排序。
+// 3. SQLite 上它实际发的两个查询走 004 的 (dot_id, started_at) 索引做范围查找，不整表扫描。
 import type { EventBody } from "@opendots/contracts";
 import { Draft, MemoryState, dotCostOnDay, localDate, localDayRange, type Collection, type DayRange, type FindOptions, type StateView } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
