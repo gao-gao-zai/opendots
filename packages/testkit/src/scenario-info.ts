@@ -2,6 +2,8 @@
 // 场景测试里的信息搜集（m2-spec 9.1）：`sc.info`。
 // - 假模型 FauxInfoModel、假搜索来源 FakeSearchSource、假解析经 createOpenDots 的 options.info 注入，和 Dot 的模型分开；
 // - 抓取打开 allowLoopbackForTests（测 SSRF 本身的场景 56 关掉），网页由 `serve()` 起的本机服务器提供，主机名由假解析指到 127.0.0.1；
+//   `serve(routes, { tls: true })` 起 HTTPS，平台经 options.info.tlsCa 只信任测试证书（场景里没有真的 HTTPS 要连）；
+// - 假解析只管主机名：IP 字面量的网址不查解析、直接连，场景里别抓公网 IP 字面量（会真的连出去）；
 // - 代理：信息搜集按平台的 hostEnv 读代理变量，场景给的 hostEnv 只有 PATH、HOME、LANG，机器上的 HTTPS_PROXY 用不上；
 // - 远程 MCP 用 `startMcp()` 起的 FakeMcpServer，`addMcpServer()` 照设置页"列出工具、勾选"的做法写进设置。
 // 场景开始时不改设置：要用信息搜集先 `await sc.info.enable()`（M1 的场景事件不变）。
@@ -13,7 +15,7 @@ import type { OpenDotsOptions } from "@opendots/server";
 import { listMcpServerTools } from "../../server/src/info/mcp/index.ts";
 import { FakeMcpServer, type FakeMcpServerOptions } from "./fake-mcp.ts";
 import { FakeSearchSource, fakeSearchSources } from "./fake-search.ts";
-import { FakeWebServer, fakeLookup, type FakeRoute, type LookupFn } from "./fake-web.ts";
+import { FAKE_WEB_TLS_CA, FakeWebServer, fakeLookup, type FakeRoute, type LookupFn } from "./fake-web.ts";
 import { FAUX_INFO_MODEL_REF, FauxInfoModel } from "./faux-info.ts";
 import type { ManualClock } from "./manual-clock.ts";
 import type { Scenario } from "./scenario.ts";
@@ -65,6 +67,8 @@ export class ScenarioInfo {
       searchSource: fakeSearchSources((id) => this.sources.get(id)),
       allowLoopbackForTests: this.allowLoopback,
       lookup: this.lookup,
+      // 只信任测试证书：`serve(…, { tls: true })` 起的 HTTPS 服务器用它（tls 的 ca 会替换掉系统的根证书）。
+      tlsCa: FAKE_WEB_TLS_CA,
       retryDelaysMs: [0, 0, 0],
       ...(clock ? { timers: clock } : {}),
     };
@@ -127,9 +131,12 @@ export class ScenarioInfo {
     return this;
   }
 
-  /** 起一个本机网页服务器，主机名（默认 docs.example.test）解析到 127.0.0.1；场景关掉时一起关。 */
-  async serve(routes: Record<string, FakeRoute> = {}, opts: { host?: string } = {}): Promise<FakeWebServer> {
-    const w = await FakeWebServer.start({ routes, ...(opts.host ? { host: opts.host } : {}) });
+  /**
+   * 起一个本机网页服务器，主机名（默认 docs.example.test，HTTPS 默认 fetch.test）解析到 127.0.0.1；场景关掉时一起关。
+   * tls 为 true 时起 HTTPS（主机名只能是 fetch.test、other.test）。
+   */
+  async serve(routes: Record<string, FakeRoute> = {}, opts: { host?: string; tls?: boolean } = {}): Promise<FakeWebServer> {
+    const w = await FakeWebServer.start({ routes, ...(opts.host ? { host: opts.host } : {}), ...(opts.tls ? { tls: true } : {}) });
     this.resources.push(w);
     this.resolve(w.host, "127.0.0.1");
     return w;

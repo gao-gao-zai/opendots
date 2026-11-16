@@ -10,7 +10,9 @@
 //   3. 问题（第一条用户消息）匹配、还没绑定任务的第一个 `when(...)` 队列（从此绑定这个任务）；
 //   4. 共用队列（`script` / `say` / `call` …，按请求的先后，谁先请求谁拿）；
 //   5. fallback（默认回一句话：运行器按 D-137 把它当作没调 submit_result 的结论）。
-// 不带任务编号的请求（model_native 搜索自己发的那次）跳过 1–3。
+// 不带任务编号的请求跳过 1–3。model_native 搜索自己发的那次请求不带任务编号，但场景里设置的搜索来源
+// 一律换成 FakeSearchSource（kind=model_native 的也一样，见 fake-search.ts），真的 model_native 走不到这里；
+// 而且它只认 Anthropic Messages、OpenAI Responses 的接口，faux 模型本来也用不了。
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Model, TranscriptContext } from "@earendil-works/pi-ai";
@@ -142,7 +144,11 @@ interface Waiter {
 }
 
 export interface FauxInfoModelOptions {
-  /** 每百万 token 的价格（美元），算花费用（m2-spec 3.7、场景 63）；默认全是 0。 */
+  /**
+   * 每百万 token 的价格（美元），算花费用（m2-spec 3.7、场景 63）；默认全是 0。
+   * cacheRead、cacheWrite 不写时按 input 的价算：运行器的请求都带 sessionId，faux provider 这时把输入 token
+   * 全记成缓存读、缓存写（usage.input 为 0），只给 input 定价的话花费会一直是 0。
+   */
   cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
   /** 模型窗口（token），默认 128000。 */
   contextWindow?: number;
@@ -167,7 +173,7 @@ export class FauxInfoModel extends InfoStepQueue {
       models: [
         {
           id: "faux-info",
-          cost: { input: c?.input ?? 0, output: c?.output ?? 0, cacheRead: c?.cacheRead ?? 0, cacheWrite: c?.cacheWrite ?? 0 },
+          cost: { input: c?.input ?? 0, output: c?.output ?? 0, cacheRead: c?.cacheRead ?? c?.input ?? 0, cacheWrite: c?.cacheWrite ?? c?.input ?? 0 },
           contextWindow: opts.contextWindow ?? 128_000,
         },
       ],

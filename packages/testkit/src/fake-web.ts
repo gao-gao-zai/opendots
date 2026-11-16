@@ -2,9 +2,19 @@
 // 信息搜集抓取用的本机网页服务器（m2-spec 9.1）：只听 127.0.0.1，按路径返回脚本里的网页，记下收到的请求。
 // 网址用假的主机名（默认 docs.example.test），由场景的假解析（fakeLookup）解析到 127.0.0.1：
 // 抓取照常走主机名解析、SSRF 检查（场景开了 allowLoopbackForTests 才放行回环），不查真的 DNS。
+// `tls: true` 起 HTTPS：用 server 单元测试的那张自签证书（只认 fetch.test、other.test 两个主机名），
+// 场景经 options.info.tlsCa 信任它（scenario-info.ts）。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
 import type { OpenDotsOptions } from "@opendots/server";
+// 只给本机测试服务器用的自签证书：@opendots/server 不导出 info/testing，直接从源码取。
+import { TEST_CERT, TEST_KEY } from "../../server/src/info/testing/tls-fixture.ts";
+
+/** HTTPS 的 FakeWebServer 用的证书（CA:TRUE 的自签证书）：场景把它作为 options.info.tlsCa 传给平台。 */
+export const FAKE_WEB_TLS_CA: string = TEST_CERT;
+/** 这张证书认的主机名：HTTPS 的 FakeWebServer 只能用这两个。 */
+export const FAKE_WEB_TLS_HOSTS: readonly string[] = ["fetch.test", "other.test"];
 
 /** 一个网页：状态码、内容类型、正文、额外的响应头。 */
 export interface FakePage {
@@ -37,23 +47,36 @@ export function htmlPage(title: string, body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><article><h1>${title}</h1>\n${paras}\n</article></body></html>`;
 }
 
+export interface FakeWebServerOptions {
+  /** 网址里的主机名；默认 docs.example.test，HTTPS 默认 fetch.test（只能是 FAKE_WEB_TLS_HOSTS 里的）。 */
+  host?: string;
+  routes?: Record<string, FakeRoute>;
+  /** 起 HTTPS（自签证书 FAKE_WEB_TLS_CA）。 */
+  tls?: boolean;
+}
+
 export class FakeWebServer {
   /** 网址里用的主机名（解析到 127.0.0.1）。 */
   readonly host: string;
+  /** http 或 https。 */
+  readonly protocol: "http" | "https";
   readonly requests: FakeWebRequest[] = [];
   private readonly routes = new Map<string, FakeRoute>();
   private readonly server: Server;
   private readonly sockets = new Set<Socket>();
   private portValue = 0;
 
-  private constructor(host: string) {
+  private constructor(host: string, tls: boolean) {
     this.host = host;
-    this.server = createServer((req, res) => {
+    this.protocol = tls ? "https" : "http";
+    const handler = (req: IncomingMessage, res: ServerResponse) => {
       this.handle(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(500);
         res.end();
       });
-    });
+    };
+    this.server = tls ? (createHttpsServer({ cert: TEST_CERT, key: TEST_KEY }, handler) as unknown as Server) : createServer(handler);
+    // HTTPS 时 connection 是底下的 TCP 连接，销毁它也就断了 TLS。
     this.server.on("connection", (s: Socket) => {
       this.sockets.add(s);
       s.on("close", () => this.sockets.delete(s));
@@ -61,8 +84,13 @@ export class FakeWebServer {
   }
 
   /** 起一个服务器（端口随便找一个）。用完要 close()；场景的 `sc.info.serve()` 起的由场景关。 */
-  static async start(opts: { host?: string; routes?: Record<string, FakeRoute> } = {}): Promise<FakeWebServer> {
-    const w = new FakeWebServer(opts.host ?? "docs.example.test");
+  static async start(opts: FakeWebServerOptions = {}): Promise<FakeWebServer> {
+    const tls = opts.tls === true;
+    const host = opts.host ?? (tls ? "fetch.test" : "docs.example.test");
+    if (tls && !FAKE_WEB_TLS_HOSTS.includes(host.toLowerCase())) {
+      throw new Error(`FakeWebServer：HTTPS 的主机名只能是 ${FAKE_WEB_TLS_HOSTS.join("、")}（测试证书只认这两个），不能是 ${host}`);
+    }
+    const w = new FakeWebServer(host, tls);
     for (const [path, route] of Object.entries(opts.routes ?? {})) w.page(path, route);
     await new Promise<void>((resolve) => w.server.listen(0, "127.0.0.1", () => resolve()));
     w.portValue = (w.server.address() as AddressInfo).port;
@@ -86,7 +114,7 @@ export class FakeWebServer {
 
   /** 这个路径的网址；host 默认用这个服务器的主机名。 */
   url(path: string, host = this.host): string {
-    return `http://${host}:${this.port}${path.startsWith("/") ? path : `/${path}`}`;
+    return `${this.protocol}://${host}:${this.port}${path.startsWith("/") ? path : `/${path}`}`;
   }
 
   /** 某个路径收到的请求。 */

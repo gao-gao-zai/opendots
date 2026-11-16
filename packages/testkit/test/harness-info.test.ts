@@ -209,7 +209,7 @@ describe("sc.info：一次最小的信息搜集", () => {
   it("没有 enable 时信息搜集没有模型，info_search 被拒绝；sc.info.start 直接以 Dot 的身份提交", async () => {
     s = await Scenario.create();
     const sc = s;
-    await expect(sc.info.start(QUESTION)).rejects.toThrow(/info.start 被拒绝/);
+    await expect(sc.info.start(QUESTION)).rejects.toThrow(/info\.start 被拒绝：invalid_state 还没有配置信息搜集模型/);
     await sc.info.enable({ sources: [] });
     sc.info.model.say("没查到什么。");
     const r = await sc.info.start(QUESTION);
@@ -232,6 +232,35 @@ describe("sc.info：一次最小的信息搜集", () => {
     await sc.settle();
     expect(sc.info.task(r.infoTaskId).status).toBe("completed");
     expect(sc.info.model.requestsOf(r.infoTaskId)).toHaveLength(1);
+  });
+
+  it("按每百万 token 的价格算花费：只给 input 定价也算得出来（输入记成缓存读写时按 input 的价）", async () => {
+    const model = new FauxInfoModel({ cost: { input: 2, output: 10 } });
+    s = await Scenario.create({ info: { model } });
+    const sc = s;
+    await sc.info.enable({ sources: [] });
+    const r = await sc.info.start(QUESTION);
+    model.for(r.infoTaskId).call({ tool: "fetch_url", args: { url: "http://nowhere.example.test/" } }).submit({ summary: "没抓到" });
+    await sc.settle();
+    const { usage } = sc.info.task(r.infoTaskId);
+    expect(usage.modelRequests).toBe(2);
+    expect(usage.inputTokens).toBeGreaterThan(0);
+    expect(usage.costUsd).toBeGreaterThan(0);
+    expect(usage.costUsd).toBeCloseTo((usage.inputTokens * 2 + usage.outputTokens * 10) / 1e6, 10);
+  });
+
+  it("HTTPS：serve(…, { tls: true }) 起的本机网页用测试证书，平台信任它、抓得到", async () => {
+    s = await Scenario.create();
+    const sc = s;
+    await sc.info.enable({ sources: [] });
+    const web = await sc.info.serve({ "/s": htmlPage("加密的", "走 HTTPS 抓到的网页") }, { tls: true });
+    expect(web.url("/s")).toBe(`https://fetch.test:${web.port}/s`);
+    const r = await sc.info.start(QUESTION);
+    sc.info.model.for(r.infoTaskId).fetch(web.url("/s")).submit({ summary: "抓到了" });
+    await sc.settle();
+    expect(web.requestsTo("/s")).toHaveLength(1);
+    expect(sc.info.page(r.infoTaskId, 1)?.markdown).toContain("走 HTTPS 抓到的网页");
+    await expect(FakeWebServer.start({ tls: true, host: "docs.example.test" })).rejects.toThrow(/fetch\.test/);
   });
 
   it("allowLoopback: false 时本机网页抓不到（SSRF 检查拦下回环地址）", async () => {

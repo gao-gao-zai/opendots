@@ -285,20 +285,28 @@ describe("Scenario 的 dots 选项、tell 和 dotTool 指定 Dot", () => {
     expect(sc.model.requestDots).toEqual([chief]);
   });
 
-  it("chief: true 在前面加一个默认的总 Dot「总管」，sc.dotId 仍是第一个专业 Dot；没有总 Dot 时 chiefTool 报错", async () => {
+  // 一个场景一条测试：负载高时一条里建好几个场景容易超过默认的 30 秒。
+  it("没有总 Dot 时 chiefTool 报错；chief 不能和 bare、dataDir 一起给", async () => {
+    await expect(Scenario.create({ bare: true, chief: true })).rejects.toThrow(ScenarioError);
+    await expect(Scenario.create({ dataDir: "/nonexistent/opendots-data", chief: true })).rejects.toThrow(ScenarioError);
     s = await Scenario.create();
     await expect(s.chiefTool("work_order_list", {})).rejects.toThrow(/没有总 Dot/);
-    await s.close();
+    expect(s.chiefDotId).toBe("");
+  });
+
+  it("chief: true 在前面加一个默认的总 Dot「总管」，sc.dotId 仍是第一个专业 Dot", async () => {
     s = await Scenario.create({ chief: true, dots: [{ name: "后端" }, { name: "前端" }] });
     expect(Object.keys(s.dots)).toEqual(["总管", "后端", "前端"]);
     expect(s.chiefDotId).toBe(s.dots["总管"]);
     expect(s.dotId).toBe(s.dots["后端"]);
     expect(s.get("dots", s.chiefDotId)).toMatchObject({ role: "chief", name: "总管", projectIds: [], permissionCeiling: "read_only" });
-    // 名字、职责可以改；不给 dots 时照旧建「小点」。
-    await s.close();
+  });
+
+  it("chief 给了名字、职责时照着建；不给 dots 时照旧建「小点」", async () => {
     s = await Scenario.create({ chief: { name: "大总管", charter: "管全部" } });
     expect(Object.keys(s.dots)).toEqual(["大总管", "小点"]);
     expect(s.get("dots", s.chiefDotId)).toMatchObject({ role: "chief", charter: "管全部" });
+    expect(s.dotId).toBe(s.dots["小点"]);
   });
 
   it("总 Dot 下单给专业 Dot：任务单记下下单方，专业 Dot 收到 source=dot kind=work_order 的投递", async () => {
