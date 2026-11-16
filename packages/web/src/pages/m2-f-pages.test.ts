@@ -19,7 +19,7 @@ import {
 import { handoverAgentProblem, handoverChoices, handoverDotProblem, handoverWorkOrders } from "./agents/handover.ts";
 import { EMPTY_CHIEF_FORM, EMPTY_DOT_FORM, dotCreateBody, dotFormProblems, dotUpdateBody, formFromDot, formFromProposal } from "./dots/dotForm.ts";
 import { sortDots } from "./dots/DotsPage.tsx";
-import { fetchedPageNumbers, findingSources, formatCost, formatDuration, infoDurationMs, outboundCounts, outboundRows } from "./info/info.ts";
+import { fetchedPageNumbers, findingSources, formatCost, formatDuration, infoDurationMs, outboundCounts, outboundRows, redirectTargets } from "./info/info.ts";
 import {
   infoSettingsProblems,
   linesDraft,
@@ -28,7 +28,6 @@ import {
   mergeMcpTools,
   newMcpServer,
   newSearchSource,
-  readOnlyHintOf,
   savedSame,
   searchSourceProblems,
   toggleMcpTool,
@@ -124,21 +123,20 @@ describe("信息搜集页", () => {
     expect(outboundCounts(rows)).toEqual({ query: 1, url: 1, mcp: 1, other: 1 });
   });
 
-  it("抓取的每一跳（fetch_hop）：和 fetch_url 同一个网址的、换地址重试的不重复列，重定向到的网址单列", () => {
+  it("抓取的每一跳（fetch_hop）折叠在 fetch_url 下面：一次抓取只算一次，重定向到的网址列在这一行的连接记录里", () => {
     // 顺序照服务端：每一跳在抓取过程中记，fetch_url 自己那条在工具结束后记。
     const rows = outboundRows([
-      logEntry({ seq: 1, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.34", via: "direct", status: null }, error: "ECONNREFUSED" }),
-      logEntry({ seq: 2, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.35", via: "direct", status: 302 } }),
-      logEntry({ seq: 3, tool: "fetch_hop", params: { url: "https://cdn.example.net/a?x=1", address: "1.2.3.4:443", via: "proxy", status: 200 } }),
-      logEntry({ seq: 4, tool: "fetch_hop", params: { url: "https://cdn.example.net/a?x=1", address: "1.2.3.5:443", via: "proxy", status: 200 } }),
-      logEntry({ seq: 5, tool: "fetch_hop", params: { url: "http://127.0.0.1/x" }, outbound: false, error: "本机地址" }),
-      logEntry({ seq: 6, tool: "fetch_url", params: { url: "https://EXAMPLE.com/a" } }),
+      logEntry({ seq: 1, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.34", via: "direct", status: null, error: "ECONNREFUSED", outbound: true }, error: "ECONNREFUSED" }),
+      logEntry({ seq: 2, tool: "fetch_hop", params: { url: "https://example.com/a", address: "93.184.216.35", via: "direct", status: 302, error: null, outbound: true } }),
+      logEntry({ seq: 3, tool: "fetch_hop", params: { url: "https://cdn.example.net/a?x=1", address: "1.2.3.4:443", via: "proxy", status: 302, error: null, outbound: true } }),
+      logEntry({ seq: 4, tool: "fetch_hop", params: { url: "http://127.0.0.1/x", address: "", via: "direct", status: null, error: "本机地址", outbound: false }, outbound: false, error: "本机地址" }),
+      logEntry({ seq: 5, tool: "fetch_url", params: { url: "https://EXAMPLE.com/a" }, error: "不能抓取：重定向到 http://127.0.0.1/x：本机地址" }),
     ]);
-    expect(rows.map((r) => [r.seq, r.kind, r.tool, r.value])).toEqual([
-      [3, "url", "fetch_hop", "https://cdn.example.net/a?x=1"],
-      [6, "url", "fetch_url", "https://EXAMPLE.com/a"],
-    ]);
-    expect(outboundCounts(rows).url).toBe(2);
+    expect(rows.map((r) => [r.seq, r.kind, r.tool, r.value])).toEqual([[5, "url", "fetch_url", "https://EXAMPLE.com/a"]]);
+    expect(rows[0]!.hops.map((h) => h.seq)).toEqual([1, 2, 3, 4]);
+    expect(rows[0]!.hops[2]).toMatchObject({ url: "https://cdn.example.net/a?x=1", address: "1.2.3.4:443", via: "proxy", status: 302 });
+    expect(redirectTargets(rows[0]!)).toEqual(["https://cdn.example.net/a?x=1", "http://127.0.0.1/x"]);
+    expect(outboundCounts(rows).url).toBe(1);
   });
 
   it("用时、花费、来源编号、抓到的网页", () => {
@@ -403,26 +401,42 @@ describe("信息搜集的设置", () => {
   });
 
   it("工具自报的标题和提示（title、annotations）列成'对方自称'，类型不对的不显示", () => {
+    // 形状照 McpToolsResponse.tools 的可选字段（server/src/info/mcp/index.ts 的 McpListedTool）。
     expect(
       mcpToolClaimsOf({
         name: "search",
         title: "搜索文档",
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       }),
-    ).toEqual({ title: "搜索文档", hints: ["只读", "不会删改已有的东西", "重复调用结果一样", "会访问它自己以外的地方"] });
-    expect(mcpToolClaimsOf({ annotations: { title: " 标题在 annotations 里 ", readOnlyHint: false, openWorldHint: "yes" } })).toEqual({
-      title: "标题在 annotations 里",
-      hints: ["不是只读"],
+    ).toEqual({
+      title: "搜索文档",
+      hints: [
+        { text: "只读", caution: false },
+        { text: "不会删改已有的东西", caution: false },
+        { text: "重复调用结果一样", caution: false },
+        { text: "会访问它自己以外的地方", caution: false },
+      ],
+    });
+    // 会改东西的说法标出来
+    expect(mcpToolClaimsOf({ name: "rm", annotations: { readOnlyHint: false, destructiveHint: true } })).toEqual({
+      title: null,
+      hints: [
+        { text: "不是只读", caution: true },
+        { text: "可能删改已有的东西", caution: true },
+      ],
+    });
+    // 类型不对的不显示；不按 MCP 规范的默认值补
+    expect(mcpToolClaimsOf({ title: " 标题 ", annotations: { readOnlyHint: "yes", openWorldHint: false } })).toEqual({
+      title: "标题",
+      hints: [{ text: "只在它自己的范围里", caution: false }],
     });
     expect(mcpToolClaimsOf({ name: "x", title: "  ", annotations: null })).toBeNull();
     expect(mcpToolClaimsOf({ name: "x", description: "d" })).toBeNull();
+    expect(mcpToolClaimsOf({ name: "x", annotations: {} })).toBeNull();
     expect(mcpToolClaimsOf(null)).toBeNull();
-  });
-
-  it("工具自称的只读只作参考，没有就是 null", () => {
-    expect(readOnlyHintOf({ annotations: { readOnlyHint: true } })).toBe(true);
-    expect(readOnlyHintOf({ readOnlyHint: false })).toBe(false);
-    expect(readOnlyHintOf({ annotations: { readOnlyHint: "yes" } })).toBeNull();
-    expect(readOnlyHintOf(null)).toBeNull();
+    // 不在这个形状里的位置不认（顶层的 readOnlyHint）
+    expect(mcpToolClaimsOf({ name: "x", readOnlyHint: true })).toBeNull();
+    // 对方给的标题太长时截短
+    expect(mcpToolClaimsOf({ title: "长".repeat(300) })!.title).toBe(`${"长".repeat(200)}…`);
   });
 });

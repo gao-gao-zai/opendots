@@ -16,6 +16,7 @@ export function TextField({
   type = "text",
   required,
   autoComplete,
+  maxLength,
 }: Base & {
   value: string;
   onChange: (v: string) => void;
@@ -23,6 +24,8 @@ export function TextField({
   type?: "text" | "password";
   required?: boolean;
   autoComplete?: string;
+  /** 最多能输入几个字（UTF-16 码元，和服务端的 length 一样算）。 */
+  maxLength?: number;
 }) {
   return (
     <label className="field">
@@ -32,6 +35,7 @@ export function TextField({
         value={value}
         placeholder={placeholder}
         required={required}
+        maxLength={maxLength}
         autoComplete={autoComplete ?? "off"}
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}

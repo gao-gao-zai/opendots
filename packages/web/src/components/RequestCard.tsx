@@ -6,6 +6,7 @@ import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
 import { useSettings } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
+import { dotNameProblem } from "../lib/dotName.ts";
 import { dataString, dotProposalOf, infoApprovalOf, requestData, responseUi } from "../lib/requests.ts";
 import type { ResponseOption } from "../lib/requests.ts";
 import { links } from "../lib/router.ts";
@@ -146,8 +147,14 @@ function CommandConfigDetails({ r }: { r: Request }) {
 /** 总 Dot 建议新建 Dot（m2-spec 3.2）：名字、职责、项目、理由。平台不替你建，"按建议创建"打开预填的表单。 */
 function ProposalDetails({ r }: { r: Request }) {
   const p = dotProposalOf(r);
+  // 服务端收建议时已经核对过名字（dot.propose），这里再照同样的规则看一遍：以前收下的建议可能不合现在的规则。
+  // 只在还能"按建议创建"（待处理）时提示；处理过的建议不用再改名字。
+  const nameProblem = r.status === "pending" ? dotNameProblem(p.name) : null;
   return (
     <>
+      {nameProblem && (
+        <div className="notice danger">建议的名字不能直接用：{nameProblem}。按建议创建时请在表单里改一下。</div>
+      )}
       <dl className="kv">
         <dt>建议的名字</dt>
         <dd>{p.name}</dd>

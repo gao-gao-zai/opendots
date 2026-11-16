@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { Agent, DotHierarchy, DotMail, InfoTask, WorkOrderDetail } from "@opendots/contracts";
 import { applyCacheOps, matchesListFilter, planCacheOps } from "./cacheUpdates.ts";
+import { isUntrackedAgent } from "../lib/status.ts";
 import { qk } from "./keys.ts";
 import type { ListPage } from "./keys.ts";
 import { agent, dot, stored } from "../test/fixtures.ts";
@@ -69,6 +70,27 @@ describe("matchesListFilter：不是实体字段的筛选", () => {
     expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: "wo_1" }), { untracked: "1" })).toBe(false);
     expect(matchesListFilter("agents", agent({ dotId: null, workOrderId: null }), { untracked: "1" })).toBe(false);
     expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null }), { untracked: "1", dotId: "dot_2" })).toBe(false);
+  });
+
+  it("untracked=1 不含已归档的：和服务端 /agents?untracked=1 一样（server/src/http/reads.ts）", () => {
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: "archived" }), { untracked: "1" })).toBe(false);
+    // 状态和 untracked 一起筛时也一样：已归档的不算"未挂任务单"。
+    expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: "archived" }), { untracked: "1", status: "archived" })).toBe(false);
+    for (const s of ["idle", "running", "stopping", "stopped", "queued"] as const) {
+      expect(matchesListFilter("agents", agent({ dotId: "dot_1", workOrderId: null, status: s }), { untracked: "1" }), s).toBe(true);
+    }
+    // 判断集中在 isUntrackedAgent：层级图修补、Dot 页右栏都用它。
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, status: "idle" })).toBe(true);
+    expect(isUntrackedAgent({ dotId: "dot_1", workOrderId: null, status: "archived" })).toBe(false);
+    expect(isUntrackedAgent({ dotId: "dot_1", status: "idle" })).toBe(true);
+    expect(isUntrackedAgent({ workOrderId: null, status: "idle" })).toBe(false);
+  });
+
+  it("归档的 Agent 从 untracked=1 的列表缓存里移出", () => {
+    const qc = client();
+    qc.setQueryData(qk.agents({ untracked: "1" }), { items: [agent({ dotId: "dot_1", workOrderId: null })], nextCursor: null });
+    apply(qc, stored({ type: "agent.updated", payload: agent({ dotId: "dot_1", workOrderId: null, status: "archived" }) }));
+    expect(qc.getQueryData<ListPage<Agent>>(qk.agents({ untracked: "1" }))!.items).toEqual([]);
   });
 
   it("Dot 消息按 dotId 筛时发件方、收件方都算", () => {

@@ -9,6 +9,7 @@ import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { CheckField, NumberField, TextArea, TextField } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
+import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
@@ -113,7 +114,7 @@ export function DotForm({
     },
   );
   const mutation = dot ? update : create;
-  const problems = dotFormProblems(form, defaultPatrol);
+  const problems = dotFormProblems(form, defaultPatrol, dot);
   if (chief && existingChief) problems.push("已经有总 Dot 了");
   const changes = dot ? dotUpdateBody(dot, form) : null;
   const providers = [...new Set([...(settings.data?.providers ?? []).map((p) => p.provider), ...KNOWN_PROVIDERS])];
@@ -152,7 +153,14 @@ export function DotForm({
         </div>
       )}
       {proposal.state === "gone" && <div className="notice">这条建议已经处理过或者不在了，下面是空白的新建表单。</div>}
-      <TextField label="名字" value={form.name} onChange={(v) => set("name", v)} required />
+      <TextField
+        label="名字"
+        hint={`最多 ${DOT_NAME_MAX_CHARS} 字，不能有换行或控制字符（名字会写进每个 Dot 的系统提示词）`}
+        value={form.name}
+        maxLength={DOT_NAME_MAX_CHARS}
+        onChange={(v) => set("name", v)}
+        required
+      />
       <TextArea
         label="职责说明"
         hint="写进系统提示词：这个 Dot 负责什么、怎么做事。"

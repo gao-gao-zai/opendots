@@ -19,10 +19,12 @@ import {
   formatCost,
   formatDuration,
   infoDurationMs,
-  missingLogText,
+  logGapText,
   outboundCounts,
   outboundRows,
+  redirectTargets,
 } from "./info.ts";
+import type { FetchHop, OutboundRow } from "./info.ts";
 
 function SourceRef({ s }: { s: InfoResult["sources"][number] }) {
   if (s.kind === "url") return <ExternalLink url={s.ref}>{s.title || s.ref}</ExternalLink>;
@@ -114,21 +116,58 @@ function UsageView({ t }: { t: InfoTask }) {
   );
 }
 
+/** 一跳：网址、连到的地址（走代理时注明）、状态码或错误。网址是对方给的（重定向），按外部链接显示。 */
+function HopLine({ h }: { h: FetchHop }) {
+  return (
+    <li>
+      {h.url ? <ExternalLink url={h.url} /> : <span className="muted">（参数太长，日志里截断了，看不到网址）</span>}
+      <span className="muted">
+        {" "}
+        {h.address ? `→ ${h.address}${h.via === "proxy" ? "（经代理）" : ""}` : "（没有连出去）"}
+        {h.status !== null && ` · HTTP ${h.status}`}
+      </span>
+      {h.error && <span style={{ color: "var(--tone-bad)" }}> · {h.error}</span>}
+    </li>
+  );
+}
+
+/** 抓取的逐跳记录折叠在这一行下面：一次抓取只算一次，重定向到的网址在摘要里直接列出来。 */
+function HopFold({ r }: { r: OutboundRow }) {
+  if (r.hops.length === 0) return null;
+  const redirects = redirectTargets(r);
+  return (
+    <details className="fold small">
+      <summary>
+        连接记录（{r.hops.length} 跳）
+        {redirects.length > 0 && <>，重定向到 {redirects.length} 个网址</>}
+      </summary>
+      <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+        {r.hops.map((h) => (
+          <HopLine key={h.seq} h={h} />
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 /**
  * 工具调用记录和"发出去的内容"（日志里 outbound 的条目，m2-spec 4.1 第 7 条）。
- * 服务端没有记录文件（missing）时只说没有记录，不显示计数、不说"没有发出去的内容"。
+ * 记录找不到（logGapText）时只说没有记录，不显示计数、不说"没有发出去的内容"。
+ * 读记录出错（一页都没读到，或者读到一半）时也一样：只显示错误，记录不全，不能据此说没有发出去的内容。
  */
 function LogView({ t }: { t: InfoTask }) {
   const log = useInfoLog(t.id);
   const entries = flattenPages(log.data);
-  const missing = log.data?.pages.some((p) => p.missing) ?? false;
+  const gap = log.data ? logGapText(t, entries.length, log.data.pages.some((p) => p.missing)) : null;
+  const missing = gap !== null;
+  const failed = log.isError;
   const out = outboundRows(entries);
   const counts = outboundCounts(out);
   return (
     <>
       <h3 className="section-head">
         发出去的内容
-        {!missing && (
+        {!missing && !failed && (
           <span className="muted small" style={{ fontWeight: 400 }}>
             {" "}
             搜索词 {counts.query} · 网址 {counts.url} · MCP 参数 {counts.mcp}
@@ -139,9 +178,9 @@ function LogView({ t }: { t: InfoTask }) {
       {log.isPending ? (
         <Loading />
       ) : missing ? (
-        <Empty>{missingLogText(t)}</Empty>
+        <Empty>{gap}</Empty>
       ) : out.length === 0 ? (
-        <Empty>没有发出去的内容</Empty>
+        failed ? null : <Empty>没有发出去的内容</Empty>
       ) : (
         <table className="grid">
           <thead>
@@ -162,6 +201,7 @@ function LogView({ t }: { t: InfoTask }) {
                 <td className="ext-cell">
                   {r.kind === "url" ? <ExternalLink url={r.value} /> : <span className="msg-text">{r.value}</span>}
                   {r.error && <div className="small" style={{ color: "var(--tone-bad)" }}>{r.error}</div>}
+                  <HopFold r={r} />
                 </td>
                 <td><Time iso={r.at} /></td>
               </tr>
@@ -171,7 +211,7 @@ function LogView({ t }: { t: InfoTask }) {
       )}
       <Fold summary={`工具调用记录（${entries.length}）`}>
         {entries.length === 0 ? (
-          <Empty>{missing ? missingLogText(t) : "还没有工具调用"}</Empty>
+          <Empty>{missing ? gap : failed ? "工具调用记录读不出来" : "还没有工具调用"}</Empty>
         ) : (
           <table className="grid">
             <thead>

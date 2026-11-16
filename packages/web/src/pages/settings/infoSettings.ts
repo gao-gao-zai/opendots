@@ -146,40 +146,46 @@ export function toggleMcpTool(allowed: readonly McpAllowedTool[], row: McpToolRo
   return tool ? [...rest, { name: tool.name, description: tool.description, inputSchema: tool.inputSchema, hash: tool.hash }] : rest;
 }
 
-/** 工具自己标的 readOnlyHint（对方自称，只给你参考）。McpToolsResponse 里没有这个字段时返回 null。 */
-export function readOnlyHintOf(tool: unknown): boolean | null {
-  const t = tool as { annotations?: { readOnlyHint?: unknown }; readOnlyHint?: unknown } | null;
-  const v = t?.annotations?.readOnlyHint ?? t?.readOnlyHint;
-  return typeof v === "boolean" ? v : null;
+/** 工具自己报的一条提示（MCP 的 annotations）。caution：会改东西的说法（不是只读、可能删改），显示得醒目些。 */
+export interface McpToolHint {
+  text: string;
+  caution: boolean;
 }
 
 /** 工具自己报的标题和几个提示（MCP 的 title、annotations，对方自称，只给你参考）。 */
 export interface McpToolClaims {
   title: string | null;
-  hints: string[];
+  hints: McpToolHint[];
 }
 
-const MCP_HINT_TEXT: readonly [key: string, yes: string, no: string][] = [
-  ["readOnlyHint", "只读", "不是只读"],
-  ["destructiveHint", "可能删改已有的东西", "不会删改已有的东西"],
-  ["idempotentHint", "重复调用结果一样", "重复调用结果可能不同"],
-  ["openWorldHint", "会访问它自己以外的地方", "只在它自己的范围里"],
+/** annotations 里的四个提示，按 [字段, 为 true 时, 为 false 时] 写；第二个布尔值是这句话算不算"会改东西"。 */
+const MCP_HINT_TEXT: readonly [key: string, yes: readonly [string, boolean], no: readonly [string, boolean]][] = [
+  ["readOnlyHint", ["只读", false], ["不是只读", true]],
+  ["destructiveHint", ["可能删改已有的东西", true], ["不会删改已有的东西", false]],
+  ["idempotentHint", ["重复调用结果一样", false], ["重复调用结果可能不同", false]],
+  ["openWorldHint", ["会访问它自己以外的地方", false], ["只在它自己的范围里", false]],
 ];
 
+/** 标题是对方给的：截到这么长，免得撑开表格。 */
+const MCP_TITLE_MAX_CHARS = 200;
+
 /**
- * 读列出来的工具里对方自称的标题和提示（服务端的 listMcpServerTools 带 title、annotations）。
- * 字段缺了、类型不对的不显示；annotations 里的 title 也认（MCP 规范两处都能放）。什么都没有时返回 null。
+ * 读列出来的工具里对方自称的标题和提示。形状照 McpToolsResponse.tools 的可选字段（server/src/info/mcp/index.ts 的
+ * McpListedTool）：顶层的 title，annotations 里的 readOnlyHint、destructiveHint、idempotentHint、openWorldHint。
+ * 字段缺了、类型不对的不显示，也不按 MCP 规范的默认值补（缺了就是对方没说）。什么都没有时返回 null。
  */
 export function mcpToolClaimsOf(tool: unknown): McpToolClaims | null {
   if (typeof tool !== "object" || tool === null) return null;
   const t = tool as { title?: unknown; annotations?: unknown };
   const ann = typeof t.annotations === "object" && t.annotations !== null ? (t.annotations as Record<string, unknown>) : {};
-  const rawTitle = typeof t.title === "string" ? t.title : typeof ann.title === "string" ? ann.title : "";
-  const title = rawTitle.trim() || null;
-  const hints: string[] = [];
+  const rawTitle = typeof t.title === "string" ? t.title.trim() : "";
+  const title = rawTitle ? (rawTitle.length > MCP_TITLE_MAX_CHARS ? `${rawTitle.slice(0, MCP_TITLE_MAX_CHARS)}…` : rawTitle) : null;
+  const hints: McpToolHint[] = [];
   for (const [key, yes, no] of MCP_HINT_TEXT) {
-    const v = ann[key] ?? (key === "readOnlyHint" ? (tool as { readOnlyHint?: unknown }).readOnlyHint : undefined);
-    if (typeof v === "boolean") hints.push(v ? yes : no);
+    const v = ann[key];
+    if (typeof v !== "boolean") continue;
+    const [text, caution] = v ? yes : no;
+    hints.push({ text, caution });
   }
   return title || hints.length ? { title, hints } : null;
 }

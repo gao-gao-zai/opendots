@@ -20,7 +20,7 @@ import { hrefFor, links, parseHash } from "./router.ts";
 import type { Route } from "./router.ts";
 import { INFO_TASK_DONE, OPENDOTS_TOOL_SERVER, PRESET_RANK, TOOLSET_VERSION, WORK_ORDER_DONE, agentArchiveBlock, archiveResultNote, isOldToolset } from "./status.ts";
 import { toolCallName } from "./timeline.ts";
-import { request } from "../test/fixtures.ts";
+import { agent, request } from "../test/fixtures.ts";
 
 describe("safeHref：外部内容里的链接", () => {
   it("http、https 规范化后做成链接", () => {
@@ -104,10 +104,30 @@ describe("旧会话和归档", () => {
   });
 
   it("能归档空闲的，以及排队中、额度受限的（core 先停下再归档）；占名额的、正在停止的不行", () => {
-    for (const s of ["idle", "completed", "interrupted", "failed", "stopped", "queued", "limited"] as const) expect(agentArchiveBlock(s), s).toBeNull();
-    for (const s of ["starting", "running", "waiting", "finishing"] as const) expect(agentArchiveBlock(s), s).toMatch(/先停止/);
-    expect(agentArchiveBlock("stopping")).toMatch(/等它停下后再归档/);
-    expect(agentArchiveBlock("archived")).toMatch(/已经归档/);
+    for (const s of ["idle", "completed", "interrupted", "failed", "stopped", "queued", "limited"] as const) expect(agentArchiveBlock({ status: s }), s).toBeNull();
+    for (const s of ["starting", "running", "waiting", "finishing"] as const) expect(agentArchiveBlock({ status: s }), s).toMatch(/先停止/);
+    expect(agentArchiveBlock({ status: "stopping", stopping: null })).toMatch(/等它停下后再归档/);
+    expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: false } })).toMatch(/等它停下后再归档/);
+    expect(agentArchiveBlock({ status: "archived" })).toMatch(/已经归档/);
+  });
+
+  it("停止超时的可以归档（core 记待归档、再结束一次进程，返回 stopping）；已经记着待归档的不再让你点", () => {
+    expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: true }, archivePending: false })).toBeNull();
+    expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: true }, archivePending: true })).toMatch(/停下后自动归档/);
+    // 归档排队中、额度受限的 Agent 时它还有进程要停：没超时、已经记着待归档，也是停下后自动归档
+    expect(agentArchiveBlock({ status: "stopping", stopping: { timedOut: false }, archivePending: true })).toBe("已经要求归档了：停下后自动归档");
+    // 拿完整的 Agent 快照也能直接传
+    const a = agent({ status: "stopping", stopping: {
+        requestedAt: "2026-11-15T12:00:00.000Z",
+        by: "user",
+        terminateIssuedAt: "2026-11-15T12:00:01.000Z",
+        timedOut: true,
+        droppedMessages: [],
+        checkpointEffectId: null,
+        turnIdAtStop: null,
+      },
+    });
+    expect(agentArchiveBlock(a)).toBeNull();
   });
 
   it("归档的结果是 stopping 时提示停下后才归档", () => {

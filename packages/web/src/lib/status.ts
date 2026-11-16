@@ -22,6 +22,16 @@ export function isOldToolset(toolsetVersion: number | null | undefined): boolean
   return typeof toolsetVersion === "number" && toolsetVersion < TOOLSET_VERSION;
 }
 
+/**
+ * "未挂任务单的 Agent"（m2-spec 2.3、8.1 的 untracked=1）：有 Dot、没挂任务单、没归档。
+ * 和服务端 GET /agents?untracked=1（server/src/http/reads.ts）的判断一致，网页上用到这个说法的地方都调它：
+ * 列表缓存的本地匹配（cacheUpdates.ts）、层级图修补、Dot 页右栏。以后定义变了只改这里。
+ * dotId、workOrderId 缺了（不完整的快照）按没有算。
+ */
+export function isUntrackedAgent(a: { dotId?: string | null; workOrderId?: string | null; status?: string }): boolean {
+  return typeof a.dotId === "string" && (a.workOrderId ?? null) === null && a.status !== "archived";
+}
+
 /** 预设的权限高低（contracts 的 PRESET_RANK）：权限只能逐层收紧（D-45）。 */
 export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspace_write: 1, full_access: 2 };
 
@@ -31,11 +41,21 @@ export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspac
  */
 const AGENT_ARCHIVABLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped", "queued", "limited"];
 
-/** 能不能归档；不能时返回原因（和 core 拒绝的情形一致：已归档、正在停止、还占着并发名额）。 */
-export function agentArchiveBlock(s: AgentStatus): string | null {
+/**
+ * 能不能归档；不能时返回原因（和 core 的 agent.archive 拒绝的情形一致：已归档、正在停止而且没超时、还占着并发名额）。
+ * 停止超时的（stopping.timedOut，已经不占名额）可以归档：core 记下待归档、再结束一次进程树，返回 status=stopping，停下后自动归档。
+ * 已经记着待归档（archivePending）的不再让你点：再点一次只会重复结束进程、重复告诉 Dot；没超时、记着待归档的
+ * （归档排队中、额度受限的 Agent 时它还有进程要停）也说"停下后自动归档"，不说"等它停下后再归档"。
+ */
+export function agentArchiveBlock(a: { status: AgentStatus; stopping?: { timedOut?: boolean } | null; archivePending?: boolean }): string | null {
+  const s = a.status;
   if (s === "archived") return "已经归档了";
   if (AGENT_ARCHIVABLE.includes(s)) return null;
-  if (s === "stopping") return "正在停止：等它停下后再归档";
+  if (s === "stopping") {
+    // 已经记着待归档的（停止超时后归档过一次，或者排队中、额度受限的归档时还有进程要停）：停下后自动归档，不用再点。
+    if (a.archivePending) return "已经要求归档了：停下后自动归档";
+    return a.stopping?.timedOut ? null : "正在停止：等它停下后再归档";
+  }
   return "它正在占用名额，先停止再归档";
 }
 
