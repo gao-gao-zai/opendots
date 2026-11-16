@@ -39,6 +39,31 @@ function failText(x: { error: string | null; failure: EffectFailure | null }): s
   return x.failure?.message ?? x.error ?? "原因未知";
 }
 
+// ---------- 记忆仓库（m3-spec 3.3） ----------
+
+/**
+ * memory.commit、memory.repo.rebuild 的结果：成功时写回 git 里的版本（committedRev，执行器读 HEAD 的 OpenDots-Rev 得出，
+ * 以它为准）和 HEAD 提交，清掉 lastError；重试用尽失败时记 lastError（网页记忆页显示"git 历史落后了"），版本不动。
+ * 被取消的不改。落后的版本不在这里补排：写入时已经排了新的 memory.commit，重启时 runtime.reconcile 再补（8.8）。
+ */
+function memoryRepoResult(d: Draft, x: Ctx<"memory.commit"> | Ctx<"memory.repo.rebuild">): void {
+  const repo = d.get("memoryRepos", x.body.payload.scope);
+  if (!repo) {
+    x.note(`没有记忆仓库 ${x.body.payload.scope}`);
+    return;
+  }
+  if (x.outcome === "succeeded" && x.result) {
+    const { committedRev, headOid } = x.result;
+    if (committedRev === repo.committedRev && headOid === repo.headOid && repo.lastError === null) return;
+    d.put("memoryRepos", { ...repo, committedRev, headOid, lastError: null, updatedAt: d.now });
+    return;
+  }
+  if (x.outcome === "failed") {
+    const lastError = failText(x);
+    if (lastError !== repo.lastError) d.put("memoryRepos", { ...repo, lastError, updatedAt: d.now });
+  }
+}
+
 // ---------- Agent 的动作 ----------
 
 function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_session">, generation: number, agentId: string): void {
@@ -443,9 +468,9 @@ const HANDLE: ResultHandlers = {
     if (x.outcome === "succeeded") d.effect({ type: "system.probe", payload: {} });
   },
   "system.probe": () => {},
-  // 里程碑 3 第 0 步只占位：记忆仓库的提交结果归 B 块（更新 MemoryRepo），压缩的结果归 D 块。
-  "memory.commit": () => {},
-  "memory.repo.rebuild": () => {},
+  // 记忆仓库的提交和重建（m3-spec 3.3、8.2）：A 块写回 MemoryRepo；压缩的结果归 D 块。
+  "memory.commit": memoryRepoResult,
+  "memory.repo.rebuild": memoryRepoResult,
   "dot.compact": () => {},
 };
 

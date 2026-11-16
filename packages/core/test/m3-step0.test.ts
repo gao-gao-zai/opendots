@@ -84,12 +84,10 @@ describe("里程碑 3 给已有实体加的字段（m3-spec 2.2）：旧事件�
 });
 
 describe("里程碑 3 的命令先登记、处理函数一律拒绝（第 0 步）", () => {
-  it("你发的记忆、档案、压缩命令都拒绝为未实现；Dot 不能发 memory.revert、dot.compact", () => {
+  // 记忆和档案的命令 A 块已经实现（m3-a-*.test.ts），这里只剩压缩的。
+  it("你发的压缩命令都拒绝为未实现；Dot 不能发 memory.revert、dot.compact", () => {
     const { s, dotId } = setup();
     const notYet = { ok: false, code: "bad_request", message: "未实现（里程碑 3 第 1 步）" };
-    expect(s.try("user", { type: "memory.create", payload: { dotId, type: "fact", title: "t", description: "d", body: "b", by: "user" } })).toEqual(notYet);
-    expect(s.try("user", { type: "user_profile.update", payload: { body: "我", by: "user" } })).toEqual(notYet);
-    expect(s.try("user", { type: "memory.revert", payload: { writeId: "mwr_1", baseRev: 1 } })).toEqual(notYet);
     expect(s.try("user", { type: "dot.compact", payload: { dotId, trigger: "manual" } })).toEqual(notYet);
     expect(s.try("runtime", { type: "dot.compaction.fail", payload: { compactionId: "dcp_1", error: "x" } })).toEqual(notYet);
     expect(s.try("dot", { type: "memory.revert", payload: { writeId: "mwr_1", baseRev: 1 } })).toMatchObject({ ok: false, code: "forbidden" });

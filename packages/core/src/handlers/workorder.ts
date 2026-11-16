@@ -174,7 +174,8 @@ function afterClosed(d: Draft, wo: WorkOrder, opt: { notify: boolean }): InfoTas
 
 /**
  * 总 Dot 下单时，这张单是不是由你的消息引起的（m2-spec 3.4）：从命令编号（会话 + 消息序号 + 调用序号，D-163 第 4 点）
- * 找到这个调用前面最近的那一批投递，里面有 source=user 的投递就记 user，否则记 other。尽力而为：你的消息和被注入的内容可能在同一批里。
+ * 找到这个调用前面最近的那一批投递，里面有你发的消息、你的回答或你对 Agent 的操作（source=user，kind 见 userAskedIn）就记 user，
+ * 否则记 other（m3-spec 7.6）。尽力而为：你的消息和被注入的内容可能在同一批里。
  * 批次消息里每条投递都渲染成 `<<od:<nonce>:item source=<来源> …>>`，来源不是你的正文里 `<<od:` 已经转义，伪造不了。
  */
 export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
@@ -183,11 +184,28 @@ export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
   const session = d.get("dotSessions", m[1]!);
   if (!session) return "other";
   const ordinal = Number(m[2]);
-  const marker = `<<od:${session.nonce}:item source=user `;
   const batch = d
     .find("dotMessages", { sessionId: session.id, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })
     .find((x) => x.ordinal < ordinal && !x.excluded);
-  return batch && JSON.stringify(batch.message).includes(marker) ? "user" : "other";
+  return batch && userAskedIn(JSON.stringify(batch.message), session.nonce) ? "user" : "other";
+}
+
+/**
+ * 算"你要求的"只认这三种 source=user 的条目（m3-spec 7.6"triggerOf 要改"）：你发的消息、你的回答、你对 Agent 的操作。
+ * 压缩后种子里的原话（earlier_user_message）、档案投递（user_profile，可能标 source=user）都不算，
+ * 不然压缩后总 Dot 派的单全会变成"你要求的"。kind 后面紧跟属性的空格或条目头的结尾。
+ */
+const USER_TRIGGER_KINDS = ["user_message", "user_reply", "user_agent_action"] as const;
+
+function userAskedIn(text: string, nonce: string): boolean {
+  return USER_TRIGGER_KINDS.some((k) => {
+    const marker = `<<od:${nonce}:item source=user kind=${k}`;
+    for (let i = text.indexOf(marker); i >= 0; i = text.indexOf(marker, i + 1)) {
+      const next = text[i + marker.length];
+      if (next === " " || next === ">") return true;
+    }
+    return false;
+  });
 }
 
 /** 总 Dot：调用方，或者（不是 Dot 发的命令时）载荷里那个 Dot。必须是总 Dot。 */
