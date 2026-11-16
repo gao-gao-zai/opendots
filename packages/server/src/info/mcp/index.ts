@@ -283,7 +283,8 @@ function cleanSchema(node: unknown, depth: number, c: Cleaning): unknown {
       if (k === "$dynamicRef" && typeof v === "string") changed = true;
       else if (k === "$id" && typeof v === "string" && depth > 0) c.nestedId = true;
       else if (k === "contentSchema") c.skipped.push(v);
-      else if (k === "patternProperties" && isRecord(v)) c.skipped.push(...Object.values(v));
+      // 逐个加，不用 push(...Object.values(v))：十几万个键（不到 1 MB）展开成参数会栈溢出，整个 MCP 准备跟着失败
+      else if (k === "patternProperties" && isRecord(v)) for (const x of Object.values(v)) c.skipped.push(x);
       continue;
     }
     if (DROP_STRING_KEYWORDS.has(k) && typeof v === "string") {

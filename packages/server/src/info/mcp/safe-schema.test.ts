@@ -360,3 +360,158 @@ describe("随机对照：原来的 schema 接受的值，清理过的都接受",
     expect(accepted).toBeGreaterThan(3000);
   });
 });
+
+describe("复核时补的：太深截掉的、挪两次的、各处的 $ref、很多键的 patternProperties", () => {
+  /** 包 70 层 allOf：超过 MAX_SCHEMA_DEPTH，最里面换成 {}。 */
+  function buried(inner: unknown): unknown {
+    let s = inner;
+    for (let i = 0; i < 70; i++) s = { allOf: [s] };
+    return s;
+  }
+
+  it("太深截掉的子 schema 在 not、if、oneOf 里：not 去掉，if 去掉，oneOf 换成 anyOf", () => {
+    keepsAccepting({ type: "object", properties: { v: { not: buried({ type: "string" }) } } }, { v: 1 });
+    keepsAccepting({ type: "object", properties: { v: { type: ["string", "number"], ...ifThen(buried({ type: "string" }), { maxLength: 1 }) } } }, { v: 5 }, { v: "x" });
+    keepsAccepting({ type: "object", properties: { v: { oneOf: [buried({ type: "number" }), { type: "string" }] } } }, { v: "x" }, { v: 1 });
+  });
+
+  it("要挪两次的（oneOf 里的 oneOf、if 里的 not，$defs 里已有同名的键）：$ref 指进最里面照样指到同一处", () => {
+    const U = { anyOf: [{}, {}], oneOf: [{ anyOf: [{}, {}], oneOf: [{ type: "string", format: "date" }, { type: "number", maximum: 5 }] }, { type: "boolean" }] };
+    const W = { type: "object", ...ifThen({ properties: { a: { not: { type: "string", format: "email", maxLength: 3 } } } }, { required: ["b"] }), $defs: { removed_if: 1, removed_not: 2 } };
+    const schema = {
+      type: "object",
+      $defs: { U, W },
+      properties: { u: { $ref: "#/$defs/U" }, n: { $ref: "#/$defs/U/oneOf/0/oneOf/1" }, w: { $ref: "#/$defs/W" }, m: { $ref: "#/$defs/W/if/properties/a/not" } },
+    };
+    const clean = keepsAccepting(schema, { u: "2024-01-01" }, { n: 3 }, { w: { a: "x", b: 1 } }, { m: "a@b" });
+    expect(clean.properties.n.$ref).toBe("#/$defs/U/allOf/0/anyOf/0/allOf/0/anyOf/1");
+    expect(clean.properties.m.$ref).toBe("#/$defs/W/$defs/removed_if_2/properties/a/$defs/removed_not");
+    expect(clean.$defs.W.$defs.removed_if).toBe(1);
+    expect(passes(clean, { n: 6 })).toBe(false);
+    expect(passes(clean, { m: "abcd" })).toBe(false);
+  });
+
+  it("$ref 从 dependentSchemas、propertyNames、contains、items 数组、oneOf 指进改过的子 schema", () => {
+    const schema = {
+      type: "object",
+      $defs: { F: { type: "string", format: "email" }, N: { not: { $ref: "#/$defs/F" } } },
+      properties: {
+        d: { type: "object", dependentSchemas: { a: { not: { $ref: "#/$defs/F" } } } },
+        p: { type: "object", propertyNames: { $ref: "#/$defs/N" } },
+        c: { type: "array", contains: { $ref: "#/$defs/F" }, maxContains: 1 },
+        t: { type: "array", items: [{ $ref: "#/$defs/N" }], additionalItems: false },
+        o: { oneOf: [{ $ref: "#/$defs/F" }, { $ref: "#/$defs/N" }] },
+      },
+    };
+    keepsAccepting(schema, { d: { a: "hello" } }, { p: { hello: 1 } }, { c: ["a@b.co", "x"] }, { t: ["hello"] }, { o: "hello" }, { o: "a@b.co" });
+  });
+
+  it("patternProperties 有十几万个键（不到 1 MB）：清理不抛错（原来展开成参数，栈溢出，整个 MCP 准备失败）", () => {
+    const pp: Record<string, unknown> = {};
+    for (let i = 0; i < 130_000; i++) pp[i.toString(36)] = 0;
+    const schema = { type: "object", properties: { a: { $ref: "#/$defs/A" } }, $defs: { A: { type: "string" } }, patternProperties: pp };
+    const clean = safeInputSchema(schema) as Record<string, any>;
+    expect(clean.patternProperties).toBeUndefined();
+    expect(clean.properties.a).toEqual({ $ref: "#/$defs/A" });
+  });
+});
+
+/**
+ * 随机的 schema，$ref 先写成占位，造完以后换成指向整个 schema 里随便一个子 schema 的 JSON 指针（oneOf 的分支、not、if、
+ * items 数组、$defs 里面……），可能成圈、可能指进以后要挪走的地方。上面的随机对照只指 $defs 的几项。
+ */
+function anySchema(r: () => number, depth: number): unknown {
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const sub = () => anySchema(r, depth + 1);
+  const leaves: (() => unknown)[] = [
+    () => ({ type: "string" }),
+    () => ({ type: "string", format: pick(FORMATS) }),
+    () => ({ type: "string", maxLength: 3 }),
+    () => ({ type: "number", maximum: 2 }),
+    () => ({ const: pick(PRIMS) }),
+    () => ({}),
+    () => true,
+    () => false,
+    () => ({ $ref: "@" }),
+    () => ({ $ref: "@", type: pick(["string", "object", "array", "number"]) }),
+  ];
+  if (depth >= 4 || r() < 0.2) return pick(leaves)();
+  const nodes: (() => unknown)[] = [
+    () => ({ oneOf: [sub(), sub()] }),
+    () => ({ anyOf: [sub(), sub()], ...(r() < 0.5 ? { oneOf: [sub(), sub()] } : {}) }),
+    () => ({ allOf: [sub(), sub()] }),
+    () => ({ not: sub() }),
+    () => ({ allOf: [ifThen(sub(), sub(), sub())] }),
+    () => ifThen(sub(), sub()),
+    () => ({ type: "object", properties: { a: sub(), b: sub(), kind: { const: pick(["x", "y"]) } }, ...(r() < 0.3 ? { additionalProperties: sub() } : {}) }),
+    () => ({ type: "object", allOf: [sub()], properties: { a: sub() }, unevaluatedProperties: r() < 0.6 ? false : sub() }),
+    () => ({ allOf: [sub(), { unevaluatedProperties: {} }], unevaluatedProperties: false }),
+    () => ({ type: "object", patternProperties: { "^x_": sub() }, ...(r() < 0.5 ? { additionalProperties: false } : {}) }),
+    () => ({ type: "object", dependentSchemas: { a: sub() }, propertyNames: sub() }),
+    () => ({ type: "object", dependencies: { a: sub(), b: ["a"] } }),
+    () => ({ type: "array", items: sub(), ...(r() < 0.6 ? { contains: sub(), maxContains: 1 } : {}) }),
+    () => ({ type: "array", prefixItems: [sub()], ...(r() < 0.5 ? { items: sub() } : {}), unevaluatedItems: r() < 0.5 ? false : sub() }),
+    () => ({ type: "array", items: [sub(), sub()], additionalItems: sub() }),
+    () => ({ $defs: { inner: sub() }, allOf: [{ $ref: "@" }] }),
+    () => ({ $ref: "@", oneOf: [sub(), sub()] }),
+    () => ({ $ref: "@", not: sub() }),
+  ];
+  return pick(nodes)();
+}
+
+/** schema 里每个子 schema 的 JSON 指针（只走子 schema 的关键字）。 */
+function schemaPointers(root: unknown): string[] {
+  const out: string[] = [];
+  const SUB = ["items", "additionalItems", "additionalProperties", "unevaluatedProperties", "unevaluatedItems", "contains", "not", "if", "then", "else", "propertyNames"];
+  const MAP = ["properties", "$defs", "dependentSchemas", "dependencies", "patternProperties"];
+  const LIST = ["allOf", "anyOf", "oneOf", "prefixItems"];
+  const esc = (s: string) => s.replace(/~/g, "~0").replace(/\//g, "~1");
+  const walk = (n: unknown, p: string): void => {
+    if (typeof n === "boolean") out.push(p);
+    if (!n || typeof n !== "object" || Array.isArray(n)) return;
+    out.push(p);
+    const o = n as Record<string, unknown>;
+    for (const k of SUB) {
+      if (Array.isArray(o[k])) (o[k] as unknown[]).forEach((x, i) => walk(x, `${p}/${k}/${i}`));
+      else if (o[k] !== undefined) walk(o[k], `${p}/${k}`);
+    }
+    for (const k of MAP) if (o[k] && typeof o[k] === "object") for (const [name, x] of Object.entries(o[k] as object)) if (!Array.isArray(x)) walk(x, `${p}/${k}/${esc(name)}`);
+    for (const k of LIST) if (Array.isArray(o[k])) (o[k] as unknown[]).forEach((x, i) => walk(x, `${p}/${k}/${i}`));
+  };
+  walk(root, "");
+  return out;
+}
+
+describe("随机对照：$ref 指到任意子 schema", () => {
+  it("200 个随机 schema，每个 30 个随机值：原来接受的，清理过的都接受", () => {
+    const r = prng(20261117);
+    let accepted = 0;
+    const failures: string[] = [];
+    for (let i = 0; i < 200; i++) {
+      const top = anySchema(r, 0);
+      const $defs = { d0: anySchema(r, 1), d1: anySchema(r, 2) };
+      const schema: Record<string, unknown> = top && typeof top === "object" ? { ...top, $defs } : { allOf: [top], $defs };
+      const ptrs = schemaPointers(schema);
+      const fill = (n: unknown): void => {
+        if (!n || typeof n !== "object") return;
+        const o = n as Record<string, unknown>;
+        if (o.$ref === "@") o.$ref = `#${ptrs[Math.floor(r() * ptrs.length)]}`;
+        for (const v of Object.values(o)) fill(v);
+      };
+      fill(schema);
+      const clean = safeInputSchema(schema);
+      // 值先全部造好：下面按耗时跳过的不影响后面的随机数
+      const values = Array.from({ length: 30 }, () => randomValue(r, 0));
+      const t0 = performance.now();
+      for (const v of values) {
+        // 原来的 schema 可能有就地的圈（$ref 指回自己），pi-schema 要递归到栈溢出才停，每次都很慢：这样的跳过，只是费时
+        if (performance.now() - t0 > 30) break;
+        if (!passes(schema, v)) continue;
+        accepted++;
+        if (!passes(clean, v) && failures.length < 5) failures.push(`${JSON.stringify(schema)}\n值 ${JSON.stringify(v)}\n清理后 ${JSON.stringify(clean)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(accepted).toBeGreaterThan(1000);
+  });
+});

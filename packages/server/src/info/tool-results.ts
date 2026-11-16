@@ -56,6 +56,9 @@ export function clipExternal(text: string, redact: (s: string) => string, max = 
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 }
 
+/** cleanTruncated 找两次清理结果相同的开头时，每次整块比较这么多字。 */
+const COMPARE_CHUNK = 4096;
+
 /**
  * 已经被截过一次的文字（text 是原文的前面一段，后面的没拿到）脱敏、扫描之后，只留能证明不含半截密钥的那部分。
  * text 的最后一段可能是被截成半截的密钥：已知的密钥值只剩前几个字、令牌不够长，clean 认不出来，原样留着。
@@ -70,8 +73,8 @@ export function clipExternal(text: string, redact: (s: string) => string, max = 
  * - 跨过 trusted 的密钥（比 text.length - trusted 短的）：在 text 里是完整的，clean(text) 把它换成占位符；在 head 里是
  *   半截，clean(head) 照原样留着。两边在它开头的地方就不一样了，返回的到它开头为止，半截也留不下。
  * - 脱敏按值找、扫描按格式找，大多只看附近的字：两边清理的结果一般只在 trusted 附近才开始不一样（例外如私钥块的结尾在
- *   head 外面：head 从块开头起全换成占位符，块后面到 trusted 的那段就丢了），丢掉的只是从第一个不一样的地方往后，
- *   宁可少留，不会多留。
+ *   head 外面：head 从块开头起全换成占位符，块后面到 trusted 的那段就丢了；head 后面有一个前面没有开头的私钥块结尾：
+ *   clean(text) 从文字开头起换成占位符，返回的是空的），丢掉的只是从第一个不一样的地方往后，宁可少留，不会多留。
  * 例外：比 text.length - trusted 还长的密钥（两次都只看到半截）；密钥自己开头的几个字正好和占位符开头一样（这几个字会留下）。
  * 返回的长度可能比 trusted 短（前面有被换成短占位符的私钥块），调用方再按自己的上限截。
  */
@@ -79,7 +82,9 @@ export function cleanTruncated(clean: (s: string) => string, text: string, trust
   const all = clean(text);
   const head = clean(text.slice(0, Math.max(0, trusted)));
   const n = Math.min(all.length, head.length);
+  // 先按块比（字符串相等是整块比较），再在第一个不一样的块里逐字找：几 MB 的正文逐字 charCodeAt 要一两百毫秒，这样只要几毫秒
   let i = 0;
+  while (i + COMPARE_CHUNK <= n && all.slice(i, i + COMPARE_CHUNK) === head.slice(i, i + COMPARE_CHUNK)) i += COMPARE_CHUNK;
   while (i < n && all.charCodeAt(i) === head.charCodeAt(i)) i++;
   // 不停在代理对中间
   const last = i > 0 ? all.charCodeAt(i - 1) : 0;
