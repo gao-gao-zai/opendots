@@ -127,6 +127,8 @@ export function checkBasedOn(d: Draft, basedOnWorkOrderId: string): WorkOrder {
 export interface ResolvedReport {
   ref: ForwardedReportRef;
   report: Report;
+  /** 汇报太长、全文另存成了文件（AgentTurn.reportFile）：存下的 report 已经被截过一次。 */
+  fullTextSaved: boolean;
 }
 
 /**
@@ -155,7 +157,7 @@ export function resolveForwardReports(
       if (!turn) reject("bad_request", `Agent ${a.id} 还没有交过汇报，没法转交`);
     }
     if (out.some((r) => r.ref.agentId === a.id && r.ref.turnId === turn.id)) continue;
-    out.push({ ref: { agentId: a.id, turnId: turn.id }, report: turn.report! });
+    out.push({ ref: { agentId: a.id, turnId: turn.id }, report: turn.report!, fullTextSaved: turn.reportFile !== null });
   }
   return out;
 }
@@ -171,15 +173,17 @@ export function appendForwarded(prev: readonly ForwardedReportRef[], add: readon
  * 转交报告的正文：和 M1 agent_report 投递的 formatReport 同样的几行（lifecycle.ts），
  * 超过 settings.dots.forwardedReportMaxChars 截断，写明用 work_order_read 看全文（m2-spec 3.5）。
  * 不直接调 formatReport：它超过 8000 字时写的是"用 agent_read 读取"，总 Dot 没有这个工具。
+ * 汇报本来就太长、全文另存了的（fullTextSaved），存下的已经是截过的，同样写明怎么看全文。
  */
-export function forwardedReportText(r: Report, ref: ForwardedReportRef, max: number): string {
+export function forwardedReportText(r: Report, ref: ForwardedReportRef, max: number, fullTextSaved = false): string {
   const lines = [`状态：${r.status}`, `做了什么：${r.summary}`];
   if (r.changes) lines.push(`改动：${r.changes}`);
   if (r.openIssues) lines.push(`遗留问题：${r.openIssues}`);
   if (r.decisionsNeeded) lines.push(`需要你决定：${r.decisionsNeeded}`);
   const text = lines.join("\n");
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字。全文可用 work_order_read 带 forwardedReport: { agentId: "${ref.agentId}", turnId: "${ref.turnId}" } 查看）`;
+  const how = `全文可用 work_order_read 带 forwardedReport: { agentId: "${ref.agentId}", turnId: "${ref.turnId}" } 查看`;
+  if (text.length <= max) return fullTextSaved ? `${text}\n…（这份汇报原文太长，上面是截短的版本。${how}）` : text;
+  return `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字。${how}）`;
 }
 
 // ---------- 正文的拼法（m2-spec 3.5） ----------
@@ -227,14 +231,18 @@ const UPDATE_HEAD: Record<string, string> = {
   working: "受阻（不需要拍板）：",
 };
 
-/** 拒绝、要求补充、受阻时投给总 Dot 的正文：理由、需要什么、受阻原因、待决策问题、引用。 */
-export function updateBody(wo: WorkOrder, what: "rejected" | "input_required" | "blocked"): string {
+/**
+ * 拒绝、要求补充、受阻时投给总 Dot 的正文：理由、需要什么、受阻原因、待决策问题、引用。
+ * decisions 只传这次更新写的：WorkOrder.decisionsNeeded 是"以最近一次写的为准"（m2-spec 2.2），
+ * 专业 Dot 没重写时那里还是总 Dot 下单时问它的问题，不能当成"待你拍板"投回给总 Dot。
+ */
+export function updateBody(wo: WorkOrder, what: "rejected" | "input_required" | "blocked", decisions: readonly string[]): string {
   const head = what === "blocked" ? UPDATE_HEAD.working : UPDATE_HEAD[what];
   const parts = [`${orderLabel(wo)}${head}`];
   if (what === "rejected") parts.push(`理由：\n${wo.rejectReason ?? ""}`);
   if (what === "input_required") parts.push(`需要什么：\n${wo.inputRequired ?? ""}`);
   if (what === "blocked") parts.push(`受阻原因：\n${wo.blockedReason ?? ""}`);
-  const ds = decisionsLines(wo.decisionsNeeded, "待你拍板的问题：");
+  const ds = decisionsLines(decisions, "待你拍板的问题：");
   if (ds.length) parts.push(ds.join("\n"));
   const rs = refsLines(wo.refs);
   if (rs.length) parts.push(rs.join("\n"));
@@ -243,10 +251,10 @@ export function updateBody(wo: WorkOrder, what: "rejected" | "input_required" | 
 
 const RESULT_LABEL: Record<string, string> = { completed: "完成", partially_completed: "部分完成", failed: "失败" };
 
-/** 交回结果时投给总 Dot 的正文：结果、待决策问题、引用。 */
-export function resultBody(wo: WorkOrder): string {
+/** 交回结果时投给总 Dot 的正文：结果、待决策问题（只取这次更新写的，见 updateBody）、引用。 */
+export function resultBody(wo: WorkOrder, decisions: readonly string[]): string {
   const parts = [`${orderLabel(wo)}交回结果：${RESULT_LABEL[wo.status] ?? wo.status}`, `结果：\n${wo.result ?? ""}`];
-  const ds = decisionsLines(wo.decisionsNeeded, "待你拍板的问题：");
+  const ds = decisionsLines(decisions, "待你拍板的问题：");
   if (ds.length) parts.push(ds.join("\n"));
   const rs = refsLines(wo.refs);
   if (rs.length) parts.push(rs.join("\n"));

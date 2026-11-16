@@ -196,10 +196,12 @@ export const workOrderHandlers: H = {
     if (to === "rejected" && !p.rejectReason?.trim()) reject("bad_request", "拒绝任务单时请写明理由（rejectReason）");
     if (to === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
     if (isResultStatus(to) && !(p.result ?? wo.result)) reject("bad_request", "交回结果时请带上 result");
-    if (p.blockedReason && nextStatus !== "working") {
+    // 空串和 null 一样表示清掉（模型常把可选字段写成空串）。
+    const blockedReason = p.blockedReason === undefined ? undefined : p.blockedReason?.trim() ? p.blockedReason : null;
+    if (blockedReason && nextStatus !== "working") {
       reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required（D-102）");
     }
-    const blocking = !!p.blockedReason && nextStatus === "working";
+    const blocking = !!blockedReason && nextStatus === "working";
     if (p.refs) {
       for (const agentId of p.refs.agentIds) {
         const a = d.get("agents", agentId);
@@ -219,7 +221,7 @@ export const workOrderHandlers: H = {
     if (p.result !== undefined) patch.result = p.result;
     if (p.decisionsNeeded !== undefined) patch.decisionsNeeded = p.decisionsNeeded;
     if (p.refs !== undefined) patch.refs = p.refs;
-    if (p.blockedReason !== undefined) patch.blockedReason = p.blockedReason;
+    if (blockedReason !== undefined) patch.blockedReason = blockedReason;
     if (to) {
       patch.status = to;
       if (to === "working") {
@@ -254,10 +256,12 @@ export const workOrderHandlers: H = {
         attrs: { work_order: next.id, from_dot: dot.id, status: next.status },
       });
       const reportAttrs = { work_order: next.id };
-      if (to === "rejected") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected")), forwarded, reportAttrs);
-      else if (to === "input_required") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required")), forwarded, reportAttrs);
-      else if (isResultStatus(to)) deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next)), forwarded, reportAttrs);
-      else if (blocking) deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked")), forwarded, reportAttrs);
+      // 待拍板的问题只放这次写的：没重写时 next.decisionsNeeded 可能还是总 Dot 下单时问专业 Dot 的（见 updateBody）。
+      const ds = p.decisionsNeeded ?? [];
+      if (to === "rejected") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forwarded, reportAttrs);
+      else if (to === "input_required") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forwarded, reportAttrs);
+      else if (isResultStatus(to)) deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forwarded, reportAttrs);
+      else if (blocking) deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forwarded, reportAttrs);
     }
 
     let infos: InfoTaskStopOutcome[] = [];
@@ -338,7 +342,8 @@ export const workOrderHandlers: H = {
   },
 
   "work_order.create"(d, cmd) {
-    const p = cmd.body.payload;
+    // 可选的去重键、原单编号写成空串的，当成没写（存 null，不存空串）。
+    const p = { ...cmd.body.payload, dedupeKey: cmd.body.payload.dedupeKey || null, basedOnWorkOrderId: cmd.body.payload.basedOnWorkOrderId || null };
     const chief = chiefOf(d, cmd, p.dotId);
     // 去重（D-59 第 5 点）：同一个总 Dot、相同 dedupeKey、还没结束的单直接返回原单；办理方不同就拒绝，免得悄悄拿回别人的单。
     if (p.dedupeKey) {

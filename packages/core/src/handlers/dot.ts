@@ -58,7 +58,8 @@ function charterHead(charter: string): string {
   return first ? clip(first, 200) : "（没写）";
 }
 
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+/** 两组编号是不是同一个集合（不看顺序和重复）。 */
+const sameSet = (a: readonly string[], b: readonly string[]) => a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
 
 /** 名册上的一行：职责第一行；专业 Dot 再写绑定的项目。 */
 function rosterLine(d: Draft, dot: Pick<Dot, "charter" | "projectIds" | "role">): string {

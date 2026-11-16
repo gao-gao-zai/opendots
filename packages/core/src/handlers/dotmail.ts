@@ -26,7 +26,8 @@ export function mailBody(m: Pick<DotMail, "kind" | "title" | "body" | "decisions
 
 export const dotMailHandlers: H = {
   "dot.mail.send"(d, cmd) {
-    const p = cmd.body.payload;
+    // 可选的任务单、回复编号写成空串的，当成没写（存 null，不存空串）。
+    const p = { ...cmd.body.payload, workOrderId: cmd.body.payload.workOrderId || null, replyToMailId: cmd.body.payload.replyToMailId || null };
     // 两种身份都能发（m2-spec 3.2）：总 Dot 和每个专业 Dot 之间双向，专业 Dot 之间双向。
     const from = callerDot(d, cmd) ?? must(d, "dots", p.dotId, "Dot");
     const to = d.get("dots", p.toDotId);

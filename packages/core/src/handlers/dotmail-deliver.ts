@@ -79,7 +79,7 @@ export function deliverFromDot(d: Draft, to: Dot, from: Dot, item: DotItem, repo
       dotId: to.id,
       kind: "forwarded_report",
       source: "agent",
-      text: forwardedReportText(r.report, r.ref, max),
+      text: forwardedReportText(r.report, r.ref, max, r.fullTextSaved),
       attrs: { agent: r.ref.agentId, turn: r.ref.turnId, ...reportAttrs, from_dot: from.id },
       agentId: r.ref.agentId,
       held,
