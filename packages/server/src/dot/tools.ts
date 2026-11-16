@@ -352,8 +352,9 @@ export function formatCommandResult(result: unknown): string {
   return JSON.stringify(escapeStrings(result ?? { ok: true }));
 }
 
-/** 递归转义所有字符串（对象的键也转义）。 */
+/** 递归转义所有字符串（对象的键也转义）。带 toJSON 的（比如 Date）先照 JSON.stringify 的规则转成它序列化的值。 */
 function escapeStrings(v: unknown): unknown {
+  if (v !== null && typeof v === "object" && typeof (v as { toJSON?: unknown }).toJSON === "function") v = (v as { toJSON: () => unknown }).toJSON();
   if (typeof v === "string") return escapeEnvelope(v);
   if (Array.isArray(v)) return v.map(escapeStrings);
   if (v !== null && typeof v === "object") {

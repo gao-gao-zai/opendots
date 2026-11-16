@@ -295,6 +295,21 @@ describe("跟上 core 的规则：Dot 的名字、巡检间隔、总 Dot 取消�
     expect(ok(tool(chief, "dot_propose", { name: "测试 Dot", charter: "c", reason: "r" }))).toHaveProperty("requestId");
   });
 
+  test("文字里的名字照 core 截到 60 字：重名的 conflict、收件方暂停时的 note", () => {
+    const long = "长".repeat(80);
+    const id = addDot(host, { name: long });
+    const clipped = `${"长".repeat(60)}\n…（已截断，共 80 字）`;
+    const out = tool(chief, "dot_propose", { name: long, charter: "c", reason: "r" });
+    rejected(out, "conflict");
+    if (out.status === "rejected") expect(out.message).toBe(`已经有叫「${clipped}」的 Dot 了`);
+    host.mutate((d) => d.update("dots", id, { status: "paused", pauseReason: "user" }));
+    expect(ok(tool(s1, "dot_send", { toDotId: id, kind: "notice", title: "t", body: "b" }))).toMatchObject({ note: `「${clipped}」（${id}）现在暂停了，它恢复后才会看到` });
+    const legacy = addDot(host, { name: long.replace(/^长/, "旧"), toolsetVersion: 1 });
+    const old = tool(chief, "work_order_create", { toDotId: legacy, title: "t", description: "d", acceptanceCriteria: "a" });
+    rejected(old, "invalid_state");
+    if (old.status === "rejected") expect(old.message).toBe(`「旧${"长".repeat(59)}\n…（已截断，共 80 字）」（${legacy}）还在旧会话，请让用户先给它新开会话`);
+  });
+
   test("巡检间隔只核对专业 Dot：小于 5 分钟、超过缓存有效期减 5 分钟的拒绝；总 Dot 不核对", () => {
     rejected(host.run("dot.create", { name: "p1", charter: "", model: faux, patrolIntervalMin: 4 }), "bad_request", /^巡检间隔不能小于 5 分钟$/);
     rejected(host.run("dot.create", { name: "p2", charter: "", model: openai, patrolIntervalMin: 26 }), "bad_request", /巡检间隔 26 分钟太长/);

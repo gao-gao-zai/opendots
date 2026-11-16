@@ -603,7 +603,12 @@ function rosterNotice(d: Draft, dot: Dot, text: string): void {
 function rejectOldSession(d: Draft, to: Dot): void {
   if (!to.currentSessionId) return;
   const s = d.get("dotSessions", to.currentSessionId);
-  if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${to.name}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
+  if (s && s.toolsetVersion < TOOLSET_VERSION) reject("invalid_state", `「${clip(to.name, 60)}」（${to.id}）还在旧会话，请让用户先给它新开会话`);
+}
+
+/** 名字放进文字里时的截断（照 core 的 helpers.ts clip，名字截到 60 字）。 */
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`;
 }
 
 /** Dot 名字的字数上限（照 core 的 DOT_NAME_MAX_CHARS，core 的 index.ts 没导出）。 */
@@ -1186,14 +1191,14 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     rejectOldSession(d, to);
     if (p.forwardReports.length > 0 && roleOf(from) !== "specialist") reject("forbidden", "只有专业 Dot 能转交 Agent 的原始报告");
     const st = OFFLINE[to.status];
-    d.result = { mailId: d.newId("dotMail"), ...(st ? { note: `「${to.name}」（${to.id}）现在${st}，它恢复后才会看到` } : {}) };
+    d.result = { mailId: d.newId("dotMail"), ...(st ? { note: `「${clip(to.name, 60)}」（${to.id}）现在${st}，它恢复后才会看到` } : {}) };
   },
   // 总 Dot 建议新建 Dot（照 core 的 dot.propose，只做名字的核对和重名检查，不建请求）。身份在 checkIdentity 里查过。
   "dot.propose"(d, cmd) {
     const p = (cmd.body as Extract<Command["body"], { type: "dot.propose" }>).payload;
     if (!p.name.trim()) reject("bad_request", "请写建议的名字");
     const name = checkDotName(p.name);
-    if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${name}」的 Dot 了`);
+    if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
     d.result = { requestId: d.newId("request") };
   },
 };

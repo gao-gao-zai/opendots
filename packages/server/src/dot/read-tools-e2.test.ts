@@ -431,6 +431,24 @@ describe("work_order_read", () => {
     // 总 Dot 不带 forwardedReport 时照旧必须带编号。
     expect(() => workOrderRead(ctx(chief), { workOrderId: "" })).toThrow(/必须带 workOrderId/);
   });
+
+  test("同一份报告被几条消息转交过：workOrderId 写的是消息编号时用那一条；不是调用方收发的消息编号不算", async () => {
+    addAgent(host, { id: "ag_m", dotId: s1 });
+    addTurn(host, { id: "tu_m", agentId: "ag_m", ordinal: 1, report: { status: "done", summary: "查明了", changes: "", openIssues: "", decisionsNeeded: "" } });
+    const ref = { agentId: "ag_m", turnId: "tu_m" };
+    const other = addDot(host, { name: "第三个 Dot" });
+    addDotMail(host, { id: "dml_old", fromDotId: s1, toDotId: chief, forwardedReports: [ref], createdAt: "2026-11-15T01:00:00.000Z" });
+    addDotMail(host, { id: "dml_new", fromDotId: s1, toDotId: chief, forwardedReports: [ref], createdAt: "2026-11-15T02:00:00.000Z" });
+    addDotMail(host, { id: "dml_peer", fromDotId: s1, toDotId: other, forwardedReports: [ref], createdAt: "2026-11-15T03:00:00.000Z" });
+    // 不写编号：取调用方收发的最近一条（dml_peer 不是发给总 Dot 的，不算）。
+    expect(await workOrderRead(ctx(chief), { workOrderId: "", forwardedReport: ref })).toContain("消息 dml_new 转交的报告");
+    // 写了消息编号：就用那条，投递里的 mail= 和读到的对得上。
+    const old = await workOrderRead(ctx(chief), { workOrderId: "dml_old", forwardedReport: ref });
+    expect(old).toContain("消息 dml_old 转交的报告");
+    expect(old).toContain("mail=dml_old>>");
+    // 别人之间的消息编号：不能借它读，退回调用方自己收发的那几条。
+    expect(await workOrderRead(ctx(chief), { workOrderId: "dml_peer", forwardedReport: ref })).toContain("消息 dml_new 转交的报告");
+  });
 });
 
 describe("dot_list、dot_status（总 Dot）", () => {

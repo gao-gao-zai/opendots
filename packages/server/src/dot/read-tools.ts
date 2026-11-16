@@ -772,12 +772,18 @@ function forwardedReportRead(ctx: ReadToolContext, w: WorkOrder, ref: ReportRef,
 
 /**
  * 消息（dot_send）转交的报告（m2-spec 3.5）：报告记在 DotMail.forwardedReports 上，不在任务单上。调用方是收件方或发件方、
- * 转交过这一份的消息里取最近一条；带了 workOrderId 的，挂在这张单上的消息优先。别人之间的消息看不到。
+ * 转交过这一份的消息里取最近一条；workOrderId 写的是消息编号的，就用那条消息；写的是任务单编号的，挂在这张单上的消息优先。
+ * 别人之间的消息看不到。
  */
 function mailForwarding(ctx: ReadToolContext, ref: ReportRef, workOrderId: string | undefined): DotMail | null {
   const me = ctx.dot.id;
+  const mine = (m: DotMail) => (m.toDotId === me || m.fromDotId === me) && hasRef(m.forwardedReports, ref);
+  if (workOrderId !== undefined) {
+    const named = ctx.store.get("dotMails", workOrderId);
+    if (named && mine(named)) return named;
+  }
   const mails = [...ctx.store.find("dotMails", { toDotId: me }), ...ctx.store.find("dotMails", { fromDotId: me })]
-    .filter((m) => hasRef(m.forwardedReports, ref))
+    .filter(mine)
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
   return mails.find((m) => workOrderId !== undefined && m.workOrderId === workOrderId) ?? mails[0] ?? null;
 }

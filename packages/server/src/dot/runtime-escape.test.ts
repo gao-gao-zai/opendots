@@ -65,6 +65,11 @@ describe("formatCommandResult", () => {
     expect(formatCommandResult(undefined)).toBe('{"ok":true}');
     expect(formatCommandResult({ a: 1, b: null, c: true })).toBe('{"a":1,"b":null,"c":true}');
   });
+
+  test("带 toJSON 的值（Date）照 JSON.stringify 的写法序列化，不变成空对象", () => {
+    const at = new Date("2026-11-16T08:00:00.000Z");
+    expect(formatCommandResult({ at, list: [at] })).toBe(JSON.stringify({ at, list: [at] }));
+  });
 });
 
 describe("运行时：工具结果里的回显文字转义信封标记", () => {
