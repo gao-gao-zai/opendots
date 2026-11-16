@@ -173,22 +173,7 @@ describe("只许你发的命令（USER_ONLY_COMMANDS）", () => {
 });
 
 describe("新命令的占位（各块填）", () => {
-  it("一律 bad_request 未实现", () => {
-    const { s, dotId } = setup();
-    const sid = sessionOf(s, dotId);
-    const cases: [Command["actor"], CommandBodyInput][] = [
-      ["dot", { type: "dot.mail.send", payload: { dotId, toDotId: "dot_x", kind: "notice", title: "t", body: "" } }],
-      ["dot", { type: "work_order.create", payload: { dotId, toDotId: "dot_x", title: "t", description: "", acceptanceCriteria: "a" } }],
-      ["dot", { type: "dot.propose", payload: { dotId, name: "n", charter: "c", reason: "r" } }],
-      // agent.create、agent.handover、agent.archive、workspace.create 已由 B 块实现，见 m2-b-agent.test.ts；
-      // info.start、info.usage、info.stop 已由 D 块实现，见 m2-d-*.test.ts。
-    ];
-    for (const [actor, body] of cases) {
-      const r = s.try(actor, body, actor === "dot" ? `cmd:dot:${sid}:${body.type}:0` : undefined);
-      expect(r, body.type).toMatchObject({ ok: false, code: "bad_request" });
-      expect((r as { message: string }).message, body.type).toMatch(/^未实现/);
-    }
-  });
+  // 第 0 步给新命令挂的占位（一律"未实现"）已由 A、B、C、D 块全部实现，各自的测试见 m2-a-*、m2-b-*、m2-c-*、m2-d-*。
 
   it("身份建好后不能改；巡检间隔按缓存有效期核对", () => {
     const { s, dotId } = setup();

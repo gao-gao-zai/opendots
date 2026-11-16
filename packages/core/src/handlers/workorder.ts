@@ -1,17 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 任务单和计划（2.3、design.md 6.4）。
-import { WORK_ORDER_TERMINAL, type WorkOrder } from "@opendots/contracts";
+// 任务单和计划（2.3、design.md 6.4）；里程碑 2 的完整状态机、总 Dot 下单和取消（m2-spec 2.4、3.2、3.5）。
+import { type Command, type Dot, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
 import { stepAgentWarning } from "../patrol.ts";
-import { callerDot, clip, deliver, must, reject, requireAccepted, requireRole } from "./helpers.ts";
+import { callerDot, clip, deliver, must, notify, reject, requireAccepted, requireRole, roleOf, setAgent } from "./helpers.ts";
+import { stopInfoTasksOf, type InfoTaskStopOutcome } from "./info.ts";
 import { archiveWorkOrderAgents, type WorkOrderAgentOutcome } from "./lifecycle.ts";
 import { mergeSteps, remindReadySteps, validatePlan } from "./plan.ts";
+import { deliverFromDot, hourlyLimitHit, oldSessionProblem, recipientNote } from "./dotmail-deliver.ts";
+import {
+  appendForwarded,
+  cancelTransitionProblem,
+  checkBasedOn,
+  isResultStatus,
+  isTerminal,
+  orderLabel,
+  parseDeadline,
+  resolveForwardReports,
+  resultBody,
+  updateBody,
+  updateTransitionProblem,
+  workOrderBody,
+} from "./workorder-rules.ts";
 
 type H = Pick<HandlerMap, "work_order.open" | "work_order.update" | "work_order.cancel" | "plan.update" | "work_order.create">;
 
-/** 新任务单的快照：没给的里程碑 2 字段取 contracts 的默认值（m2-spec 2.2）。work_order.open 和 work_order.create（A 块）共用。 */
+/** 新任务单的快照：没给的里程碑 2 字段取 contracts 的默认值（m2-spec 2.2）。work_order.open 和 work_order.create 共用。 */
 export function newWorkOrderRecord(
   f: Pick<WorkOrder, "id" | "dotId" | "title" | "description" | "status" | "plan" | "createdAt" | "updatedAt"> & Partial<WorkOrder>,
 ): WorkOrder {
@@ -34,15 +50,99 @@ function outcomeLine(o: WorkOrderAgentOutcome): string {
   return lines.join("\n");
 }
 
-/** 你取消任务单时告诉 Dot（2.3）：任务单已经结束，名下的 Agent 各自怎样了。 */
-function cancelNotice(wo: WorkOrder, reason: string, outcomes: readonly WorkOrderAgentOutcome[]): string {
-  const parts = [
-    `用户取消了任务单「${clip(wo.title, 120)}」（${wo.id}）${reason ? `，原因：${clip(reason, 500)}` : ""}。`,
-    "这张任务单已经结束：不用再交回结果，也不要再为它派 Agent 或更新计划。",
-  ];
+/** 名下每个信息搜集任务的去向（m2-spec 2.4）：都不另投 info_failed。 */
+function infoOutcomeLine(o: InfoTaskStopOutcome): string {
+  if (o.outcome === "stopping") return `- ${o.infoTaskId}：正在停止，停下后不另行通知；已有的部分结果可以用 info_read 查看。`;
+  return `- ${o.infoTaskId}：${o.before === "awaiting_approval" ? "还在等用户批准" : "还没开始"}，已停止。`;
+}
+
+/** 写进 work_order_update 工具结果的信息搜集去向（m2-spec 2.4"Dot 自己结束的，写进这次 work_order_update 的工具结果"）。 */
+function infoOutcomesResult(infos: readonly InfoTaskStopOutcome[]): { infoTasks?: { infoTaskId: string; status: "stopped" | "stopping"; note: string }[] } {
+  if (infos.length === 0) return {};
+  return { infoTasks: infos.map((o) => ({ infoTaskId: o.infoTaskId, status: o.outcome, note: infoOutcomeLine(o).replace(/^- [^：]+：/, "") })) };
+}
+
+/**
+ * 取消任务单时告诉办理的 Dot（2.3、m2-spec 3.5）：谁取消的、名下的 Agent 和信息搜集任务各自怎样了。
+ * 你取消的照 M1 带你写的理由；总 Dot 取消的不带理由，理由另投一条 source=dot 的 work_order_canceled（第 12 节第 32 题）。
+ */
+function cancelNotice(
+  wo: WorkOrder,
+  by: { kind: "user"; reason: string } | { kind: "dot"; chief: Dot },
+  outcomes: readonly WorkOrderAgentOutcome[],
+  infos: readonly InfoTaskStopOutcome[],
+): string {
+  const who =
+    by.kind === "user"
+      ? `用户取消了任务单「${clip(wo.title, 120)}」（${wo.id}）${by.reason ? `，原因：${clip(by.reason, 500)}` : ""}。`
+      : `总 Dot「${clip(by.chief.name, 60)}」（${by.chief.id}）取消了任务单「${clip(wo.title, 120)}」（${wo.id}）。它写的理由另有一条。`;
+  const parts = [who, "这张任务单已经结束：不用再交回结果，也不要再为它派 Agent 或更新计划。"];
   if (outcomes.length === 0) parts.push("它名下没有还在用的 Agent。");
   else parts.push(`它名下的 Agent：\n${outcomes.map(outcomeLine).join("\n")}`);
+  if (infos.length > 0) parts.push(`它名下的信息搜集任务：\n${infos.map(infoOutcomeLine).join("\n")}`);
   return parts.join("\n");
+}
+
+const CLOSED_LABEL: Record<string, string> = {
+  completed: "已完成",
+  partially_completed: "部分完成",
+  failed: "失败了",
+  rejected: "被拒绝了",
+  canceled: "被总 Dot 取消了",
+};
+
+/**
+ * 任务单进入结束状态时给你的通知 work_order_closed（m2-spec 3.5，D-76）：两种来源都发。
+ * 你自己取消的不发：你的操作不用再告诉你。总 Dot 下发的单，结果只投给总 Dot，你不在场时网页上原来什么提示都没有。
+ */
+function notifyClosed(d: Draft, wo: WorkOrder): void {
+  const dot = d.get("dots", wo.dotId);
+  const by = dot ? `「${clip(dot.name, 60)}」` : wo.dotId;
+  const lines = [`${by}办理的${orderLabel(wo)}${CLOSED_LABEL[wo.status] ?? wo.status}。`];
+  if (wo.origin === "dot" && wo.issuerDotId) {
+    const chief = d.get("dots", wo.issuerDotId);
+    lines.push(`这张单是总 Dot${chief ? `「${clip(chief.name, 60)}」` : ` ${wo.issuerDotId}`}下发的${wo.status === "canceled" ? "" : "，结果已经交给它"}。`);
+  }
+  if (wo.status === "rejected" && wo.rejectReason) lines.push(`拒绝理由：${clip(wo.rejectReason, 500)}`);
+  else if (wo.result) lines.push(`结果：${clip(wo.result, 500)}`);
+  notify(d, "work_order_closed", `${orderLabel(wo)}${CLOSED_LABEL[wo.status] ?? wo.status}`, lines.join("\n"), { dotId: wo.dotId, workOrderId: wo.id });
+}
+
+/**
+ * 任务单进入任何结束状态之后都要做的（m2-spec 2.4、3.5）：名下的 Agent 照 M1 归档（取消的由调用方按 D-173 处理）、
+ * 停下挂在上面的信息搜集任务、通知你。返回信息搜集任务的去向。
+ */
+function afterClosed(d: Draft, wo: WorkOrder, opt: { notify: boolean }): InfoTaskStopOutcome[] {
+  const infos = stopInfoTasksOf(d, wo.id);
+  if (opt.notify) notifyClosed(d, wo);
+  return infos;
+}
+
+/**
+ * 总 Dot 下单时，这张单是不是由你的消息引起的（m2-spec 3.4）：从命令编号（会话 + 消息序号 + 调用序号，D-163 第 4 点）
+ * 找到这个调用前面最近的那一批投递，里面有 source=user 的投递就记 user，否则记 other。尽力而为：你的消息和被注入的内容可能在同一批里。
+ * 批次消息里每条投递都渲染成 `<<od:<nonce>:item source=<来源> …>>`，来源不是你的正文里 `<<od:` 已经转义，伪造不了。
+ */
+export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
+  const m = /^cmd:dot:([^:]+):(\d+):/.exec(cmd.commandId);
+  if (!m) return "other";
+  const session = d.get("dotSessions", m[1]!);
+  if (!session) return "other";
+  const ordinal = Number(m[2]);
+  const marker = `<<od:${session.nonce}:item source=user `;
+  const batch = d
+    .find("dotMessages", { sessionId: session.id, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })
+    .find((x) => x.ordinal < ordinal && !x.excluded);
+  return batch && JSON.stringify(batch.message).includes(marker) ? "user" : "other";
+}
+
+/** 总 Dot：调用方，或者（不是 Dot 发的命令时）载荷里那个 Dot。必须是总 Dot。 */
+function chiefOf(d: Draft, cmd: Command, dotId: string | null): Dot {
+  const caller = callerDot(d, cmd);
+  if (!caller && !dotId) reject("bad_request", "总 Dot 的操作要带 dotId");
+  const chief = caller ?? must(d, "dots", dotId!, "Dot");
+  requireRole(d, chief, "chief");
+  return chief;
 }
 
 export const workOrderHandlers: H = {
@@ -51,8 +151,14 @@ export const workOrderHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
-    // 把交接过来的 Agent 挂到新单上（m2-spec 6.3）由 A 块实现。
-    if (p.adoptAgentIds.length > 0) reject("bad_request", "未实现：adoptAgentIds");
+    // 把交给它、还没挂任务单的 Agent 挂到这张新单上（m2-spec 6.3、D-92）。
+    const adopt = [...new Set(p.adoptAgentIds)].map((agentId) => {
+      const a = must(d, "agents", agentId, "Agent");
+      if (a.dotId !== dot.id) reject("forbidden", `Agent ${a.id} 不归你管`);
+      if (a.status === "archived") reject("invalid_state", `Agent ${a.id} 已经归档`);
+      if (a.workOrderId) reject("invalid_state", `Agent ${a.id} 已经挂在任务单 ${a.workOrderId} 上`);
+      return a;
+    });
     const id = d.newId("workOrder");
     const plan = mergeSteps(d, p.plan);
     validatePlan(plan);
@@ -70,7 +176,8 @@ export const workOrderHandlers: H = {
         updatedAt: d.now,
       }),
     );
-    d.result = { workOrderId: id, status: "working" };
+    for (const a of adopt) setAgent(d, a.id, { workOrderId: id });
+    d.result = { workOrderId: id, status: "working", ...(adopt.length > 0 ? { adoptedAgentIds: adopt.map((a) => a.id) } : {}) };
   },
 
   "work_order.update"(d, cmd) {
@@ -79,42 +186,137 @@ export const workOrderHandlers: H = {
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
     const wo = ownWorkOrder(d, dot.id, p.workOrderId);
-    if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
-    // 总 Dot 下发的单的完整状态机（接受、拒绝、受阻、待决策问题、引用、转交报告，m2-spec 2.4、3.2）由 A 块实现。
-    if (p.status === "rejected") reject("bad_request", "未实现：拒绝任务单");
+    const to = p.status ?? null;
+    const problem = updateTransitionProblem(wo.origin, wo.status, to);
+    if (problem) reject(problem.code, problem.message);
+    const nextStatus = to ?? wo.status;
+
+    // ---- 字段校验（M1 的两条，加 m2-spec 3.2"work_order_update 的新校验"） ----
+    if (p.rejectReason !== undefined && to !== "rejected") reject("bad_request", "rejectReason 只在拒绝任务单（status=rejected）时写");
+    if (to === "rejected" && !p.rejectReason?.trim()) reject("bad_request", "拒绝任务单时请写明理由（rejectReason）");
+    if (to === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
+    if (isResultStatus(to) && !(p.result ?? wo.result)) reject("bad_request", "交回结果时请带上 result");
+    // 空串和 null 一样表示清掉（模型常把可选字段写成空串）。
+    const blockedReason = p.blockedReason === undefined ? undefined : p.blockedReason?.trim() ? p.blockedReason : null;
+    if (blockedReason && nextStatus !== "working") {
+      reject("bad_request", "blockedReason 只用于保持 working 的单；需要对方拍板的，写 inputRequired 并转 input_required（D-102）");
+    }
+    const blocking = !!blockedReason && nextStatus === "working";
+    if (p.refs) {
+      for (const agentId of p.refs.agentIds) {
+        const a = d.get("agents", agentId);
+        if (!a || a.workOrderId !== wo.id) reject("bad_request", `refs.agentIds 里的 ${agentId} 不是这张任务单上的 Agent`);
+      }
+    }
+    const forwardInputs = p.forwardReports ?? [];
+    if (forwardInputs.length > 0 && !(to === "input_required" || isResultStatus(to) || blocking)) {
+      reject("bad_request", "forwardReports 只能在转 input_required、写 blockedReason、交回结果（completed、partially_completed、failed）时附");
+    }
+    const forwarded = resolveForwardReports(d, forwardInputs, (a) => (a.workOrderId === wo.id ? null : `Agent ${a.id} 没有挂在这张任务单上`));
+
+    // ---- 改状态 ----
     const patch: Partial<WorkOrder> = {};
     if (p.progress !== undefined) patch.progress = p.progress;
     if (p.inputRequired !== undefined) patch.inputRequired = p.inputRequired;
     if (p.result !== undefined) patch.result = p.result;
-    if (p.status) {
-      if (p.status === "input_required" && !(p.inputRequired ?? wo.inputRequired)) reject("bad_request", "要求补充信息时请写明需要什么（inputRequired）");
-      if (["completed", "partially_completed", "failed"].includes(p.status) && !(p.result ?? wo.result)) reject("bad_request", "交回结果时请带上 result");
-      patch.status = p.status;
-      if (p.status === "working") patch.inputRequired = p.inputRequired ?? null;
+    if (p.decisionsNeeded !== undefined) patch.decisionsNeeded = p.decisionsNeeded;
+    if (p.refs !== undefined) patch.refs = p.refs;
+    if (blockedReason !== undefined) patch.blockedReason = blockedReason;
+    if (to) {
+      patch.status = to;
+      if (to === "working") {
+        patch.inputRequired = p.inputRequired ?? null;
+        // 接受：submitted → working（m2-spec 2.4）。不给总 Dot 投递，它的状态更新里会写（3.3）。
+        if (wo.status === "submitted") patch.acceptedAt = d.now;
+        // 拿到回答、转回 working：上次待拍板的问题已经有了答案，没重写就清掉。
+        if (wo.status === "input_required" && p.decisionsNeeded === undefined) patch.decisionsNeeded = [];
+      } else {
+        // 转 input_required 或结束时，"受阻但不需要拍板"自动清空（D-102）。
+        patch.blockedReason = null;
+      }
+      if (to === "rejected") patch.rejectReason = p.rejectReason!;
     }
+    if (forwarded.length > 0) patch.forwardedReports = appendForwarded(wo.forwardedReports, forwarded.map((r) => r.ref));
+    const merged = { ...wo, ...patch };
+    // working 时不能同时受阻又待拍板（D-102）：不然看板上的"需要补充信息"就不准了。只看这次写的：
+    // 总 Dot 下单时写的 decisionsNeeded 是问你的，不算你在等对方拍板。
+    const writesDecisions = (p.decisionsNeeded?.length ?? 0) > 0;
+    if (merged.status === "working" && merged.blockedReason && writesDecisions) {
+      reject("bad_request", "需要对方拍板的，请转 input_required（D-102）；只是受阻、不需要拍板的，decisionsNeeded 写空数组");
+    }
+    if (isTerminal(merged.status)) patch.closedAt = d.now;
     const next = d.update("workOrders", wo.id, patch);
-    if (WORK_ORDER_TERMINAL.includes(next.status)) archiveWorkOrderAgents(d, next.id);
-    d.result = { workOrderId: wo.id, status: next.status };
+
+    // ---- 总 Dot 下发的单：投给下单的总 Dot（m2-spec 3.5 的表）。接受、进度更新不投递。 ----
+    const chief = next.origin === "dot" && next.issuerDotId ? d.get("dots", next.issuerDotId) : null;
+    if (chief) {
+      const item = (kind: "work_order_update" | "work_order_result", text: string) => ({
+        kind,
+        text,
+        attrs: { work_order: next.id, from_dot: dot.id, status: next.status },
+      });
+      const reportAttrs = { work_order: next.id };
+      // 待拍板的问题只放这次写的：没重写时 next.decisionsNeeded 可能还是总 Dot 下单时问专业 Dot 的（见 updateBody）。
+      const ds = p.decisionsNeeded ?? [];
+      if (to === "rejected") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "rejected", ds)), forwarded, reportAttrs);
+      else if (to === "input_required") deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "input_required", ds)), forwarded, reportAttrs);
+      else if (isResultStatus(to)) deliverFromDot(d, chief, dot, item("work_order_result", resultBody(next, ds)), forwarded, reportAttrs);
+      else if (blocking) deliverFromDot(d, chief, dot, item("work_order_update", updateBody(next, "blocked", ds)), forwarded, reportAttrs);
+    }
+
+    let infos: InfoTaskStopOutcome[] = [];
+    if (isTerminal(next.status)) {
+      archiveWorkOrderAgents(d, next.id);
+      infos = afterClosed(d, next, { notify: true });
+    }
+    d.result = { workOrderId: wo.id, status: next.status, ...infoOutcomesResult(infos) };
   },
 
   "work_order.cancel"(d, cmd) {
     const p = cmd.body.payload;
     // 照 agent.stop 的写法（m2-spec 3.2）：Dot 只能以自己的身份取消。
     if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份取消任务单");
-    // 下单的总 Dot 取消（by=dot）由 A 块实现。
-    if (p.by === "dot") reject("bad_request", "未实现：总 Dot 取消任务单");
     const wo = must(d, "workOrders", p.workOrderId, "任务单");
-    if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
-    const next = d.update("workOrders", wo.id, { status: "canceled", result: p.reason ? `已取消：${p.reason}` : "已取消" });
-    // 当场停下的 Agent 不另投"Agent 已停止"，没发出去的消息并进这条通知；还在跑的停下后照常投（4.5）。
-    const outcomes = archiveWorkOrderAgents(d, wo.id, { reason: "用户取消了任务单", silentImmediateStop: true });
+    // by=dot：只有下单的总 Dot 能取消，只能取消自己下发的（m2-spec 3.2 总 Dot 的工具表）。
+    const chief = p.by === "dot" ? chiefOf(d, cmd, p.dotId) : null;
+    if (chief && wo.issuerDotId !== chief.id) reject("forbidden", "这张任务单不是你下发的");
+    const problem = cancelTransitionProblem(wo.status);
+    if (problem) reject(problem.code, problem.message);
+    if (chief && !p.reason.trim()) reject("bad_request", "取消任务单时请写明理由（reason）");
+
+    const next = d.update("workOrders", wo.id, {
+      status: "canceled",
+      result: p.reason ? `已取消：${p.reason}` : "已取消",
+      canceledBy: chief ? "dot" : "user",
+      blockedReason: null,
+      closedAt: d.now,
+    });
+    // 当场停下的 Agent 不另投"Agent 已停止"，没发出去的消息并进这条通知；还在跑的停下后照常投（4.5、D-173）。
+    const outcomes = archiveWorkOrderAgents(d, wo.id, { reason: chief ? "总 Dot 取消了任务单" : "用户取消了任务单", silentImmediateStop: true });
+    // 你自己取消的不通知你；总 Dot 取消的通知你（m2-spec 3.5 work_order_closed）。
+    const infos = afterClosed(d, next, { notify: !!chief });
     deliver(d, {
       dotId: wo.dotId,
       kind: "platform_notice",
       source: "platform",
-      text: cancelNotice(next, p.reason, outcomes),
+      text: cancelNotice(next, chief ? { kind: "dot", chief } : { kind: "user", reason: p.reason }, outcomes, infos),
       attrs: { work_order: wo.id },
     });
+    const handler = d.get("dots", wo.dotId);
+    if (chief && handler) {
+      // 总 Dot 写的理由另起一项，标它原来的来源（m2-spec 3.5"来源标注"）。
+      deliverFromDot(d, handler, chief, { kind: "work_order_canceled", text: p.reason, attrs: { work_order: wo.id, from_dot: chief.id } });
+    } else if (!chief && wo.origin === "dot" && wo.issuerDotId && d.get("dots", wo.issuerDotId)) {
+      // 你取消总 Dot 下发的单：总 Dot 也收到一条（m2-spec 3.5）。
+      const to = handler ? `「${clip(handler.name, 60)}」（${handler.id}）` : wo.dotId;
+      deliver(d, {
+        dotId: wo.issuerDotId,
+        kind: "platform_notice",
+        source: "platform",
+        text: `用户取消了你下发给${to}的任务单「${clip(wo.title, 120)}」（${wo.id}）${p.reason ? `，原因：${clip(p.reason, 500)}` : ""}。这张单已经结束，不会再有结果交回。`,
+        attrs: { work_order: wo.id, dot: wo.dotId },
+      });
+    }
     d.result = { workOrderId: wo.id, status: "canceled" };
   },
 
@@ -124,7 +326,7 @@ export const workOrderHandlers: H = {
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
     const wo = ownWorkOrder(d, dot.id, p.workOrderId);
-    if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    if (isTerminal(wo.status)) reject("invalid_state", "任务单已经结束");
     requireAccepted(d, wo);
     const steps = mergeSteps(d, p.steps, wo.plan);
     validatePlan(steps);
@@ -139,9 +341,72 @@ export const workOrderHandlers: H = {
     };
   },
 
-  // ---- 里程碑 2：A 块填（m2-spec 2.4、3.2） ----
+  "work_order.create"(d, cmd) {
+    // 可选的去重键、原单编号写成空串的，当成没写（存 null，不存空串）。
+    const p = { ...cmd.body.payload, dedupeKey: cmd.body.payload.dedupeKey || null, basedOnWorkOrderId: cmd.body.payload.basedOnWorkOrderId || null };
+    const chief = chiefOf(d, cmd, p.dotId);
+    // 去重（D-59 第 5 点）：同一个总 Dot、相同 dedupeKey、还没结束的单直接返回原单；办理方不同就拒绝，免得悄悄拿回别人的单。
+    if (p.dedupeKey) {
+      const same = d.find("workOrders", { issuerDotId: chief.id, dedupeKey: p.dedupeKey }, { orderBy: "createdAt" }).find((w) => !isTerminal(w.status));
+      if (same) {
+        if (same.dotId !== p.toDotId) {
+          const other = d.get("dots", same.dotId);
+          reject("conflict", `这个 dedupeKey 已经用在给「${clip(other?.name ?? same.dotId, 60)}」（${same.dotId}）的单 ${same.id} 上，换一个`);
+        }
+        d.put("workOrders", same);
+        d.result = { workOrderId: same.id, status: same.status, deduplicated: true };
+        return;
+      }
+    }
+    const to = d.get("dots", p.toDotId);
+    if (!to) reject("not_found", `收件方 ${p.toDotId} 不存在`);
+    if (roleOf(to) !== "specialist") reject("bad_request", "收件方不是专业 Dot：任务单只能交给专业 Dot");
+    if (!p.acceptanceCriteria.trim()) reject("bad_request", "请写验收标准（acceptanceCriteria）");
+    const deadline = p.deadline === null ? null : parseDeadline(p.deadline, d.now);
+    if (p.basedOnWorkOrderId) checkBasedOn(d, p.basedOnWorkOrderId);
+    const old = oldSessionProblem(d, to);
+    if (old) reject("invalid_state", old);
+    // 每个总 Dot 每小时最多下 settings.dots.workOrdersPerHour 张（m2-spec 3.5 防来回）。
+    const perHour = d.settings().dots.workOrdersPerHour;
+    const recent = d.find("workOrders", { issuerDotId: chief.id }, { orderBy: "createdAt", desc: true, limit: perHour });
+    if (hourlyLimitHit(d, recent, perHour)) reject("limit_exceeded", `这一小时已经下了 ${perHour} 张任务单，先等已下的单有结果再下`);
 
-  "work_order.create"() {
-    reject("bad_request", "未实现");
+    const trigger = triggerOf(d, cmd);
+    const id = d.newId("workOrder");
+    const wo = d.put(
+      "workOrders",
+      newWorkOrderRecord({
+        id,
+        dotId: to.id,
+        origin: "dot",
+        issuerDotId: chief.id,
+        trigger,
+        title: p.title,
+        description: p.description,
+        acceptanceCriteria: p.acceptanceCriteria,
+        decisionsNeeded: p.decisionsNeeded,
+        refs: p.refs,
+        deadline,
+        dedupeKey: p.dedupeKey,
+        basedOnWorkOrderId: p.basedOnWorkOrderId,
+        status: "submitted",
+        plan: [],
+        createdAt: d.now,
+        updatedAt: d.now,
+      }),
+    );
+    deliverFromDot(d, to, chief, {
+      kind: "work_order",
+      text: workOrderBody(wo),
+      attrs: {
+        work_order: id,
+        from_dot: chief.id,
+        trigger,
+        ...(wo.basedOnWorkOrderId ? { based_on: wo.basedOnWorkOrderId } : {}),
+        ...(wo.deadline ? { deadline: wo.deadline } : {}),
+      },
+    });
+    const note = recipientNote(to);
+    d.result = { workOrderId: id, status: "submitted", ...(note ? { note } : {}) };
   },
 };
