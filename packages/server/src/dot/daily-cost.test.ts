@@ -95,6 +95,44 @@ describe("日花费只算今天开始的（m2-spec 3.7）", () => {
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
   });
 
+  test("检查只读出今天开始的行：以前的几百条轮次和信息搜集一条都不读出来（不随历史变慢）", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 100 } }));
+    const today = localDayRange(env.host.clock.nowMs());
+    const sessionId = env.host.dot(env.dotId).currentSessionId!;
+    const OLD = 300;
+    env.host.mutate((d) => {
+      for (let i = 0; i < OLD; i++) {
+        const at = new Date(Date.parse(today.from) - (i + 1) * 3_600_000).toISOString();
+        d.put("dotTurns", fx.dotTurn({ id: `dtn_h${i}`, sessionId, dotId: env.dotId, startedAt: at, endedAt: at, costUsd: 0.01 }));
+      }
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_today", sessionId, dotId: env.dotId, startedAt: today.from, endedAt: today.from, costUsd: 0.5 }));
+    });
+    for (let i = 0; i < OLD; i++) {
+      const at = new Date(Date.parse(today.from) - (i + 1) * 3_600_000).toISOString();
+      addInfoTask(env.host, { id: `it_h${i}`, dotId: env.dotId, status: "completed", startedAt: at, completedAt: at, usage: usage(0.01) });
+    }
+    addInfoTask(env.host, { id: "it_today", dotId: env.dotId, status: "running", completedAt: null, startedAt: today.from, usage: usage(0.1) });
+    await env.idle();
+
+    const find = vi.spyOn(env.host.store, "find");
+    env.host.mutate((d) => d.update("infoTasks", "it_today", { usage: usage(0.2) }));
+    await env.idle();
+    const costCalls = find.mock.calls
+      .map((args, i) => ({ c: args[0], where: args[1] as { startedAt?: unknown }, rows: find.mock.results[i]!.value as { id: string }[] }))
+      .filter((x) => (x.c === "dotTurns" || x.c === "infoTasks") && x.where.startedAt !== undefined);
+    // 确实查了今天的轮次和今天的信息搜集，各读出今天的那一条。
+    expect(costCalls.map((x) => [x.c, x.rows.map((r) => r.id)])).toEqual([
+      ["dotTurns", ["dtn_today"]],
+      ["infoTasks", ["it_today"]],
+    ]);
+    // 这段时间里任何查询都没把以前的轮次、信息搜集读出来。
+    const read = find.mock.results.flatMap((r) => (r.value as { id?: string }[]).map((x) => x.id ?? ""));
+    expect(read.filter((id) => id.startsWith("dtn_h") || id.startsWith("it_h"))).toEqual([]);
+    expect(env.host.commandsOf("dot.pause")).toHaveLength(0);
+    find.mockRestore();
+  });
+
   test("同一个 tick 里的多次用量更新合并成一次检查，查的是最新的用量", async () => {
     const env = await setup();
     env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));
