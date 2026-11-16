@@ -29,6 +29,14 @@ describe("htmlToMarkdown", () => {
     const r = htmlToMarkdown("<html><head><base href='https://other.org/dir/'><title>x</title></head><body><p>hi <a href='z'>z</a></p></body></html>", "https://e.com/");
     expect(r.markdown).toBe("hi [z](https://other.org/dir/z)");
   });
+
+  it("maxChars：转出来的 Markdown 超过的截掉，标 truncated；没超过的没有这一项", () => {
+    const html = `<p>${"字".repeat(500)}</p>`;
+    const r = htmlToMarkdown(html, "https://e.com/", 100);
+    expect(r.markdown).toBe("字".repeat(100));
+    expect(r.truncated).toBe(true);
+    expect(htmlToMarkdown(html, "https://e.com/", 1000)).toEqual({ title: "", markdown: "字".repeat(500) });
+  });
 });
 
 describe("decodeBody：字符集", () => {
@@ -46,6 +54,11 @@ describe("worker 线程", () => {
   it("在 worker 里转换 HTML", async () => {
     const r = await runWorkerJob<{ title: string; markdown: string }>(WORKER, { kind: "html", html: "<p>hello <b>world</b></p>", baseUrl: "https://e.com/" }, { timeoutMs: 10_000 });
     expect(r).toEqual({ ok: true, value: { title: "", markdown: "hello **world**" } });
+  });
+
+  it("job 里的 maxChars 在 worker 里就截（几百 MB 的结果不传回主线程）", async () => {
+    const r = await runWorkerJob<{ title: string; markdown: string }>(WORKER, { kind: "html", html: "<p>hello <b>world</b></p>", baseUrl: "https://e.com/", maxChars: 5 }, { timeoutMs: 10_000 });
+    expect(r).toEqual({ ok: true, value: { title: "", markdown: "hello", truncated: true } });
   });
 
   it("超时就 terminate，返回 timeout", async () => {

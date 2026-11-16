@@ -296,8 +296,8 @@ class InfoRun {
             ...(this.deps.lookup ? { lookup: this.deps.lookup } : {}),
             ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}),
           }),
-        convertHtml: (html, baseUrl, signal) =>
-          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal, slots: HTML_WORKER_SLOTS }),
+        convertHtml: (html, baseUrl, signal, maxChars) =>
+          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl, maxChars }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal, slots: HTML_WORKER_SLOTS }),
         savePage: (meta, md) => this.files.writePage(meta, md),
         now: () => this.deps.clock.now(),
       })(ctx);

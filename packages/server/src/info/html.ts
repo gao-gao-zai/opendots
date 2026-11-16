@@ -8,6 +8,8 @@ import TurndownService from "turndown";
 export interface HtmlConversion {
   title: string;
   markdown: string;
+  /** 转换出来的 Markdown 超过 maxChars，只留了前面的部分。没截时没有这一项。 */
+  truncated?: true;
 }
 
 /** 不要的元素：脚本、样式、嵌入的东西、表单。 */
@@ -44,8 +46,12 @@ function turndown(): TurndownService {
   return td;
 }
 
-/** 把一段 HTML 抽正文、转成 Markdown。baseUrl 是最终网址，相对链接据此改成绝对网址。 */
-export function htmlToMarkdown(input: string, baseUrl: string): HtmlConversion {
+/**
+ * 把一段 HTML 抽正文、转成 Markdown。baseUrl 是最终网址，相对链接据此改成绝对网址。
+ * Markdown 超过 maxChars 的截掉（嵌套很深的列表每层多缩进四格，转出来能比 HTML 大得多）：在 worker 里就截，
+ * 不把几百 MB 的字符串传回主线程。
+ */
+export function htmlToMarkdown(input: string, baseUrl: string, maxChars = Number.POSITIVE_INFINITY): HtmlConversion {
   // 片段（没有 <html>）linkedom 会把第一个元素当根节点，先补上外壳。
   const html = /<html[\s>]/i.test(input) ? input : `<!doctype html><html><head></head><body>${input}</body></html>`;
   const { document } = parseHTML(html) as unknown as { document: any };
@@ -90,5 +96,7 @@ export function htmlToMarkdown(input: string, baseUrl: string): HtmlConversion {
     contentHtml = String(again.body?.innerHTML ?? again.documentElement?.innerHTML ?? "");
   }
   const markdown = collapse(turndown().turndown(contentHtml));
-  return { title: title.replace(/\s+/g, " ").slice(0, 500), markdown };
+  const cleanTitle = title.replace(/\s+/g, " ").slice(0, 500);
+  if (markdown.length > maxChars) return { title: cleanTitle, markdown: markdown.slice(0, Math.max(0, maxChars)), truncated: true };
+  return { title: cleanTitle, markdown };
 }

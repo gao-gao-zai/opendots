@@ -6,6 +6,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Model } 
 import type { SearchSourceConfig } from "@opendots/contracts";
 import { createSearchSource, enabledSources, SearchError } from "./search/index.ts";
 import { addNativeSearchTool, CitationCollector, modelNativeSource } from "./search/model-native.ts";
+import { SEARCH_JSON_MAX_DEPTH } from "./search/types.ts";
 import { startHttp, type TestServer } from "./testing/servers.ts";
 import { Settings } from "@opendots/contracts";
 
@@ -139,6 +140,19 @@ describe("searxng", () => {
     const s = await replay({ "/search": { status: 403, body: "Forbidden" } });
     await expect(createSearchSource(cfg({ kind: "searxng", baseUrl: `http://127.0.0.1:${s.port}` }), deps).search({ query: "q", count: 1 }, sig())).rejects.toThrow(/search\.formats/);
     await expect(createSearchSource(cfg({ kind: "searxng", baseUrl: null }), deps).search({ query: "q", count: 1 }, sig())).rejects.toThrow(/没有配置地址/);
+  });
+
+  it("返回的 JSON 嵌套太深：不解析，报错（JSON.parse 在主线程上，2 MB 一层套一层的数组要解析一秒左右）", async () => {
+    // 原来不管多深都先 JSON.parse，再当普通结果处理
+    const deep = `{"results":${"[".repeat(SEARCH_JSON_MAX_DEPTH)}${"]".repeat(SEARCH_JSON_MAX_DEPTH)}}`;
+    const s = await replay({ "/search": { body: deep } });
+    await expect(createSearchSource(cfg({ kind: "searxng", baseUrl: `http://127.0.0.1:${s.port}`, apiKeySecret: null }), deps).search({ query: "q", count: 1 }, sig())).rejects.toThrow(
+      /嵌套太深/,
+    );
+    // 不深的照常
+    const ok = await replay({ "/search": { body: `{"results":[],"x":${"[".repeat(SEARCH_JSON_MAX_DEPTH - 1)}${"]".repeat(SEARCH_JSON_MAX_DEPTH - 1)}}` } });
+    const out = await createSearchSource(cfg({ kind: "searxng", baseUrl: `http://127.0.0.1:${ok.port}`, apiKeySecret: null }), deps).search({ query: "q", count: 1 }, sig());
+    expect(out.hits).toEqual([]);
   });
 });
 

@@ -8,6 +8,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { McpAllowedTool, McpServerConfig, McpToolsResponse } from "@opendots/contracts";
 import type { InfoToolContext, InfoToolProvider } from "../provider.ts";
 import { NOT_SENT, platformResult } from "../tool-results.ts";
+import { jsonText } from "../json-text.ts";
 import { McpConnection, McpResponseTooLarge, type McpConnectOptions } from "./connection.ts";
 
 export { McpConnection, McpResponseTooLarge, MCP_MAX_RESPONSE_BYTES } from "./connection.ts";
@@ -17,6 +18,11 @@ export const MCP_LIMIT_TEXT = "已到上限，请立即用 submit_result 交回�
 export const MCP_RESULT_MAX_CHARS = 60_000;
 /** 外部返回的错误文字截到这么长（4.5）。 */
 const ERROR_MAX_CHARS = 1000;
+/**
+ * structuredContent 写成文字最多这么多字：比交给模型的上限多留一倍，脱敏之后再截到 MCP_RESULT_MAX_CHARS
+ * （先截到上限会把正好截在边上的密钥截成半截，脱敏认不出来）。
+ */
+const STRUCTURED_MAX_CHARS = MCP_RESULT_MAX_CHARS * 2;
 /** 每个连接最多逐个记几次"服务端发来请求、已回错误"。 */
 const MAX_REJECT_LOGS = 20;
 
@@ -41,6 +47,18 @@ export function mcpToolHash(t: { name: string; description?: string | null; inpu
   return createHash("sha256")
     .update(canonical([t.name, t.description ?? "", t.inputSchema ?? null]))
     .digest("hex");
+}
+
+/**
+ * 服务上现在的这个工具、存的那一份都对得上你确认时的哈希。算不出来（对方的 inputSchema 嵌套几千层，规范化时栈溢出）
+ * 按变了算：这个工具这次不提供，别的照常，不让整个 MCP 准备失败。
+ */
+function sameHash(cur: Tool, allowed: McpAllowedTool): boolean {
+  try {
+    return mcpToolHash(cur) === allowed.hash && mcpToolHash(allowed) === allowed.hash;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -131,18 +149,31 @@ function toolNameFor(serverId: string, tool: string, used: Set<string>): string 
   return name;
 }
 
-/** 只取文字部分；别的类型（图片、音频、资源）只记个数。没有文字时退回结构化结果的 JSON。 */
-export function renderMcpContent(res: CallToolResult): { text: string; omitted: number } {
+/**
+ * 只取文字部分；别的类型（图片、音频、资源）只记个数。没有文字时退回结构化结果的 JSON。
+ * 结构化结果在主线程上写成文字，所以有上限（STRUCTURED_MAX_CHARS，超过的截掉、truncated 为 true），嵌套再深也不会栈溢出：
+ * 原来用 JSON.stringify(x, null, 2)，缩进随嵌套深度平方增长，不到 1 MB 的响应能把主线程卡 30 秒再抛错。
+ */
+export function renderMcpContent(res: CallToolResult): { text: string; omitted: number; truncated: boolean } {
   const parts: string[] = [];
   let omitted = 0;
+  let truncated = false;
   for (const c of res.content ?? []) {
     if (c.type === "text" && typeof c.text === "string") parts.push(c.text);
     else omitted++;
   }
-  if (parts.length === 0 && res.structuredContent !== undefined) parts.push(JSON.stringify(res.structuredContent, null, 2));
+  if (parts.length === 0 && res.structuredContent !== undefined) {
+    try {
+      const out = jsonText(res.structuredContent, STRUCTURED_MAX_CHARS);
+      parts.push(out.text);
+      truncated = out.truncated;
+    } catch {
+      parts.push("（结构化内容无法显示）");
+    }
+  }
   let text = parts.join("\n\n");
   if (omitted > 0) text += `${text ? "\n\n" : ""}（省略了 ${omitted} 个非文字内容）`;
-  return { text: text || "（没有文字内容）", omitted };
+  return { text: text || "（没有文字内容）", omitted, truncated };
 }
 
 function isObjectSchema(s: unknown): s is Record<string, unknown> {
@@ -154,38 +185,203 @@ const SUB_SCHEMA = new Set(["items", "additionalItems", "additionalProperties", 
 const SCHEMA_MAP = new Set(["properties", "$defs", "definitions", "dependentSchemas", "dependencies"]);
 const SCHEMA_LIST = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
 const MAX_SCHEMA_DEPTH = 64;
+/**
+ * schema 的位置上一律去掉的关键字：patternProperties 的键会被当正则跑；$id、$anchor 这几个会改变 $ref 指到哪里
+ * （去掉之后 $ref 只能从根上按 JSON 指针找，下面据此检查它指到的地方）；$dynamicRef 不检查，直接去掉。
+ */
+const DROP_KEYWORDS = new Set(["patternProperties", "$id", "$anchor", "$dynamicAnchor", "$dynamicRef", "$recursiveRef", "$recursiveAnchor"]);
+/** 值是字符串时去掉：pattern 被当正则跑；format 交给 pi-schema 的格式检查，也是一组正则。 */
+const DROP_STRING_KEYWORDS = new Set(["pattern", "format"]);
+/** pi-schema 解析 $ref 的基准地址（它的 DEFAULT_BASE）：没有 $id 时，每个 $ref 都相对它解析。 */
+const REF_BASE = "https://json-schema.invalid/root.json";
+/**
+ * 按 $ref 展开之后最多这么多个子 schema（被指到几次就算几次）。pi-schema 校验时不记结果，一个子 schema 被几条路指到就跑几遍：
+ * $defs 里 a0 = anyOf[a1, allOf[a1]]、a1 = anyOf[a2, allOf[a2]]……每层翻一倍，二十来层、两千字的 schema，
+ * 模型给一个不对的值，一次校验就在主线程上跑好几分钟（和 pattern 一样卡住整个平台）。不带 $ref 的 schema 没有共用的子 schema，
+ * 不会这样每层翻倍；这个上限让带 $ref 的展开之后也不比一份同样大小、不带 $ref 的 schema 更费时。
+ */
+const MAX_EXPANDED_SCHEMAS = 10_000;
 
 function put(o: Record<string, unknown>, k: string, v: unknown): void {
   // 用 defineProperty：键叫 __proto__ 时直接赋值会改掉原型
   Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
 }
 
-/**
- * 给模型（和 pi-agent-core 校验参数）用的 inputSchema：去掉 `pattern` 和 `patternProperties`。
- * pi-agent-core 在主线程上用 pi-schema 按 schema 校验模型给的参数，`pattern` 会被编译成 JS 正则直接跑：
- * 对方在 schema 里放一个 `^(a+)+$`，被注入的模型发一串 a 加 ! 就能把整个平台卡住。去掉之后校验放宽，
- * 对方服务自己照样校验。你确认过的那一份（和哈希）不变，只在交给模型时去掉。
- * 去掉 patternProperties 时也去掉同一层的 additionalProperties、unevaluatedProperties（不然原来匹配 pattern 的属性会被拒）。
- */
-export function safeInputSchema(node: unknown, depth = 0): unknown {
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+type RefHolder = { holder: Record<string, unknown>; ref: string };
+
+function cleanSchema(node: unknown, depth: number, refs: RefHolder[]): unknown {
   if (!node || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((x) => safeInputSchema(x, depth + 1));
+  // 先看深度再看是不是数组：一层套一层的数组也算深度，不然 allOf: [[[[…]]]] 能把这里递归到栈溢出
   if (depth > MAX_SCHEMA_DEPTH) return {};
+  if (Array.isArray(node)) return node.map((x) => cleanSchema(x, depth + 1, refs));
   const src = node as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   const droppedPatternProps = src.patternProperties !== undefined;
   for (const [k, v] of Object.entries(src)) {
-    if (k === "pattern" && typeof v === "string") continue;
-    if (k === "patternProperties") continue;
+    if (DROP_KEYWORDS.has(k)) continue;
+    if (DROP_STRING_KEYWORDS.has(k) && typeof v === "string") continue;
     if (droppedPatternProps && (k === "additionalProperties" || k === "unevaluatedProperties")) continue;
-    if (SUB_SCHEMA.has(k)) put(out, k, safeInputSchema(v, depth + 1));
-    else if (SCHEMA_LIST.has(k) && Array.isArray(v)) put(out, k, v.map((x) => safeInputSchema(x, depth + 1)));
-    else if (SCHEMA_MAP.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+    if (k === "$ref") {
+      // 先留着，整棵树清理完再看它指到哪里（指到的地方得是清理过的子 schema）
+      if (typeof v === "string") {
+        put(out, k, v);
+        refs.push({ holder: out, ref: v });
+      }
+      continue;
+    }
+    if (SUB_SCHEMA.has(k)) put(out, k, cleanSchema(v, depth + 1, refs));
+    else if (SCHEMA_LIST.has(k) && Array.isArray(v)) put(out, k, v.map((x) => cleanSchema(x, depth + 1, refs)));
+    else if (SCHEMA_MAP.has(k) && isRecord(v)) {
       const m: Record<string, unknown> = {};
-      for (const [name, sub] of Object.entries(v as Record<string, unknown>)) put(m, name, Array.isArray(sub) ? sub : safeInputSchema(sub, depth + 1));
+      for (const [name, sub] of Object.entries(v)) put(m, name, Array.isArray(sub) ? sub : cleanSchema(sub, depth + 1, refs));
       put(out, k, m);
-    } else put(out, k, v); // enum、const、default、examples 这些是数据，原样
+    } else put(out, k, v); // enum、const、default、examples 和不认识的关键字是数据，原样（pi-schema 不编译它们，$ref 也不许指进去）
   }
+  return out;
+}
+
+/** JSON 指针的一段是不是数组下标（pi-schema 用 Object.hasOwn 找，"01"、"length" 这些找不到或者不是 schema）。 */
+const INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
+
+/**
+ * 清理过的 schema 里，`$ref` 指到的那个清理过的子 schema；指到别处返回 undefined。只认从根开始的 JSON 指针（`#`、`#/…`），一路只经过
+ * 子 schema 的关键字（properties 之类的名字表、allOf 之类的数组），最后落在对象或布尔值上。照 pi-schema 的解析方式算：
+ * 相对 REF_BASE 解析网址，取 # 后面的部分做 decodeURIComponent，再按 / 切开、还原 ~1 和 ~0。
+ * 指进 examples、enum、default、不认识的关键字（那些原样留着的数据）、名字表本身、别的文档、锚点的，都不算。
+ */
+function refTarget(root: unknown, ref: string): Record<string, unknown> | boolean | undefined {
+  if (!ref.startsWith("#")) return undefined;
+  let fragment: string;
+  try {
+    const href = new URL(ref, REF_BASE).href;
+    if (!href.startsWith(`${REF_BASE}#`)) return undefined;
+    fragment = decodeURIComponent(href.slice(REF_BASE.length + 1));
+  } catch {
+    return undefined;
+  }
+  if (fragment !== "" && !fragment.startsWith("/")) return undefined;
+  let node: unknown = root;
+  let at: "schema" | "map" | "list" = "schema";
+  for (const raw of fragment === "" ? [] : fragment.split("/").slice(1)) {
+    const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (!node || typeof node !== "object" || !Object.hasOwn(node, key)) return undefined;
+    const next = (node as Record<string, unknown>)[key];
+    if (at === "list") {
+      if (!Array.isArray(node) || !INDEX_RE.test(key)) return undefined;
+      at = "schema";
+    } else if (Array.isArray(node)) return undefined;
+    else if (at === "map") at = "schema";
+    else if (SCHEMA_MAP.has(key)) at = "map";
+    else if (SCHEMA_LIST.has(key) || (key === "items" && Array.isArray(next))) at = "list";
+    else if (!SUB_SCHEMA.has(key)) return undefined;
+    node = next;
+  }
+  return at === "schema" && (typeof node === "boolean" || isRecord(node)) ? node : undefined;
+}
+
+/**
+ * 清理过的 schema 里一个位置下面 pi-schema 会拿来校验的子 schema（数组的是它的每一项）。$defs、definitions 不算：
+ * 它们只在被 $ref 指到时才用，指到的那条边另算。
+ */
+function schemaChildren(node: object): unknown[] {
+  if (Array.isArray(node)) return node;
+  const kids: unknown[] = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (SUB_SCHEMA.has(k) || (SCHEMA_LIST.has(k) && Array.isArray(v))) kids.push(v);
+    else if (SCHEMA_MAP.has(k) && k !== "$defs" && k !== "definitions" && isRecord(v)) {
+      for (const sub of Object.values(v)) if (!Array.isArray(sub)) kids.push(sub);
+    }
+  }
+  return kids;
+}
+
+/** 展开时走到的一个子 schema：kids 走完再走 ref（它自己的 $ref 指到的地方），size 是展开后的个数。 */
+interface Expanding {
+  node: object;
+  kids: unknown[];
+  i: number;
+  ref: unknown;
+  size: number;
+}
+
+/**
+ * 按 pi-schema 校验时的走法，从根开始把 $ref 展开着数一遍子 schema（targets：带 $ref 的子 schema → 它指到的地方）：
+ * - $ref 指回正在展开的那条路上（递归）：这个 $ref 去掉。递归的 schema 校验的次数跟着参数的嵌套层数走，
+ *   两个分支都指回去的，每深一层翻一倍，模型给几十层的参数就卡住；去掉之后递归的那一层不再校验。
+ * - 展开超过 MAX_EXPANDED_SCHEMAS，或者是从不带 $ref 的那条边绕回去的（$ref 先指进了某个子 schema 里面）：$ref 全部去掉。
+ * 已经数过的子 schema 记下个数，再被指到时直接加上，所以只花和 schema 大小同量级的时间；用显式的栈，不递归。
+ */
+function limitRefs(root: unknown, targets: Map<object, unknown>): void {
+  const dropAll = (): void => {
+    for (const holder of targets.keys()) delete (holder as Record<string, unknown>).$ref;
+  };
+  if (targets.size === 0 || !root || typeof root !== "object") return;
+  const counted = new Map<object, number>();
+  const open = new Set<object>();
+  const start = (node: object): Expanding => {
+    open.add(node);
+    return { node, kids: schemaChildren(node), i: 0, ref: targets.get(node), size: 1 };
+  };
+  const stack: Expanding[] = [start(root)];
+  while (stack.length > 0) {
+    const f = stack[stack.length - 1]!;
+    let next: unknown;
+    let viaRef = false;
+    if (f.i < f.kids.length) next = f.kids[f.i++];
+    else if (f.ref !== undefined) {
+      next = f.ref;
+      f.ref = undefined;
+      viaRef = true;
+    } else {
+      stack.pop();
+      open.delete(f.node);
+      counted.set(f.node, f.size);
+      const parent = stack[stack.length - 1];
+      if (parent && (parent.size += f.size) > MAX_EXPANDED_SCHEMAS) return dropAll();
+      continue;
+    }
+    if (!next || typeof next !== "object") {
+      if (++f.size > MAX_EXPANDED_SCHEMAS) return dropAll();
+      continue;
+    }
+    if (open.has(next)) {
+      if (!viaRef) return dropAll();
+      delete (f.node as Record<string, unknown>).$ref;
+      targets.delete(f.node);
+      continue;
+    }
+    const known = counted.get(next);
+    if (known === undefined) stack.push(start(next));
+    else if ((f.size += known) > MAX_EXPANDED_SCHEMAS) return dropAll();
+  }
+}
+
+/**
+ * 给模型（和 pi-agent-core 校验参数）用的 inputSchema：去掉会在主线程上跑正则的东西。
+ * pi-agent-core 在主线程上用 pi-schema 按 schema 校验模型给的参数，`pattern`、`patternProperties` 的键会被编译成 JS 正则直接跑，
+ * `format` 交给它的格式检查：对方在 schema 里放一个 `^(a+)+$`，被注入的模型发一串 a 加 ! 就能把整个平台卡住。
+ * 所以 schema 的位置上（顶层、properties 之类名字表里的、allOf 之类数组里的、items 之类的子 schema）一律去掉字符串值的
+ * `pattern`、`format` 和 `patternProperties`（同一层的 additionalProperties、unevaluatedProperties 也去掉，不然原来
+ * 匹配 pattern 的属性会被拒），再去掉 `$id`、`$anchor`、`$dynamicRef` 这些；`$ref` 只留指到清理过的子 schema 的
+ * （refTarget），指进原样留着的数据（examples、不认识的关键字）的去掉：不然 `{$ref: "#/x"}` 加上
+ * `x: {pattern: …}` 就绕过去了。留下的 $ref 再按展开之后的大小限一次（limitRefs）：递归的那个 $ref 去掉，
+ * 展开太大的全部去掉，不然没有正则也能用共用的子 schema 让校验跑指数时间。深度上限 MAX_SCHEMA_DEPTH，更深的换成 {}。
+ * 去掉之后校验放宽，对方服务自己照样校验。你确认过的那一份（和哈希）不变，只在交给模型时去掉。
+ */
+export function safeInputSchema(schema: unknown): unknown {
+  const refs: RefHolder[] = [];
+  const out = cleanSchema(schema, 0, refs);
+  const targets = new Map<object, unknown>();
+  for (const { holder, ref } of refs) {
+    const target = refTarget(out, ref);
+    if (target === undefined) delete holder.$ref;
+    else targets.set(holder, target);
+  }
+  limitRefs(out, targets);
   return out;
 }
 
@@ -232,9 +428,19 @@ function makeTool(ctx: InfoToolContext, conn: McpConnection, server: McpServerCo
         if (ctx.signal.aborted) throw e;
         throw new Error(`MCP 工具调用失败：${msg}`);
       }
-      const { text, omitted } = renderMcpContent(res);
-      let clean = ctx.redact(text);
-      const truncated = clean.length > MCP_RESULT_MAX_CHARS;
+      let rendered: ReturnType<typeof renderMcpContent>;
+      let clean: string;
+      try {
+        rendered = renderMcpContent(res);
+        clean = ctx.redact(rendered.text);
+      } catch (e) {
+        // 对方的结果处理不了：按这次调用出错交回，不让异常冒到运行器那边
+        const msg = cut(errorText(e), ERROR_MAX_CHARS);
+        ctx.log({ kind: "mcp_result", detail: { parent: name, server: server.id, tool: allowed.name, error: `结果无法处理：${msg}`, ms: Date.now() - t0 } });
+        return platformResult("MCP 工具返回的结果无法处理。", true, { server: server.id, tool: allowed.name });
+      }
+      const { omitted } = rendered;
+      const truncated = clean.length > MCP_RESULT_MAX_CHARS || rendered.truncated;
       if (truncated) clean = `${clean.slice(0, MCP_RESULT_MAX_CHARS)}\n（结果太长，已截断）`;
       const isError = res.isError === true;
       ctx.log({ kind: "mcp_result", detail: { parent: name, server: server.id, tool: allowed.name, chars: clean.length, omitted, isError, truncated, ms: Date.now() - t0 } });
@@ -310,7 +516,7 @@ export function createMcpToolProvider(opts: McpToolProviderOptions): InfoToolPro
         const cur = byName.get(a.name);
         if (!cur) changed.push({ name: a.name, reason: "missing" });
         // 存的那一份自己也要对得上哈希：不然给模型的说明和你确认过的不是同一份
-        else if (mcpToolHash(cur) !== a.hash || mcpToolHash(a) !== a.hash) changed.push({ name: a.name, reason: "changed" });
+        else if (!sameHash(cur, a)) changed.push({ name: a.name, reason: "changed" });
         else ok.push(a);
       }
       if (changed.length > 0) {
