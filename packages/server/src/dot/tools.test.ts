@@ -24,6 +24,10 @@ describe("工具对应的命令（3.6）", () => {
       work_order_create: { toDotId: "dot_2", title: "t", description: "d", acceptanceCriteria: "a" },
       work_order_cancel: { workOrderId: "wo_1", reason: "不做了" },
       dot_propose: { name: "新 Dot", charter: "负责 X", reason: "没人管 X" },
+      memory_create: { type: "fact", title: "t", description: "d", body: "b", reason: "r" },
+      memory_update: { memoryId: "mem_1", body: "新正文", reason: "r" },
+      memory_delete: { memoryId: "mem_1", reason: "r" },
+      user_profile_update: { body: "档案", reason: "r" },
     };
     for (const name of MUTATING_TOOLS) {
       const body = toolCommand(name, "dot_1", samples[name]);

@@ -15,7 +15,7 @@ import {
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { escapeEnvelope } from "@opendots/core";
 import type { z } from "zod";
-import { scanSecrets } from "../info/scan.ts";
+import { SECRET_PLACEHOLDER, cleanText, scanSecrets } from "../info/scan.ts";
 
 /** 提交命令的工具。两种身份的都在这里：会话的工具集里只有这个身份的，execTool 之前已经按身份查过表（m2-spec 3.1）。 */
 export const MUTATING_TOOLS = [
@@ -37,6 +37,11 @@ export const MUTATING_TOOLS = [
   "work_order_create",
   "work_order_cancel",
   "dot_propose",
+  // 里程碑 3（m3-spec 5.2、5.4）：记忆的三个写入工具两种 Dot 都有，user_profile_update 只有总 Dot 有
+  "memory_create",
+  "memory_update",
+  "memory_delete",
+  "user_profile_update",
 ] as const satisfies readonly DotToolName[];
 export type MutatingTool = (typeof MUTATING_TOOLS)[number];
 
@@ -53,6 +58,10 @@ export const MEMO_TOOLS: readonly DotToolName[] = [
   "dot_list",
   "dot_status",
   "info_read",
+  // 里程碑 3（m3-spec 5.2 最后一条）：这个 Dot 的记忆有新事件时失效；dot_memory_index 在任何专业 Dot 的记忆事件上失效（manager.ts）。
+  "memory_view",
+  "memory_search",
+  "dot_memory_index",
 ];
 
 export const NO_CHANGE_TEXT = "没有变化，请结束这一轮，有新进展平台会唤醒你";
@@ -147,12 +156,55 @@ export interface ToolCommandOptions {
   redactText?: (text: string) => string;
 }
 
+/** 一条工具调用解析出的命令，和提交前按内容隐去的疑似密钥个数（m3-spec 3.7，写进工具结果）。 */
+export interface PreparedToolCommand {
+  body: CommandBody;
+  /** cleanText 换成"[已隐去：疑似密钥]"的处数。只有记忆和用户档案的工具清理，其他工具为 0。 */
+  redactions: number;
+}
+
+function countOf(text: string, needle: string): number {
+  let n = 0;
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) n++;
+  return n;
+}
+
 /**
  * 改状态的工具对应的命令（m1-spec 3.6、m2-spec 3.2）。dotId 是调用方自己：决策函数用命令编号认准调用方，
  * 载荷里的 dotId 必须和它一致（callerDot）。同名工具在两种身份下参数一样的（ask_user、dot_send、info_search）
  * 是同一份定义，按哪张表解析都一样；只在一种身份下有的，按那张表解析。
  */
 export function toolCommand(name: MutatingTool, dotId: string, raw: unknown, opts: ToolCommandOptions = {}): CommandBody {
+  return prepareToolCommand(name, dotId, raw, opts).body;
+}
+
+/**
+ * 同 toolCommand，另外数出隐去了几处疑似密钥（m3-spec 3.7、5.2）：记忆的标题、描述、正文、理由和用户档案的正文、理由
+ * 提交前先过 cleanText（已知密钥值换成占位符，再按内容扫描 PEM 块和常见令牌格式）。记忆会进系统提示词，凭据绝不该进去；
+ * 理由会进 git 提交说明。命令本身会进事件，所以必须在提交前做，core 拿不到密钥值。
+ * 重启补结果时（runtime 的 fillMissingToolResults）按原来的参数再算一遍，个数一样（cleanText 是确定的）。
+ */
+export function prepareToolCommand(name: MutatingTool, dotId: string, raw: unknown, opts: ToolCommandOptions = {}): PreparedToolCommand {
+  let redactions = 0;
+  const redact = opts.redactText ?? ((t: string) => t);
+  const clean = (text: string): string => {
+    const out = cleanText(redact, text);
+    if (out !== text) redactions += Math.max(0, countOf(out, SECRET_PLACEHOLDER) - countOf(text, SECRET_PLACEHOLDER));
+    return out;
+  };
+  const cleanOpt = (text: string | undefined): string | undefined => (text === undefined ? undefined : clean(text));
+  const body = commandOf(name, dotId, raw, opts, clean, cleanOpt);
+  return { body, redactions };
+}
+
+function commandOf(
+  name: MutatingTool,
+  dotId: string,
+  raw: unknown,
+  opts: ToolCommandOptions,
+  clean: (text: string) => string,
+  cleanOpt: (text: string | undefined) => string | undefined,
+): CommandBody {
   switch (name) {
     case "agent_spawn": {
       const p = parseToolParams("specialist", name, raw);
@@ -340,7 +392,111 @@ export function toolCommand(name: MutatingTool, dotId: string, raw: unknown, opt
         payload: { dotId, name: p.name, charter: p.charter, projectIds: nonBlank(p.projectIds), reason: p.reason },
       };
     }
+    // ---- 里程碑 3：记忆和用户档案（m3-spec 5.2、5.4、5.6）。by 固定为 dot，不信参数；校验、上限、只能写自己的都在决策函数里 ----
+    case "memory_create": {
+      const p = parseToolParams("specialist", name, raw);
+      return {
+        type: "memory.create",
+        payload: {
+          dotId,
+          type: p.type,
+          title: clean(p.title),
+          description: clean(p.description),
+          body: clean(p.body),
+          origin: p.origin ?? "self",
+          originRef: optId(p.originRef),
+          reason: clean(p.reason),
+          by: "dot",
+        },
+      };
+    }
+    case "memory_update": {
+      const p = parseToolParams("specialist", name, raw);
+      // 可选的文字参数写空串等于没写（照 work_order_update）：改名、改描述、改正文都不会是空串。
+      const title = cleanOpt(optText(p.title));
+      const description = cleanOpt(optText(p.description));
+      const body = cleanOpt(optText(p.body));
+      const originRef = optText(p.originRef);
+      return {
+        type: "memory.update",
+        payload: {
+          memoryId: p.memoryId,
+          ...(p.type !== undefined ? { type: p.type } : {}),
+          ...(title !== undefined ? { title } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(body !== undefined ? { body } : {}),
+          ...(p.origin !== undefined ? { origin: p.origin } : {}),
+          ...(originRef !== undefined ? { originRef } : {}),
+          reason: clean(p.reason),
+          by: "dot",
+        },
+      };
+    }
+    case "memory_delete": {
+      const p = parseToolParams("specialist", name, raw);
+      return { type: "memory.delete", payload: { memoryId: p.memoryId, reason: clean(p.reason), by: "dot" } };
+    }
+    case "user_profile_update": {
+      const p = parseToolParams("chief", name, raw);
+      // 总 Dot 没有"确认档案"的例外，也不带 baseRev（m3-spec 5.3、5.4）。
+      return { type: "user_profile.update", payload: { body: clean(p.body), reason: clean(p.reason), by: "dot" } };
+    }
   }
+}
+
+// ---------- 改状态工具的结果文字 ----------
+
+/** 隐去了疑似密钥时，工具结果末尾加的一句（m3-spec 3.7、5.2）。 */
+export function redactionNote(n: number): string {
+  return n > 0 ? `正文里有 ${n} 处疑似密钥，已换成${SECRET_PLACEHOLDER}。` : "";
+}
+
+function field(result: unknown, key: string): unknown {
+  return result !== null && typeof result === "object" ? (result as Record<string, unknown>)[key] : undefined;
+}
+
+function strField(result: unknown, key: string): string | null {
+  const v = field(result, key);
+  return typeof v === "string" && v !== "" ? v : null;
+}
+
+function revField(result: unknown): number | null {
+  const v = field(result, "rev");
+  return typeof v === "number" && Number.isInteger(v) ? v : null;
+}
+
+/**
+ * 命令被接受时给 Dot 的工具结果文字。实时执行和重启补结果（3.10 第 2 步）用同一个写法。
+ * 记忆和用户档案的四个工具照 m3-spec 5.2、5.4 写成一句话，编号和版本取决策函数的结果（`{ memoryId, rev }`、`{ rev }`），
+ * memory_update、memory_delete 的编号没在结果里时取命令里的；redactions 是 prepareToolCommand 数出的隐去处数。
+ * 结果里认不出编号的（决策函数的结果和约定的不一样），退回 formatCommandResult 的 JSON，信息不丢。
+ * 其他工具照旧是结果的 JSON。
+ */
+export function toolResultText(name: string, result: unknown, body: CommandBody | null, redactions = 0): string {
+  const note = redactionNote(redactions);
+  const payloadId = body && (body.type === "memory.update" || body.type === "memory.delete") ? body.payload.memoryId : null;
+  const memoryId = strField(result, "memoryId") ?? payloadId;
+  const rev = revField(result);
+  const version = rev !== null ? `（第 ${rev} 版）` : "";
+  let text: string | null = null;
+  switch (name) {
+    case "memory_create":
+      if (memoryId) text = `已存为 ${memoryId}${version}。记忆索引在会话中途不刷新，下次压缩时并入。`;
+      break;
+    case "memory_update":
+      if (memoryId) text = `已更新 ${memoryId}${version}。`;
+      break;
+    case "memory_delete":
+      if (memoryId) text = `已删除 ${memoryId}。用户可以在网页上恢复。`;
+      break;
+    case "user_profile_update":
+      text = `已更新用户档案${version}。其他 Dot 会在下一批收到新版；用户会收到通知，可以撤销。`;
+      break;
+    default:
+      break;
+  }
+  if (text === null) return formatCommandResult(result) + (note ? `\n${note}` : "");
+  return escapeEnvelope(text + note);
 }
 
 /**

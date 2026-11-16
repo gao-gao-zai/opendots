@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 查询类工具（m1-spec 3.5、m2-spec 3.2）：capabilities、agent_list、agent_read、work_order_read、workspace_read，
-// 里程碑 2 加上总 Dot 的 work_order_list、dot_list、dot_status，和两种 Dot 都有的 info_read。
+// 里程碑 2 加上总 Dot 的 work_order_list、dot_list、dot_status，和两种 Dot 都有的 info_read；
+// 里程碑 3 加上两种 Dot 都有的 memory_view、memory_search（只看自己的），和总 Dot 的 dot_memory_index（m3-spec 5.2、5.4）。
 // 只读读模型。按调用方的身份决定能看多少（m2-spec 3.2"平台怎么强制"第 3 层）：专业 Dot 只看自己的 Agent 和任务单，
 // 总 Dot 看全部、只读（D-146）。Agent 写的内容、外部内容、别的 Dot 写的成段文字用信封包起来，标原来的来源
 // （m1-spec 3.3、m2-spec 3.5"来源标注"）；不返回源码（D-99、D-107、D-147）。
@@ -23,14 +24,27 @@ import {
   type DotToolParams,
   type InfoTask,
   type Item,
+  type Memory,
+  type MemoryOrigin,
   type Project,
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
-import { escapeEnvelope, formatInfoResult, isUntrackedAgent, renderItem, sortAndLimit, wrapToolContent, type Where } from "@opendots/core";
+import {
+  buildMemoryIndex,
+  escapeEnvelope,
+  formatInfoResult,
+  formatMemoryLine,
+  isUntrackedAgent,
+  renderItem,
+  sortAndLimit,
+  wrapToolContent,
+  type Where,
+} from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { pageOf } from "../info/files.ts";
 import { infoResultStoreMax } from "../info/result.ts";
+import { localTimeWithOffset } from "./batch.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
 
@@ -1073,6 +1087,88 @@ export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"spec
   return wrapToolContent(ctx.nonce, "external", `workspace_${p.op}`, { workspace: ws.id, ...(p.path ? { path: escapeEnvelope(p.path) } : {}) }, text);
 }
 
+// ---------- 记忆（m3-spec 5.2、5.4） ----------
+
+/** memory_search 默认返回几条（m3-spec 5.2）；参数的 zod 定义里已经限了最多 20。 */
+export const MEMORY_SEARCH_DEFAULT_LIMIT = 10;
+/** 用了逐条扫描时 memory_search 末尾的说明（m3-spec 5.2）。 */
+export const MEMORY_SCAN_NOTE = "有不到三个字的词，按逐条扫描找的";
+/** dot_memory_index 末尾那句（m3-spec 5.4）。 */
+export const MEMORY_INDEX_READ_ONLY_NOTE = "这是只读的。要它记住或改什么，用 dot_send 告诉它";
+
+const ORIGIN_LABEL: Record<MemoryOrigin, string> = {
+  user: "用户",
+  self: "自己总结",
+  agent: "Agent",
+  dot: "其他 Dot",
+  external: "外部内容",
+};
+
+const AUTHOR_LABEL = { dot: "Dot", user: "用户" } as const;
+
+/** 本地时间，到分钟：`2026-11-17 09:12`（照 memory_view 的样例）。 */
+function minuteOf(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? iso : localTimeWithOffset(ms).slice(0, 16).replace("T", " ");
+}
+
+/** 调用方自己的一条记忆（删掉的也算）。不存在 not_found 的说法，别人的说"不是你的"（m3-spec 5.2 的拒绝）。 */
+function ownMemory(ctx: ReadToolContext, memoryId: string): Memory {
+  const m = ctx.store.get("memories", memoryId);
+  if (!m) throw new Error(`记忆 ${memoryId} 不存在`);
+  if (m.dotId !== ctx.dot.id) throw new Error("这条记忆不是你的");
+  return m;
+}
+
+/**
+ * 读自己一条记忆的全文（m3-spec 5.2"返回的格式"）：包成 source=dot kind=memory、from_dot 是自己的条目，
+ * 正文照 source=dot 的规矩转义（renderItem）。删掉的照样能看，开头写"（已删除）"。
+ * 使用次数由 DotRuntime 在这一轮结束时提交（4.6），这里只读。
+ */
+export function memoryView(ctx: ReadToolContext, p: DotToolParams<"specialist", "memory_view">): string {
+  const m = ownMemory(ctx, p.memoryId);
+  const origin = `${ORIGIN_LABEL[m.origin]}${m.originRef ? `（${m.originRef}）` : ""}`;
+  const head = [
+    `类型：${m.type}`,
+    `标题：${m.title}`,
+    `描述：${m.description}`,
+    `来源：${origin}`,
+    `创建：${minuteOf(m.createdAt)}（${AUTHOR_LABEL[m.createdBy]}）  更新：${minuteOf(m.updatedAt)}（${AUTHOR_LABEL[m.updatedBy]}）  第 ${m.rev} 版`,
+  ];
+  if (m.status === "deleted") head.push("（已删除）");
+  const text = `${head.join("\n")}\n\n${m.body}`;
+  return wrapToolContent(ctx.nonce, "dot", "memory", { memory: m.id, from_dot: ctx.dot.id, origin: m.origin }, text);
+}
+
+/**
+ * 在自己的 live 记忆里搜索（m3-spec 4.2、5.2）：ReadStore.searchMemories 定办法（fts / scan）和片段（已转义）。
+ * 每条两行：索引行（和记忆索引同一个格式化函数），下一行缩进两格是片段。搜索不算使用（4.6）。
+ */
+export function memorySearch(ctx: ReadToolContext, p: DotToolParams<"specialist", "memory_search">): string {
+  const limit = p.limit ?? MEMORY_SEARCH_DEFAULT_LIMIT;
+  const r = ctx.store.searchMemories(ctx.dot.id, p.query, { ...(p.type !== undefined ? { type: p.type } : {}), limit });
+  // 只认自己的、没删的：实现照说不会给别的，这里再挡一次（只能看自己的由平台强制，5.7）。
+  const hits = r.hits.filter((h) => h.memory.dotId === ctx.dot.id && h.memory.status === "live").slice(0, limit);
+  const note = r.method === "scan" ? `\n（${MEMORY_SCAN_NOTE}）` : "";
+  if (hits.length === 0) return platformText(`没有找到${note}`);
+  const lines = [`找到 ${hits.length} 条：`];
+  for (const h of hits) lines.push(formatMemoryLine(h.memory), `  ${h.snippet}`);
+  return platformText(lines.join("\n") + note);
+}
+
+/**
+ * 总 Dot 只读查看一个专业 Dot 现在的记忆索引（m3-spec 5.4）：buildMemoryIndex，不是它上下文里那一份。
+ * 包成 source=dot kind=memory_index from_dot=<那个 Dot>，末尾一句"这是只读的"。总 Dot 读不到全文（D-64 第 2 点）。
+ */
+export function dotMemoryIndex(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_memory_index">): string {
+  requireChief(ctx, "dot_memory_index");
+  const d = ctx.store.get("dots", p.dotId);
+  if (!d) throw new Error(`Dot ${p.dotId} 不存在（名册用 dot_list 查看）`);
+  if (roleOf(d) !== "specialist") throw new Error(`${p.dotId} 不是专业 Dot（名册用 dot_list 查看）`);
+  const idx = buildMemoryIndex(ctx.store, d.id, ctx.store.settings());
+  return `${wrapToolContent(ctx.nonce, "dot", "memory_index", { from_dot: d.id }, idx.text)}\n${MEMORY_INDEX_READ_ONLY_NOTE}`;
+}
+
 // ---------- 分派 ----------
 
 /**
@@ -1101,6 +1197,12 @@ export async function runReadTool(ctx: ReadToolContext, name: string, raw: unkno
       return dotList(ctx, parseToolParams("chief", name, raw));
     case "dot_status":
       return dotStatus(ctx, parseToolParams("chief", name, raw));
+    case "memory_view":
+      return memoryView(ctx, parseToolParams(role, name, raw));
+    case "memory_search":
+      return memorySearch(ctx, parseToolParams(role, name, raw));
+    case "dot_memory_index":
+      return dotMemoryIndex(ctx, parseToolParams("chief", name, raw));
     default:
       throw new Error(`没有工具 ${name}`);
   }
