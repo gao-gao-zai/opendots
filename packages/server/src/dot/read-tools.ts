@@ -134,8 +134,12 @@ function addLines(ctx: ReadToolContext, segs: Seg[], author: string | null, kind
   segs.push(item ? { text: lines.join("\n"), item } : { text: lines.join("\n") });
 }
 
+/**
+ * 信封外面的段（平台写的、读的人自己写的）也转义信封标记，和状态板的写法一样（m2-spec 3.3）：
+ * 自己写进任务单的文字可能是从别处抄来的，原样放出来就成了一个带真 nonce 的信封（比如伪造的 source=user）。
+ */
 function renderSeg(nonce: string, s: Seg, text: string): string {
-  return s.item ? `${renderItem(nonce, s.item.source, s.item.kind, s.item.attrs, text)}\n<<od:${nonce}:end>>` : text;
+  return s.item ? `${renderItem(nonce, s.item.source, s.item.kind, s.item.attrs, text)}\n<<od:${nonce}:end>>` : escapeEnvelope(text);
 }
 
 /** 按字数分页（每页约 3 万字），页码从 1 开始；跨页的段在每一页里各自包好信封。 */
@@ -345,6 +349,9 @@ function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | unde
     }
   }
   if (shown === 0) lines.push(q === "" ? "没有绑定项目。" : `没有和"${p.query}"匹配的项目或工作区。`);
+  // M1 留下的旧会话（toolsetVersion 1）没有 dot_send、info_search，工具说明也还是 M1 的（m2-spec 3.6 第 2 条、D-118）：
+  // 照 M1 只返回上面这些，不列它用不了的工具要的名册和信息搜集情况。
+  if (legacySession(ctx, dot)) return lines.join("\n");
   lines.push("", "其他 Dot（dot_send 用这里的编号）：", ...otherDotLines(ctx));
   lines.push("", "信息搜集（info_search）：", ...infoLines(ctx));
   return lines.join("\n");
@@ -664,7 +671,11 @@ function workOrderPlatformLines(ctx: ReadToolContext, w: WorkOrder, view: WorkOr
   }
   if (w.closedAt) lines.push(`结束时间：${w.closedAt}`);
   if (w.canceledBy) lines.push(`取消的是：${w.canceledBy === "user" ? "用户" : "下单的总 Dot"}`);
-  if (w.basedOnWorkOrderId) lines.push(`引用的原单：${w.basedOnWorkOrderId}（可以用 work_order_read 查看）`);
+  if (w.basedOnWorkOrderId) {
+    // 专业 Dot 沿引用链最多看 3 层：已经在第 3 层的原单，再往上的看不到，不要指给它去读。
+    const viewable = ctx.role === "chief" || w.dotId === ctx.dot.id || isCitedOrigin(ctx, w.basedOnWorkOrderId);
+    lines.push(`引用的原单：${w.basedOnWorkOrderId}${viewable ? "（可以用 work_order_read 查看）" : "（超过 3 层，你看不到）"}`);
+  }
   return lines;
 }
 
@@ -673,6 +684,10 @@ function workOrderPlatformLines(ctx: ReadToolContext, w: WorkOrder, view: WorkOr
  * 标题、说明、验收标准是下单的一方写的（总 Dot 下发的是总 Dot，用户交代的是办理的 Dot 登记时写的）；
  * 进度、受阻、结果、拒绝理由、计划是办理的 Dot 写的；待决策问题和引用以最近一次写的为准，
  * 总 Dot 下发的单两边都可能写过，读的人一律当作对方写的。
+ *
+ * kind 只在"总 Dot 写给办理方的那段单子"上用 work_order：系统提示词把 source=dot kind=work_order 当作总 Dot 下给你的任务单
+ * （职责内的工作分派，m2-spec 3.4），别的段落都只是同事写的信息，用 work_order_text；引用的原单用 work_order_origin。
+ * 不然另一个专业 Dot 写在原单上的结果、或者自己写过的待决策问题，都会被当成总 Dot 的分派。
  */
 function workOrderSegs(ctx: ReadToolContext, w: WorkOrder, view: WorkOrderView): Seg[] {
   const me = ctx.dot.id;
@@ -680,7 +695,8 @@ function workOrderSegs(ctx: ReadToolContext, w: WorkOrder, view: WorkOrderView):
   const sharedAuthor = w.origin === "dot" ? (me === w.dotId ? w.issuerDotId : w.dotId) : w.dotId;
   const attrs = { work_order: w.id };
   const segs: Seg[] = [];
-  const add = (author: string | null, lines: string[]) => addLines(ctx, segs, author, "work_order", attrs, lines);
+  const otherKind = view === "origin" ? "work_order_origin" : "work_order_text";
+  const add = (author: string | null, lines: string[], kind = otherKind) => addLines(ctx, segs, author, kind, attrs, lines);
   const titleOwn = textAuthor === me;
   add(null, [titleOwn ? `${w.id} [${w.status}] ${w.title}` : `${w.id} [${w.status}]`]);
   if (view === "origin") add(null, ["（这是你办理的任务单引用的原单：只能看结果、待决策问题、引用和转交的报告）"]);
@@ -691,7 +707,8 @@ function workOrderSegs(ctx: ReadToolContext, w: WorkOrder, view: WorkOrderView):
     if (w.description) head.push(`说明：${w.description}`);
     if (w.acceptanceCriteria) head.push(`验收标准：${w.acceptanceCriteria}`);
   }
-  add(textAuthor, head);
+  const assignment = view === "full" && w.origin === "dot" && me === w.dotId && textAuthor === w.issuerDotId;
+  add(textAuthor, head, assignment ? "work_order" : otherKind);
   const body: string[] = [];
   if (view === "full") {
     if (w.progress) body.push(`进度：${w.progress}`);
@@ -750,7 +767,13 @@ export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): str
     if (p.forwardedReport) throw new Error("读转交的报告要带 workOrderId");
     const open = ctx.store.find("workOrders", { dotId: ctx.dot.id }, { orderBy: "createdAt" }).filter(isOpen);
     if (open.length === 0) return "没有在办的任务单。";
-    return open.map((w) => pageSegs(ctx.nonce, workOrderSegs(ctx, w, "full"), 1).text).join("\n\n");
+    // 列表里每张单只放第一页；超过一页的写明怎么翻页，不悄悄截掉。
+    return open
+      .map((w) => {
+        const { text, pages } = pageSegs(ctx.nonce, workOrderSegs(ctx, w, "full"), 1);
+        return pages > 1 ? `${text}\n（这张单的全文共 ${pages} 页，后面的请用 work_order_read 带 workOrderId="${w.id}" 和 page=2 起翻页）` : text;
+      })
+      .join("\n\n");
   }
   const w = ctx.store.get("workOrders", p.workOrderId);
   const view: WorkOrderView | null = !w ? null : w.dotId === ctx.dot.id ? "full" : isCitedOrigin(ctx, w.id) ? "origin" : null;

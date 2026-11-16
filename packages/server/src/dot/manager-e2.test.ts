@@ -2,7 +2,9 @@
 // E2 块：manager 收到事件时让总 Dot 的查询缓存失效（m2-spec 3.2"总 Dot 的缓存失效"、9.3、D-140）。
 // 总 Dot 的查询工具由 E1 接进运行时；这里直接看 manager 对哪些 DotRuntime 调了 noteChange。
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { DotRuntime } from "./runtime.ts";
+import { NO_CHANGE_TEXT } from "./tools.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
 import { addAgent, addDot, addInfoTask, addTurn, addWorkOrder, updateWorkOrder } from "./testing/e2-fixtures.ts";
 
@@ -177,6 +179,38 @@ describe("总 Dot 的缓存失效", () => {
     const before = (rt as unknown as { changeSeq: number }).changeSeq;
     addAgent(env.host, { id: "ag_c", dotId: null });
     expect((rt as unknown as { changeSeq: number }).changeSeq).toBe(before + 1);
+    spy = vi.spyOn(DotRuntime.prototype, "noteChange");
+  });
+});
+
+describe("经过运行时的查询缓存（D-140、m2-spec 9.3）", () => {
+  test("专业 Dot 查自己办理的单引用的原单：原单被别的 Dot 改了之后再查，返回全文而不是\"没有变化\"", async () => {
+    spy.mockRestore();
+    const s2 = addDot(env.host, { name: "后端 Dot", toolsetVersion: null });
+    addWorkOrder(env.host, { id: "wo_o", dotId: s2, origin: "dot", issuerDotId: chief, status: "completed", result: "第一版" });
+    addWorkOrder(env.host, { id: "wo_r", dotId: env.dotId, origin: "dot", issuerDotId: chief, basedOnWorkOrderId: "wo_o" });
+    const toolUse = (id: string) =>
+      fauxAssistantMessage([fauxToolCall("work_order_read", { workOrderId: "wo_o" }, { id })], { stopReason: "toolUse" });
+    env.faux.setResponses([
+      toolUse("a"),
+      toolUse("b"),
+      () => {
+        // 两次查询之间，办理原单的 Dot 改了它（这里直接改读模型，代替 A 块的命令）。
+        updateWorkOrder(env.host, "wo_o", { result: "第二版" });
+        return toolUse("c");
+      },
+      fauxAssistantMessage("好"),
+    ]);
+    env.send("看看原单");
+    await env.idle();
+    const results = env.host
+      .messages(env.sessionId())
+      .filter((m) => !m.excluded && m.role === "toolResult")
+      .map((m) => (m.message as { content: { text?: string }[] }).content.map((c) => c.text ?? "").join(""));
+    expect(results).toHaveLength(3);
+    expect(results[0]).toContain("结果：第一版");
+    expect(results[1]).toBe(NO_CHANGE_TEXT);
+    expect(results[2]).toContain("结果：第二版");
     spy = vi.spyOn(DotRuntime.prototype, "noteChange");
   });
 });
