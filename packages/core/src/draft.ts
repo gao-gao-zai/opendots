@@ -18,9 +18,11 @@ import {
   type Entities,
   type FindOptions,
   type StateView,
+  type SumField,
   type Where,
   keyOf,
   matches,
+  numberAt,
   sortAndLimit,
 } from "./state.ts";
 
@@ -139,6 +141,20 @@ export class Draft implements StateView {
       if (matches(row, where)) n++;
     }
     return n;
+  }
+
+  sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {
+    let s = this.base.sum(c, field, where);
+    const w = this.writes.get(c) as Map<string, Entities[C]> | undefined;
+    if (!w) return s;
+    // 和 count 一样：被这条命令改过的行，读模型里那一版符合的减掉它的值，草稿里这一版符合的加上。
+    // 读模型里的那一版逐行 get：只有这条命令写过的几行，不随历史和结果的长短变。
+    for (const [key, row] of w) {
+      const old = this.base.get(c, key);
+      if (old && matches(old, where)) s -= numberAt(old, field) ?? 0;
+      if (matches(row, where)) s += numberAt(row, field) ?? 0;
+    }
+    return s;
   }
 
   settings(): Settings {

@@ -111,6 +111,9 @@ function startMerges(d: Draft): void {
  * 跳过它、照样启动后面别的 Dot 的；等它恢复，下一条命令再看。
  * 设了日花费上限、这个 Dot 今天已经花到上限的也不启动（3.7）：自动暂停要等 DotRuntime 提交，崩溃重启前没来得及暂停、
  * 或者 Dot 正在跑一轮（这时不当场暂停）的，排着的任务也不会先跑起来。留在 queued，等你恢复它或者第二天。
+ * 这里只挡住，不暂停（决策函数里不知道 Dot 是不是正在跑一轮）；"暂停并通知你"由 server 那边补上，和挡住成对
+ * （第三轮审查 core-cap-1）：DotRuntime 这一轮花到上限时（抽水结束）、名额空出来时、改了设置时、启动对齐之后，
+ * 有排着的任务的 Dot 查一次日花费，到了就提交 dot.pause(daily_cost)（见 server 的 DotRuntime.noteInfoCost）。
  */
 function startInfoTasks(d: Draft): void {
   const max = d.settings().info.maxConcurrent;
@@ -131,6 +134,7 @@ function startInfoTasks(d: Draft): void {
  * 某个 Dot 今天的花费到没到 settings.runaway.dailyCostUsd（3.7）。和 DotRuntime 的 costToday 用同一个 dotCostOnDay，
  * "今天"用命令的时间（d.now）换算成本地 0 点到次日 0 点，不读时钟；在跑的那一轮还没记下的花费这里看不到，
  * 由 DotRuntime 发下一次请求前自己查。没设上限的不算。同一遍里每个 Dot 只算一次：这一遍启动的任务还没有用量，不改变结果。
+ * 只对花费求和（StateView.sum，第三轮审查 storage-1），不读出行；用到时才算：没有空名额时、Dot 暂停或出错时都不求和。
  */
 function dailyCostCap(d: Draft): (dotId: string) => boolean {
   const daily = d.settings().runaway.dailyCostUsd;

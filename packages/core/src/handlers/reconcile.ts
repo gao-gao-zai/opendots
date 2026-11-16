@@ -86,11 +86,14 @@ export const reconcileHandlers: H = {
         a = setAgent(d, a.id, { sessionLoaded: false, outbox: [], pendingAnswerRequestIds: [] });
       }
       const n = a.dotId ? noteOf(a.dotId) : userNoteOf(a.id, a.title);
-      for (const m of dropped) n.undelivered.push(`- 给「${oneLine(a.title, 120)}」：${clip(m.text, 300)}`);
-      for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给「${oneLine(a.title, 120)}」：${clip(t.trim(), 300)}`);
+      // 标题折成一行、截到 120 字，带上编号（和"被中断"那一行一样）：标题前 120 字相同的两个 Agent 也分得清，
+      // Dot 要用 agent_send 重发时知道原来发给谁。
+      const who = `「${oneLine(a.title, 120)}」（${a.id}）`;
+      for (const m of dropped) n.undelivered.push(`- 给${who}：${clip(m.text, 300)}`);
+      for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给${who}：${clip(t.trim(), 300)}`);
       for (const rid of answerIds) {
         const r = d.get("requests", rid);
-        if (r) n.answers.push(`- 「${oneLine(a.title, 120)}」的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
+        if (r) n.answers.push(`- ${who}的提问「${clip(r.body, 120)}」已回答，下次它开新一轮时附上`);
       }
       const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
       const interruptTurn = () => {

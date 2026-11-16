@@ -88,8 +88,8 @@ const columns = (db: Db, table: string) => db.all<{ name: string; notnull: numbe
 describe("003_chief_dot.sql", () => {
   it("M1 的库跑完 003：新列、新表、整表重建的两张表数据还在、CHECK 放宽", () => {
     const db = m1Database();
-    // 之后的迁移跟着一起跑（升级上来的库就是这样）；004 只加索引列和索引，见 migration-004.test.ts。
-    expect(runMigrations(db)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql"]);
+    // 之后的迁移跟着一起跑（升级上来的库就是这样）；004、005 只加索引列和索引，见 migration-004.test.ts、migration-005.test.ts。
+    expect(runMigrations(db)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql"]);
 
     const role = columns(db, "dots").find((c) => c.name === "role");
     expect(role).toMatchObject({ notnull: 1, dflt_value: "'specialist'" });
@@ -98,7 +98,7 @@ describe("003_chief_dot.sql", () => {
     expect(columns(db, "dot_messages").map((c) => c.name)).toContain("board_json");
     expect(columns(db, "dot_mails").map((c) => c.name)).toEqual(["dot_mail_id", "from_dot_id", "to_dot_id", "kind", "work_order_id", "created_at", "payload_json"]);
     expect(columns(db, "info_tasks").map((c) => c.name)).toEqual([
-      "info_task_id", "dot_id", "work_order_id", "mode", "status", "dedupe_key", "created_at", "started_at", "completed_at", "updated_at", "payload_json",
+      "info_task_id", "dot_id", "work_order_id", "mode", "status", "dedupe_key", "created_at", "started_at", "completed_at", "updated_at", "payload_json", "cost_usd",
     ]);
 
     // 整表重建：旧行还在，新取值能写进去，非法取值照样拒绝。

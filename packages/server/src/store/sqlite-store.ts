@@ -11,11 +11,11 @@ import {
   type StoredEvent,
   type SystemStatus,
 } from "@opendots/contracts";
-import type { Collection, EffectWhere, Entities, FindOptions, Where } from "@opendots/core";
+import type { Collection, EffectWhere, Entities, FindOptions, SumField, Where } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
 import type { ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
-import { countSql, findSql } from "./where.ts";
+import { countSql, findSql, sumSql } from "./where.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -89,6 +89,11 @@ export class SqliteStore implements ReadStore {
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
     const q = countSql(TABLES[c], where as Record<string, unknown>);
     return Number(this.db.get<{ n: number }>(q.sql, ...q.params)?.n ?? 0);
+  }
+
+  sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {
+    const q = sumSql(TABLES[c], field as string, where as Record<string, unknown>);
+    return Number(this.db.get<{ s: number }>(q.sql, ...q.params)?.s ?? 0);
   }
 
   /** 设置按顶层键一行存放；用 contracts 的 Settings 解析，缺的补默认值。 */

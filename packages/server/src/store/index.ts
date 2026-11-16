@@ -12,4 +12,4 @@ export {
 export { SqliteWebSessionStore } from "./web-sessions.ts";
 export { appendEvent, type AppendEventInput } from "./event-log.ts";
 export { TABLES, READ_MODEL_TABLES, entityRow, sqlValue, type TableSpec } from "./tables.ts";
-export { countSql, findSql, whereSql, orderSql, fieldExpr } from "./where.ts";
+export { countSql, findSql, sumSql, whereSql, orderSql, fieldExpr } from "./where.ts";
