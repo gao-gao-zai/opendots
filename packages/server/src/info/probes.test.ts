@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 探测接口：试搜一次、列出 MCP 工具（m2-spec 8.1）。搜索来源用假的或本机回放服务器，不联网。
 import { afterEach, describe, expect, it } from "vitest";
+import type { StreamFn } from "@earendil-works/pi-agent-core";
+import { createAssistantMessageEventStream, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { Settings } from "@opendots/contracts";
+import type { InfoProbeUsage } from "../http/deps.ts";
 import { HttpError } from "../http/errors.ts";
 import { FakeMcpServer } from "./mcp/fake-server.ts";
 import { mcpToolHash } from "./mcp/index.ts";
 import { createInfoProbes, type InfoProbeDeps } from "./probes.ts";
-import { startHttp, type TestServer } from "./testing/servers.ts";
+import { startConnectProxy, startHttp, type TestProxy, type TestServer } from "./testing/servers.ts";
 
 const servers: TestServer[] = [];
 const mcpServers: FakeMcpServer[] = [];
@@ -95,6 +98,81 @@ describe("searchTest", () => {
   });
 });
 
+describe("searchTest：模型自带搜索的用量和中止", () => {
+  const MODEL = { id: "m", name: "m", api: "anthropic-messages", provider: "p", baseUrl: "", reasoning: false, input: ["text"], cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 } as Model<any>;
+  const INFO = { model: { provider: "p", modelId: "m" }, searchSources: [{ id: "n", kind: "model_native", label: "N", enabled: true }] };
+
+  function reply(stopReason: AssistantMessage["stopReason"], errorMessage?: string): AssistantMessage {
+    return {
+      role: "assistant",
+      content: stopReason === "stop" ? [{ type: "text", text: "回答" }] : [],
+      api: "anthropic-messages",
+      provider: "p",
+      model: "m",
+      usage: { input: 1000, output: 100, cacheRead: 500, cacheWrite: 0, totalTokens: 1600, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason,
+      ...(errorMessage ? { errorMessage } : {}),
+      timestamp: 0,
+    };
+  }
+
+  /** 假的模型：回一条消息；hold 时一直等到中止信号再回 aborted。 */
+  function fakeModel(final: AssistantMessage, hold = false) {
+    const seen: { signal: AbortSignal | undefined; calls: number } = { signal: undefined, calls: 0 };
+    const fn: StreamFn = async (_model, _ctx, options) => {
+      seen.calls++;
+      seen.signal = options?.signal;
+      const s = createAssistantMessageEventStream();
+      const finish = (m: AssistantMessage) => {
+        s.push({ type: "done", reason: m.stopReason, message: m } as never);
+        s.end(m);
+      };
+      if (!hold) queueMicrotask(() => finish(final));
+      else options?.signal?.addEventListener("abort", () => finish(reply("aborted")), { once: true });
+      return s;
+    };
+    return { fn, seen };
+  }
+
+  function nativeProbes(fn: StreamFn) {
+    return probes(INFO, { resolveModel: async () => ({ model: MODEL }), streamSimple: async () => fn });
+  }
+
+  it("试搜真的调了一次信息搜集模型：用量和花费报给调用方（HTTP 层写平台日志）", async () => {
+    const { fn } = fakeModel(reply("stop"));
+    const usage: InfoProbeUsage[] = [];
+    await nativeProbes(fn).searchTest({ sourceId: "n", query: "q" }, { onUsage: (u) => usage.push(u) });
+    // 输入含缓存读；花费按模型单价：(1000*2 + 100*10) / 1e6
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({ modelRequests: 1, inputTokens: 1500, outputTokens: 100 });
+    expect(usage[0]!.costUsd).toBeCloseTo((1000 * 2 + 100 * 10) / 1e6, 10);
+  });
+
+  it("供应商报错照样报用量；错误里对方的原文脱敏、截短，接在平台的说明后面", async () => {
+    const { fn } = fakeModel(reply("error", `overloaded brave-secret-1 ${"x".repeat(2000)}`));
+    const usage: InfoProbeUsage[] = [];
+    const [code, msg] = await codeOf(nativeProbes(fn).searchTest({ sourceId: "n", query: "q" }, { onUsage: (u) => usage.push(u) }));
+    expect(code).toBe("rejected");
+    expect(usage).toHaveLength(1);
+    expect(msg.startsWith("模型自带搜索失败（模型供应商返回了错误）。对方返回：overloaded ‹secret:brave_key›")).toBe(true);
+    expect(msg).not.toContain("brave-secret-1");
+    expect(msg.length).toBeLessThan(400);
+  });
+
+  it("HTTP 请求的中止信号交给搜索：网页断开就停，不等到时限", async () => {
+    const { fn, seen } = fakeModel(reply("stop"), true);
+    const ac = new AbortController();
+    const p = nativeProbes(fn).searchTest({ sourceId: "n", query: "q" }, { signal: ac.signal });
+    await new Promise((r) => setImmediate(r));
+    expect(seen.calls).toBe(1);
+    expect(seen.signal?.aborted).toBe(false);
+    ac.abort();
+    const [code, msg] = await codeOf(p);
+    expect(code).toBe("rejected");
+    expect(msg).toContain("请求被中止");
+  });
+});
+
 describe("mcpTools", () => {
   it("给了实现就转给它", async () => {
     const p = probes({}, { mcpTools: async (id) => ({ serverId: id, tools: [] }) as never });
@@ -145,5 +223,40 @@ describe("mcpTools", () => {
     const [code2, msg2] = await codeOf(down.mcpTools("m1"));
     expect(code2).toBe("rejected");
     expect(msg2).not.toContain("brave-secret-1");
+  });
+});
+
+describe("mcpTools：代理和中止", () => {
+  const proxies: TestProxy[] = [];
+  afterEach(async () => {
+    for (const p of proxies.splice(0)) await p.close();
+  });
+
+  async function mcp() {
+    const s = new FakeMcpServer();
+    await s.start();
+    mcpServers.push(s);
+    s.setTool({ name: "search", description: "搜", inputSchema: { type: "object", properties: {} }, handler: async () => ({ content: [] }) });
+    return s;
+  }
+  const info = (s: FakeMcpServer) => ({ mcpServers: [{ id: "srv", label: "服务", url: s.url, tokenSecret: null, allowedTools: [], enabled: false }] });
+
+  it("默认实现照平台的环境变量走代理（和任务里的 MCP、搜索来源一样）", async () => {
+    const s = await mcp();
+    const proxy = await startConnectProxy();
+    proxies.push(proxy);
+    const r = await probes(info(s), { env: { HTTP_PROXY: proxy.url } }).mcpTools("srv");
+    expect(r.tools.map((t) => t.name)).toEqual(["search"]);
+    expect(proxy.connects.length).toBeGreaterThan(0);
+    expect(proxy.connects.every((c) => c === new URL(s.url).host)).toBe(true);
+  });
+
+  it("HTTP 请求已经中止：不去连，按 rejected 报", async () => {
+    const s = await mcp();
+    const ac = new AbortController();
+    ac.abort();
+    const [code] = await codeOf(probes(info(s)).mcpTools("srv", { signal: ac.signal }));
+    expect(code).toBe("rejected");
+    expect(s.authHeaders).toEqual([]);
   });
 });

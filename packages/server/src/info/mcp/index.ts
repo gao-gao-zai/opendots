@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { McpAllowedTool, McpServerConfig } from "@opendots/contracts";
+import type { McpAllowedTool, McpServerConfig, McpToolsResponse } from "@opendots/contracts";
 import type { InfoToolContext, InfoToolProvider } from "../provider.ts";
 import { NOT_SENT, platformResult } from "../tool-results.ts";
 import { McpConnection, McpResponseTooLarge, type McpConnectOptions } from "./connection.ts";
@@ -43,11 +43,11 @@ export function mcpToolHash(t: { name: string; description?: string | null; inpu
     .digest("hex");
 }
 
-/** "列出工具"的每一项：存进 settings 的那几项（McpAllowedTool），再加上对方自称的注解，只给你参考、不当依据。 */
-export type McpListedTool = McpAllowedTool & {
-  title?: string;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
-};
+/**
+ * "列出工具"的每一项（contracts 的 McpToolsResponse）：存进 settings 的那几项（McpAllowedTool），再加上对方自称的
+ * title 和 annotations 里的四个提示（只取布尔值），只给你参考、不当依据。对方没给就没有这两项。
+ */
+export type McpListedTool = McpToolsResponse["tools"][number];
 
 function listed(t: Tool): McpListedTool {
   const a = t.annotations;
@@ -208,11 +208,11 @@ function makeTool(ctx: InfoToolContext, conn: McpConnection, server: McpServerCo
       const shown = redactDeep(ctx.redact, args);
       // 参数原样发给对方：含有已知的密钥值就不发（和 fetch_url 的网址、web_search 的搜索词一样，m2-spec 4.7）
       if (JSON.stringify(shown) !== JSON.stringify(args)) {
-        ctx.log({ kind: "mcp_call", detail: { server: server.id, tool: allowed.name, arguments: shown, outbound: false, error: "参数里含有已知的密钥，没有发出去" } });
+        ctx.log({ kind: "mcp_call", detail: { parent: name, server: server.id, tool: allowed.name, arguments: shown, outbound: false, error: "参数里含有已知的密钥，没有发出去" } });
         return platformResult("参数里含有已知的密钥，不能发出去。", true, NOT_SENT);
       }
       // 参数会发给对方：记进日志，标外发（4.1 第 7 条）。
-      ctx.log({ kind: "mcp_call", detail: { server: server.id, tool: allowed.name, arguments: shown, outbound: true } });
+      ctx.log({ kind: "mcp_call", detail: { parent: name, server: server.id, tool: allowed.name, arguments: shown, outbound: true } });
       const t0 = Date.now();
       const sig = signal ? AbortSignal.any([ctx.signal, signal]) : ctx.signal;
       let res: CallToolResult;
@@ -228,7 +228,7 @@ function makeTool(ctx: InfoToolContext, conn: McpConnection, server: McpServerCo
         )) as CallToolResult;
       } catch (e) {
         const msg = cut(ctx.redact(errorText(e)), ERROR_MAX_CHARS);
-        ctx.log({ kind: "mcp_result", detail: { server: server.id, tool: allowed.name, error: msg, ms: Date.now() - t0 } });
+        ctx.log({ kind: "mcp_result", detail: { parent: name, server: server.id, tool: allowed.name, error: msg, ms: Date.now() - t0 } });
         if (ctx.signal.aborted) throw e;
         throw new Error(`MCP 工具调用失败：${msg}`);
       }
@@ -237,7 +237,7 @@ function makeTool(ctx: InfoToolContext, conn: McpConnection, server: McpServerCo
       const truncated = clean.length > MCP_RESULT_MAX_CHARS;
       if (truncated) clean = `${clean.slice(0, MCP_RESULT_MAX_CHARS)}\n（结果太长，已截断）`;
       const isError = res.isError === true;
-      ctx.log({ kind: "mcp_result", detail: { server: server.id, tool: allowed.name, chars: clean.length, omitted, isError, truncated, ms: Date.now() - t0 } });
+      ctx.log({ kind: "mcp_result", detail: { parent: name, server: server.id, tool: allowed.name, chars: clean.length, omitted, isError, truncated, ms: Date.now() - t0 } });
       if (!ctx.budget.take("chars", clean.length)) return platformResult(MCP_LIMIT_TEXT, false, { limited: "chars" });
       const body = isError ? `MCP 工具返回了错误：\n${cut(clean, ERROR_MAX_CHARS)}` : clean;
       return result(body, { server: server.id, tool: allowed.name, chars: clean.length, omitted, truncated }, isError);
@@ -285,7 +285,9 @@ export function createMcpToolProvider(opts: McpToolProviderOptions): InfoToolPro
         else if (rejected === MAX_REJECT_LOGS + 1) ctx.log({ kind: "mcp_server_request_rejected", detail: { server: server.id, method: null, note: "后面的不再逐个记" } });
       };
       try {
-        conn = await McpConnection.open(server.url, token, { ...opts, onServerRequest }, ctx.signal);
+        // 代理照运行器带来的 hostEnv 走（和搜索来源一样）；选项里显式给了 env、ca、fetch 的以选项为准
+        const net = { ...(ctx.net ? { env: ctx.net.env } : {}), ...(ctx.net?.ca ? { ca: ctx.net.ca } : {}) };
+        conn = await McpConnection.open(server.url, token, { ...net, ...opts, onServerRequest }, ctx.signal);
       } catch (e) {
         if (ctx.signal.aborted) throw e;
         ctx.log({ kind: "mcp_unavailable", detail: { server: server.id, reason: cut(ctx.redact(errorText(e)), ERROR_MAX_CHARS) } });

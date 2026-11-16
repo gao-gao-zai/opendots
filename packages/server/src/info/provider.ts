@@ -4,6 +4,8 @@
 // 同一个任务里本地和联网二选一（4.3 第 5 条），由运行器保证：一个任务只调一种模式的提供者。
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { InfoMcpChange, InfoTask, Settings } from "@opendots/contracts";
+import type { HttpRequestOptions } from "./net/http.ts";
+import type { ProxyEnv } from "./net/proxy.ts";
 
 /** 工具执行时计数用的种类（m2-spec 4.6 的上限）。 */
 export type InfoBudgetKind = "tool_call" | "page" | "chars";
@@ -29,6 +31,11 @@ export interface InfoToolContext {
    * 决策函数据此给你发 info_mcp_changed 通知（m2-spec 4.7）。同一个服务报多次时以最后一次为准。不给时不报。
    */
   reportMcpChange?: (change: InfoMcpChange) => void;
+  /**
+   * 出网的设置（运行器从 InfoEffectDeps 带过来）：读代理用的环境变量（平台的 hostEnv）、只给测试信任的自签证书。
+   * 远程 MCP 照它走代理，和搜索来源同一套规则（m2-spec 4.3 第 1 条）。不给时按没配代理直连。
+   */
+  net?: { env: ProxyEnv; ca?: HttpRequestOptions["ca"] };
 }
 
 /** 一组工具的提供者。close 在任务结束时调用（关连接、结束 worker）。 */

@@ -85,7 +85,7 @@ async function runTool(
     out = await body(sig);
   } catch (e) {
     if (e instanceof PathDenied) {
-      ctx.log({ kind: "local_denied", detail: { tool, path: ctx.redact(requested ?? "."), reason: ctx.redact(e.message) } });
+      ctx.log({ kind: "local_denied", detail: { parent: tool, tool, path: ctx.redact(requested ?? "."), reason: ctx.redact(e.message) } });
       throw new Error(e.message);
     }
     throw e;

@@ -22,11 +22,16 @@ export interface SearchSource {
   search(q: SearchRequest, signal: AbortSignal): Promise<SearchOutcome>;
 }
 
-/** 搜索失败：message 是给模型和网页看的中文说明，不含密钥。 */
+/**
+ * 搜索失败：message 是平台自己的中文说明，不含密钥。对方（模型供应商、搜索服务）返回的原文不拼进 message，
+ * 放在 external：交给信息搜集模型时脱敏、截到 1000 字，另包进外部内容的信封（web/search-tool.ts）。
+ */
 export class SearchError extends Error {
-  constructor(message: string) {
+  readonly external: { from: string; text: string } | null;
+  constructor(message: string, external?: { from: string; text: string } | null) {
     super(message);
     this.name = "SearchError";
+    this.external = external && external.text ? external : null;
   }
 }
 

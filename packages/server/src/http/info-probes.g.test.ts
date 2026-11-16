@@ -2,7 +2,7 @@
 // G 块：两个探测接口（m2-spec 8.1 PROBE_ROUTES）——参数校验、Origin 校验、没接上时的错误、实现出错时的处理。
 import { DEFAULT_SETTINGS, type EventBody, type InfoSearchTestRequest, type McpToolsResponse, type Settings } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
-import type { InfoProbes } from "./deps.ts";
+import type { HttpLogger, InfoProbeCall, InfoProbes } from "./deps.ts";
 import { HttpError } from "./errors.ts";
 import { BASE, PORT, makeHarness, type Harness } from "./test-helpers.ts";
 
@@ -25,22 +25,25 @@ const TOOLS: McpToolsResponse = {
 class FakeProbes implements InfoProbes {
   readonly searches: InfoSearchTestRequest[] = [];
   readonly listed: string[] = [];
-  searchImpl: (req: InfoSearchTestRequest) => Promise<unknown> = async (req) => ({
+  readonly calls: InfoProbeCall[] = [];
+  searchImpl: (req: InfoSearchTestRequest, call: InfoProbeCall) => Promise<unknown> = async (req) => ({
     hits: [{ title: `关于 ${req.query}`, url: "https://example.com/", snippet: "摘要" }],
   });
   toolsImpl: (id: string) => Promise<unknown> = async () => TOOLS;
-  async searchTest(req: InfoSearchTestRequest) {
+  async searchTest(req: InfoSearchTestRequest, call: InfoProbeCall = {}) {
     this.searches.push(req);
-    return (await this.searchImpl(req)) as Awaited<ReturnType<InfoProbes["searchTest"]>>;
+    this.calls.push(call);
+    return (await this.searchImpl(req, call)) as Awaited<ReturnType<InfoProbes["searchTest"]>>;
   }
-  async mcpTools(id: string) {
+  async mcpTools(id: string, call: InfoProbeCall = {}) {
     this.listed.push(id);
+    this.calls.push(call);
     return (await this.toolsImpl(id)) as McpToolsResponse;
   }
 }
 
-async function setup(probes: InfoProbes | null = new FakeProbes(), secrets: { name: string; value: string }[] = []): Promise<Harness> {
-  const h = await makeHarness(probes ? { infoProbes: probes } : {});
+async function setup(probes: InfoProbes | null = new FakeProbes(), secrets: { name: string; value: string }[] = [], logger?: HttpLogger): Promise<Harness> {
+  const h = await makeHarness({ ...(probes ? { infoProbes: probes } : {}), ...(logger ? { logger } : {}) });
   h.vault.values = () => secrets;
   h.store.append({ type: "settings.updated", payload: SETTINGS } as EventBody);
   return h;
@@ -174,6 +177,29 @@ describe("G 块：POST /info/search-test", () => {
     expect(res.status).toBe(403);
     err = await errorOf(res);
     expect(err.message).toBe("密钥 ‹secret:BRAVE_KEY› 无效");
+  });
+});
+
+describe("G 块：探测的中止信号和用量", () => {
+  it("HTTP 请求的中止信号交给实现；model_native 试搜报来的用量写进平台日志，不进返回的结果", async () => {
+    const probes = new FakeProbes();
+    probes.searchImpl = async (req, call) => {
+      call.onUsage?.({ modelRequests: 1, inputTokens: 1200, outputTokens: 80, costUsd: 0.0031 });
+      return { hits: [], usage: "不该带出去" };
+    };
+    const infos: [string, Record<string, unknown> | undefined][] = [];
+    const logger: HttpLogger = { warn: () => {}, error: () => {}, info: (msg, fields) => infos.push([msg, fields]) };
+    const h = await setup(probes, [], logger);
+    const res = await h.request("POST", SEARCH, { body: { sourceId: "src_brave", query: "q" } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ hits: [] });
+    expect(infos).toEqual([["[info] 试搜用了信息搜集模型", { sourceId: "src_brave", modelRequests: 1, inputTokens: 1200, outputTokens: 80, costUsd: 0.0031 }]]);
+    expect((await h.request("POST", TOOLS_PATH)).status).toBe(200);
+    expect(probes.calls).toHaveLength(2);
+    for (const c of probes.calls) {
+      expect(c.signal).toBeInstanceOf(AbortSignal);
+      expect(c.signal!.aborted).toBe(false);
+    }
   });
 });
 

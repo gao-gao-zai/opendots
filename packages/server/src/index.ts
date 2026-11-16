@@ -16,3 +16,14 @@ export { ROLE_LINE_RE, roleLine } from "./dot/prompt.ts";
 export type { SearchOutcome, SearchRequest, SearchSource } from "./info/search/index.ts";
 export type { LookupFn } from "./info/ssrf.ts";
 export type { InfoToolContext, InfoToolProvider, InfoToolSet } from "./info/index.ts";
+// 远程 MCP（4.3 第 4 条）：设置页"列出工具"用的同一个函数（算勾选时存的哈希）、web 任务的工具提供者，场景测试照生产的样子用。
+export {
+  createMcpToolProvider,
+  listMcpServerTools,
+  mcpToolHash,
+  type McpListedTool,
+  type McpProbeOptions,
+  type McpToolProviderOptions,
+  type McpToolsChange,
+} from "./info/mcp/index.ts";
+// 只给测试用的自签证书在单独的子路径 "@opendots/server/testing"（info/testing/index.ts），不从这里导出。

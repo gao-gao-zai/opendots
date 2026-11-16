@@ -11,11 +11,11 @@ import type { InfoTask } from "@opendots/contracts";
 import { createRedactor } from "../secrets/index.ts";
 import { createFaux } from "../dot/testing/faux.ts";
 import type { InfoEffectDeps } from "./deps.ts";
-import { infoTaskDir } from "./files.ts";
+import { InfoTaskFiles, infoTaskDir } from "./files.ts";
 import { FetchRefusedError, guardedFetch } from "./net/fetcher.ts";
 import { HttpClientError } from "./net/http.ts";
 import type { InfoToolProvider } from "./provider.ts";
-import { leakRedactor, purgeInfoFiles } from "./purge.ts";
+import { infoPurgeSettled, leakRedactor, purgeInfoFiles } from "./purge.ts";
 import { runInfoTask } from "./runner.ts";
 import { PLAIN_TEXT_INPUT_MAX, plainText } from "./search/types.ts";
 import { checkAddress, localInterfaceNetworks } from "./ssrf.ts";
@@ -269,5 +269,91 @@ describe("清除泄露：改写 <数据目录>/info/ 下的文件（m2-spec 7.7�
     expect(purgeInfoFiles(data, leakRedactor(vault, { values: ["OLD-VALUE-9999"], secretNames: [] }))).toBe(1);
     expect(readFileSync(join(dir, "result.md"), "utf8")).toBe("另一个 ‹secret:leaked›");
     expect(existsSync(join(dir, "link"))).toBe(true);
+  });
+});
+
+describe("清除泄露和还在跑的任务（写入排队、之后写的照样换掉）", () => {
+  const NO_VAULT = { reveal: () => null, values: () => [] };
+  const entry = (tool: string, q: string) => ({ tool, params: { q }, resultChars: 0, durationMs: 0, outbound: true, error: null });
+  const all = (dir: string) =>
+    ["log.jsonl", "pages/1.md", "pages/1.json", "result.json", "result.md"].map((f) => [f, existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : ""] as const);
+
+  it("日志正写到一半时清除：改写等这一行写完再做，这一行不丢；清除之后交进来的日志、网页、结果也换掉", async () => {
+    const data = tempDir("od-info-purge-live-");
+    const leak = "LIVE-LEAK-5678";
+    const files = new InfoTaskFiles(data, "inf_live", () => "2026-01-01T00:00:00.000Z");
+    files.log(entry("a", `一 ${leak}`));
+    await files.flush();
+    files.log(entry("b", `二 ${leak}`));
+    // appendFile 已经发出去、还没写完（不经过事件循环就不会完成）
+    for (let i = 0; i < 20 && !files.busy; i++) await Promise.resolve();
+    expect(files.busy).toBe(true);
+    // 当时盘上含有泄露值的是 log.jsonl 一个文件；改写排进队列
+    expect(purgeInfoFiles(data, leakRedactor(NO_VAULT, { values: [leak], secretNames: [] }))).toBe(1);
+    expect(readFileSync(join(files.dir, "log.jsonl"), "utf8")).toContain(leak);
+    files.log(entry("c", `三 ${leak}`));
+    files.writePage({ n: 1, url: `https://x.test/${leak}`, finalUrl: "", title: leak, contentType: "text/html", chars: 1, truncated: false, fetchedAt: "t" }, `正文 ${leak}`);
+    files.writeResult({ status: "completed", result: { summary: leak, findings: [], sources: [], gaps: [], submitted: true, truncated: false }, failure: null, usage: {} as never, finishedAt: "t" }, `结论：${leak}`);
+    await infoPurgeSettled(data);
+    await files.close();
+    expect(files.error).toBeNull();
+    const lines = readFileSync(join(files.dir, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { seq: number; tool: string; params: { q: string } });
+    expect(lines.map((l) => [l.seq, l.tool])).toEqual([
+      [1, "a"],
+      [2, "b"],
+      [3, "c"],
+    ]);
+    expect(lines.map((l) => l.params.q)).toEqual(["一 ‹secret:leaked›", "二 ‹secret:leaked›", "三 ‹secret:leaked›"]);
+    for (const [f, text] of all(files.dir)) {
+      expect(text, f).not.toContain(leak);
+      expect(text, f).toContain("‹secret:leaked›");
+    }
+    // 运行器交给模型、交回的文字也过这一遍
+    expect(files.scrubText(`x ${leak}`)).toBe("x ‹secret:leaked›");
+    expect(files.scrubValue({ a: [leak] })).toEqual({ a: ["‹secret:leaked›"] });
+  });
+
+  it("任务目录还没建好（mkdir 还在做）时清除：之后写的照样换掉；写完关掉的不再受影响", async () => {
+    const data = tempDir("od-info-purge-early-");
+    const leak = "EARLY-LEAK-1357";
+    const files = new InfoTaskFiles(data, "inf_early", () => "t");
+    expect(purgeInfoFiles(data, leakRedactor(NO_VAULT, { values: [leak], secretNames: [] }))).toBe(0);
+    files.log(entry("a", leak));
+    await files.close();
+    expect(readFileSync(join(files.dir, "log.jsonl"), "utf8")).toContain("‹secret:leaked›");
+    // 关掉之后再清除别的值：当场改写，不再登记给它
+    const later = "LATER-LEAK-8642";
+    writeFileSync(join(files.dir, "result.md"), `结论 ${later}`);
+    expect(purgeInfoFiles(data, leakRedactor(NO_VAULT, { values: [later], secretNames: [] }))).toBe(1);
+    expect(readFileSync(join(files.dir, "result.md"), "utf8")).toBe("结论 ‹secret:leaked›");
+    expect(files.scrubText(later)).toBe(later);
+  });
+
+  it("任务跑着时清除：之后交给模型的（包括上下文里早先的内容）、写进日志的、交回的结果都换掉", async () => {
+    const leak = "RUN-LEAK-2468";
+    const tool: AgentTool<any> = {
+      name: "mcp__s__leak",
+      label: "leak",
+      description: "清除泄露发生在这次调用中间",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        purgeInfoFiles(h.data, leakRedactor(NO_VAULT, { values: [leak], secretNames: [] }));
+        return { content: [{ type: "text", text: `工具结果 ${leak}` }], details: {} };
+      },
+    };
+    const mcpTools: InfoToolProvider = async () => ({ tools: [tool], close: async () => {} });
+    const h = setup({
+      deps: { mcpTools },
+      steps: [fauxAssistantMessage([{ type: "text", text: `先想想 ${leak}` }, fauxToolCall("mcp__s__leak", {})]), submit(`结论 ${leak}`)],
+    });
+    const out = await h.run();
+    expect(out.status).toBe("completed");
+    expect(JSON.stringify(out)).not.toContain(leak);
+    expect(out.status === "completed" && out.result.summary).toBe("结论 ‹secret:leaked›");
+    // 第二次请求的上下文：早先模型自己写的那段、工具结果都已换掉
+    expect(h.contexts).toHaveLength(2);
+    expect(JSON.stringify(h.contexts[1]!.messages)).not.toContain(leak);
+    expect(lastToolText(h.contexts[1]!)).toContain("工具结果 ‹secret:leaked›");
+    for (const [f, text] of all(infoTaskDir(h.data, h.task.id))) expect(text, f).not.toContain(leak);
   });
 });

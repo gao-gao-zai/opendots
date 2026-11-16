@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { InfoResult } from "@opendots/contracts";
+import { formatInfoResult } from "@opendots/core";
 import { InfoTaskFiles, infoLogFile, infoTaskDir, pageOf, readInfoLog, readInfoPage, readInfoResultText, safeSegment } from "./files.ts";
-import { fitInfoResult, renderInfoResultText } from "./result.ts";
+import { fitInfoResult, renderedLength, renderInfoResultText } from "./result.ts";
 import { checkInfoSettingsPatch } from "./settings-check.ts";
 
 const dirs: string[] = [];
@@ -87,6 +88,31 @@ describe("结果的文字版和截断", () => {
         "没查到的：\n- 没查到 C",
       ].join("\n\n"),
     );
+  });
+
+  it("只有一份格式：result.md 用的 renderInfoResultText 就是 core 的 formatInfoResult（info_result、info_read 也用它）", () => {
+    expect(renderInfoResultText).toBe(formatInfoResult);
+  });
+
+  it("截断用的字数模型和 core 的 formatInfoResult 逐字对得上（随机的结果，含首尾空白、空标题、没注来源）", () => {
+    let seed = 7;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    const word = () => [" ", "", "甲", "ab ", "\n乙", "  x  "][rnd(6)]!.repeat(1 + rnd(4));
+    for (let k = 0; k < 300; k++) {
+      const r = result({
+        summary: word(),
+        findings: Array.from({ length: rnd(5) }, () => ({ claim: word(), sourceRefs: Array.from({ length: rnd(3) }, () => 1 + rnd(12)) })),
+        sources: Array.from({ length: rnd(5) }, (_, i) => ({ n: 1 + rnd(12) + i, kind: (["url", "file", "mcp"] as const)[rnd(3)]!, ref: word(), title: word() })),
+        gaps: Array.from({ length: rnd(4) }, word),
+      });
+      expect(renderedLength(r)).toBe(formatInfoResult(r).length);
+      const max = 1 + rnd(120);
+      const fit = fitInfoResult(r, max);
+      if (fit !== r) expect(formatInfoResult(fit).length).toBeLessThanOrEqual(Math.max(max, "结论：\n（没有写结论）".length));
+    }
   });
 
   it("没超就原样；超了截到 maxChars 以内，结论优先，truncated 记 true", () => {

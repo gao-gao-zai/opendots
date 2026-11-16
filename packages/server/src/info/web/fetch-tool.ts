@@ -128,7 +128,7 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       if (ctx.redact(raw) !== raw) return platformResult("网址里含有已知的密钥，不能发出去。", false, NOT_SENT);
       const checked = checkFetchUrl(raw);
       if (!checked.ok) {
-        ctx.log({ kind: "fetch_hop", detail: { url: raw, error: checked.reason, outbound: false } });
+        ctx.log({ kind: "fetch_hop", detail: { parent: "fetch_url", url: raw, error: checked.reason, outbound: false } });
         return platformResult(`不能抓取：${checked.reason}`, false, NOT_SENT);
       }
       const key = checked.value.url.href;
@@ -142,7 +142,7 @@ export function fetchUrlTool(deps: FetchToolDeps): AgentTool<any> {
       try {
         res = await deps.fetch(key, ctx.task.limits.fetchMaxBytes, sig, (hop) => {
           if (hop.address !== "") connected = true;
-          ctx.log({ kind: "fetch_hop", detail: { url: hop.url, address: hop.address, via: hop.via, status: hop.status, error: hop.error, outbound: hop.address !== "" } });
+          ctx.log({ kind: "fetch_hop", detail: { parent: "fetch_url", url: hop.url, address: hop.address, via: hop.via, status: hop.status, error: hop.error, outbound: hop.address !== "" } });
         });
       } catch (e) {
         // 一跳都没连出去、地址又是 IP（没查 DNS）：什么都没发出去，日志不标外发。

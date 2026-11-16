@@ -2,7 +2,8 @@
 // 抓取客户端：本机起的 HTTP / HTTPS 服务器和假代理，主机名一律用假的解析（测试不联网）。
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { FetchRefusedError, guardedFetch, trustedRequest, type FetchHop, type GuardedFetchOptions } from "./net/fetcher.ts";
+import type { ServerResponse } from "node:http";
+import { FetchRefusedError, guardedFetch, trustedFetch, trustedRequest, type FetchHop, type GuardedFetchOptions } from "./net/fetcher.ts";
 import { HttpClientError } from "./net/http.ts";
 import { fakeLookup, startConnectProxy, startHttp, startHttps, type TestProxy, type TestServer } from "./testing/servers.ts";
 import { TEST_CERT } from "./testing/tls-fixture.ts";
@@ -193,5 +194,88 @@ describe("trustedRequest（搜索来源和 MCP 用）", () => {
     // 自签证书只签了 fetch.test / other.test，IP 字面量的证书校验失败：说明确实建了 TLS 隧道并校验了证书。
     expect(r).toBeInstanceOf(HttpClientError);
     expect(proxy.connects).toEqual([`127.0.0.1:${srv.port}`]);
+  });
+});
+
+describe("trustedFetch（MCP 的 SDK 用的 fetch，和 trustedRequest 同一套规则）", () => {
+  it("响应体按流交出：收到响应头之后不再受 headersTimeoutMs 限制（SSE 可以慢慢来）", async () => {
+    const held: { res: ServerResponse | null } = { res: null };
+    const srv = await keep(
+      startHttp((_req, res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: 1\n\n");
+        held.res = res;
+      }),
+    );
+    const r = await trustedFetch({ env: {}, headersTimeoutMs: 50 })(`http://127.0.0.1:${srv.port}/mcp`, { method: "POST", body: "{}" });
+    expect(r.status).toBe(200);
+    const reader = r.body!.getReader();
+    const first = await reader.read();
+    expect(Buffer.from(first.value!).toString()).toBe("data: 1\n\n");
+    // 等过了响应头的时限再给剩下的
+    await new Promise((done) => setTimeout(done, 150));
+    held.res!.end("data: 2\n\n");
+    let tail = "";
+    for (;;) {
+      const x = await reader.read();
+      if (x.done) break;
+      tail += Buffer.from(x.value).toString();
+    }
+    expect(tail).toBe("data: 2\n\n");
+  });
+
+  it("请求头：调用方的 Authorization 照带，Host、长度、压缩由客户端自己定；gzip 的响应体解压后交出，去掉对不上的头", async () => {
+    const srv = await keep(
+      startHttp((_req, res) => {
+        const z = gzipSync(Buffer.from('{"ok":true}'));
+        res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip", "content-length": String(z.length) });
+        res.end(z);
+      }),
+    );
+    const r = await trustedFetch({ env: {} })(new URL(`http://127.0.0.1:${srv.port}/mcp`), {
+      method: "POST",
+      body: '{"a":1}',
+      headers: new Headers({ Authorization: "Bearer t", Host: "evil.test", "Content-Length": "1", "Accept-Encoding": "identity" }),
+    });
+    expect(await r.json()).toEqual({ ok: true });
+    expect(r.headers.get("content-encoding")).toBeNull();
+    expect(r.headers.get("content-length")).toBeNull();
+    const got = srv.requests[0]!;
+    expect(got.headers.authorization).toBe("Bearer t");
+    expect(got.headers.host).toBe(`127.0.0.1:${srv.port}`);
+    expect(got.headers["content-length"]).toBe("7");
+    expect(got.headers["accept-encoding"]).not.toBe("identity");
+    expect(got.body).toBe('{"a":1}');
+  });
+
+  it("读响应体时中止：流报错、连接断开", async () => {
+    const srv = await keep(
+      startHttp((_req, res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: 1\n\n");
+      }),
+    );
+    const ac = new AbortController();
+    const r = await trustedFetch({ env: {} })(`http://127.0.0.1:${srv.port}/`, { method: "POST", body: "{}", signal: ac.signal });
+    const reader = r.body!.getReader();
+    await reader.read();
+    ac.abort();
+    await expect(reader.read()).rejects.toThrow();
+  });
+
+  it("重定向：redirect 为 error 时报错，别的照原样交回 3xx，都不跟过去；不支持的代理协议、请求体、网址报错", async () => {
+    const srv = await keep(
+      startHttp((_req, res) => {
+        res.writeHead(307, { location: "http://127.0.0.1:1/x" });
+        res.end();
+      }),
+    );
+    const f = trustedFetch({ env: {} });
+    await expect(f(`http://127.0.0.1:${srv.port}/`, { method: "POST", body: "{}", redirect: "error" })).rejects.toThrow(/重定向/);
+    expect((await f(`http://127.0.0.1:${srv.port}/`, { method: "POST", body: "{}", redirect: "manual" })).status).toBe(307);
+    expect(srv.requests).toHaveLength(2);
+    await expect(trustedFetch({ env: { HTTP_PROXY: "socks5://127.0.0.1:1" } })(`http://127.0.0.1:${srv.port}/`)).rejects.toThrow(/不支持 socks5/);
+    await expect(f(`http://127.0.0.1:${srv.port}/`, { method: "POST", body: new Uint8Array([1]) })).rejects.toThrow(/字符串请求体/);
+    await expect(f("file:///etc/passwd")).rejects.toThrow(/只支持 http、https/);
   });
 });

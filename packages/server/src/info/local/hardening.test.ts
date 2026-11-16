@@ -30,6 +30,9 @@ beforeAll(() => {
   w(join(wt, "src", "a.ts"), "export const hello = 1;\n");
   w(join(wt, "src", "deep", "b.ts"), "hello deep\n");
   w(join(wt, "README.md"), "hello readme\n");
+  // 目录名像文件名："*.md" 不该把它下面的文件选进来
+  w(join(wt, "notes.md", "secret.txt"), "hello hidden in dir\n");
+  w(join(wt, "notes.md", "inner.md"), "hello inner md\n");
   w(join(wt, `${"e".repeat(60)}.txt`), "hello long name\n");
   w(join(outside, "secret.txt"), "outside secret\n");
   w(join(outside, "inner", "x.txt"), "x\n");
@@ -127,6 +130,34 @@ describe("glob 不回溯爆炸（模型和 Dot 给的 glob 在主线程上匹配
       await expect(call("read_file", { path: "README.md" })).rejects.toThrow(/不在这次任务限定的路径里/);
       await expect(call("list_dir", { path: "." })).rejects.toThrow(/不在这次任务限定的路径里/);
     }
+  });
+});
+
+describe("没有 / 的 glob 只按文件名（最后一段）匹配", () => {
+  it("ScopeFilter：*.md 选中任意层级下的 .md 文件，不因为上级目录名匹配就选中目录里的别的文件", () => {
+    const f = new ScopeFilter(["*.md"], [wt], "linux");
+    expect(f.covers(0, "README.md")).toBe(true);
+    expect(f.covers(0, "a/b/readme.md")).toBe(true);
+    expect(f.covers(0, "x.md/secret.txt")).toBe(false);
+    expect(f.covers(0, "x.md/deep/y.ts")).toBe(false);
+    expect(f.covers(0, "x.md/inner.md")).toBe(true);
+    // 目录照样能进去找（下面可能有匹配的文件），但不是整个在范围里
+    expect(f.dir(0, "src")).toBe("ancestor");
+    expect(f.dir(0, "x.md/deep")).toBe("ancestor");
+  });
+
+  it("工具：read_file、grep、list_dir 都不给 notes.md/ 目录下的非 .md 文件", async () => {
+    const { call } = await open(task(["*.md"]));
+    expect(await call("read_file", { path: "notes.md/inner.md" })).toContain("hello inner md");
+    await expect(call("read_file", { path: "notes.md/secret.txt" })).rejects.toThrow(/不在这次任务限定的路径里/);
+    const g = await call("grep", { pattern: "hello" });
+    expect(g).toContain("README.md");
+    expect(g).toContain("notes.md/inner.md");
+    expect(g).not.toContain("secret.txt");
+    expect(g).not.toContain("a.ts");
+    const ls = await call("list_dir", { path: "notes.md" });
+    expect(ls).toContain("inner.md");
+    expect(ls).not.toContain("secret.txt");
   });
 });
 

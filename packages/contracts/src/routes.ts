@@ -113,9 +113,16 @@ export interface SearchHit {
 export interface InfoSearchTestResponse {
   hits: SearchHit[];
 }
-/** POST /info/mcp-servers/:id/tools 的返回：服务列出的工具和它们的哈希，给你勾选。 */
+/**
+ * POST /info/mcp-servers/:id/tools 的返回：服务列出的工具和它们的哈希，给你勾选。
+ * 每项是存进设置的那几项（McpAllowedTool），再加上对方自称的 title 和 annotations 里的几个提示（MCP 服务给了才有，
+ * 只给你参考、不当依据，m2-spec 4.3 第 4 条）。勾选时存进设置的仍只是 McpAllowedTool 的字段。
+ */
 export interface McpToolsResponse {
-  tools: McpAllowedTool[];
+  tools: (McpAllowedTool & {
+    title?: string;
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+  })[];
 }
 
 /** GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null）。 */

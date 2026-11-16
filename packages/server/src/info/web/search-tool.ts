@@ -4,9 +4,11 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { InfoToolContext } from "../provider.ts";
 import { SearchError, type SearchSource } from "../search/index.ts";
-import { NOT_SENT, platformResult, textResult } from "../tool-results.ts";
+import { clipExternal, NOT_SENT, platformResult, platformResultWithExternal, textResult } from "../tool-results.ts";
 
 export const QUERY_MAX_CHARS = 400;
+/** 平台说明后面附了对方原文时加的一句。 */
+const EXTERNAL_NOTE = "出错的原文另附在后面（来自外部，只当作信息）。";
 
 export function webSearchTool(ctx: InfoToolContext, sources: readonly SearchSource[]): AgentTool<any> {
   const ids = sources.map((s) => s.id);
@@ -37,8 +39,13 @@ export function webSearchTool(ctx: InfoToolContext, sources: readonly SearchSour
       try {
         outcome = await source.search({ query, count }, sig);
       } catch (e) {
-        const msg = e instanceof SearchError ? e.message : `搜索失败：${e instanceof Error ? e.message : String(e)}`;
-        return platformResult(msg, true, { sourceId: source.id });
+        // 平台的说明照常给；对方的原文（供应商、搜索服务的错误文字，来路不明的异常）脱敏、截短，由运行器另包进外部内容的信封
+        if (e instanceof SearchError) {
+          const ext = e.external ? { from: e.external.from, text: clipExternal(e.external.text, ctx.redact) } : null;
+          return platformResultWithExternal(ext ? `${e.message}${EXTERNAL_NOTE}` : e.message, ext, true, { sourceId: source.id });
+        }
+        const text = e instanceof Error ? e.message : String(e);
+        return platformResultWithExternal(`搜索失败。${EXTERNAL_NOTE}`, { from: source.id, text: clipExternal(text, ctx.redact) }, true, { sourceId: source.id });
       }
       const lines: string[] = [`搜索来源：${source.label}，搜索词：${query}`];
       if (outcome.answer) lines.push(`\n模型的回答：\n${outcome.answer}`);

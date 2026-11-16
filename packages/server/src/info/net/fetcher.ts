@@ -2,10 +2,13 @@
 // 两个 HTTP 客户端（m2-spec 4.3 第 1、2 条）：
 // - guardedFetch：fetch_url 用。每一跳都做字面检查、解析、逐个地址检查（ssrf.ts），连接钉住检查过的地址；
 //   走代理时 CONNECT 写检查过的 IP 字面量。重定向最多 5 次，30 秒是包括读正文在内的总时限。
-// - trustedRequest：搜索来源和 MCP 用。只连你配置的地址，不跟随重定向，不做 SSRF 过滤（SearXNG 常在 127.0.0.1）。
+// - trustedRequest：搜索来源用；trustedFetch：同一套规则包成 fetch 给 MCP 的 SDK 用（mcp/connection.ts）。
+//   只连你配置的地址，不跟随重定向，不做 SSRF 过滤（SearXNG 常在 127.0.0.1），代理照 HTTPS_PROXY / NO_PROXY 走（m2-spec 4.3 第 1 条
+//   "搜索来源和 MCP 服务用另一个 HTTP 客户端"）。
 import type { IncomingHttpHeaders } from "node:http";
+import { Readable } from "node:stream";
 import { checkFetchUrl, resolveChecked, systemLookup, type LookupFn, type SsrfPolicy } from "../ssrf.ts";
-import { HttpClientError, httpRequest, type HttpRequestOptions, type HttpResponse } from "./http.ts";
+import { HttpClientError, httpRequest, httpStream, type HttpRequestOptions, type HttpResponse } from "./http.ts";
 import { authority, proxyFor, type ProxyEnv } from "./proxy.ts";
 
 export const FETCH_TIMEOUT_MS = 30_000;
@@ -193,4 +196,66 @@ export async function trustedRequest(o: TrustedRequestOptions): Promise<HttpResp
     signal: withTimeout(o.signal, o.timeoutMs ?? FETCH_TIMEOUT_MS),
     ...(o.ca ? { ca: o.ca } : {}),
   });
+}
+
+export interface TrustedFetchOptions {
+  /** 读代理设置用的环境变量（平台自己的 hostEnv）。 */
+  env: ProxyEnv;
+  ca?: HttpRequestOptions["ca"];
+  /** 连上、发出请求、等到响应头的时限（之后读响应体只看调用方的 signal），默认 60 秒。 */
+  headersTimeoutMs?: number;
+}
+
+type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+/** 不带响应体的状态码（构造 Response 时不能给 body）。 */
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+/** 这些请求头由客户端自己定（Host、长度、压缩、连接），调用方给的丢掉。 */
+const OWN_HEADERS = new Set(["host", "content-length", "transfer-encoding", "accept-encoding", "connection"]);
+
+/**
+ * 可信客户端包成 fetch（给 MCP 的 SDK，m2-spec 4.3 第 1、4 条）：和 trustedRequest 同一套代理规则（https 读 HTTPS_PROXY、
+ * http 读 HTTP_PROXY，NO_PROXY 命中的直连，只支持 http:// 代理，别的协议报错、不悄悄直连），走代理时 CONNECT 到主机名；
+ * 不检查地址；不跟随重定向（redirect 为 "error" 时 3xx 直接报错，令牌不会被带到别的地址）；响应体按流交出去（SSE）。
+ * 只认字符串请求体（SDK 发的是 JSON 字符串）。
+ */
+export function trustedFetch(o: TrustedFetchOptions): FetchLike {
+  return async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : String(input));
+    if (url.protocol !== "http:" && url.protocol !== "https:") throw new HttpClientError("protocol", `只支持 http、https：${url.protocol}`);
+    if (init.body !== undefined && init.body !== null && typeof init.body !== "string") throw new TypeError("trustedFetch 只支持字符串请求体");
+    const choice = proxyFor(url, o.env);
+    if (choice.kind === "unsupported") throw new HttpClientError("proxy", choice.reason);
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+    new Headers(init.headers).forEach((v, k) => {
+      if (!OWN_HEADERS.has(k)) headers[k] = v;
+    });
+    const port = url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
+    const res = await httpStream({
+      method,
+      url,
+      headers,
+      ...(typeof init.body === "string" ? { body: init.body } : {}),
+      plan: choice.kind === "proxy" ? { address: null, proxy: choice.url, connectTo: authority(url.hostname, port) } : { address: null, proxy: null },
+      signal: init.signal ?? new AbortController().signal,
+      headersTimeoutMs: o.headersTimeoutMs ?? 60_000,
+      ...(o.ca ? { ca: o.ca } : {}),
+    });
+    if (init.redirect === "error" && REDIRECT.has(res.status)) {
+      res.body.destroy();
+      throw new HttpClientError("redirect", `对方返回了重定向（HTTP ${res.status}），不跟随重定向`);
+    }
+    const out = new Headers();
+    for (const [k, v] of Object.entries(res.headers)) {
+      if (v === undefined) continue;
+      // 解压过的响应体：原来的压缩方式和长度对不上了
+      if (res.decoded && (k === "content-encoding" || k === "content-length")) continue;
+      for (const x of Array.isArray(v) ? v : [v]) out.append(k, x);
+    }
+    const empty = NULL_BODY.has(res.status) || method === "HEAD";
+    if (empty) res.body.destroy();
+    const body = empty ? null : (Readable.toWeb(res.body) as ReadableStream<Uint8Array>);
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: out });
+  };
 }

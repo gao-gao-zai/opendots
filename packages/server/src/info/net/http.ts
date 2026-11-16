@@ -258,8 +258,8 @@ function portOf(url: URL): number {
   return url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
 }
 
-/** 发一次请求，读完（或读到上限）响应体。不跟随重定向。 */
-export async function httpRequest(o: HttpRequestOptions): Promise<HttpResponse> {
+/** 发出请求、等到响应头（连接、隧道、TLS、请求都按 plan 来）。返回响应和断开整个连接的函数。 */
+async function openRequest(o: Omit<HttpRequestOptions, "maxBytes" | "method"> & { method: string }): Promise<{ res: IncomingMessage; destroyAll: () => void }> {
   if (o.signal.aborted) throw abortError(o.signal);
   const host = hostOf(o.url);
   const port = portOf(o.url);
@@ -303,7 +303,65 @@ export async function httpRequest(o: HttpRequestOptions): Promise<HttpResponse> 
     const code = (e as NodeJS.ErrnoException).code ?? "error";
     throw new HttpClientError(code, `请求失败：${code === "error" ? (e as Error).message : code}`);
   }
+  return { res, destroyAll };
+}
+
+/** 发一次请求，读完（或读到上限）响应体。不跟随重定向。 */
+export async function httpRequest(o: HttpRequestOptions): Promise<HttpResponse> {
+  const { res, destroyAll } = await openRequest(o);
   const { body, truncated } = await readBody(res, o.maxBytes, o.signal, destroyAll);
-  sock.destroy();
+  destroyAll();
   return { status: res.statusCode ?? 0, headers: res.headers, body, truncated };
+}
+
+export interface HttpStreamOptions extends Omit<HttpRequestOptions, "maxBytes" | "method"> {
+  method: string;
+  /** 只管到收到响应头为止（连接、隧道、TLS、等响应头）；之后读响应体只看 signal。 */
+  headersTimeoutMs?: number;
+}
+
+export interface HttpStreamResponse {
+  status: number;
+  statusText: string;
+  headers: IncomingHttpHeaders;
+  /** 解压过的响应体（照 Content-Encoding 接上解压流）；读完、出错、被中止、或者调用方销毁它时连接一并断开。 */
+  body: Readable;
+  /** 响应体是不是解压过（这时原来的 Content-Encoding、Content-Length 不再对得上）。 */
+  decoded: boolean;
+}
+
+/**
+ * 发一次请求，拿到响应头就返回，响应体按流交给调用方（MCP 的 SSE 响应要边读边处理，不能等读完）。
+ * 字节上限由调用方在流上自己数（mcp/connection.ts）。不跟随重定向。
+ */
+export async function httpStream(o: HttpStreamOptions): Promise<HttpStreamResponse> {
+  const headersSignal = o.headersTimeoutMs ? AbortSignal.any([o.signal, AbortSignal.timeout(o.headersTimeoutMs)]) : o.signal;
+  const { res, destroyAll } = await openRequest({ ...o, signal: headersSignal });
+  let body: Readable;
+  let parts: Duplex[];
+  try {
+    ({ stream: body, parts } = decoded(res));
+  } catch (e) {
+    destroyAll();
+    throw e;
+  }
+  const fail = (err: Error) => {
+    for (const p of parts) p.destroy();
+    if (!body.destroyed) body.destroy(err);
+    destroyAll();
+  };
+  const onAbort = () => fail(abortError(o.signal));
+  if (o.signal.aborted) onAbort();
+  else o.signal.addEventListener("abort", onAbort, { once: true });
+  // 解压流不会自己把底下的错误传上来：对方断开、解压失败都让交出去的流报错
+  const onError = (e: NodeJS.ErrnoException) => fail(new HttpClientError(e.code ?? "body", `读响应失败：${e.code ?? e.message}`));
+  if (body !== res) res.on("error", onError);
+  for (const p of parts) if (p !== body) p.on("error", onError);
+  res.on("aborted", () => fail(new HttpClientError("body", "连接在读响应时断开了")));
+  body.on("error", ignore);
+  body.once("close", () => {
+    o.signal.removeEventListener("abort", onAbort);
+    destroyAll();
+  });
+  return { status: res.statusCode ?? 0, statusText: res.statusMessage ?? "", headers: res.headers, body, decoded: parts.length > 0 };
 }

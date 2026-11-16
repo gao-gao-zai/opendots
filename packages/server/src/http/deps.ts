@@ -16,6 +16,8 @@ import type { Scheduler } from "./sse.ts";
 
 /** 只记方法和路径，不记查询串（配对码在查询串里，7.4）。 */
 export interface HttpLogger {
+  /** 普通的记录（比如试搜用了多少模型请求、花了多少钱）；没有时记成 warn。 */
+  info?(msg: string, fields?: Record<string, unknown>): void;
   warn(msg: string, fields?: Record<string, unknown>): void;
   error(msg: string, fields?: Record<string, unknown>): void;
 }
@@ -31,9 +33,27 @@ export interface PurgeLeakInput {
  * 出错时抛 ApiError（`errors.ts`），文字里不带密钥。
  */
 export interface InfoProbes {
-  searchTest(req: InfoSearchTestRequest): Promise<InfoSearchTestResponse>;
+  searchTest(req: InfoSearchTestRequest, opts?: InfoProbeCall): Promise<InfoSearchTestResponse>;
   /** serverId 是 `settings.info.mcpServers` 里的编号。 */
-  mcpTools(serverId: string): Promise<McpToolsResponse>;
+  mcpTools(serverId: string, opts?: InfoProbeCall): Promise<McpToolsResponse>;
+}
+
+/** 一次探测调用的附带项。 */
+export interface InfoProbeCall {
+  /** HTTP 请求的中止信号：网页断开时探测跟着停下，不再等到默认时限。 */
+  signal?: AbortSignal;
+  /**
+   * 探测用了信息搜集模型（model_native 试搜）时，请求结束后报一次这次的用量和花费（成败都报）。试搜不登记任务、不产生事件
+   * （m2-spec 8.1），花费不计入任何 Dot 的日花费，由 HTTP 层写进平台日志。
+   */
+  onUsage?: (usage: InfoProbeUsage) => void;
+}
+
+export interface InfoProbeUsage {
+  modelRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
 }
 
 export interface HttpAppDeps {

@@ -3,15 +3,14 @@
 // 场景测试经 createOpenDots 的 `options.info.searchSource` 把设置里的每个搜索来源都换掉：登记过的换成假的，
 // 没登记的一律报错，绝不建内置的来源（那会去连真的 Brave、Tavily、SearXNG，测试不联网）。
 import type { SearchHit, SearchSourceConfig } from "@opendots/contracts";
-import type { OpenDotsOptions } from "@opendots/server";
+import type { OpenDotsOptions, SearchOutcome, SearchRequest, SearchSource } from "@opendots/server";
+
+/** server 的搜索来源接口（info/search/types.ts）。 */
+export type { SearchOutcome, SearchRequest, SearchSource };
 
 type InfoOptions = NonNullable<OpenDotsOptions["info"]>;
 /** 替换搜索来源的钩子（`options.info.searchSource`）。 */
 export type SearchSourceOverride = NonNullable<InfoOptions["searchSource"]>;
-/** server 的 SearchSource（info/search/types.ts）。@opendots/server 不导出这个类型，从 createOpenDots 的选项上取。 */
-export type SearchSource = NonNullable<ReturnType<SearchSourceOverride>>;
-export type SearchRequest = Parameters<SearchSource["search"]>[0];
-export type SearchOutcome = Awaited<ReturnType<SearchSource["search"]>>;
 
 /** 一次搜索的回复：结果列表、带 answer 的完整结果、一个错误（搜索失败），或者看了搜索词再决定。 */
 export type SearchReply =
