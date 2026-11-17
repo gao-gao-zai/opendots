@@ -195,6 +195,29 @@ export type RunnerRequestResponse =
   | { kind: "decision"; optionId: string }
   | { kind: "answer"; text: string; answers?: Record<string, string> };
 
+/** runner 回的 JSON-RPC 错误码（除了 JSON-RPC 自己的几个）。 */
+export const RUNNER_ERRORS = {
+  parseError: -32700,
+  invalidRequest: -32600,
+  methodNotFound: -32601,
+  invalidParams: -32602,
+  internal: -32603,
+  /** 协议版本不一致（m4-spec 5.10）。 */
+  protocolMismatch: -32001,
+  /** SDK 入口文件不存在。 */
+  sdkNotFound: -32002,
+  /** SDK 加载失败。 */
+  sdkLoadFailed: -32003,
+  /** 还没 initialize，或者会话还没打开、已经关了。 */
+  notReady: -32004,
+  /** 回复的请求已经不在等待。 */
+  requestNotLive: -32005,
+  /** 回复的格式不对（选项不存在等），请求保持等待。 */
+  invalidResponse: -32006,
+  /** 打开会话失败。 */
+  openFailed: -32007,
+} as const;
+
 // ---------- 各方法的参数和结果 ----------
 
 export interface InitializeParams {
@@ -215,8 +238,11 @@ export interface InitializeResult {
 }
 
 export interface ProbeParams {
+  /** 订阅登录时是条目的配置目录；API 密钥时为 null，runner 自己建一个临时目录，用完删掉。 */
   configDir: string | null;
   auth: "api_key" | "subscription";
+  /** Claude 进程的基础环境变量（白名单，m4-spec 9.3）。API 密钥模式下 runner 另填一个假密钥和不可达的接口地址，检测不调模型。 */
+  env: Record<string, string>;
 }
 
 export interface ProbeModel {
@@ -238,7 +264,8 @@ export interface ProbeResult {
 
 /**
  * 参数照 contracts 的 OpenSessionInput，档位和联网开关是统一的（m4-spec 5.4）。
- * `sessionId` 新开时由核心预先生成；`resume` 恢复时给。
+ * `sessionId` 新开时由核心预先生成；`resume` 恢复时给。另加认证方式、配置目录、代理和客户端标识，
+ * runner 据此拼 Claude 进程的环境变量（m4-spec 5.5）。
  */
 export interface SessionOpenParams {
   agentId: string;
@@ -256,7 +283,14 @@ export interface SessionOpenParams {
   mcpServers: RunnerMcpServer[];
   sessionId: string | null;
   resume: { nativeThreadId: string } | null;
-  stateDir: string | null;
+  /** 认证方式（m4-spec 5.6）。订阅登录时不设 ANTHROPIC_API_KEY、ANTHROPIC_BASE_URL。 */
+  auth: "api_key" | "subscription";
+  /** CLAUDE_CONFIG_DIR：API 密钥时是 `<stateDir>/claude`，订阅登录时是条目的配置目录（m4-spec 5.3）。 */
+  configDir: string;
+  /** 模型接口代理（m4-spec 9.2）；关了代理时为 null，真密钥已经在 env 里。 */
+  modelApi: { baseUrl: string; token: string } | null;
+  /** CLAUDE_AGENT_SDK_CLIENT_APP 的值，`opendots/<版本>`。 */
+  clientApp: string;
 }
 
 export interface SessionOpenResult {
@@ -264,14 +298,21 @@ export interface SessionOpenResult {
 }
 
 export interface TurnStartParams {
+  /** 核心的轮次编号，事件里的 turnId 用它。 */
+  turnId: string;
   text: string;
   /** 推入的 user 消息的 uuid，也是 nativeTurnId（m4-spec 5.8）。 */
   uuid: string;
 }
 
 export interface TurnSteerParams {
+  turnId: string;
   text: string;
   uuid: string;
+}
+
+export interface TurnInterruptParams {
+  turnId: string;
 }
 
 export interface RequestRespondParams {
@@ -292,7 +333,7 @@ export interface RunnerMethodMap {
   "session.open": { params: SessionOpenParams; result: SessionOpenResult };
   "turn.start": { params: TurnStartParams; result: null };
   "turn.steer": { params: TurnSteerParams; result: RunnerSteerResult };
-  "turn.interrupt": { params: EmptyParams; result: null };
+  "turn.interrupt": { params: TurnInterruptParams; result: null };
   "request.respond": { params: RequestRespondParams; result: null };
   "session.compact": { params: SessionCompactParams; result: null };
   "session.close": { params: EmptyParams; result: null };

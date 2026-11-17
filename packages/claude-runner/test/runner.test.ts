@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: MIT
+// runner 的 JSON-RPC（m4-spec 5.4）：直接喂行，看写出去的行。SDK 用假的，不起 CLI。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RUNNER_ERRORS, RUNNER_PROTOCOL_VERSION } from "../src/protocol.ts";
+import { PROBE_API_KEY, PROBE_BASE_URL, Runner } from "../src/runner.ts";
+import type { SdkModule } from "../src/sdk-types.ts";
+import { FakeSdk, tick } from "./helpers.ts";
+import { openParams } from "./replay.ts";
+
+interface Frame {
+  jsonrpc: "2.0";
+  id?: number | string | null;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+let dir: string;
+let sdkPath: string;
+let bundled: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "od-runner-test-"));
+  const pkg = path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.3.326" }));
+  sdkPath = path.join(pkg, "sdk.mjs");
+  fs.writeFileSync(sdkPath, "export {};\n");
+  const native = path.join(dir, "node_modules", "@anthropic-ai", `claude-agent-sdk-linux-${process.arch}`);
+  fs.mkdirSync(native, { recursive: true });
+  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`, version: "0.3.326" }));
+  bundled = path.join(native, "claude");
+  fs.writeFileSync(bundled, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function harness(over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg?: string | null } = {}) {
+  const frames: Frame[] = [];
+  const exits: number[] = [];
+  const sdk = new FakeSdk();
+  const loaded: string[] = [];
+  const cliCalls: string[] = [];
+  const runner = new Runner({
+    write: (line) => frames.push(JSON.parse(line) as Frame),
+    exit: (c) => exits.push(c),
+    env: { PATH: "/nonexistent-bin", ANTHROPIC_API_KEY: "sk-runner-own-env" },
+    isRoot: false,
+    sdkPathArg: over.sdkPathArg === undefined ? sdkPath : over.sdkPathArg,
+    loadSdk:
+      over.loadSdk ??
+      (async (p) => {
+        loaded.push(p);
+        return sdk;
+      }),
+    cliVersion: async (exe) => {
+      cliCalls.push(exe);
+      return "2.1.326";
+    },
+    realpath: (p) => p,
+    stderr: () => {},
+  });
+  let nextId = 1;
+  const call = async (method: string, params: unknown = {}): Promise<Frame> => {
+    const id = nextId++;
+    runner.handleLine(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    for (let i = 0; i < 50; i++) {
+      const f = frames.find((x) => x.id === id);
+      if (f) return f;
+      await tick(1);
+    }
+    throw new Error(`${method} 没有回复`);
+  };
+  const init = () => call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath, executable: null });
+  return { runner, frames, exits, sdk, loaded, cliCalls, call, init };
+}
+
+describe("initialize", () => {
+  it("读 SDK 版本，找 SDK 自带的 claude，问它的版本", async () => {
+    const h = harness();
+    const r = await h.init();
+    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
+    expect(h.loaded).toEqual([sdkPath]);
+    expect(h.cliCalls).toEqual([fs.realpathSync(bundled)]);
+  });
+
+  it("条目指定了 claude 时用它", async () => {
+    const h = harness();
+    await h.call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath, executable: "/opt/my/claude" });
+    expect(h.cliCalls).toEqual(["/opt/my/claude"]);
+  });
+
+  it("协议版本不一致：回自己的版本，不加载 SDK，之后的方法一律 notReady", async () => {
+    const h = harness();
+    const r = await h.call("initialize", { protocolVersion: 99, sdkPath, executable: null });
+    expect(r.result).toMatchObject({ protocolVersion: RUNNER_PROTOCOL_VERSION, sdkVersion: null });
+    expect(h.loaded).toEqual([]);
+    expect((await h.call("probe", { configDir: null, auth: "api_key", env: {} })).error?.code).toBe(RUNNER_ERRORS.notReady);
+    expect((await h.call("session.open", openParams())).error?.code).toBe(RUNNER_ERRORS.notReady);
+  });
+
+  it("找不到 SDK → sdkNotFound；加载失败 → sdkLoadFailed", async () => {
+    const h = harness({ sdkPathArg: null });
+    const r = await h.call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: path.join(dir, "nope.mjs"), executable: null });
+    expect(r.error?.code).toBe(RUNNER_ERRORS.sdkNotFound);
+    const h2 = harness({ loadSdk: async () => Promise.reject(new Error("坏了")) });
+    const r2 = await h2.init();
+    expect(r2.error).toEqual({ code: RUNNER_ERRORS.sdkLoadFailed, message: "加载 Claude Agent SDK 失败：坏了" });
+  });
+
+  it("initialize 没给 sdkPath 时用命令行的 --sdk", async () => {
+    const h = harness();
+    const r = await h.call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: "", executable: null });
+    expect(r.result).toMatchObject({ sdkVersion: "0.3.326" });
+  });
+});
+
+describe("帧", () => {
+  it("解析不了 → parseError；没有方法 → methodNotFound；不是请求 → invalidRequest", async () => {
+    const h = harness();
+    h.runner.handleLine("{not json");
+    h.runner.handleLine(JSON.stringify({ jsonrpc: "2.0", id: 5 }));
+    h.runner.handleLine("   ");
+    expect(h.frames).toEqual([
+      { jsonrpc: "2.0", id: null, error: { code: RUNNER_ERRORS.parseError, message: "无法解析的行" } },
+      { jsonrpc: "2.0", id: null, error: { code: RUNNER_ERRORS.invalidRequest, message: "不是 JSON-RPC 请求" } },
+    ]);
+    expect((await h.call("nope")).error?.code).toBe(RUNNER_ERRORS.methodNotFound);
+  });
+
+  it("会话没打开时 turn.start 等 → notReady", async () => {
+    const h = harness();
+    await h.init();
+    expect((await h.call("turn.start", { turnId: "t", text: "x", uuid: "u" })).error?.code).toBe(RUNNER_ERRORS.notReady);
+    expect((await h.call("request.respond", { requestId: "r", response: { kind: "decision", optionId: "allow" } })).error?.code).toBe(RUNNER_ERRORS.notReady);
+  });
+});
+
+describe("probe", () => {
+  it("API 密钥：假密钥加不可达地址，不推消息，读模型和认证，关掉 query，删掉临时目录", async () => {
+    const h = harness();
+    await h.init();
+    const r = await h.call("probe", { configDir: null, auth: "api_key", env: { PATH: "/bin", HOME: "/home/u", ANTHROPIC_API_KEY: "sk-should-drop" } });
+    expect(r.result).toEqual({
+      models: [
+        { id: "default", displayName: "Default", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "sonnet", displayName: "Sonnet", efforts: ["low", "medium", "high"] },
+      ],
+      apiKeySource: "ANTHROPIC_API_KEY",
+      tokenSource: "none",
+      authenticated: true,
+      message: null,
+    });
+    const q = h.sdk.last;
+    expect(q.options.env.ANTHROPIC_API_KEY).toBe(PROBE_API_KEY);
+    expect(q.options.env.ANTHROPIC_BASE_URL).toBe(PROBE_BASE_URL);
+    expect(Object.values(q.options.env)).not.toContain("sk-should-drop");
+    expect(Object.values(q.options.env)).not.toContain("sk-runner-own-env");
+    expect(q.options.settingSources).toEqual([]);
+    expect(q.options.mcpServers).toEqual({});
+    expect(q.options.pathToClaudeCodeExecutable).toBe(fs.realpathSync(bundled));
+    await tick(3);
+    expect(q.pushed).toEqual([]);
+    expect(q.closed).toBe(true);
+    expect(fs.existsSync(q.options.cwd)).toBe(false);
+    expect(fs.existsSync(q.options.env.CLAUDE_CONFIG_DIR!)).toBe(false);
+  });
+
+  it("订阅登录：用条目的配置目录，不设 ANTHROPIC_*；没有登录凭据时 authenticated=false 并提示 /login", async () => {
+    const h = harness();
+    await h.init();
+    h.sdk.onQuery = (q) => {
+      q.account = { tokenSource: "none", apiKeySource: "none" };
+    };
+    const cfg = path.join(dir, "cfg");
+    fs.mkdirSync(cfg);
+    const r = await h.call("probe", { configDir: cfg, auth: "subscription", env: { PATH: "/bin", ANTHROPIC_BASE_URL: "http://x" } });
+    expect(r.result).toMatchObject({ authenticated: false, tokenSource: "none" });
+    expect((r.result as { message: string }).message).toContain(`CLAUDE_CONFIG_DIR=${cfg} claude`);
+    const q = h.sdk.last;
+    expect(Object.keys(q.options.env).filter((k) => k.startsWith("ANTHROPIC_"))).toEqual([]);
+    expect(q.options.env.CLAUDE_CONFIG_DIR).toBe(cfg);
+    expect(q.options.settings).toEqual({ autoMemoryEnabled: false });
+    // 条目的配置目录不能删。
+    expect(fs.existsSync(cfg)).toBe(true);
+
+    h.sdk.onQuery = (q2) => {
+      q2.account = { tokenSource: "claude.ai", subscriptionType: "max" };
+    };
+    expect((await h.call("probe", { configDir: cfg, auth: "subscription", env: {} })).result).toMatchObject({ authenticated: true, message: null });
+  });
+
+  it("API 密钥没用上 → authenticated=false；CLI 起不来 → 出错", async () => {
+    const h = harness();
+    await h.init();
+    h.sdk.onQuery = (q) => {
+      q.account = { apiKeySource: "none" };
+    };
+    expect((await h.call("probe", { configDir: null, auth: "api_key", env: {} })).result).toMatchObject({ authenticated: false });
+    h.sdk.onQuery = (q) => {
+      q.initError = new Error("CLI 退出了");
+    };
+    const r = await h.call("probe", { configDir: null, auth: "api_key", env: {} });
+    expect(r.error).toEqual({ code: RUNNER_ERRORS.internal, message: "检测 Claude 失败：CLI 退出了" });
+  });
+});
+
+describe("会话", () => {
+  it("session.open → ready 事件；turn.start 的事件以通知发回；session.close 先回复再退出", async () => {
+    const h = harness();
+    await h.init();
+    const open = await h.call("session.open", openParams());
+    expect(open.result).toEqual({ nativeThreadId: "aaaaaaaa-1111-4111-8111-000000000001" });
+    expect(h.frames.find((f) => f.method === "event" && f.params?.type === "session.updated")?.params).toMatchObject({
+      status: "ready",
+      sandboxMatches: null,
+      sandbox: { preset: "ask", network: false },
+    });
+    expect((await h.call("session.open", openParams())).error?.code).toBe(RUNNER_ERRORS.invalidRequest);
+    expect((await h.call("turn.start", { turnId: "turn-1", text: "hi", uuid: "u-1" })).result).toBeNull();
+    expect(h.frames.filter((f) => f.method === "event").map((f) => f.params?.type)).toEqual(["session.updated", "turn.updated", "item.updated"]);
+    expect((await h.call("turn.start", { turnId: "turn-2", text: "again", uuid: "u-2" })).error?.code).toBe(RUNNER_ERRORS.invalidRequest);
+    expect((await h.call("turn.steer", { turnId: "turn-1", text: "more", uuid: "u-3" })).result).toBe("steered");
+    expect((await h.call("turn.steer", { turnId: "turn-x", text: "more", uuid: "u-4" })).result).toBe("no_active_turn");
+    expect((await h.call("request.respond", { requestId: "req:none", response: { kind: "decision", optionId: "allow" } })).error?.code).toBe(
+      RUNNER_ERRORS.requestNotLive,
+    );
+    await tick(2);
+    expect(h.sdk.last.pushed.map((m) => [m.uuid, m.priority ?? null])).toEqual([
+      ["u-1", null],
+      ["u-3", "next"],
+    ]);
+    const close = await h.call("session.close");
+    expect(close.result).toBeNull();
+    expect(h.exits).toEqual([0]);
+    expect(h.sdk.last.closed).toBe(true);
+    // 退出之后不再写。
+    const n = h.frames.length;
+    h.runner.notify("log", { level: "info", message: "x" });
+    expect(h.frames.length).toBe(n);
+  });
+
+  it("CLI 意外退出（消息流结束）→ runner 退出 1", async () => {
+    const h = harness();
+    await h.init();
+    await h.call("session.open", openParams());
+    h.sdk.last.end(new Error("boom"));
+    await tick(3);
+    expect(h.exits).toEqual([1]);
+  });
+
+  it("标准输入关闭 → 关掉 query，退出 0", async () => {
+    const h = harness();
+    await h.init();
+    await h.call("session.open", openParams());
+    await h.runner.stdinClosed();
+    expect(h.sdk.last.closed).toBe(true);
+    expect(h.exits).toEqual([0]);
+  });
+});
