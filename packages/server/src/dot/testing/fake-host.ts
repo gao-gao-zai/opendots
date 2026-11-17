@@ -27,6 +27,7 @@ import {
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
   eventStream,
+  effectiveNetwork,
   ids,
   patrolIntervalProblem,
   type Command,
@@ -1187,7 +1188,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       // 里程碑 4：假宿主只开 Codex。
       runtimeId: CODEX_RUNTIME_ID,
       levelRequested: null,
-      effectiveNetwork: p.network,
+      effectiveNetwork: effectiveNetwork({ id: CODEX_RUNTIME_ID, kind: "codex", launch: null }, p.preset, p.network),
       capabilities: codexCapabilities(),
       stateDir: null,
       costUsd: null,

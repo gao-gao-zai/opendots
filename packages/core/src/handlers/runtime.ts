@@ -4,6 +4,7 @@
 import {
   BUILTIN_RUNTIME_IDS,
   CODEX_RUNTIME_ID,
+  PRESET_LABEL,
   accountIdFor,
   supportedLevels,
   type AgentRuntime,
@@ -50,6 +51,21 @@ function checkName(d: Draft, raw: string, selfId: string | null): string {
 /** 密钥名要在密钥库里（m4-spec 9.2）。 */
 function checkSecret(d: Draft, name: string, what: string): void {
   if (!d.secretNames().includes(name)) reject("not_found", `${what}用的密钥 ${name} 不存在：先在设置里存好密钥`);
+}
+
+/**
+ * 改配置不能去掉还有 Agent 在用的档位（m4-spec 3.2）：没归档的 Agent 用着某一档时，launch.levels 里不能删掉这一档，
+ * 不然它们下次开会话才失败。改这一档的内容照常可以。
+ */
+function checkLevelsInUse(d: Draft, cur: AgentRuntime, next: AgentRuntime): void {
+  const kept = supportedLevels(next);
+  for (const level of supportedLevels(cur)) {
+    if (kept.includes(level)) continue;
+    const using = d.find("agents", { runtimeId: cur.id }).filter((a) => a.preset === level && a.status !== "archived").length;
+    if (using > 0) {
+      reject("invalid_state", `还有 ${using} 个没归档的 Agent 在用「${cur.name}」的"${PRESET_LABEL[level]}"，不能去掉这一档：先归档它们，或者只改这一档的内容`);
+    }
+  }
 }
 
 /**
@@ -202,6 +218,7 @@ export const runtimeHandlers: H = {
     }
     checkConfig(d, next);
     if (next.enabled) checkEnable(next);
+    checkLevelsInUse(d, cur, next);
     const configChanged = !same(cur.launch, next.launch) || !same(cur.modelApi, next.modelApi) || !same(cur.claude, next.claude);
     const enabledNow = next.enabled && !cur.enabled;
     const saved = d.put("agentRuntimes", withLevels({ ...next, updatedAt: d.now }));

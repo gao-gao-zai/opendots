@@ -208,7 +208,7 @@ function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrde
     "",
     "现状（平台生成）：",
     `- 状态：${a.status}，已跑 ${a.turnCount} 轮`,
-    `- 预设：${PRESET_LABEL[a.preset]}${a.network ? "，联网" : ""}`,
+    `- 预设：${PRESET_LABEL[a.preset]}${a.effectiveNetwork ? "，联网" : ""}`,
     `- 项目：${oneLine(projectName, 200)}（${ws.projectId}）`,
     `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`,
     `- 任务单：${wo ? `「${oneLine(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
@@ -334,8 +334,27 @@ function planResult(d: Draft, plan: SpawnPlan, workspaceId: string): { agent?: s
 }
 
 /**
+ * 批准派活时重新核对（m4-spec 3.4、3.6、7.1）：等批准的这段时间里条目可能删了、停用了、变得不可用，
+ * 档位可能不再支持，Dot 的权限上限可能收紧了。还能派返回 null，不能派返回原因（"没有启动"由调用方补）。
+ */
+export function staleSpawnReason(d: Draft, a: Agent): string | null {
+  const rt = runtimeOf(d, a.runtimeId);
+  if (!rt) return `外部智能体 ${a.runtimeId} 已经删了`;
+  const why = unusableReason(rt);
+  if (why) return why;
+  if (!supportedLevels(rt).includes(a.preset)) return `「${rt.name}」现在不支持"${PRESET_LABEL[a.preset]}"`;
+  const dot = a.dotId ? d.get("dots", a.dotId) : null;
+  const requested = a.levelRequested ?? a.preset;
+  if (dot && PRESET_RANK[requested] > PRESET_RANK[dot.permissionCeiling]) {
+    return `"${PRESET_LABEL[requested]}"超过了「${oneLine(dot.name, 60)}」现在的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"`;
+  }
+  return null;
+}
+
+/**
  * 派活的批准卡片（m4-spec 3.5）：写出条目、档位、实际的约束强度，以及为什么要批准。
- * Codex 的标题和以前逐字相同（D-135 第 3 点）。
+ * Codex 的标题和以前逐字相同（D-135 第 3 点）：完全访问那句已经写明管不住，"联网"仍按开关写；
+ * 实际联网（effectiveNetwork）在卡片的 data 里。别的条目按实际联网写。
  */
 function spawnApprovalText(plan: SpawnPlan, network: boolean): string {
   const { rt, level } = plan;
@@ -343,7 +362,7 @@ function spawnApprovalText(plan: SpawnPlan, network: boolean): string {
     return [level === "full_access" ? "完全访问：能读写你所有的文件，包括 ~/.ssh，做不到拒绝读取" : null, network ? "联网" : null].filter(Boolean).join("；");
   }
   const e = enforcement(rt, level, network);
-  return `${spawnApprovalReason(rt, rt.name, level, network)}；档位"${PRESET_LABEL[level]}"${network ? "、联网" : ""}：${enforcementText(rt, e)}`;
+  return `${spawnApprovalReason(rt, rt.name, level, network)}；档位"${PRESET_LABEL[level]}"${plan.effectiveNetwork ? "、联网" : ""}：${enforcementText(rt, e)}`;
 }
 
 function spawnApprovalData(plan: SpawnPlan, network: boolean): Record<string, unknown> {

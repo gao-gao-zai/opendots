@@ -167,6 +167,28 @@ describe("runtime.update（13.1、5.3）", () => {
     s.run("user", { type: "runtime.update", payload: { runtimeId: id, launch: { command: "/usr/bin/agent", levels: { read_only: { modeId: "plan" } } } } } as CommandBodyInput);
     expect(s.get("agentRuntimes", id).status.supportedLevels).toEqual(["read_only", "full_access"]);
   });
+
+  it("去掉还有没归档的 Agent 在用的档位：拒绝并写明几个；改这一档的内容可以；只剩已归档的可以去掉", () => {
+    const { s, rootWs } = setup();
+    const id = addAcp(s, "agentl", { levels: { read_only: { modeId: "plan" }, workspace_write: { modeId: "edit" } } });
+    const create = () =>
+      (s.run("user", { type: "agent.create", payload: { workspaceId: rootWs, title: "l", brief: "b", preset: "read_only", runtimeId: id } } as CommandBodyInput).result as { agentId: string })
+        .agentId;
+    const a = create();
+    const b = create();
+    const levels = (l: Record<string, unknown>) => ({ type: "runtime.update", payload: { runtimeId: id, launch: { command: "/usr/bin/agent", levels: l } } }) as CommandBodyInput;
+    const r = s.try("user", levels({ workspace_write: { modeId: "edit" } }));
+    expect(r).toMatchObject({ ok: false, code: "invalid_state" });
+    expect((r as { message: string }).message).toContain("还有 2 个没归档的 Agent");
+    expect((r as { message: string }).message).toContain('"只读"');
+    // 去掉没人用的那一档、改在用的那一档的内容：照常。
+    expect(s.run("user", levels({ read_only: { modeId: "readonly" } })).ok).toBe(true);
+    expect(s.get("agentRuntimes", id).status.supportedLevels).toEqual(["read_only", "full_access"]);
+    archiveAgent(s, a);
+    archiveAgent(s, b);
+    expect(s.run("user", levels({})).ok).toBe(true);
+    expect(s.get("agentRuntimes", id).status.supportedLevels).toEqual(["full_access"]);
+  });
 });
 
 describe("runtime.delete（2.3）", () => {

@@ -180,7 +180,7 @@ describe("按实际效果要批准（3.5，第 15 节第 6 条）", () => {
     enableDsh(s);
     const r = dotSpawn({ runtimeName: "deepseek-harness" }) as { ok: true; result: { agentId: string; approvalRequestId: string } };
     const req = s.get("requests", r.result.approvalRequestId);
-    expect(req.title).toBe('批准派出 Agent：写代码（deepseek-harness 关不住网，也挡不住读文件；档位"工作区可写"：写的范围有系统沙箱，能联网，挡不住读文件）');
+    expect(req.title).toBe('批准派出 Agent：写代码（deepseek-harness 关不住网，也挡不住读文件；档位"工作区可写"、联网：写的范围有系统沙箱，能联网，挡不住读文件）');
     expect(req.data).toMatchObject({
       runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID,
       runtimeName: "deepseek-harness",
@@ -201,6 +201,51 @@ describe("按实际效果要批准（3.5，第 15 节第 6 条）", () => {
     expect(s.get("requests", r.result.approvalRequestId).title).toContain("claude 命令联网挡不住，也拒绝读取只拦得住一部分");
     s.run("user", { type: "request.respond", payload: { requestId: r.result.approvalRequestId, by: "user", optionId: "approve" } });
     expect(startOf(s, r.result.agentId).sessionId).toBe(s.get("agents", r.result.agentId).nativeThreadId);
+  });
+
+  it("批准时重新核对：等批准期间条目停用了、Dot 的上限收紧了，批准也不启动，转为 failed 并告诉 Dot 原因", () => {
+    const { s, dotId, dotSpawn } = setupToolset();
+    ensureBuiltin(s);
+    enableDsh(s);
+    const approve = (requestId: string) => s.run("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+    const r1 = (dotSpawn({ runtimeName: "deepseek-harness" }) as { ok: true; result: { agentId: string; approvalRequestId: string } }).result;
+    s.run("user", { type: "runtime.update", payload: { runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID, enabled: false } } as CommandBodyInput);
+    approve(r1.approvalRequestId);
+    expect(s.get("requests", r1.approvalRequestId).status).toBe("resolved");
+    expect(s.get("agents", r1.agentId)).toMatchObject({ status: "failed", failReason: "外部智能体「deepseek-harness」已停用，没有启动", spawnApprovalRequestId: null });
+    expect(s.pending("agent.start", (e) => (e.body.payload as { agentId?: string }).agentId === r1.agentId)).toHaveLength(0);
+    expect(deliveries(s, dotId, "agent_error").at(-1)!.text).toContain("没有启动：外部智能体「deepseek-harness」已停用");
+    // Dot 的上限收紧到只读：工作区可写的派活批准了也不启动。
+    s.run("user", { type: "runtime.update", payload: { runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID, enabled: true } } as CommandBodyInput);
+    probeResult(s, DEEPSEEK_HARNESS_RUNTIME_ID, { state: "ready" });
+    const r2 = (dotSpawn({ runtimeName: "deepseek-harness", dedupeKey: "2" }) as { ok: true; result: { agentId: string; approvalRequestId: string } }).result;
+    s.run("user", { type: "dot.update", payload: { dotId, permissionCeiling: "read_only" } });
+    approve(r2.approvalRequestId);
+    expect(s.get("agents", r2.agentId).failReason).toContain('超过了「小点」现在的权限上限"只读"');
+    // 什么都没变的照常启动。
+    const r3 = (dotSpawn({ runtimeName: "deepseek-harness", preset: "read_only", dedupeKey: "3" }) as { ok: true; result: { agentId: string; approvalRequestId: string } }).result;
+    approve(r3.approvalRequestId);
+    expect(s.get("agents", r3.agentId).status).toBe("starting");
+  });
+});
+
+describe("Claude 估算的花费（5.8）", () => {
+  it("usage.updated 带的会话累计花费记在 Agent 上（取最新值，不累加）；没给的不动；重放后还在", () => {
+    const { s, rootWs } = setup();
+    ensureBuiltin(s);
+    enableClaude(s);
+    const agentId = create(s, rootWs, { runtimeId: CLAUDE_RUNTIME_ID }).agentId;
+    boot(s, agentId);
+    const usage = (costUsd: number | null) =>
+      s.ingest(agentId, { type: "usage.updated", contextTokens: 10, isEstimate: false, totalTokens: 20, window: 200000, costUsd } as never);
+    usage(0.12);
+    usage(0.34);
+    expect(s.get("agents", agentId).costUsd).toBe(0.34);
+    usage(null);
+    expect(s.get("agents", agentId)).toMatchObject({ costUsd: 0.34, usage: { totalTokens: 20 } });
+    const replay = new MemoryState();
+    for (const e of s.state.log) replay.applyEvent(e.body, e.commandId);
+    expect(replay.get("agents", agentId)!.costUsd).toBe(0.34);
   });
 });
 
