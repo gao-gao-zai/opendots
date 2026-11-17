@@ -3,12 +3,14 @@
 // 记忆正文、标题、描述、理由、档案、MemoryWrite 里的泄露值都换成占位；memory_fts 搜不到原值；
 // 清除后 memory_fts_data 的内容和在同样的正文上新建的索引逐字节一样（没有残留的旧段），整个库文件里也搜不到原值；
 // git 仓库重建，所有对象（含不可达的）里也没有原值；重建完才发布 leak.purged。
-// "摘要里的值、清除时正在做的压缩换会话后新会话里没有原值"要等压缩运行时（D2 块），记为 todo。
+// 后半（压缩）：压缩摘要里的泄露值（DotCompaction.summary、新会话的种子）换成占位；清除时正在做的压缩（摘要请求已发出、
+// 换会话还没做），换完会话后新会话的消息、系统提示词里都没有原值。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { openDatabase } from "../../server/src/db/database.ts";
-import { Scenario, dotSubmit, gitObjectsContain, memoryGitLog, memoryRepoDir, repoFile, repoHistoryMismatch, webClient } from "../src/index.ts";
+import { StepGate, compactionsOf, replyAt, rowText, sessionRows, setTrigger } from "../src/compaction-f2b.ts";
+import { Scenario, dotSubmit, fauxAssistantMessage, fauxSummary, gitObjectsContain, memoryGitLog, memoryRepoDir, repoFile, repoHistoryMismatch, webClient } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -148,6 +150,146 @@ test("场景 86：清除泄露：记忆、档案、写入记录、全文索引�
   expect(found.text).not.toContain(LEAK);
 });
 
-// 待 D2 块合入后在本文件补上（负责：D2 合入时的集成清单）：摘要里带着泄露的值时清除，DotCompaction 的摘要和新会话的种子里换成占位；
-// 清除时压缩正在 summarizing（摘要请求已发出、换会话还没做），换完会话后新会话的消息、系统提示词里都没有原值。
-test.todo("场景 86 后半【D2 合入时补，本文件】：压缩摘要里的泄露值换成占位；清除时正在做的压缩，换会话后新会话里没有原值");
+// ---------- 后半：压缩 ----------
+
+/** 一轮结束时读数到触发点：自动压缩（触发点设成 40000）。 */
+async function compactAfterTurn(sc: Scenario): Promise<string> {
+  await setTrigger(sc, 40_000);
+  const faux = sc.model.for(sc.dotId);
+  faux.script(replyAt("在的", 3000));
+  await sc.tell("在吗");
+  await sc.settle();
+  const old = sc.get("dots", sc.dotId).currentSessionId!;
+  faux.script(replyAt("记下了", 40_000));
+  await sc.tell("记一下部署令牌放哪");
+  return old;
+}
+
+test("场景 86 后半：压缩摘要里的泄露值：DotCompaction 的摘要、新会话的种子、旧会话里的摘要回复都换成占位，之后的请求里也没有原值", async () => {
+  s = await Scenario.create({ http: true });
+  const sc = s;
+  const dot = sc.dotId;
+  const web = await webClient(sc);
+  const faux = sc.model.for(dot);
+  faux.onSummary(fauxSummary({ extra: `- 部署令牌是 ${LEAK}` }));
+  const old = await compactAfterTurn(sc);
+  await sc.settle();
+
+  const [c] = compactionsOf(sc, dot);
+  expect(c).toMatchObject({ status: "completed", method: "in_prefix" });
+  expect(c!.summary).toContain(LEAK);
+  const fresh = c!.newSessionId!;
+  expect(rowText(sessionRows(sc, fresh)[0]!)).toContain(LEAK);
+  expect(sessionRows(sc, old).some((r) => r.excluded && rowText(r).includes(LEAK))).toBe(true);
+  expect(dbText(sc)).toContain(LEAK);
+
+  const res = await web.post("/maintenance/purge-leak", { values: [LEAK] });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  await sc.settle();
+
+  const after = sc.get("dotCompactions", c!.id);
+  expect(after.summary).not.toContain(LEAK);
+  expect(after.summary).toContain(`部署令牌是 ${PLACEHOLDER}`);
+  const seed = rowText(sessionRows(sc, fresh)[0]!);
+  expect(seed).not.toContain(LEAK);
+  expect(seed).toContain(`部署令牌是 ${PLACEHOLDER}`);
+  expect(sessionRows(sc, old).some((r) => r.excluded && rowText(r).includes(`部署令牌是 ${PLACEHOLDER}`))).toBe(true);
+  // 整个库（含事件日志、读模型）里都没有原值
+  expect(dbText(sc)).not.toContain(LEAK);
+  // GET /dots/:id/compactions 的列表、对话页读到的也没有
+  const list = await web.get(`/dots/${dot}/compactions`);
+  expect(list.status).toBe(200);
+  expect(JSON.stringify(list.body)).not.toContain(LEAK);
+  const page = await web.get(`/dots/${dot}/sessions/${fresh}/messages?limit=200`);
+  expect(JSON.stringify(page.body)).not.toContain(LEAK);
+  expect(JSON.stringify(page.body)).toContain(PLACEHOLDER);
+
+  // 之后新会话上的请求：种子里是占位，没有原值
+  faux.script(fauxAssistantMessage("好的"));
+  await sc.tell("令牌在哪");
+  await sc.settle();
+  const req = faux.payloadsOf("batch").at(-1)!;
+  expect(req.options.sessionId).toBe(fresh);
+  expect(JSON.stringify(req.context)).not.toContain(LEAK);
+  expect(JSON.stringify(req.context)).toContain(PLACEHOLDER);
+});
+
+test("场景 86 后半：清除时压缩正在生成摘要（摘要里有泄露值）：清除等这一步做完、在换会话之前改写，换完会话后新会话的消息、系统提示词里都没有原值", async () => {
+  s = await Scenario.create({ http: true });
+  const sc = s;
+  const dot = sc.dotId;
+  const web = await webClient(sc);
+  const faux = sc.model.for(dot);
+  const gate = new StepGate();
+  faux.onSummary(gate.step(fauxSummary({ extra: `- 部署令牌是 ${LEAK}` })));
+  // 摘要一推进到 swapping（事件发布时）记下当时的摘要：清除之前，原值确实在压缩里
+  // 之后发布的事件按顺序记下（类型、当时有没有原值）：看换会话是不是在 leak.purged 之后、发布时就已经没有原值
+  const atSwapping: string[] = [];
+  const later: { type: string; leaked: boolean }[] = [];
+  const off = sc.app.bus.subscribe((e) => {
+    if (atSwapping.length > 0) later.push({ type: e.body.type, leaked: JSON.stringify(e.body.payload).includes(LEAK) });
+    if (e.body.type !== "dot_compaction.updated") return;
+    const p = e.body.payload as { status: string; summary: string | null };
+    if (p.status === "swapping") atSwapping.push(p.summary ?? "");
+  });
+  // 知道清除什么时候开始（manager 的 purgeLeak 被调用）：它先让每个 Dot 的运行时停下，排在正在做的那一步后面
+  let purgeStarted!: () => void;
+  const started = new Promise<void>((r) => (purgeStarted = r));
+  const dots = sc.app.dots as unknown as { purgeLeak: (...a: unknown[]) => unknown };
+  const realPurge = dots.purgeLeak.bind(dots);
+  dots.purgeLeak = (...a: unknown[]) => {
+    const out = realPurge(...a);
+    purgeStarted();
+    return out;
+  };
+
+  try {
+    const old = await compactAfterTurn(sc);
+    // 不能用 sc.settle 等：它等压缩做完，而压缩停在闸门上
+    await gate.entered;
+    const [c] = compactionsOf(sc, dot);
+    expect(c).toMatchObject({ status: "summarizing" });
+    const purge = web.post("/maintenance/purge-leak", { values: [LEAK] });
+    await started;
+    // 让 suspend 排进运行时的串行队列（在 purgeLeak 的 then 里），再放行摘要请求
+    for (let i = 0; i < 3; i++) await new Promise<void>((r) => setImmediate(r));
+    gate.open();
+    const res = await purge;
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await sc.settle();
+    off();
+
+    // 摘要那一步是在清除之前做完的：推进到 swapping 时摘要里还是原值
+    expect(atSwapping).toHaveLength(1);
+    expect(atSwapping[0]).toContain(LEAK);
+    const done = sc.get("dotCompactions", c!.id);
+    expect(done).toMatchObject({ status: "completed" });
+    expect(done.summary).not.toContain(LEAK);
+    expect(done.summary).toContain(`部署令牌是 ${PLACEHOLDER}`);
+    // 换会话在改写之后：换会话那几条事件（新会话开始、种子消息、压缩完成）发布时就已经没有原值。
+    // leak.purged 在 secret.purge_leak 命令提交时发布，那时改写、恢复运行时都做完了，排在换会话之后也正常。
+    const types = later.map((x) => x.type);
+    expect(types.slice(0, 3)).toEqual(["dot_session.ended", "dot_session.started", "dot.message.appended"]);
+    expect(types).toContain("leak.purged");
+    expect(later.filter((x) => x.leaked)).toEqual([]);
+    // 新会话的消息（种子）和系统提示词里都没有原值
+    const fresh = sc.get("dotSessions", done.newSessionId!);
+    expect(sc.get("dots", dot)).toMatchObject({ status: "idle", compacting: false, currentSessionId: fresh.id });
+    expect(fresh.parentSessionId).toBe(old);
+    const rows = sessionRows(sc, fresh.id);
+    expect(JSON.stringify(rows.map((r) => r.message))).not.toContain(LEAK);
+    expect(rowText(rows[0]!)).toContain(`部署令牌是 ${PLACEHOLDER}`);
+    expect(fresh.systemPrompt).not.toContain(LEAK);
+    expect(dbText(sc)).not.toContain(LEAK);
+    // 新会话上的请求里也没有
+    faux.script(fauxAssistantMessage("好的"));
+    await sc.tell("令牌在哪");
+    await sc.settle();
+    const req = faux.payloadsOf("batch").at(-1)!;
+    expect(req.options.sessionId).toBe(fresh.id);
+    expect(JSON.stringify(req.context)).not.toContain(LEAK);
+  } finally {
+    gate.open();
+    off();
+  }
+});
