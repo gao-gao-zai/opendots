@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 对话里的一条消息：user/system 是平台拼的信封，assistant 是文字、思考和工具调用，工具结果挂在调用下面。
+// Dot 对话里的一条消息照原样显示：user/system 是平台拼的信封，assistant 是文字、思考和工具调用，工具结果挂在调用下面。
+// 对话页平常按 pages/dots/thread.ts 整理成气泡、正文和折起来的事件；这里用在种子消息、存记忆那一轮、
+// 事件展开后的原文（工具调用的参数和结果、认不出的消息）。样子在 styles/conversation.css（cv-msg、cv-call）。
 import type { ReactNode } from "react";
 import { parseEnvelope, parseToolResult } from "../lib/envelope.ts";
 import { links } from "../lib/router.ts";
@@ -7,6 +9,7 @@ import { memoryToolSummary } from "../lib/memoryTool.ts";
 import { textOf } from "../lib/piMessage.ts";
 import type { Block, TranscriptEntry, ViewMessage } from "../lib/piMessage.ts";
 import { EnvelopeCards, EnvelopeParts } from "./EnvelopeCards.tsx";
+import { StatusDot, Tag } from "./Status.tsx";
 import { Fold, Time, prettyJson } from "./ui.tsx";
 
 /**
@@ -19,7 +22,7 @@ function RichText({ text, nonce }: { text: string; nonce: string | null }) {
   return <div className="msg-text">{text}</div>;
 }
 
-function ToolResultBody({ result, nonce }: { result: ViewMessage; nonce: string | null }) {
+export function ToolResultBody({ result, nonce }: { result: ViewMessage; nonce: string | null }) {
   const parts: ReactNode[] = [];
   result.blocks.forEach((b, i) => {
     if (b.type === "text") parts.push(<RichText key={i} text={b.text} nonce={nonce} />);
@@ -30,10 +33,10 @@ function ToolResultBody({ result, nonce }: { result: ViewMessage; nonce: string 
 }
 
 /**
- * 记忆工具、档案工具的卡片标题（m3-spec 9.2）：操作和记忆标题，链到记忆页的那一条。
- * 链接放在折叠区的标题里，点链接不展开（stopPropagation）。
+ * 记忆工具、档案工具的标题（m3-spec 9.2）：操作和记忆标题，链到记忆页的那一条。
+ * 链接放在折叠区的标题里，点链接不展开（stopPropagation）。不是记忆工具时为 null。
  */
-function MemoryToolTitle({ block, result, dotId }: { block: Extract<Block, { type: "toolCall" }>; result: ViewMessage | undefined; dotId: string | null }) {
+export function MemoryToolTitle({ block, result, dotId }: { block: Extract<Block, { type: "toolCall" }>; result: ViewMessage | undefined; dotId: string | null }) {
   const s = memoryToolSummary(block.name, block.args, result && !result.isError ? textOf(result) : null);
   if (!s) return null;
   const href = s.memoryId === "profile" ? links.profile(true) : s.memoryId && dotId ? links.memoryOf(dotId, s.memoryId) : null;
@@ -44,6 +47,30 @@ function MemoryToolTitle({ block, result, dotId }: { block: Extract<Block, { typ
     </a>
   ) : (
     <span>{text}</span>
+  );
+}
+
+/** 工具调用的状态：等待结果、出错、完成（状态点 + 文字）。 */
+export function ToolCallState({ result }: { result: ViewMessage | undefined }) {
+  if (!result) return <StatusDot kind="wait" label="等待结果" />;
+  if (result.isError) return <StatusDot kind="err" label="出错" />;
+  return <StatusDot kind="idle" label="完成" />;
+}
+
+/** 工具调用的参数和结果（展开以后看到的）。 */
+export function ToolCallDetail({ block, result, nonce }: { block: Extract<Block, { type: "toolCall" }>; result: ViewMessage | undefined; nonce: string | null }) {
+  return (
+    <div className="cv-call">
+      <h4>参数</h4>
+      <pre>{prettyJson(block.args)}</pre>
+      {block.argsError && <div className="error-box">{block.argsError}</div>}
+      {result && (
+        <>
+          <h4>结果</h4>
+          <ToolResultBody result={result} nonce={nonce} />
+        </>
+      )}
+    </div>
   );
 }
 
@@ -58,26 +85,37 @@ function ToolCallView({
   nonce: string | null;
   dotId: string | null;
 }) {
-  const state = !result ? <span className="badge tone-wait">等待结果</span> : result.isError ? <span className="badge tone-bad">出错</span> : <span className="badge tone-ok">完成</span>;
   return (
-    <Fold className={result?.isError ? "error" : ""} summary={<><code>{block.name}</code><MemoryToolTitle block={block} result={result} dotId={dotId} />{state}</>}>
-      <h4>参数</h4>
-      <pre>{prettyJson(block.args)}</pre>
-      {block.argsError && <div className="error-box">{block.argsError}</div>}
-      {result && (
+    <Fold
+      className={result?.isError ? "error" : ""}
+      summary={
         <>
-          <h4 style={{ marginTop: 8 }}>结果</h4>
-          <ToolResultBody result={result} nonce={nonce} />
+          <code>{block.name}</code>
+          <MemoryToolTitle block={block} result={result} dotId={dotId} />
+          <ToolCallState result={result} />
         </>
-      )}
+      }
+    >
+      <ToolCallDetail block={block} result={result} nonce={nonce} />
     </Fold>
+  );
+}
+
+/** 模型请求出错、被中止（对话里不折起来）。 */
+export function AssistantError({ message: m }: { message: ViewMessage }) {
+  if (m.stopReason !== "error" && m.stopReason !== "aborted") return null;
+  return (
+    <div className="error-box">
+      {m.stopReason === "aborted" ? "这次请求被中止" : "模型请求出错"}
+      {m.errorMessage ? `：${m.errorMessage}` : ""}
+    </div>
   );
 }
 
 function AssistantBody({ entry, nonce, dotId }: { entry: TranscriptEntry; nonce: string | null; dotId: string | null }) {
   const m = entry.message;
   return (
-    <div className="msg-body">
+    <div className="cv-msg-body">
       {m.blocks.map((b, i) => {
         switch (b.type) {
           case "text":
@@ -96,17 +134,12 @@ function AssistantBody({ entry, nonce, dotId }: { entry: TranscriptEntry; nonce:
             return <pre key={i}>{prettyJson(b.raw)}</pre>;
         }
       })}
-      {(m.stopReason === "error" || m.stopReason === "aborted") && (
-        <div className="error-box">
-          {m.stopReason === "aborted" ? "这次请求被中止" : "模型请求出错"}
-          {m.errorMessage ? `：${m.errorMessage}` : ""}
-        </div>
-      )}
+      <AssistantError message={m} />
     </div>
   );
 }
 
-function roleLabel(m: ViewMessage): string {
+export function roleLabel(m: ViewMessage): string {
   switch (m.role) {
     case "assistant":
       return m.model ? `Dot · ${m.model}` : "Dot";
@@ -121,36 +154,40 @@ function roleLabel(m: ViewMessage): string {
   }
 }
 
+/** 一条消息的内容（不带头上那一行）。 */
+export function DotMessageBody({ entry, nonce, dotId = null }: { entry: TranscriptEntry; nonce: string | null; dotId?: string | null }) {
+  const m = entry.message;
+  if (m.role === "assistant") return <AssistantBody entry={entry} nonce={nonce} dotId={dotId} />;
+  if (m.role === "toolResult")
+    return (
+      <div className="cv-msg-body">
+        <Fold className={m.isError ? "error" : ""} summary={<code>{m.toolName ?? "?"}</code>}>
+          <ToolResultBody result={m} nonce={nonce} />
+        </Fold>
+      </div>
+    );
+  const text = textOf(m);
+  const parsed = parseEnvelope(text, nonce);
+  return (
+    <div className="cv-msg-body">
+      {parsed ? <EnvelopeCards parsed={parsed} /> : <div className="cv-env src-user"><div className="cv-env-body">{text}</div></div>}
+      {m.blocks.some((b) => b.type === "image") && <div className="muted">［含图片］</div>}
+    </div>
+  );
+}
+
 /** dotId：记忆工具的卡片链到这个 Dot 的记忆页（m3-spec 9.2）。 */
 export function DotMessageView({ entry, nonce, dotId = null }: { entry: TranscriptEntry; nonce: string | null; dotId?: string | null }) {
   const m = entry.message;
-  let body: ReactNode;
-  if (m.role === "assistant") body = <AssistantBody entry={entry} nonce={nonce} dotId={dotId} />;
-  else if (m.role === "toolResult")
-    body = (
-      <Fold className={m.isError ? "error" : ""} summary={<code>{m.toolName ?? "?"}</code>}>
-        <ToolResultBody result={m} nonce={nonce} />
-      </Fold>
-    );
-  else {
-    const text = textOf(m);
-    const parsed = parseEnvelope(text, nonce);
-    body = (
-      <div className="msg-body">
-        {parsed ? <EnvelopeCards parsed={parsed} /> : <div className="env src-user"><div className="env-body">{text}</div></div>}
-        {m.blocks.some((b) => b.type === "image") && <div className="muted">［含图片］</div>}
-      </div>
-    );
-  }
   return (
-    <article className={`msg ${m.role} ${m.excluded ? "excluded" : ""}`}>
-      <div className="msg-meta">
+    <article className={`cv-msg cv-msg-${m.role}${m.excluded ? " is-excluded" : ""}`}>
+      <div className="cv-msg-meta">
         <span>{roleLabel(m)}</span>
         <span>#{m.ordinal}</span>
         <Time iso={m.createdAt} />
-        {m.excluded && <span className="tag">不进入上下文</span>}
+        {m.excluded && <Tag>不进入上下文</Tag>}
       </div>
-      {body}
+      <DotMessageBody entry={entry} nonce={nonce} dotId={dotId} />
     </article>
   );
 }

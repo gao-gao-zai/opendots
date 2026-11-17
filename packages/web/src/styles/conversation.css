@@ -1,6 +1,308 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * 对话类页面的样式：Dot 对话、总管对话（pages/dots/*）、消息和信封卡片
- * （components/DotMessageView.tsx、EnvelopeCards.tsx、DotMailCard.tsx）。
+ * （components/DotMessageView.tsx、EnvelopeCards.tsx、DotMailCard.tsx），
+ * 以及对话页、收件箱、Agent 页共用的请求卡和通知行（components/RequestCard.tsx、NotificationCard.tsx）。
  * 只有改对话页的人写这个文件。共用的控件、布局、抽屉、审批卡、底部输入区在 base.css，不在这里重写。
+ * 照设计稿 opendots-design-v2 的 app.css；类名都带 cv- 前缀，不和旧样式（legacy.css）、base.css 撞名。
  */
+
+/* 外层拦点击用的包装（任务单、Agent 的链接在抽屉里打开）：不占布局，子元素照样是对话栏、抽屉的直接子项 */
+.cv-contents { display: contents; }
+
+/* 横幅区里没有东西时不留空 */
+.layout-banner:empty { display: none; }
+
+/* ============ 对话 ============ */
+/* 日期，算时间戳，12px */
+.cv-day { align-self: center; font-size: var(--fs-xs); color: var(--text-3); line-height: 1; padding: var(--sp-2) 0; }
+.cv-empty { padding: var(--sp-10) 0; text-align: center; font-size: var(--fs-base); color: var(--text-3); }
+
+/* 你说的话：右边的浅灰气泡 */
+.cv-user {
+  align-self: flex-end;
+  max-width: 76%;
+  padding: 10px 16px;
+  background: var(--bg-subtle);
+  border-radius: var(--r-xl);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cv-user.is-pending { opacity: .6; }
+
+/* Dot 的回复：不加头像、名字、时间，就是一段正文。时间悬停时出现在右下角，落在和下一块之间的空白里 */
+.cv-dot { position: relative; display: flex; flex-direction: column; gap: var(--sp-3); }
+.cv-dot > .cv-time {
+  position: absolute; right: 0; top: 100%; margin-top: 4px;
+  font-size: var(--fs-xs); line-height: 16px; color: var(--text-3); white-space: nowrap;
+  opacity: 0; transition: opacity .12s; pointer-events: none;
+}
+.cv-dot:hover > .cv-time, .cv-dot:has(:focus-visible) > .cv-time { opacity: 1; }
+.cv-dot-body { overflow-wrap: anywhere; }
+.cv-dot-body p { white-space: pre-wrap; }
+.cv-dot-body > * + *, .cv-report-body p + p, .cv-report-body p + ol, .cv-report-body p + ul { margin-top: 10px; }
+.cv-dot-body ol, .cv-report-body ol { padding-left: 1.4em; list-style: decimal; }
+.cv-dot-body ul, .cv-report-body ul { padding-left: 1.2em; list-style: disc; }
+.cv-dot-body li + li, .cv-report-body li + li { margin-top: 2px; }
+.cv-dot-body li::marker, .cv-report-body li::marker { color: var(--text-3); }
+.cv-dot-body code, .cv-report-body code, .cv-user code {
+  font-family: var(--font-mono); font-size: 0.88em; padding: 1px 5px; border-radius: 5px; background: var(--bg-subtle);
+}
+/* 正文里的"#12 登录页加记住我" */
+.cv-ref { margin: 0 2px; }
+.is-excluded { opacity: .55; }
+
+/* ============ 折起来的一行：状态更新、操作、思考 ============ */
+.cv-sys { font-size: var(--fs-sm); line-height: 1.6; color: var(--text-3); }
+.cv-sys > summary {
+  display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%;
+  height: 28px; padding: 0 10px 0 8px; margin-left: -8px;
+  border-radius: var(--r-md); list-style: none; cursor: pointer; user-select: none;
+}
+.cv-sys > summary::-webkit-details-marker { display: none; }
+.cv-sys > summary:hover { background: var(--bg-hover); color: var(--text-2); }
+.cv-sys > summary > span { white-space: nowrap; }
+.cv-sys > summary .badge { font-size: var(--fs-sm); }
+.cv-sys .chev, .cv-report .chev { transition: transform .15s; }
+.cv-sys[open] > summary .chev { transform: rotate(90deg); }
+.cv-sys > ul { margin: var(--sp-1) 0 0 6px; padding-left: var(--sp-6); list-style: none; border-left: 1px solid var(--border); }
+.cv-sys > ul > li { padding: 0; }
+.cv-ev > summary {
+  display: flex; gap: var(--sp-3); padding: 2px 6px; margin-left: -6px;
+  border-radius: var(--r-sm); list-style: none; cursor: pointer;
+}
+.cv-ev > summary::-webkit-details-marker { display: none; }
+.cv-ev > summary:hover { background: var(--bg-hover); color: var(--text-2); }
+.cv-ev > summary .time { flex: none; width: 44px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cv-ev > summary .what { min-width: 0; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; overflow-wrap: anywhere; }
+.cv-ev > summary .what a { color: var(--accent); }
+.cv-ev-body {
+  margin: var(--sp-1) 0 var(--sp-2) 56px; padding: 10px 14px;
+  border-radius: var(--r-md); background: var(--bg-subtle);
+  color: var(--text); max-height: 420px; overflow: auto;
+}
+.cv-ev-body > .tag { margin-bottom: var(--sp-2); }
+
+/* ============ 要你看的：Agent 汇报、Dot 的消息、任务单往来 ============ */
+/* 折起来只有一行"Agent「…」交回汇报 · 完成 ›"，点开看全文 */
+details.cv-report { align-self: flex-start; max-width: 100%; }
+details.cv-report[open] { align-self: stretch; }
+details.cv-report > summary {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 7px 12px; list-style: none; cursor: pointer; border-radius: var(--r-lg);
+  font-size: var(--fs-base); line-height: 1.6;
+}
+details.cv-report > summary::-webkit-details-marker { display: none; }
+details.cv-report > summary:hover { background: var(--bg-hover); }
+details.cv-report > summary .i { color: var(--text-3); }
+details.cv-report[open] > summary { border-bottom: 1px solid var(--border); border-radius: var(--r-lg) var(--r-lg) 0 0; }
+details.cv-report[open] > summary .chev { transform: rotate(90deg); }
+.cv-report-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-report-st { flex: none; font-size: var(--fs-sm); color: var(--text-2); white-space: nowrap; }
+.cv-report-body { padding: var(--sp-4); font-size: var(--fs-base); line-height: 1.7; overflow-wrap: anywhere; }
+.cv-report-body > * + * { margin-top: var(--sp-3); }
+.cv-report-body p { white-space: pre-wrap; }
+.cv-report-body h4 { font-size: var(--fs-sm); color: var(--text-2); margin-bottom: 2px; }
+.cv-report-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; font-size: var(--fs-sm); color: var(--text-3); }
+
+/* 总 Dot 下的单：一张卡片，每张单一行 */
+.cv-dispatch { overflow: hidden; }
+.cv-dispatch-head { display: flex; align-items: center; gap: var(--sp-2); padding: 10px var(--sp-4); border-bottom: 1px solid var(--border); font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); }
+.cv-dispatch-head .i { color: var(--text-3); }
+.cv-dispatch .row { margin: 0; border-radius: 0; padding: 10px var(--sp-4); font-size: var(--fs-base); line-height: 1.5; }
+.cv-dispatch .row + .row { border-top: 1px solid var(--border); }
+.cv-to { white-space: nowrap; color: var(--text-2); font-size: var(--fs-sm); }
+
+/* 还没送进 Dot 的投递 */
+.cv-pending { display: flex; flex-direction: column; gap: var(--sp-3); }
+.cv-pending-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.cv-pending-item { opacity: .75; }
+.cv-pending-st { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-3); }
+
+/* 压缩产生的会话开头的分隔线 */
+.cv-divider { display: flex; flex-direction: column; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.cv-divider-line { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.cv-divider-line::before, .cv-divider-line::after { content: ""; flex: 1; min-width: 24px; height: 1px; background: var(--border); }
+.cv-divider-folds { display: flex; flex-wrap: wrap; gap: 0 var(--sp-3); justify-content: center; }
+.cv-divider-folds > details.fold[open] { flex-basis: 100%; }
+.cv-divider-folds > details.fold + details.fold { margin-top: 0; }
+.cv-seed { font-size: var(--fs-base); }
+
+/* ============ 一条消息的原样（种子消息、存记忆那一轮、事件展开后） ============ */
+.cv-msg { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-base); line-height: 1.6; }
+.cv-msg + .cv-msg { margin-top: var(--sp-3); }
+.cv-msg.is-excluded { opacity: .55; }
+.cv-msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-msg-body { display: grid; gap: 6px; min-width: 0; }
+.cv-call { display: grid; gap: 6px; }
+.cv-call pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-sm); }
+
+/* 信封里的一条（components/EnvelopeCards.tsx） */
+.cv-env { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-raised); min-width: 0; }
+.cv-env-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  padding: 5px 12px; border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3);
+}
+.cv-env-head .kind { font-weight: 700; color: var(--text-2); }
+.cv-env-body { padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); line-height: 1.6; }
+.cv-env-body:empty { display: none; }
+.cv-env.src-user { background: var(--bg-subtle); border-color: transparent; }
+.cv-env.is-board .cv-env-body { font-size: var(--fs-sm); color: var(--text-2); }
+.cv-env > details.fold { padding: 4px 12px 8px; }
+.cv-env-batch { font-size: var(--fs-sm); color: var(--text-3); }
+
+/* Dot 之间的一条消息（components/DotMailCard.tsx） */
+.cv-mails { display: flex; flex-direction: column; gap: var(--sp-2); }
+.cv-mail { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-raised); font-size: var(--fs-base); line-height: 1.55; min-width: 0; }
+.cv-mail-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.cv-mail-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-mail-meta { margin-top: 2px; }
+.cv-mail details.fold { margin-top: 4px; }
+.cv-mail-decisions { margin-top: var(--sp-2); }
+.cv-mail-decisions ol, .cv-mail-decisions ul { padding-left: 1.4em; }
+.cv-refs { margin-top: var(--sp-2); font-size: var(--fs-sm); gap: 6px 16px; }
+.cv-refs code { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+
+/* ============ 等你处理的请求（components/RequestCard.tsx，base.css 的 .approval 打底） ============ */
+.cv-req { min-width: 0; }
+.cv-req .approval-head .who a { color: var(--accent); }
+.cv-req .approval-head .tag { flex: none; }
+.approval-ctx:empty { display: none; }
+.approval-ctx > * + *::before { content: "·"; margin-right: 6px; color: var(--text-3); }
+.approval-ctx a { color: var(--text-2); }
+.approval-ctx a:hover { color: var(--accent); }
+.cv-req-quote { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-md); line-height: 1.7; overflow-wrap: anywhere; }
+.cv-req-body { margin: var(--sp-3) 0 0 16px; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.cv-req-body .kv { font-size: var(--fs-base); }
+.cv-req-body .kv dd .tag + .tag { margin-left: 0; }
+.cv-req-body .cmd { margin: 0; }
+.cv-req-note { display: flex; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.cv-req-note > .i { flex: none; margin-top: 2px; color: var(--text-3); }
+.cv-req-note.is-danger > .i { color: var(--st-err); }
+.cv-req-note strong { color: var(--text); }
+.cv-req-label { font-size: var(--fs-sm); color: var(--text-3); }
+.cv-req-label + .ext-block { margin-top: calc(-1 * var(--sp-2)); }
+.cv-req-runon ul { margin-top: 4px; padding-left: 1.2em; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-req-runon { flex-direction: column; align-items: flex-start; }
+.cv-req-cap { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-req-answer { margin: var(--sp-4) 0 0 16px; }
+.cv-quick { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.cv-reply { display: flex; align-items: flex-end; gap: var(--sp-2); }
+.cv-quick + .cv-reply { margin-top: var(--sp-3); }
+.cv-reply textarea { flex: 1; min-height: 36px; height: 36px; max-height: 160px; padding: 7px 12px; line-height: 1.5; resize: vertical; }
+.cv-req-text { margin: var(--sp-3) 0 0 16px; }
+.cv-req-addnote { font-size: var(--fs-sm); margin-left: var(--sp-1); }
+.cv-req-hint { margin: var(--sp-2) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-req .error-box { margin: var(--sp-3) 0 0 16px; }
+.cv-req.is-done .approval-head .st-text { color: var(--text-3); }
+.cv-drawer-reqs { display: flex; flex-direction: column; gap: var(--sp-3); }
+.cv-drawer-reqs .approval { padding: var(--sp-3); }
+
+/* ============ 收件箱的一条通知（components/NotificationCard.tsx） ============ */
+.cv-ntf {
+  display: grid; grid-template-columns: 8px 20px minmax(0, 1fr) auto; align-items: start; column-gap: var(--sp-3);
+  padding: 14px var(--sp-2) 14px var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.cv-ntf:hover { background: var(--bg-hover); }
+.cv-ntf-dot { width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; background: var(--accent); }
+.cv-ntf.is-read .cv-ntf-dot { background: transparent; }
+.cv-ntf-icon { margin-top: 2px; color: var(--text-3); }
+.cv-ntf-main { min-width: 0; }
+.cv-ntf-title { line-height: 1.6; overflow-wrap: anywhere; }
+.cv-ntf.is-read .cv-ntf-title { color: var(--text-2); }
+.cv-ntf-body { margin-top: 2px; font-size: var(--fs-base); line-height: 1.6; color: var(--text-2); }
+.cv-ntf-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-ntf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); font-size: var(--fs-sm); }
+.cv-ntf-actions .btn-ghost { margin-left: -10px; }
+.cv-ntf-actions a + .btn-ghost, .cv-ntf-actions .btn + .btn-ghost { margin-left: 0; }
+.cv-ntf-main .error-box { margin-top: var(--sp-2); }
+.cv-ntf-time { font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; line-height: 24px; }
+
+/* ============ 横幅（DotView、DotHeader 的 DotBanners） ============ */
+.cv-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.cv-bar > .grow { flex: 1; min-width: 200px; }
+.cv-bar.notice::before { top: 50%; margin-top: -4px; }
+
+/* ============ 抽屉 ============ */
+.cv-hint { font-size: var(--fs-sm); color: var(--text-3); line-height: 1.6; }
+.drawer-sec > .cv-hint + .rows, .drawer-sec > .rows + .cv-hint, .drawer-sec > .stats + .cv-hint { margin-top: var(--sp-2); }
+.drawer-sec > .empty { padding: var(--sp-3) 0; text-align: left; font-size: var(--fs-sm); }
+.drawer-sec > .error-box + * { margin-top: var(--sp-2); }
+.cv-foot-link { margin-left: auto; }
+.cv-plain { color: inherit; }
+.cv-plain:hover { text-decoration: underline; text-underline-offset: 3px; }
+.row-sub a { color: var(--text-3); }
+.row-sub a:hover { color: var(--accent); }
+.cv-more { margin-top: var(--sp-2); }
+.cv-more > .fold-body { background: transparent; padding: 0 0 0 0; max-height: none; }
+.cv-more > .fold-body > .rows { margin: 0 calc(-1 * var(--sp-2)); }
+
+/* 用量、记忆、模型 */
+a.stat.cv-stat-link { display: block; color: inherit; text-decoration: none; }
+a.stat.cv-stat-link:hover { background: var(--bg-hover); }
+.stat .v.cv-stat-text { font-size: var(--fs-base); }
+.stat .v small.cv-stat-none { margin-left: 0; }
+
+/* 会话 */
+.cv-session-select { width: 100%; }
+.cv-session-line { font-size: var(--fs-base); color: var(--text-2); }
+.cv-session-state { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-2); }
+.cv-session-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.cv-session-actions + .error-box { margin-top: var(--sp-2); }
+
+/* 总 Dot 下发的任务单按状态分组 */
+.cv-group + .cv-group { margin-top: var(--sp-3); }
+.cv-group-title { margin-bottom: 2px; font-size: var(--fs-xs); color: var(--text-3); }
+
+/* 合并记录 */
+.cv-merge .row code { font-size: var(--fs-sm); }
+.cv-merge-msg { margin: -4px 0 var(--sp-1) 38px; font-size: var(--fs-sm); color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 最近的记忆、最近的动作：左边一句，右边时间 */
+.cv-activity { list-style: none; padding: 0; }
+.cv-activity li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-3); padding: 5px 0; font-size: var(--fs-sm); line-height: 1.55; }
+.cv-activity .what { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-activity a.what:hover { color: var(--accent); }
+.cv-activity .time { color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* 任务单 */
+.cv-wo-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.cv-wo-head h2 { font-size: var(--fs-lg); line-height: 1.45; min-width: 0; overflow-wrap: anywhere; }
+.cv-wo-kv { margin-top: var(--sp-4); }
+.cv-wo-kv .kv .muted { margin-left: 2px; }
+.cv-wo-desc { font-size: var(--fs-base); line-height: 1.7; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.drawer-sec > .cv-wo-desc, .drawer-sec > .cv-wo-block, .drawer-sec > .cv-wo-note, .drawer-sec > .cv-refs, .drawer-sec > .cv-hint { margin-top: var(--sp-4); }
+.cv-wo-block h4 { margin-bottom: 2px; }
+.cv-wo-list { padding-left: 1.4em; font-size: var(--fs-base); line-height: 1.65; color: var(--text-2); }
+.cv-agent-st { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); }
+.cv-path { font-size: var(--fs-xs); color: var(--text-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* 抽屉区块标题里的进度条（"计划 ▬▬▬ 2 / 4 步"） */
+.sec-title .cv-sec-progress { flex: 1; margin: 0 2px 0 10px; }
+
+/* 计划的一步步 */
+.cv-steps { list-style: none; padding: 0; position: relative; }
+.cv-step { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: var(--sp-3); padding-bottom: 14px; }
+.cv-step:last-child { padding-bottom: 0; }
+.cv-step::before { content: ""; position: absolute; left: 9.5px; top: 24px; bottom: 2px; width: 1px; background: var(--border); }
+.cv-step:last-child::before { display: none; }
+.cv-step-mark {
+  display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px;
+  border-radius: 50%; border: 1.5px solid var(--border-strong); color: var(--text-2); background: var(--bg-raised);
+}
+.cv-step.done .cv-step-mark { border-color: var(--text-3); background: var(--text-3); color: var(--bg-raised); }
+.cv-step.done .cv-step-mark .i { width: 12px; height: 12px; stroke-width: 2; }
+.cv-step.running .cv-step-mark { border-color: var(--st-run); }
+.cv-step.running .cv-step-mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--st-run); }
+.cv-step.wait .cv-step-mark { border-color: var(--st-wait); }
+.cv-step.wait .cv-step-mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--st-wait); }
+.cv-step-title { font-size: var(--fs-base); line-height: 1.55; overflow-wrap: anywhere; }
+.cv-step.done .cv-step-title { color: var(--text-2); }
+.cv-step-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); line-height: 1.5; }
+.cv-step-note { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; white-space: pre-wrap; }
+
+/* 确认框里的输入框 */
+.cv-dialog-field { margin-top: var(--sp-3); }
+.cv-dialog-field textarea { width: 100%; }

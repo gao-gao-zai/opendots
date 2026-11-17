@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 一个会话的对话（分页读到底，之后由事件流追加），以及还没送进去的投递。
+// 一个会话的对话（分页读到底，之后由事件流追加），以及还没送进去的投递和等你处理的请求。
+// 消息按 thread.ts 整理成气泡、正文、折起来的状态更新和汇报卡片，画法在 Thread.tsx。
 // 里程碑 3（m3-spec 9.2）：压缩产生的会话开头有一条分隔线（"压缩（自动）：N → M token，存了 K 条记忆，花费 $x"），
 // 点开看摘要全文、存记忆那一轮、带过去的用户原话；种子消息默认折叠。
 import { useEffect, useMemo } from "react";
 import type { Delivery, DotSession } from "@opendots/contracts";
-import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useMemoryWrites } from "../../api/queries.ts";
+import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useMemoryWrites, useRequests } from "../../api/queries.ts";
 import { DotMessageView } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
-import { Empty, ErrorBox, Fold, Loading } from "../../components/ui.tsx";
+import { Icon } from "../../components/icons.tsx";
+import { RequestCard } from "../../components/RequestCard.tsx";
+import { ErrorBox, Fold, Loading } from "../../components/ui.tsx";
 import { parseEnvelope } from "../../lib/envelope.ts";
 import type { EnvelopeItem } from "../../lib/envelope.ts";
 import { links } from "../../lib/router.ts";
 import { buildTranscript, textOf } from "../../lib/piMessage.ts";
 import type { TranscriptEntry } from "../../lib/piMessage.ts";
+import { deliveryStatus, label } from "../../i18n/zh.ts";
 import { LazyFold } from "../memory/MemoryBits.tsx";
 import { compactionDividerText, savedMemoryCount, splitSeed, writesCoverCompaction } from "./compaction.ts";
-import { useStickToBottom } from "../../lib/useStickToBottom.ts";
-import { deliveryStatus, label } from "../../i18n/zh.ts";
+import { buildThread } from "./thread.ts";
+import { Thread } from "./Thread.tsx";
 
+/** 还没送进 Dot 的投递：你发的话是淡一点的气泡，别的照信封卡片显示。 */
 function PendingDeliveries({ dotId }: { dotId: string }) {
   const pending = useDeliveries(dotId, "pending");
   const held = useDeliveries(dotId, "held");
@@ -26,17 +31,37 @@ function PendingDeliveries({ dotId }: { dotId: string }) {
   );
   if (!items.length) return null;
   return (
-    <div className="msg">
-      <div className="msg-meta">还没送进 Dot 的（{items.length}），会在下一个空档一起送进去</div>
-      <div className="msg-body" style={{ display: "grid", gap: 6 }}>
-        {items.map((d) => (
-          <div key={d.id} style={{ opacity: 0.8 }}>
-            <EnvelopeItemCard item={{ source: d.source, kind: d.kind, attrs: d.attrs, text: d.text }} />
-            <div className="muted small">{label(deliveryStatus, d.status)}</div>
-          </div>
-        ))}
+    <div className="cv-pending">
+      <div className="cv-pending-head">
+        <Icon name="clock" size="sm" />
+        还没送进 Dot 的（{items.length}），会在下一个空档一起送进去
       </div>
+      {items.map((d) =>
+        d.source === "user" && (d.kind === "user_message" || d.kind === "user_reply") ? (
+          <div key={d.id} className="cv-user is-pending" title={label(deliveryStatus, d.status)}>
+            {d.text}
+          </div>
+        ) : (
+          <div key={d.id} className="cv-pending-item">
+            <EnvelopeItemCard item={{ source: d.source, kind: d.kind, attrs: d.attrs, text: d.text }} />
+            <div className="cv-pending-st">{label(deliveryStatus, d.status)}</div>
+          </div>
+        ),
+      )}
     </div>
+  );
+}
+
+/** 这个 Dot 名下等你处理的请求（审批、提问），钉在对话最后。 */
+function PendingRequests({ dotId }: { dotId: string }) {
+  const requests = useRequests("pending");
+  const mine = (requests.data?.items ?? []).filter((r) => r.dotId === dotId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return (
+    <>
+      {mine.map((r) => (
+        <RequestCard key={r.id} request={r} inDotId={dotId} />
+      ))}
+    </>
   );
 }
 
@@ -91,12 +116,16 @@ export function CompactionDivider({ dotId, session, seed, nonce }: { dotId: stri
   const earlier = earlierUserItems(seed, nonce);
   const saved = c ? savedMemoryCount(c, loaded) : 0;
   return (
-    <div className="msg system">
-      <div className="msg-meta">
+    <div className="cv-divider">
+      <div className="cv-divider-line">
         <span>{c ? compactionDividerText(c, saved) : "压缩产生的新会话"}</span>
-        {session.parentSessionId && <a href={links.dot(dotId, session.parentSessionId)}>压缩前的会话</a>}
+        {session.parentSessionId && (
+          <a className="link" href={links.dot(dotId, session.parentSessionId)}>
+            压缩前的会话
+          </a>
+        )}
       </div>
-      <div className="msg-body">
+      <div className="cv-divider-folds">
         <LazyFold summary={<span>摘要全文</span>}>{() => <SummaryText compactionId={session.compactionId!} />}</LazyFold>
         {c && c.flushFromOrdinal !== null && c.memoryFlush !== "skipped" && (
           <LazyFold summary={<span>存记忆那一轮</span>}>
@@ -115,6 +144,10 @@ export function CompactionDivider({ dotId, session, seed, nonce }: { dotId: stri
   );
 }
 
+/**
+ * 一个会话的对话。不自己滚动：放在 ConversationLayout 的滚动区里（DotView 挂贴底）。
+ * showPending：看的是当前会话时，最后接上还没送进去的投递和等你处理的请求。
+ */
 export function DotConversation({
   dotId,
   sessionId,
@@ -132,33 +165,35 @@ export function DotConversation({
   const messages = useDotMessages(dotId, sessionId);
   const all = useMemo(() => flattenPages(messages.data), [messages.data]);
   const entries = useMemo(() => buildTranscript(all), [all]);
-  const { seed, rest } = splitSeed(entries, session?.seedCount ?? 0);
-  const ref = useStickToBottom<HTMLDivElement>();
+  const seedCount = session?.seedCount ?? 0;
+  const { seed, rest } = useMemo(() => splitSeed(entries, seedCount), [entries, seedCount]);
+  const blocks = useMemo(() => buildThread(rest, nonce), [rest, nonce]);
   return (
-    <div className="stream" ref={ref}>
+    <>
       {session?.compactionId && <CompactionDivider dotId={dotId} session={session} seed={seed} nonce={nonce} />}
       {messages.isPending ? (
         <Loading />
       ) : messages.error ? (
         <ErrorBox error={messages.error} />
       ) : entries.length === 0 ? (
-        <Empty>这个会话还没有消息</Empty>
+        <div className="cv-empty">这个会话还没有消息</div>
       ) : (
         <>
           {seed.length > 0 && (
-            <Fold summary={<span className="muted">种子消息（{seed.length} 条）：压缩时写进新会话的摘要和原话</span>}>
-              {seed.map((e) => (
-                <DotMessageView key={e.message.ordinal} entry={e} nonce={nonce} dotId={dotId} />
-              ))}
-            </Fold>
+            <div className="cv-seed">
+              <Fold summary={<span className="muted">种子消息（{seed.length} 条）：压缩时写进新会话的摘要和原话</span>}>
+                {seed.map((e) => (
+                  <DotMessageView key={e.message.ordinal} entry={e} nonce={nonce} dotId={dotId} />
+                ))}
+              </Fold>
+            </div>
           )}
-          {rest.map((e) => (
-            <DotMessageView key={e.message.ordinal} entry={e} nonce={nonce} dotId={dotId} />
-          ))}
+          <Thread blocks={blocks} dotId={dotId} nonce={nonce} />
         </>
       )}
       {messages.isFetchingNextPage && <Loading what="正在读取更多消息…" />}
       {showPending && <PendingDeliveries dotId={dotId} />}
-    </div>
+      {showPending && <PendingRequests dotId={dotId} />}
+    </>
   );
 }

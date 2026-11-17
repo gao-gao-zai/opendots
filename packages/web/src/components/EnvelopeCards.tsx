@@ -2,6 +2,7 @@
 // 信封里的条目按来源和种类显示成卡片（m1-spec 3.3）。里程碑 2 加 Dot 之间的投递（source=dot）、
 // 任务单、Dot 消息、巡检、停滞、信息搜集，以及状态板的 status_update / status_board（m2-spec 3.3、3.5、8.2）。
 // 正文一律按纯文本显示（文字节点），Dot 和外部写的内容不会被当成 HTML。
+// 对话页平常把它们收进折起来的事件里（pages/dots/Thread.tsx），展开后看到这里的卡片。样子在 styles/conversation.css（cv-env）。
 import type { EnvelopeItem, EnvelopePart, ParsedEnvelope } from "../lib/envelope.ts";
 import { links } from "../lib/router.ts";
 import {
@@ -147,14 +148,14 @@ export function EnvelopeItemCard({ item }: { item: EnvelopeItem }) {
   const attrs = Object.entries(item.attrs).filter(([k]) => !(merged && k === merged && item.attrs[merged]));
   const board = item.kind === "status_update" || item.kind === "status_board";
   return (
-    <div className={`env src-${item.source}${board ? " env-board" : ""}`}>
-      <div className="env-head">
+    <div className={`cv-env src-${item.source}${board ? " is-board" : ""}`}>
+      <div className="cv-env-head">
         <span className="kind">{label(envelopeKind, item.kind)}</span>
-        <span className="muted">
+        <span className="from">
           <FromLine item={item} />
         </span>
         {attrs.map(([k, v]) => (
-          <span key={k} className="muted small">
+          <span key={k} className="attr">
             {attrLabel(item, k)} <AttrValue name={k} value={v} />
           </span>
         ))}
@@ -162,10 +163,10 @@ export function EnvelopeItemCard({ item }: { item: EnvelopeItem }) {
       {board ? (
         <details className="fold" open={item.kind === "status_update"}>
           <summary>{item.kind === "status_board" ? "展开完整状态板" : "状态有变化"}</summary>
-          <div className="env-body">{item.text}</div>
+          <div className="cv-env-body">{item.text}</div>
         </details>
       ) : (
-        <div className="env-body">{item.text}</div>
+        <div className="cv-env-body">{item.text}</div>
       )}
     </div>
   );
@@ -180,7 +181,7 @@ export function EnvelopeCards({ parsed }: { parsed: ParsedEnvelope }) {
       ))}
       {parsed.after && <div className="msg-text">{parsed.after}</div>}
       {parsed.batchAt && (
-        <div className="env-batch">
+        <div className="cv-env-batch">
           这一批送进去的时间 <Time iso={parsed.batchAt} />
         </div>
       )}
