@@ -7,10 +7,15 @@ import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useProjects, useWorkspaces } from "../../api/queries.ts";
 import type { WorkspaceRow } from "../../api/queries.ts";
-import { CheckField, SelectField } from "../../components/fields.tsx";
-import { ConfirmButton, Empty, ErrorBox, Fold, Loading, StatusBadge, Time } from "../../components/ui.tsx";
+import { Button } from "../../components/Button.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { FormRows, SelectRow } from "../../components/fields.tsx";
+import { Section } from "../../components/Layout.tsx";
+import { Menu } from "../../components/Menu.tsx";
+import { StatusDot } from "../../components/Status.tsx";
+import { Empty, ErrorBox, Fold, Loading, Time } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
-import { label, workspaceKind, workspaceStatus } from "../../i18n/zh.ts";
+import { label, t, workspaceKind, workspaceStatus } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { NewWorktree } from "../agents/AgentForm.tsx";
 
@@ -21,9 +26,11 @@ function CreateWorktree({ defaultProjectId }: { defaultProjectId: string }) {
   const [created, setCreated] = useState<string | null>(null);
   const options = [{ value: "", label: "选一个项目" }, ...(projects.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))];
   return (
-    <Fold summary="新开 worktree">
-      <div className="form">
-        <SelectField label="项目" value={projectId} options={options} onChange={setProjectId} />
+    <Fold summary="新开 worktree" className="set-fold">
+      <div className="set-stack">
+        <FormRows>
+          <SelectRow label="项目" value={projectId} options={options} onChange={setProjectId} />
+        </FormRows>
         {projectId && <NewWorktree key={projectId} projectId={projectId} onCreated={(id) => setCreated(id ?? "")} />}
         {created !== null && (
           <div className="notice">
@@ -44,19 +51,44 @@ function WorkspaceActions({ w }: { w: Workspace }) {
   const inv = () => [qk.workspaces({})];
   const reinit = useCommand(() => commands.workspaceReinit(w.id), { invalidate: inv });
   const remove = useCommand(() => commands.workspaceRemove(w.id), { invalidate: inv });
+  const [confirm, setConfirm] = useState(false);
   return (
     <>
-      {w.status === "init_failed" && (
-        <button type="button" className="small" disabled={reinit.isPending} onClick={() => reinit.mutate()}>
-          重新初始化
-        </button>
-      )}{" "}
-      {removable(w) && (
-        <ConfirmButton className="small" confirmText="确认清理" disabled={remove.isPending} onConfirm={() => remove.mutate()}>
-          清理
-        </ConfirmButton>
+      <div className="set-row-actions">
+        {w.status === "init_failed" && (
+          <Button size="sm" disabled={reinit.isPending} onClick={() => reinit.mutate()}>
+            重新初始化
+          </Button>
+        )}
+        {removable(w) ? (
+          <Menu
+            size="sm"
+            label={`${t.settings.more}：${w.path}`}
+            items={[{ label: "清理", icon: "trash", danger: true, disabled: remove.isPending, onSelect: () => setConfirm(true) }]}
+          />
+        ) : (
+          <span className="set-menu-slot" />
+        )}
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        title={t.settings.cleanWorkspaceTitle}
+        confirmLabel="清理"
+        pending={remove.isPending}
+        onCancel={() => setConfirm(false)}
+        onConfirm={() => {
+          remove.mutate();
+          setConfirm(false);
+        }}
+      >
+        <p className="mono small">{w.path}</p>
+        <p>{t.settings.cleanWorkspaceBody}</p>
+      </ConfirmDialog>
+      {(reinit.error || remove.error) && (
+        <div className="set-row-err">
+          <ErrorBox error={reinit.error ?? remove.error} />
+        </div>
       )}
-      {(reinit.error || remove.error) && <ErrorBox error={reinit.error ?? remove.error} />}
     </>
   );
 }
@@ -72,63 +104,74 @@ export function WorkspacesSettings() {
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const total = rows.reduce((s, w) => s + (w.diskUsageBytes ?? 0), 0);
   return (
-    <div className="section">
-      <CreateWorktree key={projectId} defaultProjectId={projectId} />
-      <div className="actions-row" style={{ margin: "10px 0" }}>
-        <select style={{ width: "auto" }} value={projectId} onChange={(e) => setProjectId(e.target.value)} aria-label="按项目筛选">
-          <option value="">全部项目</option>
-          {projects.data?.items.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <CheckField label="显示已清理的" checked={showRemoved} onChange={setShowRemoved} />
-        <span className="spacer" />
-        <span className="muted small">合计 {formatBytes(total)}</span>
-      </div>
-      <ErrorBox error={workspaces.error} />
-      {workspaces.isPending ? (
-        <Loading />
-      ) : rows.length === 0 ? (
-        <Empty>没有工作区</Empty>
-      ) : (
-        <table className="grid">
-          <thead>
-            <tr>
-              <th>项目</th>
-              <th>种类</th>
-              <th>目录 / 分支</th>
-              <th>状态</th>
-              <th>磁盘占用</th>
-              <th>更新</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
+    <>
+      <Section title="工作区" count={workspaces.isPending ? null : rows.length}>
+        <CreateWorktree key={projectId} defaultProjectId={projectId} />
+        <div className="toolbar set-toolbar">
+          <select className="filter" value={projectId} onChange={(e) => setProjectId(e.target.value)} aria-label="按项目筛选">
+            <option value="">全部项目</option>
+            {projects.data?.items.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <label className="check set-check-inline">
+            <input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} />
+            <span>显示已清理的</span>
+          </label>
+          <span className="push muted small">合计 {formatBytes(total)}</span>
+        </div>
+        <ErrorBox error={workspaces.error} />
+        {workspaces.isPending ? (
+          <Loading />
+        ) : rows.length === 0 ? (
+          <FormRows>
+            <Empty>没有工作区</Empty>
+          </FormRows>
+        ) : (
+          <FormRows>
             {rows.map((w) => (
-              <tr key={w.id}>
-                <td>{projectName(w.projectId)}</td>
-                <td>{label(workspaceKind, w.kind)}</td>
-                <td>
-                  <code>{w.path}</code>
+              <div className="set-row set-item" key={w.id}>
+                <div className="lab">
+                  <div className="h">
+                    {projectName(w.projectId)}
+                    <span className="set-sep">·</span>
+                    <span className="set-sub-inline">{label(workspaceKind, w.kind)}</span>
+                  </div>
+                  <div className="d mono" title={w.path}>
+                    {w.path}
+                  </div>
                   {w.branch && (
-                    <div className="muted small">
+                    <div className="d">
                       分支 <code>{w.branch}</code>
-                      {w.baseRef && <> · 起点 <code>{w.baseRef}</code></>}
+                      {w.baseRef && (
+                        <span className="set-nowrap">
+                          <span className="set-sep">·</span>起点 <code>{w.baseRef}</code>
+                        </span>
+                      )}
                     </div>
                   )}
-                  {w.initFailReason && <div className="small" style={{ color: "var(--tone-bad)" }}>{w.initFailReason}</div>}
-                </td>
-                <td><StatusBadge status={w.status} text={label(workspaceStatus, w.status)} /></td>
-                <td>{formatBytes(w.diskUsageBytes ?? null)}</td>
-                <td><Time iso={w.updatedAt} /></td>
-                <td className="actions"><WorkspaceActions w={w} /></td>
-              </tr>
+                  {w.initFailReason && <div className="d set-err-text">{w.initFailReason}</div>}
+                </div>
+                <div className="set-row-meta set-meta-stack">
+                  <StatusDot status={w.status} label={label(workspaceStatus, w.status)} />
+                  <span className="set-time">
+                    {typeof w.diskUsageBytes === "number" && (
+                      <>
+                        <span title="占用的磁盘">{formatBytes(w.diskUsageBytes)}</span>
+                        <span className="set-sep">·</span>
+                      </>
+                    )}
+                    <Time iso={w.updatedAt} />
+                  </span>
+                </div>
+                <WorkspaceActions w={w} />
+              </div>
             ))}
-          </tbody>
-        </table>
-      )}
-    </div>
+          </FormRows>
+        )}
+      </Section>
+    </>
   );
 }

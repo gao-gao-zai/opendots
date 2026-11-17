@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 项目：登记、修改文档规则和要复制的被忽略文件；检查命令和初始化命令的列表和提议（批准在收件箱里）。
+// 样子：上面一组项目（点一个在下面改它），下面是选中项目的设置行、命令列表和提议命令的表单。
 import { useState } from "react";
 import type { CheckRunOn, CommandConfig, CommandConfigKind, Project } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useCommandConfigs, useProjects } from "../../api/queries.ts";
-import { CheckField, NumberField, SelectField, TextArea, TextField } from "../../components/fields.tsx";
-import { Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
+import { Button, ButtonLink } from "../../components/Button.tsx";
+import { FormRows, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { Row, Rows, Section } from "../../components/Layout.tsx";
+import { StatusDot, Tag } from "../../components/Status.tsx";
+import { Empty, ErrorBox, Loading, Time } from "../../components/ui.tsx";
 import { DEFAULT_RUN_ON, RUN_ON_LABEL, runOnOf, runOnText } from "../../lib/checkRunOn.ts";
 import { splitLines } from "../../lib/format.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { commandConfigKind, commandConfigStatus, label, t } from "../../i18n/zh.ts";
+import { SaveFooter } from "./SettingFields.tsx";
 
 function createdProjectId(result: unknown): string | null {
   const r = result as { projectId?: unknown; id?: unknown } | null | undefined;
@@ -35,16 +40,21 @@ function ProjectCreate() {
         if (name.trim() && rootPath.trim()) create.mutate();
       }}
     >
-      <h2>登记项目</h2>
-      <TextField label="名字" value={name} onChange={setName} />
-      <TextField label="根目录" hint="本机上的绝对路径，通常是一个 git 仓库" value={rootPath} onChange={setRootPath} placeholder="/home/me/code/app" />
-      <TextArea label="说明" value={description} onChange={setDescription} rows={3} />
-      <ErrorBox error={create.error} />
-      <div className="actions-row">
-        <button type="submit" className="primary" disabled={!name.trim() || !rootPath.trim() || create.isPending}>
-          {create.isPending ? t.common.saving : "登记"}
-        </button>
-      </div>
+      <Section title="登记项目">
+        <div className="set-stack">
+          <FormRows>
+            <TextRow label="名字" value={name} onChange={setName} />
+            <TextRow label="根目录" hint="本机上的绝对路径，通常是一个 git 仓库" mono wide value={rootPath} onChange={setRootPath} placeholder="/home/me/code/app" />
+            <TextAreaRow label="说明" value={description} onChange={setDescription} rows={3} />
+          </FormRows>
+          <ErrorBox error={create.error} />
+          <div className="actions-row">
+            <Button variant="primary" type="submit" disabled={!name.trim() || !rootPath.trim() || create.isPending}>
+              {create.isPending ? t.common.saving : "登记"}
+            </Button>
+          </div>
+        </div>
+      </Section>
     </form>
   );
 }
@@ -55,6 +65,7 @@ function ProjectEditor({ project }: { project: Project }) {
   const [defaultBranch, setDefaultBranch] = useState(project.defaultBranch);
   const [docRules, setDocRules] = useState(project.docRules.join("\n"));
   const [copyIgnored, setCopyIgnored] = useState(project.copyIgnoredFiles.join("\n"));
+  const [saved, setSaved] = useState(false);
   const body: Parameters<typeof commands.projectUpdate>[1] = {};
   if (name.trim() !== project.name) body.name = name.trim();
   if (description !== project.description) body.description = description;
@@ -64,7 +75,22 @@ function ProjectEditor({ project }: { project: Project }) {
   const copies = splitLines(copyIgnored);
   if (copies.join("\n") !== project.copyIgnoredFiles.join("\n")) body.copyIgnoredFiles = copies;
   const changed = Object.keys(body).length > 0;
-  const save = useCommand(() => commands.projectUpdate(project.id, body), { invalidate: () => [qk.projects(), qk.project(project.id)] });
+  const save = useCommand(() => commands.projectUpdate(project.id, body), {
+    invalidate: () => [qk.projects(), qk.project(project.id)],
+    onSuccess: () => setSaved(true),
+  });
+  // 一改就不再显示“已保存”
+  const edit = (set: (v: string) => void) => (v: string) => {
+    setSaved(false);
+    set(v);
+  };
+  const reset = () => {
+    setName(project.name);
+    setDescription(project.description);
+    setDefaultBranch(project.defaultBranch);
+    setDocRules(project.docRules.join("\n"));
+    setCopyIgnored(project.copyIgnoredFiles.join("\n"));
+  };
   return (
     <form
       className="form"
@@ -73,40 +99,39 @@ function ProjectEditor({ project }: { project: Project }) {
         if (changed) save.mutate();
       }}
     >
-      <div className="section-head">
+      <div className="set-item-head">
         <h2>{project.name}</h2>
-        <code className="muted">{project.rootPath}</code>
-        {!project.isGitRepo && <span className="tag">不是 git 仓库</span>}
+        {!project.isGitRepo && <Tag>不是 git 仓库</Tag>}
       </div>
-      <div className="form-row">
-        <TextField label="名字" value={name} onChange={setName} />
-        <TextField label="默认分支" value={defaultBranch} onChange={setDefaultBranch} />
-      </div>
-      <TextArea label="说明" value={description} onChange={setDescription} rows={2} />
-      <div className="form-row">
-        <TextArea
-          label="文档规则"
-          hint="每行一个 glob。匹配的文件算文档：Dot 能直接读，Agent 改动它们时会给出 diff。"
-          value={docRules}
-          onChange={setDocRules}
-          rows={6}
-          mono
-        />
-        <TextArea
-          label="要复制的被忽略文件"
-          hint="每行一个相对路径（比如 .env.local）。新建 worktree 时从项目根目录复制过去。"
-          value={copyIgnored}
-          onChange={setCopyIgnored}
-          rows={6}
-          mono
-        />
-      </div>
-      <ErrorBox error={save.error} />
-      <div className="actions-row">
-        <button type="submit" className="primary" disabled={!changed || save.isPending}>
-          {save.isPending ? t.common.saving : t.common.save}
-        </button>
-      </div>
+      <p className="set-item-note mono">{project.rootPath}</p>
+      <Section title="基本信息">
+        <FormRows>
+          <TextRow label="名字" value={name} onChange={edit(setName)} />
+          <TextRow label="默认分支" mono value={defaultBranch} onChange={edit(setDefaultBranch)} />
+          <TextAreaRow label="说明" value={description} onChange={edit(setDescription)} rows={2} />
+        </FormRows>
+      </Section>
+      <Section title="文档和被忽略的文件">
+        <FormRows>
+          <TextAreaRow
+            label="文档规则"
+            hint="每行一个 glob。匹配的文件算文档：Dot 能直接读，Agent 改动它们时会给出 diff。"
+            value={docRules}
+            onChange={edit(setDocRules)}
+            rows={6}
+            mono
+          />
+          <TextAreaRow
+            label="要复制的被忽略文件"
+            hint="每行一个相对路径（比如 .env.local）。新建 worktree 时从项目根目录复制过去。"
+            value={copyIgnored}
+            onChange={edit(setCopyIgnored)}
+            rows={6}
+            mono
+          />
+        </FormRows>
+      </Section>
+      <SaveFooter dirty={changed} changes={Object.keys(body).length} pending={save.isPending} saved={saved} error={save.error} onReset={reset} />
     </form>
   );
 }
@@ -150,40 +175,64 @@ function ProposeCommand({ projectId, configs, replacing, onClear }: { projectId:
   const ok = name.trim() && commandLine.trim();
   return (
     <form
-      className="form card"
-      style={{ padding: 12, maxWidth: "none" }}
+      className="form"
       onSubmit={(e) => {
         e.preventDefault();
         if (ok) propose.mutate();
       }}
     >
-      <div className="section-head">
-        <h3>{replacing ? `修改"${replacing.name}"` : "提议一条命令"}</h3>
-        {replacing && <button type="button" className="link small" onClick={onClear}>改为新增</button>}
-      </div>
-      <div className="form-row">
-        <SelectField label="种类" value={kind} options={KINDS} onChange={setKind} />
-        <TextField label="名字" value={name} onChange={setName} placeholder="比如 单元测试" />
-        <NumberField label="超时（秒）" hint="为空用设置里的默认值" value={timeoutSec} min={1} step={1} onChange={setTimeoutSec} />
-      </div>
-      <TextField label="命令" hint="一行，由平台的 shell 执行（Linux/macOS 用 sh -c，Windows 用 PowerShell）" value={commandLine} onChange={setCommandLine} placeholder="pnpm test" />
-      {kind === "check" && (
-        <fieldset className="form-row" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="muted small">在哪些情况下跑</legend>
-          <CheckField label={RUN_ON_LABEL.afterReport.label} hint={RUN_ON_LABEL.afterReport.hint} checked={runOn.afterReport} onChange={toggle("afterReport")} />
-          {runOn.afterReport && (
-            <CheckField label={RUN_ON_LABEL.readOnlyAgents.label} hint={RUN_ON_LABEL.readOnlyAgents.hint} checked={runOn.readOnlyAgents} onChange={toggle("readOnlyAgents")} />
+      <Section
+        title={replacing ? `修改"${replacing.name}"` : "提议一条命令"}
+        desc={`提议后会进收件箱等你批准；${replacing ? "批准后取代原来那条。" : "批准前不会执行。"}`}
+        actions={
+          replacing && (
+            <button type="button" className="link small" onClick={onClear}>
+              改为新增
+            </button>
+          )
+        }
+      >
+        <div className="set-stack">
+          <FormRows>
+            <SelectRow label="种类" value={kind} options={KINDS} onChange={setKind} />
+            <TextRow label="名字" value={name} onChange={setName} placeholder="比如 单元测试" />
+            <TextRow
+              label="命令"
+              hint="一行，由平台的 shell 执行（Linux/macOS 用 sh -c，Windows 用 PowerShell）"
+              mono
+              wide
+              value={commandLine}
+              onChange={setCommandLine}
+              placeholder="pnpm test"
+            />
+            <NumberRow label="超时" ariaLabel="超时（秒）" hint="为空用设置里的默认值" unit="秒" value={timeoutSec} min={1} step={1} onChange={setTimeoutSec} />
+          </FormRows>
+          {kind === "check" && (
+            <fieldset className="set-fieldset">
+              <legend>在哪些情况下跑</legend>
+              <FormRows>
+                <PickRow label={RUN_ON_LABEL.afterReport.label} hint={RUN_ON_LABEL.afterReport.hint} checked={runOn.afterReport} onChange={toggle("afterReport")} />
+                {runOn.afterReport && (
+                  <PickRow label={RUN_ON_LABEL.readOnlyAgents.label} hint={RUN_ON_LABEL.readOnlyAgents.hint} checked={runOn.readOnlyAgents} onChange={toggle("readOnlyAgents")} />
+                )}
+                <PickRow label={RUN_ON_LABEL.beforeMerge.label} hint={RUN_ON_LABEL.beforeMerge.hint} checked={runOn.beforeMerge} onChange={toggle("beforeMerge")} />
+              </FormRows>
+            </fieldset>
           )}
-          <CheckField label={RUN_ON_LABEL.beforeMerge.label} hint={RUN_ON_LABEL.beforeMerge.hint} checked={runOn.beforeMerge} onChange={toggle("beforeMerge")} />
-        </fieldset>
-      )}
-      <p className="muted small" style={{ margin: 0 }}>提议后会进收件箱等你批准；{replacing ? "批准后取代原来那条。" : "批准前不会执行。"}</p>
-      <ErrorBox error={propose.error} />
-      <div className="actions-row">
-        <button type="submit" className="primary" disabled={!ok || propose.isPending}>提议</button>
-        {sent && <span className="muted small">已提议，到<a href={links.inbox()}>收件箱</a>批准</span>}
-        {configs.length === 0 && <span className="muted small">这个项目还没有命令</span>}
-      </div>
+          <ErrorBox error={propose.error} />
+          <div className="actions-row">
+            <Button variant="primary" type="submit" disabled={!ok || propose.isPending}>
+              提议
+            </Button>
+            {sent && (
+              <span className="muted small">
+                已提议，到<a href={links.inbox()}>收件箱</a>批准
+              </span>
+            )}
+            {configs.length === 0 && <span className="muted small">这个项目还没有命令</span>}
+          </div>
+        </div>
+      </Section>
     </form>
   );
 }
@@ -199,57 +248,55 @@ function CommandConfigs({ projectId }: { projectId: string }) {
   const [replacing, setReplacing] = useState<CommandConfig | null>(null);
   const items = [...(configs.data?.items ?? [])].sort((a, b) => a.kind.localeCompare(b.kind) || b.updatedAt.localeCompare(a.updatedAt));
   return (
-    <div className="section" style={{ marginTop: 20 }}>
-      <h2>检查命令和初始化命令</h2>
-      <ErrorBox error={configs.error} />
-      {configs.isPending ? (
-        <Loading />
-      ) : items.length === 0 ? (
-        <Empty>还没有命令</Empty>
-      ) : (
-        <table className="grid" style={{ marginBottom: 10 }}>
-          <thead>
-            <tr>
-              <th>种类</th>
-              <th>名字</th>
-              <th>命令</th>
-              <th>超时</th>
-              <th>什么时候跑</th>
-              <th>状态</th>
-              <th>更新</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((c) => (
-              <tr key={c.id}>
-                <td>{label(commandConfigKind, c.kind)}</td>
-                <td>{c.name}</td>
-                <td><code>{c.commandLine}</code></td>
-                <td>{c.timeoutSec} 秒</td>
-                <td className="small">{whenText(c)}</td>
-                <td><StatusBadge status={c.status} text={label(commandConfigStatus, c.status)} /></td>
-                <td><Time iso={c.updatedAt} /></td>
-                <td className="actions">
-                  {(c.status === "approved" || c.status === "proposed") && (
-                    <button type="button" className="small" onClick={() => setReplacing(c)}>
-                      {t.common.edit}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <ProposeCommand
-        key={replacing?.id ?? "new"}
-        projectId={projectId}
-        configs={items}
-        replacing={replacing}
-        onClear={() => setReplacing(null)}
-      />
-    </div>
+    <>
+      <Section title="检查命令和初始化命令" count={configs.isPending ? null : items.length}>
+        <ErrorBox error={configs.error} />
+        {configs.isPending ? (
+          <Loading />
+        ) : (
+          <FormRows>
+            {items.length === 0 ? (
+              <Empty>还没有命令</Empty>
+            ) : (
+              items.map((c) => (
+                <div className="set-row set-item" key={c.id}>
+                  <div className="lab">
+                    <div className="h">
+                      {c.name}
+                      <span className="set-sep">·</span>
+                      <span className="set-sub-inline">{label(commandConfigKind, c.kind)}</span>
+                    </div>
+                    <div className="d">
+                      <code className="set-cmd">{c.commandLine}</code>
+                    </div>
+                    <div className="d">
+                      超时 {c.timeoutSec} 秒<span className="set-sep">·</span>
+                      {whenText(c)}
+                    </div>
+                  </div>
+                  <div className="set-row-meta set-meta-stack">
+                    <StatusDot status={c.status} label={label(commandConfigStatus, c.status)} />
+                    <span className="set-time">
+                      <Time iso={c.updatedAt} />
+                    </span>
+                  </div>
+                  <div className="set-row-actions">
+                    {c.status === "approved" || c.status === "proposed" ? (
+                      <Button size="sm" onClick={() => setReplacing(c)}>
+                        {t.common.edit}
+                      </Button>
+                    ) : (
+                      <span className="set-btn-slot" />
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </FormRows>
+        )}
+      </Section>
+      <ProposeCommand key={replacing?.id ?? "new"} projectId={projectId} configs={items} replacing={replacing} onClear={() => setReplacing(null)} />
+    </>
   );
 }
 
@@ -257,38 +304,50 @@ export function ProjectsSettings({ itemId }: { itemId: string | null }) {
   const projects = useProjects();
   const list = projects.data?.items ?? [];
   const selected = itemId === "new" ? null : (list.find((p) => p.id === itemId) ?? list[0] ?? null);
+  const creating = itemId === "new" || (!list.length && !projects.isPending);
   return (
-    <div className="two-col">
-      <div className="card">
-        <ul className="list">
-          {list.map((p) => (
-            <li key={p.id}>
-              <a href={links.settings("projects", p.id)} className={selected?.id === p.id ? "active" : undefined}>
-                <div className="title"><span>{p.name}</span></div>
-                <div className="sub"><code>{p.rootPath}</code></div>
-              </a>
-            </li>
-          ))}
-          <li>
-            <a href={links.settings("projects", "new")} className={itemId === "new" || (!list.length && !projects.isPending) ? "active" : undefined}>
-              ＋ 登记项目
-            </a>
-          </li>
-        </ul>
+    <>
+      <Section
+        title="项目"
+        count={projects.isPending ? null : list.length}
+        actions={
+          !creating && (
+            <ButtonLink size="sm" icon="plus" href={links.settings("projects", "new")}>
+              登记项目
+            </ButtonLink>
+          )
+        }
+      >
         <ErrorBox error={projects.error} />
-      </div>
-      <div>
-        {projects.isPending ? (
-          <Loading />
-        ) : itemId === "new" || !selected ? (
-          <ProjectCreate />
-        ) : (
-          <>
-            <ProjectEditor key={`${selected.id}:${selected.updatedAt}`} project={selected} />
-            <CommandConfigs projectId={selected.id} />
-          </>
+        {list.length > 0 && (
+          <FormRows>
+            <Rows>
+              {list.map((p) => (
+                <Row
+                  key={p.id}
+                  href={links.settings("projects", p.id)}
+                  selected={selected?.id === p.id}
+                  icon="folder"
+                  title={p.name}
+                  sub={<span className="mono">{p.rootPath}</span>}
+                  titleAttr={p.rootPath}
+                  chevron
+                />
+              ))}
+            </Rows>
+          </FormRows>
         )}
-      </div>
-    </div>
+      </Section>
+      {projects.isPending ? (
+        <Loading />
+      ) : itemId === "new" || !selected ? (
+        <ProjectCreate />
+      ) : (
+        <>
+          <ProjectEditor key={`${selected.id}:${selected.updatedAt}`} project={selected} />
+          <CommandConfigs projectId={selected.id} />
+        </>
+      )}
+    </>
   );
 }

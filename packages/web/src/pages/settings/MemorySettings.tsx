@@ -4,7 +4,7 @@
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { MEMORY_GROUPS, MEMORY_KEYS, memorySettingsProblems } from "./settingsForm.ts";
-import { GroupFieldsets, SaveBar, useSettingsSection } from "./SettingFields.tsx";
+import { GroupSections, SaveBar, useSettingsSection } from "./SettingFields.tsx";
 
 export function MemorySettings() {
   const section = useSettingsSection(MEMORY_KEYS);
@@ -25,11 +25,11 @@ export function MemorySettings() {
         if (!problems.length && Object.keys(patch).length) section.save.mutate(patch);
       }}
     >
-      <GroupFieldsets groups={MEMORY_GROUPS} form={form} setForm={setForm} />
-      <p className="muted small" style={{ margin: 0 }}>
+      <GroupSections groups={MEMORY_GROUPS} form={form} setForm={setForm} />
+      <p className="set-note">
         每个 Dot 的记忆和用户档案在 <a href={links.memory()}>记忆</a> 页查看和修改。
       </p>
-      <SaveBar section={section} problems={problems} />
+      <SaveBar section={section} problems={problems} groups={MEMORY_GROUPS} />
     </form>
   );
 }

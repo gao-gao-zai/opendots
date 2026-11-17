@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2）。
+// 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
+import { ListLayout } from "../../components/Layout.tsx";
+import { t } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
 import { CodexStatus } from "./CodexStatus.tsx";
@@ -53,18 +56,24 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
 
 export function SettingsPage({ route }: { route: Extract<Route, { page: "settings" }> }) {
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>设置</h1>
+    <ListLayout title={t.settings.title}>
+      <div className="settings">
+        <div className="settings-grid">
+          <nav className="subnav" aria-label={t.settings.sections}>
+            {TABS.map((tab) => {
+              const on = route.section === tab.id;
+              return (
+                <a key={tab.id} href={links.settings(tab.id)} className={on ? "is-active" : undefined} aria-current={on ? "page" : undefined}>
+                  {tab.label}
+                </a>
+              );
+            })}
+          </nav>
+          <div className="settings-main">
+            <Section route={route} />
+          </div>
+        </div>
       </div>
-      <nav className="tabs">
-        {TABS.map((tab) => (
-          <a key={tab.id} href={links.settings(tab.id)} className={route.section === tab.id ? "active" : undefined}>
-            {tab.label}
-          </a>
-        ))}
-      </nav>
-      <Section route={route} />
-    </div>
+    </ListLayout>
   );
 }

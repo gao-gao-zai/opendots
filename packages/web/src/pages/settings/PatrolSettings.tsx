@@ -6,7 +6,7 @@ import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { cacheTtlMin, patrolIntervalProblem } from "../../lib/patrol.ts";
 import { links } from "../../lib/router.ts";
 import { PATROL_GROUPS, PATROL_KEYS, patrolDefaultConflicts, settingsProblems } from "./settingsForm.ts";
-import { GroupFieldsets, SaveBar, useSettingsSection } from "./SettingFields.tsx";
+import { GroupSections, SaveBar, useSettingsSection } from "./SettingFields.tsx";
 
 export function PatrolSettings() {
   const section = useSettingsSection(PATROL_KEYS);
@@ -28,16 +28,16 @@ export function PatrolSettings() {
         if (!problems.length && Object.keys(patch).length) section.save.mutate(patch);
       }}
     >
-      <GroupFieldsets groups={PATROL_GROUPS} form={form} setForm={setForm} />
       {unknownTtl.length > 0 && (
-        <div className="notice">
+        <div className="notice set-lead">
           不确定这些 Dot 的模型缓存多久：{unknownTtl.map((d) => d.name).join("、")}。间隔太长时每次巡检都要重写缓存。
         </div>
       )}
-      <p className="muted small" style={{ margin: 0 }}>
+      <GroupSections groups={PATROL_GROUPS} form={form} setForm={setForm} />
+      <p className="set-note">
         单个 Dot 的巡检间隔在 <a href={links.settings("dots")}>Dot</a> 分区里设。
       </p>
-      <SaveBar section={section} problems={problems} />
+      <SaveBar section={section} problems={problems} groups={PATROL_GROUPS} />
     </form>
   );
 }
