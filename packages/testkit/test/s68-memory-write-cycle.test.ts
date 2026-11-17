@@ -2,11 +2,13 @@
 // 场景 68（m3-spec 10.2）：Dot 用 memory_create 记一条，再改、再删。
 // 核对工具结果的文字；MemoryWrite 三条、rev 连续；memory.commit 后仓库里每次写入一个提交，提交说明带 OpenDots-Write、
 // OpenDots-Rev；每次提交时的文件内容和 frontmatter；index.md；系统提示词里的索引在会话中途不变。
-// "下次压缩后出现新条目"要等压缩运行时（D2 块），先用手动新开会话（7.12，同样按读模型现在的样子生成系统提示词）核对
-// 新系统提示词里有新条目；压缩那一半记为 todo。
+// "下次压缩后出现新条目"：先用手动新开会话（7.12，同样按读模型现在的样子生成系统提示词）核对新系统提示词里有新条目，
+// 再单独核对压缩换会话（dot.session.compacted）的新系统提示词。
 import { afterEach, expect, test } from "vitest";
 import {
   Scenario,
+  fauxAssistantMessage,
+  fauxToolCall,
   gitShow,
   memoryGitClean,
   memoryGitLog,
@@ -145,6 +147,58 @@ test("场景 68：Dot 记一条、改、删：工具结果、写入记录、git 
   expect(repoHistoryMismatch(sc, dot)).toBeNull();
 });
 
-// 待 D2 块合入后在本文件补上（负责：D2 合入时的集成清单）。上面"手动新开会话后系统提示词有新索引"走的是 dot.session.rotated，
-// 压缩换会话走 dot.session.compacted，要单独核对：触发一次压缩（手动 dot.compact 即可），新会话的系统提示词的记忆索引里有这次新建的条目、没有删掉的。
-test.todo("场景 68 后半【D2 合入时补，本文件】：压缩后（dot.session.compacted）新会话系统提示词的索引里出现新条目、没有删掉的条目");
+// 后半：压缩换会话走 dot.session.compacted（上面新开会话走的是 dot.session.rotated），要单独核对：
+// 会话中途记的、存记忆那一轮记的都出现在新会话系统提示词的索引里，记了又删的不出现；旧会话（含存记忆那一轮、摘要请求）的系统提示词不变。
+test("场景 68 后半：压缩后（dot.session.compacted）新会话系统提示词的索引里出现新条目、没有删掉的条目", async () => {
+  s = await Scenario.create();
+  const sc = s;
+  const dot = sc.dotId;
+  const q = sc.model.for(dot);
+  const idOf = (text: string) => /^已存为 (mem_\S+)（第 1 版）/.exec(text)![1]!;
+
+  // 会话中途：记一条留着的、一条记了又删的
+  const keptId = idOf(
+    (await sc.dotTool<{ text: string }>("memory_create", { type: "preference", title: "提交信息用中文", description: "用户要求提交信息写中文", body: "所有提交信息用中文写。", origin: "user", reason: "用户说的" })).text,
+  );
+  const goneId = idOf(
+    (await sc.dotTool<{ text: string }>("memory_create", { type: "fact", title: "临时端口", description: "测试服务器用 7000 端口", body: "测试服务器用 7000 端口。", origin: "self", reason: "看到的" })).text,
+  );
+  await sc.dotTool("memory_delete", { memoryId: goneId, reason: "端口改了，作废" });
+  const oldSid = sc.get("dots", dot).currentSessionId!;
+  const prompt0 = sc.get("dotSessions", oldSid).systemPrompt;
+  expect(promptSectionItems(prompt0, "你的记忆索引")).toEqual([
+    expect.objectContaining({ source: "dot", kind: "memory_index", attrs: { from_dot: dot }, text: "还没有记忆。" }),
+  ]);
+
+  // 手动压缩：存记忆那一轮再记一条
+  q.onFlush(
+    fauxAssistantMessage(fauxToolCall("memory_create", { type: "procedure", title: "部署前跑测试", description: "部署前先跑 pnpm test", body: "部署前先跑 pnpm test。", origin: "user", reason: "压缩前存下" })),
+    fauxAssistantMessage("存好了。"),
+  );
+  await sc.run("user", { type: "dot.compact", payload: { dotId: dot, trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null } });
+  await sc.settle();
+  const c = sc.one("dotCompactions", { dotId: dot });
+  expect(c).toMatchObject({ status: "completed", memoryFlush: "done" });
+  const flushId = sc.one("memories", { dotId: dot, title: "部署前跑测试" }).id;
+  expect(sc.get("memories", goneId).status).toBe("deleted");
+  expect(sc.events("dot_session.started").some((e) => (e.payload as { id: string }).id === c.newSessionId)).toBe(true);
+
+  // 旧会话的每次请求（含存记忆那一轮、摘要请求）系统提示词都是原来那份
+  const oldReqs = q.payloads.filter((p) => p.options.sessionId === oldSid);
+  expect(oldReqs.map((p) => p.kind)).toContain("summary_in_prefix");
+  for (const p of oldReqs) expect(systemPromptText(p.context)).toBe(prompt0);
+
+  // 新会话：系统提示词的索引里有两条新条目，没有删掉的那条；下一次请求用的就是它
+  const ns = sc.get("dotSessions", c.newSessionId!);
+  expect(ns.parentSessionId).toBe(oldSid);
+  const idx = promptSection(ns.systemPrompt, "你的记忆索引")!;
+  expect(idx).toContain(`- ${keptId} [preference] 提交信息用中文 — 用户要求提交信息写中文`);
+  expect(idx).toContain(`- ${flushId} [procedure] 部署前跑测试 — 部署前先跑 pnpm test`);
+  expect(idx).not.toContain(goneId);
+  expect(idx).not.toContain("临时端口");
+  expect(promptSectionItems(ns.systemPrompt, "你的记忆索引")).toEqual([expect.objectContaining({ source: "dot", kind: "memory_index", attrs: { from_dot: dot } })]);
+  await sc.tell("在吗");
+  await sc.settle();
+  expect(systemPromptText(q.requests.at(-1)!)).toBe(ns.systemPrompt);
+  expect(repoHistoryMismatch(sc, dot)).toBeNull();
+});
