@@ -1358,7 +1358,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
       { path: "src/money.ts", kind: "add", added: 6, removed: 0 },
       { path: "src/currency.ts", kind: "add", added: 3, removed: 0 },
     ]);
-    sess.emit({ type: "usage.updated", contextTokens: 38_210, isEstimate: false, totalTokens: 38_210, window: 272_000 });
+    sess.emit({ type: "usage.updated", contextTokens: 38_210, isEstimate: false, totalTokens: 38_210, window: 272_000, costUsd: null });
     // 一直在跑的命令：时间线上是"运行中"。
     await a.running("pnpm vitest run test/report.test.ts", " RUN  v2.1.4 ledger-app\n\n ✓ test/ledger.test.ts (4 tests) 6ms\n ❯ test/report.test.ts 3/6\n");
   };
@@ -1641,7 +1641,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
       { path: "src/server/session.ts", kind: "update", added: 24, removed: 6 },
       { path: "test/session.test.ts", kind: "update", added: 31, removed: 2 },
     ]);
-    sess.emit({ type: "usage.updated", contextTokens: 21_604, isEstimate: false, totalTokens: 21_604, window: 272_000 });
+    sess.emit({ type: "usage.updated", contextTokens: 21_604, isEstimate: false, totalTokens: 21_604, window: 272_000, costUsd: null });
     await flush();
     const r = sess.request({
       kind: "agent_approval",
