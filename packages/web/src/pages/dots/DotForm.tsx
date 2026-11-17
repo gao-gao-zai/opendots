@@ -2,12 +2,16 @@
 // 新建和修改 Dot：名字、职责说明、模型、绑定的项目、权限上限、编排指引（m1-spec 8）。
 // 里程碑 2：新建总 Dot（只能有一个，提示可以设日花费上限，m2-spec 第 12 节第 31 题）、照总 Dot 的建议预填（3.2）、
 // 专业 Dot 的巡检间隔（最小 5 分钟，超过缓存有效期当场提示，5.2）。
+// 样子和设置页一样：分几块，每块是成组的行（名字和说明在左，框在右；长文字上下排）。
+// 新建时提交键在表单最后；修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
 import { useEffect, useState } from "react";
 import type { AgentPreset, Dot } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
-import { CheckField, NumberField, TextArea, TextField } from "../../components/fields.tsx";
+import { Button } from "../../components/Button.tsx";
+import { FieldRow, FormRows, NumberRow, PickRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { Section } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
@@ -15,6 +19,7 @@ import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
 import { dotRole, preset as presetLabel, presetMeaning, t } from "../../i18n/zh.ts";
+import { SaveFooter } from "../settings/SettingFields.tsx";
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
@@ -41,8 +46,8 @@ function createdDotId(result: unknown): string | null {
 function ChiefNotes({ dailyCostUsd }: { dailyCostUsd: number | null | undefined }) {
   const cap = typeof dailyCostUsd === "number" ? `现在是每个 Dot 每天 ${dailyCostUsd} 美元。` : "现在没有设。";
   return (
-    <>
-      <div className="notice">
+    <div className="dot-form-notes">
+      <div className="notice info">
         总 Dot 负责把你交代的事分给各个专业 Dot、跟进它们的进展。它不绑项目、不派 Agent、不合并分支；
         要新的专业 Dot 时，它会在收件箱里向你建议，由你决定建不建。总 Dot 只能有一个，建好后身份不能改。
       </div>
@@ -53,7 +58,7 @@ function ChiefNotes({ dailyCostUsd }: { dailyCostUsd: number | null | undefined 
         <a href={links.settings("general")}>设置的"通用"</a>
         里设一个每天的上限，到了就暂停那个 Dot 并通知你。
       </div>
-    </>
+    </div>
   );
 }
 
@@ -113,7 +118,6 @@ export function DotForm({
       },
     },
   );
-  const mutation = dot ? update : create;
   const problems = dotFormProblems(form, defaultPatrol, dot);
   if (chief && existingChief) problems.push("已经有总 Dot 了");
   const changes = dot ? dotUpdateBody(dot, form) : null;
@@ -138,142 +142,174 @@ export function DotForm({
 
   return (
     <form
-      className="form"
+      className="form dot-form"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
       {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
-      {dot && <div className="small muted">身份：{dotRole[form.role]}（建好后不能改）</div>}
       {proposal.state === "applied" && (
-        <div className="notice">
+        <div className="notice info">
           按总 Dot 的建议预填好了名字、职责和项目，模型和密钥由你选。提交后这条建议就算处理完了，平台会告诉总 Dot。
           {proposalReason && <div className="msg-text">它的理由：{proposalReason}</div>}
         </div>
       )}
       {proposal.state === "gone" && <div className="notice">这条建议已经处理过或者不在了，下面是空白的新建表单。</div>}
-      <TextField
-        label="名字"
-        hint={`最多 ${DOT_NAME_MAX_CHARS} 字，不能有换行或控制字符（名字会写进每个 Dot 的系统提示词）`}
-        value={form.name}
-        maxLength={DOT_NAME_MAX_CHARS}
-        onChange={(v) => set("name", v)}
-        required
-      />
-      <TextArea
-        label="职责说明"
-        hint="写进系统提示词：这个 Dot 负责什么、怎么做事。"
-        rows={4}
-        value={form.charter}
-        onChange={(v) => set("charter", v)}
-      />
-      <fieldset>
-        <legend>模型</legend>
-        <div className="form">
-          <div className="form-row">
-            <label className="field">
-              <span>供应商</span>
-              <input list="od-providers" value={form.provider} onChange={(e) => set("provider", e.target.value)} />
-              <datalist id="od-providers">
-                {providers.map((p) => (
-                  <option key={p} value={p} />
-                ))}
-              </datalist>
-              {configured && <small>使用设置里"{configured.label}"的地址和密钥，下面不填即可。</small>}
-            </label>
-            <TextField label="模型编号" value={form.modelId} onChange={(v) => set("modelId", v)} placeholder="比如 claude-sonnet-4-5" />
-            <NumberField
-              label="上下文窗口（token）"
-              hint="为空用模型目录里的值"
-              value={form.contextWindow}
-              min={1}
-              step={1}
-              onChange={(v) => set("contextWindow", v)}
-            />
-          </div>
-          <div className="form-row">
-            <TextField label="推理强度" hint="可选，比如 high" value={form.reasoning} onChange={(v) => set("reasoning", v)} />
-            <TextField label="接口地址" hint="可选，自定义 OpenAI 兼容接口" value={form.baseUrl} onChange={(v) => set("baseUrl", v)} />
-            <TextField label="密钥名" hint="可选，设置里保存的密钥的名字" value={form.apiKeySecret} onChange={(v) => set("apiKeySecret", v)} />
-          </div>
-        </div>
-      </fieldset>
+      <Section title="基本信息">
+        <FormRows>
+          {dot && (
+            <FieldRow label="身份" hint="建好后不能改">
+              <span className="dot-form-value">{dotRole[form.role]}</span>
+            </FieldRow>
+          )}
+          <TextRow
+            label="名字"
+            hint={`最多 ${DOT_NAME_MAX_CHARS} 字，不能有换行或控制字符（名字会写进每个 Dot 的系统提示词）`}
+            value={form.name}
+            maxLength={DOT_NAME_MAX_CHARS}
+            onChange={(v) => set("name", v)}
+            required
+          />
+          <TextAreaRow
+            label="职责说明"
+            hint="写进系统提示词：这个 Dot 负责什么、怎么做事。"
+            rows={4}
+            value={form.charter}
+            onChange={(v) => set("charter", v)}
+          />
+        </FormRows>
+      </Section>
+      <Section title="模型">
+        <FormRows>
+          <TextRow
+            label="供应商"
+            hint={configured ? `使用设置里"${configured.label}"的地址和密钥，下面不填即可。` : undefined}
+            mono
+            list="od-providers"
+            value={form.provider}
+            onChange={(v) => set("provider", v)}
+          >
+            <datalist id="od-providers">
+              {providers.map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
+          </TextRow>
+          <TextRow label="模型编号" mono value={form.modelId} onChange={(v) => set("modelId", v)} placeholder="比如 claude-sonnet-4-5" />
+          <NumberRow
+            label="上下文窗口"
+            ariaLabel="上下文窗口（token）"
+            hint="为空用模型目录里的值"
+            unit="token"
+            value={form.contextWindow}
+            min={1}
+            step={1}
+            onChange={(v) => set("contextWindow", v)}
+          />
+          <TextRow label="推理强度" hint="可选，比如 high" value={form.reasoning} onChange={(v) => set("reasoning", v)} />
+          <TextRow label="接口地址" hint="可选，自定义 OpenAI 兼容接口" mono value={form.baseUrl} onChange={(v) => set("baseUrl", v)} />
+          <TextRow label="密钥名" hint="可选，设置里保存的密钥的名字" mono value={form.apiKeySecret} onChange={(v) => set("apiKeySecret", v)} />
+        </FormRows>
+      </Section>
       {!chief && (
-        <fieldset>
-          <legend>绑定的项目</legend>
-          {projects.data?.items.length ? (
-            <div className="choice">
-              {projects.data.items.map((p) => (
-                <CheckField
+        <Section title="绑定的项目">
+          <FormRows>
+            {projects.data?.items.length ? (
+              projects.data.items.map((p) => (
+                <PickRow
                   key={p.id}
                   label={p.name}
                   hint={p.rootPath}
+                  monoHint
                   checked={form.projectIds.includes(p.id)}
-                  onChange={(on) =>
-                    set("projectIds", on ? [...form.projectIds, p.id] : form.projectIds.filter((x) => x !== p.id))
-                  }
+                  onChange={(on) => set("projectIds", on ? [...form.projectIds, p.id] : form.projectIds.filter((x) => x !== p.id))}
                 />
-              ))}
-            </div>
-          ) : (
-            <span className="muted">还没有项目，可以先在设置里登记。</span>
-          )}
-        </fieldset>
+              ))
+            ) : (
+              <div className="set-row">
+                <span className="muted">还没有项目，可以先在设置里登记。</span>
+              </div>
+            )}
+          </FormRows>
+        </Section>
       )}
       {!chief && (
-        <fieldset>
-          <legend>权限上限</legend>
-          <div className="choice" role="radiogroup">
-            {PRESETS.map((p) => (
-              <label key={p}>
-                <input
+        <Section title="权限上限" desc={'Dot 派的 Agent 不能超过这个上限。派"完全访问"或联网的 Agent 时，仍然要你在收件箱里批准。'}>
+          <FormRows>
+            <div role="radiogroup" aria-label="权限上限" className="dot-form-radios">
+              {PRESETS.map((p) => (
+                <PickRow
+                  key={p}
                   type="radio"
                   name="ceiling"
+                  label={presetLabel[p]}
+                  hint={presetMeaning[p]}
                   checked={form.permissionCeiling === p}
                   onChange={() => set("permissionCeiling", p)}
                 />
-                <span>
-                  <strong>{presetLabel[p]}</strong>
-                  <br />
-                  <small className="muted">{presetMeaning[p]}</small>
-                </span>
-              </label>
-            ))}
-          </div>
-          <small className="muted">Dot 派的 Agent 不能超过这个上限。派"完全访问"或联网的 Agent 时，仍然要你在收件箱里批准。</small>
-        </fieldset>
+              ))}
+            </div>
+          </FormRows>
+        </Section>
       )}
       {!chief && (
-        <>
-          <NumberField
-            label="巡检间隔（分钟）"
-            hint={`有 Agent 在跑时，每隔这么久让 Dot 看一眼进展。为空用设置里的默认值（${defaultPatrol} 分钟），最小 ${PATROL_MIN_INTERVAL_MIN} 分钟`}
-            value={form.patrolIntervalMin}
-            min={PATROL_MIN_INTERVAL_MIN}
-            step={1}
-            placeholder={String(defaultPatrol)}
-            onChange={(v) => set("patrolIntervalMin", v)}
-          />
-          {patrolCheck && <div className={`notice${patrolCheck.level === "error" ? " danger" : ""}`}>{patrolCheck.text}</div>}
-        </>
+        <Section title="巡检">
+          <div className="set-stack">
+            <FormRows>
+              <NumberRow
+                label="巡检间隔"
+                ariaLabel="巡检间隔（分钟）"
+                hint={`有 Agent 在跑时，每隔这么久让 Dot 看一眼进展。为空用设置里的默认值（${defaultPatrol} 分钟），最小 ${PATROL_MIN_INTERVAL_MIN} 分钟`}
+                unit="分钟"
+                value={form.patrolIntervalMin}
+                min={PATROL_MIN_INTERVAL_MIN}
+                step={1}
+                placeholder={String(defaultPatrol)}
+                onChange={(v) => set("patrolIntervalMin", v)}
+              />
+            </FormRows>
+            {patrolCheck && <div className={`notice${patrolCheck.level === "error" ? " danger" : ""}`}>{patrolCheck.text}</div>}
+          </div>
+        </Section>
       )}
-      <TextArea
-        label="编排指引"
-        hint={chief ? "为空用设置里总 Dot 的默认编排指引（再为空用内置的）。" : "为空用平台默认的编排指引。"}
-        rows={4}
-        value={form.orchestrationGuide}
-        onChange={(v) => set("orchestrationGuide", v)}
-      />
-      {problems.length > 0 && <div className="muted small">{problems.join("；")}</div>}
-      <ErrorBox error={mutation.error} />
-      <div className="actions-row">
-        <button type="submit" className="primary" disabled={mutation.isPending || problems.length > 0 || (!!dot && !changes)}>
-          {mutation.isPending ? t.common.saving : dot ? t.common.save : chief ? "新建总 Dot" : "新建 Dot"}
-        </button>
-        {dot && !changes && savedAt === null && <span className="muted small">没有改动</span>}
-        {savedAt !== null && <span className="muted small">{t.common.saved}</span>}
-      </div>
+      <Section title="编排指引">
+        <FormRows>
+          <TextAreaRow
+            label="编排指引"
+            hint={chief ? "为空用设置里总 Dot 的默认编排指引（再为空用内置的）。" : "为空用平台默认的编排指引。"}
+            rows={4}
+            value={form.orchestrationGuide}
+            onChange={(v) => set("orchestrationGuide", v)}
+          />
+        </FormRows>
+      </Section>
+      {dot ? (
+        <SaveFooter
+          dirty={!!changes}
+          changes={changes ? Object.keys(changes).length : 0}
+          problems={problems}
+          pending={update.isPending}
+          saved={savedAt !== null && !changes}
+          error={update.error}
+          onReset={() => {
+            setSavedAt(null);
+            setForm(formFromDot(dot));
+          }}
+        />
+      ) : (
+        <div className="dot-form-foot">
+          {problems.length > 0 && (
+            <div className="dot-form-problems muted small">{problems.join("；")}</div>
+          )}
+          <ErrorBox error={create.error} />
+          <div className="actions-row">
+            <Button variant="primary" type="submit" disabled={create.isPending || problems.length > 0}>
+              {create.isPending ? t.common.saving : chief ? "新建总 Dot" : "新建 Dot"}
+            </Button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

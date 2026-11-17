@@ -13,6 +13,8 @@ export interface SettingField {
   min?: number;
   max?: number;
   step?: number;
+  /** 框后的单位（次、分钟……）。不给时从 label 末尾的“（分钟）”这类括号里取，见 fieldDisplay。 */
+  unit?: string;
 }
 
 export interface SettingGroup {
@@ -36,8 +38,8 @@ export const SETTING_GROUPS: SettingGroup[] = [
     title: "失控保护",
     hint: "每批：从一批投递送进 Dot 开始计数，下一批送进去时清零。触发后 Dot 暂停并通知你。",
     fields: [
-      { path: "runaway.toolCallsPerBatch", label: "每批工具调用次数", kind: "int", min: 1 },
-      { path: "runaway.modelRequestsPerBatch", label: "每批模型请求次数", kind: "int", min: 1 },
+      { path: "runaway.toolCallsPerBatch", label: "每批工具调用次数", kind: "int", min: 1, unit: "次" },
+      { path: "runaway.modelRequestsPerBatch", label: "每批模型请求次数", kind: "int", min: 1, unit: "次" },
       { path: "runaway.dailyCostUsd", label: "每个 Dot 的日花费上限（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
     ],
   },
@@ -46,15 +48,15 @@ export const SETTING_GROUPS: SettingGroup[] = [
     hint: "时间单位是分钟（检查间隔是秒）。",
     fields: [
       { path: "watchdog.intervalSec", label: "检查间隔（秒）", kind: "int", min: 1 },
-      { path: "watchdog.runningSilentMin", label: "运行中没有动静", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.stoppingTimeoutMin", label: "停止超时", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.approvalRemindMin", label: "审批等待提醒", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.approvalRepeatMin", label: "审批重复提醒间隔", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.blockingQuestionMin", label: "阻塞式提问提醒", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.asyncQuestionMin", label: "异步提问提醒", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.drainCommandsMin", label: "中断后等命令结束", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.finishingStuckMin", label: "收尾卡住", kind: "number", min: 0.1, step: 0.5 },
-      { path: "watchdog.idleCloseMin", label: "空闲多久关闭进程", kind: "number", min: 0.1, step: 0.5 },
+      { path: "watchdog.runningSilentMin", label: "运行中没有动静", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.stoppingTimeoutMin", label: "停止超时", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.approvalRemindMin", label: "审批等待提醒", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.approvalRepeatMin", label: "审批重复提醒间隔", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.blockingQuestionMin", label: "阻塞式提问提醒", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.asyncQuestionMin", label: "异步提问提醒", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.drainCommandsMin", label: "中断后等命令结束", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.finishingStuckMin", label: "收尾卡住", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
+      { path: "watchdog.idleCloseMin", label: "空闲多久关闭进程", kind: "number", min: 0.1, step: 0.5, unit: "分钟" },
     ],
   },
   {
@@ -68,7 +70,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
   {
     title: "执行器",
     fields: [
-      { path: "executor.maxAttempts", label: "动作最多尝试次数", kind: "int", min: 1 },
+      { path: "executor.maxAttempts", label: "动作最多尝试次数", kind: "int", min: 1, unit: "次" },
       { path: "executor.steerMergeWindowMs", label: "插话合并窗口（毫秒）", kind: "int", min: 0 },
     ],
   },
@@ -84,6 +86,51 @@ export const SETTING_GROUPS: SettingGroup[] = [
 ];
 
 type Json = Record<string, unknown>;
+
+/** label 末尾括号里认作单位的词；“美元”画成框前的“$”。别的括号（“占窗口的比例”这类）留在名字里。 */
+const LABEL_UNITS = new Set(["分钟", "秒", "毫秒", "小时", "token", "字", "字节", "行", "层", "条", "MB"]);
+
+/**
+ * 设置行上怎么显示一个字段：名字（去掉末尾的单位括号）、框前的符号、框后的单位。
+ * label 本身不变：保存前的问题说明和读屏念的名字都用完整的 label。
+ */
+export function fieldDisplay(f: SettingField): { title: string; unit: string | null; prefix: string | null } {
+  const m = /^(.*\S)（([^（）]+)）$/.exec(f.label);
+  if (m && m[1] && m[2]) {
+    if (m[2] === "美元") return { title: m[1], unit: null, prefix: "$" };
+    if (LABEL_UNITS.has(m[2])) return { title: m[1], unit: f.unit ?? m[2], prefix: null };
+  }
+  return { title: f.label, unit: f.unit ?? null, prefix: null };
+}
+
+function isPlainObject(x: unknown): x is Json {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+/** 两份设置里不一样的字段的路径（对象逐层比，数组和别的值整个比）。用来数“有几项改动”。 */
+export function changedPaths(a: unknown, b: unknown, base = ""): string[] {
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys].flatMap((k) => changedPaths(a[k], b[k], base ? `${base}.${k}` : k));
+  }
+  return JSON.stringify(a) === JSON.stringify(b) ? [] : [base];
+}
+
+function showValue(v: unknown, d: ReturnType<typeof fieldDisplay>): string {
+  if (v === null || v === undefined || (typeof v === "number" && Number.isNaN(v))) return "不设";
+  if (typeof v === "number") return `${d.prefix ?? ""}${v}${d.unit ? ` ${d.unit}` : ""}`;
+  if (typeof v === "string") return v.trim() ? `“${v}”` : "空";
+  return String(v);
+}
+
+/** 只改了一个已知字段时，保存条上写清楚改了什么（“同时运行的 Agent 上限 4 → 6”）；别的情况返回 null。 */
+export function describeChange(paths: readonly string[], original: Settings, edited: Settings, groups: readonly SettingGroup[]): string | null {
+  if (paths.length !== 1) return null;
+  const f = groups.flatMap((g) => g.fields).find((x) => x.path === paths[0]);
+  if (!f) return null;
+  const d = fieldDisplay(f);
+  return `${d.title} ${showValue(getPath(original, f.path), d)} → ${showValue(getPath(edited, f.path), d)}`;
+}
 
 export function getPath(obj: unknown, path: string): unknown {
   let cur: unknown = obj;
@@ -171,17 +218,17 @@ export const PATROL_GROUPS: SettingGroup[] = [
     hint: "有 Agent 在跑时，每隔一段时间让专业 Dot 看一眼进展；总 Dot 不巡检。Dot 可以单独设自己的间隔（在 Dot 的设置里）。",
     fields: [
       { path: "patrol.intervalMin", label: "默认间隔（分钟）", hint: `最小 ${PATROL_MIN} 分钟，要比模型的缓存有效期至少短 5 分钟`, kind: "number", min: PATROL_MIN, step: 1 },
-      { path: "patrol.stallPatrols", label: "停滞判定次数", hint: "连续这么多次巡检没有实质进展，就算停滞", kind: "int", min: 1 },
+      { path: "patrol.stallPatrols", label: "停滞判定次数", hint: "连续这么多次巡检没有实质进展，就算停滞", kind: "int", min: 1, unit: "次" },
     ],
   },
   {
     title: "规则检查",
     hint: "按事件实时检查，触发时提醒 Dot。",
     fields: [
-      { path: "rules.repeatedErrorCount", label: "同一个错误连续出现", kind: "int", min: 1 },
-      { path: "rules.commandLoopCount", label: "同一条命令连续重复", kind: "int", min: 1 },
-      { path: "rules.failedTurnsCount", label: "连续失败的轮次", kind: "int", min: 1 },
-      { path: "rules.stepAgentsWarn", label: "一步计划派的 Agent 超过", kind: "int", min: 1 },
+      { path: "rules.repeatedErrorCount", label: "同一个错误连续出现", kind: "int", min: 1, unit: "次" },
+      { path: "rules.commandLoopCount", label: "同一条命令连续重复", kind: "int", min: 1, unit: "次" },
+      { path: "rules.failedTurnsCount", label: "连续失败的轮次", kind: "int", min: 1, unit: "轮" },
+      { path: "rules.stepAgentsWarn", label: "一步计划派的 Agent 超过", kind: "int", min: 1, unit: "个" },
       { path: "rules.unacceptedHours", label: "任务单多久没被接受（小时）", kind: "number", min: 0.1, step: 0.5 },
     ],
   },
@@ -189,9 +236,9 @@ export const PATROL_GROUPS: SettingGroup[] = [
     title: "Dot 之间的限频和总闸",
     hint: "防止 Dot 之间来回唤醒停不下来。超过时消息先存着，并通知你。",
     fields: [
-      { path: "dots.mailPerPairPerHour", label: "每对 Dot 每个方向每小时的消息", kind: "int", min: 1 },
-      { path: "dots.dotWakesPerHour", label: "总闸：每个 Dot 每小时被其他 Dot 唤醒", kind: "int", min: 1 },
-      { path: "dots.workOrdersPerHour", label: "总 Dot 每小时下单", kind: "int", min: 1 },
+      { path: "dots.mailPerPairPerHour", label: "每对 Dot 每个方向每小时的消息", kind: "int", min: 1, unit: "封" },
+      { path: "dots.dotWakesPerHour", label: "总闸：每个 Dot 每小时被其他 Dot 唤醒", kind: "int", min: 1, unit: "次" },
+      { path: "dots.workOrdersPerHour", label: "总 Dot 每小时下单", kind: "int", min: 1, unit: "张" },
       {
         path: "dots.mailMaxDepth",
         label: "Dot 之间的回复链最多（层）",
@@ -215,7 +262,7 @@ export const PATROL_GROUPS: SettingGroup[] = [
     fields: [
       { path: "dots.boardMaxChars", label: "状态板最多（字）", kind: "int", min: 1 },
       { path: "dots.forwardedReportMaxChars", label: "每份转交的报告最多（字）", kind: "int", min: 1 },
-      { path: "dots.forwardedReportsMax", label: "每次更新最多附几份报告", kind: "int", min: 1 },
+      { path: "dots.forwardedReportsMax", label: "每次更新最多附几份报告", kind: "int", min: 1, unit: "份" },
     ],
   },
 ];
@@ -225,19 +272,19 @@ export const INFO_LIMIT_GROUPS: SettingGroup[] = [
     title: "并发和排队",
     hint: "信息搜集单独计数，不占 Codex 的名额。",
     fields: [
-      { path: "info.maxConcurrent", label: "同时进行的任务", kind: "int", min: 1 },
-      { path: "info.maxQueuedPerDot", label: "每个 Dot 最多排着的任务", kind: "int", min: 1 },
+      { path: "info.maxConcurrent", label: "同时进行的任务", kind: "int", min: 1, unit: "个" },
+      { path: "info.maxQueuedPerDot", label: "每个 Dot 最多排着的任务", kind: "int", min: 1, unit: "个" },
     ],
   },
   {
     title: "每个任务的上限",
     hint: "到上限后只能交回已有的结论。",
     fields: [
-      { path: "info.maxModelRequests", label: "模型请求", kind: "int", min: 1 },
-      { path: "info.maxToolCalls", label: "工具调用（交回结果不算）", kind: "int", min: 1 },
-      { path: "info.maxPages", label: "抓取的网页", kind: "int", min: 0 },
-      { path: "info.maxCharsRead", label: "读入的字数", kind: "int", min: 1 },
-      { path: "info.maxInputTokens", label: "累计输入 token", kind: "int", min: 1 },
+      { path: "info.maxModelRequests", label: "模型请求", kind: "int", min: 1, unit: "次" },
+      { path: "info.maxToolCalls", label: "工具调用（交回结果不算）", kind: "int", min: 1, unit: "次" },
+      { path: "info.maxPages", label: "抓取的网页", kind: "int", min: 0, unit: "页" },
+      { path: "info.maxCharsRead", label: "读入的字数", kind: "int", min: 1, unit: "字" },
+      { path: "info.maxInputTokens", label: "累计输入 token", kind: "int", min: 1, unit: "token" },
       { path: "info.maxCostUsd", label: "花费（美元）", hint: "为空表示不设；花费也计入发起它的 Dot 的日花费", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
       { path: "info.timeoutMin", label: "超时（分钟）", kind: "number", min: 0.1, step: 1 },
     ],
@@ -310,10 +357,10 @@ export const MEMORY_GROUPS: SettingGroup[] = [
       { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16384", kind: "int", ...range("compaction.reserveTokens") },
       { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30000", kind: "int", ...range("compaction.summaryMaxChars") },
       { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6000；0 表示不带", kind: "int", ...range("compaction.userMessagesMaxChars") },
-      { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", ...range("compaction.flushMaxModelRequests") },
-      { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", ...range("compaction.flushMaxToolCalls") },
-      { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", ...range("compaction.autoFailuresMax") },
-      { path: "compaction.maxPerHour", label: "每个 Dot 每小时最多压缩几次", hint: "默认 6；自动和紧急的加起来算，手动的不算。到了以后不再自动压缩", kind: "int", ...range("compaction.maxPerHour") },
+      { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", ...range("compaction.flushMaxModelRequests"), unit: "次" },
+      { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", ...range("compaction.flushMaxToolCalls"), unit: "次" },
+      { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", ...range("compaction.autoFailuresMax"), unit: "次" },
+      { path: "compaction.maxPerHour", label: "每个 Dot 每小时最多压缩几次", hint: "默认 6；自动和紧急的加起来算，手动的不算。到了以后不再自动压缩", kind: "int", ...range("compaction.maxPerHour"), unit: "次" },
     ],
   },
   {
@@ -322,9 +369,9 @@ export const MEMORY_GROUPS: SettingGroup[] = [
     fields: [
       { path: "memory.indexMaxLines", label: "索引最多（行）", hint: "默认 200", kind: "int", ...range("memory.indexMaxLines") },
       { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25600", kind: "int", ...range("memory.indexMaxBytes") },
-      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.entryMaxChars") },
-      { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", ...range("memory.maxEntriesPerDot") },
-      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.profileMaxChars") },
+      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.entryMaxChars"), unit: "字" },
+      { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", ...range("memory.maxEntriesPerDot"), unit: "条" },
+      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.profileMaxChars"), unit: "字" },
     ],
   },
 ];
