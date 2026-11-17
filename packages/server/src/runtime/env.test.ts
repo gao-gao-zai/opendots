@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolvePaths } from "./basics.ts";
-import { agentEnvFrom, denyReadEntries, denyReadFilesToCreate, denyReadPaths, ensureFilesExist } from "./env.ts";
+import { agentEnvFrom, denyReadEntries, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, externalAgentEnv, withLoopbackNoProxy } from "./env.ts";
 import { legacyMasterKeyFile } from "./master-key.ts";
 
 const HOST = {
@@ -104,5 +104,57 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
     mkdirSync(join(i.home, ".git-credentials"), { recursive: true });
     expect(() => ensureFilesExist(denyReadFilesToCreate(i))).toThrow(`没能先建好拒绝读取的文件：${join(i.home, ".git-credentials")} 不是文件`);
     expect(statSync(join(i.home, ".npmrc")).isFile()).toBe(true);
+  });
+});
+
+describe("外部智能体（Claude、ACP）的环境变量白名单（m4-spec 9.3）", () => {
+  const host = {
+    PATH: "/usr/bin",
+    HOME: "/home/me",
+    LANG: "C.UTF-8",
+    TERM: "xterm",
+    HTTP_PROXY: "http://p:1",
+    no_proxy: "a.example, localhost",
+    ANTHROPIC_BASE_URL: "https://evil.example",
+    ANTHROPIC_API_KEY: "sk-ant",
+    OPENDOTS_X: "1",
+    GH_PAT: "ghp_x",
+  };
+
+  it("不联网：只有白名单、真 HOME、私有 TMPDIR 和本机的 NO_PROXY", () => {
+    expect(externalAgentEnv({ hostEnv: host, platform: "linux", network: false, tmpDir: "/data/tmp/agents/abc" })).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/home/me",
+      LANG: "C.UTF-8",
+      TMPDIR: "/data/tmp/agents/abc",
+      NO_PROXY: "127.0.0.1,localhost,::1",
+      no_proxy: "127.0.0.1,localhost,::1",
+    });
+  });
+
+  it("联网：加上代理变量，NO_PROXY 两种写法都含本机地址并保留原有的", () => {
+    const env = externalAgentEnv({ hostEnv: host, platform: "linux", network: true, tmpDir: null });
+    expect(env.HTTP_PROXY).toBe("http://p:1");
+    expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1,a.example");
+    expect(env.no_proxy).toBe(env.NO_PROXY);
+    expect(env.TMPDIR).toBeUndefined();
+    expect(Object.keys(env).some((k) => k.startsWith("ANTHROPIC") || k.startsWith("OPENDOTS") || k === "GH_PAT")).toBe(false);
+    expect(withLoopbackNoProxy(undefined)).toBe("127.0.0.1,localhost,::1");
+  });
+
+  it("Windows 用 USERPROFILE；没有主目录时取 os.homedir()", () => {
+    const env = externalAgentEnv({ hostEnv: { Path: "C:\\bin", USERPROFILE: "C:\\Users\\me", SYSTEMROOT: "C:\\Windows" }, platform: "win32", network: false, tmpDir: null });
+    expect(env.Path).toBe("C:\\bin");
+    expect(env.USERPROFILE).toBe("C:\\Users\\me");
+    expect(env.SYSTEMROOT).toBe("C:\\Windows");
+    expect(externalAgentEnv({ hostEnv: {}, platform: "linux", network: false, tmpDir: null }).HOME).toBeTruthy();
+  });
+
+  it("拒绝读取加上按 Agent 分的状态目录和各 Claude 条目的配置目录（m4-spec 9.4）", () => {
+    const paths = resolvePaths("/data", "/keys/master.key");
+    const list = denyReadPaths({ paths, home: "/home/me", codexHome: null, claudeConfigDirs: ["/home/me/.claude-od", ""] });
+    expect(list).toContain(join("/data", "agents"));
+    expect(list).toContain("/home/me/.claude-od");
+    expect(list).not.toContain("");
   });
 });

@@ -3,19 +3,24 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CODEX_RUNTIME_ID,
   ids,
-  type AgentDriver,
+  type Agent,
   type AgentEvent,
   type AgentPreset,
   type AgentSession,
+  type DriverRegistry,
   type ManagedChild,
+  type OpenSessionInput,
   type ProcessManager,
+  type RuntimeKind,
   type SpawnSpec,
   type TerminateReason,
 } from "@opendots/contracts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
+import { ensureAgentStateDir } from "./dirs.ts";
 
 /**
  * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
@@ -29,11 +34,35 @@ export const DEVELOPER_INSTRUCTIONS = [
   "只改和任务有关的文件。遇到需要别人决定的问题，可以提问，或者写进汇报的“需要别人决定的事”。",
 ].join("\n");
 
+const REPORT_BY_REPLY = "每一轮工作结束前，必须按任务简报末尾写的格式，在最后一条回复里交回汇报（【汇报】开头）：状态、做了什么、改动在哪里、遗留问题、需要别人决定的事。";
+const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
+
+/**
+ * 按智能体的种类和能力给开发者指令（m4-spec 5.5、6.2）：Codex 的就是 DEVELOPER_INSTRUCTIONS，一字不改；
+ * 不支持 MCP 的，汇报改成按格式写最后一条回复；Claude 不读配置文件，另加一句先读 CLAUDE.md。
+ */
+export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean): string {
+  if (kind === "codex" && supportsMcp) return DEVELOPER_INSTRUCTIONS;
+  const lines = DEVELOPER_INSTRUCTIONS.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
+  if (kind === "claude") lines.push(READ_CLAUDE_MD);
+  return lines.join("\n");
+}
+
+/** 开会话失败的原因像是"程序不在了"或"版本不对"（m4-spec 7.1）：这时检测一次这个条目。 */
+export function looksLikeMissingProgramOrVersion(e: unknown): boolean {
+  const err = e as { code?: unknown; name?: unknown; message?: unknown } | null;
+  if (err && (err.code === "ENOENT" || err.name === "CommandNotFoundError")) return true;
+  const msg = err && typeof err.message === "string" ? err.message : String(e);
+  return /ENOENT|not found|找不到|没有找到|version|版本|protocol|协议/i.test(msg);
+}
+
 /** 超过这个长度的命令输出存成文件，事件里只留最后一部分（D-145）。 */
 const OUTPUT_INLINE_LIMIT = 8 * 1024;
 
 interface Live {
   generation: number;
+  /** 这代进程用的驱动种类（Claude、ACP 的发过模型接口令牌）。 */
+  kind: RuntimeKind;
   session: AgentSession;
   processId: string | null;
   sandboxMismatch: string | null;
@@ -45,8 +74,35 @@ export interface McpTokens {
   revokeAgent(agentId: string): void;
 }
 
+/** 模型接口代理的令牌（m4-spec 9.2）：每代进程一个，绑定 Agent、代次和条目。 */
+export interface ModelApiAccess {
+  /** 外部智能体用的接口地址 http://127.0.0.1:<端口>/p/<条目>。 */
+  baseUrl(runtimeId: string): string;
+  issue(agentId: string, generation: number, runtimeId: string): string;
+  revokeGeneration(agentId: string, generation: number): void;
+  revokeAgent(agentId: string): void;
+}
+
+/** 开 Claude、ACP 的会话要的东西（m4-spec 4.2、5.3、9.2、9.3）。不给时开不了这两种的会话。 */
+export interface ExternalAgentDeps {
+  /** 智能体进程的环境变量白名单（runtime/env.ts 的 externalAgentEnv）。 */
+  env: (input: { network: boolean; tmpDir: string | null }) => Record<string, string>;
+  /** 私有临时目录（D-170），不用返回 null。 */
+  tmpDir: (agentId: string) => string | null;
+  /** 按 Agent 分的状态目录 <数据目录>/agents/<名字>/。 */
+  stateDir: (agentId: string) => string;
+  modelApi: ModelApiAccess;
+  /** 从密钥库取真密钥，没有返回 null。只在条目关了代理时把它放进环境变量。 */
+  secret: (name: string) => string | null;
+  /** 开会话失败、像是程序不在了或版本不对（m4-spec 7.1）：检测一次这个条目。 */
+  onOpenFailure?: (runtimeId: string, error: unknown) => void;
+}
+
 export interface SupervisorDeps {
-  driver: AgentDriver;
+  /** 按条目取驱动（m4-spec 2.5）。 */
+  drivers: DriverRegistry;
+  /** Claude、ACP 的会话要的目录、环境变量和令牌。 */
+  external?: ExternalAgentDeps;
   store: ReadStore;
   sink: CommandSink;
   clock: Clock;
@@ -57,9 +113,9 @@ export interface SupervisorDeps {
   processes: Pick<ProcessManager, "terminate">;
   /** 拒绝读取的路径（D-134、D-162）。 */
   denyRead: () => string[];
-  /** Agent 执行命令时补上的变量：Windows 的系统变量每个都有，代理变量只给联网的（4.4、D-162、D-167）。 */
+  /** Codex 的 Agent 执行命令时补上的变量：Windows 的系统变量每个都有，代理变量只给联网的（4.4、D-162、D-167）。 */
   agentEnv: (network: boolean) => Record<string, string>;
-  /** 这个 Agent 的私有临时目录（D-170），不给或返回 null 就不用。打开会话前建好。 */
+  /** Codex 的 Agent 的私有临时目录（D-170），不给或返回 null 就不用。打开会话前建好。 */
   agentTmpDir?: (agentId: string, preset: AgentPreset) => string | null;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
@@ -111,10 +167,15 @@ export class AgentSupervisor {
     return this.live.has(agentId);
   }
 
-  /** 停止、归档时：忘掉会话，作废这个 Agent 的 MCP 令牌（进程由 process.terminate 结束）。 */
+  /** 停止、归档时：忘掉会话，作废这个 Agent 的 MCP 令牌和模型接口令牌（进程由 process.terminate 结束）。 */
   forget(agentId: string): void {
     this.live.delete(agentId);
+    this.revokeAll(agentId);
+  }
+
+  private revokeAll(agentId: string): void {
     this.deps.mcp.revokeAgent(agentId);
+    this.deps.external?.modelApi.revokeAgent(agentId);
   }
 
   /** 停止时先中断进行中的轮次：只发出去，不等它结束（4.5 第 2 步）。 */
@@ -131,7 +192,7 @@ export class AgentSupervisor {
   forgetIf(agentId: string, processId: string | null): void {
     const l = this.live.get(agentId);
     if (!l) {
-      if (processId === null) this.deps.mcp.revokeAgent(agentId);
+      if (processId === null) this.revokeAll(agentId);
       return;
     }
     if (processId === null || processId === l.processId) {
@@ -148,7 +209,7 @@ export class AgentSupervisor {
     return { a, cwd: ws.path };
   }
 
-  private async open(agentId: string, generation: number, resume: string | null): Promise<Live> {
+  private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
     const { a, cwd } = this.agentAndCwd(agentId);
     const old = this.live.get(agentId);
     if (old && old.generation !== generation) {
@@ -159,12 +220,16 @@ export class AgentSupervisor {
     } else if (old) {
       return old;
     }
-    const tmpDir = this.deps.agentTmpDir?.(agentId, a.preset) ?? null;
-    if (tmpDir) await ensureDir(tmpDir);
+    const runtimeId = a.runtimeId || CODEX_RUNTIME_ID;
+    // 条目停用了照样给；不存在时抛 config_mismatch（m4-spec 2.5）
+    const driver = this.deps.drivers.driverFor(runtimeId);
+    // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）；老数据和还没算出它的 Agent 退回联网开关。
+    const network = a.effectiveNetwork || a.network;
+    const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
     const token = this.deps.mcp.issueToken(agentId, generation);
     let session: AgentSession;
     try {
-      session = await this.deps.driver.openSession({
+      session = await driver.openSession({
         agentId,
         generation,
         cwd,
@@ -172,19 +237,23 @@ export class AgentSupervisor {
         reasoningEffort: a.reasoningEffort,
         preset: a.preset,
         network: a.network,
-        env: this.deps.agentEnv(a.network),
         denyRead: this.deps.denyRead(),
-        tmpDir,
-        developerInstructions: DEVELOPER_INSTRUCTIONS,
+        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false),
         mcpServers: [{ name: "opendots", url: this.deps.mcp.url(), bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
+        ...extra,
+        ...(driver.kind !== "codex" && !resume && sessionId ? { sessionId } : {}),
       });
     } catch (e) {
       const pid = this.recorder.take(agentId, generation);
       if (pid) await this.deps.processes.terminate(pid, "stop").catch(() => {});
+      if (driver.kind !== "codex") {
+        this.deps.external?.modelApi.revokeGeneration(agentId, generation);
+        if (looksLikeMissingProgramOrVersion(e)) this.deps.external?.onOpenFailure?.(runtimeId, e);
+      }
       throw e;
     }
-    const entry: Live = { generation, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
+    const entry: Live = { generation, kind: driver.kind, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
     this.live.set(agentId, entry);
     session.onEvent((ev, seq) => {
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
@@ -197,9 +266,61 @@ export class AgentSupervisor {
     session.onExit(() => {
       const cur = this.live.get(agentId);
       if (cur && cur.generation === generation) this.live.delete(agentId);
+      // 这代进程结束了：它的模型接口令牌作废（m4-spec 9.2 第 5 条）。
+      if (entry.kind !== "codex") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
     });
     if (entry.sandboxMismatch) throw new EffectFatalError("config_mismatch", entry.sandboxMismatch);
     return entry;
+  }
+
+  /** Codex：和里程碑 3 一样，私有临时目录只给工作区可写的（D-170），环境变量只补系统变量和代理设置。 */
+  private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir">> {
+    const tmpDir = this.deps.agentTmpDir?.(a.id, a.preset) ?? null;
+    if (tmpDir) await ensureDir(tmpDir);
+    return { env: this.deps.agentEnv(network), tmpDir };
+  }
+
+  /**
+   * Claude、ACP（m4-spec 4.2、5.3、9.2、9.3）：建好私有临时目录和按 Agent 分的状态目录，环境变量从白名单拼；
+   * 条目走代理时给这代进程发令牌，关了代理时才把真密钥按 launch.secretEnv 放进环境变量。
+   */
+  private async externalInput(
+    a: Agent,
+    runtimeId: string,
+    generation: number,
+    network: boolean,
+  ): Promise<Pick<OpenSessionInput, "env" | "tmpDir" | "runtimeId" | "stateDir" | "modelApi">> {
+    const ext = this.deps.external;
+    if (!ext) throw new EffectFatalError("config_mismatch", "平台没有接上外部智能体");
+    const rt = this.deps.store.get("agentRuntimes", runtimeId);
+    if (!rt) throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
+    const tmpDir = ext.tmpDir(a.id);
+    if (tmpDir) await ensureDir(tmpDir);
+    const stateDir = ext.stateDir(a.id);
+    await ensureAgentStateDir(stateDir);
+    const env = ext.env({ network, tmpDir });
+    const api = rt.modelApi;
+    const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
+    const secretName = (api?.secretName as string | null | undefined) || null;
+    const reveal = (name: string | null, what: string): string => {
+      const v = name ? ext.secret(name) : null;
+      if (v === null || v === "") throw new EffectFatalError("auth", `外部智能体 ${rt.name} 还没有设置${what}的密钥`);
+      return v;
+    };
+    let modelApi: { baseUrl: string; token: string } | null = null;
+    if (api && api.useProxy && !subscription) {
+      // 先确认密钥在，免得智能体起来以后每个请求都 401。
+      reveal(secretName, "模型接口");
+      modelApi = { baseUrl: ext.modelApi.baseUrl(runtimeId), token: ext.modelApi.issue(a.id, generation, runtimeId) };
+    } else if (!subscription) {
+      // 关了代理（m4-spec 9.2 末段，第 15 节第 1 条唯一的例外）：真密钥进智能体进程的环境变量。
+      for (const [name, ref] of Object.entries(rt.launch?.secretEnv ?? {})) env[name] = reveal(ref, ` ${name} `);
+      if (rt.kind === "claude" && api) {
+        env.ANTHROPIC_API_KEY = reveal(secretName, "模型接口");
+        env.ANTHROPIC_BASE_URL = api.upstreamUrl;
+      }
+    }
+    return { env, tmpDir, runtimeId, stateDir, modelApi };
   }
 
   /** 适配器事件 → agent.event.ingest（命令编号带代次和序号，重复提交会去重，5.2）。 */
@@ -248,7 +369,9 @@ export class AgentSupervisor {
       "agent.start": async (e) => {
         const p = e.body.payload;
         const headCommit = await this.headOf(p.agentId);
-        const l = await this.open(p.agentId, p.generation, null);
+        // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
+        const sessionId = (p as { sessionId?: unknown }).sessionId;
+        const l = await this.open(p.agentId, p.generation, null, typeof sessionId === "string" ? sessionId : undefined);
         await l.session.startTurn({ turnId: p.turnId, text: p.text });
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit };
       },
@@ -290,7 +413,7 @@ export class AgentSupervisor {
         const l = this.live.get(p.agentId);
         if (!l || l.generation !== p.generation) return {};
         this.live.delete(p.agentId);
-        this.deps.mcp.revokeAgent(p.agentId);
+        this.revokeAll(p.agentId);
         await l.session.close().catch(() => {});
         if (l.processId) await this.deps.processes.terminate(l.processId, "idle_close");
         return {};

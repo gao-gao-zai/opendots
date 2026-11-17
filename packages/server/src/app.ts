@@ -9,12 +9,14 @@ import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import {
+  CODEX_RUNTIME_ID,
   ids,
   type Actor,
+  type AgentRuntime,
+  type EventBody,
   type AgentDriver,
   type CommandBodyInput,
   type DriverFactories,
-  type DriverRegistry,
   type CommandOutcome,
   type DriverProbe,
   type Command,
@@ -26,14 +28,17 @@ import {
 } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
+import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
+import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
+import { createAcpRegistryCache, listRuntimes, runtimeSummary, type RuntimeSummary } from "./http/runtimes.ts";
 import { contextWindowVia } from "./http/memory-reads.ts";
 import {
   checkInfoSettingsPatch,
@@ -50,14 +55,19 @@ import {
 import type { SearchSource } from "./info/search/index.ts";
 import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
+import { ModelApiProxy, ProxyTokens } from "./proxy/index.ts";
+import { defaultRuntimeBindings, type AcpDriverDeps, type ClaudeDriverDeps, type NpmCommand, type RuntimeBindings } from "./runtimes/bindings.ts";
+import { RuntimeDriverRegistry } from "./runtimes/registry.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
 import { memoryDirProblem, MemoryRepoWriter, rebuildReposAfterPurge } from "./memory/index.ts";
 import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
+import { createRedactor, type Redactor } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
-import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, hostHomeDir } from "./runtime/env.ts";
+import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
+import { pickEnv } from "./git/git.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
@@ -130,6 +140,15 @@ export interface OpenDotsOptions {
   codexBinary?: string;
   /** 启动自检用的事实（测试里假装别的 Node 版本）；默认取本进程的。 */
   selfCheck?: { nodeVersion?: string };
+  /**
+   * 里程碑 4：B 块（ACP）、C 块（Claude）在后台要用的函数（runtimes/bindings.ts）。测试换掉其中几个（检测、安装、注册表）；
+   * 不给的用 defaultRuntimeBindings。建驱动优先用 createDrivers.claude / acp。
+   */
+  runtimeBindings?: Partial<RuntimeBindings>;
+  /** 拉 ACP 注册表、下载注册表的包用的 fetch（测试注入假的，不连外网）。 */
+  fetch?: typeof globalThis.fetch;
+  /** 安装用的 npm（默认平台自己的 node 带的 npm）。 */
+  npm?: NpmCommand;
 }
 
 export interface OpenDots {
@@ -145,8 +164,12 @@ export interface OpenDots {
   readonly vault: FileSecretVault;
   readonly output: MemoryOutputFeed;
   readonly driver: AgentDriver;
-  /** 按条目取适配器（m4-spec 2.5）。骨架里每个条目都返回 Codex 的（带沙箱就绪等待的那个）。 */
-  readonly drivers: DriverRegistry;
+  /** 按条目取适配器（m4-spec 2.5）：Codex 的是带沙箱就绪等待的那个，Claude、ACP 一个条目一个。 */
+  readonly drivers: RuntimeDriverRegistry;
+  /** 模型接口代理（m4-spec 9.2）。 */
+  readonly modelProxy: ModelApiProxy;
+  /** 代理令牌（只在内存里）。 */
+  readonly proxyTokens: ProxyTokens;
   readonly git: Git;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -161,7 +184,7 @@ export interface OpenDots {
   submit(cmd: Command): Promise<CommandOutcome>;
   /** 方便测试和脚本：自动生成命令编号。 */
   run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome>;
-  systemInfo(): Promise<SystemInfo>;
+  systemInfo(): Promise<SystemInfo & { runtimes: RuntimeSummary[] }>;
 }
 
 /**
@@ -173,6 +196,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
   ensurePaths(paths);
   // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
   mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
+  // 按 Agent 分的智能体状态目录（m4-spec 4.2、5.3）：也在拒绝读取列表里，先建好。
+  mkdirSync(agentStateRoot(paths.dataDir), { recursive: true, mode: 0o700 });
   const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
   try {
     return buildOpenDots(opts, paths, lock);
@@ -186,10 +211,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const clock = opts.clock ?? systemClock;
   const platform = opts.platform ?? process.platform;
   const hostEnv = opts.hostEnv ?? process.env;
-  // 所有日志先脱敏（D-134）：密钥值换成占位符，再交给控制台或日志文件。
-  let vaultRef: FileSecretVault | null = null;
-  const logger = redactingLogger(opts.logger ?? consoleLogger, (t) => (vaultRef ? vaultRef.redactText(t) : t));
   const randomBytes = opts.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
+  // 模型接口代理的令牌（m4-spec 9.2）：只在内存里；令牌也脱敏（第 15 节第 17 条），作废了的留一些。
+  const proxyTokens = new ProxyTokens({ randomBytes });
+  let tokenRedactorCache: { version: number; redactor: Redactor } | null = null;
+  const tokenRedactor = (): Redactor => {
+    if (tokenRedactorCache?.version !== proxyTokens.version) {
+      tokenRedactorCache = { version: proxyTokens.version, redactor: createRedactor(proxyTokens.values().map((value) => ({ name: "proxy-token", value }))) };
+    }
+    return tokenRedactorCache.redactor;
+  };
+  // 所有日志先脱敏（D-134）：密钥值、代理令牌换成占位符，再交给控制台或日志文件。
+  let vaultRef: FileSecretVault | null = null;
+  const redactText = (t: string): string => tokenRedactor().text(vaultRef ? vaultRef.redactText(t) : t);
+  const redactBody = (b: EventBody): EventBody => tokenRedactor().event(vaultRef ? vaultRef.redact(b) : b);
+  const logger = redactingLogger(opts.logger ?? consoleLogger, redactText);
   // 主密钥文件和数据目录分开放（D-78 第 2 点）：旧位置的先搬过来。在拿到实例锁之后做。
   prepareMasterKeyFile(paths, logger);
   const idGen = createIdGen(clock);
@@ -224,7 +260,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     decide,
     clock,
     ids: idGen,
-    redact: (b) => (vaultRef ? vaultRef.redact(b) : b),
+    redact: redactBody,
     onCommitted: (info) => executorRef?.notifyCommitted(info),
     logger: { error: (m, d) => logger.error(m, d as Record<string, unknown>), warn: (m, d) => logger.warn(m, d as Record<string, unknown>) },
   });
@@ -335,19 +371,115 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
   };
 
-  // 里程碑 4 骨架：最小的注册表，所有条目都用 Codex（D 块按 runtime.kind 分派、按条目缓存、reload 时换掉）。
-  const drivers: DriverRegistry = {
-    driverFor: () => gatedDriver,
-    reload: () => {},
+  // 里程碑 4（m4-spec 2.5）：按条目取驱动。Claude、ACP 的驱动按条目建好缓存，配置变了重建；测试经 createDrivers 换成假的。
+  const bindings: RuntimeBindings = { ...defaultRuntimeBindings, ...opts.runtimeBindings };
+  const adapterLogger = (tag: string) => ({
+    warn: (m: string, d?: Record<string, unknown>) => logger.warn(`[${tag}] ${m}`, d),
+    error: (m: string, d?: Record<string, unknown>) => logger.error(`[${tag}] ${m}`, d),
+  });
+  // 刚装好的 Claude SDK 的入口；没装过就在数据目录里找（m4-spec 5.2）
+  let installedClaudeSdk: string | null = null;
+  const claudeDeps = (rt: AgentRuntime): ClaudeDriverDeps => ({
+    processes: recorder,
+    runtime: rt,
+    nodePath: process.execPath,
+    runnerEntry: bindings.claudeRunnerEntry(),
+    sdkEntry: installedClaudeSdk ?? bindings.findClaudeSdk(paths.dataDir),
+    logger: adapterLogger("claude"),
+  });
+  const acpDeps = (rt: AgentRuntime): AcpDriverDeps => ({ processes: recorder, runtime: rt, logger: adapterLogger("acp") });
+  const drivers = new RuntimeDriverRegistry({
+    codex: gatedDriver,
+    runtime: (id) => store.get("agentRuntimes", id),
+    build: (rt) =>
+      rt.kind === "claude"
+        ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
+        : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
+  });
+
+  const revealSecret = (name: string): string | null => {
+    try {
+      return vault.reveal(name);
+    } catch (e) {
+      logger.warn("读密钥失败", { name, error: String(e) });
+      return null;
+    }
+  };
+  // 代理记下的上游 401、403（m4-spec 9.2 第 7 条）：API 密钥模式的条目标为 needs_auth。已经是 needs_auth 的、正在提交的不再提交。
+  const authReporting = new Set<string>();
+  const reportUpstreamAuth = async (runtimeId: string, status: number): Promise<void> => {
+    const rt = store.get("agentRuntimes", runtimeId);
+    if (!rt || rt.status.state === "needs_auth" || authReporting.has(runtimeId)) return;
+    if (rt.kind === "claude" && rt.claude?.auth !== "api_key") return;
+    authReporting.add(runtimeId);
+    try {
+      const r = await bus.submit({
+        commandId: `cmd:rtauth:${runtimeId}:${idGen.newId("event")}`,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: {
+          type: "runtime.probe_result",
+          payload: {
+            runtimeId,
+            status: { ...rt.status, state: "needs_auth", message: `模型接口返回了 ${status}：密钥无效或没有权限，请检查这个条目的密钥`, probedAt: clock.now() },
+            reason: "upstream_auth",
+          },
+        },
+      });
+      if (r.status === "rejected") logger.warn("记录上游认证失败被拒绝", { runtimeId, message: r.message });
+    } finally {
+      authReporting.delete(runtimeId);
+    }
+  };
+  const modelProxy = new ModelApiProxy({
+    tokens: proxyTokens,
+    runtime: (id) => store.get("agentRuntimes", id),
+    secret: revealSecret,
+    onUpstreamAuthError: (runtimeId, status) => {
+      void reportUpstreamAuth(runtimeId, status).catch((e: unknown) => logger.warn("记录上游认证失败出错", { runtimeId, error: String(e) }));
+    },
+    logger: { warn: (m, d) => logger.warn(`[proxy] ${m}`, d), info: (m, d) => logger.info(`[proxy] ${m}`, d) },
+  });
+  /** 请求检测一个条目（m4-spec 7.1）：走命令，由决策函数排 runtime.probe 动作（按条目排队）。 */
+  const requestRuntimeProbe = async (runtimeId: string, why: string): Promise<void> => {
+    const r = await bus.submit({
+      commandId: `cmd:rtprobe:${why}:${runtimeId}:${idGen.newId("event")}`,
+      actor: "runtime",
+      issuedAt: clock.now(),
+      body: { type: "runtime.probe", payload: { runtimeId } },
+    });
+    if (r.status === "rejected") logger.warn("请求检测外部智能体条目被拒绝", { runtimeId, message: r.message });
   };
 
-  const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
+  const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: redactText });
   let mcpUrl = "";
-  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform });
+  // 各 Claude 条目自己的配置目录（订阅登录时里面有凭据，m4-spec 9.4）
+  const claudeConfigDirs = (): string[] =>
+    store
+      .find("agentRuntimes", { kind: "claude" })
+      .map((r) => r.claude?.configDir ?? null)
+      .filter((d): d is string => !!d);
+  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs() });
 
   const supervisor = new AgentSupervisor(
     {
-      driver: gatedDriver,
+      drivers,
+      external: {
+        env: ({ network, tmpDir }) => externalAgentEnv({ hostEnv, platform, network, tmpDir }),
+        // 私有临时目录（D-170）：和 Codex 的同一个位置；Windows 先不变
+        tmpDir: (agentId) => (platform === "win32" ? null : join(paths.tmpDir, "agents", tmpName(agentId))),
+        stateDir: (agentId) => agentStateDir(paths.dataDir, agentId),
+        modelApi: {
+          baseUrl: (runtimeId) => modelProxy.baseUrl(runtimeId),
+          issue: (a, g, r) => proxyTokens.issue(a, g, r),
+          revokeGeneration: (a, g) => proxyTokens.revokeGeneration(a, g),
+          revokeAgent: (a) => proxyTokens.revokeAgent(a),
+        },
+        secret: revealSecret,
+        onOpenFailure: (runtimeId) => {
+          void requestRuntimeProbe(runtimeId, "open").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId, error: String(e) }));
+        },
+      },
       store,
       sink: bus,
       clock,
@@ -359,7 +491,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
-      redactText: (t) => vault.redactText(t),
+      redactText: redactText,
       headCommit: async (cwd) => {
         try {
           return (await git.repo(cwd).out(["rev-parse", "--verify", "HEAD"])) || null;
@@ -386,7 +518,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     readTextFile,
     // info_read 从任务目录的 result.md 读全文；info_search 的 web 问题提交前先去掉已知密钥（m2-spec 4.2、4.5）
     dataDir: paths.dataDir,
-    redactText: (t) => vault.redactText(t),
+    redactText: redactText,
     ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
     ...(opts.dot?.retryDelaysMs ? { retryDelaysMs: opts.dot.retryDelaysMs } : {}),
     ...(opts.dot?.timers ? { timers: opts.dot.timers } : {}),
@@ -416,6 +548,18 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         payload: { codex: { ...codex, windowsSandbox: winSandbox.status(sel, p?.windowsSandbox?.readiness ?? null) } },
       },
     });
+    // 条目 rt:codex 的检测结果（m4-spec 第 7 节）：条目还没建（runtime.ensure_builtin 之前）时不提交。
+    const rt = store.get("agentRuntimes", CODEX_RUNTIME_ID);
+    if (rt) {
+      const outcome = p ? codexRuntimeStatus(p, driver.capabilities) : probeFailureStatus(rt.status, failure ?? "检测失败");
+      const r = await bus.submit({
+        commandId: `cmd:rtprobe:codex:${idGen.newId("event")}`,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "runtime.probe_result", payload: { runtimeId: CODEX_RUNTIME_ID, status: { ...outcome, probedAt: clock.now() }, reason: "probe" } },
+      });
+      if (r.status === "rejected") logger.warn("Codex 条目的检测结果被拒绝", { message: r.message });
+    }
   };
   // 启动、设置改了、初始化完成都会探测，一次跑完再跑下一次。
   let probing: Promise<void> = Promise.resolve();
@@ -432,7 +576,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     codexBinary: codexBinary(),
     codexHome: codexHome(),
     hostEnv,
-    redactText: (t) => vault.redactText(t),
+    redactText: redactText,
     // 等这次的沙箱选择跑完再定用哪个实现。
     ...(await winSandbox.checkSandbox()),
   });
@@ -441,6 +585,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const ports: number[] = [];
     if (app.http) ports.push(app.http.port);
     if (typeof opts.port === "number" && opts.port > 0) ports.push(opts.port);
+    // 模型接口代理（m4-spec 9.2）也是 OpenDots 自己的接口
+    if (modelProxy.port) ports.push(modelProxy.port);
     if (mcpUrl) {
       try {
         const u = new URL(mcpUrl);
@@ -460,7 +606,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     randomBytes,
     resolveModel: infoResolveModel,
     ...(opts.info?.streamSimple ? { streamSimple: opts.info.streamSimple } : {}),
-    redact: (t) => vault.redactText(t),
+    redact: redactText,
     revealSecret: (name) => vault.reveal(name),
     env: hostEnv,
     ssrf: { allowLoopbackForTests: opts.info?.allowLoopbackForTests === true, ownPorts },
@@ -484,6 +630,36 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
   // 记忆仓库（m3-spec 3.3）：动作执行器和清除泄露共用一个，按 scope 的锁才管得住两边。
   const memoryRepos = new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
+  // 安装命令（npm 等）的环境：白名单加代理设置（要联网），不带密钥；npm 的源设置照带（m4-spec 4.7、5.2）
+  const installEnv = (): Record<string, string> => ({
+    ...externalAgentEnv({ hostEnv, platform, network: true, tmpDir: null }),
+    ...pickEnv(hostEnv, ["NPM_CONFIG_REGISTRY"]),
+  });
+  const runtimeHandlers = createRuntimeEffectHandlers({
+    store,
+    sink: bus,
+    clock,
+    paths,
+    bindings,
+    probeCodex: probe,
+    claudeDeps,
+    acpDeps,
+    npm: () => opts.npm ?? defaultNpmCommand(process.execPath, platform),
+    fetch: opts.fetch ?? globalThis.fetch,
+    spawnInstall: (command, args, o) =>
+      processes.runPlatform(command, [...args], {
+        cwd: o.cwd,
+        env: { ...installEnv(), ...o.env },
+        timeoutMs: o.timeoutMs ?? 15 * 60 * 1000,
+        ...(o.signal ? { signal: o.signal } : {}),
+      }),
+    onClaudeSdkInstalled: (entry) => {
+      installedClaudeSdk = entry;
+      drivers.reloadAll();
+    },
+    logger,
+  });
+  const acpRegistry = createAcpRegistryCache({ fetchRegistry: () => bindings.fetchAcpRegistry(opts.fetch ?? globalThis.fetch), nowMs: () => clock.nowMs() });
   const handlers = createEffectHandlers({
     store,
     paths,
@@ -494,6 +670,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     dots,
     sandbox: sandboxOptions,
     probe,
+    runtimes: runtimeHandlers,
     info: infoDeps,
     ...(winSandbox.setup ? { windowsSandboxSetup: winSandbox.setup } : {}),
   });
@@ -531,7 +708,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (problems.length > 0) throw new StartupCheckError(problems);
   };
 
-  const systemInfo = async (): Promise<SystemInfo> => {
+  const systemInfo = async (): Promise<SystemInfo & { runtimes: RuntimeSummary[] }> => {
     const g = await checkGit();
     const sys = store.system();
     const s = settings();
@@ -553,6 +730,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       },
       maxConcurrentAgents: s.maxConcurrentAgents,
       runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
+      // 每个外部智能体条目的状态摘要（m4-spec 11.1）
+      runtimes: listRuntimes(store).map(runtimeSummary),
     };
   };
 
@@ -571,6 +750,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     output,
     driver,
     drivers,
+    modelProxy,
+    proxyTokens,
     git,
     clock,
     ids: idGen,
@@ -635,6 +816,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       } catch (e) {
         logger.warn("检查记忆目录失败", { error: String(e) });
       }
+      // 外部智能体的状态目录（m4-spec 4.2、5.3）：只留还没归档的 Agent 的，归档时没删成的在这里补删。
+      await cleanupAgentStateDirsOnStart(
+        paths.dataDir,
+        store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
+        (dir, e) => logger.warn("清理智能体状态目录失败", { dir, error: String(e) }),
+      ).catch((e: unknown) => logger.warn("清理智能体状态目录失败", { error: String(e) }));
       // 私有临时目录的残留（D-170）：检查的全删；Agent 的只留还没归档的。
       await cleanupTmpOnStart(
         paths.tmpDir,
@@ -643,12 +830,28 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
       // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
       mcpUrl = (await mcp.start()).url;
+      // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
+      await modelProxy.start();
+      // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
+      offs.push(
+        bus.subscribe((e) => {
+          if (e.body.type === "runtime.updated") drivers.reload(e.body.payload);
+          else if (e.body.type === "runtime.deleted") drivers.forget(e.body.payload.id);
+        }),
+      );
+      // 补齐三个内置条目（m4-spec 13.1），在检测之前。
+      const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
+      if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
       await dots.start();
       offs.push(connectActivity({ activity, clock, events: bus, output }));
       await executor.recoverOnStart();
       // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
       // 其他动作照常跑；不是 Windows 时不用等。
       const firstProbe = probe();
+      // 启动时检测所有启用的条目（m4-spec 7.1）；Codex 由上面的 probe() 检测。
+      for (const rt of store.find("agentRuntimes", { enabled: true })) {
+        if (rt.kind !== "codex") await requestRuntimeProbe(rt.id, "start").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId: rt.id, error: String(e) }));
+      }
       executor.start();
       timers.start();
       watchdog?.start();
@@ -669,6 +872,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           systemInfo,
           port,
           readTextFile,
+          acpRegistry,
           // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
@@ -684,7 +888,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
             settings,
             revealSecret: (name) => vault.reveal(name),
             env: hostEnv,
-            redact: (t) => vault.redactText(t),
+            redact: redactText,
             resolveModel: infoResolveModel,
             streamSimple: async () => opts.info?.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple,
             ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
@@ -718,6 +922,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         await executor.stop({ abort: true });
         await dots.stop().catch(() => {});
         await mcp.stop().catch(() => {});
+        await modelProxy.stop().catch(() => {});
         db.close();
         // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
         lock.release();
@@ -732,6 +937,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       await processes.cleanupPlatformContainer().catch(() => {});
       await processes.releaseInstance?.().catch(() => {});
       await mcp.stop().catch(() => {});
+      await modelProxy.stop().catch(() => {});
       try {
         await bus.idle();
         db.close();

@@ -9,7 +9,7 @@ import { prepareMerge } from "../git/merge.ts";
 import { commitAll, initRepo, makeTestEnv, rawGit, write } from "../git/test-helpers.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { createWorktree } from "../git/worktree.ts";
-import { coversChecks, overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
+import { NO_SANDBOX_INIT_MESSAGE, NO_SANDBOX_NOTE, coversChecks, overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
 import { copyIgnoredFiles } from "./copy.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
@@ -141,6 +141,96 @@ describe("沙箱用不了（Windows 上没有选定实现，D-164）", () => {
     expect(init.results.map((r) => r.status)).toEqual(["failed", "skipped"]);
     expect(init.message).toContain(why);
     expect(spawned).toEqual([]);
+  });
+});
+
+describe("本机没有 Codex（m4-spec 第 10 节）", () => {
+  // 进程管理器找不到 codex 时抛的错（process/resolve.ts 的 CommandNotFoundError）
+  const missing = () => {
+    const spawned: string[] = [];
+    const processes = {
+      spawn: (s: { command: string }) => (spawned.push(s.command), Promise.reject(Object.assign(new Error(`找不到命令：${s.command}`), { name: "CommandNotFoundError" }))),
+      terminate: () => Promise.resolve(),
+    };
+    return { spawned, processes };
+  };
+
+  it("检查记为跳过：没有沙箱；结果不算通过、不给通过的树，带 noSandbox", async () => {
+    const w = await worktree();
+    const { spawned, processes } = missing();
+    const r = await runChecks({
+      ...sandbox(),
+      processes,
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "true"), cfg("check", "lint", "true")],
+      preset: "workspace_write",
+      checkRunId: "chk_nc",
+      agentId: null,
+    });
+    expect(r).toMatchObject({ status: "failed", tree: null, artifacts: [], noSandbox: true });
+    expect(r.results.map((x) => [x.status, x.outputTail])).toEqual([
+      ["skipped", NO_SANDBOX_NOTE],
+      ["skipped", NO_SANDBOX_NOTE],
+    ]);
+    expect(coversChecks(r, [{ id: r.results[0]!.commandConfigId ?? "" }])).toBe(false);
+    // 只试了一次，后面的不再试
+    expect(spawned).toEqual(["codex"]);
+  });
+
+  it("初始化跳过，工作区照常算建好，消息里写明要自己装依赖", async () => {
+    const w = await worktree();
+    const { processes } = missing();
+    const init = await runInit({
+      ...sandbox(),
+      processes,
+      git: env.git,
+      workspacePath: w.path,
+      projectRoot: root,
+      copyIgnored: [".env"],
+      configs: [cfg("init", "install", "true"), cfg("init", "build", "true")],
+      runId: "chk_nci",
+      owner: { kind: "workspace", id: "ws_1" },
+    });
+    expect(init.status).toBe("passed");
+    expect(init.noSandbox).toBe(true);
+    expect(init.message).toBe(NO_SANDBOX_INIT_MESSAGE);
+    expect(init.results.map((x) => x.status)).toEqual(["skipped", "skipped"]);
+    // 被忽略文件照样复制
+    expect(init.copy.copied).toEqual([".env"]);
+  });
+
+  it("合并前的检查跳过，带 noSandbox（核心据此只让你选不跑检查直接合并）", async () => {
+    const w = await worktree();
+    write(w.path, "a.txt", "a\n");
+    const head = commitAll(env, w.path, "a");
+    const { processes } = missing();
+    const r = await runMergeCheck({
+      ...sandbox(),
+      processes,
+      git: env.git,
+      projectRoot: root,
+      tempPath: path.join(env.dir, "wt", "merge_nc"),
+      mergeCommit: head,
+      copyIgnored: [],
+      initConfigs: [cfg("init", "install", "true")],
+      checkConfigs: [cfg("check", "test", "true")],
+      checkRunId: "chk_ncm",
+    });
+    expect(r).toMatchObject({ status: "failed", phase: "check", noSandbox: true });
+    expect(r.results.map((x) => [x.status, x.outputTail])).toEqual([
+      ["skipped", NO_SANDBOX_NOTE],
+      ["skipped", NO_SANDBOX_NOTE],
+    ]);
+    expect(existsSync(path.join(env.dir, "wt", "merge_nc"))).toBe(false);
+  });
+
+  it("别的启动错误照旧抛出（执行器重试）", async () => {
+    const w = await worktree();
+    const processes = { spawn: () => Promise.reject(new Error("EMFILE")), terminate: () => Promise.resolve() };
+    await expect(
+      runChecks({ ...sandbox(), processes, git: env.git, workspacePath: w.path, configs: [cfg("check", "t", "true")], preset: "workspace_write", checkRunId: "chk_e", agentId: null }),
+    ).rejects.toThrow("EMFILE");
   });
 });
 

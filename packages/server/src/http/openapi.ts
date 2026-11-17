@@ -2,6 +2,7 @@
 // OpenAPI 3.1 文档（7.1）：路由表来自 contracts/routes.ts，结构由 contracts 的 zod 定义生成（z.toJSONSchema）。
 import {
   Agent,
+  AgentRuntime,
   AgentTurn,
   ApiError,
   COMMAND_ROUTES,
@@ -47,6 +48,7 @@ import {
   WORK_ORDERS_QUERY,
   type QueryParam,
 } from "./read-filters.ts";
+import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import {
   DotHierarchySchema,
   DotCompactionListItemSchema,
@@ -79,6 +81,7 @@ export function jsonSchemaOf(schema: z.ZodType, io: "input" | "output" = "output
 }
 
 const COMPONENTS = {
+  AgentRuntime,
   Project,
   CommandConfig,
   Workspace,
@@ -135,7 +138,7 @@ const listOf = (item: JsonSchema): JsonSchema => ({
 
 const SYSTEM_INFO: JsonSchema = {
   type: "object",
-  required: ["version", "dataDir", "platform", "checks", "codex", "maxConcurrentAgents", "runningAgents"],
+  required: ["version", "dataDir", "platform", "checks", "codex", "maxConcurrentAgents", "runningAgents", "runtimes"],
   properties: {
     version: { type: "string" },
     dataDir: { type: "string" },
@@ -144,6 +147,36 @@ const SYSTEM_INFO: JsonSchema = {
     codex: { type: "object" },
     maxConcurrentAgents: { type: "integer" },
     runningAgents: { type: "integer" },
+    // 每个外部智能体条目的状态摘要（m4-spec 11.1）
+    runtimes: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "kind", "name", "enabled", "state", "version", "versionMessage", "message", "probedAt"],
+        properties: {
+          id: { type: "string" },
+          kind: { type: "string", enum: ["codex", "claude", "acp"] },
+          name: { type: "string" },
+          enabled: { type: "boolean" },
+          state: { type: "string", enum: ["ready", "not_installed", "needs_auth", "error", "unknown"] },
+          version: { type: ["string", "null"] },
+          versionMessage: { type: ["string", "null"] },
+          message: { type: ["string", "null"] },
+          probedAt: { type: ["string", "null"] },
+        },
+      },
+    },
+  },
+};
+
+/** 外部智能体条目的读接口（m4-spec 11.1，路由在 runtimes.ts）。 */
+const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
+  "/runtimes": { summary: "外部智能体条目和检测结果", json: listOf(ref("AgentRuntime")) },
+  "/runtimes/:id": { summary: "外部智能体条目", json: ref("AgentRuntime") },
+  "/acp-registry": {
+    summary: "官方 ACP 注册表",
+    description: "只在打开\"从注册表添加\"时调；后台缓存 10 分钟，拉取失败不缓存。",
+    json: listOf({ type: "object" }),
   },
 };
 
@@ -330,8 +363,8 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
   const paths: Record<string, Record<string, unknown>> = {};
   const at = (p: string) => (paths[p] ??= {});
 
-  for (const route of READ_ROUTES) {
-    const doc = READ_DOCS[route];
+  const readRoutes: [string, ReadDoc][] = [...READ_ROUTES.map((r): [string, ReadDoc] => [r, READ_DOCS[r]]), ...Object.entries(RUNTIME_READ_DOCS)];
+  for (const [route, doc] of readRoutes) {
     const { path, params } = openApiPath(route);
     const parameters = [...pathParameters(params), ...(doc.query ?? []).map(queryParameter)];
     const content = doc.sse
@@ -362,7 +395,7 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
     };
   }
 
-  for (const route of COMMAND_ROUTES) {
+  for (const route of [...COMMAND_ROUTES, ...RUNTIME_COMMAND_ROUTES]) {
     const { path, params } = openApiPath(route.path);
     at(path)[route.method.toLowerCase()] = {
       summary: `命令 ${route.command}`,

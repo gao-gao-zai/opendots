@@ -61,7 +61,7 @@ function setup() {
   };
   const sup = new AgentSupervisor(
     {
-      driver,
+      drivers: { driverFor: () => driver, reload() {} },
       store: sim.state as unknown as ReadStore,
       sink,
       clock: { now: () => sim.now, nowMs: () => Date.parse(sim.now) },

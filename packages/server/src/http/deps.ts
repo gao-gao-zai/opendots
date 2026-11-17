@@ -108,6 +108,8 @@ export interface HttpAppDeps {
    * app.ts 在换了 Dot 的模型解析（测试里的 faux）时按那个解析函数算（contextWindowVia），和 DotRuntime 一样。
    */
   contextWindowOf?: (dot: Dot) => Promise<number>;
+  /** 官方 ACP 注册表的条目（m4-spec 4.7、11.1），带 10 分钟缓存（runtimes.ts 的 createAcpRegistryCache）。不给时 /acp-registry 404。 */
+  acpRegistry?: () => Promise<unknown[]>;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;
