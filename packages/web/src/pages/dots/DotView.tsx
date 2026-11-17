@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 一个 Dot 的中间和右边两栏：顶部按钮和横幅、对话、输入框，以及右边的任务单和 Agent。
-import type { Dot } from "@opendots/contracts";
+// 一个 Dot 的对话页（设计稿 dot.html、chief.html）：顶栏是名字、状态、"详情"和"…"；中间 760 宽的对话，
+// 底部输入框；右边的抽屉放 Dot 的详情（用量、会话、任务单、Agent……），对话里点任务单、Agent 的链接也在抽屉里打开，
+// 抽屉里还能一层层点进去，再返回。总 Dot 和专业 Dot 用同一个对话，抽屉里的内容不同（m2-spec 8.2）。
+import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useDot, useDotSessions } from "../../api/queries.ts";
+import { useDot, useDotCompactions, useDotSessions, useMemories } from "../../api/queries.ts";
+import { Button, ButtonLink } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
+import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
+import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
+import { Menu } from "../../components/Menu.tsx";
+import type { MenuEntry } from "../../components/Menu.tsx";
+import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { DotBanners, DotHeader } from "./DotHeader.tsx";
-import { DotConversation } from "./DotConversation.tsx";
+import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
+import { links } from "../../lib/router.ts";
+import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
+import { activeCompaction } from "./compaction.ts";
+import { DotConversation } from "./DotConversation.tsx";
+import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
+import { AgentPanel } from "./drawer/AgentPanel.tsx";
+import { entityClickHandler } from "./drawer/entityLinks.ts";
+import { WorkOrderPanel } from "./drawer/WorkOrderPanel.tsx";
+import { friendlyTime } from "./time.ts";
+
+/** 抽屉里的一层：Dot 详情、一张任务单、一个 Agent。 */
+type Panel = { kind: "dot" } | { kind: "wo"; id: string } | { kind: "agent"; id: string };
 
 function composerBlock(dot: Dot, viewingId: string | null): string | null {
   if (viewingId && viewingId !== dot.currentSessionId) return "旧会话只读，回到当前会话才能发消息";
@@ -18,31 +37,147 @@ function composerBlock(dot: Dot, viewingId: string | null): string | null {
   return null;
 }
 
-export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string | null }) {
-  const dot = useDot(dotId);
-  const sessions = useDotSessions(dotId);
-  const send = useCommand((text: string) => commands.dotSend(dotId, text), {
-    invalidate: () => [qk.deliveries(dotId, "pending")],
-  });
+/** 最近改过的三条记忆，链到记忆页。 */
+function RecentMemories({ dotId }: { dotId: string }) {
+  const memories = useMemories(dotId);
+  const items = [...(memories.data?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return (
+    <DrawerSection title="最近的记忆" count={memories.data ? items.length : null} more={<a className="link" href={links.memoryOf(dotId)}>管理</a>}>
+      {items.length ? (
+        <ul className="cv-activity">
+          {items.slice(0, 3).map((m) => (
+            <li key={m.id}>
+              <a className="what" href={links.memoryOf(dotId, m.id)} title={m.description}>
+                {m.title}
+              </a>
+              <span className="time">{friendlyTime(m.updatedAt)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="cv-hint">{memories.data ? "还没有记忆" : "…"}</p>
+      )}
+    </DrawerSection>
+  );
+}
 
-  if (dot.isPending) return <div className="column center"><Loading /></div>;
-  if (dot.error) return <div className="column center" style={{ padding: 16 }}><ErrorBox error={dot.error} /></div>;
-  const d = dot.data;
-  const all = sessions.data?.items ?? [];
+function DotPanel({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
+  return (
+    <DrawerPanel kicker={dot.role === "chief" ? dotRole.chief : "Dot"} title={dot.name}>
+      <DotHeader dot={dot} sessions={sessions} viewingId={viewingId} />
+      {/* 总 Dot 和专业 Dot 用同一个对话组件，详情不同（m2-spec 8.2）。 */}
+      {dot.role === "chief" ? <ChiefSidePanel dotId={dot.id} /> : <DotSidePanel dotId={dot.id} />}
+      <RecentMemories dotId={dot.id} />
+    </DrawerPanel>
+  );
+}
+
+const COMPACT_TITLE = "先存一次记忆，再写摘要、换成新会话（m3-spec 7.12）。Dot 正在跑的这一轮会先做完";
+const NEW_SESSION_TITLE = "不要摘要、从头开始：新会话里只有记忆、用户档案和状态板（m3-spec 7.12）";
+
+function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSession[]; sessionId: string | null }) {
+  const send = useCommand((text: string) => commands.dotSend(d.id, text), {
+    invalidate: () => [qk.deliveries(d.id, "pending")],
+  });
+  const c = useDotControls(d);
+  const compactions = useDotCompactions(d.id);
+  const drawer = useDrawerStack<Panel>();
+  const scrollRef = useStickToBottom<HTMLDivElement>();
   const viewingId = sessionId ?? d.currentSessionId;
-  const viewing = all.find((s) => s.id === viewingId) ?? null;
+  const viewing = sessions.find((s) => s.id === viewingId) ?? null;
   const isCurrent = !!viewingId && viewingId === d.currentSessionId;
+  const compacting = d.compacting || activeCompaction(compactions.data?.items ?? []) !== null;
+  const locked = c.busy || d.rotating || compacting;
+  const lockedWhy = d.rotating ? "正在换会话" : compacting ? "正在压缩" : undefined;
+  const chief = d.role === "chief";
+
+  const menu: MenuEntry[] = [
+    (d.status === "idle" || d.status === "running") && { label: "暂停", icon: "pause", disabled: c.busy, onSelect: c.pause },
+    d.status === "paused" && { label: "恢复", icon: "arrowRight", disabled: c.busy, onSelect: c.resume },
+    d.status === "error" && { label: "重试", icon: "activity", disabled: c.busy, onSelect: c.retry },
+    !!d.currentSessionId &&
+      d.status !== "context_full" && { label: "现在压缩", icon: "file", disabled: locked, title: lockedWhy ?? COMPACT_TITLE, onSelect: c.askCompact },
+    { label: "新开会话", icon: "plus", disabled: locked, title: lockedWhy ?? NEW_SESSION_TITLE, onSelect: c.askNewSession },
+    "separator",
+    { label: "记忆", icon: "book", href: links.memoryOf(d.id) },
+    chief && { label: "层级图", icon: "hierarchy", href: links.hierarchy() },
+    { label: "Dot 设置", icon: "sliders", href: links.settings("dots", d.id) },
+  ];
+
+  const status = (
+    <StatusDot
+      status={d.status}
+      label={label(dotStatus, d.status)}
+      title={d.status === "paused" && d.pauseReason ? label(dotPauseReason, d.pauseReason) : undefined}
+    />
+  );
+
+  const panel = (p: Panel) =>
+    p.kind === "dot" ? (
+      <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
+    ) : p.kind === "wo" ? (
+      <WorkOrderPanel key={p.id} workOrderId={p.id} />
+    ) : (
+      <AgentPanel key={p.id} agentId={p.id} />
+    );
+
+  const banner = (
+    <>
+      {d.status === "paused" && (
+        <div className="notice cv-bar">
+          <span className="grow">已暂停{d.pauseReason ? `：${label(dotPauseReason, d.pauseReason)}` : ""}</span>
+          <Button size="sm" variant="primary" disabled={c.busy} onClick={c.resume}>
+            恢复
+          </Button>
+        </div>
+      )}
+      {d.status === "error" && (
+        <div className="notice danger cv-bar">
+          <span className="grow">出错{d.errorMessage ? `：${d.errorMessage}` : ""}</span>
+          <Button size="sm" variant="primary" disabled={c.busy} onClick={c.retry}>
+            重试
+          </Button>
+        </div>
+      )}
+      {viewingId && !isCurrent && (
+        <div className="notice info cv-bar">
+          <span className="grow">
+            你在看旧会话{viewing ? `（${friendlyTime(viewing.startedAt)} – ${viewing.endedAt ? friendlyTime(viewing.endedAt) : "—"}）` : ""}，只读。
+          </span>
+          <ButtonLink size="sm" href={links.dot(d.id)}>
+            回到当前会话
+          </ButtonLink>
+        </div>
+      )}
+      <DotBanners dot={d} current={sessions.find((s) => s.id === d.currentSessionId) ?? null} />
+      {c.error ? <ErrorBox error={c.error} /> : null}
+    </>
+  );
 
   return (
-    <>
-      <section className="column center">
-        <DotHeader dot={d} sessions={all} viewingId={viewingId} />
-        <DotBanners dot={d} current={all.find((s) => s.id === d.currentSessionId) ?? null} />
-        {viewingId ? (
-          <DotConversation dotId={dotId} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} session={viewing} />
-        ) : (
-          <div className="stream"><div className="empty">还没有会话。发出第一条消息后，Dot 会开始工作。</div></div>
-        )}
+    <ConversationLayout
+      title={
+        <TopbarTitle status={status}>
+          {d.name}
+        </TopbarTitle>
+      }
+      actions={
+        <>
+          <Button
+            icon="panelRight"
+            aria-expanded={drawer.isOpen && drawer.top?.kind === "dot"}
+            onClick={() => drawer.toggle({ kind: "dot" })}
+            title="用量、会话、任务单、Agent"
+          >
+            详情
+          </Button>
+          <Menu items={menu} label="更多" />
+          {c.dialogs}
+        </>
+      }
+      banner={banner}
+      scrollRef={scrollRef}
+      composer={
         <Composer
           placeholder={`给 ${d.name} 发消息`}
           disabledReason={composerBlock(d, viewingId)}
@@ -50,11 +185,41 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
           pending={send.isPending}
           error={send.error}
         />
-      </section>
-      <aside className="column side right">
-        {/* 总 Dot 和专业 Dot 用同一个对话组件，右栏不同（m2-spec 8.2）。 */}
-        {d.role === "chief" ? <ChiefSidePanel dotId={dotId} /> : <DotSidePanel dotId={dotId} />}
-      </aside>
-    </>
+      }
+      drawer={
+        <Drawer open={drawer.isOpen} onClose={drawer.close} onBack={drawer.canBack ? drawer.back : undefined} label="详情">
+          <div
+            className="cv-contents"
+            onClick={entityClickHandler({ workOrder: (id) => drawer.push({ kind: "wo", id }), agent: (id) => drawer.push({ kind: "agent", id }) })}
+          >
+            {drawer.top && panel(drawer.top)}
+          </div>
+        </Drawer>
+      }
+    >
+      <div
+        className="cv-contents"
+        onClick={entityClickHandler({ workOrder: (id) => drawer.open({ kind: "wo", id }), agent: (id) => drawer.open({ kind: "agent", id }) })}
+      >
+        {viewingId ? (
+          <DotConversation dotId={d.id} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} session={viewing} />
+        ) : (
+          <div className="cv-empty">还没有会话。发出第一条消息后，Dot 会开始工作。</div>
+        )}
+      </div>
+    </ConversationLayout>
   );
+}
+
+export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string | null }) {
+  const dot = useDot(dotId);
+  const sessions = useDotSessions(dotId);
+  if (dot.isPending || dot.error) {
+    return (
+      <ConversationLayout title={<TopbarTitle>{dot.error ? "Dot" : "…"}</TopbarTitle>}>
+        {dot.error ? <ErrorBox error={dot.error} /> : <Loading />}
+      </ConversationLayout>
+    );
+  }
+  return <DotScreen dot={dot.data} sessions={sessions.data?.items ?? []} sessionId={sessionId} />;
 }
