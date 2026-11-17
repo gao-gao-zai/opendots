@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目、检查命令、设置、密钥、系统状态（5.3）。
-import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, patrolIntervalProblem, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
+import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, compactionSettingsProblems, patrolIntervalProblem, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
 import { must, newRequest, notify, reject } from "./helpers.ts";
@@ -220,6 +220,10 @@ export const projectHandlers: H = {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
     if (!parsed.success) reject("bad_request", settingsProblemText(parsed.error.issues), parsed.error.issues);
+    // 压缩和记忆设置的范围和相互关系（审查 api-1）：只拒绝这次改出来的新问题，已经存着的旧值不挡别的修改。
+    const already = new Set(compactionSettingsProblems(d.settings()).map((p) => p.message));
+    const problems = compactionSettingsProblems(parsed.data).filter((p) => !already.has(p.message));
+    if (problems.length > 0) reject("bad_request", `设置不合法：${problems[0]!.message}`, problems);
     // 巡检间隔改了：没设自己间隔的专业 Dot 都按新值核对模型的缓存有效期（m2-spec 5.2）。小于 5 分钟由 Settings 结构拒绝。
     // 总 Dot 不巡检，不核对。
     const interval = parsed.data.patrol.intervalMin;

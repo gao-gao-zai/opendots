@@ -3,7 +3,7 @@
 // 只保存这一页管的顶层段（MEMORY_KEYS）。改了不影响正在用的会话，下次压缩或新开会话时生效（D-118）。
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
-import { MEMORY_GROUPS, MEMORY_KEYS, settingsProblems } from "./settingsForm.ts";
+import { MEMORY_GROUPS, MEMORY_KEYS, memorySettingsProblems } from "./settingsForm.ts";
 import { GroupFieldsets, SaveBar, useSettingsSection } from "./SettingFields.tsx";
 
 export function MemorySettings() {
@@ -12,7 +12,8 @@ export function MemorySettings() {
   if (settings.isPending) return <Loading />;
   if (settings.error) return <ErrorBox error={settings.error} />;
   if (!form) return <Loading />;
-  const problems = settingsProblems(form, MEMORY_GROUPS);
+  // 范围和相互关系和服务端同一份规则（审查 api-1）；服务端拒绝时的原话由 SaveBar 的 ErrorBox 显示
+  const problems = memorySettingsProblems(form, settings.data);
   return (
     <form
       className="form"

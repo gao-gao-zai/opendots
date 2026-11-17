@@ -295,13 +295,14 @@ test("场景 78：新会话第一次请求前的估算含系统提示词（复�
   await sc.run("user", { type: "dot.compact", payload: { dotId: d, ...MANUAL } });
   const swapCmd = await swap.entered;
   const tokensAfter = (swapCmd.body.payload as { newSession: { contextTokens: number } }).newSession.contextTokens;
-  await patchSettings(sc, { usage: { hardFraction: (tokensAfter - 1) / WINDOW } });
+  // 硬上限必须大于压缩触发点（settings.update 拒绝反过来的，审查 api-1）：触发点一起调到它下面，下面再一起改回默认
+  await patchSettings(sc, { usage: { warnFraction: (tokensAfter - 2) / WINDOW, hardFraction: (tokensAfter - 1) / WINDOW } });
   // 新会话第一次请求被硬上限挡下、转紧急压缩：卡住这条 dot.compact，看它带的估算
   const emergency = holdSubmit(sc, (cmd) => cmd.body.type === "dot.compact" && (cmd.body.payload as { trigger: string }).trigger === "emergency");
   holds.push(emergency);
   swap.open();
   const emCmd = await emergency.entered;
-  await patchSettings(sc, { usage: { hardFraction: 0.95 } });
+  await patchSettings(sc, { usage: { warnFraction: 0.8, hardFraction: 0.95 } });
 
   const c = compactionsOf(sc, d)[0]!;
   const ns = sc.get("dotSessions", c.newSessionId!);
