@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 界面预览里"有名字的画面"：名字 → 路由（hash）、截图前要点的元素、悬停的位置、一句说明。
+// 截图脚本（shoot.ts）按名字截；serve.ts 把整张表写进 state.json，给手动打开、别的脚本用。
+// 改界面时如果路由或"打开抽屉"的方式变了，改这里就行（seed.ts 里的数据不用动）。
+import type { PreviewIds } from "./seed.ts";
+
+/** 设置页的分区，和网页的 SETTINGS_SECTIONS（packages/web/src/lib/router.ts）一致。 */
+export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
+
+export interface PreviewState {
+  /** 网页的 hash 路由（# 开头）。 */
+  route: string;
+  /** 这个画面里是什么（中文，给人看）。 */
+  note: string;
+  /** 打开页面、等稳定以后先点的元素（CSS 选择器）；找不到时照样截图并给出警告。 */
+  click?: string;
+  /** 截图前鼠标停在的位置（CSS 像素）。 */
+  hover?: [number, number];
+  /** 截图前在页面里执行的一段 JS（比如展开所有折叠块）。 */
+  script?: string;
+}
+
+const enc = encodeURIComponent;
+
+/** 按灌好的数据生成整张表。 */
+export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
+  const d = ids.dots;
+  const wo = ids.workOrders;
+  const ag = ids.agents;
+  const states: Record<string, PreviewState> = {
+    dot: {
+      route: `#/dots/${enc(d.fe)}`,
+      note: "前后端管家的对话：你的消息、Dot 的回复、折起来的状态更新、Agent「摸清会话过期逻辑」交回的汇报、Agent「实现记住我」等你批准的命令（pnpm db:migrate）",
+    },
+    "dot-drawer": {
+      route: `#/dots/${enc(d.fe)}`,
+      note: "同一页，点对话里的任务单 #12「登录页加记住我」：有抽屉的界面在抽屉里打开（现在的界面会跳到任务单页）",
+      click: `main a[href="#/work-orders/${enc(wo.remember)}"]`,
+    },
+    "dot-docs": { route: `#/dots/${enc(d.docs)}`, note: "文档管家的对话：招行文档、发布说明草稿（有一处转给总管、一处直接问你）" },
+    "dot-tester": { route: `#/dots/${enc(d.tester)}`, note: "测试守门员的对话：冒烟测试的任务单、一直在跑的信息搜集" },
+    chief: {
+      route: `#/dots/${enc(d.chief)}`,
+      note: "总管的对话：把这周的事拆成三张任务单（#13 #14 #15）、转来文档管家的问题（三个快捷回答）、ECB 信息搜集等你批准",
+    },
+    agent: {
+      route: `#/agents/${enc(ag.remember)}`,
+      note: "Agent「实现记住我」（#12 第 3 步）：在跑，等你批准 pnpm db:migrate；时间线有指令、思考、跑完的命令和输出、改动的文件",
+    },
+    "agent-done": { route: `#/agents/${enc(ag.probe)}`, note: "Agent「摸清会话过期逻辑」（#12 第 1 步，只读）：已完成，有汇报" },
+    "agent-running": { route: `#/agents/${enc(ag.currency)}`, note: "Agent「多币种：汇率表和金额换算」（#13）：有一条一直在跑的命令" },
+    "agent-failed": { route: `#/agents/${enc(ag.deps)}`, note: "Agent「升级依赖并修复弃用警告」（#11）：进程中途退出，失败" },
+    "agent-spawn": { route: `#/agents/${enc(ag.ecb)}`, note: "Agent「试接 ECB 每日汇率接口」（#13，联网）：还没派出去，等你批准" },
+    agents: { route: "#/agents", note: "Agent 列表：在跑、等你、完成、失败、归档的都有" },
+    "agent-form": { route: "#/agents/new", note: "新建 Agent 的表单" },
+    "work-orders": { route: "#/work-orders", note: "任务单列表：今天的 #12–#16（在做、等你补充、待接受），已结束一栏是最近 7 天的" },
+    "work-orders-all": { route: "#/work-orders?closed=all", note: "任务单列表，已结束一栏看全部（#1–#11：完成、部分完成、失败、取消）" },
+    "work-order-detail": {
+      route: `#/work-orders/${enc(wo.remember)}`,
+      note: "任务单 #12「登录页加记住我」：4 步计划（2 步完成、1 步在等你批准命令、1 步等依赖）、名下两个 Agent、最近动态",
+    },
+    "work-order-input": { route: `#/work-orders/${enc(wo.release)}`, note: "任务单 #15「准备 v0.3 发布说明」：等你补充（要定的问题、转来的汇报）" },
+    "work-order-done": { route: `#/work-orders/${enc(wo.cmb)}`, note: "任务单 #9「导入招商银行 CSV 流水」：已完成，有结果、引用和转来的汇报" },
+    inbox: { route: "#/inbox", note: "收件箱：等你处理（命令审批、派联网 Agent、总管和文档管家的提问、联网信息搜集）和通知（今天的未读）" },
+    memory: { route: "#/memory", note: "记忆：总管和三个专业 Dot 的记忆、用户档案" },
+    "memory-dot": { route: `#/memory/${enc(d.fe)}`, note: "前后端管家的记忆列表（偏好、事实、做法）" },
+    "memory-detail": { route: `#/memory/${enc(d.fe)}/${enc(ids.memories.feVitest)}`, note: "一条改过的记忆「测试一律用 vitest，不用 jest」（第 2 版）" },
+    "memory-history": { route: `#/memory/${enc(d.fe)}/${enc(ids.memories.feVitest)}?tab=history`, note: "同一条记忆的历史" },
+    "memory-profile": { route: "#/memory/profile", note: "用户档案（总管改过一次）" },
+    info: { route: "#/info", note: "信息搜集列表：完成、在跑、失败、等你批准的都有" },
+    "info-detail": { route: `#/info/${enc(ids.infoTasks.cmb)}`, note: "信息搜集「招商银行导出的 CSV 格式」：已完成，有发现和来源" },
+    "info-running": { route: `#/info/${enc(ids.infoTasks.fixtures)}`, note: "信息搜集「fixtures 样本」：一直在跑" },
+    hierarchy: { route: "#/hierarchy", note: "组织结构：总管和三个专业 Dot、各自的任务单" },
+    settings: { route: "#/settings/general", note: "设置 · 常规（改过的值：并发 Agent 4、每日花费上限 $5 等）" },
+    "dot-form": { route: "#/dots/new", note: "新建 Dot 的表单" },
+    "settings-dot-item": { route: `#/settings/dots/${enc(d.fe)}`, note: "设置 · Dot · 前后端管家" },
+    "settings-project-item": { route: `#/settings/projects/${enc(ids.projects.ledger)}`, note: "设置 · 项目 · 记账本" },
+  };
+  for (const s of SETTINGS_SECTIONS) states[`settings-${s}`] = { route: `#/settings/${s}`, note: `设置 · ${s}` };
+  return states;
+}
+
+/** 不写名字时截的那些（每个都截浅色、深色）。 */
+export const DEFAULT_STATES = [
+  "dot",
+  "dot-drawer",
+  "chief",
+  "agent",
+  "work-orders",
+  "work-order-detail",
+  "inbox",
+  "memory",
+  "memory-detail",
+  "info",
+  "hierarchy",
+  "settings",
+  ...SETTINGS_SECTIONS.map((s) => `settings-${s}`).filter((s) => s !== "settings-general"),
+  "agent-form",
+  "dot-form",
+];
