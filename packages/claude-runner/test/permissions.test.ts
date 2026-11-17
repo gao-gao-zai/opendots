@@ -32,6 +32,7 @@ function ctx(over: Partial<PermissionContext> = {}): PermissionContext {
     cwd: "/work",
     denyRead: ["/data", "/home/u/.ssh"],
     tmpDir: "/data/tmp/agt_1",
+    stateDir: "/data/agents/abc",
     realpath: fakeRealpath,
     ...over,
   };
@@ -55,6 +56,11 @@ describe("拒绝读取", () => {
     expect(isReadDenied(c, "/proc")).toBe(true);
     expect(isReadDenied(c, "/data/tmp/agt_1/scratch.txt")).toBe(false);
     expect(isReadDenied(c, "/data/tmp/agt_2/scratch.txt")).toBe(true);
+    // 自己的状态目录能读，别的 Agent 的不能。
+    expect(isReadDenied(c, "/data/agents/abc/claude/projects/x.jsonl")).toBe(false);
+    expect(isReadDenied(c, "/data/agents/abcd/claude/projects/x.jsonl")).toBe(true);
+    expect(isReadDenied(c, "/data/agents/other/home/.env")).toBe(true);
+    expect(isReadDenied({ ...c, stateDir: null }, "/data/agents/abc/claude")).toBe(true);
     expect(isReadDenied(c, "/link/key")).toBe(true);
     // 相对路径按工作目录算，借工作目录里的链接也逃不出去。
     expect(isReadDenied(c, "esc/opendots.db")).toBe(true);

@@ -212,7 +212,7 @@ describe("probe", () => {
 });
 
 describe("会话", () => {
-  it("session.open → ready 事件；turn.start 的事件以通知发回；session.close 先回复再退出", async () => {
+  it("session.open → ready 事件；turn.start 的事件以通知发回；session.close 关掉 query，不自己退出", async () => {
     const h = harness();
     await h.init();
     const open = await h.call("session.open", openParams());
@@ -238,8 +238,13 @@ describe("会话", () => {
     ]);
     const close = await h.call("session.close");
     expect(close.result).toBeNull();
-    expect(h.exits).toEqual([0]);
     expect(h.sdk.last.closed).toBe(true);
+    await tick(3);
+    // 进程由进程管理器带着原因结束；CLI 正常关掉也不算意外退出。
+    expect(h.exits).toEqual([]);
+    expect((await h.call("turn.start", { turnId: "turn-3", text: "x", uuid: "u-5" })).error?.code).toBe(RUNNER_ERRORS.notReady);
+    await h.runner.stdinClosed();
+    expect(h.exits).toEqual([0]);
     // 退出之后不再写。
     const n = h.frames.length;
     h.runner.notify("log", { level: "info", message: "x" });

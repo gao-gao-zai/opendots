@@ -90,9 +90,11 @@ export function buildClaudeEnv(p: SessionOpenParams, isRoot: boolean): Record<st
   }
   if (p.tmpDir && !env.TMPDIR) env.TMPDIR = p.tmpDir;
   env.CLAUDE_CONFIG_DIR = p.configDir;
+  // 走代理时用代理的地址和令牌；关了代理时 modelApi 为 null，核心已经把真密钥（和上游地址）放进 env，原样保留。
+  // 空值不覆盖已有的。
   if (p.auth === "api_key" && p.modelApi) {
-    env.ANTHROPIC_API_KEY = p.modelApi.token;
-    env.ANTHROPIC_BASE_URL = p.modelApi.baseUrl;
+    if (p.modelApi.token) env.ANTHROPIC_API_KEY = p.modelApi.token;
+    if (p.modelApi.baseUrl) env.ANTHROPIC_BASE_URL = p.modelApi.baseUrl;
   }
   Object.assign(env, TRAFFIC_ENV, NO_BACKGROUND_ENV);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = p.clientApp;

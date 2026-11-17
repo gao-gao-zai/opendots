@@ -116,6 +116,18 @@ describe("buildClaudeEnv", () => {
     expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
   });
 
+  it("关了代理时核心给的 ANTHROPIC_BASE_URL 也保留；代理的空值不覆盖已有的", () => {
+    const env = buildClaudeEnv(
+      openParams({ modelApi: null, env: { PATH: "/bin", ANTHROPIC_API_KEY: "sk-real", ANTHROPIC_BASE_URL: "https://gw.example.com" } }),
+      false,
+    );
+    expect(env.ANTHROPIC_API_KEY).toBe("sk-real");
+    expect(env.ANTHROPIC_BASE_URL).toBe("https://gw.example.com");
+    const env2 = buildClaudeEnv(openParams({ modelApi: { baseUrl: "", token: "" }, env: { PATH: "/bin", ANTHROPIC_API_KEY: "sk-real" } }), false);
+    expect(env2.ANTHROPIC_API_KEY).toBe("sk-real");
+    expect(env2.ANTHROPIC_BASE_URL).toBeUndefined();
+  });
+
   it("核心给的 IS_SANDBOX、CLAUDE_CONFIG_DIR 不算数", () => {
     const env = buildClaudeEnv(openParams({ env: { PATH: "/bin", IS_SANDBOX: "1", CLAUDE_CONFIG_DIR: "/elsewhere" } }), true);
     expect(env.IS_SANDBOX).toBeUndefined();

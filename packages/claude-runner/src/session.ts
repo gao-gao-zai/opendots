@@ -148,7 +148,7 @@ export class RunnerSession {
       // 等 CLI 起来（MCP 连上，alwaysLoad 会等它），不发消息、不调模型。
       await Promise.race([q.initializationResult(), endedEarly]);
     } catch (e) {
-      throw new RunnerError(RUNNER_ERRORS.openFailed, `打开 Claude 会话失败：${errorText(e)}`);
+      throw new RunnerError(RUNNER_ERRORS.openFailed, `Claude CLI 没有起来：${errorText(e)}`);
     }
     this.event({
       type: "session.updated",
@@ -278,6 +278,7 @@ export class RunnerSession {
       cwd: p.cwd,
       denyRead: p.denyRead,
       tmpDir: p.tmpDir,
+      stateDir: p.stateDir ?? null,
       ...(this.deps.realpath ? { realpath: this.deps.realpath } : {}),
     };
     let nativeId = opts.toolUseID ?? opts.requestId ?? `cu-${this.requestCount + 1}`;

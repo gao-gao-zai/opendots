@@ -279,6 +279,8 @@ export interface SessionOpenParams {
   env: Record<string, string>;
   denyRead: string[];
   tmpDir: string | null;
+  /** 智能体自己的状态目录（Agent.stateDir，`<数据目录>/agents/<名字>/`）：在拒绝读取清单里，也照样能读。 */
+  stateDir: string | null;
   developerInstructions: string;
   mcpServers: RunnerMcpServer[];
   sessionId: string | null;

@@ -91,7 +91,6 @@ export class Runner {
     void this.dispatch(msg.method, params).then(
       (result) => {
         if (id !== null) this.send({ jsonrpc: "2.0", id, result: result ?? null });
-        if (msg.method === RUNNER_METHODS.sessionClose) this.finish(0);
       },
       (e: unknown) => {
         const code = e instanceof RunnerError ? e.code : RUNNER_ERRORS.internal;
@@ -174,6 +173,7 @@ export class Runner {
       case RUNNER_METHODS.sessionCompact:
         return this.withSession((s) => s.compact(p as never), null);
       case RUNNER_METHODS.sessionClose:
+        // 只关 query，不退出：进程由进程管理器带着原因结束，自己退出会被当成意外退出（m4-spec 5.3）。
         if (this.session) await this.session.close();
         return null;
       default:

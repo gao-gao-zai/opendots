@@ -38,6 +38,7 @@ export function openParams(over: Partial<SessionOpenParams> = {}): SessionOpenPa
     env: { PATH: "/usr/bin:/bin", HOME: "/home/u", LANG: "C.UTF-8", TMPDIR: "/data/tmp/agt_1" },
     denyRead: ["/data", "/home/u/.ssh"],
     tmpDir: "/data/tmp/agt_1",
+    stateDir: "/data/agents/abc",
     developerInstructions: "DEV",
     mcpServers: [{ name: "opendots", url: "http://127.0.0.1:5000/mcp", bearerToken: "tok-mcp" }],
     sessionId: "aaaaaaaa-1111-4111-8111-000000000001",

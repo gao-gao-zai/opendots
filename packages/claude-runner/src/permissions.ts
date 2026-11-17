@@ -39,6 +39,8 @@ export interface PermissionContext {
   denyRead: string[];
   /** 私有临时目录，在清单里也照样能读。 */
   tmpDir: string | null;
+  /** 自己的状态目录（`<数据目录>/agents/<名字>/`），在清单里也照样能读。 */
+  stateDir?: string | null;
   /** 解析真实路径；默认 fs.realpathSync.native。不存在的路径交给 resolveReal 处理。 */
   realpath?: (p: string) => string;
 }
@@ -82,11 +84,11 @@ function inside(child: string, parent: string): boolean {
   return child.startsWith(base);
 }
 
-/** 这个路径是否不能读：解析成真实路径后落在清单或 /proc 里，又不在自己的私有临时目录里。 */
+/** 这个路径是否不能读：解析成真实路径后落在清单或 /proc 里，又不在自己的私有临时目录、状态目录里。 */
 export function isReadDenied(ctx: PermissionContext, file: string): boolean {
   const rp = ctx.realpath ?? defaultRealpath;
   const real = resolveReal(path.isAbsolute(file) ? file : path.join(ctx.cwd, file), rp);
-  if (ctx.tmpDir && inside(real, resolveReal(ctx.tmpDir, rp))) return false;
+  for (const own of [ctx.tmpDir, ctx.stateDir]) if (own && inside(real, resolveReal(own, rp))) return false;
   if (inside(real, PROC) || inside(path.resolve(file), PROC)) return true;
   for (const d of ctx.denyRead) {
     if (!d) continue;
