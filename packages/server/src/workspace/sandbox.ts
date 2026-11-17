@@ -88,8 +88,8 @@ export function sandboxArgs(input: SandboxArgsInput): string[] {
   ];
 }
 
-const CODEX_HOST_ENV_POSIX = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"];
-const CODEX_HOST_ENV_WIN = [
+export const CODEX_HOST_ENV_POSIX = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"];
+export const CODEX_HOST_ENV_WIN = [
   "PATH",
   "PATHEXT",
   "SYSTEMROOT",

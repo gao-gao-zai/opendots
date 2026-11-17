@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import type { Paths } from "../types.ts";
 import { isInsideDir, legacyMasterKeyFile, masterKeyConfigDir } from "./master-key.ts";
-import { codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
+import { pickEnv } from "../git/git.ts";
+import { CODEX_HOST_ENV_WIN, codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
 
 /**
  * 平台环境（hostEnv）里的主目录：Windows 取 USERPROFILE，其余取 HOME；没有、为空或者不是绝对路径时退回 fallback
@@ -43,6 +44,49 @@ export function agentEnvFrom(
   return { ...windowsCoreExtras(hostEnv, platform), ...(network ? proxyEnv(hostEnv) : {}) };
 }
 
+/** 本机地址：NO_PROXY、no_proxy 里一律有（m4-spec 9.3）。模型接口代理和汇报服务都在本机，不能经 HTTP 代理绕出去。 */
+export const LOOPBACK_NO_PROXY: readonly string[] = ["127.0.0.1", "localhost", "::1"];
+
+/** 外部智能体（Claude、ACP）进程的环境变量白名单（m4-spec 9.3）。HOME 另取真的；TMPDIR 换成私有临时目录。 */
+const EXTERNAL_ENV_POSIX = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "USER", "LOGNAME", "SHELL", "TZ"];
+
+/** 把本机地址并进 NO_PROXY（保留原有的，去重）。 */
+export function withLoopbackNoProxy(...values: (string | undefined)[]): string {
+  const out: string[] = [...LOOPBACK_NO_PROXY];
+  for (const v of values) {
+    for (const part of (v ?? "").split(",")) {
+      const t = part.trim();
+      if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+    }
+  }
+  return out.join(",");
+}
+
+/**
+ * Claude、ACP 智能体进程的环境变量（m4-spec 9.3，照 D-134 从零拼）：PATH、真的 HOME、语言区域等白名单变量，
+ * TMPDIR 是这个 Agent 的私有临时目录（D-170；dsh 不用，由 ACP 适配器去掉）。代理变量只给 effectiveNetwork 为 true 的；
+ * NO_PROXY 和 no_proxy 不管联不联网都含本机地址。父进程的 *_API_KEY、ANTHROPIC_*、OPENAI_*、OPENDOTS_* 一律不带。
+ * 适配器再加条目的 launch.env、模型接口的地址和令牌。
+ */
+export function externalAgentEnv(input: {
+  hostEnv: Readonly<Record<string, string | undefined>>;
+  platform: NodeJS.Platform;
+  network: boolean;
+  tmpDir: string | null;
+}): Record<string, string> {
+  const { hostEnv, platform } = input;
+  const env = pickEnv(hostEnv, platform === "win32" ? CODEX_HOST_ENV_WIN : EXTERNAL_ENV_POSIX);
+  if (platform === "win32") env.USERPROFILE = hostHomeDir(hostEnv, platform);
+  else env.HOME = hostHomeDir(hostEnv, platform);
+  if (input.tmpDir) env.TMPDIR = input.tmpDir;
+  const proxy = input.network ? proxyEnv(hostEnv) : {};
+  Object.assign(env, proxy);
+  const noProxy = withLoopbackNoProxy(proxy.NO_PROXY, proxy.no_proxy);
+  env.NO_PROXY = noProxy;
+  env.no_proxy = noProxy;
+  return env;
+}
+
 /** 拒绝读取列表里的一条：是文件还是目录（elevated 遇到不存在的文件会建一个同名目录，见 denyReadFilesToCreate）。 */
 export interface DenyReadEntry {
   path: string;
@@ -53,6 +97,8 @@ type DenyReadInput = {
   paths: Paths;
   home: string;
   codexHome: string | null;
+  /** 各 Claude 条目自己的配置目录（订阅登录时里面有凭据，m4-spec 9.4）。 */
+  claudeConfigDirs?: readonly string[];
   env?: Readonly<Record<string, string | undefined>>;
   platform?: NodeJS.Platform;
 };
@@ -88,6 +134,8 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(join(p.dataDir, "info")),
     // Dot 的记忆和用户档案的 git 仓库（m3-spec 3.2）：只给 Dot 看，Codex Agent 不该读到。
     dir(join(p.dataDir, "memory")),
+    // 按 Agent 分的智能体状态目录（dsh 的 home、API 密钥模式的 Claude 配置目录，m4-spec 4.2、5.3、9.4）：会话记录和自动记忆，Agent 之间互不可见。
+    dir(join(p.dataDir, "agents")),
     dir(join(h, ".ssh")),
     file(codexAuthFile(input)),
     dir(join(h, ".aws")),
@@ -103,6 +151,7 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(join(h, ".gnupg")),
     file(join(h, ".claude", ".credentials.json")),
     ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
+    ...(input.claudeConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
   ];
   const seen = new Set<string>();
   return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));

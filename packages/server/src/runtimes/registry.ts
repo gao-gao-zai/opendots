@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 按条目取驱动（m4-spec 2.5）：Codex 只有一个（带沙箱就绪等待的那个），Claude 和 ACP 一个条目一个，按需建好缓存，
+// 条目的配置变了（runtime.updated）或删了就扔掉，下次开会话时用新的；已经打开的会话不受影响。
+import { CODEX_RUNTIME_ID, type AgentDriver, type AgentRuntime, type DriverRegistry } from "@opendots/contracts";
+import { EffectFatalError } from "../types.ts";
+
+export interface RuntimeDriverRegistryDeps {
+  /** Codex 的驱动（rt:codex 和所有 kind 为 codex 的条目）。 */
+  codex: AgentDriver;
+  /** 从读模型取条目（停用的照样取得到）。 */
+  runtime: (id: string) => AgentRuntime | null;
+  /** 给一个 Claude 或 ACP 条目建驱动。 */
+  build: (runtime: AgentRuntime) => AgentDriver;
+}
+
+export class RuntimeDriverRegistry implements DriverRegistry {
+  readonly #deps: RuntimeDriverRegistryDeps;
+  /** 条目编号 → 驱动和建它时的条目快照（快照变了就重建）。 */
+  readonly #cache = new Map<string, { runtime: AgentRuntime; driver: AgentDriver }>();
+
+  constructor(deps: RuntimeDriverRegistryDeps) {
+    this.#deps = deps;
+  }
+
+  /** 停用的条目照样给（已经派出的 Agent 要能开会话、恢复会话）；不存在时抛错，执行器按"配置不可用"处理。 */
+  driverFor(runtimeId: string): AgentDriver {
+    if (runtimeId === CODEX_RUNTIME_ID) return this.#deps.codex;
+    const rt = this.#deps.runtime(runtimeId);
+    if (!rt) {
+      this.#cache.delete(runtimeId);
+      throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
+    }
+    if (rt.kind === "codex") return this.#deps.codex;
+    const hit = this.#cache.get(runtimeId);
+    if (hit && sameConfig(hit.runtime, rt)) return hit.driver;
+    const driver = this.#deps.build(rt);
+    this.#cache.set(runtimeId, { runtime: rt, driver });
+    return driver;
+  }
+
+  /**
+   * 条目更新了（runtime.updated）：影响驱动的配置变了才扔掉缓存的驱动，下次开会话时按新的建；
+   * 只是检测结果、名字、启用开关变了的，留着原来的驱动。
+   */
+  reload(runtime: AgentRuntime): void {
+    const hit = this.#cache.get(runtime.id);
+    if (hit && !sameConfig(hit.runtime, runtime)) this.#cache.delete(runtime.id);
+  }
+
+  /** 条目删掉了。 */
+  forget(runtimeId: string): void {
+    this.#cache.delete(runtimeId);
+  }
+
+  /** 全部扔掉（装好了 Claude SDK，入口文件变了）。 */
+  reloadAll(): void {
+    this.#cache.clear();
+  }
+}
+
+/** 影响驱动的配置（检测结果、名字、时间不算）。 */
+function sameConfig(a: AgentRuntime, b: AgentRuntime): boolean {
+  return (
+    a.kind === b.kind &&
+    JSON.stringify([a.launch, a.modelApi, a.claude, a.defaultModel]) === JSON.stringify([b.launch, b.modelApi, b.claude, b.defaultModel])
+  );
+}

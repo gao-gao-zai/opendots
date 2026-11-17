@@ -5,6 +5,7 @@ import type { Context, Hono } from "hono";
 import { cleanText, SECRET_PLACEHOLDER } from "../info/scan.ts";
 import { createRedactor } from "../secrets/redact.ts";
 import type { HttpAppDeps } from "./deps.ts";
+import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import { apiErrorResponse, badRequest, normalizeCode, zodDetails } from "./errors.ts";
 
 export const API_PREFIX = "/api/v1";
@@ -59,8 +60,11 @@ function trimPath(path: readonly PropertyKey[]): PropertyKey[] {
   return path[0] === "body" && path[1] === "payload" ? path.slice(2) : [...path];
 }
 
+/** 所有写接口：contracts 的路由表，加上外部智能体条目的（m4-spec 11.1，见 runtimes.ts）。 */
+export const ALL_COMMAND_ROUTES: readonly CommandRoute[] = [...COMMAND_ROUTES, ...RUNTIME_COMMAND_ROUTES];
+
 export function registerCommandRoutes(app: Hono, deps: HttpAppDeps): void {
-  for (const route of COMMAND_ROUTES) {
+  for (const route of ALL_COMMAND_ROUTES) {
     app.on(route.method, API_PREFIX + route.path, async (c) => {
       const body = await readJsonObject(c);
       const commandId = commandIdOf(body, c.req.header("idempotency-key"));

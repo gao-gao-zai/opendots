@@ -29,6 +29,7 @@ import {
 import { buildMemoryIndex, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
+import { listRuntimes, runtimeSummary } from "./runtimes.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, notFound } from "./errors.ts";
 import { infoPageOf, infoPageSummaryOf, infoTaskFiles, pageInfoLog, parseInfoLog, savedPageNumbers } from "./info-files.ts";
@@ -195,7 +196,8 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     throw notFound(`${what}没有输出`);
   }
 
-  get("/system", async (c) => c.json(await deps.systemInfo()));
+  // 里程碑 4（m4-spec 11.1）：codex 一块保留，另加每个外部智能体条目的状态摘要
+  get("/system", async (c) => c.json({ ...(await deps.systemInfo()), runtimes: listRuntimes(deps.store).map(runtimeSummary) }));
   get("/settings", (c) => c.json(store.settings()));
 
   // ---- 项目和工作区 ----

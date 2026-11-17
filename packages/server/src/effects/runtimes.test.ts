@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 外部智能体条目的检测和安装（m4-spec 第 7 节、4.7、5.2、13.1）：结果作为命令提交；ACP 检测用完就删的临时目录；
+// 检测失败不冲掉上一次的版本；装好接着检测；Claude SDK 装好通知重建驱动。不调模型、不连网。
+import { existsSync, mkdirSync, mkdtempSync as mkdtempRaw, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, type AgentRuntime, type Command, type EffectBody, type EffectRecord } from "@opendots/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { FakeClock, FakeReadStore, FakeSink } from "../http/test-helpers.ts";
+import { resolvePaths } from "../runtime/basics.ts";
+import { defaultRuntimeBindings, findClaudeSdkIn, type RuntimeBindings, type RuntimeProbeOutcome, type SpawnInstall } from "../runtimes/bindings.ts";
+import { fx } from "../store/fixtures.ts";
+import type { EffectContext } from "../types.ts";
+import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus } from "./runtimes.ts";
+
+const READY: RuntimeProbeOutcome = {
+  state: "ready",
+  version: "2.1.0",
+  versionMessage: null,
+  models: ["opus"],
+  efforts: ["high"],
+  supportedLevels: ["read_only", "workspace_write"],
+  capabilities: null,
+  message: null,
+};
+
+const made: string[] = [];
+const mkdtempSync = (prefix: string): string => {
+  const d = mkdtempRaw(prefix);
+  made.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function effect(id: string, body: EffectBody): EffectRecord {
+  return {
+    effectId: id,
+    commandId: `cmd_${id}`,
+    queueKey: "runtime:x",
+    body,
+    status: "running",
+    attemptCount: 1,
+    stopRequested: false,
+    availableAt: "2026-11-18T00:00:00.000Z",
+    lastError: null,
+    createdAt: "2026-11-18T00:00:00.000Z",
+    updatedAt: "2026-11-18T00:00:00.000Z",
+    completedAt: null,
+  };
+}
+
+function setup(over: Partial<RuntimeBindings> = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "od-rteff-"));
+  const paths = resolvePaths(dataDir, join(dataDir, "master.key"));
+  const store = new FakeReadStore();
+  const sink = new FakeSink();
+  const clock = new FakeClock(Date.parse("2026-11-18T01:00:00.000Z"));
+  const calls: string[] = [];
+  const sdkInstalled: string[] = [];
+  const put = (o: Parameters<typeof fx.agentRuntime>[0]): AgentRuntime => {
+    const rt = fx.agentRuntime(o);
+    store.applyEvent({ type: "runtime.updated", payload: rt });
+    return rt;
+  };
+  const spawns: { command: string; args: readonly string[]; signal: AbortSignal | undefined }[] = [];
+  const spawnInstall: SpawnInstall = async (command, args, o) => {
+    spawns.push({ command, args, signal: o.signal });
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const bindings: RuntimeBindings = { ...defaultRuntimeBindings, ...over };
+  const handlers = createRuntimeEffectHandlers({
+    store,
+    sink,
+    clock,
+    paths,
+    bindings,
+    probeCodex: async () => {
+      calls.push("probeCodex");
+    },
+    claudeDeps: (rt) => ({ processes: null as never, runtime: rt, nodePath: "/node", runnerEntry: "/runner.js", sdkEntry: null }),
+    acpDeps: (rt) => ({ processes: null as never, runtime: rt }),
+    npm: () => ({ command: "/node", args: ["/npm-cli.js"] }),
+    fetch: (() => Promise.reject(new Error("测试里不连网"))) as typeof globalThis.fetch,
+    spawnInstall,
+    onClaudeSdkInstalled: (e) => sdkInstalled.push(e),
+  });
+  const ctx: EffectContext = { attempt: 1, signal: new AbortController().signal };
+  const probe = (id: string, runtimeId: string) => handlers["runtime.probe"](effect(id, { type: "runtime.probe", payload: { runtimeId } }) as never, ctx);
+  const install = (id: string, runtimeId: string, confirmNoChecksum = false) =>
+    handlers["runtime.install"](effect(id, { type: "runtime.install", payload: { runtimeId, confirmNoChecksum } }) as never, ctx);
+  return { paths, store, sink, clock, calls, sdkInstalled, put, spawns, spawnInstall, probe, install, ctx };
+}
+
+const bodies = (cmds: Command[]) => cmds.map((c) => [c.commandId, c.body.type]);
+
+describe("runtime.probe 动作", () => {
+  it("Claude：调 C 块的检测，结果作为 runtime.probe_result 提交，时间由后台填", async () => {
+    const seen: string[] = [];
+    const t = setup({
+      probeClaudeRuntime: async (d) => {
+        seen.push(d.runtime.id);
+        return READY;
+      },
+    });
+    t.put({ id: CLAUDE_RUNTIME_ID, kind: "claude", launch: null, claude: { auth: "subscription", configDir: null, executable: null } });
+    expect(await t.probe("eff_1", CLAUDE_RUNTIME_ID)).toEqual({});
+    expect(seen).toEqual([CLAUDE_RUNTIME_ID]);
+    expect(t.sink.commands).toHaveLength(1);
+    expect(t.sink.last).toMatchObject({
+      commandId: "cmd:rtprobe:eff_1",
+      actor: "runtime",
+      body: { type: "runtime.probe_result", payload: { runtimeId: CLAUDE_RUNTIME_ID, reason: "probe", status: { ...READY, probedAt: "2026-11-18T01:00:00.000Z" } } },
+    });
+  });
+
+  it("ACP：检测时给一个私有临时目录，检测完删掉", async () => {
+    let tmpRoot = "";
+    let existedDuring = false;
+    const t = setup({
+      probeAcpRuntime: async (d) => {
+        tmpRoot = d.tmpRoot;
+        existedDuring = existsSync(d.tmpRoot);
+        return READY;
+      },
+    });
+    t.put({ id: "rt:acp:a" });
+    await t.probe("eff_2", "rt:acp:a");
+    expect(existedDuring).toBe(true);
+    expect(tmpRoot.startsWith(join(t.paths.tmpDir, "runs"))).toBe(true);
+    expect(existsSync(tmpRoot)).toBe(false);
+    expect(t.sink.last?.body).toMatchObject({ type: "runtime.probe_result", payload: { runtimeId: "rt:acp:a", status: { state: "ready" } } });
+  });
+
+  it("检测出错：状态标成 error 写明原因，上一次的版本、模型不冲掉；临时目录照样删", async () => {
+    let tmpRoot = "";
+    const t = setup({
+      probeAcpRuntime: async (d) => {
+        tmpRoot = d.tmpRoot;
+        throw new Error("spawn ENOENT");
+      },
+    });
+    t.put({ id: "rt:acp:b", status: { state: "ready", version: "0.3.0", models: ["m1"] } });
+    await t.probe("eff_3", "rt:acp:b");
+    expect(existsSync(tmpRoot)).toBe(false);
+    const status = (t.sink.last!.body.payload as { status: Record<string, unknown> }).status;
+    expect(status).toMatchObject({ state: "error", version: "0.3.0", models: ["m1"], message: "检测失败：spawn ENOENT" });
+  });
+
+  it("rt:codex 走原来的 Codex 检测；条目已经删了的什么也不做", async () => {
+    const t = setup();
+    t.put({ id: CODEX_RUNTIME_ID, kind: "codex", launch: null });
+    await t.probe("eff_4", CODEX_RUNTIME_ID);
+    expect(t.calls).toEqual(["probeCodex"]);
+    expect(await t.probe("eff_5", "rt:acp:gone")).toEqual({});
+    expect(t.sink.commands).toEqual([]);
+  });
+});
+
+describe("runtime.install 动作", () => {
+  it("Claude：装 SDK，提交安装结果，通知重建驱动，接着检测", async () => {
+    const t = setup({
+      installClaudeSdk: async (_rt, d) => {
+        await d.spawnInstall(d.npm.command, [...d.npm.args, "install"], { cwd: d.dataDir });
+        return { ok: true, message: "装好了", sdkEntry: "/data/claude-sdk/1/sdk.mjs" };
+      },
+      probeClaudeRuntime: async () => READY,
+    });
+    t.put({ id: CLAUDE_RUNTIME_ID, kind: "claude", launch: null, claude: { auth: "api_key", configDir: null, executable: null } });
+    await t.install("eff_6", CLAUDE_RUNTIME_ID);
+    expect(bodies(t.sink.commands)).toEqual([
+      ["cmd:rtinstall:eff_6", "runtime.install_result"],
+      ["cmd:rtprobe:eff_6:after-install", "runtime.probe_result"],
+    ]);
+    expect(t.sink.commands[0]?.body.payload).toEqual({ runtimeId: CLAUDE_RUNTIME_ID, ok: true, message: "装好了", launch: null });
+    expect(t.sdkInstalled).toEqual(["/data/claude-sdk/1/sdk.mjs"]);
+    // 安装命令带上动作的中止信号（你停掉安装时 npm 一起停）
+    expect(t.spawns).toEqual([{ command: "/node", args: ["/npm-cli.js", "install"], signal: t.ctx.signal }]);
+  });
+
+  it("ACP：确认没有校验和的选择带给 B 块；装好的入口换进启动命令，按档位的设置留着", async () => {
+    const got: (boolean | undefined)[] = [];
+    const t = setup({
+      installAcpRuntime: async (_rt, d) => {
+        got.push(d.confirmNoChecksum);
+        return { ok: true, message: "ok", launch: { command: "/data/acp/x/bin/agent", args: ["acp"] } };
+      },
+      probeAcpRuntime: async () => READY,
+    });
+    t.put({ id: "rt:acp:reg", source: "registry" });
+    await t.install("eff_7", "rt:acp:reg", true);
+    expect(got).toEqual([true]);
+    expect(t.sink.commands[0]?.body.payload).toMatchObject({
+      ok: true,
+      launch: { command: "/data/acp/x/bin/agent", args: ["acp"], levels: { read_only: { modeId: "plan" } } },
+    });
+    expect(t.sink.commands[1]?.body.type).toBe("runtime.probe_result");
+  });
+
+  it("安装出错：ok=false 带原文，不接着检测；Codex 不经 OpenDots 安装", async () => {
+    const t = setup({
+      installAcpRuntime: async () => {
+        throw new Error("npm ERR! 404");
+      },
+    });
+    t.put({ id: "rt:acp:bad" });
+    await t.install("eff_8", "rt:acp:bad");
+    expect(bodies(t.sink.commands)).toEqual([["cmd:rtinstall:eff_8", "runtime.install_result"]]);
+    expect(t.sink.last?.body.payload).toEqual({ runtimeId: "rt:acp:bad", ok: false, message: "安装失败：npm ERR! 404", launch: null });
+
+    t.put({ id: CODEX_RUNTIME_ID, kind: "codex", launch: null });
+    await t.install("eff_9", CODEX_RUNTIME_ID);
+    expect(t.sink.last?.body.payload).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, ok: false });
+  });
+});
+
+describe("辅助函数", () => {
+  it("probeFailureStatus、codexRuntimeStatus", () => {
+    expect(probeFailureStatus(null, "坏了")).toEqual({
+      state: "error",
+      version: null,
+      versionMessage: null,
+      models: [],
+      efforts: [],
+      supportedLevels: [],
+      capabilities: null,
+      message: "坏了",
+    });
+    const base = { version: "0.169.0", loggedIn: true, models: ["gpt-5"], message: null, windowsSandbox: null };
+    expect(codexRuntimeStatus(base, null)).toMatchObject({ state: "ready", supportedLevels: ["read_only", "workspace_write", "full_access"] });
+    expect(codexRuntimeStatus({ ...base, loggedIn: false }, null).state).toBe("needs_auth");
+    expect(codexRuntimeStatus({ ...base, version: null }, null).state).toBe("not_installed");
+  });
+
+  it("defaultNpmCommand：node 旁边有 npm-cli.js 就用它，没有用 PATH 里的", () => {
+    const root = mkdtempSync(join(tmpdir(), "od-npm-"));
+    const bin = join(root, "bin");
+    mkdirSync(join(root, "lib", "node_modules", "npm", "bin"), { recursive: true });
+    writeFileSync(join(root, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "");
+    expect(defaultNpmCommand(join(bin, "node"), "linux")).toEqual({ command: join(bin, "node"), args: [join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js")] });
+    const empty = mkdtempSync(join(tmpdir(), "od-npm-empty-"));
+    expect(defaultNpmCommand(join(empty, "bin", "node"), "linux")).toEqual({ command: "npm", args: [] });
+    expect(defaultNpmCommand(join(empty, "node.exe"), "win32")).toEqual({ command: "npm.cmd", args: [] });
+  });
+
+  it("findClaudeSdkIn：取版本号最大的一份", () => {
+    const data = mkdtempSync(join(tmpdir(), "od-sdk-"));
+    expect(findClaudeSdkIn(data)).toBeNull();
+    for (const v of ["0.9.0", "0.10.2", "0.10.10"]) {
+      const dir = join(data, "claude-sdk", v, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+      mkdirSync(dir, { recursive: true });
+      if (v !== "0.10.10") writeFileSync(join(dir, "sdk.mjs"), "");
+    }
+    // 0.10.10 没有入口文件（没装完），用下一个
+    expect(findClaudeSdkIn(data)).toBe(join(data, "claude-sdk", "0.10.2", "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs"));
+  });
+});

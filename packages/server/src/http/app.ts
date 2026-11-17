@@ -17,6 +17,7 @@ import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
 import { registerProbeRoutes } from "./info-probes.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { registerReadRoutes } from "./reads.ts";
+import { registerRuntimeReadRoutes } from "./runtimes.ts";
 import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { registerStatic } from "./static.ts";
 
@@ -140,6 +141,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
   });
 
   registerReadRoutes(app, deps);
+  registerRuntimeReadRoutes(app, deps, API_PREFIX);
   registerCommandRoutes(app, deps);
   registerProbeRoutes(app, deps);
   app.all("/api/*", () => apiErrorResponse("not_found", "没有这个接口"));

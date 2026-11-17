@@ -11,6 +11,7 @@ import {
   type Project,
   type Workspace,
 } from "@opendots/contracts";
+import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
 import type { AgentSupervisor } from "../agents/supervisor.ts";
 import { dotEffectHandlers, type DotRuntimeManager } from "../dot/index.ts";
 import {
@@ -50,6 +51,8 @@ export interface EffectRegistryDeps {
   windowsSandboxSetup?: (signal: AbortSignal) => Promise<EffectResultOf<"codex.windows_sandbox_setup">>;
   /** 信息搜集的运行器（m2-spec 第 4 节，D 块接上）。 */
   info?: InfoEffectDeps;
+  /** 外部智能体条目的检测和安装（m4-spec 第 7 节，effects/runtimes.ts）。不给时这两个动作直接失败。 */
+  runtimes?: Pick<EffectHandlers, "runtime.probe" | "runtime.install">;
   /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
   memory?: MemoryRepoWriter;
 }
@@ -85,9 +88,9 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     // 记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作由 dotEffectHandlers 交给 DotRuntime（D 块，m3-spec 8.5）。
     "memory.commit": (e) => memory.commit(e.body.payload.scope), // B 块（m3-spec 3.3）：编号不对是确定性失败，磁盘满、权限照默认策略重试
     "memory.repo.rebuild": (e) => memory.rebuild(e.body.payload.scope), // B 块（m3-spec 3.7）
-    // 里程碑 4（m4-spec 13.1）：外部智能体条目的检测和安装归 D 块（runtimes/），骨架里先直接失败（core 也还不会排这两个动作）。
-    "runtime.probe": () => Promise.reject(new EffectFatalError("other", "未实现（里程碑 4 骨架）")),
-    "runtime.install": () => Promise.reject(new EffectFatalError("other", "未实现（里程碑 4 骨架）")),
+    // 外部智能体条目的检测和安装（m4-spec 第 7 节、13.1），实现在 effects/runtimes.ts。
+    "runtime.probe": deps.runtimes?.["runtime.probe"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上条目的检测"))),
+    "runtime.install": deps.runtimes?.["runtime.install"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上条目的安装"))),
 
     "process.terminate": async (e) => {
       const p = e.body.payload;
@@ -98,11 +101,12 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         return { terminated: [p.processId] };
       }
       const terminated = await deps.processes.terminateOwner(p.ownerKind, p.ownerId, p.reason);
-      // 归档的 Agent 不再用它的私有临时目录（D-170）。这期间被重新打开了的不删（新会话正在用）；
-      // 删不掉的下次启动时再清理。
+      // 归档的 Agent 不再用它的私有临时目录（D-170），外部智能体的状态目录（dsh 的 home、Claude 的配置目录）也一起删掉
+      // （m4-spec 4.2、5.3，第 15 节第 16 条）。这期间被重新打开了的不删（新会话正在用）；删不掉的下次启动时再清理。
       if (p.ownerKind === "agent" && p.reason === "archive" && store.get("agents", p.ownerId)?.status === "archived" && !deps.supervisor.isLive(p.ownerId)) {
         const dir = agentTmpDir(paths.tmpDir, process.platform, p.ownerId, "workspace_write");
         if (dir) await removeDir(dir).catch(() => {});
+        await removeAgentStateDir(agentStateDir(paths.dataDir, p.ownerId)).catch(() => {});
       }
       return { terminated };
     },
@@ -138,7 +142,9 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         runId: e.body.payload.checkRunId,
         owner: { kind: "workspace", id: w.id },
       });
-      return { status: r.status, results: r.results, message: r.message };
+      // noSandbox：本机没有 Codex，初始化跳过了（m4-spec 第 10 节），核心据此在派活结果和简报里写明
+      const out = { status: r.status, results: r.results, message: r.message, ...(r.noSandbox ? { noSandbox: true as const } : {}) };
+      return out;
     },
 
     "workspace.remove": async (e) => {

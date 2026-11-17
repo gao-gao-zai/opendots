@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目检查（m1-spec 6.4，D-95、D-133、D-158）、工作区初始化（6.1，D-139）和合并检查（6.6 第 2 步，D-152）。
 // 命令一律在 Codex 沙箱里跑：检查默认断网，初始化允许联网；环境变量只带最少的，不注入密钥。
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind } from "@opendots/contracts";
 import type { Git } from "../git/git.ts";
@@ -67,8 +68,36 @@ function unavailableItem(cfg: CommandConfig, why: string): CheckResultItem {
   return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "failed", exitCode: null, durationMs: 0, outputTail: why, outputFile: null };
 }
 
-function skippedItem(cfg: CommandConfig): CheckResultItem {
-  return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "skipped", exitCode: null, durationMs: 0, outputTail: "", outputFile: null };
+function skippedItem(cfg: CommandConfig, why = ""): CheckResultItem {
+  return { commandConfigId: cfg.id, name: cfg.name, commandLine: cfg.commandLine, status: "skipped", exitCode: null, durationMs: 0, outputTail: why, outputFile: null };
+}
+
+/** 本机没有 Codex 时每条命令的说明（m4-spec 第 10 节）：不在沙箱外跑。 */
+export const NO_SANDBOX_NOTE = "跳过：没有沙箱（本机没有装 Codex，项目检查和初始化命令要在 codex sandbox 里跑）";
+/** 没跑初始化命令时写进派活结果和任务简报的话（m4-spec 第 10 节）。 */
+export const NO_SANDBOX_INIT_MESSAGE = "没有跑初始化命令，需要的依赖自己装（本机没有装 Codex，初始化命令要在 codex sandbox 里跑）";
+
+/**
+ * 结果上的"没有沙箱"标记（m4-spec 第 10 节）：本机没有 Codex，命令一条都没跑。
+ * 检查记为"跳过：没有沙箱"，初始化跳过，合并前的检查跳过、只能由你选"不跑检查直接合并"。字段的正式定义归核心（A 块）。
+ */
+export interface NoSandboxFlag {
+  noSandbox?: true;
+}
+
+/**
+ * 启动沙箱的 codex 找不到（没装，或者设置里的路径不对）。
+ * 工作目录不在了，spawn 也报 ENOENT（path 是程序）：那是真的失败，不算没有 Codex。所以 ENOENT 只认 spawn 报的、
+ * 程序本身确实不在的；给了 cwd 时先看工作目录在不在。
+ */
+export function isCodexMissing(e: unknown, cwd?: string): boolean {
+  const err = e as { name?: unknown; code?: unknown; path?: unknown; syscall?: unknown } | null;
+  if (!err) return false;
+  if (cwd !== undefined && !existsSync(cwd)) return false;
+  if (err.name === "CommandNotFoundError") return true;
+  if (err.code !== "ENOENT" || typeof err.syscall !== "string" || !err.syscall.startsWith("spawn")) return false;
+  // 程序在（绝对路径、文件存在）：ENOENT 来自别处（多半是工作目录）
+  return !(typeof err.path === "string" && path.isAbsolute(err.path) && existsSync(err.path));
 }
 
 /** 一次检查运行是不是跑过、并且通过了这些命令里的每一条（按命令编号对）。合并前判断能不能跳过检查用（6.6 第 2 步）。 */
@@ -98,12 +127,17 @@ interface RunListInput extends SandboxContext {
   timeoutReason: "check_timeout" | "command_timeout";
 }
 
-async function runList(input: RunListInput): Promise<CheckResultItem[]> {
+async function runList(input: RunListInput): Promise<{ items: CheckResultItem[]; noSandbox: boolean }> {
   const hostEnv = input.hostEnv ?? process.env;
   const env = { ...windowsCoreExtras(hostEnv), ...(input.network ? proxyEnv(hostEnv) : {}), ...input.env };
   const items: CheckResultItem[] = [];
   let stopped = false;
+  let noSandbox = false;
   for (const [i, cfg] of input.configs.entries()) {
+    if (noSandbox) {
+      items.push(skippedItem(cfg, NO_SANDBOX_NOTE));
+      continue;
+    }
     if (stopped || input.signal?.aborted) {
       items.push(skippedItem(cfg));
       continue;
@@ -113,7 +147,9 @@ async function runList(input: RunListInput): Promise<CheckResultItem[]> {
       if (input.stopOnFailure) stopped = true;
       continue;
     }
-    const r = await runSandboxed({
+    let r: SandboxRunResult;
+    try {
+      r = await runSandboxed({
       cwd: input.cwd,
       commandLine: cfg.commandLine,
       preset: input.preset,
@@ -137,11 +173,18 @@ async function runList(input: RunListInput): Promise<CheckResultItem[]> {
       ...(input.now ? { now: input.now } : {}),
       ...(input.onSpawn ? { onSpawn: input.onSpawn } : {}),
       ...(input.redactText ? { redactText: input.redactText } : {}),
-    });
+      });
+    } catch (e) {
+      // 没有 Codex 就没有沙箱：这条和后面的都不跑（m4-spec 第 10 节）
+      if (!isCodexMissing(e, input.cwd)) throw e;
+      noSandbox = true;
+      items.push(skippedItem(cfg, NO_SANDBOX_NOTE));
+      continue;
+    }
     items.push(itemFrom(cfg, r));
     if (r.status === "cancelled" || (input.stopOnFailure && r.status !== "passed")) stopped = true;
   }
-  return items;
+  return { items, noSandbox };
 }
 
 export interface RunChecksInput extends SandboxContext {
@@ -180,14 +223,14 @@ async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]
  * 通过的树（6.6 第 2 步）：跑之前和跑完后各核对一次，两次工作区都干净、树也没变才给出；中途有人改了工作区或者
  * 移动了 HEAD，就给 null，合并时不拿它跳过检查。
  */
-export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> {
+export async function runChecks(input: RunChecksInput): Promise<CheckRunResult & NoSandboxFlag> {
   const repo = input.git.repo(input.workspacePath);
   const known = input.knownArtifacts ?? [];
   const readOnly = input.preset === "read_only";
   const before = readOnly ? null : new Set(await untrackedFiles(repo));
   const tree = await cleanTree(repo, known).catch(() => null);
   const owner = input.owner ?? { kind: "check_run" as const, id: input.checkRunId };
-  const results = await runList({
+  const { items: results, noSandbox } = await runList({
     ...input,
     cwd: input.workspacePath,
     network: input.network ?? false,
@@ -196,6 +239,8 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
     stopOnFailure: false,
     timeoutReason: "check_timeout",
   });
+  // 没有沙箱：一条都没跑，不能当成通过（合并时也不拿它跳过检查）；核心按 noSandbox 记为"跳过：没有沙箱"。
+  if (noSandbox) return { status: "failed", results, artifacts: [], tree: null, noSandbox: true };
   const artifacts = before ? (await untrackedFiles(repo)).filter((f) => !before.has(f)) : [];
   // 检查自己留下的产物不算改了工作区。
   const treeAfter = tree === null ? null : await cleanTree(repo, [...known, ...artifacts]).catch(() => null);
@@ -227,7 +272,7 @@ export interface RunInitInput extends SandboxContext {
   network?: boolean;
 }
 
-export interface InitOutcome extends InitResult {
+export interface InitOutcome extends InitResult, NoSandboxFlag {
   copy: CopyResult;
 }
 
@@ -247,7 +292,7 @@ function initMessage(results: readonly CheckResultItem[], copy: CopyResult): str
 /** workspace.init（D-139）：先复制被忽略的文件，再依次跑初始化命令（工作区可写，默认联网），一条失败就停。可重放。 */
 export async function runInit(input: RunInitInput): Promise<InitOutcome> {
   const copy = await copyIgnoredFiles(input.git, input.projectRoot, input.workspacePath, input.copyIgnored);
-  const results = await runList({
+  const { items: results, noSandbox } = await runList({
     ...input,
     cwd: input.workspacePath,
     preset: "workspace_write",
@@ -256,6 +301,11 @@ export async function runInit(input: RunInitInput): Promise<InitOutcome> {
     stopOnFailure: true,
     timeoutReason: "command_timeout",
   });
+  // 没有沙箱：跳过初始化，工作区照常建好，派活结果和任务简报里写明（m4-spec 第 10 节）。
+  if (noSandbox) {
+    const rest = initMessage([], copy);
+    return { status: "passed", results, message: rest ? `${NO_SANDBOX_INIT_MESSAGE}\n${rest}` : NO_SANDBOX_INIT_MESSAGE, copy, noSandbox: true };
+  }
   const status = overallStatus(results, input.signal?.aborted ?? false);
   return { status, results, message: initMessage(results, copy), copy };
 }
@@ -278,7 +328,7 @@ export interface RunMergeCheckInput extends SandboxContext {
  * merge.check（6.6 第 2 步）：在临时 worktree 里签出合并提交，复制被忽略的文件、跑初始化（联网），
  * 再跑项目检查（工作区可写，断网）。临时 worktree 用完就删。进程挂在这次检查运行名下。
  */
-export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeCheckResult> {
+export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeCheckResult & NoSandboxFlag> {
   const owner = { kind: "check_run" as const, id: input.checkRunId };
   await addDetachedWorktree(input.git, input.projectRoot, input.tempPath, input.mergeCommit);
   try {
@@ -289,6 +339,10 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
       runId: `${input.checkRunId}-init`,
       owner,
     });
+    // 没有沙箱：检查也跑不了，记为跳过；合并要你在网页上选"不跑检查直接合并"（m4-spec 第 10 节，核心按 noSandbox 处理）。
+    if (init.noSandbox) {
+      return { status: "failed", results: [...init.results, ...input.checkConfigs.map((c) => skippedItem(c, NO_SANDBOX_NOTE))], phase: "check", noSandbox: true };
+    }
     if (init.status !== "passed") return { status: init.status, results: init.results, phase: "init" };
     const checks = await runChecks({
       ...input,
@@ -299,7 +353,7 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
       agentId: null,
       owner,
     });
-    return { status: checks.status, results: [...init.results, ...checks.results], phase: "check" };
+    return { status: checks.status, results: [...init.results, ...checks.results], phase: "check", ...(checks.noSandbox ? { noSandbox: true as const } : {}) };
   } finally {
     if (!input.keepWorktree) await removeWorktree(input.git, input.projectRoot, input.tempPath);
   }

@@ -11,6 +11,7 @@ import type {
   SecretVault,
   WebSessionStore,
 } from "../types.ts";
+import type { AgentModelUsage } from "../proxy/server.ts";
 import type { PairingManager } from "./auth.ts";
 import type { Scheduler } from "./sse.ts";
 
@@ -108,6 +109,10 @@ export interface HttpAppDeps {
    * app.ts 在换了 Dot 的模型解析（测试里的 faux）时按那个解析函数算（contextWindowVia），和 DotRuntime 一样。
    */
   contextWindowOf?: (dot: Dot) => Promise<number>;
+  /** 官方 ACP 注册表的条目（m4-spec 4.7、11.1），带 10 分钟缓存（runtimes.ts 的 createAcpRegistryCache）。不给时 /acp-registry 404。 */
+  acpRegistry?: () => Promise<unknown[]>;
+  /** 模型接口代理读到的这个 Agent 的用量（m4-spec 9.2 第 6 条，只在内存里，平台重启后从零算）。不给时当没有用量。 */
+  modelUsage?: (agentId: string) => AgentModelUsage | null;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;
