@@ -222,7 +222,8 @@ describe("其他 ACP 条目的档位（m4-spec 3.7）", () => {
     expect(spec.command).toBe("/usr/local/bin/fake-acp");
     expect(spec.args).toEqual(["acp", "--read-only"]);
     expect(spec.env).toMatchObject({ FAKE_FLAG: "1", FAKE_SANDBOX: "ro" });
-    expect(spec.env.TMPDIR).toBeUndefined();
+    // 其他 ACP 条目保留私有临时目录（m4-spec 9.3、D-170），只有 dsh 不给（D-275）。
+    expect(spec.env.TMPDIR).toBe("/data/tmp/agt_test");
     expect(spec.env.DSH_HOME).toBeUndefined();
     expect(h.pm.lastAgent().setModes).toEqual([expect.objectContaining({ modeId: "plan" })]);
 

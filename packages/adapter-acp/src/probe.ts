@@ -201,16 +201,22 @@ function withTimeout<T>(timers: NonNullable<AcpProbeDeps["timers"]>, ms: number,
 }
 
 /** 结束检测进程：先关标准输入，等一会儿还在就结束整组。 */
+/** 结束检测进程时给 SIGTERM 的宽限期。 */
+const PROBE_KILL_GRACE_MS = 3_000;
+
+/**
+ * 结束检测进程：关标准输入，整组发 SIGTERM；宽限期一到，不管领头的进程退没退，整组再补一个 SIGKILL
+ * （组里可能有不理 SIGTERM 的子进程，第 15 节第 15 条）。领头的提前退了就先返回，SIGKILL 照样按时发。
+ */
 async function stopProbe(child: ProbeChild, io: AcpIo, timers: NonNullable<AcpProbeDeps["timers"]>): Promise<void> {
   io.closeStdin();
   child.kill("SIGTERM");
-  let t: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
-    t = timers.setTimeout(() => resolve("late"), 3_000);
+    timers.setTimeout(() => resolve("late"), PROBE_KILL_GRACE_MS);
   });
-  const r = await Promise.race([io.exited.then(() => "done" as const), late]);
-  if (t !== undefined) timers.clearTimeout(t);
-  if (r === "late") child.kill("SIGKILL");
+  // kill 自己忽略 ESRCH（组里已经没有进程）。
+  void late.then(() => child.kill("SIGKILL"));
+  await Promise.race([io.exited, late]);
 }
 
 function isNotFound(e: (Error & { code?: string }) | null): boolean {
@@ -250,7 +256,8 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
   const dir = await mkdtemp(join(deps.tmpRoot || tmpdir(), "acp-probe-"));
   try {
     const baseEnv = { ...(deps.probeEnv ?? defaultProbeEnv()) };
-    delete baseEnv.TMPDIR;
+    // 和开会话一样：只有 dsh 不给 TMPDIR（D-275）。
+    if (isDsh) delete baseEnv.TMPDIR;
 
     // 1. dsh 的版本用 `dsh --version`（initialize 里的 agentInfo.version 写死成 0.0.1，m4-spec 4.8）。
     if (isDsh) {
@@ -267,6 +274,8 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
         child.kill("SIGKILL");
         return { ...out, state: "error", message: `读 DeepSeek Harness 的版本失败：${errorMessage(e)}` };
       }
+      // 领头的进程退了，组里留下的（如果有）一并结束，不留孤儿。
+      child.kill("SIGKILL");
       const se = io.spawnError();
       if (isNotFound(se)) return notFound(se!);
       if (se) return { ...out, state: "error", message: `启动 DeepSeek Harness 失败：${se.message}` };

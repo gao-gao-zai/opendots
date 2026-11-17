@@ -57,6 +57,20 @@ class InstallError extends Error {}
 
 const MARKER = ".opendots-install.json";
 
+/** 正在装的安装目录（<数据目录>/acp/<编号>/<版本>）：同一个位置一次只装一份，第二份直接拒绝，不会删掉别人装好的。 */
+const installing = new Set<string>();
+
+async function withInstallLock<T>(deps: AcpInstallDeps, id: string, version: string, fn: () => Promise<T>): Promise<T> {
+  const key = join(deps.dataDir, "acp", id, version);
+  if (installing.has(key)) throw new InstallError(`${id} ${version} 正在安装，等这次装完再试`);
+  installing.add(key);
+  try {
+    return await fn();
+  } finally {
+    installing.delete(key);
+  }
+}
+
 interface Marker {
   source: "npm" | "binary" | "uvx";
   /** 装的是什么：npm/uv 的包和版本，binary 的下载地址和校验和。对不上就重装。 */
@@ -437,7 +451,9 @@ export async function installAcpRuntime(runtime: AgentRuntime, deps: AcpInstallD
   if (runtime.kind !== "acp") return fail("只有 ACP 条目在这里安装");
   try {
     if (runtime.id === DEEPSEEK_HARNESS_RUNTIME_ID) {
-      const r = await installNpm(deps, DSH_INSTALL_ID, DSH_INSTALL_VERSION, `${DSH_INSTALL_PACKAGE}@${DSH_INSTALL_VERSION}`);
+      const r = await withInstallLock(deps, DSH_INSTALL_ID, DSH_INSTALL_VERSION, () =>
+        installNpm(deps, DSH_INSTALL_ID, DSH_INSTALL_VERSION, `${DSH_INSTALL_PACKAGE}@${DSH_INSTALL_VERSION}`),
+      );
       return { ok: true, message: r.message, launch: { command: r.command } };
     }
     const launch = runtime.launch;
@@ -458,7 +474,8 @@ export async function installAcpRuntime(runtime: AgentRuntime, deps: AcpInstallD
     const registry = { registryId: entry.id, registryVersion: entry.version };
     const d = entry.distribution;
     if (d.npx) {
-      const r = await installNpm(deps, entry.id, entry.version, pinNpmSpec(d.npx.package, entry.version));
+      const spec = pinNpmSpec(d.npx.package, entry.version);
+      const r = await withInstallLock(deps, entry.id, entry.version, () => installNpm(deps, entry.id, entry.version, spec));
       return { ok: true, message: r.message, launch: { command: r.command, args: d.npx.args, env: mergeEnv(d.npx.env, launch.env), ...registry } };
     }
     const platform = deps.platform ?? process.platform;
@@ -471,11 +488,12 @@ export async function installAcpRuntime(runtime: AgentRuntime, deps: AcpInstallD
           needsChecksumConfirm: true,
         });
       }
-      const r = await installBinary(deps, entry.id, entry.version, t);
+      const r = await withInstallLock(deps, entry.id, entry.version, () => installBinary(deps, entry.id, entry.version, t));
       return { ok: true, message: r.message, launch: { command: r.command, args: t.args, env: mergeEnv(t.env, launch.env), ...registry } };
     }
     if (d.uvx) {
-      const r = await installUv(deps, entry.id, entry.version, d.uvx.package);
+      const pkg = d.uvx.package;
+      const r = await withInstallLock(deps, entry.id, entry.version, () => installUv(deps, entry.id, entry.version, pkg));
       return { ok: true, message: r.message, launch: { command: r.command, args: d.uvx.args, env: mergeEnv(d.uvx.env, launch.env), ...registry } };
     }
     return fail(`注册表没有给这台机器（${platform}-${arch}）的"${entry.name}"发布包`);

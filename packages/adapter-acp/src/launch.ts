@@ -89,8 +89,9 @@ export function planLaunch(runtime: AgentRuntime, input: OpenSessionInput, opts:
 
   // 环境变量：后台给的白名单 + 条目自己的（不含密钥）+ 档位的 + 这一种类的（m4-spec 4.2、9.3）。
   const env: Record<string, string> = { ...input.env };
-  // dsh 不设私有临时目录（D-275）；通用 ACP 的沙箱也不归 OpenDots 管，同样不给（私有临时目录只给 Codex、Claude）。
-  delete env.TMPDIR;
+  // dsh 不设私有临时目录（D-275：它的沙箱给每条命令一个 tmpfs 的 /tmp，私有临时目录在里面是只读的）。
+  // 其他 ACP 条目照 m4-spec 9.3 保留后台给的私有临时目录（D-170）。
+  if (isDsh) delete env.TMPDIR;
   Object.assign(env, launch.env);
   const level = isDsh ? null : levelFor(runtime, input.preset);
   if (level) Object.assign(env, level.env);

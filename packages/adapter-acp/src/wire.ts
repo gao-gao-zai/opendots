@@ -58,8 +58,14 @@ export class AcpWire {
   private ended = false;
   /** 发出去、响应要排队处理的请求：编号 → 方法。 */
   private readonly tracked = new Map<string, string>();
-  /** 还没回复的权限请求：编号 → 回复。 */
-  private readonly answers = new Map<string, { promise: Promise<acp.RequestPermissionResponse>; resolve: (r: acp.RequestPermissionResponse) => void }>();
+  /**
+   * 权限请求：编号 → 回复。读到请求就建好；会话回复（answered）和 SDK 的处理函数取走（consumed）两件事谁先谁后都行，
+   * 两件都做完才删。这样回复来得比处理函数早也不会丢，智能体只收到一次回复。
+   */
+  private readonly answers = new Map<
+    string,
+    { promise: Promise<acp.RequestPermissionResponse>; resolve: (r: acp.RequestPermissionResponse) => void; answered: boolean; consumed: boolean }
+  >();
   private readonly queue: WireFrame[] = [];
   private draining = false;
 
@@ -78,17 +84,24 @@ export class AcpWire {
     io.onStdout((chunk) => this.onStdout(chunk));
   }
 
-  /** SDK 的权限请求处理函数用：等会话回复。 */
+  /** SDK 的权限请求处理函数用：等会话回复（已经回复了就直接拿到）。 */
   permissionAnswer(requestId: unknown): Promise<acp.RequestPermissionResponse> {
-    return this.answers.get(rpcKey(requestId))?.promise ?? Promise.resolve(CANCELLED);
+    const key = rpcKey(requestId);
+    const a = this.answers.get(key);
+    // 没读到过这个请求（进程已经退出、清掉了）：按取消回答。
+    if (!a) return Promise.resolve(CANCELLED);
+    a.consumed = true;
+    if (a.answered) this.answers.delete(key);
+    return a.promise;
   }
 
   /** 回复一个权限请求；已经回复过、进程已经退出时返回 false。 */
   answer(key: string, response: acp.RequestPermissionResponse): boolean {
     const a = this.answers.get(key);
-    if (!a) return false;
-    this.answers.delete(key);
+    if (!a || a.answered) return false;
+    a.answered = true;
     a.resolve(response);
+    if (a.consumed) this.answers.delete(key);
     return true;
   }
 
@@ -99,6 +112,7 @@ export class AcpWire {
     this.partial = "";
     this.ended = true;
     for (const [key] of [...this.answers]) this.answer(key, CANCELLED);
+    this.answers.clear();
     try {
       this.controller?.close();
     } catch {
@@ -158,7 +172,7 @@ export class AcpWire {
         const key = rpcKey(msg.id);
         let resolve!: (r: acp.RequestPermissionResponse) => void;
         const promise = new Promise<acp.RequestPermissionResponse>((r) => (resolve = r));
-        this.answers.set(key, { promise, resolve });
+        this.answers.set(key, { promise, resolve, answered: false, consumed: false });
         this.push({ kind: "permission", key, params: msg.params });
       }
     } else if (hasId) {
