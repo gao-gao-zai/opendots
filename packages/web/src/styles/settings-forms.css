@@ -7,6 +7,7 @@
  * 照样稿 settings.html：960 栏、22px 标题；左边 196px 的分类，右边成组的设置行（.set-rows > .set-row）。
  * 一行：左边名字（14px）和说明（13px 弱化色），右边控件；数字框 88px、数字右对齐，单位是框外的普通文字；
  * 有改动时底部出现保存条（base.css 的 .savebar）。
+ * 新建 Dot、新建 Agent 的表单（.set-form）用同一套行，占满 960 栏；底部是主按钮和取消（.set-form-foot）。
  */
 
 /* ============ 设置页的骨架：左边分类，右边内容 ============ */
@@ -20,7 +21,7 @@
 .subnav a.is-active { background: var(--bg-active); color: var(--text); font-weight: 700; }
 .settings-main { min-width: 0; }
 /* 区块标题和下面的卡片之间按样稿只空 12px（区块头没有按钮时不撑到 28px） */
-.settings-main .section-head, .dot-form .section-head { min-height: 0; }
+.settings-main .section-head, .set-form .section-head { min-height: 0; }
 
 /* 内容窄了（侧栏展开时窗口不到 1100px）：分类排到上面，横着排 */
 @media (max-width: 1100px) {
@@ -29,13 +30,13 @@
   .subnav a { margin-left: 0; height: 32px; }
 }
 
-/* 区块之间 40px：分区里的表单不再用 .form 的网格，按区块排 */
+/* 区块之间 40px：分区里的表单、新建 Dot 和新建 Agent 的表单（.set-form）不再用 .form 的网格，按区块排，占满 960 栏 */
 .settings-main > * + *,
 .settings-main .form > * + *,
-.dot-form > * + * { margin-top: var(--sp-10); }
-.settings-main .form, .dot-form { display: block; max-width: none; }
+.set-form > * + * { margin-top: var(--sp-10); }
+.settings-main .form, .set-form { display: block; max-width: none; }
 /* 页面顶上的一条提醒、区块里的提醒之后，空得少一点 */
-.settings-main .form > .set-lead + *, .dot-form > .notice + *, .dot-form > .dot-form-notes + * { margin-top: var(--sp-6); }
+.settings-main .form > .set-lead + *, .set-form > .notice + *, .set-form > .dot-form-notes + * { margin-top: var(--sp-6); }
 .settings-main .form > .set-note, .settings-main > .set-note { margin-top: var(--sp-6); }
 .set-note { font-size: var(--fs-sm); color: var(--text-3); }
 
@@ -73,7 +74,7 @@
 /* 控件：文字框 280px（wide 400px），选择框至少 160px */
 .set-row .set-text { width: 280px; max-width: 100%; flex: none; }
 .set-row.wide .set-text { width: 400px; }
-.set-row > select.select { min-width: 160px; max-width: 100%; flex: none; }
+.set-row > select.select { min-width: 160px; max-width: min(400px, 100%); flex: none; text-overflow: ellipsis; }
 .set-row .mono, .set-row input.mono, .set-row textarea.mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
 /* 只读的一个值（Dot 的身份）：和右边的控件对齐 */
 .dot-form-value { color: var(--text-2); }
@@ -92,7 +93,15 @@
 .set-pick > .lab { flex: 1; }
 .set-pick:hover .lab .h { color: var(--text); }
 /* 单选组包在一个 div 里：组里的行之间也要分隔线 */
-.dot-form-radios > * + * { border-top: 1px solid var(--border); }
+.set-radios > * + * { border-top: 1px solid var(--border); }
+/* 选中“完全访问”：说明换成红字，提醒这一项不在沙箱里 */
+.set-pick-danger .lab .d { color: var(--st-err-text); }
+
+/* 没填好的一行（新建表单点了提交以后）：控件描红边，说明是这一行最下面的一行 13px 红字 */
+.set-row.is-invalid .input, .set-row.is-invalid .select, .set-row.is-invalid textarea,
+.set-row [aria-invalid="true"]:is(input, select, textarea) { border-color: var(--st-err); }
+.set-row-msg { flex: 1 1 100%; min-width: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--st-err-text); }
+.set-row.stacked > .set-row-msg { flex: none; }
 
 /* 只读的键值行（系统和 Codex） */
 .set-kv { flex-wrap: nowrap; align-items: baseline; gap: var(--sp-6); min-height: 48px; }
@@ -121,7 +130,7 @@
 .set-cmd { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
 .set-row-err { flex: 1 1 100%; min-width: 0; }
 .set-row-err > * + * { margin-top: var(--sp-2); }
-/* 表头一样的一行（被引用的密钥名 / 谁在用） */
+/* 表头一样的一行（被引用的密钥名） */
 .set-row-head { min-height: 40px; padding-top: 8px; padding-bottom: 8px; font-size: var(--fs-sm); color: var(--text-3); }
 .set-row-head .set-row-meta { color: var(--text-3); }
 
@@ -147,16 +156,24 @@
 .set-tools-table tbody tr:last-child td { border-bottom: 0; }
 .set-tools-table th:first-child, .set-tools-table td:first-child { width: 48px; }
 
-/* 数据表（供应商）：放在 .set-rows 里，表头 13px 弱化色，行之间一条线 */
-.set-table { width: 100%; border-collapse: collapse; }
-.set-table th { padding: 10px 8px 6px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-3); text-align: left; white-space: nowrap; }
-.set-table td { padding: 6px 8px; border-top: 1px solid var(--border); vertical-align: middle; }
-.set-table th:first-child, .set-table td:first-child { padding-left: var(--sp-4); }
-.set-table th:last-child, .set-table td:last-child { padding-right: var(--sp-3); }
-.set-table tbody tr:first-child td { border-top: 0; }
-.set-table thead + tbody tr:first-child td { border-top: 1px solid var(--border); }
-.set-table .input { width: 100%; height: 34px; }
-.set-table td.actions { width: 1%; white-space: nowrap; text-align: right; }
+/* 供应商：一个一行，分两排（名字、显示名 / 接口地址、密钥名），每个框前面一个 13px 的弱化色名字；最右边是删除 */
+.set-prov { flex-wrap: nowrap; align-items: center; gap: var(--sp-3); }
+.set-prov-grid {
+  flex: 1; min-width: 0;
+  display: grid; grid-template-columns: auto minmax(0, 3fr) auto minmax(0, 2fr); align-items: center; gap: var(--sp-2) var(--sp-3);
+}
+.set-prov-grid > label { font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; }
+.set-prov-grid > .input { width: 100%; height: 34px; }
+.set-prov-grid > .input.mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
+
+/* 被引用的密钥名：名字在左，谁在用写在下面（13px），“…”贴右边 */
+.set-keyrow { flex-wrap: nowrap; min-height: 56px; }
+.set-keyrow > .lab .h { font-family: var(--font-mono); font-size: var(--fs-sm); }
+
+/* 工作区：名字里的任务单、Agent 是不着色的链接；复制以后“…”旁边一句“已复制路径” */
+.set-plain-link { color: inherit; text-decoration: none; }
+.set-plain-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.set-copied { font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; }
 
 /* 竖着排的一组（卡片、提醒、按钮行）：12px 一个 */
 .set-stack { display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -182,7 +199,9 @@
 .set-savebar .msg .i { color: var(--text-3); }
 .set-savebar-err { width: min(960px, 100% - 64px); margin: 0 auto var(--sp-3); }
 
-/* ============ Dot 的表单（新建页和设置 → Dot 共用） ============ */
+/* ============ 新建 Dot、新建 Agent 的表单（.set-form；Dot 的表单在设置 → Dot 里也用） ============ */
 .dot-form-notes { display: grid; gap: var(--sp-2); }
-.dot-form-foot { display: grid; gap: var(--sp-3); }
-.dot-form-problems { line-height: 1.6; }
+/* 底部：服务端回的错误在上，主按钮、取消，旁边一行弱化的说明（点了提交还有没填好的） */
+.set-form-foot { display: grid; gap: var(--sp-3); }
+.set-form-note { font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3); }
+.set-form-note:empty { display: none; }

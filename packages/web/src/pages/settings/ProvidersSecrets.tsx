@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 供应商和密钥。密钥只能写入和删除，没有读取接口，网页上也从不显示值（D-72）。
-import { useEffect, useState } from "react";
+// 供应商一个一行、分两排（名字和显示名、地址和密钥名），值不会被截断；被引用的密钥名一行一个，谁在用写在名字下面，“…”靠右。
+import { useEffect, useId, useState } from "react";
 import type { ProviderConfig } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -15,6 +16,40 @@ import { t } from "../../i18n/zh.ts";
 import { SaveFooter } from "./SettingFields.tsx";
 
 const EMPTY_PROVIDER: ProviderConfig = { provider: "", label: "", baseUrl: null, apiKeySecret: null };
+
+/** 一个供应商：两排，每个框前面写它是什么；最右边是删除。 */
+function ProviderRow({ r, onChange, onRemove }: { r: ProviderConfig; onChange: (patch: Partial<ProviderConfig>) => void; onRemove: () => void }) {
+  const id = useId();
+  return (
+    <div className="set-row set-prov">
+      <div className="set-prov-grid">
+        <label htmlFor={`${id}-p`}>供应商名</label>
+        <input id={`${id}-p`} className="input mono" value={r.provider} spellCheck={false} onChange={(e) => onChange({ provider: e.target.value })} />
+        <label htmlFor={`${id}-l`}>显示名</label>
+        <input id={`${id}-l`} className="input" value={r.label} onChange={(e) => onChange({ label: e.target.value })} />
+        <label htmlFor={`${id}-u`}>接口地址</label>
+        <input
+          id={`${id}-u`}
+          className="input mono"
+          value={r.baseUrl ?? ""}
+          placeholder="默认"
+          spellCheck={false}
+          onChange={(e) => onChange({ baseUrl: e.target.value.trim() || null })}
+        />
+        <label htmlFor={`${id}-k`}>密钥名</label>
+        <input
+          id={`${id}-k`}
+          className="input mono"
+          value={r.apiKeySecret ?? ""}
+          placeholder="用环境变量"
+          spellCheck={false}
+          onChange={(e) => onChange({ apiKeySecret: e.target.value.trim() || null })}
+        />
+      </div>
+      <IconButton icon="trash" size="sm" label={`${t.common.remove} ${r.label || r.provider || ""}`.trim()} onClick={onRemove} />
+    </div>
+  );
+}
 
 function ProvidersEditor() {
   const settings = useSettings();
@@ -61,30 +96,9 @@ function ProvidersEditor() {
           {rows.length === 0 ? (
             <Empty>还没有配置供应商</Empty>
           ) : (
-            <table className="set-table">
-              <thead>
-                <tr>
-                  <th>供应商名</th>
-                  <th>显示名</th>
-                  <th>接口地址</th>
-                  <th>密钥名</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={i}>
-                    <td><input className="input mono" value={r.provider} onChange={(e) => set(i, { provider: e.target.value })} aria-label="供应商名" /></td>
-                    <td><input className="input" value={r.label} onChange={(e) => set(i, { label: e.target.value })} aria-label="显示名" /></td>
-                    <td><input className="input mono" value={r.baseUrl ?? ""} placeholder="默认" onChange={(e) => set(i, { baseUrl: e.target.value.trim() || null })} aria-label="接口地址" /></td>
-                    <td><input className="input mono" value={r.apiKeySecret ?? ""} placeholder="用环境变量" onChange={(e) => set(i, { apiKeySecret: e.target.value.trim() || null })} aria-label="密钥名" /></td>
-                    <td className="actions">
-                      <IconButton icon="trash" size="sm" label={`${t.common.remove} ${r.label || r.provider || ""}`.trim()} onClick={() => edit(rows.filter((_, j) => j !== i))} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            rows.map((r, i) => (
+              <ProviderRow key={i} r={r} onChange={(patch) => set(i, patch)} onRemove={() => edit(rows.filter((_, j) => j !== i))} />
+            ))
           )}
         </FormRows>
       </Section>
@@ -130,15 +144,13 @@ function SecretsEditor() {
           <FormRows>
             <div className="set-row set-row-head">
               <div className="lab">被引用的密钥名</div>
-              <div className="set-row-meta">谁在用</div>
-              <span className="set-menu-slot" />
             </div>
             {[...refs].map(([n, users]) => (
-              <div className="set-row" key={n}>
+              <div className="set-row set-keyrow" key={n}>
                 <div className="lab">
                   <code className="h">{n}</code>
+                  <div className="d">谁在用：{users.join("、")}</div>
                 </div>
-                <div className="set-row-meta">{users.join("、")}</div>
                 <Menu
                   label={`${t.settings.more}：${n}`}
                   size="sm"
