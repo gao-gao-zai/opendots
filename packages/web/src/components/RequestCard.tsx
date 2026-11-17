@@ -29,17 +29,21 @@ import { useWorkOrderIndex } from "../pages/dots/drawer/workOrderIndex.ts";
 import { When } from "../pages/dots/When.tsx";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Icon } from "./icons.tsx";
+import type { IconName } from "./icons.tsx";
 import { AgentLink, DotLink, DotName, InfoTaskLink, ProjectName } from "./links.tsx";
 import { StatusDot, Tag } from "./Status.tsx";
 import { ErrorBox, JsonFold } from "./ui.tsx";
 
 const PRESETS: readonly string[] = ["read_only", "workspace_write", "full_access"];
 
-/** 一行带图标的说明（权限的含义、联网的后果）。 */
-function Note({ children, danger }: { children: ReactNode; danger?: boolean }) {
+/**
+ * 一行带图标的说明（权限的含义、联网的后果）：平常是弱化的一行，图标分大类（权限 shield、联网 globe）；
+ * 只有完全访问用红色的警告图标（颜色只表达状态和危险）。
+ */
+function Note({ children, danger, icon = "info" }: { children: ReactNode; danger?: boolean; icon?: IconName }) {
   return (
     <p className={`cv-req-note${danger ? " is-danger" : ""}`}>
-      <Icon name={danger ? "alert" : "info"} size="sm" />
+      <Icon name={danger ? "alert" : icon} size="sm" />
       <span>{children}</span>
     </p>
   );
@@ -69,7 +73,7 @@ function SpawnDetails({ r }: { r: Request }) {
         <dt>权限</dt>
         <dd>
           <Tag tone={p === "full_access" ? "danger" : undefined}>{p ? label(presetLabel, p) : "—"}</Tag>
-          {network ? <Tag tone="danger">联网</Tag> : <Tag>不联网</Tag>}
+          {network ? <Tag>联网</Tag> : <Tag>不联网</Tag>}
         </dd>
         {(path || dataString(d, "workspaceId")) && (
           <>
@@ -86,8 +90,8 @@ function SpawnDetails({ r }: { r: Request }) {
           {presetMeaning.full_access}
         </Note>
       )}
-      {p && p !== "full_access" && PRESETS.includes(p) && <Note>{presetMeaning[p as AgentPreset]}</Note>}
-      {network && <Note danger>{networkMeaning}</Note>}
+      {p && p !== "full_access" && PRESETS.includes(p) && <Note icon="shield">{presetMeaning[p as AgentPreset]}</Note>}
+      {network && <Note icon="globe">{networkMeaning}</Note>}
       {brief && (
         <details className="fold">
           <summary>任务简报</summary>

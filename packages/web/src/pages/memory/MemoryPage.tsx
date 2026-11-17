@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 记忆页（m3-spec 3.6、9.2，#/memory）：左边 Dot 列表（总 Dot 在前）和"用户档案"；
-// 选了 Dot：中间记忆列表（搜索、类型筛选、排序、显示已删除），右边全文、编辑、删除、历史和"Dot 看到的索引"；
-// 选了用户档案：编辑、确认、历史（ProfileView.tsx）。
+// 记忆页（m3-spec 3.6、9.2，#/memory）：照设计样稿 v2 的 memory.html，一栏 960 宽。
+// 顶上一排标签：“全部”和每个 Dot（总 Dot 在前，带条数），最后是“用户档案”；右边搜索框。
+// 下面一行是类型筛选、排序、显示已删除的，和这个 Dot 的“写入历史”。
+// 列表一行一条：标题，下面一行是所属 Dot、类型、用过几次、时间；修改、删除收在每行的“…”菜单里，只在悬停或聚焦时出现。
+// 点一条在右边抽屉里看全文、修改、删除、这一条的历史（MemoryDetail.tsx）；“添加记忆”也在抽屉里写。
+// 用户档案：编辑、确认、历史（ProfileView.tsx）。
 import { useState } from "react";
+import { useQueries } from "@tanstack/react-query";
 import type { DotListItem, MemoryListItem, MemoryType } from "@opendots/contracts";
-import type { MemoryListFilter } from "../../api/keys.ts";
-import { useDots, useMemories, useMemoryIndex } from "../../api/queries.ts";
-import { Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
-import { dotStatus, label, memoryType } from "../../i18n/zh.ts";
-import { links } from "../../lib/router.ts";
-import type { MemoryTarget, Route } from "../../lib/router.ts";
+import type { ListPage, MemoryListFilter } from "../../api/keys.ts";
+import { qk } from "../../api/keys.ts";
+import { useDots, useMemoryIndex } from "../../api/queries.ts";
+import { useServices } from "../../api/services.ts";
+import { ButtonLink } from "../../components/Button.tsx";
+import { SearchBox } from "../../components/Controls.tsx";
+import { Drawer, DrawerPanel } from "../../components/Drawer.tsx";
+import { EmptyState, ListLayout, Section } from "../../components/Layout.tsx";
+import { Menu } from "../../components/Menu.tsx";
+import { Tag } from "../../components/Status.tsx";
+import { ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { label, memoryType, t } from "../../i18n/zh.ts";
+import { links, navigate } from "../../lib/router.ts";
+import type { Route } from "../../lib/router.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { LazyFold, RepoLagBanner, WriteHistory } from "./MemoryBits.tsx";
-import { MemoryDetailView, NewMemoryForm } from "./MemoryDetail.tsx";
+import { DeleteMemoryDialog, MemoryDetailView, NewMemoryForm } from "./MemoryDetail.tsx";
 import { ProfileView } from "./ProfileView.tsx";
 
 const TYPES = Object.keys(memoryType) as MemoryType[];
@@ -25,77 +37,8 @@ const SORTS = [
 /** 搜索时多一个"按相关程度"（服务端带 q 不带 sort 时的顺序），也是搜索时的默认。 */
 const RELEVANCE = { value: "relevance", label: "按相关程度" } as const;
 
-function TargetList({ target }: { target: MemoryTarget }) {
-  const dots = useDots();
-  const items = sortDots(dots.data?.items ?? []);
-  const selectedDot = target.kind === "dot" ? target.dotId : null;
-  return (
-    <aside className="column side left" style={{ padding: 0 }}>
-      <div className="column-head">
-        <h2>记忆</h2>
-        <span className="spacer" />
-        <a href={links.settings("memory")}>设置</a>
-      </div>
-      <ul className="list">
-        <li>
-          <a href={links.profile()} className={target.kind === "profile" ? "active" : undefined}>
-            <div className="title">
-              <span>用户档案</span>
-            </div>
-            <div className="sub">
-              <span>所有 Dot 都能看到，你和总 Dot 能改</span>
-            </div>
-          </a>
-        </li>
-      </ul>
-      {dots.isPending ? (
-        <Loading />
-      ) : dots.error ? (
-        <div style={{ padding: 8 }}>
-          <ErrorBox error={dots.error} />
-        </div>
-      ) : items.length === 0 ? (
-        <Empty>还没有 Dot</Empty>
-      ) : (
-        <ul className="list">
-          {items.map((d: DotListItem) => (
-            <li key={d.id}>
-              <a href={links.memoryOf(d.id)} className={d.id === selectedDot ? "active" : undefined}>
-                <div className="title">
-                  <span>{d.name}</span>
-                  {d.role === "chief" && <span className="tag">总 Dot</span>}
-                </div>
-                <div className="sub">
-                  <StatusBadge status={d.status} text={label(dotStatus, d.status)} />
-                </div>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-    </aside>
-  );
-}
-
-function MemoryRow({ m, dotId, selected }: { m: MemoryListItem; dotId: string; selected: boolean }) {
-  return (
-    <li>
-      <a href={links.memoryOf(dotId, m.id)} className={selected ? "active" : undefined} title={m.description}>
-        <div className="title">
-          <span style={m.status === "deleted" ? { textDecoration: "line-through" } : undefined}>{m.title}</span>
-        </div>
-        <div className="sub">
-          <span className="tag">{label(memoryType, m.type)}</span>
-          {m.status === "deleted" && <span className="tag danger">已删除</span>}
-          <span title="被 memory_view 读过的次数">用过 {m.useCount} 次</span>
-          {m.updatedBy === "user" && <span>你改过</span>}
-          <span className="spacer" />
-          <Time iso={m.updatedAt} />
-        </div>
-      </a>
-    </li>
-  );
-}
+/** 列表看的是“全部”还是某个 Dot。 */
+type ListScope = "all" | string;
 
 /**
  * 实际用的排序：没选过（""）时，搜索按相关程度、不搜索按最近更新；不搜索时选过的"按相关程度"不算数。
@@ -122,103 +65,91 @@ export function memoryListFilter(q: string, type: string, sort: string, showDele
   return f;
 }
 
-function DotMemories({ target, chiefId, dotName }: { target: Extract<MemoryTarget, { kind: "dot" }>; chiefId: string | null; dotName: string }) {
-  const [q, setQ] = useState("");
-  const [type, setType] = useState("");
-  const [sort, setSort] = useState("");
-  const [showDeleted, setShowDeleted] = useState(false);
-  const shownSort = effectiveMemorySort(q, sort);
-  const sorts = q.trim() ? [RELEVANCE, ...SORTS] : SORTS;
-  const filter = memoryListFilter(q, type, shownSort, showDeleted);
-  const memories = useMemories(target.dotId, filter);
-  const items = memories.data?.items ?? [];
-  const { dotId, memoryId } = target;
+/**
+ * “全部”：把各个 Dot 的列表（服务端已经按 sort 排好）合成一个。
+ * 相关程度没法跨 Dot 比，就按 Dot 的先后接起来；其余按同样的规则重排。
+ */
+function mergeMemoryLists(lists: readonly (readonly MemoryListItem[])[], sort: string): MemoryListItem[] {
+  const all = lists.flat();
+  if (sort === "used") return [...all].sort((a, b) => b.useCount - a.useCount || b.updatedAt.localeCompare(a.updatedAt));
+  if (sort === "title") return [...all].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+  if (sort === "updated") return [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return all;
+}
+
+/** 每个 Dot 的记忆列表，按同一个筛选一起拉（和 useMemories 同一个缓存键）。 */
+function useAllMemories(dotIds: readonly string[], filter: MemoryListFilter) {
+  const { api } = useServices();
+  return useQueries({
+    queries: dotIds.map((id) => ({
+      queryKey: qk.memories(id, filter),
+      queryFn: () => api.get<ListPage<MemoryListItem>>(`/dots/${encodeURIComponent(id)}/memories`, filter),
+    })),
+  });
+}
+
+function MemoryRow({
+  m,
+  dotName,
+  selected,
+  onEdit,
+  onDelete,
+}: {
+  m: MemoryListItem;
+  /** “全部”里才给：下面一行先写所属 Dot。 */
+  dotName: string | null;
+  selected: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const deleted = m.status === "deleted";
   return (
-    <>
-      <aside className="column side" style={{ padding: 0 }}>
-        <div className="column-head">
-          <h2>{dotName}</h2>
-          <span className="muted small">{memories.isPending ? "" : `${items.length} 条`}</span>
-          <span className="spacer" />
-          <a href={links.memoryOf(dotId, null, true)} className={target.history && !memoryId ? "active" : undefined}>
-            历史
-          </a>
-          <a href={links.newMemory(dotId)} className={target.creating ? "active" : undefined}>
-            新建
-          </a>
-        </div>
-        <div style={{ display: "grid", gap: 6, padding: 8, borderBottom: "1px solid var(--border)" }}>
-          <input type="search" aria-label="搜索记忆" placeholder="搜索标题、描述和正文" value={q} maxLength={200} onChange={(e) => setQ(e.target.value)} />
-          <select aria-label="按类型筛选" value={type} onChange={(e) => setType(e.target.value)}>
-            <option value="">全部类型</option>
-            {TYPES.map((t) => (
-              <option key={t} value={t}>
-                {memoryType[t]}
-              </option>
-            ))}
-          </select>
-          <select aria-label="排序" value={shownSort} onChange={(e) => setSort(e.target.value)}>
-            {sorts.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-          <label className="check">
-            <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
-            <span>显示已删除的</span>
-          </label>
-        </div>
-        {memories.isPending ? (
-          <Loading />
-        ) : memories.error ? (
-          <div style={{ padding: 8 }}>
-            <ErrorBox error={memories.error} />
-          </div>
-        ) : items.length === 0 ? (
-          <Empty>{filter.q ? "没有找到" : "还没有记忆。Dot 用 memory_create 记下以后用得上的东西，你也可以点\"新建\"。"}</Empty>
-        ) : (
-          <ul className="list">
-            {items.map((m) => (
-              <MemoryRow key={m.id} m={m} dotId={dotId} selected={m.id === memoryId} />
-            ))}
-          </ul>
-        )}
-      </aside>
-      <section className="column">
-        <div className="page">
-          <RepoLagBanner scope={dotId} />
-          {target.creating ? (
-            <NewMemoryForm dotId={dotId} />
-          ) : memoryId ? (
-            <MemoryDetailView key={memoryId} dotId={dotId} memoryId={memoryId} history={target.history} chiefId={chiefId} />
-          ) : target.history ? (
+    <div className={`mem-row${selected ? " is-selected" : ""}${deleted ? " is-deleted" : ""}`}>
+      <a className="mem-main" href={links.memoryOf(m.dotId, m.id)} title={m.description} aria-current={selected ? "true" : undefined}>
+        <span className="mem-text">
+          <span className="mem-title">{m.title}</span>
+          {deleted && <Tag>已删除</Tag>}
+        </span>
+        <span className="mem-sub">
+          {dotName && (
             <>
-              <div className="page-head">
-                <h1>{dotName} 的记忆历史</h1>
-              </div>
-              <WriteHistory filter={{ scope: dotId }} chiefId={chiefId} />
-            </>
-          ) : (
-            <>
-              <div className="page-head">
-                <h1>{dotName} 的记忆</h1>
-              </div>
-              <p className="muted small">从左边选一条看全文、修改或删除。记忆的增删改都在这里做，请不要直接改数据目录里的文件（不会读回来）。</p>
-              <MemoryIndexFold dotId={dotId} />
+              <span>{dotName}</span>
+              <span className="req-sep" aria-hidden="true">·</span>
             </>
           )}
-        </div>
-      </section>
-    </>
+          <span>{label(memoryType, m.type)}</span>
+          <span className="req-sep" aria-hidden="true">·</span>
+          <span title="被 memory_view 读过的次数">用过 {m.useCount} 次</span>
+          {m.updatedBy === "user" && (
+            <>
+              <span className="req-sep" aria-hidden="true">·</span>
+              <span>你改过</span>
+            </>
+          )}
+          <span className="req-sep" aria-hidden="true">·</span>
+          <Time iso={m.updatedAt} />
+        </span>
+      </a>
+      <Menu
+        size="sm"
+        label="操作"
+        className="mem-menu"
+        items={
+          deleted
+            ? [{ label: "历史（可以撤销删除）", icon: "clock", href: links.memoryOf(m.dotId, m.id, true) }]
+            : [
+                { label: t.common.edit, icon: "edit", onSelect: onEdit },
+                { label: t.common.remove, icon: "trash", danger: true, onSelect: onDelete },
+              ]
+        }
+      />
+    </div>
   );
 }
 
 /** "Dot 看到的索引"（m3-spec 4.4、9.2）：现在生成的，和系统提示词里的格式一样。展开时才拉。 */
 export function MemoryIndexFold({ dotId }: { dotId: string }) {
-  return (
-    <LazyFold summary={<span>Dot 看到的索引</span>}>{() => <MemoryIndexBody dotId={dotId} />}</LazyFold>
-  );
+  return <LazyFold summary={<span>Dot 看到的索引</span>}>{() => <MemoryIndexBody dotId={dotId} />}</LazyFold>;
 }
 
 function MemoryIndexBody({ dotId }: { dotId: string }) {
@@ -232,31 +163,247 @@ function MemoryIndexBody({ dotId }: { dotId: string }) {
         共 {d.total} 条，索引里列了 {d.shown} 条（{d.bytes} 字节）{d.truncated ? "，超出上限的没有列进去，Dot 要用 memory_search 才找得到" : ""}。
         会话中途写的记忆要到下次压缩或新开会话时才进系统提示词。
       </div>
-      <pre>{d.text || "（空）"}</pre>
+      <pre className="mem-index">{d.text || "（空）"}</pre>
     </>
+  );
+}
+
+/** 顶上的一排标签：全部、每个 Dot（总 Dot 在前）、用户档案。 */
+function MemoryTabs({ dots, scope, profile, counts }: { dots: readonly DotListItem[]; scope: ListScope; profile: boolean; counts: ReadonlyMap<string, number> }) {
+  const total = dots.every((d) => counts.has(d.id)) ? dots.reduce((n, d) => n + (counts.get(d.id) ?? 0), 0) : null;
+  const tab = (active: boolean) => `tab${active ? " is-active" : ""}`;
+  return (
+    <nav className="tabs mem-tabs" aria-label="看谁的记忆">
+      <a href={links.memory()} className={tab(!profile && scope === "all")} aria-current={!profile && scope === "all" ? "page" : undefined}>
+        <span>全部</span>
+        {total !== null && <span className="n">{total}</span>}
+      </a>
+      {dots.map((d) => {
+        const active = !profile && scope === d.id;
+        const n = counts.get(d.id);
+        return (
+          <a key={d.id} href={links.memoryOf(d.id)} className={tab(active)} aria-current={active ? "page" : undefined}>
+            <span>{d.name}</span>
+            {n !== undefined && <span className="n">{n}</span>}
+          </a>
+        );
+      })}
+      <span className="mem-tabs-sep" aria-hidden="true" />
+      <a href={links.profile()} className={tab(profile)} aria-current={profile ? "page" : undefined} title="所有 Dot 都能看到，你和总 Dot 能改">
+        <span>用户档案</span>
+      </a>
+    </nav>
   );
 }
 
 export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }> }) {
   const { target } = route;
   const dots = useDots();
-  const list = dots.data?.items ?? [];
+  const list = sortDots(dots.data?.items ?? []);
   const chiefId = list.find((d) => d.role === "chief")?.id ?? null;
-  const dot = target.kind === "dot" ? list.find((d) => d.id === target.dotId) : undefined;
+  const nameOf = (id: string) => list.find((d) => d.id === id)?.name ?? id;
+
+  // 筛选放在页上：换标签时不丢
+  const [q, setQ] = useState("");
+  const [type, setType] = useState("");
+  const [sort, setSort] = useState("");
+  const [showDeleted, setShowDeleted] = useState(false);
+  // 正在修改的那一条（抽屉里显示表单）；列表行的“…”菜单里点“修改”也设它
+  const [editId, setEditId] = useState<string | null>(null);
+  // 列表行的“…”菜单里点了“删除”、等确认的那一条
+  const [deleting, setDeleting] = useState<MemoryListItem | null>(null);
+
+  // 列表看的是谁：#/memory 是全部，#/memory/<dot> 是那个 Dot；打开一条（或新建）时列表保持原样，
+  // 所以从“全部”点开一条，左边还是全部。记住上一次的列表（渲染时调整状态，React 文档的写法）。
+  const listNow: ListScope | null =
+    target.kind === "none" ? "all" : target.kind === "dot" && !target.memoryId && !target.creating ? target.dotId : null;
+  const [lastList, setLastList] = useState<ListScope>(listNow ?? (target.kind === "dot" ? target.dotId : "all"));
+  if (listNow !== null && listNow !== lastList) setLastList(listNow);
+  const scope: ListScope =
+    listNow ?? (target.kind === "dot" ? (lastList === "all" || lastList === target.dotId ? lastList : target.dotId) : lastList);
+  const profile = target.kind === "profile";
+  const dotHistory = target.kind === "dot" && target.history && !target.memoryId;
+
+  const shownSort = effectiveMemorySort(q, sort);
+  const sorts = q.trim() ? [RELEVANCE, ...SORTS] : SORTS;
+  const filter = memoryListFilter(q, type, shownSort, showDeleted);
+  const ids = list.map((d) => d.id);
+  // 链接指向的 Dot 不在 Dot 列表里（比如列表还没更新）：照样拉它的记忆，只是没有标签
+  const extraId = scope !== "all" && !dots.isPending && !ids.includes(scope) ? scope : null;
+  const results = useAllMemories(extraId ? [...ids, extraId] : ids, filter);
+  const counts = new Map<string, number>();
+  results.forEach((r, i) => {
+    if (r.data && ids[i]) counts.set(ids[i], r.data.items.length);
+  });
+
+  // 当前列表要的那几个查询（“全部”只合 Dot 列表里的）
+  const scoped = scope === "all" ? results.slice(0, ids.length) : results.filter((_, i) => (i < ids.length ? ids[i] : extraId) === scope);
+  const pending = dots.isPending || scoped.some((r) => r.isPending);
+  const errors = scoped.map((r) => r.error).filter(Boolean);
+  const items =
+    scope === "all" ? mergeMemoryLists(scoped.map((r) => r.data?.items ?? []), shownSort) : (scoped[0]?.data?.items ?? []);
+
+  // 抽屉：打开一条记忆，或者新建
+  const drawerDot = target.kind === "dot" && (target.memoryId || target.creating) ? target.dotId : null;
+  const listHref = scope === "all" ? links.memory() : links.memoryOf(scope);
+  const closeDrawer = () => {
+    setEditId(null);
+    navigate(listHref);
+  };
+  const newDot = scope !== "all" ? scope : (list[0]?.id ?? null);
+
+  let drawerBody = null;
+  if (target.kind === "dot" && target.creating) {
+    drawerBody = (
+      <DrawerPanel kicker="记忆" title="新建记忆">
+        <NewMemoryForm dotId={target.dotId} dots={list} cancelHref={listHref} />
+      </DrawerPanel>
+    );
+  } else if (target.kind === "dot" && target.memoryId) {
+    const memoryId = target.memoryId;
+    drawerBody = (
+      <MemoryDetailView
+        key={memoryId}
+        dotId={target.dotId}
+        memoryId={memoryId}
+        history={target.history}
+        chiefId={chiefId}
+        dotName={nameOf(target.dotId)}
+        editing={editId === memoryId}
+        onEditingChange={(e) => setEditId(e ? memoryId : null)}
+      />
+    );
+  }
+
   return (
-    <div className="split memory">
-      <TargetList target={target} />
-      {target.kind === "profile" ? (
-        <section className="column wide">
-          <ProfileView history={target.history} chiefId={chiefId} />
-        </section>
-      ) : target.kind === "dot" ? (
-        <DotMemories key={target.dotId} target={target} chiefId={chiefId} dotName={dot?.name ?? target.dotId} />
-      ) : (
-        <section className="column wide">
-          <Empty>从左边选一个 Dot 看它的记忆，或者选"用户档案"。</Empty>
-        </section>
-      )}
-    </div>
+    <ListLayout
+      title="记忆"
+      actions={
+        <>
+          <ButtonLink variant="ghost" icon="sliders" href={links.settings("memory")}>
+            记忆设置
+          </ButtonLink>
+          {newDot && (
+            <ButtonLink variant="primary" icon="plus" href={links.newMemory(newDot)}>
+              添加记忆
+            </ButtonLink>
+          )}
+        </>
+      }
+      drawer={
+        <Drawer open={drawerDot !== null} onClose={closeDrawer} label="记忆">
+          {drawerBody}
+        </Drawer>
+      }
+    >
+      <div className="mem-page">
+        {dots.error && !profile ? (
+          <ErrorBox error={dots.error} />
+        ) : !profile && !dots.isPending && list.length === 0 ? (
+          <EmptyState
+            icon="book"
+            title="还没有 Dot"
+            action={
+              <>
+                <ButtonLink href={links.newDot()}>新建 Dot</ButtonLink>
+                <ButtonLink variant="ghost" href={links.profile()}>
+                  用户档案
+                </ButtonLink>
+              </>
+            }
+          >
+            记忆是每个 Dot 自己的。先建一个 Dot，它在对话里会把以后用得上的东西记下来。
+          </EmptyState>
+        ) : (
+          <>
+            {!profile && (scope === "all" ? list.map((d) => <RepoLagBanner key={d.id} scope={d.id} name={d.name} />) : <RepoLagBanner scope={scope} />)}
+            <div className="toolbar mem-toolbar">
+              <MemoryTabs dots={list} scope={scope} profile={profile} counts={counts} />
+              {!profile && !dotHistory && (
+                <SearchBox className="push" value={q} onChange={(v) => setQ(v.slice(0, 200))} placeholder="搜索记忆" label="搜索标题、描述和正文" />
+              )}
+            </div>
+            {profile ? (
+              <ProfileView history={target.history} chiefId={chiefId} />
+            ) : dotHistory ? (
+              <Section
+                title={`${nameOf(scope)} 的写入历史`}
+                desc="每一次新建、修改、删除都有一条；撤销是再写一次，把它恢复成那次之前的样子。"
+                actions={
+                  <a className="mem-filters-link" href={links.memoryOf(scope)}>
+                    回到记忆列表
+                  </a>
+                }
+              >
+                <WriteHistory filter={{ scope }} chiefId={chiefId} />
+              </Section>
+            ) : (
+              <>
+                <div className="mem-filters">
+                  <select className="filter" aria-label="按类型筛选" value={type} onChange={(e) => setType(e.target.value)}>
+                    <option value="">全部类型</option>
+                    {TYPES.map((ty) => (
+                      <option key={ty} value={ty}>
+                        {memoryType[ty]}
+                      </option>
+                    ))}
+                  </select>
+                  <select className="filter" aria-label="排序" value={shownSort} onChange={(e) => setSort(e.target.value)}>
+                    {sorts.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="check mem-check">
+                    <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} />
+                    <span>显示已删除的</span>
+                  </label>
+                  {scope !== "all" && (
+                    <a className="mem-filters-link" href={links.memoryOf(scope, null, true)}>
+                      写入历史
+                    </a>
+                  )}
+                </div>
+                <p className="page-note">Dot 在对话里自己存的、你写的记忆。改了或删了，从它的下一轮对话起生效；直接改数据目录里的文件不会读回来。</p>
+                {errors.map((e, i) => (
+                  <ErrorBox key={i} error={e} />
+                ))}
+                {pending ? (
+                  <Loading />
+                ) : items.length === 0 ? (
+                  <EmptyState icon="book" title={filter.q || filter.type ? "没有找到" : "还没有记忆"}>
+                    {filter.q || filter.type ? "换个词或类型试试。" : "Dot 用 memory_create 记下以后用得上的东西，你也可以点“添加记忆”。"}
+                  </EmptyState>
+                ) : (
+                  <div className="mem-list" role="list" aria-label="记忆">
+                    {items.map((m) => (
+                      <div role="listitem" key={m.id}>
+                        <MemoryRow
+                          m={m}
+                          dotName={scope === "all" ? nameOf(m.dotId) : null}
+                          selected={target.kind === "dot" && target.memoryId === m.id}
+                          onEdit={() => {
+                            setEditId(m.id);
+                            navigate(links.memoryOf(m.dotId, m.id));
+                          }}
+                          onDelete={() => setDeleting(m)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {scope !== "all" && (
+                  <div className="mem-index-fold">
+                    <MemoryIndexFold dotId={scope} />
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <DeleteMemoryDialog memory={deleting} onClose={() => setDeleting(null)} />
+    </ListLayout>
   );
 }

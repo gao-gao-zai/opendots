@@ -689,7 +689,7 @@ describe("审查修复", () => {
 
   it("记忆页用自己的版式类，不用行内的列宽", () => {
     const out = setup((qc) => qc.setQueryData(qk.dots(), listOf([dotItem()])))(createElement(MemoryPage, { route: { page: "memory", target: { kind: "profile", history: false } } }));
-    expect(out).toContain('class="split memory"');
+    expect(out).toContain('class="mem-page"');
     expect(out).not.toContain("grid-template-columns");
   });
 });

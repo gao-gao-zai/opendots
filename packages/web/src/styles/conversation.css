@@ -2,7 +2,7 @@
 /*
  * 对话类页面的样式：Dot 对话、总管对话（pages/dots/*）、消息和信封卡片
  * （components/DotMessageView.tsx、EnvelopeCards.tsx、DotMailCard.tsx），
- * 以及对话页、收件箱、Agent 页共用的请求卡和通知行（components/RequestCard.tsx、NotificationCard.tsx）。
+ * 以及对话页、收件箱、Agent 页共用的请求卡（components/RequestCard.tsx）。
  * 只有改对话页的人写这个文件。共用的控件、布局、抽屉、审批卡、底部输入区在 base.css，不在这里重写。
  * 照设计稿 opendots-design-v2 的 app.css；类名都带 cv- 前缀，不和旧样式（legacy.css）、base.css 撞名。
  */
@@ -199,26 +199,7 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 .cv-drawer-reqs { display: flex; flex-direction: column; gap: var(--sp-3); }
 .cv-drawer-reqs .approval { padding: var(--sp-3); }
 
-/* ============ 收件箱的一条通知（components/NotificationCard.tsx） ============ */
-.cv-ntf {
-  display: grid; grid-template-columns: 8px 20px minmax(0, 1fr) auto; align-items: start; column-gap: var(--sp-3);
-  padding: 14px var(--sp-2) 14px var(--sp-3);
-  border-bottom: 1px solid var(--border);
-}
-.cv-ntf:hover { background: var(--bg-hover); }
-.cv-ntf-dot { width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; background: var(--accent); }
-.cv-ntf.is-read .cv-ntf-dot { background: transparent; }
-.cv-ntf-icon { margin-top: 2px; color: var(--text-3); }
-.cv-ntf-main { min-width: 0; }
-.cv-ntf-title { line-height: 1.6; overflow-wrap: anywhere; }
-.cv-ntf.is-read .cv-ntf-title { color: var(--text-2); }
-.cv-ntf-body { margin-top: 2px; font-size: var(--fs-base); line-height: 1.6; color: var(--text-2); }
-.cv-ntf-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); }
-.cv-ntf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); font-size: var(--fs-sm); }
-.cv-ntf-actions .btn-ghost { margin-left: -10px; }
-.cv-ntf-actions a + .btn-ghost, .cv-ntf-actions .btn + .btn-ghost { margin-left: 0; }
-.cv-ntf-main .error-box { margin-top: var(--sp-2); }
-.cv-ntf-time { font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; line-height: 24px; }
+/* 收件箱的一条通知（components/NotificationCard.tsx）只在收件箱里用，样子在 lists.css 的 .inbox-row */
 
 /* ============ 横幅（DotView、DotHeader 的 DotBanners） ============ */
 .cv-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }

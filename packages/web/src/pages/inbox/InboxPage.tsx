@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 收件箱（m1-spec 8、D-161）：左栏是要你回复的请求，右栏是只需要你看的通知。
+// 收件箱（m1-spec 8、D-161）：上面"等你处理"是要你回复的请求，下面"通知"是只需要你看的。
+// 一栏 960 宽（ListLayout），和任务单、记忆、设置的标题在同一个位置（设计样稿 v2 的 inbox.html）。
 import { useState } from "react";
 import type { RequestKind } from "@opendots/contracts";
 import { useNotifications, useRequests } from "../../api/queries.ts";
@@ -7,6 +8,8 @@ import { useMutation } from "@tanstack/react-query";
 import { commands } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { qk } from "../../api/keys.ts";
+import { Button } from "../../components/Button.tsx";
+import { ListLayout, Section } from "../../components/Layout.tsx";
 import { NotificationCard } from "../../components/NotificationCard.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
@@ -16,17 +19,17 @@ import { REQUEST_KIND_ORDER, sortRequests } from "../../lib/requests.ts";
 /** 筛选下拉框按排序的先后列出种类。 */
 const KINDS = (Object.keys(REQUEST_KIND_ORDER) as RequestKind[]).sort((a, b) => REQUEST_KIND_ORDER[a] - REQUEST_KIND_ORDER[b]);
 
-function RequestsColumn() {
+function RequestsSection() {
   const requests = useRequests("pending");
   const [kind, setKind] = useState<RequestKind | "">("");
   const items = sortRequests((requests.data?.items ?? []).filter((r) => !kind || r.kind === kind));
   return (
-    <section>
-      <div className="col-head">
-        <h2>要你回复的</h2>
-        <span className="count strong">{requests.data?.items.length ?? 0}</span>
-        <span className="spacer" />
-        <select style={{ width: "auto" }} value={kind} onChange={(e) => setKind(e.target.value as RequestKind | "")} aria-label="按种类筛选">
+    <Section
+      className="inbox-sec"
+      title="等你处理"
+      count={requests.data?.items.length ?? 0}
+      actions={
+        <select className="filter" value={kind} onChange={(e) => setKind(e.target.value as RequestKind | "")} aria-label="按种类筛选">
           <option value="">全部种类</option>
           {KINDS.map((k) => (
             <option key={k} value={k}>
@@ -34,7 +37,8 @@ function RequestsColumn() {
             </option>
           ))}
         </select>
-      </div>
+      }
+    >
       {requests.isPending ? (
         <Loading />
       ) : requests.error ? (
@@ -42,13 +46,17 @@ function RequestsColumn() {
       ) : items.length === 0 ? (
         <Empty>没有待处理的请求</Empty>
       ) : (
-        items.map((r) => <RequestCard key={r.id} request={r} />)
+        <div className="stack">
+          {items.map((r) => (
+            <RequestCard key={r.id} request={r} />
+          ))}
+        </div>
       )}
-    </section>
+    </Section>
   );
 }
 
-function NotificationsColumn() {
+function NotificationsSection() {
   const notifications = useNotifications("unread");
   const items = [...(notifications.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const { api, live, queryClient } = useServices();
@@ -65,17 +73,22 @@ function NotificationsColumn() {
     },
   });
   return (
-    <section>
-      <div className="col-head">
-        <h2>通知</h2>
-        <span className="count">{items.length}</span>
-        <span className="spacer" />
-        {items.length > 1 && (
-          <button type="button" className="small" disabled={readAll.isPending} onClick={() => readAll.mutate(items.map((n) => n.id))}>
+    <Section
+      className="inbox-sec"
+      title={
+        <>
+          通知
+          {items.length > 0 && <span className="n inbox-unread-n">{items.length} 条未读</span>}
+        </>
+      }
+      actions={
+        items.length > 1 && (
+          <Button variant="ghost" size="sm" icon="check" className="inbox-readall" disabled={readAll.isPending} onClick={() => readAll.mutate(items.map((n) => n.id))}>
             全部标为已读
-          </button>
-        )}
-      </div>
+          </Button>
+        )
+      }
+    >
       <ErrorBox error={readAll.error} />
       {notifications.isPending ? (
         <Loading />
@@ -84,22 +97,21 @@ function NotificationsColumn() {
       ) : items.length === 0 ? (
         <Empty>没有未读通知</Empty>
       ) : (
-        items.map((n) => <NotificationCard key={n.id} notification={n} />)
+        <div className="inbox-notes">
+          {items.map((n) => (
+            <NotificationCard key={n.id} notification={n} />
+          ))}
+        </div>
       )}
-    </section>
+    </Section>
   );
 }
 
 export function InboxPage() {
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>收件箱</h1>
-      </div>
-      <div className="inbox">
-        <RequestsColumn />
-        <NotificationsColumn />
-      </div>
-    </div>
+    <ListLayout title="收件箱">
+      <RequestsSection />
+      <NotificationsSection />
+    </ListLayout>
   );
 }
