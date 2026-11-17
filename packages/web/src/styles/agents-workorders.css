@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Agent 和任务单的样式：Agent 列表和详情（pages/agents/*）、任务单列表和详情（pages/work-orders/*），
+ * 以及在别的页面抽屉里打开的任务单、Agent 面板。
+ * 只有改这两页的人写这个文件。共用的控件、布局、抽屉、审批卡在 base.css，不在这里重写。
+ */

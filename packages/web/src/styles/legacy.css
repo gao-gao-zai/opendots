@@ -1,0 +1,423 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 旧页面的样式（界面重做之前的三栏布局、列表、对话、时间线、看板、层级树）。
+ * 只为还没改成新样子的页面留着，颜色已经换成新令牌、字号和字重按新规矩（13px 起、只用 400/700）。
+ *
+ * 规矩：
+ * - 页面改版的人不改这个文件，也不在新写的标记里用这里的 class（.page、.split、.column、.list、.stream、
+ *   .msg、.env、.turn、.item、.board、.tree、.inbox、.two-col、.banner、.tabs a）；新样子写在自己那组的 CSS 里。
+ * - 全部页面改完后，整理的人删掉这里没人用的规则，最后删掉整个文件和 main.tsx 里的引用。
+ * - 加载顺序在 base.css 之前：和 base.css 撞名的地方以 base.css 为准。
+ */
+
+/* 旧的颜色名：映射到新令牌（页面里的 style={{ color: "var(--tone-bad)" }} 这类也靠它） */
+:root {
+  --panel: var(--bg-raised);
+  --panel-2: var(--bg-sidebar);
+  --sunken: var(--bg-subtle);
+  --muted: var(--text-3);
+  --accent-soft: var(--bg-active);
+  --accent-text: var(--on-primary);
+  --focus: var(--accent);
+  --tone-active: var(--st-run);
+  --tone-wait: var(--st-wait);
+  --tone-ok: var(--st-run-text);
+  --tone-warn: var(--st-wait);
+  --tone-bad: var(--st-err-text);
+  --tone-muted: var(--st-idle);
+  /* 来源不再分颜色（平面、颜色只表达状态） */
+  --src-user: var(--border-strong);
+  --src-agent: var(--border-strong);
+  --src-platform: var(--border-strong);
+  --src-external: var(--border-strong);
+  --src-dot: var(--border-strong);
+  --radius: var(--r-md);
+  --shadow: none;
+  --font-ui: var(--font);
+}
+
+/* ---------- 旧的整页滚动区 ---------- */
+.page {
+  height: 100%;
+  overflow: auto;
+  padding: 24px 32px 40px;
+}
+/* 页面里贴边的横幅（抵掉 .page 的内边距）；.top 放在页面最上面。 */
+.page > .page-banner {
+  margin: 0 -32px 16px;
+}
+.page > .page-banner.top {
+  margin-top: -24px;
+}
+/* 没有 gap 的地方，相邻卡片之间留一点 */
+:where(:not(.stack, .rows)) > .card + .card {
+  margin-top: 8px;
+}
+
+/* ---------- 三栏页（Dot 对话、Agent、任务单详情、信息搜集、记忆） ---------- */
+.split {
+  display: grid;
+  height: 100%;
+  min-height: 0;
+}
+.split.dots {
+  grid-template-columns: 220px minmax(0, 1fr) 320px;
+}
+.split.agents {
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+.split.memory {
+  grid-template-columns: 220px 300px minmax(0, 1fr);
+}
+.split.memory > .wide {
+  grid-column: 2 / 4;
+}
+/* 前后对比：加上的、删掉的行。 */
+.diff-add {
+  color: var(--st-run-text);
+}
+.diff-del {
+  color: var(--st-err-text);
+  text-decoration: line-through;
+}
+
+.column {
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+}
+.column:last-child {
+  border-right: none;
+}
+.column.side {
+  background: var(--bg-sidebar);
+  padding: 12px;
+}
+.column.center {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+.column-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.column.side .column-head {
+  background: var(--bg-sidebar);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+}
+.list li a,
+.list li > .row-button {
+  display: block;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  color: var(--text);
+}
+.list li a:hover {
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+.list li a.active {
+  background: var(--bg-active);
+}
+.list .sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+.list .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.list .title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side h3 {
+  margin: 16px 0 8px;
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-3);
+}
+.side h3:first-child {
+  margin-top: 0;
+}
+
+/* ---------- 横幅：一行浅灰底，前面一个状态点 ---------- */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.banner::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone, var(--st-wait));
+}
+.banner .grow {
+  flex: 1;
+}
+
+/* ---------- 对话、时间线 ---------- */
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 24px 24px;
+}
+.msg {
+  margin: 0 0 16px;
+  max-width: 860px;
+}
+.msg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+.msg.excluded {
+  opacity: 0.55;
+}
+.msg.assistant .msg-body {
+  padding: 2px 0;
+}
+.msg.user .msg-body,
+.msg.system .msg-body {
+  display: grid;
+  gap: 6px;
+}
+
+.env {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-raised);
+}
+.env-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.env-head .kind {
+  font-weight: 700;
+  color: var(--text-2);
+}
+.env-body {
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.env-body:empty {
+  display: none;
+}
+.env.src-user {
+  background: var(--bg-subtle);
+}
+/* 状态板、规则检查的提醒：默认折起来，不占地方。 */
+.env.env-board .env-body {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.env-batch {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
+.turn {
+  margin: 0 0 16px;
+}
+.turn-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+  font-size: var(--fs-sm);
+}
+.turn-head strong {
+  font-size: var(--fs-base);
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.item-type {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  padding-top: 2px;
+  text-align: right;
+}
+.item.error .item-type {
+  color: var(--st-err-text);
+}
+.item-main > * + * {
+  margin-top: 4px;
+}
+
+/* ---------- 收件箱 ---------- */
+.inbox {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 24px;
+  align-items: start;
+}
+.inbox .col-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+/* 旧页面的 .count 是中性的数量，.count.strong 才是主色（新 .count 默认主色） */
+.col-head .count:not(.strong) {
+  background: var(--bg-active);
+  color: var(--text-2);
+}
+
+/* ---------- 旧的下划线标签（设置分类、记忆的历史） ---------- */
+.tabs:has(> a:not(.tab)) {
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+.tabs > a:not(.tab) {
+  padding: 6px 12px;
+  color: var(--text-2);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.tabs > a:not(.tab):hover {
+  text-decoration: none;
+  color: var(--text);
+}
+.tabs > a:not(.tab).active {
+  color: var(--text);
+  border-bottom-color: var(--text);
+  font-weight: 700;
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+/* ---------- 任务单看板 ---------- */
+.board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(220px, 1fr));
+  gap: 12px;
+  align-items: start;
+  overflow-x: auto;
+}
+.board-col {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.board-col .col-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+a.board-card {
+  display: block;
+  padding: 10px 12px;
+  color: var(--text);
+}
+a.board-card:hover {
+  text-decoration: none;
+  background: var(--bg-hover);
+}
+.board-col .card + .card {
+  margin-top: 0;
+}
+
+/* ---------- 层级视图 ---------- */
+.tree,
+.tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tree ul {
+  margin-left: 10px;
+  padding-left: 14px;
+  border-left: 1px solid var(--border-strong);
+}
+.tree li {
+  margin: 4px 0;
+}
+.tree-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+}
+a.tree-node:hover {
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+.tree-empty {
+  padding: 2px 6px;
+}
+
+@media (max-width: 1180px) {
+  .split.dots {
+    grid-template-columns: 180px minmax(0, 1fr) 260px;
+  }
+  .split.agents {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .split.memory {
+    grid-template-columns: 180px 240px minmax(0, 1fr);
+  }
+  .inbox {
+    grid-template-columns: 1fr;
+  }
+}

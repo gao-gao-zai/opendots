@@ -187,3 +187,25 @@ const TONES: Record<string, Tone> = {
 export function statusTone(status: string): Tone {
   return TONES[status] ?? "muted";
 }
+
+/**
+ * 界面重做后的状态点（8px 圆点，base.css 的 .st-*）：颜色只表达状态。
+ * run 绿 = 正在进行；wait 琥珀 = 等你（审批、补充、暂停、上下文满）；err 红 = 出错；idle 灰 = 空闲、已结束；todo 空心灰 = 待接受、排队。
+ */
+export type DotKind = "run" | "wait" | "err" | "idle" | "todo";
+
+const DOT_OVERRIDES: Record<string, DotKind> = {
+  submitted: "todo",
+  queued: "todo",
+  // 结束了、不用你管的：灰
+  partially_completed: "idle",
+  stopping: "idle",
+  answered: "idle",
+  timed_out: "err",
+};
+
+const TONE_DOT: Record<Tone, DotKind> = { active: "run", wait: "wait", ok: "idle", warn: "wait", bad: "err", muted: "idle" };
+
+export function statusDotKind(status: string): DotKind {
+  return DOT_OVERRIDES[status] ?? TONE_DOT[statusTone(status)];
+}

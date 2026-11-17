@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 整个应用：左边导航，右边按 hash 路由显示页面；没配对（401）时整页提示去终端里打开配对链接。
+// 整个应用：左边一条侧栏（components/Sidebar.tsx），右边按 hash 路由显示页面；没配对（401）时整页提示去终端里打开配对链接。
 import { useServices } from "./api/services.ts";
-import { Nav } from "./components/Nav.tsx";
+import { Button } from "./components/Button.tsx";
+import { BrandMark } from "./components/icons.tsx";
+import { Card } from "./components/Layout.tsx";
+import { Sidebar, useSidebarCollapsed } from "./components/Sidebar.tsx";
 import { useRoute } from "./lib/router.ts";
 import { useStore } from "./lib/store.ts";
 import { t } from "./i18n/zh.ts";
@@ -18,13 +21,15 @@ function PairingGate() {
   const { unauthorized, live, queryClient } = useServices();
   return (
     <div className="gate">
-      <div className="card">
-        <h1>{t.auth.title}</h1>
+      <Card>
+        <h1>
+          <BrandMark />
+          {t.auth.title}
+        </h1>
         <p>{t.auth.body}</p>
-        <p className="muted small">{t.auth.hint}</p>
-        <button
-          type="button"
-          className="primary"
+        <p className="small">{t.auth.hint}</p>
+        <Button
+          variant="primary"
           onClick={() => {
             unauthorized.set(false);
             live.start();
@@ -32,8 +37,8 @@ function PairingGate() {
           }}
         >
           {t.auth.retry}
-        </button>
-      </div>
+        </Button>
+      </Card>
     </div>
   );
 }
@@ -42,10 +47,11 @@ export function App() {
   const { unauthorized } = useServices();
   const needsPairing = useStore(unauthorized);
   const route = useRoute();
+  const [collapsed, setCollapsed] = useSidebarCollapsed();
   if (needsPairing) return <PairingGate />;
   return (
-    <div className="app">
-      <Nav route={route} />
+    <div className={`app${collapsed ? " sb-collapsed" : ""}`}>
+      <Sidebar route={route} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
       <main className="main">
         {route.page === "dots" && <DotsPage route={route} />}
         {route.page === "hierarchy" && <HierarchyPage />}

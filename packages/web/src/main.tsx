@@ -6,7 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiRequestError } from "./api/client.ts";
 import { ServicesContext, createBrowserServices } from "./api/services.ts";
 import { App } from "./App.tsx";
-import "./styles.css";
+// 样式：令牌 → 旧页面还在用的结构样式（重做完删掉）→ 共用样式 → 各组页面自己的样式
+import "./styles/tokens.css";
+import "./styles/legacy.css";
+import "./styles/base.css";
+import "./styles/conversation.css";
+import "./styles/agents-workorders.css";
+import "./styles/lists.css";
+import "./styles/settings-forms.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {

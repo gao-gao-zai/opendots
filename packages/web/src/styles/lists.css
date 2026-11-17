@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 列表类页面的样式：收件箱（pages/inbox/*、components/RequestCard.tsx、NotificationCard.tsx）、
+ * 记忆（pages/memory/*）、信息搜集（pages/info/*）、层级图（pages/hierarchy/*）。
+ * 只有改这几页的人写这个文件。共用的控件、布局、抽屉、审批卡在 base.css，不在这里重写。
+ */
