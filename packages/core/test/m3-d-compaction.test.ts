@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 压缩的决策函数（m3-spec 2.4、7.1～7.12、8.2）：发起、阶段推进、换会话、失败、各种上限、重启对账、巡检跳过。
 import { describe, expect, it } from "vitest";
+import { upcastEntity } from "../src/index.ts";
 import { patrolDueAt } from "../src/patrol.ts";
 import { CoreSim, createDot, notificationsOf } from "./m2-a-helpers.ts";
 
@@ -341,5 +342,20 @@ describe("重启对账（m3-spec 7.10、8.8 第 2 条）", () => {
     expect(s.get("dots", b).compacting).toBe(false);
     expect(s.get("dotCompactions", orphan)).toMatchObject({ status: "failed", error: "重启时没有找到进行中的压缩" });
     expect(notificationsOf(s, "restart_summary")[0]!.body).toContain("1 个 Dot 的压缩在重启后接着做。");
+  });
+});
+
+describe("摘要覆盖的起点（整体审查 restart-emergency-coveredfrom-lost）", () => {
+  it("发起时为 null；推进到 swapping 时和摘要一起存下，没给的不动；旧事件里没有这个字段的补 null", () => {
+    const { s, dotId } = setup();
+    const id = idOf(compact(s, dotId, "emergency", { resume: true }));
+    expect(s.get("dotCompactions", id).coveredFrom).toBeNull();
+    s.run("runtime", {
+      type: "dot.compaction.update",
+      payload: { compactionId: id, status: "swapping", summary: "## 摘要", method: "serialized", coveredFrom: "2026-11-17T10:00:00+08:00" },
+    });
+    expect(s.get("dotCompactions", id)).toMatchObject({ status: "swapping", coveredFrom: "2026-11-17T10:00:00+08:00" });
+    const { coveredFrom: _drop, ...old } = s.get("dotCompactions", id);
+    expect(upcastEntity("dotCompactions", old as never).coveredFrom).toBeNull();
   });
 });

@@ -218,6 +218,7 @@ describe("其余的里程碑 3 读接口", () => {
       tokensAfter: 30_000,
       cutOrdinal: 20,
       summary: `摘要 ${id}`,
+      coveredFrom: null,
       costUsd: 0.12,
       turnIds: [],
       error: null,

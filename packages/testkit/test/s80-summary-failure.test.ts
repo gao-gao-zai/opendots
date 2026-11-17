@@ -7,7 +7,10 @@
 //   （到硬上限、供应商报超长照样紧急压缩）。
 // - 要接着做（resume）的自动压缩失败：在旧会话上追加一条平台通知再 continue()，接着做被打断的事。
 // - 一小时内自动压缩到 maxPerHour 次后到触发点不再自动压缩，再到硬上限直接进 context_full 并通知你；手动的"重试压缩"不受这个上限。
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
+import { ids } from "@opendots/contracts";
 import { NO_TOOLS_REMINDER, SUMMARIZATION_SYSTEM_PROMPT } from "../../server/src/dot/compaction/pi-prompts.ts";
 import { SHADOW_TOOL_BLOCK_TEXT } from "../../server/src/dot/compaction/summarize-in-prefix.ts";
 import { COMPACTION_FAILED_RESUME_TEXT, SERIALIZED_REQUEST_NOTE } from "../../server/src/dot/runtime.ts";
@@ -266,6 +269,65 @@ test("场景 80：一轮中途到触发点的压缩失败：在旧会话上追�
   const rows = sessionRows(sc, session).filter((r) => !r.excluded);
   expect(rows.some((r) => r.role === "toolResult" && (r.message as { toolName?: string }).toolName === "agent_list")).toBe(true);
   expect(textOf(rows.at(-1)!.message)).toBe("接着做完了");
+  expect(sc.get("dots", dot)).toMatchObject({ status: "idle", compacting: false, currentSessionId: session });
+  expectContiguous(sc, session);
+});
+
+test("场景 80：要接着做的压缩失败、记了失败还没追加平台通知就崩溃（整体审查 restart-resume-notice-lost）：重启后补上通知，接着做", async () => {
+  s = await Scenario.create();
+  const first = s;
+  const dot = first.dotId;
+  await setTrigger(first, TRIGGER);
+  const faux = first.model.for(dot);
+  faux.summaryFallback = () => fauxSummaryCallsTool();
+  faux.script(fauxAssistantMessage("在的"));
+  await first.tell("在吗");
+  await first.settle();
+  const session = first.get("dots", dot).currentSessionId!;
+  faux.script(replyAt(fauxAssistantMessage(fauxToolCall("capabilities", {}), { stopReason: "toolUse" }), TRIGGER), fauxAssistantMessage("崩溃前接着做了"));
+  await first.tell("看看能用什么");
+  await first.settle();
+  const [c] = compactionsOf(first, dot);
+  expect(c).toMatchObject({ trigger: "threshold", resume: true, status: "failed", memoryFlush: "done" });
+  const failId = ids.dotCompactionFail(c!.id);
+
+  // 崩溃后、启动前把库截到 dot.compaction.fail 刚提交的时候：之后的通知、接着做的那一轮都没写过（模拟进程在那一刻被杀）
+  let resumed: string | null = null;
+  faux.script((ctx) => {
+    resumed = messageText(ctx.messages.at(-1));
+    return fauxAssistantMessage("重启后接着做完了");
+  });
+  s = await first.restart({
+    crash: true,
+    beforeStart: (dataDir) => {
+      const db = new DatabaseSync(join(dataDir, "opendots.db"));
+      try {
+        const fail = db.prepare("SELECT result_sequence AS seq FROM command_receipts WHERE command_id = ? AND status = 'accepted'").all(failId) as { seq: number }[];
+        expect(fail).toHaveLength(1);
+        const cut = Number(fail[0]!.seq);
+        const tail = db.prepare("SELECT DISTINCT command_id AS cmd FROM events WHERE sequence > ?").all(cut) as { cmd: string }[];
+        const cmds = tail.map((e) => e.cmd);
+        expect(cmds.length).toBeGreaterThan(0);
+        db.prepare(`DELETE FROM effects WHERE command_id IN (${cmds.map(() => "?").join(", ")})`).run(...cmds);
+        db.prepare("DELETE FROM events WHERE sequence > ?").run(cut);
+        db.prepare("DELETE FROM command_receipts WHERE result_sequence > ?").run(cut);
+        db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'events'").run(cut);
+      } finally {
+        db.close();
+      }
+    },
+  });
+  const sc = s;
+  await sc.settle();
+
+  expect(sc.get("dotCompactions", c!.id)).toMatchObject({ status: "failed" });
+  const rows = sessionRows(sc, session).filter((r) => !r.excluded);
+  expect(rows.some((r) => rowText(r) === "崩溃前接着做了")).toBe(false);
+  // 重启后：旧会话末尾先补上平台通知，再 continue() 接着做（只补一次）
+  expect(resumed).toContain(COMPACTION_FAILED_RESUME_TEXT);
+  expect(rows.filter((r) => rowText(r).includes(COMPACTION_FAILED_RESUME_TEXT))).toHaveLength(1);
+  expect(rowText(rows.at(-2)!)).toContain(COMPACTION_FAILED_RESUME_TEXT);
+  expect(textOf(rows.at(-1)!.message)).toBe("重启后接着做完了");
   expect(sc.get("dots", dot)).toMatchObject({ status: "idle", compacting: false, currentSessionId: session });
   expectContiguous(sc, session);
 });

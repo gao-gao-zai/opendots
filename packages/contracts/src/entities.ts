@@ -962,6 +962,12 @@ export const DotCompaction = z.object({
   cutOrdinal: z.number().int().nonnegative().nullable(),
   /** 摘要原文（已脱敏），swapping 时写入，重启后不用重新生成。 */
   summary: z.string().nullable(),
+  /**
+   * 序列化的摘要实际覆盖的最早一条消息的时间（localTimeWithOffset），swapping 时和摘要一起写入：紧急压缩的种子里要写
+   * "摘要只覆盖了从……起的内容"（m3-spec 7.6），换会话那一步重启后也照这个写。沿用前缀的摘要、一条原文都没取到的为 null。
+   * 后加的字段（整体审查 restart-emergency-coveredfrom-lost）：旧事件重放时由 core/src/memory.ts 的 M3_FIELDS 补 null。
+   */
+  coveredFrom: z.string().nullable().default(null),
   /** 存记忆那一轮和摘要请求的花费之和（m3-spec 7.11）。 */
   costUsd: z.number().nonnegative(),
   /** 这次压缩产生的 Dot 轮次。 */

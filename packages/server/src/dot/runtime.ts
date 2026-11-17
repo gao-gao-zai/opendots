@@ -168,6 +168,39 @@ function isMemoryTool(name: string): boolean {
   return name.startsWith("memory_");
 }
 
+/**
+ * 压缩打断了一段没有回复的输入（整体审查 races-1、races-2）：旧会话里存记忆那一批之前（没有存记忆的到末尾），
+ * 最后一条进入上下文的消息（跳过 excluded 的、出错或中断的回复，种子不算）不是助手的回复。输入已经标为送达，
+ * 却因为压缩没有回复：退避重试被打断、你暂停了正在跑的一轮、硬上限停下了这一轮、要接着做的自动压缩被手动压缩顶掉。
+ * 返回那段输入从第几条开始（最后一条成功的助手回复之后；以工具结果开头时连同发出调用的助手消息，emergencyStartOrdinal）；
+ * 没有这样的输入时为 null。只看库里的行，重启后算出来一样。
+ */
+export function interruptedInputFrom(rows: readonly DotMessage[], seedCount: number, flushFromOrdinal: number | null): number | null {
+  let last: DotMessage | null = null;
+  let lastGood = seedCount - 1;
+  for (const r of rows) {
+    if (r.ordinal < seedCount || r.excluded || (flushFromOrdinal !== null && r.ordinal >= flushFromOrdinal)) continue;
+    if (r.role === "assistant" && isFailedAssistant(r.message as AgentMessage)) continue;
+    if (!last || r.ordinal > last.ordinal) last = r;
+    if (r.role === "assistant" && r.ordinal > lastGood) lastGood = r.ordinal;
+  }
+  if (!last || last.role === "assistant") return null;
+  return emergencyStartOrdinal(rows, lastGood + 1, seedCount);
+}
+
+/** 一条消息的文字（字符串内容或各段文字连起来）。 */
+function plainText(m: unknown): string {
+  const content = (m as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((c: { type?: string; text?: unknown }) => (c.type === "text" && typeof c.text === "string" ? c.text : "")).join("");
+}
+
+/** 存记忆那一批之后已经有压缩失败后接着做的平台通知（COMPACTION_FAILED_RESUME_TEXT，进入上下文的）。 */
+function hasResumeNotice(rows: readonly DotMessage[], flushFromOrdinal: number): boolean {
+  return rows.some((r) => r.ordinal >= flushFromOrdinal && !r.excluded && r.role !== "assistant" && plainText(r.message).includes(COMPACTION_FAILED_RESUME_TEXT));
+}
+
 /** runtime 自己发起的压缩（m3-spec 7.1、7.9）：触发原因、要不要在新会话上接着做、发起时的估算。 */
 interface PendingCompact {
   trigger: "threshold" | "emergency";
@@ -302,8 +335,16 @@ export class DotRuntime {
   private compactSignal: AbortSignal | null = null;
   /** 正在执行的 dot.compact 动作（whenSettled 等它）。 */
   private readonly compactTasks = new Set<Promise<unknown>>();
-  /** 序列化的摘要覆盖的最早时间（紧急压缩时写进种子，m3-spec 7.6）。重启后没有了，按 null 写。 */
-  private readonly coveredFrom = new Map<string, string | null>();
+  /**
+   * 压缩期间花过钱（存记忆那一轮、摘要请求）：压缩结束时，有排着的信息搜集就补查一次日花费（整体审查 races-3），
+   * 和 spentInPump 一个意思（压缩的请求不在抽水里）。
+   */
+  private compactionSpent = false;
+  /**
+   * 上一次拆掉时正式 Agent 所在的会话（teardown 记下；因为 paused / error / context_full 拆掉时清空）。
+   * build() 建的是它压缩出来的新会话时，同一批投递接着做，每批的计数不清零（整体审查 cost-1，D-157）。
+   */
+  private lastSessionId: string | null = null;
 
   // "没有变化"（D-140）：查询的键 → 查询时的变化计数
   private memo = new Map<string, number>();
@@ -369,15 +410,37 @@ export class DotRuntime {
         if (this.stopped || signal?.aborted) throw new Error("DotRuntime 已经停止");
         await untilAborted(this.untilResumed(), signal);
         if (this.stopped) throw new Error("DotRuntime 已经停止");
-        if ((await this.serial(() => this.compactStep(compactionId))) === "done") break;
+        const step = await this.serial(async () => {
+          const r = await this.compactStep(compactionId);
+          // 结束了（换完会话、失败，或者别处已经记了失败）：失败的在同一步里补上接着做的通知（afterFailedCompaction），
+          // 不让中途的对齐（dot.wake）先在旧会话上取新批。
+          if (r === "done") {
+            const c = this.deps.store.get("dotCompactions", compactionId);
+            if (c?.status === "failed") await this.afterFailedCompaction(c.sessionId);
+          }
+          return r;
+        });
+        if (step === "done") break;
       }
+    } catch (err) {
+      // 不是关停，是这次动作失败（执行器重试，最后由结果处理记失败，m3-spec 8.5）：内存里的正式 Agent 不一定和库对得上，
+      // 下一次对齐按库重建，重建时补上接着做的通知（整体审查 restart-resume-notice-lost）。
+      if (!this.stopped && !signal?.aborted) this.needsRebuild = true;
+      throw err;
     } finally {
       signal?.removeEventListener("abort", onAbort);
       if (this.compactSignal === signal) this.compactSignal = null;
     }
-    this.coveredFrom.delete(compactionId);
     // 换完会话或失败、compacting 回到 false：照常对齐（新会话建 Agent 续跑，失败的在旧会话上接着做，暂停的拆掉）。
     await this.reconcile();
+    // 压缩期间信息搜集的用量变了（checkInfoCost 那时跳过了），或者压缩自己花了钱、还有排着的信息搜集：补查一次日花费
+    // （整体审查 races-3，"挡住"和"暂停并通知你"成对）。对齐后接着跑的，checkInfoCost 再推迟到抽水结束。
+    const spent = this.compactionSpent;
+    this.compactionSpent = false;
+    if (this.infoCostDeferred || (spent && this.hasQueuedInfoTasks())) {
+      this.infoCostDeferred = false;
+      this.noteInfoCost();
+    }
   }
 
   /** 这个 Dot 的 Agent 或任务单有了新事件（D-140）。 */
@@ -423,8 +486,12 @@ export class DotRuntime {
     const daily = this.deps.store.settings().runaway.dailyCostUsd;
     if (daily === null) return;
     const dot = this.dot();
-    // 压缩期间不因日花费暂停（m3-spec 7.7、7.14 第 5 条）。
-    if (!dot || dot.status !== "idle" || dot.rotating || dot.compacting) return;
+    // 压缩期间不因日花费暂停（m3-spec 7.7、7.14 第 5 条）：记下，压缩结束时（runCompaction）补查（整体审查 races-3）。
+    if (dot?.compacting) {
+      this.infoCostDeferred = true;
+      return;
+    }
+    if (!dot || dot.status !== "idle" || dot.rotating) return;
     if (this.costToday() < daily) return;
     this.costPausing = true;
     void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
@@ -654,6 +721,8 @@ export class DotRuntime {
     if (!dot || dot.rotating || dot.currentSessionId === null || BLOCKED_STATUSES.includes(dot.status)) {
       // 进入 paused / error / context_full、正在换会话：中止，清空内存里的两份记录（3.2 第 7 步）。
       await this.teardown();
+      // 恢复以后是新的开始：每批的计数照常清零，不当成压缩后接着做的同一批（cost-1）。
+      this.lastSessionId = null;
       return;
     }
     if (!this.agent || this.needsRebuild || this.session?.id !== dot.currentSessionId) {
@@ -748,7 +817,12 @@ export class DotRuntime {
     this.thresholdSuppressed = false;
     this.flush = null;
     this.turnPurpose = "batch";
-    this.resetBatch();
+    // 压缩出来的新会话、正式 Agent 刚才就在它的旧会话上：同一批投递接着做（要接着做的、带过去了没回复的输入），
+    // 每批的计数不清零，一批投递仍受 modelRequestsPerBatch / toolCallsPerBatch 管（D-157，整体审查 cost-1）；
+    // 下一批投递送进上下文时照常清零（onMessageEnd）。"没有变化"的缓存照样清掉：新会话里没有之前读到的结果。
+    const continuing = session.compactionId !== null && session.parentSessionId !== null && session.parentSessionId === this.lastSessionId;
+    if (continuing) this.memo.clear();
+    else this.resetBatch();
     agent.subscribe((e) => this.onAgentEvent(gen, e));
 
     // 第 3 步：以出错或中断结尾的 assistant 消息标为不进入上下文；第 2 步：补工具结果。
@@ -758,6 +832,9 @@ export class DotRuntime {
 
     // 第 4、5 步。压缩期间到此为止（m3-spec 7.10、7.14 第 6 条）：旧会话归 dot.compact 动作管。
     if (this.isBlocked() || this.dot()?.compacting) return;
+    // 这个会话上最近一次压缩失败了、要接着做却还没有平台通知（重启前没来得及追加、由重启对账或结果处理记的失败）：补上（7.8）。
+    await this.afterFailedCompaction(session.id);
+    if (gen !== this.gen) return;
     this.deliver();
     // 压缩出来的新会话：resume 时直接 continue()（7.6），不是 resume 的（手动压缩、一轮结束时的自动压缩）等新投递。
     if (this.endsWithInput() && !this.holdAfterCompaction(session)) this.forceContinue = true;
@@ -766,9 +843,9 @@ export class DotRuntime {
 
   /**
    * 新会话是不接着做（resume=false）的压缩产生的、没有保留原文（cutOrdinal 为 null，只有种子），还没成功过一次请求：
-   * 不因为以种子消息结尾就 continue()。保留了原文、原文以没有回复的输入结尾的（手动压缩打断了退避重试、
-   * 从 error / context_full 手动压缩、手动压缩时你暂停了正在跑的一轮），照 m1-spec 3.10 第 5 步接着做，不然这段输入
-   * 已经标为送达、却要等下一条投递才有回复。
+   * 不因为以种子消息结尾就 continue()。压缩打断了一段没有回复的输入时（手动压缩打断了退避重试、从 error / context_full
+   * 手动压缩、手动压缩时你暂停了正在跑的一轮、硬上限停下了这一轮），那段输入一定带进新会话（stepSwap，整体审查 races-1），
+   * cutOrdinal 不为 null，照 m1-spec 3.10 第 5 步接着做，不然这段输入已经标为送达、却要等下一条投递才有回复。
    */
   private holdAfterCompaction(session: DotSession): boolean {
     if (!session.compactionId || !session.contextTokensEstimated) return false;
@@ -848,6 +925,7 @@ export class DotRuntime {
     this.runAbort = null;
     this.pendingRunaway = null;
     this.pendingCompact = null;
+    if (this.session) this.lastSessionId = this.session.id;
     this.session = null;
     this.model = null;
     this.modelRef = null;
@@ -1150,9 +1228,12 @@ export class DotRuntime {
     }
     if (message.role === "assistant") {
       this.ordinals.set(message, ordinal);
-      this.accumulate(message);
       // 静默超长（m3-spec 7.9 第 3 种）：正常结束的回复，读数却超过窗口。回复照常保留，finishTurn 让这一轮停下，紧急压缩。
-      if (!this.flush && !this.pendingCompact && this.contextWindow > 0 && silentOverflow(message, this.contextWindow)) {
+      // 它的读数不算"成功过一次请求"（不记 contextTokens）：不然这一轮结束时 contextTokensEstimated 变成 false，
+      // 紧急压缩出来的新会话第一次请求就静默超长时绕过"一次输入只试一次"，一直紧急压缩下去（整体审查 cost-2）。
+      const overflow = this.contextWindow > 0 && silentOverflow(message, this.contextWindow);
+      this.accumulate(message, !overflow);
+      if (!this.flush && !this.pendingCompact && overflow) {
         this.pendingCompact = { trigger: "emergency", resume: toolCallsOf(message).length > 0, tokens: usageTokens(message.usage) };
       }
     }
@@ -1171,7 +1252,8 @@ export class DotRuntime {
     } else this.broken(gen, `消息 ${ordinal} 落库被拒绝：${out.message}`);
   }
 
-  private accumulate(m: AssistantMessage): void {
+  /** 把一次回复的用量记进这一轮。reading=false：读数不记（静默超长的回复）。 */
+  private accumulate(m: AssistantMessage, reading = true): void {
     const t = this.turn;
     const u = m.usage;
     if (!t || !u) return;
@@ -1180,7 +1262,7 @@ export class DotRuntime {
     t.cacheRead += u.cacheRead;
     t.cacheWrite += u.cacheWrite;
     if (this.model) t.cost += costOf(this.model, u);
-    if (!isFailedAssistant(m)) {
+    if (reading && !isFailedAssistant(m)) {
       const tokens = usageTokens(u);
       if (tokens > 0) t.contextTokens = tokens;
     }
@@ -1356,6 +1438,7 @@ export class DotRuntime {
     const refusal = this.flush ? this.checkFlushRequest(this.flush, context) : this.checkBeforeRequest(context);
     if (refusal) return abortedStream(model, refusal, now);
     this.spentInPump = true;
+    if (this.flush) this.compactionSpent = true;
     if (!this.flush) this.batch.modelRequests++;
     if (this.turn) this.turn.modelRequests++;
     return base(model, context, { ...options, cacheRetention: "long" });
@@ -1619,7 +1702,7 @@ export class DotRuntime {
 
   /**
    * 这次压缩失败（m3-spec 7.8、7.9）：提交 dot.compaction.fail。紧急压缩的进 context_full。
-   * resume 的、正式 Agent 还在旧会话上而且上下文以输入结尾的，对齐时接着 continue()。
+   * 接着做（通知、continue()）由 afterFailedCompaction 在同一步里做（runCompaction），重启、别处记的失败也走它。
    */
   private async failCompaction(c: DotCompaction, error: string, toContextFull: boolean): Promise<StepOutcome> {
     if (this.cancelled()) throw new Error("DotRuntime 已经停止");
@@ -1633,10 +1716,29 @@ export class DotRuntime {
       if (cur && COMPACTION_TERMINAL.includes(cur.status)) return "done";
       throw new Error(`记录压缩失败被拒绝：${out.message}`);
     }
-    // 要接着做、存记忆那一轮跑过的：上下文末尾是存记忆那一轮，追加一条平台通知让 Dot 回到被打断的事上（7.8）。
-    if (c.resume && !toContextFull && c.flushFromOrdinal !== null) await this.appendResumeNotice(c.sessionId);
-    if (c.resume && this.agent && this.session?.id === c.sessionId && !this.needsRebuild && this.endsWithInput()) this.forceContinue = true;
     return "done";
+  }
+
+  /**
+   * 压缩失败之后（m3-spec 7.8；整体审查 races-2、restart-resume-notice-lost）：要接着做的——resume 的，或者压缩打断了一段
+   * 没有回复的输入（interruptedInputFrom）——在旧会话上接着做。存记忆那一轮跑过的，旧会话以存记忆那一轮结尾：先追加平台通知
+   * （COMPACTION_FAILED_RESUME_TEXT，已经有了的不再追加），让 Dot 回到被打断的事上；正式 Agent 在这个会话上、以输入结尾时 continue()。
+   * 只看库里的行，所以不管失败是谁记的（runtime 自己、重启对账、dot.compact 动作失败后的结果处理），也不管记了失败之后、
+   * 追加通知之前有没有崩溃，压缩结束时（runCompaction）或下一次 build() 都会补上。紧急压缩不存记忆，失败进 context_full，不在这里。
+   * Dot 挡住（paused / error / context_full）时不做：恢复后重建时再来。
+   */
+  private async afterFailedCompaction(sessionId: string): Promise<void> {
+    const dot = this.dot();
+    if (!dot || dot.currentSessionId !== sessionId || dot.compacting || dot.rotating || BLOCKED_STATUSES.includes(dot.status)) return;
+    const store = this.deps.store;
+    const c = store.find("dotCompactions", { sessionId }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+    if (!c || c.status !== "failed") return;
+    const session = store.get("dotSessions", sessionId);
+    if (!session) return;
+    const rows = this.sessionRows(sessionId);
+    if (!c.resume && interruptedInputFrom(rows, session.seedCount, c.flushFromOrdinal) === null) return;
+    if (c.flushFromOrdinal !== null && !hasResumeNotice(rows, c.flushFromOrdinal)) await this.appendResumeNotice(sessionId);
+    if (this.agent && this.session?.id === sessionId && !this.needsRebuild && this.endsWithInput()) this.forceContinue = true;
   }
 
   /**
@@ -1751,7 +1853,9 @@ export class DotRuntime {
     const flush: FlushRun = { requests: 0, toolCalls: 0, maxRequests: settings.flushMaxModelRequests, maxToolCalls: settings.flushMaxToolCalls, cut: false };
     this.flush = flush;
     this.turnPurpose = "memory_flush";
-    // 这一轮开头每批的计数清零（7.4）。
+    // 这一轮开头每批的计数清零（7.4，它有自己的上限）；结束后还原：压缩后接着做的仍是同一批投递，
+    // 不能借压缩把一批的计数清掉（整体审查 cost-1）。
+    const batchBefore = { ...this.batch };
     this.resetBatch();
     let turnId: string | null = null;
     let failure: AssistantMessage | null = null;
@@ -1773,6 +1877,7 @@ export class DotRuntime {
     } finally {
       this.flush = null;
       this.turnPurpose = "batch";
+      this.batch = batchBefore;
     }
     if (this.cancelled()) throw new Error("DotRuntime 已经停止");
     // 中途被拆掉（内存和数据库对不上）：flushFromOrdinal 已经记下，下一步照"重启时正在跑"记 cut_short。
@@ -1831,8 +1936,10 @@ export class DotRuntime {
         acc.cacheWrite += usage.cacheWrite;
       }
       if (sent) acc.modelRequests++;
+      if (sent || cost > 0) this.compactionSpent = true;
     };
     let summary: string | null = null;
+    let coveredFrom: string | null = null;
     let lastError = "没有生成摘要";
     try {
       if (method === "in_prefix") {
@@ -1900,7 +2007,7 @@ export class DotRuntime {
           }
           if (r.ok) {
             summary = r.summary;
-            this.coveredFrom.set(c.id, r.coveredFrom);
+            coveredFrom = r.coveredFrom;
           } else {
             lastError = r.error;
             // 没发出请求（窗口放不下摘要请求）：再试也一样。
@@ -1914,7 +2021,8 @@ export class DotRuntime {
     }
     if (summary === null) return this.failCompaction(c, lastError, emergency);
     const clean = cleanText(this.deps.redactText ?? ((t: string) => t), summary);
-    await this.advance(c, { status: "swapping", summary: clean, method, turnIds: [turnId] });
+    // 摘要覆盖的起点和摘要一起存下：换会话那一步重启后种子照样写对（整体审查 restart-emergency-coveredfrom-lost）。
+    await this.advance(c, { status: "swapping", summary: clean, method, coveredFrom, turnIds: [turnId] });
     return "next";
   }
 
@@ -1953,8 +2061,18 @@ export class DotRuntime {
     const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" });
     const userMessages = collectUserMessages({ messages: rows, seedCount: old.seedCount, nonce: old.nonce, deliveries });
     const window = await this.windowOf(dot);
+    // 紧急压缩：触发它的那段输入原样带过去（7.6"紧急压缩例外"）；摘要覆盖的起点用存下的（重启后也一样）。
+    // 其他不接着做的压缩打断了一段没有回复的输入（整体审查 races-1）：那段输入同样原样带过去，不受"不保留原文"、
+    // "到触发点"管，新会话以它结尾，换完会话照常 continue() 回复它（holdAfterCompaction）。存记忆那一批和之后的不带。
+    const interrupted = c.trigger !== "emergency" && !c.resume ? interruptedInputFrom(rows, old.seedCount, c.flushFromOrdinal) : null;
     const emergency =
-      c.trigger === "emergency" ? { fromOrdinal: this.lastGoodAssistant(rows, old.seedCount) + 1, summaryFrom: this.coveredFrom.get(c.id) ?? null } : null;
+      c.trigger === "emergency"
+        ? { fromOrdinal: this.lastGoodAssistant(rows, old.seedCount) + 1, summaryFrom: c.coveredFrom ?? null }
+        : interrupted !== null
+          ? { fromOrdinal: interrupted, summaryFrom: null }
+          : null;
+    const flushFrom = c.flushFromOrdinal;
+    const messages = interrupted !== null && flushFrom !== null ? rows.filter((r) => r.ordinal < flushFrom) : rows;
     const otherPayloadBytes = Buffer.byteLength(
       JSON.stringify({ compactionId: c.id, newSession: { ...content, contextTokens: 0 }, seedCount: 1, cutOrdinal: 0 }),
       "utf8",
@@ -1964,10 +2082,10 @@ export class DotRuntime {
       compactionId: c.id,
       trigger: c.trigger,
       nonce: old.nonce,
-      messages: rows,
+      messages,
       seedCount: old.seedCount,
       summary: c.summary ?? "",
-      flushFromOrdinal: c.flushFromOrdinal,
+      flushFromOrdinal: interrupted !== null ? null : flushFrom,
       userMessages,
       emergency,
       systemPrompt: content.systemPrompt,

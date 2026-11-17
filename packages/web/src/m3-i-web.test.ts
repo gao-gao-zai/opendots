@@ -46,6 +46,7 @@ function compaction(over: Partial<DotCompaction> = {}): DotCompaction {
     tokensAfter: 30_000,
     cutOrdinal: 20,
     summary: null,
+    coveredFrom: null,
     costUsd: 0.12,
     turnIds: [],
     error: null,

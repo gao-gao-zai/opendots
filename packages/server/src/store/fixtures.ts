@@ -483,6 +483,7 @@ export const fx = {
       tokensAfter: null,
       cutOrdinal: null,
       summary: null,
+      coveredFrom: null,
       costUsd: 0,
       turnIds: [],
       error: null,
