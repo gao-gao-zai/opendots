@@ -21,11 +21,19 @@
 
 /* ============ 收件箱 ============ */
 .inbox-sec > .section-head { margin-bottom: var(--sp-4); }
-.inbox-sec > .section-head select.filter { height: 28px; font-size: var(--fs-sm); color: var(--text-2); }
+/* 种类筛选按选中的那一项定宽（和任务单的筛选一样），不按最长的选项撑宽 */
+.inbox-sec > .section-head select.filter { height: 28px; font-size: var(--fs-sm); color: var(--text-2); field-sizing: content; max-width: 240px; }
 .inbox-unread-n { margin-left: var(--sp-2); }
 .inbox-readall { margin-right: -10px; }
 
-/* 一条请求（RequestCard）：对话页、收件箱、Agent 页共用一张审批卡，样子在 base.css 的 .approval 和 conversation.css 的 .cv-req */
+/* 一条请求（RequestCard）：对话页、收件箱、Agent 页共用一张审批卡，样子在 base.css 的 .approval 和 conversation.css 的 .cv-req。
+ * 收件箱里照样稿 inbox.html 的 .req：左右 20px；标题粗体、不另上色（名字悬停才下划线），一眼扫得出是谁要什么；
+ * 不再写“等你批准 / 等你回答”（小节标题已经是“等你处理”，琥珀色的点还在）。 */
+.inbox-sec .cv-req { padding: var(--sp-4) var(--sp-5); }
+.inbox-sec .cv-req .approval-head .st-text { display: none; }
+.inbox-sec .cv-req .approval-head .who { font-weight: 700; }
+.inbox-sec .cv-req .approval-head .who a { color: inherit; }
+.inbox-sec .cv-req .approval-head .who a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* 通知：一行一条，上下 1px 线；未读的前面一个蓝点 */
 .inbox-notes { border-top: 1px solid var(--border); }
@@ -129,7 +137,7 @@
 .info-total { font-size: var(--fs-sm); color: var(--text-3); }
 .info-list { border-top: 1px solid var(--border); }
 .info-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 112px 88px; align-items: center; column-gap: var(--sp-4);
+  display: grid; grid-template-columns: minmax(0, 1fr) 112px 116px; align-items: center; column-gap: var(--sp-4);
   padding: 14px var(--sp-3); border-bottom: 1px solid var(--border);
   color: var(--text); text-decoration: none;
 }

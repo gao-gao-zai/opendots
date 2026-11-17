@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 信息搜集任务的一行：问题开头，下面一行是模式、发起的 Dot、用时、花费；右边状态和时间。
+// 信息搜集任务的一行：问题开头，下面一行是模式、发起的 Dot、用时、花费；右边状态和时间（“今天 10:03”）。
 // InfoTaskRow 用在信息搜集列表页（lists.css 的 .info-row，和记忆列表一样的一行一条）；
 // InfoTaskList 用在 Dot 抽屉、总管抽屉、任务单详情里（Layout.tsx 的 Rows / Row，和抽屉里的任务单、Agent 一样）。
 import type { InfoTask } from "@opendots/contracts";
 import { Row, Rows } from "../../components/Layout.tsx";
 import { DotName } from "../../components/links.tsx";
 import { StatusDot } from "../../components/Status.tsx";
-import { Time } from "../../components/ui.tsx";
 import { infoMode, infoTaskStatus, label } from "../../i18n/zh.ts";
 import { hrefFor, links } from "../../lib/router.ts";
 import type { InfoFilter } from "../../lib/router.ts";
+import { When } from "../dots/When.tsx";
 import { formatCost, formatDuration, infoDurationMs } from "./info.ts";
 
 /** 问题的开头一行（列表、页标题里用）。 */
@@ -57,7 +57,7 @@ export function InfoTaskRow({
         <StatusDot status={t.status} label={label(infoTaskStatus, t.status)} />
       </span>
       <span className="info-row-time">
-        <Time iso={t.createdAt} />
+        <When iso={t.createdAt} />
       </span>
     </a>
   );

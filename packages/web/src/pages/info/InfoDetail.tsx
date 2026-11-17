@@ -15,7 +15,8 @@ import { Icon } from "../../components/icons.tsx";
 import { ListLayout, PageHeader, Section } from "../../components/Layout.tsx";
 import { DotLink, WorkOrderLink } from "../../components/links.tsx";
 import { StatusDot, Tag } from "../../components/Status.tsx";
-import { Empty, ErrorBox, Fold, Loading, Time, prettyJson } from "../../components/ui.tsx";
+import { Empty, ErrorBox, Fold, Loading, prettyJson } from "../../components/ui.tsx";
+import { When } from "../dots/When.tsx";
 import { INFO_TASK_STOPPABLE } from "../../lib/status.ts";
 import { infoFailureKind, infoMode, infoSourceKind, infoTaskStatus, label } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
@@ -209,7 +210,7 @@ function LogView({ t }: { t: InfoTask }) {
                     <HopFold r={r} />
                   </td>
                   <td className="info-time">
-                    <Time iso={r.at} />
+                    <When iso={r.at} />
                   </td>
                 </tr>
               ))}
@@ -252,7 +253,7 @@ function LogView({ t }: { t: InfoTask }) {
                     <td>{e.error ? <span className="info-err">{e.error}</span> : `${e.resultChars} 字`}</td>
                     <td className="info-time">{e.durationMs} ms</td>
                     <td className="info-time">
-                      <Time iso={e.at} />
+                      <When iso={e.at} />
                     </td>
                   </tr>
                 ))}
@@ -390,7 +391,7 @@ export function InfoDetail({ infoTaskId, backHref = links.infoTasks() }: { infoT
         </dd>
         <dt>登记</dt>
         <dd>
-          <Time iso={t.createdAt} />
+          <When iso={t.createdAt} />
         </dd>
       </dl>
       <Section title="问题">

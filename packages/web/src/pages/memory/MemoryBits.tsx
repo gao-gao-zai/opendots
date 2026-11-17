@@ -12,7 +12,8 @@ import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { DotName } from "../../components/links.tsx";
 import { Tag } from "../../components/Status.tsx";
-import { Empty, ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
+import { When } from "../dots/When.tsx";
 import { label, memoryWriteOp, t } from "../../i18n/zh.ts";
 import { authorText, conflictRev, diffLines, isConflict, laterWriteCount, repoLagText, revertConfirmText, secretsHiddenText, writeContentText, writeTitle } from "./memory.ts";
 
@@ -232,7 +233,7 @@ function WriteRow({ write: w, chiefId, busy, onRevert, showMemory }: { write: Me
           ) : null}
         </span>
         <span className="mem-write-time">
-          <Time iso={w.at} />
+          <When iso={w.at} />
         </span>
         <Button size="sm" disabled={busy} onClick={onRevert} title="写一次新的写入，把它恢复成这次之前的样子（m3-spec 3.6）">
           撤销

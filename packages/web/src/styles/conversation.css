@@ -172,6 +172,8 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 .approval-ctx > * + *::before { content: "·"; margin-right: 6px; color: var(--text-3); }
 .approval-ctx a { color: var(--text-2); }
 .approval-ctx a:hover { color: var(--accent); }
+/* 任务单引用是蓝色链接（README：强调色只给链接，含任务单引用） */
+.approval-ctx a.cv-req-wo { color: var(--accent); }
 .cv-req-quote { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-md); line-height: 1.7; overflow-wrap: anywhere; }
 .cv-req-body { margin: var(--sp-3) 0 0 16px; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .cv-req-body .kv { font-size: var(--fs-base); }
@@ -188,10 +190,13 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 .cv-req-cap { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
 .cv-req-answer { margin: var(--sp-4) 0 0 16px; }
 .cv-quick { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.cv-quick > .cv-req-other { align-self: center; margin-left: var(--sp-1); font-size: var(--fs-sm); }
 .cv-reply { display: flex; align-items: flex-end; gap: var(--sp-2); }
 .cv-quick + .cv-reply { margin-top: var(--sp-3); }
-.cv-reply textarea { flex: 1; min-height: 36px; height: 36px; max-height: 160px; padding: 7px 12px; line-height: 1.5; resize: vertical; }
+/* 回答框、附言框：不带拖拽角，随内容长高（RequestCard 里的 useAutoGrow），到最高就在框里滚 */
+.cv-reply textarea { flex: 1; min-height: 36px; height: 36px; max-height: 160px; padding: 7px 12px; line-height: 1.5; resize: none; overflow-y: auto; }
 .cv-req-text { margin: var(--sp-3) 0 0 16px; }
+.cv-req-text textarea { min-height: 60px; max-height: 200px; resize: none; overflow-y: auto; }
 .cv-req-addnote { font-size: var(--fs-sm); margin-left: var(--sp-1); }
 .cv-req-hint { margin: var(--sp-2) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
 .cv-req .error-box { margin: var(--sp-3) 0 0 16px; }

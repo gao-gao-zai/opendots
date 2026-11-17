@@ -14,7 +14,8 @@ import { DrawerPanel } from "../../components/Drawer.tsx";
 import { SelectField, TextArea, TextField } from "../../components/fields.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import { Tag } from "../../components/Status.tsx";
-import { ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
+import { When } from "../dots/When.tsx";
 import { label, memoryOrigin, memoryType, memoryTypeHint, t } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { SaveError, SecretsHiddenNotice, WriteHistory } from "./MemoryBits.tsx";
@@ -311,14 +312,14 @@ export function MemoryDetailView({
               <dt>写的人</dt>
               <dd>
                 <span>
-                  {m.createdBy === "user" ? "你" : "Dot"} 建的，最后由{m.updatedBy === "user" ? "你" : " Dot "}在 <Time iso={m.updatedAt} /> 改过
+                  {m.createdBy === "user" ? "你" : "Dot"} 建的，最后由{m.updatedBy === "user" ? "你" : " Dot "}在 <When iso={m.updatedAt} /> 改过
                 </span>
               </dd>
               <dt>使用</dt>
               <dd>
                 {usage ? (
                   <span>
-                    读过 {usage.useCount} 次，最近一次 <Time iso={usage.lastUsedAt} />
+                    读过 {usage.useCount} 次，最近一次 <When iso={usage.lastUsedAt} />
                   </span>
                 ) : (
                   "还没被读过全文"

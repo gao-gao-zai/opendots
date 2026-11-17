@@ -2,6 +2,8 @@
 // 一条等你处理的请求（m1-spec 2.3、D-135、D-161）：对话页、收件箱、Agent 页共用，按种类显示内容和回复方式。
 // 样子照设计稿的审批卡（dot.html、inbox.html）：头上一行"等你批准 · Agent「…」想运行一条命令 · 时间"，
 // 下面是理由、命令（只出现一次，运行目录在悬停提示里）、批准和拒绝；提问是原话加快捷回答和回复框。
+// 有快捷回答的提问，自己写的回答收在"其他回答…"后面（不和对话页底部的输入框抢眼）；没有快捷回答的直接给回复框。
+// 回答框、附言框不带拖拽角，随内容长高（lib/useAutoGrow.ts）。任务单引用是蓝色链接（cv-req-wo）。
 // 样子在 styles/conversation.css（cv-req）和 base.css 的 .approval。
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -15,6 +17,7 @@ import { dataString, dotProposalOf, infoApprovalOf, requestData, responseUi } fr
 import type { ResponseOption } from "../lib/requests.ts";
 import { links } from "../lib/router.ts";
 import { statusDotKind } from "../lib/status.ts";
+import { useAutoGrow } from "../lib/useAutoGrow.ts";
 import {
   commandConfigKind,
   infoMode,
@@ -358,7 +361,7 @@ function WorkOrderRef({ workOrderId }: { workOrderId: string }) {
   const wo = idx.byId.get(workOrderId);
   const n = idx.numberOf(workOrderId);
   return (
-    <a className="link" href={links.workOrder(workOrderId)}>
+    <a className="link cv-req-wo" href={links.workOrder(workOrderId)}>
       {n !== null ? `#${n} ` : ""}
       {wo?.title ?? "任务单"}
     </a>
@@ -376,6 +379,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const ui = responseUi(r);
   const [text, setText] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
+  // 回答框和附言框不会同时出现（一个给提问，一个给审批），共用一个随内容长高的 ref
+  const textRef = useAutoGrow(text);
   const respond = useCommand((a: { optionId?: string; text?: string }) => commands.requestRespond(r.id, a), {
     invalidate: () => [qk.requests({ status: "pending" })],
   });
@@ -387,6 +392,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const woId = dataString(requestData(r), "workOrderId");
   const firstApprove = ui.options.find((o) => o.tone === "approve")?.id;
   const showNote = noteOpen || !!text;
+  // 提问的回复框：没有快捷回答时一直在；有快捷回答时点了"其他回答…"（或已经写了字）才出来
+  const showReply = ui.options.length === 0 || showNote;
 
   let who: ReactNode;
   if (r.kind === "agent_approval" && r.agentId)
@@ -472,14 +479,29 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
                   {o.label}
                 </Button>
               ))}
+              {!showReply && (
+                <button type="button" className="link cv-req-other" onClick={() => setNoteOpen(true)}>
+                  其他回答…
+                </button>
+              )}
             </div>
           )}
-          <div className="cv-reply">
-            <textarea rows={1} value={text} placeholder={`${ui.textLabel}…`} aria-label={ui.textLabel} onChange={(e) => setText(e.target.value)} />
-            <Button variant={ui.options.length ? "outline" : "primary"} disabled={respond.isPending || !note} onClick={() => respond.mutate({ text: note })}>
-              发送回答
-            </Button>
-          </div>
+          {showReply && (
+            <div className="cv-reply">
+              <textarea
+                ref={textRef}
+                rows={1}
+                value={text}
+                placeholder={`${ui.textLabel}…`}
+                aria-label={ui.textLabel}
+                autoFocus={noteOpen}
+                onChange={(e) => setText(e.target.value)}
+              />
+              <Button variant={ui.options.length ? "outline" : "primary"} disabled={respond.isPending || !note} onClick={() => respond.mutate({ text: note })}>
+                发送回答
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {!question && (ui.canRespond || (r.kind === "dot_proposal" && pending)) && (
@@ -487,7 +509,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
           {ui.canRespond && ui.allowText && showNote && (
             <label className="field cv-req-text">
               <span>{ui.textLabel}</span>
-              <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
+              <textarea ref={textRef} rows={2} value={text} autoFocus={noteOpen} onChange={(e) => setText(e.target.value)} />
             </label>
           )}
           <div className="approval-actions">

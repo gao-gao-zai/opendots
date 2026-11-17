@@ -33,14 +33,17 @@ export function PlanProgress({ wo }: { wo: WorkOrder }) {
   );
 }
 
-/** 截止时间的标签。只用描边的标签（颜色只表达状态），过了截止靠文字说明。 */
+/** 截止时间的标签。只用描边的标签（颜色只表达状态），过了截止靠文字说明。
+ * 时间和“截止”包在一个 span 里：.tag 是 flex，直接放的话“ 截止”前面的空格会被吃掉，成了“今天 18:00截止”。 */
 export function DeadlineTag({ wo, now }: { wo: WorkOrder; now?: Date }) {
   if (!wo.deadline) return null;
   const s = deadlineState(wo, now ?? new Date());
   return (
     <span className="tag" title={s === "overdue" ? "已经过了截止时间（到了只提醒一次，不作废）" : undefined}>
-      <DayTime iso={wo.deadline} />
-      {s === "overdue" ? " 截止，已过" : " 截止"}
+      <span>
+        <DayTime iso={wo.deadline} />
+        {s === "overdue" ? " 截止，已过" : " 截止"}
+      </span>
     </span>
   );
 }
