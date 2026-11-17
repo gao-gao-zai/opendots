@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, test } from "vitest";
 import type { Delivery, DotMessage, DotMessageInput } from "@opendots/contracts";
+import { createRedactor } from "../../secrets/redact.ts";
 import { estimateTextTokens } from "../stream.ts";
 import { localTimeWithOffset } from "../batch.ts";
 import { estimateMessageTokens } from "./cut-point.ts";
@@ -17,7 +18,9 @@ import {
   readToolPlaceholder,
   SEED_INTRO,
   selectUserMessages,
+  USER_MESSAGE_CLIP_BACKOFF,
   USER_MESSAGE_TRUNCATED_SUFFIX,
+  userMessageClipPoint,
   type PrepareNewSessionInput,
   type UserMessageSource,
 } from "./prepare.ts";
@@ -439,6 +442,28 @@ describe("用户原话（m3-spec 7.6）", () => {
     expect(picked[0]!.text).toBe(clipUserMessage(long));
     // 截过的再截一次不变（压缩链上一代代传）
     expect(clipUserMessage(clipUserMessage(long))).toBe(clipUserMessage(long));
+  });
+
+  test("截点落在一串密钥样的字中间：往回退到空白、标点处，不留半截（审查 leak-seed-clip-partial-value）", () => {
+    const V = "sq0csp-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh";
+    // 审查的例子：前面 1980 个 x 和 V 连成一串，往回 200 字里找不到断点：整个范围丢掉
+    const glued = clipUserMessage(`${"x".repeat(1980)}${V} tail`);
+    expect(glued).toBe(`${"x".repeat(2000 - USER_MESSAGE_CLIP_BACKOFF)}${USER_MESSAGE_TRUNCATED_SUFFIX}`);
+    expect(glued).not.toContain("sq0csp");
+    // 清除泄露的脱敏只认完整的值：原文里的 V 能换掉，截出来的种子里也没有它的前缀留下
+    const redact = createRedactor([{ name: "leaked", value: V }]);
+    expect(redact.text(`${"x".repeat(1980)}${V} tail`)).not.toContain("sq0csp");
+    expect(redact.text(glued)).toBe(glued);
+    // 前面有空格：截在 V 前面
+    const spaced = clipUserMessage(`${"字".repeat(1975)} ${V} tail`);
+    expect(spaced).toBe(`${"字".repeat(1975)} ${USER_MESSAGE_TRUNCATED_SUFFIX}`);
+    // 汉字也算断点
+    expect(clipUserMessage(`${"字".repeat(1990)}${V}`)).toBe(`${"字".repeat(1990)}${USER_MESSAGE_TRUNCATED_SUFFIX}`);
+    // 截点不在一串里（下一个字是空白或汉字）：照旧截到 2000 字
+    expect(clipUserMessage(`${"a".repeat(2000)} ${V}`)).toBe(`${"a".repeat(2000)}${USER_MESSAGE_TRUNCATED_SUFFIX}`);
+    expect(userMessageClipPoint(`${"a".repeat(2000)}字字`, 2000)).toBe(2000);
+    // 再截一次不变
+    for (const t of [glued, spaced]) expect(clipUserMessage(t)).toBe(t);
   });
 
   test("去掉已经在保留原文里的和重复的投递", () => {

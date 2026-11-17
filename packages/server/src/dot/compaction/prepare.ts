@@ -301,9 +301,45 @@ function newestToolResultRun(sorted: readonly DotMessage[]): Set<number> {
   return run;
 }
 
-/** 截一条原话：超过 2000 字截到 2000 字，末尾写说明。 */
+/** 截原话时往回找断点的范围（字，审查 leak-seed-clip-partial-value）。 */
+export const USER_MESSAGE_CLIP_BACKOFF = 200;
+
+/** 密钥、令牌、网址里常见的字：ASCII 字母、数字和 - _ . + / = ~ % :。连着的一串这种字当成一个词，不从中间截。 */
+function isTokenChar(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    code === 0x2d || code === 0x5f || code === 0x2e || code === 0x2b || code === 0x2f || code === 0x3d || code === 0x7e || code === 0x25 || code === 0x3a
+  );
+}
+
+/**
+ * 截原话的位置（审查 leak-seed-clip-partial-value）：先照 sliceHead 截到 max（不切开代理对）；截点正好落在一串
+ * isTokenChar 的字中间时，往回找 USER_MESSAGE_CLIP_BACKOFF 个字以内最后一个不是这种字的字（空白、标点、汉字……），
+ * 截在它后面；这个范围里找不到，就把这个范围整个丢掉（截在 max − USER_MESSAGE_CLIP_BACKOFF）。
+ * 这样以后清除泄露时（只认完整的值），种子里不会留下半截密钥：截点前面那一串要么整个留下、要么整个不要
+ * （比范围还长、开头在范围以前的一串除外）。
+ */
+export function userMessageClipPoint(text: string, max: number): number {
+  const end = sliceHead(text, max).length;
+  if (end >= text.length || end === 0) return end;
+  if (!isTokenChar(text.charCodeAt(end - 1)) || !isTokenChar(text.charCodeAt(end))) return end;
+  const floor = Math.max(0, end - USER_MESSAGE_CLIP_BACKOFF);
+  for (let i = end - 1; i >= floor; i--) {
+    if (!isTokenChar(text.charCodeAt(i))) return i + 1;
+  }
+  return floor;
+}
+
+/**
+ * 截一条原话：超过 2000 字截到 2000 字以内（截点见 userMessageClipPoint），末尾写说明。
+ * 截过的（以说明结尾、去掉说明不超过 2000 字）原样返回：压缩链上一代代传，再截一次不变。
+ */
 export function clipUserMessage(text: string): string {
-  return text.length > USER_MESSAGE_ITEM_MAX_CHARS ? `${sliceHead(text, USER_MESSAGE_ITEM_MAX_CHARS)}${USER_MESSAGE_TRUNCATED_SUFFIX}` : text;
+  if (text.length <= USER_MESSAGE_ITEM_MAX_CHARS) return text;
+  if (text.endsWith(USER_MESSAGE_TRUNCATED_SUFFIX) && text.length - USER_MESSAGE_TRUNCATED_SUFFIX.length <= USER_MESSAGE_ITEM_MAX_CHARS) return text;
+  return `${text.slice(0, userMessageClipPoint(text, USER_MESSAGE_ITEM_MAX_CHARS))}${USER_MESSAGE_TRUNCATED_SUFFIX}`;
 }
 
 /**
