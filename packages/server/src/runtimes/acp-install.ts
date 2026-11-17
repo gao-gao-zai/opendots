@@ -7,15 +7,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { DSH_NPM_PACKAGE, DSH_TESTED_VERSION } from "@opendots/adapter-acp";
 import { DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime, type RuntimeLaunch } from "@opendots/contracts";
 import { detectLibc, fetchAcpRegistry, registryPlatformKeys, type AcpBinaryTarget, type AcpRegistryEntry, type FetchLike } from "./acp-registry.ts";
 
-/**
- * 内置 dsh 锁定的版本和包名（m4-spec 4.8）。和 @opendots/adapter-acp 的 DSH_TESTED_VERSION、DSH_NPM_PACKAGE 是同一个值；
- * server 还没依赖那个包，先抄一份，接线时改成从那里导入。
- */
-export const DSH_INSTALL_VERSION = "0.2.2-rc.1";
-export const DSH_INSTALL_PACKAGE = "@deepseek-ai/dsh";
+/** 内置 dsh 锁定的版本和包名（m4-spec 4.8）：用 @opendots/adapter-acp 的，检测和安装是同一个版本。 */
+export const DSH_INSTALL_VERSION = DSH_TESTED_VERSION;
+export const DSH_INSTALL_PACKAGE = DSH_NPM_PACKAGE;
 /** 内置 dsh 在数据目录里的编号（<数据目录>/acp/deepseek-harness/<版本>/）。 */
 export const DSH_INSTALL_ID = "deepseek-harness";
 

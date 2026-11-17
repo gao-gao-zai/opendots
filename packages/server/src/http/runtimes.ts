@@ -17,10 +17,11 @@ export const RUNTIME_COMMAND_ROUTES: readonly CommandRoute[] = [
 ];
 
 /**
- * 读接口：/runtimes → { items: AgentRuntime[], nextCursor: null }；/runtimes/:id → AgentRuntime；/acp-registry → { items: 注册表条目[] }；
- * /agents/:id/model-usage → { agentId, usage: 用量 | null }（经代理的外部智能体，m4-spec 9.2 第 6 条）。
+ * 读接口：/runtimes → { items: AgentRuntime[], nextCursor: null }；/runtimes/:id → AgentRuntime；
+ * /runtimes/:id/install → { runtimeId, last: 最近一次安装的结果 | null }（带 needsChecksumConfirm，m4-spec 4.7）；
+ * /acp-registry → { items: 注册表条目[] }；/agents/:id/model-usage → { agentId, usage: 用量 | null }（经代理的外部智能体，m4-spec 9.2 第 6 条）。
  */
-export const RUNTIME_READ_ROUTES = ["/runtimes", "/runtimes/:id", "/acp-registry", "/agents/:id/model-usage"] as const;
+export const RUNTIME_READ_ROUTES = ["/runtimes", "/runtimes/:id", "/runtimes/:id/install", "/acp-registry", "/agents/:id/model-usage"] as const;
 
 /**
  * 所有条目（GET /runtimes、GET /system 的 runtimes，m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目（core 的 allRuntimes），
@@ -67,6 +68,12 @@ export function registerRuntimeReadRoutes(app: Hono, deps: HttpAppDeps, prefix: 
     const rt = deps.store.get("agentRuntimes", id) ?? builtinRuntime(id, deps.clock.now());
     if (!rt) throw notFound("没有这个外部智能体条目");
     return c.json(rt);
+  });
+  // 最近一次安装的结果：只在内存里，平台重启后为 null；条目不存在的 404
+  app.get(`${prefix}/runtimes/:id/install`, (c) => {
+    const id = c.req.param("id");
+    if (!deps.store.get("agentRuntimes", id) && !builtinRuntime(id, deps.clock.now())) throw notFound("没有这个外部智能体条目");
+    return c.json({ runtimeId: id, last: deps.lastInstall?.(id) ?? null });
   });
   // 代理读到的用量：只在内存里，平台重启后从零算；没经代理的（Codex、关了代理的）为 null
   app.get(`${prefix}/agents/:id/model-usage`, (c) => {

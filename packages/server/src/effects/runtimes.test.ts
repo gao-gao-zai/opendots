@@ -11,7 +11,7 @@ import { resolvePaths } from "../runtime/basics.ts";
 import { defaultRuntimeBindings, findClaudeSdkIn, type RuntimeBindings, type RuntimeProbeOutcome, type SpawnInstall } from "../runtimes/bindings.ts";
 import { fx } from "../store/fixtures.ts";
 import type { EffectContext } from "../types.ts";
-import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus } from "./runtimes.ts";
+import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./runtimes.ts";
 
 const READY: RuntimeProbeOutcome = {
   state: "ready",
@@ -59,6 +59,7 @@ function setup(over: Partial<RuntimeBindings> = {}) {
   const clock = new FakeClock(Date.parse("2026-11-18T01:00:00.000Z"));
   const calls: string[] = [];
   const sdkInstalled: string[] = [];
+  const installs: [string, RuntimeInstallOutcome][] = [];
   const put = (o: Parameters<typeof fx.agentRuntime>[0]): AgentRuntime => {
     const rt = fx.agentRuntime(o);
     store.applyEvent({ type: "runtime.updated", payload: rt });
@@ -85,12 +86,13 @@ function setup(over: Partial<RuntimeBindings> = {}) {
     fetch: (() => Promise.reject(new Error("测试里不连网"))) as typeof globalThis.fetch,
     spawnInstall,
     onClaudeSdkInstalled: (e) => sdkInstalled.push(e),
+    onInstallResult: (id, o) => installs.push([id, o]),
   });
   const ctx: EffectContext = { attempt: 1, signal: new AbortController().signal };
   const probe = (id: string, runtimeId: string) => handlers["runtime.probe"](effect(id, { type: "runtime.probe", payload: { runtimeId } }) as never, ctx);
   const install = (id: string, runtimeId: string, confirmNoChecksum = false) =>
     handlers["runtime.install"](effect(id, { type: "runtime.install", payload: { runtimeId, confirmNoChecksum } }) as never, ctx);
-  return { paths, store, sink, clock, calls, sdkInstalled, put, spawns, spawnInstall, probe, install, ctx };
+  return { paths, store, sink, clock, calls, sdkInstalled, installs, put, spawns, spawnInstall, probe, install, ctx };
 }
 
 const bodies = (cmds: Command[]) => cmds.map((c) => [c.commandId, c.body.type]);
@@ -196,6 +198,21 @@ describe("runtime.install 动作", () => {
       launch: { command: "/data/acp/x/bin/agent", args: ["acp"], levels: { read_only: { modeId: "plan" } } },
     });
     expect(t.sink.commands[1]?.body.type).toBe("runtime.probe_result");
+  });
+
+  it("注册表的包没有校验和：结果带 needsChecksumConfirm（供 GET /runtimes/:id/install 读），不接着检测", async () => {
+    const t = setup({
+      installAcpRuntime: async (_rt, d) =>
+        d.confirmNoChecksum ? { ok: true, message: "装好了" } : { ok: false, message: "这个包没有校验和，要你确认", needsChecksumConfirm: true },
+      probeAcpRuntime: async () => READY,
+    });
+    t.put({ id: "rt:acp:nosum", source: "registry" });
+    await t.install("eff_10", "rt:acp:nosum");
+    expect(bodies(t.sink.commands)).toEqual([["cmd:rtinstall:eff_10", "runtime.install_result"]]);
+    expect(t.installs).toEqual([["rt:acp:nosum", { ok: false, message: "这个包没有校验和，要你确认", needsChecksumConfirm: true, finishedAt: t.clock.now() }]]);
+    await t.install("eff_11", "rt:acp:nosum", true);
+    expect(t.installs[1]?.[1]).toMatchObject({ ok: true, needsChecksumConfirm: false });
+    expect(t.sink.last?.body.type).toBe("runtime.probe_result");
   });
 
   it("安装出错：ok=false 带原文，不接着检测；Codex 不经 OpenDots 安装", async () => {

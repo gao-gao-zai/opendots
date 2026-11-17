@@ -174,6 +174,23 @@ describe("经代理的用量（m4-spec 9.2 第 6 条）", () => {
   });
 });
 
+describe("最近一次安装的结果（m4-spec 4.7）", () => {
+  it("GET /runtimes/:id/install：有结果的给结果（带 needsChecksumConfirm），没装过的 null，没有的条目 404", async () => {
+    const last = { ok: false, message: "这个包没有校验和，要你确认", needsChecksumConfirm: true, finishedAt: T(3) };
+    const h = await makeHarness({ lastInstall: (id) => (id === "rt:acp:local-1" ? last : null) });
+    h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:acp:local-1", createdAt: T(5) }) });
+    const one = await h.request("GET", "/api/v1/runtimes/rt%3Aacp%3Alocal-1/install");
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ runtimeId: "rt:acp:local-1", last });
+    // 还没补齐的内置条目也认
+    expect(await (await h.request("GET", `/api/v1/runtimes/${encodeURIComponent(DEEPSEEK_HARNESS_RUNTIME_ID)}/install`)).json()).toEqual({
+      runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID,
+      last: null,
+    });
+    expect((await h.request("GET", "/api/v1/runtimes/rt%3Aacp%3Anope/install")).status).toBe(404);
+  });
+});
+
 describe("OpenAPI 里的条目接口", () => {
   type Op = { parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, { content?: Record<string, { schema: unknown }> }> };
   const doc = buildOpenApiDocument() as unknown as {
@@ -185,7 +202,7 @@ describe("OpenAPI 里的条目接口", () => {
     expect(Object.keys(doc.paths["/runtimes"] ?? {}).sort()).toEqual(["get", "post"]);
     expect(Object.keys(doc.paths["/runtimes/{id}"] ?? {}).sort()).toEqual(["delete", "get", "patch"]);
     expect(Object.keys(doc.paths["/runtimes/{id}/probe"] ?? {})).toEqual(["post"]);
-    expect(Object.keys(doc.paths["/runtimes/{id}/install"] ?? {})).toEqual(["post"]);
+    expect(Object.keys(doc.paths["/runtimes/{id}/install"] ?? {}).sort()).toEqual(["get", "post"]);
     expect(Object.keys(doc.paths["/acp-registry"] ?? {})).toEqual(["get"]);
     expect(Object.keys(doc.paths["/agents/{id}/model-usage"] ?? {})).toEqual(["get"]);
     expect(doc.paths["/runtimes/{id}"]?.get?.responses["200"]?.content?.["application/json"]?.schema).toEqual({ $ref: "#/components/schemas/AgentRuntime" });

@@ -11,6 +11,7 @@ import type {
   SecretVault,
   WebSessionStore,
 } from "../types.ts";
+import type { RuntimeInstallOutcome } from "../effects/runtimes.ts";
 import type { AgentModelUsage } from "../proxy/server.ts";
 import type { PairingManager } from "./auth.ts";
 import type { Scheduler } from "./sse.ts";
@@ -113,6 +114,11 @@ export interface HttpAppDeps {
   acpRegistry?: () => Promise<unknown[]>;
   /** 模型接口代理读到的这个 Agent 的用量（m4-spec 9.2 第 6 条，只在内存里，平台重启后从零算）。不给时当没有用量。 */
   modelUsage?: (agentId: string) => AgentModelUsage | null;
+  /**
+   * 这个条目最近一次安装的结果（只在内存里，平台重启后为 null）。安装是异步的动作，POST /runtimes/:id/install 只回命令结果；
+   * 网页轮询 GET /runtimes/:id/install，看到 needsChecksumConfirm 就请你确认，再带 confirmNoChecksum 重新安装（m4-spec 4.7）。
+   */
+  lastInstall?: (runtimeId: string) => RuntimeInstallOutcome | null;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

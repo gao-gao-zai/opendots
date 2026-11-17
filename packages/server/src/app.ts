@@ -34,7 +34,7 @@ import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
-import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus } from "./effects/runtimes.ts";
+import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
@@ -387,7 +387,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     sdkEntry: installedClaudeSdk ?? bindings.findClaudeSdk(paths.dataDir),
     logger: adapterLogger("claude"),
   });
-  const acpDeps = (rt: AgentRuntime): AcpDriverDeps => ({ processes: recorder, runtime: rt, logger: adapterLogger("acp") });
+  // 检测进程的环境变量：和外部智能体一样按白名单从平台环境取（不联网、不带密钥，m4-spec 9.3），不读当前进程的环境
+  const acpDeps = (rt: AgentRuntime): AcpDriverDeps => ({
+    processes: recorder,
+    runtime: rt,
+    logger: adapterLogger("acp"),
+    probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
+  });
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
     runtime: (id) => store.get("agentRuntimes", id),
@@ -631,6 +637,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 记忆仓库（m3-spec 3.3）：动作执行器和清除泄露共用一个，按 scope 的锁才管得住两边。
   const memoryRepos = new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
   // 安装命令（npm 等）的环境：白名单加代理设置（要联网），不带密钥；npm 的源设置照带（m4-spec 4.7、5.2）
+  // 每个条目最近一次安装的结果（只在内存里）：GET /runtimes/:id/install 读，网页据 needsChecksumConfirm 请你确认（m4-spec 4.7）
+  const lastInstall = new Map<string, RuntimeInstallOutcome>();
   const installEnv = (): Record<string, string> => ({
     ...externalAgentEnv({ hostEnv, platform, network: true, tmpDir: null }),
     ...pickEnv(hostEnv, ["NPM_CONFIG_REGISTRY"]),
@@ -657,6 +665,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       installedClaudeSdk = entry;
       drivers.reloadAll();
     },
+    onInstallResult: (runtimeId, outcome) => void lastInstall.set(runtimeId, outcome),
     logger,
   });
   const acpRegistry = createAcpRegistryCache({ fetchRegistry: () => bindings.fetchAcpRegistry(opts.fetch ?? globalThis.fetch), nowMs: () => clock.nowMs() });
@@ -874,6 +883,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           readTextFile,
           acpRegistry,
           modelUsage: (agentId) => modelProxy.usageOf(agentId),
+          lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
           // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {

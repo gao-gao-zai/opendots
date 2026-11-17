@@ -24,7 +24,18 @@ export interface RuntimeEffectDeps {
   spawnInstall: SpawnInstall;
   /** Claude SDK 装好了（入口文件变了，驱动要重建）。 */
   onClaudeSdkInstalled?: (sdkEntry: string) => void;
+  /** 每次安装的结果（只在内存里，GET /runtimes/:id/install 读）：带 needsChecksumConfirm，网页据此请你确认（m4-spec 4.7）。 */
+  onInstallResult?: (runtimeId: string, outcome: RuntimeInstallOutcome) => void;
   logger?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
+}
+
+/** 最近一次安装的结果（GET /runtimes/:id/install）。 */
+export interface RuntimeInstallOutcome {
+  ok: boolean;
+  message: string | null;
+  /** 注册表的二进制包没有 sha256：要你在网页上确认一次，再带 confirmNoChecksum 重新安装（D-271）。 */
+  needsChecksumConfirm: boolean;
+  finishedAt: string;
 }
 
 /** 检测失败时的结果：不拿 null 冲掉上一次检测出的版本、模型和能力，只把状态标成 error 并写明原因。 */
@@ -125,6 +136,7 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
       const log = (line: string) => deps.logger?.info(`[安装 ${rt.name}] ${line}`);
       const spawnInstall: SpawnInstall = (command, args, o) => deps.spawnInstall(command, args, { ...o, signal: o.signal ?? ctx.signal });
       let ok = false;
+      let needsChecksumConfirm = false;
       let message: string | null = null;
       let launch: RuntimeLaunch | null = null;
       try {
@@ -137,6 +149,7 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
           const r = await bindings.installAcpRuntime(rt, { dataDir: paths.dataDir, npm: deps.npm(), fetch: deps.fetch, spawnInstall, log, confirmNoChecksum: p.confirmNoChecksum });
           ok = r.ok;
           message = r.message;
+          needsChecksumConfirm = !r.ok && r.needsChecksumConfirm === true;
           // 装好的入口换进启动命令，其余的照旧（m4-spec 4.7）
           if (r.ok && r.launch) launch = RuntimeLaunch.parse({ ...rt.launch, ...r.launch });
         } else {
@@ -153,6 +166,7 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
         body: { type: "runtime.install_result", payload: { runtimeId: rt.id, ok, message, launch } },
       });
       if (r.status === "rejected") deps.logger?.warn("安装结果被拒绝", { runtimeId: rt.id, message: r.message });
+      deps.onInstallResult?.(rt.id, { ok, message, needsChecksumConfirm, finishedAt: clock.now() });
       // 装完接着检测（m4-spec 13.1）：按提交后的条目（启动命令可能换了）。
       if (ok) await probe(rt.id, `${effectId}:after-install`);
       return {};

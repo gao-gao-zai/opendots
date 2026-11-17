@@ -156,6 +156,28 @@ const SYSTEM_INFO: JsonSchema = {
 const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
   "/runtimes": { summary: "外部智能体条目和检测结果", json: listOf(ref("AgentRuntime")) },
   "/runtimes/:id": { summary: "外部智能体条目", json: ref("AgentRuntime") },
+  "/runtimes/:id/install": {
+    summary: "外部智能体条目最近一次安装的结果",
+    description:
+      "安装是异步的（POST 同一路径只回命令结果）。只在内存里，平台重启后为 null。needsChecksumConfirm 为 true：注册表的二进制包没有校验和，要你确认后带 confirmNoChecksum 重新安装。",
+    json: {
+      type: "object",
+      required: ["runtimeId", "last"],
+      properties: {
+        runtimeId: { type: "string" },
+        last: {
+          type: ["object", "null"],
+          required: ["ok", "message", "needsChecksumConfirm", "finishedAt"],
+          properties: {
+            ok: { type: "boolean" },
+            message: { type: ["string", "null"] },
+            needsChecksumConfirm: { type: "boolean" },
+            finishedAt: { type: "string" },
+          },
+        },
+      },
+    },
+  },
   "/agents/:id/model-usage": {
     summary: "外部智能体经模型接口代理的用量",
     description: "代理从模型接口的响应里读到的 token 数（只在内存里，平台重启后从零算）；没经代理的为 null。",
