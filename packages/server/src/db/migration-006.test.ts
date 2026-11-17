@@ -101,9 +101,9 @@ describe("006_memory_compaction.sql", () => {
     let n = M2_EVENTS.length;
     for (const body of M3_EVENTS) appendEvent(db, { eventId: `evt_${++n}`, body, commandId: `cmd_${n}`, occurredAt: T });
     expect(projectionMeta(db)?.schemaVersion).toBe(4);
-    expect(PROJECTION_SCHEMA_VERSION).toBe(5);
+    expect(PROJECTION_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
     expect(ensureProjections(db)).toBe(true);
-    expect(projectionMeta(db)).toEqual({ schemaVersion: 5, lastSequence: n });
+    expect(projectionMeta(db)).toEqual({ schemaVersion: PROJECTION_SCHEMA_VERSION, lastSequence: n });
     expect(ensureProjections(db)).toBe(false);
 
     const store = new SqliteStore(db);

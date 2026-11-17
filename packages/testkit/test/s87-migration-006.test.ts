@@ -13,7 +13,7 @@ import { StartupCheckError, createOpenDots } from "@opendots/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { openDatabase, type Db } from "../../server/src/db/database.ts";
 import { MIGRATIONS_DIR, listMigrations, runMigrations } from "../../server/src/db/migrate.ts";
-import { PROJECTION_NAME } from "../../server/src/store/projector.ts";
+import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION } from "../../server/src/store/projector.ts";
 import { Scenario, memoryGitLog, memoryRepoDir, repoHistoryMismatch, scenarioMasterKeyFile } from "../src/index.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -217,7 +217,7 @@ test("场景 87：里程碑 2 的库升级到 006：新表、读模型按事件�
   expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6]);
   const names = db.all<{ name: string }>("SELECT name FROM sqlite_master").map((r) => r.name);
   for (const t of M3_TABLES) expect(names, t).toContain(t);
-  expect(db.get<{ v: number }>("SELECT schema_version AS v FROM projection_meta WHERE name = ?", PROJECTION_NAME)!.v).toBe(5);
+  expect(db.get<{ v: number }>("SELECT schema_version AS v FROM projection_meta WHERE name = ?", PROJECTION_NAME)!.v).toBe(PROJECTION_SCHEMA_VERSION);
   expect(s2.get("dots", dotId)).toMatchObject({ name: realName, compacting: false });
   const session = s2.get("dotSessions", s2.get("dots", dotId).currentSessionId!);
   expect(session).toMatchObject({ compactionId: null, parentSessionId: null, seedCount: 0, compactFailures: 0 });

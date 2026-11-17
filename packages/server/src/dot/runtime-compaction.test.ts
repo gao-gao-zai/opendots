@@ -943,3 +943,105 @@ describe("整体审查的修正（races、restart、cost）", () => {
     expect(env.faux.state.callCount).toBe(4);
   });
 });
+
+describe("整体审查之后的修正（早先失败的存记忆、只有种子的新会话）", () => {
+  const bad = () => toolUse(fauxToolCall("agent_list", {}));
+
+  /** "在吗"答完以后手动压缩一次：存记忆那一请求出错（截停），摘要三次都失败，压缩失败、不接着做。 */
+  async function failedFlushFirst(env: Env): Promise<void> {
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    env.faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable: overloaded" }), bad(), bad(), bad()]);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    expect(compactions(env)[0]).toMatchObject({ status: "failed", resume: false, memoryFlush: "cut_short" });
+    expect(env.faux.state.callCount).toBe(5);
+  }
+
+  test("早先失败的压缩被截停的存记忆不算没回复的输入：再压缩一次成功，新会话只有种子，不多发请求", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, keepRecentTokens: 0 } }));
+    await failedFlushFirst(env);
+    env.faux.setResponses([fauxAssistantMessage("没有要存的"), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("不该发出")]);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    const c = compactions(env)[1]!;
+    expect(c).toMatchObject({ status: "completed", cutOrdinal: null });
+    expect(live(env)).toHaveLength(1);
+    expect(text(live(env)[0]!.message)).not.toContain("这一轮只能用记忆工具");
+    expect(env.faux.state.callCount).toBe(7);
+  });
+
+  test("早先失败的压缩被截停的存记忆不算没回复的输入：再压缩一次也失败，不追加通知、不接着做", async () => {
+    const env = await setup();
+    await failedFlushFirst(env);
+    const old = env.sessionId();
+    env.faux.setResponses([fauxAssistantMessage("没有要存的"), bad(), bad(), bad(), fauxAssistantMessage("不该发出")]);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    expect(compactions(env)[1]).toMatchObject({ status: "failed", resume: false });
+    expect(env.sessionId()).toBe(old);
+    expect(live(env).some((m) => text(m.message).includes(COMPACTION_FAILED_RESUME_TEXT))).toBe(false);
+    expect(env.faux.state.callCount).toBe(9);
+  });
+
+  test("以失败的压缩被截停的存记忆结尾：暂停再恢复（重建）不 continue()", async () => {
+    const env = await setup();
+    await failedFlushFirst(env);
+    env.faux.setResponses([fauxAssistantMessage("不该发出")]);
+    env.host.run("dot.pause", { dotId: env.dotId });
+    await env.idle();
+    env.host.run("dot.resume", { dotId: env.dotId });
+    await env.idle();
+    expect(env.faux.state.callCount).toBe(5);
+    // 下一条投递照常回复
+    env.send("还在吗");
+    await env.idle();
+    expect(text(live(env).at(-1)!.message)).toBe("不该发出");
+    expect(env.faux.state.callCount).toBe(6);
+  });
+
+  /** 手动压缩、一条原文都不保留：新会话只有种子，不 continue()。 */
+  async function seedOnly(env: Env): Promise<void> {
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, keepRecentTokens: 0 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    env.faux.setResponses([fauxAssistantMessage("没有要存的"), fauxAssistantMessage(SUMMARY)]);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    expect(compactions(env)[0]).toMatchObject({ status: "completed", cutOrdinal: null });
+    expect(live(env)).toHaveLength(1);
+    expect(env.faux.state.callCount).toBe(3);
+  }
+
+  test("只有种子的新会话收到投递、第一个请求时你暂停了：恢复后接着回复它", async () => {
+    const env = await setup();
+    await seedOnly(env);
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage("不会用到")), fauxAssistantMessage("收到Y")]);
+    env.send("Y消息");
+    await gate.entered;
+    env.host.run("dot.pause", { dotId: env.dotId });
+    await env.idle();
+    expect(gate.aborted).toBe(true);
+    env.host.run("dot.resume", { dotId: env.dotId });
+    await env.idle();
+    expect(text(live(env).at(-1)!.message)).toBe("收到Y");
+    expect(env.faux.state.callCount).toBe(5);
+  });
+
+  test("只有种子的新会话收到投递、第一个请求时重启：重启后接着回复它", async () => {
+    const env = await setup();
+    await seedOnly(env);
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage("不会用到"))]);
+    env.send("Y消息");
+    await gate.entered;
+    env.faux.setResponses([fauxAssistantMessage("收到Y")]);
+    await env.restart();
+    await env.idle();
+    expect(text(live(env).at(-1)!.message)).toBe("收到Y");
+  });
+});

@@ -147,7 +147,7 @@ const M3_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   dots: { schema: Dot, keys: ["compacting"] },
   dotSessions: { schema: DotSession, keys: ["compactionId", "parentSessionId", "seedCount", "contextTokensEstimated", "compactFailures"] },
   dotTurns: { schema: DotTurn, keys: ["purpose"] },
-  // 整体审查后加的（restart-emergency-coveredfrom-lost）：之前的 dot_compaction.updated 事件没有它。
+  // 整体审查后加的（restart-emergency-coveredfrom-lost）：之前的 dot_compaction.updated 事件没有它。PROJECTION_SCHEMA_VERSION 随之升到 6。
   dotCompactions: { schema: DotCompaction, keys: ["coveredFrom"] },
 };
 

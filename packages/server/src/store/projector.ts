@@ -16,8 +16,10 @@ export const PROJECTION_NAME = "read_model";
  * 4：005_info_task_cost.sql 加的 info_tasks.cost_usd（日花费求和用）靠重建写上。
  * 5：里程碑 3（m3-spec 8.7）。006_memory_compaction.sql 的六张新表和 memory_fts 从事件重建；
  * Dot、DotSession、DotTurn 的新字段由 core/memory.ts 的 upcastEntity 补默认值（M3_FIELDS）。
+ * 6：整体审查后 DotCompaction 加的 coveredFrom（M3_FIELDS）。读模型表里的行读回来只是 JSON.parse，不经过 upcastEntity，
+ * 版本 5 的库里已有的压缩记录靠重建补上。
  */
-export const PROJECTION_SCHEMA_VERSION = 5;
+export const PROJECTION_SCHEMA_VERSION = 6;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

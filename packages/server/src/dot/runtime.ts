@@ -181,18 +181,40 @@ function isMemoryTool(name: string): boolean {
  * 却因为压缩没有回复：退避重试被打断、你暂停了正在跑的一轮、硬上限停下了这一轮、要接着做的自动压缩被手动压缩顶掉。
  * 返回那段输入从第几条开始（最后一条成功的助手回复之后；以工具结果开头时连同发出调用的助手消息，emergencyStartOrdinal）；
  * 没有这样的输入时为 null。只看库里的行，重启后算出来一样。
+ * earlierFlushFrom：这个会话上早先失败的压缩的存记忆那一轮从第几条起。那一轮被截停时以存记忆的通知或工具结果结尾，
+ * 不是没有回复的输入，跳过；它也是一道边界，它之前没有回复的输入归那次压缩的失败处理管（afterFailedCompaction）。
  */
-export function interruptedInputFrom(rows: readonly DotMessage[], seedCount: number, flushFromOrdinal: number | null): number | null {
+export function interruptedInputFrom(
+  rows: readonly DotMessage[],
+  seedCount: number,
+  flushFromOrdinal: number | null,
+  earlierFlushFrom: readonly number[] = [],
+): number | null {
+  const skipped = earlierFlushFrom.filter((f) => f >= seedCount && (flushFromOrdinal === null || f < flushFromOrdinal)).map((f) => [f, flushRangeEnd(rows, f)] as const);
   let last: DotMessage | null = null;
   let lastGood = seedCount - 1;
   for (const r of rows) {
     if (r.ordinal < seedCount || r.excluded || (flushFromOrdinal !== null && r.ordinal >= flushFromOrdinal)) continue;
+    if (skipped.some(([from, to]) => r.ordinal >= from && r.ordinal < to)) continue;
     if (r.role === "assistant" && isFailedAssistant(r.message as AgentMessage)) continue;
     if (!last || r.ordinal > last.ordinal) last = r;
     if (r.role === "assistant" && r.ordinal > lastGood) lastGood = r.ordinal;
   }
-  if (!last || last.role === "assistant") return null;
+  for (const [, to] of skipped) lastGood = Math.max(lastGood, to - 1);
+  if (!last || last.role === "assistant" || last.ordinal <= lastGood) return null;
   return emergencyStartOrdinal(rows, lastGood + 1, seedCount);
+}
+
+/**
+ * 存记忆那一轮（从 from 那条通知起）在哪儿结束：之后第一条进入上下文的、不是助手回复也不是工具结果的消息
+ * （失败后接着做的通知、新的一批投递）；一直到末尾的为 Infinity。
+ */
+function flushRangeEnd(rows: readonly DotMessage[], from: number): number {
+  let end = Infinity;
+  for (const r of rows) {
+    if (r.ordinal > from && r.ordinal < end && !r.excluded && r.role !== "assistant" && r.role !== "toolResult") end = r.ordinal;
+  }
+  return end;
 }
 
 /** 一条消息的文字（字符串内容或各段文字连起来）。 */
@@ -844,7 +866,7 @@ export class DotRuntime {
     if (gen !== this.gen) return;
     this.deliver();
     // 压缩出来的新会话：resume 时直接 continue()（7.6），不是 resume 的（手动压缩、一轮结束时的自动压缩）等新投递。
-    if (this.endsWithInput() && !this.holdAfterCompaction(session)) this.forceContinue = true;
+    if (this.endsWithInput() && !this.holdAfterCompaction(session) && !this.endsInFailedFlush(session.id)) this.forceContinue = true;
     this.kick();
   }
 
@@ -857,11 +879,39 @@ export class DotRuntime {
    */
   private holdAfterCompaction(session: DotSession): boolean {
     if (!session.compactionId || !session.contextTokensEstimated) return false;
+    // 种子之后已经有了别的消息（新的投递；它的第一个请求被暂停、重启、出错打断了）：上下文不再以种子结尾，
+    // 照 m1-spec 3.10 第 5 步接着做（整体审查的修正）。
+    if (this.sessionRows(session.id).some((r) => r.ordinal >= session.seedCount && !r.excluded)) return false;
     const store = this.deps.store;
     const c = store.get("dotCompactions", session.compactionId);
     if (c === null || c.resume || c.cutOrdinal !== null) return false;
     const old = c.trigger === "emergency" ? null : store.get("dotSessions", c.sessionId);
-    return old === null || interruptedInputFrom(this.sessionRows(c.sessionId), old.seedCount, c.flushFromOrdinal) === null;
+    if (old === null) return true;
+    return interruptedInputFrom(this.sessionRows(c.sessionId), old.seedCount, c.flushFromOrdinal, this.earlierFlushStarts(c.sessionId, c.id)) === null;
+  }
+
+  /**
+   * 上下文以失败了的压缩的存记忆那一轮结尾（被截停时存记忆的通知或工具结果在最后）：要不要接着做归 afterFailedCompaction 管
+   * （要接着做的、打断了输入的，追加通知后接着做；其他的等下一条投递），不照 m1-spec 3.10 第 5 步 continue()（整体审查的修正）。
+   */
+  private endsInFailedFlush(sessionId: string): boolean {
+    const rows = this.sessionRows(sessionId);
+    let lastLive = -1;
+    for (const r of rows) if (!r.excluded && r.ordinal > lastLive) lastLive = r.ordinal;
+    for (const x of this.deps.store.find("dotCompactions", { sessionId })) {
+      const f = x.flushFromOrdinal;
+      if (x.status === "failed" && f !== null && lastLive >= f && flushRangeEnd(rows, f) === Infinity) return true;
+    }
+    return false;
+  }
+
+  /** 这个会话上别的压缩（只可能是失败了的）存记忆那一轮从第几条起，给 interruptedInputFrom 跳过（整体审查的修正）。 */
+  private earlierFlushStarts(sessionId: string, exceptId: string): number[] {
+    const out: number[] = [];
+    for (const x of this.deps.store.find("dotCompactions", { sessionId })) {
+      if (x.id !== exceptId && x.flushFromOrdinal !== null) out.push(x.flushFromOrdinal);
+    }
+    return out;
   }
 
   /**
@@ -1747,7 +1797,7 @@ export class DotRuntime {
     const session = store.get("dotSessions", sessionId);
     if (!session) return;
     const rows = this.sessionRows(sessionId);
-    if (!c.resume && interruptedInputFrom(rows, session.seedCount, c.flushFromOrdinal) === null) return;
+    if (!c.resume && interruptedInputFrom(rows, session.seedCount, c.flushFromOrdinal, this.earlierFlushStarts(sessionId, c.id)) === null) return;
     if (c.flushFromOrdinal !== null && !hasResumeNotice(rows, c.flushFromOrdinal)) await this.appendResumeNotice(sessionId);
     if (this.agent && this.session?.id === sessionId && !this.needsRebuild && this.endsWithInput()) this.forceContinue = true;
   }
@@ -2103,7 +2153,8 @@ export class DotRuntime {
     // 其他不接着做的压缩打断了一段没有回复的输入（整体审查 races-1）：放得下就把那段输入原样带过去，新会话以它结尾——
     // 先连同保留的原文，到触发点就只带它；带上它也到触发点（这段输入本身太大，比如上下文满了以后"重试压缩"）就照平常选原文，
     // 它只以用户原话、摘要的形式进新会话。不管哪种，换完会话都接着做（holdAfterCompaction）。存记忆那一批和之后的不带。
-    const interrupted = c.trigger !== "emergency" && !c.resume ? interruptedInputFrom(rows, old.seedCount, c.flushFromOrdinal) : null;
+    const interrupted =
+      c.trigger !== "emergency" && !c.resume ? interruptedInputFrom(rows, old.seedCount, c.flushFromOrdinal, this.earlierFlushStarts(old.id, c.id)) : null;
     if (interrupted !== null) {
       const flushFrom = c.flushFromOrdinal;
       const messages = flushFrom !== null ? rows.filter((r) => r.ordinal < flushFrom) : rows;
