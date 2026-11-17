@@ -12,6 +12,7 @@ import {
   compactionsOf,
   copiedMessage,
   copiedTokens,
+  effectsOf,
   holdSubmit,
   messageTokens,
   newSessionEstimate,
@@ -25,7 +26,7 @@ import {
 } from "../src/scenario-compaction-f2a.ts";
 import { dotSubmit } from "../src/scenario-memory.ts";
 import { estimateTextTokens } from "../../server/src/dot/stream.ts";
-import type { DotMessage } from "@opendots/contracts";
+import { ids, type DotMessage } from "@opendots/contracts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -156,8 +157,9 @@ test("场景 78：不切在工具结果上；原文停在存记忆那一批之�
   const text = rows.map((r) => JSON.stringify(r.message)).join("\n");
   for (const x of ["compaction_flush", "compaction_request", "没有要存的。"]) expect(text).not.toContain(x);
   expect(c!.tokensAfter).toBe(newSessionEstimate(ns, rows));
-  // 手动压缩、原文以助手消息结尾、没有排着的投递：不接着做
+  // 手动压缩、原文以助手消息结尾、没有排着的投递：不接着做，换会话时也没排唤醒
   expect(q.payloads.map((p) => p.kind).at(-1)).toBe("summary_in_prefix");
+  expect(effectsOf(sc, ids.dotCompactionSwap(c!.id))).toEqual([]);
 });
 
 test("场景 78：system 角色的批次（只含平台通知）能当切点", async () => {
@@ -237,6 +239,7 @@ test("场景 78：估算到触发点时不保留原文（cutOrdinal 为 null，�
   // 只有种子、手动压缩、没有排着的投递：不接着做，没有新请求，也没排唤醒
   expect(q.payloads.map((x) => x.kind)).toEqual(["batch", "batch", "memory_flush", "summary_in_prefix"]);
   expect(sc.find("dotTurns", { sessionId: ns.id })).toEqual([]);
+  expect(effectsOf(sc, ids.dotCompactionSwap(c.id))).toEqual([]);
   expect(sc.get("dots", d)).toMatchObject({ status: "idle", compacting: false, currentSessionId: ns.id });
 });
 
