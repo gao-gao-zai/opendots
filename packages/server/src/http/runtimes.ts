@@ -3,6 +3,7 @@
 // 写接口照 COMMAND_ROUTES 的办法转成命令（registerCommandRoutes 一起注册），读接口在这里。
 // 路由表先放在这里，合并后挪进 contracts/routes.ts 的 COMMAND_ROUTES、READ_ROUTES（那个文件不归后台接线这一块）。
 import type { AgentRuntime, CommandRoute } from "@opendots/contracts";
+import { allRuntimes, builtinRuntime } from "@opendots/core";
 import type { Hono } from "hono";
 import type { HttpAppDeps } from "./deps.ts";
 import { HttpError, notFound } from "./errors.ts";
@@ -21,36 +22,12 @@ export const RUNTIME_COMMAND_ROUTES: readonly CommandRoute[] = [
  */
 export const RUNTIME_READ_ROUTES = ["/runtimes", "/runtimes/:id", "/acp-registry", "/agents/:id/model-usage"] as const;
 
-/** GET /system 里每个条目的状态摘要（m4-spec 11.1）。 */
-export interface RuntimeSummary {
-  id: string;
-  kind: AgentRuntime["kind"];
-  name: string;
-  enabled: boolean;
-  state: AgentRuntime["status"]["state"];
-  version: string | null;
-  versionMessage: string | null;
-  message: string | null;
-  probedAt: string | null;
-}
-
-export function runtimeSummary(rt: AgentRuntime): RuntimeSummary {
-  return {
-    id: rt.id,
-    kind: rt.kind,
-    name: rt.name,
-    enabled: rt.enabled,
-    state: rt.status.state,
-    version: rt.status.version,
-    versionMessage: rt.status.versionMessage,
-    message: rt.status.message,
-    probedAt: rt.status.probedAt,
-  };
-}
-
-/** 条目按建立时间排（内置的在前）。 */
-export function listRuntimes(store: HttpAppDeps["store"]): AgentRuntime[] {
-  return store.find("agentRuntimes", {}, { orderBy: "createdAt" });
+/**
+ * 所有条目（GET /runtimes、GET /system 的 runtimes，m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目（core 的 allRuntimes），
+ * 内置的在前，其余按建立时间排。
+ */
+export function listRuntimes(store: HttpAppDeps["store"], now: string): AgentRuntime[] {
+  return allRuntimes(store, now);
 }
 
 export const ACP_REGISTRY_TTL_MS = 10 * 60 * 1000;
@@ -84,9 +61,10 @@ export function createAcpRegistryCache(deps: { fetchRegistry: () => Promise<unkn
 
 /** prefix 是 API_PREFIX（从 app.ts 传进来：commands.ts 要引用这里的路由表，这里不反过来引用它）。 */
 export function registerRuntimeReadRoutes(app: Hono, deps: HttpAppDeps, prefix: string): void {
-  app.get(`${prefix}/runtimes`, (c) => c.json({ items: listRuntimes(deps.store), nextCursor: null }));
+  app.get(`${prefix}/runtimes`, (c) => c.json({ items: listRuntimes(deps.store, deps.clock.now()), nextCursor: null }));
   app.get(`${prefix}/runtimes/:id`, (c) => {
-    const rt = deps.store.get("agentRuntimes", c.req.param("id"));
+    const id = c.req.param("id");
+    const rt = deps.store.get("agentRuntimes", id) ?? builtinRuntime(id, deps.clock.now());
     if (!rt) throw notFound("没有这个外部智能体条目");
     return c.json(rt);
   });

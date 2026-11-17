@@ -5,7 +5,7 @@ import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CODEX_RUNTIME_ID } from "@opendots/contracts";
+import { BUILTIN_RUNTIME_IDS, CODEX_RUNTIME_ID } from "@opendots/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createOpenDots, type OpenDots } from "./app.ts";
 import { agentStateRoot } from "./agents/dirs.ts";
@@ -62,8 +62,9 @@ describe("里程碑 4 的接线", () => {
     expect(a.modelProxy.baseUrl("rt:claude")).toBe(`http://127.0.0.1:${port}/p/rt:claude`);
     // 不带令牌：401（代理在听，没有往外转）
     expect(await get(port, "/p/rt:claude/v1/models")).toBe(401);
-    // 补齐内置条目的命令发了（骨架的核心还不认，拒绝只记日志，不挡启动）
-    expect(warns.some((w) => w.startsWith("补齐内置的外部智能体条目被拒绝"))).toBe(true);
+    // 启动时补齐了三个内置条目，没有被拒绝
+    expect(a.store.find("agentRuntimes", {}, { orderBy: "createdAt" }).map((r) => r.id).sort()).toEqual([...BUILTIN_RUNTIME_IDS].sort());
+    expect(warns.filter((w) => w.includes("被拒绝"))).toEqual([]);
     expect(statSync(agentStateRoot(a.paths.dataDir)).mode & 0o777).toBe(0o700);
 
     await a.stop();

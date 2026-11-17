@@ -78,14 +78,6 @@ export const NO_SANDBOX_NOTE = "跳过：没有沙箱（本机没有装 Codex，
 export const NO_SANDBOX_INIT_MESSAGE = "没有跑初始化命令，需要的依赖自己装（本机没有装 Codex，初始化命令要在 codex sandbox 里跑）";
 
 /**
- * 结果上的"没有沙箱"标记（m4-spec 第 10 节）：本机没有 Codex，命令一条都没跑。
- * 检查记为"跳过：没有沙箱"，初始化跳过，合并前的检查跳过、只能由你选"不跑检查直接合并"。字段的正式定义归核心（A 块）。
- */
-export interface NoSandboxFlag {
-  noSandbox?: true;
-}
-
-/**
  * 启动沙箱的 codex 找不到（没装，或者设置里的路径不对）。
  * 工作目录不在了，spawn 也报 ENOENT（path 是程序）：那是真的失败，不算没有 Codex。所以 ENOENT 只认 spawn 报的、
  * 程序本身确实不在的；给了 cwd 时先看工作目录在不在。
@@ -223,7 +215,7 @@ async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]
  * 通过的树（6.6 第 2 步）：跑之前和跑完后各核对一次，两次工作区都干净、树也没变才给出；中途有人改了工作区或者
  * 移动了 HEAD，就给 null，合并时不拿它跳过检查。
  */
-export async function runChecks(input: RunChecksInput): Promise<CheckRunResult & NoSandboxFlag> {
+export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> {
   const repo = input.git.repo(input.workspacePath);
   const known = input.knownArtifacts ?? [];
   const readOnly = input.preset === "read_only";
@@ -272,7 +264,7 @@ export interface RunInitInput extends SandboxContext {
   network?: boolean;
 }
 
-export interface InitOutcome extends InitResult, NoSandboxFlag {
+export interface InitOutcome extends InitResult {
   copy: CopyResult;
 }
 
@@ -328,7 +320,7 @@ export interface RunMergeCheckInput extends SandboxContext {
  * merge.check（6.6 第 2 步）：在临时 worktree 里签出合并提交，复制被忽略的文件、跑初始化（联网），
  * 再跑项目检查（工作区可写，断网）。临时 worktree 用完就删。进程挂在这次检查运行名下。
  */
-export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeCheckResult & NoSandboxFlag> {
+export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeCheckResult> {
   const owner = { kind: "check_run" as const, id: input.checkRunId };
   await addDetachedWorktree(input.git, input.projectRoot, input.tempPath, input.mergeCommit);
   try {

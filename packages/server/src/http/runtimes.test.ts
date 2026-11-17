@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体条目的接口（m4-spec 11.1）：列表、详情、加改删、重新检测、安装都转成命令；/system 带条目摘要；
 // 官方 ACP 注册表后台缓存 10 分钟（注入假的拉取函数，不连网）；OpenAPI 里有这些路由。
-import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { fx } from "../store/fixtures.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
-import { ACP_REGISTRY_TTL_MS, createAcpRegistryCache, runtimeSummary } from "./runtimes.ts";
+import { ACP_REGISTRY_TTL_MS, createAcpRegistryCache } from "./runtimes.ts";
 import { FakeClock, makeHarness, type Harness } from "./test-helpers.ts";
 
 const T = (min: number) => new Date(Date.parse("2026-11-18T00:00:00.000Z") + min * 60_000).toISOString();
@@ -22,18 +22,22 @@ async function withRuntimes(): Promise<Harness> {
 }
 
 describe("外部智能体条目的读接口", () => {
-  it("GET /runtimes 按建立时间排（内置的在前）；GET /runtimes/:id 支持编码过的编号；没有的 404", async () => {
+  it("GET /runtimes：内置的在前（还没补齐的也列出），其余按建立时间排；GET /runtimes/:id 支持编码过的编号；没有的 404", async () => {
     const h = await withRuntimes();
     const list = await h.request("GET", "/api/v1/runtimes");
     expect(list.status).toBe(200);
     const body = (await list.json()) as { items: { id: string; status: { state: string } }[]; nextCursor: null };
-    expect(body.items.map((r) => r.id)).toEqual([CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, "rt:acp:local-1"]);
+    expect(body.items.map((r) => r.id)).toEqual([CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, "rt:acp:local-1"]);
     expect(body.nextCursor).toBeNull();
 
     const one = await h.request("GET", `/api/v1/runtimes/${encodeURIComponent(CLAUDE_RUNTIME_ID)}`);
     expect(one.status).toBe(200);
     expect(((await one.json()) as { kind: string }).kind).toBe("claude");
     expect((await h.request("GET", "/api/v1/runtimes/rt:acp:local-1")).status).toBe(200);
+    // 还没补齐的内置条目也取得到（默认的样子）
+    const dsh = await h.request("GET", `/api/v1/runtimes/${encodeURIComponent(DEEPSEEK_HARNESS_RUNTIME_ID)}`);
+    expect(dsh.status).toBe(200);
+    expect(((await dsh.json()) as AgentRuntime).source).toBe("builtin");
     expect((await h.request("GET", "/api/v1/runtimes/rt:acp:nope")).status).toBe(404);
   });
 
@@ -43,18 +47,17 @@ describe("外部智能体条目的读接口", () => {
     expect((await h.request("GET", "/api/v1/acp-registry", { cookie: null })).status).toBe(401);
   });
 
-  it("GET /system 带每个条目的状态摘要", async () => {
+  it("GET /system 带所有条目和检测结果（systemInfo 没给时由读模型补）", async () => {
     const h = await withRuntimes();
     const res = await h.request("GET", "/api/v1/system");
-    const info = (await res.json()) as { version: string; runtimes: ReturnType<typeof runtimeSummary>[] };
+    const info = (await res.json()) as { version: string; runtimes: AgentRuntime[] };
     expect(info.version).toBe("0.1.0");
-    expect(info.runtimes.map((r) => [r.id, r.kind, r.enabled, r.state, r.version])).toEqual([
+    expect(info.runtimes.map((r) => [r.id, r.kind, r.enabled, r.status.state, r.status.version])).toEqual([
       [CODEX_RUNTIME_ID, "codex", true, "ready", "0.169.0"],
       [CLAUDE_RUNTIME_ID, "claude", false, "unknown", null],
+      [DEEPSEEK_HARNESS_RUNTIME_ID, "acp", false, "unknown", null],
       ["rt:acp:local-1", "acp", true, "unknown", null],
     ]);
-    // 摘要里没有启动命令、密钥名这些
-    expect(Object.keys(info.runtimes[0]!).sort()).toEqual(["enabled", "id", "kind", "message", "name", "probedAt", "state", "version", "versionMessage"]);
   });
 });
 

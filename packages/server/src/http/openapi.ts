@@ -147,25 +147,8 @@ const SYSTEM_INFO: JsonSchema = {
     codex: { type: "object" },
     maxConcurrentAgents: { type: "integer" },
     runningAgents: { type: "integer" },
-    // 每个外部智能体条目的状态摘要（m4-spec 11.1）
-    runtimes: {
-      type: "array",
-      items: {
-        type: "object",
-        required: ["id", "kind", "name", "enabled", "state", "version", "versionMessage", "message", "probedAt"],
-        properties: {
-          id: { type: "string" },
-          kind: { type: "string", enum: ["codex", "claude", "acp"] },
-          name: { type: "string" },
-          enabled: { type: "boolean" },
-          state: { type: "string", enum: ["ready", "not_installed", "needs_auth", "error", "unknown"] },
-          version: { type: ["string", "null"] },
-          versionMessage: { type: ["string", "null"] },
-          message: { type: ["string", "null"] },
-          probedAt: { type: ["string", "null"] },
-        },
-      },
-    },
+    // 外部智能体条目和检测结果（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目，内置的在前
+    runtimes: { type: "array", items: ref("AgentRuntime") },
   },
 };
 

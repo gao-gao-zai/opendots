@@ -38,7 +38,7 @@ import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, pro
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
-import { createAcpRegistryCache, listRuntimes, runtimeSummary, type RuntimeSummary } from "./http/runtimes.ts";
+import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
 import { contextWindowVia } from "./http/memory-reads.ts";
 import {
   checkInfoSettingsPatch,
@@ -184,7 +184,7 @@ export interface OpenDots {
   submit(cmd: Command): Promise<CommandOutcome>;
   /** 方便测试和脚本：自动生成命令编号。 */
   run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome>;
-  systemInfo(): Promise<SystemInfo & { runtimes: RuntimeSummary[] }>;
+  systemInfo(): Promise<SystemInfo>;
 }
 
 /**
@@ -708,7 +708,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (problems.length > 0) throw new StartupCheckError(problems);
   };
 
-  const systemInfo = async (): Promise<SystemInfo & { runtimes: RuntimeSummary[] }> => {
+  const systemInfo = async (): Promise<SystemInfo> => {
     const g = await checkGit();
     const sys = store.system();
     const s = settings();
@@ -730,8 +730,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       },
       maxConcurrentAgents: s.maxConcurrentAgents,
       runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
-      // 每个外部智能体条目的状态摘要（m4-spec 11.1）
-      runtimes: listRuntimes(store).map(runtimeSummary),
+      // 外部智能体条目和检测结果（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目
+      runtimes: listRuntimes(store, clock.now()),
     };
   };
 
