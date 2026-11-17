@@ -258,6 +258,9 @@ importers:
       '@noble/ciphers':
         specifier: 2.4.0
         version: 2.4.0
+      '@opendots/adapter-claude':
+        specifier: workspace:*
+        version: link:../adapter-claude
       '@opendots/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
@@ -301,6 +304,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
+      '@opendots/adapter-claude':
+        specifier: workspace:*
+        version: link:../adapter-claude
       '@opendots/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex

@@ -13,6 +13,14 @@ export const CLAUDE_TESTED_CLI_VERSION = "2.1.326";
 /** `mcpServersDelivery: "initialize"` 要这个版本（m4-spec 5.10）。 */
 export const CLAUDE_MIN_CLI_VERSION = "2.1.261";
 
+/** 安装时装的包（m4-spec 5.2）：SDK 和它的三个对等依赖，版本锁定为测过的（spike 里装的就是这几个）。 */
+export const CLAUDE_SDK_PACKAGES: readonly string[] = Object.freeze([
+  `@anthropic-ai/claude-agent-sdk@${CLAUDE_TESTED_SDK_VERSION}`,
+  "@anthropic-ai/sdk@1.9.0",
+  "@modelcontextprotocol/sdk@1.32.2",
+  "zod@4.6.7",
+]);
+
 function deepFreeze<T>(v: T): T {
   if (typeof v === "object" && v !== null) {
     for (const x of Object.values(v)) deepFreeze(x);

@@ -30,9 +30,6 @@ type UsageEvent = Extract<RunnerAgentEvent, { type: "usage.updated" }>;
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(["Bash"]);
 /** 改文件的工具。 */
 const FILE_TOOLS: ReadonlySet<string> = new Set(["Edit", "Write", "NotebookEdit", "MultiEdit"]);
-/** 子 Agent 工具（新版改名 Agent）。 */
-const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent"]);
-
 export const SUBAGENT_RUNNING_TEXT = "子 Agent 进行中";
 
 interface ToolRecord {
