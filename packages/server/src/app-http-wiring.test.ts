@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyInfoUsage, type InfoPageSummary } from "@opendots/contracts";
-import { createOpenDots, type OpenDots } from "./app.ts";
+import { createOpenDots, purgeIncompleteError, type OpenDots } from "./app.ts";
 import { InfoTaskFiles } from "./info/files.ts";
 import { makeInfoTask } from "./info/testing/fixtures.ts";
 import { createProcessManager } from "./process/index.ts";
@@ -117,6 +117,38 @@ describe("清除泄露：HTTP 接口经 app.ts 接上的回调", () => {
     const text = readFileSync(join(files.dir, "log.jsonl"), "utf8");
     expect(text).not.toContain(leak);
     expect(text.split("\n").filter(Boolean)).toHaveLength(2);
+  });
+});
+
+describe("清除泄露：记忆仓库没重建完（审查 leak-purge-error-swallowed）", () => {
+  it("回 409 invalid_state 和原话（不是笼统的内部错误）；不提交命令、不发布 leak.purged", async () => {
+    const a = await startApp();
+    const cookie = await pair(a);
+    const realPurge = a.dots.purgeLeak.bind(a.dots);
+    // 改写库和文件之后、重建某个仓库失败（比如 Windows 上 EBUSY）：purgeLeakEverywhere 抛的就是这个
+    vi.spyOn(a.dots, "purgeLeak").mockImplementation(((commandId: string) =>
+      realPurge(commandId, () => {
+        throw purgeIncompleteError([{ scope: "dot_x", error: "EBUSY: resource busy or locked" }]);
+      })) as typeof a.dots.purgeLeak);
+    let purged = 0;
+    const off = a.bus.subscribe((e) => {
+      if (e.body.type === "leak.purged") purged++;
+    });
+    try {
+      const res = await call(a, "POST", "/api/v1/maintenance/purge-leak", { cookie, body: { commandId: "cmd:test:purge-incomplete", values: ["LEAK-1234567"] } });
+      expect(res.status, res.body).toBe(409);
+      expect(JSON.parse(res.body)).toEqual({
+        error: {
+          code: "invalid_state",
+          message: "记忆仓库的 git 历史没有清干净（dot_x：EBUSY: resource busy or locked），请再清除一次",
+          details: { failedScopes: ["dot_x"] },
+        },
+      });
+      expect(purged).toBe(0);
+      expect(a.store.receipt("cmd:test:purge-incomplete")).toBeNull();
+    } finally {
+      off();
+    }
   });
 });
 

@@ -2,6 +2,7 @@
 // 入库前脱敏（m1-spec 5.4、D-134 第 4 点）：把已知的密钥值替换成 ‹secret:名字›。
 // 一次扫描、长的值优先，替换进去的占位符不会被别的值再替换。少于 4 个字符的值忽略，免得误伤。
 // secret.updated 的内容是密文，永远不动。
+// 清除泄露时另认截断说明前面的半截值（RedactorOptions.clippedSuffixes）。
 import type { EventBody } from "@opendots/contracts";
 
 export const SECRET_MIN_LENGTH = 4;
@@ -28,7 +29,16 @@ export interface Redactor {
   event(body: EventBody): EventBody;
 }
 
-export function createRedactor(values: readonly SecretValue[]): Redactor {
+export interface RedactorOptions {
+  /**
+   * 截断说明（比如压缩种子里用户原话末尾的"后面省略"，dot/compaction/prepare.ts 的 USER_MESSAGE_TRUNCATED_SUFFIX）。
+   * 文字里每处说明紧挨着的前面，如果是某个值的开头一段（至少 SECRET_MIN_LENGTH 个字、不是整个值），这一段也换成占位符：
+   * 截断时把一个值截成了半截，只认完整值的替换认不出它（审查 leak-seed-clip-partial-value）。只在清除泄露时用。
+   */
+  clippedSuffixes?: readonly string[];
+}
+
+export function createRedactor(values: readonly SecretValue[], opts: RedactorOptions = {}): Redactor {
   const byValue = new Map<string, string>();
   for (const { name, value } of values) {
     if (typeof value !== "string" || value.length < SECRET_MIN_LENGTH) continue;
@@ -37,9 +47,45 @@ export function createRedactor(values: readonly SecretValue[]): Redactor {
   const sorted = [...byValue.keys()].sort((a, b) => b.length - a.length);
   const re = sorted.length > 0 ? new RegExp(sorted.map(escapeRegExp).join("|"), "g") : null;
 
+  const suffixes = (opts.clippedSuffixes ?? []).filter((x) => x.length > 0);
+
+  /** head 末尾是哪个值的开头一段：返回这一段的起点和值的名字（最长的一段优先），没有时 null。 */
+  const clippedPrefixAt = (head: string): { start: number; name: string } | null => {
+    let best: { start: number; name: string } | null = null;
+    for (const v of sorted) {
+      const lo = Math.max(0, head.length - (v.length - 1));
+      const hi = head.length - SECRET_MIN_LENGTH;
+      if (best && best.start <= lo) continue;
+      for (let j = lo; j <= hi; j++) {
+        if (best && j >= best.start) break;
+        if (head.charCodeAt(j) === v.charCodeAt(0) && v.startsWith(head.slice(j))) {
+          best = { start: j, name: byValue.get(v) ?? "unknown" };
+          break;
+        }
+      }
+    }
+    return best;
+  };
+
+  /** 截断说明前面的半截值换成占位符（从后往前处理，前面的位置不变）。 */
+  const clippedTails = (s: string): string => {
+    let out = s;
+    for (const suffix of suffixes) {
+      let at = out.lastIndexOf(suffix);
+      while (at >= SECRET_MIN_LENGTH) {
+        const hit = clippedPrefixAt(out.slice(0, at));
+        if (hit) out = `${out.slice(0, hit.start)}${secretPlaceholder(hit.name)}${out.slice(at)}`;
+        const prev = hit ? hit.start : at;
+        at = prev > 0 ? out.lastIndexOf(suffix, prev - 1) : -1;
+      }
+    }
+    return out;
+  };
+
   const text = (s: string): string => {
     if (!re || s.length < SECRET_MIN_LENGTH) return s;
-    return s.replace(re, (m) => secretPlaceholder(byValue.get(m) ?? "unknown"));
+    const full = s.replace(re, (m) => secretPlaceholder(byValue.get(m) ?? "unknown"));
+    return suffixes.length > 0 ? clippedTails(full) : full;
   };
 
   const value = <T>(v: T): T => {

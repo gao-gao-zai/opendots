@@ -3,7 +3,7 @@
 // 只保存这一页管的顶层段（MEMORY_KEYS）。改了不影响正在用的会话，下次压缩或新开会话时生效（D-118）。
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
-import { MEMORY_GROUPS, MEMORY_KEYS, settingsProblems } from "./settingsForm.ts";
+import { MEMORY_GROUPS, MEMORY_KEYS, memorySettingsProblems } from "./settingsForm.ts";
 import { GroupFieldsets, SaveBar, useSettingsSection } from "./SettingFields.tsx";
 
 export function MemorySettings() {
@@ -12,10 +12,14 @@ export function MemorySettings() {
   if (settings.isPending) return <Loading />;
   if (settings.error) return <ErrorBox error={settings.error} />;
   if (!form) return <Loading />;
-  const problems = settingsProblems(form, MEMORY_GROUPS);
+  // 范围和相互关系和服务端同一份规则（审查 api-1）；服务端拒绝时的原话由 SaveBar 的 ErrorBox 显示
+  const problems = memorySettingsProblems(form, settings.data);
   return (
+    // noValidate：输入框带着 COMPACTION_SETTING_RANGES 的上下限，旧版本存下的、超出新范围的值会让浏览器自己的校验
+    // 在 onSubmit 之前就挡住提交，这一页什么都存不了；能不能保存只看 memorySettingsProblems（它不算已经存着的问题）和服务端。
     <form
       className="form"
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         if (!problems.length && Object.keys(patch).length) section.save.mutate(patch);

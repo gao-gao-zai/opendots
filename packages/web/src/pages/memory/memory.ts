@@ -173,8 +173,12 @@ export function memoryFormFrom(m: Pick<Memory, "type" | "title" | "description" 
 /** 一行文字里不能有换行和别的控制字符。 */
 const ONE_LINE = { test: (s: string): boolean => [...s].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) };
 
-/** 和服务端一样的校验（m3-spec 3.1、5.2）；返回第一处问题，没问题返回 null。 */
-export function memoryFormProblem(f: MemoryFormState, entryMaxChars: number): string | null {
+/**
+ * 和服务端一样的校验（m3-spec 3.1、5.2）；返回第一处问题，没问题返回 null。
+ * original 是修改时打开的那一条：正文没改就不按字数上限核对（服务端的 memory.update 也只核对改了的正文，审查 api-3），
+ * 调低上限后只改标题、描述的照样能保存。新建时不给，正文一律核对。
+ */
+export function memoryFormProblem(f: MemoryFormState, entryMaxChars: number, original?: Pick<Memory, "body"> | null): string | null {
   const title = f.title.trim();
   if (title === "") return "标题不能为空";
   if (title.length > MEMORY_TITLE_MAX) return `标题最多 ${MEMORY_TITLE_MAX} 字`;
@@ -184,7 +188,7 @@ export function memoryFormProblem(f: MemoryFormState, entryMaxChars: number): st
   if (desc.length > MEMORY_DESCRIPTION_MAX) return `描述最多 ${MEMORY_DESCRIPTION_MAX} 字`;
   if (ONE_LINE.test(desc)) return "描述只能写一行";
   if (f.body.trim() === "") return "正文不能为空";
-  if (f.body.length > entryMaxChars) return `正文最多 ${entryMaxChars} 字（设置里的"每条记忆的字数上限"）`;
+  if ((!original || f.body !== original.body) && f.body.length > entryMaxChars) return `正文最多 ${entryMaxChars} 字（设置里的"每条记忆的字数上限"）`;
   if (f.reason.length > MEMORY_REASON_MAX) return `理由最多 ${MEMORY_REASON_MAX} 字`;
   if (ONE_LINE.test(f.reason)) return "理由只能写一行";
   return null;

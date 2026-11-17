@@ -8,7 +8,7 @@
 // - 要接着做（resume）的自动压缩失败：在旧会话上追加一条平台通知再 continue()，接着做被打断的事。
 // - 一小时内自动压缩到 maxPerHour 次后到触发点不再自动压缩，再到硬上限直接进 context_full 并通知你；手动的"重试压缩"不受这个上限。
 import { afterEach, expect, test } from "vitest";
-import { NO_TOOLS_REMINDER, SUMMARIZATION_SYSTEM_PROMPT } from "../../server/src/dot/compaction/pi-prompts.ts";
+import { NO_TOOLS_REMINDER, serializedSystemPrompt } from "../../server/src/dot/compaction/pi-prompts.ts";
 import { SHADOW_TOOL_BLOCK_TEXT } from "../../server/src/dot/compaction/summarize-in-prefix.ts";
 import { COMPACTION_FAILED_RESUME_TEXT, SERIALIZED_REQUEST_NOTE } from "../../server/src/dot/runtime.ts";
 import {
@@ -116,13 +116,13 @@ test("场景 80：沿用前缀的摘要调了工具，再试一次仍调工具�
   // 第二次沿用前缀的请求里没有第一次的影子消息（每次都是正式 Agent 消息的副本）
   expect(inPrefix[1]!.context.messages.length).toBe(inPrefix[0]!.context.messages.length);
 
-  // 序列化的请求：pi 的摘要系统提示词，一条 <conversation> 用户消息，不带工具，cacheRetention none
+  // 序列化的请求：pi 的摘要系统提示词加上带旧会话信封标记的来源说明，一条 <conversation> 用户消息，不带工具，cacheRetention none
   const serialized = faux.payloadsOf("summary_serialized");
   expect(serialized).toHaveLength(1);
   const sp = serialized[0]!;
   expect(sp.options.cacheRetention).toBe("none");
   expect(requestTools(sp.context)).toEqual([]);
-  expect(systemPromptText(sp.context)).toBe(SUMMARIZATION_SYSTEM_PROMPT);
+  expect(systemPromptText(sp.context)).toBe(serializedSystemPrompt(sc.get("dotSessions", oldSession).nonce));
   expect(sp.context.messages.filter((m) => m.role !== "system")).toHaveLength(1);
   expect(messageText(sp.context.messages.at(-1))).toMatch(/^<conversation>/);
   expect(messageText(sp.context.messages.at(-1))).toContain("帮我记一下部署流程");

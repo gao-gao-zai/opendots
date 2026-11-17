@@ -204,3 +204,88 @@ export const Settings = z.object({
 export type Settings = z.infer<typeof Settings>;
 
 export const DEFAULT_SETTINGS: Settings = Settings.parse({});
+
+// ---- 压缩和记忆设置的取值范围（审查 api-1） ----
+
+/**
+ * 压缩和记忆的一项设置能填的范围。设置结构（上面的 zod）只管类型和"不小于 0、是正数"，旧数据照它读得进来；
+ * 这里的范围由 settings.update 的决策函数（compactionSettingsProblems）和网页的"记忆和压缩"表单共用，
+ * 只拒绝"改出来的"新问题，已经存着的旧值不挡别的修改。默认值都在范围里。
+ */
+export interface SettingRange {
+  path: string;
+  /** 说明里用的名字。 */
+  label: string;
+  min: number;
+  max: number;
+}
+
+export const COMPACTION_SETTING_RANGES: readonly SettingRange[] = [
+  // 触发点 = min(warnAbsoluteTokens, 窗口 × warnFraction)（m3-spec 7.1）：两项都很小时（比如比例 0.001、绝对值 1）
+  // 和比例为 0 一样，每一轮都压缩、新会话放不下种子；硬上限的比例很小时每次请求都转紧急压缩。
+  // 下限不求挡住所有"比系统提示词还小"的设法（那要看具体的 Dot），只挡明显不对的；测试和验收脚本里用到的最小值
+  // （场景 78 的比例约 0.08，触发点约 5000 起）都在范围里。
+  { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值", min: 1_000, max: 10_000_000 },
+  { path: "usage.warnFraction", label: "压缩触发点的比例", min: 0.05, max: 1 },
+  { path: "usage.hardFraction", label: "硬上限的比例", min: 0.05, max: 1 },
+  { path: "compaction.keepRecentTokens", label: "保留的原文 token 数", min: 0, max: 2_000_000 },
+  // 不知道窗口的模型按 128k 算预算（7.9）：留给回复的空间不能把它吃掉
+  { path: "compaction.reserveTokens", label: "给摘要回复留的 token 数", min: 1, max: 65_536 },
+  { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮的模型请求上限", min: 1, max: 100 },
+  { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮的工具调用上限", min: 1, max: 500 },
+  // 种子里的原话每次请求都带着
+  { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话字数", min: 0, max: 50_000 },
+  // 摘要的格式本身就有几百字，太小的上限每次压缩都失败
+  { path: "compaction.summaryMaxChars", label: "摘要的字数上限", min: 1_000, max: 200_000 },
+  { path: "compaction.autoFailuresMax", label: "自动压缩连续失败的次数上限", min: 1, max: 100 },
+  { path: "compaction.maxPerHour", label: "每小时压缩次数上限", min: 1, max: 120 },
+  // 索引在每个 Dot 的系统提示词里
+  { path: "memory.indexMaxLines", label: "索引的行数上限", min: 1, max: 5_000 },
+  { path: "memory.indexMaxBytes", label: "索引的字节数上限", min: 1, max: 262_144 },
+  { path: "memory.entryMaxChars", label: "每条记忆的字数上限", min: 1, max: 20_000 },
+  { path: "memory.maxEntriesPerDot", label: "每个 Dot 的记忆条数上限", min: 1, max: 10_000 },
+  { path: "memory.profileMaxChars", label: "用户档案的字数上限", min: 1, max: 20_000 },
+];
+
+/** 设置的一个问题：哪一项、说明。 */
+export interface SettingProblem {
+  path: string;
+  message: string;
+}
+
+function valueAt(s: unknown, path: string): unknown {
+  let cur = s;
+  for (const k of path.split(".")) {
+    if (typeof cur !== "object" || cur === null) return undefined;
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  return cur;
+}
+
+/** 一项设置的值不在范围里时的说明；在范围里（或者不是数，交给设置结构去说）返回 null。 */
+export function settingRangeProblem(r: SettingRange, v: unknown): string | null {
+  if (typeof v !== "number" || Number.isNaN(v)) return null;
+  if (v < r.min) return `${r.label}（${r.path}）不能小于 ${r.min}，现在是 ${v}`;
+  if (v > r.max) return `${r.label}（${r.path}）不能大于 ${r.max}，现在是 ${v}`;
+  return null;
+}
+
+/**
+ * 压缩和记忆设置的范围和相互关系（审查 api-1）：COMPACTION_SETTING_RANGES 的每一项，加上硬上限必须大于压缩触发点
+ * （不然总是先走紧急压缩、存记忆那一轮永远轮不到，m3-spec 7.1、7.9）。按 COMPACTION_SETTING_RANGES 的顺序，相互关系在最后。
+ */
+export function compactionSettingsProblems(s: Settings): SettingProblem[] {
+  const out: SettingProblem[] = [];
+  for (const r of COMPACTION_SETTING_RANGES) {
+    const message = settingRangeProblem(r, valueAt(s, r.path));
+    if (message) out.push({ path: r.path, message });
+  }
+  const { warnFraction, hardFraction } = s.usage;
+  if (hardFraction <= warnFraction) {
+    out.push({
+      path: "usage.hardFraction",
+      message: `硬上限的比例（usage.hardFraction，现在是 ${hardFraction}）必须大于压缩触发点的比例（usage.warnFraction，现在是 ${warnFraction}）`,
+    });
+  }
+  return out;
+}

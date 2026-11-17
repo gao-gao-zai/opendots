@@ -12,8 +12,9 @@ import { fx } from "../store/fixtures.ts";
 import { Projector } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { decryptValue, encryptValue, loadOrCreateMasterKey } from "./crypto.ts";
+import { USER_MESSAGE_TRUNCATED_SUFFIX, clipUserMessage } from "../dot/compaction/prepare.ts";
 import { purgeLeak } from "./purge.ts";
-import { createRedactor, redactEvent } from "./redact.ts";
+import { createRedactor, redactEvent, SECRET_MIN_LENGTH } from "./redact.ts";
 import { FileSecretVault } from "./vault.ts";
 
 const T = "2026-11-15T00:00:00.000Z";
@@ -122,6 +123,55 @@ describe("脱敏", () => {
     const r = createRedactor([{ name: "R", value: "a.b*c(d)" }]);
     expect(r.text("xa.b*c(d)y aXbbc(d)")).toBe("x‹secret:R›y aXbbc(d)");
     expect(r.size).toBe(1);
+  });
+});
+
+describe("脱敏：截断说明前面的半截值（clippedSuffixes，审查 leak-seed-clip-partial-value）", () => {
+  const SUF = USER_MESSAGE_TRUNCATED_SUFFIX;
+  it("说明紧挨着的前面是某个值的开头一段（至少 4 个字）：换成占位符；没给说明、不挨着、太短的不动", () => {
+    const r = createRedactor([{ name: "PW", value: "hunter2$Tr0ub4dor&3-correct!horse#battery" }], { clippedSuffixes: [SUF] });
+    expect(r.text(`前面 hunter2$Tr0ub4dor&${SUF}`)).toBe(`前面 ‹secret:PW›${SUF}`);
+    // 整个值照常替换；值的开头不挨着说明的不动
+    expect(r.text(`a hunter2$Tr0ub4dor&3-correct!horse#battery b hunter2$ c${SUF}`)).toBe(`a ‹secret:PW› b hunter2$ c${SUF}`);
+    // 太短（少于 SECRET_MIN_LENGTH）的不动
+    expect(r.text(`x hun${SUF}`)).toBe(`x hun${SUF}`);
+    expect("hunt".length).toBe(SECRET_MIN_LENGTH);
+    expect(r.text(`x hunt${SUF}`)).toBe(`x ‹secret:PW›${SUF}`);
+    // 不给 clippedSuffixes 的（入库前的脱敏）不认半截
+    expect(createRedactor([{ name: "PW", value: "hunter2$Tr0ub4dor&3-correct!horse#battery" }]).text(`前面 hunter2$Tr0ub4dor&${SUF}`)).toBe(`前面 hunter2$Tr0ub4dor&${SUF}`);
+  });
+
+  it("几个值都对得上时取最长的一段；一段文字里几处说明各自处理", () => {
+    const r = createRedactor(
+      [
+        { name: "A", value: "abcdefgh-1" },
+        { name: "B", value: "cdefgh-2222" },
+      ],
+      { clippedSuffixes: [SUF] },
+    );
+    expect(r.text(`1 abcdefgh${SUF}\n2 zzcdefg${SUF}\n3 none${SUF}`)).toBe(`1 ‹secret:A›${SUF}\n2 zz‹secret:B›${SUF}\n3 none${SUF}`);
+  });
+
+  it("审查的例子：带符号的密码、助记词、跨行的 PEM 截在 2000 字处，清除时都不留半截", () => {
+    const pw = "hunter2$Tr0ub4dor&3-correct!horse#battery";
+    const mnemonic = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    const pem = `-----BEGIN PRIVATE KEY-----\n${"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(2)}\n${"Bk0wggSjAgEAAoIBAQC7VJTUt9Us8cKj".repeat(2)}\n-----END PRIVATE KEY-----`;
+    const cases = [
+      { value: pw, text: `${"x".repeat(1975)} ${pw} tail` },
+      { value: mnemonic, text: `${"字".repeat(1960)}${mnemonic}` },
+      { value: pem, text: `${"字".repeat(1900)}${pem}` },
+      { value: "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ", text: `${"x".repeat(1790)}sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ${"y".repeat(400)}` },
+    ];
+    for (const c of cases) {
+      const seed = clipUserMessage(c.text);
+      const r = createRedactor([{ name: "leaked", value: c.value }], { clippedSuffixes: [SUF] });
+      const after = r.text(seed);
+      for (let k = SECRET_MIN_LENGTH; k < c.value.length; k++) {
+        const head = seed.slice(0, seed.length - SUF.length);
+        if (head.endsWith(c.value.slice(0, k))) expect(after, c.value).not.toContain(`${c.value.slice(0, k)}${SUF}`);
+      }
+      expect(after.endsWith(SUF)).toBe(true);
+    }
   });
 });
 
@@ -278,6 +328,24 @@ describe("purgeLeak", () => {
     });
     expect(store.get("dotMessages", "dss_1:1")?.board).toBeNull();
     expect(String(d.get<{ b: string }>("SELECT group_concat(board_json) AS b FROM dot_messages")?.b)).not.toContain("tok-board-QQQQ");
+  });
+
+  it("压缩种子里被截成半截的值（只有前半截、后面是截断说明）：事件和 Dot 消息里都换成占位符（审查 leak-seed-clip-partial-value）", () => {
+    const d = db();
+    const dir = tmp();
+    const vault = new FileSecretVault({ keyFile: join(dir, "k"), db: d });
+    const emit = emitter(d);
+    const V = "pa ss$word-with spaces!";
+    const seed = `<<od:abcd2345:item source=user kind=earlier_user_message>>\n${"字".repeat(10)} pa ss$wo${USER_MESSAGE_TRUNCATED_SUFFIX}`;
+    emit({ type: "dot.message.appended", payload: fx.dotMessage({ message: { content: seed } }) });
+    emit({ type: "dot.message.appended", payload: fx.dotMessage({ ordinal: 1, message: { content: `别的 pa${USER_MESSAGE_TRUNCATED_SUFFIX}` } }) });
+    const paths = { outputsDir: join(dir, "none"), reportsDir: join(dir, "none2") };
+    expect(purgeLeak(d, vault, paths, { values: [V], secretNames: [] })).toMatchObject({ valueCount: 1, rewrittenEvents: 1 });
+    const store = new SqliteStore(d);
+    expect(store.get("dotMessages", "dss_1:0")?.message).toEqual({ content: seed.replace("pa ss$wo", "‹secret:leaked›") });
+    // 太短的前缀（少于 4 个字）不动
+    expect(store.get("dotMessages", "dss_1:1")?.message).toEqual({ content: `别的 pa${USER_MESSAGE_TRUNCATED_SUFFIX}` });
+    expect(JSON.stringify(store.eventsAfter(0, 100))).not.toContain("pa ss$wo");
   });
 
   it("直接给出的值如果是已保存的密钥，用它的名字；什么都没有时不改", () => {

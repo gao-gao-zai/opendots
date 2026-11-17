@@ -136,6 +136,19 @@ describe("确认档案（5.3）", () => {
     expect(userSave(s, "一", 1)).toMatchObject({ ok: false, code: "bad_request" });
   });
 
+  it("调低上限后确认原样的旧档案：照样接受，上限只管改了的内容（审查 api-2）", () => {
+    const { s, chief } = setupA();
+    ok(asDot(s, chief, { type: "user_profile.update", payload: { body: "用户喜欢中文，回答要简短。", reason: "用户说过", by: "dot" } }));
+    s.run("user", { type: "settings.update", payload: { patch: { memory: { profileMaxChars: 5 } } } });
+    const r = ok<{ rev: number }>(userSave(s, "用户喜欢中文，回答要简短。", 1));
+    expect(r.rev).toBe(2);
+    expect(s.get("userProfile", "profile")).toMatchObject({ rev: 2, updatedBy: "user" });
+    // 改了内容的照样按上限
+    expect(userSave(s, "用户喜欢中文，回答要简短！", 2)).toMatchObject({ ok: false, message: "用户档案最多 5 字（设置里的上限），现在 13 字" });
+    // 你自己最后保存的、原样再存：内容没变化
+    expect(userSave(s, "用户喜欢中文，回答要简短。", 2)).toEqual({ ok: false, code: "bad_request", message: "档案内容没有变化" });
+  });
+
   it("确认时你写了理由：用你的", () => {
     const { s, chief } = setupA();
     ok(asDot(s, chief, { type: "user_profile.update", payload: { body: "一", reason: "记", by: "dot" } }));

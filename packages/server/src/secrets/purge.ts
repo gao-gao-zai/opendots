@@ -9,7 +9,15 @@ import type { Db } from "../db/database.ts";
 import { Projector } from "../store/projector.ts";
 import { TABLES } from "../store/tables.ts";
 import type { Paths, SecretVault } from "../types.ts";
+import { USER_MESSAGE_TRUNCATED_SUFFIX } from "../dot/compaction/prepare.ts";
 import { createRedactor, SECRET_MIN_LENGTH, type Redactor, type SecretValue } from "./redact.ts";
+
+/**
+ * 清除时另认的截断说明（RedactorOptions.clippedSuffixes，审查 leak-seed-clip-partial-value）：压缩时带进新会话的用户原话
+ * 每条最多 2000 字，截断处可能正好把一个值截成半截，留在 dot.session.compacted 的种子、新会话的 dot_messages 里，
+ * 只认完整值的替换认不出。说明前面紧挨着的是某个值的开头一段时，这一段也换成占位符。
+ */
+const CLIPPED_SUFFIXES = [USER_MESSAGE_TRUNCATED_SUFFIX];
 
 export interface PurgeLeakRequest {
   /** 直接给出的泄露值（比如已经换掉的旧密钥）。 */
@@ -59,12 +67,14 @@ export function purgeLeak(
   }
   const known = new Map(vault.values().map((x) => [x.value, x.name]));
   for (const v of req.values) list.push({ name: known.get(v) ?? LEAKED_VALUE_NAME, value: v });
-  const redactor = createRedactor(list);
+  const redactor = createRedactor(list, { clippedSuffixes: CLIPPED_SUFFIXES });
   const report: PurgeLeakReport = { secretNames: names, valueCount: redactor.size, rewrittenEvents: 0, rewrittenFiles: 0 };
   if (redactor.size === 0) return report;
 
-  // JSON 文本里的写法（转义按字符进行，子串关系不变），用来在 SQL 里先粗筛。
-  const needles = JSON.stringify([...new Set(list.filter((x) => x.value.length >= SECRET_MIN_LENGTH).map((x) => JSON.stringify(x.value).slice(1, -1)))]);
+  // JSON 文本里的写法（转义按字符进行，子串关系不变），用来在 SQL 里先粗筛。带截断说明的也要看：里面可能只有半截值。
+  const needles = JSON.stringify([
+    ...new Set([...list.filter((x) => x.value.length >= SECRET_MIN_LENGTH).map((x) => x.value), ...CLIPPED_SUFFIXES].map((v) => JSON.stringify(v).slice(1, -1))),
+  ]);
 
   // 改写时把被覆盖、被释放的页清零（secure_delete）；改完再把 WAL 并回主文件并截断、整理一遍，
   // 免得旧的页面映像还留在 WAL 或空闲页里（D-134 第 5 点）。

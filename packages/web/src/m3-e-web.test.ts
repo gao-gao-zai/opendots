@@ -64,6 +64,7 @@ import {
   writeContentText,
 } from "./pages/memory/memory.ts";
 import { MemorySettings } from "./pages/settings/MemorySettings.tsx";
+import { invalidateAfterPurgeError } from "./pages/settings/DotsSettings.tsx";
 import { buildTranscript } from "./lib/piMessage.ts";
 import { dot, dotMessage, notification, stored } from "./test/fixtures.ts";
 import { dotSession } from "./test/m2-f-fixtures.ts";
@@ -244,6 +245,11 @@ describe("记忆页的纯函数（m3-spec 3.6、5.3）", () => {
     expect(memoryFormProblem({ ...f, title: "a\nb" }, 8000)).toBe("标题只能写一行");
     expect(memoryFormProblem({ ...f, title: "字".repeat(81) }, 8000)).toBe("标题最多 80 字");
     expect(memoryFormProblem({ ...f, body: "长".repeat(11) }, 10)).toContain("正文最多 10 字");
+    // 修改时正文没改：调低上限后只改标题照样能保存（服务端只核对改了的正文，审查 api-3）；正文改了才按上限
+    const long = { body: "长".repeat(9000) };
+    expect(memoryFormProblem({ ...f, ...long, title: "新标题" }, 8000, long)).toBeNull();
+    expect(memoryFormProblem({ ...f, body: `${long.body}。` }, 8000, long)).toContain("正文最多 8000 字");
+    expect(memoryFormProblem({ ...f, ...long }, 8000, null)).toContain("正文最多 8000 字");
     expect(memoryPatch(memory(), { type: "procedure", title: " 新标题 ", description: "先构建再部署", body: memory().body, origin: "user", reason: "" })).toEqual({ title: "新标题" });
     expect(secretsHiddenText({ secretsHidden: 2 })).toContain("有 2 处疑似密钥");
     expect(secretsHiddenText({ secretsHidden: 0 })).toBeNull();
@@ -526,6 +532,30 @@ describe("通知和设置", () => {
   it("设置 → 记忆和压缩：三组，标签是压缩触发点和硬上限，写了默认值", () => {
     const out = setup()(createElement(MemorySettings));
     for (const s of ["压缩触发点", "硬上限", "保留的原文（token）", "自动压缩连续失败几次后不再自动重试", "每条记忆的字数上限", "用户档案的字数上限", "默认 20000"]) expect(out, s).toContain(s);
+  });
+
+  it("设置 → 记忆和压缩：旧版本存下的超出新范围的值不让浏览器挡住提交（form 带 novalidate），也不报问题（审查补充）", () => {
+    const legacy = {
+      ...DEFAULT_SETTINGS,
+      compaction: { ...DEFAULT_SETTINGS.compaction, reserveTokens: 100_000, summaryMaxChars: 500 },
+    };
+    const out = setup((qc) => qc.setQueryData(qk.settings(), legacy))(createElement(MemorySettings));
+    expect(out).toMatch(/<form class="form" novalidate=""/i);
+    // 输入框还带着上下限（浏览器显示提示用），旧值本身不算这一页的问题
+    expect(out).toContain('max="65536"');
+    expect(out).not.toContain("不能大于 65536");
+    expect(out).not.toContain("不能小于 1000");
+  });
+});
+
+describe("清除泄露报错之后（审查补充）", () => {
+  it("这一页把缓存全部作废：库可能已经改写过，又没有 leak.purged", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.settings(), DEFAULT_SETTINGS);
+    qc.setQueryData(qk.dots(), listOf([dotItem()]));
+    invalidateAfterPurgeError(qc);
+    expect(qc.getQueryState(qk.settings())?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.dots())?.isInvalidated).toBe(true);
   });
 });
 

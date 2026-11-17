@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → Dot：修改已有 Dot 的配置；清除泄露内容（D-134）。
 import { useState } from "react";
+import type { QueryClient } from "@tanstack/react-query";
 import { commands, useCommand } from "../../api/commands.ts";
+import { useServices } from "../../api/services.ts";
 import { useDots } from "../../api/queries.ts";
 import { TextArea } from "../../components/fields.tsx";
 import { ConfirmButton, Empty, ErrorBox, JsonFold, Loading, StatusBadge } from "../../components/ui.tsx";
@@ -50,7 +52,17 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
   );
 }
 
+/**
+ * 清除报错之后（比如记忆仓库的 git 历史没重建完，409）：库和文件可能已经改写过，但没有 leak.purged（m3-spec 3.7：
+ * 重建完才发布），事件流不会让缓存失效。这一页自己把缓存全部作废，重新读到的是脱敏后的内容（审查补充）。
+ * 别的标签页要等再清除一次成功、收到 leak.purged。
+ */
+export function invalidateAfterPurgeError(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries();
+}
+
 export function PurgeLeak() {
+  const { queryClient } = useServices();
   const [values, setValues] = useState("");
   const [names, setNames] = useState("");
   const purge = useCommand((v: { values: string[]; names: string[] }) => commands.purgeLeak(v.values, v.names), {
@@ -71,7 +83,7 @@ export function PurgeLeak() {
       <TextArea label="密钥名" hint="每行一个或用逗号分隔：按保存的密钥当前的值清除" value={names} onChange={setNames} rows={2} mono />
       <ErrorBox error={purge.error} />
       <div className="actions-row">
-        <ConfirmButton disabled={purge.isPending || (!v.length && !n.length)} confirmText="确认改写" onConfirm={() => purge.mutate({ values: v, names: n })}>
+        <ConfirmButton disabled={purge.isPending || (!v.length && !n.length)} confirmText="确认改写" onConfirm={() => purge.mutate({ values: v, names: n }, { onError: () => invalidateAfterPurgeError(queryClient) })}>
           清除泄露内容
         </ConfirmButton>
         {purge.isPending && <span className="muted small">正在改写…</span>}

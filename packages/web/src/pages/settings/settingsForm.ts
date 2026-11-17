@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置表单：字段说明，以及"改了哪些"的计算（PATCH /settings 只带改过的整段）。
-import type { Settings } from "@opendots/contracts";
+import { COMPACTION_SETTING_RANGES, compactionSettingsProblems, type Settings } from "@opendots/contracts";
 
 export type FieldKind = "int" | "number" | "nullableNumber" | "string" | "nullableString" | "windowsSandbox";
 
@@ -281,6 +281,15 @@ export const MEMORY_KEYS: readonly (keyof Settings)[] = ["usage", "compaction", 
 /** 设置结构的上限（contracts 的 settings.ts：entryMaxChars、profileMaxChars 最多 20000）。 */
 const MEMORY_TEXT_MAX = 20_000;
 
+/**
+ * 这一页字段的上下限照 contracts 的 COMPACTION_SETTING_RANGES（和服务端 settings.update 的核对同一份，审查 api-1）。
+ */
+function range(path: string): { min: number; max: number } {
+  const r = COMPACTION_SETTING_RANGES.find((x) => x.path === path);
+  if (!r) throw new Error(`没有 ${path} 的范围`);
+  return { min: r.min, max: r.max };
+}
+
 export const MEMORY_GROUPS: SettingGroup[] = [
   {
     title: "压缩触发点",
@@ -288,34 +297,54 @@ export const MEMORY_GROUPS: SettingGroup[] = [
       "上下文到 min(绝对值, 窗口 × 比例) 时，先让 Dot 存一次记忆，再写摘要、换成新会话（自动压缩）。模型没有窗口信息时就按绝对值。" +
       "请求前估算超过 窗口 × 硬上限 时走紧急压缩（不存记忆，直接写摘要）。默认 15 万、0.8、0.95。",
     fields: [
-      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", min: 1 },
-      { path: "usage.warnFraction", label: "压缩触发点（占窗口的比例）", hint: "默认 0.8，即八成", kind: "number", min: 0, max: 1, step: 0.01 },
-      { path: "usage.hardFraction", label: "硬上限（占窗口的比例）", hint: "默认 0.95；超过就紧急压缩", kind: "number", min: 0, max: 1, step: 0.01 },
+      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", ...range("usage.warnAbsoluteTokens") },
+      { path: "usage.warnFraction", label: "压缩触发点（占窗口的比例）", hint: "默认 0.8，即八成", kind: "number", ...range("usage.warnFraction"), step: 0.01 },
+      { path: "usage.hardFraction", label: "硬上限（占窗口的比例）", hint: "默认 0.95，要大于压缩触发点；超过就紧急压缩", kind: "number", ...range("usage.hardFraction"), step: 0.01 },
     ],
   },
   {
     title: "压缩",
     hint: "改了不影响正在用的会话，下次压缩时生效。",
     fields: [
-      { path: "compaction.keepRecentTokens", label: "保留的原文（token）", hint: "新会话里保留最近这么多原文，默认 20000；0 表示全部换成摘要", kind: "int", min: 0 },
-      { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16384", kind: "int", min: 1 },
-      { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30000", kind: "int", min: 1 },
-      { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6000；0 表示不带", kind: "int", min: 0 },
-      { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", min: 1 },
-      { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", min: 1 },
-      { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", min: 1 },
-      { path: "compaction.maxPerHour", label: "每个 Dot 每小时最多压缩几次", hint: "默认 6；自动和紧急的加起来算，手动的不算。到了以后不再自动压缩", kind: "int", min: 1 },
+      { path: "compaction.keepRecentTokens", label: "保留的原文（token）", hint: "新会话里保留最近这么多原文，默认 20000；0 表示全部换成摘要", kind: "int", ...range("compaction.keepRecentTokens") },
+      { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16384", kind: "int", ...range("compaction.reserveTokens") },
+      { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30000", kind: "int", ...range("compaction.summaryMaxChars") },
+      { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6000；0 表示不带", kind: "int", ...range("compaction.userMessagesMaxChars") },
+      { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", ...range("compaction.flushMaxModelRequests") },
+      { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", ...range("compaction.flushMaxToolCalls") },
+      { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", ...range("compaction.autoFailuresMax") },
+      { path: "compaction.maxPerHour", label: "每个 Dot 每小时最多压缩几次", hint: "默认 6；自动和紧急的加起来算，手动的不算。到了以后不再自动压缩", kind: "int", ...range("compaction.maxPerHour") },
     ],
   },
   {
     title: "记忆",
     hint: "索引是每个 Dot 系统提示词里的那份目录（标题和描述）。条数、字数上限对之后的写入立即生效，已有的超长记忆不动，下次改时要改短。",
     fields: [
-      { path: "memory.indexMaxLines", label: "索引最多（行）", hint: "默认 200", kind: "int", min: 1 },
-      { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25600", kind: "int", min: 1 },
-      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", min: 1, max: MEMORY_TEXT_MAX },
-      { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", min: 1 },
-      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", min: 1, max: MEMORY_TEXT_MAX },
+      { path: "memory.indexMaxLines", label: "索引最多（行）", hint: "默认 200", kind: "int", ...range("memory.indexMaxLines") },
+      { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25600", kind: "int", ...range("memory.indexMaxBytes") },
+      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.entryMaxChars") },
+      { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", ...range("memory.maxEntriesPerDot") },
+      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.profileMaxChars") },
     ],
   },
 ];
+
+/**
+ * "记忆和压缩"一页能不能保存（审查 api-1）：各字段的范围（settingsProblems），加上 contracts 的 compactionSettingsProblems
+ * （硬上限大于压缩触发点）里字段本身没报过的。和服务端一样，original（已经存着的设置）里就有的问题不算：
+ * 旧版本存下的值不挡这一页别的修改。
+ */
+export function memorySettingsProblems(s: Settings, original?: Settings | null): string[] {
+  const out: string[] = [];
+  const flagged = new Set<string>();
+  for (const g of MEMORY_GROUPS) for (const f of g.fields) {
+    const p = fieldProblem(f, getPath(s, f.path));
+    if (!p) continue;
+    if (original && fieldProblem(f, getPath(original, f.path)) === p) continue;
+    out.push(p);
+    flagged.add(f.path);
+  }
+  const already = new Set(original ? compactionSettingsProblems(original).map((p) => p.message) : []);
+  for (const p of compactionSettingsProblems(s)) if (!flagged.has(p.path) && !already.has(p.message)) out.push(p.message);
+  return out;
+}

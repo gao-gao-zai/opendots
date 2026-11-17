@@ -8,6 +8,7 @@ import {
   MEMORY_GROUPS,
   fieldProblem,
   getPath,
+  memorySettingsProblems,
   setPath,
   settingsPatch,
   settingsProblems,
@@ -31,6 +32,25 @@ describe("settingsForm", () => {
     const entry = MEMORY_GROUPS.flatMap((g) => g.fields).find((f) => f.path === "memory.entryMaxChars")!;
     expect(fieldProblem(entry, 20_001)).toBe(`${entry.label}：不能大于 20000`);
     expect(Settings.safeParse(setPath(DEFAULT_SETTINGS, "memory.entryMaxChars", 20_000)).success).toBe(true);
+  });
+
+  it("记忆和压缩的范围和服务端同一份（审查 api-1）：比例太小、触发点的绝对值太小、硬上限不大于触发点、超过上限都不能保存；已经存着的旧值不挡", () => {
+    expect(memorySettingsProblems(DEFAULT_SETTINGS, DEFAULT_SETTINGS)).toEqual([]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0))).toEqual(["压缩触发点（占窗口的比例）：不能小于 0.05"]);
+    // 审查补充：很小的比例、很小的绝对值和 0 一样不行
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0.001))).toEqual(["压缩触发点（占窗口的比例）：不能小于 0.05"]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.hardFraction", 0.01))).toEqual(["硬上限（占窗口的比例）：不能小于 0.05"]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnAbsoluteTokens", 1))).toEqual(["压缩触发点的绝对值（token）：不能小于 1000"]);
+    expect(memorySettingsProblems(setPath(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0.9), "usage.hardFraction", 0.1))).toEqual([
+      "硬上限的比例（usage.hardFraction，现在是 0.1）必须大于压缩触发点的比例（usage.warnFraction，现在是 0.9）",
+    ]);
+    // 字段本身报过的不再重复报
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "compaction.reserveTokens", 10_000_000))).toEqual(["给摘要回复留的空间（token）：不能大于 65536"]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "compaction.summaryMaxChars", 10))).toEqual(["摘要最多（字）：不能小于 1000"]);
+    // 旧值（硬上限小于触发点）已经存着：改别的照样能保存，改成另一个不对的值才报
+    const legacy = setPath(DEFAULT_SETTINGS, "usage.hardFraction", 0.5);
+    expect(memorySettingsProblems(setPath(legacy, "compaction.maxPerHour", 3), legacy)).toEqual([]);
+    expect(memorySettingsProblems(setPath(legacy, "usage.hardFraction", 0.4), legacy)).toHaveLength(1);
   });
 
   it("setPath 不改原对象", () => {

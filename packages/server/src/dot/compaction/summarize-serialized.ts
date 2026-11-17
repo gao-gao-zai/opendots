@@ -14,12 +14,15 @@
 // 5. 照 pi 1.5.2 不设 maxTokens（pi 的 #9512：设成 reserveTokens 时思考会吃掉输出上限、摘要以 length 结束而失败），
 //    由 pi-ai 用模型的输出上限并按窗口收紧；reserveTokens 只用来算输入的预算。
 // 6. 不追加 pi 的读写文件清单（pi-prompts.ts），提示词末尾加 OpenDots 的 Additional focus。
+// 7. 系统提示词在 pi 的原文后面加来源说明（pi-prompts.ts 的 serializedSystemPrompt，带旧会话的信封标记）；对话正文和上一份摘要
+//    都过 serialize.ts 的 neutralizeForSummary，不能关掉 `<conversation>`、冒充 `<previous-summary>` 或另起一段
+//    （审查 inject-serialized-summary-breakout）。
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { contentText, normalizeContext, type Api, type AssistantMessage, type Message, type Model, type SimpleStreamOptions, type Usage } from "@earendil-works/pi-ai";
 import { localTimeWithOffset } from "../batch.ts";
 import { costOf, estimateTextTokens } from "../stream.ts";
-import { buildSummaryPrompt, SUMMARIZATION_SYSTEM_PROMPT } from "./pi-prompts.ts";
-import { MID_TURN_NOTE, serializeConversation, sliceHead } from "./serialize.ts";
+import { buildSummaryPrompt, serializedSystemPrompt } from "./pi-prompts.ts";
+import { MID_TURN_NOTE, neutralizeForSummary, serializeConversation, sliceHead } from "./serialize.ts";
 
 /** 窗口为 0（模型没报窗口）时按这个算预算（m3-spec 7.1、7.9）。 */
 export const UNKNOWN_CONTEXT_WINDOW = 128_000;
@@ -56,10 +59,13 @@ export function summaryText(response: AssistantMessage): string {
   return contentText(response.content).trim();
 }
 
-/** 序列化办法的用户消息正文（照 pi）：`<conversation>`、有上一份摘要时 `<previous-summary>`，再接摘要提示词。 */
+/**
+ * 序列化办法的用户消息正文（照 pi）：`<conversation>`、有上一份摘要时 `<previous-summary>`，再接摘要提示词。
+ * conversationText 是 serializeConversation 的结果（正文已经转义过）；上一份摘要在这里转义（neutralizeForSummary）。
+ */
 export function buildSerializedPromptText(conversationText: string, previousSummary: string | null, retry = false): string {
   let text = `<conversation>\n${conversationText}\n</conversation>\n\n`;
-  if (previousSummary !== null) text += `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n`;
+  if (previousSummary !== null) text += `<previous-summary>\n${neutralizeForSummary(previousSummary)}\n</previous-summary>\n\n`;
   text += buildSummaryPrompt({ method: "serialized", update: previousSummary !== null, retry });
   return text;
 }
@@ -70,6 +76,8 @@ export interface SerializedSummaryInput {
    * prepare.ts 的 messagesForSummary 拼好）。按预算从新往旧取由这里做（7.9）。
    */
   messages: readonly Message[];
+  /** 旧会话的信封标记：写进系统提示词的来源说明（只有带它的 source=user 条目是用户说的）。 */
+  nonce: string;
   /** 旧会话种子里的上一份摘要（prepare.ts 的 previousSummaryOf），没有为 null；有就一定带上，作为 `<previous-summary>`。 */
   previousSummary: string | null;
   /** 发请求用的模型和密钥（DotRuntimeDeps.resolveModel 的结果）。 */
@@ -198,6 +206,7 @@ function timestampOf(m: Message): number | null {
 export async function generateSerializedSummary(input: SerializedSummaryInput): Promise<SerializedSummaryResult> {
   const window = input.contextWindow > 0 ? input.contextWindow : UNKNOWN_CONTEXT_WINDOW;
   const retry = input.retry === true;
+  const systemPrompt = serializedSystemPrompt(input.nonce);
   const empty: SerializedSummaryCommon = {
     costUsd: 0,
     usage: null,
@@ -208,7 +217,7 @@ export async function generateSerializedSummary(input: SerializedSummaryInput): 
     truncated: false,
   };
   // 固定部分：系统提示词、空的 <conversation>、上一份摘要、摘要提示词、可能的"从一轮中间开始"一行。
-  const fixed = estimateTextTokens(SUMMARIZATION_SYSTEM_PROMPT) + estimateTextTokens(buildSerializedPromptText(MID_TURN_NOTE, input.previousSummary, retry));
+  const fixed = estimateTextTokens(systemPrompt) + estimateTextTokens(buildSerializedPromptText(MID_TURN_NOTE, input.previousSummary, retry));
   const budget = window - input.reserveTokens - fixed - SERIALIZED_BUDGET_MARGIN;
   if (budget <= 0) return { ok: false, error: `窗口 ${window} token，放不下摘要请求`, ...empty };
 
@@ -240,7 +249,7 @@ export async function generateSerializedSummary(input: SerializedSummaryInput): 
   const startsMidTurn = selected.length > 0 && !isBatch(selected[0]!);
   const conversationText = serializeConversation(selected, { startsMidTurn });
   const promptText = buildSerializedPromptText(conversationText, input.previousSummary, retry);
-  const estimatedInputTokens = estimateTextTokens(SUMMARIZATION_SYSTEM_PROMPT) + estimateTextTokens(promptText);
+  const estimatedInputTokens = estimateTextTokens(systemPrompt) + estimateTextTokens(promptText);
   const firstTs = selected.length > 0 ? timestampOf(selected[0]!) : null;
   const coveredFrom = firstTs === null ? null : localTimeWithOffset(firstTs);
   const base: SerializedSummaryCommon = { ...empty, promptText, estimatedInputTokens, messagesCovered: selected.length, truncated };
@@ -249,7 +258,7 @@ export async function generateSerializedSummary(input: SerializedSummaryInput): 
   if (refusal) return { ok: false, error: refusal, ...base };
 
   const context = normalizeContext({
-    systemPrompt: SUMMARIZATION_SYSTEM_PROMPT,
+    systemPrompt,
     messages: [{ role: "user", content: [{ type: "text", text: promptText }], timestamp: input.now }],
   });
   const options: SimpleStreamOptions = {
