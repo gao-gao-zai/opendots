@@ -1,16 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Claude 适配器（m4-spec 5.1）：跑在核心进程里，起 claude-runner、说 runner 的协议（claude-runner/src/protocol.ts，MIT），
-// 用 zod 校验 runner 发来的每条消息。里程碑 4 骨架：先只有测过的版本，驱动由 C 块写。
+// 用 zod 校验 runner 发来的每条消息。
 import type { RuntimeKind } from "@opendots/contracts";
-import { RUNNER_PROTOCOL_VERSION } from "@opendots/claude-runner/protocol";
 
 export const CLAUDE_DRIVER_KIND: RuntimeKind = "claude";
 
-/** 和 runner 说的协议版本（m4-spec 5.10：不一致时条目标为不可用）。 */
-export const CLAUDE_RUNNER_PROTOCOL_VERSION = RUNNER_PROTOCOL_VERSION;
-
-/** 测过的版本（m4-spec 5.10）。 */
-export const CLAUDE_TESTED_SDK_VERSION = "0.3.326";
-export const CLAUDE_TESTED_CLI_VERSION = "2.1.326";
-/** `mcpServersDelivery: "initialize"` 要这个版本（m4-spec 5.10）。 */
-export const CLAUDE_MIN_CLI_VERSION = "2.1.261";
+export {
+  CLAUDE_CAPABILITIES,
+  CLAUDE_MIN_CLI_VERSION,
+  CLAUDE_RUNNER_PROTOCOL_VERSION,
+  CLAUDE_SDK_PACKAGES,
+  CLAUDE_SUPPORTED_LEVELS,
+  CLAUDE_TESTED_CLI_VERSION,
+  CLAUDE_TESTED_SDK_VERSION,
+  claudeCapabilities,
+  claudeVersionLabel,
+  claudeVersionMessage,
+  claudeVersionProblem,
+  compareVersions,
+  silentAdapterLogger,
+  type AdapterLogger,
+} from "./versions.ts";
+export { ClaudeOpenError, createClaudeDriver, sessionOpenParams } from "./driver.ts";
+export { defaultProbeSpawn, probeClaudeRuntime, type RuntimeProbeOutcome } from "./probe.ts";
+export {
+  claudeAuth,
+  claudeConfigDir,
+  ClaudeConfigError,
+  defaultProbeEnv,
+  runnerArgs,
+  runnerProcessEnv,
+  type ClaudeDriverDeps,
+  type ProbeChild,
+  type ProbeSpawn,
+} from "./launch.ts";
+export { ClaudeSession, InvalidResponseError, RequestNotLiveError } from "./session.ts";
+export { RunnerClosedError, RunnerProtocolError, RunnerRpc, RunnerRpcError } from "./rpc.ts";
+/** runner 的入口文件，server 起 runner 时用。 */
+export { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
+import { CLAUDE_RUNNER_ENTRY as RUNNER_ENTRY } from "@opendots/claude-runner";
+export function claudeRunnerEntry(): string {
+  return RUNNER_ENTRY;
+}
+export type * from "@opendots/claude-runner/protocol";
+export { RUNNER_ERRORS, RUNNER_METHODS, RUNNER_PROTOCOL_VERSION } from "@opendots/claude-runner/protocol";

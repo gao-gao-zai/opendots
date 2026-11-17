@@ -261,6 +261,9 @@ importers:
       '@opendots/adapter-acp':
         specifier: workspace:*
         version: link:../adapter-acp
+      '@opendots/adapter-claude':
+        specifier: workspace:*
+        version: link:../adapter-claude
       '@opendots/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
@@ -307,6 +310,9 @@ importers:
       '@opendots/adapter-acp':
         specifier: workspace:*
         version: link:../adapter-acp
+      '@opendots/adapter-claude':
+        specifier: workspace:*
+        version: link:../adapter-claude
       '@opendots/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
