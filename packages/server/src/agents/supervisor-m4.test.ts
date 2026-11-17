@@ -99,7 +99,9 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
   // 核心的派活改动归 A 块：这里直接把 Agent 改成用这个条目
   sim.state.applyEvent({ type: "runtime.updated", payload: rt });
-  sim.state.applyEvent({ type: "agent.updated", payload: { ...sim.get("agents", agentId)!, runtimeId: rt.id, driver: rt.kind, ...agentOver } as Agent });
+  // 状态目录照核心的规则（runtime-records.ts 的 needsStateDir）：ACP、用 API 密钥的 Claude 有，订阅登录的 Claude 没有
+  const stateDir = rt.kind === "acp" || (rt.kind === "claude" && rt.claude?.auth !== "subscription") ? tmpName(agentId) : null;
+  sim.state.applyEvent({ type: "agent.updated", payload: { ...sim.get("agents", agentId)!, runtimeId: rt.id, driver: rt.kind, stateDir, ...agentOver } as Agent });
   const submitted: Command[] = [];
   const sink = {
     async submit(cmd: Command): Promise<CommandOutcome> {
@@ -323,6 +325,9 @@ describe("外部智能体开会话", () => {
     expect(t.opened[0]!.modelApi).toBeNull();
     expect(t.opened[0]!.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(t.tokens.size).toBe(0);
+    // 没有按 Agent 分的状态目录（用条目自己的配置目录）
+    expect(t.opened[0]!.stateDir).toBeNull();
+    expect(existsSync(join(t.dataDir, "agents", tmpName(t.agentId)))).toBe(false);
   });
 
   it("条目不存在：config_mismatch，不开进程", async () => {

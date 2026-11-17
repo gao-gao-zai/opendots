@@ -89,7 +89,10 @@ export interface ExternalAgentDeps {
   env: (input: { network: boolean; tmpDir: string | null }) => Record<string, string>;
   /** 私有临时目录（D-170），不用返回 null。 */
   tmpDir: (agentId: string) => string | null;
-  /** 按 Agent 分的状态目录 <数据目录>/agents/<名字>/。 */
+  /**
+   * 按 Agent 分的状态目录 <数据目录>/agents/<名字>/，名字是 Agent 编号 sha256 的前 12 个十六进制字符（和核心的 stateDirName 一样）。
+   * 只给 Agent.stateDir 不为空的用（ACP、用 API 密钥的 Claude；Codex 和订阅登录的 Claude 没有，m4-spec 4.2、5.3）。
+   */
   stateDir: (agentId: string) => string;
   modelApi: ModelApiAccess;
   /** 从密钥库取真密钥，没有返回 null。只在条目关了代理时把它放进环境变量。 */
@@ -223,8 +226,8 @@ export class AgentSupervisor {
     const runtimeId = a.runtimeId || CODEX_RUNTIME_ID;
     // 条目停用了照样给；不存在时抛 config_mismatch（m4-spec 2.5）
     const driver = this.deps.drivers.driverFor(runtimeId);
-    // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）；老数据和还没算出它的 Agent 退回联网开关。
-    const network = a.effectiveNetwork || a.network;
+    // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）：核心派活时算好，老数据重放时照 Codex 的规则补（完全访问为 true）。
+    const network = a.effectiveNetwork;
     const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
     const token = this.deps.mcp.issueToken(agentId, generation);
     let session: AgentSession;
@@ -296,8 +299,9 @@ export class AgentSupervisor {
     if (!rt) throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
     const tmpDir = ext.tmpDir(a.id);
     if (tmpDir) await ensureDir(tmpDir);
-    const stateDir = ext.stateDir(a.id);
-    await ensureAgentStateDir(stateDir);
+    // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
+    const stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
+    if (stateDir) await ensureAgentStateDir(stateDir);
     const env = ext.env({ network, tmpDir });
     const api = rt.modelApi;
     const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
@@ -370,8 +374,7 @@ export class AgentSupervisor {
         const p = e.body.payload;
         const headCommit = await this.headOf(p.agentId);
         // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
-        const sessionId = (p as { sessionId?: unknown }).sessionId;
-        const l = await this.open(p.agentId, p.generation, null, typeof sessionId === "string" ? sessionId : undefined);
+        const l = await this.open(p.agentId, p.generation, null, p.sessionId);
         await l.session.startTurn({ turnId: p.turnId, text: p.text });
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit };
       },
