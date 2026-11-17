@@ -66,6 +66,27 @@ describe("probeClaudeRuntime", () => {
     expect(r.sdk.last.pushed).toEqual([]);
   });
 
+  it("结束检测：runner 退了马上整组 SIGKILL（不等宽限期）；宽限期一到不管退没退再补一次", async () => {
+    const r = new InProcessRunner();
+    const kills: string[] = [];
+    const timers: { fn: () => void; ms: number }[] = [];
+    const d = deps(r, {
+      probeSpawn: () => {
+        const c = r.probeChild();
+        return { ...c, kill: (sig?: NodeJS.Signals) => void kills.push(sig ?? "SIGTERM") };
+      },
+      timers: { setTimeout: (fn: () => void, ms: number) => timers.push({ fn, ms }), clearTimeout: () => {} },
+    });
+    expect(await probeClaudeRuntime(d)).toMatchObject({ state: "ready" });
+    expect(r.stdinClosed).toBe(true);
+    expect(kills).toEqual(["SIGKILL"]);
+    const grace = timers.find((t) => t.ms === 5000);
+    expect(grace).toBeDefined();
+    grace!.fn();
+    await Promise.resolve();
+    expect(kills).toEqual(["SIGKILL", "SIGKILL"]);
+  });
+
   it("SDK 没装 → not_installed，不起进程", async () => {
     const r = new InProcessRunner();
     const d = deps(r, { sdkEntry: null });

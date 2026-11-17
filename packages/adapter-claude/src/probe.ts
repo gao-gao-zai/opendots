@@ -162,24 +162,32 @@ export async function probeClaudeRuntime(deps: ClaudeDriverDeps): Promise<Runtim
   }
 }
 
-/** 关掉标准输入让 runner 自己退出；5 秒不退就杀掉。 */
+/** 结束检测的 runner 时等它自己退出的宽限期。 */
+const PROBE_KILL_GRACE_MS = 5000;
+
+/**
+ * 关掉标准输入让 runner 自己退出。SDK 关 query 时只给 claude 发 SIGTERM，不理 SIGTERM 的 claude 会留下来
+ * （第 15 节第 15 条），所以：
+ * - runner 自己退了就先返回，同时整组补一个 SIGKILL：领头的 runner 没了，组里剩下的已经没人管；
+ * - 宽限期一到，不管 runner 退没退，整组再补一个 SIGKILL（不在了就算了）。
+ */
 async function shutdown(child: ProbeChild, exited: Promise<unknown>, timers: Timers): Promise<void> {
   try {
     child.stdin.end();
   } catch {
     // 已经关了
   }
-  let timer: unknown;
-  const late = new Promise<"late">((r) => {
-    timer = timers.setTimeout(() => r("late"), 5000);
-  });
-  const r = await Promise.race([exited.then(() => "done" as const), late]);
-  if (timer !== undefined) timers.clearTimeout(timer);
-  if (r === "late") {
+  const killGroup = (): void => {
     try {
       child.kill("SIGKILL");
     } catch {
-      // 已经退了
+      // 组里已经没有进程
     }
-  }
+  };
+  const late = new Promise<"late">((r) => {
+    timers.setTimeout(() => r("late"), PROBE_KILL_GRACE_MS);
+  });
+  void late.then(killGroup);
+  const r = await Promise.race([exited.then(() => "done" as const), late]);
+  if (r === "done") killGroup();
 }

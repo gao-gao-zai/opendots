@@ -11,19 +11,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { InitializeResult, ProbeResult, RunnerAgentEvent, RunnerDriverItem, RunnerDriverRequest, SessionOpenParams } from "../src/protocol.ts";
+import { realSdkEntry } from "./real-sdk/sdk-entry.ts";
 import { allUserText, lastUserMessage, startFakeApi, startFakeMcp, systemText, textOf, type FakeApi, type FakeApiRequest, type FakeMcp } from "./real-sdk/fake-api.ts";
 
-function findSdkEntry(dir: string): string | null {
-  const candidates = [
-    path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs"),
-    path.join(dir, "@anthropic-ai", "claude-agent-sdk", "sdk.mjs"),
-    path.join(dir, "sdk.mjs"),
-  ];
-  return candidates.find((c) => fs.existsSync(c)) ?? null;
-}
-
 const SDK_DIR = process.env.OPENDOTS_CLAUDE_SDK_DIR ? path.resolve(process.env.OPENDOTS_CLAUDE_SDK_DIR) : null;
-const SDK_ENTRY = SDK_DIR ? findSdkEntry(SDK_DIR) : null;
+const SDK_ENTRY = realSdkEntry();
 const IN_NETNS = process.env.OPENDOTS_CLAUDE_SDK_NETNS === "1";
 const RUNNER_MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const THIS_FILE = fileURLToPath(import.meta.url);

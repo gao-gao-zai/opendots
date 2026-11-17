@@ -2,6 +2,7 @@
 // 安装 Claude Agent SDK（m4-spec 5.2）：你在网页上点"安装"后，用 OpenDots 带的 npm 装到
 // `<数据目录>/claude-sdk/<SDK 版本>/`。SDK 是 Anthropic 的商业条款，不随仓库、锁文件、安装包分发，只在这里下载。
 // 只下载，不调模型；不自动升级（D-53）。
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CLAUDE_SDK_PACKAGES, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
@@ -36,6 +37,10 @@ export interface ClaudeInstallResult {
 const SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
 /** npm 装 SDK（带 371 MB 的 claude）可能很慢。 */
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
+const VERSION_DIR = /^\d+\.\d+\.\d+/;
+
+/** 正在装的安装位置：同一个位置一次只装一份，第二份直接拒绝。 */
+const installing = new Set<string>();
 
 /** 某个版本的 SDK 装在哪。 */
 export function claudeSdkPrefix(dataDir: string, version: string = CLAUDE_TESTED_SDK_VERSION): string {
@@ -55,6 +60,8 @@ export function findClaudeSdk(dataDir: string): string | null {
   } catch {
     return null;
   }
+  // 只认版本号样子的目录：装到一半的暂存目录（.staging-…）、换下来的旧目录（.old-…）都不算。
+  versions = versions.filter((v) => VERSION_DIR.test(v));
   versions.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   for (const v of versions) {
     const entry = claudeSdkEntry(dataDir, v);
@@ -108,46 +115,102 @@ function hasBundledClaude(prefix: string): boolean {
   return names.some((n) => n.startsWith(`${SDK_PACKAGE.slice("@anthropic-ai/".length)}-${process.platform}-`) && fs.existsSync(path.join(scope, n, exe)));
 }
 
-/** 装 SDK。失败时把 npm 的输出原文带回去，可以重试。 */
+/**
+ * 装 SDK。失败时把 npm 的输出原文带回去，可以重试。
+ * 同一个版本一次只装一份（第二份直接拒绝）；先装进暂存目录，装好、核对过再换到正式位置，
+ * 所以装到一半、装失败都不会留下一份看着能用的 SDK。
+ */
 export async function installClaudeSdk(runtime: AgentRuntime, deps: ClaudeInstallDeps): Promise<ClaudeInstallResult> {
   const prefix = claudeSdkPrefix(deps.dataDir);
+  if (installing.has(prefix)) return { ok: false, message: `Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION} 正在安装，等这次装完再试` };
+  installing.add(prefix);
+  try {
+    return await installLocked(runtime, deps, prefix);
+  } finally {
+    installing.delete(prefix);
+  }
+}
+
+async function installLocked(runtime: AgentRuntime, deps: ClaudeInstallDeps, prefix: string): Promise<ClaudeInstallResult> {
   const ownExecutable = Boolean(runtime.claude?.executable);
+  const staging = path.join(path.dirname(prefix), `.staging-${path.basename(prefix)}-${randomBytes(4).toString("hex")}`);
   try {
-    fs.mkdirSync(prefix, { recursive: true });
+    fs.mkdirSync(staging, { recursive: true });
     // 有自己的 package.json，npm 就不会往上找别的项目。
-    const pj = path.join(prefix, "package.json");
-    if (!fs.existsSync(pj)) fs.writeFileSync(pj, `${JSON.stringify({ name: "opendots-claude-sdk", private: true }, null, 2)}\n`);
+    fs.writeFileSync(path.join(staging, "package.json"), `${JSON.stringify({ name: "opendots-claude-sdk", private: true }, null, 2)}\n`);
   } catch (e) {
-    return { ok: false, message: `建不了安装目录 ${prefix}：${e instanceof Error ? e.message : String(e)}` };
+    return { ok: false, message: `建不了安装目录 ${staging}：${e instanceof Error ? e.message : String(e)}` };
   }
-  const args = [...deps.npm.args, ...claudeInstallArgs(prefix, ownExecutable)];
-  deps.log(`安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}（Anthropic 商业条款）到 ${prefix}`);
-  deps.log(`$ ${[deps.npm.command, ...args].join(" ")}`);
-  let r: { code: number | null; stdout: string; stderr: string };
   try {
-    r = await deps.spawnInstall(deps.npm.command, args, { cwd: prefix, timeoutMs: INSTALL_TIMEOUT_MS });
+    const args = [...deps.npm.args, ...claudeInstallArgs(staging, ownExecutable)];
+    deps.log(`安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}（Anthropic 商业条款）到 ${prefix}`);
+    deps.log(`$ ${[deps.npm.command, ...args].join(" ")}`);
+    let r: { code: number | null; stdout: string; stderr: string };
+    try {
+      r = await deps.spawnInstall(deps.npm.command, args, { cwd: staging, timeoutMs: INSTALL_TIMEOUT_MS });
+    } catch (e) {
+      return { ok: false, message: `跑不了 npm：${e instanceof Error ? e.message : String(e)}` };
+    }
+    for (const line of `${r.stdout}\n${r.stderr}`.split("\n")) if (line.trim()) deps.log(line);
+    if (r.code !== 0) {
+      const out = tail(r.stderr || r.stdout);
+      return {
+        ok: false,
+        message: `安装 Claude Agent SDK 失败（npm 退出码 ${String(r.code)}）。网络问题可以改代理设置后重试（经代理装包 TLS 握手失败过，直连才成功）。${out ? `\n${out}` : ""}`,
+      };
+    }
+    const stagedEntry = path.join(staging, path.relative(prefix, claudeSdkEntry(deps.dataDir)));
+    const version = installedVersion(staging);
+    if (!fs.existsSync(stagedEntry) || version !== CLAUDE_TESTED_SDK_VERSION) {
+      return { ok: false, message: `npm 说装好了，但找不到 ${SDK_PACKAGE} ${CLAUDE_TESTED_SDK_VERSION} 的入口文件（${stagedEntry}，装上的版本 ${String(version)}）` };
+    }
+    const bundled = ownExecutable || hasBundledClaude(staging);
+    const moved = replaceDir(staging, prefix);
+    if (moved) return { ok: false, message: `装好了，但换不到 ${prefix}（可能有 Agent 正在用这个版本，先停掉再重装）：${moved}` };
+    const entry = claudeSdkEntry(deps.dataDir);
+    if (!bundled) {
+      return {
+        ok: true,
+        sdkEntry: entry,
+        message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}，但 SDK 自带的 claude 程序没有装上（这个平台没有，或者 npm 跳过了可选依赖）；检测时会在 PATH 里找 claude`,
+      };
+    }
+    return { ok: true, sdkEntry: entry, message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}` };
+  } finally {
+    try {
+      fs.rmSync(staging, { recursive: true, force: true });
+    } catch {
+      // 删不掉的暂存目录留着，findClaudeSdk 不认 .staging-… 目录
+    }
+  }
+}
+
+/** 把暂存目录换到正式位置；原来有一份就先挪开、换好再删。出错时返回原因。 */
+function replaceDir(staging: string, prefix: string): string | null {
+  const old = fs.existsSync(prefix) ? path.join(path.dirname(prefix), `.old-${path.basename(prefix)}-${randomBytes(4).toString("hex")}`) : null;
+  try {
+    if (old) fs.renameSync(prefix, old);
   } catch (e) {
-    return { ok: false, message: `跑不了 npm：${e instanceof Error ? e.message : String(e)}` };
+    return e instanceof Error ? e.message : String(e);
   }
-  for (const line of `${r.stdout}\n${r.stderr}`.split("\n")) if (line.trim()) deps.log(line);
-  if (r.code !== 0) {
-    const out = tail(r.stderr || r.stdout);
-    return {
-      ok: false,
-      message: `安装 Claude Agent SDK 失败（npm 退出码 ${String(r.code)}）。网络问题可以改代理设置后重试（经代理装包 TLS 握手失败过，直连才成功）。${out ? `\n${out}` : ""}`,
-    };
+  try {
+    fs.renameSync(staging, prefix);
+  } catch (e) {
+    if (old) {
+      try {
+        fs.renameSync(old, prefix);
+      } catch {
+        // 挪不回去：旧的那份留在 .old-… 里
+      }
+    }
+    return e instanceof Error ? e.message : String(e);
   }
-  const entry = claudeSdkEntry(deps.dataDir);
-  const version = installedVersion(prefix);
-  if (!fs.existsSync(entry) || version !== CLAUDE_TESTED_SDK_VERSION) {
-    return { ok: false, message: `npm 说装好了，但找不到 ${SDK_PACKAGE} ${CLAUDE_TESTED_SDK_VERSION} 的入口文件（${entry}，装上的版本 ${String(version)}）` };
+  if (old) {
+    try {
+      fs.rmSync(old, { recursive: true, force: true });
+    } catch {
+      // 删不掉（文件还在用）：留着，findClaudeSdk 不认 .old-… 目录
+    }
   }
-  if (!ownExecutable && !hasBundledClaude(prefix)) {
-    return {
-      ok: true,
-      sdkEntry: entry,
-      message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}，但 SDK 自带的 claude 程序没有装上（这个平台没有，或者 npm 跳过了可选依赖）；检测时会在 PATH 里找 claude`,
-    };
-  }
-  return { ok: true, sdkEntry: entry, message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}` };
+  return null;
 }
