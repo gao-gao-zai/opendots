@@ -3,13 +3,14 @@
 // 总 Dot 不派 Agent、不合并（D-104），所以没有 Agent 和合并记录两块。
 // 里程碑 3（m3-spec 9.2）：每个专业 Dot 加"记忆 N 条"，链接到记忆页。
 import { useDots, useInfoTasks, useMemories, useWorkOrders } from "../../api/queries.ts";
+import { DotStateBadge } from "../../components/DotState.tsx";
 import { DrawerSection } from "../../components/Drawer.tsx";
 import { Row, Rows } from "../../components/Layout.tsx";
-import { Avatar, StatusDot, Tag } from "../../components/Status.tsx";
+import { Avatar, Tag } from "../../components/Status.tsx";
 import { Empty, ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE, isOldToolset } from "../../lib/status.ts";
-import { dotPauseReason, dotStatus, label } from "../../i18n/zh.ts";
+import { dotPauseReason, label } from "../../i18n/zh.ts";
 import { DEFAULT_CLOSED_WITHIN, boardColumns, filterWorkOrders } from "../work-orders/workOrders.ts";
 import { InfoRow, WorkOrderRow } from "./drawer/rows.tsx";
 import { useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
@@ -92,7 +93,7 @@ export function ChiefSidePanel({ dotId }: { dotId: string }) {
                       </Tag>
                     ) : undefined
                   }
-                  status={<StatusDot status={d.status} label={label(dotStatus, d.status)} />}
+                  status={<DotStateBadge dot={d} />}
                 />
               );
             })}

@@ -12,6 +12,7 @@ export function StatusBadge({ status, text, title }: { status: string; text: str
   return <StatusDot status={status} label={text} title={title} />;
 }
 
+/** 时间："今天 09:57""11月16日 20:40"（lib/format.ts 的 formatTime，不写秒）；悬停看带秒的完整时间。 */
 export function Time({ iso }: { iso: string | null | undefined }) {
   if (!iso) return <span className="muted">—</span>;
   return (

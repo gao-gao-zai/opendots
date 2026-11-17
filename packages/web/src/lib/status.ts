@@ -209,3 +209,26 @@ const TONE_DOT: Record<Tone, DotKind> = { active: "run", wait: "wait", ok: "idle
 export function statusDotKind(status: string): DotKind {
   return DOT_OVERRIDES[status] ?? TONE_DOT[statusTone(status)];
 }
+
+/**
+ * Dot 在导航里的状态点（侧栏头像、对话页顶栏、层级图、设置里的 Dot 列表都用它，README 第 5 条）。
+ * Dot 自己的 status 大多时候是 idle（这一轮做完就空闲），只看它导航里全是灰点；所以把它名下的事算进来：
+ * - err 红：Dot 出错，或者被失控保护停下（暂停原因不是"你暂停的"）；
+ * - wait 琥珀：有等你回复的请求归在它名下（审批、提问都算）；你暂停的、上下文满了的也在等你；
+ * - run 绿：Dot 正在跑一轮，或者它名下有 Agent 正在跑；
+ * - idle 灰：别的情况。
+ * requests 只传还在等的（GET /requests?status=pending）。
+ */
+export function dotDisplayKind(
+  dot: { id: string; status: string; pauseReason?: string | null },
+  agents: readonly { dotId?: string | null; status: string }[],
+  requests: readonly { dotId?: string | null }[],
+): DotKind {
+  if (dot.status === "error") return "err";
+  if (dot.status === "paused" && dot.pauseReason && dot.pauseReason !== "user") return "err";
+  if (requests.some((r) => r.dotId === dot.id)) return "wait";
+  if (dot.status === "paused" || dot.status === "context_full") return "wait";
+  if (dot.status === "running") return "run";
+  if (agents.some((a) => a.dotId === dot.id && statusDotKind(a.status) === "run")) return "run";
+  return "idle";
+}

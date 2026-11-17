@@ -545,6 +545,14 @@ export const t = {
     dotPending: (n: number) => `${n} 件事等你处理（要你回复的请求、未读通知）`,
     inboxRequests: (n: number) => `${n} 件事要你回复`,
     inboxUnread: (n: number) => `${n} 条未读通知`,
+    /**
+     * Dot 在导航里的状态（components/DotState.tsx）：侧栏头像上的点、对话页顶栏、层级图、设置里的 Dot 列表。
+     * Dot 自己出错、暂停、上下文满了时照旧写 dotStatus 里的那几个词，别的按它名下的事写这三个。
+     */
+    dotState: { run: "运行中", wait: "等你", idle: "空闲" },
+    dotWaiting: (n: number) => `${n} 件事等你回复`,
+    dotAgentsRunning: (n: number) => `${n} 个 Agent 运行中`,
+    dotTurnRunning: "Dot 正在处理",
     /** 底部的连接状态：这台机器上的服务、事件流到了哪一步。 */
     conn: {
       connecting: "本机 · 正在连接",

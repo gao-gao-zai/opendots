@@ -62,7 +62,8 @@ export function initialOf(name: string): string {
 }
 
 /**
- * 头像：24px 圆，同一个底色，写名字的第一个字。status 给了就在右下角画状态点（侧栏里的 Dot）。
+ * 头像：24px 圆，同一个底色，写名字的第一个字。给了 kind（或 status）就在右下角画状态点
+ * （侧栏里的 Dot 给 kind，按它名下的事算，见 DotState.tsx）。
  * empty：还没建的（虚线空心）。
  */
 export function Avatar({ name, status, kind, empty, title }: { name: string; status?: string; kind?: DotKind; empty?: boolean; title?: string }) {

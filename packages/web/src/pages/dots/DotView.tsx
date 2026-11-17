@@ -8,13 +8,13 @@ import { qk } from "../../api/keys.ts";
 import { useDot, useDotCompactions, useDotSessions, useMemories } from "../../api/queries.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
+import { DotStateBadge } from "../../components/DotState.tsx";
 import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
 import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
-import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
+import { dotPauseReason, dotRole, label } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
@@ -104,13 +104,8 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     { label: "Dot 设置", icon: "sliders", href: links.settings("dots", d.id) },
   ];
 
-  const status = (
-    <StatusDot
-      status={d.status}
-      label={label(dotStatus, d.status)}
-      title={d.status === "paused" && d.pauseReason ? label(dotPauseReason, d.pauseReason) : undefined}
-    />
-  );
+  // 和侧栏的头像点一个颜色：按 Dot 名下的事算（运行中 / 等你 / 空闲，components/DotState.tsx）
+  const status = <DotStateBadge dot={d} />;
 
   const panel = (p: Panel) =>
     p.kind === "dot" ? (
