@@ -69,7 +69,7 @@ test("场景 88：手动新开会话：不存记忆、不带摘要和原话，�
   expect(freshId).not.toBe(oldId);
   expect(sc.get("dotSessions", oldId).status).toBe("ended");
   const fresh = sc.get("dotSessions", freshId);
-  expect(fresh).toMatchObject({ compactionId: null, toolsetVersion: 3, status: "active" });
+  expect(fresh).toMatchObject({ compactionId: null, toolsetVersion: 4, status: "active" });
   // 信封标记换新
   expect(fresh.nonce).not.toBe(old.nonce);
   expect(fresh.systemPrompt).toContain(`<<od:${fresh.nonce}:item`);
