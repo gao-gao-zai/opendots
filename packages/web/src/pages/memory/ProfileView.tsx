@@ -12,7 +12,8 @@ import { Button } from "../../components/Button.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { DotName } from "../../components/links.tsx";
 import { TextArea, TextField } from "../../components/fields.tsx";
-import { ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
+import { When } from "../dots/When.tsx";
 import { t } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { RepoLagBanner, SaveError, SecretsHiddenNotice, WriteHistory } from "./MemoryBits.tsx";
@@ -119,7 +120,7 @@ export function ProfileView({ history, chiefId }: { history: boolean; chiefId: s
               <>
                 第 {p.rev} 版，最后由
                 {p.updatedBy === "user" ? "你" : <> 总 Dot（<DotName dotId={p.updatedByDotId} />）</>}
-                在 <Time iso={p.updatedAt} /> 保存。
+                在 <When iso={p.updatedAt} /> 保存。
               </>
             )}
           </>
