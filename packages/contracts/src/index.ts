@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export * from "./enums.ts";
 export * from "./ids.ts";
+export * from "./capabilities.ts";
 export * from "./entities.ts";
 export * from "./settings.ts";
 export * from "./driver.ts";

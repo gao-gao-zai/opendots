@@ -200,6 +200,14 @@ export const Settings = z.object({
       profileMaxChars: z.number().int().positive().max(20_000).default(4_000),
     })
     .prefault({}),
+  // ---- 里程碑 4（m4-spec 8.1、11.1） ----
+  /** 外部智能体。 */
+  agents: z
+    .object({
+      /** agent_spawn（工具集第 4 版）、agent.create 不指定条目时用哪个（条目编号）。工具集第 3 版一律用 rt:codex。 */
+      defaultRuntime: z.string().default("rt:codex"),
+    })
+    .prefault({}),
 });
 export type Settings = z.infer<typeof Settings>;
 

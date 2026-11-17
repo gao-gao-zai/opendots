@@ -2,6 +2,7 @@
 // 事件到读模型的映射（5.1 的"更新投影"），以及内存里的读模型（测试和回放用）。
 // server 的 SQLite 投影用同一个 projectionOf，保证两边写法一致。
 import {
+  Account,
   Agent,
   AgentTurn,
   DEFAULT_SETTINGS,
@@ -41,6 +42,8 @@ export type Projection =
   | { kind: "system"; system: SystemStatus }
   | { kind: "conflicts"; projectId: string; conflicts: { branchA: string; branchB: string; fingerprint: string }[] }
   | { kind: "secret"; name: string; deleted: boolean; ciphertext: string | null; nonce: string | null }
+  /** 从读模型里删掉一个实体（只有 runtime.deleted，m4-spec 13.1）。 */
+  | { kind: "delete"; collection: Collection; id: string }
   | { kind: "none" };
 
 const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
@@ -74,6 +77,7 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   "memory_repo.updated": "memoryRepos",
   "user_profile.updated": "userProfile",
   "dot_compaction.updated": "dotCompactions",
+  "runtime.updated": "agentRuntimes",
 };
 
 export function projectionOf(e: EventBody): Projection {
@@ -91,6 +95,8 @@ export function projectionOf(e: EventBody): Projection {
       return { kind: "conflicts", projectId: e.payload.projectId, conflicts: e.payload.conflicts };
     case "secret.updated":
       return { kind: "secret", ...e.payload };
+    case "runtime.deleted":
+      return { kind: "delete", collection: "agentRuntimes", id: e.payload.id };
     default:
       return { kind: "none" };
   }
@@ -151,16 +157,40 @@ const M3_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   dotCompactions: { schema: DotCompaction, keys: ["coveredFrom"] },
 };
 
-/** 补上里程碑 2、3 的新字段（m2-spec 7.7、m3-spec 2.2）。字段都在时原样返回同一个对象。 */
+/**
+ * 里程碑 4 给已有实体加的字段（m4-spec 2.4、3.4、6.1、13.2）。写法同 M2_FIELDS：迁移 007 不回填（PROJECTION_SCHEMA_VERSION 升到 7，
+ * 启动时按事件重建读模型），老事件（没有 runtimeId）投影成 rt:codex、Codex 的能力常量，行为和现在一样（第 15 节第 13 条）。
+ * effectiveNetwork 例外：老数据等于 network，不是 zod 的默认值 false（见 M4_DERIVED）。
+ */
+const M4_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  agents: { schema: Agent, keys: ["driver", "runtimeId", "levelRequested", "capabilities", "stateDir", "costUsd"] },
+  accounts: { schema: Account, keys: ["driver", "runtimeId"] },
+};
+
+/** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
+const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
+  // 老数据没有"条目关不住网"的情况：实际联网就是联网开关（m4-spec 3.4）。
+  agents: { effectiveNetwork: (row) => row.network === true },
+};
+
+/** 补上里程碑 2、3、4 的新字段（m2-spec 7.7、m3-spec 2.2、m4-spec 13.2）。字段都在时原样返回同一个对象。 */
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;
       out ??= { ...row };
       out[k] = spec.schema.shape[k]!.parse(undefined);
+    }
+  }
+  const derived = M4_DERIVED[c];
+  if (derived) {
+    for (const [k, f] of Object.entries(derived)) {
+      if ((out ?? row)[k] !== undefined) continue;
+      out ??= { ...row };
+      out[k] = f(out);
     }
   }
   return (out ?? e) as Entities[C];
@@ -277,6 +307,9 @@ export class MemoryState implements StateView {
       case "secret":
         if (p.deleted) this.secrets.delete(p.name);
         else this.secrets.set(p.name, { ciphertext: p.ciphertext, nonce: p.nonce });
+        break;
+      case "delete":
+        this.table(p.collection).delete(p.id);
         break;
       case "none":
         break;

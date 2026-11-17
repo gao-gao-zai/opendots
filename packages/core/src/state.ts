@@ -3,6 +3,7 @@
 import type {
   Account,
   Agent,
+  AgentRuntime,
   AgentTurn,
   CheckRun,
   CommandConfig,
@@ -61,6 +62,8 @@ export interface Entities {
   memoryRepos: MemoryRepo;
   userProfile: UserProfile;
   dotCompactions: DotCompaction;
+  // 里程碑 4（m4-spec 2.2、13.2）：外部智能体条目。runtime.deleted 从读模型里删掉。
+  agentRuntimes: AgentRuntime;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -90,6 +93,7 @@ export const COLLECTIONS: readonly Collection[] = [
   "memoryRepos",
   "userProfile",
   "dotCompactions",
+  "agentRuntimes",
 ];
 
 /** 实体的主键。Dot 消息用 `<sessionId>:<ordinal>`，其余用 `id`。 */

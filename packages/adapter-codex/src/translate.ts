@@ -182,6 +182,8 @@ export function translateTokenUsage(p: NotificationParams<"thread/tokenUsage/upd
     isEstimate,
     totalTokens: p.tokenUsage.total.totalTokens,
     window: p.tokenUsage.modelContextWindow,
+    // Codex 不报花费（m4-spec 5.8 的 costUsd 只有 Claude 给）。
+    costUsd: null,
   };
 }
 

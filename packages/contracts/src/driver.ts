@@ -3,7 +3,8 @@
 // 适配器只依赖这个文件；进程管理器由 server 实现，构造适配器时注入。
 import { z } from "zod";
 import * as E from "./enums.ts";
-import { FileChange, ItemTool } from "./entities.ts";
+import type { AgentCapabilities } from "./capabilities.ts";
+import { FileChange, ItemTool, type AgentRuntime } from "./entities.ts";
 
 // ---------- 统一事件（4.3） ----------
 
@@ -78,6 +79,8 @@ export const AgentEvent = z.discriminatedUnion("type", [
     isEstimate: z.boolean(),
     totalTokens: z.number().int().nullable(),
     window: z.number().int().nullable(),
+    /** 外部智能体自己估算的会话累计花费（Claude 的 total_cost_usd，m4-spec 5.8）。Codex 不给。 */
+    costUsd: z.number().nullable().default(null),
   }),
   z.object({
     type: z.literal("account.updated"),
@@ -98,20 +101,7 @@ export interface OutputDelta {
 }
 
 // ---------- 能力（4.2） ----------
-
-export interface AgentCapabilities {
-  turns: {
-    steering: "immediate" | "after_tools" | "none";
-    steeringMergesMessages: boolean;
-    interruptStopsCommands: boolean;
-    steerDuringCompaction: boolean;
-  };
-  sessions: { resumable: boolean; resumeKeepsConfig: boolean; pendingRequestsSurviveRestart: boolean };
-  context: { canCompact: boolean; compactAcceptsInstructions: boolean };
-  workspace: { agentCanCommit: boolean };
-  reports: { supportsMcp: boolean };
-  usage: { reportsContextUsage: "exact" | "estimated_after_compaction" | "none" };
-}
+// AgentCapabilities 的 zod 定义和 Codex 的常量 CODEX_CAPABILITIES 在 capabilities.ts（m4-spec 6.1：Agent 上也存一份）。
 
 // ---------- 驱动和会话（4.2） ----------
 
@@ -134,6 +124,15 @@ export interface DriverProbe {
   message: string | null;
   /** 只关于版本的那一句提示（比如和测试过的版本不同），用来发 driver_version 通知；message 里也有。 */
   versionMessage?: string | null;
+  // ---- 里程碑 4（m4-spec 2.2、第 7 节）：条目检测结果里的几项。Codex 不给，由后台按现在的规则推。 ----
+  /** 检测出的状态；不给时由后台按 version、loggedIn 推。 */
+  state?: E.RuntimeState;
+  /** 可选的思考强度。 */
+  efforts?: string[];
+  /** 支持的档位（m4-spec 3.4）。 */
+  supportedLevels?: E.AgentPreset[];
+  /** 能力（ACP 的由 initialize 推出，m4-spec 6.1）；不给用驱动的 capabilities。 */
+  capabilities?: AgentCapabilities;
 }
 
 export interface OpenSessionInput {
@@ -155,6 +154,15 @@ export interface OpenSessionInput {
   developerInstructions: string;
   mcpServers: McpServerSpec[];
   resume: { nativeThreadId: string } | null;
+  // ---- 里程碑 4（m4-spec 4.2、5.3、5.4、9.2）。都是可选的，Codex 不用。 ----
+  /** 新开会话的编号，由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）；它就是 nativeThreadId。 */
+  sessionId?: string;
+  /** Agent 用的条目。 */
+  runtimeId?: string;
+  /** 智能体自己的状态目录（dsh 的 home、Claude 的配置目录，Agent.stateDir）。 */
+  stateDir?: string | null;
+  /** 模型接口代理（m4-spec 9.2）：地址和这代进程的令牌。不走代理（关了代理、订阅登录）时为 null。 */
+  modelApi?: { baseUrl: string; token: string } | null;
 }
 
 export type SteerResult = "steered" | "no_active_turn" | "not_steerable";
@@ -181,10 +189,31 @@ export interface AgentSession {
 }
 
 export interface AgentDriver {
-  readonly kind: "codex";
+  readonly kind: E.RuntimeKind;
   readonly capabilities: AgentCapabilities;
   probe(): Promise<DriverProbe>;
   openSession(input: OpenSessionInput): Promise<AgentSession>;
+}
+
+/** 按条目取驱动（m4-spec 2.5）。app.ts 建一个，AgentSupervisor 打开会话时按 Agent 的 runtimeId 取。 */
+export interface DriverRegistry {
+  /**
+   * 按条目取驱动。条目停用时照样给：停用只挡新派的 Agent，已经派出的要开会话、恢复会话时不能失败。
+   * 条目不存在时抛错，由执行器按"配置不可用"处理（m4-spec 2.3 保证有 Agent 用的条目删不掉）。
+   */
+  driverFor(runtimeId: string): AgentDriver;
+  /** 条目的配置变了（启用、改命令、换密钥）时重建这个条目的驱动；已经打开的会话不受影响，下次开会话时用新的。 */
+  reload(runtime: AgentRuntime): void;
+}
+
+/**
+ * 按种类构造驱动（测试注入点，m4-spec 2.5、12.1）。参数里的进程管理器用来登记进程；claude、acp 另给条目，
+ * 一个条目一个驱动。codex 只有一个条目，不给条目。
+ */
+export interface DriverFactories {
+  codex?: (processes: ProcessManager) => AgentDriver;
+  claude?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
+  acp?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
 }
 
 // ---------- 进程管理器（4.5） ----------

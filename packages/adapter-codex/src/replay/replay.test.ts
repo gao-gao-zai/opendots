@@ -218,7 +218,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
         sandboxMatches: true,
         message: "沙箱和预期一致",
       },
-      { type: "usage.updated", contextTokens: 15675, isEstimate: false, totalTokens: 72692, window: 258400 },
+      { type: "usage.updated", contextTokens: 15675, isEstimate: false, totalTokens: 72692, window: 258400, costUsd: null },
     ]);
     expectSeqs(rec);
   });
@@ -277,7 +277,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
       { path: "/work/ws1/old.txt", kind: "delete", added: 0, removed: 1 },
     ]);
     expect(items[7]?.text).toBe("done");
-    expect(rec.of("usage.updated")).toEqual([{ type: "usage.updated", contextTokens: 14342, isEstimate: false, totalTokens: 57017, window: 258400 }]);
+    expect(rec.of("usage.updated")).toEqual([{ type: "usage.updated", contextTokens: 14342, isEstimate: false, totalTokens: 57017, window: 258400, costUsd: null }]);
     expect(rec.of("account.updated")[0]).toMatchObject({ usedPercent: 6, resetsAt: "2026-11-21T08:44:08.000Z", reached: false });
     expect(rec.of("limit.reached")).toEqual([]);
     expect(rec.outputs).toEqual([
@@ -495,7 +495,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
       [null, "compaction", "in_progress"],
       [null, "compaction", "completed"],
     ]);
-    expect(rec.of("usage.updated")).toEqual([{ type: "usage.updated", contextTokens: 18577, isEstimate: true, totalTokens: 57017, window: 258400 }]);
+    expect(rec.of("usage.updated")).toEqual([{ type: "usage.updated", contextTokens: 18577, isEstimate: true, totalTokens: 57017, window: 258400, costUsd: null }]);
     expect(player.outbound.at(-1)).toMatchObject({ method: "turn/steer", params: { expectedTurnId: COMPACT_TURN } });
   });
 });

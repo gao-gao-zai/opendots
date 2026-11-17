@@ -13,6 +13,8 @@ import {
   type Actor,
   type AgentDriver,
   type CommandBodyInput,
+  type DriverFactories,
+  type DriverRegistry,
   type CommandOutcome,
   type DriverProbe,
   type Command,
@@ -80,8 +82,13 @@ export interface OpenDotsOptions {
   /** 平台自己的环境变量（默认 process.env），只从里面挑白名单（4.4）。 */
   hostEnv?: Readonly<Record<string, string | undefined>>;
   logger?: Logger;
-  /** 构造外部智能体的适配器；参数是登记进程用的进程管理器。默认真的 Codex。 */
+  /** 构造外部智能体的适配器；参数是登记进程用的进程管理器。默认真的 Codex。和 createDrivers.codex 同义（老场景用它）。 */
   createDriver?: (processes: ProcessManager) => AgentDriver;
+  /**
+   * 里程碑 4（m4-spec 2.5、13.3）：按种类换适配器（测试里换成假的）。codex 优先于 createDriver。
+   * 骨架阶段 claude、acp 还没接上：注册表对每个条目都给 Codex 的适配器，D 块接上 createDrivers.claude / acp。
+   */
+  createDrivers?: DriverFactories;
   /** Dot 的模型（测试里换成 faux）。 */
   dot?: {
     resolveModel?: DotRuntimeDeps["resolveModel"];
@@ -138,6 +145,8 @@ export interface OpenDots {
   readonly vault: FileSecretVault;
   readonly output: MemoryOutputFeed;
   readonly driver: AgentDriver;
+  /** 按条目取适配器（m4-spec 2.5）。骨架里每个条目都返回 Codex 的（带沙箱就绪等待的那个）。 */
+  readonly drivers: DriverRegistry;
   readonly git: Git;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -295,6 +304,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const recorder = new SpawnRecorder(processes);
   const driver: AgentDriver =
+    opts.createDrivers?.codex?.(recorder) ??
     opts.createDriver?.(recorder) ??
     createCodexDriver({
       processManager: recorder,
@@ -323,6 +333,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         if (winSandbox.effective() === a.impl) return driver.openSession(input);
       }
     },
+  };
+
+  // 里程碑 4 骨架：最小的注册表，所有条目都用 Codex（D 块按 runtime.kind 分派、按条目缓存、reload 时换掉）。
+  const drivers: DriverRegistry = {
+    driverFor: () => gatedDriver,
+    reload: () => {},
   };
 
   const mcp = new McpReportServer({ sink: bus, ids: idGen, clock, paths, logger, redactText: (t) => vault.redactText(t) });
@@ -554,6 +570,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     vault,
     output,
     driver,
+    drivers,
     git,
     clock,
     ids: idGen,

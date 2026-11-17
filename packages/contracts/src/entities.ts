@@ -2,6 +2,8 @@
 // 实体快照（m1-spec 2.1、4.3、5.7）。事件里带的就是这些快照，投影按编号覆盖写入。
 import { z } from "zod";
 import * as E from "./enums.ts";
+import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
+import { CODEX_RUNTIME_ID } from "./ids.ts";
 
 const Iso = z.string(); // ISO 8601 时间
 const Json = z.unknown();
@@ -381,7 +383,8 @@ export const Agent = z.object({
   workOrderId: z.string().nullable(),
   workspaceId: z.string(),
   accountId: z.string(),
-  driver: z.literal("codex"),
+  /** 条目的种类（m4-spec 2.4），派活时由条目定下，方便按种类查询。里程碑 1～3 只有 codex。 */
+  driver: E.RuntimeKind.default("codex"),
   status: E.AgentStatus,
   title: z.string(),
   /** 任务简报（第一轮的消息）。 */
@@ -473,6 +476,22 @@ export const Agent = z.object({
     .default(null),
   /** 连续失败的轮次（m2-spec 5.4）。 */
   failedTurnStreak: z.number().int().nonnegative().default(0),
+  // ---- 里程碑 4（m4-spec 2.4、3.4、6.1、13.1）。旧事件重放时由 core/src/memory.ts 的 upcast（M4_FIELDS）补上。 ----
+  /** 用的哪个外部智能体条目（m4-spec 2.4）。老事件里没有，补 rt:codex。 */
+  runtimeId: z.string().default(CODEX_RUNTIME_ID),
+  /** 请求的档位；preset 是降档后实际用的（m4-spec 3.4）。没降过档、老事件都是 null。 */
+  levelRequested: E.AgentPreset.nullable().default(null),
+  /**
+   * 实际能不能联网（m4-spec 3.4，第 15 节第 5 条）：联网开关打开，或者条目在这一档关不住网。代理变量、联网标记、批准卡片、
+   * 项目检查的默认值都看它。zod 的默认值只能是常量（false）；老事件由 upcast 按 network 补，不靠这个默认值。
+   */
+  effectiveNetwork: z.boolean().default(false),
+  /** 派活时抄下的条目能力（m4-spec 6.1），决策函数只读这一份。老事件补 Codex 的常量。 */
+  capabilities: AgentCapabilities.default(codexCapabilities),
+  /** 智能体自己的状态目录（dsh 的 home、Claude 的配置目录，m4-spec 4.2、5.3），派活时定下来。Codex 为 null。 */
+  stateDir: z.string().nullable().default(null),
+  /** 外部智能体估算的会话累计花费（Claude 的 total_cost_usd，m4-spec 5.8）。别家为 null。 */
+  costUsd: z.number().nullable().default(null),
 });
 export type Agent = z.infer<typeof Agent>;
 
@@ -661,9 +680,10 @@ export const Merge = z.object({
 });
 export type Merge = z.infer<typeof Merge>;
 
+/** 账号（D-156）。里程碑 4 起一个条目一个账号，编号由 accountIdFor(条目编号) 算（m4-spec 2.2、2.4）。 */
 export const Account = z.object({
   id: z.string(),
-  driver: z.literal("codex"),
+  driver: E.RuntimeKind.default("codex"),
   label: z.string(),
   limitedUntil: Iso.nullable(),
   /** 最近一次额度快照（D-156）。 */
@@ -671,8 +691,109 @@ export const Account = z.object({
     .object({ usedPercent: z.number().nullable(), resetsAt: Iso.nullable(), at: Iso, raw: Json.nullable() })
     .nullable(),
   updatedAt: Iso,
+  // ---- 里程碑 4（m4-spec 2.4）。旧事件重放时由 upcast（M4_FIELDS）补上。 ----
+  /** 属于哪个条目。老事件里只有 acc:codex:default，补 rt:codex。 */
+  runtimeId: z.string().default(CODEX_RUNTIME_ID),
 });
 export type Account = z.infer<typeof Account>;
+
+// ---------- 里程碑 4：外部智能体条目（m4-spec 2.2） ----------
+
+/** 按档位填的启动设置（m4-spec 3.7）：模式编号、额外的环境变量和参数。填了的档位才算支持。 */
+export const RuntimeLevelLaunch = z.object({
+  /** 开会话后用 session/set_mode 切到的模式编号（智能体声明了 modes 的）。 */
+  modeId: z.string().nullable().default(null),
+  /** 额外的环境变量（不含密钥）。 */
+  env: z.record(z.string(), z.string()).default({}),
+  args: z.array(z.string()).default([]),
+});
+export type RuntimeLevelLaunch = z.infer<typeof RuntimeLevelLaunch>;
+
+/** 启动命令（m4-spec 2.2），只有 acp 有。 */
+export const RuntimeLaunch = z.object({
+  command: z.string(),
+  args: z.array(z.string()).default([]),
+  /** 不含密钥的环境变量。 */
+  env: z.record(z.string(), z.string()).default({}),
+  /** 环境变量名 → 密钥库里的密钥名。只在关了代理时用（m4-spec 9.2，第 15 节第 1 条）。 */
+  secretEnv: z.record(z.string(), z.string()).default({}),
+  /** 注册表来的：注册表里的编号和版本（m4-spec 4.7）。 */
+  registryId: z.string().nullable().default(null),
+  registryVersion: z.string().nullable().default(null),
+  /** 按档位的设置（m4-spec 3.7）。内置 dsh 的由平台按 3.2 节生成。 */
+  levels: z.partialRecord(E.AgentPreset, RuntimeLevelLaunch).default({}),
+});
+export type RuntimeLaunch = z.infer<typeof RuntimeLaunch>;
+
+/** 模型接口（m4-spec 9.2），claude 和 acp 有；订阅登录的 Claude 条目没有。 */
+export const RuntimeModelApi = z.object({
+  /** 上游模型接口地址。 */
+  upstreamUrl: z.string(),
+  /** 密钥库里的密钥名。 */
+  secretName: z.string(),
+  /** 经本机代理（默认开，D-269）；关了就是把真密钥放进环境变量。 */
+  useProxy: z.boolean().default(true),
+  /** 其他 ACP 条目：令牌放进哪个环境变量。 */
+  tokenEnv: z.string().optional(),
+  /** 其他 ACP 条目：接口地址放进哪个环境变量。 */
+  baseUrlEnv: z.string().optional(),
+  /** 代理在三条模型接口之外多放行的路径（内置 dsh 的 /v1/files，m4-spec 4.8）。 */
+  extraPaths: z.array(z.string()).optional(),
+});
+export type RuntimeModelApi = z.infer<typeof RuntimeModelApi>;
+
+/** Claude 条目的设置（m4-spec 5.6）。 */
+export const RuntimeClaude = z.object({
+  /** 认证方式只能在没有未归档的 Agent 用这个条目时改（m4-spec 2.2、5.3）。 */
+  auth: E.ClaudeAuth,
+  /** 订阅登录时条目自己的配置目录；API 密钥时按 Agent 分开，这里为 null。 */
+  configDir: z.string().nullable().default(null),
+  /** claude 程序的路径；为空在 PATH 里找。 */
+  executable: z.string().nullable().default(null),
+});
+export type RuntimeClaude = z.infer<typeof RuntimeClaude>;
+
+/** 最近一次检测的结果（m4-spec 2.2、第 7 节）。 */
+export const RuntimeStatus = z.object({
+  state: E.RuntimeState,
+  version: z.string().nullable().default(null),
+  /** 只关于版本的那一句提示（低于或高于测试过的版本，m4-spec 7.2）。 */
+  versionMessage: z.string().nullable().default(null),
+  /** Dot 和网页看到的模型名（ACP 的是显示名，m4-spec 4.3）。 */
+  models: z.array(z.string()).default([]),
+  /** 可选的思考强度。 */
+  efforts: z.array(z.string()).default([]),
+  /** 支持的档位（m4-spec 3.4）。 */
+  supportedLevels: z.array(E.AgentPreset).default([]),
+  /** 能力（m4-spec 6.1）；还没检测出来为 null。 */
+  capabilities: AgentCapabilities.nullable().default(null),
+  message: z.string().nullable().default(null),
+  probedAt: Iso.nullable().default(null),
+});
+export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
+
+/** 外部智能体条目（m4-spec 2.2）：一家外部智能体加一套认证，也是一个账号。 */
+export const AgentRuntime = z.object({
+  /** 内置的 rt:codex、rt:claude、rt:acp:deepseek-harness；你加的 rt_<uuidv7>。 */
+  id: z.string(),
+  kind: E.RuntimeKind,
+  /** 显示名，也是 Dot 在 agent_spawn 里填的名字。全局唯一（m4-spec 8.1）。 */
+  name: z.string(),
+  source: E.RuntimeSource,
+  /** 停用只挡新派的 Agent（m4-spec 2.5）。 */
+  enabled: z.boolean(),
+  /** accountIdFor(id)。 */
+  accountId: z.string(),
+  /** 为空用这家自己的默认。Codex 的默认模型仍在 settings.codex（m4-spec 2.2）。 */
+  defaultModel: z.string().nullable().default(null),
+  launch: RuntimeLaunch.nullable().default(null),
+  modelApi: RuntimeModelApi.nullable().default(null),
+  claude: RuntimeClaude.nullable().default(null),
+  status: RuntimeStatus,
+  createdAt: Iso,
+  updatedAt: Iso,
+});
+export type AgentRuntime = z.infer<typeof AgentRuntime>;
 
 export const ManagedProcess = z.object({
   id: z.string(),

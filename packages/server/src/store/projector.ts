@@ -18,8 +18,10 @@ export const PROJECTION_NAME = "read_model";
  * Dot、DotSession、DotTurn 的新字段由 core/memory.ts 的 upcastEntity 补默认值（M3_FIELDS）。
  * 6：整体审查后 DotCompaction 加的 coveredFrom（M3_FIELDS）。读模型表里的行读回来只是 JSON.parse，不经过 upcastEntity，
  * 版本 5 的库里已有的压缩记录靠重建补上。
+ * 7：里程碑 4（m4-spec 13.2）。007_agent_runtimes.sql 的 agent_runtimes 表和 agents、accounts 的新列靠重建写上；
+ * 老事件（没有 runtimeId）由 core/memory.ts 的 upcastEntity 补成 rt:codex、Codex 的能力常量、effectiveNetwork 等于 network（M4_FIELDS）。
  */
-export const PROJECTION_SCHEMA_VERSION = 6;
+export const PROJECTION_SCHEMA_VERSION = 7;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 
@@ -83,6 +85,11 @@ export class Projector {
           );
         }
         break;
+      case "delete": {
+        const spec = TABLES[p.collection];
+        this.db.run(`DELETE FROM ${spec.table} WHERE ${spec.pk[0]} = ?`, p.id);
+        break;
+      }
       case "none":
         break;
     }

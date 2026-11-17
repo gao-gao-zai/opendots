@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试用的实体和事件。
-import type { Agent, Dot, DotMessage, EventBody, Item, Notification, Request, StoredEvent, Workspace } from "@opendots/contracts";
+import { codexCapabilities, type Agent, type Dot, type DotMessage, type EventBody, type Item, type Notification, type Request, type StoredEvent, type Workspace } from "@opendots/contracts";
 
 const AT = "2026-11-15T10:00:00.000Z";
 
@@ -55,6 +55,12 @@ export function agent(over: Partial<Agent> = {}): Agent {
     patrolMark: null,
     errorStreak: null,
     failedTurnStreak: 0,
+    runtimeId: "rt:codex",
+    levelRequested: null,
+    effectiveNetwork: false,
+    capabilities: codexCapabilities(),
+    stateDir: null,
+    costUsd: null,
     ...over,
   };
 }
