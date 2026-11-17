@@ -2,10 +2,12 @@
 // 对话的样子（设计稿 dot.html、chief.html）：thread.ts 整理好的一块块画出来。
 // - 你说的话：右边浅灰气泡；Dot 写的字：一段正文，没有头像和名字，悬停时右下角出现时间；
 // - 总 Dot 下的单：一张"下了 N 张任务单"的卡片，每张一行（编号、标题、截止、交给谁）；
-// - 状态更新、Dot 调用的工具、思考：并成一行"N 条状态更新 · M 个操作"，点开一条条看，每条还能再展开看原文；
+// - 状态更新、Dot 调用的工具、思考：同一段里并成一行"N 条状态更新 · M 个操作 · 今天 09:14 – 09:31"，点开一条条看，
+//   每条还能再展开看原文；紧挨在回复前面、只有 Dot 自己操作的那一组不占一行，悬停回复时右下角"N 个操作"点开看（thread.ts）；
 // - Agent 汇报、Dot 发来的消息、任务单往来、信息搜集结果：折成一行的卡片，点开看全文；
 // - 任务单和 Agent 的链接点了在右边抽屉里打开（DotView 在外层拦下点击）。
 // 样子在 styles/conversation.css（cv-）。
+import { Fragment, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { useAgent } from "../../api/queries.ts";
 import { AssistantError, DotMessageBody, MemoryToolTitle, ToolCallDetail, roleLabel } from "../../components/DotMessageView.tsx";
@@ -21,7 +23,7 @@ import { links } from "../../lib/router.ts";
 import { dotMailKind, envelopeKind, infoMode, label, reportStatus, workOrderStatus } from "../../i18n/zh.ts";
 import { argString, argsOf, eventCounts, reportStatusOf, resultJson } from "./thread.ts";
 import type { DispatchCall, ThreadBlock, ThreadEvent, ToolCallBlock } from "./thread.ts";
-import { clockTime, dayLabel, friendlyTime, fullTime } from "./time.ts";
+import { clockTime, dayKey, dayLabel, friendlyTime, fullTime } from "./time.ts";
 import { When } from "./When.tsx";
 import { numLabel, useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
 import type { WorkOrderIndex } from "./drawer/workOrderIndex.ts";
@@ -282,47 +284,124 @@ function EventDetail({ e, dotId, nonce }: { e: ThreadEvent; dotId: string; nonce
   }
 }
 
-function EventsLine({ events, dotId, nonce }: { events: ThreadEvent[]; dotId: string; nonce: string | null }) {
+/** 折起来的一行里的一条条：时间、一句话，点开看原文。 */
+function EventList({ events, dotId, nonce }: { events: ThreadEvent[]; dotId: string; nonce: string | null }) {
+  return (
+    <ul>
+      {events.map((e) => (
+        <li key={e.key} className={e.excluded ? "is-excluded" : undefined}>
+          <details className="cv-ev">
+            <summary>
+              <time className="time" dateTime={e.at} title={fullTime(e.at)}>
+                {clockTime(e.at)}
+              </time>
+              <span className="what">
+                <EventLine e={e} dotId={dotId} />
+              </span>
+            </summary>
+            <div className="cv-ev-body">
+              {e.excluded && <Tag>不进入上下文</Tag>}
+              <EventDetail e={e} dotId={dotId} nonce={nonce} />
+            </div>
+          </details>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** ["3 条状态更新", "2 个操作"]。 */
+function countParts(events: readonly ThreadEvent[]): string[] {
   const c = eventCounts(events);
-  const parts = [
+  return [
     c.items && `${c.items} 条状态更新`,
     c.calls && `${c.calls} 个操作`,
     c.thinking && `思考 ${c.thinking} 次`,
     c.other && `${c.other} 条其他消息`,
-  ].filter(Boolean);
-  const from = clockTime(events[0]!.at);
-  const to = clockTime(events.at(-1)!.at);
+  ].filter((x): x is string => !!x);
+}
+
+/** "3 条状态更新 · 2 个操作"。 */
+function countText(events: readonly ThreadEvent[]): string {
+  return countParts(events).join(" · ");
+}
+
+/** 时间范围"今天 09:14 – 09:31"；同一分钟只写一个，跨天的两头都写日期。 */
+export function rangeText(from: string, to: string, now: Date = new Date()): string {
+  const a = friendlyTime(from, now);
+  if (clockTime(from) === clockTime(to) && dayKey(from) === dayKey(to)) return a;
+  return `${a} – ${dayKey(from) === dayKey(to) ? clockTime(to) : friendlyTime(to, now)}`;
+}
+
+function EventsLine({ events, dotId, nonce }: { events: ThreadEvent[]; dotId: string; nonce: string | null }) {
+  const c = eventCounts(events);
+  const from = events[0]!.at;
+  const to = events.at(-1)!.at;
   return (
     <details className="cv-sys">
       <summary>
         <Icon name="activity" size="sm" />
-        <span>{parts.join(" · ")}</span>
-        {c.errors > 0 && <StatusDot kind="err" label={`${c.errors} 个出错`} />}
-        <span>·</span>
-        <span className="num-tab">{from === to ? from : `${from} – ${to}`}</span>
+        {countParts(events).map((t) => (
+          <Fragment key={t}>
+            <span>{t}</span>
+            <span aria-hidden="true">·</span>
+          </Fragment>
+        ))}
+        {c.errors > 0 && (
+          <>
+            <StatusDot kind="err" label={`${c.errors} 个出错`} />
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        <span className="num-tab" title={`${fullTime(from) ?? ""} – ${fullTime(to) ?? ""}`}>
+          {rangeText(from, to)}
+        </span>
         <Icon name="chevRight" size="xs" className="chev" />
       </summary>
-      <ul>
-        {events.map((e) => (
-          <li key={e.key} className={e.excluded ? "is-excluded" : undefined}>
-            <details className="cv-ev">
-              <summary>
-                <time className="time" dateTime={e.at} title={fullTime(e.at)}>
-                  {clockTime(e.at)}
-                </time>
-                <span className="what">
-                  <EventLine e={e} dotId={dotId} />
-                </span>
-              </summary>
-              <div className="cv-ev-body">
-                {e.excluded && <Tag>不进入上下文</Tag>}
-                <EventDetail e={e} dotId={dotId} nonce={nonce} />
-              </div>
-            </details>
-          </li>
-        ))}
-      </ul>
+      <EventList events={events} dotId={dotId} nonce={nonce} />
     </details>
+  );
+}
+
+/**
+ * Dot 的一段回复：纯正文。悬停时右下角出现时间；回复前面有 Dot 自己的操作时，时间前面多一个"N 个操作"，
+ * 点了在回复下面展开那几条（键盘聚焦到它时也会出现）。
+ */
+function DotReply({ b, dotId, nonce, idx }: { b: Extract<ThreadBlock, { type: "dot" }>; dotId: string; nonce: string | null; idx: WorkOrderIndex }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const hasOps = b.ops.length > 0;
+  return (
+    <div className={`cv-dot${b.excluded ? " is-excluded" : ""}${open ? " is-ops-open" : ""}`}>
+      <div className="cv-dot-body">
+        <Prose text={b.text} idx={idx} />
+      </div>
+      {b.dispatch.length > 0 && <DispatchCard dispatch={b.dispatch} idx={idx} />}
+      {hasOps && (
+        <div className="cv-sys cv-ops" id={listId} hidden={!open}>
+          <EventList events={b.ops} dotId={dotId} nonce={nonce} />
+        </div>
+      )}
+      <div className="cv-meta">
+        {hasOps && (
+          <>
+            <button
+              type="button"
+              className="cv-ops-btn"
+              aria-expanded={open}
+              aria-controls={listId}
+              title={`回复前 Dot 做的事（${rangeText(b.ops[0]!.at, b.ops.at(-1)!.at)}）`}
+              onClick={() => setOpen((v) => !v)}
+            >
+              {countText(b.ops)}
+              <Icon name="chevRight" size="xs" className="chev" />
+            </button>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        <When iso={b.at} />
+      </div>
+    </div>
   );
 }
 
@@ -493,15 +572,7 @@ export function Thread({ blocks, dotId, nonce }: { blocks: readonly ThreadBlock[
               </div>
             );
           case "dot":
-            return (
-              <div key={b.key} className={`cv-dot${b.excluded ? " is-excluded" : ""}`}>
-                <div className="cv-dot-body">
-                  <Prose text={b.text} idx={idx} />
-                </div>
-                {b.dispatch.length > 0 && <DispatchCard dispatch={b.dispatch} idx={idx} />}
-                <When iso={b.at} className="cv-time" />
-              </div>
-            );
+            return <DotReply key={b.key} b={b} dotId={dotId} nonce={nonce} idx={idx} />;
           case "dispatch":
             return <DispatchCard key={b.key} dispatch={b.dispatch} idx={idx} />;
           case "events":

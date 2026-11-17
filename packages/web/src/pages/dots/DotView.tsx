@@ -112,13 +112,18 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     />
   );
 
+  // 抽屉里点"去处理"滚到对话里的请求卡之后：窄屏（< 1200px）抽屉浮在对话上面会挡住卡片，收起来
+  const closeIfFloating = () => {
+    if (window.matchMedia("(max-width: 1199px)").matches) drawer.close();
+  };
+
   const panel = (p: Panel) =>
     p.kind === "dot" ? (
       <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
     ) : p.kind === "wo" ? (
       <WorkOrderPanel key={p.id} workOrderId={p.id} />
     ) : (
-      <AgentPanel key={p.id} agentId={p.id} />
+      <AgentPanel key={p.id} agentId={p.id} onReveal={closeIfFloating} />
     );
 
   const banner = (
