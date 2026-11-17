@@ -8,7 +8,7 @@ import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createClaudeDriver } from "../src/driver.ts";
 import type { ClaudeDriverDeps } from "../src/launch.ts";
-import { probeClaudeRuntime } from "../src/probe.ts";
+import { defaultProbeSpawn, probeClaudeRuntime } from "../src/probe.ts";
 import { CLAUDE_CAPABILITIES } from "../src/versions.ts";
 import { FakeProcesses, InProcessRunner, runtime, sdkLayout } from "./harness.ts";
 
@@ -247,5 +247,20 @@ describe("真的 runner 进程", () => {
       probeEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, LANG: "C.UTF-8" },
     });
     expect(viaIndex).toMatchObject({ state: "ready" });
+  });
+
+  it.skipIf(process.platform === "win32")("强杀检测的 runner 时连它起的子进程一起杀（进程组）", async () => {
+    // 子进程起一个孙进程，孙进程继承标准输出；标准输出读到头说明两个都没了。
+    const src = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }); process.stdout.write("up\\n"); setInterval(() => {}, 1000);`;
+    const child = defaultProbeSpawn(process.execPath, ["-e", src], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+    const stdout = child.stdout as NodeJS.ReadableStream;
+    await new Promise<void>((r) => stdout.once("data", () => r()));
+    const ended = new Promise<"ended">((r) => stdout.once("end", () => r("ended")));
+    stdout.resume();
+    child.kill("SIGKILL");
+    let timer: NodeJS.Timeout | undefined;
+    const r = await Promise.race([ended, new Promise<"orphan">((res) => (timer = setTimeout(() => res("orphan"), 5000)))]);
+    clearTimeout(timer);
+    expect(r).toBe("ended");
   });
 });

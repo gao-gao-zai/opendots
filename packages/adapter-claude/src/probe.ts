@@ -20,8 +20,29 @@ import {
 /** 检测结果（interfaces：RuntimeStatus 去掉 probedAt）。 */
 export type RuntimeProbeOutcome = Omit<RuntimeStatus, "probedAt">;
 
-export const defaultProbeSpawn: ProbeSpawn = (command, args, opts) =>
-  nodeSpawn(command, args, { env: opts.env, ...(opts.cwd ? { cwd: opts.cwd } : {}), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+/**
+ * 起检测用的 runner。POSIX 上让它自己一个进程组：超时强杀时连它起的 claude 一起杀，不留孤儿（第 15 节第 15 条）。
+ * 平台自己没了时，runner 的标准输入断开，它照样关掉 query 退出。
+ */
+export const defaultProbeSpawn: ProbeSpawn = (command, args, opts) => {
+  const group = process.platform !== "win32";
+  const child = nodeSpawn(command, args, { env: opts.env, ...(opts.cwd ? { cwd: opts.cwd } : {}), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: group });
+  if (!group) return child;
+  return {
+    stdout: child.stdout,
+    stderr: child.stderr,
+    stdin: child.stdin,
+    on: child.on.bind(child),
+    kill: (signal?: NodeJS.Signals) => {
+      try {
+        if (child.pid) return process.kill(-child.pid, signal ?? "SIGTERM");
+      } catch {
+        // 进程组已经没了，退回只杀 runner
+      }
+      return child.kill(signal);
+    },
+  };
+};
 
 class ProbeTimeout extends Error {
   constructor(ms: number) {
