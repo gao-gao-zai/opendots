@@ -1,0 +1,22 @@
+{
+  "name": "opendots-spike-acp",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "install:dsh": "npm install --prefix /tmp/opendots-acp-spike/dsh --no-save --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.1",
+    "probe:dsh": "node src/probe-dsh.ts",
+    "probe:mcp": "node src/probe-dsh-mcp-compat.ts",
+    "probe:key": "env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/opendots-acp-spike/key-home node src/probe-key-exposure.ts",
+    "fake": "node src/fake-roundtrip.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.7.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

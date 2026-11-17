@@ -1,0 +1,13 @@
+{
+  "name": "opendots-spike-claude-agent-sdk",
+  "private": true,
+  "type": "module",
+  "description": "One-off spike: drive the real Claude Code CLI through @anthropic-ai/claude-agent-sdk against a fake Anthropic Messages API on 127.0.0.1 (no real model)",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.326",
+    "@anthropic-ai/claude-code": "2.1.326",
+    "@anthropic-ai/sdk": "*",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.0.0"
+  }
+}

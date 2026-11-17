@@ -1,0 +1,8 @@
+# OpenDots overlay (spike): no web tools, escalations rejected without prompting, no telemetry export rows
+- id: tool-web
+  disabled: true
+- id: approval
+  config:
+    policy: never
+- id: session-telemetry-otel
+  disabled: true
