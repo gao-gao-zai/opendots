@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 设置和表单的样式：设置页（pages/settings/*）、新建和修改 Dot、Agent 的表单
+ * （pages/dots/DotForm.tsx、pages/agents/AgentForm.tsx、components/fields.tsx）。
+ * 只有改这些的人写这个文件。共用的输入框、开关、分段选择、表单网格在 base.css，不在这里重写。
+ */

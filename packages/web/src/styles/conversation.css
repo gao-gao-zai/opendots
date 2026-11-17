@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 对话类页面的样式：Dot 对话、总管对话（pages/dots/*）、消息和信封卡片
+ * （components/DotMessageView.tsx、EnvelopeCards.tsx、DotMailCard.tsx）。
+ * 只有改对话页的人写这个文件。共用的控件、布局、抽屉、审批卡、底部输入区在 base.css，不在这里重写。
+ */

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 小的通用组件：状态、时间、编号、错误、折叠、确认按钮。
+// 小的通用组件：状态、时间、编号、错误、折叠、确认按钮。样子在 styles/base.css。
 import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiRequestError } from "../api/client.ts";
 import { formatTime, shortId } from "../lib/format.ts";
-import { statusTone } from "../lib/status.ts";
 import { t } from "../i18n/zh.ts";
+import { StatusDot } from "./Status.tsx";
 
+/** 旧写法，等于 <StatusDot status={status} label={text} title={title} />（圆点 + 文字）。新代码直接用 StatusDot。 */
 export function StatusBadge({ status, text, title }: { status: string; text: string; title?: string }) {
-  return (
-    <span className={`badge tone-${statusTone(status)}`} title={title}>
-      {text}
-    </span>
-  );
+  return <StatusDot status={status} label={text} title={title} />;
 }
 
 export function Time({ iso }: { iso: string | null | undefined }) {

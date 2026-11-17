@@ -528,6 +528,37 @@ export const t = {
     reconnecting: "重新连接中",
     closed: "已断开",
   },
+  /** 侧栏（components/Sidebar.tsx）。 */
+  shell: {
+    newDot: "新建 Dot",
+    dotSection: "Dot",
+    createChief: "创建总 Dot",
+    createChiefTitle: "总 Dot 把你交代的事分给各个专业 Dot。只能有一个",
+    noDots: "还没有 Dot",
+    collapse: "收起侧栏",
+    expand: "展开侧栏",
+    nav: "主导航",
+    workSection: "工作",
+    agentsRunning: (n: number) => `${n} 个运行中`,
+    dotPending: (n: number) => `${n} 件事等你处理（要你回复的请求、未读通知）`,
+    inboxRequests: (n: number) => `${n} 件事要你回复`,
+    inboxUnread: (n: number) => `${n} 条未读通知`,
+    /** 底部的连接状态：这台机器上的服务、事件流到了哪一步。 */
+    conn: {
+      connecting: "本机 · 正在连接",
+      replaying: "本机 · 正在补齐",
+      live: "本机 · 已连接",
+      reconnecting: "本机 · 重新连接中",
+      closed: "本机 · 已断开",
+    },
+  },
+  /** 主题（设置 · 外观，lib/theme.ts）。 */
+  theme: {
+    label: "主题",
+    system: "跟随系统",
+    light: "浅色",
+    dark: "深色",
+  },
   auth: {
     title: "请在终端里打开配对链接",
     body: "OpenDots 启动时会在终端里打印一个一次性的配对链接（5 分钟内有效）。用这个浏览器打开它，就能继续使用。",
