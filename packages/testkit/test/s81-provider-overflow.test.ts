@@ -145,7 +145,8 @@ test("场景 81：一批本身比预算还大：原样带进新会话，新会�
   expect(sc.get("dots", dot)).toMatchObject({ status: "context_full", compacting: false, currentSessionId: fresh });
   expect(sc.find("notifications", { dotId: dot, kind: "compaction_failed" })).toHaveLength(1);
 
-  // 再试一次，成功：回到 idle（手动压缩不受"紧急压缩例外"管：那一批带上去会超过触发点，原文不保留，只以"你说过的话"进新会话）
+  // 再试一次，成功：回到 idle（手动压缩不受"紧急压缩例外"管：那一批带上去会超过触发点，原文不保留，只以"你说过的话"进新会话）。
+  // 那一批是被打断、没有回复的输入：换完会话接着做一次（整体审查 races-1；之前停在 idle 不回复它）。
   faux.summaryFallback = () => fauxSummary({ extra: "- 重试成功的摘要" });
   const r2 = await web.post(`/dots/${dot}/compact`, {});
   expect(r2.status).toBeLessThan(300);
@@ -159,6 +160,11 @@ test("场景 81：一批本身比预算还大：原样带进新会话，新会�
   const kept = retried.flatMap((r) => rowItems(r)).filter((i) => i.text.includes("BIG-BATCH"));
   expect(kept.map((i) => i.kind)).toEqual(["earlier_user_message"]);
   expect(kept[0]!.text.length).toBeLessThan(10_000);
+  // 那一批送达了却一直没有回复（整体审查 races-1）：换完会话接着做一次，按种子里截过的原话回复它；带不过去的原文不再带，不再紧急压缩
+  const resumed = faux.payloadsOf("batch").filter((p) => p.options.sessionId === all[2]!.newSessionId);
+  expect(resumed).toHaveLength(1);
+  expect(messageText(resumed[0]!.context.messages.at(-1))).toContain("BIG-BATCH");
+  expect(retried.at(-1)!.role).toBe("assistant");
   faux.script(fauxAssistantMessage("回来了"));
   await sc.tell("还在吗");
   await sc.settle();

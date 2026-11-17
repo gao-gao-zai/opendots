@@ -706,7 +706,7 @@ describe("整体审查的修正（races、restart、cost）", () => {
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
   });
 
-  test("races-1：手动压缩时你暂停了正在跑的一轮、那条输入大到保留的原文会到触发点：输入照样带进新会话，恢复后回复它", async () => {
+  test("races-1：手动压缩时你暂停了正在跑的一轮、那条输入大到带上就到触发点：不带原文，恢复后照样接着回复它", async () => {
     const env = await setup();
     env.faux.setResponses([fauxAssistantMessage("第一轮")]);
     env.send("在吗");
@@ -722,15 +722,46 @@ describe("整体审查的修正（races、restart、cost）", () => {
     expect(gate.aborted).toBe(true);
     const [c] = compactions(env);
     expect(c).toMatchObject({ status: "completed", memoryFlush: "cut_short" });
-    expect(c!.cutOrdinal).not.toBeNull();
+    // 带上它就到触发点：照平常选原文（一条都不保留），新会话只有种子
+    expect(c!.cutOrdinal).toBeNull();
+    expect(c!.tokensAfter!).toBeLessThan(env.host.state.settings().usage.warnAbsoluteTokens);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", compacting: false });
-    expect(live(env).some((m) => text(m.message).includes("长".repeat(5000)))).toBe(true);
-    // 新会话上不再到触发点就自动压缩（这里只看接着回复）
-    env.host.setSettings((s) => ({ ...s, usage: { ...s.usage, warnAbsoluteTokens: 1_000_000 } }));
+    expect(live(env)).toHaveLength(1);
     env.host.run("dot.resume", { dotId: env.dotId });
     await env.idle();
+    // 那条输入已经标为送达，没有回复：接着做，不等下一条投递
     expect(text(live(env).at(-1)!.message)).toBe("收到长消息");
     expect(env.faux.state.callCount).toBe(4);
+  });
+
+  test("races-1：连同保留的原文会到触发点：只把那条没回复的输入带进新会话，接着回复它", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, keepRecentTokens: 20_000 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("中".repeat(1500));
+    await env.idle();
+    // 触发点只比现在高一点：保留的原文（第一轮）加上种子就到，只带这条输入到不了
+    triggerAbove(env, 50);
+    const old = env.sessionId();
+    env.faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable: overloaded" }),
+      fauxAssistantMessage("没有要存的"),
+      fauxAssistantMessage(SUMMARY),
+      fauxAssistantMessage("收到第二条"),
+    ]);
+    env.send("第二条");
+    await env.timers.nextTimer();
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "completed" });
+    const input = rows(env, old).find((m) => m.role === "user" && text(m.message).includes("第二条"))!;
+    expect(c!.cutOrdinal).toBe(input.ordinal);
+    const msgs = live(env);
+    expect(msgs.some((m) => text(m.message).includes("中".repeat(1500)))).toBe(false);
+    expect(text(msgs[0]!.message)).toContain("第二条");
+    expect(text(msgs.at(-1)!.message)).toBe("收到第二条");
+    expect(env.faux.state.callCount).toBe(5);
   });
 
   test("races-2：退避重试中点现在压缩、存记忆之后失败：追加平台通知，在旧会话上回复那条输入", async () => {

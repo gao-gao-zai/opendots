@@ -50,7 +50,14 @@ import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, renderBatch, type 
 import { compactionTriggerOf, windowOfModel } from "../http/memory-reads.ts";
 import { readInfoResultText } from "../info/files.ts";
 import { cleanText } from "../info/scan.ts";
-import { collectUserMessages, messagesForSummary, emergencyStartOrdinal, prepareNewSession, previousSummaryOf } from "./compaction/prepare.ts";
+import {
+  collectUserMessages,
+  messagesForSummary,
+  emergencyStartOrdinal,
+  prepareNewSession,
+  previousSummaryOf,
+  type EmergencyInput,
+} from "./compaction/prepare.ts";
 import { buildSummaryPrompt } from "./compaction/pi-prompts.ts";
 import { generateInPrefixSummary, type ShadowHooks } from "./compaction/summarize-in-prefix.ts";
 import { generateSerializedSummary } from "./compaction/summarize-serialized.ts";
@@ -843,14 +850,18 @@ export class DotRuntime {
 
   /**
    * 新会话是不接着做（resume=false）的压缩产生的、没有保留原文（cutOrdinal 为 null，只有种子），还没成功过一次请求：
-   * 不因为以种子消息结尾就 continue()。压缩打断了一段没有回复的输入时（手动压缩打断了退避重试、从 error / context_full
-   * 手动压缩、手动压缩时你暂停了正在跑的一轮、硬上限停下了这一轮），那段输入一定带进新会话（stepSwap，整体审查 races-1），
-   * cutOrdinal 不为 null，照 m1-spec 3.10 第 5 步接着做，不然这段输入已经标为送达、却要等下一条投递才有回复。
+   * 不因为以种子消息结尾就 continue()。例外是压缩打断了一段没有回复的输入（手动压缩打断了退避重试、从 error / context_full
+   * 手动压缩、手动压缩时你暂停了正在跑的一轮、硬上限停下了这一轮；interruptedInputFrom 按旧会话的行算，重启后一样）：
+   * 那段输入放得下时已经带进新会话（stepSwap，cutOrdinal 不为 null）；太大带不过去的，只以用户原话、摘要的形式在种子里。
+   * 两种都照 m1-spec 3.10 第 5 步接着做（整体审查 races-1），不然这段输入已经标为送达、却要等下一条投递才有回复。
    */
   private holdAfterCompaction(session: DotSession): boolean {
     if (!session.compactionId || !session.contextTokensEstimated) return false;
-    const c = this.deps.store.get("dotCompactions", session.compactionId);
-    return c !== null && !c.resume && c.cutOrdinal === null;
+    const store = this.deps.store;
+    const c = store.get("dotCompactions", session.compactionId);
+    if (c === null || c.resume || c.cutOrdinal !== null) return false;
+    const old = c.trigger === "emergency" ? null : store.get("dotSessions", c.sessionId);
+    return old === null || interruptedInputFrom(this.sessionRows(c.sessionId), old.seedCount, c.flushFromOrdinal) === null;
   }
 
   /**
@@ -2061,41 +2072,52 @@ export class DotRuntime {
     const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" });
     const userMessages = collectUserMessages({ messages: rows, seedCount: old.seedCount, nonce: old.nonce, deliveries });
     const window = await this.windowOf(dot);
-    // 紧急压缩：触发它的那段输入原样带过去（7.6"紧急压缩例外"）；摘要覆盖的起点用存下的（重启后也一样）。
-    // 其他不接着做的压缩打断了一段没有回复的输入（整体审查 races-1）：那段输入同样原样带过去，不受"不保留原文"、
-    // "到触发点"管，新会话以它结尾，换完会话照常 continue() 回复它（holdAfterCompaction）。存记忆那一批和之后的不带。
-    const interrupted = c.trigger !== "emergency" && !c.resume ? interruptedInputFrom(rows, old.seedCount, c.flushFromOrdinal) : null;
-    const emergency =
-      c.trigger === "emergency"
-        ? { fromOrdinal: this.lastGoodAssistant(rows, old.seedCount) + 1, summaryFrom: c.coveredFrom ?? null }
-        : interrupted !== null
-          ? { fromOrdinal: interrupted, summaryFrom: null }
-          : null;
-    const flushFrom = c.flushFromOrdinal;
-    const messages = interrupted !== null && flushFrom !== null ? rows.filter((r) => r.ordinal < flushFrom) : rows;
+    const triggerTokens = compactionTriggerOf(settings.usage, window);
     const otherPayloadBytes = Buffer.byteLength(
       JSON.stringify({ compactionId: c.id, newSession: { ...content, contextTokens: 0 }, seedCount: 1, cutOrdinal: 0 }),
       "utf8",
     );
-    const prep = prepareNewSession({
-      dotId: this.dotId,
-      compactionId: c.id,
-      trigger: c.trigger,
-      nonce: old.nonce,
-      messages,
-      seedCount: old.seedCount,
-      summary: c.summary ?? "",
-      flushFromOrdinal: interrupted !== null ? null : flushFrom,
-      userMessages,
-      emergency,
-      systemPrompt: content.systemPrompt,
-      tools: content.tools,
-      keepRecentTokens: settings.compaction.keepRecentTokens,
-      userMessagesMaxChars: settings.compaction.userMessagesMaxChars,
-      triggerTokens: compactionTriggerOf(settings.usage, window),
-      now: nowMs,
-      otherPayloadBytes,
-    });
+    const prepare = (opts: { emergency: EmergencyInput | null; messages: readonly DotMessage[]; flushFromOrdinal: number | null; keepRecentTokens: number }) =>
+      prepareNewSession({
+        dotId: this.dotId,
+        compactionId: c.id,
+        trigger: c.trigger,
+        nonce: old.nonce,
+        messages: opts.messages,
+        seedCount: old.seedCount,
+        summary: c.summary ?? "",
+        flushFromOrdinal: opts.flushFromOrdinal,
+        userMessages,
+        emergency: opts.emergency,
+        systemPrompt: content.systemPrompt,
+        tools: content.tools,
+        keepRecentTokens: opts.keepRecentTokens,
+        userMessagesMaxChars: settings.compaction.userMessagesMaxChars,
+        triggerTokens,
+        now: nowMs,
+        otherPayloadBytes,
+      });
+    const keep = settings.compaction.keepRecentTokens;
+    let prep: ReturnType<typeof prepareNewSession> | null = null;
+    // 其他不接着做的压缩打断了一段没有回复的输入（整体审查 races-1）：放得下就把那段输入原样带过去，新会话以它结尾——
+    // 先连同保留的原文，到触发点就只带它；带上它也到触发点（这段输入本身太大，比如上下文满了以后"重试压缩"）就照平常选原文，
+    // 它只以用户原话、摘要的形式进新会话。不管哪种，换完会话都接着做（holdAfterCompaction）。存记忆那一批和之后的不带。
+    const interrupted = c.trigger !== "emergency" && !c.resume ? interruptedInputFrom(rows, old.seedCount, c.flushFromOrdinal) : null;
+    if (interrupted !== null) {
+      const flushFrom = c.flushFromOrdinal;
+      const messages = flushFrom !== null ? rows.filter((r) => r.ordinal < flushFrom) : rows;
+      const carry: EmergencyInput = { fromOrdinal: interrupted, summaryFrom: null };
+      for (const keepRecentTokens of keep > 0 ? [keep, 0] : [0]) {
+        const r = prepare({ emergency: carry, messages, flushFromOrdinal: null, keepRecentTokens });
+        if (r.ok && r.tokensAfter < triggerTokens) {
+          prep = r;
+          break;
+        }
+      }
+    }
+    // 紧急压缩：触发它的那段输入原样带过去（7.6"紧急压缩例外"）；摘要覆盖的起点用存下的（重启后也一样）。
+    const emergency = c.trigger === "emergency" ? { fromOrdinal: this.lastGoodAssistant(rows, old.seedCount) + 1, summaryFrom: c.coveredFrom ?? null } : null;
+    prep ??= prepare({ emergency, messages: rows, flushFromOrdinal: c.flushFromOrdinal, keepRecentTokens: keep });
     if (!prep.ok) return this.failCompaction(c, prep.error, c.trigger === "emergency");
     const out = await this.submit(ids.dotCompactionSwap(c.id), "runtime", {
       type: "dot.session.compacted",
