@@ -76,6 +76,8 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   memoryRepos: () => "memory_repo.updated",
   userProfile: () => "user_profile.updated",
   dotCompactions: () => "dot_compaction.updated",
+  // 删除不是快照：处理函数用 d.emit 发 runtime.deleted（m4-spec 13.1）。
+  agentRuntimes: () => "runtime.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {

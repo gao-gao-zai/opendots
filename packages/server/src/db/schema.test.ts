@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AgentPreset,
   AgentStatus,
   CheckRunKind,
   CheckRunStatus,
@@ -32,6 +33,9 @@ import {
   RequestKind,
   RequestStatus,
   ResponseCapability,
+  RuntimeKind,
+  RuntimeSource,
+  RuntimeState,
   WorkOrderStatus,
   WorkspaceKind,
   WorkspaceStatus,
@@ -79,6 +83,13 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "user_profile.profile_id": [PROFILE_SCOPE],
   "dot_compactions.trigger": CompactionTrigger.options,
   "dot_compactions.status": CompactionStatus.options,
+  // 里程碑 4（007_agent_runtimes.sql）
+  "agent_runtimes.kind": RuntimeKind.options,
+  "agent_runtimes.source": RuntimeSource.options,
+  "agent_runtimes.enabled": [0, 1],
+  "agent_runtimes.state": RuntimeState.options,
+  "agents.level_requested": AgentPreset.options,
+  "agents.effective_network": [0, 1],
 };
 
 /** FTS5 自己建的影子表（memory_fts 的数据、索引、内容、文档长度、配置），不是迁移写的，不扫描。 */

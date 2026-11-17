@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Actor, CommandBodyInput, CommandOutcome, DotToolName } from "@opendots/contracts";
+import type { Actor, CommandBodyInput, CommandOutcome, DotToolName, DriverFactories } from "@opendots/contracts";
 import type { Collection, Entities } from "@opendots/core";
 import { dotCommandIdFor } from "@opendots/core/testing";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
@@ -55,6 +55,11 @@ export interface ScenarioOptions {
   /** 每开一轮调用一次的 Codex 脚本。 */
   script?: TurnScript;
   fakeCodex?: Omit<FakeCodexOptions, "processManager" | "script">;
+  /**
+   * 里程碑 4（m4-spec 13.3）：Claude、通用 ACP 的假适配器，原样传给 createOpenDots 的 createDrivers。
+   * Codex 照旧总是 FakeCodex（`Scenario.codex`），所以这里不收 codex。
+   */
+  createDrivers?: Omit<DriverFactories, "codex">;
   /** 复用已有的数据目录（重启测试）。 */
   dataDir?: string;
   /** 复用已有的项目目录。 */
@@ -215,6 +220,7 @@ export class Scenario {
         codex = new FakeCodex({ processManager: pm, ...(opts.script ? { script: opts.script } : {}), ...opts.fakeCodex });
         return codex;
       },
+      ...(opts.createDrivers ? { createDrivers: opts.createDrivers } : {}),
       dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0], ...(clock ? { timers: clock } : {}) },
       // 信息搜集用自己的假模型（FauxInfoModel），请求不会落进 FauxDotModel 的队列（m2-spec 9.1）。
       info: { ...info.appOptions(clock), ...appInfo },

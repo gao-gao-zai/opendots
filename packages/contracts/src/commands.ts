@@ -3,7 +3,19 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
-import { BoardSnapshot, CheckRunOn, InfoUsage, ModelRef, Report, PlanStep, WorkOrderRefs } from "./entities.ts";
+import {
+  BoardSnapshot,
+  CheckRunOn,
+  InfoUsage,
+  ModelRef,
+  Report,
+  PlanStep,
+  RuntimeClaude,
+  RuntimeLaunch,
+  RuntimeModelApi,
+  RuntimeStatus,
+  WorkOrderRefs,
+} from "./entities.ts";
 
 const S = z.string();
 
@@ -318,6 +330,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       changeScope: z.array(S).nullable().default(null),
       allowSharedWrite: z.boolean().default(false),
       dedupeKey: S.nullable().default(null),
+      /** 外部智能体条目（m4-spec 8.1、13.1）。不给用设置里的默认条目（settings.agents.defaultRuntime）。 */
+      runtimeId: S.optional(),
     }),
   ),
   cmd(
@@ -339,6 +353,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       reasoningEffort: S.nullable().default(null),
       changeScope: z.array(S).nullable().default(null),
       allowSharedWrite: z.boolean().default(false),
+      /** 外部智能体条目（m4-spec 11.2 的派 Agent 表单）。不给用设置里的默认条目。 */
+      runtimeId: S.optional(),
     }),
   ),
   cmd(
@@ -536,6 +552,66 @@ export const CommandBody = z.discriminatedUnion("type", [
       cleanedProcessIds: z.array(S).default([]),
       /** 全新的数据目录第一次启动：照样对账，但不发"已重启"的通知。 */
       firstStart: z.boolean().default(false),
+    }),
+  ),
+  // ---- 外部智能体条目（m4-spec 13.1） ----
+  /** 只能建注册表来的、本地命令的（内置的由 runtime.ensure_builtin 补齐）；名字唯一。新建的一律停用，装好、检测通过后由你启用。 */
+  cmd(
+    "runtime.create",
+    z.object({
+      kind: z.enum(["claude", "acp"]),
+      source: z.enum(["registry", "local"]),
+      name: S,
+      defaultModel: S.nullable().default(null),
+      launch: RuntimeLaunch.nullable().default(null),
+      modelApi: RuntimeModelApi.nullable().default(null),
+      claude: RuntimeClaude.nullable().default(null),
+    }),
+  ),
+  /**
+   * 改名字、启用开关、默认模型、启动命令（含按档位的设置）、认证、模型接口。不给的字段不改。
+   * 改了启用开关、启动命令、认证、模型接口的附带重新检测；改 Claude 认证方式时有未归档的 Agent 用这个条目就拒绝（m4-spec 5.3）。
+   */
+  cmd(
+    "runtime.update",
+    z.object({
+      runtimeId: S,
+      name: S.optional(),
+      enabled: z.boolean().optional(),
+      defaultModel: S.nullable().optional(),
+      launch: RuntimeLaunch.nullable().optional(),
+      modelApi: RuntimeModelApi.nullable().optional(),
+      claude: RuntimeClaude.nullable().optional(),
+    }),
+  ),
+  /** 内置的不能删；有任何 Agent 在用时拒绝，已归档的也算（m4-spec 2.3）。 */
+  cmd("runtime.delete", z.object({ runtimeId: S })),
+  /** 重新检测（你点按钮，或者平台在开会话失败时，m4-spec 7.1）。效果执行器做检测，结果走 runtime.probe_result。 */
+  cmd("runtime.probe", z.object({ runtimeId: S })),
+  /**
+   * 安装（Claude 的 SDK、dsh、注册表的包，m4-spec 4.7、5.2）：你在网页上点按钮，效果执行器跑，结果走 runtime.install_result，接着检测。
+   * 注册表的二进制包没有 sha256 的，要你确认一次（D-271）：confirmNoChecksum。
+   */
+  cmd("runtime.install", z.object({ runtimeId: S, confirmNoChecksum: z.boolean().default(false) })),
+  /** 平台启动时补齐三个内置条目，已经有的不动（m4-spec 13.1）。 */
+  cmd("runtime.ensure_builtin", z.object({})),
+  /**
+   * 检测结果（m4-spec 第 7 节）。版本提示照 7.2 按条目和版本去重。
+   * reason=upstream_auth：代理记下了上游的 401、403（m4-spec 9.2 第 7 条），API 密钥模式的条目标为 needs_auth。
+   */
+  cmd(
+    "runtime.probe_result",
+    z.object({ runtimeId: S, status: RuntimeStatus, reason: z.enum(["probe", "upstream_auth"]).default("probe") }),
+  ),
+  /** 安装结果（m4-spec 4.7、5.2）。成功并且给了 launch 的，条目的启动命令换成装好的入口。 */
+  cmd(
+    "runtime.install_result",
+    z.object({
+      runtimeId: S,
+      ok: z.boolean(),
+      /** 失败时的原文（npm 的输出等），网页上显示。 */
+      message: S.nullable().default(null),
+      launch: RuntimeLaunch.nullable().default(null),
     }),
   ),
   // ---- 设置和密钥 ----

@@ -14,12 +14,14 @@
 // 记忆的真正决策在 core（A 块），这里只为 runtime 的单测，不发投递和通知、不排 memory.commit。
 import {
   Command as CommandSchema,
+  CODEX_RUNTIME_ID,
   CommandRejected,
   ID_PREFIX,
   PATROL_MIN_INTERVAL_MIN,
   DOT_WORK_MIN_TOOLSET,
   MEMORY_USAGE_MAX_PER_TURN,
   PROFILE_SCOPE,
+  codexCapabilities,
   emptyUserProfile,
   WORK_ORDER_TERMINAL,
   dotToolCommandSessionId,
@@ -1182,6 +1184,13 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       patrolMark: null,
       errorStreak: null,
       failedTurnStreak: 0,
+      // 里程碑 4：假宿主只开 Codex。
+      runtimeId: CODEX_RUNTIME_ID,
+      levelRequested: null,
+      effectiveNetwork: p.network,
+      capabilities: codexCapabilities(),
+      stateDir: null,
+      costUsd: null,
     });
     d.result = { agentId: id, status: "queued" };
   },

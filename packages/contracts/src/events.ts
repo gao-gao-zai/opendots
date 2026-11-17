@@ -41,6 +41,9 @@ export const EventBody = z.discriminatedUnion("type", [
   ev("memory_repo.updated", En.MemoryRepo),
   ev("user_profile.updated", En.UserProfile),
   ev("dot_compaction.updated", En.DotCompaction),
+  // ---- 里程碑 4（m4-spec 13.1）：外部智能体条目的快照；删除另发 runtime.deleted。 ----
+  ev("runtime.updated", En.AgentRuntime),
+  ev("runtime.deleted", z.object({ id: z.string() })),
   ev(
     "conflict_check.recorded",
     z.object({
@@ -123,6 +126,10 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
       return String(p.id) === "profile" ? { kind: "system", id: "profile" } : { kind: "dot", id: String(p.id) };
     case "user_profile.updated":
       return { kind: "system", id: "profile" };
+    // 里程碑 4：外部智能体条目是全局的。
+    case "runtime.updated":
+    case "runtime.deleted":
+      return { kind: "system", id: "runtimes" };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };
     case "agent_turn.updated":

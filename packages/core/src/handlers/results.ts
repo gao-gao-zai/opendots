@@ -469,6 +469,10 @@ const HANDLE: ResultHandlers = {
     if (x.outcome === "succeeded") d.effect({ type: "system.probe", payload: {} });
   },
   "system.probe": () => {},
+  // 里程碑 4（m4-spec 13.1）：检测、安装的结果由执行器另提交 runtime.probe_result、runtime.install_result（照 system.probe）。
+  // 动作本身失败时怎么记，归 A 块。
+  "runtime.probe": () => {},
+  "runtime.install": () => {},
   "memory.commit": memoryRepoResult,
   "memory.repo.rebuild": memoryRepoResult,
   // 压缩（m3-spec 8.5）：处理函数自己提交 dot.compaction.fail 后正常返回；动作本身失败或被取消、压缩还没结束的，

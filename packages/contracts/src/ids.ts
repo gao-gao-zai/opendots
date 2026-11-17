@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 编号规则（m1-spec 2.1、5.2）：前缀 + UUIDv7；命令编号和由原生编号推导的编号用确定性的拼法。
 import { z } from "zod";
+import type { RuntimeKind } from "./enums.ts";
 
 export const ID_PREFIX = {
   project: "prj",
@@ -31,6 +32,8 @@ export const ID_PREFIX = {
   memory: "mem",
   memoryWrite: "mwr",
   dotCompaction: "dcp",
+  // 里程碑 4（m4-spec 2.2）：内置的用确定性编号 rt:<…>，你加的用 rt_<uuidv7>。
+  runtime: "rt",
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -65,6 +68,28 @@ export const InfoTaskId = idSchema("infoTask");
 export const MemoryId = idSchema("memory");
 export const MemoryWriteId = idSchema("memoryWrite");
 export const DotCompactionId = idSchema("dotCompaction");
+export const RuntimeId = idSchema("runtime");
+
+// ---------- 外部智能体条目（m4-spec 2.2、2.3） ----------
+
+/** 内置的三个条目。Codex 一直存在、不能删；Claude、DeepSeek Harness 默认停用。 */
+export const CODEX_RUNTIME_ID = "rt:codex";
+export const CLAUDE_RUNTIME_ID = "rt:claude";
+export const DEEPSEEK_HARNESS_RUNTIME_ID = "rt:acp:deepseek-harness";
+export const BUILTIN_RUNTIME_IDS: readonly string[] = [CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID];
+/** Codex 条目的账号：里程碑 1～3 唯一的账号，编号不变（m4-spec 2.1）。 */
+export const CODEX_ACCOUNT_ID = "acc:codex:default";
+
+/**
+ * 条目的账号编号（m4-spec 2.2）：一个条目就是一个账号。
+ * `rt:codex` → `acc:codex:default`（不变）；其他 `rt:<其余>` → `acc:<其余>`（`rt:claude` → `acc:claude`）；
+ * 你加的 `rt_<uuidv7>` → `acc:rt_<uuidv7>`。
+ */
+export function accountIdFor(runtimeId: string): string {
+  if (runtimeId === CODEX_RUNTIME_ID) return CODEX_ACCOUNT_ID;
+  if (runtimeId.startsWith("rt:")) return `acc:${runtimeId.slice("rt:".length)}`;
+  return `acc:${runtimeId}`;
+}
 
 /** 命令编号：调用方给的任意非空字符串（网页每次操作生成），或者平台的确定性拼法 `cmd:…`。 */
 export const CommandId = z.string().min(1).max(512);
@@ -114,4 +139,8 @@ export const ids = {
   codexItem: (agentId: string, nativeItemId: string) => `itm:codex:${agentId}:${nativeItemId}`,
   codexRequest: (agentId: string, generation: number, nativeRequestId: string | number) =>
     `req:codex:${agentId}:${generation}:${nativeRequestId}`,
+  // ---- 里程碑 4（m4-spec 2.5）：按种类拼。Codex 的和上面两个一样；ACP 的条目编号由适配器把会话编号的前 8 位拼进 nativeItemId。 ----
+  driverItem: (kind: RuntimeKind, agentId: string, nativeItemId: string) => `itm:${kind}:${agentId}:${nativeItemId}`,
+  driverRequest: (kind: RuntimeKind, agentId: string, generation: number, nativeRequestId: string | number) =>
+    `req:${kind}:${agentId}:${generation}:${nativeRequestId}`,
 } as const;

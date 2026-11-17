@@ -86,7 +86,7 @@ describe("用量和额度", () => {
     }) as NotificationParams<"thread/tokenUsage/updated">;
 
   it("只有 totalTokens 的是估计值", () => {
-    expect(translateTokenUsage(usage({ totalTokens: 50 }))).toEqual({ type: "usage.updated", contextTokens: 50, isEstimate: true, totalTokens: 100, window: null });
+    expect(translateTokenUsage(usage({ totalTokens: 50 }))).toEqual({ type: "usage.updated", contextTokens: 50, isEstimate: true, totalTokens: 100, window: null, costUsd: null });
     expect(translateTokenUsage(usage({ totalTokens: 50, inputTokens: 45, outputTokens: 5 })).isEstimate).toBe(false);
     expect(translateTokenUsage(usage({})).isEstimate).toBe(false);
   });

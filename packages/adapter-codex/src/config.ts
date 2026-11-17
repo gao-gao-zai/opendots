@@ -23,14 +23,23 @@ export type ThreadConfigInput = Pick<
 
 type ConfigObject = { [key in string]?: JsonValue };
 
+/**
+ * Codex 没有"每步审批"（m4-spec 3.2）：派活时决策函数已经把它降为只读（3.4），Agent.preset 不会是 ask。
+ * 万一传进来，这里也按只读处理，不会落到"没有权限配置"的默认沙箱上。
+ */
+function codexPreset(preset: AgentPreset): Exclude<AgentPreset, "ask"> {
+  return preset === "ask" ? "read_only" : preset;
+}
+
 export function approvalPolicyFor(preset: AgentPreset): AskForApproval {
-  return preset === "workspace_write" ? "on-request" : "never";
+  return codexPreset(preset) === "workspace_write" ? "on-request" : "never";
 }
 
 /** 权限配置继承的内置配置；完全访问不能用权限配置（只能用 sandbox 参数）。 */
 export function profileBaseFor(preset: AgentPreset): ":read-only" | ":workspace" | null {
-  if (preset === "read_only") return ":read-only";
-  if (preset === "workspace_write") return ":workspace";
+  const p = codexPreset(preset);
+  if (p === "read_only") return ":read-only";
+  if (p === "workspace_write") return ":workspace";
   return null;
 }
 
@@ -113,7 +122,7 @@ export interface SandboxExpectation {
 
 export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir">): SandboxExpectation {
   const approvalPolicy = approvalPolicyFor(input.preset);
-  switch (input.preset) {
+  switch (codexPreset(input.preset)) {
     case "read_only":
       return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy, excludeSlashTmp: null };
     case "workspace_write":

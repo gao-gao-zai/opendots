@@ -4,6 +4,7 @@
 import {
   AGENT_HOLDS_SLOT,
   DOT_WORK_MIN_TOOLSET,
+  PRESET_LABEL,
   PRESET_RANK,
   WORK_ORDER_TERMINAL,
   type Agent,
@@ -31,6 +32,7 @@ import {
   newRequest,
   oneLine,
   reject,
+  rejectUnimplementedSpawn,
   requireAccepted,
   requireOwnedBy,
   requireRole,
@@ -136,7 +138,6 @@ function requireAgentWorkspace(ws: Workspace): void {
   if (ws.status === "removing" || ws.status === "removed") reject("invalid_state", "工作区已被清理");
 }
 
-const PRESET_LABEL = { read_only: "只读", workspace_write: "工作区可写", full_access: "完全访问" } as const;
 
 /**
  * 你对 Agent 的任何操作都唤醒 Dot（D-50、D-146）。
@@ -224,6 +225,7 @@ export const agentHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
+    rejectUnimplementedSpawn(p);
     const title = checkTitle(p.title, "Agent");
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
@@ -383,6 +385,7 @@ export const agentHandlers: H = {
    */
   "agent.create"(d, cmd) {
     const p = cmd.body.payload;
+    rejectUnimplementedSpawn(p);
     const ws = must(d, "workspaces", p.workspaceId, "工作区");
     must(d, "projects", ws.projectId, "项目");
     requireAgentWorkspace(ws);

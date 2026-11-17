@@ -89,7 +89,7 @@ describe("003_chief_dot.sql", () => {
   it("M1 的库跑完 003：新列、新表、整表重建的两张表数据还在、CHECK 放宽", () => {
     const db = m1Database();
     // 之后的迁移跟着一起跑（升级上来的库就是这样）；004、005 只加索引列和索引，006 只加新表，见 migration-004/005/006.test.ts。
-    expect(runMigrations(db)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql", "006_memory_compaction.sql"]);
+    expect(runMigrations(db)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql", "006_memory_compaction.sql", "007_agent_runtimes.sql"]);
 
     const role = columns(db, "dots").find((c) => c.name === "role");
     expect(role).toMatchObject({ notnull: 1, dflt_value: "'specialist'" });

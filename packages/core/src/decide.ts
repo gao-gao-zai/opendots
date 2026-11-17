@@ -42,6 +42,11 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "codex.windows_sandbox.setup",
   // 里程碑 3：一键撤销只许你发（m3-spec 3.6）
   "memory.revert",
+  // 里程碑 4（m4-spec 13.1）：条目只有你能建、改、删、装。runtime.probe 平台也发（开会话失败时）。
+  "runtime.create",
+  "runtime.update",
+  "runtime.delete",
+  "runtime.install",
 ]);
 
 /**

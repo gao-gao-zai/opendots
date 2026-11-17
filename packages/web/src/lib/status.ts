@@ -45,7 +45,7 @@ export function isUntrackedAgent(a: { dotId?: string | null; workOrderId?: strin
 }
 
 /** 预设的权限高低（contracts 的 PRESET_RANK）：权限只能逐层收紧（D-45）。 */
-export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspace_write: 1, full_access: 2 };
+export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, ask: 1, workspace_write: 2, full_access: 3 };
 
 /**
  * 可以直接归档的 Agent（m2-spec 6.4，core 的 agent.archive）：空闲的（AGENT_RESUMABLE_IDLE）当场归档；

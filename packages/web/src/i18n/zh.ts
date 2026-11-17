@@ -186,6 +186,7 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
 
 export const preset: Record<AgentPreset, string> = {
   read_only: "只读",
+  ask: "每步审批",
   workspace_write: "工作区可写",
   full_access: "完全访问",
 };
@@ -193,6 +194,7 @@ export const preset: Record<AgentPreset, string> = {
 /** 预设的实际含义（m1-spec 4.6、D-141）。 */
 export const presetMeaning: Record<AgentPreset, string> = {
   read_only: "只读沙箱，不能改任何文件，也不会来问你要权限。用来读代码、做规划。",
+  ask: "和只读一样能读文件、跑不改东西的命令；写文件、跑会改东西的命令，每一步都进你的收件箱。",
   workspace_write: "能改工作区里的文件，默认不联网；越出沙箱的操作会来问你。日常改代码用。",
   full_access:
     "不在沙箱里运行：能读写你电脑上所有的文件（包括 ~/.ssh、浏览器数据这类私密文件），能执行任何命令，平台做不到拒绝读取，也能读到 OpenDots 的记忆和用户档案。",

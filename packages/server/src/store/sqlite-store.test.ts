@@ -107,6 +107,12 @@ function seedEvents(): EventBody[] {
     { type: "user_profile.updated", payload: fx.userProfile() },
     { type: "dot_compaction.updated", payload: fx.dotCompaction() },
     { type: "dot_compaction.updated", payload: fx.dotCompaction({ id: "dcp_2", status: "completed", trigger: "manual", newSessionId: "dss_9", endedAt: T, costUsd: 0.01 }) },
+    // 里程碑 4：外部智能体条目（一条删掉）、跑在别的条目上的 Agent。
+    { type: "runtime.updated", payload: fx.agentRuntime() },
+    { type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:claude", kind: "claude", name: "Claude Code", source: "builtin", accountId: "acc:claude", launch: null, claude: { auth: "subscription", configDir: null, executable: null }, status: { state: "ready", version: "2.1.0", models: ["opus"] } }) },
+    { type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:acp:gone", name: "gone", accountId: "acc:acp:gone" }) },
+    { type: "runtime.deleted", payload: { id: "rt:acp:gone" } },
+    { type: "agent.updated", payload: fx.agent({ id: "ag_5", status: "running", runtimeId: "rt:claude", driver: "claude", accountId: "acc:claude", levelRequested: "ask", effectiveNetwork: true, stateDir: "/state/ag_5", costUsd: 0.25 }) },
   ];
 }
 
@@ -137,6 +143,7 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   memoryRepos: C.MemoryRepo,
   userProfile: C.UserProfile,
   dotCompactions: C.DotCompaction,
+  agentRuntimes: C.AgentRuntime,
 };
 
 describe("fixtures", () => {
@@ -211,6 +218,14 @@ describe("SqliteStore 和内存读模型一致", () => {
     ["workOrders", { dotId: "dot_2" }],
     ["commandConfigs", { projectId: "prj_1", status: "proposed" }],
     ["agentTurns", { agentId: "ag_1" }, { orderBy: "ordinal", desc: true, limit: 1 }],
+    ["agents", { runtimeId: "rt:claude" }],
+    ["agents", { runtimeId: "rt:codex", status: ["queued", "running"] }],
+    ["agents", { effectiveNetwork: true }],
+    ["agents", { levelRequested: null }],
+    ["agentRuntimes", {}],
+    ["agentRuntimes", { enabled: true, kind: "acp" }],
+    ["agentRuntimes", { name: "Claude Code" }],
+    ["accounts", { runtimeId: "rt:codex" }],
   ];
 
   it.each(queries)("find %s %j %j", (c, where, opts) => {

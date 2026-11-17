@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
-import type { AgentCapabilities, AgentDriver, AgentSession, DriverProbe, OpenSessionInput, ProcessManager } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager } from "@opendots/contracts";
 import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, expectedSandbox, restrictsSlashTmp } from "./config.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
@@ -8,20 +8,8 @@ import { probeCodex, type ProbeOptions } from "./probe.ts";
 import type { ThreadOpenResponse } from "./protocol.ts";
 import { CodexSession } from "./session.ts";
 
-/** Codex 0.169.0 的能力（4.2）。 */
-export const CODEX_CAPABILITIES: AgentCapabilities = {
-  turns: {
-    steering: "immediate",
-    steeringMergesMessages: false,
-    interruptStopsCommands: false,
-    steerDuringCompaction: false,
-  },
-  sessions: { resumable: true, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
-  context: { canCompact: true, compactAcceptsInstructions: false },
-  workspace: { agentCanCommit: false },
-  reports: { supportsMcp: true },
-  usage: { reportsContextUsage: "estimated_after_compaction" },
-};
+/** Codex 0.169.0 的能力（4.2）。常量在 contracts 里（m4-spec 6.1：老数据的 Agent 投影时也补它），这里接着导出。 */
+export { CODEX_CAPABILITIES };
 
 export const CLIENT_INFO = { name: "opendots", title: "OpenDots", version: "0.1.0" } as const;
 

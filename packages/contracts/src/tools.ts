@@ -5,7 +5,7 @@
 // SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
 // 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
-import { AgentPreset, DotMailKind, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
+import { DotMailKind, LegacyAgentPreset, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
 
@@ -24,7 +24,8 @@ export const SpecialistDotToolsV1 = {
       brief: S.describe("任务简报：目标、背景、验收标准、要交回什么"),
       workspaceId: S.describe("工作区编号（capabilities 或 workspace_request 返回的）"),
       workOrderId: S.optional().describe("所属任务单"),
-      preset: AgentPreset.describe("read_only 只读；workspace_write 工作区可写；full_access 完全访问（要用户批准）"),
+      // 工具集第 1～3 版只有三个老预设（m4-spec 8.1）：AgentPreset 加了 ask，这里用冻结的 LegacyAgentPreset，JSON Schema 不变。
+      preset: LegacyAgentPreset.describe("read_only 只读；workspace_write 工作区可写；full_access 完全访问（要用户批准）"),
       network: z.boolean().optional().describe("是否联网（要用户批准），默认 false"),
       model: S.optional().describe("外部智能体用的模型，不填用默认"),
       reasoningEffort: S.optional(),

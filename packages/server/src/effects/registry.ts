@@ -85,6 +85,9 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     // 记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作由 dotEffectHandlers 交给 DotRuntime（D 块，m3-spec 8.5）。
     "memory.commit": (e) => memory.commit(e.body.payload.scope), // B 块（m3-spec 3.3）：编号不对是确定性失败，磁盘满、权限照默认策略重试
     "memory.repo.rebuild": (e) => memory.rebuild(e.body.payload.scope), // B 块（m3-spec 3.7）
+    // 里程碑 4（m4-spec 13.1）：外部智能体条目的检测和安装归 D 块（runtimes/），骨架里先直接失败（core 也还不会排这两个动作）。
+    "runtime.probe": () => Promise.reject(new EffectFatalError("other", "未实现（里程碑 4 骨架）")),
+    "runtime.install": () => Promise.reject(new EffectFatalError("other", "未实现（里程碑 4 骨架）")),
 
     "process.terminate": async (e) => {
       const p = e.body.payload;

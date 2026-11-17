@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试用的实体样例和读模型。只给测试用。
-import type { Account, Agent, EventBody, Request, StoredEvent } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, codexCapabilities, type Account, type Agent, type EventBody, type Request, type StoredEvent } from "@opendots/contracts";
 import { MemoryState } from "@opendots/core";
 import type { EventFeed } from "../types.ts";
 
@@ -59,6 +59,12 @@ export function makeAgent(over: Partial<Agent> = {}): Agent {
     patrolMark: null,
     errorStreak: null,
     failedTurnStreak: 0,
+    runtimeId: CODEX_RUNTIME_ID,
+    levelRequested: null,
+    effectiveNetwork: false,
+    capabilities: codexCapabilities(),
+    stateDir: null,
+    costUsd: null,
     ...over,
   };
 }
@@ -93,7 +99,7 @@ export function makeRequest(over: Partial<Request> = {}): Request {
 }
 
 export function makeAccount(over: Partial<Account> = {}): Account {
-  return { id: "acc_1", driver: "codex", label: "codex", limitedUntil: null, lastSnapshot: null, updatedAt: T0, ...over };
+  return { id: "acc_1", driver: "codex", runtimeId: CODEX_RUNTIME_ID, label: "codex", limitedUntil: null, lastSnapshot: null, updatedAt: T0, ...over };
 }
 
 /** 内存读模型，外加一个可以手动发布的事件源。 */

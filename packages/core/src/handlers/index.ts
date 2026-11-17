@@ -13,6 +13,7 @@ import { projectHandlers } from "./project.ts";
 import { reconcileHandlers } from "./reconcile.ts";
 import { requestHandlers } from "./request.ts";
 import { resultHandlers } from "./results.ts";
+import { runtimeHandlers } from "./runtime.ts";
 import { watchdogHandlers } from "./watchdog.ts";
 import { workOrderHandlers } from "./workorder.ts";
 import { workspaceHandlers } from "./workspace.ts";
@@ -35,4 +36,6 @@ export const HANDLERS: HandlerMap = {
   // 里程碑 3（m3-spec 第 11 节）：同样先放占位，A 块填 memory.ts，D 块填 compaction.ts。
   ...memoryHandlers,
   ...compactionHandlers,
+  // 里程碑 4（m4-spec 13.1）：外部智能体条目，先放占位，A 块填 runtime.ts。
+  ...runtimeHandlers,
 };

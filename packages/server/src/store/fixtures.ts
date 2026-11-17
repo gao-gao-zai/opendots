@@ -3,6 +3,7 @@
 import {
   Account,
   Agent,
+  AgentRuntime,
   AgentTurn,
   CheckRun,
   CommandConfig,
@@ -489,6 +490,24 @@ export const fx = {
       error: null,
       startedAt: T,
       endedAt: null,
+      ...o,
+    }),
+  // 里程碑 4：外部智能体条目。默认是一条本地 ACP 条目。
+  agentRuntime: (o: Partial<z.input<typeof AgentRuntime>> = {}): AgentRuntime =>
+    mk(AgentRuntime, {
+      id: "rt:acp:local-1",
+      kind: "acp",
+      name: "local-1",
+      source: "local",
+      enabled: true,
+      accountId: "acc:acp:local-1",
+      defaultModel: null,
+      launch: { command: "/usr/bin/agent", args: ["--acp"], env: {}, secretEnv: {}, registryId: null, registryVersion: null, levels: { read_only: { modeId: "plan" } } },
+      modelApi: null,
+      claude: null,
+      status: { state: "unknown" },
+      createdAt: T,
+      updatedAt: T,
       ...o,
     }),
 };

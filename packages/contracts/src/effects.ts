@@ -83,6 +83,11 @@ export const EffectBody = z.discriminatedUnion("type", [
   eff("memory.repo.rebuild", z.object({ scope: S })),
   /** 压缩（m3-spec 7.2）：由 DotRuntime 执行，按 DotCompaction 的阶段接着做。处理函数不抛错，失败时提交 dot.compaction.fail。 */
   eff("dot.compact", z.object({ dotId: S, compactionId: S })),
+  // ---- 里程碑 4（m4-spec 7.1、13.1）：按条目排队（同一个条目同时只跑一个），不绑定进程，重启后照常重跑。 ----
+  /** 检测一个条目（不调模型）。执行器把结果作为 runtime.probe_result 命令提交（照 system.probe / system.status 的做法）。 */
+  eff("runtime.probe", z.object({ runtimeId: S })),
+  /** 安装一个条目要的东西（SDK、dsh、注册表的包）。执行器把结果作为 runtime.install_result 命令提交。 */
+  eff("runtime.install", z.object({ runtimeId: S, confirmNoChecksum: z.boolean().default(false) })),
 ]);
 export type EffectBody = z.infer<typeof EffectBody>;
 export type EffectType = EffectBody["type"];
@@ -135,6 +140,9 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
       return p.agentId ? `agent:${String(p.agentId)}` : `checkrun:${String(p.checkRunId)}`;
     case "info.run":
       return `info:${String(p.infoTaskId)}`;
+    case "runtime.probe":
+    case "runtime.install":
+      return `runtime:${String(p.runtimeId)}`;
     default:
       return `agent:${String(p.agentId)}`;
   }
@@ -247,6 +255,8 @@ export const EffectResults = {
   "memory.commit": z.object({ committedRev: z.number().int().nonnegative(), headOid: S.nullable() }),
   "memory.repo.rebuild": z.object({ committedRev: z.number().int().nonnegative(), headOid: S.nullable() }),
   "dot.compact": z.object({}),
+  "runtime.probe": z.object({}),
+  "runtime.install": z.object({}),
   /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
   "info.run": z.discriminatedUnion("status", [
     z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage, mcpChanged: z.array(InfoMcpChange).optional() }),

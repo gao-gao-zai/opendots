@@ -4,6 +4,7 @@ import {
   AGENT_HOLDS_SLOT,
   AGENT_HOLDS_WRITE_LOCK,
   AGENT_RESUMABLE_IDLE,
+  CODEX_RUNTIME_ID,
   CommandRejected,
   dotToolCommandSessionId,
   type Agent,
@@ -44,7 +45,18 @@ export function ensureAccount(d: Draft): Entities["accounts"] {
     limitedUntil: null,
     lastSnapshot: null,
     updatedAt: d.now,
+    runtimeId: CODEX_RUNTIME_ID,
   });
+}
+
+/**
+ * 里程碑 4 骨架：派活还只认 Codex 和三个老预设（m4-spec 第 14 节 S 块）。选别的条目、请求 ask 的先拒绝，
+ * 免得在 A 块实现条目选择和降档（m4-spec 3.4、8.1）之前悄悄派成 Codex。A 块换掉这里。
+ */
+export function rejectUnimplementedSpawn(p: { preset: string; runtimeId?: string | undefined }): void {
+  if (p.preset === "ask" || (p.runtimeId !== undefined && p.runtimeId !== CODEX_RUNTIME_ID)) {
+    reject("invalid_state", "未实现（里程碑 4 骨架）");
+  }
 }
 
 export function accountLimited(d: Draft, accountId: string): boolean {

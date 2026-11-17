@@ -185,6 +185,13 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     dedupe_key: "dedupeKey",
     native_thread_id: "nativeThreadId",
     updated_at: "updatedAt",
+    // ---- 里程碑 4（007_agent_runtimes.sql） ----
+    runtime_id: "runtimeId",
+    level_requested: "levelRequested",
+    effective_network: "effectiveNetwork",
+    capabilities: "capabilities",
+    state_dir: "stateDir",
+    cost_usd: "costUsd",
   }),
   agentTurns: payloadTable("agentTurns", "agent_turns", "turn_id", {
     agent_id: "agentId",
@@ -223,6 +230,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     driver: "driver",
     limited_until: "limitedUntil",
     updated_at: "updatedAt",
+    runtime_id: "runtimeId",
   }),
   checkRuns: payloadTable("checkRuns", "check_runs", "check_run_id", {
     kind: "kind",
@@ -323,6 +331,25 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     ended_at: "endedAt",
     cost_usd: "costUsd",
   }),
+  // ---- 里程碑 4（007_agent_runtimes.sql）。JSON 字段由 sqlValue 存成文本；检测状态另放一列 state。 ----
+  agentRuntimes: (() => {
+    const spec = payloadTable("agentRuntimes", "agent_runtimes", "runtime_id", {
+      kind: "kind",
+      name: "name",
+      source: "source",
+      enabled: "enabled",
+      account_id: "accountId",
+      default_model: "defaultModel",
+      launch_json: "launch",
+      model_api_json: "modelApi",
+      claude_json: "claude",
+      status_json: "status",
+      created_at: "createdAt",
+      updated_at: "updatedAt",
+    });
+    spec.columns.state = (e) => sqlValue((e.status as { state?: unknown } | null | undefined)?.state ?? "unknown");
+    return spec;
+  })(),
 };
 
 /** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions 不是投影，不在这里。 */

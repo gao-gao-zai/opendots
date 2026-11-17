@@ -91,9 +91,40 @@ export const AGENT_HOLDS_WRITE_LOCK: readonly AgentStatus[] = ["starting", "runn
 /** 可以继续发消息的空闲状态（2.3、4.9）。 */
 export const AGENT_RESUMABLE_IDLE: readonly AgentStatus[] = ["idle", "completed", "interrupted", "failed", "stopped"];
 
-export const AgentPreset = z.enum(["read_only", "workspace_write", "full_access"]);
+/**
+ * 统一档位（m4-spec 3.1，D-257），从严到宽：只读、每步审批、工作区可写、完全访问。联网是单独的开关。
+ * 编号沿用里程碑 1 的三个预设，只新加 ask（m4-spec 3.6）：老事件、老会话里的取值意思不变。
+ */
+export const AgentPreset = z.enum(["read_only", "ask", "workspace_write", "full_access"]);
 export type AgentPreset = z.infer<typeof AgentPreset>;
-export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, workspace_write: 1, full_access: 2 };
+/** 从严到宽的顺序（m4-spec 3.1）：比较的是"不经批准能做到什么"。Dot 的权限上限按它比较。 */
+export const PRESET_RANK: Record<AgentPreset, number> = { read_only: 0, ask: 1, workspace_write: 2, full_access: 3 };
+/** 档位的名字（m4-spec 3.1）。网页另有一份（web/src/i18n/zh.ts）。 */
+export const PRESET_LABEL: Record<AgentPreset, string> = {
+  read_only: "只读",
+  ask: "每步审批",
+  workspace_write: "工作区可写",
+  full_access: "完全访问",
+};
+/**
+ * 工具集第 1～3 版 agent_spawn 的 preset 取值（m4-spec 8.1）：三个老预设，冻结不改。
+ * 交给模型的 JSON Schema 一个字节都不变；第 3 版不能选 ask。
+ */
+export const LegacyAgentPreset = z.enum(["read_only", "workspace_write", "full_access"]);
+export type LegacyAgentPreset = z.infer<typeof LegacyAgentPreset>;
+
+/** 外部智能体的种类（m4-spec 2.2）。Agent.driver、Account.driver、AgentDriver.kind 都用它。 */
+export const RuntimeKind = z.enum(["codex", "claude", "acp"]);
+export type RuntimeKind = z.infer<typeof RuntimeKind>;
+/** 外部智能体条目从哪来（m4-spec 2.3）：内置、ACP 官方注册表、你填的本地命令。 */
+export const RuntimeSource = z.enum(["builtin", "registry", "local"]);
+export type RuntimeSource = z.infer<typeof RuntimeSource>;
+/** 条目最近一次检测的结果（m4-spec 2.2、第 7 节）。unknown 是还没检测完。数据库有 CHECK（agent_runtimes.state）。 */
+export const RuntimeState = z.enum(["ready", "not_installed", "needs_auth", "error", "unknown"]);
+export type RuntimeState = z.infer<typeof RuntimeState>;
+/** Claude 条目的认证方式（m4-spec 5.6，D-261）。 */
+export const ClaudeAuth = z.enum(["api_key", "subscription"]);
+export type ClaudeAuth = z.infer<typeof ClaudeAuth>;
 
 export const AgentTurnStatus = z.enum(["running", "completed", "interrupted", "failed"]);
 export type AgentTurnStatus = z.infer<typeof AgentTurnStatus>;
