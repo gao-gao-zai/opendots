@@ -9,6 +9,7 @@ import { Icon } from "../../components/icons.tsx";
 import { Avatar } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
 import { agentStatus, label, planStepStatus, workOrderOrigin, workOrderOriginShort } from "../../i18n/zh.ts";
+import { formatTime } from "../../lib/format.ts";
 import { dependencyLabel, planDependencies } from "../../lib/plan.ts";
 import { links } from "../../lib/router.ts";
 import { statusDotKind, WORK_ORDER_DONE } from "../../lib/status.ts";
@@ -233,22 +234,12 @@ export function SumCell({ k, children, title }: { k: string; children: ReactNode
   );
 }
 
-const hmFmt = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-
 /**
  * 这两页的时间写法（样稿 README）："今天 09:58""昨天 21:10""11月16日 22:07"（不是今年的带上年份）。
- * 共用的 formatTime 今天的写"09:58:00"，以后统一时可以换成这个。
+ * 和别的页面共用 lib/format.ts 的 formatTime（ui.tsx 的 Time 也是它），全站一种写法。
  */
 export function dayTime(iso: string, now: Date = new Date()): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(now) - day(d)) / 86_400_000);
-  const t = hmFmt.format(d);
-  if (diff === 0) return `今天 ${t}`;
-  if (diff === 1) return `昨天 ${t}`;
-  if (diff === -1) return `明天 ${t}`;
-  return `${d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日 ${t}`;
+  return formatTime(iso, now);
 }
 
 /** dayTime，悬停看完整时间。 */

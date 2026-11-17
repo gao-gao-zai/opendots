@@ -7,13 +7,14 @@ import { useServices } from "../../api/services.ts";
 import { useDots } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { DotStateBadge } from "../../components/DotState.tsx";
 import { FormRows, TextAreaRow } from "../../components/fields.tsx";
 import { Row, Rows, Section } from "../../components/Layout.tsx";
-import { Avatar, StatusDot } from "../../components/Status.tsx";
+import { Avatar } from "../../components/Status.tsx";
 import { Empty, ErrorBox, JsonFold, Loading } from "../../components/ui.tsx";
 import { splitLines } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
-import { dotRole, dotStatus, label, t } from "../../i18n/zh.ts";
+import { dotRole, label, t } from "../../i18n/zh.ts";
 import { DotForm } from "../dots/DotForm.tsx";
 import { sortDots } from "../dots/DotsPage.tsx";
 
@@ -37,7 +38,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
                 lead={<Avatar name={d.name} />}
                 title={d.name}
                 sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model.provider}/${d.model.modelId}`}
-                status={<StatusDot status={d.status} label={label(dotStatus, d.status)} />}
+                status={<DotStateBadge dot={d} />}
                 chevron
               />
             ))}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 侧栏（base.css 的 .sidebar）：整个应用只有这一条。上面是品牌和收起键、新建 Dot；
 // “Dot”下面列出所有 Dot（总 Dot 在最前，状态点 + 等你处理的数量），标题右边是“层级图”；
+// 状态点按 Dot 名下的事算（components/DotState.tsx）：有 Agent 在跑是绿，有审批、提问等你是琥珀。
 // 分隔线下面是任务单、Agent（几个运行中）、收件箱（数量）、信息搜集、记忆、设置；底部是和本机服务的连接状态。
 // 宽 260px，可以收成 64px 的图标栏，收起与否记在 localStorage 的 opendots-sidebar。
 // 数据都来自已有的查询（和各页面共用缓存，靠事件流保持新鲜），不另外请求。
@@ -9,7 +10,7 @@ import type { ReactNode } from "react";
 import type { DotListItem, Notification, Request } from "@opendots/contracts";
 import { useAgents, useDots, useNotifications, useRequests } from "../api/queries.ts";
 import { useServices } from "../api/services.ts";
-import { dotPauseReason, dotStatus, label, t } from "../i18n/zh.ts";
+import { t } from "../i18n/zh.ts";
 import { links } from "../lib/router.ts";
 import type { Route } from "../lib/router.ts";
 import { isOldToolset, statusDotKind } from "../lib/status.ts";
@@ -17,6 +18,8 @@ import type { DotKind } from "../lib/status.ts";
 import { useStore } from "../lib/store.ts";
 import { sortDots } from "../pages/dots/DotsPage.tsx";
 import { IconButton } from "./Button.tsx";
+import { useDotState } from "./DotState.tsx";
+import type { DotState } from "./DotState.tsx";
 import { BrandMark, Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 import { Avatar, Count } from "./Status.tsx";
@@ -86,10 +89,9 @@ function countByDot(requests: readonly Request[], notifications: readonly Notifi
   return m;
 }
 
-/** Dot 行的悬停提示：名字 · 状态（· 失控保护 · 旧会话），原来左栏列表里的这些信息都在这里。 */
-function dotTitle(d: DotListItem): string {
-  const parts = [d.name, label(dotStatus, d.status)];
-  if (d.status === "paused" && d.pauseReason && d.pauseReason !== "user") parts.push(label(dotPauseReason, d.pauseReason));
+/** Dot 行的悬停提示：名字 · 状态（· 暂停原因 · 几件事等你回复 · 几个 Agent 在跑 · 旧会话）。 */
+function dotTitle(d: DotListItem, state: DotState): string {
+  const parts = [d.name, state.title];
   if (isOldToolset(d.toolsetVersion)) parts.push("旧会话（工具有更新，新开会话后可用）");
   return parts.join(" · ");
 }
@@ -104,6 +106,7 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
   const agents = useAgents({});
   const requests = useRequests("pending");
   const notifications = useNotifications("unread");
+  const dotState = useDotState();
 
   const items = sortDots(dots.data?.items ?? []);
   const hasChief = items.some((d) => d.role === "chief");
@@ -152,8 +155,9 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
           {items.map((d) => {
             const on = d.id === activeDotId;
             const n = perDot.get(d.id) ?? 0;
+            const state = dotState(d);
             return (
-              <Item key={d.id} href={links.dot(d.id)} active={on} lead={<Avatar name={d.name} status={d.status} />} text={d.name} title={dotTitle(d)}>
+              <Item key={d.id} href={links.dot(d.id)} active={on} lead={<Avatar name={d.name} kind={state.kind} />} text={d.name} title={dotTitle(d, state)}>
                 {!on && <Count n={n} title={t.shell.dotPending(n)} />}
               </Item>
             );

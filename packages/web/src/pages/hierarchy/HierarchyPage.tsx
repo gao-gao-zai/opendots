@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import type { DotHierarchy, HierarchyAgent, HierarchyDot } from "@opendots/contracts";
 import { useHierarchy } from "../../api/queries.ts";
+import { DotStateBadge } from "../../components/DotState.tsx";
 import { Icon } from "../../components/icons.tsx";
 import type { IconName } from "../../components/icons.tsx";
 import { ListLayout } from "../../components/Layout.tsx";
@@ -14,7 +15,7 @@ import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { groupAgentsByWorkOrder, issuedCountByDot } from "../../lib/hierarchy.ts";
 import { links } from "../../lib/router.ts";
 import { isOldToolset } from "../../lib/status.ts";
-import { agentStatus, dotRole, dotStatus, label, workOrderOriginShort, workOrderStatus } from "../../i18n/zh.ts";
+import { agentStatus, dotRole, label, workOrderOriginShort, workOrderStatus } from "../../i18n/zh.ts";
 
 /** 树上的一个节点：给 href 就是链接（悬停变浅灰），不给就是一行字。lead 是头像或图标。 */
 function Node({ href, lead, icon, children, muted, title }: { href?: string; lead?: ReactNode; icon?: IconName; children: ReactNode; muted?: boolean; title?: string }) {
@@ -51,7 +52,8 @@ function DotNode({ d, extra }: { d: HierarchyDot; extra?: ReactNode }) {
   return (
     <Node href={links.dot(d.id)} lead={<Avatar name={d.name} />} title={dotRole[d.role]}>
       <span className="hier-name hier-dot">{d.name}</span>
-      <StatusDot status={d.status} label={label(dotStatus, d.status)} />
+      {/* 和侧栏一个颜色：按 Dot 名下的事算（components/DotState.tsx） */}
+      <DotStateBadge dot={d} />
       {isOldToolset(d.toolsetVersion) && (
         <Tag tone="warn" title="新开会话之前，总 Dot 不能给它下单、发消息">
           旧会话
