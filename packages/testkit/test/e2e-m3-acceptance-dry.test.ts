@@ -2,7 +2,7 @@
 // 里程碑 3 验收脚本（e2e/real-m3-acceptance.ts）的干跑：两个 Dot 用假模型走一遍脚本的主流程（第 1～8 步：说偏好、两次压缩、
 // 网页上改档案和记忆、总 Dot 看索引改档案、小窗口的紧急压缩和上下文已满、收集报告、密钥检查），不联网、不读真的密钥文件。
 // 另外单独测几个纯函数：触发点和小窗口怎么选、大消息多大、摘要的六节、存记忆那一轮、找回复、用量合计。
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,17 +14,22 @@ import {
   autoTriggerTokens,
   backgroundDoc,
   cjkText,
+  clippedUserMessageLength,
   estimateTextTokens,
+  estimateVsReadings,
   flushTurnReport,
   growTarget,
   planEmergency,
   platformIds,
   replyTo,
+  summaryCacheCoverage,
   summarySections,
+  thinkingBlocks,
   turnUsage,
+  userQuoteDropExplained,
 } from "../e2e/m3-acceptance/analyze.ts";
-import { runDryM3Acceptance } from "../e2e/m3-acceptance/dry.ts";
-import { FLUSH_TOOL_BLOCK_TEXT, STEP, Scrubber, TEXTS, mark } from "../e2e/m3-acceptance/run.ts";
+import { DRY_THINKING, runDryM3Acceptance } from "../e2e/m3-acceptance/dry.ts";
+import { DEFAULT_SYSTEM_ROLE_MODEL, FLUSH_TOOL_BLOCK_TEXT, PROMISE, STEP, Scrubber, TEXTS, mark, removeKeyMaterial, runM3Acceptance } from "../e2e/m3-acceptance/run.ts";
 import { USER_SERVICE_PORT, freePort } from "../e2e/m3-acceptance/web.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -164,6 +169,79 @@ describe("里程碑 3 验收的纯函数", () => {
     expect(turnUsage([]).hitRate).toBeNull();
   });
 
+  it("带过去的原话：第 2 步那条被新的挤掉时，按平台的规则（从新往旧、单条截到 2000 字、总长不超过上限）说得通才算正常", () => {
+    expect(clippedUserMessageLength("短")).toBe(1);
+    expect(clippedUserMessageLength("长".repeat(8443))).toBeGreaterThan(2000);
+    // 8 次读背景资料（每条约 109 字）+ 一条长文字（截过）+ 查任务单：上限 3000 时第 2 步那条（约 200 字）放不下，6000 时放得下
+    const carried = [...Array.from({ length: 8 }, () => "读".repeat(109)), "长".repeat(2000) + "…（后面省略，原文在网页的对话记录里）", "查".repeat(48)];
+    expect(userQuoteDropExplained(carried, TEXTS.prefs(), 3000).explained).toBe(true);
+    expect(userQuoteDropExplained(carried, TEXTS.prefs(), 6000)).toMatchObject({ explained: false, droppedChars: TEXTS.prefs().length });
+    expect(TEXTS.prefs()).toContain(PROMISE.text);
+    expect(TEXTS.recall(1)).toContain("答应");
+  });
+
+  it("思考块、摘要请求盖住上一次正式请求的比例、估算和读数的比", () => {
+    expect(thinkingBlocks({ role: "assistant", content: [{ type: "thinking", thinking: "想一想" }, { type: "thinking", thinking: " " }, { type: "text", text: "x" }] })).toBe(1);
+    expect(thinkingBlocks(user("x"))).toBe(0);
+    const u = (input: number, cacheRead: number) => ({ input, output: 5, cacheRead, cacheWrite: 0 });
+    const old = [
+      msg("s1", 0, user("一批")),
+      msg("s1", 1, { ...say("好"), usage: u(100, 900) }),
+      msg("s1", 2, user("<<od:n:item source=platform kind=compaction_flush>>存记忆")),
+      msg("s1", 3, { ...say("存好了"), usage: u(50, 1000) }),
+      msg("s1", 4, user("<<od:n:item source=platform kind=compaction_request>>摘要"), true),
+      msg("s1", 5, { ...say("## Goal"), usage: u(20, 1035) }, true),
+    ];
+    expect(summaryCacheCoverage(old)).toEqual({ previousTotal: 1050, previousCacheRead: 1000, summaryCacheRead: 1035, summaryTotal: 1055, coverage: 0.985714 });
+    expect(summaryCacheCoverage(old.slice(0, 4)).coverage).toBeNull();
+    // 估算：系统消息 100 + 之前的消息逐条估算；一大段中文之后读数涨得比估算少
+    const big = user("中".repeat(3000));
+    const est0 = 100 + estimateTextTokens(JSON.stringify(user("一批")));
+    const msgs = [msg("s1", 0, user("一批")), msg("s1", 1, { ...say("好"), usage: u(0, est0) }), msg("s1", 2, big), msg("s1", 3, { ...say("收到"), usage: u(0, est0 + 1500) })];
+    const r = estimateVsReadings([{ id: "s1", systemEstimate: 100 }], msgs);
+    expect(r.samples.map((x) => x.estimate)).toEqual([est0, est0 + estimateTextTokens(JSON.stringify(msgs[1]!.message)) + estimateTextTokens(JSON.stringify(big))]);
+    expect(r.overall.n).toBe(2);
+    expect(r.cjkDeltas.n).toBe(1);
+    expect(r.cjkDeltas.median!).toBeLessThan(0.6);
+  });
+
+  it("跑完删掉主密钥和数据目录（按要求只留数据目录），报告和日志留着", () => {
+    const root = tempRoot("opendots-m3-clean-");
+    for (const d of ["keys", "data", "home"]) {
+      mkdirSync(join(root, d));
+      writeFileSync(join(root, d, "f"), "x");
+    }
+    writeFileSync(join(root, "report.json"), "{}");
+    const kept = removeKeyMaterial(root, { keepData: true });
+    expect(kept.removed).toEqual([join(root, "keys")]);
+    expect(kept.kept).toEqual([join(root, "data"), join(root, "home")]);
+    const r = removeKeyMaterial(root, { keepData: false });
+    expect(r).toEqual({ removed: [join(root, "data"), join(root, "home")], kept: [], errors: [] });
+    expect(["keys", "data", "home"].map((d) => existsSync(join(root, d)))).toEqual([false, false, false]);
+    expect(existsSync(join(root, "report.json"))).toBe(true);
+  });
+
+  it("干跑没换掉信息搜集的模型接口就不跑（不然会拿假密钥联网）", async () => {
+    const root = tempRoot("opendots-m3-guard-");
+    const noop = (() => {
+      throw new Error("不该调用");
+    }) as never;
+    await expect(
+      runM3Acceptance({
+        mode: "dry",
+        root,
+        keyFile: join(root, "none.key"),
+        hostEnv: {},
+        totalTimeoutMs: 1000,
+        stepTimeoutMs: 1000,
+        dailyCostUsd: 0.1,
+        maxCostUsd: 0.1,
+        app: { dot: { resolveModel: noop, streamSimple: noop } },
+        print: () => {},
+      }),
+    ).rejects.toThrow(/info\.resolveModel、info\.streamSimple/);
+  });
+
   it("空闲端口不会是 7787", async () => {
     const p = await freePort();
     expect(p).toBeGreaterThan(0);
@@ -209,15 +287,29 @@ describe("里程碑 3 验收脚本的干跑", () => {
     expect(report.dots.find((d: { role: string }) => d.role === "specialist")).toMatchObject({ status: "context_full", model: { contextWindow: 60_000 } });
     expect(report.notifications.map((n: { kind: string }) => n.kind)).toEqual(expect.arrayContaining(["user_profile_changed", "context_full"]));
     expect(report.totals.costUsd).toBeLessThan(0.5);
+    // m3-spec 第 12 节：第 8 项（复制过去的思考内容）、第 9 项（第 3 步 user 角色、第 4 步换模型后 system 角色）都测到了，第 7 项有样本
+    expect(report.spec12.item8).toMatchObject({ reasoning: "high", tested: true, accepted: true });
+    expect(report.spec12.item9.flushes.map((f: { batchRole: string; memoryCalls: number }) => [f.batchRole, f.memoryCalls > 0])).toEqual([
+      ["user", true],
+      ["system", true],
+    ]);
+    expect(report.spec12.item7.overall.n).toBeGreaterThan(5);
+    expect(report.replies.find((x: { step: string }) => x.step === STEP.second).observations.model).toBe(DEFAULT_SYSTEM_ROLE_MODEL);
+    expect(report.dots.find((d: { role: string }) => d.role === "specialist").model.modelId).toBe("deepseek-flash");
+    expect(comps.every((c) => !c.summary.includes(DRY_THINKING))).toBe(true);
+    expect(comps[1]!.summary).toContain(PROMISE.key);
     // 假模型收到了三种请求：平常的、存记忆那一轮、两种摘要
     const kinds = new Set(r.model.requestKinds);
     expect([...kinds].sort()).toEqual(["batch", "memory_flush", "summary_in_prefix", "summary_serialized"]);
 
     // 密钥：报告、日志、数据目录里都没有（脚本自己查过一遍，这里再从外面查一遍）
     expect(r.checks.find((c) => c.name === "数据目录、日志里没有密钥原文")?.ok).toBe(true);
+    // 脚本删之前查过整个临时目录（含数据目录）；删完只剩报告、进度（干跑的平台没写日志）和干跑的假密钥文件
+    expect(report.leakScan.scanned).toBeGreaterThan(5);
+    expect(["keys", "data", "home"].map((d) => existsSync(join(root, d)))).toEqual([false, false, false]);
     const leak = filesContainingSecret([root], r.fakeKey, { exclude: [r.keyFile] });
     expect(leak.hits).toEqual([]);
-    expect(leak.scanned).toBeGreaterThan(5);
+    expect(leak.scanned).toBeGreaterThanOrEqual(2);
     expect(lines.join("\n")).not.toContain(r.fakeKey);
     expect(r.summary).toContain("结论：通过");
   });

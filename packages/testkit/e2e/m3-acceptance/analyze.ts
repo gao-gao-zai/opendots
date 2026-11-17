@@ -348,3 +348,159 @@ export function summaryTurnUsage(c: Pick<DotCompaction, "turnIds">, turns: reado
   const mine = turns.filter((t) => c.turnIds.includes(t.id) && t.purpose === "compaction_summary");
   return turnUsage(mine);
 }
+
+// ---------------- 带过去的原话（m3-spec 7.6，照抄 server/src/dot/compaction/prepare.ts 的规则，那里没有从 @opendots/server 导出） ----------------
+
+/** 单条原话最多带多少字（USER_MESSAGE_ITEM_MAX_CHARS）。 */
+export const USER_MESSAGE_ITEM_MAX_CHARS = 2000;
+/** 截过的原话末尾的说明（USER_MESSAGE_TRUNCATED_SUFFIX）。 */
+export const USER_MESSAGE_TRUNCATED_SUFFIX = "…（后面省略，原文在网页的对话记录里）";
+
+/** 平台截原话的长度（clipUserMessage：超过 2000 字截到 2000 字再加说明；按 UTF-16 长度算，这里的文字没有代理对）。 */
+export function clippedUserMessageLength(text: string): number {
+  return text.length > USER_MESSAGE_ITEM_MAX_CHARS ? USER_MESSAGE_ITEM_MAX_CHARS + USER_MESSAGE_TRUNCATED_SUFFIX.length : text.length;
+}
+
+/**
+ * 某条原话没带进新会话，按平台的规则（从新往旧取，单条截到 2000 字，总长不超过 maxChars，取不下就停）说得通吗：
+ * 已经带过去的那些（都比它新）加上它截过的长度超过 maxChars，就是正常地放不下了。carried 是新会话种子里
+ * source=user kind=earlier_user_message 的条目的文字（已经是截过的）。
+ */
+export function userQuoteDropExplained(carried: readonly string[], dropped: string, maxChars: number): { explained: boolean; carriedChars: number; droppedChars: number; maxChars: number } {
+  const carriedChars = carried.reduce((s, t) => s + t.length, 0);
+  const droppedChars = clippedUserMessageLength(dropped);
+  return { explained: carriedChars + droppedChars > maxChars, carriedChars, droppedChars, maxChars };
+}
+
+// ---------------- 思考内容（m3-spec 第 12 节第 8 项） ----------------
+
+/** 一条助手消息里非空的思考块有几个（pi-ai 的 type=thinking，DeepSeek 的 reasoning_content 也存成这个）。 */
+export function thinkingBlocks(m: unknown): number {
+  const msg = m as { role?: string; content?: unknown } | null;
+  if (msg?.role !== "assistant" || !Array.isArray(msg.content)) return 0;
+  return msg.content.filter((b: { type?: string; thinking?: unknown }) => b?.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim() !== "").length;
+}
+
+// ---------------- 读数（m3-spec 第 12 节第 5～7 项） ----------------
+
+type UsageLike = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+
+/** 一条助手消息的输入侧读数（输入 + 缓存读 + 缓存写，不含输出）；没有读数（复制进新会话的那些读数清零了）返回 null。 */
+export function inputReadingOf(m: unknown): { input: number; cacheRead: number; cacheWrite: number; total: number } | null {
+  const u = (m as { usage?: UsageLike } | null)?.usage;
+  if (!u) return null;
+  const input = u.input ?? 0;
+  const cacheRead = u.cacheRead ?? 0;
+  const cacheWrite = u.cacheWrite ?? 0;
+  const total = input + cacheRead + cacheWrite;
+  return total > 0 ? { input, cacheRead, cacheWrite, total } : null;
+}
+
+export interface CacheCoverage {
+  /** 摘要请求之前最后一次正式请求（存记忆那一轮的最后一次）的输入侧读数。 */
+  previousTotal: number | null;
+  previousCacheRead: number | null;
+  /** 摘要请求的缓存读取。 */
+  summaryCacheRead: number | null;
+  summaryTotal: number | null;
+  /** summaryCacheRead / previousTotal：摘要请求的前缀和上一次正式请求逐字节一样时接近 1（缓存按块算，会差一点）。 */
+  coverage: number | null;
+}
+
+/**
+ * 沿用前缀的摘要请求覆盖了多少上一次正式请求（m3-spec 第 12 节第 5、6 项）：上一次正式请求是旧会话里最后一条摘要请求
+ * （excluded、kind=compaction_request）之前最后一条有读数的助手消息；摘要请求的读数是那条请求后面 excluded 的助手消息。
+ */
+export function summaryCacheCoverage(oldMessages: readonly DotMessage[]): CacheCoverage {
+  const sorted = [...oldMessages].sort((a, b) => a.ordinal - b.ordinal);
+  let reqAt = -1;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const m = sorted[i]!;
+    if (m.excluded && m.role === "user" && messageText(m.message).includes("kind=compaction_request")) {
+      reqAt = i;
+      break;
+    }
+  }
+  const none: CacheCoverage = { previousTotal: null, previousCacheRead: null, summaryCacheRead: null, summaryTotal: null, coverage: null };
+  if (reqAt < 0) return none;
+  const prev = sorted
+    .slice(0, reqAt)
+    .reverse()
+    .find((m) => !m.excluded && m.role === "assistant" && inputReadingOf(m.message) !== null);
+  const sum = sorted.slice(reqAt + 1).find((m) => m.excluded && m.role === "assistant" && inputReadingOf(m.message) !== null);
+  const p = prev ? inputReadingOf(prev.message) : null;
+  const s = sum ? inputReadingOf(sum.message) : null;
+  return {
+    previousTotal: p?.total ?? null,
+    previousCacheRead: p?.cacheRead ?? null,
+    summaryCacheRead: s?.cacheRead ?? null,
+    summaryTotal: s?.total ?? null,
+    coverage: p && s ? round6(s.cacheRead / p.total) : null,
+  };
+}
+
+export interface EstimateSample {
+  sessionId: string;
+  ordinal: number;
+  /** 平台的估算：系统消息 + 这条回复之前的消息。 */
+  estimate: number;
+  /** 供应商的读数（输入 + 缓存读 + 缓存写）。 */
+  reading: number;
+  ratio: number;
+}
+
+export interface EstimateDelta {
+  sessionId: string;
+  fromOrdinal: number;
+  toOrdinal: number;
+  /** 两次请求之间新加的消息的估算（都是大段中文：读背景资料的结果、长文字）。 */
+  estimate: number;
+  reading: number;
+  ratio: number;
+}
+
+const stats = (xs: readonly number[]): { n: number; median: number | null; min: number | null; max: number | null } => {
+  if (xs.length === 0) return { n: 0, median: null, min: null, max: null };
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  const median = s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+  return { n: s.length, median: round6(median), min: round6(s[0]!), max: round6(s.at(-1)!) };
+};
+
+/**
+ * 中文的 token 估算对不对（m3-spec 第 12 节第 7 项）：每次正式请求（会话里没 excluded、有读数的助手消息）拿平台的估算
+ * （systemEstimate + 之前的消息逐条 JSON 估算）和读数（输入侧，不含输出）比；再看相邻两次请求之间新加了一大段
+ * （估算 ≥ minDelta，基本是读背景资料的结果和长文字，都是中文）时，读数涨了多少。ratio = 读数 / 估算，小于 1 说明估算偏多。
+ */
+export function estimateVsReadings(
+  sessions: readonly { id: string; systemEstimate: number }[],
+  messages: readonly DotMessage[],
+  minDelta = 1500,
+): {
+  samples: EstimateSample[];
+  deltas: EstimateDelta[];
+  overall: ReturnType<typeof stats>;
+  cjkDeltas: ReturnType<typeof stats>;
+} {
+  const samples: EstimateSample[] = [];
+  const deltas: EstimateDelta[] = [];
+  for (const s of sessions) {
+    const list = messages.filter((m) => m.sessionId === s.id && !m.excluded).sort((a, b) => a.ordinal - b.ordinal);
+    let est = s.systemEstimate;
+    let prev: EstimateSample | null = null;
+    for (const m of list) {
+      const r = m.role === "assistant" ? inputReadingOf(m.message) : null;
+      if (r) {
+        const cur: EstimateSample = { sessionId: s.id, ordinal: m.ordinal, estimate: est, reading: r.total, ratio: round6(r.total / Math.max(1, est)) };
+        samples.push(cur);
+        if (prev && cur.estimate - prev.estimate >= minDelta && cur.reading > prev.reading) {
+          const e = cur.estimate - prev.estimate;
+          deltas.push({ sessionId: s.id, fromOrdinal: prev.ordinal, toOrdinal: cur.ordinal, estimate: e, reading: cur.reading - prev.reading, ratio: round6((cur.reading - prev.reading) / e) });
+        }
+        prev = cur;
+      }
+      est += estimateTextTokens(JSON.stringify(m.message));
+    }
+  }
+  return { samples, deltas, overall: stats(samples.map((x) => x.ratio)), cjkDeltas: stats(deltas.map((x) => x.ratio)) };
+}

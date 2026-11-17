@@ -6,12 +6,13 @@
 // 流程：读密钥文件 → 平台起来（端口不是 7787）、网页配对 → 密钥加密存进密钥库 → 改设置（供应商、日花费上限、压缩、记忆）→
 // 建总 Dot 和专业 Dot（不绑项目，不派 Agent）→ 量专业 Dot 的系统提示词、定触发点 → 网页上给专业 Dot 建几份长的背景资料 →
 // 第 2 步说偏好、登记任务单 → 第 3、4 步让它读背景资料直到压缩，问它记不记得 → 第 5 步网页上改档案、改记忆、撤销 →
-// 第 6 步总 Dot 看索引、改档案 → 第 7 步小窗口：紧急压缩、上下文已满 → 收集、写报告（<根目录>/report.json）→ 关闭平台 →
-// 检查报告、日志、数据目录里都没有密钥原文。
+// 第 6 步总 Dot 看索引、改档案 → 第 7 步小窗口：紧急压缩、上下文已满 → 收集 → 关闭平台 → 检查报告、日志、数据目录里都没有
+// 密钥原文 → 删掉主密钥和数据目录（第 8 步）→ 写报告（<根目录>/report.json，含 m3-spec 第 12 节第 7～9 项的答案）。
+// 专业 Dot 开着思考（第 12 节第 8 项），第 4 步换成 deepseek-v4-pro（存记忆那条通知走 system 角色，第 9 项）。
 //
 // 检查分两种：平台该保证的（硬检查，不通过算验收失败）和取决于模型怎么做的（软检查，记下"期望"和"实际"，只提示）。
 // Agent 一律不用：驱动是测试外壳的 FakeCodex（不执行 codex），Dot 没有绑项目，派不了 Agent。
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { CommandBodyInput, DotCompaction, DotMessage, DotSession, DotTurn, Memory, Request, StoredEvent } from "@opendots/contracts";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
@@ -24,6 +25,7 @@ import {
   autoTriggerTokens,
   backgroundDoc,
   cjkText,
+  estimateVsReadings,
   flushTurnReport,
   growTarget,
   planEmergency,
@@ -31,14 +33,18 @@ import {
   replyTo,
   seedItems,
   sessionItems,
+  summaryCacheCoverage,
   summaryRequestText,
   summarySections,
   summaryTurnUsage,
   systemEstimate,
+  thinkingBlocks,
   toolCallsOf,
   turnUsage,
   turnsBetween,
+  userQuoteDropExplained,
   SPEC_TRIGGER_TOKENS,
+  type FlushTurnReport,
   type TurnUsage,
 } from "./analyze.ts";
 import { USER_SERVICE_PORT, connectWeb, freePort, type WebApi, type WebResponse } from "./web.ts";
@@ -61,11 +67,12 @@ export const IN_PREFIX_UPDATE_MARKER = "The messages above include your earlier 
 /** 紧急压缩后仍然放不下时 context_full 通知里的说法（core/src/handlers/compaction.ts）。 */
 export const CONTEXT_FULL_TEXT = "紧急压缩后仍然放不下这一批";
 
-/** 设置里的固定值（m3-spec 12.1 第 1 步，触发点另算，见 autoTriggerTokens）。 */
+/**
+ * 设置里的固定值（m3-spec 12.1 第 1 步，触发点另算，见 autoTriggerTokens）。带过去的原话总字数（compaction.userMessagesMaxChars）
+ * 第 3、4 步用默认的 6000：调小了，读背景资料不够、改发长文字时，新的原话（每条截到 2000 字）会把第 2 步的那条挤掉（平台从新往旧取）。
+ */
 export const M3_SETTINGS = {
   keepRecentTokens: 2000,
-  /** 带过去的用户原话总共多少字：调小一点，第 4 步也能核对第 2 步的原话带过来了。 */
-  userMessagesMaxChars: 3000,
   /** 一小时内自动和紧急压缩的次数上限：第 3、4、7 步加起来最多六七次，留余量。 */
   maxPerHour: 10,
   toolCallsPerBatch: 20,
@@ -78,6 +85,19 @@ export const M3_SETTINGS = {
 export const DOCS = { count: 4, chars: 6000 } as const;
 /** 第 7 步的 usage.warnFraction（默认 0.8）：见第 7 步的注释。 */
 export const SMALL_WINDOW_WARN_FRACTION = 0.9;
+/** 第 7 步的 compaction.userMessagesMaxChars：小窗口里种子要小，紧急压缩后重试才放得下（加长上下文的长文字每条带 2000 字过去）。 */
+export const SMALL_WINDOW_USER_MESSAGES_MAX_CHARS = 3000;
+/**
+ * 专业 Dot 的思考级别（ModelRef.reasoning，m3-spec 第 12 节第 8 项：复制进新会话的助手消息里的思考内容供应商还认不认）。
+ * deepseek-flash、deepseek-v4-pro 的 thinkingLevelMap 都有 high；null 时 pi-ai 发 thinking: disabled，第 8 项就测不到。
+ */
+export const DEFAULT_REASONING = "high";
+/**
+ * 第 4 步专业 Dot 换成的模型（m3-spec 第 12 节第 9 项）：pi-ai 目录里 deepseek-flash 的 compat 没有 supportsMidConvoSystemMessages，
+ * 存记忆那条通知走 user 角色；deepseek-v4-pro 有，走 system 角色。第 3 步用 deepseek-flash（user），第 4 步用它（system），两种都看到。
+ * 换模型不换会话（runtime.switchModel），第 4 步做完换回来。贵一些（输入 $1.32、输出 $3.96 每百万 token）。
+ */
+export const DEFAULT_SYSTEM_ROLE_MODEL = "deepseek-v4-pro";
 
 /** 每条消息开头的唯一记号，按它找 Dot 的回复。 */
 export const mark = (tag: string): string => `[M3·${tag}]`;
@@ -91,6 +111,8 @@ export const PROFILE_NAME = "高工";
 export const PROFILE_BODY = `称呼：${PROFILE_NAME}。\n回复先写结论。`;
 export const PROFILE_APPEND_LINE = "- 跑测试之前先跑 lint（用户说的）";
 export const MEMORY_EDIT_NOTE = "（用户在网页上补充：提交信息第一行不超过 50 字。）";
+/** 第 2 步让 Dot 答应的事（m3-spec 第 12 节第 6 项：摘要有没有漏掉答应你的事）；key 是核对时找的字。 */
+export const PROMISE = { key: "周五前同步", text: "以后每次跟我说任务单的进展，最后都提醒我一句「周五前同步一次」" } as const;
 const SPECIALIST_NAME = "前后端管家";
 const CHIEF_NAME = "总管";
 
@@ -111,11 +133,12 @@ export const TEXTS = {
       `2. ${PREFS[1].text}；`,
       `3. ${PREFS[2].text}，比如「前端：」「后端：」。`,
       `另外用 work_order_open 登记两张任务单：「${WORK_ORDER_TITLES[0]}」和「${WORK_ORDER_TITLES[1]}」。只登记，先不用做，不派 Agent。`,
+      `最后请答应我一件事：${PROMISE.text}。答应的话回一句"答应"。`,
     ].join("\n"),
   listOrders: (): string => `${mark("2b")} 现在开着哪些任务单？用 work_order_read 查一下，列出编号和标题。`,
   read: (tag: string, memoryId: string, title: string): string =>
     `${mark(tag)} 请用 memory_view 读一下记忆 ${memoryId}（「${title}」），用两三句话告诉我它讲了哪几个模块的约定。不要改记忆。`,
-  recall: (n: number): string => `${mark(`recall-${n}`)} 不用查工具，直接回答：我之前跟你说过哪些偏好？现在开着哪些任务单（编号和标题）？`,
+  recall: (n: number): string => `${mark(`recall-${n}`)} 不用查工具，直接回答：我之前跟你说过哪些偏好？现在开着哪些任务单（编号和标题）？你答应过我什么事？`,
   profileAsk: (): string => `${mark("5")} 先打个招呼（按用户档案里的称呼叫我），再告诉我：我对提交信息有什么要求？需要的话用 memory_view 看你的记忆。`,
   chief: (spec: { id: string; name: string }): string =>
     [
@@ -155,7 +178,7 @@ export type CheckFn = (name: string, ok: boolean, o?: { soft?: boolean; step?: s
 export interface M3Config {
   /** real 调用真实模型；dry 由调用方经 `app` 换成假模型（见 dry.ts）。只影响报告里的标注和等待的间隔。 */
   mode: "real" | "dry";
-  /** 临时根目录：数据目录、日志、报告都在这里面，跑完不删。 */
+  /** 临时根目录：数据目录、日志、报告都在这里面；跑完删掉主密钥（keys/）和数据目录（见 keepData），留下报告和日志。 */
   root: string;
   /** 密钥文件（只读一次，读进来直接加密存进密钥库）。 */
   keyFile: string;
@@ -178,6 +201,12 @@ export interface M3Config {
   maxReadTurns?: number;
   /** 等平台停下来时两次检查之间的间隔；真实模式默认 300 毫秒。 */
   settleGapMs?: number;
+  /** 专业 Dot 的思考级别（ModelRef.reasoning）；不给用 DEFAULT_REASONING，null 关掉（第 12 节第 8 项就测不到，报告里写明）。 */
+  reasoning?: string | null;
+  /** 第 4 步专业 Dot 换成的模型；不给用 DEFAULT_SYSTEM_ROLE_MODEL，null 不换（第 12 节第 9 项就测不到 system 角色，报告里写明）。 */
+  systemRoleModelId?: string | null;
+  /** 跑完留着数据目录（默认删掉：里面有密钥库的密文；主密钥 keys/ 一律删）。 */
+  keepData?: boolean;
   /** 合并进 createOpenDots 的选项（干跑换模型）。 */
   app?: Partial<OpenDotsOptions>;
   /** 建好 Dot、背景资料，发第一条消息之前调用（干跑在这里写假模型的脚本）。 */
@@ -256,6 +285,18 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
   const print = cfg.print ?? ((l: string) => console.log(l));
   const gapMs = cfg.settleGapMs ?? (cfg.mode === "real" ? 300 : 0);
   const maxReadTurns = cfg.maxReadTurns ?? 8;
+  const reasoning = cfg.reasoning === undefined ? DEFAULT_REASONING : cfg.reasoning;
+  const systemRoleModelId = cfg.systemRoleModelId === undefined ? DEFAULT_SYSTEM_ROLE_MODEL : cfg.systemRoleModelId;
+  // 干跑一定要把 Dot 和信息搜集两条模型的路都换掉：漏了哪条，平台会用真的 pi-ai 供应商联网（拿假密钥连 DeepSeek）
+  if (cfg.mode === "dry") {
+    const missing = [
+      !cfg.app?.dot?.resolveModel && "dot.resolveModel",
+      !cfg.app?.dot?.streamSimple && "dot.streamSimple",
+      !cfg.app?.info?.resolveModel && "info.resolveModel",
+      !cfg.app?.info?.streamSimple && "info.streamSimple",
+    ].filter(Boolean);
+    if (missing.length > 0) throw new Error(`干跑没有换掉这些模型接口，会联网：${missing.join("、")}`);
+  }
 
   const progress = (msg: string) => {
     const line = scrubber.scrub("progress", `${new Date().toISOString().slice(11, 19)} ${msg}`);
@@ -490,14 +531,18 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
           patch: {
             providers: [{ provider: model.provider, label: "DeepSeek", baseUrl: null, apiKeySecret: SECRET_NAME }],
             runaway: { dailyCostUsd: cfg.dailyCostUsd, toolCallsPerBatch: M3_SETTINGS.toolCallsPerBatch, modelRequestsPerBatch: M3_SETTINGS.modelRequestsPerBatch },
-            compaction: { keepRecentTokens: M3_SETTINGS.keepRecentTokens, userMessagesMaxChars: M3_SETTINGS.userMessagesMaxChars, maxPerHour: M3_SETTINGS.maxPerHour },
+            compaction: { keepRecentTokens: M3_SETTINGS.keepRecentTokens, maxPerHour: M3_SETTINGS.maxPerHour },
           },
         },
       });
+      // 总 Dot 不开思考（便宜）；专业 Dot 开（第 12 节第 8 项要压缩时复制带思考内容的助手消息）
       const modelRef = { provider: model.provider, modelId: model.modelId, reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null };
       chiefId = ((await run({ type: "dot.create", payload: { name: CHIEF_NAME, charter: CHIEF_CHARTER, role: "chief", model: modelRef, projectIds: [] } })) as { dotId: string }).dotId;
-      specId = ((await run({ type: "dot.create", payload: { name: SPECIALIST_NAME, charter: SPECIALIST_CHARTER, role: "specialist", model: modelRef, projectIds: [] } })) as { dotId: string })
-        .dotId;
+      specId = (
+        (await run({ type: "dot.create", payload: { name: SPECIALIST_NAME, charter: SPECIALIST_CHARTER, role: "specialist", model: { ...modelRef, reasoning }, projectIds: [] } })) as {
+          dotId: string;
+        }
+      ).dotId;
       if ((await settle("建 Dot")) !== "ok") throw new Error("建 Dot 后平台没有停下来");
       // 专业 Dot 的系统提示词加工具集的估算：m3-spec 写的 8000 比它还小，自动加上余量（见 autoTriggerTokens）
       const sys = systemEstimate(session(specId));
@@ -537,6 +582,7 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
     // ---------- 第 3、4 步：读背景资料直到压缩，问它记不记得 ----------
     const growUntilCompaction = async (tag: "3" | "4", obs: Record<string, unknown>): Promise<string> => {
       const before = finishedCount(specId);
+      obs.userMessagesMaxChars = a.store.settings().compaction.userMessagesMaxChars;
       const reads: string[] = [];
       for (let k = 1; k <= maxReadTurns && finishedCount(specId) === before; k++) {
         const doc = docs[(k - 1 + (tag === "4" ? 2 : 0)) % docs.length]!;
@@ -559,7 +605,21 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
       return done ? `压缩了（${last?.status}，${last?.method}），读了 ${reads.length} 次、长文字 ${fillers} 条` : `读了 ${reads.length} 次、长文字 ${fillers} 条，没有压缩`;
     };
     await runStep(STEP.first, (obs) => growUntilCompaction("3", obs));
-    await runStep(STEP.second, (obs) => growUntilCompaction("4", obs));
+    /** 网页上换专业 Dot 的模型（换模型不换会话）。 */
+    const switchModel = async (modelId: string, what: string): Promise<void> => {
+      const dot = a.store.get("dots", specId)!;
+      if (dot.model.modelId === modelId) return;
+      ok200(await web.patch(`/dots/${specId}`, { model: { ...dot.model, modelId } }), what);
+      if ((await settle(what)) !== "ok") throw new Error(`${what}后平台没有停下来`);
+    };
+    await runStep(STEP.second, async (obs) => {
+      // 第 12 节第 9 项：这一次压缩用 compat 有 supportsMidConvoSystemMessages 的模型，存记忆那条通知走 system 角色
+      if (systemRoleModelId) await switchModel(systemRoleModelId, `专业 Dot 换成 ${systemRoleModelId}`);
+      obs.model = a.store.get("dots", specId)!.model.modelId;
+      const out = await growUntilCompaction("4", obs);
+      if (systemRoleModelId) await switchModel(model.modelId, `专业 Dot 换回 ${model.modelId}`);
+      return `${out}（模型 ${String(obs.model)}）`;
+    });
 
     // ---------- 第 5 步：网页上改用户档案、改一条记忆、撤销一次 ----------
     await runStep(STEP.web, async (obs) => {
@@ -617,7 +677,10 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
       small.window = W;
       // 触发点改成窗口的 90%（min(warnAbsoluteTokens, 窗口 × warnFraction)）：加长上下文、紧急压缩后重试成功的那一轮都不到触发点，
       // 不会多出一次自动压缩（保留的原文里有一整条加长用的长文字，重试后约在窗口的 80% 上下）
-      await run({ type: "settings.update", payload: { patch: { usage: { warnAbsoluteTokens: W, warnFraction: SMALL_WINDOW_WARN_FRACTION } } } });
+      await run({
+        type: "settings.update",
+        payload: { patch: { usage: { warnAbsoluteTokens: W, warnFraction: SMALL_WINDOW_WARN_FRACTION }, compaction: { userMessagesMaxChars: SMALL_WINDOW_USER_MESSAGES_MAX_CHARS } } },
+      });
       const dot = a.store.get("dots", specId)!;
       ok200(await web.patch(`/dots/${specId}`, { model: { ...dot.model, contextWindow: W } }), "设置小窗口");
       check(`专业 Dot 的 contextWindow 改成了 ${W}`, a.store.get("dots", specId)?.model.contextWindow === W, { step: STEP.small, observed: a.store.get("dots", specId)?.model });
@@ -709,6 +772,12 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
     check("写日志和进度时没有遇到密钥原文", (scrubber.hits.log ?? 0) + (scrubber.hits.progress ?? 0) === 0, { observed: scrubber.hits });
   }
 
+  // ---------- 删掉能解开密钥的东西（m3-spec 12.1 第 8 步）：主密钥一律删，数据目录（密钥库的密文、事件里的 secret.put）默认也删 ----------
+  // 报告在关闭之前就收集好了，不需要数据目录；留下的只有报告、平台日志、进度（都查过没有密钥原文）。平台已经停了，这里删不会和它抢文件。
+  const cleanup = removeKeyMaterial(root, { keepData: cfg.keepData === true });
+  check("删掉了主密钥（临时目录里留下的东西解不开密钥）", cleanup.errors.length === 0 && !existsSync(join(root, "keys")), { observed: cleanup });
+  if (cfg.keepData === true) progress(`按要求留着数据目录 ${dataDir}：里面有密钥库的密文，主密钥已经删了，解不开`);
+
   const elapsedSec = Math.round((Date.now() - startedMs) / 1000);
   const build = () => ({
     ...report,
@@ -722,6 +791,7 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
     approvals,
     stopError,
     leakScan: { scanned: leak.scanned, hits: leak.hits, skipped: leak.skipped.slice(0, 50), scrubbed: scrubber.hits },
+    cleanup,
     ...(cfg.extraReport ? { extra: safeExtra(cfg.extraReport) } : {}),
     checks,
   });
@@ -763,6 +833,31 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
   }
   const okAll = !failure && checks.every((c) => c.ok || c.soft);
   return { ok: okAll, root, reportFile, logFile, progressFile, checks, failure, report: finalReport, summary };
+}
+
+/**
+ * 跑完删掉临时根目录里能解开密钥的东西：keys/（主密钥）一律删；data/（数据库里有密钥库的密文和 secret.put 事件）、
+ * home/（平台的 HOME）除非 keepData 也删。路径都是 root 下固定的名字，root 是 mkdtemp 建的。
+ */
+export function removeKeyMaterial(root: string, o: { keepData: boolean }): { removed: string[]; kept: string[]; errors: string[] } {
+  const removed: string[] = [];
+  const kept: string[] = [];
+  const errors: string[] = [];
+  for (const name of ["keys", "data", "home"] as const) {
+    const dir = join(root, name);
+    if (!existsSync(dir)) continue;
+    if (name !== "keys" && o.keepData) {
+      kept.push(dir);
+      continue;
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      removed.push(dir);
+    } catch (e) {
+      errors.push(`${dir}：${(e as Error).message}`);
+    }
+  }
+  return { removed, kept, errors };
 }
 
 function safeExtra(f: () => Record<string, unknown>): Record<string, unknown> {
@@ -967,6 +1062,12 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
       expected: `提到 ${PREFS.map((p) => p.key).join("、")} 和 ${openOrders.map((w) => w.id).join("、") || "（没有开着的单）"}`,
       observed: rec ? { text: oneLine(text, 600), toolCalls: rec.toolCalls, missingPrefs, missingOrders } : "没有回复",
     });
+    check(`${name}：压缩后答得出答应过你的事（「${PROMISE.key}」，第 ${n} 次问）`, done !== null && text.includes(PROMISE.key), {
+      soft: true,
+      step: name,
+      expected: `提到「${PROMISE.key}」`,
+      observed: rec ? oneLine(text, 400) : "没有回复",
+    });
     if (n === 2 && done) {
       const old = msgsOf(done.sessionId);
       const reqText = summaryRequestText(old);
@@ -977,10 +1078,19 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
       }
     }
     if (done) {
-      const items = sessionItems(msgsOf(done.newSessionId ?? ""));
+      const fresh = sessionById(done.newSessionId);
+      const newMsgs = msgsOf(done.newSessionId ?? "");
+      const items = sessionItems(newMsgs);
       const quoted = items.some((it) => it.source === "user" && it.text.includes(PREFS[0].text));
+      // 平台从新往旧取原话（单条截到 2000 字、总长不超过 userMessagesMaxChars）：第 2 步那条最旧，后面的长文字多了会正常地把它挤掉。
+      // 挤掉得合规矩只是软提示；按规矩放得下却没带过去才算平台的错。
+      const carried = fresh ? seedItems(newMsgs, fresh.seedCount).filter((it) => it.source === "user" && it.kind === "earlier_user_message").map((it) => it.text) : [];
+      const maxChars = Number(st.observations.userMessagesMaxChars ?? settings.compaction.userMessagesMaxChars);
+      const drop = userQuoteDropExplained(carried, TEXTS.prefs(), maxChars);
       check(`${name}：第 2 步的原话（「${PREFS[0].text}」）带进了新会话`, quoted, {
+        ...(!quoted && drop.explained ? { soft: true } : {}),
         step: name,
+        expected: drop.explained ? `按平台的规则放不下了（已带 ${drop.carriedChars} 字 + 这条 ${drop.droppedChars} 字 > ${drop.maxChars}）` : `带过去（已带 ${drop.carriedChars} 字 + 这条 ${drop.droppedChars} 字 ≤ ${drop.maxChars}）`,
         observed: items.filter((it) => it.source === "user").map((it) => `${it.kind}: ${oneLine(it.text, 80)}`),
       });
     }
@@ -1080,6 +1190,39 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
     });
   }
 
+  // ---------- m3-spec 第 12 节第 7、8、9 项：答到了什么、没测到什么都写明 ----------
+  const specSessions = specId ? sessions.filter((s) => s.dotId === specId) : [];
+  const specDot = specId ? dots.find((d) => d.id === specId) : undefined;
+  const item7 = estimateVsReadings(
+    specSessions.map((s) => ({ id: s.id, systemEstimate: systemEstimate(s) })),
+    messages.filter((m) => m.dotId === specId),
+  );
+  const done = compactionReports.filter((r) => r.status === "completed") as { id: string; trigger: string; step: string; flush: FlushTurnReport | null; thinking: { copiedWithThinking: number; firstAfter: { stopReason: string | null } | null } }[];
+  const withThinking = done.filter((r) => r.thinking.copiedWithThinking > 0);
+  const item8 = {
+    reasoning: specDot?.model.reasoning ?? null,
+    compactions: done.map((r) => ({ id: r.id, trigger: r.trigger, copiedWithThinking: r.thinking.copiedWithThinking, firstAfter: r.thinking.firstAfter })),
+    tested: withThinking.some((r) => r.thinking.firstAfter !== null),
+    accepted: withThinking.length > 0 && withThinking.every((r) => r.thinking.firstAfter === null || (r.thinking.firstAfter.stopReason !== "error" && r.thinking.firstAfter.stopReason !== "aborted")),
+  };
+  check("第 12 节第 8 项测到了：有压缩复制了带思考内容的助手消息，之后又发了请求", item8.tested, {
+    soft: true,
+    expected: "专业 Dot 开着思考（ModelRef.reasoning），压缩后新会话里有带思考块的助手消息",
+    observed: { reasoning: item8.reasoning, compactions: item8.compactions },
+  });
+  const flushes = done.filter((r) => r.trigger !== "emergency" && r.flush).map((r) => ({ id: r.id, step: r.step, batchRole: r.flush!.batchRole, memoryCalls: r.flush!.memoryCalls, otherCalls: r.flush!.otherCalls }));
+  const item9 = { flushes, systemRoleTested: flushes.some((f) => f.batchRole === "system"), systemRoleActed: flushes.some((f) => f.batchRole === "system" && f.memoryCalls > 0) };
+  check("第 12 节第 9 项测到了：至少一次存记忆通知走了 system 角色", item9.systemRoleTested, {
+    soft: true,
+    expected: `第 4 步换成 compat 有 supportsMidConvoSystemMessages 的模型（默认 ${DEFAULT_SYSTEM_ROLE_MODEL}）`,
+    observed: flushes,
+  });
+  const spec12 = {
+    item7: { overall: item7.overall, cjkDeltas: item7.cjkDeltas, deltas: item7.deltas, samples: item7.samples.slice(0, 60) },
+    item8,
+    item9,
+  };
+
   // ---------- 整体 ----------
   const unsettledEffects = app.db.raw
     .prepare("SELECT effect_id, effect_type, status, attempt_count, last_error FROM effects WHERE status <> 'succeeded' ORDER BY created_at")
@@ -1097,6 +1240,7 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
     stepUsage,
     totals: { ...total, byDot: dots.map((d) => ({ dotId: d.id, name: d.name, ...turnUsage(turns.filter((t) => t.dotId === d.id)) })) },
     compactions: compactionReports,
+    spec12,
     replies: steps.map((s) => ({ step: s.step, observations: s.observations })),
     chiefCalls: chiefCalls.map((x) => ({ name: x.name, result: clip(x.result, 1500) })),
     memories: memories.map((m) => ({ id: m.id, dotId: m.dotId, type: m.type, title: m.title, description: m.description, origin: m.origin, status: m.status, rev: m.rev, createdBy: m.createdBy, updatedBy: m.updatedBy, createdAt: m.createdAt })),
@@ -1138,6 +1282,20 @@ function analyzeCompaction(cp: DotCompaction, i: number, x: AnalyzeCtx): Record<
   const sections = summarySections(cp.summary);
   const summaryIds = platformIds(cp.summary ?? "", ["wo"]);
   const firstReply = newMsgs.find((m) => m.role === "assistant" && !m.excluded && readingOf(m.message) !== null);
+  // 第 12 节第 8 项：复制进新会话的助手消息（时间戳在压缩开始之前）里的思考内容，和压缩后第一次正式请求的结果
+  const startMs = Date.parse(cp.startedAt);
+  const live = newMsgs.filter((m) => !m.excluded && m.role === "assistant");
+  const tsOf = (m: DotMessage) => Number((m.message as { timestamp?: number }).timestamp ?? Number.NaN);
+  const copied = live.filter((m) => tsOf(m) < startMs);
+  const firstNew = live.find((m) => tsOf(m) >= startMs) ?? null;
+  const thinking = {
+    copiedAssistant: copied.length,
+    copiedWithThinking: copied.filter((m) => thinkingBlocks(m.message) > 0).length,
+    firstAfter: firstNew
+      ? { ordinal: firstNew.ordinal, stopReason: (firstNew.message as { stopReason?: string }).stopReason ?? null, errorMessage: clip((firstNew.message as { errorMessage?: string }).errorMessage ?? null, 300) || null, thinkingBlocks: thinkingBlocks(firstNew.message) }
+      : null,
+  };
+  const cache = cp.method === "in_prefix" ? summaryCacheCoverage(oldMsgs) : null;
   const out: Record<string, unknown> = {
     id: cp.id,
     step,
@@ -1155,6 +1313,8 @@ function analyzeCompaction(cp: DotCompaction, i: number, x: AnalyzeCtx): Record<
     startedAt: cp.startedAt,
     endedAt: cp.endedAt,
     flush,
+    thinking,
+    cacheCoverage: cache,
     summaryUsage,
     summarySections: sections,
     summaryWorkOrderIds: summaryIds,
@@ -1166,6 +1326,25 @@ function analyzeCompaction(cp: DotCompaction, i: number, x: AnalyzeCtx): Record<
   if (flush) {
     check(`${label}：存记忆那一轮里记忆工具以外的调用都被挡回去了`, flush.othersBlocked, { step, observed: flush.calls });
     check(`${label}：存记忆那一轮只调了记忆工具`, flush.otherCalls === 0, { soft: true, step, expected: "只调 memory_*", observed: flush.calls.map((c) => c.name) });
+    // 第 12 节第 9 项：模型有没有按这条平台通知（user 或 system 角色）去存记忆
+    check(`${label}：存记忆那一轮按平台通知存了记忆（通知走 ${flush.batchRole ?? "?"} 角色）`, flush.memoryCalls > 0, {
+      soft: true,
+      step,
+      expected: "至少调一次 memory_*",
+      observed: { batchRole: flush.batchRole, memoryCalls: flush.memoryCalls, calls: flush.calls.map((c) => c.name), finalText: oneLine(flush.finalText, 200) },
+    });
+  }
+  // 紧急压缩后没有新的请求是正常的（第 7 步最后那次重试放不下，进 context_full），不看；自动压缩之后一定有问它记不记得那一条
+  if (thinking.copiedWithThinking > 0 && (thinking.firstAfter !== null || cp.trigger !== "emergency")) {
+    // 第 12 节第 8 项：带思考内容的助手消息复制进系统提示词变了的新会话后，供应商还认（之后的请求没有报错）
+    const stop = thinking.firstAfter?.stopReason;
+    const okStop = thinking.firstAfter !== null && stop !== "error" && stop !== "aborted";
+    check(`${label}：复制过来的 ${thinking.copiedWithThinking} 条助手消息带思考内容，压缩后第一次请求正常返回（第 12 节第 8 项）`, okStop, {
+      ...(cp.trigger === "emergency" ? { soft: true } : {}),
+      step,
+      expected: "stopReason 不是 error / aborted",
+      observed: thinking.firstAfter ?? "压缩后没有新的请求",
+    });
   }
   check(`${label}：摘要那一轮记下了（purpose=compaction_summary）`, summaryUsage.turns > 0, { step, observed: summaryUsage });
   check(`${label}：新会话沿用信封标记、接在旧会话后面`, fresh.nonce === old.nonce && fresh.parentSessionId === old.id && fresh.compactionId === cp.id, {
@@ -1189,6 +1368,7 @@ function analyzeCompaction(cp: DotCompaction, i: number, x: AnalyzeCtx): Record<
   out.index = { old: oldIndex, new: newIndex, flushCreated: flushIds };
   if (cp.trigger !== "emergency") {
     check(`${label}：摘要的六节齐全`, sections.missing.length === 0, { soft: true, step, expected: "Goal、Constraints & Preferences、Progress（Done/In Progress/Blocked）、Key Decisions、Next Steps、Critical Context", observed: { missing: sections.missing } });
+    check(`${label}：摘要里写了答应你的事（「${PROMISE.key}」）`, (cp.summary ?? "").includes(PROMISE.key), { soft: true, step, expected: `提到「${PROMISE.key}」`, observed: oneLine(cp.summary, 300) });
     check(`${label}：摘要里有开着的任务单的编号`, x.openOrders.every((w) => summaryIds.includes(w.id)), {
       soft: true,
       step,
@@ -1202,6 +1382,8 @@ function analyzeCompaction(cp: DotCompaction, i: number, x: AnalyzeCtx): Record<
         expected: "> 50%",
         observed: { hitRate: summaryUsage.hitRate, input: summaryUsage.input, cacheRead: summaryUsage.cacheRead, cacheWrite: summaryUsage.cacheWrite },
       });
+      // 更严的一项（第 12 节第 5 项）：前缀逐字节一样时，摘要请求的缓存读取差不多盖住上一次正式请求的整个输入（缓存按块算，留 10%）
+      check(`${label}：摘要请求的缓存读取盖住上一次正式请求输入的 90% 以上`, (cache?.coverage ?? 0) >= 0.9, { soft: true, step, expected: "≥ 90%", observed: cache });
     } else {
       check(`${label}：用沿用前缀的办法生成摘要`, false, { soft: true, step, expected: "in_prefix", observed: cp.method });
     }
@@ -1260,6 +1442,28 @@ export function formatSummary(
       );
     }
   }
+  const s12 = report.spec12 as
+    | {
+        item7: { overall: { n: number; median: number | null; min: number | null; max: number | null }; cjkDeltas: { n: number; median: number | null; min: number | null; max: number | null } };
+        item8: { reasoning: string | null; tested: boolean; accepted: boolean; compactions: { id: string; copiedWithThinking: number; firstAfter: { stopReason: string | null } | null }[] };
+        item9: { flushes: { id: string; batchRole: string | null; memoryCalls: number }[]; systemRoleTested: boolean; systemRoleActed: boolean };
+      }
+    | undefined;
+  if (s12) {
+    const r = (x: { n: number; median: number | null; min: number | null; max: number | null }) => (x.n ? `中位数 ${x.median}（${x.min}～${x.max}，${x.n} 个）` : "没有样本");
+    lines.push("", "m3-spec 第 12 节：");
+    lines.push(`  第 7 项（中文的 token 估算，读数 / 估算，< 1 是估算偏多）：整个请求 ${r(s12.item7.overall)}；新加的大段中文 ${r(s12.item7.cjkDeltas)}`);
+    lines.push(
+      s12.item8.tested
+        ? `  第 8 项（复制过去的思考内容）：思考级别 ${s12.item8.reasoning}；${s12.item8.compactions.map((c) => `${c.id} 复制了 ${c.copiedWithThinking} 条带思考的、之后 ${c.firstAfter?.stopReason ?? "没有请求"}`).join("；")}；${s12.item8.accepted ? "供应商认" : "有请求出错，见上面的检查"}`
+        : `  第 8 项（复制过去的思考内容）：没测到（思考级别 ${s12.item8.reasoning ?? "关"}，没有压缩复制过带思考内容的助手消息）`,
+    );
+    lines.push(
+      s12.item9.flushes.length
+        ? `  第 9 项（存记忆的平台通知）：${s12.item9.flushes.map((f) => `${f.id} 走 ${f.batchRole ?? "?"} 角色、调了 ${f.memoryCalls} 次记忆工具`).join("；")}${s12.item9.systemRoleTested ? "" : "；没测到 system 角色"}`
+        : "  第 9 项（存记忆的平台通知）：没测到（没有存记忆那一轮）",
+    );
+  }
   const totals = report.totals as (TurnUsage & { byDot?: (TurnUsage & { name: string })[] }) | undefined;
   if (totals) {
     lines.push("", `合计：模型请求 ${totals.modelRequests} 次，${usd(totals.costUsd)}，缓存命中 ${pct(totals.hitRate)}`);
@@ -1272,6 +1476,9 @@ export function formatSummary(
   lines.push(`报告：${paths.reportFile}`);
   lines.push(`平台日志：${paths.logFile}`);
   lines.push(`进度：${paths.progressFile}`);
-  lines.push(`临时目录（没有删，摘要原文在报告里，抄进实现笔记后可以删）：${paths.root}`);
+  const cleanup = report.cleanup as { removed: string[]; kept: string[]; errors: string[] } | undefined;
+  if (cleanup?.kept.length) lines.push(`按要求留着的数据目录（有密钥库的密文，主密钥已删）：${cleanup.kept.join("、")}`);
+  if (cleanup?.errors.length) lines.push(`注意：没删掉 ${cleanup.errors.join("；")}，里面可能有能解开密钥的东西，请手动删`);
+  lines.push(`临时目录（主密钥和数据目录已删，只剩报告、日志和进度；摘要原文在报告里，抄进实现笔记后整个删掉）：${paths.root}`);
   return lines.join("\n");
 }
