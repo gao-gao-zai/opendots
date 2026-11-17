@@ -283,7 +283,6 @@ const MEMORY_TEXT_MAX = 20_000;
 
 /**
  * 这一页字段的上下限照 contracts 的 COMPACTION_SETTING_RANGES（和服务端 settings.update 的核对同一份，审查 api-1）。
- * 必须大于下限的（两个比例）输入框的下限还是 0，"必须大于 0"由 memorySettingsProblems 补上。
  */
 function range(path: string): { min: number; max: number } {
   const r = COMPACTION_SETTING_RANGES.find((x) => x.path === path);
@@ -298,7 +297,7 @@ export const MEMORY_GROUPS: SettingGroup[] = [
       "上下文到 min(绝对值, 窗口 × 比例) 时，先让 Dot 存一次记忆，再写摘要、换成新会话（自动压缩）。模型没有窗口信息时就按绝对值。" +
       "请求前估算超过 窗口 × 硬上限 时走紧急压缩（不存记忆，直接写摘要）。默认 15 万、0.8、0.95。",
     fields: [
-      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", min: 1 },
+      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", ...range("usage.warnAbsoluteTokens") },
       { path: "usage.warnFraction", label: "压缩触发点（占窗口的比例）", hint: "默认 0.8，即八成", kind: "number", ...range("usage.warnFraction"), step: 0.01 },
       { path: "usage.hardFraction", label: "硬上限（占窗口的比例）", hint: "默认 0.95，要大于压缩触发点；超过就紧急压缩", kind: "number", ...range("usage.hardFraction"), step: 0.01 },
     ],
@@ -332,7 +331,7 @@ export const MEMORY_GROUPS: SettingGroup[] = [
 
 /**
  * "记忆和压缩"一页能不能保存（审查 api-1）：各字段的范围（settingsProblems），加上 contracts 的 compactionSettingsProblems
- * （必须大于 0 的比例、硬上限大于压缩触发点）里字段本身没报过的。和服务端一样，original（已经存着的设置）里就有的问题不算：
+ * （硬上限大于压缩触发点）里字段本身没报过的。和服务端一样，original（已经存着的设置）里就有的问题不算：
  * 旧版本存下的值不挡这一页别的修改。
  */
 export function memorySettingsProblems(s: Settings, original?: Settings | null): string[] {

@@ -24,9 +24,16 @@ describe("压缩和记忆设置的范围（审查 api-1）", () => {
     expect(update(s, { usage: { warnFraction: 0 } })).toEqual({
       ok: false,
       code: "bad_request",
-      message: "设置不合法：压缩触发点的比例（usage.warnFraction）必须大于 0，现在是 0",
+      message: "设置不合法：压缩触发点的比例（usage.warnFraction）不能小于 0.05，现在是 0",
     });
-    expect(update(s, { usage: { hardFraction: 0 } })).toMatchObject({ ok: false, message: "设置不合法：硬上限的比例（usage.hardFraction）必须大于 0，现在是 0" });
+    expect(update(s, { usage: { hardFraction: 0 } })).toMatchObject({ ok: false, message: "设置不合法：硬上限的比例（usage.hardFraction）不能小于 0.05，现在是 0" });
+    // 审查补充：很小的比例、触发点的绝对值很小，和 0 一样每一轮都压缩
+    expect(update(s, { usage: { warnFraction: 0.001 } })).toMatchObject({ ok: false, message: "设置不合法：压缩触发点的比例（usage.warnFraction）不能小于 0.05，现在是 0.001" });
+    expect(update(s, { usage: { warnFraction: 0.8, warnAbsoluteTokens: 1 } })).toMatchObject({
+      ok: false,
+      message: "设置不合法：压缩触发点的绝对值（usage.warnAbsoluteTokens）不能小于 1000，现在是 1",
+    });
+    expect(update(s, { usage: { warnAbsoluteTokens: 100_000_000 } })).toMatchObject({ ok: false, code: "bad_request" });
     expect(update(s, { usage: { warnFraction: 0.9, hardFraction: 0.1 } })).toMatchObject({
       ok: false,
       code: "bad_request",
@@ -44,6 +51,9 @@ describe("压缩和记忆设置的范围（审查 api-1）", () => {
   it("范围里的照常保存；两个比例一起改", () => {
     const s = new CoreSim();
     expect(update(s, { usage: { warnFraction: 0.3, hardFraction: 0.4 } })).toMatchObject({ ok: true });
+    // 场景 78 用到的比例（约 0.08）、验收脚本用到的触发点（几千起）都在范围里
+    expect(update(s, { usage: { warnFraction: 0.05, hardFraction: 0.08, warnAbsoluteTokens: 1000 } })).toMatchObject({ ok: true });
+    expect(update(s, { usage: { warnFraction: 0.3, hardFraction: 0.4, warnAbsoluteTokens: 150_000 } })).toMatchObject({ ok: true });
     expect(update(s, { usage: { warnFraction: 1, hardFraction: 1 } })).toMatchObject({ ok: false });
     expect(update(s, { usage: { warnFraction: 0.99, hardFraction: 1 } })).toMatchObject({ ok: true });
     expect(update(s, { compaction: { keepRecentTokens: 1_000_000, reserveTokens: 1000, userMessagesMaxChars: 0 }, memory: { entryMaxChars: 10, profileMaxChars: 5, maxEntriesPerDot: 1 } })).toMatchObject({ ok: true });

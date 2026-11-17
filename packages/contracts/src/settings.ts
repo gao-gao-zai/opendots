@@ -217,15 +217,17 @@ export interface SettingRange {
   /** 说明里用的名字。 */
   label: string;
   min: number;
-  /** true 时必须大于 min（不能等于）。 */
-  minExclusive?: boolean;
   max: number;
 }
 
 export const COMPACTION_SETTING_RANGES: readonly SettingRange[] = [
-  // 比例为 0 时每一轮都压缩、每次请求都转紧急压缩（m3-spec 7.1）
-  { path: "usage.warnFraction", label: "压缩触发点的比例", min: 0, minExclusive: true, max: 1 },
-  { path: "usage.hardFraction", label: "硬上限的比例", min: 0, minExclusive: true, max: 1 },
+  // 触发点 = min(warnAbsoluteTokens, 窗口 × warnFraction)（m3-spec 7.1）：两项都很小时（比如比例 0.001、绝对值 1）
+  // 和比例为 0 一样，每一轮都压缩、新会话放不下种子；硬上限的比例很小时每次请求都转紧急压缩。
+  // 下限不求挡住所有"比系统提示词还小"的设法（那要看具体的 Dot），只挡明显不对的；测试和验收脚本里用到的最小值
+  // （场景 78 的比例约 0.08，触发点约 5000 起）都在范围里。
+  { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值", min: 1_000, max: 10_000_000 },
+  { path: "usage.warnFraction", label: "压缩触发点的比例", min: 0.05, max: 1 },
+  { path: "usage.hardFraction", label: "硬上限的比例", min: 0.05, max: 1 },
   { path: "compaction.keepRecentTokens", label: "保留的原文 token 数", min: 0, max: 2_000_000 },
   // 不知道窗口的模型按 128k 算预算（7.9）：留给回复的空间不能把它吃掉
   { path: "compaction.reserveTokens", label: "给摘要回复留的 token 数", min: 1, max: 65_536 },
@@ -263,7 +265,7 @@ function valueAt(s: unknown, path: string): unknown {
 /** 一项设置的值不在范围里时的说明；在范围里（或者不是数，交给设置结构去说）返回 null。 */
 export function settingRangeProblem(r: SettingRange, v: unknown): string | null {
   if (typeof v !== "number" || Number.isNaN(v)) return null;
-  if (r.minExclusive ? v <= r.min : v < r.min) return `${r.label}（${r.path}）${r.minExclusive ? "必须大于" : "不能小于"} ${r.min}，现在是 ${v}`;
+  if (v < r.min) return `${r.label}（${r.path}）不能小于 ${r.min}，现在是 ${v}`;
   if (v > r.max) return `${r.label}（${r.path}）不能大于 ${r.max}，现在是 ${v}`;
   return null;
 }

@@ -34,11 +34,13 @@ describe("settingsForm", () => {
     expect(Settings.safeParse(setPath(DEFAULT_SETTINGS, "memory.entryMaxChars", 20_000)).success).toBe(true);
   });
 
-  it("记忆和压缩的范围和服务端同一份（审查 api-1）：比例为 0、硬上限不大于触发点、超过上限都不能保存；已经存着的旧值不挡", () => {
+  it("记忆和压缩的范围和服务端同一份（审查 api-1）：比例太小、触发点的绝对值太小、硬上限不大于触发点、超过上限都不能保存；已经存着的旧值不挡", () => {
     expect(memorySettingsProblems(DEFAULT_SETTINGS, DEFAULT_SETTINGS)).toEqual([]);
-    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0))).toEqual([
-      "压缩触发点的比例（usage.warnFraction）必须大于 0，现在是 0",
-    ]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0))).toEqual(["压缩触发点（占窗口的比例）：不能小于 0.05"]);
+    // 审查补充：很小的比例、很小的绝对值和 0 一样不行
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0.001))).toEqual(["压缩触发点（占窗口的比例）：不能小于 0.05"]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.hardFraction", 0.01))).toEqual(["硬上限（占窗口的比例）：不能小于 0.05"]);
+    expect(memorySettingsProblems(setPath(DEFAULT_SETTINGS, "usage.warnAbsoluteTokens", 1))).toEqual(["压缩触发点的绝对值（token）：不能小于 1000"]);
     expect(memorySettingsProblems(setPath(setPath(DEFAULT_SETTINGS, "usage.warnFraction", 0.9), "usage.hardFraction", 0.1))).toEqual([
       "硬上限的比例（usage.hardFraction，现在是 0.1）必须大于压缩触发点的比例（usage.warnFraction，现在是 0.9）",
     ]);
