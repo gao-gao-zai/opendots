@@ -109,3 +109,44 @@ export function filterWorkOrders(list: readonly WorkOrder[], f: WorkOrderFilter)
       (!f.origin || (w.origin ?? "user") === f.origin),
   );
 }
+
+/**
+ * 任务单的编号（#12）：平台没有编号字段，网页按创建先后从 1 数起（同一时刻建的按编号排）。
+ * list 要是全部任务单（不筛选），不然编号会跟着筛选变。
+ */
+export function workOrderNumbers(list: readonly Pick<WorkOrder, "id" | "createdAt">[]): Map<string, number> {
+  const sorted = [...list].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return new Map(sorted.map((w, i) => [w.id, i + 1]));
+}
+
+/** 列表上方的筛选标签：全部，或者看板的某一栏。 */
+export type BoardTab = "all" | BoardColumn["key"];
+
+/** 搜索框：按标题或编号（"#12"、"12"）在本地找，不分大小写。 */
+export function matchesWorkOrderSearch(w: Pick<WorkOrder, "title">, num: number | undefined, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (w.title.toLowerCase().includes(q)) return true;
+  const n = q.replace(/^#/, "");
+  return num !== undefined && /^\d+$/.test(n) && String(num) === n;
+}
+
+/** 截止时间还剩几天（向上取整，过了是负数），写"还有 2 天"用；时间不对返回 null。 */
+export function daysLeft(deadline: string, now: Date): number | null {
+  const left = new Date(deadline).getTime() - now.getTime();
+  if (Number.isNaN(left)) return null;
+  return left >= 0 ? Math.ceil(left / DAY_MS) : -Math.ceil(-left / DAY_MS);
+}
+
+/** 来源筛选（合并了原来的"下单方""来源"两个下拉框）：值是 ""、"user"、"dot" 或 "issuer:<总 Dot 编号>"。 */
+export function originChoice(f: WorkOrderFilter): string {
+  if (f.issuerDotId) return `issuer:${f.issuerDotId}`;
+  return f.origin ?? "";
+}
+
+export function withOriginChoice(f: WorkOrderFilter, v: string): WorkOrderFilter {
+  const { origin: _o, issuerDotId: _i, ...rest } = f;
+  if (v.startsWith("issuer:")) return { ...rest, issuerDotId: v.slice("issuer:".length), origin: "dot" };
+  if (v === "user" || v === "dot") return { ...rest, origin: v };
+  return rest;
+}

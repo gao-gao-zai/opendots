@@ -3,4 +3,233 @@
  * Agent 和任务单的样式：Agent 列表和详情（pages/agents/*）、任务单列表和详情（pages/work-orders/*），
  * 以及在别的页面抽屉里打开的任务单、Agent 面板。
  * 只有改这两页的人写这个文件。共用的控件、布局、抽屉、审批卡在 base.css，不在这里重写。
+ * 前缀：aw- 两边共用（表格、概况卡片），wo- 任务单，ag- Agent。只用 tokens.css 里的变量。
  */
+
+/* ============ 共用：列表表格（样稿 work-orders.html 的 .table、.tr） ============ */
+.aw-table { container-type: inline-size; border-top: 1px solid var(--border); }
+.aw-tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 116px 132px 116px;
+  align-items: center; column-gap: var(--sp-5);
+  min-height: 56px; padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--text); text-decoration: none;
+}
+.aw-tr-head { min-height: 40px; font-size: var(--fs-sm); color: var(--text-3); }
+a.aw-tr-body:hover { background: var(--bg-hover); }
+a.aw-tr-body.is-selected { background: var(--bg-active); }
+a.aw-tr-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.aw-td-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.aw-td-title > .num { flex: none; width: 34px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.aw-td-main { flex: 1; min-width: 0; }
+.aw-t-row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.aw-t-row .t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aw-t-row .tag { flex: none; }
+.aw-td-sub { display: none; margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aw-c-owner { min-width: 0; }
+.aw-c-status { min-width: 0; white-space: nowrap; }
+.aw-c-time { text-align: right; font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.aw-table-empty { padding: var(--sp-8) var(--sp-3); text-align: center; font-size: var(--fs-sm); color: var(--text-3); border-bottom: 1px solid var(--border); }
+.aw-list-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-4) var(--sp-3); font-size: var(--fs-sm); color: var(--text-3); }
+.aw-list-foot select.filter { height: 30px; font-size: var(--fs-sm); field-sizing: content; }
+/* 筛选下拉框按选中的那一项定宽（选项里有长的，不用把框撑得很宽） */
+.aw-toolbar select.filter { field-sizing: content; max-width: 240px; }
+
+/* 窄的时候（抽屉打开、窗口窄）：只留标题和状态，办理的 Dot、计划、时间并进标题下面一行 */
+@container (max-width: 820px) {
+  .aw-tr { grid-template-columns: minmax(0, 1fr) 112px; min-height: 64px; }
+  .aw-tr-head { min-height: 40px; }
+  .aw-tr .aw-c-owner, .aw-tr .aw-c-prog, .aw-tr .aw-c-time { display: none; }
+  .aw-td-sub { display: block; }
+  .aw-t-row .tag { display: none; }
+}
+
+/* 概况卡片（Agent、任务单详情顶上，样稿 .agent-sum）：三列，每格小标题 + 一行值 */
+.aw-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-6); padding: var(--sp-4) var(--sp-5); }
+.aw-sum-cell { min-width: 0; }
+.aw-sum-cell > dt { font-size: var(--fs-sm); color: var(--text-3); }
+.aw-sum-cell > dd { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 2px; white-space: nowrap; overflow: hidden; }
+.aw-sum-cell > dd > * { min-width: 0; }
+.aw-sum-cell > dd > .wo-who { flex: none; max-width: 100%; }
+.aw-sum-cell > dd > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-sum-cell > dd .muted { color: var(--text-3); }
+.aw-sum-cell > dd .t, .aw-sum-cell > dd .link { overflow: hidden; text-overflow: ellipsis; }
+.aw-ellipsis, .ag-ellipsis { display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+button.link.ag-ellipsis { text-align: left; }
+
+/* ============ 任务单的小部件（WorkOrderBits） ============ */
+.wo-who { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; white-space: nowrap; }
+.wo-who .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wo-plain { min-width: 0; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
+.wo-plain:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.wo-prog { display: inline-flex; align-items: center; gap: 10px; }
+.wo-prog .progress { width: 64px; flex: none; }
+.wo-prog .val { font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wo-none { font-size: var(--fs-sm); color: var(--text-3); }
+.aw-c-prog .wo-none { white-space: nowrap; }
+.wo-topnum { margin-right: 8px; color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* 计划的步骤（样稿 .steps）：圆圈 + 竖线；做完的打勾，进行中蓝点、等人黄点 */
+.wo-steps { position: relative; margin: 0; padding: 0; list-style: none; }
+.wo-step { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: var(--sp-3); padding-bottom: 14px; }
+.wo-step:last-child { padding-bottom: 0; }
+.wo-step::before { content: ""; position: absolute; left: 9.5px; top: 24px; bottom: 2px; width: 1px; background: var(--border); }
+.wo-step:last-child::before { display: none; }
+.wo-step-mark { display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--border-strong); color: var(--text-2); background: var(--bg-raised); }
+.wo-step.is-done .wo-step-mark, .wo-step.is-skip .wo-step-mark { border-color: var(--text-3); background: var(--text-3); color: var(--bg-raised); }
+.wo-step-mark .i { width: 12px; height: 12px; stroke-width: 2; }
+.wo-step.is-run .wo-step-mark { border-color: var(--st-run); }
+.wo-step.is-run .wo-step-mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--st-run); }
+.wo-step.is-wait .wo-step-mark { border-color: var(--st-wait); }
+.wo-step.is-wait .wo-step-mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--st-wait); }
+.wo-step-main { min-width: 0; }
+.wo-step-title { line-height: 1.55; overflow-wrap: anywhere; }
+.wo-step.is-done .wo-step-title, .wo-step.is-skip .wo-step-title { color: var(--text-2); }
+.wo-step.is-skip .wo-step-title { text-decoration: line-through; text-decoration-color: var(--text-3); }
+.wo-step-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); line-height: 1.5; }
+.wo-step-meta .link { font-size: inherit; }
+.wo-step-note { margin-top: 4px; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+.wo-steps.is-compact .wo-step-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* ============ 任务单：抽屉面板（WorkOrderPanel）和 Agent 面板（AgentPanel） ============ */
+.wo-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.wo-head h2 { font-size: var(--fs-lg); line-height: 1.45; overflow-wrap: anywhere; }
+.wo-head-kv { margin-top: var(--sp-4); }
+.wo-gap { margin-top: var(--sp-4); }
+.wo-desc { margin-top: var(--sp-4); color: var(--text-2); line-height: 1.7; }
+.drawer-sec > .wo-desc:first-child, .drawer-body section > .wo-desc:only-child { margin-top: 0; }
+.wo-plan-title .progress { flex: 1; margin: 0 2px 0 10px; }
+.ag-panel-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ag-panel-status .muted { font-size: var(--fs-sm); }
+.ag-panel-status + .wo-head-kv { margin-top: var(--sp-4); }
+
+/* ============ 任务单详情页（WorkOrderDetail） ============ */
+.wo-detail > * + * { margin-top: var(--sp-4); }
+.wo-detail > .section, .wo-detail > section { margin-top: var(--sp-8); }
+.wo-detail > .notice { margin-top: var(--sp-4); }
+.wo-prose { color: var(--text); line-height: 1.75; }
+.wo-plan-n { font-size: var(--fs-sm); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.wo-plan-bar { margin-bottom: var(--sp-5); }
+.wo-progress { margin-top: var(--sp-4); font-size: var(--fs-sm); color: var(--text-2); line-height: 1.7; }
+.wo-list { margin: 0; padding-left: 20px; line-height: 1.7; }
+.wo-list > li + li { margin-top: 4px; }
+.wo-report > * + * { margin-top: var(--sp-2); }
+.wo-report strong { font-weight: 400; color: var(--text-3); }
+.wo-report-link { margin-top: var(--sp-3); font-size: var(--fs-sm); }
+.wo-none-foot { margin-top: var(--sp-8); }
+.wo-search { width: 220px; }
+
+/* ============ Agent 列表 ============ */
+.ag-count { font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; }
+.ag-filter-wo { max-width: 220px; }
+.ag-sub { display: block; margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-sub .aw-td-sub { display: none; }
+.ag-table .aw-tr-body { min-height: 60px; }
+.ag-c-perm { font-size: var(--fs-sm); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 820px) {
+  .ag-sub .aw-td-sub { display: inline; margin: 0; }
+}
+
+/* ============ Agent 详情（样稿 agent.html） ============ */
+.ag-detail > * + * { margin-top: var(--sp-4); }
+.ag-detail > .ag-meta { margin-top: var(--sp-2); }
+.ag-meta > summary { font-size: var(--fs-sm); }
+.ag-meta .kv { font-size: var(--fs-sm); }
+.ag-requests > * + * { margin-top: var(--sp-3); }
+.ag-sum .wo-who .av { flex: none; }
+
+/* 发送方式：样子是样稿的 .mode 按钮（"排队发送 ⌄"），里面是原生下拉框 */
+.ag-mode { position: relative; display: inline-flex; align-items: center; border-radius: var(--r-md); color: var(--text-2); }
+.ag-mode:hover { background: var(--bg-hover); color: var(--text); }
+.ag-mode select {
+  appearance: none; -webkit-appearance: none; field-sizing: content;
+  height: 30px; min-height: 0; padding: 0 26px 0 10px;
+  border: 0; border-radius: var(--r-md); background: transparent;
+  font-size: var(--fs-sm); color: inherit; cursor: pointer;
+}
+.ag-mode select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.ag-mode .i { position: absolute; right: 8px; width: 14px; height: 14px; pointer-events: none; }
+.ag-mode:has(select:disabled) { color: var(--text-3); background: transparent; }
+.ag-mode select:disabled { cursor: default; }
+
+/* 待发列表、停止时没发出去的消息 */
+.ag-outbox { padding: var(--sp-3) var(--sp-4); }
+.ag-outbox .sec-title { margin-bottom: var(--sp-2); }
+.ag-outbox ul { margin: 0; padding: 0; list-style: none; }
+.ag-outbox li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 4px 0; font-size: var(--fs-sm); }
+.ag-outbox li .muted { color: var(--text-3); white-space: nowrap; }
+.ag-outbox li time { color: var(--text-3); white-space: nowrap; }
+.ag-outbox-mode { flex: none; color: var(--text-2); }
+.ag-outbox-text { flex: 1; min-width: 0; }
+
+/* 轮次那一行（样稿 .round）：第 N 轮 · 时间 · 状态 ———— */
+.ag-round { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--sp-3); margin: var(--sp-8) 0 var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.ag-round strong { color: var(--text); font-size: var(--fs-base); }
+.ag-round::after { content: ""; flex: 1; min-width: 24px; height: 1px; background: var(--border); }
+.ag-round code { font-size: var(--fs-xs); color: var(--text-2); }
+.ag-round .badge { color: var(--text-3); }
+.ag-timeline > div:first-child > .ag-round, .ag-timeline > .ag-round:first-child { margin-top: var(--sp-6); }
+.ag-tl-empty { padding: var(--sp-2) 0 0 92px; font-size: var(--fs-sm); color: var(--text-3); }
+
+/* 时间线（样稿 .tl）：时间 52px、图标 28px、内容 */
+.ag-tl { margin: 0; padding: 0; list-style: none; }
+.ag-tl > li { display: grid; grid-template-columns: 52px 28px minmax(0, 1fr); column-gap: var(--sp-3); padding: 10px 0; }
+.ag-t-time { font-size: var(--fs-xs); color: var(--text-3); line-height: 28px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.ag-t-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-md); background: var(--bg-subtle); color: var(--text-2); }
+.ag-t-main { min-width: 0; padding-top: 3px; }
+.ag-t-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; line-height: 1.6; }
+.ag-t-kind { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.6; }
+.ag-t-line > .ag-t-kind { display: inline; }
+code.ag-c { font-size: 13px; color: var(--text); word-break: break-all; }
+.ag-t-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 4px; font-size: var(--fs-sm); color: var(--text-3); }
+.ag-t-meta > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ag-t-meta code { font-size: var(--fs-xs); }
+.ag-t-meta .link { font-size: inherit; }
+.ag-fail { color: var(--st-err-text); }
+.ag-t-text { color: var(--text); line-height: 1.7; }
+.ag-t-kind + .ag-t-text, .ag-t-line + .ag-t-text { margin-top: 2px; }
+.ag-t-text + .ag-t-text { margin-top: var(--sp-2); }
+.ag-t-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.ag-more { margin-top: 2px; font-size: var(--fs-sm); }
+.ag-t-main > .error-box { margin-top: 0; }
+.ag-report { margin-top: 2px; }
+.ag-check + .ag-check { margin-top: var(--sp-3); }
+.ag-check { margin-top: 6px; }
+.ag-live { margin-top: var(--sp-2); max-height: 280px; overflow: auto; }
+
+/* 收起的输出、推理（样稿 details.out） */
+details.ag-out { margin-top: var(--sp-2); }
+.ag-t-main > details.ag-out:first-child { margin-top: 0; }
+details.ag-out > summary {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 6px; margin-left: -6px;
+  border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--text-3); list-style: none; cursor: pointer; user-select: none;
+}
+details.ag-out > summary::-webkit-details-marker { display: none; }
+details.ag-out > summary:hover { background: var(--bg-hover); color: var(--text-2); }
+details.ag-out > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+details.ag-out > summary .i { transition: transform 0.15s ease; }
+details.ag-out[open] > summary .i { transform: rotate(90deg); }
+.ag-out-body pre { margin-top: var(--sp-2); padding: 10px 14px; border-radius: var(--r-md); background: var(--bg-subtle); font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ag-out-body pre + pre { margin-top: var(--sp-2); }
+.ag-out-body > .ag-out-text { margin-top: var(--sp-2); padding: 10px 14px; border-radius: var(--r-md); background: var(--bg-subtle); font-size: var(--fs-sm); line-height: 1.7; color: var(--text-2); }
+
+/* 文件改动（样稿 .diff）：路径 +增 −删 */
+.ag-diff { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; font-family: var(--font-mono); font-size: 13px; }
+.ag-diff > span { display: flex; gap: var(--sp-3); white-space: nowrap; min-width: 0; }
+.ag-diff .path { min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.ag-diff .kind { font-family: var(--font); font-size: var(--fs-xs); color: var(--text-3); }
+.ag-diff .add { color: var(--st-run-text); }
+.ag-diff .del { color: var(--st-err-text); }
+.ag-diff .zero { color: var(--text-3); }
+
+/* ============ 新建 Agent 的表单 ============ */
+.ag-form { max-width: var(--thread-w); }
+.ag-form-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.ag-form-problems { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--text-3); line-height: 1.7; }
+
+/* 很窄的时候：概况卡片一列，时间线的时间栏收窄 */
+@media (max-width: 720px) {
+  .ag-tl > li { grid-template-columns: 40px 28px minmax(0, 1fr); column-gap: var(--sp-2); }
+  .aw-sum { grid-template-columns: minmax(0, 1fr); }
+}

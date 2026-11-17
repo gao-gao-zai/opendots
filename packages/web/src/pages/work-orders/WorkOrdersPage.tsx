@@ -1,184 +1,212 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 任务单看板（m2-spec 8.2，#/work-orders）：按状态分栏——待接受、进行中、需要补充信息、已结束（可按时间筛）。
-// 能按办理的 Dot、下单方、来源筛选。卡片：标题、Dot、计划进度、截止时间、停滞计数。点开看详情（#/work-orders/<id>）。
+// 任务单（m2-spec 8.2，#/work-orders）：样稿 work-orders.html。960 宽的列表页：
+// 筛选标签按看板的栏分（全部、待接受、进行中、需要补充信息、已结束），右边按办理的 Dot、来源筛选，再加一个按标题搜的框；
+// 表格每行是编号、标题、办理的 Dot、状态、计划进度、更新时间。点一行在右侧抽屉里打开那张单（Ctrl/⌘ 点还是链接），
+// 抽屉里能点进名下的 Agent 再返回；"在任务单页打开"进 #/work-orders/<id> 的完整详情。
+// 已结束的默认只看最近 7 天，表格下面可以换。
+import { useState } from "react";
+import type { MouseEvent } from "react";
 import type { WorkOrder } from "@opendots/contracts";
 import { useDots, useWorkOrders } from "../../api/queries.ts";
-import { DotName } from "../../components/links.tsx";
-import { Empty, ErrorBox, Loading, StatusBadge, Time } from "../../components/ui.tsx";
+import { FilterTabs, SearchBox } from "../../components/Controls.tsx";
+import { Drawer, useDrawerStack } from "../../components/Drawer.tsx";
+import { EmptyState, ListLayout } from "../../components/Layout.tsx";
+import { StatusDot } from "../../components/Status.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { CLOSED_WITHIN, hrefFor, navigate } from "../../lib/router.ts";
 import type { ClosedWithin, Route, WorkOrderFilter } from "../../lib/router.ts";
 import { label, workOrderOrigin, workOrderStatus } from "../../i18n/zh.ts";
-import { PlanProgress, WorkOrderTags } from "./WorkOrderBits.tsx";
+import { AgentPanel } from "../agents/AgentPanel.tsx";
+import { DayTime, DeadlineTag, DotChip, PlanBar, StallTag, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { WorkOrderDetail } from "./WorkOrderDetail.tsx";
-import { CLOSED_WITHIN_LABEL, DEFAULT_CLOSED_WITHIN, boardColumns, filterWorkOrders, workOrderQuery } from "./workOrders.ts";
+import { WorkOrderPanel } from "./WorkOrderPanel.tsx";
+import {
+  CLOSED_WITHIN_LABEL,
+  DEFAULT_CLOSED_WITHIN,
+  boardColumns,
+  filterWorkOrders,
+  matchesWorkOrderSearch,
+  originChoice,
+  planProgress,
+  withOriginChoice,
+  workOrderQuery,
+} from "./workOrders.ts";
+import type { BoardTab } from "./workOrders.ts";
 
 type WoRoute = Extract<Route, { page: "workOrders" }>;
+type Panel = { kind: "wo"; id: string } | { kind: "agent"; id: string };
 
-function Filters({ filter, workOrderId }: { filter: WorkOrderFilter; workOrderId: string | null }) {
+function Filters({ filter }: { filter: WorkOrderFilter }) {
   const dots = useDots();
   const all = dots.data?.items ?? [];
   const chiefs = all.filter((d) => d.role === "chief");
   const specialists = all.filter((d) => d.role !== "chief");
-  const go = (next: WorkOrderFilter) => navigate(hrefFor({ page: "workOrders", workOrderId, filter: next }));
-  // 下单方："你"就是来源为你；总 Dot 按 issuerDotId。
-  const issuer = filter.issuerDotId ?? (filter.origin === "user" ? "user" : "");
+  const go = (next: WorkOrderFilter) => navigate(hrefFor({ page: "workOrders", workOrderId: null, filter: next }));
   return (
-    <div className="actions-row">
-      <select aria-label="按办理的 Dot 筛选" style={{ width: "auto" }} value={filter.dotId ?? ""} onChange={(e) => go({ ...filter, dotId: e.target.value || undefined })}>
-        <option value="">全部办理的 Dot</option>
+    <>
+      <select className="filter" aria-label="按办理的 Dot 筛选" value={filter.dotId ?? ""} onChange={(e) => go({ ...filter, dotId: e.target.value || undefined })}>
+        <option value="">全部 Dot</option>
         {specialists.map((d) => (
           <option key={d.id} value={d.id}>
             {d.name}
           </option>
         ))}
       </select>
-      <select
-        aria-label="按下单方筛选"
-        style={{ width: "auto" }}
-        value={issuer}
-        onChange={(e) => {
-          const v = e.target.value;
-          if (v === "user") go({ ...filter, issuerDotId: undefined, origin: "user" });
-          else go({ ...filter, issuerDotId: v || undefined, origin: v ? "dot" : undefined });
-        }}
-      >
-        <option value="">全部下单方</option>
-        <option value="user">你</option>
-        {chiefs.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.name}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label="按来源筛选"
-        style={{ width: "auto" }}
-        value={filter.origin ?? ""}
-        onChange={(e) => {
-          const v = e.target.value as "" | "user" | "dot";
-          go({ ...filter, origin: v || undefined, issuerDotId: v === "user" ? undefined : filter.issuerDotId });
-        }}
-      >
+      {/* 来源和下单方合成一个：你交代的、总 Dot 下发的、某个总 Dot 下发的 */}
+      <select className="filter" aria-label="按来源（下单方）筛选" value={originChoice(filter)} onChange={(e) => go(withOriginChoice(filter, e.target.value))}>
         <option value="">全部来源</option>
         <option value="user">{workOrderOrigin.user}</option>
         <option value="dot">{workOrderOrigin.dot}</option>
-      </select>
-      <select
-        aria-label="已结束的看多久以内"
-        style={{ width: "auto" }}
-        value={filter.closed ?? DEFAULT_CLOSED_WITHIN}
-        onChange={(e) => go({ ...filter, closed: e.target.value as ClosedWithin })}
-      >
-        {CLOSED_WITHIN.map((c) => (
-          <option key={c} value={c}>
-            已结束：{CLOSED_WITHIN_LABEL[c]}
+        {chiefs.map((d) => (
+          <option key={d.id} value={`issuer:${d.id}`}>
+            {d.name} 下发的
           </option>
         ))}
       </select>
-    </div>
+    </>
   );
 }
 
-function BoardCard({ wo, filter }: { wo: WorkOrder; filter: WorkOrderFilter }) {
+/** 点一行：普通点击在抽屉里打开；Ctrl、⌘、Shift、中键照链接走（新标签页里打开完整详情）。 */
+function plainClick(e: MouseEvent): boolean {
+  return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+}
+
+function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrder; num: number | undefined; selected: boolean; onOpen: () => void }) {
+  const p = planProgress(wo.plan);
   return (
-    <a className="card board-card" href={hrefFor({ page: "workOrders", workOrderId: wo.id, filter })}>
-      <div className="card-head">
-        <strong style={{ flex: 1, minWidth: 0 }}>{wo.title}</strong>
-      </div>
-      <div className="card-body small">
-        <div className="actions-row">
-          <DotName dotId={wo.dotId} />
-          <PlanProgress wo={wo} />
-        </div>
-        <div className="actions-row">
-          <WorkOrderTags wo={wo} />
-          {wo.status !== "submitted" && wo.status !== "working" && wo.status !== "input_required" && (
-            <StatusBadge status={wo.status} text={label(workOrderStatus, wo.status)} />
-          )}
-        </div>
-        <div className="muted">
-          更新于 <Time iso={wo.updatedAt} />
-        </div>
-      </div>
+    <a
+      className={`aw-tr aw-tr-body${selected ? " is-selected" : ""}`}
+      href={hrefFor({ page: "workOrders", workOrderId: wo.id, filter: {} })}
+      aria-current={selected ? "true" : undefined}
+      onClick={(e) => {
+        if (!plainClick(e)) return;
+        e.preventDefault();
+        onOpen();
+      }}
+    >
+      <span className="aw-td-title">
+        <span className="num">{num !== undefined ? `#${num}` : ""}</span>
+        <span className="aw-td-main">
+          <span className="aw-t-row">
+            <span className="t">{wo.title}</span>
+            <DeadlineTag wo={wo} />
+            <StallTag wo={wo} />
+          </span>
+          <span className="aw-td-sub">
+            <DotChipName dotId={wo.dotId} /> · {p.total ? `计划 ${p.done} / ${p.total}` : "还没有计划"} · <DayTime iso={wo.updatedAt} />
+          </span>
+        </span>
+      </span>
+      <span className="aw-c-owner">
+        <DotChip dotId={wo.dotId} link={false} />
+      </span>
+      <span className="aw-c-status">
+        <StatusDot status={wo.status} label={label(workOrderStatus, wo.status)} />
+      </span>
+      <span className="aw-c-prog">
+        <PlanBar wo={wo} />
+      </span>
+      <span className="aw-c-time">
+        <DayTime iso={wo.updatedAt} />
+      </span>
     </a>
   );
 }
 
-function useFilteredWorkOrders(filter: WorkOrderFilter) {
-  const wos = useWorkOrders(workOrderQuery(filter));
-  return { query: wos, items: filterWorkOrders(wos.data?.items ?? [], filter) };
+/** 窄的时候标题下面那一行里的 Dot 名字（不带头像）。 */
+function DotChipName({ dotId }: { dotId: string }) {
+  const dots = useDots();
+  return <>{dots.data?.items.find((d) => d.id === dotId)?.name ?? "—"}</>;
 }
 
 function Board({ filter }: { filter: WorkOrderFilter }) {
-  const { query, items } = useFilteredWorkOrders(filter);
-  const columns = boardColumns(items, filter.closed ?? DEFAULT_CLOSED_WITHIN, new Date());
-  return (
-    <div className="page">
-      <div className="page-head">
-        <h1>任务单</h1>
-        <span className="spacer" />
-        <Filters filter={filter} workOrderId={null} />
-      </div>
-      {query.isPending ? (
-        <Loading />
-      ) : query.error ? (
-        <ErrorBox error={query.error} />
-      ) : (
-        <div className="board">
-          {columns.map(({ column, items: list }) => (
-            <section key={column.key} className="board-col">
-              <div className="col-head">
-                <h2>{column.title}</h2>
-                <span className="count">{list.length}</span>
-              </div>
-              {list.length ? list.map((w) => <BoardCard key={w.id} wo={w} filter={filter} />) : <Empty />}
-            </section>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+  const wos = useWorkOrders(workOrderQuery(filter));
+  const nums = useWorkOrderNumbers();
+  const [tab, setTab] = useState<BoardTab>("all");
+  const [search, setSearch] = useState("");
+  const d = useDrawerStack<Panel>();
+  const closed = filter.closed ?? DEFAULT_CLOSED_WITHIN;
+  const items = filterWorkOrders(wos.data?.items ?? [], filter).filter((w) => matchesWorkOrderSearch(w, nums.get(w.id), search));
+  const columns = boardColumns(items, closed, new Date());
+  const rows = tab === "all" ? columns.flatMap((c) => c.items) : (columns.find((c) => c.column.key === tab)?.items ?? []);
+  const filtered = !!(filter.dotId || filter.issuerDotId || filter.origin);
+  const openWo = d.top?.kind === "wo" ? d.top.id : null;
+  const goClosed = (c: ClosedWithin) => navigate(hrefFor({ page: "workOrders", workOrderId: null, filter: { ...filter, closed: c } }));
 
-/** 详情页左边的简表：同样的筛选，没结束的在前。 */
-function SideList({ filter, selectedId }: { filter: WorkOrderFilter; selectedId: string }) {
-  const { query, items } = useFilteredWorkOrders(filter);
-  const columns = boardColumns(items, filter.closed ?? DEFAULT_CLOSED_WITHIN, new Date());
+  const drawer = (
+    <Drawer open={d.isOpen} onClose={d.close} onBack={d.canBack ? d.back : undefined}>
+      {d.top?.kind === "wo" && <WorkOrderPanel key={d.top.id} workOrderId={d.top.id} onOpenAgent={(id) => d.push({ kind: "agent", id })} />}
+      {d.top?.kind === "agent" && <AgentPanel key={d.top.id} agentId={d.top.id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />}
+    </Drawer>
+  );
+
   return (
-    <aside className="column side" style={{ padding: 0 }}>
-      <div className="column-head">
-        <h2>任务单</h2>
-        <span className="spacer" />
-        <a href={hrefFor({ page: "workOrders", workOrderId: null, filter })}>看板</a>
+    <ListLayout title="任务单" drawer={drawer}>
+      <div className="toolbar aw-toolbar">
+        <FilterTabs
+          label="按状态筛选"
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { value: "all", label: "全部", count: columns.reduce((n, c) => n + c.items.length, 0) },
+            ...columns.map((c) => ({ value: c.column.key, label: c.column.title, count: c.items.length })),
+          ]}
+        />
+        <span className="push" />
+        <Filters filter={filter} />
+        <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单" />
       </div>
-      <ErrorBox error={query.error} />
-      <ul className="list">
-        {columns.flatMap(({ column, items: list }) =>
-          list.map((w) => (
-            <li key={w.id}>
-              <a href={hrefFor({ page: "workOrders", workOrderId: w.id, filter })} className={w.id === selectedId ? "active" : undefined}>
-                <div className="title">
-                  <span>{w.title}</span>
+      {wos.isPending ? (
+        <Loading />
+      ) : wos.error ? (
+        <ErrorBox error={wos.error} />
+      ) : !filtered && (wos.data?.items.length ?? 0) === 0 ? (
+        <EmptyState icon="clipboard" title="还没有任务单">
+          任务单由 Dot 登记：在 Dot 的对话里交代一件事，或者让总 Dot 分派。
+        </EmptyState>
+      ) : (
+        <>
+          <div className="aw-table" role="list" aria-label="任务单">
+            <div className="aw-tr aw-tr-head" aria-hidden="true">
+              <span>标题</span>
+              <span className="aw-c-owner">办理</span>
+              <span className="aw-c-status">状态</span>
+              <span className="aw-c-prog">计划</span>
+              <span className="aw-c-time">更新</span>
+            </div>
+            {rows.length ? (
+              rows.map((w) => (
+                <div role="listitem" key={w.id}>
+                  <TableRow wo={w} num={nums.get(w.id)} selected={openWo === w.id} onOpen={() => d.open({ kind: "wo", id: w.id })} />
                 </div>
-                <div className="sub">
-                  <StatusBadge status={w.status} text={column.key === "done" ? label(workOrderStatus, w.status) : column.title} />
-                  <DotName dotId={w.dotId} />
-                </div>
-              </a>
-            </li>
-          )),
-        )}
-      </ul>
-    </aside>
+              ))
+            ) : (
+              <p className="aw-table-empty">没有符合条件的任务单</p>
+            )}
+          </div>
+          <p className="aw-list-foot">
+            <span>已结束的只显示</span>
+            <select className="filter" aria-label="已结束的看多久以内" value={closed} onChange={(e) => goClosed(e.target.value as ClosedWithin)}>
+              {CLOSED_WITHIN.map((c) => (
+                <option key={c} value={c}>
+                  {CLOSED_WITHIN_LABEL[c]}
+                </option>
+              ))}
+            </select>
+            {closed !== "all" && (
+              <button type="button" className="link" onClick={() => goClosed("all")}>
+                显示全部
+              </button>
+            )}
+          </p>
+        </>
+      )}
+    </ListLayout>
   );
 }
 
 export function WorkOrdersPage({ route }: { route: WoRoute }) {
   if (!route.workOrderId) return <Board filter={route.filter} />;
-  return (
-    <div className="split agents">
-      <SideList filter={route.filter} selectedId={route.workOrderId} />
-      <WorkOrderDetail key={route.workOrderId} workOrderId={route.workOrderId} />
-    </div>
-  );
+  return <WorkOrderDetail key={route.workOrderId} workOrderId={route.workOrderId} filter={route.filter} />;
 }

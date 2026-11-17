@@ -6,8 +6,10 @@ import type { AgentPreset } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useProjects, useSystem, useWorkspaces } from "../../api/queries.ts";
+import { Button, ButtonLink } from "../../components/Button.tsx";
 import { CheckField, SelectField, TextArea, TextField } from "../../components/fields.tsx";
-import { ErrorBox, StatusBadge } from "../../components/ui.tsx";
+import { StatusDot } from "../../components/Status.tsx";
+import { ErrorBox } from "../../components/ui.tsx";
 import { label, networkMeaning, preset as presetLabel, presetMeaning, workspaceKind, workspaceStatus } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import {
@@ -39,9 +41,9 @@ export function NewWorktree({ projectId, onCreated }: { projectId: string; onCre
         <TextField label="简短名" hint="用在分支名和目录名里，不填自动起" value={shortName} onChange={setShortName} placeholder="fix-login" />
       </div>
       <div className="actions-row">
-        <button type="button" disabled={!projectId || create.isPending} onClick={() => create.mutate()}>
+        <Button disabled={!projectId || create.isPending} onClick={() => create.mutate()}>
           {create.isPending ? "正在提交…" : "新开 worktree"}
-        </button>
+        </Button>
         <span className="muted small">建好、初始化完成（ready）之后才能在里面新建 Agent</span>
       </div>
       <ErrorBox error={create.error} />
@@ -70,13 +72,13 @@ export function AgentForm() {
 
   return (
     <form
-      className="form"
+      className="form ag-form"
       onSubmit={(e) => {
         e.preventDefault();
         if (problems.length === 0) create.mutate();
       }}
     >
-      <div className="notice">
+      <div className="notice info">
         你直接建的 Agent 不用再批准：提交表单就是批准。它不归任何 Dot，汇报、出错、停止都以通知告诉你；
         之后可以在 Agent 详情页"交给 Dot 接管"。
       </div>
@@ -118,8 +120,8 @@ export function AgentForm() {
               ]}
             />
             {chosen && chosen.status !== "ready" && (
-              <div className="small">
-                <StatusBadge status={chosen.status} text={label(workspaceStatus, chosen.status)} /> 新开的 worktree 还在准备，好了再提交
+              <div className="ag-form-note">
+                <StatusDot status={chosen.status} label={label(workspaceStatus, chosen.status)} /> 新开的 worktree 还在准备，好了再提交
               </div>
             )}
           </>
@@ -131,7 +133,7 @@ export function AgentForm() {
           />
         )}
         {f.workspaceMode === "existing" && f.workspaceId && !chosen && (
-          <div className="small muted">新开的 worktree 正在创建，ready 之后就能提交</div>
+          <div className="ag-form-note">新开的 worktree 正在创建，ready 之后就能提交</div>
         )}
         {chosen?.status === "init_failed" && (
           <div className="notice danger">初始化失败：{chosen.initFailReason ?? "原因不明"}。可以在设置的工作区里重新初始化。</div>
@@ -149,7 +151,7 @@ export function AgentForm() {
           onChange={(v) => set("preset", v)}
           options={PRESETS.map((p) => ({ value: p, label: presetLabel[p] }))}
         />
-        <div className={`notice${f.preset === "full_access" ? " danger" : ""}`}>
+        <div className={`notice ${f.preset === "full_access" ? "danger" : "info"}`}>
           {f.preset === "full_access" && <strong>完全访问：</strong>}
           {presetMeaning[f.preset]}
         </div>
@@ -191,17 +193,17 @@ export function AgentForm() {
       </fieldset>
 
       {problems.length > 0 && (
-        <ul className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
+        <ul className="ag-form-problems">
           {problems.map((p) => (
             <li key={p}>{p}</li>
           ))}
         </ul>
       )}
       <div className="actions-row">
-        <button type="submit" className="primary" disabled={problems.length > 0 || create.isPending}>
+        <Button type="submit" variant="primary" disabled={problems.length > 0 || create.isPending}>
           {create.isPending ? "正在提交…" : "新建 Agent"}
-        </button>
-        <a href={links.agents()}>取消</a>
+        </Button>
+        <ButtonLink href={links.agents()}>取消</ButtonLink>
       </div>
       <ErrorBox error={create.error} />
     </form>
