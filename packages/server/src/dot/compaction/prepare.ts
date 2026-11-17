@@ -318,8 +318,10 @@ function isTokenChar(code: number): boolean {
  * 截原话的位置（审查 leak-seed-clip-partial-value）：先照 sliceHead 截到 max（不切开代理对）；截点正好落在一串
  * isTokenChar 的字中间时，往回找 USER_MESSAGE_CLIP_BACKOFF 个字以内最后一个不是这种字的字（空白、标点、汉字……），
  * 截在它后面；这个范围里找不到，就把这个范围整个丢掉（截在 max − USER_MESSAGE_CLIP_BACKOFF）。
- * 这样以后清除泄露时（只认完整的值），种子里不会留下半截密钥：截点前面那一串要么整个留下、要么整个不要
- * （比范围还长、开头在范围以前的一串除外）。
+ * 这样常见的令牌形状的密钥（全是这种字的一串）要么整个留下、要么整个不要，清除泄露时按完整的值就认得出
+ * （比范围还长、开头在范围以前的一串除外）。别的形状的值（带空格、!@#$ 之类符号、跨行的）照样可能被截成半截：
+ * 这些由清除泄露认截断说明前面的半截值来处理（secrets/purge.ts 的 CLIPPED_SUFFIXES、redact.ts 的 clippedSuffixes），
+ * 所以截断说明 USER_MESSAGE_TRUNCATED_SUFFIX 必须紧跟在截下的文字后面。
  */
 export function userMessageClipPoint(text: string, max: number): number {
   const end = sliceHead(text, max).length;
