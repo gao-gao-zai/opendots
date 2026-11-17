@@ -59,7 +59,7 @@ function foldName(s: string): string {
     .replace(/\p{Cf}/gu, "")
     .toLowerCase()
     .replace(/\p{Pd}/gu, "-")
-    .replace(/[^\x00-\x7f]/g, (c) => CONFUSABLES[c] ?? c)
+    .replace(/[\u0100-\uffff]/g, (c) => CONFUSABLES[c] ?? c)
     .replace(/\s+/gu, " ")
     .trim();
 }
