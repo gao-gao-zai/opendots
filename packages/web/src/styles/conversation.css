@@ -30,14 +30,25 @@
 }
 .cv-user.is-pending { opacity: .6; }
 
-/* Dot 的回复：不加头像、名字、时间，就是一段正文。时间悬停时出现在右下角，落在和下一块之间的空白里 */
+/* Dot 的回复：不加头像、名字、时间，就是一段正文。时间悬停时出现在右下角，落在和下一块之间的空白里；
+   回复前面有 Dot 自己的操作时，时间前面多一个"3 个操作 ›"，点开在回复下面列出来。
+   用 padding-top 而不是 margin-top 留空，鼠标从正文往下移到按钮上不会断开悬停 */
 .cv-dot { position: relative; display: flex; flex-direction: column; gap: var(--sp-3); }
-.cv-dot > .cv-time {
-  position: absolute; right: 0; top: 100%; margin-top: 4px;
+.cv-dot > .cv-meta {
+  position: absolute; right: 0; top: 100%; padding-top: 4px;
+  display: flex; align-items: center; gap: 6px;
   font-size: var(--fs-xs); line-height: 16px; color: var(--text-3); white-space: nowrap;
   opacity: 0; transition: opacity .12s; pointer-events: none;
 }
-.cv-dot:hover > .cv-time, .cv-dot:has(:focus-visible) > .cv-time { opacity: 1; }
+.cv-dot:hover > .cv-meta, .cv-dot:has(:focus-visible) > .cv-meta, .cv-dot.is-ops-open > .cv-meta { opacity: 1; pointer-events: auto; }
+.cv-ops-btn {
+  display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 4px; margin: -2px 0;
+  border-radius: var(--r-sm); font-size: var(--fs-xs); color: var(--text-3);
+}
+.cv-ops-btn:hover { background: var(--bg-hover); color: var(--text-2); }
+.cv-ops-btn .chev { transition: transform .15s; }
+.cv-ops-btn[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.cv-dot > .cv-ops > ul { margin-top: 0; }
 .cv-dot-body { overflow-wrap: anywhere; }
 .cv-dot-body p { white-space: pre-wrap; }
 .cv-dot-body > * + *, .cv-report-body p + p, .cv-report-body p + ol, .cv-report-body p + ul { margin-top: 10px; }
@@ -165,22 +176,40 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 .cv-refs code { font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
 /* ============ 等你处理的请求（components/RequestCard.tsx，base.css 的 .approval 打底） ============ */
+/* 对话页、Agent 页是紧凑的一张（理由、命令、批准 / 拒绝）；收件箱多一行出处，标题是粗体正文色（样稿 inbox.html） */
 .cv-req { min-width: 0; }
-.cv-req .approval-head .who a { color: var(--accent); }
+.cv-req .approval-head .who a.link { color: var(--accent); }
+.cv-req .approval-head a.plain { color: inherit; }
+.cv-req .approval-head a.plain:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cv-req .approval-head strong.who { font-weight: 700; }
 .cv-req .approval-head .tag { flex: none; }
 .approval-ctx:empty { display: none; }
 .approval-ctx > * + *::before { content: "·"; margin-right: 6px; color: var(--text-3); }
 .approval-ctx a { color: var(--text-2); }
 .approval-ctx a:hover { color: var(--accent); }
+.approval-ctx a.link { color: var(--accent); }
+/* 任务单引用是蓝色链接（README：强调色只给链接，含任务单引用） */
+.approval-ctx a.cv-req-wo { color: var(--accent); }
+/* 命令不在词中间断开：只在空格处换行，放不下的长词横向滚动 */
+.cv-req .cmd { white-space: pre-wrap; word-break: normal; overflow-wrap: normal; overflow-x: auto; }
 .cv-req-quote { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-md); line-height: 1.7; overflow-wrap: anywhere; }
 .cv-req-body { margin: var(--sp-3) 0 0 16px; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
-.cv-req-body .kv { font-size: var(--fs-base); }
+.cv-req-body .kv { font-size: var(--fs-base); gap: 8px 20px; }
 .cv-req-body .kv dd .tag + .tag { margin-left: 0; }
 .cv-req-body .cmd { margin: 0; }
 .cv-req-note { display: flex; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
 .cv-req-note > .i { flex: none; margin-top: 2px; color: var(--text-3); }
 .cv-req-note.is-danger > .i { color: var(--st-err); }
 .cv-req-note strong { color: var(--text); }
+.cv-req-question { font-size: var(--fs-base); line-height: 1.65; color: var(--text); max-height: 200px; }
+/* 派活批准的"说明""任务简报"：跟在权限标签后面，展开的那个换到下一行占满。
+   摘要不往左伸（base.css 的 -6px 加上 max-width: 100% 会让收缩宽度的折叠块把字挤成竖排） */
+.cv-req-perm > details.fold { flex: none; max-width: 100%; }
+.cv-req-perm > details.fold > summary { margin-left: 0; }
+.cv-req-perm > details.fold[open] { flex-basis: 100%; order: 1; }
+.cv-req-perm > details.fold + details.fold { margin-top: 0; }
+.cv-req-explain { line-height: 1.65; color: var(--text-2); }
+.cv-req-explain p + p { margin-top: var(--sp-1); }
 .cv-req-label { font-size: var(--fs-sm); color: var(--text-3); }
 .cv-req-label + .ext-block { margin-top: calc(-1 * var(--sp-2)); }
 .cv-req-runon ul { margin-top: 4px; padding-left: 1.2em; font-size: var(--fs-sm); color: var(--text-3); }
@@ -188,16 +217,18 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 .cv-req-cap { margin: var(--sp-3) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
 .cv-req-answer { margin: var(--sp-4) 0 0 16px; }
 .cv-quick { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.cv-quick > .cv-req-other { align-self: center; margin-left: var(--sp-1); font-size: var(--fs-sm); }
 .cv-reply { display: flex; align-items: flex-end; gap: var(--sp-2); }
 .cv-quick + .cv-reply { margin-top: var(--sp-3); }
-.cv-reply textarea { flex: 1; min-height: 36px; height: 36px; max-height: 160px; padding: 7px 12px; line-height: 1.5; resize: vertical; }
+/* 回答框、附言框：不带拖拽角，随内容长高（RequestCard 里的 useAutoGrow），到最高就在框里滚 */
+.cv-reply textarea { flex: 1; min-height: 36px; height: 36px; max-height: 160px; padding: 7px 12px; line-height: 1.5; resize: none; overflow-y: auto; }
 .cv-req-text { margin: var(--sp-3) 0 0 16px; }
-.cv-req-addnote { font-size: var(--fs-sm); margin-left: var(--sp-1); }
+.cv-req-text textarea { min-height: 60px; max-height: 200px; resize: none; overflow-y: auto; }
 .cv-req-hint { margin: var(--sp-2) 0 0 16px; font-size: var(--fs-sm); color: var(--text-3); }
 .cv-req .error-box { margin: var(--sp-3) 0 0 16px; }
 .cv-req.is-done .approval-head .st-text { color: var(--text-3); }
-.cv-drawer-reqs { display: flex; flex-direction: column; gap: var(--sp-3); }
-.cv-drawer-reqs .approval { padding: var(--sp-3); }
+/* 从抽屉里点"去处理"滚过来时，卡片闪一下焦点色的框 */
+.cv-req.is-flash { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 收件箱的一条通知（components/NotificationCard.tsx）只在收件箱里用，样子在 lists.css 的 .inbox-row */
 

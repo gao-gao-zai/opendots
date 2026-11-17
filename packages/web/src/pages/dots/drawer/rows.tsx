@@ -7,8 +7,9 @@ import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
 import { Row } from "../../../components/Layout.tsx";
 import { DotName } from "../../../components/links.tsx";
 import { StatusDot } from "../../../components/Status.tsx";
-import { agentStatus, infoMode, infoTaskStatus, label, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
+import { infoMode, infoTaskStatus, label, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
 import { links } from "../../../lib/router.ts";
+import { AgentStatusDot } from "../../agents/AgentBits.tsx";
 import { formatCost, formatDuration, infoDurationMs } from "../../info/info.ts";
 import { deadlineState, planProgress, stallText } from "../../work-orders/workOrders.ts";
 import { friendlyTime } from "../time.ts";
@@ -67,7 +68,7 @@ export function AgentRow({ a, compact }: { a: Agent; compact?: boolean }) {
       title={a.title}
       sub={compact ? undefined : sub}
       time={compact ? friendlyTime(a.lastActivityAt ?? a.updatedAt) : undefined}
-      status={<StatusDot status={a.status} label={label(agentStatus, a.status)} />}
+      status={<AgentStatusDot a={a} />}
       chevron
       compact={compact}
       titleAttr={a.title}

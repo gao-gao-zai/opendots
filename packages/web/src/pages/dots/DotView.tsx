@@ -8,13 +8,13 @@ import { qk } from "../../api/keys.ts";
 import { useDot, useDotCompactions, useDotSessions, useMemories } from "../../api/queries.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
+import { DotStateBadge } from "../../components/DotState.tsx";
 import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
 import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
-import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { dotPauseReason, dotRole, dotStatus, label } from "../../i18n/zh.ts";
+import { dotPauseReason, dotRole, label } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
@@ -22,9 +22,9 @@ import { activeCompaction } from "./compaction.ts";
 import { DotConversation } from "./DotConversation.tsx";
 import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
-import { AgentPanel } from "./drawer/AgentPanel.tsx";
+import { AgentPanel } from "../agents/AgentPanel.tsx";
+import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { entityClickHandler } from "./drawer/entityLinks.ts";
-import { WorkOrderPanel } from "./drawer/WorkOrderPanel.tsx";
 import { friendlyTime } from "./time.ts";
 
 /** 抽屉里的一层：Dot 详情、一张任务单、一个 Agent。 */
@@ -104,21 +104,21 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     { label: "Dot 设置", icon: "sliders", href: links.settings("dots", d.id) },
   ];
 
-  const status = (
-    <StatusDot
-      status={d.status}
-      label={label(dotStatus, d.status)}
-      title={d.status === "paused" && d.pauseReason ? label(dotPauseReason, d.pauseReason) : undefined}
-    />
-  );
+  // 和侧栏的头像点一个颜色：按 Dot 名下的事算（运行中 / 等你 / 空闲，components/DotState.tsx）
+  const status = <DotStateBadge dot={d} />;
+
+  // 抽屉里点"去处理"滚到对话里的请求卡之后：窄屏（< 1200px）抽屉浮在对话上面会挡住卡片，收起来
+  const closeIfFloating = () => {
+    if (window.matchMedia("(max-width: 1199px)").matches) drawer.close();
+  };
 
   const panel = (p: Panel) =>
     p.kind === "dot" ? (
       <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
     ) : p.kind === "wo" ? (
-      <WorkOrderPanel key={p.id} workOrderId={p.id} />
+      <WorkOrderPanel key={p.id} workOrderId={p.id} onOpenAgent={(id) => drawer.push({ kind: "agent", id })} />
     ) : (
-      <AgentPanel key={p.id} agentId={p.id} />
+      <AgentPanel key={p.id} agentId={p.id} onOpenWorkOrder={(id) => drawer.push({ kind: "wo", id })} onReveal={closeIfFloating} />
     );
 
   const banner = (

@@ -14,10 +14,12 @@ import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import type { WorkOrderFilter } from "../../lib/router.ts";
-import { agentStatus, label, reportStatus, workOrderStatus, workOrderTrigger } from "../../i18n/zh.ts";
+import { label, reportStatus, workOrderStatus, workOrderTrigger } from "../../i18n/zh.ts";
+import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { AgentStatusDot } from "../agents/AgentBits.tsx";
 import { InfoTaskList } from "../info/InfoBits.tsx";
 import { CancelWorkOrderDialog, cancelMenuItem } from "./CancelWorkOrder.tsx";
-import { DayTime, DeadlineText, DotChip, PlanBar, PlanSteps, SumCell, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
+import { DayTime, DeadlineText, DotChip, PlanBar, PlanSteps, SumCell, WorkOrderRefLink, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { planProgress, stallText } from "./workOrders.ts";
 
 /** 原样转交的一份报告：展开时才拉全文（GET /agents/:id/turns/:turnId/report）。 */
@@ -95,7 +97,7 @@ function Summary({ wo }: { wo: Detail }) {
       </SumCell>
       {wo.basedOnWorkOrderId && (
         <SumCell k="原单">
-          <BasedOn id={wo.basedOnWorkOrderId} />
+          <WorkOrderRefLink id={wo.basedOnWorkOrderId} fallback="原来的任务单" />
         </SumCell>
       )}
       {wo.canceledBy && <SumCell k="取消">{wo.canceledBy === "user" ? "你取消的" : "总 Dot 取消的"}</SumCell>}
@@ -105,17 +107,6 @@ function Summary({ wo }: { wo: Detail }) {
         </SumCell>
       )}
     </dl>
-  );
-}
-
-function BasedOn({ id }: { id: string }) {
-  const n = useWorkOrderNumbers().get(id);
-  const wo = useWorkOrder(id);
-  return (
-    <a className="link aw-ellipsis" href={links.workOrder(id)}>
-      {n !== undefined && `#${n} `}
-      {wo.data?.title ?? "原来的任务单"}
-    </a>
   );
 }
 
@@ -156,7 +147,8 @@ function DetailBody({ wo }: { wo: Detail }) {
         ) : (
           <p className="wo-none">还没有计划</p>
         )}
-        {wo.progress && (
+        {/* 进度是做的过程中写的，单子结束后就过时了（结果在下面） */}
+        {wo.progress && !WORK_ORDER_DONE.includes(wo.status) && (
           <p className="wo-progress msg-text">
             <span className="muted">进度：</span>
             {wo.progress}
@@ -194,7 +186,7 @@ function DetailBody({ wo }: { wo: Detail }) {
                 icon="bot"
                 title={a.title}
                 time={<DayTime iso={a.updatedAt} />}
-                status={<StatusDot status={a.status} label={label(agentStatus, a.status)} />}
+                status={<AgentStatusDot a={a} />}
                 chevron
               />
             ))}

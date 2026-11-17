@@ -3,7 +3,10 @@
 // - 你的消息：右边的浅灰气泡；
 // - Dot 写的字：一段正文，没有头像和名字；总 Dot 用 work_order_create 下的单并成一张"下了 N 张任务单"的卡片；
 // - Agent 汇报、Dot 发来的消息、总 Dot 下的单、信息搜集结果这类要你看的：折成一行的卡片，点开看全文；
-// - 其余（平台的状态更新、巡检、Dot 调用的工具、思考、孤立的工具结果）：连着的并成一行"N 条状态更新 · M 个操作"，默认折起来；
+// - 其余（平台的状态更新、巡检、Dot 调用的工具、思考、孤立的工具结果）：并成一行"N 条状态更新 · M 个操作"，默认折起来；
+//   - 紧挨在一段回复前面、只有 Dot 自己的操作（都成功返回了）和思考的一组，挂到那段回复上（ops），
+//     平常不占一行，悬停回复时右下角的"N 个操作"点开看（设计稿：噪音默认收起）；
+//   - 剩下的，同一段里（两条你的消息之间、同一天）的并成一行，写时间范围"今天 09:14 – 09:31"，放在第一组的位置；
 // - 模型请求出错：显示出来，不折。
 // 跨天的地方插一条日期。纯函数，渲染在 Thread.tsx。
 import { parseEnvelope } from "../../lib/envelope.ts";
@@ -30,7 +33,8 @@ export interface DispatchCall {
 export type ThreadBlock =
   | { type: "day"; key: string; at: string }
   | { type: "user"; key: string; at: string; excluded: boolean; item: EnvelopeItem }
-  | { type: "dot"; key: string; at: string; excluded: boolean; text: string; dispatch: DispatchCall[]; model: string | null }
+  /** ops：紧挨在这段回复前面、只有 Dot 自己的操作和思考的那一组（悬停回复时点开看）。 */
+  | { type: "dot"; key: string; at: string; excluded: boolean; text: string; dispatch: DispatchCall[]; model: string | null; ops: ThreadEvent[] }
   | { type: "dispatch"; key: string; at: string; excluded: boolean; dispatch: DispatchCall[] }
   | { type: "events"; key: string; events: ThreadEvent[] }
   | { type: "report"; key: string; at: string; excluded: boolean; item: EnvelopeItem }
@@ -98,7 +102,7 @@ export function buildThread(entries: readonly TranscriptEntry[], nonce: string |
         .join("\n\n");
       const calls = m.blocks.filter((b): b is ToolCallBlock => b.type === "toolCall");
       const dispatch = calls.filter((c) => c.name === DISPATCH_TOOL).map((call) => ({ call, result: entry.results[call.id] }));
-      if (text) push({ type: "dot", key: base, at, excluded, text, dispatch, model: m.model });
+      if (text) push({ type: "dot", key: base, at, excluded, text, dispatch, model: m.model, ops: [] });
       else if (dispatch.length) push({ type: "dispatch", key: base, at, excluded, dispatch });
       m.blocks.forEach((b, i) => {
         const key = `${base}-${i}`;
@@ -129,6 +133,46 @@ export function buildThread(entries: readonly TranscriptEntry[], nonce: string |
       continue;
     }
     event({ kind: "message", key: base, at, excluded, entry });
+  }
+  return tidyFolds(out);
+}
+
+/** 只有 Dot 自己的操作（工具调用都已经成功返回）和思考：不用你看，挂到后面的回复上。出错、还没返回的照常占一行。 */
+export function isQuietGroup(events: readonly ThreadEvent[]): boolean {
+  return events.length > 0 && events.every((e) => e.kind === "thinking" || (e.kind === "call" && e.result !== undefined && !e.result.isError));
+}
+
+/**
+ * 收拾折起来的行（设计稿 dot.html："3 条状态更新 · 今天 09:14 – 09:31"只有一行）：
+ * 1. 紧挨在一段回复前面的安静的一组（isQuietGroup）挂到那段回复的 ops 上，不再单占一行；
+ * 2. 剩下的，同一段里（两条你的消息之间，不跨天）并成一行，放在第一组的位置，事件按时间先后接上。
+ * 回复、汇报卡片、下单卡片的位置不动。纯函数。
+ */
+export function tidyFolds(blocks: readonly ThreadBlock[]): ThreadBlock[] {
+  const attached: ThreadBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]!;
+    const next = blocks[i + 1];
+    if (b.type === "events" && next?.type === "dot" && isQuietGroup(b.events)) {
+      attached.push({ ...next, ops: [...b.events, ...next.ops] });
+      i++;
+      continue;
+    }
+    attached.push(b);
+  }
+  const out: ThreadBlock[] = [];
+  let row = -1;
+  for (const b of attached) {
+    if (b.type === "user" || b.type === "day") row = -1;
+    else if (b.type === "events") {
+      const prev = row >= 0 ? out[row] : undefined;
+      if (prev?.type === "events") {
+        out[row] = { ...prev, events: [...prev.events, ...b.events] };
+        continue;
+      }
+      row = out.length;
+    }
+    out.push(b);
   }
   return out;
 }

@@ -2,7 +2,7 @@
 // 记忆页（m3-spec 3.6、9.2，#/memory）：照设计样稿 v2 的 memory.html，一栏 960 宽。
 // 顶上一排标签：“全部”和每个 Dot（总 Dot 在前，带条数），最后是“用户档案”；右边搜索框。
 // 下面一行是类型筛选、排序、显示已删除的，和这个 Dot 的“写入历史”。
-// 列表一行一条：标题，下面一行是所属 Dot、类型、用过几次、时间；修改、删除收在每行的“…”菜单里，只在悬停或聚焦时出现。
+// 列表一行一条：标题，下面一行是所属 Dot、类型、用过几次（用过才写）、时间（“今天 09:57”）；修改、删除收在每行的“…”菜单里，只在悬停或聚焦时出现。
 // 点一条在右边抽屉里看全文、修改、删除、这一条的历史（MemoryDetail.tsx）；“添加记忆”也在抽屉里写。
 // 用户档案：编辑、确认、历史（ProfileView.tsx）。
 import { useState } from "react";
@@ -18,11 +18,12 @@ import { Drawer, DrawerPanel } from "../../components/Drawer.tsx";
 import { EmptyState, ListLayout, Section } from "../../components/Layout.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import { Tag } from "../../components/Status.tsx";
-import { ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { label, memoryType, t } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import type { Route } from "../../lib/router.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
+import { When } from "../dots/When.tsx";
 import { LazyFold, RepoLagBanner, WriteHistory } from "./MemoryBits.tsx";
 import { DeleteMemoryDialog, MemoryDetailView, NewMemoryForm } from "./MemoryDetail.tsx";
 import { ProfileView } from "./ProfileView.tsx";
@@ -118,8 +119,13 @@ function MemoryRow({
             </>
           )}
           <span>{label(memoryType, m.type)}</span>
-          <span className="req-sep" aria-hidden="true">·</span>
-          <span title="被 memory_view 读过的次数">用过 {m.useCount} 次</span>
+          {/* 没被读过的不写“用过 0 次”（一列表都是 0 就成了噪音）；详情抽屉的“使用”一行照样写 */}
+          {m.useCount > 0 && (
+            <>
+              <span className="req-sep" aria-hidden="true">·</span>
+              <span title="被 memory_view 读过的次数">用过 {m.useCount} 次</span>
+            </>
+          )}
           {m.updatedBy === "user" && (
             <>
               <span className="req-sep" aria-hidden="true">·</span>
@@ -127,7 +133,7 @@ function MemoryRow({
             </>
           )}
           <span className="req-sep" aria-hidden="true">·</span>
-          <Time iso={m.updatedAt} />
+          <When iso={m.updatedAt} />
         </span>
       </a>
       <Menu

@@ -55,14 +55,18 @@ export function Drawer({
     return () => window.clearTimeout(h);
   }, [open]);
 
-  // 打开时把焦点放进抽屉，关上时还给原来的地方
+  // 打开时把焦点放进抽屉，关上时还给原来的地方。
+  // 关上时抽屉先变成 inert（这次提交里就设上了），里面有焦点的元素被浏览器移走，焦点落到 body 上；
+  // 所以到这里时焦点在 body（或者还在抽屉里）就还回去。焦点已经在别处（比如点了主栏里的东西）就不动。
   useEffect(() => {
     if (open && !wasOpen.current) {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       panelRef.current?.querySelector<HTMLElement>("[data-drawer-focus]")?.focus({ preventScroll: true });
     } else if (!open && wasOpen.current) {
       const back = returnTo.current;
-      if (back && back.isConnected && panelRef.current?.contains(document.activeElement)) back.focus({ preventScroll: true });
+      const now = document.activeElement;
+      const lost = !now || now === document.body || !!panelRef.current?.contains(now);
+      if (back && back.isConnected && lost) back.focus({ preventScroll: true });
       returnTo.current = null;
     }
     wasOpen.current = open;

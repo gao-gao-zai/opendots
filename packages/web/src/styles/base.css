@@ -168,8 +168,10 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   border: 0; border-radius: var(--r-sm); background: none;
   color: var(--text-2); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap;
 }
-.seg button:hover:not(:disabled), .segmented button:hover:not(:disabled) { color: var(--text); background: none; }
-.seg button[aria-checked="true"], .segmented button.on {
+/* 悬停只给没选中的；选中的那段悬停时也留着底色（原来悬停这条的权重比选中的高，鼠标停在刚点的那段上就看不出选中了；
+   选中这条带上 :hover，也压过前面旧写法按钮 button:not([class]) 的悬停底色） */
+.seg button:hover:not(:disabled):not([aria-checked="true"]), .segmented button:hover:not(:disabled):not(.on) { color: var(--text); background: none; }
+.seg button[aria-checked="true"], .seg button[aria-checked="true"]:hover, .segmented button.on, .segmented button.on:hover {
   background: var(--bg-raised); color: var(--text); box-shadow: 0 0 0 1px var(--border);
 }
 .seg button:disabled, .segmented button:disabled { background: none; color: var(--text-3); }
@@ -354,6 +356,21 @@ table.grid td.actions { white-space: nowrap; text-align: right; }
 .select-btn .i { color: var(--text-3); }
 /* 原生选择框做的筛选（按 Dot 筛选这类）：和 .select-btn 一样高 */
 select.filter { width: auto; height: 34px; min-height: 0; padding: 0 8px 0 10px; }
+/*
+ * 所有下拉框的箭头：不用浏览器自带的粗箭头，换成和图标一样的 chevDown（1.5px 线条、16px、弱化色），
+ * 离右边 10px，文字右边留 32px（样稿的 .select-btn）。箭头是内联的 SVG 图片，颜色跟主题分浅深两份。
+ * 权重是 0,1,1（排在 select.filter、.select 后面才盖得住它们的右内边距）；自己画箭头的（.ag-mode select）照样盖掉它。
+ */
+:root { --select-chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23666666' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.8 6.4l3.2 3.2 3.2-3.2'/%3E%3C/svg%3E"); }
+:root[data-theme="dark"] { --select-chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239B9B9B' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.8 6.4l3.2 3.2 3.2-3.2'/%3E%3C/svg%3E"); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --select-chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239B9B9B' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.8 6.4l3.2 3.2 3.2-3.2'/%3E%3C/svg%3E"); }
+}
+select:not([multiple], [size]) {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 32px;
+  background-image: var(--select-chev); background-repeat: no-repeat; background-position: right 10px center; background-size: 16px 16px;
+}
 
 /* ============ 提示、出错、空状态、折叠 ============ */
 /* 一段要留意的说明（旧写法 .notice、.notice.danger）：浅灰底，前面一个状态点，不铺彩色底 */
@@ -477,7 +494,9 @@ td.ext-cell { max-width: 480px; }
 .menu-item .i { color: var(--text-3); }
 .menu-item:hover, .menu-item:focus-visible { background: var(--bg-hover); }
 .menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.menu-item.danger, .menu-item.danger .i { color: var(--st-err-text); }
+/* 红字的一项（取消任务单、删除）：和别的项一样是平的一行，只有字和图标是红的。
+   不叫 .danger：旧写法的 button.danger（上面的描边按钮）会把它画成居中的描边小按钮 */
+.menu-item.is-danger, .menu-item.is-danger .i { color: var(--st-err-text); }
 .menu-item:disabled, .menu-item[aria-disabled="true"] { color: var(--text-3); cursor: not-allowed; background: none; }
 .menu-item:disabled .i { color: var(--text-3); }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }

@@ -13,7 +13,7 @@ export interface MenuItem {
   onSelect?: () => void;
   /** 跳转到别处（hash 链接）。 */
   href?: string;
-  /** 红字（取消任务单、删除）。 */
+  /** 红字（取消任务单、删除），class 是 .is-danger：不叫 .danger，免得被旧写法的 button.danger（描边按钮）套上。 */
   danger?: boolean;
   disabled?: boolean;
   /** 悬停提示，禁用时写原因。 */
@@ -139,7 +139,7 @@ export function Menu({
             ) : item.href && !item.disabled ? (
               <a
                 key={i}
-                className={`menu-item${item.danger ? " danger" : ""}`}
+                className={`menu-item${item.danger ? " is-danger" : ""}`}
                 role="menuitem"
                 tabIndex={-1}
                 href={item.href}
@@ -153,7 +153,7 @@ export function Menu({
               <button
                 key={i}
                 type="button"
-                className={`menu-item${item.danger ? " danger" : ""}`}
+                className={`menu-item${item.danger ? " is-danger" : ""}`}
                 role="menuitem"
                 tabIndex={-1}
                 disabled={item.disabled}

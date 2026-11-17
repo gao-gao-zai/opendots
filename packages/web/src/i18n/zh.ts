@@ -545,6 +545,14 @@ export const t = {
     dotPending: (n: number) => `${n} 件事等你处理（要你回复的请求、未读通知）`,
     inboxRequests: (n: number) => `${n} 件事要你回复`,
     inboxUnread: (n: number) => `${n} 条未读通知`,
+    /**
+     * Dot 在导航里的状态（components/DotState.tsx）：侧栏头像上的点、对话页顶栏、层级图、设置里的 Dot 列表。
+     * Dot 自己出错、暂停、上下文满了时照旧写 dotStatus 里的那几个词，别的按它名下的事写这三个。
+     */
+    dotState: { run: "运行中", wait: "等你", idle: "空闲" },
+    dotWaiting: (n: number) => `${n} 件事等你回复`,
+    dotAgentsRunning: (n: number) => `${n} 个 Agent 运行中`,
+    dotTurnRunning: "Dot 正在处理",
     /** 底部的连接状态：这台机器上的服务、事件流到了哪一步。 */
     conn: {
       connecting: "本机 · 正在连接",
@@ -590,6 +598,23 @@ export const t = {
     purgeTitle: "改写所有包含它的事件和文件？",
     purgeBody: "平台把所有包含这些内容的事件和文件原地改写成脱敏版本。改写不可撤销。",
     selected: "当前",
+    /** 数字框超出范围时浏览器提示的话（components/numberText.ts）。 */
+    numberNaN: "请填一个数",
+    numberMin: (min: string) => `不能小于 ${min}`,
+    numberMax: (max: string) => `不能大于 ${max}`,
+    numberInt: "请填整数",
+    /** 新建 Dot、新建 Agent 的表单底部：点了提交还有没填好的。 */
+    fixAbove: (n: number) => `还有 ${n} 处没填好，见上面标出的地方`,
+    /** 工作区的“…”菜单。 */
+    copyPath: "复制路径",
+    copyBranch: "复制分支名",
+    copiedPath: "已复制路径",
+    copiedBranch: "已复制分支名",
+    copyFailed: "没能复制，浏览器不让写剪贴板",
+    /** 工作区是谁在用（设置 · 工作区、新建 Agent 的工作区选择）。 */
+    wsAgents: (title: string, n: number) => (n > 1 ? `Agent「${title}」等 ${n} 个` : `Agent「${title}」`),
+    wsBranch: "分支",
+    wsBase: "起点",
   },
   auth: {
     title: "请在终端里打开配对链接",

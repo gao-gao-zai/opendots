@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 页和抽屉共用的小部件：状态说明、任务单一栏、工作区名字、权限、用量。样子在 styles/agents-workorders.css（.ag-*）。
-import type { Agent } from "@opendots/contracts";
-import { useProjects, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
-import { Tag } from "../../components/Status.tsx";
+import type { Agent, AgentStatus } from "@opendots/contracts";
+import { useProjects, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
 import { isUntrackedAgent } from "../../lib/status.ts";
 import { label, preset, queuedReason, workspaceKind } from "../../i18n/zh.ts";
 import { useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
+import { agentStatusView } from "./agentState.ts";
 
-/** 状态旁边的一句说明：为什么在排队、为什么停了、什么时候恢复。 */
+/**
+ * Agent 的状态（圆点 + 文字）：有等你处理的请求时写"等你批准 / 等你批准派出 / 等你回答"（琥珀色），
+ * 没有时照 Agent 的状态写（agentState.ts）。和收件箱、对话页共用同一份待处理请求的缓存。
+ */
+export function AgentStatusDot({ a }: { a: { id: string; status: AgentStatus; queuedReason?: string | null } }) {
+  const pending = useRequests("pending");
+  const v = agentStatusView(a, pending.data?.items ?? []);
+  return <StatusDot kind={v.kind} label={v.label} title={v.title} />;
+}
+
+/**
+ * 状态旁边的一句说明：为什么在排队、为什么停了、什么时候恢复。
+ * 排队等你批准派出的不再说：状态已经写着"等你批准派出"，批准卡就在下面。
+ */
 export function statusNote(a: Agent): string | null {
+  if (a.status === "queued" && a.queuedReason === "spawn_approval") return null;
   if (a.status === "queued" && a.queuedReason) return label(queuedReason, a.queuedReason);
   if (a.status === "limited") return a.limited?.resumeAt ? `额度受限，预计 ${new Date(a.limited.resumeAt).toLocaleString("zh-CN")} 自动续跑` : "额度受限，没有恢复时间";
   if (a.status === "stopping" && a.stopping?.timedOut) return "停止超时：进程还没确认结束，已不占并发名额";

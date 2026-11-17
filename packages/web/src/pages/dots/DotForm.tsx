@@ -3,28 +3,27 @@
 // 里程碑 2：新建总 Dot（只能有一个，提示可以设日花费上限，m2-spec 第 12 节第 31 题）、照总 Dot 的建议预填（3.2）、
 // 专业 Dot 的巡检间隔（最小 5 分钟，超过缓存有效期当场提示，5.2）。
 // 样子和设置页一样：分几块，每块是成组的行（名字和说明在左，框在右；长文字上下排）。
-// 新建时提交键在表单最后；修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
+// 新建时表单最后是主按钮和取消（和新建 Agent 一样，pages/settings/SettingFields.tsx 的 CreateFooter），点了提交才把没填好的标在字段下面；
+// 修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
 import { useEffect, useState } from "react";
 import type { AgentPreset, Dot } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
-import { Button } from "../../components/Button.tsx";
 import { FieldRow, FormRows, NumberRow, PickRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
-import { ErrorBox } from "../../components/ui.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
-import { dotRole, preset as presetLabel, presetMeaning, t } from "../../i18n/zh.ts";
-import { SaveFooter } from "../settings/SettingFields.tsx";
+import { dotRole, preset as presetLabel, presetMeaning } from "../../i18n/zh.ts";
+import { CreateFooter, SaveFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
   dotCreateBody,
-  dotFormProblems,
+  dotFormIssues,
   dotUpdateBody,
   formFromDot,
   formFromProposal,
@@ -118,18 +117,19 @@ export function DotForm({
       },
     },
   );
-  const problems = dotFormProblems(form, defaultPatrol, dot);
-  if (chief && existingChief) problems.push("已经有总 Dot 了");
+  const issues = dotFormIssues(form, defaultPatrol, dot);
+  if (chief && existingChief) issues.push({ field: null, text: "已经有总 Dot 了" });
+  const problems = issues.map((x) => x.text);
+  const attempt = useSubmitAttempt(issues);
   const changes = dot ? dotUpdateBody(dot, form) : null;
   const providers = [...new Set([...(settings.data?.providers ?? []).map((p) => p.provider), ...KNOWN_PROVIDERS])];
   const configured = settings.data?.providers.find((p) => p.provider === form.provider.trim());
   const proposalReason = proposal.request ? dotProposalOf(proposal.request).reason : "";
 
-  const submit = () => {
-    if (problems.length) return;
+  const submit = (el: HTMLFormElement) => {
     if (dot) {
-      if (changes) update.mutate(changes);
-    } else create.mutate();
+      if (!problems.length && changes) update.mutate(changes);
+    } else if (attempt.check(el) && !create.isPending) create.mutate();
   };
 
   if (chiefMode && existingChief) {
@@ -142,10 +142,11 @@ export function DotForm({
 
   return (
     <form
-      className="form dot-form"
+      className="form set-form dot-form"
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        submit();
+        submit(e.currentTarget);
       }}
     >
       {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
@@ -170,6 +171,7 @@ export function DotForm({
             maxLength={DOT_NAME_MAX_CHARS}
             onChange={(v) => set("name", v)}
             required
+            error={attempt.errorOf("name")}
           />
           <TextAreaRow
             label="职责说明"
@@ -189,6 +191,7 @@ export function DotForm({
             list="od-providers"
             value={form.provider}
             onChange={(v) => set("provider", v)}
+            error={attempt.errorOf("provider")}
           >
             <datalist id="od-providers">
               {providers.map((p) => (
@@ -196,7 +199,14 @@ export function DotForm({
               ))}
             </datalist>
           </TextRow>
-          <TextRow label="模型编号" mono value={form.modelId} onChange={(v) => set("modelId", v)} placeholder="比如 claude-sonnet-4-5" />
+          <TextRow
+            label="模型编号"
+            mono
+            value={form.modelId}
+            onChange={(v) => set("modelId", v)}
+            placeholder="比如 claude-sonnet-4-5"
+            error={attempt.errorOf("modelId")}
+          />
           <NumberRow
             label="上下文窗口"
             ariaLabel="上下文窗口（token）"
@@ -206,6 +216,7 @@ export function DotForm({
             min={1}
             step={1}
             onChange={(v) => set("contextWindow", v)}
+            error={attempt.errorOf("contextWindow")}
           />
           <TextRow label="推理强度" hint="可选，比如 high" value={form.reasoning} onChange={(v) => set("reasoning", v)} />
           <TextRow label="接口地址" hint="可选，自定义 OpenAI 兼容接口" mono value={form.baseUrl} onChange={(v) => set("baseUrl", v)} />
@@ -237,7 +248,7 @@ export function DotForm({
       {!chief && (
         <Section title="权限上限" desc={'Dot 派的 Agent 不能超过这个上限。派"完全访问"或联网的 Agent 时，仍然要你在收件箱里批准。'}>
           <FormRows>
-            <div role="radiogroup" aria-label="权限上限" className="dot-form-radios">
+            <div role="radiogroup" aria-label="权限上限" className="set-radios">
               {PRESETS.map((p) => (
                 <PickRow
                   key={p}
@@ -267,6 +278,7 @@ export function DotForm({
                 step={1}
                 placeholder={String(defaultPatrol)}
                 onChange={(v) => set("patrolIntervalMin", v)}
+                error={attempt.errorOf("patrolIntervalMin") ? true : undefined}
               />
             </FormRows>
             {patrolCheck && <div className={`notice${patrolCheck.level === "error" ? " danger" : ""}`}>{patrolCheck.text}</div>}
@@ -298,17 +310,13 @@ export function DotForm({
           }}
         />
       ) : (
-        <div className="dot-form-foot">
-          {problems.length > 0 && (
-            <div className="dot-form-problems muted small">{problems.join("；")}</div>
-          )}
-          <ErrorBox error={create.error} />
-          <div className="actions-row">
-            <Button variant="primary" type="submit" disabled={create.isPending || problems.length > 0}>
-              {create.isPending ? t.common.saving : chief ? "新建总 Dot" : "新建 Dot"}
-            </Button>
-          </div>
-        </div>
+        <CreateFooter
+          submitLabel={chief ? "新建总 Dot" : "新建 Dot"}
+          pending={create.isPending}
+          cancelHref={links.dots()}
+          note={attempt.note}
+          error={create.error}
+        />
       )}
     </form>
   );
