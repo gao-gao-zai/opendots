@@ -472,11 +472,12 @@ export const memoryHandlers: H = {
     if (w.dot) requireRole(d, w.dot, "chief");
     const cur = currentProfile(d);
     checkBaseRev(w, p.baseRev, cur.rev, "profile");
-    checkBodyLength(p.body, "用户档案", d.settings().memory.profileMaxChars);
     // 内容没变化的拒绝；唯一的例外是你确认总 Dot 改过的档案（5.3），你已经是最后保存的人时照样拒绝。
     const unchanged = p.body === cur.body;
     const confirm = unchanged && w.by === "user" && cur.updatedBy === "dot";
     if (unchanged && !confirm) reject("bad_request", "档案内容没有变化");
+    // 字数上限只管改了的内容（和 memory.update 一样，审查 api-2）：调低上限后，确认原样的旧档案照样可以（5.3、8.6）。
+    if (!unchanged) checkBodyLength(p.body, "用户档案", d.settings().memory.profileMaxChars);
     const reason = reasonOf(w, p.reason, confirm ? PROFILE_CONFIRM_REASON : USER_EDIT_REASON);
     writeProfile(d, cmd, w, { body: p.body, reason, confirm });
   },
