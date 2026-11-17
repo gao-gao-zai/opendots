@@ -454,9 +454,15 @@ class FakeStore implements ReadStore {
   /**
    * 记忆搜索（m3-spec 4.2）：一律逐条扫描（scanMemorySearch）。method 照 SQLite 的规则报（词都 ≥ 3 个字、不含控制字符报 fts），
    * 让 memory_search 的输出和 SQLite 的实现一样；只是排序没有 bm25，都按更新时间倒序。
+   * 读哪些记忆也照 SqliteStore：逐条扫描那条路先按 type 筛、再取最新的 500 条（MEMORY_SCAN_MAX）；FTS5 那条路没有 500 条的上限，
+   * 这里也读全部（type 一样先筛）。
+   * 已知的不同：报 fts 的查询这里还是逐条比较（JS 的 toLowerCase），和 FTS5 trigram 逐个码点折叠大小写不完全一样——
+   * 小写后变长的字（"İ" 小写是 "i" + U+0307）写成小写形式来搜，这里命中、FTS5 不命中。测试别依赖这种查询。
    */
   searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
-    const live = this.host.state.find("memories", { dotId, status: "live" }, { orderBy: "updatedAt", desc: true, limit: MEMORY_SCAN_MAX });
+    const where = { dotId, status: "live" as const, ...(opts.type ? { type: opts.type } : {}) };
+    const scanOnly = memorySearchMethod(memorySearchTerms(query)) === "scan";
+    const live = this.host.state.find("memories", where, { orderBy: "updatedAt", desc: true, ...(scanOnly ? { limit: MEMORY_SCAN_MAX } : {}) });
     return scanMemorySearch(structuredClone(live), query, opts);
   }
   dotMessages(sessionId: string, after: number, limit: number): DotMessage[] {

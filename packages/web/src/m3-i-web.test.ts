@@ -98,6 +98,9 @@ describe("模型没报上下文窗口时的提示（m3-spec 7.1 末段、9.2）"
     expect(noContextWindowText({ contextWindow: 0, compactionTrigger: null }, undefined)).toBeNull();
     expect(noContextWindowText({ contextWindow: 128_000, compactionTrigger: 102_400 }, 150_000)).toBeNull();
     expect(noContextWindowText(undefined, 150_000)).toBeNull();
+    // SSE 的 dot.created 先放进列表的 Dot 没有 contextWindow（重新拉取 GET /dots 之前）：不当成没有窗口
+    const bare = { ...dot(), toolsetVersion: null, compactionTrigger: null } as unknown as DotListItem;
+    expect(noContextWindowText(bare, 150_000)).toBeNull();
   });
 
   it("Dot 对话页的头部显示这句，窗口已知时不显示；照样能点现在压缩", () => {
@@ -125,7 +128,8 @@ describe("context_full 横幅照最近的事（m3-spec 7.8、7.9）", () => {
   it("通知之后又有一次压缩失败（重试压缩没成功，Dot 留在 context_full）：按这次失败写", () => {
     const notice = { body: "前端 Dot 紧急压缩后仍然放不下这一批（约 210000 token，窗口 200000）。", createdAt: at(1) };
     const retried = { error: "摘要请求超时", tokensBefore: 210_000, startedAt: at(2) };
-    expect(contextFullText("前端 Dot", notice, retried)).toBe("前端 Dot 的上下文放不下了，压缩没有成功：摘要请求超时。可以点“重试压缩”，或者“新开会话”从头开始。");
+    // 横幅照旧（7.8）：通知的说法不变，后面接上重试失败的原因
+    expect(contextFullText("前端 Dot", notice, retried)).toBe(`${notice.body}最近一次重试压缩没有成功：摘要请求超时。`);
     // 紧急压缩失败本身：压缩开始在通知之前，照通知的说法
     expect(contextFullText("前端 Dot", notice, { ...retried, startedAt: at(0) })).toBe(notice.body);
     expect(contextFullText("前端 Dot", notice, null)).toBe(notice.body);
@@ -145,7 +149,7 @@ describe("context_full 横幅照最近的事（m3-spec 7.8、7.9）", () => {
     expect(out).not.toContain("一小时内已经压缩了 6 次");
   });
 
-  it("横幅：重试压缩失败了（compaction_failed，状态不变），显示这次失败的原因", () => {
+  it("横幅：重试压缩失败了（compaction_failed，状态不变），横幅照旧，后面接上这次失败的原因", () => {
     const out = setup((qc) => {
       qc.setQueryData(qk.notifications({ status: "unread" }), listOf([notification({ id: "n1", kind: "context_full", body: "旧的说法。", createdAt: at(0) })]));
       qc.setQueryData(
@@ -153,8 +157,7 @@ describe("context_full 横幅照最近的事（m3-spec 7.8、7.9）", () => {
         listOf([compaction({ id: "dcp_retry", trigger: "manual", sessionId: "dss_1", status: "failed", error: "窗口 8000 token，放不下摘要请求", startedAt: at(5), newSessionId: null })]),
       );
     })(createElement(DotBanners, { dot: dot({ status: "context_full" }), current: dotSession({ id: "dss_1", toolsetVersion: 3 }) }));
-    expect(out).toContain("压缩没有成功：窗口 8000 token，放不下摘要请求");
-    expect(out).not.toContain("旧的说法");
+    expect(out).toContain("旧的说法。最近一次重试压缩没有成功：窗口 8000 token，放不下摘要请求。");
   });
 });
 

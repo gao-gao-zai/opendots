@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // I 块：网页上的窗口和压缩触发点和 DotRuntime 用的一样（m3-spec 7.1、9.1、9.2）。
-// - HTTP 层不取密钥的 builtinContextWindow 和 DotRuntime 的算法（resolveDotModel 解析，`ref.contextWindow ?? 模型的窗口`，
+// - HTTP 层不取密钥的 builtinContextWindow 和 DotRuntime 的算法（resolveDotModel 解析，windowOfModel，
 //   解析不了是 0，runtime.ts 的 build / windowOf）对几种有代表性的 ModelRef 给出一样的窗口；
+// - DotRuntime 自己实际用的窗口和触发点（跑真的 DotRuntime）在 dot/runtime-window.i.test.ts 里核对；
 // - 触发点两边都用 compactionTriggerOf；
 // - app.ts 换了 Dot 的模型解析（测试里的 faux）时，GET /dots 按它算窗口（contextWindowVia），和 DotRuntime 一样。
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -23,7 +24,7 @@ const settings: Settings = {
   providers: [{ provider: "my-gateway", label: "我的网关", baseUrl: "http://127.0.0.1:9/v1", apiKeySecret: null }],
 };
 
-/** DotRuntime 的算法：resolveDotModel 解析（密钥随便给一个，不联网），`ref.contextWindow ?? 模型的窗口`，解析不了是 0。 */
+/** DotRuntime 的算法：resolveDotModel 解析（密钥随便给一个，不联网），windowOfModel，解析不了是 0。 */
 async function runtimeWindow(r: ModelRef): Promise<number> {
   const deps = { vault: { reveal: () => "sk-test" }, settings: () => settings };
   return contextWindowVia((x) => resolveDotModel(x, deps))({ model: r } as Dot);

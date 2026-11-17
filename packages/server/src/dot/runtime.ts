@@ -47,7 +47,7 @@ import {
   type ModelRef,
 } from "@opendots/contracts";
 import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, renderBatch, type BoardExtra } from "@opendots/core";
-import { compactionTriggerOf } from "../http/memory-reads.ts";
+import { compactionTriggerOf, windowOfModel } from "../http/memory-reads.ts";
 import { readInfoResultText } from "../info/files.ts";
 import { cleanText } from "../info/scan.ts";
 import { collectUserMessages, messagesForSummary, emergencyStartOrdinal, prepareNewSession, previousSummaryOf } from "./compaction/prepare.ts";
@@ -677,7 +677,7 @@ export class DotRuntime {
       this.model = r.model;
       this.apiKey = r.apiKey;
       this.modelRef = dot.model;
-      this.contextWindow = dot.model.contextWindow ?? r.model.contextWindow;
+      this.contextWindow = windowOfModel(dot.model, r.model);
     } catch (err) {
       this.log.error(`Dot ${this.dotId} 的新模型配置不可用，继续用旧的`, err);
     }
@@ -737,7 +737,7 @@ export class DotRuntime {
     this.modelRef = dot.model;
     this.model = resolved.model;
     this.apiKey = resolved.apiKey;
-    this.contextWindow = dot.model.contextWindow ?? resolved.model.contextWindow;
+    this.contextWindow = windowOfModel(dot.model, resolved.model);
     this.nextOrdinal = rows.length === 0 ? 0 : rows[rows.length - 1]!.ordinal + 1;
     this.needsRebuild = false;
     this.forceContinue = false;
@@ -1809,7 +1809,7 @@ export class DotRuntime {
       }
     }
     const base = this.deps.streamSimple ?? (await defaultStreamSimple());
-    const window = dot.model.contextWindow ?? model.contextWindow ?? 0;
+    const window = windowOfModel(dot.model, model);
     const rows = this.sessionRows(c.sessionId);
     // 影子 Agent 的消息：正式 Agent 当前消息的副本；正式 Agent 已经拆掉时从读模型重建，跳过 excluded 的（7.5 第 1 步）。
     const prefix: AgentMessage[] = formal ? formal.state.messages.slice(this.leading) : rows.filter((r) => !r.excluded).map((r) => r.message as AgentMessage);
@@ -1999,12 +1999,13 @@ export class DotRuntime {
     return "done";
   }
 
-  /** 模型的上下文窗口：模型配置里写了的优先，否则按解析出的模型（和 build 一样）；解析不了为 0。 */
+  /** 模型的上下文窗口：windowOfModel（和 build、HTTP 层一样）；解析不了为 0。 */
   private async windowOf(dot: Dot): Promise<number> {
-    if (dot.model.contextWindow) return dot.model.contextWindow;
+    const own = windowOfModel(dot.model, null);
+    if (own > 0) return own;
     if (this.model && sameModel(this.modelRef, dot.model)) return this.contextWindow;
     try {
-      return (await this.deps.resolveModel(dot.model)).model.contextWindow ?? 0;
+      return windowOfModel(dot.model, (await this.deps.resolveModel(dot.model)).model);
     } catch {
       return 0;
     }

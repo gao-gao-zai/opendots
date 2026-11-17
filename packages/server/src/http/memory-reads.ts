@@ -130,22 +130,35 @@ export function listMemoryWrites(
  * 窗口为 0（不知道窗口）时就是 warnAbsoluteTokens。
  */
 export function compactionTriggerOf(usage: Settings["usage"], contextWindow: number): number {
-  if (contextWindow <= 0) return usage.warnAbsoluteTokens;
+  // 写成 !(> 0)：万一传进来的不是正数（undefined、NaN）也按"不知道窗口"算，不会得出 NaN 的触发点。
+  if (!(contextWindow > 0)) return usage.warnAbsoluteTokens;
   return Math.floor(Math.min(usage.warnAbsoluteTokens, contextWindow * usage.warnFraction));
+}
+
+/**
+ * Dot 用的上下文窗口，DotRuntime（runtime.ts 的 build、switchModel、windowOf、压缩）和 HTTP 层（builtinContextWindow、
+ * contextWindowVia）都用这一个函数：模型配置里写了的优先，否则解析出的模型的窗口；都没有（解析出的模型没写窗口、
+ * 没解析出模型）是 0，即"不知道窗口"。
+ */
+export function windowOfModel(ref: Pick<ModelRef, "contextWindow">, model: { contextWindow?: number | undefined } | null | undefined): number {
+  if (ref.contextWindow && ref.contextWindow > 0) return ref.contextWindow;
+  const w = model?.contextWindow;
+  return w && w > 0 ? w : 0;
 }
 
 type BuiltinLookup = (provider: string, id: string) => { contextWindow?: number } | undefined;
 let builtin: Promise<BuiltinLookup | null> | null = null;
 
 /**
- * 模型的上下文窗口，和 DotRuntime 的算法一样（runtime.ts 的 build / windowOf：`ref.contextWindow ?? 解析出的模型的窗口`，
+ * 模型的上下文窗口，和 DotRuntime 的算法一样（都用 windowOfModel：`ref.contextWindow || 解析出的模型的窗口 || 0`，
  * 解析用 runtime/models.ts 的 resolveDotModel），只是不取密钥、不联网：模型配置里写了的优先；内置目录里有的用目录的
  * （目录里没写窗口算 0，不再看 baseUrl）；内置目录里没有、但模型配置或设置里的供应商给了 baseUrl 的，当成 OpenAI 兼容接口按 128k；
  * 都没有（resolveDotModel 会报"找不到模型"，DotRuntime 的窗口是 0）是 0。
  * 两边一样由 http/context-window.i.test.ts 核对。
  */
 export async function builtinContextWindow(ref: ModelRef, settings: Settings): Promise<number> {
-  if (ref.contextWindow) return ref.contextWindow;
+  const own = windowOfModel(ref, null);
+  if (own > 0) return own;
   builtin ??= import("@earendil-works/pi-ai/providers/all")
     .then((all) => all.getBuiltinModel as unknown as BuiltinLookup)
     .catch(() => null);
@@ -157,24 +170,25 @@ export async function builtinContextWindow(ref: ModelRef, settings: Settings): P
     // 认不出的供应商：照 resolveDotModel，按下面的自定义接口处理
     model = undefined;
   }
-  if (model) return model.contextWindow ?? 0;
+  if (model) return windowOfModel(ref, model);
   const provider = settings.providers.find((p) => p.provider === ref.provider) ?? null;
-  return (ref.baseUrl ?? provider?.baseUrl ?? null) ? CUSTOM_MODEL_CONTEXT_WINDOW : 0;
+  return windowOfModel(ref, (ref.baseUrl ?? provider?.baseUrl ?? null) ? { contextWindow: CUSTOM_MODEL_CONTEXT_WINDOW } : null);
 }
 
 /** resolveDotModel 给自定义的 OpenAI 兼容接口填的窗口（runtime/models.ts）。 */
 export const CUSTOM_MODEL_CONTEXT_WINDOW = 128_000;
 
 /**
- * 按 DotRuntime 实际用的模型解析函数算窗口（和 runtime.ts 的 windowOf 一字不差）：模型配置里写了的优先，
+ * 按 DotRuntime 实际用的模型解析函数算窗口（和 runtime.ts 的 windowOf 一样，都用 windowOfModel）：模型配置里写了的优先，
  * 否则解析出的模型的窗口；解析不了是 0。app.ts 在换了 Dot 的模型解析（测试里的 faux）时用它接 HTTP 层的 contextWindowOf，
  * 网页上的触发点和 DotRuntime 用的就是同一个数。
  */
 export function contextWindowVia(resolve: (ref: ModelRef) => Promise<{ model: { contextWindow?: number } }>): (dot: Dot) => Promise<number> {
   return async (dot) => {
-    if (dot.model.contextWindow) return dot.model.contextWindow;
+    const own = windowOfModel(dot.model, null);
+    if (own > 0) return own;
     try {
-      return (await resolve(dot.model)).model.contextWindow ?? 0;
+      return windowOfModel(dot.model, (await resolve(dot.model)).model);
     } catch {
       return 0;
     }

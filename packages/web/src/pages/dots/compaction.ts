@@ -30,13 +30,14 @@ export function usageText(lastContextTokens: number | null | undefined, trigger:
 /**
  * 模型没报上下文窗口时的提示（m3-spec 7.1 末段、9.2）："这个模型没有上下文窗口信息，按 N token 触发压缩"。
  * N 是列表上服务端算的触发点（窗口为 0 时就是 usage.warnAbsoluteTokens）；没有当前会话时列表上的触发点为 null，按设置算。
- * 窗口已知、还没读到列表时为 null。
+ * 窗口已知、还没读到列表、列表项里还没有 contextWindow（SSE 刚推来的新 Dot）时为 null。
  */
 export function noContextWindowText(
   item: Pick<DotListItem, "contextWindow" | "compactionTrigger"> | null | undefined,
   warnAbsoluteTokens: number | null | undefined,
 ): string | null {
-  if (!item || item.contextWindow > 0) return null;
+  // 只在服务端说了窗口是 0 时提示：SSE 的 dot.created 先把不带 contextWindow 的 Dot 放进列表（重新拉取到之前），那不算"没有窗口"。
+  if (!item || item.contextWindow !== 0) return null;
   const n = item.compactionTrigger ?? warnAbsoluteTokens;
   if (n === null || n === undefined) return null;
   return `这个模型没有上下文窗口信息，按 ${formatTokens(n)} token 触发压缩`;
@@ -95,8 +96,8 @@ export function latestContextFullNotice<T extends Pick<Notification, "kind" | "d
 /**
  * context_full 横幅（m3-spec 7.9）。有这个 Dot 的 context_full 通知时照通知的正文（决策函数按 tokensEstimate、
  * contextWindow 写好的"<Dot> 紧急压缩后仍然放不下这一批（约 N token，窗口 M）……"）；没有时按最近一次失败的压缩写。
- * 通知之后又有一次压缩失败（你点"重试压缩"没成功：手动压缩失败不改状态，Dot 留在 context_full，7.8），按这次失败写，
- * 不再照旧通知的说法。
+ * 通知之后又有一次压缩失败（你点"重试压缩"没成功：手动压缩失败不改状态，Dot 留在 context_full，7.8）：横幅照旧，
+ * 通知的说法后面再接一句"最近一次重试压缩没有成功：<原因>。"。
  */
 export function contextFullText(
   dotName: string,
@@ -105,7 +106,8 @@ export function contextFullText(
 ): string {
   const tail = "可以点“重试压缩”，或者“新开会话”从头开始。";
   const failedLater = !!lastFailed?.error && !!notification?.createdAt && !!lastFailed.startedAt && lastFailed.startedAt > notification.createdAt;
-  if (notification?.body && !failedLater) return notification.body;
+  // 横幅照旧（7.8）：通知的说法不变，重试失败的原因另起一句接在后面。
+  if (notification?.body) return failedLater ? `${notification.body}最近一次重试压缩没有成功：${lastFailed!.error}。` : notification.body;
   if (lastFailed?.error) return `${dotName} 的上下文放不下了，压缩没有成功：${lastFailed.error}。${tail}`;
   return `${dotName} 的上下文放不下了（约 ${formatTokens(lastFailed?.tokensBefore ?? null)} token）。${tail}`;
 }

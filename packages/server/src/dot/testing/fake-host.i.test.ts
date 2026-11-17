@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // I 块：FakeHost 和真实现对齐（m3-spec 4.2、10.1；m1-spec 3.7）——
 // 记忆搜索的办法、命中和片段和 SqliteStore 用同一份规则（memory/search.ts）：含控制字符的词走逐条扫描，
-// 片段逐个码点折叠大小写、截原文，一个词都找不到时取正文开头；DotRuntime 的自动暂停照 core 通知你（dot_auto_paused）。
+// 片段逐个码点折叠大小写、截原文，一个词都找不到时取正文开头，读哪些记忆（type 先筛、扫描最多 500 条）也一样；DotRuntime 的自动暂停照 core 通知你（dot_auto_paused）。
 import { describe, expect, test } from "vitest";
 import type { Memory } from "@opendots/contracts";
 import { memorySnippet as sqliteSnippet, scanMemories, searchTerms } from "../../memory/search.ts";
 import { addDot } from "./e2-fixtures.ts";
-import { FakeHost, memorySearchMethod, memorySnippet, scanMemorySearch } from "./fake-host.ts";
+import { FakeHost, MEMORY_SCAN_MAX, memorySearchMethod, memorySnippet, scanMemorySearch } from "./fake-host.ts";
 
 const mem = (over: Partial<Memory> = {}): Memory => ({
   id: "mem_1",
@@ -58,6 +58,40 @@ describe("FakeHost 的记忆搜索和 SQLite 的规则一样（m3-spec 4.2）", 
     expect(scanMemorySearch(rows, "部署", { limit: 10, type: "fact" }).hits.map((h) => h.memory.id)).toEqual(["mem_b", "mem_a"]);
     expect(scanMemorySearch(rows, "部署", { limit: 1 }).hits.map((h) => h.memory.id)).toEqual(["mem_c"]);
     expect(scanMemorySearch(rows, "   ", { limit: 10 }).hits).toEqual([]);
+  });
+});
+
+describe("FakeHost 读哪些记忆来搜和 SqliteStore 一样", () => {
+  /** 一条旧的 lesson、500 条更新的 fact，都含"部署流程"。 */
+  function many(): { host: FakeHost; dotId: string } {
+    const host = new FakeHost();
+    const dotId = addDot(host, { name: "前端 Dot" });
+    host.mutate((d) => {
+      d.put("memories", mem({ id: "mem_old", dotId, type: "lesson", updatedAt: "2026-11-01T00:00:00.000Z" }));
+      for (let i = 0; i < MEMORY_SCAN_MAX; i++) {
+        d.put("memories", mem({ id: `mem_f${String(i).padStart(3, "0")}`, dotId, updatedAt: `2026-11-15T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z` }));
+      }
+    });
+    return { host, dotId };
+  }
+
+  test("逐条扫描：先按 type 筛再取最新的 500 条，旧的那条 lesson 也找得到", () => {
+    const { host, dotId } = many();
+    const out = host.store.searchMemories(dotId, "部署", { type: "lesson", limit: 10 });
+    expect(out.method).toBe("scan");
+    expect(out.hits.map((h) => h.memory.id)).toEqual(["mem_old"]);
+    // 不筛 type：只读最新的 500 条，旧的那条不在里面（SqliteStore 也一样）
+    const all = host.store.searchMemories(dotId, "部署", { limit: 1000 });
+    expect(all.hits).toHaveLength(MEMORY_SCAN_MAX);
+    expect(all.hits.some((h) => h.memory.id === "mem_old")).toBe(false);
+  });
+
+  test("FTS5 那条路没有 500 条的上限：超过 500 条也都搜得到", () => {
+    const { host, dotId } = many();
+    const out = host.store.searchMemories(dotId, "部署流程", { limit: 1000 });
+    expect(out.method).toBe("fts");
+    expect(out.hits).toHaveLength(MEMORY_SCAN_MAX + 1);
+    expect(host.store.searchMemories(dotId, "部署流程", { type: "lesson", limit: 10 }).hits.map((h) => h.memory.id)).toEqual(["mem_old"]);
   });
 });
 
