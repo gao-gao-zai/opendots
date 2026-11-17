@@ -130,7 +130,7 @@ function MemoryEditForm({ memory, onDone }: { memory: Memory; onDone: (result: u
     { invalidate: () => [qk.memory(memory.id), qk.memoriesOf(memory.dotId)], onSuccess: (res) => onDone(res.result) },
   );
   const patch = memoryPatch(memory, form);
-  const problem = memoryFormProblem(form, entryMax) ?? (Object.keys(patch).length === 0 ? "什么都没改" : null);
+  const problem = memoryFormProblem(form, entryMax, memory) ?? (Object.keys(patch).length === 0 ? "什么都没改" : null);
   const reload = () => {
     // 重新加载：拿最新的内容和版本，你没保存的修改丢掉
     void queryClient.invalidateQueries({ queryKey: qk.memory(memory.id) }).then(() => {

@@ -244,6 +244,11 @@ describe("记忆页的纯函数（m3-spec 3.6、5.3）", () => {
     expect(memoryFormProblem({ ...f, title: "a\nb" }, 8000)).toBe("标题只能写一行");
     expect(memoryFormProblem({ ...f, title: "字".repeat(81) }, 8000)).toBe("标题最多 80 字");
     expect(memoryFormProblem({ ...f, body: "长".repeat(11) }, 10)).toContain("正文最多 10 字");
+    // 修改时正文没改：调低上限后只改标题照样能保存（服务端只核对改了的正文，审查 api-3）；正文改了才按上限
+    const long = { body: "长".repeat(9000) };
+    expect(memoryFormProblem({ ...f, ...long, title: "新标题" }, 8000, long)).toBeNull();
+    expect(memoryFormProblem({ ...f, body: `${long.body}。` }, 8000, long)).toContain("正文最多 8000 字");
+    expect(memoryFormProblem({ ...f, ...long }, 8000, null)).toContain("正文最多 8000 字");
     expect(memoryPatch(memory(), { type: "procedure", title: " 新标题 ", description: "先构建再部署", body: memory().body, origin: "user", reason: "" })).toEqual({ title: "新标题" });
     expect(secretsHiddenText({ secretsHidden: 2 })).toContain("有 2 处疑似密钥");
     expect(secretsHiddenText({ secretsHidden: 0 })).toBeNull();
