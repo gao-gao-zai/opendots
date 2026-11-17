@@ -88,7 +88,9 @@ button.link.ag-ellipsis { text-align: left; }
 .wo-step.is-done .wo-step-title, .wo-step.is-skip .wo-step-title { color: var(--text-2); }
 .wo-step.is-skip .wo-step-title { text-decoration: line-through; text-decoration-color: var(--text-3); }
 .wo-step-meta { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); line-height: 1.5; }
-.wo-step-meta .link { font-size: inherit; }
+/* 步骤里的 Agent 名字：能点（抽屉里往里点一层），平时和这一行一样是弱化色，悬停才下划线（样稿里这里是普通文字） */
+.wo-step-meta .link, .wo-step-meta a { font-size: inherit; color: inherit; text-decoration: none; }
+.wo-step-meta .link:hover, .wo-step-meta a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .wo-step-note { margin-top: 4px; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
 .wo-steps.is-compact .wo-step-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
@@ -103,11 +105,14 @@ button.link.ag-ellipsis { text-align: left; }
 .ag-panel-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .ag-panel-status .muted { font-size: var(--fs-sm); }
 .ag-panel-status + .wo-head-kv { margin-top: var(--sp-4); }
+.ag-panel-reqs > * + * { margin-top: var(--sp-3); }
+.wo-list-sm { font-size: var(--fs-sm); color: var(--text-2); }
+.wo-elsewhere { margin-top: 28px; }
 
-/* ============ 任务单详情页（WorkOrderDetail） ============ */
-.wo-detail > * + * { margin-top: var(--sp-4); }
-.wo-detail > .section, .wo-detail > section { margin-top: var(--sp-8); }
-.wo-detail > .notice { margin-top: var(--sp-4); }
+/* ============ 任务单详情页（WorkOrderDetail）；信息搜集详情（pages/info/InfoDetail）照同一种 760 栏的节奏 ============ */
+.wo-detail > * + *, .info-detail > * + * { margin-top: var(--sp-4); }
+.wo-detail > .section, .wo-detail > section, .info-detail > .section { margin-top: var(--sp-8); }
+.wo-detail > .notice, .info-detail > .notice { margin-top: var(--sp-4); }
 .wo-prose { color: var(--text); line-height: 1.75; }
 .wo-plan-n { font-size: var(--fs-sm); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .wo-plan-bar { margin-bottom: var(--sp-5); }
@@ -150,8 +155,6 @@ button.link.ag-ellipsis { text-align: left; }
 }
 .ag-mode select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .ag-mode .i { position: absolute; right: 8px; width: 14px; height: 14px; pointer-events: none; }
-.ag-mode:has(select:disabled) { color: var(--text-3); background: transparent; }
-.ag-mode select:disabled { cursor: default; }
 
 /* 待发列表、停止时没发出去的消息 */
 .ag-outbox { padding: var(--sp-3) var(--sp-4); }
