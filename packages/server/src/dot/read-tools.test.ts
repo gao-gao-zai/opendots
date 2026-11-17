@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { Item } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, codexCapabilities, type Item } from "@opendots/contracts";
+import { builtinRuntime } from "@opendots/core";
 import { PAGE_CHARS, agentList, agentRead, capabilities, workOrderRead, workspaceRead, type ReadToolContext } from "./read-tools.ts";
 import { toolCommand } from "./tools.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
@@ -118,16 +119,82 @@ describe("查询类工具（3.5）", () => {
     const woId = (out.result as { workOrderId: string }).workOrderId;
     expect(workOrderRead(ctx(), { workOrderId: woId })).toContain("说明：要好看");
     const c = capabilities(ctx(), {});
-    expect(c).toContain("外部智能体：codex");
+    expect(c).toContain("外部智能体（agent_spawn 的 agent 参数填名字）：\n- codex（默认）：Codex（版本 未知，登录状态未知）");
     expect(c).toContain(`并发名额：上限 ${env.host.store.settings().maxConcurrentAgents}`);
     expect(c).toContain("没有绑定项目。");
-    expect(c).toContain("可选模型：还没有读到 Codex 的模型列表");
+    expect(c).toContain("还没有读到模型列表，model 不校验");
     // 测试宿主不跑 core 的 system.status，这里直接换掉读模型里的系统状态。
     const sys = { codex: { version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null }, updatedAt: "x" };
     const store = Object.create(env.host.store, { system: { value: () => sys } }) as ReadToolContext["store"];
     const c2 = capabilities({ ...ctx(), store }, {});
     expect(c2).toContain("可选模型：gpt-6-luna、gpt-6-sol");
-    expect(c2).toContain("外部智能体：codex（版本 0.169.0，已登录）");
+    expect(c2).toContain("- codex（默认）：Codex（版本 0.169.0，已登录）");
     await expect(workspaceRead(ctx(), { workspaceId: "ws_nope", op: "tree" })).rejects.toThrow(/只能看你绑定的项目/);
+  });
+
+  test("capabilities 的外部智能体：能派的每个一段（版本、模型、档位、批准和约束、能力差异），不能用的只数个数（m4-spec 7.3、8.2）", () => {
+    const now = new Date(env.host.clock.nowMs()).toISOString();
+    const claude = builtinRuntime(CLAUDE_RUNTIME_ID, now)!;
+    const caps = codexCapabilities();
+    env.host.mutate((d) => {
+      d.put("agentRuntimes", {
+        ...claude,
+        enabled: true,
+        defaultModel: "claude-sonnet-4-5",
+        status: { ...claude.status, state: "ready", version: "2.1.0", models: ["claude-sonnet-4-5", "claude-opus-4-1"], capabilities: { ...caps, turns: { ...caps.turns, steering: "after_tools" } } },
+      });
+      d.put("agentRuntimes", {
+        ...claude,
+        id: "rt_acp1",
+        kind: "acp",
+        name: "my-agent",
+        source: "local",
+        enabled: true,
+        accountId: "acc:rt_acp1",
+        claude: null,
+        modelApi: null,
+        launch: { command: "/usr/bin/agent", args: [], env: {}, secretEnv: {}, levels: { read_only: { modeId: "plan", env: {}, args: [] } }, registryId: null, registryVersion: null },
+        status: {
+          ...claude.status,
+          state: "ready",
+          version: "0.3.0",
+          versionMessage: "这个智能体没有在 OpenDots 里测试过",
+          models: [],
+          capabilities: {
+            ...caps,
+            turns: { ...caps.turns, steering: "none" },
+            sessions: { ...caps.sessions, resumable: false },
+            reports: { supportsMcp: false },
+          },
+        },
+      });
+      d.put("agentRuntimes", { ...claude, id: "rt_bad", kind: "acp", name: "broken", enabled: true, claude: null, modelApi: null, launch: { command: "x", args: [], env: {}, secretEnv: {}, levels: {}, registryId: null, registryVersion: null }, status: { ...claude.status, state: "needs_auth" } });
+    });
+    const c = capabilities(ctx(), {});
+    expect(c).toContain("- codex（默认）：Codex（版本 未知，登录状态未知）。");
+    expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写、完全访问。不联网的只读、工作区可写不用用户批准，其余要批准；只读等档位的实际约束：写的范围有系统沙箱，断网，能拒绝读取。能中途插话；能恢复会话。");
+    expect(c).toContain(
+      "- claude：Claude Code（版本 2.1.0，可用）。模型：默认 claude-sonnet-4-5；可选模型：claude-sonnet-4-5、claude-opus-4-1。档位：只读、每步审批、工作区可写、完全访问。派活都要用户批准（Claude Code 命令联网挡不住，也拒绝读取只拦得住一部分）",
+    );
+    expect(c).toContain("能中途插话（等当前工具结束）；能恢复会话。");
+    expect(c).toContain("- my-agent：ACP 智能体（版本 0.3.0，可用；这个智能体没有在 OpenDots 里测试过）。");
+    expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写（降为只读）、完全访问。");
+    expect(c).toContain("写的范围由智能体自己实现，OpenDots 没验证，能联网，挡不住读文件");
+    expect(c).toContain("不能中途插话：发给它的消息排到这一轮结束；不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报；没有 submit_report，按格式写最后一条回复，平台从里面读汇报。");
+    // 没补齐的 DeepSeek Harness（默认停用）、要登录的 broken：不列，只数个数。
+    expect(c).not.toContain("deepseek-harness");
+    expect(c).not.toContain("broken");
+    expect(c).toContain("另有 2 个条目不可用");
+  });
+
+  test("旧会话（工具集第 3 版及更早）的 capabilities 照旧只写 Codex：它的 agent_spawn 只能派 Codex", () => {
+    const dot = env.host.dot(env.dotId);
+    env.host.mutate((d) => {
+      d.update("dotSessions", dot.currentSessionId!, { toolsetVersion: 3 });
+    });
+    const c = capabilities(ctx(), {});
+    expect(c).toContain("外部智能体：codex（版本 未知，登录状态未知）");
+    expect(c).toContain("可选模型：还没有读到 Codex 的模型列表");
+    expect(c).not.toContain("agent 参数");
   });
 });

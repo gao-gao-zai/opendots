@@ -5,12 +5,13 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
 import { onInfoRunResult } from "./info.ts";
-import { clip, deliver, deliverToAgentDot, hasLiveProcesses, notify, setAgent } from "./helpers.ts";
+import { clip, deliver, deliverToAgentDot, hasLiveProcesses, noSandboxResults, notify, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
 import { failCompaction } from "./compaction.ts";
 import { emptySystem } from "./project.ts";
 import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
-import { afterPrepare, beginInit, finishMerge, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
+import { afterPrepare, beginInit, finishMerge, mergeChecksSkippedNoSandbox, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
+import { runtimeEffectFailed } from "./runtime.ts";
 import { ROTATE_FAILED_PREFIX, noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<HandlerMap, "effect.result">;
@@ -177,11 +178,14 @@ function createWorktreeResult(d: Draft, x: Ctx<"workspace.create_worktree">): vo
 function initResult(d: Draft, x: Ctx<"workspace.init">): void {
   const cr = d.get("checkRuns", x.body.payload.checkRunId);
   const r = x.result;
-  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
-  if (cr) d.put("checkRuns", { ...cr, status, results: r?.results ?? cr.results, completedAt: d.now });
+  // 没有沙箱，初始化命令没跑（m4-spec 第 10 节）：初始化记为取消（结果写明没有沙箱），工作区照常建好；
+  // 派活结果和 Agent 的任务简报里写明"没有跑初始化命令"（initSkippedNoSandbox）。
+  const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
+  const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  if (cr) d.put("checkRuns", { ...cr, status, results: noSandbox ? noSandboxResults(r?.results ?? [], "初始化") : (r?.results ?? cr.results), completedAt: d.now });
   const ws = d.get("workspaces", x.body.payload.workspaceId);
   if (!ws || ws.status !== "initializing" || ws.initCheckRunId !== x.body.payload.checkRunId) return x.note("工作区不在等这次初始化");
-  if (status === "passed") {
+  if (status === "passed" || noSandbox) {
     d.update("workspaces", ws.id, { status: "ready", initFailReason: null });
     return;
   }
@@ -254,15 +258,17 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
   const cr = d.get("checkRuns", x.body.payload.checkRunId);
   if (!cr) return;
   const r = x.result;
-  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  // 没有沙箱，检查没跑（m4-spec 第 10 节）：记为取消，每条结果写"跳过：没有沙箱"，交给 Dot 的检查结果里写明。不在沙箱外跑。
+  const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
+  const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
   const results =
     r?.results ??
     [{ commandConfigId: null, name: "项目检查", commandLine: "", status: "failed" as const, exitCode: null, durationMs: 0, outputTail: failText(x), outputFile: null }];
-  const kept = x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
+  const kept = noSandbox ? noSandboxResults(r?.results ?? [], "项目检查") : x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
   const a = cr.agentId ? d.get("agents", cr.agentId) : null;
   // 只读 Agent 的检查写不了工作区：跑之前和跑之后差出来的未跟踪文件只能是同一工作区里别的写入者写的，不算产物，
-  // 也不进工作区的产物清单（不然它们会被检查点提交排除掉）。
-  const artifacts = a?.preset === "read_only" ? [] : (r?.artifacts ?? []);
+  // 也不进工作区的产物清单（不然它们会被检查点提交排除掉）。没跑的检查没有产物。
+  const artifacts = a?.preset === "read_only" || noSandbox ? [] : (r?.artifacts ?? []);
   d.put("checkRuns", { ...cr, status, results: kept, artifacts, tree: status === "passed" ? (r?.tree ?? null) : null, completedAt: d.now });
   if (artifacts.length > 0) {
     const ws = d.get("workspaces", cr.workspaceId);
@@ -339,9 +345,13 @@ function mergeCheckResult(d: Draft, x: Ctx<"merge.check">): void {
   const m = d.get("merges", id);
   const cr = m?.checkRunId ? d.get("checkRuns", m.checkRunId) : null;
   const r = x.result;
-  const status = x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
-  if (cr) d.put("checkRuns", { ...cr, status, results: r?.results ?? cr.results, tree: status === "passed" ? (m?.tree ?? null) : null, completedAt: d.now });
+  // 没有沙箱，检查没跑（m4-spec 第 10 节）：检查记为取消，合并等你点"不跑检查直接合并"。
+  const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
+  const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  const results = noSandbox ? noSandboxResults(r?.results ?? [], "合并检查") : (r?.results ?? cr?.results ?? []);
+  if (cr) d.put("checkRuns", { ...cr, status, results, tree: status === "passed" ? (m?.tree ?? null) : null, completedAt: d.now });
   if (!m || m.status !== "checking") return x.note("合并不在 checking");
+  if (noSandbox) return mergeChecksSkippedNoSandbox(d, id);
   if (status === "passed") return tryApply(d, id);
   const lines = (r?.results ?? []).map((c) => `- ${c.name}：${c.status}${c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ""}\n${clip(c.outputTail, 1500)}`);
   const phase = r?.phase === "init" ? "临时工作区初始化失败" : "项目检查没通过";
@@ -358,7 +368,12 @@ function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
     case "merged": {
       d.update("merges", id, { mergeCommit: r.mergeCommit ?? m.mergeCommit });
       const cr = m.checkRunId ? d.get("checkRuns", m.checkRunId) : null;
-      const check = cr ? `合并检查：${cr.status}` : "没有跑合并检查（没有检查命令，或者文件树和检查通过的提交相同）";
+      const check =
+        m.checkSkip === "user_approved"
+          ? "没有跑合并检查：本机没有沙箱，用户确认了不跑检查直接合并"
+          : cr
+            ? `合并检查：${cr.status}`
+            : "没有跑合并检查（没有检查命令，或者文件树和检查通过的提交相同）";
       finishMerge(d, id, "merged", "merge_result", `已合并，合并提交 ${r.mergeCommit ?? m.mergeCommit ?? ""}。\n${check}`);
       return;
     }
@@ -470,9 +485,13 @@ const HANDLE: ResultHandlers = {
   },
   "system.probe": () => {},
   // 里程碑 4（m4-spec 13.1）：检测、安装的结果由执行器另提交 runtime.probe_result、runtime.install_result（照 system.probe）。
-  // 动作本身失败时怎么记，归 A 块。
-  "runtime.probe": () => {},
-  "runtime.install": () => {},
+  // 动作本身失败（执行器没能提交结果）时记在条目的状态上。
+  "runtime.probe": (d, x) => {
+    if (x.outcome === "failed") runtimeEffectFailed(d, "probe", x.body.payload.runtimeId, failText(x));
+  },
+  "runtime.install": (d, x) => {
+    if (x.outcome === "failed") runtimeEffectFailed(d, "install", x.body.payload.runtimeId, failText(x));
+  },
   "memory.commit": memoryRepoResult,
   "memory.repo.rebuild": memoryRepoResult,
   // 压缩（m3-spec 8.5）：处理函数自己提交 dot.compaction.fail 后正常返回；动作本身失败或被取消、压缩还没结束的，

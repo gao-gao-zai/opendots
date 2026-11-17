@@ -220,6 +220,8 @@ function commandOf(
   switch (name) {
     case "agent_spawn": {
       const p = parseToolParams("specialist", name, raw);
+      // agent 参数（工具集第 4 版，m4-spec 8.1）：按名字选外部智能体；没写、写空串都当没写，用设置里的默认条目。
+      const runtimeName = optText(p.agent);
       return {
         type: "agent.spawn",
         payload: {
@@ -235,6 +237,7 @@ function commandOf(
           changeScope: p.changeScope ?? null,
           allowSharedWrite: p.allowSharedWrite ?? false,
           dedupeKey: p.dedupeKey ?? null,
+          ...(runtimeName !== undefined ? { runtimeName } : {}),
         },
       };
     }

@@ -13,9 +13,19 @@ import {
   DEFAULT_DOC_RULES,
   INFO_TASK_ACTIVE,
   INFO_TASK_TERMINAL,
+  PRESET_LABEL,
+  RUNTIME_SELECT_MIN_TOOLSET,
   WORK_ORDER_OPEN,
   WORK_ORDER_TERMINAL,
+  enforcement,
+  enforcementText,
+  levelsText,
+  needsSpawnApproval,
+  runtimeKindLabel,
+  spawnApprovalReason,
+  supportedLevels,
   type Agent,
+  type AgentRuntime,
   type AgentStatus,
   type DeliverySource,
   type Dot,
@@ -31,13 +41,16 @@ import {
   type Workspace,
 } from "@opendots/contracts";
 import {
+  allRuntimes,
   buildMemoryIndex,
   escapeEnvelope,
+  fallbackCapabilities,
   formatInfoResult,
   formatMemoryLine,
   isUntrackedAgent,
   renderItem,
   sortAndLimit,
+  unusableReason,
   wrapToolContent,
   type Where,
 } from "@opendots/core";
@@ -268,10 +281,17 @@ function holdsSlot(a: Agent): boolean {
 
 // ---------- capabilities ----------
 
-function codexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
-  const { store } = ctx;
-  const s = store.settings();
-  const codex = store.system()?.codex;
+/** 这个 Dot 现在的会话认不认识 agent_spawn 的 agent 参数（工具集第 4 版，m4-spec 8.1）。更旧的会话只能派 Codex，照旧只写 Codex。 */
+function selectsRuntime(ctx: ReadToolContext): boolean {
+  const sid = ctx.dot.currentSessionId;
+  const s = sid ? ctx.store.get("dotSessions", sid) : null;
+  return s !== null && (s.toolsetVersion ?? 1) >= RUNTIME_SELECT_MIN_TOOLSET;
+}
+
+/** 工具集第 1～3 版的写法：只写 Codex（第 3 版的 agent_spawn 一律派 Codex，m4-spec 8.1）。 */
+function legacyCodexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
+  const s = ctx.store.settings();
+  const codex = ctx.store.system()?.codex;
   const lines: string[] = [];
   const login = codex?.loggedIn === true ? "已登录" : codex?.loggedIn === false ? "未登录" : "登录状态未知";
   lines.push(`外部智能体：codex（版本 ${codex?.version ?? "未知"}，${login}${codex?.message ? `，${codex.message}` : ""}）`);
@@ -280,6 +300,85 @@ function codexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
     const models = codex?.models ?? [];
     lines.push(models.length > 0 ? `可选模型：${models.join("、")}` : "可选模型：还没有读到 Codex 的模型列表");
   }
+  return lines;
+}
+
+/** 条目的版本和状态："Codex（版本 0.169.0，已登录）"。Codex 的版本、登录照旧从老的探测（system.codex）读。 */
+function runtimeHead(ctx: ReadToolContext, rt: AgentRuntime): string {
+  const st = rt.status;
+  const note = st.versionMessage ? `；${short(st.versionMessage, 200)}` : "";
+  if (rt.kind === "codex") {
+    const codex = ctx.store.system()?.codex;
+    const login = codex?.loggedIn === true ? "已登录" : codex?.loggedIn === false ? "未登录" : "登录状态未知";
+    const extra = codex?.message ? `，${short(codex.message, 200)}` : "";
+    return `${runtimeKindLabel(rt)}（版本 ${st.version ?? codex?.version ?? "未知"}，${login}${extra}${note}）`;
+  }
+  const state = st.state === "ready" ? "可用" : "还没检测完，可以照常派";
+  return `${runtimeKindLabel(rt)}（版本 ${st.version ?? "未知"}，${state}${note}）`;
+}
+
+/** 模型（m4-spec 8.1）：model 参数按这里的列表校验，列表为空的不校验。 */
+function runtimeModels(ctx: ReadToolContext, rt: AgentRuntime): string {
+  const dflt = rt.kind === "codex" ? ctx.store.settings().codex.defaultModel : rt.defaultModel;
+  const models = rt.status.models.length > 0 ? rt.status.models : rt.kind === "codex" ? (ctx.store.system()?.codex.models ?? []) : [];
+  const head = `模型：默认 ${dflt ?? `${runtimeKindLabel(rt)} 自己的默认模型`}`;
+  return models.length > 0 ? `${head}；可选模型：${models.map((m) => short(m, 80)).join("、")}` : `${head}；还没有读到模型列表，model 不校验`;
+}
+
+/** 批准和实际约束（m4-spec 3.2、3.5）：按不联网算；联网开关打开的一律要批准。 */
+function runtimeApproval(rt: AgentRuntime): string {
+  const levels = supportedLevels(rt);
+  const free = levels.filter((l) => !needsSpawnApproval(rt, l, false));
+  const strict = levels.find((l) => l !== "full_access");
+  const approval =
+    free.length > 0
+      ? `不联网的${free.map((l) => PRESET_LABEL[l]).join("、")}不用用户批准，其余要批准`
+      : `派活都要用户批准（${spawnApprovalReason(rt, runtimeKindLabel(rt), strict ?? "full_access", false)}）`;
+  const limits = strict ? `；${PRESET_LABEL[strict]}等档位的实际约束：${enforcementText(rt, enforcement(rt, strict, false))}` : "；只支持完全访问，什么都不限";
+  return `${approval}${limits}`;
+}
+
+/** 能力差异（m4-spec 6.2）：插话、恢复会话、汇报方式。 */
+function runtimeAbilities(rt: AgentRuntime): string {
+  const c = rt.status.capabilities ?? fallbackCapabilities(rt.kind);
+  const steer =
+    c.turns.steering === "none"
+      ? "不能中途插话：发给它的消息排到这一轮结束"
+      : c.turns.steering === "after_tools"
+        ? "能中途插话（等当前工具结束）"
+        : "能中途插话";
+  const resume = c.sessions.resumable ? "能恢复会话" : "不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报";
+  const report = c.reports.supportsMcp ? "" : "；没有 submit_report，按格式写最后一条回复，平台从里面读汇报";
+  return `${steer}；${resume}${report}`;
+}
+
+/**
+ * 外部智能体一节（m4-spec 7.3、8.2）：能派的条目每个一段，停用或不可用的不列，只在末尾数一下。
+ * forSpawning=false（总 Dot）只写名字、版本和状态。
+ */
+function runtimeLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
+  const dflt = ctx.store.settings().agents.defaultRuntime;
+  const all = allRuntimes(ctx.store, new Date(ctx.nowMs).toISOString());
+  const usable = all.filter((rt) => unusableReason(rt) === null);
+  const lines = [forSpawning ? "外部智能体（agent_spawn 的 agent 参数填名字）：" : "外部智能体："];
+  for (const rt of usable) {
+    const name = `${short(rt.name, 60)}${rt.id === dflt ? "（默认）" : ""}`;
+    if (!forSpawning) {
+      lines.push(`- ${name}：${runtimeHead(ctx, rt)}`);
+      continue;
+    }
+    lines.push(`- ${name}：${runtimeHead(ctx, rt)}。${runtimeModels(ctx, rt)}。档位：${levelsText(rt)}。${runtimeApproval(rt)}。${runtimeAbilities(rt)}。`);
+  }
+  if (usable.length === 0) lines.push("- 现在没有能用的外部智能体，请用户在设置里启用或配置");
+  const off = all.length - usable.length;
+  if (off > 0) lines.push(`另有 ${off} 个条目不可用（停用、没装、要登录或出错），要用请用户在设置里处理`);
+  return lines;
+}
+
+function codexLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
+  const { store } = ctx;
+  const s = store.settings();
+  const lines = selectsRuntime(ctx) ? runtimeLines(ctx, forSpawning) : legacyCodexLines(ctx, forSpawning);
   // 只读出占名额状态的那几个（stopping 还要看是不是超时了），其余只数个数：不读几个月来已归档的 Agent（D-03）。
   const used = store.find("agents", { status: AGENT_HOLDS_SLOT }).filter(holdsSlot).length;
   const slot = `并发名额：上限 ${s.maxConcurrentAgents}，占用 ${used}，剩余 ${Math.max(0, s.maxConcurrentAgents - used)}`;

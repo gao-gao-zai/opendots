@@ -5,7 +5,7 @@
 // SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
 // 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
-import { DotMailKind, LegacyAgentPreset, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
+import { AgentPreset, DotMailKind, LegacyAgentPreset, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
 
@@ -264,18 +264,30 @@ const memory_search = {
 // ---------- 专业 Dot（m2-spec 3.2"专业 Dot 的工具增量"） ----------
 
 /**
- * 专业 Dot 的工具集（toolsetVersion 3）：M1 的工具加上新参数和新工具，新参数都是可选的；
- * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）。
+ * 专业 Dot 的工具集（toolsetVersion 4）：M1 的工具加上新参数和新工具，新参数都是可选的；
+ * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）；里程碑 4 给 agent_spawn 加了 agent 参数和"每步审批"（m4-spec 8.1）。
+ * 第 3 版的会话还用它们开会话时存下的 JSON Schema；这里的参数是第 3 版的超集，第 3 版的调用照样解析得了。
  */
 export const SpecialistDotTools = {
   capabilities: {
     description:
-      "查询可用的外部智能体、模型、你绑定的项目和工作区、剩余并发名额、账号是否受限、你的权限上限，以及其他 Dot 的名册（给 dot_send 用）和信息搜集的情况。默认返回简短列表。",
+      "查询可用的外部智能体（各自的模型、档位、能力差异）、你绑定的项目和工作区、剩余并发名额、账号是否受限、你的权限上限，以及其他 Dot 的名册（给 dot_send 用）和信息搜集的情况。默认返回简短列表。",
     parameters: V1.capabilities.parameters,
   },
   agent_spawn: {
-    description: `${V1.agent_spawn.description}总 Dot 下发、你还没接受的任务单，不能为它派 Agent。`,
-    parameters: V1.agent_spawn.parameters,
+    description:
+      "派一个 Agent 去干活，派完就走：立刻返回 Agent 编号和状态，结果之后作为投递送回。用哪家外部智能体由 agent 参数选，不填用默认的。" +
+      "派出的 Agent 不经批准就能联网、或者能读到用户所有的文件的，要先等用户批准（各外部智能体每档的实际约束见 capabilities）。" +
+      "外部智能体不支持请求的档位时，降到它支持的更严的一档，结果里写实际用的档位；没有更严的就拒绝。" +
+      "总 Dot 下发、你还没接受的任务单，不能为它派 Agent。",
+    parameters: V1.agent_spawn.parameters.extend({
+      agent: S.optional().describe("外部智能体的名字（capabilities 里列的），不填用设置里的默认"),
+      preset: AgentPreset.describe(
+        "read_only 只读；ask 每步审批（写文件、跑会改东西的命令每一步都要用户批准）；workspace_write 工作区可写；full_access 完全访问（要用户批准）",
+      ),
+      network: z.boolean().optional().describe("是否联网，默认 false。打开了要用户批准；关不住网的外部智能体不管填什么都能联网"),
+      model: S.optional().describe("模型，不填用这个外部智能体的默认；要在 capabilities 列出的它的模型里"),
+    }),
   },
   agent_send: V1.agent_send,
   agent_stop: V1.agent_stop,

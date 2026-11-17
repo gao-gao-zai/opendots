@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
-import type { Agent, Request } from "@opendots/contracts";
+import { accountIdFor, type Agent, type Request } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
-import { userActedOnAgent } from "./agent.ts";
-import { accountLimited, callerDot, clip, deliver, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
+import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
+import { accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
 import { stopAgent } from "./lifecycle.ts";
 import { reinitWorkspace } from "./workspace.ts";
@@ -93,7 +93,16 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       resolvePlatform(d, r, { decision: dec, note: text });
       const a = r.agentId ? d.get("agents", r.agentId) : null;
       if (dec === "approve") {
-        if (a && a.status === "queued" && a.spawnApprovalRequestId === r.id) setAgent(d, a.id, { spawnApprovalRequestId: null, queuedReason: null });
+        const pending = a && a.status === "queued" && a.spawnApprovalRequestId === r.id ? a : null;
+        // 等批准期间条目停用、删了，档位不再支持，或者 Dot 的上限收紧了：不启动，转为 failed，告诉 Dot 原因。
+        const stale = pending ? staleSpawnReason(d, pending) : null;
+        if (pending && stale) {
+          const next = setAgent(d, pending.id, { spawnApprovalRequestId: null, status: "failed", failReason: `${stale}，没有启动`, pendingIntent: null, queuedAt: null });
+          replyToDot(d, r, `你批准了派出 Agent「${oneLine(String(data.title ?? pending.title), 120)}」。${text ? `\n说明：${text}` : ""}`);
+          deliverToAgentDot(d, next, "agent_error", "platform", escapeEnvelope(`Agent「${oneLine(pending.title, 120)}」（${pending.id}）没有启动：${stale}。它已转为 failed，要的话重新派一个。`));
+          return;
+        }
+        if (pending) setAgent(d, pending.id, { spawnApprovalRequestId: null, queuedReason: null });
         replyToDot(d, r, `你批准了派出 Agent「${oneLine(String(data.title ?? a?.title ?? ""), 120)}」。${text ? `\n说明：${text}` : ""}`);
       } else {
         if (a && a.status === "queued") {
@@ -147,7 +156,7 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
 }
 
 function wakeLimitedIfFree(d: Draft, a: Agent): void {
-  if (a.status === "limited" && !accountLimited(d, a.accountId)) setAgent(d, a.id, { status: "idle", limited: null });
+  if (a.status === "limited" && !accountLimited(d, accountIdFor(a.runtimeId))) setAgent(d, a.id, { status: "idle", limited: null });
 }
 
 export const requestHandlers: H = {

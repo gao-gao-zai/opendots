@@ -47,6 +47,8 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "runtime.update",
   "runtime.delete",
   "runtime.install",
+  // 没有沙箱时"不跑检查直接合并"（m4-spec 第 10 节）：Dot 不能代你点。
+  "branch.merge.skip_checks",
 ]);
 
 /**

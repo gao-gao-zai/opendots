@@ -23,3 +23,6 @@ export * from "./agent-memory/index-text.ts";
 export * from "./agent-memory/profile-text.ts";
 // 记忆和档案的核对规则（单行、长度、来源编号、同名，m3-spec 5.2）：测试用的假宿主照同一份拒绝。
 export * from "./agent-memory/rules.ts";
+// 外部智能体条目（m4-spec 2.3、6.1、8.2，A 块）：内置条目的样子、所有条目的列表、状态目录名。Dot 的 capabilities 和假宿主用。
+export { allRuntimes, builtinRuntime, fallbackCapabilities, stateDirName, unusableReason } from "./handlers/runtime-records.ts";
+export { sha256Hex } from "./sha256.ts";

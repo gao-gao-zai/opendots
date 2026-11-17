@@ -3,12 +3,26 @@
 // 以及里程碑 2 你直接管的 Agent：新建、交给 Dot 接管、归档（m2-spec 第 6 节）。
 import {
   AGENT_HOLDS_SLOT,
+  CODEX_RUNTIME_ID,
   DOT_WORK_MIN_TOOLSET,
   PRESET_LABEL,
   PRESET_RANK,
+  RUNTIME_SELECT_MIN_TOOLSET,
   WORK_ORDER_TERMINAL,
+  accountIdFor,
+  downgradeLevel,
+  effectiveNetwork,
+  enforcement,
+  enforcementText,
+  needsSpawnApproval,
+  spawnApprovalReason,
+  supportedLevels,
   type Agent,
+  type AgentCapabilities,
+  type AgentPreset,
+  type AgentRuntime,
   type AgentTurn,
+  type Command,
   type Dot,
   type OutboxMessage,
   type Request,
@@ -21,18 +35,18 @@ import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
 import { stepAgentWarning } from "../patrol.ts";
 import {
-  DEFAULT_ACCOUNT_ID,
   agentAttrs,
   callerDot,
   checkTitle,
   clip,
   deliver,
   ensureAccount,
+  INIT_SKIPPED_TEXT,
+  initSkippedNoSandbox,
   must,
   newRequest,
   oneLine,
   reject,
-  rejectUnimplementedSpawn,
   requireAccepted,
   requireOwnedBy,
   requireRole,
@@ -40,6 +54,7 @@ import {
   setAgent,
 } from "./helpers.ts";
 import { formatReport, stopAgent } from "./lifecycle.ts";
+import { fallbackCapabilities, needsStateDir, runtimeByName, runtimeOf, stateDirName, unusableReason } from "./runtime-records.ts";
 
 type H = Pick<
   HandlerMap,
@@ -76,8 +91,10 @@ export type NewAgentFields = Pick<
   Partial<Agent>;
 
 export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
+  // 账号按 Agent 所在的条目算（m4-spec 2.4）；没给条目的是 Codex（老写法）。
+  const runtimeId = f.runtimeId ?? CODEX_RUNTIME_ID;
   const base = {
-    accountId: DEFAULT_ACCOUNT_ID,
+    accountId: accountIdFor(runtimeId),
     driver: "codex",
     status: "queued",
     nativeThreadId: null,
@@ -191,7 +208,7 @@ function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrde
     "",
     "现状（平台生成）：",
     `- 状态：${a.status}，已跑 ${a.turnCount} 轮`,
-    `- 预设：${PRESET_LABEL[a.preset]}${a.network ? "，联网" : ""}`,
+    `- 预设：${PRESET_LABEL[a.preset]}${a.effectiveNetwork ? "，联网" : ""}`,
     `- 项目：${oneLine(projectName, 200)}（${ws.projectId}）`,
     `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`,
     `- 任务单：${wo ? `「${oneLine(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
@@ -214,6 +231,155 @@ function handoverRequestsText(pending: readonly Request[]): string {
     .join("\n\n");
 }
 
+// ---------- 选条目、降档、批准（m4-spec 3.4、3.5、8.1） ----------
+
+/** 派活时定下来的外部智能体设置（m4-spec 6.1、13.1），抄到 Agent 上，之后只读这一份。 */
+interface SpawnPlan {
+  rt: AgentRuntime;
+  /** 实际用的档位（降过的），记在 Agent.preset。 */
+  level: AgentPreset;
+  /** 请求的档位；没降档时为 null。 */
+  levelRequested: AgentPreset | null;
+  effectiveNetwork: boolean;
+  capabilities: AgentCapabilities;
+  needsApproval: boolean;
+  /** 降了档的说明（派活结果里写"实际用的是 X"）。 */
+  note: string | null;
+}
+
+/** 这条派活来自旧会话（工具集第 1～3 版，m4-spec 8.1）：一律派 Codex，不跟设置里的默认条目走，也不能选"每步审批"。 */
+function fromLegacySession(d: Draft, cmd: Command): boolean {
+  const dot = callerDot(d, cmd);
+  const session = dot?.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : null;
+  return !!session && session.toolsetVersion < RUNTIME_SELECT_MIN_TOOLSET;
+}
+
+/** 选条目（m4-spec 8.1）：给了编号或名字用给的，都没给用设置里的默认条目；旧会话一律 Codex。 */
+function chooseRuntime(d: Draft, p: { runtimeId?: string | undefined; runtimeName?: string | undefined; preset: AgentPreset }, legacy: boolean): AgentRuntime {
+  if (p.runtimeId !== undefined && p.runtimeName !== undefined) reject("bad_request", "runtimeId 和 runtimeName 只能给一个");
+  if (legacy) {
+    const codex = runtimeOf(d, CODEX_RUNTIME_ID)!;
+    if ((p.runtimeId !== undefined && p.runtimeId !== codex.id) || (p.runtimeName !== undefined && p.runtimeName.trim() !== codex.name)) {
+      reject("invalid_state", "这个会话的工具集是旧版，只能派 Codex。要用别的外部智能体，请用户给你新开会话");
+    }
+    if (p.preset === "ask") reject("bad_request", "这个会话的工具集是旧版，没有\"每步审批\"。请用户给你新开会话");
+    return codex;
+  }
+  if (p.runtimeName !== undefined) {
+    const rt = runtimeByName(d, p.runtimeName.trim());
+    if (!rt) reject("not_found", `没有叫「${oneLine(p.runtimeName, 60)}」的外部智能体，可用的名字见 capabilities`);
+    return rt;
+  }
+  const id = p.runtimeId ?? d.settings().agents.defaultRuntime;
+  const rt = runtimeOf(d, id);
+  if (!rt) reject("not_found", p.runtimeId !== undefined ? `外部智能体 ${id} 不存在` : `设置里的默认外部智能体 ${id} 不存在，请在设置里换一个`);
+  return rt;
+}
+
+/** 模型按条目的模型列表校验（m4-spec 8.1）：列表非空、又不在列表里的拒绝。Claude 另认 claude- 开头的模型编号。 */
+function checkModel(rt: AgentRuntime, model: string | null): void {
+  if (model === null) return;
+  const list = rt.status.models;
+  if (list.length === 0 || list.includes(model)) return;
+  if (rt.kind === "claude" && model.startsWith("claude-")) return;
+  reject("bad_request", `「${rt.name}」没有模型「${oneLine(model, 80)}」。可选的：${list.join("、")}`);
+}
+
+/**
+ * 派活前的核对和换算（m4-spec 3.4、3.5、8.1）：条目停用、没装、要登录、出错的拒绝（unknown 不挡）；
+ * 不支持的档位降到更严的、支持的最宽一档，没有就拒绝，从不往宽里降；模型按列表校验；批准按实际效果。
+ */
+function planSpawn(rt: AgentRuntime, requested: AgentPreset, network: boolean, model: string | null): SpawnPlan {
+  const why = unusableReason(rt);
+  if (why) reject("invalid_state", `${why}，不能派活`);
+  const supported = supportedLevels(rt);
+  const level = downgradeLevel(supported, requested);
+  if (!level) {
+    reject("invalid_state", `「${rt.name}」不支持"${PRESET_LABEL[requested]}"，也没有更严的档位可用。它支持：${supported.map((l) => PRESET_LABEL[l]).join("、")}`);
+  }
+  checkModel(rt, model);
+  return {
+    rt,
+    level,
+    levelRequested: level === requested ? null : requested,
+    effectiveNetwork: effectiveNetwork(rt, level, network),
+    capabilities: rt.status.capabilities ?? fallbackCapabilities(rt.kind),
+    needsApproval: needsSpawnApproval(rt, level, network),
+    note: level === requested ? null : `请求的是"${PRESET_LABEL[requested]}"，「${rt.name}」不支持，实际用的是"${PRESET_LABEL[level]}"`,
+  };
+}
+
+/** 抄到新 Agent 上的条目字段（m4-spec 13.1）。 */
+function runtimeFields(plan: SpawnPlan, agentId: string): Partial<Agent> {
+  return {
+    runtimeId: plan.rt.id,
+    driver: plan.rt.kind,
+    levelRequested: plan.levelRequested,
+    effectiveNetwork: plan.effectiveNetwork,
+    capabilities: plan.capabilities,
+    stateDir: needsStateDir(plan.rt) ? stateDirName(agentId) : null,
+  };
+}
+
+/**
+ * 派活结果里多出的字段：别的条目写名字，降了档写实际的档位和说明；工作区因为没有沙箱没跑初始化命令的，
+ * 写 workspaceNote（m4-spec 第 10 节）。Codex、没降档、初始化照常的和以前一样。
+ */
+function planResult(d: Draft, plan: SpawnPlan, workspaceId: string): { agent?: string; level?: AgentPreset; note?: string; workspaceNote?: string } {
+  return {
+    ...(plan.rt.id !== CODEX_RUNTIME_ID ? { agent: plan.rt.name } : {}),
+    ...(plan.note ? { level: plan.level, note: plan.note } : {}),
+    ...(initSkippedNoSandbox(d, workspaceId) ? { workspaceNote: INIT_SKIPPED_TEXT } : {}),
+  };
+}
+
+/**
+ * 批准派活时重新核对（m4-spec 3.4、3.6、7.1）：等批准的这段时间里条目可能删了、停用了、变得不可用，
+ * 档位可能不再支持，Dot 的权限上限可能收紧了。还能派返回 null，不能派返回原因（"没有启动"由调用方补）。
+ */
+export function staleSpawnReason(d: Draft, a: Agent): string | null {
+  const rt = runtimeOf(d, a.runtimeId);
+  if (!rt) return `外部智能体 ${a.runtimeId} 已经删了`;
+  const why = unusableReason(rt);
+  if (why) return why;
+  if (!supportedLevels(rt).includes(a.preset)) return `「${rt.name}」现在不支持"${PRESET_LABEL[a.preset]}"`;
+  const dot = a.dotId ? d.get("dots", a.dotId) : null;
+  const requested = a.levelRequested ?? a.preset;
+  if (dot && PRESET_RANK[requested] > PRESET_RANK[dot.permissionCeiling]) {
+    return `"${PRESET_LABEL[requested]}"超过了「${oneLine(dot.name, 60)}」现在的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"`;
+  }
+  return null;
+}
+
+/**
+ * 派活的批准卡片（m4-spec 3.5）：写出条目、档位、实际的约束强度，以及为什么要批准。
+ * Codex 的标题和以前逐字相同（D-135 第 3 点）：完全访问那句已经写明管不住，"联网"仍按开关写；
+ * 实际联网（effectiveNetwork）在卡片的 data 里。别的条目按实际联网写。
+ */
+function spawnApprovalText(plan: SpawnPlan, network: boolean): string {
+  const { rt, level } = plan;
+  if (rt.kind === "codex") {
+    return [level === "full_access" ? "完全访问：能读写你所有的文件，包括 ~/.ssh，做不到拒绝读取" : null, network ? "联网" : null].filter(Boolean).join("；");
+  }
+  const e = enforcement(rt, level, network);
+  return `${spawnApprovalReason(rt, rt.name, level, network)}；档位"${PRESET_LABEL[level]}"${plan.effectiveNetwork ? "、联网" : ""}：${enforcementText(rt, e)}`;
+}
+
+function spawnApprovalData(plan: SpawnPlan, network: boolean): Record<string, unknown> {
+  const { rt, level } = plan;
+  const e = enforcement(rt, level, network);
+  return {
+    runtimeId: rt.id,
+    runtimeName: rt.name,
+    runtimeKind: rt.kind,
+    levelRequested: plan.levelRequested,
+    effectiveNetwork: plan.effectiveNetwork,
+    enforcement: e,
+    enforcementText: enforcementText(rt, e),
+    reason: spawnApprovalReason(rt, rt.name, level, network),
+  };
+}
+
 // ---------- 归档（m2-spec 6.4） ----------
 
 /** 归档前要先当场停下的状态：没有占名额，停下就能归档（D-173 的"queued、没有会话的 limited"）。 */
@@ -225,7 +391,6 @@ export const agentHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
-    rejectUnimplementedSpawn(p);
     const title = checkTitle(p.title, "Agent");
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
@@ -238,6 +403,7 @@ export const agentHandlers: H = {
     const ws = must(d, "workspaces", p.workspaceId, "工作区");
     if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", "这个工作区不属于你绑定的项目");
     requireAgentWorkspace(ws);
+    // 权限上限按统一的从严到宽顺序比较请求的档位（m4-spec 3.6，第 15 节第 5 条）。
     if (PRESET_RANK[p.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `权限超过上限：你的上限是"${PRESET_LABEL[dot.permissionCeiling]}"`);
     }
@@ -248,25 +414,25 @@ export const agentHandlers: H = {
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
       requireAccepted(d, wo);
     }
-    ensureAccount(d);
+    const rt = chooseRuntime(d, p, fromLegacySession(d, cmd));
+    const plan = planSpawn(rt, p.preset, p.network, p.model);
+    ensureAccount(d, { runtimeId: rt.id, driver: rt.kind });
     const id = d.newId("agent");
     let approvalId: string | null = null;
-    if (p.preset === "full_access" || p.network) {
-      const what = [p.preset === "full_access" ? "完全访问：能读写你所有的文件，包括 ~/.ssh，做不到拒绝读取" : null, p.network ? "联网" : null]
-        .filter(Boolean)
-        .join("；");
+    // 派出的 Agent 不经批准就能联网、或者能读到你所有的文件，就要你批准（m4-spec 3.5，第 15 节第 6 条）。
+    if (plan.needsApproval) {
       approvalId = newRequest(d, {
         kind: "spawn_approval",
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
-        title: `批准派出 Agent：${title}（${what}）`,
+        title: `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}）`,
         body: p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: p.preset, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title },
+        data: { preset: plan.level, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title, ...spawnApprovalData(plan, p.network) },
       }).id;
     }
     d.put(
@@ -280,13 +446,14 @@ export const agentHandlers: H = {
         brief: p.brief,
         model: p.model,
         reasoningEffort: p.reasoningEffort,
-        preset: p.preset,
+        preset: plan.level,
         network: p.network,
         changeScope: p.changeScope,
         allowSharedWrite: p.allowSharedWrite,
         dedupeKey: p.dedupeKey,
         queuedReason: approvalId ? "spawn_approval" : null,
         spawnApprovalRequestId: approvalId,
+        ...runtimeFields(plan, id),
       }),
     );
     // 名额、写锁、工作区是否 ready 由 schedule 判断；返回的是判断之后的状态。
@@ -294,7 +461,7 @@ export const agentHandlers: H = {
     const warning = wo ? stepAgentWarning(d, wo, null) : null;
     d.result = () => {
       const a = d.get("agents", id)!;
-      return withStepWarning({ agentId: id, status: a.status, queuedReason: a.queuedReason, approvalRequestId: approvalId }, warning);
+      return withStepWarning({ agentId: id, status: a.status, queuedReason: a.queuedReason, approvalRequestId: approvalId, ...planResult(d, plan, a.workspaceId) }, warning);
     };
   },
 
@@ -311,7 +478,11 @@ export const agentHandlers: H = {
       reject("invalid_state", "工作区初始化失败：请先修好初始化命令，或者换一个工作区派新的 Agent");
     }
     if (ws && (ws.status === "removing" || ws.status === "removed")) reject("invalid_state", "Agent 的工作区已被清理");
-    const msg: OutboxMessage = { id: d.newId("outbox"), text: p.text, mode: p.mode, from: p.from, createdAt: d.now };
+    // 不能中途插话的智能体（m4-spec 6.2）：插话直接照 D-121 排到这一轮结束，作为新一轮发出。
+    const steering = a.capabilities.turns.steering;
+    const mode = p.mode === "steer" && steering === "none" ? "queue" : p.mode;
+    const steerNote = p.mode !== "steer" ? null : steering === "none" ? "已排队：这个智能体不能中途插话" : steering === "after_tools" ? "会在当前工具结束后送达" : null;
+    const msg: OutboxMessage = { id: d.newId("outbox"), text: p.text, mode, from: p.from, createdAt: d.now };
     let patch: Partial<Agent> = { outbox: [...a.outbox, msg] };
     if (p.mode === "interrupt_then_send" && (a.status === "running" || a.status === "waiting") && a.currentTurnId) {
       patch.interruptRequested = true;
@@ -319,19 +490,20 @@ export const agentHandlers: H = {
     }
     if (a.status === "limited") {
       // 当作手动续跑：撤销自动续跑；账号仍然受限的，保持 limited 等恢复（4.9）。
-      const acc = d.get("accounts", a.accountId);
+      const acc = d.get("accounts", accountIdFor(a.runtimeId));
       const still = !!acc?.limitedUntil && acc.limitedUntil > d.now;
       if (!still) patch = { ...patch, status: "idle", limited: null };
     }
     const next = setAgent(d, a.id, patch);
     if (p.from === "user") {
-      const how = { queue: "排队发送", steer: "插话", interrupt_then_send: "打断后发送" }[p.mode];
+      const how = { queue: "排队发送", steer: "插话", interrupt_then_send: "打断后发送" }[mode];
       userActedOnAgent(d, next, `你给 Agent「${oneLine(a.title, 120)}」发了消息（${how}）：\n${clip(p.text, 2000)}`);
     }
     // 插话：running 且进程在时由 schedule 立即产生 agent.steer；其余情况先存着（4.9）。
     d.result = () => {
       const cur = d.get("agents", a.id)!;
-      return { agentId: a.id, status: cur.status, outboxId: msg.id, queued: cur.outbox.some((m) => m.id === msg.id) };
+      const res = { agentId: a.id, status: cur.status, outboxId: msg.id, queued: cur.outbox.some((m) => m.id === msg.id) };
+      return steerNote ? { ...res, note: steerNote } : res;
     };
   },
 
@@ -361,7 +533,19 @@ export const agentHandlers: H = {
   "agent.reopen"(d, cmd) {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
     if (a.status !== "archived") reject("invalid_state", "只有已归档的 Agent 可以重新打开");
-    setAgent(d, a.id, { status: "idle", archivePending: false, sessionLoaded: false });
+    const patch: Partial<Agent> = { status: "idle", archivePending: false, sessionLoaded: false };
+    // 归档时删掉了 Agent 自己的状态目录（第 15 节第 16 条）：ACP 的会话文件、API 密钥模式下 Claude 的配置目录都没了。
+    // 清掉 nativeThreadId，下一轮开新会话、附接续说明（m4-spec 4.2、5.3、6.2、13.1）。
+    if (a.driver === "acp") patch.nativeThreadId = null;
+    if (a.driver === "claude") {
+      const rt = runtimeOf(d, a.runtimeId);
+      const subscription = rt?.claude?.auth === "subscription";
+      // 订阅登录、派活时也是订阅登录（没有自己的状态目录）的：会话还在条目的配置目录里，能恢复。
+      if (!(subscription && a.stateDir === null)) patch.nativeThreadId = null;
+      // 配置目录按条目现在的认证方式重新定（5.3）：条目的认证方式可能在归档期间改过。
+      patch.stateDir = subscription ? null : stateDirName(a.id);
+    }
+    setAgent(d, a.id, patch);
     d.result = { agentId: a.id, status: "idle" };
   },
 
@@ -385,11 +569,12 @@ export const agentHandlers: H = {
    */
   "agent.create"(d, cmd) {
     const p = cmd.body.payload;
-    rejectUnimplementedSpawn(p);
     const ws = must(d, "workspaces", p.workspaceId, "工作区");
     must(d, "projects", ws.projectId, "项目");
     requireAgentWorkspace(ws);
-    ensureAccount(d);
+    // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
+    const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
+    ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");
     d.put(
       "agents",
@@ -402,7 +587,7 @@ export const agentHandlers: H = {
         brief: p.brief,
         model: p.model,
         reasoningEffort: p.reasoningEffort,
-        preset: p.preset,
+        preset: plan.level,
         network: p.network,
         changeScope: p.changeScope,
         allowSharedWrite: p.allowSharedWrite,
@@ -410,11 +595,12 @@ export const agentHandlers: H = {
         queuedReason: null,
         spawnApprovalRequestId: null,
         createdBy: "user",
+        ...runtimeFields(plan, id),
       }),
     );
     d.result = () => {
       const a = d.get("agents", id)!;
-      return { agentId: id, status: a.status, queuedReason: a.queuedReason };
+      return { agentId: id, status: a.status, queuedReason: a.queuedReason, ...planResult(d, plan, a.workspaceId) };
     };
   },
 

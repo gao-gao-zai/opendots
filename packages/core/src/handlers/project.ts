@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目、检查命令、设置、密钥、系统状态（5.3）。
-import { DEFAULT_CHECK_RUN_ON, DEFAULT_DOC_RULES, Settings, compactionSettingsProblems, patrolIntervalProblem, type CheckRunOn, type CommandConfig, type SystemStatus } from "@opendots/contracts";
+import {
+  CODEX_RUNTIME_ID,
+  DEFAULT_CHECK_RUN_ON,
+  DEFAULT_DOC_RULES,
+  Settings,
+  compactionSettingsProblems,
+  patrolIntervalProblem,
+  type CheckRunOn,
+  type CommandConfig,
+  type SystemStatus,
+} from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
 import { must, newRequest, notify, reject } from "./helpers.ts";
+import { driverVersionNotice } from "./runtime.ts";
 
 type H = Pick<
   HandlerMap,
@@ -115,9 +126,9 @@ function probeNotifications(d: Draft, prev: SystemStatus["codex"], c: CodexStatu
     notify(d, "codex_login_required", "Codex 没有登录", "请在终端里运行 codex login，登录之后新的 Agent 才能启动。");
   }
   // 读模型里只有上一次的版本，中间读不到（null）再恢复时会以为是新版本，所以查有没有发过这个版本的通知。
+  // 同一个条目、同一个版本只发一条（m4-spec 7.2）：和 runtime.probe_result 共用 driverVersionNotice。
   if (c.version && c.versionMessage && c.version !== prev.version) {
-    const title = driverVersionTitle(c.version);
-    if (d.find("notifications", { kind: "driver_version", title }, { limit: 1 }).length === 0) notify(d, "driver_version", title, c.versionMessage);
+    driverVersionNotice(d, { runtimeId: CODEX_RUNTIME_ID, title: driverVersionTitle(c.version), version: c.version, message: c.versionMessage });
   }
 }
 
