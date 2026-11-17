@@ -2,9 +2,11 @@
 // 场景 72（m3-spec 10.2）：改用户档案，其他 Dot 收到通知。
 // 每个 Dot 两条 held 投递，档案那条的 source 按最后保存的人；连改两次，旧的那组 dropped；系统提示词里中途不变；
 // 带档案的批次是 user 角色（模型支持中途的 system 消息时，只有平台通知的批次走 system 角色，作对照）。
-// "下次压缩后系统提示词里是新版"要等压缩运行时（D2 块），记为 todo；先用手动新开会话核对新系统提示词里是新版。
+// "下次压缩后系统提示词里是新版"：先用手动新开会话核对新系统提示词里是新版，再单独核对压缩换会话（dot.session.compacted）。
 import { afterEach, expect, test } from "vitest";
 import { FauxDotModel, Scenario, promptSectionItems, requestBatches, systemPromptText, webClient } from "../src/index.ts";
+import { holdSubmit } from "../src/scenario-compaction-f2a.ts";
+import { STALE_PROFILE_DROPPED_REASON } from "../../core/src/handlers/dot.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -132,7 +134,71 @@ test("场景 72：改用户档案：每个 Dot 两条 held 投递、旧的作废
   ]);
 });
 
-// 待 D2 块合入后在本文件补上（负责：D2 合入时的集成清单）。上面手动新开会话的核对走 dot.session.rotated 的 dropStaleProfileDeliveries，
-// 压缩换会话（dot.session.compacted）有自己的一份逻辑，要单独核对：改档案后、投递送出去之前压缩，新会话的系统提示词是新版档案（profileRev），
-// profile_rev ≤ 新提示词的 rev 的未送投递作废（不再送），比它新的照送。
-test.todo("场景 72 后半【D2 合入时补，本文件】：压缩后（dot.session.compacted）系统提示词是新版档案，profile_rev ≤ 新提示词 rev 的未送档案投递作废");
+// 后半：压缩换会话（dot.session.compacted）有自己的一份作废逻辑（上面新开会话走的是 dot.session.rotated），单独核对：
+// 改档案后、投递送出去之前压缩，新会话的系统提示词是新版档案，profile_rev ≤ 新提示词 rev 的未送档案投递作废（不再送）；
+// 换会话的内容已经算好、命令还没提交时又改了档案，比新提示词新的那组照送。
+test("场景 72 后半：压缩后（dot.session.compacted）系统提示词是新版档案，profile_rev ≤ 新提示词 rev 的未送档案投递作废，比它新的照送", async () => {
+  s = await Scenario.create();
+  const sc = s;
+  const d = sc.dotId;
+  const q = sc.model.for(d);
+  const compact = () => sc.run("user", { type: "dot.compact", payload: { dotId: d, trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null } });
+  const updateProfile = (body: string, baseRev: number) => sc.run("user", { type: "user_profile.update", payload: { body, baseRev, reason: "", by: "user" } });
+  await sc.tell("你好");
+  await sc.settle();
+  const s0 = sc.get("dots", d).currentSessionId!;
+  expect(promptSectionItems(sc.get("dotSessions", s0).systemPrompt, "用户档案")).toEqual([expect.objectContaining({ attrs: { rev: "0" } })]);
+
+  // ---- 改档案（第 1 版），还没送出去就压缩：新系统提示词是第 1 版，那两条投递作废 ----
+  await updateProfile("我叫小高。", 0);
+  expect(profileDeliveries(sc, d).map((x) => [x.kind, x.status, x.attrs.profile_rev])).toEqual([
+    ["platform_notice", "held", "1"],
+    ["user_profile", "held", "1"],
+  ]);
+  await compact();
+  await sc.settle();
+  const c1 = sc.find("dotCompactions", { dotId: d, sessionId: s0 })[0]!;
+  expect(c1.status).toBe("completed");
+  const s1 = sc.get("dotSessions", c1.newSessionId!);
+  expect(promptSectionItems(s1.systemPrompt, "用户档案")).toEqual([
+    expect.objectContaining({ source: "user", kind: "user_profile", attrs: { rev: "1" }, text: "我叫小高。" }),
+  ]);
+  expect(profileDeliveries(sc, d).map((x) => [x.kind, x.status, x.droppedReason])).toEqual([
+    ["platform_notice", "dropped", STALE_PROFILE_DROPPED_REASON],
+    ["user_profile", "dropped", STALE_PROFILE_DROPPED_REASON],
+  ]);
+  // 下一批不带档案（系统提示词里已经是这一版）
+  await sc.tell("在吗");
+  await sc.settle();
+  const r1 = q.requests.at(-1)!;
+  expect(systemPromptText(r1)).toBe(s1.systemPrompt);
+  expect(requestBatches(r1).at(-1)!.items.map((i) => i.kind)).toEqual(["user_message"]);
+
+  // ---- 再压缩一次：新会话的内容算好了（第 1 版）、换会话的命令卡住时你改了档案（第 2 版）：第 2 版那组不作废，下一批照送 ----
+  const swap = holdSubmit(sc, (cmd) => cmd.body.type === "dot.session.compacted");
+  await compact();
+  const swapCmd = await swap.entered;
+  expect((swapCmd.body.payload as { newSession: { profileRev: number } }).newSession.profileRev).toBe(1);
+  await updateProfile("我叫小高，前端工程师。", 1);
+  swap.open();
+  await sc.settle();
+  const c2 = sc.find("dotCompactions", { dotId: d, sessionId: s1.id })[0]!;
+  expect(c2.status).toBe("completed");
+  const s2 = sc.get("dotSessions", c2.newSessionId!);
+  expect(promptSectionItems(s2.systemPrompt, "用户档案")).toEqual([expect.objectContaining({ attrs: { rev: "1" }, text: "我叫小高。" })]);
+  expect(profileDeliveries(sc, d).slice(2).map((x) => [x.kind, x.status, x.attrs.profile_rev])).toEqual([
+    ["platform_notice", "held", "2"],
+    ["user_profile", "held", "2"],
+  ]);
+  await sc.tell("还在吗");
+  await sc.settle();
+  const r2 = q.requests.at(-1)!;
+  expect(systemPromptText(r2)).toBe(s2.systemPrompt);
+  const batch = requestBatches(r2).at(-1)!;
+  expect(batch.role).toBe("user");
+  expect(batch.items.find((i) => i.kind === "user_profile")).toMatchObject({ source: "user", attrs: { profile_rev: "2" }, text: "我叫小高，前端工程师。" });
+  expect(profileDeliveries(sc, d).slice(2).map((x) => [x.status, x.sessionId])).toEqual([
+    ["delivered", s2.id],
+    ["delivered", s2.id],
+  ]);
+});
