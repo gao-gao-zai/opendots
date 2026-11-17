@@ -353,7 +353,7 @@ function runtimeAbilities(rt: AgentRuntime): string {
 }
 
 /**
- * 外部智能体一节（m4-spec 7.3、8.2）：能派的条目每个一段，停用或不可用的不列，只在末尾数一下。
+ * 外部智能体一节（m4-spec 7.3、8.2）：能派的条目每个一段；停用或不可用的不给派，只在末尾各写一行原因。
  * forSpawning=false（总 Dot）只写名字、版本和状态。
  */
 function runtimeLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
@@ -370,8 +370,12 @@ function runtimeLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
     lines.push(`- ${name}：${runtimeHead(ctx, rt)}。${runtimeModels(ctx, rt)}。档位：${levelsText(rt)}。${runtimeApproval(rt)}。${runtimeAbilities(rt)}。`);
   }
   if (usable.length === 0) lines.push("- 现在没有能用的外部智能体，请用户在设置里启用或配置");
-  const off = all.length - usable.length;
-  if (off > 0) lines.push(`另有 ${off} 个条目不可用（停用、没装、要登录或出错），要用请用户在设置里处理`);
+  // 不可用的不给派，但写明是哪个、为什么，Dot 才能告诉用户去设置里处理什么（比如 Codex 没登录）
+  const off = all.filter((rt) => unusableReason(rt) !== null);
+  if (off.length > 0) {
+    lines.push(`另有 ${off.length} 个条目不可用，要用请用户在设置里处理：`);
+    for (const rt of off) lines.push(`- ${short(unusableReason(rt)!, 160)}`);
+  }
   return lines;
 }
 

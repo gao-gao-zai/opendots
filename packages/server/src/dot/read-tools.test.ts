@@ -181,10 +181,12 @@ describe("查询类工具（3.5）", () => {
     expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写（降为只读）、完全访问。");
     expect(c).toContain("写的范围由智能体自己实现，OpenDots 没验证，能联网，挡不住读文件");
     expect(c).toContain("不能中途插话：发给它的消息排到这一轮结束；不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报；没有 submit_report，按格式写最后一条回复，平台从里面读汇报。");
-    // 没补齐的 DeepSeek Harness（默认停用）、要登录的 broken：不列，只数个数。
-    expect(c).not.toContain("deepseek-harness");
-    expect(c).not.toContain("broken");
+    // 没补齐的 DeepSeek Harness（默认停用）、要登录的 broken：不给派，只在末尾各写一行原因
+    expect(c).not.toContain("- deepseek-harness：");
+    expect(c).not.toContain("- broken：");
     expect(c).toContain("另有 2 个条目不可用");
+    expect(c).toContain("外部智能体「deepseek-harness」已停用");
+    expect(c).toContain("外部智能体「broken」需要登录或配置密钥");
   });
 
   test("旧会话（工具集第 3 版及更早）的 capabilities 照旧只写 Codex：它的 agent_spawn 只能派 Codex", () => {

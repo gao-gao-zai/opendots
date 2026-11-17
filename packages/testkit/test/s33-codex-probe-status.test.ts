@@ -43,10 +43,10 @@ test("探测结果：可选模型、没登录和版本通知（去重）、改�
   const info = await sc.app.systemInfo();
   expect(info.codex.models).toEqual(["gpt-6-luna", "gpt-6-sol"]);
 
-  // Dot 的 capabilities 里能看到可选模型
+  // Dot 的 capabilities（第 4 版会话，m4-spec 7.3）：Codex 没登录就不给派，末尾写明原因
   const cap = await sc.dotTool<{ text: string }>("capabilities", {});
-  expect(cap.text).toContain("可选模型：gpt-6-luna、gpt-6-sol");
-  expect(cap.text).toContain("版本 0.170.0，未登录");
+  expect(cap.text).toContain("外部智能体「codex」需要登录或配置密钥");
+  expect(cap.text).toContain("Codex 没有登录，请在终端里运行 codex login");
 
   // 改了 codex 的位置：重新探测；还是没登录、版本没变，不重复发通知
   const before = probes;
