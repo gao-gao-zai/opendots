@@ -656,7 +656,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {
               await bus.idle();
-              return purgeLeakEverywhere(db, vault, paths, input, memoryRepos);
+              return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
             }),
           purgeSettled: (commandId) => dots.purgeSettled(commandId),
           probeProject: (root) => probeProjectDir(git, root),
@@ -747,6 +747,7 @@ export async function purgeLeakEverywhere(
   paths: Pick<Paths, "outputsDir" | "reportsDir" | "dataDir">,
   input: PurgeLeakRequest,
   memory?: MemoryRepoWriter,
+  logger?: { warn(message: string, data?: Record<string, unknown>): void },
 ): Promise<PurgeLeakReport> {
   // 有要重建的记忆仓库时，在改写数据库的事务里先记到库外（purge-pending）：重建中途失败或进程退出，之后也有人接着做（m3-spec 3.7）。
   const touched: PurgeTouched = { memoryScopes: new Set(), ...(memory ? { persist: (s: ReadonlySet<string>) => memory.markPurgePending(s) } : {}) };
@@ -758,7 +759,11 @@ export async function purgeLeakEverywhere(
   const rebuilt = memory ? await rebuildReposAfterPurge(db, memory, touched.memoryScopes) : null;
   await infoPurgeSettled(paths.dataDir);
   if (rebuilt && rebuilt.rebuilt > 0) report.rebuiltMemoryRepos = rebuilt.rebuilt;
-  if (rebuilt && rebuilt.failed.length > 0) throw purgeIncompleteError(rebuilt.failed);
+  if (rebuilt && rebuilt.failed.length > 0) {
+    // 回给网页的是 HttpError，app.onError 不记日志：git、EBUSY 之类的原因在这里记下（审查补充）
+    logger?.warn("清除泄露：记忆仓库的 git 历史没有重建完，等再清除一次", { failed: rebuilt.failed, rebuilt: rebuilt.rebuilt });
+    throw purgeIncompleteError(rebuilt.failed);
+  }
   return report;
 }
 

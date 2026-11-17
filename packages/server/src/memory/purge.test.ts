@@ -222,7 +222,15 @@ describe("清除泄露：记忆、全文索引、git 历史（3.7）", () => {
     await expect(purge(e, flaky)).rejects.toThrow(/记忆仓库的 git 历史没有清干净/);
     // 报的是 HttpError（invalid_state）：HTTP 层原话转给网页，不变成笼统的"内部错误"
     flaky.failures.push(first!);
-    await expect(purge(e, flaky)).rejects.toMatchObject({ name: "HttpError", code: "invalid_state", details: { failedScopes: [first] } });
+    // 失败的原因记进日志（HttpError 不经 app.onError 的日志，审查补充）
+    const warns: { message: string; data?: Record<string, unknown> }[] = [];
+    const logger = { warn: (message: string, data?: Record<string, unknown>) => void warns.push({ message, ...(data ? { data } : {}) }) };
+    await expect(
+      purgeLeakEverywhere(e.db, NO_VAULT, { outputsDir: join(e.root, "outputs"), reportsDir: join(e.root, "reports"), dataDir: e.root }, { values: [LEAK], secretNames: [] }, flaky, logger),
+    ).rejects.toMatchObject({ name: "HttpError", code: "invalid_state", details: { failedScopes: [first] } });
+    expect(warns).toEqual([
+      { message: "清除泄露：记忆仓库的 git 历史没有重建完，等再清除一次", data: { failed: [{ scope: first, error: "EBUSY: resource busy or locked, rmdir" }], rebuilt: 0 } },
+    ]);
     expect(gitContains(repoDir(e.memoryDir, first!), LEAK)).toBe(true);
     expect(gitContains(repoDir(e.memoryDir, second!), LEAK)).toBe(false);
     expect(flaky.purgePending()).toEqual([first]);
