@@ -54,6 +54,7 @@ function putMerge(s: CoreSim, dotId: string, projectId: string, workOrderId: str
       tempWorkspaceId: null,
       checkedOutAt: null,
       attempt: 1,
+      checkSkip: null,
       message: null,
       createdAt: s.now,
       updatedAt: s.now,

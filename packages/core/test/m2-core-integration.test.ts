@@ -247,6 +247,7 @@ describe("停滞检测：合并成功算进展（5.3）", () => {
           tempWorkspaceId: null,
           checkedOutAt: null,
           attempt: 1,
+          checkSkip: null,
           message: null,
           createdAt: d.now,
           updatedAt: d.now,

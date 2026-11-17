@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体条目（m4-spec 第 2、7 节、13.1）：新建、修改、删除、检测、安装、补齐内置条目、记下检测和安装的结果。
-// 归 A 块。骨架只登记命令，处理函数一律拒绝，A 块再填。
+// 条目只有你能建、改、删、装（USER_ONLY_COMMANDS）；检测你和平台都能发；补齐和记结果是平台内部的。
+import {
+  BUILTIN_RUNTIME_IDS,
+  CODEX_RUNTIME_ID,
+  accountIdFor,
+  supportedLevels,
+  type AgentRuntime,
+  type RuntimeClaude,
+  type RuntimeLaunch,
+  type RuntimeModelApi,
+  type RuntimeStatus,
+} from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
-import { reject } from "./helpers.ts";
+import type { Draft } from "../draft.ts";
+import { clip, must, notify, reject } from "./helpers.ts";
+import { RUNTIME_NAME_MAX, RUNTIME_NAME_RE, builtinRuntime, runtimeByName, unknownStatus } from "./runtime-records.ts";
 
 type H = Pick<
   HandlerMap,
@@ -16,15 +29,280 @@ type H = Pick<
   | "runtime.install_result"
 >;
 
-const notYet = (): never => reject("invalid_state", "未实现（里程碑 4 骨架）");
+/** Claude 用 API 密钥时的默认模型接口（interfaces.md 的内置条目）。 */
+const ANTHROPIC_MODEL_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
+
+function isBuiltin(id: string): boolean {
+  return BUILTIN_RUNTIME_IDS.includes(id);
+}
+
+/** 名字（m4-spec 2.2）：只能用字母、数字、-、中文，全局唯一（还没补齐的内置条目的名字也算占用）。 */
+function checkName(d: Draft, raw: string, selfId: string | null): string {
+  const name = raw.trim();
+  if (!name) reject("bad_request", "名字不能为空");
+  if (name.length > RUNTIME_NAME_MAX) reject("bad_request", `名字太长：最多 ${RUNTIME_NAME_MAX} 个字`);
+  if (!RUNTIME_NAME_RE.test(name)) reject("bad_request", "名字只能用字母、数字、-、中文（Dot 在 agent_spawn 里按名字填）");
+  const same = runtimeByName(d, name);
+  if (same && same.id !== selfId) reject("conflict", `已经有叫「${name}」的外部智能体了`);
+  return name;
+}
+
+/** 密钥名要在密钥库里（m4-spec 9.2）。 */
+function checkSecret(d: Draft, name: string, what: string): void {
+  if (!d.secretNames().includes(name)) reject("not_found", `${what}用的密钥 ${name} 不存在：先在设置里存好密钥`);
+}
+
+/**
+ * 按种类核对一份完整的配置（建、改之后的样子都过一遍）：
+ * - Codex 的配置在 settings.codex，条目上不能有启动命令、模型接口、Claude 设置（m4-spec 2.2）；
+ * - Claude 要有 claude 设置，不能有启动命令；用 API 密钥的要有模型接口，订阅登录的没有（5.6）；
+ * - ACP 要有启动命令，不能有 Claude 设置；经代理的通用 ACP 要说明令牌和接口地址放进哪个环境变量（9.2）。
+ * 用到的密钥名都要在密钥库里。
+ */
+function checkConfig(d: Draft, rt: AgentRuntime): void {
+  if (rt.kind === "codex") {
+    if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "Codex 的配置在设置里（settings.codex），条目上只能改名字和启用开关");
+    if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
+    return;
+  }
+  if (rt.kind === "claude") {
+    if (!rt.claude) reject("bad_request", "Claude 条目要选认证方式");
+    if (rt.launch) reject("bad_request", "Claude 条目没有启动命令，要改 claude 程序的路径请用 claude.executable");
+    if (rt.claude.auth === "subscription" && rt.modelApi) reject("bad_request", "订阅登录的 Claude 条目不用模型接口");
+    if (rt.claude.auth === "api_key" && !rt.modelApi) reject("bad_request", "用 API 密钥的 Claude 条目要有模型接口");
+  } else {
+    if (!rt.launch || !rt.launch.command.trim()) reject("bad_request", "ACP 条目要填启动命令");
+    if (rt.claude) reject("bad_request", "ACP 条目没有 Claude 设置");
+    if (!isBuiltin(rt.id) && rt.modelApi?.useProxy && (!rt.modelApi.tokenEnv || !rt.modelApi.baseUrlEnv)) {
+      reject("bad_request", "经本机代理时要填令牌和接口地址各放进哪个环境变量（tokenEnv、baseUrlEnv）");
+    }
+    for (const [env, secret] of Object.entries(rt.launch.secretEnv)) checkSecret(d, secret, `环境变量 ${env} `);
+  }
+  if (rt.modelApi) {
+    if (!rt.modelApi.upstreamUrl.trim()) reject("bad_request", "模型接口要填上游地址");
+    if (rt.modelApi.secretName !== null) checkSecret(d, rt.modelApi.secretName, "模型接口");
+  }
+}
+
+/** 启用前要选好密钥（m4-spec 2.3）：有模型接口的条目没选密钥，启用了也派不出能干活的 Agent。 */
+function checkEnable(rt: AgentRuntime): void {
+  if (rt.modelApi && rt.modelApi.secretName === null) reject("invalid_state", `「${rt.name}」还没选密钥：先选好它用的密钥再启用`);
+}
+
+/** 检测（m4-spec 7.1）：同一个条目已经排着一个还没开始的，不再排。 */
+function queueProbe(d: Draft, runtimeId: string): boolean {
+  if (d.effects({ queueKey: `runtime:${runtimeId}`, type: ["runtime.probe"], status: ["pending"] }).length > 0) return false;
+  d.effect({ type: "runtime.probe", payload: { runtimeId } });
+  return true;
+}
+
+/** 状态里的支持档位跟着条目的配置算（m4-spec 3.4、3.7），和派活时用的是同一份。 */
+function withLevels(rt: AgentRuntime): AgentRuntime {
+  return { ...rt, status: { ...rt.status, supportedLevels: supportedLevels(rt) } };
+}
+
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 没有引起变化、但命令要有一个事件（5.1）：记一条 timer.skipped。 */
+function skip(d: Draft, commandType: string, objectId: string, reason: string): void {
+  d.emit({ type: "timer.skipped", payload: { commandType, objectId, reason } });
+}
+
+/**
+ * 版本提示（m4-spec 7.2）：同一个条目、同一个版本只发一条 driver_version 通知（通知编号按条目和版本拼）。
+ * "没有在 OpenDots 里测试过"这类不带版本的提示，同一个条目只提示一次。Codex 另认以前按标题去重时发过的"Codex 版本 X"。
+ * system.status（Codex 的老探测）和 runtime.probe_result 共用。
+ */
+export function driverVersionNotice(d: Draft, x: { runtimeId: string; title: string; version: string; message: string }): void {
+  const prefix = `ntf:driver_version:${x.runtimeId}:`;
+  const id = `${prefix}${x.version.replace(/\s+/g, "_")}`;
+  if (d.get("notifications", id)) return;
+  const earlier = d.find("notifications", { kind: "driver_version" }).filter((n) => n.id.startsWith(prefix) || (x.runtimeId === CODEX_RUNTIME_ID && n.title === x.title));
+  if (x.runtimeId === CODEX_RUNTIME_ID && earlier.some((n) => n.title === x.title)) return;
+  if (x.message.includes("没有在 OpenDots 里测试过") && earlier.some((n) => n.body === x.message)) return;
+  notify(d, "driver_version", x.title, x.message, { id });
+}
+
+/** 版本提示的标题。Codex 的照以前写"Codex 版本 X"。 */
+function versionTitle(rt: AgentRuntime, version: string): string {
+  return rt.id === CODEX_RUNTIME_ID ? `Codex 版本 ${version}` : `${rt.name} 版本 ${version}`;
+}
+
+/** 合并安装结果给的启动命令（m4-spec 4.7）：换命令；给了参数、注册表版本的才换；环境变量叠上去；按档位的设置不动。 */
+function mergeLaunch(cur: RuntimeLaunch | null, next: RuntimeLaunch): RuntimeLaunch {
+  if (!cur) return next;
+  return {
+    ...cur,
+    command: next.command,
+    args: next.args.length > 0 ? next.args : cur.args,
+    env: { ...cur.env, ...next.env },
+    registryId: next.registryId ?? cur.registryId,
+    registryVersion: next.registryVersion ?? cur.registryVersion,
+  };
+}
 
 export const runtimeHandlers: H = {
-  "runtime.create": notYet,
-  "runtime.update": notYet,
-  "runtime.delete": notYet,
-  "runtime.probe": notYet,
-  "runtime.install": notYet,
-  "runtime.ensure_builtin": notYet,
-  "runtime.probe_result": notYet,
-  "runtime.install_result": notYet,
+  /**
+   * 你加的条目（m4-spec 2.3）：只能建 registry、local 来源的（内置的由 ensure_builtin 补），名字唯一。
+   * 新建的默认停用：启用（runtime.update）时检测。账号由 accountIdFor 算。
+   */
+  "runtime.create"(d, cmd) {
+    const p = cmd.body.payload;
+    const name = checkName(d, p.name, null);
+    const id = d.newId("runtime");
+    let claude: RuntimeClaude | null = p.claude;
+    let modelApi: RuntimeModelApi | null = p.modelApi;
+    if (p.kind === "claude") {
+      claude ??= { auth: "api_key", configDir: null, executable: null };
+      if (claude.auth === "api_key") modelApi ??= { ...ANTHROPIC_MODEL_API };
+    }
+    const base = {
+      id,
+      kind: p.kind,
+      name,
+      source: p.source,
+      enabled: false,
+      accountId: accountIdFor(id),
+      defaultModel: p.defaultModel,
+      launch: p.launch,
+      modelApi,
+      claude,
+      createdAt: d.now,
+      updatedAt: d.now,
+    };
+    const rt: AgentRuntime = { ...base, status: unknownStatus(base) };
+    checkConfig(d, rt);
+    d.put("agentRuntimes", rt);
+    d.result = { runtimeId: id };
+  },
+
+  /**
+   * 改条目（m4-spec 13.1）。不给的字段不改。改了启用开关（打开）、启动命令、认证、模型接口的，附带重新检测（7.1）。
+   * 改 Claude 认证方式时，有未归档的 Agent 用这个条目就拒绝：它决定 Agent 的配置目录（5.3）。
+   */
+  "runtime.update"(d, cmd) {
+    const p = cmd.body.payload;
+    const cur = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
+    const next: AgentRuntime = { ...cur };
+    if (p.name !== undefined) next.name = checkName(d, p.name, cur.id);
+    if (p.enabled !== undefined) next.enabled = p.enabled;
+    if (p.defaultModel !== undefined) next.defaultModel = p.defaultModel;
+    if (p.launch !== undefined) next.launch = p.launch;
+    if (p.modelApi !== undefined) next.modelApi = p.modelApi;
+    if (p.claude !== undefined) next.claude = p.claude;
+    if (cur.kind === "claude" && next.claude && cur.claude && next.claude.auth !== cur.claude.auth) {
+      const using = d.find("agents", { runtimeId: cur.id }).filter((a) => a.status !== "archived");
+      if (using.length > 0) {
+        reject("invalid_state", `还有 ${using.length} 个没归档的 Agent 在用「${cur.name}」，不能改认证方式：它决定 Agent 的配置目录。先归档它们`);
+      }
+      // 换成订阅登录就不用模型接口；换回 API 密钥、又没给模型接口的，用默认的 Anthropic 接口。
+      if (p.modelApi === undefined) next.modelApi = next.claude.auth === "subscription" ? null : (cur.modelApi ?? { ...ANTHROPIC_MODEL_API });
+    }
+    checkConfig(d, next);
+    if (next.enabled) checkEnable(next);
+    const configChanged = !same(cur.launch, next.launch) || !same(cur.modelApi, next.modelApi) || !same(cur.claude, next.claude);
+    const enabledNow = next.enabled && !cur.enabled;
+    const saved = d.put("agentRuntimes", withLevels({ ...next, updatedAt: d.now }));
+    const probing = configChanged || enabledNow ? queueProbe(d, saved.id) : false;
+    d.result = { runtimeId: saved.id, probing };
+  },
+
+  /** 删条目（m4-spec 2.3）：内置的不能删；有任何 Agent 用它就拒绝，已归档的也算（重新打开后要找得到条目）。 */
+  "runtime.delete"(d, cmd) {
+    const rt = must(d, "agentRuntimes", cmd.body.payload.runtimeId, "外部智能体");
+    if (isBuiltin(rt.id)) reject("forbidden", "内置的外部智能体不能删，只能停用");
+    const using = d.count("agents", { runtimeId: rt.id });
+    if (using > 0) reject("invalid_state", `还有 ${using} 个 Agent 用「${rt.name}」（已归档的也算，它们能重新打开）：只能停用，不能删`);
+    if (d.settings().agents.defaultRuntime === rt.id) reject("invalid_state", `「${rt.name}」是设置里的默认外部智能体：先在设置里换一个`);
+    d.emit({ type: "runtime.deleted", payload: { id: rt.id } });
+    d.result = { runtimeId: rt.id };
+  },
+
+  /** 重新检测（m4-spec 7.1）：效果执行器做，结果走 runtime.probe_result。同一个条目已经排着的不重复排。 */
+  "runtime.probe"(d, cmd) {
+    const rt = d.get("agentRuntimes", cmd.body.payload.runtimeId) ?? builtinRuntime(cmd.body.payload.runtimeId, d.now);
+    if (!rt) reject("not_found", `外部智能体 ${cmd.body.payload.runtimeId} 不存在`);
+    const queued = queueProbe(d, rt.id);
+    skip(d, "runtime.probe", rt.id, queued ? "已经排上检测" : "已经有一个检测排着");
+    d.result = { runtimeId: rt.id, queued };
+  },
+
+  /**
+   * 安装（m4-spec 4.7、5.2）：你点按钮才装（第 15 节第 11 条），效果执行器跑，结果走 runtime.install_result，接着检测。
+   * Codex 不归平台装。同一个条目正在装的，不再装一次。
+   */
+  "runtime.install"(d, cmd) {
+    const p = cmd.body.payload;
+    const rt = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
+    if (rt.kind === "codex") reject("bad_request", "Codex 请自己安装，平台不装");
+    if (d.effects({ queueKey: `runtime:${rt.id}`, type: ["runtime.install"], status: ["pending", "running"] }).length > 0) {
+      reject("conflict", `「${rt.name}」正在安装`);
+    }
+    d.effect({ type: "runtime.install", payload: { runtimeId: rt.id, confirmNoChecksum: p.confirmNoChecksum } });
+    d.put("agentRuntimes", { ...rt, status: { ...rt.status, message: "正在安装……" }, updatedAt: d.now });
+    d.result = { runtimeId: rt.id };
+  },
+
+  /** 平台启动时补齐三个内置条目，已经有的不动（m4-spec 13.1）。 */
+  "runtime.ensure_builtin"(d) {
+    const created: string[] = [];
+    for (const id of BUILTIN_RUNTIME_IDS) {
+      if (d.get("agentRuntimes", id)) continue;
+      d.put("agentRuntimes", builtinRuntime(id, d.now)!);
+      created.push(id);
+    }
+    if (created.length === 0) skip(d, "runtime.ensure_builtin", "runtimes", "内置条目都在");
+    d.result = { created };
+  },
+
+  /**
+   * 检测结果（m4-spec 第 7 节）。条目已经删了的只记一笔。支持的档位照条目的配置算。
+   * reason=upstream_auth：代理记下了上游的 401、403（9.2 第 7 条），用密钥的条目标为 needs_auth，别的照旧。
+   * 版本提示按条目和版本去重（7.2）。
+   */
+  "runtime.probe_result"(d, cmd) {
+    const p = cmd.body.payload;
+    const rt = d.get("agentRuntimes", p.runtimeId);
+    if (!rt) return skip(d, "runtime.probe_result", p.runtimeId, "外部智能体已经删了");
+    let status: RuntimeStatus;
+    if (p.reason === "upstream_auth") {
+      if (!rt.modelApi) return skip(d, "runtime.probe_result", rt.id, "这个条目不用密钥");
+      status = { ...rt.status, state: "needs_auth", message: p.status.message ?? "上游模型接口拒绝了密钥（401 或 403）：请检查这个条目用的密钥" };
+    } else {
+      status = { ...p.status, probedAt: d.now };
+    }
+    d.put("agentRuntimes", withLevels({ ...rt, status, updatedAt: d.now }));
+    if (p.reason === "probe" && status.version && status.versionMessage) {
+      driverVersionNotice(d, { runtimeId: rt.id, title: versionTitle(rt, status.version), version: status.version, message: status.versionMessage });
+    }
+    d.result = { runtimeId: rt.id, state: status.state };
+  },
+
+  /**
+   * 安装结果（m4-spec 4.7、5.2）。成功并且给了启动命令的，换成装好的入口（ACP）。原文记在状态的说明里，网页显示。
+   * 接着的检测由执行器排（effects 里 runtime.install 之后），这里不再排一次。
+   */
+  "runtime.install_result"(d, cmd) {
+    const p = cmd.body.payload;
+    const rt = d.get("agentRuntimes", p.runtimeId);
+    if (!rt) return skip(d, "runtime.install_result", p.runtimeId, "外部智能体已经删了");
+    const message = p.ok ? (p.message ? clip(p.message, 2000) : "安装好了") : `安装失败：${clip(p.message ?? "原因未知", 2000)}`;
+    const launch = p.ok && p.launch && rt.kind === "acp" ? mergeLaunch(rt.launch, p.launch) : rt.launch;
+    d.put("agentRuntimes", withLevels({ ...rt, launch, status: { ...rt.status, message }, updatedAt: d.now }));
+    d.result = { runtimeId: rt.id, ok: p.ok };
+  },
 };
+
+/**
+ * runtime.probe、runtime.install 动作本身失败（执行器没能提交结果命令，m4-spec 7.1）：检测失败的标为 error，
+ * 安装失败的把原因记在说明里。成功的结果由执行器另提交 runtime.probe_result、runtime.install_result。
+ */
+export function runtimeEffectFailed(d: Draft, kind: "probe" | "install", runtimeId: string, why: string): void {
+  const rt = d.get("agentRuntimes", runtimeId);
+  if (!rt) return;
+  const status: RuntimeStatus =
+    kind === "probe" ? { ...rt.status, state: "error", message: `检测失败：${clip(why, 2000)}`, probedAt: d.now } : { ...rt.status, message: `安装失败：${clip(why, 2000)}` };
+  d.put("agentRuntimes", { ...rt, status, updatedAt: d.now });
+}

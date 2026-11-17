@@ -20,7 +20,7 @@ import {
   workspaceWriteLockHeld,
 } from "./helpers.ts";
 
-type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge" | "workspace.create">;
+type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge" | "workspace.create" | "branch.merge.skip_checks">;
 
 /** 还没建好的 worktree 用占位路径，建好后由 workspace.create_worktree 的结果填上（6.1）。 */
 export const PENDING_PATH_PREFIX = "pending:";
@@ -118,18 +118,33 @@ export function finishMerge(d: Draft, mergeId: string, status: Merge["status"], 
   deliver(d, { dotId: m.dotId, kind, source: "platform", text: mergeText(m, text), attrs: { merge: m.id, ...(m.workOrderId ? { work_order: m.workOrderId } : {}) } });
 }
 
-/** 准备完、没冲突之后：要不要跑检查（6.6 第 2 步）。 */
+/** 准备完、没冲突之后：要不要跑检查（6.6 第 2 步）。你点了"不跑检查直接合并"的不跑（m4-spec 第 10 节）。 */
 export function afterPrepare(d: Draft, mergeId: string, skipCheck: boolean): void {
   const m = must(d, "merges", mergeId, "合并");
   const approved = d.find("commandConfigs", { projectId: m.projectId, kind: "check", status: "approved" });
   const checks = selectChecks(approved, { when: "before_merge" });
-  if (skipCheck || checks.length === 0) {
+  if (skipCheck || checks.length === 0 || m.checkSkip === "user_approved") {
     tryApply(d, m.id);
     return;
   }
   const cr = newCheckRun(d, { kind: "merge_check", agentId: null, turnId: null, mergeId: m.id, workspaceId: m.tempWorkspaceId ?? `merge:${m.id}` });
   d.update("merges", m.id, { status: "checking", checkRunId: cr.id });
   d.effect({ type: "merge.check", payload: { mergeId: m.id, projectId: m.projectId, targetBranch: m.targetBranch } });
+}
+
+/**
+ * 合并前的检查因为没有沙箱跑不了（m4-spec 第 10 节）：不在沙箱外跑，合并停在 blocked，等你在网页上点"不跑检查直接合并"
+ * （branch.merge.skip_checks，只有你能发）。告诉 Dot：它不能代你点。
+ */
+export function mergeChecksSkippedNoSandbox(d: Draft, mergeId: string): void {
+  d.update("merges", mergeId, { checkSkip: "awaiting_user" });
+  finishMerge(
+    d,
+    mergeId,
+    "blocked",
+    "merge_result",
+    "没有合并：本机没有装 Codex，合并前的项目检查没有沙箱可用，没有跑。要合并，得由用户在网页上点\"不跑检查直接合并\"，你不能代用户点；需要的话用 ask_user 跟用户说明。",
+  );
 }
 
 /** 应用之前核对签出目标分支的那个工作区的写锁（6.6 第 3 步）。 */
@@ -288,9 +303,22 @@ export const workspaceHandlers: H = {
       message: null,
       createdAt: d.now,
       updatedAt: d.now,
+      checkSkip: null,
     });
     // 同一个"项目 + 目标分支"一次只处理一个，由 schedule 开始（6.6）。
     d.result = () => ({ mergeId: id, status: d.get("merges", id)!.status });
+  },
+
+  /**
+   * "不跑检查直接合并"（m4-spec 第 10 节）：没有沙箱、停在 blocked 等你确认的合并，从第 1 步重新合并一次，这次不跑检查。
+   * 只有你能发（USER_ONLY_COMMANDS），Dot 不能代你点。目标分支可能已经动过，所以从准备重新来，尝试次数清零。
+   */
+  "branch.merge.skip_checks"(d, cmd) {
+    const m = must(d, "merges", cmd.body.payload.mergeId, "合并");
+    if (m.status !== "blocked" || m.checkSkip !== "awaiting_user") reject("invalid_state", "这个合并不在等\"不跑检查直接合并\"");
+    d.update("merges", m.id, { status: "queued", checkSkip: "user_approved", attempt: 0, message: null });
+    // 同一个"项目 + 目标分支"一次只处理一个，由 schedule 开始（6.6）。
+    d.result = () => ({ mergeId: m.id, status: d.get("merges", m.id)!.status });
   },
 
   /**

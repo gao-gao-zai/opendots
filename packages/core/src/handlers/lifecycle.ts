@@ -11,11 +11,14 @@ import {
   deliverToAgentDot,
   ensureAccount,
   hasLiveProcesses,
+  INIT_SKIPPED_TEXT,
+  initSkippedNoSandbox,
   must,
   noteAgentUpdate,
   notify,
   releaseLiveRequests,
   setAgent,
+  skippedNoSandbox,
 } from "./helpers.ts";
 
 /**
@@ -25,6 +28,113 @@ import {
 export const FOLLOWUP_TEXT =
   "这一轮你还没有调用 submit_report 交回汇报。请现在调用 submit_report：写明状态、做了什么、改动在哪里、遗留问题、需要别人决定的事。不要再做别的改动。";
 export const LIMIT_RESUME_TEXT = "额度已恢复，请继续之前的工作。";
+
+// ---------- 不支持 MCP 的智能体怎么汇报（m4-spec 6.2，D-40、design 5.3） ----------
+
+/** 附在任务简报末尾的汇报要求：没有 submit_report 工具，按格式写最后一条回复。 */
+export const REPORT_FORMAT_TEXT = [
+  "【汇报要求】这里没有 submit_report 工具。每一轮做完后，最后一条回复按下面的格式写汇报，平台从这里读：",
+  "【汇报】",
+  "状态：完成 / 部分完成 / 受阻 / 失败（四选一）",
+  "做了什么：……",
+  "改动在哪里：……",
+  "遗留问题：……",
+  "需要别人决定的事：……",
+].join("\n");
+
+/** 不支持 MCP 的智能体的追问（照 D-137）：和 FOLLOWUP_TEXT 一个意思，只是改成按格式写最后一条回复。 */
+export const NO_MCP_FOLLOWUP_TEXT =
+  "这一轮你还没有按格式交回汇报。请现在回复一段以【汇报】开头的汇报，各字段一行一个：状态（完成、部分完成、受阻、失败四选一）、做了什么、改动在哪里、遗留问题、需要别人决定的事。不要再做别的改动。";
+
+const REPORT_FIELDS: readonly [string, "status" | "summary" | "changes" | "openIssues" | "decisionsNeeded"][] = [
+  ["状态", "status"],
+  ["做了什么", "summary"],
+  ["改动在哪里", "changes"],
+  ["遗留问题", "openIssues"],
+  ["需要别人决定的事", "decisionsNeeded"],
+];
+
+const REPORT_STATUS: Readonly<Record<string, Report["status"]>> = {
+  完成: "done",
+  done: "done",
+  部分完成: "partial",
+  partial: "partial",
+  受阻: "blocked",
+  blocked: "blocked",
+  失败: "failed",
+  failed: "failed",
+};
+
+/**
+ * 从最后一条回复里解析汇报（m4-spec 6.2）：取最后一段【汇报】开头的文字，字段各占一行（冒号全角半角都认），
+ * 字段的值可以续到下一行，直到下一个字段。找不到这一段、或者状态认不出的，返回 null（算没汇报，照 D-137 追问）。
+ */
+export function parseReportBlock(message: string): Report | null {
+  const at = message.lastIndexOf("【汇报】");
+  if (at < 0) return null;
+  const out: Record<string, string> = {};
+  let cur: string | null = null;
+  for (const raw of message.slice(at + "【汇报】".length).split(/\r?\n/)) {
+    const line = raw.trim();
+    const field = REPORT_FIELDS.find(([label]) => line.startsWith(`${label}：`) || line.startsWith(`${label}:`));
+    if (field) {
+      cur = field[1];
+      out[cur] = line.slice(field[0].length + 1).trim();
+    } else if (cur && line) {
+      out[cur] = out[cur] ? `${out[cur]}\n${line}` : line;
+    }
+  }
+  const status = REPORT_STATUS[(out.status ?? "").replace(/[。.；;，,\s]+$/u, "").trim().toLowerCase()];
+  if (!status) return null;
+  return { status, summary: out.summary ?? "", changes: out.changes ?? "", openIssues: out.openIssues ?? "", decisionsNeeded: out.decisionsNeeded ?? "" };
+}
+
+/**
+ * 发给 Agent 的任务简报：不支持 MCP 的，末尾附上汇报要求（m4-spec 6.2）；工作区因为没有沙箱没跑初始化命令的，
+ * 写明"需要的依赖自己装"（第 10 节）。
+ */
+export function briefText(d: Draft, a: Pick<Agent, "brief" | "capabilities" | "workspaceId">): string {
+  const parts = [a.brief];
+  if (initSkippedNoSandbox(d, a.workspaceId)) parts.push(`【平台说明】${INIT_SKIPPED_TEXT}`);
+  if (!a.capabilities.reports.supportsMcp) parts.push(REPORT_FORMAT_TEXT);
+  return parts.join("\n\n");
+}
+
+/**
+ * 接续说明（m4-spec 6.2）：会话恢复不了（不能恢复的智能体、重新打开后会话文件已经删了的 dsh 和 Claude）时，
+ * 开新会话，开头附上原来的任务简报、最近一次汇报（没有就用最后一条回复），以及"工作区里的改动都还在"。平台写的，不调模型。
+ */
+export function continuationText(d: Draft, a: Agent): string {
+  const turns = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true });
+  const reported = turns.find((t) => t.report !== null);
+  const replied = turns.find((t) => !!t.lastAgentMessage);
+  const last = reported?.report
+    ? `【你最近一次的汇报】\n${formatReport(reported.report, reported.reportFile)}`
+    : replied?.lastAgentMessage
+      ? `【你最后一条回复】\n${clip(replied.lastAgentMessage, 4000)}`
+      : "（你还没有交回过汇报，也没有回复过。）";
+  return [
+    "【平台的接续说明】原来的会话没法恢复，这是一个新会话。下面是你原来的任务简报和最近的进展，工作区里的改动都还在，接着做就行。",
+    `【原来的任务简报】\n${briefText(d, a)}`,
+    last,
+  ].join("\n\n");
+}
+
+/**
+ * 开新会话的 agent.start（m4-spec 5.4）。Claude 的会话编号由决策函数在这里生成（d.newId，重放时不变），随效果下发，
+ * 同时记成 nativeThreadId：进程起来之前编号就已经落库。ACP 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
+ * 返回要并进 Agent 的字段。
+ */
+function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: string, text: string): Partial<Agent> {
+  if (a.driver === "claude") {
+    const raw = d.newId("agent");
+    const sessionId = raw.slice(raw.indexOf("_") + 1);
+    d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text, sessionId } });
+    return { nativeThreadId: sessionId };
+  }
+  d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text } });
+  return a.driver === "acp" ? { nativeThreadId: null } : {};
+}
 
 export function isPlatformWorktree(d: Draft, workspaceId: string): boolean {
   return d.get("workspaces", workspaceId)?.kind === "worktree";
@@ -83,8 +193,16 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   const a = must(d, "agents", agentId);
   const answers = answersToSend(d, a.id);
   // 任务简报从没送到过（比如第一次启动就失败了）：重新开线程时把简报放在最前面。
-  const fresh = !a.nativeThreadId && !a.briefSent;
-  const parts = [fresh ? a.brief : null, prefix, answers.text, outboxText(a.outbox)].filter((x): x is string => !!x && x.length > 0);
+  // Claude 的会话编号派活时就记下了（m4-spec 5.4），简报没送到就当会话没开过，用新编号重新开。
+  const fresh = !a.briefSent && (!a.nativeThreadId || a.driver === "claude");
+  // 空闲关闭已经在跑（5.6）：当作进程不在，先恢复会话。还没开始的在下面取消，进程留着用。
+  const closing = d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["running"] }).length > 0;
+  const loaded = a.sessionLoaded && !closing;
+  // 会话恢复不了（m4-spec 6.2）：不能恢复的智能体，或者重新打开后没有会话可恢复的 dsh、Claude。开新会话，附上接续说明。
+  const continuation = !loaded && !fresh && a.driver !== "codex" && (!a.nativeThreadId || !a.capabilities.sessions.resumable);
+  const parts = [fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, prefix, answers.text, outboxText(a.outbox)].filter(
+    (x): x is string => !!x && x.length > 0,
+  );
   const text = parts.join("\n\n") || "请继续。";
   const turn = newTurn(d, a, fresh ? "brief" : kind, text, answers.ids);
   const outboxIds = a.outbox.map((m) => m.id);
@@ -105,32 +223,30 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
     finishing: null,
     interruptRequested: false,
   };
-  // 空闲关闭已经排上了（5.6）：还没开始的取消掉，进程留着用；已经在关的，当作进程不在，先恢复会话。
-  let loaded = a.sessionLoaded;
-  for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["pending", "running"] })) {
-    if (rec.status === "pending") d.cancelEffect(rec);
-    else loaded = false;
-  }
+  // 空闲关闭已经排上了（5.6）：还没开始的取消掉，进程留着用；已经在关的，上面已经当作进程不在。
+  for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["pending"] })) d.cancelEffect(rec);
   if (loaded) {
     d.effect({ type: "agent.send", payload: { agentId: a.id, turnId: turn.id, text, outboxIds } });
     return setAgent(d, a.id, { ...common, status: "running" });
   }
   const generation = a.generation + 1;
-  if (a.nativeThreadId) {
+  if (a.nativeThreadId && !fresh && !continuation) {
     d.effect({ type: "agent.ensure_session", payload: { agentId: a.id, generation, turn: { turnId: turn.id, text } } });
-  } else {
-    d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId: turn.id, text } });
+    return setAgent(d, a.id, { ...common, status: "starting", generation, sessionLoaded: false });
   }
-  return setAgent(d, a.id, { ...common, status: "starting", generation, sessionLoaded: false });
+  const session = startSessionEffect(d, a, generation, turn.id, text);
+  return setAgent(d, a.id, { ...common, ...session, status: "starting", generation, sessionLoaded: false });
 }
 
 /** 第一次启动：发任务简报（2.3）。待发列表里的消息留到简报这一轮收尾后发。 */
 export function startWithBrief(d: Draft, agentId: string): Agent {
   const a = must(d, "agents", agentId);
-  const turn = newTurn(d, a, "brief", a.brief);
+  const text = briefText(d, a);
+  const turn = newTurn(d, a, "brief", text);
   const generation = a.generation + 1;
-  d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId: turn.id, text: a.brief } });
+  const session = startSessionEffect(d, a, generation, turn.id, text);
   return setAgent(d, a.id, {
+    ...session,
     status: "starting",
     generation,
     currentTurnId: turn.id,
@@ -218,14 +334,21 @@ export function advanceFinishing(d: Draft, agentId: string): void {
         return;
       }
       case 3: {
-        if (f.endKind !== "normal" || turn.report) {
+        // 不支持 MCP 的智能体（m4-spec 6.2）：从最后一条回复里解析汇报。
+        let report = turn.report;
+        if (!report && !a.capabilities.reports.supportsMcp && turn.lastAgentMessage) {
+          report = parseReportBlock(turn.lastAgentMessage);
+          if (report) d.put("agentTurns", { ...turn, report });
+        }
+        if (f.endKind !== "normal" || report) {
           save({ step: f.endKind === "normal" ? 4 : 5 });
           break;
         }
         const hasQueued = a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0;
         if (!f.followupAsked && !f.followupSkippedReason && !hasQueued && a.sessionLoaded) {
-          const ft = newTurn(d, a, "followup", FOLLOWUP_TEXT);
-          d.effect({ type: "agent.followup_report", payload: { agentId: a.id, turnId: ft.id, text: FOLLOWUP_TEXT } });
+          const followup = a.capabilities.reports.supportsMcp ? FOLLOWUP_TEXT : NO_MCP_FOLLOWUP_TEXT;
+          const ft = newTurn(d, a, "followup", followup);
+          d.effect({ type: "agent.followup_report", payload: { agentId: a.id, turnId: ft.id, text: followup } });
           setAgent(d, a.id, { status: "running", currentTurnId: ft.id, turnCount: a.turnCount + 1, finishing: null });
           return;
         }
@@ -324,10 +447,21 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
     if (!report) {
       const why = f.followupSkippedReason ?? "追问后仍然没有汇报";
       const last = turn.lastAgentMessage ? `\nAgent 最后一条消息：\n${clip(turn.lastAgentMessage, 4000)}` : "";
-      deliverToAgentDot(d, a, "agent_no_report", "platform", `这一轮没有调用 submit_report（${why}）。${notes.join("\n")}${last}`, { turn: turn.id });
+      const missing = a.capabilities.reports.supportsMcp ? "没有调用 submit_report" : "没有按格式交回汇报";
+      deliverToAgentDot(d, a, "agent_no_report", "platform", `这一轮${missing}（${why}）。${notes.join("\n")}${last}`, { turn: turn.id });
     }
     const cr = f.checkRunId ? d.get("checkRuns", f.checkRunId) : null;
-    if (cr) {
+    if (cr && skippedNoSandbox(cr)) {
+      // 没有沙箱（m4-spec 第 10 节）：检查没跑，也没在沙箱外跑。
+      deliverToAgentDot(
+        d,
+        a,
+        "check_result",
+        "platform",
+        `项目检查：跳过：没有沙箱。本机没有装 Codex，检查命令没有跑（${cr.results.map((r) => r.name).join("、")}），也不在沙箱外跑；改动没有经过项目检查。`,
+        { turn: turn.id, check: cr.id },
+      );
+    } else if (cr) {
       const lines = cr.results.map((r) => `- ${r.name}：${r.status}${r.exitCode !== null ? `（退出码 ${r.exitCode}）` : ""}，${r.durationMs < 1000 ? "不到 1 秒" : `${Math.round(r.durationMs / 1000)} 秒`}`);
       const failed = cr.results.filter((r) => r.status !== "passed" && r.status !== "skipped");
       const tails = failed.map((r) => `【${r.name} 输出末尾】\n${clip(r.outputTail, 3000)}`);
@@ -364,7 +498,7 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
 /** 一轮因为额度失败（4.8 额度信号）。 */
 function enterLimited(d: Draft, agentId: string): void {
   const a = must(d, "agents", agentId);
-  const acc = ensureAccount(d);
+  const acc = ensureAccount(d, a);
   const cands = [acc.limitedUntil, acc.lastSnapshot?.resetsAt ?? null].filter((x): x is string => !!x && x > d.now).sort();
   const resumeAt = cands.length > 0 ? cands[cands.length - 1]! : null;
   if (resumeAt && (!acc.limitedUntil || acc.limitedUntil < resumeAt)) {

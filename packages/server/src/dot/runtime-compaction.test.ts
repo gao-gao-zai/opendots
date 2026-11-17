@@ -10,7 +10,7 @@ import {
   type AssistantMessage,
   type Message,
 } from "@earendil-works/pi-ai";
-import { ids, type DotMessage } from "@opendots/contracts";
+import { TOOLSET_VERSION, ids, type DotMessage } from "@opendots/contracts";
 import { COMPACTION_FAILED_RESUME_TEXT, FLUSH_TOOL_BLOCK_TEXT, SERIALIZED_REQUEST_NOTE } from "./runtime.ts";
 import { estimateContextTokens } from "./stream.ts";
 import { addInfoTask } from "./testing/e2-fixtures.ts";
@@ -181,7 +181,7 @@ describe("到触发点自动压缩（场景 75）", () => {
     const sid = env.sessionId();
     expect(sid).toBe(c!.newSessionId);
     const ns = env.host.state.get("dotSessions", sid)!;
-    expect(ns).toMatchObject({ nonce: old.nonce, parentSessionId: old.id, compactionId: c!.id, seedCount: 1, contextTokensEstimated: true, toolsetVersion: 3 });
+    expect(ns).toMatchObject({ nonce: old.nonce, parentSessionId: old.id, compactionId: c!.id, seedCount: 1, contextTokensEstimated: true, toolsetVersion: TOOLSET_VERSION });
     expect(env.host.state.get("dotSessions", old.id)!.status).toBe("ended");
     expect(ns.systemPrompt).toContain("用户的偏好");
     const msgs = live(env, sid);
@@ -468,7 +468,7 @@ describe("花费（场景 84）和第 2 版工具集（场景 85）", () => {
     expect(env.host.dot(env.dotId).status).toBe("idle");
   });
 
-  test("第 2 版工具集的会话：跳过存记忆，新会话是第 3 版", async () => {
+  test("第 2 版工具集的会话：跳过存记忆，新会话是当前版本", async () => {
     const env = await setup();
     env.faux.setResponses([fauxAssistantMessage("第一轮")]);
     env.send("在吗");
@@ -482,7 +482,7 @@ describe("花费（场景 84）和第 2 版工具集（场景 85）", () => {
     await env.idle();
     const [c] = compactions(env);
     expect(c).toMatchObject({ status: "completed", memoryFlush: "skipped" });
-    expect(env.host.state.get("dotSessions", env.sessionId())!.toolsetVersion).toBe(3);
+    expect(env.host.state.get("dotSessions", env.sessionId())!.toolsetVersion).toBe(TOOLSET_VERSION);
   });
 });
 

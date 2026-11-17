@@ -6,7 +6,7 @@
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
 import type { AgentStatus, DotRole, DotStatus, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
-import type { Agent, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, WorkOrder } from "./entities.ts";
+import type { Agent, AgentRuntime, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, WorkOrder } from "./entities.ts";
 import type { McpAllowedTool } from "./settings.ts";
 
 export interface CommandRoute {
@@ -273,4 +273,9 @@ export interface SystemInfo {
   };
   maxConcurrentAgents: number;
   runningAgents: number;
+  /**
+   * 外部智能体条目（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目（core 的 allRuntimes），内置的在前。
+   * 可选：老的后台没有这一项。
+   */
+  runtimes?: AgentRuntime[];
 }

@@ -314,6 +314,11 @@ export const CommandBody = z.discriminatedUnion("type", [
     "branch.merge",
     z.object({ dotId: S, projectId: S, sourceBranch: S, targetBranch: S.nullable().default(null), workOrderId: S.nullable().default(null) }),
   ),
+  /**
+   * "不跑检查直接合并"（m4-spec 第 10 节）：没有沙箱、合并前的检查跑不了、停在 blocked 的合并（checkSkip=awaiting_user），
+   * 你确认后从头再合并一次，这次不跑检查。只有你能发，Dot 不能代你点。
+   */
+  cmd("branch.merge.skip_checks", z.object({ mergeId: S })),
   // ---- Agent ----
   cmd(
     "agent.spawn",
@@ -332,6 +337,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       dedupeKey: S.nullable().default(null),
       /** 外部智能体条目（m4-spec 8.1、13.1）。不给用设置里的默认条目（settings.agents.defaultRuntime）。 */
       runtimeId: S.optional(),
+      /** 按名字选条目（工具集第 4 版 agent_spawn 的 agent 参数，m4-spec 8.1）。和 runtimeId 只给一个。 */
+      runtimeName: S.optional(),
     }),
   ),
   cmd(

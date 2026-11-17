@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { ChiefDotTools, CommandBody, SpecialistDotTools, dotToolJsonSchemasV1 } from "@opendots/contracts";
+import { ChiefDotTools, CommandBody, SpecialistDotTools, SpecialistDotToolsV1, dotToolJsonSchemasV1 } from "@opendots/contracts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { MEMO_TOOLS, MUTATING_TOOLS, buildAgentTools, formatCommandResult, isDotTool, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
 import { DEFAULT_DOC_RULES } from "@opendots/contracts";
@@ -58,6 +58,16 @@ describe("工具对应的命令（3.6）", () => {
       type: "agent.message.send",
       payload: { agentId: "ag_1", text: "x", mode: "queue", from: "dot" },
     });
+  });
+
+  test("agent_spawn 的 agent 参数（工具集第 4 版）：按名字选外部智能体，写成 runtimeName；空串当没写；能选每步审批", () => {
+    const base = { title: "t", brief: "b", workspaceId: "ws_1" };
+    expect(toolCommand("agent_spawn", "dot_1", { ...base, preset: "ask", agent: "claude" }).payload).toMatchObject({ preset: "ask", runtimeName: "claude" });
+    expect(toolCommand("agent_spawn", "dot_1", { ...base, preset: "read_only", agent: " " }).payload).not.toHaveProperty("runtimeName");
+    // 第 1～3 版冻结的参数不变：没有 agent，也不能选 ask。
+    const v1 = SpecialistDotToolsV1.agent_spawn.parameters;
+    expect(v1.safeParse({ ...base, preset: "ask" }).success).toBe(false);
+    expect(Object.keys(v1.shape)).not.toContain("agent");
   });
 
   test("agent_answer：cancel 撤销请求；没有回答内容时报错", () => {

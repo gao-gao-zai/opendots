@@ -12,6 +12,7 @@ import {
   DotSession,
   DotTurn,
   Item,
+  Merge,
   Notification,
   Settings,
   WorkOrder,
@@ -165,6 +166,8 @@ const M3_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
 const M4_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
   agents: { schema: Agent, keys: ["driver", "runtimeId", "levelRequested", "capabilities", "stateDir", "costUsd"] },
   accounts: { schema: Account, keys: ["driver", "runtimeId"] },
+  // 没有沙箱时等你确认的合并（m4-spec 第 10 节），老事件补 null。
+  merges: { schema: Merge, keys: ["checkSkip"] },
 };
 
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */

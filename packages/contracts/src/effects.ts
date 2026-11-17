@@ -12,7 +12,11 @@ function eff<T extends string, P extends z.ZodType>(type: T, payload: P) {
 
 export const EffectBody = z.discriminatedUnion("type", [
   /** 开进程、开线程、发任务简报。工作区 ready 之后才产生。 */
-  eff("agent.start", z.object({ agentId: S, generation: z.number().int(), turnId: S, text: S })),
+  /**
+   * sessionId（m4-spec 5.4）：新开会话的编号，决策函数生成，重放时不变。Claude 用它当 SDK 的 sessionId，
+   * 它也就是 nativeThreadId（派活时已经记在 Agent 上）；Codex、ACP 不给、不用。
+   */
+  eff("agent.start", z.object({ agentId: S, generation: z.number().int(), turnId: S, text: S, sessionId: S.optional() })),
   /** 开进程、thread/resume（完整配置），可选地接着开一轮（4.9）。 */
   eff(
     "agent.ensure_session",
@@ -203,6 +207,11 @@ export const EffectResults = {
     status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
     results: z.array(CheckResultItem),
     message: S.nullable(),
+    /**
+     * 本机没有沙箱（没装 Codex，m4-spec 第 10 节）：命令没跑，也不在沙箱外跑。给了 true，status、results 只当参考。
+     * 工作区照常建好，Agent 的任务简报里写明"没有跑初始化命令，需要的依赖自己装"。
+     */
+    noSandbox: z.boolean().optional(),
   }),
   "workspace.remove": z.object({}),
   "checkpoint.commit": z.object({
@@ -221,6 +230,11 @@ export const EffectResults = {
     artifacts: z.array(S),
     /** 检查开始时工作区干净的话，HEAD 的文件树（6.6 跳过检查用）。 */
     tree: S.nullable().optional(),
+    /**
+     * 本机没有沙箱（没装 Codex，m4-spec 第 10 节）：命令没跑，也不在沙箱外跑。给了 true，status、results 只当参考。
+     * 汇报后的检查记为"跳过：没有沙箱"，交给 Dot 的检查结果里写明。
+     */
+    noSandbox: z.boolean().optional(),
   }),
   "scope_check.execute": z.object({ changed: z.array(S), outOfScope: z.array(S), declared: z.boolean() }),
   "conflict_check.execute": z.object({
@@ -241,6 +255,11 @@ export const EffectResults = {
     status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
     results: z.array(CheckResultItem),
     phase: z.enum(["init", "check"]),
+    /**
+     * 本机没有沙箱（没装 Codex，m4-spec 第 10 节）：命令没跑，也不在沙箱外跑。给了 true，status、results 只当参考。
+     * 合并停在 blocked、checkSkip=awaiting_user，等你点"不跑检查直接合并"（Dot 不能代点）。
+     */
+    noSandbox: z.boolean().optional(),
   }),
   "merge.apply": z.object({
     outcome: z.enum(["merged", "stale", "dirty", "head_moved"]),

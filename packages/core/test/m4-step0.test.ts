@@ -1,52 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 里程碑 4 骨架（m4-spec 13.1）：新命令先是占位（拒绝"未实现"）、谁能发；派活时"每步审批"和别的条目还不接；
-// 新 Agent、账号带上 Codex 的条目和能力；条目的增删投影进读模型；编号规则。
+// 里程碑 4 骨架（m4-spec 13.1、13.2）：新 Agent、账号带上 Codex 的条目和能力；老数据补默认值；条目的增删投影进读模型；编号规则。
+// 条目命令、派活选条目的规则见 m4-a-runtime.test.ts、m4-a-spawn.test.ts。
 import { CODEX_CAPABILITIES, CODEX_RUNTIME_ID, PRESET_LABEL, PRESET_RANK, accountIdFor, type AgentRuntime } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { MemoryState, upcastEntity } from "../src/index.ts";
 import { setup, spawn } from "./regress/helpers.ts";
 
-const NOT_YET = "未实现（里程碑 4 骨架）";
-
-describe("runtime.* 命令：先是占位", () => {
-  const bodies = [
-    { type: "runtime.create", payload: { kind: "acp", source: "local", name: "x", launch: { command: "/bin/x" } } },
-    { type: "runtime.update", payload: { runtimeId: "rt:acp:x", enabled: false } },
-    { type: "runtime.delete", payload: { runtimeId: "rt:acp:x" } },
-    { type: "runtime.probe", payload: { runtimeId: "rt:acp:x" } },
-    { type: "runtime.install", payload: { runtimeId: "rt:acp:x" } },
-    { type: "runtime.ensure_builtin", payload: {} },
-    { type: "runtime.probe_result", payload: { runtimeId: "rt:acp:x", status: { state: "ready" } } },
-    { type: "runtime.install_result", payload: { runtimeId: "rt:acp:x", ok: true } },
-  ] as const;
-
-  it.each(bodies)("你发 $type：拒绝 invalid_state", (body) => {
-    const { s } = setup();
-    expect(s.try("user", body as never)).toMatchObject({ ok: false, code: "invalid_state", message: NOT_YET });
-  });
-
-  it("建、改、删、装只有你能发", () => {
-    const { s } = setup();
-    for (const body of bodies.filter((b) => ["runtime.create", "runtime.update", "runtime.delete", "runtime.install"].includes(b.type))) {
-      expect(s.try("runtime", body as never), body.type).toMatchObject({ ok: false, code: "forbidden" });
-      expect(s.try("dot", body as never), body.type).toMatchObject({ ok: false, code: "forbidden" });
-    }
-    expect(s.try("dot", bodies[3] as never)).toMatchObject({ ok: false, code: "forbidden" });
-  });
-});
-
-describe("派活：每步审批和 Codex 以外的条目还不接", () => {
-  it("preset=ask、runtimeId 不是 rt:codex 的拒绝；runtimeId=rt:codex 照旧", () => {
+describe("派活：老写法照旧是 Codex", () => {
+  it("runtimeId=rt:codex 和不给条目一样", () => {
     const { s, dotId, rootWs } = setup();
-    const body = (extra: Record<string, unknown>) => ({
-      type: "agent.spawn",
-      payload: { dotId, workspaceId: rootWs, title: "写代码", brief: "把 README 改好", preset: "workspace_write", ...extra },
-    });
-    expect(s.try("user", body({ preset: "ask" }) as never)).toMatchObject({ ok: false, code: "invalid_state", message: NOT_YET });
-    expect(s.try("user", body({ runtimeId: "rt:claude" }) as never)).toMatchObject({ ok: false, code: "invalid_state", message: NOT_YET });
-    const create = (extra: Record<string, unknown>) => ({ type: "agent.create", payload: { workspaceId: rootWs, title: "我建的", brief: "b", preset: "read_only", ...extra } });
-    expect(s.try("user", create({ preset: "ask" }) as never)).toMatchObject({ ok: false, code: "invalid_state", message: NOT_YET });
-    expect(s.try("user", create({ runtimeId: "rt:acp:deepseek-harness" }) as never)).toMatchObject({ ok: false, code: "invalid_state", message: NOT_YET });
     const { agentId } = spawn(s, dotId, rootWs, { runtimeId: CODEX_RUNTIME_ID });
     expect(s.get("agents", agentId)).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, driver: "codex", levelRequested: null, stateDir: null, costUsd: null });
   });

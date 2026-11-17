@@ -180,8 +180,13 @@ export const BoardSnapshot = z.object({
 });
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
 
-/** 工具集的当前版本（m2-spec 3.6、m3-spec 5.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具）。 */
-export const TOOLSET_VERSION = 3;
+/**
+ * 工具集的当前版本（m2-spec 3.6、m3-spec 5.1、m4-spec 8.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具），
+ * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"）。
+ */
+export const TOOLSET_VERSION = 4;
+/** 认识 agent_spawn 的 agent 参数、能选别的外部智能体和"每步审批"的最低工具集版本（m4-spec 8.1）。更旧的会话一律派 Codex。 */
+export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 /**
  * 能接总 Dot 的任务单、Dot 之间的消息和交接的最低工具集版本（m3-spec 5.1，第 13 节第 22 题）。
  * "收件方是不是旧会话"一律和它比，不和 TOOLSET_VERSION 比：不然升版本会把所有 M2 的会话都当成旧会话。
@@ -677,6 +682,12 @@ export const Merge = z.object({
   message: z.string().nullable(),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 4（m4-spec 第 10 节）。旧事件重放时由 upcast（M4_FIELDS）补 null。 ----
+  /**
+   * 合并前的检查因为没有沙箱（本机没装 Codex）跑不了：awaiting_user 是停在 blocked、等你在网页上点"不跑检查直接合并"
+   * （命令 branch.merge.skip_checks，只有你能发）；user_approved 是你点了，这次合并不再跑检查。Dot 不能代你点。
+   */
+  checkSkip: z.enum(["awaiting_user", "user_approved"]).nullable().default(null),
 });
 export type Merge = z.infer<typeof Merge>;
 
@@ -729,8 +740,8 @@ export type RuntimeLaunch = z.infer<typeof RuntimeLaunch>;
 export const RuntimeModelApi = z.object({
   /** 上游模型接口地址。 */
   upstreamUrl: z.string(),
-  /** 密钥库里的密钥名。 */
-  secretName: z.string(),
+  /** 密钥库里的密钥名。内置的 Claude、dsh 条目建好时还没选（null），启用前要选（m4-spec 2.3）。 */
+  secretName: z.string().nullable().default(null),
   /** 经本机代理（默认开，D-269）；关了就是把真密钥放进环境变量。 */
   useProxy: z.boolean().default(true),
   /** 其他 ACP 条目：令牌放进哪个环境变量。 */

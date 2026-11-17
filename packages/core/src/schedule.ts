@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
-import type { Agent } from "@opendots/contracts";
+import { accountIdFor, type Agent } from "@opendots/contracts";
 import { dotCostOnDay, localDayRange } from "./cost.ts";
 import type { Draft } from "./draft.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
@@ -14,7 +14,8 @@ function blocker(d: Draft, a: Agent): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
   const ws = d.get("workspaces", a.workspaceId);
   if (!ws || ws.status !== "ready") return "workspace_not_ready";
-  if (accountLimited(d, a.accountId)) return "account_limited";
+  // 只挡同一个条目的 Agent（m4-spec 2.4）：账号按 Agent 所在的条目算。
+  if (accountLimited(d, accountIdFor(a.runtimeId))) return "account_limited";
   if (freeSlots(d) <= 0) return "concurrency";
   if (!writeLockFree(d, a)) return "write_lock";
   return null;
@@ -65,6 +66,8 @@ function steerAgents(d: Draft): void {
   const windowMs = d.settings().executor.steerMergeWindowMs;
   for (const a of d.find("agents", { status: "running", sessionLoaded: true })) {
     if (!a.currentTurnId) continue;
+    // 不能中途插话的（m4-spec 6.2）：消息在 agent.message.send 里已经改成排队，待送答案也等这一轮结束、随新一轮发出。
+    if (a.capabilities.turns.steering === "none") continue;
     const steerMsgs = a.outbox.filter((m) => m.mode === "steer");
     if (steerMsgs.length === 0 && a.pendingAnswerRequestIds.length === 0) continue;
     const tried = new Set<string>();

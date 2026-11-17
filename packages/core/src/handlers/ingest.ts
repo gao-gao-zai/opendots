@@ -189,16 +189,20 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
       case "request.updated":
         return onRequest(d, a, ev.turnId, ev.request);
       case "usage.updated":
-        setAgent(d, a.id, { usage: { contextTokens: ev.contextTokens, totalTokens: ev.totalTokens, window: ev.window, isEstimate: ev.isEstimate } });
+        setAgent(d, a.id, {
+          usage: { contextTokens: ev.contextTokens, totalTokens: ev.totalTokens, window: ev.window, isEstimate: ev.isEstimate },
+          // 外部智能体自己估算的会话累计花费（Claude，m4-spec 5.8）：没给的不动。
+          ...(ev.costUsd !== null && ev.costUsd !== undefined ? { costUsd: ev.costUsd } : {}),
+        });
         return;
       case "account.updated": {
-        const acc = ensureAccount(d);
+        const acc = ensureAccount(d, a);
         d.put("accounts", { ...acc, lastSnapshot: { usedPercent: ev.usedPercent, resetsAt: ev.resetsAt, at: d.now, raw: ev.raw }, updatedAt: d.now });
         return;
       }
       case "limit.reached": {
         // 真正受限（D-156）：账号的"受限到几点"取较晚的一个；这个 Agent 本身等这一轮结束。
-        const acc = ensureAccount(d);
+        const acc = ensureAccount(d, a);
         const until = ev.resetsAt && ev.resetsAt > d.now ? ev.resetsAt : null;
         const limitedUntil = until && (!acc.limitedUntil || acc.limitedUntil < until) ? until : acc.limitedUntil;
         d.put("accounts", {

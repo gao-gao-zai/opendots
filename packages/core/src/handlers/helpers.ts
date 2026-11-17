@@ -6,9 +6,12 @@ import {
   AGENT_RESUMABLE_IDLE,
   CODEX_RUNTIME_ID,
   CommandRejected,
+  accountIdFor,
   dotToolCommandSessionId,
   type Agent,
   type AgentStatus,
+  type CheckResult,
+  type CheckRun,
   type Command,
   type Delivery,
   type DeliveryKind,
@@ -21,6 +24,7 @@ import {
 } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { Collection, Entities } from "../state.ts";
+import { runtimeOf } from "./runtime-records.ts";
 
 export function reject(code: CommandRejected["code"], message: string, details?: unknown): never {
   throw new CommandRejected(code, message, details);
@@ -32,31 +36,24 @@ export function must<C extends Collection>(d: Draft, c: C, id: string, what: str
   return e;
 }
 
-/** 账号：里程碑 1 只有本机登录的那一个 Codex 账号（2.1）。 */
-export const DEFAULT_ACCOUNT_ID = "acc:codex:default";
-
-export function ensureAccount(d: Draft): Entities["accounts"] {
-  const a = d.get("accounts", DEFAULT_ACCOUNT_ID);
-  if (a) return a;
+/**
+ * 账号（m4-spec 2.4）：一个条目一个账号，编号由 accountIdFor(条目编号) 算；Codex 条目的仍是 acc:codex:default。
+ * 按 Agent 所在的条目取，没有就建：额度受限、用量快照都记在这个账号上，只挡同一个条目的 Agent。
+ */
+export function ensureAccount(d: Draft, a: Pick<Agent, "runtimeId" | "driver">): Entities["accounts"] {
+  const id = accountIdFor(a.runtimeId);
+  const acc = d.get("accounts", id);
+  if (acc) return acc;
+  const rt = runtimeOf(d, a.runtimeId);
   return d.put("accounts", {
-    id: DEFAULT_ACCOUNT_ID,
-    driver: "codex",
-    label: "本机 Codex",
+    id,
+    driver: rt?.kind ?? a.driver,
+    label: a.runtimeId === CODEX_RUNTIME_ID ? "本机 Codex" : (rt?.name ?? a.runtimeId),
     limitedUntil: null,
     lastSnapshot: null,
     updatedAt: d.now,
-    runtimeId: CODEX_RUNTIME_ID,
+    runtimeId: a.runtimeId,
   });
-}
-
-/**
- * 里程碑 4 骨架：派活还只认 Codex 和三个老预设（m4-spec 第 14 节 S 块）。选别的条目、请求 ask 的先拒绝，
- * 免得在 A 块实现条目选择和降档（m4-spec 3.4、8.1）之前悄悄派成 Codex。A 块换掉这里。
- */
-export function rejectUnimplementedSpawn(p: { preset: string; runtimeId?: string | undefined }): void {
-  if (p.preset === "ask" || (p.runtimeId !== undefined && p.runtimeId !== CODEX_RUNTIME_ID)) {
-    reject("invalid_state", "未实现（里程碑 4 骨架）");
-  }
 }
 
 export function accountLimited(d: Draft, accountId: string): boolean {
@@ -413,3 +410,29 @@ export function lastLines(text: string, n: number): string {
   const lines = text.split("\n");
   return lines.length <= n ? text : lines.slice(-n).join("\n");
 }
+
+// ---------- 没有沙箱（m4-spec 第 10 节） ----------
+
+/** 本机没有沙箱（没装 Codex）、命令没跑时，记在每条检查结果上的说明。也用它认出"因为没有沙箱没跑"的检查。 */
+export const NO_SANDBOX_TAIL = "跳过：没有沙箱（本机没有装 Codex），没有在沙箱外跑";
+
+/** 没有沙箱时的检查结果：给了的每条都记为 skipped；一条都没给的，补一条叫 name 的。 */
+export function noSandboxResults(results: readonly CheckResult[], name: string): CheckResult[] {
+  const base: readonly CheckResult[] =
+    results.length > 0 ? results : [{ commandConfigId: null, name, commandLine: "", status: "skipped", exitCode: null, durationMs: 0, outputTail: "", outputFile: null }];
+  return base.map((r) => ({ ...r, status: "skipped", exitCode: null, durationMs: 0, outputTail: NO_SANDBOX_TAIL }));
+}
+
+/** 这次检查（或初始化）是不是因为没有沙箱没跑：记为取消，每条结果都是 noSandboxResults 写的。 */
+export function skippedNoSandbox(cr: Pick<CheckRun, "status" | "results"> | null): boolean {
+  return !!cr && cr.status === "cancelled" && cr.results.length > 0 && cr.results.every((r) => r.status === "skipped" && r.outputTail === NO_SANDBOX_TAIL);
+}
+
+/** 工作区的初始化命令因为没有沙箱没跑（m4-spec 第 10 节）：派活结果和任务简报里要写明。 */
+export function initSkippedNoSandbox(d: Draft, workspaceId: string): boolean {
+  const ws = d.get("workspaces", workspaceId);
+  return !!ws?.initCheckRunId && skippedNoSandbox(d.get("checkRuns", ws.initCheckRunId));
+}
+
+/** 写进任务简报和派活结果的那句（m4-spec 第 10 节）。 */
+export const INIT_SKIPPED_TEXT = "本机没有沙箱，这个工作区没有跑初始化命令，需要的依赖自己装。";

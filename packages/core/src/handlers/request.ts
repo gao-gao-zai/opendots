@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
-import type { Agent, Request } from "@opendots/contracts";
+import { accountIdFor, type Agent, type Request } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
@@ -147,7 +147,7 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
 }
 
 function wakeLimitedIfFree(d: Draft, a: Agent): void {
-  if (a.status === "limited" && !accountLimited(d, a.accountId)) setAgent(d, a.id, { status: "idle", limited: null });
+  if (a.status === "limited" && !accountLimited(d, accountIdFor(a.runtimeId))) setAgent(d, a.id, { status: "idle", limited: null });
 }
 
 export const requestHandlers: H = {
