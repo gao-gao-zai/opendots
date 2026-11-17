@@ -15,7 +15,8 @@ import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { groupAgentsByWorkOrder, issuedCountByDot } from "../../lib/hierarchy.ts";
 import { links } from "../../lib/router.ts";
 import { isOldToolset } from "../../lib/status.ts";
-import { agentStatus, dotRole, label, workOrderOriginShort, workOrderStatus } from "../../i18n/zh.ts";
+import { dotRole, label, workOrderOriginShort, workOrderStatus } from "../../i18n/zh.ts";
+import { AgentStatusDot } from "../agents/AgentBits.tsx";
 
 /** 树上的一个节点：给 href 就是链接（悬停变浅灰），不给就是一行字。lead 是头像或图标。 */
 function Node({ href, lead, icon, children, muted, title }: { href?: string; lead?: ReactNode; icon?: IconName; children: ReactNode; muted?: boolean; title?: string }) {
@@ -42,7 +43,7 @@ function AgentNode({ a }: { a: HierarchyAgent }) {
     <li>
       <Node href={links.agent(a.id)} icon="bot">
         <span className="hier-name">{a.title}</span>
-        <StatusDot status={a.status} label={label(agentStatus, a.status)} />
+        <AgentStatusDot a={a} />
       </Node>
     </li>
   );

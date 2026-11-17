@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 抽屉里的一个 Agent（样稿 work-orders.html 的 Agent 面板）：状态、任务单 / Dot / 工作区 / 权限 / 最近活动、
-// 最近一次汇报的摘要、用量；底部"打开完整时间线"。任务单列表的抽屉、Dot 页都能用：
+// 抽屉里的一个 Agent（样稿 dot-drawer.html 的 Agent 面板）：状态、任务单 / Dot / 工作区 / 权限 / 最近活动、
+// 等你处理的请求（审批、提问，按钮就在手边）、最近一次汇报的摘要、用量；底部"打开完整时间线"。
+// 任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <AgentPanel agentId={id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />
-import { useAgent, useAgentTurns } from "../../api/queries.ts";
+import { useAgent, useAgentTurns, useRequests } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
 import { KeyValue } from "../../components/Layout.tsx";
-import { StatusDot } from "../../components/Status.tsx";
+import { RequestCard } from "../../components/RequestCard.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { agentStatus, label, reportStatus } from "../../i18n/zh.ts";
+import { label, reportStatus } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { DayTime, DotChip } from "../work-orders/WorkOrderBits.tsx";
-import { AgentWorkOrder, PermissionText, WorkspaceName, statusNote, usageText } from "./AgentBits.tsx";
+import { AgentStatusDot, AgentWorkOrder, PermissionText, WorkspaceName, statusNote, usageText } from "./AgentBits.tsx";
+
+/** 这个 Agent 等你处理的请求（审批、提问）：抽屉里也能直接批。 */
+function PendingRequests({ agentId }: { agentId: string }) {
+  const pending = useRequests("pending");
+  const mine = (pending.data?.items ?? []).filter((r) => r.agentId === agentId).sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+  if (!mine.length) return null;
+  return (
+    <DrawerSection title="等你处理" count={mine.length}>
+      <div className="ag-panel-reqs">
+        {mine.map((r) => (
+          <RequestCard key={r.id} request={r} />
+        ))}
+      </div>
+    </DrawerSection>
+  );
+}
 
 function LastReport({ agentId }: { agentId: string }) {
   const turns = useAgentTurns(agentId);
@@ -37,7 +54,7 @@ export function AgentPanel({ agentId, onOpenWorkOrder }: { agentId: string; onOp
           <>
             <section className="drawer-sec">
               <div className="ag-panel-status">
-                <StatusDot status={a.status} label={label(agentStatus, a.status)} />
+                <AgentStatusDot a={a} />
                 {statusNote(a) && <span className="muted small">{statusNote(a)}</span>}
               </div>
               <div className="wo-head-kv">
@@ -52,6 +69,7 @@ export function AgentPanel({ agentId, onOpenWorkOrder }: { agentId: string; onOp
                 />
               </div>
             </section>
+            <PendingRequests agentId={agentId} />
             <LastReport agentId={agentId} />
             <DrawerSection title="用量">
               <div className="stats">

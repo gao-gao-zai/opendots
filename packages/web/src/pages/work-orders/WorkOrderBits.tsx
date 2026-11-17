@@ -3,16 +3,18 @@
 // 任务单列表、抽屉、详情页和 Dot 右栏共用。样子在 styles/agents-workorders.css（.wo-*）。
 import { useMemo } from "react";
 import type { ReactNode } from "react";
-import type { Agent, WorkOrder } from "@opendots/contracts";
-import { useDots, useWorkOrders } from "../../api/queries.ts";
+import type { Agent, PlanStep, WorkOrder } from "@opendots/contracts";
+import { useDots, useRequests, useWorkOrder, useWorkOrders } from "../../api/queries.ts";
 import { Icon } from "../../components/icons.tsx";
 import { Avatar } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
-import { agentStatus, label, planStepStatus, workOrderOrigin, workOrderOriginShort } from "../../i18n/zh.ts";
+import { label, planStepStatus, workOrderOrigin, workOrderOriginShort } from "../../i18n/zh.ts";
 import { formatTime } from "../../lib/format.ts";
 import { dependencyLabel, planDependencies } from "../../lib/plan.ts";
+import type { PlanDependency } from "../../lib/plan.ts";
 import { links } from "../../lib/router.ts";
 import { statusDotKind, WORK_ORDER_DONE } from "../../lib/status.ts";
+import { agentStatusView, pendingRequestOf, waitStepText } from "../agents/agentState.ts";
 import { daysLeft, deadlineState, planProgress, stallText, workOrderNumbers } from "./workOrders.ts";
 
 export function OriginTag({ wo }: { wo: WorkOrder }) {
@@ -93,6 +95,18 @@ export function useWorkOrderNumbers(): Map<string, number> {
   return useMemo(() => workOrderNumbers(all.data?.items ?? []), [all.data]);
 }
 
+/** "#12 标题"：蓝色链接，一行放不下时省略（原单、Agent 和信息搜集挂的单）。读不到标题时写 fallback。 */
+export function WorkOrderRefLink({ id, fallback = "任务单" }: { id: string; fallback?: string }) {
+  const n = useWorkOrderNumbers().get(id);
+  const wo = useWorkOrder(id);
+  return (
+    <a className="link aw-ellipsis" href={links.workOrder(id)} title={wo.data?.title}>
+      {n !== undefined && `#${n} `}
+      {wo.data?.title ?? fallback}
+    </a>
+  );
+}
+
 /** "#12"：弱化色、等宽数字。列表还没读到时不画。 */
 export function WorkOrderNum({ id, className }: { id: string; className?: string }) {
   const n = useWorkOrderNumbers().get(id);
@@ -129,18 +143,26 @@ export function DeadlineText({ wo, now }: { wo: WorkOrder; now?: Date }) {
   );
 }
 
-/** 计划里一步的标记：完成打勾，进行中绿点，等你（负责的 Agent 在等你、受阻）琥珀点，待办空心，跳过灰。 */
-function stepKind(status: string, agents: readonly Agent[]): "done" | "run" | "wait" | "todo" | "skip" {
+/** 计划里一步的标记：完成打勾，进行中绿点，等你（负责的 Agent 在等你、单子等你补充、受阻）琥珀点，待办空心，跳过灰。 */
+function stepKind(status: PlanStep["status"], agents: readonly Agent[], waiting: boolean): "done" | "run" | "wait" | "todo" | "skip" {
   if (status === "done") return "done";
   if (status === "skipped") return "skip";
-  if (status === "blocked") return "wait";
+  if (status === "blocked" || waiting) return "wait";
   if (status === "in_progress") return agents.some((a) => statusDotKind(a.status) === "wait") ? "wait" : "run";
   return "todo";
 }
 
+/** "依赖第 3 步、第 4 步"；悬停看每一步的标题和状态。 */
+function DepsText({ deps }: { deps: readonly PlanDependency[] }) {
+  const full = deps.map((d) => `${dependencyLabel(d)}${d.status ? `（${label(planStepStatus, d.status)}）` : "（不在计划里）"}`).join("\n");
+  return <span title={full}>依赖{deps.map((d) => (d.index === null ? `「${d.title}」` : `第 ${d.index} 步`)).join("、")}</span>;
+}
+
 /**
  * 计划的每一步（照样稿的 .steps）：标记、标题，下面一行小字是状态、负责的 Agent、依赖。
- * full：详情页上写全依赖（第 N 步「标题」（状态））和备注；抽屉里只写"依赖第 3 步"。
+ * 负责的 Agent 有等你处理的请求时，状态写"等你批准一条命令 / 等你回答"，琥珀色；单子等你补充时，进行中的那步写"等你补充"。
+ * 依赖只在还没开始（待办、受阻）的步骤上写，写成"依赖第 3 步"，悬停看标题和状态。
+ * full：详情页上写出每个 Agent 的状态和备注全文；抽屉里备注最多两行。
  * onOpenAgent：在抽屉里点 Agent 是往里点一层；不给就链到 Agent 页。
  */
 export function PlanSteps({
@@ -154,17 +176,24 @@ export function PlanSteps({
   full?: boolean;
   onOpenAgent?: (agentId: string) => void;
 }) {
+  const pending = useRequests("pending").data?.items ?? [];
   const byId = new Map(agents.map((a) => [a.id, a]));
   return (
     <ol className={full ? "wo-steps" : "wo-steps is-compact"}>
       {wo.plan.map((s) => {
         const mine = s.agentIds.map((id) => byId.get(id)).filter((a): a is Agent => !!a);
-        const kind = stepKind(s.status, mine);
-        const deps = planDependencies(s, wo.plan);
-        const meta: ReactNode[] = [label(planStepStatus, s.status)];
+        const open = s.status !== "done" && s.status !== "skipped";
+        // 这一步在等你：负责的 Agent 有等你处理的请求，或者单子等你补充、这一步正在做
+        const req = open ? (s.agentIds.map((id) => pendingRequestOf(id, pending)).find((r) => r !== null) ?? null) : null;
+        const needInput = !req && s.status === "in_progress" && wo.status === "input_required";
+        const kind = stepKind(s.status, mine, !!req || needInput);
+        const deps = s.status === "pending" || s.status === "blocked" ? planDependencies(s, wo.plan) : [];
+        const meta: ReactNode[] = [req ? waitStepText(req) : needInput ? "等你补充" : label(planStepStatus, s.status)];
         s.agentIds.forEach((id) => {
           const a = byId.get(id);
           const name = a ? `Agent「${a.title}」` : "Agent";
+          // 状态已经写在这一步前面的（等你批准……）不再重复
+          const st = full && a && req?.agentId !== id ? agentStatusView(a, pending).label : null;
           meta.push(
             <span key={id}>
               {onOpenAgent ? (
@@ -174,28 +203,11 @@ export function PlanSteps({
               ) : (
                 <a href={links.agent(id)}>{name}</a>
               )}
-              {full && a && `（${label(agentStatus, a.status)}）`}
+              {st && `（${st}）`}
             </span>,
           );
         });
-        if (deps.length > 0) {
-          meta.push(
-            full ? (
-              <span key="deps">
-                依赖
-                {deps.map((d, i) => (
-                  <span key={d.id}>
-                    {i > 0 && "、"}
-                    {dependencyLabel(d)}
-                    {d.status ? `（${label(planStepStatus, d.status)}）` : "（不在计划里）"}
-                  </span>
-                ))}
-              </span>
-            ) : (
-              <span key="deps">依赖{deps.map((d) => (d.index === null ? `「${d.title}」` : `第 ${d.index} 步`)).join("、")}</span>
-            ),
-          );
-        }
+        if (deps.length > 0) meta.push(<DepsText key="deps" deps={deps} />);
         return (
           <li key={s.id} className={`wo-step is-${kind}`}>
             <span className="wo-step-mark" aria-hidden="true">

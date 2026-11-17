@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一个信息搜集任务（m2-spec 4.1、8.2）：问题、结果、来源、工具调用记录、"发出去的内容"、抓到的网页；
-// awaiting_approval、queued、running 的可以停止（中性的描边“停止”，点了先弹确认框，红色只在框里）。
-// 一栏 960 宽的详情页（ListLayout），顶上“← 信息搜集”回到列表（带着原来的筛选）；各块是页面小节（Section）。
+// awaiting_approval、queued、running 的可以停止（中性的描边“停止”在顶栏，点了先弹确认框，红色只在框里）。
+// 和 Agent、任务单的详情页一个样子：顶栏是“信息搜集 / 问题开头”和状态（“信息搜集”回到列表，带着原来的筛选），
+// 760 宽一栏，顶上一张概况卡片（发起、任务单、模式、模型、用时、登记），问题全文只在“问题”里写一次；各块是页面小节（Section）。
 // 来源、搜索结果、网页正文都来自外部网页和模型：一律按纯文本显示，链接只认 http/https（components/External.tsx）。
 import { useState } from "react";
 import type { InfoPageSummary, InfoResult, InfoTask } from "@opendots/contracts";
@@ -11,14 +12,13 @@ import { flattenPages, useInfoLog, useInfoPage, useInfoPages, useInfoTask } from
 import { ExternalLink, ExternalText } from "../../components/External.tsx";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
-import { Icon } from "../../components/icons.tsx";
-import { ListLayout, PageHeader, Section } from "../../components/Layout.tsx";
-import { DotLink, WorkOrderLink } from "../../components/links.tsx";
+import { ConversationLayout, Section, TopbarTitle } from "../../components/Layout.tsx";
 import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Empty, ErrorBox, Fold, Loading, Time, prettyJson } from "../../components/ui.tsx";
 import { INFO_TASK_STOPPABLE } from "../../lib/status.ts";
 import { infoFailureKind, infoMode, infoSourceKind, infoTaskStatus, label } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
+import { DayTime, DotChip, SumCell, WorkOrderRefLink } from "../work-orders/WorkOrderBits.tsx";
 import { questionHead } from "./InfoBits.tsx";
 import {
   OUTBOUND_LABEL,
@@ -340,86 +340,86 @@ function StopButton({ t }: { t: InfoTask }) {
   );
 }
 
-/** 一个信息搜集任务的详情页。backHref 是“← 信息搜集”回到的地方（列表页带着原来的筛选）。 */
+/** 顶栏上的短标题：问题的第一句（不长的话），不然取开头。全文在“问题”里。 */
+function shortTitle(q: string): string {
+  const one = q.replace(/\s+/g, " ").trim();
+  const first = /^[^？?。！!；;]*[？?。！!；;]/.exec(one)?.[0];
+  return first && first.length <= 32 ? first : questionHead(one, 28);
+}
+
+/** 顶上的概况卡片（和 Agent、任务单详情的一样）：发起的 Dot、挂的任务单、模式、模型、用时和花费、登记时间。 */
+function Summary({ t }: { t: InfoTask }) {
+  const model = `${t.model.provider}/${t.model.modelId}`;
+  return (
+    <dl className="card aw-sum">
+      <SumCell k="发起">
+        <DotChip dotId={t.dotId} />
+      </SumCell>
+      <SumCell k="任务单">{t.workOrderId ? <WorkOrderRefLink id={t.workOrderId} /> : <span className="muted">没有挂在任务单上</span>}</SumCell>
+      <SumCell k="模式">{label(infoMode, t.mode)}</SumCell>
+      <SumCell k="模型" title={model}>
+        <span className="aw-ellipsis">{model}</span>
+      </SumCell>
+      <SumCell k="用时">
+        {formatDuration(infoDurationMs(t, new Date()))}
+        <span className="muted">· 花费 {formatCost(t.usage.costUsd)}</span>
+      </SumCell>
+      <SumCell k="登记">
+        <DayTime iso={t.createdAt} />
+      </SumCell>
+    </dl>
+  );
+}
+
+/** 一个信息搜集任务的详情页。backHref 是顶栏“信息搜集”回到的地方（列表页带着原来的筛选）。 */
 export function InfoDetail({ infoTaskId, backHref = links.infoTasks() }: { infoTaskId: string; backHref?: string }) {
   const task = useInfoTask(infoTaskId);
-  const back = (
-    <a className="lists-back" href={backHref}>
-      <Icon name="chevLeft" size="sm" />
-      信息搜集
-    </a>
+  const t = task.data;
+  const title = (
+    <TopbarTitle crumb={{ href: backHref, label: "信息搜集" }} status={t && <StatusDot status={t.status} label={label(infoTaskStatus, t.status)} />}>
+      {t ? <span title={t.question}>{shortTitle(t.question) || "信息搜集"}</span> : ""}
+    </TopbarTitle>
   );
-  if (task.isPending || task.error) {
+  if (!t) {
     return (
-      <ListLayout>
-        {back}
+      <ConversationLayout variant="page" title={title}>
         {task.isPending ? <Loading /> : <ErrorBox error={task.error} />}
-      </ListLayout>
+      </ConversationLayout>
     );
   }
-  const t = task.data;
   return (
-    <ListLayout>
-      {back}
-      <PageHeader title={questionHead(t.question, 36) || "信息搜集"} actions={<StopButton t={t} />} />
-      <div className="info-meta">
-        <StatusDot status={t.status} label={label(infoTaskStatus, t.status)} />
-        <Tag>{label(infoMode, t.mode)}</Tag>
-        {t.stopRequestedBy && <span>{t.stopRequestedBy === "user" ? "你要求停下" : "挂的任务单结束了，要求停下"}</span>}
+    <ConversationLayout variant="page" title={title} actions={INFO_TASK_STOPPABLE.includes(t.status) && <StopButton t={t} />}>
+      <div className="info-detail">
+        {t.stopRequestedBy && <div className="notice info">{t.stopRequestedBy === "user" ? "你要求停下" : "挂的任务单结束了，要求停下"}</div>}
+        <Summary t={t} />
+        <Section title="问题">
+          <div className="stack">
+            <ExternalText text={t.question} block />
+            {t.mode === "local" && (t.scope.roots.length > 0 || t.scope.paths.length > 0) && (
+              <div className="info-scope">
+                读的范围：
+                {[...t.scope.roots, ...t.scope.paths].map((p) => (
+                  <code key={p}>{p} </code>
+                ))}
+              </div>
+            )}
+            {t.failure && (
+              <div className="notice danger">
+                <strong>{label(infoFailureKind, t.failure.kind)}：</strong>
+                <span className="msg-text">{t.failure.message}</span>
+              </div>
+            )}
+          </div>
+        </Section>
+        <Section title="结果">
+          {t.result ? <ResultView r={t.result} t={t} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
+        </Section>
+        <Section title="用量和上限">
+          <UsageView t={t} />
+        </Section>
+        <LogView t={t} />
+        {t.mode === "web" && <FetchedPages t={t} />}
       </div>
-      <dl className="kv info-kv">
-        <dt>发起</dt>
-        <dd>
-          <DotLink dotId={t.dotId} />
-        </dd>
-        {t.workOrderId && (
-          <>
-            <dt>任务单</dt>
-            <dd>
-              <WorkOrderLink workOrderId={t.workOrderId} />
-            </dd>
-          </>
-        )}
-        <dt>模型</dt>
-        <dd>
-          {t.model.provider}/{t.model.modelId}
-        </dd>
-        <dt>用时</dt>
-        <dd>
-          {formatDuration(infoDurationMs(t, new Date()))}，花费 {formatCost(t.usage.costUsd)}
-        </dd>
-        <dt>登记</dt>
-        <dd>
-          <Time iso={t.createdAt} />
-        </dd>
-      </dl>
-      <Section title="问题">
-        <div className="stack">
-          <ExternalText text={t.question} block />
-          {t.mode === "local" && (t.scope.roots.length > 0 || t.scope.paths.length > 0) && (
-            <div className="info-scope">
-              读的范围：
-              {[...t.scope.roots, ...t.scope.paths].map((p) => (
-                <code key={p}>{p} </code>
-              ))}
-            </div>
-          )}
-          {t.failure && (
-            <div className="notice danger">
-              <strong>{label(infoFailureKind, t.failure.kind)}：</strong>
-              <span className="msg-text">{t.failure.message}</span>
-            </div>
-          )}
-        </div>
-      </Section>
-      <Section title="结果">
-        {t.result ? <ResultView r={t.result} t={t} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
-      </Section>
-      <Section title="用量和上限">
-        <UsageView t={t} />
-      </Section>
-      <LogView t={t} />
-      {t.mode === "web" && <FetchedPages t={t} />}
-    </ListLayout>
+    </ConversationLayout>
   );
 }

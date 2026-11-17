@@ -18,19 +18,18 @@ import { DotLink } from "../../components/links.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
-import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
 import { links } from "../../lib/router.ts";
 import type { AgentFilter } from "../../lib/router.ts";
-import { useStickToBottom } from "../../lib/useStickToBottom.ts";
-import { agentStatus, label, sendMode, sendModeHint } from "../../i18n/zh.ts";
+import { label, sendMode, sendModeHint } from "../../i18n/zh.ts";
 import { DayTime, DotChip, SumCell } from "../work-orders/WorkOrderBits.tsx";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { AgentPanel } from "./AgentPanel.tsx";
-import { AgentWorkOrder, PermissionText, WorkspaceName, runningFor, statusNote, usageText } from "./AgentBits.tsx";
+import { AgentStatusDot, AgentWorkOrder, PermissionText, WorkspaceName, runningFor, statusNote, usageText } from "./AgentBits.tsx";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
 import { AgentTimeline } from "./Timeline.tsx";
+import { useFollowEnd } from "./useFollowEnd.ts";
 
 const MODES: SendMode[] = ["queue", "steer", "interrupt_then_send"];
 /** 发送方式按钮上的字（排队写全"排队发送"，和样稿一致）；说明在输入框下面。 */
@@ -210,10 +209,10 @@ function HandoverDialog({ a, open, onClose }: { a: Agent; open: boolean; onClose
 }
 
 /** 发送方式：长得像样稿里的"排队发送 ⌄"按钮，实际是原生下拉框（键盘、读屏都能用）。 */
-function ModeSelect({ mode, onChange, disabled }: { mode: SendMode; onChange: (m: SendMode) => void; disabled?: boolean }) {
+function ModeSelect({ mode, onChange }: { mode: SendMode; onChange: (m: SendMode) => void }) {
   return (
     <span className="ag-mode">
-      <select aria-label="发送方式" value={mode} disabled={disabled} onChange={(e) => onChange(e.target.value as SendMode)}>
+      <select aria-label="发送方式" value={mode} onChange={(e) => onChange(e.target.value as SendMode)}>
         {MODES.map((m) => (
           <option key={m} value={m}>
             {MODE_TEXT[m]}
@@ -232,7 +231,8 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
   const d = useDrawerStack<Panel>();
-  const scrollRef = useStickToBottom<HTMLDivElement>();
+  // 打开时停在顶上（概况、等你批准的请求）；你翻到底以后，新的时间线条目进来才跟着滚
+  const scrollRef = useFollowEnd<HTMLDivElement>();
   const inv = () => [qk.agent(agentId)];
   const send = useCommand((v: { text: string; mode: SendMode }) => commands.agentSend(agentId, v.text, v.mode), { invalidate: inv });
   const interrupt = useCommand(() => commands.agentInterrupt(agentId), { invalidate: inv });
@@ -285,7 +285,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       variant="page"
       scrollRef={scrollRef}
       title={
-        <TopbarTitle crumb={{ href: links.agents(filter), label: "Agent" }} status={<StatusDot status={a.status} label={label(agentStatus, a.status)} />}>
+        <TopbarTitle crumb={{ href: links.agents(filter), label: "Agent" }} status={<AgentStatusDot a={a} />}>
           {a.title}
         </TopbarTitle>
       }
@@ -312,8 +312,10 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
           onSend={(text) => send.mutateAsync({ text, mode })}
           pending={send.isPending}
           error={send.error}
-          hint={`${sendMode[mode]}：${sendModeHint[mode]}`}
-          controls={<ModeSelect mode={mode} onChange={setMode} disabled={!!blocked} />}
+          // 不能发消息时（已归档、正在停止）发送方式和它的说明都用不上，不画，原因写在输入框里；
+          // 说明那一行留成空白，输入框和别的页一样高、不跳
+          hint={blocked ? "\u00a0" : `${sendMode[mode]}：${sendModeHint[mode]}`}
+          controls={blocked ? undefined : <ModeSelect mode={mode} onChange={setMode} />}
         />
       }
     >

@@ -22,9 +22,9 @@ import { activeCompaction } from "./compaction.ts";
 import { DotConversation } from "./DotConversation.tsx";
 import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
-import { AgentPanel } from "./drawer/AgentPanel.tsx";
+import { AgentPanel } from "../agents/AgentPanel.tsx";
+import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { entityClickHandler } from "./drawer/entityLinks.ts";
-import { WorkOrderPanel } from "./drawer/WorkOrderPanel.tsx";
 import { friendlyTime } from "./time.ts";
 
 /** 抽屉里的一层：Dot 详情、一张任务单、一个 Agent。 */
@@ -111,9 +111,9 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     p.kind === "dot" ? (
       <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
     ) : p.kind === "wo" ? (
-      <WorkOrderPanel key={p.id} workOrderId={p.id} />
+      <WorkOrderPanel key={p.id} workOrderId={p.id} onOpenAgent={(id) => drawer.push({ kind: "agent", id })} />
     ) : (
-      <AgentPanel key={p.id} agentId={p.id} />
+      <AgentPanel key={p.id} agentId={p.id} onOpenWorkOrder={(id) => drawer.push({ kind: "wo", id })} />
     );
 
   const banner = (

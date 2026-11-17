@@ -6,13 +6,14 @@ import type { Agent } from "@opendots/contracts";
 import { useAgents, useDots, useWorkOrders } from "../../api/queries.ts";
 import { ButtonLink } from "../../components/Button.tsx";
 import { EmptyState, ListLayout } from "../../components/Layout.tsx";
-import { Avatar, StatusDot, Tag } from "../../components/Status.tsx";
+import { Avatar, Tag } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { AGENT_STATUSES, isUntrackedAgent } from "../../lib/status.ts";
 import { hrefFor, links, navigate } from "../../lib/router.ts";
 import type { AgentFilter, Route } from "../../lib/router.ts";
 import { agentStatus, label, preset } from "../../i18n/zh.ts";
 import { DayTime, useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
+import { AgentStatusDot } from "./AgentBits.tsx";
 import { AgentDetail } from "./AgentDetail.tsx";
 import { AgentForm } from "./AgentForm.tsx";
 
@@ -163,7 +164,7 @@ function AgentList({ filter }: { filter: AgentFilter }) {
                   </span>
                 </span>
                 <span className="aw-c-status">
-                  <StatusDot status={a.status} label={label(agentStatus, a.status)} />
+                  <AgentStatusDot a={a} />
                 </span>
                 <span className="aw-c-prog ag-c-perm">
                   {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset)}
