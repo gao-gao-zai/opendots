@@ -1,164 +1,142 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 一个 Agent 的详情：状态和操作、待你处理的请求、时间线、待发列表、输入框（m1-spec 4.9、8）。
-// 里程碑 2：没有 Dot 的写"你直接管"，可以"交给 Dot 接管"（m2-spec 6.3）；任何 Agent 都能归档（6.4）。
+// 一个 Agent 的详情（m1-spec 4.9、8；样稿 agent.html）：760 宽一栏。
+// 顶栏："Agent / 标题"和状态；右边是中性的"停止"（先弹确认框）和"…"菜单（中断这一轮、交给 Dot 接管、归档——归档只在它停下以后出现）。
+// 内容：概况卡片（任务单、Dot、工作区、权限、开始、用量）、详细信息（收起）、待你处理的请求、按轮次的时间线、待发列表；底部输入框带发送方式。
+// 里程碑 2：没有 Dot 的写"你直接管"，可以"交给 Dot 接管"（m2-spec 6.3）；任何停下的 Agent 都能归档（6.4）。
 import { useState } from "react";
 import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useAgent, useDots, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { Button } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
-import { DotLink, WorkOrderLink } from "../../components/links.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { Drawer, useDrawerStack } from "../../components/Drawer.tsx";
+import { Icon } from "../../components/icons.tsx";
+import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
+import { DotLink } from "../../components/links.tsx";
+import { Menu } from "../../components/Menu.tsx";
+import type { MenuEntry } from "../../components/Menu.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
-import { ConfirmButton, ErrorBox, Fold, Id, Loading, StatusBadge, Time } from "../../components/ui.tsx";
-import { formatTokens } from "../../lib/format.ts";
-import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote, isUntrackedAgent } from "../../lib/status.ts";
+import { StatusDot } from "../../components/Status.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
+import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
+import { links } from "../../lib/router.ts";
+import type { AgentFilter } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
-import { agentStatus, label, preset, queuedReason, sendMode, sendModeHint } from "../../i18n/zh.ts";
+import { agentStatus, label, sendMode, sendModeHint } from "../../i18n/zh.ts";
+import { DayTime, DotChip, SumCell } from "../work-orders/WorkOrderBits.tsx";
+import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
+import { AgentPanel } from "./AgentPanel.tsx";
+import { AgentWorkOrder, PermissionText, WorkspaceName, runningFor, statusNote, usageText } from "./AgentBits.tsx";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
 import { AgentTimeline } from "./Timeline.tsx";
 
 const MODES: SendMode[] = ["queue", "steer", "interrupt_then_send"];
+/** 发送方式按钮上的字（排队写全"排队发送"，和样稿一致）；说明在输入框下面。 */
+const MODE_TEXT: Record<SendMode, string> = { queue: "排队发送", steer: sendMode.steer, interrupt_then_send: sendMode.interrupt_then_send };
 
-/** 状态旁边的一句说明：为什么在排队、为什么停了、什么时候恢复。 */
-function statusNote(a: Agent): string | null {
-  if (a.status === "queued" && a.queuedReason) return label(queuedReason, a.queuedReason);
-  if (a.status === "limited") return a.limited?.resumeAt ? `额度受限，预计 ${new Date(a.limited.resumeAt).toLocaleString("zh-CN")} 自动续跑` : "额度受限，没有恢复时间";
-  if (a.status === "stopping" && a.stopping?.timedOut) return "停止超时：进程还没确认结束，已不占并发名额";
-  if (a.status === "stopped" && a.stopReason) return a.stopReason;
-  if (a.status === "failed" && a.failReason) return a.failReason;
-  if (a.interruptRequested) return "已要求中断";
-  // archivePending：你归档了它，或者它的任务单结束了（m2-spec 6.4、3.4），两种都是停下或收尾后归档，这里分不出是哪种。
-  if (a.archivePending) return a.status === "stopping" ? "正在停下，停下后归档" : "收尾后归档";
-  return null;
-}
+type Panel = { kind: "wo"; id: string } | { kind: "agent"; id: string };
+type DialogKind = "stop" | "archive" | "handover" | null;
 
-function AgentActions({ a }: { a: Agent }) {
-  const inv = () => [qk.agent(a.id)];
-  const interrupt = useCommand(() => commands.agentInterrupt(a.id), { invalidate: inv });
-  const stop = useCommand(() => commands.agentStop(a.id, "你在网页上停止"), { invalidate: inv });
-  const reopen = useCommand(() => commands.agentReopen(a.id), { invalidate: inv });
-  const [archiveNote, setArchiveNote] = useState<string | null>(null);
-  const archive = useCommand(() => commands.agentArchive(a.id), { invalidate: inv, onSuccess: (res) => setArchiveNote(archiveResultNote(res.result)) });
-  const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
-  const archiveBlock = agentArchiveBlock(a);
-  // 停止超时的也能归档：平台再结束一次进程，停下后自动归档（core 的 agent.archive 返回 status=stopping）。
-  const archiveTitle =
-    archiveBlock ??
-    (a.status === "stopping"
-      ? "停止已经超时：归档后平台再结束一次进程，停下后自动归档"
-      : a.dotId
-        ? "归档后会告诉它的 Dot"
-        : "归档后不再占工作区；可以重新打开");
+/** 概况卡片：任务单、Dot、工作区、权限、开始、用量。任务单点了在右侧抽屉里打开。 */
+function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: string) => void }) {
+  const ran = runningFor(a, new Date());
   return (
-    <>
-      {agentInterruptible(a.status) && (
-        <button type="button" disabled={busy || a.interruptRequested} onClick={() => interrupt.mutate()} title="中断这一轮，Agent 回到空闲">
-          中断
-        </button>
-      )}
-      {agentStoppable(a.status) && (
-        <ConfirmButton disabled={busy} confirmText="确认停止" onConfirm={() => stop.mutate()}>
-          停止
-        </ConfirmButton>
-      )}
-      {a.status !== "archived" && (
-        <span title={archiveTitle}>
-          <ConfirmButton
-            disabled={busy || archiveBlock !== null}
-            confirmText={a.dotId ? "确认归档（会告诉 Dot）" : "确认归档"}
-            onConfirm={() => archive.mutate()}
-          >
-            归档
-          </ConfirmButton>
-        </span>
-      )}
-      {a.status === "archived" && (
-        <button type="button" disabled={busy} onClick={() => reopen.mutate()}>
-          重新打开
-        </button>
-      )}
-      {/* 只在还在停下时显示：归档以后又重新打开，这句就过时了。 */}
-      {archiveNoteShown(archiveNote, a.status) && <span className="muted small">{archiveNote}</span>}
-      {(interrupt.error || stop.error || reopen.error || archive.error) && (
-        <ErrorBox error={interrupt.error ?? stop.error ?? reopen.error ?? archive.error} />
-      )}
-    </>
+    <dl className="card aw-sum ag-sum">
+      <SumCell k="任务单">
+        <AgentWorkOrder a={a} onOpen={onOpenWorkOrder} />
+      </SumCell>
+      <SumCell k="Dot">
+        <DotChip dotId={a.dotId} empty="你直接管" />
+      </SumCell>
+      <SumCell k="工作区">
+        <WorkspaceName workspaceId={a.workspaceId} />
+      </SumCell>
+      <SumCell k="权限">
+        <PermissionText a={a} />
+      </SumCell>
+      <SumCell k="开始">
+        <DayTime iso={a.createdAt} />
+        {ran && <span className="muted">· 已运行 {ran}</span>}
+      </SumCell>
+      <SumCell k="用量" title="上下文用量">
+        <span className="num-tab">{usageText(a)}</span>
+      </SumCell>
+    </dl>
   );
 }
 
+/** 不常看的信息，收起来。 */
+function AgentMeta({ a }: { a: Agent }) {
+  return (
+    <details className="fold ag-meta">
+      <summary>详细信息</summary>
+      <div className="fold-body">
+        <dl className="kv">
+          <dt>编号</dt>
+          <dd>
+            <code>{a.id}</code>
+          </dd>
+          <dt>归属</dt>
+          <dd>
+            {a.dotId ? <DotLink dotId={a.dotId} /> : "你直接管（没有 Dot）"}
+            {a.takenOverAt && (
+              <span className="muted">
+                {" "}
+                · <DayTime iso={a.takenOverAt} /> 交给它接管
+              </span>
+            )}
+          </dd>
+          <dt>谁建的</dt>
+          <dd>{a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
+          <dt>模型</dt>
+          <dd>
+            {a.model ?? "默认"}
+            {a.reasoningEffort ? ` · ${a.reasoningEffort}` : ""}
+          </dd>
+          <dt>改动范围</dt>
+          <dd>{a.changeScope?.length ? <code>{a.changeScope.join("  ")}</code> : "没声明"}</dd>
+          <dt>进程</dt>
+          <dd>
+            第 {a.generation} 代，{a.sessionLoaded ? "在运行" : "未加载"}
+          </dd>
+          <dt>起点提交</dt>
+          <dd>{a.startCommit ? <code>{a.startCommit.slice(0, 12)}</code> : "—"}</dd>
+          <dt>最近动静</dt>
+          <dd>
+            <DayTime iso={a.lastActivityAt} />
+          </dd>
+        </dl>
+      </div>
+    </details>
+  );
+}
+
+/** 待发列表、停止时没发出去的消息。 */
 function Outbox({ title, messages }: { title: string; messages: OutboxMessage[] }) {
   if (!messages.length) return null;
   return (
-    <div style={{ padding: "6px 12px", borderTop: "1px solid var(--border)", background: "var(--panel-2)" }}>
-      <div className="small muted" style={{ marginBottom: 4 }}>
-        {title}（{messages.length}）
-      </div>
-      {messages.map((m) => (
-        <div key={m.id} className="small" style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-          <span className="tag">{label(sendMode, m.mode)}</span>
-          <span className="muted">{m.from === "user" ? "你" : m.from === "dot" ? "Dot" : "平台"}</span>
-          <span className="msg-text" style={{ flex: 1, minWidth: 0 }}>
-            {m.text}
-          </span>
-          <Time iso={m.createdAt} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AgentMeta({ a }: { a: Agent }) {
-  return (
-    <Fold summary="详细信息">
-      <dl className="kv">
-        <dt>编号</dt>
-        <dd><code>{a.id}</code></dd>
-        <dt>归属</dt>
-        <dd>
-          {a.dotId ? <DotLink dotId={a.dotId} /> : "你直接管（没有 Dot）"}
-          {a.takenOverAt && (
-            <span className="muted small">
-              {" "}
-              · <Time iso={a.takenOverAt} /> 交给它接管
-            </span>
-          )}
-        </dd>
-        <dt>谁建的</dt>
-        <dd>{a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
-        <dt>任务单</dt>
-        <dd>
-          {/* "未挂任务单"只指交接过来、还没登记进任务单的（isUntrackedAgent）；Dot 没挂单就派的写中性的"没有任务单"。 */}
-          {a.workOrderId ? <WorkOrderLink workOrderId={a.workOrderId} /> : isUntrackedAgent(a) ? <span className="tag">未挂任务单</span> : a.dotId ? "没有任务单" : "—"}
-        </dd>
-        <dt>工作区</dt>
-        <dd><Id id={a.workspaceId} /></dd>
-        <dt>权限</dt>
-        <dd>
-          {label(preset, a.preset)}
-          {a.network ? "，联网" : "，不联网"}
-          {a.allowSharedWrite ? "，允许和其他可写 Agent 共用工作区" : ""}
-        </dd>
-        <dt>模型</dt>
-        <dd>{a.model ?? "默认"}{a.reasoningEffort ? ` · ${a.reasoningEffort}` : ""}</dd>
-        <dt>改动范围</dt>
-        <dd>{a.changeScope?.length ? <code>{a.changeScope.join("  ")}</code> : "没声明"}</dd>
-        <dt>上下文</dt>
-        <dd>
-          {a.usage ? `${formatTokens(a.usage.contextTokens)}${a.usage.window ? ` / ${formatTokens(a.usage.window)}` : ""}${a.usage.isEstimate ? "（估算）" : ""}` : "—"}
-        </dd>
-        <dt>进程</dt>
-        <dd>第 {a.generation} 代，{a.sessionLoaded ? "在运行" : "未加载"}</dd>
-        <dt>起点提交</dt>
-        <dd>{a.startCommit ? <code>{a.startCommit.slice(0, 12)}</code> : "—"}</dd>
-        <dt>最近动静</dt>
-        <dd><Time iso={a.lastActivityAt} /></dd>
-      </dl>
-    </Fold>
+    <section className="card ag-outbox" aria-label={title}>
+      <h3 className="sec-title">
+        {title} <span className="n">{messages.length}</span>
+      </h3>
+      <ul>
+        {messages.map((m) => (
+          <li key={m.id}>
+            <span className="ag-outbox-mode">{label(sendMode, m.mode)}</span>
+            <span className="muted">{m.from === "user" ? "你" : m.from === "dot" ? "Dot" : "平台"}</span>
+            <span className="msg-text ag-outbox-text">{m.text}</span>
+            <DayTime iso={m.createdAt} />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
 /** "交给 Dot 接管"（m2-spec 6.3）：选专业 Dot、可选任务单、写一句话；不满足条件的选项灰掉并写原因。 */
-function Handover({ a }: { a: Agent }) {
+function HandoverDialog({ a, open, onClose }: { a: Agent; open: boolean; onClose: () => void }) {
   const dots = useDots();
   const workspaces = useWorkspaces();
   const [dotId, setDotId] = useState("");
@@ -167,7 +145,7 @@ function Handover({ a }: { a: Agent }) {
   const wos = useWorkOrders({ dotId }, !!dotId);
   const handover = useCommand(
     () => commands.agentHandover(a.id, { dotId, workOrderId: workOrderId || null, note: note.trim() || null }),
-    { invalidate: () => [qk.agent(a.id), qk.agents({})] },
+    { invalidate: () => [qk.agent(a.id), qk.agents({})], onSuccess: () => onClose() },
   );
   const projectId = workspaces.data?.items.find((w) => w.id === a.workspaceId)?.projectId ?? null;
   const choices = handoverChoices(a, dots.data?.items ?? [], projectId);
@@ -175,118 +153,231 @@ function Handover({ a }: { a: Agent }) {
   const orders = dotId ? handoverWorkOrders(dotId, wos.data?.items ?? []) : [];
   const ok = !!picked && picked.problem === null;
   return (
-    <Fold summary="交给 Dot 接管">
-      <div className="form">
+    <ConfirmDialog
+      open={open}
+      title="交给 Dot 接管"
+      confirmLabel="交给它"
+      confirmVariant="primary"
+      pending={!ok || handover.isPending}
+      error={handover.error}
+      onConfirm={() => handover.mutate()}
+      onCancel={() => {
+        handover.reset();
+        onClose();
+      }}
+    >
+      <label className="field">
+        <span>专业 Dot</span>
+        <select
+          value={dotId}
+          onChange={(e) => {
+            setDotId(e.target.value);
+            setWorkOrderId("");
+          }}
+        >
+          <option value="">选一个专业 Dot</option>
+          {choices.map((c) => (
+            <option key={c.dot.id} value={c.dot.id} disabled={c.problem !== null}>
+              {c.dot.name}
+              {c.problem ? `（${c.problem}）` : ""}
+            </option>
+          ))}
+        </select>
+        {choices.length > 0 && choices.every((c) => c.problem !== null) && <small>现在没有能接管它的 Dot：原因写在每个选项后面</small>}
+      </label>
+      {ok && (
         <label className="field">
-          <span>专业 Dot</span>
-          <select
-            value={dotId}
-            onChange={(e) => {
-              setDotId(e.target.value);
-              setWorkOrderId("");
-            }}
-          >
-            <option value="">选一个专业 Dot</option>
-            {choices.map((c) => (
-              <option key={c.dot.id} value={c.dot.id} disabled={c.problem !== null}>
-                {c.dot.name}
-                {c.problem ? `（${c.problem}）` : ""}
+          <span>挂到任务单（可选）</span>
+          <select value={workOrderId} onChange={(e) => setWorkOrderId(e.target.value)}>
+            <option value="">不挂，让 Dot 自己登记</option>
+            {orders.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.title}
               </option>
             ))}
           </select>
-          {choices.length > 0 && choices.every((c) => c.problem !== null) && <small>现在没有能接管它的 Dot：原因写在每个选项后面</small>}
+          <small>只列出这个 Dot 进行中、需要补充信息的单。不挂的话，Dot 会用 work_order_open 把它登记进一张你交代的单</small>
         </label>
-        {ok && (
-          <label className="field">
-            <span>挂到任务单（可选）</span>
-            <select value={workOrderId} onChange={(e) => setWorkOrderId(e.target.value)}>
-              <option value="">不挂，让 Dot 自己登记</option>
-              {orders.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.title}
-                </option>
-              ))}
-            </select>
-            <small>只列出这个 Dot 进行中、需要补充信息的单。不挂的话，Dot 会用 work_order_open 把它登记进一张你交代的单</small>
-          </label>
-        )}
-        <label className="field">
-          <span>给 Dot 的话（可选）</span>
-          <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：接着把登录页的测试补完" />
-          <small>平台会附上它的标题、简报、状态、工作区和待处理的请求</small>
-        </label>
-        <div className="actions-row">
-          <button type="button" className="primary" disabled={!ok || handover.isPending} onClick={() => handover.mutate()}>
-            交给它
-          </button>
-          <span className="muted small">交出去之后，它的汇报和异常改投给这个 Dot；审批仍然只能你批</span>
-        </div>
-        <ErrorBox error={handover.error} />
-      </div>
-    </Fold>
+      )}
+      <label className="field">
+        <span>给 Dot 的话（可选）</span>
+        <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：接着把登录页的测试补完" />
+        <small>平台会附上它的标题、简报、状态、工作区和待处理的请求</small>
+      </label>
+      <p className="muted small">交出去之后，它的汇报和异常改投给这个 Dot；审批仍然只能你批。</p>
+    </ConfirmDialog>
   );
 }
 
-export function AgentDetail({ agentId }: { agentId: string }) {
-  const agent = useAgent(agentId);
+/** 发送方式：长得像样稿里的"排队发送 ⌄"按钮，实际是原生下拉框（键盘、读屏都能用）。 */
+function ModeSelect({ mode, onChange, disabled }: { mode: SendMode; onChange: (m: SendMode) => void; disabled?: boolean }) {
+  return (
+    <span className="ag-mode">
+      <select aria-label="发送方式" value={mode} disabled={disabled} onChange={(e) => onChange(e.target.value as SendMode)}>
+        {MODES.map((m) => (
+          <option key={m} value={m}>
+            {MODE_TEXT[m]}
+          </option>
+        ))}
+      </select>
+      <Icon name="chevDown" size="sm" />
+    </span>
+  );
+}
+
+function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
+  const agentId = a.id;
   const pending = useRequests("pending");
   const [mode, setMode] = useState<SendMode>("queue");
-  const send = useCommand((v: { text: string; mode: SendMode }) => commands.agentSend(agentId, v.text, v.mode), {
-    invalidate: () => [qk.agent(agentId)],
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [archiveNote, setArchiveNote] = useState<string | null>(null);
+  const d = useDrawerStack<Panel>();
+  const scrollRef = useStickToBottom<HTMLDivElement>();
+  const inv = () => [qk.agent(agentId)];
+  const send = useCommand((v: { text: string; mode: SendMode }) => commands.agentSend(agentId, v.text, v.mode), { invalidate: inv });
+  const interrupt = useCommand(() => commands.agentInterrupt(agentId), { invalidate: inv });
+  const stop = useCommand(() => commands.agentStop(agentId, "你在网页上停止"), { invalidate: inv, onSuccess: () => setDialog(null) });
+  const reopen = useCommand(() => commands.agentReopen(agentId), { invalidate: inv });
+  const archive = useCommand(() => commands.agentArchive(agentId), {
+    invalidate: inv,
+    onSuccess: (res) => {
+      setArchiveNote(archiveResultNote(res.result));
+      setDialog(null);
+    },
   });
-  const ref = useStickToBottom<HTMLDivElement>();
+  const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
 
-  if (agent.isPending) return <section className="column center"><Loading /></section>;
-  if (agent.error) return <section className="column center" style={{ padding: 16 }}><ErrorBox error={agent.error} /></section>;
-  const a = agent.data;
   const requests = (pending.data?.items ?? []).filter((r) => r.agentId === agentId);
   const note = statusNote(a);
   const blocked = agentAcceptsMessages(a.status) ? null : a.status === "archived" ? "已归档，重新打开后才能发消息" : "正在停止，不能发消息";
+  const archiveBlock = agentArchiveBlock(a);
+  // 停止超时的也能归档：平台再结束一次进程，停下后自动归档（core 的 agent.archive 返回 status=stopping）。
+  const archiveText =
+    a.status === "stopping"
+      ? "停止已经超时：归档后平台再结束一次进程，停下后自动归档。"
+      : a.dotId
+        ? "归档后会告诉它的 Dot；之后可以重新打开。"
+        : "归档后不再占工作区；之后可以重新打开。";
+
+  const menu: MenuEntry[] = [
+    agentInterruptible(a.status) && {
+      label: "中断这一轮",
+      icon: "pause",
+      disabled: busy || a.interruptRequested,
+      title: a.interruptRequested ? "已要求中断" : "中断这一轮，Agent 回到空闲",
+      onSelect: () => interrupt.mutate(),
+    },
+    handoverAgentProblem(a) === null && { label: "交给 Dot 接管", icon: "arrowRight", onSelect: () => setDialog("handover") },
+    // 归档只在它停下以后出现（还在跑的先停止）
+    archiveBlock === null && { label: "归档", icon: "folder", disabled: busy, title: archiveText, onSelect: () => setDialog("archive") },
+  ];
+  const hasMenu = menu.some(Boolean);
+
+  const drawer = (
+    <Drawer open={d.isOpen} onClose={d.close} onBack={d.canBack ? d.back : undefined}>
+      {d.top?.kind === "wo" && <WorkOrderPanel key={d.top.id} workOrderId={d.top.id} onOpenAgent={(id) => d.push({ kind: "agent", id })} />}
+      {d.top?.kind === "agent" && <AgentPanel key={d.top.id} agentId={d.top.id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />}
+    </Drawer>
+  );
 
   return (
-    <section className="column center">
-      <div className="column-head" style={{ flexWrap: "wrap" }}>
-        <h1 style={{ minWidth: 0 }}>{a.title}</h1>
-        <StatusBadge status={a.status} text={label(agentStatus, a.status)} />
-        {note && <span className="muted small">{note}</span>}
-        {a.preset === "full_access" && <span className="tag danger">完全访问</span>}
-        {a.network && <span className="tag danger">联网</span>}
-        {a.dotId === null && <span className="tag">你直接管</span>}
-        <span className="spacer" />
-        <AgentActions a={a} />
-      </div>
-      <div className="stream" ref={ref}>
-        <div style={{ display: "grid", gap: 6, marginBottom: 12 }}>
-          <AgentMeta a={a} />
-          {handoverAgentProblem(a) === null && <Handover a={a} />}
-          <Fold summary="任务简报">
-            <div className="msg-text">{a.brief}</div>
-          </Fold>
-          {requests.map((r) => (
-            <RequestCard key={r.id} request={r} />
-          ))}
-        </div>
-        <AgentTimeline agentId={agentId} />
-      </div>
-      <Outbox title="待发列表：还没发出去的消息" messages={a.outbox} />
-      {a.stopping && <Outbox title="停止时没发出去的消息" messages={a.stopping.droppedMessages} />}
-      <Composer
-        placeholder={`给 ${a.title} 发消息`}
-        disabledReason={blocked}
-        onSend={(text) => send.mutateAsync({ text, mode })}
-        pending={send.isPending}
-        error={send.error}
-        hint={sendModeHint[mode]}
-        controls={
-          <span className="segmented" role="radiogroup" aria-label="发送方式">
-            {MODES.map((m) => (
-              <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? "on" : undefined} onClick={() => setMode(m)}>
-                {sendMode[m]}
-              </button>
+    <ConversationLayout
+      variant="page"
+      scrollRef={scrollRef}
+      title={
+        <TopbarTitle crumb={{ href: links.agents(filter), label: "Agent" }} status={<StatusDot status={a.status} label={label(agentStatus, a.status)} />}>
+          {a.title}
+        </TopbarTitle>
+      }
+      actions={
+        <>
+          {a.status === "archived" && (
+            <Button disabled={busy} onClick={() => reopen.mutate()}>
+              重新打开
+            </Button>
+          )}
+          {agentStoppable(a.status) && (
+            <Button icon="stop" disabled={busy} title="停止这个 Agent（会先弹出确认）" onClick={() => setDialog("stop")}>
+              停止
+            </Button>
+          )}
+          {hasMenu && <Menu label="更多操作" items={menu} />}
+        </>
+      }
+      drawer={drawer}
+      composer={
+        <Composer
+          placeholder={`给 ${a.title} 发消息`}
+          disabledReason={blocked}
+          onSend={(text) => send.mutateAsync({ text, mode })}
+          pending={send.isPending}
+          error={send.error}
+          hint={`${sendMode[mode]}：${sendModeHint[mode]}`}
+          controls={<ModeSelect mode={mode} onChange={setMode} disabled={!!blocked} />}
+        />
+      }
+    >
+      <div className="ag-detail">
+        {note && <div className={`notice${a.status === "failed" ? " danger" : a.status === "stopped" ? " info" : ""}`}>{note}</div>}
+        {/* 只在还在停下时显示：归档以后又重新打开，这句就过时了。 */}
+        {archiveNoteShown(archiveNote, a.status) && <div className="notice info">{archiveNote}</div>}
+        {(interrupt.error || reopen.error) && <ErrorBox error={interrupt.error ?? reopen.error} />}
+        <Summary a={a} onOpenWorkOrder={(id) => d.open({ kind: "wo", id })} />
+        <AgentMeta a={a} />
+        {requests.length > 0 && (
+          <div className="ag-requests">
+            {requests.map((r) => (
+              <div key={r.id} id={`ag-req-${r.id}`}>
+                <RequestCard request={r} />
+              </div>
             ))}
-          </span>
-        }
-      />
-    </section>
+          </div>
+        )}
+        <AgentTimeline agentId={agentId} brief={a.brief} createdAt={a.createdAt} pendingRequestIds={requests.map((r) => r.id)} />
+        <Outbox title="待发列表：还没发出去的消息" messages={a.outbox} />
+        {a.stopping && <Outbox title="停止时没发出去的消息" messages={a.stopping.droppedMessages} />}
+      </div>
+
+      <ConfirmDialog
+        open={dialog === "stop"}
+        title={`停止「${a.title}」？`}
+        confirmLabel="停止"
+        pending={stop.isPending}
+        error={stop.error}
+        onConfirm={() => stop.mutate()}
+        onCancel={() => {
+          stop.reset();
+          setDialog(null);
+        }}
+      >
+        <p>会结束它的进程，这一轮做到一半的也停下；还没发出去的消息不再发。停下后可以归档。</p>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={dialog === "archive"}
+        title={`归档「${a.title}」？`}
+        confirmLabel={a.dotId ? "归档（会告诉 Dot）" : "归档"}
+        confirmVariant="primary"
+        pending={archive.isPending}
+        error={archive.error}
+        onConfirm={() => archive.mutate()}
+        onCancel={() => {
+          archive.reset();
+          setDialog(null);
+        }}
+      >
+        <p>{archiveText}</p>
+      </ConfirmDialog>
+      {handoverAgentProblem(a) === null && <HandoverDialog a={a} open={dialog === "handover"} onClose={() => setDialog(null)} />}
+    </ConversationLayout>
+  );
+}
+
+export function AgentDetail({ agentId, filter = {} }: { agentId: string; filter?: AgentFilter }) {
+  const agent = useAgent(agentId);
+  if (agent.data) return <DetailView a={agent.data} filter={filter} />;
+  return (
+    <ConversationLayout variant="page" title={<TopbarTitle crumb={{ href: links.agents(filter), label: "Agent" }}>{""}</TopbarTitle>}>
+      {agent.isPending ? <Loading /> : <ErrorBox error={agent.error} />}
+    </ConversationLayout>
   );
 }
