@@ -13,6 +13,7 @@ import {
 import { ids, type DotMessage } from "@opendots/contracts";
 import { COMPACTION_FAILED_RESUME_TEXT, FLUSH_TOOL_BLOCK_TEXT, SERIALIZED_REQUEST_NOTE } from "./runtime.ts";
 import { estimateContextTokens } from "./stream.ts";
+import { addInfoTask } from "./testing/e2-fixtures.ts";
 import { createDotEnv, Gate, gated, type DotEnv, type DotEnvOptions } from "./testing/faux.ts";
 
 interface Call {
@@ -671,5 +672,274 @@ describe("要接着做的压缩失败（审查修正）", () => {
     expect(text(msgs.at(-2)!.message)).toContain(COMPACTION_FAILED_RESUME_TEXT);
     expect(text(msgs.at(-1)!.message)).toBe("接着做完了");
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
+  });
+});
+
+describe("整体审查的修正（races、restart、cost）", () => {
+  test("races-1：退避重试中点现在压缩、一条原文都不保留：那条没回复的输入带进新会话，接着回复它", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, keepRecentTokens: 0 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    const old = env.sessionId();
+    env.faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable: overloaded" }),
+      fauxAssistantMessage("没有要存的"),
+      fauxAssistantMessage(SUMMARY),
+      fauxAssistantMessage("收到第二条"),
+    ]);
+    env.send("第二条");
+    await env.timers.nextTimer();
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "completed", memoryFlush: "done" });
+    expect(c!.cutOrdinal).not.toBeNull();
+    expect(env.sessionId()).not.toBe(old);
+    const msgs = live(env);
+    // 种子合进了那条输入（一条用户消息）；不是紧急压缩，没有紧急压缩的那句话
+    expect(text(msgs[0]!.message)).toContain("第二条");
+    expect(text(msgs[0]!.message)).not.toContain("紧急压缩");
+    expect(text(msgs.at(-1)!.message)).toBe("收到第二条");
+    expect(env.faux.state.callCount).toBe(5);
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
+  });
+
+  test("races-1：手动压缩时你暂停了正在跑的一轮、那条输入大到带上就到触发点：不带原文，恢复后照样接着回复它", async () => {
+    const env = await setup();
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage("不会用到")), fauxAssistantMessage(SUMMARY), fauxAssistantMessage("收到长消息")]);
+    env.send("长".repeat(5000));
+    await gate.entered;
+    triggerAbove(env, 2000);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    env.host.run("dot.pause", { dotId: env.dotId });
+    await env.idle();
+    expect(gate.aborted).toBe(true);
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "completed", memoryFlush: "cut_short" });
+    // 带上它就到触发点：照平常选原文（一条都不保留），新会话只有种子
+    expect(c!.cutOrdinal).toBeNull();
+    expect(c!.tokensAfter!).toBeLessThan(env.host.state.settings().usage.warnAbsoluteTokens);
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", compacting: false });
+    expect(live(env)).toHaveLength(1);
+    env.host.run("dot.resume", { dotId: env.dotId });
+    await env.idle();
+    // 那条输入已经标为送达，没有回复：接着做，不等下一条投递
+    expect(text(live(env).at(-1)!.message)).toBe("收到长消息");
+    expect(env.faux.state.callCount).toBe(4);
+  });
+
+  test("races-1：连同保留的原文会到触发点：只把那条没回复的输入带进新会话，接着回复它", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, keepRecentTokens: 20_000 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("中".repeat(1500));
+    await env.idle();
+    // 触发点只比现在高一点：保留的原文（第一轮）加上种子就到，只带这条输入到不了
+    triggerAbove(env, 50);
+    const old = env.sessionId();
+    env.faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable: overloaded" }),
+      fauxAssistantMessage("没有要存的"),
+      fauxAssistantMessage(SUMMARY),
+      fauxAssistantMessage("收到第二条"),
+    ]);
+    env.send("第二条");
+    await env.timers.nextTimer();
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "completed" });
+    const input = rows(env, old).find((m) => m.role === "user" && text(m.message).includes("第二条"))!;
+    expect(c!.cutOrdinal).toBe(input.ordinal);
+    const msgs = live(env);
+    expect(msgs.some((m) => text(m.message).includes("中".repeat(1500)))).toBe(false);
+    expect(text(msgs[0]!.message)).toContain("第二条");
+    expect(text(msgs.at(-1)!.message)).toBe("收到第二条");
+    expect(env.faux.state.callCount).toBe(5);
+  });
+
+  test("races-2：退避重试中点现在压缩、存记忆之后失败：追加平台通知，在旧会话上回复那条输入", async () => {
+    const env = await setup();
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    const old = env.sessionId();
+    const bad = () => toolUse(fauxToolCall("agent_list", {}));
+    env.faux.setResponses([
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable: overloaded" }),
+      fauxAssistantMessage("没有要存的"),
+      bad(),
+      bad(),
+      bad(),
+      fauxAssistantMessage("收到第二条"),
+    ]);
+    env.send("第二条");
+    await env.timers.nextTimer();
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "failed", resume: false });
+    expect(env.sessionId()).toBe(old);
+    const msgs = live(env);
+    expect(text(msgs.at(-2)!.message)).toContain(COMPACTION_FAILED_RESUME_TEXT);
+    expect(text(msgs.at(-1)!.message)).toBe("收到第二条");
+    expect(env.faux.state.callCount).toBe(7);
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
+  });
+
+  test("races-3：压缩期间信息搜集花到了日花费上限：压缩结束后补查，暂停并通知", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    const sid = env.sessionId();
+    env.host.mutate((d) => {
+      d.put("dotSessions", { ...d.get("dotSessions", sid)!, toolsetVersion: 2 });
+    });
+    const startedAt = new Date(env.host.clock.nowMs()).toISOString();
+    const usage = (costUsd: number) => ({ modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 0, outputTokens: 0, costUsd });
+    addInfoTask(env.host, { id: "it_run", dotId: env.dotId, status: "running", completedAt: null, startedAt, usage: usage(0.1) });
+    addInfoTask(env.host, { id: "it_q", dotId: env.dotId, status: "queued", completedAt: null, startedAt: null, usage: usage(0) });
+    await env.idle();
+    const gate = new Gate();
+    env.faux.setResponses([gated(gate, fauxAssistantMessage(SUMMARY))]);
+    env.host.run("dot.compact", { dotId: env.dotId, trigger: "manual" });
+    await gate.entered;
+    env.host.mutate((d) => d.update("infoTasks", "it_run", { status: "completed", completedAt: startedAt, usage: usage(1.5) }));
+    await Promise.resolve();
+    gate.open();
+    await env.idle();
+    await env.idle();
+    expect(compactions(env)[0]).toMatchObject({ status: "completed" });
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost", compacting: false });
+    expect(env.host.state.get("infoTasks", "it_q")!.status).toBe("queued");
+  });
+
+  test("restart-resume-notice-lost：要接着做的压缩失败、通知还没追加就崩溃：重启后补上通知并接着做", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, autoFailuresMax: 1 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    triggerAbove(env, 2000);
+    const old = env.sessionId();
+    const bad = () => toolUse(fauxToolCall("agent_list", {}));
+    env.faux.setResponses([toolUse(fauxToolCall("agent_list", {})), fauxAssistantMessage("没有要存的"), bad(), bad(), bad()]);
+    const hold = env.host.hold((cmd) => cmd.body.type === "dot.message.append" && JSON.stringify(cmd.body.payload).includes(COMPACTION_FAILED_RESUME_TEXT));
+    env.send("长".repeat(5000));
+    await hold.reached;
+    expect(compactions(env)[0]).toMatchObject({ status: "failed", resume: true });
+    env.faux.setResponses([fauxAssistantMessage("接着做完了")]);
+    await env.restart();
+    hold.release();
+    await env.idle();
+    expect(env.sessionId()).toBe(old);
+    const msgs = live(env);
+    expect(text(msgs.at(-2)!.message)).toContain(COMPACTION_FAILED_RESUME_TEXT);
+    expect(text(msgs.at(-1)!.message)).toBe("接着做完了");
+    // 再对齐一次也不重复追加
+    await env.manager.wake(env.dotId);
+    await env.idle();
+    expect(live(env).filter((m) => text(m.message).includes(COMPACTION_FAILED_RESUME_TEXT))).toHaveLength(1);
+  });
+
+  test("restart-resume-notice-lost：dot.compact 动作失败、由决策函数记失败（结果处理）：同样补上通知并接着做", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, compaction: { ...s.compaction, autoFailuresMax: 1 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    triggerAbove(env, 2000);
+    const old = env.sessionId();
+    const bad = () => toolUse(fauxToolCall("agent_list", {}));
+    env.faux.setResponses([toolUse(fauxToolCall("agent_list", {})), fauxAssistantMessage("没有要存的"), bad(), bad(), bad(), fauxAssistantMessage("接着做完了")]);
+    // runtime 自己记失败被拒：动作抛错（执行器之后由结果处理记失败）
+    env.host.rejectNext((cmd) => cmd.body.type === "dot.compaction.fail", "internal", "数据库忙");
+    env.send("长".repeat(5000));
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ status: "summarizing" });
+    expect(env.effectErrors.length).toBeGreaterThan(0);
+    expect(env.host.run("dot.compaction.fail", { compactionId: c!.id, error: "压缩动作失败：数据库忙", toContextFull: false }, "runtime").status).toBe("accepted");
+    await env.idle();
+    expect(env.sessionId()).toBe(old);
+    const msgs = live(env);
+    expect(text(msgs.at(-2)!.message)).toContain(COMPACTION_FAILED_RESUME_TEXT);
+    expect(text(msgs.at(-1)!.message)).toBe("接着做完了");
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "idle", compacting: false });
+  });
+
+  test("restart-emergency-coveredfrom-lost：紧急压缩在换会话时重启：种子照样写摘要覆盖的起点", async () => {
+    const env = await setup({ model: { contextWindow: 60_000 } });
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    env.faux.setResponses([toolUse(fauxToolCall("agent_list", {})), fauxAssistantMessage(SUMMARY)]);
+    env.nextReading = 70_000;
+    const hold = env.host.hold((cmd) => cmd.body.type === "dot.session.compacted");
+    env.send("第二条");
+    await hold.reached;
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ trigger: "emergency", status: "swapping" });
+    env.faux.setResponses([fauxAssistantMessage("接着做完了")]);
+    const m = await env.restart();
+    hold.release();
+    await m.compact(env.dotId, c!.id);
+    await env.idle();
+    expect(env.host.state.get("dotCompactions", c!.id)).toMatchObject({ status: "completed" });
+    const seed = text(live(env)[0]!.message);
+    expect(seed).toContain("摘要只覆盖了从");
+    expect(seed).not.toContain("摘要没有覆盖新的原文");
+  });
+
+  test("cost-1：要接着做的压缩之后，这一批的请求计数接着算，不清零", async () => {
+    const env = await setup();
+    env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, modelRequestsPerBatch: 2 } }));
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    triggerAbove(env, 2000);
+    env.faux.setResponses([
+      toolUse(fauxToolCall("agent_list", {})),
+      fauxAssistantMessage("没有要存的"),
+      fauxAssistantMessage(SUMMARY),
+      toolUse(fauxToolCall("agent_list", { status: "running" })),
+      toolUse(fauxToolCall("agent_list", {})),
+      fauxAssistantMessage("不该发出"),
+    ]);
+    env.send("长".repeat(5000));
+    await env.idle();
+    const [c] = compactions(env);
+    expect(c).toMatchObject({ trigger: "threshold", resume: true, status: "completed" });
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "runaway_model_requests" });
+    // 第一轮、这一批的第 1 次、存记忆、摘要、新会话上的第 2 次；第 3 次被挡下
+    expect(env.faux.state.callCount).toBe(5);
+  });
+
+  test("cost-2：紧急压缩出来的新会话第一次请求就静默超长：不再紧急压缩，进 context_full（一次输入只试一次）", async () => {
+    const env = await setup({ model: { contextWindow: 60_000 } });
+    env.faux.setResponses([fauxAssistantMessage("第一轮")]);
+    env.send("在吗");
+    await env.idle();
+    // 摘要请求的回复工厂里设下一次的读数：换会话后第一次正式请求也超过窗口
+    const again = () => {
+      env.nextReading = 70_000;
+      return fauxAssistantMessage(SUMMARY);
+    };
+    env.faux.setResponses([toolUse(fauxToolCall("agent_list", {})), again, toolUse(fauxToolCall("agent_list", {})), again, fauxAssistantMessage("不该发出")]);
+    env.nextReading = 70_000;
+    env.send("第二条");
+    await env.idle();
+    expect(compactions(env)).toHaveLength(1);
+    expect(env.host.dot(env.dotId)).toMatchObject({ status: "context_full", compacting: false });
+    expect(env.host.state.find("notifications", { kind: "context_full" })).toHaveLength(1);
+    expect(env.faux.state.callCount).toBe(4);
   });
 });

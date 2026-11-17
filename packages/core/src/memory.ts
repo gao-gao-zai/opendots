@@ -6,6 +6,7 @@ import {
   AgentTurn,
   DEFAULT_SETTINGS,
   Dot,
+  DotCompaction,
   DotMessage,
   DotSession,
   DotTurn,
@@ -146,6 +147,8 @@ const M3_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   dots: { schema: Dot, keys: ["compacting"] },
   dotSessions: { schema: DotSession, keys: ["compactionId", "parentSessionId", "seedCount", "contextTokensEstimated", "compactFailures"] },
   dotTurns: { schema: DotTurn, keys: ["purpose"] },
+  // 整体审查后加的（restart-emergency-coveredfrom-lost）：之前的 dot_compaction.updated 事件没有它。
+  dotCompactions: { schema: DotCompaction, keys: ["coveredFrom"] },
 };
 
 /** 补上里程碑 2、3 的新字段（m2-spec 7.7、m3-spec 2.2）。字段都在时原样返回同一个对象。 */

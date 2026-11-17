@@ -461,6 +461,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       flushFromOrdinal: z.number().int().nonnegative().nullable().optional(),
       method: E.CompactionMethod.optional(),
       summary: S.optional(),
+      /** 序列化的摘要覆盖的最早时间（DotCompaction.coveredFrom），和摘要一起写。 */
+      coveredFrom: z.string().nullable().optional(),
       tokensBefore: z.number().int().nonnegative().optional(),
       turnIds: z.array(S).optional(),
     }),

@@ -138,6 +138,7 @@ function compaction(over: Partial<DotCompaction> = {}): DotCompaction {
     tokensAfter: 30_000,
     cutOrdinal: 20,
     summary: "## 摘要\n做到一半",
+    coveredFrom: null,
     costUsd: 0.12,
     turnIds: [],
     error: null,

@@ -97,7 +97,11 @@ export interface PrepareNewSessionInput {
   flushFromOrdinal: number | null;
   /** 要带进新会话的用户原话的来源，顺序不限（prepareNewSession 按时间排、从新往旧取）。 */
   userMessages: readonly UserMessageSource[];
-  /** trigger 是 emergency 时必填，其他为 null。 */
+  /**
+   * trigger 是 emergency 时必填。其他压缩打断了一段没有回复的输入时（整体审查 races-1），runtime 也用它把那段输入原样带上
+   * （这里照样不受"不保留原文"管、不参加"到触发点"的判断；带上以后到不到触发点由 runtime 看 tokensAfter 再定）；
+   * 那时不写紧急压缩的那句话，summaryFrom 不用。其余为 null。
+   */
   emergency: EmergencyInput | null;
   /** 新会话的系统提示词和工具集（估算用）。 */
   systemPrompt: string;
@@ -381,7 +385,7 @@ function seedItems(input: PrepareNewSessionInput, userMessages: readonly UserMes
     renderItem(n, "dot", "compaction_summary", { from_dot: input.dotId, compaction: input.compactionId }, input.summary),
   ];
   for (const u of userMessages) items.push(renderItem(n, "user", "earlier_user_message", { delivery: u.deliveryId ?? "", at: u.at }, u.text));
-  if (input.emergency) items.push(renderItem(n, "platform", "compaction", {}, emergencyNote(input.emergency.summaryFrom)));
+  if (input.emergency && input.trigger === "emergency") items.push(renderItem(n, "platform", "compaction", {}, emergencyNote(input.emergency.summaryFrom)));
   return items;
 }
 
