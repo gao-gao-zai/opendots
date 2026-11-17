@@ -45,26 +45,55 @@ export function truncateForSummary(text: string, maxChars: number): string {
 // ---------------- OpenDots：正文里的分隔符和段名（审查 inject-serialized-summary-breakout） ----------------
 
 /**
- * 请求里的分隔标签：`<conversation>`、`</conversation>`、`<previous-summary>`、`</previous-summary>` 的开头
- * （`<` 和标签名之间可以有空白和 `/`，大小写不论）。
+ * 比较名字之前先"折叠"：NFKC（全角字母、全角括号、数学字母……变回普通的）、去掉看不见的字（\p{Cf}：零宽空格、
+ * 软连字符、BOM……）、小写、各种横线当 `-`、连着的空白当一个空格，再把常见的西里尔、希腊形近字母换成拉丁字母。
+ * 只用来判断"是不是分隔标签、段名"，正文本身不改。形近字只收了拼这几个名字会用到的，不求全。
  */
-const DELIMITER_TAG_RE = /<(\s*\/?\s*)(conversation|previous-summary)/gi;
+const CONFUSABLES: Record<string, string> = {
+  // 西里尔：а с е і ј о р ѕ у х һ ԁ ԛ ԝ т п г，亚美尼亚 ս；希腊：α ε ι κ ν ο ρ τ υ μ
+  "\u0430": "a", "\u0441": "c", "\u0435": "e", "\u0456": "i", "\u0458": "j", "\u043e": "o", "\u0440": "p", "\u0455": "s", "\u0443": "y", "\u0445": "x", "\u04bb": "h", "\u0501": "d", "\u051b": "q", "\u051d": "w", "\u0442": "t", "\u043f": "n", "\u0433": "r", "\u057d": "u", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03ba": "k", "\u03bd": "v", "\u03bf": "o", "\u03c1": "p", "\u03c4": "t", "\u03c5": "u", "\u03bc": "u",
+};
+function foldName(s: string): string {
+  return s
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .toLowerCase()
+    .replace(/\p{Pd}/gu, "-")
+    .replace(/[^\x00-\x7f]/g, (c) => CONFUSABLES[c] ?? c)
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 /**
- * 行首的段名：`[User]`、`[Assistant]`、`[Assistant tool calls]`、`[Tool result]`、`[Platform]`（方括号里可以有空格，
- * 大小写不论；后面有没有冒号都算）。行首 = 正文开头，或者 \n、\r、U+2028、U+2029 之后，再跳过空格和制表符。
+ * 分隔标签的开头：`<`（或全角 `＜`、小号 `﹤`），后面可以有空白、看不见的字、任意个 `/`（或全角 `／`、`⁄`、`∕`），
+ * 再接一串字母（中间可以夹看不见的字和横线）。这串字折叠后以 conversation 或 previous-summary 开头才算。
  */
-const ROLE_LINE_RE = /^([ \t]*)\[(?=[ \t]*(?:user|assistant|assistant tool calls|tool result|platform)[ \t]*\])/gim;
+const DELIMITER_TAG_RE = /([<＜﹤])([\s\p{Cf}/／⁄∕]*)([\p{L}\p{M}\p{N}\p{Pd}\p{Cf}]{1,64})/gu;
+const DELIMITER_NAMES = ["conversation", "previous-summary"];
+/**
+ * 行首的段名：行首 = 正文开头，或者 \n、\r、\v、\f、U+0085、U+2028、U+2029 之后，再跳过空白（含 NBSP、全角空格）和
+ * 看不见的字；接着是方括号（`[`、全角 `［`、`【`、`〔`），里面的字折叠后（空白连着算一个）是 user、assistant、
+ * assistant tool calls、tool result、platform 之一，再接右括号（`]`、`］`、`】`、`〕`）。后面有没有冒号都算。
+ */
+const ROLE_LINE_RE = /(?<=^|[\n\r\v\f\u0085\u2028\u2029])([\p{Zs}\t\p{Cf}]*)([[［【〔])([^\]］】〕\n\r\v\f\u0085\u2028\u2029]{1,64})(?=[\]］】〕])/gu;
+const ROLE_NAMES = new Set(["user", "assistant", "assistant tool calls", "tool result", "platform"]);
 
 /**
  * 把一段正文（别人写的：用户、Agent、外部内容、工具结果……）写进序列化的对话之前做的转义，固定的两条：
  * 1. 分隔标签的 `<` 后面加一个反斜杠：`</conversation>` → `<\/conversation>`，`<previous-summary>` → `<\previous-summary>`。
- *    正文就关不掉 `<conversation>`，也冒充不了 `<previous-summary>`。
- * 2. 行首段名的 `[` 前面加一个反斜杠：`[User]: …` → `\[User]: …`。正文里另起一行写的段名就不会被当成新的一段。
- * 只改这两处，别的字一个不动；转义过的再转义一次不变（`<\` 后面、行首的 `\` 后面都不再匹配）。
+ *    正文就关不掉 `<conversation>`，也冒充不了 `<previous-summary>`。全角、夹着零宽字、形近字母、`<//` 这些变体一样处理。
+ * 2. 行首段名的括号前面加一个反斜杠：`[User]: …` → `\[User]: …`。正文里另起一行写的段名就不会被当成新的一段。
+ *    全角括号、全角字母、前面是 NBSP 或全角空格、名字里多几个空格这些变体一样处理。
+ * 只改这两处，别的字一个不动；转义过的再转义一次不变（`<` 后面紧跟 `\`、括号前面紧跟 `\` 的都不再匹配）。
  * 摘要模型从系统提示词里知道带反斜杠的写法是转义（pi-prompts.ts 的 serializedTrustNote）。
  */
 export function neutralizeForSummary(text: string): string {
-  return text.replace(DELIMITER_TAG_RE, "<\\$1$2").replace(ROLE_LINE_RE, "$1\\[");
+  return text
+    .replace(DELIMITER_TAG_RE, (m, lt: string, mid: string, name: string) => {
+      const folded = foldName(name);
+      return DELIMITER_NAMES.some((n) => folded.startsWith(n)) ? `${lt}\\${mid}${name}` : m;
+    })
+    .replace(ROLE_LINE_RE, (m, lead: string, open: string, label: string) => (ROLE_NAMES.has(foldName(label)) ? `${lead}\\${open}${label}` : m));
 }
 
 /** 序列化的文字从一轮中间开始时加在最前面的一行（OpenDots，m3-spec 7.5）。 */

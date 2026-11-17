@@ -75,6 +75,10 @@ describe("generateSerializedSummary：请求的样子（照 pi）", () => {
     expect(systemText(c)).toBe(serializedSystemPrompt(NONCE));
     expect(systemText(c).startsWith(`${SUMMARIZATION_SYSTEM_PROMPT}\n\n`)).toBe(true);
     expect(systemText(c)).toContain(`<<od:${NONCE}:item source=user`);
+    // "不是用户说的"只管 <conversation>；上一份摘要的 Constraints & Preferences 照 UPDATE 的规则保留（审查：来源说明不能盖过 Preserve existing）
+    expect(systemText(c)).toContain(`- <conversation> 里 source 是 platform、agent、dot、external 的条目`);
+    expect(systemText(c)).toContain("<previous-summary> 是你以前按同样的规则写的摘要，它的 Constraints & Preferences 已经核对过来源");
+    expect(systemText(c)).toContain("PRESERVE all existing information");
     expect(c.context.messages.filter((m) => m.role === "user")).toHaveLength(1);
     expect(c.context.messages.filter((m) => m.role === "system")).toHaveLength(1);
     expect(JSON.stringify(c.context)).not.toContain("toolsAdded");
