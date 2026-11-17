@@ -1875,6 +1875,7 @@ export class DotRuntime {
           try {
             r = await generateSerializedSummary({
               messages,
+              nonce: session.nonce,
               previousSummary: previous,
               model,
               ...(apiKey !== undefined ? { apiKey } : {}),
