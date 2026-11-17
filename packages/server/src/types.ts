@@ -57,7 +57,8 @@ export interface ReadStore extends StateView {
   items(agentId: string, after: number, limit: number): Item[];
   /**
    * 在一个 Dot 自己的 live 记忆里全文搜索（m3-spec 4.2）：memory_search 工具和 HTTP 层用。不进 StateView，决策函数用不到。
-   * SqliteStore 用 FTS5（词都 ≥ 3 个字时）或逐条扫描（B 块）；内存的实现一律逐条扫描（D 块）。两种结果的格式一样。
+   * SqliteStore 用 FTS5（词都 ≥ 3 个字、不含控制字符时）或逐条扫描（B 块）；内存的实现（FakeHost）一律逐条扫描，
+   * 但 method 照 SQLite 的规则报（memory/search.ts 的 canUseFts），片段也用同一个函数。两种结果的格式一样。
    * 用了哪种办法由实现决定并在结果里说明（method），调用方（memory_search 的"按逐条扫描找的"）不再自己切词判断。
    */
   searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult;
@@ -67,7 +68,7 @@ export interface ReadStore extends StateView {
 export interface MemorySearchResult {
   /** 命中的记忆，FTS5 按 bm25 排，逐条扫描按更新时间倒序；最多 limit 条。 */
   hits: MemorySearchHit[];
-  /** fts：FTS5；scan：有不到三个字的词（或内存的实现），逐条扫描。 */
+  /** fts：FTS5；scan：有不到三个字的词或含控制字符的词，逐条扫描（内存的实现照同一规则报，实际都是逐条扫描）。 */
   method: "fts" | "scan";
 }
 

@@ -2,7 +2,8 @@
 // Dot 对话页顶部：状态、会话选择、暂停/恢复/重试/新开会话；横幅显示"上下文已满"（m1-spec 3.8）。
 // 里程碑 2：标出总 Dot；M1 留下的旧会话（toolsetVersion 低于当前版本）提示新开会话（m2-spec 3.6）。
 // 里程碑 3（m3-spec 7.8、7.9、7.12、9.2）：用量显示"上下文 N / 触发点 M"，"正在压缩：…"徽标，"现在压缩"按钮，
-// "新开会话"先确认；去掉"用量快满了"的横幅，context_full 横幅改成"重试压缩"和"新开会话"，自动压缩失败到上限的横幅。
+// "新开会话"先确认；去掉"用量快满了"的横幅，context_full 横幅改成"重试压缩"和"新开会话"，自动压缩失败到上限的横幅；
+// 模型没报上下文窗口时提示按多少 token 触发压缩（7.1 末段）。
 import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -20,6 +21,8 @@ import {
   compactingBadgeText,
   contextFullText,
   lastFailedCompaction,
+  latestContextFullNotice,
+  noContextWindowText,
   usageText,
 } from "./compaction.ts";
 
@@ -50,13 +53,17 @@ function confirmNewSession(go: () => void): void {
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
   const a = useDotActions(dot);
   const dots = useDots();
+  const settings = useSettings();
   const compactions = useDotCompactions(dot.id);
   const busy = a.pause.isPending || a.resume.isPending || a.retry.isPending || a.newSession.isPending || a.compact.isPending;
   const sorted = [...sessions].sort((x, y) => y.startedAt.localeCompare(x.startedAt));
   const current = sessions.find((s) => s.id === dot.currentSessionId);
   const error = a.pause.error ?? a.resume.error ?? a.retry.error ?? a.newSession.error ?? a.compact.error;
-  const trigger = dots.data?.items.find((d) => d.id === dot.id)?.compactionTrigger ?? null;
+  const listItem = dots.data?.items.find((d) => d.id === dot.id);
+  const trigger = listItem?.compactionTrigger ?? null;
   const usage = usageText(current?.lastContextTokens, trigger);
+  // 模型没报窗口（m3-spec 7.1 末段、9.2）：照样按 warnAbsoluteTokens 自动压缩，也能手动压缩
+  const noWindow = noContextWindowText(listItem, settings.data?.usage.warnAbsoluteTokens);
   const active = activeCompaction(compactions.data?.items ?? []);
   const compacting = dot.compacting || active !== null;
   return (
@@ -125,6 +132,11 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
           新开会话
         </button>
       </div>
+      {noWindow && (
+        <div className="banner tone-muted">
+          <span className="grow">{noWindow}</span>
+        </div>
+      )}
       {dot.status === "error" && dot.errorMessage && (
         <div className="banner tone-bad">
           <span className="grow">出错：{dot.errorMessage}</span>
@@ -159,7 +171,7 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
   if (!contextFull && !failLimit && !oldToolset && !noMemoryTools) return null;
   const busy = newSession.isPending || compact.isPending || dot.rotating || dot.compacting;
   // context_full 的文字（m3-spec 7.9）：通知里有按估算写好的那句就照用，没有时按最近一次失败的压缩写
-  const fullNotice = contextFull ? (unread.data?.items.find((n) => n.kind === "context_full" && n.dotId === dot.id) ?? null) : null;
+  const fullNotice = contextFull ? latestContextFullNotice(unread.data?.items ?? [], dot.id) : null;
   const lastFailed = lastFailedCompaction(list);
   return (
     <>

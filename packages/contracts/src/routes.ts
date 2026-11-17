@@ -151,9 +151,10 @@ export interface McpToolsResponse {
 
 /**
  * GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null），
- * 和当前会话的压缩触发点 token 数（m3-spec 9.1，网页算百分比用；算不出时为 null）。
+ * 和当前会话的压缩触发点 token 数（m3-spec 9.1，网页算百分比用；算不出时为 null），
+ * 以及模型的上下文窗口 token 数（0 表示模型没报窗口，网页提示按 warnAbsoluteTokens 触发压缩，m3-spec 7.1、9.2）。
  */
-export type DotListItem = Dot & { toolsetVersion: number | null; compactionTrigger: number | null };
+export type DotListItem = Dot & { toolsetVersion: number | null; compactionTrigger: number | null; contextWindow: number };
 
 /** GET /dots/:id/memories 的每一项（m3-spec 9.1）：Memory 去掉正文，加上使用次数和最后使用时间。 */
 export type MemoryListItem = Omit<Memory, "body"> & { useCount: number; lastUsedAt: string | null };

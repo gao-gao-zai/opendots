@@ -32,6 +32,7 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
 import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
+import { contextWindowVia } from "./http/memory-reads.ts";
 import {
   checkInfoSettingsPatch,
   createInfoProbes,
@@ -679,6 +680,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           // /info-tasks/:id/pages 列出实际存下的网页（抓取失败的不存，编号可能不连续）
           listDir: (dir) => readdir(dir),
           staticDir: opts.staticDir ?? null,
+          // Dot 列表上的窗口和压缩触发点（m3-spec 7.1、9.1）：换了 Dot 的模型解析（测试里的 faux）时按它算，和 DotRuntime 用的一样；
+          // 不换时 HTTP 层按 resolveDotModel 的办法查内置目录（builtinContextWindow），不取密钥。
+          ...(opts.dot?.resolveModel ? { contextWindowOf: contextWindowVia(opts.dot.resolveModel) } : {}),
           logger,
         });
         app.http = await startHttpServer(httpApp, port);

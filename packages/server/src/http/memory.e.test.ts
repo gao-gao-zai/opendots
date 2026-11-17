@@ -241,9 +241,11 @@ describe("GET /dots 的 compacting 和 compactionTrigger（m3-spec 7.1、9.1）"
     seed(h);
     const body = await json<{ items: DotListItem[] }>(await h.request("GET", "/api/v1/dots"));
     const by = new Map(body.items.map((d) => [d.id, d] as const));
-    expect(by.get("dot_a")).toMatchObject({ compactionTrigger: 80_000, compacting: false });
-    expect(by.get("dot_b")).toMatchObject({ compactionTrigger: 150_000, compacting: true });
+    expect(by.get("dot_a")).toMatchObject({ compactionTrigger: 80_000, compacting: false, contextWindow: 100_000 });
+    expect(by.get("dot_b")).toMatchObject({ compactionTrigger: 150_000, compacting: true, contextWindow: 0 });
     expect(by.get("dot_c")?.compactionTrigger).toBeNull();
+    // 没有会话也带窗口（网页按它提示"没有上下文窗口信息"，m3-spec 7.1、9.2）
+    expect(by.get("dot_c")?.contextWindow).toBe(1_000_000);
   });
 
   it("不注入时按内置目录查：模型配置里写了窗口的优先，认不出的模型当成不知道窗口；查窗口出错不影响列表", async () => {

@@ -148,7 +148,7 @@ function compaction(over: Partial<DotCompaction> = {}): DotCompaction {
 
 const listOf = <T,>(items: T[]) => ({ items, nextCursor: null });
 const paged = <T,>(items: T[]) => ({ pages: [{ items, nextCursor: null }], pageParams: [null] });
-const dotItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 3, compactionTrigger: 120_000, ...over });
+const dotItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 3, compactionTrigger: 120_000, contextWindow: 150_000, ...over });
 
 function setup(fill: (qc: QueryClient) => void = () => {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });

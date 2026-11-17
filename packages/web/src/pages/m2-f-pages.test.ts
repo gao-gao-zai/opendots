@@ -56,7 +56,7 @@ import {
 import { boardColumns, closedCutoff, deadlineState, filterWorkOrders, planProgress, stallText, workOrderQuery } from "./work-orders/workOrders.ts";
 
 const NOW = new Date("2026-11-15T12:00:00.000Z");
-const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, compactionTrigger: null, ...over });
+const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, compactionTrigger: null, contextWindow: 128_000, ...over });
 
 describe("任务单看板", () => {
   it("按状态分栏；进行中的按截止时间，再按最近更新", () => {
