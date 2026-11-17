@@ -210,6 +210,17 @@ describe("失败（dot.compaction.fail）", () => {
     s.run("runtime", { type: "dot.compaction.fail", payload: { compactionId: m, error: "又坏了" } });
     expect(s.get("dots", dotId).status).toBe("context_full");
     expect(notificationsOf(s, "compaction_failed")).toHaveLength(1);
+    // 通知按失败时的状态说接下来会怎样，不说"在原来的会话上继续"
+    expect(notificationsOf(s, "compaction_failed")[0]!.body).toBe('前端 压缩失败：又坏了。上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。');
+  });
+
+  it("手动压缩在暂停时失败：通知说恢复后接着做", () => {
+    const { s, dotId } = setup();
+    s.run("user", { type: "dot.pause", payload: { dotId } });
+    const m = idOf(compact(s, dotId, "manual"));
+    s.run("runtime", { type: "dot.compaction.fail", payload: { compactionId: m, error: "超时" } });
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", compacting: false });
+    expect(notificationsOf(s, "compaction_failed")[0]!.body).toBe("前端 压缩失败：超时。它还暂停着，恢复后在原来的会话上继续。");
   });
 
   it("dot.compact 动作本身失败、压缩没结束的记失败（紧急的进 context_full）", () => {

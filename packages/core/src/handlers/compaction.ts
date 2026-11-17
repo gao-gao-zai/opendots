@@ -279,9 +279,19 @@ export function failCompaction(d: Draft, c: DotCompaction, reason: string, toFul
   if (toFull) {
     toContextFull(d, dot, `${name} 的上下文已满`, `${name} 压缩失败：${error}。可以点"重试压缩"，或者"新开会话"从头开始。`);
   } else {
-    notify(d, "compaction_failed", `${name} 压缩失败`, `${name} 压缩失败：${error}。它会在原来的会话上继续。`, { dotId: dot.id });
+    notify(d, "compaction_failed", `${name} 压缩失败`, `${name} 压缩失败：${error}。${failedNextStep(dot.status)}`, { dotId: dot.id });
   }
   d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+}
+
+/**
+ * compaction_failed 通知的后半句，按失败时 Dot 的状态说接下来会怎样（手动压缩可以从 context_full、error、paused 发起，7.12）。
+ */
+function failedNextStep(status: Dot["status"]): string {
+  if (status === "context_full") return `上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。`;
+  if (status === "error") return `它还停在出错状态，可以点"重试"或者"新开会话"。`;
+  if (status === "paused") return "它还暂停着，恢复后在原来的会话上继续。";
+  return "它会在原来的会话上继续。";
 }
 
 /**
