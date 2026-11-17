@@ -96,7 +96,8 @@ export interface OpenDotsOptions {
   createDriver?: (processes: ProcessManager) => AgentDriver;
   /**
    * 里程碑 4（m4-spec 2.5、13.3）：按种类换适配器（测试里换成假的）。codex 优先于 createDriver。
-   * 骨架阶段 claude、acp 还没接上：注册表对每个条目都给 Codex 的适配器，D 块接上 createDrivers.claude / acp。
+   * 不给的种类用 runtimeBindings 的真适配器（claude：@opendots/adapter-claude；acp：@opendots/adapter-acp）。
+   * 场景测试给 claude 用 FakeClaudeRunner 的 factory()，acp 用 FakeAcp 的 factory；检测另在 runtimeBindings 里换。
    */
   createDrivers?: DriverFactories;
   /** Dot 的模型（测试里换成 faux）。 */
@@ -386,6 +387,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     runnerEntry: bindings.claudeRunnerEntry(),
     sdkEntry: installedClaudeSdk ?? bindings.findClaudeSdk(paths.dataDir),
     logger: adapterLogger("claude"),
+    // 检测用的 runner 的环境变量：白名单，不联网、不带密钥（m4-spec 9.3），不读当前进程的环境
+    probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
   });
   // 检测进程的环境变量：和外部智能体一样按白名单从平台环境取（不联网、不带密钥，m4-spec 9.3），不读当前进程的环境
   const acpDeps = (rt: AgentRuntime): AcpDriverDeps => ({

@@ -8,7 +8,7 @@ import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, type AgentRuntime, type Command, t
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeClock, FakeReadStore, FakeSink } from "../http/test-helpers.ts";
 import { resolvePaths } from "../runtime/basics.ts";
-import { defaultRuntimeBindings, findClaudeSdkIn, type RuntimeBindings, type RuntimeProbeOutcome, type SpawnInstall } from "../runtimes/bindings.ts";
+import { defaultRuntimeBindings, type RuntimeBindings, type RuntimeProbeOutcome, type SpawnInstall } from "../runtimes/bindings.ts";
 import { fx } from "../store/fixtures.ts";
 import type { EffectContext } from "../types.ts";
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./runtimes.ts";
@@ -261,15 +261,22 @@ describe("辅助函数", () => {
     expect(defaultNpmCommand(join(empty, "node.exe"), "win32")).toEqual({ command: "npm.cmd", args: [] });
   });
 
-  it("findClaudeSdkIn：取版本号最大的一份", () => {
+  it("findClaudeSdk（后台用的那一份）：取版本号最大的一份；装到一半的 .staging-…、换下来的 .old-… 不认", () => {
+    const find = defaultRuntimeBindings.findClaudeSdk;
     const data = mkdtempSync(join(tmpdir(), "od-sdk-"));
-    expect(findClaudeSdkIn(data)).toBeNull();
+    const sdkDir = (v: string) => join(data, "claude-sdk", v, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+    expect(find(data)).toBeNull();
+    // 只剩暂存目录、旧目录（里面有入口文件）时也当没装
+    for (const v of [".staging-9.9.9-abcd1234", ".old-9.9.8-abcd1234"]) {
+      mkdirSync(sdkDir(v), { recursive: true });
+      writeFileSync(join(sdkDir(v), "sdk.mjs"), "");
+    }
+    expect(find(data)).toBeNull();
     for (const v of ["0.9.0", "0.10.2", "0.10.10"]) {
-      const dir = join(data, "claude-sdk", v, "node_modules", "@anthropic-ai", "claude-agent-sdk");
-      mkdirSync(dir, { recursive: true });
-      if (v !== "0.10.10") writeFileSync(join(dir, "sdk.mjs"), "");
+      mkdirSync(sdkDir(v), { recursive: true });
+      if (v !== "0.10.10") writeFileSync(join(sdkDir(v), "sdk.mjs"), "");
     }
     // 0.10.10 没有入口文件（没装完），用下一个
-    expect(findClaudeSdkIn(data)).toBe(join(data, "claude-sdk", "0.10.2", "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs"));
+    expect(find(data)).toBe(join(sdkDir("0.10.2"), "sdk.mjs"));
   });
 });
