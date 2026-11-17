@@ -76,6 +76,15 @@ describe("工具对应的命令（3.6）", () => {
       payload: { requestId: "req_1", dotId: "dot_1" },
     });
     expect(() => toolCommand("agent_answer", "dot_1", { requestId: "req_1" })).toThrow(/answer/);
+    // 工具集第 4 版写明几个问题按 q0、q1… 编号分别回答（m4-spec 5.7）；第 1～3 版的说明不变。
+    expect(SpecialistDotTools.agent_answer.description).toContain("q0: 中文\\nq1: README.md, CHANGELOG.md");
+    expect(SpecialistDotToolsV1.agent_answer.description).toBe("回答 Agent 的提问；cancel 为 true 时撤销一条过时的提问。不能批审批。");
+    expect(toolCommand("agent_answer", "dot_1", { requestId: "req_1", answer: "q0: 中文\nq1: 都要" }).payload).toEqual({
+      requestId: "req_1",
+      by: "dot",
+      optionId: null,
+      text: "q0: 中文\nq1: 都要",
+    });
   });
 
   test("参数不对时抛出中文说明", () => {

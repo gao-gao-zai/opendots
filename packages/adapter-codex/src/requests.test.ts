@@ -76,6 +76,10 @@ describe("提问", () => {
     const d = wait("item/tool/requestUserInput", { ...base, questions: [q("a", "名字？"), q("b", "年龄？")], isBlocking: false, autoResolutionMs: null });
     expect(d.request).toMatchObject({ kind: "agent_question", title: "Agent 提问", body: "名字？\n\n年龄？", hasFullText: true, isBlocking: false, options: [] });
     expect(d.format({ kind: "answer", text: "都行", answers: { a: "小明" } })).toEqual({ answers: { a: { answers: ["小明"] }, b: { answers: ["都行"] } } });
+    // 核心按 q0、q1… 编号拆好的回答（m4-spec 5.7）优先，其次原生编号。
+    expect(d.format({ kind: "answer", text: "q0: 小明\nq1: 十岁", answers: { q0: "小明", q1: "十岁", b: "不用这个" } })).toEqual({
+      answers: { a: { answers: ["小明"] }, b: { answers: ["十岁"] } },
+    });
     expect(() => d.format(decide("opt:0"))).toThrow(InvalidResponseError);
   });
 

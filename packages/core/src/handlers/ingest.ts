@@ -5,6 +5,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { agentAttrs, clip, deliver, deliverToAgentDot, ensureAccount, lastLines, must, newRequest, releaseLiveRequests, setAgent } from "./helpers.ts";
 import { advanceFinishing, enterFinishing } from "./lifecycle.ts";
+import { answerFormatText, questionsOf } from "./questions.ts";
 import { noteNewItem, noteTurnOutcome, settleReportStreak } from "../patrol.ts";
 
 type H = Pick<HandlerMap, "agent.event.ingest">;
@@ -95,11 +96,14 @@ function onRequest(d: Draft, a: Agent, turnId: string | null, r: Extract<AgentEv
     // 没有 Dot 的 Agent：提问照旧进收件箱（Request.dotId 为空），不投递（m2-spec 6.2）。
     if (req.kind === "agent_question" && a.dotId) {
       const opts = req.options.length ? `\n选项：${req.options.map((o) => `${o.id}=${o.label}`).join("，")}` : "";
+      // 一次问几个问题的（m4-spec 5.7）：写明按 q0、q1… 编号分别回答。
+      const count = questionsOf(req).length;
+      const how = count > 1 ? `用 agent_answer 回答。${answerFormatText(count)}\nrequestId=${req.id}` : `用 agent_answer 回答，requestId=${req.id}`;
       deliver(d, {
         dotId: a.dotId,
         kind: "agent_question",
         source: "agent",
-        text: `${req.body}${opts}\n（用 agent_answer 回答，requestId=${req.id}）`,
+        text: `${req.body}${opts}\n（${how}）`,
         attrs: agentAttrs(a, { request: req.id }),
         agentId: a.id,
       });

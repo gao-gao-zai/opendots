@@ -7,6 +7,7 @@ import { escapeEnvelope } from "../envelope.ts";
 import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
 import { accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
+import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./questions.ts";
 import { stopAgent } from "./lifecycle.ts";
 import { reinitWorkspace } from "./workspace.ts";
 
@@ -155,6 +156,51 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
   }
 }
 
+/**
+ * 一次问几个问题的提问（m4-spec 5.7）：回答按 q0、q1… 编号分开。给了 answers 的用它（没给 text 的拼成一段存档）；
+ * 没给的，回 Agent 那边正在等的回调（live）时从 text 里按"q0: …"拆开，有问题没回答、编号不对的拒绝并写明格式，
+ * 好让 Dot 重答。用新消息回答的照旧整段发过去。只有一个问题的（和数不出问题的）照旧：answers 为 null。
+ */
+function splitAnswers(
+  r: Request,
+  p: { text: string | null; answers?: Partial<Record<string, string>> | undefined },
+  live: boolean,
+): { text: string | null; answers: Record<string, string> | null } {
+  const qs = questionsOf(r);
+  const given = p.answers;
+  if (qs.length <= 1) {
+    if (given === undefined) return { text: p.text, answers: null };
+    const extra = Object.keys(given).filter((k) => k !== "q0");
+    if (extra.length > 0) reject("bad_request", `这个提问只有一个问题，没有 ${extra.join("、")}`);
+    return { text: p.text ?? given.q0 ?? null, answers: null };
+  }
+  const named = (missing: readonly number[]) => missing.map((i) => `q${i}（${oneLine(qs[i]!, 80)}）`).join("、");
+  if (given !== undefined) {
+    const out = Object.keys(given).filter((k) => Number(k.slice(1)) >= qs.length);
+    if (out.length > 0) reject("bad_request", `这个提问只有 ${qs.length} 个问题，没有 ${out.join("、")}`);
+    const answers: Record<string, string> = {};
+    const missing: number[] = [];
+    for (let i = 0; i < qs.length; i++) {
+      const v = given[`q${i}`]?.trim();
+      if (v) answers[`q${i}`] = v;
+      else missing.push(i);
+    }
+    if (missing.length > 0) reject("bad_request", `还没有回答 ${named(missing)}：每个问题都要回答`);
+    return { text: p.text ?? formatAnswers(answers, qs.length), answers };
+  }
+  if (!live) return { text: p.text, answers: null };
+  if (!p.text) reject("bad_request", `回答不能为空。${answerFormatText(qs.length)}`);
+  const parsed = parseAnswers(p.text, qs.length);
+  if (parsed.missing.length > 0 || parsed.invalid.length > 0) {
+    const why = [
+      parsed.missing.length > 0 ? `没有回答 ${named(parsed.missing)}` : null,
+      parsed.invalid.length > 0 ? `编号 ${parsed.invalid.join("、")} 不对（超出了问题个数，或者写了两遍）` : null,
+    ].filter(Boolean);
+    reject("bad_request", `${why.join("；")}。${answerFormatText(qs.length)}`);
+  }
+  return { text: p.text, answers: parsed.answers };
+}
+
 function wakeLimitedIfFree(d: Draft, a: Agent): void {
   if (a.status === "limited" && !accountLimited(d, accountIdFor(a.runtimeId))) setAgent(d, a.id, { status: "idle", limited: null });
 }
@@ -183,12 +229,13 @@ export const requestHandlers: H = {
       return;
     }
     const a = must(d, "agents", r.agentId ?? "", "Agent");
-    const response = { optionId: p.optionId, text: p.text };
     if (r.kind === "agent_approval") {
+      if (p.answers !== undefined) reject("bad_request", "审批不能按问题回答，请选一个选项");
       if (!p.optionId || !r.options.some((o) => o.id === p.optionId)) reject("bad_request", `请从这些选项里选：${r.options.map((o) => o.id).join("、")}`);
-    } else if (!p.text && !p.optionId) {
-      reject("bad_request", "回答不能为空");
     }
+    const { text, answers } = r.kind === "agent_question" ? splitAnswers(r, p, r.responseCapability === "live") : { text: p.text, answers: null };
+    if (r.kind !== "agent_approval" && !text && !p.optionId) reject("bad_request", "回答不能为空");
+    const response = { optionId: p.optionId, text, ...(answers ? { answers } : {}) };
     const answered = d.put("requests", { ...r, status: "answered", response, answeredBy: p.by, answeredAt: d.now });
     if (r.responseCapability === "live") {
       if (r.generation !== a.generation || !a.sessionLoaded) reject("conflict", "Agent 进程已经换过，这个请求已无法直接回复");
@@ -197,7 +244,10 @@ export const requestHandlers: H = {
         payload: {
           agentId: a.id,
           requestId: r.id,
-          response: r.kind === "agent_approval" ? { kind: "decision", optionId: p.optionId! } : { kind: "answer", text: answerText(r, p.optionId, p.text) },
+          response:
+            r.kind === "agent_approval"
+              ? { kind: "decision", optionId: p.optionId! }
+              : { kind: "answer", text: answerText(r, p.optionId, text), ...(answers ? { answers } : {}) },
         },
       });
     } else {
@@ -208,7 +258,7 @@ export const requestHandlers: H = {
       wakeLimitedIfFree(d, d.get("agents", a.id)!);
     }
     if (p.by === "user") {
-      const what = r.kind === "agent_approval" ? `你处理了 Agent「${oneLine(a.title, 120)}」的审批「${oneLine(r.title, 200)}」：${p.optionId}` : `你回答了 Agent「${oneLine(a.title, 120)}」的提问「${clip(r.body, 300)}」：\n${answerText(r, p.optionId, p.text)}`;
+      const what = r.kind === "agent_approval" ? `你处理了 Agent「${oneLine(a.title, 120)}」的审批「${oneLine(r.title, 200)}」：${p.optionId}` : `你回答了 Agent「${oneLine(a.title, 120)}」的提问「${clip(r.body, 300)}」：\n${answerText(r, p.optionId, text)}`;
       userActedOnAgent(d, d.get("agents", a.id)!, what);
     }
     d.result = { requestId: answered.id, status: "answered" };

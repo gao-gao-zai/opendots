@@ -34,7 +34,12 @@ export const EffectBody = z.discriminatedUnion("type", [
       requestId: S,
       response: z.union([
         z.object({ kind: z.literal("decision"), optionId: S }),
-        z.object({ kind: z.literal("answer"), text: S }),
+        z.object({
+          kind: z.literal("answer"),
+          text: S,
+          /** 一次问几个问题的（m4-spec 5.7）：按 q0、q1… 编号的回答。只有一个问题的不给，适配器用 text。 */
+          answers: z.record(S, S).optional(),
+        }),
       ]),
     }),
   ),

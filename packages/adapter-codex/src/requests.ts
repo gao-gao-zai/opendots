@@ -280,10 +280,11 @@ function onUserInput(ctx: RequestContext, req: InboundRequest): RequestDispositi
         answers[single.id] = { answers: [opt.label] };
         return { answers };
       }
-      for (const q of qs) {
-        const a = response.answers?.[q.id] ?? response.text;
+      // 几个问题的按 q0、q1… 编号分别回答（m4-spec 5.7），其次认原生编号，都没有用整段文字。
+      qs.forEach((q, i) => {
+        const a = response.answers?.[`q${i}`] ?? response.answers?.[q.id] ?? response.text;
         answers[q.id] = { answers: [a] };
-      }
+      });
       return { answers };
     },
   };

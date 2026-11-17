@@ -265,7 +265,7 @@ const memory_search = {
 
 /**
  * 专业 Dot 的工具集（toolsetVersion 4）：M1 的工具加上新参数和新工具，新参数都是可选的；
- * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）；里程碑 4 给 agent_spawn 加了 agent 参数和"每步审批"（m4-spec 8.1）。
+ * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）；里程碑 4 给 agent_spawn 加了 agent 参数和"每步审批"（m4-spec 8.1），agent_answer 写明几个问题按 q0、q1… 编号分别回答（5.7）。
  * 第 3 版的会话还用它们开会话时存下的 JSON Schema；这里的参数是第 3 版的超集，第 3 版的调用照样解析得了。
  */
 export const SpecialistDotTools = {
@@ -293,7 +293,12 @@ export const SpecialistDotTools = {
   agent_stop: V1.agent_stop,
   agent_list: V1.agent_list,
   agent_read: V1.agent_read,
-  agent_answer: V1.agent_answer,
+  agent_answer: {
+    description:
+      `${V1.agent_answer.description}一次问了几个问题的，按问题的顺序从 q0 编号分别回答：每个问题另起一行，以编号开头，` +
+      "比如\"q0: 中文\\nq1: README.md, CHANGELOG.md\"，一个回答可以接着占几行，直到下一个编号；每个问题都要回答。",
+    parameters: V1.agent_answer.parameters,
+  },
   workspace_request: {
     description: `${V1.workspace_request.description}总 Dot 下发、你还没接受的任务单，不能为它申请。`,
     parameters: V1.workspace_request.parameters,

@@ -386,6 +386,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       /** 审批：选项编号；提问：答案；平台请求：approve / reject（+ 可选的说明）。 */
       optionId: S.nullable().default(null),
       text: S.nullable().default(null),
+      /**
+       * 一次问几个问题的提问（m4-spec 5.7）：按 q0～q3 编号分别给的回答，网页按问题一组一组地发。
+       * 不给的，核心从 text 里按"q0: …"一行一个拆开；只有一个问题的照旧只看 text、optionId。
+       */
+      answers: z.partialRecord(z.enum(["q0", "q1", "q2", "q3"]), S).optional(),
     }),
   ),
   cmd("request.cancel", z.object({ requestId: S, dotId: S })),

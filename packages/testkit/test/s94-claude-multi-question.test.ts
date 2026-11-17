@@ -100,11 +100,10 @@ it("场景 94：Claude 的多问题提问按 q0、q1 编号交给 Dot；Dot 用 
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷（m4-spec 5.7 "几个问题时，按 q0～q3 编号分别回答"）：Dot 的 agent_answer 只有一段文字，
-// 核心回给 runner 的是 {kind: "answer", text}，没有按 q0～q3 拆开的 answers（core/src/handlers/request.ts 的 request.respond）；
-// runner 找不到 answers.q0 就把整段文字当成每个问题的答案（claude-runner/src/permissions.ts 的 questionRequest）。
-// 结果每个问题拿到的都是整段"q0: …\nq1: …"，多选也没按 ", " 规整。修好后这条会通过，到时把 it.fails 改成 it。
-it.fails("场景 94：Dot 按 q0、q1 分别回答，每个问题只拿到自己的那一段答案", async () => {
+// m4-spec 5.7 "几个问题时，按 q0～q3 编号分别回答"：核心把 Dot 的一段文字按"q0: …"拆开，
+// 回给 runner 的回答带上按 q0～q3 编号的 answers（core/src/handlers/request.ts 的 request.respond），
+// runner 按编号取各自的答案（claude-runner/src/permissions.ts 的 questionRequest）。
+it("场景 94：Dot 按 q0、q1 分别回答，每个问题只拿到自己的那一段答案", async () => {
   const { sc, fake, sess, agentId, q } = await askAndWait(QUESTIONS);
   await sc.dotTool("agent_answer", { requestId: q.id, answer: DOT_ANSWER });
   const answers = await q.answers;
