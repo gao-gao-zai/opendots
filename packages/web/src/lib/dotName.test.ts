@@ -142,7 +142,7 @@ describe("名字的提示显示在表单和建议卡片上", () => {
 
   it("巡检设置页：默认间隔没改时，不因为老 Dot 的模型拦下保存（PatrolSettings 传入服务端现在的间隔）", () => {
     const settings = { ...DEFAULT_SETTINGS, patrol: { ...DEFAULT_SETTINGS.patrol, intervalMin: 40 } };
-    const openai: DotListItem = { ...dot({ name: "甲", patrolIntervalMin: null, model: { ...dot().model, provider: "openai" } }), toolsetVersion: 2, compactionTrigger: null };
+    const openai: DotListItem = { ...dot({ name: "甲", patrolIntervalMin: null, model: { ...dot().model, provider: "openai" } }), toolsetVersion: 2, compactionTrigger: null, contextWindow: 128_000 };
     const problem = patrolIntervalProblem(40, { provider: "openai" });
     expect(problem).not.toBeNull();
     const out = setup({ settings, dots: [openai] })(createElement(PatrolSettings));

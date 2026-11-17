@@ -44,7 +44,7 @@ function setup(fill: (qc: QueryClient) => void = () => {}) {
     renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(QueryClientProvider, { client: qc }, el)));
 }
 
-const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, compactionTrigger: null, ...over });
+const listItem = (over: Partial<DotListItem> = {}): DotListItem => ({ ...dot(), toolsetVersion: 2, compactionTrigger: null, contextWindow: 128_000, ...over });
 
 describe("收件箱的卡片", () => {
   it("建新 Dot 的建议：按建议创建打开预填的表单，另有'不建'", () => {

@@ -231,16 +231,19 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     const lookup = deps.contextWindowOf ?? ((d: Dot) => builtinContextWindow(d.model, settings));
     // 查不到窗口不影响列表：当成不知道窗口（触发点就是 warnAbsoluteTokens）
     const windowOf = (d: Dot): Promise<number> => (d.model ? lookup(d).catch(() => 0) : Promise.resolve(0));
-    // 压缩触发点按当前会话的模型窗口算（m3-spec 7.1、9.1）；没有当前会话时为 null
+    // 压缩触发点按当前会话的模型窗口算（m3-spec 7.1、9.1）；没有当前会话时为 null。窗口本身也带上（0 是不知道窗口，
+    // 网页提示"这个模型没有上下文窗口信息，按 N token 触发压缩"，7.1 末段、9.2）。
     const items = await Promise.all(
-      rows.map(
-        async (d): Promise<DotListItem> => ({
+      rows.map(async (d): Promise<DotListItem> => {
+        const contextWindow = await windowOf(d);
+        return {
           ...d,
           compacting: d.compacting ?? false,
           toolsetVersion: toolsetVersionOf(d),
-          compactionTrigger: d.currentSessionId ? compactionTriggerOf(settings.usage, await windowOf(d)) : null,
-        }),
-      ),
+          compactionTrigger: d.currentSessionId ? compactionTriggerOf(settings.usage, contextWindow) : null,
+          contextWindow,
+        };
+      }),
     );
     return c.json(list(items));
   });
@@ -399,7 +402,8 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     return c.json(infoPageOf(n, text, meta));
   });
 
-  // ---- 里程碑 3（m3-spec 9.1）。第 0 步：简单的直接读出来；要搜索、排序、分页的两个先占位，E 块再做。 ----
+  // ---- 里程碑 3（m3-spec 9.1）：记忆列表（搜索走 ReadStore.searchMemories、类型和状态筛选、排序，见 memory-reads.ts）、
+  // Dot 看到的索引、压缩记录（列表不带摘要全文）、记忆历史（按 before 分页）、仓库状态、用户档案。 ----
   get("/dots/:id/memories", (c) => {
     const dotId = mustGet("dots", param(c, "id")).id;
     const f = filterFrom(c, MEMORIES_QUERY);

@@ -103,8 +103,9 @@ export interface HttpAppDeps {
    */
   infoDir?: string | null;
   /**
-   * Dot 当前模型的上下文窗口（token；不知道时 0），`GET /dots` 算压缩触发点用（m3-spec 7.1、9.1）。
-   * 不给时按 runtime/models.ts 的办法查 pi-ai 的内置目录（http/memory-reads.ts 的 builtinContextWindow）。
+   * Dot 当前模型的上下文窗口（token；不知道时 0），`GET /dots` 带上它（DotListItem.contextWindow）并算压缩触发点（m3-spec 7.1、9.1）。
+   * 不给时按 runtime/models.ts 的办法查 pi-ai 的内置目录（http/memory-reads.ts 的 builtinContextWindow，不取密钥）；
+   * app.ts 在换了 Dot 的模型解析（测试里的 faux）时按那个解析函数算（contextWindowVia），和 DotRuntime 一样。
    */
   contextWindowOf?: (dot: Dot) => Promise<number>;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */

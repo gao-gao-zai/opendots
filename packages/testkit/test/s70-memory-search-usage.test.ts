@@ -84,9 +84,10 @@ test("场景 70：FTS 和逐条扫描结果一样、和 FakeHost 的一样；特
   expect(scans).toBeGreaterThanOrEqual(6);
   // 至少有一个逐条扫描的查询命中多条，顺序的比较才有意义
   expect(both("环境 部署").sqlite.hits.length).toBeGreaterThanOrEqual(2);
-  // 含控制字符的词：SQLite 走逐条扫描（canUseFts），结果和 FakeHost 一样；FakeHost 报的办法不一样，见文件末尾的 test.fails
+  // 含控制字符的词：SQLite 走逐条扫描（canUseFts），办法和结果都和 FakeHost 一样
   const ctl = both("部署\u0000流程");
   expect(ctl.sqlite.method).toBe("scan");
+  expect(ctl.fake.method).toBe("scan");
   expect(ordered(ctl.sqlite)).toEqual(ordered(ctl.fake));
   const typed = both("测试", { type: "fact", limit: 20 });
   expect(ids(typed.sqlite)).toEqual([mem["数据库地址"]]);
@@ -170,12 +171,9 @@ test("场景 70：FTS 和逐条扫描结果一样、和 FakeHost 的一样；特
   expect(sc.app.store.get("memoryUsage", others.id)).toBeFalsy();
 });
 
-// TODO（规格没说清，待定）：m3-spec 4.2 第 2 步只按词长选办法（每个词 ≥ 3 个码点走 FTS5），没有提控制字符；
-// B 块的 server/src/memory/search.ts canUseFts 另加了"含控制字符的词走逐条扫描"（U+0000 在 FTS5 的查询里加了引号也报错，
-// 就算去掉这一条，searchMemories 出错退回扫描也还是报 scan），D 块的 FakeHost（fake-host.ts 的 memorySearchMethod）照规格原文只看词长，
-// 报 fts；memory_search 末尾"按逐条扫描找的"那句两边就不一样。要规格的负责人定：在 4.2 补上"含控制字符的词走逐条扫描"，
-// 再由 D 块让 FakeHost 跟上（这个用例就会通过，把 test.fails 改成 test）；或者改这个用例的期望。
-test.fails("FakeHost 对含控制字符的词报的搜索办法和 SQLite 一样（现在 FakeHost 报 fts、SQLite 报 scan）", () => {
+// m3-spec 4.2 第 2 步原文只按词长选办法；server/src/memory/search.ts 的 canUseFts 另加了"含控制字符的词走逐条扫描"
+// （U+0000 在 FTS5 的查询里加了引号也报错）。FakeHost 现在直接用 canUseFts（I 块），两边报的办法一样；规格要补上这一条。
+test("FakeHost 对含控制字符的词报的搜索办法和 SQLite 一样（都报 scan）", () => {
   const m = {
     id: "mem_01a1de6f-52d6-7000-a0df-000000000001",
     dotId: "dot_x",
@@ -196,10 +194,9 @@ test.fails("FakeHost 对含控制字符的词报的搜索办法和 SQLite 一样
   expect(scanMemorySearch([m], "部署\u0000流程", { limit: 10 }).method).toBe("scan");
 });
 
-// TODO（D 块，fake-host.ts）：片段的大小写处理和 search.ts 不一样。toLowerCase 改变长度的字（比如 İ 变成 i + U+0307）
-// 在片段的范围里时，FakeHost 的 memorySnippet 在小写的那一份上截，片段变成小写的原文（"i̇stanbul"），search.ts 逐个码点折叠、
-// 截原文（"İstanbul"）。没找到词时 FakeHost 返回空串，search.ts 返回正文开头。D 块改成直接用 search.ts 的 memorySnippet 后，把 test.fails 改成 test。
-test.fails("FakeHost 的片段和 SQLite 的一样：含 toLowerCase 后变长的字（İ）", () => {
+// 片段的大小写处理：toLowerCase 改变长度的字（比如 İ 变成 i + U+0307）在片段的范围里时，也要截原文（"İstanbul"）；
+// 没找到词时取正文开头。FakeHost 现在直接用 search.ts 的 memorySnippet（I 块），两边一样。
+test("FakeHost 的片段和 SQLite 的一样：含 toLowerCase 后变长的字（İ）", () => {
   const m: Memory = {
     id: "mem_01a1de6f-52d6-7000-a0df-000000000002",
     dotId: "dot_x",

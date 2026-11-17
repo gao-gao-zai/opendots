@@ -10,7 +10,7 @@
 // work_order.create）、专业 Dot 的巡检间隔、总 Dot 取消时停下挂在单上的信息搜集任务并把它自己登记的写进结果（infoTasks）。
 // 拒绝的错误码和文字照 core。
 // 里程碑 3（D 块，m3-spec 10.1）：记忆和用户档案的最少语义（新建、修改、删除、使用次数、改写档案，只能写自己的、
-// 只有总 Dot 能改档案），换会话时作废旧的档案投递（6.3），searchMemories 的逐条扫描实现（4.2 第 3、4 步）。
+// 只有总 Dot 能改档案），换会话时作废旧的档案投递（6.3），searchMemories 的逐条扫描实现（4.2 第 3、4 步，用 memory/search.ts 的同一份）。
 // 记忆的真正决策在 core（A 块），这里只为 runtime 的单测，不发投递和通知、不排 memory.commit。
 import {
   Command as CommandSchema,
@@ -50,7 +50,6 @@ import {
 import {
   DOT_COMMANDS,
   Draft,
-  escapeEnvelope,
   MemoryState,
   USER_ONLY_COMMANDS,
   checkTitle,
@@ -64,6 +63,17 @@ import {
   type SumField,
   type Where,
 } from "@opendots/core";
+import {
+  FTS_MIN_TERM_CHARS,
+  MAX_TERMS,
+  MAX_TERM_CHARS,
+  SCAN_MAX,
+  SNIPPET_CONTEXT,
+  canUseFts,
+  memorySnippet as searchSnippet,
+  scanMemories,
+  searchTerms,
+} from "../../memory/search.ts";
 import type { Clock, CommandSink, EventFeed, IdGen, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../../types.ts";
 
 class Rejection extends Error {
@@ -442,7 +452,7 @@ class FakeStore implements ReadStore {
       .slice(0, limit);
   }
   /**
-   * 记忆搜索（m3-spec 4.2）：一律逐条扫描（scanMemorySearch）。method 照 SQLite 的规则报（词都 ≥ 3 个字报 fts），
+   * 记忆搜索（m3-spec 4.2）：一律逐条扫描（scanMemorySearch）。method 照 SQLite 的规则报（词都 ≥ 3 个字、不含控制字符报 fts），
    * 让 memory_search 的输出和 SQLite 的实现一样；只是排序没有 bm25，都按更新时间倒序。
    */
   searchMemories(dotId: string, query: string, opts: MemorySearchOptions): MemorySearchResult {
@@ -462,82 +472,41 @@ class FakeStore implements ReadStore {
 }
 
 // ---------------- 记忆搜索的逐条扫描（m3-spec 4.2 第 1、3、4 步） ----------------
+// 切词、选办法、逐条比较、片段都直接用 memory/search.ts（SqliteStore 用的同一份），两边的结果才一样：
+// 含控制字符的词也报 scan（canUseFts），片段逐个码点折叠大小写、截原文，一个词都找不到时取正文开头。
 
 /** 一次查询最多几个词、每个词最多几个字（按码点，4.2 第 1 步）。 */
-export const MEMORY_SEARCH_MAX_TERMS = 8;
-export const MEMORY_SEARCH_TERM_MAX = 64;
+export const MEMORY_SEARCH_MAX_TERMS = MAX_TERMS;
+export const MEMORY_SEARCH_TERM_MAX = MAX_TERM_CHARS;
 /** 不到这么多字（按码点）的词 FTS5 的 trigram 找不到，要逐条扫描（4.2 第 2、3 步）。 */
-export const MEMORY_FTS_MIN_TERM = 3;
+export const MEMORY_FTS_MIN_TERM = FTS_MIN_TERM_CHARS;
 /** 逐条扫描最多读一个 Dot 的多少条记忆（4.2 第 3 步）。 */
-export const MEMORY_SCAN_MAX = 500;
+export const MEMORY_SCAN_MAX = SCAN_MAX;
 /** 片段：命中位置前后各多少字（4.2 第 4 步）。 */
-export const MEMORY_SNIPPET_RADIUS = 40;
+export const MEMORY_SNIPPET_RADIUS = SNIPPET_CONTEXT;
 
-/** 查询词：按空白切开，去掉空的，最多 8 个，每个截到 64 字（按码点，不截断代理对）。 */
-export function memorySearchTerms(query: string): string[] {
-  return query
-    .split(/\s+/)
-    .filter((t) => t !== "")
-    .slice(0, MEMORY_SEARCH_MAX_TERMS)
-    .map((t) => Array.from(t).slice(0, MEMORY_SEARCH_TERM_MAX).join(""));
-}
-
-/** 这次查询 SQLite 会用哪种办法：每个词都 ≥ 3 个字（按码点）用 FTS5，否则逐条扫描（4.2 第 2、3 步）。没有词时算 scan。 */
-export function memorySearchMethod(terms: readonly string[]): "fts" | "scan" {
-  return terms.length > 0 && terms.every((t) => Array.from(t).length >= MEMORY_FTS_MIN_TERM) ? "fts" : "scan";
-}
+/** 查询词：按空白切开，去掉空的，最多 8 个，每个截到 64 字（按码点，不截断代理对）。就是 search.ts 的 searchTerms。 */
+export const memorySearchTerms = searchTerms;
 
 /**
- * 命中位置前后各 40 字的片段（4.2 第 4 步）：按码点截（不截断代理对），折成一行，转义信封标记；截掉的一头写"…"。
- * 先在正文里找，正文里没有的依次找描述、标题；找最早出现的那个词。
+ * 这次查询 SQLite 会用哪种办法（4.2 第 2、3 步，照 SqliteStore.searchMemories）：每个词都 ≥ 3 个字（按码点）而且不含控制字符的
+ * 用 FTS5，否则逐条扫描。没有词时 SQLite 也报 fts（不会真的去查）。
  */
-export function memorySnippet(m: Pick<Memory, "title" | "description" | "body">, terms: readonly string[]): string {
-  for (const text of [m.body, m.description, m.title]) {
-    const chars = Array.from(text);
-    const lower = Array.from(text.toLowerCase());
-    // toLowerCase 改了长度的（极少数字符）就在小写的那一份上截。
-    const src = lower.length === chars.length ? chars : lower;
-    const hay = lower.join("");
-    let best = -1;
-    let bestLen = 0;
-    for (const t of terms) {
-      const i = hay.indexOf(t.toLowerCase());
-      if (i < 0) continue;
-      // indexOf 给的是 UTF-16 下标，换成码点下标。
-      const cp = Array.from(hay.slice(0, i)).length;
-      if (best < 0 || cp < best) {
-        best = cp;
-        bestLen = Array.from(t.toLowerCase()).length;
-      }
-    }
-    if (best < 0) continue;
-    const from = Math.max(0, best - MEMORY_SNIPPET_RADIUS);
-    const to = Math.min(src.length, best + bestLen + MEMORY_SNIPPET_RADIUS);
-    const body = src.slice(from, to).join("").replace(/\s+/g, " ").trim();
-    return escapeEnvelope(`${from > 0 ? "…" : ""}${body}${to < src.length ? "…" : ""}`);
-  }
-  return "";
+export function memorySearchMethod(terms: readonly string[]): "fts" | "scan" {
+  return canUseFts(terms) ? "fts" : "scan";
 }
 
+/** 命中位置前后各 40 字的片段（4.2 第 4 步）：就是 search.ts 的 memorySnippet。 */
+export const memorySnippet = searchSnippet;
+
 /**
- * 逐条扫描（4.2 第 3 步）：标题、描述、正文合起来包含所有词（不分大小写）的算命中，按更新时间倒序，取 limit 条。
+ * 逐条扫描（4.2 第 3 步）：标题、描述、正文里都找得到每个词（不分大小写）的算命中，按更新时间倒序（相同时按编号倒序），取 limit 条。
  * memories 是这个 Dot 的 live 记忆（调用方取，最多 500 条）。method 照第 2 步的规则报（见 FakeStore.searchMemories）。
  */
 export function scanMemorySearch(memories: readonly Memory[], query: string, opts: MemorySearchOptions): MemorySearchResult {
-  const terms = memorySearchTerms(query);
-  const method = memorySearchMethod(terms);
-  if (terms.length === 0) return { hits: [], method };
-  const needles = terms.map((t) => t.toLowerCase());
-  const hits = memories
-    .filter((m) => m.status === "live" && (opts.type === undefined || m.type === opts.type))
-    .filter((m) => {
-      const hay = `${m.title}\n${m.description}\n${m.body}`.toLowerCase();
-      return needles.every((t) => hay.includes(t));
-    })
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : -1))
-    .slice(0, opts.limit)
-    .map((memory) => ({ memory, snippet: memorySnippet(memory, terms) }));
-  return { hits, method };
+  const terms = searchTerms(query);
+  const sorted = [...memories].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : -1));
+  return { hits: scanMemories(sorted, terms, opts), method: memorySearchMethod(terms) };
 }
 
 // ---------------- 最少的决策语义（照 core/handlers/dot.ts） ----------------
@@ -920,6 +889,23 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       return;
     }
     setDot(d, dot.id, { status: "paused", pauseReason: p.reason });
+    // 照 core：DotRuntime 的自动暂停（失控保护、日花费上限）通知你（dot_auto_paused，m1-spec 3.7）。
+    // core 另外照 noteDotHealthChange 告诉总 Dot，这里不做（FakeHost 不发投递，见文件头）。
+    if (p.reason !== "user") {
+      const why = { runaway_tool_calls: "这一批工具调用次数超过上限", runaway_model_requests: "这一批模型请求次数超过上限", daily_cost: "今天的花费达到上限" }[p.reason];
+      d.put("notifications", {
+        id: d.newId("notification"),
+        kind: "dot_auto_paused",
+        status: "unread",
+        dotId: dot.id,
+        agentId: null,
+        workOrderId: null,
+        title: `${dot.name} 已自动暂停`,
+        body: `${why}（失控保护，3.7）。检查对话后可以恢复。`,
+        createdAt: d.now,
+        readAt: null,
+      });
+    }
     d.result = { dotId: dot.id, status: "paused" };
   },
   "dot.resume"(d, cmd) {
