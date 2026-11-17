@@ -3,7 +3,7 @@
 // - 沿用前缀的摘要请求调了工具 → 再试一次（提示词末尾加"不要调用任何工具"）→ 改用序列化的办法（cacheRetention: "none"、不带工具）→ 成功；
 //   影子 Agent 的工具调用一个都没执行。
 // - 三次都失败：compaction_failed 通知，Dot 在旧会话上继续、没进 error；旧会话的上下文里没有多出摘要请求（影子消息都是 excluded）；
-//   摘要失败后正式 Agent 下一次追加的序号接得上（不因"消息序号应为 N"被拒）；自动压缩失败 3 次后这个会话不再自动压缩
+//   摘要失败后正式 Agent 下一次追加的序号接得上（不因"消息序号应为 N"被拒，也不和影子消息的命令编号撞上、被当成重复丢掉）；自动压缩失败 3 次后这个会话不再自动压缩
 //   （到硬上限、供应商报超长照样紧急压缩）。
 // - 要接着做（resume）的自动压缩失败：在旧会话上追加一条平台通知再 continue()，接着做被打断的事。
 // - 一小时内自动压缩到 maxPerHour 次后到触发点不再自动压缩，再到硬上限直接进 context_full 并通知你；手动的"重试压缩"不受这个上限。
@@ -49,10 +49,34 @@ const TRIGGER = 40_000;
 const summaryWritesMemory = () =>
   fauxSummaryCallsTool("memory_create", { type: "fact", title: "摘要里偷偷写的", description: "不该存下", body: "不该存下", reason: "摘要时写" });
 
-/** 一个会话里的序号从 0 起连续（含 excluded 的）：没有哪条追加因为"消息序号应为 N"被拒、跳号。 */
+/**
+ * 追加消息的序号接得上：没有哪条 dot.message.append 被拒（"消息序号应为 N"）。光看库里的序号连续不够：决策函数只收下一个序号，
+ * 库里的序号总是连续的；runtime 记错了下一个序号时，追加被拒、重建，重建后照样连续。所以还要看回执：一条被拒的都没有。
+ * 正式 Agent 的轮次也都没有出错。
+ */
 function expectContiguous(sc: Scenario, sessionId: string): void {
   const rows = sessionRows(sc, sessionId);
   expect(rows.map((r) => r.ordinal)).toEqual(rows.map((_, i) => i));
+  const rejected = receiptsOf(sc, "dot.message.append").filter((r) => r.status !== "accepted");
+  expect(rejected).toEqual([]);
+  const batchTurns = sc.find("dotTurns", { sessionId, purpose: "batch" });
+  expect(batchTurns.map((t) => t.errorKind)).toEqual(batchTurns.map(() => null));
+}
+
+/**
+ * 前 n 轮的输入（"第 k 条"）和回复（"第 k 轮"）都按顺序、各一条地留在会话的上下文里（没排除的消息）。
+ * runtime 记错了下一个序号时，追加用的命令编号（cmd:dotmsg:<会话>:<序号>）和影子消息的撞上，按重复命令原样返回"已接受"，
+ * 这条消息就没写进去：回执里看不出来，这里能看出来。
+ */
+function expectRoundsKept(sc: Scenario, sessionId: string, n: number): void {
+  const live = sessionRows(sc, sessionId).filter((r) => !r.excluded);
+  const mine = live.flatMap((r) => {
+    const t = rowText(r);
+    if (r.role === "user") return /第 \d 条/.exec(t)?.[0] ?? [];
+    if (r.role === "assistant" && /^第 \d 轮$/.test(t)) return [t];
+    return [];
+  });
+  expect(mine).toEqual(Array.from({ length: n }, (_, k) => [`第 ${k + 1} 条`, `第 ${k + 1} 轮`]).flat());
 }
 
 test("场景 80：沿用前缀的摘要调了工具，再试一次仍调工具，改用序列化的办法（cacheRetention none、不带工具）成功；影子的工具调用没执行", async () => {
@@ -157,6 +181,9 @@ test("场景 80：三次都失败：通知你、Dot 在旧会话上继续、没�
     expect(rows.filter((r) => !r.excluded).some((r) => hasItemKind(r, "compaction_request"))).toBe(false);
     expect(rows.filter((r) => r.excluded && hasItemKind(r, "compaction_request"))).toHaveLength(2 * i);
     expectContiguous(sc, session);
+    // 摘要失败后正式 Agent 接着追加：这一轮的输入和回复都写进了旧会话，每轮只发了一次正式请求
+    expectRoundsKept(sc, session, i);
+    expect(faux.payloadsOf("batch")).toHaveLength(i);
   }
   // 每次三次摘要请求（沿用前缀两次 + 序列化一次）
   expect(faux.payloadsOf("summary_in_prefix")).toHaveLength(6);

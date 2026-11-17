@@ -4,13 +4,26 @@
 // 清除后 memory_fts_data 的内容和在同样的正文上新建的索引逐字节一样（没有残留的旧段），整个库文件里也搜不到原值；
 // git 仓库重建，所有对象（含不可达的）里也没有原值；重建完才发布 leak.purged。
 // 后半（压缩）：压缩摘要里的泄露值（DotCompaction.summary、新会话的种子）换成占位；清除时正在做的压缩（摘要请求已发出、
-// 换会话还没做），换完会话后新会话的消息、系统提示词里都没有原值。
+// 换会话还没做），换完会话后新会话的消息、系统提示词里都没有原值（原值也在一条记忆的标题、描述里，新会话的记忆索引要是
+// 按清除前的读模型生成就会带上它）。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { openDatabase } from "../../server/src/db/database.ts";
 import { StepGate, compactionsOf, replyAt, rowText, sessionRows, setTrigger } from "../src/compaction-f2b.ts";
-import { Scenario, dotSubmit, fauxAssistantMessage, fauxSummary, gitObjectsContain, memoryGitLog, memoryRepoDir, repoFile, repoHistoryMismatch, webClient } from "../src/index.ts";
+import {
+  Scenario,
+  dotSubmit,
+  fauxAssistantMessage,
+  fauxSummary,
+  gitObjectsContain,
+  memoryGitLog,
+  memoryRepoDir,
+  promptSection,
+  repoFile,
+  repoHistoryMismatch,
+  webClient,
+} from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -243,6 +256,16 @@ test("场景 86 后半：清除时压缩正在生成摘要（摘要里有泄露�
     return out;
   };
 
+  // 原值也放进一条记忆的标题、描述（压缩前、旧会话开始之后记的）：新会话的系统提示词里的记忆索引按换会话时的读模型生成，
+  // 要是用的是清除之前的样子，原值就会进新会话的系统提示词
+  const mem = await dotSubmit(sc, dot, {
+    type: "memory.create",
+    payload: { dotId: dot, type: "reference", title: `部署令牌 ${LEAK}`, description: `令牌 ${LEAK} 放在保险柜`, body: "见保险柜", origin: "self", originRef: null, reason: "记下来", by: "dot" },
+  });
+  expect(mem.status, JSON.stringify(mem)).toBe("accepted");
+  await sc.settle();
+  expect(sc.get("dotSessions", sc.get("dots", dot).currentSessionId!).systemPrompt).not.toContain(LEAK);
+
   try {
     const old = await compactAfterTurn(sc);
     // 不能用 sc.settle 等：它等压缩做完，而压缩停在闸门上
@@ -280,6 +303,10 @@ test("场景 86 后半：清除时压缩正在生成摘要（摘要里有泄露�
     expect(JSON.stringify(rows.map((r) => r.message))).not.toContain(LEAK);
     expect(rowText(rows[0]!)).toContain(`部署令牌是 ${PLACEHOLDER}`);
     expect(fresh.systemPrompt).not.toContain(LEAK);
+    // 那条记忆确实在新会话的记忆索引里，标题、描述里的原值换成了占位
+    const index = promptSection(fresh.systemPrompt, "你的记忆索引")!;
+    expect(index).toContain(`部署令牌 ${PLACEHOLDER}`);
+    expect(index).toContain(`令牌 ${PLACEHOLDER} 放在保险柜`);
     expect(dbText(sc)).not.toContain(LEAK);
     // 新会话上的请求里也没有
     faux.script(fauxAssistantMessage("好的"));

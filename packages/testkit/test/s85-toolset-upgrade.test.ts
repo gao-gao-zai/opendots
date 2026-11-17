@@ -7,6 +7,7 @@
 import { afterEach, expect, test } from "vitest";
 import { compactionsOf, replyAt, requestTools, setTrigger } from "../src/compaction-f2b.ts";
 import { Scenario, fauxSummary, lastBatchItems, promptSection, systemPromptText, type TurnScript } from "../src/index.ts";
+import { dotSubmit } from "../src/scenario-memory.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -21,21 +22,33 @@ const SCRIPT: TurnScript = async (sess) => {
   sess.endTurn("completed");
 };
 
+/** 去掉系统提示词里的一节（`# 标题` 到下一个 `# ` 一级标题为止）。没有这一节时测试失败。 */
+function stripSection(prompt: string, title: string): string {
+  const at = prompt.indexOf(`\n# ${title}\n`);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const next = prompt.indexOf("\n# ", at + 1);
+  return prompt.slice(0, at) + (next < 0 ? "\n" : prompt.slice(next));
+}
+
 /**
- * 把 Dot 换成旧版会话（照它现在的会话内容，工具集版本改成 version）。第 2 版的会话是 M2 留下的：
- * 那时还没有记忆工具，工具集里去掉 memory_*。
+ * 把 Dot 换成旧版会话（照它现在的会话内容，工具集版本改成 version）。旧版会话是 M3 之前留下的：
+ * 那时还没有记忆工具，工具集里去掉 memory_*；系统提示词里也还没有"用户档案""你的记忆索引"两节。
+ * 这样压缩换出来的新会话要是沿用了旧的系统提示词，就能看出来。
  */
 async function makeOldSession(sc: Scenario, dotId: string, version: 1 | 2): Promise<string> {
   const cur = sc.get("dotSessions", sc.get("dots", dotId).currentSessionId!);
   const tools = cur.tools.filter((t) => !t.name.startsWith("memory_"));
   expect(tools.length).toBeLessThan(cur.tools.length);
+  const systemPrompt = stripSection(stripSection(cur.systemPrompt, "用户档案"), "你的记忆索引");
   await sc.run("runtime", {
     type: "dot.session.rotated",
-    payload: { dotId, oldSessionId: cur.id, newSession: { nonce: cur.nonce, systemPrompt: cur.systemPrompt, tools, board: cur.board, toolsetVersion: version } },
+    payload: { dotId, oldSessionId: cur.id, newSession: { nonce: cur.nonce, systemPrompt, tools, board: cur.board, toolsetVersion: version } },
   });
   await sc.settle();
   const next = sc.get("dotSessions", sc.get("dots", dotId).currentSessionId!);
   expect(next.toolsetVersion).toBe(version);
+  expect(promptSection(next.systemPrompt, "用户档案")).toBeNull();
+  expect(promptSection(next.systemPrompt, "你的记忆索引")).toBeNull();
   return next.id;
 }
 
@@ -52,6 +65,14 @@ test("场景 85：toolsetVersion=2 的会话第一次压缩跳过存记忆，新
   await sc.tell("在吗");
   await sc.settle();
   expect(requestTools(faux.payloadsOf("batch").at(-1)!.context).some((t) => t.name.startsWith("memory_"))).toBe(false);
+  expect(promptSection(systemPromptText(faux.payloadsOf("batch").at(-1)!.context), "你的记忆索引")).toBeNull();
+  // 第 2 版会话期间多了一条记忆（不经过模型直接提交）：新会话的记忆索引里要有它
+  const made = await dotSubmit(sc, dot, {
+    type: "memory.create",
+    payload: { dotId: dot, type: "fact", title: "升级前记下的部署窗口", description: "周四晚上发版", body: "周四 20:00 之后发版", origin: "self", originRef: null, reason: "记下来", by: "dot" },
+  });
+  expect(made.status).toBe("accepted");
+  await sc.settle();
 
   // 到触发点：压缩，跳过存记忆
   faux.onSummary(fauxSummary({ extra: "- 升级记号：V2-TO-V3" }));
@@ -70,7 +91,9 @@ test("场景 85：toolsetVersion=2 的会话第一次压缩跳过存记忆，新
   const v3 = sc.get("dotSessions", c1!.newSessionId!);
   expect(v3.toolsetVersion).toBe(3);
   expect(v3.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["memory_search", "memory_view", "memory_create", "memory_update", "memory_delete"]));
-  expect(promptSection(v3.systemPrompt, "你的记忆索引")).not.toBeNull();
+  expect(v3.systemPrompt).not.toBe(sc.get("dotSessions", v2).systemPrompt);
+  expect(promptSection(v3.systemPrompt, "用户档案")).not.toBeNull();
+  expect(promptSection(v3.systemPrompt, "你的记忆索引")).toContain("升级前记下的部署窗口");
 
   // 新会话上的请求带记忆工具；再到触发点：这次照常存记忆
   faux.script(replyAt("新会话里答了", 3000));

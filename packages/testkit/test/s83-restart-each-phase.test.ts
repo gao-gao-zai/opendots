@@ -3,7 +3,12 @@
 // 测试里用场景外壳真实的重启：sc.restart({ crash: true }) 不走正常退出（执行器中止在跑的动作、不提交结果、数据库直接关），
 // 再对同一个数据目录起一个新服务。没做完的 dot.compact 动作在新服务上照 DotCompaction.status 接着做。
 // - saving_memory 时重启：存记忆那一轮不重做（cut_short），不重复存记忆，旧会话以工具结果结尾也不自动 continue()。
-// - summarizing 时重启：重新生成摘要，只换一次会话；摘要请求写到一半崩溃不会留下没排除的"请总结"。
+//   场景外壳的崩溃不是真的杀进程：旧服务关库前还会把在跑的那一轮写完（排除中止的回复、结束轮次）。所以启动前把库截到
+//   memory_create 那条命令刚提交的时候（删掉之后的事件和回执，读模型启动时按事件重建），模拟进程在那一刻被杀：
+//   存记忆那一轮还开着、工具结果还没写。重启恢复要把这一轮记成 aborted、按命令回执补上工具结果。
+// - summarizing 时重启：重新生成摘要，只换一次会话；崩溃时那次"请总结"和中止的摘要回复都是排除的。
+//   "请总结"写到一半被杀不会留下没排除的行，靠的是影子 Agent 的消息一条命令里就标好 excluded（appendExcluded），
+//   命令之间被杀在场景层做不出来，这里不测。
 // - swapping 时重启（换会话那条命令之前、之后各一次）：dot.session.compacted 只生效一次。
 // - compacting 却没有动作（动作被手动改掉了）：重启对账记失败；之后同一个会话里再触发的压缩用新的命令编号。
 import { join } from "node:path";
@@ -66,8 +71,8 @@ async function startCompaction(sc: Scenario): Promise<string> {
 }
 
 /** 崩溃重启：先发起（执行器同步中止在跑的动作），再放行停在闸门上的请求（它这时发现已经中止），等新服务起来。 */
-async function crashWhile(sc: Scenario, gate: StepGate): Promise<Scenario> {
-  const next = sc.restart({ crash: true });
+async function crashWhile(sc: Scenario, gate: StepGate, beforeStart?: (dataDir: string) => void): Promise<Scenario> {
+  const next = sc.restart({ crash: true, beforeStart });
   gate.open();
   return next;
 }
@@ -122,15 +127,45 @@ test("场景 83：saving_memory 时重启：存记忆那一轮不重做（cut_sh
   expect(c!.flushFromOrdinal).not.toBeNull();
   expect(s.find("memories", { dotId: s.dotId })).toHaveLength(1);
   const before = faux.payloads.length;
+  const flushTurn = s.find("dotTurns", { sessionId: old, purpose: "memory_flush" });
+  expect(flushTurn).toHaveLength(1);
+  // memory_create 的工具结果（截库时会删掉，重启后要按回执补回同样的文字）
+  const toolResult = sessionRows(s, old).find((r) => r.role === "toolResult" && (r.message as { toolName?: string }).toolName === "memory_create")!;
+  expect(toolResult).toBeDefined();
+  const toolResultText = rowText(toolResult);
 
-  s = await crashWhile(s, gate);
+  s = await crashWhile(s, gate, (dataDir) => {
+    const db = new DatabaseSync(join(dataDir, "opendots.db"));
+    try {
+      // memory_create 那条命令最后一个事件的序号：之后的都是旧服务关库前写的（工具结果、中止的回复、排除、结束轮次）
+      const mem = db.prepare("SELECT result_sequence AS seq FROM command_receipts WHERE command_type = 'memory.create' AND status = 'accepted'").all() as { seq: number }[];
+      expect(mem).toHaveLength(1);
+      const cut = Number(mem[0]!.seq);
+      const tail = db.prepare("SELECT event_type AS type, command_id AS cmd FROM events WHERE sequence > ? ORDER BY sequence").all(cut) as { type: string; cmd: string }[];
+      expect(tail.map((e) => e.type)).toEqual(["dot.message.appended", "dot.message.appended", "dot.message.excluded", "dot.turn.updated", "dot_session.updated"]);
+      const cmds = [...new Set(tail.map((e) => e.cmd))];
+      // 这些命令没有产生动作（截掉它们不会留下没有来由的动作）
+      const effects = db.prepare(`SELECT COUNT(*) AS n FROM effects WHERE command_id IN (${cmds.map(() => "?").join(", ")})`).get(...cmds) as { n: number };
+      expect(Number(effects.n)).toBe(0);
+      db.prepare("DELETE FROM events WHERE sequence > ?").run(cut);
+      db.prepare("DELETE FROM command_receipts WHERE result_sequence > ?").run(cut);
+      db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'events'").run(cut);
+    } finally {
+      db.close();
+    }
+  });
   const sc = s;
   await sc.settle();
 
-  // 旧会话：存记忆那一轮被中止的回复排除了，最后一条（没排除的）是 memory_create 的结果
-  const live = sessionRows(sc, old).filter((r) => !r.excluded);
-  expect(live.at(-1)!.role).toBe("toolResult");
-  expect((live.at(-1)!.message as { toolName?: string }).toolName).toBe("memory_create");
+  // 旧会话：工具结果由重启恢复按 memory_create 的回执补上（和原来的一样，不是"平台重启"的错误），中止的回复没写过；
+  // 最后一条没排除的就是这个工具结果
+  const rows = sessionRows(sc, old);
+  const filled = rows.find((r) => r.ordinal === toolResult.ordinal)!;
+  expect(filled).toMatchObject({ role: "toolResult", excluded: false });
+  expect(filled.message).toMatchObject({ toolName: "memory_create", isError: false });
+  expect(rowText(filled)).toBe(toolResultText);
+  const live = rows.filter((r) => !r.excluded);
+  expect(live.at(-1)!.ordinal).toBe(toolResult.ordinal);
   // 重启后没有自动 continue()：新服务上发出的请求只有摘要请求，没有旧会话上的正式请求、存记忆的请求
   const after = faux.payloads.slice(before);
   expect(after.map((p) => p.kind)).toEqual(["summary_in_prefix"]);
@@ -138,10 +173,12 @@ test("场景 83：saving_memory 时重启：存记忆那一轮不重做（cut_sh
   const done = sc.get("dotCompactions", c!.id);
   expect(done).toMatchObject({ status: "completed", memoryFlush: "cut_short", method: "in_prefix" });
   expectOnce(sc, c!.id);
-  // 存记忆那一轮记 aborted（重启时还开着的轮次由对账结束）
+  // 存记忆那一轮：截库后还开着，由重启对账结束，记 aborted、"平台重启"
   const flushTurns = sc.find("dotTurns", { sessionId: old, purpose: "memory_flush" });
   expect(flushTurns).toHaveLength(1);
-  expect(flushTurns[0]!.errorKind).toBe("aborted");
+  expect(flushTurns[0]!.id).toBe(flushTurn[0]!.id);
+  expect(flushTurns[0]).toMatchObject({ errorKind: "aborted", errorMessage: "平台重启" });
+  expect(flushTurns[0]!.endedAt).not.toBeNull();
   expect(done!.turnIds).toContain(flushTurns[0]!.id);
   // 换完会话：新会话以复制的原文结尾（不是 resume 的压缩），也不自动 continue()
   expect(sc.get("dots", sc.dotId)).toMatchObject({ status: "idle", compacting: false, currentSessionId: done!.newSessionId });
@@ -153,7 +190,7 @@ test("场景 83：saving_memory 时重启：存记忆那一轮不重做（cut_sh
   expect(eff).toMatchObject({ status: "succeeded", attempts: 2 });
 });
 
-test("场景 83：summarizing 时重启：重新生成摘要，只换一次会话，不重复存记忆；摘要请求写到一半崩溃不会留下没排除的\"请总结\"", async () => {
+test("场景 83：summarizing 时重启：重新生成摘要，只换一次会话，不重复存记忆；崩溃时那次\"请总结\"和中止的摘要回复都是排除的", async () => {
   s = await Scenario.create();
   const gate = newGate();
   const faux = s.model.for(s.dotId);
