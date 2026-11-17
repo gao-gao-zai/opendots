@@ -92,6 +92,12 @@ export class ProxyTokens {
     this.#revoked.push(e.token);
     if (this.#revoked.length > REVOKED_KEEP) this.#revoked.splice(0, this.#revoked.length - REVOKED_KEEP);
     this.#version += 1;
-    for (const l of this.#onRevoke) l(e.hash);
+    for (const l of this.#onRevoke) {
+      try {
+        l(e.hash);
+      } catch {
+        // 一个监听出错不影响作废（令牌已经删掉了），也不影响别的监听
+      }
+    }
   }
 }

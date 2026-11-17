@@ -155,6 +155,22 @@ describe("官方 ACP 注册表（缓存 10 分钟）", () => {
   });
 });
 
+describe("经代理的用量（m4-spec 9.2 第 6 条）", () => {
+  it("GET /agents/:id/model-usage：有用量的给用量，没有的给 null，没有这个 Agent 404", async () => {
+    const usage = { requests: 2, inputTokens: 120, outputTokens: 30, cacheCreationInputTokens: 0, cacheReadInputTokens: 50 };
+    const h = await makeHarness({ modelUsage: (id) => (id === "ag_1" ? usage : null) });
+    h.store.append({ type: "agent.updated", payload: fx.agent({ id: "ag_1" }) });
+    h.store.append({ type: "agent.updated", payload: fx.agent({ id: "ag_2" }) });
+    const one = await h.request("GET", "/api/v1/agents/ag_1/model-usage");
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ agentId: "ag_1", usage });
+    expect(await (await h.request("GET", "/api/v1/agents/ag_2/model-usage")).json()).toEqual({ agentId: "ag_2", usage: null });
+    expect((await h.request("GET", "/api/v1/agents/ag_9/model-usage")).status).toBe(404);
+    // Agent 详情接口不受影响
+    expect((await h.request("GET", "/api/v1/agents/ag_1")).status).toBe(200);
+  });
+});
+
 describe("OpenAPI 里的条目接口", () => {
   type Op = { parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, { content?: Record<string, { schema: unknown }> }> };
   const doc = buildOpenApiDocument() as unknown as {
@@ -168,6 +184,7 @@ describe("OpenAPI 里的条目接口", () => {
     expect(Object.keys(doc.paths["/runtimes/{id}/probe"] ?? {})).toEqual(["post"]);
     expect(Object.keys(doc.paths["/runtimes/{id}/install"] ?? {})).toEqual(["post"]);
     expect(Object.keys(doc.paths["/acp-registry"] ?? {})).toEqual(["get"]);
+    expect(Object.keys(doc.paths["/agents/{id}/model-usage"] ?? {})).toEqual(["get"]);
     expect(doc.paths["/runtimes/{id}"]?.get?.responses["200"]?.content?.["application/json"]?.schema).toEqual({ $ref: "#/components/schemas/AgentRuntime" });
     expect(doc.components.schemas.AgentRuntime?.required).toEqual(expect.arrayContaining(["id", "kind", "status"]));
     const system = doc.paths["/system"]?.get?.responses["200"]?.content?.["application/json"]?.schema as { required?: string[]; properties?: Record<string, unknown> };

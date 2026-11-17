@@ -173,6 +173,28 @@ const SYSTEM_INFO: JsonSchema = {
 const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
   "/runtimes": { summary: "外部智能体条目和检测结果", json: listOf(ref("AgentRuntime")) },
   "/runtimes/:id": { summary: "外部智能体条目", json: ref("AgentRuntime") },
+  "/agents/:id/model-usage": {
+    summary: "外部智能体经模型接口代理的用量",
+    description: "代理从模型接口的响应里读到的 token 数（只在内存里，平台重启后从零算）；没经代理的为 null。",
+    json: {
+      type: "object",
+      required: ["agentId", "usage"],
+      properties: {
+        agentId: { type: "string" },
+        usage: {
+          type: ["object", "null"],
+          required: ["requests", "inputTokens", "outputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"],
+          properties: {
+            requests: { type: "integer" },
+            inputTokens: { type: "integer" },
+            outputTokens: { type: "integer" },
+            cacheCreationInputTokens: { type: "integer" },
+            cacheReadInputTokens: { type: "integer" },
+          },
+        },
+      },
+    },
+  },
   "/acp-registry": {
     summary: "官方 ACP 注册表",
     description: "只在打开\"从注册表添加\"时调；后台缓存 10 分钟，拉取失败不缓存。",

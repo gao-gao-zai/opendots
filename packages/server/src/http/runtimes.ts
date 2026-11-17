@@ -15,8 +15,11 @@ export const RUNTIME_COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/runtimes/:id/install", command: "runtime.install", params: { id: "runtimeId" } },
 ];
 
-/** 读接口：/runtimes → { items: AgentRuntime[], nextCursor: null }；/runtimes/:id → AgentRuntime；/acp-registry → { items: 注册表条目[] }。 */
-export const RUNTIME_READ_ROUTES = ["/runtimes", "/runtimes/:id", "/acp-registry"] as const;
+/**
+ * 读接口：/runtimes → { items: AgentRuntime[], nextCursor: null }；/runtimes/:id → AgentRuntime；/acp-registry → { items: 注册表条目[] }；
+ * /agents/:id/model-usage → { agentId, usage: 用量 | null }（经代理的外部智能体，m4-spec 9.2 第 6 条）。
+ */
+export const RUNTIME_READ_ROUTES = ["/runtimes", "/runtimes/:id", "/acp-registry", "/agents/:id/model-usage"] as const;
 
 /** GET /system 里每个条目的状态摘要（m4-spec 11.1）。 */
 export interface RuntimeSummary {
@@ -86,6 +89,12 @@ export function registerRuntimeReadRoutes(app: Hono, deps: HttpAppDeps, prefix: 
     const rt = deps.store.get("agentRuntimes", c.req.param("id"));
     if (!rt) throw notFound("没有这个外部智能体条目");
     return c.json(rt);
+  });
+  // 代理读到的用量：只在内存里，平台重启后从零算；没经代理的（Codex、关了代理的）为 null
+  app.get(`${prefix}/agents/:id/model-usage`, (c) => {
+    const agentId = c.req.param("id");
+    if (!deps.store.get("agents", agentId)) throw notFound("没有这个 Agent");
+    return c.json({ agentId, usage: deps.modelUsage?.(agentId) ?? null });
   });
   app.get(`${prefix}/acp-registry`, async (c) => {
     if (!deps.acpRegistry) throw notFound("没有接上 ACP 注册表");

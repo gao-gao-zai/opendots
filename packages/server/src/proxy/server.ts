@@ -72,6 +72,11 @@ export interface ModelApiProxyDeps {
   pickPort?: () => number;
 }
 
+/** 能不能原样放进请求头（和 node 发请求时的检查一样：制表符、可见 ASCII、0x80–0xFF）。 */
+function headerValueOk(v: string): boolean {
+  return !/[^\t\x20-\x7e\x80-\xff]/.test(v);
+}
+
 class ProxyError extends Error {
   readonly status: number;
   readonly type: string;
@@ -204,7 +209,13 @@ export class ModelApiProxy {
     const set = this.#inflight.get(hash);
     if (!set) return;
     this.#inflight.delete(hash);
-    for (const kill of set) kill();
+    for (const kill of set) {
+      try {
+        kill();
+      } catch {
+        // 一个断不掉不影响别的，也不影响作废令牌、停止代理
+      }
+    }
   }
 
   #hostAllowed(host: string | undefined): boolean {
@@ -263,6 +274,8 @@ export class ModelApiProxy {
       if (!endpointAllowed(method, rest, api.extraPaths ?? [])) throw new ProxyError(404, "not_found_error", "代理只放行模型接口");
       const key = api.secretName ? this.#deps.secret(api.secretName) : null;
       if (!key) throw new ProxyError(401, "authentication_error", `密钥库里没有条目 ${rt.name} 的模型接口密钥`);
+      // 密钥里有换行、零宽字符这类放不进请求头的字符时，发请求会同步抛错：先挡住，回明确的错误
+      if (!headerValueOk(key)) throw new ProxyError(500, "api_error", `条目 ${rt.name} 的模型接口密钥里有不能放进请求头的字符（比如换行），请重新设置这个密钥`);
       let upstream: URL;
       try {
         upstream = new URL(api.upstreamUrl);
@@ -304,6 +317,21 @@ export class ModelApiProxy {
 
     const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
     let upReq: ClientRequest;
+    try {
+      upReq = send({
+        protocol: upstream.protocol,
+        hostname: upstream.hostname.replace(/^\[|\]$/g, ""),
+        ...(upstream.port ? { port: Number(upstream.port) } : {}),
+        method: x.method,
+        path: x.path,
+        headers,
+      });
+    } catch (e) {
+      // 请求头、路径里有不合法的字符等：同步抛错，还没发出去。不登记在途请求，只记错误码
+      req.resume();
+      this.#deps.logger?.warn("模型接口代理发不出上游请求", { runtimeId: binding.runtimeId, agentId: binding.agentId, error: (e as NodeJS.ErrnoException).code ?? "unknown" });
+      return sendError(res, 502, "api_error", `OpenDots 模型接口代理发不出上游请求：${(e as NodeJS.ErrnoException).code ?? "unknown"}`);
+    }
     let finished = false;
     const set = this.#inflight.get(binding.hash) ?? new Set<() => void>();
     this.#inflight.set(binding.hash, set);
@@ -317,15 +345,6 @@ export class ModelApiProxy {
       if (set.size === 0 && this.#inflight.get(binding.hash) === set) this.#inflight.delete(binding.hash);
     };
     set.add(kill);
-
-    upReq = send({
-      protocol: upstream.protocol,
-      hostname: upstream.hostname.replace(/^\[|\]$/g, ""),
-      ...(upstream.port ? { port: Number(upstream.port) } : {}),
-      method: x.method,
-      path: x.path,
-      headers,
-    });
     upReq.on("response", (upRes) => {
       const status = upRes.statusCode ?? 502;
       if (status === 401 || status === 403) this.#deps.onUpstreamAuthError?.(binding.runtimeId, status);

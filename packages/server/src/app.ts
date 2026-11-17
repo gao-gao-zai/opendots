@@ -873,6 +873,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           port,
           readTextFile,
           acpRegistry,
+          modelUsage: (agentId) => modelProxy.usageOf(agentId),
           // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
           purgeLeak: (commandId, input) =>
             dots.purgeLeak(commandId, async () => {

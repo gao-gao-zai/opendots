@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 项目检查（m1-spec 6.4，D-95、D-133、D-158）、工作区初始化（6.1，D-139）和合并检查（6.6 第 2 步，D-152）。
 // 命令一律在 Codex 沙箱里跑：检查默认断网，初始化允许联网；环境变量只带最少的，不注入密钥。
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind } from "@opendots/contracts";
 import type { Git } from "../git/git.ts";
@@ -84,10 +85,19 @@ export interface NoSandboxFlag {
   noSandbox?: true;
 }
 
-/** 启动沙箱的 codex 找不到（没装，或者设置里的路径不对）。 */
-export function isCodexMissing(e: unknown): boolean {
-  const err = e as { name?: unknown; code?: unknown } | null;
-  return !!err && (err.name === "CommandNotFoundError" || err.code === "ENOENT");
+/**
+ * 启动沙箱的 codex 找不到（没装，或者设置里的路径不对）。
+ * 工作目录不在了，spawn 也报 ENOENT（path 是程序）：那是真的失败，不算没有 Codex。所以 ENOENT 只认 spawn 报的、
+ * 程序本身确实不在的；给了 cwd 时先看工作目录在不在。
+ */
+export function isCodexMissing(e: unknown, cwd?: string): boolean {
+  const err = e as { name?: unknown; code?: unknown; path?: unknown; syscall?: unknown } | null;
+  if (!err) return false;
+  if (cwd !== undefined && !existsSync(cwd)) return false;
+  if (err.name === "CommandNotFoundError") return true;
+  if (err.code !== "ENOENT" || typeof err.syscall !== "string" || !err.syscall.startsWith("spawn")) return false;
+  // 程序在（绝对路径、文件存在）：ENOENT 来自别处（多半是工作目录）
+  return !(typeof err.path === "string" && path.isAbsolute(err.path) && existsSync(err.path));
 }
 
 /** 一次检查运行是不是跑过、并且通过了这些命令里的每一条（按命令编号对）。合并前判断能不能跳过检查用（6.6 第 2 步）。 */
@@ -166,7 +176,7 @@ async function runList(input: RunListInput): Promise<{ items: CheckResultItem[];
       });
     } catch (e) {
       // 没有 Codex 就没有沙箱：这条和后面的都不跑（m4-spec 第 10 节）
-      if (!isCodexMissing(e)) throw e;
+      if (!isCodexMissing(e, input.cwd)) throw e;
       noSandbox = true;
       items.push(skippedItem(cfg, NO_SANDBOX_NOTE));
       continue;
