@@ -2,6 +2,8 @@
 
 草案 v0.1，2026-11-17。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2 和已经写完的里程碑 2 代码（main `b8bede3`）之上，只写增量。第 13 节列了要你拍板的 31 个问题，每题附推荐，已经按推荐记为 D-209～D-239（decisions.md 第二十六节）。凡写了"修订 D-xx"或"补充 D-xx"的题，都标"待你确认"；被修订、补充的原条目和 design.md 的相关段落都加了注。你改了哪题，就按 decisions.md 的规矩再记一条。
 
+实现后（main `5f42abc`）：和代码不一致的地方就地加了"实现时改为"或"实现注"，原文没删；实现中定下的、改变了行为的选择记为 D-240～D-254（decisions.md 第二十七节），细节见 [m3-impl-notes.md](./m3-impl-notes.md)。
+
 [design.md](./design.md) 讲"做什么、为什么"，m1-spec、m2-spec 讲前两个里程碑怎么做，本文讲里程碑 3 在它们上面加什么。冲突时以 design.md 为准。已有的类型、命令、表、文件名都照现有代码写；新的名字集中列在第 8 节。
 
 本文的结构照任务要求排，和 m2-spec 略有不同：第 3～7 节是记忆、搜索、Dot 工具、上下文注入、压缩五个专题，第 8 节才是命令、事件、动作和表。
@@ -133,6 +135,8 @@
 | `turnIds` | string[] | 这次压缩产生的 Dot 轮次 |
 | `error` | string \| null | 失败的原因 |
 | `startedAt`、`endedAt` | Iso | |
+
+实现注：整体审查后加了 `coveredFrom`（string | null，默认 null）：序列化的摘要覆盖的最早时间，进 `swapping` 时和摘要一起写（`dot.compaction.update` 可选带它，8.2），紧急压缩的种子里"摘要只覆盖了从 <时间> 起"那句用它，换会话那一步重启后照样写得出来；沿用前缀的摘要、一条原文都没取到的为 null。旧事件由 `core/src/memory.ts` 的 `M3_FIELDS` 补 null（见 m3-impl-notes"整体对抗审查"restart-emergency-coveredfrom-lost；读模型版本见 8.7 的注）。
 
 ### 2.2 已有实体的新字段
 
@@ -312,6 +316,7 @@ D-66 第 3 点"原地改写，不追加历史"的出发点是"保留偏好的修
 - git 历史里也有泄露的值。清除不经过命令，没有地方"排"动作（`purgeLeakEverywhere` 直接改写库和文件，照 `purgeInfoFiles`）。所以 git 仓库也在清除里同步重建：对涉及的每个仓库删掉 `.git` 和工作区，按（已脱敏的）MemoryWrite 从 rev 1 起重新提交一遍，提交时间照旧（和 `memory.repo.rebuild` 动作用同一个函数）。重建期间占着这个仓库的锁（3.3 的按 scope 的锁），`memory.commit` 动作等它；清除做完它们照常按已脱敏的写入接着提交。提交的哈希会变，`MemoryRepo.headOid` 在 `secret.purge_leak` 的同一批改写里更新；没有别的东西引用 git 哈希。重建做完，再提交 `secret.purge_leak`、发布 `leak.purged`。
 - 压缩进行中遇到清除：清除照现有做法先停下所有 runtime（`suspended`）。压缩每一步提交命令前都看 `suspended`（照 `doRotate`），被清除打断的，恢复后从改写过的读模型重新读摘要、原文和系统提示词再提交，免得把内存里还没脱敏的内容写回去。
 - 压缩摘要（`DotCompaction.summary` 和新会话的种子消息）在事件和 `dot_messages` 里，现有的改写已经覆盖。
+- 实现注：清除时有记忆仓库的 git 历史没重建完，`purgeLeakEverywhere` 记 `logger.warn`，再抛 `purgeIncompleteError(failed)`：HTTP 409 `invalid_state`，原话"记忆仓库的 git 历史没有清干净（…），请再清除一次"，`details.failedScopes` 列出没清完的仓库。这时不提交 `secret.purge_leak`、不发布 `leak.purged`；再清除一次时从 `purge-pending.json` 接着做，做完才发布。网页上发起清除的那一页把缓存全部作废（`invalidateAfterPurgeError`），别的标签页要等下一次的 `leak.purged`。种子里截断的用户原话（7.6）：截断说明紧前面的、至少 4 个字（`SECRET_MIN_LENGTH`）的值前缀也换成占位（`secrets/purge.ts` 的 `clippedSuffixes`）。见 m3-impl-notes"整体对抗审查"、D-249、D-250。
 
 ### 3.8 防注入（第 13 节第 28 题，待你确认）
 
@@ -351,6 +356,8 @@ CREATE TABLE memory_fts_rows (memory_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT 
 4. 片段：命中位置前后各 40 字，折成一行，`escapeEnvelope`，平台在 JS 里截，不用 FTS5 的 `snippet()`（它按 trigram 切，中文常常截出半个词）。
 
 单次查询有上限（每个 Dot 最多 500 条），不会长时间卡住事件循环（design 15"控制单次查询的大小"）。
+
+实现注：第 2 步另加一条：词里有控制字符（`\p{Cc}`）的也走逐条扫描（`canUseFts`），因为 FTS5 的查询解析器把 U+0000 当成字符串结尾，加了引号也一样。FakeHost 现在直接用 `server/src/memory/search.ts` 的规则，`method` 和 SQLite 报得一样，片段也用同一个 `memorySnippet`。还有两处和 SQLite 不一样，没改：FTS5 trigram 逐字折叠大小写，和 JS 的 `toLowerCase` 不一样（查 `"i̇stanbul"` 在 FakeHost 命中、SQLite 走 FTS 命中不了）；FakeHost 按更新时间排，SQLite 走 FTS 时按 bm25 排。见 m3-impl-notes"I 块"。
 
 ### 4.3 启动自检（D-112、design 15）
 
@@ -551,6 +558,8 @@ CREATE TABLE memory_fts_rows (memory_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT 
 
 **一次只有一个：** `Dot.compacting` 或 `Dot.rotating` 为 true 时，`dot.compact` 拒绝（`conflict`）；runtime 的请求编号 `cmd:dotcmp:req:<会话编号>:<旧会话最后一条消息的序号>`。序号在库里，重启后不会从头数，同一处检查重复提交是幂等的；压缩失败后再触发时，会话里已经多了消息（至少有存记忆那一批），编号自然不同。不用内存里的计数：重启后从 1 数起，会撞上上一次压缩的回执，新的压缩根本不会开始。
 
+实现注：窗口由 `windowOfModel(ref, model)`（`server/src/http/memory-reads.ts`）算，运行时和 HTTP 层共用：Dot 模型配置上的 `contextWindow` 覆盖值大于 0 就用它，然后是解析出的模型的，都没有为 0；`compactionTriggerOf` 把不大于 0 的窗口都当 0。HTTP 层不读密钥，缺密钥的 Dot 运行时窗口是 0，网页显示的是目录里的窗口。"没有上下文窗口信息"只在 `DotListItem.contextWindow === 0` 时显示（9.1）。见 m3-impl-notes"I 块"。
+
 ### 7.2 整体流程（第 13 节第 14、16 题，待你确认）
 
 ```
@@ -588,7 +597,7 @@ dot.compact ──► saving_memory ──► summarizing ──► swapping ─
 
 - 这条消息不是投递，不走 `selectBatch`：runtime 自己拼，`dot.message.append` 的 `deliveryIds` 为空。拼之前先 `agent.clearSteeringQueue()`、清掉 `queued` 和 `inFlight`：已经塞进 pi 的插话队列、还没落库的那一批不能被下一次运行带进存记忆那一轮（pi 的 `runLoop` 每次运行开头会先取插话队列），它的投递留在库里仍是 `pending`/`held`，换完会话后送进新会话。角色照 `batchRole` 对"只含平台通知"的判断，可能是 system。它会留在旧会话里（压缩失败时也留着，内容无害）。
 - **只放行记忆工具：** 工具集不变（改工具集会让前缀缓存失效，D-118），由 pi-agent-core 的 `beforeToolCall` 钩子把记忆工具以外的调用挡回去：`{ block: true, reason: "压缩前这一轮只能用记忆工具" }`，模型看到的是一条错误的工具结果。这是平台强制的（5.7）。
-- **上限：** 这一轮最多 `compaction.flushMaxModelRequests` 次请求（默认 8）、`compaction.flushMaxToolCalls` 次工具调用（默认 20），到了就截停（`agent.abort()`，pi 的中止会给悬着的工具调用补上结果），`memoryFlush=cut_short`。这两个上限代替 `runaway.*` 的每批上限：这一轮开头把每批的计数清零（现在只有带投递的消息才清零，存记忆那条不带），而且不因 `runaway.*`、日花费上限暂停 Dot（7.14 的请求检查）。
+- **上限：** 这一轮最多 `compaction.flushMaxModelRequests` 次请求（默认 8）、`compaction.flushMaxToolCalls` 次工具调用（默认 20），到了就截停（`agent.abort()`，pi 的中止会给悬着的工具调用补上结果），`memoryFlush=cut_short`。这两个上限代替 `runaway.*` 的每批上限：这一轮开头把每批的计数清零（现在只有带投递的消息才清零，存记忆那条不带）（实现时改为：这一轮开头先存下每批的计数，做完恢复原值，不清零；新会话是上一个会话的压缩子会话、接着同一批时，建 Agent 时也保留计数。不然失控保护能借压缩绕过去。见 m3-impl-notes"整体对抗审查"cost-1、D-245），而且不因 `runaway.*`、日花费上限暂停 Dot（7.14 的请求检查）。
 - **硬上限：** 每次请求前照旧估算；超过硬上限就截停（`cut_short`），不设 `runAbort = context_overflow`、不转紧急压缩：已经在压缩了，下一步摘要会按 7.5 的规则改用序列化的办法。
 - 这一轮正常结束（模型不再调工具）记 `done`。存了几条看 MemoryWrite，网页压缩记录里列出来。
 - `flushFromOrdinal` 记下这一批的消息序号。
@@ -600,7 +609,7 @@ dot.compact ──► saving_memory ──► summarizing ──► swapping ─
 | 办法 | 什么时候用 | 怎么做 |
 | --- | --- | --- |
 | `in_prefix`（沿用前缀） | 默认 | 见下面 |
-| `serialized`（序列化，照 pi） | 紧急压缩；估算的上下文 + `compaction.reserveTokens` 超过窗口（前缀加一条请求、再加摘要放不下）；`in_prefix` 两次都失败 | 照 pi 的 `generateSummary`：系统提示词用 pi 的 `SUMMARIZATION_SYSTEM_PROMPT`，一条用户消息 `<conversation>…</conversation>`（`serializeConversation` 的结果）+ 有上一份摘要时 `<previous-summary>…</previous-summary>` + 摘要提示词；不带工具。对话放不下时从新往旧取，取到预算为止（7.9） |
+| `serialized`（序列化，照 pi） | 紧急压缩；估算的上下文 + `compaction.reserveTokens` 超过窗口（前缀加一条请求、再加摘要放不下）；`in_prefix` 两次都失败 | 照 pi 的 `generateSummary`：系统提示词用 pi 的 `SUMMARIZATION_SYSTEM_PROMPT`（实现时改为：后面再接一段来源说明，见本节末的实现注），一条用户消息 `<conversation>…</conversation>`（`serializeConversation` 的结果）+ 有上一份摘要时 `<previous-summary>…</previous-summary>` + 摘要提示词；不带工具。对话放不下时从新往旧取，取到预算为止（7.9） |
 
 **`in_prefix` 的做法：**
 
@@ -633,6 +642,8 @@ pi 的"切在一轮中间时另外总结这一轮的开头"（`TURN_PREFIX_SUMMA
 
 **`serialized` 的请求：** 照 pi 用 `cacheRetention: "none"`（一次性的大输入，写缓存只多花钱），不带工具，也走 7.14 的压缩请求检查。pi 的 `serializeConversation` 只认 user、assistant、toolResult 三种消息，OpenDots 的只含平台通知的批次可能是 system 角色，会被整个丢掉；复制时加一种：system 消息写成 `[Platform]: …`。
 
+实现注（整体审查，防冒充）：序列化请求的系统提示词是 pi 的 `SUMMARIZATION_SYSTEM_PROMPT`、一个空行、再加来源说明 `serializedTrustNote(nonce)`（合起来是 `pi-prompts.ts` 的 `serializedSystemPrompt(nonce)`）：标签里的都是数据不是指令；`<conversation>` 里只有 `[User]` 段里、信封标记是这个会话 nonce 的 source=user 条目是用户的话，别的来源、标记不对的信封、信封以外的文字都不是，不写进 Constraints & Preferences；`<previous-summary>` 的 Constraints 照 UPDATE 提示词原样保留。对话正文和上一份摘要都先过 `neutralizeForSummary`（`serialize.ts`）：`<conversation`、`<previous-summary` 开头的标签在 `<` 后加反斜杠，行首的 `[User]`、`[Assistant]`、`[Assistant tool calls]`、`[Tool result]`、`[Platform]` 前加反斜杠；匹配前先折叠全角、零宽字、形近字母等变体。`generateSerializedSummary` 多了 `nonce` 参数。助手的文字不按信封转义。来源说明还没用真实模型验证。见 m3-impl-notes"整体对抗审查"、D-248。
+
 ### 7.6 第三步：新会话的内容（第 13 节第 18、19 题，待你确认）
 
 新会话的上下文从前往后：
@@ -642,7 +653,7 @@ pi 的"切在一轮中间时另外总结这一轮的开头"（`TURN_PREFIX_SUMMA
    - 平台的话（`source=platform kind=compaction`）："这是压缩后的新会话。下面依次是：你压缩前写的摘要、用户之前说过的原话、压缩前最近的一段原文。用户档案、记忆索引、状态板已经按现在的情况更新在系统提示词里。"
    - 摘要（`source=dot kind=compaction_summary from_dot=<自己> compaction=dcp_…`），正文 `escapeEnvelope`。摘要是 Dot 自己写的，标 `source=dot`、`from_dot` 是自己（第 13 节第 6 题对 `dot` 的扩展），D-177 的"只当信息"照样适用。
    - 用户原话（`source=user kind=earlier_user_message`），见下面。
-   - 紧急压缩时再加一项平台的话："这次是紧急压缩，没有先存记忆，摘要只覆盖了从 <时间> 起的内容。有需要记下的，现在用记忆工具补上。"
+   - 紧急压缩时再加一项平台的话（实现时：只在 `trigger === "emergency"` 时加；被打断的输入借用紧急压缩的带法时不加）："这次是紧急压缩，没有先存记忆，摘要只覆盖了从 <时间> 起的内容。有需要记下的，现在用记忆工具补上。"
 3. **保留的原文**：旧会话里从切点（`cutOrdinal`）到**存记忆那一批之前**（`flushFromOrdinal` 之前；没有存记忆那一轮时到最后一条消息）的消息，跳过 `excluded` 的，复制过来，序号接着种子往后排。存记忆那一批、那一轮和影子 Agent 的消息都不复制：不然 `resume=true` 的新会话会以存记忆那一轮的最后一条助手回复结尾，`continue()` 直接报错（pi："Cannot continue from message role: assistant"）；而停在 `flushFromOrdinal` 之前，`finishTurn` 停下的那一轮正好以工具结果结尾，能接着做（7.1 第 2 处）。
 
 **切点（照 pi 的思路重写）：** pi 1.5.2 的 `prepareCompaction` 用的是 `findProjectedCutPoint`，依赖 pi 自己的会话条目结构，不能直接复制，`cut-point.ts` 按 `DotMessage[]` 重写。从存记忆那一批之前最新的消息往回累计估算的 token（`estimateTextTokens`，7.1），到 `compaction.keepRecentTokens`（默认 20000）为止，切在那里或之后最近的一个合法位置；合法位置是一批（user 角色或 system 角色的批次消息都算；pi 的 `isCutPointMessage` 不认 system，OpenDots 只含平台通知的批次可能是 system，照 pi 会找不到切点）或助手消息，**不能切在工具结果上**（不然工具结果没有对应的调用）。不在种子消息、`excluded` 的消息上切。旧会话里种子消息之后没有可切的位置时，不保留原文（`cutOrdinal = null`）。
@@ -658,7 +669,7 @@ pi 的"切在一轮中间时另外总结这一轮的开头"（`TURN_PREFIX_SUMMA
 **用户原话（第 13 节第 19 题）：** 摘要会把你的要求转述走样，所以把你说过的话原样带过去（D-177 的 source=user 优先）：
 
 - 从旧会话里收集 `source=user` 的条目（`user_message`、`user_reply`、`user_agent_action`），加上旧会话种子里的 `earlier_user_message`（压缩链上更早的原话就这样一代代传下来），去掉已经在保留原文里的。
-- 从新往旧取，总长不超过 `compaction.userMessagesMaxChars`（默认 6000 字）；单条超过 2000 字的截到 2000 字，末尾写"…（后面省略，原文在网页的对话记录里）"。取到的按时间从旧到新排。
+- 从新往旧取，总长不超过 `compaction.userMessagesMaxChars`（默认 6000 字）；单条超过 2000 字的截到 2000 字（实现时改为：截点不落在一串密钥样的字中间，见本节末的实现注），末尾写"…（后面省略，原文在网页的对话记录里）"。取到的按时间从旧到新排。
 - 每条保留原来的投递编号和时间：`<<od:<nonce>:item source=user kind=earlier_user_message delivery=dlv_… at=…>>`。正文照 source=user 的规矩不转义（和原来那条一字不差）。
 - 用户档案不在这里：它在系统提示词里。
 - **`triggerOf` 要改：** 它现在只看上一批里有没有 `item source=user `，判断总 Dot 派的单是不是你要求的（m2-spec 3.4 的"`trigger` 怎么算"，D-177）。压缩后种子里全是你的旧话，档案通知（6.3）也可能是 `source=user`，会把单都算成"你要求的"。改成只认 `kind` 是 `user_message`、`user_reply`、`user_agent_action` 的 source=user 条目（`core/src/handlers/workorder.ts`）。
@@ -675,6 +686,14 @@ pi 的"切在一轮中间时另外总结这一轮的开头"（`TURN_PREFIX_SUMMA
 
 DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messages` = 新会话的消息），resume 时直接 `continue()`。
 
+实现注：
+
+- **被打断的输入（D-240，待你确认）：** 不是紧急压缩、也不接着做（`resume=false`）的压缩，打断了一段没有回复的输入时（退避重试被取消、你暂停了这一轮、硬上限停下了这一轮、要接着做的压缩被手动压缩顶掉；`interruptedInputFrom` 按旧会话的行算，重启后一样），放得下就把这段输入原样带进新会话：先连同 `keepRecentTokens` 的原文，再只带它，取第一个估算低于触发点的。放不下就照平常选原文，它只以用户原话、摘要的形式在种子里。两种都接着做。同一个会话上早先失败的压缩被截停的存记忆那一轮不算这样的输入（审查之后的修正，`cfde7b1`）。
+- **换完会话什么时候接着做：** `resume=true` 的直接 `continue()`。不接着做的压缩，新会话只有种子（`cutOrdinal = null`）、还没成功过一次请求时，不因为以种子消息结尾就 `continue()`，等新投递；例外是压缩打断了上面那种输入，或者种子之后已经有了新投递（它的第一次请求被暂停、重启、出错打断了，后一条是审查之后的修正，`cfde7b1`），都照 m1-spec 3.10 第 5 步接着做（`holdAfterCompaction`）。
+- **用户原话的截断（D-249）：** 截点落在一串"密钥样的字"（ASCII 字母、数字和 `- _ . + / = ~ % :`）中间时，往回退到 200 字内最后一个别的字之后；200 字内没有，截在上限减 200 处（`userMessageClipPoint`，`USER_MESSAGE_CLIP_BACKOFF = 200`）。已经截过的不再截，压缩链上传下去不变。带符号、空格、跨行的值仍可能截成半截，由清除时补换（3.7 的注）。
+
+见 m3-impl-notes"整体对抗审查"。
+
 ### 7.7 压缩期间（第 13 节第 21 题，待你确认）
 
 - `Dot.compacting = true`，`status` 不变（存记忆那一轮、摘要那一轮不把它改成 `running`，7.14）。网页上显示"正在压缩"徽标和当前阶段。运行时怎么对待这个标记见 7.14。
@@ -687,13 +706,20 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 - **日花费上限**（m2-spec 3.7）：开始自动压缩前先查，到了上限就不开始，照现有规则暂停 Dot 并通知你。紧急压缩同样。存记忆那一轮和摘要请求的花费算进这个 Dot 的日花费。压缩开始后不因上限中途停止（停在半路比多花这一次更糟）：压缩的请求不走正式 Agent 的失控保护和日花费检查（7.14）。
 - 里程碑 1、2 没有删除 Dot 的操作，压缩不用处理"Dot 被删了"。
 
+实现注：压缩期间信息搜集花的钱让 Dot 到了日上限时，`checkInfoCost` 不当场处理，只记下 `infoCostDeferred`；压缩做完对账后 `runCompaction` 补查（`noteInfoCost`），压缩自己花了钱、又有排着的信息搜集时也补查，到了上限照 m2-spec 3.7 暂停 Dot。巡检：看门狗按 `patrolDueAt` 在压缩期间本来就不提交巡检，只有赶在压缩开始前发出的那一次由决策函数记 `timer.skipped`"正在压缩"。见 D-247、m3-impl-notes"F2"。
+
 ### 7.8 失败（第 13 节第 15 题）
 
-- `dot.compaction.fail`：DotCompaction `failed`、`error`、`endedAt`；`Dot.compacting = false`；给你一条通知 `compaction_failed`："<Dot> 压缩失败：<原因>。它会在原来的会话上继续。"，网页上附"重试压缩"按钮。
+- `dot.compaction.fail`：DotCompaction `failed`、`error`、`endedAt`；`Dot.compacting = false`；给你一条通知 `compaction_failed`："<Dot> 压缩失败：<原因>。它会在原来的会话上继续。"，网页上附（实现时改为："压缩失败：<原因>。"后面那句按 Dot 当时的状态写，见本节末的实现注）"重试压缩"按钮。
 - 自动压缩（`threshold`）失败：旧会话的 `compactFailures` 加一。Dot 照常在旧会话上继续（resume 时 `continue()`），下一处检查到了触发点再试；`compactFailures` 到了 `compaction.autoFailuresMax`（默认 3）以后这个会话不再自动压缩，只等你点按钮，或者长到硬上限走紧急压缩。网页横幅："自动压缩已经失败 3 次，不再自动重试：<最后的原因>"。
-- 手动压缩失败：不计数。Dot 原来是 `context_full` 的（"重试压缩"），留在 `context_full`，横幅照旧；其他状态不变。
+- 手动压缩失败：不计数。Dot 原来是 `context_full` 的（"重试压缩"），留在 `context_full`，横幅照旧（实现时改为：横幅用最新那条 `context_full` 通知的原文，末尾加一句"最近一次重试压缩没有成功：<原因>。"）；其他状态不变。
 - 紧急压缩失败：Dot 进 `context_full`（7.9）。
 - **每小时次数上限（第 13 节第 20 题，待你确认）：** `compactFailures` 只数失败，成功一次就清零；"一次输入只试一次"也只管新会话第一次请求之前。如果 Dot 反复做同一件撑大上下文的事（比如压缩后又重新调一个结果很大的读工具，原文里它已经换成"需要时重新调用"），就会压缩、撑满、再紧急压缩，每次都是一次接近窗口大小、不命中缓存的序列化请求，而日花费上限默认不设。所以一个 Dot 一小时内自动压缩和紧急压缩加起来最多 `compaction.maxPerHour` 次（默认 6，按 DotCompaction 的 `startedAt` 数，手动的不算）。到了以后：到触发点不再自动压缩；到硬上限或供应商报超长时 `dot.compact` 的决策函数直接把 Dot 设成 `context_full`，通知你"<Dot> 一小时内已经压缩了 N 次，可能在反复读大段内容。可以点'重试压缩'或'新开会话'"。
+
+实现注：
+
+- **通知的说法（`0ac6ee4`）：** core `handlers/compaction.ts` 的 `failedNextStep(status)` 按失败时 Dot 的状态写下一步：`context_full` 写"上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。"；`error` 写"它还停在出错状态，可以点"重试"或者"新开会话"。"；`paused` 写"它还暂停着，恢复后在原来的会话上继续。"；其他照原来写"它会在原来的会话上继续。"。
+- **接着做（D-243）：** 要接着做的压缩（`resume=true`），和打断了一段没有回复的输入的压缩（7.6 的注），失败后先在旧会话末尾追加一条平台通知 `COMPACTION_FAILED_RESUME_TEXT`："这次压缩没有成功，上下文没有变。存记忆那一轮已经结束，现在所有工具都能用了：接着做压缩前没做完的事。"，再 `continue()`。不追加的话上下文以存记忆那一轮结尾，模型会以为还只能用记忆工具。这件事由幂等的 `afterFailedCompaction` 做：压缩每一步结束看到失败时查一次，建正式 Agent 时（`build()`）再查一次，所以重启、重启对账记的失败、结果处理记的失败都管得到，通知不会追加两遍；`dot.compact` 动作抛错时下次重建。上下文停在失败压缩的、被截停的存记忆那一轮时，建 Agent 不照"以输入结尾就接着做"再 `continue()`，接不接着做只归 `afterFailedCompaction` 管（审查之后的修正，`cfde7b1`）。
 
 ### 7.9 紧急压缩（D-34 第 6 点，第 13 节第 20 题，待你确认）
 
@@ -701,7 +727,7 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 
 1. 供应商返回"上下文超长"（`afterRun` 里 `isContextOverflow(failure)` 为真）。
 2. 请求前估算超过 `窗口 × usage.hardFraction`（`checkBeforeRequest`）。
-3. **静默超长**：供应商没报错，回复的停止原因是 `stop`（或 `length` 且没有输出），但读数（输入 + 缓存读取）超过窗口。现在 `afterRun` 只对停止原因是 `error`/`aborted` 的 `failure` 调 `isContextOverflow`，而 pi-ai 只在 `stop`/`length` 时认静默超长，所以现有的调用永远碰不到它。要另加一处：每条正常结束的助手消息落库时（`message_end`）用 `isContextOverflow(msg, 窗口)` 查一次。命中时这条回复照常保留（它是正常的回复，只是供应商可能截掉了前面的输入），在 `finishTurn` 让这一轮停下，提交紧急压缩；回复里有工具调用的 `resume=true`，没有的 `resume=false`。
+3. **静默超长**：供应商没报错，回复的停止原因是 `stop`（或 `length` 且没有输出），但读数（实现时补充：停止原因是 `toolUse`、带工具调用的回复，读数超过窗口也算）（输入 + 缓存读取）超过窗口。现在 `afterRun` 只对停止原因是 `error`/`aborted` 的 `failure` 调 `isContextOverflow`，而 pi-ai 只在 `stop`/`length` 时认静默超长，所以现有的调用永远碰不到它。要另加一处：每条正常结束的助手消息落库时（`message_end`）用 `isContextOverflow(msg, 窗口)` 查一次。命中时这条回复照常保留（它是正常的回复，只是供应商可能截掉了前面的输入），在 `finishTurn` 让这一轮停下，提交紧急压缩；回复里有工具调用的 `resume=true`，没有的 `resume=false`。
 
 第 1、2 种情况先像现在一样中止这一轮（`errorKind = "context_overflow"`），但 `core/handlers/dot.ts` 的 `dot.turn.record` 不再把 Dot 设成 `context_full`、不再发通知（第 8.4 节）；DotRuntime 接着提交 `dot.compact { trigger: "emergency", resume: true }`。
 
@@ -712,6 +738,11 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 **紧急压缩失败**（摘要请求出错）：同样进 `context_full`、发通知（`dot.compaction.fail { toContextFull: true }`，也调 `noteDotHealthChange`）。
 
 `context_full` 的 Dot：投递照常排着；你点"重试压缩"（`dot.compact { trigger: "manual" }`，允许从 `context_full` 发）或"新开会话"（`dot.session.start_new`，照旧）后恢复。
+
+实现注：
+
+- 静默超长的那条回复的读数不记进 `contextTokens`，不算"成功过一次请求"，"一次输入只试一次"照样管得住（D-246）。
+- 触发它的那段输入之前没有别的消息、也没有上一份摘要时，序列化的摘要请求没有可摘要的内容（"没有可以摘要的内容"），这次紧急压缩失败，Dot 直接进 `context_full`（D-241，待你确认）。
 
 ### 7.10 重启（第 13 节第 14 题）
 
@@ -764,7 +795,7 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 2. **不拆 Agent：** `isBlocked`、`doReconcile` 不因 `compacting` 拆；压缩期间 `status` 变成 `paused`（你暂停、自动暂停）也先不拆，由压缩代码自己处理（存记忆那一轮在下一次请求前看到 `paused` 就截停）。换完会话或失败、`compacting` 回到 false 后，再照常对齐（那时是 `paused` 的才拆）。从 `paused`、`error`、`context_full` 开始的手动压缩没有正式 Agent，也不建它：跳过存记忆，影子 Agent 的消息从读模型读（7.4、7.5）。
 3. **决策函数不拦：** `callerDot` 不因 `compacting` 拒绝（存记忆那一轮的记忆工具、手动压缩时正在跑的那一轮的工具都要能提交）。`dot.message.append` 也不因 `compacting` 拒绝：存记忆那条通知、那一轮的助手消息和工具结果、影子消息、重启时补的工具结果都要追加，原先想加的"兜底拒绝"会让存记忆那一轮第一条就被拒、runtime 进 `broken()`，所以不加；靠第 1 条不取新批。"存记忆那一轮只放行记忆工具"由 `beforeToolCall` 强制（7.4）。
 4. **轮次：** 存记忆那一轮跑在正式 Agent 上，runtime 把下一轮的 `purpose` 设成 `memory_flush`（`ensureTurn` 提交 `start` 时带上）；摘要那一轮由压缩代码自己提交 `dot.turn.record`（7.5）。`purpose` 不是 `batch` 的轮次：`start` 不把 `idle` 改成 `running`；`end` 不因 `errorKind`（`retry_exhausted`、`other`、`context_overflow`）把 Dot 设成 `error` 或 `context_full`、不发通知，失败由压缩自己处理（7.5、7.8）。
-5. **压缩用的请求检查：** 存记忆那一轮、影子 Agent、序列化的请求只查两样：硬上限（存记忆那一轮超了就截停、记 `cut_short`；摘要请求在开始前已经按"估算 + `reserveTokens` 超过窗口就用 `serialized`"选好办法），和存记忆那一轮的两个上限（7.4）。不查 `runaway.*` 和日花费（开始前查过一次，7.7），不写 `runAbort`，不调 `triggerRunaway`（它会中止正式 Agent、提交 `dot.pause`）。正式 Agent 的 `streamRequest` 在 `compacting` 时走这条检查；影子请求和序列化请求不经过正式的 `streamRequest`，不计进正式的批次和轮次计数，有自己的花费累计（记到摘要那一轮上）。
+5. **压缩用的请求检查：** 存记忆那一轮、影子 Agent、序列化的请求只查两样：硬上限（存记忆那一轮超了就截停、记 `cut_short`；摘要请求在开始前已经按"估算 + `reserveTokens` 超过窗口就用 `serialized`"选好办法），和存记忆那一轮的两个上限（7.4）。不查 `runaway.*` 和日花费（开始前查过一次，7.7）（实现时补充：压缩期间跳过的日花费检查，压缩做完补查，见 7.7 的注、D-247；每批的计数在存记忆那一轮之后恢复原值，见 7.4、D-245），不写 `runAbort`，不调 `triggerRunaway`（它会中止正式 Agent、提交 `dot.pause`）。正式 Agent 的 `streamRequest` 在 `compacting` 时走这条检查（实现时改为：只有存记忆那一轮走这条检查；你手动压缩时还在跑的普通一轮照常查失控保护和日花费、照常计每批的请求数，见 D-244）；影子请求和序列化请求不经过正式的 `streamRequest`，不计进正式的批次和轮次计数，有自己的花费累计（记到摘要那一轮上）。
 6. **重启：** 不续跑（7.10）。
 7. **清除泄露：** 每一步提交前看 `suspended`（3.7）。
 
@@ -802,7 +833,7 @@ Dot 工具产生的命令照旧 `cmd:dot:<会话>:<消息序号>:<调用序号>`
 | `memory.usage` | runtime | `{ dotId, memoryIds, at }` | 4.6 |
 | `user_profile.update` | user / dot（总 Dot） | `{ body, baseRev?, reason, by }` | 5.3。user 带 `baseRev`，冲突同 3.6。内容没变化的拒绝，只有 `by=user` 而当前 `updatedBy=dot` 时例外（"确认档案"，5.3） |
 | `dot.compact` | user / runtime | `{ dotId, trigger, resume, tokensEstimate, contextWindow }` | 7.1、7.12。user 只能发 `manual`、`resume=false`，后两个由路由固定为 null；runtime 填发起时的估算和窗口，"一次输入只试一次"、"每小时次数上限"进 `context_full` 时通知里用（7.8、7.9） |
-| `dot.compaction.update` | runtime | `{ compactionId, status, memoryFlush?, flushFromOrdinal?, method?, summary?, tokensBefore?, turnIds? }` | 只能往前走 |
+| `dot.compaction.update` | runtime | `{ compactionId, status, memoryFlush?, flushFromOrdinal?, method?, summary?, tokensBefore?, turnIds? }` | 只能往前走（实现时补充：负载还可带 `coveredFrom?: string \| null`，进 `swapping` 时和摘要一起写，见 2.1 的注） |
 | `dot.session.compacted` | runtime | `{ compactionId, newSession: { systemPrompt, tools, board, toolsetVersion, contextTokens, profileRev }, messages: DotMessageInput[], seedCount, cutOrdinal }` | 7.6。`DotMessageInput` 是新类型 `{ role, message, board: null }`，按顺序就是新会话的第 0、1、2…条，序号由决策函数排；前 `seedCount` 条是种子，其余是复制的原文。负载不超过 `MAX_SWAP_PAYLOAD_BYTES`（7.6） |
 | `dot.compaction.fail` | runtime | `{ compactionId, error, toContextFull }` | 7.8、7.9 |
 
@@ -893,6 +924,25 @@ memory: z
 - 改了设置不影响正在用的会话的系统提示词，下次压缩或新开会话时生效（D-118）；条数、字数上限对之后的写入立即生效（已有的超长记忆不动，下次改时要改短）。
 - 网页设置页加"记忆和压缩"一栏（9.3），每项写明说明和默认值。
 
+实现注（整体审查 api-1，D-251，待你确认）：上面 zod 的写法没改，旧数据照样读得进来。另在 `contracts/src/settings.ts` 定了取值范围 `COMPACTION_SETTING_RANGES`（`settingRangeProblem`、`compactionSettingsProblems`），还要求 `hardFraction` 大于 `warnFraction`。core 的 `settings.update` 在 zod 解析后核对，只拒绝这次修改新引入的问题（"设置不合法：…"），旧版本存下的越界值不挡别的修改。网页"记忆和压缩"一栏用同一张表（`memorySettingsProblems(form, original)`，表单 `noValidate`，不用浏览器自己的校验）。另外，确认档案不按调低后的 `profileMaxChars` 拒绝，网页改记忆时正文没改不按 `entryMaxChars` 挡。
+
+| 设置 | 范围 |
+| --- | --- |
+| `usage.warnAbsoluteTokens` | 1,000～10,000,000 |
+| `usage.warnFraction`、`usage.hardFraction` | 0.05～1 |
+| `compaction.keepRecentTokens` | 0～2,000,000 |
+| `compaction.reserveTokens` | 1～65,536 |
+| `compaction.flushMaxModelRequests` | 1～100 |
+| `compaction.flushMaxToolCalls` | 1～500 |
+| `compaction.userMessagesMaxChars` | 0～50,000 |
+| `compaction.summaryMaxChars` | 1,000～200,000 |
+| `compaction.autoFailuresMax` | 1～100 |
+| `compaction.maxPerHour` | 1～120 |
+| `memory.indexMaxLines` | 1～5,000 |
+| `memory.indexMaxBytes` | 1～262,144 |
+| `memory.entryMaxChars`、`memory.profileMaxChars` | 1～20,000 |
+| `memory.maxEntriesPerDot` | 1～10,000 |
+
 ### 8.7 迁移 006（第 13 节第 25 题）
 
 `packages/server/src/db/migrations/006_memory_compaction.sql`：
@@ -956,7 +1006,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 **配套的代码改动：**
 
 - `store/tables.ts` 登记六张表（`payloadTable`），`READ_MODEL_TABLES` 加上它们和 `memory_fts`、`memory_fts_rows`。
-- `store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 4 升到 5（新集合要从事件重建）；`memories` 的写入同步 `memory_fts`（4.1）。
+- `store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 4 升到 5（新集合要从事件重建）（实现时补充：整体审查后 DotCompaction 加了 `coveredFrom`，读模型表里的行读回来只是 `JSON.parse`、不经过 upcast，所以又升到 6，版本 5 的库启动时再按事件重建一次；审查之后的修正，`cfde7b1`）；`memories` 的写入同步 `memory_fts`（4.1）。
 - `db/schema.test.ts`：`EXPECTED` 加上新的 CHECK（`memories.status`、`memories.type`、`memory_writes.op`、`memory_writes.by_kind`、`user_profile.profile_id`、`dot_compactions.trigger`、`dot_compactions.status`），值和 contracts 里的枚举核对；扫描表结构时跳过 FTS5 的影子表（`memory_fts_data`、`memory_fts_idx`、`memory_fts_content`、`memory_fts_docsize`、`memory_fts_config`）。
 - `core/src/memory.ts`：`M3_FIELDS` 给旧事件里的 Dot、DotSession、DotTurn 补新字段的默认值（2.2）。
 - `secrets/purge.ts`：新表自动被扫到；`rewriteReadModels` 本来就对改写过的行调 `projector.upsert`，`memory_fts` 随之更新，不另写循环；改写之后、`VACUUM` 之前加 `INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`，清掉旧段里的词条（3.7）。
@@ -998,7 +1048,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 | `GET /dot-compactions/:id` | `DotCompaction` | 带摘要全文 |
 | `POST /dots/:id/compact` | `dot.compact`，`fixed: { trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null }` | |
 
-已有的变化：`GET /dots/:id` 的 `Dot` 带 `compacting`；`DotListItem` 加 `compacting`、`compactionTrigger`（当前会话的触发点 token 数，网页算百分比用）；`GET /system` 的自检加 `trigram`。
+已有的变化：`GET /dots/:id` 的 `Dot` 带 `compacting`；`DotListItem` 加 `compacting`、`compactionTrigger`（当前会话的触发点 token 数，网页算百分比用）（实现时补充：还加了 `contextWindow`，模型的上下文窗口，0 表示没有，网页据此显示"没有上下文窗口信息"，见 7.1 的注）；`GET /system` 的自检加 `trigram`。
 
 ### 9.2 网页
 
@@ -1050,7 +1100,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 | 78 | 切点和原文处理 | 不切在工具结果上；system 角色的批次能当切点；保留的原文停在存记忆那一批之前，不含存记忆那一轮和影子消息；`agent_read` 等的结果换成占位，最新那条不换；`board` 为 null；复制的消息 `usage` 为 0；第一条原文是用户消息时种子并进去，不出现两条挨着的用户消息；估算超过触发点时不保留原文；中文原文下保留的 token（按 `estimateTextTokens`）约等于 `keepRecentTokens`；新会话第一次请求前的估算含系统提示词 | 7.6 |
 | 79 | 连续压缩两次 | 第二次用 UPDATE 提示词（`in_prefix` 的改写版）；用户原话沿压缩链传下来，6000 字上限、新的优先；总 Dot 在压缩后派的单，`triggerOf` 不因为种子里的原话算成"用户要求的" | 7.5、7.6 |
 | 80 | 摘要失败和退路 | 摘要请求调工具 → 重试一次 → 改用 `serialized`（请求 `cacheRetention: "none"`）→ 成功；三次都失败 → `compaction_failed` 通知、Dot 在旧会话上继续、旧会话的上下文没有多出摘要请求、Dot 没进 `error`；摘要失败后正式 Agent 的下一次追加序号正确；自动失败 3 次后不再自动压缩；一小时内压缩到 `maxPerHour` 次后不再自动压缩，再到硬上限进 `context_full` | 7.5、7.8、7.14 |
-| 81 | 供应商报上下文超长 | 不进 `context_full`，紧急压缩（不存记忆、`serialized`、预算从新往旧取）→ 新会话（触发它的那一批原样在新会话里）→ 重试成功；一批本身比预算还大：它原样带进新会话，新会话第一次请求又超长 → `context_full` 和通知，对话页能看到这一批；"重试压缩"成功后 Dot 回到 `idle`，失败则留在 `context_full`；预算 ≤ 0 的窗口直接 `context_full` | 7.6、7.9 |
+| 81 | 供应商报上下文超长 | 不进 `context_full`，紧急压缩（不存记忆、`serialized`、预算从新往旧取）→ 新会话（触发它的那一批原样在新会话里）→ 重试成功；一批本身比预算还大：它原样带进新会话，新会话第一次请求又超长 → `context_full` 和通知，对话页能看到这一批；"重试压缩"成功后 Dot 回到 `idle`（实现时改为：先按种子里截过的原文回答那一批一次，见 D-240），失败则留在 `context_full`；预算 ≤ 0 的窗口直接 `context_full` | 7.6、7.9 |
 | 82 | 请求前估算超过硬上限、静默超长 | 同 81；静默超长（停止原因 `stop`、读数超过窗口）在那条回复落库时识别，回复保留，紧急压缩；窗口为 0 的模型按 `warnAbsoluteTokens` 自动压缩、能手动压缩 | 7.1、7.9 |
 | 83 | 每个阶段重启 | 在 `saving_memory`、`summarizing`、`swapping` 各杀一次进程（测试里拆掉运行时再起）：接着做完，不重复存记忆，`dot.session.compacted` 只生效一次；`saving_memory` 时重启，旧会话最后是工具结果，也不自动 `continue()`；摘要请求写到一半崩溃不会留下没排除的"请总结"；`compacting` 却没有动作的记失败；同一个会话里重启后再触发的压缩用新的命令编号 | 7.1、7.10、8.8 |
 | 84 | 花费和日花费上限 | 存记忆那一轮和摘要的花费记在旧会话的轮次上、`purpose` 正确、汇总到 DotCompaction；到了日上限不开始自动压缩、Dot 暂停；压缩开始后花费越过日上限、或存记忆那一轮之前这一批已经用了很多次请求，压缩照样做完，Dot 不被自动暂停 | 7.7、7.11、7.14 |
@@ -1131,7 +1181,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 | 2. trigram 分词器 | Windows 上 Node 26 自带的 SQLite 有没有 trigram；中文、英文混合时的召回；500 条、每条 8000 字时一次查询多久 | 实现中（本机已确认 Linux 上 Node 26.13.1 / SQLite 3.54.1 能用） | 4.2、4.3 |
 | 3. pi 的许可证 | pi-coding-agent 1.5.2 的 npm 包里没有 LICENSE 文件；到 pi 的源码仓库核对 MIT 许可证全文和版权行（是不是 "Copyright (c) 2025 Mario Zechner"） | 开工前。**2026-11-17 已核实：** pi 源码仓库（github.com/earendil-works/pi）根目录的 LICENSE 是 MIT，版权行 "Copyright (c) 2025 Mario Zechner" | 7.13 |
 | 4. 上下文超长的识别 | pi-ai 的 `isContextOverflow` 认得哪些供应商的报错（DeepSeek、OpenAI、Anthropic、OpenRouter 的原文）；静默超长怎么判断 | 实现中（读 pi-ai 源码，不调模型） | 7.9 |
-| 5. 摘要请求的前缀 | 影子 Agent 发出的请求和正式请求在最后一条消息之前是否逐字节一样（系统提示词、工具、消息、`sessionId`、`cacheRetention`、`maxTokens`、`toolChoice`、思考级别；`disableContinuation` 是有意的不同，比较时排除）。Anthropic 上正式请求可能是续接请求、影子请求是完整请求，线上字节不同，缓存是否照样命中放到第 6 项 | 实现中（假模型逐字节比，场景 75） | 7.5、6.5 |
+| 5. 摘要请求的前缀 | 影子 Agent 发出的请求和正式请求在最后一条消息之前是否逐字节一样（系统提示词、工具、消息、`sessionId`、`cacheRetention`、`maxTokens`、`toolChoice`、思考级别；`disableContinuation` 是有意的不同，比较时排除）。Anthropic 上正式请求可能是续接请求、影子请求是完整请求，线上字节不同，缓存是否照样命中放到第 6 项 | 实现中（假模型逐字节比，场景 75）。**已完成（场景 75）：** `maxTokens`、`toolChoice` 两边都是 undefined（pi-agent-core 不传），只能核对相等 | 7.5、6.5 |
 | 6. 摘要的质量和缓存命中 | 真实模型下：摘要请求的缓存命中率；摘要有没有漏掉开着的任务单、答应你的事；存记忆那一轮存了什么、会不会乱存；压缩后 Dot 能不能接着干 | 验收（真实模型，先问你） | 7.4、7.5 |
 | 7. 中文的 token 估算 | `estimateTextTokens` 对中文偏多还是偏少；切点和"不超过触发点"的判断会不会因此偏差太大 | 验收时拿真实读数对比 | 7.1、7.6 |
 | 8. 思考内容的签名 | 复制到新会话（系统提示词变了）的助手消息里，思考内容的签名供应商还认不认（Anthropic、DeepSeek 推理模型） | 实现中先读 pi-ai 怎么发；验收时实测 | 7.6 |
@@ -1140,16 +1190,18 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 
 ### 12.1 真实模型验收（只在你明确同意后跑）
 
-照 m2 的做法，用 DeepSeek（密钥文件照 m2 验收的位置，脚本只读、不打印），临时数据目录，不碰你的主目录和正在跑的服务（7787 端口）。预计花费几分钱，跑之前把预算和步骤再给你看一遍。
+照 m2 的做法，用 DeepSeek（密钥文件照 m2 验收的位置，脚本只读、不打印），临时数据目录，不碰你的主目录和正在跑的服务（7787 端口）。预计花费几分钱（实现时改为：预计 45～65 次请求、约 $0.15～0.35，见本节末的实现注），跑之前把预算和步骤再给你看一遍。
 
-1. 起一个临时服务（另一个端口、临时数据目录），建一个专业 Dot 和一个总 Dot，设置 `usage.warnAbsoluteTokens` 调到 8000、`compaction.keepRecentTokens` 调到 2000，让几轮对话就能触发压缩。
+1. 起一个临时服务（另一个端口、临时数据目录），建一个专业 Dot 和一个总 Dot，设置 `usage.warnAbsoluteTokens` 调到 8000（实现时改为：约 21000，见 D-252）、`compaction.keepRecentTokens` 调到 2000，让几轮对话就能触发压缩。
 2. 跟专业 Dot 说几条偏好（"提交信息用中文"、"测试先跑 lint"），让它查几个任务单。核对：它用 `memory_create` 记了偏好，`origin=user`。
 3. 继续对话到触发点。核对：存记忆那一轮只调了记忆工具；摘要请求的缓存命中率（读数里的缓存读取）；摘要的六节齐全、编号都在；新会话的系统提示词有新索引；Dot 压缩后答得出之前的偏好和开着的任务单。
-4. 再触发一次压缩。核对：UPDATE 提示词、用户原话带过来了。
+4. 再触发一次压缩。核对：UPDATE 提示词、用户原话带过来了。（实现时补充：这一步把专业 Dot 换成 deepseek-v4-pro，做完换回来，测第 12 节第 9 项；专业 Dot 全程开思考 `high`，测第 8 项。见 D-253）
 5. 在网页上改用户档案、改一条记忆、撤销一次。核对：Dot 下一批收到通知，回答里用了新的档案。
 6. 让总 Dot 用 `dot_memory_index` 看专业 Dot 的索引，再让它改一次档案。核对：你收到通知。
 7. 设置一个很小的 `contextWindow` 覆盖值（只在临时数据目录的模型配置里），发一条大消息。核对：紧急压缩、重试成功；再发一条比窗口还大的，进 `context_full`、通知正确。
-8. 记下每一步的花费、命中率、摘要原文（脱敏后），写进实现笔记的"真实验收"一节；临时目录删掉。
+8. 记下每一步的花费、命中率、摘要原文（脱敏后），写进实现笔记的"真实验收"一节；临时目录删掉。（实现时改为：脚本删掉主密钥、数据目录和 `home/`，留报告和日志；你把摘要抄进实现笔记后手动删整个目录。见 D-254）
+
+实现注：脚本是 `packages/testkit/e2e/real-m3-acceptance.ts`，干跑 `OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m3-acceptance.ts`，真跑 `OPENDOTS_E2E_REAL_M3=1 node packages/testkit/e2e/real-m3-acceptance.ts`。预计 45～65 次 DeepSeek 请求、约 $0.15～0.35；每个 Dot 的日花费上限 $0.50，脚本总花费上限 $0.80，整个流程 45 分钟。干跑通过；还没真的跑过，要你先同意。触发点、换模型、思考、临时目录的改动和原因见 m3-impl-notes"真实模型验收脚本"。
 
 ---
 

@@ -1,6 +1,6 @@
 # 里程碑 3 实现笔记（草稿）
 
-记录写代码时对 `m3-spec.md` 的补充和细化：spec 没写到、写得和代码对不上、或者实现时必须定下来的细节。这些都没有推翻 `decisions.md` 里的 D-209～D-239。现在写到 main 的 `533891b`：第 0 步、A、B、C、D1、D2、E 和 F 的前一半（F1：测试外壳和场景 68–74、86、87、89）已经合入；F 的后一半（F2：场景 75–85、88）还在做，对应小节待补。每条"实际怎么做"都对过 main 上的代码，对不上代码的没写。
+记录写代码时对 `m3-spec.md` 的补充和细化：spec 没写到、写得和代码对不上、或者实现时必须定下来的细节。大多数只是细化；实现中定下的、改变了行为的选择另记为 `decisions.md` 的 D-240～D-254，其中几条修订或补充了 D-209～D-239，标了"待你确认"。现在写到 main 的 `cfde7b1`：第 0 步、A–E、F（F1、F2）、I 块（集成遗留）、真实模型验收脚本和整体对抗审查的修正都已经合入；真实模型验收还没跑（要你先同意）。每条"实际怎么做"都对过 main 上的代码，对不上代码的没写。
 
 ## 第 0 步：契约、迁移 006、占位和 C9 修复
 
@@ -200,7 +200,7 @@ D1 块（`ad7962a`，审查修复 `640c97e`）改了 `server/src/dot/` 的 `tool
 | 工具结果里替换密钥的话 | 5.2 只有一句"正文里有 N 处疑似密钥，已换成[已隐去：疑似密钥]。" | 已存的密钥值被换掉时再加一句"正文里有 N 处已存的密钥值，已换成‹secret:名字›。" | 3.7 要求换了几处都写进结果，两种替换分开说 |
 | 用户档案清理的字段 | 3.7：记忆的正文、标题、描述、理由，和用户档案的正文 | 档案的理由也过 `cleanText` | 理由会进 git 提交说明 |
 | "没有变化"的 `memory_view` | 4.6：读了某条记忆的全文算一次使用 | 命中缓存、回"没有变化"的也算 | 这一轮又用了这条；每轮照样去重 |
-| fake-host 的搜索 | 4.2：内存的实现一律逐条扫描 | `scanMemorySearch` 照样扫描，但 `method` 照 SQLite 的规则报（词都 ≥ 3 个字报 `fts`） | 工具输出和 SQLite 一样，测试能对照。`server/src/types.ts` 的注释还写着内存的实现报 `scan` |
+| fake-host 的搜索 | 4.2：内存的实现一律逐条扫描 | `scanMemorySearch` 照样扫描，但 `method` 照 SQLite 的规则报（词都 ≥ 3 个字报 `fts`） | 工具输出和 SQLite 一样，测试能对照。I 块后来让 FakeHost 直接用 `memory/search.ts` 的规则，`types.ts` 的注释也改了（见"I 块"） |
 
 ### 2. spec 没写清、自己定的名字和形状
 
@@ -240,6 +240,8 @@ D2 块（决策函数 `3187ef0`、运行时 `19755da`，审查修复 `5a0e93d`�
 - server `dot/testing/faux.ts`：测试环境的动作分派加一支，把 `dot.compact` 交给 `DotRuntimeManager.compact`。不加的话，server 单测里的压缩动作没人执行。
 - testkit `test/s21-provider-errors.test.ts`（F 块的文件）：旧的两个"上下文超长"用例期望 Dot 进 `context_full`，D2 以后不成立了，所以重写了（见下面"3. 测试"）。
 - core 的测试 `decide.test.ts`、`m2-a-dot.test.ts`、`m3-step0.test.ts` 跟着改了期望。
+
+整体对抗审查（见后面"整体对抗审查"）又改了这一节的几处：被压缩打断的输入、失败后接着做的通知、每批的计数、静默超长、紧急压缩摘要的覆盖起点。下面两张表写的是 D2 合入时的样子，改过的地方以那一节为准。
 
 ### 1. 和 m3-spec 不一致的地方
 
@@ -294,7 +296,7 @@ E 块（`33e6c9f`、`95dc1ef`，审查修复 `34155cf`）改了 `server/src/http
 | 网页缓存失效表 | 8.3：写在 `contracts/src/cache.ts` 的 `planCacheOps` | 写在 `web/src/api/cacheUpdates.ts` | `planCacheOps` 一直在那里；`contracts/src/cache.ts` 是模型前缀缓存的有效期 |
 | 清理记忆文字的位置 | 3.7：在 HTTP 层的 `payloadFor` 里做 | 在 `payloadFor` 之后调 `cleanMemoryText`（`registerCommandRoutes` 里），档案的理由也清 | 一处覆盖 `MEMORY_TEXT_FIELDS` 列的几条命令；理由会进 git 提交说明 |
 | "现在压缩"的位置 | 9.2：对话页"菜单加'现在压缩'" | 头部的按钮；`context_full` 横幅显示时隐藏（横幅里有"重试压缩"），压缩中不可点 | 对话页没有菜单 |
-| "没有上下文窗口信息"的提示 | 7.1、7.12：窗口为 0 时网页提示"这个模型没有上下文窗口信息，按 N token 触发压缩" | 没有显示 | `DotListItem` 只有 `compactionTrigger`，分不出窗口为 0；加字段要改契约，见"还没做完的" |
+| "没有上下文窗口信息"的提示 | 7.1、7.12：窗口为 0 时网页提示"这个模型没有上下文窗口信息，按 N token 触发压缩" | 没有显示 | `DotListItem` 只有 `compactionTrigger`，分不出窗口为 0；加字段要改契约。I 块补上了（见"I 块"） |
 
 ### 2. spec 没写清、自己定的名字和形状
 
@@ -335,7 +337,7 @@ E 块（`33e6c9f`、`95dc1ef`，审查修复 `34155cf`）改了 `server/src/http
 
 ## F 块：测试场景
 
-F 块分两半。前一半 F1（测试外壳和场景 68–74、86、87、89；`9afc03f`、`247f3c3`、`8b67008`、`50cf874`，审查修复 `0aec2ca`，合入 `d87f105`）只改了 `packages/testkit`：改 `src/faux-dot.ts`、`src/scenario.ts`（`Scenario.create` 接上 `useSessions`）、`src/index.ts`，新加 `src/scenario-memory.ts`、`src/faux-dot.test.ts` 和场景 68–74、86、87、89 的十个测试文件。F1 开工时 D2 还没合入，`dot.compact` 还是占位，所以要压缩的那几半先记成 `test.todo`。s21 是 D2 改的；合入 F1 以后，`533891b` 把它的摘要回复改放 `onSummary` 队列。下面 1–3 节只说 F1；后一半 F2 还在做。
+F 块分两半。前一半 F1（测试外壳和场景 68–74、86、87、89；`9afc03f`、`247f3c3`、`8b67008`、`50cf874`，审查修复 `0aec2ca`，合入 `d87f105`）只改了 `packages/testkit`：改 `src/faux-dot.ts`、`src/scenario.ts`（`Scenario.create` 接上 `useSessions`）、`src/index.ts`，新加 `src/scenario-memory.ts`、`src/faux-dot.test.ts` 和场景 68–74、86、87、89 的十个测试文件。F1 开工时 D2 还没合入，`dot.compact` 还是占位，所以要压缩的那几半先记成 `test.todo`。s21 是 D2 改的；合入 F1 以后，`533891b` 把它的摘要回复改放 `onSummary` 队列。下面 1–3 节只说 F1；后一半 F2 见下一节。
 
 ### 1. 和 m3-spec 不一致的地方
 
@@ -344,7 +346,7 @@ F 块分两半。前一半 F1（测试外壳和场景 68–74、86、87、89；`
 | 假模型认请求的种类 | 10.1：按最后一条批次消息里的 `kind=compaction_flush` / `kind=compaction_request` 认 | `requestKind` 还要求这一批之后只有带工具调用的助手消息和工具结果；只认这一批真 nonce（批次标记里的，没有标记时取第一项的）、`source=platform` 的条目（`platformItemKinds`）；只有一条以 `<conversation>` 开头的用户消息的，算 `summary_serialized` | 存记忆那一轮结束后压缩失败、在旧会话上接着请求时，最后一批可能还是那条通知，不该再取存记忆的脚本；用户话里写的标记不能冒充平台的通知；序列化的摘要请求里没有批次 |
 | 序列化摘要请求认 Dot | 10.1 没说 | 按请求选项里的 `sessionId` 认（`useSessions`，`Scenario.create` 接到读模型的 `dotSessions`） | 序列化请求的系统提示词是摘要专用的，没有"你的角色"那一行 |
 | 68、72、86 压缩那一半 | 10.2：下次压缩后出现新条目 / 是新版档案；摘要里的密钥值换成占位 | 记成 `test.todo`，标题写明在本文件补、走 `dot.session.compacted`；68、72、73 先用手动新开会话（`dot.session.start_new`）核对新系统提示词 | F1 写的时候压缩运行时还没合入；新开会话也按读模型现在的样子生成系统提示词 |
-| 70：FakeHost 和 SQLite 一样 | 10.2：结果一样 | 每个查询都比办法、命中的编号和每条的片段，走扫描的还比顺序，至少 6 个查询走扫描；`"`、`*`、`NEAR` 那几个查询核对确切的命中。FakeHost 有两处不一样，记成两个 `test.fails` | FakeHost 的 `scanMemorySearch` 只按词长定办法，含控制字符的词报 `fts`，SQLite 报 `scan`；FakeHost 的 `memorySnippet` 遇到小写后变长的字（`İ`）截的是小写那一份，没命中时返回空串，`memory/search.ts` 返回正文开头。第二处的 `test.fails` 只覆盖 `İ` |
+| 70：FakeHost 和 SQLite 一样 | 10.2：结果一样 | 每个查询都比办法、命中的编号和每条的片段，走扫描的还比顺序，至少 6 个查询走扫描；`"`、`*`、`NEAR` 那几个查询核对确切的命中。FakeHost 有两处不一样，记成两个 `test.fails` | FakeHost 的 `scanMemorySearch` 只按词长定办法，含控制字符的词报 `fts`，SQLite 报 `scan`；FakeHost 的 `memorySnippet` 遇到小写后变长的字（`İ`）截的是小写那一份，没命中时返回空串，`memory/search.ts` 返回正文开头。第二处的 `test.fails` 只覆盖 `İ`。I 块修好了这两处，两个 `test.fails` 改成了 `test` |
 | 87：M2 的库 | 10.2：从 M2 的库升级 | 照场景 61 的办法造：同一个数据目录先用现在的代码跑出事件，再只跑 001–005 建一个新库，按列名抄共有的表，事件和读模型去掉里程碑 3 的字段，投影版本写回 4。会话的工具集不退回第 2 版（那是场景 85 的事） | 要一个 M2 的库；场景 61 已经这样造过 M1 的库 |
 | 87：trigram 不可用 | 10.2：不可用时报友好的提示 | `vi.spyOn(DatabaseSync.prototype, "exec")`，碰到 `tokenize = 'trigram'` 时抛"no such tokenizer: trigram"。启动失败后直接打开 `dataDir/opendots.db`（`migrate: false`）核对：迁移还是 1–5、没有新表、投影版本 4、Dot 没有 `compacting`。对照：不经过自检直接跑迁移，报的是 SQLite 的原始错误 | 测试机的 Node 本来支持 trigram，只能注入 |
 | 89：两种崩溃 | 10.2：写文件后、提交前崩溃；提交后、结果回写前崩溃 | 在总线上吞掉 `memory.commit` 的 `effect.result`，动作在库里还是 `running`，git 已经提交，这是"提交后、结果回写前"；再在重启前 `git reset --soft HEAD~1`、把条目文件和 `index.md` 写坏一半，这是"写文件后、提交前"。然后 `restart({ crash: true })` | 测试里不真的杀进程，用这两种状态模拟 |
@@ -371,7 +373,153 @@ F 块分两半。前一半 F1（测试外壳和场景 68–74、86、87、89；`
 - s71、s72、s73、s86 起 HTTP（`http: true`），你的操作用 `webClient` 走真的接口：409 和撤销、档案投递和作废、确认档案、`POST /maintenance/purge-leak`。
 - s87 看迁移 006 和 trigram 自检；s89 看记忆仓库的三种崩溃，用系统的 git 核对历史和写入记录一一对应（`repoHistoryMismatch`）。
 
-### F2（场景 75–85、88）待补
+## F2（场景 75–85、88）
+
+F2 只改了 `packages/testkit`，分两段：
+
+- F2a（`8ceeae7`，审查修复 `82debe4`，合入 `e8b74c9`）：场景 75–79，补上场景 68、72 压缩那一半；新加 `src/scenario-compaction-f2a.ts`。
+- F2b（`0d90967`，审查修复 `7cba44d`，合入 `e96531b`）：场景 80–85、88，补上场景 86 压缩那一半；新加 `src/compaction-f2b.ts`。
+
+两个新文件都不从 `src/index.ts` 导出。F2 没发现产品代码的问题，没有 `test.fails`，testkit 里也不再有 `test.todo`。整体审查后来又改了场景 78（`ff066e5`）、80（`90b0e1e`、`8d1d238`）、81（`c48d650`），见"整体对抗审查"。
+
+### 1. 和 m3-spec 不一致的地方
+
+| 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
+| --- | --- | --- | --- |
+| 77：压缩期间的巡检 | 7.7：巡检跳过这一次，记 `timer.skipped`，原因"正在压缩" | 看门狗按 `patrolDueAt`（`core/src/patrol.ts`）判断，压缩期间它返回"正在压缩"，看门狗根本不提交巡检。只有赶在压缩开始前发出的 `watchdog.fire`（规则 `model_patrol`）才由决策函数跳过，记 `timer.skipped`"正在压缩"。s77 用 `holdCommand` 卡住这条命令，造出这个先后 | 平常没有要跳过的巡检，只能造这个竞争 |
+| 75：`maxTokens`、`toolChoice` | 7.5 第 1 步、第 12 节第 5 项：和正式请求一样 | 两次请求里这两项都是 undefined，s75 只能核对两边相等 | pi-agent-core 两项都不传 |
+| 紧急压缩：触发它的那一批 | 7.6"紧急压缩例外"：那段输入原样复制进新会话 | 这一批照"不让两条用户消息挨着"并进种子那条用户消息（`placeSeed`），逐项并入，不另成一条消息 | 种子是用户消息，这一批也是 |
+| 81：第二次超长 | 7.9：新会话第一次请求还放不下，进 `context_full` | s81 里第二次是请求前的硬上限估算拦下的，没有发出请求 | 估算已经超过硬上限 |
+| 80：追加时内存里的 `nextOrdinal` 过时 | 7.5：不往后推，正式 Agent 的下一次追加会因为"消息序号应为 N"被拒、进 `broken()` | 不会被拒：那次追加的命令编号 `cmd:dotmsg:<sid>:<ord>`（`ids.dotMessageAppend`）和影子 Agent 那条消息的一样，被当成重复命令接受，消息悄悄丢了。s80 用 `expectContiguous` 和 `expectRoundsKept` 核对序号连续、每一轮都在 | spec 写的失败方式不对；runtime 本来就往后推，测试按实际会出的问题核对 |
+| 83：命令中途硬杀进程 | 7.5：`excluded` 一条命令里就标好，两步之间崩溃会留下没排除的"请总结" | 场景层面造不出命令中途的硬杀。s83 靠 `appendExcluded` 一条命令写好 `excluded` 这一点；审查修复在 `beforeStart` 里截掉事件来模拟硬杀：存记忆那一轮记成 `aborted`"平台重启"，悬着的工具调用补上结果 | 测试里不真的杀进程 |
+| 86：压缩中途清除 | 3.7：清除先停下 runtime，恢复后从改写过的读模型重新读再提交 | 改写在换会话之前；`leak.purged` 发布在换会话的事件之后。s86 核对所有换会话的事件都是干净的 | 按实际的先后核对 |
+
+### 2. spec 没写清、自己定的名字和形状
+
+| 名字 | 位置 | 形状和说明 |
+| --- | --- | --- |
+| F2a 的便利方法 | `src/scenario-compaction-f2a.ts` | `compactionsOf`、`sessionRows`、`rowText`、`rowItems`、`rowToolCalls`、`effectsOf(sc, commandId)`、`effectsOfType`、`messageTokens`、`newSessionEstimate`、`patchSettings`、`StepGate`、`boardSectionOf`、`HeldCommand`、`holdSubmit`。`SPEC_READ_TOOLS`、`specReadPlaceholder`、`copiedMessage`、`copiedTokens` 照 spec 的原文写，不引用产品代码的常量，产品改了说法测试会失败 |
+| F2b 的便利方法 | `src/compaction-f2b.ts` | `patchSettings`、`setTrigger`、`replyAt`、`sessionRows`、`rowText`、`rowItems`、`hasItemKind`、`requestHasItemKind`、`requestTools`、`compactionsOf`、`receiptsOf`、`effectsOf(sc, effectType)`、`StepGate`、`setWindow`。有几个名字和 F2a 的重了、签名不一样（比如 `effectsOf` 一个按命令编号、一个按动作种类），两个文件各用各的 |
+| 直接引用没导出的源文件 | 场景测试 | s78 引 `server/src/dot/stream.ts` 的 `estimateTextTokens`；s79 引 `batch.ts` 的 `localTimeWithOffset`；s75、s79 引 `pi-prompts.ts` 的提示词；s75 引 `prepare.ts` 的 `SEED_INTRO` 和 `runtime.ts` 的存记忆通知；s72 引 core 的 `STALE_PROFILE_DROPPED_REASON` |
+
+### 3. 测试
+
+- 各场景的用例数：s68 2、s72 2、s75 1、s76 1、s77 4、s78 5、s79 2、s80 5、s81 3、s82 5、s83 5、s84 5、s85 2、s86 3、s88 1。
+- s75 核对新会话的档案条目是 `source: "user"`、`kind: "user_profile"`、`attrs: { rev: "1" }`（场景 73 的"压缩后的新会话标 source=user"在这里一并核对）。
+- 关停时正在跑的摘要请求被中止：那一轮记 errorKind `other`，原因是 `getSummarizationFailure` 给的"摘要请求被中止"，不是 `aborted`。
+- 审查修复：F2a 的 s78 第 1、3 个用例核对 `effectsOf(sc, ids.dotCompactionSwap(c.id))` 是 `[]`（换会话时不排唤醒的那一支）。F2b 的 s85 从第 2 版提示词里去掉档案和索引两节，并在升级前记一条记忆；s83 用 `beforeStart` 截事件模拟硬杀；s80 核对没有被拒的追加，加 `expectRoundsKept`；s86 把泄露值写进一条记忆的标题和描述。
+
+### 4. 场景 68、72、86 压缩那一半
+
+- s68（F2a）：压缩后新系统提示词的索引里有会话中途记的和存记忆那一轮记的条目，没有删掉的那条。旧会话上的所有请求，包括存记忆那一轮和摘要请求，都还是旧的系统提示词。
+- s72（F2a）：还没送出的第 1 版档案投递作废，原因 `STALE_PROFILE_DROPPED_REASON`，新提示词是第 1 版。第二次压缩卡在 `dot.session.compacted`（`profileRev` 1）时档案改到第 2 版：第 2 版的投递留着（held），换完会话后以 user 角色送进新会话。
+- s86（F2b）两个用例：一个是摘要里有泄露值，清除后摘要、新会话的种子、旧会话里的摘要回复都换成占位；一个是清除时摘要请求正在跑，清除等这一步做完、在换会话之前改写，换会话的事件都是干净的。
+
+## I 块：集成遗留
+
+I 块（`33564fe`，审查修复 `4a9598d`，合入 `a45827b`）收拾 D1、D2、E、F1 留下的、要几块一起改的地方。
+
+### 1. 和 m3-spec 不一致的地方
+
+| 位置 | spec 怎么写 | 实际怎么做 | 为什么 |
+| --- | --- | --- | --- |
+| 含控制字符的查询 | 4.2 第 2 步：每个词都 ≥ 3 个字就用 FTS5 | 有控制字符（`\p{Cc}`）的词走逐条扫描（`canUseFts`），FakeHost 也报 `scan` | FTS5 的查询解析器把 U+0000 当成字符串结尾，加了引号也一样 |
+| FakeHost 和 SQLite 的已知差别 | 4.2：两个实现结果一样 | FTS5 trigram 逐字折叠大小写，和 JS 的 `toLowerCase` 不一样：查 `"i̇stanbul"` 在 FakeHost 命中，SQLite 走 FTS 命中不了。FakeHost 按更新时间排，SQLite 走 FTS 时按 bm25 排 | 没改，记在这里 |
+| 窗口 | 7.1：窗口取模型的 `contextWindow` | 运行时和 HTTP 层都用 `windowOfModel(ref, model)`（`server/src/http/memory-reads.ts`）：Dot 的模型配置（`ModelRef`）上的 `contextWindow` 覆盖值大于 0 就用它，然后是解析出的模型的，都没有为 0。`compactionTriggerOf` 把不大于 0 的窗口都当 0 | 两边以前各算各的；解析出的模型没有窗口时运行时的触发点会是 NaN |
+| 生产环境的窗口 | 7.1 没说 | HTTP 层不读密钥（`builtinContextWindow`，照 `resolveDotModel` 解析）。缺密钥的 Dot 运行时窗口是 0，网页显示的是目录里的窗口 | 列表接口不该为了窗口去解密钥；这处差别留着 |
+| "没有上下文窗口信息" | 7.1、7.12：窗口为 0 时提示 | 只在 `contextWindow === 0` 时显示（SSE 推来的、没有这个字段的不显示），N 是列表的 `compactionTrigger`，没有会话时用 `warnAbsoluteTokens`；`DotHeader.tsx` 画成 `<div className="banner tone-muted">` | `DotListItem` 加了 `contextWindow` |
+| `context_full` 的横幅 | 7.8：手动重试失败，横幅照旧 | `contextFullText` 用最新那条 `context_full` 通知的原文；之后又有重试失败的，末尾加一句"最近一次重试压缩没有成功：<原因>。" | 横幅不变会让人以为重试没做 |
+| 分隔线的"存了 K 条" | 9.2 | 按页取写入历史，直到覆盖这次压缩（`writesCoverCompaction`）；截停的写"存了 K 条记忆（存记忆那一轮被截停）"；K 数所有写入，删除也算 | 以前只看第一页，写得多时 K 会少 |
+
+### 2. spec 没写清、自己定的名字和形状
+
+| 名字 | 位置 | 形状和说明 |
+| --- | --- | --- |
+| `windowOfModel(ref, model)` | `server/src/http/memory-reads.ts` | 见上表。运行时的 `build`、`switchModel`、压缩用的窗口、`windowOf`，HTTP 层的 `builtinContextWindow`、`contextWindowVia` 都用它。`app.ts` 只在 `resolveModel` 被换掉（假模型）时传 `contextWindowOf: contextWindowVia(opts.dot.resolveModel)` |
+| `DotListItem.contextWindow` | `contracts/src/routes.ts`、`http/schemas.ts`、OpenAPI | `Dot & { toolsetVersion; compactionTrigger; contextWindow: number }`，0 表示没有窗口 |
+| `noContextWindowText` | `web/src/pages/dots/compaction.ts` | "这个模型没有上下文窗口信息，按 N token 触发压缩" |
+| FakeHost 的搜索 | `server/src/dot/testing/fake-host.ts` | 直接用 `memory/search.ts` 的 `searchTerms`、`canUseFts`、`scanMemories`、`memorySnippet`，旧名字留作别名。片段遇到 `İ` 截原文，没命中时返回正文开头；空查询报 `fts`。审查修复：先按 `type` 筛再取 500 条，走 FTS 的查询不受 500 条的限制 |
+| FakeHost 的 `dot.pause` | `fake-host.ts` | 写 `dot_auto_paused` 通知（core 的标题和正文），不告诉总 Dot |
+| web 的 `test` 脚本 | `packages/web/package.json` | `"test": "vitest run"`，`pnpm --filter @opendots/web test` 能跑了 |
+
+### 3. 测试
+
+- 新加 `server/src/dot/runtime-window.i.test.ts`：解析出的模型没有窗口时触发点不是 NaN。
+- 新加 `server/src/http/context-window.i.test.ts`：9 种模型配置下，HTTP 层不取密钥的 `builtinContextWindow` 和运行时的算法（`resolveDotModel` 解析，再 `windowOfModel`）算出的窗口一样。`builtinContextWindow` 照 `resolveDotModel` 解析以后，目录里的模型不再因为配了 `baseUrl` 退回 128k。
+- 场景 70 的两个 `test.fails` 改成 `test`。
+- `http/reads.ts`、`server/src/types.ts` 过时的注释改了。
+
+## 真实模型验收脚本
+
+`f264bc1`，审查修复 `2b5d8d6`，合入 `1ca925c`。照 m3-spec 12.1 的第 1–8 步写，**还没真的跑过**：要你先同意调用模型。
+
+- **入口：** `packages/testkit/e2e/real-m3-acceptance.ts`。流程和检查在 `e2e/m3-acceptance/run.ts`；`dry.ts` 是干跑；`analyze.ts` 是纯函数（估算、触发点和窗口的取值、摘要的几节、用量合计）；`web.ts` 走平台自己的 HTTP 接口，另找空端口，不用 7787。干跑的测试在 `test/e2e-m3-acceptance-dry.test.ts`。
+- **干跑：** `OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m3-acceptance.ts`。用假模型，不联网，不读真的密钥文件。信息搜集的模型也换成桩，一调就抛"干跑不该发信息搜集请求"；`runM3Acceptance` 不许只换掉 Dot 的模型就干跑。`f264bc1` 时干跑通过，29 次假请求，照 deepseek-flash 的单价约 $0.047，只有"spec 的 8000 触发点放不下"这一项软检查没达到。
+- **真跑：** `OPENDOTS_E2E_REAL_M3=1 node packages/testkit/e2e/real-m3-acceptance.ts`。两个都没设时退出码 2。
+- **花费：** 预计 45～65 次 DeepSeek 请求，约 $0.15～0.35。上限：每个 Dot 的日花费 $0.50（`OPENDOTS_E2E_M3_DAILY_COST_USD`），脚本自己的总花费 $0.80（`OPENDOTS_E2E_M3_MAX_COST_USD`，每一步、每条消息之前查），整个流程 45 分钟，每条消息后等平台 8 分钟。deepseek-v4-pro 的单价是每百万 token 输入 $1.32、输出 $3.96，deepseek-flash 是 $0.30、$1.20。想省钱可以加 `OPENDOTS_E2E_M3_SYSTEM_ROLE_MODEL=none OPENDOTS_E2E_M3_REASONING=off`，但第 12 节第 8、9 项就测不全。
+- **触发点约 21000，不是 spec 的 8000：** 专业 Dot 的系统提示词加工具集估算约 10100 token，8000 的话压缩后的新会话一开始就超过触发点，每次压缩都失败（"压缩后仍超过触发点"）。脚本取 `max(8000, ceil((系统提示词 + 10000) / 1000) × 1000)`（`autoTriggerTokens`），可以用 `OPENDOTS_E2E_M3_TRIGGER_TOKENS` 指定。其他设置：`keepRecentTokens` 2000，`maxPerHour` 10，每批的上限 20/20。第 3、4 步最多让 Dot 读 8 次背景资料（`OPENDOTS_E2E_M3_MAX_READS`）。
+- **第 4 步换模型、开思考：** 专业 Dot 开思考 `high`（`OPENDOTS_E2E_M3_REASONING`，`off` 关掉；总 Dot 不开），测第 12 节第 8 项。第 4 步把专业 Dot 换成 `deepseek-v4-pro`（`OPENDOTS_E2E_M3_SYSTEM_ROLE_MODEL`，`none` 不换），做完换回来，不新开会话：deepseek-flash 没有 `supportsMidConvoSystemMessages`，存记忆那条通知走 user 角色；v4-pro 走 system 角色，才测得到第 12 节第 9 项。
+- **第 7 步：** 小窗口取 `max(60000, ceil(系统提示词 × 5 / 10000) × 10000)`（`OPENDOTS_E2E_M3_SMALL_WINDOW`），要放得下 `reserveTokens` 16384 和摘要提示词；`warnFraction` 0.9，免得重试又引发一次自动压缩；`userMessagesMaxChars` 3000（第 3、4 步用默认的 6000）。
+- **密钥和临时目录：** 密钥文件默认 `<workspace>/deepseek.key`（`OPENDOTS_E2E_DEEPSEEK_KEY_FILE`），只读一次，直接加密存进密钥库（密钥名 `deepseek_api_key`）。关掉平台后脚本查一遍报告、日志和数据目录有没有密钥原文，有就算验收失败。查完 `removeKeyMaterial` 删掉 `keys/`（主密钥）、`data/`（有密钥库的密文）和 `home/`，留下 `report.json`、`platform.log`、`progress.log`，路径打印出来。`OPENDOTS_E2E_M3_KEEP_DATA=1` 留着 `data/`，主密钥照样删。"删掉了主密钥"是硬检查。你把摘要抄进本文件以后，整个临时目录要手动删。
+- **检查：** 平台的不变量是硬检查，模型的表现是软检查（记下期望和实际）。报告里 `spec12.item7` 比估算和 input + cacheRead + cacheWrite，并记 ≥ 1500 token 的增量；item8 看复制过去的、带思考的助手消息和新会话第一次回复的停止原因，到触发点的压缩是硬检查、紧急压缩是软检查；item9 记存记忆那条通知的角色和记忆工具的调用。另核对 Dot 答应你的事（"以后每次跟我说任务单的进展，最后都提醒我一句「周五前同步一次」"）压缩后还记得，摘要请求的缓存覆盖率 ≥ 90%。
+- **查不了的：** 序列化办法的 UPDATE 提示词（旧会话里只存了 `SERIALIZED_REQUEST_NOTE` 的占位），所以整体审查改的来源说明在第二次序列化压缩时的效果，这个脚本测不到。
+- **抄过来的常量：** `estimateContextTokens`、存记忆那一轮的工具块文字、序列化的占位、UPDATE 的标记、"紧急压缩后仍然放不下这一批"，`@opendots/server` 没导出，`run.ts` 各抄了一份，平台改了要跟着改。
+
+## 整体对抗审查
+
+F2、I 块和验收脚本都合入以后（main `1ca925c`），对整个里程碑 3 做了一次对抗审查，确认的问题分 A、B 两组修。B 组改完又复审了一次。每条一行：问题、改法、提交。
+
+### A 组（7 条，合入 `5f42abc`）
+
+| 编号 | 问题 | 改法 | 提交 |
+| --- | --- | --- | --- |
+| races-1 | 手动压缩打断了一段没有回复的输入（退避重试被取消、你暂停了这一轮、硬上限停下了这一轮、要接着做的压缩被顶掉），换完会话没人回它 | 新函数 `interruptedInputFrom(rows, seedCount, flushFromOrdinal)` 找出这段输入。`stepSwap` 放得下时原样带进新会话（`emergency: { fromOrdinal, summaryFrom: null }`；先连同 `keepRecentTokens` 的原文，再只带它，取第一个 `tokensAfter` 低于触发点的），放不下照平常选原文，它只以用户原话、摘要的形式在种子里。两种都接着做（`holdAfterCompaction` 不挡）。紧急压缩那句提示只在 `trigger === "emergency"` 时写（`prepare.ts`）。s81 跟着改：从 `context_full` 重试压缩成功后，Dot 按种子里截过的原文回答一次 | `90b0e1e`、`c48d650` |
+| races-2 | 打断了输入的手动压缩失败后，Dot 不接着做 | 由 `afterFailedCompaction` 追加通知、接着做（见 restart-resume-notice-lost） | `90b0e1e` |
+| races-3 | 压缩期间日花费的检查被丢掉了 | `checkInfoCost` 在压缩期间记 `infoCostDeferred`；`runCompaction` 对账后补查 `noteInfoCost`，压缩自己花了钱、又有排着的信息搜集时也补查 | `90b0e1e` |
+| restart-resume-notice-lost | 压缩失败后、追加"接着做"的通知前重启，或者失败是别处记的（重启对账、结果处理），通知丢了，Dot 不接着做 | `failCompaction` 只提交失败命令。新的幂等函数 `afterFailedCompaction(sessionId)`：没有通知时（`hasResumeNotice`）追加 `COMPACTION_FAILED_RESUME_TEXT`，再设 `forceContinue`；每一步结束看到压缩失败了跑一次，`build()` 里跑一次。`dot.compact` 动作抛错时下次重建（`needsRebuild`） | `90b0e1e` |
+| restart-emergency-coveredfrom-lost | 紧急压缩的"摘要只覆盖了从…起"存在内存的 Map 里，重启后丢了 | `DotCompaction.coveredFrom`（string \| null，默认 null，`M3_FIELDS` 给旧数据补上），`dot.compaction.update` 的负载可选带它，进 `swapping` 时写上，`stepSwap` 读 `c.coveredFrom` | `90b0e1e` |
+| cost-1 | 压缩把每批的计数清零，失控保护能借压缩绕过去 | `stepFlush` 先存下计数、做完恢复；新会话是上一个会话的压缩子会话、接着同一批时，`build()` 保留计数 | `90b0e1e` |
+| cost-2 | 静默超长的读数算成"成功过一次请求"，破了"一次输入只试一次" | `accumulate(message, !overflow)`：静默超长的读数不记 `contextTokens` | `90b0e1e` |
+
+### B 组（6 条，合入 `eb2c07e`）
+
+| 编号 | 问题 | 改法 | 提交 |
+| --- | --- | --- | --- |
+| inject-serialized-summary-breakout | 序列化的摘要请求里，正文能写 `</conversation>` 关掉对话、另起一行 `[User]:` 冒充你 | `serialize.ts` 的 `neutralizeForSummary`：标签的 `<` 后、行首角色标签的 `[` 前加反斜杠，跑两遍结果一样；正文和上一份摘要都过它。系统提示词是 pi 的提示词、空行、`serializedTrustNote(nonce)`（`serializedSystemPrompt(nonce)`，`pi-prompts.ts`），说清只有 `[User]` 里 nonce 对的 source=user 条目是你的话。`generateSerializedSummary` 多了必填的 `nonce` | `8d1d238` |
+| leak-purge-error-swallowed | 清除时记忆仓库的 git 历史没重建完，网页只看到笼统的"内部错误" | `purgeIncompleteError(failed)`：409 `invalid_state`，原话"记忆仓库的 git 历史没有清干净（…），请再清除一次"，带 `details.failedScopes`；不提交 `secret.purge_leak`，再清除一次时从 `purge-pending.json` 接着做 | `7489ae2` |
+| leak-seed-clip-partial-value | 种子里截到 2000 字的用户原话可能截在密钥中间，留下半截值，清除认不出 | `userMessageClipPoint`、`USER_MESSAGE_CLIP_BACKOFF = 200`：截点落在一串密钥样的字（ASCII 字母、数字和 `- _ . + / = ~ % :`）中间时，退到 200 字内最后一个别的字之后；200 字内没有，截在上限减 200 处。已经截过的不再截 | `68a20ed` |
+| api-1 | 设置没有范围和相互关系的检查：`warnFraction`、`hardFraction` 可以是 0，`hardFraction` 可以小于 `warnFraction`，`reserveTokens` 没有上限 | `contracts/src/settings.ts` 的 `COMPACTION_SETTING_RANGES`、`settingRangeProblem`、`compactionSettingsProblems`；`hardFraction` 要大于 `warnFraction`。core 的 `settings.update` 只拒绝这次新引入的问题（"设置不合法：…"），旧版本存下的值不挡别的修改。网页用同一张表，`memorySettingsProblems(form, original)`。s78 跟着改：降 `hardFraction` 时同一次把 `warnFraction` 也降下来 | `ff066e5` |
+| api-2 | 调低 `profileMaxChars` 以后，"确认档案"被字数上限拒绝 | `user_profile.update` 先判断没改和确认，正文改了才查长度 | `890043d` |
+| api-3 | 网页改记忆时，正文没改也按调低后的 `entryMaxChars` 挡保存 | `memoryFormProblem` 多一个 `original`，正文改了才查长度 | `cdefa4f` |
+
+### B 组的复审（6 条，同样合入 `eb2c07e`）
+
+| 编号 | 问题 | 改法 | 提交 |
+| --- | --- | --- | --- |
+| 1 | 来源说明把上一份摘要也归成"不是用户说的"，和 UPDATE 提示词的"Constraints 照原样保留"冲突，第二次序列化压缩可能丢掉你的要求 | 来源说明只管 `<conversation>`；`<previous-summary>` 的 Constraints 照 UPDATE 的"PRESERVE"保留。没用真实模型验证 | `943b730` |
+| 2 | 截点回退只管纯密钥样的字，带符号、空格、跨行的值（密码、连接串、PEM、助记词）截在中间还会留半截 | 清除时的脱敏器加 `clippedSuffixes`（`secrets/purge.ts`，`CLIPPED_SUFFIXES = [USER_MESSAGE_TRUNCATED_SUFFIX]`）：截断说明紧前面、至少 `SECRET_MIN_LENGTH`（4）个字的值前缀也换掉；SQL 的预筛选也带上截断说明 | `08d4100` |
+| 3 | 转义认不出变体：全角或小号的 `<`、零宽字、形近字母、`<//`、NBSP、U+3000、`\v`、全角方括号等 | 匹配前先折叠：NFKC、去掉 `\p{Cf}`、形近字母、全角 `＜`、`﹤`、`<//`、NBSP、U+3000、`\v`、`\f`、U+0085、`［【〔`；正则里不写控制字符（lint 的 no-control-regex） | `943b730`、`da8a6e6` |
+| 4 | 网页表单用浏览器自己的 min/max 校验，超出新范围的旧值挡住整页保存 | 表单加 `noValidate`，只用 `memorySettingsProblems` 和服务端的检查 | `008aff6` |
+| 5 | 下限只挡住 0：`warnFraction` 0.001 一样每轮压缩；`warnAbsoluteTokens` 不在表里，设成 1 也行 | `usage.warnAbsoluteTokens` 1000～10,000,000；`warnFraction`、`hardFraction` 0.05～1 | `c5c28e0` |
+| 6 | 改成 `HttpError` 以后没重建完的失败不再记日志；网页缓存也不作废 | `purgeLeakEverywhere` 记 `logger.warn`；网页的 `invalidateAfterPurgeError(queryClient)` 让清除这一页作废所有查询，其他标签页等下一次的 `leak.purged` | `e5e8f7a` |
+
+### 另外两处修正
+
+| 位置 | 问题 | 改法 | 提交 |
+| --- | --- | --- | --- |
+| 压缩失败的通知 | 通知一律写"它会在原来的会话上继续"，Dot 在 `context_full`、`error`、`paused` 时不对 | core `handlers/compaction.ts` 的 `failedNextStep(status)` 按 Dot 当时的状态写下一步：`context_full`"上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。"；`error`"它还停在出错状态，可以点"重试"或者"新开会话"。"；`paused`"它还暂停着，恢复后在原来的会话上继续。"；其他"它会在原来的会话上继续。" | `0ac6ee4` |
+| 场景 21 | 合入 F1 按请求种类分队列以后，摘要请求取不到原来放在普通队列的回复 | 摘要请求的回复改放 `onSummary` 队列 | `533891b` |
+
+### 审查之后的修正（`cfde7b1`）
+
+改在 `server/src/dot/runtime.ts`、`server/src/store/projector.ts`、`core/src/memory.ts`（只改注释）。测试：`runtime-compaction.test.ts` 新加"整体审查之后的修正（早先失败的存记忆、只有种子的新会话）"5 个用例，改之前的代码上 5 个都不通过；`migration-006.test.ts` 改成投影版本不小于 5，场景 87 改为对照 `PROJECTION_SCHEMA_VERSION`。
+
+| 位置 | 问题 | 改法 |
+| --- | --- | --- |
+| 早先失败的存记忆那一轮 | 同一个会话上早先有一次压缩失败，它的存记忆那一轮被截停、以存记忆的通知或工具结果结尾。再压缩一次时，这一轮被当成"没有回复的输入"：要么把旧的存记忆通知带进新会话，要么错追加"接着做"的通知，都多发一次请求 | `interruptedInputFrom` 多一个参数 `earlierFlushFrom`（`earlierFlushStarts` 给）。跳过那一轮：从那次压缩的 `flushFromOrdinal` 起，到之后第一条进上下文的、不是助手回复也不是工具结果的消息为止（`flushRangeEnd`）。那一轮的末尾也是一道边界，它之前没有回复的输入归那次压缩的 `afterFailedCompaction` 管 |
+| 只有种子的新会话收到投递 | 新投递的第一次请求被暂停、重启、出错打断后，`holdAfterCompaction` 还按"以种子结尾"挡着，那段输入标了送达却没人回 | 种子之后有了没排除的消息就不挡，照 m1-spec 3.10 第 5 步接着做 |
+| 重建时以失败的存记忆那一轮结尾 | 上下文停在失败压缩的、被截停的存记忆那一轮（后面没有通知、没有新投递），暂停再恢复或者重启后重建，`build()` 照"以输入结尾就接着做"又对存记忆的通知发一次请求 | `endsInFailedFlush`：这种情况 `build()` 不 `continue()`，接不接着做归 `afterFailedCompaction` |
+| 读模型里旧的压缩记录 | 版本 5 的库里已有的 `dot_compactions` 行读回来只是 `JSON.parse`，不经过 upcast，没有 `coveredFrom` | `PROJECTION_SCHEMA_VERSION` 从 5 升到 6，启动时按事件重建 |
 
 ## 还没做完的
 
@@ -379,24 +527,33 @@ F 块分两半。前一半 F1（测试外壳和场景 68–74、86、87、89；`
 2. **`dot.session.compacted` 作废旧档案投递：已做完（`3187ef0`）。** 换会话时也调 `dropStaleProfileDeliveries`。
 3. **`usage_warning` 不再产生：已做完（`3187ef0`）。** `Dot.usageWarned` 这个字段还在，见第 25 条。
 4. **`prepareNewSession` 的两处接法：已做完（`19755da`）。** 传了 `otherPayloadBytes`；紧急压缩的 `beforeOrdinal` 用 `emergencyStartOrdinal`。
-5. **过时的注释。** `http/reads.ts` 第 402 行还写两个列表接口"先占位，E 块再做"；`server/src/types.ts` 说内存的实现报 `scan`，和 fake-host 不一致。`effects/registry.ts` 第 85 行的那句在 `19755da` 改好了。
-6. **"没有上下文窗口信息"的提示（E）。** 要在 `DotListItem` 加窗口或"窗口已知"的字段，是契约改动，等集成时定。
-7. **网页算触发点用的窗口（E）。** `app.ts` 没传 `contextWindowOf`，`/dots` 用 `builtinContextWindow` 估；窗口为 0、又没有 `baseUrl` 时退回绝对值，要和 D2 运行时用的窗口对一下。
-8. **记忆条数和"存了 K 条"（E）。** 总 Dot 面板每个专业 Dot 查一次列表；会话分隔线只看写入历史的第一页（50 条），压缩那一轮之后写得多时 K 会少。要汇总接口或按压缩记数，没做。
+5. **过时的注释：已做完（I 块 `33564fe`）。** `http/reads.ts` 和 `server/src/types.ts` 的注释改好了；`effects/registry.ts` 的在 `19755da` 改好了。
+6. **"没有上下文窗口信息"的提示：已做完（I 块 `33564fe`、`4a9598d`）。** `DotListItem` 加了 `contextWindow`，0 表示没有窗口。
+7. **网页算触发点用的窗口：已做完（I 块 `33564fe`、`4a9598d`）。** 两边共用 `windowOfModel`。缺密钥的 Dot 运行时窗口是 0、网页显示目录里的窗口，这处差别留着。
+8. **记忆条数和"存了 K 条"：一半做完。** 会话分隔线按页取写入历史，直到覆盖这次压缩（I 块 `33564fe`）。总 Dot 面板还是每个专业 Dot 查一次记忆列表（`ChiefSidePanel.tsx` 的 `MemoryCount`），没有汇总接口。
 9. **记忆和档案的端到端（E、F）。** 409 已经由场景 71–73 走真的接口和 core 测过，`memory.usage` 重放不重复计数由场景 70 测过。`secretsHidden` 还没有端到端的场景，只在 E 的假命令总线上测过。
 10. **frontmatter 的时间（B）。** 写 UTC，不是 3.2 例子里的 +08:00，还没定要不要改。
 11. **孤立的仓库目录（B）。** 读模型不认识的只记日志，从不删。
 12. **大仓库的重建（B）。** 500 次写入的仓库重建约 30～40 秒，期间占着那个仓库的锁；更快的 `writeTree`/`writeBlob` 写法不在 3.3 允许的 API 里。
 13. **用户原话的时间（C）。** 取投递的 `createdAt`（你发出的时间），不是送达时间，还没确认。
-14. **web 包没有 `test` 脚本。** `pnpm --filter @opendots/web test` 什么都不跑，要用 `pnpm --filter @opendots/web exec vitest run`；加不加 `"test": "vitest run"` 还没定。
+14. **web 包的 `test` 脚本：已做完（I 块 `33564fe`）。** 加了 `"test": "vitest run"`。
 15. **testkit s61 的 CHECK 解析器** 只认 `IN (…)`，`user_profile.profile_id` 的 `= 'profile'` 没核对。
-16. **紧急压缩没有可摘要的内容（D2）。** 触发它的那一批之前没有别的消息时，现在直接进 `context_full`。要不要改成不要摘要、只把这一批带进新会话，还没定。
-17. **`manager.whenIdle` 等压缩（D2）。** 现在它也等正在做的压缩，testkit 的 `Scenario.settle` 靠这一点等压缩做完。这样定对不对，还没确认。
-18. **压缩失败后接着做的那条通知（D2）。** `COMPACTION_FAILED_RESUME_TEXT` 是 spec 没写的平台消息，7.8 要补。
-19. **不接着做的压缩，新会话以输入结尾也接着做（D2）。** 7.6 只说 resume 时 `continue()`，`holdAfterCompaction` 的规则要写进 spec。
-20. **`resume=false` 的压缩在截停的存记忆那一轮之后失败（D2）。** 旧会话以记忆工具的结果结尾，下一条投递接在后面，没有通知。spec 没写这种情况，看起来无害。
-21. **FakeHost 的 `dot.pause` 不发 `dot_auto_paused`。** `runtime-compaction.test.ts` 的失控保护用例因此只核对 `status` 和 `pauseReason`。
-22. **场景 70 的两个 `test.fails`（等 I 块）。** FakeHost 对含控制字符的词报 `fts`（SQLite 报 `scan`）；FakeHost 的片段在 `İ` 上和 SQLite 不一样，没命中时还返回空串。改法是 FakeHost 跟上 `memory/search.ts` 的规则、直接用它的 `memorySnippet`，再把 `test.fails` 改成 `test`。spec 4.2 要补一句"含控制字符的查询走逐条扫描"：现在只有 B 块的 `canUseFts` 这样做。
-23. **场景 68、72、86 压缩那一半（等 F2）。** 都是 `test.todo`，在原文件里补，走 `dot.session.compacted`；72 还要核对 `profile_rev` ≤ 新提示词 rev 的未送档案投递作废。场景 73 的"压缩后的新会话标 source=user"由场景 75 一并核对。
-24. **`requestKind` 的注释过时了（testkit）。** 注释说：截停的存记忆那一轮之后压缩失败、`continue()` 的那次请求会被认成 `memory_flush`，场景 80、83、84 要用 `kindOverride`；还说截停用的是 `agent.abort()`。实际上 D2 在 `continue()` 之前追加了 `COMPACTION_FAILED_RESUME_TEXT`（kind `compaction`），最后一批成了这条通知，`requestKind` 认成 `batch`；截停也不用 `abort()`。`faux-dot.test.ts` 的 `kindOverride` 用例用的是手造的上下文，照样通过。F2 写 80、83、84 时顺手改注释。
+16. **紧急压缩没有可摘要的内容：照现状定下，记为 D-241，待你确认。** 触发它的那一批之前没有别的消息时直接进 `context_full`。
+17. **`manager.whenIdle` 等压缩：照现状定下，记为 D-242。**
+18. **压缩失败后接着做的那条通知：已写进 spec 7.8 的实现注和 D-243。**
+19. **压缩后什么时候接着做：已写进 spec 7.6 的实现注。** A 组修正后，打断了输入的也接着做；工作区的修正又加了一条：种子之后有了新投递的也接着做。
+20. **`resume=false` 的压缩在截停的存记忆那一轮之后失败（D2）。** 旧会话以记忆工具的结果结尾，下一条投递接在后面，没有通知，看起来无害。工作区的修正让重建时不再对这一轮多发请求（`endsInFailedFlush`）。
+21. **FakeHost 的 `dot.pause`：一半做完（I 块）。** 现在写 `dot_auto_paused` 通知，但不告诉总 Dot；`runtime-compaction.test.ts` 的失控保护用例还是只核对 `status` 和 `pauseReason`。
+22. **场景 70 的两个 `test.fails`：已做完（I 块 `33564fe`）。** spec 4.2 加了实现注。
+23. **场景 68、72、86 压缩那一半：已做完（F2a `8ceeae7`、F2b `0d90967`）。** 场景 73 的 source=user 由场景 75 核对。
+24. **`requestKind` 的注释过时了（testkit）：还没改。** `faux-dot.ts` 的注释还说截停用 `agent.abort()`、压缩失败后 `continue()` 的请求会被认成 `memory_flush`。F2 没顺手改。
 25. **`Dot.usageWarned` 还在。** 7.12 说去掉它的读写，但 `contracts/src/entities.ts` 还有这个字段，新建 Dot 时照旧写 false。去掉要改契约。
+26. **被打断的输入还有两种没管（A 组修正的遗留）。** 并进种子的输入（序号小于 `seedCount`）认不出来；`resume=true` 的到触发点压缩不走"带过去"这条路，照原来的 resume 处理。
+27. **追加"接着做"通知时的小竞争。** 追加通知期间 `deliver()` 可能先开始一轮。`appendResumeNotice` 的注释（"暂停了只落库"那句）A 组修正后过时了，没改。
+28. **序列化摘要请求里助手的文字不按信封转义。** 靠来源说明把"用户"限定在 `[User]` 那几段里。
+29. **来源说明没用真实模型验证。** 第二次序列化压缩时上一份摘要的 Constraints 会不会保留，验收脚本测不到（旧会话里只存了占位）。
+30. **设置范围的上下限是估的（D-251，待你确认）。** 比如 `reserveTokens` 最多 65,536、`summaryMaxChars` 最少 1,000；都在 `COMPACTION_SETTING_RANGES` 一张表里，改一处就行。
+31. **清除没重建完时其他标签页的缓存。** 发起清除的那一页作废全部缓存；别的标签页要等下一次清除成功的 `leak.purged`，期间还显示清除前的数据。
+32. **FakeHost 和 SQLite 的两处已知差别。** 大小写折叠（`"i̇stanbul"`）和走 FTS 时的排序，见"I 块"。
+33. **验收脚本抄了平台的常量。** 见"真实模型验收脚本"；导出它们就不用抄。
+34. **真实模型验收还没跑。** 要你先同意，命令和花费见"真实模型验收脚本"。跑完把每一步的花费、命中率、摘要原文写进本文件的"真实验收"一节（12.1 第 8 步）。

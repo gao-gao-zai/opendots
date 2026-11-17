@@ -1,6 +1,6 @@
 # OpenDots 交接文档
 
-交接日期：2026-11-15，2026-11-17 更新（里程碑 2 完成，真实模型验收通过）。接手方可以是新的会话、别的工具，也可以是另一位开发者。按本文从上往下做即可，不需要看之前的聊天记录。
+交接日期：2026-11-15，2026-11-17 更新（里程碑 2 完成，真实模型验收通过；里程碑 3 代码和场景完成，真实模型验收还没跑）。接手方可以是新的会话、别的工具，也可以是另一位开发者。按本文从上往下做即可，不需要看之前的聊天记录。
 
 ## 1. 现状
 
@@ -8,20 +8,24 @@
 
 里程碑 2（design.md 第 14 节第 2 步：总 Dot、任务单、Dot 之间的消息、状态板、巡检和停滞检测、内置信息搜集 Agent、你直接新建 Agent）的代码也已写完并提交，2026-11-17 用真实模型验收通过（见 3.6）。
 
-设计阶段的所有决定都写进了文档，最新的是 D-208。其中 D-176～D-207 是里程碑 2 的 32 个问题，按推荐记下，修订或补充已有决定的 18 条标了"**待你确认**"；D-208 是第二轮审查时补的（标题和名字只占一行），也待你确认。写代码时对 spec 的补充和细化记在 `docs/m1-impl-notes.md`、`docs/m2-impl-notes.md`。
+里程碑 3（第 3 步：记忆和压缩）的代码、场景测试和整体审查的修正都已合入 main（`cfde7b1`），真实模型验收的脚本写好了、干跑通过，等你同意后再跑（见 3.7）。
 
-**下一步：** 见 3.6 末尾"还没做的"。
+设计阶段的所有决定都写进了文档，最新的是 D-254（里程碑 3 的是 D-209～D-254，标了"待你确认"的见 3.7）。其中 D-176～D-207 是里程碑 2 的 32 个问题，按推荐记下，修订或补充已有决定的 18 条标了"**待你确认**"；D-208 是第二轮审查时补的（标题和名字只占一行），也待你确认。写代码时对 spec 的补充和细化记在 `docs/m1-impl-notes.md`、`docs/m2-impl-notes.md`、`docs/m3-impl-notes.md`。
+
+**下一步：** 见 3.7 的"等你决定的"。
 
 项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
 
 | 文件 | 内容 |
 | --- | --- |
 | `docs/design.md` | 设计文档草案 v0.9，中文，17 节，**这是事实来源** |
-| `docs/decisions.md` | 决策记录，D-01 到 D-208，每条注明来由，以及是否已被取代或修订 |
+| `docs/decisions.md` | 决策记录，D-01 到 D-254，每条注明来由，以及是否已被取代或修订 |
 | `docs/m1-spec.md` | 里程碑 1 细化设计 v0.4：内部接口、状态机、命令和事件、SQLite 表结构、API、工程结构、实现顺序、要验证的事 |
 | `docs/m1-impl-notes.md` | 里程碑 1 写代码时对 m1-spec 的补充、和 spec 不一致的地方、还留着的问题 |
 | `docs/m2-spec.md` | 里程碑 2 细化设计（草案 v0.2）：只写在里程碑 1 之上的增量；第 12 节是 32 个要你拍板的问题 |
 | `docs/m2-impl-notes.md` | 里程碑 2 写代码时对 m2-spec 的补充；末尾"还没做的"是已知的遗留问题 |
+| `docs/m3-spec.md` | 里程碑 3 细化设计（v0.1）：记忆和压缩；第 13 节是 31 个要你拍板的问题，实现时改了的地方加了注 |
+| `docs/m3-impl-notes.md` | 里程碑 3 写代码时对 m3-spec 的补充、整体审查每一条的改法、验收脚本的说明；末尾"还没做完的"是已知的遗留问题 |
 | `docs/handoff.md` | 本文 |
 | `docs/research/t3code-notes.md` | T3 Code 源码调研笔记（提交 `f12527e`），m1-spec 引用的源码位置都在这里 |
 | `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md`、`windows.md` |
@@ -191,6 +195,66 @@ pnpm lint
   - 远程 MCP 的参数 schema 遇到很宽的 anyOf 时，参数校验在主线程上偏慢；
   - 专业 Dot 读别人的单时，`isCitedOrigin` 仍读它自己全部的任务单。
 - **里程碑 1 留下的照旧**：打包分发、Windows 和 macOS 上的实机运行等（见 3.5 末尾）。
+
+### 3.7 里程碑 3：记忆和压缩（代码和场景已完成，真实模型验收还没跑）
+
+范围照 design.md 第 14 节第 3 步，细化设计是 `docs/m3-spec.md`（v0.1）：
+
+- 每个 Dot 的私有记忆：五个记忆工具，存成 git 仓库里的文件（isomorphic-git），FTS5 trigram 全文检索，使用次数；你在网页上能改、能撤销。
+- 用户档案；总 Dot 的 `dot_memory_index`、`user_profile_update`（从第 2 步推迟过来，D-184）。
+- 系统提示词里放档案和记忆索引。
+- 直接调 API 的 Dot 的压缩：先存记忆，再生成摘要（默认沿用前缀，不行时照 pi 把对话序列化），最后换一个新会话。还有紧急压缩、"现在压缩"按钮，取消 D-127 的临时办法。
+- 迁移 006、读模型重建、清除泄露管到记忆、网页的记忆页和压缩记录，场景测试 68–89。
+
+**过程：**
+
+1. m3-spec 第 13 节的 31 个问题按推荐记为 D-209～D-239（decisions.md 第二十六节）。
+2. 照 m3-spec 第 11 节的顺序写：第 0 步（契约、迁移 006）→ A–E 各块（记忆的决策、记忆仓库和搜索、压缩引擎、工具和系统提示词、压缩运行时、HTTP 和网页）→ F（测试外壳和场景 68–89）→ I（几块之间对不上的地方）→ 真实模型验收脚本和它的干跑。每块都有审查和审查修复。
+3. 整体对抗审查：A 组确认 7 条（被打断的输入、失败后接着做、日花费补查、重启后丢的状态、每批计数、静默超长），B 组确认 6 条（序列化摘要的冒充、清除的报错、种子截出半截密钥、设置范围），B 组的修正复审又确认 6 条，都已修好、配了测试。之后又修了 4 处（早先失败的存记忆那一轮、只有种子的新会话收到投递、重建时不对存记忆的通知多发请求、读模型版本升到 6），已提交（`cfde7b1`）。
+4. 实现中改变了行为的选择记为 D-240～D-254（decisions.md 第二十七节）；实现细节、和 spec 不一致的地方、整体审查每一条的改法，记在 `docs/m3-impl-notes.md`；m3-spec 里对应的地方加了"实现时改为"或"实现注"，原文没删。
+
+**现状：** 2026-11-17 在 main（`cfde7b1`，整体审查和之后的修正都已合入）上全部检查通过，每项单独跑：
+
+- `pnpm typecheck`：6 个包都通过。
+- `pnpm lint`：0 个错误，18 条警告。
+- `pnpm vitest run --exclude 'packages/testkit/**'`：2437 条通过。
+- 网页 `pnpm --filter @opendots/web test`：296 条通过；`pnpm build:web` 成功。
+- `pnpm vitest run packages/testkit`：100 个文件、416 条全部通过，含场景 1–89 和两份验收脚本的干跑。
+
+审查之后的修正（`cfde7b1`）加了 5 个运行时单测（`runtime-compaction.test.ts`），已算在上面的数里；读模型版本升到 6 后场景 87 改为对照 `PROJECTION_SCHEMA_VERSION`。
+
+**怎么验证：** 上面五条命令。验收脚本的干跑不花钱、不联网、不读真的密钥：`OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m3-acceptance.ts`。
+
+**代码在哪里（新增的部分）：**
+
+| 位置 | 内容 |
+| --- | --- |
+| `packages/core/src/handlers/memory.ts`、`compaction.ts`，`core/src/agent-memory/`、`core/src/memory.ts` | 记忆、档案、压缩的决策函数；索引和档案的文字；旧事件补新字段（`M3_FIELDS`） |
+| `packages/server/src/memory/` | 记忆仓库（git）、搜索、清除时重建仓库 |
+| `packages/server/src/dot/compaction/` | 切点、新会话的内容、序列化、两种摘要、从 pi 复制的提示词 |
+| `packages/server/src/dot/runtime.ts` | 压缩的运行时：触发、存记忆那一轮、摘要、换会话、紧急压缩、重启接着做、失败后接着做 |
+| `packages/server/src/http/memory-reads.ts` | 记忆和压缩的读接口、触发点和窗口的算法（`windowOfModel`） |
+| `packages/server/src/db/migrations/006_memory_compaction.sql` | 迁移 006 |
+| `packages/web/src/pages/memory/`、`pages/dots/compaction.ts`、`pages/settings/MemorySettings.tsx` | 记忆页、压缩记录和横幅、"记忆和压缩"设置 |
+| `packages/testkit/src/faux-dot.ts`、`scenario-memory.ts`、`scenario-compaction-f2a.ts`、`compaction-f2b.ts` | 假模型认存记忆那一轮和摘要请求；场景 68–89 在 `test/s68-*.test.ts`～`s89-*.test.ts` |
+| `packages/testkit/e2e/real-m3-acceptance.ts`、`e2e/m3-acceptance/` | 真实模型验收脚本（会花钱，只手动跑，不在 `pnpm test` 里） |
+
+**等你决定的：**
+
+- **真实模型验收（m3-spec 12.1），要你先同意才跑。** 命令：`OPENDOTS_E2E_REAL_M3=1 node packages/testkit/e2e/real-m3-acceptance.ts`。用 DeepSeek，预计 45～65 次请求、约 $0.15～0.35；每个 Dot 的日花费上限 $0.50，脚本总花费上限 $0.80，整个流程最多 45 分钟。第 4 步换成 deepseek-v4-pro、专业 Dot 开思考（D-253），想省钱可以加 `OPENDOTS_E2E_M3_SYSTEM_ROLE_MODEL=none OPENDOTS_E2E_M3_REASONING=off`，但第 12 节第 8、9 项就测不全。跑完脚本删掉主密钥和数据目录，只留报告和日志；把报告里的摘要抄进 `docs/m3-impl-notes.md` 后手动删整个临时目录（D-254）。
+- **decisions.md 里标了"待你确认"的条目。** 第二十六节 D-209～D-239 里标了的，加上第二十七节的 D-240（被打断的输入照样回答）、D-241（紧急压缩没有可摘要的内容直接进 `context_full`）、D-248（序列化摘要的来源说明和转义）、D-251（设置的取值范围）、D-252（验收触发点约 21000）、D-253（验收换 v4-pro、开思考）。你改了哪一条，就按 decisions.md 的规矩再记一条，再改代码。
+- **网页风格。** `<workspace>/README.md` 有三个方向的静态样稿：A 进程单调度台、B 主线与支线、C 页边笔录。评审推荐 B，分两步落地。网页代码没改，等你选。
+- **Windows 实机。** 里程碑 2 留下的第 11 节第 13 项（Windows 上实跑本地读取）没做；m3-spec 第 12 节第 1、2 项在 Windows 上的部分（一次 git 提交多久、Node 自带的 SQLite 有没有 trigram）也没测。里程碑 1 留下的打包分发、Windows 和 macOS 上的实机运行照旧。
+- **密钥更换。** 3.6 建议换掉的 DeepSeek 密钥（`<workspace>/deepseek.key`），真实验收也要用；可以跑完验收再换，换完删这个文件。
+
+**还没做的：** `docs/m3-impl-notes.md` 末尾"还没做的"，都不影响主流程。例如：
+
+- 被打断的输入还有两种没管：并进种子的输入、`resume=true` 的到触发点压缩。
+- 序列化摘要的来源说明没用真实模型验证。
+- 总 Dot 面板每个专业 Dot 查一次记忆列表，没有汇总接口。
+- `Dot.usageWarned` 字段还在，`faux-dot.ts` 里 `requestKind` 的注释过时了。
+
+**下一个里程碑：** design.md 第 14 节第 4 步"接入更多智能体"（通用 ACP 接入、Claude 独立进程、统一权限映射、版本检测）。
 
 ## 4. 不可违反的原则
 
