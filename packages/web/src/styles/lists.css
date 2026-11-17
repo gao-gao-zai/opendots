@@ -3,4 +3,209 @@
  * 列表类页面的样式：收件箱（pages/inbox/*、components/RequestCard.tsx、NotificationCard.tsx）、
  * 记忆（pages/memory/*）、信息搜集（pages/info/*）、层级图（pages/hierarchy/*）。
  * 只有改这几页的人写这个文件。共用的控件、布局、抽屉、审批卡在 base.css，不在这里重写。
+ * 照设计样稿 v2 的 inbox.html、memory.html（app.css 的“收件箱”“记忆”两节）移植；信息搜集和层级图样稿里没有，
+ * 用同样的 960 列表、行、键值、抽屉的写法。颜色、字号、间距只用 tokens.css 的令牌。
  */
+
+/* ============ 几页共用的小块 ============ */
+/* 弱化的一行里的分隔点（“前后端管家 · #12 登录页加记住我”） */
+.req-sep { color: var(--text-3); }
+/* 列表页里回到上一层的小链接（信息搜集的详情页） */
+.lists-back {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px 0 4px; margin: 0 0 var(--sp-2) -4px;
+  border-radius: var(--r-md); color: var(--text-3); font-size: var(--fs-sm); text-decoration: none;
+}
+.lists-back:hover { background: var(--bg-hover); color: var(--text); }
+/* 页里的小节标题下面的列表：上一条线，每行下面一条线（和任务单表格、样稿的记忆列表一样） */
+.lists-table { border-top: 1px solid var(--border); }
+
+/* ============ 收件箱 ============ */
+.inbox-sec > .section-head { margin-bottom: var(--sp-4); }
+.inbox-sec > .section-head select.filter { height: 28px; font-size: var(--fs-sm); color: var(--text-2); }
+.inbox-unread-n { margin-left: var(--sp-2); }
+.inbox-readall { margin-right: -10px; }
+
+/* 一条请求（RequestCard，也用在 Agent 详情页）：头一行状态点、标题、时间；下面的内容都缩进 16px，和标题对齐 */
+.req { padding: var(--sp-4) var(--sp-5); }
+.req-head { display: flex; align-items: center; gap: var(--sp-2); line-height: 1.5; min-width: 0; }
+.req-title { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.req-head .tag { flex: none; }
+.req-time { flex: none; margin-left: auto; padding-left: var(--sp-2); font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.req-ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; padding-left: 16px; font-size: var(--fs-sm); color: var(--text-3); }
+.req-body { padding-left: 16px; }
+.req-body > * { margin-top: var(--sp-3); }
+.req-body > .kv { margin-top: var(--sp-4); }
+.req-body > .req-actions, .req-body > .req-reply { margin-top: var(--sp-4); }
+/* 提问、派活说明这类正文：和对话正文一样 15px */
+.req-quote { font-size: var(--fs-md); line-height: 1.7; }
+/* 审批的命令或参数：等宽、浅灰底，只出现一次 */
+.req-body > pre.cmd { max-height: 320px; overflow: auto; }
+.req-label { font-size: var(--fs-sm); color: var(--text-3); line-height: 1.6; }
+.req-note { display: flex; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.req-note > .i { flex: none; margin-top: 3px; color: var(--text-3); }
+.req-sublist { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--text-3); }
+.req-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+/* 写回答、审批附的一句说明：一行输入框，按钮在右边；内容多了往下长 */
+.req-reply { display: flex; align-items: flex-end; gap: var(--sp-2); }
+.req-reply textarea { flex: 1; min-height: 36px; padding: 6px 12px; line-height: 1.5; resize: vertical; }
+.req-reply .btn { flex: none; height: 36px; }
+.req-reply > .muted { align-self: center; }
+
+/* 通知：一行一条，上下 1px 线；未读的前面一个蓝点 */
+.inbox-notes { border-top: 1px solid var(--border); }
+.inbox-row {
+  display: grid; grid-template-columns: 8px 20px minmax(0, 1fr) auto; align-items: start; column-gap: var(--sp-3);
+  padding: 14px var(--sp-2) 14px var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.inbox-row:hover { background: var(--bg-hover); }
+.inbox-unread { width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; background: var(--accent); }
+.inbox-row.is-read .inbox-unread { background: transparent; }
+.inbox-row > .i { margin-top: 2px; color: var(--text-3); }
+.inbox-row-main { min-width: 0; }
+.inbox-row-text { line-height: 1.6; overflow-wrap: anywhere; }
+.inbox-row.is-read .inbox-row-text { color: var(--text-2); }
+.inbox-row-body { margin-top: 2px; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.inbox-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); }
+.inbox-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: 6px; font-size: var(--fs-sm); }
+.inbox-row-main > .error-box { margin-top: var(--sp-2); }
+.inbox-row-side { display: flex; align-items: center; gap: var(--sp-1); margin: -3px 0 -3px var(--sp-2); }
+.inbox-row-time { font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ============ 记忆 ============ */
+/* 仓库落后、总 Dot 改过档案这类提示：在标签上面，和下面隔开 */
+.mem-banner { margin-bottom: var(--sp-3); }
+/* 顶上一排标签：Dot 多了就换行；“用户档案”前面一条短竖线 */
+.mem-toolbar { align-items: flex-start; }
+.mem-tabs { flex: 1 1 auto; min-width: 0; }
+.mem-tabs-sep { width: 1px; height: 16px; margin: 0 var(--sp-1); background: var(--border-strong); }
+.mem-toolbar .search { flex: none; }
+/* 第二行：类型、排序、显示已删除的；右边是“写入历史” */
+.mem-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); }
+.mem-filters select.filter { height: 30px; font-size: var(--fs-sm); color: var(--text-2); }
+.mem-check { align-items: center; font-size: var(--fs-sm); color: var(--text-2); }
+.mem-check input { margin-top: 0; }
+.mem-filters-link { margin-left: auto; font-size: var(--fs-sm); }
+.mem-page > .error-box { margin-bottom: var(--sp-3); }
+
+/* 列表：一行一条，上下 1px 线；悬停变浅灰；“…”菜单只在悬停、聚焦、打开时出现（样稿的 .mem） */
+.mem-list { border-top: 1px solid var(--border); }
+.mem-row { display: flex; align-items: flex-start; gap: var(--sp-2); padding: 0 var(--sp-2) 0 0; border-bottom: 1px solid var(--border); }
+.mem-row:hover { background: var(--bg-hover); }
+.mem-row.is-selected { background: var(--bg-active); }
+.mem-main { flex: 1; min-width: 0; display: block; padding: 14px var(--sp-3); color: var(--text); text-decoration: none; }
+.mem-main:hover { text-decoration: none; }
+.mem-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+.mem-text { display: flex; align-items: center; gap: var(--sp-2); line-height: 1.6; min-width: 0; }
+.mem-title { min-width: 0; overflow-wrap: anywhere; }
+.mem-row.is-deleted .mem-title { color: var(--text-3); text-decoration: line-through; }
+.mem-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); }
+.mem-row > .mem-menu { margin-top: 10px; opacity: 0; }
+.mem-row:hover > .mem-menu, .mem-row:focus-within > .mem-menu, .mem-row > .mem-menu.is-open { opacity: 1; }
+/* 触屏没有悬停：一直显示 */
+@media (hover: none) and (pointer: coarse) { .mem-row > .mem-menu { opacity: 1; } }
+.mem-index-fold { margin-top: var(--sp-6); }
+.mem-index { margin-top: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md); background: var(--bg-subtle); max-height: 420px; overflow: auto; }
+
+/* 抽屉里的一条记忆：标题、类型和版本，下面是“全文 / 历史” */
+.mem-detail-title { font-size: var(--fs-lg); line-height: 1.45; overflow-wrap: anywhere; }
+.mem-detail-title.is-deleted { color: var(--text-3); text-decoration: line-through; }
+.mem-detail-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.mem-detail-tabs { margin-top: var(--sp-4); }
+.mem-detail-tabs .tab { height: 30px; font-size: var(--fs-sm); }
+.drawer-body .mem-detail-top + section { margin-top: var(--sp-5); }
+.drawer-body .kv { font-size: var(--fs-sm); }
+/* 正文：和对话正文一样 15px，浅灰底一块 */
+.mem-body { padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--bg-subtle); font-size: var(--fs-md); line-height: 1.7; }
+/* 新建、修改的表单：抽屉里一栏排下来 */
+.mem-form-note { font-size: var(--fs-sm); line-height: 1.6; color: var(--text-3); }
+.mem-form textarea { min-height: 200px; }
+.mem-form .actions-row .push { margin-left: auto; }
+.mem-over { color: var(--st-err-text); }
+.mem-conflict-actions { margin-top: var(--sp-2); }
+
+/* 写入历史：一行一次写入，头一行是操作、标题、谁、时间、撤销；下面是理由和“前后对比” */
+.mem-writes { display: grid; gap: var(--sp-3); }
+.mem-write { padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }
+.mem-write-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.mem-write-title { min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.mem-write-who { font-size: var(--fs-sm); color: var(--text-2); }
+.mem-write-time { margin-left: auto; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mem-write-body { margin-top: 6px; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.mem-write-body .muted { color: var(--text-3); }
+.mem-write-body details.fold { margin-top: 4px; }
+.mem-diff, .mem-pre { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--bg-subtle); max-height: 420px; overflow: auto; }
+.mem-diff > div { white-space: pre-wrap; }
+.mem-diff > .add { color: var(--st-run-text); }
+.mem-diff > .del { color: var(--st-err-text); text-decoration: line-through; }
+.mem-diff-h { margin: var(--sp-2) 0 4px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-3); }
+/* 抽屉窄：历史行里时间不顶到右边，撤销按钮靠右 */
+.drawer-body .mem-write-time { margin-left: 0; }
+.drawer-body .mem-write-head .btn { margin-left: auto; }
+
+/* 用户档案：页内一个小节，右边“档案 / 历史” */
+.mem-profile .section-actions .tab { height: 30px; font-size: var(--fs-sm); }
+.mem-profile .form { max-width: none; }
+.mem-profile .mem-form textarea { min-height: 320px; }
+
+/* ============ 信息搜集 ============ */
+/* 列表：筛选一行（右边是个数），一行一条：问题开头，下面一行模式、Dot、用时、花费；右边状态和时间 */
+.info-total { font-size: var(--fs-sm); color: var(--text-3); }
+.info-list { border-top: 1px solid var(--border); }
+.info-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 112px 88px; align-items: center; column-gap: var(--sp-4);
+  padding: 14px var(--sp-3); border-bottom: 1px solid var(--border);
+  color: var(--text); text-decoration: none;
+}
+.info-row:hover { background: var(--bg-hover); text-decoration: none; }
+.info-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.info-row-main { min-width: 0; }
+.info-row-q { display: block; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.info-row-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: var(--fs-sm); color: var(--text-3); }
+.info-row-time { justify-self: end; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* 详情页：标题下面一行状态、模式；再下面键值；各块是页面小节 */
+.page-col > .page-head + .info-meta { margin-top: calc(-1 * var(--sp-4)); }
+.info-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-5); font-size: var(--fs-sm); color: var(--text-3); }
+.info-kv { margin-bottom: var(--sp-10); }
+.info-scope { font-size: var(--fs-sm); color: var(--text-2); }
+.info-scope code { margin-right: 4px; }
+.info-result > * + * { margin-top: var(--sp-3); }
+.info-result > .info-sub { margin-top: var(--sp-5); font-size: var(--fs-sm); font-weight: 400; color: var(--text-3); }
+.info-findings, .info-gaps { margin: 0; padding-left: 20px; line-height: 1.7; }
+.info-findings li + li, .info-gaps li + li { margin-top: 4px; }
+.info-sources { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); line-height: 1.6; }
+.info-sources li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 3px 0; overflow-wrap: anywhere; }
+.info-ref { font-size: var(--fs-sm); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.info-usage { font-size: var(--fs-sm); }
+.info-err { color: var(--st-err-text); font-size: var(--fs-sm); }
+.info-num, .info-time { white-space: nowrap; color: var(--text-3); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.info-hops { margin-top: 4px; }
+.info-hops > summary { font-size: var(--fs-sm); }
+.info-hop-list { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); line-height: 1.6; }
+.info-hop-list .muted { color: var(--text-3); }
+.info-pages details.fold + details.fold { margin-top: 2px; }
+.info-page-name { font-size: var(--fs-sm); color: var(--text-3); }
+.info-page-url { margin-bottom: var(--sp-2); font-size: var(--fs-sm); }
+.info-note { margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+
+/* ============ 层级图 ============ */
+/* 一层一层往右缩进；下一层左边一条 1px 竖线，对着上一层头像（24px）的中线 */
+.hier, .hier-list { list-style: none; margin: 0; padding: 0; }
+.hier { margin-left: calc(-1 * var(--sp-2)); }
+.hier-list { margin-left: 19px; padding-left: 12px; border-left: 1px solid var(--border); }
+.hier li { min-width: 0; }
+.hier-node {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2); max-width: 100%;
+  min-height: 36px; padding: 5px var(--sp-2); border-radius: var(--r-md);
+  color: var(--text); text-decoration: none;
+}
+a.hier-node:hover { background: var(--bg-hover); text-decoration: none; }
+a.hier-node:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.hier-node > .i { flex: none; color: var(--text-3); }
+.hier-name { min-width: 0; overflow-wrap: anywhere; }
+.hier-dot { font-weight: 700; }
+.hier-node.is-muted .hier-name { color: var(--text-3); }
+.hier-node .tag { flex: none; }
+.hier-extra { font-size: var(--fs-sm); color: var(--text-3); }
+.hier-empty { padding: 7px var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }

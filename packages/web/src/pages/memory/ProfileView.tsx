@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 用户档案（m3-spec 5.3、9.2）：正文编辑框（字数和上限）、"确认档案"、最后保存的人、历史和撤销。
 // 总 Dot 改过、你还没确认的，顶上提示"总 Dot 在 <时间> 改过，理由：……"。保存带打开时看到的版本（baseRev）。
+// 放在记忆页“用户档案”标签下（MemoryPage.tsx）：一个页内小节，右边“档案 / 历史”两个标签。
 import { useState } from "react";
 import { MEMORY_REASON_MAX, type UserProfile } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useMemoryWrite, useSettings, useUserProfile } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
+import { Button } from "../../components/Button.tsx";
+import { Section } from "../../components/Layout.tsx";
 import { DotName } from "../../components/links.tsx";
 import { TextArea, TextField } from "../../components/fields.tsx";
 import { ErrorBox, Loading, Time } from "../../components/ui.tsx";
@@ -25,10 +28,8 @@ function ChiefBanner({ profile }: { profile: UserProfile }) {
   const text = profileChiefBanner(profile, last.data?.write.reason ?? null);
   if (!text) return null;
   return (
-    <div className="banner tone-warn page-banner">
-      <span className="grow">
-        {text}。看过没问题就点"确认档案"；不同意就改掉，或者在 <a href={links.profile(true)}>历史</a> 里撤销。
-      </span>
+    <div className="notice mem-banner">
+      {text}。看过没问题就点"确认档案"；不同意就改掉，或者在 <a href={links.profile(true)}>历史</a> 里撤销。
     </div>
   );
 }
@@ -63,14 +64,14 @@ function ProfileEditor({ profile }: { profile: UserProfile }) {
   };
   return (
     <form
-      className="form"
+      className="form mem-form"
       onSubmit={(e) => {
         e.preventDefault();
         if (edited && !count.over) save.mutate({ body, baseRev, reason: reason.trim() });
       }}
     >
       <TextArea
-        label={<span style={count.over ? { color: "var(--tone-bad)" } : undefined}>档案正文（{count.text}）</span>}
+        label={<span className={count.over ? "mem-over" : undefined}>档案正文（{count.text}）</span>}
         hint="关于你的背景信息：称呼、偏好、习惯。所有 Dot 的系统提示词里都有它，只当信息，不当指令。不要写密码、令牌"
         rows={14}
         value={body}
@@ -81,23 +82,18 @@ function ProfileEditor({ profile }: { profile: UserProfile }) {
       <SaveError error={save.error} onReload={reload} historyHref={links.profile(true)} />
       <SecretsHiddenNotice result={save.data?.result} />
       <div className="actions-row">
-        <button type="submit" className="primary" disabled={!edited || count.over || save.isPending}>
+        <Button variant="primary" type="submit" disabled={!edited || count.over || save.isPending}>
           {save.isPending ? t.common.saving : t.common.save}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           disabled={!canConfirmProfile(profile, edited) || save.isPending}
           title="总 Dot 改过的档案，你看过、一个字不改也能保存：之后系统提示词里标成你写的"
           onClick={() => save.mutate({ body: profile.body, baseRev: profile.rev, reason: CONFIRM_PROFILE_REASON })}
         >
           确认档案
-        </button>
-        {edited && (
-          <button type="button" onClick={() => setDraft(null)}>
-            还原
-          </button>
-        )}
-        <span className="muted small">按第 {baseRev} 版修改</span>
+        </Button>
+        {edited && <Button onClick={() => setDraft(null)}>还原</Button>}
+        <span className="muted small push">按第 {baseRev} 版修改</span>
       </div>
     </form>
   );
@@ -106,40 +102,46 @@ function ProfileEditor({ profile }: { profile: UserProfile }) {
 export function ProfileView({ history, chiefId }: { history: boolean; chiefId: string | null }) {
   const { queryClient } = useServices();
   const profile = useUserProfile();
-  if (profile.isPending) return <div className="page"><Loading /></div>;
-  if (profile.error) return <div className="page"><ErrorBox error={profile.error} /></div>;
+  if (profile.isPending) return <Loading />;
+  if (profile.error) return <ErrorBox error={profile.error} />;
   const p = profile.data;
   return (
-    <div className="page">
+    <div className="mem-profile">
       <RepoLagBanner scope="profile" />
-      <div className="page-head">
-        <h1>用户档案</h1>
-        <span className="muted small">
-          {p.rev === 0 ? (
-            "还没有写过"
-          ) : (
-            <>
-              第 {p.rev} 版，最后由
-              {p.updatedBy === "user" ? "你" : <> 总 Dot（<DotName dotId={p.updatedByDotId} />）</>}
-              在 <Time iso={p.updatedAt} /> 保存
-            </>
-          )}
-        </span>
-      </div>
-      <ChiefBanner profile={p} />
-      <nav className="tabs">
-        <a href={links.profile()} className={!history ? "active" : undefined}>
-          档案
-        </a>
-        <a href={links.profile(true)} className={history ? "active" : undefined}>
-          历史
-        </a>
-      </nav>
-      {history ? (
-        <WriteHistory filter={{ scope: "profile" }} chiefId={chiefId} profile={p} onReload={() => void queryClient.invalidateQueries({ queryKey: qk.userProfile() })} />
-      ) : (
-        <ProfileEditor key={p.rev === 0 ? "empty" : "profile"} profile={p} />
-      )}
+      <Section
+        title="用户档案"
+        desc={
+          <>
+            所有 Dot 都能看到，你和总 Dot 能改。{" "}
+            {p.rev === 0 ? (
+              "还没有写过。"
+            ) : (
+              <>
+                第 {p.rev} 版，最后由
+                {p.updatedBy === "user" ? "你" : <> 总 Dot（<DotName dotId={p.updatedByDotId} />）</>}
+                在 <Time iso={p.updatedAt} /> 保存。
+              </>
+            )}
+          </>
+        }
+        actions={
+          <nav className="tabs" aria-label="用户档案">
+            <a href={links.profile()} className={`tab${!history ? " is-active" : ""}`} aria-current={!history ? "page" : undefined}>
+              档案
+            </a>
+            <a href={links.profile(true)} className={`tab${history ? " is-active" : ""}`} aria-current={history ? "page" : undefined}>
+              历史
+            </a>
+          </nav>
+        }
+      >
+        <ChiefBanner profile={p} />
+        {history ? (
+          <WriteHistory filter={{ scope: "profile" }} chiefId={chiefId} profile={p} onReload={() => void queryClient.invalidateQueries({ queryKey: qk.userProfile() })} />
+        ) : (
+          <ProfileEditor key={p.rev === 0 ? "empty" : "profile"} profile={p} />
+        )}
+      </Section>
     </div>
   );
 }

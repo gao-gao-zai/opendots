@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 收件箱里的一条请求：按种类显示内容和回复方式（m1-spec 2.3、D-135、D-161）。
+// 样子照设计样稿 v2 的收件箱（lists.css 的 .req）：头一行是状态点、标题、时间，下面一行弱化的种类和来源，
+// 正文、参数、回复都缩进到标题下面。一处只放一个主按钮；拒绝是中性的描边按钮，红色只在确认框里。
 import { useState } from "react";
+import type { ReactNode } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
@@ -21,10 +24,24 @@ import {
   requestStatus,
   responseCapability,
 } from "../i18n/zh.ts";
+import { Button, ButtonLink } from "./Button.tsx";
+import { Icon } from "./icons.tsx";
+import type { IconName } from "./icons.tsx";
 import { AgentLink, DotLink, InfoTaskLink, ProjectName } from "./links.tsx";
-import { ErrorBox, JsonFold, MetaLine, StatusBadge, Time } from "./ui.tsx";
+import { StatusDot, Tag } from "./Status.tsx";
+import { ErrorBox, JsonFold, Time } from "./ui.tsx";
 
 const PRESETS: readonly string[] = ["read_only", "workspace_write", "full_access"];
+
+/** 一行弱化的说明，前面一个小图标（权限、联网、命令批准后会怎样）。 */
+function Note({ icon, children }: { icon: IconName; children: ReactNode }) {
+  return (
+    <p className="req-note">
+      <Icon name={icon} size="sm" />
+      <span>{children}</span>
+    </p>
+  );
+}
 
 function SpawnDetails({ r }: { r: Request }) {
   const d = requestData(r);
@@ -41,7 +58,7 @@ function SpawnDetails({ r }: { r: Request }) {
           </>
         )}
         <dt>权限预设</dt>
-        <dd>{p ? label(presetLabel, p) : "—"}</dd>
+        <dd>{p ? <Tag tone={p === "full_access" ? "danger" : undefined}>{label(presetLabel, p)}</Tag> : "—"}</dd>
         <dt>联网</dt>
         <dd>{network ? "是" : "否"}</dd>
         {dataString(d, "workspaceId") && (
@@ -52,8 +69,8 @@ function SpawnDetails({ r }: { r: Request }) {
         )}
       </dl>
       {p === "full_access" && <div className="notice danger"><strong>完全访问：</strong>{presetMeaning.full_access}</div>}
-      {p && p !== "full_access" && PRESETS.includes(p) && <div className="notice">{presetMeaning[p as AgentPreset]}</div>}
-      {network && <div className="notice danger">{networkMeaning}</div>}
+      {p && p !== "full_access" && PRESETS.includes(p) && <Note icon="shield">{presetMeaning[p as AgentPreset]}</Note>}
+      {network && <Note icon="globe">{networkMeaning}</Note>}
       {brief && (
         <details className="fold">
           <summary>任务简报</summary>
@@ -123,7 +140,7 @@ function CommandConfigDetails({ r }: { r: Request }) {
             <dt>什么时候跑</dt>
             <dd>
               {runOnText(runOn)}
-              <ul className="small muted" style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              <ul className="req-sublist">
                 {(["afterReport", "readOnlyAgents", "beforeMerge"] as const).map((k) => (
                   <li key={k}>
                     {RUN_ON_LABEL[k].label}：{runOn[k] ? "是" : "否"}
@@ -134,12 +151,17 @@ function CommandConfigDetails({ r }: { r: Request }) {
           </>
         )}
       </dl>
-      {dataString(d, "commandLine") && <div className="terminal">{dataString(d, "commandLine")}</div>}
-      <div className="notice">
+      {dataString(d, "commandLine") && (
+        <pre className="cmd">
+          <span className="p">$</span>
+          {dataString(d, "commandLine")}
+        </pre>
+      )}
+      <Note icon="info">
         {kind === "init"
           ? "批准后，每次新建工作区时，平台会在沙箱里用这条命令初始化它（比如安装依赖）。"
           : "批准后，平台按上面的时机在沙箱里跑这条检查命令：交回汇报后跑的，结果附在汇报里交给 Dot；合并前跑的，通过了才合并。"}
-      </div>
+      </Note>
     </>
   );
 }
@@ -178,9 +200,9 @@ function ProposalDetails({ r }: { r: Request }) {
       </dl>
       {r.status === "pending" && (
         <div className="actions-row">
-          <a className="button primary" href={links.newDot({ proposal: r.id })}>
+          <ButtonLink variant="primary" href={links.newDot({ proposal: r.id })}>
             按建议创建
-          </a>
+          </ButtonLink>
           <span className="muted small">打开预填好的新建 Dot 表单，模型和密钥由你选</span>
         </div>
       )}
@@ -224,14 +246,15 @@ function InfoApprovalDetails({ r }: { r: Request }) {
           </>
         )}
       </dl>
-      <div className="small muted">问题全文（批准后，搜索词和抓取的网址都从这里来，会发给上面的来源）：</div>
+      <div className="req-label">问题全文（批准后，搜索词和抓取的网址都从这里来，会发给上面的来源）：</div>
       <pre className="ext-block">{a.question}</pre>
     </>
   );
 }
 
-function optionClass(o: ResponseOption): string {
-  return o.tone === "approve" ? "primary" : o.tone === "reject" ? "danger" : "";
+/** 一处只放一个主按钮：第一个“同意”类的选项是主按钮，其余（包括拒绝）都是中性的描边按钮。 */
+function primaryOptionId(options: readonly ResponseOption[]): string | null {
+  return options.find((o) => o.tone === "approve")?.id ?? null;
 }
 
 export function RequestCard({ request: r }: { request: Request }) {
@@ -242,23 +265,48 @@ export function RequestCard({ request: r }: { request: Request }) {
   });
   const note = text.trim() ? text.trim() : undefined;
   const cap = r.responseCapability;
+  const primaryId = primaryOptionId(ui.options);
+  const question = r.kind === "agent_question" || r.kind === "dot_question";
+  const kindText = label(requestKind, r.kind);
+  const optionButtons = ui.options.map((o) => (
+    <Button
+      key={o.id}
+      variant={o.id === primaryId ? "primary" : "outline"}
+      disabled={respond.isPending}
+      onClick={() => respond.mutate({ optionId: o.id, text: ui.allowText ? note : undefined })}
+    >
+      {o.label}
+    </Button>
+  ));
+  const pendingNote = respond.isPending && <span className="muted small">正在提交…</span>;
   return (
-    <div className="card">
-      <div className="card-head">
-        <StatusBadge status={r.status} text={label(requestKind, r.kind)} title={label(requestStatus, r.status)} />
-        <strong>{r.title}</strong>
-        {r.isBlocking && <span className="tag">阻塞中</span>}
-        <span className="spacer" />
-        <MetaLine
-          parts={[
-            r.agentId && <AgentLink agentId={r.agentId} />,
-            r.dotId && <DotLink dotId={r.dotId} />,
-            <Time iso={r.createdAt} />,
-          ]}
-        />
+    <article className="card req" aria-label={kindText}>
+      <div className="req-head">
+        <StatusDot status={r.status} title={label(requestStatus, r.status)} />
+        <span className="req-title">{r.title}</span>
+        {r.isBlocking && <Tag>阻塞中</Tag>}
+        <span className="req-time">
+          <Time iso={r.createdAt} />
+        </span>
       </div>
-      <div className="card-body">
-        {r.body && r.kind !== "info_approval" && r.kind !== "dot_proposal" && <div className="msg-text">{r.body}</div>}
+      <div className="req-ctx">
+        <span>{kindText}</span>
+        {r.agentId && (
+          <>
+            <span className="req-sep" aria-hidden="true">·</span>
+            <AgentLink agentId={r.agentId} />
+          </>
+        )}
+        {r.dotId && (
+          <>
+            <span className="req-sep" aria-hidden="true">·</span>
+            <DotLink dotId={r.dotId} />
+          </>
+        )}
+      </div>
+      <div className="req-body">
+        {r.body && r.kind !== "info_approval" && r.kind !== "dot_proposal" &&
+          (r.kind === "agent_approval" ? <pre className="cmd">{r.body}</pre> : <p className="req-quote msg-text">{r.body}</p>)}
         {r.kind === "dot_proposal" && <ProposalDetails r={r} />}
         {r.kind === "info_approval" && <InfoApprovalDetails r={r} />}
         {r.kind === "spawn_approval" && <SpawnDetails r={r} />}
@@ -268,47 +316,42 @@ export function RequestCard({ request: r }: { request: Request }) {
           <JsonFold value={r.nativeParams} summary={<>请求原文 {r.nativeMethod && <code>{r.nativeMethod}</code>}</>} />
         )}
         {(cap === "message" || cap === "not_resumable") && (
-          <div className="muted small">
+          <p className="req-label">
             {label(responseCapability, cap)}
             {cap === "not_resumable" && r.notResumableReason ? `：${r.notResumableReason}` : ""}
-          </div>
+          </p>
         )}
-        {ui.canRespond && (
-          <>
-            {ui.allowText && (
-              <label className="field">
-                <span>{ui.textLabel}</span>
-                <textarea rows={ui.textOnly ? 3 : 2} value={text} onChange={(e) => setText(e.target.value)} />
-              </label>
-            )}
-            <div className="actions-row">
-              {ui.options.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  className={optionClass(o)}
-                  disabled={respond.isPending}
-                  onClick={() => respond.mutate({ optionId: o.id, text: ui.allowText ? note : undefined })}
-                >
-                  {o.label}
-                </button>
-              ))}
-              {ui.allowText && (r.kind === "agent_question" || r.kind === "dot_question") && (
-                <button
-                  type="button"
-                  className={ui.options.length ? "" : "primary"}
-                  disabled={respond.isPending || !note}
-                  onClick={() => respond.mutate({ text: note })}
-                >
+        {ui.canRespond &&
+          (question ? (
+            // 提问：先是选项（有的话），下面一行写回答、发送
+            <>
+              {optionButtons.length > 0 && <div className="req-actions">{optionButtons}</div>}
+              <div className="req-reply">
+                <textarea
+                  rows={ui.textOnly ? 2 : 1}
+                  value={text}
+                  placeholder={`${ui.textLabel}…`}
+                  aria-label={ui.textLabel}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                <Button variant={ui.options.length ? "outline" : "primary"} disabled={respond.isPending || !note} onClick={() => respond.mutate({ text: note })}>
                   发送回答
-                </button>
+                </Button>
+              </div>
+              {pendingNote}
+            </>
+          ) : (
+            // 审批：一行可选的说明（不写也行），后面是批准、拒绝
+            <div className={ui.allowText ? "req-reply" : "req-actions"}>
+              {ui.allowText && (
+                <textarea rows={1} value={text} placeholder={ui.textLabel} aria-label={ui.textLabel} onChange={(e) => setText(e.target.value)} />
               )}
-              {respond.isPending && <span className="muted small">正在提交…</span>}
+              {optionButtons}
+              {pendingNote}
             </div>
-          </>
-        )}
+          ))}
         <ErrorBox error={respond.error} />
       </div>
-    </div>
+    </article>
   );
 }

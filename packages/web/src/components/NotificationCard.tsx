@@ -3,15 +3,47 @@
 // 里程碑 2 的通知可能挂在任务单上（workOrderId）；MCP 工具变了的通知带去设置页重新确认（m2-spec 4.3）。
 // 里程碑 3（m3-spec 9.2、7.8）：总 Dot 改了档案的通知链到档案历史；压缩失败的链到 Dot 对话页，
 // Dot 现在还需要时附"重试压缩"（先确认，要花钱）。
-import type { Notification } from "@opendots/contracts";
+// 样子照设计样稿 v2 的收件箱（lists.css 的 .inbox-row）：一行一条，未读的前面有蓝点，后面是种类图标、正文和弱化的一行来源，
+// 时间和"标为已读"靠右。
+import type { Notification, NotificationKind } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
 import { useDot } from "../api/queries.ts";
 import { label, notificationKind, t } from "../i18n/zh.ts";
 import { compactRetryAllowed, confirmCompact } from "../lib/compactConfirm.ts";
 import { links } from "../lib/router.ts";
+import { Button, IconButton } from "./Button.tsx";
+import { Icon } from "./icons.tsx";
+import type { IconName } from "./icons.tsx";
 import { AgentLink, DotLink, WorkOrderLink } from "./links.tsx";
-import { ErrorBox, MetaLine, StatusBadge, Time } from "./ui.tsx";
+import { ErrorBox, Time } from "./ui.tsx";
+
+/** 每种通知前面的图标：只区分大类，颜色一律弱化（颜色只表达状态）。 */
+const KIND_ICON: Partial<Record<NotificationKind, IconName>> = {
+  agent_update: "bot",
+  agent_limited_no_reset: "bot",
+  work_order_stalled: "clipboard",
+  work_order_overdue: "clipboard",
+  work_order_unaccepted: "clipboard",
+  work_order_closed: "clipboard",
+  approval_waiting: "clock",
+  question_waiting: "clock",
+  usage_warning: "activity",
+  restart_summary: "activity",
+  dot_auto_paused: "pause",
+  dot_error: "alert",
+  init_failed: "alert",
+  checkpoint_failed: "alert",
+  stop_timed_out: "alert",
+  codex_login_required: "alert",
+  context_full: "message",
+  compaction_failed: "message",
+  dot_wake_limited: "message",
+  merge_needs_clean_worktree: "folder",
+  platform_lock_file: "folder",
+  info_mcp_changed: "globe",
+  user_profile_changed: "book",
+};
 
 export function NotificationCard({ notification: n }: { notification: Notification }) {
   const read = useCommand(() => commands.notificationRead(n.id), {
@@ -24,57 +56,64 @@ export function NotificationCard({ notification: n }: { notification: Notificati
     invalidate: () => (n.dotId ? [qk.dot(n.dotId), qk.dots(), qk.dotCompactions(n.dotId)] : []),
   });
   const canRetry = compactKind && (compact.isSuccess || compactRetryAllowed(n.kind, dot.data));
+  const unread = n.status === "unread";
+  const kindText = label(notificationKind, n.kind);
   return (
-    <div className="card">
-      <div className="card-head">
-        <StatusBadge status={n.status} text={label(notificationKind, n.kind)} />
-        <strong>{n.title}</strong>
-        <span className="spacer" />
-        <MetaLine
-          parts={[
-            n.dotId && <DotLink dotId={n.dotId} />,
-            n.agentId && <AgentLink agentId={n.agentId} />,
-            n.workOrderId && <WorkOrderLink workOrderId={n.workOrderId} />,
-            <Time iso={n.createdAt} />,
-          ]}
-        />
-      </div>
-      <div className="card-body">
-        {n.body && <div className="msg-text">{n.body}</div>}
+    <div className={`inbox-row${unread ? "" : " is-read"}`}>
+      <span className="inbox-unread" title={unread ? "未读" : "已读"} />
+      <Icon name={KIND_ICON[n.kind] ?? "info"} />
+      <div className="inbox-row-main">
+        <div className="inbox-row-text">{n.title}</div>
+        {n.body && <div className="inbox-row-body msg-text">{n.body}</div>}
+        <div className="inbox-row-meta">
+          <span>{kindText}</span>
+          {n.dotId && (
+            <>
+              <span className="req-sep" aria-hidden="true">·</span>
+              <DotLink dotId={n.dotId} />
+            </>
+          )}
+          {n.agentId && (
+            <>
+              <span className="req-sep" aria-hidden="true">·</span>
+              <AgentLink agentId={n.agentId} />
+            </>
+          )}
+          {n.workOrderId && (
+            <>
+              <span className="req-sep" aria-hidden="true">·</span>
+              <WorkOrderLink workOrderId={n.workOrderId} />
+            </>
+          )}
+        </div>
         {n.kind === "info_mcp_changed" && (
-          <div className="actions-row">
+          <div className="inbox-row-actions">
             <a href={links.settings("info")}>去信息搜集设置里重新确认</a>
           </div>
         )}
         {n.kind === "user_profile_changed" && (
-          <div className="actions-row">
+          <div className="inbox-row-actions">
             <a href={links.profile(true)}>看档案的历史（可以撤销）</a>
           </div>
         )}
         {compactKind && n.dotId && (
-          <div className="actions-row">
+          <div className="inbox-row-actions">
             <a href={links.dot(n.dotId)}>去对话页</a>
             {canRetry && (
-              <button
-                type="button"
-                className="small"
-                disabled={compact.isPending || compact.isSuccess}
-                onClick={() => confirmCompact(() => compact.mutate())}
-              >
+              <Button size="sm" disabled={compact.isPending || compact.isSuccess} onClick={() => confirmCompact(() => compact.mutate())}>
                 {compact.isSuccess ? "已提交压缩" : "重试压缩"}
-              </button>
+              </Button>
             )}
           </div>
         )}
         <ErrorBox error={compact.error} />
-        {n.status === "unread" && (
-          <div className="actions-row">
-            <button type="button" className="small" disabled={read.isPending} onClick={() => read.mutate()}>
-              {t.common.markRead}
-            </button>
-          </div>
-        )}
         <ErrorBox error={read.error} />
+      </div>
+      <div className="inbox-row-side">
+        <span className="inbox-row-time">
+          <Time iso={n.createdAt} />
+        </span>
+        {unread && <IconButton icon="check" size="sm" label={t.common.markRead} disabled={read.isPending} onClick={() => read.mutate()} />}
       </div>
     </div>
   );

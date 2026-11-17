@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一个信息搜集任务（m2-spec 4.1、8.2）：问题、结果、来源、工具调用记录、"发出去的内容"、抓到的网页；
-// awaiting_approval、queued、running 的可以停止。
+// awaiting_approval、queued、running 的可以停止（中性的描边“停止”，点了先弹确认框，红色只在框里）。
+// 一栏 960 宽的详情页（ListLayout），顶上“← 信息搜集”回到列表（带着原来的筛选）；各块是页面小节（Section）。
 // 来源、搜索结果、网页正文都来自外部网页和模型：一律按纯文本显示，链接只认 http/https（components/External.tsx）。
 import { useState } from "react";
 import type { InfoPageSummary, InfoResult, InfoTask } from "@opendots/contracts";
@@ -8,10 +9,17 @@ import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { flattenPages, useInfoLog, useInfoPage, useInfoPages, useInfoTask } from "../../api/queries.ts";
 import { ExternalLink, ExternalText } from "../../components/External.tsx";
+import { Button } from "../../components/Button.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { Icon } from "../../components/icons.tsx";
+import { ListLayout, PageHeader, Section } from "../../components/Layout.tsx";
 import { DotLink, WorkOrderLink } from "../../components/links.tsx";
-import { ConfirmButton, Empty, ErrorBox, Fold, Loading, MetaLine, StatusBadge, Time, prettyJson } from "../../components/ui.tsx";
+import { StatusDot, Tag } from "../../components/Status.tsx";
+import { Empty, ErrorBox, Fold, Loading, Time, prettyJson } from "../../components/ui.tsx";
 import { INFO_TASK_STOPPABLE } from "../../lib/status.ts";
 import { infoFailureKind, infoMode, infoSourceKind, infoTaskStatus, label } from "../../i18n/zh.ts";
+import { links } from "../../lib/router.ts";
+import { questionHead } from "./InfoBits.tsx";
 import {
   OUTBOUND_LABEL,
   fetchedPages,
@@ -40,20 +48,20 @@ function SourceRef({ s }: { s: InfoResult["sources"][number] }) {
 
 function ResultView({ r, t }: { r: InfoResult; t: Pick<InfoTask, "limits" | "stopRequestedBy"> }) {
   return (
-    <>
+    <div className="info-result">
       {!r.submitted && <div className="notice">模型没有用 submit_result 交回，下面是它最后一条回复。</div>}
       {/* 这里显示的是存下的结果：投递时截短的不在这里截（truncatedResultText）。 */}
       {r.truncated && <div className="notice">{truncatedResultText(t)}</div>}
       <ExternalText text={r.summary} block />
       {r.findings.length > 0 && (
         <>
-          <h4>结论</h4>
-          <ol style={{ margin: 0, paddingLeft: 18 }}>
+          <h3 className="info-sub">结论</h3>
+          <ol className="info-findings">
             {r.findings.map((f, i) => (
               <li key={i}>
                 <span className="msg-text">{f.claim}</span>{" "}
                 {findingSources(r, f.sourceRefs).map(({ n, source }) => (
-                  <span key={n} className="small muted" title={source ? source.ref : "来源列表里没有这个编号"}>
+                  <span key={n} className="info-ref" title={source ? source.ref : "来源列表里没有这个编号"}>
                     [{n}]
                   </span>
                 ))}
@@ -64,11 +72,11 @@ function ResultView({ r, t }: { r: InfoResult; t: Pick<InfoTask, "limits" | "sto
       )}
       {r.sources.length > 0 && (
         <>
-          <h4>来源</h4>
-          <ul className="small" style={{ margin: 0, paddingLeft: 18, listStyle: "none" }}>
+          <h3 className="info-sub">来源</h3>
+          <ul className="info-sources">
             {r.sources.map((s) => (
               <li key={s.n}>
-                [{s.n}] <span className="tag">{label(infoSourceKind, s.kind)}</span> <SourceRef s={s} />
+                <span className="info-ref">[{s.n}]</span> <Tag>{label(infoSourceKind, s.kind)}</Tag> <SourceRef s={s} />
               </li>
             ))}
           </ul>
@@ -76,15 +84,15 @@ function ResultView({ r, t }: { r: InfoResult; t: Pick<InfoTask, "limits" | "sto
       )}
       {r.gaps.length > 0 && (
         <>
-          <h4>没查到的</h4>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
+          <h3 className="info-sub">没查到的</h3>
+          <ul className="info-gaps">
             {r.gaps.map((g, i) => (
               <li key={i} className="msg-text">{g}</li>
             ))}
           </ul>
         </>
       )}
-    </>
+    </div>
   );
 }
 
@@ -95,13 +103,13 @@ function UsageView({ t }: { t: InfoTask }) {
     <>
       <dt>{name}</dt>
       <dd>
-        {used}
-        {max !== null ? ` / ${max}` : ""}
+        {used.toLocaleString("zh-CN")}
+        {max !== null ? ` / ${max.toLocaleString("zh-CN")}` : ""}
       </dd>
     </>
   );
   return (
-    <dl className="kv small">
+    <dl className="kv info-usage">
       {row("模型请求", u.modelRequests, l.maxModelRequests)}
       {row("工具调用", u.toolCalls, l.maxToolCalls)}
       {t.mode === "web" && row("抓取的网页", u.pagesFetched, l.maxPages)}
@@ -129,7 +137,7 @@ function HopLine({ h }: { h: FetchHop }) {
         {h.address ? `→ ${h.address}${h.via === "proxy" ? "（经代理）" : ""}` : "（没有连出去）"}
         {h.status !== null && ` · HTTP ${h.status}`}
       </span>
-      {h.error && <span style={{ color: "var(--tone-bad)" }}> · {h.error}</span>}
+      {h.error && <span className="info-err"> · {h.error}</span>}
     </li>
   );
 }
@@ -139,12 +147,12 @@ function HopFold({ r }: { r: OutboundRow }) {
   if (r.hops.length === 0) return null;
   const redirects = redirectTargets(r);
   return (
-    <details className="fold small">
+    <details className="fold info-hops">
       <summary>
         连接记录（{r.hops.length} 跳）
         {redirects.length > 0 && <>，重定向到 {redirects.length} 个网址</>}
       </summary>
-      <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+      <ol className="info-hop-list">
         {r.hops.map((h) => (
           <HopLine key={h.seq} h={h} />
         ))}
@@ -168,83 +176,91 @@ function LogView({ t }: { t: InfoTask }) {
   const counts = outboundCounts(out);
   return (
     <>
-      <h3 className="section-head">
-        发出去的内容
-        {!missing && !failed && (
-          <span className="muted small" style={{ fontWeight: 400 }}>
-            {" "}
-            搜索词 {counts.query} · 网址 {counts.url} · MCP 参数 {counts.mcp}
-          </span>
-        )}
-      </h3>
-      <ErrorBox error={log.error} />
-      {log.isPending ? (
-        <Loading />
-      ) : missing ? (
-        <Empty>{gap}</Empty>
-      ) : out.length === 0 ? (
-        failed ? null : <Empty>没有发出去的内容</Empty>
-      ) : (
-        <table className="grid">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>种类</th>
-              <th>工具</th>
-              <th>内容</th>
-              <th>时间</th>
-            </tr>
-          </thead>
-          <tbody>
-            {out.map((r) => (
-              <tr key={r.seq}>
-                <td>{r.seq}</td>
-                <td>{OUTBOUND_LABEL[r.kind]}</td>
-                <td><code>{r.tool}</code></td>
-                <td className="ext-cell">
-                  {r.kind === "url" ? <ExternalLink url={r.value} /> : <span className="msg-text">{r.value}</span>}
-                  {r.error && <div className="small" style={{ color: "var(--tone-bad)" }}>{r.error}</div>}
-                  <HopFold r={r} />
-                </td>
-                <td><Time iso={r.at} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <Fold summary={`工具调用记录（${entries.length}）`}>
-        {entries.length === 0 ? (
-          <Empty>{missing ? gap : failed ? "工具调用记录读不出来" : "还没有工具调用"}</Empty>
+      <Section title="发出去的内容" desc={!missing && !failed ? `搜索词 ${counts.query} · 网址 ${counts.url} · MCP 参数 ${counts.mcp}` : undefined}>
+        <ErrorBox error={log.error} />
+        {log.isPending ? (
+          <Loading />
+        ) : missing ? (
+          <Empty>{gap}</Empty>
+        ) : out.length === 0 ? (
+          failed ? null : <Empty>没有发出去的内容</Empty>
         ) : (
           <table className="grid">
             <thead>
               <tr>
                 <th>#</th>
+                <th>种类</th>
                 <th>工具</th>
-                <th>参数（脱敏后）</th>
-                <th>结果</th>
-                <th>用时</th>
+                <th>内容</th>
                 <th>时间</th>
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
-                <tr key={e.seq}>
-                  <td>{e.seq}</td>
+              {out.map((r) => (
+                <tr key={r.seq}>
+                  <td className="info-num">{r.seq}</td>
+                  <td>{OUTBOUND_LABEL[r.kind]}</td>
                   <td>
-                    <code>{e.tool}</code>
-                    {e.outbound && <span className="tag warn">外发</span>}
+                    <code>{r.tool}</code>
                   </td>
-                  <td className="ext-cell"><pre className="ext-block small">{prettyJson(e.params)}</pre></td>
-                  <td>{e.error ? <span style={{ color: "var(--tone-bad)" }}>{e.error}</span> : `${e.resultChars} 字`}</td>
-                  <td>{e.durationMs} ms</td>
-                  <td><Time iso={e.at} /></td>
+                  <td className="ext-cell">
+                    {r.kind === "url" ? <ExternalLink url={r.value} /> : <span className="msg-text">{r.value}</span>}
+                    {r.error && <div className="info-err">{r.error}</div>}
+                    <HopFold r={r} />
+                  </td>
+                  <td className="info-time">
+                    <Time iso={r.at} />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-      </Fold>
+      </Section>
+      <Section title="工具调用记录" count={entries.length}>
+        <Fold summary={`逐条看工具调用记录（${entries.length}）`}>
+          {entries.length === 0 ? (
+            <Empty>{missing ? gap : failed ? "工具调用记录读不出来" : "还没有工具调用"}</Empty>
+          ) : (
+            <table className="grid">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>工具</th>
+                  <th>参数（脱敏后）</th>
+                  <th>结果</th>
+                  <th>用时</th>
+                  <th>时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((e) => (
+                  <tr key={e.seq}>
+                    <td className="info-num">{e.seq}</td>
+                    <td>
+                      <code>{e.tool}</code>
+                      {e.outbound && (
+                        <>
+                          {" "}
+                          <Tag>外发</Tag>
+                        </>
+                      )}
+                    </td>
+                    <td className="ext-cell">
+                      <pre className="ext-block small">{prettyJson(e.params)}</pre>
+                    </td>
+                    <td>{e.error ? <span className="info-err">{e.error}</span> : `${e.resultChars} 字`}</td>
+                    <td className="info-time">{e.durationMs} ms</td>
+                    <td className="info-time">
+                      <Time iso={e.at} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Fold>
+      </Section>
     </>
   );
 }
@@ -258,14 +274,14 @@ function FetchedPage({ taskId, page: saved }: { taskId: string; page: InfoPageSu
   return (
     <details className="fold" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        第 {n} 页{name ? <span className="muted small"> · {name}</span> : null}
+        第 {n} 页{name ? <span className="info-page-name"> · {name}</span> : null}
       </summary>
       <div className="fold-body">
         {open && page.isPending && <Loading />}
         <ErrorBox error={page.error} />
         {page.data && (
           <>
-            <div className="small">
+            <div className="info-page-url">
               <ExternalLink url={page.data.url} />
             </div>
             <ExternalText text={page.data.markdown} block />
@@ -282,80 +298,128 @@ function FetchedPages({ t }: { t: InfoTask }) {
   const pages = fetchedPages(list.data?.items);
   const unsaved = list.data ? unsavedFetchText(t, pages.length) : null;
   return (
-    <>
-      <h3 className="section-head">抓到的网页（{list.data ? pages.length : "…"}）</h3>
+    <Section title={`抓到的网页（${list.data ? pages.length : "…"}）`}>
       {list.isPending && <Loading />}
       <ErrorBox error={list.error} />
-      {list.data && (pages.length ? pages.map((p) => <FetchedPage key={p.n} taskId={t.id} page={p} />) : <Empty>没有存下网页</Empty>)}
-      {unsaved && <div className="muted small">{unsaved}</div>}
-    </>
+      {list.data && (pages.length ? <div className="info-pages">{pages.map((p) => <FetchedPage key={p.n} taskId={t.id} page={p} />)}</div> : <Empty>没有存下网页</Empty>)}
+      {unsaved && <p className="info-note">{unsaved}</p>}
+    </Section>
   );
 }
 
+/** 停止：中性的描边按钮，点了先弹确认框（红色只在框里）。已经要求停下的显示“正在停止”。 */
 function StopButton({ t }: { t: InfoTask }) {
-  const stop = useCommand(() => commands.infoStop(t.id), { invalidate: () => [qk.infoTask(t.id), qk.infoTasks({})] });
+  const [asking, setAsking] = useState(false);
+  const stop = useCommand(() => commands.infoStop(t.id), {
+    invalidate: () => [qk.infoTask(t.id), qk.infoTasks({})],
+    onSuccess: () => setAsking(false),
+  });
   if (!INFO_TASK_STOPPABLE.includes(t.status)) return null;
   return (
     <>
-      <ConfirmButton confirmText="确认停止" disabled={stop.isPending || t.stopRequestedBy !== null} onConfirm={() => stop.mutate()}>
+      <Button icon="stop" disabled={stop.isPending || t.stopRequestedBy !== null} onClick={() => setAsking(true)}>
         {t.stopRequestedBy ? "正在停止" : "停止"}
-      </ConfirmButton>
-      <ErrorBox error={stop.error} />
+      </Button>
+      {asking && (
+        <ConfirmDialog
+          open
+          title="停止这个信息搜集任务？"
+          confirmLabel="停止"
+          pending={stop.isPending}
+          error={stop.error}
+          onCancel={() => {
+            stop.reset();
+            setAsking(false);
+          }}
+          onConfirm={() => stop.mutate()}
+        >
+          <p>正在调用的工具会被打断，已经查到的不会交回给 Dot。</p>
+        </ConfirmDialog>
+      )}
     </>
   );
 }
 
-export function InfoDetail({ infoTaskId }: { infoTaskId: string }) {
+/** 一个信息搜集任务的详情页。backHref 是“← 信息搜集”回到的地方（列表页带着原来的筛选）。 */
+export function InfoDetail({ infoTaskId, backHref = links.infoTasks() }: { infoTaskId: string; backHref?: string }) {
   const task = useInfoTask(infoTaskId);
-  if (task.isPending) return <section className="column center"><Loading /></section>;
-  if (task.error) return <section className="column center" style={{ padding: 16 }}><ErrorBox error={task.error} /></section>;
+  const back = (
+    <a className="lists-back" href={backHref}>
+      <Icon name="chevLeft" size="sm" />
+      信息搜集
+    </a>
+  );
+  if (task.isPending || task.error) {
+    return (
+      <ListLayout>
+        {back}
+        {task.isPending ? <Loading /> : <ErrorBox error={task.error} />}
+      </ListLayout>
+    );
+  }
   const t = task.data;
   return (
-    <section className="column center">
-      <div className="column-head" style={{ flexWrap: "wrap" }}>
-        <h1>信息搜集</h1>
-        <StatusBadge status={t.status} text={label(infoTaskStatus, t.status)} />
-        <span className="tag">{label(infoMode, t.mode)}</span>
-        {t.stopRequestedBy && (
-          <span className="muted small">{t.stopRequestedBy === "user" ? "你要求停下" : "挂的任务单结束了，要求停下"}</span>
-        )}
-        <span className="spacer" />
-        <StopButton t={t} />
+    <ListLayout>
+      {back}
+      <PageHeader title={questionHead(t.question, 36) || "信息搜集"} actions={<StopButton t={t} />} />
+      <div className="info-meta">
+        <StatusDot status={t.status} label={label(infoTaskStatus, t.status)} />
+        <Tag>{label(infoMode, t.mode)}</Tag>
+        {t.stopRequestedBy && <span>{t.stopRequestedBy === "user" ? "你要求停下" : "挂的任务单结束了，要求停下"}</span>}
       </div>
-      <div className="stream">
-        <MetaLine
-          parts={[
-            <>发起：<DotLink dotId={t.dotId} /></>,
-            t.workOrderId && <>任务单：<WorkOrderLink workOrderId={t.workOrderId} /></>,
-            <>模型 {t.model.provider}/{t.model.modelId}</>,
-            <>用时 {formatDuration(infoDurationMs(t, new Date()))}</>,
-            <>花费 {formatCost(t.usage.costUsd)}</>,
-            <>登记 <Time iso={t.createdAt} /></>,
-          ]}
-        />
-        <h3 className="section-head">问题</h3>
-        <ExternalText text={t.question} block />
-        {t.mode === "local" && (t.scope.roots.length > 0 || t.scope.paths.length > 0) && (
-          <div className="small">
-            读的范围：
-            {[...t.scope.roots, ...t.scope.paths].map((p) => (
-              <code key={p}>{p} </code>
-            ))}
-          </div>
+      <dl className="kv info-kv">
+        <dt>发起</dt>
+        <dd>
+          <DotLink dotId={t.dotId} />
+        </dd>
+        {t.workOrderId && (
+          <>
+            <dt>任务单</dt>
+            <dd>
+              <WorkOrderLink workOrderId={t.workOrderId} />
+            </dd>
+          </>
         )}
-        {t.failure && (
-          <div className="notice danger">
-            <strong>{label(infoFailureKind, t.failure.kind)}：</strong>
-            <span className="msg-text">{t.failure.message}</span>
-          </div>
-        )}
-        <h3 className="section-head">结果</h3>
+        <dt>模型</dt>
+        <dd>
+          {t.model.provider}/{t.model.modelId}
+        </dd>
+        <dt>用时</dt>
+        <dd>
+          {formatDuration(infoDurationMs(t, new Date()))}，花费 {formatCost(t.usage.costUsd)}
+        </dd>
+        <dt>登记</dt>
+        <dd>
+          <Time iso={t.createdAt} />
+        </dd>
+      </dl>
+      <Section title="问题">
+        <div className="stack">
+          <ExternalText text={t.question} block />
+          {t.mode === "local" && (t.scope.roots.length > 0 || t.scope.paths.length > 0) && (
+            <div className="info-scope">
+              读的范围：
+              {[...t.scope.roots, ...t.scope.paths].map((p) => (
+                <code key={p}>{p} </code>
+              ))}
+            </div>
+          )}
+          {t.failure && (
+            <div className="notice danger">
+              <strong>{label(infoFailureKind, t.failure.kind)}：</strong>
+              <span className="msg-text">{t.failure.message}</span>
+            </div>
+          )}
+        </div>
+      </Section>
+      <Section title="结果">
         {t.result ? <ResultView r={t.result} t={t} /> : <Empty>{INFO_TASK_STOPPABLE.includes(t.status) ? "还在查" : "没有结果"}</Empty>}
-        <h3 className="section-head">用量和上限</h3>
+      </Section>
+      <Section title="用量和上限">
         <UsageView t={t} />
-        <LogView t={t} />
-        {t.mode === "web" && <FetchedPages t={t} />}
-      </div>
-    </section>
+      </Section>
+      <LogView t={t} />
+      {t.mode === "web" && <FetchedPages t={t} />}
+    </ListLayout>
   );
 }

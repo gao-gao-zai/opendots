@@ -1,38 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 层级图（m2-spec 8.2，#/hierarchy）：你 → 总 Dot → 专业 Dot → Agent 的树，每个节点显示状态；
+// 层级图（m2-spec 8.2，#/hierarchy）：你 → 总 Dot → 专业 Dot → 任务单 → Agent 的树，每个节点显示状态；
 // 另有一枝"你直接建的 Agent"。点节点跳到对应页面。数据来自 GET /dots/hierarchy，之后由事件就地修补。
+// 设计样稿 v2 没画这一页：照列表页的写法，一栏 960 宽；一层一层往右缩进，左边一条 1px 的竖线连着下一层。
+// Dot 用和侧栏一样的头像（名字的第一个字），任务单、Agent 用线性图标；状态一律是圆点加文字。
+import type { ReactNode } from "react";
 import type { DotHierarchy, HierarchyAgent, HierarchyDot } from "@opendots/contracts";
 import { useHierarchy } from "../../api/queries.ts";
-import { Empty, ErrorBox, Loading, StatusBadge } from "../../components/ui.tsx";
+import { Icon } from "../../components/icons.tsx";
+import type { IconName } from "../../components/icons.tsx";
+import { ListLayout } from "../../components/Layout.tsx";
+import { Avatar, StatusDot, Tag } from "../../components/Status.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { groupAgentsByWorkOrder, issuedCountByDot } from "../../lib/hierarchy.ts";
 import { links } from "../../lib/router.ts";
 import { isOldToolset } from "../../lib/status.ts";
 import { agentStatus, dotRole, dotStatus, label, workOrderOriginShort, workOrderStatus } from "../../i18n/zh.ts";
 
+/** 树上的一个节点：给 href 就是链接（悬停变浅灰），不给就是一行字。lead 是头像或图标。 */
+function Node({ href, lead, icon, children, muted, title }: { href?: string; lead?: ReactNode; icon?: IconName; children: ReactNode; muted?: boolean; title?: string }) {
+  const inner = (
+    <>
+      {lead ?? (icon && <Icon name={icon} />)}
+      {children}
+    </>
+  );
+  const cls = `hier-node${muted ? " is-muted" : ""}`;
+  return href ? (
+    <a className={cls} href={href} title={title}>
+      {inner}
+    </a>
+  ) : (
+    <span className={cls} title={title}>
+      {inner}
+    </span>
+  );
+}
+
 function AgentNode({ a }: { a: HierarchyAgent }) {
   return (
     <li>
-      <a href={links.agent(a.id)} className="tree-node">
-        <StatusBadge status={a.status} text={label(agentStatus, a.status)} />
-        <span>{a.title}</span>
-      </a>
+      <Node href={links.agent(a.id)} icon="bot">
+        <span className="hier-name">{a.title}</span>
+        <StatusDot status={a.status} label={label(agentStatus, a.status)} />
+      </Node>
     </li>
   );
 }
 
-function DotNodeHead({ d, issued }: { d: HierarchyDot; issued?: number }) {
+function DotNode({ d, extra }: { d: HierarchyDot; extra?: ReactNode }) {
   return (
-    <a href={links.dot(d.id)} className="tree-node">
-      <strong>{d.name}</strong>
-      <span className="tag">{dotRole[d.role]}</span>
-      <StatusBadge status={d.status} text={label(dotStatus, d.status)} />
+    <Node href={links.dot(d.id)} lead={<Avatar name={d.name} />} title={dotRole[d.role]}>
+      <span className="hier-name hier-dot">{d.name}</span>
+      <StatusDot status={d.status} label={label(dotStatus, d.status)} />
       {isOldToolset(d.toolsetVersion) && (
-        <span className="tag warn" title="新开会话之前，总 Dot 不能给它下单、发消息">
+        <Tag tone="warn" title="新开会话之前，总 Dot 不能给它下单、发消息">
           旧会话
-        </span>
+        </Tag>
       )}
-      {issued !== undefined && issued > 0 && <span className="muted small">总 Dot 下发、在办 {issued} 张</span>}
-    </a>
+      {extra && <span className="hier-extra">{extra}</span>}
+    </Node>
   );
 }
 
@@ -40,24 +66,26 @@ function SpecialistNode({ d, issued }: { d: HierarchyDot; issued: number }) {
   const groups = groupAgentsByWorkOrder(d);
   return (
     <li>
-      <DotNodeHead d={d} issued={issued} />
+      <DotNode d={d} extra={issued > 0 ? `总 Dot 下发、在办 ${issued} 张` : undefined} />
       {groups.length > 0 ? (
-        <ul>
+        <ul className="hier-list">
           {groups.map((g) => {
             const wo = g.workOrderId ? d.workOrders.find((w) => w.id === g.workOrderId) : undefined;
             return (
               <li key={g.key}>
                 {wo ? (
-                  <a href={links.workOrder(wo.id)} className="tree-node">
-                    <StatusBadge status={wo.status} text={label(workOrderStatus, wo.status)} />
-                    <span>{wo.title}</span>
-                    <span className="tag">来源：{workOrderOriginShort[wo.origin]}</span>
-                  </a>
+                  <Node href={links.workOrder(wo.id)} icon="clipboard">
+                    <span className="hier-name">{wo.title}</span>
+                    <StatusDot status={wo.status} label={label(workOrderStatus, wo.status)} />
+                    <Tag>来源：{workOrderOriginShort[wo.origin]}</Tag>
+                  </Node>
                 ) : (
-                  <span className="tree-node muted">{g.title}</span>
+                  <Node icon="clipboard" muted>
+                    <span className="hier-name">{g.title}</span>
+                  </Node>
                 )}
                 {g.agents.length > 0 && (
-                  <ul>
+                  <ul className="hier-list">
                     {g.agents.map((a) => (
                       <AgentNode key={a.id} a={a} />
                     ))}
@@ -68,7 +96,9 @@ function SpecialistNode({ d, issued }: { d: HierarchyDot; issued: number }) {
           })}
         </ul>
       ) : (
-        <div className="muted small tree-empty">没有在办的任务单和 Agent</div>
+        <ul className="hier-list">
+          <li className="hier-empty">没有在办的任务单和 Agent</li>
+        </ul>
       )}
     </li>
   );
@@ -77,19 +107,10 @@ function SpecialistNode({ d, issued }: { d: HierarchyDot; issued: number }) {
 export function HierarchyPage() {
   const h = useHierarchy();
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>层级图</h1>
-        <span className="muted small">你 → 总 Dot → 专业 Dot → 任务单 → Agent。只列在办的任务单和没归档的 Agent</span>
-      </div>
-      {h.isPending ? (
-        <Loading />
-      ) : h.error ? (
-        <ErrorBox error={h.error} />
-      ) : (
-        <HierarchyTree h={h.data} />
-      )}
-    </div>
+    <ListLayout title="层级图">
+      <p className="page-note">你 → 总 Dot → 专业 Dot → 任务单 → Agent。只列在办的任务单和没归档的 Agent；点一项打开它。</p>
+      {h.isPending ? <Loading /> : h.error ? <ErrorBox error={h.error} /> : <HierarchyTree h={h.data} />}
+    </ListLayout>
   );
 }
 
@@ -99,41 +120,38 @@ function HierarchyTree({ h }: { h: DotHierarchy }) {
     h.specialists.length > 0 ? (
       h.specialists.map((d) => <SpecialistNode key={d.id} d={d} issued={issued.get(d.id) ?? 0} />)
     ) : (
-      <li>
-        <Empty>还没有专业 Dot</Empty>
-      </li>
+      <li className="hier-empty">还没有专业 Dot</li>
     );
   return (
-    <ul className="tree">
+    <ul className="hier" aria-label="层级图">
       <li>
-        <span className="tree-node">
-          <strong>你</strong>
-        </span>
-        <ul>
+        <Node lead={<Avatar name="你" />}>
+          <span className="hier-name hier-dot">你</span>
+        </Node>
+        <ul className="hier-list">
           {h.chief ? (
             // 有总 Dot 时专业 Dot 挂在它下面：总 Dot 给它们下单、跟进（m2-spec 2.3）。
             <li>
-              <DotNodeHead d={h.chief} />
-              {h.chief.workOrders.length > 0 && <span className="muted small"> 下发、在办 {h.chief.workOrders.length} 张</span>}
-              <ul>{specialists}</ul>
+              <DotNode d={h.chief} extra={h.chief.workOrders.length > 0 ? `下发、在办 ${h.chief.workOrders.length} 张` : undefined} />
+              <ul className="hier-list">{specialists}</ul>
             </li>
           ) : (
             <>
               <li>
-                <a href={links.newDot({ role: "chief" })} className="tree-node muted">
-                  还没有总 Dot，点这里创建
-                </a>
+                <Node href={links.newDot({ role: "chief" })} lead={<Avatar name="总" empty />} muted>
+                  <span className="hier-name">还没有总 Dot，点这里创建</span>
+                </Node>
               </li>
               {specialists}
             </>
           )}
           <li>
-            <a href={links.agents({ owner: "none" })} className="tree-node">
-              <strong>你直接建的 Agent</strong>
-              <span className="muted small">{h.unownedAgents.length} 个</span>
-            </a>
+            <Node href={links.agents({ owner: "none" })} icon="bot">
+              <span className="hier-name hier-dot">你直接建的 Agent</span>
+              <span className="hier-extra">{h.unownedAgents.length} 个</span>
+            </Node>
             {h.unownedAgents.length > 0 && (
-              <ul>
+              <ul className="hier-list">
                 {h.unownedAgents.map((a) => (
                   <AgentNode key={a.id} a={a} />
                 ))}
