@@ -31,7 +31,7 @@ import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { Git } from "./git/index.ts";
-import { PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
+import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { contextWindowVia } from "./http/memory-reads.ts";
 import {
   checkInfoSettingsPatch,
@@ -758,10 +758,21 @@ export async function purgeLeakEverywhere(
   const rebuilt = memory ? await rebuildReposAfterPurge(db, memory, touched.memoryScopes) : null;
   await infoPurgeSettled(paths.dataDir);
   if (rebuilt && rebuilt.rebuilt > 0) report.rebuiltMemoryRepos = rebuilt.rebuilt;
-  if (rebuilt && rebuilt.failed.length > 0) {
-    throw new Error(`记忆仓库的 git 历史没有清干净（${rebuilt.failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`);
-  }
+  if (rebuilt && rebuilt.failed.length > 0) throw purgeIncompleteError(rebuilt.failed);
   return report;
+}
+
+/**
+ * 记忆仓库的 git 历史没重建完时清除报的错（审查 leak-purge-error-swallowed）：HttpError（invalid_state，409），
+ * 网页和直接调 API 的人看到的是这句原话和该再清除一次，不是笼统的"内部错误"。details 里列出没重建完的仓库。
+ * 库和文件已经改写过；没重建完的仓库记在 purge-pending 里，再清除一次接着重建，那次成功后提交 secret.purge_leak、发布 leak.purged。
+ */
+export function purgeIncompleteError(failed: readonly { scope: string; error: string }[]): HttpError {
+  return new HttpError(
+    "invalid_state",
+    `记忆仓库的 git 历史没有清干净（${failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`,
+    { failedScopes: failed.map((f) => f.scope) },
+  );
 }
 
 async function freePort(): Promise<number> {
