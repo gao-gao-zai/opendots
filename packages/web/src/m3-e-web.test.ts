@@ -532,7 +532,7 @@ describe("通知和设置", () => {
 
   it("设置 → 记忆和压缩：三组，标签是压缩触发点和硬上限，写了默认值", () => {
     const out = setup()(createElement(MemorySettings));
-    for (const s of ["压缩触发点", "硬上限", "保留的原文（token）", "自动压缩连续失败几次后不再自动重试", "每条记忆的字数上限", "用户档案的字数上限", "默认 20000"]) expect(out, s).toContain(s);
+    for (const s of ["压缩触发点", "硬上限", "保留的原文（token）", "自动压缩连续失败几次后不再自动重试", "每条记忆的字数上限", "用户档案的字数上限", "默认 20,000"]) expect(out, s).toContain(s);
   });
 
   it("设置 → 记忆和压缩：旧版本存下的超出新范围的值不让浏览器挡住提交（form 带 novalidate），也不报问题（审查补充）", () => {
@@ -542,8 +542,8 @@ describe("通知和设置", () => {
     };
     const out = setup((qc) => qc.setQueryData(qk.settings(), legacy))(createElement(MemorySettings));
     expect(out).toMatch(/<form class="form" novalidate=""/i);
-    // 输入框还带着上下限（浏览器显示提示用），旧值本身不算这一页的问题
-    expect(out).toContain('max="65536"');
+    // 输入框还带着上下限（数字框是带千分位的文字框：上下限在 aria-valuemax 上，浏览器的提示由 setCustomValidity 给），旧值本身不算这一页的问题
+    expect(out).toContain('aria-valuemax="65536"');
     expect(out).not.toContain("不能大于 65536");
     expect(out).not.toContain("不能小于 1000");
   });

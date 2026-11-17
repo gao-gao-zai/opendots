@@ -598,6 +598,23 @@ export const t = {
     purgeTitle: "改写所有包含它的事件和文件？",
     purgeBody: "平台把所有包含这些内容的事件和文件原地改写成脱敏版本。改写不可撤销。",
     selected: "当前",
+    /** 数字框超出范围时浏览器提示的话（components/numberText.ts）。 */
+    numberNaN: "请填一个数",
+    numberMin: (min: string) => `不能小于 ${min}`,
+    numberMax: (max: string) => `不能大于 ${max}`,
+    numberInt: "请填整数",
+    /** 新建 Dot、新建 Agent 的表单底部：点了提交还有没填好的。 */
+    fixAbove: (n: number) => `还有 ${n} 处没填好，见上面标出的地方`,
+    /** 工作区的“…”菜单。 */
+    copyPath: "复制路径",
+    copyBranch: "复制分支名",
+    copiedPath: "已复制路径",
+    copiedBranch: "已复制分支名",
+    copyFailed: "没能复制，浏览器不让写剪贴板",
+    /** 工作区是谁在用（设置 · 工作区、新建 Agent 的工作区选择）。 */
+    wsAgents: (title: string, n: number) => (n > 1 ? `Agent「${title}」等 ${n} 个` : `Agent「${title}」`),
+    wsBranch: "分支",
+    wsBase: "起点",
   },
   auth: {
     title: "请在终端里打开配对链接",

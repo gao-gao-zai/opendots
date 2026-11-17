@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置表单：字段说明，以及"改了哪些"的计算（PATCH /settings 只带改过的整段）。
 import { COMPACTION_SETTING_RANGES, compactionSettingsProblems, type Settings } from "@opendots/contracts";
+import { formatNumberText } from "../../components/numberText.ts";
 
 export type FieldKind = "int" | "number" | "nullableNumber" | "string" | "nullableString" | "windowsSandbox";
 
@@ -13,7 +14,10 @@ export interface SettingField {
   min?: number;
   max?: number;
   step?: number;
-  /** 框后的单位（次、分钟……）。不给时从 label 末尾的“（分钟）”这类括号里取，见 fieldDisplay。 */
+  /**
+   * 框后的单位（次、分钟……）。不给时从 label 末尾的“（分钟）”这类括号里取，见 fieldDisplay。
+   * 个数不写“个”：它排在框外像一个 ↑ 箭头（样稿第二轮去掉了）。
+   */
   unit?: string;
 }
 
@@ -118,7 +122,7 @@ export function changedPaths(a: unknown, b: unknown, base = ""): string[] {
 
 function showValue(v: unknown, d: ReturnType<typeof fieldDisplay>): string {
   if (v === null || v === undefined || (typeof v === "number" && Number.isNaN(v))) return "不设";
-  if (typeof v === "number") return `${d.prefix ?? ""}${v}${d.unit ? ` ${d.unit}` : ""}`;
+  if (typeof v === "number") return `${d.prefix ?? ""}${formatNumberText(v, d.prefix === "$" ? 2 : undefined)}${d.unit ? ` ${d.unit}` : ""}`;
   if (typeof v === "string") return v.trim() ? `“${v}”` : "空";
   return String(v);
 }
@@ -228,7 +232,7 @@ export const PATROL_GROUPS: SettingGroup[] = [
       { path: "rules.repeatedErrorCount", label: "同一个错误连续出现", kind: "int", min: 1, unit: "次" },
       { path: "rules.commandLoopCount", label: "同一条命令连续重复", kind: "int", min: 1, unit: "次" },
       { path: "rules.failedTurnsCount", label: "连续失败的轮次", kind: "int", min: 1, unit: "轮" },
-      { path: "rules.stepAgentsWarn", label: "一步计划派的 Agent 超过", kind: "int", min: 1, unit: "个" },
+      { path: "rules.stepAgentsWarn", label: "一步计划派的 Agent 超过", kind: "int", min: 1 },
       { path: "rules.unacceptedHours", label: "任务单多久没被接受（小时）", kind: "number", min: 0.1, step: 0.5 },
     ],
   },
@@ -272,8 +276,8 @@ export const INFO_LIMIT_GROUPS: SettingGroup[] = [
     title: "并发和排队",
     hint: "信息搜集单独计数，不占 Codex 的名额。",
     fields: [
-      { path: "info.maxConcurrent", label: "同时进行的任务", kind: "int", min: 1, unit: "个" },
-      { path: "info.maxQueuedPerDot", label: "每个 Dot 最多排着的任务", kind: "int", min: 1, unit: "个" },
+      { path: "info.maxConcurrent", label: "同时进行的任务", kind: "int", min: 1 },
+      { path: "info.maxQueuedPerDot", label: "每个 Dot 最多排着的任务", kind: "int", min: 1 },
     ],
   },
   {
@@ -344,7 +348,7 @@ export const MEMORY_GROUPS: SettingGroup[] = [
       "上下文到 min(绝对值, 窗口 × 比例) 时，先让 Dot 存一次记忆，再写摘要、换成新会话（自动压缩）。模型没有窗口信息时就按绝对值。" +
       "请求前估算超过 窗口 × 硬上限 时走紧急压缩（不存记忆，直接写摘要）。默认 15 万、0.8、0.95。",
     fields: [
-      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150000", kind: "int", ...range("usage.warnAbsoluteTokens") },
+      { path: "usage.warnAbsoluteTokens", label: "压缩触发点的绝对值（token）", hint: "默认 150,000", kind: "int", ...range("usage.warnAbsoluteTokens") },
       { path: "usage.warnFraction", label: "压缩触发点（占窗口的比例）", hint: "默认 0.8，即八成", kind: "number", ...range("usage.warnFraction"), step: 0.01 },
       { path: "usage.hardFraction", label: "硬上限（占窗口的比例）", hint: "默认 0.95，要大于压缩触发点；超过就紧急压缩", kind: "number", ...range("usage.hardFraction"), step: 0.01 },
     ],
@@ -353,10 +357,10 @@ export const MEMORY_GROUPS: SettingGroup[] = [
     title: "压缩",
     hint: "改了不影响正在用的会话，下次压缩时生效。",
     fields: [
-      { path: "compaction.keepRecentTokens", label: "保留的原文（token）", hint: "新会话里保留最近这么多原文，默认 20000；0 表示全部换成摘要", kind: "int", ...range("compaction.keepRecentTokens") },
-      { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16384", kind: "int", ...range("compaction.reserveTokens") },
-      { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30000", kind: "int", ...range("compaction.summaryMaxChars") },
-      { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6000；0 表示不带", kind: "int", ...range("compaction.userMessagesMaxChars") },
+      { path: "compaction.keepRecentTokens", label: "保留的原文（token）", hint: "新会话里保留最近这么多原文，默认 20,000；0 表示全部换成摘要", kind: "int", ...range("compaction.keepRecentTokens") },
+      { path: "compaction.reserveTokens", label: "给摘要回复留的空间（token）", hint: "默认 16,384", kind: "int", ...range("compaction.reserveTokens") },
+      { path: "compaction.summaryMaxChars", label: "摘要最多（字）", hint: "默认 30,000", kind: "int", ...range("compaction.summaryMaxChars") },
+      { path: "compaction.userMessagesMaxChars", label: "带进新会话的用户原话最多（字）", hint: "默认 6,000；0 表示不带", kind: "int", ...range("compaction.userMessagesMaxChars") },
       { path: "compaction.flushMaxModelRequests", label: "存记忆那一轮最多模型请求", hint: "默认 8", kind: "int", ...range("compaction.flushMaxModelRequests"), unit: "次" },
       { path: "compaction.flushMaxToolCalls", label: "存记忆那一轮最多工具调用", hint: "默认 20", kind: "int", ...range("compaction.flushMaxToolCalls"), unit: "次" },
       { path: "compaction.autoFailuresMax", label: "自动压缩连续失败几次后不再自动重试", hint: "默认 3；之后只等你点“现在压缩”，或者到硬上限走紧急压缩", kind: "int", ...range("compaction.autoFailuresMax"), unit: "次" },
@@ -368,10 +372,10 @@ export const MEMORY_GROUPS: SettingGroup[] = [
     hint: "索引是每个 Dot 系统提示词里的那份目录（标题和描述）。条数、字数上限对之后的写入立即生效，已有的超长记忆不动，下次改时要改短。",
     fields: [
       { path: "memory.indexMaxLines", label: "索引最多（行）", hint: "默认 200", kind: "int", ...range("memory.indexMaxLines") },
-      { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25600", kind: "int", ...range("memory.indexMaxBytes") },
-      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.entryMaxChars"), unit: "字" },
+      { path: "memory.indexMaxBytes", label: "索引最多（字节）", hint: "默认 25,600", kind: "int", ...range("memory.indexMaxBytes") },
+      { path: "memory.entryMaxChars", label: "每条记忆的字数上限", hint: `默认 8,000，最多 ${formatNumberText(MEMORY_TEXT_MAX)}`, kind: "int", ...range("memory.entryMaxChars"), unit: "字" },
       { path: "memory.maxEntriesPerDot", label: "每个 Dot 最多几条记忆", hint: "默认 500", kind: "int", ...range("memory.maxEntriesPerDot"), unit: "条" },
-      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4000，最多 ${MEMORY_TEXT_MAX}`, kind: "int", ...range("memory.profileMaxChars"), unit: "字" },
+      { path: "memory.profileMaxChars", label: "用户档案的字数上限", hint: `默认 4,000，最多 ${formatNumberText(MEMORY_TEXT_MAX)}`, kind: "int", ...range("memory.profileMaxChars"), unit: "字" },
     ],
   },
 ];

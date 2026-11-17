@@ -54,22 +54,36 @@ export function parseLines(s: string): string[] {
   return [...new Set(s.split("\n").map((x) => x.trim()).filter(Boolean))];
 }
 
+/** 表单里没填好的一处：field 是哪个字段（表单把说明标在它下面）。 */
+export interface AgentFormIssue {
+  field: "projectId" | "workspaceId" | "title" | "brief";
+  text: string;
+}
+
 /**
- * 表单里还缺什么；空数组表示可以提交。workspaces 是当前的工作区列表（判断选中的还能不能用）。
+ * 表单里还缺什么，按字段；空数组表示可以提交。workspaces 是当前的工作区列表（判断选中的还能不能用）。
  * 新开 worktree 的，先提交 workspace.create，等它变成 ready 再提交 agent.create（m2-spec 6.1 要 ready 的工作区）。
  */
-export function agentFormProblems(f: AgentFormState, workspaces: readonly Workspace[]): string[] {
-  const out: string[] = [];
-  if (!f.projectId) out.push("请选一个项目");
+export function agentFormIssues(f: AgentFormState, workspaces: readonly Workspace[]): AgentFormIssue[] {
+  const out: AgentFormIssue[] = [];
+  if (!f.projectId) out.push({ field: "projectId", text: "请选一个项目" });
   if (f.workspaceMode === "existing") {
-    if (!f.workspaceId) out.push("请选一个工作区，或者新开 worktree");
+    if (!f.workspaceId) out.push({ field: "workspaceId", text: "请选一个工作区，或者新开 worktree" });
     else if (f.projectId && !selectableWorkspaces(workspaces, f.projectId).some((w) => w.id === f.workspaceId)) {
-      out.push("选中的工作区现在不能用（还没 ready）");
+      out.push({ field: "workspaceId", text: "选中的工作区现在不能用（还没 ready）" });
     }
+  } else if (f.projectId) {
+    // 还没点“新开 worktree”：没有工作区可用，提交了服务端也会拒绝
+    out.push({ field: "workspaceId", text: "先新开 worktree，建好之后再提交" });
   }
-  if (!f.title.trim()) out.push("请填写标题");
-  if (!f.brief.trim()) out.push("请写任务简报");
+  if (!f.title.trim()) out.push({ field: "title", text: "请填写标题" });
+  if (!f.brief.trim()) out.push({ field: "brief", text: "请写任务简报" });
   return out;
+}
+
+/** 表单里还缺什么（agentFormIssues 的说明）；空数组表示可以提交。 */
+export function agentFormProblems(f: AgentFormState, workspaces: readonly Workspace[]): string[] {
+  return agentFormIssues(f, workspaces).map((x) => x.text);
 }
 
 export function workspaceCreateBody(f: Pick<AgentFormState, "projectId" | "baseRef" | "shortName">): InputOf<"workspace.create"> {

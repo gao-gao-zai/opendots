@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置各分区共用的部件：按字段说明画一行（名字和说明在左，框在右）、按组画成一块、只保存这一分区管的顶层段、底部的保存条。
+// 新建 Dot、新建 Agent 两个表单也用这里的：点了提交才标出没填好的地方（useSubmitAttempt），底部一样的主按钮和取消（CreateFooter）。
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Settings, WindowsSandboxMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useSettings } from "../../api/queries.ts";
-import { Button } from "../../components/Button.tsx";
+import { Button, ButtonLink } from "../../components/Button.tsx";
 import { FormRows, NumberRow, SelectRow, TextRow } from "../../components/fields.tsx";
 import { Icon } from "../../components/icons.tsx";
 import { Section } from "../../components/Layout.tsx";
@@ -32,6 +33,7 @@ export function FieldInput({ f, form, setForm }: { f: SettingField; form: Settin
           hint={f.hint}
           unit={d.unit}
           prefix={d.prefix}
+          fractionDigits={d.prefix === "$" ? 2 : undefined}
           value={typeof v === "number" ? v : null}
           min={f.min}
           max={f.max}
@@ -215,5 +217,70 @@ export function SaveBar({
       error={section.save.error}
       onReset={() => section.reset()}
     />
+  );
+}
+
+// ---------- 新建表单（新建 Dot、新建 Agent）----------
+
+/** 表单里一处没填好的：field 是哪个字段（标在它下面），null 表示不归哪个字段（写在提交按钮旁边）。 */
+export interface FormIssue {
+  field: string | null;
+  text: string;
+}
+
+/**
+ * 新建表单的提交：第一次点提交之前不显示没填好的地方；点了以后（tried）逐项标在字段下面，焦点挪到第一个没填好的框上。
+ * 提交按钮不因为没填好而变灰：点了才知道缺什么。
+ */
+export function useSubmitAttempt(issues: readonly FormIssue[]) {
+  const [tried, setTried] = useState(false);
+  /** 这个字段没填好的说明（还没点过提交时是 undefined）。 */
+  const errorOf = (field: string): string | undefined => (tried ? issues.find((x) => x.field === field)?.text : undefined);
+  /** 提交按钮旁边的那一行：不归哪个字段的问题照写，归字段的数一下有几处。 */
+  let note: string | null = null;
+  if (tried && issues.length) {
+    const loose = issues.filter((x) => x.field === null).map((x) => x.text);
+    const fields = issues.length - loose.length;
+    note = [...loose, ...(fields ? [t.settings.fixAbove(fields)] : [])].join("；");
+  }
+  /** 提交时调：有问题就标出来、返回 false。 */
+  const check = (form: HTMLFormElement): boolean => {
+    if (!issues.length) return true;
+    setTried(true);
+    requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+    return false;
+  };
+  return { tried, errorOf, note, check };
+}
+
+/** 新建表单的底部：主按钮、取消，旁边一行弱化的说明（点过提交、还有没填好的时候）；服务端回的错误在按钮上面。 */
+export function CreateFooter({
+  submitLabel,
+  pendingLabel = t.common.saving,
+  pending,
+  cancelHref,
+  note,
+  error,
+}: {
+  submitLabel: ReactNode;
+  pendingLabel?: ReactNode;
+  pending: boolean;
+  cancelHref: string;
+  note?: string | null;
+  error: unknown;
+}) {
+  return (
+    <div className="set-form-foot">
+      <ErrorBox error={error} />
+      <div className="actions-row">
+        <Button variant="primary" type="submit" disabled={pending}>
+          {pending ? pendingLabel : submitLabel}
+        </Button>
+        <ButtonLink href={cancelHref}>{t.common.cancel}</ButtonLink>
+        <span className="set-form-note" role="status">
+          {note}
+        </span>
+      </div>
+    </div>
   );
 }

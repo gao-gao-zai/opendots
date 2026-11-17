@@ -84,28 +84,41 @@ function modelOf(f: DotFormState) {
   };
 }
 
+/** 表单里没填好的一处：field 是哪个字段（新建页把说明标在它下面），null 表示不归哪个字段。 */
+export interface DotFormIssue {
+  field: "name" | "provider" | "modelId" | "contextWindow" | "patrolIntervalMin" | null;
+  text: string;
+}
+
 /**
- * 表单里还缺什么；空数组表示可以提交。defaultPatrolMin 是设置里的默认巡检间隔。核对的范围和服务端一样（core 的 dot.create、dot.update）：
+ * 表单里还缺什么，按字段；空数组表示可以提交。defaultPatrolMin 是设置里的默认巡检间隔。核对的范围和服务端一样（core 的 dot.create、dot.update）：
  * - 名字照 checkDotName 核对（lib/dotName.ts）；修改时名字没改（original 的名字原样写回）不核对，
  *   里程碑 1 留下的名字可能不合现在的规则，不能因此改不了别的设置；
+ * - 上下文窗口要是正数（数字框原来是 type=number、min=1，由浏览器挡；现在由这里挡）；
  * - 只有专业 Dot 巡检（m2-spec 5.2）：间隔（自己的，或者默认的）和模型的缓存有效期不合时服务端会拒绝。
  *   新建时都核对；修改时只在这次改了模型或巡检间隔时核对（服务端也只在这两项出现在请求里时核对）。
  */
-export function dotFormProblems(f: DotFormState, defaultPatrolMin = 15, original?: Dot): string[] {
-  const out: string[] = [];
+export function dotFormIssues(f: DotFormState, defaultPatrolMin = 15, original?: Dot): DotFormIssue[] {
+  const out: DotFormIssue[] = [];
   if (!original || f.name.trim() !== original.name) {
     const nameProblem = dotNameProblem(f.name);
-    if (nameProblem) out.push(nameProblem);
+    if (nameProblem) out.push({ field: "name", text: nameProblem });
   }
-  if (!f.provider.trim()) out.push("请填写模型供应商");
-  if (!f.modelId.trim()) out.push("请填写模型编号");
+  if (!f.provider.trim()) out.push({ field: "provider", text: "请填写模型供应商" });
+  if (!f.modelId.trim()) out.push({ field: "modelId", text: "请填写模型编号" });
+  if (f.contextWindow !== null && !(f.contextWindow >= 1)) out.push({ field: "contextWindow", text: "上下文窗口要是正数，为空用模型目录里的值" });
   const body = original ? dotUpdateBody(original, f) : null;
   const patrolTouched = !original || (body !== null && (body.model !== undefined || body.patrolIntervalMin !== undefined));
   if (f.role === "specialist" && f.provider.trim() && patrolTouched) {
     const c = patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: f.provider.trim() });
-    if (c?.level === "error") out.push(c.text);
+    if (c?.level === "error") out.push({ field: "patrolIntervalMin", text: c.text });
   }
   return out;
+}
+
+/** 表单里还缺什么（dotFormIssues 的说明）；空数组表示可以提交。 */
+export function dotFormProblems(f: DotFormState, defaultPatrolMin = 15, original?: Dot): string[] {
+  return dotFormIssues(f, defaultPatrolMin, original).map((x) => x.text);
 }
 
 /**
