@@ -1,31 +1,129 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 抽屉里的一个 Agent（样稿 dot-drawer.html 的 Agent 面板）：状态、任务单 / Dot / 工作区 / 权限 / 最近活动、
-// 等你处理的请求（审批、提问，按钮就在手边）、最近一次汇报的摘要、用量；底部"打开完整时间线"。
+// 抽屉里的一个 Agent（样稿 dot-drawer.html、work-orders.html 的 Agent 面板）：最上面一行状态（有等你处理的请求时写
+// "● 等你批准一条命令"，旁边"去处理"滚到对话里的那张卡；卡不在这一页时去 Agent 页），然后是任务单 / Dot / 工作区（名字，
+// 悬停看目录）/ 权限 / 最近活动、最近的动作、最近一次汇报的摘要、用量；底部"打开完整时间线"。
+// 审批卡本身不放进 400px 的抽屉：命令会被挤断，按钮也和对话里的那张重复。
 // 任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <AgentPanel agentId={id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />
-import { useAgent, useAgentTurns, useRequests } from "../../api/queries.ts";
+import type { MouseEvent, ReactNode } from "react";
+import type { Item, Request } from "@opendots/contracts";
+import { flattenPages, useAgent, useAgentItems, useAgentTurns, useRequests } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
 import { KeyValue } from "../../components/Layout.tsx";
-import { RequestCard } from "../../components/RequestCard.tsx";
+import { requestDomId, requestSummary } from "../../components/RequestCard.tsx";
+import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { label, reportStatus } from "../../i18n/zh.ts";
-import { links } from "../../lib/router.ts";
+import { agentStatus, label, reportStatus } from "../../i18n/zh.ts";
+import { links, navigate } from "../../lib/router.ts";
+import { toolCallName } from "../../lib/timeline.ts";
+import { friendlyTime } from "../dots/time.ts";
 import { DayTime, DotChip } from "../work-orders/WorkOrderBits.tsx";
 import { AgentStatusDot, AgentWorkOrder, PermissionText, WorkspaceName, statusNote, usageText } from "./AgentBits.tsx";
 
-/** 这个 Agent 等你处理的请求（审批、提问）：抽屉里也能直接批。 */
-function PendingRequests({ agentId }: { agentId: string }) {
-  const pending = useRequests("pending");
-  const mine = (pending.data?.items ?? []).filter((r) => r.agentId === agentId).sort((x, y) => x.createdAt.localeCompare(y.createdAt));
-  if (!mine.length) return null;
+function short(s: string | null | undefined, n = 48): string {
+  const one = (s ?? "").replace(/\s+/g, " ").trim();
+  return one.length > n ? `${one.slice(0, n)}…` : one;
+}
+
+/** 时间线里的一条写成一句话（最近的动作）。推理不列（太碎）。 */
+export function itemLine(it: Item, pendingRequestIds: ReadonlySet<string>): string | null {
+  switch (it.type) {
+    case "user_message":
+      return `收到消息：${short(it.text)}`;
+    case "assistant_message":
+      return `回复：${short(it.text)}`;
+    case "reasoning":
+      return null;
+    case "command": {
+      const cmd = short(it.command, 40);
+      if (it.status === "in_progress") return `在跑 ${cmd}`;
+      if (it.status === "declined") return `命令被拒绝：${cmd}`;
+      if (it.status === "failed" || (it.exitCode !== null && it.exitCode !== 0)) return `命令失败${it.exitCode !== null ? `（退出码 ${it.exitCode}）` : ""}：${cmd}`;
+      return `跑了 ${cmd}`;
+    }
+    case "file_change": {
+      const files = it.files ?? [];
+      if (files.length === 1) return `改了 1 个文件：${files[0]!.path}`;
+      return `改了 ${files.length} 个文件`;
+    }
+    case "approval_request":
+      return it.requestId && pendingRequestIds.has(it.requestId) ? "请求批准，等你处理" : "请求批准";
+    case "question":
+      return `提问：${short(it.text)}`;
+    case "compaction":
+      return "压缩了上下文";
+    case "error":
+      return `出错：${short(it.text)}`;
+    case "notice":
+      return short(it.text) || "说明";
+    case "tool_call":
+      return `调用 ${toolCallName(it.tool)?.name ?? "工具"}`;
+  }
+}
+
+/** 等你处理的请求在"最近的动作"里怎么写："请求批准一条命令，等你处理"。 */
+function requestLine(r: Request): string {
+  if (r.kind === "agent_question" || r.kind === "dot_question") return "提了一个问题，等你回答";
+  return `请求${requestSummary(r).replace(/^等你/, "")}，等你处理`;
+}
+
+/** 最近的五个动作（新的在上），时间在右边。还没处理的请求也算一条（它不在时间线的条目里）。 */
+function RecentActions({ agentId, pending }: { agentId: string; pending: readonly Request[] }) {
+  const items = useAgentItems(agentId);
+  const pendingIds = new Set(pending.map((r) => r.id));
+  const lines = [
+    ...pending.map((r) => ({ key: r.id, at: r.createdAt, text: requestLine(r) })),
+    ...flattenPages(items.data)
+      .filter((it) => !(it.type === "approval_request" && it.requestId && pendingIds.has(it.requestId)))
+      .map((it) => ({ key: it.id, at: it.updatedAt, text: itemLine(it, pendingIds) })),
+  ]
+    .filter((x): x is { key: string; at: string; text: string } => !!x.text)
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 5);
+  if (items.error) return null;
   return (
-    <DrawerSection title="等你处理" count={mine.length}>
-      <div className="ag-panel-reqs">
-        {mine.map((r) => (
-          <RequestCard key={r.id} request={r} />
-        ))}
-      </div>
+    <DrawerSection title="最近的动作">
+      {lines.length ? (
+        <ul className="cv-activity">
+          {lines.map((x) => (
+            <li key={x.key}>
+              <span className="what" title={x.text}>
+                {x.text}
+              </span>
+              <span className="time">{friendlyTime(x.at)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="cv-hint">{items.data ? "还没有动作" : "…"}</p>
+      )}
     </DrawerSection>
+  );
+}
+
+/**
+ * "去处理"：这一页上有这张卡（对话里、Agent 页上）就滚过去（卡片闪一下框），没有就去 Agent 页（那里也有这张卡）。
+ * 中键、Ctrl+点击照旧在新标签页打开 Agent 页。onReveal：滚过去之后调用（窄屏时 DotView 借它收起浮着的抽屉）。
+ */
+function GoToRequest({ r, agentId, onReveal }: { r: Request; agentId: string; onReveal?: () => void }) {
+  const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const card = document.getElementById(requestDomId(r.id));
+    if (!card) {
+      navigate(links.agent(agentId));
+      return;
+    }
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    card.classList.add("is-flash");
+    window.setTimeout(() => card.classList.remove("is-flash"), 1200);
+    onReveal?.();
+  };
+  const question = r.kind === "agent_question" || r.kind === "dot_question";
+  return (
+    <a className="link" href={links.agent(agentId)} onClick={onClick}>
+      {question ? "去回答" : "去处理"}
+    </a>
   );
 }
 
@@ -40,9 +138,34 @@ function LastReport({ agentId }: { agentId: string }) {
   );
 }
 
-export function AgentPanel({ agentId, onOpenWorkOrder }: { agentId: string; onOpenWorkOrder?: (workOrderId: string) => void }) {
+export function AgentPanel({
+  agentId,
+  onOpenWorkOrder,
+  onReveal,
+}: {
+  agentId: string;
+  onOpenWorkOrder?: (workOrderId: string) => void;
+  /** "去处理"滚到这一页上的请求卡之后调用。 */
+  onReveal?: () => void;
+}) {
   const q = useAgent(agentId);
+  const requests = useRequests("pending");
   const a = q.data;
+  const mine = (requests.data?.items ?? []).filter((r) => r.agentId === agentId).sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+  const first = mine[0];
+  // 有等你处理的请求时，状态行就写在等你什么（Agent 自己的状态放进悬停提示）；没有时照 Agent 的状态写
+  const status: ReactNode = !a ? null : first ? (
+    <>
+      <StatusDot kind="wait" label={requestSummary(first)} title={`Agent 状态：${label(agentStatus, a.status)}`} />
+      {mine.length > 1 && <span className="muted small">还有 {mine.length - 1} 条</span>}
+      <GoToRequest r={first} agentId={a.id} onReveal={onReveal} />
+    </>
+  ) : (
+    <>
+      <AgentStatusDot a={a} />
+      {statusNote(a) && <span className="muted small">{statusNote(a)}</span>}
+    </>
+  );
   return (
     <DrawerPanel kicker="Agent" title={a?.title} footer={<a className="link" href={links.agent(agentId)}>打开完整时间线</a>}>
       {q.isPending ? (
@@ -53,10 +176,7 @@ export function AgentPanel({ agentId, onOpenWorkOrder }: { agentId: string; onOp
         a && (
           <>
             <section className="drawer-sec">
-              <div className="ag-panel-status">
-                <AgentStatusDot a={a} />
-                {statusNote(a) && <span className="muted small">{statusNote(a)}</span>}
-              </div>
+              <div className="ag-panel-status">{status}</div>
               <div className="wo-head-kv">
                 <KeyValue
                   items={[
@@ -69,7 +189,7 @@ export function AgentPanel({ agentId, onOpenWorkOrder }: { agentId: string; onOp
                 />
               </div>
             </section>
-            <PendingRequests agentId={agentId} />
+            <RecentActions agentId={a.id} pending={mine} />
             <LastReport agentId={agentId} />
             <DrawerSection title="用量">
               <div className="stats">

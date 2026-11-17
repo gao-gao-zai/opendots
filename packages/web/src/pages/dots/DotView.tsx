@@ -107,13 +107,18 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   // 和侧栏的头像点一个颜色：按 Dot 名下的事算（运行中 / 等你 / 空闲，components/DotState.tsx）
   const status = <DotStateBadge dot={d} />;
 
+  // 抽屉里点"去处理"滚到对话里的请求卡之后：窄屏（< 1200px）抽屉浮在对话上面会挡住卡片，收起来
+  const closeIfFloating = () => {
+    if (window.matchMedia("(max-width: 1199px)").matches) drawer.close();
+  };
+
   const panel = (p: Panel) =>
     p.kind === "dot" ? (
       <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
     ) : p.kind === "wo" ? (
       <WorkOrderPanel key={p.id} workOrderId={p.id} onOpenAgent={(id) => drawer.push({ kind: "agent", id })} />
     ) : (
-      <AgentPanel key={p.id} agentId={p.id} onOpenWorkOrder={(id) => drawer.push({ kind: "wo", id })} />
+      <AgentPanel key={p.id} agentId={p.id} onOpenWorkOrder={(id) => drawer.push({ kind: "wo", id })} onReveal={closeIfFloating} />
     );
 
   const banner = (

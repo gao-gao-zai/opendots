@@ -105,7 +105,6 @@ button.link.ag-ellipsis { text-align: left; }
 .ag-panel-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .ag-panel-status .muted { font-size: var(--fs-sm); }
 .ag-panel-status + .wo-head-kv { margin-top: var(--sp-4); }
-.ag-panel-reqs > * + * { margin-top: var(--sp-3); }
 .wo-list-sm { font-size: var(--fs-sm); color: var(--text-2); }
 .wo-elsewhere { margin-top: 28px; }
 
