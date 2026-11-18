@@ -81,6 +81,10 @@ export const reconcileHandlers: H = {
     for (const a0 of d.find("agents", {})) {
       if (a0.status === "archived") continue;
       const dropped: OutboxMessage[] = a0.outbox;
+      // 进了外部智能体队列、还没处理的插话（Claude，m4-spec 5.8）：进程没了，和待发列表里的一样列为没送到。
+      const cur0 = a0.currentTurnId ? d.get("agentTurns", a0.currentTurnId) : null;
+      const queued = cur0 && cur0.status === "running" ? (cur0.queuedSteers ?? []) : [];
+      if (cur0 && queued.length > 0) d.put("agentTurns", { ...cur0, queuedSteers: [] });
       const answerIds = a0.pendingAnswerRequestIds;
       let a = a0;
       if (a.sessionLoaded || dropped.length > 0 || answerIds.length > 0) {
@@ -90,7 +94,7 @@ export const reconcileHandlers: H = {
       // 标题折成一行、截到 120 字，带上编号（和"被中断"那一行一样）：标题前 120 字相同的两个 Agent 也分得清，
       // Dot 要用 agent_send 重发时知道原来发给谁。
       const who = `「${oneLine(a.title, 120)}」（${a.id}）`;
-      for (const m of dropped) n.undelivered.push(`- 给${who}：${clip(m.text, 300)}`);
+      for (const m of [...dropped, ...queued]) n.undelivered.push(`- 给${who}：${clip(m.text, 300)}`);
       for (const t of unsentText.get(a.id) ?? []) n.undelivered.push(`- 给${who}：${clip(t.trim(), 300)}`);
       for (const rid of answerIds) {
         const r = d.get("requests", rid);

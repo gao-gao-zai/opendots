@@ -403,6 +403,11 @@ export const Agent = z.object({
   allowSharedWrite: z.boolean(),
   dedupeKey: z.string().nullable(),
   nativeThreadId: z.string().nullable(),
+  /**
+   * nativeThreadId 指的会话还没真的开起来过（m4-spec 5.4）：Claude 的会话编号进程起来之前就定了、记下了，
+   * 开会话成功之前为 true。开会话失败的，下一轮不去恢复它，照"会话恢复不了"开新会话、附接续说明。没有这一项的为 false。
+   */
+  nativeThreadPending: z.boolean().optional(),
   /** 第几代进程（5.2）。 */
   generation: z.number().int().nonnegative(),
   sessionLoaded: z.boolean(),
@@ -539,6 +544,13 @@ export const AgentTurn = z.object({
   toolCalls: z.number().int().nonnegative().default(0),
   /** 同一条命令连续跑的次数（m2-spec 5.4）。 */
   repeat: z.object({ hash: z.string(), count: z.number().int().nonnegative(), warned: z.boolean() }).nullable().default(null),
+  // ---- 里程碑 4 ----
+  /**
+   * 推进了外部智能体的队列、还没确认处理的插话（Claude 的 after_tools，m4-spec 5.8）：runner 回 steered 只表示进了队列。
+   * 这一轮正常结束就都处理了（被中断停下的 runner 自己说明），结束时清空；轮次没结束进程就没了（平台崩溃、进程退出、停止），
+   * 列为没送到。没有这一项的为空。
+   */
+  queuedSteers: z.array(OutboxMessage).optional(),
 });
 export type AgentTurn = z.infer<typeof AgentTurn>;
 

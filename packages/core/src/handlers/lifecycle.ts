@@ -122,7 +122,8 @@ export function continuationText(d: Draft, a: Agent): string {
 
 /**
  * 开新会话的 agent.start（m4-spec 5.4）。Claude 的会话编号由决策函数在这里生成（d.newId，重放时不变），随效果下发，
- * 同时记成 nativeThreadId：进程起来之前编号就已经落库。ACP 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
+ * 同时记成 nativeThreadId：进程起来之前编号就已经落库；开成功之前记为 nativeThreadPending，开失败了下一轮不恢复它。
+ * ACP 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
  * 返回要并进 Agent 的字段。
  */
 function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: string, text: string): Partial<Agent> {
@@ -130,7 +131,7 @@ function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: stri
     const raw = d.newId("agent");
     const sessionId = raw.slice(raw.indexOf("_") + 1);
     d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text, sessionId } });
-    return { nativeThreadId: sessionId };
+    return { nativeThreadId: sessionId, nativeThreadPending: true };
   }
   d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text } });
   return a.driver === "acp" ? { nativeThreadId: null } : {};
@@ -198,8 +199,10 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   // 空闲关闭已经在跑（5.6）：当作进程不在，先恢复会话。还没开始的在下面取消，进程留着用。
   const closing = d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["running"] }).length > 0;
   const loaded = a.sessionLoaded && !closing;
-  // 会话恢复不了（m4-spec 6.2）：不能恢复的智能体，或者重新打开后没有会话可恢复的 dsh、Claude。开新会话，附上接续说明。
-  const continuation = !loaded && !fresh && a.driver !== "codex" && (!a.nativeThreadId || !a.capabilities.sessions.resumable);
+  // 会话恢复不了（m4-spec 6.2）：不能恢复的智能体，或者重新打开后没有会话可恢复的 dsh、Claude，
+  // 或者 Claude 预先定下的会话编号还没真开起来过（上次开会话失败，5.4）。开新会话，附上接续说明。
+  const thread = a.nativeThreadId && !a.nativeThreadPending ? a.nativeThreadId : null;
+  const continuation = !loaded && !fresh && a.driver !== "codex" && (!thread || !a.capabilities.sessions.resumable);
   const parts = [fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, prefix, answers.text, outboxText(a.outbox)].filter(
     (x): x is string => !!x && x.length > 0,
   );
@@ -230,7 +233,7 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
     return setAgent(d, a.id, { ...common, status: "running" });
   }
   const generation = a.generation + 1;
-  if (a.nativeThreadId && !fresh && !continuation) {
+  if (thread && !fresh && !continuation) {
     d.effect({ type: "agent.ensure_session", payload: { agentId: a.id, generation, turn: { turnId: turn.id, text } } });
     return setAgent(d, a.id, { ...common, status: "starting", generation, sessionLoaded: false });
   }
@@ -621,9 +624,11 @@ export function finalizeStop(d: Draft, agentId: string, checkpointNote: string |
   const a = must(d, "agents", agentId);
   if (a.status !== "stopping" || !a.stopping) return;
   const turn = a.stopping.turnIdAtStop ? d.get("agentTurns", a.stopping.turnIdAtStop) : null;
-  if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now });
+  // 轮次没等到结束进程就没了：推进了队列、还没处理的插话也没送到（m4-spec 5.8）。
+  const lost = turn && turn.status === "running" ? (turn.queuedSteers ?? []) : [];
+  if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now, ...(lost.length > 0 ? { queuedSteers: [] } : {}) });
   releaseLiveRequests(d, a.id, "Agent 已停止");
-  const dropped = a.stopping.droppedMessages;
+  const dropped = [...a.stopping.droppedMessages, ...lost];
   const next = setAgent(d, a.id, { status: "stopped", stopping: null, sessionLoaded: false });
   deliverStopped(d, next, dropped, turn, checkpointNote);
 }
@@ -654,8 +659,16 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
     case "running":
     case "waiting": {
       const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+      // 推进了队列、还没处理的插话（m4-spec 5.8）：进程没了，没送到。
+      const lost = turn && turn.status === "running" ? (turn.queuedSteers ?? []) : [];
       if (turn && turn.status === "running") {
-        const failed = d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "Agent 进程意外退出" } });
+        const failed = d.put("agentTurns", {
+          ...turn,
+          status: "failed",
+          completedAt: d.now,
+          failure: { kind: "other", message: "Agent 进程意外退出" },
+          ...(lost.length > 0 ? { queuedSteers: [] } : {}),
+        });
         // 规则检查（m2-spec 5.4）：这一轮不经过 ingest 的 turn.terminal，这里照样计入同一个错误反复出现、连续失败的轮次，
         // 不然同一个 Agent 连着崩几次也不会有提醒。
         noteTurnOutcome(d, a.id, failed);
@@ -669,7 +682,8 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
       }
       const next = setAgent(d, a.id, { status: "failed", failReason: "Agent 进程意外退出", sessionLoaded: false });
       const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
-      deliverToAgentDot(d, next, "agent_error", "platform", `Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。${report}`);
+      const steers = lost.length > 0 ? `\n这些插话进了 Agent 的队列、还没被处理，没有送到：\n${lost.map((m) => `- ${clip(m.text, 300)}`).join("\n")}` : "";
+      deliverToAgentDot(d, next, "agent_error", "platform", `Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。${steers}${report}`);
       return;
     }
     case "finishing": {

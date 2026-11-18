@@ -49,19 +49,22 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
   if (a.generation !== generation) return x.note("过期的进程代次");
   if (x.outcome === "succeeded" && x.result) {
     const r = x.result as { nativeThreadId: string; headCommit?: string | null };
+    // 会话真开起来了：预先定下的编号可以恢复了（m4-spec 5.4）。
+    const opened = a.nativeThreadPending ? { nativeThreadPending: false } : {};
     const patch = {
       nativeThreadId: r.nativeThreadId,
       sessionLoaded: true,
       startCommit: a.startCommit ?? r.headCommit ?? null,
+      ...opened,
     };
     if (a.status === "stopping") {
       // 停止的时候刚好启动完：进程照样由停止流程结束。
-      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit });
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...opened });
       return;
     }
     if (!["starting", "running", "waiting", "finishing"].includes(a.status)) {
       // 结果到得晚，进程已经退出了（Agent 已经 failed 之类）：只记线程，不算进程在（不然之后的消息都会发给不存在的进程）。
-      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit });
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...opened });
       return x.note(`Agent 已经是 ${a.status}，进程不在了`);
     }
     setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running", briefSent: true } : patch);
@@ -94,6 +97,13 @@ function steerResult(d: Draft, x: Ctx<"agent.steer">): void {
   const ids = [...new Set([...(x.result?.outboxIds ?? []), ...(steered ? [] : x.body.payload.outboxIds)])];
   const idSet = new Set(ids);
   if (steered) {
+    // Claude（after_tools）回 steered 只表示进了 SDK 的队列，模型还没看到（m4-spec 5.8）：记在这一轮上，
+    // 轮次没结束进程就没了的，列为没送到。Codex 的插话当场送达，照旧。
+    if (a.capabilities.turns.steering === "after_tools") {
+      const turn = d.get("agentTurns", x.body.payload.turnId);
+      const msgs = a.outbox.filter((m) => idSet.has(m.id));
+      if (turn && turn.status === "running" && msgs.length > 0) d.put("agentTurns", { ...turn, queuedSteers: [...(turn.queuedSteers ?? []), ...msgs] });
+    }
     // 送到了：从待发列表里拿掉，答案转为 resolved（D-155）。
     for (const rid of ids) {
       const r = d.get("requests", rid);
