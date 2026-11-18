@@ -491,17 +491,22 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
   };
   const getRuntime = async (id: string): Promise<AgentRuntime> => ok200(await W().get(`/runtimes/${enc(id)}`), `读条目 ${id}`) as AgentRuntime;
   /** 等条目在 since 之后检测过一次。 */
+  /**
+   * 等检测到 ready。同一个条目的检测按条目排队、每次开始时读当时的配置；改配置之前就开始的那次可能在 since 之后才回来，
+   * 结果是旧配置的（第一次真实验收碰到过：改了启动命令、启用以后，先回来的是用旧命令 dsh 的"找不到命令"，
+   * 排在后面的那次才用新命令）。所以不拿 since 之后的第一个结果，等到 ready；等不到时返回最后看到的样子，由调用方的检查记下实际状态。
+   */
   const waitProbed = async (id: string, since: string, what: string): Promise<AgentRuntime> => {
     let rt: AgentRuntime | null = null;
     const r = await waitFor(
       what,
       async () => {
         rt = await getRuntime(id);
-        return rt.status.probedAt !== null && rt.status.probedAt >= since && rt.status.state !== "unknown";
+        return rt.status.probedAt !== null && rt.status.probedAt >= since && rt.status.state === "ready";
       },
-      Math.max(cfg.stepTimeoutMs, 120_000),
+      120_000,
     );
-    if (r !== "ok" || !rt) throw new Error(`${what}：${r}`);
+    if (r === "aborted" || r === "deadline" || !rt) throw new Error(`${what}：${r}`);
     return rt;
   };
 
