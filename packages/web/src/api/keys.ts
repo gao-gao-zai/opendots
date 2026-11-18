@@ -22,7 +22,8 @@ export type ListName =
   | "dotMails"
   | "infoTasks"
   | "memoryRepos"
-  | "dotCompactions";
+  | "dotCompactions"
+  | "runtimes";
 
 const list = (name: ListName, filter: ListFilter = {}) => [name, filter] as const;
 
@@ -95,6 +96,13 @@ export const qk = {
   dotCompactions: (dotId: string) => list("dotCompactions", { dotId }),
   /** DotCompaction（带摘要全文）。 */
   dotCompaction: (id: string) => ["dotCompaction", id] as const,
+  // ---- 里程碑 4（m4-spec 11.1）：外部智能体条目。GET /system 的 runtimes 另由 cacheUpdates.ts 跟着改。 ----
+  runtimes: () => list("runtimes"),
+  runtime: (id: string) => ["runtime", id] as const,
+  /** 最近一次安装的结果（GET /runtimes/:id/install，只在内存里，没有事件：装的时候轮询）。 */
+  runtimeInstall: (id: string) => ["runtimeInstall", id] as const,
+  /** 官方 ACP 注册表（GET /acp-registry，后台缓存 10 分钟）。 */
+  acpRegistry: () => ["acpRegistry"] as const,
 };
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };

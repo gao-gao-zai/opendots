@@ -78,15 +78,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
       { path: "executor.steerMergeWindowMs", label: "插话合并窗口（毫秒）", kind: "int", min: 0 },
     ],
   },
-  {
-    title: "Codex",
-    fields: [
-      { path: "codex.binary", label: "codex 可执行文件", hint: "为空在 PATH 里找", kind: "nullableString" },
-      { path: "codex.codexHome", label: "CODEX_HOME", hint: "为空用 ~/.codex", kind: "nullableString" },
-      { path: "codex.defaultModel", label: "默认模型", hint: "为空用 Codex 自己的默认值", kind: "nullableString" },
-      { path: "codex.windowsSandbox", label: "Windows 沙箱", hint: "只在 Windows 上有用", kind: "windowsSandbox" },
-    ],
-  },
+  // Codex 的几项（程序、CODEX_HOME、默认模型、Windows 沙箱）在"外部智能体"的 Codex 卡片里（里程碑 4，m4-spec 11.2）。
 ];
 
 type Json = Record<string, unknown>;
@@ -201,7 +193,6 @@ export const GENERAL_KEYS: readonly (keyof Settings)[] = [
   "watchdog",
   "workspace",
   "executor",
-  "codex",
   "defaultOrchestrationGuide",
   "defaultChiefOrchestrationGuide",
 ];

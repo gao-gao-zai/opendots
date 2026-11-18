@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2）。
+// 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2），
+// 里程碑 4 把"系统和 Codex"换成"外部智能体"（m4-spec 11.2；旧地址 #/settings/codex 照样打开它）。
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
-import { t } from "../../i18n/zh.ts";
+import { rtText, t } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
-import { CodexStatus } from "./CodexStatus.tsx";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
@@ -14,6 +14,7 @@ import { MemorySettings } from "./MemorySettings.tsx";
 import { PatrolSettings } from "./PatrolSettings.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
+import { RuntimeDrawer, RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
 import { WorkspacesSettings } from "./WorkspacesSettings.tsx";
 
 const TABS: { id: SettingsSection; label: string }[] = [
@@ -25,7 +26,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "patrol", label: "巡检" },
   { id: "info", label: "信息搜集" },
   { id: "memory", label: "记忆和压缩" },
-  { id: "codex", label: "系统和 Codex" },
+  { id: "runtimes", label: rtText.section },
   { id: "purge", label: "清除泄露" },
 ];
 
@@ -47,21 +48,28 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <InfoSettings />;
     case "memory":
       return <MemorySettings />;
+    case "runtimes":
     case "codex":
-      return <CodexStatus />;
+      return <RuntimesSettings />;
     case "purge":
       return <PurgeLeak />;
   }
 }
 
+/** 地址里的分区对应左边哪一项（旧的 codex 算"外部智能体"）。 */
+function tabOf(section: SettingsSection): SettingsSection {
+  return section === "codex" ? "runtimes" : section;
+}
+
 export function SettingsPage({ route }: { route: Extract<Route, { page: "settings" }> }) {
+  const runtimes = tabOf(route.section) === "runtimes";
   return (
-    <ListLayout title={t.settings.title}>
+    <ListLayout title={t.settings.title} drawer={runtimes ? <RuntimeDrawer item={runtimeDrawerItem(route.itemId)} /> : undefined}>
       <div className="settings">
         <div className="settings-grid">
           <nav className="subnav" aria-label={t.settings.sections}>
             {TABS.map((tab) => {
-              const on = route.section === tab.id;
+              const on = tabOf(route.section) === tab.id;
               return (
                 <a key={tab.id} href={links.settings(tab.id)} className={on ? "is-active" : undefined} aria-current={on ? "page" : undefined}>
                   {tab.label}
