@@ -27,8 +27,8 @@ const DOT_DETAILS = 'button[title="用量、会话、任务单、Agent"]';
 /** 抽屉里的合并记录滚到中间。 */
 const SHOW_MERGE_SKIP = 'document.querySelector(".cv-merge-act")?.scrollIntoView({ block: "center" });';
 /**
- * 新建 Agent 的表单：外部智能体换成 deepseek-harness、档位点每步审批（受控的下拉框要用原生的 setter 再发 change），
- * 等重画完把"请求 每步审批 → 实际 只读"那一行滚到中间。
+ * 新建 Agent 的表单：智能体换成 deepseek-harness、档位点每步审批（受控的下拉框要用原生的 setter 再发 change），
+ * 等重画完把档位一列下面那一行约束强度滚到中间。
  */
 const PICK_DSH_ASK = `(() => {
   const sel = [...document.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === "rt:acp:deepseek-harness"));
@@ -38,9 +38,13 @@ const PICK_DSH_ASK = `(() => {
   }
   setTimeout(() => {
     document.querySelectorAll('input[name="preset"]')[1]?.click();
-    setTimeout(() => document.querySelector(".ag-level-down")?.scrollIntoView({ block: "center" }), 50);
+    setTimeout(() => document.querySelector(".ag-level-note")?.scrollIntoView({ block: "center" }), 50);
   }, 50);
 })();`;
+
+/** Dot 详情抽屉里点开标题是 title 的那个 Agent（抽屉里点进去一层）。 */
+const openDrawerAgent = (title: string) =>
+  `[...document.querySelectorAll("a.row")].find((a) => a.textContent?.includes(${JSON.stringify(title)}))?.click();`;
 
 /** 按灌好的数据生成整张表。 */
 export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
@@ -106,17 +110,29 @@ export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
     },
     "agent-claude": {
       route: `#/agents/${enc(ag.claudeTests)}`,
-      note: "Claude 的 Agent「跑一遍导入的回归测试」（每步审批）：等你批准 pnpm vitest，四个选项、本会话都允许的规则；Claude 估算的花费",
+      note: "Claude 的 Agent「跑一遍导入的回归测试」（每步审批）：等你批准 pnpm vitest，四个选项（本会话都允许的规则在它的悬停提示里）；花费在详细信息里",
+    },
+    "drawer-agent-claude": {
+      route: `#/dots/${enc(d.tester)}`,
+      note: "测试守门员的详情抽屉里点开 Claude 的 Agent「跑一遍导入的回归测试」：智能体、权限，用量是几行普通的名字和值（上下文、轮次、花费）",
+      click: DOT_DETAILS,
+      script: openDrawerAgent("跑一遍导入的回归测试"),
+    },
+    "drawer-agent-dsh-spawn": {
+      route: `#/dots/${enc(d.docs)}`,
+      note: "文档管家的详情抽屉里点开还没派出去的 Agent「核对官网文档里的安装步骤」：等你批准派出，一轮都没跑，不画用量",
+      click: DOT_DETAILS,
+      script: openDrawerAgent("核对官网文档里的安装步骤"),
     },
     "agent-claude-ask": { route: `#/agents/${enc(ag.claudeAsk)}`, note: "Claude 的 Agent「整理导入的测试样本」：一次问了三个问题，每个问题一组，一起回答" },
     "agent-form-dsh": {
       route: "#/agents/new",
-      note: "新建 Agent 的表单：外部智能体换成 deepseek-harness、档位选每步审批（不支持，降为只读，写着实际的约束强度）",
+      note: "新建 Agent 的表单：智能体换成 deepseek-harness、档位选每步审批（不支持，标着降为只读；约束强度在整列下面写一次；联网开关开着、不能点）",
       script: PICK_DSH_ASK,
     },
     "merge-skip": {
       route: `#/dots/${enc(d.docs)}`,
-      note: "文档管家的详情抽屉：合并记录里 docs-cmb 停住了（本机没有 Codex，合并前的检查没有沙箱），有「不跑检查直接合并」",
+      note: "文档管家的详情抽屉：合并记录里招行文档那张任务单的合并停住了（本机没有 Codex，合并前的检查没有沙箱），有「不跑检查直接合并」",
       click: DOT_DETAILS,
       script: SHOW_MERGE_SKIP,
     },
@@ -152,6 +168,8 @@ export const DEFAULT_STATES = [
   "agent-spawn-dsh",
   "agent-claude",
   "agent-claude-ask",
+  "drawer-agent-claude",
+  "drawer-agent-dsh-spawn",
   "agent-form-dsh",
   "merge-skip",
   "merge-skip-confirm",

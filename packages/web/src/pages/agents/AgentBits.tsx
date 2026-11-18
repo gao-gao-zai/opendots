@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 页和抽屉共用的小部件：状态说明、任务单一栏、工作区名字、权限、用量。样子在 styles/agents-workorders.css（.ag-*）。
-// 里程碑 4（m4-spec 11.2）：外部智能体条目的名字、降过档的写"请求 X，实际 Y"、联网看 effectiveNetwork、
+// 里程碑 4（m4-spec 11.2）：外部智能体条目的名字、实际的档位（降过档的另写一行请求的是哪一档）、联网看 effectiveNetwork、
 // 上下文占用按能力标"约"或者不显示（6.2）、Claude 估算的花费、经本机代理的模型调用（9.2 第 6 条）。
 import { useQuery } from "@tanstack/react-query";
 import type { Agent, AgentRuntime, AgentStatus } from "@opendots/contracts";
@@ -11,7 +11,7 @@ import { Id } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
 import { isUntrackedAgent } from "../../lib/status.ts";
-import { agentFacts as tf, label, preset, queuedReason, workspaceKind } from "../../i18n/zh.ts";
+import { agentFacts as tf, label, preset, queuedReason, requestCard as rc, workspaceKind } from "../../i18n/zh.ts";
 import { formatCost } from "../info/info.ts";
 import { useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
 import { agentStatusView } from "./agentState.ts";
@@ -99,32 +99,40 @@ export function RuntimeName({ runtimeId }: { runtimeId: string }) {
   return rt ? <span className="ag-ellipsis">{rt.name}</span> : <Id id={runtimeId} />;
 }
 
-/** 档位：降过档的写"请求 每步审批，实际 只读"（m4-spec 3.4、11.2）。 */
-export function levelText(a: Pick<Agent, "preset" | "levelRequested">): string {
-  const actual = label(preset, a.preset);
-  return a.levelRequested && a.levelRequested !== a.preset ? tf.downgraded(label(preset, a.levelRequested), actual) : actual;
-}
-
 /**
- * 权限：档位（降过档的写请求的和实际的）、实际联不联网（effectiveNetwork，m4-spec 3.4）。完全访问是唯一用红色描边标签的地方。
- * 联网开关关着、这一档却关不住网的，悬停写明。
+ * 权限：实际的档位在前、实际联不联网（effectiveNetwork，m4-spec 3.4）；降过档的另起一行弱化写"请求的是每步审批"。
+ * 完全访问是唯一用红色描边标签的地方。联网开关关着、这一档却关不住网的，悬停写明。
+ * withRuntime：概况卡片把智能体条目的名字放在最前面，和权限并成一格（"deepseek-harness · 只读 · 联网"）。
+ * 几段各自不断开，放不下时整段换行（.ag-perm），不会被省略号吃掉。
  */
-export function PermissionText({ a }: { a: Agent }) {
+export function PermissionText({ a, withRuntime = false }: { a: Agent; withRuntime?: boolean }) {
+  const requested = a.levelRequested && a.levelRequested !== a.preset ? label(preset, a.levelRequested) : null;
   // 只往严里降，降出来的不会是完全访问
+  const level = a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset);
   return (
-    <>
-      {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : <span className="ag-ellipsis">{levelText(a)}</span>}
+    <span className="ag-perm">
+      {withRuntime && <RuntimeName runtimeId={a.runtimeId} />}
+      <span>
+        {withRuntime && "· "}
+        {level}
+      </span>
       <span className="muted" title={a.effectiveNetwork && !a.network ? tf.networkInherent : undefined}>
         · {a.effectiveNetwork ? "联网" : "不联网"}
       </span>
       {a.allowSharedWrite && <span className="muted" title="允许和其他可写 Agent 共用工作区">· 共用工作区</span>}
-    </>
+      {requested && <span className="muted ag-perm-req">{rc.requestedLevel(requested)}</span>}
+    </span>
   );
 }
 
 /** 这个智能体报不报上下文占用（m4-spec 6.2）：none 的不显示。 */
 export function showsContextUsage(a: Pick<Agent, "capabilities">): boolean {
   return a.capabilities.usage.reportsContextUsage !== "none";
+}
+
+/** 有上下文占用的数可写（报、而且已经有数）：排队、还没开始的没有。 */
+export function hasContextUsage(a: Pick<Agent, "capabilities" | "usage">): boolean {
+  return showsContextUsage(a) && !!a.usage && a.usage.contextTokens !== null;
 }
 
 /**

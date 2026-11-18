@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 你直接新建 Agent（m2-spec 6.1）：选项目和工作区，或者先新开 worktree；预设写明实际含义；模型从条目的模型列表里选。
 // 里程碑 4（m4-spec 11.2）：先选外部智能体（只列启用、可用的，默认是设置里的默认条目）；档位一列按条目标出不支持的、
-// 降档后实际用的（"请求 每步审批 → 实际 只读"），每档下面一行弱化的约束强度；联网开关的说明按这一档关不关得住网写。
+// 降档后实际用的（"降为只读"标签），整列下面一行选中那一档实际的约束强度；联网开关的说明按这一档关不关得住网写，
+// 关不住网的开关画成开着、不能点。
 // 你自己建的不要派活批准：提交表单就是批准（D-135 第 3 点防的是 Dot 被注入）。也没有权限上限：你就是最高一层（D-45）。
 // 样子和新建 Dot 一样（设置页那种成组的行，960 栏）：分几块，名字和说明在左、控件在右；权限预设是一列单选行；
 // 点了提交才把没填好的标在字段下面；底部是主按钮和取消（pages/settings/SettingFields.tsx 的 useSubmitAttempt、CreateFooter）。
@@ -29,6 +30,7 @@ import {
   agentFormIssues,
   chosenRuntime,
   levelChoices,
+  levelNote,
   resultId,
   runtimeEfforts,
   runtimeModels,
@@ -39,8 +41,8 @@ import {
 import type { AgentFormState, LevelChoice } from "./agentForm.ts";
 
 /**
- * 档位一列里的一行（照 PickRow 的样子，多了"不支持"时灰掉）：名字后面标"降为只读""不支持"，
- * 下面一行这一档的意思，再一行弱化的约束强度（降过档的写实际那一档的）。
+ * 档位一列里的一行（照 PickRow 的样子，多了"不支持"时灰掉）：名字后面标"降为只读""不支持"，下面一行这一档的意思。
+ * 约束强度不在每一行里重复，写在整列下面一次（levelNote）。
  */
 function LevelRow({ c, checked, onPick }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void }) {
   const off = c.actual === null;
@@ -56,10 +58,14 @@ function LevelRow({ c, checked, onPick }: { c: LevelChoice; checked: boolean; on
           {off && <span className="tag">{tf.unsupported}</span>}
         </span>
         <span className="d">{levelMeaning[c.level]}</span>
-        {c.enforcement && <span className="d ag-level-enf">{down ? tf.actually(presetLabel[down], c.enforcement) : c.enforcement}</span>}
       </span>
     </label>
   );
+}
+
+/** 这一档关不住网（m4-spec 3.4）：联网开关画成开着、不能点。 */
+function networkForced(rt: Parameters<typeof enforcement>[0], level: AgentPreset | null): boolean {
+  return !!level && enforcement(rt, level, false).network === "open";
 }
 
 /** 联网开关的说明：这一档关得住网的写"默认不联网"，关不住的写明（m4-spec 3.2、3.4）。 */
@@ -133,6 +139,8 @@ export function AgentForm() {
   const levels = levelChoices(levelRt, f.network);
   const picked = levels.find((c) => c.level === f.preset);
   const actual = picked?.actual ?? null;
+  const enfNote = levelNote(levels, actual ? f.preset : null);
+  const netForced = networkForced(levelRt, actual);
   const issues = agentFormIssues(f, all, { runtimes, runtime: rt });
   const attempt = useSubmitAttempt(issues);
   const models = runtimeModels(rt, system.data?.codex.models ?? []);
@@ -241,7 +249,7 @@ export function AgentForm() {
         <FormRows>
           {runtimes !== undefined && (
             <SelectRow
-              label="外部智能体"
+              label="智能体"
               hint={rt ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version) : tf.runtimeNone}
               value={rt?.id ?? ""}
               disabled={!rt}
@@ -252,7 +260,7 @@ export function AgentForm() {
           )}
           <SelectRow
             label="模型"
-            hint={models.length ? tf.modelsFrom(rt?.name ?? "Codex") : tf.modelsNone}
+            hint={models.length ? undefined : tf.modelsNone}
             value={f.model}
             onChange={(v) => set("model", v)}
             options={[{ value: "", label: rt?.defaultModel ? tf.defaultModelNamed(rt.defaultModel) : tf.defaultModel }, ...models.map((m) => ({ value: m, label: m }))]}
@@ -276,9 +284,9 @@ export function AgentForm() {
                 <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} />
               ))}
             </div>
-            {picked && actual && actual !== f.preset && (
+            {enfNote && (
               <div className="set-row set-row-note">
-                <p className="ag-level-down">{tf.downgraded(rt?.name ?? "Codex", presetLabel[f.preset], presetLabel[actual])}</p>
+                <p className="ag-level-note">{tf.enforcementOn(rt?.name ?? "Codex", enfNote)}</p>
               </div>
             )}
             {attempt.errorOf("preset") && (
@@ -288,8 +296,14 @@ export function AgentForm() {
             )}
           </FormRows>
           <FormRows>
-            <SwitchRow label="允许联网" hint={networkHint(levelRt, actual)} checked={f.network} onChange={(v) => set("network", v)} />
-            {f.network && (
+            <SwitchRow
+              label="允许联网"
+              hint={networkHint(levelRt, actual)}
+              checked={f.network || netForced}
+              disabled={netForced}
+              onChange={(v) => set("network", v)}
+            />
+            {f.network && !netForced && (
               <div className="set-row set-row-note">
                 <div className="notice danger">{networkMeaning}</div>
               </div>

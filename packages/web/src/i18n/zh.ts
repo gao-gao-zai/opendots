@@ -801,17 +801,15 @@ export const agentForm = {
   runtimeHint: (kind: string, version: string | null) => `${kind}${version ? ` ${version}` : ""} · 只列出启用、可用的，别的在设置里启用`,
   runtimeNone: "在设置的外部智能体里启用一个",
   runtimeEmpty: "没有可用的外部智能体",
-  modelsFrom: (name: string) => `来自「${name}」的模型列表`,
   modelsNone: "没取到模型列表，用默认模型",
   defaultModel: "默认模型",
   defaultModelNamed: (model: string) => `默认模型（${model}）`,
   downTo: (to: string) => `降为${to}`,
   unsupported: "不支持",
-  actually: (to: string, enforcement: string) => `实际按${to}：${enforcement}`,
-  downgraded: (name: string, requested: string, actual: string) => `「${name}」不支持${requested}：请求 ${requested} → 实际 ${actual}`,
+  enforcementOn: (name: string, enforcement: string) => `在「${name}」上：${enforcement}`,
   networkDefault: "默认不联网",
   networkWebToolsOnly: "关着只挡得住网页工具，命令照样能联网",
-  networkOpen: "这个智能体在这一档关不住网，关着也能联网",
+  networkOpen: "这个智能体在这一档关不住网",
   networkFullAccess: "完全访问不限网络",
 } as const;
 
@@ -821,8 +819,8 @@ export const requestCard = {
   enforcement: (text: string) => `约束强度：${text}`,
   spawnWhy: (reason: string) => `要你批准：${reason}`,
   blockedPath: (path: string) => `涉及路径：${path}`,
-  sessionRulesLead: '选"本会话都允许"：以后这个会话里 ',
-  sessionRulesTail: " 都不再问",
+  sessionRules: (rules: string) => `以后这个会话里 ${rules} 都不再问`,
+  approveSpawn: "批准派出",
   multi: "可多选",
   other: "其他…",
   ownPlaceholder: "自己写一个回答",
@@ -832,9 +830,10 @@ export const requestCard = {
 
 /** Agent 详情和抽屉里的 Agent 面板（pages/agents/*）。 */
 export const agentFacts = {
-  downgraded: (requested: string, actual: string) => `请求 ${requested}，实际 ${actual}`,
+  runtimeAndLevel: "智能体 · 权限",
   networkInherent: "联网开关关着，但这个智能体在这一档关不住网",
-  costLabel: "Claude 估算的花费",
+  costShort: "花费",
+  costNote: "Claude 估算",
   costTitle: "Claude 按价目表在本地算的会话累计花费，不是账单",
   proxyLabel: "模型调用",
   proxyShort: (requests: number, input: string, output: string) => `${requests} 次 · 入 ${input} · 出 ${output}`,
@@ -849,6 +848,8 @@ export const mergeSkip = {
   button: "不跑检查直接合并",
   confirmTitle: "不跑检查直接合并？",
   confirm: "直接合并",
-  confirmBody: (source: string, target: string) =>
-    `会把 ${source} 合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；装上 Codex 之后的合并会照常检查。`,
+  /** subject："任务单 #9「导入招商银行 CSV 流水」的改动"或"分支 docs-cmb"。 */
+  confirmBody: (subject: string, target: string) =>
+    `会把${subject}合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；装上 Codex 之后的合并会照常检查。`,
+  into: (target: string) => `合进 ${target}`,
 } as const;
