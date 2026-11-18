@@ -62,7 +62,14 @@ function downgradeToM3(dataDir: string): void {
       db.exec("DROP TABLE agent_runtimes");
       for (const c of ["runtime_id", "level_requested", "effective_network", "capabilities", "state_dir", "cost_usd"]) db.exec(`ALTER TABLE agents DROP COLUMN ${c}`);
       db.exec("ALTER TABLE accounts DROP COLUMN runtime_id");
-      db.run("DELETE FROM schema_migrations WHERE version = 7");
+      // 008 重建过的 processes 表也改回去：里程碑 3 的 owner_kind 没有 'runtime'。
+      db.run("DELETE FROM processes WHERE owner_kind = 'runtime'");
+      const procSql = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql;
+      db.exec(procSql.replace(/CREATE TABLE "?processes"?/, "CREATE TABLE processes_m3").replace(",'runtime'", ""));
+      db.exec("INSERT INTO processes_m3 SELECT * FROM processes");
+      db.exec("DROP TABLE processes");
+      db.exec("ALTER TABLE processes_m3 RENAME TO processes");
+      db.run("DELETE FROM schema_migrations WHERE version IN (7, 8)");
       db.run("UPDATE projection_meta SET schema_version = 6 WHERE name = ?", PROJECTION_NAME);
     });
     // 确实是里程碑 3 的形状。
@@ -70,6 +77,7 @@ function downgradeToM3(dataDir: string): void {
     expect(db.all("SELECT name FROM sqlite_master WHERE name = 'agent_runtimes'")).toEqual([]);
     expect(columns(db, "agents")).not.toContain("runtime_id");
     expect(columns(db, "accounts")).not.toContain("runtime_id");
+    expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'runtime'");
     expect(projectionMeta(db)?.schemaVersion).toBe(6);
     const agentEvents = db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE event_type = 'agent.updated'");
     expect(agentEvents.length).toBeGreaterThan(10);
@@ -145,9 +153,9 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   sc = next;
   await sc.settle();
 
-  // 迁移 007 跑过、读模型按事件重建了（投影版本 7）。
+  // 迁移 007、008 跑过、读模型按事件重建了（投影版本 7）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----
