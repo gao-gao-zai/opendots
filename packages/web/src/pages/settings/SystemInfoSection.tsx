@@ -19,9 +19,15 @@ export function InfoRow({ k, children }: { k: ReactNode; children: ReactNode }) 
   );
 }
 
+/** 自检的一项：通过的只写字（点只给状态用，灰点在这里会读成"停了"）；没通过的红点；不知道的写"未知"。 */
 export function Ok({ ok, yes, no }: { ok: boolean | null; yes: string; no: string }) {
-  if (ok === null) return <StatusDot status="pending" label="未知" />;
-  return <StatusDot status={ok ? "ready" : "failed"} label={ok ? yes : no} />;
+  if (ok === null) return <span className="muted">未知</span>;
+  return ok ? <span>{yes}</span> : <StatusDot status="failed" label={no} />;
+}
+
+/** "git version 2.43.0" → "2.43.0"（名字已经在左边了）。 */
+export function gitVersion(v: string | null): string | null {
+  return v ? v.replace(/^git version\s+/i, "") : null;
 }
 
 export function SystemInfoSection() {
@@ -51,7 +57,7 @@ export function SystemInfoSection() {
           </span>
         </InfoRow>
         <InfoRow k="git">
-          <Ok ok={s.checks.git.ok} yes={s.checks.git.version ?? "可用"} no={s.checks.git.version ?? "没找到"} />
+          <Ok ok={s.checks.git.ok} yes={gitVersion(s.checks.git.version) ?? "可用"} no={gitVersion(s.checks.git.version) ?? "没找到"} />
         </InfoRow>
       </FormRows>
     </Section>

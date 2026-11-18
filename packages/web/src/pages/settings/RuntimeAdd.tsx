@@ -24,6 +24,7 @@ import {
   installMethods,
   launchFormProblems,
   localCreateBody,
+  plainQuotes,
   registryCreateBody,
 } from "./runtimeForm.ts";
 import type { LaunchForm } from "./runtimeForm.ts";
@@ -71,10 +72,10 @@ export function RegistryList() {
                   <li key={e.id} className="rt-reg-item">
                     <div className="rt-reg-main">
                       <div className="rt-reg-title">
-                        <span className="rt-reg-name">{e.name}</span>
-                        <span className="rt-reg-ver mono">{e.version}</span>
+                        <span className="rt-reg-name">{plainQuotes(e.name)}</span>
+                        <span className="rt-reg-ver">{e.version}</span>
                       </div>
-                      {e.description && <div className="rt-reg-desc">{e.description}</div>}
+                      {e.description && <div className="rt-reg-desc">{plainQuotes(e.description)}</div>}
                       <div className="rt-reg-meta">
                         {installMethods(e).map((m) => (
                           <Tag key={m}>{m}</Tag>

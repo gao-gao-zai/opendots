@@ -24,7 +24,10 @@ import { parseHash } from "../../lib/router.ts";
 import { stored } from "../../test/fixtures.ts";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { LocalRuntimeForm, RegistryList, matchRegistry } from "./RuntimeAdd.tsx";
+import { RuntimeCard } from "./RuntimeCard.tsx";
+import type { RuntimeCardEnv } from "./RuntimeCard.tsx";
 import { RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
+import { gitVersion } from "./SystemInfoSection.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
 import {
   attentionText,
@@ -51,7 +54,19 @@ import {
   runtimeNameProblem,
   runtimeStateView,
   secretEnvText,
-  showInstall,
+  headerAction,
+  kindTag,
+  levelView,
+  levelsFromForm,
+  levelsProblem,
+  needsSecret,
+  normalizeEnv,
+  normalizeLines,
+  plainQuotes,
+  probeLabel,
+  secretEnvProblem,
+  showModelRow,
+  sourceText,
 } from "./runtimeForm.ts";
 
 const AT = "2026-11-18T10:00:00.000Z";
@@ -153,33 +168,68 @@ function setup(runtimes: AgentRuntime[], settings: Settings = DEFAULT_SETTINGS, 
 }
 
 describe("状态和安装", () => {
-  it("状态点和字：可用、要登录、没装、出错、未知、检测中", () => {
-    expect(runtimeStateView(runtime({ status: status({ state: "ready" }) }), false)).toEqual({ kind: "run", label: "可用" });
-    expect(runtimeStateView(runtime({ status: status({ state: "needs_auth" }) }), false)).toEqual({ kind: "wait", label: "要登录" });
-    expect(runtimeStateView(runtime({ status: status({ state: "not_installed" }) }), false)).toEqual({ kind: "idle", label: "没装" });
-    expect(runtimeStateView(runtime({ status: status({ state: "error" }) }), false)).toEqual({ kind: "err", label: "出错" });
-    expect(runtimeStateView(runtime(), false)).toEqual({ kind: "idle", label: "未知" });
-    expect(runtimeStateView(runtime({ status: status({ state: "error" }) }), true)).toEqual({ kind: "todo", label: "检测中" });
+  it("状态点和字：可用、要登录、没装、出错、未知、检测中；停用的不管检测结果一律灰点已停用", () => {
+    const on = (st: RuntimeStatus["state"]) => runtime({ enabled: true, status: status({ state: st }) });
+    expect(runtimeStateView(on("ready"), false)).toEqual({ kind: "run", label: "可用" });
+    expect(runtimeStateView(on("needs_auth"), false)).toEqual({ kind: "wait", label: "要登录" });
+    expect(runtimeStateView(on("not_installed"), false)).toEqual({ kind: "idle", label: "没装" });
+    expect(runtimeStateView(on("error"), false)).toEqual({ kind: "err", label: "出错" });
+    expect(runtimeStateView(runtime({ enabled: true }), false)).toEqual({ kind: "idle", label: "未知" });
+    expect(runtimeStateView(on("error"), true)).toEqual({ kind: "todo", label: "检测中" });
+    expect(runtimeStateView({ ...codex, enabled: false }, false)).toEqual({ kind: "idle", label: "已停用" });
+    expect(runtimeStateView({ ...codex, enabled: false }, true)).toEqual({ kind: "todo", label: "检测中" });
   });
 
-  it("安装按钮：OpenDots 能装、检测说没装的；注册表来的刚添加、还没检测过的也露出来", () => {
-    expect(showInstall(claude)).toBe(true);
-    expect(showInstall({ ...dsh, status: status({ state: "not_installed" }) })).toBe(true);
-    expect(showInstall(dsh)).toBe(false);
+  it("头上的按钮只在要你做点什么时露：没装的安装（不归 OpenDots 装的检测），出错、要登录的检测，注册表刚添加的安装", () => {
+    const on = (rt: AgentRuntime, st: RuntimeStatus["state"]) => ({ ...rt, enabled: true, status: status({ state: st }) });
+    expect(headerAction(on(claude, "not_installed"))).toBe("install");
+    expect(headerAction(on(dsh, "not_installed"))).toBe("install");
+    expect(headerAction(on(dsh, "ready"))).toBeNull();
+    expect(headerAction(on(dsh, "error"))).toBe("probe");
+    expect(headerAction(on(codex, "needs_auth"))).toBe("probe");
+    // 本地命令、Codex 不归 OpenDots 装：自己装好后检测
+    expect(headerAction(on(runtime(), "not_installed"))).toBe("probe");
+    expect(headerAction(on(codex, "not_installed"))).toBe("probe");
+    // 停用的不催；注册表刚添加、还没检测过的例外（下一步就是装）
+    expect(headerAction({ ...claude, enabled: false })).toBeNull();
     const reg = runtime({ source: "registry", launch: { ...runtime().launch!, registryId: "gemini-cli", registryVersion: "1.0.0" } });
-    expect(showInstall(reg)).toBe(true);
-    expect(showInstall({ ...reg, status: status({ state: "ready" }) })).toBe(false);
-    // 本地命令、Codex 不归 OpenDots 装
-    expect(showInstall(runtime({ status: status({ state: "not_installed" }) }))).toBe(false);
-    expect(showInstall({ ...codex, status: status({ state: "not_installed" }) })).toBe(false);
+    expect(headerAction(reg)).toBe("install");
+    expect(headerAction({ ...reg, status: status({ state: "ready" }) })).toBeNull();
+    expect(probeLabel(reg)).toBe("检测");
+    expect(probeLabel(codex)).toBe("重新检测");
   });
 
-  it("要留意的一句：Codex 没登录给办法；可用、未知、正在安装的不说", () => {
+  it("默认模型一行：启用着、检测出了结果才露；要选密钥的认得出", () => {
+    expect(showModelRow(codex)).toBe(true);
+    expect(showModelRow({ ...codex, enabled: false })).toBe(false);
+    expect(showModelRow({ ...codex, status: status({ state: "unknown" }) })).toBe(false);
+    expect(showModelRow({ ...codex, status: status({ state: "not_installed" }) })).toBe(false);
+    expect(showModelRow({ ...codex, status: status({ state: "error" }) })).toBe(true);
+    expect(needsSecret(claude)).toBe(true);
+    expect(needsSecret({ ...claude, modelApi: null, claude: { auth: "subscription", configDir: "/x", executable: null } })).toBe(false);
+    expect(needsSecret(dsh)).toBe(false);
+    expect(needsSecret(runtime())).toBe(false);
+    expect(needsSecret(codex)).toBe(false);
+  });
+
+  it("标题旁最多一个种类标签：和名字重复的不标", () => {
+    expect(kindTag(codex)).toBeNull();
+    expect(kindTag(claude)).toBeNull();
+    expect(kindTag(dsh)).toBeNull();
+    expect(kindTag({ ...claude, name: "work" })).toBe("Claude Code");
+    expect(kindTag(runtime())).toBe("ACP 智能体");
+    expect(kindTag(runtime({ name: "a" }))).toBe("ACP 智能体");
+    expect(sourceText(runtime({ source: "registry", launch: { ...runtime().launch!, registryId: "gemini-cli", registryVersion: "1.0.0" } }))).toBe("注册表（gemini-cli 1.0.0）");
+    expect(sourceText(runtime())).toBe("本地命令");
+  });
+
+  it("要留意的一句：Codex 没登录给办法；可用、未知、正在安装、停用的不说", () => {
     expect(attentionText({ ...codex, status: status({ state: "needs_auth", message: "未登录" }) })).toContain("codex login");
-    expect(attentionText(claude)).toBe("还没装 Claude Agent SDK");
+    expect(attentionText({ ...claude, enabled: true })).toBe("还没装 Claude Agent SDK");
+    expect(attentionText(claude)).toBeNull();
     expect(attentionText(codex)).toBeNull();
-    expect(attentionText(runtime({ status: status({ state: "unknown", message: "x" }) }))).toBeNull();
-    expect(attentionText(runtime({ status: status({ state: "not_installed", message: "正在安装……" }) }))).toBeNull();
+    expect(attentionText(runtime({ enabled: true, status: status({ state: "unknown", message: "x" }) }))).toBeNull();
+    expect(attentionText(runtime({ enabled: true, status: status({ state: "not_installed", message: "正在安装……" }) }))).toBeNull();
   });
 
   it("安装的轮询结果：finishedAt 变了才算这一次的；要确认校验和的单独认出来", () => {
@@ -230,6 +280,21 @@ describe("默认条目、模型、档位", () => {
     expect(filled[0]!.supported).toBe(true);
     expect(filled[0]!.text).toContain("由智能体自己实现");
     expect(filled[1]!.text).toBe("不支持，降为只读");
+  });
+
+  it("几档约束强度一样的（Claude 的前三档）：那句话只在列表下面写一次", () => {
+    const v = levelView(claude);
+    expect(v.shared).toHaveLength(1);
+    expect(v.shared[0]!.labels).toBe("只读、每步审批、工作区可写");
+    expect(v.shared[0]!.text).toContain("靠 Claude 自己的权限规则");
+    expect(v.rows.filter((r) => r.text.includes("靠 Claude 自己的权限规则"))).toHaveLength(0);
+    expect(v.rows[3]!.text).toBe(levelRows(claude)[3]!.text);
+    // Codex 的只读、工作区可写也一样（系统沙箱，断网）；不支持的照样写降成哪一档
+    expect(levelView(codex).shared).toEqual([{ labels: "只读、工作区可写", text: "写的范围有系统沙箱，断网，能拒绝读取" }]);
+    expect(levelView(codex).rows.map((r) => r.text)).toEqual(["支持", "不支持，降为只读", "支持", levelRows(codex)[3]!.text]);
+    // 只有一档支持的：不合并
+    expect(levelView(runtime()).shared).toEqual([]);
+    expect(levelView(runtime()).rows).toEqual(levelRows(runtime()));
   });
 });
 
@@ -310,6 +375,21 @@ describe("注册表和本地命令", () => {
     expect(parseLines(" --acp \n\n-v ")).toEqual(["--acp", "-v"]);
     expect(parseEnv("A=1\n B = x=y \n\nbad line\n1X=2")).toEqual({ env: { A: "1", B: "x=y" }, bad: ["bad line", "1X=2"] });
     expect(envText({ A: "1", B: "2" })).toBe("A=1\nB=2");
+  });
+
+  it("卡片里自己保存的几栏：改没改按规整后的比，写错的不交", () => {
+    expect(normalizeLines(" --acp \n\n-v\n")).toBe(normalizeLines("--acp\n-v"));
+    expect(normalizeEnv("B=2\n A = 1 ")).toBe("B=2\nA=1");
+    expect(normalizeEnv("oops")).toBe("oops");
+    expect(secretEnvProblem("DEEPSEEK_API_KEY=deepseek")).toBeNull();
+    expect(secretEnvProblem("oops")).toContain("oops");
+    expect(secretEnvProblem("A=has space")).toBe("密钥名不能有空格和斜杠");
+    const on = { on: true, modeId: " plan ", args: "-r\n", env: "X=1" };
+    const off = { on: false, modeId: "x", args: "", env: "" };
+    expect(levelsFromForm({ read_only: on, ask: off })).toEqual({ read_only: { modeId: "plan", args: ["-r"], env: { X: "1" } } });
+    expect(levelsProblem({ read_only: { ...on, env: "bad" } })).toContain("bad");
+    expect(levelsProblem({ read_only: { ...off, env: "bad" } })).toBeNull();
+    expect(plainQuotes("Google\u2019s \u201Cagent\u201D")).toBe(`Google's "agent"`);
   });
 
   it("填本地命令：名字和命令必填，写错的环境变量拦住，像密钥的只提醒；请求体合 schema", () => {
@@ -401,51 +481,107 @@ describe("页面", () => {
     status: status({ state: "error", message: "协议版本不是 1", version: "2.0.0", versionMessage: "这个智能体没有在 OpenDots 里测试过" }),
   });
 
-  it("每个条目一张卡片：名字、种类、状态、版本提示、启用开关、默认模型；档位和设置收起来", () => {
+  /** 单独渲染一张卡片（可以先把档位、更多设置展开）。 */
+  function card(rt: AgentRuntime, open: { levels?: boolean; config?: boolean } = {}, sys: Partial<SystemInfo> = {}) {
+    const info = { ...system([rt]), ...sys };
+    const env: RuntimeCardEnv = { system: info, settings: DEFAULT_SETTINGS, secretListId: "secrets" };
+    return setup([rt], DEFAULT_SETTINGS, (qc) => qc.setQueryData(qk.system(), info))(createElement(RuntimeCard, { rt, env, open }));
+  }
+
+  it("每张卡片平时只有头一行、默认模型和两个折叠；按钮只在要你做点什么时露", () => {
     const out = setup([codex, claude, dsh, reg, local])(createElement(RuntimesSettings));
-    for (const s of ["外部智能体", "默认外部智能体", "codex", "Codex", "Claude Code", "DeepSeek Harness", "ACP 智能体", "注册表", "本地命令"]) expect(out, s).toContain(s);
-    for (const s of ["可用", "没装", "出错", "未知", "0.169.0", "已登录", "这个智能体没有在 OpenDots 里测试过", "协议版本不是 1", "还没检测过"]) expect(out, s).toContain(s);
+    for (const s of ["外部智能体", "默认外部智能体", "codex", "claude", "deepseek-harness", "gemini-cli", "my-agent"]) expect(out, s).toContain(s);
+    // 标签最多一个：内置的和名字重复不标；你加的只标种类，来源收进更多设置
+    expect(out.match(/class="tag">ACP 智能体</g)).toHaveLength(2);
+    for (const s of ['class="tag">Codex<', 'class="tag">Claude Code<', 'class="tag">DeepSeek Harness<', ">本地命令<", 'class="tag">注册表<']) expect(out, s).not.toContain(s);
+    for (const s of ["可用", "0.169.0", "已登录", "出错", "2.0.0", "这个智能体没有在 OpenDots 里测试过", "协议版本不是 1"]) expect(out, s).toContain(s);
+    // 停用的三个（claude、dsh、刚添加的注册表条目）只写已停用
+    expect(out.match(/已停用/g)).toHaveLength(3);
+    expect(out).not.toContain("还没装 Claude Agent SDK");
     expect(out.match(/role="switch"[^>]*aria-label="启用 /g)).toHaveLength(5);
+    // 默认模型只给启用着、检测出结果的（codex 和出错的 my-agent）
+    expect(out.match(/aria-label="默认模型"/g)).toHaveLength(2);
     expect(out).toContain("gpt-5.1-codex-mini");
-    expect(out.match(/>重新检测</g)).toHaveLength(5);
-    // 安装：Claude（没装）和注册表刚添加的
-    expect(out.match(/>安装</g)).toHaveLength(2);
+    // 出错的露"重新检测"，刚添加的注册表条目露"安装"；别的检测收在每张卡片的"…"里
+    expect(out.match(/>重新检测</g)).toHaveLength(1);
+    expect(out.match(/>安装</g)).toHaveLength(1);
+    expect(out.match(/aria-label="更多操作：/g)).toHaveLength(5);
+    expect(out).not.toContain("set-menu-slot");
     // 档位一行写在折叠开关上，约束强度展开才有
     expect(out).toContain("档位：只读、工作区可写、完全访问");
     expect(out).toContain("档位：只读、每步审批、工作区可写、完全访问");
     expect(out).toContain("档位：完全访问");
     expect(out).not.toContain("能拒绝读取");
     expect(out.match(/>更多设置</g)).toHaveLength(5);
-    // 删除只给你加的条目（两个“…”菜单）
-    expect(out.match(/aria-label="更多操作：/g)).toHaveLength(2);
+    // 没有只读的一行，也没有保存按钮
+    expect(out).not.toContain("没经 OpenDots");
+    expect(out).not.toContain(">保存<");
     expect(out).toContain(">从注册表添加<");
     expect(out).toContain('href="#/settings/runtimes/registry"');
     expect(out).toContain('href="#/settings/runtimes/local"');
   });
 
-  it("模型接口：dsh 写用哪个密钥、经代理；关了代理的写明真密钥会被读到", () => {
-    const out = setup([dsh, local])(createElement(RuntimesSettings));
-    expect(out).toContain('value="deepseek"');
-    expect(out).toContain("经本机代理");
-    // 提醒只在关了代理的那张卡片上（确认框里的同一句不算）
-    expect(out.match(/class="notice danger">真密钥在这个智能体进程的环境变量里/g)).toHaveLength(1);
-    expect(out).toContain("T（密钥 k）");
-    const none = setup([runtime()])(createElement(RuntimesSettings));
-    expect(none).toContain("没经 OpenDots，智能体自己管认证");
+  it("停用的条目：灰点已停用，不写可用、版本、已登录，没有默认模型一行", () => {
+    const out = card({ ...codex, enabled: false });
+    expect(out).toContain("已停用");
+    for (const s of ["可用", "0.169.0", "已登录", "默认模型"]) expect(out, s).not.toContain(s);
+    expect(out).toContain(">更多设置<");
+  });
+
+  it("模型接口：密钥和代理在更多设置里；启用着关了代理的，提醒写在卡片上（只一次）", () => {
+    const d = card(dsh, { config: true });
+    for (const s of ['value="deepseek"', "经本机代理", 'value="dsh"', "https://api.deepseek.com/anthropic", "放进环境变量的密钥"]) expect(d, s).toContain(s);
+    expect(d).not.toContain('class="notice danger"');
+    // 提醒只算卡片上的（确认框里的同一句不算）
+    const warn = /class="notice danger">真密钥在这个智能体进程的环境变量里/g;
+    expect(card(local).match(warn)).toHaveLength(1);
+    expect(card(local)).toContain("T（密钥 k）");
+    expect(card(local, { config: true }).match(warn)).toHaveLength(1);
+    // 停用着的：卡片上不写，展开更多设置在代理开关下面写
+    const offDsh = { ...dsh, modelApi: { ...dsh.modelApi!, useProxy: false } };
+    expect(card(offDsh)).not.toContain('class="notice danger"');
+    expect(card(offDsh, { config: true }).match(warn)).toHaveLength(1);
+    // 没经 OpenDots 的：一个开关，没有只读的一行
+    const none = card(runtime(), { config: true });
+    expect(none).toContain("经 OpenDots 给它模型密钥");
+    expect(none).toContain("本地命令");
+    expect(none).not.toContain("没经 OpenDots");
     expect(none).not.toContain('class="notice danger"');
   });
 
-  it("Claude 的认证：API 密钥选密钥名；订阅登录给登录命令和风险说明", () => {
-    const key = setup([claude])(createElement(RuntimesSettings));
-    for (const s of ["认证", "API 密钥", "订阅登录", "模型密钥"]) expect(key, s).toContain(s);
+  it("Claude 的认证：在更多设置里；订阅登录给登录命令和风险说明，要登录时登录命令露在卡片上", () => {
+    const key = card(claude, { config: true });
+    for (const s of ["认证", "API 密钥", "订阅登录", "模型密钥", "上游地址", "claude 程序"]) expect(key, s).toContain(s);
     expect(key).not.toContain("CLAUDE_CONFIG_DIR");
     const sub = { ...claude, modelApi: null, claude: { auth: "subscription" as const, configDir: "/d/claude/rt_claude/config", executable: null } };
-    const out = setup([sub])(createElement(RuntimesSettings));
+    const out = card(sub, { config: true });
     expect(out).toContain("CLAUDE_CONFIG_DIR=/d/claude/rt_claude/config claude");
     expect(out).toContain("/login");
     expect(out).toContain("Anthropic 的条款要求");
     expect(out).toContain("Claude 挡不住读文件");
     expect(out).not.toContain("模型密钥");
+    expect(card(sub)).not.toContain("CLAUDE_CONFIG_DIR");
+    const needsLogin = { ...sub, enabled: true, status: status({ state: "needs_auth" }) };
+    expect(card(needsLogin)).toContain("CLAUDE_CONFIG_DIR=/d/claude/rt_claude/config claude");
+    expect(card(needsLogin, { config: true }).match(/CLAUDE_CONFIG_DIR=/g)).toHaveLength(1);
+  });
+
+  it("更多设置里没有保存、还原按钮（改了自己保存）；Windows 沙箱只在 Windows 上露", () => {
+    for (const rt of [codex, claude, dsh, local, reg]) {
+      const out = card(rt, { config: true });
+      expect(out, rt.name).not.toContain(">保存<");
+      expect(out, rt.name).not.toContain(">还原<");
+    }
+    const linux = card(codex, { config: true });
+    for (const s of ["codex 程序", "CODEX_HOME"]) expect(linux, s).toContain(s);
+    expect(linux).not.toContain("Windows");
+    expect(card(codex, { config: true }, { platform: "win32" })).toContain("Windows 沙箱");
+  });
+
+  it("档位展开：Claude 前三档共用的那句话只写一次，没有底色的框", () => {
+    const out = card(claude, { levels: true });
+    expect(out.match(/靠 Claude 自己的权限规则/g)).toHaveLength(1);
+    expect(out).toContain("只读、每步审批、工作区可写：写的范围靠 Claude 自己的权限规则");
   });
 
   it("设置页：旧地址 #/settings/codex 也打开外部智能体；左边一项叫外部智能体，没有系统和 Codex", () => {
@@ -456,6 +592,8 @@ describe("页面", () => {
       expect(out).toContain('aria-current="page">外部智能体</a>');
       expect(out).not.toContain("系统和 Codex");
       expect(out).toContain("默认外部智能体");
+      // 两个添加的抽屉浮在内容上面，不把主栏推开
+      expect(out).toContain('class="rt-drawer-float"');
     }
     expect(runtimeDrawerItem("registry")).toBe("registry");
     expect(runtimeDrawerItem("x")).toBeNull();
@@ -481,5 +619,9 @@ describe("页面", () => {
     const out = setup([codex])(createElement(GeneralSettings));
     expect(out).not.toContain("codex 可执行文件");
     for (const s of ["系统", "数据目录", "/home/u/.local/share/opendots", "trigram 分词", "1 个在运行，上限 6"]) expect(out, s).toContain(s);
+    // 自检通过的不画点（点只给状态），git 不重复写 git version
+    expect(out).not.toContain('class="st st-');
+    expect(gitVersion("git version 2.43.0")).toBe("2.43.0");
+    expect(gitVersion(null)).toBeNull();
   });
 });

@@ -2,7 +2,8 @@
 // 设置 → 外部智能体（m4-spec 11.2 第一条，取代原来的"系统和 Codex"）：
 // 最上面是默认外部智能体（settings.agents.defaultRuntime），然后每个条目一张卡片（RuntimeCard），
 // 底下"从注册表添加""填本地命令"两个按钮，在右边的抽屉里打开（#/settings/runtimes/registry、…/local）。
-import { useCallback, useId } from "react";
+// 抽屉一律浮在设置内容上面（宽屏也不把主栏推开：卡片挤到四百多像素宽就乱了）。
+import { useCallback, useEffect, useId, useState } from "react";
 import type { AgentRuntime, Settings } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -26,16 +27,35 @@ export function runtimeDrawerItem(itemId: string | null): RuntimeDrawerItem | nu
   return itemId === "registry" || itemId === "local" ? itemId : null;
 }
 
-/** 默认外部智能体：只列启用、可用的，选了马上保存（PATCH /settings 的 agents 整段）。 */
+/** 默认外部智能体：只列启用、可用的，选了马上保存（PATCH /settings 的 agents 整段），名字旁边短暂写"已保存"。 */
 function DefaultRuntimeRow({ runtimes, settings }: { runtimes: readonly AgentRuntime[]; settings: Settings }) {
+  const [saved, setSaved] = useState(0);
   const save = useCommand((id: string) => commands.settingsUpdate({ agents: { ...settings.agents, defaultRuntime: id } }), {
     invalidate: () => [qk.settings()],
+    onSuccess: () => setSaved((n) => n + 1),
   });
+  const [showSaved, setShowSaved] = useState(false);
+  useEffect(() => {
+    if (saved === 0) return;
+    setShowSaved(true);
+    const h = window.setTimeout(() => setShowSaved(false), 2_000);
+    return () => window.clearTimeout(h);
+  }, [saved]);
   const current = settings.agents.defaultRuntime;
   return (
-    <FormRows>
+    <FormRows className="rt-default">
       <SelectRow
-        label={rtText.defaultRuntime}
+        label={
+          <>
+            {rtText.defaultRuntime}
+            {showSaved && (
+              <span className="rt-saved" role="status">
+                {rtText.saved}
+              </span>
+            )}
+          </>
+        }
+        ariaLabel={rtText.defaultRuntime}
         hint={rtText.defaultRuntimeHint}
         value={current}
         options={defaultRuntimeOptions(runtimes, current)}
@@ -85,21 +105,23 @@ export function RuntimesSettings() {
   );
 }
 
-/** 右边的抽屉：从注册表添加、填本地命令。关上回到 #/settings/runtimes。 */
+/** 右边的抽屉：从注册表添加、填本地命令，浮在设置内容上面（.rt-drawer-float）。关上回到 #/settings/runtimes。 */
 export function RuntimeDrawer({ item }: { item: RuntimeDrawerItem | null }) {
   const close = useCallback(() => navigate(links.settings("runtimes")), []);
   return (
-    <Drawer open={item !== null} onClose={close} label={rtText.section}>
-      {item === "registry" && (
-        <DrawerPanel kicker={rtText.section} title={rtText.addRegistry}>
-          <RegistryList />
-        </DrawerPanel>
-      )}
-      {item === "local" && (
-        <DrawerPanel kicker={rtText.section} title={rtText.addLocal}>
-          <LocalRuntimeForm />
-        </DrawerPanel>
-      )}
-    </Drawer>
+    <div className="rt-drawer-float">
+      <Drawer open={item !== null} onClose={close} label={rtText.section}>
+        {item === "registry" && (
+          <DrawerPanel kicker={rtText.section} title={rtText.addRegistry}>
+            <RegistryList />
+          </DrawerPanel>
+        )}
+        {item === "local" && (
+          <DrawerPanel kicker={rtText.section} title={rtText.addLocal}>
+            <LocalRuntimeForm />
+          </DrawerPanel>
+        )}
+      </Drawer>
+    </div>
   );
 }

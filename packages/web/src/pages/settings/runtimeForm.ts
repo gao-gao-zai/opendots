@@ -9,13 +9,14 @@ import {
   enforcementText,
   isDeepseekHarness,
   needsSpawnApproval,
+  runtimeKindLabel,
   supportedLevels,
 } from "@opendots/contracts";
 import type { AgentPreset, AgentRuntime, RuntimeLaunch, RuntimeLevelLaunch } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { AcpRegistryEntry } from "../../api/runtimes.ts";
 import type { DotKind } from "../../lib/status.ts";
-import { rtText, runtimeStateLabel } from "../../i18n/zh.ts";
+import { rtText, runtimeSourceLabel, runtimeStateLabel } from "../../i18n/zh.ts";
 
 // ---------- 状态 ----------
 
@@ -27,10 +28,31 @@ const STATE_DOT: Record<AgentRuntime["status"]["state"], DotKind> = {
   unknown: "idle",
 };
 
-/** 状态点和字：可用绿、要登录琥珀、出错红、没装和未知灰；刚请它检测、结果还没回来的是"检测中"。 */
-export function runtimeStateView(rt: Pick<AgentRuntime, "status">, probing: boolean): { kind: DotKind; label: string } {
+/**
+ * 状态点和字：可用绿、要登录琥珀、出错红、没装和未知灰；刚请它检测、结果还没回来的是"检测中"。
+ * 停用的一律灰点"已停用"（绿色只给能用的；默认外部智能体的下拉里它也是"现在不可用"）。
+ */
+export function runtimeStateView(rt: Pick<AgentRuntime, "status" | "enabled">, probing: boolean): { kind: DotKind; label: string } {
   if (probing) return { kind: "todo", label: runtimeStateLabel.probing };
+  if (!rt.enabled) return { kind: "idle", label: runtimeStateLabel.disabled };
   return { kind: STATE_DOT[rt.status.state], label: runtimeStateLabel[rt.status.state] };
+}
+
+/** 卡片标题旁的种类标签：和名字重复的不标（codex、claude、deepseek-harness 这几个内置的），最多一个。 */
+export function kindTag(rt: Pick<AgentRuntime, "id" | "kind" | "name">): string | null {
+  const kind = runtimeKindLabel(rt);
+  const words = (s: string) => s.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+  const k = words(kind);
+  const n = words(rt.name);
+  const prefix = (a: string[], b: string[]) => a.length <= b.length && a.every((w, i) => w === b[i]);
+  return n.length > 0 && (prefix(n, k) || prefix(k, n)) ? null : kind;
+}
+
+/** 条目从哪来（ACP 条目"更多设置"里的一行）：注册表的带上编号和版本。 */
+export function sourceText(rt: Pick<AgentRuntime, "source" | "launch">): string {
+  if (rt.source !== "registry") return runtimeSourceLabel[rt.source];
+  const id = [rt.launch?.registryId, rt.launch?.registryVersion].filter(Boolean).join(" ");
+  return id ? `${runtimeSourceLabel.registry}（${id}）` : runtimeSourceLabel.registry;
 }
 
 /** 正在装（服务端排上安装时把 status.message 写成这句，装完换成结果）。 */
@@ -41,17 +63,48 @@ export function canInstall(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): bo
   return rt.kind === "claude" || isDeepseekHarness(rt) || !!rt.launch?.registryId;
 }
 
-/** 什么时候露出"安装"：检测说没装；或者注册表来的、还没检测过（刚添加，先装再检测）。 */
-export function showInstall(rt: AgentRuntime): boolean {
-  if (!canInstall(rt)) return false;
-  if (rt.status.state === "not_installed") return true;
-  return rt.source === "registry" && rt.status.state === "unknown" && rt.status.probedAt === null;
+/**
+ * 卡片头上露出来的按钮（只在要你做点什么的时候）：
+ * - 安装：注册表刚添加、还没检测过的（停用着也露，下一步就是装）；启用着、检测说没装、OpenDots 能装的；
+ * - 检测：启用着、出错或要登录的，没装又不归 OpenDots 装的（你自己装好后再检测）。
+ * 别的时候检测收在"…"菜单里。
+ */
+export function headerAction(rt: AgentRuntime): "install" | "probe" | null {
+  const fresh = rt.source === "registry" && rt.status.state === "unknown" && rt.status.probedAt === null;
+  if (fresh && canInstall(rt)) return "install";
+  if (!rt.enabled) return null;
+  switch (rt.status.state) {
+    case "not_installed":
+      return canInstall(rt) ? "install" : "probe";
+    case "error":
+    case "needs_auth":
+      return "probe";
+    default:
+      return null;
+  }
 }
 
-/** 卡片上要你留意的一句（没装、要登录、出错时检测结果里的说明；Codex 没登录给登录的办法）。可用、未知的不说。 */
+/** 检测按钮的字：检测过的"重新检测"，没检测过的"检测"。 */
+export function probeLabel(rt: Pick<AgentRuntime, "status">): string {
+  return rt.status.probedAt ? rtText.probe : rtText.probeFirst;
+}
+
+/** 默认模型一行：启用着、检测出了结果（可用、要登录、出错）才露；没装、没检测过的选了也没用。 */
+export function showModelRow(rt: Pick<AgentRuntime, "enabled" | "status">): boolean {
+  return rt.enabled && rt.status.state !== "unknown" && rt.status.state !== "not_installed";
+}
+
+/** 要选模型密钥、还没选的（启用前要选好，m4-spec 9.2）。 */
+export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude">): boolean {
+  if (rt.kind === "codex") return false;
+  if (rt.kind === "claude") return rt.claude?.auth !== "subscription" && !rt.modelApi?.secretName;
+  return !!rt.modelApi && !rt.modelApi.secretName;
+}
+
+/** 卡片上要你留意的一句（没装、要登录、出错时检测结果里的说明；Codex 没登录给登录的办法）。可用、未知、停用的不说。 */
 export function attentionText(rt: AgentRuntime): string | null {
   const s = rt.status;
-  if (s.state === "ready" || s.state === "unknown") return null;
+  if (!rt.enabled || s.state === "ready" || s.state === "unknown") return null;
   if (rt.kind === "codex" && s.state === "needs_auth") return rtText.codexLogin;
   return s.message && s.message !== INSTALLING_MESSAGE ? s.message : null;
 }
@@ -90,6 +143,32 @@ export interface LevelRow {
   text: string;
   /** 支持的这一档派活要不要你批准（联网开关关着时）。 */
   approval: boolean;
+}
+
+/** 档位展开后的样子：每档一行；几档的约束强度一样时，那几档只写"支持"（或"派活要你批准"），那句话在列表下面写一次。 */
+export interface LevelView {
+  rows: LevelRow[];
+  shared: { labels: string; text: string }[];
+}
+
+export function levelView(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): LevelView {
+  const rows = levelRows(rt);
+  const count = new Map<string, number>();
+  for (const r of rows) if (r.supported) count.set(r.text, (count.get(r.text) ?? 0) + 1);
+  const sharedTexts = new Set([...count].filter(([, n]) => n > 1).map(([text]) => text));
+  const shared = [...sharedTexts].map((text) => ({
+    text,
+    labels: rows
+      .filter((r) => r.supported && r.text === text)
+      .map((r) => r.label)
+      .join("、"),
+  }));
+  return {
+    rows: rows.map((r) =>
+      r.supported && sharedTexts.has(r.text) ? { ...r, text: r.approval ? rtText.levelApproval : rtText.levelSupported, approval: false } : r,
+    ),
+    shared,
+  };
 }
 
 /** 折叠开关上的一行：只写支持的档位（不支持的、降成哪一档，展开才看）。 */
@@ -237,6 +316,32 @@ export function envText(env: Readonly<Record<string, string>>): string {
     .join("\n");
 }
 
+/** 放进环境变量的密钥：一行一个 环境变量名=密钥名；写错的行、不像密钥名的给一句。 */
+export function secretEnvProblem(text: string): string | null {
+  const { env, bad } = parseEnv(text);
+  if (bad.length) return rtText.envBad(bad[0]!);
+  const wrong = Object.values(env).find((n) => !secretNameOk(n));
+  return wrong !== undefined ? rtText.secretBad : null;
+}
+
+/** 环境变量一栏的问题（写错的行）。 */
+export function envProblem(text: string): string | null {
+  const { bad } = parseEnv(text);
+  return bad.length ? rtText.envBad(bad[0]!) : null;
+}
+
+/** 比较多行文字改没改：参数按一行一个、环境变量按 名字=值 规整以后比（写错的照原样）。 */
+export const normalizeLines = (text: string): string => parseLines(text).join("\n");
+export function normalizeEnv(text: string): string {
+  const p = parseEnv(text);
+  return p.bad.length ? text.trim() : envText(p.env);
+}
+
+/** 注册表里的英文说明常带弯引号（’），中文字体下排得很宽：换成直引号。 */
+export function plainQuotes(text: string): string {
+  return text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+}
+
 /** 名字看着像放密钥的（KEY、TOKEN、SECRET、PASSWORD）：只提醒，不拦。 */
 export function secretLikeEnvNames(env: Readonly<Record<string, string>>): string[] {
   return Object.keys(env).filter((k) => /KEY|TOKEN|SECRET|PASSW/i.test(k));
@@ -361,14 +466,25 @@ export function hasBlockingProblem(p: LaunchFormProblems): boolean {
   return !!(p.name || p.command || p.env);
 }
 
-/** 表单 → launch。base 是原来的（注册表编号、版本、放进环境变量的密钥照旧）。 */
-export function launchFromForm(f: LaunchForm, base: RuntimeLaunch | null): RuntimeLaunch {
+/** 按档位的设置：表单 → launch.levels（只要勾上的）。 */
+export function levelsFromForm(form: Readonly<Record<string, LevelForm>>): Partial<Record<AgentPreset, RuntimeLevelLaunch>> {
   const levels: Partial<Record<AgentPreset, RuntimeLevelLaunch>> = {};
   for (const l of FILLABLE_LEVELS) {
-    const v = f.levels[l];
+    const v = form[l];
     if (!v?.on) continue;
     levels[l] = { modeId: v.modeId.trim() || null, args: parseLines(v.args), env: parseEnv(v.env).env };
   }
+  return levels;
+}
+
+/** 按档位的设置里写错的环境变量（勾上的那几档）。 */
+export function levelsProblem(form: Readonly<Record<string, LevelForm>>): string | null {
+  const bad = FILLABLE_LEVELS.filter((l) => form[l]?.on).flatMap((l) => parseEnv(form[l]!.env).bad);
+  return bad.length ? rtText.envBad(bad[0]!) : null;
+}
+
+/** 表单 → launch。base 是原来的（注册表编号、版本、放进环境变量的密钥照旧）。 */
+export function launchFromForm(f: LaunchForm, base: RuntimeLaunch | null): RuntimeLaunch {
   return {
     command: f.command.trim(),
     args: parseLines(f.args),
@@ -376,7 +492,7 @@ export function launchFromForm(f: LaunchForm, base: RuntimeLaunch | null): Runti
     secretEnv: base?.secretEnv ?? {},
     registryId: base?.registryId ?? null,
     registryVersion: base?.registryVersion ?? null,
-    levels,
+    levels: levelsFromForm(f.levels),
   };
 }
 

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 设置 → 外部智能体的一张卡片（m4-spec 11.2 第一条）：平时只露名字、种类、状态、版本提示、启用开关、默认模型；
-// 档位和约束强度、各家的设置收在两个折叠里。要你做点什么的（没装、要登录、出错、关了代理）才多一行提醒。
-// 改动一律马上提交（runtime.update、settings.update），只有"更多设置"里的几项一起点保存。
-import { Fragment, useEffect, useId, useState } from "react";
+// 设置 → 外部智能体的一张卡片（m4-spec 11.2 第一条）。
+// 平时只露头一行（名字、状态、启用开关、"…"）和默认模型；要你做点什么的（没装、要登录、出错、关了代理）多一行提醒，
+// 头上才露出"安装"或"检测"。档位和约束强度、各家的设置（认证、密钥、代理、命令）收在最下面一行的两个折叠里。
+// 停用的条目只剩头一行和折叠（还能先在"更多设置"里选好密钥再启用）。
+// 保存只有一条规矩：卡片里的改动都自己保存。选的、开关马上交；打字的离开输入框（或按回车）时交，
+// 没填好的不交、在这一行下面说哪里不对；交上了名字旁边短暂写"已保存"。没有保存按钮。
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { PRESET_LABEL, isDeepseekHarness, runtimeKindLabel } from "@opendots/contracts";
+import { PRESET_LABEL, isDeepseekHarness } from "@opendots/contracts";
 import type { AgentRuntime, ClaudeAuth, RuntimeClaude, RuntimeModelApi, Settings, SystemInfo, SystemStatus, WindowsSandboxMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import type { InputOf } from "../../api/commands.ts";
@@ -13,37 +16,50 @@ import { runtimeCommands, useRuntimeInstall } from "../../api/runtimes.ts";
 import { Button } from "../../components/Button.tsx";
 import { Segmented, Switch } from "../../components/Controls.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
-import { FieldRow, FormRows, SelectRow, SwitchRow, TextArea, TextAreaRow, TextField, TextRow } from "../../components/fields.tsx";
+import { FieldRow, FormRows, SelectRow, TextArea, TextField } from "../../components/fields.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import { StatusDot, Tag } from "../../components/Status.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
-import { rtText, runtimeSourceLabel, t, windowsSandboxMode } from "../../i18n/zh.ts";
+import { rtText, windowsSandboxMode } from "../../i18n/zh.ts";
 import {
   FILLABLE_LEVELS,
   INSTALLING_MESSAGE,
   attentionText,
   claudeConfigDir,
   claudeLoginCommand,
+  envProblem,
   envText,
   errorMessage,
-  hasBlockingProblem,
+  headerAction,
+  kindTag,
   launchFormFrom,
-  launchFormProblems,
-  launchFromForm,
-  levelRows,
+  levelView,
+  levelsFromForm,
+  levelsProblem,
   modelOptions,
+  needsSecret,
+  normalizeEnv,
+  normalizeLines,
   parseEnv,
+  parseLines,
+  probeLabel,
   proxyOffLaunch,
   realKeyInEnv,
+  runtimeNameProblem,
   runtimeStateView,
+  secretEnvProblem,
   secretEnvText,
+  secretLikeEnvNames,
   secretNameOk,
-  showInstall,
+  showModelRow,
+  sourceText,
   supportedLevelsText,
+  RUNTIME_NAME_MAX,
 } from "./runtimeForm.ts";
-import type { LaunchForm, LevelForm } from "./runtimeForm.ts";
+import type { LevelForm } from "./runtimeForm.ts";
 
 type UpdateBody = Omit<InputOf<"runtime.update">, "runtimeId">;
+type CodexSettings = Settings["codex"];
 
 /** 卡片要用到的页面级数据。 */
 export interface RuntimeCardEnv {
@@ -55,9 +71,11 @@ export interface RuntimeCardEnv {
 
 /** 请它检测后多久还没有结果就不再显示"检测中"（dsh 冷启动约 8 秒，Claude 要起独立进程）。 */
 const PROBE_WAIT_MS = 120_000;
+/** "已保存"亮多久。 */
+const SAVED_MS = 2_000;
 
 /**
- * "检测中"只有网页自己知道：条目上没有这个状态。点了重新检测、启用、改了启动命令或认证之后记下当时的检测结果，
+ * "检测中"只有网页自己知道：条目上没有这个状态。点了检测、启用、改了启动命令或认证之后记下当时的检测结果，
  * 检测结果变了（事件流带来新的快照）或者等太久，就不算在检测了。
  */
 function useProbeMark(rt: AgentRuntime) {
@@ -74,8 +92,35 @@ function useProbeMark(rt: AgentRuntime) {
   return { probing: mark !== null && mark === key, mark: () => setMark(key), clear: () => setMark(null) };
 }
 
-/** runtime.update：改了会触发检测的（启用、启动命令、认证、模型接口）先标上"检测中"，服务端说没排检测就去掉。 */
-function useRuntimeUpdate(rt: AgentRuntime, probe: ReturnType<typeof useProbeMark>) {
+type ProbeMark = ReturnType<typeof useProbeMark>;
+
+/** 交上了以后短暂亮一下"已保存"（连着交几次，从最后一次算）。 */
+function useSavedFlash() {
+  const [n, setN] = useState(0);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (n === 0) return;
+    setOn(true);
+    const h = window.setTimeout(() => setOn(false), SAVED_MS);
+    return () => window.clearTimeout(h);
+  }, [n]);
+  return { on, flash: () => setN((x) => x + 1) };
+}
+
+/** 一项设置的提交情况：正在交、出错、刚交上。 */
+interface Saver {
+  isPending: boolean;
+  error: unknown;
+  saved: boolean;
+  reset: () => void;
+}
+
+/**
+ * runtime.update：改了会触发检测的（启用、启动命令、认证、模型接口）先标上"检测中"，服务端说没排检测就去掉。
+ * 每一行用自己的一份，出错、"已保存"都只算这一行的。
+ */
+function useRuntimeUpdate(rt: AgentRuntime, probe: ProbeMark) {
+  const flash = useSavedFlash();
   const cmd = useCommand((b: UpdateBody) => runtimeCommands.update(rt.id, b), {
     invalidate: () => [qk.runtimes(), qk.system()],
     onSuccess: (res) => {
@@ -85,9 +130,43 @@ function useRuntimeUpdate(rt: AgentRuntime, probe: ReturnType<typeof useProbeMar
   const send = (b: UpdateBody, after?: () => void) => {
     const probes = b.enabled === true || b.launch !== undefined || b.modelApi !== undefined || b.claude !== undefined;
     if (probes) probe.mark();
-    cmd.mutate(b, { onError: () => probe.clear(), onSuccess: () => after?.() });
+    cmd.mutate(b, {
+      onError: () => probe.clear(),
+      onSuccess: () => {
+        flash.flash();
+        after?.();
+      },
+    });
   };
-  return { ...cmd, send };
+  return { ...cmd, send, saved: flash.on };
+}
+
+/** Codex 的几项在设置里（settings.codex，m4-spec 2.2）：整段 codex 一起交，别的几项照服务端现在的值。 */
+function useCodexSave(env: RuntimeCardEnv) {
+  const flash = useSavedFlash();
+  const cmd = useCommand((patch: Partial<CodexSettings>) => commands.settingsUpdate({ codex: { ...env.settings?.codex, ...patch } }), {
+    invalidate: () => [qk.settings()],
+  });
+  const send = (patch: Partial<CodexSettings>) => cmd.mutate(patch, { onSuccess: () => flash.flash() });
+  return { ...cmd, send, saved: flash.on };
+}
+
+/** 名字后面短暂的"已保存"。 */
+function Saved({ on }: { on: boolean }) {
+  return on ? (
+    <span className="rt-saved" role="status">
+      {rtText.saved}
+    </span>
+  ) : null;
+}
+
+function withSaved(label: string, on: boolean): ReactNode {
+  return (
+    <>
+      {label}
+      <Saved on={on} />
+    </>
+  );
 }
 
 /** 一行里的一段提醒（琥珀点；danger 红点）。 */
@@ -119,15 +198,133 @@ function Toggle({ open, onToggle, children }: { open: boolean; onToggle: () => v
   );
 }
 
-// ---------- 头一行：名字、种类、状态、操作 ----------
+// ---------- 自己保存的一行文字 ----------
+
+interface AutoTextProps {
+  label: string;
+  hint?: ReactNode;
+  /** 服务端现在的值。 */
+  value: string;
+  saver: Saver;
+  onSave: (text: string) => void;
+  /** 交之前查一遍；返回一句话就不交，写在这一行下面。 */
+  validate?: (text: string) => string | null;
+  /** 比较改没改之前怎么规整（默认去掉首尾空白）。 */
+  normalize?: (text: string) => string;
+  mono?: boolean;
+  placeholder?: string;
+  maxLength?: number;
+  /** 候选（<datalist> 的 id）。 */
+  list?: string;
+  /** 给了就是多行框（名字在上，框占满一行）。 */
+  rows?: number;
+}
+
+const trimText = (s: string) => s.trim();
+
+/** 一行文字：离开输入框或按回车（多行框只看离开）时自己保存；没改的、没填好的不交。 */
+function AutoTextRow({ label, hint, value, saver, onSave, validate, normalize = trimText, mono, placeholder, maxLength, list, rows }: AutoTextProps) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const sent = useRef<string | null>(null);
+  // 服务端的值变了（交上了，或者别处改了）：草稿作废
+  useEffect(() => {
+    setDraft(null);
+    setProblem(null);
+    sent.current = null;
+  }, [value]);
+  const multiline = rows !== undefined;
+  const text = draft ?? value;
+  const commit = () => {
+    if (draft === null || saver.isPending) return;
+    const next = multiline ? draft : draft.trim();
+    const p = validate?.(next) ?? null;
+    setProblem(p);
+    if (p) return;
+    const norm = normalize(next);
+    if (norm === normalize(value)) {
+      setDraft(null);
+      return;
+    }
+    if (sent.current === norm) return;
+    sent.current = norm;
+    onSave(next);
+  };
+  const edit = (v: string) => {
+    setDraft(v);
+    setProblem(null);
+    sent.current = null;
+    if (saver.error) saver.reset();
+  };
+  const error = problem ?? (saver.error ? errorMessage(saver.error) : undefined);
+  const hintId = hint ? `${id}-d` : undefined;
+  const errorId = error ? `${id}-e` : undefined;
+  const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
+  return (
+    <FieldRow label={withSaved(label, saver.saved)} hint={hint} htmlFor={id} hintId={hintId} error={error} errorId={errorId} stacked={multiline}>
+      {multiline ? (
+        <textarea
+          id={id}
+          className={mono ? "mono" : undefined}
+          rows={rows}
+          value={text}
+          placeholder={placeholder}
+          spellCheck={false}
+          aria-describedby={describedBy}
+          aria-invalid={error ? true : undefined}
+          onChange={(e) => edit(e.target.value)}
+          onBlur={commit}
+        />
+      ) : (
+        <input
+          id={id}
+          className={`input set-text${mono ? " mono" : ""}`}
+          value={text}
+          placeholder={placeholder}
+          maxLength={maxLength}
+          list={list}
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={describedBy}
+          aria-invalid={error ? true : undefined}
+          onChange={(e) => edit(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            commit();
+          }}
+        />
+      )}
+    </FieldRow>
+  );
+}
+
+/** 改条目的一行文字（自己一份 runtime.update）。 */
+function RtTextRow({ rt, probe, toBody, ...rest }: Omit<AutoTextProps, "saver" | "onSave"> & { rt: AgentRuntime; probe: ProbeMark; toBody: (text: string) => UpdateBody }) {
+  const update = useRuntimeUpdate(rt, probe);
+  return <AutoTextRow {...rest} saver={update} onSave={(text) => update.send(toBody(text))} />;
+}
+
+/** 改 settings.codex 的一行文字。 */
+function CodexTextRow({ env, toPatch, ...rest }: Omit<AutoTextProps, "saver" | "onSave"> & { env: RuntimeCardEnv; toPatch: (text: string) => Partial<CodexSettings> }) {
+  const save = useCodexSave(env);
+  return <AutoTextRow {...rest} saver={save} onSave={(text) => save.send(toPatch(text))} />;
+}
+
+// ---------- 头一行：名字、状态、操作 ----------
 
 function StatusLine({ rt, probing, env }: { rt: AgentRuntime; probing: boolean; env: RuntimeCardEnv }) {
   const view = runtimeStateView(rt, probing);
   const parts: ReactNode[] = [<StatusDot key="st" kind={view.kind} label={view.label} />];
-  if (rt.status.version) parts.push(<span key="v" className="mono">{rt.status.version}</span>);
-  if (rt.kind === "codex" && rt.status.state === "ready" && env.system?.codex.loggedIn) parts.push(<span key="l">{rtText.loggedIn}</span>);
-  if (rt.status.versionMessage) parts.push(<span key="vm">{rt.status.versionMessage}</span>);
-  if (!rt.status.probedAt && !probing) parts.push(<span key="n">{rtText.never}</span>);
+  // 停用的只写"已停用"：版本、版本提示、已登录这些是给能用的看的
+  if (rt.enabled) {
+    if (rt.status.version) parts.push(<span key="v">{rt.status.version}</span>);
+    if (rt.kind === "codex" && rt.status.state === "ready" && env.system?.codex.loggedIn) parts.push(<span key="l">{rtText.loggedIn}</span>);
+    if (rt.status.versionMessage) parts.push(<span key="vm">{rt.status.versionMessage}</span>);
+    if (!rt.status.probedAt && !probing) parts.push(<span key="n">{rtText.never}</span>);
+  }
   return (
     <div className="rt-status">
       {parts.map((p, i) => (
@@ -142,27 +339,25 @@ function StatusLine({ rt, probing, env }: { rt: AgentRuntime; probing: boolean; 
 
 // ---------- 默认模型 ----------
 
-function ModelRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ReturnType<typeof useProbeMark> }) {
+function ModelRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
   const update = useRuntimeUpdate(rt, probe);
-  const settings = env.settings;
-  // Codex 的默认模型在设置里（m4-spec 2.2），整段 codex 一起交（别的几项照服务端现在的值）。
-  const codexSave = useCommand((m: string | null) => commands.settingsUpdate({ codex: { ...settings?.codex, defaultModel: m } }), {
-    invalidate: () => [qk.settings()],
-  });
+  const codexSave = useCodexSave(env);
   const isCodex = rt.kind === "codex";
-  const current = isCodex ? (settings?.codex.defaultModel ?? null) : rt.defaultModel;
+  // Codex 的默认模型在设置里（m4-spec 2.2）
+  const current = isCodex ? (env.settings?.codex.defaultModel ?? null) : rt.defaultModel;
   const models = isCodex && rt.status.models.length === 0 ? (env.system?.codex.models ?? []) : rt.status.models;
-  const error = isCodex ? codexSave.error : update.error;
+  const saver = isCodex ? codexSave : update;
   return (
     <SelectRow
-      label={rtText.defaultModel}
+      label={withSaved(rtText.defaultModel, saver.saved)}
+      ariaLabel={rtText.defaultModel}
       value={current ?? ""}
       options={modelOptions(models, current)}
-      disabled={isCodex ? !settings || codexSave.isPending : update.isPending}
-      error={error ? errorMessage(error) : undefined}
+      disabled={isCodex ? !env.settings || codexSave.isPending : update.isPending}
+      error={saver.error ? errorMessage(saver.error) : undefined}
       onChange={(v) => {
         const m = v || null;
-        if (isCodex) codexSave.mutate(m);
+        if (isCodex) codexSave.send({ defaultModel: m });
         else update.send({ defaultModel: m });
       }}
     />
@@ -171,86 +366,43 @@ function ModelRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; p
 
 // ---------- 模型密钥、代理（m4-spec 9.2） ----------
 
-/** 密钥名：输入框带候选（各处引用过的名字），改了才出现"保存"。 */
-function SecretRow({ value, listId, pending, error, onSave }: { value: string | null; listId: string; pending: boolean; error: unknown; onSave: (name: string | null) => void }) {
-  const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  useEffect(() => setDraft(null), [value]);
-  const text = draft ?? value ?? "";
-  const name = text.trim();
-  const changed = draft !== null && name !== (value ?? "");
-  const bad = name !== "" && !secretNameOk(name);
-  const save = () => {
-    if (changed && !bad && !pending) onSave(name || null);
-  };
+/** 密钥名：输入框带候选（各处引用过的名字）。 */
+function SecretRow({ rt, probe, env, value, toBody }: { rt: AgentRuntime; probe: ProbeMark; env: RuntimeCardEnv; value: string | null; toBody: (name: string | null) => UpdateBody }) {
   return (
-    <FieldRow
+    <RtTextRow
+      rt={rt}
+      probe={probe}
       label={rtText.secret}
       hint={value ? undefined : rtText.secretHint}
-      htmlFor={id}
-      error={bad ? rtText.secretBad : error ? errorMessage(error) : undefined}
-    >
-      <span className="set-inline-ctl">
-        <input
-          id={id}
-          className="input set-text mono"
-          list={listId}
-          value={text}
-          placeholder={rtText.secretPlaceholder}
-          autoComplete="off"
-          spellCheck={false}
-          aria-invalid={bad || undefined}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter") return;
-            e.preventDefault();
-            save();
-          }}
-        />
-        {changed && (
-          <Button size="sm" disabled={bad || pending} onClick={save}>
-            {pending ? t.common.saving : rtText.save}
-          </Button>
-        )}
-      </span>
-    </FieldRow>
+      value={value ?? ""}
+      mono
+      list={env.secretListId}
+      placeholder={rtText.secretPlaceholder}
+      validate={(name) => (name !== "" && !secretNameOk(name) ? rtText.secretBad : null)}
+      toBody={(name) => toBody(name || null)}
+    />
   );
 }
 
-/** dsh、其他 ACP 的模型接口：用哪个密钥、经不经本机代理；关了代理写明真密钥会被同一用户的 Agent 读到。 */
-function ModelApiRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ReturnType<typeof useProbeMark> }) {
-  const secret = useRuntimeUpdate(rt, probe);
-  const proxy = useRuntimeUpdate(rt, probe);
-  const [confirmOff, setConfirmOff] = useState(false);
-  const api = rt.modelApi;
+/** 真密钥进了环境变量的提醒（m4-spec 9.2 末段）。 */
+function ProxyOffNote({ rt }: { rt: AgentRuntime }) {
   const pairs = secretEnvText(rt.launch?.secretEnv ?? {});
-  const warning = realKeyInEnv(rt) && (
+  return (
     <NoteRow danger>
       {rtText.proxyOffWarning}
       {pairs && ` ${rtText.proxyOffSecrets(pairs)}`}
     </NoteRow>
   );
-  if (!api) {
-    return (
-      <>
-        <FieldRow label={rtText.secret}>
-          <span className="muted">{rtText.noModelApi}</span>
-        </FieldRow>
-        {warning}
-      </>
-    );
-  }
+}
+
+/** 经不经本机代理：关掉要确认，顺手把密钥放进它认的环境变量。 */
+function ProxyRow({ rt, api, probe }: { rt: AgentRuntime; api: RuntimeModelApi; probe: ProbeMark }) {
+  const proxy = useRuntimeUpdate(rt, probe);
+  const [confirmOff, setConfirmOff] = useState(false);
   const moving = proxyOffLaunch(rt);
   return (
     <>
-      <SecretRow
-        value={api.secretName}
-        listId={env.secretListId}
-        pending={secret.isPending}
-        error={secret.error}
-        onSave={(secretName) => secret.send({ modelApi: { ...api, secretName } })}
-      />
-      <FieldRow label={rtText.proxy} hint={api.useProxy ? rtText.proxyHint : undefined}>
+      <FieldRow label={withSaved(rtText.proxy, proxy.saved)} hint={api.useProxy ? rtText.proxyHint : undefined} error={!confirmOff && proxy.error ? errorMessage(proxy.error) : undefined}>
         <Switch
           checked={api.useProxy}
           label={rtText.proxy}
@@ -262,8 +414,6 @@ function ModelApiRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEn
           }}
         />
       </FieldRow>
-      {warning}
-      {!confirmOff && <ErrorRow error={proxy.error} />}
       <ConfirmDialog
         open={confirmOff}
         title={rtText.proxyOffTitle}
@@ -283,20 +433,58 @@ function ModelApiRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEn
   );
 }
 
+/** dsh、经 OpenDots 给密钥的 ACP：用哪个密钥、经不经本机代理。停用着关了代理的，提醒写在这里（启用着的写在卡片上）。 */
+function ModelApiRows({ rt, api, env, probe }: { rt: AgentRuntime; api: RuntimeModelApi; env: RuntimeCardEnv; probe: ProbeMark }) {
+  return (
+    <>
+      <SecretRow rt={rt} probe={probe} env={env} value={api.secretName} toBody={(secretName) => ({ modelApi: { ...api, secretName } })} />
+      <ProxyRow rt={rt} api={api} probe={probe} />
+      {!rt.enabled && realKeyInEnv(rt) && <ProxyOffNote rt={rt} />}
+    </>
+  );
+}
+
 // ---------- Claude 的认证（m4-spec 5.6） ----------
 
-function ClaudeAuthRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ReturnType<typeof useProbeMark> }) {
-  const auth = useRuntimeUpdate(rt, probe);
-  const secret = useRuntimeUpdate(rt, probe);
-  const claude: RuntimeClaude = rt.claude ?? { auth: "api_key", configDir: null, executable: null };
+const NO_CLAUDE: RuntimeClaude = { auth: "api_key", configDir: null, executable: null };
+const ANTHROPIC_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
+
+/** 订阅登录：在你自己的终端里跑的命令；条目上还没记配置目录的，给一个"用这个配置目录"。 */
+function LoginRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const update = useRuntimeUpdate(rt, probe);
+  const claude = rt.claude ?? NO_CLAUDE;
   const sys = env.system;
-  const defaultDir = sys ? claudeConfigDir(sys.dataDir, sys.platform, rt.id) : null;
+  const dir = claude.configDir ?? (sys ? claudeConfigDir(sys.dataDir, sys.platform, rt.id) : null);
+  return (
+    <FieldRow label={rtText.login} hint={rtText.loginHint} stacked error={update.error ? errorMessage(update.error) : undefined}>
+      {dir && <div className="cmd">{claudeLoginCommand(dir, sys?.platform ?? "linux", claude.executable)}</div>}
+      {!claude.configDir && dir && (
+        <div>
+          <Button size="sm" disabled={update.isPending} onClick={() => update.send({ claude: { ...claude, configDir: dir } })}>
+            {rtText.useDir}
+          </Button>
+        </div>
+      )}
+    </FieldRow>
+  );
+}
+
+/** 卡片上露不露登录命令：启用着、订阅登录、检测说要登录。 */
+function loginOnFace(rt: AgentRuntime): boolean {
+  return rt.enabled && rt.kind === "claude" && rt.claude?.auth === "subscription" && rt.status.state === "needs_auth";
+}
+
+function ClaudeConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const auth = useRuntimeUpdate(rt, probe);
+  const claude = rt.claude ?? NO_CLAUDE;
+  const sys = env.system;
   const [noDir, setNoDir] = useState(false);
   const choose = (v: ClaudeAuth) => {
     if (v === claude.auth) return;
     setNoDir(false);
+    auth.reset();
     if (v === "subscription") {
-      const configDir = claude.configDir ?? defaultDir;
+      const configDir = claude.configDir ?? (sys ? claudeConfigDir(sys.dataDir, sys.platform, rt.id) : null);
       if (!configDir) {
         setNoDir(true);
         return;
@@ -307,10 +495,10 @@ function ClaudeAuthRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCard
       auth.send({ claude: { ...claude, auth: v, configDir: null } });
     }
   };
-  const dir = claude.configDir ?? defaultDir;
+  const api = rt.modelApi;
   return (
     <>
-      <FieldRow label={rtText.auth} error={noDir ? rtText.noConfigDir : auth.error ? errorMessage(auth.error) : undefined}>
+      <FieldRow label={withSaved(rtText.auth, auth.saved)} error={noDir ? rtText.noConfigDir : auth.error ? errorMessage(auth.error) : undefined}>
         <Segmented<ClaudeAuth>
           label={rtText.auth}
           value={claude.auth}
@@ -322,42 +510,49 @@ function ClaudeAuthRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCard
         />
       </FieldRow>
       {claude.auth === "api_key" ? (
-        <SecretRow
-          value={rt.modelApi?.secretName ?? null}
-          listId={env.secretListId}
-          pending={secret.isPending}
-          error={secret.error}
-          onSave={(secretName) => secret.send({ modelApi: { ...(rt.modelApi ?? ANTHROPIC_API), secretName } })}
-        />
+        <>
+          <SecretRow rt={rt} probe={probe} env={env} value={api?.secretName ?? null} toBody={(secretName) => ({ modelApi: { ...(api ?? ANTHROPIC_API), secretName } })} />
+          {api && (
+            <RtTextRow
+              rt={rt}
+              probe={probe}
+              label={rtText.upstream}
+              hint={rtText.upstreamHint}
+              value={api.upstreamUrl}
+              mono
+              validate={(v) => (v ? null : rtText.needUpstream)}
+              toBody={(upstreamUrl) => ({ modelApi: { ...api, upstreamUrl } })}
+            />
+          )}
+        </>
       ) : (
         <>
-          <FieldRow label={rtText.login} hint={rtText.loginHint} stacked>
-            {dir && <div className="cmd">{claudeLoginCommand(dir, sys?.platform ?? "linux", claude.executable)}</div>}
-            {!claude.configDir && dir && (
-              <div>
-                <Button size="sm" disabled={auth.isPending} onClick={() => auth.send({ claude: { ...claude, configDir: dir } })}>
-                  {rtText.useDir}
-                </Button>
-              </div>
-            )}
-          </FieldRow>
+          {!loginOnFace(rt) && <LoginRow rt={rt} env={env} probe={probe} />}
           <NoteRow>{rtText.subscriptionRisk}</NoteRow>
         </>
       )}
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={rtText.claudeExecutable}
+        hint={rtText.claudeExecutableHint}
+        value={claude.executable ?? ""}
+        mono
+        toBody={(v) => ({ claude: { ...claude, executable: v || null } })}
+      />
     </>
   );
 }
-
-const ANTHROPIC_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
 
 // ---------- 档位和约束强度（m4-spec 3.2，按这个条目展开） ----------
 
 function LevelsRow({ rt }: { rt: AgentRuntime }) {
   const generic = rt.kind === "acp" && !isDeepseekHarness(rt);
+  const view = levelView(rt);
   return (
     <div className="set-row rt-levels">
       <dl className="rt-level-list">
-        {levelRows(rt).map((r) => (
+        {view.rows.map((r) => (
           <Fragment key={r.level}>
             <dt>{r.label}</dt>
             <dd className={r.supported ? undefined : "muted"}>
@@ -367,6 +562,11 @@ function LevelsRow({ rt }: { rt: AgentRuntime }) {
           </Fragment>
         ))}
       </dl>
+      {view.shared.map((s) => (
+        <div key={s.text} className="rt-level-shared">
+          {rtText.levelsShared(s.labels, s.text)}
+        </div>
+      ))}
       <div className="set-note">
         {rtText.levelsNote}
         {generic && rtText.levelsAcpNote}
@@ -377,67 +577,6 @@ function LevelsRow({ rt }: { rt: AgentRuntime }) {
 
 // ---------- 更多设置 ----------
 
-/** 更多设置的最后一行：没保存的改动、保存出错、已保存。 */
-function SaveRow({
-  dirty,
-  pending,
-  saved,
-  error,
-  problem,
-  onSave,
-  onReset,
-}: {
-  dirty: boolean;
-  pending: boolean;
-  saved: boolean;
-  error: unknown;
-  problem: string | null;
-  onSave: () => void;
-  onReset: () => void;
-}) {
-  return (
-    <div className="set-row rt-save">
-      {!!error && (
-        <div className="set-row-err">
-          <ErrorBox error={error} />
-        </div>
-      )}
-      <span className={`rt-save-msg${problem ? " set-err-text" : ""}`} role="status">
-        {problem ?? (saved && !dirty ? rtText.saved : "")}
-      </span>
-      <Button size="sm" disabled={!dirty || pending} onClick={onReset}>
-        {t.settings.revert}
-      </Button>
-      <Button size="sm" variant="primary" disabled={!dirty || pending || !!problem} onClick={onSave}>
-        {pending ? t.common.saving : rtText.save}
-      </Button>
-    </div>
-  );
-}
-
-/** 草稿：没动过时是 null，跟着服务端的值走；保存成功后清掉。 */
-function useDraft<T>(fromServer: () => T) {
-  const [draft, setDraft] = useState<T | null>(null);
-  const [saved, setSaved] = useState(false);
-  const server = fromServer();
-  const value = draft ?? server;
-  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(server);
-  return {
-    value,
-    dirty,
-    saved,
-    set: (v: T) => {
-      setSaved(false);
-      setDraft(v);
-    },
-    reset: () => setDraft(null),
-    done: () => {
-      setDraft(null);
-      setSaved(true);
-    },
-  };
-}
-
 const SANDBOX_OPTIONS = (Object.keys(windowsSandboxMode) as WindowsSandboxMode[]).map((v) => ({ value: v, label: windowsSandboxMode[v] }));
 
 type SandboxState = NonNullable<SystemStatus["codex"]["windowsSandbox"]>;
@@ -447,23 +586,19 @@ function asSandbox(v: unknown): SandboxState | null {
   return s && typeof s === "object" && typeof s.mode === "string" ? (s as SandboxState) : null;
 }
 
-/** Windows 沙箱的状态和初始化入口（原来"系统和 Codex"里的那一块）；不是 Windows 的只写一句。 */
-function SandboxRow({ system }: { system: SystemInfo | undefined }) {
+function sandboxLabel(mode: string | undefined): string {
+  return mode && mode in windowsSandboxMode ? windowsSandboxMode[mode as WindowsSandboxMode] : (mode ?? "—");
+}
+
+/** Windows 沙箱的状态和初始化入口（原来"系统和 Codex"里的那一块）。只在 Windows 上露。 */
+function SandboxRow({ sb }: { sb: SandboxState | null }) {
   const setup = useCommand(() => commands.windowsSandboxSetup(), { invalidate: () => [qk.system()] });
-  const sb = asSandbox(system?.codex.windowsSandbox);
-  if (system?.platform !== "win32" && !sb) {
-    return (
-      <FieldRow label={rtText.sandboxState}>
-        <span className="muted">{rtText.notWindows}</span>
-      </FieldRow>
-    );
-  }
   return (
     <FieldRow label={rtText.sandboxState} hint={rtText.sandboxSetupHint}>
       <span className="set-inline-ctl">
         {sb && (
           <span className="set-inline">
-            {label(sb.mode)}
+            {sandboxLabel(sb.mode)}
             {sb.effective ? `（实际用 ${sb.effective}）` : ""}
             {sb.readiness && <span className="muted">{sb.readiness}</span>}
             {sb.probeOk !== null && (
@@ -484,124 +619,86 @@ function SandboxRow({ system }: { system: SystemInfo | undefined }) {
   );
 }
 
-function label(mode: string | undefined): string {
-  return mode && mode in windowsSandboxMode ? windowsSandboxMode[mode as WindowsSandboxMode] : (mode ?? "—");
-}
-
-/** Codex：程序、CODEX_HOME、Windows 沙箱（settings.codex，m4-spec 2.2）。 */
+/** Codex：程序、CODEX_HOME；在 Windows 上（或者后台报了沙箱状态）还有 Windows 沙箱两行（settings.codex，m4-spec 2.2）。 */
 function CodexConfig({ env }: { env: RuntimeCardEnv }) {
   const cur = env.settings?.codex;
-  const d = useDraft(() => ({ binary: cur?.binary ?? "", codexHome: cur?.codexHome ?? "", windowsSandbox: cur?.windowsSandbox ?? ("auto" as WindowsSandboxMode) }));
-  const save = useCommand(
-    (v: typeof d.value) =>
-      commands.settingsUpdate({ codex: { ...cur, binary: v.binary.trim() || null, codexHome: v.codexHome.trim() || null, windowsSandbox: v.windowsSandbox } }),
-    { invalidate: () => [qk.settings()], onSuccess: () => d.done() },
-  );
-  const v = d.value;
+  const sandbox = useCodexSave(env);
+  const sb = asSandbox(env.system?.codex.windowsSandbox);
+  const windows = env.system?.platform === "win32" || !!sb;
   return (
     <>
-      <TextRow label={rtText.codexBinary} hint={rtText.codexBinaryHint} mono wide value={v.binary} onChange={(binary) => d.set({ ...v, binary })} />
-      <TextRow label="CODEX_HOME" hint={rtText.codexHomeHint} mono wide value={v.codexHome} onChange={(codexHome) => d.set({ ...v, codexHome })} />
-      <SelectRow
-        label={rtText.windowsSandbox}
-        hint={rtText.windowsSandboxHint}
-        value={v.windowsSandbox}
-        options={SANDBOX_OPTIONS}
-        onChange={(windowsSandbox) => d.set({ ...v, windowsSandbox })}
-      />
-      <SandboxRow system={env.system} />
-      <SaveRow
-        dirty={d.dirty}
-        pending={save.isPending}
-        saved={d.saved}
-        error={save.error}
-        problem={null}
-        onSave={() => save.mutate(v)}
-        onReset={() => {
-          save.reset();
-          d.reset();
-        }}
-      />
+      <CodexTextRow env={env} label={rtText.codexBinary} hint={rtText.codexBinaryHint} mono value={cur?.binary ?? ""} toPatch={(v) => ({ binary: v || null })} />
+      <CodexTextRow env={env} label="CODEX_HOME" hint={rtText.codexHomeHint} mono value={cur?.codexHome ?? ""} toPatch={(v) => ({ codexHome: v || null })} />
+      {windows && (
+        <>
+          <SelectRow
+            label={withSaved(rtText.windowsSandbox, sandbox.saved)}
+            ariaLabel={rtText.windowsSandbox}
+            value={cur?.windowsSandbox ?? "auto"}
+            options={SANDBOX_OPTIONS}
+            disabled={!cur || sandbox.isPending}
+            error={sandbox.error ? errorMessage(sandbox.error) : undefined}
+            onChange={(windowsSandbox) => sandbox.send({ windowsSandbox })}
+          />
+          <SandboxRow sb={sb} />
+        </>
+      )}
     </>
   );
 }
 
-/** Claude：claude 程序；用 API 密钥的还有上游地址。 */
-function ClaudeConfig({ rt, probe }: { rt: AgentRuntime; probe: ReturnType<typeof useProbeMark> }) {
-  const update = useRuntimeUpdate(rt, probe);
-  const claude: RuntimeClaude = rt.claude ?? { auth: "api_key", configDir: null, executable: null };
-  const d = useDraft(() => ({ executable: claude.executable ?? "", upstreamUrl: rt.modelApi?.upstreamUrl ?? "" }));
-  const v = d.value;
-  const apiKey = claude.auth === "api_key";
-  const problem = apiKey && !v.upstreamUrl.trim() ? rtText.needUpstream : null;
+/** 放进环境变量的密钥（没经代理时用）。 */
+function SecretEnvRow({ rt, probe }: { rt: AgentRuntime; probe: ProbeMark }) {
+  const launch = rt.launch;
+  if (!launch) return null;
   return (
-    <>
-      <TextRow label={rtText.claudeExecutable} hint={rtText.claudeExecutableHint} mono wide value={v.executable} onChange={(executable) => d.set({ ...v, executable })} />
-      {apiKey && <TextRow label={rtText.upstream} hint={rtText.upstreamHint} mono wide value={v.upstreamUrl} onChange={(upstreamUrl) => d.set({ ...v, upstreamUrl })} />}
-      <SaveRow
-        dirty={d.dirty}
-        pending={update.isPending}
-        saved={d.saved}
-        error={update.error}
-        problem={problem}
-        onSave={() =>
-          update.send(
-            {
-              claude: { ...claude, executable: v.executable.trim() || null },
-              ...(apiKey && rt.modelApi ? { modelApi: { ...rt.modelApi, upstreamUrl: v.upstreamUrl.trim() } } : {}),
-            },
-            d.done,
-          )
-        }
-        onReset={() => {
-          update.reset();
-          d.reset();
-        }}
-      />
-    </>
+    <RtTextRow
+      rt={rt}
+      probe={probe}
+      label={rtText.secretEnv}
+      hint={rtText.secretEnvHint}
+      value={envText(launch.secretEnv)}
+      mono
+      rows={2}
+      validate={secretEnvProblem}
+      normalize={normalizeEnv}
+      toBody={(v) => ({ launch: { ...launch, secretEnv: parseEnv(v).env } })}
+    />
   );
 }
 
-/** 放进环境变量的密钥：一行一个 环境变量名=密钥名。 */
-function secretEnvProblem(text: string): string | null {
-  const { env, bad } = parseEnv(text);
-  if (bad.length) return rtText.envBad(bad[0]!);
-  const wrong = Object.values(env).find((n) => !secretNameOk(n));
-  return wrong !== undefined ? rtText.secretBad : null;
-}
-
-/** 内置的 dsh：启动命令、上游地址、关了代理时放进环境变量的密钥。档位由平台按 3.2 节生成，不在这里改。 */
-function DshConfig({ rt, probe }: { rt: AgentRuntime; probe: ReturnType<typeof useProbeMark> }) {
-  const update = useRuntimeUpdate(rt, probe);
-  const d = useDraft(() => ({ command: rt.launch?.command ?? "", upstreamUrl: rt.modelApi?.upstreamUrl ?? "", secretEnv: envText(rt.launch?.secretEnv ?? {}) }));
-  const v = d.value;
-  const problem = !v.command.trim() ? rtText.needCommand : rt.modelApi && !v.upstreamUrl.trim() ? rtText.needUpstream : secretEnvProblem(v.secretEnv);
+/** 内置的 dsh：密钥、代理、启动命令、上游地址、放进环境变量的密钥。档位由平台按 3.2 节生成，不在这里改。 */
+function DshConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const launch = rt.launch;
+  const api = rt.modelApi;
   return (
     <>
-      <TextRow label={rtText.command} hint={rtText.dshCommandHint} mono wide value={v.command} onChange={(command) => d.set({ ...v, command })} />
-      {rt.modelApi && <TextRow label={rtText.upstream} hint={rtText.upstreamHint} mono wide value={v.upstreamUrl} onChange={(upstreamUrl) => d.set({ ...v, upstreamUrl })} />}
-      <TextAreaRow label={rtText.secretEnv} hint={rtText.secretEnvHint} mono rows={2} value={v.secretEnv} onChange={(secretEnv) => d.set({ ...v, secretEnv })} />
-      <SaveRow
-        dirty={d.dirty}
-        pending={update.isPending}
-        saved={d.saved}
-        error={update.error}
-        problem={problem}
-        onSave={() => {
-          if (!rt.launch) return;
-          update.send(
-            {
-              launch: { ...rt.launch, command: v.command.trim(), secretEnv: parseEnv(v.secretEnv).env },
-              ...(rt.modelApi ? { modelApi: { ...rt.modelApi, upstreamUrl: v.upstreamUrl.trim() } } : {}),
-            },
-            d.done,
-          );
-        }}
-        onReset={() => {
-          update.reset();
-          d.reset();
-        }}
-      />
+      {api && <ModelApiRows rt={rt} api={api} env={env} probe={probe} />}
+      {launch && (
+        <RtTextRow
+          rt={rt}
+          probe={probe}
+          label={rtText.command}
+          hint={rtText.dshCommandHint}
+          value={launch.command}
+          mono
+          validate={(v) => (v ? null : rtText.needCommand)}
+          toBody={(command) => ({ launch: { ...launch, command } })}
+        />
+      )}
+      {api && (
+        <RtTextRow
+          rt={rt}
+          probe={probe}
+          label={rtText.upstream}
+          hint={rtText.upstreamHint}
+          value={api.upstreamUrl}
+          mono
+          validate={(v) => (v ? null : rtText.needUpstream)}
+          toBody={(upstreamUrl) => ({ modelApi: { ...api, upstreamUrl } })}
+        />
+      )}
+      <SecretEnvRow rt={rt} probe={probe} />
     </>
   );
 }
@@ -636,89 +733,196 @@ export function LevelsEditor({ levels, onChange }: { levels: Record<string, Leve
   );
 }
 
-interface AcpDraft {
-  launch: LaunchForm;
-  useApi: boolean;
-  upstreamUrl: string;
-  tokenEnv: string;
-  baseUrlEnv: string;
-  secretEnv: string;
+/** 卡片里的按档位设置：勾选马上交；框里打的字在焦点离开这一块时交。 */
+function LevelsEditRow({ rt, probe }: { rt: AgentRuntime; probe: ProbeMark }) {
+  const update = useRuntimeUpdate(rt, probe);
+  const launch = rt.launch;
+  const serverKey = JSON.stringify(launch?.levels ?? {});
+  const [draft, setDraft] = useState<Record<string, LevelForm> | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const sent = useRef<string | null>(null);
+  useEffect(() => {
+    setDraft(null);
+    setProblem(null);
+    sent.current = null;
+  }, [serverKey]);
+  const server = launchFormFrom(rt.name, launch).levels;
+  const levels = draft ?? server;
+  const commit = (next: Record<string, LevelForm>) => {
+    if (!launch || update.isPending) return;
+    const p = levelsProblem(next);
+    setProblem(p);
+    if (p) return;
+    const out = levelsFromForm(next);
+    const key = JSON.stringify(out);
+    if (key === JSON.stringify(levelsFromForm(server)) || key === sent.current) return;
+    sent.current = key;
+    update.send({ launch: { ...launch, levels: out } });
+  };
+  const error = problem ?? (update.error ? errorMessage(update.error) : undefined);
+  return (
+    <FieldRow label={withSaved(rtText.levels, update.saved)} hint={rtText.levelsHint} stacked error={error}>
+      <div
+        onBlur={(e) => {
+          if (draft && !e.currentTarget.contains(e.relatedTarget as Node | null)) commit(draft);
+        }}
+      >
+        <LevelsEditor
+          levels={levels}
+          onChange={(next) => {
+            setDraft(next);
+            setProblem(null);
+            if (update.error) update.reset();
+            if (FILLABLE_LEVELS.some((l) => next[l]?.on !== levels[l]?.on)) commit(next);
+          }}
+        />
+      </div>
+    </FieldRow>
+  );
 }
 
-/** 你加的 ACP 条目：名字、启动命令、按档位的设置、经不经 OpenDots 给模型密钥、放进环境变量的密钥。 */
-function AcpConfig({ rt, probe }: { rt: AgentRuntime; probe: ReturnType<typeof useProbeMark> }) {
-  const update = useRuntimeUpdate(rt, probe);
-  const d = useDraft<AcpDraft>(() => ({
-    launch: launchFormFrom(rt.name, rt.launch),
-    useApi: !!rt.modelApi,
-    upstreamUrl: rt.modelApi?.upstreamUrl ?? "",
-    tokenEnv: rt.modelApi?.tokenEnv ?? "",
-    baseUrlEnv: rt.modelApi?.baseUrlEnv ?? "",
-    secretEnv: envText(rt.launch?.secretEnv ?? {}),
-  }));
-  const v = d.value;
-  const f = v.launch;
-  const setLaunch = (patch: Partial<LaunchForm>) => d.set({ ...v, launch: { ...f, ...patch } });
-  const p = launchFormProblems(f);
-  const apiProblem = v.useApi && !v.upstreamUrl.trim() ? rtText.needUpstream : null;
-  const problem = p.name ?? p.command ?? p.env ?? apiProblem ?? secretEnvProblem(v.secretEnv);
-  const save = () => {
-    const launch = { ...launchFromForm(f, rt.launch), secretEnv: parseEnv(v.secretEnv).env };
-    const modelApi: RuntimeModelApi | null = v.useApi
-      ? {
-          ...(rt.modelApi ?? { secretName: null, useProxy: true }),
-          upstreamUrl: v.upstreamUrl.trim(),
-          tokenEnv: v.tokenEnv.trim() || undefined,
-          baseUrlEnv: v.baseUrlEnv.trim() || undefined,
-        }
-      : null;
-    update.send({ ...(f.name.trim() !== rt.name ? { name: f.name.trim() } : {}), launch, modelApi }, d.done);
-  };
+/** 经 OpenDots 给模型密钥（你加的 ACP 条目）：关掉马上交；打开后填好上游地址才交。 */
+function AcpModelApiRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const toggle = useRuntimeUpdate(rt, probe);
+  const [wantOn, setWantOn] = useState(false);
+  const api = rt.modelApi;
+  const on = !!api || wantOn;
+  useEffect(() => {
+    if (api) setWantOn(false);
+  }, [api]);
   return (
     <>
-      <TextRow label={rtText.name} hint={rtText.nameHint} maxLength={40} value={f.name} onChange={(name) => setLaunch({ name })} />
-      <TextRow label={rtText.command} hint={rtText.commandHint} mono wide value={f.command} onChange={(command) => setLaunch({ command })} />
-      <TextAreaRow label={rtText.args} hint={rtText.argsHint} mono rows={2} value={f.args} onChange={(args) => setLaunch({ args })} />
-      <TextAreaRow label={rtText.env} hint={rtText.envHint} mono rows={2} value={f.env} onChange={(env) => setLaunch({ env })} />
-      {p.secretLike && <NoteRow>{p.secretLike}</NoteRow>}
-      <FieldRow label={rtText.levels} hint={rtText.levelsHint} stacked>
-        <LevelsEditor levels={f.levels} onChange={(levels) => setLaunch({ levels })} />
+      <FieldRow
+        label={withSaved(rtText.useModelApi, toggle.saved)}
+        hint={rtText.useModelApiHint}
+        error={toggle.error ? errorMessage(toggle.error) : undefined}
+      >
+        <Switch
+          checked={on}
+          label={rtText.useModelApi}
+          disabled={toggle.isPending}
+          onChange={(next) => {
+            toggle.reset();
+            if (next) setWantOn(true);
+            else if (api) toggle.send({ modelApi: null });
+            else setWantOn(false);
+          }}
+        />
       </FieldRow>
-      <SwitchRow label={rtText.useModelApi} hint={rtText.useModelApiHint} checked={v.useApi} onChange={(useApi) => d.set({ ...v, useApi })} />
-      {v.useApi && (
+      {on && (
+        <RtTextRow
+          rt={rt}
+          probe={probe}
+          label={rtText.upstream}
+          hint={rtText.upstreamHint}
+          value={api?.upstreamUrl ?? ""}
+          mono
+          placeholder="https://"
+          validate={(v) => (v ? null : rtText.needUpstream)}
+          toBody={(upstreamUrl) => ({ modelApi: { ...(api ?? { secretName: null, useProxy: true }), upstreamUrl } })}
+        />
+      )}
+      {api && (
         <>
-          <TextRow label={rtText.upstream} hint={rtText.upstreamHint} mono wide value={v.upstreamUrl} onChange={(upstreamUrl) => d.set({ ...v, upstreamUrl })} />
-          <TextRow label={rtText.tokenEnv} mono value={v.tokenEnv} placeholder="ANTHROPIC_API_KEY" onChange={(tokenEnv) => d.set({ ...v, tokenEnv })} />
-          <TextRow label={rtText.baseUrlEnv} mono value={v.baseUrlEnv} placeholder="ANTHROPIC_BASE_URL" onChange={(baseUrlEnv) => d.set({ ...v, baseUrlEnv })} />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.tokenEnv}
+            value={api.tokenEnv ?? ""}
+            mono
+            placeholder="ANTHROPIC_API_KEY"
+            toBody={(v) => ({ modelApi: { ...api, tokenEnv: v || undefined } })}
+          />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.baseUrlEnv}
+            value={api.baseUrlEnv ?? ""}
+            mono
+            placeholder="ANTHROPIC_BASE_URL"
+            toBody={(v) => ({ modelApi: { ...api, baseUrlEnv: v || undefined } })}
+          />
+          <ModelApiRows rt={rt} api={api} env={env} probe={probe} />
         </>
       )}
-      <TextAreaRow label={rtText.secretEnv} hint={rtText.secretEnvHint} mono rows={2} value={v.secretEnv} onChange={(secretEnv) => d.set({ ...v, secretEnv })} />
-      <SaveRow
-        dirty={d.dirty}
-        pending={update.isPending}
-        saved={d.saved}
-        error={update.error}
-        problem={hasBlockingProblem(p) || problem ? problem : null}
-        onSave={save}
-        onReset={() => {
-          update.reset();
-          d.reset();
-        }}
-      />
     </>
   );
 }
 
-function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ReturnType<typeof useProbeMark> }) {
+/** 你加的 ACP 条目：来源、名字、启动命令、按档位的设置、经不经 OpenDots 给模型密钥、放进环境变量的密钥。 */
+function AcpConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const launch = rt.launch;
+  const secretLike = secretLikeEnvNames(launch?.env ?? {});
+  return (
+    <>
+      <FieldRow label={rtText.source}>
+        <span className="rt-plain">{sourceText(rt)}</span>
+      </FieldRow>
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={rtText.name}
+        hint={rtText.nameHint}
+        value={rt.name}
+        maxLength={RUNTIME_NAME_MAX}
+        validate={runtimeNameProblem}
+        toBody={(name) => ({ name })}
+      />
+      {launch && (
+        <>
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.command}
+            hint={rtText.commandHint}
+            value={launch.command}
+            mono
+            validate={(v) => (v ? null : rtText.needCommand)}
+            toBody={(command) => ({ launch: { ...launch, command } })}
+          />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.args}
+            hint={rtText.argsHint}
+            value={launch.args.join("\n")}
+            mono
+            rows={2}
+            normalize={normalizeLines}
+            toBody={(v) => ({ launch: { ...launch, args: parseLines(v) } })}
+          />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.env}
+            hint={rtText.envHint}
+            value={envText(launch.env)}
+            mono
+            rows={2}
+            validate={envProblem}
+            normalize={normalizeEnv}
+            toBody={(v) => ({ launch: { ...launch, env: parseEnv(v).env } })}
+          />
+          {secretLike.length > 0 && <NoteRow>{rtText.envSecretLike(secretLike.join("、"))}</NoteRow>}
+          <LevelsEditRow rt={rt} probe={probe} />
+        </>
+      )}
+      <AcpModelApiRows rt={rt} env={env} probe={probe} />
+      <SecretEnvRow rt={rt} probe={probe} />
+    </>
+  );
+}
+
+function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
   if (rt.kind === "codex") return <CodexConfig env={env} />;
-  if (rt.kind === "claude") return <ClaudeConfig rt={rt} probe={probe} />;
-  if (isDeepseekHarness(rt)) return <DshConfig rt={rt} probe={probe} />;
-  return <AcpConfig rt={rt} probe={probe} />;
+  if (rt.kind === "claude") return <ClaudeConfig rt={rt} env={env} probe={probe} />;
+  if (isDeepseekHarness(rt)) return <DshConfig rt={rt} env={env} probe={probe} />;
+  return <AcpConfig rt={rt} env={env} probe={probe} />;
 }
 
 // ---------- 卡片 ----------
 
-export function RuntimeCard({ rt, env }: { rt: AgentRuntime; env: RuntimeCardEnv }) {
+export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeCardEnv; open?: { levels?: boolean; config?: boolean } }) {
   const probe = useProbeMark(rt);
   const install = useRuntimeInstall(rt.id);
   const enable = useRuntimeUpdate(rt, probe);
@@ -728,8 +932,8 @@ export function RuntimeCard({ rt, env }: { rt: AgentRuntime; env: RuntimeCardEnv
     onSuccess: () => setRemoving(false),
   });
   const [removing, setRemoving] = useState(false);
-  const [showLevels, setShowLevels] = useState(false);
-  const [showConfig, setShowConfig] = useState(false);
+  const [showLevels, setShowLevels] = useState(!!open?.levels);
+  const [showConfig, setShowConfig] = useState(!!open?.config);
 
   // 装好了服务端接着检测：标上"检测中"
   const phase = install.phase;
@@ -743,38 +947,56 @@ export function RuntimeCard({ rt, env }: { rt: AgentRuntime; env: RuntimeCardEnv
   const installing = phase.kind === "running" || rt.status.message === INSTALLING_MESSAGE;
   const failed = phase.kind === "failed" ? phase.message : null;
   const attention = failed ? null : attentionText(rt);
-  const builtin = rt.source === "builtin";
+  const tag = kindTag(rt);
+  const action = installing ? "install" : headerAction(rt);
+  const busy = probe.probing || probeCmd.isPending || installing;
   const headError = enable.error ?? probeCmd.error;
+  const runProbe = () => {
+    enable.reset();
+    probe.mark();
+    probeCmd.mutate(undefined, { onError: () => probe.clear() });
+  };
 
   return (
     <FormRows className="rt-card">
       <div className="set-row rt-head">
         <div className="lab">
           <div className="rt-title">
-            <span className="set-card-title">{rt.name}</span>
-            <Tag>{runtimeKindLabel(rt)}</Tag>
-            {!builtin && <Tag>{runtimeSourceLabel[rt.source]}</Tag>}
+            <span className="set-card-title" title={rt.name}>
+              {rt.name}
+            </span>
+            {tag && <Tag>{tag}</Tag>}
           </div>
           <StatusLine rt={rt} probing={probe.probing} env={env} />
         </div>
         <div className="set-row-actions rt-actions">
-          {(showInstall(rt) || installing) && (
+          {action === "install" && (
             <Button size="sm" disabled={installing} onClick={() => void install.start(false)}>
               {installing ? rtText.installing : rtText.install}
             </Button>
           )}
-          <Button
+          {action === "probe" && (
+            <Button size="sm" disabled={busy} onClick={runProbe}>
+              {probeLabel(rt)}
+            </Button>
+          )}
+          <Menu
             size="sm"
-            variant="ghost"
-            disabled={probe.probing || probeCmd.isPending || installing}
-            onClick={() => {
-              enable.reset();
-              probe.mark();
-              probeCmd.mutate(undefined, { onError: () => probe.clear() });
-            }}
-          >
-            {rtText.probe}
-          </Button>
+            label={rtText.menu(rt.name)}
+            items={[
+              { label: probeLabel(rt), icon: "activity", disabled: busy, onSelect: runProbe },
+              rt.source !== "builtin" && "separator",
+              rt.source !== "builtin" && {
+                label: rtText.remove,
+                icon: "trash",
+                danger: true,
+                onSelect: () => {
+                  remove.reset();
+                  setRemoving(true);
+                },
+              },
+            ]}
+          />
           <Switch
             checked={rt.enabled}
             label={rtText.enabledLabel(rt.name)}
@@ -782,35 +1004,18 @@ export function RuntimeCard({ rt, env }: { rt: AgentRuntime; env: RuntimeCardEnv
             onChange={(enabled) => {
               probeCmd.reset();
               enable.send({ enabled });
+              // 启用前要选好密钥：没选的直接把"更多设置"打开（服务端的说明照样写在上面）
+              if (enabled && needsSecret(rt)) setShowConfig(true);
             }}
           />
-          {builtin ? (
-            <span className="set-menu-slot" />
-          ) : (
-            <Menu
-              size="sm"
-              label={rtText.menu(rt.name)}
-              items={[
-                {
-                  label: rtText.remove,
-                  icon: "trash",
-                  danger: true,
-                  onSelect: () => {
-                    remove.reset();
-                    setRemoving(true);
-                  },
-                },
-              ]}
-            />
-          )}
         </div>
       </div>
       <ErrorRow error={headError} />
       {failed && <NoteRow danger>{failed.startsWith(rtText.installFailed) ? failed : `${rtText.installFailed}：${failed}`}</NoteRow>}
       {attention && <NoteRow danger={rt.status.state === "error"}>{attention}</NoteRow>}
-      <ModelRow rt={rt} env={env} probe={probe} />
-      {rt.kind === "claude" && <ClaudeAuthRows rt={rt} env={env} probe={probe} />}
-      {rt.kind === "acp" && <ModelApiRows rt={rt} env={env} probe={probe} />}
+      {loginOnFace(rt) && <LoginRow rt={rt} env={env} probe={probe} />}
+      {rt.enabled && realKeyInEnv(rt) && <ProxyOffNote rt={rt} />}
+      {showModelRow(rt) && <ModelRow rt={rt} env={env} probe={probe} />}
       <div className="set-row rt-toggles">
         <Toggle open={showLevels} onToggle={() => setShowLevels(!showLevels)}>
           {rtText.levelsSummary(supportedLevelsText(rt))}

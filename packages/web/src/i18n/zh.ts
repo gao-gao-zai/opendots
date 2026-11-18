@@ -653,17 +653,18 @@ export const t = {
 // ---- 里程碑 4 · 设置 · 外部智能体（E1，m4-spec 11.2 第一条）：pages/settings/Runtime*.tsx 用。 ----
 // 类型用 import("…") 写在这里，不动文件顶上的 import（另一块也往这个文件里加）。
 
-/** 条目状态的叫法（状态点旁边的字）；probing 是网页自己知道"刚请它检测、结果还没回来"。 */
-export const runtimeStateLabel: Record<import("@opendots/contracts").RuntimeState | "probing", string> = {
+/** 条目状态的叫法（状态点旁边的字）；probing 是网页自己知道"刚请它检测、结果还没回来"；停用的不管检测结果，一律"已停用"。 */
+export const runtimeStateLabel: Record<import("@opendots/contracts").RuntimeState | "probing" | "disabled", string> = {
   ready: "可用",
   needs_auth: "要登录",
   not_installed: "没装",
   error: "出错",
   unknown: "未知",
   probing: "检测中",
+  disabled: "已停用",
 };
 
-/** 条目从哪来（卡片上种类旁边的小标签；内置的不标）。 */
+/** 条目从哪来（ACP 条目"更多设置"里的来源一行）。 */
 export const runtimeSourceLabel: Record<import("@opendots/contracts").RuntimeSource, string> = {
   builtin: "内置",
   registry: "注册表",
@@ -678,6 +679,7 @@ export const rtText = {
   unusable: (name: string) => `${name}（现在不可用）`,
   enabledLabel: (name: string) => `启用 ${name}`,
   probe: "重新检测",
+  probeFirst: "检测",
   install: "安装",
   installing: "正在安装…",
   installDone: "装好了，接着检测",
@@ -694,6 +696,8 @@ export const rtText = {
   modelMissing: (m: string) => `${m}（检测结果里没有）`,
   levelsSummary: (s: string) => `档位：${s}`,
   levelUnsupported: "不支持",
+  levelSupported: "支持",
+  levelsShared: (labels: string, text: string) => `${labels}：${text}`,
   levelDowngrade: (to: string) => `不支持，降为${to}`,
   levelApproval: "派活要你批准",
   levelsNote: "约束强度按联网开关关着算。",
@@ -725,14 +729,11 @@ export const rtText = {
   proxyOffWarning: "真密钥在这个智能体进程的环境变量里，同一用户的任何 Agent 执行的命令，都可能从 /proc 读到它，不只是这个 Agent 自己。",
   proxyOffSecrets: (pairs: string) => `放进环境变量的密钥：${pairs}。`,
   proxyOffMoves: (secret: string, env: string) => `密钥 ${secret} 会放进环境变量 ${env}。`,
-  noModelApi: "没经 OpenDots，智能体自己管认证",
   // 更多设置
   codexBinary: "codex 程序",
   codexBinaryHint: "为空在 PATH 里找",
   codexHomeHint: "为空用 ~/.codex",
   windowsSandbox: "Windows 沙箱",
-  windowsSandboxHint: "只在 Windows 上有用",
-  notWindows: "不是 Windows，不需要",
   sandboxState: "沙箱状态",
   sandboxSetup: "初始化 Windows 沙箱",
   sandboxSetupRunning: "正在初始化…",
@@ -742,6 +743,7 @@ export const rtText = {
   upstream: "上游地址",
   upstreamHint: "Anthropic 兼容的模型接口",
   needUpstream: "要填上游地址",
+  source: "来源",
   name: "名字",
   nameHint: "Dot 派活时按名字填：字母、数字、-、中文，最多 40 个字",
   command: "命令",
