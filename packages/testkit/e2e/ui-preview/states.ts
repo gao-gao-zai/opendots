@@ -5,7 +5,7 @@
 import type { PreviewIds } from "./seed.ts";
 
 /** 设置页的分区，和网页的 SETTINGS_SECTIONS（packages/web/src/lib/router.ts）一致。 */
-export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
+export const SETTINGS_SECTIONS = ["general", "shortcuts", "providers", "projects", "workspaces", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
 
 export interface PreviewState {
   /** 网页的 hash 路由（# 开头）。 */
@@ -40,6 +40,24 @@ const PICK_DSH_ASK = `(() => {
     document.querySelectorAll('input[name="preset"]')[1]?.click();
     setTimeout(() => document.querySelector(".ag-level-note")?.scrollIntoView({ block: "center" }), 50);
   }, 50);
+})();`;
+
+/**
+ * 设置 · 快捷键：先把改过的键交给页面（写 localStorage 的 opendots-keybindings、发一次 storage 事件让页面重读，再马上删掉，
+ * 免得同一个 Chrome 里后面截的画面也用这些键），等重画完点某一行的"添加"、在录键框里按一个键。
+ */
+const shortcutsScript = (overrides: Record<string, string[]>, row: string, key: { key: string; code: string; altKey?: boolean }) => `(() => {
+  const K = "opendots-keybindings";
+  localStorage.setItem(K, ${JSON.stringify(JSON.stringify(overrides))});
+  window.dispatchEvent(new StorageEvent("storage", { key: K }));
+  localStorage.removeItem(K);
+  setTimeout(() => {
+    document.querySelector('[data-kb-action="${row}"] .kb-add')?.click();
+    setTimeout(() => {
+      document.querySelector('[data-kb-action="${row}"] .kb-capture')
+        ?.dispatchEvent(new KeyboardEvent("keydown", { ...${JSON.stringify(key)}, bubbles: true, cancelable: true }));
+    }, 80);
+  }, 80);
 })();`;
 
 /** Dot 详情抽屉里点开标题是 title 的那个 Agent（抽屉里点进去一层）。 */
@@ -142,6 +160,21 @@ export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
       click: DOT_DETAILS,
       script: `${SHOW_MERGE_SKIP} document.querySelector(".cv-merge-act button")?.click();`,
     },
+    // ---- 快捷键（D-278）：改过的键、录键时的冲突和不收的键 ----
+    "settings-shortcuts-conflict": {
+      route: "#/settings/shortcuts",
+      note: "设置 · 快捷键：发送只留 Ctrl+Enter（恢复默认）、聚焦输入框是 /、收起侧栏 Ctrl+B、收件箱 Alt+I、关闭抽屉清空（未设置）；记忆一行录了 Alt+I：已用于“收件箱”，问改用在这里",
+      script: shortcutsScript(
+        { "composer.send": ["Mod+Enter"], "composer.focus": ["/"], "drawer.close": [], "sidebar.toggle": ["Ctrl+B"], "nav.inbox": ["Alt+I"], "nav.agents": ["Alt+A", "F2"] },
+        "nav.memory",
+        { key: "i", code: "KeyI", altKey: true },
+      ),
+    },
+    "settings-shortcuts-refused": {
+      route: "#/settings/shortcuts",
+      note: "设置 · 快捷键：给发送消息录键时按了 K（会打出字），这一行下面红字说不收，录键框还开着",
+      script: shortcutsScript({}, "composer.send", { key: "k", code: "KeyK" }),
+    },
   };
   for (const s of SETTINGS_SECTIONS) states[`settings-${s}`] = { route: `#/settings/${s}`, note: `设置 · ${s}` };
   return states;
@@ -173,4 +206,6 @@ export const DEFAULT_STATES = [
   "agent-form-dsh",
   "merge-skip",
   "merge-skip-confirm",
+  "settings-shortcuts-conflict",
+  "settings-shortcuts-refused",
 ];
