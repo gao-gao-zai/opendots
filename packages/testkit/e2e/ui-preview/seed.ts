@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 界面预览的数据：起一个真的 OpenDots（真数据库、真 HTTP、真 git），只把最外面的边界换成假的——
 // Dot 的模型是 FauxDotModel（回复全是这里和 director.ts 里写好的），信息搜集的模型是 FauxInfoModel，搜索来源是 FakeSearchSource，
-// 网页由本机的 FakeWebServer 提供，Agent 是 FakeCodex（不启动真的 codex）。所有数据都是走命令、假 Codex 的时间线、
+// 网页由本机的 FakeWebServer 提供，Agent 是 FakeCodex（不启动真的 codex）；里程碑 4 的外部智能体是 FakeAcp（假的 dsh）和 FakeClaudeRunner
+// （假的 Claude runner），检测也走它们，不启动真的 dsh、claude。所有数据都是走命令、假 Codex 的时间线、
 // 假模型的工具调用灌进去的真实状态，不手写数据库行。
 //
 // 故事照界面样稿（/opt/opendots-build）来：总管和三个专业 Dot（前后端管家、文档管家、测试守门员）管「记账本」。
@@ -17,8 +18,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { Agent, CommandBodyInput, ModelRef } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type Agent, type CommandBodyInput, type ModelRef } from "@opendots/contracts";
 import {
+  FakeAcp,
+  FakeClaudeRunner,
   FakeSearchSource,
   FauxDotModel,
   FauxInfoModel,
@@ -31,6 +34,8 @@ import {
   htmlPage,
   makeRepo,
   type FakeAgentSession,
+  type FakeClaudeSession,
+  type FakeTurn,
   type InfoStep,
   type TurnScript,
 } from "../../src/index.ts";
@@ -59,11 +64,18 @@ export interface PreviewIds {
   workOrders: Record<"remember" | "currency" | "timezone" | "release" | "smoke" | "cmb" | "cmbDocs" | "deps" | "indexeddb" | "partial", string>;
   /** 任务单按创建先后的序号（#1 起）→ 编号。 */
   workOrderNumbers: Record<string, string>;
-  agents: Record<"remember" | "probe" | "currency" | "ecb" | "smoke" | "cmb" | "cmbDocs" | "deps" | "release" | "todo", string>;
+  agents: Record<"remember" | "probe" | "currency" | "ecb" | "smoke" | "cmb" | "cmbDocs" | "deps" | "release" | "todo", string> &
+    /** 里程碑 4：你在 dsh 上派的（请求每步审批、实际只读）、等你批准派出的 dsh、在等你批准命令的 Claude、一次问三个问题的 Claude。 */
+    Record<"dsh" | "dshSpawn" | "claudeTests" | "claudeAsk", string>;
   infoTasks: Record<"cmb" | "apps" | "money" | "ecb" | "fixtures", string>;
   memories: Record<"feVitest" | "feDb" | "feCents" | "feGbk" | "feCommit" | "chiefWeekly" | "chiefRelease" | "chiefNetwork" | "docsSections" | "testerFixtures", string>;
   /** 收件箱里等你处理的请求（找不到时是 null，灌数据时会给出警告）。 */
-  requests: Record<"agentApproval" | "spawnApproval" | "chiefQuestion" | "docsQuestion" | "infoApproval", string | null>;
+  requests: Record<
+    "agentApproval" | "spawnApproval" | "chiefQuestion" | "docsQuestion" | "infoApproval" | "dshSpawn" | "claudeApproval" | "claudeQuestion",
+    string | null
+  >;
+  /** 合并记录：合并前的检查没有沙箱、等你点"不跑检查直接合并"的那一个（m4-spec 第 10 节）。 */
+  merges: { skipChecks: string | null };
 }
 
 export interface PreviewOptions {
@@ -166,6 +178,22 @@ function flushOf(sc: Scenario): () => Promise<void> {
 }
 
 type AgentPlan = (a: AgentActor, sess: FakeAgentSession, agent: Agent) => Promise<void> | void;
+/** 假 dsh 的一个 Agent 第一轮做什么（FakeAcp 的一轮）。 */
+type AcpPlan = (t: FakeTurn, agentId: string) => Promise<void>;
+/** 假 Claude runner 的一个 Agent 第一轮做什么。 */
+type ClaudePlan = (sess: FakeClaudeSession) => Promise<void> | void;
+
+/** 里程碑 4 的外部智能体：假的 dsh（FakeAcp）和假的 Claude runner，按 Agent 的标题找剧本。 */
+interface ExternalAgents {
+  acp: FakeAcp;
+  claude: FakeClaudeRunner;
+  acpPlans: Record<string, AcpPlan>;
+  claudePlans: Record<string, ClaudePlan>;
+}
+
+/** 预览时你给外部智能体的 Agent 发消息：回一句、交一份简短的汇报。 */
+const PREVIEW_REPLY = "收到，我看一下。";
+const PREVIEW_REPORT = "（界面预览）收到了消息，这一轮没有新的改动。";
 
 /** 起预览实例并灌好数据。出错时关掉平台再抛出（root 由调用方删）。 */
 export async function startPreview(opts: PreviewOptions): Promise<Preview> {
@@ -203,6 +231,36 @@ export async function startPreview(opts: PreviewOptions): Promise<Preview> {
       if (agent.dotId) await s.app.dots.whenIdle(agent.dotId);
       await plan(a, sess, agent);
     };
+    // 里程碑 4：dsh 和 Claude 的 Agent 走假的智能体（真的 adapter-acp、adapter-claude，进程换成睡觉的 node），检测也走它们。
+    const acpPlans: Record<string, AcpPlan> = {};
+    const claudePlans: Record<string, ClaudePlan> = {};
+    const acpTmp = join(root, "acp-probe");
+    mkdirSync(acpTmp, { recursive: true });
+    const fakeAcp: FakeAcp = new FakeAcp({
+      tmpRoot: acpTmp,
+      agent: (ctx) => ({
+        prompt: async (t) => {
+          const agentId = ctx.spec.agentId!;
+          const plan = acpPlans[sc!.get("agents", agentId).title];
+          if (plan && t.index === 0) await plan(t, agentId);
+          else {
+            await t.chunk(PREVIEW_REPLY, `msg-preview-${t.index}`);
+            await fakeAcp.submitReport(agentId, { status: "done", summary: PREVIEW_REPORT });
+          }
+          return "end_turn";
+        },
+      }),
+    });
+    const fakeClaude = new FakeClaudeRunner({
+      script: async (sess, turn) => {
+        const plan = claudePlans[sc!.get("agents", sess.agentId).title];
+        if (plan && turn.index === 0) return plan(sess);
+        sess.message(PREVIEW_REPLY);
+        await sess.submitReport({ status: "done", summary: PREVIEW_REPORT });
+        sess.endTurn("completed");
+      },
+    });
+    const external: ExternalAgents = { acp: fakeAcp, claude: fakeClaude, acpPlans, claudePlans };
     const repo = makePreviewRepo(join(root, "repo"), story.end);
     const site = makeRepo(join(root, "site"), {
       "README.md": "# 记账本官网\n\n官网和帮助文档（静态站点）。\n",
@@ -217,6 +275,7 @@ export async function startPreview(opts: PreviewOptions): Promise<Preview> {
       info: { model: infoModel },
       http: true,
       script: agentScript,
+      createDrivers: { acp: fakeAcp.factory, claude: fakeClaude.factory() },
       fakeCodex: { probe: () => ({ version: "0.169.0", loggedIn: true, models: ["gpt-5.1-codex", "gpt-5.1-codex-mini"], windowsSandbox: null, message: null }) },
       app: {
         port: opts.port,
@@ -225,11 +284,12 @@ export async function startPreview(opts: PreviewOptions): Promise<Preview> {
         hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8" },
         // 检查命令、沙箱探测要用 codex sandbox：指到一个不存在的路径，保证不会启动真的 codex。
         codexBinary: join(root, "no-codex", "codex"),
+        runtimeBindings: { probeAcpRuntime: fakeAcp.probeRuntime, probeClaudeRuntime: fakeClaude.probeClaudeRuntime },
       },
     });
     const director = new PreviewDirector(model);
     const warnings: string[] = [];
-    const ids = await seed(sc, { story, clock, infoModel, plans, holds, director, site, log, warnings });
+    const ids = await seed(sc, { story, clock, infoModel, plans, holds, director, site, log, warnings, external });
     const s = sc;
     const http = s.app.http!;
     // 网页会话：直接写进库（和配对成功时一样只存哈希），截图脚本带着这个 Cookie，不用每次配对。
@@ -322,6 +382,7 @@ interface SeedContext {
   site: string;
   log: (line: string) => void;
   warnings: string[];
+  external: ExternalAgents;
 }
 
 async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
@@ -387,7 +448,8 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
     payload: {
       patch: {
         providers: [{ provider: "demo-cloud", label: "演示云（假的供应商）", baseUrl: "https://api.demo-cloud.invalid/v1", apiKeySecret: KEY_SECRET }],
-        maxConcurrentAgents: 4,
+        // 6：今天同时在跑、在等你的 Agent 有 5 个（里程碑 4 的两个 Claude Agent 也在等你）。
+        maxConcurrentAgents: 6,
         runaway: { dailyCostUsd: 5 },
         codex: { defaultModel: "gpt-5.1-codex" },
         // 巡检、停滞检测放宽：灌数据时推时间不会让 Dot 多出巡检的回复。
@@ -1670,6 +1732,217 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
   await tell(fe, "方案可以，就这么做。以后改数据库之前都先问我一声。");
   await sc.settle();
 
+  // ---------- 10:00 里程碑 4：外部智能体（dsh、Claude），合并前的检查没有沙箱 ----------
+  // 今天刚启用内置的 dsh 和 Claude 条目：密钥是假的，上游地址是 .invalid，智能体是假的（FakeAcp、假 Claude runner），不会调用模型。
+  await goto(T(0, "10:00"));
+  log("外部智能体（dsh、Claude）、不跑检查的合并");
+  const ext = c.external;
+  /** 连假 Claude runner 的轮次脚本一起等系统停下来（settle 只等假 Codex）。 */
+  const settleAll = async () => {
+    for (let i = 0; i < 50; i++) {
+      const before = sc.app.store.lastSequence();
+      await ext.claude.idle();
+      await sc.settle();
+      await ext.claude.idle();
+      if (sc.app.store.lastSequence() === before) return;
+    }
+    throw new Error(`灌数据卡住了：假 Claude runner 的脚本一直在引出新事件\n${sc.recentEvents(10)}`);
+  };
+  await sc.putSecret("deepseek", "sk-demo-deepseek-0000-not-a-real-key");
+  const dshRt = sc.get("agentRuntimes", DEEPSEEK_HARNESS_RUNTIME_ID);
+  await sc.run("user", {
+    type: "runtime.update",
+    payload: { runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID, enabled: true, modelApi: { ...dshRt.modelApi!, upstreamUrl: "https://api.deepseek.invalid/anthropic", secretName: "deepseek" } },
+  });
+  await sc.putSecret("anthropic", "sk-ant-demo-0000-not-a-real-key");
+  await sc.run("user", {
+    type: "runtime.update",
+    payload: { runtimeId: CLAUDE_RUNTIME_ID, enabled: true, modelApi: { upstreamUrl: "https://api.anthropic.invalid", secretName: "anthropic", useProxy: true } },
+  });
+  await settleAll();
+  for (const id of [DEEPSEEK_HARNESS_RUNTIME_ID, CLAUDE_RUNTIME_ID]) {
+    const st = sc.get("agentRuntimes", id).status;
+    if (st.state !== "ready") throw new Error(`${id} 检测完不可用：${st.state} ${st.message ?? ""}`);
+  }
+
+  // 你在 dsh 上派一个 Agent，要的是每步审批：dsh 不支持，降为只读（m4-spec 3.4）；dsh 关不住网，实际联网。
+  ext.acpPlans["读一遍导入流程，列出边界情况"] = async (t, agentId) => {
+    await t.chunk("先看导入的入口和各家银行的解析函数，再对着测试找没覆盖的边界。", "th-1", "thought");
+    await t.toolCall("tc-1", "bash", { rawInput: { command: 'rg -n "export function parse" src/import' } });
+    await t.toolUpdate("tc-1", {
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "src/import/csv.ts:4:export function parseCsv(text: string): Entry[] {\nsrc/import/cmb.ts:5:export function parseCmb(buf: Buffer): Entry[] {" } }],
+    });
+    await t.toolCall("tc-2", "bash", { rawInput: { command: "ls test" } });
+    await t.toolUpdate("tc-2", { status: "completed", content: [{ type: "content", content: { type: "text", text: "fixtures\nimport-cmb.test.ts\nimport-csv.test.ts\nsession.test.ts" } }] });
+    await t.chunk("看完了：两种解析都假定每行字段齐全；金额里的千分位逗号招行那边去掉了，通用 CSV 没有。", "msg-1");
+    await t.usage(9_800, 128_000);
+    await ext.acp.submitReport(agentId, {
+      status: "done",
+      summary: "列出了 5 个没有测试覆盖的边界：空行、千分位逗号（通用 CSV）、负数金额、只有表头的文件、UTF-8 带 BOM。",
+      openIssues: "通用 CSV 的千分位逗号会被当成字段分隔符，金额读错。",
+    });
+  };
+  const dshAgent = ((await sc.run("user", {
+    type: "agent.create",
+    payload: {
+      workspaceId: rootWorkspaceId,
+      title: "读一遍导入流程，列出边界情况",
+      brief: "读 src/import 和 test 下导入相关的代码，列出还没有测试覆盖的边界情况（空行、千分位、负数金额、编码）。只读，不改文件。完成后用 submit_report 汇报。",
+      preset: "ask",
+      model: "DeepSeek-V4-Pro",
+      runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID,
+    },
+  })) as { agentId: string }).agentId;
+  await sc.waitFor("dsh 的 Agent 交回汇报", () => sc.get("agents", dshAgent).status === "completed");
+  await settleAll();
+
+  // 你给记账本批准了一条合并前跑的检查（汇报后不跑）。本机没有 Codex，检查没有沙箱可用。
+  await sc.run("user", {
+    type: "command_config.propose",
+    payload: { projectId: ledger, kind: "check", name: "单元测试", commandLine: "pnpm test", runOn: { afterReport: false, readOnlyAgents: false, beforeMerge: true } },
+  });
+  const checkReq = sc.find("requests", { kind: "command_config_approval", status: "pending" }).at(-1);
+  if (!checkReq) throw new Error("没有待批准的检查命令");
+  await sc.run("user", { type: "request.respond", payload: { requestId: checkReq.id, by: "user", optionId: "approve", text: null } });
+  await settleAll();
+
+  // 文档管家：派一个 dsh 的 Agent 核对官网文档（等你批准，带理由）；把前天的 docs-cmb 分支合进 main（检查没有沙箱，停下等你点）。
+  const siteRoot = sc.find("workspaces", { kind: "project_root", projectId: siteProject })[0]!.id;
+  director.on(
+    docs,
+    "文档管家：派 dsh 核对官网文档",
+    has("user_message", { text: "deepseek-harness" }),
+    say(
+      "",
+      call("agent_spawn", {
+        title: "核对官网文档里的安装步骤",
+        brief: "通读 docs/ 下的安装和快速开始，对着记账本现在的命令行用法，列出已经过时的步骤和命令。只读，不改文件。完成后用 submit_report 汇报。",
+        workspaceId: siteRoot,
+        preset: "read_only",
+        agent: "deepseek-harness",
+      }),
+    ),
+    say("派了，用的是 deepseek-harness。它在只读档位也关不住网、挡不住读文件，所以要你批准才会开始，在收件箱里。"),
+  );
+  await tell(docs, "官网的安装步骤好久没核对了，派个 Agent 用 deepseek-harness 通读一遍，列出过时的地方。");
+  await settleAll();
+  const docsBranch = sc.get("workspaces", sc.get("agents", agentByTitle("更新导入文档和 CHANGELOG")).workspaceId).branch!;
+  director.on(
+    docs,
+    "文档管家：合并 docs-cmb",
+    has("user_message", { text: "docs-cmb" }),
+    say("", call("branch_merge", { projectId: ledger, sourceBranch: docsBranch, workOrderId: woByTitle("补写招商银行导入的文档和更新日志") })),
+    say("提交合并了，平台会先跑合并前的检查。"),
+  );
+  director.on(
+    docs,
+    "文档管家：合并检查没有沙箱",
+    has("merge_result", { text: "沙箱" }),
+    say("没合并：本机没有装 Codex，合并前的检查（单元测试）没有沙箱可用，平台没有跑。要不跑检查直接合并只能你来点（右上角「详情」里的合并记录），我不能替你点。"),
+  );
+  await tell(docs, "招行文档那个 docs-cmb 分支现在可以合进 main 了。");
+  await settleAll();
+
+  // 测试守门员：派两个 Claude 的 Agent（Claude 的派活都要你批准，你批准了）。一个每步审批、在等你批准跑测试（四个选项），
+  // 一个只读、一次问了三个问题（每个问题一组，一起回答）。
+  const smokeWo = woByTitle("给导入流程加冒烟测试");
+  ext.claudePlans["跑一遍导入的回归测试"] = (sess) => {
+    sess.message("先跑一遍导入相关的测试，看看现在的基线。");
+    sess.usage({ contextTokens: 18_400, totalTokens: 18_400, window: 200_000, costUsd: 0.0842, isEstimate: false });
+    const r = sess.approval({
+      title: "Bash：pnpm vitest run test/import",
+      // 照真的 runner（claude-runner/src/permissions.ts 的 approvalRequest）写正文。
+      body: [
+        "跑导入相关的测试",
+        "命令：pnpm vitest run test/import",
+        "原因：每步审批档位下跑命令要你批准",
+        '选"本会话都允许"：以后这个会话里 `Bash(pnpm vitest:*)` 都不再问',
+        "工具：Bash",
+        '参数：\n{\n  "command": "pnpm vitest run test/import",\n  "description": "跑导入相关的测试"\n}',
+      ].join("\n"),
+      toolName: "Bash",
+      allowSession: true,
+    });
+    // 你在网页上回答以后接着做（预览时也能点）。
+    void r.answered.then(async (resp) => {
+      if (resp.kind === "decision" && (resp.optionId === "allow" || resp.optionId === "allow_session")) {
+        sess.command("pnpm vitest run test/import", "completed", " ✓ test/import-cmb.test.ts (9 tests)\n ✓ test/import-csv.test.ts (6 tests)\n\n Test Files  2 passed (2)\n      Tests  15 passed (15)\n");
+        await sess.submitReport({ status: "done", summary: "导入相关的 15 个测试都通过，基线是绿的。" });
+      } else {
+        await sess.submitReport({ status: "blocked", summary: "没有批准跑测试，这一轮没有结果。", decisionsNeeded: "能不能在这个 worktree 里跑 pnpm vitest？" });
+      }
+      sess.endTurn("completed");
+    });
+  };
+  ext.claudePlans["整理导入的测试样本"] = (sess) => {
+    sess.message("动手之前有几件事要你定。");
+    sess.usage({ contextTokens: 6_200, totalTokens: 6_200, window: 200_000, costUsd: 0.0215, isEstimate: false });
+    const q = sess.question([
+      { header: "样本来源", question: "新的样本从哪来？", options: ["脱敏过的真实流水", "按格式手写的假数据"] },
+      { header: "覆盖", question: "这次要覆盖哪几家？", multiSelect: true, options: ["招商银行", "通用 CSV", "支付宝", "微信"] },
+      { header: "目录", question: "样本放在哪个目录？", options: ["test/fixtures/import", "test/fixtures/banks"] },
+    ]);
+    void q.answers.then(async (a) => {
+      sess.message(`好，就按这个来：${Object.values(a).join("；")}。`);
+      await sess.submitReport({ status: "done", summary: `（界面预览）收到回答：${Object.values(a).join("；")}。` });
+      sess.endTurn("completed");
+    });
+  };
+  director.on(
+    tester,
+    "测试守门员：派 Claude 跑回归、理样本",
+    has("user_message", { text: "Claude" }),
+    say("", call("workspace_request", { projectId: ledger, kind: "worktree", shortName: "import-regress", workOrderId: smokeWo })),
+    (ctx) =>
+      say(
+        "",
+        call("agent_spawn", {
+          title: "跑一遍导入的回归测试",
+          brief: "在这个 worktree 里跑一遍导入相关的测试（pnpm vitest run test/import），记下现在的基线。不改代码。完成后用 submit_report 汇报。",
+          workspaceId: resultOf<{ workspaceId: string }>(ctx, "workspace_request").workspaceId,
+          workOrderId: smokeWo,
+          preset: "ask",
+          agent: "claude",
+        }),
+        call("agent_spawn", {
+          title: "整理导入的测试样本",
+          brief: "把导入相关的测试样本理一遍：哪些在用、缺哪几家银行的。只读，不改文件；拿不准的问用户。完成后用 submit_report 汇报。",
+          workspaceId: rootWorkspaceId,
+          workOrderId: smokeWo,
+          preset: "read_only",
+          agent: "claude",
+        }),
+      ),
+    say("派了两个 Claude 的 Agent：一个在新的 worktree 里跑导入的回归测试（每步审批），一个只读、先把测试样本理一遍。Claude 的 Agent 派出去要你批准，在收件箱里。"),
+  );
+  director.on(
+    tester,
+    "测试守门员：Claude 一次问了三个问题",
+    has("agent_question", { text: "q0." }),
+    say("Agent「整理导入的测试样本」一次问了三个问题（样本从哪来、覆盖哪几家、放哪个目录），这些得你来定，我不替你回答。在收件箱里，三个一起答。"),
+  );
+  director.on(
+    tester,
+    "测试守门员：你批准了跑回归的",
+    has("user_reply", { text: "跑一遍导入的回归测试" }),
+    say("好，跑回归的 Agent 开始了。它是每步审批，跑测试前还会来问你。"),
+  );
+  director.on(tester, "测试守门员：你批准了理样本的", has("user_reply", { text: "整理导入的测试样本" }), say("理样本的那个也开始了。"));
+  await tell(tester, "用 Claude 跑一遍导入的回归测试，顺便把测试样本理一理。");
+  await settleAll();
+  for (const title of ["跑一遍导入的回归测试", "整理导入的测试样本"]) {
+    const agentId = agentByTitle(title);
+    const approval = sc.find("requests", { kind: "spawn_approval", status: "pending" }).find((r) => r.agentId === agentId);
+    if (!approval) throw new Error(`「${title}」没有等你批准的派活：\n${sc.recentEvents(10)}`);
+    await sc.run("user", { type: "request.respond", payload: { requestId: approval.id, by: "user", optionId: "approve", text: null } });
+    await settleAll();
+    const a = sc.get("agents", agentId);
+    if (a.status === "queued") throw new Error(`「${title}」批准后还在排队：${a.queuedReason ?? ""}`);
+    await ext.claude.waitSession(agentId);
+    await settleAll();
+  }
+
   // ---------- 10:03 测试守门员顺手查 fixtures：这个信息搜集一直在跑 ----------
   await goto(T(0, "10:03"));
   log("一直在跑的信息搜集");
@@ -1706,7 +1979,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
   // ---------- 编号 ----------
   const created = sc.find("workOrders", {}).sort((x, y) => (x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : x.id < y.id ? -1 : 1));
   created.forEach((w, i) => (workOrderNumbers[String(i + 1)] = w.id));
-  const pendingRequest = (kind: string, pick: (r: { title: string; body: string; dotId: string | null }) => boolean = () => true) => {
+  const pendingRequest = (kind: string, pick: (r: { title: string; body: string; dotId: string | null; nativeMethod: string | null; data: unknown }) => boolean = () => true) => {
     const r = sc.find("requests", { kind, status: "pending" }).find((x) => pick(x as never));
     if (!r) {
       c.warnings.push(`收件箱里没有预期的待处理请求（${kind}）`);
@@ -1742,6 +2015,10 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
       deps: agentByTitle("升级依赖并修复弃用警告"),
       release: agentByTitle("起草 v0.3 发布说明"),
       todo: agentByTitle("整理代码里的 TODO 注释"),
+      dsh: agentByTitle("读一遍导入流程，列出边界情况"),
+      dshSpawn: agentByTitle("核对官网文档里的安装步骤"),
+      claudeTests: agentByTitle("跑一遍导入的回归测试"),
+      claudeAsk: agentByTitle("整理导入的测试样本"),
     },
     infoTasks: {
       cmb: infoByQuestion("招商银行"),
@@ -1763,11 +2040,15 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
       testerFixtures: memoryByTitle(tester, "冒烟测试只用 fixtures 里的脱敏样本，不用真实流水"),
     },
     requests: {
-      agentApproval: pendingRequest("agent_approval"),
-      spawnApproval: pendingRequest("spawn_approval"),
+      agentApproval: pendingRequest("agent_approval", (r) => r.title.includes("db:migrate")),
+      spawnApproval: pendingRequest("spawn_approval", (r) => r.title.includes("ECB")),
       chiefQuestion: pendingRequest("dot_question", (r) => r.dotId === chief),
       docsQuestion: pendingRequest("dot_question", (r) => r.dotId === docs),
       infoApproval: pendingRequest("info_approval"),
+      dshSpawn: pendingRequest("spawn_approval", (r) => (r.data as { runtimeId?: string } | null)?.runtimeId === DEEPSEEK_HARNESS_RUNTIME_ID),
+      claudeApproval: pendingRequest("agent_approval", (r) => r.nativeMethod === "can_use_tool"),
+      claudeQuestion: pendingRequest("agent_question", (r) => r.nativeMethod === "can_use_tool"),
     },
+    merges: { skipChecks: sc.find("merges", {}).find((m) => m.checkSkip === "awaiting_user")?.id ?? null },
   };
 }

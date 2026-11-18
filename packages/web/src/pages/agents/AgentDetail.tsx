@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一个 Agent 的详情（m1-spec 4.9、8；样稿 agent.html）：760 宽一栏。
 // 顶栏："Agent / 标题"和状态；右边是中性的"停止"（先弹确认框）和"…"菜单（中断这一轮、交给 Dot 接管、归档——归档只在它停下以后出现）。
-// 内容：概况卡片（任务单、Dot、工作区、权限、开始、用量）、详细信息（收起）、待你处理的请求、按轮次的时间线、待发列表；底部输入框带发送方式。
+// 内容：概况卡片（任务单、Dot、工作区、智能体、权限、开始、用量）、详细信息（收起）、待你处理的请求、按轮次的时间线、待发列表；
+// 底部输入框带发送方式。
+// 里程碑 4（m4-spec 11.2）：概况里加外部智能体条目的名字；权限降过档的写"请求 X，实际 Y"，联网看 effectiveNetwork；
+// 上下文占用按能力标"约"，不报的不显示；Claude 的多一格"Claude 估算的花费"；经本机代理的多一格模型调用（有了才显示）。
 // 里程碑 2：没有 Dot 的写"你直接管"，可以"交给 Dot 接管"（m2-spec 6.3）；任何停下的 Agent 都能归档（6.4）。
 import { useState } from "react";
 import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
@@ -22,11 +25,24 @@ import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
 import { links } from "../../lib/router.ts";
 import type { AgentFilter } from "../../lib/router.ts";
-import { label, sendMode, sendModeHint } from "../../i18n/zh.ts";
+import { agentFacts, label, sendMode, sendModeHint } from "../../i18n/zh.ts";
 import { DayTime, DotChip, SumCell } from "../work-orders/WorkOrderBits.tsx";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { AgentPanel } from "./AgentPanel.tsx";
-import { AgentStatusDot, AgentWorkOrder, PermissionText, WorkspaceName, runningFor, statusNote, usageText } from "./AgentBits.tsx";
+import {
+  AgentStatusDot,
+  AgentWorkOrder,
+  PermissionText,
+  RuntimeName,
+  WorkspaceName,
+  claudeCostText,
+  proxyUsageText,
+  runningFor,
+  showsContextUsage,
+  statusNote,
+  usageText,
+  useProxyUsage,
+} from "./AgentBits.tsx";
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
 import { AgentTimeline } from "./Timeline.tsx";
 import { useFollowEnd } from "./useFollowEnd.ts";
@@ -38,9 +54,15 @@ const MODE_TEXT: Record<SendMode, string> = { queue: "排队发送", steer: send
 type Panel = { kind: "wo"; id: string } | { kind: "agent"; id: string };
 type DialogKind = "stop" | "archive" | "handover" | null;
 
-/** 概况卡片：任务单、Dot、工作区、权限、开始、用量。任务单点了在右侧抽屉里打开。 */
+/**
+ * 概况卡片：任务单、Dot、工作区、智能体、权限、开始、用量，Claude 的加上估算的花费，经代理的加上模型调用。
+ * 任务单点了在右侧抽屉里打开。
+ */
 function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: string) => void }) {
   const ran = runningFor(a, new Date());
+  const cost = claudeCostText(a);
+  const proxy = useProxyUsage(a);
+  const px = proxy ? proxyUsageText(proxy) : null;
   return (
     <dl className="card aw-sum ag-sum">
       <SumCell k="任务单">
@@ -52,6 +74,9 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="工作区">
         <WorkspaceName workspaceId={a.workspaceId} />
       </SumCell>
+      <SumCell k="智能体">
+        <RuntimeName runtimeId={a.runtimeId} />
+      </SumCell>
       <SumCell k="权限">
         <PermissionText a={a} />
       </SumCell>
@@ -59,9 +84,21 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
         <DayTime iso={a.createdAt} />
         {ran && <span className="muted">· 已运行 {ran}</span>}
       </SumCell>
-      <SumCell k="用量" title="上下文用量">
-        <span className="num-tab">{usageText(a)}</span>
-      </SumCell>
+      {showsContextUsage(a) && (
+        <SumCell k="用量" title="上下文用量">
+          <span className="num-tab">{usageText(a)}</span>
+        </SumCell>
+      )}
+      {cost && (
+        <SumCell k={agentFacts.costLabel} title={agentFacts.costTitle}>
+          <span className="num-tab">{cost}</span>
+        </SumCell>
+      )}
+      {px && (
+        <SumCell k={agentFacts.proxyLabel} title={px.title}>
+          <span className="num-tab">{px.text}</span>
+        </SumCell>
+      )}
     </dl>
   );
 }
@@ -264,7 +301,9 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       label: "中断这一轮",
       icon: "pause",
       disabled: busy || a.interruptRequested,
-      title: a.interruptRequested ? "已要求中断" : "中断这一轮，Agent 回到空闲",
+      title: a.interruptRequested
+        ? "已要求中断"
+        : `中断这一轮，Agent 回到空闲${a.capabilities.turns.interruptStopsCommands ? "" : `；${agentFacts.interruptMayNotStop}`}`,
       onSelect: () => interrupt.mutate(),
     },
     handoverAgentProblem(a) === null && { label: "交给 Dot 接管", icon: "arrowRight", onSelect: () => setDialog("handover") },

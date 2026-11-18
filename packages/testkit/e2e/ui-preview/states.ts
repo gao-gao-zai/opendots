@@ -22,6 +22,26 @@ export interface PreviewState {
 
 const enc = encodeURIComponent;
 
+/** 专业 Dot 对话页顶栏的"详情"按钮（打开 Dot 的详情抽屉）。 */
+const DOT_DETAILS = 'button[title="用量、会话、任务单、Agent"]';
+/** 抽屉里的合并记录滚到中间。 */
+const SHOW_MERGE_SKIP = 'document.querySelector(".cv-merge-act")?.scrollIntoView({ block: "center" });';
+/**
+ * 新建 Agent 的表单：外部智能体换成 deepseek-harness、档位点每步审批（受控的下拉框要用原生的 setter 再发 change），
+ * 等重画完把"请求 每步审批 → 实际 只读"那一行滚到中间。
+ */
+const PICK_DSH_ASK = `(() => {
+  const sel = [...document.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === "rt:acp:deepseek-harness"));
+  if (sel) {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, "rt:acp:deepseek-harness");
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  setTimeout(() => {
+    document.querySelectorAll('input[name="preset"]')[1]?.click();
+    setTimeout(() => document.querySelector(".ag-level-down")?.scrollIntoView({ block: "center" }), 50);
+  }, 50);
+})();`;
+
 /** 按灌好的数据生成整张表。 */
 export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
   const d = ids.dots;
@@ -71,10 +91,41 @@ export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
     "info-detail": { route: `#/info/${enc(ids.infoTasks.cmb)}`, note: "信息搜集「招商银行导出的 CSV 格式」：已完成，有发现和来源" },
     "info-running": { route: `#/info/${enc(ids.infoTasks.fixtures)}`, note: "信息搜集「fixtures 样本」：一直在跑" },
     hierarchy: { route: "#/hierarchy", note: "组织结构：总管和三个专业 Dot、各自的任务单" },
-    settings: { route: "#/settings/general", note: "设置 · 常规（改过的值：并发 Agent 4、每日花费上限 $5 等）" },
+    settings: { route: "#/settings/general", note: "设置 · 常规（改过的值：并发 Agent 6、每日花费上限 $5 等）" },
     "dot-form": { route: "#/dots/new", note: "新建 Dot 的表单" },
     "settings-dot-item": { route: `#/settings/dots/${enc(d.fe)}`, note: "设置 · Dot · 前后端管家" },
     "settings-project-item": { route: `#/settings/projects/${enc(ids.projects.ledger)}`, note: "设置 · 项目 · 记账本" },
+    // ---- 里程碑 4（m4-spec 11.2）：外部智能体的条目、档位、审批、提问，合并前的检查没有沙箱 ----
+    "agent-dsh": {
+      route: `#/agents/${enc(ag.dsh)}`,
+      note: "Agent「读一遍导入流程，列出边界情况」：你在 deepseek-harness 上派的，请求每步审批、实际只读；关不住网（实际联网）；上下文是估算的（约）",
+    },
+    "agent-spawn-dsh": {
+      route: `#/agents/${enc(ag.dshSpawn)}`,
+      note: "Agent「核对官网文档里的安装步骤」（文档管家派的 deepseek-harness，只读）：等你批准派出，写着条目、实际联网和要你批准的理由",
+    },
+    "agent-claude": {
+      route: `#/agents/${enc(ag.claudeTests)}`,
+      note: "Claude 的 Agent「跑一遍导入的回归测试」（每步审批）：等你批准 pnpm vitest，四个选项、本会话都允许的规则；Claude 估算的花费",
+    },
+    "agent-claude-ask": { route: `#/agents/${enc(ag.claudeAsk)}`, note: "Claude 的 Agent「整理导入的测试样本」：一次问了三个问题，每个问题一组，一起回答" },
+    "agent-form-dsh": {
+      route: "#/agents/new",
+      note: "新建 Agent 的表单：外部智能体换成 deepseek-harness、档位选每步审批（不支持，降为只读，写着实际的约束强度）",
+      script: PICK_DSH_ASK,
+    },
+    "merge-skip": {
+      route: `#/dots/${enc(d.docs)}`,
+      note: "文档管家的详情抽屉：合并记录里 docs-cmb 停住了（本机没有 Codex，合并前的检查没有沙箱），有「不跑检查直接合并」",
+      click: DOT_DETAILS,
+      script: SHOW_MERGE_SKIP,
+    },
+    "merge-skip-confirm": {
+      route: `#/dots/${enc(d.docs)}`,
+      note: "同一处，点了「不跑检查直接合并」：确认框",
+      click: DOT_DETAILS,
+      script: `${SHOW_MERGE_SKIP} document.querySelector(".cv-merge-act button")?.click();`,
+    },
   };
   for (const s of SETTINGS_SECTIONS) states[`settings-${s}`] = { route: `#/settings/${s}`, note: `设置 · ${s}` };
   return states;
@@ -97,4 +148,11 @@ export const DEFAULT_STATES = [
   ...SETTINGS_SECTIONS.map((s) => `settings-${s}`).filter((s) => s !== "settings-general"),
   "agent-form",
   "dot-form",
+  "agent-dsh",
+  "agent-spawn-dsh",
+  "agent-claude",
+  "agent-claude-ask",
+  "agent-form-dsh",
+  "merge-skip",
+  "merge-skip-confirm",
 ];

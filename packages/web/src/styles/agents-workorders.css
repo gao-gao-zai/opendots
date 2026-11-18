@@ -235,3 +235,13 @@ details.ag-out[open] > summary .i { transform: rotate(90deg); }
   .ag-tl > li { grid-template-columns: 40px 28px minmax(0, 1fr); column-gap: var(--sp-2); }
   .aw-sum { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ============ 里程碑 4：新建 Agent 表单的档位一列（pages/agents/AgentForm.tsx 的 LevelRow） ============ */
+/* 名字后面的"降为只读""不支持"是描边标签；下面两行弱化的字：这一档的意思、实际的约束强度 */
+.ag-level .lab .h .tag { margin-left: var(--sp-2); vertical-align: 1px; }
+.ag-level .lab .ag-level-enf { margin-top: 0; }
+.ag-level.is-off { cursor: not-allowed; }
+.ag-level.is-off .lab .h { color: var(--text-3); }
+.ag-level.is-off:hover .lab .h { color: var(--text-3); }
+/* 选中的是降过档的："「codex」不支持每步审批：请求 每步审批 → 实际 只读" */
+.ag-level-down { flex: 1 1 100%; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); }

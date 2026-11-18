@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 页和抽屉共用的小部件：状态说明、任务单一栏、工作区名字、权限、用量。样子在 styles/agents-workorders.css（.ag-*）。
-import type { Agent, AgentStatus } from "@opendots/contracts";
-import { useProjects, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+// 里程碑 4（m4-spec 11.2）：外部智能体条目的名字、降过档的写"请求 X，实际 Y"、联网看 effectiveNetwork、
+// 上下文占用按能力标"约"或者不显示（6.2）、Claude 估算的花费、经本机代理的模型调用（9.2 第 6 条）。
+import { useQuery } from "@tanstack/react-query";
+import type { Agent, AgentRuntime, AgentStatus } from "@opendots/contracts";
+import { useProjects, useRequests, useSystem, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { useServices } from "../../api/services.ts";
 import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
 import { isUntrackedAgent } from "../../lib/status.ts";
-import { label, preset, queuedReason, workspaceKind } from "../../i18n/zh.ts";
+import { agentFacts as tf, label, preset, queuedReason, workspaceKind } from "../../i18n/zh.ts";
+import { formatCost } from "../info/info.ts";
 import { useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
 import { agentStatusView } from "./agentState.ts";
 
@@ -82,22 +87,91 @@ export function WorkspaceName({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-/** 权限：预设、联网。完全访问是唯一用红色描边标签的地方。 */
+/** 外部智能体条目（从 GET /system 的 runtimes 里找）。找不到（删了、老的后台）时为 null。 */
+export function useRuntime(runtimeId: string): AgentRuntime | null {
+  const system = useSystem();
+  return system.data?.runtimes?.find((r) => r.id === runtimeId) ?? null;
+}
+
+/** 条目的名字；找不到写编号。 */
+export function RuntimeName({ runtimeId }: { runtimeId: string }) {
+  const rt = useRuntime(runtimeId);
+  return rt ? <span className="ag-ellipsis">{rt.name}</span> : <Id id={runtimeId} />;
+}
+
+/** 档位：降过档的写"请求 每步审批，实际 只读"（m4-spec 3.4、11.2）。 */
+export function levelText(a: Pick<Agent, "preset" | "levelRequested">): string {
+  const actual = label(preset, a.preset);
+  return a.levelRequested && a.levelRequested !== a.preset ? tf.downgraded(label(preset, a.levelRequested), actual) : actual;
+}
+
+/**
+ * 权限：档位（降过档的写请求的和实际的）、实际联不联网（effectiveNetwork，m4-spec 3.4）。完全访问是唯一用红色描边标签的地方。
+ * 联网开关关着、这一档却关不住网的，悬停写明。
+ */
 export function PermissionText({ a }: { a: Agent }) {
+  // 只往严里降，降出来的不会是完全访问
   return (
     <>
-      {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset)}
-      <span className="muted">· {a.network ? "联网" : "不联网"}</span>
+      {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : <span className="ag-ellipsis">{levelText(a)}</span>}
+      <span className="muted" title={a.effectiveNetwork && !a.network ? tf.networkInherent : undefined}>
+        · {a.effectiveNetwork ? "联网" : "不联网"}
+      </span>
       {a.allowSharedWrite && <span className="muted" title="允许和其他可写 Agent 共用工作区">· 共用工作区</span>}
     </>
   );
 }
 
-/** 上下文用量："21.6k / 272k"，估算的标出来。 */
-export function usageText(a: Agent): string {
+/** 这个智能体报不报上下文占用（m4-spec 6.2）：none 的不显示。 */
+export function showsContextUsage(a: Pick<Agent, "capabilities">): boolean {
+  return a.capabilities.usage.reportsContextUsage !== "none";
+}
+
+/**
+ * 上下文用量："21.6k / 272k"。是估算的标"约"（m4-spec 6.2）：能力说一直是估算的（estimated），
+ * 或者这一次的数就是估算的（Codex 压缩之后、ACP 的 usage_update）。
+ */
+export function usageText(a: Pick<Agent, "usage" | "capabilities">): string {
   const u = a.usage;
   if (!u || u.contextTokens === null) return "—";
-  return `${formatTokens(u.contextTokens)}${u.window ? ` / ${formatTokens(u.window)}` : ""}${u.isEstimate ? "（估算）" : ""}`;
+  const approx = u.isEstimate || a.capabilities.usage.reportsContextUsage === "estimated";
+  return `${approx ? "约 " : ""}${formatTokens(u.contextTokens)}${u.window ? ` / ${formatTokens(u.window)}` : ""}`;
+}
+
+/** Claude 估算的花费（m4-spec 5.8，result 的 total_cost_usd，会话累计）。别家、还没有的为 null。 */
+export function claudeCostText(a: Pick<Agent, "driver" | "costUsd">): string | null {
+  return a.driver === "claude" && a.costUsd !== null ? formatCost(a.costUsd) : null;
+}
+
+/** 经本机代理的模型调用（GET /agents/:id/model-usage，m4-spec 9.2 第 6 条）：只在内存里记，平台重启后从零算。 */
+export interface ProxyUsage {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationInputTokens: number;
+  cacheReadInputTokens: number;
+}
+
+const BUSY: readonly AgentStatus[] = ["starting", "running", "finishing"];
+
+/** 经代理的用量；Codex 不经代理，不查。还在跑的每 30 秒重新拉一次（代理读到用量没有事件）。没有经过代理的为 null。 */
+export function useProxyUsage(a: Pick<Agent, "id" | "driver" | "status">): ProxyUsage | null {
+  const { api } = useServices();
+  const q = useQuery({
+    queryKey: ["agentModelUsage", a.id],
+    queryFn: () => api.get<{ agentId: string; usage: ProxyUsage | null }>(`/agents/${encodeURIComponent(a.id)}/model-usage`),
+    enabled: a.driver !== "codex",
+    refetchInterval: BUSY.includes(a.status) ? 30_000 : false,
+  });
+  return q.data?.usage ?? null;
+}
+
+/** 经代理的用量写成一格："12 次 · 入 45.2k · 出 3.1k"；悬停看缓存读写。 */
+export function proxyUsageText(u: ProxyUsage): { text: string; title: string } {
+  return {
+    text: tf.proxyShort(u.requests, formatTokens(u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens), formatTokens(u.outputTokens)),
+    title: tf.proxyTitle(u.requests, formatTokens(u.inputTokens), formatTokens(u.cacheReadInputTokens), formatTokens(u.cacheCreationInputTokens), formatTokens(u.outputTokens)),
+  };
 }
 
 /** 已经跑了多久（运行中的从 runningSince 算），写"14 分钟""2 小时 5 分"。不在运行时返回 null。 */

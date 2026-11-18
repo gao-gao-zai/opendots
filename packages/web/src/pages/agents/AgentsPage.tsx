@@ -168,7 +168,7 @@ function AgentList({ filter }: { filter: AgentFilter }) {
                 </span>
                 <span className="aw-c-prog ag-c-perm">
                   {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset)}
-                  {a.network && <span className="muted"> · 联网</span>}
+                  {a.effectiveNetwork && <span className="muted"> · 联网</span>}
                 </span>
                 <span className="aw-c-time">
                   <DayTime iso={a.updatedAt} />

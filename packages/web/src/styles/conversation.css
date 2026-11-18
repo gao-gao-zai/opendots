@@ -318,3 +318,21 @@ a.stat.cv-stat-link:hover { background: var(--bg-hover); }
 /* 确认框里的输入框 */
 .cv-dialog-field { margin-top: var(--sp-3); }
 .cv-dialog-field textarea { width: 100%; }
+
+/* ============ 里程碑 4：请求卡（components/RequestCard.tsx）、合并记录（pages/dots/drawer/rows.tsx） ============ */
+/* 派活批准里降过档的："请求的是每步审批"，跟在权限标签后面 */
+.cv-req-down { align-self: center; font-size: var(--fs-sm); color: var(--text-3); }
+.cv-req-hint code { font-size: var(--fs-xs); }
+/* 一次问几个问题：每个问题一组，问题原文、一排可按下的选项、自己写的回答；最下面一个"发送回答" */
+.cv-qs { display: flex; flex-direction: column; gap: var(--sp-4); }
+.cv-q { min-width: 0; margin: 0; padding: 0; border: 0; }
+.cv-q-text { padding: 0; margin-bottom: var(--sp-2); font-size: var(--fs-base); line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
+.cv-q-head { margin-right: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.cv-q-multi { margin-left: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
+.cv-q-opt.is-on { border-color: var(--accent); color: var(--accent); }
+.cv-q-opt.is-on:disabled { color: var(--text-3); }
+.cv-q .cv-q-own { display: block; width: 100%; max-width: 420px; height: 32px; }
+.cv-quick + .cv-q-own { margin-top: var(--sp-2); }
+.cv-qs > .approval-actions { margin: 0; }
+/* 合并停在等你点"不跑检查直接合并"：说明下面一个小按钮，和说明左对齐 */
+.cv-merge-act { margin: 0 0 var(--sp-2) 38px; }

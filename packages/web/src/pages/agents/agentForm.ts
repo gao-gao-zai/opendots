@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // "新建 Agent"表单的数据（m2-spec 6.1）：选项目和工作区，或者新开 worktree；拼 agent.create、workspace.create 的请求体。
+// 里程碑 4（m4-spec 11.2）：选外部智能体条目（只列启用、可用的），档位按条目标出不支持的和降档后实际用的，写明约束强度；
+// 模型、思考强度换成条目的列表。条目从 GET /system 的 runtimes 读（老的后台没有这一项，只当 Codex）。
 // 纯函数，便于测试。
-import type { AgentPreset, Workspace } from "@opendots/contracts";
+import {
+  CODEX_RUNTIME_ID,
+  LEVELS_STRICT_TO_WIDE,
+  downgradeLevel,
+  enforcement,
+  enforcementText,
+  supportedLevels,
+} from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, LevelRuntime, Workspace } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 
 export interface AgentFormState {
+  /** 外部智能体条目；空字符串：用设置里的默认条目（不可用时用第一个可用的，见 chosenRuntime）。 */
+  runtimeId: string;
   projectId: string;
   /** existing：用已有的 ready 工作区；new：先新开 worktree。 */
   workspaceMode: "existing" | "new";
@@ -15,7 +27,7 @@ export interface AgentFormState {
   brief: string;
   preset: AgentPreset;
   network: boolean;
-  /** 空字符串：用 Codex 的默认模型。 */
+  /** 空字符串：用条目的默认模型。 */
   model: string;
   reasoningEffort: string;
   /** 改动范围，一行一个路径或 glob；空的表示不声明。 */
@@ -24,6 +36,7 @@ export interface AgentFormState {
 }
 
 export const EMPTY_AGENT_FORM: AgentFormState = {
+  runtimeId: "",
   projectId: "",
   workspaceMode: "existing",
   workspaceId: "",
@@ -54,18 +67,92 @@ export function parseLines(s: string): string[] {
   return [...new Set(s.split("\n").map((x) => x.trim()).filter(Boolean))];
 }
 
+// ---------- 外部智能体条目（m4-spec 11.2） ----------
+
+/**
+ * 能派活的条目：启用的，检测结果不是没装、要登录、出错（还没检测完的 unknown 不挡），和核心的 unusableReason 一样。
+ */
+export function runtimeUsable(rt: AgentRuntime): boolean {
+  return rt.enabled && rt.status.state !== "not_installed" && rt.status.state !== "needs_auth" && rt.status.state !== "error";
+}
+
+/** 表单里列出的条目：只列启用、可用的，顺序照 /system 的（内置的在前）。 */
+export function usableRuntimes(list: readonly AgentRuntime[] | undefined): AgentRuntime[] {
+  return (list ?? []).filter(runtimeUsable);
+}
+
+/**
+ * 表单实际用的条目：选了的；没选（或者选的不在可用列表里了）用设置里的默认条目；默认的不可用时用第一个可用的。
+ * 一个可用的都没有返回 null。
+ */
+export function chosenRuntime(usable: readonly AgentRuntime[], picked: string, defaultId: string | null | undefined): AgentRuntime | null {
+  return usable.find((r) => r.id === picked) ?? usable.find((r) => r.id === defaultId) ?? usable[0] ?? null;
+}
+
+/** 老的后台（/system 没有 runtimes）只有 Codex：档位照 Codex 算。 */
+export const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch: null };
+
+/** 档位一列里的一行：这一档、条目支不支持、实际用哪一档（不支持又没有更严的可降时为 null）、实际的约束强度。 */
+export interface LevelChoice {
+  level: AgentPreset;
+  supported: boolean;
+  actual: AgentPreset | null;
+  /** 实际用的那一档在这个条目、这个联网开关下的约束强度（m4-spec 3.2 的第二张表），一句话。 */
+  enforcement: string | null;
+}
+
+/** 四档按从严到宽，每档标出支不支持、降成哪一档、约束强度（m4-spec 3.2、3.4）。 */
+export function levelChoices(rt: LevelRuntime, network: boolean): LevelChoice[] {
+  const supported = supportedLevels(rt);
+  return LEVELS_STRICT_TO_WIDE.map((level) => {
+    const actual = downgradeLevel(supported, level);
+    return {
+      level,
+      supported: supported.includes(level),
+      actual,
+      enforcement: actual ? enforcementText(rt, enforcement(rt, actual, network)) : null,
+    };
+  });
+}
+
+/** 条目的模型列表；Codex 的检测结果里没有时用 /system 的 codex.models（老的后台）。 */
+export function runtimeModels(rt: Pick<AgentRuntime, "kind" | "status"> | null, codexModels: readonly string[]): string[] {
+  if (!rt) return [...codexModels];
+  if (rt.status.models.length) return [...rt.status.models];
+  return rt.kind === "codex" ? [...codexModels] : [];
+}
+
+/** 条目可选的思考强度；Codex 的检测结果里没有时用固定的一列。别家没有就不给选。 */
+export function runtimeEfforts(rt: Pick<AgentRuntime, "kind" | "status"> | null): readonly string[] {
+  if (rt && rt.status.efforts.length) return rt.status.efforts;
+  return !rt || rt.kind === "codex" ? REASONING_EFFORTS : [];
+}
+
 /** 表单里没填好的一处：field 是哪个字段（表单把说明标在它下面）。 */
 export interface AgentFormIssue {
-  field: "projectId" | "workspaceId" | "title" | "brief";
+  field: "runtimeId" | "projectId" | "workspaceId" | "title" | "brief" | "preset";
   text: string;
+}
+
+/** 条目这一块的情况（agentFormIssues 用）：runtimes 为 undefined 是老的后台，不查。 */
+export interface RuntimeContext {
+  runtimes: readonly AgentRuntime[] | undefined;
+  runtime: AgentRuntime | null;
 }
 
 /**
  * 表单里还缺什么，按字段；空数组表示可以提交。workspaces 是当前的工作区列表（判断选中的还能不能用）。
  * 新开 worktree 的，先提交 workspace.create，等它变成 ready 再提交 agent.create（m2-spec 6.1 要 ready 的工作区）。
+ * rc：条目的情况（不给不查）。没有可用的条目、这一档不支持又没有更严的可降的，提交了服务端也会拒绝。
  */
-export function agentFormIssues(f: AgentFormState, workspaces: readonly Workspace[]): AgentFormIssue[] {
+export function agentFormIssues(f: AgentFormState, workspaces: readonly Workspace[], rc?: RuntimeContext): AgentFormIssue[] {
   const out: AgentFormIssue[] = [];
+  if (rc && rc.runtimes !== undefined && !rc.runtime) {
+    out.push({ field: "runtimeId", text: "没有可用的外部智能体：先在设置的外部智能体里启用一个" });
+  }
+  if (rc?.runtime && !downgradeLevel(supportedLevels(rc.runtime), f.preset)) {
+    out.push({ field: "preset", text: `「${rc.runtime.name}」不支持这一档，也没有更严的可用，请换一档` });
+  }
   if (!f.projectId) out.push({ field: "projectId", text: "请选一个项目" });
   if (f.workspaceMode === "existing") {
     if (!f.workspaceId) out.push({ field: "workspaceId", text: "请选一个工作区，或者新开 worktree" });
@@ -90,9 +177,11 @@ export function workspaceCreateBody(f: Pick<AgentFormState, "projectId" | "baseR
   return { projectId: f.projectId, baseRef: orNull(f.baseRef), shortName: orNull(f.shortName) };
 }
 
-export function agentCreateBody(f: AgentFormState, workspaceId: string): InputOf<"agent.create"> {
+/** runtimeId：实际用的条目（chosenRuntime）；不给（老的后台）就不带，用设置里的默认条目。 */
+export function agentCreateBody(f: AgentFormState, workspaceId: string, runtimeId?: string | null): InputOf<"agent.create"> {
   const scope = parseLines(f.changeScope);
   return {
+    ...(runtimeId ? { runtimeId } : {}),
     workspaceId,
     title: f.title.trim(),
     brief: f.brief,

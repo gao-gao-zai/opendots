@@ -9,11 +9,20 @@
 //   请求原文收在按钮后面的"…"菜单里。提问是原话加快捷回答和回复框。
 // - 有快捷回答的提问，自己写的回答收在"其他回答…"后面（不和对话页底部的输入框抢眼）；没有快捷回答的直接给回复框。
 //   回答框、附言框不带拖拽角，随内容长高（lib/useAutoGrow.ts）。
+// 里程碑 4（m4-spec 11.2、3.5、5.7）：
+// - 派活批准写出条目（"智能体"一行）和要你批准的理由（请求 data 里的 reason），降过档的写请求的是哪一档；
+//   约束强度收在"说明"里。
+// - Claude 的审批（can_use_tool）四个选项都是按钮：批准、本会话都允许、拒绝、拒绝并停止；"本会话都允许"会加的规则原文
+//   写在下面一行。正文里的"工具：""参数："不重复画（请求原文在"…"菜单里）。
+// - 一次问几个问题的提问（Claude 的 AskUserQuestion、Codex 的 requestUserInput），每个问题一组选项，一起回答：
+//   发 answers（q0～q3，多选用 ", " 连接），另带一段"q0: …"一行一个的 text。
 // 样子在 styles/conversation.css（cv-req）和 base.css 的 .approval。
 import { useState } from "react";
+import type { FormEvent } from "react";
 import type { ReactNode } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
+import type { CommandSpec } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
 import { useAgent, useDots, useProjects, useSettings, useWorkspaces } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
@@ -27,9 +36,11 @@ import {
   commandConfigKind,
   infoMode,
   label,
+  levelMeaning,
   networkMeaning,
   preset as presetLabel,
   presetMeaning,
+  requestCard as tr,
   requestStatus,
   responseCapability,
   workspaceKind,
@@ -46,7 +57,7 @@ import type { MenuEntry } from "./Menu.tsx";
 import { StatusDot, Tag } from "./Status.tsx";
 import { ErrorBox, JsonFold } from "./ui.tsx";
 
-const PRESETS: readonly string[] = ["read_only", "workspace_write", "full_access"];
+const PRESETS: readonly string[] = ["read_only", "ask", "workspace_write", "full_access"];
 
 /**
  * 一行带图标的说明（权限的含义、联网的后果）：平常是弱化的一行，图标分大类（权限 shield、联网 globe）；
@@ -83,20 +94,31 @@ function baseName(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
+/** 派活批准里实际联不联网（m4-spec 3.4）：新的请求带 effectiveNetwork，老的只有联网开关。 */
+function spawnNetwork(d: Record<string, unknown>): boolean {
+  return typeof d.effectiveNetwork === "boolean" ? d.effectiveNetwork : d.network === true;
+}
+
 /**
- * 派活批准（样稿 inbox.html 的第三张卡）：要做的事、权限标签，下面一行联网（或完全访问）的后果；
- * 工作区、权限的详细含义收在"说明"里，任务简报收在"任务简报"里，两个折叠块并排一行。
+ * 派活批准（样稿 inbox.html 的第三张卡）：要做的事、智能体（条目的名字）、权限标签，下面一行为什么要你批准
+ * （m4-spec 3.5，请求 data 里的 reason；完全访问的写它的后果）；联网开关打开的再写联网的后果。
+ * 工作区、档位的意思、实际的约束强度收在"说明"里，任务简报收在"任务简报"里，两个折叠块并排一行。
  */
 function SpawnDetails({ r }: { r: Request }) {
   const d = requestData(r);
   const p = dataString(d, "preset");
+  const requested = dataString(d, "levelRequested");
   const network = d.network === true;
+  const effNet = spawnNetwork(d);
+  const runtimeName = dataString(d, "runtimeName");
+  const reason = dataString(d, "reason");
+  const enforcementText = dataString(d, "enforcementText");
   const brief = dataString(d, "brief");
   const path = dataString(d, "workspacePath");
   const ws = useWorkspaceInfo(dataString(d, "workspaceId"));
   const wsName = ws?.name ?? (path ? baseName(path) : null);
   const wsPath = ws?.path ?? path;
-  const presetNote = p && p !== "full_access" && PRESETS.includes(p) ? presetMeaning[p as AgentPreset] : null;
+  const levelNote = p && p !== "full_access" && PRESETS.includes(p) ? levelMeaning[p as AgentPreset] : null;
   return (
     <>
       <dl className="kv">
@@ -106,12 +128,19 @@ function SpawnDetails({ r }: { r: Request }) {
             <dd className="msg-text">{r.body}</dd>
           </>
         )}
+        {runtimeName && (
+          <>
+            <dt>智能体</dt>
+            <dd>{runtimeName}</dd>
+          </>
+        )}
         <dt>权限</dt>
         {/* "说明""任务简报"两个折叠块跟在权限标签后面，不另占一行；展开的那个换到下一行占满 */}
         <dd className="cv-req-perm">
           <Tag tone={p === "full_access" ? "danger" : undefined}>{p ? label(presetLabel, p) : "—"}</Tag>
-          {network ? <Tag>联网</Tag> : <Tag>不联网</Tag>}
-          {(wsName || presetNote) && (
+          {effNet ? <Tag>联网</Tag> : <Tag>不联网</Tag>}
+          {requested && requested !== p && <span className="cv-req-down">{tr.requestedLevel(label(presetLabel, requested))}</span>}
+          {(wsName || levelNote || enforcementText) && (
             <details className="fold">
               <summary>说明</summary>
               <div className="fold-body cv-req-explain">
@@ -120,11 +149,12 @@ function SpawnDetails({ r }: { r: Request }) {
                     工作区：<span title={wsPath ? `目录：${wsPath}` : undefined}>{wsName}</span>
                   </p>
                 )}
-                {presetNote && (
+                {levelNote && (
                   <p>
-                    {label(presetLabel, p)}：{presetNote}
+                    {label(presetLabel, p)}：{levelNote}
                   </p>
                 )}
+                {enforcementText && <p>{tr.enforcement(enforcementText)}</p>}
               </div>
             </details>
           )}
@@ -136,13 +166,15 @@ function SpawnDetails({ r }: { r: Request }) {
           )}
         </dd>
       </dl>
-      {p === "full_access" && (
+      {p === "full_access" ? (
         <Note danger>
           <strong>完全访问：</strong>
           {presetMeaning.full_access}
         </Note>
+      ) : (
+        reason && <Note icon="shield">{tr.spawnWhy(reason)}</Note>
       )}
-      {network && <Note icon="globe">{networkMeaning}</Note>}
+      {network && p !== "full_access" && <Note icon="globe">{networkMeaning}</Note>}
     </>
   );
 }
@@ -318,11 +350,84 @@ export interface ApprovalCommand {
   rest: string;
 }
 
+/** Claude 的审批（m4-spec 5.7，claude-runner 的 can_use_tool）：工具、要动的东西、理由、"本会话都允许"会加的规则。 */
+export interface ClaudeApproval {
+  toolName: string;
+  /** 命令、路径、网址、查询之一（正文里"命令：…"那一行，可能接着占几行）。 */
+  target: { label: string; value: string } | null;
+  /** 说明和原因。 */
+  reason: string | null;
+  /** SDK 指出的涉及路径。 */
+  blockedPath: string | null;
+  /** "本会话都允许"会加的规则原文（`Bash(npm test:*)`）；没有这个选项时为空。 */
+  sessionRules: string[];
+}
+
+const CLAUDE_TARGET = /^(命令|路径|网址|查询)：\s*(.*)$/;
+
+/**
+ * 认 Claude 的审批：原生方法是 can_use_tool 的 agent_approval。按 claude-runner 写的正文拆开：
+ * 说明、"命令：/路径：/网址：/查询："（值可能接着占几行）、"涉及路径："、"原因："、"选"本会话都允许"：…"；
+ * "工具："和"参数："两行以后不要（工具名在原始请求里，参数在请求原文里）。不是 Claude 的返回 null。
+ */
+export function claudeApprovalOf(r: Pick<Request, "kind" | "nativeMethod" | "nativeParams" | "body">): ClaudeApproval | null {
+  if (r.kind !== "agent_approval" || r.nativeMethod !== "can_use_tool") return null;
+  const np = rec(r.nativeParams);
+  let target: ClaudeApproval["target"] = null;
+  let blockedPath = typeof np.blockedPath === "string" ? np.blockedPath : null;
+  let why: string | null = null;
+  let sessionRules: string[] = [];
+  const said: string[] = [];
+  let inTarget = false;
+  for (const line of r.body.split("\n")) {
+    if (/^(工具|参数)：/.test(line)) break;
+    const t = CLAUDE_TARGET.exec(line);
+    if (t && !target) {
+      target = { label: t[1]!, value: t[2]!.trim() };
+      inTarget = true;
+      continue;
+    }
+    const m = /^(涉及路径|原因)：\s*(.*)$/.exec(line);
+    if (m) {
+      inTarget = false;
+      if (m[1] === "涉及路径") blockedPath ??= m[2]!.trim() || null;
+      else why = m[2]!.trim() || null;
+      continue;
+    }
+    const rule = /^选"本会话都允许"：(.*)$/.exec(line);
+    if (rule) {
+      inTarget = false;
+      sessionRules = [...rule[1]!.matchAll(/`([^`]+)`/g)].map((x) => x[1]!);
+      continue;
+    }
+    if (inTarget && target) target.value += `\n${line}`;
+    else if (line.trim()) said.push(line.trim());
+  }
+  const reason = [...said, ...(why ? [why] : [])].join("\n") || null;
+  return { toolName: typeof np.toolName === "string" ? np.toolName : "", target, reason, blockedPath, sessionRules };
+}
+
+const CLAUDE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** Claude 的工具在标题行里怎么说（"想运行一条命令"），和抽屉状态行的一句话（"一条命令"）。 */
+function claudeToolWhat(toolName: string): { action: string; what: string } {
+  if (toolName === "Bash") return { action: "想运行一条命令", what: "一条命令" };
+  if (CLAUDE_EDIT_TOOLS.has(toolName)) return { action: "想修改文件", what: "修改文件" };
+  if (toolName === "WebFetch" || toolName === "WebSearch") return { action: "想联网", what: "联网" };
+  if (toolName === "Read") return { action: "想读文件", what: "读文件" };
+  return { action: `想用工具 ${toolName || "（没写）"}`, what: `：${toolName || "工具"}` };
+}
+
 /**
  * Agent 审批里的命令、运行目录和理由：先看原始请求（codex 的 command、cwd、reason），再看正文里
  * "命令：…""目录：…""原因：…"这几行（adapter-codex 写的）；标题是"运行 <命令>"、正文第一段就是命令的也认。
  */
-export function approvalCommand(r: Pick<Request, "title" | "body" | "nativeParams">): ApprovalCommand {
+export function approvalCommand(r: Pick<Request, "kind" | "title" | "body" | "nativeMethod" | "nativeParams">): ApprovalCommand {
+  const claude = claudeApprovalOf(r);
+  if (claude) {
+    const isCmd = claude.target?.label === "命令";
+    return { command: isCmd ? claude.target!.value : null, cwd: null, reason: claude.reason, rest: "" };
+  }
   const np = rec(r.nativeParams);
   let command = str(np.command);
   let cwd = str(np.cwd);
@@ -392,9 +497,12 @@ const APPROVAL_WHAT: Record<string, string> = {
 export function requestSummary(r: Request): string {
   if (r.status !== "pending") return label(requestStatus, r.status);
   switch (r.kind) {
-    case "agent_approval":
+    case "agent_approval": {
+      const claude = claudeApprovalOf(r);
+      if (claude) return `等你批准${claudeToolWhat(claude.toolName).what}`;
       if (r.title.startsWith("运行") && approvalCommand(r).command) return "等你批准一条命令";
       return `等你批准${APPROVAL_WHAT[r.title] ?? `：${r.title}`}`;
+    }
     case "agent_question":
     case "dot_question":
       return "在问你一个问题";
@@ -431,6 +539,165 @@ export function splitDecisions(options: readonly ResponseOption[]): { buttons: R
   const buttons = [approve, reject].filter((o): o is ResponseOption => !!o);
   if (!buttons.length) return { buttons: [...options], more: [] };
   return { buttons, more: options.filter((o) => !buttons.includes(o)) };
+}
+
+// ---------- 一次问几个问题的提问（m4-spec 5.7） ----------
+
+/** 提问里的一个问题（Claude 的 AskUserQuestion、Codex 的 requestUserInput 的 questions 里的一项）。 */
+export interface AskQuestion {
+  question: string;
+  header: string | null;
+  multiSelect: boolean;
+  options: { label: string; description: string | null }[];
+}
+
+/** Claude 的 runner 只取前 4 个问题（和核心的 handlers/questions.ts 数法一样）。 */
+const CLAUDE_MAX_QUESTIONS = 4;
+/** request.respond 的 answers 只收 q0～q3；更多的问题只发"q0: …"那段 text。 */
+const MAX_ANSWER_KEYS = 4;
+
+/**
+ * 提问里的问题，按 q0、q1… 的顺序，和核心数的一样（core 的 handlers/questions.ts）：只认 agent_question，
+ * Claude 的看 nativeParams.input.questions（最多 4 个），Codex 的看 nativeParams.questions；没有 question 文字的不算。
+ */
+export function askQuestionsOf(r: Pick<Request, "kind" | "nativeMethod" | "nativeParams">): AskQuestion[] {
+  if (r.kind !== "agent_question") return [];
+  const np = rec(r.nativeParams);
+  const raw = r.nativeMethod === "can_use_tool" ? rec(np.input).questions : r.nativeMethod === "item/tool/requestUserInput" ? np.questions : null;
+  if (!Array.isArray(raw)) return [];
+  const out: AskQuestion[] = [];
+  for (const q of raw) {
+    const x = rec(q);
+    if (typeof x.question !== "string") continue;
+    // 选项是 { label, description }（SDK、Codex）；只写了名字的也认
+    const options = Array.isArray(x.options)
+      ? x.options
+          .map((o) => (typeof o === "string" ? { label: o } : rec(o)))
+          .filter((o) => typeof o.label === "string")
+          .map((o) => ({ label: o.label as string, description: typeof o.description === "string" && o.description ? o.description : null }))
+      : [];
+    out.push({ question: x.question, header: typeof x.header === "string" && x.header ? x.header : null, multiSelect: x.multiSelect === true, options });
+  }
+  return r.nativeMethod === "can_use_tool" ? out.slice(0, CLAUDE_MAX_QUESTIONS) : out;
+}
+
+/**
+ * 要不要一组一组地回答：几个问题的（核心要求按 q0～q3 分别回答）；只有一个、可多选、带选项的也是
+ * （请求上没有快捷回答，一组勾选比手打选项名好用）。
+ */
+export function answersByGroup(qs: readonly AskQuestion[]): boolean {
+  return qs.length > 1 || (qs.length === 1 && qs[0]!.multiSelect && qs[0]!.options.length > 0);
+}
+
+/** 一个问题的回答：单选的，自己写了就用自己写的，不然用选中的；多选的，选中的加上自己写的，用 ", " 连接（claude 验证 4.9）。 */
+export function groupAnswer(q: Pick<AskQuestion, "multiSelect">, picked: readonly string[], own: string): string {
+  const mine = own.trim();
+  if (!q.multiSelect) return mine || picked[0] || "";
+  return [...picked, ...(mine ? [mine] : [])].join(", ");
+}
+
+/**
+ * 一组一组的回答拼成 request.respond 的请求体（m4-spec 5.7）：只有一个问题的照旧只发 text；几个问题的发 answers（q0～q3），
+ * 另带一段"q0: …"一行一个的 text（超过 4 个问题时只发这段）。有没回答的返回 null。
+ */
+export function groupedResponse(values: readonly string[]): { optionId: null; text: string; answers?: Record<string, string> } | null {
+  const v = values.map((x) => x.trim());
+  if (!v.length || v.some((x) => !x)) return null;
+  if (v.length === 1) return { optionId: null, text: v[0]! };
+  const text = v.map((x, i) => `q${i}: ${x}`).join("\n");
+  if (v.length > MAX_ANSWER_KEYS) return { optionId: null, text };
+  return { optionId: null, text, answers: Object.fromEntries(v.map((x, i) => [`q${i}`, x])) };
+}
+
+/** 回答提问（带 answers 的）：api/commands.ts 的 requestRespond 只发 optionId、text，这里照同一条路由发。 */
+function respondSpec(requestId: string, body: Record<string, unknown>): CommandSpec {
+  return { method: "POST", path: `/requests/${encodeURIComponent(requestId)}/respond`, body };
+}
+
+/**
+ * 每个问题一组（m4-spec 5.7）：问题原文（有小标题的写在前面），选项是一排可按下的按钮（单选的按下一个、多选的可以按几个），
+ * 选项的说明在悬停提示里；自己写的回答收在"其他…"后面，没有选项的问题直接给输入框。每个问题都回答了才能发。
+ */
+function QuestionGroups({ qs, pending, onSend }: { qs: readonly AskQuestion[]; pending: boolean; onSend: (body: NonNullable<ReturnType<typeof groupedResponse>>) => void }) {
+  const [picked, setPicked] = useState<string[][]>(() => qs.map(() => []));
+  const [own, setOwn] = useState<string[]>(() => qs.map(() => ""));
+  const [ownOpen, setOwnOpen] = useState<boolean[]>(() => qs.map(() => false));
+  const values = qs.map((q, i) => groupAnswer(q, picked[i] ?? [], own[i] ?? ""));
+  const body = groupedResponse(values);
+  const at = <T,>(list: T[], i: number, v: T): T[] => list.map((x, j) => (j === i ? v : x));
+  const toggle = (i: number, q: AskQuestion, labelText: string) => {
+    const cur = picked[i] ?? [];
+    const next = q.multiSelect ? (cur.includes(labelText) ? cur.filter((x) => x !== labelText) : [...cur, labelText]) : cur[0] === labelText ? [] : [labelText];
+    setPicked((p) => at(p, i, next));
+    // 单选的：按了选项就不用自己写的
+    if (!q.multiSelect) setOwn((o) => at(o, i, ""));
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (body && !pending) onSend(body);
+  };
+  return (
+    <form className="cv-qs" onSubmit={submit}>
+      {qs.map((q, i) => {
+        const showOwn = q.options.length === 0 || ownOpen[i] || !!own[i];
+        return (
+          <fieldset key={i} className="cv-q">
+            <legend className="cv-q-text">
+              {q.header && <span className="cv-q-head">{q.header}</span>}
+              {q.question}
+              {q.multiSelect && <span className="cv-q-multi">{tr.multi}</span>}
+            </legend>
+            {q.options.length > 0 && (
+              <div className="cv-quick" role="group" aria-label={q.header ?? q.question}>
+                {q.options.map((o) => {
+                  const on = (picked[i] ?? []).includes(o.label);
+                  return (
+                    <Button
+                      key={o.label}
+                      size="sm"
+                      className={on ? "cv-q-opt is-on" : "cv-q-opt"}
+                      aria-pressed={on}
+                      title={o.description ?? undefined}
+                      onClick={() => toggle(i, q, o.label)}
+                    >
+                      {on && <Icon name="check" size="sm" />}
+                      {o.label}
+                    </Button>
+                  );
+                })}
+                {!showOwn && (
+                  <button type="button" className="link cv-req-other" onClick={() => setOwnOpen((x) => at(x, i, true))}>
+                    {tr.other}
+                  </button>
+                )}
+              </div>
+            )}
+            {showOwn && (
+              <input
+                className="input cv-q-own"
+                value={own[i] ?? ""}
+                placeholder={q.options.length ? tr.ownPlaceholder : tr.answerPlaceholder}
+                aria-label={`${q.header ?? q.question}：${tr.answerPlaceholder}`}
+                autoFocus={ownOpen[i] && !own[i]}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setOwn((o) => at(o, i, v));
+                  if (!q.multiSelect && v.trim()) setPicked((p) => at(p, i, []));
+                }}
+              />
+            )}
+          </fieldset>
+        );
+      })}
+      <div className="approval-actions">
+        <Button type="submit" variant="primary" disabled={!body || pending}>
+          发送回答
+        </Button>
+        {!body && <span className="muted small">{tr.answerAll}</span>}
+        {pending && <span className="muted small">正在提交…</span>}
+      </div>
+    </form>
+  );
 }
 
 /** 请求所在的任务单：请求自己记了就用它的，没有就看 Agent 的。 */
@@ -480,6 +747,10 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const respond = useCommand((a: { optionId?: string; text?: string }) => commands.requestRespond(r.id, a), {
     invalidate: () => [qk.requests({ status: "pending" })],
   });
+  // 一组一组的回答带 answers（m4-spec 5.7）
+  const respondGroups = useCommand((body: Record<string, unknown>) => respondSpec(r.id, body), {
+    invalidate: () => [qk.requests({ status: "pending" })],
+  });
   const place: Place = inDotId ? "conversation" : route.page === "agents" && !!r.agentId && route.agentId === r.agentId ? "agent" : "inbox";
   const inbox = place === "inbox";
   const note = text.trim() ? text.trim() : undefined;
@@ -487,6 +758,10 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const pending = r.status === "pending";
   const question = isQuestion(r);
   const cmd = r.kind === "agent_approval" ? approvalCommand(r) : null;
+  const claude = claudeApprovalOf(r);
+  const claudeTarget = claude?.target && claude.target.label !== "命令" ? claude.target : null;
+  const qs = question ? askQuestionsOf(r) : [];
+  const grouped = answersByGroup(qs);
   const showNote = noteOpen || !!text;
   // 提问的回复框：没有快捷回答时一直在；有快捷回答时点了"其他回答…"（或已经写了字）才出来
   const showReply = ui.options.length === 0 || showNote;
@@ -501,7 +776,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
     who = (
       <>
         {agentRef}
-        {approvalAction(r.title, !!cmd?.command)}
+        {claude ? claudeToolWhat(claude.toolName).action : approvalAction(r.title, !!cmd?.command)}
       </>
     );
   else if (r.kind === "agent_question" && r.agentId) who = <>{agentRef}在问你</>;
@@ -517,7 +792,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
     who = (
       <>
         <DotName dotId={r.dotId} />
-        想派出{d.network === true ? "一个联网的 " : " "}
+        想派出{spawnNetwork(d) ? "一个联网的 " : " "}
         {r.agentId && place !== "agent" ? <AgentRef agentId={r.agentId} plain={inbox} /> : <>Agent{title ? `「${title}」` : ""}</>}
       </>
     );
@@ -565,7 +840,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   // 请求原文：能处理时从"…"菜单里打开；处理过的卡片没有菜单，直接折在卡片里
   const nativeShown = r.kind === "agent_approval" && r.nativeParams !== null && Object.keys(rec(r.nativeParams)).length > 0;
   const genericBody = r.body && !question && !["agent_approval", "info_approval", "dot_proposal", "spawn_approval"].includes(r.kind);
-  const { buttons, more } = splitDecisions(ui.options);
+  // Claude 的审批四个选项都放按钮（m4-spec 5.7、11.2）；别的照旧：批准、拒绝放按钮，其余进"…"菜单
+  const { buttons, more } = claude ? { buttons: ui.options, more: [] } : splitDecisions(ui.options);
   const firstApprove = buttons.find((o) => o.tone === "approve")?.id;
   const canAct = !question && (ui.canRespond || (r.kind === "dot_proposal" && pending));
   const send = (o: ResponseOption) => respond.mutate({ optionId: o.id, text: ui.allowText ? note : undefined });
@@ -614,10 +890,29 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
               {cmd.command}
             </pre>
           )}
+          {claudeTarget && (
+            <pre className="cmd">
+              <span className="p">{claudeTarget.label}</span>
+              {claudeTarget.value}
+            </pre>
+          )}
           {cmd.rest && <p className="approval-why msg-text">{cmd.rest}</p>}
+          {claude?.blockedPath && <p className="cv-req-hint">{tr.blockedPath(claude.blockedPath)}</p>}
+          {claude && claude.sessionRules.length > 0 && pending && (
+            <p className="cv-req-hint">
+              {tr.sessionRulesLead}
+              {claude.sessionRules.map((rule, i) => (
+                <span key={rule}>
+                  {i > 0 && "、"}
+                  <code>{rule}</code>
+                </span>
+              ))}
+              {tr.sessionRulesTail}
+            </p>
+          )}
         </>
       )}
-      {question && <p className="cv-req-quote msg-text">{r.body}</p>}
+      {question && !(grouped && ui.canRespond) && <p className="cv-req-quote msg-text">{r.body}</p>}
       {genericBody && <p className="approval-why msg-text">{r.body}</p>}
       {(r.kind === "dot_proposal" ||
         r.kind === "info_approval" ||
@@ -641,7 +936,12 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
         </p>
       )}
 
-      {ui.canRespond && question && (
+      {ui.canRespond && question && grouped && (
+        <div className="cv-req-answer">
+          <QuestionGroups qs={qs} pending={respondGroups.isPending} onSend={(body) => respondGroups.mutate(body)} />
+        </div>
+      )}
+      {ui.canRespond && question && !grouped && (
         <div className="cv-req-answer">
           {ui.options.length > 0 && (
             <div className="cv-quick" role="group" aria-label="快捷回答">
@@ -708,7 +1008,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
         </>
       )}
       {question && respond.isPending && <p className="cv-req-hint">正在提交…</p>}
-      <ErrorBox error={respond.error} />
+      <ErrorBox error={respond.error ?? respondGroups.error} />
     </section>
   );
 }

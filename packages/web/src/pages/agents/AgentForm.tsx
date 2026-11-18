@@ -1,36 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 你直接新建 Agent（m2-spec 6.1）：选项目和工作区，或者先新开 worktree；预设写明实际含义；模型从 Codex 的模型列表里选。
+// 你直接新建 Agent（m2-spec 6.1）：选项目和工作区，或者先新开 worktree；预设写明实际含义；模型从条目的模型列表里选。
+// 里程碑 4（m4-spec 11.2）：先选外部智能体（只列启用、可用的，默认是设置里的默认条目）；档位一列按条目标出不支持的、
+// 降档后实际用的（"请求 每步审批 → 实际 只读"），每档下面一行弱化的约束强度；联网开关的说明按这一档关不关得住网写。
 // 你自己建的不要派活批准：提交表单就是批准（D-135 第 3 点防的是 Dot 被注入）。也没有权限上限：你就是最高一层（D-45）。
 // 样子和新建 Dot 一样（设置页那种成组的行，960 栏）：分几块，名字和说明在左、控件在右；权限预设是一列单选行；
 // 点了提交才把没填好的标在字段下面；底部是主按钮和取消（pages/settings/SettingFields.tsx 的 useSubmitAttempt、CreateFooter）。
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
-import type { AgentPreset } from "@opendots/contracts";
+import { enforcement, runtimeKindLabel } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useProjects, useSystem, useWorkspaces } from "../../api/queries.ts";
+import { useProjects, useSettings, useSystem, useWorkspaces } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { Segmented } from "../../components/Controls.tsx";
-import { FieldRow, FormRows, PickRow, SelectRow, SwitchRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { FieldRow, FormRows, SelectRow, SwitchRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
-import { label, networkMeaning, preset as presetLabel, presetMeaning, workspaceStatus } from "../../i18n/zh.ts";
+import { agentForm as tf, label, levelMeaning, networkMeaning, preset as presetLabel, workspaceStatus } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { CreateFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
 import { useWorkspaceOwners, workspaceOptionLabel } from "../settings/workspaceNames.ts";
 import {
   EMPTY_AGENT_FORM,
-  REASONING_EFFORTS,
+  LEGACY_CODEX,
   agentCreateBody,
   agentFormIssues,
+  chosenRuntime,
+  levelChoices,
   resultId,
+  runtimeEfforts,
+  runtimeModels,
   selectableWorkspaces,
+  usableRuntimes,
   workspaceCreateBody,
 } from "./agentForm.ts";
-import type { AgentFormState } from "./agentForm.ts";
+import type { AgentFormState, LevelChoice } from "./agentForm.ts";
 
-const PRESETS: readonly AgentPreset[] = ["read_only", "workspace_write", "full_access"];
+/**
+ * 档位一列里的一行（照 PickRow 的样子，多了"不支持"时灰掉）：名字后面标"降为只读""不支持"，
+ * 下面一行这一档的意思，再一行弱化的约束强度（降过档的写实际那一档的）。
+ */
+function LevelRow({ c, checked, onPick }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void }) {
+  const off = c.actual === null;
+  const down = !c.supported && c.actual !== null ? c.actual : null;
+  const cls = ["set-row set-pick ag-level", checked ? "is-on" : "", off ? "is-off" : "", c.level === "full_access" && checked ? "set-pick-danger" : ""];
+  return (
+    <label className={cls.filter(Boolean).join(" ")}>
+      <input type="radio" name="preset" checked={checked} disabled={off} onChange={() => onPick(c.level)} />
+      <span className="lab">
+        <span className="h">
+          {presetLabel[c.level]}
+          {down && <span className="tag">{tf.downTo(presetLabel[down])}</span>}
+          {off && <span className="tag">{tf.unsupported}</span>}
+        </span>
+        <span className="d">{levelMeaning[c.level]}</span>
+        {c.enforcement && <span className="d ag-level-enf">{down ? tf.actually(presetLabel[down], c.enforcement) : c.enforcement}</span>}
+      </span>
+    </label>
+  );
+}
+
+/** 联网开关的说明：这一档关得住网的写"默认不联网"，关不住的写明（m4-spec 3.2、3.4）。 */
+function networkHint(rt: Parameters<typeof enforcement>[0], level: AgentPreset | null): string {
+  if (!level) return tf.networkDefault;
+  const e = enforcement(rt, level, false).network;
+  if (e === "blocked") return tf.networkDefault;
+  if (level === "full_access") return tf.networkFullAccess;
+  return e === "web_tools_only" ? tf.networkWebToolsOnly : tf.networkOpen;
+}
 
 /**
  * 先新开一个 worktree（workspace.create，不用批准）；建好之前 Agent 不能提交。
@@ -82,13 +121,23 @@ export function AgentForm() {
   const workspaces = useWorkspaces(f.projectId ? { projectId: f.projectId } : {});
   const system = useSystem();
   const ownerOf = useWorkspaceOwners();
+  const settings = useSettings();
   const all = workspaces.data?.items ?? [];
   const usable = f.projectId ? selectableWorkspaces(all, f.projectId) : [];
   const chosen = all.find((w) => w.id === f.workspaceId);
-  const issues = agentFormIssues(f, all);
+  // 条目：老的后台没有 runtimes（undefined），只当 Codex，不给选
+  const runtimes = system.data?.runtimes;
+  const usableRts = usableRuntimes(runtimes);
+  const rt: AgentRuntime | null = chosenRuntime(usableRts, f.runtimeId, settings.data?.agents.defaultRuntime);
+  const levelRt = rt ?? LEGACY_CODEX;
+  const levels = levelChoices(levelRt, f.network);
+  const picked = levels.find((c) => c.level === f.preset);
+  const actual = picked?.actual ?? null;
+  const issues = agentFormIssues(f, all, { runtimes, runtime: rt });
   const attempt = useSubmitAttempt(issues);
-  const models = system.data?.codex.models ?? [];
-  const create = useCommand(() => commands.agentCreate(agentCreateBody(f, f.workspaceId)), {
+  const models = runtimeModels(rt, system.data?.codex.models ?? []);
+  const efforts = runtimeEfforts(rt);
+  const create = useCommand(() => commands.agentCreate(agentCreateBody(f, f.workspaceId, rt?.id)), {
     invalidate: () => [qk.agents({})],
     onSuccess: (res) => {
       const id = resultId(res.result, "agentId");
@@ -188,26 +237,58 @@ export function AgentForm() {
         </FormRows>
       </Section>
 
+      <Section title="外部智能体">
+        <FormRows>
+          {runtimes !== undefined && (
+            <SelectRow
+              label="外部智能体"
+              hint={rt ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version) : tf.runtimeNone}
+              value={rt?.id ?? ""}
+              disabled={!rt}
+              onChange={(v) => setF((x) => ({ ...x, runtimeId: v, model: "", reasoningEffort: "" }))}
+              error={attempt.errorOf("runtimeId")}
+              options={rt ? usableRts.map((r) => ({ value: r.id, label: r.name })) : [{ value: "", label: tf.runtimeEmpty }]}
+            />
+          )}
+          <SelectRow
+            label="模型"
+            hint={models.length ? tf.modelsFrom(rt?.name ?? "Codex") : tf.modelsNone}
+            value={f.model}
+            onChange={(v) => set("model", v)}
+            options={[{ value: "", label: rt?.defaultModel ? tf.defaultModelNamed(rt.defaultModel) : tf.defaultModel }, ...models.map((m) => ({ value: m, label: m }))]}
+          />
+          {efforts.length > 0 && (
+            <SelectRow
+              label="推理强度"
+              value={f.reasoningEffort}
+              onChange={(v) => set("reasoningEffort", v)}
+              options={[{ value: "", label: "默认" }, ...efforts.map((e) => ({ value: e, label: e }))]}
+            />
+          )}
+        </FormRows>
+      </Section>
+
       <Section title="权限">
         <div className="set-stack">
           <FormRows>
-            <div role="radiogroup" aria-label="权限预设" className="set-radios">
-              {PRESETS.map((p) => (
-                <PickRow
-                  key={p}
-                  type="radio"
-                  name="preset"
-                  label={presetLabel[p]}
-                  hint={presetMeaning[p]}
-                  checked={f.preset === p}
-                  className={p === "full_access" && f.preset === p ? "set-pick-danger" : undefined}
-                  onChange={() => set("preset", p)}
-                />
+            <div role="radiogroup" aria-label="档位" className="set-radios">
+              {levels.map((c) => (
+                <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} />
               ))}
             </div>
+            {picked && actual && actual !== f.preset && (
+              <div className="set-row set-row-note">
+                <p className="ag-level-down">{tf.downgraded(rt?.name ?? "Codex", presetLabel[f.preset], presetLabel[actual])}</p>
+              </div>
+            )}
+            {attempt.errorOf("preset") && (
+              <div className="set-row set-row-note">
+                <p className="set-row-msg">{attempt.errorOf("preset")}</p>
+              </div>
+            )}
           </FormRows>
           <FormRows>
-            <SwitchRow label="允许联网" hint="默认不联网" checked={f.network} onChange={(v) => set("network", v)} />
+            <SwitchRow label="允许联网" hint={networkHint(levelRt, actual)} checked={f.network} onChange={(v) => set("network", v)} />
             {f.network && (
               <div className="set-row set-row-note">
                 <div className="notice danger">{networkMeaning}</div>
@@ -229,24 +310,6 @@ export function AgentForm() {
             />
           </FormRows>
         </div>
-      </Section>
-
-      <Section title="模型">
-        <FormRows>
-          <SelectRow
-            label="模型"
-            hint={models.length ? "来自 Codex 的模型列表" : "没取到 Codex 的模型列表，用默认模型"}
-            value={f.model}
-            onChange={(v) => set("model", v)}
-            options={[{ value: "", label: "Codex 的默认模型" }, ...models.map((m) => ({ value: m, label: m }))]}
-          />
-          <SelectRow
-            label="推理强度"
-            value={f.reasoningEffort}
-            onChange={(v) => set("reasoningEffort", v)}
-            options={[{ value: "", label: "默认" }, ...REASONING_EFFORTS.map((e) => ({ value: e, label: e }))]}
-          />
-        </FormRows>
       </Section>
 
       <CreateFooter
