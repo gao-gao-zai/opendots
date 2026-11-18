@@ -1,6 +1,11 @@
 # OpenDots 里程碑 5 细化设计
 
-草案 v0.1，2026-11-19。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2、[m3-spec.md](./m3-spec.md) v0.1、[m4-spec.md](./m4-spec.md) v0.2 和已经写完的里程碑 4 代码（main `361029d`）之上，只写增量。第 16 节列了要你拍板的问题，每题附推荐，已经按推荐记为 D-279 起的决定（decisions.md 第三十二节），都标"待你确认"，其中修订或补充已有决定的另外写明。
+草案 v0.2，2026-11-19。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2、[m3-spec.md](./m3-spec.md) v0.1、[m4-spec.md](./m4-spec.md) v0.2 和已经写完的里程碑 4 代码（main `361029d`）之上，只写增量。第 16 节列了要你拍板的问题，每题附推荐，已经按推荐记为 D-279 起的决定（decisions.md 第三十二节），都标"待你确认"，其中修订或补充已有决定的另外写明。
+
+修订记录：
+
+- v0.1（2026-11-19）：初稿。
+- v0.2（2026-11-19）：按对抗审查的 20 条意见修订。Dot 的 MCP 命令编号用落库的大脑代数，重启后不重复（2.2、2.5）；管理档令牌不能改"地址加密钥"、启动程序、审批开关这类设置，标明修订 D-71 和 design 9.1（5.2）；Agent 拒绝读取 `<数据目录>/dots/` 和 Codex 的 `sessions/`（2.13、3.1）；`dotToolCheck` 按你的实际配置核对，Codex 的工具锁定改标"尽力而为"（3.3）；Codex 登录方式不明时不再标成订阅（2.15、6.1）；老会话的汇报服务名和你的 `opendots` 撞名的处理（5.10）；搬家第 7 步的崩溃恢复、日志、旧 worktree 的 `.git`（10.3～10.7）；`.next` 的恢复挪到开库之后（9.9）；`Merge.checkedOutAt` 加进路径改写，完整性测试改成按标记（13.4、12.2）；一次性摘要也锁工具（3.9、4.2）；`client_composed` 只给 Dot，Agent 另议（4.5）；压缩中途到上限不算压缩失败（2.12、6.5）；定时任务的撤销和来源（7.3、7.5）；离线核对的断网要求（12.3）；文件归属补全（第 14 节）；第 16 节加了 23～25 题，第 2、3、7、8、10、16、21、22 题按修订改了说法。
 
 [design.md](./design.md) 讲"做什么、为什么"，前四份 spec 讲前四个里程碑怎么做，本文讲第 5 步在它们上面加什么。冲突时以 design.md 为准。技术验证的结论在 [spikes/codex-app-server.md](./spikes/codex-app-server.md) 和 [spikes/claude-agent-sdk.md](./spikes/claude-agent-sdk.md)；本文引用时写"（codex 验证 3.1）""（claude 验证 4.4）"。这一版没有新做技术验证。好几处写法取决于还没核对的行为，第 17 节列出来，开工前由第 14 节的"0 核对"块先在本机核对（不调模型），结论回写本文。
 
@@ -87,6 +92,9 @@ Dot.model: ModelRef | null // 改成可空
 | `baseOverheadTokens` | 对方内置提示词和工具定义的固定开销，估算用（第 2.11 节） |
 | `usage` | `{tokens, quality: "exact" \| "estimate", at}`，最近的上下文占用 |
 | `reseedPending` | 压缩后还没补发的那次压缩的编号，补发完清空（第 2.12 节） |
+| `brainGeneration` | 这个会话的大脑代数，从 0 起。每次开会话或恢复之前加一并落库（`dot.session.bind {brainGeneration}`），提交成功后才签 MCP 凭据（第 2.5 节）。老数据没有这一项，读出来是 0 |
+
+`brainGeneration` 必须落库：Dot 的 MCP 命令编号里有它（第 2.5 节），而 Codex、Claude 的 MCP 客户端每起一次进程，JSON-RPC 请求编号都从头数。代数只在内存里的话，重启后第一次调用的命令编号会和重启前第一次的一模一样，命令总线按编号去重，返回旧回执（种类不同也一样，`command-bus.ts`），新调用就被悄悄吞掉了。Agent 的 `ids.mcp(agentId, generation, …)` 用的 `Agent.generation` 也是落库的，这里照做。
 
 `nativeThreadPending` 的用法：
 
@@ -123,7 +131,7 @@ Dot.model: ModelRef | null // 改成可空
 
 | 事件 | 说明 |
 | --- | --- |
-| `turn.started`、`turn.ended {status, errorKind}` | `status` 是 completed、interrupted、failed；`errorKind` 沿用 M4 的映射（usage_limit、context、other） |
+| `turn.started`、`turn.ended {status, errorKind}` | `status` 是 completed、interrupted、failed；`errorKind` 沿用 M4 的映射（usage_limit、context、other），加 `budget`（代理因花费上限拒绝，第 4.11 节） |
 | `delivered {handle}` | 某次 `deliver` 的内容确实进了对方的上下文 |
 | `item` | 对话条目：`user`、`assistant_text`、`reasoning`、`tool_call`、`tool_result`、`compaction`、`builtin_tool`（自带工具被调用，说明没关干净） |
 | `usage` | `{quality: "exact" \| "estimate" \| "replay", contextTokens, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, window, autoCompactLimit}`。每次采样结束一条，是分采样边界的依据 |
@@ -152,8 +160,8 @@ Dot.model: ModelRef | null // 改成可空
 
 **凭据：**
 
-- 32 字节随机数，十六进制。内存里只存 sha256。原文只出现在下发给大脑的配置里（请求头 `Authorization: Bearer …`），不写库、不写日志。
-- 绑定 `{dotId, dotSessionId, generation}`。`generation` 是这个 Dot 的大脑进程代数，每起一次进程加一。
+- 32 字节随机数，十六进制。内存里只存 sha256。原文只出现在下发给大脑的配置里（请求头 `Authorization: Bearer …`），OpenDots 不写库、不写日志。Codex 自己会不会把它写进 rollout 或日志，由 V49 核对，写的话改用环境变量传（第 3.1 节）。
+- 绑定 `{dotId, dotSessionId, generation}`。`generation` 就是会话的 `brainGeneration`（第 2.2 节）：每次开会话、恢复会话之前加一并落库，提交成功后才签凭据。代数落库，所以重启后不会回到用过的值。
 - 每次开会话、恢复会话前签一个新的，同时吊销这个 Dot 的旧代。
 - 会话结束（轮换、接替、新开会话）、大脑进程退出、Dot 删除或换大脑、OpenDots 关闭时吊销。重启后内存里没有任何凭据，旧的自然失效。
 - 每个凭据最多 8 个 MCP 会话，多了拒绝。
@@ -167,7 +175,7 @@ Dot.model: ModelRef | null // 改成可空
 cmd:dot:<dotSessionId>:mcp:<generation>:<mcpSessionSeq>:<rpcIdHash>
 ```
 
-- `mcpSessionSeq` 是这个凭据下第几个 MCP 会话；`rpcIdHash` 是 JSON-RPC 请求编号的 sha256 前 16 个十六进制。同一个 MCP 会话里重发同一个请求，命令编号相同，按编号去重。
+- `generation` 是落库的 `brainGeneration`；`mcpSessionSeq` 是这个凭据下第几个 MCP 会话（只在内存里：凭据和代数一一对应，代数不重复，序号也就不会撞）；`rpcIdHash` 是 JSON-RPC 请求编号的 sha256 前 16 个十六进制。同一个 MCP 会话里重发同一个请求，命令编号相同，按编号去重；换了进程、重启以后，代数不同，编号一定不同。
 - 前缀仍是 `cmd:dot:<会话>:`，决策函数现有的 `dotToolCommandSessionId` 照样能认出是哪个 Dot 会话发的，`actor=dot` 的核对不用改。
 - 不用模型给的调用编号（D-163 的理由）。
 
@@ -243,7 +251,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 | 工具结果 | pi 的 toolResult `{toolCallId, toolName, content, isError}` |
 | 对方的压缩 | 一条标记消息，`excluded = 1`，不参与序列化。网页显示"Codex 在这里压缩了上下文"或"Claude 在这里压缩了上下文" |
 | 以出错或打断结尾的 assistant 消息 | 照 m3 的规则标 `excluded` |
-| 自带工具（`builtin_tool`） | 照样记下；运行时立刻打断，`dot.pause {reason: "builtin_tool"}`，给你发通知"<大脑> 自带的 <类型> 工具被调用了"。说明第 3.3 或 4.4 节没关干净 |
+| 自带工具（`builtin_tool`） | 照样记下；运行时在条目开始时（Codex 的 `item/started`）就打断，不等它结束，`dot.pause {reason: "builtin_tool"}`，给你发通知"<大脑> 自带的 <类型> 工具被调用了"。说明第 3.3 或 4.4 节没关干净。这是事后发现：打断之前命令可能已经跑完了，挡住它的是第 3.2 节的只读、断网、拒绝读取的权限配置。第 16 节第 23 题的退路模式下改成只记录、不暂停 |
 
 ### 2.10 中断后补说明
 
@@ -317,6 +325,14 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 
 接替也失败，次数超过 `compaction.autoFailuresMax`：Dot 进入 `context_full`，和 m3 一样。网页提供"新开会话"和"重试"。
 
+**压缩中途到了花费上限，不算压缩失败：**
+
+- 每个阶段开始之前（存记忆的一轮、`compact`、一次性摘要）先查 `capStatus`（第 6.3 节）。到了上限就提交 `dot.pause {reason: daily_cost | monthly_cost | total_cost}`，压缩记录停在当前阶段，`compactFailures` 不加。
+- 阶段进行中被代理挡住（第 6.5 节：代理回专用的"到上限"错误，驱动映射成 `errorKind: "budget"`），同样处理：这一轮记 `budget`，不算压缩失败，不走接替，Dot 暂停。
+- 恢复（放行、改高上限、下一个周期自动恢复，第 6.6 节）后，从停下的阶段接着做，和重启后按阶段接着做一样。
+- API 大脑的 Dot 照同一条规则：到上限中止的那一次不算压缩失败。
+- 理由：到上限时如果算压缩失败，几次之后会走接替（丢掉对方的上下文）或进 `context_full`，这两种都不会在下一个周期自动恢复。
+
 **重启时按阶段接着做（照 m3-spec 7.10）：** saving_memory 重开一轮存记忆（记忆有版本，重复写可以接受）；summarizing 没看到对方的压缩结束就重发压缩，看到了就进补回；swapping 有 `reseedPending` 就补一次。
 
 ### 2.13 进程和目录
@@ -330,6 +346,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
   - `tmp/`：私有临时目录，作为 `TMPDIR` 交给进程（D-170、D-277）。
   - `config/`：只有 Claude 用 API 密钥时有，每个 Dot 一个配置目录（照 m4-spec 5.3 的 Agent 做法）。订阅登录用条目的配置目录。
   - Dot 删除时整个删掉。
+- **Agent 读不到：** `<数据目录>/dots/` 整个加进拒绝读取清单（`runtime/env.ts` 的 `denyReadEntries`，由 S 块加），本地读取（D-205）用同一份清单，也一起排除。里面有 Claude Dot 的会话记录（整段 Dot 对话）和临时文件。`denyReadEntries` 不整个拒绝数据目录（worktree 在里面），是按子目录一个个列的，所以新目录要显式加上。工作目录 `work/` 要给 Dot 自己的线程用，不受影响：Dot 线程有自己的权限配置（第 3.2 节），Agent 的拒绝读取清单管不到它。
 
 ### 2.14 重启、崩溃、额度
 
@@ -357,12 +374,14 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 
 | 大脑和认证 | 花费来源 | 日、月上限 |
 | --- | --- | --- |
-| Codex，ChatGPT 订阅登录 | `unmetered`，只显示 token 和额度百分比 | 不生效，网页写明 |
-| Codex，API 密钥登录 | `token_estimate`（token × 目录单价），等第 17 节 V41 核对后才开；之前按 `unmetered` | 核对后生效 |
+| Codex，ChatGPT 订阅登录，而且用的是 Codex 内置的 `openai` 提供方 | `unmetered`，只显示 token 和额度百分比 | 不生效，网页写明 |
+| Codex，API 密钥登录 | `token_estimate`（token × 目录单价） | 生效，但只能在一轮结束后挡（尽力） |
+| Codex，登录方式读不出来，或者你的配置里换了别的模型提供方（`model_provider` 不是 `openai`） | `unknown_auth`，网页写"登录方式不明，花费没有计入" | 不生效。这个 Dot 或 Agent 归属的 Dot 设了上限、或者设了平台总上限时，通知你一次（`cost_untracked`，每个条目一次） |
 | Claude，API 密钥经代理（默认） | `proxy_estimate`，代理按 Dot 会话记 | 生效；到上限时代理拒绝这个令牌的新请求（平台强制） |
 | Claude，直接给真密钥（关了代理） | `agent_reported`（`total_cost_usd` 的差值） | 生效，但只能在一轮结束后挡（尽力） |
 | Claude，订阅登录 | `unmetered` | 不生效 |
 
+- Codex 的登录方式用 `account/read` 读（字段由 V41 在"0 核对"块里核对，不调模型，见第 17.1 节）。只有明确读出是 ChatGPT 登录、而且生效配置里的 `model_provider` 是内置的 `openai`，才标订阅；读不出来、读到别的，都不说成订阅。Codex 的 Agent 照同一张表。
 - 不另设 token 上限（预算可配但不强制）。不用 SDK 的 `maxBudgetUsd`、`taskBudget`：它们按 query 累计，口径和 OpenDots 的预算不同。
 - **定时巡检**照常投递。巡检间隔的缓存检查：Claude 按 1 小时缓存算（第 4.7 节），Codex 不检查。
 
@@ -372,16 +391,17 @@ Dot 页的大脑卡片照这张表写，带上大脑的版本和 `dotToolCheck` 
 
 | 规则 | Codex | Claude |
 | --- | --- | --- |
-| Dot 只拿到 OpenDots 的工具，按身份分发 | 平台强制（MCP 服务，凭据绑定会话） | 同左 |
+| Dot 只拿到 OpenDots 的工具，按身份分发 | MCP 这边平台强制（MCP 服务，凭据绑定会话） | 同左 |
 | 存记忆期间只能用记忆工具；失控上限 | 平台强制（MCP 服务计数，加打断和暂停） | 同左 |
-| 不执行命令、不改文件、不读源码 | 关掉自带工具，本机核对过（`dotToolCheck`），核对不过就不开（第 3.3 节）；运行中出现自带工具就打断暂停。兜底：只读权限配置挡写，拒绝读取挡数据目录和凭据 | `tools: []` 加 `dontAsk` 加 `disallowedTools`，开会话和每一轮都核对，不符就不开（第 4.4 节） |
+| 不执行命令、不改文件、不读源码 | **尽力而为。** 关掉自带工具，按你的实际配置在本机模拟核对过（`dotToolCheck`），核对不过就不开（第 3.3 节）；但核对用的是假的模型接口，ChatGPT 后端下发的模型信息可能让真实请求多出工具，核对看不到。运行中出现自带工具就打断暂停，这是事后的。兜底是平台强制的：只读权限配置挡写，断网，拒绝读取挡数据目录、凭据和 Codex 的会话记录 | `tools: []` 加 `dontAsk` 加 `disallowedTools`，开会话和每一轮都在真实进程上核对，不符就不开（第 4.4 节）；工作目录是空的，`dontAsk` 下自动放行的"工作目录里的只读"读不到东西 |
 | 只读结构和文档 | 只有 `workspace_read`，由 OpenDots 执行 D-99 的限制 | 同左 |
-| `@路径`、斜杠命令不展开 | 不适用 | 每条消息带 `client_composed`（第 4.5 节，离线核对过） |
+| `@路径`、斜杠命令不展开 | 不适用 | 每条消息带 `client_composed`（第 4.5 节，V19 离线核对） |
 | 只认来源为"你"的指令 | 只靠提示词 | 只靠提示词；插话的包装另见第 4.6 节 |
 | 前缀只追加、缓存命中 | 尽力而为 | 尽力而为；Claude 自己的上下文编辑可能清掉旧的工具结果（第 4.7 节） |
 | 压缩的时机、摘要质量 | 尽力而为；对方自动压缩时没先存记忆 | 同左 |
 | 插话什么时候被处理 | 对方决定，OpenDots 只控制什么时候送 | 同左 |
-| 花费上限 | 订阅不生效 | 经代理时平台强制；直接给密钥时尽力；订阅不生效 |
+| 花费上限 | 订阅、登录方式不明的不生效；API 密钥登录一轮结束后挡（尽力） | 经代理时平台强制；直接给密钥时尽力；订阅不生效 |
+| Dot 的对话记录 Agent 读不到 | 尽力而为：Codex 只读、工作区可写的 Agent 和 Claude Agent 的 Read 挡得住（拒绝读取 `sessions/`，第 3.1 节）；完全访问的、dsh 的 Agent 挡不住 | 同左（`<数据目录>/dots/`，第 2.13 节） |
 
 ### 2.17 设置
 
@@ -407,7 +427,13 @@ dotBrain: {
 
 ### 3.1 进程和版本
 
-- 每个 Dot 一个 `codex app-server`（第 2.13 节）。`CODEX_HOME` 用你的（登录在里面），不另建：另建要碰你的 `auth.json`。
+- 每个 Dot 一个 `codex app-server`（第 2.13 节）。`CODEX_HOME` 用你的（登录在里面），不另建：另建要碰你的 `auth.json`，而且 ChatGPT 登录的刷新令牌会轮换，两份副本各自刷新，其中一份就失效了。
+- **Dot 的对话记录在你的 `CODEX_HOME` 里：** Dot 线程的 rollout 写在 `<CODEX_HOME>/sessions/`（codex 验证），里面是整段 Dot 对话：用户档案、记忆索引、状态板、各项目 Agent 的汇报。M3 特意不让 Agent 读 `<数据目录>/memory`，这里也要挡：
+  - `<CODEX_HOME>/sessions/`、`<CODEX_HOME>/archived_sessions/` 整个加进拒绝读取清单（`denyReadEntries`，S 块加），Agent 和本地读取（D-205）都用它。Codex 的 rollout 由 app-server 进程自己读写，不经沙箱，Agent 的 `thread/resume` 不受影响（V50 核对）。顺带也挡住了 Agent 互相读对方的 rollout（M4 就有的缺口）。
+  - Dot 线程自己的权限配置（第 3.2 节）也拒绝它们：一个 Dot 读不到别的 Dot 的记录。
+  - 挡不住完全访问的 Codex Agent 和 dsh Agent（它们本来就能读你所有的文件，m4-spec 9.4），网页如实写（第 2.16 节）。
+  - 另一个做法是给 Codex 上的 Dot 单独一个 `CODEX_HOME`，只链接登录文件：见上一条，刷新令牌轮换会让你的登录失效。第 16 节第 25 题。
+- **凭据会不会写进 rollout：** 线程配置里有 `http_headers = { Authorization = "Bearer <凭据>" }`。Codex 会不会把线程配置写进 rollout 或日志，没验证（V49）。写进去的话改用 `bearer_token_env_var`：凭据放进 app-server 进程的环境变量，这时凭据只能随进程换，开新会话或恢复时一律重起进程（代数本来就跟着变）。凭据只在一代里有效，泄露了也只在这个进程活着的时候能用，但第 2.5 节"不写库、不写日志"的说法要等 V49 才能成立。
 - 条目的版本检测（D-53、D-142）照旧。版本变了，下一次探测时重跑 `dotToolCheck`（第 3.3 节），不花额度。
 - 适配器加 `buildDotThreadParams`，和 Agent 的线程参数分开写。
 
@@ -415,12 +441,12 @@ dotBrain: {
 
 `thread/start` 和 `thread/resume` 每次都整套下发（D-162 第 1 点）：
 
-- `cwd`：第 2.13 节的 `work/`。它在数据目录里，而数据目录对 Codex 是拒绝读取的；`thread/start` 能不能接受，由 V8 核对。不行就在拒绝规则里给这个空目录开一个口子，照 D-170 给私有临时目录的做法。
+- `cwd`：第 2.13 节的 `work/`。它在数据目录里，而下面 Dot 线程自己的权限配置拒绝读取整个数据目录（这说的是 Dot 线程；Agent 的拒绝读取清单是按子目录列的，见第 2.13 节）；`thread/start` 能不能接受，由 V8 核对。不行就在 Dot 线程的拒绝规则里给这个空目录开一个口子，照 D-170 给私有临时目录的做法。
 - `approvalPolicy: "never"`、`approvalsReviewer: "user"`，不传 `sandbox`。
 - `developerInstructions`：`DotSession.systemPrompt` 原文（第 2.7 节）。不用 `baseInstructions` 换掉 Codex 的内置提示词：模型是照那段指令学的工具调用，换掉风险未知。内置提示词是固定开销，前缀缓存能吃掉大部分。
 - `ephemeral: false`：要留 rollout 给恢复。
 - `model`、`config.model_reasoning_effort`：取自 `brain`。
-- **权限配置：** `config.permissions.opendots_dot = { extends: ":read-only", filesystem: { <数据目录>: "deny", <主密钥文件>: "deny", "~/.ssh": "deny", <各家 CLI 凭据目录>: "deny", <OpenDots 配置目录>: "deny" }, network: { enabled: false } }`，`config.default_permissions = "opendots_dot"`。
+- **权限配置：** `config.permissions.opendots_dot = { extends: ":read-only", filesystem: { <数据目录>: "deny", <主密钥文件>: "deny", "~/.ssh": "deny", <各家 CLI 凭据目录>: "deny", <CODEX_HOME>/sessions: "deny", <CODEX_HOME>/archived_sessions: "deny", <OpenDots 配置目录>: "deny" }, network: { enabled: false } }`，`config.default_permissions = "opendots_dot"`。Dot 本来就不该跑命令，拒绝的范围越宽越好：V51 核对能不能整个拒绝你的家目录（Codex 自己的进程不经沙箱，不受影响），能就整个拒绝，作为第 3.3 节关不干净时的兜底。
 - **关掉 Codex 自己加的上下文：** `config.include_environment_context = false`、`config.include_apps_instructions = false`、`config.project_doc_max_bytes = 0`、`config.memories = { generate_memories: false, use_memories: false }`（V7 核对）。
 - **自动压缩阈值：** 知道窗口时下发 `config.model_auto_compact_token_limit`（第 2.12 节）；不知道就用 Codex 默认（V9 核对默认值）。
 - **OpenDots 的 MCP 服务：**
@@ -443,12 +469,16 @@ config.mcp_servers.opendots_dot = {
 
 下发 `config.features.<名字> = false`：`shell_tool`、`unified_exec`、`js_repl`、`code_mode`、`code_mode_only`、`view_image`、`apply_patch_freeform`、`web_search_request`、`multi_agent`、`multi_agent_v2`、`request_permissions_tool`、`tool_search`、`memories`、`default_mode_request_user_input`；另加 `config.tools.web_search = false`、`config.tools.update_plan = false`。这个版本里哪些键真的生效、不认识的键是忽略还是报错，由 V1 核对，结论回写这份清单。
 
-只看配置不报错证明不了生效（spike 已经见过多余参数被悄悄接受），所以要抓请求看：
+只看配置不报错证明不了生效（spike 已经见过多余参数被悄悄接受），所以要抓请求看。而且真实的 Dot 跑在你的 `CODEX_HOME` 和 `config.toml` 上（第 3.1 节），你开过的特性、选的 profile、模型提供方都会生效；关闭清单是固定的，你开了清单外的特性，在干净的临时目录里核对是看不出来的。所以按你的实际配置核对：
 
-- **`dotToolCheck`：** 条目探测时，在本机起一个假的 Responses 服务，用临时 `CODEX_HOME` 和自定义 `model_providers` 指向它，用 Dot 的线程参数开一轮。假服务记下 Codex 发来的请求，看 `tools` 里是否只剩 `mcp__opendots_dot__*`，然后回一条固定文字结束这一轮。不调真模型，不碰你的 `CODEX_HOME`。
-- 结果记进条目的探测结果 `RuntimeStatus.dotToolCheck = { version, ok, visibleTools, checkedAt }`。Codex 版本变了就重跑。
+- **`dotToolCheck`：** 条目探测时，在本机起一个假的 Responses 服务；建一个临时 `CODEX_HOME`（0700，用完删），只复制你 `config.toml` 一个文件进去（不复制 `auth.json`、`sessions/` 和别的），再用命令行覆盖把模型提供方指向假服务；模型用 Dot 实际要用的那个（每个模型各核对一次，模型族决定 Codex 给哪些工具）。用 Dot 的线程参数开一轮。假服务记下 Codex 发来的请求，看 `tools` 里是否只剩 `mcp__opendots_dot__*`，然后回一条固定文字结束这一轮。不调真模型，不改你的 `CODEX_HOME`。你配的 MCP 服务也在复制的配置里，正好一起核对第 3.5 节能不能关掉。
+- **配置指纹：** 用 `config/read` 读出你的生效配置里会影响工具的部分（`features`、`tools`、`profile`、`model_provider`、`include_*`、`mcp_servers` 的名单），算 sha256，记进结果。
+- 结果记进条目的探测结果 `RuntimeStatus.dotToolCheck = { version, model, configFingerprint, ok, visibleTools, checkedAt }`。Codex 版本变了就重跑。
+- **每次开线程、恢复之前：** 再读一次生效配置。指纹和核对时不一样（你改过 `config.toml`），先重跑一次 `dotToolCheck`（几秒，不调模型）再开。另外查一遍 `features`：你开着的特性，去掉 Dot 线程强制关掉的，剩下的必须都在"已知不加工具"的名单里（名单由 V1 定），不在就不开，写明"你在 Codex 里开了 <特性>，Dot 不能跑在这个配置上"。
 - **不过或没核对过：** 这个条目不能承载 Dot（失败即关闭）。网页上 Codex 选项置灰，写明"Codex <版本> 的自带工具关不干净：<多出来的工具>"，给"重新核对"按钮。已经跑在上面的 Dot 进入 error。
-- 运行中仍出现自带工具的条目，照第 2.9 节打断、暂停、通知。
+- **核对不到的：** 用 ChatGPT 登录时，Codex 从后端拿模型信息，工具的种类可能和假服务下的不同；假服务模拟不了这一点。所以 Codex 这一行在第 2.16 节标"尽力而为"：MCP 那边是平台强制的，自带工具关没关干净只是本机模拟核对过。真实验收时看一次真实请求的工具清单（V44）。
+- 运行中仍出现自带工具的条目，照第 2.9 节打断、暂停、通知。这是事后的：打断之前命令可能已经跑完，真正挡住它的是第 3.2 节的权限配置（只读、断网、拒绝读取）。
+- **V1 不过怎么办**（全关以后请求里还剩自带工具，或者关掉以后模型用不了 MCP 工具）：第 16 节第 23 题。0 核对之前你就要定下来，免得这一块卡在门口。
 
 ### 3.4 开线程后的自检
 
@@ -456,7 +486,7 @@ config.mcp_servers.opendots_dot = {
 
 1. 照现有的 `checkSandbox` 核对权限配置是只读的。
 2. `mcpServerStatus/list` 只有 `opendots_dot` 一个服务在用，已经连上，工具数等于会话冻结的工具数。
-3. 条目的 `dotToolCheck.ok` 为 true，版本和现在的一致。
+3. 条目的 `dotToolCheck.ok` 为 true，版本、模型、配置指纹都和现在的一致（第 3.3 节）。
 
 任何一项不过，不发任何批，Dot 进入 error，写明原因，例如"你在 Codex 里配的 MCP 服务 xxx 关不掉"。
 
@@ -498,7 +528,7 @@ config.mcp_servers.opendots_dot = {
 - **主动压缩：** `thread/compact/start`，不带要求。等 `item/completed`（contextCompaction）和这一轮的 `turn/completed`；`thread/compacted` 已弃用，不等它。
 - **补发（`reseedVia: next_input`）：** 下一次 `turn/start` 的输入第一项是平台信封里的"压缩后上下文"：现生成的完整状态板、记忆索引、用户档案，后面跟 pending 的投递。没有 pending 投递就不开轮次，等下一批来再一起发：模型在这之前什么都看不到，效果等于立刻补发。补发的状态板快照写进 `DotMessage.board`。压缩后的前缀 = 内置指令 + `developerInstructions` + Codex 的压缩结果 + 这一条，之后照常追加。
 - **Codex 在一轮中自己压缩**（第一层）：等 `item/completed` 后立刻插话补发。插话被拒（not_steerable、no_active_turn）就放进下一轮输入第一项。事件顺序和能不能插话由 V4 核对。
-- **一次性摘要（第二层）：** 在同一个 app-server 里开一个临时线程：`ephemeral: true`、不挂 MCP、第 3.3 节的工具全关、只读权限配置、`approvalPolicy: "never"`，`developerInstructions` 是 `SUMMARIZATION_SYSTEM_PROMPT`。一轮结束取 `agentMessage` 的文字，然后 `thread/unsubscribe`。临时线程和普通线程能否并存、关掉后是否不留 rollout，由 V12 核对。
+- **一次性摘要（第二层）：** 在同一个 app-server 里开一个临时线程：`ephemeral: true`、不挂 OpenDots 的 MCP、你配的 MCP 服务照第 3.5 节全部关掉、第 3.3 节的工具全关、第 3.2 节的只读权限配置、`approvalPolicy: "never"`，`developerInstructions` 是 `SUMMARIZATION_SYSTEM_PROMPT`。开线程后照第 3.4 节自检（第 2 项改成"没有任何 MCP 服务在用"），不过就不发提示词，改用平台的现状说明（第 2.12 节）。它的输入是 `serializeConversation` 的输出，里面有 Agent 汇报和外部内容，可能夹带指令，所以和正式线程一样锁。一轮结束取 `agentMessage` 的文字，然后 `thread/unsubscribe`。临时线程和普通线程能否并存、关掉后是否不留 rollout，由 V12 核对。
 - **上下文超长的失败**：`codexErrorInfo` 的取值由 V10 核对，映射成 `errorKind: "context"`。
 
 ### 3.10 恢复
@@ -510,7 +540,7 @@ config.mcp_servers.opendots_dot = {
 ### 3.11 额度和花费
 
 - `usageLimitExceeded`、额度推送到上限：推 `limit.reached`，带重置时间（第 2.14 节）。
-- 花费见第 2.15 节的表。用 `account/read` 看登录方式（`chatgpt` 还是 `apiKey`）。
+- 花费见第 2.15 节的表。用 `account/read` 看登录方式（`chatgpt` 还是 `apiKey`，V41），用 `config/read` 看生效的 `model_provider`；读不出来的不当成订阅。
 
 ---
 
@@ -532,7 +562,7 @@ config.mcp_servers.opendots_dot = {
 | --- | --- |
 | `initialize` | 结果加 `features: ["dot"]` |
 | `session.open` | 加 `role: "agent" \| "dot"`，默认 agent。role 为 dot 时必须带 `dot: {systemPrompt, allowedTools, disallowedTools, preserveInstructions, cacheTtl, reseedMaxChars}`；`preset`、`network`、`denyRead`、`developerInstructions` 必须为空，否则参数错误；`mcpServers` 只能有一个，名字是 `opendots_dot` |
-| `turn.start`、`turn.steer` | 推进去的消息一律带 `client_composed: true`，Agent 模式也带（第 4.5 节） |
+| `turn.start`、`turn.steer` | Dot 模式推进去的消息一律带 `client_composed: true`；Agent 模式怎么处理见第 4.5 节 |
 | `session.append {uuid, text}`（新） | 推一条 `shouldQuery: false` 的消息，只写进记录，不开新的一轮；下一条真正发请求的消息会把它并进去（V21 核对）。TurnTracker 不等它的 uuid |
 | `session.compact` | 加 `reseed: string \| null`。runner 推 `/compact <要求>`（这一条不带 `client_composed`） |
 | `hook.requested {hookRequestId, hook: "session_start_compact", trigger: "manual" \| "auto"}`（新事件） | 照 `request.updated` 的样子。runner 最多等 10 秒，等不到用兜底文字"状态板和记忆索引随后送到" |
@@ -540,7 +570,7 @@ config.mcp_servers.opendots_dot = {
 | `session.contextUsage`（新） | runner 调 `getContextUsage({detail: "summary"})`，返回 `{maxTokens, rawMaxTokens, autoCompactThreshold, isAutoCompactEnabled}`。只用 summary，full 会调计数接口（V23 核对 summary 不发请求） |
 | `usage.updated` | 加 `autoCompactThreshold`、`source: "assistant" \| "compact_estimate" \| "result"` |
 | 压缩条目 | 加 `trigger: "manual" \| "auto"`、`preTokens`、`postTokensEstimate` |
-| `oneshot.run {model, effort, systemPrompt, prompt, auth, configDir, modelApi}`（新） | 单独开一次 query：`persistSession: false`、`tools: []`、不挂 MCP、`maxTurns: 1`。返回 `{text, usage, costUsd}`。只给第二层兜底用，跑在单独的短命 runner 进程里 |
+| `oneshot.run {model, effort, systemPrompt, prompt, auth, configDir, modelApi}`（新） | 单独开一次 query：`persistSession: false`、不挂任何 MCP、`maxTurns: 1`，工具锁定和 Dot 模式完全一样（第 4.3、4.4 节）：`tools: []`、`permissionMode: "dontAsk"`、`allowedTools` 为空、`disallowedTools` 是全部自带工具名、`settingSources: []`、`strictMcpConfig: true`、`cwd` 是 Dot 的空工作目录，提示词那条消息带 `client_composed`。收到 init 后先核对：`tools` 必须为空、`permissionMode` 必须是 `dontAsk`，不符就不发提示词，报 `dot_tools_not_locked` 退出，核心改用平台的现状说明（第 2.12 节）。它的输入里有 Agent 汇报和外部内容，可能夹带指令，不能比正式会话松。返回 `{text, usage, costUsd}`。只给第二层兜底用，跑在单独的短命 runner 进程里 |
 
 ### 4.3 Dot 模式的 query 参数
 
@@ -562,16 +592,23 @@ Claude 上的 Dot 没有任何自带工具：没有 Read、Glob、Grep、Bash、
 - `permissionMode` 必须是 `dontAsk`；
 - `mcp_servers` 里 `opendots_dot` 的状态必须是 `connected`。
 
-不满足时，`session.open` 报 `dot_tools_not_locked` 或 `mcp_not_connected`，runner 关掉 query 并退出；Dot 进入 error，收件箱里提示。CLI 每一轮开头都会再发一次 init（〔测〕），每次都核对；中途不符就立即打断这一轮，同样报错。`tools: []` 是否真的去掉了 ToolSearch、Skill、Task 和 AskUserQuestion，由 V17 核对。
+不满足时，`session.open` 报 `dot_tools_not_locked` 或 `mcp_not_connected`，runner 关掉 query 并退出；Dot 进入 error，收件箱里提示。CLI 每一轮开头都会再发一次 init（〔测〕），每次都核对；中途不符就立即打断这一轮，同样报错。`tools: []` 是否真的去掉了 ToolSearch、Skill、Task 和 AskUserQuestion，由 V17 核对（`oneshot.run` 一起核对）。
+
+`dontAsk` 模式下 CLI 仍会不问就放行"工作目录里的只读"（claude 验证 4.2 的表）。Dot 的工作目录是第 2.13 节的空目录，就算有读工具漏网，在这里也读不到东西；所以 `work/` 必须保持为空，`oneshot.run` 也用它。
 
 ### 4.5 `client_composed`
 
-推给 runner 的每条消息都带 `client_composed: true`，Dot 和 Agent 都一样（补上 M4 的缺口），只有 runner 自己推的 `/compact <要求>` 不带。不带会出两种问题：
+Dot 模式下推给 runner 的每条消息都带 `client_composed: true`，只有 runner 自己推的 `/compact <要求>` 不带。不带会出两种问题：
 
 - Agent 汇报里的 `@~/.ssh/id_rsa` 会被 CLI 展开成文件内容；
 - `/clear`、`/model` 之类会被当成命令执行。
 
-带上以后 CLI 还会跳过每轮开头的附加内容（嵌套的 CLAUDE.md、技能和工具清单、提醒、约 9.2k 字的环境说明），前缀更稳。三件事都由 V19 离线核对。
+带上以后 CLI 还会跳过每轮开头的附加内容（嵌套的 CLAUDE.md、技能和工具清单、提醒、约 9.2k 字的环境说明），前缀更稳。三件事都由 V19 离线核对。这个字段在技术验证里没有出现过（来自调研时读的 CLI 代码），不是公开文档里的参数，换 CLI 版本要重新核对。
+
+**Agent 不跟着改（v0.1 写的是 Agent 也带）。** 对 Dot，跳过环境说明正是想要的；对写代码的 Agent，跳过的是工作目录、平台、git 状态、日期、嵌套的 CLAUDE.md 和 CLI 自己的提醒，会改变 Agent 的行为，而 Claude Agent 还没有用真模型验收过，没有证据说影响多大。M4 的缺口（Agent 收到的消息里的 `@路径` 会被展开，绕过 canUseTool 的拒绝读取；开头的 `/` 会被当成命令）另外处理：
+
+- V53 离线核对两件事：不带 `client_composed` 时，SDK 送进去的消息里的 `@路径` 是否真的被展开、开头的 `/` 是否真的被执行；带上以后 Agent 的请求少了哪些内容（逐项列出）。
+- 第 16 节第 24 题：推荐 Agent 不带，改由 runner 在平台转发的文字里把 `@路径` 和开头的 `/` 处理掉（具体写法照 V53 找到的、CLI 不再识别的写法），保留环境说明；V53 找不到可靠写法时，再改成 Agent 也带 `client_composed`，并由 OpenDots 在任务说明里补上工作目录、日期、平台。
 
 ### 4.6 插话
 
@@ -624,6 +661,7 @@ Claude 上的 Dot 没有任何自带工具：没有 Read、Glob、Grep、Bash、
 - **订阅登录：** 你选一个订阅登录的条目承载 Dot 时，网页再显示一次 D-149 的条款提示。"命令能读到登录凭据"一条对 Dot 不适用（Dot 不执行命令），提示里分开写。花费标"订阅，不计费"。
 - runner 进程的环境照 M4 的 `runnerProcessEnv`：去掉 `ANTHROPIC_*`、`*_API_KEY`、`CLAUDE_CONFIG_DIR`，再按白名单加回需要的。
 - 接口出错沿用 M4 的映射；CLI 自己重试（默认 10 次），重试期间的 `system/api_retry` 推 `retrying`，Dot 页显示"重试中"。
+- **到花费上限：** 代理拒绝 Dot 令牌的请求时，回一个专用的错误：状态码不是 401、403（M4 把它们当成认证出问题，条目会进 `needs_auth`），也不是 CLI 会重试的 408、409、429、5xx；暂定 400、`error.type = "invalid_request_error"`、消息以 `opendots_budget_cap:` 开头，再加响应头 `x-should-retry: false`。适配器认出这个前缀，映射成 `errorKind: "budget"`，不是 `other`。CLI 对它的反应（不重试、result 里怎么报）由 V29 一起核对，不合适就换状态码。`errorKind` 枚举加 `budget`。
 
 ---
 
@@ -658,8 +696,8 @@ design 9.1、10.1、10.4，D-70～D-72、D-128。和第 2.5 节注入给 Dot 的
 | Agent：新建（按派活批准规则）、发消息、打断、停止、重新打开、归档、交给 Dot | | ✓ | ✓ |
 | 回答 Agent 的提问、Dot 的提问 | | ✓ | ✓ |
 | 停止信息搜集、标记通知已读 | | ✓ | ✓ |
-| 项目、工作区、Dot 的新建和修改；提议检查命令 | | | ✓ |
-| 改设置；写入、删除密钥（永远读不出，本来就没有读接口） | | | ✓ |
+| 项目、工作区、Dot 的新建和修改（模型地址、密钥、调高权限上限除外，见下）；提议检查命令 | | | ✓ |
+| 改设置（下面列的字段除外）；写入、删除密钥（永远读不出，本来就没有读接口） | | | ✓ |
 | 写记忆和用户档案、一键撤销 | | | ✓ |
 | 调高 Dot 的花费上限、调高任务单预算、放行（第 6 节） | | | ✓ |
 | 定时任务的直接新建、修改、暂停、删除（第 7 节） | | | ✓ |
@@ -672,6 +710,13 @@ design 9.1、10.1、10.4，D-70～D-72、D-128。和第 2.5 节注入给 Dot 的
 - 令牌的新建、修改、吊销。令牌不能造令牌。
 - 外部智能体条目的新建、修改、删除、安装、检测，Windows 沙箱初始化：条目的启动命令就是在沙箱外跑程序。
 - 密钥库的切换、解锁，数据目录搬家（第 9、10 节）。
+- **管理档能改设置、能改 Dot，但下面这几类字段不行**（v0.2 补；不然管理档令牌能把密钥送到它控制的地址，或者在沙箱外跑程序，或者关掉审批，D-72 第 2 点"永远不能读出密钥"就不成立）：
+  - 决定跑哪个程序的：`settings.codex.*`（`binary` 就是在沙箱外跑的程序，`codexHome` 换了，里面的 `config.toml` 能配 stdio MCP 服务）。
+  - 把密钥和一个地址配在一起的：`settings.providers`、`settings.info.model`、`settings.info.searchSources`、`settings.info.mcpServers`；Dot 的 `model` 里的 `baseUrl`、`apiKeySecret`、`provider`。外部程序给 Dot 选模型时，这三项只能取你在网页上配好的某个提供方的原样组合（`settings.providers` 里的一项，或者三项都是 null 用默认），否则拒绝。
+  - 审批和权限的开关：`settings.info.webRequiresApproval`、`settings.info.allowedDirs`；调高 Dot 的 `permissionCeiling`（调低可以）。
+  - 决策函数按字段核对（`settings.update` 的 patch 碰到这些键、`dot.create`、`dot.update` 带了这些字段，`actor=client` 一律 forbidden："这项只能在网页上改"），每个字段一条单测。表放在 contracts 的 `CLIENT_FORBIDDEN_SETTING_PATHS`，以后加设置时要想一想归哪边。
+
+**这修订了 design 9.1 和 D-71 的说法。** design 9.1 写的是"网页界面也只用这同一套 API，所以凡是网页能做的事，外部程序都能做"。照上面的单子，有些事只有网页能做。API 仍然只有一套（网页也走同一套路由），只是有些路由、字段只认网页会话。design 9.1 改成"……凡是网页能做的事，外部程序都能做，除了只能你在网页上做的审批、令牌和条目管理、密钥库、搬家，以及会把密钥送到新地址、在沙箱外跑程序、关掉审批的设置"。第 16 节第 10 题。
 
 ### 5.3 领取
 
@@ -724,6 +769,7 @@ HTTP 中间件按这个顺序：
   2. 除 `api_token.claim` 外：令牌必须是 `active`，而且 `expiresAt` 晚于这条命令的时间。
   3. 按 `CLIENT_COMMAND_SCOPE`（命令 → 最低档位）核对。表里没有的命令一律 forbidden。
   4. `USER_ONLY_COMMANDS` 的判断改成：`actor=user`，或者 `actor=client` 且这条命令在表里。
+  5. `settings.update`、`dot.create`、`dot.update`：碰到第 5.2 节列的字段（`CLIENT_FORBIDDEN_SETTING_PATHS`、Dot 模型的地址和密钥不是现成提供方的组合、调高 `permissionCeiling`）一律 forbidden。写在入口这一层（D 块的 `decide.ts`），各处理函数不用改。
 - 处理函数里另外核对：
   - `request.respond`：外部程序只能回答 `agent_question`、`dot_question`，别的种类 forbidden："审批只能你在网页上处理"。
   - `dot.create` 带 `proposalRequestId`：外部程序 forbidden。
@@ -806,6 +852,11 @@ codex mcp add opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<令牌文
 
 1. **平台的服务改名：** 注入给 Agent 的汇报服务改叫 `opendots_agent`，注入给 Dot 的叫 `opendots_dot`，不再和你的 `opendots` 同名：同名时如果按键合并，你的 `command` 和平台的 `url` 会拼成一个无效的条目。M5 之前就开始的 Agent 会话，恢复时保留原名 `opendots`（Agent 的 payload 记 `reportServerName`，老数据默认 `opendots`），开新会话才用新名字，免得历史里的工具名对不上。
 2. **Codex Agent 的线程关掉你那一条：** 每次 `thread/start`、`thread/resume`，线程配置里加 `mcp_servers.opendots.enabled = false`。你的其他 MCP 服务在 Agent 里照常加载（D-159 第 2 点的其余部分不变）。Dot 的线程关掉你全部的服务（第 3.5 节）。如果 V6 发现 Codex 是整表替换（你配置里的 MCP 服务本来就不加载），这一步不需要，同时把 D-159 第 2 点的说法改掉。
+   - **老会话例外**（`reportServerName === "opendots"`）：平台自己的汇报服务就叫 `opendots`，不能加这一行，否则关掉的是平台的汇报服务，`submit_report` 没了，汇报全变成"未汇报"（D-137）。开线程前用 `config/read` 看你的配置里有没有 `opendots`：
+     - 没有：照常恢复，不加这一行。
+     - 有，而且 V6 核对出是按键合并（或者没核对出来）：两边会拼成一个坏条目，这个会话不能恢复。照"不能恢复会话"处理：开新会话，用新名字 `opendots_agent`，带 D-265 的接续说明，Agent 详情写明原因"你加了名叫 opendots 的 MCP 服务，和这个老会话的汇报服务同名"。
+     - 有，V6 核对出是整表替换：平台的那条整个替换掉你的，照常恢复。
+     - 老会话只有升级那一刻正在进行的那些，数量很少，开新会话的代价可以接受。
 3. **小程序再挡一层：** 发现自己的 `TMPDIR` 在某个 OpenDots 数据目录的私有临时目录下（D-170），就拒绝启动，stderr 写明原因。Codex 给 stdio MCP 服务传不传 `TMPDIR`，由 V15 核对。
 4. Claude Agent 和 Claude Dot 本来就 `strictMcpConfig: true`、`settingSources: []`，不加载你的配置。dsh 会不会读用户级的 MCP 配置，由 V33 核对。
 
@@ -824,7 +875,7 @@ codex mcp add opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<令牌文
 
 | 规则 | 力度 |
 | --- | --- |
-| 令牌只能做它那一档的事；审批、令牌管理、条目只能网页 | 平台强制（决策函数） |
+| 令牌只能做它那一档的事；审批、令牌管理、条目只能网页；管理档也不能改地址加密钥、启动程序、审批开关这类设置 | 平台强制（决策函数） |
 | 吊销以后，后面的请求和命令都被拒 | 平台强制 |
 | 长期令牌不出现在地址、日志、事件、回执里 | 平台强制 |
 | 外部程序派 Agent 照 Dot 的批准规则 | 平台强制 |
@@ -846,9 +897,10 @@ codex mcp add opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<令牌文
 | --- | --- | --- | --- |
 | `measured` | API Dot 的每一轮（含压缩、巡检）、信息搜集 | 平台自己发请求，读回应里的用量，按 pi-ai 目录单价算 | "平台按回应里的用量和单价计算，可能和服务商账单有出入" |
 | `proxy_estimate` | 走模型接口代理的外部智能体（Claude、dsh 等，Agent 和 Dot） | 代理从上游回应读用量和模型名，按目录单价或条目里填的单价算 | "平台按代理读到的用量估算" |
-| `token_estimate` | Codex 用 API 密钥登录时（V41 核对后才开） | token × 目录单价 | "平台按智能体上报的 token 估算" |
+| `token_estimate` | Codex 用 API 密钥登录时（第 2.15 节） | token × 目录单价 | "平台按智能体上报的 token 估算" |
 | `agent_reported` | 没走代理的 Claude（每轮 `total_cost_usd` 的差值）、ACP 的 `usage_update.cost` | 智能体自己报 | "智能体自己估算，一轮结束才知道" |
-| `unmetered` | Codex 订阅、Claude 订阅 | 没有美元数 | "走订阅额度，不计入花费"，只显示额度百分比 |
+| `unmetered` | Codex 订阅（确认是 ChatGPT 登录、内置的 `openai` 提供方）、Claude 订阅 | 没有美元数 | "走订阅额度，不计入花费"，只显示额度百分比 |
+| `unknown_auth` | Codex 登录方式读不出来，或者配置里换了别的模型提供方 | 不知道是不是按量计费 | "登录方式不明，花费没有计入"；上限对它不生效，设了上限时通知你一次（`cost_untracked`） |
 
 - 同一个 Agent 同时有代理用量和自报花费时，只算代理的，自报的只显示，不重复计入。
 - 条目（外部智能体条目、API 提供方条目）加可选的 `price {inputPerM, outputPerM, cacheReadPerM, cacheWritePerM, cacheWrite1hPerM?}`，填了就优先用它。
@@ -866,7 +918,7 @@ spend: {
   inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens: number,
   model: string | null,
   costUsd: number | null,
-  source: "proxy_estimate" | "token_estimate" | "agent_reported" | "unmetered",
+  source: "proxy_estimate" | "token_estimate" | "agent_reported" | "unmetered" | "unknown_auth",
   priceRef: string | null,    // 用的哪份单价：目录编号或条目编号
   complete: boolean           // 这一轮正常结束时记的为 true
 } | null
@@ -919,11 +971,11 @@ budget: {
 | 对象 | 处理 |
 | --- | --- |
 | API Dot 自己 | 发下一次模型请求前查 `capStatus`（现有的 `checkBeforeRequest` 改成日、月、总三种）。到了就中止并提交 `dot.pause {reason: daily_cost / monthly_cost / total_cost, period}`，Dot 记下 `pausedPeriod`（"2026-11-19"或"2026-11"） |
-| 外部大脑的 Dot（有计量） | 经代理的：代理拒绝这个令牌的新请求，运行时打断、暂停（平台强制）。直接给密钥的：一轮结束后查，到了就暂停（尽力） |
+| 外部大脑的 Dot（有计量） | 经代理的：代理拒绝这个令牌的新请求（专用错误，不让 CLI 重试，也不当成认证出问题，第 4.11 节），运行时打断、暂停（平台强制）。直接给密钥的、Codex 用 API 密钥的：一轮结束后查，到了就暂停（尽力）。正在压缩、接替的，停在当前阶段，不算压缩失败（第 2.12 节） |
 | 排着的信息搜集 | 不启动，留在 queued（已有，扩到三种上限） |
 | 有计量的 Agent，没在跑 | 调度的阻挡原因加 `cost_cap`：新派出、新一轮、发消息都排队，`queuedReason: "cost_cap"`。不丢，不转 failed |
 | 有计量的 Agent，正在跑 | `budget.interruptMetered` 为 true 时，跨过上限的那条 `agent.spend.record` 对这个 Dot 的这些 Agent 发 `agent.interrupt`；这一轮照常收尾，平台 worktree 里提交检查点。为 false 时让这一轮跑完，下一轮排队 |
-| 不计量的 Agent（订阅） | 不受影响 |
+| 不计量的 Agent（订阅、登录方式不明） | 不受影响 |
 | 投给这个 Dot 的消息 | 照常存为 pending，等它恢复，不丢 |
 | 定时任务 | 照常触发，投递在 pending 里等，按第 7.5 节合并成一条 |
 
@@ -982,6 +1034,7 @@ ScheduledTask {
   title: string,            // 一行，≤120 字（D-208）
   instruction: string,      // ≤2000 字，到点原样投给 Dot
   author: "dot" | "user",   // 指令正文是谁写的，决定投递的来源
+  viaTokenId: string | null, // 指令正文是经外部程序令牌写的（新建或改指令）时记令牌编号，否则 null
   schedule: Schedule,
   timezone: string,         // IANA 名，创建时解析好存下，默认平台当时的时区
   catchUp: "once" | "skip", // 停机错过了怎么办，默认 once
@@ -1023,11 +1076,11 @@ Schedule =
 
   - `create` 生成 Request，kind 为 `schedule_request`，`responseCapability: "platform"`，立刻返回"已提交申请 req_…，等用户批准"。`data` 里有标题、指令、时间、时区、补跑方式、理由，以及平台算好的接下来 3 次。
   - 只能给自己建：`dotId` 一律取调用方（D-63）。
-  - `cancel` 撤销自己的定时任务（status 改 deleted），或者撤销自己还没批的申请（request cancelled）。这是收紧，不用批准，立刻生效。
+  - `cancel` 只能撤销 Dot 自己建的、指令也还是它写的定时任务（`createdBy === "dot"` 而且 `author === "dot"`，status 改 deleted），或者撤销自己还没批的申请（request cancelled）。这是收紧，不用批准，立刻生效。你直接建的、或者你批准时改过指令的（`author` 是 user），Dot 不能撤销：那是你的长期指令，删掉它不是收紧。这时拒绝，返回"这个定时任务是用户建的（或改过的），要停请在汇报里请用户处理"。
   - 超过数量限制、时间格式不对、时区不认识、间隔太短：直接拒绝，写明正确格式。
 - **你批准：** `schedule.create {fromRequestId, edits?}`，照 `dot_proposal` 的路子。可以先改标题、时间、指令再批；改了指令的，`author` 变成 user。请求 resolved，给 Dot 回一条 held 的消息"你批准了定时任务 sch_…，下次 …"，不专门唤醒它。
 - **你拒绝：** `request.respond {optionId: "decline", text}`，给 Dot 回一条 pending 的消息，附你的理由，`source=user`。
-- **你直接建：** `schedule.create {dotId, title, instruction, schedule, timezone, catchUp}`，`author: "user"`。
+- **你直接建：** `schedule.create {dotId, title, instruction, schedule, timezone, catchUp}`，`author: "user"`。经外部程序令牌建的，另记 `viaTokenId`；令牌改了指令的，`viaTokenId` 换成这个令牌，你在网页上改了指令就清成 null。
 - **只有你能做的：** `schedule.update`、`schedule.pause`、`schedule.resume`、`schedule.delete`。update 和 resume 重算 `nextRunAt`，`seq` 加一。
 - 外部程序令牌不能批准申请；管理档可以直接建、改、停、删（第 5.2 节）。
 - Dot 删除时，它的定时任务一起 deleted，待批申请 cancelled。
@@ -1047,7 +1100,8 @@ Schedule =
 
 ### 7.5 投递和合并
 
-- 投递：kind 为 `scheduled_task`；`source` 等于 `author`（dot 或 user）：指令是 Dot 写的就不能挂 platform（D-207）。属性只放平台算出的值：`schedule=<id>`、`due`、`late_min`、`missed`、`next`。正文是指令原文，照信封规则转义。
+- 投递：kind 为 `scheduled_task`；`source` 等于 `author`（dot 或 user）：指令是 Dot 写的就不能挂 platform（D-207）。属性只放平台算出的值：`schedule=<id>`、`due`、`late_min`、`missed`、`next`；`viaTokenId` 不为空时再加 `via_client=<令牌名>`，和第 5.7 节外部程序直接发的话一样。不然经令牌建的定时任务每次触发都显示成"你直接说的"。正文是指令原文，照信封规则转义。
+- 网页的定时任务页和 Dot 对话里，`viaTokenId` 不为空的标"经「名字」新建"或"经「名字」修改"。
 - 状态是 pending：Dot 空闲时唤醒它；在跑时并进下一批；暂停、出错、上下文满时在 pending 里等。
 - **合并：** 每个任务最多一条没送达的投递。新触发时，`lastDeliveryId` 还是 pending 或 held 的，那条改成 dropped，原因是"被同一定时任务的新一次替换"，错过次数累加到新的这条里（参照 `foldInterims`）。
 - 不算你触发的：由定时唤醒开的任务单 `trigger: "other"`。
@@ -1085,7 +1139,7 @@ Schedule =
 | Dot 提问 | `dot_question` | 开 |
 | 任务单结束 | 完成或失败 | 开 |
 | Dot 出状况 | 自动暂停、出错、上下文满、压缩失败、自带工具被调用 | 开 |
-| 预算 | `budget_warning`、`budget_reached`、`work_order_budget_reached`、`schedule_missed` | 开 |
+| 预算 | `budget_warning`、`budget_reached`、`work_order_budget_reached`、`schedule_missed`、`cost_untracked`、`price_unknown` | 开 |
 | 密钥库 | 口令连错 5 次、锁定中（第 9.10 节） | 开 |
 | 定时任务触发、Agent 一轮结束 | | 关 |
 
@@ -1198,13 +1252,13 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 ### 9.8 崩溃恢复
 
-启动时、在建密钥库之前做。`.next` 不存在就什么都不做。存在时读三样：主密钥文件的 keyId、`.next` 的 keyId、库里的 keyId。
+启动时、数据库打开并跑完迁移和投影之后、建密钥库之前做（顺序见第 9.9 节第 2 步；v0.1 写成在开库之前，那时读不到库里的 keyId）。`.next` 不存在就什么都不做。存在时读三样：主密钥文件的 keyId、`.next` 的 keyId、库里的 keyId（`platform_state` 的 `vault` 行）。
 
 | 情况 | 说明 | 做法 |
 | --- | --- | --- |
 | 库 = `.next` ≠ 文件 | 轮换已经提交，改名没做 | 改名替换，记日志 |
 | 库 = 文件 | 轮换没提交；或者改口令、切回默认还没改名 | 删 `.next`。口令和模式都还是原来的，日志和网页写明"上次的切换没有完成" |
-| 库里没有 keyId | 从来没提交过轮换 | 删 `.next` |
+| 库里没有 keyId | 从来没提交过轮换（库已经打开、投影完，读到的确实是"没有"） | 删 `.next` |
 | 都对不上 | 不该出现 | 拒绝启动，两个文件都不动，报错列出路径 |
 
 - 改名之后、`vault.record` 之前崩溃：文件已经是新格式，库里记的模式还是旧的。启动时以文件为准，补一条 `vault.record`（原因 `recovered`）。
@@ -1214,14 +1268,14 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 **启动顺序**（口令模式；默认模式照旧）：
 
-1. 自检（含第 9.3 节的 Argon2 试算）→ 实例锁 → 搬旧主密钥（D-171）→ 处理 `.next`（第 9.8 节）。
-2. 打开数据库、跑迁移、读模型；核对主密钥文件头里的 keyId（第 9.6 节）。
+1. （`main.ts` 定数据目录时已经处理过没做完的搬家，第 10.1 节）自检（含第 9.3 节的 Argon2 试算）→ 实例锁 → 搬旧主密钥（D-171）。
+2. 打开数据库、跑迁移、读模型 → 处理 `.next`（第 9.8 节，要读库里的 keyId，所以必须在这之后）→ 核对主密钥文件头里的 keyId（第 9.6 节）。这三步的顺序只在这里写一次，第 9.8 节的表用单测按真实的 `start()` 顺序跑一遍（至少第一行：库 = `.next` ≠ 文件 → 改名）。
 3. 清理残留进程、平台容器、残留锁文件（m1-spec 5.8 第 1 步）。这一步不用密钥，也不提交命令；崩溃后留下的进程越早结束越好。
 4. 起 HTTP，关口设为 `locked`（第 10.8 节）。终端打印"已锁定，请在网页上输入口令"，没有有效会话时照旧打印配对链接。
 5. 等你解锁，或者走"忘了口令"（第 9.11 节）。
 6. 从 m1-spec 5.8 第 2 步接着做：对账、MCP 汇报服务、模型接口代理、补内置条目、恢复 Dot、执行器处理上次留下的动作、探测、执行器开始认领、定时器、看门狗。最后打开关口。
 
-`server/src/app.ts` 的 `start()` 拆成两段：`startLocked()` 做第 1～4 步，`unlock()` 做第 6 步。默认模式下两段连着做。
+`server/src/app.ts` 的 `start()` 拆成两段：`startLocked()` 做第 1～4 步，`unlock()` 做第 6 步。默认模式下两段连着做，第 2 步的顺序（开库 → `.next` → keyId 核对 → 建密钥库）也一样。
 
 **锁定时能做和不能做的：**
 
@@ -1277,6 +1331,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 - design 12 和 D-85："数据目录可以修改位置，也支持迁移"。这里指的是：**把一个在用的数据目录搬到本机的另一个位置，搬完一切照常**。在网页上做，不用改环境变量或配置文件。刚装好就想换位置也用它：搬一个几乎空的目录，很快。
 - 不是版本之间的表结构迁移（已经有了），也不是换电脑（第 1.2 节）。
 - **启动时按这个顺序定数据目录：**
+  0. 先看配置目录里没做完的搬家记录（`<配置目录>/relocations/*.json`，状态不是 `done`、`failed`），照第 10.6 节的"没做完的搬家"补完或回滚。这一步在下面三步之前，因为第 10.3 节第 7 步中途崩溃时，指针和两个目录里的标记可能各指一边。
   1. 环境变量 `OPENDOTS_DATA_DIR`（开发和测试用，最优先）。
   2. 指针文件 `<配置目录>/data-dir.json`：`{"version": 1, "dataDir": "<绝对路径>", "moveId": "...", "updatedAt": "..."}`。配置目录同 D-171 第 1 点。网页搬家时由 OpenDots 写，你不用碰。
   3. 默认的 `~/.opendots`。
@@ -1300,12 +1355,14 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 1. **确认：** 网页列出"正在跑的 Agent N 个、正在处理消息的 Dot M 个"，写明："搬家像一次重启：它们会停下，搬完接着跑；Claude、dsh 的 Agent 会开新会话，带上接续说明；Claude 上的 Dot 会新开会话接替（要生成一次摘要）"。你点"开始搬"（`POST /api/data-dir/relocate`）。
 2. **静默：** 关口设为 `maintenance`（命令回 503）。照正常关闭的做法停下执行器、Dot、看门狗、定时器、MCP、代理，结束所有子进程，等总线空闲。新加 `app.quiesce()`：就是 `stop()` 去掉关 HTTP、关数据库、放实例锁这三步。HTTP 和数据库留着，网页能看进度。
+   - **静默以后库里不再写：** `maintenance` 时不更新网页会话的最后使用时间，令牌请求一律 503（也就不记最后使用时间），内部命令都不提交。第 4 步 `backup()` 之后再写进旧库的东西不会到新库，这样就没有东西会丢。
+   - **日志：** 服务日志和崩溃日志在 `<数据目录>/logs/` 里，静默期间还在写（网页查进度、搬家本身都要记日志）。`logs/` 不进第 4 步的复制和核对，留到第 8 步：关掉旧服务的日志之后再复制过去（尽力，不核对；复制失败只记一条警告），新服务的日志直接写到新目录。
 3. **写搬家记录：** `<配置目录>/relocations/<moveId>.json`，状态 `copying`。建好目标目录后，先在里面写 `RELOCATING.json {moveId, from}`。
 4. **复制**，然后**核对**（第 10.4 节）。
 5. **主密钥：** 没设 `OPENDOTS_MASTER_KEY_FILE` 时，按 D-171 算出新位置，照 D-171 第 3 点的办法独占放一份（临时文件、fsync、硬链接），绝不覆盖。新位置已经有一把一样的，算成功；不一样，停下报错，不碰它。设了环境变量的，主密钥本来就不跟数据目录走，不动。口令模式下复制的是包装后的文件，不用再输口令。
 6. 搬家记录改成 `verified`。
-7. **切换：** 在旧目录写 `MOVED-TO.json {moveId, to, movedAt}`；写指针文件（临时文件、fsync、改名）；删掉新目录里的 `RELOCATING.json`；搬家记录改成 `switched`。
-8. **重启：** 关掉 HTTP 和数据库，放掉旧目录的实例锁；在同一个进程里用新目录建一个新服务并启动。`main.ts` 改成循环，日志文件、崩溃日志跟着换到新目录。口令模式下，把已经解开的 DEK 交给新服务（复制一份，旧服务清零自己的）：新位置主密钥文件头的 keyId 对得上，就直接是解锁状态。端口不变；网页会话在复制过去的库里，网页自动重连。
+7. **切换：** 在旧目录写 `MOVED-TO.json {moveId, to, movedAt}`；写指针文件（临时文件、fsync、改名）；删掉新目录里的 `RELOCATING.json`；搬家记录改成 `switched`。每一小步都能重做（已经做了的再做一次结果一样），中途崩溃由下次启动按搬家记录补完（第 10.6 节"没做完的搬家"）。
+8. **重启：** 关掉 HTTP、旧服务的日志和数据库，放掉旧目录的实例锁；复制 `logs/`（第 2 步）；在同一个进程里用新目录建一个新服务并启动。`main.ts` 改成循环，日志文件、崩溃日志跟着换到新目录。口令模式下，把已经解开的 DEK 交给新服务（复制一份，旧服务清零自己的）：新位置主密钥文件头的 keyId 对得上，就直接是解锁状态。端口不变；网页会话在复制过去的库里，网页自动重连。
 9. 新服务启动时做善后（第 10.5 节），做完搬家记录改成 `done`。
 
 - 第 4、5 步失败，或者你点"取消"：删掉我们建的目标目录（只删里面有同一个 `RELOCATING.json` 的），搬家记录改成 `failed` 并写原因，然后在原地重启（等于一次普通重启）。旧目录没被改过。
@@ -1316,7 +1373,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 **复制：**
 
 - 自己写遍历，不用 `fs.cp`：`fs.cp` 默认把相对符号链接改成指向源目录的绝对链接，`verbatimSymlinks` 又不会改指向旧目录的绝对链接。
-- 跳过 `instance.lock`、`instance.json`、`opendots.db` 和它的 `-wal`、`-shm`、`-journal`、`MOVED-TO.json`。实例锁文件和数据库文件**一次都不能用 fs 打开**：POSIX 上，本进程关掉这个文件的任何一个描述符，就会丢掉实例锁和 SQLite 的锁。`lstat`、`readdir` 可以。
+- 跳过 `instance.lock`、`instance.json`、`opendots.db` 和它的 `-wal`、`-shm`、`-journal`、`MOVED-TO.json`，以及 `logs/`（第 10.3 节第 8 步另外复制）。实例锁文件和数据库文件**一次都不能用 fs 打开**：POSIX 上，本进程关掉这个文件的任何一个描述符，就会丢掉实例锁和 SQLite 的锁。`lstat`、`readdir` 可以。
 - 数据库用 `node:sqlite` 的 `backup()` 从开着的连接复制，得到一致的快照。复制前先记下源库的 `max(sequence)` 和事件条数。
 - 普通文件：流式复制，同时算源文件的 sha256；保留权限位（POSIX）和修改时间。目录按源目录的权限建。
 - 符号链接：相对的原样建；绝对的、指向旧数据目录里面的，换成新目录里对应的位置；指向外面的原样建。Windows 的目录联接（pnpm 用它）一样处理。没有权限建符号链接时停下报错。
@@ -1324,7 +1381,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 **核对（全部通过才切换）：**
 
-1. 目标里的路径集合、类型、大小和源一样（去掉跳过的）。
+1. 目标里的路径集合、类型、大小和复制时记下的快照一样（去掉跳过的）；再 `lstat` 一遍源，和快照也一样。快照是复制每个文件时的 `lstat` 结果。源在复制之后又变了（静默以后不该有人写），就不切换，报出变了的路径。
 2. 每个普通文件重新读一遍，sha256 和复制时算的一样。
 3. 目标库只读打开：`PRAGMA integrity_check` 是 `ok`；`max(sequence)` 和事件条数和复制前记下的一样。
 4. 每个没删除的 worktree 工作区，在新位置跑一次 `git --no-optional-locks status --porcelain`，能发现 git 不认目录所有者这类问题；`--no-optional-locks` 不写索引。
@@ -1340,6 +1397,8 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 2. **主密钥：** 新位置没有主密钥、库里有密钥、而旧目录对应的主密钥文件还在：照 D-171 第 3 点独占复制一份过来，核对 keyId，接着启动。这样手动搬家也不用设环境变量（修订 D-171 第 4 点，补上 m1-impl-notes 记的缺口）。
 3. **记事件：** 提交内部命令 `data_dir.record`，产生 `data_dir.moved {moveId, from, to}` 和 `data_dir.updated`。投影收到 `data_dir.moved` 时，把读模型里在旧数据目录下的绝对路径换成新目录（字段见第 13.4 节）。事件本身不改（D-129）；重建读模型时按顺序重放，结果一样。这一步在对账之前、密钥库已解锁时做。
 4. **修 worktree：** 每个项目一次 `git -C <项目目录> worktree repair <新路径…>`。项目目录不在了、修不好的，这个工作区标"有问题"，收件箱发通知（`workspace_repair_failed`）。
+   - **旧目录里的 worktree 副本停用：** 修好以后，把旧目录里每个 worktree 副本的 `.git` 文件改名成 `.git.moved-<moveId>`。旧副本的 `.git` 文件指向项目里同一个 `.git/worktrees/<名字>`，和新位置的 worktree 共用索引和 HEAD；有人（完全访问的 Codex Agent、Claude 或 dsh 的 Agent，它们的接续说明、摘要里可能还有旧路径）在旧副本里跑 git，就会改坏新位置。改名以后在旧副本里跑 git 会直接报"不是 git 仓库"。这是"旧目录不动"的唯一例外，改的文件名记进 `MOVED-TO.json`（`gitFilesRenamed`），要回到旧目录时照着改回来（第 10.6 节）。
+   - 接续说明（第 5 点）和 Codex Agent 的平台说明里都写明"旧路径 <旧路径> 已经停用，不要在那里用 git"。
 5. **Agent 怎么接着跑**（决策函数处理 `data_dir.moved` 时一起做）：
    - Codex：照常 `thread/resume`，`cwd` 已经是新路径（D-162 每次都重发，V14 核对 Codex 照收）。给 Agent 记一条平台说明，下一条发给它的消息开头加上"工作区已从 <旧路径> 搬到 <新路径>，之前提到的路径请换成新的"。
    - Claude、dsh、其他 ACP：会话按工作目录存，换了目录恢复不了。清掉 `nativeThreadId`，按"不能恢复会话"处理：开新会话，带 D-265 的接续说明。不去改它们自己的会话文件。
@@ -1355,13 +1414,26 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 - 库里记的目录和现在的不一样，旧路径已经不存在：当作手动搬家，照第 10.5 节做。
 - 旧路径还在，里面有指向这里的 `MOVED-TO.json`：是网页搬的，照第 10.5 节做。
 - 旧路径还在，没有标记：可能是复制了一份。两份同时用会互相破坏 worktree（共用项目里同一份 git 记录）。启动停在 `confirm_move` 关口（和锁定一样：HTTP 起来，命令都不收），网页问："这个数据目录是从 X 复制来的，X 还在。两份同时用会互相破坏工作区。"两个按钮："这是搬家，以后只用这里"（在 X 里写 `MOVED-TO.json`，照第 10.5 节做）；"不是，退出 OpenDots"。
-- 有 `MOVED-TO.json` 的目录，OpenDots 不在上面启动，报错写明搬到了哪里；要用旧目录，就删掉这个文件（旧目录里的数据停在搬家那一刻）。例外：搬家记录是 `verified` 而指针还没写（第 10.3 节第 7 步中途崩溃），启动时把切换补完，用新目录。
-- 有 `RELOCATING.json` 的目录（半份拷贝），OpenDots 不在上面启动。
+- 有 `MOVED-TO.json` 的目录，OpenDots 不在上面启动，报错写明搬到了哪里；要用旧目录，就删掉这个文件，并把里面 `gitFilesRenamed` 列的 `.git.moved-<moveId>` 改回 `.git`（旧目录里的数据停在搬家那一刻）。
+- 有 `RELOCATING.json` 的目录（半份拷贝），OpenDots 不在上面启动，除非下面的"没做完的搬家"把它补完了。
+
+**没做完的搬家**（第 10.1 节第 0 步，定数据目录之前）。v0.1 只写了"记录是 `verified`、指针还没写"一种，漏了"指针写了、`RELOCATING.json` 还没删"：这时指针指着带 `RELOCATING.json` 的新目录，旧目录又有 `MOVED-TO.json`，两边都不肯启动。改成一律按搬家记录判断：
+
+| 搬家记录 | 新目录 | 做法 |
+| --- | --- | --- |
+| `copying`（复制、核对时崩溃） | 有同一个 moveId 的 `RELOCATING.json` 就删掉整个新目录 | 记录改 `failed`，在旧目录启动 |
+| `verified`（第 7 步之前或中途崩溃） | 必须有同一个 moveId 的 `RELOCATING.json`（还没删）或者已经没有（删过了） | 把第 7 步从头做一遍：旧目录有没有 `MOVED-TO.json`、指针指没指向新目录、`RELOCATING.json` 在不在，缺哪步补哪步；然后记录改 `switched`，在新目录启动，做第 10.5 节的善后 |
+| `verified`，但新目录不在了，或者里面的 `RELOCATING.json` 不是这个 moveId | 不该出现 | 拒绝启动，什么都不改，报错列出记录、两个目录和指针 |
+| `switched`（第 8、9 步崩溃） | — | 用指针指的新目录启动，照第 10.5 节善后，做完改 `done` |
+
+- 第 7 步的每一小步都能重做，所以补做多少次都一样。
+- 设了 `OPENDOTS_DATA_DIR` 的，指针不起作用：补完切换后照样报错，提醒你把环境变量改成新位置。
+- 单测：在第 7 步每两小步之间、第 8 步、第 9 步注入崩溃，下一次启动都能落到一个能用的目录上，而且只有一个。
 
 ### 10.7 旧目录
 
-- 切换后，旧目录只多一个 `MOVED-TO.json`，别的不动，留作备份。
-- 设置页"数据目录"一节列出旧目录和大小，写明："确认新位置没问题后可以删掉。不要在旧目录的 worktree 里用 git：它们和新位置共用项目里的记录"。
+- 切换后，旧目录只多一个 `MOVED-TO.json`、各 worktree 副本的 `.git` 改了名（第 10.5 节第 4 点），别的不动，留作备份。
+- 设置页"数据目录"一节列出旧目录和大小，写明："确认新位置没问题后可以删掉。旧目录里的 worktree 已经停用（`.git` 改了名），不要改回来在那里用 git：它们和新位置共用项目里的记录"。
 - **删：** `POST /api/data-dir/previous/:moveId/delete`。核对 `MOVED-TO.json` 里的 moveId；先拿一次旧目录的实例锁再放掉，确认没有别的 OpenDots 在用；递归删除；再删旧目录对应的主密钥文件（只在它是按 D-171 算出的默认位置、和现在的不是同一个文件、也没设环境变量时）。删不完的（Windows 上被占用）列出来，可以再点一次。最后提交 `data_dir.record`，记下"旧目录已删"。
 - **回退：** 切换之前随时可以取消。切换以后旧目录停在搬家那一刻，回不去。
 
@@ -1447,7 +1519,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 - **Dot 表单：** 加"大脑"单选：直接调模型 API（默认）、Codex、Claude。
   - 选外部大脑：隐藏 provider、baseUrl、apiKey；显示条目、模型下拉（条目探测的模型列表加"用默认"）、思考强度、上下文窗口覆盖（可选）。
-  - 条目没装、没登录、已停用、`dotToolCheck` 不过时，选项置灰并写原因。选订阅登录的 Claude 条目时再显示一次 D-149 的条款提示（第 4.11 节）。
+  - 条目没装、没登录、已停用、`dotToolCheck` 不过时，选项置灰并写原因（第 16 节第 23 题选了退路时，`dotToolCheck` 不过的 Codex 不置灰，改成要勾选"我知道它可能执行只读命令"才能选）。选订阅登录的 Claude 条目时再显示一次 D-149 的条款提示（第 4.11 节）。
   - 编辑时改大脑或模型：确认框写"会新开会话，用 OpenDots 记录的对话生成摘要接上"。
 - **Dot 详情：**
   - 头部显示"Codex · 模型 · 强度"或"Claude · 模型 · 强度"。
@@ -1458,10 +1530,10 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
   - 经外部程序发的消息标"经「名字」"。
 - **Agent 详情：** 每一轮显示花费和来源；进程中断的轮标"最后几秒的用量可能没记上"；外部程序建的写"由外部程序「名字」新建"。
 - **任务单页：** 花费和预算，可以设预算；截止时间可以填"多长时间"。
-- **定时任务页**（侧栏新加一项）：全局列表，按 Dot 筛选；新建、编辑表单带时间构造器（一次 / 间隔 / 每天几点和星期几），预览接下来 3 次（任务时区和浏览器时区各一列）和每次唤醒的粗估花费；暂停、恢复、删除；错过次数。
+- **定时任务页**（侧栏新加一项）：全局列表，按 Dot 筛选；经外部程序建的、改过的标"经「名字」"；新建、编辑表单带时间构造器（一次 / 间隔 / 每天几点和星期几），预览接下来 3 次（任务时区和浏览器时区各一列）和每次唤醒的粗估花费；暂停、恢复、删除；错过次数。
 - **收件箱的定时任务申请卡片：** 完整指令、时间说法、接下来 3 次、粗估花费、Dot 写的理由（标明来源）；按钮"批准"、"改了再批"、"拒绝"（拒绝要写理由）。
 - **设置页：**
-  - "API 令牌"：第 5 节。列表（名字、档位、状态、建立、领取、最后使用、到期）、新建（档位三选一，每个下面一句话说能做什么、不能做什么，都写"审批只能你在网页上处理"；有效期 7 天、30 天、90 天（默认）、1 年、永不）、建好后大字显示配对码和倒计时，三个标签页"Claude Code / Codex / 其他程序"给出能复制的命令；详情列最近的操作；页底放第 5.12 节的表；网页会话列表。
+  - "API 令牌"：第 5 节。列表（名字、档位、状态、建立、领取、最后使用、到期）、新建（档位三选一，每个下面一句话说能做什么、不能做什么，都写"审批只能你在网页上处理"，管理档另写"不能改程序路径、模型地址和密钥、审批开关"；有效期 7 天、30 天、90 天（默认）、1 年、永不）、建好后大字显示配对码和倒计时，三个标签页"Claude Code / Codex / 其他程序"给出能复制的命令；详情列最近的操作；页底放第 5.12 节的表；网页会话列表。
   - "预算"：`runaway.dailyCostUsd` 和 `budget.*`；写明单价未知的不计入、订阅不计入、周期按本地时区。
   - "通知"：开启按钮和权限状态、分类开关、"只显示种类"、前台时不弹（第 8 节）。
   - "Dot 的大脑"：`dotBrain.*`。
@@ -1487,17 +1559,18 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 
 ### 12.2 单元测试
 
-- **contracts：** `brain` 的默认值；`cmd:dot:…:mcp:…`、`cmd:ext:…` 的拼法和解析；`COMMAND_ROUTES` 每条都有 `tokenScope`；路径字段完整性：遍历所有实体的 zod 结构，名字以 `path`、`Path`、`File`、`Dir`、`cwd`、`command` 结尾的字符串字段，要么在第 13.4 节"要改"的表里，要么在"不改"的名单里。
-- **core：** `actor=client` 的入口核对、档位表、`request.respond` 的限制、外部程序派活的批准；`capStatus` 和三种上限；`agent.spend.record` 的 `seq`；放行、`budget_period`、你手动暂停的不恢复；任务单预算；`schedule-time` 的属性测试（多个时区，空档和重叠，和 Temporal 对照）；`schedule_due` 的迟到、错过、补跑、合并；`vault.rekey` 的密钥名集合核对；`data_dir.moved` 对 Agent 的处理。
-- **server/dot：** `dispatchDotTool` 对 pi 和 MCP 给出一样的结果和命令；`DotMcpServer` 的凭据（绑定、代数、吊销、8 个会话、用错路径）、存记忆门控、失控计数；对话记录的映射；读数分类和估算；第 2.8 节插话表的每一行；压缩状态机（假驱动）：主动压缩、第一层、第二层、各阶段重启。
-- **adapter-codex：** `buildDotThreadParams` 的快照；自检的三项；`dotToolCheck` 对假 Responses 服务（多一个工具就不过）。
-- **claude-runner：** Dot 模式的 query 参数；init 不符时失败即关闭；钩子；`append`；`oneshot.run`；协议版本 1 被拒。
-- **代理：** owner 是 Dot；到上限拒绝；读 `model` 和 1 小时缓存字段。
+- **contracts：** `brain` 的默认值；`cmd:dot:…:mcp:…`、`cmd:ext:…` 的拼法和解析；`COMMAND_ROUTES` 每条都有 `tokenScope`；`CLIENT_FORBIDDEN_SETTING_PATHS` 里的键都真的存在于设置结构；路径字段完整性：按第 13.4 节的 `abs_path` 标记核对两份名单，再按名字结尾提醒。
+- **core：** `actor=client` 的入口核对、档位表、`request.respond` 的限制、外部程序派活的批准；管理档令牌碰 `CLIENT_FORBIDDEN_SETTING_PATHS` 的每一项、给 Dot 配不在 `settings.providers` 里的地址加密钥组合、调高 `permissionCeiling` 都被拒（每个字段一条）；`capStatus` 和三种上限；`agent.spend.record` 的 `seq`；放行、`budget_period`、你手动暂停的不恢复；任务单预算；`schedule-time` 的属性测试（多个时区，空档和重叠，和 Temporal 对照）；`schedule_due` 的迟到、错过、补跑、合并；`schedule.cancel` 撤不了你建的、你改过指令的；经令牌建的定时任务投递带 `via_client`；`vault.rekey` 的密钥名集合核对；`data_dir.moved` 对 Agent 的处理；`dot.session.bind` 的 `brainGeneration` 只增不减。
+- **server/dot：** `dispatchDotTool` 对 pi 和 MCP 给出一样的结果和命令；`DotMcpServer` 的凭据（绑定、代数、吊销、8 个会话、用错路径）、存记忆门控、失控计数；重启后 MCP 请求编号从头数、第一次调用换了一个工具，命令编号和重启前不同，新调用照常执行；对话记录的映射；读数分类和估算；第 2.8 节插话表的每一行；压缩状态机（假驱动）：主动压缩、第一层、第二层、各阶段重启、各阶段到花费上限（暂停、不算失败、恢复后接着做）。
+- **adapter-codex：** `buildDotThreadParams` 的快照；自检的三项；`dotToolCheck` 对假 Responses 服务（多一个工具就不过）；复制进临时目录的只有 `config.toml`；配置指纹变了先重跑；你开了名单外的特性就不开；临时摘要线程也自检、也关掉你的 MCP 服务；老会话（服务名 `opendots`）不加关闭那一行，你也配了 `opendots` 时按 V6 的结论开新会话；登录方式读不出来时花费来源是 `unknown_auth`。
+- **claude-runner：** Dot 模式的 query 参数；init 不符时失败即关闭；钩子；`append`；`oneshot.run` 的参数和工具锁定一样，init 多一个工具就不发提示词；协议版本 1 被拒。
+- **代理：** owner 是 Dot；到上限回专用错误（不是 401、403，带 `x-should-retry: false`），适配器映射成 `budget`；读 `model` 和 1 小时缓存字段。
+- **拒绝读取：** `denyReadEntries` 里有 `<数据目录>/dots/`、`<CODEX_HOME>/sessions/`、`<CODEX_HOME>/archived_sessions/`；本地读取（D-205）也拒绝它们。
 - **HTTP：** 认证顺序；查询串里的令牌 400；带 Origin 的令牌请求 403；领取限流；临时凭证；关口下每个命令路由的状态码；把每条失败路径的日志全收下来，查不到令牌原文和口令原文。
 - **`/mcp`：** 无状态；按档位的工具列表；`clientRequestId` 幂等；吊销时 `opendots_wait` 立即返回。
 - **小程序：** `pair`、桥接、连不上和 401、`TMPDIR` 在私有临时目录下时拒绝启动。
-- **密钥库：** 主密钥文件两种格式的解析；改文件头里每个字段都让解包装失败；参数超范围时不调 Argon2 就拒绝；NFC 和 NFD 写法的同一个口令都能解开；keyId 的固定向量；默认参数真算一次；参考实现的测试向量；`VaultManager` 状态机（假时钟）：两个解锁同时到一个回 429、等待时间 1、2、4……60 秒、锁定时 `redact` 抛错、轮换和关闭后旧 DEK 全是零、交给 noble 的是同一个 Buffer；轮换在各步注入崩溃后按第 9.8 节恢复。
-- **数据目录：** 来源顺序；指针指向不存在的目录报错；第 10.2 节每一条检查（Windows 路径用 `path.win32` 测）；复制的符号链接、权限、修改时间、跳过的文件，实例锁和数据库文件从没被 fs 打开（间谍函数）；核对能发现改了一个字节、少一个文件、事件条数不对；主密钥放置的三种情况；搬家记录和两个标记文件的各种组合；`data_dir.moved` 的投影（前缀边界：`/a/b` 不匹配 `/a/bc`）和重建一致；真 git：`worktree add` → 复制 → `repair` → `worktree list` 是新路径。
+- **密钥库：** 主密钥文件两种格式的解析；改文件头里每个字段都让解包装失败；参数超范围时不调 Argon2 就拒绝；NFC 和 NFD 写法的同一个口令都能解开；keyId 的固定向量；默认参数真算一次；参考实现的测试向量；`VaultManager` 状态机（假时钟）：两个解锁同时到一个回 429、等待时间 1、2、4……60 秒、锁定时 `redact` 抛错、轮换和关闭后旧 DEK 全是零、交给 noble 的是同一个 Buffer；轮换在各步注入崩溃后按第 9.8 节恢复，经真实的 `start()` 顺序（先开库再处理 `.next`）跑。
+- **数据目录：** 来源顺序；指针指向不存在的目录报错；第 10.2 节每一条检查（Windows 路径用 `path.win32` 测）；复制的符号链接、权限、修改时间、跳过的文件，实例锁和数据库文件从没被 fs 打开（间谍函数）；核对能发现改了一个字节、少一个文件、事件条数不对、复制之后源又变了；复制期间一直有日志写进 `logs/`，搬家照样成功，日志最后也到了新目录；主密钥放置的三种情况；搬家记录和两个标记文件的各种组合；第 10.3 节第 7 步每两小步之间、第 8、9 步注入崩溃，下次启动都按第 10.6 节的表落到唯一一个能用的目录；旧 worktree 副本的 `.git` 改名后在里面跑 git 报错；`data_dir.moved` 的投影（前缀边界：`/a/b` 不匹配 `/a/bc`）和重建一致，`Merge.checkedOutAt` 和 `Workspace.path` 一起换、进行中的合并还能找到工作区；真 git：`worktree add` → 复制 → `repair` → `worktree list` 是新路径。
 - **网页：** 通知器（回放时不弹、只有一个标签页弹、去重）、标题计数、花费卡、定时任务表单的预览。
 
 ### 12.3 离线核对（真程序加假接口，不调模型）
@@ -1507,6 +1580,10 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 - **Codex：** 真的 `codex app-server` 0.169.0，临时 `CODEX_HOME`（不是你的），自定义 `model_providers` 指向假 Responses 服务。
 - **Claude：** 真的 CLI 2.1.326，经 runner，`ANTHROPIC_BASE_URL` 指向本机假接口（claude 验证的做法），临时配置目录。
 - HOME 指向临时目录。不读你的 `~/.codex`、`~/.claude`，不用你的登录，不发任何真模型请求。
+- **断网要求**（v0.2 补）：claude 验证 4.12 只在设了 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`DISABLE_AUTOUPDATER=1` 时测过"只连 127.0.0.1"，不设时没测；Codex 的统计上报、检查更新也没测过。所以：
+  - Claude 一律带这四个环境变量；Codex 的临时 `config.toml` 写上关掉统计上报、不配 OTEL 导出、不检查更新（确切的键名在 0 核对里从 `--help` 和源码确认，写进 `m5-checks.md`）。
+  - 0 核对块整个在没有网络的命名空间里跑（Linux 上 `unshare -rn`，或等价做法）；本机不能用时，用 strace 记下所有 `connect`，只允许 127.0.0.1，结果写进 `m5-checks.md`。之后的 `*.offline.test.ts` 也带同样的环境变量，能用命名空间就用。
+  - 这些都做不到时，0 核对块停下来问你，不要直接跑。
 
 ### 12.4 场景（108 号起）
 
@@ -1519,35 +1596,35 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | 112 | Codex 在一轮中自己压缩 → 记 `emergency`、`by: brain`、没存记忆 → 立刻插话补发；插话被拒时放进下一轮 |
 | 113 | 第二层兜底：压缩连续失败到上限 → 临时线程生成摘要 → 新会话、新线程、新凭据，旧凭据调用返回"会话已结束" |
 | 114 | 摘要也失败 → 用平台现状说明接替；接替再失败到上限 → `context_full`，"新开会话"能恢复 |
-| 115 | 平台重启：有会话和线程的 Codex Dot 有 pending 投递 → 起进程、恢复、带新凭据；读数标估计；上一轮记 aborted；下一批开头有补说明 |
+| 115 | 平台重启：有会话和线程的 Codex Dot 有 pending 投递 → 起进程、恢复、带新凭据；读数标估计；上一轮记 aborted；下一批开头有补说明；重启前第一次 MCP 调用是 `work_order_create`，重启后第一次是 `agent_create`，两次的 JSON-RPC 编号一样 → 命令编号不同，`agent_create` 真的执行了 |
 | 116 | 开线程的请求发出后、编号落库前崩溃（`nativeThreadPending`）→ 用同一份开头内容重新开线程 |
 | 117 | app-server 意外退出 → 退避重起并恢复；超过次数 → Dot 进入 error；`dot.retry` 恢复 |
 | 118 | 额度用完 → `account_limit` 暂停 → 到重置时间自动恢复，pending 的投递送出 |
-| 119 | 假 Codex 冒出 `commandExecution` 条目 → 打断、`builtin_tool` 暂停、给你发通知；`dotToolCheck` 不过的条目不能被选作大脑 |
+| 119 | 假 Codex 冒出 `commandExecution` 条目 → 在 `item/started` 时就打断、`builtin_tool` 暂停、给你发通知；`dotToolCheck` 不过的条目不能被选作大脑；你改了 `config.toml`（指纹变了）→ 开线程前先重跑核对；你开了名单外的特性 → 不开 |
 | 120 | 你的 Codex 配置里有一个关不掉的 MCP 服务（假状态多一个）→ Dot 进入 error，写明服务名；Agent 的凭据打 `/dot-mcp`、Dot 的打汇报服务都被拒 |
 | 121 | 换大脑：API → Codex，用 pi 生成摘要接替；Codex → API，用临时线程生成摘要；空闲进程 30 分钟后停、下一批来时恢复；老事件（没有 `brain`）重放成 API |
 | 122 | 建一个 Claude 大脑的 Dot：init 核对通过，工具只有 `mcp__opendots_dot__*`，每条消息带 `client_composed`；假 runner 报多一个工具 → 不开，Dot 进入 error |
 | 123 | Claude Dot 运行中：你的消息用 `next` 插话；同一批里的 Agent 汇报等这一轮结束，作为新的一轮送入 |
 | 124 | Claude 主动压缩：存记忆 → `session.compact` 带要求和补回内容 → 钩子补回；补回内容超过 1 万字 → 钩子回短句，这一轮结束后 `session.append` 补全文 |
 | 125 | CLI 自己压缩：`hook.requested` → 核心现渲染一份回给它；PreCompact 附上保留要求；压缩记录 `by: brain` |
-| 126 | Claude 恢复失败（会话记录不在）→ 第二层兜底：`oneshot.run` 生成摘要 → 新的 Claude 会话 |
+| 126 | Claude 恢复失败（会话记录不在）→ 第二层兜底：`oneshot.run` 生成摘要（工具锁定和 Dot 模式一样）→ 新的 Claude 会话；假 runner 让 `oneshot.run` 的 init 多一个工具 → 不发提示词，改用平台的现状说明接替 |
 | 127 | 平台重启：已确认送达的批不重发，送一条"上一轮被打断"的通知；没确认的重发；协议版本 1 的 runner 被拒，提示重新安装 |
-| 128 | Claude Dot 经代理：花费记进 Dot（`proxy_estimate`）；到 Dot 的日上限 → 代理拒绝这个令牌的新请求、打断、暂停 |
-| 129 | 订阅额度到上限 → `account_limit` → 到点恢复；M4 的 Claude Agent 的消息现在也带 `client_composed` |
+| 128 | Claude Dot 经代理：花费记进 Dot（`proxy_estimate`）；到 Dot 的日上限 → 代理回专用错误、驱动报 `budget`、打断、暂停；存记忆那一轮中途到上限 → 暂停，`compactFailures` 不加，压缩记录停在 saving_memory → 第二天自动恢复 → 从存记忆接着做 |
+| 129 | 订阅额度到上限 → `account_limit` → 到点恢复；Claude Agent 收到的消息照第 16 节第 24 题的结论处理（`@路径` 和开头的 `/` 不生效） |
 | 130 | 建令牌 → 配对码领取 → 收件箱"已被领取" → 用令牌读；同一个配对码再用 409；连错 11 次 429 |
-| 131 | 档位：只读令牌发命令 403；可操作令牌给 Dot 发消息 → 信封带 `via_client`、来源是你；管理路由 403；回答审批 forbidden；网页专属路由 403 |
+| 131 | 档位：只读令牌发命令 403；可操作令牌给 Dot 发消息 → 信封带 `via_client`、来源是你；管理路由 403；回答审批 forbidden；网页专属路由 403；管理档令牌改 `codex.binary`、`providers`、给 Dot 配新的地址加密钥、关 `info.webRequiresApproval` 都 forbidden，改别的设置照常 |
 | 132 | 外部程序派 Agent：Codex 只读不用批；dsh 进收件箱，你在网页上批了才起 |
 | 133 | 吊销：在等的 `opendots_wait` 和开着的事件流 1 秒内断开；之后的命令被拒；之前已接受的照常执行 |
 | 134 | `/mcp`：无状态，按档位的工具列表；`clientRequestId` 幂等；带 Origin 403；查询串带令牌 400；commandId 以 `cmd:` 开头 400 |
 | 135 | 事件流临时凭证：60 秒内用一次；过期、复用都 401；令牌连的流里没有 `api_token.*` 事件 |
-| 136 | 小程序：`pair` 写出 0600 的令牌文件；桥接转发；平台没起来时回错误不退出；在私有临时目录下拒绝启动；Codex Agent 的线程配置带 `mcp_servers.opendots.enabled = false`，汇报服务叫 `opendots_agent`；M5 之前的 Agent 会话恢复时仍叫 `opendots` |
+| 136 | 小程序：`pair` 写出 0600 的令牌文件；桥接转发；平台没起来时回错误不退出；在私有临时目录下拒绝启动；Codex Agent 的线程配置带 `mcp_servers.opendots.enabled = false`，汇报服务叫 `opendots_agent`；M5 之前的 Agent 会话恢复时仍叫 `opendots`，线程配置里没有关闭那一行；老会话加上你也配了 `opendots`（V6 是按键合并时）→ 开新会话、用新名字、带接续说明，`submit_report` 照常能用 |
 | 137 | 外部 Agent 的花费落盘：代理每 5 秒提交、一轮结束提交 `complete`；旧 `seq` 被忽略；进程崩溃后 `complete` 为 false |
 | 138 | Dot 日上限：自己 + 信息搜集 + 有计量的 Agent 合计；到 80% 通知并投一条 held 消息；到上限暂停 Dot、打断有计量的 Agent（检查点提交）、新派的排队 `cost_cap`；订阅的 Agent 不受影响 |
 | 139 | "今天放行"后照常；第二天巡检 `budget_period` 自动恢复并通知；你手动暂停的 Dot 不恢复 |
 | 140 | 月上限和平台总上限（包括不属于任何 Dot 的 Agent）；停机跨过月初，重启后恢复 |
 | 141 | 任务单预算：80% 投给专员；100% 通知你、新一轮排队 `work_order_budget`；你调高后接着跑；专员调高被拒 |
 | 142 | 单价未知：`costUsd` 为 null，不计入上限，`price_unknown` 只通知一次；条目填了单价后按它算 |
-| 143 | Dot 申请定时任务 → 卡片有接下来 3 次和粗估花费 → 你改了指令再批 → `author` 变成你；Dot 收到 held 的消息；另一个申请被拒 → Dot 收到 pending 的消息和理由 |
+| 143 | Dot 申请定时任务 → 卡片有接下来 3 次和粗估花费 → 你改了指令再批 → `author` 变成你；Dot 收到 held 的消息；另一个申请被拒 → Dot 收到 pending 的消息和理由；Dot 撤销你改过的那个 → 被拒；管理档令牌直接建一个 → 触发时投递带 `via_client` |
 | 144 | 到点：巡检 `schedule_due` → 投递来源等于作者、kind 是 `scheduled_task`；空闲的 Dot 被唤醒；同一编号重复提交不重复投递 |
 | 145 | 停机错过：`catchUp: once` 只投一次，附错过次数；`skip` 只记；一次性任务被跳过 → ended 并通知你 |
 | 146 | Dot 暂停时连续触发 → 只留一条 pending，前一条 dropped，错过次数累加；不占互相唤醒的名额 |
@@ -1556,11 +1633,14 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | 149 | 默认 → 口令：有 2 个密钥，一个 Agent 正在经代理调假上游，切换过程中代理请求都成功 → 重启后锁定 → 解锁 → 代理照常；改口令要输现在的口令 |
 | 150 | 轮换中途崩溃（`.next` 写完后、提交后、改名失败）→ 重启 → 第 9.8 节的每种情况都能解开所有密钥 |
 | 151 | 忘了口令：重置 → 密钥没了 → 条目进 `needs_auth`、收件箱有通知 → 重新录入后正常 |
-| 152 | 网页搬家：假 Codex 的 Agent 在 worktree 里有改动，假 runner 的 Agent，带输出文件的条目，汇报全文 → 搬 → 读模型里的路径都是新的；`git worktree list` 是新的；Codex Agent 恢复时 `cwd` 是新的，第一条消息带说明；Claude Agent 开了新会话，带接续说明；旧目录有 `MOVED-TO.json`，在拒绝读取清单里 → 删旧目录 → 旧主密钥也删了 |
+| 152 | 网页搬家：假 Codex 的 Agent 在 worktree 里有改动，假 runner 的 Agent，带输出文件的条目，汇报全文 → 搬 → 读模型里的路径都是新的；`git worktree list` 是新的；Codex Agent 恢复时 `cwd` 是新的，第一条消息带说明；Claude Agent 开了新会话，带接续说明；旧目录有 `MOVED-TO.json`，在拒绝读取清单里，旧 worktree 副本的 `.git` 改了名；有一个合并停在等应用（`checkedOutAt` 指向平台 worktree）→ 搬完照常应用 → 删旧目录 → 旧主密钥也删了 |
 | 153 | 核对失败（注入改一个字节）→ 回到原地照常运行，目标目录删掉，搬家记录 `failed` |
 | 154 | 手动复制（旧目录还在）→ `confirm_move` 关口 → 选"这是搬家"→ 照常；手动搬（旧目录不在）→ 自动善后，主密钥自动复制过来 |
 | 155 | 口令模式下搬家 → 新位置不用再输口令；搬家时 Agent 正在跑 → 停下，新位置续跑 |
 | 156 | 外部大脑的 Dot 搬家：Codex Dot 恢复时 `cwd` 是新的 `work/`；Claude Dot 找不到会话 → 接替 |
+| 157 | 拒绝读取：假 Codex 的只读 Agent 线程配置里拒绝 `<数据目录>/dots/`、`<CODEX_HOME>/sessions/`；Claude Agent 的 Read 读 Claude Dot 的会话记录、Codex Dot 的 rollout 被 canUseTool 拒绝 |
+| 158 | 搬家崩溃：第 7 步写完指针、还没删 `RELOCATING.json` 时杀掉进程 → 重启按搬家记录补完切换，在新目录启动，善后照做；`copying` 时崩溃 → 删掉新目录，在旧目录启动 |
+| 159 | Codex 登录方式读不出来（假 `account/read` 报错）→ Codex Agent 和 Dot 的花费来源是 `unknown_auth`，不计入上限；那个 Dot 设了上限 → `cost_untracked` 通知一次 |
 
 ### 12.5 真实验收（要你同意）
 
@@ -1602,7 +1682,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | 命令 | 谁发 | 说明 |
 | --- | --- | --- |
 | `dot.create`、`dot.update`（改） | 你 | 加 `brain`、`budget`；`model` 可空。改 `brain` 时排一个接替 |
-| `dot.session.bind` | 平台（内部） | `{dotId, sessionId, nativeThreadId, pending}`，第 2.2 节 |
+| `dot.session.bind` | 平台（内部） | `{dotId, sessionId, nativeThreadId?, pending?, brainGeneration?}`，第 2.2 节。`brainGeneration` 只能比现在的大，否则拒绝 |
 | `dot.session.usage` | 平台（内部） | `{dotId, sessionId, contextTokens, quality, window, autoCompactLimit}`，不在轮次里的读数 |
 | `dot.compaction.native_completed` | 平台（内部） | 对方自己压缩了：建一条 `DotCompaction`（`trigger: emergency`、`method: native`、`by: brain`、`memoryFlush: skipped`） |
 | `dot.message.append`（改） | 平台（内部） | 加 `reseedFor` |
@@ -1613,7 +1693,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | `work_order.set_budget` | 你 | 能调高调低 |
 | `work_order.create`、`work_order.open`（改） | Dot | 加可选的 `budgetUsd`；Dot 只能设或调低 |
 | `schedule.request` | Dot（工具 `schedule_request` 的 create） | 建 `schedule_request` 请求 |
-| `schedule.cancel` | Dot | 撤销自己的任务或申请，立刻生效 |
+| `schedule.cancel` | Dot | 撤销自己建、指令也是自己写的任务，或者自己的申请，立刻生效；你建的、你改过指令的拒绝 |
 | `schedule.create` | 你 | 直接建，或带 `fromRequestId` 批准（可带 `edits`） |
 | `schedule.update`、`schedule.pause`、`schedule.resume`、`schedule.delete` | 你 | |
 | `watchdog.fire`（改） | 看门狗 | rule 加 `schedule_due`、`budget_period`、`api_token_expiring` |
@@ -1644,11 +1724,12 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | `DotPauseReason` | `monthly_cost`、`total_cost`、`account_limit`、`builtin_tool` | 没有（`dots.status` 只有 paused） |
 | `Agent.queuedReason` | `cost_cap`、`work_order_budget` | 没有 |
 | `DeliveryKind` | `scheduled_task`、`budget_notice` | 没有 |
-| `NotificationKind` | `api_token_claimed`、`api_token_expiring`、`budget_warning`、`budget_reached`、`budget_resumed`、`work_order_budget_reached`、`schedule_missed`、`price_unknown`、`dot_builtin_tool`、`vault_unlock_failures`、`vault_reset`、`workspace_repair_failed`、`runtime_reinstall_needed` | 没有 |
+| `NotificationKind` | `api_token_claimed`、`api_token_expiring`、`budget_warning`、`budget_reached`、`budget_resumed`、`work_order_budget_reached`、`schedule_missed`、`price_unknown`、`dot_builtin_tool`、`vault_unlock_failures`、`vault_reset`、`workspace_repair_failed`、`runtime_reinstall_needed`、`cost_untracked` | 没有 |
 | `Actor` | `client` | 没有 |
 | `WatchdogRule` | `schedule_due`、`budget_period`、`api_token_expiring` | 没有 |
 | `ID_PREFIX` | `tok`、`sch`、`mov` | — |
-| `CostSource` | 新枚举：`measured`、`proxy_estimate`、`token_estimate`、`agent_reported`、`unmetered` | 迁移 010 的新列，不加 CHECK |
+| `CostSource` | 新枚举：`measured`、`proxy_estimate`、`token_estimate`、`agent_reported`、`unmetered`、`unknown_auth` | 迁移 010 的新列，不加 CHECK |
+| `TurnFailureKind` | `budget`（代理因花费上限拒绝） | 没有 |
 | 错误码 | `locked`、`confirm_move`、`maintenance`、`busy`、`wrong_passphrase`、`invalid_token`、`web_only` | — |
 
 - `TOOLSET_VERSION` 4 → 5（`schedule_request`，`work_order_create` 和 `work_order_open` 加 `budgetUsd`）。
@@ -1689,10 +1770,11 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 ```
 
 - **012 `012_platform_state.sql`：** `platform_state (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT`，两行 `vault`、`data_dir`，由 `vault.updated`、`data_dir.updated` 投影。老数据目录没有这两行，第一次启动时补记（第 9.6、10.5 节）。
-- **`PROJECTION_SCHEMA_VERSION` 7 → 8。** 新列、新表都按事件重建，不回填。老事件没有新字段：`Dot.brain` 补 `{kind: "api"}`，`Dot.budget` 补 inherit，`DotCompaction.by` 补 opendots，`Agent.reportServerName` 补 `opendots`，`AgentTurn.spend` 补 null（照 M3 的 `M3_FIELDS` 做法）。
-- **`data_dir.moved` 要改的读模型字段**（值等于 `from`、或以 `from` 加路径分隔符开头的才换）：`Workspace.path`、`Agent.stateDir`、`Item.outputFile`、`AgentTurn.reportFile`、`CheckRun` 里各项的 `outputFile`、`AgentRuntime.claude.configDir`、`AgentRuntime.launch` 的 `command`、`args` 的每一项、`env` 的每个值（`levels` 里同样的字段）、设置里的 `codex.codexHome`。实现在 `server/src/store/path-rewrite.ts`，投影调它。
+- **`PROJECTION_SCHEMA_VERSION` 7 → 8。** 新列、新表都按事件重建，不回填。老事件没有新字段：`Dot.brain` 补 `{kind: "api"}`，`Dot.budget` 补 inherit，`DotCompaction.by` 补 opendots，`Agent.reportServerName` 补 `opendots`，`AgentTurn.spend` 补 null，`DotSession.brainGeneration` 补 0（照 M3 的 `M3_FIELDS` 做法）。
+- **`data_dir.moved` 要改的读模型字段**（值等于 `from`、或以 `from` 加路径分隔符开头的才换）：`Workspace.path`、`Agent.stateDir`、`Item.outputFile`、`AgentTurn.reportFile`、`CheckRun` 里各项的 `outputFile`、`Merge.checkedOutAt`（目标分支签出在哪个目录，可能是平台的 worktree；`core/src/handlers/workspace.ts` 拿它按 `Workspace.path` 找工作区，只改一边的话进行中的合并就找不到工作区了）、`InfoScope.roots`（还没跑的信息搜集任务）、`AgentRuntime.claude.configDir`、`AgentRuntime.claude.executable`、`AgentRuntime.launch` 的 `command`、`args` 的每一项、`env` 的每个值（`levels` 里同样的字段）、设置里的 `codex.codexHome`、`codex.binary`。实现在 `server/src/store/path-rewrite.ts`，投影调它。
 - **不改的：** `Item.cwd`（历史记录：命令当时在哪里跑的）、`InfoTask.logFile`（相对路径）、进程记录、事件、动作载荷（动作按编号和当前的 `Paths` 算路径）。
-- **只在内存里，不建表：** Dot 的 MCP 凭据、代理令牌、配对码、事件流临时凭证、限流计数、解锁的错误计数。
+- **怎么保证没漏：** 不再按字段名的结尾猜（v0.1 的做法，`checkedOutAt` 这种名字就漏了）。contracts 里所有存绝对路径的字符串字段，在 zod 结构上打标记 `.meta({ kind: "abs_path" })`（数组、记录里的元素同样打）；完整性测试遍历所有实体和设置的 zod 结构，打了标记的字段必须在"要改"或"不改"两份名单之一里，名单里的字段也必须打了标记。另外再用一次旧办法（名字结尾）当提醒：名字像路径、却没打标记也不在名单里的，测试失败，逼人看一眼。新加字段时照这个规矩。
+- **只在内存里，不建表：** Dot 的 MCP 凭据（它绑定的 `brainGeneration` 在会话的 payload 里，落库）、`mcpSessionSeq`、代理令牌、配对码、事件流临时凭证、限流计数、解锁的错误计数。
 - `dots`、`dot_sessions`、`dot_messages`、`dot_compactions` 都不加列。
 
 ---
@@ -1703,15 +1785,15 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 
 | 块 | 内容 | 主要文件 | 风险 | 审查 |
 | --- | --- | --- | --- | --- |
-| 0 核对 | 第 17.1 节的本机核对：真的 `codex app-server` 加假 Responses 服务，真的 `claude` CLI 经 runner 加假 Anthropic 接口，临时的 HOME、`CODEX_HOME`、配置目录，不调模型。结论写进 `docs/spikes/m5-checks.md`，回写本文和第 16 节受影响的题 | `docs/spikes/m5-checks.md`；核对脚本放 `packages/testkit/e2e/m5-checks/` | 低（不改产品代码） | 集成者读结论；改了设计的地方告诉你 |
-| S 骨架 | contracts 的全部新类型（`DotBrain`、`DotBrainDriver`、`ApiToken`、`ScheduledTask`、`VaultState`、`DataDirState`、`spend`、`budget`、枚举、事件、命令的 schema、编号拼法、设置组、服务名常量、路由表的 `tokenScope`）；工具集第 5 版的工具定义；迁移 009～012 和它们的测试；投影 v8（新表、老数据补默认值）；`processes` 的 owner 加 dot；平台服务改名和 `reportServerName`（两个适配器里只改名字，第 5.10 节第 1 点）；代理令牌 owner 的类型；脱敏器加令牌模式；`runtime/env.ts` 加额外拒绝读取的参数；`app.ts` 里给 A～D 的工厂函数接好占位，`http/app.ts` 挂好各块的空路由模块，关口中间件的占位（只有 `open`）；`request.ts` 里给 `schedule_request` 留好分支；testkit 的假对象外壳 | `packages/contracts/**`、`server/src/db/**`、`server/src/store/projector.ts`、`server/src/store/tables.ts`、`server/src/app.ts`、`server/src/http/app.ts`、`server/src/secrets/redact.ts`、`server/src/runtime/env.ts`、`server/src/proxy/tokens.ts`（只改类型） | 高（迁移、契约） | 并到整体审查；集成者看 diff |
-| A 公共层 + Codex | 第 2、3 节：`ExternalDotRuntime`、`dispatchDotTool`（从 `runtime.ts` 抽出）、`DotMcpServer`、提示词和开头内容、批和插话、对话记录、用量、压缩和两层兜底、进程和目录、重启；Codex 的 Dot 驱动、`buildDotThreadParams`、`dotToolCheck`、自检；core 里 Dot 的大脑字段、会话字段、`dot.compaction.native_completed`、换大脑的接替；场景 108～121 | `server/src/dot/**`、`server/src/mcp/dot-server.ts`、`packages/adapter-codex/**`、`server/src/runtimes/codex-dot-check.ts`、`core/src/handlers/dot.ts`、`core/src/handlers/compaction.ts`、`testkit/src/fake-codex.ts`、`testkit/src/fake-responses.ts` | 高（并发、重启、权限） | 一个对抗审查 |
-| B Claude | 第 4 节：runner 协议 v2（Dot 模式、钩子、`session.append`、`contextUsage`、`oneshot.run`）、所有消息带 `client_composed`、init 核对；Claude 的 Dot 驱动；场景 122～127、129 | `packages/claude-runner/**`、`packages/adapter-claude/**`、`server/src/runtimes/claude-*.ts`、`testkit/src/fake-claude-runner.ts` | 高（权限、许可、进程） | 一个对抗审查 |
-| C 花费、预算、定时 | 第 6、7 节：`spend` 落盘、`capStatus` 和三种上限、放行和自动恢复、任务单预算、单价未知；定时任务的时间计算、申请和批准、到点触发、合并；代理按 owner 记账、读 `model` 和 1 小时缓存字段、到上限拒绝；巡检的三条新规则；状态板的"定时任务"一节；对应的 HTTP 路由；场景 137～147 | `core/src/cost.ts`、`core/src/schedule-time.ts`、`core/src/schedule.ts`、`core/src/board.ts`、`core/src/handlers/{spend,budget,scheduled-task,watchdog,workorder}.ts`、`server/src/proxy/**`、`server/src/watchdog/**`、`server/src/http/{costs,schedules}.ts` | 高（花钱） | 一个对抗审查 |
-| D 令牌和 MCP 适配层 | 第 5 节：令牌的命令、领取、认证、档位、`actor=client`、`via_client`、外部程序派活的批准、事件流的 Bearer 和临时凭证、`/mcp`、吊销时断开连接、到期提醒的处理；小程序；网页会话列表；场景 130～136 | `server/src/http/{auth,commands,sse,api-tokens,mcp-endpoint,web-sessions}.ts`、`core/src/decide.ts`、`core/src/draft.ts`、`core/src/envelope.ts`、`core/src/handlers/{api-token,request,agent}.ts`、`server/src/cli/mcp-shim.ts` | 高（权限、密钥） | 一个对抗审查 |
-| E 密钥库和数据目录 | 第 9、10 节：`VaultManager`、主密钥文件的两种格式、切换、轮换、崩溃恢复、锁定和解锁、忘了口令；`start()` 拆成两段、`quiesce()`、`main.ts` 循环、关口；数据目录的来源、检查、复制和核对、切换、同进程重启、善后、`path-rewrite`、`worktree repair`；场景 148～151、153、154 | `server/src/app.ts`、`server/src/main.ts`、`server/src/secrets/**`、`server/src/runtime/{master-key,self-check}.ts`、`server/src/runtime/data-dir/**`、`server/src/http/{vault,data-dir}.ts`、`server/src/git/worktree.ts`、`server/src/store/path-rewrite.ts`、`core/src/handlers/{vault,data-dir}.ts` | 高（密钥、持久化、重启） | 一个对抗审查，看第 9.8 节的表和第 10.3 节的每个崩溃点 |
+| 0 核对 | 第 17.1 节的本机核对：真的 `codex app-server` 加假 Responses 服务，真的 `claude` CLI 经 runner 加假 Anthropic 接口，临时的 HOME、`CODEX_HOME`、配置目录，不调模型，照第 12.3 节的断网要求（关掉统计和更新，没有网络的命名空间或 strace 记录）。结论写进 `docs/spikes/m5-checks.md`，回写本文和第 16 节受影响的题 | `docs/spikes/m5-checks.md`；核对脚本放 `packages/testkit/e2e/m5-checks/` | 低（不改产品代码） | 集成者读结论；改了设计的地方告诉你 |
+| S 骨架 | contracts 的全部新类型（`DotBrain`、`DotBrainDriver`、`ApiToken`、`ScheduledTask`、`VaultState`、`DataDirState`、`spend`、`budget`、枚举、事件、命令的 schema、编号拼法、设置组、服务名常量、路由表的 `tokenScope`）；工具集第 5 版的工具定义；迁移 009～012 和它们的测试；投影 v8（新表、老数据补默认值）；`processes` 的 owner 加 dot；平台服务改名和 `reportServerName`（两个适配器里只改名字，第 5.10 节第 1 点）；代理令牌 owner 的类型；脱敏器加令牌模式；`runtime/env.ts` 加额外拒绝读取的参数，并直接加上 `<数据目录>/dots/`、`<CODEX_HOME>/sessions/`、`<CODEX_HOME>/archived_sessions/` 三条和它们的单测；`CLIENT_FORBIDDEN_SETTING_PATHS`；路径字段的 `abs_path` 标记和完整性测试；`app.ts` 里给 A～D 的工厂函数接好占位，`http/app.ts` 挂好各块的空路由模块，关口中间件的占位（只有 `open`）；core 的占位处理函数（见下面"文件冲突"）；`request.ts` 里给 `schedule_request` 留好分支；testkit 的假对象外壳 | `packages/contracts/**`、`server/src/db/**`、`server/src/store/projector.ts`、`server/src/store/tables.ts`、`server/src/app.ts`、`server/src/http/app.ts`、`server/src/secrets/redact.ts`、`server/src/runtime/env.ts`、`server/src/proxy/tokens.ts`（只改类型）、`core/src/handlers/index.ts`、各块新处理函数文件的占位、`core/src/handlers/dot.ts` 和 `watchdog.ts` 里的转调（只加调用，不写逻辑）、`server/src/watchdog/rules.ts` 里的转调 | 高（迁移、契约） | 并到整体审查；集成者看 diff |
+| A 公共层 + Codex | 第 2、3 节：`ExternalDotRuntime`、`dispatchDotTool`（从 `runtime.ts` 抽出）、`DotMcpServer`、提示词和开头内容、批和插话、对话记录、用量、压缩和两层兜底、进程和目录、重启；Codex 的 Dot 驱动、`buildDotThreadParams`、`dotToolCheck`（按你的配置、指纹、特性名单）、自检；Codex 登录方式和花费来源；core 里 Dot 的大脑字段、会话字段（含 `brainGeneration`）、`dot.compaction.native_completed`、换大脑的接替；场景 108～121、159 | `server/src/dot/**`、`server/src/mcp/dot-server.ts`、`packages/adapter-codex/**`、`server/src/runtimes/codex-dot-check.ts`、`core/src/handlers/dot.ts`、`core/src/handlers/compaction.ts`、`testkit/src/fake-codex.ts`、`testkit/src/fake-responses.ts` | 高（并发、重启、权限） | 一个对抗审查 |
+| B Claude | 第 4 节：runner 协议 v2（Dot 模式、钩子、`session.append`、`contextUsage`、`oneshot.run` 和它的工具锁定）、Dot 模式的消息带 `client_composed`、Agent 消息里的 `@路径` 和开头的 `/` 照第 16 节第 24 题处理、init 核对；代理到上限的专用错误映射成 `budget`；Claude 的 Dot 驱动；场景 122～127、129 | `packages/claude-runner/**`、`packages/adapter-claude/**`、`server/src/runtimes/claude-*.ts`、`testkit/src/fake-claude-runner.ts` | 高（权限、许可、进程） | 一个对抗审查 |
+| C 花费、预算、定时 | 第 6、7 节：`spend` 落盘、`capStatus` 和三种上限、放行和自动恢复、任务单预算、单价未知；定时任务的时间计算、申请和批准、到点触发、合并；代理按 owner 记账、读 `model` 和 1 小时缓存字段、到上限拒绝；巡检的三条新规则；状态板的"定时任务"一节；对应的 HTTP 路由；场景 137～147 | `core/src/cost.ts`、`core/src/schedule-time.ts`、`core/src/schedule.ts`、`core/src/board.ts`、`core/src/handlers/{spend,budget,scheduled-task,watchdog,workorder}.ts`、`server/src/proxy/**`、`server/src/watchdog/**`（`rules-api-token.ts` 除外）、`server/src/http/{costs,schedules}.ts` | 高（花钱） | 一个对抗审查 |
+| D 令牌和 MCP 适配层 | 第 5 节：令牌的命令、领取、认证、档位、`actor=client`、`via_client`、外部程序派活的批准、事件流的 Bearer 和临时凭证、`/mcp`、吊销时断开连接、到期提醒的处理；小程序；网页会话列表；场景 130～136 | `server/src/http/{auth,commands,sse,api-tokens,mcp-endpoint,web-sessions}.ts`、`core/src/decide.ts`、`core/src/draft.ts`、`core/src/envelope.ts`、`core/src/handlers/{api-token,request,agent}.ts`、`server/src/watchdog/rules-api-token.ts`、`server/src/cli/mcp-shim.ts` | 高（权限、密钥） | 一个对抗审查 |
+| E 密钥库和数据目录 | 第 9、10 节：`VaultManager`、主密钥文件的两种格式、切换、轮换、崩溃恢复、锁定和解锁、忘了口令；`start()` 拆成两段、`quiesce()`、`main.ts` 循环、关口；数据目录的来源、没做完的搬家、检查、复制和核对（日志另外复制）、切换、同进程重启、善后（含旧 worktree 的 `.git` 改名）、`path-rewrite`、`worktree repair`；场景 148～151、153、154、158 | `server/src/app.ts`、`server/src/main.ts`、`server/src/secrets/**`、`server/src/runtime/{master-key,self-check}.ts`、`server/src/runtime/data-dir/**`、`server/src/http/{vault,data-dir}.ts`、`server/src/git/worktree.ts`、`server/src/store/path-rewrite.ts`、`core/src/handlers/{vault,data-dir}.ts` | 高（密钥、持久化、重启） | 一个对抗审查，看第 9.8 节的表（和第 9.9 节的启动顺序）、第 10.3 节和第 10.6 节"没做完的搬家"的每个崩溃点 |
 | F 网页 | 第 11.2 节、第 8 节的通知器 | `packages/web/**` | 中 | 自查加集成者读差异；照 5.1 先让一个独立的 agent 对照你的原话检查一遍 |
-| G 跨块场景 | 跨块的场景：128（Claude Dot 经代理到上限）、138 里打断 Agent 的部分、152、155、156；然后整套 testkit 跑一遍 | `packages/testkit/test/**` | 低 | 测试和构建 |
+| G 跨块场景 | 跨块的场景：128（Claude Dot 经代理到上限，含存记忆中途到上限）、138 里打断 Agent 的部分、152、155、156、157；然后整套 testkit 跑一遍 | `packages/testkit/test/**` | 低 | 测试和构建 |
 
 - **顺序：** 0 → S → A、B、C、D 并行，各自在自己的 worktree 里 → 逐块合并，每块合并后跑类型检查和单测 → E、F 并行（F 不依赖新接口的部分，比如通知器、标题计数，可以在 S 之后就开始）→ 合并 → G → 整套 testkit。
 - **E 为什么排第二波：** 它要改 `app.ts` 的启动顺序和 `main.ts`，碰到 A～D 的每一个工厂函数；第一波里 `app.ts` 只有 S 改过，A～D 的接线都写在各自模块导出的工厂函数里，由 S 先接好占位。
@@ -1720,7 +1802,10 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
   - `server/src/dot/runtime.ts` 归 A；API Dot 查上限的调用点由 S 改成调 `capStatus`，C 只实现 `core/src/cost.ts`。
   - `server/src/proxy/**` 归 C；B 只用 S 改好的 owner 类型。
   - 适配器里的服务改名由 S 做；之后 `adapter-codex` 归 A，`adapter-claude` 归 B。
-  - 拒绝读取清单：S 加参数，D 加令牌文件目录，E 加旧数据目录，各自在自己的文件里调用。
+  - 拒绝读取清单：S 加参数和三条固定的新目录（`dots/`、Codex 的 `sessions/`、`archived_sessions/`），D 加令牌文件目录，E 加旧数据目录，各自在自己的文件里调用。
+  - **core 的处理函数：** `handlers/index.ts` 要展开每一组处理函数，缺了类型检查就过不了，所以 S 先建好每个新文件的占位并加进 `index.ts`：`spend.ts`、`budget.ts`、`scheduled-task.ts`（C），`api-token.ts`（D），`vault.ts`、`data-dir.ts`（E）。之后 `index.ts` 谁都不用再改（照 M2～M4 的做法）。
+  - **`dot.ts` 归 A，但 C 要改暂停、恢复和预算：** S 在 `dot.ts` 里加三处转调，逻辑写在 C 的 `budget.ts`：`dot.pause` 的新原因（`monthly_cost`、`total_cost`）和 `period` → `budgetOnPause`；`dot.resume` 的 `overCap` 和 `capOverride` → `budgetOnResume`；`dot.update` 的 `budget` 字段 → `validateBudgetPatch`。`dot.delete` 时撤掉定时任务 → C 的 `scheduled-task.ts` 的 `onDotDeleted`。A 不碰这几个函数的内容，C 不碰 `dot.ts`。
+  - **`watchdog.ts` 归 C，但 D 要到期提醒：** S 在 `core/src/handlers/watchdog.ts` 的 switch 里加 `schedule_due`、`budget_period`（转调 C 的文件）和 `api_token_expiring`（转调 D 的 `api-token.ts`）三个分支；服务端的规则扫描同样由 S 在 `server/src/watchdog/rules.ts` 里加转调，D 的规则写在 `rules-api-token.ts`。
   - 场景测试按号段分给各块，文件名带号，不会撞。
 - **偏离 spec 的地方：** 每块交回时写"和 spec 不一样的地方"，直接作为 `m5-impl-notes.md` 的素材。
 - **整体审查：** 两个审查者，一个看并发和重启（外部大脑的送达和压缩、同进程重启、搬家、轮换的崩溃点），一个看安全和花费（令牌和档位、Dot 的工具锁定、口令、上限），对照第 15 节的不变量。修一轮，再跑全套测试。
@@ -1729,35 +1814,36 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 
 ## 15. 不变量（整体审查对照用）
 
-1. **Dot 不碰文件和命令，失败即关闭。** 外部大脑的 Dot 只能经 `opendots_dot` 的工具做事。Codex 条目的 `dotToolCheck` 不过或没核对过、开线程后的自检不过、Claude 的 init 核对不过，都不开会话；运行中出现自带工具就打断、暂停、通知你。
-2. **凭据绑定会话。** Dot 的 MCP 凭据只在内存里存哈希，绑定 `{dotId, dotSessionId, generation}`；不是当前会话、当前代的调用一律不执行。Agent 的凭据、Dot 的凭据、外部程序令牌互不通用。
+1. **Dot 不碰文件和命令，核对不过就不开。** 外部大脑的 Dot 只能经 `opendots_dot` 的工具做事。Codex 条目的 `dotToolCheck`（按你的实际配置、Dot 实际的模型）不过或没核对过、配置指纹变了没重跑、你开了名单外的特性、开线程后的自检不过、Claude 的 init 核对不过，都不开会话；第二层兜底的一次性摘要（Codex 的临时线程、Claude 的 `oneshot.run`）同样锁、同样核对，不过就用平台的现状说明。运行中出现自带工具就在开始时打断、暂停、通知你。Codex 这一条是尽力而为（核对在模拟环境里做），网页照实写；兜底的只读、断网、拒绝读取是平台强制的。
+2. **凭据绑定会话，代数落库。** Dot 的 MCP 凭据只在内存里存哈希，绑定 `{dotId, dotSessionId, generation}`；`generation` 是落库的 `brainGeneration`，开会话或恢复之前先加一并提交，提交成功才签凭据，重启后不会回到用过的值。不是当前会话、当前代的调用一律不执行。Agent 的凭据、Dot 的凭据、外部程序令牌互不通用。
 3. **工具集冻结。** 同一会话里 `tools/list` 一字不差，恢复多少次都一样；身份或工具集版本变了只能新开会话。
 4. **前缀只追加。** 系统提示词在会话内不变，恢复时原文重发；模型、强度在会话内不变，改了走接替；补发、变更通知、定时触发都只往后追加。
 5. **门控在 MCP 服务这一层。** 存记忆期间只放行记忆工具、本批工具调用上限、Dot 已暂停，都在执行之前判，不靠提示词。
-6. **工具执行只有一条路。** pi 和 MCP 都经 `dispatchDotTool`，同一个工具给出一样的命令和结果；命令编号确定，重发同一个请求不会执行两次。
+6. **工具执行只有一条路。** pi 和 MCP 都经 `dispatchDotTool`，同一个工具给出一样的命令和结果；命令编号确定，重发同一个请求不会执行两次；不同的调用（包括重启前后、换了进程的）命令编号一定不同，不会被当成重复吞掉。
 7. **投递至少送达一次。** 只有对方确认进了上下文才算送达，没确认的重发；投递编号在信封里。
 8. **会话编号以 OpenDots 记的为准。** Codex 开线程前先记 pending，Claude 的会话编号预先生成并落库。
 9. **不准的读数不触发压缩。** 估计和重放的读数当未知，用自己的估算，宁可估多。
-10. **兜底有终点。** 主动压缩 → 对方自动压缩 → 接替 → `context_full`，每一层都有次数和超时上限，不会无限重试；摘要失败就用平台的现状说明。
-11. **`client_composed`。** 推给 Claude runner 的每条消息都带，Agent 也一样；只有 runner 自己推的 `/compact` 不带。
-12. **Dot 不加载你的 MCP 服务。** Codex 线程里你配的服务全部关掉，关不掉就不开；Claude 一律 `strictMcpConfig`。
-13. **审批只在网页上。** 任何令牌都不能回答审批、管理令牌、改条目、切换或解锁密钥库、搬家。档位由决策函数强制。
+10. **兜底有终点。** 主动压缩 → 对方自动压缩 → 接替 → `context_full`，每一层都有次数和超时上限，不会无限重试；摘要失败就用平台的现状说明。到花费上限不算压缩失败：暂停，恢复后从停下的阶段接着做。
+11. **`client_composed`。** Dot 模式推给 Claude runner 的每条消息都带（包括 `oneshot.run` 的提示词）；只有 runner 自己推的 `/compact` 不带。Agent 照第 16 节第 24 题的结论：`@路径` 和开头的 `/` 都不生效。
+12. **Dot 不加载你的 MCP 服务。** Codex 线程（包括临时摘要线程）里你配的服务全部关掉，关不掉就不开；Claude 一律 `strictMcpConfig`。老的 Agent 会话（服务名 `opendots`）不加关闭那一行，和你的 `opendots` 撞名时开新会话。
+13. **审批只在网页上。** 任何令牌都不能回答审批、管理令牌、改条目、切换或解锁密钥库、搬家；管理档也不能改程序路径、地址加密钥的组合、审批和权限开关（`CLIENT_FORBIDDEN_SETTING_PATHS`、Dot 的模型地址和密钥、调高权限上限）。档位由决策函数强制。
 14. **长期令牌不落地。** 令牌原文只在领取响应里出现一次；不进地址、日志、事件、回执；库里只有哈希；脱敏器认 `odt_`、`ods_`。
 15. **外部程序的话。** 来源是你，信封标 `via_client`；原话照外部内容转义。
 16. **预算可以不配。** 不配任何上限、预算时，行为和里程碑 4 一样。
-17. **花费求和只在一处。** 只在 `core/cost.ts`；每笔带来源，估算不说成账单；同一笔不重复计入（代理和自报的只算代理）；单价未知的不计入，照实写。
+17. **花费求和只在一处。** 只在 `core/cost.ts`；每笔带来源，估算不说成账单；同一笔不重复计入（代理和自报的只算代理）；单价未知的不计入，照实写；只有确认是订阅的才标订阅，登录方式不明的标 `unknown_auth`。
 18. **到上限不丢东西。** 投递、派活、新一轮、定时触发都排队或留在 pending，不转 failed；你手动暂停的不自动恢复。
-19. **定时任务只给自己建，到点只投一次。** Dot 只能给自己申请，你批准才生效；触发的命令编号固定，重放、重启不重复投递；每个任务最多一条没送达的投递。
+19. **定时任务只给自己建，到点只投一次。** Dot 只能给自己申请，你批准才生效；Dot 只能撤销自己建、自己写指令的；触发的命令编号固定，重放、重启不重复投递；每个任务最多一条没送达的投递；经令牌写的指令，投递带 `via_client`。
 20. **系统通知不在回放时弹**，同一时刻只有一个标签页弹。
 21. **锁定时什么都不跑。** 口令模式解锁前不起 Dot、Agent、执行器、看门狗、定时任务、代理、MCP 服务；命令一律 423；`redact` 抛错兜底。
 22. **口令和主密钥不落地。** 口令不进日志、事件、命令、错误信息、崩溃日志；口令模式下 DEK 不以明文落盘。
-23. **换主密钥是一个事务。** `vault.rekey` 在一个事务里换掉全部密文；任何崩溃点之后启动都能解开所有密钥（第 9.8 节）；keyId 对不上就不启动，什么都不改。
-24. **搬家先复制、核对，再切换。** 核对不全过不切换；旧目录除了 `MOVED-TO.json` 什么都不改；实例锁和数据库文件不被 fs 打开；指针指的目录不存在就拒绝启动，不悄悄新建。
-25. **路径只经投影改。** 事件不改；`data_dir.moved` 重放的结果和重建一致；字段清单有完整性测试。
+23. **换主密钥是一个事务。** `vault.rekey` 在一个事务里换掉全部密文；任何崩溃点之后启动都能解开所有密钥（第 9.8 节，`.next` 在开库之后处理）；keyId 对不上就不启动，什么都不改。
+24. **搬家先复制、核对，再切换。** 核对不全过不切换；切换的每一步都能重做，任何崩溃点之后启动都按搬家记录落到唯一一个能用的目录；旧目录除了 `MOVED-TO.json` 和各 worktree 副本的 `.git` 改名，什么都不改；实例锁和数据库文件不被 fs 打开；指针指的目录不存在就拒绝启动，不悄悄新建。
+25. **路径只经投影改。** 事件不改；`data_dir.moved` 重放的结果和重建一致；存绝对路径的字段都打了 `abs_path` 标记，完整性测试按标记核对。
 26. **进程不留孤儿。** 大脑进程归 `owner_kind = 'dot'`，启动时清理残留；Dot 暂停、删除、换大脑、平台退出时结束。
 27. **许可边界。** Claude Agent SDK 和 `claude` 不进仓库、锁文件、安装包；runner 里没有 GPL 代码；不用 FSL 的代码。
-28. **测试不出门。** 不调真模型，不连外网，不写真实的 HOME、`~/.codex`、`~/.claude`。
-29. **老数据照旧。** 老事件投影出 API 大脑、不设预算、汇报服务名 `opendots`；工具集第 4 版的会话照旧能用；里程碑 5 之前开始的 Agent 会话恢复时服务名不变。
+28. **测试不出门。** 不调真模型，不连外网，不写真实的 HOME、`~/.codex`、`~/.claude`。跑真程序的核对和离线测试带关掉统计、更新的环境变量和配置，能用没有网络的命名空间就用。
+29. **老数据照旧。** 老事件投影出 API 大脑、不设预算、汇报服务名 `opendots`、大脑代数 0；工具集第 4 版的会话照旧能用；里程碑 5 之前开始的 Agent 会话恢复时服务名不变（和你的 `opendots` 撞名时除外，第 5.10 节）。
+30. **Agent 读不到 Dot 的东西。** `<数据目录>/dots/`、`<CODEX_HOME>/sessions/`、`<CODEX_HOME>/archived_sessions/` 在拒绝读取清单里，本地读取也排除；挡不住的（完全访问、dsh）网页照实写。
 
 ---
 
@@ -1766,27 +1852,30 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 每题附推荐，已经按推荐记为 D-279 起的决定，都标了"待你确认"，修订或补充已有决定的写在题里。全部照推荐就回"yes"；要改哪题，说题号和改法。
 
 1. **大脑字段**：Dot 加"大脑"：直接调模型 API（默认）、Codex、Claude。外部大脑选条目、模型、思考强度，可以覆盖窗口；ACP 条目不能承载 Dot。总管和专员都能跑在外部大脑上。改大脑、改外部大脑的模型或强度，在下一次空闲时新开会话，用 OpenDots 记下的对话生成摘要接替，网页先确认。另一个做法是在原线程里直接换模型（Codex 支持），但缓存反正失效，前缀里还会混着两个模型的推理。推荐：这样定（第 2.1 节，D-280）。
-2. **自带工具锁定**：Dot 在 Codex、Claude 上都不留任何自带工具，连读文件也没有，只经 OpenDots 的 MCP 工具做事，读结构和文档用 `workspace_read`。Codex 关特性开关，再用假 Responses 服务抓请求核对（`dotToolCheck`），不过就不能选作大脑；Claude 用 `tools: []` 加 `dontAsk` 加 `disallowedTools`，每次 init 都核对。运行中冒出自带工具就打断、暂停、通知你。另一个做法是留对方只读的读文件工具，省一次往返，但 D-99 的范围就只能靠对方的沙箱。修订 D-12 和 design 4.7 里"Codex 用只读沙箱、Claude 用权限按路径拒绝读取"。推荐：全关，核对不过就不开（第 3.3、4.4 节，D-287）。
-3. **送进大脑的消息**：推给 Claude 的每条消息都带 `client_composed`，Agent 也补上，防止 `@路径` 被展开、斜杠命令被执行。Claude 上的 Dot 运行中只把你的消息用 `next` 插话，Agent 汇报、平台消息、外部内容等这一轮结束再送：CLI 会把插话包成"用户在你工作时发来新消息"的 system 消息，等于给外部内容加上你的权重（D-135）；V20 发现没有这层包装，就改回统一插话。Codex 插话要等在跑的 MCP 工具返回（V3 核对后再放开）。修订 D-24 的 Claude 部分。推荐：这样定（第 3.6、4.5、4.6 节，D-288）。
+2. **自带工具锁定**：Dot 在 Codex、Claude 上都不留任何自带工具，连读文件也没有，只经 OpenDots 的 MCP 工具做事，读结构和文档用 `workspace_read`。Codex 关特性开关，再用假 Responses 服务抓请求核对（`dotToolCheck`）：按你的实际 `config.toml`（只复制这一个文件到临时目录）和 Dot 实际用的模型核对，你改了配置就先重跑，你开了名单外的特性就不开；不过就不能选作大脑。但核对只能在模拟环境里做（ChatGPT 后端下发的模型信息模拟不了），所以 Codex 这一条网页上标"尽力而为"，兜底是只读、断网、拒绝读取的权限配置。Claude 用 `tools: []` 加 `dontAsk` 加 `disallowedTools`，每次 init 都在真实进程上核对。两家的一次性摘要也一样锁。运行中冒出自带工具就打断、暂停、通知你。另一个做法是留对方只读的读文件工具，省一次往返，但 D-99 的范围就只能靠对方的沙箱。修订 D-12 和 design 4.7 里"Codex 用只读沙箱、Claude 用权限按路径拒绝读取"。推荐：全关，核对不过就不开，Codex 标尽力而为（第 2.16、3.3、4.4 节，D-287）。
+3. **送进大脑的消息**：Dot 推给 Claude 的每条消息都带 `client_composed`，防止 `@路径` 被展开、斜杠命令被执行（Agent 怎么办另见第 24 题，v0.1 写的 Agent 也带已撤回）。Claude 上的 Dot 运行中只把你的消息用 `next` 插话，Agent 汇报、平台消息、外部内容等这一轮结束再送：CLI 会把插话包成"用户在你工作时发来新消息"的 system 消息，等于给外部内容加上你的权重（D-135）；V20 发现没有这层包装，就改回统一插话。Codex 插话要等在跑的 MCP 工具返回（V3 核对后再放开）。修订 D-24 的 Claude 部分。推荐：这样定（第 3.6、4.5、4.6 节，D-288）。
 4. **提示词和补发**：系统提示词只放稳定的内容（身份、章程、规则、工具说明）。Codex 放进 `developerInstructions`，保留它的内置提示词；Claude 用自定义的字符串，不用 `claude_code` 预设。用户档案、记忆索引、状态板作为第一条消息的开头，压缩后再作为消息补回：Codex 放进下一轮输入的第一项，Claude 用 SessionStart 钩子（超过 1 万字时改用追加）。Claude 默认 1 小时缓存。另一个做法是用 `baseInstructions` 换掉 Codex 的内置提示词，省固定开销，但模型是照那段指令学的工具调用，风险未知。推荐：这样定（第 2.7、3.9、4.7、4.8 节，D-289）。
 5. **两层兜底**：OpenDots 先在约八成处主动压缩（先存记忆，再让对方用自己的压缩，再补回状态板）。第一层是对方自己的自动压缩，阈值放在 OpenDots 的触发点之上（Codex 是窗口的 90%，Claude 用 CLI 的默认值）；发生了就记一条"对方自动压缩，没有先存记忆"，立刻补回。第二层是新开会话接替：摘要由旧大脑生成，旧的用不了就用新的，同一个条目、同一份额度，不要你另配模型；摘要也失败，就用平台的现状说明。接替失败到上限，Dot 进入"上下文满"。推荐：这样定（第 2.12 节，落实 D-34 第 4、5 点，D-284）。
 6. **进程**：每个外部大脑的 Dot 一个进程（Codex 一个 app-server，Claude 一个 runner），有事才起，空闲 30 分钟停，下次恢复会话。另一个做法是所有 Codex Dot 共用一个 app-server，省内存，但一个崩了全停，凭据和配置也要按线程分开。推荐：一个 Dot 一个进程，空闲 30 分钟停（第 2.13 节，D-285）。
-7. **你自己的 MCP 服务和平台的服务改名**：Dot 的 Codex 线程把你配置里的 MCP 服务全部关掉，关不掉就不开。平台注入的服务改名：Agent 的汇报服务叫 `opendots_agent`，Dot 的叫 `opendots_dot`，`opendots` 留给你终端里的小程序；Codex Agent 的线程只关掉你的 `opendots` 这一条，免得 Agent 拿到你的令牌，你的其他服务照 D-159 第 2 点照常加载。里程碑 5 之前开始的 Agent 会话恢复时保留旧名字。修订 D-159 第 2 点。推荐：这样定（第 3.5、5.10 节，D-290）。
-8. **外部大脑的花费和额度**：Codex、Claude 用订阅登录时标"走订阅额度，不计入花费"，日、月上限对它们不生效，网页写明。Claude 用 API 密钥时默认经代理，代理按 Dot 记花费，到上限拒绝请求。额度用完时 Dot 暂停，到重置时间自动恢复。Codex 用 API 密钥登录时按 token 估算花费，等 V41 核对过登录方式能读出来再开。推荐：这样定（第 2.14、2.15、3.11、4.11 节，D-286）。
+7. **你自己的 MCP 服务和平台的服务改名**：Dot 的 Codex 线程把你配置里的 MCP 服务全部关掉，关不掉就不开。平台注入的服务改名：Agent 的汇报服务叫 `opendots_agent`，Dot 的叫 `opendots_dot`，`opendots` 留给你终端里的小程序；Codex Agent 的线程只关掉你的 `opendots` 这一条，免得 Agent 拿到你的令牌，你的其他服务照 D-159 第 2 点照常加载。里程碑 5 之前开始的 Agent 会话恢复时保留旧名字，也不加关掉 `opendots` 那一行（不然关掉的是平台自己的汇报服务）；这种老会话碰上你也配了 `opendots`、而 Codex 是按键合并的，就开新会话带接续说明。修订 D-159 第 2 点。推荐：这样定（第 3.5、5.10 节，D-290）。
+8. **外部大脑的花费和额度**：Codex、Claude 用订阅登录时标"走订阅额度，不计入花费"，日、月上限对它们不生效，网页写明。Claude 用 API 密钥时默认经代理，代理按 Dot 记花费，到上限拒绝请求。额度用完时 Dot 暂停，到重置时间自动恢复。Codex 用 API 密钥登录时按 token 估算花费；只有明确读出是 ChatGPT 登录、用的又是 Codex 内置的提供方，才标订阅，读不出来的标"登录方式不明，花费没有计入"，设了上限时通知你一次（v0.1 是读不出来就当订阅，等于把可能在花的钱说成不花钱）。V41 挪进 0 核对，在临时目录里读，不碰你的登录。代理到上限时回一个 CLI 不重试、也不当成认证出错的专用错误；压缩、接替中途到上限，暂停，不算压缩失败，恢复后接着做。推荐：这样定（第 2.12、2.14、2.15、3.11、4.11 节，D-286）。
 9. **令牌的接入方式**：外部程序经主端口的 `/mcp`（无状态，只认 Bearer 令牌）。你终端里的 Claude Code、Codex 用附带的 stdio 小程序 `opendots-mcp` 桥接，令牌放在配置目录下只有你能读的文件里，不写进它们的配置文件。另一个做法是让你把令牌直接写进 `~/.claude.json` 或 `~/.codex/config.toml`，少一个程序，但 Agent 能读到这两个文件。推荐：小程序加令牌文件（第 5.8、5.9 节，D-292）。
-10. **三档权限和归属**：只读、可操作、管理三档，按第 5.2 节的表。任何令牌都不能做审批、令牌管理、条目管理、密钥库切换和解锁、搬家，只能你在网页上做。外部程序派 Agent 照 Dot 派活的批准规则。外部程序发给 Dot 的话，来源仍是"你"，信封标 `via_client=<令牌名>`，网页标"经「名字」"。MCP 没有管理档的工具，管理只走 REST。补充 D-72。推荐：这样定（第 5.2、5.6、5.7 节，D-293）。
+10. **三档权限和归属**：只读、可操作、管理三档，按第 5.2 节的表。任何令牌都不能做审批、令牌管理、条目管理、密钥库切换和解锁、搬家，只能你在网页上做。管理档能改设置、能改 Dot，但不能改这几类：决定跑哪个程序的（`codex.*`）、把密钥和地址配在一起的（模型提供方、搜索来源、远程 MCP、信息搜集的模型、Dot 模型的地址和密钥，外部程序只能在你配好的提供方里选）、审批和权限开关（`info.webRequiresApproval`、`info.allowedDirs`、调高 Dot 的权限上限）；不然管理档令牌能把你的密钥发到它控制的地址，D-72 的"永远不能读出密钥"就落空了。外部程序派 Agent 照 Dot 派活的批准规则。外部程序发给 Dot 的话，来源仍是"你"，信封标 `via_client=<令牌名>`，网页标"经「名字」"。MCP 没有管理档的工具，管理只走 REST。**这修订了 design 9.1 和 D-71 的"凡是网页能做的事，外部程序都能做"**：API 仍然只有一套，但上面这些只认网页会话。补充 D-72 第 2 点。推荐：这样定（第 5.2、5.6、5.7 节，D-293）。
 11. **令牌的细节**：配对码 12 位、5 分钟、用一次；有效期默认 90 天，可选 7 天到永不过期；每个令牌每分钟最多 60 条命令；令牌不能放在地址里，事件流用 60 秒、一次性的临时凭证；吊销后 1 秒内断开连接，已经接受的命令不撤销；到期前 7 天提醒。细化 D-72 第 4 点。推荐：这样定（第 5.3～5.5、5.11 节，D-294）。
 12. **花费上限**：每个 Dot 的日上限（沿用现有设置）和月上限，加可选的平台总日、月上限，全部默认不设。Dot 的上限计入它自己、它的信息搜集、它派出的有计量的 Agent。到 80% 提醒；到上限暂停 Dot，打断它有计量的 Agent（可以关），新的排队，消息留着。网页上可以"今天放行""本月放行"；下一个周期自动恢复，你手动暂停的不恢复。推荐：这样定（第 6.4～6.6 节，D-297）。
 13. **花费来源和单价未知**：每笔花费记来源（平台算的、代理估的、按 token 估的、智能体自己报的、订阅），网页照实写。单价可以在条目里填；查不到单价的标"单价未知"，不计入上限，通知你一次。推荐：这样定（第 6.1、6.8 节，D-296）。
 14. **任务单预算**：任务单可以设花费预算，只算它下面的有计量 Agent 和信息搜集。Dot 能设、能调低，只有你能调高。到 100% 时这个任务单的新一轮排队、通知你，不打断正在跑的，不作废任务单。推荐：这样定（第 6.7 节，D-298）。
 15. **定时任务的格式和时间**：一次、按间隔（默认最短 60 分钟）、每天几点（可选星期几）三种，不用 cron。时区存 IANA 名；夏令时的空档往后挪，重叠的只触发一次；停机错过的默认补一次（可以改成跳过）；精度是巡检间隔。推荐：这样定（第 7.1、7.2、7.4 节，D-299）。
-16. **定时任务的权限和投递**：Dot 只能给自己申请，申请进你的收件箱，你批准（可以先改）才生效；只有你能改、停、删，Dot 能撤销自己的。到点投一条消息，来源是指令的作者（你改过指令就是你）；每个任务最多一条没送达的，新的替换旧的；不占 Dot 互相唤醒的名额。推荐：这样定（第 7.3～7.5 节，D-300）。
+16. **定时任务的权限和投递**：Dot 只能给自己申请，申请进你的收件箱，你批准（可以先改）才生效；只有你能改、停、删，Dot 只能撤销它自己建、指令也还是它写的那些（你建的、你改过指令的，它撤不了，要在汇报里请你处理）。到点投一条消息，来源是指令的作者（你改过指令就是你；经外部程序令牌写的指令另标 `via_client`）；每个任务最多一条没送达的，新的替换旧的；不占 Dot 互相唤醒的名额。推荐：这样定（第 7.3～7.5 节，D-300）。
 17. **系统通知**：只做网页里的浏览器通知、标题计数、favicon 红点、角标。分类开关存在服务端；同一时刻只有一个标签页弹；页面在前台时不弹。关掉网页就收不到，等托盘程序。推荐：这样定（第 8 节，D-301）。
 18. **口令模式**：信封加密：口令经 Argon2id（64 MiB、3 遍、并行 4）推导出包装密钥，用它加密真正的主密钥；改口令只重新包装。默认模式切到口令模式时顺带换一把主密钥，并建议你到服务商那里换掉切换前就存着的密钥。design 10.2 的"从口令推导出主密钥"改成"从口令推导出的密钥解开主密钥"。推荐：这样定（第 9.1～9.7 节，D-302）。
 19. **锁定、忘了口令、主密钥编号**：口令模式启动后先锁定：读接口照常，命令一律拒绝，Dot、Agent、定时任务都不跑，只能在网页上解锁。错满 3 次后按次数加倍等待，最多 60 秒，永远不锁死。忘了口令只能放弃已存的密钥重来（别的数据不受影响），不做恢复码。库里记下主密钥的编号，和主密钥文件对不上就拒绝启动（库里没有密钥时除外），两种模式都查。补充 D-171 第 4 点。推荐：这样定（第 9.6、9.9～9.11 节，D-303）。
 20. **搬家的做法**：只做本机搬家，在网页上做。先检查（网络盘拒绝，同步目录警告）；停下所有活；一律复制，不直接改名；sha256 和数据库都核对过才切换；旧目录留作备份，标 `MOVED-TO.json`；同一个进程里换到新目录重启，端口不变，口令模式下不用再输口令。数据目录的位置记在配置目录的指针文件里，由网页搬家时写。另一个做法是同一个盘上直接改名，快，但 Windows 上碰到被占用的文件就失败，也没有核对的机会。推荐：这样定（第 10.1～10.4 节，D-304）。
-21. **搬家以后和 Windows**：worktree 用 `git worktree repair` 修；Codex 的 Agent 和 Dot 恢复时换成新路径，Claude、dsh 的 Agent 开新会话带接续说明，Claude 上的 Dot 走接替；手动搬家也自动善后，主密钥自动从旧位置复制过来；发现是复制了一份时先问你。Windows 上的几项只警告，在实机上测，没做到的写明。修订 D-171 第 4 点和它依据里"要连主密钥一起挪"的说法。推荐：这样定（第 10.5～10.9 节，D-305）。
-22. **真实验收**：Codex 大脑用你的 Codex 登录跑（花订阅额度，不花钱），逐项见第 12.5 节。Claude 大脑要你给 Anthropic 的 API 密钥；没有就只做离线核对，网页和交接文档写明"Claude 大脑没有用真模型验收过"。花费用你的 DeepSeek 密钥跑 dsh 一小轮，不到 1 美元。外部程序令牌用你终端里的 `codex`、`claude` 连一次。每一项开始前先问你。"0 核对"块会在本机跑你装的 `codex`、`claude` 程序，但都指向本机的假接口、用临时目录，不调模型、不碰你的登录：确认本文就算同意这一块。推荐：这样定（第 12.3、12.5 节，D-307）。
+21. **搬家以后和 Windows**：worktree 用 `git worktree repair` 修；Codex 的 Agent 和 Dot 恢复时换成新路径，Claude、dsh 的 Agent 开新会话带接续说明，Claude 上的 Dot 走接替；手动搬家也自动善后，主密钥自动从旧位置复制过来；发现是复制了一份时先问你。切换中途崩溃，下次启动按搬家记录补完或回滚。旧目录里的 worktree 副本把 `.git` 改名停用（旧目录唯一的改动，改名记在 `MOVED-TO.json` 里，要回去时改回来），免得有人在那里跑 git 改坏新位置。Windows 上的几项只警告，在实机上测，没做到的写明。修订 D-171 第 4 点和它依据里"要连主密钥一起挪"的说法。推荐：这样定（第 10.5～10.9 节，D-305）。
+22. **真实验收**：Codex 大脑用你的 Codex 登录跑（花订阅额度，不花钱），逐项见第 12.5 节。Claude 大脑要你给 Anthropic 的 API 密钥；没有就只做离线核对，网页和交接文档写明"Claude 大脑没有用真模型验收过"。花费用你的 DeepSeek 密钥跑 dsh 一小轮，不到 1 美元。外部程序令牌用你终端里的 `codex`、`claude` 连一次。每一项开始前先问你。"0 核对"块会在本机跑你装的 `codex`、`claude` 程序，但都指向本机的假接口、用临时目录，关掉统计和自动更新，在没有网络的命名空间里跑（不行就用 strace 记下所有连接），不调模型、不碰你的登录：确认本文就算同意这一块。推荐：这样定（第 12.3、12.5 节，D-307）。
+23. **Codex 的自带工具关不干净怎么办**（v0.2 新加，0 核对之前就要定）：V1 有可能发现全关以后请求里还剩自带工具（比如 code mode 的 `exec`），或者关掉以后模型连 MCP 工具都用不好。照第 3.3 节，那样 Codex 就不能承载任何 Dot，里程碑 5 的头号功能少一半。两种退路：一是这个里程碑不做 Codex 大脑，只做 Claude 和 API；二是退回 D-12 和 D-147 原来的做法：只读沙箱、断网、尽量宽的拒绝读取（V51 能整个拒绝家目录就整个拒绝），网页标"不执行命令只靠提示词"，运行中的自带工具只记录、不暂停；这种模式默认关着，每个 Dot 要你在网页上勾选"我知道它可能执行只读命令"才能选 Codex。推荐：第二种，每个 Dot 单独勾选（第 3.3 节，D-308）。
+24. **Claude Agent 的消息要不要带 `client_composed`**（v0.2 新加）：带了能挡住 `@路径` 被展开（这会绕过 canUseTool 的拒绝读取）和斜杠命令被执行，但 CLI 也会跳过每轮开头的环境说明（工作目录、平台、git 状态、日期、嵌套的 CLAUDE.md、提醒），写代码的 Agent 行为会变，而 Claude Agent 还没用真模型验收过。v0.1 写的是 Agent 也带，没有证据，撤回。推荐：Agent 不带；runner 在平台转发给 Agent 的文字里把 `@路径` 和开头的 `/` 改成 CLI 不认的写法（由 V53 找出可靠的写法），保留环境说明；V53 找不到可靠写法时，再改成 Agent 也带，由 OpenDots 在任务说明里补上工作目录、日期、平台（第 4.5 节，D-288）。
+25. **Codex 上的 Dot 的对话记录**（v0.2 新加）：Codex 线程的 rollout 写在你的 `~/.codex/sessions/` 里，Dot 的那份是整段 Dot 对话（用户档案、记忆、各项目的汇报），而现在 Agent 的拒绝读取只挡了 `auth.json`。推荐：把 `~/.codex/sessions/` 和 `archived_sessions/` 整个加进 Agent 的拒绝读取清单（Codex 自己读写 rollout 不经沙箱，Agent 恢复不受影响，V50 核对），顺带也挡住 Agent 互相读对方的记录；完全访问的、dsh 的 Agent 照样挡不住，网页写明。另一个做法是给 Codex 上的 Dot 单独一个 `CODEX_HOME`，但要复制或链接你的登录文件，ChatGPT 登录的刷新令牌会轮换，两份各自刷新会让你的登录失效。同时把 `<数据目录>/dots/`（Claude 上的 Dot 的会话记录）也加进清单，这一条没有争议（第 2.13、3.1 节，D-309）。
 
 ---
 
@@ -1798,7 +1887,7 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 
 | 号 | 事实 | 怎么验 | 影响哪节 |
 | --- | --- | --- | --- |
-| V1 | Codex 0.169.0 的 `config.features.*`、`config.tools.*` 哪些键生效，不认识的键是忽略还是报错；全关之后请求的 `tools` 里还剩什么 | 假 Responses 服务记下请求 | 3.3 |
+| V1 | Codex 0.169.0 的 `config.features.*`、`config.tools.*` 哪些键生效，不认识的键是忽略还是报错；全关之后请求的 `tools` 里还剩什么；全关以后 MCP 工具还能不能正常调用；列出"开着也不加工具"的特性名单（第 3.3 节开线程前的检查用）；不过时照第 16 节第 23 题 | 假 Responses 服务记下请求；逐个打开 `features` 里的每一项看请求的变化 | 3.3 |
 | V2 | Codex 发给模型的 MCP 工具名的写法（是不是 `mcp__opendots_dot__<名字>`） | 同上，看 `tools` | 2.5、2.7 |
 | V3 | 插话落在 MCP 工具执行期间时，工具会不会被取消，结果会不会照样送回模型 | 假 Responses 让模型调一个慢的 MCP 替身，期间 `turn/steer` | 2.4、3.6 |
 | V4 | 一轮中 Codex 自己压缩时的事件顺序；压缩期间、刚结束时能不能插话 | `model_auto_compact_token_limit` 设得很小，假服务回大的用量。自定义 provider 走本地压缩，远端压缩的样子留给 V44 | 3.9 |
@@ -1814,7 +1903,7 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 | V14 | Agent 的 `thread/resume` 换了 `cwd` 后 Codex 照收，之后的命令在新目录跑 | 假服务让模型跑一条 `pwd`（命令在本机沙箱里跑，不调模型） | 10.5 |
 | V15 | Codex 给 stdio MCP 服务的子进程传不传 `TMPDIR` | 配一个打印环境变量的 stdio 替身 | 5.10 |
 | V16 | `codex mcp add`、`claude mcp add` 的写法（`--` 后面带参数、`--scope user`）；两家默认的 MCP 工具超时，`opendots_wait` 的 50 秒要比它短 | `--help`；在临时 HOME 里加一条，看生成的配置；读源码 | 5.8、5.9 |
-| V17 | Claude CLI 2.1.326：`tools: []` 是否连 ToolSearch、Skill、Task、AskUserQuestion 都去掉；init 的 `tools` 是否只剩 MCP 工具 | 看 init 和请求的 `tools` | 4.4 |
+| V17 | Claude CLI 2.1.326：`tools: []` 是否连 ToolSearch、Skill、Task、AskUserQuestion 都去掉；init 的 `tools` 是否只剩 MCP 工具；`oneshot.run`（`persistSession: false`、`maxTurns: 1`、不挂 MCP）的 init 是否为空 | 看 init 和请求的 `tools` | 4.2、4.4 |
 | V18 | `dontAsk` 加写全名的 `allowedTools` 时，MCP 工具调用直接放行；不在名单里的被拒 | 假接口让模型调工具 | 4.3、4.4 |
 | V19 | `client_composed: true` 的效果：`@路径` 不展开、斜杠命令不执行、每轮开头的附加内容被跳过 | 看请求体 | 4.5 |
 | V20 | 带 `client_composed` 时，`next` 插话是否仍包成 "The user sent a new message while you were working" 的 system 消息 | 看请求体 | 4.6 |
@@ -1826,11 +1915,17 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 | V26 | 各轮之间、杀掉进程恢复前后，system 和 tools 是否一字不差（计费头除外）；两家的 `baseOverheadTokens` 实测值 | 对比请求体，数字数 | 2.11、4.7 |
 | V27 | 杀掉 CLI 时正好有 MCP 工具在跑，恢复后的记录是否完整，下一次请求是否合法 | 假接口加慢的 MCP 替身 | 4.10 |
 | V28 | 缓存时长几个开关的优先级（`FORCE_PROMPT_CACHING_5M`、设置里的 `promptCacheTtl`、`ENABLE_PROMPT_CACHING_1H`），和 V24 一起做 | 看请求体 | 4.3、4.7 |
-| V29 | 假接口回 429、529、额度错误时，CLI 推的事件（`system/api_retry`、`rate_limit_event`、result 的错误）和重试次数 | 假接口 | 2.14、4.11 |
+| V29 | 假接口回 429、529、额度错误时，CLI 推的事件（`system/api_retry`、`rate_limit_event`、result 的错误）和重试次数；代理到上限时回的专用错误（400、`invalid_request_error`、消息前缀 `opendots_budget_cap:`、`x-should-retry: false`）CLI 是否不重试、result 里能不能认出前缀 | 假接口 | 2.12、2.14、4.11 |
 | V30 | 各模型默认的自动压缩阈值；不设环境变量时睡眠、空闲、冷压缩是关的 | `getContextUsage`；读 CLI 的代码 | 4.8 |
 | V31 | `settings.autoMemoryEnabled: false`、`skills: []` 的效果 | 看请求体和配置目录 | 4.3 |
 | V32 | MCP SDK 1.32.2 的无状态 `webStandardStreamableHttp`：不经 initialize 能不能直接处理 `tools/call`；GET、DELETE 回 405 | 单测 | 5.8 |
 | V33 | dsh 会不会读用户级的 MCP 配置 | 读文档和源码；临时 HOME 里放一份看它加载不加载 | 5.10 |
+| V41 | `account/read` 返回的登录方式字段（`chatgpt`、`apiKey`）的结构；没登录、读不出来时返回什么 | 读 Codex 的 schema（`generate-json-schema`）和源码；在临时 `CODEX_HOME` 里用一个假的 API 密钥登录一次（只写临时目录里的登录文件；登录命令要联网校验的话，照源码手写登录文件），再调 `account/read`。不读你的 `~/.codex`，不调模型（v0.1 放在实现时、要先问你，挪到这里） | 2.15、3.11 |
+| V49 | Codex 会不会把线程配置（含 MCP 的 `http_headers` 里的凭据）写进 rollout、`~/.codex/log` 或别的文件 | 临时 `CODEX_HOME` 里开一个带假凭据的 Dot 线程，跑一轮，在整个临时目录里搜凭据原文；写进去了就改用 `bearer_token_env_var`，再搜一遍 | 2.5、3.1 |
+| V50 | Agent 的线程配置拒绝读取 `<CODEX_HOME>/sessions/`、`archived_sessions/` 之后，`thread/start`、`thread/resume`、写 rollout 都照常；沙箱里的命令读不到它们 | 假 Responses 服务让模型跑 `ls`、`cat` 读 sessions 目录 | 3.1 |
+| V51 | Dot 线程的权限配置能不能整个拒绝家目录（甚至根目录）；拒绝以后 Codex 进程本身照常，沙箱里的命令一律失败；有没有一种审批设置能让每条命令都先交给客户端审批（这样平台能一律拒绝），"已知安全"的命令会不会绕过它 | 假 Responses 服务让模型跑命令 | 3.2、3.3 |
+| V52 | 断网要求：Codex 关掉统计上报、OTEL、检查更新的确切配置键；`unshare -rn` 在本机能不能用；不能用时 strace 的结果 | `--help`、源码、实测 | 12.3 |
+| V53 | Claude Agent 不带 `client_composed` 时，SDK 送进去的消息里的 `@路径` 是否真的被展开、开头的 `/` 是否真的被当成命令；有没有一种改写（比如在 `@`、`/` 前后插字符）能让 CLI 不再识别、模型照样看得懂；带上 `client_composed` 时 Agent 的请求少了哪些内容（逐项列出） | 看请求体 | 4.5 |
 
 ### 17.2 实现时，本机，不调模型
 
@@ -1843,7 +1938,6 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 | V38 | Node 文档里 `crypto.argon2` 的稳定性级别；异步版本是否在线程池里跑 | 读文档，看事件循环延迟 | 9.3 | E 块 |
 | V39 | 同一个进程里关掉旧服务、再起新服务（搬家后的重启）不留残余：定时器、SQLite 连接、子进程、端口 | 单测，查活着的句柄 | 10.3 | E 块 |
 | V40 | 哪些条目装在数据目录里、写死了绝对路径（uv 的虚拟环境、npm 的 bin 链接） | 在临时数据目录里装一次再搬 | 10.5 | E 块 |
-| V41 | `account/read` 返回的登录方式字段（`chatgpt`、`apiKey`）的结构 | 读 Codex 的源码和 schema。真的调用会读你的 `~/.codex`，要先问你 | 2.15、3.11 | A 块 |
 
 ### 17.3 Windows 实机，不调模型（里程碑尾）
 
@@ -1858,7 +1952,7 @@ CREATE TABLE api_token_usage (token_id TEXT PRIMARY KEY, last_used_at TEXT NOT N
 
 | 号 | 事实 | 在哪做 | 影响哪节 |
 | --- | --- | --- | --- |
-| V44 | Codex 的内置提示词下，模型会不会去试不存在的工具；远端压缩在只有 MCP 工具的配置下是否照常 | 第 12.5 节 Codex 大脑 | 2.16、3.2、3.9 |
+| V44 | Codex 的内置提示词下，模型会不会去试不存在的工具；远端压缩在只有 MCP 工具的配置下是否照常；用 ChatGPT 登录时，真实请求里有没有 `dotToolCheck` 没见过的工具（Codex 的调试日志能打出请求的工具清单就看日志；打不出来就只能看对话里有没有自带工具条目） | 第 12.5 节 Codex 大脑 | 2.16、3.2、3.3、3.9 |
 | V45 | Claude 的缓存命中率、上下文编辑、压缩摘要的质量 | 第 12.5 节 Claude 大脑（要 Anthropic 密钥） | 4.7、4.8 |
 | V46 | DeepSeek 经代理时 `message.model` 和模型目录的对应 | 第 12.5 节花费 | 6.1、6.2 |
 | V47 | Anthropic 回应里 `cache_creation.ephemeral_1h_input_tokens` 的样子 | 第 12.5 节 Claude 大脑（要 Anthropic 密钥） | 6.2 |
