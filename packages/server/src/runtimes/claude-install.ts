@@ -125,9 +125,53 @@ export async function installClaudeSdk(runtime: AgentRuntime, deps: ClaudeInstal
   if (installing.has(prefix)) return { ok: false, message: `Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION} 正在安装，等这次装完再试` };
   installing.add(prefix);
   try {
+    sweepLeftovers(prefix, deps.log);
     return await installLocked(runtime, deps, prefix);
   } finally {
     installing.delete(prefix);
+  }
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 清掉这个版本上次没装完留下的东西（平台在安装中途没了，finally 没跑）：`.staging-<版本>-…` 暂存目录、
+ * `.old-<版本>-…` 换下来的旧目录。在锁里调用：本进程没有别的安装在用它们，平台崩了也就没有别的进程在用。
+ * 版本号命名的正式目录不碰。换到一半崩了、正式目录不在而旧目录里有一份完整的 SDK 时，先把它挪回来。
+ */
+function sweepLeftovers(prefix: string, log: (line: string) => void): void {
+  const parent = path.dirname(prefix);
+  const version = path.basename(prefix);
+  let names: string[];
+  try {
+    names = fs.readdirSync(parent);
+  } catch {
+    return;
+  }
+  const leftover = new RegExp(`^\\.(staging|old)-${escapeRegExp(version)}-[0-9a-f]{8}$`);
+  const mine = names.filter((n) => leftover.test(n));
+  if (!fs.existsSync(prefix)) {
+    const entryRel = path.relative(prefix, claudeSdkEntry(path.dirname(parent), version));
+    const back = mine.find((n) => n.startsWith(".old-") && fs.existsSync(path.join(parent, n, entryRel)));
+    if (back) {
+      try {
+        fs.renameSync(path.join(parent, back), prefix);
+        mine.splice(mine.indexOf(back), 1);
+        log(`上次换到一半没换完：把 ${back} 挪回 ${prefix}`);
+      } catch {
+        // 挪不回来就照常删掉，下面重装
+      }
+    }
+  }
+  for (const n of mine) {
+    try {
+      fs.rmSync(path.join(parent, n), { recursive: true, force: true });
+      log(`清掉上次没装完留下的 ${path.join(parent, n)}`);
+    } catch {
+      // 删不掉（文件还在用）：留着，findClaudeSdk 不认这种目录
+    }
   }
 }
 

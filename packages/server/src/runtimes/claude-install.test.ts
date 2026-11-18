@@ -154,6 +154,32 @@ describe("installClaudeSdk", () => {
     expect(boom).toEqual({ ok: false, message: "跑不了 npm：spawn npm ENOENT" });
   });
 
+  it("开装前清掉这个版本上次崩溃留下的暂存、旧目录；别的版本和正式目录不碰；正式目录没了而旧目录完整时先挪回来", async () => {
+    const root = path.join(dataDir, "claude-sdk");
+    const keep = [".staging-0.3.400-0123abcd", "0.3.1", ".cache"];
+    for (const n of [".staging-0.3.326-deadbeef", ".old-0.3.326-0badf00d", ...keep]) fs.mkdirSync(path.join(root, n, "x"), { recursive: true });
+    // 换到一半崩了：正式目录不在，完整的一份在 .old-… 里。
+    const old = path.join(root, ".old-0.3.326-feedface");
+    const oldEntry = path.join(old, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs");
+    fs.mkdirSync(path.dirname(oldEntry), { recursive: true });
+    fs.writeFileSync(oldEntry, "");
+    fs.writeFileSync(path.join(old, "marker.txt"), "旧的那份");
+    let seenBack = false;
+    const npm = fakeNpm({ code: 1 });
+    const spy: ClaudeSpawnInstall = (c, a, o) => {
+      seenBack = fs.existsSync(path.join(root, "0.3.326", "marker.txt"));
+      return npm.spawnInstall(c, a, o);
+    };
+    const logs: string[] = [];
+    const r = await installClaudeSdk(runtime(), { dataDir, npm: { command: "npm", args: [] }, spawnInstall: spy, log: (l) => logs.push(l) });
+    // 这次 npm 失败了，挪回来的那份还在。
+    expect(r.ok).toBe(false);
+    expect(seenBack).toBe(true);
+    expect(findClaudeSdk(dataDir)).toBe(claudeSdkEntry(dataDir));
+    expect(fs.readdirSync(root).sort()).toEqual([...keep, "0.3.326"].sort());
+    expect(logs.some((l) => l.includes(".staging-0.3.326-deadbeef"))).toBe(true);
+  });
+
   it("findClaudeSdk 取装好的版本号最大的一份；不认暂存目录和换下来的旧目录", () => {
     expect(findClaudeSdk(dataDir)).toBeNull();
     for (const v of [".staging-9.9.9-abcd1234", ".old-9.9.8-abcd1234"]) {

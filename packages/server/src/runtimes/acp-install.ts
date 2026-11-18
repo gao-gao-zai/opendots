@@ -63,9 +63,30 @@ async function withInstallLock<T>(deps: AcpInstallDeps, id: string, version: str
   if (installing.has(key)) throw new InstallError(`${id} ${version} 正在安装，等这次装完再试`);
   installing.add(key);
   try {
+    await sweepLeftovers(deps, id, key);
     return await fn();
   } finally {
     installing.delete(key);
+  }
+}
+
+const LEFTOVER = /^\.(staging|download|old)-[0-9a-f]+$/;
+
+/**
+ * 清掉这个编号上次没装完留下的暂存、下载目录（平台在安装中途没了，finally 没跑；npm 装的带依赖，可能很大）。
+ * 暂存目录名里没有版本，所以只在本进程没有这个编号的别的版本正在装时清；平台崩了也就没有别的进程在用它们。
+ * 版本号命名的正式目录不碰。
+ */
+async function sweepLeftovers(deps: AcpInstallDeps, id: string, key: string): Promise<void> {
+  const root = join(deps.dataDir, "acp", segment(id, "编号"));
+  for (const other of installing) if (other !== key && dirname(other) === root) return;
+  const names = await readdir(root).catch(() => [] as string[]);
+  for (const n of names) {
+    if (!LEFTOVER.test(n)) continue;
+    await rm(join(root, n), { recursive: true, force: true }).then(
+      () => deps.log(`清掉上次没装完留下的 ${join(root, n)}`),
+      () => {},
+    );
   }
 }
 
