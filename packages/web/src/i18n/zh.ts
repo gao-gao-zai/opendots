@@ -853,3 +853,47 @@ export const mergeSkip = {
     `会把${subject}合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；装上 Codex 之后的合并会照常检查。`,
   into: (target: string) => `合进 ${target}`,
 } as const;
+
+// ---------- 快捷键（D-278）：lib/keybindings.ts、设置的"快捷键"页（pages/settings/ShortcutsSettings.tsx） ----------
+
+/** 设置 · 快捷键，和输入框下面那行说明。 */
+export const kbText = {
+  section: "快捷键",
+  lead: "只存在这个浏览器里，改了马上生效。不带 Ctrl、Alt、⌘ 的字母、数字、符号键在输入框里不触发。菜单、对话框里的方向键、Esc、Tab 是固定的，不在这里改。",
+  groups: { composer: "输入框", ui: "界面", nav: "跳转" },
+  actions: {
+    "composer.send": "发送消息",
+    "composer.focus": "聚焦输入框",
+    "drawer.close": "关闭抽屉",
+    "sidebar.toggle": "收起/展开侧栏",
+    "nav.newDot": t.shell.newDot,
+    "nav.hierarchy": t.nav.hierarchy,
+    "nav.workOrders": t.nav.workOrders,
+    "nav.agents": t.nav.agents,
+    "nav.inbox": t.nav.inbox,
+    "nav.info": t.nav.info,
+    "nav.memory": t.nav.memory,
+    "nav.settings": t.nav.settings,
+  },
+  none: "未设置",
+  add: "添加",
+  capture: "按下组合键…",
+  reset: "恢复默认",
+  resetAll: "全部恢复默认",
+  resetAllTitle: "全部恢复默认？",
+  resetAllBody: "改过的快捷键都换回默认的键。",
+  remove: (key: string) => `去掉 ${key}`,
+  keysOf: (label: string) => `${label}的快捷键`,
+  /** 录键时不收的键（设置页那一行下面的红字）。 */
+  typesText: "这个键会打出字，不能在输入框里用",
+  operatesPage: (mods: string) => `这个键要用来操作网页，得和 ${mods} 一起按`,
+  browserKeeps: "浏览器自己用这个组合，网页收不到",
+  usedBy: (label: string) => `已用于“${label}”`,
+  moveHere: "改用在这里",
+  /** 输入框下面的说明（components/Composer.tsx）。 */
+  sendEnter: "Enter 发送 · Shift + Enter 换行",
+  sendKeys: (keys: readonly string[]) => `${keys.join(" 或 ")} 发送`,
+  sendButtonOnly: "点发送按钮发送",
+  /** 抽屉右上角的关闭键。 */
+  closeWith: (key: string) => `关闭（${key}）`,
+} as const;
