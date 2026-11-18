@@ -466,5 +466,13 @@
 
 | 编号 | 决定 | 依据 |
 | --- | --- | --- |
-| D-276 | **输入框：Enter 发送，Shift+Enter 换行**（像 ChatGPT、Claude）。输入法组字时不发送；Ctrl/⌘+Enter 仍然可用。 | E2 块做新输入框时定的。实现在 `packages/web/src/components/Composer.tsx`，改回去只要把 `ENTER_SENDS` 改成 `false`，一行。 修订 M1 以来"Ctrl+Enter 发送"的做法；待你确认。 |
+| D-276 | **输入框：Enter 发送，Shift+Enter 换行**（像 ChatGPT、Claude）。输入法组字时不发送；Ctrl/⌘+Enter 仍然可用。 | E2 块做新输入框时定的。实现在 `packages/web/src/components/Composer.tsx`，改回去只要把 `ENTER_SENDS` 改成 `false`，一行。 修订 M1 以来"Ctrl+Enter 发送"的做法；待你确认。 已被 D-278 修订：Enter 发送成了默认值，`ENTER_SENDS` 已经去掉，要改就在设置 → 快捷键里改。 |
 | D-277 | **私有临时目录的范围：只有 dsh 不设。** Codex、Claude 和其他通用 ACP 条目的 Agent 都有私有临时目录，作为 `TMPDIR` 交给进程；dsh 的沙箱给每条命令一个 tmpfs 的 `/tmp`，私有临时目录在它里面是只读的，所以不设。 | D-275 最后一句写成"只对 Codex 和 Claude"，和 m4-spec 9.3（"TMPDIR（私有临时目录，D-170；dsh 除外）"）不一致；实现照 9.3（B 块审查修复 `bd1b228`：TMPDIR 只对 dsh 去掉）。D-275 的原文没改，只加了标注。 修订 D-275。 |
+
+## 三十一、里程碑 4 之后的改动
+
+2026-11-19。
+
+| 编号 | 决定 | 依据 |
+| --- | --- | --- |
+| D-278 | **快捷键可以自定义。** 设置里加"快捷键"一页，列出所有快捷键：可以改键、加第二个键、清空、恢复默认；只存在这个浏览器里（localStorage，和主题一样，不进服务端设置），改了马上生效。默认值：发送消息 Enter 和 Ctrl/⌘+Enter（即 D-276），关闭抽屉 Esc；新加的聚焦输入框、收起/展开侧栏、跳到各页面默认不设键。菜单、对话框里的方向键、Esc、Tab 是固定的。 | 用户要求"允许自定义各种快捷键的键位"（2026-11-19）。按浏览器存是因为不同设备键盘不同（Mac 用 ⌘）；新动作默认不设键，免得和浏览器、输入法的习惯撞。实现在 `packages/web/src/lib/keybindings.ts` 和设置的"快捷键"页（`packages/web/src/pages/settings/ShortcutsSettings.tsx`）。 修订 D-276（Enter 发送成了默认值，改法从改代码变成在设置里改）。新动作的列表和默认不设键：待你确认。 |

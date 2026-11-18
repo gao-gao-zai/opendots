@@ -61,7 +61,7 @@
 | 位置 | spec 怎么写 | 实际怎么做 |
 | --- | --- | --- |
 | 私有临时目录（第 9.3、4.2 节，D-275 最后一句，第 16 节第 19 题） | 第 9.3 节：TMPDIR 是私有临时目录，dsh 除外 | 按第 9.3 节：**只有 dsh 不设**，其他 ACP 条目、Codex、Claude 都有。D-275 最后一句写成"只对 Codex 和 Claude"，是错的，已记为 D-277 |
-| 输入框发送（第 11.2 节没写） | 没写 | Enter 发送，Shift+Enter 换行（D-276，待你确认） |
+| 输入框发送（第 11.2 节没写） | 没写 | Enter 发送，Shift+Enter 换行（D-276，待你确认）。后来快捷键可以自定义了（D-278）：这只是默认值，要改去设置 → 快捷键，不用改代码 |
 | HTTP 接口（第 11.1 节） | 没有 `GET /runtimes/:id/install` 和 `POST /merges/:id/skip-checks` | 都加了。前者给网页轮询安装结果；后者发命令 `branch.merge.skip_checks`（第 10 节说"要你点"，但没列路由，E2 才发现缺） |
 | `request.respond`（第 5.7 节） | 提问回复只有一段文字 | 加了可选的 `answers`（q0～q3），按问题一组一组地发；`text` 同时写成"q0: …"一行一个 |
 | `Scenario.settle` | 没写 | 现在先等 `supervisor.idle()`（整体审查第 2 条的修法） |
