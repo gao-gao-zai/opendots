@@ -138,7 +138,7 @@ button.link.small { font-size: var(--fs-sm); }
 button.link:disabled { color: var(--text-3); text-decoration: none; }
 
 /* ============ 输入框、选择框、多行输入 ============ */
-/* 不带 class 的输入框也是新样子（权重为 0，任何 class 都能覆盖）；宽度默认占满，和旧页面一样 */
+/* 不带 class 的输入框也是这个样子（权重为 0，任何 class 都能覆盖）；宽度默认占满 */
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea) {
   width: 100%;
   min-height: 36px; padding: 6px 12px;

@@ -75,7 +75,7 @@
 - **条目没有"检测中"状态。** spec 和 E1 的卡片都提到，但 `AgentRuntime.status.state` 没有 probing 这一档；检测时卡片显示上一次的结果。
 - **模型接口代理直连，不看 `HTTPS_PROXY`。** 这台机器能直连 DeepSeek；放在 HTTP 代理后面的机器要改。
 - **`FakeClaudeRunner` 没有打断通知。** 场景里测不到"打断时 CLI 回的说明"。
-- **旧样式没清。** 见 handoff 的"待清理"。
+- **旧样式已清。** `legacy.css` 已删，抽屉里重复的面板早先已合并（`4dbddc5`），见 handoff。
 
 ## 真实验收
 

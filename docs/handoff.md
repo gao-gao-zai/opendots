@@ -291,7 +291,7 @@ pnpm lint
 
 **还没做的 / 待清理：**
 
-- `packages/web/src/styles/legacy.css`（423 行）还在 `packages/web/src/main.tsx` 里加载，抽屉里还留着重复的面板；两件事一起清理最合适。
+- 旧样式和重复面板都清完了：`legacy.css` 已删（还在用的两条间距规则搬进 conversation.css、agents-workorders.css，截图前后一致）；抽屉里重复的面板早先已合成一个 `AgentPanel`、一个 `WorkOrderPanel`（`4dbddc5`）。
 - 已知缺口（没有列密钥名的接口、服务端没有 Claude 订阅的默认 configDir、安装结果只在内存、没有"检测中"状态、代理直连不看 `HTTPS_PROXY`、`FakeClaudeRunner` 没有打断通知）见 m4-impl-notes"偏差和已知缺口"。
 
 **下一个里程碑：** design.md 第 14 节第 5 步：Dot 跑在 Codex 或 Claude 上，按 5.1 的开发流程做。

@@ -295,7 +295,7 @@
 .rt-add-form .rt-level-fields { margin-left: 24px; grid-template-columns: minmax(0, 1fr); }
 
 /* ============ 保存条 ============ */
-.set-savebar .msg { min-width: 0; margin: 0; max-width: none; } /* legacy.css 的旧 .msg 带着下边距，这里抵掉 */
+.set-savebar .msg { min-width: 0; margin: 0; }
 .set-savebar .msg > span { min-width: 0; overflow-wrap: anywhere; }
 .set-savebar .msg .i { color: var(--text-3); }
 .set-savebar-err { width: min(960px, 100% - 64px); margin: 0 auto var(--sp-3); }
