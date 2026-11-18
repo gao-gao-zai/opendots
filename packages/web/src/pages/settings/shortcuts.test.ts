@@ -28,7 +28,8 @@ describe("设置 · 快捷键", () => {
     const send = rowOf(html, "composer.send");
     expect(send).toContain("发送消息");
     expect(send).toContain("<kbd>Enter</kbd>");
-    expect(send).toContain("<kbd>Ctrl+Enter</kbd>");
+    // 默认键里的 Mod+Enter 和 Ctrl+Enter 在这里是同一个组合：只画一个
+    expect(send.split("<kbd>Ctrl+Enter</kbd>").length - 1).toBe(1);
     expect(send).toContain('aria-label="去掉 Ctrl+Enter"');
     expect(send).not.toContain("恢复默认");
     expect(rowOf(html, "drawer.close")).toContain("<kbd>Esc</kbd>");
@@ -37,8 +38,11 @@ describe("设置 · 快捷键", () => {
     expect(html).toMatch(/<button type="button" class="btn" disabled="">全部恢复默认<\/button>/);
   });
 
-  it("Mac 上 Mod 显示成 ⌘", () => {
-    expect(rowOf(render({}, RECORDER_IDLE, "mac"), "composer.send")).toContain("<kbd>⌘Enter</kbd>");
+  it("Mac 上 Mod 显示成 ⌘；发送的默认键 ⌘Enter、⌃Enter 都有", () => {
+    const send = rowOf(render({}, RECORDER_IDLE, "mac"), "composer.send");
+    expect(send).toContain("<kbd>⌘Enter</kbd>");
+    expect(send).toContain("<kbd>⌃Enter</kbd>");
+    expect(send).not.toContain("恢复默认");
   });
 
   it("改过的行有恢复默认；清空的写未设置", () => {
@@ -70,13 +74,24 @@ describe("设置 · 快捷键", () => {
   });
 
   it("冲突：写已用于哪个动作，给改用在这里和取消", () => {
-    const html = render({}, { recording: null, refused: null, conflict: { id: "nav.inbox", binding: "Escape", otherId: "drawer.close" } });
+    const html = render({}, { recording: null, refused: null, conflict: { kind: "add", id: "nav.inbox", binding: "Escape", otherId: "drawer.close" } });
     const inbox = rowOf(html, "nav.inbox");
     expect(inbox).toContain('<kbd class="kb-key">Esc</kbd>');
     expect(inbox).toContain("已用于“关闭抽屉”");
     expect(inbox).toContain(">改用在这里</button>");
     expect(inbox).toContain(">取消</button>");
     expect(rowOf(html, "drawer.close")).not.toContain("已用于");
+  });
+
+  it("一行恢复默认时默认键已经给了别的动作：在这一行下面问改用在这里", () => {
+    const overrides: Overrides = { "drawer.close": [], "nav.settings": ["Escape"] };
+    const html = render(overrides, { recording: null, refused: null, conflict: { kind: "reset", id: "drawer.close", taken: [{ binding: "Escape", otherId: "nav.settings" }] } });
+    const close = rowOf(html, "drawer.close");
+    expect(close).toContain('<kbd class="kb-key">Esc</kbd>');
+    expect(close).toContain("已用于“设置”");
+    expect(close).toContain(">改用在这里</button>");
+    expect(close).toContain(">取消</button>");
+    expect(rowOf(html, "nav.settings")).not.toContain("已用于");
   });
 
   it("接上存储的那一层：服务端渲染时是默认键", () => {

@@ -181,7 +181,7 @@ describe("存在 localStorage 里的改动", () => {
     expect(bindings["composer.focus"]).toEqual(["/"]);
     // 空数组是"不设键"
     expect(bindings["drawer.close"]).toEqual([]);
-    expect(bindings["composer.send"]).toEqual(["Enter", "Mod+Enter"]);
+    expect(bindings["composer.send"]).toEqual(["Enter", "Mod+Enter", "Ctrl+Enter"]);
     expect(bindings["nav.inbox"]).toEqual([]);
   });
 
@@ -201,7 +201,7 @@ describe("存在 localStorage 里的改动", () => {
     for (const raw of ["{坏", "[]", "null", "42", '"Enter"']) {
       const s = createKeybindingStore(fakeHost(raw).host, () => "other");
       expect(s.get().overrides).toEqual({});
-      expect(s.get().bindings["composer.send"]).toEqual(["Enter", "Mod+Enter"]);
+      expect(s.get().bindings["composer.send"]).toEqual(["Enter", "Mod+Enter", "Ctrl+Enter"]);
     }
     // 某个动作的值不对：只那个动作用默认；不认识的动作不理
     expect(
@@ -236,6 +236,24 @@ describe("存在 localStorage 里的改动", () => {
     f.otherTab(null, null);
     expect(cb).toHaveBeenCalledTimes(2);
     expect(s.get().bindings["sidebar.toggle"]).toEqual([]);
+  });
+
+  it("存着的数据里一个键落在两个动作上：改过的动作先占，显示的和按下去触发的一样", () => {
+    // 旧数据：Esc 挪给了设置，关闭抽屉没改过（还是默认的 Esc）
+    const f = fakeHost(JSON.stringify({ "nav.settings": ["Escape"] }));
+    const s = createKeybindingStore(f.host, () => "other");
+    expect(s.get().overrides).toEqual({ "drawer.close": [], "nav.settings": ["Escape"] });
+    expect(s.get().bindings["drawer.close"]).toEqual([]);
+    const env: GlobalKeyEnv = { bindings: s.get().bindings, platform: "other", inEditable: false, dialogOpen: false, recording: false };
+    expect(globalActionFor({ ...press("Escape", "Escape") }, env)).toBe("nav.settings");
+    // 两个改过的动作都有 Alt+I：动作表里靠前的（收件箱）留着
+    expect(pruneOverrides({ "nav.memory": ["Alt+I", "Alt+M"], "nav.inbox": ["Alt+I"] }, "other")).toEqual({ "nav.inbox": ["Alt+I"], "nav.memory": ["Alt+M"] });
+    // 发送的默认键被占了：别处 Ctrl+Enter 就是 Mod+Enter，两个一起去掉；Mac 上只去掉 ⌃Enter
+    expect(pruneOverrides({ "nav.inbox": ["Ctrl+Enter"] }, "other")).toEqual({ "composer.send": ["Enter"], "nav.inbox": ["Ctrl+Enter"] });
+    expect(pruneOverrides({ "nav.inbox": ["Ctrl+Enter"] }, "mac")).toEqual({ "composer.send": ["Enter", "Mod+Enter"], "nav.inbox": ["Ctrl+Enter"] });
+    // 没有重复时不动
+    expect(pruneOverrides({}, "other")).toEqual({});
+    expect(pruneOverrides({}, "mac")).toEqual({});
   });
 
   it("恢复默认看的是这个平台上实际的键，不管顺序", () => {
@@ -292,7 +310,9 @@ describe("录键：能不能加", () => {
     expect(checkCombo("nav.inbox", combo("Escape"), {}, "other")).toEqual({ kind: "conflict", otherId: "drawer.close" });
     // Ctrl+Enter 在这个平台上就是 Mod+Enter
     expect(checkCombo("nav.inbox", combo("Ctrl+Enter"), {}, "other")).toEqual({ kind: "conflict", otherId: "composer.send" });
-    expect(checkCombo("nav.inbox", combo("Ctrl+Enter", "mac"), {}, "mac").kind).toBe("ok");
+    // Mac 上 ⌃Enter 也是发送的默认键（D-276 时就发）；Meta+Enter 在别处不是
+    expect(checkCombo("nav.inbox", combo("Ctrl+Enter", "mac"), {}, "mac")).toEqual({ kind: "conflict", otherId: "composer.send" });
+    expect(checkCombo("nav.inbox", combo("Meta+Enter"), {}, "other").kind).toBe("ok");
     expect(checkCombo("nav.memory", combo("Alt+I"), { "nav.inbox": ["Alt+I"] }, "other")).toEqual({ kind: "conflict", otherId: "nav.inbox" });
   });
 
@@ -342,7 +362,7 @@ describe("录键：设置页的一步步", () => {
 
   it("Esc 也能录：已经给了关闭抽屉，问要不要改用在这里；改用后关闭抽屉没有键了", () => {
     const r1 = run([{ type: "start", id: "nav.inbox" }, keyOf("Escape", "Escape")]);
-    expect(r1.state).toEqual({ recording: null, refused: null, conflict: { id: "nav.inbox", binding: "Escape", otherId: "drawer.close" } });
+    expect(r1.state).toEqual({ recording: null, refused: null, conflict: { kind: "add", id: "nav.inbox", binding: "Escape", otherId: "drawer.close" } });
     expect(r1.overrides).toEqual({});
     const r2 = recorderStep(r1.state, { type: "moveHere" }, r1.overrides, P);
     expect(r2.state).toEqual(RECORDER_IDLE);
@@ -362,7 +382,7 @@ describe("录键：设置页的一步步", () => {
 
   it("冲突的提示出来以后焦点移走（取消录键）不会把提示冲掉", () => {
     const r = run([{ type: "start", id: "nav.inbox" }, keyOf("Escape", "Escape"), { type: "cancel" }]);
-    expect(r.state.conflict?.otherId).toBe("drawer.close");
+    expect(r.state.conflict).toEqual({ kind: "add", id: "nav.inbox", binding: "Escape", otherId: "drawer.close" });
   });
 
   it("这一行已经有的键：不理，停下来", () => {
@@ -392,6 +412,65 @@ describe("录键：设置页的一步步", () => {
     // 去掉再录回来：和默认一样了，不再算改过
     const r3 = run([{ type: "start", id: "composer.send" }, keyOf("Enter", "Enter", { ctrlKey: true })], r2.overrides);
     expect(r3.overrides).toEqual({});
+  });
+
+  /** 每个键（按这个平台算）最多在一个动作上。 */
+  function owners(overrides: Overrides, platform: Platform = P): Map<string, ActionId[]> {
+    const m = new Map<string, ActionId[]>();
+    const all = resolveBindings(overrides);
+    for (const a of KEY_ACTIONS) {
+      for (const id of new Set(all[a.id].map((b) => bindingId(b, platform)!))) m.set(id, [...(m.get(id) ?? []), a.id]);
+    }
+    return m;
+  }
+
+  it("一行恢复默认时默认键已经挪给了别的动作：停下来问，取消不改，改用在这里从那边去掉", () => {
+    // Esc 改用在设置上，关闭抽屉没键了
+    const moved = run([{ type: "start", id: "nav.settings" }, keyOf("Escape", "Escape"), { type: "moveHere" }]);
+    expect(moved.overrides).toEqual({ "drawer.close": [], "nav.settings": ["Escape"] });
+    // 关闭抽屉恢复默认：不悄悄把 Esc 放回去（那样两个动作都是 Esc，设置那个按了没反应）
+    const r1 = recorderStep(moved.state, { type: "reset", id: "drawer.close" }, moved.overrides, P);
+    expect(r1.overrides).toBe(moved.overrides);
+    expect(r1.state).toEqual({ recording: null, refused: null, conflict: { kind: "reset", id: "drawer.close", taken: [{ binding: "Escape", otherId: "nav.settings" }] } });
+    // 取消：什么都不改
+    const kept = recorderStep(r1.state, { type: "keepThere" }, r1.overrides, P);
+    expect(kept.state).toEqual(RECORDER_IDLE);
+    expect(kept.overrides).toBe(moved.overrides);
+    // 改用在这里：设置没键了，关闭抽屉回到 Esc，Esc 只在一个动作上
+    const r2 = recorderStep(r1.state, { type: "moveHere" }, r1.overrides, P);
+    expect(r2.state).toEqual(RECORDER_IDLE);
+    expect(r2.overrides).toEqual({});
+    expect(owners(r2.overrides).get("Escape")).toEqual(["drawer.close"]);
+  });
+
+  it("发送消息的 Ctrl+Enter 挪走以后恢复默认：同样先问（别处 Mod+Enter 和 Ctrl+Enter 只问一次）", () => {
+    const moved = run([{ type: "start", id: "nav.inbox" }, keyOf("Enter", "Enter", { ctrlKey: true }), { type: "moveHere" }]);
+    expect(moved.overrides).toEqual({ "composer.send": ["Enter"], "nav.inbox": ["Ctrl+Enter"] });
+    const r1 = recorderStep(moved.state, { type: "reset", id: "composer.send" }, moved.overrides, P);
+    expect(r1.state.conflict).toEqual({ kind: "reset", id: "composer.send", taken: [{ binding: "Mod+Enter", otherId: "nav.inbox" }] });
+    const r2 = recorderStep(r1.state, { type: "moveHere" }, r1.overrides, P);
+    expect(r2.overrides).toEqual({});
+    expect(owners(r2.overrides).get("Ctrl+Enter")).toEqual(["composer.send"]);
+    // Mac 上：⌃Enter 挪走以后恢复默认，问的是 ⌃Enter
+    let m = { state: RECORDER_IDLE, overrides: {} as Overrides };
+    for (const ev of [{ type: "start", id: "nav.inbox" }, keyOf("Enter", "Enter", { ctrlKey: true }), { type: "moveHere" }, { type: "reset", id: "composer.send" }] as RecorderEvent[]) {
+      m = recorderStep(m.state, ev, m.overrides, "mac");
+    }
+    expect(m.state.conflict).toEqual({ kind: "reset", id: "composer.send", taken: [{ binding: "Ctrl+Enter", otherId: "nav.inbox" }] });
+    expect(m.overrides).toEqual({ "composer.send": ["Enter", "Mod+Enter"], "nav.inbox": ["Ctrl+Enter"] });
+  });
+
+  it("怎么点都不会让一个键落在两个动作上", () => {
+    const steps: RecorderEvent[][] = [
+      [{ type: "start", id: "nav.settings" }, keyOf("Escape", "Escape"), { type: "moveHere" }, { type: "reset", id: "drawer.close" }],
+      [{ type: "start", id: "nav.settings" }, keyOf("Escape", "Escape"), { type: "moveHere" }, { type: "reset", id: "drawer.close" }, { type: "keepThere" }],
+      [{ type: "start", id: "nav.settings" }, keyOf("Escape", "Escape"), { type: "moveHere" }, { type: "reset", id: "drawer.close" }, { type: "moveHere" }, { type: "start", id: "nav.memory" }, keyOf("Escape", "Escape"), { type: "moveHere" }],
+      [{ type: "start", id: "nav.inbox" }, keyOf("Enter", "Enter", { ctrlKey: true }), { type: "moveHere" }, { type: "reset", id: "composer.send" }, { type: "remove", id: "nav.inbox", binding: "Ctrl+Enter" }],
+    ];
+    for (const evs of steps) {
+      const r = run(evs);
+      for (const [key, ids] of owners(r.overrides)) expect(ids.length, `${key}：${ids.join("、")}`).toBe(1);
+    }
   });
 
   it("一行恢复默认、全部恢复默认", () => {
@@ -491,7 +570,8 @@ describe("动作表", () => {
     expect(by("ui")).toEqual(["drawer.close", "sidebar.toggle"]);
     expect(by("nav")).toEqual(["nav.newDot", "nav.hierarchy", "nav.workOrders", "nav.agents", "nav.inbox", "nav.info", "nav.memory", "nav.settings"]);
     const defaults = Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.defaults]));
-    expect(defaults).toMatchObject({ "composer.send": ["Enter", "Mod+Enter"], "drawer.close": ["Escape"], "composer.focus": [], "sidebar.toggle": [] });
+    // 发送：Enter 和 Ctrl/⌘+Enter（Mac 上 ⌘Enter、⌃Enter 都是，D-276 时就都发）
+    expect(defaults).toMatchObject({ "composer.send": ["Enter", "Mod+Enter", "Ctrl+Enter"], "drawer.close": ["Escape"], "composer.focus": [], "sidebar.toggle": [] });
     expect(KEY_ACTIONS.filter((a) => a.group === "nav").every((a) => a.defaults.length === 0 && a.scope === "global")).toBe(true);
     expect(KEY_ACTIONS.find((a) => a.id === "composer.send")?.scope).toBe("composer");
     const labels: Partial<Record<ActionId, string>> = Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.label]));

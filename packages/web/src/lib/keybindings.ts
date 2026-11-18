@@ -44,8 +44,9 @@ const navAction = (id: NavActionId): KeyAction => ({ id, label: kbText.actions[i
 
 /** 所有动作（设置页按这个顺序列）。新加的动作默认不设键，免得和浏览器、输入法的习惯撞。 */
 export const KEY_ACTIONS: readonly KeyAction[] = [
-  // 发送：Enter 和 Ctrl/⌘+Enter（D-276 成了默认值）
-  { id: "composer.send", label: kbText.actions["composer.send"], group: "composer", scope: "composer", defaults: ["Enter", "Mod+Enter"] },
+  // 发送：Enter 和 Ctrl/⌘+Enter（D-276 成了默认值）。Mac 上 ⌘Enter、⌃Enter 都发（D-276 时就这样）；
+  // 别处 Ctrl+Enter 就是 Mod+Enter，只算一个（显示用 shownBindings 去重）
+  { id: "composer.send", label: kbText.actions["composer.send"], group: "composer", scope: "composer", defaults: ["Enter", "Mod+Enter", "Ctrl+Enter"] },
   { id: "composer.focus", label: kbText.actions["composer.focus"], group: "composer", scope: "global", defaults: [] },
   { id: "drawer.close", label: kbText.actions["drawer.close"], group: "ui", scope: "global", defaults: ["Escape"] },
   { id: "sidebar.toggle", label: kbText.actions["sidebar.toggle"], group: "ui", scope: "global", defaults: [] },
@@ -410,6 +411,11 @@ export function bindingsOf(overrides: Overrides, id: ActionId): readonly Binding
   return overrides[id] ?? actionOf(id).defaults;
 }
 
+/** 设置页一行显示的键：同一个组合（按这个平台算）只留第一个，比如别处的 Mod+Enter 和 Ctrl+Enter。 */
+export function shownBindings(overrides: Overrides, id: ActionId, platform: Platform): readonly Binding[] {
+  return uniqueBy(bindingsOf(overrides, id), (b) => bindingId(b, platform));
+}
+
 export function resolveBindings(overrides: Overrides): BindingMap {
   return Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, bindingsOf(overrides, a.id)])) as Record<ActionId, readonly Binding[]>;
 }
@@ -427,11 +433,34 @@ export function differsFromDefault(overrides: Overrides, id: ActionId, platform:
   return a.size !== d.size || [...a].some((x) => !d.has(x));
 }
 
-/** 存之前整理：去掉不认识的动作、重复的键，和默认一样的就不存。 */
+/**
+ * 存之前、读出来以后整理：去掉不认识的动作、重复的键，和默认一样的就不存。
+ * 一个键只给一个动作（按这个平台算）：改过的动作先占（按动作表的顺序），没改过的动作的默认键被别的动作占了就去掉。
+ * 设置页自己不会存出这种重复（冲突先问）；存着的数据有重复时（手改的、旧版本留下的），这样显示的键和按下去触发的一致。
+ */
 export function pruneOverrides(overrides: Overrides, platform: Platform): Overrides {
-  const out: Overrides = {};
+  const owner = new Map<string, ActionId>();
+  const claim = (id: ActionId) => (b: Binding) => {
+    const k = bindingId(b, platform);
+    if (k === null) return false;
+    const o = owner.get(k);
+    if (o !== undefined && o !== id) return false;
+    owner.set(k, id);
+    return true;
+  };
+  const lists = new Map<ActionId, Binding[]>();
   for (const a of KEY_ACTIONS) {
     const list = overrides[a.id];
+    if (list) lists.set(a.id, list.filter(claim(a.id)));
+  }
+  for (const a of KEY_ACTIONS) {
+    if (overrides[a.id]) continue;
+    const kept = a.defaults.filter(claim(a.id));
+    if (kept.length < a.defaults.length) lists.set(a.id, kept);
+  }
+  const out: Overrides = {};
+  for (const a of KEY_ACTIONS) {
+    const list = lists.get(a.id);
     if (!list) continue;
     const clean = uniqueBy(list, (b) => bindingId(b, platform));
     if (differsFromDefault({ [a.id]: clean }, a.id, platform)) out[a.id] = clean;
@@ -473,7 +502,7 @@ export function createKeybindingStore(host: StorageHost, platform: () => Platfor
     } catch {
       // 隐私模式下读不了：用默认键
     }
-    return stateOf(parseOverrides(raw));
+    return stateOf(pruneOverrides(parseOverrides(raw), platform()));
   };
   const emit = () => {
     for (const l of Array.from(listeners)) l();
@@ -669,6 +698,23 @@ export function checkCombo(id: ActionId, c: KeyCombo, overrides: Overrides, plat
   return { kind: "ok" };
 }
 
+/** 一个已经给了别的动作的键，和占着它的动作。 */
+export interface TakenKey {
+  binding: Binding;
+  otherId: ActionId;
+}
+
+/** 这些键里已经给了 id 以外的动作的（同一个组合只算一次）。 */
+export function takenElsewhere(id: ActionId, list: readonly Binding[], overrides: Overrides, platform: Platform): TakenKey[] {
+  const out: TakenKey[] = [];
+  for (const b of uniqueBy(list, (x) => bindingId(x, platform))) {
+    const bid = bindingId(b, platform);
+    const other = KEY_ACTIONS.find((a) => a.id !== id && bindingsOf(overrides, a.id).some((x) => bindingId(x, platform) === bid));
+    if (other) out.push({ binding: b, otherId: other.id });
+  }
+  return out;
+}
+
 export function addBinding(overrides: Overrides, id: ActionId, b: Binding): Overrides {
   return { ...overrides, [id]: [...bindingsOf(overrides, id), b] };
 }
@@ -689,13 +735,25 @@ export function capturesKey(e: KeyInput): boolean {
   return !(e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey);
 }
 
+/** 要用的键已经给了别的动作：停下来问要不要改用在这里（写在 id 那一行下面）。 */
+export type KeyConflict =
+  /** 录到的键（binding）已经给了 otherId。 */
+  | { kind: "add"; id: ActionId; binding: Binding; otherId: ActionId }
+  /** 这一行恢复默认：默认键里有的已经给了别的动作。 */
+  | { kind: "reset"; id: ActionId; taken: readonly TakenKey[] };
+
+/** 冲突里被别的动作占着的键（录键时就是录到的那一个）。 */
+export function takenKeys(c: KeyConflict): readonly TakenKey[] {
+  return c.kind === "add" ? [{ binding: c.binding, otherId: c.otherId }] : c.taken;
+}
+
 export interface RecorderState {
   /** 正在录哪个动作的键。 */
   recording: ActionId | null;
   /** 刚录到的键不收的原因（写在那一行下面，接着录）。 */
   refused: string | null;
-  /** 录到的键已经给了别的动作：问要不要改用在这里。 */
-  conflict: { id: ActionId; binding: Binding; otherId: ActionId } | null;
+  /** 录到的键、恢复默认要用的键已经给了别的动作：问要不要改用在这里。 */
+  conflict: KeyConflict | null;
 }
 
 export const RECORDER_IDLE: RecorderState = { recording: null, refused: null, conflict: null };
@@ -707,9 +765,9 @@ export type RecorderEvent =
   | { type: "cancel" }
   /** 录键时按的键。 */
   | { type: "key"; input: KeyInput }
-  /** 键已经给了别的动作：点了"改用在这里"。 */
+  /** 键已经给了别的动作：点了"改用在这里"（从别的动作上去掉，再加上或恢复默认）。 */
   | { type: "moveHere" }
-  /** 键已经给了别的动作：点了"取消"。 */
+  /** 键已经给了别的动作：点了"取消"（什么都不改）。 */
   | { type: "keepThere" }
   /** 点了键旁边的 ×。 */
   | { type: "remove"; id: ActionId; binding: Binding }
@@ -721,6 +779,7 @@ export type RecorderEvent =
 /**
  * 设置页录键的一步：给现在的状态和改动、一个事件，得到新的状态和改动（改动整理过，和存的一样；没变时还是原来那个对象）。
  * 录到的键：只按了修饰键、输入法组词时接着等；这一行已经有的不理；不收的写原因、接着录；已经给了别的动作的停下来问；别的加上。
+ * 一行恢复默认时，默认键有的已经给了别的动作（之前"改用在这里"挪过去的）也停下来问，免得一个键落在两个动作上。
  */
 export function recorderStep(
   state: RecorderState,
@@ -746,7 +805,7 @@ export function recorderStep(
         case "refused":
           return keep({ ...state, refused: check.reason });
         case "conflict":
-          return keep({ recording: null, refused: null, conflict: { id, binding: comboId(combo), otherId: check.otherId } });
+          return keep({ recording: null, refused: null, conflict: { kind: "add", id, binding: comboId(combo), otherId: check.otherId } });
         case "ok":
           return change(RECORDER_IDLE, addBinding(overrides, id, comboId(combo)));
       }
@@ -755,14 +814,19 @@ export function recorderStep(
     case "moveHere": {
       const c = state.conflict;
       if (!c) return keep(state);
-      return change(RECORDER_IDLE, addBinding(removeBinding(overrides, c.otherId, c.binding, platform), c.id, c.binding));
+      let next = overrides;
+      for (const k of takenKeys(c)) next = removeBinding(next, k.otherId, k.binding, platform);
+      return change(RECORDER_IDLE, c.kind === "add" ? addBinding(next, c.id, c.binding) : resetBinding(next, c.id));
     }
     case "keepThere":
       return keep({ ...state, conflict: null });
     case "remove":
       return change({ ...state, conflict: null }, removeBinding(overrides, ev.id, ev.binding, platform));
-    case "reset":
+    case "reset": {
+      const taken = takenElsewhere(ev.id, actionOf(ev.id).defaults, overrides, platform);
+      if (taken.length > 0) return keep({ recording: null, refused: null, conflict: { kind: "reset", id: ev.id, taken } });
       return change({ ...state, conflict: null }, resetBinding(overrides, ev.id));
+    }
     case "resetAll":
       return change(RECORDER_IDLE, {});
   }

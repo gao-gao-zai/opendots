@@ -23,8 +23,8 @@ const key = (over: Partial<KeyInput> = {}): KeyInput => ({
 const DEFAULTS = actionOf("composer.send").defaults;
 
 describe("isSendKey：默认的键", () => {
-  it("默认就是 Enter 和 Mod+Enter", () => {
-    expect(DEFAULTS).toEqual(["Enter", "Mod+Enter"]);
+  it("默认就是 Enter 和 Ctrl/⌘+Enter（Mac 上 ⌘Enter、⌃Enter 都算）", () => {
+    expect(DEFAULTS).toEqual(["Enter", "Mod+Enter", "Ctrl+Enter"]);
   });
 
   it("Enter 发送，Shift+Enter、Alt+Enter 不发（留给输入框换行）", () => {
@@ -33,9 +33,18 @@ describe("isSendKey：默认的键", () => {
     expect(isSendKey(key({ altKey: true }), DEFAULTS, "other")).toBe(false);
   });
 
-  it("Ctrl+Enter（Mac 上 ⌘+Enter）照旧发送", () => {
+  it("Ctrl+Enter 照旧发送；Mac 上 ⌘Enter 和 ⌃Enter 都发（D-276 时就这样）", () => {
     expect(isSendKey(key({ ctrlKey: true }), DEFAULTS, "other")).toBe(true);
     expect(isSendKey(key({ metaKey: true }), DEFAULTS, "mac")).toBe(true);
+    expect(isSendKey(key({ ctrlKey: true }), DEFAULTS, "mac")).toBe(true);
+  });
+
+  it("修饰键要一个不差：多按了的不发（D-278 里写明的变化）", () => {
+    // 以前只看有没有 Ctrl/⌘，这几个也发；现在不发，要的话在设置里加
+    expect(isSendKey(key({ metaKey: true }), DEFAULTS, "other")).toBe(false);
+    expect(isSendKey(key({ ctrlKey: true, shiftKey: true }), DEFAULTS, "other")).toBe(false);
+    expect(isSendKey(key({ ctrlKey: true, altKey: true }), DEFAULTS, "other")).toBe(false);
+    expect(isSendKey(key({ ctrlKey: true, metaKey: true }), DEFAULTS, "mac")).toBe(false);
   });
 
   it("输入法组词时按的 Enter 是选词，不发送", () => {

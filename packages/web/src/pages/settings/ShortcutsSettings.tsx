@@ -4,6 +4,7 @@
 // 只存在这个浏览器里（lib/keybindings.ts），改了马上生效，没有保存条（和"常规"里的外观一样）。
 // 点"添加"开始录键：下一个不只是修饰键的按键就是新键。Esc 也能录，所以取消是点"取消"或焦点移走，不是 Esc；
 // 单按 Tab、Shift+Tab 照常移走焦点（等于取消）。不收的键写在那一行下面、接着录；已经给了别的动作的停下来问"改用在这里"。
+// 一行恢复默认时默认键已经给了别的动作，也这样问。
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button, IconButton, buttonClass } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -17,7 +18,6 @@ import {
   RECORDER_IDLE,
   actionOf,
   beginRecording,
-  bindingsOf,
   capturesKey,
   currentKeybindings,
   currentPlatform,
@@ -26,6 +26,8 @@ import {
   keyInputOf,
   recorderStep,
   setKeybindingOverrides,
+  shownBindings,
+  takenKeys,
   useKeybindings,
 } from "../../lib/keybindings.ts";
 import type { KeyAction, Overrides, Platform, RecorderEvent, RecorderState } from "../../lib/keybindings.ts";
@@ -118,7 +120,7 @@ function ShortcutRow({
   dispatch: Dispatch;
 }) {
   const id = action.id;
-  const keys = bindingsOf(overrides, id);
+  const keys = shownBindings(overrides, id, platform);
   const recording = recorder.recording === id;
   const refused = recording ? recorder.refused : null;
   const conflict = recorder.conflict?.id === id ? recorder.conflict : null;
@@ -186,10 +188,12 @@ function ShortcutRow({
       </div>
       {conflict && (
         <div className="kb-conflict" role="status">
-          <span className="kb-conflict-msg">
-            <kbd className="kb-key">{formatBinding(conflict.binding, platform)}</kbd>
-            {kbText.usedBy(actionOf(conflict.otherId).label)}
-          </span>
+          {takenKeys(conflict).map((k) => (
+            <span key={k.binding} className="kb-conflict-msg">
+              <kbd className="kb-key">{formatBinding(k.binding, platform)}</kbd>
+              {kbText.usedBy(actionOf(k.otherId).label)}
+            </span>
+          ))}
           <Button size="sm" onClick={() => dispatch({ type: "moveHere" })}>
             {kbText.moveHere}
           </Button>

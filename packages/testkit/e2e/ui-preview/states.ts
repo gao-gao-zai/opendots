@@ -46,17 +46,25 @@ const PICK_DSH_ASK = `(() => {
  * 设置 · 快捷键：先把改过的键交给页面（写 localStorage 的 opendots-keybindings、发一次 storage 事件让页面重读，再马上删掉，
  * 免得同一个 Chrome 里后面截的画面也用这些键），等重画完点某一行的"添加"、在录键框里按一个键。
  */
-const shortcutsScript = (overrides: Record<string, string[]>, row: string, key: { key: string; code: string; altKey?: boolean }) => `(() => {
+const giveKeybindings = (overrides: Record<string, string[]>) => `
   const K = "opendots-keybindings";
   localStorage.setItem(K, ${JSON.stringify(JSON.stringify(overrides))});
   window.dispatchEvent(new StorageEvent("storage", { key: K }));
-  localStorage.removeItem(K);
+  localStorage.removeItem(K);`;
+const shortcutsScript = (overrides: Record<string, string[]>, row: string, key: { key: string; code: string; altKey?: boolean }) => `(() => {${giveKeybindings(overrides)}
   setTimeout(() => {
     document.querySelector('[data-kb-action="${row}"] .kb-add')?.click();
     setTimeout(() => {
       document.querySelector('[data-kb-action="${row}"] .kb-capture')
         ?.dispatchEvent(new KeyboardEvent("keydown", { ...${JSON.stringify(key)}, bubbles: true, cancelable: true }));
     }, 80);
+  }, 80);
+})();`;
+
+/** 设置 · 快捷键：交给页面改过的键，等重画完点某一行的"恢复默认"。 */
+const shortcutsResetScript = (overrides: Record<string, string[]>, row: string) => `(() => {${giveKeybindings(overrides)}
+  setTimeout(() => {
+    [...document.querySelectorAll('[data-kb-action="${row}"] .kb-reset button')].find((b) => b.textContent === "恢复默认")?.click();
   }, 80);
 })();`;
 
@@ -175,6 +183,11 @@ export function buildStates(ids: PreviewIds): Record<string, PreviewState> {
       note: "设置 · 快捷键：给发送消息录键时按了 K（会打出字），这一行下面红字说不收，录键框还开着",
       script: shortcutsScript({}, "composer.send", { key: "k", code: "KeyK" }),
     },
+    "settings-shortcuts-reset-conflict": {
+      route: "#/settings/shortcuts",
+      note: "设置 · 快捷键：Esc 改用在了“设置”上、关闭抽屉没键；点关闭抽屉的恢复默认：Esc 已用于“设置”，问改用在这里（不悄悄让两个动作都是 Esc）",
+      script: shortcutsResetScript({ "drawer.close": [], "nav.settings": ["Escape"] }, "drawer.close"),
+    },
   };
   for (const s of SETTINGS_SECTIONS) states[`settings-${s}`] = { route: `#/settings/${s}`, note: `设置 · ${s}` };
   return states;
@@ -208,4 +221,5 @@ export const DEFAULT_STATES = [
   "merge-skip-confirm",
   "settings-shortcuts-conflict",
   "settings-shortcuts-refused",
+  "settings-shortcuts-reset-conflict",
 ];
