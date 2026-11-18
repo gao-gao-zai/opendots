@@ -649,3 +649,70 @@ export const t = {
     networkError: "无法连接到 OpenDots 服务",
   },
 } as const;
+
+// ---------- 里程碑 4 · E2 块：派 Agent 的表单、审批卡片、Agent 详情、合并跳过检查（m4-spec 11.2、3.5、5.7、6.2、第 10 节） ----------
+
+/** 四档的意思（m4-spec 3.1），不分哪家；各家实际的约束强度另写一行（contracts 的 enforcementText）。 */
+export const levelMeaning: Record<AgentPreset, string> = {
+  read_only: "读文件，跑不改东西的命令，不会来问你。用来读代码、做规划。",
+  ask: "和只读一样；写文件、跑会改东西的命令，每一步都进你的收件箱。",
+  workspace_write: "在工作区和自己的临时目录里写文件、跑命令；越出这个范围的进你的收件箱。日常改代码用。",
+  full_access: "什么都不问：能读写你电脑上所有的文件（包括 ~/.ssh 这类私密文件），能执行任何命令。",
+};
+
+/** 新建 Agent 的表单（pages/agents/AgentForm.tsx）。 */
+export const agentForm = {
+  runtimeHint: (kind: string, version: string | null) => `${kind}${version ? ` ${version}` : ""} · 只列出启用、可用的，别的在设置里启用`,
+  runtimeNone: "在设置的外部智能体里启用一个",
+  runtimeEmpty: "没有可用的外部智能体",
+  modelsFrom: (name: string) => `来自「${name}」的模型列表`,
+  modelsNone: "没取到模型列表，用默认模型",
+  defaultModel: "默认模型",
+  defaultModelNamed: (model: string) => `默认模型（${model}）`,
+  downTo: (to: string) => `降为${to}`,
+  unsupported: "不支持",
+  actually: (to: string, enforcement: string) => `实际按${to}：${enforcement}`,
+  downgraded: (name: string, requested: string, actual: string) => `「${name}」不支持${requested}：请求 ${requested} → 实际 ${actual}`,
+  networkDefault: "默认不联网",
+  networkWebToolsOnly: "关着只挡得住网页工具，命令照样能联网",
+  networkOpen: "这个智能体在这一档关不住网，关着也能联网",
+  networkFullAccess: "完全访问不限网络",
+} as const;
+
+/** 请求卡（components/RequestCard.tsx）。 */
+export const requestCard = {
+  requestedLevel: (requested: string) => `请求的是${requested}`,
+  enforcement: (text: string) => `约束强度：${text}`,
+  spawnWhy: (reason: string) => `要你批准：${reason}`,
+  blockedPath: (path: string) => `涉及路径：${path}`,
+  sessionRulesLead: '选"本会话都允许"：以后这个会话里 ',
+  sessionRulesTail: " 都不再问",
+  multi: "可多选",
+  other: "其他…",
+  ownPlaceholder: "自己写一个回答",
+  answerPlaceholder: "你的回答",
+  answerAll: "每个问题都要回答",
+} as const;
+
+/** Agent 详情和抽屉里的 Agent 面板（pages/agents/*）。 */
+export const agentFacts = {
+  downgraded: (requested: string, actual: string) => `请求 ${requested}，实际 ${actual}`,
+  networkInherent: "联网开关关着，但这个智能体在这一档关不住网",
+  costLabel: "Claude 估算的花费",
+  costTitle: "Claude 按价目表在本地算的会话累计花费，不是账单",
+  proxyLabel: "模型调用",
+  proxyShort: (requests: number, input: string, output: string) => `${requests} 次 · 入 ${input} · 出 ${output}`,
+  proxyTitle: (requests: number, input: string, cacheRead: string, cacheWrite: string, output: string) =>
+    `经本机代理的模型调用（平台重启后从零算）：${requests} 次请求；输入 ${input}，缓存读 ${cacheRead}，缓存写 ${cacheWrite}；输出 ${output}`,
+  interruptMayNotStop: "这个智能体不一定停得下正在跑的命令",
+} as const;
+
+/** 合并前的检查没有沙箱、跑不了时（m4-spec 第 10 节，pages/dots/drawer/rows.tsx 的合并记录）。 */
+export const mergeSkip = {
+  why: "本机没有装 Codex，合并前的检查没有沙箱可用，没有跑，所以没有合并。要合并只能由你来点。",
+  button: "不跑检查直接合并",
+  confirmTitle: "不跑检查直接合并？",
+  confirm: "直接合并",
+  confirmBody: (source: string, target: string) =>
+    `会把 ${source} 合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；装上 Codex 之后的合并会照常检查。`,
+} as const;

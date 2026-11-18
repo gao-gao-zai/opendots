@@ -1,24 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 抽屉里的一个 Agent（样稿 dot-drawer.html、work-orders.html 的 Agent 面板）：最上面一行状态（有等你处理的请求时写
 // "● 等你批准一条命令"，旁边"去处理"滚到对话里的那张卡；卡不在这一页时去 Agent 页），然后是任务单 / Dot / 工作区（名字，
-// 悬停看目录）/ 权限 / 最近活动、最近的动作、最近一次汇报的摘要、用量；底部"打开完整时间线"。
+// 悬停看目录）/ 智能体 / 权限 / 最近活动、最近的动作、最近一次汇报的摘要、用量；底部"打开完整时间线"。
+// 里程碑 4（m4-spec 11.2）：智能体是外部智能体条目的名字；权限降过档的写"请求 X，实际 Y"；上下文按能力标"约"或不显示；
+// Claude 的用量里多一格估算的花费，经本机代理的多一格模型调用。
 // 审批卡本身不放进 400px 的抽屉：命令会被挤断，按钮也和对话里的那张重复。
 // 任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <AgentPanel agentId={id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />
 import type { MouseEvent, ReactNode } from "react";
-import type { Item, Request } from "@opendots/contracts";
+import type { Agent, Item, Request } from "@opendots/contracts";
 import { flattenPages, useAgent, useAgentItems, useAgentTurns, useRequests } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
 import { KeyValue } from "../../components/Layout.tsx";
 import { requestDomId, requestSummary } from "../../components/RequestCard.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { agentStatus, label, reportStatus } from "../../i18n/zh.ts";
+import { agentFacts, agentStatus, label, reportStatus } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { toolCallName } from "../../lib/timeline.ts";
 import { friendlyTime } from "../dots/time.ts";
 import { DayTime, DotChip } from "../work-orders/WorkOrderBits.tsx";
-import { AgentStatusDot, AgentWorkOrder, PermissionText, WorkspaceName, statusNote, usageText } from "./AgentBits.tsx";
+import {
+  AgentStatusDot,
+  AgentWorkOrder,
+  PermissionText,
+  RuntimeName,
+  WorkspaceName,
+  claudeCostText,
+  proxyUsageText,
+  showsContextUsage,
+  statusNote,
+  usageText,
+  useProxyUsage,
+} from "./AgentBits.tsx";
 
 function short(s: string | null | undefined, n = 48): string {
   const one = (s ?? "").replace(/\s+/g, " ").trim();
@@ -138,6 +152,44 @@ function LastReport({ agentId }: { agentId: string }) {
   );
 }
 
+/** 用量：上下文（按能力标"约"，不报的不显示）、轮次；Claude 的加上估算的花费，经代理的加上模型调用。 */
+function Usage({ a }: { a: Agent }) {
+  const cost = claudeCostText(a);
+  const proxy = useProxyUsage(a);
+  const px = proxy ? proxyUsageText(proxy) : null;
+  return (
+    <DrawerSection title="用量">
+      <div className="stats">
+        {showsContextUsage(a) && (
+          <div className="stat">
+            <div className="k">上下文</div>
+            <div className="v">{usageText(a)}</div>
+          </div>
+        )}
+        <div className="stat">
+          <div className="k">轮次</div>
+          <div className="v">
+            {a.turnCount}
+            <small>轮</small>
+          </div>
+        </div>
+        {cost && (
+          <div className="stat" title={agentFacts.costTitle}>
+            <div className="k">{agentFacts.costLabel}</div>
+            <div className="v">{cost}</div>
+          </div>
+        )}
+        {px && (
+          <div className="stat" title={px.title}>
+            <div className="k">{agentFacts.proxyLabel}</div>
+            <div className="v cv-stat-text">{px.text}</div>
+          </div>
+        )}
+      </div>
+    </DrawerSection>
+  );
+}
+
 export function AgentPanel({
   agentId,
   onOpenWorkOrder,
@@ -183,6 +235,7 @@ export function AgentPanel({
                     ["任务单", <AgentWorkOrder key="w" a={a} onOpen={onOpenWorkOrder} />],
                     ["Dot", <DotChip key="d" dotId={a.dotId} empty="你直接管" />],
                     ["工作区", <WorkspaceName key="ws" workspaceId={a.workspaceId} />],
+                    ["智能体", <RuntimeName key="rt" runtimeId={a.runtimeId} />],
                     ["权限", <PermissionText key="p" a={a} />],
                     ["最近活动", <DayTime key="t" iso={a.lastActivityAt ?? a.updatedAt} />],
                   ]}
@@ -191,21 +244,7 @@ export function AgentPanel({
             </section>
             <RecentActions agentId={a.id} pending={mine} />
             <LastReport agentId={agentId} />
-            <DrawerSection title="用量">
-              <div className="stats">
-                <div className="stat">
-                  <div className="k">上下文</div>
-                  <div className="v">{usageText(a)}</div>
-                </div>
-                <div className="stat">
-                  <div className="k">轮次</div>
-                  <div className="v">
-                    {a.turnCount}
-                    <small>轮</small>
-                  </div>
-                </div>
-              </div>
-            </DrawerSection>
+            <Usage a={a} />
           </>
         )
       )}

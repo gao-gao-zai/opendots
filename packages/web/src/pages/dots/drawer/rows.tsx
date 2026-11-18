@@ -2,12 +2,20 @@
 // 抽屉里的一行行（设计稿 dot.html 的抽屉）：任务单、Agent、信息搜集、合并记录。
 // 任务单和 Agent 的行是普通链接：在对话页的抽屉里点了，外层拦下来在抽屉里点进去一层（entityLinks.ts），
 // 中键、Ctrl+点击照旧在新标签页打开详情页。
+// 里程碑 4（m4-spec 第 10 节）：合并前的检查因为没有沙箱跑不了、停在 blocked 等你的合并（checkSkip=awaiting_user），
+// 合并记录那一行下面写一句为什么，加一个"不跑检查直接合并"（先弹确认框）。只有你能点，Dot 不能代点。
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
+import { useCommand } from "../../../api/commands.ts";
+import type { CommandSpec } from "../../../api/commands.ts";
+import { qk } from "../../../api/keys.ts";
+import { Button } from "../../../components/Button.tsx";
+import { ConfirmDialog } from "../../../components/Dialog.tsx";
 import { Row } from "../../../components/Layout.tsx";
 import { DotName } from "../../../components/links.tsx";
 import { StatusDot } from "../../../components/Status.tsx";
-import { infoMode, infoTaskStatus, label, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
+import { infoMode, infoTaskStatus, label, mergeSkip, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
 import { links } from "../../../lib/router.ts";
 import { AgentStatusDot } from "../../agents/AgentBits.tsx";
 import { formatCost, formatDuration, infoDurationMs } from "../../info/info.ts";
@@ -55,7 +63,7 @@ export function WorkOrderRow({ wo, idx, showDot, compact }: { wo: WorkOrder; idx
 export function AgentRow({ a, compact }: { a: Agent; compact?: boolean }) {
   const sub = [
     label(preset, a.preset),
-    a.network ? "联网" : null,
+    a.effectiveNetwork ? "联网" : null,
     a.status === "queued" && a.queuedReason ? label(queuedReason, a.queuedReason) : null,
     a.lastActivityAt ? friendlyTime(a.lastActivityAt) : null,
   ]
@@ -95,7 +103,54 @@ export function InfoRow({ t }: { t: InfoTask }) {
   );
 }
 
+/** 合并停在 blocked、等你点"不跑检查直接合并"（m4-spec 第 10 节）。 */
+export function awaitingSkipChecks(m: Pick<Merge, "status" | "checkSkip">): boolean {
+  return m.status === "blocked" && m.checkSkip === "awaiting_user";
+}
+
+/**
+ * 命令 branch.merge.skip_checks（只有你能发）。contracts 的 COMMAND_ROUTES 里还没有它的路由，这里照别的合并命令的写法拼；
+ * 要在 routes.ts 加上 { method: "POST", path: "/merges/:id/skip-checks", command: "branch.merge.skip_checks", params: { id: "mergeId" } }。
+ */
+function skipChecksSpec(mergeId: string): CommandSpec {
+  return { method: "POST", path: `/merges/${encodeURIComponent(mergeId)}/skip-checks`, body: {} };
+}
+
+/** 一句为什么没合并、一个"不跑检查直接合并"按钮，点了先弹确认框（红色只在框里）。 */
+function SkipChecks({ m }: { m: Merge }) {
+  const [open, setOpen] = useState(false);
+  const skip = useCommand(() => skipChecksSpec(m.id), {
+    invalidate: () => [qk.merges({}), qk.merge(m.id)],
+    onSuccess: () => setOpen(false),
+  });
+  return (
+    <>
+      <p className="cv-merge-msg">{mergeSkip.why}</p>
+      <div className="cv-merge-act">
+        <Button size="sm" disabled={skip.isPending} onClick={() => setOpen(true)}>
+          {mergeSkip.button}
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={open}
+        title={mergeSkip.confirmTitle}
+        confirmLabel={mergeSkip.confirm}
+        pending={skip.isPending}
+        error={skip.error}
+        onConfirm={() => skip.mutate()}
+        onCancel={() => {
+          skip.reset();
+          setOpen(false);
+        }}
+      >
+        <p>{mergeSkip.confirmBody(m.sourceBranch, m.targetBranch)}</p>
+      </ConfirmDialog>
+    </>
+  );
+}
+
 export function MergeRow({ m }: { m: Merge }) {
+  const skip = awaitingSkipChecks(m);
   return (
     <div className="cv-merge">
       <Row
@@ -108,7 +163,8 @@ export function MergeRow({ m }: { m: Merge }) {
         sub={[m.conflictFiles.length > 0 ? `${m.conflictFiles.length} 个文件冲突` : null, friendlyTime(m.updatedAt)].filter(Boolean).join(" · ")}
         status={<StatusDot status={m.status} label={label(mergeStatus, m.status)} />}
       />
-      {m.message && <p className="cv-merge-msg">{m.message}</p>}
+      {/* 等你点的：核心写给 Dot 的那段话（"你不能代用户点"）不给你看，换成一句给你的 */}
+      {skip ? <SkipChecks m={m} /> : m.message && <p className="cv-merge-msg">{m.message}</p>}
     </div>
   );
 }
