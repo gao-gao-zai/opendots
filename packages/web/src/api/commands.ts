@@ -60,11 +60,15 @@ export const commands = {
   /** 归档（m2-spec 6.4）：结果是 { agentId, status }，status 为 stopping 时停下后才归档。 */
   agentArchive: (agentId: string) => post(`/agents/${e(agentId)}/archive`),
   infoStop: (infoTaskId: string) => post(`/info-tasks/${e(infoTaskId)}/stop`),
-  requestRespond: (requestId: string, answer: { optionId?: string | null; text?: string | null }) =>
+  /** answers：一次问几个问题的提问，按 q0～q3 分别回答（m4-spec 5.7）。 */
+  requestRespond: (requestId: string, answer: { optionId?: string | null; text?: string | null; answers?: InputOf<"request.respond">["answers"] }) =>
     post(`/requests/${e(requestId)}/respond`, {
       optionId: answer.optionId ?? null,
       text: answer.text ?? null,
+      ...(answer.answers ? { answers: answer.answers } : {}),
     } satisfies Omit<InputOf<"request.respond">, "requestId" | "by">),
+  /** 不跑检查直接合并（m4-spec 第 10 节，只有你能发）。 */
+  mergeSkipChecks: (mergeId: string) => post(`/merges/${e(mergeId)}/skip-checks`),
   notificationRead: (notificationId: string) => post(`/notifications/${e(notificationId)}/read`),
   settingsUpdate: (patch: Record<string, unknown>): CommandSpec => ({
     method: "PATCH",

@@ -7,8 +7,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
-import { useCommand } from "../../../api/commands.ts";
-import type { CommandSpec } from "../../../api/commands.ts";
+import { commands, useCommand } from "../../../api/commands.ts";
 import { qk } from "../../../api/keys.ts";
 import { Button } from "../../../components/Button.tsx";
 import { ConfirmDialog } from "../../../components/Dialog.tsx";
@@ -108,18 +107,10 @@ export function awaitingSkipChecks(m: Pick<Merge, "status" | "checkSkip">): bool
   return m.status === "blocked" && m.checkSkip === "awaiting_user";
 }
 
-/**
- * 命令 branch.merge.skip_checks（只有你能发）。contracts 的 COMMAND_ROUTES 里还没有它的路由，这里照别的合并命令的写法拼；
- * 要在 routes.ts 加上 { method: "POST", path: "/merges/:id/skip-checks", command: "branch.merge.skip_checks", params: { id: "mergeId" } }。
- */
-function skipChecksSpec(mergeId: string): CommandSpec {
-  return { method: "POST", path: `/merges/${encodeURIComponent(mergeId)}/skip-checks`, body: {} };
-}
-
 /** 一句为什么没合并、一个"不跑检查直接合并"按钮，点了先弹确认框（红色只在框里）。 */
 function SkipChecks({ m }: { m: Merge }) {
   const [open, setOpen] = useState(false);
-  const skip = useCommand(() => skipChecksSpec(m.id), {
+  const skip = useCommand(() => commands.mergeSkipChecks(m.id), {
     invalidate: () => [qk.merges({}), qk.merge(m.id)],
     onSuccess: () => setOpen(false),
   });

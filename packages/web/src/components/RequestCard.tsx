@@ -22,7 +22,6 @@ import type { FormEvent } from "react";
 import type { ReactNode } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
-import type { CommandSpec } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
 import { useAgent, useDots, useProjects, useSettings, useWorkspaces } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
@@ -609,11 +608,6 @@ export function groupedResponse(values: readonly string[]): { optionId: null; te
   return { optionId: null, text, answers: Object.fromEntries(v.map((x, i) => [`q${i}`, x])) };
 }
 
-/** 回答提问（带 answers 的）：api/commands.ts 的 requestRespond 只发 optionId、text，这里照同一条路由发。 */
-function respondSpec(requestId: string, body: Record<string, unknown>): CommandSpec {
-  return { method: "POST", path: `/requests/${encodeURIComponent(requestId)}/respond`, body };
-}
-
 /**
  * 每个问题一组（m4-spec 5.7）：问题原文（有小标题的写在前面），选项是一排可按下的按钮（单选的按下一个、多选的可以按几个），
  * 选项的说明在悬停提示里；自己写的回答收在"其他…"后面，没有选项的问题直接给输入框。每个问题都回答了才能发。
@@ -748,7 +742,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
     invalidate: () => [qk.requests({ status: "pending" })],
   });
   // 一组一组的回答带 answers（m4-spec 5.7）
-  const respondGroups = useCommand((body: Record<string, unknown>) => respondSpec(r.id, body), {
+  const respondGroups = useCommand((body: NonNullable<ReturnType<typeof groupedResponse>>) => commands.requestRespond(r.id, body), {
     invalidate: () => [qk.requests({ status: "pending" })],
   });
   const place: Place = inDotId ? "conversation" : route.page === "agents" && !!r.agentId && route.agentId === r.agentId ? "agent" : "inbox";

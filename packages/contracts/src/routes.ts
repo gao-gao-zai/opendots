@@ -58,6 +58,8 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
     fixed: { trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null },
   },
   { method: "POST", path: "/requests/:id/respond", command: "request.respond", params: { id: "requestId" }, fixed: { by: "user" } },
+  // 不跑检查直接合并（m4-spec 第 10 节）：只有你能发，HTTP 的发出方就是用户。
+  { method: "POST", path: "/merges/:id/skip-checks", command: "branch.merge.skip_checks", params: { id: "mergeId" } },
   { method: "POST", path: "/notifications/:id/read", command: "notification.read", params: { id: "notificationId" } },
   { method: "PATCH", path: "/settings", command: "settings.update", params: {} },
   // 密钥：请求体是 { commandId, value }，服务端先加密再提交 secret.put（D-72：没有读取接口）。
