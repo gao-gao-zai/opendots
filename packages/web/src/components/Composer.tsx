@@ -1,55 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 底部输入区（base.css 的 .composer-wrap、.composer）：Enter 发送、Shift+Enter 换行（Ctrl/⌘+Enter 也能发），发送成功后清空。
-// 输入法正在组词时按的 Enter 是选词，不发送。
+// 底部输入区（base.css 的 .composer-wrap、.composer）：按"发送消息"的快捷键发送（D-278，默认 Enter 和 Ctrl/⌘+Enter，
+// 在设置的"快捷键"里改），没设成发送的 Enter 组合（默认 Shift+Enter）照输入框自己的样子换行；发送成功后清空。
+// 输入法正在组词时按的 Enter 是选词，不发送。下面那行说明跟着发送键走。
 // 自己带着和对话栏对齐的外壳，直接放进 ConversationLayout 的 composer 参数。输入框随内容长高，最高 200px。
+// 输入框带 data-composer：全局的"聚焦输入框"（lib/globalKeys.ts）靠它找。
 import { useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { t } from "../i18n/zh.ts";
+import { currentPlatform, isSendKey, keyInputOf, sendHint, useKeybindings } from "../lib/keybindings.ts";
 import { Icon } from "./icons.tsx";
 import { ErrorBox } from "./ui.tsx";
-
-/**
- * Enter 直接发送（D-276，待用户确认）。改回"只有 Ctrl/⌘+Enter 发送"只要把这里改成 false：按键判断和下面的说明都跟着变。
- */
-export const ENTER_SENDS = true;
-
-/** 输入区下面默认的那行说明。 */
-export const SEND_HINT = ENTER_SENDS ? "Enter 发送 · Shift + Enter 换行" : "Ctrl+Enter 发送";
-
-/** 判断一次按键要不要发送用到的几样（KeyboardEvent 的子集，便于测试）。 */
-export interface SendKey {
-  key: string;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  /** 输入法正在组词（nativeEvent.isComposing）。 */
-  isComposing: boolean;
-  /** 组词时有的浏览器只给 keyCode 229。 */
-  keyCode: number;
-}
-
-/**
- * 这次按键要不要发送：输入法组词时（isComposing 或 keyCode 229）一律不发；Ctrl/⌘+Enter 总是发；
- * ENTER_SENDS 时不带 Shift、Alt 的 Enter 也发（Shift+Enter 换行）。
- */
-export function isSendKey(e: SendKey, enterSends: boolean = ENTER_SENDS): boolean {
-  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return false;
-  if (e.ctrlKey || e.metaKey) return true;
-  return enterSends && !e.shiftKey && !e.altKey;
-}
-
-function sendKeyOf(e: KeyboardEvent<HTMLTextAreaElement>): SendKey {
-  return {
-    key: e.key,
-    shiftKey: e.shiftKey,
-    ctrlKey: e.ctrlKey,
-    metaKey: e.metaKey,
-    altKey: e.altKey,
-    isComposing: e.nativeEvent.isComposing,
-    keyCode: e.keyCode,
-  };
-}
 
 export function Composer({
   placeholder,
@@ -68,11 +28,13 @@ export function Composer({
   error: unknown;
   /** 输入框下面左边的控件（比如发送方式的 Segmented）。 */
   controls?: ReactNode;
-  /** 输入区下面一行小字，默认 SEND_HINT（“Enter 发送 · Shift + Enter 换行”）。 */
+  /** 输入区下面一行小字，默认按发送键写（“Enter 发送 · Shift + Enter 换行”，见 lib/keybindings.ts 的 sendHint）。 */
   hint?: ReactNode;
 }) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
+  const sendKeys = useKeybindings().bindings["composer.send"];
+  const platform = currentPlatform();
   const disabled = !!disabledReason;
   const canSend = !disabled && !pending && text.trim().length > 0;
 
@@ -110,12 +72,13 @@ export function Composer({
             placeholder={disabledReason ?? placeholder}
             aria-label={placeholder}
             disabled={disabled}
+            data-composer=""
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
-              if (isSendKey(sendKeyOf(e))) {
-                e.preventDefault();
-                void send();
-              }
+              if (!isSendKey(keyInputOf(e), sendKeys, platform)) return;
+              e.preventDefault();
+              // 按住发送键不放：重复的按键不再发，也不换行
+              if (!e.repeat) void send();
             }}
           />
           <div className="composer-bar">
@@ -126,7 +89,7 @@ export function Composer({
             </button>
           </div>
         </div>
-        <div className="composer-hint">{hint ?? SEND_HINT}</div>
+        <div className="composer-hint">{hint ?? sendHint(sendKeys, platform)}</div>
       </div>
     </div>
   );

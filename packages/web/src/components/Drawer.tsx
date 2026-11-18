@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 右侧抽屉（base.css 的 .drawer）：Dot 详情、任务单、Agent 都在同一个抽屉里打开，宽 400px。
 // 宽屏（≥ 1200px）把主栏推开，窄屏浮在上面带一层淡阴影。抽屉里可以一层层点进去（useDrawerStack），再返回。
-// Esc 关上（菜单开着时先关菜单，确认框开着时不关抽屉）。
+// 按"关闭抽屉"的快捷键关上（D-278，默认 Esc，在设置的"快捷键"里改）：菜单开着时先关菜单，确认框开着时不关抽屉，
+// 规则见 lib/keybindings.ts 的 globalActionFor。
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { kbText, t } from "../i18n/zh.ts";
+import { currentPlatform, formatBinding, globalActionForEvent, useKeybindings } from "../lib/keybindings.ts";
 import { IconButton } from "./Button.tsx";
 
 interface DrawerCtx {
@@ -75,8 +78,8 @@ export function Drawer({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (globalActionForEvent(e) !== "drawer.close") return;
+      e.preventDefault();
       onClose();
     };
     document.addEventListener("keydown", onKey);
@@ -113,6 +116,8 @@ export function DrawerPanel({
   children?: ReactNode;
 }) {
   const ctx = useContext(DrawerContext);
+  const closeKey = useKeybindings().bindings["drawer.close"][0];
+  const closeLabel = closeKey ? kbText.closeWith(formatBinding(closeKey, currentPlatform())) : t.common.close;
   return (
     <div className="drawer-panel">
       <header className="drawer-head">
@@ -121,7 +126,7 @@ export function DrawerPanel({
         {title && <span className="title">{title}</span>}
         <span className="drawer-tools">
           {tools}
-          {ctx && <IconButton icon="x" label="关闭（Esc）" className="close" onClick={ctx.onClose} data-drawer-focus="" />}
+          {ctx && <IconButton icon="x" label={closeLabel} className="close" onClick={ctx.onClose} data-drawer-focus="" />}
         </span>
       </header>
       <div className="drawer-body">{children}</div>
