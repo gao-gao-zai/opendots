@@ -126,7 +126,9 @@ function onTurnTerminal(d: Draft, a: Agent, ev: Extract<AgentEvent, { type: "tur
   if (!turn) return skip(d, ev.turnId, "不认识的轮次");
   if (turn.status !== "running") return skip(d, ev.turnId, "这一轮已经结束");
   const failure = ev.failure;
-  d.put("agentTurns", { ...turn, status: ev.status, completedAt: d.now, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId, failure });
+  // 进了队列的插话（m4-spec 5.8）：runner 等推进去的都处理完才结束这一轮，被中断停下的它自己说明，这里清空。
+  const steers = turn.queuedSteers?.length ? { queuedSteers: [] } : {};
+  d.put("agentTurns", { ...turn, status: ev.status, completedAt: d.now, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId, failure, ...steers });
   if (a.status === "stopping") return; // 由停止流程处理（4.5）
   if (a.currentTurnId !== turn.id) return;
   releaseLiveRequests(d, a.id, "这一轮已结束", turn.id);
@@ -168,7 +170,7 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
           deliverToAgentDot(d, next, "agent_error", "platform", `Agent 的沙箱和预期不一致，已关闭：${ev.message ?? ""}`);
           return;
         }
-        setAgent(d, a.id, { nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true });
+        setAgent(d, a.id, { nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true, ...(a.nativeThreadPending ? { nativeThreadPending: false } : {}) });
         return;
       }
       case "turn.updated": {

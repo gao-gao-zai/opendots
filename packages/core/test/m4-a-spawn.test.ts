@@ -419,6 +419,88 @@ describe("能力降级（6.2）", () => {
     expect(s.pending("agent.ensure_session", (e) => (e.body.payload as { agentId?: string }).agentId === b)).toHaveLength(1);
   });
 
+  it("Claude 预先定下的会话编号开失败了：下一轮不恢复它，用新编号开新会话、附接续说明；开成功之后照常恢复（5.4）", () => {
+    const { s, rootWs } = setup();
+    ensureBuiltin(s);
+    enableClaude(s);
+    const a = create(s, rootWs, { runtimeId: CLAUDE_RUNTIME_ID }).agentId;
+    const first = startOf(s, a).sessionId!;
+    expect(s.get("agents", a)).toMatchObject({ nativeThreadId: first, nativeThreadPending: true });
+    archiveAgent(s, a);
+    expect(s.get("agents", a).nativeThreadPending).toBe(false);
+    s.run("user", { type: "agent.reopen", payload: { agentId: a } });
+    const mine = (e: { body: { payload: unknown } }) => (e.body.payload as { agentId?: string }).agentId === a;
+    // 重新打开后开新会话（带接续说明）：编号进程起来之前就记下了，开失败了也还记着，但标着"没开起来过"。
+    s.run("user", { type: "agent.message.send", payload: { agentId: a, text: "再检查一遍", from: "user" } });
+    const second = startOf(s, a).sessionId!;
+    s.fail(s.one("agent.start", mine), "Claude CLI 没有起来");
+    expect(s.get("agents", a)).toMatchObject({ status: "failed", nativeThreadId: second, nativeThreadPending: true });
+    // 再发一条：不去恢复 second，用新编号开新会话，接续说明照样附上。
+    s.run("user", { type: "agent.message.send", payload: { agentId: a, text: "好了，再试一次", from: "user" } });
+    expect(s.pending("agent.ensure_session", mine)).toHaveLength(0);
+    const third = startOf(s, a);
+    expect(third.sessionId).not.toBe(second);
+    expect(third.text).toContain("【平台的接续说明】");
+    expect(s.get("agents", a)).toMatchObject({ nativeThreadId: third.sessionId, nativeThreadPending: true });
+    s.succeed(s.one("agent.start", mine), { nativeThreadId: third.sessionId!, processId: "prc_c3", headCommit: "c0ffee" });
+    expect(s.get("agents", a)).toMatchObject({ nativeThreadId: third.sessionId, nativeThreadPending: false });
+    // 开起来过的会话：进程空闲关掉以后，下一轮恢复它。
+    const proc = started(s, a);
+    s.ingest(a, { type: "turn.updated", turnId: s.get("agents", a).currentTurnId!, status: "running", nativeTurnId: "t1" });
+    report(s, a);
+    endTurn(s, a);
+    s.run("process", { type: "process.exited", payload: { processId: proc, exitCode: 0, terminateReason: "idle_close" } });
+    s.run("user", { type: "agent.message.send", payload: { agentId: a, text: "最后一件事", from: "user" } });
+    expect(s.pending("agent.start", mine)).toHaveLength(0);
+    expect(s.one("agent.ensure_session", mine)).toBeTruthy();
+  });
+
+  it("Claude 进了队列的插话：记在这一轮上；轮次正常结束就清空；进程意外退出、停止时轮次没结束的列为没送到；Codex 照旧", () => {
+    const { s, dotId, rootWs } = setup();
+    ensureBuiltin(s);
+    enableClaude(s);
+    const steerAndAccept = (agentId: string, text: string) => {
+      s.run("dot", { type: "agent.message.send", payload: { agentId, text, mode: "steer", from: "dot" } });
+      const eff = s.one("agent.steer", (e) => (e.body.payload as { agentId?: string }).agentId === agentId);
+      s.succeed(eff, { steerResult: "steered", outboxIds: (eff.body.payload as { outboxIds: string[] }).outboxIds });
+      return s.get("agentTurns", s.get("agents", agentId).currentTurnId!);
+    };
+    // 正常结束：清空，不报没送到。
+    const a = spawn(s, dotId, rootWs, { runtimeId: CLAUDE_RUNTIME_ID, preset: "read_only" });
+    s.run("user", { type: "request.respond", payload: { requestId: a.approvalRequestId!, by: "user", optionId: "approve" } });
+    boot(s, a.agentId);
+    started(s, a.agentId);
+    const t1 = steerAndAccept(a.agentId, "顺便看看测试");
+    expect(s.get("agents", a.agentId).outbox).toEqual([]);
+    expect(t1.queuedSteers!.map((m) => m.text)).toEqual(["顺便看看测试"]);
+    report(s, a.agentId);
+    endTurn(s, a.agentId);
+    expect(s.get("agentTurns", t1.id).queuedSteers).toEqual([]);
+    // 进程意外退出：没送到的插话写进出错说明。
+    const b = spawn(s, dotId, rootWs, { runtimeId: CLAUDE_RUNTIME_ID, preset: "read_only", dedupeKey: "b" });
+    s.run("user", { type: "request.respond", payload: { requestId: b.approvalRequestId!, by: "user", optionId: "approve" } });
+    boot(s, b.agentId);
+    const pb = started(s, b.agentId);
+    const t2 = steerAndAccept(b.agentId, "把 CHANGELOG 也改了");
+    s.run("process", { type: "process.exited", payload: { processId: pb, exitCode: 1, terminateReason: null } });
+    expect(deliveries(s, dotId, "agent_error").at(-1)!.text).toContain("这些插话进了 Agent 的队列、还没被处理，没有送到：\n- 把 CHANGELOG 也改了");
+    expect(s.get("agentTurns", t2.id)).toMatchObject({ status: "failed", queuedSteers: [] });
+    // 停止：轮次没等到结束进程就没了，插话列进"没有发出去"。
+    const c = spawn(s, dotId, rootWs, { runtimeId: CLAUDE_RUNTIME_ID, preset: "read_only", dedupeKey: "c" });
+    s.run("user", { type: "request.respond", payload: { requestId: c.approvalRequestId!, by: "user", optionId: "approve" } });
+    boot(s, c.agentId);
+    const pc = started(s, c.agentId);
+    steerAndAccept(c.agentId, "再加一节");
+    s.run("user", { type: "agent.stop", payload: { agentId: c.agentId, by: "user" } });
+    s.run("process", { type: "process.exited", payload: { processId: pc, exitCode: null, terminateReason: "stop" } });
+    expect(s.get("agents", c.agentId).status).toBe("stopped");
+    expect(deliveries(s, dotId, "agent_stopped").at(-1)!.text).toContain("这些消息没有发出去：\n- 再加一节");
+    // Codex：插话当场送达，不记。
+    const x = spawn(s, dotId, rootWs, { preset: "read_only", dedupeKey: "x" });
+    boot(s, x.agentId);
+    expect(steerAndAccept(x.agentId, "顺便").queuedSteers).toBeUndefined();
+  });
+
   it("重新打开的 ACP Agent：会话文件随状态目录删了，开新会话、附接续说明", () => {
     const { s, rootWs } = setup();
     ensureBuiltin(s);
