@@ -51,11 +51,20 @@ class FakeSession implements AgentSession {
   readonly nativeThreadId: string;
   exits: ((i: { code: number | null; signal: string | null }) => void)[] = [];
   closed = 0;
+  events: ((e: AgentEvent, seq: number) => void)[] = [];
+  outputs: ((d: OutputDelta) => void)[] = [];
   constructor(id: string) {
     this.nativeThreadId = id;
   }
-  onEvent(_l: (e: AgentEvent, seq: number) => void) {}
-  onOutput(_l: (d: OutputDelta) => void) {}
+  onEvent(l: (e: AgentEvent, seq: number) => void) {
+    this.events.push(l);
+  }
+  onOutput(l: (d: OutputDelta) => void) {
+    this.outputs.push(l);
+  }
+  emit(e: AgentEvent, seq: number) {
+    for (const l of this.events) l(e, seq);
+  }
   onExit(l: (i: { code: number | null; signal: string | null }) => void) {
     this.exits.push(l);
   }
@@ -187,7 +196,7 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
     const body = { ...eff.body, payload: { ...(eff.body as { payload: object }).payload, ...(sessionId ? { sessionId } : {}) } };
     return sup.handlers()["agent.start"]({ ...eff, body } as never, ctx);
   };
-  return { sim, agentId, sup, opened, sessions, tokens, secrets, dataDir, paths, probes, mcpRevoked, terminated, built, drivers, start, ctx };
+  return { sim, agentId, sup, opened, sessions, tokens, secrets, dataDir, paths, probes, mcpRevoked, terminated, built, drivers, start, ctx, submitted };
 }
 
 describe("外部智能体开会话", () => {
@@ -346,6 +355,39 @@ describe("外部智能体开会话", () => {
     expect(di).not.toContain("submit_report");
     expect(di).toContain("【汇报】");
     expect(developerInstructionsFor("codex", true)).toBe(DEVELOPER_INSTRUCTIONS);
+  });
+});
+
+describe("事件按原生顺序入库（第 15 节第 8 条）", () => {
+  const item = (nativeId: string, type: "command" | "assistant_message", output: string | null) => ({
+    id: `itm:${nativeId}`,
+    nativeId,
+    type,
+    status: "completed" as const,
+    text: type === "assistant_message" ? "看完了" : null,
+    command: type === "command" ? "cat big.log" : null,
+    cwd: null,
+    exitCode: null,
+    output,
+    files: null,
+    requestId: null,
+  });
+
+  it("长输出要先写文件：后面同一刻到的事件等它提交完再提交；idle 等排着的都提交完", async () => {
+    const t = setup(DSH);
+    await t.start();
+    const s = t.sessions[0]!;
+    t.submitted.length = 0;
+    const big = "x".repeat(20 * 1024);
+    s.emit({ type: "item.updated", turnId: "turn-1", item: item("tc-1", "command", big) }, 1);
+    s.emit({ type: "item.updated", turnId: "turn-1", item: item("msg-1", "assistant_message", null) }, 2);
+    s.emit({ type: "turn.terminal", turnId: "turn-1", nativeTurnId: null, status: "completed", failure: null }, 3);
+    await t.sup.idle();
+    const seqs = t.submitted.map((c) => (c.body.payload as { seq: number }).seq);
+    expect(seqs).toEqual([1, 2, 3]);
+    const first = (t.submitted[0]!.body.payload as { event: { item: { outputFile: string | null; output: string } } }).event.item;
+    expect(first.outputFile).not.toBeNull();
+    expect(first.output.length).toBe(8 * 1024);
   });
 });
 

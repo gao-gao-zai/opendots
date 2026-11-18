@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 检测（m4-spec 5.4、5.6、7.2）：直接起一个短命的 runner（不经进程管理器），只发 initialize 和 probe，做完关掉
-// 标准输入让它退出。probe 只读初始化结果、模型列表和账号信息，不调模型（runner 另给假密钥和不可达的地址）。
+// 检测（m4-spec 5.4、5.6、7.2）：起一个短命的 runner，只发 initialize 和 probe，做完关掉标准输入让它退出。
+// 进程怎么起由 deps.probeSpawn 给（后台接到进程管理器上：登记、放进容器，崩溃后重启时清理），不给时自己起一个进程组。
+// deps.signal 中止时（平台退出）立刻整组结束，不等超时。probe 只读初始化结果、模型列表和账号信息，不调模型（runner 另给假密钥和不可达的地址）。
 import { spawn as nodeSpawn } from "node:child_process";
 import type { RuntimeStatus } from "@opendots/contracts";
 import { RUNNER_ERRORS, type InitializeResult } from "@opendots/claude-runner/protocol";
@@ -19,6 +20,17 @@ import {
 
 /** 检测结果（interfaces：RuntimeStatus 去掉 probedAt）。 */
 export type RuntimeProbeOutcome = Omit<RuntimeStatus, "probedAt">;
+
+/** 检测的依赖：驱动的依赖，加上中止信号（平台退出时执行器中止动作）。 */
+export type ClaudeProbeDeps = ClaudeDriverDeps & { signal?: AbortSignal };
+
+/** 检测被中止（deps.signal）。 */
+export class ClaudeProbeAbortedError extends Error {
+  constructor() {
+    super("检测被中止");
+    this.name = "ClaudeProbeAbortedError";
+  }
+}
 
 /**
  * 起检测用的 runner。POSIX 上让它自己一个进程组：超时强杀时连它起的 claude 一起杀，不留孤儿（第 15 节第 15 条）。
@@ -93,10 +105,12 @@ const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 
 /**
  * 检测一个 Claude 条目：SDK 装了没有、三个版本、认证、模型（m4-spec 7.2）。
- * `deps.processes` 不用：进程管理器会给每个进程提交 process.started，检测的进程不属于任何 Agent。
+ * 中止时抛 ClaudeProbeAbortedError。
  */
-export async function probeClaudeRuntime(deps: ClaudeDriverDeps): Promise<RuntimeProbeOutcome> {
+export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<RuntimeProbeOutcome> {
   if (!deps.sdkEntry) return outcome("not_installed", "还没有安装 Claude Agent SDK");
+  const signal = deps.signal;
+  if (signal?.aborted) throw new ClaudeProbeAbortedError();
   const logger = deps.logger ?? silentAdapterLogger;
   const timers: Timers = deps.timers ?? { setTimeout, clearTimeout };
   const timeoutMs = deps.probeTimeoutMs ?? 90_000;
@@ -138,14 +152,24 @@ export async function probeClaudeRuntime(deps: ClaudeDriverDeps): Promise<Runtim
   };
 
   let timer: unknown;
+  let onAbort: (() => void) | null = null;
   try {
     const timeout = new Promise<never>((_, reject) => {
       timer = timers.setTimeout(() => reject(new ProbeTimeout(timeoutMs)), timeoutMs);
     });
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        killGroup(child);
+        reject(new ClaudeProbeAbortedError());
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+    });
     const p = run();
     p.catch(() => {});
-    return await Promise.race([p, timeout]);
+    return await Promise.race([p, timeout, aborted]);
   } catch (e) {
+    if (e instanceof ClaudeProbeAbortedError) throw e;
     const stderr = t.stderrText();
     const withStderr = (m: string) => (stderr ? `${m}\n${stderr.slice(-1500)}` : m);
     if (e instanceof RunnerRpcError) {
@@ -158,7 +182,17 @@ export async function probeClaudeRuntime(deps: ClaudeDriverDeps): Promise<Runtim
     return outcome("error", withStderr(errorMessage(e)));
   } finally {
     if (timer !== undefined) timers.clearTimeout(timer);
-    await shutdown(child, t.exited, timers);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    // 中止时已经整组结束了，不再等宽限期
+    if (!signal?.aborted) await shutdown(child, t.exited, timers);
+  }
+}
+
+function killGroup(child: ProbeChild): void {
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // 组里已经没有进程
   }
 }
 
@@ -177,17 +211,10 @@ async function shutdown(child: ProbeChild, exited: Promise<unknown>, timers: Tim
   } catch {
     // 已经关了
   }
-  const killGroup = (): void => {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // 组里已经没有进程
-    }
-  };
   const late = new Promise<"late">((r) => {
     timers.setTimeout(() => r("late"), PROBE_KILL_GRACE_MS);
   });
-  void late.then(killGroup);
+  void late.then(() => killGroup(child));
   const r = await Promise.race([exited.then(() => "done" as const), late]);
-  if (r === "done") killGroup();
+  if (r === "done") killGroup(child);
 }

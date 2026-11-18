@@ -62,7 +62,9 @@ import { createProcessManager, type PlatformProcessManager, type ProcessManagerD
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
 import { memoryDirProblem, MemoryRepoWriter, rebuildReposAfterPurge } from "./memory/index.ts";
 import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
-import { createRedactor, type Redactor } from "./secrets/redact.ts";
+import { managedProbeSpawn } from "./runtimes/probe-spawn.ts";
+import { RedactingOutputFeed } from "./secrets/output-redact.ts";
+import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
@@ -226,6 +228,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let vaultRef: FileSecretVault | null = null;
   const redactText = (t: string): string => tokenRedactor().text(vaultRef ? vaultRef.redactText(t) : t);
   const redactBody = (b: EventBody): EventBody => tokenRedactor().event(vaultRef ? vaultRef.redact(b) : b);
+  // 流式输出脱敏时认的值（密钥库的值、代理令牌含刚作废的）：两边都没变时用同一个数组
+  let secretValuesCache: { vault: readonly SecretValue[] | null; version: number; values: string[] } | null = null;
+  const secretValues = (): readonly string[] => {
+    const v = vaultRef ? vaultRef.values() : null;
+    if (secretValuesCache?.vault !== v || secretValuesCache.version !== proxyTokens.version) {
+      secretValuesCache = { vault: v, version: proxyTokens.version, values: [...(v ?? []).map((x) => x.value), ...proxyTokens.values()] };
+    }
+    return secretValuesCache.values;
+  };
   const logger = redactingLogger(opts.logger ?? consoleLogger, redactText);
   // 主密钥文件和数据目录分开放（D-78 第 2 点）：旧位置的先搬过来。在拿到实例锁之后做。
   prepareMasterKeyFile(paths, logger);
@@ -250,6 +261,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const store = new SqliteStore(db);
   const effectStore = new SqliteEffectStore(db.raw);
   const output = new MemoryOutputFeed();
+  // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
+  const redactedOutput = new RedactingOutputFeed({ inner: output, redactText, secretValues });
   const webSessions = new SqliteWebSessionStore(db);
   const activity = new InMemoryActivityTracker();
 
@@ -389,6 +402,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     logger: adapterLogger("claude"),
     // 检测用的 runner 的环境变量：白名单，不联网、不带密钥（m4-spec 9.3），不读当前进程的环境
     probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
+    // 检测进程经进程管理器起：登记、放进容器，平台崩溃后重启时按记录清理（第 15 节第 15 条）
+    probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
   });
   // 检测进程的环境变量：和外部智能体一样按白名单从平台环境取（不联网、不带密钥，m4-spec 9.3），不读当前进程的环境
   const acpDeps = (rt: AgentRuntime): AcpDriverDeps => ({
@@ -396,6 +411,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     runtime: rt,
     logger: adapterLogger("acp"),
     probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
+    probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
   });
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
@@ -493,7 +509,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       sink: bus,
       clock,
       paths,
-      output,
+      output: redactedOutput,
       activity,
       mcp: { url: () => mcpUrl, issueToken: (a, g) => mcp.issueToken(a, g), revokeAgent: (a) => mcp.revokeAgent(a) },
       processes,
@@ -953,6 +969,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       await mcp.stop().catch(() => {});
       await modelProxy.stop().catch(() => {});
       try {
+        // 已经收到的适配器事件提交完再关数据库
+        await supervisor.idle().catch(() => {});
         await bus.idle();
         db.close();
       } finally {

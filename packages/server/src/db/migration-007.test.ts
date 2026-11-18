@@ -95,7 +95,7 @@ describe("007_agent_runtimes.sql", () => {
 
   it("里程碑 3 的库跑 007：新表是空的；再跑一遍什么都不做", () => {
     const db = m3Database();
-    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql"]);
+    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql", "008_process_owner_runtime.sql"]);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM agent_runtimes")?.n).toBe(0);
     expect(runMigrations(db)).toEqual([]);
   });

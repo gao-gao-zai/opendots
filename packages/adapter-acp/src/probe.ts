@@ -2,7 +2,8 @@
 // ACP 条目的检测（m4-spec 7.2、4.8）：协议版本、能力（6.1）、版本；内置 dsh 另跑 `dsh --version`，
 // 再在临时目录、临时 DSH_HOME 里开一个会话读模型列表，读完连目录一起删掉。检测不调模型：
 // 给 dsh 的是假密钥和一个连不上的地址（fetch 禁用的 9 号端口，dsh 只对官方地址拉模型列表）。
-// 这几个进程不经过进程管理器（照 Codex 的检测），各有超时，结束时连进程组一起结束。
+// 进程怎么起由调用方给（probeSpawn：后台接到进程管理器上，登记、放进容器，崩溃后重启时清理）；不给时自己起，
+// 单独一个进程组。各步有超时；deps.signal 中止时（平台退出）立刻结束进程，不等超时。
 import { spawn as nodeSpawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,6 +75,8 @@ export interface AcpProbeDeps {
   nodePath?: string;
   /** 每一步的超时，默认 60 秒（dsh 冷启动约 8 秒）。 */
   probeTimeoutMs?: number;
+  /** 中止检测（平台退出时执行器中止动作）：结束检测进程，不等超时。 */
+  signal?: AbortSignal;
 }
 
 /** 检测进程默认带的环境变量：只有这几项，没有密钥和代理设置（m4-spec 9.3）。 */
@@ -184,16 +187,35 @@ class ProbeTimeout extends Error {
   }
 }
 
-function withTimeout<T>(timers: NonNullable<AcpProbeDeps["timers"]>, ms: number, what: string, p: Promise<T>): Promise<T> {
+/** 检测被中止（deps.signal）。 */
+export class ProbeAbortedError extends Error {
+  constructor() {
+    super("检测被中止");
+    this.name = "ProbeAbortedError";
+  }
+}
+
+function withTimeout<T>(timers: NonNullable<AcpProbeDeps["timers"]>, ms: number, what: string, p: Promise<T>, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const t = timers.setTimeout(() => reject(new ProbeTimeout(what, ms)), ms);
+    const onAbort = () => {
+      timers.clearTimeout(t);
+      reject(new ProbeAbortedError());
+    };
+    const t = timers.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new ProbeTimeout(what, ms));
+    }, ms);
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
     p.then(
       (v) => {
         timers.clearTimeout(t);
+        signal?.removeEventListener("abort", onAbort);
         resolve(v);
       },
       (e: unknown) => {
         timers.clearTimeout(t);
+        signal?.removeEventListener("abort", onAbort);
         reject(e);
       },
     );
@@ -232,6 +254,7 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
   const nodePath = deps.nodePath ?? process.execPath;
   const timeoutMs = deps.probeTimeoutMs ?? 60_000;
   const isDsh = isDshRuntime(runtime);
+  const signal = deps.signal;
   const out: RuntimeProbeOutcome = {
     state: "unknown",
     version: null,
@@ -253,7 +276,12 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
       : `找不到智能体程序 ${launch.command}：${e.message}`,
   });
 
+  if (signal?.aborted) throw new ProbeAbortedError();
   const dir = await mkdtemp(join(deps.tmpRoot || tmpdir(), "acp-probe-"));
+  // 中止时立刻结束正在跑的检测进程（整组），后面的等待都以 ProbeAbortedError 结束
+  let running: ProbeChild | null = null;
+  const onAbort = () => running?.kill("SIGKILL");
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const baseEnv = { ...(deps.probeEnv ?? defaultProbeEnv()) };
     // 和开会话一样：只有 dsh 不给 TMPDIR（D-275）。
@@ -263,15 +291,17 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
     if (isDsh) {
       const cmd = resolveCommand(launch.command, ["--version"], nodePath);
       const child = spawn(cmd.command, cmd.args, { env: baseEnv, cwd: dir });
+      running = child;
       const io = probeIo(child);
       let stdout = "";
       io.onStdout((c) => (stdout += c));
       io.closeStdin();
       let r: { code: number | null; signal: string | null };
       try {
-        r = await withTimeout(timers, timeoutMs, "dsh --version ", io.exited);
+        r = await withTimeout(timers, timeoutMs, "dsh --version ", io.exited, signal);
       } catch (e) {
         child.kill("SIGKILL");
+        if (e instanceof ProbeAbortedError) throw e;
         return { ...out, state: "error", message: `读 DeepSeek Harness 的版本失败：${errorMessage(e)}` };
       }
       // 领头的进程退了，组里留下的（如果有）一并结束，不留孤儿。
@@ -307,14 +337,23 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
       });
     }
     const cmd = resolveCommand(launch.command, args, nodePath);
+    if (signal?.aborted) throw new ProbeAbortedError();
     const child = spawn(cmd.command, cmd.args, { env, cwd: launchDir });
+    running = child;
     const io = probeIo(child);
     const session = new AcpSession({ agentId: `probe:${runtime.id}`, generation: 0, child: io, logger, toolMap: null, timers });
     try {
       let init: acp.InitializeResponse;
       try {
-        init = await withTimeout(timers, timeoutMs, "ACP initialize ", Promise.race([session.initialize(), io.exited.then(() => Promise.reject(new Error("智能体进程退出了")))]));
+        init = await withTimeout(
+          timers,
+          timeoutMs,
+          "ACP initialize ",
+          Promise.race([session.initialize(), io.exited.then(() => Promise.reject(new Error("智能体进程退出了")))]),
+          signal,
+        );
       } catch (e) {
+        if (e instanceof ProbeAbortedError) throw e;
         const se = io.spawnError();
         if (isNotFound(se)) return notFound(se!);
         if (e instanceof AcpProtocolVersionError) return { ...out, state: "error", message: `${name}：${e.message}，不能用` };
@@ -337,6 +376,7 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
             timeoutMs,
             "读模型列表",
             session.connection.agent.request(acp.methods.agent.session.new, { cwd: ws, mcpServers: [] }),
+            signal,
           );
           const model = findCategory(r.configOptions, "model");
           const effort = findCategory(r.configOptions, "thought_level");
@@ -346,6 +386,7 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
             await withTimeout(timers, 5_000, "session/close ", session.connection.agent.request(acp.methods.agent.session.close, { sessionId: r.sessionId })).catch(() => {});
           }
         } catch (e) {
+          if (e instanceof ProbeAbortedError) throw e;
           return { ...out, state: "error", message: `读 DeepSeek Harness 的模型列表失败：${describeError(e)}` };
         }
         if (out.models.length === 0) messages.push("DeepSeek Harness 没有给出模型列表");
@@ -353,10 +394,13 @@ export async function probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeO
       if (out.versionMessage) messages.unshift(out.versionMessage);
       return { ...out, state: "ready", message: messages.length ? messages.join("；") : null };
     } finally {
-      await stopProbe(child, io, timers).catch((e: unknown) => logger.warn("结束检测进程失败", { runtimeId: runtime.id, error: errorMessage(e) }));
+      // 中止时已经整组结束了，不再等宽限期
+      if (signal?.aborted) child.kill("SIGKILL");
+      else await stopProbe(child, io, timers).catch((e: unknown) => logger.warn("结束检测进程失败", { runtimeId: runtime.id, error: errorMessage(e) }));
       session.connection.close();
     }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     await rm(dir, { recursive: true, force: true }).catch((e: unknown) => logger.warn("删除检测用的临时目录失败", { dir, error: errorMessage(e) }));
   }
 }

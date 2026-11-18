@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 迁移 008（第 15 节第 15 条）：processes.owner_kind 加 'runtime'（检测外部智能体条目的短命进程也登记，崩溃后重启时按记录清理）。
+// 跑完 007 的库跑 008：表重建，已有的进程记录原样留着；新的 CHECK 认 runtime，照样拦住不认识的值；再跑一遍什么都不做。
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDatabase, type Db } from "./database.ts";
+import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+
+const dirs: string[] = [];
+const dbs: Db[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function migrationsUpTo7(): string {
+  const dir = mkdtempSync(join(tmpdir(), "opendots-m008-"));
+  dirs.push(dir);
+  for (const m of listMigrations().filter((x) => x.version <= 7)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  return dir;
+}
+
+const insert = (db: Db, id: string, ownerKind: string, status = "running") =>
+  db.run(
+    "INSERT INTO processes (process_id, owner_kind, owner_id, agent_id, generation, pid, started_at_os, command_line, container, status, updated_at, payload_json) VALUES (?, ?, 'own', NULL, 0, 42, 'T', 'dsh', 'pgid:42', ?, 'T', '{}')",
+    id,
+    ownerKind,
+    status,
+  );
+
+describe("008_process_owner_runtime.sql", () => {
+  it("跑完 007 的库跑 008：老记录原样留着，认 runtime，不认识的照样拦住；再跑一遍什么都不做", () => {
+    const db = openDatabase(":memory:", { migrate: false });
+    dbs.push(db);
+    runMigrations(db, { dir: migrationsUpTo7() });
+    insert(db, "prc_old", "agent");
+    expect(() => insert(db, "prc_rt0", "runtime")).toThrow();
+    expect(runMigrations(db)).toEqual(["008_process_owner_runtime.sql"]);
+    expect(db.all("SELECT process_id AS id, owner_kind AS k, status FROM processes")).toEqual([{ id: "prc_old", k: "agent", status: "running" }]);
+    insert(db, "prc_rt1", "runtime");
+    expect(() => insert(db, "prc_bad", "nobody")).toThrow();
+    expect(() => insert(db, "prc_bad2", "runtime", "zombie")).toThrow();
+    expect(runMigrations(db)).toEqual([]);
+  });
+
+  it("空库跑完全部迁移，表结构和跑完 007 再跑 008 的一样", () => {
+    const fresh = openDatabase(":memory:");
+    const upgraded = openDatabase(":memory:", { migrate: false });
+    dbs.push(fresh, upgraded);
+    runMigrations(upgraded, { dir: migrationsUpTo7() });
+    runMigrations(upgraded);
+    const sql = (db: Db) => db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")?.sql;
+    expect(sql(upgraded)).toBe(sql(fresh));
+    expect(sql(fresh)).toContain("'runtime'");
+  });
+});

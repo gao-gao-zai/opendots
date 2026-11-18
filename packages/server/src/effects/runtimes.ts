@@ -38,6 +38,40 @@ export interface RuntimeInstallOutcome {
   finishedAt: string;
 }
 
+/** 动作被中止（平台退出）：不提交结果，执行器把它留到下次启动（executor 的 stop({ abort: true })）。 */
+export class RuntimeEffectAborted extends Error {
+  constructor(what: string) {
+    super(`${what}被中止（平台在退出）`);
+    this.name = "RuntimeEffectAborted";
+  }
+}
+
+/**
+ * 等 p，中止信号一来就不等了（检测的函数可能不理信号，比如测试里换上的假检测）：app.stop 不用等检测自己超时。
+ * p 后来的结果、错误都吞掉。
+ */
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined, what: string): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new RuntimeEffectAborted(what));
+    if (signal.aborted) {
+      p.catch(() => {});
+      return onAbort();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
 /** 检测失败时的结果：不拿 null 冲掉上一次检测出的版本、模型和能力，只把状态标成 error 并写明原因。 */
 export function probeFailureStatus(prev: RuntimeStatus | null | undefined, message: string): RuntimeProbeOutcome {
   return {
@@ -97,34 +131,41 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
     if (r.status === "rejected") deps.logger?.warn("检测结果被拒绝", { runtimeId, message: r.message });
   };
 
-  /** 检测一个 Claude 或 ACP 条目。ACP 的检测另起一个短命的智能体进程，给它一个用完就删的临时目录。 */
-  const probeExternal = async (rt: AgentRuntime, effectId: string): Promise<RuntimeProbeOutcome> => {
+  /**
+   * 检测一个 Claude 或 ACP 条目。检测进程经进程管理器起（acpDeps、claudeDeps 里的 probeSpawn，第 15 节第 15 条）；
+   * ACP 的另给一个用完就删的临时目录（在 `<临时目录>/runs` 下，崩溃留下的启动时整个删掉）。
+   * 中止信号一来就不等了（平台退出），检测函数收到同一个信号，自己结束检测进程。
+   */
+  const probeExternal = async (rt: AgentRuntime, effectId: string, signal: AbortSignal | undefined): Promise<RuntimeProbeOutcome> => {
     try {
-      if (rt.kind === "claude") return await bindings.probeClaudeRuntime(deps.claudeDeps(rt));
+      if (rt.kind === "claude") return await untilAborted(bindings.probeClaudeRuntime({ ...deps.claudeDeps(rt), ...(signal ? { signal } : {}) }), signal, "检测");
       const tmpRoot = join(paths.tmpDir, "runs", tmpName(`runtime-probe:${rt.id}:${effectId}`));
       await ensureDir(tmpRoot);
       try {
-        return await bindings.probeAcpRuntime({ ...deps.acpDeps(rt), tmpRoot });
+        return await untilAborted(bindings.probeAcpRuntime({ ...deps.acpDeps(rt), tmpRoot, ...(signal ? { signal } : {}) }), signal, "检测");
       } finally {
         await removeDir(tmpRoot).catch(() => {});
       }
     } catch (e) {
+      if (signal?.aborted) throw e instanceof RuntimeEffectAborted ? e : new RuntimeEffectAborted("检测");
       return probeFailureStatus(rt.status, `检测失败：${errText(e)}`);
     }
   };
 
-  const probe = async (runtimeId: string, effectId: string): Promise<void> => {
+  const probe = async (runtimeId: string, effectId: string, signal?: AbortSignal): Promise<void> => {
     const rt = store.get("agentRuntimes", runtimeId);
     // 条目在排队期间删掉了：没有要检测的
     if (!rt) return;
     if (rt.kind === "codex") return deps.probeCodex();
-    await submitProbeResult(runtimeId, await probeExternal(rt, effectId), `cmd:rtprobe:${effectId}`);
+    const outcome = await probeExternal(rt, effectId, signal);
+    if (signal?.aborted) throw new RuntimeEffectAborted("检测");
+    await submitProbeResult(runtimeId, outcome, `cmd:rtprobe:${effectId}`);
   };
 
   return {
-    "runtime.probe": async (e) => {
+    "runtime.probe": async (e, ctx) => {
       const { effectId, body } = e as ProbeEffect;
-      await probe(body.payload.runtimeId, effectId);
+      await probe(body.payload.runtimeId, effectId, ctx.signal);
       return {};
     },
 
@@ -168,7 +209,7 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
       if (r.status === "rejected") deps.logger?.warn("安装结果被拒绝", { runtimeId: rt.id, message: r.message });
       deps.onInstallResult?.(rt.id, { ok, message, needsChecksumConfirm, finishedAt: clock.now() });
       // 装完接着检测（m4-spec 13.1）：按提交后的条目（启动命令可能换了）。
-      if (ok) await probe(rt.id, `${effectId}:after-install`);
+      if (ok) await probe(rt.id, `${effectId}:after-install`, ctx.signal);
       return {};
     },
   };

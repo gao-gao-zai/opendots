@@ -388,6 +388,8 @@ export class Scenario {
       const before = this.app.store.lastSequence();
       this.clock?.runDue();
       await this.codex.idle();
+      // 适配器事件按原生顺序排队提交（长输出先写文件），等排着的都提交完
+      await this.app.supervisor.idle();
       await this.app.bus.idle();
       await this.app.executor.drain();
       for (const d of this.app.store.find("dots", {})) await this.app.dots.whenIdle(d.id);
