@@ -1,6 +1,6 @@
 # 里程碑 4 实现笔记（草稿）
 
-记录写代码时对 `m4-spec.md`（v0.2）的补充和细化：spec 没写到、写得和代码对不上、或者实现时必须定下来的细节。实现中定下的、改变了行为的选择另记为 `decisions.md` 的 D-276、D-277（D-256～D-275 是写 spec 时定的）。现在写到 main 的 `6225df0`：A–D 块、F 块（场景 90–107）、E1/E2（网页）、整体审查的修正都已合入。真实模型验收还没跑（见"真实验收（待补）"）。
+记录写代码时对 `m4-spec.md`（v0.2）的补充和细化：spec 没写到、写得和代码对不上、或者实现时必须定下来的细节。实现中定下的、改变了行为的选择另记为 `decisions.md` 的 D-276、D-277（D-256～D-275 是写 spec 时定的）。现在写到 main 的 `6225df0`：A–D 块、F 块（场景 90–107）、E1/E2（网页）、整体审查的修正都已合入。真实模型验收：DeepSeek Harness 通过，Claude 没有用真模型验收过（见"真实验收"）。
 
 ## 做了什么、代码在哪里
 
@@ -77,9 +77,79 @@
 - **`FakeClaudeRunner` 没有打断通知。** 场景里测不到"打断时 CLI 回的说明"。
 - **旧样式没清。** 见 handoff 的"待清理"。
 
-## 真实验收（待补）
+## 真实验收
 
-TODO：真实验收要先征得你的同意（D-272），跑完后把结果填在这里：
+2026-11-18，你同意后跑的（D-272）。脚本是 `packages/testkit/e2e/real-m4-acceptance.ts`，流程在 `m4-acceptance/run.ts`。
 
-- DeepSeek Harness：用你的 DeepSeek 密钥、经代理跑一小轮；验证汇报、权限请求、中断、恢复，以及 acp 验证第 8 节的几个问题。每一步的花费和结果。
-- Claude：**Claude 没有用真模型验收过**，要你提供 Anthropic API 密钥才能验。没有密钥就只有离线验证（假的 runner；设了 `OPENDOTS_CLAUDE_SDK_DIR` 时用真的 runner 加 SDK 自带的 claude 对着假 Messages API 跑）。网页和 handoff 都要写明这一点。
+### DeepSeek Harness：通过
+
+- **结果：** 85 项检查全过，0 项没验证到。
+- **用量：** 模型 DeepSeek-V4.1-Flash（dsh 的默认）；模型请求 11 次，估算 $0.0040；整个流程 73 秒。
+- **环境：** 临时数据目录和临时 HOME，端口不是 7787，进程隔离用 systemd。
+- **密钥：** 只读一次，加密存进密钥库。dsh 拿到的是代理令牌和本机代理地址。跑完删了主密钥，扫描环境变量、进程命令行、数据目录、日志、ACP 记录、报告，都没有密钥原文。
+
+每一步：
+
+1. **检测：** dsh 0.2.2-rc.1 检测到 ready，有模型列表和思考强度，汇报走 MCP。
+   - 这次没经平台安装：npm 在这台机器上连 registry 超时（ETIMEDOUT，以前装 dsh 时也要试好几次）。改用已经装好的同一版本（`OPENDOTS_E2E_DSH_PREFIX=/tmp/opendots-acp-spike/dsh`），平台把启动命令换成它的入口。
+   - 安装失败时，条目状态显示的是 npm 的报错，这一路是对的。
+2. **汇报和权限请求：** 用户直接派 Agent（`POST /agents`），工作区可写一档。
+   - 7 次工具调用：read、write、bash ×4、submit_report。
+   - 每个调用都映射成了对的条目。
+   - 两个越权命令各出了一个权限请求：批准的那条真的写出了工作区外的文件；拒绝的那条没有执行，工具调用以失败结束。
+   - 汇报经 MCP 的 `submit_report` 交，状态 done。
+3. **开发者指令：** 平台写的 `$DSH_HOME/AGENTS.md` 进了模型上下文（汇报里有标记指令要求的那行）。
+   - dsh 进程的环境：`DSH_PERMISSION_MODE=workspace-write`、关了遥测、没有 `TMPDIR`（D-277）。
+4. **中断：** 跑 `sleep` 时中断。平台发了 `session/cancel`，prompt 回 `cancelled`。
+   - 620 ms 后这一轮以 interrupted 结束，674 ms 后 sleep 进程没了，没有残留。
+   - dsh 进程还在，Agent 可以接着发消息。
+5. **重启后恢复：** 关平台时 dsh 进程和容器一起结束。重启后用 `session/resume` 接上原会话，没有另开新会话。
+   - 追问之前删掉了写出的文件；这一轮只调了 `submit_report`，却答对了文件名、那一行和第一轮读到的口令。答案只能来自会话历史。
+6. **错误文本：** 另建一个用无效密钥的通用 ACP 条目。
+   - prompt 回 JSON-RPC 错误 `-32603`，文字是 `Internal error: turn failed: Authentication Fails, Your api key: ****xxxx is invalid (request_id: …)`。
+   - 这一轮以失败结束（kind 是 `other`）。
+   - 代理记下上游 401，条目标成 needs_auth；内置 dsh 条目不受影响。
+7. **代理用量：** `GET /agents/:id/model-usage` 有数。重启后代理从零记起，追问那一轮也记到了。上游拒绝的请求不算用量。
+
+acp 验证第 8 节的问题，这次看到的：
+
+| 题 | 结果 |
+| --- | --- |
+| 1 顺序 | 权限请求前，同编号的 `tool_call` 已经发出（间隔 0～1 ms），请求里只带 `toolCallId`。平台用 tool_call 补全标题和命令，对上了 |
+| 2 消息 | 助手消息整段发，一条消息一个 chunk；推理也是整段 |
+| 3 cancel | 正在跑的 bash 被杀（674 ms），工具结果是 `Error: tool call aborted`，prompt 回 `cancelled` |
+| 4 字段名 | read：`file_path`；write：`file_path`、`content`；bash：`command`、`description`、`justification`、`sandbox_permissions`、`timeoutMs`。退出码不在字段里，只在失败命令的结果文本里有 `[exit code: N]`（命令条目的 exitCode 记 null） |
+| 5 usage_update | 每次模型请求后一条；`size` 是 1048576，`used` 随对话涨（这次 6.7k→9.4k） |
+| 6 submit_report | 模型照要求调了，参数合规（status、summary、changes、openIssues、decisionsNeeded） |
+| 7 错误文本 | 无效密钥：`-32603`，`turn failed: Authentication Fails, Your api key: … is invalid`。额度用尽、上下文超限、限流这次没碰到，dsh 的这几条识别规则还没有真实样本 |
+| 8 权限 | 选项是 `allow-once`、`reject-once`。批准后命令照常跑；拒绝后工具调用失败，模型接着做别的。只读档和 cancelled 这次没测 |
+| 9 subagent | 没测 |
+| 10 AGENTS.md | 进了上下文 |
+| 11 代理 | 经本机代理转发的 Anthropic 兼容流式接口正常，dsh 自己报的模型列表够用 |
+| 12 resume | 恢复后看得到之前的历史 |
+| 13 延迟和花费 | 11 次请求 $0.0040；缓存命中高（输入 2872、缓存读 81920 token） |
+
+没覆盖的：
+- 平台的 npm 安装这次没在真实网络上成功（见上）；
+- 只读档的越权；
+- 权限请求被取消；
+- subagent；
+- dsh 自动压缩；
+- 额度、上下文、限流的错误文本；
+- image-offload 的 `/v1/files` 路径（m4-spec 9.2）。
+
+验收脚本在真实跑的时候改了两处（`9598388`、`b991223`），都是脚本自己的问题，产品没有问题：
+- 启用后要等检测到 ready。同一条目的检测按顺序排队，改配置之前就开始的那次，结果会晚一点回来，脚本先前把它当成了最终结果。
+- dsh 的 write 参数叫 `file_path`，不叫 `path`。
+
+前两次没有调用模型就停了，花费是 0。第三次跑到底，只有这一项检查不过，用了 11 次请求，约 $0.0073。
+
+### Claude：没有用真模型验收过
+
+**Claude 没有用真模型验收过**：没有 Anthropic API 密钥。
+
+现在只有离线验证：
+- 假的 runner；
+- 设了 `OPENDOTS_CLAUDE_SDK_DIR` 时，用真的 runner 加 SDK 自带的 claude，对着假的 Messages API 跑。
+
+有密钥以后，照 m4-spec 12.6 补验。
