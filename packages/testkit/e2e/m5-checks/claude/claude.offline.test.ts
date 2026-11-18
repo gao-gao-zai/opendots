@@ -70,6 +70,18 @@ describe.skipIf(reason !== null)(`m5 checks, Claude (SDK ${TESTED_SDK_VERSION} /
     expect(r["HOME only"].configFile).toEqual(["<run>/home/.claude.json"]);
   });
 
+  it("V16 补充（5.10 第 4 点）你用 mcp add --scope user 加的 opendots，Dot 和 Agent 的参数下都不加载；放开 strictMcpConfig 时会加载", () => {
+    const r = check("check-v16b-user-mcp-ignored.ts");
+    const v = Object.fromEntries(r.rows.map((x: Any) => [x.variant, x]));
+    for (const k of ["dot", "agent"]) {
+      expect(v[k].userEntryStarted, k).toBe(false);
+      expect(v[k].initMcpServers.map((s: Any) => s.name), k).not.toContain("opendots");
+    }
+    const ctl = v["control: strictMcpConfig false, settingSources [user]"];
+    expect(ctl.userEntryStarted).toBe(true);
+    expect(ctl.initMcpServers.find((s: Any) => s.name === "opendots").source).toBe("user");
+  });
+
   it("V17、V18 tools: [] 加 dontAsk、写全名的 allowedTools：只剩 MCP 工具；名单外的被拒；内置工具都不存在", () => {
     const r = check("check-v17-v18-tools.ts");
     expect(r.dot.firstInit.tools).toEqual(["mcp__opendots_dot__dot_echo", "mcp__opendots_dot__dot_unlisted"]);
