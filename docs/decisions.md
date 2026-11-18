@@ -458,4 +458,13 @@
 | D-272 | **里程碑 4 的真实验收。** dsh 用你的 DeepSeek 密钥跑一小轮，先征得同意。Claude 要你提供 Anthropic API 密钥才能验收；没有就只做离线验证，网页和交接文档写明"没有用真模型验收过"。 | 只有 DeepSeek 密钥。 m4-spec 12.6，第 16 节第 16 题。 |
 | D-273 | **Claude 一直禁用十二个工具。** CronCreate、CronDelete、CronList、ScheduleWakeup、Monitor、Workflow、SendMessage、ListAgents、EnterWorktree、ExitWorktree，加上计划模式的 EnterPlanMode、ExitPlanMode。 | 前十个会在一轮之外继续动作，或者离开工作区，和 OpenDots 的进程管理、工作区管理冲突（claude 验证 7.1）。OpenDots 不用计划模式，ExitPlanMode 的批准会带着改模式。 m4-spec 5.5，第 16 节第 17 题。 |
 | D-274 | **Claude 自动允许的读。** 只读、每步审批、工作区可写三档下，工作区外、不在拒绝读取清单里的 Read 自动允许；清单里的、`/proc` 下的自动拒绝。CLI 里没有 Glob、Grep，工作区外的搜索走 Bash，照档位处理。 | 和 Codex 一致。不这样做，每读一次工作区外的文件都要进你的收件箱。 m4-spec 3.3、9.4，第 16 节第 18 题。 |
-| D-275 | **dsh 不设私有临时目录。** dsh 的沙箱给每条命令一个 tmpfs 的 `/tmp`；私有临时目录在它 `--ro-bind / /` 的根里是只读的，设了反而让 `mktemp`、npm、pytest 写不了。D-170 的私有临时目录只对 Codex 和 Claude。 | acp 验证 4.4、7.3；对抗审查。 m4-spec 4.2，第 16 节第 19 题。 修订 D-170；待你确认。 |
+| D-275 | **dsh 不设私有临时目录。** dsh 的沙箱给每条命令一个 tmpfs 的 `/tmp`；私有临时目录在它 `--ro-bind / /` 的根里是只读的，设了反而让 `mktemp`、npm、pytest 写不了。D-170 的私有临时目录只对 Codex 和 Claude。（这一句不对，已被 D-277 修订：其他 ACP 条目也有私有临时目录。） | acp 验证 4.4、7.3；对抗审查。 m4-spec 4.2，第 16 节第 19 题。 修订 D-170；待你确认。 |
+
+## 三十、里程碑 4 实现时定下的决定
+
+2026-11-18。
+
+| 编号 | 决定 | 依据 |
+| --- | --- | --- |
+| D-276 | **输入框：Enter 发送，Shift+Enter 换行**（像 ChatGPT、Claude）。输入法组字时不发送；Ctrl/⌘+Enter 仍然可用。 | E2 块做新输入框时定的。实现在 `packages/web/src/components/Composer.tsx`，改回去只要把 `ENTER_SENDS` 改成 `false`，一行。 修订 M1 以来"Ctrl+Enter 发送"的做法；待你确认。 |
+| D-277 | **私有临时目录的范围：只有 dsh 不设。** Codex、Claude 和其他通用 ACP 条目的 Agent 都有私有临时目录，作为 `TMPDIR` 交给进程；dsh 的沙箱给每条命令一个 tmpfs 的 `/tmp`，私有临时目录在它里面是只读的，所以不设。 | D-275 最后一句写成"只对 Codex 和 Claude"，和 m4-spec 9.3（"TMPDIR（私有临时目录，D-170；dsh 除外）"）不一致；实现照 9.3（B 块审查修复 `bd1b228`：TMPDIR 只对 dsh 去掉）。D-275 的原文没改，只加了标注。 修订 D-275。 |

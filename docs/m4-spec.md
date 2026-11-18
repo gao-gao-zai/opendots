@@ -631,6 +631,8 @@ D-134 的拒绝读取清单（`~/.ssh`、数据目录、记忆仓库、Codex 的
 | POST | `/api/runtimes/:id/probe` | 重新检测 |
 | POST | `/api/runtimes/:id/install` | 装 SDK（Claude）、装 dsh、装注册表的包，要你在网页上点 |
 | GET | `/api/acp-registry` | 拉一次官方注册表，只在你打开"从注册表添加"时调。后台缓存 10 分钟 |
+| GET | `/api/runtimes/:id/install` | 最近一次安装的结果（只在内存里，重启后丢），网页轮询它，带 `needsChecksumConfirm` （实现时修订，见 m4-impl-notes） |
+| POST | `/api/merges/:id/skip-checks` | 合并前的检查没有沙箱时，你点"不跑检查直接合并"，走命令 `branch.merge.skip_checks`；Dot 不能发（第 10 节）（实现时修订，见 m4-impl-notes） |
 
 - `GET /api/system` 的 `codex` 一块保留，另加 `runtimes`，是每个条目的状态摘要。
 - 设置加 `agents.defaultRuntime`。
@@ -843,4 +845,4 @@ D-134 的拒绝读取清单（`~/.ssh`、数据目录、记忆仓库、Codex 的
 16. **真实验收**：dsh 用你的 DeepSeek 密钥跑一小轮，要你同意。Claude 要你提供 Anthropic API 密钥才能验收；没有就只做离线验证，写明没用真模型验收过。推荐：这样定（第 12.6 节）。
 17. **Claude 禁用的工具**：定时、后台、跨会话、换工作目录的十个工具，加上计划模式的两个，一直禁用。推荐：禁用（第 5.5 节）。
 18. **Claude 自动允许的读**：只读、每步审批、工作区可写三档下，工作区外、不在拒绝读取清单里的 Read 自动允许，和 Codex 一致；CLI 里没有 Glob、Grep。另一个做法是每次读都进你的收件箱。推荐：自动允许（第 3.3 节）。
-19. **dsh 不设私有临时目录**：dsh 的沙箱给每条命令一个自己的 `/tmp`，私有临时目录在它的沙箱里反而是只读的。修订 D-170（只对 Codex、Claude）。推荐：不设（第 4.2 节）。
+19. **dsh 不设私有临时目录**：dsh 的沙箱给每条命令一个自己的 `/tmp`，私有临时目录在它的沙箱里反而是只读的。修订 D-170：只有 dsh 不设，Codex、Claude 和其他 ACP 条目都有（实现时修订，见 m4-impl-notes）（D-277）。推荐：不设（第 4.2 节）。
