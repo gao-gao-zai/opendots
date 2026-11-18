@@ -21,6 +21,7 @@ import {
   decisionLabel,
   groupAnswer,
   groupedResponse,
+  reasonOnlyNetwork,
   requestSummary,
   splitDecisions,
 } from "./RequestCard.tsx";
@@ -145,11 +146,12 @@ describe("Claude 的审批", () => {
     expect(c).toEqual({
       toolName: "Bash",
       target: { label: "命令", value: "npm test" },
-      reason: "跑一遍单元测试\n工作区可写档位下跑命令要你批准",
+      reason: "跑一遍单元测试",
+      why: "工作区可写档位下跑命令要你批准",
       blockedPath: null,
       sessionRules: ["Bash(npm test:*)"],
     });
-    expect(approvalCommand(claudeApproval())).toEqual({ command: "npm test", cwd: null, reason: "跑一遍单元测试\n工作区可写档位下跑命令要你批准", rest: "" });
+    expect(approvalCommand(claudeApproval())).toEqual({ command: "npm test", cwd: null, reason: "跑一遍单元测试", rest: "" });
     expect(claudeApprovalOf(request())).toBeNull();
   });
 
@@ -163,11 +165,16 @@ describe("Claude 的审批", () => {
     expect(requestSummary(claudeApproval())).toBe("等你批准一条命令");
   });
 
-  it("卡片上四个选项都是按钮，写出本会话都允许的规则，不画工具和参数", () => {
+  it("卡片上四个选项都是按钮，本会话都允许的规则在它的悬停提示里，原因在标题行的悬停提示里，不画工具和参数", () => {
     const html = setup()(createElement(RequestCard, { request: claudeApproval() }));
     for (const text of ["批准", "本会话都允许", "拒绝", "拒绝并停止"]) expect(html).toContain(`>${text}</button>`);
     expect(html).toContain("想运行一条命令");
-    expect(html).toContain("<code>Bash(npm test:*)</code>");
+    expect(html).toContain('title="以后这个会话里 Bash(npm test:*) 都不再问"');
+    expect(html).toMatch(/title="[^"]*原因：工作区可写档位下跑命令要你批准/);
+    const body = html.replace(/title="[^"]*"/g, "");
+    expect(body).toContain("跑一遍单元测试");
+    expect(body).not.toContain("档位下跑命令要你批准");
+    expect(body).not.toContain("本会话都允许&quot;");
     expect(html).not.toContain("工具：Bash");
     expect(html).not.toContain("&quot;command&quot;");
   });
@@ -273,6 +280,25 @@ describe("派活批准（m4-spec 3.5）", () => {
   it("每步审批有自己的意思（PRESETS 里有 ask）", () => {
     const html = setup()(createElement(RequestCard, { request: spawn({ preset: "ask", runtimeName: "claude", effectiveNetwork: true, reason: "claude 命令联网挡不住" }) }));
     expect(html).toContain("每步审批：和只读一样");
+  });
+
+  it("理由只是联网开关打开的不另写，联网的后果写一次；批准的按钮写批准派出", () => {
+    expect(reasonOnlyNetwork("codex 联网开关打开")).toBe(true);
+    expect(reasonOnlyNetwork("claude 联网开关打开，也拒绝读取只拦得住一部分")).toBe(false);
+    const html = setup()(
+      createElement(RequestCard, {
+        request: {
+          ...spawn({ network: true, effectiveNetwork: true, runtimeName: "codex", reason: "codex 联网开关打开" }),
+          options: [
+            { id: "approve", label: "批准" },
+            { id: "reject", label: "拒绝" },
+          ],
+        },
+      }),
+    );
+    expect(html).not.toContain("要你批准：");
+    expect(html.match(/联网：Agent 运行的命令可以访问网络/g)).toHaveLength(1);
+    expect(html).toContain(">批准派出</button>");
   });
 
   it("老的请求没有条目和理由，照旧", () => {

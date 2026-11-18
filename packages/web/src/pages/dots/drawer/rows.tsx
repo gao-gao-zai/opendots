@@ -4,6 +4,7 @@
 // 中键、Ctrl+点击照旧在新标签页打开详情页。
 // 里程碑 4（m4-spec 第 10 节）：合并前的检查因为没有沙箱跑不了、停在 blocked 等你的合并（checkSkip=awaiting_user），
 // 合并记录那一行下面写一句为什么，加一个"不跑检查直接合并"（先弹确认框）。只有你能点，Dot 不能代点。
+// 合并记录的标题写任务单的编号和标题（没挂任务单的写分支名的最后一段），不写平台起的分支名（里面有内部编号）。
 import { useState } from "react";
 import type { ReactNode } from "react";
 import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
@@ -11,6 +12,7 @@ import { commands, useCommand } from "../../../api/commands.ts";
 import { qk } from "../../../api/keys.ts";
 import { Button } from "../../../components/Button.tsx";
 import { ConfirmDialog } from "../../../components/Dialog.tsx";
+import type { IconName } from "../../../components/icons.tsx";
 import { Row } from "../../../components/Layout.tsx";
 import { DotName } from "../../../components/links.tsx";
 import { StatusDot } from "../../../components/Status.tsx";
@@ -20,7 +22,7 @@ import { AgentStatusDot } from "../../agents/AgentBits.tsx";
 import { formatCost, formatDuration, infoDurationMs } from "../../info/info.ts";
 import { deadlineState, planProgress, stallText } from "../../work-orders/workOrders.ts";
 import { friendlyTime } from "../time.ts";
-import { numLabel } from "./workOrderIndex.ts";
+import { numLabel, useWorkOrderIndex } from "./workOrderIndex.ts";
 import type { WorkOrderIndex } from "./workOrderIndex.ts";
 
 /** "计划 2 / 4 · 截止 11月20日 18:00 · 总 Dot 下发 · 停滞 2"。 */
@@ -63,7 +65,8 @@ export function AgentRow({ a, compact }: { a: Agent; compact?: boolean }) {
   const sub = [
     label(preset, a.preset),
     a.effectiveNetwork ? "联网" : null,
-    a.status === "queued" && a.queuedReason ? label(queuedReason, a.queuedReason) : null,
+    // 等你批准派出的不写：右边的状态已经写着"等你批准派出"
+    a.status === "queued" && a.queuedReason && a.queuedReason !== "spawn_approval" ? label(queuedReason, a.queuedReason) : null,
     a.lastActivityAt ? friendlyTime(a.lastActivityAt) : null,
   ]
     .filter(Boolean)
@@ -107,8 +110,37 @@ export function awaitingSkipChecks(m: Pick<Merge, "status" | "checkSkip">): bool
   return m.status === "blocked" && m.checkSkip === "awaiting_user";
 }
 
+/**
+ * 合并的是什么：挂着任务单的写"#9 标题"；没挂的写分支名的最后一段，去掉平台起的"wo_<编号>-"前缀（"docs-cmb"）。
+ * 完整的分支名只放进悬停提示（设计稿 README 第 7 条：不出现内部 id）。
+ */
+export function mergeSubject(m: Pick<Merge, "workOrderId" | "sourceBranch">, idx: Pick<WorkOrderIndex, "numberOf" | "byId">): { num: string; title: string; phrase: string } {
+  const wo = m.workOrderId ? idx.byId.get(m.workOrderId) : undefined;
+  if (wo) {
+    const num = numLabel(idx.numberOf(wo.id));
+    return { num, title: wo.title, phrase: `任务单${num ? ` ${num}` : ""}「${wo.title}」的改动` };
+  }
+  const branch = shortBranch(m.sourceBranch);
+  return { num: "", title: branch, phrase: `分支 ${branch}` };
+}
+
+const WO_BRANCH = /^wo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-?/i;
+
+/** 分支名的最后一段，去掉"wo_<编号>-"前缀；去完是空的留原样。 */
+export function shortBranch(branch: string): string {
+  const last = branch.split("/").pop() || branch;
+  return last.replace(WO_BRANCH, "") || last;
+}
+
+/** 合并记录前面的图标：合进去了打勾，卡住的（冲突、检查没过、受阻、失败）是提醒，其余（排队、进行中）是时钟。 */
+function mergeIcon(status: Merge["status"]): IconName {
+  if (status === "merged") return "check";
+  if (status === "conflicted" || status === "check_failed" || status === "blocked" || status === "failed") return "alert";
+  return "clock";
+}
+
 /** 一句为什么没合并、一个"不跑检查直接合并"按钮，点了先弹确认框（红色只在框里）。 */
-function SkipChecks({ m }: { m: Merge }) {
+function SkipChecks({ m, subject }: { m: Merge; subject: string }) {
   const [open, setOpen] = useState(false);
   const skip = useCommand(() => commands.mergeSkipChecks(m.id), {
     invalidate: () => [qk.merges({}), qk.merge(m.id)],
@@ -134,28 +166,34 @@ function SkipChecks({ m }: { m: Merge }) {
           setOpen(false);
         }}
       >
-        <p>{mergeSkip.confirmBody(m.sourceBranch, m.targetBranch)}</p>
+        <p>{mergeSkip.confirmBody(subject, m.targetBranch)}</p>
       </ConfirmDialog>
     </>
   );
 }
 
+/**
+ * 合并记录的一行：标题是合并的什么（"#9 导入招商银行 CSV 流水"），下面一行"合进 main · 2 个文件冲突 · 时间"，
+ * 完整的分支名在悬停提示里。图标跟着状态（合进去了才打勾）。
+ */
 export function MergeRow({ m }: { m: Merge }) {
+  const idx = useWorkOrderIndex();
   const skip = awaitingSkipChecks(m);
+  const subject = mergeSubject(m, idx);
   return (
     <div className="cv-merge">
       <Row
-        icon="check"
-        title={
-          <>
-            <code>{m.sourceBranch}</code> → <code>{m.targetBranch}</code>
-          </>
-        }
-        sub={[m.conflictFiles.length > 0 ? `${m.conflictFiles.length} 个文件冲突` : null, friendlyTime(m.updatedAt)].filter(Boolean).join(" · ")}
+        icon={mergeIcon(m.status)}
+        num={subject.num || undefined}
+        title={subject.title}
+        titleAttr={`${m.sourceBranch} → ${m.targetBranch}`}
+        sub={[mergeSkip.into(m.targetBranch), m.conflictFiles.length > 0 ? `${m.conflictFiles.length} 个文件冲突` : null, friendlyTime(m.updatedAt)]
+          .filter(Boolean)
+          .join(" · ")}
         status={<StatusDot status={m.status} label={label(mergeStatus, m.status)} />}
       />
       {/* 等你点的：核心写给 Dot 的那段话（"你不能代用户点"）不给你看，换成一句给你的 */}
-      {skip ? <SkipChecks m={m} /> : m.message && <p className="cv-merge-msg">{m.message}</p>}
+      {skip ? <SkipChecks m={m} subject={subject.phrase} /> : m.message && <p className="cv-merge-msg">{m.message}</p>}
     </div>
   );
 }

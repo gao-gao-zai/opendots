@@ -2,8 +2,8 @@
 // 抽屉里的一个 Agent（样稿 dot-drawer.html、work-orders.html 的 Agent 面板）：最上面一行状态（有等你处理的请求时写
 // "● 等你批准一条命令"，旁边"去处理"滚到对话里的那张卡；卡不在这一页时去 Agent 页），然后是任务单 / Dot / 工作区（名字，
 // 悬停看目录）/ 智能体 / 权限 / 最近活动、最近的动作、最近一次汇报的摘要、用量；底部"打开完整时间线"。
-// 里程碑 4（m4-spec 11.2）：智能体是外部智能体条目的名字；权限降过档的写"请求 X，实际 Y"；上下文按能力标"约"或不显示；
-// Claude 的用量里多一格估算的花费，经本机代理的多一格模型调用。
+// 里程碑 4（m4-spec 11.2）：智能体是外部智能体条目的名字；权限写实际的档位，降过档的另起一行写请求的是哪一档；
+// 用量是几行普通的"名字 值"：上下文按能力标"约"或不写，Claude 的多一行花费，经本机代理的多一行模型调用；一轮都没跑的不画。
 // 审批卡本身不放进 400px 的抽屉：命令会被挤断，按钮也和对话里的那张重复。
 // 任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <AgentPanel agentId={id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />
@@ -27,8 +27,8 @@ import {
   RuntimeName,
   WorkspaceName,
   claudeCostText,
+  hasContextUsage,
   proxyUsageText,
-  showsContextUsage,
   statusNote,
   usageText,
   useProxyUsage,
@@ -152,39 +152,37 @@ function LastReport({ agentId }: { agentId: string }) {
   );
 }
 
-/** 用量：上下文（按能力标"约"，不报的不显示）、轮次；Claude 的加上估算的花费，经代理的加上模型调用。 */
+/**
+ * 用量：几行普通的"名字 值"（和上面任务单、Dot、工作区那一块一样，不画格子）：上下文（按能力标"约"，不报的、还没有数的不写）、
+ * 轮次；Claude 的加上花费（悬停说明是 Claude 估算的），经代理的加上模型调用。一轮都还没跑的整块不画。
+ */
 function Usage({ a }: { a: Agent }) {
   const cost = claudeCostText(a);
   const proxy = useProxyUsage(a);
   const px = proxy ? proxyUsageText(proxy) : null;
+  if (a.turnCount === 0 && !hasContextUsage(a) && !cost && !px) return null;
   return (
     <DrawerSection title="用量">
-      <div className="stats">
-        {showsContextUsage(a) && (
-          <div className="stat">
-            <div className="k">上下文</div>
-            <div className="v">{usageText(a)}</div>
-          </div>
-        )}
-        <div className="stat">
-          <div className="k">轮次</div>
-          <div className="v">
-            {a.turnCount}
-            <small>轮</small>
-          </div>
-        </div>
-        {cost && (
-          <div className="stat" title={agentFacts.costTitle}>
-            <div className="k">{agentFacts.costLabel}</div>
-            <div className="v">{cost}</div>
-          </div>
-        )}
-        {px && (
-          <div className="stat" title={px.title}>
-            <div className="k">{agentFacts.proxyLabel}</div>
-            <div className="v cv-stat-text">{px.text}</div>
-          </div>
-        )}
+      <div className="wo-head-kv ag-usage">
+        <KeyValue
+          items={[
+            hasContextUsage(a) && ["上下文", <span key="c" className="num-tab">{usageText(a)}</span>],
+            ["轮次", `${a.turnCount} 轮`],
+            !!cost && [
+              agentFacts.costShort,
+              <span key="cost" className="num-tab" title={agentFacts.costTitle}>
+                {cost}
+                <span className="muted"> · {agentFacts.costNote}</span>
+              </span>,
+            ],
+            px && [
+              agentFacts.proxyLabel,
+              <span key="px" className="num-tab" title={px.title}>
+                {px.text}
+              </span>,
+            ],
+          ]}
+        />
       </div>
     </DrawerSection>
   );

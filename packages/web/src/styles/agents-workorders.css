@@ -237,11 +237,23 @@ details.ag-out[open] > summary .i { transform: rotate(90deg); }
 }
 
 /* ============ 里程碑 4：新建 Agent 表单的档位一列（pages/agents/AgentForm.tsx 的 LevelRow） ============ */
-/* 名字后面的"降为只读""不支持"是描边标签；下面两行弱化的字：这一档的意思、实际的约束强度 */
+/* 名字后面的"降为只读""不支持"是描边标签；下面一行弱化的字是这一档的意思 */
 .ag-level .lab .h .tag { margin-left: var(--sp-2); vertical-align: 1px; }
-.ag-level .lab .ag-level-enf { margin-top: 0; }
 .ag-level.is-off { cursor: not-allowed; }
 .ag-level.is-off .lab .h { color: var(--text-3); }
 .ag-level.is-off:hover .lab .h { color: var(--text-3); }
-/* 选中的是降过档的："「codex」不支持每步审批：请求 每步审批 → 实际 只读" */
-.ag-level-down { flex: 1 1 100%; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); }
+/* 一列下面一行：选中那一档在这个智能体上实际的约束强度（各档一样的只写这一次） */
+.ag-level-note { flex: 1 1 100%; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3); }
+
+/* ============ 里程碑 4：权限（AgentBits 的 PermissionText） ============ */
+/* "deepseek-harness · 只读 · 联网"：几段各自不断开，放不下时整段换到下一行；降过档的"请求的是每步审批"另起一行 */
+.ag-perm { display: inline-flex; flex-wrap: wrap; align-items: center; column-gap: 6px; min-width: 0; max-width: 100%; white-space: normal; }
+.ag-perm > * { white-space: nowrap; }
+.ag-perm > .ag-perm-req { flex-basis: 100%; font-size: var(--fs-sm); }
+.aw-sum-cell > dd > .ag-perm { flex: 1 1 auto; }
+/* 概况卡片的第一列宽一点：第二行那一格是"智能体 · 档位 · 联网"，1024 宽时也放得下一行 */
+@media (min-width: 721px) {
+  .ag-sum { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); }
+}
+/* 抽屉里 Agent 面板的用量：名字一栏和上面任务单、Dot、工作区那一块一样宽（"最近活动"四个字），值左对齐 */
+.ag-usage .kv dt { min-width: 4em; }

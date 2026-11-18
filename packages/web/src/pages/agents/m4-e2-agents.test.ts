@@ -8,15 +8,17 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AgentRuntime, DEFAULT_SETTINGS, DEEPSEEK_HARNESS_RUNTIME_ID } from "@opendots/contracts";
-import type { Merge, SystemInfo } from "@opendots/contracts";
+import type { Merge, SystemInfo, WorkOrder } from "@opendots/contracts";
 import { qk } from "../../api/keys.ts";
 import { ServicesContext } from "../../api/services.ts";
 import type { Services } from "../../api/services.ts";
 import { agent } from "../../test/fixtures.ts";
-import { MergeRow, awaitingSkipChecks } from "../dots/drawer/rows.tsx";
+import { MergeRow, awaitingSkipChecks, mergeSubject, shortBranch } from "../dots/drawer/rows.tsx";
+import { indexWorkOrders } from "../dots/drawer/workOrderIndex.ts";
 import { AgentForm } from "./AgentForm.tsx";
 import { AgentPanel } from "./AgentPanel.tsx";
-import { claudeCostText, levelText, proxyUsageText, showsContextUsage, usageText } from "./AgentBits.tsx";
+import { claudeCostText, hasContextUsage, proxyUsageText, showsContextUsage, usageText } from "./AgentBits.tsx";
+import { AgentDetail } from "./AgentDetail.tsx";
 import {
   EMPTY_AGENT_FORM,
   LEGACY_CODEX,
@@ -24,6 +26,7 @@ import {
   agentFormIssues,
   chosenRuntime,
   levelChoices,
+  levelNote,
   runtimeEfforts,
   runtimeModels,
   runtimeUsable,
@@ -154,6 +157,13 @@ describe("派 Agent 的表单：档位", () => {
     expect(levelChoices(claude, false)[1]!.enforcement).toBe("写的范围靠 Claude 自己的权限规则，没有系统隔离，断网只挡得住网页工具，命令能联网，拒绝读取只拦得住一部分");
   });
 
+  it("约束强度只写一次：选了的写那一档的（降过档的是降到的那一档）；没选、各档一样的写那一句", () => {
+    expect(levelNote(levelChoices(dsh, false), "ask")).toBe("写的范围有系统沙箱，能联网，挡不住读文件");
+    expect(levelNote(levelChoices(LEGACY_CODEX, false), "full_access")).toBe("写不受限，能联网，挡不住读文件");
+    expect(levelNote(levelChoices(claude, false), null)).toContain("写的范围靠 Claude 自己的权限规则");
+    expect(levelNote([{ level: "read_only", enforcement: "甲" }, { level: "workspace_write", enforcement: "乙" }], null)).toBeNull();
+  });
+
   it("其他 ACP 条目没填的档位不支持，也没有更严的可降", () => {
     const other = runtime({ id: "rt_o", kind: "acp", name: "other", launch: { command: "x" } as AgentRuntime["launch"] });
     const c = levelChoices(other, false);
@@ -167,15 +177,22 @@ describe("派 Agent 的表单：档位", () => {
       qc.setQueryData(qk.settings(), { ...DEFAULT_SETTINGS, agents: { ...DEFAULT_SETTINGS.agents, defaultRuntime: DEEPSEEK_HARNESS_RUNTIME_ID } });
     });
     const html = render(createElement(AgentForm));
-    expect(html).toContain("外部智能体");
+    expect(html).toContain(">智能体</label>");
     expect(html).toContain('<option value="rt:codex">codex</option>');
     expect(html).toContain(`<option value="${DEEPSEEK_HARNESS_RUNTIME_ID}" selected="">deepseek-harness</option>`);
     expect(html).not.toContain(">claude</option>");
     expect(html).not.toContain(">gemini</option>");
     expect(html).toContain("降为只读");
-    expect(html).toContain("实际按只读：写的范围有系统沙箱，能联网，挡不住读文件");
-    expect(html).toContain("这个智能体在这一档关不住网，关着也能联网");
+    // 约束强度在整列下面只写一次，降档也只靠标签说一次
+    expect(html.match(/写的范围有系统沙箱，能联网，挡不住读文件/g)).toHaveLength(1);
+    expect(html).toContain("在「deepseek-harness」上：写的范围有系统沙箱，能联网，挡不住读文件");
+    expect(html).not.toContain("实际按只读");
+    expect(html).not.toContain("请求 每步审批");
+    // dsh 在这一档关不住网：联网开关开着、不能点
+    expect(html).toContain("这个智能体在这一档关不住网");
+    expect(html).toContain('role="switch" aria-checked="true" aria-label="允许联网" disabled=""');
     expect(html).toContain("deepseek-v4-flash");
+    expect(html).not.toContain("的模型列表");
     // dsh 没有思考强度可选
     expect(html).not.toContain("推理强度");
   });
@@ -183,18 +200,13 @@ describe("派 Agent 的表单：档位", () => {
   it("老的后台没有 runtimes：不画条目下拉框，模型用 Codex 的", () => {
     const render = setup((qc) => qc.setQueryData(qk.system(), system()));
     const html = render(createElement(AgentForm));
-    expect(html).not.toContain(">外部智能体</label>");
+    expect(html).not.toContain(">智能体</label>");
     expect(html).toContain("gpt-5.5-mini");
     expect(html).toContain("推理强度");
   });
 });
 
 describe("Agent 详情：条目、档位、联网、用量", () => {
-  it("降过档的写请求 X，实际 Y", () => {
-    expect(levelText({ preset: "read_only", levelRequested: "ask" })).toBe("请求 每步审批，实际 只读");
-    expect(levelText({ preset: "workspace_write", levelRequested: null })).toBe("工作区可写");
-  });
-
   it("上下文：能力说是估算的、或者这一次是估算的标约；不报的不显示", () => {
     const acp = agent({ usage: { contextTokens: 9_600, totalTokens: null, window: 128_000, isEstimate: true } });
     expect(usageText({ ...acp, capabilities: { ...acp.capabilities, usage: { reportsContextUsage: "estimated" } } })).toBe("约 9.6k / 128k");
@@ -202,6 +214,8 @@ describe("Agent 详情：条目、档位、联网、用量", () => {
     expect(usageText(acp)).toBe("约 9.6k / 128k");
     expect(showsContextUsage({ capabilities: { ...acp.capabilities, usage: { reportsContextUsage: "none" } } })).toBe(false);
     expect(showsContextUsage(acp)).toBe(true);
+    expect(hasContextUsage(acp)).toBe(true);
+    expect(hasContextUsage({ ...acp, usage: null })).toBe(false);
   });
 
   it("Claude 估算的花费只给 Claude；经代理的模型调用写成一格", () => {
@@ -234,11 +248,55 @@ describe("Agent 详情：条目、档位、联网、用量", () => {
     });
     const html = render(createElement(AgentPanel, { agentId: "ag_9" }));
     expect(html).toContain(">claude</span>");
-    expect(html).toContain("请求 每步审批，实际 只读");
+    // 实际的档位在前，请求的另起一行
+    expect(html).toContain("<span>只读</span>");
+    expect(html).toContain("请求的是每步审批");
     expect(html).toContain("联网开关关着，但这个智能体在这一档关不住网");
-    expect(html).toContain("Claude 估算的花费");
+    // 用量是几行普通的名字和值，不画格子
+    expect(html).not.toContain('class="stat"');
+    expect(html).toContain("<dt>花费</dt>");
     expect(html).toContain("$0.50");
+    expect(html).toContain("Claude 估算");
     expect(html).toContain("3 次 · 入 1.2k · 出 300");
+  });
+
+  it("一轮都没跑的不画用量", () => {
+    const a = agent({ id: "ag_8", status: "queued", queuedReason: "spawn_approval", turnCount: 0, usage: null, driver: "acp" });
+    const render = setup((qc) => {
+      qc.setQueryData(qk.agent("ag_8"), a);
+      qc.setQueryData(qk.agentItems("ag_8"), { pages: [empty], pageParams: [null] });
+      qc.setQueryData(qk.agentTurns("ag_8"), empty);
+    });
+    const html = render(createElement(AgentPanel, { agentId: "ag_8" }));
+    expect(html).not.toContain(">用量<");
+  });
+
+  it("概况卡片两行：智能体和权限并成一格；没有上下文的数不画那一格；花费收进详细信息", () => {
+    const a = agent({
+      id: "ag_7",
+      driver: "claude",
+      runtimeId: "rt:claude",
+      preset: "read_only",
+      levelRequested: "ask",
+      effectiveNetwork: true,
+      costUsd: 0.5,
+      usage: null,
+    });
+    const render = setup((qc) => {
+      qc.setQueryData(qk.system(), system([{ ...claude, enabled: true }]));
+      qc.setQueryData(qk.agent("ag_7"), a);
+      qc.setQueryData(qk.agentItems("ag_7"), { pages: [empty], pageParams: [null] });
+      qc.setQueryData(qk.agentTurns("ag_7"), empty);
+      qc.setQueryData(qk.requests({ status: "pending" }), empty);
+    });
+    const html = render(createElement(AgentDetail, { agentId: "ag_7" }));
+    const sum = html.slice(html.indexOf("aw-sum"), html.indexOf("ag-meta"));
+    expect(sum.match(/class="aw-sum-cell"/g)).toHaveLength(5);
+    expect(sum).toContain("<dt>智能体 · 权限</dt>");
+    expect(sum).toContain("请求的是每步审批");
+    expect(sum).not.toContain("上下文");
+    expect(sum).not.toContain("$0.50");
+    expect(html.slice(html.indexOf("ag-meta"))).toContain("$0.50");
   });
 });
 
@@ -270,6 +328,27 @@ describe("合并：不跑检查直接合并", () => {
     expect(awaitingSkipChecks(merge())).toBe(true);
     expect(awaitingSkipChecks(merge({ checkSkip: "user_approved", status: "queued" }))).toBe(false);
     expect(awaitingSkipChecks(merge({ checkSkip: null }))).toBe(false);
+  });
+
+  it("标题写任务单的编号和标题，不写平台起的分支名；没挂任务单的写分支名的最后一段", () => {
+    // 编号和标题只看 id、标题、创建时间
+    const wo = { id: "wo_a", title: "导入招商银行 CSV 流水", createdAt: AT } as WorkOrder;
+    const idx = indexWorkOrders([wo]);
+    expect(mergeSubject({ workOrderId: "wo_a", sourceBranch: "opendots/wo_a-docs" }, idx)).toEqual({
+      num: "#1",
+      title: "导入招商银行 CSV 流水",
+      phrase: "任务单 #1「导入招商银行 CSV 流水」的改动",
+    });
+    expect(shortBranch("opendots/wo_01a1e45f-8886-7000-a7b0-d1ab8f859d9e-docs-cmb")).toBe("docs-cmb");
+    expect(shortBranch("feature/login")).toBe("login");
+    expect(mergeSubject({ workOrderId: null, sourceBranch: "opendots/wo_01a1e45f-8886-7000-a7b0-d1ab8f859d9e-docs-cmb" }, idx).phrase).toBe("分支 docs-cmb");
+    const render = setup((qc) => qc.setQueryData(qk.workOrders({}), { items: [wo], nextCursor: null }));
+    const html = render(createElement(MergeRow, { m: merge({ workOrderId: "wo_a" }) }));
+    expect(html).toContain("导入招商银行 CSV 流水");
+    expect(html).toContain("合进 main");
+    // 完整的分支名只在悬停提示里
+    expect(html).toContain('title="opendots/wo_1-remember-me → main"');
+    expect(html.replace(/title="[^"]*"/g, "")).not.toContain("opendots/");
   });
 
   it("写一句没有沙箱，换掉写给 Dot 的那段话", () => {

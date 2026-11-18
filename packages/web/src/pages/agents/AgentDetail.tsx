@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 一个 Agent 的详情（m1-spec 4.9、8；样稿 agent.html）：760 宽一栏。
 // 顶栏："Agent / 标题"和状态；右边是中性的"停止"（先弹确认框）和"…"菜单（中断这一轮、交给 Dot 接管、归档——归档只在它停下以后出现）。
-// 内容：概况卡片（任务单、Dot、工作区、智能体、权限、开始、用量）、详细信息（收起）、待你处理的请求、按轮次的时间线、待发列表；
-// 底部输入框带发送方式。
-// 里程碑 4（m4-spec 11.2）：概况里加外部智能体条目的名字；权限降过档的写"请求 X，实际 Y"，联网看 effectiveNetwork；
-// 上下文占用按能力标"约"，不报的不显示；Claude 的多一格"Claude 估算的花费"；经本机代理的多一格模型调用（有了才显示）。
+// 内容：概况卡片（两行：任务单、Dot、工作区；智能体和权限、开始、上下文）、详细信息（收起）、待你处理的请求、
+// 按轮次的时间线、待发列表；底部输入框带发送方式。
+// 里程碑 4（m4-spec 11.2）：权限那一格前面是外部智能体条目的名字，写实际的档位，降过档的另起一行写请求的是哪一档，
+// 联网看 effectiveNetwork；上下文按能力标"约"，不报的、还没有数的不显示；Claude 估算的花费、经本机代理的模型调用
+// 收在详细信息里（有了才写）。
 // 里程碑 2：没有 Dot 的写"你直接管"，可以"交给 Dot 接管"（m2-spec 6.3）；任何停下的 Agent 都能归档（6.4）。
 import { useState } from "react";
 import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
@@ -33,12 +34,11 @@ import {
   AgentStatusDot,
   AgentWorkOrder,
   PermissionText,
-  RuntimeName,
   WorkspaceName,
   claudeCostText,
+  hasContextUsage,
   proxyUsageText,
   runningFor,
-  showsContextUsage,
   statusNote,
   usageText,
   useProxyUsage,
@@ -55,14 +55,11 @@ type Panel = { kind: "wo"; id: string } | { kind: "agent"; id: string };
 type DialogKind = "stop" | "archive" | "handover" | null;
 
 /**
- * 概况卡片：任务单、Dot、工作区、智能体、权限、开始、用量，Claude 的加上估算的花费，经代理的加上模型调用。
- * 任务单点了在右侧抽屉里打开。
+ * 概况卡片（样稿 agent.html，两行六格）：任务单、Dot、工作区；智能体和权限并成一格、开始、上下文。
+ * 上下文按能力标"约"，不报的、还没有数的（排队、没开始）不显示。任务单点了在右侧抽屉里打开。
  */
 function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: string) => void }) {
   const ran = runningFor(a, new Date());
-  const cost = claudeCostText(a);
-  const proxy = useProxyUsage(a);
-  const px = proxy ? proxyUsageText(proxy) : null;
   return (
     <dl className="card aw-sum ag-sum">
       <SumCell k="任务单">
@@ -74,37 +71,27 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="工作区">
         <WorkspaceName workspaceId={a.workspaceId} />
       </SumCell>
-      <SumCell k="智能体">
-        <RuntimeName runtimeId={a.runtimeId} />
-      </SumCell>
-      <SumCell k="权限">
-        <PermissionText a={a} />
+      <SumCell k={agentFacts.runtimeAndLevel}>
+        <PermissionText a={a} withRuntime />
       </SumCell>
       <SumCell k="开始">
         <DayTime iso={a.createdAt} />
         {ran && <span className="muted">· 已运行 {ran}</span>}
       </SumCell>
-      {showsContextUsage(a) && (
-        <SumCell k="用量" title="上下文用量">
+      {hasContextUsage(a) && (
+        <SumCell k="上下文" title="上下文占用">
           <span className="num-tab">{usageText(a)}</span>
-        </SumCell>
-      )}
-      {cost && (
-        <SumCell k={agentFacts.costLabel} title={agentFacts.costTitle}>
-          <span className="num-tab">{cost}</span>
-        </SumCell>
-      )}
-      {px && (
-        <SumCell k={agentFacts.proxyLabel} title={px.title}>
-          <span className="num-tab">{px.text}</span>
         </SumCell>
       )}
     </dl>
   );
 }
 
-/** 不常看的信息，收起来。 */
+/** 不常看的信息，收起来。Claude 估算的花费、经本机代理的模型调用也在这里（有了才写）。 */
 function AgentMeta({ a }: { a: Agent }) {
+  const cost = claudeCostText(a);
+  const proxy = useProxyUsage(a);
+  const px = proxy ? proxyUsageText(proxy) : null;
   return (
     <details className="fold ag-meta">
       <summary>详细信息</summary>
@@ -136,7 +123,25 @@ function AgentMeta({ a }: { a: Agent }) {
           <dt>进程</dt>
           <dd>
             第 {a.generation} 代，{a.sessionLoaded ? "在运行" : "未加载"}
+            {a.turnCount > 0 && ` · ${a.turnCount} 轮`}
           </dd>
+          {cost && (
+            <>
+              <dt>{agentFacts.costShort}</dt>
+              <dd className="num-tab" title={agentFacts.costTitle}>
+                {cost}
+                <span className="muted"> · {agentFacts.costNote}</span>
+              </dd>
+            </>
+          )}
+          {px && (
+            <>
+              <dt>{agentFacts.proxyLabel}</dt>
+              <dd className="num-tab" title={px.title}>
+                {px.text}
+              </dd>
+            </>
+          )}
           <dt>起点提交</dt>
           <dd>{a.startCommit ? <code>{a.startCommit.slice(0, 12)}</code> : "—"}</dd>
           <dt>最近动静</dt>

@@ -115,6 +115,16 @@ export function levelChoices(rt: LevelRuntime, network: boolean): LevelChoice[] 
   });
 }
 
+/**
+ * 整列下面的一行约束强度（m4-spec 3.2）：选中的那一档（降过档的是降到的那一档）在这个智能体上实际挡得住什么。
+ * 没选的时候，各档一样的照样写这一句（只写一次）；不一样的等你选了再写。
+ */
+export function levelNote(levels: readonly Pick<LevelChoice, "level" | "enforcement">[], picked: AgentPreset | null): string | null {
+  if (picked) return levels.find((c) => c.level === picked)?.enforcement ?? null;
+  const texts = new Set(levels.filter((c) => c.level !== "full_access" && c.enforcement).map((c) => c.enforcement));
+  return texts.size === 1 ? [...texts][0]! : null;
+}
+
 /** 条目的模型列表；Codex 的检测结果里没有时用 /system 的 codex.models（老的后台）。 */
 export function runtimeModels(rt: Pick<AgentRuntime, "kind" | "status"> | null, codexModels: readonly string[]): string[] {
   if (!rt) return [...codexModels];

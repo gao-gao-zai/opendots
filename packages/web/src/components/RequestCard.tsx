@@ -98,12 +98,18 @@ function spawnNetwork(d: Record<string, unknown>): boolean {
   return typeof d.effectiveNetwork === "boolean" ? d.effectiveNetwork : d.network === true;
 }
 
+/** 理由只是在重复联网开关（"codex 联网开关打开"）：下面联网的后果那一行已经说了，不另写。 */
+export function reasonOnlyNetwork(reason: string): boolean {
+  return reason.endsWith("联网开关打开") && !reason.includes("，也");
+}
+
 /**
  * 派活批准（样稿 inbox.html 的第三张卡）：要做的事、智能体（条目的名字）、权限标签，下面一行为什么要你批准
- * （m4-spec 3.5，请求 data 里的 reason；完全访问的写它的后果）；联网开关打开的再写联网的后果。
+ * （m4-spec 3.5，请求 data 里的 reason；完全访问的写它的后果）；联网开关打开的再写联网的后果（理由只是"联网开关打开"的不另写理由）。
  * 工作区、档位的意思、实际的约束强度收在"说明"里，任务简报收在"任务简报"里，两个折叠块并排一行。
+ * onAgentPage：在这个 Agent 自己的页上，概况卡片写了智能体和权限，时间线写了任务简报，这里只留理由和"说明"。
  */
-function SpawnDetails({ r }: { r: Request }) {
+function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: boolean }) {
   const d = requestData(r);
   const p = dataString(d, "preset");
   const requested = dataString(d, "levelRequested");
@@ -118,6 +124,45 @@ function SpawnDetails({ r }: { r: Request }) {
   const wsName = ws?.name ?? (path ? baseName(path) : null);
   const wsPath = ws?.path ?? path;
   const levelNote = p && p !== "full_access" && PRESETS.includes(p) ? levelMeaning[p as AgentPreset] : null;
+  const netNote = network && p !== "full_access";
+  const explain = (wsName || levelNote || enforcementText) && (
+    <details className="fold">
+      <summary>说明</summary>
+      <div className="fold-body cv-req-explain">
+        {wsName && (
+          <p>
+            工作区：<span title={wsPath ? `目录：${wsPath}` : undefined}>{wsName}</span>
+          </p>
+        )}
+        {levelNote && (
+          <p>
+            {label(presetLabel, p)}：{levelNote}
+          </p>
+        )}
+        {enforcementText && <p>{tr.enforcement(enforcementText)}</p>}
+      </div>
+    </details>
+  );
+  const notes = (
+    <>
+      {p === "full_access" ? (
+        <Note danger>
+          <strong>完全访问：</strong>
+          {presetMeaning.full_access}
+        </Note>
+      ) : (
+        reason && !(netNote && reasonOnlyNetwork(reason)) && <Note icon="shield">{tr.spawnWhy(reason)}</Note>
+      )}
+      {netNote && <Note icon="globe">{networkMeaning}</Note>}
+    </>
+  );
+  if (onAgentPage)
+    return (
+      <>
+        {notes}
+        {explain}
+      </>
+    );
   return (
     <>
       <dl className="kv">
@@ -139,24 +184,7 @@ function SpawnDetails({ r }: { r: Request }) {
           <Tag tone={p === "full_access" ? "danger" : undefined}>{p ? label(presetLabel, p) : "—"}</Tag>
           {effNet ? <Tag>联网</Tag> : <Tag>不联网</Tag>}
           {requested && requested !== p && <span className="cv-req-down">{tr.requestedLevel(label(presetLabel, requested))}</span>}
-          {(wsName || levelNote || enforcementText) && (
-            <details className="fold">
-              <summary>说明</summary>
-              <div className="fold-body cv-req-explain">
-                {wsName && (
-                  <p>
-                    工作区：<span title={wsPath ? `目录：${wsPath}` : undefined}>{wsName}</span>
-                  </p>
-                )}
-                {levelNote && (
-                  <p>
-                    {label(presetLabel, p)}：{levelNote}
-                  </p>
-                )}
-                {enforcementText && <p>{tr.enforcement(enforcementText)}</p>}
-              </div>
-            </details>
-          )}
+          {explain}
           {brief && (
             <details className="fold">
               <summary>任务简报</summary>
@@ -165,15 +193,7 @@ function SpawnDetails({ r }: { r: Request }) {
           )}
         </dd>
       </dl>
-      {p === "full_access" ? (
-        <Note danger>
-          <strong>完全访问：</strong>
-          {presetMeaning.full_access}
-        </Note>
-      ) : (
-        reason && <Note icon="shield">{tr.spawnWhy(reason)}</Note>
-      )}
-      {network && p !== "full_access" && <Note icon="globe">{networkMeaning}</Note>}
+      {notes}
     </>
   );
 }
@@ -354,8 +374,10 @@ export interface ClaudeApproval {
   toolName: string;
   /** 命令、路径、网址、查询之一（正文里"命令：…"那一行，可能接着占几行）。 */
   target: { label: string; value: string } | null;
-  /** 说明和原因。 */
+  /** 说明（Agent 自己写的那句）。 */
   reason: string | null;
+  /** "原因："那一行（SDK 给的，多半是档位的泛泛说明，比如"每步审批档位下跑命令要你批准"）：只放进标题行的悬停提示。 */
+  why: string | null;
   /** SDK 指出的涉及路径。 */
   blockedPath: string | null;
   /** "本会话都允许"会加的规则原文（`Bash(npm test:*)`）；没有这个选项时为空。 */
@@ -402,8 +424,8 @@ export function claudeApprovalOf(r: Pick<Request, "kind" | "nativeMethod" | "nat
     if (inTarget && target) target.value += `\n${line}`;
     else if (line.trim()) said.push(line.trim());
   }
-  const reason = [...said, ...(why ? [why] : [])].join("\n") || null;
-  return { toolName: typeof np.toolName === "string" ? np.toolName : "", target, reason, blockedPath, sessionRules };
+  const reason = said.join("\n") || null;
+  return { toolName: typeof np.toolName === "string" ? np.toolName : "", target, reason, why, blockedPath, sessionRules };
 }
 
 const CLAUDE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -526,6 +548,15 @@ export function decisionLabel(o: Pick<ResponseOption, "label" | "tone">): string
   if (o.tone === "approve") return o.label.replace(APPROVE_WORDS, "批准");
   if (o.tone === "reject" && REJECT_WORDS.test(o.label)) return "拒绝";
   return o.label;
+}
+
+/**
+ * 决定按钮的悬停提示：换过字的写原来的字；Claude 的"本会话都允许"写它会加的规则（"以后这个会话里 Bash(npm test:*) 都不再问"），
+ * 不在卡片上另占一行。
+ */
+export function buttonTitle(o: Pick<ResponseOption, "id" | "label" | "tone">, claude: Pick<ClaudeApproval, "sessionRules"> | null): string | undefined {
+  if (claude && o.id === "allow_session" && claude.sessionRules.length) return tr.sessionRules(claude.sessionRules.join("、"));
+  return decisionLabel(o) !== o.label ? o.label : undefined;
 }
 
 /**
@@ -786,8 +817,15 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
     who = (
       <>
         <DotName dotId={r.dotId} />
-        想派出{spawnNetwork(d) ? "一个联网的 " : " "}
-        {r.agentId && place !== "agent" ? <AgentRef agentId={r.agentId} plain={inbox} /> : <>Agent{title ? `「${title}」` : ""}</>}
+        {/* Agent 自己的页上：概况卡片就在上面，写"这个 Agent"，联网不联网概况里写了 */}
+        {place === "agent" ? (
+          "想派出这个 Agent"
+        ) : (
+          <>
+            想派出{spawnNetwork(d) ? "一个联网的 " : " "}
+            {r.agentId ? <AgentRef agentId={r.agentId} plain={inbox} /> : <>Agent{title ? `「${title}」` : ""}</>}
+          </>
+        )}
       </>
     );
   } else if (r.kind === "info_approval" && r.dotId) {
@@ -820,6 +858,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
     `${friendlyTime(r.createdAt)} 发来`,
     !inbox && wo ? `任务单 ${wo.text}` : null,
     !inbox && r.dotId && r.dotId !== inDotId && dotName && !dotInTitle ? `Dot：${dotName}` : null,
+    claude?.why ? `原因：${claude.why}` : null,
     r.isBlocking ? "阻塞中：Agent 停在这里，等你处理完才往下走" : null,
   ]
     .filter(Boolean)
@@ -892,18 +931,6 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
           )}
           {cmd.rest && <p className="approval-why msg-text">{cmd.rest}</p>}
           {claude?.blockedPath && <p className="cv-req-hint">{tr.blockedPath(claude.blockedPath)}</p>}
-          {claude && claude.sessionRules.length > 0 && pending && (
-            <p className="cv-req-hint">
-              {tr.sessionRulesLead}
-              {claude.sessionRules.map((rule, i) => (
-                <span key={rule}>
-                  {i > 0 && "、"}
-                  <code>{rule}</code>
-                </span>
-              ))}
-              {tr.sessionRulesTail}
-            </p>
-          )}
         </>
       )}
       {question && !(grouped && ui.canRespond) && <p className="cv-req-quote msg-text">{r.body}</p>}
@@ -917,7 +944,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
         <div className="cv-req-body">
           {r.kind === "dot_proposal" && <ProposalDetails r={r} />}
           {r.kind === "info_approval" && <InfoApprovalDetails r={r} />}
-          {r.kind === "spawn_approval" && <SpawnDetails r={r} />}
+          {r.kind === "spawn_approval" && <SpawnDetails r={r} onAgentPage={place === "agent"} />}
           {r.kind === "workspace_request" && <WorkspaceDetails r={r} />}
           {r.kind === "command_config_approval" && <CommandConfigDetails r={r} />}
           {nativeShown && (rawOpen || !canAct) && <JsonFold value={r.nativeParams} summary={<>请求原文 {r.nativeMethod && <code>{r.nativeMethod}</code>}</>} />}
@@ -989,10 +1016,10 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
                   key={o.id}
                   variant={r.kind !== "dot_proposal" && o.id === firstApprove ? "primary" : "outline"}
                   disabled={respond.isPending}
-                  title={decisionLabel(o) !== o.label ? o.label : undefined}
+                  title={buttonTitle(o, claude)}
                   onClick={() => send(o)}
                 >
-                  {decisionLabel(o)}
+                  {r.kind === "spawn_approval" && o.id === firstApprove ? tr.approveSpawn : decisionLabel(o)}
                 </Button>
               ))}
             {hasMenu && <Menu items={menu} label="更多选项" align="left" size="sm" />}

@@ -322,11 +322,13 @@ a.stat.cv-stat-link:hover { background: var(--bg-hover); }
 /* ============ 里程碑 4：请求卡（components/RequestCard.tsx）、合并记录（pages/dots/drawer/rows.tsx） ============ */
 /* 派活批准里降过档的："请求的是每步审批"，跟在权限标签后面 */
 .cv-req-down { align-self: center; font-size: var(--fs-sm); color: var(--text-3); }
-.cv-req-hint code { font-size: var(--fs-xs); }
+/* 理由、联网的后果两行说明挨着的：行距和一段话里的一样，不按块隔开 */
+.cv-req-body > .cv-req-note + .cv-req-note { margin-top: calc(var(--sp-2) * -1); }
 /* 一次问几个问题：每个问题一组，问题原文、一排可按下的选项、自己写的回答；最下面一个"发送回答" */
 .cv-qs { display: flex; flex-direction: column; gap: var(--sp-4); }
 .cv-q { min-width: 0; margin: 0; padding: 0; border: 0; }
-.cv-q-text { padding: 0; margin-bottom: var(--sp-2); font-size: var(--fs-base); line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
+/* 问题原文和选项、卡片正文左对齐（base.css 给 legend 的 -6px 缩进在这里不要） */
+.cv-q > .cv-q-text { padding: 0; margin: 0 0 var(--sp-2); font-size: var(--fs-base); line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
 .cv-q-head { margin-right: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
 .cv-q-multi { margin-left: var(--sp-2); font-size: var(--fs-sm); color: var(--text-3); }
 .cv-q-opt.is-on { border-color: var(--accent); color: var(--accent); }
