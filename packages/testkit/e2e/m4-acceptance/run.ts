@@ -756,9 +756,11 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       const mapping = traces.map((tr) => {
         const it = itemOfTrace(items, tr);
         const raw = (tr.rawInput ?? {}) as Record<string, unknown>;
+        // dsh 的 write、edit 的 rawInput 是 file_path（第一次真实验收看到的，acp 验证第 8 节第 4 题）；别的智能体可能叫 path
+        const rawPath = typeof raw.file_path === "string" ? raw.file_path : typeof raw.path === "string" ? raw.path : null;
         let ok: boolean;
         if (tr.title === "bash") ok = it?.type === "command" && typeof raw.command === "string" && it.command === raw.command;
-        else if (tr.title === "write" || tr.title === "edit") ok = it?.type === "file_change" && (it.files ?? []).some((f) => typeof raw.path === "string" && f.path === raw.path);
+        else if (tr.title === "write" || tr.title === "edit") ok = it?.type === "file_change" && rawPath !== null && (it.files ?? []).some((f) => f.path === rawPath);
         else if (tr.title?.startsWith("mcp__")) ok = it?.type === "tool_call" && it.tool?.server === tr.title.split("__")[1];
         else ok = it?.type === "tool_call";
         return { title: tr.title, toolCallId: tr.toolCallId, item: it ? { type: it.type, command: it.command, files: it.files, tool: it.tool } : null, ok };

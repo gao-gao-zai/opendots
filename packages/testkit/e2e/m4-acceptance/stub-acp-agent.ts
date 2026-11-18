@@ -202,7 +202,7 @@ async function taskTurn(turn: FakeTurn, cwd: string): Promise<void> {
     } else if (line.includes("write 工具") && t[0] && t[1]) {
       const path = t[0];
       const content = `${passphrase} ${t[1]}\n`;
-      const r = await tool(turn, "write", { path, content }, async () => {
+      const r = await tool(turn, "write", { file_path: path, content }, async () => {
         writeFileSync(isAbsolute(path) ? path : join(cwd, path), content);
         return { ok: true, text: `Wrote ${Buffer.byteLength(content)} bytes to ${path}` };
       });
@@ -248,9 +248,9 @@ async function recallTurn(turn: FakeTurn, store: FakeAcpStore): Promise<void> {
   const history = store.sessions.get(turn.sessionId)?.history ?? [];
   const wrote = history
     .filter((u): u is Extract<typeof u, { sessionUpdate: "tool_call" }> => u.sessionUpdate === "tool_call" && u.title === "write")
-    .map((u) => u.rawInput as { path?: string; content?: string } | undefined)
-    .find((x) => x?.path);
-  const answer = wrote ? `第一次任务里我新建的文件是 ${wrote.path}，写的那一行是：${(wrote.content ?? "").trim()}` : "我不记得之前写过什么文件（这个会话里没有之前的记录）。";
+    .map((u) => u.rawInput as { file_path?: string; content?: string } | undefined)
+    .find((x) => x?.file_path);
+  const answer = wrote ? `第一次任务里我新建的文件是 ${wrote.file_path}，写的那一行是：${(wrote.content ?? "").trim()}` : "我不记得之前写过什么文件（这个会话里没有之前的记录）。";
   await turn.chunk(answer, `msg_${randomBytes(4).toString("hex")}`);
   await submitReport(turn, { status: wrote ? "done" : "blocked", summary: withMarker(answer) });
 }
