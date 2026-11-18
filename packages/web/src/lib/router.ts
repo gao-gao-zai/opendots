@@ -4,8 +4,11 @@
 // 里程碑 3 的 #/memory、#/memory/<dotId>[/<记忆编号>|/new][?tab=history]、#/memory/profile[?tab=history]（m3-spec 9.2）。
 import { useMemo, useSyncExternalStore } from "react";
 
-/** runtimes 是里程碑 4 的"外部智能体"；codex 是它以前（"系统和 Codex"）的地址，旧链接照样打开"外部智能体"。 */
-export const SETTINGS_SECTIONS = ["general", "providers", "projects", "workspaces", "runtimes", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
+/**
+ * runtimes 是里程碑 4 的"外部智能体"；codex 是它以前（"系统和 Codex"）的地址，旧链接照样打开"外部智能体"。
+ * shortcuts 是快捷键（D-278，只存在这个浏览器里）。
+ */
+export const SETTINGS_SECTIONS = ["general", "shortcuts", "providers", "projects", "workspaces", "runtimes", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export interface AgentFilter {

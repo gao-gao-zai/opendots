@@ -300,6 +300,40 @@
 .set-savebar .msg .i { color: var(--text-3); }
 .set-savebar-err { width: min(960px, 100% - 64px); margin: 0 auto var(--sp-3); }
 
+/* ============ 快捷键（D-278，pages/settings/ShortcutsSettings.tsx） ============ */
+/*
+ * 一页：上面一句弱化的说明，下面三组行（输入框、界面、跳转），最下面"全部恢复默认"。
+ * 一行：左边动作的名字，右边现在的键（键帽样子的小块，带 ×）、"未设置"、"添加"或录键框和取消、"恢复默认"，靠右排，放不下往下折。
+ * 不收的键是这一行最下面的红字（.set-row-msg）；已经给了别的动作时，那一行最下面一句弱化的话和两个按钮。
+ */
+.kb-page > * + * { margin-top: var(--sp-10); }
+.kb-page > .kb-lead + * { margin-top: var(--sp-6); }
+.kb-row > .lab { flex: 1 1 140px; }
+.kb-keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
+/* 键帽：1px 线、浅灰底、等宽字；× 是 20px 的弱化图标键 */
+.kb-chip {
+  display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 3px 0 9px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-subtle);
+}
+.kb-chip kbd { font-size: var(--fs-sm); line-height: 1; color: var(--text); white-space: nowrap; }
+.kb-chip .icon-btn { width: 20px; height: 20px; border-radius: 4px; color: var(--text-3); }
+.kb-chip .icon-btn .i { width: 14px; height: 14px; }
+.kb-chip .icon-btn:hover { background: var(--bg-active); color: var(--text); }
+.kb-none { font-size: var(--fs-sm); color: var(--text-3); }
+/* 添加（或录键框和取消）、恢复默认：不折开；恢复默认的位置一直留着，各行的"添加"对齐 */
+.kb-tail { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; }
+.kb-reset { display: inline-flex; justify-content: flex-end; min-width: 74px; }
+.kb-capture { width: 132px; height: 28px; padding: 0 10px; font-size: var(--fs-sm); cursor: default; caret-color: transparent; }
+/* 冲突：一句话（前面一个小键帽）和"改用在这里"、"取消"，排在这一行最下面 */
+.kb-conflict { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.kb-conflict-msg { display: inline-flex; align-items: center; gap: 6px; margin-right: var(--sp-1); font-size: var(--fs-sm); line-height: 1.5; color: var(--text-2); }
+.kb-key {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 6px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-subtle);
+  font-size: var(--fs-xs); line-height: 1; color: var(--text); white-space: nowrap;
+}
+.kb-foot { display: flex; }
+
 /* ============ 新建 Dot、新建 Agent 的表单（.set-form；Dot 的表单在设置 → Dot 里也用） ============ */
 .dot-form-notes { display: grid; gap: var(--sp-2); }
 /* 底部：服务端回的错误在上，主按钮、取消，旁边一行弱化的说明（点了提交还有没填好的） */

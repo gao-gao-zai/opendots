@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2），
 // 里程碑 4 把"系统和 Codex"换成"外部智能体"（m4-spec 11.2；旧地址 #/settings/codex 照样打开它）。
+// "快捷键"（D-278）紧跟在"常规"后面：和外观一样只存在这个浏览器里，改了马上生效。
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
-import { rtText, t } from "../../i18n/zh.ts";
+import { kbText, rtText, t } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
@@ -15,10 +16,12 @@ import { PatrolSettings } from "./PatrolSettings.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
 import { RuntimeDrawer, RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
+import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
 import { WorkspacesSettings } from "./WorkspacesSettings.tsx";
 
 const TABS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "常规" },
+  { id: "shortcuts", label: kbText.section },
   { id: "providers", label: "供应商和密钥" },
   { id: "projects", label: "项目" },
   { id: "workspaces", label: "工作区" },
@@ -34,6 +37,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
   switch (route.section) {
     case "general":
       return <GeneralSettings />;
+    case "shortcuts":
+      return <ShortcutsSettings />;
     case "providers":
       return <ProvidersSecrets />;
     case "projects":
