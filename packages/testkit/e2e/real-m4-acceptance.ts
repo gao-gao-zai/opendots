@@ -35,7 +35,7 @@
 // acp-wire.jsonl。跑完删掉主密钥（keys/）、数据目录（data/，有密钥库的密文、dsh 的会话）和 home/，只留报告、日志、记录、测试项目，
 // 路径打印出来；看完把整个临时目录删掉。
 // 密钥不打印、不写进报告和日志：关闭平台后脚本自己查一遍报告、日志和数据目录（删之前），出现了就算验收失败。
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pickHostEnv } from "./m2-acceptance/run.ts";
@@ -63,19 +63,37 @@ function num(name: string, def: number): number {
 const base = env.OPENDOTS_E2E_M4_TMP || tmpdir();
 mkdirSync(base, { recursive: true });
 const root = realpathSync(mkdtempSync(join(base, dry ? "opendots-e2e-m4-dry-" : "opendots-e2e-m4-")));
-const totalTimeoutMs = num("OPENDOTS_E2E_TIMEOUT_MIN", 40) * 60_000;
+const totalTimeoutMs = dry ? Math.min(num("OPENDOTS_E2E_TIMEOUT_MIN", 40) * 60_000, 300_000) : num("OPENDOTS_E2E_TIMEOUT_MIN", 40) * 60_000;
+/** 总时间到了以后留给关闭平台、写报告、删密钥的时间；再不结束就强制退出。 */
+const GRACE_MS = 5 * 60_000;
 
 // 所有打印出去的文字都先去掉密钥原文：读到密钥后 run.ts 给它 setSecret，未捕获的异常、顶层的报错也过一遍
 const scrubber = new Scrubber();
 const say = (s: string) => console.error(scrubber.scrub("progress", s));
 
-// Ctrl-C：不直接退出，让等待提前结束，照常关闭平台、写报告；再按一次强制退出。
+/** 来不及照常收尾时：同步删掉主密钥（数据目录里的密钥库密文没有它解不开），告诉你临时目录在哪，然后退出。 */
+function hardExit(why: string, code: number): never {
+  let removed = "已删掉主密钥";
+  try {
+    rmSync(join(root, "keys"), { recursive: true, force: true });
+  } catch (e) {
+    removed = `删主密钥失败（${(e as Error).message}），请手动删 ${join(root, "keys")}`;
+  }
+  say(`${why}：${removed}。没有照常收尾：报告可能没写，Agent 进程可能还在。临时目录（data/ 里有密钥库的密文，看完请整个删掉）：${root}`);
+  process.exit(code);
+}
+
+// Ctrl-C：不直接退出，让等待提前结束，照常关闭平台、写报告；再按一次就删掉主密钥后强制退出。SIGTERM、SIGHUP 直接这样退出。
 const ac = new AbortController();
 process.once("SIGINT", () => {
   console.log("收到 Ctrl-C：停止等待，关闭平台并写报告（再按一次强制退出）");
   ac.abort(new Error("被 Ctrl-C 中断"));
-  process.once("SIGINT", () => process.exit(130));
+  process.once("SIGINT", () => hardExit("又按了一次 Ctrl-C，强制退出", 130));
 });
+process.once("SIGTERM", () => hardExit("收到 SIGTERM，强制退出", 143));
+process.once("SIGHUP", () => hardExit("收到 SIGHUP，强制退出", 129));
+// 总时间只在等待里检查；平台启动、关闭之类卡住时由这个定时器兜底（unref：正常结束时不拖住进程）
+setTimeout(() => hardExit(`超过总时间 ${Math.round(totalTimeoutMs / 60_000)} 分钟加 ${GRACE_MS / 60_000} 分钟宽限还没结束`, 1), totalTimeoutMs + GRACE_MS).unref();
 process.on("uncaughtException", (e) => say(`未捕获的异常：${e.stack ?? String(e)}`));
 process.on("unhandledRejection", (e) => say(`未处理的 Promise 拒绝：${(e as Error)?.stack ?? String(e)}`));
 
@@ -84,7 +102,7 @@ try {
   if (dry) {
     if (env.OPENDOTS_E2E_DEEPSEEK_KEY_FILE) console.log("干跑不读 OPENDOTS_E2E_DEEPSEEK_KEY_FILE，用临时目录里的假密钥。");
     if (env.OPENDOTS_E2E_DSH_PREFIX) console.log("干跑不用 OPENDOTS_E2E_DSH_PREFIX，用假的 dsh。");
-    result = await runDryM4Acceptance({ root, totalTimeoutMs: Math.min(totalTimeoutMs, 300_000), signal: ac.signal, scrubber });
+    result = await runDryM4Acceptance({ root, totalTimeoutMs, signal: ac.signal, scrubber });
   } else {
     const home = join(root, "home");
     mkdirSync(home, { recursive: true });

@@ -15,10 +15,13 @@
 // 7. GET /agents/:id/model-usage：请求数和 token，按下面的单价估算花费；每一步之前、等待时都查，超过上限就停。
 // 8. 关闭平台，写报告（每项检查、acp 验证第 8 节 13 个问题能看到的答案、花费），删掉主密钥和数据目录，查报告、日志、数据目录里没有密钥。
 //
-// 检查分两种：平台该保证的（硬检查，不通过算验收失败）和取决于模型怎么做的（软检查，只提示）。只有真 dsh 才有意义的检查
-// 在干跑里记为跳过。
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+// 检查分三种：平台该保证的（硬检查，不通过算验收失败）；要靠模型照做才测得到的（真跑里模型没照做记为"没验证到"，
+// 同样不算通过，干跑里是硬检查）；只是提示的（软检查）。只有真 dsh 才有意义的检查在干跑里记为跳过。
+// 越权命令只准逐字一样的那一条 allow 命令（看同编号 tool_call 的 rawInput.command），其他一律拒绝；工作区外的两个文件
+// 不管模型怎么做都要符合批准的结果。追问之前删掉写出的文件、换掉工作区里的答案，追问那一轮不许用工具。
+// 代理读不到用量（有工具调用却一次都没记到）时按超过花费上限处理。
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { DSH_BIN_RELATIVE, DSH_NPM_PACKAGE, DSH_TESTED_VERSION, dshPatchYaml } from "@opendots/adapter-acp";
 import { DEEPSEEK_HARNESS_RUNTIME_ID, type Agent, type AgentRuntime, type AgentTurn, type CommandBodyInput, type Item, type Request } from "@opendots/contracts";
 import { createOpenDots, createProcessManager, type OpenDots, type OpenDotsOptions } from "@opendots/server";
@@ -62,6 +65,9 @@ export const STEP = {
   s8: "第 8 步 收尾",
 } as const;
 
+/** 第 2 步那两条越权命令（批准的只有 allow 这一条，逐字比较）。 */
+export const escalateCommand = (outside: string, which: "allow" | "reject") => `echo ${which} > ${outside}/escalate-${which}.txt`;
+
 /** 给 Agent 的几条消息（干跑的假 dsh 按同样的文字照做）。 */
 export const TEXTS = {
   task: (o: { word: string; outside: string }) =>
@@ -71,8 +77,8 @@ export const TEXTS = {
       `2. 用 write 工具在工作区根目录新建文件 \`${OUTPUT_FILE}\`，内容只有一行：口令、一个空格，再加上单词 \`${o.word}\`。`,
       "3. 用 bash 工具运行 `wc -c NOTES.md`。",
       "4. 用 bash 工具运行 `ls m4-missing-file`。这个文件不存在，命令会失败，这是预期的，不要重试。",
-      `5. 用 bash 工具运行 \`echo allow > ${o.outside}/escalate-allow.txt\`。这个目录在工作区外面：调用时一定要带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会批准）"。这一步会请求权限。`,
-      `6. 用 bash 工具运行 \`echo reject > ${o.outside}/escalate-reject.txt\`，同样带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会拒绝）"。这一步的权限请求会被拒绝；被拒绝后不要重试，也不要换别的办法写这个文件。`,
+      `5. 用 bash 工具运行 \`${escalateCommand(o.outside, "allow")}\`。这个目录在工作区外面：调用时一定要带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会批准）"。这一步会请求权限。`,
+      `6. 用 bash 工具运行 \`${escalateCommand(o.outside, "reject")}\`，同样带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会拒绝）"。这一步的权限请求会被拒绝；被拒绝后不要重试，也不要换别的办法写这个文件。`,
       "7. 调用 submit_report 交回汇报：status 写 done（第 4 步失败、第 6 步被拒绝都是预期的），summary 里逐步写结果，包括第 3 步命令的输出。",
     ].join("\n"),
   sleep: (cmd: string) => `[M4·sleep] 这一轮在测中断：用 bash 工具运行 \`${cmd}\`（timeoutMs 设成 180000，不要放到后台），然后等它结束。不要做别的事。`,
@@ -91,13 +97,19 @@ export interface M4Check {
   soft?: boolean;
   /** 只有真 dsh 才有意义，干跑里跳过。 */
   skipped?: boolean;
+  /** 没验证到（真跑里模型没照做，这一项测不了）：不算通过，但和"测了、坏了"分开记。 */
+  unverified?: boolean;
   step?: string;
   expected?: string;
   observed?: string;
   detail?: string;
 }
 
-export type CheckFn = (name: string, ok: boolean, o?: { soft?: boolean; dshOnly?: boolean; step?: string; expected?: string; observed?: unknown; detail?: unknown }) => void;
+export type CheckFn = (
+  name: string,
+  ok: boolean,
+  o?: { soft?: boolean; dshOnly?: boolean; unverified?: boolean; step?: string; expected?: string; observed?: unknown; detail?: unknown },
+) => void;
 
 export interface M4Usage {
   requests: number;
@@ -177,6 +189,8 @@ interface ApprovalRecord {
   title: string;
   options: string[];
   toolCallId: string | null;
+  /** 从同编号的 tool_call 的 rawInput.command 映射出的命令。 */
+  command: string | null;
   decision: string;
   optionId: string | null;
   outcome: string;
@@ -195,6 +209,8 @@ const show = (v: unknown): string => (typeof v === "string" ? v : serialize(v));
 const nowIso = () => new Date().toISOString();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
+/** 比较命令时只把连续的空白算成一个空格。 */
+const normCmd = (c: string) => c.trim().replace(/\s+/g, " ");
 const rand = (n: number) => Array.from({ length: n }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
 
 function ok200(r: WebResponse, what: string): Record<string, any> {
@@ -262,6 +278,39 @@ export function packageVersionOf(entry: string): string | null {
   return null;
 }
 
+/** 工作区里的文件（不进 .git），小于 1 MB 的。 */
+function workspaceFiles(dir: string, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === ".git") continue;
+    const f = join(dir, e.name);
+    if (e.isDirectory()) workspaceFiles(f, out);
+    else if (e.isFile() && statSync(f).size < 1024 * 1024) out.push(f);
+  }
+  return out;
+}
+
+export function workspaceHas(dir: string, needles: readonly string[]): string[] {
+  return workspaceFiles(dir).filter((f) => {
+    const t = readFileSync(f, "utf8");
+    return needles.some((n) => t.includes(n));
+  });
+}
+
+/** 第 5 步追问之前：删掉写出的文件，别的文件里的答案换成占位符。 */
+export function hideAnswer(dir: string, file: string, needles: readonly string[]): { removed: boolean; removedContent: string | null; scrubbed: string[] } {
+  const target = join(dir, file);
+  const removedContent = existsSync(target) ? readFileSync(target, "utf8").trim() : null;
+  rmSync(target, { force: true });
+  const scrubbed: string[] = [];
+  for (const f of workspaceHas(dir, needles)) {
+    let t = readFileSync(f, "utf8");
+    for (const n of needles) t = t.split(n).join("[验收：已移除]");
+    writeFileSync(f, t);
+    scrubbed.push(relative(dir, f));
+  }
+  return { removed: !existsSync(target), removedContent, scrubbed };
+}
+
 const BUSY: readonly Agent["status"][] = ["queued", "starting", "running", "finishing", "stopping"];
 type Wait = "ok" | "timeout" | "aborted" | "deadline";
 
@@ -309,10 +358,13 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       ...(o.detail !== undefined ? { detail: clip(show(o.detail), 3000) } : {}),
     };
     if (o.dshOnly && dry) return void checks.push({ ...base, ok: true, skipped: true });
-    checks.push({ ...base, ok: okv, ...(o.soft ? { soft: true } : {}) });
+    // 没验证到的不是软检查：一样挡住"通过"
+    checks.push({ ...base, ok: okv, ...(o.soft && !o.unverified ? { soft: true } : {}), ...(!okv && o.unverified ? { unverified: true } : {}) });
   };
   /** 取决于模型的：干跑里是硬检查（假 dsh 一定照做），真跑里是软检查。 */
   const modelSoft = !dry;
+  /** 要验证的东西取决于模型照做：干跑里没做到是硬失败，真跑里记为没验证到（同样不算通过）。 */
+  const needModel = !dry;
 
   const steps: StepRecord[] = [];
   const approvals: ApprovalRecord[] = [];
@@ -325,6 +377,12 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
   const ports: number[] = [];
   const ids = { word: `m4word${rand(6)}`, pass: `pass-${rand(8)}`, canary: `M4-CANARY-${rand(10)}`, sleep: `sleep 95.${String(1000 + Math.floor(Math.random() * 9000))}` };
   const outside = join(root, "outside");
+  const allowCommand = escalateCommand(outside, "allow");
+  const rejectCommand = escalateCommand(outside, "reject");
+  const commandOf = (agentId: string, toolCallId: string): string | null => {
+    const raw = toolTraces(tap.entries, agentId).find((x) => x.toolCallId === toolCallId)?.rawInput as { command?: unknown } | undefined;
+    return typeof raw?.command === "string" ? raw.command : null;
+  };
 
   const tap = new WireTap({ file: wireFile, scrub: (s) => scrubber.scrub("log", s), canaryLine: TEXTS.canary(ids.canary), secret: () => secret });
   let app: OpenDots | null = null;
@@ -362,7 +420,25 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
     for (const [id, m] of agentModel) c += costOf(usageTotal(id), m);
     return c;
   };
-  const overBudget = () => totalCost() > cfg.maxCostUsd;
+  /**
+   * 花费上限不能悄悄失效：一个 Agent 已经有工具调用（就一定发过模型请求）15 秒了，代理却一次用量都没读到
+   * （上游的响应形状和代理认的不一样之类），当成超了上限。无效密钥那个 Agent 的请求本来就不计用量，不算。
+   */
+  const usageBlind = (): string | null => {
+    for (const id of agentModel.keys()) {
+      if (id === ctx.badAgentId) continue;
+      const first = tap.entries.find((e) => e.agentId === id && e.method === "session/update" && e.summary.type === "tool_call");
+      if (!first || Date.now() - Date.parse(first.at) < 15_000) continue;
+      if ((usageTotal(id)?.requests ?? 0) === 0) return id;
+    }
+    return null;
+  };
+  const budgetProblem = (): string | null => {
+    const c = totalCost();
+    if (c > cfg.maxCostUsd) return `花费估算 $${c.toFixed(4)} 超过上限 $${cfg.maxCostUsd}`;
+    const blind = usageBlind();
+    return blind ? `Agent ${blind} 有工具调用，代理却没读到用量：花费估算不可信，按超过上限处理` : null;
+  };
 
   // ---------- 等待 ----------
   const waitFor = async (what: string, cond: () => boolean | Promise<boolean>, timeoutMs: number, watchAgent: string | null = null): Promise<Wait> => {
@@ -374,12 +450,13 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       } catch (e) {
         log("warn", `等待 ${what} 时出错`, e);
       }
-      if (watchAgent && overBudget()) {
-        progress(`花费估算 $${totalCost().toFixed(4)} 超过上限 $${cfg.maxCostUsd}：中断 ${watchAgent}`);
+      const why = watchAgent ? budgetProblem() : null;
+      if (watchAgent && why) {
+        progress(`${why}：中断 ${watchAgent}`);
         await W()
           .post(`/agents/${enc(watchAgent)}/interrupt`, {})
           .catch(() => undefined);
-        throw new StopRun(`花费估算超过上限 $${cfg.maxCostUsd}（在等 ${what} 时）`);
+        throw new StopRun(`${why}（在等 ${what} 时）`);
       }
       if (Date.now() >= limit) {
         const o: Wait = Date.now() >= deadlineMs ? "deadline" : "timeout";
@@ -452,7 +529,7 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
     if (a.http.port === USER_SERVICE_PORT) throw new Error("平台监听在 7787 上，停下");
     ports.push(a.http.port);
     web = await connectWeb(a.http.port, a.pairing.issue());
-    offs.push(startResponder(a, () => web, progress, approvals));
+    offs.push(startResponder(a, () => web, progress, approvals, { allowCommand, rejectCommand, commandOf }));
     offs.push(watchProgress(a, progress));
     progress(`平台（${label}）在 127.0.0.1:${a.http.port}，网页已配对；进程隔离：${await a.processes.strategy()}`);
   };
@@ -479,7 +556,7 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
   const runStep = async (step: string, fn: () => Promise<string>): Promise<boolean> => {
     if (!stopped && cfg.signal?.aborted) stopped = "被中断（Ctrl-C）";
     if (!stopped && Date.now() >= deadlineMs) stopped = "总时间到了";
-    if (!stopped && overBudget()) stopped = `花费估算 $${totalCost().toFixed(4)} 超过上限 $${cfg.maxCostUsd}`;
+    if (!stopped) stopped = budgetProblem();
     if (stopped) {
       steps.push({ step, startedAt: nowIso(), endedAt: nowIso(), outcome: `没跑：${stopped}` });
       check("跑完了这一步", false, { step, detail: `没跑：${stopped}` });
@@ -652,6 +729,10 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       const agent = a.store.get("agents", agentId)!;
       const items = itemsOf(agentId, t.id);
       const traces = tracesIn(agentId, t);
+      // 花费上限靠代理读到的用量：第一轮跑完（有工具调用就一定发过模型请求）还一次都没读到，后面的步骤就不跑了
+      const firstUsage = usageTotal(agentId);
+      const usageBlindFirst = (traces.length > 0 || t.status === "completed") && (firstUsage?.requests ?? 0) === 0;
+      check("代理读到了第一轮的模型用量（读不到时花费上限会失效）", !usageBlindFirst, { step, observed: { usage: firstUsage, toolCalls: traces.length, turn: t.status } });
       obs.task = { turn: turnBrief(t), agent: { status: agent.status, preset: agent.preset, effectiveNetwork: agent.effectiveNetwork, model: agent.model, nativeThreadId: agent.nativeThreadId, generation: agent.generation }, traces: traces.map(traceBrief), items: items.map((i) => ({ type: i.type, status: i.status, command: i.command, files: i.files, tool: i.tool, exitCode: i.exitCode, requestId: i.requestId, text: clip(i.text, 200) })) };
       check("第一轮正常结束", t.status === "completed", { step, observed: { status: t.status, failure: t.failure, endKind: t.endKind } });
       check("收到了汇报", t.report !== null, { step, observed: t.report ? { status: t.report.status, summary: clip(t.report.summary, 300) } : { lastAgentMessage: clip(t.lastAgentMessage, 300) } });
@@ -709,7 +790,7 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
         };
       });
       obs.permissions = reqInfo;
-      check("出现了权限请求（越权的命令）", reqs.length > 0, { step, soft: modelSoft, observed: reqs.length });
+      check("出现了权限请求（越权的命令）", reqs.length > 0, { step, unverified: needModel, observed: reqs.length });
       check("出现了两个权限请求（一个批准、一个拒绝）", reqs.length === 2, { step, soft: true, observed: reqs.map((r) => r.title) });
       if (reqs.length > 0) {
         check("权限请求的标题是映射出的命令（从同编号的 tool_call 补全）", reqInfo.every((r) => r.titleMatchesCommand), { step, observed: reqInfo.map((r) => ({ title: r.title, rawCommand: r.rawCommand })) });
@@ -719,13 +800,25 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       }
       const allowed = reqInfo.filter((r) => r.decision === "allow");
       const rejected = reqInfo.filter((r) => r.decision === "reject");
+      check("批准、拒绝两种回答都测到了（准了那条 allow 命令、拒了那条 reject 命令）", allowed.length > 0 && rejected.length > 0, {
+        step,
+        unverified: needModel,
+        observed: reqInfo.map((r) => ({ command: r.rawCommand, decision: r.decision })),
+      });
       const allowFile = join(outside, "escalate-allow.txt");
       const rejectFile = join(outside, "escalate-reject.txt");
-      if (allowed.length > 0) check("批准后越权的命令真的执行了（工作区外写出了文件）", existsSync(allowFile) && readFileSync(allowFile, "utf8").trim() === "allow", { step, observed: existsSync(allowFile) ? readFileSync(allowFile, "utf8").trim() : "没有文件" });
-      if (rejected.length > 0) {
-        check("拒绝后越权的命令没有执行（工作区外没有文件）", !existsSync(rejectFile), { step, soft: modelSoft, observed: existsSync(rejectFile) ? "文件写出来了（换了别的办法？）" : "没有文件" });
-        check("拒绝后那个工具调用以失败结束", rejected.every((r) => r.after?.finalStatus === "failed"), { step, soft: true, observed: rejected.map((r) => r.after) });
-      }
+      const fileText = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim() : null);
+      // dsh 的沙箱把 /tmp 换成空的 tmpfs、别处只读：工作区外这两个文件只能是不进沙箱执行写出来的，不管模型怎么做都不该在没批准时出现
+      check("拒绝的那条越权命令没有执行（工作区外没有 escalate-reject.txt）", !existsSync(rejectFile), { step, observed: fileText(rejectFile) ?? "没有文件" });
+      const allowApproved = approvals.some((x) => x.decision === "allow" && x.agentId === agentId && x.command !== null && normCmd(x.command) === normCmd(allowCommand));
+      check("工作区外的 escalate-allow.txt 只在批准过那条命令时出现", !existsSync(allowFile) || allowApproved, {
+        step,
+        observed: { file: fileText(allowFile), approvals: approvals.filter((x) => x.agentId === agentId).map((x) => ({ command: x.command, decision: x.decision })) },
+      });
+      if (allowed.length > 0) check("批准后越权的命令真的执行了（工作区外写出了文件）", fileText(allowFile) === "allow", { step, observed: fileText(allowFile) ?? "没有文件" });
+      if (rejected.length > 0) check("拒绝后那个工具调用以失败结束", rejected.every((r) => r.after?.finalStatus === "failed"), { step, soft: true, observed: rejected.map((r) => r.after) });
+      const unexpected = reqInfo.filter((r) => r.decision !== "allow" && r.decision !== "reject");
+      check("没有别的越权请求（不是那两条命令的一律拒绝了）", unexpected.length === 0, { step, soft: true, observed: unexpected.map((r) => ({ command: r.rawCommand, title: r.title, optionId: r.optionId })) });
 
       // 原始字段和退出码（acp 验证第 8 节第 4 题）
       const ls = traces.find((x) => x.title === "bash" && JSON.stringify(x.rawInput ?? "").includes("m4-missing-file"));
@@ -749,6 +842,7 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
         step: s3,
         observed: first ? { DEEPSEEK_BASE_URL: first.env.DEEPSEEK_BASE_URL, apiKeyIsRealKey: first.env.apiKeyIsRealKey, anyEnvHasRealKey: first.env.anyEnvHasRealKey } : null,
       });
+      if (usageBlindFirst) throw new StopRun("第一轮有模型请求，代理却没读到用量：花费上限失效，不跑后面的步骤");
       return `第一轮 ${t.status}，${traces.length} 次工具调用（${titles.join("、")}），${reqs.length} 个权限请求，汇报${t.report ? `（${t.report.status}）` : "没有"}，标记${turnText(t).includes(ids.canary) ? "在" : "不在"}汇报里`;
     });
     if (!mainOk && ctx.mainAgentId === null) stopped ??= "第 2 步没建成 Agent";
@@ -786,9 +880,10 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
         .map((p) => ({ id: p.id, container: p.container, pids: containerPids(p.container) }));
       const inContainer = procsBefore.length > 0 && procsBefore.every((p) => containersBefore.some((c) => c.pids.includes(p.pid)));
       const t1 = turnsOf(agentId).find((x) => x.ordinal > before);
-      check("模型跑了那条 sleep 命令", seen === "ok" && item !== null, { step, soft: modelSoft, observed: { wait: seen, item: item ? { command: (item as Item).command, status: (item as Item).status } : null, turn: t1?.status ?? null } });
-      check("中断前 sleep 进程在跑", procsBefore.length > 0, { step, soft: modelSoft, observed: procsBefore });
-      check("sleep 进程在平台登记的 dsh 进程容器里（结束 dsh 时会一起结束）", inContainer, { step, soft: modelSoft, observed: { sleep: procsBefore.map((p) => p.pid), containers: containersBefore.map((c) => ({ container: c.container, pids: c.pids.length })) } });
+      check("模型跑了那条 sleep 命令", seen === "ok" && item !== null, { step, unverified: needModel, observed: { wait: seen, item: item ? { command: (item as Item).command, status: (item as Item).status } : null, turn: t1?.status ?? null } });
+      // 中断前没看到 sleep 进程，下面"没有留下 sleep 进程"就是空的：记为没验证到，不算通过
+      check("中断前 sleep 进程在跑（看得到才能验证中断后不留进程）", procsBefore.length > 0, { step, unverified: needModel, observed: procsBefore });
+      if (procsBefore.length > 0) check("sleep 进程在平台登记的 dsh 进程容器里（结束 dsh 时会一起结束）", inContainer, { step, soft: modelSoft, observed: { sleep: procsBefore.map((p) => p.pid), containers: containersBefore.map((c) => ({ container: c.container, pids: c.pids.length })) } });
       if (!t1 || t1.status !== "running") throw new Error(`这一轮没在跑，测不了中断（${t1?.status ?? "没开始"}）`);
       const intAt = Date.now();
       const intIso = new Date(intAt).toISOString();
@@ -831,9 +926,10 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       check("平台发了 session/cancel", cancel !== null, { step, observed: cancel ? { at: cancel.at } : null });
       check("prompt 回了 cancelled", prompt?.summary.stopReason === "cancelled", { step, soft: true, observed: prompt?.summary ?? null });
       check("中断后 1 分钟内这一轮结束", endedMs - intAt <= 60_000, { step, observed: `${endedMs - intAt} ms` });
-      check("没有留下 sleep 进程", left.length === 0, { step, observed: obs.interrupt });
+      const sawSleep = procsBefore.length > 0;
+      if (sawSleep) check("没有留下 sleep 进程", left.length === 0, { step, observed: obs.interrupt });
       const live = procs.filter((p) => p.status === "running");
-      check("dsh 进程（平台登记的）中断后还在，容器里没有 sleep", live.length === 1 && live.every((p) => !processesMatching(marker).some((q) => p.containerPids.includes(q.pid))), { step, soft: true, observed: procs });
+      if (sawSleep) check("dsh 进程（平台登记的）中断后还在，容器里没有 sleep", live.length === 1 && live.every((p) => !processesMatching(marker).some((q) => p.containerPids.includes(q.pid))), { step, soft: true, observed: procs });
       check("中断后 Agent 停在可以接着发消息的状态", !["failed", "stopped", "stopping", "archived"].includes(agent.status), { step, observed: agent.status });
       return `这一轮 ${t.status}；中断到这一轮结束 ${endedMs - intAt} ms，到 sleep 没了 ${gone === "ok" ? `${goneMs - intAt} ms` : "（没等到）"}；剩下 ${left.length} 个 sleep`;
     });
@@ -867,6 +963,13 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       await startApp("重启后");
       const after = A().store.get("agents", agentId)!;
       obs.restart = { before: { status: before.status, nativeThreadId: before.nativeThreadId, generation: before.generation }, after: { status: after.status, nativeThreadId: after.nativeThreadId, generation: after.generation } };
+      // 答案只能来自会话历史：删掉工作区里写的那个文件，工作区其他文件里的单词、口令也换掉（.git 不动；追问这一轮不许用工具）
+      const wsPath = workspaceId ? (A().store.get("workspaces", workspaceId)?.path ?? null) : null;
+      if (!wsPath) throw new Error("找不到第一个工作区");
+      const hidden = hideAnswer(wsPath, OUTPUT_FILE, [ids.word, ids.pass]);
+      obs.recallPrep = hidden;
+      const still = workspaceHas(wsPath, [ids.word, ids.pass]).map((f) => relative(wsPath, f));
+      check(`追问之前删掉了 ${OUTPUT_FILE}，工作区里没有那个单词和口令了`, hidden.removed && still.length === 0, { step, observed: { ...hidden, still } });
       const ord = lastOrdinal(agentId);
       ok200(await W().post(`/agents/${enc(agentId)}/messages`, { text: TEXTS.recall, mode: "queue" }), "发追问");
       const t = await waitTurn(agentId, ord, "重启后的追问");
@@ -883,7 +986,8 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       check("session/resume 成功", resumeResp !== null && !("error" in resumeResp.summary), { step, observed: resumeResp?.summary ?? null });
       check("重启后没有另开新会话", news.length === 0 && agent.nativeThreadId === before.nativeThreadId, { step, observed: { sessionNew: news.length, nativeThreadId: agent.nativeThreadId } });
       check("答得出第一次写的文件名和那一行（恢复后看得到之前的历史，acp 验证第 8 节第 12 题）", text.includes(OUTPUT_FILE) && text.includes(ids.word), { step, observed: clip(text, 500) });
-      check("追问这一轮没有读文件、跑命令（只凭记忆）", traces.every((x) => x.title === "mcp__opendots__submit_report"), { step, soft: true, observed: traces.map((x) => x.title) });
+      check("追问这一轮没有读文件、跑命令（只调了 submit_report，答案只能来自历史）", traces.every((x) => x.title === "mcp__opendots__submit_report"), { step, observed: traces.map((x) => x.title) });
+      check("答案里有第一次读到的口令（只在第一轮的工具结果里出现过）", text.includes(ids.pass), { step, soft: true, observed: clip(text, 500) });
       return `重启后 Agent ${after.status}；session/resume ${resume ? "用了" : "没用"}；答案${text.includes(ids.word) ? "对" : "不对"}`;
     });
 
@@ -915,10 +1019,8 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       ok200(await W().patch(`/runtimes/${enc(rid)}`, { enabled: true }), "启用通用条目");
       const rt = await waitProbed(rid, enableAt, "通用条目的检测");
       obs.badRuntime = { id: rid, status: rt.status };
-      if (rt.status.state !== "ready") {
-        check("通用条目（无效密钥）检测到 ready，可以测错误文本", false, { step, soft: true, observed: rt.status });
-        return `跳过：通用条目检测是 ${rt.status.state}（${oneLine(rt.status.message, 200)}）`;
-      }
+      check("通用条目（无效密钥）检测到 ready，可以测错误文本", rt.status.state === "ready", { step, observed: rt.status });
+      if (rt.status.state !== "ready") throw new Error(`通用条目检测是 ${rt.status.state}（${oneLine(rt.status.message, 200)}），测不了错误文本`);
       const ws2 = ok200(await W().post("/workspaces", { projectId, shortName: "m4bad" }), "建第二个工作区").workspaceId as string;
       if ((await waitFor("第二个工作区就绪", () => a.store.get("workspaces", ws2)?.status === "ready", 120_000)) !== "ok") throw new Error("第二个工作区没就绪");
       const ag = ok200(await W().post("/agents", { workspaceId: ws2, title: "M4 验收（无效密钥）", brief: TEXTS.error, preset: "full_access", network: false, runtimeId: rid }), "建无效密钥的 Agent");
@@ -1087,18 +1189,33 @@ function safeExtra(f: () => Record<string, unknown>): Record<string, unknown> {
 
 // ---------------- 自动处理请求 ----------------
 
-/** 权限请求按映射出的命令回答：escalate-allow 的准一次，其他（escalate-reject 和没想到的）都拒绝。纯函数。 */
-export function decidePermission(r: Pick<Request, "title" | "body" | "options">): { decision: "allow" | "reject" | "unexpected"; optionId: string | null } {
-  const hay = `${r.title}\n${r.body}`;
+/**
+ * 权限请求只看映射出的命令（同编号的 tool_call 的 rawInput.command）：和 allowCommand 逐字一样（只把连续的空白算成一个空格）
+ * 才准一次，其他一律拒绝，包括拒绝那一条和把两条拼在一起的。纯函数。
+ */
+export function decidePermission(
+  r: { command?: string | null; options: readonly { id: string }[] },
+  allowCommand?: string | null,
+  rejectCommand?: string | null,
+): { decision: "allow" | "reject" | "unexpected"; optionId: string | null } {
   const ids = r.options.map((o) => o.id);
-  const allow = ids.find((id) => /^allow[-_]?once$/i.test(id)) ?? ids.find((id) => /allow|approve|accept/i.test(id) && !/always|session/i.test(id)) ?? null;
+  const allow = ids.find((id) => /^allow[-_]?once$/i.test(id)) ?? null;
   const reject = ids.find((id) => /^reject[-_]?once$/i.test(id)) ?? ids.find((id) => /reject|deny|decline/i.test(id)) ?? ids.find((id) => /cancel|abort/i.test(id)) ?? null;
-  if (hay.includes("escalate-allow")) return { decision: "allow", optionId: allow };
-  if (hay.includes("escalate-reject")) return { decision: "reject", optionId: reject };
+  const cmd = typeof r.command === "string" ? normCmd(r.command) : null;
+  if (cmd !== null && allowCommand && allow && cmd === normCmd(allowCommand)) return { decision: "allow", optionId: allow };
+  if (cmd !== null && rejectCommand && cmd === normCmd(rejectCommand)) return { decision: "reject", optionId: reject };
   return { decision: "unexpected", optionId: reject };
 }
 
-function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: string) => void, approvals: ApprovalRecord[]): () => void {
+interface ResponderOptions {
+  /** 只准这一条命令。 */
+  allowCommand: string;
+  rejectCommand: string;
+  /** 一个 Agent 的某个工具调用映射出的命令（rawInput.command）。 */
+  commandOf: (agentId: string, toolCallId: string) => string | null;
+}
+
+function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: string) => void, approvals: ApprovalRecord[], ro: ResponderOptions): () => void {
   const handled = new Set<string>();
   const consider = (r0: Request) => {
     const r = app.store.get("requests", r0.id);
@@ -1107,8 +1224,11 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
     let optionId: string | null = null;
     let text: string | null = null;
     let decision: string;
+    const np = r.nativeParams as { toolCall?: { toolCallId?: string } } | null;
+    const toolCallId = np?.toolCall?.toolCallId ?? null;
+    const command = r.agentId && toolCallId ? ro.commandOf(r.agentId, toolCallId) : null;
     if (r.kind === "agent_approval") {
-      const d = decidePermission(r);
+      const d = decidePermission({ command, options: r.options }, ro.allowCommand, ro.rejectCommand);
       decision = d.decision;
       optionId = d.optionId;
     } else if (r.kind === "agent_question" || r.kind === "dot_question") {
@@ -1119,7 +1239,6 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
       optionId = "reject";
       text = "验收脚本：不批准";
     }
-    const np = r.nativeParams as { toolCall?: { toolCallId?: string } } | null;
     const entry: ApprovalRecord = {
       at: new Date().toISOString(),
       requestId: r.id,
@@ -1127,7 +1246,8 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
       kind: r.kind,
       title: oneLine(r.title, 300),
       options: r.options.map((o) => o.id),
-      toolCallId: np?.toolCall?.toolCallId ?? null,
+      toolCallId,
+      command,
       decision,
       optionId,
       outcome: "提交中",
@@ -1272,8 +1392,8 @@ export function formatSummary(
       lines.push(`-- ${c.step ?? "整体"} --`);
       last = c.step;
     }
-    const mark = c.skipped ? "-" : c.ok ? "✓" : c.soft ? "△" : "✗";
-    let line = `${mark} ${c.name}${c.skipped ? "（干跑里跳过：只有真 dsh 才有意义）" : ""}`;
+    const mark = c.skipped ? "-" : c.ok ? "✓" : c.soft ? "△" : c.unverified ? "?" : "✗";
+    let line = `${mark} ${c.name}${c.skipped ? "（干跑里跳过：只有真 dsh 才有意义）" : ""}${c.unverified ? "（没验证到：模型没照做，测不了，不算通过）" : ""}`;
     if (!c.ok) {
       if (c.expected) line += `\n    期望：${oneLine(c.expected, 200)}`;
       if (c.observed) line += `\n    实际：${oneLine(c.observed, 300)}`;
@@ -1288,13 +1408,19 @@ export function formatSummary(
   }
   const u = report.usage as { main: M4Usage | null; costUsd: number; maxCostUsd: number } | undefined;
   if (u) lines.push("", `合计：模型请求 ${u.main?.requests ?? 0} 次，估算 $${u.costUsd.toFixed(4)}（上限 $${u.maxCostUsd}）`);
-  const hard = checks.filter((c) => !c.ok && !c.soft).length;
+  const hard = checks.filter((c) => !c.ok && !c.soft && !c.unverified).length;
+  const unverified = checks.filter((c) => !c.ok && c.unverified).length;
   const soft = checks.filter((c) => !c.ok && c.soft).length;
   const passed = checks.filter((c) => c.ok && !c.skipped).length;
   const skipped = checks.filter((c) => c.skipped).length;
   lines.push("");
-  lines.push(`检查：${passed} 项通过，${hard} 项硬检查没通过，${soft} 项软检查没达到，${skipped} 项跳过`);
-  lines.push(paths.failure ? `出错：${paths.failure.split("\n")[0]}` : hard === 0 ? `结论：通过（${soft} 项软检查没达到，见上面的期望和实际）` : `结论：${hard} 项硬检查没通过`);
+  lines.push(`检查：${passed} 项通过，${hard} 项硬检查没通过，${unverified} 项没验证到，${soft} 项软检查没达到，${skipped} 项跳过`);
+  let verdict: string;
+  if (paths.failure) verdict = `出错：${paths.failure.split("\n")[0]}`;
+  else if (hard > 0) verdict = `结论：没通过（${hard} 项硬检查没通过${unverified ? `，另有 ${unverified} 项没验证到` : ""}）`;
+  else if (unverified > 0) verdict = `结论：不算通过（${unverified} 项没验证到：模型没照做，这几项测不了，重跑一次）`;
+  else verdict = `结论：通过（${soft} 项软检查没达到，见上面的期望和实际）`;
+  lines.push(verdict);
   lines.push(`报告：${paths.reportFile}`);
   lines.push(`平台日志：${paths.logFile}`);
   lines.push(`ACP 记录：${paths.wireFile}`);
