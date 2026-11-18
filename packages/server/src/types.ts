@@ -139,6 +139,10 @@ export interface OutputChunk {
 export interface OutputFeed {
   publishOutput(chunk: OutputChunk): void;
   subscribeOutput(listener: (chunk: OutputChunk) => void): () => void;
+  /** 条目结束了，不会再有它的片段（脱敏的那一层放出留着的尾巴，secrets/output-redact.ts）。 */
+  endItem?(agentId: string, itemId: string): void;
+  /** 这代进程结束了。 */
+  endAgent?(agentId: string): void;
 }
 
 /** 每个 Agent 最近一次有动静的时间，只在内存里（5.6）。 */

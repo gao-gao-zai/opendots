@@ -22,7 +22,7 @@ export {
   type AdapterLogger,
 } from "./versions.ts";
 export { ClaudeOpenError, createClaudeDriver, sessionOpenParams } from "./driver.ts";
-export { defaultProbeSpawn, probeClaudeRuntime, type RuntimeProbeOutcome } from "./probe.ts";
+export { ClaudeProbeAbortedError, defaultProbeSpawn, probeClaudeRuntime, type ClaudeProbeDeps, type RuntimeProbeOutcome } from "./probe.ts";
 export {
   claudeAuth,
   claudeConfigDir,

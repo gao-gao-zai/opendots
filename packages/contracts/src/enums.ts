@@ -303,7 +303,8 @@ export const MergeStatus = z.enum([
 ]);
 export type MergeStatus = z.infer<typeof MergeStatus>;
 
-export const ProcessOwnerKind = z.enum(["agent", "check_run", "workspace"]);
+/** runtime：检测外部智能体条目的短命进程（m4-spec 7.1；第 15 节第 15 条：崩溃后重启时照样按记录清理）。 */
+export const ProcessOwnerKind = z.enum(["agent", "check_run", "workspace", "runtime"]);
 export type ProcessOwnerKind = z.infer<typeof ProcessOwnerKind>;
 export const ProcessStatus = z.enum(["running", "exited"]);
 export const TerminateReason = z.enum([

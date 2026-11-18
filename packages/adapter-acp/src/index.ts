@@ -12,6 +12,7 @@ export const ACP_SDK_VERSION = "2.7.0";
 export { createAcpDriver, type AcpDriverDeps } from "./driver.ts";
 export {
   probeAcpRuntime,
+  ProbeAbortedError,
   defaultProbeEnv,
   defaultProbeSpawn,
   compareVersions,

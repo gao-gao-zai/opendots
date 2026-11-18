@@ -160,6 +160,11 @@ export class AgentSupervisor {
   private readonly deps: SupervisorDeps;
   private readonly recorder: SpawnRecorder;
   private readonly live = new Map<string, Live>();
+  /**
+   * 每个 Agent 每一代的事件按原生顺序一条接一条提交（第 15 节第 8 条）：长输出要先写文件，后面的事件不能抢在它前面入库。
+   * 键是 `<Agent>:<代次>`，值是这一代最后一条事件的提交。
+   */
+  private readonly forwarding = new Map<string, Promise<void>>();
 
   constructor(deps: SupervisorDeps, recorder: SpawnRecorder) {
     this.deps = deps;
@@ -168,6 +173,23 @@ export class AgentSupervisor {
 
   isLive(agentId: string): boolean {
     return this.live.has(agentId);
+  }
+
+  /** 已经收到的适配器事件都提交完（测试的 settle、平台退出前用）。 */
+  async idle(): Promise<void> {
+    while (this.forwarding.size > 0) await Promise.all(Array.from(this.forwarding.values()));
+  }
+
+  /** 排进这一代的提交队列：前一条提交完（成功或失败）再提交这一条。 */
+  private enqueueForward(agentId: string, generation: number, ev: AgentEvent, seq: number): void {
+    const key = `${agentId}:${generation}`;
+    const next = (this.forwarding.get(key) ?? Promise.resolve())
+      .then(() => this.forward(agentId, generation, ev, seq))
+      .catch((e: unknown) => this.deps.logger?.warn(`事件入库失败：${agentId} #${seq} ${ev.type}：${e instanceof Error ? e.message : String(e)}`));
+    this.forwarding.set(key, next);
+    void next.then(() => {
+      if (this.forwarding.get(key) === next) this.forwarding.delete(key);
+    });
   }
 
   /** 停止、归档时：忘掉会话，作废这个 Agent 的 MCP 令牌和模型接口令牌（进程由 process.terminate 结束）。 */
@@ -260,7 +282,9 @@ export class AgentSupervisor {
     this.live.set(agentId, entry);
     session.onEvent((ev, seq) => {
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
-      void this.forward(agentId, generation, ev, seq);
+      // 条目结束了：流式输出留着的尾巴放出来（脱敏那一层，secrets/output-redact.ts）
+      if (ev.type === "item.updated" && ev.item.status !== "in_progress") this.deps.output.endItem?.(agentId, ev.item.id);
+      this.enqueueForward(agentId, generation, ev, seq);
     });
     session.onOutput((delta) => {
       this.deps.activity.touch(agentId, this.deps.clock.nowMs());
@@ -269,6 +293,8 @@ export class AgentSupervisor {
     session.onExit(() => {
       const cur = this.live.get(agentId);
       if (cur && cur.generation === generation) this.live.delete(agentId);
+      // 流式输出留着的尾巴放出来；新的一代已经起来了就不动（尾巴可能是它的）
+      if (!cur || cur.generation === generation) this.deps.output.endAgent?.(agentId);
       // 这代进程结束了：它的模型接口令牌作废（m4-spec 9.2 第 5 条）。
       if (entry.kind !== "codex") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
     });

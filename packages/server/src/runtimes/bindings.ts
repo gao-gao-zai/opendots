@@ -3,13 +3,13 @@
 // 后台接线（D 块）只通过这一份 RuntimeBindings 调它们：测试换成假的，app.ts 用 defaultRuntimeBindings。
 // ACP：@opendots/adapter-acp、./acp-install.ts、./acp-registry.ts；Claude：@opendots/adapter-claude、./claude-install.ts。
 import { createAcpDriver, probeAcpRuntime, type AcpDriverDeps, type AcpProbeDeps } from "@opendots/adapter-acp";
-import { claudeRunnerEntry, createClaudeDriver, probeClaudeRuntime, type ClaudeDriverDeps } from "@opendots/adapter-claude";
+import { claudeRunnerEntry, createClaudeDriver, probeClaudeRuntime, type ClaudeDriverDeps, type ClaudeProbeDeps } from "@opendots/adapter-claude";
 import type { AgentDriver, AgentRuntime, RuntimeStatus } from "@opendots/contracts";
 import { installAcpRuntime, type AcpInstallDeps, type AcpInstallResult, type SpawnInstall } from "./acp-install.ts";
 import { fetchAcpRegistry, type FetchLike } from "./acp-registry.ts";
 import { findClaudeSdk, installClaudeSdk, type ClaudeInstallDeps, type ClaudeInstallResult, type ClaudeNpmCommand } from "./claude-install.ts";
 
-export type { AcpDriverDeps, AcpInstallDeps, AcpInstallResult, AcpProbeDeps, ClaudeDriverDeps, ClaudeInstallDeps, ClaudeInstallResult, FetchLike, SpawnInstall };
+export type { AcpDriverDeps, AcpInstallDeps, AcpInstallResult, AcpProbeDeps, ClaudeDriverDeps, ClaudeInstallDeps, ClaudeInstallResult, ClaudeProbeDeps, FetchLike, SpawnInstall };
 
 /** 跑 npm 的命令（node 加 npm-cli.js，或者 PATH 里的 npm）：ACP、Claude 的安装共用。 */
 export type NpmCommand = ClaudeNpmCommand;
@@ -19,9 +19,10 @@ export type RuntimeProbeOutcome = Omit<RuntimeStatus, "probedAt">;
 
 export interface RuntimeBindings {
   createAcpDriver(deps: AcpDriverDeps): AgentDriver;
+  /** 检测（m4-spec 7.1）：deps.signal 中止时立刻结束检测进程。 */
   probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeOutcome>;
   createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver;
-  probeClaudeRuntime(deps: ClaudeDriverDeps): Promise<RuntimeProbeOutcome>;
+  probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<RuntimeProbeOutcome>;
   /** 结果里的 needsChecksumConfirm：注册表的二进制包没有 sha256，要你确认一次（m4-spec 4.7、D-271）。 */
   installAcpRuntime(runtime: AgentRuntime, deps: AcpInstallDeps): Promise<AcpInstallResult>;
   installClaudeSdk(runtime: AgentRuntime, deps: ClaudeInstallDeps): Promise<ClaudeInstallResult>;
