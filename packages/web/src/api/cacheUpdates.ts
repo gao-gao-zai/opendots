@@ -33,6 +33,10 @@ export type CacheOp =
   | { op: "listRefetchIfChanged"; name: ListName; idField: string; id: unknown; fields: Entity }
   /** 单个对象里的一个子列表（任务单详情的 agents、infoTasks、dotMails）：缓存里有才按编号替换或追加。 */
   | { op: "child"; key: QueryKey; field: string; idField: string; entity: Entity }
+  /** 列表 [name, *] 里按编号拿掉一条（删掉的外部智能体条目）。 */
+  | { op: "listRemove"; name: ListName; idField: string; id: unknown }
+  /** 单个对象里的子列表按编号拿掉一条（GET /system 的 runtimes）。 */
+  | { op: "childRemove"; key: QueryKey; field: string; idField: string; id: unknown }
   /** 层级图就地修补（lib/hierarchy.ts），认不出时重新拉。 */
   | { op: "hierarchy"; change: HierarchyChange }
   /** 重新拉取；key 为 null 表示全部。 */
@@ -182,6 +186,22 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [
         { op: "list", name: "dotCompactions", idField: "id", entity: cp },
         { op: "entity", key: qk.dotCompaction(cp.id), entity: cp, ifPresent: true },
+      ];
+    }
+    // 里程碑 4（m4-spec 13.1）：外部智能体条目的快照。条目列表、单个条目和 GET /system 的 runtimes（派 Agent 的表单读它）一起改。
+    case "runtime.updated": {
+      const rt = body.payload;
+      return [
+        { op: "list", name: "runtimes", idField: "id", entity: rt },
+        { op: "entity", key: qk.runtime(rt.id), entity: rt, ifPresent: true },
+        { op: "child", key: qk.system(), field: "runtimes", idField: "id", entity: rt },
+      ];
+    }
+    case "runtime.deleted": {
+      const id = body.payload.id;
+      return [
+        { op: "listRemove", name: "runtimes", idField: "id", id },
+        { op: "childRemove", key: qk.system(), field: "runtimes", idField: "id", id },
       ];
     }
     case "runtime.reconciled":
@@ -357,6 +377,19 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
         const idx = list.findIndex((x) => x[op.idField] === id);
         const next = idx < 0 ? [...list, op.entity] : list.map((x, i) => (i === idx ? { ...x, ...op.entity } : x));
         qc.setQueryData(op.key, { ...old, [op.field]: next });
+        break;
+      }
+      case "listRemove":
+        for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (!data || !Array.isArray(data.items) || !data.items.some((x) => x[op.idField] === op.id)) continue;
+          qc.setQueryData(key, { ...data, items: data.items.filter((x) => x[op.idField] !== op.id) });
+        }
+        break;
+      case "childRemove": {
+        const old = qc.getQueryData<Entity>(op.key);
+        const children = old?.[op.field];
+        if (!old || !Array.isArray(children) || !(children as Entity[]).some((x) => x[op.idField] === op.id)) break;
+        qc.setQueryData(op.key, { ...old, [op.field]: (children as Entity[]).filter((x) => x[op.idField] !== op.id) });
         break;
       }
       case "hierarchy": {

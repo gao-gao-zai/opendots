@@ -6,6 +6,7 @@ import type { ProviderConfig } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useSettings } from "../../api/queries.ts";
+import { useRuntimes } from "../../api/runtimes.ts";
 import { Button, IconButton } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, TextRow } from "../../components/fields.tsx";
@@ -121,6 +122,7 @@ function ProvidersEditor() {
 function SecretsEditor() {
   const settings = useSettings();
   const dots = useDots();
+  const runtimes = useRuntimes();
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [done, setDone] = useState<string | null>(null);
@@ -136,6 +138,12 @@ function SecretsEditor() {
   const refs = new Map<string, string[]>();
   for (const p of settings.data?.providers ?? []) if (p.apiKeySecret) refs.set(p.apiKeySecret, [...(refs.get(p.apiKeySecret) ?? []), `供应商 ${p.label}`]);
   for (const d of dots.data?.items ?? []) if (d.model.apiKeySecret) refs.set(d.model.apiKeySecret, [...(refs.get(d.model.apiKeySecret) ?? []), `Dot ${d.name}`]);
+  // 里程碑 4：外部智能体的模型密钥、放进环境变量的密钥（m4-spec 9.2）
+  for (const r of runtimes.data?.items ?? []) {
+    for (const n of new Set([r.modelApi?.secretName, ...Object.values(r.launch?.secretEnv ?? {})])) {
+      if (n) refs.set(n, [...(refs.get(n) ?? []), `外部智能体 ${r.name}`]);
+    }
+  }
   const validName = /^[^\s/]{1,128}$/.test(name);
   return (
     <Section title="密钥" desc="密钥加密保存在本机，只能写入、替换和删除；写进去之后网页上看不到它的值。">
