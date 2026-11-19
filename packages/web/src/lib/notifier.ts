@@ -127,7 +127,9 @@ export function candidateOf(event: StoredEvent, agentName: (id: string) => strin
     }
     case "delivery.updated": {
       const d: Delivery = body.payload;
-      if (d.kind !== "scheduled_task" || d.status === "dropped") return null;
+      // 只在到点那一下弹：投递刚出现时是 pending 或 held。后来送到（delivered）的那次更新不弹，不然 Dot 暂停很久后恢复时
+      // 会弹一条"定时任务到点"，像是又触发了一次（审查 F-NT-5）。同一个投递只弹一次，pending 之后的 delivered 也按编号去重。
+      if (d.kind !== "scheduled_task" || (d.status !== "pending" && d.status !== "held")) return null;
       return {
         tag: d.id,
         source: "delivery",

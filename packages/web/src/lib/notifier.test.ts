@@ -71,6 +71,9 @@ describe("事件 → 要弹的东西（第 8.2 节的分类）", () => {
     expect(candidateOf(deliveryEvent({}))).toMatchObject({ category: "scheduleFired", kind: "定时任务到点", line: "每天九点看一眼 CI", href: "#/dots/dot_1" });
     expect(candidateOf(deliveryEvent({ kind: "user_message" }))).toBeNull();
     expect(candidateOf(deliveryEvent({ status: "dropped" }))).toBeNull();
+    // 送到的那次更新不弹（到点时网页没开、Dot 暂停着，后来恢复送到的不算到点，审查 F-NT-5）
+    expect(candidateOf(deliveryEvent({ status: "delivered" }))).toBeNull();
+    expect(candidateOf(deliveryEvent({ status: "held" }))).toMatchObject({ category: "scheduleFired" });
     const t = candidateOf(turnEvent({ status: "failed" }), (id) => (id === "ag_1" ? "修登录页" : null));
     expect(t).toMatchObject({ category: "agentTurnEnded", kind: "Agent 一轮结束", line: "修登录页：失败", href: "#/agents/ag_1" });
     expect(candidateOf(turnEvent({ status: "running" }))).toBeNull();
