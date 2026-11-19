@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 切换（m5-spec 10.3 第 7 步）和没做完的搬家（10.1 第 0 步、10.6 的表）。
+// 第 7 步四小步：旧目录写 MOVED-TO.json → 写指针 → 删新目录的 RELOCATING.json → 搬家记录改 switched。每一小步都能重做
+// （已经做了的再做一次结果一样），中途崩溃由下次启动按搬家记录补完。
+import { existsSync, rmSync } from "node:fs";
+import { DataDirStartupError, pointerFile, readMovedTo, readPointer, readRelocating, removeRelocating, samePath, writeMovedTo, writePointer } from "./location.ts";
+import { unfinishedRecords, updateRecord, type RelocationRecord } from "./records.ts";
+
+export interface SwitchEnv {
+  configDir: string;
+  now: () => string;
+  platform?: NodeJS.Platform;
+  /** 测试注入崩溃：第 n 小步做完之后调（1：MOVED-TO，2：指针，3：RELOCATING）。 */
+  afterStep?(step: 1 | 2 | 3): void;
+}
+
+/** 第 7 步（能重做）。返回改成 switched 的记录。 */
+export function switchOver(rec: RelocationRecord, env: SwitchEnv): RelocationRecord {
+  const platform = env.platform ?? process.platform;
+  // 7.1 旧目录写 MOVED-TO.json（已经有同一个 moveId 的不重写，保留里面记下的 gitFilesRenamed）
+  const moved = existsSync(rec.from) ? readMovedTo(rec.from, platform) : null;
+  if (moved && moved.moveId !== rec.moveId) throw new Error(`旧目录 ${rec.from} 里的 MOVED-TO.json 属于另一次搬家（${moved.moveId}）`);
+  if (!moved && existsSync(rec.from)) writeMovedTo(rec.from, { version: 1, moveId: rec.moveId, to: rec.to, movedAt: env.now(), gitFilesRenamed: [] }, platform);
+  env.afterStep?.(1);
+  // 7.2 写指针
+  const ptr = readPointer(env.configDir, platform);
+  if (!ptr || ptr.moveId !== rec.moveId || !samePath(ptr.dataDir, rec.to, platform)) {
+    writePointer(env.configDir, { version: 1, dataDir: rec.to, moveId: rec.moveId, updatedAt: env.now() }, platform);
+  }
+  env.afterStep?.(2);
+  // 7.3 删新目录的 RELOCATING.json
+  removeRelocating(rec.to, rec.moveId, platform);
+  env.afterStep?.(3);
+  // 7.4 记录改 switched
+  return updateRecord(env.configDir, rec, { state: "switched" }, env.now(), platform);
+}
+
+export interface RecoveryEnv {
+  configDir: string;
+  now: () => string;
+  platform?: NodeJS.Platform;
+  log?: (msg: string, extra?: unknown) => void;
+}
+
+export interface RecoveryOutcome {
+  /** 回滚了的（copying → failed）。 */
+  rolledBack: string[];
+  /** 补完切换的（verified → switched）。 */
+  switched: string[];
+}
+
+function describe(rec: RelocationRecord, configDir: string, platform: NodeJS.Platform): string {
+  let ptr: string;
+  try {
+    const p = readPointer(configDir, platform);
+    ptr = p ? `${p.dataDir}（搬家 ${p.moveId ?? "无"}）` : "没有";
+  } catch (e) {
+    ptr = `读不出来（${(e as Error).message}）`;
+  }
+  return `搬家记录 ${rec.moveId}（状态 ${rec.state}）：旧目录 ${rec.from}（${existsSync(rec.from) ? "在" : "不在"}），新目录 ${rec.to}（${existsSync(rec.to) ? "在" : "不在"}），指针 ${pointerFile(configDir, platform)} 指向 ${ptr}`;
+}
+
+/**
+ * 10.1 第 0 步：按搬家记录补完或回滚没做完的搬家（10.6 的表）。在定数据目录之前调。
+ * - copying：新目录里有同一个 moveId 的 RELOCATING.json 就删掉整个新目录，记录改 failed，在旧目录启动；
+ * - verified：新目录在、RELOCATING.json 是这个 moveId 或者已经删了 → 把第 7 步重做一遍，改 switched；
+ *   新目录不在了、或者 RELOCATING.json 不是这个 moveId → 拒绝启动，什么都不改；
+ * - switched：什么都不做（用指针指的新目录启动，善后做完改 done）。
+ */
+export function recoverUnfinishedMoves(env: RecoveryEnv): RecoveryOutcome {
+  const platform = env.platform ?? process.platform;
+  const out: RecoveryOutcome = { rolledBack: [], switched: [] };
+  for (const rec of unfinishedRecords(env.configDir, platform)) {
+    if (rec.state === "copying") {
+      const rel = existsSync(rec.to) ? readRelocating(rec.to, platform) : null;
+      if (rel && rel.moveId === rec.moveId) rmSync(rec.to, { recursive: true, force: true, maxRetries: 3 });
+      updateRecord(env.configDir, rec, { state: "failed", reason: "复制、核对时中断了（OpenDots 退出或崩溃），新目录已经删掉，在原来的目录启动" }, env.now(), platform);
+      env.log?.("上次搬家在复制、核对时中断了：删掉了新目录，在原来的目录启动", { moveId: rec.moveId, to: rec.to });
+      out.rolledBack.push(rec.moveId);
+      continue;
+    }
+    if (rec.state === "verified") {
+      const rel = existsSync(rec.to) ? readRelocating(rec.to, platform) : null;
+      if (!existsSync(rec.to) || (rel && rel.moveId !== rec.moveId)) {
+        throw new DataDirStartupError(`上次搬家核对完、切换到一半时中断了，可现在的情况对不上，OpenDots 没有启动，什么都没有改。${describe(rec, env.configDir, platform)}。`);
+      }
+      switchOver(rec, { configDir: env.configDir, now: env.now, platform });
+      env.log?.("上次搬家切换到一半时中断了：补完了切换", { moveId: rec.moveId, to: rec.to });
+      out.switched.push(rec.moveId);
+    }
+  }
+  return out;
+}
