@@ -9,9 +9,10 @@ import { useState } from "react";
 import type { Notification, NotificationKind } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
+import { useDotCosts } from "../api/costs.ts";
 import { useDot } from "../api/queries.ts";
 import { label, notificationKind, t } from "../i18n/zh.ts";
-import { COMPACT_NOW_CONFIRM, compactRetryAllowed } from "../lib/compactConfirm.ts";
+import { compactNowConfirm, compactRetryAllowed } from "../lib/compactConfirm.ts";
 import { links } from "../lib/router.ts";
 import { When } from "../pages/dots/When.tsx";
 import { Button, IconButton } from "./Button.tsx";
@@ -60,6 +61,9 @@ export function NotificationCard({ notification: n }: { notification: Notificati
   });
   // 重试压缩要花钱：先在确认框里说清楚（和对话页的"现在压缩"同一段话）；框只在问的时候挂上
   const [asking, setAsking] = useState(false);
+  // 按大脑说（审查 DOT-4）：Codex、Claude 上的 Dot 让对方压缩、还是这个会话；走不走订阅额度问花费接口
+  const brainKind = dot.data?.brain?.kind ?? "api";
+  const costs = useDotCosts(n.dotId, { enabled: asking && brainKind !== "api" });
   const canRetry = compactKind && (compact.isSuccess || compactRetryAllowed(n.kind, dot.data));
   const unread = n.status === "unread";
   const kindText = label(notificationKind, n.kind);
@@ -130,7 +134,7 @@ export function NotificationCard({ notification: n }: { notification: Notificati
           onConfirm={() => compact.mutate(undefined, { onSettled: () => setAsking(false) })}
           onCancel={() => setAsking(false)}
         >
-          {COMPACT_NOW_CONFIRM}
+          {compactNowConfirm(brainKind, costs.data?.metered ?? null)}
         </ConfirmDialog>
       )}
     </div>

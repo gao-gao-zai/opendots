@@ -99,9 +99,15 @@ export const costCalls = {
   byDot: (api: ApiClient, q: CostsQuery) => api.get<CostsByDot>("/costs", { ...q, groupBy: "dot" }),
 };
 
-export function useDotCosts(dotId: string) {
+/** enabled 为 false（或没有 dotId）时不查，只读缓存里有的。 */
+export function useDotCosts(dotId: string | null, opts: { enabled?: boolean } = {}) {
   const { api } = useServices();
-  return useQuery({ queryKey: qk.dotCosts(dotId), queryFn: () => costCalls.dot(api, dotId), refetchInterval: 60_000 });
+  return useQuery({
+    queryKey: qk.dotCosts(dotId ?? ""),
+    queryFn: () => costCalls.dot(api, dotId!),
+    enabled: !!dotId && opts.enabled !== false,
+    refetchInterval: 60_000,
+  });
 }
 
 export function useCostsByDot(q: CostsQuery) {

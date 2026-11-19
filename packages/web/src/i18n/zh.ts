@@ -533,6 +533,15 @@ export const compactionPhase: Record<CompactionStatus, string> = {
   failed: "失败",
 };
 
+/** Codex、Claude 上的 Dot 主动压缩的阶段（m5-spec 2.12，审查 DOT-4）：对方自己压缩，压缩后补回状态板，不换会话。 */
+export const compactionPhaseExternal: Record<CompactionStatus, string> = {
+  saving_memory: "存记忆",
+  summarizing: "对方在压缩",
+  swapping: "补回状态板",
+  completed: "完成",
+  failed: "失败",
+};
+
 /** 按种类取标签，取不到时原样显示。 */
 export function label(map: Readonly<Record<string, string>>, key: string | null | undefined): string {
   if (!key) return "—";

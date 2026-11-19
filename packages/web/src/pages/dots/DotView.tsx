@@ -19,7 +19,8 @@ import { links } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
-import { activeCompaction } from "./compaction.ts";
+import { NEW_SESSION_TITLE, activeCompaction, compactTitle } from "./compaction.ts";
+import { brainOfDot } from "./dotForm.ts";
 import { DotConversation } from "./DotConversation.tsx";
 import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { CompactionRecords, DotSchedules } from "./DotExtras.tsx";
@@ -75,14 +76,11 @@ function DotPanel({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession
       {/* 总 Dot 和专业 Dot 用同一个对话组件，详情不同（m2-spec 8.2）。 */}
       {dot.role === "chief" ? <ChiefSidePanel dotId={dot.id} /> : <DotSidePanel dotId={dot.id} />}
       <DotSchedules dot={dot} />
-      <CompactionRecords dotId={dot.id} />
+      <CompactionRecords dotId={dot.id} external={brainOfDot(dot).kind !== "api"} />
       <RecentMemories dotId={dot.id} />
     </DrawerPanel>
   );
 }
-
-const COMPACT_TITLE = "先存一次记忆，再写摘要、换成新会话（m3-spec 7.12）。Dot 正在跑的这一轮会先做完";
-const NEW_SESSION_TITLE = "不要摘要、从头开始：新会话里只有记忆、用户档案和状态板（m3-spec 7.12）";
 
 function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSession[]; sessionId: string | null }) {
   const send = useCommand((text: string) => commands.dotSend(d.id, text), {
@@ -109,7 +107,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     d.status === "paused" && { label: "恢复", icon: "arrowRight", disabled: c.busy, onSelect: c.resume },
     d.status === "error" && { label: "重试", icon: "activity", disabled: c.busy, onSelect: c.retry },
     !!d.currentSessionId &&
-      d.status !== "context_full" && { label: "现在压缩", icon: "file", disabled: locked, title: lockedWhy ?? COMPACT_TITLE, onSelect: c.askCompact },
+      d.status !== "context_full" && { label: "现在压缩", icon: "file", disabled: locked, title: lockedWhy ?? compactTitle(brainOfDot(d).kind), onSelect: c.askCompact },
     { label: "新开会话", icon: "plus", disabled: locked, title: lockedWhy ?? NEW_SESSION_TITLE, onSelect: c.askNewSession },
     "separator",
     { label: "记忆", icon: "book", href: links.memoryOf(d.id) },

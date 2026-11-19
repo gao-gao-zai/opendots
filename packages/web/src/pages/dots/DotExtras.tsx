@@ -10,13 +10,13 @@ import { DrawerSection } from "../../components/Drawer.tsx";
 import { Row, Rows } from "../../components/Layout.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { Empty, ErrorBox, Fold } from "../../components/ui.tsx";
-import { compactionPhase, label, scheduleStatus } from "../../i18n/zh.ts";
+import { label, scheduleStatus } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { compactionMethodText } from "./brainCard.ts";
-import { compactionRecordSub } from "./compaction.ts";
+import { compactionPhaseText, compactionRecordSub } from "./compaction.ts";
 
-/** 最近的压缩记录（新的在前，最多 5 条，其余折起来）。 */
-export function CompactionRecords({ dotId }: { dotId: string }) {
+/** 最近的压缩记录（新的在前，最多 5 条，其余折起来）。external：Dot 跑在 Codex、Claude 上，进行中的阶段按对方压缩写。 */
+export function CompactionRecords({ dotId, external = false }: { dotId: string; external?: boolean }) {
   const q = useDotCompactions(dotId);
   const items = q.data?.items ?? [];
   if (q.data && items.length === 0) return null;
@@ -31,7 +31,7 @@ export function CompactionRecords({ dotId }: { dotId: string }) {
         href={c.newSessionId ? links.dot(dotId, c.newSessionId) : undefined}
         status={
           running ? (
-            <StatusDot kind="run" label={label(compactionPhase, c.status)} />
+            <StatusDot kind="run" label={compactionPhaseText(c, external)} />
           ) : c.status === "failed" ? (
             <StatusDot kind="err" label="失败" />
           ) : undefined

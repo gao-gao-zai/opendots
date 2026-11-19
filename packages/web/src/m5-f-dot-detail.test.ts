@@ -18,7 +18,18 @@ import {
   toolCheckText,
   usageQualityText,
 } from "./pages/dots/brainCard.ts";
-import { compactionDividerText, compactionRecordSub } from "./pages/dots/compaction.ts";
+import {
+  COMPACT_NOW_CONFIRM,
+  NEW_SESSION_TITLE,
+  compactNowConfirm,
+  compactTitle,
+  compactingBadgeText,
+  compactionDividerText,
+  compactionPhaseText,
+  compactionRecordSub,
+} from "./pages/dots/compaction.ts";
+import { DotHeader } from "./pages/dots/DotHeader.tsx";
+import { dotSession } from "./test/m2-f-fixtures.ts";
 import { CompactionRecords, DotSchedules } from "./pages/dots/DotExtras.tsx";
 import { SpendCard } from "./pages/dots/SpendCard.tsx";
 import { capLineState, capLineTitle, capLineValue, capPercent, overCapButtons, overCapForPause, spendText, unpricedText } from "./pages/dots/spend.ts";
@@ -122,7 +133,9 @@ describe("压缩记录（m5-spec 2.12）", () => {
     expect(out).toContain("对方自动压缩（没有先存记忆）");
     expect(out).toContain("OpenDots 主动压缩");
     expect(out).toContain("新开会话接替");
-    expect(out).toContain("生成摘要");
+    // 主动压缩（native）进行中：对方在压缩，不是"生成摘要"（审查 DOT-4）
+    expect(out).toContain("对方在压缩");
+    expect(out).not.toContain("生成摘要");
     expect(out).toContain('href="#/dots/dot_1/sessions/dss_2"');
   });
 
@@ -258,5 +271,63 @@ describe("Dot 详情的定时任务一栏（m5-spec 7、11.2）", () => {
     const out = ssr((qc) => qc.setQueryData(qk.scheduleList({ dotId: "dot_1" }), emptyPage))(createElement(DotSchedules, { dot: dot() }));
     expect(out).toContain("还没有定时任务");
     expect(out).toContain('href="#/schedules/new?dot=dot_1"');
+  });
+});
+
+describe("外部大脑的压缩说法和用量（审查 DOT-1、DOT-4、DOT-8）", () => {
+  it("现在压缩的确认框按大脑写：外部大脑让对方压缩、还是这个会话；订阅的写用订阅额度，不提钱", () => {
+    expect(compactNowConfirm("api", null)).toBe(COMPACT_NOW_CONFIRM);
+    const sub = compactNowConfirm("codex", false);
+    expect(sub).toContain("再让 Codex 按 OpenDots 的要求压缩");
+    expect(sub).toContain("补回状态板和记忆索引");
+    expect(sub).toContain("还是这个会话");
+    expect(sub).toContain("用订阅额度");
+    expect(sub).not.toContain("换成新会话");
+    expect(sub).not.toContain("钱");
+    expect(compactNowConfirm("claude", true)).toContain("按用量计费");
+    expect(compactNowConfirm("claude", null)).not.toMatch(/计费|订阅/);
+  });
+
+  it("进行中的阶段：外部大脑是存记忆 / 对方在压缩 / 补回状态板；写明接替的照换会话说；API 大脑不变", () => {
+    expect(compactionPhaseText({ status: "saving_memory", method: null }, true)).toBe("存记忆");
+    expect(compactionPhaseText({ status: "summarizing", method: null }, true)).toBe("对方在压缩");
+    expect(compactionPhaseText({ status: "swapping", method: "native" }, true)).toBe("补回状态板");
+    expect(compactionPhaseText({ status: "swapping", method: "handover" }, true)).toBe("换会话");
+    expect(compactionPhaseText({ status: "summarizing", method: "in_prefix" }, false)).toBe("生成摘要");
+    expect(compactingBadgeText({ status: "summarizing", method: null }, true)).toBe("正在压缩：对方在压缩");
+    expect(compactingBadgeText({ status: "summarizing" })).toBe("正在压缩：生成摘要");
+  });
+
+  it("悬停提示不露规格编号，外部大脑写还是这个会话", () => {
+    for (const t of [compactTitle("api"), compactTitle("codex"), NEW_SESSION_TITLE]) expect(t).not.toMatch(/spec|\d+\.\d+/);
+    expect(compactTitle("codex")).toContain("还是这个会话");
+    expect(compactTitle("api")).toContain("换成新会话");
+  });
+
+  const extSession = dotSession({
+    id: "dss_1",
+    brain: { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false },
+    usage: { tokens: 60_000, quality: "exact", at: "2026-11-19T01:00:00.000Z" },
+  } as never);
+  const extItem = { ...codexDot, currentSessionId: "dss_1", toolsetVersion: 3, compactionTrigger: 150_000, contextWindow: 0 };
+
+  it("外部大脑不说'模型没有上下文窗口信息'；大脑接口没回来时写还没读到窗口，不退回列表上的 150k", () => {
+    const out = ssr((qc) => qc.setQueryData(qk.dots(), { items: [extItem], nextCursor: null }))(
+      createElement(DotHeader, { dot: { ...codexDot, currentSessionId: "dss_1" }, sessions: [extSession], viewingId: "dss_1" }),
+    );
+    expect(out).not.toContain("没有上下文窗口信息");
+    expect(out).not.toContain("150k");
+    expect(out).toContain("还没读到窗口");
+    expect(out).toContain("上下文 60k");
+  });
+
+  it("大脑接口回来后按它的触发点算", () => {
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.dots(), { items: [extItem], nextCursor: null });
+      qc.setQueryData(qk.dotBrain("dot_1"), brainView({ limits: { limit: 200_000, trigger: 133_600, hard: 190_000 } }));
+    })(createElement(DotHeader, { dot: { ...codexDot, currentSessionId: "dss_1" }, sessions: [extSession], viewingId: "dss_1" }));
+    expect(out).toContain("上下文 60k / 触发点 134k");
+    expect(out).toContain("45%");
+    expect(out).not.toContain("没有上下文窗口信息");
   });
 });
