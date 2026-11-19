@@ -73,7 +73,7 @@ function rejected(message: string): ClaudeDotOpenError {
 }
 
 /** 会话的大脑快照里的条目编号；没有会话（还没落库）时用 Dot 现在的大脑。 */
-function brainOf(deps: BlockDeps, input: DotBrainOpenInput): { runtimeId: string; generation: number; pending: boolean } {
+function brainOf(deps: Pick<BlockDeps, "store">, input: DotBrainOpenInput): { runtimeId: string; generation: number; pending: boolean } {
   const s = deps.store.get("dotSessions", input.sessionId);
   const dot = deps.store.get("dots", input.dotId);
   const brain = s && s.brain.kind !== "api" ? s.brain : dot && dot.brain.kind !== "api" ? dot.brain : null;
@@ -82,15 +82,21 @@ function brainOf(deps: BlockDeps, input: DotBrainOpenInput): { runtimeId: string
   return { runtimeId: brain.runtimeId, generation: s?.brainGeneration ?? 0, pending: s?.nativeThreadPending ?? false };
 }
 
-export function createClaudeDotBrain(deps: BlockDeps, overrides: ClaudeDotBrainOverrides = {}): DotBrainDriver | null {
-  const processes = overrides.processManager ? overrides.processManager(deps.processes) : deps.processes;
-  const proxy = overrides.proxy ?? defaultDotProxyAccess(deps);
+/** createClaudeDotLauncher 用到的那几样依赖。 */
+export type ClaudeDotLauncherDeps = Pick<BlockDeps, "store" | "vault" | "settings" | "hostEnv" | "platform" | "logger">;
+
+function prefixed(logger: BlockDeps["logger"]): NonNullable<ClaudeDotDriverDeps["logger"]> {
+  return {
+    warn: (m: string, d?: Record<string, unknown>) => logger.warn(`[claude-dot] ${m}`, d),
+    error: (m: string, d?: Record<string, unknown>) => logger.error(`[claude-dot] ${m}`, d),
+  };
+}
+
+/** 每次 open 前算启动参数（见文件开头）。单独导出给单测。 */
+export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotProxyAccess): (input: DotBrainOpenInput) => Promise<ClaudeDotLaunch> {
   /** 每个 Dot 会话最近一次 open 的代数：旧的一代结束时不去作废新一代的令牌。 */
   const latest = new Map<string, number>();
-  const logger = {
-    warn: (m: string, d?: Record<string, unknown>) => deps.logger.warn(`[claude-dot] ${m}`, d),
-    error: (m: string, d?: Record<string, unknown>) => deps.logger.error(`[claude-dot] ${m}`, d),
-  };
+  const logger = prefixed(deps.logger);
   const secret = (name: string): string | null => {
     try {
       return deps.vault.reveal(name);
@@ -177,14 +183,19 @@ export function createClaudeDotBrain(deps: BlockDeps, overrides: ClaudeDotBrainO
       },
     };
   }
+  return launch;
+}
 
+export function createClaudeDotBrain(deps: BlockDeps, overrides: ClaudeDotBrainOverrides = {}): DotBrainDriver | null {
+  const processes = overrides.processManager ? overrides.processManager(deps.processes) : deps.processes;
+  const proxy = overrides.proxy ?? defaultDotProxyAccess(deps);
   return createClaudeDotDriver({
     processes,
     nodePath: overrides.nodePath ?? process.execPath,
     runnerEntry: overrides.runnerEntry ?? claudeRunnerEntry(),
     sdkEntry: overrides.sdkEntry ?? (() => findClaudeSdk(deps.paths.dataDir)),
-    launch,
-    logger,
+    launch: createClaudeDotLauncher(deps, proxy),
+    logger: prefixed(deps.logger),
     summaryTimeoutMs: () => deps.settings().dotBrain.summaryTimeoutSec * 1000,
     ...(overrides.timers ? { timers: overrides.timers } : {}),
     ...(overrides.uuid ? { uuid: overrides.uuid } : {}),
