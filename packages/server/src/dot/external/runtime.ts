@@ -107,10 +107,10 @@ export function toolLockFailure(text: string | null | undefined): { code: string
   return null;
 }
 
-/** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
 /** 启动时还没结束的轮次记 aborted 的说法（核心的启动对齐记"平台重启"，两者都以"平台重启"开头）。 */
 const RESTART_TURN_TEXT = "平台重启，这一轮没有做完";
 
+/** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
 export const NO_SUMMARY_TEXT = "上一个会话没能生成摘要。下面的状态板、记忆索引就是现在的情况；需要的细节可以用查询工具再查。";
 
 export interface DotMcpBinding {
