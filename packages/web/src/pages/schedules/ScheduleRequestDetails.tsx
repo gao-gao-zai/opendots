@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 收件箱里 Dot 申请定时任务的卡片内容（m5-spec 7.3、7.6、11.2）：完整的指令、时间的说法、接下来 3 次（任务时区，悬停看这个浏览器的）、
+// 收件箱里 Dot 申请定时任务的卡片内容（m5-spec 7.3、7.6、11.2；标题在卡片的标题行里）：完整的指令、时间的说法、接下来 3 次（任务时区，悬停看这个浏览器的）、
 // 错过了怎么办、每次唤醒的粗估花费（标"粗估"），以及 Dot 写的理由（标明是 Dot 写的）。批准、改了再批、拒绝在 RequestCard 里。
 import type { Request } from "@opendots/contracts";
 import { useSchedulePreview } from "../../api/schedules.ts";
@@ -29,8 +29,6 @@ export function ScheduleRequestDetails({ r }: { r: Request }) {
   const browser = browserTimeZone();
   return (
     <dl className="kv sch-req">
-      <dt>标题</dt>
-      <dd>{spec.title}</dd>
       <dt>指令</dt>
       <dd className="msg-text">{spec.instruction}</dd>
       <dt>时间</dt>

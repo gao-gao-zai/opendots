@@ -96,6 +96,8 @@
 
 /* ============ Agent 每一轮的花费、任务单的预算（pages/agents/Timeline.tsx、pages/work-orders/WorkOrderBudget.tsx） ============ */
 .ag-round .ag-spend { color: var(--text-2); }
+/* 概况格子里时间后面跟着"由外部程序「名字」新建"时，时间不被挤得叠在后面的字上（长的那段自己省略） */
+.aw-sum-cell > dd > time { flex: none; }
 .wo-budget { display: grid; gap: var(--sp-2); }
 .wo-budget-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-sm); }
 .wo-budget-val { font-size: var(--fs-base); color: var(--text); }
