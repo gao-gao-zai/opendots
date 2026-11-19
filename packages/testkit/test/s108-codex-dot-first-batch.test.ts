@@ -75,7 +75,8 @@ test("108 Codex 大脑的 Dot：第一批开线程，开头内容在第一项；
 
   // ---- 会话：大脑代数加一（先落库再签凭据），新线程先记 pending，开好后记下线程编号 ----
   expect(session).toMatchObject({ nativeThreadId: thread.id, nativeThreadPending: false, brainGeneration: 1 });
-  expect(acceptedCommands(sc, "dot.session.bind")).toEqual([`cmd:dotbind:${session.id}:1:gen`, `cmd:dotbind:${session.id}:1:thread`]);
+  // 第一次真实读数之后记下开头的开销（baseOverheadTokens，m5-spec 2.11），也是一条 dot.session.bind。
+  expect(acceptedCommands(sc, "dot.session.bind")).toEqual([`cmd:dotbind:${session.id}:1:gen`, `cmd:dotbind:${session.id}:1:thread`, `cmd:dotbind:${session.id}:overhead`]);
   const binds = sc.events("dot_session.updated").map((e) => e.payload as { nativeThreadPending: boolean; brainGeneration: number; nativeThreadId: string | null });
   expect(binds.some((s) => s.brainGeneration === 1 && s.nativeThreadPending && s.nativeThreadId === null)).toBe(true);
 

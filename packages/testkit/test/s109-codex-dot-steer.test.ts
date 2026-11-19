@@ -151,8 +151,7 @@ test("109b MCP 工具在跑时也直接插话（V3）：插话被接受，工具
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：no_active_turn 改开新的一轮时，onTurnEnded 已清掉 inFlight，排着的 pump 又把同一批插话发进新的一轮（Codex 收到两遍）。
-test.fails("109c 插话返回 no_active_turn（turn/completed 先到）：同一批改用新的一轮（turn/start），只发一次、只送达一次", async () => {
+test("109c 插话返回 no_active_turn（turn/completed 先到）：同一批改用新的一轮（turn/start），只发一次、只送达一次", async () => {
   m = await codexDotScenario();
   const { sc, fake, dotId } = m;
   fake.script = null;

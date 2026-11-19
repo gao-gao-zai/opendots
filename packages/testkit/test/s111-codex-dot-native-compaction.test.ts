@@ -187,8 +187,7 @@ test("111a 主动压缩：真实读数过触发点 → 存记忆的一轮只放�
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：压缩那一轮的 turn.ended 还在处理时 pump 按旧的 turnActive 发了"补发+投递"，onTurnEnded 随后清空 inFlight / inFlightBatches，排着的 pump 又把同一个投递发进新的一轮（Codex 收到两遍）。
-test.fails("111b 压缩条目和压缩那一轮的 turn/completed 一起到、压缩期间有 pending 投递：补发和投递一起发一次，下一轮只有这一批", async () => {
+test("111b 压缩条目和压缩那一轮的 turn/completed 一起到、压缩期间有 pending 投递：补发和投递一起发一次，下一轮只有这一批", async () => {
   m = await codexDotScenario();
   const c0 = m;
   const { sc, fake, dotId } = m;
@@ -215,8 +214,7 @@ test.fails("111b 压缩条目和压缩那一轮的 turn/completed 一起到、�
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：原生压缩完、没有 pending 投递时，pump 在压缩那一轮的 turn.ended 处理前（turnActive 还是 true）把补发当插话发，驱动回 no_active_turn 后改开了一轮只有补发的新轮次（3.9：没有投递不开轮次）。
-test.fails("111c 主动压缩完没有 pending 投递：不开轮次，补发等下一批一起发（下一轮第一项是补发，后面是投递）", async () => {
+test("111c 主动压缩完没有 pending 投递：不开轮次，补发等下一批一起发（下一轮第一项是补发，后面是投递）", async () => {
   m = await codexDotScenario();
   const { sc, fake, dotId } = m;
   const session = sessionOf(m);

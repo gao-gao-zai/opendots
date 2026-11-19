@@ -250,8 +250,7 @@ test("113a 主动压缩连续失败 3 次 → 第 4 次走接替：临时线程�
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：接替的一次性摘要（驱动的 summarize）没有记成 DotTurn（2.12 第二层第 2 步：purpose 记 compaction_summary），压缩的 turnIds 里也没有它。
-test.fails("113b 接替的摘要那一次记一条轮次：purpose compaction_summary，记在旧会话上，算进这次压缩的 turnIds", async () => {
+test("113b 接替的摘要那一次记一条轮次：purpose compaction_summary，记在旧会话上，算进这次压缩的 turnIds", async () => {
   m = await codexDotScenario();
   const { sc, fake } = m;
   await sc.run("user", { type: "settings.update", payload: { patch: { compaction: { autoFailuresMax: 1 } } } } as never);

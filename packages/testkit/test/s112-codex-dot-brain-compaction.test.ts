@@ -212,8 +212,7 @@ test("112b 补发的插话被拒（not_steerable）：这一轮里不重试、�
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：补发的插话回 no_active_turn 时，deliverText 照投递的规则改用新的一轮，开了一轮只有补发、没有投递的轮次（3.9：插话被拒就放进下一轮输入第一项，没有投递不开轮次）。
-test.fails("112c 补发的插话回 no_active_turn（这一轮刚好结束）：不开只有补发的轮次，放进下一轮输入的第一项", async () => {
+test("112c 补发的插话回 no_active_turn（这一轮刚好结束）：不开只有补发的轮次，放进下一轮输入的第一项", async () => {
   m = await codexDotScenario();
   const { sc, fake, dotId } = m;
   fake.script = null;
@@ -321,8 +320,7 @@ test("112d 轮次之间越过阈值：Codex 在下一轮开头先压缩，再是
   expect(fake.errors).toEqual([]);
 });
 
-// 产品缺陷：插话的 userMessage 和 turn/steer 的响应在同一段输出里到时，驱动先推 delivered、运行时的 deliverText 还没把这一批记进 inFlightBatches，onDelivered 找不到就丢了：补发没记下、reseedPending 一直不清。
-test.fails("112e 补发的插话被接受，userMessage 紧跟在 turn/steer 的响应后面到（同一段输出）：照样算送达，记下补发、清掉 reseedPending", async () => {
+test("112e 补发的插话被接受，userMessage 紧跟在 turn/steer 的响应后面到（同一段输出）：照样算送达，记下补发、清掉 reseedPending", async () => {
   m = await codexDotScenario();
   const { sc, fake, dotId } = m;
   fake.script = null;
