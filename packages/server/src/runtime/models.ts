@@ -41,6 +41,10 @@ export async function resolveDotModel(ref: ModelRef, deps: ResolveModelDeps): Pr
     model = { ...model, baseUrl };
   }
   if (ref.contextWindow) model = { ...model, contextWindow: ref.contextWindow };
+  // 供应商条目里填了单价（m5-spec 6.1）：优先用它，API Dot 每一轮、信息搜集的 measured 花费都按它算。
+  // pi-ai 的单价里没有 1 小时缓存写入这一项，cacheWrite1hPerM 在这里用不上。
+  const price = provider?.price ?? null;
+  if (price) model = { ...model, cost: { input: price.inputPerM, output: price.outputPerM, cacheRead: price.cacheReadPerM, cacheWrite: price.cacheWritePerM } };
   const secretName = ref.apiKeySecret ?? provider?.apiKeySecret ?? null;
   if (!secretName) return { model };
   const apiKey = deps.vault.reveal(secretName);

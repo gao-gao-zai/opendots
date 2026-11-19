@@ -247,6 +247,8 @@ export const workOrderHandlers: H = {
         plan,
         createdAt: d.now,
         updatedAt: d.now,
+        // 花费预算（m5-spec 6.7）：专员登记时可以设；之后只有你能调（work_order.set_budget）。
+        budget: { costUsd: p.budgetUsd ?? null, warned: false, reached: false },
       }),
     );
     for (const a of adopt) setAgent(d, a.id, { workOrderId: id });
@@ -482,6 +484,8 @@ export const workOrderHandlers: H = {
         plan: [],
         createdAt: d.now,
         updatedAt: d.now,
+        // 花费预算（m5-spec 6.7）：总 Dot 下单时可以设；Dot 不能调高，只有你能（work_order.set_budget）。
+        budget: { costUsd: p.budgetUsd ?? null, warned: false, reached: false },
       }),
     );
     deliverFromDot(d, to, chief, {
@@ -493,6 +497,7 @@ export const workOrderHandlers: H = {
         trigger,
         ...(wo.basedOnWorkOrderId ? { based_on: wo.basedOnWorkOrderId } : {}),
         ...(wo.deadline ? { deadline: wo.deadline } : {}),
+        ...(wo.budget.costUsd !== null ? { budget_usd: String(wo.budget.costUsd) } : {}),
       },
     });
     const note = recipientNote(to);
