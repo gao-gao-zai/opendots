@@ -368,6 +368,8 @@ export class ExternalDotRuntime {
   private lockFailed = false;
   /** 钩子在对方压缩的 compaction 事件之前就问了补发、已经回答（V22：两者先后没核实）。 */
   private reseedAnswered = false;
+  /** 为哪个会话发起过"大脑不一致"的接替（每个会话每次启动一次）。 */
+  private handoverAsked: string | null = null;
 
   constructor(dotId: string, deps: ExternalRuntimeDeps) {
     this.dotId = dotId;
@@ -599,7 +601,9 @@ export class ExternalDotRuntime {
   private async doReconcile(): Promise<void> {
     if (this.stopped) return;
     const dot = this.dot();
-    if (!dot || dot.brain.kind === "api") {
+    // 归属看当前会话的大脑（manager.ownerOf）：换成 API 大脑、接替还没做完时，旧会话还归这里（存记忆、摘要用旧大脑）。
+    const owned = dot ? this.currentSession(dot) : null;
+    if (!dot || (owned ? owned.brain.kind : dot.brain.kind) === "api") {
       await this.closeLive(true);
       return;
     }
@@ -639,8 +643,15 @@ export class ExternalDotRuntime {
     const dot = this.dot();
     const session = this.currentSession(dot);
     if (!dot || !session || dot.rotating || dot.compacting || BLOCKED.includes(dot.status) || session.brain.kind === "api") return;
-    // 会话的大脑快照和 Dot 不一致（换了大脑，core 已经排了接替）：不在旧会话上发。
-    if (brainDiffers(session.brain, dot.brain)) return;
+    // 会话的大脑快照和 Dot 不一致（换了大脑）：不在旧会话上发。core 换大脑时已经排了接替；那次接替失败了的，
+    // 这里再发起一次（m5-spec 2.3："新运行时发现会话的 brain 快照和 Dot 不一致，就发起接替"），每个会话每次启动只发一次。
+    if (brainDiffers(session.brain, dot.brain)) {
+      if (this.handoverAsked !== session.id) {
+        this.handoverAsked = session.id;
+        await this.requestCompaction(session, "manual", false);
+      }
+      return;
+    }
     if (this.flush || this.lockFailed) return;
     if (this.holdUntilTurnEnd && this.turnActive) return;
     const rowsAll = this.undelivered();
@@ -820,7 +831,8 @@ export class ExternalDotRuntime {
   private async ensureOpen(dot: Dot, session: DotSession): Promise<Live | null> {
     if (this.live && this.live.sessionId === session.id) return this.live;
     if (this.live) await this.closeLive(true);
-    if (dot.brain.kind === "api" || session.brain.kind === "api") return null;
+    // 会话的大脑快照决定开哪一家（换了大脑、接替还没做完时，存记忆、摘要还用旧的）。
+    if (session.brain.kind === "api") return null;
     const kind = session.brain.kind;
     const driver = this.deps.driver(kind);
     if (!driver) {
@@ -1808,10 +1820,9 @@ export class ExternalDotRuntime {
    * 作为第 0 条（种子），之后跟 pending 的投递作为第一轮输入。旧会话的进程关掉、凭据吊销；旧线程不删。
    */
   private async stepSwap(c: DotCompaction, dot: Dot, session: DotSession): Promise<boolean> {
-    if (dot.brain.kind === "api") {
-      await this.failCompaction(c, "Dot 已经换成 API 大脑，接替由 API 大脑的运行时做");
-      return false;
-    }
+    // 换成了 API 大脑（m5-spec 2.1、2.12）：存记忆、摘要已经用旧大脑做完，新会话的内容按 pi 的办法生成，
+    // 这一步由 pi 的 DotRuntime 做（manager.compact 接着交给它）。压缩停在 swapping。
+    if (dot.brain.kind === "api") return false;
     const nowMs = this.deps.clock.nowMs();
     const store = this.deps.store;
     const settings = store.settings();

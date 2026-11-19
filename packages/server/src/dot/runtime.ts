@@ -2090,6 +2090,9 @@ export class DotRuntime {
    * 拼种子、选原文（prepare.ts），一条 dot.session.compacted 做完。之后对齐建新的正式 Agent。
    */
   private async stepSwap(c: DotCompaction, dot: Dot): Promise<StepOutcome> {
+    // 换成了外部大脑（m5-spec 2.1、2.12）：存记忆、摘要已经用旧的 API 大脑做完，新会话的内容按新大脑生成，
+    // 这一步由外部大脑的运行时做（manager.compact 接着交给它）。压缩停在 swapping。
+    if (dot.brain.kind !== "api") return "done";
     const store = this.deps.store;
     const old = store.get("dotSessions", c.sessionId);
     if (!old) return this.failCompaction(c, "旧会话不存在", c.trigger === "emergency");
