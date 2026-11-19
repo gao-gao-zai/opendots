@@ -56,7 +56,7 @@ import { BLOCKED_STATUSES, FLUSH_TOOL_BLOCK_TEXT } from "../runtime.ts";
 import { estimateTextTokens } from "../stream.ts";
 import { dispatchDotTool, type DotToolOutcome } from "../tool-dispatch.ts";
 import { isMutatingTool } from "../tools.ts";
-import type { CommandSink, Clock, IdGen, ReadStore } from "../../types.ts";
+import type { CommandSink, Clock, DotCommandRecord, IdGen, ReadStore } from "../../types.ts";
 import {
   COMPACT_INSTRUCTIONS,
   HANDOVER_SEED_INTRO,
@@ -69,6 +69,7 @@ import {
   renderPlatformBatch,
   reseedItems,
 } from "./content.ts";
+import { missedCalls, missedWindowStart, type MissedCall } from "./missed.ts";
 import { defaultBaseOverhead, estimateSessionTokens, usageLimits } from "./usage.ts";
 
 /** 这几种状态下不发批、不续跑，进程停掉（m5-spec 2.13、2.14）。 */
@@ -133,6 +134,11 @@ export interface ExternalRuntimeDeps {
   denyRead(): readonly string[];
   /** 旧会话是 API 大脑（换成外部大脑）时的接替摘要：manager 用 pi 的序列化办法做；做不了返回 null。 */
   apiSummary?(dot: Dot, session: DotSession, signal: AbortSignal): Promise<string | null>;
+  /**
+   * 中断后补说明（m5-spec 2.10）：这个会话 since 及以后被接受的、actor=dot 的命令（编号前缀 `cmd:dot:<会话>:`），按接受的先后。
+   * 生产里查回执表（SqliteStore.dotCommands）。
+   */
+  dotCommands(sessionId: string, since: string): DotCommandRecord[];
   /** 花费来源是 token_estimate 时这一轮的花费（目录单价）；不给或返回 null 不记。 */
   estimateCostUsd?(brain: ExternalBrain, tokens: TurnTokens): number | null;
   /** 经代理的花费（costSource proxy_estimate）；没接上（C 块还没合并）时不给。 */
@@ -200,6 +206,8 @@ interface TurnAcc extends TurnTokens {
   costSource: CostSource | null;
   /** 这一轮开始时这个会话经代理的累计花费（proxy_estimate 按"结束时减开始时"算这一轮的）。 */
   proxyCostAtStart: number | null;
+  /** 这一轮开始的时间（中断后补说明的时间段从这里算，2.10）。 */
+  startedAt: string;
 }
 
 /** 发出去、还没确认送达的一次 deliver。 */
@@ -210,8 +218,8 @@ interface InFlightBatch {
   reseedFor: string | null;
   /** 存记忆那一轮的输入：落库时记下序号（flushFromOrdinal）。 */
   flushOf: string | null;
-  /** 带了中断后补说明（2.10）：送达后清掉。 */
-  missed: boolean;
+  /** 带的中断后补说明（2.10）里的命令编号：送达后从 missed 里去掉，并记在这条 user 消息上（重启后不再说第二遍）。 */
+  missedIds: string[];
   /** 带了会话的开头内容（新会话的第一批）。 */
   seed: boolean;
 }
@@ -356,10 +364,13 @@ export class ExternalDotRuntime {
   private exactReading: number | null = null;
   /** 恢复失败（thread/rollout 丢了）、上下文超长没救回来：这次压缩走第二层兜底（接替）。 */
   private handoverReason: string | null = null;
-  /** 中断后补说明（2.10）：这一轮执行过的改动类调用，和看到的工具结果数。 */
-  private executed: { name: string; text: string }[] = [];
-  private resultsSeen = new Map<string, number>();
-  private missed: { name: string; text: string }[] = [];
+  /**
+   * 中断后补说明（2.10）：这个进程里执行过、还没对上工具结果的改动类调用（命令编号、工具名、给出的结果文字、开始执行的时间）。
+   * 工具结果来了按工具名和文字对上，记进那条 toolResult 消息（opendots.commandId）；一轮结束、进程关掉时清空。
+   */
+  private executed: { commandId: string; name: string; text: string; at: string }[] = [];
+  /** 下一批要带的补说明（属于哪个会话）。 */
+  private missed: { sessionId: string; calls: MissedCall[] } | null = null;
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
@@ -523,6 +534,7 @@ export class ExternalDotRuntime {
     } else this.batch.toolCalls++;
     if (this.turn) this.turn.toolCalls++;
     this.onToolStart();
+    const startedAt = this.deps.clock.now();
     try {
       const out = await dispatchDotTool(
         {
@@ -542,7 +554,7 @@ export class ExternalDotRuntime {
         name,
         args,
       );
-      if (isMutatingTool(name) && !out.isError) this.executed.push({ name, text: out.text.slice(0, 500) });
+      if (isMutatingTool(name) && !out.isError) this.executed.push({ commandId, name, text: out.text, at: startedAt });
       return out;
     } finally {
       this.onToolEnd();
@@ -633,6 +645,10 @@ export class ExternalDotRuntime {
     for (const t of this.deps.store.find("dotTurns", { sessionId: session.id, endedAt: null })) {
       await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: "平台重启，这一轮没有做完", purpose: t.purpose }));
     }
+    // 中断后补说明（2.10）：上一轮（连着的没正常结束的轮次）时间段里执行过、对话记录里没有结果的命令，下一批的第一项带上。
+    const turns = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 50 });
+    const since = missedWindowStart(turns);
+    if (since !== null) this.noteMissed(session.id, since);
     if (session.usage?.quality === "exact") await this.submitEstimate(session, null);
   }
 
@@ -729,8 +745,8 @@ export class ExternalDotRuntime {
       board = seed.board;
       reseedFor = session.reseedPending;
     }
-    const missed = this.missed.length > 0;
-    if (missed) lead.unshift(missedResultsItem(session.nonce, this.missed));
+    const missed = this.missed?.sessionId === session.id ? this.missed.calls : [];
+    if (missed.length > 0) lead.unshift(missedResultsItem(session.nonce, missed));
     let extras: BoardExtra[] = [];
     if (board === null && deliveries.length > 0) {
       const x = this.boardExtra(nowMs, session);
@@ -743,7 +759,7 @@ export class ExternalDotRuntime {
     for (const id of deliveryIds) this.inFlight.add(id);
     if (board) this.takenBoard = board;
     if (mode === "turn") this.nextPurpose = "batch";
-    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missed, seed: needsSeed };
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed };
     const ok = await this.deliverText(live, entry, mode);
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -978,12 +994,15 @@ export class ExternalDotRuntime {
       await live.session.close().catch((err) => this.log("warn", `关闭大脑会话出错：${errText(err)}`));
     }
     await this.events.catch(() => undefined);
-    if (this.turn) await this.endTurn("aborted", "大脑会话已关闭", undefined);
-    this.afterTurnGone();
+    const turn = this.turn;
+    if (turn) await this.endTurn("aborted", "大脑会话已关闭", undefined);
+    this.afterTurnGone(turn);
   }
 
-  private afterTurnGone(): void {
-    this.noteMissed();
+  /** 大脑会话没了（关掉、进程退出）：没跑完的那一轮（已经记了 aborted）里执行过、没看到结果的调用记进补说明。 */
+  private afterTurnGone(turn: TurnAcc | null): void {
+    if (turn) this.noteMissed(turn.sessionId, this.missedSince(turn));
+    this.executed = [];
     this.turnActive = false;
     this.awaitingTurn = false;
     this.holdUntilTurnEnd = false;
@@ -999,16 +1018,37 @@ export class ExternalDotRuntime {
     this.compactWaiter = null;
   }
 
-  /** 中断后补说明（2.10）：执行过、却没看到对应工具结果的改动类调用，放进下一批的第一项。 */
-  private noteMissed(): void {
-    const seen = new Map(this.resultsSeen);
-    for (const c of this.executed) {
-      const n = seen.get(c.name) ?? 0;
-      if (n > 0) seen.set(c.name, n - 1);
-      else this.missed.push(c);
+  /** 一轮的补说明时间段从哪里开始：这一轮开始的时间，或者更早开始执行的调用（这一轮的开始事件还在排队时就来了的调用）。 */
+  private missedSince(turn: TurnAcc): string {
+    let since = turn.startedAt;
+    for (const c of this.executed) if (c.at < since) since = c.at;
+    return since;
+  }
+
+  /**
+   * 中断后补说明（m5-spec 2.10）：查 since 以后、编号前缀是本会话的命令（actor=dot），减去对话记录里已经有结果的、已经补说明过的，
+   * 和还没送出去的补说明合在一起，放进下一批的第一项。结果文字优先用这个进程里执行时给出的。
+   */
+  private noteMissed(sessionId: string, since: string): void {
+    const known = new Map(this.executed.map((c) => [c.commandId, c.text] as const));
+    let found: MissedCall[];
+    try {
+      found = missedCalls(this.deps.dotCommands(sessionId, since), this.sessionRows(sessionId), Date.parse(since), known);
+    } catch (err) {
+      this.log("warn", `查中断前执行过的命令出错，这次不补说明：${errText(err)}`);
+      return;
     }
-    this.executed = [];
-    this.resultsSeen.clear();
+    const prev = this.missed?.sessionId === sessionId ? this.missed.calls : [];
+    const calls = [...prev, ...found.filter((c) => !prev.some((p) => p.commandId === c.commandId))];
+    this.missed = calls.length > 0 ? { sessionId, calls } : null;
+  }
+
+  /** 工具结果来了：对上这个进程里执行过的那次调用（同名、同样的文字；没出错的结果同名就算），返回它的命令编号。 */
+  private takeExecuted(name: string, r: { text: string; isError: boolean }): string | null {
+    let i = this.executed.findIndex((c) => c.name === name && c.text === r.text);
+    if (i < 0 && !r.isError) i = this.executed.findIndex((c) => c.name === name);
+    if (i < 0) return null;
+    return this.executed.splice(i, 1)[0]!.commandId;
   }
 
   private syncOrdinal(sessionId: string): void {
@@ -1074,6 +1114,7 @@ export class ExternalDotRuntime {
     const purpose = this.nextPurpose;
     this.nextPurpose = "batch";
     const costSource = live.result.costSource ?? null;
+    const startedAt = this.deps.clock.now();
     const started = this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId: live.sessionId, dotTurnId: id, phase: "start", purpose, costSource }));
     this.turn = {
       id,
@@ -1090,9 +1131,8 @@ export class ExternalDotRuntime {
       sessionId: live.sessionId,
       costSource,
       proxyCostAtStart: costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, live.sessionId) ?? 0) : null,
+      startedAt,
     };
-    this.executed = [];
-    this.resultsSeen.clear();
     await started;
   }
 
@@ -1100,7 +1140,13 @@ export class ExternalDotRuntime {
     const b = this.inFlightBatches.get(handle);
     if (!b) return;
     this.inFlightBatches.delete(handle);
-    const message = { role: "user", content: [{ type: "text", text: b.text }], timestamp: this.deps.clock.nowMs() };
+    const message = {
+      role: "user",
+      content: [{ type: "text", text: b.text }],
+      timestamp: this.deps.clock.nowMs(),
+      // 带了补说明（2.10）：记下说明过的命令，重启后不再说第二遍。
+      ...(b.missedIds.length > 0 ? { opendots: { missedCommandIds: b.missedIds } } : {}),
+    };
     const ordinal = await this.appendMessage(live.sessionId, "user", message, { deliveryIds: b.deliveryIds, board: b.board, reseedFor: b.reseedFor });
     for (const id of b.deliveryIds) this.inFlight.delete(id);
     if (ordinal === null) return;
@@ -1108,7 +1154,10 @@ export class ExternalDotRuntime {
       this.baseBoard = b.board;
       if (this.takenBoard === b.board) this.takenBoard = null;
     }
-    if (b.missed) this.missed = [];
+    if (b.missedIds.length > 0 && this.missed?.sessionId === live.sessionId) {
+      const calls = this.missed.calls.filter((c) => !b.missedIds.includes(c.commandId));
+      this.missed = calls.length > 0 ? { sessionId: live.sessionId, calls } : null;
+    }
     if (b.flushOf && this.flush?.compactionId === b.flushOf) this.flush.fromOrdinal = ordinal;
     // 一批投递送进上下文：每批的计数清零（D-157）。接替会话时接着计（新会话的批照常清零）。
     if (b.deliveryIds.length > 0) this.resetBatch();
@@ -1132,7 +1181,8 @@ export class ExternalDotRuntime {
         if (this.sample.length > 0) await this.flushSample(live, null, false);
         const r = toolResultOf(item.data);
         const name = item.tool ?? "unknown";
-        this.resultsSeen.set(name, (this.resultsSeen.get(name) ?? 0) + 1);
+        // 对上执行过的那次调用，记下命令编号（2.10：重启后按它减去"对话记录里已经有结果的"）。
+        const commandId = isMutatingTool(name) ? this.takeExecuted(name, r) : null;
         await this.appendMessage(live.sessionId, "toolResult", {
           role: "toolResult",
           toolCallId: item.nativeId ?? "",
@@ -1140,6 +1190,7 @@ export class ExternalDotRuntime {
           content: [{ type: "text", text: r.text }],
           isError: r.isError,
           timestamp: this.deps.clock.nowMs(),
+          ...(commandId !== null ? { opendots: { commandId } } : {}),
         });
         return;
       }
@@ -1328,12 +1379,10 @@ export class ExternalDotRuntime {
       kind = "aborted";
     }
     if (t) await this.endTurn(kind, message, e.costUsd);
-    if (failed) this.noteMissed();
-    else {
-      this.executed = [];
-      this.resultsSeen.clear();
-      this.retryAttempt = 0;
-    }
+    // 中断后补说明（2.10）：这一轮没正常结束，执行过、对话记录里没有结果的调用放进下一批的第一项。
+    if (failed && t) this.noteMissed(t.sessionId, this.missedSince(t));
+    else if (!failed) this.retryAttempt = 0;
+    this.executed = [];
     this.turnActive = false;
     this.awaitingTurn = false;
     this.toolsRunning = 0;
@@ -1403,8 +1452,9 @@ export class ExternalDotRuntime {
     this.gen++;
     live.unsubscribe();
     this.deps.mcp.revoke(this.dotId);
-    if (this.turn) await this.endTurn("aborted", `大脑进程退出：${reason ?? "原因不明"}`, undefined);
-    this.afterTurnGone();
+    const turn = this.turn;
+    if (turn) await this.endTurn("aborted", `大脑进程退出：${reason ?? "原因不明"}`, undefined);
+    this.afterTurnGone(turn);
     const session = this.currentSession();
     if (!session) return;
     // 会话中途发现工具没锁住（B 块约定）：直接进 error，不重起，错误信息用 reason 里给你看的那段。
@@ -1415,7 +1465,7 @@ export class ExternalDotRuntime {
       return;
     }
     // 意外退出（2.14）：退避重起、恢复，最多 maxAttempts 次。没活就等下次用时再起。
-    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || this.missed.length > 0 || session.reseedPending !== null;
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || this.missed?.sessionId === session.id || session.reseedPending !== null;
     if (hasWork) this.scheduleRetry(session, `大脑进程意外退出：${reason ?? "原因不明"}`);
   }
 
@@ -1667,7 +1717,7 @@ export class ExternalDotRuntime {
     this.flush = { compactionId: c.id, toolCalls: 0, modelRequests: 0, cut: false, fromOrdinal: null };
     this.nextPurpose = "memory_flush";
     const endedBefore = this.turnsEnded;
-    const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missed: false, seed: false };
+    const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missedIds: [], seed: false };
     const sent = await this.deliverText(live, entry, "turn");
     if (!sent) {
       this.flush = null;

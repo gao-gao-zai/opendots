@@ -121,6 +121,7 @@ class ExternalDotsService implements ExternalDots {
       mcp: { url: () => this.dotMcp.url(), issue: (b) => this.dotMcp.issue(b), revoke: (dotId) => this.dotMcp.revoke(dotId) },
       dirs: (dotId, kind) => ensureDotBrainDirs(deps.paths.dataDir, dotId, kind),
       denyRead: () => deps.denyRead(),
+      dotCommands: (sessionId, since) => store.dotCommands(sessionId, since),
       estimateCostUsd: (brain, t) => tokenEstimateCost(store.get("agentRuntimes", brain.runtimeId), t),
       timers,
       logger: this.logger,

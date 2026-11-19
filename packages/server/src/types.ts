@@ -46,6 +46,17 @@ export interface Receipt {
   error: string | null;
 }
 
+/**
+ * 一个 Dot 会话发过的、被接受了的命令（m5-spec 2.10 中断后补说明）：编号前缀 `cmd:dot:<会话>:`。
+ * 这个前缀只有 actor=dot 的命令用（网页、外部程序的编号不能以 `cmd:` 开头，平台别处不拼它），回执表不存 actor。
+ */
+export interface DotCommandRecord {
+  commandId: string;
+  commandType: string;
+  result: unknown;
+  acceptedAt: string;
+}
+
 /** 读模型加上几种按页读取（API、DotRuntime 的查询工具用）。 */
 export interface ReadStore extends StateView {
   receipt(commandId: string): Receipt | null;

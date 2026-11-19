@@ -18,11 +18,13 @@ import {
   type StoredEvent,
 } from "@opendots/contracts";
 import { MemoryState, decide, type Collection, type EffectWhere, type Entities, type FindOptions, type SumField, type Where } from "@opendots/core";
-import type { Clock, CommandSink, EventFeed, IdGen, MemorySearchResult, ReadStore, Receipt } from "../../types.ts";
+import type { Clock, CommandSink, DotCommandRecord, EventFeed, IdGen, MemorySearchResult, ReadStore, Receipt } from "../../types.ts";
 
 export interface CoreProcessed {
   cmd: Command;
   outcome: CommandOutcome;
+  /** 处理的时间（回执的 accepted_at）。 */
+  at: string;
 }
 
 export class CoreHost implements CommandSink, EventFeed {
@@ -72,7 +74,7 @@ export class CoreHost implements CommandSink, EventFeed {
     const prev = this.outcomes.get(cmd.commandId);
     if (prev) {
       const dup = { ...prev, duplicate: true };
-      this.processed.push({ cmd, outcome: dup });
+      this.processed.push({ cmd, outcome: dup, at: this.clock.now() });
       return dup;
     }
     const parsed = CommandSchema.safeParse(cmd);
@@ -86,7 +88,7 @@ export class CoreHost implements CommandSink, EventFeed {
       outcome = { status: "accepted", commandId: cmd.commandId, sequence: this.state.sequence, result: out.result, duplicate: false };
       this.receipts.set(cmd.commandId, { commandId: cmd.commandId, commandType: cmd.body.type, status: "accepted", resultSequence: this.state.sequence, result: out.result, error: null });
       this.outcomes.set(cmd.commandId, outcome);
-      this.processed.push({ cmd, outcome });
+      this.processed.push({ cmd, outcome, at: now });
       this.publishSince(before, cmd.commandId, now);
       for (const e of out.effects) this.effects.push(e.body);
     } catch (err) {
@@ -96,7 +98,7 @@ export class CoreHost implements CommandSink, EventFeed {
       outcome = { status: "rejected", commandId: cmd.commandId, code, message, duplicate: false };
       this.receipts.set(cmd.commandId, { commandId: cmd.commandId, commandType: cmd.body.type, status: "rejected", resultSequence: null, result: null, error: message });
       this.outcomes.set(cmd.commandId, outcome);
-      this.processed.push({ cmd, outcome });
+      this.processed.push({ cmd, outcome, at: now });
     }
     return outcome;
   }
@@ -141,6 +143,14 @@ export class CoreHost implements CommandSink, EventFeed {
   receipt(commandId: string): Receipt | null {
     return this.receipts.get(commandId) ?? null;
   }
+
+  /** 和 SqliteStore.dotCommands 一样（m5-spec 2.10）：这个会话 since 及以后被接受的命令；这里另外核对 actor=dot。 */
+  dotCommands(sessionId: string, since: string): DotCommandRecord[] {
+    const prefix = `cmd:dot:${sessionId}:`;
+    return this.processed
+      .filter((p) => p.outcome.status === "accepted" && !p.outcome.duplicate && p.cmd.actor === "dot" && p.cmd.commandId.startsWith(prefix) && p.at >= since)
+      .map((p) => ({ commandId: p.cmd.commandId, commandType: p.cmd.body.type, result: p.outcome.status === "accepted" ? p.outcome.result : null, acceptedAt: p.at }));
+  }
 }
 
 class CoreStore implements ReadStore {
@@ -184,6 +194,9 @@ class CoreStore implements ReadStore {
   }
   receipt(commandId: string): Receipt | null {
     return this.host.receipt(commandId);
+  }
+  dotCommands(sessionId: string, since: string): DotCommandRecord[] {
+    return this.host.dotCommands(sessionId, since);
   }
   eventsAfter(after: number, limit: number, streams?: { kind: string; id: string }[]): StoredEvent[] {
     return this.host.events

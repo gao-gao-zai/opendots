@@ -73,6 +73,40 @@ export function isMutatingTool(name: string): name is MutatingTool {
   return (MUTATING_TOOLS as readonly string[]).includes(name);
 }
 
+/**
+ * 改动类工具提交的命令种类 → 工具名（commandOf 的反查）。一个工具可能提交两种命令（agent_answer 的回答和撤销、
+ * schedule_request 的申请和撤销），一种命令只来自一个工具。中断后补说明（m5-spec 2.10）按库里的命令回执写"哪个工具"时用。
+ */
+const COMMAND_TOOL: Readonly<Record<string, MutatingTool>> = {
+  "agent.spawn": "agent_spawn",
+  "agent.message.send": "agent_send",
+  "agent.stop": "agent_stop",
+  "request.respond": "agent_answer",
+  "request.cancel": "agent_answer",
+  "workspace.request": "workspace_request",
+  "work_order.open": "work_order_open",
+  "work_order.update": "work_order_update",
+  "plan.update": "plan_update",
+  "branch.merge": "branch_merge",
+  "dot.ask_user": "ask_user",
+  "dot.mail.send": "dot_send",
+  "info.start": "info_search",
+  "work_order.create": "work_order_create",
+  "work_order.cancel": "work_order_cancel",
+  "dot.propose": "dot_propose",
+  "memory.create": "memory_create",
+  "memory.update": "memory_update",
+  "memory.delete": "memory_delete",
+  "user_profile.update": "user_profile_update",
+  "schedule.request": "schedule_request",
+  "schedule.cancel": "schedule_request",
+};
+
+/** 命令种类是哪个改动类工具提交的；不是 Dot 工具提交的种类返回 null。 */
+export function toolOfCommandType(commandType: string): MutatingTool | null {
+  return Object.hasOwn(COMMAND_TOOL, commandType) ? COMMAND_TOOL[commandType]! : null;
+}
+
 /** 这个身份有没有这个工具（m2-spec 3.1）。 */
 export function isDotTool<R extends DotRole>(role: R, name: string): name is DotToolName<R> {
   return isDotToolOf(role, name);

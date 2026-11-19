@@ -72,6 +72,7 @@ async function setup(opts: { driver?: FakeBrainDriver; deps?: Partial<ExternalRu
     },
     dirs: async (id, kind) => ({ cwd: `/data/dots/${id}/${kind}/work`, stateDir: `/data/dots/${id}/${kind}`, tmpDir: `/data/dots/${id}/${kind}/tmp` }),
     denyRead: () => ["/data/secrets"],
+    dotCommands: (sessionId, since) => host.dotCommands(sessionId, since),
     timers,
     logger,
     retryDelaysMs: [1000, 2000],
@@ -742,6 +743,14 @@ describe("接替（handover，m5-spec 2.12 第二层兜底）", () => {
 
 // ================= 第 2.8、2.10、2.11、2.12、2.15 节补的测试 =================
 
+/** 一批里补说明（2.10）那一项的正文；没有返回空串。 */
+function missedNoteOf(text: string): string {
+  const i = text.indexOf("kind=platform_notice>>\n上一轮中途断了");
+  if (i < 0) return "";
+  const end = text.indexOf("<<od:", i + 1);
+  return text.slice(i, end < 0 ? undefined : end);
+}
+
 /** 改动类工具调用的参数（ask_user：两种 Dot 都有，决策函数只建一条请求）。 */
 const ASK = { question: "要合并吗？", options: ["要", "不要"] };
 
@@ -866,6 +875,116 @@ describe("重启（m5-spec 2.2、2.10、2.14，补）", () => {
     await env.settle();
     expect(env.driver.session.last().text).toContain(`delivery=${id3}`);
     expect(env.driver.session.last().text).not.toContain("下面这些操作平台已经执行了");
+  });
+
+  test("OpenDots 重启（2.10）：上一轮时间段里执行过、对话记录里没有结果的改动类调用，重启后下一批的第一项补说明；有结果的、更早那一轮的、别人发的不算；说明过的再重启也不说第二遍", async () => {
+    const env = await setup();
+    const NOTE = "下面这些操作平台已经执行了";
+    const reqOf = (text: string) => (JSON.parse(text) as { requestId: string }).requestId;
+    // 第一轮：执行了 C0，对方没给它的结果（比如对方那边超时了），这一轮照样正常结束。它不在"上一轮"里。
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const b = env.issued[0]!;
+    const c0 = ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(1));
+    const r0 = await env.rt.mcpCall(b, "ask_user", { question: "C0", options: ["好"] }, c0);
+    expect(r0.isError, r0.text).toBe(false);
+    await endTurn(env);
+    env.host.clock.advance(1000);
+    // 第二轮：C1 执行了、对方给了结果（进了对话记录，带上命令编号）；C2 执行了、结果还没回来；你也发了一条消息。然后平台崩了。
+    env.send("二");
+    await env.settle();
+    await startTurn(env);
+    env.host.clock.advance(10);
+    const s = env.driver.session;
+    const c1 = ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(2));
+    const r1 = await env.rt.mcpCall(b, "ask_user", { question: "C1", options: ["好"] }, c1);
+    s.emit({ type: "item", item: { kind: "tool_call", nativeId: "call_1", text: null, tool: "ask_user", data: { question: "C1" } } });
+    s.emit(usage(20_000));
+    s.emit({ type: "item", item: { kind: "tool_result", nativeId: "call_1", text: null, tool: "ask_user", data: { content: r1.text, isError: false } } });
+    await env.settle();
+    const c2 = ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(3));
+    const r2 = await env.rt.mcpCall(b, "ask_user", { question: "C2", options: ["好"] }, c2);
+    expect(r2.isError, r2.text).toBe(false);
+    env.send("旁边的一句");
+    const tr = env.messages().find((m) => m.role === "toolResult")!;
+    expect((tr.message as { opendots?: unknown }).opendots).toEqual({ commandId: c1 });
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    // 没结束的那一轮记 aborted。
+    expect(env.host.store.find("dotTurns", { sessionId: b.sessionId, endedAt: null })).toHaveLength(0);
+    env.host.clock.advance(1000);
+    const id3 = env.send("三");
+    await env.settle();
+    const next = env.driver.session.last().text;
+    expect(next).toContain(NOTE);
+    expect(next.indexOf(NOTE)).toBeLessThan(next.indexOf(`delivery=${id3}`));
+    const note = missedNoteOf(next);
+    expect(note).toContain(reqOf(r2.text));
+    expect(note).not.toContain(reqOf(r1.text));
+    expect(note).not.toContain(reqOf(r0.text));
+    expect(note.match(/- ask_user：/g)).toHaveLength(1);
+    // 送达：这条 user 消息记下说明过的命令。
+    await startTurn(env);
+    const noted = env.messages().filter((m) => m.role === "user").at(-1)!;
+    expect((noted.message as { opendots?: unknown }).opendots).toEqual({ missedCommandIds: [c2] });
+    // 这一轮又没跑完就重启了：连着的两轮都没正常结束，时间段从第二轮开始算；C1 有结果、C2 说明过，都不再说。
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    const id4 = env.send("四");
+    await env.settle();
+    expect(env.driver.session.last().text).toContain(`delivery=${id4}`);
+    expect(env.driver.session.last().text).not.toContain(NOTE);
+  });
+
+  test("OpenDots 重启（2.10）：上一轮正常结束了，重启后不补说明", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const b = env.issued[0]!;
+    expect((await env.rt.mcpCall(b, "ask_user", ASK, ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(1)))).isError).toBe(false);
+    await endTurn(env);
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    const id2 = env.send("二");
+    await env.settle();
+    expect(env.driver.session.last().text).toContain(`delivery=${id2}`);
+    expect(env.driver.session.last().text).not.toContain("下面这些操作平台已经执行了");
+  });
+
+  test("一轮被打断（2.10）：对方给了结果的不算，只补结果没回来的；对方报的是出错（超时）的结果也算没看到", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const b = env.issued[0]!;
+    const s = env.driver.session;
+    const call = async (n: number) => {
+      const id = ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(n));
+      const out = await env.rt.mcpCall(b, "ask_user", { question: `Q${n}`, options: ["好"] }, id);
+      expect(out.isError, out.text).toBe(false);
+      return { id, out, req: (JSON.parse(out.text) as { requestId: string }).requestId };
+    };
+    const seen = await call(1);
+    s.emit({ type: "item", item: { kind: "tool_result", nativeId: "c1", text: null, tool: "ask_user", data: { content: seen.out.text, isError: false } } });
+    const timedOut = await call(2);
+    s.emit({ type: "item", item: { kind: "tool_result", nativeId: "c2", text: null, tool: "ask_user", data: { content: "tool call timed out", isError: true } } });
+    const lost = await call(3);
+    await env.settle();
+    await endTurn(env, s, { status: "interrupted" });
+    const id2 = env.send("二");
+    await env.settle();
+    const next = s.last().text;
+    expect(next).toContain("下面这些操作平台已经执行了");
+    const note = missedNoteOf(next);
+    expect(note).toContain(timedOut.req);
+    expect(note).toContain(lost.req);
+    expect(note).not.toContain(seen.req);
+    expect(next.indexOf("下面这些操作平台已经执行了")).toBeLessThan(next.indexOf(`delivery=${id2}`));
   });
 
   test("重启后 MCP 的请求编号从头数、换了一个调用：命令编号带新的代数，照常执行；同一代里重发同一个请求只执行一次", async () => {
