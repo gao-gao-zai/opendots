@@ -24,7 +24,7 @@ import { acquireInstanceLock, InstanceLockedError } from "../instance-lock.ts";
 import { checkTarget, measureDataDir, type CheckResult, type DataDirSizes } from "./check.ts";
 import { removeTree } from "./cleanup.ts";
 import type { CopyProgress } from "./copy.ts";
-import { placeKeyCopy } from "./keys.ts";
+import { placeKeyCopy, removeKeyCopy } from "./keys.ts";
 import { isInsidePath, MOVED_TO_FILE, pathFor, readMovedTo, samePath, writeFileAtomic, writeMovedTo, type DataDirSource } from "./location.ts";
 import { listRecords, unfinishedRecords, updateRecord, type RelocationRecord } from "./records.ts";
 import { relocate, SimulatedCrash, type RelocateDeps, type RelocationPhase, type RestartRequestLike } from "./relocate.ts";
@@ -159,6 +159,8 @@ export class DataDirService {
   private kind: OpenKind = { kind: "disabled" };
   private app: DataDirAppLink | null = null;
   private running: RunningMove | null = null;
+  /** 这次启动在 prepareOnOpen 里放到新位置的主密钥（复制来的目录选"不是，退出"时删掉，审查 E2-PR-4）。 */
+  private keyPlaced: { from: string; to: string } | null = null;
   private readonly sizeCache = new Map<string, { at: number; sizes: DataDirSizes }>();
 
   private readonly deps: DataDirServiceDeps;
@@ -251,7 +253,10 @@ export class DataDirService {
     const oldKey = ctx.masterKeyFileFor(from);
     if (sameFile(oldKey, paths.masterKeyFile)) return;
     const r = placeKeyCopy(oldKey, paths.masterKeyFile);
-    if (r === "placed") logger.info("数据目录搬过家：把旧目录对应的主密钥复制到了新位置", { from: oldKey, to: paths.masterKeyFile });
+    if (r === "placed") {
+      this.keyPlaced = { from: oldKey, to: paths.masterKeyFile };
+      logger.info("数据目录搬过家：把旧目录对应的主密钥复制到了新位置", { from: oldKey, to: paths.masterKeyFile });
+    }
     if (r === "missing_source") logger.warn("数据目录搬过家，可旧目录对应的主密钥文件也不在", { file: oldKey });
   }
 
@@ -578,6 +583,16 @@ export class DataDirService {
     const k = this.kind;
     if (k.kind !== "copy") throw new DataDirError("invalid_state", "现在不用确认搬家");
     if (!moved) {
+      // 10.6"不是，退出"什么都不改：开库时（关口之前）为它放到新位置的主密钥删掉，只删这一次放下、和旧的一模一样的那一份
+      if (this.keyPlaced) {
+        const placed = this.keyPlaced;
+        this.keyPlaced = null;
+        try {
+          if (removeKeyCopy(placed.from, placed.to)) this.deps.logger.info("删掉了开库时放到新位置的主密钥", { file: placed.to });
+        } catch (e) {
+          this.deps.logger.warn("删不掉开库时放到新位置的主密钥", { file: placed.to, error: e });
+        }
+      }
       this.deps.logger.info("你选了不是搬家，OpenDots 退出", { from: k.from, here: this.deps.paths.dataDir });
       ctx.requestExit("这个数据目录是复制来的，你选了不是搬家");
       return { moved: false, moveId: null };
