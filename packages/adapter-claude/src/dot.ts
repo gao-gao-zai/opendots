@@ -239,6 +239,9 @@ function lockFailureTools(e: RunnerRpcError): string[] {
   return [];
 }
 
+/** 运行时取消了一次性摘要（DotBrainSummarizeInput.signal）。 */
+const SUMMARY_ABORTED_TEXT = "一次性摘要取消了";
+
 function withTimeout<T>(p: Promise<T>, ms: number, timers: Timers, message: string): Promise<T> {
   let timer: unknown;
   const timeout = new Promise<never>((_, reject) => {
@@ -709,7 +712,18 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
   async function summarize(dotId: string, launch: ClaudeDotLaunch, input: Pick<DotBrainOpenInput, "dirs" | "effort">, model: string | null, s: DotBrainSummarizeInput): Promise<string> {
     const sdk = deps.sdkEntry();
     if (!sdk) throw new ClaudeDotSummaryError("一次性摘要失败：还没有安装 Claude Agent SDK", "other");
+    const signal = s.signal;
+    if (signal?.aborted) throw new ClaudeDotSummaryError(SUMMARY_ABORTED_TEXT, "other");
     const child = await startRunner(dotId, launch, input.dirs.cwd, sdk);
+    // 运行时不要这次摘要了（暂停、超时、关会话……，m5-spec 2.13）：马上不等，finally 结束这个短命 runner。
+    let onAbort: (() => void) | null = null;
+    const aborted = new Promise<never>((_, reject) => {
+      if (!signal) return;
+      onAbort = () => reject(new ClaudeDotSummaryError(SUMMARY_ABORTED_TEXT, "other"));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => {});
     const tail = new StderrTail();
     child.onStderr((c) => void tail.push(c));
     const rpc = new RunnerRpc(child, {
@@ -744,7 +758,7 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
     };
     const ms = summaryTimeoutMs();
     try {
-      return await withTimeout(run(), ms, timers, `一次性摘要超时（${ms} 毫秒）`);
+      return await withTimeout(Promise.race([run(), aborted]), ms, timers, `一次性摘要超时（${ms} 毫秒）`);
     } catch (e) {
       if (e instanceof ClaudeDotSummaryError) throw e;
       if (e instanceof RunnerRpcError) {
@@ -758,6 +772,7 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
       const t = tail.text();
       throw new ClaudeDotSummaryError(`一次性摘要失败：${e instanceof RunnerClosedError ? "claude-runner 提前退出" : errorMessage(e)}${t ? `\n${t}` : ""}`, "other");
     } finally {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
       await stop(child);
     }
   }
@@ -767,20 +782,30 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
    * （经代理的，令牌绑旧会话），跑完作废。和会话上的 summarize 一样锁工具、一样核对，init 不对就不发提示词。
    */
   async function summarizeDetached(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string> {
+    if (s.signal?.aborted) throw new ClaudeDotSummaryError(SUMMARY_ABORTED_TEXT, "other");
     let launch: ClaudeDotLaunch;
     try {
       launch = await deps.launch(input);
     } catch (e) {
       throw new ClaudeDotSummaryError(`一次性摘要失败：${errorMessage(e)}`, "other");
     }
-    try {
-      return await summarize(input.dotId, launch, input, input.model ?? launch.defaultModel, s);
-    } finally {
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
       try {
         launch.release();
       } catch (e) {
         logger.warn(`作废一次性摘要的代理令牌失败：${errorMessage(e)}`, { dotId: input.dotId });
       }
+    };
+    // 取消了：令牌马上作废（进程还没结束时它的模型请求也过不了代理），进程由 summarize 的 finally 结束。
+    s.signal?.addEventListener("abort", release, { once: true });
+    try {
+      return await summarize(input.dotId, launch, input, input.model ?? launch.defaultModel, s);
+    } finally {
+      s.signal?.removeEventListener("abort", release);
+      release();
     }
   }
 

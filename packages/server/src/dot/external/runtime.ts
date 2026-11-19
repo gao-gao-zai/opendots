@@ -441,6 +441,8 @@ export class ExternalDotRuntime {
   private stepping = false;
   /** 压缩的一步在等对方时，Dot 暂停了：叫醒它，这一步停在原阶段。 */
   private pauseWaiters: (() => void)[] = [];
+  /** 正在生成的接替摘要（handoverSummary）：不再要它时（暂停、超时、关会话、换大脑、删除、服务停止）取消，驱动结束摘要的进程（2.13）。 */
+  private summaryAbort: AbortController | null = null;
 
   constructor(dotId: string, deps: ExternalRuntimeDeps) {
     this.dotId = dotId;
@@ -508,6 +510,8 @@ export class ExternalDotRuntime {
 
   /** 换大脑、删除：结束进程，吊销凭据。 */
   async teardown(): Promise<void> {
+    // 摘要还在跑（串行队列里）：先取消，不排在它后面等（2.13）。
+    this.summaryAbort?.abort();
     await this.serial(async () => {
       const sessionId = this.live?.sessionId ?? null;
       await this.closeLive(true);
@@ -526,6 +530,7 @@ export class ExternalDotRuntime {
   /** 平台关闭。crash 为 true 时不提交任何东西（测试模拟崩溃）。 */
   async stop(opts: { crash?: boolean } = {}): Promise<void> {
     this.stopped = true;
+    this.summaryAbort?.abort();
     this.clearTimers();
     for (const w of this.turnWaiters.splice(0)) w();
     this.compactWaiter?.({ ok: false, error: "平台关闭", preTokens: null });
@@ -1104,6 +1109,7 @@ export class ExternalDotRuntime {
   /** 关掉大脑会话（interrupt=true 时先打断这一轮）。这一轮记 aborted，在途的批作废（投递还在 pending）。 */
   private async closeLive(interrupt: boolean): Promise<void> {
     this.disarmIdle();
+    this.summaryAbort?.abort();
     const live = this.live;
     this.live = null;
     this.gen++;
@@ -1840,6 +1846,8 @@ export class ExternalDotRuntime {
   private stopStepForPause(): void {
     void this.interruptTurn();
     for (const w of this.pauseWaiters.splice(0)) w();
+    // 先叫醒等着的那一步（停在 summarizing），再取消摘要、结束它的进程（2.13）。
+    this.summaryAbort?.abort();
   }
 
   /** 压缩的一步等对方时：Dot 暂停了就返回 "paused"（reconcile 叫醒）。 */
@@ -2130,10 +2138,13 @@ export class ExternalDotRuntime {
     // 摘要那一次记一条轮次（purpose compaction_summary），记在旧会话上，算进这次压缩（2.12 第二层兜底第 2 步）。
     const turn = await this.summaryTurnStart(session.id, costSource);
     let timer: unknown = null;
+    // 这次摘要的取消（2.13）：停在 summarizing、超时、出错、平台停了都取消，驱动结束摘要的进程（一次性摘要的短命 runner）。
+    const ac = new AbortController();
+    this.summaryAbort = ac;
     try {
       const r = await untilAborted(
         Promise.race([
-          summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
+          summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort, signal: ac.signal }),
           new Promise<string>((_, reject) => {
             timer = this.deps.timers.setTimeout(() => reject(new Error(`摘要超时（${settings.dotBrain.summaryTimeoutSec} 秒）`)), timeoutMs);
           }),
@@ -2156,6 +2167,8 @@ export class ExternalDotRuntime {
         await this.summaryTurnEnd(turn, "aborted", errText(err));
         throw err;
       }
+      // 平台停了（取消了摘要）：不再提交，执行器重启后重跑这一步（core 的启动对齐收尾这一轮）。
+      if (this.stopped) throw err;
       // 到了花费上限（摘要请求经代理被挡住）、暂停了：这一次不算失败，也不用平台说明顶替摘要，停在 summarizing（2.12）。
       if (await this.stoppedByCap()) {
         await this.summaryTurnEnd(turn, "aborted", `到了花费上限，摘要没有做完：${errText(err)}`);
@@ -2166,6 +2179,8 @@ export class ExternalDotRuntime {
       return { text: null, turnId: turn?.id ?? null };
     } finally {
       if (timer !== null) this.deps.timers.clearTimeout(timer);
+      if (this.summaryAbort === ac) this.summaryAbort = null;
+      ac.abort();
     }
   }
 

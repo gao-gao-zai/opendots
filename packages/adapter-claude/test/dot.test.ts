@@ -857,6 +857,53 @@ describe("一次性摘要", () => {
     expect(x.stats.released).toBe(1);
   });
 
+  it("整体审查 M5W：不开会话的一次性摘要跑着时运行时取消（signal，Dot 暂停等）→ 马上 reject，令牌作废、短命 runner 结束", async () => {
+    // 提示词发过去以后对方一直不回 result（模型请求还在跑）。
+    const hang = (r: InProcessRunner, sim: CliSim) => {
+      sim.silentInit = { tools: [], mcp: null };
+      const orig = r.sdk.onQuery;
+      r.sdk.onQuery = (q) => {
+        orig?.(q);
+        const prev = q.onPush;
+        q.onPush = (m) => {
+          prev?.(m);
+          if (m.shouldQuery === false) return;
+          q.emit({ type: "system", subtype: "init", tools: [], permissionMode: "dontAsk", mcp_servers: [] });
+        };
+      };
+    };
+    const x = rig({ prepare: hang });
+    const inp = input();
+    const ac = new AbortController();
+    const done = x.driver.summarize!({ dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: null, dirs: inp.dirs }, { systemPrompt: "s", prompt: "p", model: null, effort: null, signal: ac.signal }).catch(
+      (err: unknown) => err,
+    );
+    for (let i = 0; i < 50 && !x.sims[0]?.q?.pushed.some((m) => m.message.content === "p"); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(x.sims[0]!.q.pushed.some((m) => m.message.content === "p")).toBe(true);
+    expect(x.stats.released).toBe(0);
+    ac.abort();
+    // 令牌在 abort 当下就作废（进程还没结束时它的模型请求也过不了代理）。
+    expect(x.stats.released).toBe(1);
+    const e = await done;
+    expect(e).toBeInstanceOf(ClaudeDotSummaryError);
+    expect((e as Error).message).toContain("取消");
+    expect(x.p.terminated).toContainEqual({ processId: "proc_1", reason: "stop" });
+    expect(x.stats.released).toBe(1);
+  });
+
+  it("整体审查 M5W：signal 已经取消 → 不取启动参数、不起进程", async () => {
+    const x = rig();
+    const inp = input();
+    const ac = new AbortController();
+    ac.abort();
+    const e = await x.driver.summarize!({ dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: null, dirs: inp.dirs }, { systemPrompt: "s", prompt: "p", model: null, effort: null, signal: ac.signal }).catch(
+      (err: unknown) => err,
+    );
+    expect(e).toBeInstanceOf(ClaudeDotSummaryError);
+    expect(x.launches).toEqual([]);
+    expect(x.p.specs).toHaveLength(0);
+  });
+
   it("会话关了以后不能再生成摘要", async () => {
     const x = await opened();
     await x.s.close();
