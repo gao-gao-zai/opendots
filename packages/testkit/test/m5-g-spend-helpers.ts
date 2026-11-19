@@ -76,9 +76,16 @@ export async function enableClaudeViaProxy(sc: Scenario, fake: FakeClaudeRunner,
 export async function spawnHeld(
   sc: Scenario,
   fake: FakeClaudeRunner,
-  o: { title: string; workspaceId: string; preset: "read_only" | "workspace_write" },
+  o: { title: string; workspaceId: string; preset: "read_only" | "workspace_write"; workOrderId?: string },
 ): Promise<{ agentId: string; turnId: string; sess: FakeClaudeSession }> {
-  const spawn = await sc.dotTool<SpawnResult>("agent_spawn", { title: o.title, brief: `${o.title}。完成后用 submit_report 汇报。`, workspaceId: o.workspaceId, preset: o.preset, agent: "claude" });
+  const spawn = await sc.dotTool<SpawnResult>("agent_spawn", {
+    title: o.title,
+    brief: `${o.title}。完成后用 submit_report 汇报。`,
+    workspaceId: o.workspaceId,
+    preset: o.preset,
+    agent: "claude",
+    ...(o.workOrderId ? { workOrderId: o.workOrderId } : {}),
+  });
   if (!spawn.approvalRequestId) throw new Error(`派 Claude Agent 没有要你批准：${JSON.stringify(spawn)}`);
   await sc.run("user", { type: "request.respond", payload: { requestId: spawn.approvalRequestId, by: "user", optionId: "approve", text: null } });
   const sess = await fake.waitSession(spawn.agentId);

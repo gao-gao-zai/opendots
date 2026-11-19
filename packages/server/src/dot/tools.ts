@@ -317,7 +317,15 @@ function commandOf(
       }));
       return {
         type: "work_order.open",
-        payload: { dotId, title: p.title, description: p.description ?? "", plan, adoptAgentIds: p.adoptAgentIds ?? [] },
+        payload: {
+          dotId,
+          title: p.title,
+          description: p.description ?? "",
+          plan,
+          adoptAgentIds: p.adoptAgentIds ?? [],
+          // 花费预算（m5-spec 6.7，工具集第 5 版）：以前没传下去，Dot 设的预算丢了（场景 141 查出来的）。
+          ...(p.budgetUsd !== undefined ? { budgetUsd: p.budgetUsd } : {}),
+        },
       };
     }
     case "work_order_update": {
@@ -428,6 +436,7 @@ function commandOf(
           deadline: optId(p.deadline),
           dedupeKey: optId(p.dedupeKey),
           basedOnWorkOrderId: optId(p.basedOnWorkOrderId),
+          ...(p.budgetUsd !== undefined ? { budgetUsd: p.budgetUsd } : {}),
         },
       };
     }
