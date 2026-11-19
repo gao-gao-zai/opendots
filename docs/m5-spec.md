@@ -491,7 +491,7 @@ config.mcp_servers.opendots_dot = {
 - **配置指纹：** 用 `config/read` 读出你的生效配置里会影响工具的部分（`features`、`tools`、`profile`、`model_provider`、`model_catalog_json`、`include_*`、`mcp_servers` 的名单），算 sha256，记进结果。
 - 结果记进条目的探测结果 `RuntimeStatus.dotToolCheck = { version, model, configFingerprint, ok, visibleTools, checkedAt }`。Codex 版本变了就重跑。
 - **每次开线程、恢复之前：** 再读一次生效配置。指纹和核对时不一样（你改过 `config.toml`），先重跑一次 `dotToolCheck`（几秒，不调模型）再开。另外查一遍 `features`：你开着的特性，去掉 Dot 线程强制设置的，剩下的必须都在"已知不加工具"的名单里，不在就不开，写明"你在 Codex 里开了 <特性>，Dot 不能跑在这个配置上"。名单是 0.169.0 上逐个打开都不改工具的 188 个特性（m5-checks 附录），按 Codex 版本存在适配器里；版本变了，名单要重核（`run.ts --only V1 --full`），没重核的版本名单为空，只有你没开任何特性时才能用。
-- **不过或没核对过：** 这个条目不能承载 Dot（失败即关闭）。网页上 Codex 选项置灰，写明"Codex <版本> 的自带工具关不干净：<多出来的工具>"，给"重新核对"按钮。已经跑在上面的 Dot 进入 error。
+- **不过或没核对过：** 这个条目不能承载 Dot（失败即关闭）。网页上 Codex 选项置灰，写明"Codex <版本> 的自带工具关不干净：<多出来的工具>"，给"重新核对"按钮。已经跑在上面的 Dot 进入 error。"重新核对"走专用接口 `POST /api/runtimes/:id/dot-tool-check`（第 11.1 节），不重新检测 Codex：不看存着的结论，按各个 Codex 大脑的 Dot 实际用的模型（Dot 选的，没选用默认模型）各核对一次，等核对完返回；条目只存一份结论，有不过的存不过的那一份（A 块收尾修订）。
 - **核对不到的：** 用 ChatGPT 登录时，Codex 从后端拿模型信息，可能盖过下发的模型目录，工具的种类可能和假服务下的不同；假服务模拟不了这一点。所以 Codex 这一行在第 2.16 节标"尽力而为"：MCP 那边是平台强制的，自带工具关没关干净只是本机模拟核对过。真实验收时看一次真实请求的工具清单（V44）。
 - 运行中仍出现自带工具的条目，照第 2.9 节打断、暂停、通知；不出条目的按第 2.16 节间接推断，同样打断、暂停，但通知和对话里的平台说明照实写分不清："Codex 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具），平台已打断这一轮并暂停 Dot"（`dot.pause` 带 `builtinInferred: true`；A 块收尾修订）。这是事后的：打断之前命令可能已经跑完，真正挡住它的是第 3.2 节的权限配置（只读、整个拒绝读取 `/`、断网、审批一律拒绝）。
 - **V1 的结论：** 只靠特性开关不过；加上改过的模型目录，离线通过。所以第 16 节第 23 题的退路（D-308）默认不用，只在两种情况下用：真实验收（V44）发现后端下发的模型信息盖过了这份目录；以后某个 Codex 版本在改过的目录下核对仍不过（0 核对修订，见 m5-checks V1，D-310）。
@@ -1493,6 +1493,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | GET | `/api/dots/:id/brain` | 大脑的状态：进程、会话编号、读数和它的质量、自检结果、如实标注（第 2.16 节） |
 | GET | `/api/dots/:id/costs` | 今天、本月的花费和上限，按来源和"自己 / 信息搜集 / Agent"拆分 |
 | POST | `/api/runtimes/:id/probe` | （改）Codex 条目顺带跑 `dotToolCheck`（第 3.3 节） |
+| POST | `/api/runtimes/:id/dot-tool-check` | 不是命令，只认网页：重新核对 Codex 的自带工具，按各个 Codex 大脑的 Dot 用的模型各核对一次，等核对完返回存下的结论；Codex 还不能用 409（第 3.3 节，A 块收尾修订） |
 | POST | `/api/work-orders/:id/budget` | `work_order.set_budget` |
 | GET | `/api/costs` | `?from&to&groupBy=dot\|day\|source`，读模型求和 |
 | GET | `/api/agents/:id/model-usage` | （改）读事件里的 `spend` |

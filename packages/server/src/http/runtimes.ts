@@ -5,6 +5,7 @@
 import type { AgentRuntime, CommandRoute } from "@opendots/contracts";
 import { allRuntimes, builtinRuntime } from "@opendots/core";
 import type { Hono } from "hono";
+import { BrainCheckUnavailable } from "../dot/brain-hooks.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { HttpError, notFound } from "./errors.ts";
 
@@ -29,6 +30,13 @@ export const RUNTIME_READ_ROUTES = [
   "/acp-registry",
   "/agents/:id/model-usage",
 ] as const;
+
+/**
+ * 不是命令的写接口（auth.ts 登记成只认网页；改状态的请求照样校验 Origin、过关口）：
+ * POST /runtimes/:id/dot-tool-check → { runtimeId, dotToolCheck }：强制重跑 Codex 的自带工具核对（m5-spec 3.3 的"重新核对"），
+ * 按各个 Codex 大脑的 Dot 实际用的模型各核对一次，等核对完（每次几秒，最长约 2 分钟）再返回存下的结论。
+ */
+export const RUNTIME_ACTION_ROUTES = [{ method: "POST", path: "/runtimes/:id/dot-tool-check" }] as const;
 
 /**
  * 所有条目（GET /runtimes、GET /system 的 runtimes，m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目（core 的 allRuntimes），
@@ -89,6 +97,20 @@ export function registerRuntimeReadRoutes(app: Hono, deps: HttpAppDeps, prefix: 
     if (!rt) throw notFound("没有这个外部智能体条目");
     const userInstructions = rt.kind === "codex" && deps.externalDots ? await deps.externalDots.brainUserInstructions("codex") : null;
     return c.json({ runtimeId: id, userInstructions });
+  });
+  // 重新核对（RUNTIME_ACTION_ROUTES）：不看存着的结论，直接重跑；结论照常写进条目的状态（runtime.probe_result）
+  app.post(`${prefix}/runtimes/:id/dot-tool-check`, async (c) => {
+    const id = c.req.param("id");
+    const rt = deps.store.get("agentRuntimes", id) ?? builtinRuntime(id, deps.clock.now());
+    if (!rt) throw notFound("没有这个外部智能体条目");
+    if (rt.kind !== "codex") throw new HttpError("bad_request", "只有 Codex 当 Dot 的大脑时要核对自带工具");
+    if (!deps.externalDots) throw new HttpError("invalid_state", "Dot 的外部大脑还没有接上");
+    try {
+      return c.json({ runtimeId: id, dotToolCheck: await deps.externalDots.recheckToolCheck("codex") });
+    } catch (e) {
+      if (e instanceof BrainCheckUnavailable) throw new HttpError("invalid_state", e.message);
+      throw e;
+    }
   });
   // 代理读到的用量：只在内存里，平台重启后从零算；没经代理的（Codex、关了代理的）为 null
   app.get(`${prefix}/agents/:id/model-usage`, (c) => {

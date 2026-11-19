@@ -9,7 +9,8 @@ import { CODEX_RUNTIME_ID, type DotToolCheck, type ManagedChild, type ProcessMan
 import type { CodexDotCheckOptions } from "../runtimes/codex-dot-check.ts";
 import type { BlockDeps } from "../wiring.ts";
 import { CodexDotToolChecker, createCodexDotBrain } from "./codex-brain.ts";
-import { CoreHost, codexReady } from "./testing/core-host.ts";
+import { BrainCheckUnavailable } from "./brain-hooks.ts";
+import { CODEX_BRAIN, CoreHost, codexReady, createCodexDot } from "./testing/core-host.ts";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const BUNDLED = JSON.stringify({ models: [{ slug: "gpt-5.5", shell_type: "local", tool_mode: "x", experimental_supported_tools: ["apply_patch"] }] });
@@ -24,6 +25,8 @@ interface SetupOptions {
   processes?: ProcessManager;
   /** 不替换 `codex debug models --bundled`：经进程管理器跑。 */
   realBundled?: boolean;
+  /** 按这些模型核对时不过。 */
+  failModels?: string[];
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -34,15 +37,18 @@ async function setup(opts: SetupOptions = {}) {
   const runs: CodexDotCheckOptions[] = [];
   let release: (() => void) | null = null;
   let hold = false;
-  const result = (o: CodexDotCheckOptions, ok = true): DotToolCheck => ({
-    version: o.version,
-    model: o.model ?? "gpt-5.5",
-    configFingerprint: "sha256:new",
-    ok,
-    visibleTools: ["mcp__opendots_dot/capabilities"],
-    message: null,
-    checkedAt: host.clock.now(),
-  });
+  const result = (o: CodexDotCheckOptions): DotToolCheck => {
+    const ok = !(opts.failModels ?? []).includes(o.model ?? "gpt-5.5");
+    return {
+      version: o.version,
+      model: o.model ?? "gpt-5.5",
+      configFingerprint: "sha256:new",
+      ok,
+      visibleTools: ok ? ["mcp__opendots_dot/capabilities"] : ["mcp__opendots_dot/capabilities", "exec"],
+      message: ok ? null : "多出来的工具：exec",
+      checkedAt: host.clock.now(),
+    };
+  };
   const bundled: string[] = [];
   const deps = {
     store: host.store,
@@ -204,6 +210,47 @@ describe("createCodexDotBrain", () => {
     t.release();
     await c;
     expect(t.runs.map((r) => r.model)).toEqual(["gpt-5.5", "gpt-6"]);
+  });
+
+  it("重新核对（recheck）：不看存着的结论，按各个 Codex 大脑的 Dot 实际用的模型各跑一次；有不过的，存下的是不过的那一份", async () => {
+    const t = await setup({ failModels: ["gpt-6"] });
+    t.host.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "gpt-5.5" } } } } as never);
+    createCodexDot(t.host, { name: "甲" });
+    createCodexDot(t.host, { name: "乙", role: "specialist", brain: { ...CODEX_BRAIN, model: "gpt-6" } });
+    createCodexDot(t.host, { name: "丙", role: "specialist", brain: { ...CODEX_BRAIN, model: "gpt-5.5" } });
+    expect(t.checker.modelsInUse()).toEqual(["gpt-5.5", "gpt-6"]);
+    // 存着的就是 0.169.0、gpt-5.5，照样重跑。
+    const out = await t.checker.recheck();
+    expect(t.runs.map((r) => [r.version, r.model])).toEqual([
+      ["0.169.0", "gpt-5.5"],
+      ["0.169.0", "gpt-6"],
+    ]);
+    expect(out).toMatchObject({ model: "gpt-6", ok: false, message: "多出来的工具：exec" });
+    expect(t.rt().status.dotToolCheck).toMatchObject({ model: "gpt-6", ok: false });
+  });
+
+  it("重新核对：先跑的不过、后跑的过，最后把不过的那一份再存一次；没有 Codex 大脑的 Dot 按设置的默认模型核对", async () => {
+    const t = await setup({ failModels: ["gpt-5.5"] });
+    expect(t.checker.modelsInUse()).toEqual([null]);
+    createCodexDot(t.host, { name: "甲", brain: { ...CODEX_BRAIN, model: "gpt-5.5" } });
+    createCodexDot(t.host, { name: "乙", role: "specialist", brain: { ...CODEX_BRAIN, model: "gpt-6" } });
+    const out = await t.checker.recheck();
+    expect(out).toMatchObject({ model: "gpt-5.5", ok: false });
+    expect(t.rt().status.dotToolCheck).toMatchObject({ model: "gpt-5.5", ok: false });
+  });
+
+  it("重新核对：Codex 停用、还不能用、没有版本、平台在关闭时不跑，抛 BrainCheckUnavailable", async () => {
+    const t = await setup();
+    t.host.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: CODEX_RUNTIME_ID, status: { state: "needs_auth", version: "0.169.0" } } } as never);
+    await expect(t.checker.recheck()).rejects.toBeInstanceOf(BrainCheckUnavailable);
+    t.host.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: CODEX_RUNTIME_ID, status: { state: "ready", version: null } } } as never);
+    await expect(t.checker.recheck()).rejects.toThrow("先在这里检测 Codex");
+    t.host.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: CODEX_RUNTIME_ID, status: { state: "ready", version: "0.169.0" } } } as never);
+    t.checker.stop();
+    await expect(t.checker.recheck()).rejects.toThrow("平台正在关闭");
+    expect(t.runs).toHaveLength(0);
+    // 驱动带的钩子就是它
+    expect(typeof t.brain.recheckTools).toBe("function");
   });
 
   it("关闭后不再跑核对", async () => {

@@ -10,14 +10,14 @@
 // - 驱动的可选生命周期（brain-hooks.ts）：Codex 的驱动在条目探测后重跑 dotToolCheck。
 import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { type AgentRuntime, type Dot, type ExternalBrain, type ExternalBrainKind, type StoredEvent } from "@opendots/contracts";
+import { type AgentRuntime, type Dot, type DotToolCheck, type ExternalBrain, type ExternalBrainKind, type StoredEvent } from "@opendots/contracts";
 import { DOT_MCP_PATH, DOT_MCP_SESSION_ENDED, DotMcpServer } from "../mcp/dot-server.ts";
 import { choosePrice, costOf, loadCatalog, loadedCatalog, type ModelCatalog } from "../proxy/pricing.ts";
 import type { McpReportServer } from "../mcp/report-server.ts";
 import { realTimers, type DotLogger, type Timers } from "./deps.ts";
 import { DotLimitTimers } from "./external/limit-timer.ts";
 import { ExternalDotRuntime, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
-import { brainHooks, type BrainUserInstructions } from "./brain-hooks.ts";
+import { BrainCheckUnavailable, brainHooks, type BrainUserInstructions } from "./brain-hooks.ts";
 import { ownerOf, type DotRuntimeManager, type ExternalDotRouter } from "./manager.ts";
 import { DEFAULT_RETRY_DELAYS_MS } from "./runtime.ts";
 import type { BlockDeps, BlockService, DotBrainDrivers } from "../wiring.ts";
@@ -52,6 +52,11 @@ export interface ExternalDots extends BlockService, ExternalDotRouter {
   brainStatus(dotId: string): ExternalBrainView | null;
   /** 这种大脑会自己带进 Dot 上下文的用户级说明文件（m5-spec 2.16，D-314）；没有、没接上这种大脑的返回 null。 */
   brainUserInstructions(kind: ExternalBrainKind): Promise<BrainUserInstructions | null>;
+  /**
+   * 强制重跑这种大脑的自带工具核对（m5-spec 3.3 的"重新核对"），返回存下的结论。现在核对不了（没接上这种大脑、它没有核对、
+   * 条目还不能用）抛 BrainCheckUnavailable。
+   */
+  recheckToolCheck(kind: ExternalBrainKind): Promise<DotToolCheck>;
 }
 
 /** Dot 编号只用这些字符（拼目录前核对，防止路径穿越）。 */
@@ -238,6 +243,12 @@ class ExternalDotsService implements ExternalDots {
       this.logger.warn("查用户级说明文件失败", { kind, error: String(e) });
       return null;
     }
+  }
+
+  recheckToolCheck(kind: ExternalBrainKind): Promise<DotToolCheck> {
+    const recheck = brainHooks(this.deps.brains[kind]).recheckTools;
+    if (!recheck) return Promise.reject(new BrainCheckUnavailable(this.deps.brains[kind] ? "这种大脑不用核对自带工具" : "这种大脑还没有接上"));
+    return recheck();
   }
 
   // ================= 内部 =================
