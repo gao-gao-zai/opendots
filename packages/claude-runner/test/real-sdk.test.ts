@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { InitializeResult, ProbeResult, RunnerAgentEvent, RunnerDriverItem, RunnerDriverRequest, SessionOpenParams } from "../src/protocol.ts";
+import { RUNNER_PROTOCOL_VERSION, type InitializeResult, type ProbeResult, type RunnerAgentEvent, type RunnerDriverItem, type RunnerDriverRequest, type SessionOpenParams } from "../src/protocol.ts";
 import { realSdkEntry } from "./real-sdk/sdk-entry.ts";
 import { allUserText, lastUserMessage, startFakeApi, startFakeMcp, systemText, textOf, type FakeApi, type FakeApiRequest, type FakeMcp } from "./real-sdk/fake-api.ts";
 
@@ -207,7 +207,7 @@ describe.skipIf(!SDK_ENTRY || NETNS)("真 SDK", () => {
 
   async function open(over: Partial<SessionOpenParams> = {}): Promise<RealRunner> {
     const r = new RealRunner(runnerEnv(), work);
-    const init = await r.call<InitializeResult>("initialize", { protocolVersion: 1, sdkPath: SDK_ENTRY, executable: null });
+    const init = await r.call<InitializeResult>("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: SDK_ENTRY, executable: null });
     expect(init.cliVersion).not.toBeNull();
     const p = openParams(over);
     fs.mkdirSync(p.configDir, { recursive: true, mode: 0o700 });
@@ -262,9 +262,9 @@ describe.skipIf(!SDK_ENTRY || NETNS)("真 SDK", () => {
     const probeTrap = await startFakeApi({ port: 9 }).catch(() => null);
     try {
       const r = new RealRunner(runnerEnv(), work);
-      const init = await r.call<InitializeResult>("initialize", { protocolVersion: 1, sdkPath: SDK_ENTRY, executable: null });
+      const init = await r.call<InitializeResult>("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: SDK_ENTRY, executable: null });
       const sdkPkg = JSON.parse(fs.readFileSync(path.join(path.dirname(SDK_ENTRY!), "package.json"), "utf8")) as { version: string };
-      expect(init).toMatchObject({ protocolVersion: 1, sdkVersion: sdkPkg.version });
+      expect(init).toMatchObject({ protocolVersion: RUNNER_PROTOCOL_VERSION, sdkVersion: sdkPkg.version });
       expect(init.cliVersion).toMatch(/^\d+\.\d+\.\d+/);
       const probe = await r.call<ProbeResult>("probe", { configDir: null, auth: "api_key", env: runnerEnv() });
       expect(probe.models.length).toBeGreaterThan(0);

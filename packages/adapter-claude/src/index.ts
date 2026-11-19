@@ -35,6 +35,21 @@ export {
   type ProbeSpawn,
 } from "./launch.ts";
 export { ClaudeSession, InvalidResponseError, RequestNotLiveError } from "./session.ts";
+export {
+  CLAUDE_DOT_CAPABILITIES,
+  CLAUDE_DOT_CHECK_TEXT,
+  CLAUDE_DOT_PRESERVE_INSTRUCTIONS,
+  ClaudeDotOpenError,
+  ClaudeDotSession,
+  ClaudeDotSummaryError,
+  claudeDotVersionProblem,
+  createClaudeDotDriver,
+  dotAllowedTools,
+  dotSelfCheck,
+  type ClaudeDotBrainErrorKind,
+  type ClaudeDotDriverDeps,
+  type ClaudeDotLaunch,
+} from "./dot.ts";
 export { RunnerClosedError, RunnerProtocolError, RunnerRpc, RunnerRpcError } from "./rpc.ts";
 /** runner 的入口文件，server 起 runner 时用。 */
 export { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
