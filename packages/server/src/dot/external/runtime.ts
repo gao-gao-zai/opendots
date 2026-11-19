@@ -408,6 +408,11 @@ export class ExternalDotRuntime {
   private executed: { commandId: string; name: string; text: string; at: string }[] = [];
   /** 下一批要带的补说明（属于哪个会话）。 */
   private missed: { sessionId: string; calls: MissedCall[] } | null = null;
+  /**
+   * 进程意外退出、没跑完的那一轮留下了补说明（2.10、2.14）：退避重起后，没有投递也单独开一轮把补说明送过去（会话编号），
+   * 让大脑知道哪些操作已经执行了、接着做。发出去就清掉；重启（2.14 启动）不设，补说明照样随下一批。
+   */
+  private resumeMissed: string | null = null;
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
@@ -729,7 +734,8 @@ export class ExternalDotRuntime {
     const rowsAll = this.undelivered();
     let rows = selectBatch(rowsAll, this.inFlight);
     const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
-    if (!rows && !reseedNow) {
+    const missedNow = this.resumeMissed === session.id && !this.turnActive && !this.awaitingTurn && this.missedToSend(session.id).length > 0;
+    if (!rows && !reseedNow && !missedNow) {
       // 没活：nativeThreadPending、有没确认的批（重启后的对账）也要起进程（2.14 第 3 步）。
       if (!(this.live?.reconcilePending ?? false)) return;
     }
@@ -746,7 +752,7 @@ export class ExternalDotRuntime {
     if (live.reconcilePending) {
       await this.reconcileDelivered(live, session);
       rows = selectBatch(this.undelivered(), this.inFlight);
-      if (!rows && !reseedNow) {
+      if (!rows && !reseedNow && !missedNow) {
         this.armIdle();
         return;
       }
@@ -801,8 +807,11 @@ export class ExternalDotRuntime {
       board = seed.board;
       reseedFor = session.reseedPending;
     }
-    const missed = this.missed?.sessionId === session.id ? this.missed.calls : [];
-    if (missed.length > 0) lead.unshift(missedResultsItem(session.nonce, missed));
+    const missed = this.missedToSend(session.id);
+    if (missed.length > 0) {
+      lead.unshift(missedResultsItem(session.nonce, missed));
+      this.resumeMissed = null;
+    }
     let extras: BoardExtra[] = [];
     if (board === null && deliveries.length > 0) {
       const x = this.boardExtra(nowMs, session);
@@ -860,6 +869,13 @@ export class ExternalDotRuntime {
       if (this.delivering === gate) this.delivering = null;
       release();
     }
+  }
+
+  /** 还要带的补说明：已经在路上（发出去还没确认送达）的批里带了的，不再带一遍。 */
+  private missedToSend(sessionId: string): MissedCall[] {
+    if (this.missed?.sessionId !== sessionId) return [];
+    const sending = new Set([...this.inFlightBatches.values()].flatMap((b) => b.missedIds));
+    return this.missed.calls.filter((c) => !sending.has(c.commandId));
   }
 
   private reseedInFlight(compactionId: string): boolean {
@@ -1585,7 +1601,10 @@ export class ExternalDotRuntime {
       return;
     }
     // 意外退出（2.14）：退避重起、恢复，最多 maxAttempts 次。没活就等下次用时再起。
-    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || this.missed?.sessionId === session.id || session.reseedPending !== null;
+    // 留下了补说明的：重起后没有投递也单独开一轮送过去（resumeMissed）。
+    const missedLeft = this.missed?.sessionId === session.id;
+    if (missedLeft) this.resumeMissed = session.id;
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || missedLeft || session.reseedPending !== null;
     if (hasWork) this.scheduleRetry(session, `大脑进程意外退出：${reason ?? "原因不明"}`);
   }
 

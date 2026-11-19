@@ -940,16 +940,24 @@ describe("重启（m5-spec 2.2、2.10、2.14，补）", () => {
     expect((await env.rt.mcpCall(b, "ask_user", ASK, ids.dotMcpCommand(b.sessionId, b.generation, 1, rpcIdHash(1)))).isError).toBe(false);
     env.driver.session.emit({ type: "exited", code: 137, reason: "被杀了" });
     await env.settle();
+    // 退避到点：没有投递也重起，单独开一轮送补说明（不等下一条消息）。
     env.timers.fire((ms) => ms === 1000);
     await env.settle();
-    // 下一批来了：补说明是第一项。
+    expect(env.driver.opens).toHaveLength(2);
+    const next = env.driver.session.last();
+    expect(next.mode).toBe("turn");
+    expect(next.text).toContain("下面这些操作平台已经执行了");
+    expect(next.text).toContain("- ask_user：");
+    expect(next.text).not.toContain("delivery=");
+    // 这一轮开始前又来了一条：插话里不再带一遍补说明。
     const id2 = env.send("二");
     await env.settle();
-    const next = env.driver.session.last().text;
-    expect(next).toContain("下面这些操作平台已经执行了");
-    expect(next).toContain("- ask_user：");
-    expect(next.indexOf("下面这些操作平台已经执行了")).toBeLessThan(next.indexOf(`delivery=${id2}`));
-    await startTurn(env);
+    expect(env.driver.session.last().text).toContain(`delivery=${id2}`);
+    expect(env.driver.session.last().text).not.toContain("下面这些操作平台已经执行了");
+    env.driver.session.emit({ type: "turn.started" });
+    env.driver.session.confirm(next);
+    env.driver.session.confirm();
+    await env.settle();
     await endTurn(env);
     const id3 = env.send("三");
     await env.settle();
@@ -997,17 +1005,23 @@ describe("重启（m5-spec 2.2、2.10、2.14，补）", () => {
     env.host.clock.advance(1000);
     const id3 = env.send("三");
     await env.settle();
-    const next = env.driver.session.last().text;
+    // 重启后第一批（重发没确认的"旁边的一句"）的第一项是补说明；随后插话的"三"不再带一遍（在路上的批带了的不重复）。
+    const [first, steer] = env.driver.session.deliveries;
+    const next = first!.text;
     expect(next).toContain(NOTE);
-    expect(next.indexOf(NOTE)).toBeLessThan(next.indexOf(`delivery=${id3}`));
+    expect(next.indexOf(NOTE)).toBeLessThan(next.indexOf("delivery="));
+    expect(steer!.text).toContain(`delivery=${id3}`);
+    expect(steer!.text).not.toContain(NOTE);
     const note = missedNoteOf(next);
     expect(note).toContain(reqOf(r2.text));
     expect(note).not.toContain(reqOf(r1.text));
     expect(note).not.toContain(reqOf(r0.text));
     expect(note.match(/- ask_user：/g)).toHaveLength(1);
     // 送达：这条 user 消息记下说明过的命令。
-    await startTurn(env);
-    const noted = env.messages().filter((m) => m.role === "user").at(-1)!;
+    env.driver.session.emit({ type: "turn.started" });
+    env.driver.session.confirm(first);
+    await env.settle();
+    const noted = env.messages().find((m) => m.role === "user" && JSON.stringify(m.message).includes(NOTE))!;
     expect((noted.message as { opendots?: unknown }).opendots).toEqual({ missedCommandIds: [c2] });
     // 这一轮又没跑完就重启了：连着的两轮都没正常结束，时间段从第二轮开始算；C1 有结果、C2 说明过，都不再说。
     await env.restart();
