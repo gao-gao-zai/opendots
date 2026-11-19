@@ -94,7 +94,7 @@
 | V33 | 一致 | OpenDots 起的 dsh 看不到你加的 MCP。无 |
 | V41 | 不一致 | 自定义提供方时 `account/read` 一律读不出；内置提供方加 ChatGPT 登录离线卡 15 秒；登录状态有缓存。2.15、3.11 |
 | V49 | 一致 | 凭据不写进任何文件，继续用 `http_headers`。2.5、3.1 去掉条件 |
-| V50 | 不一致 | 只拒绝 sessions、archived_sessions 不够，别的线程的对话在 sqlite 的 -wal 里是明文。D-312：拒绝整个 CODEX_HOME |
+| V50 | 不一致 | 只拒绝 sessions、archived_sessions 不够，别的线程的对话在 sqlite 的 -wal 里是明文。D-312：再拒绝 CODEX_HOME 顶层的 sqlite 库（你没选推荐的整个拒绝） |
 | V51 | 不一致 | 拒绝家目录挡不住不碰家目录的命令；拒绝 `/` 才行。untrusted 让每条命令先问平台。D-311 |
 | V52 | 不一致 | 断网键之外还要关插件，否则启动时连 github.com、chatgpt.com。12.3、3.3 |
 | V53 | 不一致 | 不带 `client_composed` 时 `@` 和 `/` 都生效（绕过 canUseTool 和 denyRead）；带上只少这两样。D-313：Claude Agent 也带 |
@@ -281,7 +281,7 @@
 - **但没挡住：** 别的线程的对话文字在 `<CODEX_HOME>/thread_history_1.sqlite-wal`、`state_5.sqlite-wal` 里是明文（grep 到了标记）。config.toml 和别的 sqlite 文件也读得到。CODEX_HOME 下还有 goals_1、logs_2、memories_1、queue_1、state_5、thread_history_1 这几个 sqlite 库（名字里的数字跟着版本变）。
 - 改成整个拒绝 CODEX_HOME：ls、cat、grep 全部读不到，thread/start、写 rollout、重启后 resume 照常。
 - archived_sessions 第一次归档时才建，开头不存在。
-- 结论：只拒绝两个目录不够。改成拒绝整个 CODEX_HOME，或者再加上下面所有的 sqlite 文件（`-wal`、`-shm` 会随时新建，逐个列不稳）。Codex 进程自己读写不经沙箱，不受影响。见 D-312。
+- 结论：只拒绝两个目录不够。改成拒绝整个 CODEX_HOME，或者再加上下面所有的 sqlite 文件（`-wal`、`-shm` 会随时新建，逐个列不稳）。Codex 进程自己读写不经沙箱，不受影响。见 D-312（你选了后一种，按后缀现列）。
 
 ### V51 Dot 拒绝家目录、根目录；审批
 
@@ -502,7 +502,7 @@
 - **改了你确认过的决定，记成新决定，都待你确认：**
   - **D-310**（修订 D-287 的做法、D-308 的适用条件；V1、V2、V7、V52）：Codex Dot 线程的关闭清单换成实测的写法；每个 Dot 线程下发由 `codex debug models --bundled` 生成、去掉工具字段的模型目录；dotToolCheck 按 `additional_tools` 的命名空间认工具，放行 3 个 MCP 资源工具。D-308 的退路默认不用。
   - **D-311**（修订 D-308 和 3.2；V51）：Dot 线程整个拒绝读取 `/`；approvalPolicy 改成 untrusted，命令的审批请求平台一律拒绝。
-  - **D-312**（修订 D-309；V50）：Agent 的拒绝读取从 `sessions/`、`archived_sessions/` 改成整个 `<CODEX_HOME>`。
+  - **D-312**（修订 D-309；V50）：推荐把 Agent 的拒绝读取从 `sessions/`、`archived_sessions/` 改成整个 `<CODEX_HOME>`；2026-11-19 你选了只拒绝对话记录文件，改成两个目录之外再拒绝 `<CODEX_HOME>` 顶层现有的 sqlite 库文件。
   - **D-313**（修订 D-288 的 Agent 部分；V19、V53）：Claude Agent 的消息也带 client_composed。
 - **只改 spec 的：** 工具名（2.5、2.7，V2）；Codex 插话可以落在 MCP 工具执行期间（2.4、3.6，V3）；自检第 2 项（3.4，V6）；登录方式先看提供方、account/read 带超时（2.15、3.11，V41）；搬家时换 cwd（10.5，V14）；断网键加插件（12.3，V52）；Claude 的压缩完成信号（4.8，V22）、缓存时长的写法（4.3、4.7，V24、V28）、到上限的专用错误改用 402（4.11，V29）、固定开销的默认值（2.11，V26）、`num_turns: 0` 的 result（4.2，V21）；`/mcp` 路由自己挡非 POST（5.8，V32）；重新配对先 remove（5.9，V16）；拒绝读取相关的单测、场景、不变量、文件归属跟着改。
 - **条件定下来、决定本身不变的：** D-288 的两个条件（V3：插话不取消工具，放开；V20：有包装，Claude 照旧只插你的消息）；D-290 的 V6（按键合并，D-159 第 2 点不用另改）；D-309 依据里的 V49（凭据不落盘，继续用 `http_headers`）。

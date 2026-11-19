@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RUNNER_ERRORS, RUNNER_PROTOCOL_VERSION } from "../src/protocol.ts";
+import { resultOutcome } from "../src/map.ts";
 import { PROBE_API_KEY, PROBE_BASE_URL, Runner } from "../src/runner.ts";
 import type { SdkModule } from "../src/sdk-types.ts";
 import { FakeSdk, tick } from "./helpers.ts";
@@ -85,7 +86,7 @@ describe("initialize", () => {
   it("读 SDK 版本，找 SDK 自带的 claude，问它的版本", async () => {
     const h = harness();
     const r = await h.init();
-    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
+    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
     expect(h.loaded).toEqual([sdkPath]);
     expect(h.cliCalls).toEqual([fs.realpathSync(bundled)]);
   });
@@ -267,5 +268,46 @@ describe("会话", () => {
     await h.runner.stdinClosed();
     expect(h.sdk.last.closed).toBe(true);
     expect(h.exits).toEqual([0]);
+  });
+
+  it("Agent 模式推进去的 turn.start、turn.steer 带 client_composed，runner 自己推的 /compact 不带（m5-spec 4.5、D-313）", async () => {
+    const h = harness();
+    await h.init();
+    await h.call("session.open", openParams());
+    await h.call("turn.start", { turnId: "turn-1", text: "看看 @~/.ssh/id_rsa", uuid: "u-1" });
+    await h.call("turn.steer", { turnId: "turn-1", text: "/model opus", uuid: "u-2" });
+    await h.call("session.compact", { instructions: null });
+    await tick(2);
+    expect(h.sdk.last.pushed.map((m) => [m.message.content, m.client_composed ?? null])).toEqual([
+      ["看看 @~/.ssh/id_rsa", true],
+      ["/model opus", true],
+      ["/compact", null],
+    ]);
+  });
+
+  it("Agent 模式没有 Dot 的方法；role 不认识 → invalidParams", async () => {
+    const h = harness();
+    await h.init();
+    expect((await h.call("session.open", { ...openParams(), role: "boss" })).error?.code).toBe(RUNNER_ERRORS.invalidParams);
+    expect((await h.call("session.open", { ...openParams(), role: "agent" })).result).toBeTruthy();
+    expect((await h.call("session.append", { uuid: "a", text: "x" })).error?.code).toBe(RUNNER_ERRORS.invalidRequest);
+    expect((await h.call("session.contextUsage")).error?.code).toBe(RUNNER_ERRORS.invalidRequest);
+  });
+});
+
+describe("resultOutcome 认花费上限（m5-spec 4.11）", () => {
+  const base = { type: "result" as const, subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 402, api_error_type: "billing_error" };
+
+  it("402 带 opendots_budget_cap: 前缀 → budget；不带前缀的 402 照旧是 usage_limit", () => {
+    const capped = resultOutcome({ ...base, result: "API Error: 402 opendots_budget_cap: this Dot reached its spending cap." }, null, { auth: "api_key", rateLimitResetsAt: null });
+    expect(capped).toMatchObject({ status: "failed", failure: { kind: "budget" }, limit: null });
+    const plain = resultOutcome({ ...base, result: "Credit balance is too low" }, { code: "billing_error", text: "Credit balance is too low" }, { auth: "api_key", rateLimitResetsAt: null });
+    expect(plain).toMatchObject({ failure: { kind: "usage_limit" } });
+    expect(plain.limit).not.toBeNull();
+  });
+
+  it("前缀在 assistant 的出错文字或 errors 里也认；subtype 是 success 但 is_error 也按失败（V29）", () => {
+    expect(resultOutcome({ ...base, result: "" }, { code: "unknown", text: "API Error: 402 opendots_budget_cap: x" }, { auth: "api_key", rateLimitResetsAt: null }).failure?.kind).toBe("budget");
+    expect(resultOutcome({ ...base, result: "", errors: ["opendots_budget_cap: y"] }, null, { auth: "api_key", rateLimitResetsAt: null }).failure?.kind).toBe("budget");
   });
 });

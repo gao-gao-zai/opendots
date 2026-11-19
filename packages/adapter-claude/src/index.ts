@@ -35,6 +35,25 @@ export {
   type ProbeSpawn,
 } from "./launch.ts";
 export { ClaudeSession, InvalidResponseError, RequestNotLiveError } from "./session.ts";
+export {
+  CLAUDE_DOT_CAPABILITIES,
+  CLAUDE_DOT_CHECK_TEXT,
+  CLAUDE_DOT_LOCK_EXIT_CODES,
+  CLAUDE_DOT_PRESERVE_INSTRUCTIONS,
+  ClaudeDotOpenError,
+  ClaudeDotSession,
+  ClaudeDotSummaryError,
+  claudeDotLockExitReason,
+  claudeDotVersionProblem,
+  createClaudeDotDriver,
+  dotAllowedTools,
+  dotRunnerEnv,
+  dotSelfCheck,
+  type ClaudeDotBrainErrorKind,
+  type ClaudeDotDriverDeps,
+  type ClaudeDotLaunch,
+  type ClaudeDotLockExitCode,
+} from "./dot.ts";
 export { RunnerClosedError, RunnerProtocolError, RunnerRpc, RunnerRpcError } from "./rpc.ts";
 /** runner 的入口文件，server 起 runner 时用。 */
 export { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
@@ -43,4 +62,28 @@ export function claudeRunnerEntry(): string {
   return RUNNER_ENTRY;
 }
 export type * from "@opendots/claude-runner/protocol";
-export { RUNNER_ERRORS, RUNNER_METHODS, RUNNER_PROTOCOL_VERSION } from "@opendots/claude-runner/protocol";
+export {
+  CLAUDE_BUILTIN_TOOLS_2_1_326,
+  DOT_MCP_SERVER,
+  DOT_TOOL_PREFIX,
+  RESEED_FALLBACK_TEXT,
+  RUNNER_ERRORS,
+  RUNNER_FEATURES,
+  RUNNER_METHODS,
+  RUNNER_PROTOCOL_VERSION,
+} from "@opendots/claude-runner/protocol";
+/** 给 testkit 的假 runner 用（m5-spec 12.1）：runner 真的参数校验、query 参数、init 核对、消息拼法。 */
+export {
+  buildDotQueryOptions,
+  buildOneshotOptions,
+  checkDotInit,
+  composedUserMessage,
+  plainUserMessage,
+  steerUserMessage,
+  validateDotOpen,
+  validateOneshot,
+  type InitCheckFailure,
+  type SdkMessage,
+  type SdkOptions,
+  type SdkUserMessageIn,
+} from "@opendots/claude-runner";

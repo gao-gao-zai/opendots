@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // query 的固定参数（m4-spec 5.5）和档位对应（3.2）。纯函数，不碰 SDK、不读 process.env。
-import type { RunnerPreset, SessionOpenParams } from "./protocol.ts";
-import type { SdkCanUseTool, SdkEffortLevel, SdkMcpHttpServerConfig, SdkOptions, SdkPermissionMode } from "./sdk-types.ts";
+import { CLAUDE_BUILTIN_TOOLS_2_1_326, DOT_MCP_SERVER, DOT_TOOL_PREFIX } from "./protocol.ts";
+import type { DotSessionOpenParams, OneshotRunParams, RunnerPreset, SessionOpenParams } from "./protocol.ts";
+import type { SdkCanUseTool, SdkEffortLevel, SdkHookCallbackMatcher, SdkMcpHttpServerConfig, SdkMessage, SdkOptions, SdkPermissionMode } from "./sdk-types.ts";
 
 /**
  * 一直禁用的工具（m4-spec 5.5，第 16 节第 17 题）：前十个会在一轮之外继续动作或离开工作区，
@@ -77,11 +78,22 @@ function isAnthropicAuthVar(name: string): boolean {
   return name.startsWith("ANTHROPIC_");
 }
 
+/** 拼 Claude 进程环境变量要的那几项（Agent、Dot、oneshot.run 共用）。 */
+export type ClaudeEnvInput = Pick<SessionOpenParams, "env" | "auth" | "tmpDir" | "configDir" | "modelApi" | "clientApp">;
+
 /**
  * Claude 进程的环境变量（m4-spec 5.5、9.3）：从核心给的白名单开始，只加 Claude 自己的变量。
  * 不读 runner 自己的 process.env，所以父进程的 ANTHROPIC_*、*_API_KEY 进不来。
  */
 export function buildClaudeEnv(p: SessionOpenParams, isRoot: boolean): Record<string, string> {
+  const env = claudeEnvBase(p);
+  // 完全访问以 root 运行时 CLI 不设它就拒绝启动（claude 验证 4.2）；别的档位不设。
+  if (p.preset === "full_access" && isRoot) env.IS_SANDBOX = "1";
+  return env;
+}
+
+/** buildClaudeEnv 去掉 IS_SANDBOX 的部分。 */
+export function claudeEnvBase(p: ClaudeEnvInput): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(p.env)) {
     if (k === "IS_SANDBOX" || k === "CLAUDE_CONFIG_DIR") continue;
@@ -98,8 +110,6 @@ export function buildClaudeEnv(p: SessionOpenParams, isRoot: boolean): Record<st
   }
   Object.assign(env, TRAFFIC_ENV, NO_BACKGROUND_ENV);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = p.clientApp;
-  // 完全访问以 root 运行时 CLI 不设它就拒绝启动（claude 验证 4.2）；别的档位不设。
-  if (p.preset === "full_access" && isRoot) env.IS_SANDBOX = "1";
   return env;
 }
 
@@ -153,4 +163,163 @@ export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext
   // 订阅登录时同一个条目的 Agent 共用配置目录，也就共用自动记忆，关掉（m4-spec 5.3）。
   if (p.auth === "subscription") opts.settings = { autoMemoryEnabled: false };
   return opts;
+}
+
+// ---------- Dot 模式和 oneshot.run（m5-spec 4.2～4.4） ----------
+
+/** Dot 模式另加的环境变量（m5-spec 4.3）：两个都要留（V17）。 */
+export const DOT_ENV: Readonly<Record<string, string>> = {
+  CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
+  ENABLE_TOOL_SEARCH: "false",
+};
+
+/**
+ * Dot 模式不传的环境变量（m5-spec 4.3）：关自动压缩、改阈值、空闲/睡眠/冷压缩的，IS_SANDBOX，
+ * 以及会盖过 1 小时缓存的（V28）。核心的白名单本来就没有它们，这里再去一遍。
+ * CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL（m5-spec 4.7 写明不设）、DISABLE_PROMPT_CACHING*（会关掉缓存）也一起去掉。
+ */
+export const DOT_FORBIDDEN_ENV: readonly string[] = Object.freeze([
+  "DISABLE_AUTO_COMPACT",
+  "DISABLE_COMPACT",
+  "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+  "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+  "CLAUDE_CODE_COLD_COMPACT",
+  "IS_SANDBOX",
+  "FORCE_PROMPT_CACHING_5M",
+  "CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL",
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
+  "ENABLE_PROMPT_CACHING_1H",
+]);
+export const DOT_FORBIDDEN_ENV_PREFIXES: readonly string[] = Object.freeze(["CLAUDE_CODE_SLEEP_COMPACT", "CLAUDE_CODE_IDLE_", "DISABLE_PROMPT_CACHING"]);
+
+export function isDotForbiddenEnv(name: string): boolean {
+  return DOT_FORBIDDEN_ENV.includes(name) || DOT_FORBIDDEN_ENV_PREFIXES.some((p) => name.startsWith(p));
+}
+
+/** 缓存时长只认小写的 1h、5m（V24：别的写法悄悄退回 5 分钟）。 */
+export function isCacheTtl(v: unknown): v is "1h" | "5m" {
+  return v === "1h" || v === "5m";
+}
+
+/**
+ * Dot 模式和 oneshot.run 的 Claude 进程环境变量：M4 的白名单加 DOT_ENV、缓存时长，去掉 DOT_FORBIDDEN_ENV。
+ * 缓存时长不对时抛错（调用方按参数错误回）。
+ */
+export function buildDotEnv(p: ClaudeEnvInput, cacheTtl: "1h" | "5m"): Record<string, string> {
+  if (!isCacheTtl(cacheTtl)) throw new Error(`缓存时长只能是 1h 或 5m：${String(cacheTtl)}`);
+  const env = claudeEnvBase(p);
+  for (const k of Object.keys(env)) if (isDotForbiddenEnv(k)) delete env[k];
+  Object.assign(env, DOT_ENV);
+  env.CLAUDE_CODE_PROMPT_CACHE_TTL = cacheTtl;
+  return env;
+}
+
+/** disallowedTools：核心给的，并上 2.1.326 的 22 个自带工具和 D-273 的 12 个（去重，核心给的在前）。 */
+export function dotDisallowedTools(given: readonly string[]): string[] {
+  return [...new Set<string>([...given, ...CLAUDE_BUILTIN_TOOLS_2_1_326, ...ALWAYS_DISALLOWED_TOOLS])];
+}
+
+/** Dot 模式的工具全名：只认 `mcp__opendots_dot__<名字>`。 */
+export function isDotToolName(name: string): boolean {
+  return name.startsWith(DOT_TOOL_PREFIX) && name.length > DOT_TOOL_PREFIX.length;
+}
+
+export interface DotOptionsContext {
+  executablePath: string | null;
+  hooks: { PreCompact: SdkHookCallbackMatcher[]; SessionStart: SdkHookCallbackMatcher[] };
+  stderr?: (data: string) => void;
+}
+
+/**
+ * Dot 模式 query 的全部参数（m5-spec 4.3）。每次开会话（包括恢复）都整套重传。没有 canUseTool（CLI 就不提供 AskUserQuestion），
+ * 没有 additionalDirectories（dontAsk 会放行工作目录里的只读，m5-spec 4.4）。
+ */
+export function buildDotQueryOptions(p: DotSessionOpenParams, ctx: DotOptionsContext): SdkOptions {
+  const mcp = p.mcpServers[0]!;
+  const server: SdkMcpHttpServerConfig = { type: "http", url: mcp.url, headers: { Authorization: `Bearer ${mcp.bearerToken}` }, alwaysLoad: true };
+  if (typeof p.dot.mcpTimeoutMs === "number" && p.dot.mcpTimeoutMs >= 1000) server.timeout = p.dot.mcpTimeoutMs;
+  const opts: SdkOptions = {
+    cwd: p.cwd,
+    env: buildDotEnv(p, p.dot.cacheTtl),
+    settingSources: [],
+    strictMcpConfig: true,
+    includePartialMessages: true,
+    tools: [],
+    permissionMode: "dontAsk",
+    allowedTools: [...p.dot.allowedTools],
+    disallowedTools: dotDisallowedTools(p.dot.disallowedTools),
+    mcpServers: { [DOT_MCP_SERVER]: server },
+    mcpServersDelivery: "initialize",
+    systemPrompt: p.dot.systemPrompt,
+    hooks: ctx.hooks,
+    settings: { autoMemoryEnabled: false },
+    skills: [],
+  };
+  if (ctx.executablePath) opts.pathToClaudeCodeExecutable = ctx.executablePath;
+  if (ctx.stderr) opts.stderr = ctx.stderr;
+  if (p.model) opts.model = p.model;
+  if (p.reasoningEffort && EFFORTS.has(p.reasoningEffort)) opts.effort = p.reasoningEffort as SdkEffortLevel;
+  if (p.resume) opts.resume = p.resume.nativeThreadId;
+  else if (p.sessionId) opts.sessionId = p.sessionId;
+  return opts;
+}
+
+/**
+ * oneshot.run 的 query 参数（m5-spec 4.2）：工具锁定和 Dot 模式一样，不挂 MCP、不写会话记录、只跑一次。
+ */
+export function buildOneshotOptions(p: OneshotRunParams, ctx: { executablePath: string | null; stderr?: (data: string) => void }): SdkOptions {
+  const opts: SdkOptions = {
+    cwd: p.cwd,
+    env: buildDotEnv(p, "5m"),
+    settingSources: [],
+    strictMcpConfig: true,
+    includePartialMessages: false,
+    tools: [],
+    permissionMode: "dontAsk",
+    allowedTools: [],
+    disallowedTools: dotDisallowedTools(p.disallowedTools),
+    systemPrompt: p.systemPrompt,
+    settings: { autoMemoryEnabled: false },
+    skills: [],
+    persistSession: false,
+    maxTurns: 1,
+  };
+  if (ctx.executablePath) opts.pathToClaudeCodeExecutable = ctx.executablePath;
+  if (ctx.stderr) opts.stderr = ctx.stderr;
+  if (p.model) opts.model = p.model;
+  if (p.effort && EFFORTS.has(p.effort)) opts.effort = p.effort as SdkEffortLevel;
+  return opts;
+}
+
+export interface InitCheckFailure {
+  code: "dot_tools_not_locked" | "mcp_not_connected";
+  message: string;
+  tools: string[];
+}
+
+/**
+ * system/init 的核对（m5-spec 4.4，失败即关闭）：tools 必须是 allowed 的子集，permissionMode 必须是 dontAsk；
+ * `mcpServer` 不为 null 时它在 mcp_servers 里必须是 connected。skills、slash_commands 不核对。
+ * 字段缺了、形状不对一律算不过。
+ */
+export function checkDotInit(m: SdkMessage, allowed: ReadonlySet<string>, mcpServer: string | null): InitCheckFailure | null {
+  const raw = m.tools;
+  const tools = Array.isArray(raw) ? raw.filter((t): t is string => typeof t === "string") : null;
+  if (tools === null || tools.length !== (raw as unknown[]).length) {
+    return { code: "dot_tools_not_locked", message: "init 里没有工具清单，没法确认自带工具已经关掉", tools: tools ?? [] };
+  }
+  const extra = tools.filter((t) => !allowed.has(t));
+  if (extra.length) return { code: "dot_tools_not_locked", message: `init 里有不该有的工具：${extra.join("、")}`, tools };
+  if (m.permissionMode !== "dontAsk") {
+    return { code: "dot_tools_not_locked", message: `权限模式是 ${String(m.permissionMode)}，不是 dontAsk`, tools };
+  }
+  if (mcpServer !== null) {
+    const list = Array.isArray(m.mcp_servers) ? (m.mcp_servers as unknown[]) : [];
+    const s = list.find((x): x is { name: string; status?: unknown } => typeof x === "object" && x !== null && (x as { name?: unknown }).name === mcpServer);
+    if (!s || s.status !== "connected") {
+      return { code: "mcp_not_connected", message: `MCP 服务 ${mcpServer} 没有连上（${s ? String(s.status) : "init 里没有它"}）`, tools };
+    }
+  }
+  return null;
 }

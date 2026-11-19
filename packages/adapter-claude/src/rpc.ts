@@ -40,6 +40,11 @@ export type RunnerNotificationHandler = <N extends RunnerNotification>(method: N
 
 export interface RunnerRpcHandlers {
   onNotification?: RunnerNotificationHandler;
+  /**
+   * 换掉 `event` 通知的 schema：Dot 模式的会话（m5-spec 4.2）发的是 RunnerDotEvent，用 DotEventSchema 校验。
+   * 这时 onNotification 收到的 event 参数是这个 schema 的结果。不给就是 Agent 模式的 AgentEvent。
+   */
+  eventSchema?: z.ZodType;
   /** 解析不了、校验不过、对不上的行。 */
   onProtocolError?(message: string, detail: unknown): void;
 }
@@ -158,7 +163,8 @@ export class RunnerRpc {
       return;
     }
     const name = method as RunnerNotification;
-    const r = NOTIFICATION_SCHEMAS[name].safeParse(params);
+    const schema: z.ZodType = name === "event" && this.handlers.eventSchema ? this.handlers.eventSchema : NOTIFICATION_SCHEMAS[name];
+    const r = schema.safeParse(params);
     if (!r.success) {
       this.handlers.onProtocolError?.(`通知 ${method} 的参数不对：${issues(r.error)}`, params);
       return;

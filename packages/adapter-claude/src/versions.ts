@@ -86,10 +86,11 @@ export function claudeVersionLabel(init: Pick<InitializeResult, "sdkVersion" | "
 
 /** 版本上用不了的原因（m4-spec 5.10）；能用时为 null。 */
 export function claudeVersionProblem(init: InitializeResult, executable: string | null): { state: "error" | "not_installed"; message: string } | null {
+  // 只接受协议 2（m5-spec 4.2）：碰到 1（或别的）报 runner 版本不对。
   if (init.protocolVersion !== CLAUDE_RUNNER_PROTOCOL_VERSION) {
     return {
       state: "error",
-      message: `claude-runner 的协议版本 ${init.protocolVersion} 和核心的 ${CLAUDE_RUNNER_PROTOCOL_VERSION} 不一致，请重新安装 OpenDots`,
+      message: `runner 版本不对，请在条目里重新安装（claude-runner 的协议版本是 ${init.protocolVersion}，核心要 ${CLAUDE_RUNNER_PROTOCOL_VERSION}）`,
     };
   }
   if (init.cliVersion === null) {

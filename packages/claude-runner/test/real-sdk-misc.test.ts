@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { RUNNER_PROTOCOL_VERSION } from "../src/protocol.ts";
 import { startFakeApi } from "./real-sdk/fake-api.ts";
 import { realSdkEntry } from "./real-sdk/sdk-entry.ts";
 
@@ -52,7 +53,7 @@ async function harness(preset: string) {
       await new Promise((r) => setTimeout(r, 100));
     }
   };
-  await call("initialize", { protocolVersion: 1, sdkPath: SDK_ENTRY, executable: null });
+  await call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: SDK_ENTRY, executable: null });
   const open = await call("session.open", {
     agentId: "agt_t", generation: 1, cwd: work, model: null, reasoningEffort: null, preset, network: false,
     env: { PATH: BASE_PATH, HOME: home, LANG: "C.UTF-8", TMPDIR: tmpDir }, denyRead: [], tmpDir, stateDir,

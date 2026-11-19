@@ -48,9 +48,43 @@ export interface SdkMcpHttpServerConfig {
   url: string;
   headers?: Record<string, string>;
   alwaysLoad?: boolean;
+  /** 每次工具调用的超时（毫秒，低于 1000 的不算）。 */
+  timeout?: number;
 }
 
-/** 用到的 query 参数。 */
+// ---------- 钩子（Dot 模式，m5-spec 4.8） ----------
+
+export interface SdkPreCompactHookInput {
+  hook_event_name: "PreCompact";
+  trigger: "manual" | "auto";
+  custom_instructions: string | null;
+  [key: string]: unknown;
+}
+
+export interface SdkSessionStartHookInput {
+  hook_event_name: "SessionStart";
+  source: "startup" | "resume" | "clear" | "compact" | "fork";
+  [key: string]: unknown;
+}
+
+export type SdkHookInput = SdkPreCompactHookInput | SdkSessionStartHookInput | { hook_event_name: string; [key: string]: unknown };
+
+/** 用到的钩子返回值（SyncHookJSONOutput 的子集）。从不返回 decision: "block"。 */
+export interface SdkHookOutput {
+  systemMessage?: string;
+  hookSpecificOutput?: { hookEventName: "SessionStart"; additionalContext?: string };
+}
+
+export type SdkHookCallback = (input: SdkHookInput, toolUseID: string | undefined, options: { signal: AbortSignal }) => Promise<SdkHookOutput>;
+
+export interface SdkHookCallbackMatcher {
+  matcher?: string;
+  hooks: SdkHookCallback[];
+  /** 秒。 */
+  timeout?: number;
+}
+
+/** 用到的 query 参数。Dot 模式另用 tools、hooks、skills；oneshot.run 另用 persistSession、maxTurns（m5-spec 4.2、4.3）。 */
 export interface SdkOptions {
   cwd: string;
   env: Record<string, string>;
@@ -64,9 +98,17 @@ export interface SdkOptions {
   allowDangerouslySkipPermissions?: boolean;
   allowedTools: string[];
   disallowedTools: string[];
-  mcpServers: Record<string, SdkMcpHttpServerConfig>;
-  mcpServersDelivery: "argv" | "initialize";
-  systemPrompt: { type: "preset"; preset: "claude_code"; append?: string };
+  /** oneshot.run 不挂 MCP，两项都不给。 */
+  mcpServers?: Record<string, SdkMcpHttpServerConfig>;
+  mcpServersDelivery?: "argv" | "initialize";
+  /** Agent 用 claude_code 预设加开发者指令；Dot 用整段字符串（m5-spec 4.3）。 */
+  systemPrompt: { type: "preset"; preset: "claude_code"; append?: string } | string;
+  /** Dot 模式：`[]` 去掉全部自带工具（m5-spec 4.3）。 */
+  tools?: string[];
+  hooks?: { PreCompact?: SdkHookCallbackMatcher[]; SessionStart?: SdkHookCallbackMatcher[] };
+  skills?: string[];
+  persistSession?: boolean;
+  maxTurns?: number;
   additionalDirectories?: string[];
   sessionId?: string;
   resume?: string;
@@ -84,6 +126,13 @@ export interface SdkUserMessageIn {
   uuid: string;
   session_id: string;
   priority?: "now" | "next" | "later";
+  /**
+   * 客户端拼的消息：CLI 不展开 `@路径`、不把开头的 `/` 当命令（m5-spec 4.5、V53）。只有 runner 自己推的 `/compact` 不带。
+   * 声明里写作 `client_composed?: true`。
+   */
+  client_composed?: true;
+  /** false：只写进记录、不开新的一轮，并进下一条发请求的消息（m5-spec 4.2、V21）。 */
+  shouldQuery?: boolean;
 }
 
 export interface SdkModelInfo {
@@ -112,11 +161,23 @@ export interface SdkInterruptResponse {
   still_queued?: string[];
 }
 
+/** getContextUsage({detail: "summary"}) 用到的字段（V23）。 */
+export interface SdkContextUsage {
+  totalTokens?: number;
+  maxTokens: number;
+  rawMaxTokens: number;
+  autoCompactThreshold?: number;
+  isAutoCompactEnabled: boolean;
+  [key: string]: unknown;
+}
+
 export interface SdkQuery extends AsyncIterable<SdkMessage> {
   interrupt(): Promise<SdkInterruptResponse | undefined | void>;
   initializationResult(): Promise<SdkInitializeResponse>;
   supportedModels(): Promise<SdkModelInfo[]>;
   accountInfo(): Promise<SdkAccountInfo>;
+  /** Dot 模式用（m5-spec 4.2）；只用 summary，full 会调计数接口。 */
+  getContextUsage?(opts: { detail: "summary" }): Promise<SdkContextUsage>;
   close(): void;
 }
 
@@ -202,9 +263,11 @@ export interface SdkStreamEvent extends SdkMessage {
   event: {
     type: string;
     index?: number;
-    message?: { id: string };
+    message?: { id: string; usage?: SdkUsage };
     content_block?: SdkContentBlock;
     delta?: { type: string; text?: string; thinking?: string; partial_json?: string };
+    /** message_delta 带的用量（最终的 output_tokens）。 */
+    usage?: SdkUsage;
   };
   user_message_uuids?: string[];
 }

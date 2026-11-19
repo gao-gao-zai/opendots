@@ -49,6 +49,32 @@ export interface EventStreamOptions {
   onError?: (err: unknown) => void;
 }
 
+/**
+ * 一条事件流的附加规则（m5-spec 5.5）：令牌连的事件流不推 api_token.* 事件；令牌被吊销、过期时关掉。
+ * 认证中间件（auth.ts）按请求的 signal 登记，openEventStream 按 opts.signal 取，事件流的处理函数不用改。
+ */
+export interface StreamPolicy {
+  /** 返回 true 的事件不推（序号照样算处理过）。 */
+  hide?: (type: string) => boolean;
+  /** 触发时关掉这条流。 */
+  close?: AbortSignal;
+  /** 这条流关掉时调一次（释放连接表的登记）。 */
+  onClose?: () => void;
+}
+
+const POLICIES = new WeakMap<AbortSignal, StreamPolicy>();
+
+export function setStreamPolicy(signal: AbortSignal, policy: StreamPolicy): void {
+  POLICIES.set(signal, policy);
+}
+
+/** 事件流里令牌的哈希一律去掉（m5-spec 5.1：读接口、事件流都不给），网页的流也一样。 */
+export function streamSafeEvent(e: StoredEvent): StoredEvent {
+  if (e.body.type !== "api_token.updated") return e;
+  const { tokenHash: _drop, ...rest } = e.body.payload;
+  return { ...e, body: { ...e.body, payload: rest } } as StoredEvent;
+}
+
 export interface SseMessage {
   event?: string;
   id?: number;
@@ -82,9 +108,11 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
   let covered = after;
   const buffer: StoredEvent[] = [];
   const cleanups: (() => void)[] = [];
+  const policy = opts.signal ? POLICIES.get(opts.signal) : undefined;
+  if (policy?.onClose) cleanups.push(policy.onClose);
 
   const wantsEvent = (e: StoredEvent): boolean =>
-    streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId);
+    !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
   const wantsOutput = (c: OutputChunk): boolean =>
     streams === null || streams.some((s) => s.kind === "agent" && s.id === c.agentId);
 
@@ -121,7 +149,7 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
   function sendEvent(e: StoredEvent): void {
     if (e.sequence <= covered) return;
     covered = e.sequence;
-    if (wantsEvent(e)) send(formatSse({ id: e.sequence, event: "event", data: JSON.stringify(e) }));
+    if (wantsEvent(e)) send(formatSse({ id: e.sequence, event: "event", data: JSON.stringify(streamSafeEvent(e)) }));
   }
 
   function catchUp(): void {
@@ -174,8 +202,8 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
       );
       const timer = scheduler.setInterval(() => send(HEARTBEAT_FRAME), heartbeatMs);
       cleanups.push(() => scheduler.clearInterval(timer));
-      const signal = opts.signal;
-      if (signal) {
+      for (const signal of [opts.signal, policy?.close]) {
+        if (!signal) continue;
         if (signal.aborted) {
           close();
           return;
