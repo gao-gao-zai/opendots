@@ -22,6 +22,7 @@ import { InboxPage } from "./pages/inbox/InboxPage.tsx";
 import { InfoPage } from "./pages/info/InfoPage.tsx";
 import { MemoryPage } from "./pages/memory/MemoryPage.tsx";
 import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
+import { SchedulesPage } from "./pages/schedules/SchedulesPage.tsx";
 import { WorkOrdersPage } from "./pages/work-orders/WorkOrdersPage.tsx";
 
 function PairingGate() {
@@ -78,6 +79,7 @@ function Shell({ collapsed, toggleSidebar }: { collapsed: boolean; toggleSidebar
         {route.page === "inbox" && <InboxPage />}
         {route.page === "memory" && <MemoryPage route={route} />}
         {route.page === "settings" && <SettingsPage route={route} />}
+        {route.page === "schedules" && <SchedulesPage route={route} />}
       </main>
       <Toasts />
     </div>

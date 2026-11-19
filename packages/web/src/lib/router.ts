@@ -78,8 +78,11 @@ export type Route =
   | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter }
   | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
-  /** 里程碑 5 的定时任务页（m5-spec 7、11.2）：scheduleId 是在抽屉里打开编辑的那个；creating 是新建。 */
-  | { page: "schedules"; scheduleId: string | null; filter: ScheduleFilter; creating?: true }
+  /**
+   * 里程碑 5 的定时任务页（m5-spec 7、11.2）：scheduleId 是打开看、改的那个；creating 是新建；
+   * requestId 是"改了再批"：照 Dot 的 schedule_request 预填，提交是带 fromRequestId 的 schedule.create。
+   */
+  | { page: "schedules"; scheduleId: string | null; filter: ScheduleFilter; creating?: true; requestId?: string }
   | { page: "memory"; target: MemoryTarget }
   | { page: "settings"; section: SettingsSection; itemId: string | null };
 
@@ -160,7 +163,10 @@ export function parseHash(hash: string): Route {
     case "schedules": {
       const filter: ScheduleFilter = {};
       setIf(filter, "dotId", q.get("dot"));
-      if (parts[1] === "new") return { page: "schedules", scheduleId: null, filter, creating: true };
+      if (parts[1] === "new") {
+        const requestId = q.get("request");
+        return requestId ? { page: "schedules", scheduleId: null, filter, creating: true, requestId } : { page: "schedules", scheduleId: null, filter, creating: true };
+      }
       return { page: "schedules", scheduleId: dec(parts[1]), filter };
     }
     case "memory": {
@@ -231,6 +237,7 @@ export function hrefFor(route: Route): string {
     case "schedules": {
       const q = new URLSearchParams();
       if (route.filter.dotId) q.set("dot", route.filter.dotId);
+      if (route.creating && route.requestId) q.set("request", route.requestId);
       const base = route.creating ? "#/schedules/new" : route.scheduleId ? `#/schedules/${enc(route.scheduleId)}` : "#/schedules";
       return withQuery(base, q);
     }
@@ -265,6 +272,8 @@ export const links = {
   schedules: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter }),
   schedule: (scheduleId: string, filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId, filter }),
   newSchedule: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter, creating: true }),
+  /** "改了再批"：照申请预填的表单。 */
+  approveSchedule: (requestId: string) => hrefFor({ page: "schedules", scheduleId: null, filter: {}, creating: true, requestId }),
   memory: () => "#/memory",
   /** 一个 Dot 的记忆；给了 memoryId 就选中那一条。 */
   memoryOf: (dotId: string, memoryId?: string | null, history = false) =>

@@ -183,6 +183,7 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
           </Item>
           <Item href={links.infoTasks()} active={route.page === "info"} icon="search" text={t.nav.info} title={t.nav.info} />
           <Item href={links.memory()} active={route.page === "memory"} icon="book" text={t.nav.memory} title={t.nav.memory} />
+          <Item href={links.schedules()} active={route.page === "schedules"} icon="clock" text={t.nav.schedules} title={t.nav.schedules} />
           <Item href={links.settings("general")} active={route.page === "settings"} icon="sliders" text={t.nav.settings} title={t.nav.settings} />
         </nav>
       </div>

@@ -108,3 +108,36 @@
 .budget-notes { margin-top: 0; padding-left: 1.2em; line-height: 1.7; }
 .dot-cap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .dot-cap .numctl { width: 140px; }
+
+/* ============ 定时任务：列表、详情、表单、预览，收件箱里的申请（pages/schedules/*、components/RequestCard.tsx） ============ */
+.sch-detail { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.sch-detail > .set-note { margin: 0; }
+.sch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.sch-form { margin-top: 0; }
+.sch-every { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.sch-every .numctl { width: 120px; }
+.sch-times { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.sch-time { display: inline-flex; align-items: center; gap: 6px; }
+.sch-time .input { width: 120px; }
+.sch-days { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sch-day {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 28px; padding: 0 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--text-2);
+  cursor: pointer; user-select: none;
+}
+.sch-day > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.sch-day:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sch-day.is-on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.sch-day + .link, .sch-days > .link + .link { margin-left: var(--sp-1); }
+.sch-preview { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.sch-describe { margin: 0; font-size: var(--fs-base); color: var(--text); }
+.sch-describe .muted { margin-left: 4px; color: var(--text-3); }
+.sch-runs { border-collapse: collapse; font-size: var(--fs-sm); width: 100%; max-width: 640px; }
+.sch-runs th { text-align: left; font-weight: 400; color: var(--text-3); padding: 4px 12px 4px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sch-runs td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+.sch-runs td:first-child { color: var(--text-3); }
+.sch-preview > .set-note { margin: 0; }
+.sch-req dd.msg-text { display: block; white-space: pre-wrap; }
+.sch-req-runs { margin: 0; padding-left: 1.4em; display: grid; gap: 2px; }
+.sch-req-runs .muted { margin-left: 4px; font-size: var(--fs-sm); }
+.cv-req-hint.is-danger { color: var(--st-err); }
