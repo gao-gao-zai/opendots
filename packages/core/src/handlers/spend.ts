@@ -3,10 +3,10 @@
 // 跨过上限时打断有计量的 Agent（budget.interruptMetered）、任务单到 80%、100% 时提醒；"暂停 Dot 并通知你"由服务端补上
 // （proxy/spend.ts，Dot 空闲时提交 dot.pause），和调度里的 cost_cap 挡住成对。C 块的文件。
 import type { AgentSpend } from "@opendots/contracts";
-import { anyCapConfigured, capStatus, totalCapStatus } from "../cost.ts";
+import { anyCapConfigured, capStatus, periodKey, totalCapStatus } from "../cost.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { checkWorkOrderBudget, interruptMeteredAgents } from "./budget.ts";
+import { checkWorkOrderBudget, interruptMeteredAgent, interruptMeteredAgents } from "./budget.ts";
 import { must, notify, oneLine, reject } from "./helpers.ts";
 
 type H = Pick<HandlerMap, "agent.spend.record">;
@@ -72,6 +72,13 @@ export const spendHandlers: H = {
       const nowMs = Date.parse(d.now);
       if (turn.dotId && capStatus(d, turn.dotId, nowMs)) interruptMeteredAgents(d, turn.dotId);
       if (totalCapStatus(d, nowMs)) interruptMeteredAgents(d, null);
+      // 这一轮在上一个周期（午夜、月底之前）开始的：花费记在开始的那个周期（6.2），那个周期的上限也要查，
+      // 到了就打断这个 Agent，哪怕那个周期已经过去了（spec 没写清"按开始时间记"和"本周期"怎么配合，这里按记在哪个周期就查哪个周期补上）。
+      const startMs = Date.parse(turn.startedAt);
+      if (Number.isFinite(startMs) && periodKey("daily", startMs) !== periodKey("daily", nowMs) && a?.currentTurnId === turn.id) {
+        const past = turn.dotId ? capStatus(d, turn.dotId, startMs) : null;
+        if (past || totalCapStatus(d, startMs)) interruptMeteredAgent(d, d.get("agents", a.id)!);
+      }
       // 任务单预算（m5-spec 6.7）：按这一轮开始时的归属。
       const wo = turn.workOrderId ? d.get("workOrders", turn.workOrderId) : null;
       if (wo) checkWorkOrderBudget(d, wo);

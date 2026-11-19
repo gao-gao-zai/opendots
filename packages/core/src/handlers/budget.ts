@@ -148,14 +148,20 @@ export function interruptMeteredAgents(d: Draft, dotId: string | null): Agent[] 
   };
   const out: Agent[] = [];
   for (const a of running) {
-    if (!a.currentTurnId || a.interruptRequested) continue;
-    if (!agentMetered(d, a, d.now)) continue;
     if (dotId === null && !isCapped(a.dotId)) continue;
-    setAgent(d, a.id, { interruptRequested: true });
-    if (a.sessionLoaded) d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
-    out.push(a);
+    if (interruptMeteredAgent(d, a)) out.push(a);
   }
   return out;
+}
+
+/** 打断一个正在跑的、有计量的 Agent（检查点照常提交）。已经要求过打断的、没在跑一轮的、不计量的不动。返回发没发。 */
+export function interruptMeteredAgent(d: Draft, a: Agent): boolean {
+  if (!d.settings().budget.interruptMetered) return false;
+  if (a.status !== "running" || !a.currentTurnId || a.interruptRequested) return false;
+  if (!agentMetered(d, a, d.now)) return false;
+  setAgent(d, a.id, { interruptRequested: true });
+  if (a.sessionLoaded) d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
+  return true;
 }
 
 /** 这次恢复归花费上限管（m5-spec 6.6）：带了 overCap（放行），或者 Dot 是因花费上限暂停的（pausedPeriod 有值）。 */
