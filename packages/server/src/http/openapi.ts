@@ -49,6 +49,7 @@ import {
   type QueryParam,
 } from "./read-filters.ts";
 import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
+import { VAULT_ROUTE_DOCS } from "./vault.ts";
 import {
   DotHierarchySchema,
   DotCompactionListItemSchema,
@@ -436,6 +437,17 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
         "200": { description: "命令已接受", content: { "application/json": { schema: ref("CommandResponse") } } },
         default: ERROR_RESPONSE,
       },
+    };
+  }
+
+  // 密钥库（m5-spec 11.1，http/vault.ts）：只给网页会话；口令字段标 format: password，请求体不进日志
+  for (const route of VAULT_ROUTE_DOCS) {
+    at(route.path)[route.method.toLowerCase()] = {
+      summary: route.summary,
+      description: "只给网页会话（令牌 403 web_only）。",
+      parameters: [],
+      ...(route.body ? { requestBody: { required: true, content: { "application/json": { schema: jsonSchemaOf(route.body, "input") } } } } : {}),
+      responses: { "200": { description: "成功", content: { "application/json": { schema: { type: "object" } } } }, default: ERROR_RESPONSE },
     };
   }
 

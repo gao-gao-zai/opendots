@@ -1055,6 +1055,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       gate: () => gate.gate(),
       // 密钥库正在切换时写入、删除密钥回 409（m5-spec 9.7）
       vaultBusy: () => vault.isBusy(),
+      vaultControl: vault,
       logger,
     });
     app.http = await startHttpServer(httpApp, port);
