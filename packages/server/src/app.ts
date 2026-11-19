@@ -408,6 +408,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     file: vaultFile,
     unlockedKey: opts.unlockedKey ?? null,
     kdf: { argon2, limits: kdfLimits, ...(opts.vault?.kdf?.params ? { params: opts.vault.kdf.params } : {}) },
+    // 口令错了之后的等待按平台的时钟算（测试里是手动时钟，不用真的等）
+    nowMs: () => clock.nowMs(),
     nowIso: () => clock.now(),
     platform,
     ...(opts.vault?.rename ? { rename: opts.vault.rename } : {}),
