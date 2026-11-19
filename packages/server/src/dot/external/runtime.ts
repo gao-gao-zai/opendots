@@ -235,6 +235,11 @@ interface InFlightBatch {
   missedIds: string[];
   /** 带了会话的开头内容（新会话的第一批）。 */
   seed: boolean;
+  /**
+   * 进的是第几轮（turnsStarted 的值）：插话进正在跑的这一轮；新开一轮的是下一轮。这一轮结束时只作废进了这一轮、没确认送达的批，
+   * 给下一轮的（插话被拒以后改开的新一轮）不动（场景 109c、111b 的重复发送）。deliver 收下时填。
+   */
+  forTurn: number;
 }
 
 /** 开着的大脑会话。 */
@@ -373,6 +378,15 @@ export class ExternalDotRuntime {
   private turnWaiters: (() => void)[] = [];
   /** 结束了的轮次数（等"发出去的这一轮结束"用，不怕这一轮在登记等待之前就跑完了）。 */
   private turnsEnded = 0;
+  /** 开始了的轮次数（InFlightBatch.forTurn 用）。 */
+  private turnsStarted = 0;
+  /** 正在处理 turn.ended（这一轮已经结束，turnActive 还没清）：不再往里插话。 */
+  private turnEnding = false;
+  /**
+   * 正在 deliver（RPC 还没返回）：送达确认（delivered）可能先到（Codex 的 userMessage 和响应在同一段输出里，A-DELIVERED-BEFORE-RESOLVE），
+   * onDelivered 找不到这一批时等它返回再找。mode 是这次 deliver 的方式。
+   */
+  private delivering: { done: Promise<void>; mode: DotBrainDeliverMode } | null = null;
   private compactWaiter: ((r: { ok: boolean; error: string | null; preTokens: number | null }) => void) | null = null;
   private mergeTimer: unknown = null;
   private idleTimer: unknown = null;
@@ -701,6 +715,12 @@ export class ExternalDotRuntime {
     }
     if (this.flush || this.lockFailed) return;
     if (this.holdUntilTurnEnd && this.turnActive) return;
+    // 平台让对方压缩的那一轮还没结束（压缩记录已经收尾，turn.ended 还在路上），或者 turn.ended 正在处理：不往里插话，补发和投递
+    // 等这一轮结束一起开新的一轮（3.9：主动压缩的补发随下一次输入；没有投递不开轮次；场景 111b、111c）。
+    if (this.turnActive && (this.turnEnding || this.turn?.purpose === "compaction_summary")) {
+      this.holdUntilTurnEnd = true;
+      return;
+    }
     const rowsAll = this.undelivered();
     let rows = selectBatch(rowsAll, this.inFlight);
     const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
@@ -790,7 +810,7 @@ export class ExternalDotRuntime {
     for (const id of deliveryIds) this.inFlight.add(id);
     if (board) this.takenBoard = board;
     if (mode === "turn") this.nextPurpose = "batch";
-    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed };
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0 };
     const ok = await this.deliverText(live, entry, mode);
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -800,26 +820,41 @@ export class ExternalDotRuntime {
 
   /** deliver 一段文字；被拒时按 2.8 的表改用另一种或者等这一轮结束。返回有没有发出去。 */
   private async deliverText(live: Live, entry: InFlightBatch, mode: DotBrainDeliverMode, retried = false): Promise<boolean> {
+    let release!: () => void;
+    const gate = { done: new Promise<void>((r) => (release = r)), mode };
+    this.delivering = gate;
     let h;
     try {
       if (mode === "turn") this.awaitingTurn = true;
-      h = await live.session.deliver(entry.text, mode);
-    } catch (err) {
-      if (mode === "turn") this.awaitingTurn = false;
-      this.log("warn", `deliver 出错：${errText(err)}`);
-      return false;
+      try {
+        h = await live.session.deliver(entry.text, mode);
+      } catch (err) {
+        if (mode === "turn") this.awaitingTurn = false;
+        this.log("warn", `deliver 出错：${errText(err)}`);
+        return false;
+      }
+      // 等的时候大脑会话关了（暂停、进程退出）：这一批作废，投递还在 pending。
+      if (this.live !== live) return false;
+      if (h.rejected) {
+        if (mode === "turn") this.awaitingTurn = false;
+        if (h.rejected === "no_active_turn" && !retried) {
+          // 只有平台的内容（补发、补说明）的插话：不为它开一轮（3.9：插话被拒就放进下一轮输入的第一项，没有投递不开轮次；场景 112c）。
+          if (entry.deliveryIds.length === 0 && entry.flushOf === null) return false;
+          return this.deliverText(live, entry, "turn", true);
+        }
+        if (h.rejected === "turn_active" && !retried) return this.deliverText(live, entry, "steer", true);
+        // not_steerable（正在压缩）：等这一轮结束再发。
+        this.holdUntilTurnEnd = true;
+        return false;
+      }
+      entry.forTurn = mode === "steer" && this.turnActive ? this.turnsStarted : this.turnsStarted + 1;
+      this.inFlightBatches.set(h.handle, entry);
+      this.disarmIdle();
+      return true;
+    } finally {
+      if (this.delivering === gate) this.delivering = null;
+      release();
     }
-    if (h.rejected) {
-      if (mode === "turn") this.awaitingTurn = false;
-      if (h.rejected === "no_active_turn" && !retried) return this.deliverText(live, entry, "turn", true);
-      if (h.rejected === "turn_active" && !retried) return this.deliverText(live, entry, "steer", true);
-      // not_steerable（正在压缩）：等这一轮结束再发。
-      this.holdUntilTurnEnd = true;
-      return false;
-    }
-    this.inFlightBatches.set(h.handle, entry);
-    this.disarmIdle();
-    return true;
   }
 
   private reseedInFlight(compactionId: string): boolean {
@@ -1037,6 +1072,7 @@ export class ExternalDotRuntime {
     if (turn) this.noteMissed(turn.sessionId, this.missedSince(turn));
     this.executed = [];
     this.turnActive = false;
+    this.turnEnding = false;
     this.awaitingTurn = false;
     this.holdUntilTurnEnd = false;
     this.inFlightBatches.clear();
@@ -1142,6 +1178,7 @@ export class ExternalDotRuntime {
     this.awaitingTurn = false;
     if (this.turnActive && this.turn) return;
     this.turnActive = true;
+    this.turnsStarted++;
     this.disarmIdle();
     const id = this.deps.ids.newId("dotTurn");
     const purpose = this.nextPurpose;
@@ -1170,7 +1207,13 @@ export class ExternalDotRuntime {
   }
 
   private async onDelivered(live: Live, handle: string): Promise<void> {
-    const b = this.inFlightBatches.get(handle);
+    let b = this.inFlightBatches.get(handle);
+    if (!b && this.delivering) {
+      // 送达确认比 deliver 的返回先到：等它返回、记下这一批再找（A-DELIVERED-BEFORE-RESOLVE，场景 112e）。
+      await this.delivering.done;
+      if (this.live !== live) return;
+      b = this.inFlightBatches.get(handle);
+    }
     if (!b) return;
     this.inFlightBatches.delete(handle);
     const message = {
@@ -1417,6 +1460,7 @@ export class ExternalDotRuntime {
   }
 
   private async onTurnEnded(live: Live, e: Extract<DotBrainEvent, { type: "turn.ended" }>): Promise<void> {
+    this.turnEnding = true;
     const failed = e.status !== "completed";
     await this.flushSample(live, null, failed);
     const t = this.turn;
@@ -1438,7 +1482,10 @@ export class ExternalDotRuntime {
     else if (!failed) this.retryAttempt = 0;
     this.executed = [];
     this.turnActive = false;
-    this.awaitingTurn = false;
+    this.turnEnding = false;
+    const ended = this.turnsStarted;
+    // 插话被拒后改开的新一轮已经发出去（或者正在发）、还没开始：还在等它。
+    this.awaitingTurn = this.delivering?.mode === "turn" || [...this.inFlightBatches.values()].some((b) => b.forTurn > ended);
     this.toolsRunning = 0;
     // 存记忆那一轮怎么结束的（stepFlush 按它记 done、cut_short，或者停在这一阶段）。
     if (this.flush && t?.purpose === "memory_flush") this.flush.ended = { status: e.status, errorKind: e.errorKind ?? null };
@@ -1466,10 +1513,14 @@ export class ExternalDotRuntime {
       return;
     }
     if (this.lockFailed) return;
-    // 这一轮用不上的批（插话没被采用）：投递还在 pending，下面重新发。
-    this.inFlightBatches.clear();
-    this.inFlight.clear();
-    this.takenBoard = null;
+    // 这一轮用不上的批（插话没被采用）：投递还在 pending，下面重新发。给下一轮的（插话被拒后改开的新一轮）、deliver 还没返回的
+    // 不动（场景 109c、111b：以前一起清掉，排着的 pump 把同一批又发了一遍）。
+    for (const [handle, b] of this.inFlightBatches) {
+      if (b.forTurn > ended) continue;
+      this.inFlightBatches.delete(handle);
+      for (const id of b.deliveryIds) this.inFlight.delete(id);
+    }
+    if (this.inFlightBatches.size === 0 && !this.delivering) this.takenBoard = null;
     const purpose = t?.purpose ?? "batch";
     if (purpose === "batch") {
       if (kind === "context_overflow") {
@@ -1791,7 +1842,7 @@ export class ExternalDotRuntime {
     this.flush = run;
     this.nextPurpose = "memory_flush";
     const endedBefore = this.turnsEnded;
-    const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missedIds: [], seed: false };
+    const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missedIds: [], seed: false, forTurn: 0 };
     const sent = await this.deliverText(live, entry, "turn");
     if (!sent) {
       if (this.flush === run) this.flush = null;
