@@ -65,6 +65,7 @@ import {
   deliveryIdsIn,
   itemsOf,
   missedResultsItem,
+  restartInterruptedItem,
   renderExternalBatch,
   renderFlushBatch,
   renderPlatformBatch,
@@ -107,6 +108,9 @@ export function toolLockFailure(text: string | null | undefined): { code: string
 }
 
 /** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
+/** 启动时还没结束的轮次记 aborted 的说法（核心的启动对齐记"平台重启"，两者都以"平台重启"开头）。 */
+const RESTART_TURN_TEXT = "平台重启，这一轮没有做完";
+
 export const NO_SUMMARY_TEXT = "上一个会话没能生成摘要。下面的状态板、记忆索引就是现在的情况；需要的细节可以用查询工具再查。";
 
 export interface DotMcpBinding {
@@ -414,6 +418,11 @@ export class ExternalDotRuntime {
    * 让大脑知道哪些操作已经执行了、接着做。发出去就清掉；重启（2.14 启动）不设，补说明照样随下一批。
    */
   private resumeMissed: string | null = null;
+  /**
+   * 平台重启打断了这个会话上的一轮、那一轮的输入已经确认送达（Claude，m5-spec 4.10）：恢复后送一条"上一轮被重启打断"的平台通知，
+   * 没有投递也单独开一轮；有 pending 的投递（没确认的批）就并进那一批的第一项。送出去后清掉。
+   */
+  private interruptedNotice: string | null = null;
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
@@ -699,7 +708,17 @@ export class ExternalDotRuntime {
     const session = this.currentSession(dot);
     if (!session || session.brain.kind === "api") return;
     for (const t of this.deps.store.find("dotTurns", { sessionId: session.id, endedAt: null })) {
-      await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: "平台重启，这一轮没有做完", purpose: t.purpose }));
+      await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: RESTART_TURN_TEXT, purpose: t.purpose }));
+    }
+    // Claude 恢复后不接着做被打断的那一轮（4.10）：这个会话最近的一轮是被平台重启打断的一批（核心的启动对齐或上面记的 aborted），
+    // 而且那一轮的输入已经确认送达（这一轮开始以后记下了 user 消息）：不重发，恢复后送一条"上一轮被重启打断"的平台通知。
+    // 没确认的批（投递还在 pending）照样原样重发。通知那一轮又被重启打断的，下次启动再送一次。
+    if (session.brain.kind === "claude") {
+      const last = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+      if (last && last.purpose === "batch" && last.errorKind === "aborted" && last.errorMessage?.startsWith("平台重启") === true) {
+        const since = Date.parse(last.startedAt);
+        if (this.sessionRows(session.id).some((r) => r.role === "user" && !r.excluded && Date.parse(r.createdAt) >= since)) this.interruptedNotice = session.id;
+      }
     }
     // 中断后补说明（2.10）：上一轮（连着的没正常结束的轮次）时间段里执行过、对话记录里没有结果的命令，下一批的第一项带上。
     const turns = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 50 });
@@ -736,7 +755,8 @@ export class ExternalDotRuntime {
     let rows = selectBatch(rowsAll, this.inFlight);
     const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
     const missedNow = this.resumeMissed === session.id && !this.turnActive && !this.awaitingTurn && this.missedToSend(session.id).length > 0;
-    if (!rows && !reseedNow && !missedNow) {
+    const noticeNow = this.interruptedNotice === session.id && !this.turnActive && !this.awaitingTurn;
+    if (!rows && !reseedNow && !missedNow && !noticeNow) {
       // 没活：nativeThreadPending、有没确认的批（重启后的对账）也要起进程（2.14 第 3 步）。
       if (!(this.live?.reconcilePending ?? false)) return;
     }
@@ -753,7 +773,7 @@ export class ExternalDotRuntime {
     if (live.reconcilePending) {
       await this.reconcileDelivered(live, session);
       rows = selectBatch(this.undelivered(), this.inFlight);
-      if (!rows && !reseedNow && !missedNow) {
+      if (!rows && !reseedNow && !missedNow && !noticeNow) {
         this.armIdle();
         return;
       }
@@ -813,6 +833,9 @@ export class ExternalDotRuntime {
       lead.unshift(missedResultsItem(session.nonce, missed));
       this.resumeMissed = null;
     }
+    // "上一轮被重启打断"（4.10）：只放进新的一轮，排在最前面。
+    const notice = mode === "turn" && this.interruptedNotice === session.id;
+    if (notice) lead.unshift(restartInterruptedItem(session.nonce));
     let extras: BoardExtra[] = [];
     if (board === null && deliveries.length > 0) {
       const x = this.boardExtra(nowMs, session);
@@ -830,6 +853,8 @@ export class ExternalDotRuntime {
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
       if (this.takenBoard === board) this.takenBoard = null;
+    } else if (notice) {
+      this.interruptedNotice = null;
     }
   }
 

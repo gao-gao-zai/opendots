@@ -84,6 +84,14 @@ export function reseedItems(nonce: string, seedItems: readonly string[]): string
   return [renderItem(nonce, "platform", "compaction", {}, RESEED_NOTE), ...seedItems];
 }
 
+/** 平台重启打断了一轮（输入已经确认送达），Claude 恢复后不会接着做，平台送这一句（m5-spec 4.10）。 */
+export const RESTART_INTERRUPTED_TEXT = "上一轮被重启打断，请接着处理。";
+
+/** "上一轮被重启打断"的平台通知条目（m5-spec 4.10、场景 127）。 */
+export function restartInterruptedItem(nonce: string): string {
+  return renderItem(nonce, "platform", "platform_notice", {}, RESTART_INTERRUPTED_TEXT);
+}
+
 /**
  * 中断后补说明（m5-spec 2.10）：命令已经提交了、模型却可能没看到结果的操作。一条平台说明，放在下一批的第一项。
  */
