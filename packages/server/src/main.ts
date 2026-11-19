@@ -13,8 +13,8 @@ import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
 import { resolvePaths } from "./runtime/basics.ts";
 import { defaultMasterKeyFile, MASTER_KEY_ENV, masterKeyConfigDir, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
 import { KeyPlacementConflict } from "./runtime/data-dir/keys.ts";
-import { DataDirStartupError, samePath, type DataDirSource } from "./runtime/data-dir/location.ts";
-import { resolveStartupDataDir } from "./runtime/data-dir/startup.ts";
+import { DataDirStartupError, type DataDirSource } from "./runtime/data-dir/location.ts";
+import { nextRoundSource, resolveStartupDataDir } from "./runtime/data-dir/startup.ts";
 import { installCrashHandlers } from "./runtime/crash-log.ts";
 import { createFileLogger, type FileLogger } from "./runtime/file-logger.ts";
 import { InstanceLockedError } from "./runtime/instance-lock.ts";
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
     create: (round) => {
       useLogsDir(resolvePaths(round.dataDir, round.masterKeyFile).logsDir);
       if (round.round > 0) fileLog.info("同进程重启", { reason: round.reason, dataDir: round.dataDir });
-      if (!samePath(round.dataDir, currentDataDir, process.platform)) currentSource = "pointer";
+      currentSource = nextRoundSource({ source: currentSource, dataDir: currentDataDir }, round.dataDir, process.env, process.platform);
       currentDataDir = round.dataDir;
       const app = createOpenDots({
         dataDir: round.dataDir,
