@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 114（m5-spec 12.4，A 块）：摘要也失败 → 用平台现状说明接替；接替再失败到上限 → `context_full`，"新开会话"能恢复。
+// 114d（A 块收尾）：恢复失败（线程或 rollout 丢了）→ 旧线程开不了，驱动起一个短命的 app-server 开临时线程做一次性摘要
+// （3.9 那一套：ephemeral、不挂 OpenDots 的 MCP、你配的 MCP 全关、工具全关、只读、自检）→ 新线程接着用；不再直接用平台的现状说明。
 // 对应 m5-spec 2.12（第二层兜底第 2 步：摘要失败就不要摘要，改用平台生成的现状说明；接替也失败，次数超过
 // compaction.autoFailuresMax 进 context_full，网页提供"新开会话"）、3.9（一次性摘要的临时线程开线程后自检，"所有 MCP 服务
 // 都是 disabled"，不过就不发提示词，改用平台的现状说明）、2.5（会话结束时凭据吊销）。
@@ -8,10 +10,11 @@
 import type { Command, CommandOutcome } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { serializedSystemPrompt } from "../../server/src/dot/compaction/pi-prompts.ts";
 import { HANDOVER_SEED_INTRO } from "../../server/src/dot/external/content.ts";
 import { NO_SUMMARY_TEXT } from "../../server/src/dot/external/runtime.ts";
 import type { FakeCodexAppServer, Scenario } from "../src/index.ts";
-import { codexDotScenario, messagesOf, sessionOf, tell, tellNow, settleAll, textOf, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
+import { codexDotScenario, messagesOf, restartCodexDot, sessionOf, tell, tellNow, settleAll, textOf, untilAll, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
 
 let m: CodexDotScenario | null = null;
 afterEach(async () => {
@@ -257,5 +260,85 @@ test("114c 摘要失败、接替也失败到上限 → context_full（通知你�
   // 新会话里不再压缩，接替也没有再被调用。
   expect(compactionsOf(m)).toHaveLength(4);
   expect(swaps.count()).toBe(2);
+  expect(fake.errors).toEqual([]);
+});
+
+test("114d 恢复失败（线程的 rollout 丢了）→ 短命的 app-server 开临时线程做一次性摘要 → 新线程接着用", async () => {
+  m = await codexDotScenario();
+  const SUMMARY = "在办：这周的周报（按项目分节，周三前交）。下一步：等用户确认格式。";
+  for (const t of TOPICS.slice(0, 2)) {
+    const d = await tell(m, t);
+    expect(m.sc.get("deliveries", d).status).toBe("delivered");
+  }
+  const s0 = sessionOf(m);
+  const thread0 = m.fake.threads.get(s0.nativeThreadId!)!;
+  // rollout 没了（你清了 CODEX_HOME 里的 sessions/）；OpenDots 崩溃重启。
+  thread0.lost = true;
+  m = await restartCodexDot(m, true);
+  await settleAll(m.sc, m.fake);
+  const { fake } = m;
+  const procsBefore = fake.processes.length;
+  const prompts: string[] = [];
+  fake.summary = (prompt) => (prompts.push(prompt), SUMMARY);
+  const d3 = await tellNow(m, "周报写到哪了？");
+  await untilAll(m, "接替完成、你这句送进新线程", () => m!.sc.get("deliveries", d3).status === "delivered");
+  const { sc, dotId } = m;
+
+  // ---- 压缩记录：恢复失败的接替，跳过存记忆（旧线程开不了），摘要是临时线程生成的 ----
+  const comps = compactionsOf(m);
+  expect(comps).toHaveLength(1);
+  const s1 = sessionOf(m);
+  expect(s1.id).not.toBe(s0.id);
+  const comp = comps[0]!;
+  expect(comp).toMatchObject({ sessionId: s0.id, newSessionId: s1.id, resume: true, method: "handover", status: "completed", memoryFlush: "skipped", summary: SUMMARY, error: null });
+
+  // ---- 进程：恢复的那个（thread/resume 找不到 rollout）、一次性摘要的短命 app-server、新会话的，都归这个 Dot、都带 --disable plugins ----
+  const procs = fake.processes.slice(procsBefore);
+  expect(procs).toHaveLength(3);
+  for (const p of procs) {
+    expect(p.spec.owner).toEqual({ kind: "dot", id: dotId });
+    expect(p.spec.args.join(" ")).toContain("--disable plugins");
+  }
+  const [resumeProc, summaryProc, newProc] = procs as [(typeof procs)[0], (typeof procs)[0], (typeof procs)[0]];
+  expect(resumeProc.requests.map((r) => r.method)).toContain("thread/resume");
+  expect(resumeProc.alive).toBe(false);
+  // 短命的 app-server：读配置、开临时线程、自检、发提示词、退订，然后结束；不开正式线程、不恢复、不读登录方式。
+  expect(summaryProc.requests.map((r) => r.method)).toEqual(["initialize", "config/read", "thread/start", "mcpServerStatus/list", "turn/start", "thread/unsubscribe"]);
+  await untilAll(m, "一次性摘要的 app-server 结束了", () => !summaryProc.alive);
+  expect(newProc.requests.map((r) => r.method)).not.toContain("thread/resume");
+  expect(sc.find("processes", { ownerKind: "dot", ownerId: dotId }).filter((p) => p.status === "running")).toHaveLength(1);
+
+  // ---- 临时线程：ephemeral、指令是摘要的系统提示词、不挂 OpenDots 的 MCP、你的 MCP 服务关掉；提示词是记下的对话；用完退订 ----
+  const temps = fake.summaryThreads();
+  expect(temps).toHaveLength(1);
+  const temp = temps[0]!;
+  expect(temp.params).toMatchObject({ ephemeral: true, developerInstructions: serializedSystemPrompt(s0.nonce), approvalPolicy: "untrusted" });
+  expect(temp.mcp).toBeNull();
+  expect(temp.config.mcp_servers).toMatchObject({ github: { enabled: false } });
+  expect(temp.turns.map((t) => [t.kind, t.status])).toEqual([["summary", "completed"]]);
+  expect(prompts).toHaveLength(1);
+  for (const t of TOPICS.slice(0, 2)) expect(prompts[0]).toContain(t);
+  expect(temp.unsubscribed).toBe(1);
+  // 摘要那一次记一条 compaction_summary 的轮次，在旧会话上，没出错。
+  expect(sc.find("dotTurns", { sessionId: s0.id }).filter((t) => t.purpose === "compaction_summary")).toMatchObject([{ errorKind: null }]);
+
+  // ---- 新会话：新线程（不是恢复），开头内容是接替说明、摘要、用户原话、档案、记忆索引、状态板，后面跟你这句 ----
+  expect(s1).toMatchObject({ status: "active", parentSessionId: s0.id, compactionId: comp.id, seedCount: 1, nonce: s0.nonce, nativeThreadPending: false });
+  expect(sc.get("dotSessions", s0.id)).toMatchObject({ status: "ended" });
+  expect(sc.get("dots", dotId)).toMatchObject({ currentSessionId: s1.id, status: "idle", compacting: false });
+  const threads = fake.dotThreads();
+  expect(threads).toHaveLength(2);
+  const thread1 = threads[1]!;
+  expect(thread1.id).not.toBe(thread0.id);
+  expect(s1.nativeThreadId).toBe(thread1.id);
+  const seed = parseEnvelope(textOf(messagesOf(m, s1.id)[0]!), s0.nonce).items;
+  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", "earlier_user_message", "earlier_user_message", "user_profile", "memory_index", "status_board"]);
+  expect(seed[0]).toMatchObject({ source: "platform", body: HANDOVER_SEED_INTRO });
+  expect(seed[1]).toMatchObject({ source: "dot", attrs: { compaction: comp.id }, body: SUMMARY });
+  expect(seed.filter((i) => i.kind === "earlier_user_message").map((i) => i.body)).toEqual(TOPICS.slice(0, 2));
+  expect(seed.some((i) => i.body === NO_SUMMARY_TEXT)).toBe(false);
+  const first = parseEnvelope(thread1.turns[0]!.input, s0.nonce).items;
+  expect(first.at(-1)).toMatchObject({ kind: "user_message", attrs: { delivery: d3 } });
+  expect(first.some((i) => i.kind === "compaction_summary" && i.body === SUMMARY)).toBe(true);
   expect(fake.errors).toEqual([]);
 });

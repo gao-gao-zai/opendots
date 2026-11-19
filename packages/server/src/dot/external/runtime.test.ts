@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部大脑的运行时（m5-spec 第 2 节）：假驱动（testing/fake-brain.ts）+ core 真正的决策函数（testing/core-host.ts）。
 // 不起进程、不调模型、不联网。
-import { dotToolCommandSessionId, ids, type Delivery, type DotMessage, type DotSession } from "@opendots/contracts";
+import { dotToolCommandSessionId, ids, type Delivery, type DotBrainDetachedSummaryInput, type DotBrainSummarizeInput, type DotMessage, type DotSession } from "@opendots/contracts";
 import { afterEach, describe, expect, test } from "vitest";
 import { rpcIdHash } from "../../mcp/dot-server.ts";
 import { CoreHost, codexReady, createCodexDot } from "../testing/core-host.ts";
@@ -809,6 +809,38 @@ describe("接替（handover，m5-spec 2.12 第二层兜底）", () => {
     expect(env.session().seedCount).toBe(1);
     // 新会话接着把还没送达的投递送进去。
     expect(driver.session.last().text).toContain(`delivery=${id2}`);
+  });
+
+  test("恢复会话失败：驱动能不开会话做一次性摘要的（Codex 的临时线程，temp_thread）照样生成摘要接替（A 块收尾，场景 114d）", async () => {
+    const detached: { input: DotBrainDetachedSummaryInput; s: DotBrainSummarizeInput }[] = [];
+    const driver = Object.assign(new FakeBrainDriver("codex"), {
+      summarize: async (input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput) => (detached.push({ input, s }), "旧会话的摘要"),
+    });
+    expect(driver.capabilities.summary).toBe("temp_thread");
+    const env = await setup({ driver });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    env.timers.fire((ms) => ms === 30 * 60_000);
+    await env.settle();
+    const s0 = env.session();
+    driver.openErrors.push(brainError("resume_failed", "thread/resume：找不到 rollout"));
+    env.send("二");
+    await env.settle();
+    const id = compactionOf(env);
+    await env.rt.compact(id);
+    await env.settle();
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "handover", memoryFlush: "skipped", summary: "旧会话的摘要" });
+    // 旧会话的大脑、模型、强度；会话上的 summarize 没用（旧会话开不了）；没勾退路就不带 readOnlyFallback。
+    expect(detached).toHaveLength(1);
+    expect(detached[0]!.input).toMatchObject({ dotId: env.dotId, sessionId: s0.id, model: s0.brain.kind === "api" ? null : s0.brain.model });
+    expect(detached[0]!.input.readOnlyFallback).toBeUndefined();
+    expect(detached[0]!.s.prompt).toContain("一");
+    expect(driver.sessions.every((x) => !x.calls.includes("summarize"))).toBe(true);
+    // 摘要那一次记在旧会话上（compaction_summary），新会话的种子里是这段摘要。
+    expect(env.host.store.find("dotTurns", { sessionId: s0.id }).filter((t) => t.purpose === "compaction_summary")).toMatchObject([{ errorKind: null }]);
+    expect(env.messages()[0]!.message).toMatchObject({ content: [{ text: expect.stringContaining("旧会话的摘要") }] });
   });
 });
 

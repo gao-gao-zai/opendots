@@ -2104,17 +2104,25 @@ export class ExternalDotRuntime {
         this.deps.timers.clearTimeout(timer);
       }
     }
-    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录不在）时旧会话开不了，驱动能不开会话做一次性摘要的
-    // （Claude 的 oneshot.run，capabilities.summary 为 oneshot_runner）照样生成，同一个条目、同一份额度（4.10，场景 126）；别的不要摘要。
+    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录、线程不在）时旧会话开不了，驱动能不开会话做一次性摘要的
+    // 照样生成，同一个条目、同一份额度：Claude 起短命的 runner 跑 oneshot.run（oneshot_runner，4.10，场景 126），Codex 起短命的
+    // app-server 开临时线程（temp_thread，3.9，场景 114d，A 块收尾）；驱动没有这个办法的不要摘要。
     let summarize: (input: DotBrainSummarizeInput) => Promise<string>;
     let costSource: CostSource | null;
     if (this.handoverReason?.startsWith("恢复失败")) {
       const old = session.brain;
       const driver = this.deps.driver(old.kind);
-      if (!driver?.summarize || driver.capabilities.summary !== "oneshot_runner") return none;
+      if (!driver?.summarize) return none;
       const dirs = await this.deps.dirs(this.dotId, old.kind).catch(() => null);
       if (!dirs) return none;
-      const input = { dotId: this.dotId, sessionId: session.id, model: old.model, effort: old.effort, dirs };
+      const input = {
+        dotId: this.dotId,
+        sessionId: session.id,
+        model: old.model,
+        effort: old.effort,
+        dirs,
+        ...(readOnlyAck(dot, old.kind) ? { readOnlyFallback: true } : {}),
+      };
       summarize = (s) => driver.summarize!(input, s);
       // 花费来源照这个会话上最近一轮（同一个条目、同一种认证）。
       costSource = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0]?.costSource ?? null;

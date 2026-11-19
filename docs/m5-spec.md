@@ -320,6 +320,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 1. **saving_memory：** 旧会话还能用、而且不是超长导致的，先存一次记忆（同上）。否则跳过，记 `skipped`。
 2. **summarizing：** 用 m3 的 serialized 方法：`serializeConversation`（上次压缩之后记下的消息），放不下时照 `cut-point.ts` 只取能放下的尾部，上限 `MAX_SWAP_PAYLOAD_BYTES` 和 `compaction.summaryMaxChars`；提示词是 `SUMMARIZATION_SYSTEM_PROMPT` 加 `buildSummaryPrompt`。
    - 谁来生成：旧大脑还能用就用旧的（API 大脑用现有的 `generateSerializedSummary`，外部大脑用驱动的 `summarize`）；不能用就用新的。同一个条目、同一份额度，不要求你另配模型。
+   - 恢复失败（Claude 的会话记录、Codex 的线程或 rollout 不在）时旧会话开不了，用驱动不开会话的一次性摘要（`DotBrainDriver.summarize`）：Claude 起短命的 runner 跑 `oneshot.run`（第 4.10 节），Codex 起短命的 app-server 开临时线程（第 3.9 节）。同一个条目、同一份额度，同样锁工具、同样核对（A 块收尾修订）。
    - 超时 `dotBrain.summaryTimeoutSec`（默认 300 秒）。purpose 记 `compaction_summary`。
    - 失败就不要摘要，改用平台生成的现状说明（m3"新开会话"的那段）。
 3. **swapping：** 照 m3 提交 `dot.session.compacted`：新的 `DotSession`（带 `parentSessionId`、`compactionId`），信封标记沿用（和 m3 一样）。新会话开新的线程，用新凭据；开头内容 = 用户档案 + 记忆索引 + 完整状态板 + 摘要 + 最近的用户原话（`collectUserMessages`，上限 `compaction.userMessagesMaxChars`），后面跟 pending 的投递，作为第一轮输入。旧会话的凭据吊销；旧线程不删（Codex 只 `thread/unsubscribe`，Claude 的记录文件留着），留作审计。
@@ -546,6 +547,7 @@ config.mcp_servers.opendots_dot = {
 - **补发（`reseedVia: next_input`）：** 下一次 `turn/start` 的输入第一项是平台信封里的"压缩后上下文"：现生成的完整状态板、记忆索引、用户档案，后面跟 pending 的投递。没有 pending 投递就不开轮次，等下一批来再一起发：模型在这之前什么都看不到，效果等于立刻补发。补发的状态板快照写进 `DotMessage.board`。压缩后的前缀 = 内置指令 + `developerInstructions` + Codex 的压缩结果 + 这一条，之后照常追加。
 - **Codex 在一轮中自己压缩**（第一层）：等 `item/completed` 后立刻插话补发。插话被拒（not_steerable、no_active_turn）就放进下一轮输入第一项。V4 实测：一轮中的压缩在工具结果之后、下一次采样之前，压缩期间和刚结束时插话都被接受，作为 userMessage 进下一次请求；轮次之间越过阈值时，压缩在下一轮开头做（`turn/started` 之后先 contextCompaction，再是这一轮的输入），这时补发跟在这一轮输入后面，用插话送（0 核对修订，见 m5-checks V4）。
 - **一次性摘要（第二层）：** 在同一个 app-server 里开一个临时线程：`ephemeral: true`、不挂 OpenDots 的 MCP、你配的 MCP 服务照第 3.5 节全部关掉、第 3.3 节的工具全关（含模型目录）、第 3.2 节的只读权限配置、`approvalPolicy: "untrusted"`（0 核对修订，见 m5-checks V51），`developerInstructions` 是 `SUMMARIZATION_SYSTEM_PROMPT`。开线程后照第 3.4 节自检（第 2 项改成"所有 MCP 服务都是 disabled"，0 核对修订，见 m5-checks V6），不过就不发提示词，改用平台的现状说明（第 2.12 节）。它的输入是 `serializeConversation` 的输出，里面有 Agent 汇报和外部内容，可能夹带指令，所以和正式线程一样锁。一轮结束取 `agentMessage` 的文字，然后 `thread/unsubscribe`。V12 实测：临时线程和普通线程在同一个 app-server 里能并存；它不写 rollout、不进 `thread/list`，只在 `CODEX_HOME/shell_snapshots/` 留一个 shell 环境快照，不含对话内容（0 核对修订，见 m5-checks V12）。
+  - 恢复失败（线程或 rollout 丢了）时没有开着的 app-server：驱动起一个短命的（带 `--disable plugins`），照开线程前那一套读生效配置、查特性、按模型核对自带工具、对指纹（第 3.3 节；勾了退路、核对出多了自带工具的照样做），再开上面的临时线程、自检、做摘要，做完结束进程。起进程、核对加摘要一共不超过 `dotBrain.summaryTimeoutSec`。核对、自检不过就不发提示词，改用平台的现状说明（A 块收尾修订，场景 114d）。
 - **上下文超长的失败**：`codexErrorInfo` 是 `contextWindowExceeded`（流里的 `response.failed` 和 HTTP 400 都是，`willRetry: false`），映射成 `errorKind: "context"`（0 核对修订，见 m5-checks V10）。
 
 ### 3.10 恢复
@@ -1615,7 +1617,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | 111 | 主动压缩：真实读数过触发点 → 存记忆的一轮（MCP 只放记忆工具，别的工具被拒）→ `thread/compact/start` → 下一轮第一项是补发的状态板 → 压缩记录 `method: native` |
 | 112 | Codex 在一轮中自己压缩 → 记 `emergency`、`by: brain`、没存记忆 → 立刻插话补发；插话被拒时放进下一轮 |
 | 113 | 第二层兜底：压缩连续失败到上限 → 临时线程生成摘要 → 新会话、新线程、新凭据，旧凭据调用返回"会话已结束" |
-| 114 | 摘要也失败 → 用平台现状说明接替；接替再失败到上限 → `context_full`，"新开会话"能恢复 |
+| 114 | 摘要也失败 → 用平台现状说明接替；接替再失败到上限 → `context_full`，"新开会话"能恢复。114d：恢复失败（rollout 丢了）→ 短命的 app-server 开临时线程做一次性摘要 → 新线程（A 块收尾） |
 | 115 | 平台重启：有会话和线程的 Codex Dot 有 pending 投递 → 起进程、恢复、带新凭据；读数标估计；上一轮记 aborted；下一批开头有补说明；重启前第一次 MCP 调用是 `work_order_create`，重启后第一次是 `agent_create`，两次的 JSON-RPC 编号一样 → 命令编号不同，`agent_create` 真的执行了 |
 | 116 | 开线程的请求发出后、编号落库前崩溃（`nativeThreadPending`）→ 用同一份开头内容重新开线程 |
 | 117 | app-server 意外退出 → 退避重起并恢复；超过次数 → Dot 进入 error；`dot.retry` 恢复 |
