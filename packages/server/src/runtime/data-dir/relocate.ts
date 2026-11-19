@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 网页搬家的第 2～8 步（m5-spec 10.3）：静默 → 写搬家记录 copying、建目标目录写 RELOCATING.json → 复制、核对 → 主密钥 →
 // 记录 verified → 切换（switch.ts）→ 同进程重启到新目录（复制 logs/ 在关掉旧服务之后）。
-// 第 4、5 步失败或取消：删掉我们建的目标目录（只删里面有同一个 RELOCATING.json 的）、记录改 failed 写原因、在原地重启。
+// 第 4、5 步失败或取消：只删复制写进目标的东西（里面有同一个 RELOCATING.json 时），目录是我们建的才删目录；记录改 failed 写原因、
+// 在原地重启（cleanup.ts）。静默以后目标又不是空的了：停下，什么都不动。
 // 第 7 步：RELOCATING.json 还没删之前出错就撤回已经做了的（MOVED-TO.json、指针），按失败处理；删了以后只剩改记录，出错也接着切过去
 // （记录还是 verified，下次启动按 10.6 补成 switched）。进程在中途崩溃（测试里用 SimulatedCrash 模拟）什么都不收拾，交给下次启动。
-import { existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { backup as sqliteBackup, type DatabaseSync } from "node:sqlite";
-import { copyDataDir, copyLogs, RelocationCancelled, verifyCopy, type CopyHooks, type CopyProgress } from "./copy.ts";
+import { describeRemoval, removeCopiedTarget } from "./cleanup.ts";
+import { copyDataDir, copyLogs, RelocationCancelled, verifyCopy, type CopyHooks, type CopyProgress, type EntryType } from "./copy.ts";
 import { placeKeyCopy } from "./keys.ts";
-import { pathFor, readMovedTo, readPointer, readRelocating, writePointer, writeRelocating, MOVED_TO_FILE, type DataDirPointer } from "./location.ts";
+import { pathFor, readMovedTo, readPointer, writePointer, writeRelocating, MOVED_TO_FILE, type DataDirPointer } from "./location.ts";
 import { updateRecord, writeRecord, type RelocationRecord } from "./records.ts";
 import { switchOver } from "./switch.ts";
 
@@ -66,18 +68,31 @@ function crash(deps: RelocateDeps, point: CrashPoint): void {
   deps.hooks?.crash?.(point);
 }
 
-/** 删掉我们建的目标目录：只删里面有同一个 RELOCATING.json 的。 */
-export function removeOurTarget(to: string, moveId: string, platform: NodeJS.Platform): boolean {
-  if (!existsSync(to)) return false;
-  let rel;
-  try {
-    rel = readRelocating(to, platform);
-  } catch {
-    return false;
+/** 目标在检查（10.2）之后变了：静默以后再看一次，不是不存在或空目录就停下，什么都不动。 */
+class TargetChanged extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TargetChanged";
   }
-  if (!rel || rel.moveId !== moveId) return false;
-  rmSync(to, { recursive: true, force: true, maxRetries: 3 });
-  return true;
+}
+
+/**
+ * 静默以后（审查 E2-R3、E2-HTTP-1）：再确认一次目标不存在或者是空目录，原子地建出来（不带 recursive 的 mkdir，
+ * 已经有了就是 EEXIST），记下是不是我们建的。检查（10.2）和这里之间隔着静默，可能要等一会儿。
+ */
+function prepareTarget(to: string): { created: boolean } {
+  try {
+    mkdirSync(to, { mode: 0o700 });
+    return { created: true };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  if (!statSync(to).isDirectory()) throw new TargetChanged(`目标 ${to} 在检查之后变成了文件，搬家停下了，没有动它`);
+  const names = readdirSync(to);
+  if (names.length > 0) {
+    throw new TargetChanged(`目标 ${to} 在检查之后有了东西（${names.slice(0, 5).join("、")}${names.length > 5 ? `等 ${names.length} 样` : ""}），搬家停下了，没有动它`);
+  }
+  return { created: false };
 }
 
 export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
@@ -86,13 +101,26 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
   const phase = (p: RelocationPhase) => deps.onPhase?.(p);
   let rec: RelocationRecord | null = null;
   let keyPlaced: string | null = null;
+  /** 目标准备好了（RELOCATING.json 写了或者正要写）：失败时要收拾。 */
   let targetMade = false;
+  let createdTarget = false;
+  /** 复制往目标里写了什么：失败时只删这些（审查 E2-R3）。 */
+  const written = new Map<string, EntryType>();
 
-  const failInPlace = (reason: string, cancelled: boolean): RelocateOutcome => {
+  const failInPlace = (failure: string, cancelled: boolean): RelocateOutcome => {
     phase("failed");
-    // 删掉我们建的目标目录、我们放的主密钥；记录改 failed
+    let reason = failure;
+    // 删掉复制写进目标的东西（目录是我们建的才删目录）、我们放的主密钥；记录改 failed
     try {
-      if (targetMade) removeOurTarget(deps.to, deps.moveId, platform);
+      if (targetMade) {
+        const r = removeCopiedTarget({ to: deps.to, moveId: deps.moveId, createdDir: createdTarget, ours: (rel, t) => written.get(rel) === t, platform });
+        // RELOCATING.json 没写成：目录是我们刚建的、还空着就删掉
+        if (r.marker === "missing" && createdTarget && existsSync(deps.to) && readdirSync(deps.to).length === 0) rmdirSync(deps.to);
+        else if (r.foreign.length > 0 || r.failed.length > 0) {
+          reason = `${failure}。${describeRemoval(r, deps.to, createdTarget)}`;
+          deps.log.warn("搬家失败后收拾新目录：没有全删", { to: deps.to, foreign: r.foreign, failed: r.failed });
+        }
+      }
     } catch (e) {
       deps.log.warn("搬家失败后删不掉新目录", { to: deps.to, error: e });
     }
@@ -122,8 +150,9 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
     // 3. 搬家记录 copying；建目标目录，先写 RELOCATING.json
     rec = { version: 1, moveId: deps.moveId, from: deps.from, to: deps.to, state: "copying", reason: null, createdAt: deps.now(), updatedAt: deps.now(), masterKey: deps.masterKey };
     writeRecord(deps.configDir, rec, platform);
-    // 目标不存在就建；是你事先建好的空目录也行（10.2 已经查过是空的）
-    if (!existsSync(deps.to)) mkdirSync(deps.to, { recursive: false, mode: 0o700 });
+    // 目标不存在就建；是你事先建好的空目录也行。静默以后再看一次（10.2 查过，可中间隔着静默），记下是不是我们建的
+    createdTarget = prepareTarget(deps.to).created;
+    rec = updateRecord(deps.configDir, rec, { createdTarget }, deps.now(), platform);
     targetMade = true;
     writeRelocating(deps.to, { version: 1, moveId: deps.moveId, from: deps.from }, platform);
     crash(deps, "after_record_copying");
@@ -138,6 +167,7 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
       platform,
       signal: deps.signal,
       totalBytes: deps.totalBytes,
+      onCreated: (rel, t) => written.set(rel, t),
       ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
       ...(deps.hooks?.copy ? { hooks: deps.hooks.copy } : {}),
     });

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adversarial review of block E2 (copy / verify / switch / crash points).
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "../../db/database.ts";
 import { appendEvent } from "../../store/event-log.ts";
 import { acquireInstanceLock, type InstanceLock } from "../instance-lock.ts";
-import { DataDirStartupError } from "./location.ts";
+import { DataDirStartupError, readRelocating, writeRelocating } from "./location.ts";
 import { readRecord, writeRecord, type RelocationRecord } from "./records.ts";
-import { relocate, type RelocateDeps, type RestartRequestLike } from "./relocate.ts";
+import { relocate, SimulatedCrash, type RelocateDeps, type RestartRequestLike } from "./relocate.ts";
 import { resolveStartupDataDir } from "./startup.ts";
+import { recoverUnfinishedMoves } from "./switch.ts";
 
 const roots: string[] = [];
 const dbs: Db[] = [];
@@ -134,5 +135,132 @@ describe("review-e2: crash recovery", () => {
     gone(f);
     expect(resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now }).dataDir).toBe(f.to);
     expect(readRecord(f.configDir, "mov_1")?.state).toBe("switched");
+  });
+});
+
+describe("review-e2: target emptiness is not re-checked after quiesce", () => {
+  it("a file lands in the (checked-empty) target while quiesce waits for agents: the move must not rm -rf it", async () => {
+    const f = fixture();
+    mkdirSync(f.to); // user pre-created an empty dir; check passed
+    const userFile = join(f.to, "users-own-notes.txt");
+    const r = await relocate(
+      deps(f, {
+        quiesce: async () => {
+          // quiesce can take a while (stopping agents, waiting for the bus); meanwhile something writes into the target
+          writeFileSync(userFile, "precious\n");
+        },
+      }),
+    );
+    expect({ ok: r.ok, userFileStillThere: existsSync(userFile) }).toEqual({ ok: false, userFileStillThere: true });
+    // 静默以后再看一次：停下，什么都没动（没写 RELOCATING.json，也没复制）
+    expect(readdirSync(f.to)).toEqual(["users-own-notes.txt"]);
+    expect(readRecord(f.configDir, "mov_1")).toMatchObject({ state: "failed", reason: expect.stringMatching(/在检查之后有了东西.*users-own-notes\.txt/) });
+  });
+
+  it("目标在静默期间被建成了文件：停下，不动它", async () => {
+    const f = fixture();
+    const r = await relocate(deps(f, { quiesce: async () => writeFileSync(f.to, "not a dir") }));
+    expect(r.ok).toBe(false);
+    expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/变成了文件/);
+  });
+});
+
+describe("review-e2: 失败、取消、恢复时只删复制写进去的东西（E2-R3、E2-HTTP-1）", () => {
+  it("复制途中别的程序往目标里放了文件：核对不过；我们写的删掉，它的留着；目录是我们建的但不空，留着；RELOCATING.json 删了", async () => {
+    const f = fixture();
+    const foreign = join(f.to, "worktrees", "sync-client.tmp");
+    const r = await relocate(deps(f, { hooks: { copy: { afterCopy: () => writeFileSync(foreign, "not ours") } } }));
+    expect(r).toMatchObject({ ok: false, cancelled: false });
+    expect(readdirSync(f.to, { recursive: true }).sort()).toEqual(["worktrees", "worktrees/sync-client.tmp"]);
+    expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/多了 worktrees\/sync-client\.tmp.*留着没删/);
+  });
+
+  it("你事先建好的空目录，取消以后：复制进去的删掉，目录留着", async () => {
+    const f = fixture();
+    mkdirSync(f.to);
+    const ac = new AbortController();
+    const r = await relocate(deps(f, { signal: ac.signal, hooks: { copy: { afterCopy: () => ac.abort() } } }));
+    expect(r).toMatchObject({ ok: false, cancelled: true });
+    expect(readdirSync(f.to)).toEqual([]);
+    expect(readRecord(f.configDir, "mov_1")?.createdTarget).toBe(false);
+  });
+
+  it("目标是我们建的：失败以后整个删掉", async () => {
+    const f = fixture();
+    const r = await relocate(deps(f, { hooks: { copy: { afterCopy: () => writeFileSync(join(f.to, "worktrees", "prj", "ws", "a.txt"), "hellO\n") } } }));
+    expect(r.ok).toBe(false);
+    expect(existsSync(f.to)).toBe(false);
+    expect(readRecord(f.configDir, "mov_1")?.createdTarget).toBe(true);
+  });
+
+  async function crashedAfterCopy(f: Fixture, over: Partial<RelocateDeps> = {}): Promise<void> {
+    await expect(relocate(deps(f, { ...over, hooks: { crash: (p) => { if (p === "after_copy") throw new SimulatedCrash(p); } } }))).rejects.toThrow(SimulatedCrash);
+    gone(f);
+  }
+
+  it("复制时崩溃、目标里又多了别人的文件：下次启动只删复制进去的（按旧目录认），别人的留着，原因照实写", async () => {
+    const f = fixture();
+    await crashedAfterCopy(f);
+    writeFileSync(join(f.to, "memory", "not-ours.md"), "x");
+    const r = resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
+    expect(r.dataDir).toBe(f.from);
+    expect(readdirSync(f.to, { recursive: true }).sort()).toEqual(["memory", "memory/not-ours.md"]);
+    expect(readRecord(f.configDir, "mov_1")).toMatchObject({ state: "failed", reason: expect.stringMatching(/memory\/not-ours\.md.*留着没删/) });
+  });
+
+  it("复制时崩溃、目标是你事先建好的空目录：下次启动删掉复制进去的，目录留着", async () => {
+    const f = fixture();
+    mkdirSync(f.to);
+    await crashedAfterCopy(f);
+    resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
+    expect(readdirSync(f.to)).toEqual([]);
+    expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/目录是你事先建的，留着/);
+  });
+});
+
+describe("review-e2: 回滚删到一半又崩溃（E2-R7）", () => {
+  // 审查原来的用例手工造了"RELOCATING.json 先被删掉、别的还在"的状态，断言下次启动把它删掉。
+  // 改了删除的顺序以后（RELOCATING.json 最后删）回滚本身不会留下这种状态；没有标记、里面又有东西的目录认不出是谁的，
+  // 按 E2-R3 的要求不能 rm -rf。所以改成：在回滚途中注入崩溃，确认 RELOCATING.json 还在、下次启动接着删完；
+  // 没有标记的目录不删，原因照实写（不说"已经删掉"）。
+  it("每删一样之前都可能崩溃：RELOCATING.json 一直在到最后，下次启动接着删完，原因是已经删掉", async () => {
+    const f = fixture();
+    await expect(relocate(deps(f, { hooks: { crash: (p) => { if (p === "after_copy") throw new SimulatedCrash(p); } } }))).rejects.toThrow(SimulatedCrash);
+    gone(f);
+    // 第 n 次删之前崩溃，n 从 1 开始一直试到删完
+    for (let n = 1; ; n++) {
+      let k = 0;
+      let crashed = false;
+      try {
+        recoverUnfinishedMoves({ configDir: f.configDir, now, hooks: { beforeRemove: () => { if (++k === n) throw new SimulatedCrash(`第 ${n} 次删之前`); } } });
+      } catch (e) {
+        if (!(e instanceof SimulatedCrash)) throw e;
+        crashed = true;
+      }
+      if (!crashed) break;
+      expect(readRecord(f.configDir, "mov_1")?.state).toBe("copying");
+      // 只剩一个空目录（RELOCATING.json 已经删了）或者 RELOCATING.json 还在
+      if (existsSync(f.to)) expect(readRelocating(f.to)?.moveId === "mov_1" || readdirSync(f.to).length === 0).toBe(true);
+      expect(n).toBeLessThan(100);
+    }
+    expect(existsSync(f.to)).toBe(false);
+    expect(readRecord(f.configDir, "mov_1")).toMatchObject({ state: "failed", reason: expect.stringMatching(/新目录已经删掉/) });
+  });
+
+  it("没有 RELOCATING.json、里面有东西的目标：认不出是谁的，不删，原因不说已经删掉", () => {
+    const f = fixture();
+    const rec: RelocationRecord = { version: 1, moveId: "mov_1", from: f.from, to: f.to, state: "copying", reason: null, createdAt: T, updatedAt: T, masterKey: null, createdTarget: true };
+    writeRecord(f.configDir, rec);
+    mkdirSync(join(f.to, "worktrees", "prj", "ws"), { recursive: true });
+    writeFileSync(join(f.to, "worktrees", "prj", "ws", "a.txt"), "hello\n");
+    writeRelocating(f.to, { version: 1, moveId: "mov_1", from: f.from });
+    unlinkSync(join(f.to, "RELOCATING.json"));
+    gone(f);
+    const r = resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
+    expect(r.dataDir).toBe(f.from);
+    expect(readRecord(f.configDir, "mov_1")?.state).toBe("failed");
+    expect(readRecord(f.configDir, "mov_1")?.reason).not.toMatch(/已经删掉/);
+    expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/没有这次搬家的 RELOCATING\.json.*没有删/);
+    expect(existsSync(join(f.to, "worktrees", "prj", "ws", "a.txt"))).toBe(true);
   });
 });

@@ -7,15 +7,14 @@
 // 每个 worktree 跑一次 git status；目标根目录写一个探测文件。
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readlink, stat, symlink, unlink, utimes } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readlink, stat, symlink, unlink } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
-import { Transform } from "node:stream";
 import { MOVED_TO_FILE, pathFor, RELOCATING_FILE } from "./location.ts";
 
-/** 顶层跳过的名字：实例锁、数据库、旧目录的标记、日志（第 8 步另外复制）。 */
-export const SKIP_TOP: ReadonlySet<string> = new Set(["instance.lock", "instance.json", "opendots.db", "opendots.db-wal", "opendots.db-shm", "opendots.db-journal", MOVED_TO_FILE, RELOCATING_FILE, "logs"]);
+/** 顶层跳过的名字：实例锁（连同 SQLite 给它建的 -journal 这类）、数据库、旧目录的标记、日志（第 8 步另外复制）。 */
+export const SKIP_TOP: ReadonlySet<string> = new Set(["instance.lock", "instance.lock-journal", "instance.lock-wal", "instance.lock-shm", "instance.json", "opendots.db", "opendots.db-wal", "opendots.db-shm", "opendots.db-journal", MOVED_TO_FILE, RELOCATING_FILE, "logs"]);
 export const DB_FILE = "opendots.db";
 
 export type EntryType = "file" | "dir" | "symlink";
@@ -66,6 +65,8 @@ export interface CopyInput {
   signal?: AbortSignal;
   totalBytes?: number;
   onProgress?(p: CopyProgress): void;
+  /** 每往目标里建好一样东西（目录、文件、符号链接、数据库）就调一次：失败时只删这些（审查 E2-R3）。 */
+  onCreated?(rel: string, type: EntryType): void;
   hooks?: CopyHooks;
 }
 
@@ -123,19 +124,6 @@ export function relinkTarget(link: string, from: string, to: string, platform: N
   return link;
 }
 
-function sha256Tap(): { tap: Transform; digest: () => string; bytes: () => number } {
-  const h = createHash("sha256");
-  let n = 0;
-  const tap = new Transform({
-    transform(chunk: Buffer, _enc, cb) {
-      h.update(chunk);
-      n += chunk.length;
-      cb(null, chunk);
-    },
-  });
-  return { tap, digest: () => h.digest("hex"), bytes: () => n };
-}
-
 async function hashFile(file: string, onOpen?: (p: string) => void): Promise<string> {
   onOpen?.(file);
   const h = createHash("sha256");
@@ -165,6 +153,7 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
   // 数据库：先记下事件条数，再从开着的连接 backup() 出一份一致的快照
   const db = dbEventStats(input.db);
   checkCancel();
+  input.onCreated?.(DB_FILE, "file");
   await input.backup(input.db, m.join(input.to, DB_FILE));
   progress();
 
@@ -188,6 +177,7 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
       const base = { rel: childRel, type, size: type === "dir" ? 0 : st.size, mode: st.mode & 0o7777, mtimeMs: st.mtimeMs };
       if (type === "dir") {
         await mkdir(d, { mode: st.mode & 0o7777 });
+        input.onCreated?.(childRel, "dir");
         entries.push(base);
         await walk(childRel);
         // 目录的权限位在里面写完以后再设一次（建的时候受 umask 影响）
@@ -204,6 +194,7 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
         }
         try {
           await symlink(newLink, d, kind);
+          input.onCreated?.(childRel, "symlink");
         } catch (e) {
           const code = (e as NodeJS.ErrnoException).code;
           if (code === "EPERM" || code === "EACCES") throw new Error(`没有权限建符号链接 ${d}（${code}）：搬家停下了。Windows 上要打开开发者模式，或者用管理员身份运行。`);
@@ -212,15 +203,30 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
         entries.push({ ...base, link, newLink });
         continue;
       }
-      // 普通文件：流式复制，同时算 sha256；保留权限位和修改时间
+      // 普通文件：流式复制，同时算 sha256；保留权限位和修改时间。目标独占建（wx），建好就记下（失败时只删我们建的）
       const sha = await retrying(platform, async () => {
-        input.hooks?.onOpen?.(s);
-        const tap = sha256Tap();
-        await pipeline(createReadStream(s), tap.tap, createWriteStream(d, { flags: "wx", mode: st.mode & 0o7777 }));
-        return tap.digest();
+        const fh = await open(d, "wx", st.mode & 0o7777);
+        input.onCreated?.(childRel, "file");
+        try {
+          input.hooks?.onOpen?.(s);
+          const h = createHash("sha256");
+          for await (const chunk of createReadStream(s)) {
+            const buf = chunk as Buffer;
+            h.update(buf);
+            for (let off = 0; off < buf.length; ) off += (await fh.write(buf, off, buf.length - off)).bytesWritten;
+          }
+          if (platform !== "win32") await fh.chmod(st.mode & 0o7777);
+          await fh.utimes(st.atime, st.mtime);
+          return h.digest("hex");
+        } catch (e) {
+          // 这一次建的删掉：重试时重新建，失败时也不留半个文件
+          await fh.close().catch(() => {});
+          await unlink(d).catch(() => {});
+          throw e;
+        } finally {
+          await fh.close().catch(() => {});
+        }
       });
-      if (platform !== "win32") await chmod(d, st.mode & 0o7777);
-      await utimes(d, st.atime, st.mtime);
       copied += st.size;
       entries.push({ ...base, sha256: sha });
       progress();

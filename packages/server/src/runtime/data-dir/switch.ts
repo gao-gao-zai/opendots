@@ -2,9 +2,10 @@
 // 切换（m5-spec 10.3 第 7 步）和没做完的搬家（10.1 第 0 步、10.6 的表）。
 // 第 7 步四小步：旧目录写 MOVED-TO.json → 写指针 → 删新目录的 RELOCATING.json → 搬家记录改 switched。每一小步都能重做
 // （已经做了的再做一次结果一样），中途崩溃由下次启动按搬家记录补完。
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmdirSync } from "node:fs";
 import { acquireInstanceLock, InstanceLockedError } from "../instance-lock.ts";
-import { DataDirStartupError, pointerFile, readMovedTo, readPointer, readRelocating, removeRelocating, samePath, writeMovedTo, writePointer } from "./location.ts";
+import { copyPlan, describeRemoval, removeCopiedTarget } from "./cleanup.ts";
+import { DataDirStartupError, fsyncDir, pathFor, pointerFile, readMovedTo, readPointer, readRelocating, removeRelocating, samePath, writeMovedTo, writePointer } from "./location.ts";
 import { unfinishedRecords, updateRecord, type RelocationRecord } from "./records.ts";
 
 export interface SwitchEnv {
@@ -43,6 +44,43 @@ export interface RecoveryEnv {
   log?: (msg: string, extra?: unknown) => void;
   /** 旧目录有没有 OpenDots 在用（测试可以换掉）。默认拿一次它的实例锁再放掉。 */
   inUse?: (dataDir: string) => boolean;
+  /** 测试注入：回滚时每删一样东西之前调（抛 SimulatedCrash 就是删到一半又崩溃了）。 */
+  hooks?: { beforeRemove?(path: string): void };
+}
+
+/**
+ * copying 的记录回滚（10.6 的表第一行；审查 E2-R3、E2-R7）：只删复制写进新目录的东西（按旧目录现在的样子认，
+ * 旧目录在复制之后没被改过：静默以后才复制，崩溃以后也是先回滚再启动），RELOCATING.json 最后删，目录是我们建的才删。
+ * 返回做了什么（写进记录的原因）。
+ */
+function rollBackCopy(rec: RelocationRecord, platform: NodeJS.Platform, beforeRemove?: (path: string) => void): string {
+  if (!existsSync(rec.to)) return "新目录已经删掉（或者还没建）";
+  const created = rec.createdTarget === true;
+  let marker;
+  try {
+    marker = readRelocating(rec.to, platform);
+  } catch {
+    marker = undefined;
+  }
+  if (marker === null) {
+    // 没有 RELOCATING.json：刚建好目录还没写它就崩溃了，或者上次回滚删到了最后（RELOCATING.json 删了、目录还没删）。
+    // 这两种目录里都是空的；是我们建的才删。里面有东西的认不出是谁的，不删。
+    let names: string[] = [];
+    try {
+      names = readdirSync(rec.to);
+    } catch {
+      names = ["?"];
+    }
+    if (created && names.length === 0) {
+      beforeRemove?.(rec.to);
+      rmdirSync(rec.to);
+      fsyncDir(pathFor(platform).dirname(rec.to));
+      return "新目录已经删掉";
+    }
+  }
+  const plan = marker?.moveId === rec.moveId ? copyPlan(rec.from, platform) : new Map();
+  const r = removeCopiedTarget({ to: rec.to, moveId: rec.moveId, createdDir: created, ours: (rel, t) => plan.get(rel) === t, platform, ...(beforeRemove ? { beforeRemove } : {}) });
+  return describeRemoval(r, rec.to, created);
 }
 
 /**
@@ -82,7 +120,7 @@ function describe(rec: RelocationRecord, configDir: string, platform: NodeJS.Pla
 /**
  * 10.1 第 0 步：按搬家记录补完或回滚没做完的搬家（10.6 的表）。在定数据目录之前调。
  * 旧目录的实例锁被占着的（另一个 OpenDots 正在搬家）：什么都不动，拒绝启动。
- * - copying：新目录里有同一个 moveId 的 RELOCATING.json 就删掉整个新目录，记录改 failed，在旧目录启动；
+ * - copying：新目录里有同一个 moveId 的 RELOCATING.json 就删掉复制写进去的东西（目录是我们建的才删目录），记录改 failed，在旧目录启动；
  * - verified：新目录在、RELOCATING.json 是这个 moveId 或者已经删了 → 把第 7 步重做一遍，改 switched；
  *   新目录不在了、或者 RELOCATING.json 不是这个 moveId → 拒绝启动，什么都不改；
  * - switched：什么都不做（用指针指的新目录启动，善后做完改 done）。
@@ -103,10 +141,10 @@ export function recoverUnfinishedMoves(env: RecoveryEnv): RecoveryOutcome {
   }
   for (const rec of records) {
     if (rec.state === "copying") {
-      const rel = existsSync(rec.to) ? readRelocating(rec.to, platform) : null;
-      if (rel && rel.moveId === rec.moveId) rmSync(rec.to, { recursive: true, force: true, maxRetries: 3 });
-      updateRecord(env.configDir, rec, { state: "failed", reason: "复制、核对时中断了（OpenDots 退出或崩溃），新目录已经删掉，在原来的目录启动" }, env.now(), platform);
-      env.log?.("上次搬家在复制、核对时中断了：删掉了新目录，在原来的目录启动", { moveId: rec.moveId, to: rec.to });
+      const what = rollBackCopy(rec, platform, env.hooks?.beforeRemove);
+      const reason = `复制、核对时中断了（OpenDots 退出或崩溃），${what}，在原来的目录启动`;
+      updateRecord(env.configDir, rec, { state: "failed", reason }, env.now(), platform);
+      env.log?.(`上次搬家在复制、核对时中断了：${what}，在原来的目录启动`, { moveId: rec.moveId, to: rec.to });
       out.rolledBack.push(rec.moveId);
       continue;
     }

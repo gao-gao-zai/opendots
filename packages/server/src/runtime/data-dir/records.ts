@@ -18,6 +18,8 @@ export interface RelocationRecord {
   updatedAt: string;
   /** 第 5 步放过去的主密钥（没设 OPENDOTS_MASTER_KEY_FILE 时）：from 是旧位置，to 是新位置。没动为 null。 */
   masterKey: { from: string; to: string } | null;
+  /** 目标目录是不是 OpenDots 建的（静默以后建目标时记下；回滚时只有是我们建的才删目录）。还没建、不知道时没有这一项。 */
+  createdTarget?: boolean;
 }
 
 const STATES: readonly RelocationState[] = ["copying", "verified", "switched", "done", "failed"];
@@ -52,6 +54,7 @@ function parseRecord(file: string, raw: string): RelocationRecord {
     createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
     masterKey: r.masterKey && typeof r.masterKey.from === "string" && typeof r.masterKey.to === "string" ? { from: r.masterKey.from, to: r.masterKey.to } : null,
+    ...(typeof r.createdTarget === "boolean" ? { createdTarget: r.createdTarget } : {}),
   };
 }
 
