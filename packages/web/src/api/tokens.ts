@@ -91,6 +91,8 @@ export const tokenCalls = {
   /** 不是命令的 POST：旧的配对码作废，给一个新的。 */
   pairingCode: (api: ApiClient, tokenId: string) => api.post<PairingCodeResponse>(`/api-tokens/${e(tokenId)}/pairing-code`),
   revoke: (api: ApiClient, tokenId: string) => api.command("POST", `/api-tokens/${e(tokenId)}/revoke`, {}),
+  /** api_token.update：改名（审查 F-TK-2）。吊销了的不能改。 */
+  rename: (api: ApiClient, tokenId: string, name: string) => api.command("PATCH", `/api-tokens/${e(tokenId)}`, { name }),
   revokeWebSession: (api: ApiClient, id: string) => api.command("DELETE", `/web-sessions/${e(id)}`),
 };
 
@@ -169,6 +171,15 @@ export function useRevokeApiToken() {
       forgetPairing(tokenId);
       void queryClient.invalidateQueries({ queryKey: qk.apiTokens() });
     },
+  });
+}
+
+/** 改令牌的名字（名字会写进 Dot 收到的消息里，"经「名字」"）。 */
+export function useRenameApiToken() {
+  const { api, queryClient } = useServices();
+  return useMutation<unknown, Error, { tokenId: string; name: string }>({
+    mutationFn: ({ tokenId, name }) => tokenCalls.rename(api, tokenId, name),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.apiTokens() }),
   });
 }
 

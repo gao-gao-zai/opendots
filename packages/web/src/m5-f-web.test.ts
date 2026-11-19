@@ -15,7 +15,7 @@ import { notifyText } from "./i18n/zh.ts";
 import { createToastStore, pushToast } from "./lib/browserNotifier.ts";
 import type { ToastStore } from "./lib/browserNotifier.ts";
 import { NotifySettings, pagePort, permissionView } from "./pages/settings/NotifySettings.tsx";
-import { CreateTokenForm, TokenDetail, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
+import { CreateTokenForm, TokenDetail, TokenDrawer, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
 import { rememberPairing } from "./api/tokens.ts";
 import { tokenText } from "./i18n/zh.ts";
 import { dot, runtime, tokenView } from "./test/fixtures.ts";
@@ -184,6 +184,23 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
     expect(out).toContain("只读令牌不能做这件事");
     expect(out).toContain(">吊销<");
     expect(out).not.toContain(tokenText.pairingTitle);
+  });
+
+  it("详情的名字一行能改名；吊销的不能改，写下一步：新建一个再重新配对；抽屉标题写令牌名（审查 F-TK-2）", () => {
+    const render = setup((qc) => {
+      fill(qc);
+      qc.setQueryData(qk.apiTokenActivity("tok_3"), { items: [] });
+    });
+    const active = render(createElement(TokenDetail, { tokenId: "tok_1" }));
+    expect(active).toMatch(/<dt>名字<\/dt><dd><span class="tok-name-row"><span>笔记本上的 Claude Code<\/span><button[^>]*>改名<\/button><\/span><\/dd>/);
+    expect(active).not.toContain(tokenText.nextStep.revoked);
+    const revoked = render(createElement(TokenDetail, { tokenId: "tok_3" }));
+    expect(revoked).toContain("<span>旧的</span></span>");
+    expect(revoked).not.toContain(">改名<");
+    expect(revoked).toContain(tokenText.nextStep.revoked);
+    expect(revoked).toContain('href="#/settings/tokens/new"');
+    const drawer = render(createElement(TokenDrawer, { itemId: "tok_1" }));
+    expect(drawer).toContain('<span class="kicker">令牌详情</span><span class="title">笔记本上的 Claude Code</span>');
   });
 
   it("抽屉打开什么按地址：new 是新建，别的是令牌编号", () => {

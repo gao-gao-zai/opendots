@@ -1060,6 +1060,14 @@ export const tokenText = {
   otherWarn: "不要把令牌直接写进 ~/.claude.json 或 ~/.codex/config.toml（claude mcp add --header 就会这样）：这两个文件不在拒绝读取清单里，Agent 能读到。",
   // 详情
   detailTitle: "令牌详情",
+  rename: "改名",
+  renameSave: "保存名字",
+  renameHint: "改了以后，Dot 以后收到的消息里写新名字；已经收到的不改。",
+  // 过期、吊销的下一步（审查 F-TK-2）
+  nextStep: {
+    expired: "已过期，不能再用。要继续用就新建一个令牌，再在终端里重新配对（先删掉旧的配置）。",
+    revoked: "已吊销，不能再用，也不能恢复。要继续用就新建一个令牌，再在终端里重新配对（先删掉旧的配置）。",
+  },
   activityTitle: "最近的操作",
   activityEmpty: "还没有用它做过操作（只记提交的命令，读数据不记）。",
   activityRejected: "被拒绝",

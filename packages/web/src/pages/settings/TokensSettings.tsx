@@ -5,7 +5,17 @@
 // 新建和详情在右边的抽屉里打开（#/settings/tokens/new、#/settings/tokens/<令牌编号>），和外部智能体一样浮在设置内容上面。
 import { useCallback, useEffect, useState } from "react";
 import type { ApiTokenScope } from "@opendots/contracts";
-import { useApiTokenActivity, useApiTokens, useCreateApiToken, usePairing, useRegeneratePairing, useRevokeApiToken, useRevokeWebSession, useWebSessions } from "../../api/tokens.ts";
+import {
+  useApiTokenActivity,
+  useApiTokens,
+  useCreateApiToken,
+  usePairing,
+  useRegeneratePairing,
+  useRenameApiToken,
+  useRevokeApiToken,
+  useRevokeWebSession,
+  useWebSessions,
+} from "../../api/tokens.ts";
 import type { ApiTokenView, WebSessionView } from "../../api/tokens.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { FilterTabs } from "../../components/Controls.tsx";
@@ -431,7 +441,58 @@ export function CreateTokenForm() {
   );
 }
 
-/** 详情：档位、状态、几个时间；等待领取的给配对码；最近的操作；吊销。 */
+/** 详情里的名字一行：没吊销的能改名（api_token.update，审查 F-TK-2）。 */
+function TokenNameRow({ token, all }: { token: ApiTokenView; all: readonly ApiTokenView[] }) {
+  const rename = useRenameApiToken();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(token.name);
+  if (!editing)
+    return (
+      <span className="tok-name-row">
+        <span>{token.name}</span>
+        {token.status !== "revoked" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setName(token.name);
+              rename.reset();
+              setEditing(true);
+            }}
+          >
+            {tokenText.rename}
+          </Button>
+        )}
+      </span>
+    );
+  const others = all.filter((t) => t.id !== token.id);
+  const issue = name.trim() === token.name ? null : tokenNameIssue(name, others);
+  return (
+    <form
+      className="tok-rename"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const n = name.trim();
+        if (issue) return;
+        if (n === token.name) return setEditing(false);
+        rename.mutate({ tokenId: token.id, name: n }, { onSuccess: () => setEditing(false) });
+      }}
+    >
+      <TextRow label={tokenText.name} hint={issue ?? tokenText.renameHint} value={name} onChange={setName} maxLength={60} wide error={issue ?? undefined} />
+      <ErrorBox error={rename.error} />
+      <div className="actions-row">
+        <Button type="submit" size="sm" variant="primary" disabled={rename.isPending || !!issue}>
+          {tokenText.renameSave}
+        </Button>
+        <Button size="sm" viewOnly onClick={() => setEditing(false)}>
+          取消
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** 详情：名字（能改）、档位、状态、几个时间；过期、吊销的写下一步；等待领取的给配对码；最近的操作；吊销。 */
 export function TokenDetail({ tokenId }: { tokenId: string }) {
   const tokens = useApiTokens();
   const activity = useApiTokenActivity(tokenId);
@@ -446,6 +507,7 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
       <DrawerSection>
         <KeyValue
           items={[
+            [tokenText.name, <TokenNameRow key="n" token={token} all={tokens.data.items} />],
             [tokenText.scope, scopeText(token.scope)],
             ["状态", <StatusDot key="s" kind={STATE_DOT[state]} label={tokenText.state[state]} />],
             [tokenText.createdAt, <Time key="c" iso={token.createdAt} />],
@@ -456,6 +518,16 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
           ]}
         />
       </DrawerSection>
+      {(state === "expired" || state === "revoked") && (
+        <DrawerSection>
+          <p className="notice">{tokenText.nextStep[state]}</p>
+          <div className="actions-row">
+            <ButtonLink size="sm" href={links.settings("tokens", "new")}>
+              {tokenText.create}
+            </ButtonLink>
+          </div>
+        </DrawerSection>
+      )}
       {state === "pending" && <PairingBlock token={token} />}
       <DrawerSection title={tokenText.activityTitle} count={activity.isPending ? null : acts.length}>
         <ErrorBox error={activity.error} />
@@ -492,6 +564,9 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
 /** 右边的抽屉：新建、详情，浮在设置内容上面（.rt-drawer-float）。关上回到 #/settings/tokens。 */
 export function TokenDrawer({ itemId }: { itemId: string | null }) {
   const item = tokenDrawerItem(itemId);
+  // 抽屉标题写令牌的名字，有好几个令牌时认得出是哪个（审查 F-TK-2）
+  const tokens = useApiTokens();
+  const name = item?.kind === "token" ? (tokens.data?.items.find((t) => t.id === item.id)?.name ?? null) : null;
   const close = useCallback(() => navigate(links.settings("tokens")), []);
   return (
     <div className="rt-drawer-float">
@@ -502,7 +577,7 @@ export function TokenDrawer({ itemId }: { itemId: string | null }) {
           </DrawerPanel>
         )}
         {item?.kind === "token" && (
-          <DrawerPanel kicker={tokenText.section} title={tokenText.detailTitle}>
+          <DrawerPanel kicker={name ? tokenText.detailTitle : tokenText.section} title={name ?? tokenText.detailTitle}>
             <TokenDetail tokenId={item.id} />
           </DrawerPanel>
         )}
