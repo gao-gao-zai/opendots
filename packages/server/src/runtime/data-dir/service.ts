@@ -583,7 +583,21 @@ export class DataDirService {
       return { moved: false, moveId: null };
     }
     const moveId = `${ID_PREFIX.move}_${randomUUID()}`;
-    writeMovedTo(k.from, { version: 1, moveId, to: this.deps.paths.dataDir, movedAt: this.deps.clock.now(), gitFilesRenamed: [] }, this.deps.platform);
+    // 原来的目录还有 OpenDots 在用时不能认（审查 E2-PR-3）：善后要往那边写 MOVED-TO.json、改 worktree 的 .git，
+    // 两份同时用会互相破坏工作区（10.6）。照删旧目录（10.7）的做法拿一次它的实例锁，写完 MOVED-TO.json 再放掉
+    // （写了以后那边再启动就会被拦下）；拿不到就什么都不改，关口留在 confirm_move
+    let lock;
+    try {
+      lock = acquireInstanceLock(k.from);
+    } catch (e) {
+      if (e instanceof InstanceLockedError) throw new DataDirError("conflict", `原来的目录 ${k.from} 还有 OpenDots 在用，先关掉它再确认是搬家；什么都没有改`);
+      throw e;
+    }
+    try {
+      writeMovedTo(k.from, { version: 1, moveId, to: this.deps.paths.dataDir, movedAt: this.deps.clock.now(), gitFilesRenamed: [] }, this.deps.platform);
+    } finally {
+      lock.release();
+    }
     this.kind = { kind: "moved", from: k.from, moveId, how: "confirmed" };
     this.deps.logger.info("你确认了是搬家：旧目录写了 MOVED-TO.json，接着启动", { from: k.from, moveId });
     app.gate.release("confirm_move");
