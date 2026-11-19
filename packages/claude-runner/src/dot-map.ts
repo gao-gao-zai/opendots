@@ -39,6 +39,10 @@ function numOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+function isDotTool(name: string): boolean {
+  return name.startsWith(DOT_TOOL_PREFIX) && name.length > DOT_TOOL_PREFIX.length;
+}
+
 function epochToIso(sec: number): string {
   return new Date(sec > 1e12 ? sec : sec * 1000).toISOString();
 }
@@ -52,6 +56,8 @@ export class DotMapper {
   private readonly blockCount = new Map<string, number>();
   /** tool_use 编号 → Dot 工具的短名字（自带工具是全名）。 */
   private readonly tools = new Map<string, { name: string; builtin: boolean }>();
+  /** 在 content_block_start 就报了 builtin_tool 的 tool_use 编号。 */
+  private readonly early = new Set<string>();
 
   window: number | null = null;
   autoCompactThreshold: number | null = null;
@@ -70,7 +76,7 @@ export class DotMapper {
     if (typeof parent === "string" && parent !== "") return out;
     switch (msg.type) {
       case "stream_event":
-        this.onStream(msg as SdkStreamEvent, out);
+        this.onStream(msg as SdkStreamEvent, turnId, out);
         break;
       case "assistant":
         this.onAssistant(msg as SdkAssistantMessage, turnId, out);
@@ -150,12 +156,21 @@ export class DotMapper {
     s.cacheWrite = Math.max(s.cacheWrite, num(u.cache_creation_input_tokens));
   }
 
-  private onStream(m: SdkStreamEvent, out: RunnerDotEvent[]): void {
+  private onStream(m: SdkStreamEvent, turnId: string | null, out: RunnerDotEvent[]): void {
     const e = m.event;
     switch (e.type) {
       case "message_start":
         if (e.message?.id) this.note(e.message.id, e.message.usage, out);
         return;
+      case "content_block_start": {
+        // 自带工具在这次采样一开始调用就报（参数还没流完），运行时立刻打断，不等它跑起来（m5-spec 2.9）。
+        const b = e.content_block;
+        if (b?.type !== "tool_use" || !b.id || !b.name || isDotTool(b.name) || this.tools.has(b.id)) return;
+        this.tools.set(b.id, { name: b.name, builtin: true });
+        this.early.add(b.id);
+        out.push({ type: "item", turnId, item: { kind: "builtin_tool", nativeId: b.id, text: null, tool: b.name, data: {} } });
+        return;
+      }
       case "message_delta":
         if (this.sample && e.usage) this.note(this.sample.id, e.usage, out);
         return;
@@ -193,8 +208,10 @@ export class DotMapper {
         return b.thinking ? { kind: "reasoning", nativeId: `${msgId}:${idx}`, text: b.thinking, tool: null, data: null } : null;
       case "tool_use": {
         if (!b.id || !b.name) return null;
+        // 流式事件里已经报过的自带工具不再报一次。
+        if (this.early.has(b.id)) return null;
         const input = isRecord(b.input) ? b.input : {};
-        const dot = b.name.startsWith(DOT_TOOL_PREFIX) && b.name.length > DOT_TOOL_PREFIX.length;
+        const dot = isDotTool(b.name);
         const name = dot ? b.name.slice(DOT_TOOL_PREFIX.length) : b.name;
         this.tools.set(b.id, { name, builtin: !dot });
         // 不是 opendots_dot 的工具都算自带工具：说明第 4.4 节没关干净，运行时打断暂停（m5-spec 2.9）。

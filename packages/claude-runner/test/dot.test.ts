@@ -240,6 +240,32 @@ describe("Dot 的轮次", () => {
     expect(x.events().find((e) => e.type === "item")).toMatchObject({ item: { kind: "builtin_tool", tool: "Bash", data: { command: "ls" } } });
   });
 
+  it("自带工具在 content_block_start 就报（参数还没流完），整块到了不再报一次；Dot 的工具照常等整块", async () => {
+    const x = harness();
+    await x.open();
+    await x.call("turn.start", { turnId: "t1", text: "x", uuid: "u1" });
+    x.sim.begin("u1");
+    const start = (id: string, name: string) =>
+      x.sim.q.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name, input: {} } } });
+    x.sim.q.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "msg_1", usage: { input_tokens: 10 } } } });
+    start("tu_b", "Read");
+    start("tu_d", DOT_TOOLS[0]!);
+    await tick(2);
+    expect(x.events().filter((e) => e.type === "item")).toEqual([
+      { type: "item", turnId: "t1", item: { kind: "builtin_tool", nativeId: "tu_b", text: null, tool: "Read", data: {} } },
+    ]);
+    x.sim.sample(
+      "msg_1",
+      [
+        { type: "tool_use", id: "tu_b", name: "Read", input: { file_path: "/etc/passwd" } },
+        { type: "tool_use", id: "tu_d", name: DOT_TOOLS[0], input: {} },
+      ],
+      { input: 10, output: 5 },
+    );
+    await tick(2);
+    expect(x.events().filter((e) => e.type === "item").map((e) => (e.item as { kind: string }).kind)).toEqual(["builtin_tool", "tool_call"]);
+  });
+
   it("有一轮在跑时 turn.start → turnActive；插话带 next 和 client_composed；不是这一轮的 → no_active_turn", async () => {
     const x = harness();
     await x.open();
