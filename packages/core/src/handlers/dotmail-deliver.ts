@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 之间的投递（m2-spec 3.5）：总闸、转交的原始报告单独成条、旧会话、收件方不在线时的提示。
 // 任务单相关的投递（workorder.ts）和 dot_send（dotmail.ts）共用。A 块的文件。
-import { DOT_WORK_MIN_TOOLSET, type Delivery, type DeliveryKind, type Dot } from "@opendots/contracts";
+import { DOT_WORK_MIN_TOOLSET, DeliveryKind, type Delivery, type Dot } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { clip, deliver, notify } from "./helpers.ts";
 import { forwardedReportText, forwardedViaAttrs, type ForwardedVia, type ResolvedReport } from "./workorder-rules.ts";
@@ -37,14 +37,17 @@ export function recipientNote(dot: Dot): string | null {
   return st ? `「${clip(dot.name, 60)}」（${dot.id}）现在${st}，它恢复后才会看到` : null;
 }
 
+/** 总闸计数的投递种类：除了定时任务到点的（m5-spec 7.5："不占 Dot 互相唤醒的名额"）。 */
+const WAKE_COUNTED_KINDS: DeliveryKind[] = DeliveryKind.options.filter((k) => k !== "scheduled_task");
+
 /**
  * Dot 之间的总闸（m2-spec 3.5）：收件方过去一小时收到的 source=dot 投递已有 settings.dots.dotWakesPerHour 条时，
  * 新的这一条（和同一事务里的转交报告）改成 held，不唤醒，随下一批送进去；同时通知你 dot_wake_limited，每个 Dot 每小时最多一条。
- * 转交的报告是 source=agent，不计数。
+ * 转交的报告是 source=agent，不计数。定时任务到点的投递（kind=scheduled_task，来源是指令的作者）也不计数（m5-spec 7.5）。
  */
 export function dotWakeLimited(d: Draft, to: Dot): boolean {
   const limit = d.settings().dots.dotWakesPerHour;
-  const latest = d.find("deliveries", { dotId: to.id, source: "dot" }, { orderBy: "createdAt", desc: true, limit });
+  const latest = d.find("deliveries", { dotId: to.id, source: "dot", kind: WAKE_COUNTED_KINDS }, { orderBy: "createdAt", desc: true, limit });
   if (!hourlyLimitHit(d, latest, limit)) return false;
   const last = d.find("notifications", { dotId: to.id, kind: "dot_wake_limited" }, { orderBy: "createdAt", desc: true, limit: 1 })[0];
   if (!last || !withinLastHour(d, last.createdAt)) {

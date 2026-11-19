@@ -3,9 +3,12 @@
 // 不在轮次里的读数、主动压缩（native）的收尾和补发、对方自己压缩、压缩后第一条真实读数、接替出来的新会话。
 import { CODEX_RUNTIME_ID, TOOLSET_VERSION, type CommandBodyInput, type DotSession } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
+import { Draft } from "../src/draft.ts";
 import { brainNeedsHandover } from "../src/handlers/dot.ts";
+import { dotWakeLimited } from "../src/handlers/dotmail-deliver.ts";
+import { deliver } from "../src/handlers/helpers.ts";
 import { externalUsageLimits } from "../src/handlers/compaction.ts";
-import { CoreSim, MODEL, createDot, notificationsOf } from "./m2-a-helpers.ts";
+import { CoreSim, MODEL, createDot, notificationsOf, setupA } from "./m2-a-helpers.ts";
 import { enableClaude, ensureBuiltin, probeResult } from "./m4-a-helpers.ts";
 
 const CODEX = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: null, effort: null, contextWindow: null } as const;
@@ -428,5 +431,20 @@ describe("额度用完和自带工具的暂停（dot.pause、dot.limit_resume_du
     const n = notificationsOf(s, "dot_builtin_tool");
     expect(n).toHaveLength(1);
     expect(n[0]!.title).toContain("Codex 自带的 commandExecution 工具被调用了");
+  });
+});
+
+describe("Dot 之间的总闸不数定时任务到点的投递（m5-spec 7.5）", () => {
+  it("source=dot、kind=scheduled_task 的投递不占名额；别的 source=dot 投递照样计数", () => {
+    const a = setupA();
+    a.s.run("user", { type: "settings.update", payload: { patch: { dots: { dotWakesPerHour: 2 } } } });
+    const d = new Draft(a.s.state, { now: a.s.now, newId: (k) => a.s.newId(k) });
+    const to = a.s.get("dots", a.spec)!;
+    for (let i = 0; i < 3; i++) deliver(d, { dotId: a.spec, kind: "scheduled_task", source: "dot", text: `到点 ${i}` });
+    expect(dotWakeLimited(d, to)).toBe(false);
+    deliver(d, { dotId: a.spec, kind: "dot_mail", source: "dot", text: "消息 1" });
+    expect(dotWakeLimited(d, to)).toBe(false);
+    deliver(d, { dotId: a.spec, kind: "dot_mail", source: "dot", text: "消息 2" });
+    expect(dotWakeLimited(d, to)).toBe(true);
   });
 });
