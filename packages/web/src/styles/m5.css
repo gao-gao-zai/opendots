@@ -192,3 +192,9 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 .gate .confirm-move-choice .btn { margin-top: 0; }
 .gate .notice p { margin: 0; color: inherit; }
 .gate .notice p + p { margin-top: var(--sp-1); }
+
+/* 维护中页（搬家进行中、接着启动） */
+.gate .maintenance-card { max-width: 560px; width: 100%; }
+.maintenance-wait { display: flex; align-items: center; gap: var(--sp-2); }
+.gate .maintenance-card .move-progress p { margin: 0; }
+.gate .maintenance-card .move-progress .btn { margin-top: 0; }

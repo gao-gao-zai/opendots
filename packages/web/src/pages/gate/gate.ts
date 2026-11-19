@@ -37,6 +37,16 @@ export function gateScreen(gate: Gate | undefined, readOnlyChosen: boolean): { s
 /** 关口没开时多久重拉一次 GET /system。 */
 export const GATE_POLL_MS = 1000;
 
+/** 多久重拉一次 GET /system：关口没开时每秒（连不上时留着的是最后一次拿到的，照样每秒），开着或者服务退出了不拉。 */
+export function gatePollInterval(system: Pick<SystemInfo, "gate"> | undefined, exited: boolean): number | false {
+  return !exited && (gateOf(system) ?? "open") !== "open" ? GATE_POLL_MS : false;
+}
+
+/** 关口从别的状态变回 open：要整个网页重新拉（第一次拿到 GET /system 不算）。 */
+export function reopened(before: Gate | undefined, gate: Gate | undefined): boolean {
+  return gate === "open" && before !== undefined && before !== "open";
+}
+
 /** 你在确认搬家页选了"不是，退出 OpenDots"、服务已经退出：不再每秒重拉（只在这个标签页的内存里）。 */
 export const serviceExited = createStore(false);
 
@@ -46,7 +56,7 @@ export function useGateSystem() {
   return useQuery({
     queryKey: qk.system(),
     queryFn: () => api.get<SystemInfo>("/system"),
-    refetchInterval: (q) => (!serviceExited.get() && (gateOf(q.state.data) ?? "open") !== "open" ? GATE_POLL_MS : false),
+    refetchInterval: (q) => gatePollInterval(q.state.data, serviceExited.get()),
   });
 }
 
@@ -64,7 +74,7 @@ export function useGateReopen(gate: Gate | undefined): void {
   useEffect(() => {
     const before = prev.current;
     prev.current = gate;
-    if (gate === "open" && before !== undefined && before !== "open") {
+    if (reopened(before, gate)) {
       readOnlyChosen.set(false);
       void queryClient.invalidateQueries();
     }

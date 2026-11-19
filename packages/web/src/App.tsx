@@ -4,7 +4,8 @@
 // 里程碑 5（m5-spec 第 8 节）：标题计数和图标红点（lib/titleBadge.ts）、密钥库锁定的通知（lib/gateNotice.ts）、
 // 页内提示（components/Toasts.tsx）也在这里挂一次；系统通知本身由事件流驱动（api/services.ts）。
 // 关口（m5-spec 9.9、10.6、10.8，pages/gate/gate.ts）：锁定时先显示解锁卡片，"先只看看"时照常显示、顶上一条只读横幅、
-// 主区包在 <fieldset disabled> 里（会提交命令的按钮、输入框都置灰）；这个数据目录可能是复制来的时整页是确认搬家页。
+// 主区包在 <fieldset disabled> 里（会提交命令的按钮、输入框都置灰）；这个数据目录可能是复制来的时整页是确认搬家页；
+// 正在搬、正在接着启动时整页是维护中页（服务重启后每秒重连，连上了整个网页重新拉）。
 import { useServices } from "./api/services.ts";
 import { Button } from "./components/Button.tsx";
 import { BrandMark } from "./components/icons.tsx";
@@ -28,6 +29,7 @@ import { SchedulesPage } from "./pages/schedules/SchedulesPage.tsx";
 import { WorkOrdersPage } from "./pages/work-orders/WorkOrdersPage.tsx";
 import { gateOf, gateScreen, useGateReopen, useGateSystem, useReadOnlyChosen } from "./pages/gate/gate.ts";
 import { ConfirmMovePage } from "./pages/gate/ConfirmMovePage.tsx";
+import { MaintenancePage } from "./pages/gate/MaintenancePage.tsx";
 import { GatedMain, UnlockGate } from "./pages/gate/UnlockGate.tsx";
 
 function PairingGate() {
@@ -78,6 +80,7 @@ function Shell({ collapsed, toggleSidebar }: { collapsed: boolean; toggleSidebar
   const { screen, readOnly } = gateScreen(gate, useReadOnlyChosen());
   if (screen === "unlock") return <UnlockGate />;
   if (screen === "confirm_move") return <ConfirmMovePage />;
+  if (screen === "maintenance") return <MaintenancePage />;
   const pages = (
     <>
       {route.page === "dots" && <DotsPage route={route} />}
