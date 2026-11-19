@@ -2,6 +2,7 @@
 // HTTP 层的依赖（由 main.ts 接起来）。
 import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type { ExternalDots } from "../dot/external.ts";
+import type { DataDirService } from "../runtime/data-dir/service.ts";
 import type {
   Clock,
   CommandSink,
@@ -138,4 +139,6 @@ export interface HttpAppDeps {
   externalDots?: ExternalDots;
   /** 令牌在服务端的部分（D 块，http/api-tokens.ts）。 */
   apiTokens?: ApiTokenService;
+  /** 数据目录的现状、检查、搬家、确认搬家、删旧目录（E 块，runtime/data-dir/service.ts、http/data-dir.ts）。不给时这些路由 404。 */
+  dataDir?: DataDirService;
 }

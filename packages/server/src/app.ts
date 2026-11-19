@@ -87,6 +87,7 @@ import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 import { StartupCheckError, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { GateController } from "./runtime/gate.ts";
+import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
 export const VERSION = "0.1.0";
@@ -165,6 +166,11 @@ export interface OpenDotsOptions {
    * 直接是解锁状态，不用再输口令；对不上就清零、照常锁定。这个 Buffer 归新服务管（用完清零）。
    */
   unlockedKey?: Buffer | null;
+  /**
+   * 数据目录搬家（E2，m5-spec 第 10 节）：main.ts 给配置目录、来源、主密钥怎么算、怎么退出。不给时不认搬家、不能搬家
+   * （测试里的默认），数据目录服务只给 GET /data-dir 的现状。
+   */
+  dataDirContext?: DataDirContext | null;
 }
 
 /**
@@ -228,6 +234,8 @@ export interface OpenDots {
   pairing: PairingManager | null;
   /** 服务的关口（m5-spec 10.8）：HTTP 的中间件按它挡请求。E2 的 confirm_move 用 gate.hold("confirm_move")。 */
   readonly gateControl: GateController;
+  /** 数据目录的现状、搬家、善后（E2，runtime/data-dir/service.ts）。 */
+  readonly dataDirService: DataDirService;
   /** 现在的关口。 */
   gate(): Gate;
   /**
@@ -321,8 +329,23 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const db = openDatabase(paths.dbFile);
   ensureProjections(db);
+  const store = new SqliteStore(db);
+  // 数据目录（E2）：认搬家、手动搬家时把旧目录对应的主密钥复制过来（m5-spec 10.5 第 2 点、10.6），要在核对主密钥之前
+  const dataDirSvc = new DataDirService({
+    paths,
+    db,
+    store,
+    // git 在后面才建；服务只在善后、搬家时用它
+    git: () => git,
+    clock,
+    logger,
+    platform,
+    hostEnv,
+    context: opts.dataDirContext ?? null,
+  });
   // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
   try {
+    dataDirSvc.prepareOnOpen();
     assertMasterKeyPresent({
       keyFile: paths.masterKeyFile,
       storedSecrets: db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0,
@@ -332,7 +355,6 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     db.close();
     throw e;
   }
-  const store = new SqliteStore(db);
   const effectStore = new SqliteEffectStore(db.raw);
   const output = new MemoryOutputFeed();
   // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
@@ -351,6 +373,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   // 关口（m5-spec 10.8）：startLocked → unlock → open；quiesce、stop 设为 maintenance。
   const gate = new GateController();
+  // 数据目录像是复制来的：停在 confirm_move，等你在网页上确认（m5-spec 10.6）
+  if (dataDirSvc.needsConfirm) gate.hold("confirm_move");
   // quiesce() 做完以后不再提交任何命令（m5-spec 10.3 第 2 步"静默以后库里不再写"）：决策之前就拒绝，不写回执、不写事件。
   let commandsBlocked = false;
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
@@ -575,7 +599,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       .map((r) => r.claude?.configDir ?? null)
       .filter((d): d is string => !!d);
   // 拒绝读取清单加上外部程序的令牌文件目录（m5-spec 5.9，D 块的 denyReadWithClientTokens）。
-  const denyRead = () => denyReadWithClientTokens({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs() });
+  // 还在的旧数据目录（带 MOVED-TO.json）整个拒绝读取（m5-spec 10.5 第 8 点，E2）。
+  const denyRead = () =>
+    denyReadWithClientTokens({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra() });
 
   const supervisor = new AgentSupervisor(
     {
@@ -862,6 +888,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     return {
       version: VERSION,
       dataDir: paths.dataDir,
+      dataDirInfo: dataDirSvc.info(),
       platform,
       checks: {
         node: { version: nodeVersion, ok: nodeVersionOk(nodeVersion) },
@@ -997,6 +1024,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       externalDots,
       apiTokens,
       gate: () => gate.gate(),
+      dataDir: dataDirSvc,
       logger,
     });
     app.http = await startHttpServer(httpApp, port);
@@ -1005,6 +1033,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   /** 第 6 步（m5-spec 9.9），从 m1-spec 5.8 第 2 步接着做。 */
   const runOpenStage = async (): Promise<void> => {
+    // 1. 搬过家的善后（m5-spec 10.5：对账之前、密钥库已解锁时；E2）。
+    await dataDirSvc.aftercare();
     // 2. 对账（5.8 第 2–8 步）。
     const rec = await bus.submit({
       commandId: ids.reconcile(startedAt),
@@ -1149,6 +1179,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     http: null,
     pairing: null,
     gateControl: gate,
+    dataDirService: dataDirSvc,
     gate: () => gate.gate(),
     restartRequested,
 
@@ -1237,6 +1268,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
     systemInfo,
   };
+  dataDirSvc.attach({ gate, quiesce: () => app.quiesce(), requestRestart: (r) => app.requestRestart(r), unlock: () => app.unlock(), submit: (c) => bus.submit(c), denyRead });
   return app;
 }
 

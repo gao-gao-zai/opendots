@@ -6,11 +6,15 @@
 // 里程碑 5（m5-spec 10.3 第 8 步）：一个进程里可以先后跑多个服务（runtime/service-loop.ts）：搬家后在同一个进程里用新目录重启，
 // 端口不变，日志文件、崩溃日志跟着换到新目录。口令模式下启动后先锁定，在网页上解锁（m5-spec 9.9）。
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
 import { resolvePaths } from "./runtime/basics.ts";
-import { defaultDataDir, defaultMasterKeyFile, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
+import { defaultMasterKeyFile, MASTER_KEY_ENV, masterKeyConfigDir, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
+import { KeyPlacementConflict } from "./runtime/data-dir/keys.ts";
+import { DataDirStartupError, samePath, type DataDirSource } from "./runtime/data-dir/location.ts";
+import { resolveStartupDataDir } from "./runtime/data-dir/startup.ts";
 import { installCrashHandlers } from "./runtime/crash-log.ts";
 import { createFileLogger, type FileLogger } from "./runtime/file-logger.ts";
 import { InstanceLockedError } from "./runtime/instance-lock.ts";
@@ -34,6 +38,7 @@ function portFromEnv(): number {
 /** 已知的启动失败（数据目录被占用、自检没通过、主密钥冲突或不见了、主密钥编号对不上）：只打印原因，不打印调用栈。 */
 function startupFailure(e: unknown): string | null {
   if (e instanceof InstanceLockedError || e instanceof StartupCheckError || e instanceof MasterKeyConflictError || e instanceof MasterKeyMissingError) return e.message;
+  if (e instanceof DataDirStartupError || e instanceof KeyPlacementConflict) return e.message;
   if (e instanceof VaultStateError) return e.message;
   if (e instanceof Error && e.name === "VaultKeyMismatchError") return e.message;
   return null;
@@ -43,8 +48,24 @@ let appRef: OpenDots | null = null;
 // 晚绑定：服务建好之后才有密钥库；锁定时没有任何密钥值，原样返回。
 const redact = (t: string) => (appRef ? appRef.vault.redactText(t) : t);
 
-const initialDataDir = process.env.OPENDOTS_DATA_DIR || defaultDataDir();
+// 数据目录（m5-spec 10.1，E2）：先按搬家记录补完或回滚没做完的搬家，再按 OPENDOTS_DATA_DIR → 指针 → 默认定下来，
+// 确认能在上面启动（没有 MOVED-TO.json、RELOCATING.json）。日志还没地方写：只打到终端。
+const configDir = masterKeyConfigDir();
+const initial = (() => {
+  try {
+    return resolveStartupDataDir({ env: process.env, home: homedir(), configDir, log: (msg, extra) => console.log(msg, extra ?? "") });
+  } catch (e) {
+    const known = startupFailure(e);
+    if (!known) throw e;
+    console.error(`OpenDots 没有启动：${known}`);
+    process.exit(1);
+  }
+})();
+const initialDataDir = initial.dataDir;
 const initialPaths = resolvePaths(initialDataDir, defaultMasterKeyFile(initialDataDir));
+/** 这一轮的数据目录从哪来：搬家后同进程重启到新目录的，是指针。 */
+let currentSource: DataDirSource = initial.source;
+let currentDataDir = initialDataDir;
 
 /** 日志跟着这一轮的数据目录走（m5-spec 10.3 第 8 步）。 */
 let uninstallCrash = installCrashHandlers({ dir: initialPaths.logsDir, redact, version: VERSION });
@@ -103,6 +124,8 @@ async function main(): Promise<void> {
     create: (round) => {
       useLogsDir(resolvePaths(round.dataDir, round.masterKeyFile).logsDir);
       if (round.round > 0) fileLog.info("同进程重启", { reason: round.reason, dataDir: round.dataDir });
+      if (!samePath(round.dataDir, currentDataDir, process.platform)) currentSource = "pointer";
+      currentDataDir = round.dataDir;
       const app = createOpenDots({
         dataDir: round.dataDir,
         masterKeyFile: round.masterKeyFile,
@@ -110,6 +133,20 @@ async function main(): Promise<void> {
         staticDir,
         logger,
         unlockedKey: round.unlockedKey,
+        dataDirContext: {
+          configDir,
+          source: currentSource,
+          masterKeyFileFor: (dir) => defaultMasterKeyFile(dir),
+          masterKeyFromEnv: !!process.env[MASTER_KEY_ENV],
+          // confirm_move 选"不是"、搬家出了收拾不了的意外：照收到信号一样关掉服务退出
+          requestExit: (reason) => {
+            if (shuttingDown) return;
+            shuttingDown = true;
+            console.log(`${reason}，正在关闭……`);
+            fileLog.info("退出", { reason });
+            resolveShutdown(reason);
+          },
+        },
       });
       appRef = app;
       return app;
