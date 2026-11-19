@@ -46,6 +46,8 @@ export {
   CODEX_DOT_CAPABILITIES,
   CodexDotOpenError,
   CodexDotSession,
+  UNSEEN_TOOL,
+  UnseenToolDetector,
   createCodexDotDriver,
   isMissingThreadError,
   toolResultData,
@@ -56,6 +58,7 @@ export {
   type CodexDotSessionOptions,
   type DotTimers,
   type DotToolCheckRequest,
+  type UnseenToolSignal,
 } from "./dot-driver.ts";
 export {
   DOT_FEATURES_FORCED,
