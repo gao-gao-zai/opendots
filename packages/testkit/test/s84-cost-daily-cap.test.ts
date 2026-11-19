@@ -89,7 +89,7 @@ test("场景 84：开始前今天的花费已经到了日上限：不开始自�
   expect(faux.payloadsOf("summary_in_prefix")).toHaveLength(0);
   expect(sc.get("dots", dot)).toMatchObject({ status: "paused", pauseReason: "daily_cost", compacting: false, currentSessionId: old });
   const paused = sc.find("notifications", { dotId: dot, kind: "dot_auto_paused" });
-  expect(paused.map((n) => n.body)).toEqual(["今天的花费达到上限（失控保护，3.7），没有开始压缩。检查对话后可以恢复。"]);
+  expect(paused.map((n) => n.body)).toEqual(["今天的花费达到上限（失控保护），没有开始压缩。检查对话后可以恢复。"]);
   // 暂停是 dot.compact 自己做的（发起压缩时查日上限），不是运行时另发的 dot.pause
   expect(receiptsOf(sc, "dot.compact").map((r) => r.status)).toEqual(["accepted"]);
   expect(receiptsOf(sc, "dot.pause")).toHaveLength(0);
@@ -113,7 +113,7 @@ test("场景 84：日上限到了时供应商报超长：紧急压缩同样不�
   expect(faux.payloadsOf("summary_serialized")).toHaveLength(0);
   expect(sc.get("dots", dot)).toMatchObject({ status: "paused", pauseReason: "daily_cost", compacting: false });
   const paused = sc.find("notifications", { dotId: dot, kind: "dot_auto_paused" });
-  expect(paused.map((n) => n.body)).toEqual(["今天的花费达到上限（失控保护，3.7），没有开始压缩。检查对话后可以恢复。"]);
+  expect(paused.map((n) => n.body)).toEqual(["今天的花费达到上限（失控保护），没有开始压缩。检查对话后可以恢复。"]);
   expect(sc.find("notifications", { dotId: dot, kind: "context_full" })).toHaveLength(0);
 });
 

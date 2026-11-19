@@ -932,7 +932,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         agentId: null,
         workOrderId: null,
         title: `${dot.name} 已自动暂停`,
-        body: `${why}（失控保护，3.7）。检查对话后可以恢复。`,
+        body: `${why}（失控保护）。检查对话后可以恢复。`,
         createdAt: d.now,
         readAt: null,
       });

@@ -46,9 +46,9 @@ type H = Pick<
 
 /** 自动暂停的通知里写的原因（花费上限的 monthly_cost、total_cost 走 budget.ts，不用这里的话）。 */
 const AUTO_PAUSE_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
-  runaway_tool_calls: "这一批工具调用次数超过上限（失控保护，3.7）",
-  runaway_model_requests: "这一批模型请求次数超过上限（失控保护，3.7）",
-  daily_cost: "今天的花费达到上限（失控保护，3.7）",
+  runaway_tool_calls: "这一批工具调用次数超过上限（失控保护）",
+  runaway_model_requests: "这一批模型请求次数超过上限（失控保护）",
+  daily_cost: "今天的花费达到上限（失控保护）",
   monthly_cost: "这个月的花费达到上限",
   total_cost: "平台总的花费达到上限",
   // 里程碑 5（m5-spec 2.14、2.15）：外部大脑的额度用完、调了自带工具。A 块。

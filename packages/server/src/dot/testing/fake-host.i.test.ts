@@ -107,7 +107,7 @@ describe("FakeHost 的 dot.pause 照 core 通知你（m1-spec 3.7）", () => {
       dotId: a,
       status: "unread",
       title: "前端 Dot 已自动暂停",
-      body: "今天的花费达到上限（失控保护，3.7）。检查对话后可以恢复。",
+      body: "今天的花费达到上限（失控保护）。检查对话后可以恢复。",
     });
     expect(host.store.get("dots", a)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
     // 已经暂停了：不再通知

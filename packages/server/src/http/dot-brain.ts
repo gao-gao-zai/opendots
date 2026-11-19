@@ -73,9 +73,9 @@ export function brainLabels(
   const checkText = !codex
     ? ""
     : check === null
-      ? `${v} 还没有核对过自带工具（dotToolCheck），核对过才开会话。`
+      ? `${v} 还没有核对过自带工具，核对过才开会话。`
       : check.ok
-        ? `${check.version ? `Codex ${check.version}` : v} 在本机按你的配置模拟核对过（dotToolCheck，${check.checkedAt}），只剩 Dot 的工具。`
+        ? `${check.version ? `Codex ${check.version}` : v} 在本机按你的配置模拟核对过，只剩 Dot 的工具。`
         : `${toolCheckProblemText(check, version)}。`;
   return [
     { rule: "Dot 只拿到 OpenDots 的工具，按身份分发", guarantee: "platform", text: "MCP 这边平台强制（Dot 的 MCP 服务，凭据绑定会话）" },
@@ -95,12 +95,12 @@ export function brainLabels(
       : {
           rule: "不执行命令、不改文件、不读源码",
           guarantee: "platform",
-          text: "tools: [] 加 dontAsk 加 disallowedTools，开会话和每一轮都在真实进程上核对，不符就不开；工作目录是空的",
+          text: "关掉了全部自带工具，只留 OpenDots 的工具；开会话和每一轮都在真实进程上核对，不符就不开；工作目录是空的",
         },
-    { rule: "只读结构和文档", guarantee: "platform", text: "只有 workspace_read，由 OpenDots 执行 D-99 的限制" },
+    { rule: "只读结构和文档", guarantee: "platform", text: "只能用 OpenDots 的读取工具，由 OpenDots 限制：只读目录结构和文档，不读源码" },
     codex
       ? { rule: "@路径、斜杠命令不展开", guarantee: "not_applicable", text: "不适用" }
-      : { rule: "@路径、斜杠命令不展开", guarantee: "platform", text: "每条消息带 client_composed" },
+      : { rule: "@路径、斜杠命令不展开", guarantee: "platform", text: "每条消息都标明是程序发的，CLI 不展开 @路径、不执行斜杠命令" },
     { rule: "只认来源为\"你\"的指令", guarantee: "best_effort", text: codex ? "只靠提示词" : "只靠提示词；插话带 CLI 的\"用户发了新消息\"包装" },
     ...(codex && userInstructions ? [userInstructionsLabel(userInstructions)] : []),
     {

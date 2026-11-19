@@ -152,7 +152,7 @@ export const compactionHandlers: H = {
         // 已经暂停的不再暂停一次（没有事件可写），照"到了上限"拒绝。
         if (dot.status === "paused") reject("limit_exceeded", "今天的花费达到上限，没有开始压缩");
         noteDotHealthChange(d, dot, d.update("dots", dot.id, { status: "paused", pauseReason: "daily_cost" }));
-        notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, "今天的花费达到上限（失控保护，3.7），没有开始压缩。检查对话后可以恢复。", {
+        notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, "今天的花费达到上限（失控保护），没有开始压缩。检查对话后可以恢复。", {
           dotId: dot.id,
         });
         d.result = { compactionId: null, status: "paused" };
