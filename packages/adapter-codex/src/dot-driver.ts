@@ -32,6 +32,13 @@
 //   elicitation）一律先回拒绝，request_user_input 和 item/tool/call 回 -32601，然后推 builtin_tool（tool 是请求的方法名，
 //   data 是请求参数；对应的条目已经推过 builtin_tool 的不再推）。不推 builtin_tool 的条目：userMessage、agentMessage、
 //   reasoning、contextCompaction、opendots_dot 的 mcpToolCall、hookPrompt、functionCallOutput。
+// - 推断出来的 builtin_tool（tool 是 UNSEEN_TOOL，nativeId 为 null）：有的自带工具在 0.169.0 上不出任何条目，比如代码模式的
+//   `exec`（模型目录被盖过时才会有，第 3.3 节"核对不到的"）。按采样边界间接看（UnseenToolDetector）：同一轮里一次采样结束
+//   （exact 的读数）时既没有 agentMessage、也没有 opendots_dot 的 mcpToolCall，后面却又采样了一次，说明中间跑了一个看不见的
+//   工具。在看出"又采样了一次"时推（下一次采样的第一个推理或文字条目、或者下一条 exact 读数），每轮最多一次。这是事后的：
+//   工具已经跑完了，运行时只能打断后面的采样。多报的：模型调了不存在的工具（Codex 回 "unsupported call"、再采样一次，
+//   通知和真的 exec 一模一样，离线核对过）也会报出来。漏的：同一次采样里先有文字（"我来查一下"）再调看不见的工具；
+//   中间插进了输入（插话、钩子）；中间有重试（error 带 willRetry）；上游不给用量；调完工具后的那次请求直接失败、这一轮结束。
 // - usage：每条 thread/tokenUsage/updated 一条，读 last 不读 total。window 是 modelContextWindow，autoCompactLimit 是下发的阈值
 //   （没下发为 null）。quality：
 //   · replay：这条读数的 turnId 不是本进程里开过的轮次（恢复后立刻推的那条就是这样）；
@@ -241,6 +248,113 @@ export function toolResultData(item: McpItem): { content: string; isError: boole
   return { content, isError };
 }
 
+/** 推断出来的、不出条目的自带工具的名字（builtin_tool 的 tool）。 */
+export const UNSEEN_TOOL = "unseen_tool";
+
+const UNSEEN_TOOL_TEXT =
+  "推断：一次模型采样既没有文字也没有调 Dot 的工具，却接着又采样了一次。中间要么跑了一个不出条目的自带工具（比如代码模式的 exec），要么模型调了一个不存在的工具（Codex 回 unsupported call，什么也没跑），驱动分不清";
+
+/**
+ * 看不见的工具的间接检测（m5-spec 2.16、3.3、V44）。按一轮里收到的信号：
+ * - answer：agentMessage；reasoning：推理条目（它解释不了"还要再采样"）；
+ * - tool：opendots_dot 的 mcpToolCall、functionCallOutput（看得见的工具调用）；
+ * - input：userMessage、hookPrompt（插话、钩子补进来的输入，会让 Codex 再采样一次）；
+ * - compaction：contextCompaction；
+ * - sample_end：exact 的读数（一次采样结束）；retry：error 带 willRetry（同一次采样重来，不算后续采样）；
+ * - reported：这一轮已经推过 builtin_tool（看得见的自带工具或审批请求），不再推断。
+ * 规则：一次采样结束时既没有 answer 也没有 tool，就记下"待定"；待定时又看到下一次采样（answer、reasoning、或者又一个
+ * sample_end）就推断出来（返回 true，每轮最多一次）。tool 按条目编号只算第一次看到的那次（开始；慢工具的完成落在下一次采样里，
+ * 不算下一次的）；待定时第一次看到 tool，当作上一次采样的工具晚开始了。看到 input、retry 就当作这次再采样有别的原因。
+ * 这几种都取消待定。漏报优先于误报：误报会打断并暂停 Dot。
+ */
+export type UnseenToolSignal = "answer" | "reasoning" | "tool" | "input" | "compaction" | "sample_end" | "retry" | "reported";
+
+export class UnseenToolDetector {
+  /** 上一次 sample_end 之后有没有能解释"还要再采样"的条目。 */
+  private explained = false;
+  /** 上一次采样结束时没有解释，等着看后面还有没有采样。 */
+  private pending = false;
+  private done = false;
+  /** 看到过的 tool 条目。 */
+  private readonly toolsSeen = new Set<string>();
+
+  /** 一轮开始、结束时调。 */
+  reset(): void {
+    this.explained = false;
+    this.pending = false;
+    this.done = false;
+    this.toolsSeen.clear();
+  }
+
+  /** itemId：条目的编号（tool 用来认出同一个条目的开始和完成）。 */
+  observe(signal: UnseenToolSignal, itemId: string | null = null): boolean {
+    if (this.done) return false;
+    switch (signal) {
+      case "reported":
+        this.done = true;
+        return false;
+      case "answer":
+        if (this.pending) return this.fire();
+        this.explained = true;
+        return false;
+      case "reasoning":
+        return this.pending ? this.fire() : false;
+      case "tool":
+        if (itemId !== null) {
+          if (this.toolsSeen.has(itemId)) return false;
+          this.toolsSeen.add(itemId);
+        }
+        if (this.pending) this.pending = false;
+        else this.explained = true;
+        return false;
+      case "input":
+      case "retry":
+        this.pending = false;
+        return false;
+      case "compaction":
+        this.explained = true;
+        return false;
+      case "sample_end":
+        if (this.pending) return this.fire();
+        this.pending = !this.explained;
+        this.explained = false;
+        return false;
+    }
+  }
+
+  private fire(): boolean {
+    this.done = true;
+    this.pending = false;
+    return true;
+  }
+}
+
+/** 条目对应的信号；看得见的自带工具返回 null（调用方按 builtin_tool 推，再报 reported）。 */
+function unseenSignalOf(item: ThreadItem): UnseenToolSignal | null {
+  switch (item.type) {
+    case "agentMessage":
+      return "answer";
+    case "reasoning":
+      return "reasoning";
+    case "userMessage":
+    case "hookPrompt":
+      return "input";
+    case "contextCompaction":
+      return "compaction";
+    case "functionCallOutput":
+      return "tool";
+    case "mcpToolCall":
+      return item.server === DOT_MCP_SERVER_NAME ? "tool" : null;
+    default:
+      return null;
+  }
+}
+
+/** exact 的读数（一次真实的采样结束）：last.inputTokens > 0。 */
+function isSampleEnd(p: NotificationParams<"thread/tokenUsage/updated">): boolean {
+  return p.tokenUsage.last.inputTokens > 0;
+}
+
 type Listener = (e: DotBrainEvent) => void;
 
 interface PendingDeliver {
@@ -253,6 +367,8 @@ interface SummaryRun {
   turnId: string | null;
   texts: string[];
   builtin: string | null;
+  /** 临时线程里看不见的工具（同一套间接检测）。 */
+  unseen: UnseenToolDetector;
   settle: ((outcome: { status: string; message: string | null }) => void) | null;
   fail: ((e: Error) => void) | null;
 }
@@ -305,6 +421,7 @@ export class CodexDotSession implements DotBrainSession {
   private readonly toolCallsEmitted = new Set<string>();
   private held: DotBrainEvent[] = [];
   private readonly builtinEmitted = new Set<string>();
+  private readonly unseen = new UnseenToolDetector();
 
   private compaction: { itemId: string; turnId: string; pre: number | null; post: number | null } | null = null;
   private readonly compactionTurns = new Set<string>();
@@ -508,7 +625,7 @@ export class CodexDotSession implements DotBrainSession {
     if (this.connection.isClosed) throw new RpcClosedError();
     const base = this.threadInput;
     if (!base) throw new Error("线程还没有打开");
-    const run: SummaryRun = { threadId: null, turnId: null, texts: [], builtin: null, settle: null, fail: null };
+    const run: SummaryRun = { threadId: null, turnId: null, texts: [], builtin: null, unseen: new UnseenToolDetector(), settle: null, fail: null };
     this.summary = run;
     const done = new Promise<{ status: string; message: string | null }>((resolve, reject) => {
       run.settle = resolve;
@@ -626,6 +743,7 @@ export class CodexDotSession implements DotBrainSession {
     if (!this.startedTurns.has(turnId)) {
       this.startedTurns.add(turnId);
       this.retryAttempt = 0;
+      this.unseen.reset();
       this.emit({ type: "turn.started" });
     }
   }
@@ -655,7 +773,10 @@ export class CodexDotSession implements DotBrainSession {
         return this.onRateLimits(n.params as NotificationParams<"account/rateLimits/updated">);
       case "error": {
         const p = n.params as NotificationParams<"error">;
-        if (p.willRetry) this.emit({ type: "retrying", attempt: ++this.retryAttempt });
+        if (p.willRetry) {
+          this.unseen.observe("retry");
+          this.emit({ type: "retrying", attempt: ++this.retryAttempt });
+        }
         return;
       }
       case "configWarning":
@@ -682,6 +803,7 @@ export class CodexDotSession implements DotBrainSession {
     this.completedTurns.add(id);
     if (!this.startedTurns.has(id)) this.bindTurn(id);
     if (this.activeTurn === id) this.activeTurn = null;
+    this.unseen.reset();
     this.flushHeld();
     this.openCalls.clear();
     if (this.compaction && this.compaction.turnId === id) {
@@ -704,6 +826,7 @@ export class CodexDotSession implements DotBrainSession {
 
   private onItemStarted(p: NotificationParams<"item/started">): void {
     const item = p.item;
+    this.noteUnseen(p.turnId, unseenSignalOf(item), item.id);
     if (item.type === "mcpToolCall" && item.server === DOT_MCP_SERVER_NAME) return this.emitToolCall(item);
     if (item.type === "contextCompaction") {
       if (!this.compaction) this.compaction = { itemId: item.id, turnId: p.turnId, pre: this.lastExactContext, post: null };
@@ -724,11 +847,19 @@ export class CodexDotSession implements DotBrainSession {
     const name = builtinName(item);
     if (name === null || this.builtinEmitted.has(item.id)) return;
     this.builtinEmitted.add(item.id);
+    this.unseen.observe("reported");
     this.emitItem({ kind: "builtin_tool", nativeId: item.id, text: builtinText(item), tool: name, data: item });
+  }
+
+  /** 看不见的工具的间接检测（UnseenToolDetector）：只看进行中的这一轮。看出来了推 builtin_tool（nativeId 为 null）。 */
+  private noteUnseen(turnId: string, signal: UnseenToolSignal | null, itemId: string | null = null): void {
+    if (signal === null || turnId !== this.activeTurn || !this.unseen.observe(signal, itemId)) return;
+    this.emitItem({ kind: "builtin_tool", nativeId: null, text: UNSEEN_TOOL_TEXT, tool: UNSEEN_TOOL, data: { inferred: true, turnId } });
   }
 
   private onItemCompleted(p: NotificationParams<"item/completed">): void {
     const item = p.item;
+    this.noteUnseen(p.turnId, unseenSignalOf(item), item.id);
     switch (item.type) {
       case "userMessage":
         return this.onUserMessage(item);
@@ -784,6 +915,7 @@ export class CodexDotSession implements DotBrainSession {
     else if (this.compaction !== null || !(last.inputTokens > 0)) quality = "estimate";
     else quality = "exact";
     const exact = quality === "exact";
+    if (exact) this.noteUnseen(p.turnId, "sample_end");
     const contextTokens = exact ? last.totalTokens : last.totalTokens > 0 ? last.totalTokens : null;
     if (exact) this.lastExactContext = last.totalTokens;
     if (this.compaction !== null && last.inputTokens === 0 && last.totalTokens > 0) this.compaction.post = last.totalTokens;
@@ -825,11 +957,23 @@ export class CodexDotSession implements DotBrainSession {
         const p = n.params as NotificationParams<"item/started">;
         const item = p.item;
         if (n.method === "item/completed" && item.type === "agentMessage") run.texts.push(item.text);
-        const b = item.type === "mcpToolCall" ? `mcp:${item.server}/${item.tool}` : builtinName(item);
-        if (b !== null && run.builtin === null) {
-          run.builtin = b;
-          if (run.threadId && run.turnId) void this.connection.request("turn/interrupt", { threadId: run.threadId, turnId: run.turnId }).catch(() => {});
+        // 临时线程不挂 MCP：任何 mcpToolCall 都算自带工具。
+        const signal = item.type === "mcpToolCall" ? null : unseenSignalOf(item);
+        if (signal !== null) {
+          if (run.unseen.observe(signal, item.id)) this.summaryBuiltin(run, UNSEEN_TOOL);
+          return;
         }
+        const b = item.type === "mcpToolCall" ? `mcp:${item.server}/${item.tool}` : builtinName(item);
+        if (b !== null) this.summaryBuiltin(run, b);
+        return;
+      }
+      case "thread/tokenUsage/updated": {
+        const p = n.params as NotificationParams<"thread/tokenUsage/updated">;
+        if (isSampleEnd(p) && run.unseen.observe("sample_end")) this.summaryBuiltin(run, UNSEEN_TOOL);
+        return;
+      }
+      case "error": {
+        if ((n.params as NotificationParams<"error">).willRetry) run.unseen.observe("retry");
         return;
       }
       case "turn/completed": {
@@ -841,6 +985,14 @@ export class CodexDotSession implements DotBrainSession {
       default:
         return;
     }
+  }
+
+  /** 临时线程里出现了自带工具：记下第一个，打断那一轮。 */
+  private summaryBuiltin(run: SummaryRun, name: string): void {
+    if (run.builtin !== null) return;
+    run.builtin = name;
+    run.unseen.observe("reported");
+    if (run.threadId && run.turnId) void this.connection.request("turn/interrupt", { threadId: run.threadId, turnId: run.turnId }).catch(() => {});
   }
 
   private onServerRequest(req: InboundRequest): void {
@@ -879,6 +1031,7 @@ export class CodexDotSession implements DotBrainSession {
     }
     if (itemId !== null && this.builtinEmitted.has(itemId)) return;
     if (itemId !== null) this.builtinEmitted.add(itemId);
+    this.unseen.observe("reported");
     this.emitItem({ kind: "builtin_tool", nativeId: itemId, text: typeof p.command === "string" ? p.command : null, tool: req.method, data: req.params });
   }
 

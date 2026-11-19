@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { DotBrainEvent, DotBrainOpenInput, DotToolCheck, ManagedChild, ProcessManager, SpawnSpec } from "@opendots/contracts";
 import { dotConfigFingerprint } from "./dot-config.ts";
-import { CODEX_DOT_CAPABILITIES, CodexDotOpenError, createCodexDotDriver, type CodexDotDriverDeps, type DotToolCheckRequest } from "./dot-driver.ts";
+import { CODEX_DOT_CAPABILITIES, CodexDotOpenError, UNSEEN_TOOL, createCodexDotDriver, type CodexDotDriverDeps, type DotToolCheckRequest } from "./dot-driver.ts";
 
 interface Frame {
   id?: number | string;
@@ -384,5 +384,113 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
     expect(t.codex.sent.filter((f) => f.method === "thread/unsubscribe").map((f) => f.params!.threadId)).toEqual(["thr_tmp"]);
     // 临时线程里的事不推给运行时。
     expect(t.events).toEqual([]);
+  });
+
+  // A-LOCK-1：代码模式的 exec 在 0.169.0 上不出任何条目，只能按采样边界间接看。下面的通知顺序照离线的真 codex 0.169.0 抓到的写
+  // （testkit/e2e/m5-checks/codex/dot-driver-real.ts 在真 codex 上跑同样几种轮次）。
+  describe("看不见的工具：一次采样没有文字、没有 Dot 工具，后面又采样了一次，推断出 builtin_tool", () => {
+    type Step = "user" | "steer" | "answer" | "reasoning" | "mcp" | "mcpStart" | "mcpEnd" | "usage" | "estimate" | "retry" | "compaction" | "command";
+    async function turns(script: Step[][]) {
+      let turnNo = 0;
+      const t = await opened({ "turn/start": () => ({ turn: { id: `turn_${++turnNo}` } }) });
+      const perTurn: string[][] = [];
+      for (const [i, steps] of script.entries()) {
+        const turnId = `turn_${i + 1}`;
+        const n = (method: string, params: object) => t.codex.push({ method, params: { threadId: "thr_1", turnId, ...params } });
+        t.events.splice(0);
+        await t.session.deliver(`第 ${i + 1} 轮`, "turn");
+        steps.forEach((s, k) => {
+          const id = `${s}_${k}`;
+          const both = (item: object) => (n("item/started", { item }), n("item/completed", { item }));
+          if (s === "user") both({ type: "userMessage", id, content: [{ type: "text", text: `第 ${i + 1} 轮` }] });
+          else if (s === "steer") both({ type: "userMessage", id, content: [{ type: "text", text: "插话" }] });
+          else if (s === "answer") both({ type: "agentMessage", id, text: "好" });
+          else if (s === "reasoning") both({ type: "reasoning", id, summary: ["想"], content: [] });
+          else if (s === "mcp") both({ type: "mcpToolCall", id, server: "opendots_dot", tool: "capabilities", arguments: {}, status: "completed", result: { content: [] }, error: null });
+          // 慢工具：开始在这次采样的读数之前，完成在读数之后（同一个编号）。
+          else if (s === "mcpStart" || s === "mcpEnd") {
+            const item = { type: "mcpToolCall", id: `slow_${i}`, server: "opendots_dot", tool: "capabilities", arguments: {}, status: s === "mcpStart" ? "inProgress" : "completed", result: s === "mcpStart" ? null : { content: [] }, error: null };
+            n(s === "mcpStart" ? "item/started" : "item/completed", { item });
+          }
+          else if (s === "command") both({ type: "commandExecution", id, command: "ls" });
+          else if (s === "compaction") both({ type: "contextCompaction", id });
+          else if (s === "usage") n("thread/tokenUsage/updated", usage(30_000 + k, 30_200 + k));
+          else if (s === "estimate") n("thread/tokenUsage/updated", usage(0, 9_000));
+          else n("error", { error: { message: "stream disconnected", codexErrorInfo: null, additionalDetails: null }, willRetry: true });
+        });
+        n("turn/completed", { turn: { id: turnId, status: "completed", error: null, items: [] } });
+        perTurn.push(t.events.map((e) => (e.type === "item" ? `item:${e.item.kind}${e.item.kind === "builtin_tool" ? `:${String(e.item.tool)}` : ""}` : e.type)));
+      }
+      return { ...t, perTurn };
+    }
+    const unseen = (kinds: string[]) => kinds.filter((k) => k === `item:builtin_tool:${UNSEEN_TOOL}`).length;
+
+    it("exec（真 codex：这次采样什么条目都没有，只有读数）：在下一次采样的文字条目开始时推，tool 是 unseen_tool，nativeId 为 null，每轮一次", async () => {
+      const t = await turns([
+        ["user", "usage", "answer", "usage"],
+        ["user", "reasoning", "usage", "reasoning", "answer", "usage"],
+        ["user", "usage", "mcp", "usage", "answer", "usage"],
+        ["user", "usage", "usage", "answer", "usage"],
+        // 慢的 Dot 工具（完成落在下一次采样里）之后紧跟一次看不见的：慢工具的完成不替下一次采样解释。
+        ["user", "mcpStart", "usage", "mcpEnd", "usage", "answer", "usage"],
+      ]);
+      expect(t.perTurn[0]).toEqual(["turn.started", "delivered", "usage", `item:builtin_tool:${UNSEEN_TOOL}`, "item:assistant_text", "usage", "turn.ended"]);
+      expect(t.perTurn[1]).toEqual(["turn.started", "delivered", "item:reasoning", "usage", `item:builtin_tool:${UNSEEN_TOOL}`, "item:reasoning", "item:assistant_text", "usage", "turn.ended"]);
+      // exec 之后紧跟一次只调 Dot 工具的采样：那个工具当作上一次采样的（晚开始），再下一次采样时才看出来。
+      expect(unseen(t.perTurn[2]!)).toBe(1);
+      // 连着两次都看不见：第二条读数时推，只推一次。
+      expect(t.perTurn[3]).toEqual(["turn.started", "delivered", "usage", `item:builtin_tool:${UNSEEN_TOOL}`, "usage", "item:assistant_text", "usage", "turn.ended"]);
+      expect(unseen(t.perTurn[4]!)).toBe(1);
+      const ev = t.events.find((e) => e.type === "item" && e.item.kind === "builtin_tool");
+      expect(ev).toEqual({ type: "item", item: { kind: "builtin_tool", nativeId: null, text: expect.stringContaining("exec"), tool: UNSEEN_TOOL, data: { inferred: true, turnId: "turn_5" } } });
+    });
+
+    it("不误报：普通对话、带推理的、调 Dot 工具的、先说一句再调 Dot 工具的轮次；最后一次采样没有文字就结束的轮次，下一轮也不带过去", async () => {
+      const t = await turns([
+        ["user", "answer", "usage"],
+        ["user", "reasoning", "answer", "usage"],
+        ["user", "mcp", "usage", "answer", "usage"],
+        ["user", "reasoning", "mcp", "usage", "reasoning", "answer", "usage"],
+        ["user", "answer", "mcp", "usage", "answer", "usage"],
+        ["user", "reasoning", "usage"],
+        ["user", "answer", "usage"],
+        ["user", "mcpStart", "usage", "mcpEnd", "answer", "usage"],
+      ]);
+      for (const kinds of t.perTurn) expect(kinds.filter((k) => k.startsWith("item:builtin_tool"))).toEqual([]);
+    });
+
+    it("不算后续采样：重试（error 带 willRetry）、插话补进来的输入、Dot 工具晚开始、压缩（一轮中和一轮开头）；这一轮已经推过看得见的自带工具就不再推断", async () => {
+      const t = await turns([
+        ["user", "usage", "retry", "answer", "usage"],
+        ["user", "reasoning", "usage", "steer", "answer", "usage"],
+        ["user", "usage", "mcp", "answer", "usage"],
+        ["user", "mcp", "usage", "compaction", "estimate", "answer", "usage"],
+        ["compaction", "estimate", "user", "answer", "usage"],
+        ["user", "command", "usage", "answer", "usage"],
+      ]);
+      for (const kinds of t.perTurn.slice(0, 5)) expect(unseen(kinds)).toBe(0);
+      expect(t.perTurn[5]!.filter((k) => k.startsWith("item:builtin_tool"))).toEqual(["item:builtin_tool:commandExecution"]);
+    });
+
+    it("一次性摘要的临时线程：同样看出来就打断那一轮，摘要失败", async () => {
+      const tmp = (method: string, params: object) => ({ method, params: { threadId: "thr_tmp", turnId: "turn_s", ...params } });
+      const t = await opened({
+        "thread/start": (p) => (p.ephemeral ? THREAD("thr_tmp") : THREAD("thr_1")),
+        "mcpServerStatus/list": (p) => (p.threadId === "thr_tmp" ? { data: [status("github", "disabled")], nextCursor: null } : STATUSES),
+        "turn/interrupt": () => ({}),
+        "turn/start": (p, later) => {
+          if (p.threadId !== "thr_tmp") return { turn: { id: "turn_1" } };
+          later(tmp("item/completed", { item: { type: "userMessage", id: "u1", content: [{ type: "text", text: "请总结" }] } }));
+          later(tmp("thread/tokenUsage/updated", usage(5_000, 5_100)));
+          later(tmp("item/completed", { item: { type: "agentMessage", id: "a1", text: "摘要正文" } }));
+          later(tmp("thread/tokenUsage/updated", usage(5_200, 5_300)));
+          later(tmp("turn/completed", { turn: { id: "turn_s", status: "completed", error: null, items: [] } }));
+          return { turn: { id: "turn_s" } };
+        },
+      });
+      await expect(t.session.summarize({ systemPrompt: "SUMMARY", prompt: "请总结", model: null, effort: null })).rejects.toThrow(`一次性摘要的临时线程里调用了自带工具 ${UNSEEN_TOOL}`);
+      expect(t.codex.sent.filter((f) => f.method === "turn/interrupt").map((f) => f.params)).toEqual([{ threadId: "thr_tmp", turnId: "turn_s" }]);
+      expect(t.events).toEqual([]);
+    });
   });
 });

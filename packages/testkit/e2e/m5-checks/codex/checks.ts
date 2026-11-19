@@ -7,6 +7,7 @@ import { checkV11, checkV12, checkV5, checkV7, checkV8 } from "./v05-v12-threads
 import { checkV13, checkV15, checkV16, checkV49, checkV6 } from "./v06-v49-mcp.ts";
 import { checkV14, checkV50, checkV51 } from "./v14-v51-sandbox.ts";
 import { checkV41, checkV52 } from "./v41-v52-misc.ts";
+import { checkUnseenTool } from "./dot-driver-real.ts";
 
 export interface CheckOptions {
   full: boolean;
@@ -40,4 +41,6 @@ export const CHECKS: Check[] = [
   { id: "V51", run: () => checkV51() },
   { id: "V41", run: () => checkV41() },
   { id: "V52", run: () => checkV52() },
+  // 不是第 17.1 节的编号：里程碑 5 A 块审查 A-LOCK-1 加的，真的 Dot 驱动接真 codex。
+  { id: "UNSEEN", run: () => checkUnseenTool() },
 ];
