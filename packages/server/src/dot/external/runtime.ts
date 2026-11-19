@@ -383,6 +383,11 @@ export class ExternalDotRuntime {
   /** 正在处理 turn.ended（这一轮已经结束，turnActive 还没清）：不再往里插话。 */
   private turnEnding = false;
   /**
+   * 这一轮已经要打断、要暂停（看到了自带工具的条目、失控保护）：暂停的命令还在事件队列里，同一次采样里并行来的 MCP 调用
+   * 一律不执行（A-BUILTIN-PARALLEL-MCP）。这一轮结束、会话关掉时清掉（那时 Dot 已经暂停，由 BLOCKED 挡）。
+   */
+  private halted = false;
+  /**
    * 正在 deliver（RPC 还没返回）：送达确认（delivered）可能先到（Codex 的 userMessage 和响应在同一段输出里，A-DELIVERED-BEFORE-RESOLVE），
    * onDelivered 找不到这一批时等它返回再找。mode 是这次 deliver 的方式。
    */
@@ -555,7 +560,7 @@ export class ExternalDotRuntime {
     if (!dot || !session || session.id !== binding.sessionId || session.brainGeneration !== binding.generation || this.stopped) {
       return { text: SESSION_ENDED_TEXT, isError: true };
     }
-    if (BLOCKED.includes(dot.status)) return { text: DOT_PAUSED_TEXT, isError: true };
+    if (BLOCKED.includes(dot.status) || this.halted) return { text: DOT_PAUSED_TEXT, isError: true };
     const settings = this.deps.store.settings();
     const f = this.flush;
     if (f) {
@@ -1073,6 +1078,7 @@ export class ExternalDotRuntime {
     this.executed = [];
     this.turnActive = false;
     this.turnEnding = false;
+    this.halted = false;
     this.awaitingTurn = false;
     this.holdUntilTurnEnd = false;
     this.inFlightBatches.clear();
@@ -1131,8 +1137,11 @@ export class ExternalDotRuntime {
 
   private onBrainEvent(gen: number, e: DotBrainEvent): void {
     if (gen !== this.gen || this.stopped) return;
-    // 自带工具在条目开始时就打断（2.9，B 块约定第 4 条），不等事件队列。退路模式（D-308）下只记录，不打断。
-    if (e.type === "item" && e.item.kind === "builtin_tool" && this.live?.result.readOnlyFallback !== true) void this.live?.session.interrupt().catch(() => undefined);
+    // 自带工具在条目开始时就打断（2.9，B 块约定第 4 条），不等事件队列；之后并行来的 MCP 调用也不执行。退路模式（D-308）下只记录，不打断。
+    if (e.type === "item" && e.item.kind === "builtin_tool" && this.live?.result.readOnlyFallback !== true) {
+      this.halted = true;
+      void this.live?.session.interrupt().catch(() => undefined);
+    }
     this.events = this.events.then(() => this.handleEvent(gen, e)).catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`));
   }
 
@@ -1483,6 +1492,7 @@ export class ExternalDotRuntime {
     this.executed = [];
     this.turnActive = false;
     this.turnEnding = false;
+    this.halted = false;
     const ended = this.turnsStarted;
     // 插话被拒后改开的新一轮已经发出去（或者正在发）、还没开始：还在等它。
     this.awaitingTurn = this.delivering?.mode === "turn" || [...this.inFlightBatches.values()].some((b) => b.forTurn > ended);
@@ -1705,6 +1715,7 @@ export class ExternalDotRuntime {
   private triggerRunaway(reason: Exclude<DotPauseReason, "user">): void {
     if (this.runaway) return;
     this.runaway = reason;
+    this.halted = true;
     void this.interruptTurn();
     // 这一轮已经结束了（不该出现）：直接暂停。
     if (!this.turnActive) void this.submitRunawayPause();
