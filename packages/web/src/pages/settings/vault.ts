@@ -86,10 +86,11 @@ export function vaultActionState(v: VaultInfo, action: VaultAction): { enabled: 
   const no = (reason: string) => ({ enabled: false, reason });
   if (v.state === "locked") return no("已锁定：先输入口令解锁");
   if (v.state === "busy") return no("密钥库正在切换，稍后再试");
-  const needsArgon = action !== "rotate" || v.mode === "passphrase";
-  if (needsArgon && v.argon2Supported === false) return no("这个 Node 不支持 Argon2（编译时用的 OpenSSL 低于 3.2）：换成 Node 官方的安装包才能用口令模式");
+  // 模式不对的先说（默认模式下"改口令"就是没有口令，和 Argon2 无关）
   if (action === "enable" && v.mode === "passphrase") return no("已经是口令模式");
   if ((action === "change" || action === "disable") && v.mode === "default") return no("现在是默认模式，没有口令");
+  const needsArgon = action !== "rotate" || v.mode === "passphrase";
+  if (needsArgon && v.argon2Supported === false) return no("这个 Node 不支持 Argon2（编译时用的 OpenSSL 低于 3.2）：换成 Node 官方的安装包才能用口令模式");
   if ((action === "enable" || action === "rotate") && v.undecryptable.length > 0) {
     return no(`有 ${v.undecryptable.length} 个密钥用现在的主密钥解不开：先到“供应商和密钥”里删掉或重新录入`);
   }

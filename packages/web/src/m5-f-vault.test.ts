@@ -66,6 +66,8 @@ describe("四个按钮能不能点", () => {
     expect(vaultActionState(v, "enable").reason).toContain("不支持 Argon2");
     expect(vaultActionState(v, "enable").reason).toContain("Node 官方的安装包");
     expect(vaultActionState(v, "rotate").enabled).toBe(true);
+    // 默认模式下改口令、切回默认：说没有口令，不说 Argon2
+    expect(vaultActionState(v, "change").reason).toBe("现在是默认模式，没有口令");
     expect(argon2Text(false)).toContain("用不了");
   });
 
