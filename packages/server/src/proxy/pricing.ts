@@ -40,7 +40,10 @@ export function loadCatalog(): Promise<ModelCatalog | null> {
   loading ??= import("@earendil-works/pi-ai/providers/all")
     .then((mod) => {
       const getOne = mod.getBuiltinModel as unknown as (p: string, id: string) => CatalogModel | undefined;
-      const getAll = mod.getAllBuiltinModels as unknown as () => CatalogModel[];
+      // getAllBuiltinModels 要给供应商（不给是空数组，审查 C-PROXY-2）：整个目录按供应商一个个取。
+      const getProviders = mod.getBuiltinProviders as unknown as () => string[];
+      const getModels = mod.getBuiltinModels as unknown as (p: string) => CatalogModel[];
+      const getAll = () => getProviders().flatMap((p) => getModels(p));
       let everything: CatalogModel[] | null = null;
       catalog = {
         get(provider, id) {
@@ -72,8 +75,32 @@ export function loadedCatalog(): ModelCatalog | null {
   return catalog;
 }
 
-/** 按上游地址猜供应商（目录里按供应商查）。 */
-function providersOf(rt: AgentRuntime | null): string[] {
+/** 上游地址（主机名里的字样）对应目录里的供应商。按顺序查，前面的优先。 */
+const HOST_PROVIDERS: readonly [RegExp, readonly string[]][] = [
+  [/anthropic/, ["anthropic"]],
+  [/deepseek/, ["deepseek"]],
+  [/openai/, ["openai"]],
+  // 目录里叫 moonshotai（国内站 moonshotai-cn），不是 moonshot（审查 C-PROXY-2）。
+  [/moonshot\.cn$/, ["moonshotai-cn", "moonshotai"]],
+  [/moonshot/, ["moonshotai"]],
+  [/(^|\.)kimi\.com$/, ["kimi-coding", "moonshotai"]],
+  [/(^|\.)z\.ai$/, ["zai"]],
+  [/bigmodel\.cn$/, ["zai-coding-cn", "zai"]],
+];
+
+/** 模型名的前缀对应的原厂（自建网关、转发服务上的同名模型按原厂的单价算）。 */
+const FAMILY_PROVIDERS: readonly [RegExp, string][] = [
+  [/^claude-/, "anthropic"],
+  [/^deepseek-/, "deepseek"],
+  [/^kimi-/, "moonshotai"],
+  [/^glm-/, "zai"],
+  [/^(gpt-|o\d|codex-)/, "openai"],
+  [/^gemini-/, "google"],
+  [/^grok-/, "xai"],
+];
+
+/** 按条目种类、上游地址、模型名猜供应商（目录里按供应商查）。 */
+function providersOf(rt: AgentRuntime | null, names: readonly string[]): string[] {
   const out: string[] = [];
   if (rt?.kind === "claude") out.push("anthropic");
   const url = rt?.modelApi?.upstreamUrl ?? "";
@@ -83,31 +110,36 @@ function providersOf(rt: AgentRuntime | null): string[] {
   } catch {
     host = "";
   }
-  if (host.includes("deepseek")) out.push("deepseek");
-  if (host.includes("anthropic")) out.push("anthropic");
-  if (host.includes("openai")) out.push("openai");
-  if (host.includes("moonshot")) out.push("moonshot");
+  if (host !== "") for (const [re, ps] of HOST_PROVIDERS) if (re.test(host)) out.push(...ps);
+  for (const n of names) for (const [re, p] of FAMILY_PROVIDERS) if (re.test(n.toLowerCase())) out.push(p);
   return [...new Set(out)];
 }
 
+/** 目录里的单价。没给、或者输入输出都是 0 的（订阅套餐里的、目录没填的）当作没有单价：按 0 算会让上限永远到不了。 */
 function fromCatalog(m: CatalogModel): PriceChoice | null {
   const c = m.cost;
   if (!c || typeof c.input !== "number" || typeof c.output !== "number") return null;
+  if (c.input <= 0 && c.output <= 0) return null;
   return {
     price: { inputPerM: c.input, outputPerM: c.output, cacheReadPerM: c.cacheRead ?? 0, cacheWritePerM: c.cacheWrite ?? 0 },
     ref: `catalog:${m.provider}/${m.id}`,
   };
 }
 
+function samePrice(a: ModelPrice, b: ModelPrice): boolean {
+  return a.inputPerM === b.inputPerM && a.outputPerM === b.outputPerM && a.cacheReadPerM === b.cacheReadPerM && a.cacheWritePerM === b.cacheWritePerM;
+}
+
 /**
- * 这个条目、这个模型用哪份单价：条目里填了的优先；否则目录里按供应商找，找不到去掉日期后缀（-20251101）再找；
- * 还找不到时在整个目录里找同名的、只有一个的用它。查不到返回 null（单价未知）。
+ * 这个条目、这个模型用哪份单价：条目里填了的优先；否则目录里按供应商找（上游地址猜的、模型名前缀对应的原厂），
+ * 找不到去掉日期后缀（-20251101）再找；还找不到时在整个目录里找同名的：有单价的只有一个、或者几个的单价都一样，用它
+ * （按供应商名排第一个的当 priceRef）。查不到返回 null（单价未知）。
  */
 export function choosePrice(rt: AgentRuntime | null, model: string | null, cat: ModelCatalog | null = loadedCatalog()): PriceChoice | null {
   if (rt?.price) return { price: rt.price, ref: rt.id };
   if (!model || !cat) return null;
   const names = [model, model.replace(/-\d{8}$/, "")].filter((v, i, a) => v !== "" && a.indexOf(v) === i);
-  for (const p of providersOf(rt)) {
+  for (const p of providersOf(rt, names)) {
     for (const n of names) {
       const m = cat.get(p, n);
       const choice = m ? fromCatalog(m) : null;
@@ -115,11 +147,13 @@ export function choosePrice(rt: AgentRuntime | null, model: string | null, cat: 
     }
   }
   for (const n of names) {
-    const hits = cat.all().filter((m) => m.id === n);
-    if (hits.length === 1) {
-      const choice = fromCatalog(hits[0]!);
-      if (choice) return choice;
-    }
+    const hits = cat
+      .all()
+      .filter((m) => m.id === n)
+      .map(fromCatalog)
+      .filter((c): c is PriceChoice => c !== null)
+      .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+    if (hits.length > 0 && hits.every((c) => samePrice(c.price, hits[0]!.price))) return hits[0]!;
   }
   return null;
 }
