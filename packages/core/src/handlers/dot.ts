@@ -15,7 +15,7 @@ import {
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
-import { beginCompaction, noteExactReading } from "./compaction.ts";
+import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./compaction.ts";
 import { capStatus } from "../cost.ts";
 import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
@@ -438,6 +438,7 @@ export const dotHandlers: H = {
     }
     noteDotHealthChange(d, dot, resumed);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    resumeStalledCompaction(d, dot.id);
     d.result = { dotId: dot.id, status: "idle" };
   },
 
@@ -452,6 +453,7 @@ export const dotHandlers: H = {
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
     noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    resumeStalledCompaction(d, dot.id);
     d.result = { dotId: dot.id, status: "idle" };
   },
 

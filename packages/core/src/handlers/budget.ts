@@ -21,6 +21,7 @@ import {
 } from "../cost.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
+import { resumeStalledCompaction } from "./compaction.ts";
 import { deliver, must, notify, oneLine, reject, setAgent } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
@@ -187,6 +188,8 @@ export function budgetOnResume(d: Draft, dot: Dot, p: ResumePayload): void {
   const next = d.update("dots", dot.id, { ...patch, status: "idle", pauseReason: null, pausedPeriod: null });
   noteDotHealthChange(d, dot, next);
   d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+  // 外部大脑的压缩停在了某个阶段：从那里接着做（m5-spec 2.12）。
+  resumeStalledCompaction(d, dot.id);
   d.result = { dotId: dot.id, status: "idle", ...(patch.capOverride ? { capOverride: patch.capOverride } : {}) };
 }
 
@@ -269,6 +272,7 @@ function rollover(d: Draft): void {
     const next = d.update("dots", dot.id, { status: "idle", pauseReason: null, pausedPeriod: null });
     noteDotHealthChange(d, dot, next);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    resumeStalledCompaction(d, dot.id);
     const word = was === "monthly_cost" ? "新的一个月" : "新的一天";
     notify(d, "budget_resumed", `${oneLine(dot.name, 60)} 已自动恢复`, `${word}开始了，花费从零算，「${oneLine(dot.name, 60)}」（${dot.id}）已恢复，留着的消息会送达。`, {
       dotId: dot.id,

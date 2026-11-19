@@ -454,6 +454,28 @@ export function failCompaction(d: Draft, c: DotCompaction, reason: string, toFul
 }
 
 /**
+ * 外部大脑的压缩停在了某个阶段（Dot 暂停时进程要结束，压缩停在那一阶段、不算失败，m5-spec 2.12、2.13、2.14）：Dot 恢复成
+ * 不暂停时（你恢复、放行、额度到点、下一个周期自动恢复）再排一个 dot.compact 动作，从停下的阶段接着做。
+ * API 大脑的会话上的压缩暂停期间照做（m3-spec 7.7），不用排。动作重复了没关系：同一个队列串行，做完的压缩直接返回。
+ */
+export function resumeStalledCompaction(d: Draft, dotId: string): void {
+  const dot = d.get("dots", dotId);
+  if (!dot?.compacting || dot.status === "paused") return;
+  for (const c of d.find("dotCompactions", { dotId, status: ["saving_memory", "summarizing", "swapping"] })) {
+    const s = d.get("dotSessions", c.sessionId);
+    if (!s || s.brain.kind === "api") continue;
+    d.effect({ type: "dot.compact", payload: { dotId, compactionId: c.id } });
+  }
+}
+
+/** 外部大脑的会话上、Dot 暂停着、停在某个阶段的压缩（重启时留着，恢复后接着做，见 resumeStalledCompaction）。 */
+function stalledByPause(d: Draft, dot: Dot, c: DotCompaction): boolean {
+  if (dot.status !== "paused") return false;
+  const s = d.get("dotSessions", c.sessionId);
+  return s !== null && s.brain.kind !== "api";
+}
+
+/**
  * compaction_failed 通知的后半句，按失败时 Dot 的状态说接下来会怎样（手动压缩可以从 context_full、error、paused 发起，7.12）。
  */
 function failedNextStep(status: Dot["status"]): string {
@@ -465,7 +487,8 @@ function failedNextStep(status: Dot["status"]): string {
 
 /**
  * 重启对账（m3-spec 7.10、8.8 第 2 条）：compacting 的 Dot，有没结束的 dot.compact 动作的照常重跑（数一个）；
- * 没有动作的（只可能是数据被手动改过）记失败，原因"重启时没有找到进行中的压缩"。返回接着做的 Dot 个数。
+ * 外部大脑的会话上因为暂停停下的也留着（恢复后接着做）；别的没有动作的（只可能是数据被手动改过）记失败，
+ * 原因"重启时没有找到进行中的压缩"。返回接着做的 Dot 个数。
  */
 export function reconcileCompactions(d: Draft): number {
   let resumed = 0;
@@ -478,7 +501,8 @@ export function reconcileCompactions(d: Draft): number {
     const open = d.find("dotCompactions", { dotId: dot.id, status: ["saving_memory", "summarizing", "swapping"] });
     let alive = false;
     for (const c of open) {
-      if (queued.has(c.id)) alive = true;
+      // 外部大脑的压缩因为暂停停在某个阶段（没有排着的动作）：留着，恢复后接着做（m5-spec 2.12）。
+      if (queued.has(c.id) || stalledByPause(d, dot, c)) alive = true;
       else failCompaction(d, c, "重启时没有找到进行中的压缩", false);
     }
     if (alive) resumed++;
