@@ -188,6 +188,8 @@ export interface ExternalBrainStatus {
   autoCompactLimit: number | null;
   usage: { tokens: number; quality: "exact" | "estimate"; at: string } | null;
   baseOverheadTokens: number | null;
+  /** 正在跑的会话在 D-308 的退路模式上（自带工具只记录、不暂停）。 */
+  readOnlyFallback: boolean;
   turnActive: boolean;
   lastError: string | null;
 }
@@ -225,6 +227,11 @@ interface InFlightBatch {
 }
 
 /** 开着的大脑会话。 */
+/** 你给这个 Dot 勾了 D-308 的"我知道它可能执行只读命令"（只有 Codex 看它）。看 Dot 现在的大脑：种类得和会话的一样。 */
+function readOnlyAck(dot: Dot | null, kind: ExternalBrainKind): boolean {
+  return kind === "codex" && dot?.brain.kind === kind && dot.brain.readOnlyCommandsAck;
+}
+
 interface Live {
   gen: number;
   session: DotBrainSession;
@@ -499,6 +506,7 @@ export class ExternalDotRuntime {
       autoCompactLimit: live?.result.autoCompactLimit ?? session?.autoCompactLimit ?? null,
       usage: session?.usage ?? null,
       baseOverheadTokens: session?.baseOverheadTokens ?? null,
+      readOnlyFallback: live?.result.readOnlyFallback === true,
       turnActive: this.turnActive,
       lastError: this.lastError,
     };
@@ -628,6 +636,11 @@ export class ExternalDotRuntime {
       return;
     }
     if (this.live && this.live.sessionId !== session.id) await this.closeLive(true);
+    // 你收回了 D-308 的勾选（dot.updated）：跑在退路模式上的会话立刻关掉；下次开线程核对仍不过，驱动拒绝，Dot 进 error。
+    if (this.live?.result.readOnlyFallback === true && !readOnlyAck(dot, this.live.kind)) {
+      this.log("warn", "你收回了\"我知道它可能执行只读命令\"，关掉退路模式上的会话");
+      await this.closeLive(true);
+    }
     // 压缩期间不取新批（m3-spec 7.14）：dot.compact 动作做完会唤醒。
     if (dot.compacting) return;
     await this.pump();
@@ -884,6 +897,8 @@ export class ExternalDotRuntime {
           dirs,
           auth: {},
           denyRead: this.deps.denyRead(),
+          // D-308 的退路：勾选看 Dot 现在的大脑（只改勾选不接替，会话里的大脑快照不跟着变）。
+          ...(readOnlyAck(this.dot(), kind) ? { readOnlyFallback: true } : {}),
         });
       } catch (err) {
         this.deps.mcp.revoke(this.dotId);
@@ -1060,8 +1075,8 @@ export class ExternalDotRuntime {
 
   private onBrainEvent(gen: number, e: DotBrainEvent): void {
     if (gen !== this.gen || this.stopped) return;
-    // 自带工具在条目开始时就打断（2.9，B 块约定第 4 条），不等事件队列。
-    if (e.type === "item" && e.item.kind === "builtin_tool") void this.live?.session.interrupt().catch(() => undefined);
+    // 自带工具在条目开始时就打断（2.9，B 块约定第 4 条），不等事件队列。退路模式（D-308）下只记录，不打断。
+    if (e.type === "item" && e.item.kind === "builtin_tool" && this.live?.result.readOnlyFallback !== true) void this.live?.session.interrupt().catch(() => undefined);
     this.events = this.events.then(() => this.handleEvent(gen, e)).catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`));
   }
 
@@ -1212,6 +1227,12 @@ export class ExternalDotRuntime {
       case "builtin_tool": {
         // 自带工具（2.9）：照样记下，条目开始时已经打断；dot.pause {reason: builtin_tool}，通知你。
         const tool = item.tool ?? "未知";
+        if (live.result.readOnlyFallback === true) {
+          // 退路模式（D-308，第 16 节第 23 题）：只记录，不打断、不暂停。命令被权限配置挡住（一律失败）。
+          this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了（退路模式：只记录，不暂停；命令一律失败）。` });
+          this.log("warn", `退路模式下 ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，只记录`);
+          return;
+        }
         this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，平台已打断这一轮。` });
         const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
         const out = await this.submit(ids.dotPause(turnId), "runtime", {

@@ -8,6 +8,8 @@
 // （excludeTurns、整套参数、新凭据）→ 第 3.4 节的三项自检 → 花费来源（cost-source.ts）。
 // open 抛的错：线程或 rollout 找不到带 brainError = "resume_failed"；配置被拒（清单外的特性、保留名、dotToolCheck 不过、
 // 指纹重跑后仍对不上、Windows 没选沙箱）带 brainError = "config_rejected"，message 是给你看的中文；别的错不带 brainError。
+// D-308 的退路（input.readOnlyFallback，你勾了"我知道它可能执行只读命令"）：只有 dotToolCheck 不过这一条照样开，
+// 结果带 readOnlyFallback = true；线程参数和权限配置不变，别的几条照样拒绝。
 // 自检不过：关掉会话后照样返回，selfCheck.ok 为 false，message 是中文原因。
 //
 // 事件（DotBrainEvent）：
@@ -921,9 +923,13 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     if (check.configFingerprint !== facts.fingerprint || check.version !== version) {
       check = await deps.ensureToolCheck({ version, model, fingerprint: facts.fingerprint, force: true });
     }
-    if (!check.ok) {
+    // D-308 的退路（第 16 节第 23 题、D-311）：你勾了"我知道它可能执行只读命令"时，核对不过也照样开；线程参数、权限配置一字不改
+    // （只读、整个拒绝读取 /、断网、审批一律拒绝，所以命令一律失败），自带工具照样推 builtin_tool，由运行时只记录。
+    const fallback = !check.ok && input.readOnlyFallback === true;
+    if (!check.ok && !fallback) {
       throw new CodexDotOpenError(`Codex ${version} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`, { brainError: "config_rejected" });
     }
+    if (fallback) logger.warn(`Codex ${version} 的自带工具关不干净，这个 Dot 勾了退路，按退路模式开（自带工具只记录、不暂停）`, { dotId: input.dotId, message: check.message });
     if (check.configFingerprint !== facts.fingerprint) {
       throw new CodexDotOpenError(
         `核对自带工具用的临时 Codex 和你的生效配置对不上（${check.configFingerprint} ≠ ${facts.fingerprint}），可能有 config.toml 以外的配置（比如 CODEX_HOME 里的 managed_config.toml）。Dot 不能跑在这个配置上`,
@@ -962,7 +968,7 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       resp = await session.rpc("thread/start", buildDotThreadStartParams(threadInput), { onResult });
     }
     const selfCheck = await session.selfCheck(resp, input.tools);
-    const base = { nativeThreadId: resp.thread.id, contextWindow: window, autoCompactLimit: session.autoCompactLimit, version };
+    const base = { nativeThreadId: resp.thread.id, contextWindow: window, autoCompactLimit: session.autoCompactLimit, version, ...(fallback ? { readOnlyFallback: true } : {}) };
     if (!selfCheck.ok) {
       await session.close();
       return { ...base, selfCheck, costSource: null };

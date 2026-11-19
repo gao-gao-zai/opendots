@@ -222,6 +222,32 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect(noVersion.codex.spawned).toEqual([]);
   });
 
+  it("D-308 的退路（readOnlyFallback）：核对没过也照样开，线程参数和权限配置一字不改，结果带 readOnlyFallback；审批照样拒绝、照样推 builtin_tool", async () => {
+    const BAD = { ...CHECK, ok: false, message: "多出来的工具：exec" };
+    // 不勾：照样拒绝（上一条已经测过），勾了核对通过：照常，不带 readOnlyFallback。
+    const normal = setup(handlers(), {});
+    const r0 = (await normal.driver.open({ ...INPUT, readOnlyFallback: true })).result;
+    expect(r0.readOnlyFallback).toBeUndefined();
+    const plain = normal.codex.request("thread/start").params;
+
+    const t = setup(handlers({ "turn/start": () => ({ turn: { id: "turn_1" } }) }), { check: () => BAD });
+    const { session, result } = await t.driver.open({ ...INPUT, readOnlyFallback: true });
+    expect(result).toMatchObject({ nativeThreadId: "thr_1", readOnlyFallback: true, selfCheck: { ok: true }, costSource: "unmetered" });
+    const params = t.codex.request("thread/start").params!;
+    expect(params).toEqual(plain);
+    expect(params).toMatchObject({
+      approvalPolicy: "untrusted",
+      config: { default_permissions: "opendots_dot", permissions: { opendots_dot: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } } } },
+    });
+    const events: DotBrainEvent[] = [];
+    session.onEvent((e) => events.push(e));
+    await session.deliver("一", "turn");
+    t.codex.push({ id: 91, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId: "turn_1", itemId: "c9", command: "cat /etc/hostname" } });
+    expect(t.codex.sent).toContainEqual({ id: 91, result: { decision: "decline" } });
+    expect(events).toContainEqual({ type: "item", item: expect.objectContaining({ kind: "builtin_tool", nativeId: "c9", tool: "item/commandExecution/requestApproval" }) });
+    await session.close();
+  });
+
   it("恢复：thread/resume 带新凭据、excludeTurns；找不到线程是 resume_failed；别的错误不带 brainError", async () => {
     const ok = setup(handlers());
     expect((await ok.driver.open({ ...INPUT, nativeThreadId: "thr_old" })).result.nativeThreadId).toBe("thr_old");

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GET /api/v1/dots/:id/brain（m5-spec 2.16、11.1）：外部大脑的状态加如实标注。运行时的状态由假的 externalDots 给。
-import { CODEX_RUNTIME_ID, type ExternalBrain } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, type DotToolCheck, type ExternalBrain } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import type { ExternalBrainView, ExternalDots } from "../dot/external.ts";
 import { fx } from "../store/fixtures.ts";
-import { brainLabels, costSourceLabel, type DotBrainResponse } from "./dot-brain.ts";
+import { brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
 import { makeHarness } from "./test-helpers.ts";
 
 const CODEX: ExternalBrain = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: "gpt-5.5", effort: null, contextWindow: null, readOnlyCommandsAck: false };
-const CHECK = { version: "0.169.0", model: "gpt-5.5", configFingerprint: "sha256:x", ok: true, visibleTools: ["capabilities"], message: null, checkedAt: "2026-11-19T00:00:00.000Z" };
+const CHECK: DotToolCheck = { version: "0.169.0", model: "gpt-5.5", configFingerprint: "sha256:x", ok: true, visibleTools: ["capabilities"], message: null, checkedAt: "2026-11-19T00:00:00.000Z" };
 
 function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
   return {
@@ -25,13 +25,14 @@ function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
     autoCompactLimit: 232_560,
     usage: { tokens: 40_000, quality: "exact", at: "2026-11-19T01:00:00.000Z" },
     baseOverheadTokens: 14_000,
+    readOnlyFallback: false,
     turnActive: false,
     lastError: null,
     ...o,
   };
 }
 
-async function harness(v: ExternalBrainView | null) {
+async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck } = {}) {
   const asked: string[] = [];
   const externalDots = {
     brainStatus: (id: string) => {
@@ -40,8 +41,8 @@ async function harness(v: ExternalBrainView | null) {
     },
   } as unknown as ExternalDots;
   const h = await makeHarness({ externalDots });
-  h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: CODEX_RUNTIME_ID, kind: "codex", name: "Codex", source: "builtin", launch: null, status: { state: "ready", version: "0.169.0", dotToolCheck: CHECK } }) });
-  h.store.append({ type: "dot.created", payload: fx.dot({ id: "dot_c", model: null, brain: CODEX, currentSessionId: "dss_c" }) });
+  h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: CODEX_RUNTIME_ID, kind: "codex", name: "Codex", source: "builtin", launch: null, status: { state: "ready", version: "0.169.0", dotToolCheck: o.check ?? CHECK } }) });
+  h.store.append({ type: "dot.created", payload: fx.dot({ id: "dot_c", model: null, brain: o.brain ?? CODEX, currentSessionId: "dss_c" }) });
   h.store.append({ type: "dot_session.started", payload: fx.dotSession({ id: "dss_c", dotId: "dot_c", brain: CODEX }) });
   h.store.append({ type: "dot.created", payload: fx.dot({ id: "dot_api" }) });
   return { h, asked };
@@ -97,5 +98,29 @@ describe("GET /dots/:id/brain", () => {
     expect(brainLabels("codex", CHECK, null).find((l) => l.rule.startsWith("@路径"))).toMatchObject({ guarantee: "not_applicable" });
     expect(costSourceLabel("unknown_auth")).toContain("登录方式不明，花费没有计入");
     expect(costSourceLabel(null)).toBeNull();
+  });
+
+  it("D-308 的退路模式：那一行写\"不执行命令只靠提示词\"；没勾选、核对通过、Claude 照原样", async () => {
+    const BAD = { ...CHECK, ok: false, message: "多出来的工具：exec" };
+    const ACK: ExternalBrain = { ...CODEX, readOnlyCommandsAck: true };
+    const row = (labels: { rule: string; text: string }[]) => labels.find((l) => l.rule.startsWith("不执行命令"))!.text;
+    // 勾了、核对没过：没起进程也按退路模式写（一开就是退路模式）。
+    const a = await harness(view({ brain: ACK, process: "stopped" }), { brain: ACK, check: BAD });
+    const body = (await (await a.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(row(body.labels)).toMatch(/^不执行命令只靠提示词/);
+    expect(row(body.labels)).toContain("只记录、不暂停");
+    // 正在跑的会话是退路模式（运行时报的）。
+    const live = await harness(view({ readOnlyFallback: true }));
+    expect(row(((await (await live.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^不执行命令只靠提示词/);
+    // 没勾选：核对不过也照原样写"尽力而为"。
+    const b = await harness(view({ process: "stopped" }), { check: BAD });
+    expect(row(((await (await b.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^尽力而为/);
+    // 判断：勾了而且核对过、没通过；核对通过、没核对过的不算。
+    expect(inReadOnlyFallback(ACK, BAD, false)).toBe(true);
+    expect(inReadOnlyFallback(ACK, CHECK, false)).toBe(false);
+    expect(inReadOnlyFallback(ACK, null, false)).toBe(false);
+    expect(inReadOnlyFallback(CODEX, BAD, false)).toBe(false);
+    expect(inReadOnlyFallback({ ...ACK, kind: "claude" }, BAD, false)).toBe(false);
+    expect(row(brainLabels("claude", null, null, true))).not.toContain("只靠提示词");
   });
 });

@@ -79,6 +79,46 @@ describe("建外部大脑的 Dot（dot.create）", () => {
     });
   });
 
+  it("D-308 的退路：勾了\"我知道它可能执行只读命令\"时核对没通过的 Codex 也能选；没核对过、版本对不上的照样不能选", () => {
+    const bad = toolCheck({ ok: false, visibleTools: ["apply_patch"], message: "多出来的工具：apply_patch" });
+    const ack = { ...CODEX, readOnlyCommandsAck: true };
+    const payload = (brain: unknown) => ({ name: "x", charter: "y", role: "chief", model: null, brain }) as never;
+    const a = new CoreSim();
+    codexReady(a, bad);
+    // 没勾：照样拒绝。
+    expect(a.try("user", { type: "dot.create", payload: payload(CODEX) })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("关不干净") });
+    const r = a.try("user", { type: "dot.create", payload: payload(ack) });
+    expect(r.ok).toBe(true);
+    expect(a.get("dots", (r as { result: { dotId: string } }).result.dotId).brain).toMatchObject({ kind: "codex", readOnlyCommandsAck: true });
+    const b = new CoreSim();
+    codexReady(b, null);
+    expect(b.try("user", { type: "dot.create", payload: payload(ack) })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("还没有核对过") });
+    const c = new CoreSim();
+    codexReady(c, toolCheck({ version: "0.168.0", ok: false }));
+    expect(c.try("user", { type: "dot.create", payload: payload(ack) })).toMatchObject({ ok: false, code: "invalid_state" });
+  });
+
+  it("D-308 的勾选：勾上、收回都不接替；核对不过时收回照样可以，别的改动照样要核对", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    // 条目重新核对，没通过。
+    probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0", dotToolCheck: toolCheck({ ok: false, message: "多出来的工具：exec" }) });
+    const ack = { ...CODEX, readOnlyCommandsAck: true };
+    expect(s.try("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 100_000 } } } as CommandBodyInput)).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.run("user", { type: "dot.update", payload: { dotId, brain: ack } } as CommandBodyInput).result).toEqual({ dotId });
+    expect(s.get("dots", dotId)).toMatchObject({ compacting: false, brain: { readOnlyCommandsAck: true } });
+    // 勾着的时候改窗口覆盖：照样过。
+    s.run("user", { type: "dot.update", payload: { dotId, brain: { ...ack, contextWindow: 100_000 } } } as CommandBodyInput);
+    // 收回（别的一字不差）：核对不过也过，不接替。
+    expect(s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 100_000 } } } as CommandBodyInput).result).toEqual({ dotId });
+    expect(s.get("dots", dotId)).toMatchObject({ compacting: false, brain: { readOnlyCommandsAck: false, contextWindow: 100_000 } });
+    // 收回的同时改别的：要核对，不过。
+    s.run("user", { type: "dot.update", payload: { dotId, brain: { ...ack, contextWindow: 100_000 } } } as CommandBodyInput);
+    expect(s.try("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 120_000 } } } as CommandBodyInput)).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(brainNeedsHandover(ack, { ...ack, readOnlyCommandsAck: false })).toBe(false);
+  });
+
   it("外部大脑时 model 必须为空；条目种类对不上、ACP、停用的都拒绝", () => {
     const s = new CoreSim();
     codexReady(s);

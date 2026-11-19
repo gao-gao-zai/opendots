@@ -82,6 +82,8 @@ export function checkPatrolForBrain(d: Draft, intervalMin: number | null, brain:
 /**
  * 外部大脑的条目（m5-spec 2.1、3.3）：存在、不是 ACP、种类和 kind 一致、已启用；Codex 还要这个版本的 dotToolCheck
  * 核对过而且通过（失败即关闭）。核对结果按 Codex 的默认模型记；Dot 用别的模型时，驱动开线程前按那个模型再核对一次。
+ * D-308 的退路（第 16 节第 23 题、D-310、D-311）：你给这个 Dot 勾了"我知道它可能执行只读命令"（readOnlyCommandsAck）时，
+ * 核对过、没通过的 Codex 也能选（第 11.2 节：不置灰，要勾选）；没核对过、版本对不上的照样不能选。
  */
 export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   const rt = runtimeOf(d, brain.runtimeId);
@@ -95,9 +97,15 @@ export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   if (!check || check.version !== version) {
     reject("invalid_state", `Codex ${version ?? "（版本未知）"} 还没有核对过自带工具能不能关干净，请先在条目页"重新核对"`);
   }
-  if (!check.ok) {
+  if (!check.ok && !brain.readOnlyCommandsAck) {
     reject("invalid_state", `Codex ${version ?? ""} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`);
   }
+}
+
+/** 只是收回了 D-308 的勾选（别的一字不差）：收回总是可以的，不再核对条目；跑在退路模式上的会话由运行时关掉。 */
+function onlyAckWithdrawn(a: DotBrain, b: DotBrain): boolean {
+  if (a.kind === "api" || b.kind === "api" || !a.readOnlyCommandsAck || b.readOnlyCommandsAck) return false;
+  return sameBrain({ ...a, readOnlyCommandsAck: false }, b);
 }
 
 /**
@@ -303,7 +311,7 @@ export const dotHandlers: H = {
     // 里程碑 5（m5-spec 2.1）：换大脑。API 大脑要选模型；外部大脑不选 API 模型。
     const brain = p.brain === undefined ? dot.brain : p.brain;
     const brainChanged = p.brain !== undefined && !sameBrain(dot.brain, p.brain);
-    if (brainChanged && brain.kind !== "api") checkExternalBrain(d, brain);
+    if (brainChanged && brain.kind !== "api" && !onlyAckWithdrawn(dot.brain, brain)) checkExternalBrain(d, brain);
     const handover = brainChanged && brainNeedsHandover(dot.brain, brain);
     const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : undefined;
     if (handover && session) {

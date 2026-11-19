@@ -480,6 +480,46 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
     expect(JSON.stringify(notes[0])).toContain("commandExecution");
   });
 
+  test("D-308 的退路模式：勾了才带 readOnlyFallback 开；退路模式上的自带工具只记录，不打断、不暂停；收回勾选立刻关掉会话", async () => {
+    const env = await setup();
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    // 没勾：open 不带 readOnlyFallback。
+    expect(env.driver.opens[0]).not.toHaveProperty("readOnlyFallback");
+    // 勾上（只改勾选不接替）：下一次开线程带上；驱动报这个会话在退路模式上。
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, readOnlyCommandsAck: true } } } as never);
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)!.compacting).toBe(false);
+    env.driver.result = { readOnlyFallback: true };
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    expect(env.driver.opens.at(-1)).toMatchObject({ readOnlyFallback: true });
+    expect(env.rt.status().readOnlyFallback).toBe(true);
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "builtin_tool", nativeId: "x1", text: "ls /", tool: "item/commandExecution/requestApproval", data: null } });
+    expect(s.calls).not.toContain("interrupt");
+    s.emit(usage(30_000));
+    await endTurn(env);
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "idle" });
+    expect(env.host.store.find("notifications", { dotId: env.dotId, kind: "dot_builtin_tool" })).toHaveLength(0);
+    expect(env.host.accepted("dot.pause")).toHaveLength(0);
+    expect(s.closed).toBe(false);
+    expect(JSON.stringify(env.messages().map((m) => m.message))).toContain("自带的 item/commandExecution/requestApproval 工具被调用了（退路模式：只记录，不暂停；命令一律失败）");
+    // 收回勾选：退路模式上的会话立刻关掉；再开时不带 readOnlyFallback（核对不过的话驱动拒绝，Dot 进 error）。
+    env.driver.result = {};
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, readOnlyCommandsAck: false } } } as never);
+    await env.settle();
+    expect(s.closed).toBe(true);
+    expect(env.logger.lines.join("\n")).toContain("关掉退路模式上的会话");
+    env.send("二");
+    await env.settle();
+    expect(env.driver.opens.at(-1)).not.toHaveProperty("readOnlyFallback");
+    expect(env.rt.status().readOnlyFallback).toBe(false);
+  });
+
   test("额度用完：limit.reached → dot.pause {account_limit, resumesAt}", async () => {
     const env = await setup();
     env.send("一");

@@ -2,7 +2,7 @@
 // 外部大脑的状态（m5-spec 2.16、11.1）：GET /api/v1/dots/:id/brain（进程、会话编号、读数和它的质量、自检结果、如实标注）。
 // A 块的文件（spec 第 14 节没列 HTTP 文件，骨架按别的块的写法单独放一个）；http/app.ts 已经接好。
 // 路由先放在这里（和 runtimes.ts 的 RUNTIME_READ_ROUTES 一样），合并后挪进 contracts/routes.ts 的 READ_ROUTES。
-import type { CostSource, DotToolCheck, ExternalBrainKind } from "@opendots/contracts";
+import type { CostSource, DotToolCheck, ExternalBrain, ExternalBrainKind } from "@opendots/contracts";
 import type { Hono } from "hono";
 import type { ExternalBrainView } from "../dot/external.ts";
 import { usageLimits, type UsageLimits } from "../dot/external/usage.ts";
@@ -33,8 +33,20 @@ export interface DotBrainResponse extends ExternalBrainView {
   labels: BrainLabel[];
 }
 
-/** 第 2.16 节的表。Codex 那行"不碰文件和命令"带上版本和 dotToolCheck 的结论。 */
-export function brainLabels(kind: ExternalBrainKind, check: DotToolCheck | null, version: string | null): BrainLabel[] {
+/**
+ * 这个 Dot 跑在（或者一开就会跑在）D-308 的退路模式上：正在跑的会话是退路模式，或者你勾了"我知道它可能执行只读命令"、
+ * Codex 条目的 dotToolCheck 核对过却没通过（第 16 节第 23 题）。
+ */
+export function inReadOnlyFallback(brain: ExternalBrain, check: DotToolCheck | null, live: boolean): boolean {
+  if (live) return true;
+  return brain.kind === "codex" && brain.readOnlyCommandsAck && check !== null && !check.ok;
+}
+
+/**
+ * 第 2.16 节的表。Codex 那行"不碰文件和命令"带上版本和 dotToolCheck 的结论。
+ * fallback：D-308 的退路模式，那一行写"不执行命令只靠提示词"（第 16 节第 23 题）。
+ */
+export function brainLabels(kind: ExternalBrainKind, check: DotToolCheck | null, version: string | null, fallback = false): BrainLabel[] {
   const codex = kind === "codex";
   const v = version ? `Codex ${version}` : "Codex";
   const checkText = !codex
@@ -47,7 +59,13 @@ export function brainLabels(kind: ExternalBrainKind, check: DotToolCheck | null,
   return [
     { rule: "Dot 只拿到 OpenDots 的工具，按身份分发", guarantee: "platform", text: "MCP 这边平台强制（Dot 的 MCP 服务，凭据绑定会话）" },
     { rule: "存记忆期间只能用记忆工具；失控上限", guarantee: "platform", text: "平台强制（MCP 服务计数，加打断和暂停）" },
-    codex
+    codex && fallback
+      ? {
+          rule: "不执行命令、不改文件、不读源码",
+          guarantee: "best_effort",
+          text: `不执行命令只靠提示词。${checkText}你给这个 Dot 勾了"我知道它可能执行只读命令"，跑在退路模式上：自带工具还在，运行中被调用只记录、不暂停。挡住它的是平台强制的权限配置：只读、整个拒绝读取 /、审批一律拒绝、断网，命令一律失败。`,
+        }
+      : codex
       ? {
           rule: "不执行命令、不改文件、不读源码",
           guarantee: "best_effort",
@@ -124,7 +142,7 @@ export function registerDotBrainRoutes(app: Hono, deps: HttpAppDeps): void {
       dotToolCheck: check,
       limits: session ? usageLimits(deps.store.settings(), { brain: session.brain, contextWindow: view.contextWindow, autoCompactLimit: view.autoCompactLimit }) : null,
       costLabel: costSourceLabel(view.costSource),
-      labels: brainLabels(view.brain.kind, check, version),
+      labels: brainLabels(view.brain.kind, check, version, inReadOnlyFallback(view.brain, check, view.readOnlyFallback)),
     };
     return c.json(body);
   });

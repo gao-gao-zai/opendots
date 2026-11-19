@@ -52,6 +52,12 @@ export interface DotBrainOpenInput {
   auth: Record<string, unknown>;
   /** 拒绝读取的路径（m5-spec 2.16 的兜底）。 */
   denyRead: readonly string[];
+  /**
+   * 里程碑 5 A 块补充（可选）：D-308 的退路（第 16 节第 23 题，D-310、D-311）。你给这个 Dot 勾了"我知道它可能执行只读命令"
+   * （brain.readOnlyCommandsAck）。Codex：dotToolCheck 不过时照样开线程（权限配置不变：只读、整个拒绝读取 `/`、断网、审批一律拒绝，
+   * 命令一律失败），结果里 readOnlyFallback 为 true。dotToolCheck 通过时不看它。别的驱动不看它。不给就是没勾。
+   */
+  readOnlyFallback?: boolean;
 }
 
 /** 开线程后的自检结果（m5-spec 3.4、4.4）。不过的，驱动关掉会话。 */
@@ -75,6 +81,11 @@ export interface DotBrainOpenResult {
   costSource?: CostSource | null;
   /** 里程碑 5 A 块补充（可选）：大脑程序的版本，网页的大脑卡片用（m5-spec 2.16）。 */
   version?: string | null;
+  /**
+   * 里程碑 5 A 块补充（可选）：这个会话跑在 D-308 的退路模式上（open 带了 readOnlyFallback，而且自带工具的核对没过）。
+   * 运行时据此把自带工具改成只记录、不打断不暂停（m5-spec 2.9），网页标"不执行命令只靠提示词"。不给就是 false。
+   */
+  readOnlyFallback?: boolean;
 }
 
 export type DotBrainDeliverMode = "turn" | "steer";
