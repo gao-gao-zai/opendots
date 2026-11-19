@@ -30,8 +30,10 @@ import {
   scheduleOriginText,
   scheduleRequestOf,
   scheduleUpdateBody,
+  syncEditForm,
   viaWords,
 } from "./pages/schedules/scheduleForm.ts";
+import { DOT_INSTRUCTION_EDIT_NOTE, STALE_EDIT_NOTE, ScheduleForm } from "./pages/schedules/ScheduleForm.tsx";
 import type { ScheduleFormState } from "./pages/schedules/scheduleForm.ts";
 import { dot, request, scheduleRow, tokenView } from "./test/fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
@@ -347,5 +349,32 @@ describe("设置里的定时任务一组（审查 F-SC-1）", () => {
     expect(out).toContain('value="10"');
     const form = ssr()(createElement(SchedulesPage, { route: { page: "schedules", scheduleId: null, filter: {}, creating: true } }));
     expect(form).not.toContain("设置里可以改）");
+  });
+});
+
+describe("改定时任务的表单（审查 F-SC-5、F-SC-6）", () => {
+  it("任务在别处变了：没改过表单的换成新的；改过的不动，标出来；只是触发了（表单里的几项没变）的什么都不做", () => {
+    const t = scheduleRow();
+    const a = formFromTask(t);
+    const s0 = { f: a, base: a, seen: JSON.stringify(a), stale: false };
+    // 触发：seq、nextRunAt 变了，表单里的几项一样
+    expect(syncEditForm(s0, formFromTask({ ...t, seq: t.seq + 1, nextRunAt: "2026-11-21T01:00:00.000Z" }))).toBe(s0);
+    const b = formFromTask({ ...t, title: "别处改的标题" });
+    expect(syncEditForm(s0, b)).toEqual({ f: b, base: b, seen: JSON.stringify(b), stale: false });
+    const dirty = { ...s0, f: { ...a, instruction: "我正在改" } };
+    const next = syncEditForm(dirty, b);
+    expect(next.stale).toBe(true);
+    expect(next.f.instruction).toBe("我正在改");
+    expect(next.base).toBe(a);
+    expect(STALE_EDIT_NOTE).toContain("重新载入");
+  });
+
+  it("改 Dot 写的任务的指令：提示改了以后算你写的、Dot 不能撤销；没改指令、你写的任务不提示", () => {
+    const t = scheduleRow({ author: "dot", createdBy: "dot", requestId: "req_1" });
+    const render = (task: typeof t, instruction: string) =>
+      ssr()(createElement(ScheduleForm, { mode: { kind: "edit", task }, initial: { ...formFromTask(task), instruction }, cancelHref: "#/schedules" }));
+    expect(render(t, "改过的指令")).toContain(DOT_INSTRUCTION_EDIT_NOTE);
+    expect(render(t, t.instruction)).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
+    expect(render(scheduleRow(), "改过的指令")).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
   });
 });

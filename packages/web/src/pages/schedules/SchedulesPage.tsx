@@ -210,7 +210,7 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
           )}
           <ErrorBox error={pause.error ?? resume.error} />
           {t.status !== "deleted" && (
-            <ScheduleForm key={`${t.id}:${t.seq}`} mode={{ kind: "edit", task: t }} initial={formFromTask(t)} cancelHref={back} />
+            <ScheduleForm key={t.id} mode={{ kind: "edit", task: t }} initial={formFromTask(t)} cancelHref={back} />
           )}
           <ConfirmDialog
             open={deleting}

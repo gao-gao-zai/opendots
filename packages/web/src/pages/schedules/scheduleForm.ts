@@ -74,6 +74,24 @@ export function formFromTask(t: ScheduledTask): ScheduleFormState {
   return { dotId: t.dotId, title: t.title, instruction: t.instruction, ...timeFields(t.schedule), timezone: t.timezone, catchUp: t.catchUp };
 }
 
+/** 改的表单和服务端的值怎么对上（审查 F-SC-5）：f 是表单现在的值，base 是载入时服务端的值，seen 是上次看到的服务端值。 */
+export interface EditFormSync {
+  f: ScheduleFormState;
+  base: ScheduleFormState;
+  seen: string;
+  stale: boolean;
+}
+
+/**
+ * 服务端的值变了（任务在别处被改、触发不算：触发不改表单里的几项）：你没改过表单的，换成新的；改过的不动，标 stale，页面提示一句。
+ */
+export function syncEditForm(s: EditFormSync, initial: ScheduleFormState): EditFormSync {
+  const key = JSON.stringify(initial);
+  if (s.seen === key) return s;
+  if (JSON.stringify(s.f) === JSON.stringify(s.base)) return { f: initial, base: initial, seen: key, stale: false };
+  return { ...s, seen: key, stale: true };
+}
+
 /** schedule_request 的 data（core 的 schedule.request 写的：标题、指令、时间、时区、补跑、理由，平台算的接下来 3 次）。 */
 export interface ScheduleRequestSpec {
   title: string;
