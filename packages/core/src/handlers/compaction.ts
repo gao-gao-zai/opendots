@@ -2,12 +2,24 @@
 // 压缩（m3-spec 第 7 节、8.2）：发起、阶段推进、换上新会话、失败。
 // 状态机见 m3-spec 2.4：saving_memory → summarizing → swapping → completed，任何一步都可能 failed。
 // 归 D 块。阶段由 DotRuntime（server/src/dot/runtime.ts）推进，这里只管状态和副作用。
-import { COMPACTION_TERMINAL, newSessionBrainFields, type CompactionStatus, type Dot, type DotCompaction, type DotSession } from "@opendots/contracts";
+// 里程碑 5（A 块，m5-spec 2.12）：外部大脑的会话也用这套记录。主动压缩（method native）走到 swapping 就收尾（补发由
+// reseedPending 记着）；对方自己压缩的记 dot.compaction.native_completed；第二层兜底（handover）照 m3 的 dot.session.compacted
+// 换会话，新会话带 Dot 现在的大脑快照。压缩后第一条真实读数补记 tokensAfter，仍 ≥ 触发点算"效果不好"。
+import {
+  COMPACTION_TERMINAL,
+  newSessionBrainFields,
+  type CompactionStatus,
+  type CompactionTrigger,
+  type Dot,
+  type DotCompaction,
+  type DotSession,
+  type Settings,
+} from "@opendots/contracts";
 import { dotCostOnDay, localDayRange } from "../cost.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { dropStaleProfileDeliveries } from "./dot.ts";
-import { must, notImplemented, notify, oneLine, reject } from "./helpers.ts";
+import { must, notify, oneLine, reject } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
@@ -85,8 +97,9 @@ export const compactionHandlers: H = {
     const name = oneLine(dot.name, 60);
 
     // 一次输入只试一次（m3-spec 7.9）：紧急压缩产生的新会话还没成功过一次请求，又要紧急压缩，就不压了。
-    if (p.trigger === "emergency" && session.compactionId && session.contextTokensEstimated) {
-      const parent = d.get("dotCompactions", session.compactionId);
+    if (p.trigger === "emergency" && session.contextTokensEstimated) {
+      // 外部大脑的会话上还要看本会话上次完成的压缩（对方自己压缩的、主动压缩的都在原会话上，m5-spec 2.12）。
+      const parent = lastCompactionOf(d, session);
       if (parent?.trigger === "emergency") {
         toContextFull(
           d,
@@ -115,8 +128,21 @@ export const compactionHandlers: H = {
         d.result = { compactionId: null, status: "context_full" };
         return;
       }
-      // 自动压缩失败到了上限，这个会话不再自动压缩，只等你点按钮或者长到硬上限（m3-spec 7.8）。
-      if (p.trigger === "threshold" && session.compactFailures >= d.settings().compaction.autoFailuresMax) {
+      const failMax = d.settings().compaction.autoFailuresMax;
+      if (p.trigger === "threshold" && session.brain.kind !== "api") {
+        // 外部大脑（m5-spec 2.12）：主动压缩失败到了上限，运行时改走第二层兜底（接替）；接替也失败到上限，进 context_full。
+        if (session.compactFailures >= 2 * failMax) {
+          toContextFull(
+            d,
+            dot,
+            `${name} 的上下文已满`,
+            `${name} 压缩和接替都已经失败了 ${session.compactFailures} 次，不再自动重试。可以点"重试压缩"，或者"新开会话"从头开始。`,
+          );
+          d.result = { compactionId: null, status: "context_full" };
+          return;
+        }
+      } else if (p.trigger === "threshold" && session.compactFailures >= failMax) {
+        // 自动压缩失败到了上限，这个会话不再自动压缩，只等你点按钮或者长到硬上限（m3-spec 7.8）。
         reject("limit_exceeded", `自动压缩已经失败 ${session.compactFailures} 次，不再自动重试`);
       }
       // 日花费上限（m3-spec 7.7）：开始自动压缩前先查，到了就不开始，照现有规则暂停 Dot 并通知你。
@@ -133,38 +159,7 @@ export const compactionHandlers: H = {
       }
     }
 
-    // 什么时候跳过存记忆（m3-spec 7.4）：紧急压缩；会话里没有记忆工具；Dot 在 paused / error / context_full。
-    const skipFlush = p.trigger === "emergency" || session.toolsetVersion < MEMORY_TOOLSET_MIN || NO_FLUSH_STATUSES.includes(dot.status);
-    const id = d.newId("dotCompaction");
-    const status: CompactionStatus = skipFlush ? "summarizing" : "saving_memory";
-    d.put("dotCompactions", {
-      id,
-      dotId: dot.id,
-      sessionId: session.id,
-      newSessionId: null,
-      trigger: p.trigger,
-      resume: p.resume,
-      status,
-      memoryFlush: skipFlush ? "skipped" : "pending",
-      // 里程碑 5（m5-spec 13.3）：平台做的压缩。外部大脑自己压缩的（brain）由 A 块的 dot.compaction.native_completed 记。
-      by: "opendots",
-      flushFromOrdinal: null,
-      method: null,
-      tokensBefore: p.tokensEstimate ?? session.lastContextTokens ?? 0,
-      tokensAfter: null,
-      cutOrdinal: null,
-      summary: null,
-      coveredFrom: null,
-      costUsd: 0,
-      turnIds: [],
-      error: null,
-      startedAt: d.now,
-      endedAt: null,
-    });
-    // status 不变（m3-spec 7.7）：存记忆那一轮、摘要那一轮不把它改成 running。
-    d.update("dots", dot.id, { compacting: true });
-    d.effect({ type: "dot.compact", payload: { dotId: dot.id, compactionId: id } });
-    d.result = { compactionId: id, status };
+    d.result = beginCompaction(d, dot, session, { trigger: p.trigger, resume: p.resume, tokensEstimate: p.tokensEstimate });
   },
 
   "dot.compaction.update"(d, cmd) {
@@ -172,6 +167,13 @@ export const compactionHandlers: H = {
     const c = openCompaction(d, p.compactionId);
     if (STATUS_ORDER[p.status] < STATUS_ORDER[c.status]) reject("conflict", `压缩已经到了 ${c.status}，不能回到 ${p.status}`);
     const turnIds = p.turnIds ? [...new Set([...c.turnIds, ...p.turnIds])] : c.turnIds;
+    // 外部大脑的主动压缩（method native，m5-spec 2.12 第 3、4 步）：对方压缩完、到了补回这一步就收尾。会话、线程、信封标记
+    // 都不变；补发由会话的 reseedPending 记着，补完清空；tokensAfter 等下一条真实读数补记（noteExactReading）。
+    if (p.status === "swapping" && (p.method ?? c.method) === "native") {
+      finishNativeCompaction(d, { ...c, ...(p.memoryFlush !== undefined ? { memoryFlush: p.memoryFlush } : {}), ...(p.tokensBefore !== undefined ? { tokensBefore: p.tokensBefore } : {}), method: "native", turnIds });
+      d.result = { compactionId: c.id, status: "completed" };
+      return;
+    }
     d.put("dotCompactions", {
       ...c,
       status: p.status,
@@ -215,9 +217,12 @@ export const compactionHandlers: H = {
       seedCount: p.seedCount,
       contextTokensEstimated: true,
       compactFailures: 0,
-      // 里程碑 5（m5-spec 2.2）：API 大脑的初值；外部大脑由 A 块改写。
+      // 里程碑 5（m5-spec 2.2、2.12）：新会话带 Dot 现在的大脑快照（第二层兜底的接替、换大脑都从这里换过去）。
       ...newSessionBrainFields(),
+      brain: dot.brain,
     };
+    const external = dot.brain.kind !== "api";
+    if (external) session.usage = { tokens: p.newSession.contextTokens, quality: "estimate", at: d.now };
     d.put("dotSessions", session);
     // 序号从 0 起由决策函数排（m3-spec 8.2）。
     p.messages.forEach((m, ordinal) => {
@@ -237,7 +242,8 @@ export const compactionHandlers: H = {
       ...c,
       status: "completed",
       newSessionId: sid,
-      tokensAfter: p.newSession.contextTokens,
+      // 外部大脑的新会话：等对方的第一条真实读数再补记（m5-spec 2.12 第 4 步），平台的估算不算。
+      tokensAfter: external ? null : p.newSession.contextTokens,
       cutOrdinal: p.cutOrdinal,
       ...settleTurns(d, c),
       endedAt: d.now,
@@ -249,6 +255,8 @@ export const compactionHandlers: H = {
       compacting: false,
       status: nextStatus,
       errorMessage: nextStatus === "idle" ? null : dot.errorMessage,
+      // 换成外部大脑（m5-spec 2.1）：旧的 API 模型留到接替做完（存记忆、摘要还要用它），这里清掉。
+      ...(external ? { model: null } : {}),
     });
     noteDotHealthChange(d, dot, next);
     // 新系统提示词里已经是 profileRev 那一版档案（m3-spec 6.3）。
@@ -268,11 +276,158 @@ export const compactionHandlers: H = {
     d.result = { compactionId: c.id, status: "failed" };
   },
 
-  // 里程碑 5（m5-spec 2.12）：外部大脑自己压缩完了，记一条 by=brain 的压缩。A 块。
-  "dot.compaction.native_completed"() {
-    notImplemented("dot.compaction.native_completed（A 块，core/src/handlers/compaction.ts）");
+  // 里程碑 5（m5-spec 2.12 第一层兜底、13.1）：外部大脑自己压缩完了，记一条 by=brain 的压缩，尽快补回状态板和记忆索引。
+  "dot.compaction.native_completed"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    if (dot.currentSessionId !== p.sessionId) reject("conflict", "这个会话已经结束");
+    const s = must(d, "dotSessions", p.sessionId, "会话");
+    if (s.brain.kind === "api") reject("bad_request", "API 大脑的会话不会自己压缩");
+    const id = d.newId("dotCompaction");
+    d.put("dotCompactions", {
+      id,
+      dotId: dot.id,
+      sessionId: s.id,
+      newSessionId: null,
+      trigger: "emergency",
+      resume: false,
+      status: "completed",
+      memoryFlush: "skipped",
+      by: "brain",
+      flushFromOrdinal: null,
+      method: "native",
+      tokensBefore: p.preTokens ?? s.lastContextTokens ?? 0,
+      tokensAfter: null,
+      cutOrdinal: null,
+      summary: null,
+      coveredFrom: null,
+      costUsd: 0,
+      turnIds: [],
+      error: null,
+      startedAt: d.now,
+      endedAt: d.now,
+    });
+    // 压缩后读数是对方估的（m5-spec 2.11）：当未知，宁可估多，由运行时随后用 dot.session.usage 记自己的估算。
+    d.put("dotSessions", {
+      ...s,
+      reseedPending: id,
+      contextTokensEstimated: true,
+      ...(p.postTokensEstimate !== null ? { usage: { tokens: Math.max(p.postTokensEstimate, s.usage?.quality === "estimate" ? s.usage.tokens : 0), quality: "estimate" as const, at: d.now } } : {}),
+    });
+    d.result = { compactionId: id };
   },
 };
+
+/**
+ * 实际上限和触发点（m5-spec 2.11）：实际上限 = min(窗口, 对方自动压缩的阈值)，窗口优先用 brain.contextWindow；
+ * 触发点 = min(warnAbsoluteTokens, floor(实际上限 × warnFraction))，硬线 = floor(实际上限 × hardFraction)。都不知道时
+ * 触发点只看 warnAbsoluteTokens，硬线为 null。服务端的 ExternalDotRuntime 照同一个公式（server/src/dot/external/usage.ts）。
+ */
+export function externalUsageLimits(
+  settings: Pick<Settings, "usage">,
+  session: Pick<DotSession, "brain" | "contextWindow" | "autoCompactLimit">,
+): { limit: number | null; trigger: number; hard: number | null } {
+  const u = settings.usage;
+  const window = (session.brain.kind !== "api" ? session.brain.contextWindow : null) ?? session.contextWindow;
+  const known = [window, session.autoCompactLimit].filter((n): n is number => n !== null && n > 0);
+  const limit = known.length > 0 ? Math.min(...known) : null;
+  if (limit === null) return { limit: null, trigger: u.warnAbsoluteTokens, hard: null };
+  return { limit, trigger: Math.min(u.warnAbsoluteTokens, Math.floor(limit * u.warnFraction)), hard: Math.floor(limit * u.hardFraction) };
+}
+
+/**
+ * 本会话上次完成的压缩（紧急压缩"一次输入只试一次"用）：外部大脑在原会话上的压缩（method native）里最新的那次；
+ * 没有就是产生这个会话的那次（m3 的规则，API 会话只有这一种）。
+ */
+function lastCompactionOf(d: Draft, session: DotSession): DotCompaction | null {
+  if (session.brain.kind !== "api") {
+    const native = d
+      .find("dotCompactions", { sessionId: session.id, status: "completed" }, { orderBy: "startedAt", desc: true, limit: 5 })
+      .find((c) => c.method === "native");
+    if (native) return native;
+  }
+  return session.compactionId ? (d.get("dotCompactions", session.compactionId) ?? null) : null;
+}
+
+/**
+ * 对方报来一条真实读数（dot.turn.record 的 end、dot.session.usage 的 exact，m5-spec 2.12）：最近一次还没补记 tokensAfter
+ * 的压缩（原会话上的 native，或者换出这个会话的那次）补记下来；平台发起的阈值压缩补记后仍 ≥ 触发点，算失败一次，
+ * 会话的 compactFailures 加一（"效果不好"）。返回更新后的会话。
+ */
+export function noteExactReading(d: Draft, session: DotSession, tokens: number): DotSession {
+  if (session.brain.kind === "api") return session;
+  const recent = d.find("dotCompactions", { dotId: session.dotId, status: "completed" }, { orderBy: "startedAt", desc: true, limit: 5 });
+  const c = recent.find((x) => x.tokensAfter === null && ((x.method === "native" && x.sessionId === session.id) || x.newSessionId === session.id));
+  if (!c) return session;
+  d.put("dotCompactions", { ...c, tokensAfter: tokens });
+  if (c.by !== "opendots" || c.trigger !== "threshold") return session;
+  if (tokens < externalUsageLimits(d.settings(), session).trigger) return session;
+  const next = { ...session, compactFailures: session.compactFailures + 1 };
+  d.put("dotSessions", next);
+  return next;
+}
+
+/** 外部大脑的主动压缩收尾（dot.compaction.update 到 swapping、method native）。 */
+function finishNativeCompaction(d: Draft, c: DotCompaction): void {
+  d.put("dotCompactions", { ...c, status: "completed", tokensAfter: null, ...settleTurns(d, c), endedAt: d.now });
+  const s = d.get("dotSessions", c.sessionId);
+  if (s) d.put("dotSessions", { ...s, reseedPending: c.id, contextTokensEstimated: true });
+  const dot = d.get("dots", c.dotId);
+  if (!dot) return;
+  // context_full、error 回到 idle；paused 保持（和 dot.session.compacted 一样，m3-spec 7.6）。
+  const nextStatus = dot.status === "context_full" || dot.status === "error" ? "idle" : dot.status;
+  const next = d.update("dots", dot.id, { compacting: false, status: nextStatus, ...(nextStatus === "idle" && dot.status !== "idle" ? { errorMessage: null } : {}) });
+  noteDotHealthChange(d, dot, next);
+  // 有排着的投递或者要接着做时唤醒（补发跟着下一批一起送，m5-spec 3.9）；暂停的不唤醒。
+  if (next.status !== "paused") {
+    const waiting = d.count("deliveries", { dotId: dot.id, status: "pending" }) > 0;
+    if (waiting || c.resume) d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+  }
+}
+
+/**
+ * 开始一次压缩（dot.compact 核对完之后；dot.update 换大脑时排的接替也走这里，m5-spec 2.1）：建 DotCompaction、
+ * Dot.compacting=true、排 dot.compact 动作。什么时候跳过存记忆照 m3-spec 7.4：紧急压缩；会话里没有记忆工具；
+ * Dot 在 paused / error / context_full。
+ */
+export function beginCompaction(
+  d: Draft,
+  dot: Dot,
+  session: DotSession,
+  opts: { trigger: CompactionTrigger; resume: boolean; tokensEstimate: number | null },
+): { compactionId: string; status: CompactionStatus } {
+  const skipFlush = opts.trigger === "emergency" || session.toolsetVersion < MEMORY_TOOLSET_MIN || NO_FLUSH_STATUSES.includes(dot.status);
+  const id = d.newId("dotCompaction");
+  const status: CompactionStatus = skipFlush ? "summarizing" : "saving_memory";
+  d.put("dotCompactions", {
+    id,
+    dotId: dot.id,
+    sessionId: session.id,
+    newSessionId: null,
+    trigger: opts.trigger,
+    resume: opts.resume,
+    status,
+    memoryFlush: skipFlush ? "skipped" : "pending",
+    // 平台做的压缩。外部大脑自己压缩的（brain）由 dot.compaction.native_completed 记。
+    by: "opendots",
+    flushFromOrdinal: null,
+    method: null,
+    tokensBefore: opts.tokensEstimate ?? session.lastContextTokens ?? 0,
+    tokensAfter: null,
+    cutOrdinal: null,
+    summary: null,
+    coveredFrom: null,
+    costUsd: 0,
+    turnIds: [],
+    error: null,
+    startedAt: d.now,
+    endedAt: null,
+  });
+  // status 不变（m3-spec 7.7）：存记忆那一轮、摘要那一轮不把它改成 running。
+  d.update("dots", dot.id, { compacting: true });
+  d.effect({ type: "dot.compact", payload: { dotId: dot.id, compactionId: id } });
+  return { compactionId: id, status };
+}
 
 /**
  * 一次压缩失败（m3-spec 7.8、7.9）：DotCompaction failed；Dot.compacting=false；自动压缩的旧会话 compactFailures 加一；

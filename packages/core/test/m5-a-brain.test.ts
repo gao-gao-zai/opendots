@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 里程碑 5 A 块的决策函数（m5-spec 2.1、2.2、2.11、2.12、13.1）：外部大脑的 Dot（建、改、换大脑的接替）、会话绑定和代数、
+// 不在轮次里的读数、主动压缩（native）的收尾和补发、对方自己压缩、压缩后第一条真实读数、接替出来的新会话。
+import { CODEX_RUNTIME_ID, TOOLSET_VERSION, type CommandBodyInput, type DotSession } from "@opendots/contracts";
+import { describe, expect, it } from "vitest";
+import { brainNeedsHandover } from "../src/handlers/dot.ts";
+import { externalUsageLimits } from "../src/handlers/compaction.ts";
+import { CoreSim, MODEL, createDot, notificationsOf } from "./m2-a-helpers.ts";
+import { enableClaude, ensureBuiltin, probeResult } from "./m4-a-helpers.ts";
+
+const CODEX = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: null, effort: null, contextWindow: null } as const;
+
+function toolCheck(over: Record<string, unknown> = {}) {
+  return { version: "0.169.0", model: "gpt-5.5", configFingerprint: "sha256:x", ok: true, visibleTools: ["mcp__opendots_dot/capabilities"], message: null, checkedAt: "2026-11-19T00:00:00.000Z", ...over };
+}
+
+/** Codex 条目检测为可用、dotToolCheck 通过（或者照 check 给的）。 */
+function codexReady(s: CoreSim, check: Record<string, unknown> | null = toolCheck()) {
+  ensureBuiltin(s);
+  probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0", ...(check ? { dotToolCheck: check } : {}) });
+}
+
+let nonces = 0;
+
+/** 建一个外部大脑的 Dot 并开好第一个会话（会话的 brain 是决策函数从 Dot 上抄的快照）。 */
+function createCodexDot(s: CoreSim, extra: Record<string, unknown> = {}): string {
+  const r = s.run("user", { type: "dot.create", payload: { name: "codex 总管", charter: "统筹", role: "chief", model: null, brain: CODEX, ...extra } as never });
+  const dotId = (r.result as { dotId: string }).dotId;
+  const rot = s.one("dot.session.rotate", (e) => (e.body.payload as { dotId: string }).dotId === dotId);
+  s.run("runtime", {
+    type: "dot.session.rotated",
+    payload: { dotId, oldSessionId: null, newSession: { nonce: `nx${String(++nonces).padStart(5, "0")}`, systemPrompt: "sys", tools: [], toolsetVersion: TOOLSET_VERSION } },
+  });
+  s.succeed(rot);
+  return dotId;
+}
+
+const sessionOf = (s: CoreSim, dotId: string): DotSession => s.get("dotSessions", s.get("dots", dotId).currentSessionId!);
+
+function bind(s: CoreSim, dotId: string, payload: Record<string, unknown>) {
+  return s.try("runtime", { type: "dot.session.bind", payload: { dotId, sessionId: sessionOf(s, dotId).id, ...payload } } as CommandBodyInput);
+}
+
+function usage(s: CoreSim, dotId: string, contextTokens: number, quality: "exact" | "estimate", extra: Record<string, unknown> = {}) {
+  return s.run("runtime", { type: "dot.session.usage", payload: { dotId, sessionId: sessionOf(s, dotId).id, contextTokens, quality, ...extra } } as CommandBodyInput);
+}
+
+function compactId(r: ReturnType<CoreSim["try"]>): string {
+  if (!r.ok) throw new Error(`被拒绝：${r.code} ${r.message}`);
+  return (r.result as { compactionId: string }).compactionId;
+}
+
+describe("建外部大脑的 Dot（dot.create）", () => {
+  it("Codex 条目核对通过：Dot.model 为空、brain 照存；第一个会话的 brain 是快照", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(s.get("dots", dotId)).toMatchObject({ model: null, brain: { kind: "codex", runtimeId: CODEX_RUNTIME_ID } });
+    expect(sessionOf(s, dotId)).toMatchObject({ brain: { kind: "codex", runtimeId: CODEX_RUNTIME_ID }, brainGeneration: 0, nativeThreadId: null });
+  });
+
+  it("dotToolCheck 没核对过、版本对不上、没通过的条目不能选（失败即关闭，m5-spec 3.3）", () => {
+    const payload = { name: "x", charter: "y", role: "chief", model: null, brain: CODEX } as never;
+    const a = new CoreSim();
+    codexReady(a, null);
+    expect(a.try("user", { type: "dot.create", payload })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("还没有核对过") });
+    const b = new CoreSim();
+    codexReady(b, toolCheck({ version: "0.168.0" }));
+    expect(b.try("user", { type: "dot.create", payload })).toMatchObject({ ok: false, code: "invalid_state" });
+    const c = new CoreSim();
+    codexReady(c, toolCheck({ ok: false, visibleTools: ["apply_patch"], message: "多出来的工具：apply_patch" }));
+    expect(c.try("user", { type: "dot.create", payload })).toMatchObject({
+      ok: false,
+      code: "invalid_state",
+      message: "Codex 0.169.0 的自带工具关不干净：多出来的工具：apply_patch",
+    });
+  });
+
+  it("外部大脑时 model 必须为空；条目种类对不上、ACP、停用的都拒绝", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    expect(s.try("user", { type: "dot.create", payload: { name: "x", charter: "y", model: MODEL, brain: CODEX } as never })).toMatchObject({ ok: false, code: "bad_request" });
+    expect(
+      s.try("user", { type: "dot.create", payload: { name: "x", charter: "y", model: null, brain: { ...CODEX, kind: "claude" } } as never }),
+    ).toMatchObject({ ok: false, code: "bad_request", message: expect.stringContaining("不是 claude") });
+    expect(
+      s.try("user", { type: "dot.create", payload: { name: "x", charter: "y", model: null, brain: { ...CODEX, runtimeId: "rt:acp:deepseek-harness" } } as never }),
+    ).toMatchObject({ ok: false, code: "bad_request", message: "ACP 条目不能当 Dot 的大脑" });
+    expect(
+      s.try("user", { type: "dot.create", payload: { name: "x", charter: "y", model: null, brain: { ...CODEX, runtimeId: "rt_nope" } } as never }),
+    ).toMatchObject({ ok: false, code: "not_found" });
+    s.run("user", { type: "runtime.update", payload: { runtimeId: CODEX_RUNTIME_ID, enabled: false } } as CommandBodyInput);
+    expect(s.try("user", { type: "dot.create", payload: { name: "x", charter: "y", model: null, brain: CODEX } as never })).toMatchObject({
+      ok: false,
+      code: "invalid_state",
+      message: expect.stringContaining("已停用"),
+    });
+  });
+
+  it("巡检间隔按大脑核对：Codex 不看缓存；Claude 按 1 小时缓存（m5-spec 2.15）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const prj = s.run("user", { type: "project.create", payload: { name: "demo", rootPath: "/tmp/demo", isGitRepo: true, defaultBranch: "main" } })
+      .result as { projectId: string };
+    const spec = { name: "专员", charter: "做事", projectIds: [prj.projectId], model: null };
+    expect(s.try("user", { type: "dot.create", payload: { ...spec, brain: CODEX, patrolIntervalMin: 240 } as never }).ok).toBe(true);
+    expect(s.try("user", { type: "dot.create", payload: { ...spec, name: "专员2", brain: CODEX, patrolIntervalMin: 3 } as never })).toMatchObject({ ok: false });
+    enableClaude(s);
+    const claude = { ...CODEX, kind: "claude", runtimeId: "rt:claude" };
+    expect(s.try("user", { type: "dot.create", payload: { ...spec, name: "专员3", brain: claude, patrolIntervalMin: 56 } as never })).toMatchObject({
+      ok: false,
+      code: "bad_request",
+      message: expect.stringContaining("55 分钟"),
+    });
+    expect(s.try("user", { type: "dot.create", payload: { ...spec, name: "专员4", brain: claude, patrolIntervalMin: 55 } as never }).ok).toBe(true);
+  });
+
+  it("老事件没有 brain：读出来是 API 大脑", () => {
+    const s = new CoreSim();
+    const dotId = createDot(s, { name: "前端", charter: "做前端" });
+    expect(s.get("dots", dotId).brain).toEqual({ kind: "api" });
+    expect(sessionOf(s, dotId).brain).toEqual({ kind: "api" });
+  });
+});
+
+describe("会话绑定（dot.session.bind）", () => {
+  it("brainGeneration 只增不减：相等、更小都拒绝（m5-spec 2.2、12.2）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(bind(s, dotId, { brainGeneration: 1, pending: true })).toMatchObject({ ok: true, result: { brainGeneration: 1 } });
+    expect(sessionOf(s, dotId)).toMatchObject({ brainGeneration: 1, nativeThreadPending: true, nativeThreadId: null });
+    expect(bind(s, dotId, { brainGeneration: 1 })).toMatchObject({ ok: false, code: "conflict" });
+    expect(bind(s, dotId, { brainGeneration: 0 })).toMatchObject({ ok: false, code: "conflict" });
+    expect(bind(s, dotId, { brainGeneration: 3 }).ok).toBe(true);
+    expect(sessionOf(s, dotId).brainGeneration).toBe(3);
+  });
+
+  it("线程编号绑定后不能换成别的；同一个照收；pending 清掉", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(bind(s, dotId, { nativeThreadId: "thr_1", pending: false }).ok).toBe(true);
+    expect(sessionOf(s, dotId)).toMatchObject({ nativeThreadId: "thr_1", nativeThreadPending: false });
+    expect(bind(s, dotId, { nativeThreadId: "thr_1" }).ok).toBe(true);
+    expect(bind(s, dotId, { nativeThreadId: "thr_2" })).toMatchObject({ ok: false, code: "conflict" });
+  });
+
+  it("不是当前会话、API 会话都拒绝", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(s.try("runtime", { type: "dot.session.bind", payload: { dotId, sessionId: "dses_old", brainGeneration: 1 } } as CommandBodyInput)).toMatchObject({
+      ok: false,
+      code: "conflict",
+    });
+    const api = createDot(s, { name: "前端", charter: "做前端" });
+    expect(bind(s, api, { brainGeneration: 1 })).toMatchObject({ ok: false, code: "bad_request" });
+  });
+});
+
+describe("读数（dot.session.usage、dot.turn.record）", () => {
+  it("不在轮次里的读数记到会话上：窗口和阈值有就更新；估计读数不改 contextTokensEstimated", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    usage(s, dotId, 20_000, "estimate", { window: 258_400, autoCompactLimit: 232_560 });
+    expect(sessionOf(s, dotId)).toMatchObject({
+      usage: { tokens: 20_000, quality: "estimate" },
+      lastContextTokens: 20_000,
+      contextWindow: 258_400,
+      autoCompactLimit: 232_560,
+      contextTokensEstimated: false,
+    });
+    usage(s, dotId, 30_000, "exact");
+    expect(sessionOf(s, dotId)).toMatchObject({ usage: { tokens: 30_000, quality: "exact" }, contextWindow: 258_400, autoCompactLimit: 232_560 });
+  });
+
+  it("轮次末的读数是真实读数，记进 usage", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    const sessionId = sessionOf(s, dotId).id;
+    s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId, dotTurnId: "t1", phase: "start", purpose: "batch", costSource: "unmetered" } } as CommandBodyInput);
+    s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId, dotTurnId: "t1", phase: "end", purpose: "batch", contextTokens: 41_000 } } as CommandBodyInput);
+    expect(sessionOf(s, dotId)).toMatchObject({ usage: { tokens: 41_000, quality: "exact" }, lastContextTokens: 41_000 });
+    expect(s.get("dotTurns", "t1").costSource).toBe("unmetered");
+  });
+
+  it("实际上限和触发点：min(窗口, 阈值)；brain.contextWindow 优先；都不知道时只看绝对值", () => {
+    const settings = { usage: { warnAbsoluteTokens: 150_000, warnFraction: 0.8, hardFraction: 0.95 } };
+    const brain = { ...CODEX, readOnlyCommandsAck: false };
+    expect(externalUsageLimits(settings, { brain, contextWindow: 258_400, autoCompactLimit: 232_560 })).toEqual({ limit: 232_560, trigger: 150_000, hard: 220_932 });
+    expect(externalUsageLimits(settings, { brain: { ...brain, contextWindow: 100_000 }, contextWindow: 258_400, autoCompactLimit: 232_560 })).toEqual({
+      limit: 100_000,
+      trigger: 80_000,
+      hard: 95_000,
+    });
+    expect(externalUsageLimits(settings, { brain, contextWindow: null, autoCompactLimit: null })).toEqual({ limit: null, trigger: 150_000, hard: null });
+  });
+});
+
+describe("外部大脑的主动压缩（method native）", () => {
+  function setupNative() {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    usage(s, dotId, 160_000, "exact", { window: 258_400, autoCompactLimit: 232_560 });
+    const id = compactId(s.try("runtime", { type: "dot.compact", payload: { dotId, trigger: "threshold", tokensEstimate: 160_000 } } as CommandBodyInput));
+    return { s, dotId, id };
+  }
+
+  it("到 swapping 就收尾：completed、reseedPending、compacting 清掉；补发送到后清空", () => {
+    const { s, dotId, id } = setupNative();
+    expect(s.get("dotCompactions", id)).toMatchObject({ status: "saving_memory", by: "opendots" });
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "summarizing", memoryFlush: "done", method: "native" } } as CommandBodyInput);
+    const r = s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "swapping" } } as CommandBodyInput);
+    expect(r.result).toEqual({ compactionId: id, status: "completed" });
+    expect(s.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "native", memoryFlush: "done", tokensAfter: null, newSessionId: null });
+    expect(s.get("dots", dotId)).toMatchObject({ compacting: false, status: "idle" });
+    const sess = sessionOf(s, dotId);
+    expect(sess).toMatchObject({ reseedPending: id, contextTokensEstimated: true });
+    // 补发的那条消息（reseedFor）送到：清空。
+    s.run("runtime", {
+      type: "dot.message.append",
+      payload: { dotId, sessionId: sess.id, ordinal: 0, role: "user", message: { role: "user", content: "补发" }, reseedFor: id },
+    } as CommandBodyInput);
+    expect(sessionOf(s, dotId).reseedPending).toBeNull();
+  });
+
+  it("压缩后第一条真实读数补记 tokensAfter；仍 ≥ 触发点算失败一次（效果不好）", () => {
+    const { s, dotId, id } = setupNative();
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "summarizing", method: "native" } } as CommandBodyInput);
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "swapping" } } as CommandBodyInput);
+    usage(s, dotId, 90_000, "estimate");
+    expect(s.get("dotCompactions", id).tokensAfter).toBeNull();
+    usage(s, dotId, 151_000, "exact");
+    expect(s.get("dotCompactions", id).tokensAfter).toBe(151_000);
+    expect(sessionOf(s, dotId).compactFailures).toBe(1);
+    // 只补记一次。
+    usage(s, dotId, 155_000, "exact");
+    expect(s.get("dotCompactions", id).tokensAfter).toBe(151_000);
+    expect(sessionOf(s, dotId).compactFailures).toBe(1);
+  });
+
+  it("失败到上限也照收阈值压缩（运行时改走接替）；到两倍上限进 context_full", () => {
+    const { s, dotId, id } = setupNative();
+    const max = s.state.settings().compaction.autoFailuresMax;
+    s.run("runtime", { type: "dot.compaction.fail", payload: { compactionId: id, error: "超时" } } as CommandBodyInput);
+    for (let i = 1; i < 2 * max; i++) {
+      s.advance(61 * 60 * 1000);
+      const next = compactId(s.try("runtime", { type: "dot.compact", payload: { dotId, trigger: "threshold" } } as CommandBodyInput));
+      s.run("runtime", { type: "dot.compaction.fail", payload: { compactionId: next, error: i < max ? "超时" : "接替失败" } } as CommandBodyInput);
+    }
+    expect(sessionOf(s, dotId).compactFailures).toBe(2 * max);
+    s.advance(61 * 60 * 1000);
+    const r = s.run("runtime", { type: "dot.compact", payload: { dotId, trigger: "threshold" } } as CommandBodyInput);
+    expect(r.result).toEqual({ compactionId: null, status: "context_full" });
+    expect(s.get("dots", dotId).status).toBe("context_full");
+  });
+});
+
+describe("对方自己压缩（dot.compaction.native_completed）", () => {
+  it("记一条 emergency、native、by brain、没存记忆的压缩；会话记下要补发；读数当估计", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    usage(s, dotId, 230_000, "exact");
+    const sessionId = sessionOf(s, dotId).id;
+    const r = s.run("runtime", { type: "dot.compaction.native_completed", payload: { dotId, sessionId, preTokens: 230_000, postTokensEstimate: 12_000 } } as CommandBodyInput);
+    const id = (r.result as { compactionId: string }).compactionId;
+    expect(s.get("dotCompactions", id)).toMatchObject({
+      trigger: "emergency",
+      method: "native",
+      by: "brain",
+      memoryFlush: "skipped",
+      status: "completed",
+      tokensBefore: 230_000,
+      tokensAfter: null,
+    });
+    expect(sessionOf(s, dotId)).toMatchObject({ reseedPending: id, contextTokensEstimated: true, usage: { tokens: 12_000, quality: "estimate" } });
+    expect(s.get("dots", dotId).compacting).toBe(false);
+    // 第一条真实读数补记 tokensAfter；对方压缩的不算平台的失败。
+    usage(s, dotId, 200_000, "exact");
+    expect(s.get("dotCompactions", id).tokensAfter).toBe(200_000);
+    expect(sessionOf(s, dotId).compactFailures).toBe(0);
+  });
+
+  it("API 会话、不是当前会话都拒绝", () => {
+    const s = new CoreSim();
+    const api = createDot(s, { name: "前端", charter: "做前端" });
+    expect(
+      s.try("runtime", { type: "dot.compaction.native_completed", payload: { dotId: api, sessionId: sessionOf(s, api).id } } as CommandBodyInput),
+    ).toMatchObject({ ok: false, code: "bad_request" });
+    expect(s.try("runtime", { type: "dot.compaction.native_completed", payload: { dotId: api, sessionId: "dses_x" } } as CommandBodyInput)).toMatchObject({
+      ok: false,
+      code: "conflict",
+    });
+  });
+});
+
+describe("换大脑（dot.update 的 brain，m5-spec 2.1）", () => {
+  it("API → Codex：排一次接替（manual），旧的 API 模型留到换会话；新会话带 Codex 的快照，model 清空，tokensAfter 等真实读数", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createDot(s, { name: "前端", charter: "做前端" });
+    const r = s.run("user", { type: "dot.update", payload: { dotId, brain: CODEX } } as CommandBodyInput);
+    const compactionId = (r.result as { compactionId: string }).compactionId;
+    expect(s.get("dots", dotId)).toMatchObject({ brain: { kind: "codex" }, model: { ...MODEL }, compacting: true });
+    expect(s.get("dotCompactions", compactionId)).toMatchObject({ trigger: "manual", status: "saving_memory" });
+    // 压缩中不能再换。
+    expect(s.try("user", { type: "dot.update", payload: { dotId, brain: { kind: "api" }, model: MODEL } } as CommandBodyInput)).toMatchObject({
+      ok: false,
+      code: "conflict",
+    });
+    // 改别的字段不清掉留着的模型。
+    s.run("user", { type: "dot.update", payload: { dotId, charter: "做前端和设计" } } as CommandBodyInput);
+    expect(s.get("dots", dotId).model).toMatchObject(MODEL);
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId, status: "summarizing", memoryFlush: "done", method: "handover" } } as CommandBodyInput);
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId, status: "swapping", summary: "摘要" } } as CommandBodyInput);
+    s.run("runtime", {
+      type: "dot.session.compacted",
+      payload: {
+        compactionId,
+        newSession: { systemPrompt: "codex 的系统提示词", tools: [], board: null, toolsetVersion: TOOLSET_VERSION, profileRev: 0, contextTokens: 9_000 },
+        messages: [{ role: "user", message: { role: "user", content: "开头内容" }, board: null }],
+        seedCount: 1,
+        cutOrdinal: null,
+      },
+    } as CommandBodyInput);
+    expect(s.get("dots", dotId)).toMatchObject({ model: null, compacting: false, brain: { kind: "codex" } });
+    const sess = sessionOf(s, dotId);
+    expect(sess).toMatchObject({ brain: { kind: "codex" }, compactionId, seedCount: 1, usage: { tokens: 9_000, quality: "estimate" }, brainGeneration: 0 });
+    expect(s.get("dotCompactions", compactionId)).toMatchObject({ status: "completed", newSessionId: sess.id, tokensAfter: null, method: "handover" });
+    usage(s, dotId, 30_000, "exact");
+    expect(s.get("dotCompactions", compactionId).tokensAfter).toBe(30_000);
+  });
+
+  it("Codex → API：要选模型；模型立刻生效（接替由外部大脑的运行时做）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(s.try("user", { type: "dot.update", payload: { dotId, brain: { kind: "api" } } } as CommandBodyInput)).toMatchObject({ ok: false, code: "bad_request" });
+    const r = s.run("user", { type: "dot.update", payload: { dotId, brain: { kind: "api" }, model: MODEL } } as CommandBodyInput);
+    expect((r.result as { compactionId: string }).compactionId).toBeTruthy();
+    expect(s.get("dots", dotId)).toMatchObject({ brain: { kind: "api" }, model: MODEL, compacting: true });
+  });
+
+  it("只改窗口覆盖不接替；改外部大脑的模型、强度要接替；外部大脑不能填 API 模型", () => {
+    const brain = { ...CODEX, readOnlyCommandsAck: false };
+    expect(brainNeedsHandover(brain, { ...brain, contextWindow: 100_000 })).toBe(false);
+    expect(brainNeedsHandover(brain, { ...brain, model: "gpt-5.5" })).toBe(true);
+    expect(brainNeedsHandover(brain, { ...brain, effort: "high" })).toBe(true);
+    expect(brainNeedsHandover({ kind: "api" }, brain)).toBe(true);
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    const r = s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 100_000 } } } as CommandBodyInput);
+    expect(r.result).toEqual({ dotId });
+    expect(s.get("dots", dotId)).toMatchObject({ compacting: false, brain: { contextWindow: 100_000 } });
+    expect(s.try("user", { type: "dot.update", payload: { dotId, model: MODEL } } as CommandBodyInput)).toMatchObject({ ok: false, code: "bad_request" });
+    s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, model: "gpt-5.5" } } } as CommandBodyInput);
+    expect(s.get("dots", dotId).compacting).toBe(true);
+    expect(notificationsOf(s, "context_full")).toHaveLength(0);
+  });
+});
