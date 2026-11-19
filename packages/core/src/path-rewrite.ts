@@ -72,6 +72,28 @@ export function relocatePath(value: string, from: string, to: string): string | 
   return t + sep + (win ? rest.replace(/\//g, "\\") : rest);
 }
 
+/**
+ * 粗筛（审查 E2-PR-1）：一段 JSON 文本（JSON.stringify 写的实体、设置）里可能有 relocatePath 认得的路径时返回 true。
+ * 是 relocatePath 的超集：判断规则和它一样，只是在 JSON 转义后的文本上比。
+ * - POSIX：区分大小写，只认 `/`：JSON 转义是逐个字符的，值以 from 开头，转义后的文本里就有转义后的 from。
+ * - Windows：不分大小写（JS 的 toLowerCase，和 relocatePath 一样，不只是 ASCII），`\`（转义后是 `\\`）和 `/` 都认。
+ *   SQLite 的 lower() 只转 ASCII，所以 Windows 的路径不能在 SQL 里粗筛。
+ */
+export function mayContainRelocatable(jsonText: string, from: string): boolean {
+  const f = trimSep(from);
+  if (f === "" || f === "/") return false;
+  const escaped = JSON.stringify(f).slice(1, -1);
+  if (!windowsLike(f)) return jsonText.includes(escaped);
+  // 从左往右按转义序列切：`\\` 是一个反斜杠，`\"` 这类别的转义原样留着
+  const norm = (s: string) => s.replace(/\\\\|\//g, "/").toLowerCase();
+  return norm(jsonText).includes(norm(escaped));
+}
+
+/** Windows 写法的旧目录（盘符或 UNC）：SQL 里不能粗筛（见 mayContainRelocatable）。 */
+export function isWindowsLikePath(p: string): boolean {
+  return windowsLike(trimSep(p));
+}
+
 function rewriteAt(value: unknown, segs: readonly Seg[], fix: (s: string) => string | null): unknown {
   if (segs.length === 0) {
     if (typeof value !== "string") return value;
