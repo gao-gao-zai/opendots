@@ -97,6 +97,8 @@ describe("维护中页", () => {
     expect(out).toContain("没搬成，正在原地重启");
     expect(out).toContain("核对没过：worktrees/a 变了");
     expect(out).not.toContain("取消搬家");
+    // 没搬成时不画进度条，免得满格的进度条旁边写着没搬成（审查 F-14）
+    expect(out).not.toContain('role="progressbar"');
   });
 
   it("重启中、接着启动、连不上：都写连上后自动刷新", () => {

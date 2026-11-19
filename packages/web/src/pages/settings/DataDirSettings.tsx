@@ -18,6 +18,7 @@ import { InfoRow } from "./SystemInfoSection.tsx";
 import {
   canCancel,
   canProceed,
+  copyNoteText,
   dataDirText,
   lastRelocationText,
   partLabel,
@@ -40,12 +41,14 @@ export function RelocationProgress({ r }: { r: ActiveRelocation }) {
         <span aria-hidden="true">→</span>
         <code>{r.to}</code>
       </div>
-      <div className="progress-line">
-        <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-          <span style={{ width: `${pct}%` }} />
+      {pct !== null && (
+        <div className="progress-line">
+          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <span style={{ width: `${pct}%` }} />
+          </div>
+          <span className="val">{pct}%</span>
         </div>
-        <span className="val">{pct}%</span>
-      </div>
+      )}
       <p className="move-phase">{progressText(r)}</p>
       {r.error && <p className="notice danger">{r.error}</p>}
       {canCancel(r.phase) && (
@@ -231,7 +234,7 @@ export function RelocateDialog({ view, onClose, initial }: { view: DataDirView; 
       </div>
       <p>{runningText(running)}</p>
       <p>{dataDirText.restartNote}</p>
-      <p>{dataDirText.copyNote}</p>
+      <p>{copyNoteText(view.path)}</p>
       {view.source === "env" && <p className="notice">{sourceText("env").note}</p>}
       <ErrorBox error={relocate.error} />
     </StepDialog>

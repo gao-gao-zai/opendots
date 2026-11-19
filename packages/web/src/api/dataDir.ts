@@ -53,6 +53,7 @@ export type ActiveRelocation = {
   from: string;
   to: string;
   phase: RelocationPhase;
+  /** 复制时是复制过的字节数；核对时从 0 重新数，是核对过的字节数（审查 F-14）。 */
   copiedBytes: number;
   totalBytes: number;
   error: string | null;

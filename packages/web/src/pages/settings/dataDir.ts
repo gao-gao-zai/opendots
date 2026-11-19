@@ -10,11 +10,18 @@ export const dataDirText = {
   move: "搬到别的位置",
   restartNote:
     "搬家像一次重启：正在跑的 Agent 会停下，记为“已中断”，搬完后 Dot 会收到通知，由它决定让哪些接着做；Agent 不会自己续跑。到时 Codex 的 Agent 接着用原来的线程（工作目录换成新位置），Claude、dsh 的 Agent 开新会话，带上接续说明。Claude 上的 Dot 会新开会话接替（要生成一次摘要）。",
-  copyNote: "一律复制、核对通过才切换；搬完旧目录原样留着当备份。复制、核对的时候可以取消，取消后在原地重启，旧目录没被改过。",
   previousNote:
     "确认新位置没问题后可以删掉。旧目录里的工作区已经停用（.git 改了名），不要改回来在那里用 git：它们和新位置共用项目里的记录。",
   deleteBody: "会整个删掉这个旧目录；如果旧的主密钥文件在默认位置、也不是现在用的那个，一起删掉。删了不能恢复。",
 } as const;
+
+/**
+ * 确认那一步的"一律复制"说明。取消以后没被改过的是现在用的这个数据目录，写出路径（审查 F-14：
+ * 不说"旧目录"，那个词留给下面"旧目录"一节，指搬走以后留下的目录）。
+ */
+export function copyNoteText(here: string): string {
+  return `一律复制、核对通过才切换；搬完旧目录原样留着当备份。复制、核对的时候可以取消，取消后在原地重启，现在的数据目录 ${here} 没被改过。`;
+}
 
 export function sourceText(source: DataDirSource): { label: string; note: string | null } {
   switch (source) {
@@ -96,17 +103,31 @@ export function canCancel(phase: RelocationPhase): boolean {
   return phase === "quiescing" || phase === "copying" || phase === "verifying";
 }
 
-/** 复制进度，0～100。总数为 0 时（刚开始、空目录）按阶段算：复制以后的阶段都算满。 */
-export function progressPercent(r: Pick<ActiveRelocation, "phase" | "copiedBytes" | "totalBytes">): number {
-  if (r.phase === "quiescing") return 0;
-  if (r.phase !== "copying") return 100;
-  if (r.totalBytes <= 0) return 0;
-  return Math.max(0, Math.min(100, Math.floor((r.copiedBytes / r.totalBytes) * 100)));
+/**
+ * 进度，0～100；没搬成、出了意外时是 null（不画进度条，审查 F-14）。
+ * 复制、核对各自从 0 涨到 100（核对时服务端报的是核对过的字节数，要把每个文件重算一遍 sha256，可能和复制一样久）；
+ * 总数为 0 时（刚开始、空目录）算 0；核对以后的放主密钥、切换、重启算满。
+ */
+export function progressPercent(r: Pick<ActiveRelocation, "phase" | "copiedBytes" | "totalBytes">): number | null {
+  switch (r.phase) {
+    case "quiescing":
+      return 0;
+    case "copying":
+    case "verifying":
+      if (r.totalBytes <= 0) return 0;
+      return Math.max(0, Math.min(100, Math.floor((r.copiedBytes / r.totalBytes) * 100)));
+    case "failed":
+    case "crashed":
+    case "exiting":
+      return null;
+    default:
+      return 100;
+  }
 }
 
 export function progressText(r: Pick<ActiveRelocation, "phase" | "copiedBytes" | "totalBytes">): string {
-  if (r.phase !== "copying") return PHASE_TEXT[r.phase];
-  return `${PHASE_TEXT.copying}：${formatBytes(r.copiedBytes)} / ${formatBytes(r.totalBytes)}`;
+  if (r.phase !== "copying" && r.phase !== "verifying") return PHASE_TEXT[r.phase];
+  return `${PHASE_TEXT[r.phase]}：${formatBytes(r.copiedBytes)} / ${formatBytes(r.totalBytes)}`;
 }
 
 /** 上次搬家（已经结束的记录）怎么样了；还没结束的（崩溃后下次启动会补完）也照实写。 */
@@ -116,7 +137,7 @@ export function lastRelocationText(r: LastRelocation, here: string): string {
     case "done":
       return toHere ? `从 ${r.from} 搬到了这里。` : `从这里搬到了 ${r.to}。`;
     case "failed":
-      return `上次搬到 ${r.to} 没搬成${r.reason ? `：${r.reason}` : ""}。已经在原地重启，旧目录没被改过；可以换个位置再试。`;
+      return `上次搬到 ${r.to} 没搬成${r.reason ? `：${r.reason}` : ""}。已经在原地重启，现在的数据目录 ${here} 没被改过；可以换个位置再试。`;
     case "switched":
       return "上次搬家已经切换到新位置，善后还没做完：下次启动时会补完。";
     default:

@@ -541,6 +541,8 @@ export class DataDirService {
       totalBytes: filesBytes,
       signal: controller.signal,
       onPhase: (p) => {
+        // 核对报的是核对过的字节数，从 0 重新数（审查 F-14）：第一次核对进度要等列完新目录才来，这之前不能还挂着复制完的满数
+        if (p === "verifying" && run.phase !== "verifying") run.copiedBytes = 0;
         run.phase = p;
       },
       onProgress: (p: CopyProgress) => {

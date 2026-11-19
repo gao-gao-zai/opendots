@@ -254,6 +254,39 @@ describe("网页搬家（10.2、10.3）", { timeout: 30_000 }, () => {
     expect(r.status).toBe(409);
   });
 
+  it("核对时的进度从 0 重新数，不停在复制完的满数（审查 F-14）", async () => {
+    const e = env();
+    const A = join(e.root, "a");
+    const B = join(e.root, "b");
+    const seen: { copiedBytes: number; totalBytes: number }[] = [];
+    let app: OpenDots | null = null;
+    const a = makeApp(e, A, {
+      hooks: {
+        relocate: {
+          copy: {
+            onOpen: () => {
+              const r = app?.dataDirService.view().relocation;
+              if (r?.active && r.phase === "verifying") seen.push({ copiedBytes: r.copiedBytes, totalBytes: r.totalBytes });
+            },
+          },
+        },
+      },
+    });
+    app = a;
+    await a.start();
+    mkdirSync(join(A, "outputs"), { recursive: true });
+    writeFileSync(join(A, "outputs", "a.txt"), "x".repeat(4096));
+    const cookie = await pair(a);
+    const r = await call(a, "POST", "/api/v1/data-dir/relocate", { cookie, body: { target: B, acceptWarnings: [] } });
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    await a.dataDirService.relocationSettled();
+    await a.restartRequested;
+    // 核对第一个文件之前：已核对 0 字节，总数还是复制的总数
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.copiedBytes).toBe(0);
+    expect(seen[0]!.totalBytes).toBeGreaterThanOrEqual(4096);
+  });
+
   it("切换以后出了收拾不了的意外：阶段是 exiting（不是 failed），请求退出，不原地重启", async () => {
     const e = env();
     const A = join(e.root, "a");
