@@ -17,6 +17,7 @@ import {
   localMonthRange,
   reachedUsd,
   totalCapStatus,
+  unpricedAgentTurns,
   type StateView,
 } from "../src/index.ts";
 import type { CoreSim } from "../src/testing.ts";
@@ -109,6 +110,28 @@ describe("agent.spend.record（m5-spec 6.2）", () => {
     expect(notes(s, "price_unknown")).toHaveLength(1);
     record(s, a, 3, null, { model: "mystery-2" });
     expect(notes(s, "price_unknown")).toHaveLength(2);
+  });
+
+  it("同一轮里有的模型有单价、有的没有（审查 C-MONEY-3）：有单价的照常计入上限，没单价的每个模型通知一次，这一轮算单价未知的轮次", () => {
+    const { s, dotId, rootWs } = world();
+    setDotBudget(s, dotId, { daily: { kind: "usd", usd: 1 } });
+    const a = claudeAgent(s, dotId, rootWs);
+    const b = claudeAgent(s, dotId, rootWs);
+    run(s, a);
+    run(s, b);
+    // 都查到了单价的不算单价未知的轮次。
+    record(s, b, 1, 0.1);
+    expect(unpricedAgentTurns(s.state, today(s), dotId)).toBe(0);
+    record(s, a, 1, 0.5, { model: "mystery-small", unpricedModels: ["mystery-small"] });
+    expect(spentToday(s, dotId)).toBeCloseTo(0.6, 12);
+    expect(notes(s, "price_unknown").map((x) => x.id)).toEqual([expect.stringContaining("mystery-small")]);
+    expect(unpricedAgentTurns(s.state, today(s), dotId)).toBe(1);
+    // 再记一次：不重复通知；新出现的没单价的模型再通知一次；有单价的部分照样能跨过上限。
+    record(s, a, 2, 1.1, { model: "claude-sonnet-4-5", unpricedModels: ["mystery-small", "mystery-big"] });
+    expect(notes(s, "price_unknown")).toHaveLength(2);
+    expect(spentToday(s, dotId)).toBeCloseTo(1.2, 12);
+    expect(interrupts(s, a)).toHaveLength(1);
+    expect(unpricedAgentTurns(s.state, today(s), dotId)).toBe(1);
   });
 });
 

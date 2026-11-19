@@ -353,7 +353,9 @@ export function unpricedAgentTurns(view: Pick<StateView, "find">, range: DayRang
   const where = { startedAt: { gte: range.from, lt: range.to }, ...(dotId === undefined ? {} : { dotId }) } as Where<AgentTurn>;
   let n = 0;
   for (const t of view.find("agentTurns", where)) {
-    if (t.spend && t.spend.costUsd === null && (t.spend.source === "proxy_estimate" || t.spend.source === "token_estimate")) n++;
+    if (!t.spend || (t.spend.source !== "proxy_estimate" && t.spend.source !== "token_estimate")) continue;
+    // 整轮没单价，或者这一轮里有的模型没单价（只算了有单价的部分）。
+    if (t.spend.costUsd === null || (t.spend.unpricedModels?.length ?? 0) > 0) n++;
   }
   return n;
 }

@@ -43,6 +43,8 @@ interface TurnAcc {
   costUsd: number | null;
   model: string | null;
   priceRef: string | null;
+  /** 这一轮里单价未知的模型（审查 C-MONEY-3）：有单价的照常算钱，这些单独记下。 */
+  unpriced: Set<string>;
   /** 最后提交（或已经落盘）的 seq。 */
   seq: number;
   dirty: boolean;
@@ -117,6 +119,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
         costUsd: null,
         model: null,
         priceRef: null,
+        unpriced: new Set(),
         seq: turn.spend?.seq ?? 0,
         dirty: false,
         complete: false,
@@ -131,6 +134,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
 
   function spendOf(acc: TurnAcc, complete: boolean): AgentSpend {
     const b = acc.base;
+    const unpriced = [...new Set([...(b?.unpricedModels ?? []), ...acc.unpriced])].sort();
     return {
       seq: acc.seq + 1,
       requests: (b?.requests ?? 0) + acc.requests,
@@ -144,6 +148,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
       source: "proxy_estimate",
       priceRef: acc.priceRef ?? b?.priceRef ?? null,
       complete,
+      ...(unpriced.length > 0 ? { unpricedModels: unpriced } : {}),
     };
   }
 
@@ -199,7 +204,9 @@ export function createSpendService(deps: BlockDeps): SpendService {
     acc.cacheReadTokens += e.tokens.cacheReadTokens;
     acc.cacheWriteTokens += e.tokens.cacheWriteTokens;
     acc.cacheWrite1hTokens += e.tokens.cacheWrite1hTokens;
+    // 单价未知的请求不算钱（6.8），但记下模型：同一轮里有单价的照常计入上限，没单价的通知你（审查 C-MONEY-3）。
     acc.costUsd = addCost(acc.costUsd, e.costUsd);
+    if (e.costUsd === null && e.usage.model) acc.unpriced.add(e.usage.model);
     acc.model = e.usage.model ?? acc.model;
     acc.priceRef = e.priceRef ?? acc.priceRef;
     acc.dirty = true;

@@ -37,16 +37,21 @@ function noteUntracked(d: Draft, runtimeId: string, dotId: string | null, spend:
     });
     return;
   }
-  if (spend.costUsd !== null || UNMETERED.has(spend.source) || !spend.model) return;
-  const id = `ntf:price_unknown:${idPart(runtimeId)}:${idPart(spend.model)}`;
-  if (d.get("notifications", id)) return;
-  notify(
-    d,
-    "price_unknown",
-    `「${name}」的模型 ${oneLine(spend.model, 80)} 单价未知`,
-    `平台的模型目录里没有 ${oneLine(spend.model, 80)} 的单价，这个模型的花费没有计入上限。请在条目「${name}」里填上单价（price），之后按它算。`,
-    { dotId, id },
-  );
+  if (UNMETERED.has(spend.source)) return;
+  // 整轮没单价的按 spend.model；同一轮里部分模型没单价的按 unpricedModels（审查 C-MONEY-3）。每个条目加模型一次。
+  const models = new Set(spend.unpricedModels ?? []);
+  if (spend.costUsd === null && spend.model) models.add(spend.model);
+  for (const model of models) {
+    const id = `ntf:price_unknown:${idPart(runtimeId)}:${idPart(model)}`;
+    if (d.get("notifications", id)) continue;
+    notify(
+      d,
+      "price_unknown",
+      `「${name}」的模型 ${oneLine(model, 80)} 单价未知`,
+      `平台的模型目录里没有 ${oneLine(model, 80)} 的单价，这个模型的花费没有计入上限。请在条目「${name}」里填上单价（price），之后按它算。`,
+      { dotId, id },
+    );
+  }
 }
 
 export const spendHandlers: H = {
