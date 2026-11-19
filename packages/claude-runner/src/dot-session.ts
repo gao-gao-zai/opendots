@@ -4,6 +4,7 @@
 // 钩子回调和核对只处理 JSON；OpenDots 的提示词原文（系统提示词、PreCompact 的要求、核对消息）都由核心传进来（m5-spec 4.1）。
 import { randomUUID } from "node:crypto";
 import { DotMapper } from "./dot-map.ts";
+import { composedUserMessage, plainUserMessage, steerUserMessage } from "./messages.ts";
 import { resultOutcome } from "./map.ts";
 import { buildDotQueryOptions, checkDotInit, type InitCheckFailure } from "./options.ts";
 import {
@@ -24,7 +25,7 @@ import {
   type TurnStartParams,
   type TurnSteerParams,
 } from "./protocol.ts";
-import type { SdkHookCallback, SdkHookCallbackMatcher, SdkMessage, SdkModule, SdkQuery, SdkResultMessage, SdkUserMessageIn } from "./sdk-types.ts";
+import type { SdkHookCallback, SdkHookCallbackMatcher, SdkMessage, SdkModule, SdkQuery, SdkResultMessage } from "./sdk-types.ts";
 import { errorText, MessageQueue, RunnerError, type Timers } from "./session.ts";
 import { INTERRUPT_TIMEOUT_MS, TurnTracker, uuidsOf, type TrackerAction } from "./turns.ts";
 
@@ -161,7 +162,7 @@ export class DotRunnerSession {
       const done = this.waitSilent(probe);
       this.initWaiter = init;
       this.tracker.addSilent(probe);
-      this.queue.push(this.composed(p.dot.checkText, probe, false));
+      this.queue.push(composedUserMessage(p.dot.checkText, probe, this.sessionId, false));
       const initMsg = await this.within(Promise.race([init.promise, this.ended.promise]), OPEN_CHECK_TIMEOUT_MS, "推了核对消息以后没等到 system/init");
       const fail = checkDotInit(initMsg, this.allowed, DOT_MCP_SERVER);
       if (fail) throw this.lockError(fail);
@@ -193,7 +194,7 @@ export class DotRunnerSession {
     }
     this.deliverable.add(p.uuid);
     this.event({ type: "turn.started", turnId: p.turnId, uuid: p.uuid });
-    this.queue.push(this.composed(p.text, p.uuid));
+    this.queue.push(composedUserMessage(p.text, p.uuid, this.sessionId));
   }
 
   /**
@@ -206,7 +207,7 @@ export class DotRunnerSession {
     const r = this.tracker.steer(p.turnId, p.uuid, p.text);
     if (r !== "steered") return r;
     this.deliverable.add(p.uuid);
-    this.queue.push({ ...this.composed(p.text, p.uuid), priority: "next" });
+    this.queue.push(steerUserMessage(p.text, p.uuid, this.sessionId));
     return "steered";
   }
 
@@ -216,7 +217,7 @@ export class DotRunnerSession {
     if (this.tracker.activeTurnId !== null || this.compaction) throw new RunnerError(RUNNER_ERRORS.turnActive, "有一轮在跑或者正在压缩，这一轮结束后再追加");
     const done = this.waitSilent(p.uuid);
     this.tracker.addSilent(p.uuid);
-    this.queue.push(this.composed(p.text, p.uuid, false));
+    this.queue.push(composedUserMessage(p.text, p.uuid, this.sessionId, false));
     await this.within(Promise.race([done, this.ended.promise]), APPEND_TIMEOUT_MS, "追加的消息没有处理完");
   }
 
@@ -234,7 +235,7 @@ export class DotRunnerSession {
     this.tracker.startTurn(turnId, uuid, text);
     this.compaction = { trigger: "manual", turnId, reseed: typeof p.reseed === "string" ? p.reseed : null, result: null, error: null, boundary: false, preTokens: null, postTokens: null };
     this.event({ type: "turn.started", turnId, uuid });
-    this.queue.push(this.plain(text, uuid));
+    this.queue.push(plainUserMessage(text, uuid, this.sessionId));
   }
 
   async interrupt(p: TurnInterruptParams): Promise<void> {
@@ -298,17 +299,6 @@ export class DotRunnerSession {
 
   private ready(): void {
     if (!this.query || this.opening || this.closing) throw new RunnerError(RUNNER_ERRORS.notReady, "会话还没有打开，或者已经关闭");
-  }
-
-  private plain(text: string, uuid: string): SdkUserMessageIn {
-    return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid, session_id: this.sessionId };
-  }
-
-  /** 核心给的文字：带 client_composed（m5-spec 4.5）。`query` 为 false 时只写进记录、不发请求。 */
-  private composed(text: string, uuid: string, query = true): SdkUserMessageIn {
-    const m: SdkUserMessageIn = { ...this.plain(text, uuid), client_composed: true };
-    if (!query) m.shouldQuery = false;
-    return m;
   }
 
   private event(e: RunnerDotEvent): void {

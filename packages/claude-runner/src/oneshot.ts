@@ -4,6 +4,7 @@
 // 先推一条不发请求的核对消息拿 init，tools 为空、permissionMode 是 dontAsk 才推提示词；提示词那一段的 init 也再核对一次。
 import { randomUUID } from "node:crypto";
 import { isBudgetCapText, resultOutcome } from "./map.ts";
+import { composedUserMessage } from "./messages.ts";
 import { buildOneshotOptions, checkDotInit, type InitCheckFailure } from "./options.ts";
 import { RUNNER_ERRORS, type OneshotRunParams, type OneshotRunResult, type RunnerLog } from "./protocol.ts";
 import type { SdkMessage, SdkModule, SdkQuery, SdkResultMessage, SdkUserMessageIn } from "./sdk-types.ts";
@@ -55,11 +56,7 @@ export async function runOneshot(p: OneshotRunParams, deps: OneshotDeps): Promis
     throw new RunnerError(RUNNER_ERRORS.openFailed, `启动 Claude 失败：${errorText(e)}`);
   }
   const sessionId = uuid();
-  const msg = (text: string, id: string, shouldQuery: boolean): SdkUserMessageIn => {
-    const m: SdkUserMessageIn = { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid: id, session_id: sessionId, client_composed: true };
-    if (!shouldQuery) m.shouldQuery = false;
-    return m;
-  };
+  const msg = (text: string, id: string, shouldQuery: boolean): SdkUserMessageIn => composedUserMessage(text, id, sessionId, shouldQuery);
   const within = <T>(pr: Promise<T>, what: string): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const t = timers.setTimeout(() => reject(new Error(`${what}（等了 ${ONESHOT_CHECK_TIMEOUT_MS / 1000} 秒）`)), ONESHOT_CHECK_TIMEOUT_MS);

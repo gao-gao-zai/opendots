@@ -3,6 +3,7 @@
 // SDK 由调用方注入（main.ts 动态 import，测试给假的），这里不 import 它。
 import { randomUUID } from "node:crypto";
 import { SdkMapper, resultOutcome, type MapOutput } from "./map.ts";
+import { composedUserMessage, plainUserMessage, steerUserMessage } from "./messages.ts";
 import { buildQueryOptions } from "./options.ts";
 import { decideToolUse, InvalidResponseError, type PermissionContext } from "./permissions.ts";
 import {
@@ -175,7 +176,7 @@ export class RunnerSession {
     }
     this.event({ type: "turn.updated", turnId: p.turnId, status: "running", nativeTurnId: p.uuid });
     this.event(mapper.userMessage(p.turnId, p.uuid, p.text));
-    this.queue.push(this.composedMessage(p.text, p.uuid));
+    this.queue.push(composedUserMessage(p.text, p.uuid, this.sessionId));
   }
 
   steer(p: TurnSteerParams): RunnerSteerResult {
@@ -184,7 +185,7 @@ export class RunnerSession {
     if (r !== "steered") return r;
     this.event(mapper.userMessage(p.turnId, p.uuid, p.text));
     // next：等当前工具结束后送达；不用 now，它会杀掉正在跑的命令（m4-spec 5.8）。
-    this.queue.push({ ...this.composedMessage(p.text, p.uuid), priority: "next" });
+    this.queue.push(steerUserMessage(p.text, p.uuid, this.sessionId));
     return "steered";
   }
 
@@ -223,7 +224,7 @@ export class RunnerSession {
     this.event(mapper.startCompaction(this.tracker.turnIdForItems(), uuid));
     const text = p.instructions && p.instructions.trim() ? `/compact ${p.instructions.trim()}` : "/compact";
     // runner 自己推的 /compact 不带 client_composed，要 CLI 当命令执行（m5-spec 4.5）。
-    this.queue.push(this.userMessage(text, uuid));
+    this.queue.push(plainUserMessage(text, uuid, this.sessionId));
   }
 
   /** 关掉 query，等消息流结束。 */
@@ -243,19 +244,6 @@ export class RunnerSession {
   private ready(): SdkMapper {
     if (!this.query || !this.mapper || this.closing) throw new RunnerError(RUNNER_ERRORS.notReady, "会话还没有打开，或者已经关闭");
     return this.mapper;
-  }
-
-  private userMessage(text: string, uuid: string): SdkUserMessageIn {
-    return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid, session_id: this.sessionId };
-  }
-
-  /**
-   * 转发核心的文字（turn.start、turn.steer）：带 client_composed，CLI 不展开 `@路径`、不把开头的 `/` 当命令
-   * （m5-spec 4.5、D-313）。以后的 CLI 不认这个字段时的退路（每个 `@` 和开头的 `/` 前插 U+2060）没有做：
-   * 升级 CLI 要先重跑 V19、V53。
-   */
-  private composedMessage(text: string, uuid: string): SdkUserMessageIn {
-    return { ...this.userMessage(text, uuid), client_composed: true };
   }
 
   private event(e: RunnerAgentEvent): void {
