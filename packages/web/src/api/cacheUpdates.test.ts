@@ -32,9 +32,10 @@ describe("planCacheOps", () => {
         stored({ type: "runtime.reconciled", payload: { startedAt: "x", agents: 0, requests: 0, effects: 0, cleanedProcesses: 0 } }),
       ),
     ).toEqual([{ op: "invalidate", key: null }]);
-    expect(planCacheOps(stored({ type: "secret.updated", payload: { name: "k", deleted: false, ciphertext: "c", nonce: "n" } }))).toEqual(
-      [],
-    );
+    // 里程碑 5：密钥的值不显示，只让密钥库那一节（密钥个数、还没换的）重拉
+    expect(planCacheOps(stored({ type: "secret.updated", payload: { name: "k", deleted: false, ciphertext: "c", nonce: "n" } }))).toEqual([
+      { op: "invalidate", key: ["vault"] },
+    ]);
   });
 });
 

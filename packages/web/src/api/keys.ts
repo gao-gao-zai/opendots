@@ -120,6 +120,11 @@ export const qk = {
   schedules: () => ["schedules"] as const,
   scheduleList: (f: Readonly<Record<string, string | undefined>>) => ["schedules", "list", f] as const,
   schedulePreview: (b: unknown) => ["schedules", "preview", b] as const,
+  // ---- 里程碑 5（m5-spec 9、10、11.1）：密钥库、数据目录。都是服务端按状态算的，相关的事件来了整个重新拉（cacheUpdates.ts）。 ----
+  /** GET /vault。 */
+  vault: () => ["vault"] as const,
+  /** GET /data-dir（各部分大小服务端缓存一分钟）。 */
+  dataDir: () => ["dataDir"] as const,
 };
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };

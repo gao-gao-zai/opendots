@@ -22,6 +22,7 @@ import type { ApiTokenView } from "../api/tokens.ts";
 import type { DotBrainView } from "../api/dotBrain.ts";
 import type { DotCosts, PeriodCost } from "../api/costs.ts";
 import type { ScheduleRow } from "../api/schedules.ts";
+import type { VaultInfo } from "../api/vault.ts";
 
 const AT = "2026-11-15T10:00:00.000Z";
 
@@ -462,4 +463,30 @@ export function agentTurn(over: Partial<AgentTurn> = {}): AgentTurn {
     workOrderId: "wo_1",
     ...over,
   });
+}
+
+/** GET /vault（m5-spec 11.1）：默认是解锁着的默认模式、3 个密钥。 */
+export function vaultInfo(over: Partial<VaultInfo> = {}): VaultInfo {
+  return {
+    mode: "default",
+    state: "unlocked",
+    keyFile: "/home/u/.config/opendots/master.key",
+    keyId: "0123456789abcdef0123456789abcdef",
+    kdf: null,
+    failedAttempts: 0,
+    retryAfterMs: 0,
+    secretCount: 3,
+    undecryptable: [],
+    notReplaced: [],
+    argon2Supported: true,
+    renamePending: false,
+    lastUnlockFailedAttempts: null,
+    notice: null,
+    ...over,
+  };
+}
+
+/** 口令模式（参数照 m5-spec 9.3）。 */
+export function passVault(over: Partial<VaultInfo> = {}): VaultInfo {
+  return vaultInfo({ mode: "passphrase", kdf: { alg: "argon2id", memoryKiB: 65536, passes: 3, parallelism: 4 }, ...over });
 }

@@ -248,17 +248,32 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     // 里程碑 5（m5-spec 7.1）：列表上有服务端算的时间说法和下一次的本地时间，整个重新拉
     case "schedule.updated":
       return [{ op: "invalidate", key: qk.schedules() }];
+    // 里程碑 5（m5-spec 9.6、9.7、10.5）：模式、主密钥编号、旧目录都是服务端按状态算的，密钥库或数据目录和 GET /system 一起重拉
+    case "vault.updated":
+    case "vault.unlocked":
+      return [
+        { op: "invalidate", key: qk.vault() },
+        { op: "invalidate", key: qk.system() },
+      ];
+    case "data_dir.updated":
+    case "data_dir.moved":
+      return [
+        { op: "invalidate", key: qk.dataDir() },
+        { op: "invalidate", key: qk.system() },
+      ];
+    // 密钥的名字和密文不显示；密钥库那一节的"密钥个数""还没换的"跟着它变
+    case "secret.updated":
+      return [{ op: "invalidate", key: qk.vault() }];
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];
-    // 不在网页上显示的：账号额度、进程、看门狗、动作结果、定时器、冲突预检、密钥（只有名字和密文，不显示）。
+    // 不在网页上显示的：账号额度、进程、看门狗、动作结果、定时器、冲突预检。
     case "account.updated":
     case "process.updated":
     case "watchdog.fired":
     case "effect.settled":
     case "timer.skipped":
     case "conflict_check.recorded":
-    case "secret.updated":
       return [];
     default:
       return [{ op: "invalidate", key: null }];

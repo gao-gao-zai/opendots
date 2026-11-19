@@ -143,3 +143,11 @@
 .sch-req-runs { margin: 0; padding-left: 1.4em; display: grid; gap: 2px; }
 .sch-req-runs .muted { margin-left: 4px; font-size: var(--fs-sm); }
 .cv-req-hint.is-danger { color: var(--st-err); }
+
+/* ============ 设置 → 密钥库（pages/settings/VaultSettings.tsx） ============ */
+.vault-why { display: block; margin-top: 2px; color: var(--text-2); }
+.vault-problem { margin: 0; font-size: var(--fs-sm); color: var(--st-err-text); }
+.vault-notices { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+.vault-notices:empty { display: none; }
+.vault-names { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-2); padding: 0; list-style: none; }
+.dialog-body .field + .field, .dialog-body .field + .check { margin-top: var(--sp-3); }
