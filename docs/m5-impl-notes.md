@@ -5,31 +5,33 @@
 决定的编号：
 - 写 spec 时定的决定是 `decisions.md` 的 D-279～D-309。
 - "0 核对"之后改了设计的四处，记成 D-310～D-313，你都确认了。
-- 写代码时没有再加新的决定。
+- 写代码时加了一条 D-314（`decisions.md` 第三十四节）：你在 `CODEX_HOME` 里的用户级 `AGENTS.md`，提醒你、让 Dot 别照着做。这是 A 收尾时按你的选择定的。
 
-现在写到 main 的 `c8ce9b8`。
+现在写到 main 的 `8fd4720`。
 
-已合入 main 的块：
+已合入 main 的：
 - S：骨架。
-- A：外部大脑的公共层和 Codex。
-- B 第一段：Claude 的 runner 和驱动。
+- A：外部大脑的公共层和 Codex；A 收尾。
+- B：Claude。第一段是 runner 和驱动，第二段把 Claude 大脑接进 app。
 - C：花费、预算、定时任务。
 - D：外部程序令牌和 MCP 适配层。
 - E1：密钥库的口令模式。
 - E2：数据目录搬家。
 - F：网页。
+- G：跨块场景，分两部分。
+- 整体审查的修复。
 
-还在做、后面补的，文中标"（待补）"：
-- **B 第二段**：Claude 大脑接进 app，场景 122～127、129。
-- **A 收尾**：A 块审查留下的工具锁定问题，和几处说明文字。
-- **G 块**：跨块场景，然后整套 testkit 跑一遍。
-- **网页对照 design 的修复**：检查出的问题还没修完。
+还没合入、后面补的，文中标"（待补）"：网页对照 design 检查出的问题的修复。其中三条已经在 A 收尾里先修了（见"过程"）。
 
 真实模型验收还没做。
 
 ## 做了什么、代码在哪里
 
-块的划分照 spec 第 14 节。E 块拆成两段做：E1 是密钥库，E2 是数据目录。E1 先合进 E2，再一起合入 main（`628a508`）。
+块的划分照 spec 第 14 节。有几块分了段：
+- **B**：第一段是 runner 和驱动（`09e1723`），要等 A 合并后才能接进 app，所以第二段（`03e4bce`）放在后面。
+- **E**：E1 是密钥库，E2 是数据目录。E1 先合进 E2，再一起合入 main（`628a508`）。
+- **G**：两部分，`c4a031d` 和 `e625952`。
+- **A 收尾**（`38e6348`）：A 合并后剩下的工具锁定问题、Codex Agent 的花费来源，顺带修了网页审查的三条。
 
 下表的 `server/`、`core/`、`web/`、`testkit/` 都在 `packages/` 下。
 
@@ -38,14 +40,17 @@
 | 0 核对 | 在本机核对 spec 第 17.1 节列的行为。用真的 Codex 0.169.0、Claude Agent SDK 0.3.326（CLI 2.1.326）、dsh 0.2.2-rc.1，对着假的模型接口跑。跑在断网的网络命名空间里，不调模型。改了设计的四处记成 D-310～D-313 | `docs/spikes/m5-checks.md`；脚本在 `packages/testkit/e2e/m5-checks/`（`codex/`、`claude/`） |
 | S（骨架） | contracts 的全部新类型：大脑、令牌、定时任务、密钥库和数据目录的状态、花费、预算、新命令和事件、路由的令牌档位。另有：工具集第 5 版；迁移 009～012；投影版本 8；平台服务改名；脱敏器认令牌；拒绝读取加上 Dot 的目录和 Codex 的会话记录；各块的占位（core 的处理函数、`app.ts` 的工厂函数、空路由）；testkit 的假对象外壳 | `packages/contracts/src/`（`dot-brain.ts`、`abs-path.ts` 等）；`server/src/db/migrations/009`～`012`；`server/src/store/projector.ts`、`tables.ts`；`server/src/wiring.ts`；`server/src/secrets/redact.ts`；`server/src/runtime/env.ts`；`testkit/src/fake-responses.ts`、`mcp-client.ts` |
 | A（公共层 + Codex） | **外部大脑的 Dot 运行时**：批和插话、送达、对话记录、用量、主动压缩和两层兜底、重启、额度暂停和自动恢复、失控保护。<br>**Dot 的本地 MCP 服务。**<br>**工具执行**：从 API 大脑里抽出来，两边共用。<br>**Codex 的 Dot 驱动**：线程参数、模型目录、工具核对 `dotToolCheck`（核对 Codex 自带的工具关干净没有）、登录方式和花费来源。<br>**core**：Dot 的大脑字段、会话字段、换大脑的接替。<br>**接口**：`GET /dots/:id/brain`。<br>**场景**：108～121、159 | `server/src/dot/external/`（`runtime.ts`、`usage.ts`、`content.ts`、`missed.ts`、`limit-timer.ts`）；`server/src/dot/`（`external.ts`、`codex-brain.ts`、`tool-dispatch.ts`、`prompt.ts`、`manager.ts`、`brain-hooks.ts`）；`server/src/mcp/dot-server.ts`；`server/src/http/dot-brain.ts`；`server/src/runtimes/codex-dot-check.ts`；`packages/adapter-codex/src/`（`dot-driver.ts`、`dot-config.ts`、`dot-catalog.ts`、`cost-source.ts`）；`core/src/handlers/{dot,compaction,dotmail-deliver}.ts`；`testkit/src/fake-codex.ts` |
-| B 第一段（Claude） | **runner 协议第 2 版**：Dot 模式的会话、钩子、压缩后补回（`session.append`）、上下文读数、一次性摘要（`oneshot.run`）和它的工具锁定。<br>**Claude 的 Dot 驱动。**<br>**服务端**：起 runner、接代理的函数。<br>**假 runner**：补上 Dot 模式。<br>`app.ts` 已经建了 Claude 大脑，但场景里还换不成假 runner，所以还没有场景 | `packages/claude-runner/src/`（`protocol.ts`、`dot-session.ts`、`dot-map.ts`、`oneshot.ts`、`options.ts`、`runner.ts`）；`packages/adapter-claude/src/dot.ts`；`server/src/runtimes/claude-dot.ts`；`testkit/src/fake-claude-runner.ts` |
-| B 第二段 | （待补）：Claude 大脑接进 app，场景 122～127、129 | （待补） |
+| B 第一段（Claude） | **runner 协议第 2 版**：Dot 模式的会话、钩子、压缩后补回（`session.append`）、上下文读数、一次性摘要（`oneshot.run`）和它的工具锁定。<br>**Claude 的 Dot 驱动。**<br>**服务端**：起 runner、接代理的函数。<br>**假 runner**：补上 Dot 模式。<br>场景在第二段 | `packages/claude-runner/src/`（`protocol.ts`、`dot-session.ts`、`dot-map.ts`、`oneshot.ts`、`options.ts`、`runner.ts`）；`packages/adapter-claude/src/dot.ts`；`server/src/runtimes/claude-dot.ts`；`testkit/src/fake-claude-runner.ts` |
+| B 第二段（`03e4bce`） | **接线**：Claude 大脑接进 app，场景里能换成假 runner。<br>**修了 4 个缺陷**：<br>- 汇报挡住了插话；<br>- Claude 压缩后对话里没有压缩标记；<br>- 恢复失败时不生成摘要：契约加了可选的 `DotBrainDriver.summarize`（不开会话的一次性摘要），Claude 用一个短命的 runner 跑；<br>- 平台重启打断的那一轮没有通知：加了"上一轮被重启打断，请接着处理"。<br>**场景**：122～127、129 | `packages/adapter-claude/src/dot.ts`；`contracts/src/dot-brain.ts`；`server/src/app.ts`；`server/src/runtimes/claude-dot.ts`；`server/src/dot/external/runtime.ts`、`content.ts`；场景的公用部分在 `testkit/test/m5-b-claude-dot-helpers.ts` |
 | C（花费、预算、定时） | **花费**：外部智能体的花费落盘，每一笔标来源；单价未知。<br>**上限和预算**：Dot 的日上限和月上限、平台总上限，放行和自动恢复；任务单预算。<br>**定时任务**：时间计算、申请和批准、到点触发、合并投递；状态板加"定时任务"一节。<br>**代理**：按归属记账，到上限拒绝。<br>**巡检**：加了新规则。<br>**场景**：137、139、140、142～147 | `core/src/{cost,schedule-time,schedule,board}.ts`；`core/src/handlers/{spend,budget,scheduled-task,workorder}.ts`；`server/src/proxy/{tokens,usage,pricing,server,spend}.ts`；`server/src/watchdog/rules.ts`、`server/src/watchdog.ts`；`server/src/http/{costs,schedules}.ts`；`server/src/runtime/models.ts` |
 | D（令牌和 MCP 适配层） | **外部程序令牌**：新建、用配对码领取、三档权限、认证、吊销、过期提醒。<br>**外部程序发的命令**：记成"你经某个程序做的"（`via_client`）；外部程序派活要你批准。<br>**接口**：事件流认令牌；主端口的 `/mcp`；小程序 `opendots-mcp`；网页会话列表。<br>**场景**：130～136 | `core/src/{decide,draft,envelope}.ts`；`core/src/handlers/{api-token,request,agent}.ts`；`server/src/http/{auth,commands,sse,api-tokens,mcp-endpoint,web-sessions,info-probes}.ts`；`server/src/watchdog/rules-api-token.ts`；`server/src/cli/mcp-shim.ts` |
 | E1（密钥库） | **主密钥文件**：两种格式（默认、口令）；切换和轮换；崩溃恢复。<br>**锁定和解锁**：防暴力破解；忘了口令。<br>**启动**：`start()` 拆成锁定前、解锁后两段；`quiesce()`（停下所有活、但不关 HTTP 和数据库）；`main.ts` 改成循环；关口（锁定、维护中）。<br>**场景**：148～151 | `server/src/secrets/{manager,key-file,recovery,crypto,vault}.ts`；`server/src/runtime/{gate,service-loop,master-key,self-check}.ts`；`server/src/http/{gate,vault}.ts`；`server/src/main.ts`、`app.ts`；`core/src/handlers/vault.ts` |
 | E2（数据目录搬家） | **搬家前**：数据目录从哪里来；先检查。<br>**搬家**：复制和核对、切换、同进程重启。<br>**搬完**：善后（含旧 worktree 的 `.git` 改名）、改写库里的路径、`git worktree repair`。<br>**崩溃**：没做完的搬家怎么接着做。<br>**手动复制的目录**：确认是不是搬家。<br>**场景**：153、154、158 | `server/src/runtime/data-dir/`（`location`、`check`、`copy`、`relocate`、`switch`、`startup`、`cleanup`、`keys`、`records`、`service`）；`server/src/store/path-rewrite.ts`、`core/src/path-rewrite.ts`；`server/src/git/worktree.ts`；`server/src/http/data-dir.ts`；`core/src/handlers/data-dir.ts` |
 | F（网页） | **通知**：系统通知、标题计数和角标。<br>**令牌页。**<br>**Dot**：大脑设置、大脑卡片、花费卡。<br>**设置**：预算、密钥库、数据目录；Codex 卡片上的工具核对。<br>**定时任务页。**<br>**三个关口页**：解锁、确认搬家、维护中。<br>**任务单**：预算和期限 | `web/src/lib/`（`notifier.ts`、`browserNotifier.ts`、`titleBadge.ts`、`gateNotice.ts`）；`web/src/pages/settings/`、`pages/dots/`、`pages/schedules/`、`pages/gate/`、`pages/work-orders/`；`web/src/api/`（`tokens`、`costs`、`schedules`、`vault`、`dataDir`、`dotBrain`）；`web/src/styles/m5.css` |
-| G（跨块场景） | （待补）：场景 128、138 里打断 Agent 的部分、152、155、156、157；然后整套 testkit | （待补） |
+| A 收尾（`38e6348`） | **用户级 `AGENTS.md` 的提醒（D-314）**：找出生效的文件；Codex 大脑的系统提示词加一句固定的话；大脑卡片和 Dot 表单照实写。<br>**推断出来的自带工具**：照实写"可能真的执行了，也可能是模型试了一个不存在的工具"。<br>**Codex Agent 的花费来源**：场景 159 的 Agent 那一条转正。<br>**重新核对**：单独的接口 `POST /runtimes/:id/dot-tool-check`。<br>**网页审查的三条**：大脑卡片写"重试中"；工具核对按没过的原因写结论和下一步；Dot 表单先写怎么修，退路的勾选放后面。<br>**Codex 恢复失败**：起一个短命的 app-server 做一次性摘要，场景 114d | `packages/adapter-codex/src/`（`user-instructions.ts`、`dot-driver.ts`、`driver.ts`、`session.ts`）；`contracts/src/{dot-brain,driver,entities,commands}.ts`；`server/src/dot/`（`prompt.ts`、`codex-brain.ts`、`external.ts`、`brain-hooks.ts`、`external/runtime.ts`）；`server/src/http/{dot-brain,runtimes}.ts`；`server/src/runtimes/codex-dot-check.ts`；`server/src/proxy/spend.ts`；`web/src/pages/dots/`（`BrainCard.tsx`、`brainForm.ts`、`DotForm.tsx`）、`web/src/pages/settings/`（`RuntimeCard.tsx`、`dotToolCheck.ts`） |
+| G 第一部分（`c4a031d`） | **testkit 不留孤儿进程**：假子进程盯着父进程，父进程没了就自己退出；场景按进程号加启动时间记下自己起的进程，结束时收掉。<br>**修了 2 个缺陷**：<br>- 记花费那一刻被打断的 Agent，没写进 `budget_reached` 通知；<br>- Dot 下单（`work_order_create`、`work_order_open`）时丢了预算。<br>**场景**：138 的 Agent 那一半、141、152、155、157 | `testkit/src/fake-child.ts`、`scenario-processes.ts`（测试 `testkit/test/harness-no-orphans.test.ts`）；`core/src/handlers/budget.ts`；`server/src/dot/tools.ts` |
+| G 第二部分（`e625952`） | **修了 1 个缺陷**：外部大脑的运行时没接上代理的账本，就是整体审查那条高（见"过程"）。<br>**场景**：128、156 | `server/src/dot/external.ts`（`dotProxyLedger`） |
+| 整体审查的修复（`8fd4720`） | 整体审查的中、低 4 条：<br>- Claude 的 runner 一轮中途崩了，也重起、恢复、送通知；<br>- 一次性摘要在暂停时取消，Claude 和 Codex 都是；<br>- 不计量的 Dot 不受花费上限；<br>- 小程序认得 Dot 大脑进程的私有临时目录 | `server/src/dot/external/runtime.ts`；`packages/adapter-claude/src/dot.ts`；`packages/adapter-codex/src/dot-driver.ts`；`contracts/src/dot-brain.ts`；`core/src/handlers/dot.ts`；`server/src/cli/mcp-shim.ts` |
 
 ## 过程
 
@@ -57,12 +62,20 @@
    - 各在自己的 worktree 里做。
    - 每块配 **1 个对抗审查**，修复交回原执行者。
    - 逐块合并。
-   - B 分两段：第一段（runner 和驱动）先合（`09e1723`）；第二段要等 A 合并后才能接进 app。
+   - B 分两段：第一段（runner 和驱动）先合（`09e1723`）；第二段要等 A 合并后才能接进 app（`03e4bce`）。
 4. **E、F 第二波**：
    - E1、E2 各配一个对抗审查。
    - F 网页做完后，另外分三块对照 design 和你的原话检查。
-5. **G 跨块场景**：（待补）。
-6. **整体审查**：spec 第 14 节要两个审查者，一个看并发和重启，一个看安全和花费。（待补）
+5. **A 收尾**（`38e6348`）：A 块审查留下的工具锁定问题（D-314、推断出来的自带工具照实写），加上 Codex Agent 的花费来源。网页审查里和 A 有关的三条也在这里先修了。
+6. **G 跨块场景**，分两部分：
+   - 第一部分（`c4a031d`）：先修 testkit 留下孤儿进程的问题，再写场景 138 的 Agent 那一半、141、152、155、157。场景找出 2 个缺陷，当场修了（见上表）。
+   - 第二部分（`e625952`）：场景 128、156。场景 128 碰上了整体审查报的那条高，在这里修了（`a070e21`）。
+7. **整体审查**：
+   - spec 第 14 节写的是两个审查者。实际用了 3 个，各配一个核对人，对照第 15 节的不变量。
+   - 三个角度：块和块之间的接缝（启动和停止的顺序、网页调的接口、合并时该接上的占位）；不变量 1～12（外部大脑）；不变量 13～30（令牌、花费、定时任务、密钥库、搬家）。
+   - 看的是 B 第二段合入后的 main（`971c2c4`）。
+   - 报了 7 条，去重后 5 条，都属实：高 1 条（三个审查者都报了），中 2 条，低 2 条。
+   - 高的那条在 G 第二部分修了；中、低 4 条交回 B 的执行者，修完合入（`8fd4720`）。
 
 **对抗审查怎么做：**
 - 每块的审查分三个角度。
@@ -97,7 +110,8 @@
 | D | 8 | 7 | 2 / 1 / 4 | **派活审批**：操作档令牌能绕过派活审批（高）。权限、MCP 两个角度报了同一条。<br>**许可**：管理档令牌能改只有网页能给的 Dot 许可。<br>**探测接口**：两个探测接口对令牌回 403。<br>**脱敏**：脱敏器漏了紧跟在字母、数字后面的令牌。<br>**小程序**：`id` 为 null 的错误不回；令牌文件路径能穿越。<br>都修在 `88da4b8`。判定不属实的一条（限流查得太晚）也改了 |
 | E1 | 6 | 6 | 1 / 2 / 3 | **主密钥**：关闭途中改口令，写进了全零的主密钥（高）。<br>**关闭时的竞态**：`stop()` 以后才算完的解锁，把主密钥装进已经关掉的密钥库、不清零（两个角度报了同一条）；第 6 步进行中调 `quiesce()` 时不等第 6 步。<br>**清零**：早期失败时，交过来的主密钥不清零。<br>**通知**：解锁状态下口令连错 5 次没有通知。<br>都修了 |
 | E2 | 15 | 15 | 1 / 6 / 8 | **路径改写**：粗筛漏掉 Windows 的非 ASCII 路径（高）。<br>**同时启动**：第二个 OpenDots 启动时，把正在进行的搬家回滚了。<br>**删多了**：失败、取消时删掉你事先建的目标目录和别人放进去的文件。<br>**落盘**：切换前不 fsync。<br>**只读目录**：有只读目录时复制失败。<br>**主密钥**：回滚和选"不是"时，留下主密钥的复制件。<br>**进度**：不算数据库。<br>**检查漏了**：项目目录在数据目录里面；原目录还有 OpenDots 在用就确认搬家。<br>都修了：`3e5d6e1`～`8b52ad7`，共 12 个提交 |
-| 网页 | 49 | 45 | 3 / 12 / 30 | **说法不对**：外部大脑的说法照 API 大脑写；维护中页的说法和实际不符；Codex 核对没过一律说"关不干净"。<br>**只读模式**：把只是看内容的控件也禁了。<br>**定时任务**：错过次数的原因写错。<br>**通知**：任务单结束不算进标题计数。<br>修复（待补） |
+| 网页 | 49 | 45 | 3 / 12 / 30 | **说法不对**：外部大脑的说法照 API 大脑写；维护中页的说法和实际不符；Codex 核对没过一律说"关不干净"。<br>**只读模式**：把只是看内容的控件也禁了。<br>**定时任务**：错过次数的原因写错。<br>**通知**：任务单结束不算进标题计数。<br>其中三条在 A 收尾里先修了：大脑卡片写"重试中"（`979c7bd`）；核对没过按原因写、Dot 表单先写怎么修（`ccdc384`）。其余修复（待补） |
+| 整体审查 | 7 | 5（去重后） | 1 / 2 / 2 | **代理账本没接上**（高，三个审查者都报了）。<br>**Claude 崩溃**：runner 一轮中途崩了，不重起、不恢复。<br>**不计量的 Dot**：被花费上限暂停。<br>**小程序**：认不出 Dot 的私有临时目录。<br>**一次性摘要**：暂停时不停。<br>都修了 |
 
 A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成中，不在下表里。高严重度的：
 
@@ -112,6 +126,7 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 | 7 | 网页 | 高 | 任务单页看不到已经花了多少，没法和预算对照 | （待补） | （待补） |
 | 8 | 网页 | 高 | 系统通知读不到你的通知设置：分类开关和"只显示种类"在很多页面上不生效 | （待补） | （待补） |
 | 9 | 网页 | 高 | 令牌页给 Claude Code、Codex 的命令复制下来不能直接运行：第一步的命令不存在，第二步是尖括号占位符 | （待补） | （待补） |
+| 10 | 整体审查 | 高 | 外部大脑的 Dot 运行时没接上代理的账本：经代理的 Claude Dot 每一轮的花费都记成空，日、月、总上限都挡不住 | `dot/external.ts` 给运行时接上代理的账本（`dotProxyLedger(deps)`），按 Dot 会话读代理记下的花费（G 第二部分的 `a070e21`） | `testkit/test/review-m5w-claude-dot-proxy-cost.test.ts`（审查者写的，`0e6bf76` 收进仓库）；`server/src/dot/review-g2-proxy-ledger.test.ts` |
 
 中、低的修法在对应的提交里。测试在：
 
@@ -136,8 +151,18 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
   - `server/src/runtime/data-dir/review-e2-*.test.ts`（crash、http、target-race、fsync、ro、project-inside、confirm-key、progress、source）；
   - `server/src/store/review-e2-path-rewrite-win.test.ts`；
   - `testkit/test/review-e2-confirm-live.test.ts`。
+- **整体审查的中、低**：
 
-**最后的检查：**（待补）。整套测试等 G 块之后再跑。
+  | 严重度 | 问题 | 修法 | 测试 |
+  | --- | --- | --- | --- |
+  | 中 | Claude 的 runner 在一轮中途崩了、你的话已确认送达：运行时不重起、不恢复，也不送"上一轮被打断"的通知。你的话标成已送达，却没人处理 | 平台重启、大脑进程退出这两种开头都按"被打断的一轮"处理，进程退出时也跑一遍；通知等确认送达时才清；反复崩溃到次数上限进 error（`5925483`） | `testkit/test/review-m5w-claude-dot-crash-notice.test.ts`、`review-m5w-v6-crash-control.test.ts` |
+  | 中 | 不计量的外部大脑 Dot（订阅登录的 Codex）被花费上限暂停；额度暂停到点后，又被改成按总上限暂停 | 查上限、额度到点恢复时，先看这个 Dot 计不计量（`27f99af`） | `server/src/dot/external/review-m5w-unmetered-cap.test.ts` |
+  | 低 | 小程序 `opendots-mcp` 看到自己跑在私有临时目录下就拒绝启动（免得 Agent 用上你的令牌），但认不出 Dot 大脑进程的私有临时目录 | 认 `<数据目录>/dots/<id>/codex/tmp` 和 `…/claude/tmp`（`b14f6c7`） | `server/src/cli/review-m5w-shim-dot-tmp.test.ts` |
+  | 低 | 恢复失败接替时，一次性摘要在跑，这时暂停 Dot：短命的进程不结束，请求照发 | 一次性摘要能取消：暂停、关会话、停服务时取消，进程结束、令牌作废。Claude 和 Codex 都接上了（`7a52013`、`472e07a`） | `testkit/test/review-m5w-claude-dot-oneshot-pause.test.ts`、`review-m5w-v6-oneshot-control.test.ts` |
+
+  两个 `review-m5w-v6-*` 是核对人写的对照测试。`oneshot-control` 里有一句断言记的是修之前的样子，和最后一句矛盾，修的时候改了。
+
+**最后的检查：**（待补：网页修复合入后全量再跑一次）
 
 ## 迁移 009～012
 
@@ -181,14 +206,25 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 | 暂停时点"现在压缩"（2.13、2.14；m3-spec 7.7） | 没写外部大脑怎么办 | **外部大脑**：要等恢复以后才做，因为暂停时大脑进程不能跑。<br>**API 大脑**：照 m3-spec 7.7，暂停期间照做。<br>两种大脑不一样 |
 | 换大脑的接替被拒之后（2.1、2.12） | 没写 | **API 大脑**：接替被拒，或者这次启动已经发起过接替，就照常在旧的 API 会话上投递。<br>**外部大脑**：会话的大脑和 Dot 的大脑不一致时，一律不投递。<br>两边不对称 |
 | 额度暂停后自动恢复（2.14） | 到重置时间自动恢复 | 同一个重置时间第二次暂停时，原来的命令编号已经用过，就另起编号 `…:again:<时间>`，最早 60 秒后再提交。60 秒是实现时定的 |
-| 被截停的轮次（2.12、6.5） | 没写记什么错误类型 | 因花费上限或账号额度结束的轮次，包括存记忆那一轮，错误类型（errorKind）记成 `aborted`。`dot.turn.record` 的错误类型只有 retry_exhausted、context_overflow、aborted、other 四种，没有 budget。花费照常记 |
-| 一次性摘要的花费（6.2） | 每一笔花费都记 | 只在"经代理估算"（`proxy_estimate`）时记。另外两种来源时，摘要那一次的花费不记：Codex 用 API 密钥时按 token 估算（`token_estimate`）；智能体自己报（`agent_reported`） |
+| 被截停的轮次（2.4、2.12、13.1） | 2.12 说代理挡住的那一轮"记 `budget`"；但 13.1 里 `dot.turn.record` 的错误类型只有 retry_exhausted、context_overflow、aborted、other 四种，没有 budget | 因花费上限或账号额度结束的轮次，包括存记忆那一轮，错误类型（errorKind）记成 `aborted`，原因写在错误信息里。花费照常记 |
+| 一次性摘要的花费（6.2） | 每一笔花费都记 | 只在"经代理估算"（`proxy_estimate`）时记。另外两种来源时，摘要那一次的花费不记：Codex 用 API 密钥时按 token 估算（`token_estimate`）；智能体自己报（`agent_reported`）。恢复失败时用短命进程做的摘要也一样 |
+| 一次性摘要在哪里跑（2.12、3.9） | 3.9 原来写"在同一个 app-server 里开临时线程" | 恢复失败时没有开着的会话，所以 Claude 起一个短命的 runner，Codex 起一个短命的 app-server，开临时线程做（B 第二段、A 收尾；2.12、3.9、12.4 已补）。Codex 这条路没在真的 Codex 0.169.0 上跑过，留给真实验收 |
+| Claude 的花费到上限（4.11、6.5） | 代理回专用错误，驱动报 `budget`，打断、暂停 | 收到 402 后，CLI 自己结束这一轮，平台没有另外的打断动作；随后照常暂停 |
+| 经代理的会话花费（6.2、6.8） | 没写一个会话里混了有价、没价的请求怎么办 | 按查得到单价的那部分算，和 Agent 一样（C 块审查 C-MONEY-3）。`runtime.ts` 里的注释还写着"有没定价的请求返回 null"，要改 |
 | 中断后补说明（2.10、2.14） | 补说明（告诉 Dot 哪些操作已经做了、它却没看到结果）放在下一批的第一项；大脑进程意外退出后重起并恢复 | **大脑进程意外退出**：只剩补说明、没有别的投递时，退避重起后单独开一轮，只带补说明（不然重起了也没事做）。<br>**OpenDots 重启**：不这样，补说明照样随下一批。<br>这和定时任务无关 |
 | 找 Dot 自己提交的命令（2.10） | 查 `actor=dot`、命令编号前缀是本会话的命令 | 回执表不记谁提交的，只按命令编号的前缀 `cmd:dot:<会话>:` 认，用范围查询 |
 | 固定开销 `baseOverheadTokens`（2.2、2.11） | 是会话字段，取本会话第一条真实读数减去当时的估算 | 作为 `dot.session.bind` 命令的可选字段写进去。一个会话只认第一次的值，重发、晚到的都不改 |
 | 退路模式的勾选（3.3、D-308） | 每个 Dot 要你勾"我知道它可能执行只读命令"，才能在 Codex 自带工具关不干净时照样用 Codex（退路模式） | **取消勾选**：总是允许，不再核对条目；正在跑的退路模式会话会被关掉。<br>**退路模式下 Codex 用了自带工具**：只记录，不打断、不暂停，也不发通知 |
-| 运行中发现自带工具（2.16、3.3；A-LOCK-1） | 运行中出现自带工具的条目，就打断、暂停 | **为什么改**：Codex 0.169.0 上，代码模式的 exec（模型目录被后端盖过时才有）不出任何条目，原来的办法看不到。<br>**现在的办法**：驱动按采样边界推断（`UnseenToolDetector`，`b88ff27`）。一轮里一次采样既没有文字、也没有调 Dot 的工具，后面又采样了一次，就当它用了看不见的自带工具。<br>**会误报**：比如模型调了一个不存在的工具，Codex 回"不支持"后重新采样，和真的 exec 分不出来。<br>**会漏报**：同一次采样里先说话再调 exec；中间夹着插话或重试；上游不给用量；调用之后的请求失败了。<br>**文字还没跟上**：spec 2.16 已经改了。还没改的有三处：<br>- `server/src/http/dot-brain.ts` 里的说明；<br>- spec 3.2、3.3（`project_doc_max_bytes=0` 只去掉项目里的 `AGENTS.md`）；<br>- core 的通知文字。<br>A 收尾在改（待补） |
-| Codex 的全局 `AGENTS.md`（3.2；A-LOCK-2） | 没提 | Codex 每一轮都会读 `<CODEX_HOME>/AGENTS.md`（和 `AGENTS.override.md`），塞给 Dot。0.169.0 没有开关关掉它。你选了"提醒并让 Dot 忽略"，A 收尾在做（待补） |
+| 退路收紧（3.3、D-308、D-287） | D-308：退路只针对"自带工具关不干净"。D-287：核对不过或没核对过，就不能选 Codex | **A 收尾改了**：核对结论加了"没过的原因"，分五种（多出了自带工具、Dot 的工具不对、提供方没生效、权限配置不对、没跑成）。<br>**现在**：只有"多出了自带工具"能勾退路放行；其余四种都不能，要先改配置、重新核对。<br>**以前**：只要没通过，勾了就放行，比两条决定宽。<br>**旧的结论**：没有原因字段，按"多出了自带工具"对待。<br>spec 3.3 已补 |
+| 重新核对（3.3） | 按你的配置、Dot 实际的模型核对 | 单独的接口 `POST /runtimes/:id/dot-tool-check`，只有网页能调。按各个 Codex 大脑的 Dot 实际用的模型逐个核对，但条目只存一份结论：有没过的，就存没过的那份（3.3 已补） |
+| 运行中发现自带工具（2.16、3.3；A-LOCK-1） | 运行中出现自带工具的条目，就打断、暂停 | **为什么改**：Codex 0.169.0 上，代码模式的 exec（模型目录被后端盖过时才有）不出任何条目，原来的办法看不到。<br>**现在的办法**：驱动按采样边界推断（`UnseenToolDetector`，`b88ff27`）。一轮里一次采样既没有文字、也没有调 Dot 的工具，后面又采样了一次，就当它用了看不见的自带工具。<br>**会误报**：比如模型调了一个不存在的工具，Codex 回"不支持"后重新采样，和真的 exec 分不出来。<br>**会漏报**：同一次采样里先说话再调 exec；中间夹着插话或重试；上游不给用量；调用之后的请求失败了。<br>**说法**：A 收尾改成照实写（`8a7fa66`）。对话里的平台说明写"可能是自带工具真的执行了，也可能是模型试了一个不存在的工具"；通知不再说"没关干净"；大脑卡片写明会多报也会漏报。打断和暂停照旧。spec 2.9、2.16、3.3 已补 |
+| Codex 的用户级 `AGENTS.md`（2.7、2.16、3.2；A-LOCK-2） | 没提 | **问题**：Codex 每一轮都会读 `<CODEX_HOME>/AGENTS.override.md` 或 `AGENTS.md`，塞给 Dot，0.169.0 没有开关关掉它。<br>**你的选择**：提醒并让 Dot 忽略，记成 D-314（`86f5794`）。<br>**做法**：OpenDots 不改、不挪这个文件。Codex 大脑的系统提示词加一句固定的话，让 Dot 别照着做；大脑卡片和 Dot 表单写出文件路径，标"只靠提示词"。spec 2.7、2.16、3.2 已改 |
+| Codex Agent 的花费来源（2.15、6.1） | 登录方式先看提供方，`account/read` 带超时 | **看什么**：看线程响应里的 `modelProvider`，不调 `config/read`。不是 openai 的记 `unknown_auth`；是 openai 的再调 `account/read`。<br>**花费**：每次采样的用量随事件报上来，按单价算 token 估算。<br>**缺口**：每次采样的用量只在内存里，平台重启时，那一轮重启前的部分不计（2.15 已补） |
+| 重启打断的通知（4.10） | 进行中的那一轮：已经确认送达的不重发，恢复后送一条"上一轮被重启打断，请接着处理" | **范围**：只对 Claude 大脑；平台重启和大脑进程退出两种都送（后者是整体审查后加的）。<br>**判法**：这一轮开始以后记下过你的消息（消息时间不早于这一轮的开始时间），就算有被打断的输入。同一毫秒里可能多送一次。<br>**清掉的时机**：通知等确认送达才清 |
+| 补发和开头内容（2.7、4.8） | 列了补发和开头内容里有什么 | 多一条平台说明（`platform_notice`） |
+| 搬家时 Codex 换 cwd（10.5） | 恢复前先退订旧线程，再用新的 cwd 恢复 | 搬家时进程都停了，走不到"先退订"这一步 |
+| 搬家后 Claude Dot 的接替（10.3 第 1 步） | 确认页写"Claude 上的 Dot 会新开会话接替" | 不是搬完就接替：下次收到消息、恢复失败时才接替 |
+| 搬家后在跑的 Agent（10.3 第 1 步；design 第 542 行） | 确认页写"它们会停下，搬完接着跑" | **实际**：照 design 第 542 行"OpenDots 重启"的语义：Agent 记为已中断，通知 Dot，由 Dot 用 `agent_send` 让它接着做，不会自己续跑（场景 155）。<br>**文案**：确认页那句由网页修复改成照实说（待补） |
 | 外部程序的 OpenAPI（11.1） | OpenAPI 加 `bearerAuth` 安全方案，每个路由标档位 | 没加。OpenAPI 里只有网页会话的 cookie 一种认证 |
 | `/mcp` 的响应头（5.8） | 照 API 的 CSP | 给的是网页的 CSP（`PAGE_CSP`）：认 API 路径时只认 `/api` 开头的 |
 | 标题计数（8.4） | 待处理请求数 + "需要注意的"未读通知数，没列哪些算 | 只是告诉你一声、不用你做什么的通知不算（`notifier.ts` 的 `INFORMATIONAL_KINDS`）：<br>- 重启摘要、驱动版本；<br>- 预算恢复、Agent 更新、你的资料改了；<br>- 令牌被领取、任务单结束。<br>网页审查认为任务单结束这类也该算（待补） |
@@ -205,7 +241,7 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 - **场景 143 的一部分只在 core 里测了。** 管理档令牌直接建定时任务、触发时带"经外部程序"（`via_client`）这一段，只在 `core/test/m5-c-schedule.test.ts` 里测。
 - **没有老会话的场景。** 老会话用工具集第 4 版，没有 `schedule_request`，spec 场景 147 要求测，但没有场景。
 - **配对码只在当前标签页的内存里。** 刷新或关掉页面就没了，要重新生成。
-- **令牌页的命令是占位符。** 在 `c8ce9b8` 上，给 Claude Code、Codex 的命令里还是 `<node>`、`<opendots-mcp.mjs>`、`<配置目录>` 这样的占位符。这是网页审查的高第 9 条（待补）。
+- **令牌页的命令是占位符。** 在 `8fd4720` 上，给 Claude Code、Codex 的命令里还是 `<node>`、`<opendots-mcp.mjs>`、`<配置目录>` 这样的占位符。这是网页审查的高第 9 条（待补）。
 - **网页会话名字是"浏览器 N"。**
   - 会话列表里按顺序叫"浏览器 1""浏览器 2"，只多一个"当前"标记，另有建立、最后使用、过期的时间。
   - 看不出是哪台机器、哪个浏览器。
@@ -216,18 +252,40 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
   - `work_order.create` 没有网页路由。
   - 填"多长时间"的 `DeadlineField` 写好了，但没放到任何页面上。
 - **Claude 直接用密钥时，一次性摘要的花费没报上来。** 驱动的 `summarize()` 只返回文字（`adapter-claude/src/dot.ts`）。
-- **一种 Agent 的花费来源报不上来。** 登录方式不明的 Codex Agent，花费来源报不成 `unknown_auth`。
-  - 原因：Agent 驱动的事件里没有花费来源。
-  - 场景 159 里这一条还标着 `test.fails`。
-  - A 收尾在补（待补）。
-- **场景还没齐。** 下面这些归 G 块（待补）：
-  - 138 只有 Dot 那一半（在场景 139 里），打断 Agent 那一半只在 core 里测了；
-  - 141 只有 core 的测试；
-  - 128、152、155、156、157 还没有。
+- **场景都齐了，有几处是变通着测的。** spec 第 12.4 节的场景 108～159 都有了；A 收尾另加了 114d；不再有标 `test.fails` 的场景。变通的几处：
+  - **场景 141**：专员没有改预算的工具，所以直接以 Dot 的身份发命令，测它被拒。
+  - **场景 157**：线程配置是把平台生成线程参数的函数，套在假 Codex 收到的输入上核对的。
+  - **场景 156**：假 runner 默认按会话编号存对话记录，这个场景用一个辅助函数模拟"按工作目录存"。
+  - **场景 129**：没核对 Dot 撞上额度时，会不会把 Claude 的账号标成受限。
+- **几处说明文字过时了。**
+  - `server/src/dot/external/runtime.ts` 里，代理账本那两行注释还写着"C 块还没合并时不给""有没定价的请求返回 null"。
+  - 网页 `zh.ts` 里两个旧键（`brainText.reason.toolCheckFailed`、`needsAck`）已经不用了，还没删。
+- **插话可能一直留在"在途"。** 插话在这一轮结束后才被接受、又一直没收到送达确认时，那一批会留在"在途"，直到下一轮结束或者会话关掉。这是 A 块执行者报告的，没有专门的测试。
 - **D-278 还有一处待你确认。** 快捷键里新加的动作有哪些，以及它们默认不设键，`decisions.md` 里还标着"待你确认"。这是里程碑 4 之后的决定，不属于这次的 D-279～D-313。
+
+**小的偏差（都照实现写，不影响用法）：**
+
+- **令牌和小程序**：
+  - 过期的令牌每 1 秒扫一次，spec 写的是每分钟。
+  - 经 MCP 的 `agent_create` 默认只读。
+  - 配对码错回 403。
+  - 格式错的请求也占限流名额。
+  - 除了 `/dots/:id/brain`，里程碑 5 的读接口要什么令牌档位，写在 `server/src/http/auth.ts` 的 `EXTRA_RULES` 里，不在 contracts 的路由表里。
+- **密钥库**：
+  - 切换期间写密钥回 409。
+  - 口令超过 4096 字节回 400。
+  - Argon2 稳定性那一条核对（V38）没做。
+- **搬家**：设了 `OPENDOTS_DATA_DIR` 时，搬完以后来源仍算环境变量。
+- **网页**：
+  - 标签页图标上的红点用 SVG 的 `data:` 图，spec 写的是 canvas。
+  - 拒绝定时任务申请时，只有网页要求写理由。
+  - `/agents/:id/model-usage` 不带花费。
+- **Claude**：`checkText`、`preserveInstructions` 写死在 adapter-claude 里。
+- **Claude Agent 的消息**：前面带"【用户】"，里程碑 4 就这样。
 
 **老场景跟着改的：**
 
+- **假 runner 的单测**（`d886139`）：B 第二段起，Dot 主动压缩时驱动会推一条压缩标记，这条单测漏改了，全量测试时发现。
 - **场景 57**（`9e690b0`）：到上限的通知改成 `budget_reached`。C 块改了通知，漏改了这个老场景。
 - **场景 21**（`5c92ab5`）：S 块起，Dot 的开头内容变成约 11000 token，原来第一段就超了。改成按实际长度重新定两段的长度。
 - **C 块合并前**（`dafbfd5`）：按 spec 改的断言：
