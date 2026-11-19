@@ -72,14 +72,29 @@ function under(p: ReturnType<typeof pathFor>, child: string, parent: string, pla
   return rel === "" || (!rel.startsWith("..") && !p.isAbsolute(rel));
 }
 
+/** Dot 的大脑进程的私有临时目录 `<数据目录>/dots/<dotId>/<codex|claude>/tmp`（m5-spec 2.13）：是这个形状就返回数据目录。 */
+function dotTmpDataDir(p: ReturnType<typeof pathFor>, dir: string, platform: NodeJS.Platform): string | null {
+  const name = (s: string) => (platform === "win32" ? p.basename(s).toLowerCase() : p.basename(s));
+  const brainDir = p.dirname(dir);
+  const dotDir = p.dirname(brainDir);
+  const dotsDir = p.dirname(dotDir);
+  if (name(dir) !== "tmp" || !DOT_BRAIN_DIRS.includes(name(brainDir)) || name(dotsDir) !== "dots" || dotDir === dotsDir) return null;
+  const data = p.dirname(dotsDir);
+  return data === dotsDir ? null : data;
+}
+
+const DOT_BRAIN_DIRS: readonly string[] = ["codex", "claude"];
+
 /**
- * TMPDIR 是不是在某个 OpenDots 数据目录的私有临时目录（`<数据目录>/tmp`，D-170）下（m5-spec 5.10 第 3 点）。
- * 认两种：OPENDOTS_DATA_DIR 或默认的 ~/.opendots 下的 tmp；往上找，某一层叫 tmp、它的上一层有 opendots.db。
+ * TMPDIR 是不是在某个 OpenDots 数据目录的私有临时目录下（m5-spec 5.10 第 3 点）：`<数据目录>/tmp`（D-170，Agent 的），
+ * 或者 `<数据目录>/dots/<dotId>/<codex|claude>/tmp`（2.13，Dot 的大脑进程的）。
+ * 数据目录认三种：OPENDOTS_DATA_DIR、默认的 ~/.opendots、往上找到的有 opendots.db 的目录（搬到别处、用指针文件的）。
  */
 export function inPrivateTmp(env: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform, home: string, fileExists: (path: string) => boolean = existsSync): boolean {
   const p = pathFor(platform);
   const dirs = [env.TMPDIR, env.TMP, env.TEMP].filter((d): d is string => typeof d === "string" && d.trim() !== "" && p.isAbsolute(d));
   const dataDirs = [env.OPENDOTS_DATA_DIR, p.join(home, ".opendots")].filter((d): d is string => typeof d === "string" && d.trim() !== "" && p.isAbsolute(d));
+  const isDataDir = (d: string) => fileExists(p.join(d, "opendots.db")) || dataDirs.some((data) => under(p, d, data, platform) && under(p, data, d, platform));
   for (const dir of dirs) {
     if (dataDirs.some((data) => under(p, dir, p.join(data, "tmp"), platform))) return true;
     let cur = p.resolve(dir);
@@ -87,6 +102,8 @@ export function inPrivateTmp(env: Readonly<Record<string, string | undefined>>, 
       const parent = p.dirname(cur);
       if (parent === cur) break;
       if (p.basename(cur) === "tmp" && fileExists(p.join(parent, "opendots.db"))) return true;
+      const data = dotTmpDataDir(p, cur, platform);
+      if (data !== null && isDataDir(data)) return true;
       cur = parent;
     }
   }

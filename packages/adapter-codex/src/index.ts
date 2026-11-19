@@ -95,6 +95,12 @@ export {
   type ModelCatalog,
 } from "./dot-catalog.ts";
 export { ACCOUNT_READ_TIMEOUT_MS, detectCodexCostSource, isBuiltinOpenAiProvider, type CodexCostSource, type CostSourceTimers } from "./cost-source.ts";
+export {
+  CODEX_USER_INSTRUCTION_FILES,
+  findCodexUserInstructions,
+  type CodexUserInstructionFile,
+  type CodexUserInstructions,
+} from "./user-instructions.ts";
 // 回放（9.4）：testkit 的场景测试也用。
 export {
   matchFrame,

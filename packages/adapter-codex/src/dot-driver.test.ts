@@ -235,6 +235,16 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect(result).toMatchObject({ nativeThreadId: "thr_1", readOnlyFallback: true, selfCheck: { ok: true }, costSource: "unmetered" });
     const params = t.codex.request("thread/start").params!;
     expect(params).toEqual(plain);
+    // 核对没跑成（超时）的勾了也不开：等于没核对过，先重新核对（网页审查 F-04）
+    const timeout = setup(handlers(), { check: () => ({ ...CHECK, ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" as const }) });
+    await expect(timeout.driver.open({ ...INPUT, readOnlyFallback: true })).rejects.toMatchObject({
+      brainError: "config_rejected",
+      message: "Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒）",
+    });
+    expect(timeout.codex.methods()).not.toContain("thread/start");
+    // 带种类、多出了自带工具的：照样放行
+    const extra = setup(handlers(), { check: () => ({ ...BAD, failure: "extra_tools" as const, extraTools: ["exec"] }) });
+    expect((await extra.driver.open({ ...INPUT, readOnlyFallback: true })).result.readOnlyFallback).toBe(true);
     expect(params).toMatchObject({
       approvalPolicy: "untrusted",
       config: { default_permissions: "opendots_dot", permissions: { opendots_dot: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } } } },
@@ -492,5 +502,103 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
       expect(t.codex.sent.filter((f) => f.method === "turn/interrupt").map((f) => f.params)).toEqual([{ threadId: "thr_tmp", turnId: "turn_s" }]);
       expect(t.events).toEqual([]);
     });
+  });
+});
+
+describe("Codex 的 Dot 驱动：不开会话的一次性摘要（恢复失败时，m5-spec 2.12 第 2 步、3.9；A 块收尾）", () => {
+  const DETACHED = { dotId: "dot_1", sessionId: "dss_1", model: null, effort: null, dirs: INPUT.dirs };
+  const ASK = { systemPrompt: "SUMMARY", prompt: "请总结", model: null, effort: null };
+  /** 临时线程上那一轮：回一段文字、结束。 */
+  const summaryTurn = (text = "摘要正文"): Handlers => ({
+    "thread/start": () => THREAD("thr_tmp"),
+    "mcpServerStatus/list": () => ({ data: [status("github", "disabled")], nextCursor: null }),
+    "turn/start": (_p, later) => {
+      later({ method: "item/completed", params: { threadId: "thr_tmp", turnId: "turn_s", item: { type: "agentMessage", id: "a1", text } } });
+      later({ method: "turn/completed", params: { threadId: "thr_tmp", turn: { id: "turn_s", status: "completed", error: null, items: [] } } });
+      return { turn: { id: "turn_s" } };
+    },
+  });
+
+  it("起短命的 app-server（--disable plugins），握手、读配置、按模型核对，开临时线程（ephemeral、不挂 OpenDots 的 MCP、你的 MCP 全关、模型目录），返回文字，退订、结束进程", async () => {
+    const t = setup(handlers(summaryTurn()));
+    expect(t.driver.capabilities.summary).toBe("temp_thread");
+    expect(await t.driver.summarize!(DETACHED, ASK)).toBe("摘要正文");
+    expect(t.codex.spawned).toHaveLength(1);
+    expect(t.codex.spawned[0]).toMatchObject({ owner: { kind: "dot", id: "dot_1" }, cwd: "/d/work", env: { TMPDIR: "/d/tmp" } });
+    expect(t.codex.spawned[0]!.args.join(" ")).toContain("--disable plugins");
+    const calls = t.codex.methods().filter((m) => m !== "initialized");
+    expect(calls).toEqual(["initialize", "config/read", "thread/start", "mcpServerStatus/list", "turn/start", "thread/unsubscribe"]);
+    // 按 Dot 要用的模型核对（没选用 Codex 配置里的默认模型）
+    expect(t.checks).toEqual([{ version: "0.169.0", model: "gpt-5.5", fingerprint: CHECK.configFingerprint, force: false }]);
+    const start = t.codex.request("thread/start").params!;
+    expect(start).toMatchObject({ ephemeral: true, developerInstructions: "SUMMARY", approvalPolicy: "untrusted", cwd: "/d/work" });
+    expect(start.config).toMatchObject({ mcp_servers: { github: { enabled: false } }, model_catalog_json: "/d/catalog/0.169.0.json", default_permissions: "opendots_dot" });
+    expect(start.config).not.toHaveProperty("mcp_servers.opendots_dot");
+    expect(t.codex.request("turn/start").params).toMatchObject({ threadId: "thr_tmp" });
+    expect(t.codex.request("thread/unsubscribe").params).toEqual({ threadId: "thr_tmp" });
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+  });
+
+  it("核对没过（没勾退路）：不开临时线程；勾了退路、多出了自带工具的照样做；核对没跑成的勾了也不做。都结束进程", async () => {
+    const extra = { ...CHECK, ok: false, message: "多出来的工具：exec", failure: "extra_tools" as const, extraTools: ["exec"] };
+    const bad = setup(handlers(summaryTurn()), { check: () => extra });
+    await expect(bad.driver.summarize!(DETACHED, ASK)).rejects.toThrow("Codex 的一次性摘要失败：Codex 0.169.0 的自带工具关不干净：exec");
+    expect(bad.codex.methods()).not.toContain("thread/start");
+    expect(bad.codex.terminated).toEqual(["proc_1"]);
+
+    const ack = setup(handlers(summaryTurn()), { check: () => extra });
+    expect(await ack.driver.summarize!({ ...DETACHED, readOnlyFallback: true }, ASK)).toBe("摘要正文");
+
+    const notRun = setup(handlers(summaryTurn()), { check: () => ({ ...CHECK, ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" as const }) });
+    await expect(notRun.driver.summarize!({ ...DETACHED, readOnlyFallback: true }, ASK)).rejects.toThrow("没核对成");
+    expect(notRun.codex.methods()).not.toContain("thread/start");
+    expect(notRun.codex.terminated).toEqual(["proc_1"]);
+  });
+
+  it("临时线程自检不过（你的 MCP 服务没关掉）：不发提示词，退订临时线程，结束进程", async () => {
+    const t = setup(handlers({ ...summaryTurn(), "mcpServerStatus/list": () => ({ data: [status("github", "connected", ["create_issue"])], nextCursor: null }) }));
+    await expect(t.driver.summarize!(DETACHED, ASK)).rejects.toThrow("一次性摘要的临时线程自检没通过：MCP 服务 github 没关掉");
+    expect(t.codex.methods()).not.toContain("turn/start");
+    expect(t.codex.request("thread/unsubscribe").params).toEqual({ threadId: "thr_tmp" });
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+  });
+
+  it("这一轮一直不结束：到 summaryTimeoutMs 放弃，结束进程；还不知道版本的不起进程", async () => {
+    const t = setup(handlers({ ...summaryTurn(), "turn/start": () => ({ turn: { id: "turn_s" } }), "turn/interrupt": () => ({}) }), { summaryTimeoutMs: 30 });
+    await expect(t.driver.summarize!(DETACHED, ASK)).rejects.toThrow("一次性摘要超时（30 毫秒）");
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+
+    const noVersion = setup(handlers(summaryTurn()), { version: null });
+    await expect(noVersion.driver.summarize!(DETACHED, ASK)).rejects.toThrow("Codex 的一次性摘要没有做：还不知道 Codex 的版本");
+    expect(noVersion.codex.spawned).toEqual([]);
+  });
+
+  it("整体审查 M5W：这一轮跑着时运行时取消（signal，Dot 暂停等）→ 马上 reject，结束短命的 app-server；已经取消的不起进程", async () => {
+    let started!: () => void;
+    const turnStarted = new Promise<void>((r) => (started = r));
+    const t = setup(
+      handlers({
+        ...summaryTurn(),
+        "turn/start": () => {
+          started();
+          return { turn: { id: "turn_s" } };
+        },
+        "turn/interrupt": () => ({}),
+      }),
+    );
+    const ac = new AbortController();
+    const done = t.driver.summarize!(DETACHED, { ...ASK, signal: ac.signal }).catch((e: unknown) => e);
+    await turnStarted;
+    expect(t.codex.terminated).toEqual([]);
+    ac.abort();
+    const e = await done;
+    expect((e as Error).message).toContain("一次性摘要取消了");
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+
+    const pre = new AbortController();
+    pre.abort();
+    const early = setup(handlers(summaryTurn()));
+    await expect(early.driver.summarize!(DETACHED, { ...ASK, signal: pre.signal })).rejects.toThrow("一次性摘要取消了");
+    expect(early.codex.spawned).toEqual([]);
   });
 });

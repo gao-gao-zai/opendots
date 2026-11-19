@@ -6,14 +6,18 @@
 //   seq 接着已经落盘的往上加：平台重启后，新读到的用量加在已经落盘的那份上，不丢已记的，也不重复记。
 // - 没走代理的（关了代理的 Claude、ACP 自报的 cost）：一轮结束时按 Agent.costUsd 的差值记 agent_reported（订阅登录的记 unmetered，
 //   不计钱）；同一轮有代理用量的只算代理的（不重复计入，第 6.1 节）。
+// - Codex 的 Agent（不走代理，第 2.15 节的表照用）：驱动开线程后读出花费来源，写在 session.updated 里；每次采样的 token 在
+//   usage.updated 的 sample 里。两样都只在驱动的事件里，由监督器转给这里（noteAgentEvent），一轮结束时按采样累计记一次：
+//   token_estimate 按目录单价算钱，unmetered、unknown_auth 只记 token。只在内存里：平台重启时正在跑的那一轮只记重启后的采样（尽力）。
 // - 暂停：agent.spend.record 之后、设置改了、启动时，查一次空闲的、有计量的 Dot（capStatus），到了就提交 dot.pause（第 6.5 节）。
 // - 挡板：Dot 的令牌（外部大脑经代理）发模型请求前查 capStatus（加上这个会话经代理花了、还没记进 Dot 轮次的），到了回专用错误。
 // 定时任务到点、周期翻过走看门狗（watchdog/rules.ts），不在这里。求和只在 core/cost.ts（不变量 17）。
-import { ids, type AgentSpend, type AgentTurn, type Command, type Dot, type DotTurn, type StoredEvent } from "@opendots/contracts";
+import { ids, type AgentEvent, type AgentSpend, type AgentTurn, type Command, type Dot, type DotTurn, type SpendSource, type StoredEvent } from "@opendots/contracts";
 import { anyCapConfigured, capStatus, dotMetered, usd } from "@opendots/core";
 import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../executor/scheduler.ts";
 import { errorMessage } from "../executor/logger.ts";
 import type { BlockDeps, BlockService } from "../wiring.ts";
+import { choosePrice, costOf, loadCatalog } from "./pricing.ts";
 import { budgetCapRejection, type ProxyRejection, type ProxyUsageEvent } from "./server.ts";
 import type { ProxyOwnerBinding } from "./tokens.ts";
 
@@ -22,6 +26,8 @@ export interface SpendService extends BlockService {
   flush(): Promise<void>;
   /** 查一遍空闲的 Dot，到上限的提交 dot.pause（测试用；启动、记花费之后、设置改了时自己会查）。 */
   checkIdleDots(): Promise<void>;
+  /** 监督器转来的会话事件（同步）：记下 Codex Agent 的花费来源和每次采样的 token（m5-spec 2.15）。 */
+  noteAgentEvent(agentId: string, generation: number, event: AgentEvent): void;
 }
 
 /** 同一个 Agent 最多每 5 秒提交一次（m5-spec 6.2）。 */
@@ -67,6 +73,15 @@ function addCost(a: number | null, b: number | null): number | null {
 
 const ENDED = new Set<AgentTurn["status"]>(["completed", "interrupted", "failed"]);
 
+/** Codex Agent 一轮里按采样累计的 token（usage.updated 的 sample）。 */
+interface SampleAcc {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 export function createSpendService(deps: BlockDeps): SpendService {
   const { store, bus, clock, logger, modelProxy, proxyTokens } = deps;
   // 测试的假时钟（ManualClock）同时是定时器，用它；否则用真的。
@@ -74,6 +89,10 @@ export function createSpendService(deps: BlockDeps): SpendService {
   const accs = new Map<string, TurnAcc>();
   /** 这一轮开始时 Agent 自报的累计花费（agent_reported 按差值算）。只在内存里。 */
   const reportedAtStart = new Map<string, number | null>();
+  /** Codex Agent 当前这一代会话的花费来源和模型（session.updated 带来的）。 */
+  const agentSources = new Map<string, { generation: number; source: SpendSource; model: string | null }>();
+  /** Codex Agent 每一轮按采样累计的 token，键是轮次编号。 */
+  const samples = new Map<string, SampleAcc>();
   /** 刚记下花费的 Agent 所属的 Dot（checkDots 当作"上限正挡着它的东西"）。 */
   const spendTriggered = new Set<string>();
   const offs: (() => void)[] = [];
@@ -246,6 +265,62 @@ export function createSpendService(deps: BlockDeps): SpendService {
     };
   }
 
+  function noteAgentEvent(agentId: string, generation: number, ev: AgentEvent): void {
+    if (!running) return;
+    if (ev.type === "session.updated") {
+      // 新一代会话没读出来源（老驱动）就不再用上一代的。
+      if (ev.status === "ready") {
+        if (ev.costSource) agentSources.set(agentId, { generation, source: ev.costSource, model: ev.model });
+        else agentSources.delete(agentId);
+      }
+      return;
+    }
+    if (ev.type !== "usage.updated" || !ev.sample) return;
+    const cur = agentSources.get(agentId);
+    if (!cur || cur.generation !== generation) return;
+    const s = ev.sample;
+    const acc = samples.get(s.turnId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    acc.requests += 1;
+    acc.inputTokens += s.inputTokens;
+    acc.outputTokens += s.outputTokens;
+    acc.cacheReadTokens += s.cacheReadTokens;
+    acc.cacheWriteTokens += s.cacheWriteTokens;
+    samples.set(s.turnId, acc);
+  }
+
+  /**
+   * Codex Agent 一轮结束时（m5-spec 2.15 的表）：来源是驱动读出来的；token 是这一轮的采样之和。token_estimate 按目录单价算
+   * （条目填了单价的优先，查不到记 null，核心发 price_unknown）；unmetered、unknown_auth 只记 token，美元数由核心置空。
+   * Codex 报的缓存写入没有 1 小时的，按 5 分钟的算。
+   */
+  function codexSpend(turn: AgentTurn): AgentSpend | null {
+    const info = agentSources.get(turn.agentId);
+    if (!info) return null;
+    const a = store.get("agents", turn.agentId);
+    const rt = a ? store.get("agentRuntimes", a.runtimeId) : null;
+    if (!a || !rt || rt.kind !== "codex") return null;
+    const s = samples.get(turn.id);
+    const tokens = {
+      inputTokens: s?.inputTokens ?? 0,
+      outputTokens: s?.outputTokens ?? 0,
+      cacheReadTokens: s?.cacheReadTokens ?? 0,
+      cacheWriteTokens: s?.cacheWriteTokens ?? 0,
+      cacheWrite1hTokens: 0,
+    };
+    const model = info.model ?? a.model;
+    const choice = info.source === "token_estimate" ? choosePrice(rt, model) : null;
+    return {
+      seq: (turn.spend?.seq ?? 0) + 1,
+      requests: s?.requests ?? 0,
+      ...tokens,
+      model,
+      costUsd: choice ? costOf(tokens, choice.price) : null,
+      source: info.source,
+      priceRef: choice?.ref ?? null,
+      complete: true,
+    };
+  }
+
   function onTurn(turn: AgentTurn): void {
     if (turn.status === "running") {
       if (!reportedAtStart.has(turn.id)) reportedAtStart.set(turn.id, store.get("agents", turn.agentId)?.costUsd ?? null);
@@ -256,7 +331,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
     if (acc) {
       void submitAcc(acc, true);
     } else if (!turn.spend?.complete) {
-      const spend = turn.spend && turn.spend.source === "proxy_estimate" ? null : reportedSpend(turn);
+      const spend = turn.spend && turn.spend.source === "proxy_estimate" ? null : (codexSpend(turn) ?? reportedSpend(turn));
       if (spend) {
         void submit({
           commandId: ids.spendRecord(turn.id, spend.seq),
@@ -267,6 +342,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
       }
     }
     reportedAtStart.delete(turn.id);
+    samples.delete(turn.id);
   }
 
   // ---------- 到上限时暂停空闲的 Dot（m5-spec 6.5） ----------
@@ -385,6 +461,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
     async start() {
       if (running) return;
       running = true;
+      // Codex Agent 的 token_estimate 按模型目录查单价：目录先加载着（代理的 start() 也加载，只加载一次）。
+      void loadCatalog().catch(() => null);
       offs.push(modelProxy.onUsageEvent(onUsage));
       offs.push(modelProxy.addGate(gate));
       offs.push(bus.subscribe(onEvent));
@@ -406,11 +484,14 @@ export function createSpendService(deps: BlockDeps): SpendService {
       await checking?.catch(() => {});
       accs.clear();
       reportedAtStart.clear();
+      agentSources.clear();
+      samples.clear();
       spendTriggered.clear();
     },
     async flush() {
       await Promise.all([...accs.values()].map((acc) => submitAcc(acc, false)));
     },
     checkIdleDots: () => checkIdleDots(),
+    noteAgentEvent,
   };
 }

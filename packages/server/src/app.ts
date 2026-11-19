@@ -39,7 +39,7 @@ import { createCodexDotBrain, type CodexDotBrainOverrides } from "./dot/codex-br
 import { createExternalDots, type ExternalDots, type ExternalDotsOverrides } from "./dot/external.ts";
 import { createApiTokenService, denyReadWithClientTokens, type ApiTokenService } from "./http/api-tokens.ts";
 import { createSpendService, type SpendService } from "./proxy/spend.ts";
-import { createClaudeDotBrain } from "./runtimes/claude-dot.ts";
+import { createClaudeDotBrain, type ClaudeDotBrainOverrides } from "./runtimes/claude-dot.ts";
 import type { BlockDeps } from "./wiring.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
@@ -182,8 +182,8 @@ export interface OpenDotsOptions {
     /** 改名替换 .next 用的函数（测试注入失败，模拟第 9.7 节第 5 步没成、之后崩溃）。 */
     rename?: (from: string, to: string) => void;
   };
-  /** 里程碑 5 A 块（测试用）：外部大脑的替换（假的 Codex app-server、定时器）。不给用真的。 */
-  dotBrains?: { codex?: CodexDotBrainOverrides; external?: ExternalDotsOverrides };
+  /** 里程碑 5 A、B 块（测试用）：外部大脑的替换（假的 Codex app-server、假的 Claude runner、定时器）。不给用真的。 */
+  dotBrains?: { codex?: CodexDotBrainOverrides; claude?: ClaudeDotBrainOverrides; external?: ExternalDotsOverrides };
 }
 
 /**
@@ -552,6 +552,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       windowsSandbox: () => winSandbox.effective(),
       baseEnv,
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
+      // Codex Agent 的花费来源（m5-spec 2.15）：开线程后读登录方式，采样带 token，花费记账（proxy/spend.ts）按它记。
+      trackSpend: true,
     });
 
   // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
@@ -715,6 +717,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         }
       },
       logger,
+      // 花费记账在后面才建；事件只在 Agent 跑起来以后才来，那时已经建好了。
+      onAgentEvent: (agentId, generation, ev) => spend.noteAgentEvent(agentId, generation, ev),
     },
     recorder,
   );
@@ -763,7 +767,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     randomBytes,
   };
   // 外部大脑：Codex 的驱动归 A 块，Claude 的归 B 块；还没有时为 null（这种大脑的 Dot 建不出来）。
-  const brains = { codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex), claude: createClaudeDotBrain(blockDeps) };
+  const brains = { codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex), claude: createClaudeDotBrain(blockDeps, opts.dotBrains?.claude) };
   const externalDots = createExternalDots({ ...blockDeps, dots, brains, mcp, ...(opts.dotBrains?.external ? { overrides: opts.dotBrains.external } : {}) });
   const spend = createSpendService(blockDeps);
   const apiTokens = createApiTokenService(blockDeps);

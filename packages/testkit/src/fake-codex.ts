@@ -19,9 +19,11 @@ import type {
   Report,
   RequestResponse,
   SpawnSpec,
+  SpendSource,
   SteerResult,
   TurnFailureKind,
 } from "@opendots/contracts";
+import { FAKE_CHILD_SRC } from "./fake-child.ts";
 
 export const FAKE_CAPABILITIES: AgentCapabilities = {
   turns: { steering: "immediate", steeringMergesMessages: true, interruptStopsCommands: false, steerDuringCompaction: false },
@@ -44,6 +46,11 @@ export interface FakeCodexOptions {
   sandboxMismatch?: (input: OpenSessionInput) => boolean;
   /** 探测结果（版本、登录、模型列表）；不给就是已登录的 0.169.0。每次探测都调用。 */
   probe?: () => DriverProbe | Promise<DriverProbe>;
+  /**
+   * 开线程后读出的花费来源（m5-spec 2.15，真驱动按 account/read 读），写进 session.updated。不给就不带（平台不按它记账）。
+   * 假驱动模拟不了 account/read，只给结果。
+   */
+  costSource?: SpendSource;
 }
 
 export class FakeAgentSession implements AgentSession {
@@ -238,6 +245,21 @@ export class FakeAgentSession implements AgentSession {
     }
   }
 
+  /** 一次采样结束（Codex 的 thread/tokenUsage/updated）：带上这一次的 token（inputTokens 不含缓存命中）。 */
+  usage(t: { input: number; output: number; cacheRead?: number; cacheWrite?: number; contextTokens?: number }): void {
+    const turnId = this.activeTurnId;
+    const cacheRead = t.cacheRead ?? 0;
+    this.emit({
+      type: "usage.updated",
+      contextTokens: t.contextTokens ?? t.input + cacheRead + t.output,
+      isEstimate: false,
+      totalTokens: null,
+      window: 258_400,
+      costUsd: null,
+      ...(turnId ? { sample: { turnId, inputTokens: t.input, cacheReadTokens: cacheRead, cacheWriteTokens: t.cacheWrite ?? 0, outputTokens: t.output } } : {}),
+    });
+  }
+
   endTurn(status: "completed" | "interrupted" | "failed" = "completed", failure: { kind: TurnFailureKind; message: string } | null = null): void {
     const turnId = this.activeTurnId;
     if (!turnId) return;
@@ -251,8 +273,8 @@ export class FakeAgentSession implements AgentSession {
   }
 }
 
-/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡。 */
-const CHILD_SRC = `process.stdin.on("data", (d) => { if (String(d).includes("crash")) process.exit(1); }); setInterval(() => {}, 3600_000);`;
+/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡；测试进程没了就自己退出（fake-child.ts）。 */
+const CHILD_SRC = FAKE_CHILD_SRC;
 
 export class FakeCodex implements AgentDriver {
   readonly kind = "codex" as const;
@@ -295,6 +317,7 @@ export class FakeCodex implements AgentDriver {
       sandbox: { preset: input.preset },
       sandboxMatches: !mismatch,
       message: mismatch ? "模拟的沙箱核对不一致" : null,
+      ...(this.options.costSource ? { costSource: this.options.costSource } : {}),
     });
     for (const w of this.waiters.splice(0)) {
       if (w.agentId === input.agentId) w.resolve(s);

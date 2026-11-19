@@ -2,6 +2,7 @@
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
 import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager } from "@opendots/contracts";
 import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, expectedSandbox, restrictsSlashTmp } from "./config.ts";
+import { detectCodexCostSource } from "./cost-source.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
 import { probeCodex, type ProbeOptions } from "./probe.ts";
@@ -37,6 +38,13 @@ export interface CodexDriverDeps {
   timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
   /** probe 的可注入部分（测试用）。 */
   probe?: Partial<ProbeOptions>;
+  /**
+   * 记花费（m5-spec 2.15 的表，Codex 的 Agent 照同一张表）：开线程后按线程生效的模型提供方读登录方式（account/read，带超时），
+   * 记进 session.updated 的 costSource；usage.updated 带每次采样的 token。默认关（回放测试逐帧核对发出去的请求）。
+   */
+  trackSpend?: boolean;
+  /** account/read 的超时，默认 10 秒（cost-source.ts）。 */
+  accountReadTimeoutMs?: number;
 }
 
 /** 打开会话失败（进程起不来、initialize 或 thread/start 出错、超时）。 */
@@ -81,7 +89,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       cwd: input.cwd,
       env: sessionEnv(deps, input),
     });
-    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger });
+    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false });
     const conn = session.connection;
     const expect = expectedSandbox(input);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,9 +102,19 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
         capabilities: { experimentalApi: false, requestAttestation: false },
       });
       conn.notify("initialized");
-      const onResult = (r: ThreadOpenResponse) => session.attachThread(r, expect);
+      let modelProvider: string | null = null;
+      let sandboxMatches: boolean | null = null;
+      const onResult = (r: ThreadOpenResponse) => {
+        modelProvider = r.modelProvider;
+        sandboxMatches = session.attachThread(r, expect);
+      };
       if (input.resume) await conn.request("thread/resume", buildThreadResumeParams(input, input.resume.nativeThreadId), { onResult });
       else await conn.request("thread/start", buildThreadStartParams(input), { onResult });
+      // 花费来源：看线程响应里生效的模型提供方（含 profile、项目层的配置），不是内置的 openai 直接 unknown_auth，
+      // 是才调 account/read。沙箱核对不过的会话平台马上关掉，不用读。
+      if (deps.trackSpend && sandboxMatches !== false) {
+        session.setCostSource(await detectCodexCostSource(conn, modelProvider, { timers, timeoutMs: deps.accountReadTimeoutMs }));
+      }
     };
     try {
       const opening = open();

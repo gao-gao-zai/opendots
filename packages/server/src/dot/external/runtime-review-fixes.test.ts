@@ -331,6 +331,27 @@ describe("自带工具的条目照样记下（场景 119，m5-spec 2.9）", () =
     expect(text).toContain("[平台] Codex 自带的 commandExecution 工具被调用了，平台已打断这一轮。");
   });
 
+  test("推断出来的（unseen_tool，没有条目）：照实写分不清，暂停时带 builtinInferred，通知也照实写（m5-spec 2.16、3.3）", async () => {
+    const env = await setup();
+    env.send("算一下");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "builtin_tool", nativeId: null, text: "推断", tool: "unseen_tool", data: { inferred: true, turnId: "t" } } });
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool" });
+    const text = JSON.stringify(env.messages().filter((m) => m.role === "assistant").map((m) => m.message));
+    expect(text).toContain(
+      "[平台] Codex 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具），平台已打断这一轮并暂停 Dot。",
+    );
+    expect(text).not.toContain("自带的 unseen_tool");
+    const n = env.host.store.find("notifications", {}).filter((x) => x.kind === "dot_builtin_tool");
+    expect(n).toHaveLength(1);
+    expect(n[0]!.title).toContain("Codex 在一轮里调用了一个看不见的工具");
+    expect(n[0]!.body).toContain("也可能是模型试了一个不存在的工具");
+    expect(n[0]!.body).not.toContain("没有关干净");
+  });
+
   test("进程退出时攒着的采样也记下", async () => {
     const env = await setup();
     env.send("一");

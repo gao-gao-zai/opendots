@@ -8,11 +8,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createAcpDriver, probeAcpRuntime, type AcpDriverDeps, type RuntimeProbeOutcome } from "@opendots/adapter-acp";
 import { FakeAcpAgent, FakeAcpChild, FakeAcpStore, fakeProbeSpawn, type FakeAcpAgentOptions, type FakeTurn } from "@opendots/adapter-acp/testing";
 import type { AgentDriver, AgentRuntime, ManagedChild, ProcessManager, Report, SpawnSpec, TerminateReason } from "@opendots/contracts";
+import { FAKE_CHILD_PARENT_WATCH } from "./fake-child.ts";
 
 export { FakeAcpAgent, FakeAcpStore, type FakeAcpAgentOptions, type FakeTurn } from "@opendots/adapter-acp/testing";
 
-/** 子进程：标准输入关了就退出（像真的智能体）；读到 crash 以退出码 1 退出；否则一直睡。 */
-const CHILD_SRC = `process.stdin.on("data", (d) => { if (String(d).includes("crash")) process.exit(1); }); process.stdin.on("end", () => process.exit(0)); setInterval(() => {}, 3600_000);`;
+/** 子进程：标准输入关了就退出（像真的智能体）；读到 crash 以退出码 1 退出；否则一直睡；测试进程没了就自己退出（fake-child.ts）。 */
+const CHILD_SRC = `process.stdin.on("data", (d) => { if (String(d).includes("crash")) process.exit(1); }); process.stdin.on("end", () => process.exit(0)); ${FAKE_CHILD_PARENT_WATCH}`;
 
 export interface FakeAcpSpawnContext {
   runtime: AgentRuntime;

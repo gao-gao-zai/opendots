@@ -13,7 +13,7 @@ import type { AgentRuntime, ClaudeAuth, RuntimeClaude, RuntimeModelApi, Settings
 import { commands, useCommand } from "../../api/commands.ts";
 import type { InputOf } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { runtimeCommands, useRuntimeInstall } from "../../api/runtimes.ts";
+import { runtimeCommands, useDotToolRecheck, useRuntimeInstall } from "../../api/runtimes.ts";
 import { Button } from "../../components/Button.tsx";
 import { Segmented, Switch } from "../../components/Controls.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -58,7 +58,7 @@ import {
   RUNTIME_NAME_MAX,
 } from "./runtimeForm.ts";
 import type { LevelForm } from "./runtimeForm.ts";
-import { dotToolCheckText, dotToolCheckView, showDotToolCheck } from "./dotToolCheck.ts";
+import { canRecheckDotTools, dotToolCheckText, dotToolCheckView, showDotToolCheck } from "./dotToolCheck.ts";
 
 type UpdateBody = Omit<InputOf<"runtime.update">, "runtimeId">;
 type CodexSettings = Settings["codex"];
@@ -341,9 +341,11 @@ function StatusLine({ rt, probing, env }: { rt: AgentRuntime; probing: boolean; 
 
 // ---------- Codex 给 Dot 当大脑的工具核对（m5-spec 3.3） ----------
 
-/** dotToolCheck 的结论和"重新核对"（就是重新检测 Codex，检测完服务端自动重跑核对；dotToolCheck.ts）。 */
-function DotToolCheckRow({ rt, probing, busy, onRecheck }: { rt: AgentRuntime; probing: boolean; busy: boolean; onRecheck: () => void }) {
-  const view = dotToolCheckView(rt, probing);
+/** dotToolCheck 的结论和"重新核对"（POST /runtimes/:id/dot-tool-check，等核对完才回；dotToolCheck.ts）。 */
+function DotToolCheckRow({ rt, probing, busy }: { rt: AgentRuntime; probing: boolean; busy: boolean }) {
+  const recheck = useDotToolRecheck(rt.id);
+  const view = dotToolCheckView(rt, probing, recheck.isPending);
+  const ready = canRecheckDotTools(rt);
   return (
     <FieldRow
       label={dotToolCheckText.label}
@@ -354,11 +356,17 @@ function DotToolCheckRow({ rt, probing, busy, onRecheck }: { rt: AgentRuntime; p
             <span>{view.text}</span>
           </span>
           <span className="rt-toolcheck-why">{dotToolCheckText.hint}</span>
+          {recheck.error && <ErrorBox error={recheck.error} />}
         </>
       }
     >
       <div className="set-row-actions">
-        <Button size="sm" disabled={busy || rt.status.state === "not_installed"} title={dotToolCheckText.recheckNote} onClick={onRecheck}>
+        <Button
+          size="sm"
+          disabled={busy || recheck.isPending || !ready}
+          title={ready ? dotToolCheckText.recheckNote : dotToolCheckText.recheckBlocked}
+          onClick={() => recheck.mutate()}
+        >
           {dotToolCheckText.recheck}
         </Button>
       </div>
@@ -1045,7 +1053,7 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
       {loginOnFace(rt) && <LoginRow rt={rt} env={env} probe={probe} />}
       {rt.enabled && realKeyInEnv(rt) && <ProxyOffNote rt={rt} />}
       {showModelRow(rt) && <ModelRow rt={rt} env={env} probe={probe} />}
-      {showDotToolCheck(rt) && <DotToolCheckRow rt={rt} probing={probe.probing} busy={busy} onRecheck={runProbe} />}
+      {showDotToolCheck(rt) && <DotToolCheckRow rt={rt} probing={probe.probing} busy={busy} />}
       <div className="set-row rt-toggles">
         <Toggle open={showLevels} onToggle={() => setShowLevels(!showLevels)}>
           {rtText.levelsSummary(supportedLevelsText(rt))}

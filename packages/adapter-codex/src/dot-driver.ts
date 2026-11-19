@@ -59,6 +59,8 @@
 // 慢的工具（usage 先到）照原样，不攒。
 import {
   DOT_MCP_SERVER_NAME,
+  toolCheckAckable,
+  toolCheckProblemText,
   type DotBrainCapabilities,
   type DotBrainContextUsage,
   type DotBrainDeliverHandle,
@@ -69,8 +71,10 @@ import {
   type DotBrainOpenInput,
   type DotBrainOpenResult,
   type DotBrainSelfCheck,
+  type DotBrainDetachedSummaryInput,
   type DotBrainSession,
   type DotBrainSummarizeInput,
+  type DotBrainAbortSignal,
   type DotBrainTool,
   type DotToolCheck,
   type ManagedChild,
@@ -87,6 +91,7 @@ import {
   dotAppServerArgs,
   dotConfigProblem,
   readDotConfigFacts,
+  type DotConfigFacts,
   type DotThreadInput,
 } from "./dot-config.ts";
 import { CLIENT_INFO, appServerEnv, type DriverDep } from "./driver.ts";
@@ -178,6 +183,29 @@ class DotTimeoutError extends Error {
     super(message);
     this.name = "DotTimeoutError";
   }
+}
+
+/** 运行时取消了一次性摘要（DotBrainSummarizeInput.signal，Dot 暂停、超时、关会话……，m5-spec 2.13）。 */
+const SUMMARY_ABORTED_TEXT = "一次性摘要取消了";
+
+/** signal 取消时 reject 的 promise；dispose 去掉监听。没给 signal 的永远不 settle。 */
+function abortRejection(signal: DotBrainAbortSignal | undefined): { promise: Promise<never>; dispose: () => void } {
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<never>((_, reject) => {
+    if (!signal) return;
+    const fire = () => reject(new Error(SUMMARY_ABORTED_TEXT));
+    onAbort = fire;
+    if (signal.aborted) fire();
+    else signal.addEventListener("abort", fire, { once: true });
+  });
+  promise.catch(() => {});
+  return {
+    promise,
+    dispose: () => {
+      const f = onAbort as (() => void) | null;
+      if (signal && f) signal.removeEventListener("abort", f);
+    },
+  };
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, timers: DotTimers, message: string): Promise<T> {
@@ -621,10 +649,18 @@ export class CodexDotSession implements DotBrainSession {
   }
 
   async summarize(input: DotBrainSummarizeInput): Promise<string> {
-    if (this.summary) throw new Error("已经有一次一次性摘要在跑");
-    if (this.connection.isClosed) throw new RpcClosedError();
     const base = this.threadInput;
     if (!base) throw new Error("线程还没有打开");
+    return this.summarizeOn(base, input);
+  }
+
+  /**
+   * 在这个 app-server 里开临时线程做一次性摘要（第 3.9 节）。base 是线程参数，指令换成摘要的、不挂 OpenDots 的 MCP。
+   * 会话上的 summarize 和驱动不开会话的 summarize（恢复失败时，短命的 app-server）都用它。
+   */
+  async summarizeOn(base: Omit<DotThreadInput, "developerInstructions" | "mcp">, input: DotBrainSummarizeInput): Promise<string> {
+    if (this.summary) throw new Error("已经有一次一次性摘要在跑");
+    if (this.connection.isClosed) throw new RpcClosedError();
     const run: SummaryRun = { threadId: null, turnId: null, texts: [], builtin: null, unseen: new UnseenToolDetector(), settle: null, fail: null };
     this.summary = run;
     const done = new Promise<{ status: string; message: string | null }>((resolve, reject) => {
@@ -647,14 +683,20 @@ export class CodexDotSession implements DotBrainSession {
       const open = statuses.filter((s) => s.runtimeStatus !== "disabled").map((s) => s.name);
       if (open.length) problems.push(`MCP 服务 ${open.join("、")} 没关掉`);
       if (problems.length) throw new Error(`一次性摘要的临时线程自检没通过：${problems.join("；")}`);
+      // 运行时已经不要这次摘要了（暂停等，m5-spec 2.13）：不发提示词。
+      if (input.signal?.aborted) throw new Error(SUMMARY_ABORTED_TEXT);
       await this.connection.request("turn/start", { threadId: tempId, input: textInput(input.prompt) }, { onResult: (r) => (run.turnId = r.turn.id) });
       const ms = this.opts.summaryTimeoutMs();
       let outcome: { status: string; message: string | null };
+      const aborted = abortRejection(input.signal);
       try {
-        outcome = await withTimeout(done, ms, this.timers, `一次性摘要超时（${ms} 毫秒）`);
+        outcome = await withTimeout(Promise.race([done, aborted.promise]), ms, this.timers, `一次性摘要超时（${ms} 毫秒）`);
       } catch (e) {
+        // 超时、取消了：打断临时线程的这一轮，不再花钱。
         if (run.turnId && !this.connection.isClosed) void this.connection.request("turn/interrupt", { threadId: tempId, turnId: run.turnId }).catch(() => {});
         throw e;
+      } finally {
+        aborted.dispose();
       }
       if (run.builtin) throw new Error(`一次性摘要的临时线程里调用了自带工具 ${run.builtin}`);
       if (outcome.status !== "completed") throw new Error(`一次性摘要没有完成（${outcome.status}）${outcome.message ? `：${outcome.message}` : ""}`);
@@ -1064,7 +1106,15 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
   const timers = deps.timers ?? { setTimeout, clearTimeout };
   const rpcTimeoutMs = deps.rpcTimeoutMs ?? 120_000;
 
-  async function openInner(session: CodexDotSession, input: DotBrainOpenInput, version: string): Promise<DotBrainOpenResult> {
+  /**
+   * 开线程（或者一次性摘要的临时线程）之前的那一套（第 3.3、3.5 节）：握手、读生效配置、查特性和保留的 MCP 服务名、按模型核对自带工具
+   * （指纹对不上先重跑）、退路、取模型目录。返回线程参数里除了指令和 OpenDots 的 MCP 以外的部分。任何一项不过都抛 CodexDotOpenError。
+   */
+  async function prepareThread(
+    session: CodexDotSession,
+    input: Pick<DotBrainOpenInput, "dotId" | "model" | "effort" | "contextWindow" | "dirs" | "readOnlyFallback">,
+    version: string,
+  ): Promise<{ facts: DotConfigFacts; fallback: boolean; window: number | null; base: Omit<DotThreadInput, "developerInstructions" | "mcp"> }> {
     const conn = session.connection;
     await session.rpc("initialize", { clientInfo: { ...CLIENT_INFO }, capabilities: { experimentalApi: false, requestAttestation: false } });
     conn.notify("initialized");
@@ -1076,11 +1126,12 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     if (check.configFingerprint !== facts.fingerprint || check.version !== version) {
       check = await deps.ensureToolCheck({ version, model, fingerprint: facts.fingerprint, force: true });
     }
-    // D-308 的退路（第 16 节第 23 题、D-311）：你勾了"我知道它可能执行只读命令"时，核对不过也照样开；线程参数、权限配置一字不改
-    // （只读、整个拒绝读取 /、断网、审批一律拒绝，所以命令一律失败），自带工具照样推 builtin_tool，由运行时只记录。
-    const fallback = !check.ok && input.readOnlyFallback === true;
+    // D-308 的退路（第 16 节第 23 题、D-311）：你勾了"我知道它可能执行只读命令"时，核对出多了自带工具也照样开；线程参数、权限配置
+    // 一字不改（只读、整个拒绝读取 /、断网、审批一律拒绝，所以命令一律失败），自带工具照样推 builtin_tool，由运行时只记录。
+    // 核对没跑成、Dot 的工具不对的不放行：等于没核对过（A 块收尾，网页审查 F-04）。
+    const fallback = input.readOnlyFallback === true && toolCheckAckable(check);
     if (!check.ok && !fallback) {
-      throw new CodexDotOpenError(`Codex ${version} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`, { brainError: "config_rejected" });
+      throw new CodexDotOpenError(toolCheckProblemText(check, version), { brainError: "config_rejected" });
     }
     if (fallback) logger.warn(`Codex ${version} 的自带工具关不干净，这个 Dot 勾了退路，按退路模式开（自带工具只记录、不暂停）`, { dotId: input.dotId, message: check.message });
     if (check.configFingerprint !== facts.fingerprint) {
@@ -1092,20 +1143,26 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     const catalog = await deps.modelCatalog(version);
     const window = input.contextWindow ?? facts.modelContextWindow;
     const limit = window ? Math.floor(window * resolveDep(deps.autoCompactFraction)) : null;
-    const threadInput: DotThreadInput = {
+    const base = {
       cwd: input.dirs.cwd,
-      developerInstructions: input.systemPrompt,
       model,
       effort: input.effort,
-      mcp: { url: input.mcp.url, token: input.mcp.token },
       toolTimeoutSec: resolveDep(deps.toolTimeoutSec),
       userMcpServers: facts.mcpServers.filter((n) => n !== DOT_MCP_SERVER_NAME),
       modelCatalogJson: catalog,
       autoCompactTokenLimit: limit,
       tmpDir: input.dirs.tmpDir,
     };
+    return { facts, fallback, window, base };
+  }
+
+  async function openInner(session: CodexDotSession, input: DotBrainOpenInput, version: string): Promise<DotBrainOpenResult> {
+    const conn = session.connection;
+    const prep = await prepareThread(session, input, version);
+    const { facts, fallback, window } = prep;
+    const threadInput: DotThreadInput = { ...prep.base, developerInstructions: input.systemPrompt, mcp: { url: input.mcp.url, token: input.mcp.token } };
     session.threadInput = threadInput;
-    session.autoCompactLimit = limit ?? facts.autoCompactTokenLimit;
+    session.autoCompactLimit = threadInput.autoCompactTokenLimit ?? facts.autoCompactTokenLimit;
     const onResult = (r: ThreadOpenResponse) => session.attachThread(r);
     let resp: ThreadOpenResponse;
     if (input.nativeThreadId) {
@@ -1133,7 +1190,8 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     return { ...base, selfCheck, costSource };
   }
 
-  async function open(input: DotBrainOpenInput): Promise<{ session: DotBrainSession; result: DotBrainOpenResult }> {
+  /** 起这个 Dot 的 app-server（带 --disable plugins，第 3.1 节）。版本还不知道、Windows 上没有可用的沙箱实现时不起。 */
+  async function startSession(dotId: string, dirs: DotBrainOpenInput["dirs"]): Promise<{ session: CodexDotSession; version: string }> {
     const version = resolveDep(deps.version);
     if (!version) throw new CodexDotOpenError("还不知道 Codex 的版本（条目 rt:codex 还没探测出来），稍后再试");
     const windowsSandbox = resolveDep(deps.windowsSandbox);
@@ -1143,16 +1201,16 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       });
     }
     const child = await deps.processManager.spawn({
-      owner: { kind: "dot", id: input.dotId },
+      owner: { kind: "dot", id: dotId },
       agentId: null,
       generation: 0,
       command: resolveDep(deps.codexBinary),
       args: dotAppServerArgs(deps.platform, windowsSandbox),
-      cwd: input.dirs.cwd,
-      env: { ...appServerEnv(deps), TMPDIR: input.dirs.tmpDir },
+      cwd: dirs.cwd,
+      env: { ...appServerEnv(deps), TMPDIR: dirs.tmpDir },
     });
     const session = new CodexDotSession({
-      dotId: input.dotId,
+      dotId,
       child,
       processManager: deps.processManager,
       logger,
@@ -1162,6 +1220,11 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       selfCheckTimeoutMs: deps.selfCheckTimeoutMs ?? 25_000,
       selfCheckPollMs: deps.selfCheckPollMs ?? 250,
     });
+    return { session, version };
+  }
+
+  async function open(input: DotBrainOpenInput): Promise<{ session: DotBrainSession; result: DotBrainOpenResult }> {
+    const { session, version } = await startSession(input.dotId, input.dirs);
     try {
       const result = await openInner(session, input, version);
       return { session, result };
@@ -1176,5 +1239,41 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     }
   }
 
-  return { kind: "codex", capabilities: CODEX_DOT_CAPABILITIES, open };
+  /**
+   * 不开会话的一次性摘要（DotBrainDriver.summarize，m5-spec 2.12 第 2 步、3.9；A 块收尾）：恢复失败（线程或 rollout 丢了）时旧会话
+   * 开不了，起一个短命的 app-server，照开线程前的规矩查配置、核对自带工具（prepareThread），再在里面开临时线程做一次性摘要：
+   * 和会话上的 summarize 同一套（ephemeral、不挂 OpenDots 的 MCP、你配的 MCP 服务全关、工具全关含模型目录、只读权限配置、
+   * untrusted，自检不过就不发提示词），做完关掉进程。整个过程（含起进程、核对）不超过 summaryTimeoutMs。
+   */
+  async function summarize(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string> {
+    if (s.signal?.aborted) throw new Error(`Codex 的一次性摘要没有做：${SUMMARY_ABORTED_TEXT}`);
+    let started: { session: CodexDotSession; version: string };
+    try {
+      started = await startSession(input.dotId, input.dirs);
+    } catch (e) {
+      throw new Error(`Codex 的一次性摘要没有做：${errorMessage(e)}`);
+    }
+    const { session, version } = started;
+    const ms = resolveDep(deps.summaryTimeoutMs ?? 300_000);
+    const run = (async () => {
+      const { base } = await prepareThread(session, { ...input, contextWindow: null }, version);
+      return session.summarizeOn(base, s);
+    })();
+    run.catch(() => {});
+    // 运行时不要这次摘要了（暂停、超时、关会话……，m5-spec 2.13）：马上不等，finally 结束这个短命的 app-server。
+    const aborted = abortRejection(s.signal);
+    try {
+      return await withTimeout(Promise.race([run, aborted.promise]), ms, timers, `一次性摘要超时（${ms} 毫秒）`);
+    } catch (e) {
+      const reason = e instanceof RpcClosedError ? "codex app-server 提前退出" : errorMessage(e);
+      const stderr = e instanceof RpcClosedError ? session.stderrText() : "";
+      logger.warn("Codex 的一次性摘要（不开会话）失败", { dotId: input.dotId, error: reason });
+      throw new Error(`Codex 的一次性摘要失败：${reason}${stderr ? `\n${stderr}` : ""}`);
+    } finally {
+      aborted.dispose();
+      await session.close();
+    }
+  }
+
+  return { kind: "codex", capabilities: CODEX_DOT_CAPABILITIES, open, summarize };
 }

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { OpenDotsOptions } from "@opendots/server";
 import type { DataDirContext } from "../../server/src/runtime/data-dir/service.ts";
-import { Scenario } from "../src/index.ts";
+import { Scenario, type ScenarioOptions } from "../src/index.ts";
 
 export interface MoveEnv {
   /** 指针、搬家记录放在这里。 */
@@ -44,9 +44,12 @@ export function moveEnv(o: { perDirKey?: boolean } = {}): MoveEnv {
   };
 }
 
-/** 旧服务已经停了：在 dataDir 上起下一个服务（同一个项目目录、假模型、时钟），临时目录交给它管。 */
-export async function startAt(prev: Scenario, dataDir: string, app: Partial<OpenDotsOptions>): Promise<Scenario> {
-  const next = await Scenario.create({ dataDir, repo: prev.repo, model: prev.model, info: prev.info, clock: prev.clock ?? "real", app });
+/**
+ * 旧服务已经停了：在 dataDir 上起下一个服务（同一个项目目录、假模型、时钟），临时目录交给它管。
+ * extra 给新服务的假 Codex 脚本（不给就没有脚本）。
+ */
+export async function startAt(prev: Scenario, dataDir: string, app: Partial<OpenDotsOptions>, extra: Pick<ScenarioOptions, "script" | "fakeCodex"> = {}): Promise<Scenario> {
+  const next = await Scenario.create({ dataDir, repo: prev.repo, model: prev.model, info: prev.info, clock: prev.clock ?? "real", app, ...extra });
   next.ownsRoot = prev.ownsRoot;
   prev.ownsRoot = false;
   if (prev.dotId) next.dotId = prev.dotId;

@@ -108,6 +108,18 @@ export interface DotBrainSummarizeInput {
   prompt: string;
   model: string | null;
   effort: string | null;
+  /**
+   * 里程碑 5 整体审查补充（可选）：运行时不再要这次摘要了（Dot 暂停、超时、关会话、换大脑、删除、服务停止，m5-spec 2.13）。
+   * 驱动收到 abort 就结束这次摘要用的进程（一次性摘要的短命 runner）、作废它现取的凭据，返回的 promise 随即 reject。不给就不能取消。
+   */
+  signal?: DotBrainAbortSignal;
+}
+
+/** 取消信号：AbortSignal 里驱动用得到的那一小部分（contracts 不依赖 DOM、Node 的类型，传真的 AbortSignal 就行）。 */
+export interface DotBrainAbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: "abort", listener: () => void): void;
 }
 
 export interface DotBrainContextUsage {
@@ -197,9 +209,21 @@ export interface DotBrainSession {
   close(): Promise<void>;
 }
 
+/**
+ * 不开会话的一次性摘要用到的（DotBrainDriver.summarize）。readOnlyFallback：这个 Dot 勾着 D-308 的退路（Codex 核对出多了自带工具时
+ * 照样做，临时线程里调了自带工具照样算失败）；不给就是没勾。
+ */
+export type DotBrainDetachedSummaryInput = Pick<DotBrainOpenInput, "dotId" | "sessionId" | "model" | "effort" | "dirs" | "readOnlyFallback">;
+
 export interface DotBrainDriver {
   readonly kind: ExternalBrainKind;
   readonly capabilities: DotBrainCapabilities;
   /** 开会话或恢复。selfCheck 不过的，驱动关掉会话后照样返回，由运行时报出原因。 */
   open(input: DotBrainOpenInput): Promise<{ session: DotBrainSession; result: DotBrainOpenResult }>;
+  /**
+   * 里程碑 5 B 块补充（可选）：不开会话的一次性摘要，和 DotBrainSession.summarize 一样锁工具、一样核对。恢复失败（Claude 的会话记录
+   * 不在、Codex 的线程或 rollout 丢了）时旧会话开不了，第二层兜底的摘要用它（m5-spec 2.12、3.9、4.10，场景 126、114d）。
+   * Claude 起短命的 runner（oneshot_runner）；Codex 起短命的 app-server、开临时线程（temp_thread，A 块收尾）。
+   */
+  summarize?(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string>;
 }

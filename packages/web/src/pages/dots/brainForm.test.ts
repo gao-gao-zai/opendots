@@ -8,7 +8,7 @@ import type { Dot } from "@opendots/contracts";
 import { createApiClient } from "../../api/client.ts";
 import { commands } from "../../api/commands.ts";
 import { dot, runtime } from "../../test/fixtures.ts";
-import { brainEffortOptions, brainModelOptions, brainRuntimeOptions, brainRuntimeReason, brainSummary } from "./brainForm.ts";
+import { brainEffortOptions, brainModelOptions, brainRuntimeFix, brainRuntimeOptions, brainRuntimeReason, brainSummary, brainUserInstructionsHint } from "./brainForm.ts";
 import { EMPTY_DOT_FORM, brainChanged, brainOf, dotCreateBody, dotFormIssues, dotUpdateBody, formFromDot } from "./dotForm.ts";
 import type { DotFormState } from "./dotForm.ts";
 
@@ -115,12 +115,27 @@ describe("条目能不能承载 Dot（第 11.2 节）", () => {
     expect(brainRuntimeReason(runtime({ status: { ...runtime().status, state: "needs_auth" } }))).toBe("没登录");
     expect(brainRuntimeReason(runtime({ status: { ...runtime().status, state: "error", message: "启动失败" } }))).toBe("出错：启动失败");
   });
+  it("用不了的给去条目卡片处理的链接，文字按原因写（网页审查 FORM-1）", () => {
+    const st = runtime().status;
+    const fix = (rt: Parameters<typeof brainRuntimeFix>[0]) => brainRuntimeFix(rt)?.label;
+    expect(brainRuntimeFix(runtime())).toBeNull();
+    expect(fix(runtime({ enabled: false }))).toBe("去外部智能体里启用");
+    expect(fix(runtime({ status: { ...st, state: "not_installed" } }))).toBe("去外部智能体里看怎么装");
+    expect(fix(runtime({ status: { ...st, state: "needs_auth" } }))).toBe("去外部智能体里看怎么登录");
+    expect(fix(runtime({ status: { ...st, state: "error", message: "x" } }))).toBe("去外部智能体里看看");
+    expect(brainRuntimeFix(runtime({ status: { ...st, dotToolCheck: null } }))).toEqual({ label: "去外部智能体里重新核对", href: "#/settings/runtimes/rt%3Acodex" });
+  });
   it("Codex 的 dotToolCheck 不过、没核对过、核对的版本不对都不行；不过的写要勾退路才能选（D-308）；Claude 不看它", () => {
     const st = runtime().status;
     const failed = runtime({ status: { ...st, dotToolCheck: { ...st.dotToolCheck!, ok: false, message: "多出了 shell 工具" } } });
-    expect(brainRuntimeReason(failed)).toBe("自带工具关不干净：多出了 shell 工具。勾上下面的“我知道它可能执行只读命令”才能选");
+    expect(brainRuntimeReason(failed)).toBe(
+      "Codex 0.169.0 的自带工具关不干净：多出了 shell 工具。先在 Codex 的配置里关掉它，再到外部智能体里“重新核对”；也可以勾上下面的“我知道它可能执行只读命令”，不执行命令只靠提示词",
+    );
     expect(brainRuntimeReason(failed, true)).toBeNull();
-    expect(brainRuntimeReason(runtime({ status: { ...st, version: "0.170.0" } }))).toContain("还没核对过");
+    // 版本不对：写上次核对的是哪个版本（网页审查 F-04）
+    expect(brainRuntimeReason(runtime({ status: { ...st, version: "0.170.0" } }))).toBe(
+      "还没核对过 Codex 0.170.0 的自带工具能不能关掉（上次核对的是 0.169.0，版本变了要重新核对）",
+    );
     expect(brainRuntimeReason(runtime({ status: { ...st, dotToolCheck: null } }))).toContain("还没核对过");
     expect(brainRuntimeReason(runtime({ id: "rt:claude", kind: "claude", status: { ...st, dotToolCheck: null } }))).toBeNull();
   });
@@ -131,7 +146,7 @@ describe("条目能不能承载 Dot（第 11.2 节）", () => {
       runtime({ id: "rt:acp", kind: "acp", name: "dsh" }),
     ];
     expect(brainRuntimeOptions(list, "codex").map((o) => o.id)).toEqual(["rt:codex"]);
-    expect(brainRuntimeOptions(list, "claude")).toEqual([{ id: "rt:claude", name: "Claude Code", reason: null, subscription: true, fallback: false }]);
+    expect(brainRuntimeOptions(list, "claude")).toEqual([{ id: "rt:claude", name: "Claude Code", reason: null, subscription: true, fallback: false, fix: null }]);
     expect(brainRuntimeOptions(undefined, "codex")).toEqual([]);
   });
 });
@@ -153,5 +168,20 @@ describe("模型、强度和头部", () => {
     );
     expect(brainSummary({ kind: "claude", runtimeId: "x", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false }, null)).toBe("Claude · 默认模型");
     expect(brainSummary({ kind: "api" }, "claude-sonnet-4-5")).toBe("claude-sonnet-4-5");
+  });
+});
+
+describe("用户级 AGENTS.md 的提醒（m5-spec 2.16，D-314）", () => {
+  it("选 Codex、CODEX_HOME 里有生效的文件：写出路径，说明关不掉、只靠提示词", () => {
+    const hint = brainUserInstructionsHint("codex", { path: "/home/u/.codex/AGENTS.md" });
+    expect(hint).toContain("/home/u/.codex/AGENTS.md 会被 Codex 带进这个 Dot 的上下文");
+    expect(hint).toContain("每一轮重新读");
+    expect(hint).toContain("只靠提示词");
+  });
+  it("没有文件、还没查到、不是 Codex：不提醒", () => {
+    expect(brainUserInstructionsHint("codex", null)).toBeNull();
+    expect(brainUserInstructionsHint("codex", undefined)).toBeNull();
+    expect(brainUserInstructionsHint("claude", { path: "/x/AGENTS.md" })).toBeNull();
+    expect(brainUserInstructionsHint("api", { path: "/x/AGENTS.md" })).toBeNull();
   });
 });

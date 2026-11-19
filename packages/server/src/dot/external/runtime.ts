@@ -29,6 +29,7 @@ import {
   type DotBrainItem,
   type DotBrainOpenResult,
   type DotBrainSession,
+  type DotBrainSummarizeInput,
   type DotCompaction,
   type DotMessage,
   type DotPauseReason,
@@ -41,7 +42,7 @@ import {
   MEMORY_USAGE_MAX_PER_TURN,
   ids,
 } from "@opendots/contracts";
-import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
+import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
 import { cleanText } from "../../info/scan.ts";
 import { localTimeWithOffset, selectBatch } from "../batch.ts";
 import { estimateMessageTokens } from "../compaction/cut-point.ts";
@@ -64,6 +65,7 @@ import {
   deliveryIdsIn,
   itemsOf,
   missedResultsItem,
+  restartInterruptedItem,
   renderExternalBatch,
   renderFlushBatch,
   renderPlatformBatch,
@@ -104,6 +106,11 @@ export function toolLockFailure(text: string | null | undefined): { code: string
   }
   return null;
 }
+
+/** 启动时还没结束的轮次记 aborted 的说法（核心的启动对齐记"平台重启"，两者都以"平台重启"开头）。 */
+const RESTART_TURN_TEXT = "平台重启，这一轮没有做完";
+/** 被打断、恢复后要送"上一轮被重启打断"的那一轮的 errorMessage 开头（4.10）：平台重启（核心的启动对齐、启动时记的），大脑进程意外退出。 */
+const INTERRUPTED_TURN_PREFIXES = ["平台重启", "大脑进程退出"] as const;
 
 /** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
 export const NO_SUMMARY_TEXT = "上一个会话没能生成摘要。下面的状态板、记忆索引就是现在的情况；需要的细节可以用查询工具再查。";
@@ -192,6 +199,11 @@ export interface ExternalBrainStatus {
   readOnlyFallback: boolean;
   turnActive: boolean;
   lastError: string | null;
+  /**
+   * 大脑正在自己重试接口错误（Claude 的 system/api_retry，m5-spec 4.11、11.2）：第几次、第一次是什么时候。
+   * 之后来了正常的读数、这一轮结束或者进程没了就清掉。只在内存里。
+   */
+  retrying: { attempt: number; since: string } | null;
 }
 
 type TurnErrorKind = "retry_exhausted" | "context_overflow" | "aborted" | "other" | null;
@@ -240,6 +252,8 @@ interface InFlightBatch {
    * 给下一轮的（插话被拒以后改开的新一轮）不动（场景 109c、111b 的重复发送）。deliver 收下时填。
    */
   forTurn: number;
+  /** 带了"上一轮被重启打断"（4.10）：确认送达后才算送过（送达前进程又没了的，重起后再送）。 */
+  notice?: boolean;
 }
 
 /** 开着的大脑会话。 */
@@ -311,6 +325,15 @@ function brainErrorOf(err: unknown): string | null {
 
 function brainLabel(kind: ExternalBrainKind): string {
   return kind === "codex" ? "Codex" : "Claude";
+}
+
+/** 推断出来的自带工具（没有条目，A-LOCK-1）怎么写：照实说分不清（m5-spec 2.16、3.3）。 */
+export function unseenToolText(kind: ExternalBrainKind): string {
+  return `${brainLabel(kind)} 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具）`;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 /** 换大脑要不要接替（和 core 的 brainNeedsHandover 一样）：种类、条目、外部大脑的模型或强度变了要。 */
@@ -413,9 +436,16 @@ export class ExternalDotRuntime {
    * 让大脑知道哪些操作已经执行了、接着做。发出去就清掉；重启（2.14 启动）不设，补说明照样随下一批。
    */
   private resumeMissed: string | null = null;
+  /**
+   * 平台重启打断了这个会话上的一轮、那一轮的输入已经确认送达（Claude，m5-spec 4.10）：恢复后送一条"上一轮被重启打断"的平台通知，
+   * 没有投递也单独开一轮；有 pending 的投递（没确认的批）就并进那一批的第一项。送出去后清掉。
+   */
+  private interruptedNotice: string | null = null;
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
+  /** 见 ExternalBrainStatus.retrying。 */
+  private retrying: { attempt: number; since: string } | null = null;
   private memoryIds: string[] = [];
   /** runner 因为工具锁定核对不过结束了这一轮（turn.ended 的 message 带协议代码）：等 exited，不再发批。 */
   private lockFailed = false;
@@ -427,6 +457,8 @@ export class ExternalDotRuntime {
   private stepping = false;
   /** 压缩的一步在等对方时，Dot 暂停了：叫醒它，这一步停在原阶段。 */
   private pauseWaiters: (() => void)[] = [];
+  /** 正在生成的接替摘要（handoverSummary）：不再要它时（暂停、超时、关会话、换大脑、删除、服务停止）取消，驱动结束摘要的进程（2.13）。 */
+  private summaryAbort: AbortController | null = null;
 
   constructor(dotId: string, deps: ExternalRuntimeDeps) {
     this.dotId = dotId;
@@ -494,6 +526,8 @@ export class ExternalDotRuntime {
 
   /** 换大脑、删除：结束进程，吊销凭据。 */
   async teardown(): Promise<void> {
+    // 摘要还在跑（串行队列里）：先取消，不排在它后面等（2.13）。
+    this.summaryAbort?.abort();
     await this.serial(async () => {
       const sessionId = this.live?.sessionId ?? null;
       await this.closeLive(true);
@@ -512,6 +546,7 @@ export class ExternalDotRuntime {
   /** 平台关闭。crash 为 true 时不提交任何东西（测试模拟崩溃）。 */
   async stop(opts: { crash?: boolean } = {}): Promise<void> {
     this.stopped = true;
+    this.summaryAbort?.abort();
     this.clearTimers();
     for (const w of this.turnWaiters.splice(0)) w();
     this.compactWaiter?.({ ok: false, error: "平台关闭", preTokens: null });
@@ -553,6 +588,7 @@ export class ExternalDotRuntime {
       readOnlyFallback: live?.result.readOnlyFallback === true,
       turnActive: this.turnActive,
       lastError: this.lastError,
+      retrying: live ? this.retrying : null,
     };
   }
 
@@ -698,13 +734,28 @@ export class ExternalDotRuntime {
     const session = this.currentSession(dot);
     if (!session || session.brain.kind === "api") return;
     for (const t of this.deps.store.find("dotTurns", { sessionId: session.id, endedAt: null })) {
-      await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: "平台重启，这一轮没有做完", purpose: t.purpose }));
+      await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: RESTART_TURN_TEXT, purpose: t.purpose }));
     }
+    if (this.interruptedTurnLeft(session)) this.interruptedNotice = session.id;
     // 中断后补说明（2.10）：上一轮（连着的没正常结束的轮次）时间段里执行过、对话记录里没有结果的命令，下一批的第一项带上。
     const turns = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 50 });
     const since = missedWindowStart(turns);
     if (since !== null) this.noteMissed(session.id, since);
     if (session.usage?.quality === "exact") await this.submitEstimate(session, null);
+  }
+
+  /**
+   * Claude 恢复后不接着做被打断的那一轮（4.10）：这个会话最近的一轮是被打断的一批（平台重启：核心的启动对齐或启动时记的 aborted；
+   * 大脑进程意外退出，2.14），而且那一轮的输入已经确认送达（这一轮开始以后记下了 user 消息）：不重发，恢复后送一条
+   * "上一轮被重启打断"的平台通知。没确认的批（投递还在 pending）照样原样重发。通知那一轮又被打断的，恢复后再送一次。
+   */
+  private interruptedTurnLeft(session: DotSession): boolean {
+    if (session.brain.kind !== "claude") return false;
+    const last = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+    if (!last || last.purpose !== "batch" || last.errorKind !== "aborted") return false;
+    if (!INTERRUPTED_TURN_PREFIXES.some((p) => last.errorMessage?.startsWith(p) === true)) return false;
+    const since = Date.parse(last.startedAt);
+    return this.sessionRows(session.id).some((r) => r.role === "user" && !r.excluded && Date.parse(r.createdAt) >= since);
   }
 
   // ================= 发批（m5-spec 2.8） =================
@@ -735,7 +786,8 @@ export class ExternalDotRuntime {
     let rows = selectBatch(rowsAll, this.inFlight);
     const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
     const missedNow = this.resumeMissed === session.id && !this.turnActive && !this.awaitingTurn && this.missedToSend(session.id).length > 0;
-    if (!rows && !reseedNow && !missedNow) {
+    const noticeNow = this.interruptedNotice === session.id && !this.turnActive && !this.awaitingTurn;
+    if (!rows && !reseedNow && !missedNow && !noticeNow) {
       // 没活：nativeThreadPending、有没确认的批（重启后的对账）也要起进程（2.14 第 3 步）。
       if (!(this.live?.reconcilePending ?? false)) return;
     }
@@ -752,7 +804,7 @@ export class ExternalDotRuntime {
     if (live.reconcilePending) {
       await this.reconcileDelivered(live, session);
       rows = selectBatch(this.undelivered(), this.inFlight);
-      if (!rows && !reseedNow && !missedNow) {
+      if (!rows && !reseedNow && !missedNow && !noticeNow) {
         this.armIdle();
         return;
       }
@@ -767,9 +819,9 @@ export class ExternalDotRuntime {
         return;
       }
       if (caps.steerSources === "user") {
-        const now = deliveries.filter((d) => d.source === "user");
-        if (now.length < deliveries.length) this.holdUntilTurnEnd = true;
-        deliveries = now;
+        // 不收的来源（Agent 汇报等）留在 pending，这一轮结束时 onTurnEnded 的 pump 作为新的一轮发；不设 holdUntilTurnEnd，
+        // 你随后的消息照样插进这一轮（2.8 的表只让 steerSources 不含的来源等这一轮结束；场景 123b）。
+        deliveries = deliveries.filter((d) => d.source === "user");
       }
       if (deliveries.length === 0 && !reseedNow) return;
     }
@@ -812,6 +864,9 @@ export class ExternalDotRuntime {
       lead.unshift(missedResultsItem(session.nonce, missed));
       this.resumeMissed = null;
     }
+    // "上一轮被重启打断"（4.10）：只放进新的一轮，排在最前面。
+    const notice = mode === "turn" && this.interruptedNotice === session.id;
+    if (notice) lead.unshift(restartInterruptedItem(session.nonce));
     let extras: BoardExtra[] = [];
     if (board === null && deliveries.length > 0) {
       const x = this.boardExtra(nowMs, session);
@@ -824,7 +879,7 @@ export class ExternalDotRuntime {
     for (const id of deliveryIds) this.inFlight.add(id);
     if (board) this.takenBoard = board;
     if (mode === "turn") this.nextPurpose = "batch";
-    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0 };
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0, notice };
     const ok = await this.deliverText(live, entry, mode);
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -1071,6 +1126,7 @@ export class ExternalDotRuntime {
   /** 关掉大脑会话（interrupt=true 时先打断这一轮）。这一轮记 aborted，在途的批作废（投递还在 pending）。 */
   private async closeLive(interrupt: boolean): Promise<void> {
     this.disarmIdle();
+    this.summaryAbort?.abort();
     const live = this.live;
     this.live = null;
     this.gen++;
@@ -1167,6 +1223,8 @@ export class ExternalDotRuntime {
     if (gen !== this.gen || this.stopped) return;
     const live = this.live;
     if (!live) return;
+    // "重试中"（4.11）：正常的读数、这一轮结束（或者新的一轮开始）、进程没了，就不在重试了。
+    if (e.type === "turn.started" || e.type === "turn.ended" || e.type === "exited" || (e.type === "usage" && e.quality === "exact")) this.retrying = null;
     switch (e.type) {
       case "turn.started":
         await this.onTurnStarted(live);
@@ -1190,6 +1248,7 @@ export class ExternalDotRuntime {
         await this.pauseFor("account_limit", null, e.resetsAt);
         return;
       case "retrying":
+        this.retrying = { attempt: e.attempt, since: this.retrying?.since ?? this.deps.clock.now() };
         this.log("warn", `${brainLabel(live.kind)} 在重试接口错误（第 ${e.attempt} 次）`);
         return;
       case "turn.ended":
@@ -1262,6 +1321,7 @@ export class ExternalDotRuntime {
       this.missed = calls.length > 0 ? { sessionId: live.sessionId, calls } : null;
     }
     if (b.flushOf && this.flush?.compactionId === b.flushOf) this.flush.fromOrdinal = ordinal;
+    if (b.notice === true && this.interruptedNotice === live.sessionId) this.interruptedNotice = null;
     // 一批投递送进上下文：每批的计数清零（D-157）。接替会话时接着计（新会话的批照常清零）。
     if (b.deliveryIds.length > 0) this.resetBatch();
   }
@@ -1317,17 +1377,20 @@ export class ExternalDotRuntime {
       case "builtin_tool": {
         // 自带工具（2.9）：照样记下，条目开始时已经打断；dot.pause {reason: builtin_tool}，通知你。
         const tool = item.tool ?? "未知";
+        // 推断出来的（没有条目，A-LOCK-1）：分不清自带工具真跑了还是模型调了不存在的工具，照实写（m5-spec 2.16、3.3）。
+        const inferred = isRecord(item.data) && item.data.inferred === true;
+        const what = inferred ? unseenToolText(live.kind) : `${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了`;
         if (live.result.readOnlyFallback === true) {
           // 退路模式（D-308，第 16 节第 23 题）：只记录，不打断、不暂停。命令被权限配置挡住（一律失败）。
-          this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了（退路模式：只记录，不暂停；命令一律失败）。` });
-          this.log("warn", `退路模式下 ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，只记录`);
+          this.sample.push({ type: "text", text: `[平台] ${what}（退路模式：只记录，不暂停；命令一律失败）。` });
+          this.log("warn", `退路模式下 ${what}，只记录`);
           return;
         }
-        this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，平台已打断这一轮。` });
+        this.sample.push({ type: "text", text: inferred ? `[平台] ${what}，平台已打断这一轮并暂停 Dot。` : `[平台] ${what}，平台已打断这一轮。` });
         const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
         const out = await this.submit(ids.dotPause(turnId), "runtime", {
           type: "dot.pause",
-          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool },
+          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool, ...(inferred ? { builtinInferred: true } : {}) },
         });
         if (out.status === "rejected") this.log("error", `自带工具的暂停被拒绝：${out.message}`);
         return;
@@ -1604,7 +1667,10 @@ export class ExternalDotRuntime {
     // 留下了补说明的：重起后没有投递也单独开一轮送过去（resumeMissed）。
     const missedLeft = this.missed?.sessionId === session.id;
     if (missedLeft) this.resumeMissed = session.id;
-    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || missedLeft || session.reseedPending !== null;
+    // Claude 被打断的那一轮输入已经确认送达（4.10）：重起恢复后送"上一轮被重启打断"，让它接着处理（没有别的活也要重起）。
+    if (this.interruptedTurnLeft(session)) this.interruptedNotice = session.id;
+    const noticeLeft = this.interruptedNotice === session.id;
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || missedLeft || noticeLeft || session.reseedPending !== null;
     if (hasWork) this.scheduleRetry(session, `大脑进程意外退出：${reason ?? "原因不明"}`);
   }
 
@@ -1728,8 +1794,11 @@ export class ExternalDotRuntime {
   // ================= 失控保护、暂停、出错（m5-spec 2.14、2.15） =================
 
   private capHit(): CapHit | null {
+    // 不计量的（订阅登录、来源 unmetered）不受日、月上限和平台总上限影响（m5-spec 2.15 的表、6.5），和 core、代理的检查一样先看 dotMetered。
+    const dot = this.dot();
+    if (!dot || !dotMetered(this.deps.store, dot)) return null;
     // 经代理的大脑：这一轮已经花了、还没记进 Dot 轮次的钱一起算（m5-spec 6.3 的 extraUsd）。
-    const sessionId = this.dot()?.currentSessionId ?? null;
+    const sessionId = dot.currentSessionId;
     const extraUsd = sessionId && this.deps.proxy ? this.deps.proxy.unrecordedCost(this.dotId, sessionId) : 0;
     return capStatus(this.deps.store, this.dotId, this.deps.clock.nowMs(), extraUsd > 0 ? { extraUsd } : {});
   }
@@ -1803,6 +1872,8 @@ export class ExternalDotRuntime {
   private stopStepForPause(): void {
     void this.interruptTurn();
     for (const w of this.pauseWaiters.splice(0)) w();
+    // 先叫醒等着的那一步（停在 summarizing），再取消摘要、结束它的进程（2.13）。
+    this.summaryAbort?.abort();
   }
 
   /** 压缩的一步等对方时：Dot 暂停了就返回 "paused"（reconcile 叫醒）。 */
@@ -1985,16 +2056,15 @@ export class ExternalDotRuntime {
     return true;
   }
 
-  private async summaryTurnStart(live: Live): Promise<SummaryTurn | null> {
+  private async summaryTurnStart(sessionId: string, costSource: CostSource | null): Promise<SummaryTurn | null> {
     const id = this.deps.ids.newId("dotTurn");
-    const costSource = live.result.costSource ?? null;
-    const out = await this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId: live.sessionId, dotTurnId: id, phase: "start", purpose: "compaction_summary", costSource }));
+    const out = await this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId, dotTurnId: id, phase: "start", purpose: "compaction_summary", costSource }));
     if (out.status === "rejected") {
       this.log("warn", `记录摘要那一轮被拒绝：${out.message}`);
       return null;
     }
-    const proxyCostAtStart = costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, live.sessionId) ?? 0) : null;
-    return { id, sessionId: live.sessionId, costSource, proxyCostAtStart };
+    const proxyCostAtStart = costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, sessionId) ?? 0) : null;
+    return { id, sessionId, costSource, proxyCostAtStart };
   }
 
   /** 摘要那一轮结束：一次模型请求；花费只有经代理的能记（结束时减开始时），别的来源驱动报不出这一次的用量。 */
@@ -2056,9 +2126,34 @@ export class ExternalDotRuntime {
         this.deps.timers.clearTimeout(timer);
       }
     }
-    if (this.handoverReason?.startsWith("恢复失败")) return none;
-    const live = await this.ensureOpen(dot, session).catch(() => null);
-    if (!live) return none;
+    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录、线程不在）时旧会话开不了，驱动能不开会话做一次性摘要的
+    // 照样生成，同一个条目、同一份额度：Claude 起短命的 runner 跑 oneshot.run（oneshot_runner，4.10，场景 126），Codex 起短命的
+    // app-server 开临时线程（temp_thread，3.9，场景 114d，A 块收尾）；驱动没有这个办法的不要摘要。
+    let summarize: (input: DotBrainSummarizeInput) => Promise<string>;
+    let costSource: CostSource | null;
+    if (this.handoverReason?.startsWith("恢复失败")) {
+      const old = session.brain;
+      const driver = this.deps.driver(old.kind);
+      if (!driver?.summarize) return none;
+      const dirs = await this.deps.dirs(this.dotId, old.kind).catch(() => null);
+      if (!dirs) return none;
+      const input = {
+        dotId: this.dotId,
+        sessionId: session.id,
+        model: old.model,
+        effort: old.effort,
+        dirs,
+        ...(readOnlyAck(dot, old.kind) ? { readOnlyFallback: true } : {}),
+      };
+      summarize = (s) => driver.summarize!(input, s);
+      // 花费来源照这个会话上最近一轮（同一个条目、同一种认证）。
+      costSource = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0]?.costSource ?? null;
+    } else {
+      const live = await this.ensureOpen(dot, session).catch(() => null);
+      if (!live) return none;
+      summarize = (s) => live.session.summarize(s);
+      costSource = live.result.costSource ?? null;
+    }
     const rows = this.sessionRows(session.id);
     const lim = usageLimits(settings, session);
     const budget = Math.max(4000, Math.floor((lim.limit ?? 128_000) * 0.5) - settings.compaction.reserveTokens);
@@ -2075,12 +2170,15 @@ export class ExternalDotRuntime {
     const prompt = buildSerializedPromptText(conversation, previousSummaryOf(rows, session.seedCount, session.nonce));
     const brain = session.brain;
     // 摘要那一次记一条轮次（purpose compaction_summary），记在旧会话上，算进这次压缩（2.12 第二层兜底第 2 步）。
-    const turn = await this.summaryTurnStart(live);
+    const turn = await this.summaryTurnStart(session.id, costSource);
     let timer: unknown = null;
+    // 这次摘要的取消（2.13）：停在 summarizing、超时、出错、平台停了都取消，驱动结束摘要的进程（一次性摘要的短命 runner）。
+    const ac = new AbortController();
+    this.summaryAbort = ac;
     try {
       const r = await untilAborted(
         Promise.race([
-          live.session.summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
+          summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort, signal: ac.signal }),
           new Promise<string>((_, reject) => {
             timer = this.deps.timers.setTimeout(() => reject(new Error(`摘要超时（${settings.dotBrain.summaryTimeoutSec} 秒）`)), timeoutMs);
           }),
@@ -2103,6 +2201,8 @@ export class ExternalDotRuntime {
         await this.summaryTurnEnd(turn, "aborted", errText(err));
         throw err;
       }
+      // 平台停了（取消了摘要）：不再提交，执行器重启后重跑这一步（core 的启动对齐收尾这一轮）。
+      if (this.stopped) throw err;
       // 到了花费上限（摘要请求经代理被挡住）、暂停了：这一次不算失败，也不用平台说明顶替摘要，停在 summarizing（2.12）。
       if (await this.stoppedByCap()) {
         await this.summaryTurnEnd(turn, "aborted", `到了花费上限，摘要没有做完：${errText(err)}`);
@@ -2113,6 +2213,8 @@ export class ExternalDotRuntime {
       return { text: null, turnId: turn?.id ?? null };
     } finally {
       if (timer !== null) this.deps.timers.clearTimeout(timer);
+      if (this.summaryAbort === ac) this.summaryAbort = null;
+      ac.abort();
     }
   }
 

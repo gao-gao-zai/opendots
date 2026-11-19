@@ -49,6 +49,7 @@
 .set-pick.is-disabled { cursor: not-allowed; }
 .set-pick.is-disabled .lab .h { color: var(--text-3); }
 .set-pick.is-disabled:hover .lab .h { color: var(--text-3); }
+.set-pick.is-disabled .lab a { cursor: pointer; }
 .brain-runtimes-title { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }
 
 /* ============ Dot 详情：大脑卡片（pages/dots/BrainCard.tsx） ============ */

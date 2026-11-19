@@ -953,6 +953,18 @@ export const RuntimeClaude = z.object({
 export type RuntimeClaude = z.infer<typeof RuntimeClaude>;
 
 /**
+ * dotToolCheck 没通过的种类（A 块收尾，网页审查 F-04）：结论和下一步按它写。
+ * - extra_tools：核对跑完了，请求里多出了自带工具，也就是"自带工具关不干净"。D-308 的退路只放行这一种。
+ * - dot_tools：没有多出来的，但 Dot 的工具缺了，或者关掉自带工具以后 Dot 的 MCP 工具调不通。
+ * - provider：核对用的假模型提供方没有生效（或者核对线程的提供方不是假服务）；为了不把请求发到真的模型，没有跑。
+ * - sandbox：核对线程的权限配置不是 Dot 要的只读配置，没有跑。
+ * - not_run：没跑成：超时、被中止、出错、Codex 没发出模型请求、这一轮没有正常结束。
+ * 这个字段加进来之前存下的结论没有它，照旧当"自带工具关不干净"。
+ */
+export const DotToolCheckFailure = z.enum(["extra_tools", "dot_tools", "provider", "sandbox", "not_run"]);
+export type DotToolCheckFailure = z.infer<typeof DotToolCheckFailure>;
+
+/**
  * Codex 条目的 dotToolCheck（m5-spec 3.3）：按你的实际 config.toml、Dot 实际的模型，在本机假 Responses 服务上核对，
  * 请求的 tools 里是否只剩 Dot 的 MCP 工具。版本、模型、配置指纹变了就重跑。
  */
@@ -965,9 +977,43 @@ export const DotToolCheck = z.object({
   visibleTools: z.array(z.string()),
   /** 不过时的原因。 */
   message: z.string().nullable().default(null),
+  /** 不过时是哪一种（见 DotToolCheckFailure）；通过的、旧的结论没有。 */
+  failure: DotToolCheckFailure.optional(),
+  /** failure 是 extra_tools 时多出来的自带工具。 */
+  extraTools: z.array(z.string()).optional(),
   checkedAt: Iso,
 });
 export type DotToolCheck = z.infer<typeof DotToolCheck>;
+
+type ToolCheckFacts = Pick<DotToolCheck, "ok" | "version" | "message" | "visibleTools"> & Partial<Pick<DotToolCheck, "failure" | "extraTools">>;
+
+/**
+ * 没通过的核对能不能靠 D-308 的退路（"我知道它可能执行只读命令"，第 16 节第 23 题）放行：只有核对跑完、多出了自带工具的
+ * （没有种类的旧结论照旧放行）。没跑成、Dot 的工具不对的等于没核对过（第 3.3 节"不过或没核对过"），先重新核对。
+ */
+export function toolCheckAckable(c: Pick<ToolCheckFacts, "ok" | "failure">): boolean {
+  return !c.ok && (c.failure === undefined || c.failure === "extra_tools");
+}
+
+/**
+ * 没通过的核对写成一句话（core 拒绝、驱动不开线程、大脑卡片的如实标注都用它）：多出了自带工具的写
+ * "Codex <版本> 的自带工具关不干净：<多出来的工具>"（第 3.3 节），没跑成的写"没核对成"，Dot 的工具不对的另写，后面跟原因。
+ * version：结论里没记版本时用的版本。
+ */
+export function toolCheckProblemText(c: ToolCheckFacts, version: string | null = null): string {
+  const v = c.version ?? version;
+  const who = v ? `Codex ${v}` : "Codex";
+  const why = c.message ?? "核对没有通过";
+  switch (c.failure) {
+    case undefined:
+    case "extra_tools":
+      return `${who} 的自带工具关不干净：${c.extraTools?.length ? c.extraTools.join("、") : c.message ?? (c.visibleTools.join("、") || "核对没有通过")}`;
+    case "dot_tools":
+      return `${who} 关掉自带工具以后，Dot 的工具不对：${why}`;
+    default:
+      return `${who} 的自带工具没核对成：${why}`;
+  }
+}
 
 /** 单价（美元每百万 token，m5-spec 6.1）：条目和 API 提供方都可以填，填了就优先用它。 */
 export const ModelPrice = z.object({
