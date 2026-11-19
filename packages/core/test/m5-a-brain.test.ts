@@ -98,6 +98,28 @@ describe("建外部大脑的 Dot（dot.create）", () => {
     expect(c.try("user", { type: "dot.create", payload: payload(ack) })).toMatchObject({ ok: false, code: "invalid_state" });
   });
 
+  it("退路只放行多出了自带工具的结论；核对没跑成、Dot 的工具不对的勾了也不行，要先重新核对（网页审查 F-04）", () => {
+    const ack = { ...CODEX, readOnlyCommandsAck: true };
+    const payload = (brain: unknown) => ({ name: "x", charter: "y", role: "chief", model: null, brain }) as never;
+    const extra = new CoreSim();
+    codexReady(extra, toolCheck({ ok: false, visibleTools: ["exec"], message: "多出来的工具：exec", failure: "extra_tools", extraTools: ["exec"] }));
+    // 没勾：照第 3.3 节写"Codex <版本> 的自带工具关不干净：<多出来的工具>"
+    expect(extra.try("user", { type: "dot.create", payload: payload(CODEX) })).toMatchObject({ ok: false, message: "Codex 0.169.0 的自带工具关不干净：exec" });
+    expect(extra.try("user", { type: "dot.create", payload: payload(ack) }).ok).toBe(true);
+    const timeout = new CoreSim();
+    codexReady(timeout, toolCheck({ ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" }));
+    for (const brain of [CODEX, ack]) {
+      expect(timeout.try("user", { type: "dot.create", payload: payload(brain) })).toMatchObject({
+        ok: false,
+        code: "invalid_state",
+        message: 'Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒），请先在条目页"重新核对"',
+      });
+    }
+    const dotTools = new CoreSim();
+    codexReady(dotTools, toolCheck({ ok: false, message: "关掉自带工具以后，Dot 的 MCP 工具 capabilities 调不通", failure: "dot_tools" }));
+    expect(dotTools.try("user", { type: "dot.create", payload: payload(ack) })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("Dot 的工具不对") });
+  });
+
   it("D-308 的勾选：勾上、收回都不接替；核对不过时收回照样可以，别的改动照样要核对", () => {
     const s = new CoreSim();
     codexReady(s);

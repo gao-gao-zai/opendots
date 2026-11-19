@@ -187,7 +187,19 @@ function BrainSection({
                       type="radio"
                       name="brain-runtime"
                       label={o.name}
-                      hint={brainRuntimeHint(o)}
+                      hint={
+                        o.reason && o.fix ? (
+                          // 用不了的写原因，后面给去条目卡片处理的链接（网页审查 FORM-1）
+                          <>
+                            {o.reason}{" "}
+                            <a className="link" href={o.fix.href}>
+                              {o.fix.label}
+                            </a>
+                          </>
+                        ) : (
+                          brainRuntimeHint(o)
+                        )
+                      }
                       disabled={!!o.reason && o.id !== form.runtimeId}
                       checked={form.runtimeId === o.id}
                       onChange={() => {

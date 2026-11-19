@@ -43,6 +43,15 @@ describe("结论", () => {
     const bad = dotToolCheckView(codex({ dotToolCheck: check({ ok: false, message: "还看得到 shell、apply_patch" }) }), false);
     expect(bad.kind).toBe("err");
     expect(bad.text).toContain("自带工具关不干净：还看得到 shell、apply_patch");
+    // 按没过的种类给下一步（网页审查 F-04）：没跑成的写“没核对成”，接着写重新核对
+    const timeout = dotToolCheckView(codex({ dotToolCheck: check({ ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" }) }), false);
+    expect(timeout.kind).toBe("err");
+    expect(timeout.text).toContain("没核对成：核对超时（120000 毫秒）");
+    expect(timeout.text).not.toContain("关不干净");
+    expect(timeout.text).toMatch(/按模型 gpt-5\.5-codex 核对。点“重新核对”再试一次$/);
+    const extra = dotToolCheckView(codex({ dotToolCheck: check({ ok: false, message: "多出来的工具：js_repl", failure: "extra_tools", extraTools: ["js_repl"] }) }), false);
+    expect(extra.text).toContain("Codex 0.169.0 的自带工具关不干净：js_repl");
+    expect(extra.text).toMatch(/在 Codex 的配置里关掉它，再“重新核对”$/);
   });
 
   it("没核对过、版本对不上、正在检测、不能用", () => {

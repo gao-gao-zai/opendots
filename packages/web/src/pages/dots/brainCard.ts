@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 详情里外部大脑那一块的文字（m5-spec 2.11、2.12、2.16、11.2）：大脑卡片的进程、自检、核对、如实标注的标签；
 // 用量的"准确 / 估计"；压缩记录是谁、怎么压缩的。组件只管显示，这些都能单测。
-import type { DotCompactionListItem, DotSession, DotToolCheck } from "@opendots/contracts";
+import { toolCheckProblemText, type DotCompactionListItem, type DotSession, type DotToolCheck, type DotToolCheckFailure } from "@opendots/contracts";
 import type { BrainGuarantee, DotBrainView } from "../../api/dotBrain.ts";
 import { friendlyTime } from "./time.ts";
 
@@ -42,12 +42,24 @@ export function selfCheckText(c: DotBrainView["selfCheck"]): { text: string; ok:
   return { text: `自检没通过：${c.message ?? "看到的工具不对"}`, ok: false };
 }
 
-/** Codex 条目的 dotToolCheck 结论（m5-spec 3.3）。 */
-export function toolCheckText(c: DotToolCheck | null): { text: string; ok: boolean | null } {
+/**
+ * 核对没过时先做什么，按没过的种类分（网页审查 F-04）：多出了自带工具的去配置里关掉；没跑成的重新核对；
+ * 核对用的提供方、权限配置没生效的先看 config.toml。没有种类的旧结论照"多出了自带工具"写。
+ */
+const TOOL_CHECK_NEXT: Record<DotToolCheckFailure, string> = {
+  extra_tools: "在 Codex 的配置里关掉它，再“重新核对”",
+  dot_tools: "点“重新核对”再试一次；还是这样，这个版本的 Codex 不能当 Dot 的大脑",
+  provider: "看看你的 config.toml 里的 profile 和 model_provider（核对要把模型提供方临时换成本机的假服务），改好后点“重新核对”",
+  sandbox: "看看你的 config.toml 里改权限的设置（permissions、default_permissions），改好后点“重新核对”",
+  not_run: "点“重新核对”再试一次",
+};
+
+/** Codex 条目的 dotToolCheck 结论（m5-spec 3.3）；没过的另给 next：先做什么。 */
+export function toolCheckText(c: DotToolCheck | null): { text: string; ok: boolean | null; next?: string } {
   if (!c) return { text: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）", ok: null };
   const v = c.version ? `Codex ${c.version}` : "Codex";
   if (c.ok) return { text: `${v} 按你的配置在本机模拟核对过，只剩 Dot 的工具（${friendlyTime(c.checkedAt)}）`, ok: true };
-  return { text: `${v} 的自带工具关不干净：${c.message ?? "核对没有通过"}（${friendlyTime(c.checkedAt)}）`, ok: false };
+  return { text: `${toolCheckProblemText(c)}（${friendlyTime(c.checkedAt)}）`, ok: false, next: TOOL_CHECK_NEXT[c.failure ?? "extra_tools"] };
 }
 
 /** D-308 的退路模式（第 16 节第 23 题）：running 是正在跑的会话就在退路模式上，否则是下次开会话会用。 */

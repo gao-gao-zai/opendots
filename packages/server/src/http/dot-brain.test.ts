@@ -125,6 +125,11 @@ describe("GET /dots/:id/brain", () => {
     const bad = brainLabels("codex", { ...CHECK, ok: false, message: "多出来的工具：exec" }, "0.169.0");
     expect(bad.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具关不干净：多出来的工具：exec");
     expect(brainLabels("codex", null, null).find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("还没有核对过");
+    // 带种类的：多出来的写工具名，没跑成的写"没核对成"（网页审查 F-04）
+    const extra = brainLabels("codex", { ...CHECK, ok: false, message: "多出来的工具：exec", failure: "extra_tools", extraTools: ["exec"] }, "0.169.0");
+    expect(extra.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具关不干净：exec。");
+    const timeout = brainLabels("codex", { ...CHECK, ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" }, "0.169.0");
+    expect(timeout.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒）。");
     const claude = brainLabels("claude", null, null);
     expect(claude.find((l) => l.rule.startsWith("不执行命令"))!.guarantee).toBe("platform");
     expect(claude.find((l) => l.rule.startsWith("@路径"))).toMatchObject({ guarantee: "platform" });
@@ -145,6 +150,9 @@ describe("GET /dots/:id/brain", () => {
     // 正在跑的会话是退路模式（运行时报的）。
     const live = await harness(view({ readOnlyFallback: true }));
     expect(row(((await (await live.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^不执行命令只靠提示词/);
+    // 勾了、核对没跑成：退路不放行，照原样写"尽力而为"。
+    const nr = await harness(view({ brain: ACK, process: "stopped" }), { brain: ACK, check: { ...BAD, failure: "not_run" } });
+    expect(row(((await (await nr.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^尽力而为/);
     // 没勾选：核对不过也照原样写"尽力而为"。
     const b = await harness(view({ process: "stopped" }), { check: BAD });
     expect(row(((await (await b.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^尽力而为/);

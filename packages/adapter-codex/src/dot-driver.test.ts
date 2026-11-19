@@ -235,6 +235,16 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect(result).toMatchObject({ nativeThreadId: "thr_1", readOnlyFallback: true, selfCheck: { ok: true }, costSource: "unmetered" });
     const params = t.codex.request("thread/start").params!;
     expect(params).toEqual(plain);
+    // 核对没跑成（超时）的勾了也不开：等于没核对过，先重新核对（网页审查 F-04）
+    const timeout = setup(handlers(), { check: () => ({ ...CHECK, ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" as const }) });
+    await expect(timeout.driver.open({ ...INPUT, readOnlyFallback: true })).rejects.toMatchObject({
+      brainError: "config_rejected",
+      message: "Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒）",
+    });
+    expect(timeout.codex.methods()).not.toContain("thread/start");
+    // 带种类、多出了自带工具的：照样放行
+    const extra = setup(handlers(), { check: () => ({ ...BAD, failure: "extra_tools" as const, extraTools: ["exec"] }) });
+    expect((await extra.driver.open({ ...INPUT, readOnlyFallback: true })).result.readOnlyFallback).toBe(true);
     expect(params).toMatchObject({
       approvalPolicy: "untrusted",
       config: { default_permissions: "opendots_dot", permissions: { opendots_dot: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } } } },

@@ -57,6 +57,18 @@ describe("大脑卡片（m5-spec 2.16、11.2）", () => {
     const bad = toolCheckText({ version: "0.170.0", model: null, configFingerprint: "f", ok: false, visibleTools: ["exec"], message: "多出来的工具：exec", checkedAt: "2026-11-19T01:00:00.000Z" });
     expect(bad.ok).toBe(false);
     expect(bad.text).toContain("Codex 0.170.0 的自带工具关不干净：多出来的工具：exec");
+    expect(bad.next).toBe("在 Codex 的配置里关掉它，再“重新核对”");
+    // 按没过的种类写（网页审查 F-04）：多出来的写工具名；超时的写“没核对成”、下一步重新核对；提供方没生效的去看 config.toml
+    const base = { version: "0.170.0", model: null, configFingerprint: "f", ok: false, visibleTools: [], checkedAt: "2026-11-19T01:00:00.000Z" };
+    expect(toolCheckText({ ...base, visibleTools: ["exec"], message: "多出来的工具：exec", failure: "extra_tools", extraTools: ["exec"] }).text).toMatch(/^Codex 0\.170\.0 的自带工具关不干净：exec（/);
+    const timeout = toolCheckText({ ...base, message: "核对超时（120000 毫秒）", failure: "not_run" });
+    expect(timeout.text).toMatch(/^Codex 0\.170\.0 的自带工具没核对成：核对超时（120000 毫秒）（/);
+    expect(timeout.text).not.toContain("关不干净");
+    expect(timeout.next).toBe("点“重新核对”再试一次");
+    const provider = toolCheckText({ ...base, message: "核对用的模型提供方没有生效（生效的是 openai），为了不把请求发到真的模型，没有跑核对", failure: "provider" });
+    expect(provider.text).toContain("没核对成");
+    expect(provider.next).toContain("profile 和 model_provider");
+    expect(toolCheckText({ ...base, message: "关掉自带工具以后，Dot 的 MCP 工具 capabilities 调不通", failure: "dot_tools" }).text).toContain("Dot 的工具不对");
   });
 
   it("卡片：进程、版本、条目、自检、核对、花费来源、读数带'准确'、上限；'不执行命令'那条一直显示并标尽力而为，其余折起来", () => {

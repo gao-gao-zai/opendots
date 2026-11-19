@@ -2,7 +2,7 @@
 // 外部大脑的状态（m5-spec 2.16、11.1）：GET /api/v1/dots/:id/brain（进程、会话编号、读数和它的质量、自检结果、如实标注）。
 // A 块的文件（spec 第 14 节没列 HTTP 文件，骨架按别的块的写法单独放一个）；http/app.ts 已经接好。
 // 路由登记在 contracts/routes.ts 的 READ_ROUTES（令牌的档位、OpenAPI 都从那里来）。
-import type { CostSource, DotToolCheck, ExternalBrain, ExternalBrainKind } from "@opendots/contracts";
+import { toolCheckAckable, toolCheckProblemText, type CostSource, type DotToolCheck, type ExternalBrain, type ExternalBrainKind } from "@opendots/contracts";
 import type { Hono } from "hono";
 import type { BrainUserInstructions } from "../dot/brain-hooks.ts";
 import type { ExternalBrainView } from "../dot/external.ts";
@@ -50,11 +50,11 @@ export function userInstructionsLabel(ui: BrainUserInstructions): BrainLabel {
 
 /**
  * 这个 Dot 跑在（或者一开就会跑在）D-308 的退路模式上：正在跑的会话是退路模式，或者你勾了"我知道它可能执行只读命令"、
- * Codex 条目的 dotToolCheck 核对过却没通过（第 16 节第 23 题）。
+ * Codex 条目的 dotToolCheck 核对出多了自带工具（第 16 节第 23 题；核对没跑成的退路不放行）。
  */
 export function inReadOnlyFallback(brain: ExternalBrain, check: DotToolCheck | null, live: boolean): boolean {
   if (live) return true;
-  return brain.kind === "codex" && brain.readOnlyCommandsAck && check !== null && !check.ok;
+  return brain.kind === "codex" && brain.readOnlyCommandsAck && check !== null && toolCheckAckable(check);
 }
 
 /**
@@ -76,7 +76,7 @@ export function brainLabels(
       ? `${v} 还没有核对过自带工具（dotToolCheck），核对过才开会话。`
       : check.ok
         ? `${check.version ? `Codex ${check.version}` : v} 在本机按你的配置模拟核对过（dotToolCheck，${check.checkedAt}），只剩 Dot 的工具。`
-        : `${check.version ? `Codex ${check.version}` : v} 的自带工具关不干净：${check.message ?? "核对没有通过"}。`;
+        : `${toolCheckProblemText(check, version)}。`;
   return [
     { rule: "Dot 只拿到 OpenDots 的工具，按身份分发", guarantee: "platform", text: "MCP 这边平台强制（Dot 的 MCP 服务，凭据绑定会话）" },
     { rule: "存记忆期间只能用记忆工具；失控上限", guarantee: "platform", text: "平台强制（MCP 服务计数，加打断和暂停）" },

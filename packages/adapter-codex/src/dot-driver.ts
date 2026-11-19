@@ -59,6 +59,8 @@
 // 慢的工具（usage 先到）照原样，不攒。
 import {
   DOT_MCP_SERVER_NAME,
+  toolCheckAckable,
+  toolCheckProblemText,
   type DotBrainCapabilities,
   type DotBrainContextUsage,
   type DotBrainDeliverHandle,
@@ -1076,11 +1078,12 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     if (check.configFingerprint !== facts.fingerprint || check.version !== version) {
       check = await deps.ensureToolCheck({ version, model, fingerprint: facts.fingerprint, force: true });
     }
-    // D-308 的退路（第 16 节第 23 题、D-311）：你勾了"我知道它可能执行只读命令"时，核对不过也照样开；线程参数、权限配置一字不改
-    // （只读、整个拒绝读取 /、断网、审批一律拒绝，所以命令一律失败），自带工具照样推 builtin_tool，由运行时只记录。
-    const fallback = !check.ok && input.readOnlyFallback === true;
+    // D-308 的退路（第 16 节第 23 题、D-311）：你勾了"我知道它可能执行只读命令"时，核对出多了自带工具也照样开；线程参数、权限配置
+    // 一字不改（只读、整个拒绝读取 /、断网、审批一律拒绝，所以命令一律失败），自带工具照样推 builtin_tool，由运行时只记录。
+    // 核对没跑成、Dot 的工具不对的不放行：等于没核对过（A 块收尾，网页审查 F-04）。
+    const fallback = input.readOnlyFallback === true && toolCheckAckable(check);
     if (!check.ok && !fallback) {
-      throw new CodexDotOpenError(`Codex ${version} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`, { brainError: "config_rejected" });
+      throw new CodexDotOpenError(toolCheckProblemText(check, version), { brainError: "config_rejected" });
     }
     if (fallback) logger.warn(`Codex ${version} 的自带工具关不干净，这个 Dot 勾了退路，按退路模式开（自带工具只记录、不暂停）`, { dotId: input.dotId, message: check.message });
     if (check.configFingerprint !== facts.fingerprint) {

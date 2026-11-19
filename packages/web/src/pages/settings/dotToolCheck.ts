@@ -39,5 +39,5 @@ export function dotToolCheckView(rt: Pick<AgentRuntime, "status">, probing: bool
   }
   const t = toolCheckText(c);
   const model = c.model ? `；按模型 ${c.model} 核对` : "";
-  return { kind: t.ok ? "run" : "err", text: `${t.text}${model}` };
+  return { kind: t.ok ? "run" : "err", text: `${t.text}${model}${t.next ? `。${t.next}` : ""}` };
 }
