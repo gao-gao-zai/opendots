@@ -282,6 +282,34 @@ describe("Dot 的轮次", () => {
     expect(x.events().filter((e) => e.type === "delivered").map((e) => e.uuid)).toEqual(["u1", "s1"]);
   });
 
+  it("复审 B4：turn.start 漏了 text 或 uuid → invalidParams，不开这一轮、不推消息；之后正常的 turn.start 照常", async () => {
+    const x = harness();
+    await x.open();
+    const pushed = x.sim.q.pushed.length;
+    const code = async (method: string, p: unknown): Promise<number | undefined> => (await x.call(method, p)).error?.code;
+    expect(await code("turn.start", { turnId: "t1" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.start", { turnId: "t1", text: "批" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.start", { turnId: "t1", uuid: "u1" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.start", { turnId: "t1", text: "", uuid: "u1" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.start", { text: "批", uuid: "u1" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.start", { turnId: 1, text: "批", uuid: "u1" })).toBe(RUNNER_ERRORS.invalidParams);
+    // 别的方法同样先查参数
+    expect(await code("turn.steer", { turnId: "t1", text: "插话" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("turn.interrupt", {})).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("session.append", { uuid: "a1" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("session.compact", { instructions: 3 })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("session.compact", { instructions: null, reseed: ["板"] })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("hook.respond", { hookRequestId: "", text: "板" })).toBe(RUNNER_ERRORS.invalidParams);
+    expect(await code("hook.respond", { hookRequestId: "h1" })).toBe(RUNNER_ERRORS.invalidParams);
+    await tick(2);
+    expect(x.sim.q.pushed).toHaveLength(pushed);
+    expect(x.events().filter((e) => e.type === "turn.started")).toEqual([]);
+    const ok = await x.call("turn.start", { turnId: "t2", text: "批", uuid: "u2" });
+    expect(ok.error).toBeUndefined();
+    await tick(2);
+    expect(x.sim.q.pushed.at(-1)).toMatchObject({ uuid: "u2", message: { content: "批" } });
+  });
+
   it("会话中途 init 多了工具：这一轮按失败结束，发 check.failed，关掉 query，退出", async () => {
     const x = harness();
     await x.open();

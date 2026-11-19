@@ -17,6 +17,7 @@ import {
   RUNNER_METHODS,
   RUNNER_PROTOCOL_VERSION,
   type DotSessionOpenParams,
+  type HookRespondParams,
   type InitializeParams,
   type InitializeResult,
   type JsonRpcId,
@@ -25,6 +26,10 @@ import {
   type ProbeParams,
   type ProbeResult,
   type RunnerNotificationMap,
+  type SessionAppendParams,
+  type SessionCompactParams,
+  type TurnInterruptParams,
+  type TurnStartParams,
 } from "./protocol.ts";
 import type { SdkModule, SdkOptions } from "./sdk-types.ts";
 import { errorText, MessageQueue, RunnerError, RunnerSession, type Timers } from "./session.ts";
@@ -124,6 +129,45 @@ export function validateDotOpen(p: Record<string, unknown>): DotSessionOpenParam
   if (!isStr(d.checkText) || d.checkText.trim() === "") throw bad("dot.checkText 不对");
   if (d.mcpTimeoutMs !== null && (typeof d.mcpTimeoutMs !== "number" || !Number.isFinite(d.mcpTimeoutMs))) throw bad("dot.mcpTimeoutMs 不对");
   return p as unknown as DotSessionOpenParams;
+}
+
+function isId(v: unknown): v is string {
+  return isStr(v) && v !== "";
+}
+
+/**
+ * Dot 模式各方法的参数，不对一律参数错误、不碰会话状态（漏了 text 或 uuid 的 turn.start 不能先开了一轮再卡住）。
+ * Agent 模式的照旧由 RunnerSession 自己处理。
+ */
+function dotTurnParams(p: Record<string, unknown>): TurnStartParams {
+  if (!isId(p.turnId)) throw bad("turnId 不对");
+  if (!isId(p.uuid)) throw bad("uuid 不对");
+  if (!isId(p.text)) throw bad("text 不对（不能为空）");
+  return { turnId: p.turnId, uuid: p.uuid, text: p.text };
+}
+
+function dotInterruptParams(p: Record<string, unknown>): TurnInterruptParams {
+  if (!isId(p.turnId)) throw bad("turnId 不对");
+  return { turnId: p.turnId };
+}
+
+function dotCompactParams(p: Record<string, unknown>): SessionCompactParams {
+  const ok = (v: unknown): v is string | null | undefined => v === undefined || v === null || isStr(v);
+  if (!ok(p.instructions)) throw bad("instructions 不对");
+  if (!ok(p.reseed)) throw bad("reseed 不对");
+  return { instructions: p.instructions ?? null, reseed: p.reseed ?? null };
+}
+
+function dotAppendParams(p: Record<string, unknown>): SessionAppendParams {
+  if (!isId(p.uuid)) throw bad("uuid 不对");
+  if (!isId(p.text)) throw bad("text 不对（不能为空）");
+  return { uuid: p.uuid, text: p.text };
+}
+
+function dotHookParams(p: Record<string, unknown>): HookRespondParams {
+  if (!isId(p.hookRequestId)) throw bad("hookRequestId 不对");
+  if (!isStr(p.text)) throw bad("text 不对");
+  return { hookRequestId: p.hookRequestId, text: p.text };
 }
 
 /** oneshot.run 的参数（m5-spec 4.2）。 */
@@ -257,18 +301,18 @@ export class Runner {
       case RUNNER_METHODS.turnStart:
         return this.withEither(
           (s) => s.turnStart(p as never),
-          (d) => d.turnStart(p as never),
+          (d) => d.turnStart(dotTurnParams(p)),
           null,
         );
       case RUNNER_METHODS.turnSteer:
         return this.withEither(
           (s) => s.steer(p as never),
-          (d) => d.steer(p as never),
+          (d) => d.steer(dotTurnParams(p)),
         );
       case RUNNER_METHODS.turnInterrupt:
         return this.withEither(
           (s) => s.interrupt(p as never),
-          (d) => d.interrupt(p as never),
+          (d) => d.interrupt(dotInterruptParams(p)),
           null,
         );
       case RUNNER_METHODS.requestRespond:
@@ -276,13 +320,13 @@ export class Runner {
       case RUNNER_METHODS.sessionCompact:
         return this.withEither(
           (s) => s.compact(p as never),
-          (d) => d.compact(p as never),
+          (d) => d.compact(dotCompactParams(p)),
           null,
         );
       case RUNNER_METHODS.sessionAppend:
-        return this.withDot((d) => d.append(p as never), null);
+        return this.withDot((d) => d.append(dotAppendParams(p)), null);
       case RUNNER_METHODS.hookRespond:
-        return this.withDot((d) => d.hookRespond(p as never), null);
+        return this.withDot((d) => d.hookRespond(dotHookParams(p)), null);
       case RUNNER_METHODS.sessionContextUsage:
         return this.withDot((d) => d.contextUsage());
       case RUNNER_METHODS.oneshotRun:
