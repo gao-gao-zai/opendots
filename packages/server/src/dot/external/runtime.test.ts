@@ -462,7 +462,7 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
     expect(env.driver.session.last().text).toContain(`delivery=${id1}`);
   });
 
-  test("自带工具被调用：条目开始时就打断，dot.pause {builtin_tool}", async () => {
+  test("自带工具被调用：条目开始时就打断，dot.pause {builtin_tool}，单独一种通知写明工具", async () => {
     const env = await setup();
     env.send("一");
     await env.settle();
@@ -473,6 +473,9 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
     await env.settle();
     expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool" });
     expect(s.closed).toBe(true);
+    const notes = env.host.store.find("notifications", { dotId: env.dotId, kind: "dot_builtin_tool" });
+    expect(notes).toHaveLength(1);
+    expect(JSON.stringify(notes[0])).toContain("commandExecution");
   });
 
   test("额度用完：limit.reached → dot.pause {account_limit, resumesAt}", async () => {
