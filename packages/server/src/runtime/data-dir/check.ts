@@ -230,6 +230,20 @@ export function checkTarget(input: CheckInput): CheckResult {
   insideAny("inside_worktree", " worktree", input.worktrees);
   insideAny("inside_allowed_dir", "允许本地读取的目录（settings.info.allowedDirs）", input.allowedDirs);
   insideAny("inside_config_dir", " OpenDots 的配置目录", [input.configDir, m.dirname(input.masterKeyFile)]);
+  // 反过来：项目目录、允许读的目录在现在的数据目录里面（审查 E2-PR-2）。搬家不改它们（contracts 的 ABS_PATH_KEEP，
+  // 前提是它们不在数据目录里），搬完项目目录留在旧目录，它的工作区却换到了新目录，两边对不上
+  const underCurrent = (code: string, label: string, list: readonly string[]) => {
+    for (const p of list) {
+      if (!p || !m.isAbsolute(p)) continue;
+      const c = canonicalPath(p, platform);
+      if (c === cur || insideCanonical(c, cur, platform)) {
+        problem(code, `${label} ${p} 在现在的数据目录里面：搬家不改它，搬完它和新目录对不上。先把它挪到数据目录外面再搬。`);
+        return;
+      }
+    }
+  };
+  underCurrent("project_in_data_dir", "项目目录", input.projects);
+  underCurrent("allowed_dir_in_data_dir", "允许本地读取的目录（settings.info.allowedDirs）", input.allowedDirs);
   for (const e of input.denyRead) {
     if (!e.path || !m.isAbsolute(e.path)) continue;
     const c = canonicalPath(e.path, platform);
