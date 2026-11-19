@@ -19,6 +19,7 @@ import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./co
 import { capStatus } from "../cost.ts";
 import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
+import { noteCostUntracked } from "./spend.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
@@ -629,6 +630,8 @@ export const dotHandlers: H = {
       d.put("dotSessions", next);
       if (sess.brain.kind !== "api") noteExactReading(d, next, p.contextTokens);
     }
+    // 外部大脑的登录方式不明（m5-spec 2.15 的 unknown_auth）：这个 Dot 或平台设了上限时通知你一次（cost_untracked，每个条目一次）。
+    if (t.costSource === "unknown_auth" && sess && sess.brain.kind !== "api") noteCostUntracked(d, sess.brain.runtimeId, dot.id);
     // purpose 不是 batch 的：不改状态、不发通知，失败由压缩自己处理（m3-spec 7.14 第 4 条）。
     if (p.purpose !== "batch") return;
     const cur = d.get("dots", dot.id)!;

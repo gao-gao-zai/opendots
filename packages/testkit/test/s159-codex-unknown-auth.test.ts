@@ -3,7 +3,7 @@
 // - 假 account/read 报错、超时（约 10 秒）→ Dot 的花费来源是 unknown_auth：用量照记、美元数不记，Dot 不算有计量，日上限不挡它；
 // - 生效的 model_provider 不是 openai → 不调 account/read，直接 unknown_auth；
 // - 对照：同一个 Dot 换成 API 密钥登录（apiKey）→ token_estimate，算有计量；
-// - 那个 Dot 设了上限 → cost_untracked 通知一次：另起 test.fails（产品缺陷）；
+// - 那个 Dot 设了上限 → cost_untracked 通知一次；
 // - Codex Agent 的花费来源也是 unknown_auth：另起 test.fails（产品缺陷）。FakeCodex 是驱动层的替身，模拟不了 account/read，只断言结果。
 import { expect, test, vi } from "vitest";
 import { capReport, dotMetered } from "../../core/src/cost.ts";
@@ -106,8 +106,7 @@ test("159 account/read 不回（约 10 秒超时）→ unknown_auth，这一批�
   }
 });
 
-test.fails("159 登录方式不明的 Dot 设了上限 → cost_untracked 通知一次（m5-spec 2.15）", async () => {
-  // 产品缺陷：dot.turn.record 不发 cost_untracked（core/handlers/dot.ts 没有调 noteUntracked，只有 agent.spend.record 调）
+test("159 登录方式不明的 Dot 设了上限 → cost_untracked 通知一次（m5-spec 2.15）", async () => {
   const h = new FakeDotAppServer();
   h.account = "error";
   const sc = await codexDotScenario(h);
