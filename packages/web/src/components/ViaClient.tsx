@@ -35,13 +35,18 @@ export function useTokenName(tokenId: string | null | undefined): string | null 
   return tokens.data?.items.find((t) => t.id === tokenId)?.name ?? tokenId;
 }
 
-/** 行内的"经「名字」"（定时任务、Agent 的来历）。没有令牌时不画。 */
-export function ViaToken({ tokenId, prefix = "经" }: { tokenId: string | null | undefined; prefix?: string }) {
+/** 行内的"经「名字」"（定时任务、Agent 的来历："由外部程序「名字」新建"）。没有令牌时不画。 */
+export function ViaToken({ tokenId, prefix = "经", suffix = "" }: { tokenId: string | null | undefined; prefix?: string; suffix?: string }) {
   const name = useTokenName(tokenId);
   if (!name) return null;
   return (
     <span className="via-token" title="外部程序用 API 令牌以你的名义做的">
-      {prefix}「{name}」
+      {prefix}「{name}」{suffix}
     </span>
   );
+}
+
+/** Agent 详情的"由外部程序「名字」新建"（m5-spec 5.7、11.2）。 */
+export function CreatedVia({ tokenId }: { tokenId: string | null | undefined }) {
+  return <ViaToken tokenId={tokenId} prefix="由外部程序" suffix="新建" />;
 }

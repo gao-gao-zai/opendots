@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 花费卡（m5-spec 6.1、6.4～6.6、6.8、11.2）的文字和判断：上限那一行写什么、进度、"今天放行"和"本月放行"什么时候给、
 // 花费来源的说法。只照服务端算好的数（GET /dots/:id/costs）显示，不自己求和（不变量 17）。估算不说成账单。
-import type { CostSource, DotPauseReason } from "@opendots/contracts";
+import type { AgentSpend, AgentTurnStatus, CostSource, DotPauseReason } from "@opendots/contracts";
 import type { CapLine, DotCosts } from "../../api/costs.ts";
+import { formatTokens } from "../../lib/format.ts";
 import { formatCost } from "../info/info.ts";
 
 /** 每种来源的短名（花费卡的来源一行；说法全文是服务端给的 label）。 */
@@ -108,10 +109,42 @@ export function unpricedText(n: number, period: "today" | "month"): string | nul
   return `${period === "today" ? "今天" : "本月"}有 ${n} 轮 Agent 单价未知，没有算进上面的数，也不计入上限（到条目里填单价）`;
 }
 
-/** 一轮 Agent 的花费（AgentTurn.spend，m5-spec 6.2、6.8、6.9）：金额（单价未知、不计量的写明）和来源。 */
-export function spendText(s: { costUsd: number | null; source: CostSource }): string {
+/**
+ * 一轮 Agent 的花费（AgentTurn.spend，m5-spec 6.2、6.8、6.9）：金额（单价未知、不计量的写明）和来源。
+ * 同一轮里有的模型没有单价（unpricedModels）：有单价的照常写金额，后面补一句哪些模型单价未知（它们没算进去）。
+ */
+export function spendText(s: { costUsd: number | null; source: CostSource; unpricedModels?: readonly string[] }): string {
   if (s.source === "unmetered") return "走订阅额度，不计入花费";
   if (s.source === "unknown_auth") return "登录方式不明，花费没有计入";
-  if (s.costUsd === null) return "单价未知";
-  return `${formatCost(s.costUsd)}（${COST_SOURCE_SHORT[s.source]}）`;
+  const unpriced = s.unpricedModels?.length ? s.unpricedModels.join("、") : null;
+  if (s.costUsd === null) return unpriced ? `单价未知（${unpriced}）` : "单价未知";
+  const money = `${formatCost(s.costUsd)}（${COST_SOURCE_SHORT[s.source]}）`;
+  return unpriced ? `${money}，另有 ${unpriced} 单价未知、没算进去` : money;
 }
+
+/** 悬停看的细节：来源的说法、请求次数和 token、模型、用的哪份单价。 */
+export function spendTitle(s: AgentSpend): string {
+  const tokens = [
+    `输入 ${formatTokens(s.inputTokens)}`,
+    s.cacheReadTokens > 0 ? `缓存读 ${formatTokens(s.cacheReadTokens)}` : null,
+    s.cacheWriteTokens + s.cacheWrite1hTokens > 0 ? `缓存写 ${formatTokens(s.cacheWriteTokens + s.cacheWrite1hTokens)}` : null,
+    `输出 ${formatTokens(s.outputTokens)}`,
+  ]
+    .filter(Boolean)
+    .join("，");
+  return [
+    COST_SOURCE_LABEL[s.source],
+    `${s.requests} 次请求：${tokens}`,
+    s.model ? `模型：${s.model}` : null,
+    s.priceRef ? `单价：${s.priceRef}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** 这一轮结束了，记下的花费却不是结束时那一次（进程中断，m5-spec 6.9）：最后几秒的用量可能没记上。在跑的不算。 */
+export function spendIncomplete(t: { status: AgentTurnStatus; spend: AgentSpend | null }): boolean {
+  return !!t.spend && !t.spend.complete && t.status !== "running";
+}
+
+export const SPEND_INCOMPLETE_TEXT = "进程中断，最后几秒的用量可能没记上";

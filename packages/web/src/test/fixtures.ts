@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试用的实体和事件。
 import {
+  AgentTurn,
   codexCapabilities,
   type Agent,
+  type AgentSpend,
   type AgentRuntime,
   type Dot,
   type DotCompactionListItem,
@@ -414,4 +416,50 @@ export function compactionItem(over: Partial<DotCompactionListItem> = {}): DotCo
     by: "opendots",
     ...over,
   };
+}
+
+/** 外部智能体一轮的花费（m5-spec 6.2）：代理估算，正常结束时记的。 */
+export function agentSpend(over: Partial<AgentSpend> = {}): AgentSpend {
+  return {
+    seq: 3,
+    requests: 4,
+    inputTokens: 52_000,
+    outputTokens: 2_100,
+    cacheReadTokens: 30_000,
+    cacheWriteTokens: 1_000,
+    cacheWrite1hTokens: 0,
+    model: "claude-sonnet-4-5",
+    costUsd: 0.4231,
+    source: "proxy_estimate",
+    priceRef: "catalog:anthropic/claude-sonnet-4-5",
+    complete: true,
+    ...over,
+  };
+}
+
+/** Agent 的一轮（用 contracts 的 schema 补默认值）。 */
+export function agentTurn(over: Partial<AgentTurn> = {}): AgentTurn {
+  return AgentTurn.parse({
+    id: "turn_1",
+    agentId: "ag_1",
+    ordinal: 0,
+    kind: "brief",
+    status: "completed",
+    nativeTurnId: null,
+    input: "修登录页",
+    checkpointCommit: null,
+    checkpointError: null,
+    report: null,
+    reportFile: null,
+    scope: null,
+    checkRunId: null,
+    endKind: "normal",
+    failure: null,
+    lastAgentMessage: null,
+    startedAt: "2026-11-19T01:00:00.000Z",
+    completedAt: "2026-11-19T01:10:00.000Z",
+    dotId: "dot_1",
+    workOrderId: "wo_1",
+    ...over,
+  });
 }

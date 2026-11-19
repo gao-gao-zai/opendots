@@ -93,3 +93,13 @@
 }
 .cv-marker::before, .cv-marker::after { content: ""; flex: 1; border-top: 1px dashed var(--border-strong); }
 .via-token { color: var(--text-2); white-space: nowrap; }
+
+/* ============ Agent 每一轮的花费、任务单的预算（pages/agents/Timeline.tsx、pages/work-orders/WorkOrderBudget.tsx） ============ */
+.ag-round .ag-spend { color: var(--text-2); }
+.wo-budget { display: grid; gap: var(--sp-2); }
+.wo-budget-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-sm); }
+.wo-budget-val { font-size: var(--fs-base); color: var(--text); }
+.wo-budget-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.wo-budget-form .numctl { width: 160px; }
+.wo-budget-err { font-size: var(--fs-xs); color: var(--st-err); }
+.wo-budget-note { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
