@@ -104,7 +104,7 @@ export const RENAME_PENDING_REASON = "主密钥文件上次没换成：重启 Op
 /** 主密钥文件没换成时的提示（9.7 第 5 步：改名重试几次都不成功，多半是文件被别的程序占着）。 */
 export const RENAME_PENDING_NOTICE =
   "主密钥文件没换成：现在用的已经是新的主密钥，照常运行；下次启动时会再换一次文件。要再切换，先重启 OpenDots。" +
-  "多半是文件被别的程序（比如杀毒软件）占着，重启前可以先把它关掉或者把数据目录加进白名单。";
+  "多半是主密钥文件被别的程序（比如杀毒软件）占着：重启前可以先把它关掉，或者把主密钥文件所在的目录加进它的白名单。";
 
 /** 每个按钮能不能点；不能点时 reason 写原因和下一步。 */
 export function vaultActionState(v: VaultInfo, action: VaultAction): { enabled: boolean; reason: string | null } {

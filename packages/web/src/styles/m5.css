@@ -215,4 +215,5 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 /* 令牌详情的名字一行和改名（审查 F-TK-2） */
 .tok-name-row { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .tok-name-row > span { overflow-wrap: anywhere; }
-.tok-rename { display: grid; gap: var(--sp-2); width: 100%; }
+.tok-rename { display: grid; gap: var(--sp-2); width: 100%; min-width: 0; }
+.tok-rename > .input { width: 100%; min-width: 0; box-sizing: border-box; }

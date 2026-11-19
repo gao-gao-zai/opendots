@@ -478,7 +478,19 @@ function TokenNameRow({ token, all }: { token: ApiTokenView; all: readonly ApiTo
         rename.mutate({ tokenId: token.id, name: n }, { onSuccess: () => setEditing(false) });
       }}
     >
-      <TextRow label={tokenText.name} hint={issue ?? tokenText.renameHint} value={name} onChange={setName} maxLength={60} wide error={issue ?? undefined} />
+      {/* 抽屉里窄：不用整行的 TextRow（标签、说明、输入框三栏会撑出横向滚动条），这一行本来就叫"名字" */}
+      <input
+        className="input"
+        aria-label={tokenText.name}
+        aria-invalid={issue ? true : undefined}
+        value={name}
+        maxLength={60}
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus
+        onChange={(e) => setName(e.target.value)}
+      />
+      <small className={issue ? "set-err-text" : "muted"}>{issue ?? tokenText.renameHint}</small>
       <ErrorBox error={rename.error} />
       <div className="actions-row">
         <Button type="submit" size="sm" variant="primary" disabled={rename.isPending || !!issue}>
