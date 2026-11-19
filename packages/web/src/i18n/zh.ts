@@ -1175,8 +1175,6 @@ export const brainText = {
     needsAuth: "没登录",
     error: (m: string | null) => (m ? `出错：${m}` : "出错"),
     unchecked: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）",
-    toolCheckFailed: (m: string | null) => (m ? `自带工具关不干净：${m}` : "自带工具关不干净，Dot 不能跑在这个配置上"),
-    needsAck: "。勾上下面的“我知道它可能执行只读命令”才能选",
     // 按核对没过的种类写（A 块收尾，网页审查 F-04、FORM-1）：先写结论，再写先做什么；D-308 的勾选放在后面，是另一个选择
     toolCheckStale: (checked: string | null, now: string | null) =>
       `还没核对过 Codex ${now ?? "（版本未知）"} 的自带工具能不能关掉（上次核对的是 ${checked ?? "别的版本"}，版本变了要重新核对）`,
