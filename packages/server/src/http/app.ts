@@ -12,7 +12,7 @@ import { registerDataDirRoutes } from "./data-dir.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { registerDotBrainRoutes } from "./dot-brain.ts";
 import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
-import { gateGuard, gateGuardForTokens } from "./gate.ts";
+import { gateErrorResponse, gateGuard, gateGuardForTokens } from "./gate.ts";
 import { registerProbeRoutes } from "./info-probes.ts";
 import { registerMcpEndpoint } from "./mcp-endpoint.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
@@ -81,6 +81,13 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
   app.get("/pair", (c) => {
     const code = c.req.query("code") ?? "";
     const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+    // 建会话要写库：关口是 maintenance（启动第 6 步、静默、搬家）时库里不写，按关口回 503；配对码不消耗，之后还能用（m5-spec 10.3 第 2 步、10.8）。
+    // locked、confirm_move 时照常配对：要先配对才能在网页上解锁、确认搬家。
+    if ((deps.gate?.() ?? "open") === "maintenance") {
+      const res = gateErrorResponse("maintenance");
+      for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);
+      return res;
+    }
     if (!deps.pairing.consume(code)) {
       return c.text("配对链接无效或已过期，请在终端或托盘里重新生成。", 403, headers);
     }

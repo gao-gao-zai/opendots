@@ -48,6 +48,24 @@ export function startupProblems(f: StartupFacts): string[] {
   return out;
 }
 
+/** Argon2id 的实现（secrets/key-file.ts 的 Argon2Fn）。 */
+type Argon2Trial = (params: { message: Buffer; nonce: Buffer; memory: number; passes: number; parallelism: number; tagLength: number }) => Promise<Buffer>;
+
+export const ARGON2_PROBLEM = "这个 Node 不支持 Argon2（crypto.argon2 要求编译时的 OpenSSL ≥ 3.2），口令模式用不了：换用官方构建的 Node";
+
+/**
+ * Argon2 的试算（m5-spec 9.3）：用很小的参数算一次。通过返回 null。
+ * 默认模式下不通过只在网页上把口令模式标成"这个 Node 不支持"；口令模式下不通过就拒绝启动。
+ */
+export async function argon2Problem(argon2: Argon2Trial): Promise<string | null> {
+  try {
+    const out = await argon2({ message: Buffer.from("opendots self-check"), nonce: Buffer.alloc(16), memory: 64, passes: 1, parallelism: 1, tagLength: 32 });
+    return out.length === 32 ? null : ARGON2_PROBLEM;
+  } catch (e) {
+    return `${ARGON2_PROBLEM}（${(e as Error).message}）`;
+  }
+}
+
 export class StartupCheckError extends Error {
   readonly problems: string[];
   constructor(problems: string[]) {

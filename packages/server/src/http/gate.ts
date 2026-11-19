@@ -7,6 +7,7 @@
 //   * 读接口、事件流照常；要用密钥（或联网）的读接口（ACP 注册表）没开时同样挡；
 //   * /vault/**、/data-dir/**、GET /system 不挡，各自按状态检查；网页会话的列表和吊销在 maintenance 以外不挡（"配对、网页会话"能做）。
 // 关口开着时只多一条：密钥库正在切换（busy）时写入、删除密钥回 409（m5-spec 9.7）。
+// 配对（GET /pair，不在 /api 下，建会话要写库）在 http/app.ts 里按关口挡：只有 maintenance 回 503，locked、confirm_move 照常配对。
 // /mcp 由 mcp-endpoint.ts 自己按关口挡（D 块）。
 import type { Gate } from "@opendots/contracts";
 import type { Context, MiddlewareHandler } from "hono";

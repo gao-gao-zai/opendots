@@ -18,6 +18,7 @@ import type { AgentModelUsage } from "../proxy/server.ts";
 import type { ApiTokenService } from "./api-tokens.ts";
 import type { PairingManager } from "./auth.ts";
 import type { Scheduler } from "./sse.ts";
+import type { VaultControl } from "./vault.ts";
 
 /** 只记方法和路径，不记查询串（配对码在查询串里，7.4）。 */
 export interface HttpLogger {
@@ -134,6 +135,8 @@ export interface HttpAppDeps {
   gate?: () => Gate;
   /** 密钥库正在切换（m5-spec 9.7）：写入、删除密钥回 409。不给时当不在切换。 */
   vaultBusy?: () => boolean;
+  /** 密钥库的网页接口（E 块，http/vault.ts）：不给时 /api/v1/vault/** 回 404。 */
+  vaultControl?: VaultControl;
 
   /** 外部大脑的 Dot（A 块，dot/external.ts）：GET /api/dots/:id/brain 读它。 */
   externalDots?: ExternalDots;

@@ -26,6 +26,7 @@ import {
   type ProcessManager,
   type SystemInfo,
   type Gate,
+  type VaultState,
 } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
@@ -68,7 +69,11 @@ import { RuntimeDriverRegistry } from "./runtimes/registry.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
 import { memoryDirProblem, MemoryRepoWriter, rebuildReposAfterPurge } from "./memory/index.ts";
-import { FileSecretVault, purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
+import { purgeLeak, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./secrets/index.ts";
+import { loadOrCreateMasterKey } from "./secrets/crypto.ts";
+import { describeKeyFile, KDF_LIMITS, nodeArgon2id, readKeyFile, type Argon2Fn, type KdfLimits, type KdfParams, type ParsedKeyFile } from "./secrets/key-file.ts";
+import { VaultManager } from "./secrets/manager.ts";
+import { checkVaultKey, recoverNextFile, type NextRecovery, type PendingVaultRecord } from "./secrets/recovery.ts";
 import { managedProbeSpawn } from "./runtimes/probe-spawn.ts";
 import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
@@ -78,14 +83,14 @@ import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./wa
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
-import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
+import { assertMasterKeyPresent, existingMasterKeyFiles, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
 import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
-import { StartupCheckError, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
+import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
@@ -171,6 +176,12 @@ export interface OpenDotsOptions {
    * （测试里的默认），数据目录服务只给 GET /data-dir 的现状。
    */
   dataDirContext?: DataDirContext | null;
+  /** 密钥库（m5-spec 第 9 节）：Argon2id 的实现、新包装用的参数、读文件头时的参数范围（测试用小参数、放宽范围，不吃 64 MiB）。 */
+  vault?: {
+    kdf?: { params?: KdfParams; limits?: KdfLimits; argon2?: Argon2Fn };
+    /** 改名替换 .next 用的函数（测试注入失败，模拟第 9.7 节第 5 步没成、之后崩溃）。 */
+    rename?: (from: string, to: string) => void;
+  };
 }
 
 /**
@@ -209,7 +220,7 @@ export interface OpenDots {
   readonly dots: DotRuntimeManager;
   readonly mcp: McpReportServer;
   readonly processes: PlatformProcessManager;
-  readonly vault: FileSecretVault;
+  readonly vault: VaultManager;
   readonly output: MemoryOutputFeed;
   readonly driver: AgentDriver;
   /** 按条目取适配器（m4-spec 2.5）：Codex 的是带沙箱就绪等待的那个，Claude、ACP 一个条目一个。 */
@@ -248,15 +259,21 @@ export interface OpenDots {
    * 启动的第 6 步（m5-spec 9.9）：对账、MCP 汇报服务、模型接口代理、补内置条目、恢复 Dot、执行器处理上次留下的动作、探测、
    * 执行器开始认领、定时器、看门狗，最后打开关口。要先做完 startLocked()，而且没有挡着的（密钥库已解锁、不用确认搬家）。
    * 还挡着、或者已经在关闭时直接拒绝，不算第 6 步失败（whenOpen() 不变，放开以后可以再调）；开始做第 6 步以后重复调用返回同一个 Promise。
+   * 做到一半 quiesce()、stop() 了：在下一个检查点停下（之后不再启动任何东西），返回的 Promise 正常 resolve，关口不打开。
    */
   unlock(): Promise<void>;
   /** 启动：startLocked()，没有挡着的就接着 unlock()（默认模式两段连着做）。口令模式下返回时还锁着，关口是 locked。 */
   start(): Promise<void>;
-  /** 第 6 步做完、关口打开时 resolve；第 6 步失败时 reject。还锁着时一直等。 */
+  /**
+   * 第 6 步做完、关口打开时 resolve；第 6 步失败时 reject。还锁着时一直等。
+   * 第 6 步被 quiesce()、stop() 打断时既不 resolve 也不 reject（不算失败：main.ts 的循环接着等关闭或重启）。
+   */
   whenOpen(): Promise<void>;
   /**
    * 静默（m5-spec 10.3 第 2 步）：stop() 去掉关 HTTP、关数据库、放实例锁这三步。关口设为 maintenance（命令回 503），
    * 停下令牌服务、执行器、Dot、看门狗、定时器、MCP、代理，结束所有子进程，等总线空闲；之后不再提交任何命令（库里不再写）。
+   * 密钥库：正在切换的先等它写完、提交完、改名完（还在算 Argon2 的算完自己放弃），之后不再接受解锁、切换、重置（503 maintenance）。
+   * 正在做第 6 步的：让它在下一个检查点停下，等它停下再停各个服务（返回以后不会再有东西启动）。
    * HTTP 和数据库留着，网页能看进度。只能往前走：要接着用就重启（requestRestart）。重复调用返回同一个 Promise。
    */
   quiesce(): Promise<void>;
@@ -277,17 +294,23 @@ export interface OpenDots {
  * 已经有实例在用这个数据目录时直接抛 InstanceLockedError，什么都不动。锁在 stop() 时释放。
  */
 export function createOpenDots(opts: OpenDotsOptions): OpenDots {
-  const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
-  ensurePaths(paths);
-  // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
-  mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
-  // 按 Agent 分的智能体状态目录（m4-spec 4.2、5.3）：也在拒绝读取列表里，先建好。
-  mkdirSync(agentStateRoot(paths.dataDir), { recursive: true, mode: 0o700 });
-  const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
   try {
-    return buildOpenDots(opts, paths, lock);
+    const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
+    ensurePaths(paths);
+    // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
+    mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
+    // 按 Agent 分的智能体状态目录（m4-spec 4.2、5.3）：也在拒绝读取列表里，先建好。
+    mkdirSync(agentStateRoot(paths.dataDir), { recursive: true, mode: 0o700 });
+    const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
+    try {
+      return buildOpenDots(opts, paths, lock);
+    } catch (e) {
+      lock.release();
+      throw e;
+    }
   } catch (e) {
-    lock.release();
+    // 交过来的主密钥归这个服务管：没建起来（拿不到实例锁、搬旧主密钥、开库失败……）就清零（审查 E1-CARRIED-KEY-NOT-ZEROED-EARLY-FAIL）
+    opts.unlockedKey?.fill(0);
     throw e;
   }
 }
@@ -307,7 +330,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     return tokenRedactorCache.redactor;
   };
   // 所有日志先脱敏（D-134）：密钥值、代理令牌换成占位符，再交给控制台或日志文件。
-  let vaultRef: FileSecretVault | null = null;
+  let vaultRef: VaultManager | null = null;
   const redactText = (t: string): string => tokenRedactor().text(vaultRef ? vaultRef.redactText(t) : t);
   const redactBody = (b: EventBody): EventBody => tokenRedactor().event(vaultRef ? vaultRef.redact(b) : b);
   // 流式输出脱敏时认的值（密钥库的值、代理令牌含刚作废的）：两边都没变时用同一个数组
@@ -343,15 +366,35 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     hostEnv,
     context: opts.dataDirContext ?? null,
   });
-  // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
+  // m5-spec 9.9 第 2 步：开库、迁移、读模型 → 处理 .next（9.8，要读库里的 keyId）→ 核对主密钥的 keyId（9.6）→ 建密钥库。
+  const kdfLimits = opts.vault?.kdf?.limits ?? KDF_LIMITS;
+  const argon2 = opts.vault?.kdf?.argon2 ?? nodeArgon2id;
+  let vaultFile: ParsedKeyFile | null = null;
+  let pendingVaultRecord: PendingVaultRecord;
+  let nextRecovery: NextRecovery;
   try {
+    // 数据目录（E2）：认搬家、手动搬家时把旧目录对应的主密钥复制过来（m5-spec 10.5 第 2 点、10.6），要在处理 .next、核对主密钥之前
     dataDirSvc.prepareOnOpen();
-    assertMasterKeyPresent({
+    const dbVault = (() => {
+      const r = db.get<{ value_json: string }>("SELECT value_json FROM platform_state WHERE key = 'vault'");
+      return r ? (JSON.parse(r.value_json) as VaultState) : null;
+    })();
+    const storedSecrets = db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0;
+    const configDir = masterKeyConfigDir({ env: hostEnv, platform, home: homedir() });
+    nextRecovery = recoverNextFile({ keyFile: paths.masterKeyFile, dbKeyId: dbVault?.keyId ?? null, limits: kdfLimits, logger, platform });
+    // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
+    assertMasterKeyPresent({ keyFile: paths.masterKeyFile, storedSecrets, configDir });
+    vaultFile = readKeyFile(paths.masterKeyFile, kdfLimits) ?? { kind: "raw", key: loadOrCreateMasterKey(paths.masterKeyFile) };
+    pendingVaultRecord = checkVaultKey({
       keyFile: paths.masterKeyFile,
-      storedSecrets: db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0,
-      configDir: masterKeyConfigDir({ env: hostEnv, platform, home: homedir() }),
+      dbState: dbVault,
+      file: describeKeyFile(vaultFile),
+      storedSecrets,
+      candidates: () => existingMasterKeyFiles(configDir),
     });
   } catch (e) {
+    if (vaultFile?.kind === "raw") vaultFile.key.fill(0);
+    opts.unlockedKey?.fill(0);
     db.close();
     throw e;
   }
@@ -360,14 +403,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
   const redactedOutput = new RedactingOutputFeed({ inner: output, redactText, secretValues });
   const webSessions = new SqliteWebSessionStore(db);
-  // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写最后使用时间（m5-spec 10.3 第 2 步：库里不再写）。
+  // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写库（m5-spec 10.3 第 2 步：库里不再写）：
+  // 不更新最后使用时间、不顺手删过期的；建新会话（配对）由 HTTP 层先按关口回 503，走到这里的也拒绝。
+  const sessionWritesAllowed = (): boolean => !commandsBlocked && gate.phase() !== "quiesced" && gate.phase() !== "stopped";
   const gatedSessions: WebSessionStore = {
-    put: (x) => webSessions.put(x),
+    put: (x) => {
+      if (!sessionWritesAllowed()) throw new Error("OpenDots 正在静默或关闭，不再建网页会话");
+      webSessions.put(x);
+    },
     get: (h) => webSessions.get(h),
     touch: (h, at) => {
-      if (!commandsBlocked && gate.phase() !== "quiesced" && gate.phase() !== "stopped") webSessions.touch(h, at);
+      if (sessionWritesAllowed()) webSessions.touch(h, at);
     },
-    delete: (h) => webSessions.delete(h),
+    delete: (h) => {
+      if (sessionWritesAllowed()) webSessions.delete(h);
+    },
   };
   const activity = new InMemoryActivityTracker();
 
@@ -375,6 +425,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const gate = new GateController();
   // 数据目录像是复制来的：停在 confirm_move，等你在网页上确认（m5-spec 10.6）
   if (dataDirSvc.needsConfirm) gate.hold("confirm_move");
+  // 口令模式没解锁（m5-spec 9.9）：挡住第 6 步，关口是 locked。解锁（或重置）后放开，第 6 步在后台接着做。
+  let unlockedAttempts: number | null = null;
   // quiesce() 做完以后不再提交任何命令（m5-spec 10.3 第 2 步"静默以后库里不再写"）：决策之前就拒绝，不写回执、不写事件。
   let commandsBlocked = false;
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
@@ -392,8 +444,27 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     onCommitted: (info) => executorRef?.notifyCommitted(info),
     logger: { error: (m, d) => logger.error(m, d as Record<string, unknown>), warn: (m, d) => logger.warn(m, d as Record<string, unknown>) },
   });
-  const vault = new FileSecretVault({ keyFile: paths.masterKeyFile, db, feed: bus });
+  const vault = new VaultManager({
+    keyFile: paths.masterKeyFile,
+    db,
+    feed: bus,
+    sink: bus,
+    file: vaultFile,
+    unlockedKey: opts.unlockedKey ?? null,
+    kdf: { argon2, limits: kdfLimits, ...(opts.vault?.kdf?.params ? { params: opts.vault.kdf.params } : {}) },
+    // 口令错了之后的等待按平台的时钟算（测试里是手动时钟，不用真的等）
+    nowMs: () => clock.nowMs(),
+    nowIso: () => clock.now(),
+    platform,
+    ...(opts.vault?.rename ? { rename: opts.vault.rename } : {}),
+    logger: {
+      info: (m, d) => logger.info(m, d),
+      warn: (m, d) => logger.warn(m, d === undefined ? undefined : typeof d === "object" && d !== null && !(d instanceof Error) ? (d as Record<string, unknown>) : { error: String(d) }),
+    },
+  });
   vaultRef = vault;
+  if (nextRecovery.action === "discarded" && nextRecovery.reason === "uncommitted") vault.setNotice("上次的切换没有完成：口令和模式都还是原来的");
+  if (nextRecovery.action === "renamed") vault.setNotice("上次的轮换已经提交，主密钥文件在这次启动时换上了");
 
   const processes = (opts.processManager ?? createProcessManager)({ sink: bus, ids: idGen, clock, platform, paths, logger });
   const git = new Git({
@@ -878,6 +949,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 记忆目录可写（m3-spec 8.8 第 3 条）：记忆的 git 仓库写在这里。
     const memDir = memoryDirProblem(paths.memoryDir);
     if (memDir) problems.push(memDir);
+    // Argon2 的试算（m5-spec 9.3）：默认模式下不通过只在网页上标"这个 Node 不支持"；口令模式下不通过就拒绝启动。
+    const argonProblem = await argon2Problem(argon2);
+    vault.setArgon2Supported(argonProblem === null);
+    if (argonProblem && vault.mode() === "passphrase") problems.push(argonProblem);
     if (problems.length > 0) throw new StartupCheckError(problems);
   };
 
@@ -887,6 +962,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const s = settings();
     return {
       version: VERSION,
+      // 关口和密钥库（m5-spec 10.8）：网页解锁后等这里报告关口打开再刷新
+      gate: gate.gate(),
+      vault: { mode: vault.mode(), state: vault.isLocked() ? "locked" : "unlocked" },
       dataDir: paths.dataDir,
       dataDirInfo: dataDirSvc.info(),
       platform,
@@ -918,6 +996,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let unlocking: Promise<void> | null = null;
   let quiescing: Promise<void> | null = null;
   let stopping: Promise<void> | null = null;
+  // quiesce()（stop() 也经过它）开始以后为 true：第 6 步不再启动任何东西，到下一个检查点就停下（审查 E1-QUIESCE-DURING-STEP6）
+  let quiesceRequested = false;
+  const stillStarting = (): void => {
+    if (quiesceRequested) throw new StartInterrupted();
+  };
   // 第 6 步做完时 resolve、失败时 reject（main.ts 和测试等它）。先挂一个空的 catch：没人等的时候失败不算没处理的拒绝。
   let resolveOpen!: () => void;
   let rejectOpen!: (e: unknown) => void;
@@ -1025,16 +1108,57 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       apiTokens,
       gate: () => gate.gate(),
       dataDir: dataDirSvc,
+      // 密钥库正在切换时写入、删除密钥回 409（m5-spec 9.7）
+      vaultBusy: () => vault.isBusy(),
+      vaultControl: vault,
       logger,
     });
     app.http = await startHttpServer(httpApp, port);
     app.pairing = pairing;
   };
 
+  /** 启动第 6 步一开始：补记 vault.record（9.6、9.8），解锁过的提交 vault.unlocked（9.10）。 */
+  const submitVaultStartupCommands = async (): Promise<void> => {
+    let rec = pendingVaultRecord;
+    // 重置过（忘了口令）的，库里已经是新的 keyId，启动时算的补记不再适用
+    if (rec.kind !== "none" && rec.keyId !== vault.keyId()) rec = { kind: "none" };
+    if (rec.kind === "record_if_decryptable") {
+      const bad = vault.undecryptableNames();
+      if (bad.length > 0) {
+        logger.warn("有密钥用现在的主密钥解不开，没有记下主密钥编号：在网页上删掉或重新录入它们", { names: bad });
+        rec = { kind: "none" };
+      } else rec = { kind: "record", keyId: rec.keyId, mode: rec.mode, reason: "record" };
+    }
+    if (rec.kind === "record") {
+      const out = await bus.submit({
+        commandId: `cmd:vault:startup-record:${startedAt}`,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "vault.record", payload: { keyId: rec.keyId, mode: rec.mode, reason: rec.reason } },
+      });
+      if (out.status === "rejected") logger.warn(`记下密钥库的状态被拒绝：${out.message}`);
+    }
+    if (unlockedAttempts !== null) {
+      const out = await bus.submit({
+        commandId: `cmd:vault:unlocked:${startedAt}`,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "vault.unlocked", payload: { failedAttempts: unlockedAttempts } },
+      });
+      if (out.status === "rejected") logger.warn(`记下解锁被拒绝：${out.message}`);
+    }
+  };
+
   /** 第 6 步（m5-spec 9.9），从 m1-spec 5.8 第 2 步接着做。 */
   const runOpenStage = async (): Promise<void> => {
+    // 每启动一样东西之前查一次：quiesce()、stop() 开始以后不再启动任何东西（审查 E1-QUIESCE-DURING-STEP6）
+    stillStarting();
+    // 密钥库的补记（m5-spec 9.6、9.8）和这次解锁（9.10）：锁定时提交不了命令，到这里才提交。
+    await submitVaultStartupCommands();
+    stillStarting();
     // 1. 搬过家的善后（m5-spec 10.5：对账之前、密钥库已解锁时；E2）。
     await dataDirSvc.aftercare();
+    stillStarting();
     // 2. 对账（5.8 第 2–8 步）。
     const rec = await bus.submit({
       commandId: ids.reconcile(startedAt),
@@ -1071,11 +1195,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       (dir, e) => logger.warn("清理临时目录失败", { dir, error: String(e) }),
     ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
     // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
+    stillStarting();
     mcpUrl = (await mcp.start()).url;
     // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
+    stillStarting();
     await modelProxy.start();
     // 花费的记账（C 块）跟着代理起来。
+    stillStarting();
     await spend.start();
+    stillStarting();
     // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
     offs.push(
       bus.subscribe((e) => {
@@ -1086,29 +1214,40 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 补齐三个内置条目（m4-spec 13.1），在检测之前。
     const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
     if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
+    stillStarting();
     await dots.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
+    stillStarting();
     await externalDots.start();
+    stillStarting();
     offs.push(connectActivity({ activity, clock, events: bus, output }));
     await executor.recoverOnStart();
+    stillStarting();
     // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
     // 其他动作照常跑；不是 Windows 时不用等。
     const firstProbe = probe();
+    void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
     // 启动时检测所有启用的条目（m4-spec 7.1）；Codex 由上面的 probe() 检测。
     for (const rt of store.find("agentRuntimes", { enabled: true })) {
+      stillStarting();
       if (rt.kind !== "codex") await requestRuntimeProbe(rt.id, "start").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId: rt.id, error: String(e) }));
     }
+    stillStarting();
     executor.start();
     timers.start();
     watchdog?.start();
-    void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
     // 令牌在服务端的部分（D 块）：关口打开之前（关口没开时外部程序的请求在认证之前就挡掉了）。
     await apiTokens.start();
+    // 最后一步期间开始静默的，也算被打断（不打开关口，whenOpen() 不 resolve）
+    stillStarting();
   };
 
   /** 静默：stop() 去掉关 HTTP、关数据库、放实例锁（m5-spec 10.3 第 2 步）。 */
   const runQuiesce = async (): Promise<void> => {
-    gate.quiesce();
+    // 关口在 quiesce() 里已经设为 maintenance，第 6 步也已经停下。
+    // 密钥库正在切换的（改口令、开启、关闭、轮换）：写 .next、提交、改名那一段等它做完；还在算 Argon2 的算完自己放弃。
+    // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
+    await vault.settle();
     watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
@@ -1148,6 +1287,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     await spend.stop({ crash: true }).catch(() => {});
     await modelProxy.stop().catch(() => {});
     db.close();
+    vault.close();
     // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
     lock.release();
   };
@@ -1197,11 +1337,19 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       if (gate.isHeld()) throw new Error(`还有挡着的，不能接着启动：${gate.gate()}`);
       if (gate.phase() !== "starting") throw new Error("服务已经在关闭，不再接着启动");
       unlocking = (async () => {
-        await runOpenStage();
+        try {
+          await runOpenStage();
+        } catch (e) {
+          // 被 quiesce()、stop() 打断：不算失败（whenOpen() 不 reject，也不 resolve），已经起来的由 quiesce() 停掉
+          if (e instanceof StartInterrupted) return;
+          rejectOpen(e);
+          throw e;
+        }
         // 启动途中有人关了服务（stop、quiesce）：不再打开关口
-        if (gate.phase() === "starting") gate.open();
+        if (gate.phase() !== "starting") return;
+        gate.open();
+        resolveOpen();
       })();
-      unlocking.then(resolveOpen, rejectOpen);
       return unlocking;
     },
 
@@ -1213,7 +1361,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     whenOpen: () => opened,
 
     quiesce() {
-      quiescing ??= runQuiesce();
+      quiescing ??= (async () => {
+        // 同步设好：之后 unlock() 不再开始第 6 步，正在做的到下一个检查点停下
+        quiesceRequested = true;
+        gate.quiesce();
+        // 等第 6 步停下来再停各个服务：quiesce() 返回以后不会再有东西启动
+        if (unlocking) await unlocking.catch(() => {});
+        await runQuiesce();
+      })();
       return quiescing;
     },
 
@@ -1224,8 +1379,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       }
       stopping ??= (async () => {
         try {
-          // 还在做第 6 步的，先等它做完（失败了也照样关），再静默
-          if (unlocking) await unlocking.catch(() => {});
+          // 还在做第 6 步的：quiesce() 让它在下一个检查点停下、等它停下，再静默
           await app.quiesce();
         } finally {
           if (app.http) await app.http.close().catch(() => {});
@@ -1234,6 +1388,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           try {
             db.close();
           } finally {
+            // 主密钥清零（m5-spec 9.5）；缓存的脱敏表留着，关闭后的日志照样脱敏
+            vault.close();
             lock.release();
           }
         }
@@ -1269,6 +1425,18 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     systemInfo,
   };
   dataDirSvc.attach({ gate, quiesce: () => app.quiesce(), requestRestart: (r) => app.requestRestart(r), unlock: () => app.unlock(), submit: (c) => bus.submit(c), denyRead });
+
+  // 口令模式没解锁（m5-spec 9.9）：关口 locked，startLocked() 做完第 1～4 步就停下。
+  // 解锁（或忘了口令时重置）后放开，第 6 步在后台接着做：HTTP 的解锁请求不等它，网页等 GET /api/system 报告关口打开。
+  if (vault.isLocked()) gate.hold("locked");
+  vault.subscribe((e) => {
+    if (e.type !== "unlocked") return;
+    unlockedAttempts = e.failedAttempts;
+    gate.release("locked");
+    if (lockedStage && gate.phase() === "starting" && !gate.isHeld()) {
+      void app.unlock().catch((err: unknown) => logger.error("解锁后接着启动失败", { error: String(err) }));
+    }
+  });
   return app;
 }
 
@@ -1280,7 +1448,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
  */
 export async function purgeLeakEverywhere(
   db: Db,
-  vault: Pick<FileSecretVault, "reveal" | "values">,
+  vault: Pick<VaultManager, "reveal" | "values">,
   paths: Pick<Paths, "outputsDir" | "reportsDir" | "dataDir">,
   input: PurgeLeakRequest,
   memory?: MemoryRepoWriter,
@@ -1315,6 +1483,14 @@ export function purgeIncompleteError(failed: readonly { scope: string; error: st
     `记忆仓库的 git 历史没有清干净（${failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`,
     { failedScopes: failed.map((f) => f.scope) },
   );
+}
+
+/** 第 6 步被 quiesce()、stop() 打断（不算启动失败）。 */
+class StartInterrupted extends Error {
+  constructor() {
+    super("OpenDots 正在静默或关闭，启动的第 6 步不再接着做");
+    this.name = "StartInterrupted";
+  }
 }
 
 async function freePort(): Promise<number> {
