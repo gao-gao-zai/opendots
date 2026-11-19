@@ -197,6 +197,11 @@ export interface ExternalBrainStatus {
   readOnlyFallback: boolean;
   turnActive: boolean;
   lastError: string | null;
+  /**
+   * 大脑正在自己重试接口错误（Claude 的 system/api_retry，m5-spec 4.11、11.2）：第几次、第一次是什么时候。
+   * 之后来了正常的读数、这一轮结束或者进程没了就清掉。只在内存里。
+   */
+  retrying: { attempt: number; since: string } | null;
 }
 
 type TurnErrorKind = "retry_exhausted" | "context_overflow" | "aborted" | "other" | null;
@@ -318,6 +323,15 @@ function brainLabel(kind: ExternalBrainKind): string {
   return kind === "codex" ? "Codex" : "Claude";
 }
 
+/** 推断出来的自带工具（没有条目，A-LOCK-1）怎么写：照实说分不清（m5-spec 2.16、3.3）。 */
+export function unseenToolText(kind: ExternalBrainKind): string {
+  return `${brainLabel(kind)} 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具）`;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 /** 换大脑要不要接替（和 core 的 brainNeedsHandover 一样）：种类、条目、外部大脑的模型或强度变了要。 */
 function brainDiffers(a: DotSession["brain"], b: Dot["brain"]): boolean {
   if (a.kind !== b.kind) return true;
@@ -426,6 +440,8 @@ export class ExternalDotRuntime {
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
+  /** 见 ExternalBrainStatus.retrying。 */
+  private retrying: { attempt: number; since: string } | null = null;
   private memoryIds: string[] = [];
   /** runner 因为工具锁定核对不过结束了这一轮（turn.ended 的 message 带协议代码）：等 exited，不再发批。 */
   private lockFailed = false;
@@ -563,6 +579,7 @@ export class ExternalDotRuntime {
       readOnlyFallback: live?.result.readOnlyFallback === true,
       turnActive: this.turnActive,
       lastError: this.lastError,
+      retrying: live ? this.retrying : null,
     };
   }
 
@@ -1193,6 +1210,8 @@ export class ExternalDotRuntime {
     if (gen !== this.gen || this.stopped) return;
     const live = this.live;
     if (!live) return;
+    // "重试中"（4.11）：正常的读数、这一轮结束（或者新的一轮开始）、进程没了，就不在重试了。
+    if (e.type === "turn.started" || e.type === "turn.ended" || e.type === "exited" || (e.type === "usage" && e.quality === "exact")) this.retrying = null;
     switch (e.type) {
       case "turn.started":
         await this.onTurnStarted(live);
@@ -1216,6 +1235,7 @@ export class ExternalDotRuntime {
         await this.pauseFor("account_limit", null, e.resetsAt);
         return;
       case "retrying":
+        this.retrying = { attempt: e.attempt, since: this.retrying?.since ?? this.deps.clock.now() };
         this.log("warn", `${brainLabel(live.kind)} 在重试接口错误（第 ${e.attempt} 次）`);
         return;
       case "turn.ended":
@@ -1343,17 +1363,20 @@ export class ExternalDotRuntime {
       case "builtin_tool": {
         // 自带工具（2.9）：照样记下，条目开始时已经打断；dot.pause {reason: builtin_tool}，通知你。
         const tool = item.tool ?? "未知";
+        // 推断出来的（没有条目，A-LOCK-1）：分不清自带工具真跑了还是模型调了不存在的工具，照实写（m5-spec 2.16、3.3）。
+        const inferred = isRecord(item.data) && item.data.inferred === true;
+        const what = inferred ? unseenToolText(live.kind) : `${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了`;
         if (live.result.readOnlyFallback === true) {
           // 退路模式（D-308，第 16 节第 23 题）：只记录，不打断、不暂停。命令被权限配置挡住（一律失败）。
-          this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了（退路模式：只记录，不暂停；命令一律失败）。` });
-          this.log("warn", `退路模式下 ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，只记录`);
+          this.sample.push({ type: "text", text: `[平台] ${what}（退路模式：只记录，不暂停；命令一律失败）。` });
+          this.log("warn", `退路模式下 ${what}，只记录`);
           return;
         }
-        this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，平台已打断这一轮。` });
+        this.sample.push({ type: "text", text: inferred ? `[平台] ${what}，平台已打断这一轮并暂停 Dot。` : `[平台] ${what}，平台已打断这一轮。` });
         const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
         const out = await this.submit(ids.dotPause(turnId), "runtime", {
           type: "dot.pause",
-          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool },
+          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool, ...(inferred ? { builtinInferred: true } : {}) },
         });
         if (out.status === "rejected") this.log("error", `自带工具的暂停被拒绝：${out.message}`);
         return;
@@ -2081,17 +2104,25 @@ export class ExternalDotRuntime {
         this.deps.timers.clearTimeout(timer);
       }
     }
-    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录不在）时旧会话开不了，驱动能不开会话做一次性摘要的
-    // （Claude 的 oneshot.run，capabilities.summary 为 oneshot_runner）照样生成，同一个条目、同一份额度（4.10，场景 126）；别的不要摘要。
+    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录、线程不在）时旧会话开不了，驱动能不开会话做一次性摘要的
+    // 照样生成，同一个条目、同一份额度：Claude 起短命的 runner 跑 oneshot.run（oneshot_runner，4.10，场景 126），Codex 起短命的
+    // app-server 开临时线程（temp_thread，3.9，场景 114d，A 块收尾）；驱动没有这个办法的不要摘要。
     let summarize: (input: DotBrainSummarizeInput) => Promise<string>;
     let costSource: CostSource | null;
     if (this.handoverReason?.startsWith("恢复失败")) {
       const old = session.brain;
       const driver = this.deps.driver(old.kind);
-      if (!driver?.summarize || driver.capabilities.summary !== "oneshot_runner") return none;
+      if (!driver?.summarize) return none;
       const dirs = await this.deps.dirs(this.dotId, old.kind).catch(() => null);
       if (!dirs) return none;
-      const input = { dotId: this.dotId, sessionId: session.id, model: old.model, effort: old.effort, dirs };
+      const input = {
+        dotId: this.dotId,
+        sessionId: session.id,
+        model: old.model,
+        effort: old.effort,
+        dirs,
+        ...(readOnlyAck(dot, old.kind) ? { readOnlyFallback: true } : {}),
+      };
       summarize = (s) => driver.summarize!(input, s);
       // 花费来源照这个会话上最近一轮（同一个条目、同一种认证）。
       costSource = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0]?.costSource ?? null;

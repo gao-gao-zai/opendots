@@ -34,7 +34,7 @@ import {
   type InboundNotification,
   type InboundRequest,
 } from "@opendots/adapter-codex";
-import { CODEX_RUNTIME_ID, DOT_MCP_SERVER_NAME, dotToolJsonSchemas, type DotToolCheck, type ManagedChild, type ProcessManager } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, DOT_MCP_SERVER_NAME, dotToolJsonSchemas, type DotToolCheck, type DotToolCheckFailure, type ManagedChild, type ProcessManager } from "@opendots/contracts";
 
 /** 只要挂了 MCP 服务就有、关不掉的 3 个资源工具（第 3.3 节，放行）。 */
 export const DOT_CHECK_RESOURCE_TOOLS: readonly string[] = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
@@ -418,7 +418,7 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
   let facts: DotConfigFacts | null = null;
   let home: string | null = null;
   let stopped: "timeout" | "abort" | null = null;
-  const result = (ok: boolean, visibleTools: string[], message: string | null): DotToolCheck => ({
+  const result = (ok: boolean, visibleTools: string[], message: string | null, failure?: DotToolCheckFailure, extraTools?: string[]): DotToolCheck => ({
     version: o.version,
     // 没指定模型时记 Codex 配置里的默认模型（第一次 config/read 读到的），和 Dot 驱动解析出的模型对得上。
     model: o.model ?? facts?.model ?? null,
@@ -426,8 +426,12 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
     ok,
     visibleTools,
     message,
+    // 不过时记是哪一种（网页按它写结论和下一步，D-308 的退路只放行 extra_tools）
+    ...(failure ? { failure } : {}),
+    ...(extraTools?.length ? { extraTools } : {}),
     checkedAt: o.now(),
   });
+  const fail = (failure: DotToolCheckFailure, visibleTools: string[], message: string, extraTools?: string[]) => result(false, visibleTools, message, failure, extraTools);
   const killAll = async () => {
     await Promise.all(children.map((c) => o.processes.terminate(c.processId, "check_timeout").catch(() => {})));
   };
@@ -535,7 +539,7 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
       const providers = isRecord(cfg.model_providers) ? cfg.model_providers : {};
       const mine = providers[DOT_CHECK_PROVIDER];
       if (cfg.model_provider !== DOT_CHECK_PROVIDER || !isRecord(mine) || mine.base_url !== fake.baseUrl) {
-        return result(false, [], `核对用的模型提供方没有生效（生效的是 ${String(cfg.model_provider)}），为了不把请求发到真的模型，没有跑核对`);
+        return fail("provider", [], `核对用的模型提供方没有生效（生效的是 ${String(cfg.model_provider)}），为了不把请求发到真的模型，没有跑核对`);
       }
       const params = buildDotThreadStartParams({
         cwd: work,
@@ -551,34 +555,34 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
       });
       const resp = await guard(b.conn.request("thread/start", params));
       if (resp.modelProvider !== undefined && resp.modelProvider !== DOT_CHECK_PROVIDER) {
-        return result(false, [], `核对线程的模型提供方是 ${resp.modelProvider}，不是假服务，没有跑核对`);
+        return fail("provider", [], `核对线程的模型提供方是 ${resp.modelProvider}，不是假服务，没有跑核对`);
       }
       const sb = checkSandbox(resp, DOT_SANDBOX_EXPECTATION);
-      if (!sb.matches) return result(false, [], `核对线程的${sb.message}`);
+      if (!sb.matches) return fail("sandbox", [], `核对线程的${sb.message}`);
       const threadId = resp.thread.id;
       const turn = await guard(b.conn.request("turn/start", { threadId, input: [{ type: "text", text: "OpenDots dotToolCheck", text_elements: [] }] }));
       const done = await b.waitNote((n) => n.method === "turn/completed" && isRecord(n.params) && isRecord(n.params.turn) && n.params.turn.id === turn.turn.id);
       const status = isRecord(done.params) && isRecord(done.params.turn) ? String(done.params.turn.status) : "?";
       const ev = evaluateRequestTools(fake.bodies, expected);
-      if (fake.bodies.length === 0) return result(false, [], "核对的这一轮 Codex 没有发出模型请求");
+      if (fake.bodies.length === 0) return fail("not_run", [], "核对的这一轮 Codex 没有发出模型请求");
       if (!ev.ok) {
         const parts = [ev.extra.length ? `多出来的工具：${ev.extra.join("、")}` : "", ev.missing.length ? `缺少 Dot 的工具：${ev.missing.join("、")}` : ""].filter(Boolean);
-        return result(false, ev.visibleTools, parts.join("；"));
+        return ev.extra.length ? fail("extra_tools", ev.visibleTools, parts.join("；"), ev.extra) : fail("dot_tools", ev.visibleTools, parts.join("；"));
       }
       if (!mcp.calls.includes(DOT_CHECK_CALL_TOOL) || !fake.callAnswered()) {
-        return result(false, ev.visibleTools, `关掉自带工具以后，Dot 的 MCP 工具 ${DOT_CHECK_CALL_TOOL} 调不通`);
+        return fail("dot_tools", ev.visibleTools, `关掉自带工具以后，Dot 的 MCP 工具 ${DOT_CHECK_CALL_TOOL} 调不通`);
       }
-      if (status !== "completed") return result(false, ev.visibleTools, `核对的这一轮没有正常结束（${status}）`);
+      if (status !== "completed") return fail("not_run", ev.visibleTools, `核对的这一轮没有正常结束（${status}）`);
       return result(true, ev.visibleTools, null);
     } finally {
       await stop(b);
     }
   } catch (e) {
-    if (stopped === "timeout" || (e instanceof CheckAborted && e.message === "timeout")) return result(false, [], `核对超时（${timeoutMs} 毫秒）`);
-    if (stopped === "abort") return result(false, [], "核对被中止（平台在关闭）");
+    if (stopped === "timeout" || (e instanceof CheckAborted && e.message === "timeout")) return fail("not_run", [], `核对超时（${timeoutMs} 毫秒）`);
+    if (stopped === "abort") return fail("not_run", [], "核对被中止（平台在关闭）");
     const msg = e instanceof Error ? e.message || e.name : String(e);
     o.logger?.warn("dotToolCheck 没跑成", { error: msg });
-    return result(false, [], `核对没跑成：${msg}`);
+    return fail("not_run", [], `核对没跑成：${msg}`);
   } finally {
     timers.clearTimeout(timer);
     o.signal?.removeEventListener("abort", onAbort);

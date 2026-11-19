@@ -130,6 +130,11 @@ export interface SupervisorDeps {
   redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
   logger?: Logger;
+  /**
+   * 会话的每个事件在转给核心之前先给它看一眼（同步）。花费记账用（proxy/spend.ts）：Codex 的花费来源和每次采样的 token
+   * 只在驱动的事件里，不落盘（m5-spec 2.15）。出错只记日志。
+   */
+  onAgentEvent?: (agentId: string, generation: number, event: AgentEvent) => void;
 }
 
 /**
@@ -291,6 +296,13 @@ export class AgentSupervisor {
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
       // 条目结束了：流式输出留着的尾巴放出来（脱敏那一层，secrets/output-redact.ts）
       if (ev.type === "item.updated" && ev.item.status !== "in_progress") this.deps.output.endItem?.(agentId, ev.item.id);
+      if (this.deps.onAgentEvent) {
+        try {
+          this.deps.onAgentEvent(agentId, generation, ev);
+        } catch (e) {
+          this.deps.logger?.warn(`会话事件的旁听出错：${agentId} #${seq} ${ev.type}：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
       this.enqueueForward(agentId, generation, ev, seq);
     });
     session.onOutput((delta) => {

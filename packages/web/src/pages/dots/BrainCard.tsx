@@ -2,7 +2,7 @@
 // Dot 详情里外部大脑的卡片（m5-spec 2.11、2.16、11.2）：进程在不在、"重试中"、大脑的版本、开线程的自检、Codex 的 dotToolCheck、
 // 花费来源、读数和它的上限，以及第 2.16 节的如实标注（哪些平台强制、哪些尽力而为）。API 大脑的 Dot 没有这张卡片。
 // 数据来自 GET /dots/:id/brain（A 块的路由，响应形状见 api/dotBrain.ts）。
-import type { Dot } from "@opendots/contracts";
+import { toolCheckAckable, type Dot } from "@opendots/contracts";
 import { ApiRequestError } from "../../api/client.ts";
 import { useDotBrain } from "../../api/dotBrain.ts";
 import type { BrainLabel, DotBrainView } from "../../api/dotBrain.ts";
@@ -44,9 +44,9 @@ function LabelTable({ labels }: { labels: readonly BrainLabel[] }) {
   );
 }
 
-/** 勾了退路、条目核对没过：一开会话就是退路模式（A 块的 inReadOnlyFallback）。 */
+/** 勾了退路、条目核对出多了自带工具：一开会话就是退路模式（A 块的 inReadOnlyFallback；核对没跑成的退路不放行）。 */
 function dotAck(v: DotBrainView): boolean {
-  return v.brain.kind === "codex" && v.brain.readOnlyCommandsAck && !!v.dotToolCheck && !v.dotToolCheck.ok;
+  return v.brain.kind === "codex" && v.brain.readOnlyCommandsAck && !!v.dotToolCheck && toolCheckAckable(v.dotToolCheck);
 }
 
 function BrainBody({ v }: { v: DotBrainView }) {
@@ -73,7 +73,13 @@ function BrainBody({ v }: { v: DotBrainView }) {
             </a>,
           ],
           ["自检", <span key="s" className={self.ok === false ? "brain-bad" : undefined}>{self.text}</span>],
-          check && ["核对", <span key="c" className={check.ok === false ? "brain-bad" : undefined}>{check.text}</span>],
+          check && [
+            "核对",
+            <span key="c" className={check.ok === false ? "brain-bad" : undefined}>
+              {check.text}
+              {check.next ? `。${check.next}` : ""}
+            </span>,
+          ],
           !!v.costLabel && ["花费", v.costLabel],
           v.usage && [
             "读数",

@@ -389,6 +389,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(options(pm));
     expect(r.message).toBeNull();
     expect(r.ok).toBe(true);
+    expect(r.failure).toBeUndefined();
     expect(r.visibleTools).toContain("list_mcp_resources");
   });
 
@@ -398,6 +399,9 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     expect(r.ok).toBe(false);
     expect(r.message).toContain("exec_command");
     expect(r.visibleTools).toContain("exec_command");
+    // 种类和多出来的工具单独记，网页写"自带工具关不干净：exec_command"（网页审查 F-04）
+    expect(r.failure).toBe("extra_tools");
+    expect(r.extraTools).toEqual(["exec_command"]);
   });
 
   it("多出一个不是 function 的工具（web_search）：不通过", async () => {
@@ -405,6 +409,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(options(pm));
     expect(r.ok).toBe(false);
     expect(r.message).toContain("web_search");
+    expect(r.failure).toBe("extra_tools");
   });
 
   it("少了一个 Dot 工具：不通过", async () => {
@@ -412,6 +417,8 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(options(pm));
     expect(r.ok).toBe(false);
     expect(r.message).toContain(`${DOT_TOOL_NAMESPACE}/dot_list`);
+    expect(r.failure).toBe("dot_tools");
+    expect(r.extraTools).toBeUndefined();
   });
 
   it("MCP 工具调不通（假 app-server 不调）：不通过", async () => {
@@ -419,6 +426,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(options(pm));
     expect(r.ok).toBe(false);
     expect(r.message).toContain("capabilities");
+    expect(r.failure).toBe("dot_tools");
   });
 
   it("提供方覆盖没生效：不开线程、不跑这一轮，记不过", async () => {
@@ -427,6 +435,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(o);
     expect(r.ok).toBe(false);
     expect(r.message).toContain("没有跑核对");
+    expect(r.failure).toBe("provider");
     expect(rec.threadStarts).toHaveLength(0);
     expect(rec.turnStarts).toBe(0);
     expect(rec.responsesPosts).toBe(0);
@@ -439,6 +448,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await runCodexDotToolCheck(o);
     expect(r.ok).toBe(false);
     expect(r.message).toContain("超时");
+    expect(r.failure).toBe("not_run");
     expect(rec.terminated.some((t) => t.processId === "proc_" + String(seq) && t.reason === "check_timeout")).toBe(true);
     expect(readdirSync(o.tmpRoot)).toEqual([]);
   });
@@ -461,6 +471,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     const r = await p;
     expect(r.ok).toBe(false);
     expect(r.message).toContain("中止");
+    expect(r.failure).toBe("not_run");
     expect(rec.terminated.some((t) => t.reason === "check_timeout")).toBe(true);
     expect(readdirSync(o.tmpRoot)).toEqual([]);
   });

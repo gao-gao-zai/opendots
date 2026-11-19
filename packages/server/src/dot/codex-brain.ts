@@ -9,12 +9,12 @@
 //   存着的结果和这次的版本、模型、配置指纹都对得上就直接用，否则重跑、落库。同一个版本和模型同时只跑一个。
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createCodexDotDriver, createDotCatalogs, type DotToolCheckRequest } from "@opendots/adapter-codex";
+import { createCodexDotDriver, createDotCatalogs, findCodexUserInstructions, type DotToolCheckRequest } from "@opendots/adapter-codex";
 import { CODEX_RUNTIME_ID, type AgentRuntime, type DotToolCheck, type ProcessManager } from "@opendots/contracts";
 import { codexBaseEnv } from "../runtime/env.ts";
 import { runCodexDotToolCheck, type CodexDotCheckOptions } from "../runtimes/codex-dot-check.ts";
 import type { BlockDeps } from "../wiring.ts";
-import type { HookedDotBrainDriver } from "./brain-hooks.ts";
+import { BrainCheckUnavailable, type HookedDotBrainDriver } from "./brain-hooks.ts";
 
 /** 测试用的替换（OpenDotsOptions.dotBrains.codex）：场景测试换成假的 app-server。 */
 export interface CodexDotBrainOverrides {
@@ -67,6 +67,36 @@ export class CodexDotToolChecker {
     void this.run(version, this.deps.settings().codex.defaultModel ?? null).catch((e: unknown) =>
       this.deps.logger.warn("Codex 的 dotToolCheck 没跑成", { version, error: String(e) }),
     );
+  }
+
+  /**
+   * "重新核对"（m5-spec 3.3）：不看存着的结论，按各个 Codex 大脑的 Dot 实际用的模型各跑一次（和驱动开线程时一样解析：
+   * Dot 选的模型，没选用 settings.codex.defaultModel，再没有让 Codex 用 config.toml 里的）。一个一个跑，每个都落库；
+   * 条目只存一份结论，有不过的最后把不过的那一份再存一次，网页看到的是要你处理的那个。
+   */
+  async recheck(): Promise<DotToolCheck> {
+    if (this.stopped) throw new BrainCheckUnavailable("平台正在关闭");
+    const rt = this.deps.store.get("agentRuntimes", CODEX_RUNTIME_ID);
+    if (!rt || !rt.enabled) throw new BrainCheckUnavailable("Codex 条目没有启用");
+    const version = rt.status.version;
+    if (rt.status.state !== "ready" || !version) throw new BrainCheckUnavailable("Codex 现在不能用（没装、没登录或者还没检测完），先在这里检测 Codex");
+    const results: DotToolCheck[] = [];
+    for (const model of this.modelsInUse()) results.push(await this.run(version, model));
+    const last = results.at(-1)!;
+    const failed = results.find((r) => !r.ok);
+    if (failed && failed !== last && !this.stopped) await this.save(failed);
+    return failed ?? last;
+  }
+
+  /** 各个 Codex 大脑的 Dot 实际用的模型（去重）；没有这种 Dot 时按设置的默认模型核对一次。 */
+  modelsInUse(): (string | null)[] {
+    const fallback = this.deps.settings().codex.defaultModel ?? null;
+    const models = new Set<string | null>();
+    for (const dot of this.deps.store.find("dots", {})) {
+      if (dot.brain.kind === "codex") models.add(dot.brain.model ?? fallback);
+    }
+    if (models.size === 0) models.add(fallback);
+    return [...models];
   }
 
   stop(): void {
@@ -211,5 +241,8 @@ export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOve
   return Object.assign(driver, {
     runtimeChanged: (rt: AgentRuntime) => checker.noteRuntime(rt),
     stop: async () => checker.stop(),
+    // Dot 的 app-server 用的就是这个 CODEX_HOME（3.1）；Codex 每一轮重新读，这里每次现查（D-314）。
+    userInstructions: () => findCodexUserInstructions(codexHome()),
+    recheckTools: () => checker.recheck(),
   });
 }

@@ -552,6 +552,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       windowsSandbox: () => winSandbox.effective(),
       baseEnv,
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
+      // Codex Agent 的花费来源（m5-spec 2.15）：开线程后读登录方式，采样带 token，花费记账（proxy/spend.ts）按它记。
+      trackSpend: true,
     });
 
   // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
@@ -715,6 +717,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         }
       },
       logger,
+      // 花费记账在后面才建；事件只在 Agent 跑起来以后才来，那时已经建好了。
+      onAgentEvent: (agentId, generation, ev) => spend.noteAgentEvent(agentId, generation, ev),
     },
     recorder,
   );

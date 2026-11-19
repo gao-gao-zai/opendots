@@ -7,7 +7,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { Clock, WebSessionStore } from "../types.ts";
 import type { ApiTokenService, ClientAuth } from "./api-tokens.ts";
 import { apiErrorResponse } from "./errors.ts";
-import { RUNTIME_COMMAND_ROUTES, RUNTIME_READ_ROUTES } from "./runtimes.ts";
+import { RUNTIME_ACTION_ROUTES, RUNTIME_COMMAND_ROUTES, RUNTIME_READ_ROUTES } from "./runtimes.ts";
 import { setStreamPolicy } from "./sse.ts";
 
 export const SESSION_COOKIE = "od_session";
@@ -250,6 +250,8 @@ function routeRules(): RouteRule[] {
   for (const p of [...READ_ROUTES, ...RUNTIME_READ_ROUTES]) out.push({ methods: GET, re: pathRe(p), access: "read" });
   // 会联网、可能花钱的探测（试搜、列远程 MCP 的工具）：管理档（m5-spec 5.2 最后一行）
   for (const r of PROBE_ROUTES) out.push({ methods: [r.method], re: pathRe(r.path), access: "admin" });
+  // 外部智能体条目的写接口不是命令的那几个（重新核对）：和条目的命令一样只认网页
+  for (const r of RUNTIME_ACTION_ROUTES) out.push({ methods: [r.method], re: pathRe(r.path), access: "web" });
   rules = out;
   return rules;
 }

@@ -14,7 +14,7 @@ import type { AgentPreset, AgentRuntime, Dot, DotBrain } from "@opendots/contrac
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
-import { useRuntimes } from "../../api/runtimes.ts";
+import { useRuntimeUserInstructions, useRuntimes } from "../../api/runtimes.ts";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
@@ -25,7 +25,7 @@ import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
 import { brainText, dotRole, preset as presetLabel, presetMeaning } from "../../i18n/zh.ts";
 import { CreateFooter, SaveFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
-import { brainEffortOptions, brainModelOptions, brainRuntimeHint, brainRuntimeOptions } from "./brainForm.ts";
+import { brainEffortOptions, brainModelOptions, brainRuntimeHint, brainRuntimeOptions, brainUserInstructionsHint } from "./brainForm.ts";
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
@@ -157,6 +157,8 @@ function BrainSection({
     update({ brainKind: k, runtimeId: first?.id ?? "", brainModel: "", brainEffort: "" });
   };
   const runtimeError = errorOf("runtimeId");
+  const userInstructions = useRuntimeUserInstructions(kind === "codex" && form.runtimeId ? form.runtimeId : null);
+  const uiHint = brainUserInstructionsHint(kind, userInstructions.data?.userInstructions);
   return (
     <Section title={brainText.formTitle} desc={brainText.formDesc}>
       <div className="set-stack">
@@ -185,7 +187,19 @@ function BrainSection({
                       type="radio"
                       name="brain-runtime"
                       label={o.name}
-                      hint={brainRuntimeHint(o)}
+                      hint={
+                        o.reason && o.fix ? (
+                          // 用不了的写原因，后面给去条目卡片处理的链接（网页审查 FORM-1）
+                          <>
+                            {o.reason}{" "}
+                            <a className="link" href={o.fix.href}>
+                              {o.fix.label}
+                            </a>
+                          </>
+                        ) : (
+                          brainRuntimeHint(o)
+                        )
+                      }
                       disabled={!!o.reason && o.id !== form.runtimeId}
                       checked={form.runtimeId === o.id}
                       onChange={() => {
@@ -232,6 +246,11 @@ function BrainSection({
                 error={errorOf("brainContextWindow")}
               />
             </FormRows>
+            {uiHint && (
+              <div className="notice brain-user-instructions">
+                <p>{uiHint}</p>
+              </div>
+            )}
             {picked?.subscription && (
               <div className="notice danger brain-terms">
                 <p>{brainText.subscriptionTerms}</p>

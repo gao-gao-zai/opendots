@@ -4,6 +4,8 @@ import {
   PATROL_MIN_INTERVAL_MIN,
   newSessionBrainFields,
   patrolIntervalProblem,
+  toolCheckAckable,
+  toolCheckProblemText,
   type Dot,
   type DotBrain,
   type DotPauseReason,
@@ -84,7 +86,7 @@ export function checkPatrolForBrain(d: Draft, intervalMin: number | null, brain:
  * 外部大脑的条目（m5-spec 2.1、3.3）：存在、不是 ACP、种类和 kind 一致、已启用；Codex 还要这个版本的 dotToolCheck
  * 核对过而且通过（失败即关闭）。核对结果按 Codex 的默认模型记；Dot 用别的模型时，驱动开线程前按那个模型再核对一次。
  * D-308 的退路（第 16 节第 23 题、D-310、D-311）：你给这个 Dot 勾了"我知道它可能执行只读命令"（readOnlyCommandsAck）时，
- * 核对过、没通过的 Codex 也能选（第 11.2 节：不置灰，要勾选）；没核对过、版本对不上的照样不能选。
+ * 核对过、多出了自带工具的 Codex 也能选（第 11.2 节：不置灰，要勾选）；没核对过、版本对不上、核对没跑成的照样不能选。
  */
 export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   const rt = runtimeOf(d, brain.runtimeId);
@@ -98,8 +100,10 @@ export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   if (!check || check.version !== version) {
     reject("invalid_state", `Codex ${version ?? "（版本未知）"} 还没有核对过自带工具能不能关干净，请先在条目页"重新核对"`);
   }
-  if (!check.ok && !brain.readOnlyCommandsAck) {
-    reject("invalid_state", `Codex ${version ?? ""} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`);
+  // 退路只放行"多出了自带工具"的结论；没跑成、Dot 的工具不对的等于没核对过（A 块收尾，网页审查 F-04）
+  if (!check.ok && !(brain.readOnlyCommandsAck && toolCheckAckable(check))) {
+    const next = toolCheckAckable(check) ? "" : `，请先在条目页"重新核对"`;
+    reject("invalid_state", `${toolCheckProblemText(check, version)}${next}`);
   }
 }
 
@@ -397,14 +401,26 @@ export const dotHandlers: H = {
       // 自带工具被调用了（m5-spec 2.9）：说明自带工具没关干净，单独一种通知。
       const brain = dot.brain.kind === "codex" ? "Codex" : dot.brain.kind === "claude" ? "Claude" : "大脑";
       const tool = p.builtinTool ? oneLine(p.builtinTool, 60) : "";
-      notify(
-        d,
-        "dot_builtin_tool",
-        `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
-        `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
-          `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
-        { dotId: dot.id },
-      );
+      if (p.builtinInferred === true) {
+        // 按采样边界推断出来的（没有条目，m5-spec 2.16、3.3）：分不清自带工具真跑了还是模型调了不存在的工具，照实写。
+        notify(
+          d,
+          "dot_builtin_tool",
+          `${dot.name}：${brain} 在一轮里调用了一个看不见的工具`,
+          `${brain} 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具，平台分不清），平台已经打断这一轮、暂停了 Dot。` +
+            `如果是自带工具，看出来时它已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+          { dotId: dot.id },
+        );
+      } else {
+        notify(
+          d,
+          "dot_builtin_tool",
+          `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
+          `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
+            `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+          { dotId: dot.id },
+        );
+      }
     } else if (p.reason === "account_limit") {
       const when = pausedUntil ? `，${pausedUntil} 自动恢复` : "，额度恢复后点继续";
       notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}${when}。没送出的消息都留着。`, { dotId: dot.id });
