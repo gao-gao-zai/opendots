@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   SdkAccountInfo,
+  SdkContextUsage,
   SdkInitializeResponse,
   SdkInterruptResponse,
   SdkMessage,
@@ -93,13 +94,26 @@ export class FakeQuery implements SdkQuery {
   account: SdkAccountInfo = { tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" };
   initError: Error | null = null;
   closed = false;
+  /** 推进来一条消息时调用（Dot 测试用它模拟 CLI 的回应）。 */
+  onPush: ((m: SdkUserMessageIn) => void) | null = null;
+  /** getContextUsage({detail: "summary"}) 的返回；调用记在 contextUsageCalls。 */
+  contextUsage: SdkContextUsage = { maxTokens: 200_000, rawMaxTokens: 200_000, autoCompactThreshold: 167_000, isAutoCompactEnabled: true, totalTokens: 1200 };
+  readonly contextUsageCalls: unknown[] = [];
   private readonly chan = new Channel<SdkMessage>();
 
   constructor(prompt: AsyncIterable<SdkUserMessageIn>, options: SdkOptions) {
     this.options = options;
     void (async () => {
-      for await (const m of prompt) this.pushed.push(m);
+      for await (const m of prompt) {
+        this.pushed.push(m);
+        this.onPush?.(m);
+      }
     })();
+  }
+
+  async getContextUsage(opts: { detail: "summary" }): Promise<SdkContextUsage> {
+    this.contextUsageCalls.push(opts);
+    return this.contextUsage;
   }
 
   emit(m: SdkMessage): void {

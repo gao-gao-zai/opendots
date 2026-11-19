@@ -6,6 +6,13 @@ import { fileURLToPath } from "node:url";
 export * from "./protocol.ts";
 export { RUNNER_VERSION } from "./runner.ts";
 
+// 给 testkit 的假 runner 用的纯函数（m5-spec 12.1）：照真的 runner 校验 Dot 的参数、拼 query 参数、核对 init、拼消息，
+// 这样假 runner 记下的东西就是真的拼法。都不碰 SDK。
+export { validateDotOpen, validateOneshot } from "./runner.ts";
+export { buildDotQueryOptions, buildOneshotOptions, checkDotInit, type InitCheckFailure } from "./options.ts";
+export { composedUserMessage, plainUserMessage, steerUserMessage } from "./messages.ts";
+export type { SdkMessage, SdkOptions, SdkUserMessageIn } from "./sdk-types.ts";
+
 /** runner 的入口文件（核心用 `node <它> --sdk <SDK 入口>` 启动，m4-spec 5.3）。 */
 export const CLAUDE_RUNNER_ENTRY: string = fileURLToPath(new URL("./main.ts", import.meta.url));
 

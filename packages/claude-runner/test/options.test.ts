@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MIT
 // query 参数的构造（m4-spec 5.5、3.2、12.3 第 1 项）。
 import { describe, expect, it } from "vitest";
-import { ALWAYS_DISALLOWED_TOOLS, buildClaudeEnv, buildQueryOptions, CLAUDE_MD_HINT, disallowedToolsFor, permissionModeFor } from "../src/options.ts";
+import {
+  ALWAYS_DISALLOWED_TOOLS,
+  buildClaudeEnv,
+  buildDotEnv,
+  buildQueryOptions,
+  checkDotInit,
+  CLAUDE_MD_HINT,
+  disallowedToolsFor,
+  dotDisallowedTools,
+  isDotForbiddenEnv,
+  permissionModeFor,
+} from "../src/options.ts";
 import { openParams } from "./replay.ts";
 
 const canUseTool = async () => ({ behavior: "allow" as const });
@@ -34,7 +45,7 @@ describe("buildQueryOptions", () => {
     expect(o.resume).toBe("sess-old");
     expect(o.sessionId).toBeUndefined();
     expect(o.pathToClaudeCodeExecutable).toBeUndefined();
-    expect(o.mcpServers.opendots).toBeDefined();
+    expect(o.mcpServers?.opendots).toBeDefined();
     expect(o.canUseTool).toBe(canUseTool);
   });
 
@@ -132,5 +143,67 @@ describe("buildClaudeEnv", () => {
     const env = buildClaudeEnv(openParams({ env: { PATH: "/bin", IS_SANDBOX: "1", CLAUDE_CONFIG_DIR: "/elsewhere" } }), true);
     expect(env.IS_SANDBOX).toBeUndefined();
     expect(env.CLAUDE_CONFIG_DIR).toBe("/data/agents/abc/claude");
+  });
+});
+
+describe("Dot 模式的环境变量和 init 核对（m5-spec 4.3、4.4）", () => {
+  const input = {
+    env: {
+      PATH: "/bin",
+      DISABLE_COMPACT: "1",
+      CLAUDE_CODE_SLEEP_COMPACT_X: "1",
+      CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL: "5m",
+      DISABLE_PROMPT_CACHING: "1",
+      ENABLE_PROMPT_CACHING_1H: "1",
+      IS_SANDBOX: "1",
+    },
+    auth: "api_key" as const,
+    tmpDir: null,
+    configDir: "/c",
+    modelApi: null,
+    clientApp: "opendots/x",
+  };
+
+  it("buildDotEnv：加两个禁用变量和缓存时长，去掉关压缩、盖过缓存的；缓存时长只认 1h、5m", () => {
+    const env = buildDotEnv(input, "1h");
+    expect(env).toMatchObject({ PATH: "/bin", CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1", ENABLE_TOOL_SEARCH: "false", CLAUDE_CODE_PROMPT_CACHE_TTL: "1h", CLAUDE_CONFIG_DIR: "/c" });
+    for (const k of Object.keys(input.env)) if (k !== "PATH") expect(env[k]).toBeUndefined();
+    for (const k of Object.keys(env)) if (k !== "CLAUDE_CODE_PROMPT_CACHE_TTL") expect(isDotForbiddenEnv(k)).toBe(false);
+    expect(() => buildDotEnv(input, "1H" as "1h")).toThrow();
+    expect(() => buildDotEnv(input, "3600" as "1h")).toThrow();
+    expect(buildDotEnv(input, "5m").CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("5m");
+  });
+
+  it("dotDisallowedTools：核心给的在前，并上 22 个自带工具和一直禁用的 12 个，去重", () => {
+    const list = dotDisallowedTools(["Bash", "Foo"]);
+    expect(list.slice(0, 2)).toEqual(["Bash", "Foo"]);
+    expect(new Set(list).size).toBe(list.length);
+    expect(dotDisallowedTools([])).toHaveLength(24);
+  });
+
+  it("checkDotInit：工具多了、清单缺了、权限模式不对、MCP 没连上都不过", () => {
+    const allowed = new Set(["mcp__opendots_dot__a"]);
+    const init = (o: Record<string, unknown>) => ({
+      type: "system",
+      subtype: "init",
+      tools: ["mcp__opendots_dot__a"],
+      permissionMode: "dontAsk",
+      mcp_servers: [{ name: "opendots_dot", status: "connected" }],
+      ...o,
+    });
+    expect(checkDotInit(init({}), allowed, "opendots_dot")).toBeNull();
+    expect(checkDotInit(init({ tools: [] }), allowed, "opendots_dot")).toBeNull();
+    expect(checkDotInit(init({ tools: ["mcp__opendots_dot__a", "Read"] }), allowed, "opendots_dot")).toMatchObject({
+      code: "dot_tools_not_locked",
+      message: expect.stringContaining("Read"),
+    });
+    expect(checkDotInit(init({ tools: undefined }), allowed, "opendots_dot")?.code).toBe("dot_tools_not_locked");
+    expect(checkDotInit(init({ tools: ["mcp__opendots_dot__a", 3] }), allowed, "opendots_dot")?.code).toBe("dot_tools_not_locked");
+    expect(checkDotInit(init({ permissionMode: "bypassPermissions" }), allowed, "opendots_dot")?.code).toBe("dot_tools_not_locked");
+    expect(checkDotInit(init({ mcp_servers: [{ name: "opendots_dot", status: "pending" }] }), allowed, "opendots_dot")?.code).toBe("mcp_not_connected");
+    expect(checkDotInit(init({ mcp_servers: [] }), allowed, "opendots_dot")?.code).toBe("mcp_not_connected");
+    // oneshot.run：不挂 MCP，工具必须为空
+    expect(checkDotInit(init({ tools: [], mcp_servers: [] }), new Set(), null)).toBeNull();
+    expect(checkDotInit(init({ tools: ["mcp__opendots_dot__a"], mcp_servers: [] }), new Set(), null)?.code).toBe("dot_tools_not_locked");
   });
 });
