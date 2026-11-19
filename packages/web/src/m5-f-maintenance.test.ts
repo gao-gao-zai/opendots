@@ -8,7 +8,7 @@ import { ApiRequestError } from "./api/client.ts";
 import type { ActiveRelocation } from "./api/dataDir.ts";
 import { qk } from "./api/keys.ts";
 import { GATE_POLL_MS, gatePollInterval, reopened } from "./pages/gate/gate.ts";
-import { MaintenancePage, MaintenanceView, maintenanceState, maintenanceText, restartingText } from "./pages/gate/MaintenancePage.tsx";
+import { MaintenancePage, MaintenanceView, disconnectedText, exitedText, maintenanceState, maintenanceText, restartingText } from "./pages/gate/MaintenancePage.tsx";
 import { dataDirView } from "./test/fixtures.ts";
 import { ssr } from "./test/ssr.ts";
 
@@ -39,11 +39,30 @@ describe("显示什么", () => {
       failed: true,
       to: "/home/u/.opendots",
     });
+    expect(maintenanceState(dataDirView({ relocation: active({ phase: "switching" }) }), offline)).toMatchObject({ kind: "restarting", failed: false });
     expect(maintenanceState(dataDirView(), null)).toEqual({ kind: "starting" });
     expect(maintenanceState(undefined, null)).toEqual({ kind: "starting" });
     expect(maintenanceState(undefined, offline)).toEqual({ kind: "offline" });
     expect(restartingText({ failed: false, to: "/data/opendots" })).toBe("已经搬到 /data/opendots，正在用新位置重启。");
     expect(restartingText({ failed: true, to: "/home/u/.opendots" })).toContain("没搬成，正在原来的位置");
+  });
+
+  it("别的阶段断线不说已经搬到新位置（审查 F-01）：停下、复制、核对、放主密钥时只说断开了、搬家还没完成、数据还在原处", () => {
+    for (const phase of ["quiescing", "copying", "verifying", "master_key"] as const) {
+      const s = maintenanceState(dataDirView({ relocation: active({ phase }) }), offline);
+      expect(s).toEqual({ kind: "disconnected", from: "/home/u/.opendots", phase });
+    }
+    const text = disconnectedText({ from: "/home/u/.opendots", phase: "copying" });
+    expect(text).toContain("和服务断开了，搬家还没完成");
+    expect(text).toContain("数据还在原来的位置 /home/u/.opendots");
+    expect(text).not.toContain("已经搬到");
+  });
+
+  it("出了收拾不了的意外、服务退出了（exiting）：连着、断开都说已经退出，要你重新启动", () => {
+    const exiting = dataDirView({ relocation: active({ phase: "exiting", error: "磁盘满了" }) });
+    expect(maintenanceState(exiting, null)).toEqual({ kind: "exited", error: "磁盘满了" });
+    expect(maintenanceState(exiting, offline)).toEqual({ kind: "exited", error: "磁盘满了" });
+    expect(exitedText("磁盘满了")).toContain("OpenDots 已经退出，不会自己重启。重新启动它");
   });
 
   it("自动重连：关口没开时每秒重拉 /system，开着或者服务退出了不拉；从别的关口变回 open 才整个重拉", () => {
@@ -85,8 +104,23 @@ describe("维护中页", () => {
     const starting = ssr()(createElement(MaintenanceView, { state: { kind: "starting" } }));
     expect(starting).toContain(maintenanceText.starting);
     expect(starting).toContain(maintenanceText.startingBody);
+    expect(starting).not.toContain("解锁");
     const off = ssr()(createElement(MaintenanceView, { state: { kind: "offline" } }));
+    expect(off).toContain(maintenanceText.offlineTitle);
+    expect(off).not.toContain(maintenanceText.starting);
     expect(off).toContain(maintenanceText.offline);
     expect(off).toContain(maintenanceText.reconnect);
+    expect(off).not.toContain(maintenanceText.longOffline);
+  });
+
+  it("连不上超过 30 秒补一句可能已经退出了；退出了的不再让你等", () => {
+    const off = ssr()(createElement(MaintenanceView, { state: { kind: "offline" }, longOffline: true }));
+    expect(off).toContain(maintenanceText.longOffline);
+    const cut = ssr()(createElement(MaintenanceView, { state: { kind: "disconnected", from: "/home/u/.opendots", phase: "copying" }, longOffline: true }));
+    expect(cut).toContain(maintenanceText.disconnected);
+    expect(cut).toContain(maintenanceText.longOfflineMoving);
+    const exited = ssr()(createElement(MaintenanceView, { state: { kind: "exited", error: null }, longOffline: true }));
+    expect(exited).toContain(maintenanceText.exited);
+    expect(exited).not.toContain(maintenanceText.longOffline);
   });
 });

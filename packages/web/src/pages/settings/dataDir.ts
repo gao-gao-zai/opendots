@@ -76,6 +76,7 @@ export const PHASE_TEXT: Record<RelocationPhase, string> = {
   restarting: "正在用新位置重启",
   failed: "没搬成，正在原地重启",
   crashed: "中途出了意外",
+  exiting: "出了意外，OpenDots 正在退出：要你重新启动它",
 };
 
 /** 停下、复制、核对的时候能取消（10.3）。 */

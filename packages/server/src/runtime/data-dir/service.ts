@@ -95,7 +95,8 @@ interface RunningMove {
   moveId: string;
   from: string;
   to: string;
-  phase: RelocationPhase | "crashed";
+  /** exiting：收拾不了的意外，服务正在退出、不会自己重启（网页据此提示你重新启动 OpenDots，审查 F-01）。 */
+  phase: RelocationPhase | "crashed" | "exiting";
   copiedBytes: number;
   totalBytes: number;
   error: string | null;
@@ -558,8 +559,9 @@ export class DataDirService {
           run.error = e.message;
           return;
         }
-        // 收拾不了的意外（切换出错又撤不回去）：退出，下次启动按搬家记录处理
-        run.phase = "failed";
+        // 收拾不了的意外（切换出错又撤不回去）：退出，下次启动按搬家记录处理。阶段写 exiting（不是 failed：failed 会原地重启），
+        // 网页最后看到它就知道服务已经退出、要你重新启动（审查 F-01）
+        run.phase = "exiting";
         run.error = errMsg(e);
         logger.error("搬家出了意外，OpenDots 退出；下次启动会按搬家记录补完或回滚", { moveId, error: e });
         ctx.requestExit(`搬家出了意外：${errMsg(e)}`);

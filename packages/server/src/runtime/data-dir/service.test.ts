@@ -254,6 +254,30 @@ describe("网页搬家（10.2、10.3）", { timeout: 30_000 }, () => {
     expect(r.status).toBe(409);
   });
 
+  it("切换以后出了收拾不了的意外：阶段是 exiting（不是 failed），请求退出，不原地重启", async () => {
+    const e = env();
+    const A = join(e.root, "a");
+    const B = join(e.root, "b");
+    const a = makeApp(e, A, {
+      hooks: {
+        relocate: {
+          crash: (point) => {
+            if (point === "after_switched") throw new Error("磁盘满了");
+          },
+        },
+      },
+    });
+    await a.start();
+    const cookie = await pair(a);
+    const r = await call(a, "POST", "/api/v1/data-dir/relocate", { cookie, body: { target: B, acceptWarnings: [] } });
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    await a.dataDirService.relocationSettled();
+    expect(e.exits).toHaveLength(1);
+    expect(e.exits[0]).toContain("磁盘满了");
+    const v = await call(a, "GET", "/api/v1/data-dir", { cookie });
+    expect(v.json.relocation).toMatchObject({ active: true, phase: "exiting", error: "磁盘满了" });
+  });
+
   it("删旧目录：MOVED-TO.json 不是这次的不删；有别的 OpenDots 在用旧目录不删", async () => {
     const e = env();
     const A = join(e.root, "a");
