@@ -68,7 +68,9 @@ export function createBrowserServices(queryClient: QueryClient): Services {
       return true;
     },
   });
-  notifier = createBrowserNotifier(queryClient, () => live.isLive(), toasts);
+  // 设置常驻缓存：系统通知按服务端的开关弹（m5-spec 8.2），事件写进来的 settings 也不能过五分钟就被清掉
+  queryClient.setQueryDefaults(qk.settings(), { gcTime: Infinity });
+  notifier = createBrowserNotifier(queryClient, api, () => live.isLive(), toasts);
   // 断线重连回到 live（比如服务重启过）：关口可能变了（口令模式重启后是 locked），重新拉 GET /system，
   // App 的 useGateNotice 看到变成 locked 时弹"密钥库已锁定"（第 8.2 节）。第一次 live 由 onFirstSync 整个重拉。
   let wasLive = false;

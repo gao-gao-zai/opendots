@@ -6,10 +6,11 @@
 //   失去焦点时擦掉；别的标签页看它是不是 5 秒内续过，判断"有 OpenDots 标签页在前台"（第 8.2 节前台时不弹）。
 import type { QueryClient } from "@tanstack/react-query";
 import type { Agent, DotListItem, Notification as InboxNotification, Request, Settings } from "@opendots/contracts";
-import { qk } from "../api/keys.ts";
+import type { ApiClient } from "../api/client.ts";
+import { qk, settingsQuery } from "../api/keys.ts";
 import type { ListPage } from "../api/keys.ts";
 import { Notifier } from "./notifier.ts";
-import type { KeyValueStorage, NotifyCandidate, NotifyShown, PermissionState } from "./notifier.ts";
+import type { KeyValueStorage, NotifierDeps, NotifyCandidate, NotifyShown, PermissionState } from "./notifier.ts";
 import { navigate } from "./router.ts";
 import { createStore } from "./store.ts";
 import type { Store } from "./store.ts";
@@ -123,7 +124,18 @@ export function knownInCache(queryClient: QueryClient, c: NotifyCandidate): bool
   return false;
 }
 
-export function createBrowserNotifier(queryClient: QueryClient, isLive: () => boolean, toasts: ToastStore): Notifier {
+/**
+ * 通知器读设置的两条路：先看缓存（GET /settings 的查询 gcTime 是 Infinity，App 里常驻挂着），没有就去服务端拉一次
+ * （m5-spec 8.2：开关存在服务端；8.3：只显示种类）。拉不到时通知器不弹，不退回默认值。
+ */
+export function notifySettingsSource(queryClient: QueryClient, api: ApiClient): Pick<NotifierDeps, "settings" | "loadSettings"> {
+  return {
+    settings: () => queryClient.getQueryData<Settings>(qk.settings())?.notify,
+    loadSettings: async () => (await queryClient.fetchQuery(settingsQuery(api))).notify,
+  };
+}
+
+export function createBrowserNotifier(queryClient: QueryClient, api: ApiClient, isLive: () => boolean, toasts: ToastStore): Notifier {
   const isLeader = electLeader();
   const storage = safeStorage();
   const tab = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random());
@@ -141,7 +153,7 @@ export function createBrowserNotifier(queryClient: QueryClient, isLive: () => bo
   };
   return new Notifier({
     isLive,
-    settings: () => queryClient.getQueryData<Settings>(qk.settings())?.notify,
+    ...notifySettingsSource(queryClient, api),
     dotName,
     agentName,
     known: (c) => knownInCache(queryClient, c),

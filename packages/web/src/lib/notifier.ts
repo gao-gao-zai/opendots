@@ -178,6 +178,8 @@ export function shownOf(c: NotifyCandidate, settings: NotifySettings, dotName: (
 }
 
 export type NotifyAction = "none" | "system" | "toast";
+/** offer 的结果：deferred 是缓存里没有设置，先去拉，拉到了再决定（Notifier.settled 等它做完）。 */
+export type OfferResult = NotifyAction | "deferred";
 export type PermissionState = NotificationPermission | "unsupported";
 
 export interface FocusState {
@@ -245,7 +247,14 @@ export function markSeen(storage: KeyValueStorage | null, memory: string[], tag:
 
 export interface NotifierDeps {
   isLive(): boolean;
+  /** 缓存里的 settings.notify；还没拉过（或者被清掉了）时是 undefined。 */
   settings(): NotifySettings | undefined;
+  /**
+   * 缓存里没有设置时先去服务端拉一次（m5-spec 8.2：开关存在服务端，所有浏览器共用）。拉到了再决定弹不弹；
+   * 拉不到就不弹（不退回默认值：你关掉的分类、"只显示种类"都在服务端，猜错了会把正文弹出去）。
+   * 不给时（测试）退回默认值。
+   */
+  loadSettings?(): Promise<NotifySettings>;
   dotName(id: string): string | null;
   agentName(id: string): string | null;
   /** 这一条在事件来之前就已经在缓存里（已经知道的待处理请求、未读通知）：不是新出现的。 */
@@ -278,7 +287,7 @@ export class Notifier {
   /**
    * 事件流的每个事件都过一遍：要在事件改缓存之前调（known 看的是事件来之前的缓存）。回放的在这里挡掉。
    */
-  handleEvent(event: StoredEvent): NotifyAction {
+  handleEvent(event: StoredEvent): OfferResult {
     if (!this.deps.isLive()) return "none";
     const c = candidateOf(event, (id) => this.deps.agentName(id));
     if (!c || this.deps.known(c)) return "none";
@@ -286,16 +295,31 @@ export class Notifier {
   }
 
   /** GET /system 的关口（App 里的 useGateNotice 调）：从别的状态变成 locked 时弹一次"密钥库已锁定"。 */
-  noteGate(gate: string | undefined, seq: number | null): NotifyAction {
+  noteGate(gate: string | undefined, seq: number | null): OfferResult {
     const prev = this.lastGate;
     this.lastGate = gate ?? "open";
     if (gate !== "locked" || prev === undefined || prev === "locked") return "none";
     return this.offer(vaultLockedCandidate(seq));
   }
 
-  offer(c: NotifyCandidate): NotifyAction {
+  /** 缓存里没有设置、去拉的那几条（测试等它们弹完）。 */
+  settled: Promise<unknown> = Promise.resolve();
+
+  offer(c: NotifyCandidate): OfferResult {
     const d = this.deps;
-    const settings = d.settings() ?? DEFAULT_SETTINGS.notify;
+    const cached = d.settings();
+    if (cached) return this.offerWith(c, cached);
+    if (!d.loadSettings) return this.offerWith(c, DEFAULT_SETTINGS.notify);
+    const pending = d.loadSettings().then(
+      (s) => this.offerWith(c, s),
+      () => "none" as const,
+    );
+    this.settled = Promise.all([this.settled, pending]);
+    return "deferred";
+  }
+
+  private offerWith(c: NotifyCandidate, settings: NotifySettings): NotifyAction {
+    const d = this.deps;
     const action = decide(c.category, settings, { focused: d.focused(), otherFocused: d.otherFocused(), permission: d.permission() });
     if (action === "none") return "none";
     // 系统通知只由负责的标签页弹；页内提示只有有焦点的那个标签页会走到这里。两种都按编号全局去重。

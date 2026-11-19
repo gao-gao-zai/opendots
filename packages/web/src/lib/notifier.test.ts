@@ -5,7 +5,8 @@ import { DEFAULT_SETTINGS } from "@opendots/contracts";
 import type { AgentTurn, Delivery, StoredEvent } from "@opendots/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { qk } from "../api/keys.ts";
-import { knownInCache, otherTabFocused, FOCUS_KEY, FOCUS_STALE_MS, pushToast, createToastStore, dropToast, TOAST_MAX } from "./browserNotifier.ts";
+import type { ApiClient } from "../api/client.ts";
+import { knownInCache, notifySettingsSource, otherTabFocused, FOCUS_KEY, FOCUS_STALE_MS, pushToast, createToastStore, dropToast, TOAST_MAX } from "./browserNotifier.ts";
 import {
   BODY_MAX,
   INFORMATIONAL_KINDS,
@@ -159,6 +160,7 @@ describe("去重：localStorage 里最近 500 个已弹编号", () => {
 
 interface Harness {
   notifier: Notifier;
+  deps: NotifierDeps;
   shown: NotifyShown[];
   toasts: NotifyShown[];
   opened: string[];
@@ -168,7 +170,7 @@ interface Harness {
 
 function harness(storage: KeyValueStorage = memStorage()): Harness {
   const state: Harness["state"] = { live: true, focused: false, otherFocused: false, leader: true, permission: "granted", settings: N, known: new Set() };
-  const h: Omit<Harness, "notifier"> = { shown: [], toasts: [], opened: [], clicks: [], state };
+  const h: Omit<Harness, "notifier" | "deps"> = { shown: [], toasts: [], opened: [], clicks: [], state };
   const deps: NotifierDeps = {
     isLive: () => state.live,
     settings: () => state.settings,
@@ -187,7 +189,7 @@ function harness(storage: KeyValueStorage = memStorage()): Harness {
     toast: (n) => h.toasts.push(n),
     open: (href) => h.opened.push(href),
   };
-  return { ...h, notifier: new Notifier(deps) };
+  return { ...h, deps, notifier: new Notifier(deps) };
 }
 
 describe("通知器", () => {
@@ -259,6 +261,49 @@ describe("通知器", () => {
     expect(h.shown[0]).toMatchObject({ tag: "vault-locked:12", title: "密钥库已锁定" });
     expect(h.notifier.noteGate("locked", 12)).toBe("none");
     expect(vaultLockedCandidate(null).tag).toBe("vault-locked:0");
+  });
+
+  it("缓存里没有设置：先去服务端拉，按拉到的设置弹（服务端 kindOnly=true 时正文为空）", async () => {
+    const qc = new QueryClient();
+    const gets: string[] = [];
+    const api = {
+      get: async (path: string) => {
+        gets.push(path);
+        return { ...DEFAULT_SETTINGS, notify: { ...DEFAULT_SETTINGS.notify, kindOnly: true } };
+      },
+    } as unknown as ApiClient;
+    const h = harness();
+    const source = notifySettingsSource(qc, api);
+    const notifier = new Notifier({ ...h.deps, ...source });
+    expect(qc.getQueryData(qk.settings())).toBeUndefined();
+    expect(notifier.handleEvent(reqEvent({ id: "req_k", title: "要执行 rm -rf build" }))).toBe("deferred");
+    await notifier.settled;
+    expect(gets).toEqual(["/settings"]);
+    expect(h.shown).toEqual([{ tag: "req_k", title: "Agent 审批 · 前端 Dot", body: "", href: "#/inbox" }]);
+    // 拉到的设置进了缓存：下一条直接用，不再拉
+    expect(notifier.handleEvent(reqEvent({ id: "req_k2", title: "第二条" }))).toBe("system");
+    expect(h.shown[1]!.body).toBe("");
+    expect(gets).toHaveLength(1);
+  });
+
+  it("缓存里没有设置、服务端关了这一类：不弹；拉不到设置时也不弹（不退回默认值）", async () => {
+    const qc = new QueryClient();
+    const off = { ...DEFAULT_SETTINGS, notify: { ...DEFAULT_SETTINGS.notify, pendingRequests: false } };
+    const h = harness();
+    const n1 = new Notifier({ ...h.deps, ...notifySettingsSource(qc, { get: async () => off } as unknown as ApiClient) });
+    expect(n1.handleEvent(reqEvent({ id: "req_off" }))).toBe("deferred");
+    await n1.settled;
+    expect(h.shown).toEqual([]);
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const failing = {
+      get: async () => {
+        throw new Error("连不上");
+      },
+    } as unknown as ApiClient;
+    const n2 = new Notifier({ ...h.deps, ...notifySettingsSource(qc2, failing) });
+    expect(n2.handleEvent(reqEvent({ id: "req_fail" }))).toBe("deferred");
+    await n2.settled;
+    expect(h.shown).toEqual([]);
   });
 });
 
