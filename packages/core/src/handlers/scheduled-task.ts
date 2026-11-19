@@ -5,7 +5,6 @@
 // seq 每次触发、改时间、暂停、恢复都加一，所以同一次到点只投一次（不变量 19）。
 import {
   SCHEDULE_PENDING_REQUESTS_MAX,
-  clientCommandTokenId,
   type Command,
   type CommandOf,
   type Delivery,
@@ -51,13 +50,10 @@ export function scheduleGraceMs(watchdogIntervalSec: number): number {
 
 /**
  * 外部程序令牌写的：记下令牌编号（m5-spec 7.3）。网页上写的为 null。
- * D 块合并后，decide 把 actor=client 的命令改写成 actor=user 再交给处理函数，发出方只记在草稿上（d.viaClient {tokenId, name}）；
- * 合并前 Draft 上还没有这个字段，先按结构读它，读不到再看 actor。D 合并到 main 之后改成 `d.viaClient?.tokenId ?? null`（见交接说明）。
+ * decide 把 actor=client 的命令改写成 actor=user 再交给处理函数，发出方只记在草稿上（d.viaClient {tokenId, name}）。
  */
-function viaTokenOf(d: Draft, cmd: Command): string | null {
-  const via = (d as unknown as { viaClient?: { tokenId: string } | null }).viaClient;
-  if (via) return via.tokenId;
-  return cmd.actor === "client" ? clientCommandTokenId(cmd.commandId) : null;
+function viaTokenOf(d: Draft): string | null {
+  return d.viaClient?.tokenId ?? null;
 }
 
 function resolveTimezone(raw: string | undefined): string {
@@ -415,7 +411,7 @@ export const scheduledTaskHandlers: H = {
       checkActiveLimit(d, dot.id);
       const t = newTask(d, dot, { title, instruction, schedule, timezone, catchUp }, {
         author: edited ? "user" : "dot",
-        viaTokenId: edited ? viaTokenOf(d, cmd) : null,
+        viaTokenId: edited ? viaTokenOf(d) : null,
         createdBy: "dot",
         requestId: r.id,
       });
@@ -455,7 +451,7 @@ export const scheduledTaskHandlers: H = {
     checkActiveLimit(d, dot.id);
     const t = newTask(d, dot, { title, instruction, schedule, timezone, catchUp: p.catchUp }, {
       author: "user",
-      viaTokenId: viaTokenOf(d, cmd),
+      viaTokenId: viaTokenOf(d),
       createdBy: "user",
       requestId: null,
     });
@@ -495,7 +491,7 @@ export const scheduledTaskHandlers: H = {
       status,
       nextRunAt: status === "ended" ? null : next,
       seq: t.seq + 1,
-      ...(instructionChanged ? { author: "user" as const, viaTokenId: viaTokenOf(d, cmd) } : {}),
+      ...(instructionChanged ? { author: "user" as const, viaTokenId: viaTokenOf(d) } : {}),
       updatedAt: d.now,
     });
     noticeToDot(d, after, `用户改了你的定时任务 ${after.id}「${oneLine(after.title, 120)}」：${whenText(after)}。`);
