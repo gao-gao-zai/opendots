@@ -98,7 +98,8 @@ export function budgetOnPause(d: Draft, dot: Dot, p: PausePayload): void {
   } else {
     d.put("dots", dot);
   }
-  const interrupted = interruptMeteredAgents(d, reason === "total_cost" ? null : dot.id);
+  const scopeId = reason === "total_cost" ? null : dot.id;
+  const interrupted = budgetInterrupted(d, scopeId, interruptMeteredAgents(d, scopeId));
   const hit = capStatus(d, dot.id, nowMs);
   noteReached(d, next, reason, kind, period, interrupted, hit);
   d.result = { dotId: dot.id, status: next.status };
@@ -127,6 +128,19 @@ function noteReached(d: Draft, dot: Dot | null, reason: CostReason, kind: CapPer
     dotId: scope === "total" ? null : dot!.id,
     id,
   });
+}
+
+/**
+ * budget_reached 通知里写的"打断了哪些 Agent"（m5-spec 6.5）：这次打断的，加上已经要求打断、这一轮还没收尾的有计量的 Agent。
+ * 跨过上限的通常是 Agent 的一次记账（agent.spend.record），那时就打断了；之后服务端补的 dot.pause 再打断时它们已经要求过打断，
+ * interruptMeteredAgents 不再算它们，通知里就漏了（场景 138 查出来的）。
+ */
+function budgetInterrupted(d: Draft, dotId: string | null, fresh: Agent[]): Agent[] {
+  if (!d.settings().budget.interruptMetered) return fresh;
+  const seen = new Set(fresh.map((a) => a.id));
+  const running = dotId === null ? d.find("agents", { status: "running" }) : d.find("agents", { dotId, status: "running" });
+  const earlier = running.filter((a) => a.interruptRequested && !!a.currentTurnId && !seen.has(a.id) && agentMetered(d, a, d.now));
+  return [...fresh, ...earlier];
 }
 
 /**
@@ -331,7 +345,7 @@ function noteBudgetLevels(d: Draft, dotId: string | null): void {
     if (level === "reached") {
       const reason: CostReason = line.scope === "total" ? "total_cost" : line.periodKind === "daily" ? "daily_cost" : "monthly_cost";
       const hit: CapHit = { cap: line.scope === "total" ? "total" : line.periodKind, reason, period: line.period, spentUsd: line.spentUsd, limitUsd: line.limitUsd!, scope: line.scope, periodKind: line.periodKind };
-      noteReached(d, dot, reason, line.periodKind, line.period, interruptMeteredAgents(d, dotId), hit);
+      noteReached(d, dot, reason, line.periodKind, line.period, budgetInterrupted(d, dotId, interruptMeteredAgents(d, dotId)), hit);
       continue;
     }
     const word = PERIOD_WORD[line.periodKind];
