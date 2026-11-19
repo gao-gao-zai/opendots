@@ -34,8 +34,9 @@
 //   运行时认这个前缀，Dot 直接进 error，不重起（CLAUDE_DOT_LOCK_EXIT_CODES）。
 //
 // 补回的内容超过 dotBrain.reseedMaxChars 时，runner 的钩子只回"状态板和记忆索引随后送到"（m5-spec 4.8），这里在那一轮的
-// turn.ended 之前用 session.append 追加全文，追加完再推 turn.ended（运行时不用管这件事）。respondReseed 来晚了（runner 已经
-// 用了兜底的一句）时同样追加全文。
+// turn.ended 之前用 session.append 追加全文，追加完再推 turn.ended（运行时不用管这件事）。主动压缩只在成功（compaction ok）后
+// 追加，每次成功的压缩一次；失败、被打断就不追加。respondReseed 来晚了（runner 已经用了兜底的一句）时同样追加全文。
+// 压缩成功后 contextUsage 的精确读数清掉（只剩估算），等下一次真实读数（m5-spec 2.11、4.9）。
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type {
@@ -305,6 +306,11 @@ export class ClaudeDotSession implements DotBrainSession {
   private readonly endedTurns = new Set<string>();
   /** 这一轮结束后要用 session.append 追加的补回全文。 */
   private readonly pendingAppend: string[] = [];
+  /**
+   * 主动压缩带来的超长补回内容（钩子只回兜底的一句）：压缩成功了（compaction ok）才排进追加，失败、被打断就丢掉，
+   * 这样一次成功的压缩只追加一次，失败的压缩不往没变小的上下文里塞全文。
+   */
+  private manualReseed: { text: string } | null = null;
   private lastExact: number | null = null;
   private lastWindow: number | null = null;
   private lastLimit: number | null = null;
@@ -399,15 +405,15 @@ export class ClaudeDotSession implements DotBrainSession {
   async compact(instructions: string, reseed: string): Promise<void> {
     await this.chain;
     this.requireLive();
-    const long = reseed.length > this.ctx.reseedMaxChars;
-    if (long) this.pendingAppend.push(reseed);
+    // 超长的：runner 的钩子按同一个上限只回兜底的一句（m5-spec 4.8），全文等压缩成功后再追加。
+    const mine = reseed.length > this.ctx.reseedMaxChars ? { text: reseed } : null;
+    const prev = this.manualReseed;
+    this.manualReseed = mine;
     try {
       await this.rpc.request("session.compact", { instructions, reseed });
     } catch (e) {
-      if (long) {
-        const i = this.pendingAppend.lastIndexOf(reseed);
-        if (i >= 0) this.pendingAppend.splice(i, 1);
-      }
+      // 没开成（比如已经有一轮在跑）：还原成之前那次压缩的。
+      if (this.manualReseed === mine) this.manualReseed = prev;
       throw this.wrap(e);
     }
   }
@@ -549,6 +555,8 @@ export class ClaudeDotSession implements DotBrainSession {
         this.endedTurns.add(e.turnId);
         if (this.endedTurns.size > 64) this.endedTurns.delete(this.endedTurns.values().next().value as string);
         if (this.activeTurnId === e.turnId) this.activeTurnId = null;
+        // 主动压缩的这一轮结束了还没等到成功的 compaction（被打断、出错）：补回内容不追加。
+        if (e.turnId.startsWith("compact-")) this.manualReseed = null;
         await this.flushAppends();
         const ev: DotBrainEvent = { type: "turn.ended", status: e.status, errorKind: e.failure?.kind ?? null, message: e.failure?.message ?? null };
         if (this.ctx.costSource === "agent_reported") ev.costUsd = e.costUsd;
@@ -566,6 +574,8 @@ export class ClaudeDotSession implements DotBrainSession {
         if (e.autoCompactThreshold !== null && e.autoCompactThreshold > 0) this.lastLimit = e.autoCompactThreshold;
         if (e.source === "result") return;
         if (e.source === "assistant") this.lastExact = e.contextTokens;
+        // 压缩后只有 CLI 估的数，在下一次真实读数之前算不知道（m5-spec 2.11、4.9）。
+        else if (e.source === "compact_estimate") this.lastExact = null;
         this.emit({
           type: "usage",
           quality: e.source === "assistant" ? "exact" : "estimate",
@@ -579,6 +589,12 @@ export class ClaudeDotSession implements DotBrainSession {
         });
         return;
       case "compaction":
+        if (e.ok) this.lastExact = null;
+        if (e.trigger === "manual") {
+          const r = this.manualReseed;
+          this.manualReseed = null;
+          if (e.ok && r) this.queueAppend(r.text);
+        }
         this.emit({ type: "compaction", by: e.trigger === "manual" ? "opendots" : "brain", ok: e.ok, preTokens: e.preTokens, postTokensEstimate: e.postTokensEstimate });
         return;
       case "hook.requested":
@@ -612,6 +628,7 @@ export class ClaudeDotSession implements DotBrainSession {
     this.gone = true;
     this.activeTurnId = null;
     this.pendingAppend.length = 0;
+    this.manualReseed = null;
     this.ctx.release();
     if (this.closing || !this.opened) return;
     const tail = this.stderr.text().split("\n").slice(-3).join("\n");

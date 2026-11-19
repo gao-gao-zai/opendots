@@ -596,6 +596,103 @@ describe("压缩和补回", () => {
     expect(x.events.at(-1)).toMatchObject({ type: "turn.ended", status: "completed" });
   });
 
+  /** 开一次主动压缩，返回它推的那条 uuid（CLI 已经回了开始和"压缩中"）。 */
+  async function startCompact(x: Awaited<ReturnType<typeof opened>>, reseed: string): Promise<string> {
+    await x.s.compact("摘要", reseed);
+    await tick(2);
+    const u = x.sim.q.pushed.at(-1)!.uuid;
+    x.sim.q.emit(lifecycle(u, "started"));
+    x.sim.q.emit({ type: "system", subtype: "status", status: "compacting" });
+    return u;
+  }
+
+  /** 压缩成功的那段：钩子（超长时回兜底的一句）、边界、success、result。 */
+  async function finishCompactOk(x: Awaited<ReturnType<typeof opened>>, u: string, pre = 150_000, post = 9000): Promise<void> {
+    await hook(x.sim, "SessionStart")({ hook_event_name: "SessionStart", source: "compact" }, undefined, { signal: signal() });
+    x.sim.q.emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: pre, post_tokens: post } });
+    x.sim.q.emit({ type: "system", subtype: "status", status: null, compact_result: "success" });
+    x.sim.end(u, 0, { num_turns: 0, result: "" });
+    await tick(10);
+  }
+
+  const appended = (x: Awaited<ReturnType<typeof opened>>): string[] => x.r.requests("session.append").map((f) => (f.params as { text: string }).text);
+
+  it("复审 B2：主动压缩失败（compact_result failed）→ 不追加补回的全文", async () => {
+    const x = await opened();
+    const long = "长".repeat(51);
+    const u = await startCompact(x, long);
+    x.sim.q.emit({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages to compact" });
+    x.sim.end(u, 0, { num_turns: 0, result: "", is_error: true });
+    await tick(10);
+    expect(x.events.filter((e) => e.type === "compaction")).toEqual([{ type: "compaction", by: "opendots", ok: false, preTokens: null, postTokensEstimate: null }]);
+    expect(x.events.at(-1)).toMatchObject({ type: "turn.ended", status: "failed" });
+    expect(x.r.requests("session.append")).toEqual([]);
+  });
+
+  it("复审 B2：失败后重试成功 → 全文只追加一次（在重试那一轮的 turn.ended 之前）", async () => {
+    const x = await opened();
+    const long = "长".repeat(51);
+    const u1 = await startCompact(x, long);
+    x.sim.q.emit({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages to compact" });
+    x.sim.end(u1, 0, { num_turns: 0, result: "", is_error: true });
+    await tick(10);
+    expect(appended(x)).toEqual([]);
+    const u2 = await startCompact(x, long);
+    let atEnd: string[] | null = null;
+    x.s.onEvent((e) => {
+      if (e.type === "turn.ended") atEnd = appended(x);
+    });
+    await finishCompactOk(x, u2);
+    expect(x.events.filter((e) => e.type === "compaction").map((e) => (e as { ok: boolean }).ok)).toEqual([false, true]);
+    expect(appended(x)).toEqual([long]);
+    expect(atEnd).toEqual([long]);
+  });
+
+  it("复审 B2：主动压缩被打断 → 不追加；之后一次成功的压缩只追加它自己的补回内容", async () => {
+    const x = await opened();
+    const first = "一".repeat(51);
+    const u1 = await startCompact(x, first);
+    await tick(2);
+    await x.s.interrupt();
+    expect(x.r.requests("turn.interrupt")[0]?.params).toEqual({ turnId: `compact-${u1}` });
+    x.sim.end(u1, 0, { num_turns: 0, result: "", terminal_reason: "aborted_streaming" });
+    await tick(10);
+    expect(x.events.filter((e) => e.type === "compaction")).toEqual([expect.objectContaining({ ok: false })]);
+    expect(x.events.at(-1)).toMatchObject({ type: "turn.ended", status: "interrupted" });
+    expect(appended(x)).toEqual([]);
+    const second = "二".repeat(51);
+    const u2 = await startCompact(x, second);
+    await finishCompactOk(x, u2);
+    expect(appended(x)).toEqual([second]);
+    // 再来一轮普通的，不会再追加
+    const a = await x.s.deliver("批 1", "turn");
+    x.sim.begin(a.handle);
+    x.sim.end(a.handle, 0);
+    await tick(8);
+    expect(appended(x)).toEqual([second]);
+  });
+
+  it("复审 B3：压缩成功后 contextUsage 不再给压缩前的精确读数，下一次真实读数之后才有", async () => {
+    const x = await opened();
+    const a = await x.s.deliver("批 1", "turn");
+    x.sim.begin(a.handle);
+    x.sim.sample("msg_1", [{ type: "text", text: "好" }], { input: 170_000, output: 10 });
+    x.sim.end(a.handle, 0);
+    await tick(6);
+    expect((await x.s.contextUsage())?.contextTokens).toBe(170_010);
+    const u = await startCompact(x, "板");
+    await finishCompactOk(x, u, 170_010, 9000);
+    expect(x.events.some((e) => e.type === "compaction" && e.ok)).toBe(true);
+    expect((await x.s.contextUsage())?.contextTokens).toBeNull();
+    // 下一次采样的真实读数
+    const b = await x.s.deliver("批 2", "turn");
+    x.sim.begin(b.handle);
+    x.sim.sample("msg_2", [{ type: "text", text: "好" }], { input: 12_000, output: 5 });
+    x.sim.end(b.handle, 0);
+    await tick(6);
+    expect((await x.s.contextUsage())?.contextTokens).toBe(12_005);
+  });
+
   it("自动压缩：钩子问补什么 → reseed.requested，respondReseed 回给它；by brain", async () => {
     const x = await opened();
     const a = await x.s.deliver("批 1", "turn");
