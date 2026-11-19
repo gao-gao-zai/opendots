@@ -251,6 +251,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       pending: z.boolean().optional(),
       /** 只能比现在的大，否则拒绝。 */
       brainGeneration: z.number().int().nonnegative().optional(),
+      /**
+       * 里程碑 5 A 块补充（m5-spec 2.11）：对方内置提示词和工具定义的固定开销，本会话第一条真实读数减去当时的估算。
+       * 落库是为了重启后估算照样用它；只记第一次，已经有了的不改。
+       */
+      baseOverheadTokens: z.number().int().nonnegative().optional(),
     }),
   ),
   cmd(

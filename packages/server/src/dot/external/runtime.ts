@@ -358,8 +358,6 @@ export class ExternalDotRuntime {
   private idleTimer: unknown = null;
   private retryTimer: unknown = null;
   private retryAttempt = 0;
-  /** baseOverheadTokens（2.11）：本会话第一条真实读数减去当时的估算。只在内存里，重启后等下一条真实读数。 */
-  private overhead: { sessionId: string; tokens: number } | null = null;
   /** 最近一条读数是不是真实的（2.11）：恢复后、压缩后为 false，下一条真实读数到了为 true。 */
   private exactReading: number | null = null;
   /** 恢复失败（thread/rollout 丢了）、上下文超长没救回来：这次压缩走第二层兜底（接替）。 */
@@ -500,7 +498,7 @@ export class ExternalDotRuntime {
       contextWindow: live?.result.contextWindow ?? session?.contextWindow ?? null,
       autoCompactLimit: live?.result.autoCompactLimit ?? session?.autoCompactLimit ?? null,
       usage: session?.usage ?? null,
-      baseOverheadTokens: this.overhead && session && this.overhead.sessionId === session.id ? this.overhead.tokens : null,
+      baseOverheadTokens: session?.baseOverheadTokens ?? null,
       turnActive: this.turnActive,
       lastError: this.lastError,
     };
@@ -1272,10 +1270,15 @@ export class ExternalDotRuntime {
     }
     if (exact) {
       const session = this.currentSession();
-      // baseOverheadTokens（2.11）：本会话第一条真实读数减去当时的估算（采样前的上下文，不含这次的回复）。
-      if (session && this.overhead?.sessionId !== session.id) {
+      // baseOverheadTokens（2.11）：本会话第一条真实读数减去当时的估算（采样前的上下文，不含这次的回复）。落库（dot.session.bind），
+      // 重启后的估算照样用它。
+      if (session && session.brain.kind !== "api" && session.baseOverheadTokens === null && session.id === live.sessionId) {
         const est = estimateSessionTokens({ baseOverhead: 0, systemPrompt: session.systemPrompt, rows: this.sessionRows(session.id) });
-        this.overhead = { sessionId: session.id, tokens: Math.max(0, e.contextTokens! - est) };
+        const out = await this.submit(`cmd:dotbind:${session.id}:overhead`, "runtime", {
+          type: "dot.session.bind",
+          payload: { dotId: this.dotId, sessionId: session.id, baseOverheadTokens: Math.max(0, Math.round(e.contextTokens! - est)) },
+        });
+        if (out.status === "rejected") this.log("warn", `固定开销落库被拒绝：${out.message}`);
       }
       this.exactReading = e.contextTokens;
     } else {
@@ -1563,7 +1566,8 @@ export class ExternalDotRuntime {
     limits: { contextWindow: number | null; autoCompactLimit: number | null } | null = null,
   ): Promise<void> {
     if (session.brain.kind === "api") return;
-    const overhead = this.overhead?.sessionId === session.id ? this.overhead.tokens : defaultBaseOverhead(session.brain.kind, session.tools);
+    // 固定开销（2.11）：落了库的（本会话第一条真实读数减去当时的估算）；还没有时用默认值。
+    const overhead = session.baseOverheadTokens ?? defaultBaseOverhead(session.brain.kind, session.tools);
     const own = estimateSessionTokens({ baseOverhead: overhead, systemPrompt: session.systemPrompt, rows: this.sessionRows(session.id) });
     const tokens = Math.max(own, reported ?? 0);
     await this.submitUsage(session, tokens, "estimate", limits?.contextWindow ?? null, limits?.autoCompactLimit ?? null);
@@ -1917,7 +1921,6 @@ export class ExternalDotRuntime {
     }
     this.endProxySession(session.id);
     this.handoverReason = null;
-    this.overhead = null;
     this.ordinalSession = null;
     this.memo.clear();
     return false;

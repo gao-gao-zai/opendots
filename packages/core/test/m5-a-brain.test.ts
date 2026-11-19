@@ -149,6 +149,20 @@ describe("会话绑定（dot.session.bind）", () => {
     expect(bind(s, dotId, { nativeThreadId: "thr_2" })).toMatchObject({ ok: false, code: "conflict" });
   });
 
+  it("固定开销 baseOverheadTokens（m5-spec 2.11）：落到会话上，只记第一次，后来的不改", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(sessionOf(s, dotId).baseOverheadTokens).toBeNull();
+    expect(bind(s, dotId, { baseOverheadTokens: 14_200 })).toMatchObject({ ok: true, result: { baseOverheadTokens: 14_200 } });
+    expect(sessionOf(s, dotId).baseOverheadTokens).toBe(14_200);
+    expect(bind(s, dotId, { baseOverheadTokens: 9_000 })).toMatchObject({ ok: true, result: { baseOverheadTokens: 14_200 } });
+    expect(sessionOf(s, dotId).baseOverheadTokens).toBe(14_200);
+    // 别的字段照常：不带 baseOverheadTokens 的绑定不动它。
+    expect(bind(s, dotId, { brainGeneration: 1 }).ok).toBe(true);
+    expect(sessionOf(s, dotId)).toMatchObject({ brainGeneration: 1, baseOverheadTokens: 14_200 });
+  });
+
   it("不是当前会话、API 会话都拒绝", () => {
     const s = new CoreSim();
     codexReady(s);

@@ -698,8 +698,10 @@ export const dotHandlers: H = {
       next.nativeThreadId = p.nativeThreadId;
     }
     if (p.pending !== undefined) next.nativeThreadPending = p.pending;
+    // 固定开销（m5-spec 2.11）取本会话第一条真实读数减去当时的估算：只记第一次，已经有了的不改（重发、晚到的照收不改）。
+    if (p.baseOverheadTokens !== undefined && s.baseOverheadTokens === null) next.baseOverheadTokens = p.baseOverheadTokens;
     d.put("dotSessions", next);
-    d.result = { sessionId: s.id, brainGeneration: next.brainGeneration, nativeThreadId: next.nativeThreadId };
+    d.result = { sessionId: s.id, brainGeneration: next.brainGeneration, nativeThreadId: next.nativeThreadId, baseOverheadTokens: next.baseOverheadTokens };
   },
 
   "dot.session.usage"(d, cmd) {

@@ -8,6 +8,7 @@ import { CoreHost, codexReady, createCodexDot } from "../testing/core-host.ts";
 import { dispatchDotTool } from "../tool-dispatch.ts";
 import { CollectingLogger } from "../testing/faux.ts";
 import { CLAUDE_LIKE, CODEX_LIKE, FakeBrainDriver, StepTimers, brainError, type FakeBrainSession } from "../testing/fake-brain.ts";
+import { CODEX_BASE_OVERHEAD_TOKENS, estimateSessionTokens } from "./usage.ts";
 import { DOT_PAUSED_TEXT, ExternalDotRuntime, RUNAWAY_TOOL_TEXT, SESSION_ENDED_TEXT, toolLockFailure, type DotMcpBinding, type DotProxyLedger, type ExternalRuntimeDeps } from "./runtime.ts";
 
 interface Env {
@@ -829,6 +830,45 @@ describe("读数（m5-spec 2.11）", () => {
     await env.settle();
     expect(env.session().usage).toMatchObject({ tokens: 120_000, quality: "estimate" });
     expect(env.host.store.find("dotCompactions", { dotId: env.dotId })).toHaveLength(0);
+  });
+});
+
+describe("固定开销 baseOverheadTokens（m5-spec 2.11）", () => {
+  test("第一条真实读数减去当时的估算，落库（dot.session.bind），只记一次；重启后的估算用落了库的值，不退回默认的 15000", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "好", tool: null, data: null } });
+    s.emit(usage(30_000));
+    s.emit(usage(31_000));
+    await endTurn(env);
+    const stored = env.session().baseOverheadTokens!;
+    expect(stored).toBeGreaterThan(0);
+    expect(stored).not.toBe(CODEX_BASE_OVERHEAD_TOKENS);
+    expect(env.host.accepted("dot.session.bind").filter((b) => b.baseOverheadTokens !== undefined)).toEqual([expect.objectContaining({ baseOverheadTokens: stored })]);
+    expect(env.rt.status().baseOverheadTokens).toBe(stored);
+    // 重启：读数标为未知，记 OpenDots 自己的估算，固定开销用库里的。
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    const session = env.session();
+    expect(session.baseOverheadTokens).toBe(stored);
+    expect(session.usage).toMatchObject({ quality: "estimate" });
+    const want = estimateSessionTokens({ baseOverhead: stored, systemPrompt: session.systemPrompt, rows: env.messages() });
+    expect(session.usage!.tokens).toBe(want);
+    expect(want).not.toBe(estimateSessionTokens({ baseOverhead: CODEX_BASE_OVERHEAD_TOKENS, systemPrompt: session.systemPrompt, rows: env.messages() }));
+    expect(env.rt.status().baseOverheadTokens).toBe(stored);
+  });
+
+  test("还没有真实读数时用默认值（Codex 15000），会话上为 null", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    const session = env.session();
+    expect(session.baseOverheadTokens).toBeNull();
+    expect(session.usage!.tokens).toBe(estimateSessionTokens({ baseOverhead: CODEX_BASE_OVERHEAD_TOKENS, systemPrompt: session.systemPrompt, rows: env.messages() }));
   });
 });
 
