@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { qk } from "./api/keys.ts";
 import { claudeCostView, queuedNextLink, statusNote } from "./pages/agents/AgentBits.tsx";
+import { AgentDetail } from "./pages/agents/AgentDetail.tsx";
 import { AgentPanel } from "./pages/agents/AgentPanel.tsx";
 import { AgentTimeline } from "./pages/agents/Timeline.tsx";
 import { SPEND_INCOMPLETE_TEXT, spendIncomplete, spendText, spendTitle } from "./pages/dots/spend.ts";
@@ -210,5 +211,21 @@ describe("Agent 的花费那一行和排队的下一步（审查 AG-1、AG-2）"
     expect(queuedNextLink(agent({ status: "queued", queuedReason: "concurrency" }))).toBeNull();
     const out = panel("api_key", { ...capped, driver: "codex" });
     expect(out).toContain('<a class="link small" href="#/dots/dot_1">去 Dot 页</a>');
+  });
+});
+
+describe("Agent 详情顶上的来历（审查 AG-3）", () => {
+  it("外部程序建的单独一格“来历”，不和开始时间挤在一格里", () => {
+    const a = agent({ createdViaTokenId: "tok_1", turnCount: 1, usage: null });
+    const html = ssr((qc) => {
+      qc.setQueryData(qk.agent("ag_1"), a);
+      qc.setQueryData(qk.agentItems("ag_1"), items);
+      qc.setQueryData(qk.agentTurns("ag_1"), emptyPage);
+      qc.setQueryData(qk.apiTokens(), { items: [tokenView()], nextCursor: null });
+    })(createElement(AgentDetail, { agentId: "ag_1" }));
+    const sum = html.slice(html.indexOf("aw-sum"), html.indexOf("ag-meta"));
+    expect(sum).toMatch(/<dt>来历<\/dt><dd><span class="ag-sum-wrap"><span class="via-token"[^>]*>由外部程序「笔记本上的 Claude Code」新建<\/span><\/span><\/dd>/);
+    const start = sum.slice(sum.indexOf("<dt>开始</dt>"), sum.indexOf("<dt>来历</dt>"));
+    expect(start).not.toContain("由外部程序");
   });
 });

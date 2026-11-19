@@ -81,13 +81,15 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="开始">
         <DayTime iso={a.createdAt} />
         {ran && <span className="muted">· 已运行 {ran}</span>}
-        {a.createdViaTokenId && (
-          <span className="muted">
-            {" · "}
+      </SumCell>
+      {/* 外部程序建的单独一格，名字能换行，不和时间挤在一起被截掉（审查 AG-3） */}
+      {a.createdViaTokenId && (
+        <SumCell k="来历">
+          <span className="ag-sum-wrap">
             <CreatedVia tokenId={a.createdViaTokenId} />
           </span>
-        )}
-      </SumCell>
+        </SumCell>
+      )}
       {hasContextUsage(a) && (
         <SumCell k="上下文" title="上下文占用">
           <span className="num-tab">{usageText(a)}</span>
