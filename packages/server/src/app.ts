@@ -25,6 +25,7 @@ import {
   type SearchSourceConfig,
   type ProcessManager,
   type SystemInfo,
+  type Gate,
 } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
@@ -72,7 +73,7 @@ import { managedProbeSpawn } from "./runtimes/probe-spawn.ts";
 import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
-import type { Clock, IdGen, Paths } from "./types.ts";
+import type { Clock, IdGen, Paths, WebSessionStore } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
@@ -85,6 +86,7 @@ import { resolveDotModel } from "./runtime/models.ts";
 import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 import { StartupCheckError, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
+import { GateController } from "./runtime/gate.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
 export const VERSION = "0.1.0";
@@ -158,6 +160,37 @@ export interface OpenDotsOptions {
   fetch?: typeof globalThis.fetch;
   /** 安装用的 npm（默认平台自己的 node 带的 npm）。 */
   npm?: NpmCommand;
+  /**
+   * 同进程重启时上一个服务交过来的、已经解开的主密钥（m5-spec 10.3 第 8 步）：主密钥文件是口令格式、文件头的 keyId 和它对得上时，
+   * 直接是解锁状态，不用再输口令；对不上就清零、照常锁定。这个 Buffer 归新服务管（用完清零）。
+   */
+  unlockedKey?: Buffer | null;
+}
+
+/**
+ * 同进程重启的请求（m5-spec 10.3 第 8 步，main.ts 的循环处理）：旧服务 stop() 之后，用 dataDir 建一个新服务并启动，端口不变。
+ * 搬家（E2）、搬家失败后在原地重启都用它。
+ */
+export interface RestartRequest {
+  /** 新服务的数据目录；原地重启就是现在的。 */
+  dataDir: string;
+  /** 新服务的主密钥文件；null 表示让 main.ts 按数据目录算（defaultMasterKeyFile）。 */
+  masterKeyFile: string | null;
+  /** 交给新服务的、已经解开的主密钥（复制出来的一份；旧服务在 stop() 里清零自己的）。没有为 null。 */
+  unlockedKey: Buffer | null;
+  /** 为什么重启（写日志）。 */
+  reason: string;
+  /** 旧服务 stop() 之后、新服务建起来之前做的事（E2：复制 logs/）。出错只记日志，照样建新服务。 */
+  afterStop?: () => Promise<void>;
+}
+
+export interface RestartRequestInput {
+  dataDir?: string;
+  masterKeyFile?: string | null;
+  /** 把解开的主密钥交给新服务（口令模式下搬家不用再输口令）。默认 false。 */
+  carryUnlockedKey?: boolean;
+  reason: string;
+  afterStop?: () => Promise<void>;
 }
 
 export interface OpenDots {
@@ -193,10 +226,38 @@ export interface OpenDots {
   readonly webSessions: SqliteWebSessionStore;
   http: RunningHttpServer | null;
   pairing: PairingManager | null;
-  /** 启动（5.8 的顺序）。 */
+  /** 服务的关口（m5-spec 10.8）：HTTP 的中间件按它挡请求。E2 的 confirm_move 用 gate.hold("confirm_move")。 */
+  readonly gateControl: GateController;
+  /** 现在的关口。 */
+  gate(): Gate;
+  /**
+   * 启动的第 1～4 步（m5-spec 9.9）：自检（含 Argon2 试算）、清理残留进程和平台容器、残留锁文件，起 HTTP。
+   * 结束时关口是 locked（口令模式没解锁）、confirm_move（E2），没有挡着的时候是 maintenance（马上接着做第 6 步）。
+   * 开库、迁移、处理 .next、核对 keyId、建密钥库在 createOpenDots 里已经做完（顺序见 9.9 第 2 步）。只能调一次。
+   */
+  startLocked(): Promise<void>;
+  /**
+   * 启动的第 6 步（m5-spec 9.9）：对账、MCP 汇报服务、模型接口代理、补内置条目、恢复 Dot、执行器处理上次留下的动作、探测、
+   * 执行器开始认领、定时器、看门狗，最后打开关口。要先做完 startLocked()，而且没有挡着的（密钥库已解锁、不用确认搬家）。
+   * 还挡着、或者已经在关闭时直接拒绝，不算第 6 步失败（whenOpen() 不变，放开以后可以再调）；开始做第 6 步以后重复调用返回同一个 Promise。
+   */
+  unlock(): Promise<void>;
+  /** 启动：startLocked()，没有挡着的就接着 unlock()（默认模式两段连着做）。口令模式下返回时还锁着，关口是 locked。 */
   start(): Promise<void>;
-  /** 正常关闭。crash 为 true 时模拟崩溃：不等动作结束、不结束子进程，只断开（重启测试用）。 */
+  /** 第 6 步做完、关口打开时 resolve；第 6 步失败时 reject。还锁着时一直等。 */
+  whenOpen(): Promise<void>;
+  /**
+   * 静默（m5-spec 10.3 第 2 步）：stop() 去掉关 HTTP、关数据库、放实例锁这三步。关口设为 maintenance（命令回 503），
+   * 停下令牌服务、执行器、Dot、看门狗、定时器、MCP、代理，结束所有子进程，等总线空闲；之后不再提交任何命令（库里不再写）。
+   * HTTP 和数据库留着，网页能看进度。只能往前走：要接着用就重启（requestRestart）。重复调用返回同一个 Promise。
+   */
+  quiesce(): Promise<void>;
+  /** 正常关闭（先 quiesce()，再关 HTTP、数据库，放实例锁）。crash 为 true 时模拟崩溃：不等动作结束、不结束子进程，只断开（重启测试用）。 */
   stop(opts?: { crash?: boolean }): Promise<void>;
+  /** 请求同进程重启（main.ts 的循环先 stop() 这个服务，再建新的）。只认第一次请求。 */
+  requestRestart(req: RestartRequestInput): void;
+  /** 有人请求同进程重启时 resolve。 */
+  readonly restartRequested: Promise<RestartRequest>;
   submit(cmd: Command): Promise<CommandOutcome>;
   /** 方便测试和脚本：自动生成命令编号。 */
   run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome>;
@@ -277,14 +338,30 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
   const redactedOutput = new RedactingOutputFeed({ inner: output, redactText, secretValues });
   const webSessions = new SqliteWebSessionStore(db);
+  // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写最后使用时间（m5-spec 10.3 第 2 步：库里不再写）。
+  const gatedSessions: WebSessionStore = {
+    put: (x) => webSessions.put(x),
+    get: (h) => webSessions.get(h),
+    touch: (h, at) => {
+      if (!commandsBlocked && gate.phase() !== "quiesced" && gate.phase() !== "stopped") webSessions.touch(h, at);
+    },
+    delete: (h) => webSessions.delete(h),
+  };
   const activity = new InMemoryActivityTracker();
 
+  // 关口（m5-spec 10.8）：startLocked → unlock → open；quiesce、stop 设为 maintenance。
+  const gate = new GateController();
+  // quiesce() 做完以后不再提交任何命令（m5-spec 10.3 第 2 步"静默以后库里不再写"）：决策之前就拒绝，不写回执、不写事件。
+  let commandsBlocked = false;
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
   let executorRef: EffectExecutor | null = null;
   const bus = new CommandBus({
     db,
     store,
-    decide,
+    decide: (view, cmd, ctx) => {
+      if (commandsBlocked) throw new Error(`OpenDots 已经静默，不再提交命令（${cmd.body.type}）`);
+      return decide(view, cmd, ctx);
+    },
     clock,
     ids: idGen,
     redact: redactBody,
@@ -806,6 +883,245 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
 
   let counter = 0;
+
+  // ---------- 启动（m5-spec 9.9）：startLocked() 做第 1～4 步，unlock() 做第 6 步 ----------
+  let firstStart = false;
+  let cleanedIds: string[] = [];
+  let lockedStage: Promise<void> | null = null;
+  let unlocking: Promise<void> | null = null;
+  let quiescing: Promise<void> | null = null;
+  let stopping: Promise<void> | null = null;
+  // 第 6 步做完时 resolve、失败时 reject（main.ts 和测试等它）。先挂一个空的 catch：没人等的时候失败不算没处理的拒绝。
+  let resolveOpen!: () => void;
+  let rejectOpen!: (e: unknown) => void;
+  const opened = new Promise<void>((res, rej) => {
+    resolveOpen = res;
+    rejectOpen = rej;
+  });
+  opened.catch(() => {});
+  let resolveRestart!: (r: RestartRequest) => void;
+  const restartRequested = new Promise<RestartRequest>((res) => (resolveRestart = res));
+  let restartRequest: RestartRequest | null = null;
+
+  /** 第 1～4 步。 */
+  const runLockedStage = async (): Promise<void> => {
+    // 1. 启动自检，不通过就不动任何东西（实例锁在 createOpenDots 里已经拿到，旧主密钥也已经搬好，开库、迁移、投影也已经做完）。
+    await selfCheck();
+    firstStart = store.lastSequence() === 0;
+    // 3. 清理残留进程（m1-spec 5.8 第 1 步），完成前不启动任何 Agent。这一步不用密钥，也不提交命令。
+    const leftovers = store.find("processes", { status: "running" });
+    const cleaned = await processes.cleanupLeftovers(leftovers).catch((e: unknown) => {
+      logger.error("清理残留进程失败", { error: String(e) });
+      return [] as string[];
+    });
+    cleanedIds = cleaned;
+    // 只有后端确认了平台的 git 都已结束才算（6.7）；进程组方式（macOS、Linux 的回退）确认不了，一个锁都不删。
+    const platformGitDead = await processes.cleanupPlatformContainer().then(
+      (confirmed) => {
+        if (!confirmed) logger.info("这种进程隔离方式确认不了崩溃前平台的 git 都已结束，工作区里的锁文件一律不删");
+        return confirmed;
+      },
+      (e: unknown) => {
+        logger.warn("清理平台容器失败", { error: String(e) });
+        return false;
+      },
+    );
+    // 再按 6.7 处理平台自己留下的锁文件（同在第 1 步，Agent 还没启动）。
+    await handleStaleLocksOnStart({
+      git,
+      store,
+      openEffects: () => effectStore.listOpen(),
+      worktreesDir: paths.worktreesDir,
+      unconfirmed: leftovers.filter((p) => !cleaned.includes(p.id)),
+      ended: leftovers.filter((p) => cleaned.includes(p.id)),
+      platformGitDead,
+      bootWallMs,
+      logger,
+    }).catch((e: unknown) => logger.error("处理残留的锁文件失败", { error: String(e) }));
+    // 4. 起 HTTP（关口没开：命令回 423 或 503，读接口照常）。
+    if (opts.port !== undefined && opts.port !== null) await startHttp(opts.port);
+  };
+
+  const startHttp = async (requestedPort: number): Promise<void> => {
+    const port = requestedPort === 0 ? await freePort() : requestedPort;
+    const pairing = new PairingManager({ port, clock });
+    const httpApp = createHttpApp({
+      sink: bus,
+      feed: bus,
+      output,
+      store,
+      clock,
+      ids: idGen,
+      vault,
+      // 静默以后（maintenance）不更新网页会话的最后使用时间：库里不再写（m5-spec 10.3 第 2 步）
+      sessions: gatedSessions,
+      pairing,
+      systemInfo,
+      port,
+      readTextFile,
+      acpRegistry,
+      modelUsage: (agentId) => modelProxy.usageOf(agentId),
+      lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
+      // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
+      purgeLeak: (commandId, input) =>
+        dots.purgeLeak(commandId, async () => {
+          await bus.idle();
+          return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
+        }),
+      purgeSettled: (commandId) => dots.purgeSettled(commandId),
+      probeProject: (root) => probeProjectDir(git, root),
+      // settings.info.allowedDirs 的核对（m2-spec 4.6）。
+      checkSettingsPatch: (patch) =>
+        checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: homedir(), masterKeyFile: paths.masterKeyFile, platform }),
+      infoProbes: createInfoProbes({
+        settings,
+        revealSecret: (name) => vault.reveal(name),
+        env: hostEnv,
+        redact: redactText,
+        resolveModel: infoResolveModel,
+        streamSimple: async () => opts.info?.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple,
+        ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
+        // 不给时连上设置里的服务列出工具（info/probes.ts 的 mcpToolsProbe），令牌从密钥库取
+        ...(opts.info?.listMcpTools ? { mcpTools: opts.info.listMcpTools } : {}),
+        ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
+      }),
+      // /info-tasks/:id/log、/pages、/pages/:n 只读这里面的文件（InfoTask.logFile 相对数据目录）
+      infoDir: infoRootDir(paths.dataDir),
+      // /info-tasks/:id/pages 列出实际存下的网页（抓取失败的不存，编号可能不连续）
+      listDir: (dir) => readdir(dir),
+      staticDir: opts.staticDir ?? null,
+      // Dot 列表上的窗口和压缩触发点（m3-spec 7.1、9.1）：换了 Dot 的模型解析（测试里的 faux）时按它算，和 DotRuntime 用的一样；
+      // 不换时 HTTP 层按 resolveDotModel 的办法查内置目录（builtinContextWindow），不取密钥。
+      ...(opts.dot?.resolveModel ? { contextWindowOf: contextWindowVia(opts.dot.resolveModel) } : {}),
+      // 里程碑 5：A、D 块的接线；关口（E 块，m5-spec 10.8）。
+      externalDots,
+      apiTokens,
+      gate: () => gate.gate(),
+      logger,
+    });
+    app.http = await startHttpServer(httpApp, port);
+    app.pairing = pairing;
+  };
+
+  /** 第 6 步（m5-spec 9.9），从 m1-spec 5.8 第 2 步接着做。 */
+  const runOpenStage = async (): Promise<void> => {
+    // 2. 对账（5.8 第 2–8 步）。
+    const rec = await bus.submit({
+      commandId: ids.reconcile(startedAt),
+      actor: "runtime",
+      issuedAt: clock.now(),
+      body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleanedIds, firstStart } },
+    });
+    if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
+    // 上次清除泄露没把记忆仓库重建完就退出了：执行器启动之前先重建完（m3-spec 3.7），失败的留着，下次提交或再清除时接着做。
+    await rebuildReposAfterPurge(db, memoryRepos, new Set()).then(
+      (r) => {
+        if (r.rebuilt > 0) logger.info(`重建了 ${r.rebuilt} 个上次清除泄露时没重建完的记忆仓库`);
+        if (r.failed.length > 0) logger.warn("上次清除泄露时没重建完的记忆仓库，这次还是没重建成", { failed: r.failed });
+      },
+      (e: unknown) => logger.warn("重建上次清除泄露时没重建完的记忆仓库失败", { error: String(e) }),
+    );
+    // 数据目录里有、读模型里没有的记忆仓库目录不动，只记日志（m3-spec 8.8 第 1 条）。
+    try {
+      const orphans = memoryRepos.orphanDirs(new Set(store.find("memoryRepos", {}).map((r) => r.id)));
+      if (orphans.length > 0) logger.warn("记忆目录里有读模型不认识的仓库，没有动它们", { dirs: orphans });
+    } catch (e) {
+      logger.warn("检查记忆目录失败", { error: String(e) });
+    }
+    // 外部智能体的状态目录（m4-spec 4.2、5.3）：只留还没归档的 Agent 的，归档时没删成的在这里补删。
+    await cleanupAgentStateDirsOnStart(
+      paths.dataDir,
+      store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
+      (dir, e) => logger.warn("清理智能体状态目录失败", { dir, error: String(e) }),
+    ).catch((e: unknown) => logger.warn("清理智能体状态目录失败", { error: String(e) }));
+    // 私有临时目录的残留（D-170）：检查的全删；Agent 的只留还没归档的。
+    await cleanupTmpOnStart(
+      paths.tmpDir,
+      store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
+      (dir, e) => logger.warn("清理临时目录失败", { dir, error: String(e) }),
+    ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
+    // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
+    mcpUrl = (await mcp.start()).url;
+    // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
+    await modelProxy.start();
+    // 花费的记账（C 块）跟着代理起来。
+    await spend.start();
+    // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
+    offs.push(
+      bus.subscribe((e) => {
+        if (e.body.type === "runtime.updated") drivers.reload(e.body.payload);
+        else if (e.body.type === "runtime.deleted") drivers.forget(e.body.payload.id);
+      }),
+    );
+    // 补齐三个内置条目（m4-spec 13.1），在检测之前。
+    const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
+    if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
+    await dots.start();
+    // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
+    await externalDots.start();
+    offs.push(connectActivity({ activity, clock, events: bus, output }));
+    await executor.recoverOnStart();
+    // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
+    // 其他动作照常跑；不是 Windows 时不用等。
+    const firstProbe = probe();
+    // 启动时检测所有启用的条目（m4-spec 7.1）；Codex 由上面的 probe() 检测。
+    for (const rt of store.find("agentRuntimes", { enabled: true })) {
+      if (rt.kind !== "codex") await requestRuntimeProbe(rt.id, "start").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId: rt.id, error: String(e) }));
+    }
+    executor.start();
+    timers.start();
+    watchdog?.start();
+    void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
+    // 令牌在服务端的部分（D 块）：关口打开之前（关口没开时外部程序的请求在认证之前就挡掉了）。
+    await apiTokens.start();
+  };
+
+  /** 静默：stop() 去掉关 HTTP、关数据库、放实例锁（m5-spec 10.3 第 2 步）。 */
+  const runQuiesce = async (): Promise<void> => {
+    gate.quiesce();
+    watchdog?.stop();
+    timers.stop();
+    for (const off of offs.splice(0)) off();
+    // 先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"（m5-spec 5.8）。
+    await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
+    // 不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑）。
+    await executor.stop({ abort: true });
+    await dots.stop().catch(() => {});
+    await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
+    for (const p of store.find("processes", { status: "running" })) {
+      await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
+    }
+    await processes.cleanupPlatformContainer().catch(() => {});
+    await processes.releaseInstance?.().catch(() => {});
+    await mcp.stop().catch(() => {});
+    await spend.stop().catch((e: unknown) => logger.warn("关闭花费记账失败", { error: String(e) }));
+    await modelProxy.stop().catch(() => {});
+    // 已经收到的适配器事件提交完，之后不再提交任何命令
+    await supervisor.idle().catch(() => {});
+    await bus.idle();
+    commandsBlocked = true;
+  };
+
+  /** 模拟崩溃：不提交任何结果、不结束子进程，HTTP 和数据库直接关掉。 */
+  const crashStop = async (): Promise<void> => {
+    gate.stopped();
+    watchdog?.stop();
+    timers.stop();
+    for (const off of offs.splice(0)) off();
+    if (app.http) await app.http.close().catch(() => {});
+    app.http = null;
+    await executor.stop({ abort: true });
+    await dots.stop().catch(() => {});
+    await externalDots.stop({ crash: true }).catch(() => {});
+    await apiTokens.stop({ crash: true }).catch(() => {});
+    await mcp.stop().catch(() => {});
+    await spend.stop({ crash: true }).catch(() => {});
+    await modelProxy.stop().catch(() => {});
+    db.close();
+    // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
+    lock.release();
+  };
+
   const app: OpenDots = {
     paths,
     db,
@@ -832,211 +1148,84 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     webSessions,
     http: null,
     pairing: null,
+    gateControl: gate,
+    gate: () => gate.gate(),
+    restartRequested,
 
-    async start() {
-      // 0. 启动自检，不通过就不动任何东西（实例锁在 createOpenDots 里已经拿到）。
-      await selfCheck();
-      const firstStart = store.lastSequence() === 0;
-      // 1. 清理残留进程（5.8 第 1 步），完成前不启动任何 Agent。
-      const leftovers = store.find("processes", { status: "running" });
-      const cleaned = await processes.cleanupLeftovers(leftovers).catch((e: unknown) => {
-        logger.error("清理残留进程失败", { error: String(e) });
-        return [] as string[];
-      });
-      // 只有后端确认了平台的 git 都已结束才算（6.7）；进程组方式（macOS、Linux 的回退）确认不了，一个锁都不删。
-      const platformGitDead = await processes.cleanupPlatformContainer().then(
-        (confirmed) => {
-          if (!confirmed) logger.info("这种进程隔离方式确认不了崩溃前平台的 git 都已结束，工作区里的锁文件一律不删");
-          return confirmed;
-        },
-        (e: unknown) => {
-          logger.warn("清理平台容器失败", { error: String(e) });
-          return false;
-        },
-      );
-      // 再按 6.7 处理平台自己留下的锁文件（同在第 1 步，Agent 还没启动）。
-      await handleStaleLocksOnStart({
-        git,
-        store,
-        openEffects: () => effectStore.listOpen(),
-        worktreesDir: paths.worktreesDir,
-        unconfirmed: leftovers.filter((p) => !cleaned.includes(p.id)),
-        ended: leftovers.filter((p) => cleaned.includes(p.id)),
-        platformGitDead,
-        bootWallMs,
-        logger,
-      }).catch((e: unknown) => logger.error("处理残留的锁文件失败", { error: String(e) }));
-      // 2. 对账（5.8 第 2–8 步）。
-      const rec = await bus.submit({
-        commandId: ids.reconcile(startedAt),
-        actor: "runtime",
-        issuedAt: clock.now(),
-        body: { type: "runtime.reconcile", payload: { startedAt, cleanedProcessIds: cleaned, firstStart } },
-      });
-      if (rec.status === "rejected") logger.error(`重启对账被拒绝：${rec.message}`);
-      // 上次清除泄露没把记忆仓库重建完就退出了：执行器启动之前先重建完（m3-spec 3.7），失败的留着，下次提交或再清除时接着做。
-      await rebuildReposAfterPurge(db, memoryRepos, new Set()).then(
-        (r) => {
-          if (r.rebuilt > 0) logger.info(`重建了 ${r.rebuilt} 个上次清除泄露时没重建完的记忆仓库`);
-          if (r.failed.length > 0) logger.warn("上次清除泄露时没重建完的记忆仓库，这次还是没重建成", { failed: r.failed });
-        },
-        (e: unknown) => logger.warn("重建上次清除泄露时没重建完的记忆仓库失败", { error: String(e) }),
-      );
-      // 数据目录里有、读模型里没有的记忆仓库目录不动，只记日志（m3-spec 8.8 第 1 条）。
-      try {
-        const orphans = memoryRepos.orphanDirs(new Set(store.find("memoryRepos", {}).map((r) => r.id)));
-        if (orphans.length > 0) logger.warn("记忆目录里有读模型不认识的仓库，没有动它们", { dirs: orphans });
-      } catch (e) {
-        logger.warn("检查记忆目录失败", { error: String(e) });
-      }
-      // 外部智能体的状态目录（m4-spec 4.2、5.3）：只留还没归档的 Agent 的，归档时没删成的在这里补删。
-      await cleanupAgentStateDirsOnStart(
-        paths.dataDir,
-        store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
-        (dir, e) => logger.warn("清理智能体状态目录失败", { dir, error: String(e) }),
-      ).catch((e: unknown) => logger.warn("清理智能体状态目录失败", { error: String(e) }));
-      // 私有临时目录的残留（D-170）：检查的全删；Agent 的只留还没归档的。
-      await cleanupTmpOnStart(
-        paths.tmpDir,
-        store.find("agents", {}).filter((a) => a.status !== "archived").map((a) => a.id),
-        (dir, e) => logger.warn("清理临时目录失败", { dir, error: String(e) }),
-      ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
-      // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
-      mcpUrl = (await mcp.start()).url;
-      // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
-      await modelProxy.start();
-      // 花费的记账（C 块）跟着代理起来。
-      await spend.start();
-      // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
-      offs.push(
-        bus.subscribe((e) => {
-          if (e.body.type === "runtime.updated") drivers.reload(e.body.payload);
-          else if (e.body.type === "runtime.deleted") drivers.forget(e.body.payload.id);
-        }),
-      );
-      // 补齐三个内置条目（m4-spec 13.1），在检测之前。
-      const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
-      if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
-      await dots.start();
-      // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
-      await externalDots.start();
-      offs.push(connectActivity({ activity, clock, events: bus, output }));
-      await executor.recoverOnStart();
-      // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
-      // 其他动作照常跑；不是 Windows 时不用等。
-      const firstProbe = probe();
-      // 启动时检测所有启用的条目（m4-spec 7.1）；Codex 由上面的 probe() 检测。
-      for (const rt of store.find("agentRuntimes", { enabled: true })) {
-        if (rt.kind !== "codex") await requestRuntimeProbe(rt.id, "start").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId: rt.id, error: String(e) }));
-      }
-      executor.start();
-      timers.start();
-      watchdog?.start();
-      void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
-      // 令牌在服务端的部分（D 块）：HTTP 起来之前。
-      await apiTokens.start();
-      if (opts.port !== undefined && opts.port !== null) {
-        const port = opts.port === 0 ? await freePort() : opts.port;
-        const pairing = new PairingManager({ port, clock });
-        const httpApp = createHttpApp({
-          sink: bus,
-          feed: bus,
-          output,
-          store,
-          clock,
-          ids: idGen,
-          vault,
-          sessions: webSessions,
-          pairing,
-          systemInfo,
-          port,
-          readTextFile,
-          acpRegistry,
-          modelUsage: (agentId) => modelProxy.usageOf(agentId),
-          lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
-          // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
-          purgeLeak: (commandId, input) =>
-            dots.purgeLeak(commandId, async () => {
-              await bus.idle();
-              return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
-            }),
-          purgeSettled: (commandId) => dots.purgeSettled(commandId),
-          probeProject: (root) => probeProjectDir(git, root),
-          // settings.info.allowedDirs 的核对（m2-spec 4.6）。
-          checkSettingsPatch: (patch) =>
-            checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: homedir(), masterKeyFile: paths.masterKeyFile, platform }),
-          infoProbes: createInfoProbes({
-            settings,
-            revealSecret: (name) => vault.reveal(name),
-            env: hostEnv,
-            redact: redactText,
-            resolveModel: infoResolveModel,
-            streamSimple: async () => opts.info?.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple,
-            ...(opts.info?.searchSource ? { searchSource: opts.info.searchSource } : {}),
-            // 不给时连上设置里的服务列出工具（info/probes.ts 的 mcpToolsProbe），令牌从密钥库取
-            ...(opts.info?.listMcpTools ? { mcpTools: opts.info.listMcpTools } : {}),
-            ...(opts.info?.tlsCa ? { tlsCa: opts.info.tlsCa } : {}),
-          }),
-          // /info-tasks/:id/log、/pages、/pages/:n 只读这里面的文件（InfoTask.logFile 相对数据目录）
-          infoDir: infoRootDir(paths.dataDir),
-          // /info-tasks/:id/pages 列出实际存下的网页（抓取失败的不存，编号可能不连续）
-          listDir: (dir) => readdir(dir),
-          staticDir: opts.staticDir ?? null,
-          // Dot 列表上的窗口和压缩触发点（m3-spec 7.1、9.1）：换了 Dot 的模型解析（测试里的 faux）时按它算，和 DotRuntime 用的一样；
-          // 不换时 HTTP 层按 resolveDotModel 的办法查内置目录（builtinContextWindow），不取密钥。
-          ...(opts.dot?.resolveModel ? { contextWindowOf: contextWindowVia(opts.dot.resolveModel) } : {}),
-          // 里程碑 5：A、D 块的接线；关口（gate）由 E 块接，不给时是 open。
-          externalDots,
-          apiTokens,
-          logger,
-        });
-        app.http = await startHttpServer(httpApp, port);
-        app.pairing = pairing;
-      }
+    startLocked() {
+      lockedStage ??= runLockedStage();
+      return lockedStage;
     },
 
-    async stop(o = {}) {
-      watchdog?.stop();
-      timers.stop();
-      for (const off of offs.splice(0)) off();
-      // 正常关闭时先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"，再关 HTTP（m5-spec 5.8）。
-      if (!o.crash) await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
-      if (app.http) await app.http.close().catch(() => {});
-      app.http = null;
+    async unlock() {
+      if (unlocking) return unlocking;
+      if (!lockedStage) throw new Error("先做完 startLocked() 再 unlock()");
+      await lockedStage;
+      if (unlocking) return unlocking;
+      // 这两种拒绝不算第 6 步失败：不记下来，放开以后还能再调
+      if (gate.isHeld()) throw new Error(`还有挡着的，不能接着启动：${gate.gate()}`);
+      if (gate.phase() !== "starting") throw new Error("服务已经在关闭，不再接着启动");
+      unlocking = (async () => {
+        await runOpenStage();
+        // 启动途中有人关了服务（stop、quiesce）：不再打开关口
+        if (gate.phase() === "starting") gate.open();
+      })();
+      unlocking.then(resolveOpen, rejectOpen);
+      return unlocking;
+    },
+
+    async start() {
+      await app.startLocked();
+      if (!gate.isHeld()) await app.unlock();
+    },
+
+    whenOpen: () => opened,
+
+    quiesce() {
+      quiescing ??= runQuiesce();
+      return quiescing;
+    },
+
+    stop(o = {}) {
       if (o.crash) {
-        // 模拟崩溃：不提交任何结果、不结束子进程，数据库直接关掉。
-        await executor.stop({ abort: true });
-        await dots.stop().catch(() => {});
-        await externalDots.stop({ crash: true }).catch(() => {});
-        await apiTokens.stop({ crash: true }).catch(() => {});
-        await mcp.stop().catch(() => {});
-        await spend.stop({ crash: true }).catch(() => {});
-        await modelProxy.stop().catch(() => {});
-        db.close();
-        // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
-        lock.release();
+        stopping ??= crashStop();
+        return stopping;
+      }
+      stopping ??= (async () => {
+        try {
+          // 还在做第 6 步的，先等它做完（失败了也照样关），再静默
+          if (unlocking) await unlocking.catch(() => {});
+          await app.quiesce();
+        } finally {
+          if (app.http) await app.http.close().catch(() => {});
+          app.http = null;
+          gate.stopped();
+          try {
+            db.close();
+          } finally {
+            lock.release();
+          }
+        }
+      })();
+      return stopping;
+    },
+
+    requestRestart(req) {
+      if (restartRequest) {
+        logger.warn("已经请求过重启，这次的请求不算", { reason: req.reason });
         return;
       }
-      // 正常关闭：不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑），再关数据库。
-      await executor.stop({ abort: true });
-      await dots.stop().catch(() => {});
-      await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
-      for (const p of store.find("processes", { status: "running" })) {
-        await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
-      }
-      await processes.cleanupPlatformContainer().catch(() => {});
-      await processes.releaseInstance?.().catch(() => {});
-      await mcp.stop().catch(() => {});
-      await spend.stop().catch((e: unknown) => logger.warn("关闭花费记账失败", { error: String(e) }));
-      await modelProxy.stop().catch(() => {});
-      try {
-        // 已经收到的适配器事件提交完再关数据库
-        await supervisor.idle().catch(() => {});
-        await bus.idle();
-        db.close();
-      } finally {
-        lock.release();
-      }
+      const dataDir = req.dataDir ?? paths.dataDir;
+      restartRequest = {
+        dataDir,
+        // 原地重启时沿用现在的主密钥文件；换了数据目录、又没给的，由 main.ts 按数据目录算
+        masterKeyFile: req.masterKeyFile !== undefined ? req.masterKeyFile : dataDir === paths.dataDir ? paths.masterKeyFile : null,
+        unlockedKey: req.carryUnlockedKey ? vault.handoverKey() : null,
+        reason: req.reason,
+        ...(req.afterStop ? { afterStop: req.afterStop } : {}),
+      };
+      logger.info("请求同进程重启", { reason: req.reason, dataDir });
+      resolveRestart(restartRequest);
     },
 
     submit: (cmd) => bus.submit(cmd),

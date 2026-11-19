@@ -12,6 +12,7 @@ import { registerDataDirRoutes } from "./data-dir.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { registerDotBrainRoutes } from "./dot-brain.ts";
 import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
+import { gateGuard, gateGuardForTokens } from "./gate.ts";
 import { registerProbeRoutes } from "./info-probes.ts";
 import { registerMcpEndpoint } from "./mcp-endpoint.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
@@ -21,6 +22,7 @@ import { registerScheduleRoutes } from "./schedules.ts";
 import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { registerStatic } from "./static.ts";
 import { registerVaultRoutes } from "./vault.ts";
+import { VaultStateError } from "../secrets/errors.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
 
 /** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
@@ -50,6 +52,8 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return apiErrorResponse(err.code, err.message, err.details);
+    // 密钥库锁定、正在切换（m5-spec 9.7、9.9）：路由里调到密钥库时抛的，按它带的错误码回
+    if (err instanceof VaultStateError) return apiErrorResponse(err.code, err.message, err.details);
     // 只记方法和路径：查询串里可能有配对码（7.4）
     deps.logger?.error("HTTP 请求处理失败", { method: c.req.method, path: c.req.path, error: String(err) });
     return apiErrorResponse("internal", "内部错误");
@@ -84,14 +88,12 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
     return c.body(null, 302, { ...headers, Location: "/", "Set-Cookie": cookie });
   });
 
+  // 关口（m5-spec 10.8，http/gate.ts）：外部程序的请求在认证之前挡（关口没开时不认证、不记最后使用时间），网页会话的在认证之后挡。
+  // /mcp 由 mcp-endpoint.ts 自己挡。
+  app.use("/api/*", gateGuardForTokens(deps));
   // /api/* 都要会话 Cookie（里程碑 5 的令牌认证由 D 块加在 auth.ts 的 apiAuth 里）
   app.use("/api/*", apiAuth(deps));
-  // 关口（m5-spec 10.8）：骨架只有 open。locked、confirm_move、maintenance 时命令、要用密钥的读接口、/mcp 和事件流怎么挡，由 E 块写。
-  app.use("/api/*", async (c, next) => {
-    const gate = deps.gate?.() ?? "open";
-    if (gate === "open") return next();
-    return apiErrorResponse("maintenance", `服务现在不接受请求（关口 ${gate}）`);
-  });
+  app.use("/api/*", gateGuard(deps));
   app.use(
     "/api/*",
     bodyLimit({

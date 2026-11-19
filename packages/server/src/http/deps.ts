@@ -129,8 +129,11 @@ export interface HttpAppDeps {
   /** SSE 心跳用的定时器（测试注入）。 */
   scheduler?: Scheduler;
   // ---- 里程碑 5（m5-spec 第 14 节）：各块的接线，app.ts 接上；不给时当成没有。 ----
-  /** 服务的关口（m5-spec 10.8）：不给时是 open。骨架只处理 open，别的状态怎么挡由 E 块写。 */
+  /** 服务的关口（m5-spec 10.8，http/gate.ts）：不给时是 open。 */
   gate?: () => Gate;
+  /** 密钥库正在切换（m5-spec 9.7）：写入、删除密钥回 409。不给时当不在切换。 */
+  vaultBusy?: () => boolean;
+
   /** 外部大脑的 Dot（A 块，dot/external.ts）：GET /api/dots/:id/brain 读它。 */
   externalDots?: ExternalDots;
   /** 令牌在服务端的部分（D 块，http/api-tokens.ts）。 */

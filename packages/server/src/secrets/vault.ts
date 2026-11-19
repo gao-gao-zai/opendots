@@ -73,6 +73,13 @@ export class FileSecretVault implements SecretVault {
     return this.load().redactor.text(text);
   }
 
+  /** 同进程重启时交给新服务的主密钥（m5-spec 10.3 第 8 步）：复制一份，归新服务管。 */
+  handoverKey(): Buffer | null {
+    const copy = Buffer.alloc(this.key.length);
+    this.key.copy(copy);
+    return copy;
+  }
+
   /** 丢掉缓存，下次重新读表。 */
   refresh(): void {
     this.cache = null;

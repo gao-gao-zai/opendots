@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @opendots/server 的公开入口：组装好的服务，以及场景测试要用的几个类型。
-export { createOpenDots, VERSION, type OpenDots, type OpenDotsOptions } from "./app.ts";
+export { createOpenDots, VERSION, type OpenDots, type OpenDotsOptions, type RestartRequest, type RestartRequestInput } from "./app.ts";
+export { GateController, STARTUP_HOLDS, type GatePhase, type StartupHold } from "./runtime/gate.ts";
+export { runServiceLoop, type LoopOutcome, type LoopRound, type LoopService, type ServiceLoopDeps } from "./runtime/service-loop.ts";
 export { resolvePaths, systemClock, consoleLogger, type Logger } from "./runtime/basics.ts";
 export type { Clock, Paths } from "./types.ts";
 export { codexBaseEnv } from "./runtime/env.ts";
