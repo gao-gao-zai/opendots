@@ -470,7 +470,7 @@ pnpm lint
   - 用量通过 `thread/tokenUsage/updated` 上报。压缩后报的是估计值；恢复会话后会推送上次读数。
   - `turn/steer` 会立刻进入上下文，`turn/interrupt` 不杀命令。
   - `workspace-write` 沙箱：`.git` 只读、沙箱外可读、默认断网、环境变量里的密钥会传进去（本机实测）。
-  - 审批策略 `untrusted` 已不再支持（官方配置参考）。`item/tool/requestUserInput` 的参数标为实验性。服务端请求共 10 种。
+  - 审批策略 `untrusted`：官方配置参考写着不再推荐，但 0.169.0 实测照常生效，每条命令（连 ls、echo 也算）都先发审批请求（m5-checks V51）。Codex 上的 Dot 线程就用它，审批一律拒绝（D-311）。`item/tool/requestUserInput` 的参数标为实验性。服务端请求共 10 种。
   - TS 类型用 `codex app-server generate-ts --out <目录>` 生成。
   - `thread/resume` 不带配置时，按线程设置的沙箱、环境变量策略、MCP 服务都不保留（本机实测），每次都要重发。
   - 平台附加的指令用 `developerInstructions`；`baseInstructions` 的含义是替换内置的整段指令。
