@@ -21,6 +21,7 @@ import { tokenText } from "./i18n/zh.ts";
 import { dot, notification, runtime, tokenView } from "./test/fixtures.ts";
 import { ssr } from "./test/ssr.ts";
 import { NotificationCard, localizeIsoTimes } from "./components/NotificationCard.tsx";
+import { ViaToken, viaTokenText } from "./components/ViaClient.tsx";
 import { friendlyTime } from "./pages/dots/time.ts";
 import { DotForm } from "./pages/dots/DotForm.tsx";
 import { BrainSettings } from "./pages/settings/BrainSettings.tsx";
@@ -58,6 +59,8 @@ describe("设置 → 通知（第 8.1、8.5 节）", () => {
   it("不是安全上下文时提示改用 127.0.0.1 或 localhost（带上现在的端口），两个地址权限各开一次", () => {
     const v = permissionView("default", false, "8080");
     expect(v.canRequest).toBe(false);
+    // 状态写地址的问题，不写成浏览器不支持（审查 F-NT-4）
+    expect(v.state).toBe("这个地址不能弹");
     expect(v.hint).toContain("http://127.0.0.1:8080");
     expect(v.hint).toContain("http://localhost:8080");
     expect(v.hint).toContain("各开一次");
@@ -297,5 +300,19 @@ describe("收件箱里令牌、定时任务的通知（审查 F-NT-2）", () => 
     expect(expiring).toContain('href="#/settings/tokens"');
     const missed = render({ kind: "schedule_missed", title: "定时任务错过了", body: "错过 2 次" });
     expect(missed).toContain('href="#/schedules?dot=dot_1"');
+  });
+});
+
+describe("经「名字」查不到名字时不写编号（审查 F-SC-7）", () => {
+  it("列表还没读到写“经外部程序”；读到了却没有这个令牌写“经一个已经不在的令牌”，编号只在悬停提示里", () => {
+    expect(viaTokenText({ kind: "loading" }, "经", "新建")).toBe("经外部程序新建");
+    expect(viaTokenText({ kind: "gone" }, "由外部程序", "新建")).toBe("由外部程序一个已经不在的令牌新建");
+    expect(viaTokenText({ kind: "named", name: "CI 脚本" }, "经", "修改")).toBe("经「CI 脚本」修改");
+    const loading = setup()(createElement(ViaToken, { tokenId: "tok_9", suffix: "新建" }));
+    expect(loading).toContain(">经外部程序新建<");
+    expect(loading).not.toContain("tok_9");
+    const gone = ssr((qc) => qc.setQueryData(qk.apiTokens(), { items: [tokenView()], nextCursor: null }))(createElement(ViaToken, { tokenId: "tok_9", suffix: "新建" }));
+    expect(gone).toContain(">经一个已经不在的令牌新建<");
+    expect(gone).toContain('title="外部程序用 API 令牌以你的名义做的（令牌编号 tok_9，已经不在列表里）"');
   });
 });
