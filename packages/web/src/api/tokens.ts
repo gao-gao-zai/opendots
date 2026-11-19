@@ -4,7 +4,7 @@
 // contracts 里没有，这里照抄一份（交回报告"contracts 缺的"）。
 // 配对码只在新建、重新生成那一次的响应里给，网页只放在这个标签页的内存里（不进 localStorage）：刷新以后要重新生成。
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { ApiToken, ApiTokenScope } from "@opendots/contracts";
+import type { ApiToken, ApiTokenListMeta, ApiTokenScope } from "@opendots/contracts";
 import { createStore, useStore } from "../lib/store.ts";
 import type { ApiClient } from "./client.ts";
 import type { InputOf } from "./commands.ts";
@@ -82,7 +82,8 @@ export function usePairing(tokenId: string): Pairing | null {
 // ---------- 请求（钩子用它们；测试拿假的 fetch 直接调） ----------
 
 export const tokenCalls = {
-  list: (api: ApiClient) => api.get<ListPage<ApiTokenView>>("/api-tokens"),
+  /** 列表加上小程序的位置 mcpShim（老的后台没有）。 */
+  list: (api: ApiClient) => api.get<ListPage<ApiTokenView> & ApiTokenListMeta>("/api-tokens"),
   activity: (api: ApiClient, tokenId: string) => api.get<ListPage<ApiTokenActivity>>(`/api-tokens/${e(tokenId)}/activity`),
   webSessions: (api: ApiClient) => api.get<ListPage<WebSessionView>>("/web-sessions"),
   /** api_token.create（命令，带 commandId）；响应多带配对码。 */

@@ -106,6 +106,7 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
       tokenView({ id: "tok_2", name: "CI 脚本", scope: "read", status: "pending", claimedAt: null, lastUsedAt: null, expiresAt: null }),
       tokenView({ id: "tok_3", name: "旧的", scope: "admin", status: "revoked", revokedAt: "2026-11-19T07:00:00.000Z" }),
     ],
+    mcpShim: { nodePath: "/usr/bin/node", scriptPath: "/opt/opendots/opendots-mcp.mjs", clientsDir: "/home/u/.config/opendots/clients", platform: "linux" },
   };
   const sessions = {
     items: [
@@ -166,8 +167,13 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
     expect(out).toContain("ABCD-EFGH-JKLM");
     expect(out).toMatch(/还剩 [45]:\d\d/);
     for (const tab of Object.values(tokenText.tabs)) expect(out).toContain(tab);
-    expect(out).toContain("opendots-mcp pair ABCD-EFGH-JKLM --url");
-    expect(out).toContain("claude mcp add --scope user opendots");
+    // 路径用服务端给的，复制就能运行（审查 F-TK-1）
+    expect(out).toContain("&quot;/usr/bin/node&quot; &quot;/opt/opendots/opendots-mcp.mjs&quot; pair ABCD-EFGH-JKLM --url");
+    expect(out).toContain(
+      "claude mcp add --scope user opendots -- &quot;/usr/bin/node&quot; &quot;/opt/opendots/opendots-mcp.mjs&quot; --token-file &quot;/home/u/.config/opendots/clients/tok_2.json&quot;",
+    );
+    expect(out).not.toContain("&lt;node&gt;");
+    expect(out).toContain(tokenText.pathsKnown);
   });
 
   it("有效的令牌：详情列最近的操作（命令种类写成人话，被拒的标出来带原因），有吊销键，不显示配对码", () => {

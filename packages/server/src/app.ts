@@ -38,6 +38,7 @@ import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from
 import { createCodexDotBrain, type CodexDotBrainOverrides } from "./dot/codex-brain.ts";
 import { createExternalDots, type ExternalDots, type ExternalDotsOverrides } from "./dot/external.ts";
 import { createApiTokenService, denyReadWithClientTokens, type ApiTokenService } from "./http/api-tokens.ts";
+import { mcpShimInfo } from "./cli/shim-location.ts";
 import { createSpendService, type SpendService } from "./proxy/spend.ts";
 import { createClaudeDotBrain } from "./runtimes/claude-dot.ts";
 import type { BlockDeps } from "./wiring.ts";
@@ -1074,6 +1075,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       acpRegistry,
       modelUsage: (agentId) => modelProxy.usageOf(agentId),
       lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
+      // 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 带上，网页拼命令用。路径不会变，算一次
+      mcpShim: (() => {
+        let info: ReturnType<typeof mcpShimInfo> | null = null;
+        return () => (info ??= mcpShimInfo({ env: hostEnv, platform, home: homedir() }));
+      })(),
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
       purgeLeak: (commandId, input) =>
         dots.purgeLeak(commandId, async () => {

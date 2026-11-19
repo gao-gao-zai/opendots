@@ -11,14 +11,15 @@ import { stored, tokenView } from "../../test/fixtures.ts";
 import {
   DEFAULT_EXPIRY,
   EXPIRY_CHOICES,
-  claimCurl,
+  claimCommands,
   clientCommands,
   commandTypeText,
   countdown,
   displayCode,
   expiresAtFor,
   msLeft,
-  pairCommand,
+  pairCommands,
+  tokenFileOf,
   tokenNameIssue,
   tokenState,
 } from "./tokens.ts";
@@ -65,21 +66,53 @@ describe("配对码和命令（第 5.3、5.9 节）", () => {
     expect(msLeft("2026-11-19T00:05:00.000Z", Date.parse("2026-11-19T00:06:00.000Z"))).toBe(0);
   });
 
-  it("小程序领取、接到 Claude Code 和 Codex 的命令和 pair 打印的一样（先删同名的），服务名固定 opendots", () => {
-    expect(pairCommand("ABCD-EFGH-JKLM", "http://127.0.0.1:7787")).toBe("opendots-mcp pair ABCD-EFGH-JKLM --url http://127.0.0.1:7787");
-    const c = clientCommands("tok_1");
+  it("小程序领取、接到 Claude Code 和 Codex 的命令和 pair 打印的一字不差（路径用服务端给的），服务名固定 opendots", () => {
+    const shim = { nodePath: "/usr/bin/node", scriptPath: "/opt/opendots-mcp.mjs", clientsDir: "/home/u/.config/opendots/clients", platform: "linux" };
+    expect(pairCommands("ABCD-EFGH-JKLM", "http://127.0.0.1:7787", shim)).toEqual([
+      { shell: null, text: '"/usr/bin/node" "/opt/opendots-mcp.mjs" pair ABCD-EFGH-JKLM --url http://127.0.0.1:7787' },
+    ]);
+    const c = clientCommands("tok_1", shim);
+    // 和服务端 shim-location.test.ts 里 nextStepCommands 按同一组路径拼出来的一样
     expect(c.claude).toEqual([
       "claude mcp remove --scope user opendots",
-      'claude mcp add --scope user opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<配置目录>/clients/tok_1.json"',
+      'claude mcp add --scope user opendots -- "/usr/bin/node" "/opt/opendots-mcp.mjs" --token-file "/home/u/.config/opendots/clients/tok_1.json"',
     ]);
-    expect(c.codex).toEqual(["codex mcp remove opendots", 'codex mcp add opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<配置目录>/clients/tok_1.json"']);
+    expect(c.codex).toEqual([
+      "codex mcp remove opendots",
+      'codex mcp add opendots -- "/usr/bin/node" "/opt/opendots-mcp.mjs" --token-file "/home/u/.config/opendots/clients/tok_1.json"',
+    ]);
   });
 
-  it("其他程序自己领取：POST /api/v1/api-tokens/claim，请求体 {code}；令牌不放进地址", () => {
-    const cmd = claimCurl("ABCD-EFGH-JKLM", "http://localhost:7787");
-    expect(cmd).toContain("http://localhost:7787/api/v1/api-tokens/claim");
-    expect(cmd).toContain('{"code":"ABCD-EFGH-JKLM"}');
-    expect(cmd).not.toContain("token=");
+  it("Windows：令牌文件用反斜杠；领取的命令分 PowerShell（开头加 &）和 cmd 两条", () => {
+    const shim = { nodePath: "C:\\Program Files\\OpenDots\\node.exe", scriptPath: "C:\\Program Files\\OpenDots\\opendots-mcp.mjs", clientsDir: "C:\\Users\\u\\AppData\\Roaming\\OpenDots\\clients", platform: "win32" };
+    expect(tokenFileOf("tok_1", shim)).toBe("C:\\Users\\u\\AppData\\Roaming\\OpenDots\\clients\\tok_1.json");
+    const pair = pairCommands("ABCD-EFGH-JKLM", "http://127.0.0.1:7787", shim);
+    expect(pair).toEqual([
+      { shell: "powershell", text: '& "C:\\Program Files\\OpenDots\\node.exe" "C:\\Program Files\\OpenDots\\opendots-mcp.mjs" pair ABCD-EFGH-JKLM --url http://127.0.0.1:7787' },
+      { shell: "cmd", text: '"C:\\Program Files\\OpenDots\\node.exe" "C:\\Program Files\\OpenDots\\opendots-mcp.mjs" pair ABCD-EFGH-JKLM --url http://127.0.0.1:7787' },
+    ]);
+    expect(clientCommands("tok_1", shim).claude[1]).toBe(
+      'claude mcp add --scope user opendots -- "C:\\Program Files\\OpenDots\\node.exe" "C:\\Program Files\\OpenDots\\opendots-mcp.mjs" --token-file "C:\\Users\\u\\AppData\\Roaming\\OpenDots\\clients\\tok_1.json"',
+    );
+  });
+
+  it("老的后台没给路径：写成尖括号", () => {
+    expect(pairCommands("ABCD-EFGH-JKLM", "http://127.0.0.1:7787", null)[0]!.text).toBe('"<node>" "<opendots-mcp.mjs>" pair ABCD-EFGH-JKLM --url http://127.0.0.1:7787');
+    expect(clientCommands("tok_1").codex[1]).toBe('codex mcp add opendots -- "<node>" "<opendots-mcp.mjs>" --token-file "<配置目录>/clients/tok_1.json"');
+  });
+
+  it("其他程序自己领取：POST /api/v1/api-tokens/claim，请求体 {code}；令牌不放进地址；Windows 给 PowerShell 和 cmd 能跑的写法", () => {
+    const [cmd] = claimCommands("ABCD-EFGH-JKLM", "http://localhost:7787", null);
+    expect(cmd!.text).toBe('curl -X POST http://localhost:7787/api/v1/api-tokens/claim -H "Content-Type: application/json" -d \'{"code":"ABCD-EFGH-JKLM"}\'');
+    expect(cmd!.text).not.toContain("token=");
+    const win = claimCommands("ABCD-EFGH-JKLM", "http://localhost:7787", { nodePath: "n", scriptPath: "s", clientsDir: "c", platform: "win32" });
+    expect(win).toEqual([
+      {
+        shell: "powershell",
+        text: 'Invoke-RestMethod -Method Post -Uri http://localhost:7787/api/v1/api-tokens/claim -ContentType "application/json" -Body \'{"code":"ABCD-EFGH-JKLM"}\'',
+      },
+      { shell: "cmd", text: 'curl.exe -X POST http://localhost:7787/api/v1/api-tokens/claim -H "Content-Type: application/json" --data-raw "{\\"code\\":\\"ABCD-EFGH-JKLM\\"}"' },
+    ]);
   });
 
   it("操作记录里的命令种类写成人话，认不出的原样", () => {

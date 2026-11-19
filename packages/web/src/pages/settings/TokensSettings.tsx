@@ -24,18 +24,18 @@ import {
   EXPIRY_CHOICES,
   SCOPES,
   STATE_DOT,
-  claimCurl,
+  claimCommands,
   clientCommands,
   commandTypeText,
   countdown,
   displayCode,
   expiresAtFor,
   msLeft,
-  pairCommand,
+  pairCommands,
   tokenNameIssue,
   tokenState,
 } from "./tokens.ts";
-import type { ExpiryChoice } from "./tokens.ts";
+import type { ExpiryChoice, ShellCommand, ShimPaths } from "./tokens.ts";
 
 /** 抽屉里打开什么（路由的 itemId）：new 是新建，别的是令牌编号。 */
 export function tokenDrawerItem(itemId: string | null): { kind: "new" } | { kind: "token"; id: string } | null {
@@ -79,11 +79,26 @@ function CopyCommand({ text }: { text: string }) {
 
 type ClientTab = "claude" | "codex" | "other";
 
-/** 三个标签页：Claude Code、Codex、其他程序（第 5.9 节）。 */
-export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }) {
+/** 一组命令：Windows 上 PowerShell、cmd 各一条，前面标上是哪个。 */
+function ShellCommands({ cmds }: { cmds: readonly ShellCommand[] }) {
+  return (
+    <>
+      {cmds.map((c) => (
+        <div key={c.text}>
+          {c.shell && <p className="set-note">{tokenText.shell[c.shell]}</p>}
+          <CopyCommand text={c.text} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** 三个标签页：Claude Code、Codex、其他程序（第 5.9 节）。路径用服务端给的（GET /api-tokens 的 mcpShim），复制就能运行。 */
+export function ClientSetup({ tokenId, code, shim }: { tokenId: string; code: string; shim: ShimPaths }) {
   const [tab, setTab] = useState<ClientTab>("claude");
   const url = pageOrigin();
-  const cmds = clientCommands(tokenId);
+  const cmds = clientCommands(tokenId, shim);
+  const pathsKnown = !!shim?.scriptPath;
   return (
     <div className="tok-setup">
       <FilterTabs<ClientTab>
@@ -96,22 +111,24 @@ export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }
         <div className="set-stack">
           <p className="set-note">{tokenText.otherIntro}</p>
           <p className="set-note">{tokenText.otherClaim}</p>
-          <CopyCommand text={claimCurl(code, url)} />
+          <ShellCommands cmds={claimCommands(code, url, shim)} />
           <p className="set-note">{tokenText.otherUse}</p>
           <CopyCommand text={AUTH_HEADER} />
           <p className="set-note">{tokenText.otherMcp(url)}</p>
+          <p className="set-note">{tokenText.otherAccept}</p>
+          <p className="set-note">{tokenText.otherTicket(url)}</p>
           <div className="notice">{tokenText.otherWarn}</div>
         </div>
       ) : (
         <div className="set-stack">
-          <p className="set-note">{tokenText.stepPair}</p>
-          <CopyCommand text={pairCommand(code, url)} />
+          <p className="set-note">{pathsKnown ? tokenText.stepPair : tokenText.stepPairUnknown}</p>
+          <ShellCommands cmds={pairCommands(code, url, shim)} />
           <p className="set-note">{tokenText.stepPairNote}</p>
           <p className="set-note">{tokenText.stepAdd(tokenText.tabs[tab])}</p>
           {cmds[tab].map((c) => (
             <CopyCommand key={c} text={c} />
           ))}
-          <p className="set-note">{tokenText.pathsNote}</p>
+          <p className="set-note">{pathsKnown ? tokenText.pathsKnown : tokenText.pathsNote}</p>
         </div>
       )}
     </div>
@@ -122,6 +139,7 @@ export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }
 function PairingBlock({ token }: { token: ApiTokenView }) {
   const pairing = usePairing(token.id);
   const regen = useRegeneratePairing();
+  const shim = useApiTokens().data?.mcpShim ?? null;
   const live = !!pairing && msLeft(pairing.expiresAt, Date.now()) > 0;
   const now = useNowEverySecond(live);
   const left = pairing ? msLeft(pairing.expiresAt, now) : 0;
@@ -139,7 +157,7 @@ function PairingBlock({ token }: { token: ApiTokenView }) {
             <span className="tok-code-left">{tokenText.pairingLeft(countdown(left))}</span>
           </div>
           <p className="set-note">{tokenText.pairingHint}</p>
-          <ClientSetup tokenId={token.id} code={pairing.code} />
+          <ClientSetup tokenId={token.id} code={pairing.code} shim={shim} />
           <div className="actions-row">{button}</div>
         </div>
       ) : (

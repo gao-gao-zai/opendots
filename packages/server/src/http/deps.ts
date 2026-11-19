@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层的依赖（由 main.ts 接起来）。
-import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
+import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpShimInfo, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type { ExternalDots } from "../dot/external.ts";
 import type { DataDirService } from "../runtime/data-dir/service.ts";
 import type {
@@ -137,6 +137,8 @@ export interface HttpAppDeps {
   vaultBusy?: () => boolean;
   /** 密钥库的网页接口（E 块，http/vault.ts）：不给时 /api/v1/vault/** 回 404。 */
   vaultControl?: VaultControl;
+  /** 小程序 opendots-mcp 的位置（m5-spec 5.9，cli/shim-location.ts）：GET /api-tokens 带上它，网页拼命令用。不给时为 null。 */
+  mcpShim?: () => McpShimInfo | null;
 
   /** 外部大脑的 Dot（A 块，dot/external.ts）：GET /api/dots/:id/brain 读它。 */
   externalDots?: ExternalDots;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → API 令牌的纯逻辑（m5-spec 5.1、5.3、5.9）：有效期、状态、名字的核对、配对码的倒计时、给各个程序的命令。
 // TokensSettings.tsx 用它们，测试直接调。
-import type { ApiTokenScope } from "@opendots/contracts";
+import type { ApiTokenScope, McpShimInfo } from "@opendots/contracts";
 import { tokenText } from "../../i18n/zh.ts";
 import type { ApiTokenView } from "../../api/tokens.ts";
 
@@ -63,31 +63,75 @@ export function displayCode(code: string): string {
   return raw.length === 12 ? `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}` : code;
 }
 
-/** 小程序领取令牌的命令（第 5.9 节），url 是现在打开网页用的地址。 */
-export function pairCommand(code: string, url: string): string {
-  return `opendots-mcp pair ${displayCode(code)} --url ${url}`;
+/** 服务端给的小程序位置（GET /api-tokens 的 mcpShim）；老的后台没有时为 null，命令里的路径写成尖括号。 */
+export type ShimPaths = McpShimInfo | null;
+
+/** 和小程序的 quote 一样（server/src/cli/mcp-shim.ts）：加双引号，里面的双引号前加反斜杠。 */
+function quote(s: string): string {
+  return `"${s.replace(/"/g, '\\"')}"`;
 }
 
-/** 令牌文件的位置（第 5.9 节）：配置目录网页不知道，写成尖括号。 */
-export function tokenFileOf(tokenId: string): string {
-  return `<配置目录>/clients/${tokenId}.json`;
+/** 一条能复制的命令；shell 是 Windows 上分 PowerShell、cmd 时的标注（别的平台为 null）。 */
+export interface ShellCommand {
+  shell: "powershell" | "cmd" | null;
+  text: string;
+}
+
+function isWindows(shim: ShimPaths): boolean {
+  return shim?.platform === "win32";
 }
 
 /**
- * 接到 Claude Code、Codex 的命令：和小程序 pair 打印的一样（server/src/cli/mcp-shim.ts 的 nextStepCommands），
- * 只是 Node、opendots-mcp.mjs、令牌文件的路径网页不知道，写成尖括号。服务名固定 opendots（第 5.10 节要用）。
+ * 小程序领取令牌的命令（第 5.9 节），url 是现在打开网页用的地址。服务端给了路径时用附带的 Node 跑 opendots-mcp.mjs
+ * （开发时是源码 mcp-shim.ts），复制就能运行；Windows 上 PowerShell 开头要加 &，cmd 不能加，分两条给。
  */
-export function clientCommands(tokenId: string): { claude: string[]; codex: string[] } {
-  const tail = `-- "<node>" "<opendots-mcp.mjs>" --token-file "${tokenFileOf(tokenId)}"`;
+export function pairCommands(code: string, url: string, shim: ShimPaths): ShellCommand[] {
+  const args = `pair ${displayCode(code)} --url ${url}`;
+  const node = quote(shim?.nodePath ?? "<node>");
+  const script = quote(shim?.scriptPath ?? "<opendots-mcp.mjs>");
+  if (isWindows(shim)) {
+    return [
+      { shell: "powershell", text: `& ${node} ${script} ${args}` },
+      { shell: "cmd", text: `${node} ${script} ${args}` },
+    ];
+  }
+  return [{ shell: null, text: `${node} ${script} ${args}` }];
+}
+
+/** 令牌文件的位置（第 5.9 节）：<配置目录>/clients/<令牌编号>.json，和 pair 写的一样；不知道配置目录时写成尖括号。 */
+export function tokenFileOf(tokenId: string, shim: ShimPaths = null): string {
+  if (!shim) return `<配置目录>/clients/${tokenId}.json`;
+  const sep = isWindows(shim) ? "\\" : "/";
+  const dir = shim.clientsDir.endsWith(sep) ? shim.clientsDir.slice(0, -1) : shim.clientsDir;
+  return `${dir}${sep}${tokenId}.json`;
+}
+
+/**
+ * 接到 Claude Code、Codex 的命令：和小程序 pair 打印的一字不差（server/src/cli/mcp-shim.ts 的 nextStepCommands），
+ * 路径用服务端给的；老的后台没给时写成尖括号。服务名固定 opendots（第 5.10 节要用）。
+ */
+export function clientCommands(tokenId: string, shim: ShimPaths = null): { claude: string[]; codex: string[] } {
+  const tail = `-- ${quote(shim?.nodePath ?? "<node>")} ${quote(shim?.scriptPath ?? "<opendots-mcp.mjs>")} --token-file ${quote(tokenFileOf(tokenId, shim))}`;
   return {
     claude: ["claude mcp remove --scope user opendots", `claude mcp add --scope user opendots ${tail}`],
     codex: ["codex mcp remove opendots", `codex mcp add opendots ${tail}`],
   };
 }
 
-/** 别的程序自己领取（POST /api/v1/api-tokens/claim，不带 Cookie、不带 Origin）。 */
-export function claimCurl(code: string, url: string): string {
-  return `curl -X POST ${url}/api/v1/api-tokens/claim -H "Content-Type: application/json" -d '{"code":"${displayCode(code)}"}'`;
+/**
+ * 别的程序自己领取（POST /api/v1/api-tokens/claim，不带 Cookie、不带 Origin）。Windows 上 cmd 不认单引号，
+ * PowerShell 5.1 的 curl 是 Invoke-WebRequest 的别名：PowerShell 用 Invoke-RestMethod，cmd 用 curl.exe 加转义的双引号。
+ */
+export function claimCommands(code: string, url: string, shim: ShimPaths): ShellCommand[] {
+  const c = displayCode(code);
+  const endpoint = `${url}/api/v1/api-tokens/claim`;
+  if (isWindows(shim)) {
+    return [
+      { shell: "powershell", text: `Invoke-RestMethod -Method Post -Uri ${endpoint} -ContentType "application/json" -Body '{"code":"${c}"}'` },
+      { shell: "cmd", text: `curl.exe -X POST ${endpoint} -H "Content-Type: application/json" --data-raw "{\\"code\\":\\"${c}\\"}"` },
+    ];
+  }
+  return [{ shell: null, text: `curl -X POST ${endpoint} -H "Content-Type: application/json" -d '{"code":"${c}"}'` }];
 }
 
 export const AUTH_HEADER = "Authorization: Bearer <令牌>";
