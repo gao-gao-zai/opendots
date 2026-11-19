@@ -16,6 +16,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
 import { beginCompaction, noteExactReading } from "./compaction.ts";
+import { capStatus } from "../cost.ts";
 import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
@@ -37,6 +38,7 @@ type H = Pick<
   | "dot.propose"
   | "dot.session.bind"
   | "dot.session.usage"
+  | "dot.limit_resume_due"
 >;
 
 /** 自动暂停的通知里写的原因（花费上限的 monthly_cost、total_cost 走 budget.ts，不用这里的话）。 */
@@ -364,14 +366,65 @@ export const dotHandlers: H = {
     }
     if (dot.status === "paused") {
       // 已经暂停：你暂停的保持原因；DotRuntime 的自动暂停不覆盖。
+      // 你在额度用完暂停的 Dot 上再点暂停：改成你暂停的，不再到点自动恢复（m5-spec 2.14；你手动暂停的不自动恢复，6.6）。
+      if (p.reason === "user" && dot.pauseReason === "account_limit") {
+        setDot(d, dot.id, { pauseReason: "user", pausedUntil: null });
+        d.result = { dotId: dot.id, status: "paused" };
+        return;
+      }
       d.put("dots", dot);
       return;
     }
-    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason }));
-    if (p.reason !== "user") {
+    // 额度用完（m5-spec 2.14）：记下到点自动恢复的时间，平台的定时器到点提交 dot.limit_resume_due。
+    const pausedUntil = p.reason === "account_limit" ? (p.resumesAt ?? null) : null;
+    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason, pausedUntil }));
+    if (p.reason === "builtin_tool") {
+      // 自带工具被调用了（m5-spec 2.9）：说明自带工具没关干净，单独一种通知。
+      const brain = dot.brain.kind === "codex" ? "Codex" : dot.brain.kind === "claude" ? "Claude" : "大脑";
+      const tool = p.builtinTool ? oneLine(p.builtinTool, 60) : "";
+      notify(
+        d,
+        "dot_builtin_tool",
+        `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
+        `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
+          `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+        { dotId: dot.id },
+      );
+    } else if (p.reason === "account_limit") {
+      const when = pausedUntil ? `，${pausedUntil} 自动恢复` : "，额度恢复后点继续";
+      notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}${when}。没送出的消息都留着。`, { dotId: dot.id });
+    } else if (p.reason !== "user") {
       notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
     }
     d.result = { dotId: dot.id, status: "paused" };
+  },
+
+  // 里程碑 5 A 块补充（m5-spec 2.14）：额度用完暂停的 Dot 到点了（平台的定时器提交）。还停在同一次额度暂停里才恢复；
+  // 这时花费到了上限，改成花费上限的暂停（m5-spec 6.5），不自动跑。
+  "dot.limit_resume_due"(d, cmd) {
+    const p = cmd.body.payload;
+    if (cmd.actor !== "timer") reject("forbidden", "只有平台的定时器能提交");
+    const dot = d.get("dots", p.dotId);
+    if (!dot || dot.status !== "paused" || dot.pauseReason !== "account_limit" || dot.pausedUntil !== p.pausedUntil) {
+      d.emit({ type: "timer.skipped", payload: { commandType: "dot.limit_resume_due", objectId: p.dotId, reason: "已经不在这一次额度暂停里了" } });
+      return;
+    }
+    const cap = capStatus(d, dot.id, Date.parse(d.now));
+    const resumed = setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null });
+    if (cap) {
+      // 花费上限的暂停照 dot.pause 的规则：带周期（或新原因）的交给 C 块，日花费保护（骨架不给周期）照旧。
+      const pause = { dotId: dot.id, reason: cap.reason, dotTurnId: null, ...(cap.period === null ? {} : { period: cap.period }) } as const;
+      if (isBudgetPause(pause)) budgetOnPause(d, resumed, pause);
+      else {
+        setDot(d, dot.id, { status: "paused", pauseReason: cap.reason });
+        notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[cap.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
+      }
+      d.result = { dotId: dot.id, status: "paused" };
+      return;
+    }
+    noteDotHealthChange(d, dot, resumed);
+    d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    d.result = { dotId: dot.id, status: "idle" };
   },
 
   "dot.resume"(d, cmd) {
@@ -383,7 +436,7 @@ export const dotHandlers: H = {
       return;
     }
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
-    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null }));
+    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, status: "idle" };
   },

@@ -173,6 +173,8 @@ export const ids = {
    */
   dotMcpCommand: (dotSessionId: string, generation: number, mcpSessionSeq: number, rpcIdHash: string) =>
     `cmd:dot:${dotSessionId}:mcp:${generation}:${mcpSessionSeq}:${rpcIdHash}`,
+  /** 额度用完暂停的 Dot 到点恢复（m5-spec 2.14，A 块补充）：同一次暂停只提交一次，重启后编号不变。 */
+  dotLimitResume: (dotId: string, pausedUntil: string) => `cmd:dotlimit:${dotId}:${pausedUntil}`,
   /** 外部程序经 REST 发的命令（m5-spec 5.4）：响应里给回原来的 commandId。 */
   clientApiCommand: (tokenId: string, clientCommandId: string) => `cmd:ext:${tokenId}:api:${clientCommandId}`,
   /** 外部程序经 /mcp 发的命令（m5-spec 5.8）：给了 clientRequestId 才用这个拼法，没给的用随机编号（同样以 `cmd:ext:<tokenId>:mcp:` 开头）。 */

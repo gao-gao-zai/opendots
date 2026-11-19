@@ -364,3 +364,69 @@ describe("换大脑（dot.update 的 brain，m5-spec 2.1）", () => {
     expect(notificationsOf(s, "context_full")).toHaveLength(0);
   });
 });
+
+describe("额度用完和自带工具的暂停（dot.pause、dot.limit_resume_due，m5-spec 2.9、2.14）", () => {
+  const until = "2026-01-01T05:00:00.000Z";
+
+  function pausedForLimit() {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "account_limit", resumesAt: until } } as CommandBodyInput);
+    return { s, dotId };
+  }
+
+  it("account_limit：记下 pausedUntil，通知写明到点恢复；你点继续时清掉", () => {
+    const { s, dotId } = pausedForLimit();
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "account_limit", pausedUntil: until });
+    expect(notificationsOf(s, "dot_auto_paused").at(-1)?.body).toContain(`${until} 自动恢复`);
+    s.run("user", { type: "dot.resume", payload: { dotId } } as CommandBodyInput);
+    expect(s.get("dots", dotId)).toMatchObject({ status: "idle", pauseReason: null, pausedUntil: null });
+  });
+
+  it("到点：只有定时器能提交；同一次暂停才恢复并唤醒；pausedUntil 变了、你又暂停了的什么都不做", () => {
+    const { s, dotId } = pausedForLimit();
+    const body = { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } } as CommandBodyInput;
+    expect(s.try("runtime", body)).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.try("user", body)).toMatchObject({ ok: false, code: "forbidden" });
+    // 时间对不上：跳过。
+    s.run("timer", { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: "2026-01-01T04:00:00.000Z" } } as CommandBodyInput);
+    expect(s.get("dots", dotId).status).toBe("paused");
+    const before = s.pending("dot.wake").length;
+    const r = s.run("timer", body, `cmd:dotlimit:${dotId}:${until}`);
+    expect(r.result).toEqual({ dotId, status: "idle" });
+    expect(s.get("dots", dotId)).toMatchObject({ status: "idle", pauseReason: null, pausedUntil: null });
+    expect(s.pending("dot.wake").length).toBe(before + 1);
+
+    // 你在额度暂停上又点了暂停：改成你暂停的，到点不恢复。
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "account_limit", resumesAt: until } } as CommandBodyInput);
+    s.run("user", { type: "dot.pause", payload: { dotId, reason: "user" } } as CommandBodyInput);
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "user", pausedUntil: null });
+    s.run("timer", body, "cmd:dotlimit:again");
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "user" });
+  });
+
+  it("到点时今天的花费到了上限：不跑，改成花费上限的暂停", () => {
+    const { s, dotId } = pausedForLimit();
+    s.run("user", { type: "settings.update", payload: { patch: { runaway: { dailyCostUsd: 1 } } } } as CommandBodyInput);
+    const sessionId = sessionOf(s, dotId).id;
+    s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId, dotTurnId: "t1", phase: "start", purpose: "compaction_summary" } } as CommandBodyInput);
+    s.run("runtime", { type: "dot.turn.record", payload: { dotId, sessionId, dotTurnId: "t1", phase: "end", costUsd: 2, purpose: "compaction_summary" } } as CommandBodyInput);
+    const before = s.pending("dot.wake").length;
+    const r = s.run("timer", { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } } as CommandBodyInput);
+    expect(r.result).toEqual({ dotId, status: "paused" });
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost", pausedUntil: null });
+    expect(s.pending("dot.wake").length).toBe(before);
+  });
+
+  it("builtin_tool：单独一种通知，写明大脑和工具类型", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "builtin_tool", builtinTool: "commandExecution" } } as CommandBodyInput);
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool", pausedUntil: null });
+    const n = notificationsOf(s, "dot_builtin_tool");
+    expect(n).toHaveLength(1);
+    expect(n[0]!.title).toContain("Codex 自带的 commandExecution 工具被调用了");
+  });
+});
