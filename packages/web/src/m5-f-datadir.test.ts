@@ -191,6 +191,9 @@ describe("搬到别的位置的对话框", () => {
     const out = ssr()(createElement(RelocateDialog, { view: dataDirView(), onClose: () => {}, initial: { step: "confirm", target: result.target, result } }));
     expect(out).toContain("正在跑的 Agent 2 个、正在处理消息的 Dot 1 个。");
     expect(out).toContain(dataDirText.restartNote);
+    // 照实说：Agent 停下记为"已中断"，由 Dot 决定接着做，不会自己续跑（design 8.2）
+    expect(dataDirText.restartNote).toContain("正在跑的 Agent 会停下，记为“已中断”，搬完后 Dot 会收到通知，由它决定让哪些接着做");
+    expect(dataDirText.restartNote).not.toContain("搬完接着跑");
     expect(out).toContain(">开始搬</button>");
   });
 

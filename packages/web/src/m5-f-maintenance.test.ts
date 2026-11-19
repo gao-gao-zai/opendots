@@ -88,6 +88,8 @@ describe("维护中页", () => {
     expect(out).toContain("25%");
     expect(out).toContain("正在复制：256 MB / 1.0 GB");
     expect(out).toContain(">取消搬家</button>");
+    // 照实说：在跑的 Agent 记为"已中断"，由 Dot 决定接着做；只有 Dot 和定时任务搬完接着跑
+    expect(out).toContain("在跑的 Agent 记为“已中断”，搬完后 Dot 会收到通知，由它决定让哪些接着做；Dot 和定时任务搬完接着跑");
   });
 
   it("切换以后不能取消；没搬成写原因", () => {
