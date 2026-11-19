@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VaultManager 的状态机（m5-spec 9.5、9.7、9.9～9.11），假时钟、小参数的 Argon2，真的命令总线和决策函数：
-// 锁定时的兜底；两个解锁同时到一个回 429；等待时间 1、2、4……60 秒；口令错 403；错满 5 次记警告；
+// 锁定时的兜底；两个解锁同时到一个回 429；等待时间 1、2、4……60 秒；口令错 403；错满 5 次记警告（已解锁时验口令连错还马上发通知）；
 // 轮换、关闭后旧主密钥全是零、交给 noble 的是同一个 Buffer；改口令、切回默认、忘了口令重置；切换途中写密钥 409；
 // 关闭途中的切换、解锁、重置（settle() 不等还在算 Argon2 的、等写文件那一段；算完发现已关闭就清零放弃，审查 E1-KF-1、E1-MEM-1）。
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -210,6 +210,34 @@ describe("防暴力破解（9.10）", () => {
     // 到时间了，口令对了照样能解锁；解锁时报告错了几次，计数清零
     expect(await v.unlock(PASS)).toEqual({ failedAttempts: 10 });
     expect(v.attempts()).toEqual({ failedAttempts: 0, retryAfterMs: 0 });
+  });
+});
+
+describe("已解锁时验现在的口令（9.7 最后一段、9.10，审查 E1-UNLOCK-NOTICE-1）", () => {
+  it("改口令、轮换、切回默认验口令也计数、也要等；错满 5 次马上发一条通知（只发一次），密钥库还是解锁的", async () => {
+    const r = await rig({ passphrase: PASS, secrets: { A: "sk-guess-aaaa" } });
+    await r.vault.unlock(PASS);
+    const alerts = () => r.store.find("notifications", { kind: "vault_unlock_failures" });
+    for (let i = 1; i <= 3; i++) {
+      await expect(r.vault.changePassphrase(`wrong guess ${i} for it`, "another long passphrase")).rejects.toBeInstanceOf(WrongPassphraseError);
+    }
+    // 错满 3 次以后要等 1 秒：没到时间 429
+    await expect(r.vault.rotate("wrong guess 4 for it")).rejects.toBeInstanceOf(RetryLaterError);
+    r.clock.ms += 1000;
+    await expect(r.vault.rotate("wrong guess 4 for it")).rejects.toBeInstanceOf(WrongPassphraseError);
+    r.clock.ms += 2000;
+    expect(alerts()).toHaveLength(0);
+    await expect(r.vault.disablePassphrase("wrong guess 5 for it")).rejects.toBeInstanceOf(WrongPassphraseError);
+    expect(alerts()).toHaveLength(1);
+    expect(r.warns.filter((w) => w.includes("连续错了 5 次"))).toHaveLength(1);
+    r.clock.ms += 4000;
+    await expect(r.vault.disablePassphrase("wrong guess 6 for it")).rejects.toBeInstanceOf(WrongPassphraseError);
+    expect(alerts()).toHaveLength(1);
+    expect(r.vault.attempts().failedAttempts).toBe(6);
+    expect(r.vault.status()).toBe("unlocked");
+    expect(r.vault.reveal("A")).toBe("sk-guess-aaaa");
+    // 没发 vault.unlocked：设置页"上次启动时有 N 次口令错误"只算解锁前的
+    expect(r.vault.info().lastUnlockFailedAttempts).toBeNull();
   });
 });
 

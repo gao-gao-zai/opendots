@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 密钥库（m5-spec 第 9 节）：轮换主密钥（vault.rekey）、忘了口令重置（vault.reset）、记下模式（vault.record）、解锁（vault.unlocked）。
+// 密钥库（m5-spec 第 9 节）：轮换主密钥（vault.rekey）、忘了口令重置（vault.reset）、记下模式（vault.record）、解锁（vault.unlocked）、
+// 已解锁时验口令连错（vault.passphrase_failures）。
 // 都是平台内部的命令（actor=runtime），不进 HTTP 的命令路由。
 import type { AgentRuntime, Settings } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { notify, reject } from "./helpers.ts";
 
-type H = Pick<HandlerMap, "vault.rekey" | "vault.reset" | "vault.record" | "vault.unlocked">;
+type H = Pick<HandlerMap, "vault.rekey" | "vault.reset" | "vault.record" | "vault.unlocked" | "vault.passphrase_failures">;
 
 const KEY_ID = /^[0-9a-f]{32}$/;
 /** 错满几次在解锁时发通知（9.10）。 */
@@ -137,6 +138,22 @@ export const vaultHandlers: H = {
     if (n >= UNLOCK_FAILURE_ALERT) {
       notify(d, "vault_unlock_failures", `解锁前口令错了 ${n} 次`, `这次启动后，解锁之前有 ${n} 次口令错误。如果不是你输错的，可能有人在试你的口令。`);
     }
+    d.result = { failedAttempts: n };
+  },
+
+  /**
+   * 已解锁时，改口令、切回默认、口令模式下轮换验现在的口令连错满 5 次（9.7 最后一段、9.10）：解锁以后能直接提交命令，马上发通知。
+   * 和解锁前的错误共用一种通知；不发 vault.unlocked 事件（设置页的"上次启动时有 N 次口令错误"只算解锁前的）。
+   */
+  "vault.passphrase_failures"(d, cmd) {
+    internalOnly(cmd.actor);
+    const n = cmd.body.payload.failedAttempts;
+    notify(
+      d,
+      "vault_unlock_failures",
+      `验证口令错了 ${n} 次`,
+      `解锁以后，改口令、切回默认或轮换主密钥时，现在的口令连续错了 ${n} 次。如果不是你输错的，可能有人在用你没锁屏的浏览器试你的口令。`,
+    );
     d.result = { failedAttempts: n };
   },
 };

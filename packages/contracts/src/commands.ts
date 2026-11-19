@@ -686,6 +686,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   /** 记下（或补记）模式和 keyId，reason 见 VaultState。 */
   cmd("vault.record", z.object({ keyId: S.nullable(), mode: E.VaultMode, reason: S })),
   cmd("vault.unlocked", z.object({ failedAttempts: z.number().int().nonnegative() })),
+  /** 已解锁时验现在的口令（改口令、切回默认、轮换）连错满 5 次（9.10）：马上发系统通知。锁定时的随 vault.unlocked 发。 */
+  cmd("vault.passphrase_failures", z.object({ failedAttempts: z.number().int().positive() })),
   // ---- 数据目录（m5-spec 第 10 节），平台内部 ----
   /**
    * 第一次记下数据目录（from 为 null）；搬家后（from 是旧目录，带 moveId）；旧目录删了（deletedMoveId）。

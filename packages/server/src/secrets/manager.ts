@@ -618,7 +618,12 @@ export class VaultManager implements SecretVault {
       if (!dek) {
         this.failures += 1;
         this.lastFailureMs = this.nowMs();
-        if (this.failures === UNLOCK_FAILURE_ALERT) this.logger?.warn(`口令已经连续错了 ${UNLOCK_FAILURE_ALERT} 次`, { failedAttempts: this.failures });
+        if (this.failures === UNLOCK_FAILURE_ALERT) {
+          this.logger?.warn(`口令已经连续错了 ${UNLOCK_FAILURE_ALERT} 次`, { failedAttempts: this.failures });
+          // 已解锁时（改口令、切回默认、轮换验现在的口令）能直接提交命令：马上发通知（9.7 最后一段、9.10，审查 E1-UNLOCK-NOTICE-1）。
+          // 锁定时提交不了，解锁以后随 vault.unlocked 发。
+          if (this.current && !this.closing) await this.alertFailures(this.failures);
+        }
         throw new WrongPassphraseError({ failedAttempts: this.failures, retryAfterMs: this.retryAfterMs() });
       }
       const failedBefore = this.failures;
@@ -836,6 +841,17 @@ export class VaultManager implements SecretVault {
     }
     this.current = dek1;
     if (wroteNext) removeNextFile(this.keyFile);
+  }
+
+  /** 已解锁时验口令连错满 5 次：提交 vault.passphrase_failures 发系统通知。提交失败只记警告，不盖掉"口令不对"。 */
+  private async alertFailures(failedAttempts: number): Promise<void> {
+    if (!this.sink) return;
+    try {
+      const out = await this.submit("failures", { type: "vault.passphrase_failures", payload: { failedAttempts } }, this.sink);
+      if (out.status === "rejected") this.logger?.warn("口令连错的通知被拒绝", { message: out.message });
+    } catch (e) {
+      this.logger?.warn("口令连错的通知没发出去", { error: String(e) });
+    }
   }
 
   private async submitRecord(payload: { keyId: string | null; mode: VaultMode; reason: string }): Promise<void> {

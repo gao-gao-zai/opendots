@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 5 E 块：密钥库的决策函数（m5-spec 9.6、9.7、9.10、9.11）。vault.rekey 的密钥名集合核对；
-// vault.reset 删掉所有密钥、发 vault_reset 通知；vault.record 记下模式；vault.unlocked 错满 5 次发通知。只认 actor=runtime。
+// vault.reset 删掉所有密钥、发 vault_reset 通知；vault.record 记下模式；vault.unlocked 错满 5 次发通知；vault.passphrase_failures（已解锁时验口令连错）发同一种通知。只认 actor=runtime。
 import { describe, expect, it } from "vitest";
 import { CoreSim } from "../src/testing.ts";
 import { enableClaude, enableDsh, ensureBuiltin } from "./m4-a-helpers.ts";
@@ -71,6 +71,7 @@ describe("vault.rekey", () => {
     expect(s.try("user", { type: "vault.record", payload: { keyId: K2, mode: "default", reason: "x" } }).ok).toBe(false);
     expect(s.try("user", { type: "vault.reset", payload: { keyId: K2, mode: "default" } }).ok).toBe(false);
     expect(s.try("user", { type: "vault.unlocked", payload: { failedAttempts: 0 } }).ok).toBe(false);
+    expect(s.try("user", { type: "vault.passphrase_failures", payload: { failedAttempts: 5 } }).ok).toBe(false);
   });
 });
 
@@ -139,7 +140,7 @@ describe("vault.reset 和外部智能体条目", () => {
   });
 });
 
-describe("vault.record 和 vault.unlocked", () => {
+describe("vault.record、vault.unlocked、vault.passphrase_failures", () => {
   it("record 沿用上一次的 rotatedAt", () => {
     const s = withSecrets(["A"]);
     record(s);
@@ -156,5 +157,14 @@ describe("vault.record 和 vault.unlocked", () => {
     expect(a.events.map((e) => e.type)).toEqual(["vault.unlocked"]);
     s.run("runtime", { type: "vault.unlocked", payload: { failedAttempts: 5 } });
     expect(s.state.find("notifications", { kind: "vault_unlock_failures" })).toHaveLength(1);
+  });
+
+  it("passphrase_failures（已解锁时验口令连错 5 次）：发 vault_unlock_failures 通知，不发 vault.unlocked", () => {
+    const s = new CoreSim();
+    const r = s.run("runtime", { type: "vault.passphrase_failures", payload: { failedAttempts: 5 } });
+    expect(r.events.map((e) => e.type)).not.toContain("vault.unlocked");
+    const n = s.state.find("notifications", { kind: "vault_unlock_failures" });
+    expect(n).toHaveLength(1);
+    expect(n[0]!.title).toBe("验证口令错了 5 次");
   });
 });
