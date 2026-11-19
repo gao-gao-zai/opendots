@@ -3,13 +3,13 @@
 // 不复用 AgentDriver、AgentSession：Dot 要的东西 Agent 不要（补发、钩子、一次性摘要、上下文用量查询），事件含义也不同
 // （Dot 要分采样边界，Agent 要条目）。Agent 的路径一字不改。
 // 运行时 ExternalDotRuntime（server/src/dot/external/）只认这个接口，不认识 Codex 和 Claude；两家的差别都在驱动和它声明的能力里。
-import type { TurnFailureKind } from "./enums.ts";
+import type { CostSource, TurnFailureKind } from "./enums.ts";
 import type { ExternalBrainKind } from "./entities.ts";
 
 /** 驱动声明的能力（m5-spec 2.4），运行时照着做。 */
 export interface DotBrainCapabilities {
   /**
-   * 工具在跑时能不能插话。Codex 等 0 核对的 V3（先按 false），Claude 为 true（插话本来就等工具结束）。
+   * 工具在跑时能不能插话。Codex 为 true（0 核对 V3：插话不取消 MCP 工具），Claude 为 true（插话本来就等工具结束）。
    */
   steerWhileToolRunning: boolean;
   /**
@@ -68,6 +68,13 @@ export interface DotBrainOpenResult {
   contextWindow: number | null;
   autoCompactLimit: number | null;
   selfCheck: DotBrainSelfCheck;
+  /**
+   * 里程碑 5 A 块补充（可选）：这个会话的花费来源（m5-spec 2.15 的表）。Codex 按 config/read 的 model_provider
+   * 和 account/read 判断；不给（undefined）时运行时记 null。
+   */
+  costSource?: CostSource | null;
+  /** 里程碑 5 A 块补充（可选）：大脑程序的版本，网页的大脑卡片用（m5-spec 2.16）。 */
+  version?: string | null;
 }
 
 export type DotBrainDeliverMode = "turn" | "steer";
@@ -75,6 +82,14 @@ export type DotBrainDeliverMode = "turn" | "steer";
 /** deliver 的回执句柄：对方确认进了上下文时推 delivered {handle}（m5-spec 2.8）。 */
 export interface DotBrainDeliverHandle {
   handle: string;
+  /**
+   * 里程碑 5 A 块补充（可选）：对方没收下这次 deliver（m5-spec 2.8 的插话表）。不给就是收下了。
+   * - no_active_turn：插话时已经没有进行中的一轮（Codex），运行时改开新的一轮；
+   * - not_steerable：这一轮现在不能插话（Codex 正在压缩），运行时等这一轮结束再发；
+   * - turn_active：开新的一轮时已经有一轮在跑，运行时改用插话。
+   * 被拒的那次不会再推 delivered。
+   */
+  rejected?: "no_active_turn" | "not_steerable" | "turn_active";
 }
 
 export interface DotBrainSummarizeInput {
@@ -142,6 +157,12 @@ export interface DotBrainSession {
   respondReseed(requestId: string, text: string): Promise<void>;
   /** 查对方的上下文用量和自动压缩阈值，不发模型请求。没有的返回 null。 */
   contextUsage(): Promise<DotBrainContextUsage | null>;
+  /**
+   * 里程碑 5 A 块补充（可选）：对方记录里这个线程的用户消息原文（旧的在前），恢复后对账用（m5-spec 2.8：
+   * Codex 用 thread/turns/list）。运行时按信封里的投递编号认出哪些批其实已经送达，不重发。
+   * 对不了账的（Claude 恢复时不回放记录）不实现，没确认的批照样重发。
+   */
+  userMessages?(): Promise<readonly string[]>;
   /** 一次性请求：不带工具、不挂 MCP、不写会话记录（第二层兜底用），同样锁工具、同样核对（m5-spec 3.9、4.2）。 */
   summarize(input: DotBrainSummarizeInput): Promise<string>;
   interrupt(): Promise<void>;
