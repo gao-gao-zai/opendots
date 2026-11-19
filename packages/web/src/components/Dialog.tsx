@@ -16,6 +16,7 @@ export function ConfirmDialog({
   cancelLabel = t.common.cancel,
   confirmVariant = "danger",
   pending,
+  confirmDisabled,
   error,
   onConfirm,
   onCancel,
@@ -30,6 +31,8 @@ export function ConfirmDialog({
   confirmVariant?: Extract<ButtonVariant, "danger" | "primary">;
   /** 正在执行：确认键禁用。 */
   pending?: boolean;
+  /** 框里的内容还没填好（口令没输两遍这类）：确认键禁用。 */
+  confirmDisabled?: boolean;
   /** 执行失败时显示在框里（框不关）。 */
   error?: unknown;
   onConfirm: () => void;
@@ -59,7 +62,7 @@ export function ConfirmDialog({
         <Button onClick={onCancel} autoFocus>
           {cancelLabel}
         </Button>
-        <Button variant={confirmVariant} disabled={pending} onClick={onConfirm}>
+        <Button variant={confirmVariant} disabled={pending || confirmDisabled} onClick={onConfirm}>
           {confirmLabel}
         </Button>
       </div>

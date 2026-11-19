@@ -11,6 +11,7 @@ import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDotCompactions, useDots, useMemories, useNotifications, useSettings } from "../../api/queries.ts";
+import { useRuntimes } from "../../api/runtimes.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { DrawerSection } from "../../components/Drawer.tsx";
@@ -30,6 +31,11 @@ import {
   noContextWindowText,
   usageText,
 } from "./compaction.ts";
+import { brainText } from "../../i18n/zh.ts";
+import { useDotBrain } from "../../api/dotBrain.ts";
+import { sessionUsageReading, usageQualityText } from "./brainCard.ts";
+import { brainSummary } from "./brainForm.ts";
+import { brainOfDot } from "./dotForm.ts";
 import { friendlyTime } from "./time.ts";
 
 function sessionLabel(s: DotSession, currentId: string | null): string {
@@ -139,6 +145,20 @@ function MemoryStat({ dotId }: { dotId: string }) {
  * 抽屉最上面：上下文用量（"上下文 N / 触发点 M"和进度）、记忆条数、模型；会话（切换旧会话、正在压缩、
  * 现在压缩、新开会话）。名字、状态、暂停这些在顶栏。
  */
+/** 模型一格：API 大脑写模型编号；外部大脑写"Codex · 模型 · 强度"（没选模型的写条目的默认模型）。 */
+function BrainStat({ dot }: { dot: Dot }) {
+  const brain = brainOfDot(dot);
+  const runtimes = useRuntimes();
+  const rt = brain.kind === "api" ? null : (runtimes.data?.items.find((r) => r.id === brain.runtimeId) ?? null);
+  const text = brainSummary(brain, dot.model?.modelId ?? null, rt);
+  return (
+    <div className="stat" title={rt ? `${rt.name} · ${text}` : text}>
+      <div className="k">{brain.kind === "api" ? "模型" : brainText.statLabel}</div>
+      <div className="v cv-stat-text">{text}</div>
+    </div>
+  );
+}
+
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
   const c = useDotControls(dot);
   const dots = useDots();
@@ -148,9 +168,13 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
   const current = sessions.find((s) => s.id === dot.currentSessionId);
   const viewing = sessions.find((s) => s.id === viewingId);
   const listItem = dots.data?.items.find((d) => d.id === dot.id);
-  const trigger = listItem?.compactionTrigger ?? null;
-  const usage = usageText(current?.lastContextTokens, trigger);
-  const pct = usagePercent(current?.lastContextTokens, trigger ?? listItem?.contextWindow);
+  // 外部大脑（m5-spec 2.11）：读数在会话的 usage 上（带"准确 / 估计"），触发点按实际上限算，在大脑接口的 limits 里
+  const external = brainOfDot(dot).kind !== "api";
+  const brainView = useDotBrain(dot.id, external);
+  const reading = sessionUsageReading(current);
+  const trigger = (external ? brainView.data?.limits?.trigger : null) ?? listItem?.compactionTrigger ?? null;
+  const usage = usageText(reading?.tokens, trigger);
+  const pct = usagePercent(reading?.tokens, trigger ?? (external ? brainView.data?.limits?.limit : null) ?? listItem?.contextWindow);
   // 模型没报窗口（m3-spec 7.1 末段、9.2）：照样按 warnAbsoluteTokens 自动压缩，也能手动压缩
   const noWindow = noContextWindowText(listItem, settings.data?.usage.warnAbsoluteTokens);
   const active = activeCompaction(compactions.data?.items ?? []);
@@ -162,9 +186,12 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
         <div className="stats">
           <div
             className="stat stat-wide"
-            title={`最近一次读到的上下文用量${current?.contextTokensEstimated ? "（平台估的）" : ""}；到触发点自动压缩（先存记忆，再写摘要、换会话）`}
+            title={`最近一次读到的上下文用量${reading?.quality === "estimate" ? "（平台估的：对方压缩后、恢复后没有真实读数）" : ""}；到触发点自动压缩${external ? "" : "（先存记忆，再写摘要、换会话）"}`}
           >
-            <div className="k">{usage ?? "上下文"}</div>
+            <div className="k">
+              {usage ?? "上下文"}
+              {reading && <span className={`usage-q${reading.quality === "estimate" ? " is-estimate" : ""}`}>{usageQualityText(reading.quality)}</span>}
+            </div>
             <div className="v">
               {pct !== null ? (
                 <>
@@ -181,11 +208,8 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
             )}
           </div>
           <MemoryStat dotId={dot.id} />
-          {/* 外部大脑的 Dot 没有 API 模型（m5-spec 2.1），大脑的显示归 F 块。 */}
-          <div className="stat" title={dot.model?.modelId ?? ""}>
-            <div className="k">模型</div>
-            <div className="v cv-stat-text">{dot.model?.modelId ?? "—"}</div>
-          </div>
+          {/* 外部大脑的 Dot 没有 API 模型（m5-spec 2.1、11.2）：写"Codex · 模型 · 强度" */}
+          <BrainStat dot={dot} />
         </div>
         {noWindow && <p className="cv-hint">{noWindow}</p>}
       </DrawerSection>

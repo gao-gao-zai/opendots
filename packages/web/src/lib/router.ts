@@ -7,8 +7,29 @@ import { useMemo, useSyncExternalStore } from "react";
 /**
  * runtimes 是里程碑 4 的"外部智能体"；codex 是它以前（"系统和 Codex"）的地址，旧链接照样打开"外部智能体"。
  * shortcuts 是快捷键（D-278，只存在这个浏览器里）。
+ * 里程碑 5（m5-spec 11.2）：notify 通知（第 8 节）、brain Dot 的大脑（dotBrain.*）、tokens API 令牌（第 5 节；itemId 是 new 或令牌编号，在抽屉里打开新建、详情）、
+ * budget 预算（runaway.dailyCostUsd 和 budget.*，第 6.4 节），vault 密钥库（第 9 节），datadir 数据目录（第 10 节）。
  */
-export const SETTINGS_SECTIONS = ["general", "shortcuts", "providers", "projects", "workspaces", "runtimes", "codex", "dots", "patrol", "info", "memory", "purge"] as const;
+export const SETTINGS_SECTIONS = [
+  "general",
+  "shortcuts",
+  "notify",
+  "providers",
+  "projects",
+  "workspaces",
+  "runtimes",
+  "codex",
+  "dots",
+  "brain",
+  "budget",
+  "patrol",
+  "info",
+  "memory",
+  "tokens",
+  "vault",
+  "datadir",
+  "purge",
+] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export interface AgentFilter {
@@ -40,6 +61,11 @@ export interface InfoFilter {
   status?: string;
 }
 
+/** 定时任务页的筛选（m5-spec 11.2）：按 Dot。 */
+export interface ScheduleFilter {
+  dotId?: string;
+}
+
 /** 新建 Dot 时带的参数：建总 Dot，或者照总 Dot 的建议建（m2-spec 3.2）。 */
 export interface DotCreateParams {
   role?: "chief";
@@ -54,6 +80,11 @@ export type Route =
   | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter }
   | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
+  /**
+   * 里程碑 5 的定时任务页（m5-spec 7、11.2）：scheduleId 是打开看、改的那个；creating 是新建；
+   * requestId 是"改了再批"：照 Dot 的 schedule_request 预填，提交是带 fromRequestId 的 schedule.create。
+   */
+  | { page: "schedules"; scheduleId: string | null; filter: ScheduleFilter; creating?: true; requestId?: string }
   | { page: "memory"; target: MemoryTarget }
   | { page: "settings"; section: SettingsSection; itemId: string | null };
 
@@ -131,6 +162,15 @@ export function parseHash(hash: string): Route {
     }
     case "inbox":
       return { page: "inbox" };
+    case "schedules": {
+      const filter: ScheduleFilter = {};
+      setIf(filter, "dotId", q.get("dot"));
+      if (parts[1] === "new") {
+        const requestId = q.get("request");
+        return requestId ? { page: "schedules", scheduleId: null, filter, creating: true, requestId } : { page: "schedules", scheduleId: null, filter, creating: true };
+      }
+      return { page: "schedules", scheduleId: dec(parts[1]), filter };
+    }
     case "memory": {
       const history = q.get("tab") === "history";
       if (parts[1] === "profile") return { page: "memory", target: { kind: "profile", history } };
@@ -196,6 +236,13 @@ export function hrefFor(route: Route): string {
     }
     case "inbox":
       return "#/inbox";
+    case "schedules": {
+      const q = new URLSearchParams();
+      if (route.filter.dotId) q.set("dot", route.filter.dotId);
+      if (route.creating && route.requestId) q.set("request", route.requestId);
+      const base = route.creating ? "#/schedules/new" : route.scheduleId ? `#/schedules/${enc(route.scheduleId)}` : "#/schedules";
+      return withQuery(base, q);
+    }
     case "memory": {
       const m = route.target;
       if (m.kind === "none") return "#/memory";
@@ -224,6 +271,11 @@ export const links = {
   infoTasks: (filter: InfoFilter = {}) => hrefFor({ page: "info", infoTaskId: null, filter }),
   infoTask: (infoTaskId: string) => hrefFor({ page: "info", infoTaskId, filter: {} }),
   inbox: () => "#/inbox",
+  schedules: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter }),
+  schedule: (scheduleId: string, filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId, filter }),
+  newSchedule: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter, creating: true }),
+  /** "改了再批"：照申请预填的表单。 */
+  approveSchedule: (requestId: string) => hrefFor({ page: "schedules", scheduleId: null, filter: {}, creating: true, requestId }),
   memory: () => "#/memory",
   /** 一个 Dot 的记忆；给了 memoryId 就选中那一条。 */
   memoryOf: (dotId: string, memoryId?: string | null, history = false) =>

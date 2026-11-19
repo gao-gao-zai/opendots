@@ -3,6 +3,7 @@
 // 平时只露头一行（名字、状态、启用开关、"…"）和默认模型；要你做点什么的（没装、要登录、出错、关了代理）多一行提醒，
 // 头上才露出"安装"或"检测"。档位和约束强度、各家的设置（认证、密钥、代理、命令）收在最下面一行的两个折叠里。
 // 停用的条目只剩头一行和折叠（还能先在"更多设置"里选好密钥再启用）。
+// 里程碑 5（m5-spec 3.3）：启用着的 Codex 多一行"给 Dot 当大脑"：dotToolCheck 的结论和"重新核对"。
 // 保存只有一条规矩：卡片里的改动都自己保存。选的、开关马上交；打字的离开输入框（或按回车）时交，
 // 没填好的不交、在这一行下面说哪里不对；交上了名字旁边短暂写"已保存"。没有保存按钮。
 import { Fragment, useEffect, useId, useRef, useState } from "react";
@@ -57,6 +58,7 @@ import {
   RUNTIME_NAME_MAX,
 } from "./runtimeForm.ts";
 import type { LevelForm } from "./runtimeForm.ts";
+import { dotToolCheckText, dotToolCheckView, showDotToolCheck } from "./dotToolCheck.ts";
 
 type UpdateBody = Omit<InputOf<"runtime.update">, "runtimeId">;
 type CodexSettings = Settings["codex"];
@@ -334,6 +336,33 @@ function StatusLine({ rt, probing, env }: { rt: AgentRuntime; probing: boolean; 
         </Fragment>
       ))}
     </div>
+  );
+}
+
+// ---------- Codex 给 Dot 当大脑的工具核对（m5-spec 3.3） ----------
+
+/** dotToolCheck 的结论和"重新核对"（就是重新检测 Codex，检测完服务端自动重跑核对；dotToolCheck.ts）。 */
+function DotToolCheckRow({ rt, probing, busy, onRecheck }: { rt: AgentRuntime; probing: boolean; busy: boolean; onRecheck: () => void }) {
+  const view = dotToolCheckView(rt, probing);
+  return (
+    <FieldRow
+      label={dotToolCheckText.label}
+      hint={
+        <>
+          <span className="rt-toolcheck" role="status">
+            <i className={`st st-${view.kind}`} aria-hidden="true" />
+            <span>{view.text}</span>
+          </span>
+          <span className="rt-toolcheck-why">{dotToolCheckText.hint}</span>
+        </>
+      }
+    >
+      <div className="set-row-actions">
+        <Button size="sm" disabled={busy || rt.status.state === "not_installed"} title={dotToolCheckText.recheckNote} onClick={onRecheck}>
+          {dotToolCheckText.recheck}
+        </Button>
+      </div>
+    </FieldRow>
   );
 }
 
@@ -1016,6 +1045,7 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
       {loginOnFace(rt) && <LoginRow rt={rt} env={env} probe={probe} />}
       {rt.enabled && realKeyInEnv(rt) && <ProxyOffNote rt={rt} />}
       {showModelRow(rt) && <ModelRow rt={rt} env={env} probe={probe} />}
+      {showDotToolCheck(rt) && <DotToolCheckRow rt={rt} probing={probe.probing} busy={busy} onRecheck={runProbe} />}
       <div className="set-row rt-toggles">
         <Toggle open={showLevels} onToggle={() => setShowLevels(!showLevels)}>
           {rtText.levelsSummary(supportedLevelsText(rt))}

@@ -22,6 +22,7 @@ import { DotLink } from "../../components/links.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
+import { CreatedVia } from "../../components/ViaClient.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { agentAcceptsMessages, agentArchiveBlock, agentInterruptible, agentStoppable, archiveNoteShown, archiveResultNote } from "../../lib/status.ts";
 import { links } from "../../lib/router.ts";
@@ -77,6 +78,12 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="开始">
         <DayTime iso={a.createdAt} />
         {ran && <span className="muted">· 已运行 {ran}</span>}
+        {a.createdViaTokenId && (
+          <span className="muted">
+            {" · "}
+            <CreatedVia tokenId={a.createdViaTokenId} />
+          </span>
+        )}
       </SumCell>
       {hasContextUsage(a) && (
         <SumCell k="上下文" title="上下文占用">
@@ -112,7 +119,7 @@ function AgentMeta({ a }: { a: Agent }) {
             )}
           </dd>
           <dt>谁建的</dt>
-          <dd>{a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
+          <dd>{a.createdViaTokenId ? <CreatedVia tokenId={a.createdViaTokenId} /> : a.createdBy === "user" ? "你" : "Dot 派的"}</dd>
           <dt>模型</dt>
           <dd>
             {a.model ?? "默认"}

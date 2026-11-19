@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 抽屉里的一张任务单（样稿 dot-drawer.html 的任务单面板）：标题和状态、办理 / 来源 / 截止、描述、计划、名下的 Agent。
-// 另外有就写：原单、停滞、受阻、要补充、拒绝的理由、进度、待决策、结果、信息搜集；验收标准、引用、Dot 消息、转交的报告在任务单页看。
+// 另外有就写：原单、停滞、受阻、要补充、拒绝的理由、进度、待决策、结果、信息搜集；预算一直有（m5-spec 6.7，可以设）；验收标准、引用、Dot 消息、转交的报告在任务单页看。
 // "取消任务单"在顶上 × 旁边的"…"菜单里；底部只有"在任务单页打开"。任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <Drawer …><WorkOrderPanel workOrderId={id} onOpenAgent={(id) => d.push({ kind: "agent", id })} /></Drawer>
 import { useState } from "react";
@@ -19,6 +19,7 @@ import { InfoTaskList } from "../info/InfoBits.tsx";
 import { CancelWorkOrderDialog, cancelMenuItem } from "./CancelWorkOrder.tsx";
 import { DayTime, DeadlineText, DotChip, PlanSteps, WorkOrderRefLink, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { planProgress, stallText } from "./workOrders.ts";
+import { WorkOrderBudgetPanel } from "./WorkOrderBudget.tsx";
 
 /** 来源：你 / 下单的总 Dot，后面是开单时间；总 Dot 下的单悬停看起因。 */
 export function OriginValue({ wo }: { wo: WorkOrderDetail }) {
@@ -124,6 +125,7 @@ function PanelBody({ wo, onOpenAgent }: { wo: WorkOrderDetail; onOpenAgent?: (ag
           <p className="wo-none">还没有派 Agent</p>
         )}
       </DrawerSection>
+      <WorkOrderBudgetPanel wo={wo} />
       {wo.infoTasks.length > 0 && (
         <DrawerSection title="信息搜集" count={wo.infoTasks.length}>
           <InfoTaskList tasks={wo.infoTasks} />
