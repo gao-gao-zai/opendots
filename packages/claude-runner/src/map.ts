@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
 // SDK 消息 → 统一事件（m4-spec 5.4、5.8，claude 验证 7.2 的表）。只管条目、输出、用量和额度；
 // 轮次的开始和结束由 turns.ts 决定。这里没有 I/O，夹具测试直接喂录下的消息。
-import type { RunnerAgentEvent, RunnerDriverItem, RunnerFileChange, RunnerItemStatus, RunnerItemType, RunnerOutputDelta } from "./protocol.ts";
+import type {
+  RunnerAgentEvent,
+  RunnerDriverItem,
+  RunnerFileChange,
+  RunnerItemStatus,
+  RunnerItemType,
+  RunnerOutputDelta,
+  RunnerTurnFailureKind,
+} from "./protocol.ts";
 import type {
   SdkAssistantMessage,
   SdkContentBlock,
@@ -456,12 +464,27 @@ export class SdkMapper {
 
 export interface TurnOutcome {
   status: "completed" | "interrupted" | "failed";
-  failure: { kind: "usage_limit" | "context" | "other"; message: string } | null;
+  failure: { kind: RunnerTurnFailureKind; message: string } | null;
   /** 额度受限要另发的 limit.reached。 */
   limit: { resetsAt: string | null; message: string } | null;
 }
 
-/** 一段 CLI 轮次的 result 怎么算（m4-spec 5.8 的出错表）。success 但 is_error 的也按失败处理（claude 验证 4.13）。 */
+/**
+ * 模型接口代理因为花费上限拒绝请求时回的错误（m5-spec 4.11、6.5）：402、billing_error，消息以这个前缀开头。
+ * CLI 把它写进 result 的文字（"API Error: 402 opendots_budget_cap: …"），assistant 的 error 是 unknown（V29）。
+ */
+export const BUDGET_CAP_PREFIX = "opendots_budget_cap:";
+
+/** 文字里有花费上限的前缀。 */
+export function isBudgetCapText(text: string | null | undefined): boolean {
+  return typeof text === "string" && text.includes(BUDGET_CAP_PREFIX);
+}
+
+/**
+ * 一段 CLI 轮次的 result 怎么算（m4-spec 5.8 的出错表）。success 但 is_error 的也按失败处理（claude 验证 4.13）。
+ * 认错误看 is_error、terminal_reason、api_error_status，不看 subtype（V29）。花费上限的 402 先认（budget），
+ * 不然会被下面的 402、billing_error 当成额度用完。
+ */
 export function resultOutcome(
   r: SdkResultMessage,
   lastError: { code: string; text: string } | null,
@@ -475,11 +498,13 @@ export function resultOutcome(
     (r.errors && r.errors.length ? r.errors.join("\n") : null) ??
     (typeof r.result === "string" && r.result !== "" ? r.result : null) ??
     `Claude 这一轮失败了（${r.terminal_reason ?? r.subtype}）`;
-  const failed = (kind: "usage_limit" | "context" | "other", message: string, limit: TurnOutcome["limit"] = null): TurnOutcome => ({
+  const failed = (kind: RunnerTurnFailureKind, message: string, limit: TurnOutcome["limit"] = null): TurnOutcome => ({
     status: "failed",
     failure: { kind, message },
     limit,
   });
+  const texts = [lastError?.text, ...(r.errors ?? []), typeof r.result === "string" ? r.result : null];
+  if (texts.some(isBudgetCapText)) return failed("budget", texts.find(isBudgetCapText) ?? text);
   if (r.terminal_reason === "prompt_too_long" || /prompt is too long/i.test(text)) return failed("context", text);
   if (code === "billing_error" || r.api_error_type === "billing_error" || r.api_error_status === 402) {
     return failed("usage_limit", text, { resetsAt: null, message: `Claude 账户额度或计费出错：${text}` });

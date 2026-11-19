@@ -2,6 +2,8 @@
 // 轮次边界（m4-spec 5.8）。Claude 没有轮次编号，也会把没赶上的插话作为新的一段 CLI 轮次跑；
 // 核心的一轮从 turn.start 开始，到 CLI 空闲、而且推进去的消息都处理完了才结束（第 15 节第 9 条）。
 // 这里只是状态机：吃 SDK 消息和控制动作，吐出要做的事（再中断、发 turn.terminal），不碰 SDK 和计时器。
+// Dot 模式另有"不发请求的消息"（shouldQuery: false：开会话核对、session.append，m5-spec 4.2）：它们的 num_turns 为 0 的
+// result 不算一轮结束，吐 silent_done。
 import type { TurnOutcome } from "./map.ts";
 import type { SdkMessage, SdkResultMessage } from "./sdk-types.ts";
 
@@ -21,7 +23,9 @@ export type TrackerAction =
       dropped: string[];
     }
   | { type: "clear_interrupt_timer" }
-  | { type: "log"; level: "info" | "warn"; message: string; data?: unknown };
+  | { type: "log"; level: "info" | "warn"; message: string; data?: unknown }
+  /** 一条不发请求的消息处理完了（它的 result 被吞掉，不动进行中的轮次）。 */
+  | { type: "silent_done"; uuid: string; result: SdkResultMessage };
 
 interface Pushed {
   text: string;
@@ -43,7 +47,8 @@ interface ActiveTurn {
   stillQueued: Set<string>;
 }
 
-function uuidsOf(m: SdkMessage): string[] {
+/** 消息带的、推入的 user 消息的 uuid（user_message_uuids、user_message_uuid，流式事件里的也算）。 */
+export function uuidsOf(m: SdkMessage): string[] {
   const out: string[] = [];
   const many = m.user_message_uuids;
   if (Array.isArray(many)) for (const u of many) if (typeof u === "string") out.push(u);
@@ -65,6 +70,10 @@ export class TurnTracker {
   private foreign = false;
   /** session.compact 推进去的消息。 */
   private compactUuid: string | null = null;
+  /** 推进去、还没处理完的不发请求的消息（Dot 模式）。 */
+  private readonly silent = new Set<string>();
+  /** 最近一条 command_lifecycle started 的命令编号。 */
+  private current: string | null = null;
 
   get activeTurnId(): string | null {
     return this.active?.turnId ?? null;
@@ -136,8 +145,18 @@ export class TurnTracker {
     this.compactUuid = uuid;
   }
 
+  /** 推了一条不发请求的消息（Dot 模式）：它的 CLI 轮次是我们的，result 不算一轮结束。 */
+  addSilent(uuid: string): void {
+    this.silent.add(uuid);
+  }
+
+  /** 还有没处理完的不发请求的消息。 */
+  get silentPending(): boolean {
+    return this.silent.size > 0;
+  }
+
   private ours(uuid: string): boolean {
-    return this.active?.outstanding.has(uuid) === true || this.compactUuid === uuid;
+    return this.active?.outstanding.has(uuid) === true || this.compactUuid === uuid || this.silent.has(uuid);
   }
 
   private markProcessed(uuid: string): void {
@@ -149,7 +168,7 @@ export class TurnTracker {
     if (this.busy) return [];
     this.busy = true;
     const a = this.active;
-    const expected = uuid !== null ? this.ours(uuid) : (a !== null && a.outstanding.size > 0) || this.compactUuid !== null;
+    const expected = uuid !== null ? this.ours(uuid) : (a !== null && a.outstanding.size > 0) || this.compactUuid !== null || this.silent.size > 0;
     if (!expected) {
       this.foreign = true;
       return [
@@ -171,7 +190,10 @@ export class TurnTracker {
     if (m.type === "command_lifecycle") {
       const u = typeof m.command_uuid === "string" ? m.command_uuid : null;
       const state = m.state;
-      if (u !== null && state === "started") actions.push(...this.cliTurnStart(u));
+      if (u !== null && state === "started") {
+        this.current = u;
+        actions.push(...this.cliTurnStart(u));
+      }
       if (u !== null && (state === "completed" || state === "cancelled")) {
         if (u === this.compactUuid && !this.busy) this.compactUuid = null;
         this.markProcessed(u);
@@ -187,7 +209,16 @@ export class TurnTracker {
 
   /** 一段 CLI 轮次的 result。`outcome` 由 resultOutcome 算好。 */
   onResult(m: SdkResultMessage, outcome: TurnOutcome): TrackerAction[] {
+    const silent = this.silentOf(m);
+    if (silent !== null) {
+      // 不发请求的消息：num_turns 为 0 的 result/success（V21）。不当成一轮结束、轮次记录或出错。
+      this.busy = false;
+      this.silent.delete(silent);
+      if (this.current === silent) this.current = null;
+      return [{ type: "silent_done", uuid: silent, result: m }, ...this.maybeFinish()];
+    }
     this.busy = false;
+    this.current = null;
     for (const u of uuidsOf(m)) this.markProcessed(u);
     if (this.compactUuid !== null && (uuidsOf(m).includes(this.compactUuid) || !this.active)) this.compactUuid = null;
     if (this.foreign) {
@@ -200,6 +231,14 @@ export class TurnTracker {
       a.outcome = outcome;
     }
     return this.maybeFinish();
+  }
+
+  /** 这条 result 是不是某条不发请求的消息的：带着它的 uuid，或者正在跑的命令就是它；而且没发请求（num_turns 为 0）。 */
+  private silentOf(m: SdkResultMessage): string | null {
+    if (this.silent.size === 0 || (typeof m.num_turns === "number" && m.num_turns > 0)) return null;
+    for (const u of uuidsOf(m)) if (this.silent.has(u)) return u;
+    if (this.current !== null && this.silent.has(this.current)) return this.current;
+    return null;
   }
 
   /** CLI 空闲、推进去的都处理完了，才结束核心的一轮。 */
@@ -232,5 +271,7 @@ export class TurnTracker {
     this.busy = false;
     this.foreign = false;
     this.compactUuid = null;
+    this.silent.clear();
+    this.current = null;
   }
 }
