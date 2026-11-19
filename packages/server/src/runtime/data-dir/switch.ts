@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, rmdirSync } from "node:fs";
 import { acquireInstanceLock, InstanceLockedError } from "../instance-lock.ts";
 import { copyPlan, describeRemoval, removeCopiedTarget } from "./cleanup.ts";
+import { removeKeyCopy } from "./keys.ts";
 import { DataDirStartupError, fsyncDir, pathFor, pointerFile, readMovedTo, readPointer, readRelocating, removeRelocating, samePath, writeMovedTo, writePointer } from "./location.ts";
 import { unfinishedRecords, updateRecord, type RelocationRecord } from "./records.ts";
 
@@ -141,7 +142,15 @@ export function recoverUnfinishedMoves(env: RecoveryEnv): RecoveryOutcome {
   }
   for (const rec of records) {
     if (rec.state === "copying") {
-      const what = rollBackCopy(rec, platform, env.hooks?.beforeRemove);
+      let what = rollBackCopy(rec, platform, env.hooks?.beforeRemove);
+      // 第 5 步（放主密钥）在记录改 verified 之前：放过去的那份也删掉，和进程里失败时一样（审查 E2-R6）
+      if (rec.masterKey) {
+        try {
+          if (removeKeyCopy(rec.masterKey.from, rec.masterKey.to)) what += `；放到 ${rec.masterKey.to} 的主密钥也删掉了`;
+        } catch (e) {
+          env.log?.("回滚时删不掉放到新位置的主密钥", { file: rec.masterKey.to, error: (e as Error).message });
+        }
+      }
       const reason = `复制、核对时中断了（OpenDots 退出或崩溃），${what}，在原来的目录启动`;
       updateRecord(env.configDir, rec, { state: "failed", reason }, env.now(), platform);
       env.log?.(`上次搬家在复制、核对时中断了：${what}，在原来的目录启动`, { moveId: rec.moveId, to: rec.to });

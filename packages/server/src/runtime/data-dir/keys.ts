@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 搬家时的主密钥（m5-spec 10.3 第 5 步、10.5 第 2 点）：按 D-171 第 3 点独占放一份（临时文件、fsync、硬链接），绝不覆盖。
 // 新位置已经有一把一样的算成功；不一样就停下报错，不碰它。比较的是整个文件（口令模式下是包装后的文件，文件头里有 keyId）。
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { fsyncDir } from "./location.ts";
 
 export type KeyPlacement = "placed" | "same" | "missing_source";
@@ -78,4 +78,36 @@ export function placeKeyCopy(source: string, dest: string, link: (a: string, b: 
   const now = readOrNull(dest);
   if (!now || !now.equals(data)) throw new KeyPlacementConflict(source, dest);
   return placed ? "placed" : "same";
+}
+
+/** 两个路径是不是同一个文件（判断不了的当作是：宁可不删）。 */
+function sameKeyFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const sa = statSync(a, { bigint: true });
+    const sb = statSync(b, { bigint: true });
+    return sa.ino !== 0n && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/**
+ * 删掉放到 dest 的那份主密钥副本（搬家回滚、确认搬家时选"不是"）：只在它和 source 一模一样、又不是同一个文件时删
+ * （不一样的可能属于别的数据目录，不碰；source 不在了认不出来，也不删）。删完 `keys/<编号>/` 空了就一起删。
+ */
+export function removeKeyCopy(source: string, dest: string): boolean {
+  const copy = readOrNull(dest);
+  if (!copy) return false;
+  const orig = readOrNull(source);
+  if (!orig || !orig.equals(copy) || sameKeyFile(source, dest)) return false;
+  unlinkSync(dest);
+  const dir = dirname(dest);
+  fsyncDir(dir);
+  try {
+    if (basename(dirname(dir)) === "keys" && readdirSync(dir).length === 0) rmdirSync(dir);
+  } catch {
+    // 删不掉空目录不要紧
+  }
+  return true;
 }

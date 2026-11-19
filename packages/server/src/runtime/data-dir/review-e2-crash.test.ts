@@ -128,6 +128,43 @@ describe("review-e2: permissions of the new data dir root", () => {
 });
 
 describe("review-e2: crash recovery", () => {
+  it("copying record with masterKey placed (crash between step 5 and step 6): recovery must remove the key it placed, like failInPlace does", () => {
+    const f = fixture();
+    const keyFrom = join(f.root, "cfgkeys", "master.key");
+    const keyTo = join(f.root, "cfgkeys", "keys", "abc", "master.key");
+    mkdirSync(join(f.root, "cfgkeys", "keys", "abc"), { recursive: true });
+    writeFileSync(keyFrom, Buffer.alloc(32, 1), { mode: 0o600 });
+    writeFileSync(keyTo, Buffer.alloc(32, 1), { mode: 0o600 }); // placed by step 5
+    // 审查原来的记录没有 createdTarget；真的搬家走到第 5 步时记录里已经有了（目录是我们建的），这里补上
+    const rec: RelocationRecord = { version: 1, moveId: "mov_1", from: f.from, to: f.to, state: "copying", reason: null, createdAt: T, updatedAt: T, masterKey: { from: keyFrom, to: keyTo }, createdTarget: true };
+    writeRecord(f.configDir, rec);
+    mkdirSync(f.to);
+    writeRelocating(f.to, { version: 1, moveId: "mov_1", from: f.from });
+    writeFileSync(join(f.to, "opendots.db"), "x");
+    gone(f);
+    const r = resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
+    expect(r.dataDir).toBe(f.from);
+    expect(existsSync(f.to)).toBe(false);
+    expect(readRecord(f.configDir, "mov_1")?.state).toBe("failed");
+    expect(existsSync(keyTo)).toBe(false);
+    expect(existsSync(join(f.root, "cfgkeys", "keys", "abc"))).toBe(false);
+    expect(existsSync(keyFrom)).toBe(true);
+    expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/主密钥也删掉了/);
+  });
+
+  it("新位置的主密钥和旧的不一样（可能属于别的数据目录）：回滚时不碰", () => {
+    const f = fixture();
+    const keyFrom = join(f.root, "cfgkeys", "master.key");
+    const keyTo = join(f.root, "cfgkeys", "keys", "abc", "master.key");
+    mkdirSync(join(f.root, "cfgkeys", "keys", "abc"), { recursive: true });
+    writeFileSync(keyFrom, Buffer.alloc(32, 1), { mode: 0o600 });
+    writeFileSync(keyTo, Buffer.alloc(32, 2), { mode: 0o600 });
+    writeRecord(f.configDir, { version: 1, moveId: "mov_1", from: f.from, to: f.to, state: "copying", reason: null, createdAt: T, updatedAt: T, masterKey: { from: keyFrom, to: keyTo } });
+    gone(f);
+    resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
+    expect(existsSync(keyTo)).toBe(true);
+  });
+
   // 审查原来断言第二次启动"返回旧目录"；按修法（旧目录的实例锁被占着就一律不动、拒绝启动）改成断言拒绝启动、说明原因
   it("another OpenDots launched while a move is copying (old instance alive, holding the old dir's lock): startup recovery must not destroy the live move", async () => {
     const f = fixture();
