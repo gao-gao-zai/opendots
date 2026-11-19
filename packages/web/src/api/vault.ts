@@ -25,8 +25,10 @@ export interface VaultInfo {
   secretCount: number;
   /** 用现在的主密钥解不开的密钥名（升级后第一次启动时可能有，9.6）。锁定时为空。 */
   undecryptable: string[];
-  /** 切到口令模式（或轮换）之前就有、之后还没更新过的密钥名（9.7"旧密文不清"）。 */
+  /** 切到口令模式之前就有、之后还没更新过的密钥名（9.7"旧密文不清"）。不在口令模式时是空的。 */
   notReplaced: string[];
+  /** 切到口令模式之前就有、之后更新过的密钥名：标"已换"（9.7，审查 F-05）。 */
+  replaced: string[];
   /** 这个 Node 支不支持 Argon2（9.3 的试算）；还没试过为 null。 */
   argon2Supported: boolean | null;
   /** 主密钥文件没换成（9.7 第 5 步）：内存里已经是新的主密钥，重启时会再试。 */

@@ -16,7 +16,8 @@ export const vaultText = {
   lockedRunNote: "口令模式下，开机后不解锁，Dot、Agent 和定时任务都不会跑。",
   notReplacedTitle: "还没到服务商那里换的密钥",
   notReplacedDesc:
-    "这些密钥在切换主密钥之前就有：旧的密文永远留在事件记录里，旧的主密钥文件在磁盘、备份、云同步里也可能有残留。建议到服务商那里换成新的密钥，再到“供应商和密钥”里更新；更新过的就不在这里了。",
+    "这些密钥在切到口令模式之前就有：旧的密文永远留在事件记录里，旧的主密钥文件（明文）在磁盘、备份、云同步里也可能有残留。建议到服务商那里换成新的密钥，再到“供应商和密钥”里更新；更新过的标“已换”。",
+  replacedTag: "已换",
   honestTitle: "口令模式能做到什么、做不到什么",
 } as const;
 
@@ -31,6 +32,22 @@ export const VAULT_HONEST: readonly (readonly [string, string])[] = [
   ["加密的范围", "只有密钥库里的密钥。事件、记忆、汇报、输出、工作区都不加密，两种模式一样"],
   ["外部智能体自己的登录", "不归 OpenDots 管：~/.codex/auth.json、Claude 订阅登录的配置目录"],
 ];
+
+/**
+ * 轮换对话框里旧密文那一句（审查 F-05）。默认模式下轮换完不会列清单（清单只列切到口令模式之前就有的密钥），所以不承诺；
+ * 照实说新的主密钥照样明文存放，只在旧的主密钥文件可能泄露过的时候有用，要彻底就到服务商那里换密钥。
+ */
+export function rotateLeakText(v: Pick<VaultInfo, "mode" | "keyFile">): string {
+  return v.mode === "passphrase"
+    ? "旧的密文留在事件记录里，旧的主密钥文件在磁盘上也可能有残留（是用口令加密的）。切到口令模式之前就有、还没换的密钥照旧列在“还没到服务商那里换的密钥”里。"
+    : `新的主密钥照样以明文存在 ${v.keyFile}，所以只在旧的主密钥文件可能泄露过的时候有用。旧的密文永远留在事件记录里，拿到旧主密钥文件的人照样解得开；要彻底，就到服务商那里换成新的密钥，再到“供应商和密钥”里更新。`;
+}
+
+/** 切到口令模式对话框里的提醒（9.7"旧密文不清"，审查 F-05）：切换以后会列出现有的密钥，建议到服务商那里换。没有密钥时为 null。 */
+export function enableReplaceText(secretCount: number): string | null {
+  if (secretCount <= 0) return null;
+  return `切换以后，现有的 ${secretCount} 个密钥会列在“还没到服务商那里换的密钥”里：旧的密文留在事件记录里，旧的主密钥文件（明文）在磁盘上也可能有残留。建议到服务商那里换成新的密钥，再在这里更新。`;
+}
 
 export function modeText(mode: VaultMode): string {
   return mode === "passphrase" ? "口令模式" : "默认模式";

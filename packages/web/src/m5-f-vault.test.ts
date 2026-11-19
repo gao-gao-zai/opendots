@@ -21,6 +21,8 @@ import {
   resetConfirmText,
   vaultActionState,
   vaultText,
+  enableReplaceText,
+  rotateLeakText,
 } from "./pages/settings/vault.ts";
 import { VaultSettings } from "./pages/settings/VaultSettings.tsx";
 import { passVault as passMode, stored, vaultInfo } from "./test/fixtures.ts";
@@ -163,6 +165,27 @@ describe("设置 → 密钥库", () => {
     expect(out).toContain(vaultText.notReplacedTitle);
     expect(out).toContain("<code>OPENAI_KEY</code>");
     expect(out).toContain("<code>TAVILY_KEY</code>");
+  });
+
+  it("还没换的密钥和已换的一起列，已换的标“已换”；两样都没有时不出这一节（审查 F-05）", () => {
+    const out = render(passMode({ notReplaced: ["OPENAI_KEY"], replaced: ["TAVILY_KEY"] }));
+    expect(out).toContain(vaultText.notReplacedTitle);
+    expect(out).toContain("更新过的标“已换”");
+    expect(out).toMatch(/<li class="is-replaced"><code>TAVILY_KEY<\/code> <span class="tag">已换<\/span><\/li>/);
+    expect(out).not.toMatch(/<code>OPENAI_KEY<\/code> <span class="tag">/);
+    const allDone = render(passMode({ notReplaced: [], replaced: ["TAVILY_KEY"] }));
+    expect(allDone).toContain("已换");
+    expect(render(passMode({ notReplaced: [], replaced: [] }))).not.toContain(vaultText.notReplacedTitle);
+  });
+
+  it("轮换对话框不承诺默认模式下会列清单；切到口令模式的对话框提醒会列出现有的密钥（审查 F-05）", () => {
+    const def = rotateLeakText(vaultInfo());
+    expect(def).not.toContain("会列出");
+    expect(def).toContain("新的主密钥照样以明文存在 /home/u/.config/opendots/master.key");
+    expect(def).toContain("要彻底，就到服务商那里换成新的密钥");
+    expect(rotateLeakText(passMode())).toContain("照旧列在“还没到服务商那里换的密钥”里");
+    expect(enableReplaceText(3)).toContain("现有的 3 个密钥会列在“还没到服务商那里换的密钥”里");
+    expect(enableReplaceText(0)).toBeNull();
   });
 
   it("Node 不支持 Argon2：切到口令模式的按钮置灰、写原因", () => {

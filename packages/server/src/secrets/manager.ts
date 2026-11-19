@@ -97,6 +97,8 @@ export interface VaultInfo {
   undecryptable: string[];
   /** 切到口令模式之前就有、之后还没更新过的密钥名（9.7"旧密文不清"）。 */
   notReplaced: string[];
+  /** 切到口令模式之前就有、之后更新过的密钥名：网页标"已换"（9.7，审查 F-05）。 */
+  replaced: string[];
   /** 这个 Node 支不支持 Argon2（9.3 的试算）；还没试过为 null。 */
   argon2Supported: boolean | null;
   /** 第 5 步改名没成（9.7）：内存里已经是新的主密钥，重启时会再试。 */
@@ -535,7 +537,7 @@ export class VaultManager implements SecretVault {
       retryAfterMs: this.retryAfterMs(),
       secretCount: this.secretNames().length,
       undecryptable: loaded ? [...loaded.undecryptable] : [],
-      notReplaced: this.notReplacedNames(),
+      ...this.replacementNames(),
       argon2Supported: this.argon2SupportedValue,
       renamePending: this.renamePendingValue,
       lastUnlockFailedAttempts: this.lastUnlockFailedAttempts(),
@@ -549,24 +551,39 @@ export class VaultManager implements SecretVault {
   }
 
   /**
-   * 切到口令模式之前就有、之后没更新过的密钥（9.7）：最近一次 enable_passphrase 之后，没有经 secret.put 更新过的。
-   * 轮换、重置的 secret.updated（命令编号以 cmd:vault: 开头）不算更新。
+   * 切到口令模式之前就有的密钥（9.7"旧密文不清"）：最近一次 enable_passphrase 之前就写过的。之后没经 secret.put 更新过的
+   * 列为还没换（notReplaced），更新过的列为已换（replaced，网页标"已换"）。轮换、重置的 secret.updated（命令编号以
+   * cmd:vault: 开头）不算更新。不在口令模式时两样都是空的。
    */
-  notReplacedNames(): string[] {
+  replacementNames(): { notReplaced: string[]; replaced: string[] } {
     const sw = this.db.get<{ sequence: number }>(
       "SELECT sequence FROM events WHERE event_type = 'vault.updated' AND json_extract(payload_json, '$.reason') = 'enable_passphrase' ORDER BY sequence DESC LIMIT 1",
     );
-    if (!sw || this.modeValue !== "passphrase") return [];
-    const names = this.secretNames();
-    const out: string[] = [];
-    for (const name of names) {
+    const notReplaced: string[] = [];
+    const replaced: string[] = [];
+    if (!sw || this.modeValue !== "passphrase") return { notReplaced, replaced };
+    for (const name of this.secretNames()) {
       const last = this.db.get<{ sequence: number }>(
         "SELECT sequence FROM events WHERE event_type = 'secret.updated' AND json_extract(payload_json, '$.name') = ? AND (command_id IS NULL OR command_id NOT LIKE 'cmd:vault:%') ORDER BY sequence DESC LIMIT 1",
         name,
       );
-      if (!last || last.sequence < sw.sequence) out.push(name);
+      if (!last || last.sequence < sw.sequence) {
+        notReplaced.push(name);
+        continue;
+      }
+      // 更新过：切换之前就有的才算"已换"，切换以后新加的不列
+      const first = this.db.get<{ sequence: number }>(
+        "SELECT sequence FROM events WHERE event_type = 'secret.updated' AND json_extract(payload_json, '$.name') = ? ORDER BY sequence ASC LIMIT 1",
+        name,
+      );
+      if (first && first.sequence < sw.sequence) replaced.push(name);
     }
-    return out;
+    return { notReplaced, replaced };
+  }
+
+  /** 切到口令模式之前就有、之后没更新过的密钥（见 replacementNames）。 */
+  notReplacedNames(): string[] {
+    return this.replacementNames().notReplaced;
   }
 
   // ---------- 内部 ----------

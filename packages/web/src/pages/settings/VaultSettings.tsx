@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 密钥库（m5-spec 第 9 节、11.2）：现在的模式、主密钥文件、Argon2 参数、上次启动的口令错误次数、这个 Node 支不支持 Argon2；
-// 四个按钮"切到口令模式""改口令""切回默认模式""轮换主密钥"，各一个对话框（不能点的置灰写原因）；轮换、切换以后列出
+// 四个按钮"切到口令模式""改口令""切回默认模式""轮换主密钥"，各一个对话框（不能点的置灰写原因）；切到口令模式以后列出
 // "还没到服务商那里换的密钥"；页底第 9.12 节的表。纯逻辑和文字在 vault.ts。
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -10,6 +10,7 @@ import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { CheckField, FieldRow, FormRows, TextField } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
+import { Tag } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { InfoRow } from "./SystemInfoSection.tsx";
@@ -18,6 +19,7 @@ import {
   VAULT_HONEST,
   actionText,
   argon2Text,
+  enableReplaceText,
   kdfText,
   lastAttemptsText,
   modeDesc,
@@ -25,6 +27,7 @@ import {
   newPassphraseOk,
   newPassphraseProblem,
   passphraseErrorText,
+  rotateLeakText,
   vaultActionState,
   vaultText,
 } from "./vault.ts";
@@ -78,6 +81,7 @@ function EnableDialog({ v, onClose }: { v: VaultInfo; onClose: () => void }) {
     >
       <p>会换一把新的主密钥，把已保存的 {v.secretCount} 个密钥用它重新加密，再用你的口令把主密钥加密后存起来。</p>
       <p>{vaultText.lockedRunNote}</p>
+      {enableReplaceText(v.secretCount) && <p>{enableReplaceText(v.secretCount)}</p>}
       <NewPassFields first={a} second={b} onFirst={setA} onSecond={setB} />
       <CheckField label={vaultText.forgetWarn(v.secretCount)} checked={ack} onChange={setAck} />
       <VaultError error={m.error} />
@@ -151,7 +155,7 @@ function RotateDialog({ v, onClose }: { v: VaultInfo; onClose: () => void }) {
         换一把新的主密钥，把已保存的 {v.secretCount} 个密钥用它重新加密。Dot 和 Agent 不用停。
         {pass ? "新的主密钥用同一个口令加密。" : ""}
       </p>
-      <p>旧的密文留在事件记录里，旧的主密钥文件在磁盘上也可能有残留：轮换完会列出这些密钥，建议到服务商那里换成新的。</p>
+      <p>{rotateLeakText(v)}</p>
       {pass && <PassField label="现在的口令" current value={cur} onChange={setCur} />}
       <VaultError error={m.error} />
     </ConfirmDialog>
@@ -241,12 +245,17 @@ export function VaultSettings() {
         </FormRows>
         {v.mode === "passphrase" && <p className="set-note">{vaultText.offline}</p>}
       </Section>
-      {v.notReplaced.length > 0 && (
+      {v.notReplaced.length + (v.replaced?.length ?? 0) > 0 && (
         <Section title={vaultText.notReplacedTitle} count={v.notReplaced.length} desc={vaultText.notReplacedDesc}>
           <ul className="vault-names">
             {v.notReplaced.map((n) => (
               <li key={n}>
                 <code>{n}</code>
+              </li>
+            ))}
+            {(v.replaced ?? []).map((n) => (
+              <li key={n} className="is-replaced">
+                <code>{n}</code> <Tag>{vaultText.replacedTag}</Tag>
               </li>
             ))}
           </ul>
