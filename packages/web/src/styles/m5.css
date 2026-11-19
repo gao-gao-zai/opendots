@@ -207,3 +207,7 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 .set-row .lab .d .rt-toolcheck { display: flex; align-items: baseline; gap: 6px; color: var(--text-2); }
 .rt-toolcheck .st { position: relative; top: -1px; }
 .set-row .lab .d .rt-toolcheck-why { display: block; margin-top: 2px; }
+
+/* 顶栏名字后面的大脑标签"Codex · 模型 · 强度"（审查 DOT-7）：太长时截断，悬停看全；很窄时不显示（详情里那一格会换行写全） */
+.cv-brain-tag { margin-left: var(--sp-2); min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
+@media (max-width: 720px) { .cv-brain-tag { display: none; } }

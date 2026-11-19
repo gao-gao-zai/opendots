@@ -9,7 +9,7 @@
 // 样子在 styles/conversation.css（cv-）。
 import { Fragment, useId, useState } from "react";
 import type { ReactNode } from "react";
-import { useAgent } from "../../api/queries.ts";
+import { useAgent, useDotCompactions } from "../../api/queries.ts";
 import { AssistantError, DotMessageBody, MemoryToolTitle, ToolCallDetail, roleLabel } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
 import { ViaClient } from "../../components/ViaClient.tsx";
@@ -22,6 +22,7 @@ import type { EnvelopeItem } from "../../lib/envelope.ts";
 import { memoryToolSummary } from "../../lib/memoryTool.ts";
 import { links } from "../../lib/router.ts";
 import { dotMailKind, envelopeKind, infoMode, label, reportStatus, workOrderStatus } from "../../i18n/zh.ts";
+import { brainMarkerNote } from "./compaction.ts";
 import { argString, argsOf, eventCounts, reportStatusOf, resultJson } from "./thread.ts";
 import type { DispatchCall, ThreadBlock, ThreadEvent, ToolCallBlock } from "./thread.ts";
 import { clockTime, dayKey, dayLabel, friendlyTime, fullTime } from "./time.ts";
@@ -556,6 +557,8 @@ function ReportCard({ item, at, excluded, idx }: { item: EnvelopeItem; at: strin
 
 export function Thread({ blocks, dotId, nonce }: { blocks: readonly ThreadBlock[]; dotId: string; nonce: string | null }) {
   const idx = useWorkOrderIndex();
+  // 只有对话里有对方压缩的标记时才拉压缩记录（悬停说明按是谁发起的分开写，审查 DOT-3）
+  const compactions = useDotCompactions(blocks.some((b) => b.type === "marker") ? dotId : null);
   return (
     <>
       {blocks.map((b) => {
@@ -580,7 +583,7 @@ export function Thread({ blocks, dotId, nonce }: { blocks: readonly ThreadBlock[
           }
           case "marker":
             return (
-              <div key={b.key} className="cv-marker" title={`${fullTime(b.at)}。对方自己的自动压缩，没来得及先存记忆；这条标记不进入上下文`}>
+              <div key={b.key} className="cv-marker" title={`${fullTime(b.at)}。${brainMarkerNote(b.at, compactions.data?.items ?? null)}；这条标记不进入上下文`}>
                 {b.text}
               </div>
             );

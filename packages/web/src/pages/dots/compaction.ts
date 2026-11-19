@@ -83,6 +83,29 @@ export function compactionPhaseText(c: Pick<DotCompactionListItem, "status"> & P
 }
 
 /** "正在压缩：存记忆 / ……"的徽标文字。Dot.compacting 为真但还没读到记录时只写"正在压缩"。 */
+/**
+ * 对话里"对方在这里压缩了上下文"那一行的悬停说明（m5-spec 2.9、2.12，审查 DOT-3）。OpenDots 主动压缩时对方也会压缩、也留一行标记，
+ * 这时之前存过记忆；只有对方自己的自动压缩（第一层兜底）才是"没来得及先存记忆"。标记消息本身不带是谁发起的，按时间对压缩记录：
+ * 落在一次 OpenDots 发起的压缩的起止之间（前后各放 5 秒）就算主动的。压缩记录还没读到时只写中性的说法。
+ */
+export function brainMarkerNote(
+  at: string,
+  records: readonly Pick<DotCompactionListItem, "by" | "startedAt" | "endedAt" | "memoryFlush">[] | null,
+): string {
+  const t = Date.parse(at);
+  const slack = 5_000;
+  const ours = records?.find(
+    (c) => c.by === "opendots" && Date.parse(c.startedAt) - slack <= t && (c.endedAt === null || t <= Date.parse(c.endedAt) + slack),
+  );
+  if (ours) {
+    if (ours.memoryFlush === "skipped") return "OpenDots 让它压缩的，这次没有存记忆";
+    if (ours.memoryFlush === "cut_short") return "OpenDots 让它压缩的，之前存了记忆（存记忆那一轮被截停）";
+    return ours.memoryFlush === "done" ? "OpenDots 让它压缩的，之前已经存了记忆" : "OpenDots 让它压缩的";
+  }
+  if (!records) return "对方压缩了上下文";
+  return "对方自己的自动压缩，没来得及先存记忆；OpenDots 压缩后补回了状态板和记忆索引";
+}
+
 export function compactingBadgeText(active: (Pick<DotCompactionListItem, "status"> & Partial<Pick<DotCompactionListItem, "method">>) | null, external = false): string {
   return active ? `正在压缩：${compactionPhaseText(active, external)}` : "正在压缩";
 }

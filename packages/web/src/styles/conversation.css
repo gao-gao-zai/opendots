@@ -256,7 +256,7 @@ details.cv-report[open] > summary .chev { transform: rotate(90deg); }
 /* 用量、记忆、模型 */
 a.stat.cv-stat-link { display: block; color: inherit; text-decoration: none; }
 a.stat.cv-stat-link:hover { background: var(--bg-hover); }
-.stat .v.cv-stat-text { font-size: var(--fs-base); }
+.stat .v.cv-stat-text { font-size: var(--fs-base); white-space: normal; overflow-wrap: anywhere; }
 .stat .v small.cv-stat-none { margin-left: 0; }
 
 /* 会话 */

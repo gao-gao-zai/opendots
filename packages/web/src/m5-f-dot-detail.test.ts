@@ -21,6 +21,7 @@ import {
 import {
   COMPACT_NOW_CONFIRM,
   NEW_SESSION_TITLE,
+  brainMarkerNote,
   compactNowConfirm,
   compactTitle,
   compactingBadgeText,
@@ -28,7 +29,7 @@ import {
   compactionPhaseText,
   compactionRecordSub,
 } from "./pages/dots/compaction.ts";
-import { DotHeader } from "./pages/dots/DotHeader.tsx";
+import { BrainTag, DotHeader } from "./pages/dots/DotHeader.tsx";
 import { pauseBanner } from "./pages/dots/pauseBanner.ts";
 import type { PauseBannerInput } from "./pages/dots/pauseBanner.ts";
 import { dotSession } from "./test/m2-f-fixtures.ts";
@@ -48,7 +49,7 @@ import {
 } from "./pages/dots/spend.ts";
 import { buildThread } from "./pages/dots/thread.ts";
 import { Thread } from "./pages/dots/Thread.tsx";
-import { brainView, compactionItem, dot, dotCosts, dotMessage, scheduleRow, tokenView } from "./test/fixtures.ts";
+import { brainView, compactionItem, dot, dotCosts, dotMessage, runtime, scheduleRow, tokenView } from "./test/fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
 
 const codexDot = dot({ model: null, brain: { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } });
@@ -167,6 +168,34 @@ describe("压缩记录（m5-spec 2.12）", () => {
     const out = ssr()(createElement(Thread, { blocks, dotId: "dot_1", nonce: null }));
     expect(out).toContain('class="cv-marker"');
     expect(out).toContain("Codex 在这里压缩了上下文");
+    // 压缩记录还没读到：只写中性的说法
+    expect(out).toContain("对方压缩了上下文；这条标记不进入上下文");
+    expect(out).not.toContain("没来得及先存记忆");
+  });
+
+  it("标记的悬停说明按是谁发起的分开写：落在 OpenDots 发起的压缩里是存过记忆的，对方自己压缩的才是没来得及存（审查 DOT-3）", () => {
+    const ours = compactionItem({ by: "opendots", startedAt: "2026-11-19T01:00:00.000Z", endedAt: "2026-11-19T01:02:00.000Z", memoryFlush: "done" });
+    const brain = compactionItem({ id: "dcp_2", by: "brain", startedAt: "2026-11-19T03:00:00.000Z", endedAt: "2026-11-19T03:01:00.000Z", memoryFlush: "skipped" });
+    expect(brainMarkerNote("2026-11-19T01:01:00.000Z", [brain, ours])).toBe("OpenDots 让它压缩的，之前已经存了记忆");
+    expect(brainMarkerNote("2026-11-19T03:00:30.000Z", [brain, ours])).toContain("对方自己的自动压缩，没来得及先存记忆");
+    // 还在压缩（没有结束时间）也算
+    expect(brainMarkerNote("2026-11-19T05:00:00.000Z", [{ ...ours, startedAt: "2026-11-19T04:59:00.000Z", endedAt: null }])).toContain("OpenDots 让它压缩的");
+    expect(brainMarkerNote("2026-11-19T01:01:00.000Z", null)).toBe("对方压缩了上下文");
+    // 渲染时用缓存里的压缩记录
+    const msgs = [
+      dotMessage({
+        ordinal: 1,
+        role: "system",
+        excluded: true,
+        createdAt: "2026-11-19T01:01:00.000Z",
+        message: { role: "system", content: "Codex 在这里压缩了上下文", timestamp: 0, opendots: { brainCompaction: true } },
+      }),
+    ];
+    const blocks = buildThread(buildTranscript(msgs), null);
+    const out = ssr((qc) => qc.setQueryData(qk.dotCompactions("dot_1"), { items: [ours, brain], nextCursor: null }))(
+      createElement(Thread, { blocks, dotId: "dot_1", nonce: null }),
+    );
+    expect(out).toContain("OpenDots 让它压缩的，之前已经存了记忆；这条标记不进入上下文");
   });
 });
 
@@ -402,5 +431,18 @@ describe("暂停横幅按原因写下一步（审查 DOT-5）", () => {
     expect(b.text).toContain("重新核对这个条目");
     expect(b.link).toBe("runtime");
     expect(pauseBanner({ ...base, reason: "builtin_tool" }).text).toContain("Codex 自带的工具被调用了");
+  });
+});
+
+describe("顶栏的大脑标签（审查 DOT-7）", () => {
+  it("外部大脑写“Codex · 模型 · 强度”（没选模型的写条目的默认模型）；API 大脑不画", () => {
+    const d = dot({ model: null, brain: { kind: "codex", runtimeId: "rt:codex", model: "gpt-5.5-mini", effort: "high", contextWindow: null, readOnlyCommandsAck: false } });
+    const out = ssr((qc) => qc.setQueryData(qk.runtimes(), { items: [runtime()], nextCursor: null }))(createElement(BrainTag, { dot: d }));
+    expect(out).toBe('<span class="tag cv-brain-tag" title="大脑：Codex · gpt-5.5-mini · high">Codex · gpt-5.5-mini · high</span>');
+    const def = ssr((qc) => qc.setQueryData(qk.runtimes(), { items: [runtime()], nextCursor: null }))(
+      createElement(BrainTag, { dot: { ...d, brain: { ...d.brain, model: null, effort: null } as typeof d.brain } }),
+    );
+    expect(def).toContain(">Codex · gpt-5.5-codex</span>");
+    expect(ssr()(createElement(BrainTag, { dot: dot() }))).toBe("");
   });
 });

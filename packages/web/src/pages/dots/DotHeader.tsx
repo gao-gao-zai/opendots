@@ -162,6 +162,23 @@ function BrainStat({ dot }: { dot: Dot }) {
   );
 }
 
+/**
+ * 顶栏名字后面的一枚小标签"Codex · 模型 · 强度"（m5-spec 11.2"头部显示"，审查 DOT-7）：不打开详情也知道跑在哪个大脑上。
+ * 只给外部大脑；API 大脑的模型在详情里那一格。
+ */
+export function BrainTag({ dot }: { dot: Dot }) {
+  const brain = brainOfDot(dot);
+  const runtimes = useRuntimes();
+  if (brain.kind === "api") return null;
+  const rt = runtimes.data?.items.find((r) => r.id === brain.runtimeId) ?? null;
+  const text = brainSummary(brain, null, rt);
+  return (
+    <span className="tag cv-brain-tag" title={`${brainText.statLabel}：${text}${rt && !text.startsWith(rt.name) ? `（条目“${rt.name}”）` : ""}`}>
+      {text}
+    </span>
+  );
+}
+
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
   const c = useDotControls(dot);
   const dots = useDots();

@@ -23,7 +23,7 @@ import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
 import { NEW_SESSION_TITLE, activeCompaction, compactTitle } from "./compaction.ts";
 import { brainOfDot } from "./dotForm.ts";
 import { DotConversation } from "./DotConversation.tsx";
-import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
+import { BrainTag, DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { CompactionRecords, DotSchedules } from "./DotExtras.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
 import { SpendCard } from "./SpendCard.tsx";
@@ -214,7 +214,14 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   return (
     <ConversationLayout
       title={
-        <TopbarTitle status={status}>
+        <TopbarTitle
+          status={
+            <>
+              {status}
+              <BrainTag dot={d} />
+            </>
+          }
+        >
           {d.name}
         </TopbarTitle>
       }
