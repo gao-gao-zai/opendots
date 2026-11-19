@@ -2,26 +2,33 @@
 // 新建和修改 Dot：名字、职责说明、模型、绑定的项目、权限上限、编排指引（m1-spec 8）。
 // 里程碑 2：新建总 Dot（只能有一个，提示可以设日花费上限，m2-spec 第 12 节第 31 题）、照总 Dot 的建议预填（3.2）、
 // 专业 Dot 的巡检间隔（最小 5 分钟，超过缓存有效期当场提示，5.2）。
+// 里程碑 5（m5-spec 2.1、4.11、11.2）："大脑"三选一：直接调模型 API（默认）、Codex、Claude。外部大脑时隐藏供应商、
+// 接口地址、密钥这些，改选条目、模型（条目探测的模型加"用默认"）、思考强度、上下文窗口覆盖；用不了的条目灰着写原因；
+// 选订阅登录的 Claude 条目时再显示一次 D-149 的条款提示；修改时改了大脑先弹确认框。
 // 样子和设置页一样：分几块，每块是成组的行（名字和说明在左，框在右；长文字上下排）。
 // 新建时表单最后是主按钮和取消（和新建 Agent 一样，pages/settings/SettingFields.tsx 的 CreateFooter），点了提交才把没填好的标在字段下面；
 // 修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
 import { useEffect, useState } from "react";
-import type { AgentPreset, Dot } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, Dot, DotBrain } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
-import { FieldRow, FormRows, NumberRow, PickRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { useRuntimes } from "../../api/runtimes.ts";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { FieldRow, FormRows, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
-import { dotRole, preset as presetLabel, presetMeaning } from "../../i18n/zh.ts";
+import { brainText, dotRole, preset as presetLabel, presetMeaning } from "../../i18n/zh.ts";
 import { CreateFooter, SaveFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
+import { brainEffortOptions, brainModelOptions, brainRuntimeOptions } from "./brainForm.ts";
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
+  brainChanged,
   dotCreateBody,
   dotFormIssues,
   dotUpdateBody,
@@ -61,6 +68,111 @@ function ChiefNotes({ dailyCostUsd }: { dailyCostUsd: number | null | undefined 
   );
 }
 
+/**
+ * "大脑"一节：三选一；外部大脑时选条目（用不了的灰着，说明里写原因）、模型、强度、上下文窗口覆盖。
+ * 换种类时条目选第一个能用的，模型和强度回到"用默认"。
+ */
+function BrainSection({
+  form,
+  update,
+  runtimes,
+  errorOf,
+}: {
+  form: DotFormState;
+  update: (patch: Partial<DotFormState>) => void;
+  runtimes: readonly AgentRuntime[] | undefined;
+  errorOf: (field: string) => string | undefined;
+}) {
+  const kind = form.brainKind;
+  const options = kind === "api" ? [] : brainRuntimeOptions(runtimes, kind);
+  const rt = runtimes?.find((r) => r.id === form.runtimeId) ?? null;
+  const picked = options.find((o) => o.id === form.runtimeId) ?? null;
+  const efforts = brainEffortOptions(rt, form.brainEffort);
+  const switchKind = (k: DotBrain["kind"]) => {
+    if (k === kind) return;
+    const first = k === "api" ? null : (brainRuntimeOptions(runtimes, k).find((o) => !o.reason) ?? null);
+    update({ brainKind: k, runtimeId: first?.id ?? "", brainModel: "", brainEffort: "" });
+  };
+  const runtimeError = errorOf("runtimeId");
+  return (
+    <Section title={brainText.formTitle} desc={brainText.formDesc}>
+      <div className="set-stack">
+        <FormRows>
+          <div role="radiogroup" aria-label={brainText.formTitle} className="set-radios">
+            {(["api", "codex", "claude"] as const).map((k) => (
+              <PickRow key={k} type="radio" name="brain" label={brainText.kinds[k][0]} hint={brainText.kinds[k][1]} checked={kind === k} onChange={() => switchKind(k)} />
+            ))}
+          </div>
+        </FormRows>
+        {kind !== "api" && (
+          <>
+            <p className="brain-runtimes-title">
+              {brainText.runtime}：{brainText.runtimeHint}
+            </p>
+            <FormRows className={runtimeError ? "is-invalid" : undefined}>
+              {options.length === 0 ? (
+                <div className="set-row">
+                  <span className="muted">{brainText.noRuntime(brainText.kindShort[kind])}</span>
+                </div>
+              ) : (
+                <div role="radiogroup" aria-label={brainText.runtime} aria-invalid={runtimeError ? true : undefined} className="set-radios">
+                  {options.map((o) => (
+                    <PickRow
+                      key={o.id}
+                      type="radio"
+                      name="brain-runtime"
+                      label={o.name}
+                      hint={o.reason ?? (o.subscription ? brainText.subscriptionCost : undefined)}
+                      disabled={!!o.reason && o.id !== form.runtimeId}
+                      checked={form.runtimeId === o.id}
+                      onChange={() => {
+                        if (o.id !== form.runtimeId) update({ runtimeId: o.id, brainModel: "", brainEffort: "" });
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+              {runtimeError && <div className="set-row-msg">{runtimeError}</div>}
+            </FormRows>
+            <FormRows>
+              <SelectRow
+                label={brainText.model}
+                hint={brainText.modelHint}
+                value={form.brainModel}
+                options={brainModelOptions(rt, form.brainModel)}
+                onChange={(v) => update({ brainModel: v })}
+              />
+              {efforts.length > 1 && (
+                <SelectRow label={brainText.effort} value={form.brainEffort} options={efforts} onChange={(v) => update({ brainEffort: v })} />
+              )}
+              <NumberRow
+                label={brainText.contextWindow}
+                ariaLabel="上下文窗口（token）"
+                hint={brainText.contextWindowHint}
+                unit="token"
+                value={form.brainContextWindow}
+                min={1}
+                step={1}
+                onChange={(v) => update({ brainContextWindow: v })}
+                error={errorOf("brainContextWindow")}
+              />
+            </FormRows>
+            {picked?.subscription && (
+              <div className="notice danger brain-terms">
+                <p>{brainText.subscriptionTerms}</p>
+                <p>{brainText.subscriptionCreds}</p>
+                <p>
+                  {brainText.kindShort.claude} · {brainText.subscriptionCost}
+                </p>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 type ProposalState = "none" | "loading" | "applied" | "gone";
 
 /** 照建议创建：请求还在等你回复才预填、带上 proposalRequestId；已经处理过的给出提示。 */
@@ -93,15 +205,22 @@ export function DotForm({
   const projects = useProjects();
   const settings = useSettings();
   const dots = useDots();
+  const runtimes = useRuntimes();
+  const [confirmBrain, setConfirmBrain] = useState(false);
   const set = <K extends keyof DotFormState>(k: K, v: DotFormState[K]) => {
     setSavedAt(null);
     setForm((f) => ({ ...f, [k]: v }));
+  };
+  const updateForm = (patch: Partial<DotFormState>) => {
+    setSavedAt(null);
+    setForm((f) => ({ ...f, ...patch }));
   };
   const proposal = useProposalPrefill(dot || chiefMode ? undefined : params?.proposal, setForm);
   const chief = form.role === "chief";
   const existingChief = dot ? null : (dots.data?.items.find((d) => d.role === "chief") ?? null);
   const defaultPatrol = settings.data?.patrol?.intervalMin ?? 15;
-  const patrolCheck = chief ? null : patrolIntervalCheck(form.patrolIntervalMin, defaultPatrol, { provider: form.provider.trim() || "?" });
+  const apiBrain = form.brainKind === "api";
+  const patrolCheck = chief || !apiBrain ? null : patrolIntervalCheck(form.patrolIntervalMin, defaultPatrol, { provider: form.provider.trim() || "?" });
 
   const create = useCommand(() => commands.dotCreate(dotCreateBody(form)), {
     invalidate: () => [qk.dots(), qk.requests({ status: "pending" })],
@@ -113,12 +232,19 @@ export function DotForm({
       invalidate: () => (dot ? [qk.dots(), qk.dot(dot.id)] : []),
       onSuccess: () => {
         setSavedAt(Date.now());
+        setConfirmBrain(false);
         onDone?.(dot?.id ?? null);
       },
     },
   );
   const issues = dotFormIssues(form, defaultPatrol, dot);
   if (chief && existingChief) issues.push({ field: null, text: "已经有总 Dot 了" });
+  if (form.brainKind !== "api" && form.runtimeId) {
+    // 选着的条目后来用不了了（停用、登录过期、核对不过）：服务端会拒绝，这里先说
+    const o = brainRuntimeOptions(runtimes.data?.items, form.brainKind).find((x) => x.id === form.runtimeId);
+    const unchanged = dot && !brainChanged(dot, form);
+    if (o?.reason && !unchanged) issues.push({ field: "runtimeId", text: brainText.runtimeProblem(o.name, o.reason) });
+  }
   const problems = issues.map((x) => x.text);
   const attempt = useSubmitAttempt(issues);
   const changes = dot ? dotUpdateBody(dot, form) : null;
@@ -128,7 +254,11 @@ export function DotForm({
 
   const submit = (el: HTMLFormElement) => {
     if (dot) {
-      if (!problems.length && changes) update.mutate(changes);
+      if (!problems.length && changes) {
+        // 改了大脑：下一次空闲时新开会话、生成摘要接上（m5-spec 2.1），先问一句
+        if (brainChanged(dot, form)) setConfirmBrain(true);
+        else update.mutate(changes);
+      }
     } else if (attempt.check(el) && !create.isPending) create.mutate();
   };
 
@@ -182,47 +312,50 @@ export function DotForm({
           />
         </FormRows>
       </Section>
-      <Section title="模型">
-        <FormRows>
-          <TextRow
-            label="供应商"
-            hint={configured ? `使用设置里"${configured.label}"的地址和密钥，下面不填即可。` : undefined}
-            mono
-            list="od-providers"
-            value={form.provider}
-            onChange={(v) => set("provider", v)}
-            error={attempt.errorOf("provider")}
-          >
-            <datalist id="od-providers">
-              {providers.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
-          </TextRow>
-          <TextRow
-            label="模型编号"
-            mono
-            value={form.modelId}
-            onChange={(v) => set("modelId", v)}
-            placeholder="比如 claude-sonnet-4-5"
-            error={attempt.errorOf("modelId")}
-          />
-          <NumberRow
-            label="上下文窗口"
-            ariaLabel="上下文窗口（token）"
-            hint="为空用模型目录里的值"
-            unit="token"
-            value={form.contextWindow}
-            min={1}
-            step={1}
-            onChange={(v) => set("contextWindow", v)}
-            error={attempt.errorOf("contextWindow")}
-          />
-          <TextRow label="推理强度" hint="可选，比如 high" value={form.reasoning} onChange={(v) => set("reasoning", v)} />
-          <TextRow label="接口地址" hint="可选，自定义 OpenAI 兼容接口" mono value={form.baseUrl} onChange={(v) => set("baseUrl", v)} />
-          <TextRow label="密钥名" hint="可选，设置里保存的密钥的名字" mono value={form.apiKeySecret} onChange={(v) => set("apiKeySecret", v)} />
-        </FormRows>
-      </Section>
+      <BrainSection form={form} update={updateForm} runtimes={runtimes.data?.items} errorOf={attempt.errorOf} />
+      {apiBrain && (
+        <Section title="模型">
+          <FormRows>
+            <TextRow
+              label="供应商"
+              hint={configured ? `使用设置里"${configured.label}"的地址和密钥，下面不填即可。` : undefined}
+              mono
+              list="od-providers"
+              value={form.provider}
+              onChange={(v) => set("provider", v)}
+              error={attempt.errorOf("provider")}
+            >
+              <datalist id="od-providers">
+                {providers.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </TextRow>
+            <TextRow
+              label="模型编号"
+              mono
+              value={form.modelId}
+              onChange={(v) => set("modelId", v)}
+              placeholder="比如 claude-sonnet-4-5"
+              error={attempt.errorOf("modelId")}
+            />
+            <NumberRow
+              label="上下文窗口"
+              ariaLabel="上下文窗口（token）"
+              hint="为空用模型目录里的值"
+              unit="token"
+              value={form.contextWindow}
+              min={1}
+              step={1}
+              onChange={(v) => set("contextWindow", v)}
+              error={attempt.errorOf("contextWindow")}
+            />
+            <TextRow label="推理强度" hint="可选，比如 high" value={form.reasoning} onChange={(v) => set("reasoning", v)} />
+            <TextRow label="接口地址" hint="可选，自定义 OpenAI 兼容接口" mono value={form.baseUrl} onChange={(v) => set("baseUrl", v)} />
+            <TextRow label="密钥名" hint="可选，设置里保存的密钥的名字" mono value={form.apiKeySecret} onChange={(v) => set("apiKeySecret", v)} />
+          </FormRows>
+        </Section>
+      )}
       {!chief && (
         <Section title="绑定的项目">
           <FormRows>
@@ -296,6 +429,21 @@ export function DotForm({
           />
         </FormRows>
       </Section>
+      {dot && (
+        <ConfirmDialog
+          open={confirmBrain}
+          title={brainText.confirmTitle}
+          confirmLabel={brainText.confirmOk}
+          confirmVariant="primary"
+          pending={update.isPending}
+          error={update.error}
+          onConfirm={() => changes && update.mutate(changes)}
+          onCancel={() => setConfirmBrain(false)}
+        >
+          <p>{brainText.confirm}</p>
+          <p className="muted">{brainText.confirmDetail}</p>
+        </ConfirmDialog>
+      )}
       {dot ? (
         <SaveFooter
           dirty={!!changes}

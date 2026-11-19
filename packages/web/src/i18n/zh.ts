@@ -1114,3 +1114,58 @@ export const tokenText = {
     "api_token.claim": "领取令牌",
   } as Readonly<Record<string, string>>,
 } as const;
+
+/** Dot 的大脑（m5-spec 2.1、4.11、11.2）：Dot 表单的"大脑"一节、设置里的"Dot 的大脑"、Dot 页头部。 */
+export const brainText = {
+  section: "Dot 的大脑",
+  formTitle: "大脑",
+  formDesc: "Dot 用什么来想事情。外部大脑用你已经配好的 Codex 或 Claude Code 条目，工具和权限和直接调模型 API 时一样。",
+  kinds: {
+    api: ["直接调模型 API", "用下面填的模型供应商、模型和密钥（默认）"],
+    codex: ["Codex", "用外部智能体里的一个 Codex 条目，按它的登录方式计费"],
+    claude: ["Claude", "用外部智能体里的一个 Claude Code 条目，按它的登录方式计费"],
+  },
+  kindShort: { api: "模型 API", codex: "Codex", claude: "Claude" },
+  runtime: "条目",
+  runtimeHint: "在设置的“外部智能体”里管。用不了的灰着，写了原因。",
+  runtimePick: "选一个条目",
+  noRuntime: (kind: string) => `还没有 ${kind} 条目，先到设置的“外部智能体”里加一个。`,
+  model: "模型",
+  modelHint: "条目探测到的模型；不选用条目的默认模型。",
+  modelDefault: (m: string | null) => (m ? `用默认（${m}）` : "用默认"),
+  effort: "思考强度",
+  effortDefault: "用默认",
+  contextWindow: "上下文窗口",
+  contextWindowHint: "可选，覆盖对方上报的窗口；为空用对方上报的。",
+  reason: {
+    disabled: "已停用",
+    notInstalled: "没装",
+    needsAuth: "没登录",
+    error: (m: string | null) => (m ? `出错：${m}` : "出错"),
+    unchecked: "还没核对过自带工具能不能关掉（到“外部智能体”里点“探测”）",
+    toolCheckFailed: (m: string | null) => (m ? `自带工具关不干净：${m}` : "自带工具关不干净，Dot 不能跑在这个配置上"),
+  },
+  runtimeProblem: (name: string, reason: string) => `条目“${name}”现在用不了：${reason}`,
+  /** D-149 的条款提示（第 4.11 节）：选订阅登录的 Claude 条目承载 Dot 时再显示一次；"命令能读到登录凭据"一条分开写。 */
+  subscriptionTerms:
+    "Anthropic 的条款要求用 Agent SDK 做的应用用 API 密钥认证，也不许转用订阅的登录凭据。OpenDots 夹在你和 Claude Code 之间，算不算违反由你判断，风险由你承担。",
+  subscriptionCreds: "Agent 执行的命令能读到这个条目配置目录里的登录凭据；这一条对 Dot 不适用：Dot 不执行命令。",
+  subscriptionCost: "订阅，不计费",
+  confirmTitle: "换大脑？",
+  confirm: "会新开会话，用 OpenDots 记录的对话生成摘要接上。",
+  confirmDetail: "在 Dot 下一次空闲时换。新的大脑用不上旧的缓存，生成摘要要调一次模型。",
+  confirmOk: "换",
+  // 设置 → Dot 的大脑（dotBrain.*）
+  settingsDesc: "只对跑在 Codex、Claude 上的 Dot 起作用。",
+  idleStopMin: ["空闲多久停进程", "大脑的进程空闲这么久就停掉，下次有事再起、恢复会话（不调模型）；0 是不停"],
+  codexAutoCompactFraction: ["Codex 自动压缩的位置", "下发给 Codex 的自动压缩阈值，占上下文窗口的比例（0.05～1）"],
+  toolTimeoutSec: ["工具调用的超时", "大脑调一次 OpenDots 的工具最多等多久"],
+  compactTimeoutSec: ["压缩的超时", "让大脑按要求压缩上下文最多等多久，超时算压缩失败"],
+  summaryTimeoutSec: ["生成摘要的超时", "换大脑、新开会话接替时，用记下的对话生成摘要最多等多久"],
+  claudeCacheTtl: ["Claude 的缓存时长", "1 小时的缓存写入贵一些，两次唤醒隔得久时更省；5 分钟的便宜，隔得久就过期"],
+  cacheTtl: { "1h": "1 小时", "5m": "5 分钟" },
+  reseedMaxChars: ["Claude 压缩后直接补回的上限", "压缩后要补回的状态板、记忆索引不超过这么多字时由钩子直接补回；超过的，这一轮结束后再追加全文"],
+  /** Dot 页头部的一格。 */
+  statLabel: "大脑",
+  defaultModel: "默认模型",
+} as const;

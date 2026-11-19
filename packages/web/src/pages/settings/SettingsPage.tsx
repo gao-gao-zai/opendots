@@ -6,9 +6,10 @@
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
-import { kbText, notifyText, rtText, t, tokenText } from "../../i18n/zh.ts";
+import { brainText, kbText, notifyText, rtText, t, tokenText } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
+import { BrainSettings } from "./BrainSettings.tsx";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
@@ -30,6 +31,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "projects", label: "项目" },
   { id: "workspaces", label: "工作区" },
   { id: "dots", label: "Dot" },
+  { id: "brain", label: brainText.section },
   { id: "patrol", label: "巡检" },
   { id: "info", label: "信息搜集" },
   { id: "memory", label: "记忆和压缩" },
@@ -54,6 +56,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <WorkspacesSettings />;
     case "dots":
       return <DotsSettings itemId={route.itemId} />;
+    case "brain":
+      return <BrainSettings />;
     case "patrol":
       return <PatrolSettings />;
     case "info":

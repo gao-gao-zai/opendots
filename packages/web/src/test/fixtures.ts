@@ -3,6 +3,7 @@
 import {
   codexCapabilities,
   type Agent,
+  type AgentRuntime,
   type Dot,
   type DotMessage,
   type EventBody,
@@ -246,6 +247,37 @@ export function tokenView(over: Partial<ApiTokenView> = {}): ApiTokenView {
     lastUsedAt: "2026-11-19T06:00:00.000Z",
     expired: false,
     pairingExpiresAt: null,
+    ...over,
+  };
+}
+
+/** 外部智能体条目（m4-spec 2.2）：默认是可用的 Codex，Dot 工具核对过了（m5-spec 3.3）。 */
+export function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
+  return {
+    id: "rt:codex",
+    kind: "codex",
+    name: "Codex",
+    source: "builtin",
+    enabled: true,
+    accountId: "acc:codex:default",
+    defaultModel: "gpt-5.5-codex",
+    launch: null,
+    modelApi: null,
+    claude: null,
+    status: {
+      state: "ready",
+      version: "0.169.0",
+      versionMessage: null,
+      models: ["gpt-5.5-codex", "gpt-5.5-mini"],
+      efforts: ["low", "medium", "high"],
+      supportedLevels: [],
+      capabilities: null,
+      message: null,
+      probedAt: AT,
+      dotToolCheck: { version: "0.169.0", model: "gpt-5.5-codex", configFingerprint: "f", ok: true, visibleTools: [], message: null, checkedAt: AT },
+    },
+    createdAt: AT,
+    updatedAt: AT,
     ...over,
   };
 }

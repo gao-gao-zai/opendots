@@ -18,7 +18,10 @@ import { NotifySettings, pagePort, permissionView } from "./pages/settings/Notif
 import { CreateTokenForm, TokenDetail, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
 import { rememberPairing } from "./api/tokens.ts";
 import { tokenText } from "./i18n/zh.ts";
-import { tokenView } from "./test/fixtures.ts";
+import { dot, runtime, tokenView } from "./test/fixtures.ts";
+import { DotForm } from "./pages/dots/DotForm.tsx";
+import { BrainSettings } from "./pages/settings/BrainSettings.tsx";
+import { brainText } from "./i18n/zh.ts";
 
 const empty = { items: [], nextCursor: null };
 
@@ -181,5 +184,75 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
     expect(tokenDrawerItem(null)).toBeNull();
     expect(tokenDrawerItem("new")).toEqual({ kind: "new" });
     expect(tokenDrawerItem("tok_1")).toEqual({ kind: "token", id: "tok_1" });
+  });
+});
+
+describe("Dot 的大脑（m5-spec 2.1、11.2）", () => {
+  const st = runtime().status;
+  const runtimes = {
+    items: [
+      runtime(),
+      runtime({ id: "rt_c2", name: "工作机的 Codex", status: { ...st, dotToolCheck: { ...st.dotToolCheck!, ok: false, message: "多出了 shell 工具" } } }),
+      runtime({ id: "rt_c3", name: "停用的 Codex", enabled: false }),
+      runtime({ id: "rt:claude", kind: "claude", name: "Claude Code", claude: { auth: "subscription", configDir: null, executable: null }, status: { ...st, efforts: [], dotToolCheck: null } }),
+      runtime({ id: "rt:acp", kind: "acp", name: "dsh" }),
+    ],
+  };
+  const fill = (qc: QueryClient) => {
+    qc.setQueryData(qk.projects(), empty);
+    qc.setQueryData(qk.runtimes(), runtimes);
+  };
+  const codexDot = dot({
+    model: null,
+    brain: { kind: "codex", runtimeId: "rt:codex", model: "gpt-5.5-mini", effort: "high", contextWindow: null, readOnlyCommandsAck: false },
+  });
+
+  it("新建表单：大脑三选一，默认直接调模型 API，显示供应商这些", () => {
+    const out = setup(fill)(createElement(DotForm, {}));
+    for (const [title] of Object.values(brainText.kinds)) expect(out).toContain(title);
+    expect(out).toMatch(/name="brain" checked=""/);
+    expect(out).toContain(">供应商<");
+    expect(out).toContain(">密钥名<");
+  });
+
+  it("外部大脑：隐藏供应商、接口地址、密钥；列 Codex 条目，用不了的灰着写原因；模型下拉带'用默认'", () => {
+    const out = setup(fill)(createElement(DotForm, { dot: codexDot }));
+    expect(out).not.toContain(">供应商<");
+    expect(out).not.toContain(">接口地址<");
+    expect(out).not.toContain(">密钥名<");
+    expect(out).toContain("工作机的 Codex");
+    expect(out).toContain("自带工具关不干净：多出了 shell 工具");
+    expect(out).toContain("停用的 Codex");
+    expect(out).toContain("已停用");
+    // ACP 条目、Claude 条目不在 Codex 的列表里
+    expect(out).not.toContain("dsh");
+    expect(out.match(/<input[^>]*disabled=""[^>]*>/g)?.filter((x) => x.includes("brain-runtime")).length).toBe(2);
+    expect(out).toContain("用默认（gpt-5.5-codex）");
+    expect(out).toMatch(/<option value="gpt-5.5-mini" selected="">/);
+    expect(out).toMatch(/<option value="high" selected="">/);
+    expect(out).toContain("上下文窗口");
+    // 改了大脑时的确认框（关着）
+    expect(out).toContain(brainText.confirm);
+  });
+
+  it("订阅登录的 Claude 条目：再显示一次 D-149 的条款提示，'命令能读到登录凭据'分开写，花费标'订阅，不计费'", () => {
+    const claudeDot = dot({ model: null, brain: { kind: "claude", runtimeId: "rt:claude", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } });
+    const out = setup(fill)(createElement(DotForm, { dot: claudeDot }));
+    expect(out).toContain(brainText.subscriptionTerms);
+    expect(out).toContain(brainText.subscriptionCreds);
+    expect(out).toContain("订阅，不计费");
+    // Claude 没探测到强度：不显示强度这一行
+    expect(out).not.toContain(brainText.effort);
+  });
+
+  it("设置 → Dot 的大脑：dotBrain 的几项按默认值", () => {
+    const out = setup()(createElement(BrainSettings));
+    for (const k of ["idleStopMin", "codexAutoCompactFraction", "toolTimeoutSec", "compactTimeoutSec", "summaryTimeoutSec", "reseedMaxChars"] as const) {
+      expect(out).toContain(brainText[k][0]);
+    }
+    expect(out).toContain(brainText.claudeCacheTtl[0]);
+    expect(out).toMatch(/<option value="1h" selected="">1 小时<\/option>/);
+    expect(out).toContain('value="30"');
+    expect(out).toContain('value="600"');
   });
 });

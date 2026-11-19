@@ -44,3 +44,9 @@
 .tok-acts li time { margin-left: auto; font-size: var(--fs-sm); color: var(--text-3); }
 .tok-act-err { flex-basis: 100%; font-size: var(--fs-sm); color: var(--st-err-text); overflow-wrap: anywhere; }
 .tok-honest td:last-child { color: var(--text-2); }
+
+/* ============ Dot 表单的"大脑"（PickRow 的 disabled） ============ */
+.set-pick.is-disabled { cursor: not-allowed; }
+.set-pick.is-disabled .lab .h { color: var(--text-3); }
+.set-pick.is-disabled:hover .lab .h { color: var(--text-3); }
+.brain-runtimes-title { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }

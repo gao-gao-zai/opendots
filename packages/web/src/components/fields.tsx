@@ -499,6 +499,7 @@ export function PickRow({
   name,
   monoHint,
   className,
+  disabled,
 }: {
   label: ReactNode;
   hint?: ReactNode;
@@ -510,10 +511,12 @@ export function PickRow({
   monoHint?: boolean;
   /** 加在这一行上（比如选中“完全访问”时说明用红字的 set-pick-danger）。 */
   className?: string;
+  /** 不能选（置灰，说明里写原因）：Dot 的大脑里用不了的条目。 */
+  disabled?: boolean;
 }) {
   return (
-    <label className={`set-row set-pick${checked ? " is-on" : ""}${className ? ` ${className}` : ""}`}>
-      <input type={type} name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`set-row set-pick${checked ? " is-on" : ""}${disabled ? " is-disabled" : ""}${className ? ` ${className}` : ""}`}>
+      <input type={type} name={name} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="lab">
         <span className="h">{label}</span>
         {hint && <span className={`d${monoHint ? " mono" : ""}`}>{hint}</span>}
