@@ -79,3 +79,51 @@ describe("暂停停下的压缩，恢复后接着做（A-PAUSE-COMPACT、A-COMPA
     expect(env.session().compactFailures).toBe(0);
   });
 });
+
+describe("接替的一次性摘要记一条轮次（场景 113b 的缺陷 D，m5-spec 2.12 第二层兜底第 2 步）", () => {
+  test("purpose compaction_summary，记在旧会话上，算进这次压缩的 turnIds；成功时 errorKind 为空", async () => {
+    const env = await setup();
+    env.send("我想把首页改成深色");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    const old = env.session().id;
+    const out = env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...env.host.store.get("dots", env.dotId)!.brain, effort: "high" } } } as never);
+    const id = (out.result as { compactionId: string }).compactionId;
+    const s = env.driver.session;
+    const run = env.rt.compact(id);
+    await env.settle();
+    await startTurn(env); // 存记忆那一轮
+    await endTurn(env);
+    await run;
+    await env.settle();
+    expect(s.calls).toContain("summarize");
+    const c = env.host.store.get("dotCompactions", id)!;
+    expect(c).toMatchObject({ status: "completed", method: "handover", summary: "摘要：目标是做完任务。" });
+    const turns = env.host.store.find("dotTurns", { sessionId: old }, { orderBy: "startedAt" });
+    expect(turns.map((t) => t.purpose)).toEqual(["batch", "memory_flush", "compaction_summary"]);
+    expect([...c.turnIds].sort()).toEqual([turns[1]!.id, turns[2]!.id].sort());
+    expect(turns[2]).toMatchObject({ errorKind: null, modelRequests: 1, endedAt: expect.any(String) });
+  });
+
+  test("摘要失败（不是花费上限）：那一轮记 other，改用平台说明接着换会话", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    const old = env.session().id;
+    env.driver.session.summaryResult = new Error("模型出错");
+    const out = env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...env.host.store.get("dots", env.dotId)!.brain, effort: "high" } } } as never);
+    const id = (out.result as { compactionId: string }).compactionId;
+    const run = env.rt.compact(id);
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    await run;
+    await env.settle();
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "handover", summary: null });
+    const turns = env.host.store.find("dotTurns", { sessionId: old }, { orderBy: "startedAt" });
+    expect(turns.map((t) => `${t.purpose}:${t.errorKind}`)).toEqual(["batch:null", "memory_flush:null", "compaction_summary:other"]);
+  });
+});

@@ -212,6 +212,17 @@ interface TurnAcc extends TurnTokens {
   startedAt: string;
 }
 
+/** 接替的一次性摘要记的那一轮（purpose compaction_summary，m5-spec 2.12 第二层兜底第 2 步）。 */
+interface SummaryTurn {
+  id: string;
+  sessionId: string;
+  costSource: CostSource | null;
+  proxyCostAtStart: number | null;
+}
+
+/** 压缩的这一步停在原阶段（暂停了、到了花费上限），不算失败，恢复后接着做（m5-spec 2.12）。 */
+const STEP_STOPPED: unique symbol = Symbol("压缩停在这一阶段");
+
 /** 发出去、还没确认送达的一次 deliver。 */
 interface InFlightBatch {
   text: string;
@@ -1859,36 +1870,101 @@ export class ExternalDotRuntime {
       }
       return false;
     }
-    // 接替（第二层兜底）：用 OpenDots 记下的对话生成摘要。
+    // 接替（第二层兜底）：用 OpenDots 记下的对话生成摘要。到了花费上限、暂停了：停在 summarizing，恢复后重新生成（2.12）。
     const summary = await this.handoverSummary(c, dot, session, signal);
-    await this.updateCompaction(c, { status: "swapping", method: "handover", ...(summary !== null ? { summary } : {}) });
+    if (summary === STEP_STOPPED) return false;
+    await this.updateCompaction(c, {
+      status: "swapping",
+      method: "handover",
+      ...(summary.text !== null ? { summary: summary.text } : {}),
+      ...(summary.turnId !== null ? { turnIds: [summary.turnId] } : {}),
+    });
     return true;
+  }
+
+  /** 生成摘要失败以后：是不是因为到了花费上限（摘要请求经代理被挡住）或者 Dot 暂停了。到了上限还没暂停的，这里暂停。 */
+  private async stoppedByCap(): Promise<boolean> {
+    if (this.dot()?.status === "paused") return true;
+    const cap = this.capHit();
+    if (!cap) return false;
+    await this.pauseFor(cap.reason, cap);
+    return true;
+  }
+
+  private async summaryTurnStart(live: Live): Promise<SummaryTurn | null> {
+    const id = this.deps.ids.newId("dotTurn");
+    const costSource = live.result.costSource ?? null;
+    const out = await this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId: live.sessionId, dotTurnId: id, phase: "start", purpose: "compaction_summary", costSource }));
+    if (out.status === "rejected") {
+      this.log("warn", `记录摘要那一轮被拒绝：${out.message}`);
+      return null;
+    }
+    const proxyCostAtStart = costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, live.sessionId) ?? 0) : null;
+    return { id, sessionId: live.sessionId, costSource, proxyCostAtStart };
+  }
+
+  /** 摘要那一轮结束：一次模型请求；花费只有经代理的能记（结束时减开始时），别的来源驱动报不出这一次的用量。 */
+  private async summaryTurnEnd(t: SummaryTurn | null, errorKind: TurnErrorKind, message: string | null): Promise<void> {
+    if (!t) return;
+    const proxy = this.deps.proxy;
+    let costUsd: number | null = null;
+    if (t.costSource === "proxy_estimate" && proxy) {
+      const now = proxy.sessionCostUsd(this.dotId, t.sessionId);
+      costUsd = now === null ? null : Math.max(0, now - (t.proxyCostAtStart ?? 0));
+    }
+    const session = this.deps.store.get("dotSessions", t.sessionId);
+    await this.submit(
+      ids.dotTurnEnd(t.id),
+      "runtime",
+      turnRecord({
+        dotId: this.dotId,
+        sessionId: t.sessionId,
+        dotTurnId: t.id,
+        phase: "end",
+        costUsd,
+        modelRequests: 1,
+        contextWindow: session?.contextWindow ?? null,
+        errorKind,
+        errorMessage: message,
+        purpose: "compaction_summary",
+        costSource: t.costSource,
+      }),
+    );
+    if (t.costSource === "proxy_estimate") proxy?.markRecorded(this.dotId, t.sessionId);
   }
 
   /**
    * 接替的摘要（2.12 第二层兜底第 2 步）：serializeConversation（上次压缩以来的消息，放不下只取尾部）+ SUMMARIZATION_SYSTEM_PROMPT +
-   * buildSummaryPrompt。旧大脑还能用就用它（外部大脑用驱动的 summarize，API 大脑用 pi 的序列化办法）；失败返回 null（改用平台说明）。
+   * buildSummaryPrompt。旧大脑还能用就用它（外部大脑用驱动的 summarize，API 大脑用 pi 的序列化办法）；失败时 text 为 null（改用平台说明）。
+   * 到了花费上限、暂停了返回 STEP_STOPPED（停在 summarizing）。turnId 是记下的摘要那一轮。
    */
-  private async handoverSummary(c: DotCompaction, dot: Dot, session: DotSession, signal: AbortSignal | undefined): Promise<string | null> {
+  private async handoverSummary(
+    c: DotCompaction,
+    dot: Dot,
+    session: DotSession,
+    signal: AbortSignal | undefined,
+  ): Promise<{ text: string | null; turnId: string | null } | typeof STEP_STOPPED> {
     const settings = this.deps.store.settings();
     const timeoutMs = settings.dotBrain.summaryTimeoutSec * 1000;
+    const none = { text: null, turnId: null };
     if (session.brain.kind === "api") {
-      if (!this.deps.apiSummary) return null;
+      if (!this.deps.apiSummary) return none;
       const ac = new AbortController();
       const timer = this.deps.timers.setTimeout(() => ac.abort(), timeoutMs);
       try {
-        return await untilAborted(this.deps.apiSummary(dot, session, ac.signal), signal);
+        return { text: await untilAborted(this.deps.apiSummary(dot, session, ac.signal), signal), turnId: null };
       } catch (err) {
         if (signal?.aborted) throw err;
+        if (await this.stoppedByCap()) return STEP_STOPPED;
         this.log("warn", `接替的摘要没有生成：${errText(err)}`);
-        return null;
+        return none;
       } finally {
         this.deps.timers.clearTimeout(timer);
       }
     }
-    if (this.handoverReason?.startsWith("恢复失败")) return null;
+    if (this.handoverReason?.startsWith("恢复失败")) return none;
     const live = await this.ensureOpen(dot, session).catch(() => null);
-    if (!live) return null;
+    if (!live) return none;
     const rows = this.sessionRows(session.id);
     const lim = usageLimits(settings, session);
     const budget = Math.max(4000, Math.floor((lim.limit ?? 128_000) * 0.5) - settings.compaction.reserveTokens);
@@ -1904,25 +1980,43 @@ export class ExternalDotRuntime {
     const conversation = serializeConversation(picked, { startsMidTurn: picked.length > 0 && picked[0]!.role !== "user" });
     const prompt = buildSerializedPromptText(conversation, previousSummaryOf(rows, session.seedCount, session.nonce));
     const brain = session.brain;
+    // 摘要那一次记一条轮次（purpose compaction_summary），记在旧会话上，算进这次压缩（2.12 第二层兜底第 2 步）。
+    const turn = await this.summaryTurnStart(live);
     let timer: unknown = null;
     try {
-      const text = await untilAborted(
+      const r = await untilAborted(
         Promise.race([
           live.session.summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
           new Promise<string>((_, reject) => {
             timer = this.deps.timers.setTimeout(() => reject(new Error(`摘要超时（${settings.dotBrain.summaryTimeoutSec} 秒）`)), timeoutMs);
           }),
+          // 暂停了（reconcile 叫醒）：不等摘要，停在 summarizing；随后的对齐结束进程（2.13、2.14）。
+          this.whenPaused().then((): typeof STEP_STOPPED => STEP_STOPPED),
         ]),
         signal,
       );
-      const redacted = cleanText(this.deps.tools.redactText ?? ((t: string) => t), text).trim();
-      if (!redacted) return null;
-      if (redacted.length > settings.compaction.summaryMaxChars) return null;
-      return redacted;
+      if (r === STEP_STOPPED) {
+        await this.summaryTurnEnd(turn, "aborted", "Dot 暂停了，摘要没有做完");
+        return STEP_STOPPED;
+      }
+      await this.summaryTurnEnd(turn, null, null);
+      const redacted = cleanText(this.deps.tools.redactText ?? ((t: string) => t), r).trim();
+      if (!redacted) return { text: null, turnId: turn?.id ?? null };
+      if (redacted.length > settings.compaction.summaryMaxChars) return { text: null, turnId: turn?.id ?? null };
+      return { text: redacted, turnId: turn?.id ?? null };
     } catch (err) {
-      if (signal?.aborted) throw err;
+      if (signal?.aborted) {
+        await this.summaryTurnEnd(turn, "aborted", errText(err));
+        throw err;
+      }
+      // 到了花费上限（摘要请求经代理被挡住）、暂停了：这一次不算失败，也不用平台说明顶替摘要，停在 summarizing（2.12）。
+      if (await this.stoppedByCap()) {
+        await this.summaryTurnEnd(turn, "aborted", `到了花费上限，摘要没有做完：${errText(err)}`);
+        return STEP_STOPPED;
+      }
+      await this.summaryTurnEnd(turn, "other", errText(err));
       this.log("warn", `接替的摘要没有生成，改用平台的说明：${errText(err)}`);
-      return null;
+      return { text: null, turnId: turn?.id ?? null };
     } finally {
       if (timer !== null) this.deps.timers.clearTimeout(timer);
     }
