@@ -572,4 +572,33 @@ describe("Codex 的 Dot 驱动：不开会话的一次性摘要（恢复失败�
     await expect(noVersion.driver.summarize!(DETACHED, ASK)).rejects.toThrow("Codex 的一次性摘要没有做：还不知道 Codex 的版本");
     expect(noVersion.codex.spawned).toEqual([]);
   });
+
+  it("整体审查 M5W：这一轮跑着时运行时取消（signal，Dot 暂停等）→ 马上 reject，结束短命的 app-server；已经取消的不起进程", async () => {
+    let started!: () => void;
+    const turnStarted = new Promise<void>((r) => (started = r));
+    const t = setup(
+      handlers({
+        ...summaryTurn(),
+        "turn/start": () => {
+          started();
+          return { turn: { id: "turn_s" } };
+        },
+        "turn/interrupt": () => ({}),
+      }),
+    );
+    const ac = new AbortController();
+    const done = t.driver.summarize!(DETACHED, { ...ASK, signal: ac.signal }).catch((e: unknown) => e);
+    await turnStarted;
+    expect(t.codex.terminated).toEqual([]);
+    ac.abort();
+    const e = await done;
+    expect((e as Error).message).toContain("一次性摘要取消了");
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+
+    const pre = new AbortController();
+    pre.abort();
+    const early = setup(handlers(summaryTurn()));
+    await expect(early.driver.summarize!(DETACHED, { ...ASK, signal: pre.signal })).rejects.toThrow("一次性摘要取消了");
+    expect(early.codex.spawned).toEqual([]);
+  });
 });

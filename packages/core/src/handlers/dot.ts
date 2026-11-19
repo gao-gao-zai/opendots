@@ -18,7 +18,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
 import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./compaction.ts";
-import { capStatus } from "../cost.ts";
+import { capStatus, dotMetered } from "../cost.ts";
 import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
 import { noteCostUntracked } from "./spend.ts";
@@ -440,7 +440,8 @@ export const dotHandlers: H = {
       d.emit({ type: "timer.skipped", payload: { commandType: "dot.limit_resume_due", objectId: p.dotId, reason: "已经不在这一次额度暂停里了" } });
       return;
     }
-    const cap = capStatus(d, dot.id, Date.parse(d.now));
+    // 不计量的（订阅登录）不受花费上限影响（m5-spec 2.15、6.5）：照常恢复。
+    const cap = dotMetered(d, dot) ? capStatus(d, dot.id, Date.parse(d.now)) : null;
     const resumed = setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null });
     if (cap) {
       // 花费上限的暂停照 dot.pause 的规则：带周期（或新原因）的交给 C 块，日花费保护（骨架不给周期）照旧。

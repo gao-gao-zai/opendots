@@ -108,6 +108,18 @@ export interface DotBrainSummarizeInput {
   prompt: string;
   model: string | null;
   effort: string | null;
+  /**
+   * 里程碑 5 整体审查补充（可选）：运行时不再要这次摘要了（Dot 暂停、超时、关会话、换大脑、删除、服务停止，m5-spec 2.13）。
+   * 驱动收到 abort 就结束这次摘要用的进程（一次性摘要的短命 runner）、作废它现取的凭据，返回的 promise 随即 reject。不给就不能取消。
+   */
+  signal?: DotBrainAbortSignal;
+}
+
+/** 取消信号：AbortSignal 里驱动用得到的那一小部分（contracts 不依赖 DOM、Node 的类型，传真的 AbortSignal 就行）。 */
+export interface DotBrainAbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: "abort", listener: () => void): void;
 }
 
 export interface DotBrainContextUsage {
