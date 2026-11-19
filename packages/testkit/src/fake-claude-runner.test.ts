@@ -470,7 +470,8 @@ describe("FakeClaudeRunner 的 Dot 模式（协议 v2）", () => {
     expect(cm.message.content).toBe("/compact 保留在办的事");
     expect(cm.client_composed).toBeUndefined();
     expect(s.messages.find((m) => m.via === "append")!.message).toMatchObject({ client_composed: true, shouldQuery: false });
-    expect(w.kinds()).toEqual(["turn.started", "usage", "compaction", "turn.ended"]);
+    // 驱动在这次压缩最早的成功迹象上推一条压缩条目（m5-spec 2.9 的标记消息，B 块第二阶段），排在读数之前。
+    expect(w.kinds()).toEqual(["turn.started", "item:compaction", "usage", "compaction", "turn.ended"]);
     expect(w.events.find((e) => e.type === "compaction")).toMatchObject({ by: "opendots", ok: true, postTokensEstimate: 3000 });
     expect(w.events.find((e) => e.type === "usage")).toMatchObject({ quality: "estimate", contextTokens: 3000 });
 
