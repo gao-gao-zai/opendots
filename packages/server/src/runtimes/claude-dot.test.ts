@@ -2,7 +2,7 @@
 // Claude 当 Dot 大脑在 server 这边的启动参数（m5-spec 4.11）：条目、认证、按 owner 的代理令牌、环境变量白名单、设置。
 // 驱动本身（runner 协议、核对、事件）在 adapter-claude 的 dot.test.ts 和 testkit 的 fake-claude-runner.test.ts 测。
 import path from "node:path";
-import { ClaudeDotOpenError } from "@opendots/adapter-claude";
+import { ClaudeDotOpenError, dotRunnerEnv } from "@opendots/adapter-claude";
 import { AgentRuntime, Settings, type DotBrainOpenInput } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import type { ProxyOwner, ProxyOwnerBinding } from "../proxy/tokens.ts";
@@ -171,6 +171,40 @@ describe("Claude Dot 的启动参数", () => {
     expect(l.env).toMatchObject({ ANTHROPIC_API_KEY: "sk-ant-api03-real-key", ANTHROPIC_BASE_URL: "https://api.anthropic.com", HTTPS_PROXY: "http://proxy.example:3128" });
     l.release();
     expect(px.revoked).toEqual([]);
+  });
+
+  it("复审 B-SEC-1：关了代理时条目 secretEnv 的变量进 Claude 进程的环境，并列进 secretEnvNames，驱动在 runner 进程的环境里去掉", async () => {
+    const w = world({
+      runtimes: {
+        "rt:claude": runtime({
+          modelApi: null,
+          launch: { command: "/usr/bin/claude", secretEnv: { CLAUDE_CODE_OAUTH_TOKEN: "oauth", AWS_SECRET_ACCESS_KEY: "aws" } },
+        }),
+      },
+      secrets: { oauth: "sk-ant-oat01-SECRET", aws: "AWS-SECRET-VALUE" },
+    });
+    const l = await createClaudeDotLauncher(deps(w), proxy())(input());
+    expect(l).toMatchObject({ modelApi: null, costSource: "agent_reported" });
+    expect(l.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-SECRET", AWS_SECRET_ACCESS_KEY: "AWS-SECRET-VALUE" });
+    expect([...(l.secretEnvNames ?? [])].sort()).toEqual(["AWS_SECRET_ACCESS_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    const runnerEnv = dotRunnerEnv(l);
+    expect(JSON.stringify(runnerEnv)).not.toContain("SECRET");
+    expect(runnerEnv).toMatchObject({ PATH: "/usr/bin:/bin", HOME: "/home/u" });
+    // 带模型接口的直接连法：ANTHROPIC_API_KEY 也列上（runnerProcessEnv 本来就去掉）
+    const both = world({
+      runtimes: {
+        "rt:claude": runtime({
+          modelApi: { upstreamUrl: "https://api.anthropic.com", secretName: "anthropic", useProxy: false },
+          launch: { command: "/usr/bin/claude", secretEnv: { AWS_SECRET_ACCESS_KEY: "aws" } },
+        }),
+      },
+      secrets: { anthropic: "sk-ant-api03-real-key", aws: "AWS-SECRET-VALUE" },
+    });
+    const l2 = await createClaudeDotLauncher(deps(both), proxy())(input());
+    expect(l2.secretEnvNames).toEqual(["AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"]);
+    expect(JSON.stringify(dotRunnerEnv(l2))).not.toMatch(/SECRET|sk-ant/);
+    // 走代理时没有要去掉的
+    expect((await createClaudeDotLauncher(deps(world()), proxy())(input())).secretEnvNames).toEqual([]);
   });
 
   it("订阅登录：用条目的配置目录、不走代理、花费 unmetered；会话编号还没落库（nativeThreadPending）照传", async () => {

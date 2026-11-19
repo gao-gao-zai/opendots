@@ -133,6 +133,8 @@ export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotP
     let modelApi: { baseUrl: string; token: string } | null = null;
     let costSource: CostSource;
     let binding: DotProxyBinding | null = null;
+    // 只给 Claude 进程、不给 runner 进程的密钥变量名（驱动在 runner 的环境里去掉它们）。
+    const secretEnvNames: string[] = [];
     if (subscription) {
       costSource = "unmetered";
     } else if (viaProxy) {
@@ -152,9 +154,13 @@ export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotP
       // 关了代理（m4-spec 9.2 末段）：真密钥进 Claude 进程的环境变量。
       const secretEnv = Object.entries(rt.launch?.secretEnv ?? {});
       if (!api && secretEnv.length === 0) throw rejected(`条目 ${rt.name} 没有配置模型接口`);
-      for (const [name, ref] of secretEnv) env[name] = reveal(ref, ` ${name} `);
+      for (const [name, ref] of secretEnv) {
+        env[name] = reveal(ref, ` ${name} `);
+        secretEnvNames.push(name);
+      }
       if (api) {
         env.ANTHROPIC_API_KEY = reveal(secretName, "模型接口");
+        secretEnvNames.push("ANTHROPIC_API_KEY");
         env.ANTHROPIC_BASE_URL = api.upstreamUrl;
       }
       costSource = "agent_reported";
@@ -168,6 +174,7 @@ export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotP
       configDir,
       executable: rt.claude?.executable ?? null,
       env,
+      secretEnvNames,
       modelApi,
       costSource,
       nativeThreadPending: b.pending,

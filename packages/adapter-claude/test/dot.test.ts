@@ -782,6 +782,23 @@ describe("一次性摘要", () => {
     expect(x.p.terminated).not.toContainEqual(expect.objectContaining({ processId: "proc_1" }));
   });
 
+  it("复审 B-SEC-1：关了代理时条目 secretEnv 的变量只进 Claude 进程的环境，会话和一次性摘要的 runner 进程环境里都没有", async () => {
+    const env = { PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-SECRET", AWS_SECRET_ACCESS_KEY: "AWS-SECRET-VALUE", ANTHROPIC_API_KEY: "sk-direct" };
+    const x = await opened({
+      prepare: oneshot(),
+      launch: { env, secretEnvNames: ["CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"], modelApi: null, costSource: "agent_reported" },
+    });
+    expect(await x.s.summarize({ systemPrompt: "s", prompt: "p", model: null, effort: null })).toBe("摘要正文");
+    expect(x.p.specs).toHaveLength(2);
+    for (const spec of x.p.specs) {
+      expect(spec.env).toEqual({ PATH: "/bin" });
+      expect(JSON.stringify(spec.env)).not.toContain("SECRET");
+    }
+    // Claude 进程那边照样拿到
+    expect((x.r.requests("session.open")[0]?.params as { env: unknown }).env).toEqual(env);
+    expect((x.p.runners[1]!.requests("oneshot.run")[0]?.params as { env: unknown }).env).toEqual(env);
+  });
+
   it("一次性摘要的 init 里有工具 → 不发提示词，抛错", async () => {
     const x = await opened({ prepare: oneshot({ tools: ["Bash"] }) });
     const e = await x.s.summarize({ systemPrompt: "s", prompt: "p", model: null, effort: null }).catch((err: unknown) => err);

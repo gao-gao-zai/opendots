@@ -47,6 +47,7 @@ export {
   claudeDotVersionProblem,
   createClaudeDotDriver,
   dotAllowedTools,
+  dotRunnerEnv,
   dotSelfCheck,
   type ClaudeDotBrainErrorKind,
   type ClaudeDotDriverDeps,

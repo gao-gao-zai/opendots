@@ -145,8 +145,13 @@ export interface ClaudeDotLaunch {
   configDir: string;
   /** 条目指定的 claude 程序；null 用 SDK 自带的。 */
   executable: string | null;
-  /** Claude 进程的环境变量白名单（关了代理时含真密钥和上游地址）。runner 自己的环境去掉密钥（runnerProcessEnv）。 */
+  /** Claude 进程的环境变量白名单（关了代理时含真密钥和上游地址）。runner 自己的环境去掉密钥（runnerProcessEnv，再去掉 secretEnvNames）。 */
   env: Record<string, string>;
+  /**
+   * env 里只给 Claude 进程、不给 runner 进程的变量名（关了代理时条目的 secretEnv，比如 CLAUDE_CODE_OAUTH_TOKEN）。
+   * runnerProcessEnv 只认 `ANTHROPIC_*`、`*_API_KEY`、`CLAUDE_CONFIG_DIR`，别的密钥名靠这里去掉。不给就是没有。
+   */
+  secretEnvNames?: readonly string[];
   /** 走代理时的地址和令牌；订阅登录、关了代理时为 null。 */
   modelApi: { baseUrl: string; token: string } | null;
   costSource: CostSource;
@@ -212,6 +217,13 @@ export function dotSelfCheck(visible: readonly string[], allowed: readonly strin
 function lockFailureMessage(e: RunnerRpcError): string {
   if (e.code === RUNNER_ERRORS.mcpNotConnected) return `Claude 没有连上 OpenDots 的 MCP 服务 ${DOT_MCP_SERVER}：${e.message}`;
   return `Claude 的自带工具没有关干净，不开会话：${e.message}`;
+}
+
+/** runner 进程（会话的和一次性摘要的）的环境：runnerProcessEnv 的规则，再去掉只给 Claude 进程的密钥变量。 */
+export function dotRunnerEnv(launch: Pick<ClaudeDotLaunch, "env" | "secretEnvNames">): Record<string, string> {
+  const env = runnerProcessEnv(launch.env);
+  for (const name of launch.secretEnvNames ?? []) delete env[name];
+  return env;
 }
 
 function lockFailureTools(e: RunnerRpcError): string[] {
@@ -658,7 +670,7 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
       command: deps.nodePath,
       args: runnerArgs(deps.runnerEntry, sdk),
       cwd,
-      env: runnerProcessEnv(launch.env),
+      env: dotRunnerEnv(launch),
     });
   }
 
