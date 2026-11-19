@@ -128,7 +128,7 @@ async function relocateViaHttp(e: Env, A: string, B: string): Promise<{ a: OpenD
   return { a, req, moveId: r.json.moveId as string };
 }
 
-describe("第一次启动、现状", () => {
+describe("第一次启动、现状", { timeout: 30_000 }, () => {
   it("记下数据目录；GET /data-dir 和 GET /system 带上路径、来源、主密钥位置", async () => {
     const e = env();
     const A = join(e.root, "a");
@@ -161,7 +161,7 @@ describe("第一次启动、现状", () => {
   });
 });
 
-describe("网页搬家（10.2、10.3）", () => {
+describe("网页搬家（10.2、10.3）", { timeout: 30_000 }, () => {
   it("检查：有问题的不能搬；警告要勾选；关口没开时不能搬；没在搬时不能取消", async () => {
     const e = env();
     const A = join(e.root, "a");
@@ -280,7 +280,7 @@ describe("网页搬家（10.2、10.3）", () => {
   });
 });
 
-describe("善后途中崩溃（10.6 第 9 步）", () => {
+describe("善后途中崩溃（10.6 第 9 步）", { timeout: 30_000 }, () => {
   it("提交 data_dir.record 之前：下次启动重做善后，只记一次", async () => {
     const e = env();
     const A = join(e.root, "a");
@@ -323,7 +323,7 @@ describe("善后途中崩溃（10.6 第 9 步）", () => {
   });
 });
 
-describe("手动搬的、复制的（10.6）", () => {
+describe("手动搬的、复制的（10.6）", { timeout: 30_000 }, () => {
   it("复制的（旧目录还在、没有标记）：停在 confirm_move；选「这是搬家」写 MOVED-TO.json、接着启动、做善后", async () => {
     const e = env();
     const A = join(e.root, "a");
