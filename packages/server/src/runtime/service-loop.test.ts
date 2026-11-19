@@ -167,6 +167,49 @@ describe("runServiceLoop", () => {
     expect(services).toHaveLength(1);
   });
 
+  it("下一轮的服务没建起来（create 抛错，比如拿不到实例锁）：交过来的主密钥清零，循环抛错", async () => {
+    const log: string[] = [];
+    const services: FakeService[] = [];
+    const done = runServiceLoop<FakeService>({
+      initial: { dataDir: "/a", masterKeyFile: "/k/a" },
+      masterKeyFileFor: (d) => `/k${d}`,
+      shutdown: new Promise(() => {}),
+      create: (round) => {
+        if (round.round === 1) throw new Error("实例锁被占用");
+        const s = new FakeService(round, log);
+        services.push(s);
+        return s;
+      },
+    });
+    await until(() => services[0]?.started === true);
+    const key = Buffer.alloc(32, 9);
+    services[0]!.resolveRestart({ dataDir: "/b", masterKeyFile: null, unlockedKey: key, reason: "x" });
+    await expect(done).rejects.toThrow("实例锁被占用");
+    expect(key.every((b) => b === 0)).toBe(true);
+  });
+
+  it("下一轮 start() 失败：关掉以后交过来的主密钥也清零", async () => {
+    const log: string[] = [];
+    const services: FakeService[] = [];
+    const done = runServiceLoop<FakeService>({
+      initial: { dataDir: "/a", masterKeyFile: "/k/a" },
+      masterKeyFileFor: (d) => `/k${d}`,
+      shutdown: new Promise(() => {}),
+      create: (round) => {
+        const s = new FakeService(round, log);
+        if (round.round === 1) s.startError = new Error("自检没通过");
+        services.push(s);
+        return s;
+      },
+    });
+    await until(() => services[0]?.started === true);
+    const key = Buffer.alloc(32, 9);
+    services[0]!.resolveRestart({ dataDir: "/b", masterKeyFile: null, unlockedKey: key, reason: "x" });
+    await expect(done).rejects.toThrow("自检没通过");
+    expect(services[1]!.round.unlockedKey).toBe(key);
+    expect(key.every((b) => b === 0)).toBe(true);
+  });
+
   it("start() 失败：先 onStartFailed、再尽量关掉，抛出去", async () => {
     const log: string[] = [];
     const boom = new Error("自检没通过");

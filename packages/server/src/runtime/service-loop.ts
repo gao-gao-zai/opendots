@@ -32,7 +32,7 @@ export interface ServiceLoopDeps<S extends LoopService> {
   initial: { dataDir: string; masterKeyFile: string };
   /** 按数据目录算主密钥文件（重启请求没给时用，defaultMasterKeyFile）。 */
   masterKeyFileFor(dataDir: string): string;
-  /** 建这一轮的服务（换日志、崩溃日志的目录也在这里做）。抛错就结束循环。 */
+  /** 建这一轮的服务（换日志、崩溃日志的目录也在这里做）。抛错就结束循环（交过来的主密钥清零）。 */
   create(round: LoopRound): S;
   /** 关闭信号：resolve 时正常关闭。 */
   shutdown: Promise<string>;
@@ -68,12 +68,21 @@ export async function runServiceLoop<S extends LoopService>(deps: ServiceLoopDep
   let next: LoopRound = { round: 0, ...deps.initial, unlockedKey: null, reason: "start" };
   for (;;) {
     const round = next;
-    const service = deps.create(round);
+    let service: S;
+    try {
+      service = deps.create(round);
+    } catch (e) {
+      // 没建起来：交过来的主密钥没人管了，清零（审查 E1-CARRIED-KEY-NOT-ZEROED-EARLY-FAIL）
+      round.unlockedKey?.fill(0);
+      throw e;
+    }
     try {
       await service.start();
     } catch (e) {
       deps.onStartFailed?.(service, e);
       await stopQuietly(service, stopTimeout);
+      // 关服务会清零（密钥库的 close()）；关不完（超时）的也在这里清零，循环到此结束
+      round.unlockedKey?.fill(0);
       throw e;
     }
     deps.onStarted?.(service, round);
@@ -93,6 +102,7 @@ export async function runServiceLoop<S extends LoopService>(deps: ServiceLoopDep
     if (ev.kind === "failed") {
       deps.onStartFailed?.(service, ev.error);
       await stopQuietly(service, stopTimeout);
+      round.unlockedKey?.fill(0);
       throw ev.error;
     }
     const req = ev.request;

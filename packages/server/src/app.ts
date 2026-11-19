@@ -286,17 +286,23 @@ export interface OpenDots {
  * 已经有实例在用这个数据目录时直接抛 InstanceLockedError，什么都不动。锁在 stop() 时释放。
  */
 export function createOpenDots(opts: OpenDotsOptions): OpenDots {
-  const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
-  ensurePaths(paths);
-  // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
-  mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
-  // 按 Agent 分的智能体状态目录（m4-spec 4.2、5.3）：也在拒绝读取列表里，先建好。
-  mkdirSync(agentStateRoot(paths.dataDir), { recursive: true, mode: 0o700 });
-  const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
   try {
-    return buildOpenDots(opts, paths, lock);
+    const paths = resolvePaths(opts.dataDir, opts.masterKeyFile);
+    ensurePaths(paths);
+    // 信息搜集任务的目录：在拒绝读取列表里（runtime/env.ts），先建好。
+    mkdirSync(infoRootDir(paths.dataDir), { recursive: true });
+    // 按 Agent 分的智能体状态目录（m4-spec 4.2、5.3）：也在拒绝读取列表里，先建好。
+    mkdirSync(agentStateRoot(paths.dataDir), { recursive: true, mode: 0o700 });
+    const lock = acquireInstanceLock(paths.dataDir, { now: () => (opts.clock ?? systemClock).now() });
+    try {
+      return buildOpenDots(opts, paths, lock);
+    } catch (e) {
+      lock.release();
+      throw e;
+    }
   } catch (e) {
-    lock.release();
+    // 交过来的主密钥归这个服务管：没建起来（拿不到实例锁、搬旧主密钥、开库失败……）就清零（审查 E1-CARRIED-KEY-NOT-ZEROED-EARLY-FAIL）
+    opts.unlockedKey?.fill(0);
     throw e;
   }
 }
