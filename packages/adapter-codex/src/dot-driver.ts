@@ -74,6 +74,7 @@ import {
   type DotBrainDetachedSummaryInput,
   type DotBrainSession,
   type DotBrainSummarizeInput,
+  type DotBrainAbortSignal,
   type DotBrainTool,
   type DotToolCheck,
   type ManagedChild,
@@ -182,6 +183,29 @@ class DotTimeoutError extends Error {
     super(message);
     this.name = "DotTimeoutError";
   }
+}
+
+/** 运行时取消了一次性摘要（DotBrainSummarizeInput.signal，Dot 暂停、超时、关会话……，m5-spec 2.13）。 */
+const SUMMARY_ABORTED_TEXT = "一次性摘要取消了";
+
+/** signal 取消时 reject 的 promise；dispose 去掉监听。没给 signal 的永远不 settle。 */
+function abortRejection(signal: DotBrainAbortSignal | undefined): { promise: Promise<never>; dispose: () => void } {
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<never>((_, reject) => {
+    if (!signal) return;
+    const fire = () => reject(new Error(SUMMARY_ABORTED_TEXT));
+    onAbort = fire;
+    if (signal.aborted) fire();
+    else signal.addEventListener("abort", fire, { once: true });
+  });
+  promise.catch(() => {});
+  return {
+    promise,
+    dispose: () => {
+      const f = onAbort as (() => void) | null;
+      if (signal && f) signal.removeEventListener("abort", f);
+    },
+  };
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, timers: DotTimers, message: string): Promise<T> {
@@ -659,14 +683,20 @@ export class CodexDotSession implements DotBrainSession {
       const open = statuses.filter((s) => s.runtimeStatus !== "disabled").map((s) => s.name);
       if (open.length) problems.push(`MCP 服务 ${open.join("、")} 没关掉`);
       if (problems.length) throw new Error(`一次性摘要的临时线程自检没通过：${problems.join("；")}`);
+      // 运行时已经不要这次摘要了（暂停等，m5-spec 2.13）：不发提示词。
+      if (input.signal?.aborted) throw new Error(SUMMARY_ABORTED_TEXT);
       await this.connection.request("turn/start", { threadId: tempId, input: textInput(input.prompt) }, { onResult: (r) => (run.turnId = r.turn.id) });
       const ms = this.opts.summaryTimeoutMs();
       let outcome: { status: string; message: string | null };
+      const aborted = abortRejection(input.signal);
       try {
-        outcome = await withTimeout(done, ms, this.timers, `一次性摘要超时（${ms} 毫秒）`);
+        outcome = await withTimeout(Promise.race([done, aborted.promise]), ms, this.timers, `一次性摘要超时（${ms} 毫秒）`);
       } catch (e) {
+        // 超时、取消了：打断临时线程的这一轮，不再花钱。
         if (run.turnId && !this.connection.isClosed) void this.connection.request("turn/interrupt", { threadId: tempId, turnId: run.turnId }).catch(() => {});
         throw e;
+      } finally {
+        aborted.dispose();
       }
       if (run.builtin) throw new Error(`一次性摘要的临时线程里调用了自带工具 ${run.builtin}`);
       if (outcome.status !== "completed") throw new Error(`一次性摘要没有完成（${outcome.status}）${outcome.message ? `：${outcome.message}` : ""}`);
@@ -1216,6 +1246,7 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
    * untrusted，自检不过就不发提示词），做完关掉进程。整个过程（含起进程、核对）不超过 summaryTimeoutMs。
    */
   async function summarize(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string> {
+    if (s.signal?.aborted) throw new Error(`Codex 的一次性摘要没有做：${SUMMARY_ABORTED_TEXT}`);
     let started: { session: CodexDotSession; version: string };
     try {
       started = await startSession(input.dotId, input.dirs);
@@ -1229,14 +1260,17 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       return session.summarizeOn(base, s);
     })();
     run.catch(() => {});
+    // 运行时不要这次摘要了（暂停、超时、关会话……，m5-spec 2.13）：马上不等，finally 结束这个短命的 app-server。
+    const aborted = abortRejection(s.signal);
     try {
-      return await withTimeout(run, ms, timers, `一次性摘要超时（${ms} 毫秒）`);
+      return await withTimeout(Promise.race([run, aborted.promise]), ms, timers, `一次性摘要超时（${ms} 毫秒）`);
     } catch (e) {
       const reason = e instanceof RpcClosedError ? "codex app-server 提前退出" : errorMessage(e);
       const stderr = e instanceof RpcClosedError ? session.stderrText() : "";
       logger.warn("Codex 的一次性摘要（不开会话）失败", { dotId: input.dotId, error: reason });
       throw new Error(`Codex 的一次性摘要失败：${reason}${stderr ? `\n${stderr}` : ""}`);
     } finally {
+      aborted.dispose();
       await session.close();
     }
   }
