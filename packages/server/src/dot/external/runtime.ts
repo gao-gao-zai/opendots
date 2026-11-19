@@ -250,6 +250,8 @@ interface FlushRun {
   modelRequests: number;
   cut: boolean;
   fromOrdinal: number | null;
+  /** 这一轮是怎么结束的（turn.ended）；进程退出、会话关掉时还是 null。 */
+  ended: { status: "completed" | "interrupted" | "failed"; errorKind: string | null } | null;
 }
 
 /** 一次采样里攒着的 assistant 内容（2.9）：usage 事件到了合成一条。 */
@@ -386,6 +388,10 @@ export class ExternalDotRuntime {
   private reseedAnswered = false;
   /** 为哪个会话发起过"大脑不一致"的接替（每个会话每次启动一次）。 */
   private handoverAsked: string | null = null;
+  /** 正在做压缩的一步（compactStep）：这一步在串行队列里等对方，暂停时不能排在它后面（m5-spec 2.14）。 */
+  private stepping = false;
+  /** 压缩的一步在等对方时，Dot 暂停了：叫醒它，这一步停在原阶段。 */
+  private pauseWaiters: (() => void)[] = [];
 
   constructor(dotId: string, deps: ExternalRuntimeDeps) {
     this.dotId = dotId;
@@ -396,6 +402,9 @@ export class ExternalDotRuntime {
 
   /** 对齐状态（dot.wake、dot.updated、启动）：被挡住的停进程；有活的起进程、恢复、对账、发批。 */
   reconcile(): Promise<void> {
+    // 压缩的一步（存记忆那一轮、对方压缩、一次性摘要）在串行队列里等对方：暂停了（你暂停的、自动暂停的）不排在它后面，
+    // 马上打断（m5-spec 2.14），这一步停在原阶段；随后的对齐结束进程（2.13），恢复后从这一阶段接着做（2.12）。
+    if (this.stepping && this.dot()?.status === "paused") this.stopStepForPause();
     return this.serial(() => this.doReconcile());
   }
 
@@ -1410,6 +1419,8 @@ export class ExternalDotRuntime {
     this.turnActive = false;
     this.awaitingTurn = false;
     this.toolsRunning = 0;
+    // 存记忆那一轮怎么结束的（stepFlush 按它记 done、cut_short，或者停在这一阶段）。
+    if (this.flush && t?.purpose === "memory_flush") this.flush.ended = { status: e.status, errorKind: e.errorKind ?? null };
     this.turnsEnded++;
     for (const w of this.turnWaiters.splice(0)) w();
     if (this.compactWaiter && failed) {
@@ -1684,6 +1695,17 @@ export class ExternalDotRuntime {
     if (out.status === "rejected") this.log("warn", `发起压缩被拒绝：${out.message}`);
   }
 
+  private stopStepForPause(): void {
+    void this.interruptTurn();
+    for (const w of this.pauseWaiters.splice(0)) w();
+  }
+
+  /** 压缩的一步等对方时：Dot 暂停了就返回 "paused"（reconcile 叫醒）。 */
+  private whenPaused(): Promise<"paused"> {
+    if (this.dot()?.status === "paused") return Promise.resolve("paused");
+    return new Promise((resolve) => this.pauseWaiters.push(() => resolve("paused")));
+  }
+
   private whenTurnIdle(): Promise<void> {
     if (!this.turnActive && !this.awaitingTurn) return Promise.resolve();
     return new Promise((resolve) => this.turnWaiters.push(resolve));
@@ -1707,10 +1729,12 @@ export class ExternalDotRuntime {
       if (dot.status !== "paused") await this.pauseFor(cap.reason, cap);
       return false;
     }
-    if (dot.status === "paused" && c.status !== "saving_memory") {
-      // 暂停了：等恢复（dot.resume 会唤醒，dot.compact 动作照阶段重跑）。
+    if (dot.status === "paused") {
+      // 暂停了（你暂停的、额度用完、到了花费上限）：外部大脑的进程要结束（2.13、2.14），压缩停在这一阶段，不算失败；
+      // 恢复时 core 再排一个 dot.compact 动作（resumeStalledCompaction），从这里接着做（2.12）。
       return false;
     }
+    this.stepping = true;
     try {
       switch (c.status) {
         case "saving_memory":
@@ -1726,6 +1750,9 @@ export class ExternalDotRuntime {
       if (this.stopped || signal?.aborted) throw err;
       await this.failCompaction(c, `压缩出错：${errText(err)}`);
       return false;
+    } finally {
+      this.stepping = false;
+      this.pauseWaiters = [];
     }
   }
 
@@ -1735,24 +1762,32 @@ export class ExternalDotRuntime {
       await this.updateCompaction(c, { status: "summarizing", memoryFlush: "skipped" });
       return true;
     };
-    if (this.handoverReason !== null || session.brain.kind === "api" || dot.status === "paused") return skip();
+    if (this.handoverReason !== null || session.brain.kind === "api") return skip();
     // 旧大脑起不来：跳过存记忆（m5-spec 2.12：旧大脑用不了时跳过）。
     const live = await this.ensureOpen(dot, session);
     if (!live) return skip();
-    this.flush = { compactionId: c.id, toolCalls: 0, modelRequests: 0, cut: false, fromOrdinal: null };
+    const run: FlushRun = { compactionId: c.id, toolCalls: 0, modelRequests: 0, cut: false, fromOrdinal: null, ended: null };
+    this.flush = run;
     this.nextPurpose = "memory_flush";
     const endedBefore = this.turnsEnded;
     const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missedIds: [], seed: false };
     const sent = await this.deliverText(live, entry, "turn");
     if (!sent) {
-      this.flush = null;
+      if (this.flush === run) this.flush = null;
       this.nextPurpose = "batch";
       return skip();
     }
-    await untilAborted(this.whenTurnEndedSince(endedBefore), signal);
-    const f = this.flush;
-    this.flush = null;
-    await this.updateCompaction(c, { status: "summarizing", memoryFlush: f.cut ? "cut_short" : "done", flushFromOrdinal: f.fromOrdinal });
+    await untilAborted(Promise.race([this.whenTurnEndedSince(endedBefore), this.whenPaused()]), signal);
+    if (this.flush === run) this.flush = null;
+    // 暂停了（你暂停的、额度用完），或者这一轮被代理按花费上限挡住（errorKind budget）：不算压缩失败，压缩停在存记忆，
+    // 恢复后重开一轮（2.12；记忆有版本，重复写可以接受）。
+    if (run.ended?.errorKind === "budget" || this.dot()?.status === "paused") {
+      this.nextPurpose = "batch";
+      return false;
+    }
+    // 正常结束记 done；截停、失败、进程退出了（run.ended 还是 null）记 cut_short，接着做下一步。
+    const memoryFlush = run.ended?.status === "completed" && !run.cut ? "done" : "cut_short";
+    await this.updateCompaction(c, { status: "summarizing", memoryFlush, flushFromOrdinal: run.fromOrdinal });
     return true;
   }
 
@@ -1801,11 +1836,14 @@ export class ExternalDotRuntime {
         await this.failCompaction(c, `压缩请求出错：${errText(err)}`);
         return false;
       }
-      const r = await untilAborted(Promise.race([done, timeout]), signal).finally(() => {
+      const paused = this.whenPaused().then(() => ({ ok: false, error: "Dot 暂停了", preTokens: null, paused: true }));
+      const r = await untilAborted(Promise.race([done, timeout, paused]), signal).finally(() => {
         if (timer !== null) this.deps.timers.clearTimeout(timer);
         this.compactWaiter = null;
         this.nextPurpose = "batch";
       });
+      // 暂停了（reconcile 已经打断）：压缩停在 summarizing，不算失败；恢复后重发压缩（2.12、2.14）。
+      if ("paused" in r) return false;
       if (!r.ok) {
         if (this.turnActive) await this.interruptTurn();
         // 这一轮被代理按花费上限挡住（errorKind budget）：已经暂停，不算失败（2.12）。
