@@ -736,3 +736,57 @@ export const agentHandlers: H = {
     d.result = { agentId: a.id, status: cur.status };
   },
 };
+
+// ---------- 派活批准只能你在网页上给（m4-spec 3.5，m5-spec 5.6、5.12） ----------
+
+/** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
+const RESTING_WITH_WORK: Agent["status"][] = ["idle", "completed", "interrupted", "failed", "stopped"];
+
+/**
+ * 这个 Agent 要批准而还没批过：名下有派活批准请求，而且没有一条是你批准的（返回最近的一条），否则 null。
+ * 看的是请求的历史，不是 Agent 上的 spawnApprovalRequestId：停止、归档、重新打开、你拒绝、任务单取消都会把那个字段清掉，
+ * "没批过"不能跟着丢。只有你在网页上批准（request.respond 选 approve，只有你能发）才算批过。
+ */
+export function unapprovedSpawnRequest(d: Draft, agentId: string): Request | null {
+  const reqs = d.find("requests", { agentId, kind: "spawn_approval" }, { orderBy: "createdAt" });
+  if (reqs.length === 0) return null;
+  const approved = reqs.some((r) => r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve");
+  return approved ? null : reqs.at(-1)!;
+}
+
+/**
+ * 每条命令的排队判断之前调（decide.ts）：要批准而还没批过的 Agent，要开始干活了（排着队、或者存着消息或答案），
+ * 又没有一张在等你的批准卡片时，照原来那张重新建一张，Agent 排队等你批，不启动。不管这条命令是谁发的
+ * （外部程序、Dot、你自己在网页上发消息）都一样：停止、归档再重新打开、被你拒绝之后再发消息，都绕不过批准。
+ */
+export function holdUnapprovedSpawns(d: Draft): void {
+  const candidates = [
+    ...d.find("agents", { status: "queued" }),
+    ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => !a.archivePending && (a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0)),
+  ];
+  for (const a of candidates) {
+    if (a.spawnApprovalRequestId && d.get("requests", a.spawnApprovalRequestId)?.status === "pending") continue;
+    const last = unapprovedSpawnRequest(d, a.id);
+    if (!last) continue;
+    const fresh = newRequest(d, {
+      kind: "spawn_approval",
+      responseCapability: "platform",
+      dotId: last.dotId,
+      agentId: a.id,
+      title: last.title,
+      body: last.body,
+      options: last.options,
+      data: last.data,
+    });
+    const queued = a.status === "queued";
+    setAgent(d, a.id, {
+      status: "queued",
+      queuedReason: "spawn_approval",
+      spawnApprovalRequestId: fresh.id,
+      // 从没开始过的：批了以后先发简报
+      pendingIntent: !a.briefSent ? "start" : queued ? (a.pendingIntent ?? "send") : "send",
+      queuedAt: queued ? (a.queuedAt ?? d.now) : d.now,
+      queuedFrom: queued ? a.queuedFrom : a.status,
+    });
+  }
+}

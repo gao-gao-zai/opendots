@@ -351,13 +351,14 @@ async function runCommand(ctx: ToolCtx, route: CommandRoute, params: Record<stri
   if (ctx.signal.aborted) return fail(abortText(ctx.signal));
   if (given !== undefined && given.startsWith(PLATFORM_COMMAND_ID_PREFIX)) return fail("clientRequestId 不能以 cmd: 开头（那是平台自己的编号）");
   const commandId = ids.clientMcpCommand(client.tokenId, given ?? `auto-${randomUUID()}`);
+  // 限流先于准备载荷（和 REST 的 submitCommandRoute 一样，审查 D-HTTP-2）。
+  if (!svc.takeCommandSlot(client.tokenId)) return fail("这个令牌发命令太快了（每分钟最多 60 条），请稍后再试");
   const payload = basePayload(route, body, (name) => params[name]);
   const parsed = Command.safeParse({ commandId, actor: "client", issuedAt: deps.clock.now(), body: { type: route.command, payload } });
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.slice(2).join(".") || "参数"}：${i.message}`);
     return fail(`参数不对：\n${issues.join("\n")}`);
   }
-  if (!svc.takeCommandSlot(client.tokenId)) return fail("这个令牌发命令太快了（每分钟最多 60 条），请稍后再试");
   const outcome = await deps.sink.submit(parsed.data);
   if (outcome.status === "rejected") {
     const code = normalizeCode(outcome.code);

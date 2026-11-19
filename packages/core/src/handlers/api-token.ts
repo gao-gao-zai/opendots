@@ -15,6 +15,7 @@ import {
   type Command,
   type CommandOf,
   type CommandType,
+  type DotBrain,
   type ModelRef,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
@@ -98,6 +99,16 @@ function checkClientDotModel(d: Draft, model: ModelRef | null | undefined, curre
   reject("forbidden", `${FIELD_WEB_ONLY}：Dot 模型的地址和密钥只能选网页上配好的提供方`);
 }
 
+/**
+ * D-308 的"我知道它可能执行只读命令"（brain.readOnlyCommandsAck，第 16 节第 23 题）是放宽一步，只能你在网页上勾：
+ * 外部程序不能把它从没勾改成勾上；这个 Dot 已经勾着的，原样带着不算改。
+ */
+function checkClientBrainAck(brain: DotBrain | undefined, current: DotBrain | null): void {
+  if (!brain || brain.kind === "api" || !brain.readOnlyCommandsAck) return;
+  if (current && current.kind !== "api" && current.readOnlyCommandsAck) return;
+  reject("forbidden", `${FIELD_WEB_ONLY}：brain.readOnlyCommandsAck（"我知道它可能执行只读命令"）`);
+}
+
 /** 字段级的限制（m5-spec 5.2、5.6 第 5 点）：写在入口这一层，各处理函数不用改。 */
 function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
   const b = cmd.body;
@@ -111,6 +122,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
       const p = b.payload;
       if (p.proposalRequestId !== null) reject("forbidden", "审批只能你在网页上处理：照总 Dot 的建议新建 Dot 要在网页上点");
       checkClientDotModel(d, p.model, null);
+      checkClientBrainAck(p.brain, null);
       if (PRESET_RANK[p.permissionCeiling] > PRESET_RANK[CLIENT_DOT_CEILING_DEFAULT]) reject("forbidden", `${FIELD_WEB_ONLY}：调高 Dot 的权限上限`);
       return;
     }
@@ -118,6 +130,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
       const p = b.payload;
       const dot = must(d, "dots", p.dotId, "Dot");
       checkClientDotModel(d, p.model, dot.model);
+      checkClientBrainAck(p.brain, dot.brain);
       if (p.permissionCeiling !== undefined && PRESET_RANK[p.permissionCeiling] > PRESET_RANK[dot.permissionCeiling]) {
         reject("forbidden", `${FIELD_WEB_ONLY}：调高 Dot 的权限上限`);
       }
@@ -132,6 +145,14 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
     case "schedule.create":
       if ("fromRequestId" in b.payload) reject("forbidden", "审批只能你在网页上处理：定时任务申请要在网页上批准");
       return;
+    case "agent.stop":
+    case "agent.archive": {
+      // 停止、归档在等派活批准的 Agent 会把你那张批准卡片作废：等于替你处理了审批（m5-spec 5.2、5.6）。
+      const a = d.get("agents", b.payload.agentId);
+      const r = a?.spawnApprovalRequestId ? d.get("requests", a.spawnApprovalRequestId) : null;
+      if (r?.status === "pending") reject("forbidden", "审批只能你在网页上处理：这个 Agent 在等你批准派活，要不要它请在网页上批准或拒绝");
+      return;
+    }
     default:
       return;
   }

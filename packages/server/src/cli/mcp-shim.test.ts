@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 小程序 opendots-mcp（m5-spec 5.9、5.10 第 3 点）：pair 写出 0600 的令牌文件、打印下一步的命令（不打印令牌）；桥接转发、
 // 通知不等响应体、连不上回错误不退出、401 退出；TMPDIR 在私有临时目录下拒绝启动。fetch 是假的，文件只写临时目录。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -107,6 +107,24 @@ describe("pair（5.9）", () => {
     expect(await runShim(b)).toBe(1);
     expect(b.err.join("")).toContain("领取失败：配对码不对或已过期");
   });
+
+  // 审查 D-MCP-3：文件名用的是服务端给的 tokenId，不核对就能写到 clients 目录外面（比如 HOME/.claude.json）。
+  it("服务端给的 tokenId 带 ../、令牌格式不对：不写文件，退出码 1", async () => {
+    for (const reply of [
+      { tokenId: "../../../.claude", token: TOKEN },
+      { tokenId: "tok_../../x", token: TOKEN },
+      { tokenId: "tok_9", token: "odt_short" },
+      { tokenId: "tok_9" },
+    ]) {
+      const home = tempDir();
+      const x = io({ home, argv: ["pair", "ABCD-EFGH-JKMN", "--url", "http://127.0.0.1:7999"], fetch: (async () => Response.json({ ...reply, name: "n", scope: "admin", expiresAt: null })) as typeof fetch });
+      expect(await runShim(x), JSON.stringify(reply)).toBe(1);
+      expect(x.err.join("")).toContain("领取失败：服务端的响应不对");
+      expect(existsSync(join(home, ".claude.json"))).toBe(false);
+      expect(existsSync(join(home, "config", "opendots", "clients"))).toBe(false);
+      expect(x.out.join("")).not.toContain(TOKEN);
+    }
+  });
 });
 
 describe("桥接（5.9）", () => {
@@ -171,6 +189,51 @@ describe("桥接（5.9）", () => {
     expect(x.err.join("")).toContain(TOKEN_INVALID);
     expect(x.err.join("")).not.toContain(TOKEN);
     expect(JSON.parse(x.out.join("").trim())).toMatchObject({ id: 1, error: { message: TOKEN_INVALID } });
+  });
+
+  // 审查 D-MCP-2：服务端对整条请求的错误（413、400 之类）回 id:null，客户端认不出是哪条请求的，会一直等。
+  it("服务端回 id:null 的错误：换成这条请求的 id；一行里几条请求的，每条各回一个", async () => {
+    const dir = tempDir();
+    const tooBig = () => Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "请求体太大" } }, { status: 413 });
+    const x = io({
+      argv: ["--token-file", tokenFile(dir)],
+      lines: [
+        JSON.stringify({ jsonrpc: "2.0", id: 42, method: "tools/call" }),
+        JSON.stringify([
+          { jsonrpc: "2.0", id: "p", method: "ping" },
+          { jsonrpc: "2.0", id: "q", method: "ping" },
+        ]),
+      ],
+      fetch: (async () => tooBig()) as typeof fetch,
+    });
+    expect(await runShim(x)).toBe(0);
+    const out = x.out.join("").trim().split("\n").map((l) => JSON.parse(l) as { id: unknown; error?: { code: number; message: string } });
+    expect(out.map((m) => m.id).sort()).toEqual([42, "p", "q"]);
+    for (const m of out) expect(m.error).toEqual({ code: -32600, message: "请求体太大" });
+  });
+
+  it("批量里有的有结果、有的是 id:null 的错误：有结果的原样，没结果的补上错误", async () => {
+    const dir = tempDir();
+    const x = io({
+      argv: ["--token-file", tokenFile(dir)],
+      lines: [
+        JSON.stringify([
+          { jsonrpc: "2.0", id: 1, method: "ping" },
+          { jsonrpc: "2.0", id: 2, method: "ping" },
+        ]),
+      ],
+      fetch: (async () =>
+        Response.json([
+          { jsonrpc: "2.0", id: 1, result: {} },
+          { jsonrpc: "2.0", id: null, error: { code: -32603, message: "出错了" } },
+        ])) as typeof fetch,
+    });
+    expect(await runShim(x)).toBe(0);
+    const out = x.out.join("").trim().split("\n").map((l) => JSON.parse(l) as unknown);
+    const flat = out.flatMap((m) => (Array.isArray(m) ? m : [m])) as { id: unknown; result?: unknown; error?: { message: string } }[];
+    expect(flat.find((m) => m.id === 1)).toHaveProperty("result");
+    expect(flat.find((m) => m.id === 2)!.error!.message).toBe("出错了");
+    expect(flat.some((m) => m.id === null)).toBe(false);
   });
 
   it("不是 JSON 的一行：回 Parse error，接着读", async () => {

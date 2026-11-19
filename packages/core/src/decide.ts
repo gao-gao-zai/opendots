@@ -7,6 +7,7 @@ import { HANDLERS } from "./handlers/index.ts";
 import { schedule } from "./schedule.ts";
 import { callerDot } from "./handlers/helpers.ts";
 import { checkClientCommand } from "./handlers/api-token.ts";
+import { holdUnapprovedSpawns } from "./handlers/agent.ts";
 
 // 外部程序的令牌：server 的认证、看门狗规则和决策函数按同一套判断（core 的 index.ts 经这里导出）。
 export { API_TOKEN_EXPIRING_LEAD_MS, API_TOKEN_EXPIRING_MIN_LIFETIME_MS, apiTokenUsable } from "./handlers/api-token.ts";
@@ -123,6 +124,8 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   h(d, handled as Command & { body: CommandOf<CommandType> });
   // 排队判断（schedule）不是这条命令的话：它新建的投递不算外部程序发的。
   d.viaClient = null;
+  // 要批准而还没批过的 Agent 又要开始干活：重新排队等你批（m5-spec 5.6），排队判断不会去启动它。
+  holdUnapprovedSpawns(d);
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。
   schedule(d);
   // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。

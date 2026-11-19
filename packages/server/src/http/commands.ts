@@ -103,6 +103,10 @@ export async function submitCommandRoute(c: Context, route: CommandRoute, deps: 
   const client = clientOf(c);
   checkGivenCommandId(given, client !== null);
   const commandId = client ? ids.clientApiCommand(client.tokenId, given) : given;
+  // 令牌限流（m5-spec 5.6）放在一切准备工作之前：超了就不再跑 git、加密、查文件这些（审查 D-HTTP-2）。
+  if (client && deps.apiTokens && !deps.apiTokens.takeCommandSlot(client.tokenId)) {
+    return { ok: false, response: apiErrorResponse("busy", "这个令牌发命令太快了（每分钟最多 60 条），请稍后再试") };
+  }
   const purge = { rewrote: false };
   try {
     const payload = await payloadFor(route, body, commandId, c, deps, purge);
@@ -116,9 +120,6 @@ export async function submitCommandRoute(c: Context, route: CommandRoute, deps: 
     if (!parsed.success) {
       const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
       throw badRequest("请求参数不对", zodDetails(issues));
-    }
-    if (client && deps.apiTokens && !deps.apiTokens.takeCommandSlot(client.tokenId)) {
-      return { ok: false, response: apiErrorResponse("busy", "这个令牌发命令太快了（每分钟最多 60 条），请稍后再试") };
     }
     const outcome = await deps.sink.submit(parsed.data);
     if (outcome.status === "accepted") {

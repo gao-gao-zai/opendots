@@ -20,6 +20,9 @@ export const SHIM_SERVER_NAME = "opendots";
 export const TOKEN_FILE_VERSION = 1;
 export const NOT_RUNNING = "OpenDots 没有在运行";
 export const TOKEN_INVALID = "令牌已失效（吊销或过期），请在网页上重新建";
+/** 令牌编号（tok_<uuidv7>）和令牌原文（odt_ 后跟 43 个 base64url 字符）的样子：领取的响应不对就不写文件（审查 D-MCP-3）。 */
+const TOKEN_ID_RE = /^tok_[A-Za-z0-9_-]{1,100}$/;
+const CLIENT_TOKEN_RE = /^odt_[A-Za-z0-9_-]{43}$/;
 export const PRIVATE_TMP_REFUSAL =
   "opendots-mcp 拒绝启动：TMPDIR 在 OpenDots 数据目录的私有临时目录下，说明是 OpenDots 自己的 Agent 或 Dot 启动了它。它们不能用你的令牌。";
 
@@ -133,6 +136,8 @@ export function writeTokenFile(dir: string, platform: NodeJS.Platform, data: Tok
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (platform !== "win32") chmodSync(dir, 0o700);
   const file = p.join(dir, `${data.tokenId}.json`);
+  // 文件名来自服务端给的 tokenId：不管它长什么样，都只能落在 clients 目录里面（审查 D-MCP-3）。
+  if (!TOKEN_ID_RE.test(data.tokenId) || p.dirname(p.resolve(file)) !== p.resolve(dir)) throw new Error("令牌编号的格式不对");
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: "wx" });
@@ -191,7 +196,12 @@ async function pair(io: ShimIo, code: string, urlArg: string | undefined): Promi
     io.stderr.write(`领取失败：${await apiError(res)}\n`);
     return 1;
   }
-  const v = (await res.json()) as { tokenId: string; token: string; name: string; scope: string; expiresAt: string | null };
+  const v = (await res.json().catch(() => null)) as { tokenId?: unknown; token?: unknown; name: string; scope: string; expiresAt: string | null } | null;
+  // 文件名用的是 tokenId：核对过样子再写（审查 D-MCP-3）。
+  if (!v || typeof v.tokenId !== "string" || !TOKEN_ID_RE.test(v.tokenId) || typeof v.token !== "string" || !CLIENT_TOKEN_RE.test(v.token)) {
+    io.stderr.write("领取失败：服务端的响应不对\n");
+    return 1;
+  }
   const dir = clientTokenDir(io.env, io.platform, io.home);
   const file = writeTokenFile(dir, io.platform, { version: TOKEN_FILE_VERSION, url, tokenId: v.tokenId, token: v.token });
   const lines = [
@@ -273,6 +283,17 @@ function oneLine(json: string): string {
   }
 }
 
+interface RpcReply {
+  id?: JsonRpcId;
+  result?: { protocolVersion?: unknown };
+  error?: { code?: unknown; message?: unknown };
+}
+
+/** 服务端对整条请求的错误：id 是 null，带 error。 */
+function isWholeRequestError(x: RpcReply | null): x is RpcReply & { error: { code?: unknown; message?: unknown } } {
+  return !!x && typeof x === "object" && x.id === null && !!x.error && typeof x.error === "object";
+}
+
 class FatalTokenError extends Error {}
 
 async function bridge(io: ShimIo, tokenFile: string, urlArg: string | undefined): Promise<number> {
@@ -319,6 +340,10 @@ async function bridge(io: ShimIo, tokenFile: string, urlArg: string | undefined)
     const ct = res.headers.get("content-type") ?? "";
     const bodies = ct.includes("text/event-stream") ? sseMessages(text) : [text];
     let wrote = false;
+    const answered = new Set<JsonRpcId>();
+    // id:null 的错误说的是整条请求（请求体太大、格式不对）：客户端认不出是回哪条的，会一直等。
+    // 不原样转出，换成这一行里还没回的请求的 id，每条各回一个（审查 D-MCP-2）。
+    let whole: { code: number; message: string } | null = null;
     for (const b of bodies) {
       let v: unknown;
       try {
@@ -327,13 +352,21 @@ async function bridge(io: ShimIo, tokenFile: string, urlArg: string | undefined)
         continue;
       }
       if (v && typeof v === "object" && ("jsonrpc" in v || Array.isArray(v))) {
-        const r = (Array.isArray(v) ? v : [v]) as { result?: { protocolVersion?: unknown } }[];
-        for (const x of r) if (typeof x.result?.protocolVersion === "string") protocolVersion = x.result.protocolVersion;
-        write(oneLine(b));
+        const r = (Array.isArray(v) ? v : [v]) as RpcReply[];
+        for (const x of r) if (typeof x?.result?.protocolVersion === "string") protocolVersion = x.result.protocolVersion;
+        const kept = r.filter((x) => !isWholeRequestError(x));
+        for (const x of r) {
+          if (isWholeRequestError(x)) whole ??= { code: typeof x.error.code === "number" ? x.error.code : -32000, message: typeof x.error.message === "string" ? x.error.message : `OpenDots 回了 HTTP ${res.status}` };
+          else if (x && typeof x === "object" && "id" in x) answered.add(x.id ?? null);
+        }
+        if (kept.length === 0) continue;
+        write(kept.length === r.length ? oneLine(b) : JSON.stringify(Array.isArray(v) ? kept : kept[0]));
         wrote = true;
       }
     }
-    if (!wrote) {
+    if (whole) {
+      for (const id of idsOf) if (!answered.has(id)) write(rpcError(id, whole.code, whole.message));
+    } else if (!wrote) {
       let message = `OpenDots 回了 HTTP ${res.status}`;
       try {
         const v = JSON.parse(text) as { error?: { message?: unknown } };
