@@ -13,6 +13,7 @@ import {
   type StoredEvent,
   type Workspace,
 } from "@opendots/contracts";
+import type { ApiTokenView } from "../api/tokens.ts";
 
 const AT = "2026-11-15T10:00:00.000Z";
 
@@ -228,5 +229,23 @@ export function stored(body: EventBody, sequence = ++seq): StoredEvent {
     commandId: null,
     occurredAt: AT,
     body,
+  };
+}
+
+/** GET /api-tokens 的一项（m5-spec 5.1，服务端的 ApiTokenView）。 */
+export function tokenView(over: Partial<ApiTokenView> = {}): ApiTokenView {
+  return {
+    id: "tok_1",
+    name: "笔记本上的 Claude Code",
+    scope: "operate",
+    status: "active",
+    expiresAt: "2027-02-17T00:00:00.000Z",
+    createdAt: "2026-11-19T01:00:00.000Z",
+    claimedAt: "2026-11-19T01:02:00.000Z",
+    revokedAt: null,
+    lastUsedAt: "2026-11-19T06:00:00.000Z",
+    expired: false,
+    pairingExpiresAt: null,
+    ...over,
   };
 }

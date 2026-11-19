@@ -6,7 +6,7 @@
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
-import { kbText, notifyText, rtText, t } from "../../i18n/zh.ts";
+import { kbText, notifyText, rtText, t, tokenText } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
@@ -19,6 +19,7 @@ import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
 import { RuntimeDrawer, RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
 import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
+import { TokenDrawer, TokensSettings } from "./TokensSettings.tsx";
 import { WorkspacesSettings } from "./WorkspacesSettings.tsx";
 
 const TABS: { id: SettingsSection; label: string }[] = [
@@ -33,6 +34,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "info", label: "信息搜集" },
   { id: "memory", label: "记忆和压缩" },
   { id: "runtimes", label: rtText.section },
+  { id: "tokens", label: tokenText.section },
   { id: "purge", label: "清除泄露" },
 ];
 
@@ -61,6 +63,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
     case "runtimes":
     case "codex":
       return <RuntimesSettings />;
+    case "tokens":
+      return <TokensSettings />;
     case "purge":
       return <PurgeLeak />;
   }
@@ -72,9 +76,11 @@ function tabOf(section: SettingsSection): SettingsSection {
 }
 
 export function SettingsPage({ route }: { route: Extract<Route, { page: "settings" }> }) {
-  const runtimes = tabOf(route.section) === "runtimes";
+  const tab = tabOf(route.section);
+  const drawer =
+    tab === "runtimes" ? <RuntimeDrawer item={runtimeDrawerItem(route.itemId)} /> : tab === "tokens" ? <TokenDrawer itemId={route.itemId} /> : undefined;
   return (
-    <ListLayout title={t.settings.title} drawer={runtimes ? <RuntimeDrawer item={runtimeDrawerItem(route.itemId)} /> : undefined}>
+    <ListLayout title={t.settings.title} drawer={drawer}>
       <div className="settings">
         <div className="settings-grid">
           <nav className="subnav" aria-label={t.settings.sections}>

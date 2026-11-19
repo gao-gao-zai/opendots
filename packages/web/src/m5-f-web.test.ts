@@ -15,6 +15,10 @@ import { notifyText } from "./i18n/zh.ts";
 import { createToastStore, pushToast } from "./lib/browserNotifier.ts";
 import type { ToastStore } from "./lib/browserNotifier.ts";
 import { NotifySettings, pagePort, permissionView } from "./pages/settings/NotifySettings.tsx";
+import { CreateTokenForm, TokenDetail, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
+import { rememberPairing } from "./api/tokens.ts";
+import { tokenText } from "./i18n/zh.ts";
+import { tokenView } from "./test/fixtures.ts";
 
 const empty = { items: [], nextCursor: null };
 
@@ -89,5 +93,93 @@ describe("页内提示", () => {
     expect(out).toContain("要执行 npm test");
     expect(out.match(/class="toast-body"/g)?.length).toBe(1);
     expect(out).toContain(notifyText.toastClose);
+  });
+});
+
+describe("设置 → API 令牌（第 5 节、11.2）", () => {
+  const tokens = {
+    items: [
+      tokenView(),
+      tokenView({ id: "tok_2", name: "CI 脚本", scope: "read", status: "pending", claimedAt: null, lastUsedAt: null, expiresAt: null }),
+      tokenView({ id: "tok_3", name: "旧的", scope: "admin", status: "revoked", revokedAt: "2026-11-19T07:00:00.000Z" }),
+    ],
+  };
+  const sessions = {
+    items: [
+      { id: "aaaaaaaaaaaaaaaa", createdAt: "2026-11-18T01:00:00.000Z", expiresAt: "2026-12-18T01:00:00.000Z", lastSeenAt: "2026-11-19T08:00:00.000Z", current: true },
+      { id: "bbbbbbbbbbbbbbbb", createdAt: "2026-11-10T01:00:00.000Z", expiresAt: "2026-12-10T01:00:00.000Z", lastSeenAt: "2026-11-11T08:00:00.000Z", current: false },
+    ],
+  };
+  const fill = (qc: QueryClient) => {
+    qc.setQueryData(qk.apiTokens(), tokens);
+    qc.setQueryData(qk.webSessions(), sessions);
+    qc.setQueryData(qk.apiTokenActivity("tok_1"), {
+      items: [
+        { commandId: "cmd:ext:tok_1:a", commandType: "dot.message.send", status: "accepted", at: "2026-11-19T06:00:00.000Z", error: null },
+        { commandId: "cmd:ext:tok_1:b", commandType: "settings.update", status: "rejected", at: "2026-11-19T05:00:00.000Z", error: { code: "forbidden", message: "只读令牌不能做这件事" } },
+      ],
+    });
+    qc.setQueryData(qk.apiTokenActivity("tok_2"), { items: [] });
+  };
+
+  it("列表：名字、档位、状态、建立、领取、最后使用、到期；吊销的没有吊销键；底下有网页会话和第 5.12 节的表", () => {
+    const out = setup(fill)(createElement(TokensSettings));
+    for (const s of ["笔记本上的 Claude Code", "CI 脚本", "旧的", "可操作", "只读", "管理", "有效", "等待领取", "已吊销", "建立", "领取", "最后使用", "到期", "永不"]) {
+      expect(out).toContain(s);
+    }
+    expect(out).toContain('href="#/settings/tokens/tok_2"');
+    expect(out).toContain('href="#/settings/tokens/new"');
+    // 两个没吊销的令牌各一个吊销键和一个（关着的）确认框，两个网页会话各一个吊销键、共用一个确认框
+    expect(out.match(/>吊销</g)?.length).toBe(2 * 2 + 2 + 1);
+    expect(out).toContain(tokenText.webTitle);
+    expect(out).toContain("这个浏览器");
+    expect(out).toContain("浏览器 2");
+    expect(out).toContain(tokenText.honestTitle);
+    for (const [rule, strength] of tokenText.honestRows) {
+      expect(out).toContain(rule);
+      expect(out).toContain(strength);
+    }
+    expect(out).toContain("尽力而为");
+    // 用户看到的文字不出现原始编号
+    expect(out).not.toContain(">tok_");
+  });
+
+  it("新建：档位三选一，每档写能做什么、审批只能在网页上，管理档另写不能改的；有效期默认 90 天", () => {
+    const out = setup(fill)(createElement(CreateTokenForm));
+    expect(out.match(/type="radio"/g)?.length).toBe(3);
+    expect(out.match(new RegExp(tokenText.approvalsWebOnly, "g"))?.length).toBe(3);
+    expect(out.match(new RegExp(tokenText.adminLimit, "g"))?.length).toBe(1);
+    for (const v of Object.values(tokenText.expiryChoices)) expect(out).toContain(v);
+    expect(out).toMatch(/<option value="90d" selected="">90 天<\/option>/);
+  });
+
+  it("等待领取的令牌：配对码大字、倒计时、三个标签页的命令；没有配对码时给重新生成", () => {
+    const render = setup(fill);
+    const none = render(createElement(TokenDetail, { tokenId: "tok_2" }));
+    expect(none).toContain(tokenText.pairingNone);
+    expect(none).toContain(tokenText.regenerate);
+    rememberPairing("tok_2", { code: "ABCD-EFGH-JKLM", expiresAt: new Date(Date.now() + 299_000).toISOString() });
+    const out = render(createElement(TokenDetail, { tokenId: "tok_2" }));
+    expect(out).toContain("ABCD-EFGH-JKLM");
+    expect(out).toMatch(/还剩 [45]:\d\d/);
+    for (const tab of Object.values(tokenText.tabs)) expect(out).toContain(tab);
+    expect(out).toContain("opendots-mcp pair ABCD-EFGH-JKLM --url");
+    expect(out).toContain("claude mcp add --scope user opendots");
+  });
+
+  it("有效的令牌：详情列最近的操作（命令种类写成人话，被拒的标出来带原因），有吊销键，不显示配对码", () => {
+    const out = setup(fill)(createElement(TokenDetail, { tokenId: "tok_1" }));
+    expect(out).toContain("给 Dot 发消息");
+    expect(out).toContain("改设置");
+    expect(out).toContain("被拒绝");
+    expect(out).toContain("只读令牌不能做这件事");
+    expect(out).toContain(">吊销<");
+    expect(out).not.toContain(tokenText.pairingTitle);
+  });
+
+  it("抽屉打开什么按地址：new 是新建，别的是令牌编号", () => {
+    expect(tokenDrawerItem(null)).toBeNull();
+    expect(tokenDrawerItem("new")).toEqual({ kind: "new" });
+    expect(tokenDrawerItem("tok_1")).toEqual({ kind: "token", id: "tok_1" });
   });
 });

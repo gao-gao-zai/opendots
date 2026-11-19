@@ -204,6 +204,12 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "childRemove", key: qk.system(), field: "runtimes", idField: "id", id },
       ];
     }
+    // 里程碑 5（m5-spec 5.5）：令牌的快照不带最后使用时间、配对码到期这些服务端算的字段，列表和这个令牌的操作记录整个重新拉。
+    case "api_token.updated":
+      return [
+        { op: "invalidate", key: qk.apiTokens() },
+        { op: "invalidate", key: qk.apiTokenActivity(body.payload.id) },
+      ];
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];

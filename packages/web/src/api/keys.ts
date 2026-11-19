@@ -103,6 +103,12 @@ export const qk = {
   runtimeInstall: (id: string) => ["runtimeInstall", id] as const,
   /** 官方 ACP 注册表（GET /acp-registry，后台缓存 10 分钟）。 */
   acpRegistry: () => ["acpRegistry"] as const,
+  // ---- 里程碑 5（m5-spec 5.11、11.1）：外部程序令牌和网页会话。列表上有服务端算的字段（最后使用、配对码到期），
+  // api_token.updated 来了整个重新拉（cacheUpdates.ts）。 ----
+  apiTokens: () => ["apiTokens"] as const,
+  /** 令牌最近的操作（命令回执，没有事件：打开详情时拉）。 */
+  apiTokenActivity: (id: string) => ["apiTokenActivity", id] as const,
+  webSessions: () => ["webSessions"] as const,
 };
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };

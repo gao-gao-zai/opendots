@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 设置 → API 令牌（m5-spec 第 5 节、11.2）：令牌列表（名字、档位、状态、建立、领取、最后使用、到期），
+// 新建（档位三选一、有效期）、建好后大字显示配对码和倒计时、"Claude Code / Codex / 其他程序"三个标签页的命令，
+// 详情列最近的操作，吊销；页底是网页会话列表和第 5.12 节的表。
+// 新建和详情在右边的抽屉里打开（#/settings/tokens/new、#/settings/tokens/<令牌编号>），和外部智能体一样浮在设置内容上面。
+import { useCallback, useEffect, useState } from "react";
+import type { ApiTokenScope } from "@opendots/contracts";
+import { useApiTokenActivity, useApiTokens, useCreateApiToken, usePairing, useRegeneratePairing, useRevokeApiToken, useRevokeWebSession, useWebSessions } from "../../api/tokens.ts";
+import type { ApiTokenView, WebSessionView } from "../../api/tokens.ts";
+import { Button, ButtonLink } from "../../components/Button.tsx";
+import { FilterTabs } from "../../components/Controls.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { Drawer, DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
+import { FieldRow, FormRows, PickRow, SelectRow, TextRow } from "../../components/fields.tsx";
+import { KeyValue, Section } from "../../components/Layout.tsx";
+import { StatusDot, Tag } from "../../components/Status.tsx";
+import { Empty, ErrorBox, Loading, Time } from "../../components/ui.tsx";
+import { tokenText } from "../../i18n/zh.ts";
+import { copyText } from "../../lib/clipboard.ts";
+import { links, navigate } from "../../lib/router.ts";
+import {
+  AUTH_HEADER,
+  DEFAULT_EXPIRY,
+  EXPIRY_CHOICES,
+  SCOPES,
+  STATE_DOT,
+  claimCurl,
+  clientCommands,
+  commandTypeText,
+  countdown,
+  displayCode,
+  expiresAtFor,
+  msLeft,
+  pairCommand,
+  tokenNameIssue,
+  tokenState,
+} from "./tokens.ts";
+import type { ExpiryChoice } from "./tokens.ts";
+
+/** 抽屉里打开什么（路由的 itemId）：new 是新建，别的是令牌编号。 */
+export function tokenDrawerItem(itemId: string | null): { kind: "new" } | { kind: "token"; id: string } | null {
+  if (!itemId) return null;
+  return itemId === "new" ? { kind: "new" } : { kind: "token", id: itemId };
+}
+
+/** 现在打开网页用的地址（给小程序的 --url）。 */
+function pageOrigin(): string {
+  return typeof window === "undefined" ? "http://127.0.0.1:7787" : window.location.origin;
+}
+
+/** 每秒走一次的时间（配对码的倒计时）。 */
+function useNowEverySecond(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const h = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(h);
+  }, [active]);
+  return now;
+}
+
+/** 一段能复制的命令。 */
+function CopyCommand({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const h = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(h);
+  }, [copied]);
+  return (
+    <div className="tok-cmd">
+      <code className="cmd">{text}</code>
+      <Button size="sm" icon={copied ? "check" : undefined} onClick={() => void copyText(text).then(setCopied)}>
+        {copied ? tokenText.copied : tokenText.copy}
+      </Button>
+    </div>
+  );
+}
+
+type ClientTab = "claude" | "codex" | "other";
+
+/** 三个标签页：Claude Code、Codex、其他程序（第 5.9 节）。 */
+export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }) {
+  const [tab, setTab] = useState<ClientTab>("claude");
+  const url = pageOrigin();
+  const cmds = clientCommands(tokenId);
+  return (
+    <div className="tok-setup">
+      <FilterTabs<ClientTab>
+        label={tokenText.pairingTitle}
+        value={tab}
+        onChange={setTab}
+        tabs={(["claude", "codex", "other"] as const).map((v) => ({ value: v, label: tokenText.tabs[v] }))}
+      />
+      {tab === "other" ? (
+        <div className="set-stack">
+          <p className="set-note">{tokenText.otherIntro}</p>
+          <p className="set-note">{tokenText.otherClaim}</p>
+          <CopyCommand text={claimCurl(code, url)} />
+          <p className="set-note">{tokenText.otherUse}</p>
+          <CopyCommand text={AUTH_HEADER} />
+          <p className="set-note">{tokenText.otherMcp(url)}</p>
+          <div className="notice">{tokenText.otherWarn}</div>
+        </div>
+      ) : (
+        <div className="set-stack">
+          <p className="set-note">{tokenText.stepPair}</p>
+          <CopyCommand text={pairCommand(code, url)} />
+          <p className="set-note">{tokenText.stepPairNote}</p>
+          <p className="set-note">{tokenText.stepAdd(tokenText.tabs[tab])}</p>
+          {cmds[tab].map((c) => (
+            <CopyCommand key={c} text={c} />
+          ))}
+          <p className="set-note">{tokenText.pathsNote}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 等待领取的令牌：配对码大字、倒计时、命令；没有能用的配对码时给"重新生成配对码"。 */
+function PairingBlock({ token }: { token: ApiTokenView }) {
+  const pairing = usePairing(token.id);
+  const regen = useRegeneratePairing();
+  const live = !!pairing && msLeft(pairing.expiresAt, Date.now()) > 0;
+  const now = useNowEverySecond(live);
+  const left = pairing ? msLeft(pairing.expiresAt, now) : 0;
+  const button = (
+    <Button variant={pairing ? "outline" : "primary"} disabled={regen.isPending} onClick={() => regen.mutate(token.id)} title={tokenText.regenerateHint}>
+      {tokenText.regenerate}
+    </Button>
+  );
+  return (
+    <DrawerSection title={tokenText.pairingTitle}>
+      {pairing && left > 0 ? (
+        <div className="set-stack">
+          <div className="tok-code" aria-live="polite">
+            <span className="tok-code-text">{displayCode(pairing.code)}</span>
+            <span className="tok-code-left">{tokenText.pairingLeft(countdown(left))}</span>
+          </div>
+          <p className="set-note">{tokenText.pairingHint}</p>
+          <ClientSetup tokenId={token.id} code={pairing.code} />
+          <div className="actions-row">{button}</div>
+        </div>
+      ) : (
+        <div className="set-stack">
+          <p className="set-note">{pairing ? tokenText.pairingExpired : tokenText.pairingNone}</p>
+          <div className="actions-row">{button}</div>
+        </div>
+      )}
+      <ErrorBox error={regen.error} />
+    </DrawerSection>
+  );
+}
+
+/** 吊销按钮和确认框。 */
+function RevokeButton({ token, size }: { token: ApiTokenView; size?: "sm" }) {
+  const revoke = useRevokeApiToken();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button size={size} onClick={() => setOpen(true)}>
+        {tokenText.revoke}
+      </Button>
+      <ConfirmDialog
+        open={open}
+        title={tokenText.revokeTitle(token.name)}
+        confirmLabel={tokenText.revoke}
+        pending={revoke.isPending}
+        error={revoke.error}
+        onConfirm={() => revoke.mutate(token.id, { onSuccess: () => setOpen(false) })}
+        onCancel={() => setOpen(false)}
+      >
+        {tokenText.revokeBody}
+      </ConfirmDialog>
+    </>
+  );
+}
+
+function scopeText(scope: ApiTokenScope): string {
+  return tokenText.scopes[scope][0];
+}
+
+/** 列表里的一行。 */
+function TokenRow({ token }: { token: ApiTokenView }) {
+  const state = tokenState(token);
+  const facts = [
+    [tokenText.createdAt, token.createdAt],
+    [tokenText.claimedAt, token.claimedAt],
+    [tokenText.lastUsedAt, token.lastUsedAt],
+  ] as const;
+  return (
+    <div className={`set-row set-item${state === "revoked" ? " tok-revoked" : ""}`}>
+      <div className="lab">
+        <div className="h">
+          <a className="set-plain-link" href={links.settings("tokens", token.id)}>
+            {token.name}
+          </a>
+          <span className="set-sep">·</span>
+          <span className="tok-scope">{scopeText(token.scope)}</span>
+        </div>
+        <div className="d">
+          {facts.map(([k, v], i) => (
+            <span key={k} className="set-nowrap">
+              {i > 0 && <span className="set-sep">·</span>}
+              {k} <Time iso={v} />
+            </span>
+          ))}
+          <span className="set-nowrap">
+            <span className="set-sep">·</span>
+            {tokenText.expiresAt} {token.expiresAt ? <Time iso={token.expiresAt} /> : tokenText.never}
+          </span>
+        </div>
+      </div>
+      <div className="set-row-meta">
+        <StatusDot kind={STATE_DOT[state]} label={tokenText.state[state]} />
+      </div>
+      <div className="actions-row">
+        <ButtonLink size="sm" href={links.settings("tokens", token.id)}>
+          {tokenText.details}
+        </ButtonLink>
+        {state !== "revoked" && <RevokeButton token={token} size="sm" />}
+      </div>
+    </div>
+  );
+}
+
+/** 网页会话列表（第 5.11 节）：这个浏览器标出来；吊销。 */
+function WebSessions() {
+  const sessions = useWebSessions();
+  const revoke = useRevokeWebSession();
+  const [target, setTarget] = useState<WebSessionView | null>(null);
+  const items = sessions.data?.items ?? [];
+  return (
+    <Section title={tokenText.webTitle} desc={tokenText.webDesc} count={sessions.isPending ? null : items.length}>
+      <ErrorBox error={sessions.error} />
+      {sessions.isPending ? (
+        <Loading />
+      ) : items.length === 0 ? (
+        <FormRows>
+          <Empty>{tokenText.webEmpty}</Empty>
+        </FormRows>
+      ) : (
+        <FormRows>
+          {items.map((s, i) => (
+            <div className="set-row set-item" key={s.id}>
+              <div className="lab">
+                <div className="h">
+                  {s.current ? tokenText.webCurrent : tokenText.webName(i + 1)}
+                  {s.current && <Tag>{tokenText.webCurrent}</Tag>}
+                </div>
+                <div className="d">
+                  <span className="set-nowrap">
+                    {tokenText.createdAt} <Time iso={s.createdAt} />
+                  </span>
+                  <span className="set-sep">·</span>
+                  <span className="set-nowrap">
+                    {tokenText.lastUsedAt} <Time iso={s.lastSeenAt} />
+                  </span>
+                  <span className="set-sep">·</span>
+                  <span className="set-nowrap">
+                    {tokenText.webExpires} <Time iso={s.expiresAt} />
+                  </span>
+                </div>
+              </div>
+              <div className="actions-row">
+                <Button size="sm" onClick={() => setTarget(s)}>
+                  {tokenText.revoke}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </FormRows>
+      )}
+      <ConfirmDialog
+        open={target !== null}
+        title={tokenText.webRevokeTitle(!!target?.current)}
+        confirmLabel={tokenText.revoke}
+        pending={revoke.isPending}
+        error={revoke.error}
+        onConfirm={() => target && revoke.mutate(target.id, { onSuccess: () => setTarget(null) })}
+        onCancel={() => setTarget(null)}
+      >
+        {tokenText.webRevokeBody(!!target?.current)}
+      </ConfirmDialog>
+    </Section>
+  );
+}
+
+/** 第 5.12 节的表，加第 5.10 节"尽力而为"的说明。 */
+function HonestTable() {
+  return (
+    <Section title={tokenText.honestTitle}>
+      <table className="grid tok-honest">
+        <thead>
+          <tr>
+            <th>{tokenText.honestRule}</th>
+            <th>{tokenText.honestStrength}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tokenText.honestRows.map(([rule, strength]) => (
+            <tr key={rule}>
+              <td>{rule}</td>
+              <td>{strength}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="set-note">{tokenText.selfAgentsNote}</p>
+    </Section>
+  );
+}
+
+export function TokensSettings() {
+  const tokens = useApiTokens();
+  const items = tokens.data?.items ?? [];
+  return (
+    <>
+      <Section title={tokenText.section} desc={tokenText.sectionDesc} count={tokens.isPending ? null : items.length}>
+        <div className="set-stack">
+          <ErrorBox error={tokens.error} />
+          {tokens.isPending ? (
+            <Loading />
+          ) : items.length === 0 ? (
+            <FormRows>
+              <Empty>{tokenText.empty}</Empty>
+            </FormRows>
+          ) : (
+            <FormRows>
+              {items.map((tk) => (
+                <TokenRow key={tk.id} token={tk} />
+              ))}
+            </FormRows>
+          )}
+          <div className="actions-row">
+            <ButtonLink href={links.settings("tokens", "new")} icon="plus">
+              {tokenText.create}
+            </ButtonLink>
+          </div>
+        </div>
+      </Section>
+      <WebSessions />
+      <HonestTable />
+    </>
+  );
+}
+
+/** 新建：名字、档位三选一、有效期。被接受后打开这个令牌的详情（配对码在那里）。 */
+export function CreateTokenForm() {
+  const tokens = useApiTokens();
+  const [name, setName] = useState("");
+  const [scope, setScope] = useState<ApiTokenScope>("operate");
+  const [expiry, setExpiry] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
+  const [touched, setTouched] = useState(false);
+  const create = useCreateApiToken((id) => navigate(links.settings("tokens", id)));
+  const issue = tokenNameIssue(name, tokens.data?.items ?? []);
+  return (
+    <form
+      className="form set-stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setTouched(true);
+        if (issue || create.isPending) return;
+        create.mutate({ name: name.trim(), scope, expiresAt: expiresAtFor(expiry, Date.now()) });
+      }}
+    >
+      <FormRows>
+        <TextRow
+          label={tokenText.name}
+          hint={tokenText.nameHint}
+          value={name}
+          onChange={setName}
+          placeholder={tokenText.namePlaceholder}
+          maxLength={60}
+          wide
+          error={touched && issue ? issue : undefined}
+        />
+      </FormRows>
+      <FieldRow label={tokenText.scope} stacked>
+        <FormRows>
+          {SCOPES.map((s) => {
+            const [title, can] = tokenText.scopes[s];
+            return (
+              <PickRow
+                key={s}
+                type="radio"
+                name="token-scope"
+                label={title}
+                hint={`${can}${tokenText.approvalsWebOnly}${s === "admin" ? tokenText.adminLimit : ""}`}
+                checked={scope === s}
+                onChange={() => setScope(s)}
+              />
+            );
+          })}
+        </FormRows>
+      </FieldRow>
+      <FormRows>
+        <SelectRow<ExpiryChoice>
+          label={tokenText.expiry}
+          value={expiry}
+          onChange={setExpiry}
+          options={EXPIRY_CHOICES.map((c) => ({ value: c, label: tokenText.expiryChoices[c] }))}
+        />
+      </FormRows>
+      <ErrorBox error={create.error} />
+      <div className="actions-row">
+        <Button type="submit" variant="primary" disabled={create.isPending}>
+          {tokenText.submit}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** 详情：档位、状态、几个时间；等待领取的给配对码；最近的操作；吊销。 */
+export function TokenDetail({ tokenId }: { tokenId: string }) {
+  const tokens = useApiTokens();
+  const activity = useApiTokenActivity(tokenId);
+  if (tokens.isPending) return <Loading />;
+  if (tokens.error) return <ErrorBox error={tokens.error} />;
+  const token = tokens.data.items.find((t) => t.id === tokenId);
+  if (!token) return <Empty>{tokenText.notFound}</Empty>;
+  const state = tokenState(token);
+  const acts = activity.data?.items ?? [];
+  return (
+    <>
+      <DrawerSection>
+        <KeyValue
+          items={[
+            [tokenText.scope, scopeText(token.scope)],
+            ["状态", <StatusDot key="s" kind={STATE_DOT[state]} label={tokenText.state[state]} />],
+            [tokenText.createdAt, <Time key="c" iso={token.createdAt} />],
+            [tokenText.claimedAt, <Time key="l" iso={token.claimedAt} />],
+            [tokenText.lastUsedAt, <Time key="u" iso={token.lastUsedAt} />],
+            [tokenText.expiresAt, token.expiresAt ? <Time key="e" iso={token.expiresAt} /> : tokenText.never],
+            token.revokedAt ? [tokenText.revokedAt, <Time key="r" iso={token.revokedAt} />] : null,
+          ]}
+        />
+      </DrawerSection>
+      {state === "pending" && <PairingBlock token={token} />}
+      <DrawerSection title={tokenText.activityTitle} count={activity.isPending ? null : acts.length}>
+        <ErrorBox error={activity.error} />
+        {activity.isPending ? (
+          <Loading />
+        ) : acts.length === 0 ? (
+          <Empty>{tokenText.activityEmpty}</Empty>
+        ) : (
+          <ul className="tok-acts">
+            {acts.map((a) => (
+              <li key={a.commandId}>
+                <span className="tok-act-what" title={a.commandType}>
+                  {commandTypeText(a.commandType)}
+                </span>
+                {a.status === "rejected" && <Tag tone="danger">{tokenText.activityRejected}</Tag>}
+                <Time iso={a.at} />
+                {a.error?.message && <div className="tok-act-err">{a.error.message}</div>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </DrawerSection>
+      {state !== "revoked" && (
+        <DrawerSection>
+          <div className="actions-row">
+            <RevokeButton token={token} />
+          </div>
+        </DrawerSection>
+      )}
+    </>
+  );
+}
+
+/** 右边的抽屉：新建、详情，浮在设置内容上面（.rt-drawer-float）。关上回到 #/settings/tokens。 */
+export function TokenDrawer({ itemId }: { itemId: string | null }) {
+  const item = tokenDrawerItem(itemId);
+  const close = useCallback(() => navigate(links.settings("tokens")), []);
+  return (
+    <div className="rt-drawer-float">
+      <Drawer open={item !== null} onClose={close} label={tokenText.section}>
+        {item?.kind === "new" && (
+          <DrawerPanel kicker={tokenText.section} title={tokenText.createTitle}>
+            <CreateTokenForm />
+          </DrawerPanel>
+        )}
+        {item?.kind === "token" && (
+          <DrawerPanel kicker={tokenText.section} title={tokenText.detailTitle}>
+            <TokenDetail tokenId={item.id} />
+          </DrawerPanel>
+        )}
+      </Drawer>
+    </div>
+  );
+}

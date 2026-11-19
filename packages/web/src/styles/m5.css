@@ -26,3 +26,21 @@
 /* ============ 设置 → 通知 ============ */
 .notify-perm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .notify-perm .st-label { font-size: var(--fs-sm); color: var(--text-2); }
+
+/* ============ 设置 → API 令牌 ============ */
+.tok-scope { font-weight: 400; color: var(--text-2); }
+.tok-revoked .lab .h a, .tok-revoked .lab .h { color: var(--text-3); }
+.tok-cmd { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.tok-cmd .cmd { flex: 1; min-width: 0; margin: 0; user-select: all; }
+.tok-code { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); }
+.tok-code-text {
+  font-family: var(--font-mono); font-size: 28px; font-weight: 700; letter-spacing: .06em;
+  color: var(--text); user-select: all;
+}
+.tok-code-left { font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.tok-setup { display: grid; gap: var(--sp-3); }
+.tok-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.tok-acts li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-base); }
+.tok-acts li time { margin-left: auto; font-size: var(--fs-sm); color: var(--text-3); }
+.tok-act-err { flex-basis: 100%; font-size: var(--fs-sm); color: var(--st-err-text); overflow-wrap: anywhere; }
+.tok-honest td:last-child { color: var(--text-2); }

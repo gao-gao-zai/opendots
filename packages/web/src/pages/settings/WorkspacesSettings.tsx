@@ -16,6 +16,7 @@ import { Section } from "../../components/Layout.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { Empty, ErrorBox, Fold, Loading } from "../../components/ui.tsx";
+import { copyText } from "../../lib/clipboard.ts";
 import { formatBytes } from "../../lib/format.ts";
 import { label, t, workspaceKind, workspaceStatus } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
@@ -50,25 +51,6 @@ function CreateWorktree({ defaultProjectId }: { defaultProjectId: string }) {
 /** 只有平台建的 worktree 能清理；项目根目录和你批准的现有目录不删。 */
 function removable(w: Workspace): boolean {
   return (w.kind === "worktree" || w.kind === "merge_temp") && (w.status === "ready" || w.status === "init_failed");
-}
-
-/** 写剪贴板；不是安全上下文（局域网 http）时退回 execCommand。 */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  }
 }
 
 function WorkspaceActions({ w, name }: { w: Workspace; name: string }) {
