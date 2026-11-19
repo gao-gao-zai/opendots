@@ -166,6 +166,35 @@ describe("quiesce()", () => {
     await a.stop();
     expect(a.http).toBeNull();
   });
+
+  it("第 6 步做到一半 quiesce()：第 6 步在检查点停下，不算失败（unlock() resolve，whenOpen() 不 resolve 也不 reject），关口不打开，返回以后没有东西再启动", async () => {
+    const a = makeApp();
+    a.gateControl.hold("locked");
+    await a.start();
+    a.gateControl.release("locked");
+    let opened: string | null = null;
+    void a.whenOpen().then(
+      () => (opened = "resolved"),
+      () => (opened = "rejected"),
+    );
+    // 第 6 步提交第一条命令（对账）时开始静默：这时第 6 步已经在做了
+    let quiescing: Promise<void> | null = null;
+    const off = a.bus.subscribe(() => {
+      quiescing ??= a.quiesce();
+    });
+    const u = a.unlock();
+    await expect(u).resolves.toBeUndefined();
+    off();
+    expect(quiescing).not.toBeNull();
+    await quiescing;
+    expect(a.gate()).toBe("maintenance");
+    expect((a.executor as unknown as { started: boolean }).started).toBe(false);
+    // 重复调用返回同一个（已经停下的）
+    await expect(a.unlock()).resolves.toBeUndefined();
+    await a.stop();
+    await new Promise((r) => setImmediate(r));
+    expect(opened).toBeNull();
+  });
 });
 
 describe("requestRestart()", () => {

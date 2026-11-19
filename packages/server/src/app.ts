@@ -251,16 +251,21 @@ export interface OpenDots {
    * 启动的第 6 步（m5-spec 9.9）：对账、MCP 汇报服务、模型接口代理、补内置条目、恢复 Dot、执行器处理上次留下的动作、探测、
    * 执行器开始认领、定时器、看门狗，最后打开关口。要先做完 startLocked()，而且没有挡着的（密钥库已解锁、不用确认搬家）。
    * 还挡着、或者已经在关闭时直接拒绝，不算第 6 步失败（whenOpen() 不变，放开以后可以再调）；开始做第 6 步以后重复调用返回同一个 Promise。
+   * 做到一半 quiesce()、stop() 了：在下一个检查点停下（之后不再启动任何东西），返回的 Promise 正常 resolve，关口不打开。
    */
   unlock(): Promise<void>;
   /** 启动：startLocked()，没有挡着的就接着 unlock()（默认模式两段连着做）。口令模式下返回时还锁着，关口是 locked。 */
   start(): Promise<void>;
-  /** 第 6 步做完、关口打开时 resolve；第 6 步失败时 reject。还锁着时一直等。 */
+  /**
+   * 第 6 步做完、关口打开时 resolve；第 6 步失败时 reject。还锁着时一直等。
+   * 第 6 步被 quiesce()、stop() 打断时既不 resolve 也不 reject（不算失败：main.ts 的循环接着等关闭或重启）。
+   */
   whenOpen(): Promise<void>;
   /**
    * 静默（m5-spec 10.3 第 2 步）：stop() 去掉关 HTTP、关数据库、放实例锁这三步。关口设为 maintenance（命令回 503），
    * 停下令牌服务、执行器、Dot、看门狗、定时器、MCP、代理，结束所有子进程，等总线空闲；之后不再提交任何命令（库里不再写）。
    * 密钥库：正在切换的先等它写完、提交完、改名完（还在算 Argon2 的算完自己放弃），之后不再接受解锁、切换、重置（503 maintenance）。
+   * 正在做第 6 步的：让它在下一个检查点停下，等它停下再停各个服务（返回以后不会再有东西启动）。
    * HTTP 和数据库留着，网页能看进度。只能往前走：要接着用就重启（requestRestart）。重复调用返回同一个 Promise。
    */
   quiesce(): Promise<void>;
@@ -950,6 +955,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let unlocking: Promise<void> | null = null;
   let quiescing: Promise<void> | null = null;
   let stopping: Promise<void> | null = null;
+  // quiesce()（stop() 也经过它）开始以后为 true：第 6 步不再启动任何东西，到下一个检查点就停下（审查 E1-QUIESCE-DURING-STEP6）
+  let quiesceRequested = false;
+  const stillStarting = (): void => {
+    if (quiesceRequested) throw new StartInterrupted();
+  };
   // 第 6 步做完时 resolve、失败时 reject（main.ts 和测试等它）。先挂一个空的 catch：没人等的时候失败不算没处理的拒绝。
   let resolveOpen!: () => void;
   let rejectOpen!: (e: unknown) => void;
@@ -1099,8 +1109,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   /** 第 6 步（m5-spec 9.9），从 m1-spec 5.8 第 2 步接着做。 */
   const runOpenStage = async (): Promise<void> => {
+    // 每启动一样东西之前查一次：quiesce()、stop() 开始以后不再启动任何东西（审查 E1-QUIESCE-DURING-STEP6）
+    stillStarting();
     // 密钥库的补记（m5-spec 9.6、9.8）和这次解锁（9.10）：锁定时提交不了命令，到这里才提交。
     await submitVaultStartupCommands();
+    stillStarting();
     // 2. 对账（5.8 第 2–8 步）。
     const rec = await bus.submit({
       commandId: ids.reconcile(startedAt),
@@ -1137,11 +1150,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       (dir, e) => logger.warn("清理临时目录失败", { dir, error: String(e) }),
     ).catch((e: unknown) => logger.warn("清理临时目录失败", { error: String(e) }));
     // MCP 服务要在 Agent 启动前起来；Dot 要在执行器跑 dot.wake 之前恢复（3.10）。
+    stillStarting();
     mcpUrl = (await mcp.start()).url;
     // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
+    stillStarting();
     await modelProxy.start();
     // 花费的记账（C 块）跟着代理起来。
+    stillStarting();
     await spend.start();
+    stillStarting();
     // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
     offs.push(
       bus.subscribe((e) => {
@@ -1152,29 +1169,37 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 补齐三个内置条目（m4-spec 13.1），在检测之前。
     const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
     if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
+    stillStarting();
     await dots.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
+    stillStarting();
     await externalDots.start();
+    stillStarting();
     offs.push(connectActivity({ activity, clock, events: bus, output }));
     await executor.recoverOnStart();
+    stillStarting();
     // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
     // 其他动作照常跑；不是 Windows 时不用等。
     const firstProbe = probe();
+    void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
     // 启动时检测所有启用的条目（m4-spec 7.1）；Codex 由上面的 probe() 检测。
     for (const rt of store.find("agentRuntimes", { enabled: true })) {
+      stillStarting();
       if (rt.kind !== "codex") await requestRuntimeProbe(rt.id, "start").catch((e: unknown) => logger.warn("请求检测外部智能体条目失败", { runtimeId: rt.id, error: String(e) }));
     }
+    stillStarting();
     executor.start();
     timers.start();
     watchdog?.start();
-    void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
     // 令牌在服务端的部分（D 块）：关口打开之前（关口没开时外部程序的请求在认证之前就挡掉了）。
     await apiTokens.start();
+    // 最后一步期间开始静默的，也算被打断（不打开关口，whenOpen() 不 resolve）
+    stillStarting();
   };
 
   /** 静默：stop() 去掉关 HTTP、关数据库、放实例锁（m5-spec 10.3 第 2 步）。 */
   const runQuiesce = async (): Promise<void> => {
-    gate.quiesce();
+    // 关口在 quiesce() 里已经设为 maintenance，第 6 步也已经停下。
     // 密钥库正在切换的（改口令、开启、关闭、轮换）：写 .next、提交、改名那一段等它做完；还在算 Argon2 的算完自己放弃。
     // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
     await vault.settle();
@@ -1266,11 +1291,19 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       if (gate.isHeld()) throw new Error(`还有挡着的，不能接着启动：${gate.gate()}`);
       if (gate.phase() !== "starting") throw new Error("服务已经在关闭，不再接着启动");
       unlocking = (async () => {
-        await runOpenStage();
+        try {
+          await runOpenStage();
+        } catch (e) {
+          // 被 quiesce()、stop() 打断：不算失败（whenOpen() 不 reject，也不 resolve），已经起来的由 quiesce() 停掉
+          if (e instanceof StartInterrupted) return;
+          rejectOpen(e);
+          throw e;
+        }
         // 启动途中有人关了服务（stop、quiesce）：不再打开关口
-        if (gate.phase() === "starting") gate.open();
+        if (gate.phase() !== "starting") return;
+        gate.open();
+        resolveOpen();
       })();
-      unlocking.then(resolveOpen, rejectOpen);
       return unlocking;
     },
 
@@ -1282,7 +1315,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     whenOpen: () => opened,
 
     quiesce() {
-      quiescing ??= runQuiesce();
+      quiescing ??= (async () => {
+        // 同步设好：之后 unlock() 不再开始第 6 步，正在做的到下一个检查点停下
+        quiesceRequested = true;
+        gate.quiesce();
+        // 等第 6 步停下来再停各个服务：quiesce() 返回以后不会再有东西启动
+        if (unlocking) await unlocking.catch(() => {});
+        await runQuiesce();
+      })();
       return quiescing;
     },
 
@@ -1293,8 +1333,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       }
       stopping ??= (async () => {
         try {
-          // 还在做第 6 步的，先等它做完（失败了也照样关），再静默
-          if (unlocking) await unlocking.catch(() => {});
+          // 还在做第 6 步的：quiesce() 让它在下一个检查点停下、等它停下，再静默
           await app.quiesce();
         } finally {
           if (app.http) await app.http.close().catch(() => {});
@@ -1397,6 +1436,14 @@ export function purgeIncompleteError(failed: readonly { scope: string; error: st
     `记忆仓库的 git 历史没有清干净（${failed.map((f) => `${f.scope}：${f.error}`).join("；")}），请再清除一次`,
     { failedScopes: failed.map((f) => f.scope) },
   );
+}
+
+/** 第 6 步被 quiesce()、stop() 打断（不算启动失败）。 */
+class StartInterrupted extends Error {
+  constructor() {
+    super("OpenDots 正在静默或关闭，启动的第 6 步不再接着做");
+    this.name = "StartInterrupted";
+  }
 }
 
 async function freePort(): Promise<number> {
