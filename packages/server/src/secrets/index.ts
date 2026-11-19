@@ -9,5 +9,14 @@ export {
   TAG_BYTES,
   type RandomBytes,
 } from "./crypto.ts";
-export { createRedactor, redactEvent, secretPlaceholder, SECRET_MIN_LENGTH, type Redactor, type SecretValue } from "./redact.ts";
+export {
+  createRedactor,
+  PLATFORM_TOKEN_NAME,
+  redactEvent,
+  redactPlatformTokens,
+  secretPlaceholder,
+  SECRET_MIN_LENGTH,
+  type Redactor,
+  type SecretValue,
+} from "./redact.ts";
 export { purgeLeak, LEAKED_VALUE_NAME, type PurgeLeakReport, type PurgeLeakRequest, type PurgeTouched } from "./purge.ts";

@@ -224,6 +224,7 @@ describe("其余的里程碑 3 读接口", () => {
       error: null,
       startedAt,
       endedAt: startedAt,
+      by: "opendots",
     });
     h.store.append({ type: "dot_compaction.updated", payload: cp("dcp_1", at(1)) } as EventBody);
     h.store.append({ type: "dot_compaction.updated", payload: cp("dcp_2", at(2)) } as EventBody);

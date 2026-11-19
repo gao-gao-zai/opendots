@@ -7,6 +7,7 @@ import {
   ChiefDotTools,
   SpecialistDotTools,
   TOOLSET_VERSION,
+  apiModelOf,
   dotToolJsonSchemasV1,
   type BoardSnapshot,
   type Command,
@@ -379,7 +380,7 @@ describe("日花费加上信息搜集（m2-spec 3.7）", () => {
         scope: { roots: [], workspaceIds: [], paths: [] },
         status: "running",
         approvalRequestId: null,
-        model: env.host.dot(env.dotId).model,
+        model: apiModelOf(env.host.dot(env.dotId)),
         limits: {
           maxModelRequests: 10,
           maxToolCalls: 10,

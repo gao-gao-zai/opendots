@@ -3,7 +3,7 @@
 import { ErrorCode, type ApiError } from "@opendots/contracts";
 
 /** 错误码 → HTTP 状态码。 */
-export const STATUS_BY_CODE: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 500> = {
+export const STATUS_BY_CODE: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 423 | 429 | 500 | 503> = {
   bad_request: 400,
   unauthorized: 401,
   forbidden: 403,
@@ -13,6 +13,14 @@ export const STATUS_BY_CODE: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 500
   invalid_state: 409,
   limit_exceeded: 409,
   internal: 500,
+  // 里程碑 5（m5-spec 10.8、9.6、5.4、13.3）
+  locked: 423,
+  confirm_move: 423,
+  maintenance: 503,
+  busy: 429,
+  wrong_passphrase: 403,
+  invalid_token: 401,
+  web_only: 403,
 };
 
 /** 路由里抛出它，由 app.onError 转成 ApiError 响应。 */

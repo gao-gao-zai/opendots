@@ -101,14 +101,23 @@ type DenyReadInput = {
   claudeConfigDirs?: readonly string[];
   env?: Readonly<Record<string, string | undefined>>;
   platform?: NodeJS.Platform;
+  /**
+   * 调用方另加的拒绝读取（m5-spec 第 14 节 S 块）：排在固定清单后面，重复的去掉。
+   * 比如外部大脑的 Dot 线程按自己的需要再拒绝一些位置（A 块，第 3.2 节）。
+   */
+  extra?: readonly DenyReadEntry[];
 };
 
+function codexHomeOf(input: DenyReadInput): string {
+  return input.codexHome ?? join(input.home, ".codex");
+}
+
 function codexAuthFile(input: DenyReadInput): string {
-  return join(input.codexHome ?? join(input.home, ".codex"), "auth.json");
+  return join(codexHomeOf(input), "auth.json");
 }
 
 /**
- * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据、其他 CLI 的凭据。
+ * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据和对话记录、其他 CLI 的凭据。
  * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。每条标出是文件还是目录。
  * 主密钥：
  * - 文件本身总是拒绝；数据目录里的旧位置只在它还存在时才列进来（不存在的文件型条目在 Windows 上会被补建成空文件）。
@@ -136,8 +145,14 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(join(p.dataDir, "memory")),
     // 按 Agent 分的智能体状态目录（dsh 的 home、API 密钥模式的 Claude 配置目录，m4-spec 4.2、5.3、9.4）：会话记录和自动记忆，Agent 之间互不可见。
     dir(join(p.dataDir, "agents")),
+    // 外部大脑的 Dot 的目录（m5-spec 2.13）：Claude Dot 的会话记录（整段 Dot 对话）和临时文件。
+    dir(join(p.dataDir, "dots")),
     dir(join(h, ".ssh")),
     file(codexAuthFile(input)),
+    // Codex 的对话记录（m5-spec 3.1、D-309）：Codex 上的 Dot 的整段对话，也挡住 Agent 互相读对方的 rollout。
+    // Codex 自己读写 rollout 不经沙箱，Agent 恢复会话不受影响（V50 核对）。
+    dir(join(codexHomeOf(input), "sessions")),
+    dir(join(codexHomeOf(input), "archived_sessions")),
     dir(join(h, ".aws")),
     dir(join(h, ".azure")),
     dir(join(h, ".config", "gcloud")),
@@ -152,6 +167,7 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     file(join(h, ".claude", ".credentials.json")),
     ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
     ...(input.claudeConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
+    ...(input.extra ?? []).filter((e) => e.path.trim() !== ""),
   ];
   const seen = new Set<string>();
   return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));

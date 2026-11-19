@@ -5,7 +5,6 @@
 // - 按事件算的规则检查（同一错误反复出现、同一命令连跑、连续失败）的计数和提醒，由 ingest.ts、results.ts 调用；
 // - 同一步派了太多 Agent（stepAgentWarning），写进工具结果。
 import {
-  OPENDOTS_TOOL_SERVER,
   type Agent,
   type AgentStatus,
   type AgentTurn,
@@ -575,11 +574,12 @@ export function noteTurnOutcome(d: Draft, agentId: string, turn: AgentTurn): voi
 /**
  * 新条目第一次出现（ingest 的 item.updated，5.2、5.4）：command、file_change、tool_call 各算一次工具调用；
  * 同一条命令（命令行加目录）连续跑的次数记在这一轮上，中间有 file_change 或别的命令就重新计，到了 commandLoopCount 提醒一次。
- * OpenDots 自己的报告服务（tool.server 为 opendots）不算工具调用，也不打断计数。
+ * OpenDots 自己的报告服务（tool.server 是这个 Agent 的 reportServerName）不算工具调用，也不打断计数。
  */
 export function noteNewItem(d: Draft, a: Agent, item: Item): void {
   if (item.type !== "command" && item.type !== "file_change" && item.type !== "tool_call") return;
-  if (item.type === "tool_call" && item.tool?.server === OPENDOTS_TOOL_SERVER) return;
+  // 平台自己的汇报服务：名字是这个 Agent 注入时用的（M5 之前开始的会话是 opendots，新会话是 opendots_agent，m5-spec 5.10）。
+  if (item.type === "tool_call" && item.tool?.server === a.reportServerName) return;
   if (!item.turnId) return;
   const t = d.get("agentTurns", item.turnId);
   if (!t) return;

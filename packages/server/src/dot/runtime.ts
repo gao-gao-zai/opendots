@@ -28,6 +28,7 @@ import {
 import {
   COMPACTION_TERMINAL,
   MEMORY_USAGE_MAX_PER_TURN,
+  apiModelOf,
   ids,
   type Actor,
   type BoardSnapshot,
@@ -46,7 +47,7 @@ import {
   type DotTurnPurpose,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, diffBoard, dotCostOnDay, nonceFromBytes, renderBatch, type BoardExtra } from "@opendots/core";
+import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderBatch, type BoardExtra, type CapHit } from "@opendots/core";
 import { compactionTriggerOf, windowOfModel } from "../http/memory-reads.ts";
 import { readInfoResultText } from "../info/files.ts";
 import { cleanText } from "../info/scan.ts";
@@ -61,7 +62,7 @@ import {
 import { buildSummaryPrompt } from "./compaction/pi-prompts.ts";
 import { generateInPrefixSummary, type ShadowHooks } from "./compaction/summarize-in-prefix.ts";
 import { generateSerializedSummary } from "./compaction/summarize-serialized.ts";
-import { buildBatchMessage, localDayRange, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
+import { buildBatchMessage, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSessionContent } from "./prompt.ts";
 import { runReadTool } from "./read-tools.ts";
@@ -112,7 +113,17 @@ const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
   runaway_tool_calls: "失控保护：这一批投递的工具调用次数达到上限，Dot 已暂停",
   runaway_model_requests: "失控保护：这一批投递的模型请求次数达到上限，Dot 已暂停",
   daily_cost: "失控保护：今天的花费达到上限，Dot 已暂停",
+  // 里程碑 5（m5-spec 6.5）：花费上限的三种原因；后两种是外部大脑的（A 块），这个运行时不会用到。
+  monthly_cost: "这个月的花费达到上限，Dot 已暂停",
+  total_cost: "平台总的花费达到上限，Dot 已暂停",
+  account_limit: "大脑的额度用完了，Dot 已暂停",
+  builtin_tool: "大脑自带的工具被调用了，Dot 已暂停",
 };
+
+/** 到了花费上限时 dot.pause 带的周期（m5-spec 6.5）；骨架的 capStatus 不给周期，就不带。 */
+function capPeriod(cap: CapHit): { period?: string } {
+  return cap.period === null ? {} : { period: cap.period };
+}
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -512,8 +523,6 @@ export class DotRuntime {
       this.infoCostDeferred = true;
       return;
     }
-    const daily = this.deps.store.settings().runaway.dailyCostUsd;
-    if (daily === null) return;
     const dot = this.dot();
     // 压缩期间不因日花费暂停（m3-spec 7.7、7.14 第 5 条）：记下，压缩结束时（runCompaction）补查（整体审查 races-3）。
     if (dot?.compacting) {
@@ -521,11 +530,12 @@ export class DotRuntime {
       return;
     }
     if (!dot || dot.status !== "idle" || dot.rotating) return;
-    if (this.costToday() < daily) return;
+    const cap = this.capHit();
+    if (!cap) return;
     this.costPausing = true;
     void this.submit(ids.dotPause(this.deps.ids.newId("dotTurn")), "runtime", {
       type: "dot.pause",
-      payload: { dotId: this.dotId, reason: "daily_cost", dotTurnId: null },
+      payload: { dotId: this.dotId, reason: cap.reason, dotTurnId: null, ...capPeriod(cap) },
     })
       .then((out) => {
         if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
@@ -759,7 +769,7 @@ export class DotRuntime {
       await this.build(dot, missingToolText);
       return;
     }
-    if (!sameModel(this.modelRef, dot.model)) await this.switchModel(dot);
+    if (!sameModel(this.modelRef, apiModelOf(dot))) await this.switchModel(dot);
     this.deliver();
     // 压缩失败、resume 的在旧会话上接着做（m3-spec 7.8）。
     if (this.forceContinue) this.kick();
@@ -768,14 +778,14 @@ export class DotRuntime {
   /** 换模型不换会话：下一次运行起生效，系统提示词和工具集不变。 */
   private async switchModel(dot: Dot): Promise<void> {
     try {
-      const r = await this.deps.resolveModel(dot.model);
+      const r = await this.deps.resolveModel(apiModelOf(dot));
       if (!this.agent) return;
       this.agent.state.model = r.model;
-      this.agent.state.thinkingLevel = thinkingLevelOf(dot.model.reasoning);
+      this.agent.state.thinkingLevel = thinkingLevelOf(apiModelOf(dot).reasoning);
       this.model = r.model;
       this.apiKey = r.apiKey;
-      this.modelRef = dot.model;
-      this.contextWindow = windowOfModel(dot.model, r.model);
+      this.modelRef = apiModelOf(dot);
+      this.contextWindow = windowOfModel(apiModelOf(dot), r.model);
     } catch (err) {
       this.log.error(`Dot ${this.dotId} 的新模型配置不可用，继续用旧的`, err);
     }
@@ -795,7 +805,7 @@ export class DotRuntime {
     const gen = this.gen;
     let resolved: { model: Model<any>; apiKey?: string };
     try {
-      resolved = await this.deps.resolveModel(dot.model);
+      resolved = await this.deps.resolveModel(apiModelOf(dot));
     } catch (err) {
       await this.failBuild(session, err);
       return;
@@ -832,10 +842,10 @@ export class DotRuntime {
 
     this.agent = agent;
     this.session = session;
-    this.modelRef = dot.model;
+    this.modelRef = apiModelOf(dot);
     this.model = resolved.model;
     this.apiKey = resolved.apiKey;
-    this.contextWindow = windowOfModel(dot.model, resolved.model);
+    this.contextWindow = windowOfModel(apiModelOf(dot), resolved.model);
     this.nextOrdinal = rows.length === 0 ? 0 : rows[rows.length - 1]!.ordinal + 1;
     this.needsRebuild = false;
     this.forceContinue = false;
@@ -933,7 +943,7 @@ export class DotRuntime {
         systemPrompt: session.systemPrompt,
         model,
         tools,
-        thinkingLevel: thinkingLevelOf(dot.model.reasoning),
+        thinkingLevel: thinkingLevelOf(apiModelOf(dot).reasoning),
       },
       streamFn: hooks?.streamFn ?? ((m, context, options) => this.streamRequest(gen, base, m, context, options)),
       getApiKey,
@@ -1549,8 +1559,9 @@ export class DotRuntime {
     if (this.runAbort) return this.runAbort.message;
     if (this.pendingRunaway) return this.triggerRunaway(this.pendingRunaway);
     if (this.batch.modelRequests >= s.runaway.modelRequestsPerBatch) return this.triggerRunaway("runaway_model_requests");
-    const daily = s.runaway.dailyCostUsd;
-    if (daily !== null && this.costToday() >= daily) return this.triggerRunaway("daily_cost");
+    // 花费上限一律问 core 的 capStatus（m5-spec 6.3、6.5）：骨架只有日上限，C 块扩成日、月、总三种。
+    const cap = this.capHit();
+    if (cap) return this.triggerRunaway(cap.reason, cap);
     const dot = this.dot();
     if (dot?.compacting) {
       // 手动压缩时还在跑的普通一轮（7.12）：压缩期间不拆 Agent，暂停了在这里停下（doReconcile 也会中止它）；
@@ -1571,7 +1582,7 @@ export class DotRuntime {
   }
 
   /** 触发失控保护：先 abort()，再提交 dot.pause（3.7）。 */
-  private triggerRunaway(reason: Exclude<DotPauseReason, "user">): string {
+  private triggerRunaway(reason: Exclude<DotPauseReason, "user">, cap: CapHit | null = null): string {
     const message = RUNAWAY_TEXT[reason];
     this.runAbort = { kind: "runaway", reason, message };
     this.pendingRunaway = null;
@@ -1585,7 +1596,7 @@ export class DotRuntime {
     const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
     void this.submit(ids.dotPause(turnId), "runtime", {
       type: "dot.pause",
-      payload: { dotId: this.dotId, reason, dotTurnId: this.turn?.id ?? null },
+      payload: { dotId: this.dotId, reason, dotTurnId: this.turn?.id ?? null, ...(cap ? capPeriod(cap) : {}) },
     }).then((out) => {
       if (out.status === "rejected") this.log.error(`Dot ${this.dotId} 自动暂停被拒绝：${out.message}`);
     });
@@ -1593,16 +1604,12 @@ export class DotRuntime {
   }
 
   /**
-   * 今天（本地日期）这个 Dot 已经花的钱，加上这一轮到目前为止的，再加上它发起的信息搜集任务今天的花费
-   * （m2-spec 3.7）：按 InfoTask.startedAt 的本地日期算，结束的是最终用量，在跑的是最新一次 info.usage 带的值。
-   * 那一天的算法是 core 的 dotCostOnDay（schedule 启动排着的信息搜集前也用它）：只对今天开始的求和（本地 0 点到次日 0 点，
-   * localDayRange），走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at, cost_usd) 索引，不读出行（005），
-   * 每次请求前、每次信息搜集用量更新都要算，不能随几个月的历史、结果全文的长短变慢（D-03）。
-   * 在跑的这一轮用手上的值（比存下的新），存下的那一版跳过。
+   * 这个 Dot 到了哪一种花费上限（m5-spec 6.3）：core 的 capStatus，加上这一轮到目前为止的花费（手上的值比存下的新，
+   * 存下的那一版跳过）。骨架里 capStatus 只看今天的花费（m2-spec 3.7：Dot 自己的轮次加它发起的信息搜集，按开始时间的本地日期，
+   * 走 dot_turns(dot_id, started_at)、info_tasks(dot_id, started_at, cost_usd) 索引，不读出行，D-03）。
    */
-  private costToday(): number {
-    const today = localDayRange(this.deps.clock.nowMs());
-    return (this.turn?.cost ?? 0) + dotCostOnDay(this.deps.store, this.dotId, today, { skipTurnId: this.turn?.id ?? null });
+  private capHit(): CapHit | null {
+    return capStatus(this.deps.store, this.dotId, this.deps.clock.nowMs(), { extraUsd: this.turn?.cost ?? 0, skipTurnId: this.turn?.id ?? null });
   }
 
   /**
@@ -1967,7 +1974,7 @@ export class DotRuntime {
       apiKey = this.apiKey;
     } else {
       try {
-        const r = await this.deps.resolveModel(dot.model);
+        const r = await this.deps.resolveModel(apiModelOf(dot));
         model = r.model;
         apiKey = r.apiKey;
       } catch (err) {
@@ -1975,7 +1982,7 @@ export class DotRuntime {
       }
     }
     const base = this.deps.streamSimple ?? (await defaultStreamSimple());
-    const window = windowOfModel(dot.model, model);
+    const window = windowOfModel(apiModelOf(dot), model);
     const rows = this.sessionRows(c.sessionId);
     // 影子 Agent 的消息：正式 Agent 当前消息的副本；正式 Agent 已经拆掉时从读模型重建，跳过 excluded 的（7.5 第 1 步）。
     const prefix: AgentMessage[] = formal ? formal.state.messages.slice(this.leading) : rows.filter((r) => !r.excluded).map((r) => r.message as AgentMessage);
@@ -2032,7 +2039,7 @@ export class DotRuntime {
         // 紧急压缩时触发它的那段输入不进摘要（7.9）。
         const beforeOrdinal = emergency ? emergencyStartOrdinal(rows, this.lastGoodAssistant(rows, session.seedCount) + 1, session.seedCount) : null;
         const messages = messagesForSummary(rows, { seedCount: session.seedCount, nonce: session.nonce, beforeOrdinal });
-        const level = thinkingLevelOf(dot.model.reasoning);
+        const level = thinkingLevelOf(apiModelOf(dot).reasoning);
         // 紧急压缩只有这一种办法：失败了再试一次；其他的是 in_prefix 两次都失败之后的最后一次（7.5 第 4 步）。
         const attempts = method === "serialized" && emergency ? 2 : 1;
         for (let attempt = 0; attempt < attempts && summary === null; attempt++) {
@@ -2193,11 +2200,11 @@ export class DotRuntime {
 
   /** 模型的上下文窗口：windowOfModel（和 build、HTTP 层一样）；解析不了为 0。 */
   private async windowOf(dot: Dot): Promise<number> {
-    const own = windowOfModel(dot.model, null);
+    const own = windowOfModel(apiModelOf(dot), null);
     if (own > 0) return own;
-    if (this.model && sameModel(this.modelRef, dot.model)) return this.contextWindow;
+    if (this.model && sameModel(this.modelRef, apiModelOf(dot))) return this.contextWindow;
     try {
-      return windowOfModel(dot.model, (await this.deps.resolveModel(dot.model)).model);
+      return windowOfModel(apiModelOf(dot), (await this.deps.resolveModel(apiModelOf(dot))).model);
     } catch {
       return 0;
     }

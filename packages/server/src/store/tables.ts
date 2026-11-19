@@ -193,15 +193,31 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     state_dir: "stateDir",
     cost_usd: "costUsd",
   }),
-  agentTurns: payloadTable("agentTurns", "agent_turns", "turn_id", {
-    agent_id: "agentId",
-    ordinal: "ordinal",
-    status: "status",
-    native_turn_id: "nativeTurnId",
-    checkpoint_commit: "checkpointCommit",
-    started_at: "startedAt",
-    completed_at: "completedAt",
-  }),
+  agentTurns: (() => {
+    const spec = payloadTable("agentTurns", "agent_turns", "turn_id", {
+      agent_id: "agentId",
+      ordinal: "ordinal",
+      status: "status",
+      native_turn_id: "nativeTurnId",
+      checkpoint_commit: "checkpointCommit",
+      started_at: "startedAt",
+      completed_at: "completedAt",
+      // ---- 里程碑 5（010_budget_schedules.sql）：花费按 Dot、任务单汇总 ----
+      dot_id: "dotId",
+      work_order_id: "workOrderId",
+    });
+    // 花费只对 spend.costUsd 求和（StateView.sum），走 (dot_id, started_at, cost_usd)、(work_order_id, cost_usd) 覆盖索引。
+    // 不是数（单价未知、没有花费记录）的写 NULL，求和时不计，和内存读模型一样。
+    const spend = (e: Record<string, unknown>) => e.spend as { costUsd?: unknown; source?: unknown } | null | undefined;
+    spec.columns.cost_usd = (e) => {
+      const v = spend(e)?.costUsd;
+      return typeof v === "number" && Number.isFinite(v) ? v : null;
+    };
+    spec.columns.cost_source = (e) => sqlValue(spend(e)?.source);
+    spec.fields["spend.costUsd"] = "t.cost_usd";
+    spec.fields["spend.source"] = "t.cost_source";
+    return spec;
+  })(),
   items: payloadTable("items", "items", "item_id", {
     agent_id: "agentId",
     turn_id: "turnId",
@@ -350,9 +366,20 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     spec.columns.state = (e) => sqlValue((e.status as { state?: unknown } | null | undefined)?.state ?? "unknown");
     return spec;
   })(),
+  // ---- 里程碑 5（010_budget_schedules.sql、011_api_tokens.sql） ----
+  apiTokens: payloadTable("apiTokens", "api_tokens", "token_id", {
+    token_hash: "tokenHash",
+    status: "status",
+  }),
+  scheduledTasks: payloadTable("scheduledTasks", "scheduled_tasks", "schedule_id", {
+    dot_id: "dotId",
+    status: "status",
+    next_run_at: "nextRunAt",
+    updated_at: "updatedAt",
+  }),
 };
 
-/** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions 不是投影，不在这里。 */
+/** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions、api_token_usage 不是投影，不在这里。 */
 export const READ_MODEL_TABLES: readonly string[] = [
   ...Object.values(TABLES).map((t) => t.table),
   "dot_projects",
@@ -363,6 +390,8 @@ export const READ_MODEL_TABLES: readonly string[] = [
   // 记忆全文索引（006_memory_compaction.sql，m3-spec 4.1）：Projector 写 memories 时同步维护，重建时一起清空。
   "memory_fts",
   "memory_fts_rows",
+  // 里程碑 5（012_platform_state.sql）：vault、data_dir 两行。
+  "platform_state",
 ];
 
 /** 实体对应的整行（列名 → 值），upsert 用。 */

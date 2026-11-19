@@ -31,6 +31,8 @@ import {
   type EffectWhere,
   type Entities,
   type FindOptions,
+  type PlatformState,
+  type PlatformStateKey,
   type StateView,
   type SumField,
   type Where,
@@ -49,6 +51,13 @@ export type Projection =
   | { kind: "secret"; name: string; deleted: boolean; ciphertext: string | null; nonce: string | null }
   /** 从读模型里删掉一个实体（只有 runtime.deleted，m4-spec 13.1）。 */
   | { kind: "delete"; collection: Collection; id: string }
+  /** 平台自己的状态（m5-spec 13.4 的 platform_state 表）：vault.updated、data_dir.updated。 */
+  | { kind: "platform_state"; key: PlatformStateKey; value: PlatformState[PlatformStateKey] }
+  /**
+   * 数据目录搬了家（m5-spec 10.6、13.4）：读模型里存绝对路径的字段（contracts 的 ABS_PATH_REWRITE）从 from 换成 to。
+   * SQLite 由 server/src/store/path-rewrite.ts 改写（E 块）；内存读模型同样要改（E 块）。
+   */
+  | { kind: "data_dir_moved"; moveId: string; from: string; to: string }
   | { kind: "none" };
 
 const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
@@ -83,6 +92,9 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   "user_profile.updated": "userProfile",
   "dot_compaction.updated": "dotCompactions",
   "runtime.updated": "agentRuntimes",
+  // 里程碑 5（m5-spec 13.2）
+  "api_token.updated": "apiTokens",
+  "schedule.updated": "scheduledTasks",
 };
 
 export function projectionOf(e: EventBody): Projection {
@@ -102,6 +114,12 @@ export function projectionOf(e: EventBody): Projection {
       return { kind: "secret", ...e.payload };
     case "runtime.deleted":
       return { kind: "delete", collection: "agentRuntimes", id: e.payload.id };
+    case "vault.updated":
+      return { kind: "platform_state", key: "vault", value: e.payload };
+    case "data_dir.updated":
+      return { kind: "platform_state", key: "data_dir", value: e.payload };
+    case "data_dir.moved":
+      return { kind: "data_dir_moved", ...e.payload };
     default:
       return { kind: "none" };
   }
@@ -174,6 +192,24 @@ const M4_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   merges: { schema: Merge, keys: ["checkSkip"] },
 };
 
+/**
+ * 里程碑 5 给已有实体加的字段（m5-spec 13.4）。写法同 M2_FIELDS：迁移 009～012 不回填（PROJECTION_SCHEMA_VERSION 升到 8，
+ * 启动时按事件重建读模型）。老事件：Dot 是 API 大脑、上限按全局（inherit）；压缩是平台做的（opendots）；
+ * Agent 的汇报服务名是 opendots（老的 Agent 照旧，新建的才用 opendots_agent）；轮次没有花费记录；会话的大脑代数为 0。
+ */
+const M5_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  dots: { schema: Dot, keys: ["brain", "budget", "pausedPeriod", "pausedUntil", "capOverride"] },
+  dotSessions: {
+    schema: DotSession,
+    keys: ["brain", "nativeThreadId", "nativeThreadPending", "contextWindow", "autoCompactLimit", "baseOverheadTokens", "usage", "reseedPending", "brainGeneration"],
+  },
+  dotTurns: { schema: DotTurn, keys: ["costSource"] },
+  dotCompactions: { schema: DotCompaction, keys: ["by"] },
+  workOrders: { schema: WorkOrder, keys: ["budget"] },
+  agents: { schema: Agent, keys: ["reportServerName", "createdViaTokenId"] },
+  agentTurns: { schema: AgentTurn, keys: ["dotId", "workOrderId", "spend"] },
+};
+
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
 const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
   // 老数据都是 Codex 派的：实际联网照新派的 Agent 一样用 effectiveNetwork 算（m4-spec 3.4、D-259）。
@@ -184,11 +220,11 @@ const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string,
 /** 老事件里的 Agent 都在 Codex 上（m4-spec 13.2）：算实际联网只看种类。 */
 const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch: null };
 
-/** 补上里程碑 2、3、4 的新字段（m2-spec 7.7、m3-spec 2.2、m4-spec 13.2）。字段都在时原样返回同一个对象。 */
+/** 补上里程碑 2～5 的新字段（m2-spec 7.7、m3-spec 2.2、m4-spec 13.2、m5-spec 13.4）。字段都在时原样返回同一个对象。 */
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;
@@ -227,6 +263,7 @@ export class MemoryState implements StateView {
   readonly effectRows = new Map<string, EffectRecord>();
   private readonly conflictKeys = new Set<string>();
   private readonly secrets = new Map<string, { ciphertext: string | null; nonce: string | null }>();
+  private readonly platform: Partial<PlatformState> = {};
   sequence = 0;
   readonly log: { sequence: number; commandId: string | null; body: EventBody }[] = [];
 
@@ -291,6 +328,10 @@ export class MemoryState implements StateView {
     return [...this.secrets.keys()];
   }
 
+  platformState<K extends PlatformStateKey>(key: K): PlatformState[K] | null {
+    return (this.platform[key] as PlatformState[K] | undefined) ?? null;
+  }
+
   applyEvent(body: EventBody, commandId: string | null = null): void {
     this.sequence += 1;
     this.log.push({ sequence: this.sequence, commandId, body });
@@ -322,6 +363,12 @@ export class MemoryState implements StateView {
       case "delete":
         this.table(p.collection).delete(p.id);
         break;
+      case "platform_state":
+        (this.platform as Record<string, unknown>)[p.key] = p.value;
+        break;
+      case "data_dir_moved":
+        // E 块：按 contracts 的 ABS_PATH_REWRITE 改写内存里的实体和设置（和 server/src/store/path-rewrite.ts 一样）。
+        throw new Error("not implemented in skeleton: data_dir.moved 的路径改写（E 块）");
       case "none":
         break;
     }

@@ -2,7 +2,8 @@
 // 设置（m1-spec 3.7、5.6、7.2）。都有默认值，网页上可以改。
 import { z } from "zod";
 import { WindowsSandboxMode } from "./enums.ts";
-import { ModelRef } from "./entities.ts";
+import { ModelPrice, ModelRef } from "./entities.ts";
+import { absPath } from "./abs-path.ts";
 
 export const ProviderConfig = z.object({
   /** pi-ai 的供应商名。 */
@@ -10,6 +11,8 @@ export const ProviderConfig = z.object({
   label: z.string(),
   baseUrl: z.string().nullable().default(null),
   apiKeySecret: z.string().nullable().default(null),
+  /** 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它。 */
+  price: ModelPrice.nullable().optional(),
 });
 export type ProviderConfig = z.infer<typeof ProviderConfig>;
 
@@ -40,6 +43,11 @@ export const McpServerConfig = z.object({
   enabled: z.boolean(),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
+
+/** settings.schedules.minIntervalMin 的取值范围（分钟，m5-spec 7.1）。 */
+export const SCHEDULE_MIN_INTERVAL_RANGE = { min: 15, max: 1440 } as const;
+/** 每个 Dot 待批的定时任务申请上限（m5-spec 7.1）。 */
+export const SCHEDULE_PENDING_REQUESTS_MAX = 3;
 
 /** 模型巡检间隔的下限（分钟，m2-spec 5.2）。 */
 export const PATROL_MIN_INTERVAL_MIN = 5;
@@ -95,9 +103,9 @@ export const Settings = z.object({
   codex: z
     .object({
       /** codex 可执行文件；为空在 PATH 里找。 */
-      binary: z.string().nullable().default(null),
+      binary: absPath().nullable().default(null),
       /** 为空用 ~/.codex（D-166）。 */
-      codexHome: z.string().nullable().default(null),
+      codexHome: absPath().nullable().default(null),
       defaultModel: z.string().nullable().default(null),
       windowsSandbox: WindowsSandboxMode.default("auto"),
     })
@@ -160,7 +168,7 @@ export const Settings = z.object({
       webQuestionMaxChars: z.number().int().positive().default(2000),
       webRequiresApproval: z.boolean().default(false),
       /** 只给总 Dot 的本地模式用（m2-spec 4.3 第 3 条）。 */
-      allowedDirs: z.array(z.string()).default([]),
+      allowedDirs: z.array(absPath()).default([]),
       searchSources: z.array(SearchSourceConfig).default([]),
       mcpServers: z.array(McpServerConfig).default([]),
     })
@@ -206,6 +214,66 @@ export const Settings = z.object({
     .object({
       /** agent_spawn（工具集第 4 版）、agent.create 不指定条目时用哪个（条目编号）。工具集第 3 版一律用 rt:codex。 */
       defaultRuntime: z.string().default("rt:codex"),
+    })
+    .prefault({}),
+  // ---- 里程碑 5（m5-spec 2.17、6.4、7.1、8.2）。都有默认值，不填也能用。 ----
+  /** 外部大脑的 Dot（m5-spec 2.17）。 */
+  dotBrain: z
+    .object({
+      /** 大脑进程空闲多久停，0 不停。 */
+      idleStopMin: z.number().min(0).default(30),
+      /** 下发给 Codex 的自动压缩阈值占窗口的比例。 */
+      codexAutoCompactFraction: z.number().min(0.05).max(1).default(0.9),
+      /** 大脑等一次 MCP 工具调用的上限。 */
+      toolTimeoutSec: z.number().int().positive().default(120),
+      compactTimeoutSec: z.number().int().positive().default(600),
+      summaryTimeoutSec: z.number().int().positive().default(300),
+      claudeCacheTtl: z.enum(["1h", "5m"]).default("1h"),
+      /** Claude 钩子能直接补回的上限（m5-spec 4.8）。 */
+      reseedMaxChars: z.number().int().positive().default(10_000),
+    })
+    .prefault({}),
+  /** 花费上限（m5-spec 6.4）。日上限沿用 runaway.dailyCostUsd。全部默认不设。 */
+  budget: z
+    .object({
+      /** 每个 Dot 的月上限默认值。 */
+      dotMonthlyUsd: z.number().min(0.01).nullable().default(null),
+      /** 平台总的日上限。 */
+      totalDailyUsd: z.number().min(0.01).nullable().default(null),
+      /** 平台总的月上限。 */
+      totalMonthlyUsd: z.number().min(0.01).nullable().default(null),
+      warnPercent: z.number().int().min(1).max(100).default(80),
+      /** 下一个周期自动恢复。 */
+      autoResume: z.boolean().default(true),
+      /** 到上限时打断正在跑的有计量的 Agent。 */
+      interruptMetered: z.boolean().default(true),
+    })
+    .prefault({}),
+  /** 定时任务（m5-spec 7.1）。 */
+  schedules: z
+    .object({
+      minIntervalMin: z.number().int().min(SCHEDULE_MIN_INTERVAL_RANGE.min).max(SCHEDULE_MIN_INTERVAL_RANGE.max).default(60),
+      maxPerDot: z.number().int().positive().default(10),
+    })
+    .prefault({}),
+  /** 网页的系统通知（m5-spec 8.2），所有浏览器共用。 */
+  notify: z
+    .object({
+      /** 待你处理：收件箱里新出现的待处理请求。 */
+      pendingRequests: z.boolean().default(true),
+      dotQuestion: z.boolean().default(true),
+      /** 任务单完成或失败。 */
+      workOrderFinished: z.boolean().default(true),
+      /** Dot 自动暂停、出错、上下文满、压缩失败、自带工具被调用。 */
+      dotTrouble: z.boolean().default(true),
+      budget: z.boolean().default(true),
+      vault: z.boolean().default(true),
+      scheduleFired: z.boolean().default(false),
+      agentTurnEnded: z.boolean().default(false),
+      /** 页面在前台而且有焦点时，只显示页内提示，不弹系统通知。 */
+      suppressWhenFocused: z.boolean().default(true),
+      /** 只显示种类，不显示正文。 */
+      kindOnly: z.boolean().default(false),
     })
     .prefault({}),
 });
@@ -296,4 +364,29 @@ export function compactionSettingsProblems(s: Settings): SettingProblem[] {
     });
   }
   return out;
+}
+
+// ---- 外部程序令牌不能改的设置（m5-spec 5.2、5.6 第 5 点） ----
+
+/**
+ * 管理档令牌也不能改的设置：决定跑哪个程序的、把密钥和一个地址配在一起的、审批和权限的开关。
+ * 写法是设置的点路径；以 `.*` 结尾的是整组（组里任何一项都算）。settings.update 的 patch 碰到这些键，actor=client 一律
+ * forbidden："这项只能在网页上改"（决策函数的入口核对，D 块）。以后加设置时要想一想归哪边。
+ * Dot 的 model 里的 baseUrl、apiKeySecret、provider，以及调高 permissionCeiling，由 dot.create、dot.update 另外核对。
+ */
+export const CLIENT_FORBIDDEN_SETTING_PATHS: readonly string[] = [
+  "codex.*",
+  "providers",
+  "info.model",
+  "info.searchSources",
+  "info.mcpServers",
+  "info.webRequiresApproval",
+  "info.allowedDirs",
+];
+
+/** 设置的点路径（比如 "codex.binary"、"info.model"）是不是外部程序令牌不能改的（m5-spec 5.2）。 */
+export function isClientForbiddenSettingPath(path: string): boolean {
+  return CLIENT_FORBIDDEN_SETTING_PATHS.some((p) =>
+    p.endsWith(".*") ? path === p.slice(0, -2) || path.startsWith(p.slice(0, -1)) : path === p || path.startsWith(`${p}.`),
+  );
 }

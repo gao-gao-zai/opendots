@@ -95,13 +95,13 @@ function scriptDots(model: FauxDotModel, c: M3ReadyContext): void {
   model.useDots(() => app.store.find("dots", {}));
   model.useSessions((sid) => app.store.get("dotSessions", sid)?.dotId ?? null);
 
-  const windowOf = (dotId: string) => app.store.get("dots", dotId)?.model.contextWindow ?? BIG_WINDOW;
+  const windowOf = (dotId: string) => app.store.get("dots", dotId)?.model?.contextWindow ?? BIG_WINDOW;
   // 开着思考的 Dot（ModelRef.reasoning 不是 null），回复前面加一段思考内容
   const think =
     (dotId: string, f: DotFallback): DotFallback =>
     async (ctx) => {
       const m = await f(ctx);
-      if (!app.store.get("dots", dotId)?.model.reasoning || m.stopReason === "error") return m;
+      if (!app.store.get("dots", dotId)?.model?.reasoning || m.stopReason === "error") return m;
       return { ...m, content: [{ type: "thinking", thinking: DRY_THINKING }, ...m.content] };
     };
   // 读数：平台的估算；上一条助手消息（含）之前算缓存读取，序列化的摘要请求不算缓存

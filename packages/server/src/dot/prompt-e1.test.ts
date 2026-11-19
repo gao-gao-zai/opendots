@@ -31,6 +31,11 @@ function dot(id: string, x: Partial<Dot> = {}): Dot {
     patrolIntervalMin: null,
     patrol: { seq: 0, lastAt: null },
     compacting: false,
+    brain: { kind: "api" },
+    budget: { daily: { kind: "inherit" }, monthly: { kind: "inherit" } },
+    pausedPeriod: null,
+    pausedUntil: null,
+    capOverride: {},
     ...x,
   };
 }

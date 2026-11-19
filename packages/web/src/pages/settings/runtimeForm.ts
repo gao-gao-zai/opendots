@@ -242,7 +242,7 @@ export function errorMessage(err: unknown): string {
  */
 export function knownSecretNames(sources: {
   providers?: readonly { apiKeySecret: string | null }[];
-  dots?: readonly { model: { apiKeySecret?: string | null } }[];
+  dots?: readonly { model: { apiKeySecret?: string | null } | null }[];
   runtimes?: readonly Pick<AgentRuntime, "modelApi" | "launch">[];
   extra?: readonly (string | null | undefined)[];
 }): string[] {
@@ -251,7 +251,7 @@ export function knownSecretNames(sources: {
     if (n && secretNameOk(n)) out.add(n);
   };
   for (const p of sources.providers ?? []) add(p.apiKeySecret);
-  for (const d of sources.dots ?? []) add(d.model.apiKeySecret);
+  for (const d of sources.dots ?? []) add(d.model?.apiKeySecret);
   for (const r of sources.runtimes ?? []) {
     add(r.modelApi?.secretName);
     for (const v of Object.values(r.launch?.secretEnv ?? {})) add(v);

@@ -12,6 +12,15 @@ export const ErrorCode = z.enum([
   "invalid_state",
   "limit_exceeded",
   "internal",
+  // 里程碑 5（m5-spec 10.8、5.4、13.3）：密钥库锁定、等你确认搬家、维护中（423、423、503）；忙（429）；口令错（403）；
+  // 令牌无效（401，带 WWW-Authenticate）；只能在网页上做（403）。
+  "locked",
+  "confirm_move",
+  "maintenance",
+  "busy",
+  "wrong_passphrase",
+  "invalid_token",
+  "web_only",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 

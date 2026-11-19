@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { ENV_EXCLUDE, buildThreadResumeParams, buildThreadStartParams } from "@opendots/adapter-codex";
-import type { AgentEvent, OpenSessionInput } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, type AgentEvent, type OpenSessionInput } from "@opendots/contracts";
 import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { ManualClock, Scenario, fauxAssistantMessage, fauxToolCall, type FakeAgentSession, type ScenarioOptions, type TurnScript } from "../src/index.ts";
 
@@ -131,7 +131,8 @@ function expectHardened(input: OpenSessionInput, sc: Scenario): void {
   expect(input.tmpDir).toBe(agentTmpDir(join(sc.dataDir, "tmp"), process.platform, input.agentId, "workspace_write"));
   // MCP 注入（4.7）
   expect(input.mcpServers).toHaveLength(1);
-  expect(input.mcpServers[0]!.name).toBe("opendots");
+  // 里程碑 5 起新会话的汇报服务叫 opendots_agent（m5-spec 5.10 第 1 点）
+  expect(input.mcpServers[0]!.name).toBe(AGENT_MCP_SERVER_NAME);
   expect(input.mcpServers[0]!.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
   expect(input.mcpServers[0]!.bearerToken).toMatch(/^[0-9a-f]{64}$/);
 }
@@ -155,7 +156,7 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
     set: { ...input.env, TMPDIR: input.tmpDir },
   });
   expect(config.mcp_servers).toEqual({
-    opendots: { url: input.mcpServers[0]!.url, http_headers: { Authorization: `Bearer ${input.mcpServers[0]!.bearerToken}` }, default_tools_approval_mode: "approve" },
+    [AGENT_MCP_SERVER_NAME]: { url: input.mcpServers[0]!.url, http_headers: { Authorization: `Bearer ${input.mcpServers[0]!.bearerToken}` }, default_tools_approval_mode: "approve" },
   });
   expect(config.default_permissions).toBe("opendots");
   expect(config.permissions.opendots.extends).toBe(":workspace");

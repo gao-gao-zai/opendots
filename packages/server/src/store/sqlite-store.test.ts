@@ -144,6 +144,8 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   userProfile: C.UserProfile,
   dotCompactions: C.DotCompaction,
   agentRuntimes: C.AgentRuntime,
+  apiTokens: C.ApiToken,
+  scheduledTasks: C.ScheduledTask,
 };
 
 describe("fixtures", () => {

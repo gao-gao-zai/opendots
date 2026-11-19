@@ -9,7 +9,7 @@ export * from "./board.ts";
 // 信息搜集结果的文字版（info_result 投递、info_read、运行器另存的 result.md 共用一份）。
 export { formatInfoResult } from "./handlers/info.ts";
 // 一个 Dot 某一天的花费（3.7）：DotRuntime.costToday 和 schedule 启动排着的信息搜集前共用这一份；本地日期和它的 UTC 时间范围。
-export { dotCostOnDay, infoCostOf, localDate, localDayRange, type DayRange } from "./cost.ts";
+export { capStatus, dotCostOnDay, infoCostOf, localDate, localDayRange, type CapHit, type CapStatusOptions, type DayRange } from "./cost.ts";
 // 模型巡检到没到点的纯计算（m2-spec 5.2）：看门狗（server/src/watchdog/rules.ts）和决策函数用同一份。
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 // 任务单截止时间的解析和核对（m2-spec 2.4）：测试用的假宿主（server/src/dot/testing/fake-host.ts）照同一份拒绝。

@@ -2,15 +2,18 @@
 // 压缩（m3-spec 第 7 节、8.2）：发起、阶段推进、换上新会话、失败。
 // 状态机见 m3-spec 2.4：saving_memory → summarizing → swapping → completed，任何一步都可能 failed。
 // 归 D 块。阶段由 DotRuntime（server/src/dot/runtime.ts）推进，这里只管状态和副作用。
-import { COMPACTION_TERMINAL, type CompactionStatus, type Dot, type DotCompaction, type DotSession } from "@opendots/contracts";
+import { COMPACTION_TERMINAL, newSessionBrainFields, type CompactionStatus, type Dot, type DotCompaction, type DotSession } from "@opendots/contracts";
 import { dotCostOnDay, localDayRange } from "../cost.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { dropStaleProfileDeliveries } from "./dot.ts";
-import { must, notify, oneLine, reject } from "./helpers.ts";
+import { must, notImplemented, notify, oneLine, reject } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
-type H = Pick<HandlerMap, "dot.compact" | "dot.compaction.update" | "dot.session.compacted" | "dot.compaction.fail">;
+type H = Pick<
+  HandlerMap,
+  "dot.compact" | "dot.compaction.update" | "dot.session.compacted" | "dot.compaction.fail" | "dot.compaction.native_completed"
+>;
 
 /** 阶段的先后（只能往前走，m3-spec 8.2）。 */
 const STATUS_ORDER: Record<CompactionStatus, number> = { saving_memory: 0, summarizing: 1, swapping: 2, completed: 3, failed: 3 };
@@ -143,6 +146,8 @@ export const compactionHandlers: H = {
       resume: p.resume,
       status,
       memoryFlush: skipFlush ? "skipped" : "pending",
+      // 里程碑 5（m5-spec 13.3）：平台做的压缩。外部大脑自己压缩的（brain）由 A 块的 dot.compaction.native_completed 记。
+      by: "opendots",
       flushFromOrdinal: null,
       method: null,
       tokensBefore: p.tokensEstimate ?? session.lastContextTokens ?? 0,
@@ -210,6 +215,8 @@ export const compactionHandlers: H = {
       seedCount: p.seedCount,
       contextTokensEstimated: true,
       compactFailures: 0,
+      // 里程碑 5（m5-spec 2.2）：API 大脑的初值；外部大脑由 A 块改写。
+      ...newSessionBrainFields(),
     };
     d.put("dotSessions", session);
     // 序号从 0 起由决策函数排（m3-spec 8.2）。
@@ -259,6 +266,11 @@ export const compactionHandlers: H = {
     const c = openCompaction(d, p.compactionId);
     failCompaction(d, c, p.error, p.toContextFull);
     d.result = { compactionId: c.id, status: "failed" };
+  },
+
+  // 里程碑 5（m5-spec 2.12）：外部大脑自己压缩完了，记一条 by=brain 的压缩。A 块。
+  "dot.compaction.native_completed"() {
+    notImplemented("dot.compaction.native_completed（A 块，core/src/handlers/compaction.ts）");
   },
 };
 

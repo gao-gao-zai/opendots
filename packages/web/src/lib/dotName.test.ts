@@ -16,7 +16,7 @@ import { DotForm } from "../pages/dots/DotForm.tsx";
 import { EMPTY_DOT_FORM, dotFormProblems, formFromDot } from "../pages/dots/dotForm.ts";
 import { PatrolSettings } from "../pages/settings/PatrolSettings.tsx";
 import { patrolDefaultConflicts } from "../pages/settings/settingsForm.ts";
-import { dot, request } from "../test/fixtures.ts";
+import { DOT_MODEL, dot, request } from "../test/fixtures.ts";
 import { DOT_NAME_MAX_CHARS, dotNameProblem } from "./dotName.ts";
 import { patrolIntervalProblem } from "./patrol.ts";
 
@@ -68,7 +68,7 @@ describe("Dot 名字的前端校验", () => {
   });
 
   it("修改：名字没改（里程碑 1 留下的不合规则的名字）不核对，改成不合规则的才拦", () => {
-    const legacy = dot({ name: `旧\t名字${"x".repeat(120)}`, model: { ...dot().model, provider: "deepseek" } });
+    const legacy = dot({ name: `旧\t名字${"x".repeat(120)}`, model: { ...DOT_MODEL, provider: "deepseek" } });
     const f = formFromDot(legacy);
     expect(dotFormProblems({ ...f, charter: "新的职责" }, 15, legacy)).toEqual([]);
     expect(dotFormProblems({ ...f, name: "新\t名字" }, 15, legacy)).toEqual(["Dot 的名字不能有换行或控制字符"]);
@@ -76,7 +76,7 @@ describe("Dot 名字的前端校验", () => {
 
   it("修改专业 Dot：只有改了模型或巡检间隔才核对巡检间隔（和 core 的 dot.update 一样）", () => {
     // 默认间隔 40 分钟，OpenAI 的缓存只有 30 分钟：改了模型或间隔服务端会拒绝，只改职责不会
-    const d = dot({ model: { ...dot().model, provider: "openai" }, patrolIntervalMin: null });
+    const d = dot({ model: { ...DOT_MODEL, provider: "openai" }, patrolIntervalMin: null });
     const f = formFromDot(d);
     expect(dotFormProblems({ ...f, charter: "只改职责" }, 40, d)).toEqual([]);
     expect(dotFormProblems({ ...f, modelId: "gpt-y" }, 40, d)[0]).toMatch(/默认间隔/);
@@ -84,7 +84,7 @@ describe("Dot 名字的前端校验", () => {
     // 新建时照旧都核对
     expect(dotFormProblems({ ...f, name: "新的" }, 40)[0]).toMatch(/默认间隔/);
     // 总 Dot 不巡检：改模型也不核对
-    const chief = dot({ role: "chief", projectIds: [], permissionCeiling: "read_only", model: { ...dot().model, provider: "anthropic" } });
+    const chief = dot({ role: "chief", projectIds: [], permissionCeiling: "read_only", model: { ...DOT_MODEL, provider: "anthropic" } });
     expect(dotFormProblems({ ...formFromDot(chief), provider: "openai" }, 40, chief)).toEqual([]);
   });
 
@@ -135,14 +135,14 @@ describe("名字的提示显示在表单和建议卡片上", () => {
   });
 
   it("修改表单：名字是以前留下的、不合现在规则的，没改就不拦（DotForm 把原来的 Dot 传给核对）", () => {
-    const legacy = dot({ name: "旧\t名字", model: { ...dot().model, provider: "deepseek" } });
+    const legacy = dot({ name: "旧\t名字", model: { ...DOT_MODEL, provider: "deepseek" } });
     const out = setup()(createElement(DotForm, { dot: legacy }));
     expect(out).not.toContain("Dot 的名字不能有换行或控制字符");
   });
 
   it("巡检设置页：默认间隔没改时，不因为老 Dot 的模型拦下保存（PatrolSettings 传入服务端现在的间隔）", () => {
     const settings = { ...DEFAULT_SETTINGS, patrol: { ...DEFAULT_SETTINGS.patrol, intervalMin: 40 } };
-    const openai: DotListItem = { ...dot({ name: "甲", patrolIntervalMin: null, model: { ...dot().model, provider: "openai" } }), toolsetVersion: 2, compactionTrigger: null, contextWindow: 128_000 };
+    const openai: DotListItem = { ...dot({ name: "甲", patrolIntervalMin: null, model: { ...DOT_MODEL, provider: "openai" } }), toolsetVersion: 2, compactionTrigger: null, contextWindow: 128_000 };
     const problem = patrolIntervalProblem(40, { provider: "openai" });
     expect(problem).not.toBeNull();
     const out = setup({ settings, dots: [openai] })(createElement(PatrolSettings));

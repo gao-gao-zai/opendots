@@ -5,8 +5,10 @@ import type {
   Agent,
   AgentRuntime,
   AgentTurn,
+  ApiToken,
   CheckRun,
   CommandConfig,
+  DataDirState,
   Delivery,
   Dot,
   DotCompaction,
@@ -26,9 +28,11 @@ import type {
   Notification,
   Project,
   Request,
+  ScheduledTask,
   Settings,
   SystemStatus,
   UserProfile,
+  VaultState,
   WorkOrder,
   Workspace,
 } from "@opendots/contracts";
@@ -64,6 +68,9 @@ export interface Entities {
   dotCompactions: DotCompaction;
   // 里程碑 4（m4-spec 2.2、13.2）：外部智能体条目。runtime.deleted 从读模型里删掉。
   agentRuntimes: AgentRuntime;
+  // 里程碑 5（m5-spec 5.1、7.1、13.4）：外部程序的令牌、定时任务。
+  apiTokens: ApiToken;
+  scheduledTasks: ScheduledTask;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -94,7 +101,16 @@ export const COLLECTIONS: readonly Collection[] = [
   "userProfile",
   "dotCompactions",
   "agentRuntimes",
+  "apiTokens",
+  "scheduledTasks",
 ];
+
+/** 平台自己的状态（m5-spec 9.6、10.5，读模型 platform_state 表）：键 → 值。 */
+export interface PlatformState {
+  vault: VaultState;
+  data_dir: DataDirState;
+}
+export type PlatformStateKey = keyof PlatformState;
 
 /** 实体的主键。Dot 消息用 `<sessionId>:<ordinal>`，其余用 `id`。 */
 export function keyOf<C extends Collection>(c: C, e: Entities[C]): string {
@@ -223,4 +239,6 @@ export interface StateView {
   lastSequence(): number;
   /** 保存过的密钥名（只用来判断有没有，不含值）。 */
   secretNames(): string[];
+  /** 平台自己的状态（密钥库、数据目录，m5-spec 9.6、10.5）。还没记过时为 null。 */
+  platformState<K extends PlatformStateKey>(key: K): PlatformState[K] | null;
 }

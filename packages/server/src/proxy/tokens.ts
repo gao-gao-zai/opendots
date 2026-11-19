@@ -9,6 +9,16 @@ export interface ProxyBinding {
   runtimeId: string;
 }
 
+/**
+ * 里程碑 5（m5-spec 4.11）：代理令牌绑定的对象推广到外部大脑的 Dot。Dot 会话结束、Dot 暂停或删除时作废；
+ * 代理按 owner 记用量、计数和挡请求（第 2.15、6.5 节）。骨架只给类型，ProxyTokens 改成按 owner 发令牌由 C 块做，
+ * Claude 的 Dot 驱动（B 块）用这个类型。
+ */
+export type ProxyOwner = { owner: "agent"; agentId: string } | { owner: "dot"; dotId: string; dotSessionId: string };
+
+/** 按 owner 的绑定：哪一代进程、所在条目（Dot 的是大脑条目）。 */
+export type ProxyOwnerBinding = ProxyOwner & { generation: number; runtimeId: string };
+
 interface Entry extends ProxyBinding {
   token: string;
   hash: string;

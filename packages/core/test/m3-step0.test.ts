@@ -78,7 +78,8 @@ describe("里程碑 3 给已有实体加的字段（m3-spec 2.2）：旧事件�
   });
 
   it("字段都在时原样返回同一个对象", () => {
-    const t = { id: "dtn_1", purpose: "memory_flush" } as never;
+    // 里程碑 5 的 costSource 也在（m5-spec 13.2）
+    const t = { id: "dtn_1", purpose: "memory_flush", costSource: null } as never;
     expect(upcastEntity("dotTurns", t)).toBe(t);
   });
 });

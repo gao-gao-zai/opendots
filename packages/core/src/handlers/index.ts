@@ -2,7 +2,10 @@
 // 所有命令的处理函数（5.3）。缺了哪一种，类型检查就过不了。
 import type { HandlerMap } from "../decide.ts";
 import { agentHandlers } from "./agent.ts";
+import { apiTokenHandlers } from "./api-token.ts";
+import { budgetHandlers } from "./budget.ts";
 import { compactionHandlers } from "./compaction.ts";
+import { dataDirHandlers } from "./data-dir.ts";
 import { dotHandlers } from "./dot.ts";
 import { dotMailHandlers } from "./dotmail.ts";
 import { infoHandlers } from "./info.ts";
@@ -14,6 +17,9 @@ import { reconcileHandlers } from "./reconcile.ts";
 import { requestHandlers } from "./request.ts";
 import { resultHandlers } from "./results.ts";
 import { runtimeHandlers } from "./runtime.ts";
+import { scheduledTaskHandlers } from "./scheduled-task.ts";
+import { spendHandlers } from "./spend.ts";
+import { vaultHandlers } from "./vault.ts";
 import { watchdogHandlers } from "./watchdog.ts";
 import { workOrderHandlers } from "./workorder.ts";
 import { workspaceHandlers } from "./workspace.ts";
@@ -38,4 +44,13 @@ export const HANDLERS: HandlerMap = {
   ...compactionHandlers,
   // 里程碑 4（m4-spec 13.1）：外部智能体条目，先放占位，A 块填 runtime.ts。
   ...runtimeHandlers,
+  // 里程碑 5（m5-spec 第 14 节"文件冲突"）：先放占位，C 块填 spend.ts、budget.ts、scheduled-task.ts，D 块填 api-token.ts，
+  // E 块填 vault.ts、data-dir.ts。Dot 的大脑相关命令（dot.session.bind、dot.session.usage、dot.compaction.native_completed）
+  // 在 A 块的 dot.ts、compaction.ts 里。
+  ...spendHandlers,
+  ...budgetHandlers,
+  ...scheduledTaskHandlers,
+  ...apiTokenHandlers,
+  ...vaultHandlers,
+  ...dataDirHandlers,
 };

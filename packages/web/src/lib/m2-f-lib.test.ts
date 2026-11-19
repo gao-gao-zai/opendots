@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   INFO_TASK_TERMINAL,
   OPENDOTS_TOOL_SERVER as C_OPENDOTS_TOOL_SERVER,
+  PLATFORM_MCP_SERVER_NAMES as C_PLATFORM_MCP_SERVER_NAMES,
   PATROL_MIN_INTERVAL_MIN as C_PATROL_MIN,
   PRESET_RANK as C_PRESET_RANK,
   TOOLSET_VERSION as C_TOOLSET_VERSION,
@@ -23,6 +24,7 @@ import {
   DOT_WORK_MIN_TOOLSET,
   INFO_TASK_DONE,
   OPENDOTS_TOOL_SERVER,
+  PLATFORM_TOOL_SERVERS,
   PRESET_RANK,
   TOOLSET_VERSION,
   WORK_ORDER_DONE,
@@ -79,6 +81,7 @@ describe("和 contracts 核对的常量（网页只引类型，另写了一份�
     expect(PATROL_MIN_INTERVAL_MIN).toBe(C_PATROL_MIN);
     expect(CACHE_TTL_MARGIN_MIN).toBe(C_MARGIN);
     expect(OPENDOTS_TOOL_SERVER).toBe(C_OPENDOTS_TOOL_SERVER);
+    expect([...PLATFORM_TOOL_SERVERS].sort()).toEqual([...new Set([C_OPENDOTS_TOOL_SERVER, ...C_PLATFORM_MCP_SERVER_NAMES])].sort());
   });
 
   it("缓存有效期和巡检间隔的判断和服务端是同一句", () => {

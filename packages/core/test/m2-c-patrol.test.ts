@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // C 块：模型巡检（m2-spec 5.2）和停滞检测（5.3）。CoreSim 加手动时间，命令直接提交 watchdog.fire。
 import { describe, expect, it } from "vitest";
-import { ids, type WorkOrder } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, ids, type WorkOrder } from "@opendots/contracts";
 import { isUntrackedAgent } from "../src/board.ts";
 import { Draft } from "../src/draft.ts";
 import { CoreSim, MODEL, boot, deliveries, endTurn, report, setup, spawn } from "./regress/helpers.ts";
@@ -190,7 +190,7 @@ describe("C 块：巡检摘要（m2-spec 5.2）", () => {
     const turnId = s.get("agents", agentId).currentTurnId!;
     item(s, agentId, "command", { command: "pnpm test", cwd: "/w", exitCode: 1, output: "" });
     item(s, agentId, "file_change", { files: [] });
-    item(s, agentId, "tool_call", { tool: { server: "opendots", name: "submit_report" } });
+    item(s, agentId, "tool_call", { tool: { server: AGENT_MCP_SERVER_NAME, name: "submit_report" } });
     item(s, agentId, "assistant_message", { text: "先看看测试" });
     expect(s.get("agentTurns", turnId).toolCalls).toBe(2);
 

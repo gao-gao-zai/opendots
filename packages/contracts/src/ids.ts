@@ -34,6 +34,10 @@ export const ID_PREFIX = {
   dotCompaction: "dcp",
   // 里程碑 4（m4-spec 2.2）：内置的用确定性编号 rt:<…>，你加的用 rt_<uuidv7>。
   runtime: "rt",
+  // 里程碑 5（m5-spec 13.3）：外部程序令牌、定时任务、数据目录的一次搬家。
+  apiToken: "tok",
+  scheduledTask: "sch",
+  move: "mov",
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -69,6 +73,9 @@ export const MemoryId = idSchema("memory");
 export const MemoryWriteId = idSchema("memoryWrite");
 export const DotCompactionId = idSchema("dotCompaction");
 export const RuntimeId = idSchema("runtime");
+export const ApiTokenId = idSchema("apiToken");
+export const ScheduledTaskId = idSchema("scheduledTask");
+export const MoveId = idSchema("move");
 
 // ---------- 外部智能体条目（m4-spec 2.2、2.3） ----------
 
@@ -100,6 +107,22 @@ export const CommandId = z.string().min(1).max(512);
  */
 export function dotToolCommandSessionId(commandId: string): string | null {
   const m = /^cmd:dot:([^:]+):/.exec(commandId);
+  return m ? m[1]! : null;
+}
+
+// ---------- 外部程序（m5-spec 5.4、5.6、5.8） ----------
+
+/** 网页和外部程序自己给的 commandId 最长 400 字（拼上 `cmd:ext:<tokenId>:api:` 后不超过 CommandId 的上限）。 */
+export const CLIENT_COMMAND_ID_MAX = 400;
+/** 平台的确定性编号前缀。网页和外部程序给的 commandId 都不能以它开头（m5-spec 5.4，400）。 */
+export const PLATFORM_COMMAND_ID_PREFIX = "cmd:";
+
+/**
+ * 外部程序命令编号里的令牌编号（`cmd:ext:<tokenId>:…`，m5-spec 5.6 第 1 点）；不是这个格式返回 null。
+ * actor=client 的命令必须是这个格式，决策函数靠它认准调用方（和 dotToolCommandSessionId 一样）。
+ */
+export function clientCommandTokenId(commandId: string): string | null {
+  const m = /^cmd:ext:([^:]+):/.exec(commandId);
   return m ? m[1]! : null;
 }
 
@@ -143,4 +166,22 @@ export const ids = {
   driverItem: (kind: RuntimeKind, agentId: string, nativeItemId: string) => `itm:${kind}:${agentId}:${nativeItemId}`,
   driverRequest: (kind: RuntimeKind, agentId: string, generation: number, nativeRequestId: string | number) =>
     `req:${kind}:${agentId}:${generation}:${nativeRequestId}`,
+  // ---- 里程碑 5（m5-spec 13.1） ----
+  /**
+   * Dot 的 MCP 工具命令（m5-spec 2.5）：generation 是落库的 brainGeneration，mcpSessionSeq 是这个凭据下第几个 MCP 会话，
+   * rpcIdHash 是 JSON-RPC 请求编号的 sha256 前 16 个十六进制。前缀仍是 `cmd:dot:<会话>:`，dotToolCommandSessionId 照样认。
+   */
+  dotMcpCommand: (dotSessionId: string, generation: number, mcpSessionSeq: number, rpcIdHash: string) =>
+    `cmd:dot:${dotSessionId}:mcp:${generation}:${mcpSessionSeq}:${rpcIdHash}`,
+  /** 外部程序经 REST 发的命令（m5-spec 5.4）：响应里给回原来的 commandId。 */
+  clientApiCommand: (tokenId: string, clientCommandId: string) => `cmd:ext:${tokenId}:api:${clientCommandId}`,
+  /** 外部程序经 /mcp 发的命令（m5-spec 5.8）：给了 clientRequestId 才用这个拼法，没给的用随机编号（同样以 `cmd:ext:<tokenId>:mcp:` 开头）。 */
+  clientMcpCommand: (tokenId: string, clientRequestId: string) => `cmd:ext:${tokenId}:mcp:${clientRequestId}`,
+  /** 领取令牌（m5-spec 5.3 第 4 点）。 */
+  apiTokenClaim: (tokenId: string) => `cmd:ext:${tokenId}:claim`,
+  /** 外部智能体一轮的花费（m5-spec 6.2）：seq 只增，不比已有的大就忽略。 */
+  spendRecord: (turnId: string, seq: number) => `cmd:spend:${turnId}:${seq}`,
+  /** 花费上限的通知（m5-spec 6.5）：每个周期每种一次。scope 是 Dot 编号或 total；period 是 "2026-11-19" 或 "2026-11"。 */
+  budgetNotification: (scope: string, cap: "daily" | "monthly", period: string, level: "warn" | "reached") =>
+    `ntf:budget:${scope}:${cap}:${period}:${level}`,
 } as const;

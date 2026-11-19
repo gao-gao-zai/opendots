@@ -9,11 +9,11 @@ import type { HttpAppDeps } from "./deps.ts";
 import { HttpError, notFound } from "./errors.ts";
 
 export const RUNTIME_COMMAND_ROUTES: readonly CommandRoute[] = [
-  { method: "POST", path: "/runtimes", command: "runtime.create", params: {} },
-  { method: "PATCH", path: "/runtimes/:id", command: "runtime.update", params: { id: "runtimeId" } },
-  { method: "DELETE", path: "/runtimes/:id", command: "runtime.delete", params: { id: "runtimeId" } },
-  { method: "POST", path: "/runtimes/:id/probe", command: "runtime.probe", params: { id: "runtimeId" } },
-  { method: "POST", path: "/runtimes/:id/install", command: "runtime.install", params: { id: "runtimeId" } },
+  { method: "POST", path: "/runtimes", command: "runtime.create", params: {}, tokenScope: "web" },
+  { method: "PATCH", path: "/runtimes/:id", command: "runtime.update", params: { id: "runtimeId" }, tokenScope: "web" },
+  { method: "DELETE", path: "/runtimes/:id", command: "runtime.delete", params: { id: "runtimeId" }, tokenScope: "web" },
+  { method: "POST", path: "/runtimes/:id/probe", command: "runtime.probe", params: { id: "runtimeId" }, tokenScope: "web" },
+  { method: "POST", path: "/runtimes/:id/install", command: "runtime.install", params: { id: "runtimeId" }, tokenScope: "web" },
 ];
 
 /**

@@ -13,6 +13,7 @@
 // 只有总 Dot 能改档案），换会话时作废旧的档案投递（6.3），searchMemories 的逐条扫描实现（4.2 第 3、4 步，用 memory/search.ts 的同一份）。
 // 记忆的真正决策在 core（A 块），这里只为 runtime 的单测，不发投递和通知、不排 memory.commit。
 import {
+  AGENT_MCP_SERVER_NAME,
   Command as CommandSchema,
   CODEX_RUNTIME_ID,
   CommandRejected,
@@ -27,6 +28,7 @@ import {
   dotToolCommandSessionId,
   emptyWorkOrderRefs,
   eventStream,
+  newSessionBrainFields,
   effectiveNetwork,
   ids,
   patrolIntervalProblem,
@@ -445,6 +447,9 @@ class FakeStore implements ReadStore {
   secretNames() {
     return this.host.state.secretNames();
   }
+  platformState<K extends Parameters<MemoryState["platformState"]>[0]>(key: K) {
+    return this.host.state.platformState(key);
+  }
   receipt(commandId: string): Receipt | null {
     const r = this.host.receipts.get(commandId);
     return r ? structuredClone(r) : null;
@@ -830,6 +835,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
     }
     const name = checkDotName(p.name);
+    // 里程碑 5（m5-spec 2.1）：这里只跑 API 大脑的 Dot，照 core 要选模型。
+    if (p.model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
     // 只有专业 Dot 巡检（m2-spec 5.2）：总 Dot 不核对巡检间隔。
     if (!chief) checkPatrolInterval(d, p.patrolIntervalMin, p.model);
     const id = d.newId("dot");
@@ -853,6 +860,11 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       role: p.role,
       patrolIntervalMin: p.patrolIntervalMin,
       patrol: { seq: 0, lastAt: null },
+      brain: p.brain,
+      budget: { daily: { kind: "inherit" }, monthly: { kind: "inherit" } },
+      pausedPeriod: null,
+      pausedUntil: null,
+      capOverride: {},
     });
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
     rosterNotice(d, dot, `名册有变化：用户新建了${ROLE_LABEL[p.role]}「${name}」（${id}）。职责第一行：${charterHead(p.charter)}。`);
@@ -870,8 +882,10 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     // 名字没改（原样写回）不核对，照 core：里程碑 1 留下的名字可能不合现在的规则。
     const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
     // 只有专业 Dot 巡检（m2-spec 5.2）：改了间隔或模型才核对。
+    const model = p.model === undefined ? dot.model : p.model;
+    if (model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
     if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
-      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
+      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, model);
     }
     const patch: Partial<Dot> = {};
     if (name !== undefined) patch.name = name;
@@ -901,7 +915,15 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     // 照 core：DotRuntime 的自动暂停（失控保护、日花费上限）通知你（dot_auto_paused，m1-spec 3.7）。
     // core 另外照 noteDotHealthChange 告诉总 Dot，这里不做（FakeHost 不发投递，见文件头）。
     if (p.reason !== "user") {
-      const why = { runaway_tool_calls: "这一批工具调用次数超过上限", runaway_model_requests: "这一批模型请求次数超过上限", daily_cost: "今天的花费达到上限" }[p.reason];
+      const why = {
+        runaway_tool_calls: "这一批工具调用次数超过上限",
+        runaway_model_requests: "这一批模型请求次数超过上限",
+        daily_cost: "今天的花费达到上限",
+        monthly_cost: "这个月的花费达到上限",
+        total_cost: "平台总的花费达到上限",
+        account_limit: "大脑的额度用完了",
+        builtin_tool: "大脑自带的工具被调用了",
+      }[p.reason];
       d.put("notifications", {
         id: d.newId("notification"),
         kind: "dot_auto_paused",
@@ -965,6 +987,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       seedCount: 0,
       contextTokensEstimated: false,
       compactFailures: 0,
+      ...newSessionBrainFields(),
     });
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
     setDot(d, dot.id, {
@@ -1056,6 +1079,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         errorKind: null,
         errorMessage: null,
         purpose: p.purpose,
+        costSource: p.costSource ?? null,
       });
       // 照 core：purpose 不是 batch 的不改状态（m3-spec 7.14 第 4 条）。
       if (p.purpose === "batch" && dot.status === "idle") setDot(d, dot.id, { status: "running" });
@@ -1142,6 +1166,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       workspaceId: p.workspaceId,
       accountId: "acc_default",
       driver: "codex",
+      reportServerName: AGENT_MCP_SERVER_NAME,
+      createdViaTokenId: null,
       status: "queued",
       title,
       brief: p.brief,

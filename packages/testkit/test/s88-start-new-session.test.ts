@@ -3,6 +3,7 @@
 // "新开会话"的含义变成"不要摘要、从头开始"：不存记忆、不带摘要和你的原话，也没有 DotCompaction；新系统提示词里照样有
 // 用户档案、记忆索引、完整状态板（都按现在的内容，含会话中途才改的、才存的），信封标记换新；usage_warning 不再产生
 // （读数到了原来的提醒线，走的是自动压缩，不发提醒、不写 usageWarned）。
+import { TOOLSET_VERSION } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import { compactionsOf, replyAt, rowItems, sessionRows } from "../src/compaction-f2b.ts";
 import { Scenario, fauxAssistantMessage, fauxSummary, lastBatchItems, messageText, promptSection, promptSectionItems, systemPromptText, webClient, type TurnScript } from "../src/index.ts";
@@ -69,7 +70,7 @@ test("场景 88：手动新开会话：不存记忆、不带摘要和原话，�
   expect(freshId).not.toBe(oldId);
   expect(sc.get("dotSessions", oldId).status).toBe("ended");
   const fresh = sc.get("dotSessions", freshId);
-  expect(fresh).toMatchObject({ compactionId: null, toolsetVersion: 4, status: "active" });
+  expect(fresh).toMatchObject({ compactionId: null, toolsetVersion: TOOLSET_VERSION, status: "active" });
   // 信封标记换新
   expect(fresh.nonce).not.toBe(old.nonce);
   expect(fresh.systemPrompt).toContain(`<<od:${fresh.nonce}:item`);

@@ -87,6 +87,16 @@ export function responseUi(r: Request): ResponseUi {
         textOnly: false,
         textLabel: "附一句说明（可选，不批时会告诉 Dot）",
       };
+    // 里程碑 5（m5-spec 7.3）：Dot 申请定时任务。批准是打开预填的新建定时任务（schedule.create 带 fromRequestId，F 块），
+    // 不是回复；这里只有"拒绝"，optionId 固定是 decline，理由以 source=user 投给 Dot。
+    case "schedule_request":
+      return {
+        canRespond,
+        options: [{ id: "decline", label: "拒绝", tone: "reject" }],
+        allowText: true,
+        textOnly: false,
+        textLabel: "拒绝的理由（可选，会告诉 Dot）",
+      };
   }
 }
 
@@ -110,7 +120,9 @@ export const REQUEST_KIND_ORDER: Record<RequestKind, number> = {
   workspace_request: 4,
   agent_question: 5,
   dot_question: 6,
-  dot_proposal: 7,
+  // 里程碑 5：定时任务的申请不急，排在后面，只比建新 Dot 的建议靠前。
+  schedule_request: 7,
+  dot_proposal: 8,
 };
 
 export function sortRequests(list: readonly Request[]): Request[] {

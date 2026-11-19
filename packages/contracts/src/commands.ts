@@ -4,8 +4,11 @@ import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
 import {
+  AgentSpend,
   BoardSnapshot,
+  BudgetCap,
   CheckRunOn,
+  DotBrain,
   InfoUsage,
   ModelRef,
   Report,
@@ -14,6 +17,7 @@ import {
   RuntimeLaunch,
   RuntimeModelApi,
   RuntimeStatus,
+  ScheduleInput,
   WorkOrderRefs,
 } from "./entities.ts";
 
@@ -45,8 +49,26 @@ export const WatchdogRule = z.enum([
   "model_patrol",
   "work_order_deadline",
   "work_order_unaccepted",
+  // 里程碑 5（m5-spec 13.3）：定时任务到点（7.4）、预算周期翻过（6.6，objectId 为 platform）、令牌到期提醒（5.11）。
+  "schedule_due",
+  "budget_period",
+  "api_token_expiring",
 ]);
 export type WatchdogRule = z.infer<typeof WatchdogRule>;
+
+/** Dot 的日、月花费上限的改动（m5-spec 6.4）：dot.create、dot.update 的 budget，不给的那一项不改。 */
+export const DotBudgetPatch = z.object({ daily: BudgetCap.optional(), monthly: BudgetCap.optional() });
+export type DotBudgetPatch = z.infer<typeof DotBudgetPatch>;
+
+/** 定时任务的内容（m5-spec 7.1、7.3）：schedule.create、schedule.request 共用。timezone 不给用平台当时的时区。 */
+export const ScheduleSpecInput = z.object({
+  title: S.min(1).max(120),
+  instruction: S.min(1).max(2000),
+  schedule: ScheduleInput,
+  timezone: S.optional(),
+  catchUp: z.enum(["once", "skip"]).default("once"),
+});
+export type ScheduleSpecInput = z.infer<typeof ScheduleSpecInput>;
 
 /** 会话开始时由 DotRuntime 生成的内容（m1-spec 3.8、m2-spec 3.3、3.6、m3-spec 6.2）：换会话和压缩共用。 */
 const NewSessionContent = z.object({
@@ -125,7 +147,8 @@ export const CommandBody = z.discriminatedUnion("type", [
     z.object({
       name: S,
       charter: S.default(""),
-      model: ModelRef,
+      /** API 大脑必填；外部大脑必须为 null（m5-spec 2.1）。 */
+      model: ModelRef.nullable(),
       projectIds: z.array(S).default([]),
       permissionCeiling: E.AgentPreset.default("workspace_write"),
       orchestrationGuide: S.nullable().default(null),
@@ -135,6 +158,9 @@ export const CommandBody = z.discriminatedUnion("type", [
       patrolIntervalMin: z.number().nullable().default(null),
       /** 照总 Dot 的建议创建时，那条 dot_proposal 请求（m2-spec 3.2）。 */
       proposalRequestId: S.nullable().default(null),
+      // ---- 里程碑 5（m5-spec 2.1、6.4） ----
+      brain: DotBrain.default({ kind: "api" }),
+      budget: DotBudgetPatch.optional(),
     }),
   ),
   cmd(
@@ -143,21 +169,37 @@ export const CommandBody = z.discriminatedUnion("type", [
       dotId: S,
       name: S.optional(),
       charter: S.optional(),
-      model: ModelRef.optional(),
+      /** 外部大脑时改成 null（m5-spec 2.1）。 */
+      model: ModelRef.nullable().optional(),
       projectIds: z.array(S).optional(),
       permissionCeiling: E.AgentPreset.optional(),
       orchestrationGuide: S.nullable().optional(),
       patrolIntervalMin: z.number().nullable().optional(),
       /** 身份不能改（m2-spec 2.4）：带了就拒绝。留在结构里是为了给出明确的拒绝理由。 */
       role: E.DotRole.optional(),
+      // ---- 里程碑 5（m5-spec 2.1、6.4）：改 brain 在下一次空闲时走接替；budget 只有你能改。 ----
+      brain: DotBrain.optional(),
+      budget: DotBudgetPatch.optional(),
     }),
   ),
   cmd(
     "dot.propose",
     z.object({ dotId: S, name: S.min(1), charter: S, projectIds: z.array(S).default([]), reason: S.min(1) }),
   ),
-  cmd("dot.pause", z.object({ dotId: S, reason: E.DotPauseReason.default("user"), dotTurnId: S.nullable().default(null) })),
-  cmd("dot.resume", z.object({ dotId: S })),
+  cmd(
+    "dot.pause",
+    z.object({
+      dotId: S,
+      reason: E.DotPauseReason.default("user"),
+      dotTurnId: S.nullable().default(null),
+      /** 里程碑 5（m5-spec 6.5）：因花费上限暂停的周期，"2026-11-19" 或 "2026-11"。 */
+      period: S.nullable().optional(),
+      /** 里程碑 5（m5-spec 2.14）：额度用完（account_limit）时到点自动恢复的时间。 */
+      resumesAt: S.nullable().optional(),
+    }),
+  ),
+  /** 里程碑 5（m5-spec 6.6）：overCap 是放行，这个周期里不再按这种上限挡。 */
+  cmd("dot.resume", z.object({ dotId: S, overCap: z.enum(["daily", "monthly"]).optional() })),
   cmd("dot.retry", z.object({ dotId: S })),
   cmd("dot.session.start_new", z.object({ dotId: S })),
   cmd(
@@ -183,6 +225,31 @@ export const CommandBody = z.discriminatedUnion("type", [
       board: BoardSnapshot.optional(),
       /** 一条命令里就标好"不进入之后的请求"（m3-spec 7.5）：只有 runtime 发的影子消息用。 */
       excluded: z.boolean().default(false),
+      /** 里程碑 5（m5-spec 2.12、13.1）：这条是哪次压缩之后的补发。 */
+      reseedFor: S.nullable().optional(),
+    }),
+  ),
+  // ---- 外部大脑的会话（m5-spec 2.2、2.11、13.1），平台内部 ----
+  cmd(
+    "dot.session.bind",
+    z.object({
+      dotId: S,
+      sessionId: S,
+      nativeThreadId: S.nullable().optional(),
+      pending: z.boolean().optional(),
+      /** 只能比现在的大，否则拒绝。 */
+      brainGeneration: z.number().int().nonnegative().optional(),
+    }),
+  ),
+  cmd(
+    "dot.session.usage",
+    z.object({
+      dotId: S,
+      sessionId: S,
+      contextTokens: z.number().int().nonnegative(),
+      quality: z.enum(["exact", "estimate"]),
+      window: z.number().int().positive().nullable().default(null),
+      autoCompactLimit: z.number().int().positive().nullable().default(null),
     }),
   ),
   cmd("dot.message.exclude", z.object({ dotId: S, sessionId: S, ordinal: z.number().int().nonnegative() })),
@@ -207,6 +274,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       errorMessage: S.nullable().default(null),
       /** 这一轮的用途（m3-spec 7.11、7.14）：不是 batch 的，start 不改状态，end 不改状态、不发通知。 */
       purpose: E.DotTurnPurpose.default("batch"),
+      /** 里程碑 5（m5-spec 2.15、6.1）：花费来源。不给（API 大脑的旧调用）为 null。 */
+      costSource: E.CostSource.nullable().optional(),
     }),
   ),
   cmd(
@@ -238,6 +307,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       plan: z.array(PlanStepInput).default([]),
       /** 把交给它、还没挂任务单的 Agent 挂到这张新单上（m2-spec 6.3）。 */
       adoptAgentIds: z.array(S).default([]),
+      /** 里程碑 5（m5-spec 6.7）：花费预算。专员只能设或调低。 */
+      budgetUsd: z.number().min(0.01).nullable().optional(),
     }),
   ),
   cmd(
@@ -256,8 +327,12 @@ export const CommandBody = z.discriminatedUnion("type", [
       deadline: S.nullable().default(null),
       dedupeKey: S.nullable().default(null),
       basedOnWorkOrderId: S.nullable().default(null),
+      /** 里程碑 5（m5-spec 6.7）：花费预算。 */
+      budgetUsd: z.number().min(0.01).nullable().optional(),
     }),
   ),
+  /** 里程碑 5（m5-spec 6.7）：你设任务单的花费预算，能调高能调低；null 清掉。 */
+  cmd("work_order.set_budget", z.object({ workOrderId: S, costUsd: z.number().min(0.01).nullable() })),
   cmd(
     "work_order.update",
     z.object({
@@ -508,6 +583,19 @@ export const CommandBody = z.discriminatedUnion("type", [
     }),
   ),
   cmd("dot.compaction.fail", z.object({ compactionId: S, error: S, toContextFull: z.boolean().default(false) })),
+  /**
+   * 里程碑 5（m5-spec 13.1）：外部大脑自己压缩了。建一条 DotCompaction（trigger emergency、method native、by brain、
+   * memoryFlush skipped）。
+   */
+  cmd(
+    "dot.compaction.native_completed",
+    z.object({
+      dotId: S,
+      sessionId: S,
+      preTokens: z.number().int().nonnegative().nullable().default(null),
+      postTokensEstimate: z.number().int().nonnegative().nullable().default(null),
+    }),
+  ),
   // ---- 执行器、进程、看门狗、定时器 ----
   cmd(
     "effect.result",
@@ -555,6 +643,62 @@ export const CommandBody = z.discriminatedUnion("type", [
     }),
   ),
   cmd("limit.resume_due", z.object({ agentId: S, sinceSequence: z.number().int() })),
+  // ---- 花费（m5-spec 6.2） ----
+  /** actor=runtime，编号 ids.spendRecord(turnId, seq)。记的是这一轮的累计值，替换不累加；seq 不比已有的大就忽略。 */
+  cmd("agent.spend.record", z.object({ agentId: S, turnId: S, spend: AgentSpend })),
+  // ---- 定时任务（m5-spec 7.3） ----
+  /** Dot 的工具 schedule_request 的 create：建一条 schedule_request 请求。dotId 一律取调用方。 */
+  cmd("schedule.request", ScheduleSpecInput.extend({ dotId: S, reason: S.min(1) })),
+  /** Dot 撤销自己建、指令也是自己写的任务，或者自己的申请。scheduleId、requestId 给一个。 */
+  cmd("schedule.cancel", z.object({ dotId: S, scheduleId: S.optional(), requestId: S.optional(), reason: S.min(1) })),
+  /**
+   * 你直接建（dotId 加内容），或者带 fromRequestId 批准（可带 edits，改了指令的 author 变成 user）。
+   */
+  cmd(
+    "schedule.create",
+    z.union([z.object({ fromRequestId: S, edits: ScheduleSpecInput.partial().optional() }), ScheduleSpecInput.extend({ dotId: S })]),
+  ),
+  cmd("schedule.update", ScheduleSpecInput.partial().extend({ scheduleId: S })),
+  cmd("schedule.pause", z.object({ scheduleId: S })),
+  cmd("schedule.resume", z.object({ scheduleId: S })),
+  cmd("schedule.delete", z.object({ scheduleId: S })),
+  // ---- 外部程序令牌（m5-spec 5.1～5.3、5.11）。create、update、revoke 只有你在网页上能做 ----
+  cmd(
+    "api_token.create",
+    z.object({ name: S.min(1).max(60), scope: E.ApiTokenScope, expiresAt: S.nullable().default(null) }),
+  ),
+  cmd("api_token.update", z.object({ tokenId: S, name: S.min(1).max(60).optional() })),
+  cmd("api_token.revoke", z.object({ tokenId: S })),
+  /** HTTP 层核对配对码之后提交（actor=client，编号 ids.apiTokenClaim(tokenId)）。 */
+  cmd("api_token.claim", z.object({ tokenId: S, tokenHash: S.regex(/^[0-9a-f]{64}$/) })),
+  // ---- 密钥库（m5-spec 第 9 节），平台内部，不进 HTTP 的命令路由 ----
+  /** 轮换：带新 keyId 和每个密钥的新密文；密钥名的集合必须和库里一模一样。 */
+  cmd(
+    "vault.rekey",
+    z.object({
+      keyId: S,
+      mode: E.VaultMode,
+      secrets: z.array(z.object({ name: S, ciphertext: S, nonce: S })),
+    }),
+  ),
+  /** 忘了口令：放弃所有密钥，换新的 keyId 和模式。 */
+  cmd("vault.reset", z.object({ keyId: S, mode: E.VaultMode })),
+  /** 记下（或补记）模式和 keyId，reason 见 VaultState。 */
+  cmd("vault.record", z.object({ keyId: S.nullable(), mode: E.VaultMode, reason: S })),
+  cmd("vault.unlocked", z.object({ failedAttempts: z.number().int().nonnegative() })),
+  // ---- 数据目录（m5-spec 第 10 节），平台内部 ----
+  /**
+   * 第一次记下数据目录（from 为 null）；搬家后（from 是旧目录，带 moveId）；旧目录删了（deletedMoveId）。
+   */
+  cmd(
+    "data_dir.record",
+    z.object({
+      path: S,
+      from: S.nullable().default(null),
+      moveId: S.nullable().default(null),
+      deletedMoveId: S.nullable().default(null),
+    }),
+  ),
   cmd("account.limit_expired", z.object({ accountId: S, limitedUntil: S })),
   cmd(
     "runtime.reconcile",

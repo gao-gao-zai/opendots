@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层的依赖（由 main.ts 接起来）。
-import type { Dot, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
+import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
+import type { ExternalDots } from "../dot/external.ts";
 import type {
   Clock,
   CommandSink,
@@ -13,6 +14,7 @@ import type {
 } from "../types.ts";
 import type { RuntimeInstallOutcome } from "../effects/runtimes.ts";
 import type { AgentModelUsage } from "../proxy/server.ts";
+import type { ApiTokenService } from "./api-tokens.ts";
 import type { PairingManager } from "./auth.ts";
 import type { Scheduler } from "./sse.ts";
 
@@ -126,4 +128,11 @@ export interface HttpAppDeps {
   heartbeatMs?: number;
   /** SSE 心跳用的定时器（测试注入）。 */
   scheduler?: Scheduler;
+  // ---- 里程碑 5（m5-spec 第 14 节）：各块的接线，app.ts 接上；不给时当成没有。 ----
+  /** 服务的关口（m5-spec 10.8）：不给时是 open。骨架只处理 open，别的状态怎么挡由 E 块写。 */
+  gate?: () => Gate;
+  /** 外部大脑的 Dot（A 块，dot/external.ts）：GET /api/dots/:id/brain 读它。 */
+  externalDots?: ExternalDots;
+  /** 令牌在服务端的部分（D 块，http/api-tokens.ts）。 */
+  apiTokens?: ApiTokenService;
 }

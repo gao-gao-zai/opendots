@@ -20,8 +20,8 @@ import {
 } from "../src/index.ts";
 
 describe("工具集版本（m3-spec 5.1，C9）", () => {
-  it("当前是第 4 版（m4-spec 8.1）；能接活、能被接管的最低是第 2 版", () => {
-    expect(TOOLSET_VERSION).toBe(4);
+  it("当前是第 5 版（m5-spec 13.3）；能接活、能被接管的最低是第 2 版", () => {
+    expect(TOOLSET_VERSION).toBe(5);
     expect(DOT_WORK_MIN_TOOLSET).toBe(2);
   });
 

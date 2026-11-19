@@ -301,14 +301,15 @@ export const INFO_LIMIT_GROUPS: SettingGroup[] = [
  */
 export function patrolDefaultConflicts(
   intervalMin: number,
-  dots: readonly { name: string; role?: string; patrolIntervalMin?: number | null; model: { provider: string } }[],
+  dots: readonly { name: string; role?: string; patrolIntervalMin?: number | null; model: { provider: string } | null }[],
   check: (interval: number, model: { provider: string }) => string | null,
   savedIntervalMin?: number,
 ): string[] {
   if (savedIntervalMin !== undefined && intervalMin === savedIntervalMin) return [];
   const out: string[] = [];
   for (const d of dots) {
-    if (d.role === "chief" || (d.patrolIntervalMin ?? null) !== null) continue;
+    // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1），不按模型的缓存有效期核对。
+    if (d.role === "chief" || (d.patrolIntervalMin ?? null) !== null || d.model === null) continue;
     const p = check(intervalMin, d.model);
     if (p) out.push(`${d.name}：${p}`);
   }

@@ -7,6 +7,7 @@ import { escapeEnvelope } from "../envelope.ts";
 import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
 import { accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
+import { respondScheduleRequest } from "./scheduled-task.ts";
 import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./questions.ts";
 import { stopAgent } from "./lifecycle.ts";
 import { reinitWorkspace } from "./workspace.ts";
@@ -150,6 +151,10 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
     }
     case "info_approval":
       respondInfoApproval(d, r, optionId, text);
+      return;
+    // 里程碑 5：Dot 申请定时任务（m5-spec 7.3）。批准走带 fromRequestId 的 schedule.create，拒绝走这里；逻辑在 C 块的 scheduled-task.ts。
+    case "schedule_request":
+      respondScheduleRequest(d, r, optionId, text);
       return;
     default:
       reject("bad_request", "这种请求不能这样回复");

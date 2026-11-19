@@ -21,6 +21,22 @@ const CODEX_ACCOUNT = "acc:codex:default";
 /** 里程碑 4 给 Agent、账号加的字段（m4-spec 13.2；对照里程碑 3 的 contracts 逐个列出）。 */
 const M4_AGENT_KEYS = ["runtimeId", "levelRequested", "effectiveNetwork", "capabilities", "stateDir", "costUsd"];
 const M4_ACCOUNT_KEYS = ["runtimeId"];
+/** 里程碑 5 给各实体加的字段（m5-spec 13.2，照 core/src/memory.ts 的 M5_FIELDS）：降回里程碑 3 时一起去掉。 */
+const M5_DOT_KEYS = ["brain", "budget", "pausedPeriod", "pausedUntil", "capOverride"];
+const M5_EVENT_KEYS: [string, readonly string[]][] = [
+  ["dot.created", M5_DOT_KEYS],
+  ["dot.updated", M5_DOT_KEYS],
+  ...(["dot_session.started", "dot_session.ended", "dot_session.updated"] as const).map(
+    (t): [string, readonly string[]] => [t, ["brain", "nativeThreadId", "nativeThreadPending", "contextWindow", "autoCompactLimit", "baseOverheadTokens", "usage", "reseedPending", "brainGeneration"]],
+  ),
+  ["dot.turn.updated", ["costSource"]],
+  ["dot_compaction.updated", ["by"]],
+  ["work_order.updated", ["budget"]],
+  ["agent.updated", ["reportServerName", "createdViaTokenId"]],
+  ["agent_turn.updated", ["dotId", "workOrderId", "spend"]],
+];
+/** 里程碑 5 新加的事件种类（m5-spec 13.2）。 */
+const M5_EVENT_TYPES = ["api_token.updated", "schedule.updated", "vault.updated", "data_dir.updated", "data_dir.moved"];
 
 let m: M4Scenario | null = null;
 afterEach(async () => {
@@ -38,17 +54,19 @@ function columns(db: ReturnType<typeof openDatabase>, table: string): string[] {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).map((r) => r.name);
 }
 
-/** 把数据目录里的库改回里程碑 3 的形状（迁移到 6，投影版本 6，事件里没有里程碑 4 的字段）。 */
+/** 把数据目录里的库改回里程碑 3 的形状（迁移到 6，投影版本 6，事件里没有里程碑 4、5 的字段）。 */
 function downgradeToM3(dataDir: string): void {
   const db = openDatabase(join(dataDir, "opendots.db"), { migrate: false });
   try {
     db.tx(() => {
-      // 里程碑 3 没有外部智能体条目：没有 runtime.* 事件。
+      // 里程碑 3 没有外部智能体条目：没有 runtime.* 事件。里程碑 5 的新事件也去掉。
       db.run("DELETE FROM events WHERE event_type IN ('runtime.updated', 'runtime.deleted')");
+      for (const t of M5_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
       const strip: [string, readonly string[]][] = [
         ["agent.updated", M4_AGENT_KEYS],
         ["account.updated", M4_ACCOUNT_KEYS],
         ["merge.updated", ["checkSkip"]],
+        ...M5_EVENT_KEYS,
       ];
       for (const [type, keys] of strip) {
         for (const r of db.all<{ sequence: number; payload_json: string }>("SELECT sequence, payload_json FROM events WHERE event_type = ?", type)) {
@@ -57,6 +75,18 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
+      // 里程碑 5 的迁移（009～012）先撤：新表、agent_turns 的新列和索引；requests 去掉 schedule_request，processes 去掉 'dot'。
+      for (const t of ["scheduled_tasks", "api_tokens", "api_token_usage", "platform_state"]) db.exec(`DROP TABLE ${t}`);
+      db.exec("DROP INDEX agent_turns_by_dot_started");
+      db.exec("DROP INDEX agent_turns_by_work_order");
+      for (const c of ["dot_id", "work_order_id", "cost_usd", "cost_source"]) db.exec(`ALTER TABLE agent_turns DROP COLUMN ${c}`);
+      const reqSql = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql;
+      db.exec(reqSql.replace(/CREATE TABLE "?requests"?/, "CREATE TABLE requests_m3").replace(",'schedule_request'", ""));
+      db.exec("INSERT INTO requests_m3 SELECT * FROM requests");
+      db.exec("DROP TABLE requests");
+      db.exec("ALTER TABLE requests_m3 RENAME TO requests");
+      db.exec("CREATE INDEX requests_pending ON requests(status, created_at)");
+      db.run("DELETE FROM processes WHERE owner_kind = 'dot'");
       // 007 建的表、加的列都去掉。
       db.exec("DROP INDEX agents_by_runtime");
       db.exec("DROP TABLE agent_runtimes");
@@ -65,11 +95,11 @@ function downgradeToM3(dataDir: string): void {
       // 008 重建过的 processes 表也改回去：里程碑 3 的 owner_kind 没有 'runtime'。
       db.run("DELETE FROM processes WHERE owner_kind = 'runtime'");
       const procSql = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql;
-      db.exec(procSql.replace(/CREATE TABLE "?processes"?/, "CREATE TABLE processes_m3").replace(",'runtime'", ""));
+      db.exec(procSql.replace(/CREATE TABLE "?processes"?/, "CREATE TABLE processes_m3").replace(",'runtime'", "").replace(",'dot'", ""));
       db.exec("INSERT INTO processes_m3 SELECT * FROM processes");
       db.exec("DROP TABLE processes");
       db.exec("ALTER TABLE processes_m3 RENAME TO processes");
-      db.run("DELETE FROM schema_migrations WHERE version IN (7, 8)");
+      db.run("DELETE FROM schema_migrations WHERE version >= 7");
       db.run("UPDATE projection_meta SET schema_version = 6 WHERE name = ?", PROJECTION_NAME);
     });
     // 确实是里程碑 3 的形状。
@@ -78,12 +108,17 @@ function downgradeToM3(dataDir: string): void {
     expect(columns(db, "agents")).not.toContain("runtime_id");
     expect(columns(db, "accounts")).not.toContain("runtime_id");
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'runtime'");
+    expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'dot'");
+    expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql).not.toContain("schedule_request");
+    expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('scheduled_tasks', 'api_tokens', 'api_token_usage', 'platform_state')")).toEqual([]);
+    expect(columns(db, "agent_turns")).not.toContain("dot_id");
     expect(projectionMeta(db)?.schemaVersion).toBe(6);
     const agentEvents = db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE event_type = 'agent.updated'");
     expect(agentEvents.length).toBeGreaterThan(10);
     for (const e of agentEvents) {
       const p = JSON.parse(e.payload_json) as Record<string, unknown>;
       for (const k of M4_AGENT_KEYS) expect(p).not.toHaveProperty(k);
+      expect(p).not.toHaveProperty("reportServerName");
       expect(p.driver).toBe("codex");
     }
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE event_type LIKE 'runtime.%' AND event_type <> 'runtime.reconciled'")?.n).toBe(0);
@@ -153,9 +188,9 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   sc = next;
   await sc.settle();
 
-  // 迁移 007、008 跑过、读模型按事件重建了（投影版本 7）。
+  // 迁移 007～012 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

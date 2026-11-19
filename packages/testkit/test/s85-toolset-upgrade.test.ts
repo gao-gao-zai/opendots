@@ -4,6 +4,7 @@
 //   （工具集里有记忆工具、系统提示词里有记忆索引）；之后的压缩照常存记忆。
 // - C9 回归：DOT_WORK_MIN_TOOLSET = 2，第 2 版的会话照常能收总 Dot 的单、Dot 之间的消息、你的交接；
 //   第 1 版的会话这三样都拒绝（对照，说明闸门确实在 2）。
+import { TOOLSET_VERSION } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import { compactionsOf, replyAt, requestTools, setTrigger } from "../src/compaction-f2b.ts";
 import { Scenario, fauxSummary, lastBatchItems, promptSection, systemPromptText, type TurnScript } from "../src/index.ts";
@@ -87,9 +88,9 @@ test("场景 85：toolsetVersion=2 的会话第一次压缩跳过存记忆，新
   const [summaryReq] = faux.payloadsOf("summary_in_prefix");
   expect(requestTools(summaryReq!.context).some((t) => t.name.startsWith("memory_"))).toBe(false);
 
-  // 新会话是当前版本（第 4 版）：工具集里有记忆工具，系统提示词里有记忆索引
+  // 新会话是当前版本（里程碑 5 起是第 5 版）：工具集里有记忆工具，系统提示词里有记忆索引
   const v3 = sc.get("dotSessions", c1!.newSessionId!);
-  expect(v3.toolsetVersion).toBe(4);
+  expect(v3.toolsetVersion).toBe(TOOLSET_VERSION);
   expect(v3.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["memory_search", "memory_view", "memory_create", "memory_update", "memory_delete"]));
   expect(v3.systemPrompt).not.toBe(sc.get("dotSessions", v2).systemPrompt);
   expect(promptSection(v3.systemPrompt, "用户档案")).not.toBeNull();
@@ -113,7 +114,7 @@ test("场景 85：toolsetVersion=2 的会话第一次压缩跳过存记忆，新
   const flushes = faux.payloadsOf("memory_flush");
   expect(flushes).toHaveLength(1);
   expect(lastBatchItems(flushes[0]!.context).map((x) => x.kind)).toEqual(["compaction_flush"]);
-  expect(sc.get("dotSessions", all[1]!.newSessionId!).toolsetVersion).toBe(4);
+  expect(sc.get("dotSessions", all[1]!.newSessionId!).toolsetVersion).toBe(TOOLSET_VERSION);
 });
 
 test("场景 85（C9 回归）：第 2 版的会话照常能收总 Dot 的单、Dot 之间的消息、你的交接；第 1 版的会话都拒绝", async () => {

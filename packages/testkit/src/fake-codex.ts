@@ -17,6 +17,7 @@ import type {
   Report,
   RequestResponse,
   SteerResult,
+  TurnFailureKind,
 } from "@opendots/contracts";
 
 export const FAKE_CAPABILITIES: AgentCapabilities = {
@@ -234,7 +235,7 @@ export class FakeAgentSession implements AgentSession {
     }
   }
 
-  endTurn(status: "completed" | "interrupted" | "failed" = "completed", failure: { kind: "usage_limit" | "context" | "other"; message: string } | null = null): void {
+  endTurn(status: "completed" | "interrupted" | "failed" = "completed", failure: { kind: TurnFailureKind; message: string } | null = null): void {
     const turnId = this.activeTurnId;
     if (!turnId) return;
     this.activeTurnId = null;

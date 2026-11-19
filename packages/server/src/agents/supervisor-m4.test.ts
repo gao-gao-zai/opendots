@@ -355,6 +355,11 @@ describe("外部智能体开会话", () => {
     expect(di).not.toContain("submit_report");
     expect(di).toContain("【汇报】");
     expect(developerInstructionsFor("codex", true)).toBe(DEVELOPER_INSTRUCTIONS);
+    // 里程碑 5 之前开始的会话（reportServerName 是 opendots）：只把服务名换回去（m5-spec 5.10 第 1 点）
+    const legacy = developerInstructionsFor("codex", true, "opendots");
+    expect(legacy).toContain("必须调用 MCP 服务 opendots 的工具 submit_report");
+    expect(legacy).not.toContain("opendots_agent");
+    expect(legacy.replace("MCP 服务 opendots 的", "MCP 服务 opendots_agent 的")).toBe(DEVELOPER_INSTRUCTIONS);
   });
 });
 

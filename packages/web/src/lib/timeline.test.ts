@@ -27,6 +27,9 @@ function turn(id: string, ordinal: number): AgentTurn {
     completedAt: null,
     toolCalls: 0,
     repeat: null,
+    dotId: null,
+    workOrderId: null,
+    spend: null,
   };
 }
 

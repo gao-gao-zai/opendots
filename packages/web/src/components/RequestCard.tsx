@@ -537,6 +537,9 @@ export function requestSummary(r: Request): string {
       return "等你批准联网搜集";
     case "dot_proposal":
       return "等你决定要不要建新 Dot";
+    // 里程碑 5（m5-spec 7.3）：Dot 申请定时任务。卡片的批准（预填的 schedule.create）归 F 块。
+    case "schedule_request":
+      return "等你批准定时任务";
   }
 }
 

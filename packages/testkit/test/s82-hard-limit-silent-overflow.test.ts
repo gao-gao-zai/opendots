@@ -167,7 +167,7 @@ test("场景 82：窗口为 0 的模型：没有硬上限，按 warnAbsoluteToke
   const sc = s;
   const dot = sc.dotId;
   const web = await webClient(sc);
-  expect(sc.get("dots", dot).model.contextWindow).toBeNull();
+  expect(sc.get("dots", dot).model?.contextWindow).toBeNull();
   await setTrigger(sc, 40_000);
   const faux = sc.model.for(dot);
 

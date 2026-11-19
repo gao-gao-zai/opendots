@@ -65,6 +65,9 @@ export function makeAgent(over: Partial<Agent> = {}): Agent {
     capabilities: codexCapabilities(),
     stateDir: null,
     costUsd: null,
+    // M5 之前开始的会话（m5-spec 5.10 第 1 点）：样例沿用旧的汇报服务名。
+    reportServerName: "opendots",
+    createdViaTokenId: null,
     ...over,
   };
 }

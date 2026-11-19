@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
-import { selectChecks } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, selectChecks } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { noteTurnOutcome, settleReportStreak } from "../patrol.ts";
 import {
@@ -124,17 +124,19 @@ export function continuationText(d: Draft, a: Agent): string {
  * 开新会话的 agent.start（m4-spec 5.4）。Claude 的会话编号由决策函数在这里生成（d.newId，重放时不变），随效果下发，
  * 同时记成 nativeThreadId：进程起来之前编号就已经落库；开成功之前记为 nativeThreadPending，开失败了下一轮不恢复它。
  * ACP 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
+ * 新会话一律用新的汇报服务名 opendots_agent（m5-spec 5.10 第 1 点）；M5 之前开始的会话恢复时保留原名。
  * 返回要并进 Agent 的字段。
  */
 function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: string, text: string): Partial<Agent> {
+  const reportServerName = AGENT_MCP_SERVER_NAME;
   if (a.driver === "claude") {
     const raw = d.newId("agent");
     const sessionId = raw.slice(raw.indexOf("_") + 1);
     d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text, sessionId } });
-    return { nativeThreadId: sessionId, nativeThreadPending: true };
+    return { nativeThreadId: sessionId, nativeThreadPending: true, reportServerName };
   }
   d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text } });
-  return a.driver === "acp" ? { nativeThreadId: null } : {};
+  return a.driver === "acp" ? { nativeThreadId: null, reportServerName } : { reportServerName };
 }
 
 export function isPlatformWorktree(d: Draft, workspaceId: string): boolean {
@@ -166,6 +168,10 @@ export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: stri
     completedAt: null,
     toolCalls: 0,
     repeat: null,
+    // 里程碑 5（m5-spec 6.2）：花费按开始时的归属汇总；spend 由 agent.spend.record 写（C 块）。
+    dotId: a.dotId,
+    workOrderId: a.workOrderId,
+    spend: null,
   });
 }
 

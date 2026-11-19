@@ -30,6 +30,11 @@ export function reject(code: CommandRejected["code"], message: string, details?:
   throw new CommandRejected(code, message, details);
 }
 
+/** 里程碑 5 骨架的占位（m5-spec 第 14 节）：各块实现之前调到就抛错，错误信息写明归哪一块、哪个文件。 */
+export function notImplemented(what: string): never {
+  throw new Error(`not implemented in skeleton: ${what}`);
+}
+
 export function must<C extends Collection>(d: Draft, c: C, id: string, what: string = c): Entities[C] {
   const e = d.get(c, id);
   if (!e) reject("not_found", `${what} ${id} 不存在`);

@@ -52,6 +52,7 @@ function compaction(over: Partial<DotCompaction> = {}): DotCompaction {
     error: null,
     startedAt: AT,
     endedAt: AT,
+    by: "opendots",
     ...over,
   };
 }
