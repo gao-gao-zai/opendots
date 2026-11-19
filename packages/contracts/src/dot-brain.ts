@@ -124,7 +124,17 @@ export type DotBrainUsageQuality = "exact" | "estimate" | "replay";
 /** 驱动推给运行时的事件（m5-spec 2.4）。 */
 export type DotBrainEvent =
   | { type: "turn.started" }
-  | { type: "turn.ended"; status: "completed" | "interrupted" | "failed"; errorKind: TurnFailureKind | null; message: string | null }
+  | {
+      type: "turn.ended";
+      status: "completed" | "interrupted" | "failed";
+      errorKind: TurnFailureKind | null;
+      message: string | null;
+      /**
+       * 里程碑 5 B 块补充（可选）：这一轮的花费（美元），只有花费来源是 agent_reported 的驱动给（m5-spec 2.15：没走代理的 Claude
+       * 用 result 的 total_cost_usd 和上一轮的差值，驱动自己算好差值）。不给（undefined）或 null 时运行时不按它记花费。
+       */
+      costUsd?: number | null;
+    }
   | { type: "delivered"; handle: string }
   | { type: "item"; item: DotBrainItem }
   | {
