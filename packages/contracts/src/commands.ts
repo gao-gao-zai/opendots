@@ -696,9 +696,14 @@ export const CommandBody = z.discriminatedUnion("type", [
   /** 记下（或补记）模式和 keyId，reason 见 VaultState。 */
   cmd("vault.record", z.object({ keyId: S.nullable(), mode: E.VaultMode, reason: S })),
   cmd("vault.unlocked", z.object({ failedAttempts: z.number().int().nonnegative() })),
+  /** 已解锁时验现在的口令（改口令、切回默认、轮换）连错满 5 次（9.10）：马上发系统通知。锁定时的随 vault.unlocked 发。 */
+  cmd("vault.passphrase_failures", z.object({ failedAttempts: z.number().int().positive() })),
   // ---- 数据目录（m5-spec 第 10 节），平台内部 ----
   /**
    * 第一次记下数据目录（from 为 null）；搬家后（from 是旧目录，带 moveId）；旧目录删了（deletedMoveId）。
+   * 搬家后的善后（m5-spec 10.5 第 4、7 点）由平台在提交之前做完，结果随这条命令带进来（E 块加的两项，老写法照样认）：
+   * repairFailures 是 git worktree repair 没修好的工作区（标"有问题"、发 workspace_repair_failed）；
+   * reinstallRuntimeIds 是用 uv 装在数据目录里、要重新安装的条目（发 runtime_reinstall_needed）。
    */
   cmd(
     "data_dir.record",
@@ -707,6 +712,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       from: S.nullable().default(null),
       moveId: S.nullable().default(null),
       deletedMoveId: S.nullable().default(null),
+      repairFailures: z.array(z.object({ workspaceId: S, message: S })).default([]),
+      reinstallRuntimeIds: z.array(S).default([]),
     }),
   ),
   cmd("account.limit_expired", z.object({ accountId: S, limitedUntil: S })),

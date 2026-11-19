@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 时钟、编号、数据目录、输出增量的发布（server 的几样基础设施）。
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ID_PREFIX, type IdKind } from "@opendots/contracts";
 import type { Clock, IdGen, OutputChunk, OutputFeed, Paths } from "../types.ts";
@@ -66,8 +66,17 @@ export function resolvePaths(dataDir = process.env.OPENDOTS_DATA_DIR || defaultD
   };
 }
 
-export function ensurePaths(p: Paths): void {
+export function ensurePaths(p: Paths, platform: NodeJS.Platform = process.platform): void {
   mkdirSync(p.dataDir, { recursive: true, mode: 0o700 });
+  // 已经有的数据目录（比如搬到你事先建好的目录里，审查 E2-R1）也改成只给自己读写：mkdir 不改已经存在的目录。
+  // 改不了的（不是自己的目录）照常往下走，拿实例锁、开库时会报出来。
+  if (platform !== "win32") {
+    try {
+      if ((statSync(p.dataDir).mode & 0o777) !== 0o700) chmodSync(p.dataDir, 0o700);
+    } catch {
+      // 见上
+    }
+  }
   for (const d of [p.worktreesDir, p.outputsDir, p.reportsDir, p.emptyHooksDir, p.logsDir]) mkdirSync(d, { recursive: true });
   // 记忆仓库只给 Dot 看（m3-spec 3.2），和数据目录一样只给自己读写。
   mkdirSync(p.memoryDir, { recursive: true, mode: 0o700 });

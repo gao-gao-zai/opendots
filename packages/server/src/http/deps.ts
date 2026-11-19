@@ -2,6 +2,7 @@
 // HTTP 层的依赖（由 main.ts 接起来）。
 import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type { ExternalDots } from "../dot/external.ts";
+import type { DataDirService } from "../runtime/data-dir/service.ts";
 import type {
   Clock,
   CommandSink,
@@ -17,6 +18,7 @@ import type { AgentModelUsage } from "../proxy/server.ts";
 import type { ApiTokenService } from "./api-tokens.ts";
 import type { PairingManager } from "./auth.ts";
 import type { Scheduler } from "./sse.ts";
+import type { VaultControl } from "./vault.ts";
 
 /** 只记方法和路径，不记查询串（配对码在查询串里，7.4）。 */
 export interface HttpLogger {
@@ -129,10 +131,17 @@ export interface HttpAppDeps {
   /** SSE 心跳用的定时器（测试注入）。 */
   scheduler?: Scheduler;
   // ---- 里程碑 5（m5-spec 第 14 节）：各块的接线，app.ts 接上；不给时当成没有。 ----
-  /** 服务的关口（m5-spec 10.8）：不给时是 open。骨架只处理 open，别的状态怎么挡由 E 块写。 */
+  /** 服务的关口（m5-spec 10.8，http/gate.ts）：不给时是 open。 */
   gate?: () => Gate;
+  /** 密钥库正在切换（m5-spec 9.7）：写入、删除密钥回 409。不给时当不在切换。 */
+  vaultBusy?: () => boolean;
+  /** 密钥库的网页接口（E 块，http/vault.ts）：不给时 /api/v1/vault/** 回 404。 */
+  vaultControl?: VaultControl;
+
   /** 外部大脑的 Dot（A 块，dot/external.ts）：GET /api/dots/:id/brain 读它。 */
   externalDots?: ExternalDots;
   /** 令牌在服务端的部分（D 块，http/api-tokens.ts）。 */
   apiTokens?: ApiTokenService;
+  /** 数据目录的现状、检查、搬家、确认搬家、删旧目录（E 块，runtime/data-dir/service.ts、http/data-dir.ts）。不给时这些路由 404。 */
+  dataDir?: DataDirService;
 }

@@ -3,6 +3,7 @@
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
 import { AGENT_MCP_SERVER_NAME, selectChecks } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
+import { relocationNote } from "./data-dir.ts";
 import { noteTurnOutcome, settleReportStreak } from "../patrol.ts";
 import {
   agentAttrs,
@@ -209,7 +210,9 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   // 或者 Claude 预先定下的会话编号还没真开起来过（上次开会话失败，5.4）。开新会话，附上接续说明。
   const thread = a.nativeThreadId && !a.nativeThreadPending ? a.nativeThreadId : null;
   const continuation = !loaded && !fresh && a.driver !== "codex" && (!thread || !a.capabilities.sessions.resumable);
-  const parts = [fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, prefix, answers.text, outboxText(a.outbox)].filter(
+  // 数据目录搬过家、还没告诉过它的（m5-spec 10.5 第 4、5 点，handlers/data-dir.ts）：接在接续说明后面、别的消息前面。
+  const moved = fresh ? null : relocationNote(d, a);
+  const parts = [fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, moved, prefix, answers.text, outboxText(a.outbox)].filter(
     (x): x is string => !!x && x.length > 0,
   );
   const text = parts.join("\n\n") || "请继续。";

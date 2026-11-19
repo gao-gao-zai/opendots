@@ -52,7 +52,7 @@ export function createLocalToolProvider(opts: LocalToolProviderOptions): InfoToo
       ...opts.denyRead(),
       ...extraDenyPaths({ home: opts.home, env, platform }),
       masterKeyConfigDir({ home: opts.home, env, platform }),
-      ...(opts.masterKeyFile ? [opts.masterKeyFile] : []),
+      ...(opts.masterKeyFile ? [opts.masterKeyFile, `${opts.masterKeyFile}.next`] : []),
     ];
     let guard: LocalGuard;
     try {
