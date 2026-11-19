@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 5 A 块的决策函数（m5-spec 2.1、2.2、2.11、2.12、13.1）：外部大脑的 Dot（建、改、换大脑的接替）、会话绑定和代数、
 // 不在轮次里的读数、主动压缩（native）的收尾和补发、对方自己压缩、压缩后第一条真实读数、接替出来的新会话。
-import { CODEX_RUNTIME_ID, TOOLSET_VERSION, type CommandBodyInput, type DotSession } from "@opendots/contracts";
+import { CLIENT_COMMAND_SCOPE, CODEX_RUNTIME_ID, TOOLSET_VERSION, ids, type CommandBodyInput, type CommandType, type DotSession } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { Draft } from "../src/draft.ts";
 import { brainNeedsHandover } from "../src/handlers/dot.ts";
@@ -485,6 +485,73 @@ describe("额度用完和自带工具的暂停（dot.pause、dot.limit_resume_du
     const n = notificationsOf(s, "dot_builtin_tool");
     expect(n).toHaveLength(1);
     expect(n[0]!.title).toContain("Codex 自带的 commandExecution 工具被调用了");
+  });
+});
+
+describe("外部程序（actor=client）不能发 A 块的平台内部命令（m5-spec 5.4、5.6）", () => {
+  /** A 块新加的、只由平台（运行时、定时器）提交的命令，加上外部大脑的运行时用到的几条老命令。 */
+  const INTERNAL: CommandType[] = [
+    "dot.session.bind",
+    "dot.session.usage",
+    "dot.compaction.native_completed",
+    "dot.limit_resume_due",
+    "dot.turn.record",
+    "dot.message.append",
+    "dot.session.rotated",
+    "dot.compaction.update",
+    "dot.compaction.fail",
+    "runtime.probe_result",
+  ];
+
+  function adminToken(s: CoreSim): string {
+    const r = s.run("user", { type: "api_token.create", payload: { name: "A 块", scope: "admin", expiresAt: null } } as CommandBodyInput);
+    const id = (r.result as { tokenId: string }).tokenId;
+    s.run("client", { type: "api_token.claim", payload: { tokenId: id, tokenHash: "a".repeat(64) } } as CommandBodyInput, ids.apiTokenClaim(id));
+    return id;
+  }
+
+  it("都不在 CLIENT_COMMAND_SCOPE 里；管理档令牌发也是 forbidden（\"这件事只能在网页上做\"），Dot 的状态不变", () => {
+    for (const t of INTERNAL) expect(CLIENT_COMMAND_SCOPE[t], t).toBeUndefined();
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    const sessionId = sessionOf(s, dotId).id;
+    const token = adminToken(s);
+    let n = 0;
+    const asClient = (body: unknown) => s.try("client", body as CommandBodyInput, ids.clientApiCommand(token, `a${++n}`));
+    const until = "2026-01-01T05:00:00.000Z";
+    const bodies: CommandBodyInput[] = [
+      { type: "dot.session.bind", payload: { dotId, sessionId, brainGeneration: 9, baseOverheadTokens: 1 } },
+      { type: "dot.session.usage", payload: { dotId, sessionId, contextTokens: 999_999, quality: "exact" } },
+      { type: "dot.compaction.native_completed", payload: { dotId, sessionId } },
+      { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } },
+    ] as CommandBodyInput[];
+    const before = { dot: s.get("dots", dotId), session: sessionOf(s, dotId) };
+    for (const b of bodies) expect(asClient(b), b.type).toMatchObject({ ok: false, code: "forbidden", message: "这件事只能在网页上做" });
+    expect(s.get("dots", dotId)).toEqual(before.dot);
+    expect(sessionOf(s, dotId)).toEqual(before.session);
+    // 额度暂停的到点恢复：网页（actor=user）、Dot 也不行，只有定时器。
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "account_limit", resumesAt: until } } as CommandBodyInput);
+    expect(asClient({ type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } })).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.try("user", { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } } as CommandBodyInput)).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "account_limit" });
+    // 外部程序的暂停只能是 reason=user（路由固定的字段）：不能冒充额度用完、自带工具的暂停。
+    s.run("user", { type: "dot.resume", payload: { dotId } } as CommandBodyInput);
+    for (const reason of ["account_limit", "builtin_tool"]) {
+      expect(asClient({ type: "dot.pause", payload: { dotId, reason, resumesAt: until, builtinTool: "exec" } }), reason).toMatchObject({ ok: false, code: "forbidden" });
+    }
+    expect(asClient({ type: "dot.pause", payload: { dotId, reason: "user" } })).toMatchObject({ ok: true });
+  });
+
+  it("D-308 的勾选：外部程序不能勾上，收回可以（核对不过也行）", () => {
+    const s = new CoreSim();
+    codexReady(s, toolCheck({ ok: false, message: "多出来的工具：exec" }));
+    const ack = { ...CODEX, readOnlyCommandsAck: true };
+    const dotId = (s.run("user", { type: "dot.create", payload: { name: "codex 总管", charter: "统筹", role: "chief", model: null, brain: ack } } as CommandBodyInput).result as { dotId: string }).dotId;
+    const token = adminToken(s);
+    expect(s.try("client", { type: "dot.update", payload: { dotId, brain: { ...CODEX, readOnlyCommandsAck: false } } } as CommandBodyInput, ids.clientApiCommand(token, "w1"))).toMatchObject({ ok: true });
+    expect(s.get("dots", dotId).brain).toMatchObject({ readOnlyCommandsAck: false });
+    expect(s.try("client", { type: "dot.update", payload: { dotId, brain: ack } } as CommandBodyInput, ids.clientApiCommand(token, "w2"))).toMatchObject({ ok: false, code: "forbidden" });
   });
 });
 
