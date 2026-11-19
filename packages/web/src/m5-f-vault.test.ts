@@ -23,6 +23,7 @@ import {
   vaultText,
   enableReplaceText,
   rotateLeakText,
+  RENAME_PENDING_REASON,
 } from "./pages/settings/vault.ts";
 import { VaultSettings } from "./pages/settings/VaultSettings.tsx";
 import { passVault as passMode, stored, vaultInfo } from "./test/fixtures.ts";
@@ -79,6 +80,23 @@ describe("四个按钮能不能点", () => {
     const bad = vaultInfo({ undecryptable: ["OLD_KEY"] });
     expect(vaultActionState(bad, "rotate").reason).toContain("删掉或重新录入");
     expect(vaultActionState(bad, "enable").enabled).toBe(false);
+  });
+
+  it("锁定时先说模式（审查 F-10）：切到口令模式写“已经是口令模式”，不写“先解锁”；能做的才写先解锁", () => {
+    const locked = passMode({ state: "locked" });
+    expect(vaultActionState(locked, "enable").reason).toBe("已经是口令模式");
+    for (const a of ["change", "disable", "rotate"] as const) expect(vaultActionState(locked, a).reason).toBe("已锁定：先输入口令解锁");
+    // 正在切换时：默认模式下改口令照样说没有口令
+    expect(vaultActionState(vaultInfo({ state: "busy" }), "change").reason).toBe("现在是默认模式，没有口令");
+  });
+
+  it("主密钥文件上次没换成（审查 F-07）：能做的三个都置灰，原因写重启以后才能再切换", () => {
+    const v = vaultInfo({ renamePending: true });
+    expect(vaultActionState(v, "enable")).toEqual({ enabled: false, reason: RENAME_PENDING_REASON });
+    expect(vaultActionState(v, "rotate")).toEqual({ enabled: false, reason: RENAME_PENDING_REASON });
+    expect(RENAME_PENDING_REASON).toContain("重启 OpenDots");
+    const p = passMode({ renamePending: true });
+    for (const a of ["change", "disable", "rotate"] as const) expect(vaultActionState(p, a)).toEqual({ enabled: false, reason: RENAME_PENDING_REASON });
   });
 });
 
@@ -156,6 +174,12 @@ describe("设置 → 密钥库", () => {
     expect(out).not.toContain("0123456789abcdef");
   });
 
+  it("切回默认模式以后，不再显示上次启动的口令错误次数（审查 F-10：默认模式启动不用输口令）", () => {
+    const out = render(vaultInfo({ lastUnlockFailedAttempts: 3 }));
+    expect(out).not.toContain("口令错误");
+    expect(out).not.toContain("上次启动时");
+  });
+
   it("口令模式：参数、上次启动的口令错误次数、离线猜的说明、还没换的密钥", () => {
     const out = render(passMode({ lastUnlockFailedAttempts: 2, notReplaced: ["OPENAI_KEY", "TAVILY_KEY"] }));
     expect(out).toContain("口令模式");
@@ -199,6 +223,10 @@ describe("设置 → 密钥库", () => {
     const out = render(vaultInfo({ notice: "上次的切换没有完成：口令和模式都还是原来的", renamePending: true, undecryptable: ["OLD"] }));
     expect(out).toContain("上次的切换没有完成");
     expect(out).toContain("下次启动时会再换一次文件");
+    expect(out).toContain("要再切换，先重启 OpenDots");
+    expect(out).toContain("杀毒软件");
+    // 四个按钮都置灰（默认模式下改口令、切回默认本来就灰）
+    expect(out.match(/<button[^>]*disabled=""[^>]*>/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
     expect(out).toContain("这些密钥用现在的主密钥解不开：OLD");
   });
 });

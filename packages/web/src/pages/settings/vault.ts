@@ -98,14 +98,25 @@ export const actionText: Record<VaultAction, { label: string; desc: string }> = 
   },
 };
 
+/** 主密钥文件上次没换成时，四个按钮置灰的原因。 */
+export const RENAME_PENDING_REASON = "主密钥文件上次没换成：重启 OpenDots 以后才能再切换";
+
+/** 主密钥文件没换成时的提示（9.7 第 5 步：改名重试几次都不成功，多半是文件被别的程序占着）。 */
+export const RENAME_PENDING_NOTICE =
+  "主密钥文件没换成：现在用的已经是新的主密钥，照常运行；下次启动时会再换一次文件。要再切换，先重启 OpenDots。" +
+  "多半是文件被别的程序（比如杀毒软件）占着，重启前可以先把它关掉或者把数据目录加进白名单。";
+
 /** 每个按钮能不能点；不能点时 reason 写原因和下一步。 */
 export function vaultActionState(v: VaultInfo, action: VaultAction): { enabled: boolean; reason: string | null } {
   const no = (reason: string) => ({ enabled: false, reason });
-  if (v.state === "locked") return no("已锁定：先输入口令解锁");
-  if (v.state === "busy") return no("密钥库正在切换，稍后再试");
-  // 模式不对的先说（默认模式下"改口令"就是没有口令，和 Argon2 无关）
+  // 模式不对的先说（审查 F-10）：锁定时一定是口令模式，"切到口令模式"解锁以后也做不了，不写"先解锁"；
+  // 默认模式下"改口令"就是没有口令，和 Argon2 无关
   if (action === "enable" && v.mode === "passphrase") return no("已经是口令模式");
   if ((action === "change" || action === "disable") && v.mode === "default") return no("现在是默认模式，没有口令");
+  if (v.state === "locked") return no("已锁定：先输入口令解锁");
+  if (v.state === "busy") return no("密钥库正在切换，稍后再试");
+  // 主密钥文件上次没换成（9.7 第 5 步），服务端在重启之前拒绝一切切换（审查 F-07）
+  if (v.renamePending) return no(RENAME_PENDING_REASON);
   const needsArgon = action !== "rotate" || v.mode === "passphrase";
   if (needsArgon && v.argon2Supported === false) return no("这个 Node 不支持 Argon2（编译时用的 OpenSSL 低于 3.2）：换成 Node 官方的安装包才能用口令模式");
   if ((action === "enable" || action === "rotate") && v.undecryptable.length > 0) {

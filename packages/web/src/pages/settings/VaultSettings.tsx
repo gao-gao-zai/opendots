@@ -27,6 +27,7 @@ import {
   newPassphraseOk,
   newPassphraseProblem,
   passphraseErrorText,
+  RENAME_PENDING_NOTICE,
   rotateLeakText,
   vaultActionState,
   vaultText,
@@ -180,7 +181,7 @@ function VaultNotices({ v }: { v: VaultInfo }) {
   return (
     <>
       {v.notice && <p className="notice">{v.notice}</p>}
-      {v.renamePending && <p className="notice">主密钥文件没换成：现在用的已经是新的主密钥，照常运行；下次启动时会再换一次文件。</p>}
+      {v.renamePending && <p className="notice">{RENAME_PENDING_NOTICE}</p>}
       {v.undecryptable.length > 0 && (
         <p className="notice danger">
           这些密钥用现在的主密钥解不开：{v.undecryptable.join("、")}。到<a href={links.settings("providers")}>供应商和密钥</a>里删掉或重新录入；之前不能轮换，也不能切到口令模式。
@@ -196,7 +197,8 @@ export function VaultSettings() {
   if (vault.isPending) return <Loading />;
   if (vault.error) return <ErrorBox error={vault.error} />;
   const v = vault.data;
-  const last = lastAttemptsText(v.lastUnlockFailedAttempts);
+  // 口令错误次数只在口令模式下有意义：切回默认模式以后，启动不用输口令（审查 F-10）
+  const last = v.mode === "passphrase" ? lastAttemptsText(v.lastUnlockFailedAttempts) : null;
   const kdf = kdfText(v.kdf);
   return (
     <>
