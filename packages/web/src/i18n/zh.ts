@@ -931,6 +931,8 @@ export const notifyText = {
   section: "通知",
   /** 第 8.5 节，照原话写。 */
   honest: "只有开着 OpenDots 网页（在后台标签也行）时才会弹出；关掉网页，或浏览器把标签休眠了，就收不到。不开网页也能收到的通知要等托盘程序。",
+  browserTitle: "这个浏览器",
+  browserHint: "权限是浏览器按地址给的：别的浏览器、别的地址要各开一次。",
   enable: "开启系统通知",
   permissionLabel: "系统通知",
   permission: {
@@ -940,12 +942,13 @@ export const notifyText = {
     unsupported: "这个浏览器不支持",
   },
   deniedHint: "浏览器已经拒绝了这个网页的通知。要改，去浏览器的网站设置里把这个地址的通知改成允许，再回来刷新。",
+  unsupportedHint: "这个浏览器没有网页通知（Notification）。页面在前台时照样有页内提示和标题计数。",
   defaultHint: "点按钮后浏览器会问你一次。",
   grantedHint: "这个浏览器会弹系统通知。别的浏览器、别的地址要各开一次。",
   insecure: (port: string) =>
     `这个地址不是安全上下文，浏览器不给弹通知。改用 http://127.0.0.1:${port} 或 http://localhost:${port} 打开；这两个算两个地址，权限要各开一次。`,
   categoriesTitle: "弹哪些",
-  categoriesHint: "存在服务端，所有浏览器共用。",
+  categoriesHint: "存在服务端，所有浏览器共用。只弹事件流连上之后新出现的，打开网页前就有的不弹。",
   categories: {
     pendingRequests: ["待你处理", "收件箱里新出现的待处理请求，和侧栏的计数一样算"],
     dotQuestion: ["Dot 提问", "Dot 向你提的问题"],
@@ -970,6 +973,7 @@ export const notifyText = {
   },
   vaultLockedBody: "口令模式下开机后要先解锁，Dot、Agent 和定时任务才会跑。",
   agentTurnBody: (agent: string, status: string) => `${agent}：${status}`,
+  titleNote: "不管开没开系统通知，网页的标题前都会写上待你处理的请求数加需要注意的未读通知数，图标上加一个红点。",
   toastClose: "关闭提示",
   toastRegion: "页内提示",
 } as const;

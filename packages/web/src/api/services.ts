@@ -11,6 +11,7 @@ import type { Store } from "../lib/store.ts";
 import { API_BASE, createApiClient } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import { applyCacheOps, planCacheOps } from "./cacheUpdates.ts";
+import { qk } from "./keys.ts";
 import { LiveEvents } from "./eventStream.ts";
 import { OutputStore } from "./outputStore.ts";
 
@@ -23,7 +24,7 @@ export interface Services {
   queryClient: QueryClient;
   /** 系统通知器（m5-spec 第 8 节）。 */
   notifier?: Notifier;
-  /** 页内提示（前台时不弹系统通知，只在页面右下角提示）。 */
+  /** 页内提示（前台时不弹系统通知，只在页面右下角提示，components/Toasts.tsx）。 */
   toasts?: ToastStore;
 }
 
@@ -51,8 +52,9 @@ export function createBrowserServices(queryClient: QueryClient): Services {
       clearTimeout: (h) => window.clearTimeout(h as number),
     },
     onEvent: (event) => {
-      applyCacheOps(queryClient, planCacheOps(event));
+      // 通知器先看：它要知道这一条在事件来之前是不是已经在缓存里了（只弹新出现的）
       notifier?.handleEvent(event);
+      applyCacheOps(queryClient, planCacheOps(event));
     },
     onOutput: (frame) => output.append(frame),
     onResync: () => void queryClient.invalidateQueries(),
@@ -67,5 +69,15 @@ export function createBrowserServices(queryClient: QueryClient): Services {
     },
   });
   notifier = createBrowserNotifier(queryClient, () => live.isLive(), toasts);
+  // 断线重连回到 live（比如服务重启过）：关口可能变了（口令模式重启后是 locked），重新拉 GET /system，
+  // App 的 useGateNotice 看到变成 locked 时弹"密钥库已锁定"（第 8.2 节）。第一次 live 由 onFirstSync 整个重拉。
+  let wasLive = false;
+  let prevState = live.status.get().state;
+  live.status.subscribe(() => {
+    const state = live.status.get().state;
+    if (state === "live" && prevState !== "live" && wasLive) void queryClient.invalidateQueries({ queryKey: qk.system() });
+    if (state === "live") wasLive = true;
+    prevState = state;
+  });
   return { api, live, output, unauthorized, queryClient, notifier, toasts };
 }

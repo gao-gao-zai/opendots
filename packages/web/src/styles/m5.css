@@ -1,8 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * 里程碑 5 的网页（m5-spec 11.2、第 8 节）：页内提示、令牌页、花费卡、定时任务页、大脑卡片、密钥库、数据目录、
- * 解锁卡片和只读横幅。照 base.css 的规矩：平面、颜色只表达状态、只用 400 和 700 两档字重。
+ * 里程碑 5 的网页（m5-spec 11.2、第 8 节）：页内提示、通知设置、API 令牌页、Dot 的大脑。
+ * 照 base.css 的规矩：平面、颜色只表达状态、只用 400 和 700 两档字重。
  */
 
 /* ============ 页内提示（components/Toasts.tsx） ============ */
-.toasts { position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 60; display: grid; gap: var(--sp-2); width: min(360px, 100vw - 32px);
+.toasts {
+  position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 60;
+  display: grid; gap: var(--sp-2);
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  padding: 10px 8px 10px 14px;
+  border: 1px solid var(--border); border-radius: var(--r-lg);
+  background: var(--bg-raised); box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+.toast-main { flex: 1; min-width: 0; display: grid; gap: 2px; color: var(--text); text-decoration: none; }
+.toast-main:hover .toast-title { text-decoration: underline; }
+.toast-title { font-size: var(--fs-base); font-weight: 700; overflow-wrap: anywhere; }
+.toast-body { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+
+/* ============ 设置 → 通知 ============ */
+.notify-perm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.notify-perm .st-label { font-size: var(--fs-sm); color: var(--text-2); }
