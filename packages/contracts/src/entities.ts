@@ -656,6 +656,12 @@ export const AgentSpend = z.object({
   priceRef: z.string().nullable(),
   /** 这一轮正常结束时记的为 true。 */
   complete: z.boolean(),
+  /**
+   * 这一轮里单价未知的模型（m5-spec 6.8；审查 C-MONEY-3）：同一轮里有的模型有单价、有的没有时，有单价的照常算进 costUsd，
+   * 没单价的记在这里（每个模型通知一次 price_unknown，网页标"单价未知"）。整轮都没单价时 costUsd 为 null，这里列出读到的模型。
+   * 没有这个字段或为空：都查到了单价（或者读不出模型名）。
+   */
+  unpricedModels: z.array(z.string()).optional(),
 });
 export type AgentSpend = z.infer<typeof AgentSpend>;
 

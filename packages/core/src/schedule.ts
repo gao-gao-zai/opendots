@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
-import { accountIdFor, type Agent } from "@opendots/contracts";
-import { dotCostOnDay, localDayRange } from "./cost.ts";
+import { WORK_ORDER_TERMINAL, accountIdFor, type Agent } from "@opendots/contracts";
+import { agentMetered, anyCapConfigured, capStatus, totalCapStatus } from "./cost.ts";
 import type { Draft } from "./draft.ts";
+import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
 import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
@@ -10,12 +11,65 @@ import { MERGE_ACTIVE, startMerge } from "./handlers/workspace.ts";
 
 type Blocker = NonNullable<Agent["queuedReason"]>;
 
-function blocker(d: Draft, a: Agent): Blocker | null {
+/**
+ * 花费上限、任务单预算（m5-spec 6.5、6.7）：同一遍调度里，每个 Dot（没有 Dot 的算一个"平台"）、每张任务单只求一次和。
+ * "今天""这个月"用命令的时间（d.now）换算，不读时钟。没设任何上限、预算时一次查询都不做（不变量 16）。
+ */
+interface CostMemo {
+  capped(dotId: string | null): boolean;
+  woReached(workOrderId: string): boolean;
+}
+
+function costMemo(d: Draft): CostMemo {
+  const nowMs = Date.parse(d.now);
+  const caps = new Map<string, boolean>();
+  const wos = new Map<string, boolean>();
+  return {
+    capped(dotId) {
+      const key = dotId ?? "";
+      let v = caps.get(key);
+      if (v === undefined) {
+        v = dotId ? capStatus(d, dotId, nowMs) !== null : totalCapStatus(d, nowMs) !== null;
+        caps.set(key, v);
+      }
+      return v;
+    },
+    woReached(id) {
+      let v = wos.get(id);
+      if (v === undefined) {
+        v = workOrderBudgetReached(d, id);
+        wos.set(id, v);
+      }
+      return v;
+    },
+  };
+}
+
+/**
+ * 有计量的 Agent 被花费上限挡住（cost_cap）或者任务单预算到了（work_order_budget）：新派出、新一轮、发消息都排队，不丢、不转 failed。
+ * 不计量的（订阅、登录方式不明）不受影响。
+ */
+function costBlocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
+  const settings = d.settings();
+  const dot = a.dotId ? d.get("dots", a.dotId) : null;
+  const capOn = anyCapConfigured(settings, dot);
+  const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
+  const woOn = !!wo && wo.budget.costUsd !== null && !WORK_ORDER_TERMINAL.includes(wo.status);
+  if (!capOn && !woOn) return null;
+  if (!agentMetered(d, a, d.now)) return null;
+  if (capOn && memo.capped(a.dotId)) return "cost_cap";
+  if (woOn && memo.woReached(wo.id)) return "work_order_budget";
+  return null;
+}
+
+function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
   const ws = d.get("workspaces", a.workspaceId);
   if (!ws || ws.status !== "ready") return "workspace_not_ready";
   // 只挡同一个条目的 Agent（m4-spec 2.4）：账号按 Agent 所在的条目算。
   if (accountLimited(d, accountIdFor(a.runtimeId))) return "account_limited";
+  const cost = costBlocker(d, a, memo);
+  if (cost) return cost;
   if (freeSlots(d) <= 0) return "concurrency";
   if (!writeLockFree(d, a)) return "write_lock";
   return null;
@@ -27,6 +81,7 @@ function hasSomethingToSend(a: Agent): boolean {
 
 /** 名额、写锁都满足时启动；先来先启动（D-150）。 */
 function startAgents(d: Draft): void {
+  const memo = costMemo(d);
   const queued = d.find("agents", { status: "queued" }, { orderBy: "queuedAt" });
   const resting = d
     .find("agents", { status: ["idle", "completed", "interrupted", "failed", "stopped"] })
@@ -44,7 +99,7 @@ function startAgents(d: Draft): void {
       setAgent(d, a.id, { status: a.queuedFrom ?? "idle", queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
       continue;
     }
-    const b = blocker(d, a);
+    const b = blocker(d, a, memo);
     if (b) {
       if (a.status === "queued") {
         if (a.queuedReason !== b) setAgent(d, a.id, { queuedReason: b });
@@ -110,48 +165,28 @@ function startMerges(d: Draft): void {
 
 /**
  * 排队的信息搜集任务（m2-spec 2.4、4.6）：按 createdAt 先来先启动，在跑的不超过 settings.info.maxConcurrent，
- * 和 Codex 的名额分开计（D-61）。发起它的 Dot 暂停（含日花费到上限的自动暂停，3.7）或出错时不启动，
+ * 和 Codex 的名额分开计（D-61）。发起它的 Dot 暂停（含花费到上限的自动暂停）或出错时不启动，
  * 跳过它、照样启动后面别的 Dot 的；等它恢复，下一条命令再看。
- * 设了日花费上限、这个 Dot 今天已经花到上限的也不启动（3.7）：自动暂停要等 DotRuntime 提交，崩溃重启前没来得及暂停、
- * 或者 Dot 正在跑一轮（这时不当场暂停）的，排着的任务也不会先跑起来。留在 queued，等你恢复它或者第二天。
+ * 这个 Dot 到了花费上限（日、月、总三种，m5-spec 6.5，core/cost.ts 的 capStatus）的也不启动：自动暂停要等服务端提交，
+ * 崩溃重启前没来得及暂停、或者 Dot 正在跑一轮（这时不当场暂停）的，排着的任务也不会先跑起来。留在 queued，
+ * 等你放行、调高上限，或者下一个周期（budget_period）。
  * 这里只挡住，不暂停（决策函数里不知道 Dot 是不是正在跑一轮）；"暂停并通知你"由 server 那边补上，和挡住成对
- * （第三轮审查 core-cap-1）：DotRuntime 这一轮花到上限时（抽水结束）、名额空出来时、改了设置时、启动对齐之后，
- * 有排着的任务的 Dot 查一次日花费，到了就提交 dot.pause(daily_cost)（见 server 的 DotRuntime.noteInfoCost）。
+ * （第三轮审查 core-cap-1；DotRuntime.noteInfoCost、proxy/spend.ts 的 SpendService）。
+ * 同一遍里每个 Dot 只算一次：这一遍启动的任务还没有用量，不改变结果。没设上限的不求和；用到时才算。
  */
 function startInfoTasks(d: Draft): void {
   const max = d.settings().info.maxConcurrent;
   let running = d.find("infoTasks", { status: "running" }).length;
   if (running >= max) return;
-  const atCap = dailyCostCap(d);
+  const memo = costMemo(d);
   for (const t of d.find("infoTasks", { status: "queued" }, { orderBy: "createdAt" })) {
     if (running >= max) return;
     const dot = d.get("dots", t.dotId);
     if (!dot || dot.status === "paused" || dot.status === "error") continue;
-    if (atCap(dot.id)) continue;
+    if (anyCapConfigured(d.settings(), dot) && memo.capped(dot.id)) continue;
     startInfoTask(d, t.id);
     running++;
   }
-}
-
-/**
- * 某个 Dot 今天的花费到没到 settings.runaway.dailyCostUsd（3.7）。和 DotRuntime 的 costToday 用同一个 dotCostOnDay，
- * "今天"用命令的时间（d.now）换算成本地 0 点到次日 0 点，不读时钟；在跑的那一轮还没记下的花费这里看不到，
- * 由 DotRuntime 发下一次请求前自己查。没设上限的不算。同一遍里每个 Dot 只算一次：这一遍启动的任务还没有用量，不改变结果。
- * 只对花费求和（StateView.sum，第三轮审查 storage-1），不读出行；用到时才算：没有空名额时、Dot 暂停或出错时都不求和。
- */
-function dailyCostCap(d: Draft): (dotId: string) => boolean {
-  const daily = d.settings().runaway.dailyCostUsd;
-  if (daily === null) return () => false;
-  const today = localDayRange(Date.parse(d.now));
-  const seen = new Map<string, boolean>();
-  return (dotId) => {
-    let hit = seen.get(dotId);
-    if (hit === undefined) {
-      hit = dotCostOnDay(d, dotId, today) >= daily;
-      seen.set(dotId, hit);
-    }
-    return hit;
-  };
 }
 
 export function schedule(d: Draft): void {

@@ -71,11 +71,13 @@ describe("场景 63：信息搜集的花费", () => {
     expect(dot.pauseReason).toBe("daily_cost");
     expect(k + sc.info.task(a).usage.costUsd).toBeGreaterThanOrEqual(cap);
     expect(sc.info.task(a).status).toBe("running");
-    const notes = sc.find("notifications", { kind: "dot_auto_paused" });
+    const notes = sc.find("notifications", { kind: "budget_reached" });
     expect(notes).toHaveLength(1);
     expect(notes[0]!.dotId).toBe(p);
-    expect(notes[0]!.title).toBe("小点 已自动暂停");
-    expect(notes[0]!.body).toBe("今天的花费达到上限（失控保护，3.7）。检查对话后可以恢复。");
+    // 花费上限的暂停发 budget_reached（m5-spec 6.5）：写明哪个 Dot、今天的上限、已暂停。
+    expect(notes[0]!.title).toBe("小点 的花费到了上限");
+    expect(notes[0]!.body).toContain("「小点」今天的花费到了上限");
+    expect(notes[0]!.body).toContain(`已暂停 ${p}`);
 
     // 甲做完、名额空出来：小点排着的乙不启动；排在乙后面的、别的 Dot 的丙照常启动。
     holdA.release("甲的结论：betaa 是 1.3.0");
@@ -90,7 +92,7 @@ describe("场景 63：信息搜集的花费", () => {
     expect(sc.info.task(c.infoTaskId).usage.costUsd).toBeLessThan(cap);
     expect(sc.get("dots", q).status).toBe("idle");
     // 甲后来的用量更新不会再暂停、再通知一次；暂停的小点不发模型请求，甲的结果先存着。
-    expect(sc.find("notifications", { kind: "dot_auto_paused" })).toHaveLength(1);
+    expect(sc.find("notifications", { kind: "budget_reached" })).toHaveLength(1);
     expect(sc.get("dots", p).status).toBe("paused");
     expect(sc.model.for(p).requests).toHaveLength(pRequests);
     expect(sc.find("deliveries", { dotId: p, kind: "info_result" }).filter((d) => d.attrs.info === a)).toHaveLength(1);
@@ -132,7 +134,7 @@ describe("场景 63：信息搜集的花费", () => {
     expect(sc.get("dots", sc.dotId).status).toBe("paused");
     expect(sc.get("dots", sc.dotId).pauseReason).toBe("daily_cost");
     expect(sc.model.for(sc.dotId).requests).toHaveLength(before);
-    expect(sc.one("notifications", { kind: "dot_auto_paused" }).dotId).toBe(sc.dotId);
+    expect(sc.one("notifications", { kind: "budget_reached" }).dotId).toBe(sc.dotId);
   });
 
   it("场景 63：用量超过上限时 Dot 正在跑一轮、这一轮没再发请求就结束了：一结束就暂停并通知你，排着的任务不启动", async () => {
@@ -167,7 +169,7 @@ describe("场景 63：信息搜集的花费", () => {
     await sc.waitFor("这一轮结束", () => sc.get("dots", p).status !== "running");
     await sc.waitFor("Dot 因日花费暂停", () => sc.get("dots", p).status === "paused");
     expect(sc.get("dots", p).pauseReason).toBe("daily_cost");
-    expect(sc.one("notifications", { kind: "dot_auto_paused" }).dotId).toBe(p);
+    expect(sc.one("notifications", { kind: "budget_reached" }).dotId).toBe(p);
 
     // 甲做完、名额空出来：乙不启动。
     holdA.release("甲的结论");
@@ -175,6 +177,6 @@ describe("场景 63：信息搜集的花费", () => {
     expect(sc.info.task(a).status).toBe("completed");
     expect(sc.info.task(b).status).toBe("queued");
     expect(model.requestsOf(b)).toHaveLength(0);
-    expect(sc.find("notifications", { kind: "dot_auto_paused" })).toHaveLength(1);
+    expect(sc.find("notifications", { kind: "budget_reached" })).toHaveLength(1);
   });
 });

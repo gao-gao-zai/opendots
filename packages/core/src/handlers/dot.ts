@@ -279,6 +279,12 @@ export const dotHandlers: H = {
       return;
     }
     if (dot.status === "paused") {
+      // 你手动暂停一个因花费上限暂停的 Dot：改成你暂停的，不再随周期翻过自动恢复（m5-spec 6.6；审查 C-MONEY-2）。
+      if (cmd.actor === "user" && p.reason === "user" && dot.pausedPeriod !== null) {
+        setDot(d, dot.id, { pauseReason: "user", pausedPeriod: null });
+        d.result = { dotId: dot.id, status: "paused" };
+        return;
+      }
       // 已经暂停：你暂停的保持原因；DotRuntime 的自动暂停不覆盖。
       d.put("dots", dot);
       return;
