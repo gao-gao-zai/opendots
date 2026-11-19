@@ -101,6 +101,8 @@ export const qk = {
   runtime: (id: string) => ["runtime", id] as const,
   /** 最近一次安装的结果（GET /runtimes/:id/install，只在内存里，没有事件：装的时候轮询）。 */
   runtimeInstall: (id: string) => ["runtimeInstall", id] as const,
+  /** 当 Dot 的大脑时会被带进上下文的用户级说明文件（GET /runtimes/:id/user-instructions，服务端每次现查，没有事件）。 */
+  runtimeUserInstructions: (id: string) => ["runtimeUserInstructions", id] as const,
   /** 官方 ACP 注册表（GET /acp-registry，后台缓存 10 分钟）。 */
   acpRegistry: () => ["acpRegistry"] as const,
   // ---- 里程碑 5（m5-spec 5.11、11.1）：外部程序令牌和网页会话。列表上有服务端算的字段（最后使用、配对码到期），

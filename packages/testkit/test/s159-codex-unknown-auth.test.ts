@@ -4,7 +4,8 @@
 // - 生效的 model_provider 不是 openai → 不调 account/read，直接 unknown_auth；
 // - 对照：同一个 Dot 换成 API 密钥登录（apiKey）→ token_estimate，算有计量；
 // - 那个 Dot 设了上限 → cost_untracked 通知一次；
-// - Codex Agent 的花费来源也是 unknown_auth：另起 test.fails（产品缺陷）。FakeCodex 是驱动层的替身，模拟不了 account/read，只断言结果。
+// - Codex Agent 的花费来源也是 unknown_auth（A 块收尾）：FakeCodex 是驱动层的替身，模拟不了 account/read，直接给出驱动读出的结果
+//   （session.updated 的 costSource）；读登录方式本身在 adapter-codex 的 driver.test.ts 里用真驱动核对。
 import { expect, test, vi } from "vitest";
 import { capReport, dotMetered } from "../../core/src/cost.ts";
 import type { Scenario } from "../src/index.ts";
@@ -123,12 +124,13 @@ test("159 登录方式不明的 Dot 设了上限 → cost_untracked 通知一次
   }
 });
 
-test.fails("159 Codex Agent 的登录方式读不出来 → 花费来源 unknown_auth，不计入上限（m5-spec 2.15）", async () => {
-  // 产品缺陷：Codex Agent 没有花费来源（server/src/proxy/spend.ts 的 reportedSpend 对 codex 返回 null，Agent 驱动的约定里也没有登录方式）
+test("159 Codex Agent 的登录方式读不出来 → 花费来源 unknown_auth，不计入上限（m5-spec 2.15）", async () => {
   const h = new FakeDotAppServer();
   h.account = "error";
   const sc = await codexDotScenario(h, {
+    fakeCodex: { costSource: "unknown_auth" },
     script: async (s) => {
+      s.usage({ input: 1_200, output: 40, cacheRead: 800 });
       await s.submitReport({ summary: "读完了 README。" });
       s.endTurn();
     },
@@ -150,7 +152,47 @@ test.fails("159 Codex Agent 的登录方式读不出来 → 花费来源 unknown
     await sc.waitFor("Agent 这一轮结束", () => sc.find("agentTurns", { agentId: agent.id }).some((t) => t.status !== "running"));
     await settleAll(sc, h);
     const turn = sc.find("agentTurns", { agentId: agent.id })[0]!;
-    expect(turn.spend).toMatchObject({ source: "unknown_auth", costUsd: null });
+    expect(turn.spend).toMatchObject({ source: "unknown_auth", costUsd: null, requests: 1, inputTokens: 1_200, cacheReadTokens: 800, outputTokens: 40, complete: true });
+    // 那个 Dot 设了上限：cost_untracked 每个条目一次（Dot 自己的大脑也是 rt:codex，已经通知过就不再通知）。
+    expect(sc.find("notifications", {}).filter((n) => n.kind === "cost_untracked")).toHaveLength(1);
+  } finally {
+    await sc.close();
+  }
+});
+
+test("159 对照：Codex Agent 用 API 密钥登录 → token_estimate，按采样的 token 和条目的单价算钱，记进上限", async () => {
+  const h = new FakeDotAppServer();
+  const sc = await codexDotScenario(h, {
+    fakeCodex: { costSource: "token_estimate" },
+    script: async (s) => {
+      // 两次采样：输入不含缓存命中的部分。
+      s.usage({ input: 1_000, output: 100, cacheRead: 9_000 });
+      s.usage({ input: 500, output: 50, cacheRead: 10_000, cacheWrite: 200 });
+      await s.submitReport({ summary: "读完了 README。" });
+      s.endTurn();
+    },
+  });
+  try {
+    await sc.run("user", { type: "runtime.update", payload: { runtimeId: "rt:codex", price: { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.5, cacheWritePerM: 2.5 } } });
+    const dotId = await createCodexDot(sc, { budget: BUDGET });
+    let spawned: ToolCallOutcome | null = null;
+    h.onTurn(async (t) => {
+      spawned = await t.callTool("agent_spawn", { title: "读 README", brief: "读一下 README，用 submit_report 汇报。", workspaceId: rootWs(sc), preset: "read_only" });
+      t.say("派好了。");
+      t.usage();
+      t.end();
+    });
+    await sc.tell("派个 Agent 读一下 README");
+    await h.until("agent_spawn 返回", () => spawned !== null);
+    await settleAll(sc, h);
+    const agent = sc.find("agents", {}).find((a) => a.title === "读 README")!;
+    await sc.waitFor("Agent 这一轮结束", () => sc.find("agentTurns", { agentId: agent.id }).some((t) => t.status !== "running"));
+    await settleAll(sc, h);
+    const turn = sc.find("agentTurns", { agentId: agent.id })[0]!;
+    // 1500×2 + 150×10 + 19000×0.5 + 200×2.5 = 14500（每百万 token）。
+    expect(turn.spend).toMatchObject({ source: "token_estimate", requests: 2, inputTokens: 1_500, outputTokens: 150, cacheReadTokens: 19_000, cacheWriteTokens: 200, priceRef: "rt:codex", complete: true });
+    expect(turn.spend!.costUsd).toBeCloseTo(0.0145, 10);
+    expect(dailyCap(sc, dotId)!.spentUsd).toBeGreaterThanOrEqual(0.0145);
   } finally {
     await sc.close();
   }

@@ -57,6 +57,11 @@ export const AgentEvent = z.discriminatedUnion("type", [
     sandbox: z.unknown().nullable(),
     sandboxMatches: z.boolean().nullable(),
     message: z.string().nullable(),
+    /**
+     * 这个会话的花费来源（m5-spec 2.15 的表，Codex 的 Agent 照同一张表）：Codex 驱动开线程后读出登录方式补上；
+     * 不给表示驱动不知道（别家、老驱动），平台不按它记账。
+     */
+    costSource: E.SpendSource.optional(),
   }),
   z.object({
     type: z.literal("turn.updated"),
@@ -81,6 +86,19 @@ export const AgentEvent = z.discriminatedUnion("type", [
     window: z.number().int().nullable(),
     /** 外部智能体自己估算的会话累计花费（Claude 的 total_cost_usd，m4-spec 5.8）。Codex 不给。 */
     costUsd: z.number().nullable().default(null),
+    /**
+     * 一次采样的 token（Codex 的 `last`，m5-spec 2.15、3.8）：只有真实读数（不是压缩后的估计、恢复后的重放）、
+     * 而且对得上 OpenDots 的轮次时给。inputTokens 不含缓存命中的部分（和代理记的口径一样）。平台按轮次累计，算 token_estimate。
+     */
+    sample: z
+      .object({
+        turnId: z.string(),
+        inputTokens: z.number().int().nonnegative(),
+        cacheReadTokens: z.number().int().nonnegative(),
+        cacheWriteTokens: z.number().int().nonnegative(),
+        outputTokens: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal("account.updated"),

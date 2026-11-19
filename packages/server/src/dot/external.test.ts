@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CODEX_RUNTIME_ID, ids, type AgentRuntime, type CommandBodyInput, type EffectBody } from "@opendots/contracts";
 import type { McpReportServer } from "../mcp/report-server.ts";
+import { BrainCheckUnavailable } from "./brain-hooks.ts";
 import { brainModel, createExternalDots, ensureDotBrainDirs, tokenEstimateCost, type ExternalDots, type ExternalDotsDeps } from "./external.ts";
 import { EXTERNAL_BRAIN_NOTE } from "./prompt.ts";
 import { DotRuntimeManager, dotEffectHandlers } from "./manager.ts";
@@ -200,6 +201,26 @@ describe("manager 按大脑种类分派（m5-spec 2.3）", () => {
     await sendAndSettle(env, dotId, "你好");
     expect(env.ext.brainStatus(dotId)).toMatchObject({ process: "running", nativeThreadId: "thr_1", version: "0.169.0", selfCheck: { ok: true } });
     expect(env.ext.brainStatus("dot_nope")).toBeNull();
+  });
+
+  it("用户级说明（D-314）：交给这种大脑驱动的钩子现查；没有钩子、没接上的大脑是 null；查的时候出错也是 null", async () => {
+    const env = await setup();
+    expect(await env.ext.brainUserInstructions("codex")).toBeNull();
+    const hooked = env.driver as unknown as { userInstructions?: () => Promise<{ path: string; file: string } | null> };
+    hooked.userInstructions = async () => ({ path: "/h/.codex/AGENTS.md", file: "AGENTS.md" });
+    expect(await env.ext.brainUserInstructions("codex")).toEqual({ path: "/h/.codex/AGENTS.md", file: "AGENTS.md" });
+    expect(await env.ext.brainUserInstructions("claude")).toBeNull();
+    hooked.userInstructions = async () => Promise.reject(new Error("EACCES"));
+    expect(await env.ext.brainUserInstructions("codex")).toBeNull();
+  });
+
+  it("重新核对：交给这种大脑驱动的钩子；没有钩子、没接上的大脑抛 BrainCheckUnavailable", async () => {
+    const env = await setup();
+    await expect(env.ext.recheckToolCheck("codex")).rejects.toBeInstanceOf(BrainCheckUnavailable);
+    await expect(env.ext.recheckToolCheck("claude")).rejects.toThrow("这种大脑还没有接上");
+    const check = { version: "0.169.0", model: "gpt-5.5", configFingerprint: "sha256:x", ok: true, visibleTools: [], message: null, checkedAt: "2026-11-19T00:00:00.000Z" };
+    (env.driver as unknown as { recheckTools?: () => Promise<typeof check> }).recheckTools = async () => check;
+    expect(await env.ext.recheckToolCheck("codex")).toEqual(check);
   });
 
   it("目录：Dot 编号带路径分隔符就不建", async () => {

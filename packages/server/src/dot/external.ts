@@ -10,14 +10,14 @@
 // - 驱动的可选生命周期（brain-hooks.ts）：Codex 的驱动在条目探测后重跑 dotToolCheck。
 import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { type AgentRuntime, type Dot, type ExternalBrain, type ExternalBrainKind, type StoredEvent } from "@opendots/contracts";
+import { type AgentRuntime, type Dot, type DotToolCheck, type ExternalBrain, type ExternalBrainKind, type StoredEvent } from "@opendots/contracts";
 import { DOT_MCP_PATH, DOT_MCP_SESSION_ENDED, DotMcpServer } from "../mcp/dot-server.ts";
 import { choosePrice, costOf, loadCatalog, loadedCatalog, type ModelCatalog } from "../proxy/pricing.ts";
 import type { McpReportServer } from "../mcp/report-server.ts";
 import { realTimers, type DotLogger, type Timers } from "./deps.ts";
 import { DotLimitTimers } from "./external/limit-timer.ts";
-import { ExternalDotRuntime, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
-import { brainHooks } from "./brain-hooks.ts";
+import { ExternalDotRuntime, type DotProxyLedger, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
+import { BrainCheckUnavailable, brainHooks, type BrainUserInstructions } from "./brain-hooks.ts";
 import { ownerOf, type DotRuntimeManager, type ExternalDotRouter } from "./manager.ts";
 import { DEFAULT_RETRY_DELAYS_MS } from "./runtime.ts";
 import type { BlockDeps, BlockService, DotBrainDrivers } from "../wiring.ts";
@@ -50,6 +50,13 @@ export interface ExternalBrainView extends ExternalBrainStatus {
 export interface ExternalDots extends BlockService, ExternalDotRouter {
   /** 这个 Dot 的大脑状态；不是外部大脑的、不存在的返回 null。 */
   brainStatus(dotId: string): ExternalBrainView | null;
+  /** 这种大脑会自己带进 Dot 上下文的用户级说明文件（m5-spec 2.16，D-314）；没有、没接上这种大脑的返回 null。 */
+  brainUserInstructions(kind: ExternalBrainKind): Promise<BrainUserInstructions | null>;
+  /**
+   * 强制重跑这种大脑的自带工具核对（m5-spec 3.3 的"重新核对"），返回存下的结论。现在核对不了（没接上这种大脑、它没有核对、
+   * 条目还不能用）抛 BrainCheckUnavailable。
+   */
+  recheckToolCheck(kind: ExternalBrainKind): Promise<DotToolCheck>;
 }
 
 /** Dot 编号只用这些字符（拼目录前核对，防止路径穿越）。 */
@@ -81,6 +88,22 @@ export function tokenEstimateCost(rt: AgentRuntime | null, model: string | null,
   if (!choice) return null;
   const uncached = Math.max(0, t.input - t.cacheRead);
   return costOf({ inputTokens: uncached, outputTokens: t.output, cacheReadTokens: t.cacheRead, cacheWriteTokens: t.cacheWrite, cacheWrite1hTokens: 0 }, choice.price);
+}
+
+/**
+ * 经模型接口代理的花费（costSource proxy_estimate，m5-spec 2.15、4.11、6.2 末条）：运行时的 DotProxyLedger 接到 C 块的代理上
+ * （按 owner {owner: "dot", dotId, dotSessionId} 记的用量和令牌）。没接上时 Claude Dot 经代理的每一轮都记不上花费（costUsd 为 null，
+ * 不计入上限），查上限时也加不上这一轮还没记下的钱，暂停时也不作废令牌（G2 场景 128 发现）。
+ * 一个会话里有的请求查不到单价时，按查得到的那部分算（和 Agent 的花费一样，审查 C-MONEY-3）；一次都没查到为 null。
+ */
+export function dotProxyLedger(deps: Pick<BlockDeps, "modelProxy" | "proxyTokens">): DotProxyLedger {
+  return {
+    sessionCostUsd: (dotId, sessionId) => deps.modelProxy.dotSessionUsage(dotId, sessionId)?.costUsd ?? null,
+    unrecordedCost: (dotId, sessionId) => deps.modelProxy.unrecordedDotCost(dotId, sessionId),
+    markRecorded: (dotId, sessionId) => deps.modelProxy.markDotSessionRecorded(dotId, sessionId),
+    revokeSession: (dotId, sessionId) => deps.proxyTokens.revokeOwner({ owner: "dot", dotId, dotSessionId: sessionId }),
+    forgetSession: (dotId, sessionId) => deps.modelProxy.forgetDotSession(dotId, sessionId),
+  };
 }
 
 /**
@@ -138,6 +161,8 @@ class ExternalDotsService implements ExternalDots {
         const rt = store.get("agentRuntimes", brain.runtimeId);
         return tokenEstimateCost(rt, brainModel(brain, rt, store.settings().codex.defaultModel), t);
       },
+      // 测试里不带代理的（只测 Codex 的）不接。
+      ...(deps.modelProxy && deps.proxyTokens ? { proxy: dotProxyLedger(deps) } : {}),
       timers,
       logger: this.logger,
       // 和 pi 的 DotRuntime 一样（executor 设置里没有间隔，只有次数 maxAttempts）。
@@ -225,6 +250,23 @@ class ExternalDotsService implements ExternalDots {
     // 还没有运行时（没起过进程）的照库里的数据给，进程是"停着"。
     const status = (this.runtimes.get(dotId) ?? new ExternalDotRuntime(dotId, this.rtDeps)).status();
     return { ...status, dotId, brain: dot.brain };
+  }
+
+  async brainUserInstructions(kind: ExternalBrainKind): Promise<BrainUserInstructions | null> {
+    const find = brainHooks(this.deps.brains[kind]).userInstructions;
+    if (!find) return null;
+    try {
+      return await find();
+    } catch (e) {
+      this.logger.warn("查用户级说明文件失败", { kind, error: String(e) });
+      return null;
+    }
+  }
+
+  recheckToolCheck(kind: ExternalBrainKind): Promise<DotToolCheck> {
+    const recheck = brainHooks(this.deps.brains[kind]).recheckTools;
+    if (!recheck) return Promise.reject(new BrainCheckUnavailable(this.deps.brains[kind] ? "这种大脑不用核对自带工具" : "这种大脑还没有接上"));
+    return recheck();
   }
 
   // ================= 内部 =================

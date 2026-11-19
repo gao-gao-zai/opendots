@@ -39,10 +39,14 @@ describe("Codex 退路的勾选（D-308）", () => {
     expect(codexToolCheckFailed(runtime({ status: { ...st, dotToolCheck: null } }))).toBe(false);
     expect(codexToolCheckFailed(runtime({ status: { ...st, version: "0.170.0", dotToolCheck: failedCheck } }))).toBe(false);
     const [, bad] = brainRuntimeOptions([good, failed], "codex");
-    expect(bad).toMatchObject({ id: "rt_bad", fallback: true });
-    expect(bad!.reason).toContain("才能选");
+    expect(bad).toMatchObject({ id: "rt_bad", fallback: true, fix: { href: "#/settings/runtimes/rt_bad" } });
+    // 先写结论和先做什么，勾选放在后面（网页审查 FORM-1）
+    expect(bad!.reason).toBe(
+      "Codex 0.169.0 的自带工具关不干净：多出了 exec 工具。先在 Codex 的配置里关掉它，再到外部智能体里“重新核对”；也可以勾上下面的“我知道它可能执行只读命令”，不执行命令只靠提示词",
+    );
     const [, ok] = brainRuntimeOptions([good, failed], "codex", true);
     expect(ok!.reason).toBeNull();
+    expect(ok!.fix).toBeNull();
     expect(brainRuntimeHint(ok!)).toContain("不执行命令只靠提示词");
     // 勾了也放行不了别的原因
     const off = runtime({ id: "rt_off", enabled: false, status: { ...st, dotToolCheck: failedCheck } });
@@ -53,7 +57,9 @@ describe("Codex 退路的勾选（D-308）", () => {
     const out = ssr(fill)(createElement(DotForm, { dot: codexDot("rt:codex", false) }));
     const row = runtimeRow(out, "工作机的 Codex");
     expect(row).toContain("is-disabled");
-    expect(row).toContain("才能选");
+    expect(row).toContain("也可以勾上下面的");
+    // 后面给去条目卡片重新核对的链接
+    expect(row).toContain(`<a class="link" href="#/settings/runtimes/rt_bad">${brainText.runtimeFix.recheck}</a>`);
     expect(out).toContain(brainText.ackLabel);
     expect(out).toContain(brainText.ackHint);
     expect(out).toMatch(/<input type="checkbox"(?![^>]*checked)[^>]*>/);
@@ -66,6 +72,25 @@ describe("Codex 退路的勾选（D-308）", () => {
     expect(row).toContain("不执行命令只靠提示词");
     expect(out).toMatch(/<input type="checkbox" checked=""/);
     expect(out).toContain(brainText.ackWithdraw);
+  });
+
+  it("核对没跑成（超时）、Dot 的工具不对：写“没核对成”，下一步是重新核对；勾了也放行不了，不出现勾选框（网页审查 F-04）", () => {
+    const timeout = runtime({ id: "rt_to", name: "超时的 Codex", status: { ...st, dotToolCheck: { ...failedCheck, message: "核对超时（120000 毫秒）", failure: "not_run" } } });
+    expect(codexToolCheckFailed(timeout)).toBe(false);
+    for (const ack of [false, true]) {
+      const [o] = brainRuntimeOptions([timeout], "codex", ack);
+      expect(o).toMatchObject({ fallback: false, fix: { label: brainText.runtimeFix.recheck, href: "#/settings/runtimes/rt_to" } });
+      expect(o!.reason).toBe("Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒）。到外部智能体里“重新核对”");
+    }
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.projects(), emptyPage);
+      qc.setQueryData(qk.runtimes(), { items: [good, timeout] });
+    })(createElement(DotForm, { dot: codexDot("rt:codex", false) }));
+    expect(runtimeRow(out, "超时的 Codex")).toContain("没核对成");
+    expect(out).not.toContain(brainText.ackLabel);
+    // 多出了自带工具、带种类的：写多出来的工具名
+    const extra = runtime({ id: "rt_ex", status: { ...st, dotToolCheck: { ...failedCheck, message: "多出来的工具：js_repl", failure: "extra_tools", extraTools: ["js_repl"] } } });
+    expect(brainRuntimeOptions([extra], "codex")[0]!.reason).toMatch(/^Codex 0\.169\.0 的自带工具关不干净：js_repl。先在 Codex 的配置里关掉它/);
   });
 
   it("所有 Codex 条目都核对过了：不出现勾选框", () => {

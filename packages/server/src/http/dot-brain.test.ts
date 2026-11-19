@@ -2,9 +2,10 @@
 // GET /api/v1/dots/:id/brain（m5-spec 2.16、11.1）：外部大脑的状态加如实标注。运行时的状态由假的 externalDots 给。
 import { CODEX_RUNTIME_ID, READ_ROUTES, type DotToolCheck, type ExternalBrain } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
+import type { BrainUserInstructions } from "../dot/brain-hooks.ts";
 import type { ExternalBrainView, ExternalDots } from "../dot/external.ts";
 import { fx } from "../store/fixtures.ts";
-import { brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
+import { USER_INSTRUCTIONS_RULE, brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
 import { routeAccess } from "./auth.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { makeHarness } from "./test-helpers.ts";
@@ -30,16 +31,21 @@ function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
     readOnlyFallback: false,
     turnActive: false,
     lastError: null,
+    retrying: null,
     ...o,
   };
 }
 
-async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck } = {}) {
+async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck; userInstructions?: BrainUserInstructions | null } = {}) {
   const asked: string[] = [];
   const externalDots = {
     brainStatus: (id: string) => {
       asked.push(id);
       return v;
+    },
+    brainUserInstructions: async (kind: string) => {
+      asked.push(`ui:${kind}`);
+      return o.userInstructions ?? null;
     },
   } as unknown as ExternalDots;
   const h = await makeHarness({ externalDots });
@@ -56,7 +62,7 @@ describe("GET /dots/:id/brain", () => {
     const res = await h.request("GET", "/api/v1/dots/dot_c/brain");
     expect(res.status).toBe(200);
     const body = (await res.json()) as DotBrainResponse;
-    expect(asked).toEqual(["dot_c"]);
+    expect(asked).toEqual(["dot_c", "ui:codex"]);
     expect(body).toMatchObject({
       dotId: "dot_c",
       process: "running",
@@ -74,6 +80,10 @@ describe("GET /dots/:id/brain", () => {
     const tools = body.labels.find((l) => l.rule === "不执行命令、不改文件、不读源码")!;
     expect(tools.guarantee).toBe("best_effort");
     expect(tools.text).toContain("Codex 0.169.0 在本机按你的配置模拟核对过");
+    // 看得见的条目打断暂停；不出条目的按采样边界推断，会多报也会漏报（m5-spec 2.16）。
+    expect(tools.text).toContain("运行中出现自带工具的条目或审批请求就打断暂停（事后的）");
+    expect(tools.text).toContain("只能按采样边界间接推断");
+    expect(tools.text).toContain("会多报（模型调了不存在的工具也报）也会漏报");
   });
 
   it("没起过进程：版本取条目的；读数是估计的照写", async () => {
@@ -94,7 +104,7 @@ describe("GET /dots/:id/brain", () => {
     const sample: Record<keyof DotBrainResponse, true> = {
       dotId: true, brain: true, process: true, sessionId: true, nativeThreadId: true, brainGeneration: true, version: true, costSource: true, selfCheck: true,
       contextWindow: true, autoCompactLimit: true, usage: true, baseOverheadTokens: true, readOnlyFallback: true, turnActive: true, lastError: true,
-      runtime: true, dotToolCheck: true, limits: true, costLabel: true, labels: true,
+      retrying: true, runtime: true, dotToolCheck: true, limits: true, costLabel: true, userInstructions: true, labels: true,
     };
     expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(Object.keys(sample).sort());
     expect([...(schema?.required ?? [])].sort()).toEqual(Object.keys(sample).sort());
@@ -115,6 +125,11 @@ describe("GET /dots/:id/brain", () => {
     const bad = brainLabels("codex", { ...CHECK, ok: false, message: "多出来的工具：exec" }, "0.169.0");
     expect(bad.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具关不干净：多出来的工具：exec");
     expect(brainLabels("codex", null, null).find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("还没有核对过");
+    // 带种类的：多出来的写工具名，没跑成的写"没核对成"（网页审查 F-04）
+    const extra = brainLabels("codex", { ...CHECK, ok: false, message: "多出来的工具：exec", failure: "extra_tools", extraTools: ["exec"] }, "0.169.0");
+    expect(extra.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具关不干净：exec。");
+    const timeout = brainLabels("codex", { ...CHECK, ok: false, message: "核对超时（120000 毫秒）", failure: "not_run" }, "0.169.0");
+    expect(timeout.find((l) => l.rule.startsWith("不执行命令"))!.text).toContain("Codex 0.169.0 的自带工具没核对成：核对超时（120000 毫秒）。");
     const claude = brainLabels("claude", null, null);
     expect(claude.find((l) => l.rule.startsWith("不执行命令"))!.guarantee).toBe("platform");
     expect(claude.find((l) => l.rule.startsWith("@路径"))).toMatchObject({ guarantee: "platform" });
@@ -135,6 +150,9 @@ describe("GET /dots/:id/brain", () => {
     // 正在跑的会话是退路模式（运行时报的）。
     const live = await harness(view({ readOnlyFallback: true }));
     expect(row(((await (await live.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^不执行命令只靠提示词/);
+    // 勾了、核对没跑成：退路不放行，照原样写"尽力而为"。
+    const nr = await harness(view({ brain: ACK, process: "stopped" }), { brain: ACK, check: { ...BAD, failure: "not_run" } });
+    expect(row(((await (await nr.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^尽力而为/);
     // 没勾选：核对不过也照原样写"尽力而为"。
     const b = await harness(view({ process: "stopped" }), { check: BAD });
     expect(row(((await (await b.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse).labels)).toMatch(/^尽力而为/);
@@ -145,5 +163,45 @@ describe("GET /dots/:id/brain", () => {
     expect(inReadOnlyFallback(CODEX, BAD, false)).toBe(false);
     expect(inReadOnlyFallback({ ...ACK, kind: "claude" }, BAD, false)).toBe(false);
     expect(row(brainLabels("claude", null, null, true))).not.toContain("只靠提示词");
+  });
+  it("用户级 AGENTS.md（D-314）：Codex 有生效的文件时给出路径，多一行如实标注；没有就不加；Claude 不查", async () => {
+    const UI: BrainUserInstructions = { path: "/home/u/.codex/AGENTS.md", file: "AGENTS.md" };
+    const a = await harness(view(), { userInstructions: UI });
+    const body = (await (await a.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(body.userInstructions).toEqual(UI);
+    const row = body.labels.find((l) => l.rule === USER_INSTRUCTIONS_RULE)!;
+    expect(row.guarantee).toBe("best_effort");
+    expect(row.text).toContain("/home/u/.codex/AGENTS.md 由 Codex 带进 Dot 的上下文");
+    expect(row.text).toContain("每一轮重新读");
+    // 排在"只认来源为你的指令"后面。
+    const rules = body.labels.map((l) => l.rule);
+    expect(rules.indexOf(USER_INSTRUCTIONS_RULE)).toBe(rules.indexOf('只认来源为"你"的指令') + 1);
+
+    const none = await harness(view());
+    const b = (await (await none.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(b.userInstructions).toBeNull();
+    expect(b.labels.map((l) => l.rule)).not.toContain(USER_INSTRUCTIONS_RULE);
+
+    const CLAUDE: ExternalBrain = { ...CODEX, kind: "claude", runtimeId: "rt:claude" };
+    const c = await harness(view({ brain: CLAUDE }), { brain: CLAUDE, userInstructions: UI });
+    const cb = (await (await c.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(cb.userInstructions).toBeNull();
+    expect(c.asked).not.toContain("ui:codex");
+    expect(brainLabels("claude", null, null, false, UI).map((l) => l.rule)).not.toContain(USER_INSTRUCTIONS_RULE);
+  });
+
+  it("GET /runtimes/:id/user-instructions：Codex 条目现查；别的条目 null；不存在的 404；令牌只读档能读", async () => {
+    const UI: BrainUserInstructions = { path: "/home/u/.codex/AGENTS.override.md", file: "AGENTS.override.md" };
+    const { h, asked } = await harness(view(), { userInstructions: UI });
+    const res = await h.request("GET", `/api/v1/runtimes/${CODEX_RUNTIME_ID}/user-instructions`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ runtimeId: CODEX_RUNTIME_ID, userInstructions: UI });
+    expect(asked).toEqual(["ui:codex"]);
+    h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: "rt_acp", kind: "acp", name: "别的", status: { state: "ready" } }) });
+    expect(await (await h.request("GET", "/api/v1/runtimes/rt_acp/user-instructions")).json()).toEqual({ runtimeId: "rt_acp", userInstructions: null });
+    expect((await h.request("GET", "/api/v1/runtimes/rt_nope/user-instructions")).status).toBe(404);
+    expect(routeAccess("GET", "/api/v1/runtimes/rt_x/user-instructions")).toBe("read");
+    const doc = buildOpenApiDocument() as { paths: Record<string, Record<string, unknown>> };
+    expect(doc.paths["/runtimes/{id}/user-instructions"]?.get).toBeDefined();
   });
 });

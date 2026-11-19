@@ -3,9 +3,10 @@
 // 条目的快照由事件流（runtime.updated、runtime.deleted）改缓存，见 cacheUpdates.ts；GET /system 的 runtimes 跟着一起改。
 // 安装是异步的：命令只是排上，结果只在内存里（GET /runtimes/:id/install），没有事件，装的时候轮询它。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import type { AgentRuntime } from "@opendots/contracts";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import type { AgentRuntime, DotToolCheck } from "@opendots/contracts";
 import { ApiRequestError } from "./client.ts";
+import type { ApiClient } from "./client.ts";
 import type { CommandSpec, InputOf } from "./commands.ts";
 import { qk } from "./keys.ts";
 import type { ListPage } from "./keys.ts";
@@ -51,6 +52,26 @@ export function useRuntimes() {
   return useQuery({ queryKey: qk.runtimes(), queryFn: () => api.get<ListPage<AgentRuntime>>("/runtimes") });
 }
 
+/** 大脑会自己带进 Dot 上下文的用户级说明文件（服务端 http/runtimes.ts，m5-spec 2.16，D-314）。 */
+export interface RuntimeUserInstructions {
+  runtimeId: string;
+  /** Codex 条目：CODEX_HOME 里生效的 AGENTS.override.md 或 AGENTS.md；别的条目、没有文件的为 null。 */
+  userInstructions: { path: string; file: string } | null;
+}
+
+/** Dot 表单选了 Codex 条目时拉（文件随时会改：不缓存太久，切回窗口时重拉）。 */
+export function useRuntimeUserInstructions(runtimeId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.runtimeUserInstructions(runtimeId ?? ""),
+    queryFn: () => api.get<RuntimeUserInstructions>(`/runtimes/${e(runtimeId ?? "")}/user-instructions`),
+    enabled: !!runtimeId,
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+}
+
 /** 只在打开"从注册表添加"时拉（m4-spec 4.7）；服务端缓存 10 分钟，这边也不重复拉。 */
 export function useAcpRegistry(enabled: boolean) {
   const { api } = useServices();
@@ -78,6 +99,31 @@ export const runtimeCommands = {
     body: { confirmNoChecksum } satisfies Omit<InputOf<"runtime.install">, "runtimeId">,
   }),
 };
+
+// ---------- 重新核对 Codex 的自带工具（m5-spec 3.3） ----------
+
+/** POST /runtimes/:id/dot-tool-check 的响应（服务端 http/runtimes.ts）：存下的结论，有不过的就是不过的那一份。 */
+export interface DotToolRecheckResult {
+  runtimeId: string;
+  dotToolCheck: DotToolCheck;
+}
+
+/** 不是命令（不带 commandId）：服务端按各个 Codex 大脑的 Dot 用的模型重跑核对，等核对完才回。 */
+export const runtimeCalls = {
+  dotToolRecheck: (api: ApiClient, runtimeId: string) => api.post<DotToolRecheckResult>(`/runtimes/${e(runtimeId)}/dot-tool-check`),
+};
+
+/** "重新核对"：结论同时随 runtime.updated 进缓存；回来以后条目列表和 /system 再重拉一次，免得漏了事件。 */
+export function useDotToolRecheck(runtimeId: string) {
+  const { api, queryClient } = useServices();
+  return useMutation<DotToolRecheckResult, Error, void>({
+    mutationFn: () => runtimeCalls.dotToolRecheck(api, runtimeId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.runtimes() });
+      void queryClient.invalidateQueries({ queryKey: qk.system() });
+    },
+  });
+}
 
 // ---------- 安装 ----------
 

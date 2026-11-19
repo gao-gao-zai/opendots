@@ -3,7 +3,15 @@
 import { describe, expect, test } from "vitest";
 import { DEFAULT_SETTINGS, emptyUserProfile, type Dot, type Project } from "@opendots/contracts";
 import { buildBoard, ITEM_KINDS, MemoryState } from "@opendots/core";
-import { DEFAULT_CHIEF_GUIDE, DEFAULT_ORCHESTRATION_GUIDE, ROLE_LINE_RE, buildSystemPrompt } from "./prompt.ts";
+import {
+  CODEX_AGENTS_MD_NOTE,
+  DEFAULT_CHIEF_GUIDE,
+  DEFAULT_ORCHESTRATION_GUIDE,
+  EXTERNAL_BRAIN_NOTE,
+  ROLE_LINE_RE,
+  buildExternalSystemPrompt,
+  buildSystemPrompt,
+} from "./prompt.ts";
 import { toolCommand } from "./tools.ts";
 import { createDotEnv } from "./testing/faux.ts";
 
@@ -254,4 +262,30 @@ describe("系统提示词里提到的信封 kind 都登记在 ITEM_KINDS 里（m
       }
     });
   }
+});
+
+describe("外部大脑的系统提示词：Codex 加一句用户级 AGENTS.md 的说明（m5-spec 2.7、2.16，D-314）", () => {
+  const tools = [{ name: "dot_send" }, { name: "workspace_read" }];
+  const input = { projects: [projects[0]!], settings: DEFAULT_SETTINGS, nonce: "abcd2345" };
+  const codexA = buildExternalSystemPrompt({ ...input, dot: backend, otherDots: [chief, frontend] }, "codex", tools);
+  const codexB = buildExternalSystemPrompt({ ...input, dot: frontend, otherDots: [chief, backend] }, "codex", tools);
+  const claude = buildExternalSystemPrompt({ ...input, dot: backend, otherDots: [chief, frontend] }, "claude", tools);
+
+  test("Codex 有，紧跟在“只有 OpenDots 的工具”那句后面，在最后", () => {
+    expect(codexA).toContain(`${EXTERNAL_BRAIN_NOTE}\n\n${CODEX_AGENTS_MD_NOTE}\n`);
+    expect(codexA.trimEnd().endsWith(CODEX_AGENTS_MD_NOTE)).toBe(true);
+    expect(CODEX_AGENTS_MD_NOTE).toContain("# AGENTS.md instructions");
+  });
+
+  test("Claude 没有", () => {
+    expect(claude).toContain(EXTERNAL_BRAIN_NOTE);
+    expect(claude).not.toContain(CODEX_AGENTS_MD_NOTE);
+    expect(claude).not.toContain("AGENTS.md");
+  });
+
+  test("固定文字：不带文件路径、不随 Dot 变，同一个 Dot 生成两次一字不差", () => {
+    expect(CODEX_AGENTS_MD_NOTE).not.toMatch(/[\\/]\.codex|CODEX_HOME/);
+    expect(codexB).toContain(CODEX_AGENTS_MD_NOTE);
+    expect(buildExternalSystemPrompt({ ...input, dot: backend, otherDots: [chief, frontend] }, "codex", tools)).toBe(codexA);
+  });
 });

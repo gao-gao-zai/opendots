@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 打开会话失败的几种情况，转录直接写在这里（正常打开见 replay/replay.test.ts）。
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { OpenSessionInput } from "@opendots/contracts";
+import type { AgentEvent, AgentSession, OpenSessionInput } from "@opendots/contracts";
 import { CodexOpenError, createCodexDriver, sessionEnv, type CodexDriverDeps } from "./driver.ts";
 import { createReplay } from "./replay/player.ts";
 import type { TranscriptEntry } from "./replay/transcript.ts";
@@ -131,5 +132,137 @@ describe("打开会话失败", () => {
     timers.fire();
     await expect(p).rejects.toThrow("打开 Codex 会话超时（120000 毫秒）");
     expect(player.child?.stdinClosed).toBe(true);
+  });
+});
+
+// ---------- 花费来源（m5-spec 2.15 的表，Codex 的 Agent 照同一张表） ----------
+
+const FIXTURE = new URL("../test/fixtures/turn-normal.ndjson", import.meta.url);
+/** turn-normal 转录里 thread/start 的响应（工作区可写、不联网，和 INPUT 对得上）。 */
+function startResult(modelProvider: string): Record<string, unknown> {
+  const line = readFileSync(FIXTURE, "utf8")
+    .split("\n")
+    .find((l) => l.includes('"id":"$id:start","result"'))!;
+  const result = (JSON.parse(line) as { frame: { result: Record<string, unknown> } }).frame.result;
+  return { ...result, modelProvider };
+}
+const NATIVE_TURN = "00dc6acf-ac03-7000-8000-000000000003";
+const THREAD_ID = "00dc6acf-ac02-7000-8000-000000000002";
+
+function startEntries(modelProvider: string): TranscriptEntry[] {
+  return [
+    ...init,
+    { type: "expect_outbound", frame: { id: "$id:start", method: "thread/start", params: "$any" } },
+    { type: "emit_inbound", frame: { id: "$id:start", result: startResult(modelProvider) } },
+  ];
+}
+
+/** 按延迟分开的手动定时器：只触发 account/read 的那一个，不碰打开会话的总超时。 */
+function delayTimers() {
+  const pending = new Map<number, { ms: number; fn: () => void }>();
+  let next = 0;
+  return {
+    timers: {
+      setTimeout: ((fn: () => void, ms: number) => (pending.set(++next, { ms, fn }), next)) as unknown as typeof setTimeout,
+      clearTimeout: ((id: number) => void pending.delete(id)) as unknown as typeof clearTimeout,
+    },
+    fire(ms: number) {
+      for (const [id, t] of [...pending]) {
+        if (t.ms !== ms) continue;
+        pending.delete(id);
+        t.fn();
+      }
+    },
+  };
+}
+
+function eventsOf(session: AgentSession): AgentEvent[] {
+  const out: AgentEvent[] = [];
+  session.onEvent((e) => out.push(e));
+  return out;
+}
+
+describe("花费来源（trackSpend）", () => {
+  it("内置的 openai 提供方：开线程后调 account/read，apiKey 记 token_estimate；采样带 token（不含缓存命中），对不上轮次的不带", async () => {
+    const { player, driver } = driverFor(
+      [
+        ...startEntries("openai"),
+        { type: "expect_outbound", frame: { id: "$id:acct", method: "account/read", params: "$any" } },
+        { type: "emit_inbound", frame: { id: "$id:acct", result: { account: { type: "apiKey" }, requiresOpenaiAuth: true } } },
+        { type: "expect_outbound", frame: { id: "$id:t1", method: "turn/start", params: "$any" } },
+        { type: "emit_inbound", frame: { id: "$id:t1", result: { turn: { id: NATIVE_TURN, items: [], status: "inProgress", error: null } } } },
+        {
+          type: "emit_inbound",
+          frame: {
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId: THREAD_ID,
+              turnId: NATIVE_TURN,
+              tokenUsage: {
+                total: { totalTokens: 14342, inputTokens: 14337, cachedInputTokens: 14080, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+                last: { totalTokens: 14342, inputTokens: 14337, cachedInputTokens: 14080, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+                modelContextWindow: 258400,
+              },
+            },
+          },
+        },
+        {
+          type: "emit_inbound",
+          frame: {
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId: THREAD_ID,
+              turnId: "other-turn",
+              tokenUsage: {
+                total: { totalTokens: 9000, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 },
+                last: { totalTokens: 9000, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 },
+                modelContextWindow: 258400,
+              },
+            },
+          },
+        },
+      ],
+      { trackSpend: true },
+    );
+    const session = await driver.openSession(INPUT);
+    const events = eventsOf(session);
+    expect(events[0]).toMatchObject({ type: "session.updated", status: "ready", sandboxMatches: true, costSource: "token_estimate" });
+    await session.startTurn({ turnId: "trn_1", text: "hi" });
+    await player.done;
+    const usage = events.filter((e) => e.type === "usage.updated");
+    expect(usage).toHaveLength(2);
+    expect(usage[0]).toMatchObject({ sample: { turnId: "trn_1", inputTokens: 257, cacheReadTokens: 14080, cacheWriteTokens: 0, outputTokens: 5 } });
+    expect(usage[1]).not.toHaveProperty("sample");
+    player.assertComplete();
+  });
+
+  it("别的模型提供方：不调 account/read，直接 unknown_auth", async () => {
+    const { player, driver } = driverFor(startEntries("my-proxy"), { trackSpend: true });
+    const session = await driver.openSession(INPUT);
+    expect(eventsOf(session)[0]).toMatchObject({ type: "session.updated", costSource: "unknown_auth" });
+    await player.done;
+    player.assertComplete();
+  });
+
+  it("account/read 超时（约 10 秒）：unknown_auth，会话照样打开", async () => {
+    const t = delayTimers();
+    const { player, driver } = driverFor([...startEntries("openai"), { type: "expect_outbound", frame: { id: "$id:acct", method: "account/read", params: "$any" } }], {
+      trackSpend: true,
+      timers: t.timers,
+    });
+    const p = driver.openSession(INPUT);
+    await player.done;
+    t.fire(10_000);
+    const session = await p;
+    expect(eventsOf(session)[0]).toMatchObject({ type: "session.updated", costSource: "unknown_auth" });
+    player.assertComplete();
+  });
+
+  it("不开 trackSpend（默认）：不调 account/read，session.updated 不带 costSource", async () => {
+    const { player, driver } = driverFor(startEntries("openai"));
+    const session = await driver.openSession(INPUT);
+    expect(eventsOf(session)[0]).not.toHaveProperty("costSource");
+    await player.done;
+    player.assertComplete();
   });
 });

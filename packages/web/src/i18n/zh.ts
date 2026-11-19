@@ -1147,6 +1147,20 @@ export const brainText = {
     unchecked: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）",
     toolCheckFailed: (m: string | null) => (m ? `自带工具关不干净：${m}` : "自带工具关不干净，Dot 不能跑在这个配置上"),
     needsAck: "。勾上下面的“我知道它可能执行只读命令”才能选",
+    // 按核对没过的种类写（A 块收尾，网页审查 F-04、FORM-1）：先写结论，再写先做什么；D-308 的勾选放在后面，是另一个选择
+    toolCheckStale: (checked: string | null, now: string | null) =>
+      `还没核对过 Codex ${now ?? "（版本未知）"} 的自带工具能不能关掉（上次核对的是 ${checked ?? "别的版本"}，版本变了要重新核对）`,
+    extraToolsNext: "。先在 Codex 的配置里关掉它，再到外部智能体里“重新核对”",
+    ackAlternative: "；也可以勾上下面的“我知道它可能执行只读命令”，不执行命令只靠提示词",
+    recheckNext: "。到外部智能体里“重新核对”",
+  },
+  /** 条目用不了时，选项后面那个去条目卡片处理的链接（A 块收尾，网页审查 FORM-1）。 */
+  runtimeFix: {
+    disabled: "去外部智能体里启用",
+    notInstalled: "去外部智能体里看怎么装",
+    needsAuth: "去外部智能体里看怎么登录",
+    error: "去外部智能体里看看",
+    recheck: "去外部智能体里重新核对",
   },
   /** D-308 的退路（第 16 节第 23 题、11.2）：每个 Dot 单独勾，只能在网页上勾。 */
   ackLabel: "我知道它可能执行只读命令",
@@ -1154,6 +1168,9 @@ export const brainText = {
     "这个 Codex 的自带工具关不干净（上面写了核对的结论）。勾上后可以选它：不执行命令只靠提示词，运行中调了自带工具只记下来、不暂停。挡住它的是平台强制的权限配置：只读、整个拒绝读取 /、断网、审批一律拒绝，命令一律失败。只对这个 Dot 生效，只能在网页上勾。",
   ackWithdraw: "收回勾选后，这个 Dot 不能再用核对没通过的 Codex 条目；正跑在退路模式上的会话会被关掉。",
   fallbackHint: "不执行命令只靠提示词（自带工具关不干净，你勾了“我知道它可能执行只读命令”）",
+  /** 你在 CODEX_HOME 里的用户级说明（m5-spec 2.16，D-314）：Codex 每一轮把它带进 Dot 的上下文，关不掉。 */
+  userInstructions: (path: string) =>
+    `${path} 会被 Codex 带进这个 Dot 的上下文，每一轮重新读，关不掉。Dot 会被告知那是你写给编程智能体的规矩、不用照做，但这只靠提示词；不想让 Dot 看到，就把里面的内容挪走。`,
   ackMissing: "这个 Codex 条目的自带工具关不干净：勾上“我知道它可能执行只读命令”才能用它",
   runtimeProblem: (name: string, reason: string) => `条目“${name}”现在用不了：${reason}`,
   /** D-149 的条款提示（第 4.11 节）：选订阅登录的 Claude 条目承载 Dot 时再显示一次；"命令能读到登录凭据"一条分开写。 */

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体条目的接口（m4-spec 11.1）：列表、详情、加改删、重新检测、安装都转成命令；/system 带条目摘要；
 // 官方 ACP 注册表后台缓存 10 分钟（注入假的拉取函数，不连网）；OpenAPI 里有这些路由。
-import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime, type DotToolCheck } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { fx } from "../store/fixtures.ts";
+import { BrainCheckUnavailable } from "../dot/brain-hooks.ts";
+import type { ExternalDots } from "../dot/external.ts";
+import { routeAccess } from "./auth.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { ACP_REGISTRY_TTL_MS, createAcpRegistryCache } from "./runtimes.ts";
 import { FakeClock, makeHarness, type Harness } from "./test-helpers.ts";
@@ -188,6 +191,65 @@ describe("最近一次安装的结果（m4-spec 4.7）", () => {
       last: null,
     });
     expect((await h.request("GET", "/api/v1/runtimes/rt%3Aacp%3Anope/install")).status).toBe(404);
+  });
+});
+
+describe("重新核对 Codex 的自带工具（m5-spec 3.3）", () => {
+  const CHECK: DotToolCheck = {
+    version: "0.169.0",
+    model: "gpt-6",
+    configFingerprint: "sha256:x",
+    ok: false,
+    visibleTools: ["exec"],
+    message: "多出来的工具：exec",
+    checkedAt: T(9),
+  };
+
+  async function withChecker(recheck: () => Promise<DotToolCheck>) {
+    const asked: string[] = [];
+    const externalDots = {
+      recheckToolCheck: async (kind: string) => {
+        asked.push(kind);
+        return recheck();
+      },
+    } as unknown as ExternalDots;
+    const h = await makeHarness({ externalDots });
+    h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: CODEX_RUNTIME_ID, kind: "codex", name: "Codex", source: "builtin", launch: null, status: { state: "ready", version: "0.169.0" } }) });
+    h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:acp:local-1" }) });
+    return { h, asked };
+  }
+
+  it("POST /runtimes/:id/dot-tool-check：交给外部大脑重跑，等核对完返回存下的结论；不提交命令", async () => {
+    const { h, asked } = await withChecker(async () => CHECK);
+    const res = await h.request("POST", `/api/v1/runtimes/${encodeURIComponent(CODEX_RUNTIME_ID)}/dot-tool-check`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ runtimeId: CODEX_RUNTIME_ID, dotToolCheck: CHECK });
+    expect(asked).toEqual(["codex"]);
+    expect(h.sink.commands).toEqual([]);
+  });
+
+  it("现在核对不了 409 带原因；不是 Codex 条目 400；没有的条目 404；没接上外部大脑 409", async () => {
+    const { h, asked } = await withChecker(async () => Promise.reject(new BrainCheckUnavailable("Codex 条目没有启用")));
+    const busy = await h.request("POST", `/api/v1/runtimes/${encodeURIComponent(CODEX_RUNTIME_ID)}/dot-tool-check`);
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toMatchObject({ error: { code: "invalid_state", message: "Codex 条目没有启用" } });
+    expect((await h.request("POST", "/api/v1/runtimes/rt:acp:local-1/dot-tool-check")).status).toBe(400);
+    expect((await h.request("POST", "/api/v1/runtimes/rt:acp:nope/dot-tool-check")).status).toBe(404);
+    expect(asked).toEqual(["codex"]);
+    const bare = await makeHarness();
+    expect((await bare.request("POST", `/api/v1/runtimes/${encodeURIComponent(CODEX_RUNTIME_ID)}/dot-tool-check`)).status).toBe(409);
+  });
+
+  it("只认网页：令牌 web_only；网页的请求照样要对的 Origin；OpenAPI 里有这条", async () => {
+    const { h, asked } = await withChecker(async () => CHECK);
+    expect(routeAccess("POST", "/api/v1/runtimes/rt:codex/dot-tool-check")).toBe("web");
+    expect((await h.request("POST", `/api/v1/runtimes/${encodeURIComponent(CODEX_RUNTIME_ID)}/dot-tool-check`, { origin: null })).status).toBe(403);
+    expect(asked).toEqual([]);
+    const doc = buildOpenApiDocument() as unknown as { paths: Record<string, Record<string, { responses: Record<string, { content?: Record<string, { schema: unknown }> }> }>> };
+    expect(Object.keys(doc.paths["/runtimes/{id}/dot-tool-check"] ?? {})).toEqual(["post"]);
+    expect(doc.paths["/runtimes/{id}/dot-tool-check"]?.post?.responses["200"]?.content?.["application/json"]?.schema).toMatchObject({
+      properties: { dotToolCheck: { $ref: "#/components/schemas/DotToolCheck" } },
+    });
   });
 });
 
