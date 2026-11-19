@@ -2,8 +2,8 @@
 // 场景 108～114（m5-spec 12.4，A 块：Codex 当 Dot 的大脑）共用的小工具：带假 Codex app-server（Dot 模式，
 // testkit/src/fake-codex.ts 的 FakeCodexAppServer）的场景、建一个 Codex 大脑的 Dot、发消息、连假 app-server 的脚本一起等停下来。
 // 假 app-server 后面是真的 adapter-codex Dot 驱动、真的 ExternalDotRuntime、真的 /dot-mcp、核心、库。
-import { CODEX_RUNTIME_ID, type DotMessage, type DotSession } from "@opendots/contracts";
-import { FakeCodexAppServer, ManualClock, Scenario, type ScenarioOptions } from "../src/index.ts";
+import { CODEX_RUNTIME_ID, type Command, type DotMessage, type DotSession } from "@opendots/contracts";
+import { FakeCodexAppServer, ManualClock, Scenario, type FakeCodexTurn, type ScenarioOptions } from "../src/index.ts";
 
 export { CODEX_RUNTIME_ID };
 
@@ -93,6 +93,17 @@ export async function tell(m: CodexDotScenario, text: string): Promise<string> {
   return id;
 }
 
+/**
+ * 发一条消息，让它开的那一轮停在进行中（先把 fake.script 设成 null）：等到这一批送达，返回这一轮和投递编号。
+ */
+export async function tellAndHold(m: CodexDotScenario, text: string): Promise<{ turn: FakeCodexTurn; deliveryId: string }> {
+  const next = m.fake.waitTurn((t) => t.kind === "turn");
+  const deliveryId = await tellNow(m, text);
+  const turn = await next;
+  await untilAll(m, `「${text}」送达`, () => m.sc.get("deliveries", deliveryId).status === "delivered");
+  return { turn, deliveryId };
+}
+
 /** Dot 现在的会话。 */
 export function sessionOf(m: CodexDotScenario): DotSession {
   const dot = m.sc.get("dots", m.dotId);
@@ -114,6 +125,33 @@ export function textOf(msg: DotMessage): string {
     .filter((c) => c.type === "text" && typeof c.text === "string")
     .map((c) => c.text!)
     .join("\n");
+}
+
+/**
+ * 把某一类命令挡在总线门口（包一层 bus.submit），直到 release：用来让一次 MCP 工具调用停在执行中。
+ * entered 在第一次被挡住时兑现。release 之后恢复原来的 submit。
+ */
+export function holdCommand(sc: Scenario, type: string): { entered: Promise<void>; release: () => void } {
+  const bus = sc.app.bus;
+  const orig = bus.submit;
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  let enter!: () => void;
+  const entered = new Promise<void>((r) => (enter = r));
+  bus.submit = async (cmd: Command) => {
+    if (cmd.body.type === type) {
+      enter();
+      await gate;
+    }
+    return orig.call(bus, cmd);
+  };
+  return {
+    entered,
+    release: () => {
+      bus.submit = orig;
+      open();
+    },
+  };
 }
 
 /** 这个命令类型被接受的回执（命令编号按先后）。 */
