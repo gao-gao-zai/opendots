@@ -129,8 +129,9 @@ export const compactionHandlers: H = {
         return;
       }
       const failMax = d.settings().compaction.autoFailuresMax;
-      if (p.trigger === "threshold" && session.brain.kind !== "api") {
-        // 外部大脑（m5-spec 2.12）：主动压缩失败到了上限，运行时改走第二层兜底（接替）；接替也失败到上限，进 context_full。
+      if (session.brain.kind !== "api") {
+        // 外部大脑（m5-spec 2.12）：主动压缩（阈值、越过硬线的紧急压缩都算）失败到了上限，运行时改走第二层兜底（接替）；
+        // 接替也失败到上限，进 context_full。
         if (session.compactFailures >= 2 * failMax) {
           toContextFull(
             d,
@@ -351,7 +352,7 @@ function lastCompactionOf(d: Draft, session: DotSession): DotCompaction | null {
 
 /**
  * 对方报来一条真实读数（dot.turn.record 的 end、dot.session.usage 的 exact，m5-spec 2.12）：最近一次还没补记 tokensAfter
- * 的压缩（原会话上的 native，或者换出这个会话的那次）补记下来；平台发起的阈值压缩补记后仍 ≥ 触发点，算失败一次，
+ * 的压缩（原会话上的 native，或者换出这个会话的那次）补记下来；平台发起的自动压缩（阈值、紧急）补记后仍 ≥ 触发点，算失败一次，
  * 会话的 compactFailures 加一（"效果不好"）。返回更新后的会话。
  */
 export function noteExactReading(d: Draft, session: DotSession, tokens: number): DotSession {
@@ -360,7 +361,8 @@ export function noteExactReading(d: Draft, session: DotSession, tokens: number):
   const c = recent.find((x) => x.tokensAfter === null && ((x.method === "native" && x.sessionId === session.id) || x.newSessionId === session.id));
   if (!c) return session;
   d.put("dotCompactions", { ...c, tokensAfter: tokens });
-  if (c.by !== "opendots" || c.trigger !== "threshold") return session;
+  // 平台发起的自动压缩（阈值、越过硬线的紧急压缩，A-COMPACT-4）才算；你点的、对方自己压缩的不算。
+  if (c.by !== "opendots" || c.trigger === "manual") return session;
   if (tokens < externalUsageLimits(d.settings(), session).trigger) return session;
   const next = { ...session, compactFailures: session.compactFailures + 1 };
   d.put("dotSessions", next);
@@ -440,9 +442,11 @@ export function failCompaction(d: Draft, c: DotCompaction, reason: string, toFul
   const dot = d.get("dots", c.dotId);
   if (!dot) return;
   d.update("dots", dot.id, { compacting: false });
-  if (c.trigger === "threshold") {
-    const s = d.get("dotSessions", c.sessionId);
-    if (s) d.put("dotSessions", { ...s, compactFailures: s.compactFailures + 1 });
+  // 自动压缩失败记一次（m3-spec 7.8）。外部大脑的会话上越过硬线的紧急压缩也记（m5-spec 2.12，A-COMPACT-4）：
+  // 不然一直越线、一直在旧线程上失败，永远走不到接替和 context_full。API 大脑的紧急压缩失败照 m3 进 context_full，不用记。
+  const s = d.get("dotSessions", c.sessionId);
+  if (s && (c.trigger === "threshold" || (c.trigger === "emergency" && s.brain.kind !== "api"))) {
+    d.put("dotSessions", { ...s, compactFailures: s.compactFailures + 1 });
   }
   const name = oneLine(dot.name, 60);
   if (toFull) {
