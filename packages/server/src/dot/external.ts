@@ -16,7 +16,7 @@ import { choosePrice, costOf, loadCatalog, loadedCatalog, type ModelCatalog } fr
 import type { McpReportServer } from "../mcp/report-server.ts";
 import { realTimers, type DotLogger, type Timers } from "./deps.ts";
 import { DotLimitTimers } from "./external/limit-timer.ts";
-import { ExternalDotRuntime, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
+import { ExternalDotRuntime, type DotProxyLedger, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
 import { brainHooks } from "./brain-hooks.ts";
 import { ownerOf, type DotRuntimeManager, type ExternalDotRouter } from "./manager.ts";
 import { DEFAULT_RETRY_DELAYS_MS } from "./runtime.ts";
@@ -84,6 +84,22 @@ export function tokenEstimateCost(rt: AgentRuntime | null, model: string | null,
 }
 
 /**
+ * 经模型接口代理的花费（costSource proxy_estimate，m5-spec 2.15、4.11、6.2 末条）：运行时的 DotProxyLedger 接到 C 块的代理上
+ * （按 owner {owner: "dot", dotId, dotSessionId} 记的用量和令牌）。没接上时 Claude Dot 经代理的每一轮都记不上花费（costUsd 为 null，
+ * 不计入上限），查上限时也加不上这一轮还没记下的钱，暂停时也不作废令牌（G2 场景 128 发现）。
+ * 一个会话里有的请求查不到单价时，按查得到的那部分算（和 Agent 的花费一样，审查 C-MONEY-3）；一次都没查到为 null。
+ */
+export function dotProxyLedger(deps: Pick<BlockDeps, "modelProxy" | "proxyTokens">): DotProxyLedger {
+  return {
+    sessionCostUsd: (dotId, sessionId) => deps.modelProxy.dotSessionUsage(dotId, sessionId)?.costUsd ?? null,
+    unrecordedCost: (dotId, sessionId) => deps.modelProxy.unrecordedDotCost(dotId, sessionId),
+    markRecorded: (dotId, sessionId) => deps.modelProxy.markDotSessionRecorded(dotId, sessionId),
+    revokeSession: (dotId, sessionId) => deps.proxyTokens.revokeOwner({ owner: "dot", dotId, dotSessionId: sessionId }),
+    forgetSession: (dotId, sessionId) => deps.modelProxy.forgetDotSession(dotId, sessionId),
+  };
+}
+
+/**
  * 这个外部大脑实际用的模型（按模型名查单价用）：大脑设置里选的；没选时和 Codex 的驱动开线程一样取 settings.codex.defaultModel；
  * 再没有时用条目的 dotToolCheck 记的模型（驱动开线程前按实际要用的模型核对过，见 adapter-codex 的 dot-driver.ts）。
  */
@@ -138,6 +154,8 @@ class ExternalDotsService implements ExternalDots {
         const rt = store.get("agentRuntimes", brain.runtimeId);
         return tokenEstimateCost(rt, brainModel(brain, rt, store.settings().codex.defaultModel), t);
       },
+      // 测试里不带代理的（只测 Codex 的）不接。
+      ...(deps.modelProxy && deps.proxyTokens ? { proxy: dotProxyLedger(deps) } : {}),
       timers,
       logger: this.logger,
       // 和 pi 的 DotRuntime 一样（executor 设置里没有间隔，只有次数 maxAttempts）。
