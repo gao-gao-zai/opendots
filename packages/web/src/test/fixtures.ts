@@ -22,6 +22,7 @@ import type { ApiTokenView } from "../api/tokens.ts";
 import type { DotBrainView } from "../api/dotBrain.ts";
 import type { DotCosts, PeriodCost } from "../api/costs.ts";
 import type { ScheduleRow } from "../api/schedules.ts";
+import type { DataDirCheckResult, DataDirView } from "../api/dataDir.ts";
 import type { VaultInfo } from "../api/vault.ts";
 
 const AT = "2026-11-15T10:00:00.000Z";
@@ -489,4 +490,44 @@ export function vaultInfo(over: Partial<VaultInfo> = {}): VaultInfo {
 /** 口令模式（参数照 m5-spec 9.3）。 */
 export function passVault(over: Partial<VaultInfo> = {}): VaultInfo {
   return vaultInfo({ mode: "passphrase", kdf: { alg: "argon2id", memoryKiB: 65536, passes: 3, parallelism: 4 }, ...over });
+}
+
+/** GET /data-dir（m5-spec 11.1）：默认位置、没搬过家、没有旧目录。 */
+export function dataDirView(over: Partial<DataDirView> = {}): DataDirView {
+  return {
+    path: "/home/u/.opendots",
+    source: "default",
+    masterKeyFile: "/home/u/.config/opendots/master.key",
+    relocationEnabled: true,
+    gate: "open",
+    sizes: {
+      total: 1_288_490_189,
+      files: 18_342,
+      longestRelPath: 120,
+      parts: [
+        { name: "worktrees", bytes: 1_073_741_824 },
+        { name: "opendots.db", bytes: 209_715_200 },
+        { name: "logs", bytes: 5_033_165 },
+      ],
+    },
+    previous: [],
+    relocation: null,
+    confirmMove: null,
+    running: { agents: 2, dots: 1 },
+    ...over,
+  };
+}
+
+/** POST /data-dir/check 的结果：默认是通过、没有警告。 */
+export function dataDirCheck(over: Partial<DataDirCheckResult> = {}): DataDirCheckResult {
+  return {
+    target: "/data/opendots",
+    ok: true,
+    problems: [],
+    warnings: [],
+    requiredBytes: 1_954_210_119,
+    freeBytes: 53_687_091_200,
+    sizes: dataDirView().sizes,
+    ...over,
+  };
 }

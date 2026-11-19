@@ -8,7 +8,7 @@ import { useMemo, useSyncExternalStore } from "react";
  * runtimes 是里程碑 4 的"外部智能体"；codex 是它以前（"系统和 Codex"）的地址，旧链接照样打开"外部智能体"。
  * shortcuts 是快捷键（D-278，只存在这个浏览器里）。
  * 里程碑 5（m5-spec 11.2）：notify 通知（第 8 节）、brain Dot 的大脑（dotBrain.*）、tokens API 令牌（第 5 节；itemId 是 new 或令牌编号，在抽屉里打开新建、详情）、
- * budget 预算（runaway.dailyCostUsd 和 budget.*，第 6.4 节），vault 密钥库（第 9 节）。
+ * budget 预算（runaway.dailyCostUsd 和 budget.*，第 6.4 节），vault 密钥库（第 9 节），datadir 数据目录（第 10 节）。
  */
 export const SETTINGS_SECTIONS = [
   "general",
@@ -27,6 +27,7 @@ export const SETTINGS_SECTIONS = [
   "memory",
   "tokens",
   "vault",
+  "datadir",
   "purge",
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
