@@ -85,6 +85,30 @@ describe("关口中间件", () => {
     expect((await h.request("DELETE", "/api/v1/web-sessions/whatever")).status).toBe(503);
   });
 
+  it("配对（要写库建会话）：maintenance 时按关口回 503、不消耗配对码，开了以后同一个链接照样能配对；locked、confirm_move 时照常配对", async () => {
+    // 测试的工具建好时要先配对一次：开着建好，再设成 maintenance
+    const { h, state } = await harness("open");
+    state.gate = "maintenance";
+    const url = new URL(h.pairing.issue());
+    const before = h.sessions.rows.size;
+    const res = await h.request("GET", `${url.pathname}${url.search}`, { cookie: null, origin: null });
+    expect(res.status).toBe(503);
+    expect(await errorOf(res)).toMatchObject({ code: "maintenance" });
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(h.sessions.rows.size).toBe(before);
+    state.gate = "open";
+    const ok = await h.request("GET", `${url.pathname}${url.search}`, { cookie: null, origin: null });
+    expect(ok.status).toBe(302);
+    expect(h.sessions.rows.size).toBe(before + 1);
+    for (const g of ["locked", "confirm_move"] as const) {
+      state.gate = g;
+      const link = new URL(h.pairing.issue());
+      const r = await h.request("GET", `${link.pathname}${link.search}`, { cookie: null, origin: null });
+      expect(r.status, g).toBe(302);
+    }
+  });
+
   it("关口开着、密钥库正在切换：写入、删除密钥回 409，别的命令照常", async () => {
     const { h, state } = await harness("open", true);
     const put = await h.request("PUT", "/api/v1/secrets/K1", { body: { value: "v" } });

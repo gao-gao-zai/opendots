@@ -161,6 +161,13 @@ describe("quiesce()", () => {
     expect(a.store.lastSequence()).toBe(seq);
     // 读接口照常（网页能看进度）
     expect((await call(a, "GET", "/api/v1/agents", { cookie })).status).toBe(200);
+    // 配对要建会话（写库）：按关口回 503，库里不多会话
+    const sessionsBefore = a.db.get<{ n: number }>("SELECT count(*) AS n FROM web_sessions")!.n;
+    const link = new URL(a.pairing!.issue());
+    const paired = await call(a, "GET", link.pathname + link.search);
+    expect(paired.status).toBe(503);
+    expect(JSON.parse(paired.body).error.code).toBe("maintenance");
+    expect(a.db.get<{ n: number }>("SELECT count(*) AS n FROM web_sessions")!.n).toBe(sessionsBefore);
     // 重复调用是同一个
     await a.quiesce();
     await a.stop();

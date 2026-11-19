@@ -380,14 +380,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
   const redactedOutput = new RedactingOutputFeed({ inner: output, redactText, secretValues });
   const webSessions = new SqliteWebSessionStore(db);
-  // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写最后使用时间（m5-spec 10.3 第 2 步：库里不再写）。
+  // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写库（m5-spec 10.3 第 2 步：库里不再写）：
+  // 不更新最后使用时间、不顺手删过期的；建新会话（配对）由 HTTP 层先按关口回 503，走到这里的也拒绝。
+  const sessionWritesAllowed = (): boolean => !commandsBlocked && gate.phase() !== "quiesced" && gate.phase() !== "stopped";
   const gatedSessions: WebSessionStore = {
-    put: (x) => webSessions.put(x),
+    put: (x) => {
+      if (!sessionWritesAllowed()) throw new Error("OpenDots 正在静默或关闭，不再建网页会话");
+      webSessions.put(x);
+    },
     get: (h) => webSessions.get(h),
     touch: (h, at) => {
-      if (!commandsBlocked && gate.phase() !== "quiesced" && gate.phase() !== "stopped") webSessions.touch(h, at);
+      if (sessionWritesAllowed()) webSessions.touch(h, at);
     },
-    delete: (h) => webSessions.delete(h),
+    delete: (h) => {
+      if (sessionWritesAllowed()) webSessions.delete(h);
+    },
   };
   const activity = new InMemoryActivityTracker();
 
