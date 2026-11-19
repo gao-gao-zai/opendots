@@ -52,6 +52,12 @@ export interface DotBrainOpenInput {
   auth: Record<string, unknown>;
   /** 拒绝读取的路径（m5-spec 2.16 的兜底）。 */
   denyRead: readonly string[];
+  /**
+   * 里程碑 5 A 块补充（可选）：D-308 的退路（第 16 节第 23 题，D-310、D-311）。你给这个 Dot 勾了"我知道它可能执行只读命令"
+   * （brain.readOnlyCommandsAck）。Codex：dotToolCheck 不过时照样开线程（权限配置不变：只读、整个拒绝读取 `/`、断网、审批一律拒绝，
+   * 命令一律失败），结果里 readOnlyFallback 为 true。dotToolCheck 通过时不看它。别的驱动不看它。不给就是没勾。
+   */
+  readOnlyFallback?: boolean;
 }
 
 /** 开线程后的自检结果（m5-spec 3.4、4.4）。不过的，驱动关掉会话。 */
@@ -75,6 +81,11 @@ export interface DotBrainOpenResult {
   costSource?: CostSource | null;
   /** 里程碑 5 A 块补充（可选）：大脑程序的版本，网页的大脑卡片用（m5-spec 2.16）。 */
   version?: string | null;
+  /**
+   * 里程碑 5 A 块补充（可选）：这个会话跑在 D-308 的退路模式上（open 带了 readOnlyFallback，而且自带工具的核对没过）。
+   * 运行时据此把自带工具改成只记录、不打断不暂停（m5-spec 2.9），网页标"不执行命令只靠提示词"。不给就是 false。
+   */
+  readOnlyFallback?: boolean;
 }
 
 export type DotBrainDeliverMode = "turn" | "steer";
@@ -105,7 +116,14 @@ export interface DotBrainContextUsage {
   autoCompactLimit: number | null;
 }
 
-/** 对话条目（m5-spec 2.4、2.9）。builtin_tool 是自带工具被调用，说明没关干净。 */
+/**
+ * 对话条目（m5-spec 2.4、2.9）。builtin_tool 是自带工具被调用，说明没关干净。
+ * 里程碑 5 A 块补充（A-LOCK-1）：Codex 有的自带工具不出任何条目（代码模式的 `exec`，模型目录被后端盖过时才会有），驱动只能
+ * 按采样边界间接推断：同一轮里一次采样既没有文字也没有 Dot 工具调用，后面又采样了一次。推断出来的 builtin_tool 的
+ * nativeId 为 null、tool 是 "unseen_tool"（adapter-codex 的 UNSEEN_TOOL），在下一次采样开头才推，工具已经跑完了（事后的）。
+ * 它分不清"自带工具真跑了"和"模型调了不存在的工具"（Codex 回 unsupported call，什么也没跑），两种都报；同一次采样里先有
+ * 文字再调、中间插进了输入或重试的推断不出来（m5-spec 2.16）。
+ */
 export type DotBrainItemKind = "user" | "assistant_text" | "reasoning" | "tool_call" | "tool_result" | "compaction" | "builtin_tool";
 export interface DotBrainItem {
   kind: DotBrainItemKind;

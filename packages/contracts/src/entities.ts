@@ -134,8 +134,9 @@ export const ExternalBrain = z.object({
   /** 你手动覆盖的窗口；null 用对方上报的（m5-spec 2.11）。 */
   contextWindow: z.number().int().positive().nullable().default(null),
   /**
-   * D-308 的退路（第 16 节第 23 题，等 0 核对的 V1）：Codex 的自带工具关不干净时，你在网页上勾了
-   * "我知道它可能执行只读命令"才能选 Codex。V1 通过时用不上，一直是 false。Claude 不看它。
+   * D-308 的退路（第 16 节第 23 题，D-310、D-311 修订）：Codex 的自带工具关不干净（dotToolCheck 核对过、没通过）时，你在网页上
+   * 勾了"我知道它可能执行只读命令"才能选 Codex，这个 Dot 跑在退路模式上（自带工具只记录、不暂停，网页标"不执行命令只靠提示词"）。
+   * 核对通过时不看它。只能你在网页上勾（D 块的入口核对）；收回总是可以的。Claude 不看它。
    */
   readOnlyCommandsAck: z.boolean().default(false),
 });

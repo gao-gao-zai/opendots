@@ -20,24 +20,34 @@ function idPart(s: string): string {
 }
 
 /**
+ * 登录方式不明（m5-spec 2.15、6.1 的 unknown_auth）：这个 Dot（外部大脑的 Dot 自己，或者 Agent 归属的 Dot）设了上限、
+ * 或者设了平台总上限时通知你一次（cost_untracked，每个条目一次）。agent.spend.record 和 dot.turn.record 都调。
+ */
+export function noteCostUntracked(d: Draft, runtimeId: string, dotId: string | null): void {
+  const dot = dotId ? d.get("dots", dotId) : null;
+  if (!anyCapConfigured(d.settings(), dot)) return;
+  const id = `ntf:cost_untracked:${idPart(runtimeId)}`;
+  if (d.get("notifications", id)) return;
+  const name = oneLine(d.get("agentRuntimes", runtimeId)?.name ?? runtimeId, 60);
+  notify(d, "cost_untracked", `「${name}」的花费没有计入上限`, `读不出条目「${name}」的登录方式，不知道它是不是按量计费，它的花费没有计入上限。`, {
+    dotId,
+    id,
+  });
+}
+
+/**
  * 单价未知（m5-spec 6.8）、登录方式不明（第 2.15 节）：设了上限（这个 Agent 所属 Dot 的，或者平台总的）时通知你一次，
  * 每个条目加模型一次（cost_untracked 每个条目一次）。
  */
 function noteUntracked(d: Draft, runtimeId: string, dotId: string | null, spend: AgentSpend): void {
-  const dot = dotId ? d.get("dots", dotId) : null;
-  if (!anyCapConfigured(d.settings(), dot)) return;
-  const rt = d.get("agentRuntimes", runtimeId);
-  const name = oneLine(rt?.name ?? runtimeId, 60);
   if (spend.source === "unknown_auth") {
-    const id = `ntf:cost_untracked:${idPart(runtimeId)}`;
-    if (d.get("notifications", id)) return;
-    notify(d, "cost_untracked", `「${name}」的花费没有计入上限`, `读不出条目「${name}」的登录方式，不知道它是不是按量计费，它的花费没有计入上限。`, {
-      dotId,
-      id,
-    });
+    noteCostUntracked(d, runtimeId, dotId);
     return;
   }
   if (UNMETERED.has(spend.source)) return;
+  const dot = dotId ? d.get("dots", dotId) : null;
+  if (!anyCapConfigured(d.settings(), dot)) return;
+  const name = oneLine(d.get("agentRuntimes", runtimeId)?.name ?? runtimeId, 60);
   // 整轮没单价的按 spend.model；同一轮里部分模型没单价的按 unpricedModels（审查 C-MONEY-3）。每个条目加模型一次。
   const models = new Set(spend.unpricedModels ?? []);
   if (spend.costUsd === null && spend.model) models.add(spend.model);

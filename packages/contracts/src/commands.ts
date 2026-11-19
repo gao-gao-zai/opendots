@@ -206,6 +206,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       period: S.nullable().optional(),
       /** 里程碑 5（m5-spec 2.14）：额度用完（account_limit）时到点自动恢复的时间。 */
       resumesAt: S.nullable().optional(),
+      /** 里程碑 5 A 块补充（m5-spec 2.9）：builtin_tool 时被调用的自带工具的类型（写进通知），别的原因不看。 */
+      builtinTool: S.nullable().optional(),
     }),
   ),
   /** 里程碑 5（m5-spec 6.6）：overCap 是放行，这个周期里不再按这种上限挡。 */
@@ -249,6 +251,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       pending: z.boolean().optional(),
       /** 只能比现在的大，否则拒绝。 */
       brainGeneration: z.number().int().nonnegative().optional(),
+      /**
+       * 里程碑 5 A 块补充（m5-spec 2.11）：对方内置提示词和工具定义的固定开销，本会话第一条真实读数减去当时的估算。
+       * 落库是为了重启后估算照样用它；只记第一次，已经有了的不改。
+       */
+      baseOverheadTokens: z.number().int().nonnegative().optional(),
     }),
   ),
   cmd(
@@ -262,6 +269,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       autoCompactLimit: z.number().int().positive().nullable().default(null),
     }),
   ),
+  /**
+   * 里程碑 5 A 块补充（m5-spec 2.14）：额度用完（account_limit）暂停的 Dot 到了 pausedUntil。只由平台的定时器提交（actor=timer），
+   * 编号 ids.dotLimitResume；Dot 还停在同一次额度暂停里才恢复，否则什么都不做。
+   */
+  cmd("dot.limit_resume_due", z.object({ dotId: S, pausedUntil: S })),
   cmd("dot.message.exclude", z.object({ dotId: S, sessionId: S, ordinal: z.number().int().nonnegative() })),
   cmd(
     "dot.turn.record",

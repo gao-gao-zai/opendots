@@ -41,6 +41,60 @@ export {
   turnOutcome,
 } from "./translate.ts";
 export { silentAdapterLogger, type AdapterLogger } from "./logger.ts";
+// 里程碑 5 A 块：Codex 当 Dot 的大脑（m5-spec 第 3 节）。
+export {
+  CODEX_DOT_CAPABILITIES,
+  CodexDotOpenError,
+  CodexDotSession,
+  UNSEEN_TOOL,
+  UnseenToolDetector,
+  createCodexDotDriver,
+  isMissingThreadError,
+  toolResultData,
+  userMessageText,
+  type CodexDotBrainErrorKind,
+  type CodexDotDriver,
+  type CodexDotDriverDeps,
+  type CodexDotSessionOptions,
+  type DotTimers,
+  type DotToolCheckRequest,
+  type UnseenToolSignal,
+} from "./dot-driver.ts";
+export {
+  DOT_FEATURES_FORCED,
+  DOT_FEATURES_OFF,
+  DOT_PERMISSION_PROFILE,
+  DOT_SANDBOX_EXPECTATION,
+  KNOWN_TOOLLESS_FEATURES,
+  RESERVED_MCP_SERVER_NAMES,
+  buildDotThreadConfig,
+  buildDotThreadResumeParams,
+  buildDotThreadStartParams,
+  buildSummaryThreadParams,
+  canonicalJson,
+  dotAppServerArgs,
+  dotConfigFingerprint,
+  dotConfigProblem,
+  fingerprintInput,
+  knownToollessFeatures,
+  readDotConfigFacts,
+  unlistedEnabledFeatures,
+  type DotConfigFacts,
+  type DotThreadInput,
+} from "./dot-config.ts";
+export {
+  DOT_CATALOG_DROPPED_KEYS,
+  createDotCatalogs,
+  dotCatalogDir,
+  dotCatalogPath,
+  dotModelCatalog,
+  parseBundledModels,
+  writeDotCatalog,
+  type DotCatalogs,
+  type DotCatalogsOptions,
+  type ModelCatalog,
+} from "./dot-catalog.ts";
+export { ACCOUNT_READ_TIMEOUT_MS, detectCodexCostSource, isBuiltinOpenAiProvider, type CodexCostSource, type CostSourceTimers } from "./cost-source.ts";
 // 回放（9.4）：testkit 的场景测试也用。
 export {
   matchFrame,

@@ -5,14 +5,21 @@ import {
   newSessionBrainFields,
   patrolIntervalProblem,
   type Dot,
+  type DotBrain,
   type DotPauseReason,
+  type DotSession,
+  type ExternalBrain,
   type ModelRef,
   type Request,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
-import { callerDot, clip, deliver, hasControlChar, must, newRequest, notImplemented, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
+import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./compaction.ts";
+import { capStatus } from "../cost.ts";
+import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
+import { runtimeOf } from "./runtime-records.ts";
+import { noteCostUntracked } from "./spend.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
@@ -32,6 +39,7 @@ type H = Pick<
   | "dot.propose"
   | "dot.session.bind"
   | "dot.session.usage"
+  | "dot.limit_resume_due"
 >;
 
 /** 自动暂停的通知里写的原因（花费上限的 monthly_cost、total_cost 走 budget.ts，不用这里的话）。 */
@@ -54,6 +62,65 @@ export function checkPatrolInterval(d: Draft, intervalMin: number | null, model:
   if (intervalMin !== null && intervalMin < PATROL_MIN_INTERVAL_MIN) reject("bad_request", `巡检间隔不能小于 ${PATROL_MIN_INTERVAL_MIN} 分钟`);
   const problem = patrolIntervalProblem(intervalMin ?? d.settings().patrol.intervalMin, model);
   if (problem) reject("bad_request", problem);
+}
+
+/**
+ * 按大脑核对巡检间隔（m5-spec 2.1、2.15）：API 大脑照模型的缓存有效期；Claude 按 1 小时缓存算（第 4.7 节）；
+ * Codex 的缓存时长未知，只核对下限。model 是 API 大脑的模型（外部大脑不看）。
+ */
+export function checkPatrolForBrain(d: Draft, intervalMin: number | null, brain: DotBrain, model: ModelRef | null): void {
+  if (brain.kind === "api") {
+    if (model) checkPatrolInterval(d, intervalMin, model);
+    return;
+  }
+  if (intervalMin !== null && intervalMin < PATROL_MIN_INTERVAL_MIN) reject("bad_request", `巡检间隔不能小于 ${PATROL_MIN_INTERVAL_MIN} 分钟`);
+  if (brain.kind === "claude") {
+    const problem = patrolIntervalProblem(intervalMin ?? d.settings().patrol.intervalMin, { provider: "anthropic" });
+    if (problem) reject("bad_request", problem);
+  }
+}
+
+/**
+ * 外部大脑的条目（m5-spec 2.1、3.3）：存在、不是 ACP、种类和 kind 一致、已启用；Codex 还要这个版本的 dotToolCheck
+ * 核对过而且通过（失败即关闭）。核对结果按 Codex 的默认模型记；Dot 用别的模型时，驱动开线程前按那个模型再核对一次。
+ * D-308 的退路（第 16 节第 23 题、D-310、D-311）：你给这个 Dot 勾了"我知道它可能执行只读命令"（readOnlyCommandsAck）时，
+ * 核对过、没通过的 Codex 也能选（第 11.2 节：不置灰，要勾选）；没核对过、版本对不上的照样不能选。
+ */
+export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
+  const rt = runtimeOf(d, brain.runtimeId);
+  if (!rt) reject("not_found", `条目 ${brain.runtimeId} 不存在`);
+  if (rt.kind === "acp") reject("bad_request", "ACP 条目不能当 Dot 的大脑");
+  if (rt.kind !== brain.kind) reject("bad_request", `条目「${oneLine(rt.name, 60)}」是 ${rt.kind}，不是 ${brain.kind}`);
+  if (!rt.enabled) reject("invalid_state", `条目「${oneLine(rt.name, 60)}」已停用`);
+  if (brain.kind !== "codex") return;
+  const version = rt.status.version;
+  const check = rt.status.dotToolCheck ?? null;
+  if (!check || check.version !== version) {
+    reject("invalid_state", `Codex ${version ?? "（版本未知）"} 还没有核对过自带工具能不能关干净，请先在条目页"重新核对"`);
+  }
+  if (!check.ok && !brain.readOnlyCommandsAck) {
+    reject("invalid_state", `Codex ${version ?? ""} 的自带工具关不干净：${check.message ?? (check.visibleTools.join("、") || "核对没有通过")}`);
+  }
+}
+
+/** 只是收回了 D-308 的勾选（别的一字不差）：收回总是可以的，不再核对条目；跑在退路模式上的会话由运行时关掉。 */
+function onlyAckWithdrawn(a: DotBrain, b: DotBrain): boolean {
+  if (a.kind === "api" || b.kind === "api" || !a.readOnlyCommandsAck || b.readOnlyCommandsAck) return false;
+  return sameBrain({ ...a, readOnlyCommandsAck: false }, b);
+}
+
+/**
+ * 换大脑要不要接替（m5-spec 2.1）：种类、条目、外部大脑的模型或强度变了要；只改窗口覆盖、退路的勾选不要。
+ */
+export function brainNeedsHandover(a: DotBrain, b: DotBrain): boolean {
+  if (a.kind !== b.kind) return true;
+  if (a.kind === "api" || b.kind === "api") return false;
+  return a.runtimeId !== b.runtimeId || a.model !== b.model || a.effort !== b.effort;
+}
+
+/** 两个大脑一字不差（网页整份提交原样写回时不再核对条目）。 */
+function sameBrain(a: DotBrain, b: DotBrain): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** Dot 名字的字数上限：名字原样进每个 Dot 的系统提示词（角色行、名册），总 Dot 用 dot_propose 也能写。 */
@@ -161,11 +228,15 @@ export const dotHandlers: H = {
     const name = checkDotName(p.name);
     const proposal = p.proposalRequestId !== null ? pendingProposal(d, p.proposalRequestId) : null;
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
-    // 里程碑 5（m5-spec 2.1）：API 大脑要选模型；外部大脑（Codex、Claude）由 A 块实现。
-    if (p.brain.kind !== "api") notImplemented("外部大脑的 Dot（A 块，core/src/handlers/dot.ts）");
-    if (p.model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
+    // 里程碑 5（m5-spec 2.1）：API 大脑要选模型；外部大脑时 model 为空，模型写在 brain.model，条目要能承载 Dot。
+    if (p.brain.kind === "api") {
+      if (p.model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
+    } else {
+      if (p.model !== null) reject("bad_request", "外部大脑的 Dot 不选 API 模型：模型写在大脑设置里");
+      checkExternalBrain(d, p.brain);
+    }
     // 只有专业 Dot 巡检（m2-spec 5.2）：总 Dot 的模型缓存有效期再短也不用核对巡检间隔。
-    if (!chief) checkPatrolInterval(d, p.patrolIntervalMin, p.model);
+    if (!chief) checkPatrolForBrain(d, p.patrolIntervalMin, p.brain, p.model);
     // 花费上限（m5-spec 6.4）：只有你能设，C 块核对。
     const budget = p.budget === undefined ? DEFAULT_DOT_BUDGET : validateBudgetPatch(d, DEFAULT_DOT_BUDGET, p.budget);
     const id = d.newId("dot");
@@ -238,20 +309,38 @@ export const dotHandlers: H = {
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     // 名字没改（网页整份提交原样写回）不核对：里程碑 1 留下的名字可能不合现在的规则，不能因此改不了别的设置。
     const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
-    // 里程碑 5（m5-spec 2.1）：换大脑、外部大脑的字段由 A 块实现；API 大脑的模型不能清空。
-    if ((p.brain !== undefined && p.brain.kind !== "api") || dot.brain.kind !== "api") {
-      if (p.brain !== undefined || p.model !== undefined) notImplemented("外部大脑的 Dot、换大脑（A 块，core/src/handlers/dot.ts）");
+    // 里程碑 5（m5-spec 2.1）：换大脑。API 大脑要选模型；外部大脑不选 API 模型。
+    const brain = p.brain === undefined ? dot.brain : p.brain;
+    const brainChanged = p.brain !== undefined && !sameBrain(dot.brain, p.brain);
+    if (brainChanged && brain.kind !== "api" && !onlyAckWithdrawn(dot.brain, brain)) checkExternalBrain(d, brain);
+    const handover = brainChanged && brainNeedsHandover(dot.brain, brain);
+    const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : undefined;
+    if (handover && session) {
+      // 换大脑走第二层兜底的接替（m5-spec 2.1、2.12）：正在换会话、压缩时不能换。
+      if (dot.rotating) reject("conflict", "正在换会话，等它做完再换大脑");
+      if (dot.compacting) reject("conflict", "正在压缩，等它做完再换大脑");
+    } else if (handover && dot.rotating) {
+      reject("conflict", "正在换会话，等它做完再换大脑");
     }
-    const model = p.model === undefined ? dot.model : p.model;
-    if (dot.brain.kind === "api" && model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
+    let model: ModelRef | null;
+    if (brain.kind === "api") {
+      model = p.model === undefined ? dot.model : p.model;
+      if (model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
+    } else {
+      if (p.model !== undefined && p.model !== null) reject("bad_request", "外部大脑的 Dot 不选 API 模型：模型写在大脑设置里");
+      // 从 API 换过来、还有会话要接替时，旧的 API 模型留到接替做完（存记忆、摘要还要用它），dot.session.compacted、
+      // dot.session.rotated 再清空。大脑没变时原样留着（接替可能还没做完）。
+      model = !brainChanged ? dot.model : dot.brain.kind === "api" && handover && session ? dot.model : null;
+    }
     // 只有专业 Dot 巡检（m2-spec 5.2）。
-    if (roleOf(dot) === "specialist" && model !== null && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
-      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, model);
+    if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined || brainChanged)) {
+      checkPatrolForBrain(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, brain, brain.kind === "api" ? model : null);
     }
     const patch: Partial<Dot> = {};
     if (name !== undefined) patch.name = name;
     if (p.charter !== undefined) patch.charter = p.charter;
-    if (p.model !== undefined) patch.model = p.model;
+    if (model !== dot.model) patch.model = model;
+    if (brainChanged) patch.brain = brain;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
@@ -266,6 +355,12 @@ export const dotHandlers: H = {
     if (!sameSet(next.projectIds, dot.projectIds)) changes.push(`绑定的项目改成：${projectsLabel(d, next.projectIds)}`);
     if (changes.length > 0) {
       rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${oneLine(next.name, 60)}」（${next.id}）：${changes.join("；")}。`);
+    }
+    // 换大脑：有会话就排一次接替（manual，m5-spec 2.1），新会话跑在新的大脑上。
+    if (handover && session) {
+      const r = beginCompaction(d, next, session, { trigger: "manual", resume: false, tokensEstimate: null });
+      d.result = { dotId: p.dotId, compactionId: r.compactionId };
+      return;
     }
     d.result = { dotId: p.dotId };
   },
@@ -286,14 +381,66 @@ export const dotHandlers: H = {
         return;
       }
       // 已经暂停：你暂停的保持原因；DotRuntime 的自动暂停不覆盖。
+      // 你在额度用完暂停的 Dot 上再点暂停：改成你暂停的，不再到点自动恢复（m5-spec 2.14；你手动暂停的不自动恢复，6.6）。
+      if (p.reason === "user" && dot.pauseReason === "account_limit") {
+        setDot(d, dot.id, { pauseReason: "user", pausedUntil: null });
+        d.result = { dotId: dot.id, status: "paused" };
+        return;
+      }
       d.put("dots", dot);
       return;
     }
-    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason }));
-    if (p.reason !== "user") {
+    // 额度用完（m5-spec 2.14）：记下到点自动恢复的时间，平台的定时器到点提交 dot.limit_resume_due。
+    const pausedUntil = p.reason === "account_limit" ? (p.resumesAt ?? null) : null;
+    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason, pausedUntil }));
+    if (p.reason === "builtin_tool") {
+      // 自带工具被调用了（m5-spec 2.9）：说明自带工具没关干净，单独一种通知。
+      const brain = dot.brain.kind === "codex" ? "Codex" : dot.brain.kind === "claude" ? "Claude" : "大脑";
+      const tool = p.builtinTool ? oneLine(p.builtinTool, 60) : "";
+      notify(
+        d,
+        "dot_builtin_tool",
+        `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
+        `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
+          `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+        { dotId: dot.id },
+      );
+    } else if (p.reason === "account_limit") {
+      const when = pausedUntil ? `，${pausedUntil} 自动恢复` : "，额度恢复后点继续";
+      notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}${when}。没送出的消息都留着。`, { dotId: dot.id });
+    } else if (p.reason !== "user") {
       notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
     }
     d.result = { dotId: dot.id, status: "paused" };
+  },
+
+  // 里程碑 5 A 块补充（m5-spec 2.14）：额度用完暂停的 Dot 到点了（平台的定时器提交）。还停在同一次额度暂停里才恢复；
+  // 这时花费到了上限，改成花费上限的暂停（m5-spec 6.5），不自动跑。
+  "dot.limit_resume_due"(d, cmd) {
+    const p = cmd.body.payload;
+    if (cmd.actor !== "timer") reject("forbidden", "只有平台的定时器能提交");
+    const dot = d.get("dots", p.dotId);
+    if (!dot || dot.status !== "paused" || dot.pauseReason !== "account_limit" || dot.pausedUntil !== p.pausedUntil) {
+      d.emit({ type: "timer.skipped", payload: { commandType: "dot.limit_resume_due", objectId: p.dotId, reason: "已经不在这一次额度暂停里了" } });
+      return;
+    }
+    const cap = capStatus(d, dot.id, Date.parse(d.now));
+    const resumed = setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null });
+    if (cap) {
+      // 花费上限的暂停照 dot.pause 的规则：带周期（或新原因）的交给 C 块，日花费保护（骨架不给周期）照旧。
+      const pause = { dotId: dot.id, reason: cap.reason, dotTurnId: null, ...(cap.period === null ? {} : { period: cap.period }) } as const;
+      if (isBudgetPause(pause)) budgetOnPause(d, resumed, pause);
+      else {
+        setDot(d, dot.id, { status: "paused", pauseReason: cap.reason });
+        notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[cap.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
+      }
+      d.result = { dotId: dot.id, status: "paused" };
+      return;
+    }
+    noteDotHealthChange(d, dot, resumed);
+    d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    resumeStalledCompaction(d, dot.id);
+    d.result = { dotId: dot.id, status: "idle" };
   },
 
   "dot.resume"(d, cmd) {
@@ -305,8 +452,9 @@ export const dotHandlers: H = {
       return;
     }
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
-    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null }));
+    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    resumeStalledCompaction(d, dot.id);
     d.result = { dotId: dot.id, status: "idle" };
   },
 
@@ -355,8 +503,9 @@ export const dotHandlers: H = {
       seedCount: 0,
       contextTokensEstimated: false,
       compactFailures: 0,
-      // 里程碑 5（m5-spec 2.2）：API 大脑的初值；外部大脑由 A 块改写。
+      // 里程碑 5（m5-spec 2.2）：新会话带 Dot 现在的大脑快照，会话内不变。
       ...newSessionBrainFields(),
+      brain: dot.brain,
     });
     // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
@@ -366,6 +515,8 @@ export const dotHandlers: H = {
       status: keepPaused ? "paused" : "idle",
       pauseReason: keepPaused ? "user" : null,
       errorMessage: null,
+      // 外部大脑（m5-spec 2.1）：换大脑后留着的旧 API 模型到这里清掉。
+      ...(dot.brain.kind !== "api" && dot.model !== null ? { model: null } : {}),
     });
     noteDotHealthChange(d, dot, rotated);
     // 新系统提示词里已经是 profileRev 那一版档案：不大于它的档案投递作废（m3-spec 6.3、8.2）。
@@ -407,6 +558,11 @@ export const dotHandlers: H = {
       if (dl && (dl.status === "pending" || dl.status === "held")) {
         d.put("deliveries", { ...dl, status: "delivered", sessionId: p.sessionId, deliveredAt: d.now });
       }
+    }
+    // 压缩后的补发送到了（m5-spec 2.12 第 3 步）：清掉会话的 reseedPending。
+    if (p.reseedFor) {
+      const sess = d.get("dotSessions", p.sessionId);
+      if (sess && sess.reseedPending === p.reseedFor) d.put("dotSessions", { ...sess, reseedPending: null });
     }
     d.result = { ordinal: p.ordinal };
   },
@@ -467,7 +623,15 @@ export const dotHandlers: H = {
     });
     // 拿到供应商的读数以后，lastContextTokens 不再是平台的估算（m3-spec 2.2）。
     const sess = d.get("dotSessions", p.sessionId);
-    if (sess && p.contextTokens !== null) d.put("dotSessions", { ...sess, lastContextTokens: p.contextTokens, contextTokensEstimated: false });
+    if (sess && p.contextTokens !== null) {
+      const next: DotSession = { ...sess, lastContextTokens: p.contextTokens, contextTokensEstimated: false };
+      // 外部大脑（m5-spec 2.11）：轮次末的读数是对方的真实读数，记进 usage；压缩后第一条真实读数补记 tokensAfter。
+      if (sess.brain.kind !== "api") next.usage = { tokens: p.contextTokens, quality: "exact", at: d.now };
+      d.put("dotSessions", next);
+      if (sess.brain.kind !== "api") noteExactReading(d, next, p.contextTokens);
+    }
+    // 外部大脑的登录方式不明（m5-spec 2.15 的 unknown_auth）：这个 Dot 或平台设了上限时通知你一次（cost_untracked，每个条目一次）。
+    if (t.costSource === "unknown_auth" && sess && sess.brain.kind !== "api") noteCostUntracked(d, sess.brain.runtimeId, dot.id);
     // purpose 不是 batch 的：不改状态、不发通知，失败由压缩自己处理（m3-spec 7.14 第 4 条）。
     if (p.purpose !== "batch") return;
     const cur = d.get("dots", dot.id)!;
@@ -528,12 +692,48 @@ export const dotHandlers: H = {
     d.result = { requestId: req.id };
   },
 
-  // ---- 里程碑 5（m5-spec 2.2、2.11、13.1）：外部大脑的会话绑定和上下文读数。A 块。 ----
-  "dot.session.bind"() {
-    notImplemented("dot.session.bind（A 块，core/src/handlers/dot.ts）");
+  // ---- 里程碑 5（m5-spec 2.2、2.11、13.1）：外部大脑的会话绑定和上下文读数。 ----
+  "dot.session.bind"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    requireCurrentSession(d, dot, p.sessionId);
+    const s = must(d, "dotSessions", p.sessionId, "会话");
+    if (s.brain.kind === "api") reject("bad_request", "API 大脑的会话没有对方的线程");
+    const next: DotSession = { ...s };
+    // 大脑代数只增（m5-spec 2.2、2.5）：Dot 的 MCP 命令编号里有它，回到用过的值，新调用会被当成重复吞掉。
+    if (p.brainGeneration !== undefined) {
+      if (p.brainGeneration <= s.brainGeneration) reject("conflict", `大脑代数只能增加（现在是 ${s.brainGeneration}，给的是 ${p.brainGeneration}）`);
+      next.brainGeneration = p.brainGeneration;
+    }
+    // 会话编号以 OpenDots 记的为准（m5-spec 2.2）：绑定过的不能换成别的。
+    if (p.nativeThreadId !== undefined && p.nativeThreadId !== null) {
+      if (s.nativeThreadId !== null && s.nativeThreadId !== p.nativeThreadId) reject("conflict", "这个会话已经绑定了别的线程");
+      next.nativeThreadId = p.nativeThreadId;
+    }
+    if (p.pending !== undefined) next.nativeThreadPending = p.pending;
+    // 固定开销（m5-spec 2.11）取本会话第一条真实读数减去当时的估算：只记第一次，已经有了的不改（重发、晚到的照收不改）。
+    if (p.baseOverheadTokens !== undefined && s.baseOverheadTokens === null) next.baseOverheadTokens = p.baseOverheadTokens;
+    d.put("dotSessions", next);
+    d.result = { sessionId: s.id, brainGeneration: next.brainGeneration, nativeThreadId: next.nativeThreadId, baseOverheadTokens: next.baseOverheadTokens };
   },
 
-  "dot.session.usage"() {
-    notImplemented("dot.session.usage（A 块，core/src/handlers/dot.ts）");
+  "dot.session.usage"(d, cmd) {
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    requireCurrentSession(d, dot, p.sessionId);
+    const s = must(d, "dotSessions", p.sessionId, "会话");
+    if (s.brain.kind === "api") reject("bad_request", "API 大脑的会话不用 dot.session.usage");
+    // 不在轮次里的读数（m5-spec 2.11）：压缩后、恢复后的估算，或者对方的真实读数。
+    const next: DotSession = {
+      ...s,
+      usage: { tokens: p.contextTokens, quality: p.quality, at: d.now },
+      lastContextTokens: p.contextTokens,
+      ...(p.window !== null ? { contextWindow: p.window } : {}),
+      ...(p.autoCompactLimit !== null ? { autoCompactLimit: p.autoCompactLimit } : {}),
+      ...(p.quality === "exact" ? { contextTokensEstimated: false } : {}),
+    };
+    d.put("dotSessions", next);
+    if (p.quality === "exact") noteExactReading(d, next, p.contextTokens);
+    d.result = { sessionId: s.id };
   },
 };

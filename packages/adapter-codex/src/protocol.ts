@@ -16,6 +16,10 @@ import type { ReviewDecision } from "../gen/0.169.0/ReviewDecision.ts";
 import type { FileChange as LegacyFileChange } from "../gen/0.169.0/FileChange.ts";
 import type {
   ChatgptAuthTokensRefreshResponse,
+  ConfigReadResponse,
+  GetAccountResponse,
+  ListMcpServerStatusResponse,
+  ThreadTurnsListResponse,
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalResponse,
   DynamicToolCallResponse,
@@ -73,6 +77,11 @@ export interface ResponseMap {
   "turn/interrupt": TurnInterruptResponse;
   "windowsSandbox/readiness": WindowsSandboxReadinessResponse;
   "windowsSandbox/setupStart": WindowsSandboxSetupStartResponse;
+  // 里程碑 5 A 块（Dot 驱动、dotToolCheck）：
+  "config/read": ConfigReadResponse;
+  "mcpServerStatus/list": ListMcpServerStatusResponse;
+  "thread/turns/list": ThreadTurnsListResponse;
+  "account/read": GetAccountResponse;
 }
 export type ResultOf<M extends ClientMethod> = M extends keyof ResponseMap ? ResponseMap[M] : unknown;
 

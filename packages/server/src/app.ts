@@ -35,8 +35,8 @@ import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
-import { createCodexDotBrain } from "./dot/codex-brain.ts";
-import { createExternalDots, type ExternalDots } from "./dot/external.ts";
+import { createCodexDotBrain, type CodexDotBrainOverrides } from "./dot/codex-brain.ts";
+import { createExternalDots, type ExternalDots, type ExternalDotsOverrides } from "./dot/external.ts";
 import { createApiTokenService, denyReadWithClientTokens, type ApiTokenService } from "./http/api-tokens.ts";
 import { createSpendService, type SpendService } from "./proxy/spend.ts";
 import { createClaudeDotBrain } from "./runtimes/claude-dot.ts";
@@ -182,6 +182,8 @@ export interface OpenDotsOptions {
     /** 改名替换 .next 用的函数（测试注入失败，模拟第 9.7 节第 5 步没成、之后崩溃）。 */
     rename?: (from: string, to: string) => void;
   };
+  /** 里程碑 5 A 块（测试用）：外部大脑的替换（假的 Codex app-server、定时器）。不给用真的。 */
+  dotBrains?: { codex?: CodexDotBrainOverrides; external?: ExternalDotsOverrides };
 }
 
 /**
@@ -761,8 +763,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     randomBytes,
   };
   // 外部大脑：Codex 的驱动归 A 块，Claude 的归 B 块；还没有时为 null（这种大脑的 Dot 建不出来）。
-  const brains = { codex: createCodexDotBrain(blockDeps), claude: createClaudeDotBrain(blockDeps) };
-  const externalDots = createExternalDots({ ...blockDeps, dots, brains });
+  const brains = { codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex), claude: createClaudeDotBrain(blockDeps) };
+  const externalDots = createExternalDots({ ...blockDeps, dots, brains, mcp, ...(opts.dotBrains?.external ? { overrides: opts.dotBrains.external } : {}) });
   const spend = createSpendService(blockDeps);
   const apiTokens = createApiTokenService(blockDeps);
 
