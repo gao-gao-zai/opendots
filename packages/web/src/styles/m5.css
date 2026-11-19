@@ -151,3 +151,19 @@
 .vault-notices:empty { display: none; }
 .vault-names { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-2); padding: 0; list-style: none; }
 .dialog-body .field + .field, .dialog-body .field + .check { margin-top: var(--sp-3); }
+
+/* ============ 关口：解锁卡片、只读横幅（pages/gate/UnlockGate.tsx） ============ */
+.gate .unlock-card { max-width: 480px; }
+.unlock-form { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.unlock-form p { margin: 0; }
+.unlock-actions { display: flex; align-items: center; gap: var(--sp-4); }
+.gate .unlock-actions .btn { margin-top: 0; }
+.unlock-wait { font-size: var(--fs-sm); color: var(--st-err-text); }
+.gate p.unlock-wait { color: var(--st-err-text); }
+.gate p.unlock-ok { color: var(--text); }
+.unlock-peek { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) 0; border-top: 1px solid var(--border); margin-bottom: var(--sp-2); }
+.gate .unlock-peek .btn { margin-top: 0; }
+.main.is-readonly { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.ro-banner { display: flex; align-items: center; gap: var(--sp-3); padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); font-size: var(--fs-sm); color: var(--text); }
+.ro-banner .ro-text { flex: 1; min-width: 0; }
+fieldset.readonly-scope { display: block; min-width: 0; min-height: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; }
