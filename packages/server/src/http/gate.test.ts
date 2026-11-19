@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 关口中间件（http/gate.ts，m5-spec 9.9、10.8）：关口没开时命令回 423/503、外部程序在认证之前就挡、豁免的路径照常，
 // 关口开着时密钥库正在切换就挡写入、删除密钥（409）。
-import type { Gate } from "@opendots/contracts";
+import { COMMAND_ROUTES, PROBE_ROUTES, type Gate } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
+import { concretePath } from "./m5-d-harness.ts";
+import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import { makeHarness } from "./test-helpers.ts";
 
 async function harness(initial: Gate, busy = false) {
@@ -92,6 +94,21 @@ describe("关口中间件", () => {
     expect((await h.request("PATCH", "/api/v1/settings", { body: {} })).status).not.toBe(409);
     state.busy = false;
     expect((await h.request("PUT", "/api/v1/secrets/K1", { body: { value: "v" } })).status).not.toBe(409);
+  });
+
+  it("关口没开时每个命令路由、探测接口的状态码：locked、confirm_move 423，maintenance 503；一条命令都没提交", async () => {
+    const { h, state } = await harness("locked");
+    const routes = [...COMMAND_ROUTES, ...RUNTIME_COMMAND_ROUTES, ...PROBE_ROUTES];
+    expect(routes.length).toBeGreaterThan(50);
+    for (const [gate, status] of [["locked", 423], ["confirm_move", 423], ["maintenance", 503]] as const) {
+      state.gate = gate;
+      for (const r of routes) {
+        const res = await h.request(r.method, concretePath(r), { body: {} });
+        expect(res.status, `${gate} ${r.method} ${r.path}`).toBe(status);
+        expect((await errorOf(res)).code).toBe(gate);
+      }
+    }
+    expect(h.sink.commands).toHaveLength(0);
   });
 
   it("没给关口（老的测试和调用方）：等于一直开着", async () => {
