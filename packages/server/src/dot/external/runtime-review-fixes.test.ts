@@ -310,3 +310,37 @@ describe("对方自己压缩以后的补发（场景 112c、112e，m5-spec 3.9�
     expect(env.host.store.get("dotCompactions", c.id)!.status).toBe("completed");
   });
 });
+
+describe("自带工具的条目照样记下（场景 119，m5-spec 2.9）", () => {
+  test("暂停、关掉会话时攒着的采样（大脑说的话、平台的说明）记成一条 excluded 的 assistant 消息", async () => {
+    const env = await setup();
+    env.send("看看根目录有什么");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "我先看看目录。", tool: null, data: null } });
+    s.emit({ type: "item", item: { kind: "builtin_tool", nativeId: "x1", text: null, tool: "commandExecution", data: null } });
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool" });
+    expect(s.closed).toBe(true);
+    const assistant = env.messages().filter((m) => m.role === "assistant");
+    expect(assistant).toHaveLength(1);
+    expect(assistant[0]!.excluded).toBe(true);
+    const text = JSON.stringify(assistant[0]!.message);
+    expect(text).toContain("我先看看目录。");
+    expect(text).toContain("[平台] Codex 自带的 commandExecution 工具被调用了，平台已打断这一轮。");
+  });
+
+  test("进程退出时攒着的采样也记下", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "说到一半", tool: null, data: null } });
+    s.emit({ type: "exited", code: 137, reason: "killed" });
+    await env.settle();
+    const assistant = env.messages().filter((m) => m.role === "assistant");
+    expect(assistant.map((m) => [m.excluded, JSON.stringify(m.message).includes("说到一半")])).toEqual([[true, true]]);
+  });
+});

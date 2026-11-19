@@ -1067,6 +1067,8 @@ export class ExternalDotRuntime {
       await live.session.close().catch((err) => this.log("warn", `关闭大脑会话出错：${errText(err)}`));
     }
     await this.events.catch(() => undefined);
+    // 攒着的采样（自带工具的条目、平台的说明，2.9"照样记下"）：没等到 usage 收尾，照打断的规则记一条 excluded 的 assistant 消息。
+    if (live && this.sample.length > 0) await this.flushSample(live, null, true);
     const turn = this.turn;
     if (turn) await this.endTurn("aborted", "大脑会话已关闭", undefined);
     this.afterTurnGone(turn);
@@ -1569,6 +1571,7 @@ export class ExternalDotRuntime {
     this.gen++;
     live.unsubscribe();
     this.deps.mcp.revoke(this.dotId);
+    if (this.sample.length > 0) await this.flushSample(live, null, true);
     const turn = this.turn;
     if (turn) await this.endTurn("aborted", `大脑进程退出：${reason ?? "原因不明"}`, undefined);
     this.afterTurnGone(turn);

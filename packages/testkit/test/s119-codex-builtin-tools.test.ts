@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 119（m5-spec 12.4，第 2.9、3.3、3.4 节）：Codex 的自带工具。
 // - 假 Codex 冒出 commandExecution 条目 → 在 item/started 时就打断（turn/interrupt）、dot.pause {builtin_tool}、给你发通知（dot_builtin_tool）；
-//   规格第 2.9 节"照样记下"（对话记录里留下这次采样和平台的说明）另起一条 test.fails（产品缺陷）；
+//   规格第 2.9 节"照样记下"：对话记录里留下这次采样和平台的说明；
 // - 假 Codex 发来 item/commandExecution/requestApproval → 驱动回拒绝（decline），同样 builtin_tool 暂停、通知；
 // - dotToolCheck 不过的条目不能被选作大脑（建 Dot、改大脑都被拒）；
 // - 你改了 config.toml（指纹变了）→ 开线程前先重跑核对；你开了名单外的特性 → 不开线程，Dot 进 error，写明特性名。
@@ -91,8 +91,7 @@ test("119 commandExecution 条目在 item/started 时就打断、builtin_tool �
   }
 });
 
-test.fails("119 自带工具的条目照样记进对话记录（m5-spec 2.9：照样记下）", async () => {
-  // 产品缺陷：builtin_tool 暂停后 closeLive 清掉了攒着的采样（afterTurnGone 的 this.sample = []），平台的说明和这次采样都没落库
+test("119 自带工具的条目照样记进对话记录（m5-spec 2.9：照样记下）", async () => {
   const { sc, dotId } = await builtinCommandTurn();
   try {
     const s = currentSession(sc, dotId);
