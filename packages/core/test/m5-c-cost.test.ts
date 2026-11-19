@@ -2,7 +2,7 @@
 // 里程碑 5 C 块：花费落盘和上限（m5-spec 6.2～6.7，第 15 节不变量 16～18）。
 // 钱的事：seq 重放、替换不累加、正好 80%/100%（浮点数的和）、几个 Agent 一起跨过上限只打断一次、cost_cap 排队再放出、
 // 暂停、放行、下一个周期自动恢复（你手动暂停的不恢复、月的比日的管得久）、没设上限时一次查询都不做、任务单预算。
-import { ids, type CommandBodyInput } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, ids, type CommandBodyInput } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import {
   BUDGET_PLATFORM,
@@ -441,5 +441,27 @@ describe("任务单预算（m5-spec 6.7）", () => {
     s.run("user", { type: "work_order.set_budget", payload: { workOrderId: woId, costUsd: 3 } });
     expect(s.get("agents", b).queuedReason).not.toBe("work_order_budget");
     expect(s.get("workOrders", woId).budget).toEqual({ costUsd: 3, warned: false, reached: false });
+  });
+});
+
+describe("条目单价（m5-spec 6.1）", () => {
+  const PRICE = { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.2, cacheWritePerM: 2.5, cacheWrite1hPerM: 4 };
+  it("runtime.update 填上、清掉单价（不重新检测，不动别的字段）；runtime.create 能带单价", () => {
+    const { s } = world();
+    const before = s.get("agentRuntimes", CLAUDE_RUNTIME_ID);
+    const out = s.run("user", { type: "runtime.update", payload: { runtimeId: CLAUDE_RUNTIME_ID, price: PRICE } } as CommandBodyInput);
+    expect(out.result).toMatchObject({ probing: false });
+    expect(s.get("agentRuntimes", CLAUDE_RUNTIME_ID)).toMatchObject({ price: PRICE, modelApi: before.modelApi, enabled: before.enabled, claude: before.claude });
+    // 不给 price 的改动不碰单价。
+    s.run("user", { type: "runtime.update", payload: { runtimeId: CLAUDE_RUNTIME_ID, defaultModel: "claude-opus-5-5" } } as CommandBodyInput);
+    expect(s.get("agentRuntimes", CLAUDE_RUNTIME_ID).price).toEqual(PRICE);
+    s.run("user", { type: "runtime.update", payload: { runtimeId: CLAUDE_RUNTIME_ID, price: null } } as CommandBodyInput);
+    expect(s.get("agentRuntimes", CLAUDE_RUNTIME_ID).price).toBeNull();
+    const made = s.run("user", { type: "runtime.create", payload: { kind: "claude", source: "local", name: "claude-2", price: PRICE } } as CommandBodyInput);
+    expect(s.get("agentRuntimes", (made.result as { runtimeId: string }).runtimeId).price).toEqual(PRICE);
+    const plain = s.run("user", { type: "runtime.create", payload: { kind: "claude", source: "local", name: "claude-3" } } as CommandBodyInput);
+    expect(s.get("agentRuntimes", (plain.result as { runtimeId: string }).runtimeId).price).toBeUndefined();
+    // 负数被合同挡住（命令解析不过）。
+    expect(() => s.try("user", { type: "runtime.update", payload: { runtimeId: CLAUDE_RUNTIME_ID, price: { ...PRICE, inputPerM: -1 } } } as CommandBodyInput)).toThrow();
   });
 });

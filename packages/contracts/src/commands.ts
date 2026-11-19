@@ -10,6 +10,7 @@ import {
   CheckRunOn,
   DotBrain,
   InfoUsage,
+  ModelPrice,
   ModelRef,
   Report,
   PlanStep,
@@ -731,10 +732,12 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().default(null),
       modelApi: RuntimeModelApi.nullable().default(null),
       claude: RuntimeClaude.nullable().default(null),
+      /** 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它（代理按它算 proxy_estimate，priceRef 是条目编号）。 */
+      price: ModelPrice.nullable().optional(),
     }),
   ),
   /**
-   * 改名字、启用开关、默认模型、启动命令（含按档位的设置）、认证、模型接口。不给的字段不改。
+   * 改名字、启用开关、默认模型、启动命令（含按档位的设置）、认证、模型接口、单价。不给的字段不改。
    * 改了启用开关、启动命令、认证、模型接口的附带重新检测；改 Claude 认证方式时有未归档的 Agent 用这个条目就拒绝（m4-spec 5.3）。
    */
   cmd(
@@ -747,6 +750,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().optional(),
       modelApi: RuntimeModelApi.nullable().optional(),
       claude: RuntimeClaude.nullable().optional(),
+      /** 里程碑 5（m5-spec 6.1）：单价，null 清掉（回到按目录查）。改单价不重新检测。 */
+      price: ModelPrice.nullable().optional(),
     }),
   ),
   /** 内置的不能删；有任何 Agent 在用时拒绝，已归档的也算（m4-spec 2.3）。 */
