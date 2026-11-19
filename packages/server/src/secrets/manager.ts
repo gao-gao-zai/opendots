@@ -152,6 +152,15 @@ export class VaultManager implements SecretVault {
   private noticeValue: string | null = null;
   private cache: Loaded | null = null;
   private readonly listeners = new Set<(e: VaultEvent) => void>();
+  /**
+   * settle()、close() 之后为 true：不再开始新的解锁、切换、重置（maintenance，503）；
+   * 正在算 Argon2 的（还没写任何文件）算完就放弃，把手上的密钥清零（审查 E1-KF-1）。
+   */
+  private closing = false;
+  /** close() 之后为 true：主密钥已经清零，什么都不再装进来，也不再动主密钥文件（像崩溃一样留给下次启动收拾，9.8）。 */
+  private closed = false;
+  /** 正在写 .next、提交命令、改名的那一段（不能中途放弃，9.7 第 1～6 步）：settle() 等它做完。同一时刻最多一段。 */
+  private committing: Promise<unknown> | null = null;
 
   constructor(opts: VaultManagerOptions) {
     this.keyFile = opts.keyFile;
@@ -293,8 +302,23 @@ export class VaultManager implements SecretVault {
     this.cache = null;
   }
 
-  /** 关闭：取消订阅，主密钥清零（9.5）。缓存的脱敏表留着：关闭后的日志照样脱敏（值本来就是字符串，清不掉）。 */
+  /**
+   * 关闭之前（app 的 quiesce()；stop() 也先经过它）：不再开始新的解锁、切换、重置，之后来的抛 maintenance（503）。
+   * 正在算 Argon2 的不等：它还没写任何文件，算完发现在关闭就放弃、把手上的密钥清零；
+   * 已经开始写 .next、提交命令、改名的那一段等它做完（9.7 第 1～6 步不在中间断开），之后才关库、清零（9.5）。
+   */
+  async settle(): Promise<void> {
+    this.closing = true;
+    while (this.committing) await this.committing.catch(() => {});
+  }
+
+  /**
+   * 关闭：取消订阅，主密钥清零（9.5）。缓存的脱敏表留着：关闭后的日志照样脱敏（值本来就是字符串，清不掉）。
+   * 正常关闭前先 settle()；模拟崩溃时直接关：还没做完的切换在下一次 await 之后发现已关闭，不再动主密钥文件。
+   */
   close(): void {
+    this.closing = true;
+    this.closed = true;
     this.unsubscribe?.();
     this.current?.fill(0);
     this.fallback?.fill(0);
@@ -353,13 +377,24 @@ export class VaultManager implements SecretVault {
     if (problem) throw new VaultStateError("bad_request", problem);
     return this.exclusive("change_passphrase", async () => {
       await this.checkCurrentPassphrase(current);
-      const key = this.requireKey();
-      const header = await this.withArgon(() => wrapKey(key, next, this.kdfParams, this.wrapDeps()));
-      writeNextFile(this.keyFile, serializeHeader(header));
-      await this.replaceOrRemember();
-      this.header = header;
-      await this.submitRecord({ keyId: header.keyId, mode: "passphrase", reason: "change_passphrase" });
-      return { keyId: header.keyId };
+      this.ensureOpen();
+      // 用副本包装：算 Argon2 期间关闭了（close() 把 this.current 清零），副本不受影响；算完发现在关闭就不写（审查 E1-KF-1）
+      const key = this.copyKey();
+      try {
+        const header = await this.withArgon(() => wrapKey(key, next, this.kdfParams, this.wrapDeps()));
+        this.ensureOpen();
+        this.assertWrapped(key, header);
+        return await this.commitStage(async () => {
+          writeNextFile(this.keyFile, serializeHeader(header));
+          await this.replaceOrRemember();
+          this.abortIfClosed();
+          this.header = header;
+          await this.submitRecord({ keyId: header.keyId, mode: "passphrase", reason: "change_passphrase" });
+          return { keyId: header.keyId };
+        });
+      } finally {
+        key.fill(0);
+      }
     });
   }
 
@@ -369,14 +404,25 @@ export class VaultManager implements SecretVault {
     if (this.modeValue !== "passphrase") throw new VaultStateError("conflict", "不是口令模式");
     return this.exclusive("disable_passphrase", async () => {
       await this.checkCurrentPassphrase(current);
-      const key = this.requireKey();
-      const keyId = keyIdOf(key);
-      writeNextFile(this.keyFile, key);
-      await this.replaceOrRemember();
-      this.modeValue = "default";
-      this.header = null;
-      await this.submitRecord({ keyId, mode: "default", reason: "disable_passphrase" });
-      return { keyId };
+      this.ensureOpen();
+      return this.commitStage(async () => {
+        const key = this.copyKey();
+        let keyId: string;
+        try {
+          keyId = keyIdOf(key);
+          // 写之前再核对一次：写进去的就是口令文件头里那把（全零的、被换过的不写）
+          if (keyId !== this.header?.keyId) throw new VaultStateError("internal", "内存里的主密钥和主密钥文件的编号对不上，没有写主密钥文件");
+          writeNextFile(this.keyFile, key);
+        } finally {
+          key.fill(0);
+        }
+        await this.replaceOrRemember();
+        this.abortIfClosed();
+        this.modeValue = "default";
+        this.header = null;
+        await this.submitRecord({ keyId, mode: "default", reason: "disable_passphrase" });
+        return { keyId };
+      });
     });
   }
 
@@ -552,14 +598,54 @@ export class VaultManager implements SecretVault {
     if (!header) throw new VaultStateError("invalid_state", "默认模式没有口令");
     const { dek } = await this.verifyPassphrase(passphrase, header);
     try {
+      this.ensureOpen();
       if (!this.current || !dek.equals(this.current)) throw new VaultStateError("conflict", "主密钥文件里的主密钥和内存里的不一样（文件被换过？），没有切换");
     } finally {
       dek.fill(0);
     }
   }
 
+  /** 关闭途中（settle()、close() 之后）不再往下做：开始之前和每次 await 之后查。调用方负责把手上的密钥清零。 */
+  private ensureOpen(): void {
+    if (this.closing) throw new VaultStateError("maintenance", "OpenDots 正在关闭，密钥库没有接着做");
+  }
+
+  /** 写文件那一段里每次 await 之后查：已经 close() 了（只有模拟崩溃会走到这里）就不再动主密钥文件和内存里的状态。 */
+  private abortIfClosed(): void {
+    if (this.closed) throw new VaultStateError("maintenance", "密钥库已经关闭，没有接着做");
+  }
+
+  /** 当前主密钥的副本（算 Argon2 期间 close() 清零的是 this.current，不影响副本）。调用方用完清零。 */
+  private copyKey(): Buffer {
+    const key = this.requireKey();
+    const copy = Buffer.alloc(key.length);
+    key.copy(copy);
+    return copy;
+  }
+
+  /** 写 .next 之前再核对一次：包进去的确实是这把主密钥（全零的、被换过的对不上，不写）。 */
+  private assertWrapped(dek: Buffer, header: PassphraseHeader): void {
+    if (dek.length !== 32 || keyIdOf(dek) !== header.keyId) throw new VaultStateError("internal", "包装出来的主密钥编号对不上，没有写主密钥文件");
+  }
+
+  /**
+   * 写 .next、提交命令、改名的那一段（9.7 第 1～6 步里不能中途放弃的部分）：开始之前查一次是否在关闭，
+   * 开始以后 settle() 等它做完。busy 保证同一时刻最多一段。
+   */
+  private async commitStage<T>(fn: () => Promise<T>): Promise<T> {
+    this.ensureOpen();
+    const p = fn();
+    this.committing = p;
+    try {
+      return await p;
+    } finally {
+      if (this.committing === p) this.committing = null;
+    }
+  }
+
   /** 已解锁时同一时刻只做一件切换（busy）。还有没换成的主密钥文件、库里还没记 keyId、有解不开的密钥时不切换。 */
   private async exclusive<T>(op: string, fn: () => Promise<T>): Promise<T> {
+    this.ensureOpen();
     if (this.busyOp) throw new VaultBusyError(`密钥库正在${this.busyOp === op ? "做这件事" : "切换"}，稍后再试`);
     if (this.renamePendingValue) throw new VaultStateError("conflict", "上次切换后主密钥文件没换成，重启 OpenDots 之后再切换");
     if (this.dbKeyId() === null) throw new VaultStateError("invalid_state", "库里还没记下主密钥编号（有解不开的密钥？先删掉或重新录入），不能切换");
@@ -598,84 +684,122 @@ export class VaultManager implements SecretVault {
     const sink = this.sink;
     if (!sink) throw new VaultStateError("internal", "密钥库没接命令总线，不能轮换");
     for (let attempt = 1; ; attempt++) {
-      const dek1 = this.requireKey();
       const dek2 = freshMasterKey(this.randomBytes);
-      const keyId2 = keyIdOf(dek2);
       let header2: PassphraseHeader | null = null;
-      let swapped = false;
-      let committed = false;
       try {
-        // 1. 按目标模式生成新主密钥文件的内容，独占写到 .next
+        // 1a. 口令模式先算 Argon2 包装 DEK2：这时还没写任何文件，算完发现在关闭就放弃（审查 E1-KF-1）
         if (target.mode === "passphrase") header2 = await this.withArgon(() => wrapKey(dek2, target.passphrase!, this.kdfParams, this.wrapDeps()));
-        writeNextFile(this.keyFile, header2 ? serializeHeader(header2) : dek2);
-        // 2. 用旧的 DEK1 解开所有密钥。有解不开的就停
-        const rows = this.db.all<{ secret_id: string; ciphertext: Uint8Array; nonce: Uint8Array }>("SELECT secret_id, ciphertext, nonce FROM secrets ORDER BY secret_id");
-        const bad: string[] = [];
-        const secrets: { name: string; ciphertext: string; nonce: string }[] = [];
-        for (const r of rows) {
-          let value: string;
-          try {
-            value = decryptValue(dek1, r.ciphertext, r.nonce, this.cipher);
-          } catch {
-            bad.push(r.secret_id);
-            continue;
-          }
-          // 3. 用 DEK2 重新加密
-          secrets.push({ name: r.secret_id, ...encryptValue(dek2, value, this.randomBytes, this.cipher) });
-        }
-        if (bad.length > 0) throw new VaultStateError("invalid_state", `有 ${bad.length} 个密钥用现在的主密钥解不开，没有轮换：${bad.join("、")}`, { names: bad });
-        // 4. DEK2 成为当前主密钥，DEK1 留作后备（换密钥和提交之间正好有请求在读密钥）
-        this.current = dek2;
-        this.fallback = dek1;
-        this.cache = null;
-        swapped = true;
-        let out: Awaited<ReturnType<CommandSink["submit"]>> | null = null;
-        try {
-          out = await this.submit("rekey", { type: "vault.rekey", payload: { keyId: keyId2, mode: target.mode, secrets } }, sink);
-        } catch (e) {
-          // 提交途中出错：以库里记的为准
-          if (this.dbKeyId() !== keyId2) throw e;
-        }
-        committed = out?.status === "accepted" || this.dbKeyId() === keyId2;
-        if (!committed) {
-          const rejected = out && out.status === "rejected" ? out : null;
-          if (rejected?.code === "conflict" && attempt < REKEY_ATTEMPTS) {
-            this.rollback(dek1, dek2);
-            swapped = false;
-            continue;
-          }
-          throw new VaultStateError(rejected?.code === "conflict" ? "conflict" : "internal", `轮换被拒绝：${rejected?.message ?? "原因不明"}`);
-        }
-        this.modeValue = target.mode;
-        this.header = header2;
-        // 5. 改名替换
-        await this.replaceOrRemember();
-        // 6. DEK1 清零
-        this.fallback = null;
-        dek1.fill(0);
-        this.cache = null;
-        this.logger?.info?.("主密钥已轮换", { keyId: keyId2, mode: target.mode, secrets: secrets.length });
-        return { keyId: keyId2, secrets: secrets.length };
+        this.ensureOpen();
+        if (header2) this.assertWrapped(dek2, header2);
       } catch (e) {
-        if (!committed) {
-          if (swapped) this.rollback(dek1, dek2);
-          else {
-            dek2.fill(0);
-            removeNextFile(this.keyFile);
-          }
-        }
+        dek2.fill(0);
         throw e;
       }
+      const done = await this.commitStage(() => this.rekeyOnce(target.mode, dek2, header2, sink, attempt < REKEY_ATTEMPTS));
+      if (done) return done;
     }
   }
 
-  /** 轮换没提交：换回 DEK1，DEK2 清零，删掉 .next。 */
-  private rollback(dek1: Buffer, dek2: Buffer): void {
-    this.current = dek1;
-    this.fallback = null;
+  /**
+   * 轮换写文件以后的部分（9.7 第 1～6 步）：DEK1 在这里才取（前面算 Argon2 时可能已经关闭）。
+   * 决策函数说密钥名的集合中途变了、还能再试时回滚并返回 null。
+   */
+  private async rekeyOnce(
+    mode: VaultMode,
+    dek2: Buffer,
+    header2: PassphraseHeader | null,
+    sink: CommandSink,
+    canRetry: boolean,
+  ): Promise<{ keyId: string; secrets: number } | null> {
+    const keyId2 = keyIdOf(dek2);
+    let dek1: Buffer;
+    try {
+      dek1 = this.requireKey();
+    } catch (e) {
+      dek2.fill(0);
+      throw e;
+    }
+    let wroteNext = false;
+    let swapped = false;
+    let committed = false;
+    try {
+      // 1b. 新主密钥文件的内容独占写到 .next
+      writeNextFile(this.keyFile, header2 ? serializeHeader(header2) : dek2);
+      wroteNext = true;
+      // 2. 用旧的 DEK1 解开所有密钥。有解不开的就停
+      const rows = this.db.all<{ secret_id: string; ciphertext: Uint8Array; nonce: Uint8Array }>("SELECT secret_id, ciphertext, nonce FROM secrets ORDER BY secret_id");
+      const bad: string[] = [];
+      const secrets: { name: string; ciphertext: string; nonce: string }[] = [];
+      for (const r of rows) {
+        let value: string;
+        try {
+          value = decryptValue(dek1, r.ciphertext, r.nonce, this.cipher);
+        } catch {
+          bad.push(r.secret_id);
+          continue;
+        }
+        // 3. 用 DEK2 重新加密
+        secrets.push({ name: r.secret_id, ...encryptValue(dek2, value, this.randomBytes, this.cipher) });
+      }
+      if (bad.length > 0) throw new VaultStateError("invalid_state", `有 ${bad.length} 个密钥用现在的主密钥解不开，没有轮换：${bad.join("、")}`, { names: bad });
+      // 4. DEK2 成为当前主密钥，DEK1 留作后备（换密钥和提交之间正好有请求在读密钥）
+      this.current = dek2;
+      this.fallback = dek1;
+      this.cache = null;
+      swapped = true;
+      let out: Awaited<ReturnType<CommandSink["submit"]>> | null = null;
+      try {
+        out = await this.submit("rekey", { type: "vault.rekey", payload: { keyId: keyId2, mode, secrets } }, sink);
+      } catch (e) {
+        // 提交途中出错：以库里记的为准（已经关闭的库读不了，按没提交算）
+        if (this.closed || this.dbKeyId() !== keyId2) throw e;
+      }
+      this.abortIfClosed();
+      committed = out?.status === "accepted" || this.dbKeyId() === keyId2;
+      if (!committed) {
+        const rejected = out && out.status === "rejected" ? out : null;
+        if (rejected?.code === "conflict" && canRetry) {
+          this.rollback(dek1, dek2, wroteNext);
+          swapped = false;
+          return null;
+        }
+        throw new VaultStateError(rejected?.code === "conflict" ? "conflict" : "internal", `轮换被拒绝：${rejected?.message ?? "原因不明"}`);
+      }
+      this.modeValue = mode;
+      this.header = header2;
+      // 5. 改名替换
+      await this.replaceOrRemember();
+      // 6. DEK1 清零
+      this.fallback = null;
+      dek1.fill(0);
+      this.cache = null;
+      this.logger?.info?.("主密钥已轮换", { keyId: keyId2, mode, secrets: secrets.length });
+      return { keyId: keyId2, secrets: secrets.length };
+    } catch (e) {
+      if (!committed) {
+        if (swapped) this.rollback(dek1, dek2, wroteNext);
+        else {
+          dek2.fill(0);
+          // 只删自己写的（写之前就在的 .next 是上次没收尾的切换留下的，归启动时的恢复管）
+          if (wroteNext && !this.closed) removeNextFile(this.keyFile);
+        }
+      }
+      throw e;
+    }
+  }
+
+  /** 轮换没提交：换回 DEK1，DEK2 清零，删掉自己写的 .next。已经关闭了（模拟崩溃）：两把都清零，不换回、不动文件（启动时按 9.8 收拾）。 */
+  private rollback(dek1: Buffer, dek2: Buffer, wroteNext: boolean): void {
     dek2.fill(0);
+    this.fallback = null;
     this.cache = null;
-    removeNextFile(this.keyFile);
+    if (this.closed) {
+      dek1.fill(0);
+      this.current = null;
+      return;
+    }
+    this.current = dek1;
+    if (wroteNext) removeNextFile(this.keyFile);
   }
 
   private async submitRecord(payload: { keyId: string | null; mode: VaultMode; reason: string }): Promise<void> {

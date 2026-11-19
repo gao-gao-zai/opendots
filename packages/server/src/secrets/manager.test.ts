@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VaultManager 的状态机（m5-spec 9.5、9.7、9.9～9.11），假时钟、小参数的 Argon2，真的命令总线和决策函数：
 // 锁定时的兜底；两个解锁同时到一个回 429；等待时间 1、2、4……60 秒；口令错 403；错满 5 次记警告；
-// 轮换、关闭后旧主密钥全是零、交给 noble 的是同一个 Buffer；改口令、切回默认、忘了口令重置；切换途中写密钥 409。
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// 轮换、关闭后旧主密钥全是零、交给 noble 的是同一个 Buffer；改口令、切回默认、忘了口令重置；切换途中写密钥 409；
+// 关闭途中的切换（settle() 不等还在算 Argon2 的、等写文件那一段，审查 E1-KF-1）。
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command, CommandBodyInput, IdKind } from "@opendots/contracts";
@@ -46,7 +47,16 @@ interface Rig {
 let cmdNo = 0;
 
 /** 起一个密钥库。passphrase 给了就先写一个口令格式的主密钥文件（库里记下 keyId）。 */
-async function rig(opts: { passphrase?: string; argon2?: Argon2Fn; secrets?: Record<string, string>; rename?: (from: string, to: string) => void } = {}): Promise<Rig> {
+async function rig(
+  opts: {
+    passphrase?: string;
+    argon2?: Argon2Fn;
+    secrets?: Record<string, string>;
+    rename?: (from: string, to: string) => void;
+    platform?: NodeJS.Platform;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), "od-vault-"));
   dirs.push(dir);
   const keyFile = join(dir, "keys", "master.key");
@@ -87,7 +97,8 @@ async function rig(opts: { passphrase?: string; argon2?: Argon2Fn; secrets?: Rec
       nowMs: () => clock.ms,
       nowIso: () => new Date(clock.ms).toISOString(),
       cipher,
-      ...(opts.rename ? { rename: opts.rename, platform: "linux" as const } : {}),
+      ...(opts.rename ? { rename: opts.rename, platform: opts.platform ?? ("linux" as const) } : {}),
+      ...(opts.sleep ? { sleep: opts.sleep } : {}),
       logger: { warn: (m) => warns.push(m), info: () => {} },
     });
     v.subscribe((e) => events.push(e));
@@ -332,6 +343,108 @@ describe("切换（9.7）", () => {
     expect(next.kind === "raw" && keyIdOf(next.key)).toBe(res.keyId);
     await expect(r.vault.rotate()).rejects.toMatchObject({ code: "conflict" });
     expect(r.warns.some((w) => w.includes("主密钥文件没换成"))).toBe(true);
+  });
+});
+
+describe("关闭途中的切换（审查 E1-KF-1）", () => {
+  /** 布防以后第 n 次调 Argon2 时停住，等放开。 */
+  function holdingArgon2() {
+    let armed = 0;
+    let calls = 0;
+    const reached = deferred<void>();
+    const release = deferred<void>();
+    const fn: Argon2Fn = async (p) => {
+      if (armed > 0 && ++calls === armed) {
+        reached.resolve();
+        await release.promise;
+      }
+      return nodeArgon2id(p);
+    };
+    return {
+      fn,
+      arm: (n: number) => {
+        armed = n;
+        calls = 0;
+      },
+      reached: reached.promise,
+      release: () => release.resolve(),
+    };
+  }
+
+  const NEW_PASS = "another long passphrase";
+  const cases: { name: string; passphrase: boolean; at: number; op: (v: VaultManager) => Promise<unknown> }[] = [
+    { name: "开启口令（包装新主密钥时）", passphrase: false, at: 1, op: (v) => v.enablePassphrase(PASS) },
+    { name: "口令模式下轮换（核对口令时）", passphrase: true, at: 1, op: (v) => v.rotate(PASS) },
+    { name: "口令模式下轮换（包装新主密钥时）", passphrase: true, at: 2, op: (v) => v.rotate(PASS) },
+    { name: "改口令（核对口令时）", passphrase: true, at: 1, op: (v) => v.changePassphrase(PASS, NEW_PASS) },
+    { name: "改口令（用新口令包装时）", passphrase: true, at: 2, op: (v) => v.changePassphrase(PASS, NEW_PASS) },
+    { name: "关闭口令（核对口令时）", passphrase: true, at: 1, op: (v) => v.disablePassphrase(PASS) },
+  ];
+  for (const c of cases) {
+    it(`${c.name}：settle() 不等它；算完发现已经关闭就放弃，主密钥文件、库里的记录都不动`, async () => {
+      const h = holdingArgon2();
+      const r = await rig({ secrets: { A: "sk-closing-aaaa" }, argon2: h.fn, ...(c.passphrase ? { passphrase: PASS } : {}) });
+      if (c.passphrase) await r.vault.unlock(PASS);
+      const fileBefore = readFileSync(r.keyFile);
+      const stateBefore = r.store.platformState("vault");
+      h.arm(c.at);
+      const op = c.op(r.vault).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await h.reached;
+      // 正常关闭的顺序：settle()（不等还在算 Argon2 的），再 close()（主密钥清零）
+      await r.vault.settle();
+      r.vault.close();
+      h.release();
+      expect(await op).toMatchObject({ code: "maintenance" });
+      expect(readFileSync(r.keyFile).equals(fileBefore)).toBe(true);
+      expect(existsSync(nextFileOf(r.keyFile))).toBe(false);
+      expect(r.store.platformState("vault")).toEqual(stateBefore);
+      expect(r.vault.isLocked()).toBe(true);
+      expect(r.vault.handoverKey()).toBeNull();
+      // 主密钥文件还是原来那个：原来的口令（或原始格式）照样解得开
+      const v2 = r.reopen();
+      if (c.passphrase) await v2.unlock(PASS);
+      expect(v2.reveal("A")).toBe("sk-closing-aaaa");
+    });
+  }
+
+  it("已经开始写 .next 的那一段：settle() 等它提交完、改名完；之后不再开始新的切换（maintenance）", async () => {
+    const sleeping = deferred<void>();
+    const wake = deferred<void>();
+    let renames = 0;
+    const r = await rig({
+      secrets: { A: "sk-settle-aaaa" },
+      platform: "win32",
+      // 第一次改名被占用：replaceWithNext 睡一会儿再试，睡在这里停住
+      rename: (from, to) => {
+        if (++renames === 1) throw Object.assign(new Error("占用"), { code: "EBUSY" });
+        renameSync(from, to);
+      },
+      sleep: async () => {
+        sleeping.resolve();
+        await wake.promise;
+      },
+    });
+    const rotating = r.vault.rotate();
+    await sleeping.promise;
+    let settled = false;
+    const s = r.vault.settle().then(() => {
+      settled = true;
+    });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(settled).toBe(false);
+    wake.resolve();
+    const res = await rotating;
+    await s;
+    const f = readKeyFile(r.keyFile)!;
+    expect(f.kind === "raw" && keyIdOf(f.key)).toBe(res.keyId);
+    expect(existsSync(nextFileOf(r.keyFile))).toBe(false);
+    expect(r.store.platformState("vault")).toMatchObject({ keyId: res.keyId, reason: "rotate" });
+    expect(r.vault.reveal("A")).toBe("sk-settle-aaaa");
+    await expect(r.vault.rotate()).rejects.toMatchObject({ code: "maintenance" });
+    await expect(r.vault.enablePassphrase(PASS)).rejects.toMatchObject({ code: "maintenance" });
   });
 });
 

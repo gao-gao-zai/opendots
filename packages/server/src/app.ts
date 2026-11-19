@@ -260,6 +260,7 @@ export interface OpenDots {
   /**
    * 静默（m5-spec 10.3 第 2 步）：stop() 去掉关 HTTP、关数据库、放实例锁这三步。关口设为 maintenance（命令回 503），
    * 停下令牌服务、执行器、Dot、看门狗、定时器、MCP、代理，结束所有子进程，等总线空闲；之后不再提交任何命令（库里不再写）。
+   * 密钥库：正在切换的先等它写完、提交完、改名完（还在算 Argon2 的算完自己放弃），之后不再接受解锁、切换、重置（503 maintenance）。
    * HTTP 和数据库留着，网页能看进度。只能往前走：要接着用就重启（requestRestart）。重复调用返回同一个 Promise。
    */
   quiesce(): Promise<void>;
@@ -1174,6 +1175,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   /** 静默：stop() 去掉关 HTTP、关数据库、放实例锁（m5-spec 10.3 第 2 步）。 */
   const runQuiesce = async (): Promise<void> => {
     gate.quiesce();
+    // 密钥库正在切换的（改口令、开启、关闭、轮换）：写 .next、提交、改名那一段等它做完；还在算 Argon2 的算完自己放弃。
+    // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
+    await vault.settle();
     watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
