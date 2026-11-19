@@ -11,8 +11,8 @@
 //   抛 ClaudeDotOpenError（brainError: config_rejected），message 是给你看的中文。
 // - 会话结束（close、进程退出、打不开）时作废这次的令牌；同一个会话后来又开了新的一代时不作废（issueFor 已经作废了旧的）。
 import path from "node:path";
-import { claudeRunnerEntry, ClaudeDotOpenError, createClaudeDotDriver, type ClaudeDotDriverDeps, type ClaudeDotLaunch } from "@opendots/adapter-claude";
-import type { AgentRuntime, CostSource, DotBrainDriver, DotBrainOpenInput, ProcessManager } from "@opendots/contracts";
+import { claudeRunnerEntry, ClaudeDotOpenError, createClaudeDotDriver, type ClaudeDotDriverDeps, type ClaudeDotLaunch, type ClaudeDotLaunchInput } from "@opendots/adapter-claude";
+import type { AgentRuntime, CostSource, DotBrainDriver, ProcessManager } from "@opendots/contracts";
 import type { ProxyOwner, ProxyOwnerBinding } from "../proxy/tokens.ts";
 import { externalAgentEnv } from "../runtime/env.ts";
 import type { BlockDeps } from "../wiring.ts";
@@ -73,7 +73,7 @@ function rejected(message: string): ClaudeDotOpenError {
 }
 
 /** 会话的大脑快照里的条目编号；没有会话（还没落库）时用 Dot 现在的大脑。 */
-function brainOf(deps: Pick<BlockDeps, "store">, input: DotBrainOpenInput): { runtimeId: string; generation: number; pending: boolean } {
+function brainOf(deps: Pick<BlockDeps, "store">, input: ClaudeDotLaunchInput): { runtimeId: string; generation: number; pending: boolean } {
   const s = deps.store.get("dotSessions", input.sessionId);
   const dot = deps.store.get("dots", input.dotId);
   const brain = s && s.brain.kind !== "api" ? s.brain : dot && dot.brain.kind !== "api" ? dot.brain : null;
@@ -93,7 +93,7 @@ function prefixed(logger: BlockDeps["logger"]): NonNullable<ClaudeDotDriverDeps[
 }
 
 /** 每次 open 前算启动参数（见文件开头）。单独导出给单测。 */
-export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotProxyAccess): (input: DotBrainOpenInput) => Promise<ClaudeDotLaunch> {
+export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotProxyAccess): (input: ClaudeDotLaunchInput) => Promise<ClaudeDotLaunch> {
   /** 每个 Dot 会话最近一次 open 的代数：旧的一代结束时不去作废新一代的令牌。 */
   const latest = new Map<string, number>();
   const logger = prefixed(deps.logger);
@@ -106,7 +106,7 @@ export function createClaudeDotLauncher(deps: ClaudeDotLauncherDeps, proxy: DotP
     }
   };
 
-  async function launch(input: DotBrainOpenInput): Promise<ClaudeDotLaunch> {
+  async function launch(input: ClaudeDotLaunchInput): Promise<ClaudeDotLaunch> {
     const b = brainOf(deps, input);
     const rt: AgentRuntime | null = deps.store.get("agentRuntimes", b.runtimeId);
     if (!rt) throw rejected(`Dot 的大脑用的条目 ${b.runtimeId} 不存在`);

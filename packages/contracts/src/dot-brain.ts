@@ -197,9 +197,17 @@ export interface DotBrainSession {
   close(): Promise<void>;
 }
 
+/** 不开会话的一次性摘要用到的（DotBrainDriver.summarize）。 */
+export type DotBrainDetachedSummaryInput = Pick<DotBrainOpenInput, "dotId" | "sessionId" | "model" | "effort" | "dirs">;
+
 export interface DotBrainDriver {
   readonly kind: ExternalBrainKind;
   readonly capabilities: DotBrainCapabilities;
   /** 开会话或恢复。selfCheck 不过的，驱动关掉会话后照样返回，由运行时报出原因。 */
   open(input: DotBrainOpenInput): Promise<{ session: DotBrainSession; result: DotBrainOpenResult }>;
+  /**
+   * 里程碑 5 B 块补充（可选，capabilities.summary 为 oneshot_runner 的驱动给）：不开会话的一次性摘要，和 DotBrainSession.summarize
+   * 一样锁工具、一样核对。恢复失败（Claude 的会话记录不在）时旧会话开不了，第二层兜底的摘要用它（m5-spec 2.12、4.10，场景 126）。
+   */
+  summarize?(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string>;
 }

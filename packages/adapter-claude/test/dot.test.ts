@@ -75,7 +75,7 @@ function rig(o: RigOptions = {}) {
     return r;
   });
   const stats = { released: 0 };
-  const launches: DotBrainOpenInput[] = [];
+  const launches: Pick<DotBrainOpenInput, "dotId" | "sessionId" | "dirs">[] = [];
   const launch: ClaudeDotLaunch = {
     runtimeId: "rt:claude",
     generation: 4,
@@ -571,6 +571,13 @@ describe("压缩和补回", () => {
       { type: "turn.ended", status: "completed", errorKind: null, message: null },
     ]);
     expect(x.r.requests("session.append")).toEqual([]);
+    // 成功的压缩推一条标记条目（m5-spec 2.9）：没问核心，就在压缩后的估计读数之前。
+    const kinds = x.events.map((e) => (e.type === "item" ? `item:${e.item.kind}` : e.type));
+    expect(kinds.slice(kinds.indexOf("item:compaction"))).toEqual(["item:compaction", "usage", "compaction", "turn.ended"]);
+    expect(x.events.find((e) => e.type === "item" && e.item.kind === "compaction")).toEqual({
+      type: "item",
+      item: { kind: "compaction", nativeId: null, text: null, tool: null, data: null },
+    });
   });
 
   it("补回内容超过 reseedMaxChars：钩子回兜底的一句，这一轮的 turn.ended 之前用 session.append 追加全文", async () => {
@@ -712,6 +719,9 @@ describe("压缩和补回", () => {
     x.sim.end(a.handle, 0);
     await tick(5);
     expect(x.r.requests("session.append")).toEqual([]);
+    // 标记条目只推一条，在 reseed.requested 之前（补发那条消息落在标记之后，m5-spec 2.9、2.11）。
+    const kinds = x.events.map((e) => (e.type === "item" ? `item:${e.item.kind}` : e.type)).filter((k) => k === "item:compaction" || k === "reseed.requested" || k === "compaction");
+    expect(kinds).toEqual(["item:compaction", "reseed.requested", "compaction"]);
   });
 
   it("respondReseed 来晚了（runner 已经回了兜底的一句）→ 不报错，改用追加全文", async () => {
@@ -734,9 +744,9 @@ describe("压缩和补回", () => {
 describe("一次性摘要", () => {
   /** 第 2 个 runner 是一次性摘要的：核对消息回 tools 为空的 init，提示词回一段 result。 */
   const oneshot =
-    (opts: { tools?: string[]; result?: Partial<SdkResultMessage> } = {}) =>
+    (opts: { tools?: string[]; result?: Partial<SdkResultMessage>; at?: number } = {}) =>
     (r: InProcessRunner, sim: CliSim, i: number) => {
-      if (i !== 1) return;
+      if (i !== (opts.at ?? 1)) return;
       sim.silentInit = { tools: opts.tools ?? [], mcp: null };
       const orig = r.sdk.onQuery;
       r.sdk.onQuery = (q) => {
@@ -813,6 +823,38 @@ describe("一次性摘要", () => {
     const e = await x.s.summarize({ systemPrompt: "s", prompt: "p", model: null, effort: null }).catch((err: unknown) => err);
     expect(e).toBeInstanceOf(ClaudeDotSummaryError);
     expect((e as ClaudeDotSummaryError).errorKind).toBe("budget");
+  });
+
+  it("不开会话的一次性摘要（恢复失败时第二层兜底用）：现取启动参数，只起一个短命 runner；跑完结束进程、作废这次的令牌", async () => {
+    const x = rig({ prepare: oneshot({ at: 0 }) });
+    const inp = input();
+    const text = await x.driver.summarize!(
+      { dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: "low", dirs: inp.dirs },
+      { systemPrompt: "你是摘要器。", prompt: "把下面的对话摘要", model: null, effort: null },
+    );
+    expect(text).toBe("摘要正文");
+    expect(x.launches).toEqual([{ dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: "low", dirs: inp.dirs }]);
+    expect(x.p.specs).toHaveLength(1);
+    expect(x.p.specs[0]).toMatchObject({ owner: { kind: "dot", id: "dot_1" }, agentId: null, cwd: inp.dirs.cwd });
+    const r = x.p.runners[0]!;
+    expect(r.requests("session.open")).toEqual([]);
+    expect(r.requests("oneshot.run")[0]?.params).toMatchObject({ model: "claude-sonnet-5-5", effort: "low", modelApi: { token: "tok-proxy" }, checkText: CLAUDE_DOT_CHECK_TEXT });
+    expect(x.sims[0]!.q.options.mcpServers ?? {}).toEqual({});
+    expect(x.p.terminated).toContainEqual({ processId: "proc_1", reason: "stop" });
+    expect(x.stats.released).toBe(1);
+  });
+
+  it("不开会话的一次性摘要：init 里有工具 → 不发提示词，抛错；令牌照样作废", async () => {
+    const x = rig({ prepare: oneshot({ at: 0, tools: ["Bash"] }) });
+    const inp = input();
+    const e = await x.driver.summarize!({ dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: null, dirs: inp.dirs }, { systemPrompt: "s", prompt: "p", model: null, effort: null }).catch(
+      (err: unknown) => err,
+    );
+    expect(e).toBeInstanceOf(ClaudeDotSummaryError);
+    expect((e as Error).message).toContain("工具锁定核对不过");
+    expect(x.sims[0]!.q.pushed.some((m) => m.message.content === "p")).toBe(false);
+    expect(x.p.terminated).toContainEqual({ processId: "proc_1", reason: "stop" });
+    expect(x.stats.released).toBe(1);
   });
 
   it("会话关了以后不能再生成摘要", async () => {
