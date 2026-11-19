@@ -20,9 +20,9 @@
 //   不发 clientUserMessageId（0.169.0 上没核对）。
 // - item：reasoning（只取摘要文字，item/completed 时）、assistant_text（agentMessage，item/completed 时）、
 //   tool_call（opendots_dot 的 mcpToolCall 在 item/started 时，tool 是裸工具名，data 是参数，nativeId 是 item.id）、
-//   tool_result（同一个 item 的 item/completed，nativeId 相同，tool 相同，data 是 MCP CallToolResult 的样子
-//   `{ content: 内容块数组, structuredContent: 有就给否则 null, isError: boolean }`：isError 在 data 里，Codex 报
-//   status=failed 或者带 error 时为 true，这时 content 是 `[{type: "text", text: error.message}]`（没有结果时））、
+//   tool_result（同一个 item 的 item/completed，nativeId 相同，tool 相同，data 是 `{ content: 拼好的文字, isError: boolean }`，
+//   和 Claude 的驱动一样：文字块按换行连起来，别的内容块写成 JSON；Codex 报 status=failed 或者带 error 时 isError 为 true，
+//   没有结果时 content 是 error.message）、
 //   compaction（contextCompaction 的 item/completed）、builtin_tool（见下）。
 // - builtin_tool：commandExecution、fileChange、webSearch、collabAgentToolCall、imageView、imageGeneration、dynamicToolCall、
 //   plan 等，以及调别的 MCP 服务的 mcpToolCall：在 **item/started** 时推（同一个 item 只推一次），tool 是条目类型
@@ -226,11 +226,17 @@ function builtinText(item: ThreadItem): string | null {
 
 type McpItem = Extract<ThreadItem, { type: "mcpToolCall" }>;
 
-/** tool_result 的 data：MCP CallToolResult 的样子，isError 在里面。 */
-export function toolResultData(item: McpItem): { content: unknown[]; structuredContent: unknown; isError: boolean } {
+/**
+ * tool_result 的 data（和 Claude 的驱动同一个样子，运行时只认这一种）：`{content: 拼好的文字, isError}`。
+ * 文字块按换行连起来，别的内容块（图片等）写成它的 JSON；没有结果时是出错信息。
+ */
+export function toolResultData(item: McpItem): { content: string; isError: boolean } {
   const isError = item.status === "failed" || item.error !== null;
-  const content = item.result ? [...item.result.content] : item.error ? [{ type: "text", text: item.error.message }] : [];
-  return { content, structuredContent: item.result?.structuredContent ?? null, isError };
+  const blocks: unknown[] = item.result ? [...item.result.content] : item.error ? [{ type: "text", text: item.error.message }] : [];
+  const content = blocks
+    .map((b) => (isRecord(b) && b.type === "text" && typeof b.text === "string" ? b.text : JSON.stringify(b)))
+    .join("\n");
+  return { content, isError };
 }
 
 type Listener = (e: DotBrainEvent) => void;

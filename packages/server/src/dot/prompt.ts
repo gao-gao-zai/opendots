@@ -344,3 +344,82 @@ export function buildSessionContent(view: StateView, dot: Dot, opts: { nonce: st
   const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
   return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev };
 }
+
+// ================= 外部大脑（m5-spec 2.7） =================
+
+/** 外部大脑说明（m5-spec 2.7）：只有 OpenDots 的工具。 */
+export const EXTERNAL_BRAIN_NOTE = "你只有 OpenDots 的工具，没有执行命令和读写文件的工具，也不要尝试。";
+
+/** 开头内容的平台说明：会话开始和压缩后补发的那一批里，用户档案、记忆索引、状态板前面的一句。 */
+export const EXTERNAL_SEED_NOTE = "下面是会话开头平台给你的背景：用户档案、你的记忆索引、完整状态板。之后的变化随每一批送来。";
+
+/** 模型看到的工具名（m5-spec 2.5）：Claude 是 mcp__opendots_dot__<名字>；Codex 是命名空间 mcp__opendots_dot 下的裸名。 */
+export function externalToolName(kind: "codex" | "claude", name: string): string {
+  return kind === "claude" ? `mcp__opendots_dot__${name}` : name;
+}
+
+/** 外部大脑那一节：说明工具在哪、叫什么，加上"只有 OpenDots 的工具"。 */
+function externalBrainSection(kind: "codex" | "claude", tools: readonly { name: string }[]): string {
+  const names = tools.map((t) => externalToolName(kind, t.name)).join("、");
+  const where =
+    kind === "claude"
+      ? `你的工具都来自 MCP 服务 opendots_dot，工具名是 mcp__opendots_dot__ 加上上文规则里写的名字：${names}。`
+      : `你的工具都在命名空间 mcp__opendots_dot 下，名字就是上文规则里写的名字（调用时带上这个命名空间）：${names}。`;
+  return section("你的工具", `${where}\n\n${EXTERNAL_BRAIN_NOTE}`);
+}
+
+/**
+ * 外部大脑的系统提示词（m5-spec 2.7）：身份、章程、规则、编排指南、信封说明、工具说明，加外部大脑说明。
+ * 不放用户档案、记忆索引、状态板（两家都不能在会话中途改系统提示词），它们作为开头内容随第一批送（buildExternalSeed）。
+ * 整个会话不变，存进 DotSession.systemPrompt。
+ */
+export function buildExternalSystemPrompt(input: Omit<PromptInput, "board" | "profile" | "memoryIndex">, kind: "codex" | "claude", tools: readonly { name: string }[]): string {
+  const full: PromptInput = { ...input, board: "", profile: emptyUserProfile(), memoryIndex: "" };
+  const parts = (input.dot.role ?? "specialist") === "chief" ? chiefPrompt(full) : specialistPrompt(full);
+  parts.push(externalBrainSection(kind, tools));
+  return parts.join("\n\n") + "\n";
+}
+
+/** 外部大脑的开头内容（m5-spec 2.7）：用户档案、记忆索引、完整状态板，各是一个信封条目（不带批头和结束标记）。 */
+export interface ExternalSeed {
+  items: string[];
+  board: BoardSnapshot;
+  profileRev: number;
+}
+
+export function buildExternalSeed(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number }): ExternalSeed {
+  const settings = view.settings();
+  const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
+  const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
+  const memoryIndex = buildMemoryIndex(view, dot.id, settings).text;
+  const n = opts.nonce;
+  const items = [
+    renderItem(n, "platform", "platform_notice", {}, EXTERNAL_SEED_NOTE),
+    renderItem(n, profile.updatedBy === "dot" ? "dot" : "user", "user_profile", { ...(profile.updatedBy === "dot" && profile.updatedByDotId ? { from_dot: profile.updatedByDotId } : {}), rev: String(profile.rev) }, renderProfile(profile)),
+    renderItem(n, "dot", "memory_index", { from_dot: dot.id }, memoryIndex),
+    renderItem(n, "platform", "status_board", {}, board.full),
+  ];
+  return { items, board: board.snapshot, profileRev: profile.rev };
+}
+
+/**
+ * 外部大脑的新会话内容（m5-spec 2.7）：静态的系统提示词和冻结的工具集；状态板快照、档案版本是生成时的（开头内容另由
+ * buildExternalSeed 在第一次送达前生成）。
+ */
+export function buildExternalSessionContent(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number; kind: "codex" | "claude" }): SessionContent {
+  const role: DotRole = dot.role ?? "specialist";
+  const settings = view.settings();
+  const projects =
+    role === "chief"
+      ? view.find("projects", {}, { orderBy: "createdAt" })
+      : dot.projectIds.flatMap((id) => {
+          const p = view.get("projects", id);
+          return p ? [p] : [];
+        });
+  const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== dot.id);
+  const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+  const systemPrompt = buildExternalSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce }, opts.kind, tools);
+  const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
+  const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
+  return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev };
+}
