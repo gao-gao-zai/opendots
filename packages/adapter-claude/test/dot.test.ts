@@ -509,6 +509,23 @@ describe("出错和额度", () => {
     expect(x.events.at(-1)).toEqual({ type: "exited", code: 1, reason: expect.stringMatching(/^dot_tools_not_locked：/) as unknown });
   });
 
+  it("复审 B-LOCK-1、B1：中途多了 Bash 或 Read、opendots_dot 断开 → exited.reason 都以协议码开头", async () => {
+    const cases: [Parameters<CliSim["begin"]>[1], RegExp][] = [
+      [{ tools: [...DOT_TOOLS, "Bash"] }, /^dot_tools_not_locked/],
+      [{ tools: [...DOT_TOOLS, "Read"] }, /^dot_tools_not_locked/],
+      [{ mcp: "failed" }, /^mcp_not_connected/],
+    ];
+    for (const [init, code] of cases) {
+      const x = await opened();
+      const a = await x.s.deliver("批 1", "turn");
+      x.sim.begin(a.handle, init);
+      await tick(8);
+      const ex = x.events.find((e) => e.type === "exited") as Extract<DotBrainEvent, { type: "exited" }> | undefined;
+      expect(ex).toBeDefined();
+      expect(ex!.reason).toMatch(code);
+    }
+  });
+
   it("进程意外退出 → exited、作废令牌；close() 引起的不推 exited", async () => {
     const x = await opened();
     x.sim.q.end();
