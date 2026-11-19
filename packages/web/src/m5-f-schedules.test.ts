@@ -13,7 +13,7 @@ import { scheduleRequestBlocked, upcomingRuns } from "./pages/schedules/Schedule
 import { responseUi } from "./lib/requests.ts";
 import { links, parseHash } from "./lib/router.ts";
 import { SchedulesSettings } from "./pages/settings/SchedulesSettings.tsx";
-import { SchedulesPage } from "./pages/schedules/SchedulesPage.tsx";
+import { SchedulesPage, rowSub } from "./pages/schedules/SchedulesPage.tsx";
 import {
   EMPTY_SCHEDULE_FORM,
   approveEdits,
@@ -376,5 +376,13 @@ describe("改定时任务的表单（审查 F-SC-5、F-SC-6）", () => {
     expect(render(t, "改过的指令")).toContain(DOT_INSTRUCTION_EDIT_NOTE);
     expect(render(t, t.instruction)).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
     expect(render(scheduleRow(), "改过的指令")).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
+  });
+});
+
+describe("列表一行的“下一次”（审查 F-SC-8）", () => {
+  it("任务时区和这个浏览器不一样时附上时区；一样时不重复写", () => {
+    const t = scheduleRow({ describe: "每隔 2 小时", timezone: "Asia/Shanghai" });
+    expect(rowSub(t, "前后端管家", "Europe/Berlin")).toBe("前后端管家 · 每隔 2 小时 · 下一次 2026-11-20 09:00（Asia/Shanghai）");
+    expect(rowSub(t, "前后端管家", "Asia/Shanghai")).toBe("前后端管家 · 每隔 2 小时 · 下一次 2026-11-20 09:00");
   });
 });

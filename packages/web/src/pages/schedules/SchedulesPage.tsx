@@ -41,11 +41,15 @@ function NextRun({ t }: { t: Pick<ScheduleRow, "status" | "nextRunAt" | "nextRun
   );
 }
 
-function rowSub(t: ScheduleRow, dotName: string | null): string {
+/**
+ * 列表一行的小字。"下一次"是任务时区的本地时间：任务时区和这个浏览器的不一样时附上时区，免得当成本地时间读（审查 F-SC-8）。
+ */
+export function rowSub(t: ScheduleRow, dotName: string | null, browser: string | null = browserTimeZone()): string {
+  const tz = browser && browser !== t.timezone ? `（${t.timezone}）` : "";
   return [
     dotName,
     t.describe,
-    t.status === "active" && t.nextRunLocal ? `下一次 ${t.nextRunLocal}` : null,
+    t.status === "active" && t.nextRunLocal ? `下一次 ${t.nextRunLocal}${tz}` : null,
     t.missedCount > 0 ? `错过 ${t.missedCount} 次` : null,
   ]
     .filter(Boolean)
