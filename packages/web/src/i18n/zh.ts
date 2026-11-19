@@ -874,6 +874,10 @@ export const agentFacts = {
   costShort: "花费",
   costNote: "Claude 估算",
   costTitle: "Claude 按价目表在本地算的会话累计花费，不是账单",
+  // 订阅登录的 Claude 也报 total_cost_usd，但不按用量计费（m5-spec 6.1，审查 AG-1）
+  costSubLabel: "按价目表折算",
+  costSubNote: "走订阅额度，不计入花费",
+  costSubTitle: "Claude 按价目表在本地算的会话累计。订阅登录不按用量计费：这个数不计入花费，花费上限也管不到",
   proxyLabel: "模型调用",
   proxyShort: (requests: number, input: string, output: string) => `${requests} 次 · 入 ${input} · 出 ${output}`,
   proxyTitle: (requests: number, input: string, cacheRead: string, cacheWrite: string, output: string) =>

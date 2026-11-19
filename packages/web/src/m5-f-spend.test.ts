@@ -5,13 +5,14 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { qk } from "./api/keys.ts";
+import { claudeCostView, queuedNextLink, statusNote } from "./pages/agents/AgentBits.tsx";
 import { AgentPanel } from "./pages/agents/AgentPanel.tsx";
 import { AgentTimeline } from "./pages/agents/Timeline.tsx";
 import { SPEND_INCOMPLETE_TEXT, spendIncomplete, spendText, spendTitle } from "./pages/dots/spend.ts";
 import { woBudgetEditable, woBudgetIssue, woBudgetPercent, woBudgetState, woBudgetValue, woSpendLines, woSpentText } from "./pages/work-orders/budget.ts";
 import { WorkOrderBudgetPanel, WorkOrderSpendSection } from "./pages/work-orders/WorkOrderBudget.tsx";
 import { WORK_ORDER_DONE } from "./lib/status.ts";
-import { agent, agentSpend, agentTurn, tokenView } from "./test/fixtures.ts";
+import { agent, agentSpend, agentTurn, runtime, tokenView } from "./test/fixtures.ts";
 import { infoTask, workOrder } from "./test/m2-f-fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
 import type { WorkOrderDetail } from "@opendots/contracts";
@@ -166,5 +167,48 @@ describe("任务单的预算（m5-spec 6.7）", () => {
     const done = ssr()(createElement(WorkOrderBudgetPanel, { wo: detail({ status: "completed", budget: { costUsd: 2, warned: true, reached: true } }) }));
     expect(done).not.toContain("改预算");
     expect(done).toContain("任务单已经结束，不能再改");
+  });
+});
+
+describe("Agent 的花费那一行和排队的下一步（审查 AG-1、AG-2）", () => {
+  const claudeAgent = agent({ driver: "claude", runtimeId: "rt:claude", costUsd: 0.4231, turnCount: 2 });
+  const panel = (auth: "subscription" | "api_key", a = claudeAgent) =>
+    ssr((qc) => {
+      qc.setQueryData(qk.agent("ag_1"), a);
+      qc.setQueryData(qk.agentItems("ag_1"), items);
+      qc.setQueryData(qk.agentTurns("ag_1"), emptyPage);
+      qc.setQueryData(qk.runtimes(), { items: [runtime({ id: "rt:claude", kind: "claude", name: "Claude", claude: { auth, configDir: null, executable: null } })], nextCursor: null });
+    })(createElement(AgentPanel, { agentId: "ag_1" }));
+
+  it("订阅登录的 Claude：写成按价目表折算、走订阅额度不计入花费，不写成花费", () => {
+    expect(claudeCostView(claudeAgent, "subscription")).toEqual({
+      label: "按价目表折算",
+      value: "约 $0.42",
+      note: "走订阅额度，不计入花费",
+      title: expect.stringContaining("花费上限也管不到"),
+    });
+    expect(claudeCostView(claudeAgent, "api_key")).toMatchObject({ label: "花费", value: "$0.42", note: "Claude 估算" });
+    expect(claudeCostView(claudeAgent, null)).toMatchObject({ label: "花费" });
+    expect(claudeCostView({ driver: "codex", costUsd: 1 }, "subscription")).toBeNull();
+    const sub = panel("subscription");
+    expect(sub).toContain("约 $0.42");
+    expect(sub).toContain("走订阅额度，不计入花费");
+    expect(sub).not.toContain("Claude 估算");
+    expect(panel("api_key")).toContain("Claude 估算");
+  });
+
+  it("因花费上限、任务单预算排队：写怎么放行，带去处的链接", () => {
+    const capped = agent({ status: "queued", queuedReason: "cost_cap", dotId: "dot_1" });
+    expect(statusNote(capped)).toContain("在 Dot 页“今天放行”“本月放行”，或者调高上限后接着跑");
+    expect(queuedNextLink(capped)).toEqual({ href: "#/dots/dot_1", text: "去 Dot 页" });
+    const noDot = agent({ status: "queued", queuedReason: "cost_cap", dotId: null });
+    expect(statusNote(noDot)).toMatch(/^平台总的花费到了上限/);
+    expect(queuedNextLink(noDot)?.href).toBe("#/settings/budget");
+    const wo = agent({ status: "queued", queuedReason: "work_order_budget", workOrderId: "wo_1" });
+    expect(statusNote(wo)).toBe("任务单的预算用完了，新的一轮在排队：在任务单页调高或清掉预算后接着跑");
+    expect(queuedNextLink(wo)).toEqual({ href: "#/work-orders/wo_1", text: "去任务单调预算" });
+    expect(queuedNextLink(agent({ status: "queued", queuedReason: "concurrency" }))).toBeNull();
+    const out = panel("api_key", { ...capped, driver: "codex" });
+    expect(out).toContain('<a class="link small" href="#/dots/dot_1">去 Dot 页</a>');
   });
 });
