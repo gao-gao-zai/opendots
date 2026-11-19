@@ -956,6 +956,8 @@ export const notifyText = {
     default: "未决定",
     denied: "已拒绝",
     unsupported: "这个浏览器不支持",
+    // 浏览器支持，是这个地址不让弹（不是安全上下文，审查 F-NT-4）
+    insecure: "这个地址不能弹",
   },
   deniedHint: "浏览器已经拒绝了这个网页的通知。要改，去浏览器的网站设置里把这个地址的通知改成允许，再回来刷新。",
   unsupportedHint: "这个浏览器没有网页通知（Notification）。页面在前台时照样有页内提示和标题计数。",
