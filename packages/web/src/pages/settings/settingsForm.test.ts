@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, Settings } from "@opendots/contracts";
 import {
+  BUDGET_GROUPS,
   INFO_LIMIT_GROUPS,
   PATROL_GROUPS,
   SETTING_GROUPS,
@@ -17,7 +18,7 @@ import {
 
 describe("settingsForm", () => {
   it("字段路径都对得上默认设置", () => {
-    for (const g of SETTING_GROUPS) for (const f of g.fields) expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
+    for (const g of [...SETTING_GROUPS, ...BUDGET_GROUPS]) for (const f of g.fields) expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
     expect(settingsProblems(DEFAULT_SETTINGS)).toEqual([]);
   });
 
@@ -81,7 +82,7 @@ describe("settingsForm", () => {
 
   // 审查 journey-1：表单放行的值服务端也要收，不然只回"设置不合法"，表单里看不出问题。
   const numericFields = (): SettingField[] =>
-    [...SETTING_GROUPS, ...PATROL_GROUPS, ...INFO_LIMIT_GROUPS, ...MEMORY_GROUPS].flatMap((g) => g.fields).filter((f) => f.min !== undefined);
+    [...SETTING_GROUPS, ...BUDGET_GROUPS, ...PATROL_GROUPS, ...INFO_LIMIT_GROUPS, ...MEMORY_GROUPS].flatMap((g) => g.fields).filter((f) => f.min !== undefined);
 
   it("每个数字字段：表单允许的最小值，设置结构也收", () => {
     for (const f of numericFields()) {
@@ -92,8 +93,8 @@ describe("settingsForm", () => {
   });
 
   it("花费上限填 0：表单在保存前就提示（结构要求大于 0）；留空表示不设", () => {
-    for (const path of ["runaway.dailyCostUsd", "info.maxCostUsd"]) {
-      const groups = path.startsWith("info.") ? INFO_LIMIT_GROUPS : SETTING_GROUPS;
+    for (const path of ["runaway.dailyCostUsd", "budget.dotMonthlyUsd", "budget.totalDailyUsd", "budget.totalMonthlyUsd", "info.maxCostUsd"]) {
+      const groups = path.startsWith("info.") ? INFO_LIMIT_GROUPS : BUDGET_GROUPS;
       const f = groups.flatMap((g) => g.fields).find((x) => x.path === path)!;
       const zero = setPath(DEFAULT_SETTINGS, path, 0);
       expect(Settings.safeParse(zero).success, path).toBe(false);

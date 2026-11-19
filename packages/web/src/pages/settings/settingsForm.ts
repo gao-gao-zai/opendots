@@ -40,11 +40,10 @@ export const SETTING_GROUPS: SettingGroup[] = [
   },
   {
     title: "失控保护",
-    hint: "每批：从一批投递送进 Dot 开始计数，下一批送进去时清零。触发后 Dot 暂停并通知你。",
+    hint: "每批：从一批投递送进 Dot 开始计数，下一批送进去时清零。触发后 Dot 暂停并通知你。每个 Dot 的日花费上限在“预算”里。",
     fields: [
       { path: "runaway.toolCallsPerBatch", label: "每批工具调用次数", kind: "int", min: 1, unit: "次" },
       { path: "runaway.modelRequestsPerBatch", label: "每批模型请求次数", kind: "int", min: 1, unit: "次" },
-      { path: "runaway.dailyCostUsd", label: "每个 Dot 的日花费上限（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
     ],
   },
   {
@@ -79,6 +78,35 @@ export const SETTING_GROUPS: SettingGroup[] = [
     ],
   },
   // Codex 的几项（程序、CODEX_HOME、默认模型、Windows 沙箱）在"外部智能体"的 Codex 卡片里（里程碑 4，m4-spec 11.2）。
+];
+
+/**
+ * 设置 → 预算（m5-spec 6.4～6.6、11.2）：每个 Dot 的日上限沿用 runaway.dailyCostUsd（不搬家，只是放进这一节），其余是 budget.*。
+ * 全都可以不设（留空）；数值最小 0.01。自动恢复、打断有计量的 Agent 两个开关在 BudgetSettings 里单独画。
+ */
+export const BUDGET_KEYS: readonly (keyof Settings)[] = ["runaway", "budget"];
+
+export const BUDGET_GROUPS: SettingGroup[] = [
+  {
+    title: "每个 Dot 的上限",
+    hint: "每个 Dot 默认的上限，Dot 自己可以改成跟这里、不设或别的金额（设置 → Dot）。计入它自己、它的信息搜集和它派出的有计量的 Agent。",
+    fields: [
+      { path: "runaway.dailyCostUsd", label: "每个 Dot 每天（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
+      { path: "budget.dotMonthlyUsd", label: "每个 Dot 每月（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
+    ],
+  },
+  {
+    title: "平台总的上限",
+    hint: "所有 Dot，加上你直接派出、不属于任何 Dot 的 Agent。到了时所有有计量的 Dot 和 Agent 都停下。",
+    fields: [
+      { path: "budget.totalDailyUsd", label: "平台总的每天（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
+      { path: "budget.totalMonthlyUsd", label: "平台总的每月（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
+    ],
+  },
+  {
+    title: "提醒",
+    fields: [{ path: "budget.warnPercent", label: "到上限的百分之几时提醒", hint: "每个周期每种上限提醒一次", kind: "int", min: 1, max: 100, unit: "%" }],
+  },
 ];
 
 type Json = Record<string, unknown>;

@@ -5,6 +5,7 @@
 // 里程碑 5（m5-spec 2.1、4.11、11.2）："大脑"三选一：直接调模型 API（默认）、Codex、Claude。外部大脑时隐藏供应商、
 // 接口地址、密钥这些，改选条目、模型（条目探测的模型加"用默认"）、思考强度、上下文窗口覆盖；用不了的条目灰着写原因；
 // 选订阅登录的 Claude 条目时再显示一次 D-149 的条款提示；修改时改了大脑先弹确认框。
+// "花费上限"（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定金额；只有你能改。
 // 样子和设置页一样：分几块，每块是成组的行（名字和说明在左，框在右；长文字上下排）。
 // 新建时表单最后是主按钮和取消（和新建 Agent 一样，pages/settings/SettingFields.tsx 的 CreateFooter），点了提交才把没填好的标在字段下面；
 // 修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
@@ -15,7 +16,7 @@ import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { useRuntimes } from "../../api/runtimes.ts";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
-import { FieldRow, FormRows, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
@@ -38,6 +39,8 @@ import {
   formFromProposal,
 } from "./dotForm.ts";
 import type { DotFormState } from "./dotForm.ts";
+import { inheritLabel } from "./dotBudget.ts";
+import type { CapForm, CapPeriod } from "./dotBudget.ts";
 
 const PRESETS: AgentPreset[] = ["read_only", "workspace_write", "full_access"];
 const KNOWN_PROVIDERS = ["anthropic", "openai", "google", "deepseek", "openrouter", "mistral", "xai", "ollama"];
@@ -63,10 +66,62 @@ function ChiefNotes({ dailyCostUsd }: { dailyCostUsd: number | null | undefined 
         <strong>日花费上限：</strong>
         {cap}
         总 Dot 会唤醒其他 Dot，一件事可能引起好几个 Dot 的模型请求。可以在
-        <a href={links.settings("general")}>设置的"通用"</a>
-        里设一个每天的上限，到了就暂停那个 Dot 并通知你。
+        <a href={links.settings("budget")}>设置的"预算"</a>
+        里设每个 Dot 每天、每月的上限和平台总的上限，到了就暂停并通知你；也可以在下面单独给这个 Dot 设。
       </div>
     </div>
+  );
+}
+
+/** 修改时（没有"提交后才标"这一步）直接把上限的问题标在那一行下面。 */
+function capError(issues: readonly { field: string | null; text: string }[], field: "dailyCap" | "monthlyCap"): string | undefined {
+  return issues.find((x) => x.field === field)?.text;
+}
+
+const CAP_KIND_TEXT: Record<Exclude<CapForm["kind"], "inherit">, string> = { none: "不设", usd: "自己定" };
+
+/** 一项花费上限：先选跟设置 / 不设 / 自己定，自己定时右边填金额。 */
+function CapRow({
+  period,
+  value,
+  onChange,
+  inherit,
+  error,
+}: {
+  period: CapPeriod;
+  value: CapForm;
+  onChange: (v: CapForm) => void;
+  inherit: string;
+  error?: string;
+}) {
+  const label = period === "daily" ? "每天" : "每月";
+  return (
+    <FieldRow label={label} hint={period === "daily" ? "按平台进程的本地时区，0 点翻篇" : "按平台进程的本地时区，每月 1 日翻篇"} error={error}>
+      <span className="dot-cap">
+        <select
+          className="select"
+          aria-label={`${label}的花费上限`}
+          value={value.kind}
+          onChange={(e) => onChange({ ...value, kind: e.target.value as CapForm["kind"] })}
+        >
+          <option value="inherit">{inherit}</option>
+          <option value="none">{CAP_KIND_TEXT.none}</option>
+          <option value="usd">{CAP_KIND_TEXT.usd}</option>
+        </select>
+        {value.kind === "usd" && (
+          <NumberInput
+            value={value.usd}
+            onChange={(usd) => onChange({ ...value, usd })}
+            min={0.01}
+            step="any"
+            prefix="$"
+            fractionDigits={2}
+            ariaLabel={`${label}的花费上限（美元）`}
+            invalid={!!error}
+          />
+        )}
+      </span>
+    </FieldRow>
   );
 }
 
@@ -444,6 +499,18 @@ export function DotForm({
           </div>
         </Section>
       )}
+      <Section
+        title="花费上限"
+        desc="计入它自己的对话、它的信息搜集和它派出的有计量的 Agent；走订阅额度、登录方式不明、单价未知的不计入。到了暂停这个 Dot 并通知你，可以在 Dot 详情里“今天放行”“本月放行”。Dot 自己改不了。"
+      >
+        <FormRows>
+          <CapRow period="daily" value={form.dailyCap} onChange={(v) => set("dailyCap", v)} inherit={inheritLabel(settings.data, "daily")} error={attempt.errorOf("dailyCap") ?? (dot ? capError(issues, "dailyCap") : undefined)} />
+          <CapRow period="monthly" value={form.monthlyCap} onChange={(v) => set("monthlyCap", v)} inherit={inheritLabel(settings.data, "monthly")} error={attempt.errorOf("monthlyCap") ?? (dot ? capError(issues, "monthlyCap") : undefined)} />
+        </FormRows>
+        <p className="set-note">
+          默认值和平台总的上限在 <a href={links.settings("budget")}>预算</a> 里设。
+        </p>
+      </Section>
       <Section title="编排指引">
         <FormRows>
           <TextAreaRow

@@ -2,7 +2,7 @@
 // 设置页（m1-spec 8）：分几个标签。里程碑 2 加"巡检"和"信息搜集"（m2-spec 8.2），里程碑 3 加"记忆和压缩"（m3-spec 9.2），
 // 里程碑 4 把"系统和 Codex"换成"外部智能体"（m4-spec 11.2；旧地址 #/settings/codex 照样打开它）。
 // "快捷键"（D-278）紧跟在"常规"后面：和外观一样只存在这个浏览器里，改了马上生效。
-// 里程碑 5（m5-spec 11.2）：加"通知"（第 8 节）、"Dot 的大脑"（dotBrain.*）、"API 令牌"（第 5 节）。
+// 里程碑 5（m5-spec 11.2）：加"通知"（第 8 节）、"Dot 的大脑"（dotBrain.*）、"API 令牌"（第 5 节）、"预算"（第 6 节）。
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
@@ -10,6 +10,7 @@ import { brainText, kbText, notifyText, rtText, t, tokenText } from "../../i18n/
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
 import { BrainSettings } from "./BrainSettings.tsx";
+import { BudgetSettings } from "./BudgetSettings.tsx";
 import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
@@ -32,6 +33,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "workspaces", label: "工作区" },
   { id: "dots", label: "Dot" },
   { id: "brain", label: brainText.section },
+  { id: "budget", label: "预算" },
   { id: "patrol", label: "巡检" },
   { id: "info", label: "信息搜集" },
   { id: "memory", label: "记忆和压缩" },
@@ -58,6 +60,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <DotsSettings itemId={route.itemId} />;
     case "brain":
       return <BrainSettings />;
+    case "budget":
+      return <BudgetSettings />;
     case "patrol":
       return <PatrolSettings />;
     case "info":

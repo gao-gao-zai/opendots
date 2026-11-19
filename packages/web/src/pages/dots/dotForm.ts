@@ -3,9 +3,12 @@
 // 里程碑 2：身份（总 Dot / 专业 Dot，建好后不能改）、巡检间隔、照总 Dot 的建议创建（proposalRequestId，m2-spec 3.2）。
 // 里程碑 5（m5-spec 2.1、11.2）：大脑三选一（直接调模型 API、Codex、Claude）。外部大脑时 model 为 null，
 // 模型、强度、上下文窗口覆盖都在 brain 里；改了大脑（包括只改外部大脑的模型、强度）服务端在下一次空闲时新开会话接替。
+// 花费上限（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定（dotBudget.ts），只带改过的那一项。
 import type { AgentPreset, Dot, DotBrain, DotRole } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { DotProposal } from "../../lib/requests.ts";
+import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
+import type { CapForm } from "./dotBudget.ts";
 import { dotNameProblem } from "../../lib/dotName.ts";
 import { patrolIntervalCheck } from "../../lib/patrol.ts";
 
@@ -39,6 +42,9 @@ export interface DotFormState {
   brainContextWindow: number | null;
   /** D-308 的退路（第 16 节第 23 题）：没用退路时一直是 false，原样保留。 */
   readOnlyCommandsAck: boolean;
+  /** 花费上限（m5-spec 6.4），默认跟设置。 */
+  dailyCap: CapForm;
+  monthlyCap: CapForm;
 }
 
 export const EMPTY_DOT_FORM: DotFormState = {
@@ -62,6 +68,8 @@ export const EMPTY_DOT_FORM: DotFormState = {
   brainEffort: "",
   brainContextWindow: null,
   readOnlyCommandsAck: false,
+  dailyCap: INHERIT_CAP,
+  monthlyCap: INHERIT_CAP,
 };
 
 /** 新建总 Dot 的空表单。总 Dot 的权限上限恒为 read_only（m2-spec 2.2）。 */
@@ -77,6 +85,7 @@ export function formFromDot(dot: Dot): DotFormState {
   const model = dot.model;
   const brain = brainOfDot(dot);
   const ext = brain.kind === "api" ? null : brain;
+  const budget = dotBudgetOf(dot);
   return {
     name: dot.name,
     charter: dot.charter,
@@ -98,6 +107,8 @@ export function formFromDot(dot: Dot): DotFormState {
     brainEffort: ext?.effort ?? "",
     brainContextWindow: ext?.contextWindow ?? null,
     readOnlyCommandsAck: ext?.readOnlyCommandsAck ?? false,
+    dailyCap: capFormOf(budget.daily),
+    monthlyCap: capFormOf(budget.monthly),
   };
 }
 
@@ -172,7 +183,7 @@ function modelOf(f: DotFormState) {
 
 /** 表单里没填好的一处：field 是哪个字段（新建页把说明标在它下面），null 表示不归哪个字段。 */
 export interface DotFormIssue {
-  field: "name" | "provider" | "modelId" | "contextWindow" | "patrolIntervalMin" | "runtimeId" | "brainContextWindow" | null;
+  field: "name" | "provider" | "modelId" | "contextWindow" | "patrolIntervalMin" | "runtimeId" | "brainContextWindow" | "dailyCap" | "monthlyCap" | null;
   text: string;
 }
 
@@ -199,6 +210,10 @@ export function dotFormIssues(f: DotFormState, defaultPatrolMin = 15, original?:
     if (!f.runtimeId) out.push({ field: "runtimeId", text: f.brainKind === "codex" ? "请选一个 Codex 条目" : "请选一个 Claude 条目" });
     if (f.brainContextWindow !== null && !(f.brainContextWindow >= 1)) out.push({ field: "brainContextWindow", text: "上下文窗口要是正数，为空用对方上报的" });
   }
+  const daily = capIssue(f.dailyCap, "daily");
+  if (daily) out.push({ field: "dailyCap", text: daily });
+  const monthly = capIssue(f.monthlyCap, "monthly");
+  if (monthly) out.push({ field: "monthlyCap", text: monthly });
   const body = original ? dotUpdateBody(original, f) : null;
   const patrolTouched = !original || (body !== null && (body.model !== undefined || body.patrolIntervalMin !== undefined));
   // 外部大脑的缓存时长按大脑判断（m5-spec 2.1，Codex 的未知），网页不核对，交给服务端
@@ -234,7 +249,19 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
   if (!chief && f.patrolIntervalMin !== null) body.patrolIntervalMin = f.patrolIntervalMin;
   if (f.proposalRequestId) body.proposalRequestId = f.proposalRequestId;
   if (!api) body.brain = brainOf(f);
+  const budget = budgetPatch({ daily: { kind: "inherit" }, monthly: { kind: "inherit" } }, f);
+  if (budget) body.budget = budget;
   return body;
+}
+
+/** 花费上限里改过的项（和 current 比；自己定却没填好的不带，dotFormIssues 会挡）。都没改时为 null。 */
+export function budgetPatch(current: ReturnType<typeof dotBudgetOf>, f: Pick<DotFormState, "dailyCap" | "monthlyCap">): NonNullable<InputOf<"dot.update">["budget"]> | null {
+  const out: NonNullable<InputOf<"dot.update">["budget"]> = {};
+  const daily = capOf(f.dailyCap);
+  if (daily && !sameCap(daily, current.daily)) out.daily = daily;
+  const monthly = capOf(f.monthlyCap);
+  if (monthly && !sameCap(monthly, current.monthly)) out.monthly = monthly;
+  return Object.keys(out).length ? out : null;
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
@@ -272,5 +299,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;
   if (!chief && f.patrolIntervalMin !== (dot.patrolIntervalMin ?? null)) body.patrolIntervalMin = f.patrolIntervalMin;
+  const budget = budgetPatch(dotBudgetOf(dot), f);
+  if (budget) body.budget = budget;
   return Object.keys(body).length ? body : null;
 }
