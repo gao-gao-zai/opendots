@@ -4,8 +4,11 @@
 import { AgentEvent } from "@opendots/contracts";
 import type {
   InitializeResult,
+  OneshotRunResult,
   ProbeResult,
   RunnerAgentEvent,
+  RunnerContextUsage,
+  RunnerDotEvent,
   RunnerLog,
   RunnerMethod,
   RunnerMethodMap,
@@ -29,6 +32,8 @@ export type RunnerFrame = z.infer<typeof RunnerFrame>;
 
 export const InitializeResultSchema = z.object({
   protocolVersion: z.number().int(),
+  /** v2 起有（m5-spec 4.2）。 */
+  features: z.array(z.string()).optional(),
   runnerVersion: z.string(),
   sdkVersion: z.string().nullable(),
   cliVersion: z.string().nullable(),
@@ -42,7 +47,7 @@ export const ProbeResultSchema = z.object({
   message: z.string().nullable(),
 });
 
-export const SessionOpenResultSchema = z.object({ nativeThreadId: z.string().min(1) });
+export const SessionOpenResultSchema = z.object({ nativeThreadId: z.string().min(1), tools: z.array(z.string()).optional() });
 
 export const SteerResultSchema = z.enum(["steered", "no_active_turn", "not_steerable"]);
 
@@ -58,6 +63,81 @@ export const RunnerLogSchema = z.object({
   data: z.unknown().optional(),
 });
 
+// ---------- v2：Dot 模式（m5-spec 4.2） ----------
+
+const Num = z.number().finite();
+const NonNeg = z.number().finite().nonnegative();
+
+export const ContextUsageSchema = z.object({
+  maxTokens: NonNeg,
+  rawMaxTokens: NonNeg,
+  autoCompactThreshold: NonNeg.nullable(),
+  isAutoCompactEnabled: z.boolean(),
+  totalTokens: NonNeg.nullable(),
+});
+
+export const OneshotRunResultSchema = z.object({
+  text: z.string(),
+  usage: z.object({ inputTokens: NonNeg, outputTokens: NonNeg, cacheReadTokens: NonNeg, cacheWriteTokens: NonNeg }),
+  costUsd: Num.nullable(),
+});
+
+const TurnFailureKindSchema = z.enum(["usage_limit", "context", "other", "budget"]);
+
+/** Dot 模式 `event` 通知的参数（RunnerDotEvent）。 */
+export const DotEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("turn.started"), turnId: z.string(), uuid: z.string() }),
+  z.object({
+    type: z.literal("turn.ended"),
+    turnId: z.string(),
+    status: z.enum(["completed", "interrupted", "failed"]),
+    failure: z.object({ kind: TurnFailureKindSchema, message: z.string() }).nullable(),
+    costUsd: Num.nullable(),
+  }),
+  z.object({ type: z.literal("delivered"), uuid: z.string() }),
+  z.object({
+    type: z.literal("item"),
+    turnId: z.string().nullable(),
+    item: z.object({
+      kind: z.enum(["assistant_text", "reasoning", "tool_call", "tool_result", "builtin_tool"]),
+      nativeId: z.string(),
+      text: z.string().nullable(),
+      tool: z.string().nullable(),
+      data: z.unknown(),
+    }),
+  }),
+  z.object({
+    type: z.literal("usage.updated"),
+    source: z.enum(["assistant", "compact_estimate", "result"]),
+    contextTokens: NonNeg.nullable(),
+    inputTokens: NonNeg.nullable(),
+    outputTokens: NonNeg.nullable(),
+    cacheReadTokens: NonNeg.nullable(),
+    cacheWriteTokens: NonNeg.nullable(),
+    window: NonNeg.nullable(),
+    autoCompactThreshold: NonNeg.nullable(),
+    costUsd: Num.nullable(),
+  }),
+  z.object({
+    type: z.literal("compaction"),
+    trigger: z.enum(["manual", "auto"]),
+    ok: z.boolean(),
+    preTokens: NonNeg.nullable(),
+    postTokensEstimate: NonNeg.nullable(),
+    message: z.string().nullable(),
+  }),
+  z.object({ type: z.literal("hook.requested"), hookRequestId: z.string(), hook: z.literal("session_start_compact"), trigger: z.enum(["manual", "auto"]) }),
+  z.object({ type: z.literal("limit.reached"), resetsAt: z.string().nullable(), message: z.string() }),
+  z.object({ type: z.literal("retrying"), attempt: NonNeg, maxRetries: NonNeg.nullable(), delayMs: NonNeg.nullable(), errorStatus: Num.nullable() }),
+  z.object({
+    type: z.literal("check.failed"),
+    code: z.enum(["dot_tools_not_locked", "mcp_not_connected"]),
+    message: z.string(),
+    tools: z.array(z.string()),
+  }),
+]);
+export type DotEvent = z.infer<typeof DotEventSchema>;
+
 /** 每个方法的结果。 */
 export const RESULT_SCHEMAS = {
   initialize: InitializeResultSchema,
@@ -69,9 +149,13 @@ export const RESULT_SCHEMAS = {
   "request.respond": z.null(),
   "session.compact": z.null(),
   "session.close": z.null(),
+  "session.append": z.null(),
+  "hook.respond": z.null(),
+  "session.contextUsage": ContextUsageSchema,
+  "oneshot.run": OneshotRunResultSchema,
 } satisfies { [M in RunnerMethod]: z.ZodType<RunnerMethodMap[M]["result"]> };
 
-/** 每种通知的参数。event 直接用 contracts 的 AgentEvent（补上 costUsd、grantsNetwork 的默认值）。 */
+/** 每种通知的参数。event 直接用 contracts 的 AgentEvent（补上 costUsd、grantsNetwork 的默认值）；Dot 模式的会话换成 DotEventSchema（RunnerRpc 的 eventSchema）。 */
 export const NOTIFICATION_SCHEMAS = {
   event: AgentEvent,
   output: OutputDeltaSchema,
@@ -91,4 +175,8 @@ export type _Checks = [
   Assert<Same<z.infer<typeof RunnerLogSchema>, RunnerLog>>,
   // runner 发的事件都是合法的 AgentEvent 输入。
   Assert<RunnerAgentEvent extends z.input<typeof AgentEvent> ? true : false>,
+  // v2
+  Assert<Same<z.infer<typeof ContextUsageSchema>, RunnerContextUsage>>,
+  Assert<Same<z.infer<typeof OneshotRunResultSchema>, OneshotRunResult>>,
+  Assert<Same<z.infer<typeof DotEventSchema>, RunnerDotEvent>>,
 ];

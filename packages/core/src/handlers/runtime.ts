@@ -187,6 +187,8 @@ export const runtimeHandlers: H = {
       claude,
       createdAt: d.now,
       updatedAt: d.now,
+      // 单价（m5-spec 6.1）：填了才带上。
+      ...(p.price ? { price: p.price } : {}),
     };
     const rt: AgentRuntime = { ...base, status: unknownStatus(base) };
     checkConfig(d, rt);
@@ -208,6 +210,8 @@ export const runtimeHandlers: H = {
     if (p.launch !== undefined) next.launch = p.launch;
     if (p.modelApi !== undefined) next.modelApi = p.modelApi;
     if (p.claude !== undefined) next.claude = p.claude;
+    // 单价（m5-spec 6.1）：null 清掉，回到按目录查。不算配置改动，不重新检测。
+    if (p.price !== undefined) next.price = p.price;
     if (cur.kind === "claude" && next.claude && cur.claude && next.claude.auth !== cur.claude.auth) {
       const using = d.find("agents", { runtimeId: cur.id }).filter((a) => a.status !== "archived");
       if (using.length > 0) {

@@ -64,9 +64,10 @@ function attrString(attrs: Record<string, string>): string {
 /**
  * 一个信封条目。来源不是 user 的正文转义；kind=user_profile 不管来源都转义（m3-spec 6.1）：
  * 档案可能是总 Dot 写过、你确认的，系统提示词和档案投递都走这里。
+ * 带 via_client 的（外部程序以你的名义发的，m5-spec 5.7）也转义：外部程序能读到会话的标记和原文。
  */
 export function renderItem(nonce: string, source: DeliverySource, kind: string, attrs: Record<string, string>, text: string): string {
-  const body = source === "user" && kind !== "user_profile" ? text : escapeEnvelope(text);
+  const body = source === "user" && kind !== "user_profile" && attrs.via_client === undefined ? text : escapeEnvelope(text);
   return `<<od:${nonce}:item source=${source} kind=${kind}${attrString(attrs)}>>\n${body}`;
 }
 

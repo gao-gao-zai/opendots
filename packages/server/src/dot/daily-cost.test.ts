@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { InfoTask } from "@opendots/contracts";
 import { fx } from "../store/fixtures.ts";
-import { localDayRange } from "./batch.ts";
+import { localDate, localDayRange } from "./batch.ts";
 import { addInfoTask } from "./testing/e2-fixtures.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
 
@@ -80,11 +80,12 @@ describe("日花费只算今天开始的（m2-spec 3.7）", () => {
     const sum = vi.spyOn(env.host.store, "sum");
     env.host.mutate((d) => d.update("infoTasks", "it_today", { usage: usage(0.2) }));
     await env.idle();
-    // 确实对今天的轮次和今天的信息搜集各求了一次和，各只有今天的那一条。
+    // 确实对今天的轮次、今天的信息搜集、今天的 Agent 轮次（m5-spec 6.3）各求了一次和，各只有今天的那一条（没有 Agent）。
     const range = { gte: today.from, lt: today.to };
     expect(sum.mock.calls.map((args, i) => [...args, sum.mock.results[i]!.value])).toEqual([
       ["dotTurns", "costUsd", { dotId: env.dotId, startedAt: range }, 0.5],
       ["infoTasks", "usage.costUsd", { dotId: env.dotId, startedAt: range }, 0.2],
+      ["agentTurns", "spend.costUsd", { dotId: env.dotId, startedAt: range }, 0],
     ]);
     // 这段时间里任何查询都没把以前的轮次、信息搜集读出来，也没按开始时间读行。
     const read = find.mock.results.flatMap((r) => (r.value as { id?: string }[]).map((x) => x.id ?? ""));
@@ -154,7 +155,7 @@ describe("日花费上限挡住排着的信息搜集时，Dot 也暂停（m2-spe
     // 只发了一次请求（发之前还没到上限），这一轮的花费过了上限。
     expect(env.faux.state.callCount).toBe(1);
     expect(env.host.state.find("dotTurns", { dotId: env.dotId })[0]!.costUsd).toBeGreaterThanOrEqual(0.5);
-    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null }]);
+    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null, period: localDate(env.host.clock.nowMs()) }]);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
   });
 
@@ -192,7 +193,7 @@ describe("日花费上限挡住排着的信息搜集时，Dot 也暂停（m2-spe
     expect(pauses(env)).toEqual([]);
     env.host.mutate((d) => d.update("infoTasks", "it_other", { status: "completed", completedAt: startedAt }));
     await env.idle();
-    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null }]);
+    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null, period: localDate(env.host.clock.nowMs()) }]);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
   });
 
@@ -216,7 +217,7 @@ describe("日花费上限挡住排着的信息搜集时，Dot 也暂停（m2-spe
     expect(pauses(env)).toEqual([]);
     env.host.setSettings((s) => ({ ...s, runaway: { ...s.runaway, dailyCostUsd: 1 } }));
     await env.idle();
-    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null }]);
+    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null, period: localDate(env.host.clock.nowMs()) }]);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
     sum.mockRestore();
   });
@@ -231,7 +232,7 @@ describe("日花费上限挡住排着的信息搜集时，Dot 也暂停（m2-spe
     expect(env.host.dot(env.dotId).status).toBe("idle");
     await env.restart();
     await env.idle();
-    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null }]);
+    expect(pauses(env)).toEqual([{ dotId: env.dotId, reason: "daily_cost", dotTurnId: null, period: localDate(env.host.clock.nowMs()) }]);
     expect(env.host.dot(env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
     // 再重启一次：已经暂停了，不再提交。
     await env.restart();

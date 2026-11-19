@@ -99,7 +99,7 @@ describe("createClaudeDriver", () => {
     ]);
     const cfg = path.join(dir, "agents", "abc", "claude");
     expect(fs.statSync(cfg).isDirectory()).toBe(true);
-    expect(r.requests("initialize")[0]?.params).toEqual({ protocolVersion: 1, sdkPath: sdkEntry, executable: null });
+    expect(r.requests("initialize")[0]?.params).toEqual({ protocolVersion: 2, sdkPath: sdkEntry, executable: null });
     expect(r.requests("session.open")[0]?.params).toMatchObject({
       sessionId: "aaaaaaaa-1111-4111-8111-000000000001",
       resume: null,
@@ -233,9 +233,9 @@ describe("打不开的情况", () => {
     expect(p.specs).toEqual([]);
   });
 
-  it("runner 协议版本不一致 → 提示重新安装，关掉 stdin", async () => {
+  it("runner 是协议 v1 的旧版 → 提示重新安装，关掉 stdin", async () => {
     const p = new FakeProcesses(
-      () => new InProcessRunner({ rewrite: (f) => (f.id === 1 && f.result ? { ...f, result: { ...(f.result as object), protocolVersion: 2 } } : f) }),
+      () => new InProcessRunner({ rewrite: (f) => (f.id === 1 && f.result ? { ...f, result: { ...(f.result as object), protocolVersion: 1 } } : f) }),
     );
     const e = await driverWith(p).openSession(input()).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ClaudeOpenError);

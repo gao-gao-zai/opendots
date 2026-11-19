@@ -16,9 +16,11 @@ import {
   type InfoTask,
   type PlanStep,
   type Request,
+  type ScheduledTask,
   type WorkOrder,
 } from "@opendots/contracts";
 import { escapeEnvelope, type BatchExtra } from "./envelope.ts";
+import { describeSchedule } from "./schedule-time.ts";
 import { sortAndLimit, type StateView } from "./state.ts";
 
 /** 状态板在一批投递里的那一项：只写变化的状态更新，或者变化太长时的完整版（m2-spec 3.3）。 */
@@ -132,6 +134,8 @@ interface BoardData {
   dots: Dot[];
   infos: InfoTask[];
   requests: Request[];
+  /** 这个 Dot 生效中、暂停的定时任务（m5-spec 7.6）。 */
+  schedules: ScheduledTask[];
 }
 
 /** 按 (createdAt, 主键) 升序排，和读模型 find 的 orderBy: "createdAt" 同一个次序（state.ts 的 sortAndLimit）。 */
@@ -147,6 +151,8 @@ function byCreated<T extends { id: string; createdAt: string }>(rows: T[]): T[] 
 function collect(view: StateView, dot: Dot): BoardData {
   const chief = isChief(dot);
   const infos = byCreated(view.find("infoTasks", { dotId: dot.id, status: INFO_TASK_ACTIVE }));
+  // 定时任务（m5-spec 7.6）：走 scheduled_tasks(dot_id, status) 索引，只读生效中、暂停的。
+  const schedules = byCreated(view.find("scheduledTasks", { dotId: dot.id, status: ["active", "paused"] }));
   const pending = view.find("requests", { status: "pending" }, { orderBy: "createdAt" });
   if (chief) {
     return {
@@ -159,6 +165,7 @@ function collect(view: StateView, dot: Dot): BoardData {
       infos,
       // 它自己的提问和建议（m2-spec 3.3）。
       requests: pending.filter((r) => r.dotId === dot.id),
+      schedules,
     };
   }
   const agents = byCreated(view.find("agents", { dotId: dot.id, status: AGENT_NOT_ARCHIVED }));
@@ -171,6 +178,7 @@ function collect(view: StateView, dot: Dot): BoardData {
     infos,
     // 它自己的提问、手下 Agent 的审批和提问（M1 的写法）。
     requests: pending.filter((r) => r.dotId === dot.id || (r.agentId !== null && agentIds.has(r.agentId))),
+    schedules,
   };
 }
 
@@ -264,6 +272,18 @@ function infoBlock(t: InfoTask): string[] {
   return [`- ${t.id} [${t.status}] ${t.mode}`];
 }
 
+/**
+ * 定时任务（m5-spec 7.6）：只列编号、标题、时间说法、状态，不列 nextRunAt 和 lastFiredAt，所以到点触发不会让状态板变。
+ * 没有定时任务的 Dot 不加这一节（状态板和里程碑 4 一字不差，前缀缓存不变）。
+ */
+function scheduleBlock(t: ScheduledTask): string[] {
+  return [`- ${t.id} [${t.status}] ${clip(t.title, TITLE_MAX)}（${describeSchedule(t.schedule, t.timezone)}）`];
+}
+
+function scheduleSection(data: BoardData): Section[] {
+  return data.schedules.length > 0 ? [{ heading: "定时任务", blocks: data.schedules.map(scheduleBlock), note: null }] : [];
+}
+
 function agentSection(heading: string, agents: Agent[], level: Level, withRequests: Set<string>): Section {
   const shown = level >= 2 ? agents.filter((a) => AGENT_HOLDS_SLOT.includes(a.status) || withRequests.has(a.id)) : agents;
   const hidden = agents.length - shown.length;
@@ -290,6 +310,7 @@ function sectionsOf(data: BoardData, level: Level): Section[] {
       },
       infos,
       requests,
+      ...scheduleSection(data),
     ];
   }
   const withRequests = new Set(data.requests.flatMap((r) => (r.agentId ? [r.agentId] : [])));
@@ -304,6 +325,7 @@ function sectionsOf(data: BoardData, level: Level): Section[] {
     ),
     infos,
     requests,
+    ...scheduleSection(data),
   ];
 }
 
@@ -480,3 +502,49 @@ export function diffBoard(prev: BoardSnapshot | null, next: BoardSnapshot, full:
 export function charterFirstLine(charter: string): string {
   return firstLine(charter);
 }
+
+// ---------------- 里程碑 5（C 块）：花费和定时任务的纯计算 ----------------
+// server（代理、巡检、HTTP、DotRuntime）要用；包的入口 index.ts 不归 C 块，先经这里导出（index.ts 有 `export * from "./board.ts"`）。
+export {
+  COST_SOURCES,
+  agentMetered,
+  anyCapConfigured,
+  capReport,
+  costBySource,
+  dotCapLimit,
+  dotCostInRange,
+  dotCostParts,
+  dotMetered,
+  localMonth,
+  localMonthRange,
+  periodKey,
+  periodKindOf,
+  periodRange,
+  reachedUsd,
+  totalCapLimit,
+  totalCapStatus,
+  totalCostInRange,
+  unownedAgentCost,
+  unpricedAgentTurns,
+  workOrderCost,
+  type CapLine,
+  type CapPeriodKind,
+  type CostOptions,
+  type CostParts,
+  type CostSourceName,
+  type SourceCosts,
+} from "./cost.ts";
+export * from "./schedule-time.ts";
+export {
+  BUDGET_PLATFORM,
+  BUDGET_TOTAL,
+  COST_PAUSE_REASONS,
+  budgetNeedMask,
+  budgetNeeds,
+  budgetPauseStale,
+  budgetPeriodVersion,
+  staleOverride,
+  usd,
+  workOrderBudgetNeeds,
+} from "./handlers/budget.ts";
+export { nextRuns, scheduleGraceMs } from "./handlers/scheduled-task.ts";

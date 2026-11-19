@@ -97,14 +97,31 @@ async function quiet(sc: Scenario, dotId: string): Promise<void> {
   throw new Error("Dot 的动作一直没跑完");
 }
 
-/** 小点因日花费暂停，你收到关于它的自动暂停通知正好 times 次。 */
-function expectPausedOnce(sc: Scenario, p: string, times = 1): void {
+/** 小点变成暂停的次数（按 dot.updated 事件里从别的状态变成 paused 的次数算）。 */
+function pauseCount(sc: Scenario, p: string): number {
+  let n = 0;
+  let paused = false;
+  for (const e of sc.events("dot.updated")) {
+    const d = e.payload as { id: string; status: string };
+    if (d.id !== p) continue;
+    if (d.status === "paused" && !paused) n++;
+    paused = d.status === "paused";
+  }
+  return n;
+}
+
+/**
+ * 小点因日花费暂停了 pauses 次；到上限的通知（budget_reached，m5-spec 6.5）每个周期每种只发一次，所以同一天再暂停也只有一条。
+ */
+function expectPausedOnce(sc: Scenario, p: string, pauses = 1): void {
   expect(sc.get("dots", p)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
-  const notes = sc.find("notifications", { kind: "dot_auto_paused" }).filter((n) => n.dotId === p);
-  expect(notes).toHaveLength(times);
+  expect(pauseCount(sc, p)).toBe(pauses);
+  const notes = sc.find("notifications", { kind: "budget_reached" }).filter((n) => n.dotId === p);
+  expect(notes).toHaveLength(1);
   for (const n of notes) {
-    expect(n.title).toBe("小点 已自动暂停");
-    expect(n.body).toBe("今天的花费达到上限（失控保护，3.7）。检查对话后可以恢复。");
+    expect(n.title).toBe("小点 的花费到了上限");
+    expect(n.body).toContain("「小点」今天的花费到了上限");
+    expect(n.body).toContain(`已暂停 ${p}`);
   }
 }
 
@@ -165,7 +182,7 @@ describe("场景 67：日花费上限挡住排着的信息搜集时，Dot 暂停
     // 库里：小点到了上限、空闲，乙排着，没有通知。
     expect(sc.get("dots", p).status).toBe("idle");
     expect(sc.info.task(b).status).toBe("queued");
-    expect(sc.find("notifications", { kind: "dot_auto_paused" })).toHaveLength(0);
+    expect(sc.find("notifications", { kind: "budget_reached" })).toHaveLength(0);
 
     s = await crashRestart(sc, { releases: [() => holdA.release("甲的结论")] });
     const sc2 = s;
@@ -190,10 +207,10 @@ describe("场景 67：日花费上限挡住排着的信息搜集时，Dot 暂停
     await quiet(sc, p);
     expect(sc.get("dots", p)).toMatchObject({ status: "idle", pauseReason: null });
     expect(sc.info.task(b)).toMatchObject({ status: "queued", startedAt: null });
-    expect(sc.find("notifications", { kind: "dot_auto_paused" }).filter((n) => n.dotId === p)).toHaveLength(1);
+    expect(sc.find("notifications", { kind: "budget_reached" }).filter((n) => n.dotId === p)).toHaveLength(1);
     expect(sc.model.for(p).requests).toHaveLength(2);
 
-    // 甲做完、名额空出来：乙被挡住，"挡住"和"暂停并通知你"成对，小点再暂停一次。
+    // 甲做完、名额空出来：乙被挡住，"挡住"和"暂停"成对，小点再暂停一次（同一天的到上限通知只有一条，m5-spec 6.5）。
     holdA.release("甲的结论");
     await sc.settle();
     expect(sc.info.task(a).status).toBe("completed");

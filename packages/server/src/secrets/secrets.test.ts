@@ -133,8 +133,9 @@ describe("脱敏", () => {
     const empty = createRedactor([]);
     expect(empty.size).toBe(0);
     expect(empty.text(`Bearer ${odt}\n?ticket=${ods}&x=1`)).toBe("Bearer ‹secret:api-token›\n?ticket=‹secret:api-token›&x=1");
-    // 长度不对、前后还挨着 base64url 字符、前缀不对的不动
-    for (const s of [`odt_${tail.slice(1)}`, `odt_${tail}A`, `xodt_${tail}`, `odx_${tail}`]) expect(empty.text(s)).toBe(s);
+    // 长度不对、后面还挨着 base64url 字符、前缀不对的不动；前面挨着的照样换（审查 D-HTTP-3：%20、\u0020 都以字母数字结尾）
+    for (const s of [`odt_${tail.slice(1)}`, `odt_${tail}A`, `odx_${tail}`]) expect(empty.text(s)).toBe(s);
+    expect(empty.text(`xodt_${tail}`)).toBe("x‹secret:api-token›");
     // 和已知的值一起：值照常替换，令牌另外替换
     const r = createRedactor([{ name: "OPENAI", value: "sk-abcdef123456" }]);
     expect(r.text(`sk-abcdef123456 ${odt}`)).toBe("‹secret:OPENAI› ‹secret:api-token›");

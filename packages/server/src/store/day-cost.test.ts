@@ -349,11 +349,12 @@ describe("dotCostOnDay：只求和，不随历史增长（审查 F2 的全表读
       };
       const short = reads(40);
       const long = reads(400);
-      // 只对那一天开始的轮次、信息搜集各求一次和，一行都不读出来；不读会话，不读别的 Dot、别的日子的。
+      // 只对那一天开始的轮次、信息搜集、Agent 的轮次（m5-spec 6.3）各求一次和，一行都不读出来；不读会话，不读别的 Dot、别的日子的。
       const range = { gte: today.from, lt: today.to };
       expect(short.fast).toEqual([
         ["sum", "dotTurns", "costUsd", { dotId: "dot_1", startedAt: range }],
         ["sum", "infoTasks", "usage.costUsd", { dotId: "dot_1", startedAt: range }],
+        ["sum", "agentTurns", "spend.costUsd", { dotId: "dot_1", startedAt: range }],
       ]);
       expect(short.rows).toBe(0);
       expect(long.fast).toEqual(short.fast);
@@ -422,8 +423,12 @@ describe("SQLite：dotCostOnDay 实际发的求和查询走索引", () => {
     const rec = recording(store);
     dotCostOnDay(rec.view, "dot_1", localDayRange(END - HOUR), { skipTurnId: "dtn_x" });
     const sums = rec.calls.filter((x) => x.op === "sum");
-    expect(sums.map((x) => x.c)).toEqual(["dotTurns", "infoTasks"]);
-    const index: Partial<Record<Collection, string>> = { dotTurns: "INDEX dot_turns_by_dot", infoTasks: "COVERING INDEX info_tasks_by_dot_started" };
+    expect(sums.map((x) => x.c)).toEqual(["dotTurns", "infoTasks", "agentTurns"]);
+    const index: Partial<Record<Collection, string>> = {
+      dotTurns: "INDEX dot_turns_by_dot",
+      infoTasks: "COVERING INDEX info_tasks_by_dot_started",
+      agentTurns: "COVERING INDEX agent_turns_by_dot_started",
+    };
     for (const x of sums) {
       const q = sumSql(TABLES[x.c], x.field!, x.where);
       const plan = db

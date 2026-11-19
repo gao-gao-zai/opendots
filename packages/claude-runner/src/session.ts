@@ -3,6 +3,7 @@
 // SDK 由调用方注入（main.ts 动态 import，测试给假的），这里不 import 它。
 import { randomUUID } from "node:crypto";
 import { SdkMapper, resultOutcome, type MapOutput } from "./map.ts";
+import { composedUserMessage, plainUserMessage, steerUserMessage } from "./messages.ts";
 import { buildQueryOptions } from "./options.ts";
 import { decideToolUse, InvalidResponseError, type PermissionContext } from "./permissions.ts";
 import {
@@ -23,13 +24,17 @@ import {
 import type { SdkCanUseTool, SdkMessage, SdkModule, SdkPermissionResult, SdkQuery, SdkResultMessage, SdkUserMessageIn } from "./sdk-types.ts";
 import { DROPPED_STEERS_NOTICE, INTERRUPT_TIMEOUT_MS, TurnTracker, type TrackerAction } from "./turns.ts";
 
-/** 带 JSON-RPC 错误码的错误，rpc.ts 原样回给核心。 */
+/** 带 JSON-RPC 错误码的错误，rpc.ts 原样回给核心。`exitAfter`：回完这个错 runner 就退出（Dot 的工具锁定核对不过，m5-spec 4.4）。 */
 export class RunnerError extends Error {
   readonly code: number;
-  constructor(code: number, message: string) {
+  readonly data: unknown;
+  readonly exitAfter: boolean;
+  constructor(code: number, message: string, opts: { data?: unknown; exitAfter?: boolean } = {}) {
     super(message);
     this.name = "RunnerError";
     this.code = code;
+    this.data = opts.data;
+    this.exitAfter = opts.exitAfter ?? false;
   }
 }
 
@@ -171,7 +176,7 @@ export class RunnerSession {
     }
     this.event({ type: "turn.updated", turnId: p.turnId, status: "running", nativeTurnId: p.uuid });
     this.event(mapper.userMessage(p.turnId, p.uuid, p.text));
-    this.queue.push(this.userMessage(p.text, p.uuid));
+    this.queue.push(composedUserMessage(p.text, p.uuid, this.sessionId));
   }
 
   steer(p: TurnSteerParams): RunnerSteerResult {
@@ -180,7 +185,7 @@ export class RunnerSession {
     if (r !== "steered") return r;
     this.event(mapper.userMessage(p.turnId, p.uuid, p.text));
     // next：等当前工具结束后送达；不用 now，它会杀掉正在跑的命令（m4-spec 5.8）。
-    this.queue.push({ ...this.userMessage(p.text, p.uuid), priority: "next" });
+    this.queue.push(steerUserMessage(p.text, p.uuid, this.sessionId));
     return "steered";
   }
 
@@ -218,7 +223,8 @@ export class RunnerSession {
     this.tracker.startCompact(uuid);
     this.event(mapper.startCompaction(this.tracker.turnIdForItems(), uuid));
     const text = p.instructions && p.instructions.trim() ? `/compact ${p.instructions.trim()}` : "/compact";
-    this.queue.push(this.userMessage(text, uuid));
+    // runner 自己推的 /compact 不带 client_composed，要 CLI 当命令执行（m5-spec 4.5）。
+    this.queue.push(plainUserMessage(text, uuid, this.sessionId));
   }
 
   /** 关掉 query，等消息流结束。 */
@@ -238,10 +244,6 @@ export class RunnerSession {
   private ready(): SdkMapper {
     if (!this.query || !this.mapper || this.closing) throw new RunnerError(RUNNER_ERRORS.notReady, "会话还没有打开，或者已经关闭");
     return this.mapper;
-  }
-
-  private userMessage(text: string, uuid: string): SdkUserMessageIn {
-    return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid, session_id: this.sessionId };
   }
 
   private event(e: RunnerAgentEvent): void {

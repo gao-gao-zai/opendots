@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: MIT
-// runner 的 JSON-RPC 服务端（m4-spec 5.4）：一行一条，处理 initialize、probe 和会话的几个方法，
-// 会话的事件以 event、output、log 通知发回核心。I/O 由 main.ts 接到标准输入输出上，测试直接喂行。
+// runner 的 JSON-RPC 服务端（m4-spec 5.4、m5-spec 4.2）：一行一条，处理 initialize、probe、oneshot.run 和会话的几个方法，
+// 会话的事件以 event、output、log 通知发回核心。一个 runner 只承载一个会话：Agent 模式（RunnerSession）或 Dot 模式
+// （DotRunnerSession）。I/O 由 main.ts 接到标准输入输出上，测试直接喂行。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { DotRunnerSession } from "./dot-session.ts";
 import { cliVersion as defaultCliVersion, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
-import { ALWAYS_DISALLOWED_TOOLS, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
+import { runOneshot } from "./oneshot.ts";
+import { ALWAYS_DISALLOWED_TOOLS, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
 import {
+  DOT_MCP_SERVER,
   RUNNER_ERRORS,
+  RUNNER_FEATURES,
   RUNNER_METHODS,
   RUNNER_PROTOCOL_VERSION,
+  type DotSessionOpenParams,
+  type HookRespondParams,
   type InitializeParams,
   type InitializeResult,
   type JsonRpcId,
+  type OneshotRunParams,
   type ProbeModel,
   type ProbeParams,
   type ProbeResult,
   type RunnerNotificationMap,
+  type SessionAppendParams,
+  type SessionCompactParams,
+  type TurnInterruptParams,
+  type TurnStartParams,
 } from "./protocol.ts";
 import type { SdkModule, SdkOptions } from "./sdk-types.ts";
 import { errorText, MessageQueue, RunnerError, RunnerSession, type Timers } from "./session.ts";
@@ -57,6 +69,125 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function bad(message: string): RunnerError {
+  return new RunnerError(RUNNER_ERRORS.invalidParams, message);
+}
+
+function isStr(v: unknown): v is string {
+  return typeof v === "string";
+}
+
+function isStrList(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every(isStr);
+}
+
+function isEnv(v: unknown): v is Record<string, string> {
+  return isRecord(v) && Object.values(v).every(isStr);
+}
+
+function isModelApi(v: unknown): boolean {
+  return v === null || (isRecord(v) && isStr(v.baseUrl) && isStr(v.token));
+}
+
+/** 不给、null、空数组、空字符串都算"空"。 */
+function isEmpty(v: unknown): boolean {
+  return v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+}
+
+/** Dot 模式 session.open 的参数（m5-spec 4.2）：Agent 的那几项必须为空，MCP 只能有一个 opendots_dot。不对一律参数错误。 */
+export function validateDotOpen(p: Record<string, unknown>): DotSessionOpenParams {
+  for (const k of ["preset", "network", "denyRead", "developerInstructions", "stateDir"]) {
+    if (!isEmpty(p[k])) throw bad(`Dot 模式的 session.open 不能带 ${k}`);
+  }
+  if (!isStr(p.dotId) || p.dotId === "") throw bad("dotId 不对");
+  if (typeof p.generation !== "number" || !Number.isInteger(p.generation)) throw bad("generation 不对");
+  if (!isStr(p.cwd) || p.cwd === "") throw bad("cwd 不对");
+  if (p.model !== null && !isStr(p.model)) throw bad("model 不对");
+  if (p.reasoningEffort !== null && !isStr(p.reasoningEffort)) throw bad("reasoningEffort 不对");
+  if (!isEnv(p.env)) throw bad("env 不对");
+  if (p.tmpDir !== null && !isStr(p.tmpDir)) throw bad("tmpDir 不对");
+  const mcp = p.mcpServers;
+  if (!Array.isArray(mcp) || mcp.length !== 1) throw bad(`Dot 模式只能挂一个 MCP 服务 ${DOT_MCP_SERVER}`);
+  const m0: unknown = mcp[0];
+  if (!isRecord(m0) || m0.name !== DOT_MCP_SERVER || !isStr(m0.url) || !isStr(m0.bearerToken) || m0.bearerToken === "") {
+    throw bad(`Dot 模式只能挂一个 MCP 服务 ${DOT_MCP_SERVER}`);
+  }
+  if (p.sessionId !== null && !isStr(p.sessionId)) throw bad("sessionId 不对");
+  if (p.resume !== null && !(isRecord(p.resume) && isStr(p.resume.nativeThreadId) && p.resume.nativeThreadId !== "")) throw bad("resume 不对");
+  if (p.auth !== "api_key" && p.auth !== "subscription") throw bad("auth 不对");
+  if (!isStr(p.configDir) || p.configDir === "") throw bad("configDir 不对");
+  if (!isModelApi(p.modelApi)) throw bad("modelApi 不对");
+  if (!isStr(p.clientApp)) throw bad("clientApp 不对");
+  const d = p.dot;
+  if (!isRecord(d)) throw bad("Dot 模式要带 dot");
+  if (!isStr(d.systemPrompt) || d.systemPrompt === "") throw bad("dot.systemPrompt 不对");
+  if (!isStrList(d.allowedTools) || !d.allowedTools.every(isDotToolName)) throw bad("dot.allowedTools 只能是 mcp__opendots_dot__<名字>");
+  if (!isStrList(d.disallowedTools)) throw bad("dot.disallowedTools 不对");
+  if (!isStr(d.preserveInstructions)) throw bad("dot.preserveInstructions 不对");
+  if (!isCacheTtl(d.cacheTtl)) throw bad("dot.cacheTtl 只能是小写的 1h 或 5m");
+  if (typeof d.reseedMaxChars !== "number" || !Number.isInteger(d.reseedMaxChars) || d.reseedMaxChars <= 0) throw bad("dot.reseedMaxChars 不对");
+  if (!isStr(d.checkText) || d.checkText.trim() === "") throw bad("dot.checkText 不对");
+  if (d.mcpTimeoutMs !== null && (typeof d.mcpTimeoutMs !== "number" || !Number.isFinite(d.mcpTimeoutMs))) throw bad("dot.mcpTimeoutMs 不对");
+  return p as unknown as DotSessionOpenParams;
+}
+
+function isId(v: unknown): v is string {
+  return isStr(v) && v !== "";
+}
+
+/**
+ * Dot 模式各方法的参数，不对一律参数错误、不碰会话状态（漏了 text 或 uuid 的 turn.start 不能先开了一轮再卡住）。
+ * Agent 模式的照旧由 RunnerSession 自己处理。
+ */
+function dotTurnParams(p: Record<string, unknown>): TurnStartParams {
+  if (!isId(p.turnId)) throw bad("turnId 不对");
+  if (!isId(p.uuid)) throw bad("uuid 不对");
+  if (!isId(p.text)) throw bad("text 不对（不能为空）");
+  return { turnId: p.turnId, uuid: p.uuid, text: p.text };
+}
+
+function dotInterruptParams(p: Record<string, unknown>): TurnInterruptParams {
+  if (!isId(p.turnId)) throw bad("turnId 不对");
+  return { turnId: p.turnId };
+}
+
+function dotCompactParams(p: Record<string, unknown>): SessionCompactParams {
+  const ok = (v: unknown): v is string | null | undefined => v === undefined || v === null || isStr(v);
+  if (!ok(p.instructions)) throw bad("instructions 不对");
+  if (!ok(p.reseed)) throw bad("reseed 不对");
+  return { instructions: p.instructions ?? null, reseed: p.reseed ?? null };
+}
+
+function dotAppendParams(p: Record<string, unknown>): SessionAppendParams {
+  if (!isId(p.uuid)) throw bad("uuid 不对");
+  if (!isId(p.text)) throw bad("text 不对（不能为空）");
+  return { uuid: p.uuid, text: p.text };
+}
+
+function dotHookParams(p: Record<string, unknown>): HookRespondParams {
+  if (!isId(p.hookRequestId)) throw bad("hookRequestId 不对");
+  if (!isStr(p.text)) throw bad("text 不对");
+  return { hookRequestId: p.hookRequestId, text: p.text };
+}
+
+/** oneshot.run 的参数（m5-spec 4.2）。 */
+export function validateOneshot(p: Record<string, unknown>): OneshotRunParams {
+  if (p.model !== null && !isStr(p.model)) throw bad("model 不对");
+  if (p.effort !== null && !isStr(p.effort)) throw bad("effort 不对");
+  if (!isStr(p.systemPrompt) || p.systemPrompt === "") throw bad("systemPrompt 不对");
+  if (!isStr(p.prompt) || p.prompt === "") throw bad("prompt 不对");
+  if (p.auth !== "api_key" && p.auth !== "subscription") throw bad("auth 不对");
+  if (!isStr(p.configDir) || p.configDir === "") throw bad("configDir 不对");
+  if (!isModelApi(p.modelApi)) throw bad("modelApi 不对");
+  if (!isStr(p.cwd) || p.cwd === "") throw bad("cwd 不对");
+  if (!isEnv(p.env)) throw bad("env 不对");
+  if (p.tmpDir !== null && !isStr(p.tmpDir)) throw bad("tmpDir 不对");
+  if (!isStr(p.clientApp)) throw bad("clientApp 不对");
+  if (!isStr(p.checkText) || p.checkText.trim() === "") throw bad("checkText 不对");
+  if (!isStrList(p.disallowedTools)) throw bad("disallowedTools 不对");
+  return p as unknown as OneshotRunParams;
+}
+
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 
 export class Runner {
@@ -65,6 +196,8 @@ export class Runner {
   private executable: string | null = null;
   private protocolOk = false;
   private session: RunnerSession | null = null;
+  private dot: DotRunnerSession | null = null;
+  private oneshotRunning = false;
   private exiting = false;
 
   constructor(deps: RunnerDeps) {
@@ -94,8 +227,11 @@ export class Runner {
       },
       (e: unknown) => {
         const code = e instanceof RunnerError ? e.code : RUNNER_ERRORS.internal;
-        if (id !== null) this.respondError(id, code, errorText(e));
+        const data = e instanceof RunnerError ? e.data : undefined;
+        if (id !== null) this.respondError(id, code, errorText(e), data);
         else this.log("warn", `通知 ${String(msg.method)} 处理失败：${errorText(e)}`);
+        // Dot 的工具锁定核对不过：回完这个错就退出（m5-spec 4.4）。
+        if (e instanceof RunnerError && e.exitAfter) this.finish(1);
       },
     );
   }
@@ -104,6 +240,7 @@ export class Runner {
   async stdinClosed(): Promise<void> {
     try {
       await this.session?.close();
+      await this.dot?.close();
     } catch (e) {
       this.deps.stderr(`关闭会话出错：${errorText(e)}\n`);
     }
@@ -123,8 +260,8 @@ export class Runner {
     this.deps.write(JSON.stringify(frame));
   }
 
-  private respondError(id: JsonRpcId | null, code: number, message: string): void {
-    this.send({ jsonrpc: "2.0", id, error: { code, message } });
+  private respondError(id: JsonRpcId | null, code: number, message: string, data?: unknown): void {
+    this.send({ jsonrpc: "2.0", id, error: data === undefined ? { code, message } : { code, message, data } });
   }
 
   private finish(code: number): void {
@@ -141,7 +278,9 @@ export class Runner {
         return this.probe(p as unknown as ProbeParams);
       case RUNNER_METHODS.sessionOpen: {
         this.requireReady();
-        if (this.session) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
+        if (this.session || this.dot || this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
+        if (p.role === "dot") return this.openDot(validateDotOpen(p));
+        if (p.role !== undefined && p.role !== "agent") throw new RunnerError(RUNNER_ERRORS.invalidParams, `role 只能是 agent 或 dot：${String(p.role)}`);
         this.session = new RunnerSession({
           sdk: this.sdk!,
           executablePath: this.executable,
@@ -160,21 +299,42 @@ export class Runner {
         return this.session.open(p as never);
       }
       case RUNNER_METHODS.turnStart:
-        return this.withSession((s) => s.turnStart(p as never), null);
+        return this.withEither(
+          (s) => s.turnStart(p as never),
+          (d) => d.turnStart(dotTurnParams(p)),
+          null,
+        );
       case RUNNER_METHODS.turnSteer:
-        return this.withSession((s) => s.steer(p as never));
+        return this.withEither(
+          (s) => s.steer(p as never),
+          (d) => d.steer(dotTurnParams(p)),
+        );
       case RUNNER_METHODS.turnInterrupt:
-        return this.withSession(async (s) => {
-          await s.interrupt(p as never);
-          return null;
-        });
+        return this.withEither(
+          (s) => s.interrupt(p as never),
+          (d) => d.interrupt(dotInterruptParams(p)),
+          null,
+        );
       case RUNNER_METHODS.requestRespond:
         return this.withSession((s) => s.respond(p as never), null);
       case RUNNER_METHODS.sessionCompact:
-        return this.withSession((s) => s.compact(p as never), null);
+        return this.withEither(
+          (s) => s.compact(p as never),
+          (d) => d.compact(dotCompactParams(p)),
+          null,
+        );
+      case RUNNER_METHODS.sessionAppend:
+        return this.withDot((d) => d.append(dotAppendParams(p)), null);
+      case RUNNER_METHODS.hookRespond:
+        return this.withDot((d) => d.hookRespond(dotHookParams(p)), null);
+      case RUNNER_METHODS.sessionContextUsage:
+        return this.withDot((d) => d.contextUsage());
+      case RUNNER_METHODS.oneshotRun:
+        return this.oneshot(p);
       case RUNNER_METHODS.sessionClose:
         // 只关 query，不退出：进程由进程管理器带着原因结束，自己退出会被当成意外退出（m4-spec 5.3）。
         if (this.session) await this.session.close();
+        if (this.dot) await this.dot.close();
         return null;
       default:
         throw new RunnerError(RUNNER_ERRORS.methodNotFound, `没有这个方法：${method}`);
@@ -182,9 +342,65 @@ export class Runner {
   }
 
   private async withSession<T>(fn: (s: RunnerSession) => T | Promise<T>, fixed?: unknown): Promise<unknown> {
+    if (this.dot) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "Dot 模式没有这个方法");
     if (!this.session || !this.session.isOpen) throw new RunnerError(RUNNER_ERRORS.notReady, "会话还没有打开");
     const r = await fn(this.session);
     return fixed === undefined ? r : fixed;
+  }
+
+  private async withDot<T>(fn: (d: DotRunnerSession) => T | Promise<T>, fixed?: unknown): Promise<unknown> {
+    if (this.session) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "只有 Dot 模式有这个方法");
+    if (!this.dot || !this.dot.isOpen) throw new RunnerError(RUNNER_ERRORS.notReady, "会话还没有打开");
+    const r = await fn(this.dot);
+    return fixed === undefined ? r : fixed;
+  }
+
+  private withEither<T>(agent: (s: RunnerSession) => T | Promise<T>, dot: (d: DotRunnerSession) => T | Promise<T>, fixed?: unknown): Promise<unknown> {
+    return this.dot ? this.withDot(dot, fixed) : this.withSession(agent, fixed);
+  }
+
+  /** Dot 模式的 session.open（m5-spec 4.2）。恢复的会话找不到时 runner 不退出，核心可以再开一次（同一个编号新开）。 */
+  private async openDot(p: DotSessionOpenParams): Promise<unknown> {
+    const d = new DotRunnerSession({
+      sdk: this.sdk!,
+      executablePath: this.executable,
+      sink: {
+        event: (e) => this.notify("event", e),
+        log: (l) => this.notify("log", l),
+      },
+      exit: (code) => this.finish(code),
+      stderr: (s) => this.deps.stderr(s),
+      ...(this.deps.timers ? { timers: this.deps.timers } : {}),
+      ...(this.deps.uuid ? { uuid: this.deps.uuid } : {}),
+    });
+    this.dot = d;
+    try {
+      return await d.open(p);
+    } catch (e) {
+      if (this.dot === d) this.dot = null;
+      throw e;
+    }
+  }
+
+  /** oneshot.run（m5-spec 4.2）：只在没开会话的 runner 里跑，一次一个。 */
+  private async oneshot(raw: Record<string, unknown>): Promise<unknown> {
+    this.requireReady();
+    if (this.session || this.dot) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "oneshot.run 要在单独的 runner 里跑");
+    if (this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "已经有一个 oneshot.run 在跑");
+    const p = validateOneshot(raw);
+    this.oneshotRunning = true;
+    try {
+      return await runOneshot(p, {
+        sdk: this.sdk!,
+        executablePath: this.executable,
+        log: (l) => this.notify("log", l),
+        stderr: (s) => this.deps.stderr(s),
+        ...(this.deps.timers ? { timers: this.deps.timers } : {}),
+        ...(this.deps.uuid ? { uuid: this.deps.uuid } : {}),
+      });
+    } finally {
+      this.oneshotRunning = false;
+    }
   }
 
   private requireReady(): void {
@@ -192,7 +408,13 @@ export class Runner {
   }
 
   private async initialize(p: InitializeParams): Promise<InitializeResult> {
-    const base: InitializeResult = { protocolVersion: RUNNER_PROTOCOL_VERSION, runnerVersion: RUNNER_VERSION, sdkVersion: null, cliVersion: null };
+    const base: InitializeResult = {
+      protocolVersion: RUNNER_PROTOCOL_VERSION,
+      features: [...RUNNER_FEATURES],
+      runnerVersion: RUNNER_VERSION,
+      sdkVersion: null,
+      cliVersion: null,
+    };
     // 协议版本不一致时照样回自己的版本，由核心提示重新安装（m4-spec 5.10）；之后的方法一律拒绝。
     if (p.protocolVersion !== RUNNER_PROTOCOL_VERSION) return base;
     const sdkPath = typeof p.sdkPath === "string" && p.sdkPath ? p.sdkPath : this.deps.sdkPathArg;
