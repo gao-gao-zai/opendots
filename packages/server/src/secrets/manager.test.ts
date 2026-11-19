@@ -2,7 +2,7 @@
 // VaultManager 的状态机（m5-spec 9.5、9.7、9.9～9.11），假时钟、小参数的 Argon2，真的命令总线和决策函数：
 // 锁定时的兜底；两个解锁同时到一个回 429；等待时间 1、2、4……60 秒；口令错 403；错满 5 次记警告；
 // 轮换、关闭后旧主密钥全是零、交给 noble 的是同一个 Buffer；改口令、切回默认、忘了口令重置；切换途中写密钥 409；
-// 关闭途中的切换（settle() 不等还在算 Argon2 的、等写文件那一段，审查 E1-KF-1）。
+// 关闭途中的切换、解锁、重置（settle() 不等还在算 Argon2 的、等写文件那一段；算完发现已关闭就清零放弃，审查 E1-KF-1、E1-MEM-1）。
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -346,7 +346,7 @@ describe("切换（9.7）", () => {
   });
 });
 
-describe("关闭途中的切换（审查 E1-KF-1）", () => {
+describe("关闭途中的切换、解锁、重置（审查 E1-KF-1、E1-MEM-1）", () => {
   /** 布防以后第 n 次调 Argon2 时停住，等放开。 */
   function holdingArgon2() {
     let armed = 0;
@@ -445,6 +445,62 @@ describe("关闭途中的切换（审查 E1-KF-1）", () => {
     expect(r.vault.reveal("A")).toBe("sk-settle-aaaa");
     await expect(r.vault.rotate()).rejects.toMatchObject({ code: "maintenance" });
     await expect(r.vault.enablePassphrase(PASS)).rejects.toMatchObject({ code: "maintenance" });
+  });
+
+  it("解锁算 Argon2 期间关闭：算完把主密钥清零、抛 maintenance；关闭的密钥库还是锁着，不通知解锁", async () => {
+    const h = holdingArgon2();
+    const r = await rig({ passphrase: PASS, secrets: { A: "sk-late-unlock" }, argon2: h.fn });
+    h.arm(1);
+    const op = r.vault.unlock(PASS).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await h.reached;
+    await r.vault.settle();
+    r.vault.close();
+    h.release();
+    expect(await op).toMatchObject({ code: "maintenance" });
+    expect(r.vault.isLocked()).toBe(true);
+    expect(r.vault.status()).toBe("locked");
+    expect(r.vault.handoverKey()).toBeNull();
+    expect(r.events).toEqual([]);
+  });
+
+  it("重置成口令模式、算 Argon2 期间关闭：新主密钥清零、抛 maintenance；主密钥文件和密钥都不动", async () => {
+    const h = holdingArgon2();
+    const r = await rig({ passphrase: PASS, secrets: { A: "sk-late-reset" }, argon2: h.fn });
+    const fileBefore = readFileSync(r.keyFile);
+    const stateBefore = r.store.platformState("vault");
+    h.arm(1);
+    const op = r.vault.reset({ confirmText: "放弃 1 个密钥", mode: "passphrase", passphrase: "a brand new passphrase" }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await h.reached;
+    await r.vault.settle();
+    r.vault.close();
+    h.release();
+    expect(await op).toMatchObject({ code: "maintenance" });
+    expect(r.vault.isLocked()).toBe(true);
+    expect(r.events).toEqual([]);
+    expect(readFileSync(r.keyFile).equals(fileBefore)).toBe(true);
+    expect(existsSync(nextFileOf(r.keyFile))).toBe(false);
+    expect(r.store.platformState("vault")).toEqual(stateBefore);
+    expect(r.db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")!.n).toBe(1);
+  });
+
+  it("settle() 之后（静默）：新的解锁、重置都回 maintenance，不去算 Argon2", async () => {
+    let argonCalls = 0;
+    const counting: Argon2Fn = async (p) => {
+      argonCalls += 1;
+      return nodeArgon2id(p);
+    };
+    const r = await rig({ passphrase: PASS, secrets: { A: "sk-settled" }, argon2: counting });
+    await r.vault.settle();
+    await expect(r.vault.unlock(PASS)).rejects.toMatchObject({ code: "maintenance" });
+    await expect(r.vault.reset({ confirmText: "放弃 1 个密钥", mode: "default" })).rejects.toMatchObject({ code: "maintenance" });
+    expect(argonCalls).toBe(0);
+    expect(r.vault.isLocked()).toBe(true);
   });
 });
 

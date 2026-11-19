@@ -330,10 +330,16 @@ export class VaultManager implements SecretVault {
 
   /** 用口令解锁。口令错抛 WrongPassphraseError（403），还要等、正在算抛 RetryLaterError、VaultBusyError（429）。 */
   async unlock(passphrase: string): Promise<{ failedAttempts: number }> {
+    this.ensureOpen();
     if (this.current) throw new VaultStateError("conflict", "密钥库已经解锁");
     const header = this.header;
     if (!header) throw new VaultStateError("invalid_state", "默认模式没有口令");
     const { dek, failedBefore } = await this.verifyPassphrase(passphrase, header);
+    // 算 Argon2 期间关闭了（stop、quiesce）：解开的主密钥清零，不装进已经关闭的密钥库（审查 E1-MEM-1）
+    if (this.closing) {
+      dek.fill(0);
+      this.ensureOpen();
+    }
     if (this.current) {
       // 核对口令期间被重置了（不该出现：重置也要等这把锁）
       dek.fill(0);
@@ -430,6 +436,7 @@ export class VaultManager implements SecretVault {
 
   /** 放弃已保存的密钥，用新的主密钥重新开始。confirmText 要是"放弃 N 个密钥"。 */
   async reset(input: { confirmText: string; mode: VaultMode; passphrase?: string | undefined }): Promise<{ keyId: string; deleted: string[] }> {
+    this.ensureOpen();
     if (this.current) throw new VaultStateError("conflict", "只能在锁定时重置；已经解锁了");
     if (this.busyOp || this.argonRunning) throw new VaultBusyError("正在核对口令或切换，稍后再试", "busy", { retryAfterMs: 1000 });
     const names = this.secretNames();
@@ -443,45 +450,74 @@ export class VaultManager implements SecretVault {
     const sink = this.sink;
     return this.exclusiveLocked("reset", async () => {
       const dek2 = freshMasterKey(this.randomBytes);
-      const keyId2 = keyIdOf(dek2);
       let header2: PassphraseHeader | null = null;
       try {
+        // 口令模式先算 Argon2：这时还没写任何文件，算完发现在关闭就放弃，DEK2 清零（审查 E1-MEM-1）
         if (input.mode === "passphrase") header2 = await this.withArgon(() => wrapKey(dek2, input.passphrase!, this.kdfParams, this.wrapDeps()));
-        writeNextFile(this.keyFile, header2 ? serializeHeader(header2) : dek2);
+        this.ensureOpen();
+        if (header2) this.assertWrapped(dek2, header2);
       } catch (e) {
         dek2.fill(0);
         throw e;
       }
-      // 先切到"用 DEK2 解锁、没有任何密钥值"的状态，再提交（入库前的脱敏要能用）
-      this.current = dek2;
-      this.resetting = true;
-      this.cache = null;
-      let committed = false;
-      try {
-        const out = await this.submit("reset", { type: "vault.reset", payload: { keyId: keyId2, mode: input.mode } }, sink);
-        committed = out.status === "accepted" || this.dbKeyId() === keyId2;
-        if (!committed) throw new VaultStateError("conflict", `重置被拒绝：${out.status === "rejected" ? out.message : ""}`);
-      } catch (e) {
-        if (!committed && this.dbKeyId() !== keyId2) {
-          this.current = null;
-          dek2.fill(0);
-          this.resetting = false;
-          this.cache = null;
-          removeNextFile(this.keyFile);
-          throw e;
-        }
-      }
-      this.modeValue = input.mode;
-      this.header = header2;
-      await this.replaceOrRemember();
-      this.resetting = false;
-      this.cache = null;
-      const failedBefore = this.failures;
-      this.failures = 0;
-      this.lastFailureMs = 0;
-      this.emit({ type: "unlocked", failedAttempts: failedBefore, via: "reset" });
-      return { keyId: keyId2, deleted: names };
+      return this.commitStage(() => this.resetWith(input.mode, dek2, header2, names, sink));
     });
+  }
+
+  /** 重置写文件以后的部分：写 .next，切到 DEK2，提交 vault.reset，改名，通知解锁。 */
+  private async resetWith(
+    mode: VaultMode,
+    dek2: Buffer,
+    header2: PassphraseHeader | null,
+    names: string[],
+    sink: CommandSink,
+  ): Promise<{ keyId: string; deleted: string[] }> {
+    const keyId2 = keyIdOf(dek2);
+    try {
+      writeNextFile(this.keyFile, header2 ? serializeHeader(header2) : dek2);
+    } catch (e) {
+      dek2.fill(0);
+      throw e;
+    }
+    // 先切到"用 DEK2 解锁、没有任何密钥值"的状态，再提交（入库前的脱敏要能用）
+    this.current = dek2;
+    this.resetting = true;
+    this.cache = null;
+    let committed = false;
+    try {
+      const out = await this.submit("reset", { type: "vault.reset", payload: { keyId: keyId2, mode } }, sink);
+      this.abortIfClosed();
+      committed = out.status === "accepted" || this.dbKeyId() === keyId2;
+      if (!committed) throw new VaultStateError("conflict", `重置被拒绝：${out.status === "rejected" ? out.message : ""}`);
+    } catch (e) {
+      if (this.closed) {
+        // 已经 close()（模拟崩溃）：DEK2 清零，不再动文件，启动时按 9.8 收拾
+        dek2.fill(0);
+        this.current = null;
+        this.resetting = false;
+        throw e;
+      }
+      if (!committed && this.dbKeyId() !== keyId2) {
+        this.current = null;
+        dek2.fill(0);
+        this.resetting = false;
+        this.cache = null;
+        removeNextFile(this.keyFile);
+        throw e;
+      }
+    }
+    this.modeValue = mode;
+    this.header = header2;
+    await this.replaceOrRemember();
+    this.resetting = false;
+    this.cache = null;
+    // 改名期间关闭了：不再通知解锁（不然 app 会放开关口、接着启动）
+    this.abortIfClosed();
+    const failedBefore = this.failures;
+    this.failures = 0;
+    this.lastFailureMs = 0;
+    this.emit({ type: "unlocked", failedAttempts: failedBefore, via: "reset" });
+    return { keyId: keyId2, deleted: names };
   }
 
   // ---------- 网页上显示的（GET /api/vault） ----------
