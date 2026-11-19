@@ -56,6 +56,7 @@ import type {
   SessionOpenResult,
 } from "@opendots/adapter-claude";
 import { ids, type AgentDriver, type AgentRuntime, type DotBrainDriver, type ManagedChild, type ProcessManager, type Report } from "@opendots/contracts";
+import { FAKE_CHILD_PARENT_WATCH } from "./fake-child.ts";
 
 /** 假 runner 的入口和 SDK 入口：进程管理器的包装认这个入口，换成假进程。 */
 export const FAKE_CLAUDE_RUNNER_ENTRY = "/opendots-fake/claude-runner/main.ts";
@@ -131,8 +132,8 @@ export interface FakeClaudeDotMessage {
   message: SdkUserMessageIn;
 }
 
-/** 子进程：读到 crash 以退出码 1 退出，读到 exit 以 0 退出（runner 标准输入关闭时的样子），否则一直睡。 */
-const CHILD_SRC = `process.stdin.on("data", (d) => { const s = String(d); if (s.includes("crash")) process.exit(1); if (s.includes("exit")) process.exit(0); }); setInterval(() => {}, 3600_000);`;
+/** 子进程：读到 crash 以退出码 1 退出，读到 exit 以 0 退出（runner 标准输入关闭时的样子），否则一直睡；测试进程没了就自己退出（fake-child.ts）。 */
+const CHILD_SRC = `process.stdin.on("data", (d) => { const s = String(d); if (s.includes("crash")) process.exit(1); if (s.includes("exit")) process.exit(0); }); ${FAKE_CHILD_PARENT_WATCH}`;
 
 type Frame = { jsonrpc: "2.0"; id?: number | string | null; method?: string; params?: unknown };
 

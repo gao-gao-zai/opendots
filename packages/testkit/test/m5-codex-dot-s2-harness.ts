@@ -14,7 +14,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { dotConfigFingerprint } from "@opendots/adapter-codex";
 import { CODEX_RUNTIME_ID, type DotToolCheck, type ManagedChild, type ProcessManager, type SpawnSpec } from "@opendots/contracts";
 import type { OpenDotsOptions } from "@opendots/server";
-import { ManualClock, Scenario, type ScenarioOptions } from "../src/index.ts";
+import { FAKE_CHILD_SRC, ManualClock, Scenario, type ScenarioOptions } from "../src/index.ts";
 
 type DotBrainsOverrides = NonNullable<OpenDotsOptions["dotBrains"]>;
 type CodexOverrides = NonNullable<DotBrainsOverrides["codex"]>;
@@ -23,8 +23,8 @@ type ToolCheckOptions = Parameters<NonNullable<CodexOverrides["runToolCheck"]>>[
 export const FAKE_CODEX_VERSION = "0.169.0";
 export const CODEX_BRAIN = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: null, effort: null, contextWindow: null } as const;
 
-/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡（和 FakeCodex 的一样）。 */
-const CHILD_SRC = `process.stdin.on("data", (d) => { if (String(d).includes("crash")) process.exit(1); }); setInterval(() => {}, 3600_000);`;
+/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡（和 FakeCodex 的一样，测试进程没了就自己退出）。 */
+const CHILD_SRC = FAKE_CHILD_SRC;
 
 /** 钩子返回它：回一个 JSON-RPC 错误。 */
 export class RpcFail {
