@@ -148,7 +148,7 @@ test.fails("159 Codex Agent 的登录方式读不出来 → 花费来源 unknown
     await settleAll(sc, h);
     const agent = sc.find("agents", {}).find((a) => a.title === "读 README")!;
     expect(agent.runtimeId).toBe("rt:codex");
-    await sc.waitFor("Agent 这一轮结束", () => sc.find("agentTurns", { agentId: agent.id }).some((t) => t.endedAt !== null));
+    await sc.waitFor("Agent 这一轮结束", () => sc.find("agentTurns", { agentId: agent.id }).some((t) => t.status !== "running"));
     await settleAll(sc, h);
     const turn = sc.find("agentTurns", { agentId: agent.id })[0]!;
     expect(turn.spend).toMatchObject({ source: "unknown_auth", costUsd: null });
