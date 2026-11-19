@@ -32,6 +32,8 @@ import {
   usageText,
 } from "./compaction.ts";
 import { brainText } from "../../i18n/zh.ts";
+import { useDotBrain } from "../../api/dotBrain.ts";
+import { sessionUsageReading, usageQualityText } from "./brainCard.ts";
 import { brainSummary } from "./brainForm.ts";
 import { brainOfDot } from "./dotForm.ts";
 import { friendlyTime } from "./time.ts";
@@ -166,9 +168,13 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
   const current = sessions.find((s) => s.id === dot.currentSessionId);
   const viewing = sessions.find((s) => s.id === viewingId);
   const listItem = dots.data?.items.find((d) => d.id === dot.id);
-  const trigger = listItem?.compactionTrigger ?? null;
-  const usage = usageText(current?.lastContextTokens, trigger);
-  const pct = usagePercent(current?.lastContextTokens, trigger ?? listItem?.contextWindow);
+  // 外部大脑（m5-spec 2.11）：读数在会话的 usage 上（带"准确 / 估计"），触发点按实际上限算，在大脑接口的 limits 里
+  const external = brainOfDot(dot).kind !== "api";
+  const brainView = useDotBrain(dot.id, external);
+  const reading = sessionUsageReading(current);
+  const trigger = (external ? brainView.data?.limits?.trigger : null) ?? listItem?.compactionTrigger ?? null;
+  const usage = usageText(reading?.tokens, trigger);
+  const pct = usagePercent(reading?.tokens, trigger ?? (external ? brainView.data?.limits?.limit : null) ?? listItem?.contextWindow);
   // 模型没报窗口（m3-spec 7.1 末段、9.2）：照样按 warnAbsoluteTokens 自动压缩，也能手动压缩
   const noWindow = noContextWindowText(listItem, settings.data?.usage.warnAbsoluteTokens);
   const active = activeCompaction(compactions.data?.items ?? []);
@@ -180,9 +186,12 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
         <div className="stats">
           <div
             className="stat stat-wide"
-            title={`最近一次读到的上下文用量${current?.contextTokensEstimated ? "（平台估的）" : ""}；到触发点自动压缩（先存记忆，再写摘要、换会话）`}
+            title={`最近一次读到的上下文用量${reading?.quality === "estimate" ? "（平台估的：对方压缩后、恢复后没有真实读数）" : ""}；到触发点自动压缩${external ? "" : "（先存记忆，再写摘要、换会话）"}`}
           >
-            <div className="k">{usage ?? "上下文"}</div>
+            <div className="k">
+              {usage ?? "上下文"}
+              {reading && <span className={`usage-q${reading.quality === "estimate" ? " is-estimate" : ""}`}>{usageQualityText(reading.quality)}</span>}
+            </div>
             <div className="v">
               {pct !== null ? (
                 <>

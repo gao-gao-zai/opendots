@@ -109,6 +109,17 @@ export const qk = {
   /** 令牌最近的操作（命令回执，没有事件：打开详情时拉）。 */
   apiTokenActivity: (id: string) => ["apiTokenActivity", id] as const,
   webSessions: () => ["webSessions"] as const,
+  // ---- 里程碑 5（m5-spec 2.16、6、7）：大脑卡片、花费、定时任务。都有服务端算的字段，相关的事件来了整个重新拉（cacheUpdates.ts）。 ----
+  /** GET /dots/:id/brain（外部大脑的 Dot）。 */
+  dotBrain: (dotId: string) => ["dotBrain", dotId] as const,
+  /** GET /dots/:id/costs；不带 dotId 是全部 Dot 的。 */
+  dotCosts: (dotId?: string) => (dotId === undefined ? (["dotCosts"] as const) : (["dotCosts", dotId] as const)),
+  /** GET /costs；不带查询是全部。 */
+  costs: (q?: Readonly<Record<string, string | undefined>>) => (q === undefined ? (["costs"] as const) : (["costs", q] as const)),
+  /** GET /schedules 和 POST /schedules/preview；schedules() 是全部。 */
+  schedules: () => ["schedules"] as const,
+  scheduleList: (f: Readonly<Record<string, string | undefined>>) => ["schedules", "list", f] as const,
+  schedulePreview: (b: unknown) => ["schedules", "preview", b] as const,
 };
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };

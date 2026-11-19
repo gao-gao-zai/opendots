@@ -76,6 +76,19 @@ export function AttrValue({ name, value }: { name: string; value: string }) {
       return <span>{/^\d+$/.test(value) ? `第 ${Number(value) + 1} 次` : value}</span>;
     case "patrols":
       return <span>{/^\d+$/.test(value) ? `连续 ${value} 次巡检` : value}</span>;
+    // 里程碑 5：外部程序以你的名义发的（m5-spec 5.7）、定时任务的投递（7.5）
+    case "via_client":
+      return <span>「{value}」</span>;
+    case "schedule":
+      return <a href={links.schedule(value)}><Id id={value} /></a>;
+    case "due":
+      return <Time iso={value} />;
+    case "next":
+      return value ? <Time iso={value} /> : <span>不再触发</span>;
+    case "late_min":
+      return <span>{value === "0" ? "准时" : `晚了 ${value} 分钟`}</span>;
+    case "missed":
+      return <span>{value === "0" ? "没有" : `${value} 次`}</span>;
   }
   if (/_id$|^(request|check|merge|workspace|turn|item|mail|reply_to)$/.test(name)) return <Id id={value} />;
   return <span>{value}</span>;
@@ -112,6 +125,13 @@ export const ATTR_LABELS: Record<string, string> = {
   project: "项目",
   restart: "重启时间",
   steps: "步骤",
+  // 里程碑 5
+  via_client: "经外部程序",
+  schedule: "定时任务",
+  due: "本该在",
+  late_min: "迟到",
+  missed: "错过",
+  next: "下一次",
 };
 
 /** 属性名的显示。from_dot 在 source=dot 的条目里并进"来自"；别的来源（转交的报告）里它是转交这份内容的 Dot。 */

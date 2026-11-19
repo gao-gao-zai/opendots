@@ -5,16 +5,21 @@ import {
   type Agent,
   type AgentRuntime,
   type Dot,
+  type DotCompactionListItem,
   type DotMessage,
   type EventBody,
   type Item,
   type ModelRef,
   type Notification,
   type Request,
+  type ScheduledTask,
   type StoredEvent,
   type Workspace,
 } from "@opendots/contracts";
 import type { ApiTokenView } from "../api/tokens.ts";
+import type { DotBrainView } from "../api/dotBrain.ts";
+import type { DotCosts, PeriodCost } from "../api/costs.ts";
+import type { ScheduleRow } from "../api/schedules.ts";
 
 const AT = "2026-11-15T10:00:00.000Z";
 
@@ -278,6 +283,135 @@ export function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     },
     createdAt: AT,
     updatedAt: AT,
+    ...over,
+  };
+}
+
+/** GET /dots/:id/brain（A 块的 DotBrainResponse）：在跑的 Codex，自检和核对都过了。 */
+export function brainView(over: Partial<DotBrainView> = {}): DotBrainView {
+  return {
+    dotId: "dot_1",
+    brain: { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false },
+    process: "running",
+    sessionId: "dss_1",
+    nativeThreadId: "thr_1",
+    brainGeneration: 1,
+    version: "0.169.0",
+    costSource: "unmetered",
+    selfCheck: { ok: true, message: null, visibleTools: ["memory_write", "workspace_read", "agent_spawn"] },
+    contextWindow: 258_400,
+    autoCompactLimit: 232_560,
+    usage: { tokens: 41_000, quality: "exact", at: AT },
+    baseOverheadTokens: 15_000,
+    turnActive: false,
+    lastError: null,
+    runtime: { id: "rt:codex", name: "Codex", enabled: true, state: "ready", version: "0.169.0" },
+    dotToolCheck: { version: "0.169.0", model: "gpt-5.5-codex", configFingerprint: "f", ok: true, visibleTools: [], message: null, checkedAt: AT },
+    limits: { limit: 232_560, trigger: 150_000, hard: 220_932 },
+    costLabel: "走订阅额度，只显示 token 和额度百分比；日、月上限不生效",
+    labels: [
+      { rule: "Dot 只拿到 OpenDots 的工具，按身份分发", guarantee: "platform", text: "MCP 这边平台强制" },
+      { rule: "不执行命令、不改文件、不读源码", guarantee: "best_effort", text: "尽力而为。关掉自带工具……" },
+      { rule: "只认来源为\"你\"的指令", guarantee: "best_effort", text: "只靠提示词" },
+    ],
+    ...over,
+  };
+}
+
+function periodCost(over: Partial<PeriodCost> = {}): PeriodCost {
+  return {
+    period: "2026-11-19",
+    from: "2026-11-18T16:00:00.000Z",
+    to: "2026-11-19T16:00:00.000Z",
+    self: 1.2,
+    info: 0.03,
+    agents: 0.4,
+    totalUsd: 1.63,
+    bySource: [
+      { source: "measured", label: "平台按回应里的用量和单价计算，可能和服务商账单有出入", self: 1.2, info: 0.03, agents: 0, totalUsd: 1.23 },
+      { source: "proxy_estimate", label: "平台按代理读到的用量估算", self: 0, info: 0, agents: 0.4, totalUsd: 0.4 },
+    ],
+    unpricedAgentTurns: 0,
+    ...over,
+  };
+}
+
+/** GET /dots/:id/costs：API Dot，设了每天 $2 的上限。 */
+export function dotCosts(over: Partial<DotCosts> = {}): DotCosts {
+  return {
+    dotId: "dot_1",
+    metered: true,
+    status: "idle",
+    pauseReason: null,
+    pausedPeriod: null,
+    capOverride: {},
+    budget: { daily: { kind: "usd", usd: 2 }, monthly: { kind: "inherit" } },
+    today: periodCost(),
+    month: periodCost({ period: "2026-11", from: "2026-10-31T16:00:00.000Z", to: "2026-11-30T16:00:00.000Z", totalUsd: 12.5, self: 10, info: 0.5, agents: 2 }),
+    caps: [{ scope: "dot", periodKind: "daily", period: "2026-11-19", limitUsd: 2, spentUsd: 1.63, overridden: false, reached: false, warned: true }],
+    warnPercent: 80,
+    autoResume: true,
+    timeZoneNote: "日、月按平台进程的本地时区算",
+    notes: {
+      unknownPrice: "单价未知的花费不计入上限",
+      unmetered: "走订阅额度、登录方式不明的不计入花费，上限对它们不生效",
+      workOrderBudget: "任务单预算只算任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话",
+    },
+    ...over,
+  };
+}
+
+/** 定时任务（m5-spec 7.1）加上列表上服务端算的 describe、nextRunLocal。 */
+export function scheduleRow(over: Partial<ScheduleRow> = {}): ScheduleRow {
+  const t: ScheduledTask = {
+    id: "sch_1",
+    dotId: "dot_1",
+    title: "每天早上看一眼 CI",
+    instruction: "看一下昨晚的 CI 有没有挂，挂了就派 Agent 修",
+    author: "user",
+    viaTokenId: null,
+    schedule: { kind: "daily", times: ["09:00"], weekdays: [1, 2, 3, 4, 5] },
+    timezone: "Asia/Shanghai",
+    catchUp: "once",
+    status: "active",
+    nextRunAt: "2026-11-20T01:00:00.000Z",
+    seq: 1,
+    lastFiredAt: null,
+    lastDeliveryId: null,
+    firedCount: 0,
+    missedCount: 0,
+    createdBy: "user",
+    requestId: null,
+    endsAt: null,
+    createdAt: AT,
+    updatedAt: AT,
+  };
+  return { ...t, describe: "每周一、二、三、四、五 09:00（Asia/Shanghai）", nextRunLocal: "2026-11-20 09:00", ...over };
+}
+
+/** 一次压缩（不带摘要全文）。 */
+export function compactionItem(over: Partial<DotCompactionListItem> = {}): DotCompactionListItem {
+  return {
+    id: "dcp_1",
+    dotId: "dot_1",
+    sessionId: "dss_1",
+    newSessionId: null,
+    trigger: "threshold",
+    resume: false,
+    status: "completed",
+    memoryFlush: "done",
+    flushFromOrdinal: 10,
+    method: "native",
+    tokensBefore: 152_000,
+    tokensAfter: 41_000,
+    cutOrdinal: null,
+    coveredFrom: null,
+    costUsd: 0,
+    turnIds: [],
+    error: null,
+    startedAt: AT,
+    endedAt: AT,
+    by: "opendots",
     ...over,
   };
 }

@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { useAgent } from "../../api/queries.ts";
 import { AssistantError, DotMessageBody, MemoryToolTitle, ToolCallDetail, roleLabel } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
+import { ViaClient } from "../../components/ViaClient.tsx";
 import { Icon } from "../../components/icons.tsx";
 import type { IconName } from "../../components/icons.tsx";
 import { AgentLink, DotName } from "../../components/links.tsx";
@@ -565,10 +566,22 @@ export function Thread({ blocks, dotId, nonce }: { blocks: readonly ThreadBlock[
                 {dayLabel(b.at)}
               </div>
             );
-          case "user":
+          case "user": {
+            // 外部程序以你的名义发的（m5-spec 5.7）：气泡下面标"经「名字」"
+            const via = b.item.attrs["via_client"];
             return (
-              <div key={b.key} className={`cv-user${b.excluded ? " is-excluded" : ""}`} title={fullTime(b.at)}>
-                {b.item.text.trim()}
+              <Fragment key={b.key}>
+                <div className={`cv-user${b.excluded ? " is-excluded" : ""}`} title={fullTime(b.at)}>
+                  {b.item.text.trim()}
+                </div>
+                {via && <ViaClient name={via} />}
+              </Fragment>
+            );
+          }
+          case "marker":
+            return (
+              <div key={b.key} className="cv-marker" title={`${fullTime(b.at)}。对方自己的自动压缩，没来得及先存记忆；这条标记不进入上下文`}>
+                {b.text}
               </div>
             );
           case "dot":

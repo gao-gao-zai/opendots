@@ -40,6 +40,7 @@ import type {
   MemoryOrigin,
   MemoryType,
   MemoryWriteOp,
+  ScheduledTaskStatus,
 } from "@opendots/contracts";
 
 export const dotStatus: Record<DotStatus, string> = {
@@ -548,6 +549,7 @@ export const t = {
     info: "信息搜集",
     inbox: "收件箱",
     memory: "记忆",
+    schedules: "定时任务",
     settings: "设置",
   },
   stream: {
@@ -1169,3 +1171,28 @@ export const brainText = {
   statLabel: "大脑",
   defaultModel: "默认模型",
 } as const;
+
+// ---- 里程碑 5（m5-spec 7、11.2）：定时任务 ----
+
+export const scheduleStatus: Record<ScheduledTaskStatus, string> = {
+  active: "生效中",
+  paused: "已暂停",
+  ended: "已结束",
+  deleted: "已删除",
+};
+
+/** 停机错过了怎么办（catchUp）。 */
+export const scheduleCatchUp: Record<"once" | "skip", [string, string]> = {
+  once: ["补跑一次", "平台没在运行时错过的，起来后补跑一次（错过几次都只补一次）"],
+  skip: ["跳过", "错过的不补，等下一次"],
+};
+
+/** 时间构造器的三种写法。 */
+export const scheduleKind: Record<"once" | "interval" | "daily", string> = {
+  once: "一次",
+  interval: "每隔一段时间",
+  daily: "每天几点",
+};
+
+/** 1=周一…7=周日。 */
+export const WEEKDAY_SHORT = ["", "一", "二", "三", "四", "五", "六", "日"] as const;

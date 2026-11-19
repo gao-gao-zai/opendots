@@ -54,6 +54,22 @@ function detailChild(workOrderId: string | null, field: "agents" | "infoTasks" |
   return workOrderId ? [{ op: "child", key: qk.workOrder(workOrderId), field, idField: "id", entity }] : [];
 }
 
+/**
+ * 记了一笔花费：花费卡、按 Dot 汇总的花费重拉（m5-spec 6.3）。平台总的上限看全部 Dot，别的 Dot 的花费卡上也有它，所以不按 Dot 筛
+ * （只有开着的才真的去拉）。
+ */
+/** 外部大脑的会话（老事件没有 brain 字段，算 API 大脑）。 */
+function isExternalSession(s: { brain?: { kind: string } }): boolean {
+  return !!s.brain && s.brain.kind !== "api";
+}
+
+function costOps(): CacheOp[] {
+  return [
+    { op: "invalidate", key: qk.dotCosts() },
+    { op: "invalidate", key: qk.costs() },
+  ];
+}
+
 export function planCacheOps(event: StoredEvent): CacheOp[] {
   const body = event.body;
   switch (body.type) {
@@ -76,6 +92,9 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "listRefetchIfChanged", name: "dots", idField: "id", id: d.id, fields: { model: d.model, currentSessionId: d.currentSessionId } },
         ...entityOps("dots", qk.dot(d.id), d),
         { op: "hierarchy", change: { kind: "dot", entity: d } },
+        // 里程碑 5：上限、放行、暂停的周期在 Dot 上，花费卡跟着重拉；大脑、会话变了大脑卡片重拉（只有开着的才真的去拉）
+        { op: "invalidate", key: qk.dotCosts(d.id) },
+        { op: "invalidate", key: qk.dotBrain(d.id) },
       ];
     }
     case "dot_session.started": {
@@ -85,11 +104,20 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "list", name: "dotSessions", idField: "id", entity: s },
         { op: "listPatch", name: "dots", idField: "id", id: s.dotId, patch: { toolsetVersion: s.toolsetVersion } },
         { op: "hierarchy", change: { kind: "session", entity: s } },
+        // 外部大脑的会话（m5-spec 2.2）：大脑卡片上的会话、线程、读数跟着变
+        ...(isExternalSession(s) ? [{ op: "invalidate" as const, key: qk.dotBrain(s.dotId) }] : []),
       ];
     }
     case "dot_session.ended":
     case "dot_session.updated":
-      return [{ op: "list", name: "dotSessions", idField: "id", entity: body.payload }];
+      // 外部大脑的读数（usage、窗口、线程编号）在会话上（m5-spec 2.2）：大脑卡片重拉
+      return [
+        { op: "list", name: "dotSessions", idField: "id", entity: body.payload },
+        ...(isExternalSession(body.payload) ? [{ op: "invalidate" as const, key: qk.dotBrain(body.payload.dotId) }] : []),
+      ];
+    // 里程碑 5（m5-spec 6.1）：一轮记了花费，这个 Dot 的花费卡、总的花费重拉
+    case "dot.turn.updated":
+      return costOps();
     case "dot.message.appended": {
       const m = body.payload;
       return [{ op: "paged", key: qk.dotMessages(m.dotId, m.sessionId), idField: "ordinal", orderField: "ordinal", entity: m }];
@@ -117,6 +145,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [
         { op: "list", name: "agentTurns", idField: "id", entity: turn },
         { op: "invalidate", key: qk.turnReport(turn.agentId, turn.id) },
+        // 里程碑 5（m5-spec 6.2）：这一轮的花费（spend）算在开始时所属的 Dot 上
+        ...(turn.spend ? costOps() : []),
       ];
     }
     case "item.updated": {
@@ -145,6 +175,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         // 工具调用记录、存下的网页列表不发事件；任务每次更新（每次模型请求后的用量）时重新拉。
         { op: "invalidate", key: qk.infoLog(t.id) },
         { op: "invalidate", key: qk.infoPages(t.id) },
+        ...(t.startedAt ? costOps() : []),
       ];
     }
     case "settings.updated":
@@ -152,6 +183,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [
         { op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false },
         { op: "invalidate", key: qk.dots() },
+        // 全局的上限、提醒线在设置里（m5-spec 6.4）
+        { op: "invalidate", key: qk.dotCosts() },
       ];
     case "system.updated":
       return [{ op: "patch", key: qk.system(), patch: { codex: body.payload.codex } }];
@@ -195,6 +228,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "list", name: "runtimes", idField: "id", entity: rt },
         { op: "entity", key: qk.runtime(rt.id), entity: rt, ifPresent: true },
         { op: "child", key: qk.system(), field: "runtimes", idField: "id", entity: rt },
+        // 大脑卡片上有条目的版本和 dotToolCheck（m5-spec 2.16）
+        { op: "invalidate", key: ["dotBrain"] },
       ];
     }
     case "runtime.deleted": {
@@ -210,6 +245,9 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "invalidate", key: qk.apiTokens() },
         { op: "invalidate", key: qk.apiTokenActivity(body.payload.id) },
       ];
+    // 里程碑 5（m5-spec 7.1）：列表上有服务端算的时间说法和下一次的本地时间，整个重新拉
+    case "schedule.updated":
+      return [{ op: "invalidate", key: qk.schedules() }];
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];
@@ -221,7 +259,6 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "timer.skipped":
     case "conflict_check.recorded":
     case "secret.updated":
-    case "dot.turn.updated":
       return [];
     default:
       return [{ op: "invalidate", key: null }];

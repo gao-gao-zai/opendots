@@ -17,11 +17,15 @@ import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { dotPauseReason, dotRole, label } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
+import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
 import { activeCompaction } from "./compaction.ts";
 import { DotConversation } from "./DotConversation.tsx";
 import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
+import { CompactionRecords, DotSchedules } from "./DotExtras.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
+import { SpendCard } from "./SpendCard.tsx";
+import { overCapForPause } from "./spend.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { entityClickHandler } from "./drawer/entityLinks.ts";
@@ -65,8 +69,13 @@ function DotPanel({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession
   return (
     <DrawerPanel kicker={dot.role === "chief" ? dotRole.chief : "Dot"} title={dot.name}>
       <DotHeader dot={dot} sessions={sessions} viewingId={viewingId} />
+      {/* 里程碑 5（m5-spec 11.2）：外部大脑的卡片、花费卡 */}
+      <BrainCard dot={dot} />
+      <SpendCard dot={dot} />
       {/* 总 Dot 和专业 Dot 用同一个对话组件，详情不同（m2-spec 8.2）。 */}
       {dot.role === "chief" ? <ChiefSidePanel dotId={dot.id} /> : <DotSidePanel dotId={dot.id} />}
+      <DotSchedules dot={dot} />
+      <CompactionRecords dotId={dot.id} />
       <RecentMemories dotId={dot.id} />
     </DrawerPanel>
   );
@@ -80,6 +89,10 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
     invalidate: () => [qk.deliveries(d.id, "pending")],
   });
   const c = useDotControls(d);
+  const over = useCommand((kind: "daily" | "monthly") => commands.dotResumeOverCap(d.id, kind), {
+    invalidate: () => [qk.dot(d.id), qk.dots(), qk.dotCosts(d.id)],
+  });
+  const overCap = d.status === "paused" ? overCapForPause(d.pauseReason, d.pausedPeriod) : null;
   const compactions = useDotCompactions(d.id);
   const drawer = useDrawerStack<Panel>();
   const scrollRef = useStickToBottom<HTMLDivElement>();
@@ -126,11 +139,18 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       {d.status === "paused" && (
         <div className="notice cv-bar">
           <span className="grow">已暂停{d.pauseReason ? `：${label(dotPauseReason, d.pauseReason)}` : ""}</span>
-          <Button size="sm" variant="primary" disabled={c.busy} onClick={c.resume}>
+          {/* 因花费上限暂停的（m5-spec 6.6）：放行这个周期；恢复也行，但下一次请求前查到还在上限就再暂停 */}
+          {overCap && (
+            <Button size="sm" variant="primary" disabled={c.busy || over.isPending} onClick={() => over.mutate(overCap)}>
+              {overCap === "daily" ? "今天放行" : "本月放行"}
+            </Button>
+          )}
+          <Button size="sm" variant={overCap ? undefined : "primary"} disabled={c.busy} onClick={c.resume}>
             恢复
           </Button>
         </div>
       )}
+      <ErrorBox error={over.error} />
       {d.status === "error" && (
         <div className="notice danger cv-bar">
           <span className="grow">出错{d.errorMessage ? `：${d.errorMessage}` : ""}</span>

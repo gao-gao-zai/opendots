@@ -50,3 +50,46 @@
 .set-pick.is-disabled .lab .h { color: var(--text-3); }
 .set-pick.is-disabled:hover .lab .h { color: var(--text-3); }
 .brain-runtimes-title { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }
+
+/* ============ Dot 详情：大脑卡片（pages/dots/BrainCard.tsx） ============ */
+.brain-bad { color: var(--st-err-text); }
+.brain-key { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.brain-key .tag { margin-right: 2px; }
+.brain-labels { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); line-height: 1.55; }
+.brain-labels th, .brain-labels td { padding: 6px 8px 6px 0; vertical-align: top; text-align: left; border-top: 1px solid var(--border); }
+.brain-labels th { font-weight: 400; color: var(--text); width: 34%; }
+.brain-labels td:nth-child(2) { white-space: nowrap; }
+.brain-labels td:last-child { color: var(--text-2); }
+/* 用量读数旁的"准确 / 估计" */
+.usage-q {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  font-size: var(--fs-xs); line-height: 16px; color: var(--text-2); vertical-align: 1px;
+}
+.usage-q.is-estimate { border-style: dashed; }
+
+/* ============ Dot 详情：花费卡（pages/dots/SpendCard.tsx） ============ */
+.spend-parts { margin-top: 2px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spend-sources { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: grid; gap: 6px; font-size: var(--fs-sm); }
+.spend-sources li { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px var(--sp-2); align-items: baseline; }
+.spend-sources .src { color: var(--text); }
+.spend-sources .amt { font-variant-numeric: tabular-nums; color: var(--text); }
+.spend-sources .lab { color: var(--text-3); overflow-wrap: anywhere; }
+.spend-caps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.spend-cap-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
+.spend-cap-head .t { color: var(--text-2); }
+.spend-cap-head .val { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.spend-cap .progress { margin-top: 6px; }
+.progress.is-warn > span { background: var(--st-wait); }
+.progress.is-over > span { background: var(--st-err); }
+.spend-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
+.spend-notes { margin: 0; padding-left: 1.2em; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.drawer-sec > .spend-unpriced { margin-top: var(--sp-2); }
+
+/* ============ 对话：经外部程序、对方压缩的标记 ============ */
+.cv-via { align-self: flex-end; margin-top: calc(-1 * var(--sp-2)); font-size: var(--fs-xs); color: var(--text-3); }
+.cv-marker {
+  align-self: stretch; display: flex; align-items: center; gap: var(--sp-3);
+  font-size: var(--fs-xs); color: var(--text-3); line-height: 1;
+}
+.cv-marker::before, .cv-marker::after { content: ""; flex: 1; border-top: 1px dashed var(--border-strong); }
+.via-token { color: var(--text-2); white-space: nowrap; }

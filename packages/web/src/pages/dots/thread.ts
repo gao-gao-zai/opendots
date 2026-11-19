@@ -38,7 +38,9 @@ export type ThreadBlock =
   | { type: "dispatch"; key: string; at: string; excluded: boolean; dispatch: DispatchCall[] }
   | { type: "events"; key: string; events: ThreadEvent[] }
   | { type: "report"; key: string; at: string; excluded: boolean; item: EnvelopeItem }
-  | { type: "error"; key: string; at: string; message: ViewMessage };
+  | { type: "error"; key: string; at: string; message: ViewMessage }
+  /** 对方（Codex、Claude）在这里自己压缩了上下文（m5-spec 2.9、11.2）：一行标记，不进入上下文。 */
+  | { type: "marker"; key: string; at: string; text: string };
 
 /** 你说的话：显示成气泡。 */
 const USER_KINDS = new Set(["user_message", "user_reply"]);
@@ -95,6 +97,10 @@ export function buildThread(entries: readonly TranscriptEntry[], nonce: string |
     const at = m.createdAt;
     const base = String(m.ordinal);
     const excluded = m.excluded;
+    if (m.brainCompaction) {
+      push({ type: "marker", key: base, at, text: textOf(m).trim() || "对方在这里压缩了上下文" });
+      continue;
+    }
     if (m.role === "assistant") {
       const text = m.blocks
         .filter((b): b is Extract<Block, { type: "text" }> => b.type === "text" && b.text.trim() !== "")
