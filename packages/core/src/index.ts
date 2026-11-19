@@ -26,3 +26,5 @@ export * from "./agent-memory/rules.ts";
 // 外部智能体条目（m4-spec 2.3、6.1、8.2，A 块）：内置条目的样子、所有条目的列表、状态目录名。Dot 的 capabilities 和假宿主用。
 export { allRuntimes, builtinRuntime, fallbackCapabilities, stateDirName, unusableReason } from "./handlers/runtime-records.ts";
 export { sha256Hex } from "./sha256.ts";
+// 数据目录搬家后的路径改写（m5-spec 13.4，E 块）：server 的投影（store/path-rewrite.ts）和内存读模型用同一份。
+export * from "./path-rewrite.ts";
