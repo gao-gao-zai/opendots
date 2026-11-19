@@ -924,3 +924,52 @@ export const kbText = {
   /** 抽屉右上角的关闭键。 */
   closeWith: (key: string) => `关闭（${key}）`,
 } as const;
+
+// ---------- 里程碑 5：系统通知（m5-spec 第 8 节，lib/notifier.ts、设置的"通知"页） ----------
+
+export const notifyText = {
+  section: "通知",
+  /** 第 8.5 节，照原话写。 */
+  honest: "只有开着 OpenDots 网页（在后台标签也行）时才会弹出；关掉网页，或浏览器把标签休眠了，就收不到。不开网页也能收到的通知要等托盘程序。",
+  enable: "开启系统通知",
+  permissionLabel: "系统通知",
+  permission: {
+    granted: "已允许",
+    default: "未决定",
+    denied: "已拒绝",
+    unsupported: "这个浏览器不支持",
+  },
+  deniedHint: "浏览器已经拒绝了这个网页的通知。要改，去浏览器的网站设置里把这个地址的通知改成允许，再回来刷新。",
+  defaultHint: "点按钮后浏览器会问你一次。",
+  grantedHint: "这个浏览器会弹系统通知。别的浏览器、别的地址要各开一次。",
+  insecure: (port: string) =>
+    `这个地址不是安全上下文，浏览器不给弹通知。改用 http://127.0.0.1:${port} 或 http://localhost:${port} 打开；这两个算两个地址，权限要各开一次。`,
+  categoriesTitle: "弹哪些",
+  categoriesHint: "存在服务端，所有浏览器共用。",
+  categories: {
+    pendingRequests: ["待你处理", "收件箱里新出现的待处理请求，和侧栏的计数一样算"],
+    dotQuestion: ["Dot 提问", "Dot 向你提的问题"],
+    workOrderFinished: ["任务单结束", "完成或失败"],
+    dotTrouble: ["Dot 出状况", "自动暂停、出错、上下文满、压缩失败、大脑调了自带的工具"],
+    budget: ["预算", "花费快到上限、到了上限、任务单预算用完、定时任务错过、花费没有计量、模型价格未知"],
+    vault: ["密钥库", "解锁口令连错 5 次、锁定中等你解锁"],
+    scheduleFired: ["定时任务触发", "定时任务到点，叫醒了 Dot"],
+    agentTurnEnded: ["Agent 一轮结束", "每个 Agent 的每一轮结束都弹，比较多"],
+  },
+  howTitle: "怎么弹",
+  suppressWhenFocused: ["前台时不弹", "页面在前台而且有焦点时，只在页面右下角提示一下"],
+  kindOnly: ["只显示种类", "通知里只写是什么事、哪个 Dot，不写内容"],
+  test: "试弹一条",
+  testTitle: "OpenDots · 试一下",
+  testBody: "系统通知能弹出来。",
+  /** 通知标题里的种类（"种类 · Dot 名"）。 */
+  kind: {
+    vaultLocked: "密钥库已锁定",
+    scheduleFired: "定时任务到点",
+    agentTurnEnded: "Agent 一轮结束",
+  },
+  vaultLockedBody: "口令模式下开机后要先解锁，Dot、Agent 和定时任务才会跑。",
+  agentTurnBody: (agent: string, status: string) => `${agent}：${status}`,
+  toastClose: "关闭提示",
+  toastRegion: "页内提示",
+} as const;

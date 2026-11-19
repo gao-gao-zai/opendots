@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 里程碑 5 的网页（m5-spec 11.2、第 8 节）：页内提示、令牌页、花费卡、定时任务页、大脑卡片、密钥库、数据目录、
+ * 解锁卡片和只读横幅。照 base.css 的规矩：平面、颜色只表达状态、只用 400 和 700 两档字重。
+ */
+
+/* ============ 页内提示（components/Toasts.tsx） ============ */
+.toasts { position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 60; display: grid; gap: var(--sp-2); width: min(360px, 100vw - 32px);
