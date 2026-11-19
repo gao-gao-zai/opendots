@@ -1330,10 +1330,11 @@ export class ExternalDotRuntime {
     if (!exact) {
       const session = this.currentSession();
       if (session && !t) await this.submitEstimate(session, e.quality === "estimate" ? e.contextTokens : null, { contextWindow: e.window, autoCompactLimit: e.autoCompactLimit });
-    } else if (!t) {
-      // 不在轮次里的真实读数：记到会话上（dot.session.usage）。
+    } else {
+      // 不在轮次里的真实读数：记到会话上（dot.session.usage）。压缩以后第一条真实读数在轮次里也马上记（"效果不好"按它判，
+      // 补记 tokensAfter，m5-spec 2.12；A-COMPACT-1）：不等这一轮结束时的最后一条。
       const session = this.currentSession();
-      if (session) await this.submitUsage(session, e.contextTokens!, "exact", e.window, e.autoCompactLimit);
+      if (session && (!t || this.awaitsFirstReading(session))) await this.submitUsage(session, e.contextTokens!, "exact", e.window, e.autoCompactLimit);
     }
     // 失控保护（2.15）：模型请求数超过上限，打断，暂停。存记忆那一轮按 flushMaxModelRequests 截停。
     if (this.flush) {
@@ -1382,9 +1383,18 @@ export class ExternalDotRuntime {
     if (live.session.capabilities.reseedVia === "next_input" && this.turnActive) void this.serial(() => this.pump());
   }
 
+  /** 这个会话上有一次压缩还在等压缩后的第一条真实读数（和 core 的 noteExactReading 找的一样）。 */
+  private awaitsFirstReading(session: DotSession): boolean {
+    if (!session.contextTokensEstimated) return false;
+    const recent = this.deps.store.find("dotCompactions", { dotId: this.dotId, status: "completed" }, { orderBy: "startedAt", desc: true, limit: 5 });
+    return recent.some((x) => x.tokensAfter === null && ((x.method === "native" && x.sessionId === session.id) || x.newSessionId === session.id));
+  }
+
   /** 压缩后读数是估计（2.11）：记 max(对方的估计, 自己的估算)。 */
   private async afterBrainCompaction(postEstimate: number | null): Promise<void> {
     this.exactReading = null;
+    // 这一轮里压缩之前的真实读数作废（A-USAGE-1）：这一轮结束时只带压缩之后的。
+    if (this.turn) this.turn.contextTokens = null;
     const session = this.currentSession();
     if (session) await this.submitEstimate(session, postEstimate);
   }
