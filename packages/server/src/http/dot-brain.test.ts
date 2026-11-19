@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GET /api/v1/dots/:id/brain（m5-spec 2.16、11.1）：外部大脑的状态加如实标注。运行时的状态由假的 externalDots 给。
-import { CODEX_RUNTIME_ID, type DotToolCheck, type ExternalBrain } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, READ_ROUTES, type DotToolCheck, type ExternalBrain } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import type { ExternalBrainView, ExternalDots } from "../dot/external.ts";
 import { fx } from "../store/fixtures.ts";
 import { brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
+import { routeAccess } from "./auth.ts";
+import { buildOpenApiDocument } from "./openapi.ts";
 import { makeHarness } from "./test-helpers.ts";
 
 const CODEX: ExternalBrain = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: "gpt-5.5", effort: null, contextWindow: null, readOnlyCommandsAck: false };
@@ -78,6 +80,27 @@ describe("GET /dots/:id/brain", () => {
     const { h } = await harness(view({ process: "stopped", version: null, usage: { tokens: 20_000, quality: "estimate", at: "2026-11-19T01:00:00.000Z" }, selfCheck: null }));
     const body = (await (await h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
     expect(body).toMatchObject({ process: "stopped", version: "0.169.0", usage: { quality: "estimate" }, selfCheck: null });
+  });
+
+  it("路由登记在 contracts 的 READ_ROUTES：令牌只读档能读，OpenAPI 里有它和返回的结构", () => {
+    expect(READ_ROUTES).toContain("/dots/:id/brain");
+    expect(routeAccess("GET", "/api/v1/dots/dot_c/brain")).toBe("read");
+    expect(routeAccess("POST", "/api/v1/dots/dot_c/brain")).toBe("web");
+    const doc = buildOpenApiDocument() as { paths: Record<string, Record<string, { parameters: { name: string }[]; responses: Record<string, { content?: Record<string, { schema: { properties?: Record<string, unknown>; required?: string[] } }> }> }>>; components: { schemas: Record<string, unknown> } };
+    const op = doc.paths["/dots/{id}/brain"]?.get;
+    expect(op?.parameters.map((p) => p.name)).toEqual(["id"]);
+    const schema = op?.responses["200"]?.content?.["application/json"]?.schema;
+    // 结构和 DotBrainResponse 的字段一一对上（多了少了这里就不过）。
+    const sample: Record<keyof DotBrainResponse, true> = {
+      dotId: true, brain: true, process: true, sessionId: true, nativeThreadId: true, brainGeneration: true, version: true, costSource: true, selfCheck: true,
+      contextWindow: true, autoCompactLimit: true, usage: true, baseOverheadTokens: true, readOnlyFallback: true, turnActive: true, lastError: true,
+      runtime: true, dotToolCheck: true, limits: true, costLabel: true, labels: true,
+    };
+    expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(Object.keys(sample).sort());
+    expect([...(schema?.required ?? [])].sort()).toEqual(Object.keys(sample).sort());
+    expect(schema?.properties?.brain).toEqual({ $ref: "#/components/schemas/ExternalBrain" });
+    expect(doc.components.schemas).toHaveProperty("ExternalBrain");
+    expect(doc.components.schemas).toHaveProperty("DotToolCheck");
   });
 
   it("API 大脑的、不存在的、没接上外部大脑的 404；要先配对", async () => {

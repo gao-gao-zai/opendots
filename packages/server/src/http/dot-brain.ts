@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部大脑的状态（m5-spec 2.16、11.1）：GET /api/v1/dots/:id/brain（进程、会话编号、读数和它的质量、自检结果、如实标注）。
 // A 块的文件（spec 第 14 节没列 HTTP 文件，骨架按别的块的写法单独放一个）；http/app.ts 已经接好。
-// 路由先放在这里（和 runtimes.ts 的 RUNTIME_READ_ROUTES 一样），合并后挪进 contracts/routes.ts 的 READ_ROUTES。
+// 路由登记在 contracts/routes.ts 的 READ_ROUTES（令牌的档位、OpenAPI 都从那里来）。
 import type { CostSource, DotToolCheck, ExternalBrain, ExternalBrainKind } from "@opendots/contracts";
 import type { Hono } from "hono";
 import type { ExternalBrainView } from "../dot/external.ts";
@@ -9,8 +9,6 @@ import { usageLimits, type UsageLimits } from "../dot/external/usage.ts";
 import { API_PREFIX } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { notFound } from "./errors.ts";
-
-export const DOT_BRAIN_READ_ROUTES = ["/dots/:id/brain"] as const;
 
 /** 一条规则能保证到什么程度（D-147）：platform 平台强制；best_effort 尽力而为；partial 一部分平台强制；not_applicable 不适用。 */
 export type BrainGuarantee = "platform" | "best_effort" | "partial" | "not_applicable";
