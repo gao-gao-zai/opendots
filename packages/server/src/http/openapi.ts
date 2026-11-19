@@ -264,6 +264,7 @@ const DOT_BRAIN_RESPONSE: JsonSchema = {
     "readOnlyFallback",
     "turnActive",
     "lastError",
+    "retrying",
     "runtime",
     "dotToolCheck",
     "limits",
@@ -297,6 +298,12 @@ const DOT_BRAIN_RESPONSE: JsonSchema = {
     readOnlyFallback: { type: "boolean", description: "正在跑的会话在 D-308 的退路模式上（自带工具只记录、不暂停）" },
     turnActive: { type: "boolean" },
     lastError: { type: ["string", "null"] },
+    retrying: {
+      type: ["object", "null"],
+      description: "大脑正在自己重试接口错误（Claude 的 api_retry，m5-spec 4.11）：第几次、第一次重试的时间；正常读数、这一轮结束后为 null",
+      required: ["attempt", "since"],
+      properties: { attempt: { type: "integer" }, since: { type: "string" } },
+    },
     runtime: {
       type: ["object", "null"],
       required: ["id", "name", "enabled", "state", "version"],

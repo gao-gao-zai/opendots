@@ -197,6 +197,11 @@ export interface ExternalBrainStatus {
   readOnlyFallback: boolean;
   turnActive: boolean;
   lastError: string | null;
+  /**
+   * 大脑正在自己重试接口错误（Claude 的 system/api_retry，m5-spec 4.11、11.2）：第几次、第一次是什么时候。
+   * 之后来了正常的读数、这一轮结束或者进程没了就清掉。只在内存里。
+   */
+  retrying: { attempt: number; since: string } | null;
 }
 
 type TurnErrorKind = "retry_exhausted" | "context_overflow" | "aborted" | "other" | null;
@@ -435,6 +440,8 @@ export class ExternalDotRuntime {
   private readonly memo = new Map<string, number>();
   private changeSeq = 0;
   private lastError: string | null = null;
+  /** 见 ExternalBrainStatus.retrying。 */
+  private retrying: { attempt: number; since: string } | null = null;
   private memoryIds: string[] = [];
   /** runner 因为工具锁定核对不过结束了这一轮（turn.ended 的 message 带协议代码）：等 exited，不再发批。 */
   private lockFailed = false;
@@ -572,6 +579,7 @@ export class ExternalDotRuntime {
       readOnlyFallback: live?.result.readOnlyFallback === true,
       turnActive: this.turnActive,
       lastError: this.lastError,
+      retrying: live ? this.retrying : null,
     };
   }
 
@@ -1202,6 +1210,8 @@ export class ExternalDotRuntime {
     if (gen !== this.gen || this.stopped) return;
     const live = this.live;
     if (!live) return;
+    // "重试中"（4.11）：正常的读数、这一轮结束（或者新的一轮开始）、进程没了，就不在重试了。
+    if (e.type === "turn.started" || e.type === "turn.ended" || e.type === "exited" || (e.type === "usage" && e.quality === "exact")) this.retrying = null;
     switch (e.type) {
       case "turn.started":
         await this.onTurnStarted(live);
@@ -1225,6 +1235,7 @@ export class ExternalDotRuntime {
         await this.pauseFor("account_limit", null, e.resetsAt);
         return;
       case "retrying":
+        this.retrying = { attempt: e.attempt, since: this.retrying?.since ?? this.deps.clock.now() };
         this.log("warn", `${brainLabel(live.kind)} 在重试接口错误（第 ${e.attempt} 次）`);
         return;
       case "turn.ended":

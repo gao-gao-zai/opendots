@@ -47,6 +47,11 @@ export interface DotBrainView {
   turnActive: boolean;
   /** 最近一次出错（进程意外退出、恢复失败）；退避重起时有值。 */
   lastError: string | null;
+  /**
+   * 大脑正在自己重试接口错误（Claude 遇到 429、529 时自己重试，最长约 3 分钟，m5-spec 4.11）：第几次、第一次重试的时间。
+   * 正常读数来了、这一轮结束后为 null。A 块收尾加的字段，老的响应没有。
+   */
+  retrying?: { attempt: number; since: string } | null;
   runtime: { id: string; name: string; enabled: boolean; state: string; version: string | null } | null;
   /** Codex 条目的 dotToolCheck 结论（m5-spec 3.3）；Claude 为 null。 */
   dotToolCheck: DotToolCheck | null;

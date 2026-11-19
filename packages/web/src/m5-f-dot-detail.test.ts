@@ -39,6 +39,16 @@ describe("大脑卡片（m5-spec 2.16、11.2）", () => {
     });
   });
 
+  it("大脑自己在重试接口错误（m5-spec 4.11，审查 DOT-2）：进程那一行写第几次、最长约 3 分钟，琥珀色；没在重试照旧", () => {
+    expect(brainProcessLine({ process: "running", turnActive: true, lastError: null, retrying: { attempt: 3, since: "2026-11-19T01:00:00.000Z" }, brain: { kind: "claude" } })).toEqual({
+      text: "接口出错，Claude 正在自己重试（第 3 次，最长约 3 分钟）",
+      tone: "wait",
+    });
+    expect(brainProcessLine({ process: "running", turnActive: true, lastError: null, retrying: null, brain: { kind: "claude" } }).tone).toBe("run");
+    // 进程没在跑时以退避重起为准
+    expect(brainProcessLine({ process: "starting", turnActive: false, lastError: "退出了", retrying: { attempt: 1, since: "x" } }).tone).toBe("err");
+  });
+
   it("自检、dotToolCheck 的结论照实写：没过写原因，没查过写还没", () => {
     expect(selfCheckText(null).ok).toBeNull();
     expect(selfCheckText({ ok: true, message: null, visibleTools: ["a", "b"] }).text).toContain("2 个工具");

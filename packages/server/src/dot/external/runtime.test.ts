@@ -534,6 +534,36 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
   });
 });
 
+describe("大脑自己重试接口错误（m5-spec 4.11、11.2，网页审查 DOT-2）", () => {
+  test("retrying → 状态里记下第几次、从什么时候开始（几次重试共用第一次的时间）；正常读数来了清掉，再重试从头记，这一轮结束也清掉", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    expect(env.rt.status().retrying).toBeNull();
+    s.emit({ type: "retrying", attempt: 1 });
+    await env.settle();
+    const first = env.rt.status().retrying!;
+    expect(first.attempt).toBe(1);
+    s.emit({ type: "retrying", attempt: 2 });
+    await env.settle();
+    expect(env.rt.status().retrying).toEqual({ attempt: 2, since: first.since });
+    // 估计的读数不算恢复正常
+    s.emit(usage(30_000, "estimate"));
+    await env.settle();
+    expect(env.rt.status().retrying).toMatchObject({ attempt: 2 });
+    s.emit(usage(30_000));
+    await env.settle();
+    expect(env.rt.status().retrying).toBeNull();
+    s.emit({ type: "retrying", attempt: 1 });
+    await env.settle();
+    expect(env.rt.status().retrying).toMatchObject({ attempt: 1 });
+    await endTurn(env, s, { status: "failed", errorKind: "other", message: "重试用完了" });
+    expect(env.rt.status().retrying).toBeNull();
+  });
+});
+
 describe("Dot 的 MCP 调用（m5-spec 2.5、2.6、2.15）", () => {
   test("凭据绑定的会话或代数不是现在的：会话已结束；暂停了：Dot 已暂停", async () => {
     const env = await setup();

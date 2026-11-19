@@ -31,6 +31,7 @@ function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
     readOnlyFallback: false,
     turnActive: false,
     lastError: null,
+    retrying: null,
     ...o,
   };
 }
@@ -103,7 +104,7 @@ describe("GET /dots/:id/brain", () => {
     const sample: Record<keyof DotBrainResponse, true> = {
       dotId: true, brain: true, process: true, sessionId: true, nativeThreadId: true, brainGeneration: true, version: true, costSource: true, selfCheck: true,
       contextWindow: true, autoCompactLimit: true, usage: true, baseOverheadTokens: true, readOnlyFallback: true, turnActive: true, lastError: true,
-      runtime: true, dotToolCheck: true, limits: true, costLabel: true, userInstructions: true, labels: true,
+      retrying: true, runtime: true, dotToolCheck: true, limits: true, costLabel: true, userInstructions: true, labels: true,
     };
     expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(Object.keys(sample).sort());
     expect([...(schema?.required ?? [])].sort()).toEqual(Object.keys(sample).sort());
