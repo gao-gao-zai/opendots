@@ -261,12 +261,52 @@ const memory_search = {
   }),
 };
 
+// ---------- 定时任务（m5-spec 7.3）：两种 Dot 都有，只能给自己建 ----------
+
+const scheduleParam = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("once"), at: S.describe("本地时间，格式 YYYY-MM-DDTHH:MM，按 timezone 解释") }),
+    z.object({
+      kind: z.literal("interval"),
+      everyMinutes: z.number().int().positive().describe("间隔分钟数，不小于设置里的最小间隔（默认 60）"),
+      anchor: S.optional().describe("从什么时候起算（UTC 的 ISO 时间），不填为现在"),
+    }),
+    z.object({
+      kind: z.literal("daily"),
+      times: z.array(S).describe("每天的时刻，HH:MM，1～4 个"),
+      weekdays: z.array(z.number().int()).optional().describe("只在这些天：1=周一……7=周日，不填为每天"),
+    }),
+  ]);
+
+/**
+ * 参数是一个对象（m5-spec 7.3 的两种写法合在一起）：模型接口要求工具参数的顶层是 object，不能是 oneOf。
+ * create 要 title、instruction、schedule；cancel 要 scheduleId 或 requestId。缺了由决策函数拒绝，写明正确格式。
+ */
+const schedule_request = {
+  description:
+    "申请一个定时任务（action=create，要用户批准，立刻返回申请编号），或者撤销你自己建的定时任务、你自己还没批的申请（action=cancel，立刻生效）。到点时平台把指令原样投给你。只能给你自己建；用户建的、用户改过指令的，你不能撤销。",
+  parameters: z.object({
+    action: z.enum(["create", "cancel"]).describe("create 申请新的；cancel 撤销"),
+    title: S.optional().describe("create 必填：标题，一行，不超过 120 字"),
+    instruction: S.optional().describe("create 必填：到点时投给你的指令原文，不超过 2000 字"),
+    schedule: scheduleParam.optional().describe("create 必填：什么时候。once 一次；interval 每隔几分钟；daily 每天（或每周几）的几个时刻"),
+    timezone: S.optional().describe("create：IANA 时区名，比如 Asia/Shanghai；不填用平台的时区"),
+    catchUp: z.enum(["once", "skip"]).optional().describe("create：停机错过了怎么办，once 补一次（默认），skip 跳过"),
+    scheduleId: S.optional().describe("cancel：要撤销的定时任务（sch_ 开头）"),
+    requestId: S.optional().describe("cancel：要撤销的申请（req_ 开头）"),
+    reason: S.describe("create：为什么需要它（用户批准时看）；cancel：为什么撤销"),
+  }),
+};
+
+const budgetUsdParam = z.number().positive().optional().describe("这张任务单的花费预算（美元），只算名下有计量的 Agent 和信息搜集");
+
 // ---------- 专业 Dot（m2-spec 3.2"专业 Dot 的工具增量"） ----------
 
 /**
- * 专业 Dot 的工具集（toolsetVersion 4）：M1 的工具加上新参数和新工具，新参数都是可选的；
+ * 专业 Dot 的工具集（toolsetVersion 5）：M1 的工具加上新参数和新工具，新参数都是可选的；
  * 里程碑 3 在末尾加了五个记忆工具（m3-spec 5.1）；里程碑 4 给 agent_spawn 加了 agent 参数和"每步审批"（m4-spec 8.1），agent_answer 写明几个问题按 q0、q1… 编号分别回答（5.7）。
- * 第 3 版的会话还用它们开会话时存下的 JSON Schema；这里的参数是第 3 版的超集，第 3 版的调用照样解析得了。
+ * 里程碑 5 在末尾加了 schedule_request，work_order_open 加了 budgetUsd（m5-spec 7.3、6.7）。
+ * 旧版的会话还用它们开会话时存下的 JSON Schema；这里的参数是旧版的超集，旧版的调用照样解析得了。
  */
 export const SpecialistDotTools = {
   capabilities: {
@@ -309,6 +349,7 @@ export const SpecialistDotTools = {
       "把用户直接交代的事登记成一张任务单（来源为用户），可以同时给出计划。用户交给你、还没挂任务单的 Agent，用 adoptAgentIds 挂到这张单上。",
     parameters: V1.work_order_open.parameters.extend({
       adoptAgentIds: z.array(S).optional().describe("把交给你、还没挂任务单的 Agent 挂到这张新单上"),
+      budgetUsd: budgetUsdParam,
     }),
   },
   work_order_read: {
@@ -354,6 +395,8 @@ export const SpecialistDotTools = {
   memory_delete,
   memory_view,
   memory_search,
+  // 里程碑 5（m5-spec 7.3）
+  schedule_request,
 } as const;
 
 // ---------- 总 Dot（m2-spec 3.2"总 Dot 的工具"） ----------
@@ -385,6 +428,7 @@ export const ChiefDotTools = {
       deadline: S.optional().describe("可选的截止时间，必须带时区，比如 2026-06-01T18:00:00+08:00。到了只提醒，不作废"),
       dedupeKey: S.optional().describe("语义去重键：同一件没结束的事别下两次"),
       basedOnWorkOrderId: S.optional().describe("返工或改派时引用的原单（必须已经结束）"),
+      budgetUsd: budgetUsdParam,
     }),
   },
   work_order_cancel: {
@@ -451,6 +495,8 @@ export const ChiefDotTools = {
       reason: S.max(200).describe("为什么改，一行，不超过 200 字（用户会在通知里看到）"),
     }),
   },
+  // 里程碑 5（m5-spec 7.3）
+  schedule_request,
 } as const;
 
 /** 按身份取工具表。 */

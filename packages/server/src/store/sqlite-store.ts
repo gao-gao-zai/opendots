@@ -12,7 +12,7 @@ import {
   type StoredEvent,
   type SystemStatus,
 } from "@opendots/contracts";
-import type { Collection, EffectWhere, Entities, FindOptions, SumField, Where } from "@opendots/core";
+import type { Collection, EffectWhere, Entities, FindOptions, PlatformState, PlatformStateKey, SumField, Where } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
 import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms } from "../memory/search.ts";
 import type { MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
@@ -163,6 +163,12 @@ export class SqliteStore implements ReadStore {
 
   secretNames(): string[] {
     return this.db.all<{ secret_id: string }>("SELECT secret_id FROM secrets ORDER BY secret_id").map((r) => r.secret_id);
+  }
+
+  /** platform_state 表的一行（m5-spec 13.4）。 */
+  platformState<K extends PlatformStateKey>(key: K): PlatformState[K] | null {
+    const r = this.db.get<{ value_json: string }>("SELECT value_json FROM platform_state WHERE key = ?", key);
+    return r ? (JSON.parse(r.value_json) as PlatformState[K]) : null;
   }
 
   receipt(commandId: string): Receipt | null {

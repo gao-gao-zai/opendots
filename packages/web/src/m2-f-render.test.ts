@@ -21,7 +21,7 @@ import { InfoPage } from "./pages/info/InfoPage.tsx";
 import { InfoSettings } from "./pages/settings/InfoSettings.tsx";
 import { PatrolSettings } from "./pages/settings/PatrolSettings.tsx";
 import { WorkOrdersPage } from "./pages/work-orders/WorkOrdersPage.tsx";
-import { agent, dot, request } from "./test/fixtures.ts";
+import { DOT_MODEL, agent, dot, request } from "./test/fixtures.ts";
 import { dotMail, dotSession, hDot, hierarchy, infoTask, logEntry, workOrder } from "./test/m2-f-fixtures.ts";
 
 const empty = { items: [], nextCursor: null };
@@ -190,7 +190,7 @@ describe("新的设置分区", () => {
 
   it("巡检：默认间隔和不合的 Dot", () => {
     const render = setup((qc) =>
-      qc.setQueryData(qk.dots(), { items: [listItem({ name: "甲", model: { ...dot().model, provider: "deepseek" } })], nextCursor: null }),
+      qc.setQueryData(qk.dots(), { items: [listItem({ name: "甲", model: { ...DOT_MODEL, provider: "deepseek" } })], nextCursor: null }),
     );
     const out = render(createElement(PatrolSettings));
     expect(out).toContain("默认间隔（分钟）");

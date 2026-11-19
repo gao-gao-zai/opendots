@@ -5,7 +5,7 @@
 // - 第 3 版的请求里，agent_spawn 用的还是开会话时存下的 JSON Schema：没有 agent 参数，preset 里没有 ask；
 //   capabilities 只写 Codex；硬要选别的条目、要"每步审批"的，pi 按存下的 Schema 先拒，决策函数自己也拒（绕过校验的命令照样不过），不起 Agent；
 // - 你新开会话：新会话是第 4 版，agent_spawn 带 agent 参数和 ask，不写 agent 就用设置里的默认条目（这里是 dsh，要批准）。
-import { dotToolJsonSchemasV1 } from "@opendots/contracts";
+import { TOOLSET_VERSION, dotToolJsonSchemasV1 } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import { requestTools } from "../src/compaction-f2b.ts";
 import type { FakeAgentSession, FakeTurn, Scenario } from "../src/index.ts";
@@ -47,7 +47,8 @@ function spawnSchemaInLastRequest(sc: Scenario): JsonTool {
  */
 async function makeV3Session(sc: Scenario): Promise<string> {
   const cur = currentSession(sc);
-  expect(cur.toolsetVersion).toBe(4);
+  // 当前版本（里程碑 5 起是第 5 版，m5-spec 13.3）
+  expect(cur.toolsetVersion).toBe(TOOLSET_VERSION);
   const v1 = dotToolJsonSchemasV1().find((t) => t.name === "agent_spawn")!;
   const m3Spawn = { ...v1, description: `${v1.description}总 Dot 下发、你还没接受的任务单，不能为它派 Agent。` };
   const tools = cur.tools.map((t) => (t.name === "agent_spawn" ? m3Spawn : t));
@@ -145,7 +146,7 @@ test("场景 100：第 3 版的老会话不跟默认条目走，一律派 Codex�
   await sc.settle();
   const v4 = currentSession(sc);
   expect(v4.id).not.toBe(v3);
-  expect(v4.toolsetVersion).toBe(4);
+  expect(v4.toolsetVersion).toBe(TOOLSET_VERSION);
   expect(sc.get("dotSessions", v3).status).toBe("ended");
 
   // 不写 agent：用设置里的默认条目 dsh，要你批准。

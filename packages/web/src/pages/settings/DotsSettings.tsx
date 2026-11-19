@@ -37,7 +37,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
                 selected={d.id === selected.id}
                 lead={<Avatar name={d.name} />}
                 title={d.name}
-                sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model.provider}/${d.model.modelId}`}
+                sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model ? `${d.model.provider}/${d.model.modelId}` : "外部大脑"}`}
                 status={<DotStateBadge dot={d} />}
                 chevron
               />

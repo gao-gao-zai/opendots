@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildThreadStartParams } from "@opendots/adapter-codex";
-import type { OpenSessionInput } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, type OpenSessionInput } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, lastToolResult, type FakeAgentSession } from "../src/index.ts";
 
@@ -198,7 +198,7 @@ test("场景 16：只读预设的 Agent 能正常调用 submit_report；只读�
   expect(sess.input.preset).toBe("read_only");
 
   // 只读预设下，平台照样注入自己的 MCP 服务；汇报被接受、记在这一轮上，没有追问。
-  expect(sess.input.mcpServers.map((m) => m.name)).toEqual(["opendots"]);
+  expect(sess.input.mcpServers.map((m) => m.name)).toEqual([AGENT_MCP_SERVER_NAME]);
   expect(submitResult).not.toBe("");
   expect(sess.turns).toHaveLength(1);
   const turn = sc.one("agentTurns", { agentId: agent.id });
@@ -221,6 +221,6 @@ test("场景 16：只读预设的 Agent 能正常调用 submit_report；只读�
   expect(params.approvalPolicy).toBe("never");
   expect(params.approvalsReviewer).toBe("user");
   const mcp = params.config.mcp_servers as Record<string, Record<string, unknown>>;
-  expect(mcp.opendots?.default_tools_approval_mode).toBe("approve");
-  expect(mcp.opendots?.url).toBe(sess.input.mcpServers[0]!.url);
+  expect(mcp[AGENT_MCP_SERVER_NAME]?.default_tools_approval_mode).toBe("approve");
+  expect(mcp[AGENT_MCP_SERVER_NAME]?.url).toBe(sess.input.mcpServers[0]!.url);
 });

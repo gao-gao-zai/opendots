@@ -4,6 +4,7 @@
 import type { StoredEvent } from "@opendots/contracts";
 import { projectionOf, type Collection, type Entities } from "@opendots/core";
 import type { Db, SqlValue } from "../db/database.ts";
+import { rewriteMovedPaths } from "./path-rewrite.ts";
 import { SYSTEM_STATUS_KEY } from "./sqlite-store.ts";
 import { READ_MODEL_TABLES, TABLES, entityRow } from "./tables.ts";
 
@@ -21,8 +22,10 @@ export const PROJECTION_NAME = "read_model";
  * 7：里程碑 4（m4-spec 13.2）。007_agent_runtimes.sql 的 agent_runtimes 表和 agents、accounts 的新列靠重建写上；
  * 老事件（没有 runtimeId）由 core/memory.ts 的 upcastEntity 补成 rt:codex、Codex 的能力常量（M4_FIELDS）；effectiveNetwork 照 Codex 的规则
  * 算（M4_DERIVED：完全访问的为 true，其余等于 network）。
+ * 8：里程碑 5（m5-spec 13.4）。009～012 的新表（scheduled_tasks、api_tokens、platform_state）和 agent_turns 的新列靠重建写上；
+ * 老事件没有的新字段由 core/memory.ts 的 upcastEntity 补默认值（M5_FIELDS）。
  */
-export const PROJECTION_SCHEMA_VERSION = 7;
+export const PROJECTION_SCHEMA_VERSION = 8;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 
@@ -91,6 +94,18 @@ export class Projector {
         this.db.run(`DELETE FROM ${spec.table} WHERE ${spec.pk[0]} = ?`, p.id);
         break;
       }
+      case "platform_state":
+        this.db.run(
+          "INSERT INTO platform_state (key, value_json, updated_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+          p.key,
+          JSON.stringify(p.value),
+          e.occurredAt,
+        );
+        break;
+      case "data_dir_moved":
+        rewriteMovedPaths(this.db, { moveId: p.moveId, from: p.from, to: p.to });
+        break;
       case "none":
         break;
     }

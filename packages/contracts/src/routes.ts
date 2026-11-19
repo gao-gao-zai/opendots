@@ -5,7 +5,7 @@
 // 成功返回 CommandResponse；失败返回 ApiError（400 bad_request、401、403、404 not_found、409 rejected/invalid_state/conflict）。
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
-import type { AgentStatus, DotRole, DotStatus, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
+import type { AgentStatus, ApiTokenScope, DotRole, DotStatus, Gate, VaultMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 import type { Agent, AgentRuntime, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, WorkOrder } from "./entities.ts";
 import type { McpAllowedTool } from "./settings.ts";
 
@@ -17,55 +17,76 @@ export interface CommandRoute {
   params: Record<string, string>;
   /** 由服务端补上的 payload 字段（比如 from: "user"、by: "user"）。 */
   fixed?: Record<string, unknown>;
+  /**
+   * 外部程序令牌要什么档位（m5-spec 5.4）：operate 可操作、admin 管理、web 只认网页会话（令牌一律 403）。必须写。
+   * 读路由都是只读档。HTTP 层和 MCP 按它先挡一次，决策函数按 CLIENT_COMMAND_SCOPE 兜底。
+   */
+  tokenScope: RouteTokenScope;
 }
 
+/** 路由要的令牌档位（m5-spec 5.4）。 */
+export type RouteTokenScope = "operate" | "admin" | "web";
+
 export const COMMAND_ROUTES: readonly CommandRoute[] = [
-  { method: "POST", path: "/system/codex/windows-sandbox/setup", command: "codex.windows_sandbox.setup", params: {} },
-  { method: "POST", path: "/projects", command: "project.create", params: {} },
-  { method: "PATCH", path: "/projects/:id", command: "project.update", params: { id: "projectId" } },
-  { method: "POST", path: "/projects/:id/command-configs", command: "command_config.propose", params: { id: "projectId" } },
-  { method: "DELETE", path: "/workspaces/:id", command: "workspace.remove", params: { id: "workspaceId" } },
-  { method: "POST", path: "/workspaces/:id/reinit", command: "workspace.reinit", params: { id: "workspaceId" } },
-  { method: "POST", path: "/dots", command: "dot.create", params: {} },
-  { method: "PATCH", path: "/dots/:id", command: "dot.update", params: { id: "dotId" } },
-  { method: "POST", path: "/dots/:id/pause", command: "dot.pause", params: { id: "dotId" }, fixed: { reason: "user" } },
-  { method: "POST", path: "/dots/:id/resume", command: "dot.resume", params: { id: "dotId" } },
-  { method: "POST", path: "/dots/:id/retry", command: "dot.retry", params: { id: "dotId" } },
-  { method: "POST", path: "/dots/:id/sessions", command: "dot.session.start_new", params: { id: "dotId" } },
-  { method: "POST", path: "/dots/:id/messages", command: "dot.message.send", params: { id: "dotId" } },
-  { method: "POST", path: "/work-orders/:id/cancel", command: "work_order.cancel", params: { id: "workOrderId" }, fixed: { by: "user" } },
-  { method: "POST", path: "/agents/:id/messages", command: "agent.message.send", params: { id: "agentId" }, fixed: { from: "user" } },
-  { method: "POST", path: "/agents/:id/interrupt", command: "agent.interrupt", params: { id: "agentId" } },
-  { method: "POST", path: "/agents/:id/stop", command: "agent.stop", params: { id: "agentId" }, fixed: { by: "user" } },
-  { method: "POST", path: "/agents/:id/reopen", command: "agent.reopen", params: { id: "agentId" } },
+  { method: "POST", path: "/system/codex/windows-sandbox/setup", command: "codex.windows_sandbox.setup", params: {}, tokenScope: "web" },
+  { method: "POST", path: "/projects", command: "project.create", params: {}, tokenScope: "admin" },
+  { method: "PATCH", path: "/projects/:id", command: "project.update", params: { id: "projectId" }, tokenScope: "admin" },
+  { method: "POST", path: "/projects/:id/command-configs", command: "command_config.propose", params: { id: "projectId" }, tokenScope: "admin" },
+  { method: "DELETE", path: "/workspaces/:id", command: "workspace.remove", params: { id: "workspaceId" }, tokenScope: "admin" },
+  { method: "POST", path: "/workspaces/:id/reinit", command: "workspace.reinit", params: { id: "workspaceId" }, tokenScope: "admin" },
+  { method: "POST", path: "/dots", command: "dot.create", params: {}, tokenScope: "admin" },
+  { method: "PATCH", path: "/dots/:id", command: "dot.update", params: { id: "dotId" }, tokenScope: "admin" },
+  { method: "POST", path: "/dots/:id/pause", command: "dot.pause", params: { id: "dotId" }, fixed: { reason: "user" }, tokenScope: "operate" },
+  { method: "POST", path: "/dots/:id/resume", command: "dot.resume", params: { id: "dotId" }, tokenScope: "operate" },
+  { method: "POST", path: "/dots/:id/retry", command: "dot.retry", params: { id: "dotId" }, tokenScope: "operate" },
+  { method: "POST", path: "/dots/:id/sessions", command: "dot.session.start_new", params: { id: "dotId" }, tokenScope: "operate" },
+  { method: "POST", path: "/dots/:id/messages", command: "dot.message.send", params: { id: "dotId" }, tokenScope: "operate" },
+  { method: "POST", path: "/work-orders/:id/cancel", command: "work_order.cancel", params: { id: "workOrderId" }, fixed: { by: "user" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/messages", command: "agent.message.send", params: { id: "agentId" }, fixed: { from: "user" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/interrupt", command: "agent.interrupt", params: { id: "agentId" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/stop", command: "agent.stop", params: { id: "agentId" }, fixed: { by: "user" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/reopen", command: "agent.reopen", params: { id: "agentId" }, tokenScope: "operate" },
   // ---- 里程碑 2（m2-spec 8.1） ----
-  { method: "POST", path: "/agents", command: "agent.create", params: {} },
-  { method: "POST", path: "/agents/:id/handover", command: "agent.handover", params: { id: "agentId" } },
-  { method: "POST", path: "/agents/:id/archive", command: "agent.archive", params: { id: "agentId" } },
-  { method: "POST", path: "/workspaces", command: "workspace.create", params: {} },
-  { method: "POST", path: "/info-tasks/:id/stop", command: "info.stop", params: { id: "infoTaskId" } },
+  { method: "POST", path: "/agents", command: "agent.create", params: {}, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/handover", command: "agent.handover", params: { id: "agentId" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/archive", command: "agent.archive", params: { id: "agentId" }, tokenScope: "operate" },
+  { method: "POST", path: "/workspaces", command: "workspace.create", params: {}, tokenScope: "admin" },
+  { method: "POST", path: "/info-tasks/:id/stop", command: "info.stop", params: { id: "infoTaskId" }, tokenScope: "operate" },
   // ---- 里程碑 3（m3-spec 9.1）：你在网页上写记忆和档案，by 固定为 user ----
-  { method: "POST", path: "/dots/:id/memories", command: "memory.create", params: { id: "dotId" }, fixed: { by: "user" } },
-  { method: "PATCH", path: "/memories/:id", command: "memory.update", params: { id: "memoryId" }, fixed: { by: "user" } },
-  { method: "POST", path: "/memories/:id/delete", command: "memory.delete", params: { id: "memoryId" }, fixed: { by: "user" } },
-  { method: "POST", path: "/memory-writes/:id/revert", command: "memory.revert", params: { id: "writeId" } },
-  { method: "PATCH", path: "/user-profile", command: "user_profile.update", params: {}, fixed: { by: "user" } },
+  { method: "POST", path: "/dots/:id/memories", command: "memory.create", params: { id: "dotId" }, fixed: { by: "user" }, tokenScope: "admin" },
+  { method: "PATCH", path: "/memories/:id", command: "memory.update", params: { id: "memoryId" }, fixed: { by: "user" }, tokenScope: "admin" },
+  { method: "POST", path: "/memories/:id/delete", command: "memory.delete", params: { id: "memoryId" }, fixed: { by: "user" }, tokenScope: "admin" },
+  { method: "POST", path: "/memory-writes/:id/revert", command: "memory.revert", params: { id: "writeId" }, tokenScope: "admin" },
+  { method: "PATCH", path: "/user-profile", command: "user_profile.update", params: {}, fixed: { by: "user" }, tokenScope: "admin" },
   {
     method: "POST",
     path: "/dots/:id/compact",
     command: "dot.compact",
     params: { id: "dotId" },
     fixed: { trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null },
+    tokenScope: "operate",
   },
-  { method: "POST", path: "/requests/:id/respond", command: "request.respond", params: { id: "requestId" }, fixed: { by: "user" } },
+  { method: "POST", path: "/requests/:id/respond", command: "request.respond", params: { id: "requestId" }, fixed: { by: "user" }, tokenScope: "operate" },
   // 不跑检查直接合并（m4-spec 第 10 节）：只有你能发，HTTP 的发出方就是用户。
-  { method: "POST", path: "/merges/:id/skip-checks", command: "branch.merge.skip_checks", params: { id: "mergeId" } },
-  { method: "POST", path: "/notifications/:id/read", command: "notification.read", params: { id: "notificationId" } },
-  { method: "PATCH", path: "/settings", command: "settings.update", params: {} },
+  { method: "POST", path: "/merges/:id/skip-checks", command: "branch.merge.skip_checks", params: { id: "mergeId" }, tokenScope: "web" },
+  { method: "POST", path: "/notifications/:id/read", command: "notification.read", params: { id: "notificationId" }, tokenScope: "operate" },
+  { method: "PATCH", path: "/settings", command: "settings.update", params: {}, tokenScope: "admin" },
   // 密钥：请求体是 { commandId, value }，服务端先加密再提交 secret.put（D-72：没有读取接口）。
-  { method: "PUT", path: "/secrets/:name", command: "secret.put", params: { name: "name" } },
-  { method: "DELETE", path: "/secrets/:name", command: "secret.delete", params: { name: "name" } },
-  { method: "POST", path: "/maintenance/purge-leak", command: "secret.purge_leak", params: {} },
+  { method: "PUT", path: "/secrets/:name", command: "secret.put", params: { name: "name" }, tokenScope: "admin" },
+  { method: "DELETE", path: "/secrets/:name", command: "secret.delete", params: { name: "name" }, tokenScope: "admin" },
+  { method: "POST", path: "/maintenance/purge-leak", command: "secret.purge_leak", params: {}, tokenScope: "web" },
+  // ---- 里程碑 5（m5-spec 11.1）。dot.resume 带 overCap（放行）、schedule.create 带 fromRequestId（批准）要的档位更高，
+  // 由决策函数按字段核对（D 块）。 ----
+  { method: "POST", path: "/work-orders/:id/budget", command: "work_order.set_budget", params: { id: "workOrderId" }, tokenScope: "admin" },
+  { method: "POST", path: "/schedules", command: "schedule.create", params: {}, tokenScope: "admin" },
+  { method: "POST", path: "/schedules/:id/update", command: "schedule.update", params: { id: "scheduleId" }, tokenScope: "admin" },
+  { method: "POST", path: "/schedules/:id/pause", command: "schedule.pause", params: { id: "scheduleId" }, tokenScope: "admin" },
+  { method: "POST", path: "/schedules/:id/resume", command: "schedule.resume", params: { id: "scheduleId" }, tokenScope: "admin" },
+  { method: "POST", path: "/schedules/:id/delete", command: "schedule.delete", params: { id: "scheduleId" }, tokenScope: "admin" },
+  // 令牌的新建、修改、吊销只能在网页上做（m5-spec 5.2）。新建的响应多带配对码，由 D 块的 http/api-tokens.ts 处理。
+  { method: "POST", path: "/api-tokens", command: "api_token.create", params: {}, tokenScope: "web" },
+  { method: "PATCH", path: "/api-tokens/:id", command: "api_token.update", params: { id: "tokenId" }, tokenScope: "web" },
+  { method: "POST", path: "/api-tokens/:id/revoke", command: "api_token.revoke", params: { id: "tokenId" }, tokenScope: "web" },
 ];
 
 /** 读接口（GET）。返回读模型里的实体（contracts/entities.ts）。 */
@@ -280,4 +301,74 @@ export interface SystemInfo {
    * 可选：老的后台没有这一项。
    */
   runtimes?: AgentRuntime[];
+  // ---- 里程碑 5（m5-spec 10.8）。可选：老的后台没有。 ----
+  /** 服务的关口。 */
+  gate?: Gate;
+  vault?: { mode: VaultMode; state: "unlocked" | "locked" };
+  /**
+   * 数据目录的来源和主密钥位置（m5-spec 10.8 的 dataDir {path, source, masterKeyFile}）。上面的 dataDir 是里程碑 1 起就有的
+   * 路径字符串，网页已经在用，所以另起这个名字。
+   */
+  dataDirInfo?: { path: string; source: "env" | "pointer" | "default"; masterKeyFile: string };
 }
+
+// ---------- 外部程序令牌的档位（m5-spec 5.2、5.6） ----------
+
+/**
+ * 外部程序（actor=client）能发的命令和最低档位（m5-spec 5.6 第 3 点）。表里没有的命令一律 forbidden。
+ * 字段级的限制（CLIENT_FORBIDDEN_SETTING_PATHS、Dot 模型的地址和密钥、调高 permissionCeiling、放行、批准定时任务申请、
+ * request.respond 只能回答提问）由决策函数另外核对。api_token.claim 是领取：令牌还是 pending，档位不看。
+ */
+export const CLIENT_COMMAND_SCOPE: Readonly<Partial<Record<CommandType, ApiTokenScope>>> = {
+  "api_token.claim": "read",
+  // 和 Dot 对话；Dot 的暂停、继续、重试、手动压缩、新开会话
+  "dot.message.send": "operate",
+  "dot.pause": "operate",
+  "dot.resume": "operate",
+  "dot.retry": "operate",
+  "dot.compact": "operate",
+  "dot.session.start_new": "operate",
+  "work_order.cancel": "operate",
+  "agent.create": "operate",
+  "agent.message.send": "operate",
+  "agent.interrupt": "operate",
+  "agent.stop": "operate",
+  "agent.reopen": "operate",
+  "agent.archive": "operate",
+  "agent.handover": "operate",
+  "request.respond": "operate",
+  "info.stop": "operate",
+  "notification.read": "operate",
+  // 项目、工作区、Dot 的新建和修改；提议检查命令
+  "project.create": "admin",
+  "project.update": "admin",
+  "workspace.create": "admin",
+  "workspace.remove": "admin",
+  "workspace.reinit": "admin",
+  "dot.create": "admin",
+  "dot.update": "admin",
+  "command_config.propose": "admin",
+  // 改设置；写入、删除密钥
+  "settings.update": "admin",
+  "secret.put": "admin",
+  "secret.delete": "admin",
+  // 写记忆和用户档案、一键撤销
+  "memory.create": "admin",
+  "memory.update": "admin",
+  "memory.delete": "admin",
+  "memory.revert": "admin",
+  "user_profile.update": "admin",
+  // 调高任务单预算；定时任务的直接新建、修改、暂停、删除
+  "work_order.set_budget": "admin",
+  "schedule.create": "admin",
+  "schedule.update": "admin",
+  "schedule.pause": "admin",
+  "schedule.resume": "admin",
+  "schedule.delete": "admin",
+};
+
+/** 档位够不够：read < operate < admin。 */
+export const API_TOKEN_SCOPE_RANK: Readonly<Record<ApiTokenScope, number>> = { read: 0, operate: 1, admin: 2 };
+
+/** 每个令牌每分钟最多多少条命令（m5-spec 5.4，失控保护，不是预算）。读不限。 */
+export const CLIENT_COMMANDS_PER_MINUTE = 60;

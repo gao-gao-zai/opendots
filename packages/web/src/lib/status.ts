@@ -13,9 +13,14 @@ export const INFO_TASK_STOPPABLE: readonly InfoTaskStatus[] = ["awaiting_approva
 
 /** OpenDots 自己注入的报告服务在 tool_call 条目 tool.server 里的名字（contracts 的 OPENDOTS_TOOL_SERVER）。 */
 export const OPENDOTS_TOOL_SERVER = "opendots";
+/**
+ * 网页当成平台服务显示的全部名字（m5-spec 13.3）：M5 之前的 opendots，
+ * 加上 contracts 的 PLATFORM_MCP_SERVER_NAMES（opendots_agent、opendots_dot、opendots）。
+ */
+export const PLATFORM_TOOL_SERVERS: readonly string[] = [OPENDOTS_TOOL_SERVER, "opendots_agent", "opendots_dot"];
 
-/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6、m3-spec 5.1、m4-spec 13）。 */
-export const TOOLSET_VERSION = 4;
+/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6、m3-spec 5.1、m4-spec 13、m5-spec 13.3）。 */
+export const TOOLSET_VERSION = 5;
 /** 能接总 Dot 的单、消息和交接的最低工具集版本（contracts 的 DOT_WORK_MIN_TOOLSET，m3-spec 5.1）。 */
 export const DOT_WORK_MIN_TOOLSET = 2;
 

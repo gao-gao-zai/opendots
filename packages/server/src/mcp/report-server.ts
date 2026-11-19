@@ -26,6 +26,7 @@ export interface McpReportServerDeps {
   redactText?: (text: string) => string;
 }
 
+/** 汇报服务自报的名字（initialize 的 serverInfo）。智能体按注入时的键（Agent.reportServerName）称呼它，和这个无关。 */
 export const MCP_SERVER_NAME = "opendots";
 export const SUBMIT_REPORT_TOOL = "submit_report";
 

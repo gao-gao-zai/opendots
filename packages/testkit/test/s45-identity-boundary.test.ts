@@ -34,6 +34,8 @@ const CHIEF_TOOLS = [
   "memory_search",
   "dot_memory_index",
   "user_profile_update",
+  // 里程碑 5（m5-spec 7.3）：总 Dot 和专员都有
+  "schedule_request",
 ];
 /** 操作 Agent、工作区、计划和合并的工具：只有专业 Dot 有（D-104）。 */
 const SPECIALIST_ONLY = [

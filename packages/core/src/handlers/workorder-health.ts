@@ -18,6 +18,11 @@ const PAUSE_REASON: Record<NonNullable<Dot["pauseReason"]>, string> = {
   runaway_tool_calls: "一批里的工具调用次数超过上限，平台自动暂停了它（失控保护）",
   runaway_model_requests: "一批里的模型请求次数超过上限，平台自动暂停了它（失控保护）",
   daily_cost: "今天的花费达到上限，平台自动暂停了它",
+  // 里程碑 5（m5-spec 6.5、2.14、2.15）
+  monthly_cost: "这个月的花费达到上限，平台自动暂停了它",
+  total_cost: "平台总的花费达到上限，平台自动暂停了它",
+  account_limit: "它的大脑额度用完了，平台暂停了它，到点自动恢复",
+  builtin_tool: "它的大脑调了自带的工具，平台暂停了它",
 };
 
 /** results.ts 里新开会话失败时 errorMessage 的开头。 */

@@ -181,9 +181,10 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
             )}
           </div>
           <MemoryStat dotId={dot.id} />
-          <div className="stat" title={dot.model.modelId}>
+          {/* 外部大脑的 Dot 没有 API 模型（m5-spec 2.1），大脑的显示归 F 块。 */}
+          <div className="stat" title={dot.model?.modelId ?? ""}>
             <div className="k">模型</div>
-            <div className="v cv-stat-text">{dot.model.modelId}</div>
+            <div className="v cv-stat-text">{dot.model?.modelId ?? "—"}</div>
           </div>
         </div>
         {noWindow && <p className="cv-hint">{noWindow}</p>}

@@ -60,3 +60,44 @@ export function dotCostOnDay(view: Pick<StateView, "sum" | "get">, dotId: string
   }
   return sum + infoCostOf(view, dotId, day);
 }
+
+// ---------- 花费上限（m5-spec 6.3、6.5） ----------
+
+/** 到了哪一种上限。 */
+export interface CapHit {
+  cap: "daily" | "monthly" | "total";
+  /** 暂停用的原因（dot.pause 的 reason）。 */
+  reason: "daily_cost" | "monthly_cost" | "total_cost";
+  /**
+   * 到上限的周期："2026-11-19"（日）或 "2026-11"（月），dot.pause 带上它，Dot 记下 pausedPeriod。
+   * 骨架里为 null：只有里程碑 4 的日花费保护，暂停不记周期（C 块填上）。
+   */
+  period: string | null;
+  spentUsd: number;
+  limitUsd: number;
+}
+
+export interface CapStatusOptions {
+  /** 调用方另算的、还没记下的花费（DotRuntime 在跑的这一轮手上的值）。 */
+  extraUsd?: number;
+  /** 调用方另算的那一轮（存下的那一版跳过，见 dotCostOnDay）。 */
+  skipTurnId?: string | null;
+}
+
+/**
+ * 这个 Dot 到了哪一种花费上限（日、月、总），没到为 null（m5-spec 6.3）。DotRuntime、ExternalDotRuntime、代理、调度、巡检都只调这里。
+ * 骨架：只看里程碑 4 的日花费保护（settings.runaway.dailyCostUsd，Dot 自己加信息搜集），和原来的 checkBeforeRequest 一样。
+ * C 块：扩成日、月、总三种，加上 Dot 的 budget、放行（capOverride）、有计量的 Agent 的花费（agent_turns.cost_usd）。
+ */
+export function capStatus(
+  view: Pick<StateView, "sum" | "get" | "settings">,
+  dotId: string,
+  nowMs: number,
+  opts: CapStatusOptions = {},
+): CapHit | null {
+  const daily = view.settings().runaway.dailyCostUsd;
+  if (daily === null) return null;
+  const spent = (opts.extraUsd ?? 0) + dotCostOnDay(view, dotId, localDayRange(nowMs), { skipTurnId: opts.skipTurnId ?? null });
+  if (spent < daily) return null;
+  return { cap: "daily", reason: "daily_cost", period: null, spentUsd: spent, limitUsd: daily };
+}

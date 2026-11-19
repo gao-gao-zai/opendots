@@ -55,6 +55,11 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
   runaway_tool_calls: "失控保护：这一批的工具调用次数到了上限",
   runaway_model_requests: "失控保护：这一批的模型请求次数到了上限",
   daily_cost: "失控保护：今天的花费到了上限",
+  // 里程碑 5（m5-spec 6.5、2.14、2.15）
+  monthly_cost: "这个月的花费到了上限",
+  total_cost: "平台总的花费到了上限",
+  account_limit: "大脑的额度用完了",
+  builtin_tool: "大脑调了自带的工具",
 };
 
 export const workOrderStatus: Record<WorkOrderStatus, string> = {
@@ -182,6 +187,9 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
   workspace_not_ready: "工作区还没就绪",
   write_lock: "工作区被另一个可写 Agent 占用",
   spawn_approval: "等你批准派活",
+  // 里程碑 5（m5-spec 6.5、6.7）
+  cost_cap: "花费到了上限",
+  work_order_budget: "任务单的预算用完了",
 };
 
 export const preset: Record<AgentPreset, string> = {
@@ -262,6 +270,7 @@ export const requestKind: Record<RequestKind, string> = {
   command_config_approval: "命令批准",
   dot_proposal: "新建 Dot 的建议",
   info_approval: "信息搜集批准",
+  schedule_request: "定时任务申请",
 };
 
 export const requestStatus: Record<RequestStatus, string> = {
@@ -305,6 +314,21 @@ export const notificationKind: Record<NotificationKind, string> = {
   // 里程碑 3（m3-spec 6.3、7.8）
   compaction_failed: "压缩失败",
   user_profile_changed: "总 Dot 改了用户档案",
+  // 里程碑 5（m5-spec 13.3）
+  api_token_claimed: "令牌已被领取",
+  api_token_expiring: "令牌快到期",
+  budget_warning: "花费快到上限",
+  budget_reached: "花费到了上限",
+  budget_resumed: "花费上限已恢复",
+  work_order_budget_reached: "任务单的预算用完了",
+  schedule_missed: "定时任务错过了",
+  price_unknown: "模型价格未知",
+  dot_builtin_tool: "Dot 的大脑调了自带的工具",
+  vault_unlock_failures: "解锁口令多次输错",
+  vault_reset: "密钥库已重置",
+  workspace_repair_failed: "工作区修复失败",
+  runtime_reinstall_needed: "外部智能体要重新安装",
+  cost_untracked: "花费没有计量",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
@@ -346,6 +370,9 @@ export const deliveryKind: Record<DeliveryKind, string> = {
   // 里程碑 3（m3-spec 6.3）
   memory_changed: "你改了它的记忆",
   user_profile: "用户档案更新了",
+  // 里程碑 5（m5-spec 7.4、6.5）
+  scheduled_task: "定时任务",
+  budget_notice: "花费上限提醒",
 };
 
 /**

@@ -33,6 +33,12 @@ import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
+import { createCodexDotBrain } from "./dot/codex-brain.ts";
+import { createExternalDots, type ExternalDots } from "./dot/external.ts";
+import { createApiTokenService, type ApiTokenService } from "./http/api-tokens.ts";
+import { createSpendService, type SpendService } from "./proxy/spend.ts";
+import { createClaudeDotBrain } from "./runtimes/claude-dot.ts";
+import type { BlockDeps } from "./wiring.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
@@ -173,6 +179,13 @@ export interface OpenDots {
   readonly modelProxy: ModelApiProxy;
   /** 代理令牌（只在内存里）。 */
   readonly proxyTokens: ProxyTokens;
+  // ---- 里程碑 5（m5-spec 第 14 节）：各块的工厂函数造的，骨架是占位。 ----
+  /** 外部大脑的 Dot（A 块）。 */
+  readonly externalDots: ExternalDots;
+  /** 花费的记账（C 块）。 */
+  readonly spend: SpendService;
+  /** 外部程序的令牌在服务端的部分（D 块）。 */
+  readonly apiTokens: ApiTokenService;
   readonly git: Git;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -550,6 +563,34 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     logger: { warn: (m, d) => logger.warn(`[dot] ${m}`, d as Record<string, unknown>), error: (m, d) => logger.error(`[dot] ${m}`, d as Record<string, unknown>) },
   });
 
+  // 里程碑 5 各块的接线（m5-spec 第 14 节）：写在各块自己模块导出的工厂函数里，这里只调用。E 块改启动顺序时只动这几处。
+  const blockDeps: BlockDeps = {
+    paths,
+    db,
+    store,
+    bus,
+    clock,
+    ids: idGen,
+    logger,
+    processes,
+    vault,
+    drivers,
+    proxyTokens,
+    modelProxy,
+    output,
+    settings,
+    hostEnv,
+    platform,
+    denyRead,
+    redactText,
+    randomBytes,
+  };
+  // 外部大脑：Codex 的驱动归 A 块，Claude 的归 B 块；还没有时为 null（这种大脑的 Dot 建不出来）。
+  const brains = { codex: createCodexDotBrain(blockDeps), claude: createClaudeDotBrain(blockDeps) };
+  const externalDots = createExternalDots({ ...blockDeps, dots, brains });
+  const spend = createSpendService(blockDeps);
+  const apiTokens = createApiTokenService(blockDeps);
+
   const probeOnce = async () => {
     // 先选沙箱实现，app-server 的 readiness 按选出来的实现读（4.4）。
     const sel = await winSandbox.select();
@@ -780,6 +821,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     drivers,
     modelProxy,
     proxyTokens,
+    externalDots,
+    spend,
+    apiTokens,
     git,
     clock,
     ids: idGen,
@@ -860,6 +904,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       mcpUrl = (await mcp.start()).url;
       // 模型接口代理也要在 Agent 启动前起来（m4-spec 9.2）。
       await modelProxy.start();
+      // 花费的记账（C 块）跟着代理起来。
+      await spend.start();
       // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
       offs.push(
         bus.subscribe((e) => {
@@ -871,6 +917,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
       if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
       await dots.start();
+      // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
+      await externalDots.start();
       offs.push(connectActivity({ activity, clock, events: bus, output }));
       await executor.recoverOnStart();
       // 先发起就绪检查（沙箱回到"待定"），再启动执行器：恢复出来的项目检查和 Agent 打开会等这次选完（D-165），
@@ -884,6 +932,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       timers.start();
       watchdog?.start();
       void firstProbe.catch((e: unknown) => logger.warn("探测 Codex 失败", { error: String(e) }));
+      // 令牌在服务端的部分（D 块）：HTTP 起来之前。
+      await apiTokens.start();
       if (opts.port !== undefined && opts.port !== null) {
         const port = opts.port === 0 ? await freePort() : opts.port;
         const pairing = new PairingManager({ port, clock });
@@ -934,6 +984,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           // Dot 列表上的窗口和压缩触发点（m3-spec 7.1、9.1）：换了 Dot 的模型解析（测试里的 faux）时按它算，和 DotRuntime 用的一样；
           // 不换时 HTTP 层按 resolveDotModel 的办法查内置目录（builtinContextWindow），不取密钥。
           ...(opts.dot?.resolveModel ? { contextWindowOf: contextWindowVia(opts.dot.resolveModel) } : {}),
+          // 里程碑 5：A、D 块的接线；关口（gate）由 E 块接，不给时是 open。
+          externalDots,
+          apiTokens,
           logger,
         });
         app.http = await startHttpServer(httpApp, port);
@@ -951,7 +1004,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 模拟崩溃：不提交任何结果、不结束子进程，数据库直接关掉。
         await executor.stop({ abort: true });
         await dots.stop().catch(() => {});
+        await externalDots.stop({ crash: true }).catch(() => {});
+        await apiTokens.stop({ crash: true }).catch(() => {});
         await mcp.stop().catch(() => {});
+        await spend.stop({ crash: true }).catch(() => {});
         await modelProxy.stop().catch(() => {});
         db.close();
         // 真的崩溃时进程没了，操作系统会放掉锁；这里照样放掉。
@@ -961,12 +1017,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // 正常关闭：不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑），再关数据库。
       await executor.stop({ abort: true });
       await dots.stop().catch(() => {});
+      await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
+      await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
       for (const p of store.find("processes", { status: "running" })) {
         await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
       }
       await processes.cleanupPlatformContainer().catch(() => {});
       await processes.releaseInstance?.().catch(() => {});
       await mcp.stop().catch(() => {});
+      await spend.stop().catch((e: unknown) => logger.warn("关闭花费记账失败", { error: String(e) }));
       await modelProxy.stop().catch(() => {});
       try {
         // 已经收到的适配器事件提交完再关数据库

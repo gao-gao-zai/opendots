@@ -126,6 +126,7 @@ function counting(view: StateView): { view: StateView; stats: { rows: number; ge
     conflictReported: (...a) => view.conflictReported(...a),
     lastSequence: () => view.lastSequence(),
     secretNames: () => view.secretNames(),
+    platformState: (k) => view.platformState(k),
   };
   return { view: wrapped, stats };
 }

@@ -2,7 +2,7 @@
 // 场景 52（m2-spec 9.2）：规则检查。同一错误 3 次、同一命令连跑 5 次、连续失败 3 轮，各提醒一次；中间改了文件时命令连跑重新计数；
 // `submit_report` 不计入工具调用、不打断命令连跑；同一步第 4 个 Agent 时工具结果里有提醒；过了截止时间提醒一次；
 // `submitted` 超过 2 小时提醒一次（5.4）。
-import { OPENDOTS_TOOL_SERVER } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME } from "@opendots/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scenario } from "../src/index.ts";
 import {
@@ -109,8 +109,8 @@ describe("场景 52：规则检查", () => {
     expect(ruleAlerts(sc, "command_loop")).toHaveLength(0);
     expect(turnOf()).toMatchObject({ toolCalls: 4, repeat: { count: 4, warned: false } });
 
-    // 中间交了一次汇报（Codex 记成 opendots 服务的工具调用）：不算工具调用，不打断连跑。
-    toolCallItem(sess, OPENDOTS_TOOL_SERVER, "submit_report");
+    // 中间交了一次汇报（Codex 记成 opendots_agent 服务的工具调用）：不算工具调用，不打断连跑。
+    toolCallItem(sess, AGENT_MCP_SERVER_NAME, "submit_report");
     await sess.submitReport({ status: "partial", summary: "还有一个用例没过" });
     await sc.settle();
     expect(turnOf()).toMatchObject({ toolCalls: 4, repeat: { count: 4, warned: false } });

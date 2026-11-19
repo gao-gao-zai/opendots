@@ -3,7 +3,7 @@
 // 读一个会话的消息、某个 Dot 的压缩记录、命令回执、闸门（让假模型的某一步停住，测试决定什么时候放行）。
 // 只读库、不改平台的代码；不联网。
 import { getInitialSystemMessage, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import type { DotCompaction, DotMessage } from "@opendots/contracts";
+import { apiModelOf, type DotCompaction, type DotMessage } from "@opendots/contracts";
 import { envelopeItems, type EnvelopeItem } from "./envelope.ts";
 import { fauxAssistantMessage, messageText, textOf, withUsage, type DotStep } from "./faux-dot.ts";
 import type { Scenario } from "./scenario.ts";
@@ -121,7 +121,7 @@ export class StepGate {
 
 /** 把 Dot 的模型窗口设成 window（dot.update 的 model.contextWindow，必须是正数；窗口为 0 的模型要用 FauxDotModel 的 contextWindow: 0）。 */
 export async function setWindow(sc: Scenario, window: number, dotId = sc.dotId): Promise<void> {
-  const cur = sc.get("dots", dotId).model;
+  const cur = apiModelOf(sc.get("dots", dotId));
   await sc.run("user", { type: "dot.update", payload: { dotId, model: { ...cur, contextWindow: window } } });
   await sc.settle();
 }

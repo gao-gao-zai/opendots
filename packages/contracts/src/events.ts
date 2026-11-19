@@ -44,6 +44,15 @@ export const EventBody = z.discriminatedUnion("type", [
   // ---- 里程碑 4（m4-spec 13.1）：外部智能体条目的快照；删除另发 runtime.deleted。 ----
   ev("runtime.updated", En.AgentRuntime),
   ev("runtime.deleted", z.object({ id: z.string() })),
+  // ---- 里程碑 5（m5-spec 13.2） ----
+  ev("api_token.updated", En.ApiToken),
+  ev("schedule.updated", En.ScheduledTask),
+  /** 不含任何密钥材料；轮换和重置的密文复用 secret.updated。 */
+  ev("vault.updated", En.VaultState),
+  ev("vault.unlocked", z.object({ failedAttempts: z.number().int().nonnegative() })),
+  ev("data_dir.updated", En.DataDirState),
+  /** 投影收到它时，把读模型里旧目录下的绝对路径换成新目录（server/src/store/path-rewrite.ts）。事件本身不改。 */
+  ev("data_dir.moved", z.object({ moveId: z.string(), from: z.string(), to: z.string() })),
   ev(
     "conflict_check.recorded",
     z.object({
@@ -130,6 +139,17 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
     case "runtime.updated":
     case "runtime.deleted":
       return { kind: "system", id: "runtimes" };
+    // 里程碑 5（m5-spec 13.2）：令牌的流编号是令牌编号；定时任务跟着 Dot 走；密钥库、数据目录各一个系统流。
+    case "api_token.updated":
+      return { kind: "system", id: String(p.id) };
+    case "schedule.updated":
+      return { kind: "dot", id: String(p.dotId) };
+    case "vault.updated":
+    case "vault.unlocked":
+      return { kind: "system", id: "vault" };
+    case "data_dir.updated":
+    case "data_dir.moved":
+      return { kind: "system", id: "data_dir" };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };
     case "agent_turn.updated":

@@ -150,6 +150,36 @@ describe("外部智能体（Claude、ACP）的环境变量白名单（m4-spec 9.
     expect(externalAgentEnv({ hostEnv: {}, platform: "linux", network: false, tmpDir: null }).HOME).toBeTruthy();
   });
 
+  it("里程碑 5：拒绝读取加上 <数据目录>/dots/、Codex 的 sessions/ 和 archived_sessions/（m5-spec 2.13、3.1）", () => {
+    const paths = resolvePaths("/data", "/keys/master.key");
+    const entries = denyReadEntries({ paths, home: "/home/me", codexHome: "/opt/codex-home" });
+    expect(entries).toContainEqual({ path: join("/data", "dots"), kind: "dir" });
+    expect(entries).toContainEqual({ path: join("/opt/codex-home", "sessions"), kind: "dir" });
+    expect(entries).toContainEqual({ path: join("/opt/codex-home", "archived_sessions"), kind: "dir" });
+    // 没设 CODEX_HOME 时在 ~/.codex 下；~/.codex 本身仍不整个拒绝（Codex 要用里面的辅助文件）
+    const dflt = denyReadPaths({ paths, home: "/home/me", codexHome: null });
+    expect(dflt).toEqual(expect.arrayContaining([join("/home/me", ".codex", "sessions"), join("/home/me", ".codex", "archived_sessions")]));
+    expect(dflt).not.toContain(join("/home/me", ".codex"));
+    // worktree 仍不拒绝
+    expect(dflt).not.toContain("/data");
+    expect(dflt).not.toContain(paths.worktreesDir);
+    // 目录型的条目不进"要先建的文件"
+    expect(denyReadFilesToCreate({ paths, home: "/home/me", codexHome: "/opt/codex-home" }).map((x) => x.path)).not.toContain(join("/opt/codex-home", "sessions"));
+  });
+
+  it("里程碑 5：调用方另加的拒绝读取（extra）排在后面，重复的、空路径的去掉", () => {
+    const paths = resolvePaths("/data", "/keys/master.key");
+    const base = denyReadEntries({ paths, home: "/home/me", codexHome: null });
+    const extra = [
+      { path: "/data", kind: "dir" as const },
+      { path: join("/home/me", ".ssh"), kind: "dir" as const },
+      { path: "", kind: "file" as const },
+    ];
+    const withExtra = denyReadEntries({ paths, home: "/home/me", codexHome: null, extra });
+    expect(withExtra).toEqual([...base, { path: "/data", kind: "dir" }]);
+    expect(denyReadPaths({ paths, home: "/home/me", codexHome: null, extra })).toEqual(withExtra.map((e) => e.path));
+  });
+
   it("拒绝读取加上按 Agent 分的状态目录和各 Claude 条目的配置目录（m4-spec 9.4）", () => {
     const paths = resolvePaths("/data", "/keys/master.key");
     const list = denyReadPaths({ paths, home: "/home/me", codexHome: null, claudeConfigDirs: ["/home/me/.claude-od", ""] });

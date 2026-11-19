@@ -1040,7 +1040,8 @@ export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_s
   const lines = [`专业 Dot ${dotLabel(ctx, d.id)}：${dotStatusText(d)}${d.rotating ? "，正在换会话" : ""}`];
   const sess = d.currentSessionId ? store.get("dotSessions", d.currentSessionId) : null;
   const used = sess?.lastContextTokens ?? null;
-  const win = d.model.contextWindow;
+  // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1），窗口由 A 块另给。
+  const win = d.model?.contextWindow ?? null;
   const pct = used !== null && win ? `，约 ${Math.round((used / win) * 100)}%` : "";
   lines.push(`上下文用量：${used === null ? "未知" : `${used} token`}${win ? `，窗口 ${win}` : ""}${pct}`);
   lines.push(legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版");

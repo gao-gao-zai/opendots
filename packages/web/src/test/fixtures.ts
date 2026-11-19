@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 测试用的实体和事件。
-import { codexCapabilities, type Agent, type Dot, type DotMessage, type EventBody, type Item, type Notification, type Request, type StoredEvent, type Workspace } from "@opendots/contracts";
+import {
+  codexCapabilities,
+  type Agent,
+  type Dot,
+  type DotMessage,
+  type EventBody,
+  type Item,
+  type ModelRef,
+  type Notification,
+  type Request,
+  type StoredEvent,
+  type Workspace,
+} from "@opendots/contracts";
 
 const AT = "2026-11-15T10:00:00.000Z";
 
@@ -61,16 +73,21 @@ export function agent(over: Partial<Agent> = {}): Agent {
     capabilities: codexCapabilities(),
     stateDir: null,
     costUsd: null,
+    reportServerName: "opendots_agent",
+    createdViaTokenId: null,
     ...over,
   };
 }
+
+/** dot() 的 API 模型；里程碑 5 起 Dot.model 可以为 null（外部大脑），测试改模型时从这里展开。 */
+export const DOT_MODEL: ModelRef = { provider: "anthropic", modelId: "claude-x", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: 200_000 };
 
 export function dot(over: Partial<Dot> = {}): Dot {
   return {
     id: "dot_1",
     name: "前端 Dot",
     charter: "负责网页",
-    model: { provider: "anthropic", modelId: "claude-x", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: 200_000 },
+    model: DOT_MODEL,
     projectIds: ["prj_1"],
     permissionCeiling: "workspace_write",
     orchestrationGuide: null,
@@ -86,6 +103,11 @@ export function dot(over: Partial<Dot> = {}): Dot {
     patrolIntervalMin: null,
     patrol: { seq: 0, lastAt: null },
     compacting: false,
+    brain: { kind: "api" },
+    budget: { daily: { kind: "inherit" }, monthly: { kind: "inherit" } },
+    pausedPeriod: null,
+    pausedUntil: null,
+    capOverride: {},
     ...over,
   };
 }

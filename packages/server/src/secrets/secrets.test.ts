@@ -124,6 +124,26 @@ describe("脱敏", () => {
     expect(r.text("xa.b*c(d)y aXbbc(d)")).toBe("x‹secret:R›y aXbbc(d)");
     expect(r.size).toBe(1);
   });
+
+  it("里程碑 5：平台令牌 odt_、ods_ 按模式认（43 个 base64url 字符），没有已知的值也替换（m5-spec 5.8）", () => {
+    const tail = "Ab0_-".repeat(8) + "xyz"; // 43 个字符
+    expect(tail).toHaveLength(43);
+    const odt = `odt_${tail}`;
+    const ods = `ods_${tail}`;
+    const empty = createRedactor([]);
+    expect(empty.size).toBe(0);
+    expect(empty.text(`Bearer ${odt}\n?ticket=${ods}&x=1`)).toBe("Bearer ‹secret:api-token›\n?ticket=‹secret:api-token›&x=1");
+    // 长度不对、前后还挨着 base64url 字符、前缀不对的不动
+    for (const s of [`odt_${tail.slice(1)}`, `odt_${tail}A`, `xodt_${tail}`, `odx_${tail}`]) expect(empty.text(s)).toBe(s);
+    // 和已知的值一起：值照常替换，令牌另外替换
+    const r = createRedactor([{ name: "OPENAI", value: "sk-abcdef123456" }]);
+    expect(r.text(`sk-abcdef123456 ${odt}`)).toBe("‹secret:OPENAI› ‹secret:api-token›");
+    // 事件里的也替换（深度遍历）；没有令牌的原样返回
+    const body: EventBody = { type: "notification.updated", payload: fx.notification({ body: `贴了 ${odt}` }) };
+    expect(redactEvent(body, []).payload).toMatchObject({ body: "贴了 ‹secret:api-token›" });
+    const clean: EventBody = { type: "notification.updated", payload: fx.notification() };
+    expect(redactEvent(clean, [])).toBe(clean);
+  });
 });
 
 describe("脱敏：截断说明前面的半截值（clippedSuffixes，审查 leak-seed-clip-partial-value）", () => {

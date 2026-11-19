@@ -137,7 +137,10 @@ function SecretsEditor() {
   // 被引用的密钥名（值本身读不到）。
   const refs = new Map<string, string[]>();
   for (const p of settings.data?.providers ?? []) if (p.apiKeySecret) refs.set(p.apiKeySecret, [...(refs.get(p.apiKeySecret) ?? []), `供应商 ${p.label}`]);
-  for (const d of dots.data?.items ?? []) if (d.model.apiKeySecret) refs.set(d.model.apiKeySecret, [...(refs.get(d.model.apiKeySecret) ?? []), `Dot ${d.name}`]);
+  for (const d of dots.data?.items ?? []) {
+    const key = d.model?.apiKeySecret;
+    if (key) refs.set(key, [...(refs.get(key) ?? []), `Dot ${d.name}`]);
+  }
   // 里程碑 4：外部智能体的模型密钥、放进环境变量的密钥（m4-spec 9.2）
   for (const r of runtimes.data?.items ?? []) {
     for (const n of new Set([r.modelApi?.secretName, ...Object.values(r.launch?.secretEnv ?? {})])) {

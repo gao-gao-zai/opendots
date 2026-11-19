@@ -17,6 +17,8 @@ import {
   type EffectWhere,
   type Entities,
   type FindOptions,
+  type PlatformState,
+  type PlatformStateKey,
   type StateView,
   type SumField,
   type Where,
@@ -78,6 +80,9 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   dotCompactions: () => "dot_compaction.updated",
   // 删除不是快照：处理函数用 d.emit 发 runtime.deleted（m4-spec 13.1）。
   agentRuntimes: () => "runtime.updated",
+  // 里程碑 5（m5-spec 13.2）
+  apiTokens: () => "api_token.updated",
+  scheduledTasks: () => "schedule.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {
@@ -101,6 +106,7 @@ export class Draft implements StateView {
   private readonly stopRequested = new Set<string>();
   private settingsOverride: Settings | null = null;
   private systemOverride: SystemStatus | null = null;
+  private readonly platformOverride: Partial<PlatformState> = {};
   private readonly conflicts = new Set<string>();
   result: unknown = null;
 
@@ -212,6 +218,10 @@ export class Draft implements StateView {
     return this.base.secretNames();
   }
 
+  platformState<K extends PlatformStateKey>(key: K): PlatformState[K] | null {
+    return (this.platformOverride[key] as PlatformState[K] | undefined) ?? this.base.platformState(key);
+  }
+
   /** 这个实体是不是这条命令里新建的（读模型里原来没有）。 */
   isNewInDraft<C extends Collection>(c: C, id: string): boolean {
     return !!this.writes.get(c)?.has(id) && this.base.get(c, id) === null;
@@ -255,6 +265,8 @@ export class Draft implements StateView {
   emit(body: EventBody): void {
     if (body.type === "settings.updated") this.settingsOverride = body.payload;
     if (body.type === "system.updated") this.systemOverride = body.payload;
+    if (body.type === "vault.updated") this.platformOverride.vault = body.payload;
+    if (body.type === "data_dir.updated") this.platformOverride.data_dir = body.payload;
     if (body.type === "conflict_check.recorded") {
       for (const x of body.payload.conflicts) this.conflicts.add(`${body.payload.projectId}\0${x.branchA}\0${x.branchB}\0${x.fingerprint}`);
     }

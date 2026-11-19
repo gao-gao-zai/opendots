@@ -4,24 +4,25 @@
 import { StreamKind } from "@opendots/contracts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import {
-  allowedHosts,
-  allowedOrigins,
-  createWebSession,
-  readSessionToken,
-  verifyWebSession,
-} from "./auth.ts";
+import { registerApiTokenRoutes } from "./api-tokens.ts";
+import { apiAuth, createWebSession, hostOriginGuard } from "./auth.ts";
 import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
+import { registerCostRoutes } from "./costs.ts";
+import { registerDataDirRoutes } from "./data-dir.ts";
 import type { HttpAppDeps } from "./deps.ts";
+import { registerDotBrainRoutes } from "./dot-brain.ts";
 import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
 import { registerProbeRoutes } from "./info-probes.ts";
+import { registerMcpEndpoint } from "./mcp-endpoint.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { registerReadRoutes } from "./reads.ts";
 import { registerRuntimeReadRoutes } from "./runtimes.ts";
+import { registerScheduleRoutes } from "./schedules.ts";
 import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { registerStatic } from "./static.ts";
+import { registerVaultRoutes } from "./vault.ts";
+import { registerWebSessionRoutes } from "./web-sessions.ts";
 
-const STATE_CHANGING = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 /** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -46,8 +47,6 @@ function isApiPath(path: string): boolean {
 
 export function createHttpApp(deps: HttpAppDeps): Hono {
   const app = new Hono();
-  const hosts = allowedHosts(deps.port);
-  const origins = allowedOrigins(deps.port);
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return apiErrorResponse(err.code, err.message, err.details);
@@ -71,16 +70,8 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
     }
   });
 
-  // Host 每个请求都校验（防 DNS 重绑定）；会改变状态的请求再校验 Origin（7.4，D-77）
-  app.use("*", async (c, next) => {
-    const host = (c.req.header("host") ?? new URL(c.req.url).host).toLowerCase();
-    if (!hosts.has(host)) return apiErrorResponse("forbidden", "Host 不被允许");
-    if (STATE_CHANGING.has(c.req.method)) {
-      const origin = c.req.header("origin")?.toLowerCase();
-      if (!origin || !origins.has(origin)) return apiErrorResponse("forbidden", "Origin 不被允许");
-    }
-    return next();
-  });
+  // Host 每个请求都校验（防 DNS 重绑定）；会改变状态的请求再校验 Origin（7.4，D-77）。带令牌的请求的规则由 D 块加在 auth.ts 里。
+  app.use("*", hostOriginGuard(deps.port));
 
   // 配对：一次性配对码换会话 Cookie
   app.get("/pair", (c) => {
@@ -93,11 +84,13 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
     return c.body(null, 302, { ...headers, Location: "/", "Set-Cookie": cookie });
   });
 
-  // /api/* 都要会话 Cookie
+  // /api/* 都要会话 Cookie（里程碑 5 的令牌认证由 D 块加在 auth.ts 的 apiAuth 里）
+  app.use("/api/*", apiAuth(deps));
+  // 关口（m5-spec 10.8）：骨架只有 open。locked、confirm_move、maintenance 时命令、要用密钥的读接口、/mcp 和事件流怎么挡，由 E 块写。
   app.use("/api/*", async (c, next) => {
-    const token = readSessionToken(c.req.header("cookie"));
-    if (!verifyWebSession(deps.sessions, deps.clock, token)) return apiErrorResponse("unauthorized", "没有配对或会话已过期");
-    return next();
+    const gate = deps.gate?.() ?? "open";
+    if (gate === "open") return next();
+    return apiErrorResponse("maintenance", `服务现在不接受请求（关口 ${gate}）`);
   });
   app.use(
     "/api/*",
@@ -142,6 +135,15 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
 
   registerReadRoutes(app, deps);
   registerRuntimeReadRoutes(app, deps, API_PREFIX);
+  // 里程碑 5 各块的路由（m5-spec 11.1、第 14 节）：在命令路由之前注册，同一路径以各块的为准（比如新建令牌的响应多带配对码）。
+  registerDotBrainRoutes(app, deps);
+  registerCostRoutes(app, deps);
+  registerScheduleRoutes(app, deps);
+  registerApiTokenRoutes(app, deps);
+  registerWebSessionRoutes(app, deps);
+  registerVaultRoutes(app, deps);
+  registerDataDirRoutes(app, deps);
+  registerMcpEndpoint(app, deps);
   registerCommandRoutes(app, deps);
   registerProbeRoutes(app, deps);
   app.all("/api/*", () => apiErrorResponse("not_found", "没有这个接口"));

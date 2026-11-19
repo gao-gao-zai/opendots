@@ -5,6 +5,7 @@
 import {
   AgentStatus,
   WORK_ORDER_TERMINAL,
+  apiModelOf,
   WorkOrderStatus,
   PROFILE_SCOPE,
   emptyUserProfile,
@@ -233,7 +234,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   get("/dots", async (c) => {
     const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>);
     const settings = store.settings();
-    const lookup = deps.contextWindowOf ?? ((d: Dot) => builtinContextWindow(d.model, settings));
+    const lookup = deps.contextWindowOf ?? ((d: Dot) => builtinContextWindow(apiModelOf(d), settings));
     // 查不到窗口不影响列表：当成不知道窗口（触发点就是 warnAbsoluteTokens）
     const windowOf = (d: Dot): Promise<number> => (d.model ? lookup(d).catch(() => 0) : Promise.resolve(0));
     // 压缩触发点按当前会话的模型窗口算（m3-spec 7.1、9.1）；没有当前会话时为 null。窗口本身也带上（0 是不知道窗口，

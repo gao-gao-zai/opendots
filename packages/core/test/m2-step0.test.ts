@@ -326,6 +326,8 @@ describe("Dot 能提交的命令（DOT_COMMANDS）和集中认调用方（m2-spe
         "dot.ask_user",
         // 里程碑 3（m3-spec 8.2）：记忆工具和改写用户档案
         "memory.create", "memory.update", "memory.delete", "user_profile.update",
+        // 里程碑 5（m5-spec 7.3）：Dot 申请和撤销定时任务
+        "schedule.request", "schedule.cancel",
       ].sort(),
     );
     for (const t of DOT_COMMANDS) expect(USER_ONLY_COMMANDS.has(t), t).toBe(false);

@@ -28,6 +28,7 @@ describe("工具对应的命令（3.6）", () => {
       memory_update: { memoryId: "mem_1", body: "新正文", reason: "r" },
       memory_delete: { memoryId: "mem_1", reason: "r" },
       user_profile_update: { body: "档案", reason: "r" },
+      schedule_request: { action: "create", title: "每天看一眼", instruction: "看看 CI", schedule: { kind: "daily", times: ["09:00"] }, reason: "r" },
     };
     for (const name of MUTATING_TOOLS) {
       const body = toolCommand(name, "dot_1", samples[name]);

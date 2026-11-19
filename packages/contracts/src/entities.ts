@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
 import { CODEX_RUNTIME_ID } from "./ids.ts";
+import { absPath } from "./abs-path.ts";
 
 const Iso = z.string(); // ISO 8601 时间
 const Json = z.unknown();
@@ -11,7 +12,7 @@ const Json = z.unknown();
 export const Project = z.object({
   id: z.string(),
   name: z.string(),
-  rootPath: z.string(),
+  rootPath: absPath(),
   defaultBranch: z.string(),
   description: z.string().default(""),
   /** "什么算文档"的规则（6.5），glob。 */
@@ -83,7 +84,7 @@ export function selectChecks<T extends Pick<CommandConfig, "kind"> & { runOn?: C
 export const Workspace = z.object({
   id: z.string(),
   projectId: z.string(),
-  path: z.string(),
+  path: absPath(),
   kind: E.WorkspaceKind,
   status: E.WorkspaceStatus,
   branch: z.string().nullable(),
@@ -115,12 +116,54 @@ export const ModelRef = z.object({
 });
 export type ModelRef = z.infer<typeof ModelRef>;
 
+// ---------- 里程碑 5：Dot 的大脑和花费上限（m5-spec 2.1、6.4） ----------
+
+/** 外部大脑的种类：Codex、Claude。ACP 条目不能当大脑（m5-spec 2.1）。 */
+export const ExternalBrainKind = z.enum(["codex", "claude"]);
+export type ExternalBrainKind = z.infer<typeof ExternalBrainKind>;
+
+export const ApiBrain = z.object({ kind: z.literal("api") });
+export const ExternalBrain = z.object({
+  kind: ExternalBrainKind,
+  /** 已启用的条目，种类和 kind 一致。 */
+  runtimeId: z.string(),
+  /** null 用条目的默认模型。 */
+  model: z.string().nullable().default(null),
+  /** null 用对方的默认值。 */
+  effort: z.string().nullable().default(null),
+  /** 你手动覆盖的窗口；null 用对方上报的（m5-spec 2.11）。 */
+  contextWindow: z.number().int().positive().nullable().default(null),
+  /**
+   * D-308 的退路（第 16 节第 23 题，等 0 核对的 V1）：Codex 的自带工具关不干净时，你在网页上勾了
+   * "我知道它可能执行只读命令"才能选 Codex。V1 通过时用不上，一直是 false。Claude 不看它。
+   */
+  readOnlyCommandsAck: z.boolean().default(false),
+});
+export type ExternalBrain = z.infer<typeof ExternalBrain>;
+/** Dot 的大脑（m5-spec 2.1）。api 时模型在 Dot.model；外部大脑时 Dot.model 为 null，模型在 brain.model。 */
+export const DotBrain = z.discriminatedUnion("kind", [ApiBrain, ExternalBrain]);
+export type DotBrain = z.infer<typeof DotBrain>;
+
+/** 一种花费上限（m5-spec 6.4）：inherit 用全局默认，none 不设，usd 是这个 Dot 自己的。 */
+export const BudgetCap = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("inherit") }),
+  z.object({ kind: z.literal("none") }),
+  z.object({ kind: z.literal("usd"), usd: z.number().min(0.01) }),
+]);
+export type BudgetCap = z.infer<typeof BudgetCap>;
+export const DotBudget = z.object({
+  daily: BudgetCap.default({ kind: "inherit" }),
+  monthly: BudgetCap.default({ kind: "inherit" }),
+});
+export type DotBudget = z.infer<typeof DotBudget>;
+
 export const Dot = z.object({
   id: z.string(),
   name: z.string(),
   /** 职责说明（3.9）。 */
   charter: z.string(),
-  model: ModelRef,
+  /** API 大脑的模型。外部大脑时为 null（m5-spec 2.1），用 apiModelOf 取。 */
+  model: ModelRef.nullable(),
   projectIds: z.array(z.string()),
   permissionCeiling: E.AgentPreset,
   /** 默认编排指引（design.md 6.7），为空用平台默认的。 */
@@ -150,8 +193,25 @@ export const Dot = z.object({
    * 不算"挡住"、不拆 Agent、不拒绝 Dot 的工具调用。不加新的 DotStatus（第 13 节第 21 题）。
    */
   compacting: z.boolean().default(false),
+  // ---- 里程碑 5（m5-spec 2.1、6.4～6.6）。旧事件重放时由 core/src/memory.ts 的 upcast（M5_FIELDS）补上。 ----
+  /** 大脑。老数据是 API 大脑。 */
+  brain: DotBrain.default({ kind: "api" }),
+  /** 日、月花费上限，默认都按全局。只有你能改。 */
+  budget: DotBudget.prefault({}),
+  /** 因花费上限暂停时的周期："2026-11-19"（日）或 "2026-11"（月）。别的暂停为 null。 */
+  pausedPeriod: z.string().nullable().default(null),
+  /** 因额度用完暂停（account_limit）时，到点自动恢复的时间（m5-spec 2.14）。别的暂停为 null。 */
+  pausedUntil: Iso.nullable().default(null),
+  /** 放行（m5-spec 6.6）：这个日期、月份里不再按这种上限挡。过期的由 budget_period 清掉。 */
+  capOverride: z.object({ daily: z.string().optional(), monthly: z.string().optional() }).default({}),
 });
 export type Dot = z.infer<typeof Dot>;
+
+/** API 大脑的 Dot 的模型。外部大脑（或者模型意外为空）时抛错：pi 的 DotRuntime 只给 API 大脑建（m5-spec 2.1）。 */
+export function apiModelOf(dot: Pick<Dot, "id" | "model">): ModelRef {
+  if (!dot.model) throw new Error(`Dot ${dot.id} 不是 API 大脑，没有 model`);
+  return dot.model;
+}
 
 /**
  * 状态板的快照（m2-spec 3.3）：只存比较需要的东西，标题截到 120 字。
@@ -182,9 +242,9 @@ export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
 
 /**
  * 工具集的当前版本（m2-spec 3.6、m3-spec 5.1、m4-spec 8.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具），
- * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"）。
+ * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"），M5 新建的是 5（schedule_request，任务单加 budgetUsd，m5-spec 13.3）。
  */
-export const TOOLSET_VERSION = 4;
+export const TOOLSET_VERSION = 5;
 /** 认识 agent_spawn 的 agent 参数、能选别的外部智能体和"每步审批"的最低工具集版本（m4-spec 8.1）。更旧的会话一律派 Codex。 */
 export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 /**
@@ -220,8 +280,48 @@ export const DotSession = z.object({
   contextTokensEstimated: z.boolean().default(false),
   /** 这个会话里自动压缩失败了几次（m3-spec 7.8）。 */
   compactFailures: z.number().int().nonnegative().default(0),
+  // ---- 里程碑 5（m5-spec 2.2）：只在 payload 里，dot_sessions 表不加列。旧事件由 upcast（M5_FIELDS）补默认值。 ----
+  /** 会话开始时大脑的快照，会话内不变；大脑改了就接替。老会话是 API 大脑。 */
+  brain: DotBrain.default({ kind: "api" }),
+  /** Codex 的线程编号，或 Claude 的会话编号。 */
+  nativeThreadId: z.string().nullable().default(null),
+  /** 已经发出开线程的请求、还没确认（m5-spec 2.2）。 */
+  nativeThreadPending: z.boolean().default(false),
+  /** 对方最近上报的窗口。 */
+  contextWindow: z.number().int().positive().nullable().default(null),
+  /** 对方自动压缩的阈值。 */
+  autoCompactLimit: z.number().int().positive().nullable().default(null),
+  /** 对方内置提示词和工具定义的固定开销，估算用（m5-spec 2.11）。 */
+  baseOverheadTokens: z.number().int().nonnegative().nullable().default(null),
+  /** 最近的上下文占用。 */
+  usage: z
+    .object({ tokens: z.number().int().nonnegative(), quality: z.enum(["exact", "estimate"]), at: Iso })
+    .nullable()
+    .default(null),
+  /** 压缩后还没补发的那次压缩的编号，补发完清空（m5-spec 2.12）。 */
+  reseedPending: z.string().nullable().default(null),
+  /** 大脑代数，从 0 起，只增（dot.session.bind）。Dot 的 MCP 命令编号里有它（m5-spec 2.5）。 */
+  brainGeneration: z.number().int().nonnegative().default(0),
 });
 export type DotSession = z.infer<typeof DotSession>;
+
+/** 会话的里程碑 5 字段在新会话上的初值（API 大脑）。新建 DotSession 的地方展开它，外部大脑由 A 块改写。 */
+export function newSessionBrainFields(): Pick<
+  DotSession,
+  "brain" | "nativeThreadId" | "nativeThreadPending" | "contextWindow" | "autoCompactLimit" | "baseOverheadTokens" | "usage" | "reseedPending" | "brainGeneration"
+> {
+  return {
+    brain: { kind: "api" },
+    nativeThreadId: null,
+    nativeThreadPending: false,
+    contextWindow: null,
+    autoCompactLimit: null,
+    baseOverheadTokens: null,
+    usage: null,
+    reseedPending: null,
+    brainGeneration: 0,
+  };
+}
 
 export const DotMessage = z.object({
   dotId: z.string(),
@@ -256,6 +356,8 @@ export const DotTurn = z.object({
   // ---- 里程碑 3（m3-spec 2.2、7.11） ----
   /** 这一轮是正常处理投递、压缩前存记忆，还是生成摘要。不是 batch 的轮次不改 Dot 的状态、不发通知（m3-spec 7.14）。 */
   purpose: E.DotTurnPurpose.default("batch"),
+  // ---- 里程碑 5（m5-spec 2.15、6.1）。API 大脑是 measured；老事件为 null。 ----
+  costSource: E.CostSource.nullable().default(null),
 });
 export type DotTurn = z.infer<typeof DotTurn>;
 
@@ -308,6 +410,14 @@ export const WorkOrderStall = z.object({
 });
 export type WorkOrderStall = z.infer<typeof WorkOrderStall>;
 
+/** 任务单的花费预算（m5-spec 6.7）。warned、reached 记"到 80%""到 100%"的提醒发过没有（每个任务单一次）。 */
+export const WorkOrderBudget = z.object({
+  costUsd: z.number().min(0.01).nullable().default(null),
+  warned: z.boolean().default(false),
+  reached: z.boolean().default(false),
+});
+export type WorkOrderBudget = z.infer<typeof WorkOrderBudget>;
+
 export const WorkOrder = z.object({
   id: z.string(),
   /** 办理它的专业 Dot（m2-spec 2.3）。 */
@@ -351,6 +461,9 @@ export const WorkOrder = z.object({
   acceptedAt: Iso.nullable().default(null),
   closedAt: Iso.nullable().default(null),
   canceledBy: z.enum(["user", "dot"]).nullable().default(null),
+  // ---- 里程碑 5（m5-spec 6.7）。旧事件由 upcast（M5_FIELDS）补上。 ----
+  /** 花费预算：只算这个任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话。 */
+  budget: WorkOrderBudget.prefault({}),
 });
 export type WorkOrder = z.infer<typeof WorkOrder>;
 
@@ -420,7 +533,10 @@ export const Agent = z.object({
   /** 待送答案：responseCapability 为 message、已回答但要排队的提问（4.9）。 */
   pendingAnswerRequestIds: z.array(z.string()),
   /** 为什么在排队（2.3）。 */
-  queuedReason: z.enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval"]).nullable(),
+  /** 里程碑 5 加 cost_cap（花费上限）、work_order_budget（任务单预算，m5-spec 6.5、6.7）。 */
+  queuedReason: z
+    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget"])
+    .nullable(),
   spawnApprovalRequestId: z.string().nullable(),
   /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */
   queuedAt: Iso.nullable(),
@@ -499,9 +615,17 @@ export const Agent = z.object({
   /** 派活时抄下的条目能力（m4-spec 6.1），决策函数只读这一份。老事件补 Codex 的常量。 */
   capabilities: AgentCapabilities.default(codexCapabilities),
   /** 智能体自己的状态目录（dsh 的 home、Claude 的配置目录，m4-spec 4.2、5.3），派活时定下来。Codex 为 null。 */
-  stateDir: z.string().nullable().default(null),
+  stateDir: absPath().nullable().default(null),
   /** 外部智能体估算的会话累计花费（Claude 的 total_cost_usd，m4-spec 5.8）。别家为 null。 */
   costUsd: z.number().nullable().default(null),
+  // ---- 里程碑 5（m5-spec 5.7、5.10）。旧事件由 upcast（M5_FIELDS）补上。 ----
+  /**
+   * 注入给这个 Agent 的汇报服务叫什么。M5 之前开的会话是 opendots（老数据默认），恢复时保留原名；开新会话才用
+   * AGENT_MCP_SERVER_NAME（m5-spec 5.10 第 1 点）。
+   */
+  reportServerName: z.string().default("opendots"),
+  /** 外部程序令牌新建的 Agent 记令牌编号（m5-spec 5.7）。 */
+  createdViaTokenId: z.string().nullable().default(null),
 });
 export type Agent = z.infer<typeof Agent>;
 
@@ -513,6 +637,27 @@ export const Report = z.object({
   decisionsNeeded: z.string().default(""),
 });
 export type Report = z.infer<typeof Report>;
+
+/** 外部智能体一轮的花费（m5-spec 6.2）。 */
+export const AgentSpend = z.object({
+  /** 只增；不比已有的大就忽略。 */
+  seq: z.number().int().nonnegative(),
+  requests: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  cacheWrite1hTokens: z.number().int().nonnegative(),
+  model: z.string().nullable(),
+  /** 单价未知时为 null（m5-spec 6.8）。 */
+  costUsd: z.number().nonnegative().nullable(),
+  source: E.SpendSource,
+  /** 用的哪份单价：目录编号或条目编号。 */
+  priceRef: z.string().nullable(),
+  /** 这一轮正常结束时记的为 true。 */
+  complete: z.boolean(),
+});
+export type AgentSpend = z.infer<typeof AgentSpend>;
 
 export const AgentTurn = z.object({
   id: z.string(),
@@ -529,7 +674,7 @@ export const AgentTurn = z.object({
   checkpointError: z.string().nullable(),
   report: Report.nullable(),
   /** 汇报全文超过约 8000 字时存成的文件（4.7）。 */
-  reportFile: z.string().nullable(),
+  reportFile: absPath().nullable(),
   scope: z
     .object({ declared: z.boolean(), outOfScope: z.array(z.string()), changed: z.array(z.string()) })
     .nullable(),
@@ -551,6 +696,12 @@ export const AgentTurn = z.object({
    * 列为没送到。没有这一项的为空。
    */
   queuedSteers: z.array(OutboxMessage).optional(),
+  // ---- 里程碑 5（m5-spec 6.2）。旧事件由 upcast（M5_FIELDS）补上。 ----
+  /** 这一轮开始时 Agent 属于哪个 Dot、哪张任务单。之后换了归属，这一轮仍算在原来那里。 */
+  dotId: z.string().nullable().default(null),
+  workOrderId: z.string().nullable().default(null),
+  /** 这一轮的累计花费（agent.spend.record 替换，不累加）。 */
+  spend: AgentSpend.nullable().default(null),
 });
 export type AgentTurn = z.infer<typeof AgentTurn>;
 
@@ -561,11 +712,28 @@ export const FileChange = z.object({
   removed: z.number().int().nullable(),
 });
 
-/** tool_call 条目的工具（m2-spec 2.2）。OpenDots 自己注入的报告服务 server 写 "opendots"。 */
+/** tool_call 条目的工具（m2-spec 2.2）。OpenDots 自己注入的报告服务 server 写注入时的名字（Agent.reportServerName）。 */
 export const ItemTool = z.object({ server: z.string().nullable(), name: z.string() });
 export type ItemTool = z.infer<typeof ItemTool>;
-/** OpenDots 自己注入的报告服务在 ItemTool.server 里的名字（m2-spec 2.2）。 */
+/**
+ * M5 之前 OpenDots 自己注入的报告服务在 ItemTool.server 里的名字（m2-spec 2.2）。M5 起新会话叫 AGENT_MCP_SERVER_NAME，
+ * 判断"是不是平台的汇报服务"一律和 Agent.reportServerName 比（m5-spec 5.10）。
+ */
 export const OPENDOTS_TOOL_SERVER = "opendots";
+
+// ---------- 平台的 MCP 服务名（m5-spec 5.10 第 1 点、13.3） ----------
+/** 注入给 Agent 的汇报服务。 */
+export const AGENT_MCP_SERVER_NAME = "opendots_agent";
+/** 注入给外部大脑的 Dot 的服务（m5-spec 2.5）。 */
+export const DOT_MCP_SERVER_NAME = "opendots_dot";
+/** 你终端里的小程序 opendots-mcp 的服务名（m5-spec 5.9）；平台自己不再用这个名字开新会话。 */
+export const CLIENT_MCP_SERVER_NAME = "opendots";
+/** 网页把这三个名字都当成平台的服务显示（m5-spec 13.3）。 */
+export const PLATFORM_MCP_SERVER_NAMES: readonly string[] = [AGENT_MCP_SERVER_NAME, DOT_MCP_SERVER_NAME, CLIENT_MCP_SERVER_NAME];
+/** 外部大脑看到的 Dot 工具全名（m5-spec 2.5）。Codex 的写法等 0 核对的 V2：如果和 Claude 不一样，只改这里。 */
+export function dotMcpToolName(tool: string): string {
+  return `mcp__${DOT_MCP_SERVER_NAME}__${tool}`;
+}
 
 export const Item = z.object({
   id: z.string(),
@@ -577,11 +745,11 @@ export const Item = z.object({
   nativeId: z.string().nullable(),
   text: z.string().nullable(),
   command: z.string().nullable(),
-  cwd: z.string().nullable(),
+  cwd: absPath().nullable(),
   exitCode: z.number().int().nullable(),
   /** 输出的最后约 50 行（D-145）。 */
   outputTail: z.string().nullable(),
-  outputFile: z.string().nullable(),
+  outputFile: absPath().nullable(),
   files: z.array(FileChange).nullable(),
   requestId: z.string().nullable(),
   createdAt: Iso,
@@ -650,7 +818,7 @@ export const CheckResult = z.object({
   exitCode: z.number().int().nullable(),
   durationMs: z.number().int(),
   outputTail: z.string(),
-  outputFile: z.string().nullable(),
+  outputFile: absPath().nullable(),
 });
 export type CheckResult = z.infer<typeof CheckResult>;
 
@@ -688,7 +856,7 @@ export const Merge = z.object({
   checkRunId: z.string().nullable(),
   tempWorkspaceId: z.string().nullable(),
   /** 目标分支签出在哪个目录里（merge.prepare 的结果，应用前核对那个工作区的写锁，6.6）。 */
-  checkedOutAt: z.string().nullable().default(null),
+  checkedOutAt: absPath().nullable().default(null),
   /** 第几次尝试（旧值对不上会回到第 1 步）。 */
   attempt: z.number().int().nonnegative(),
   message: z.string().nullable(),
@@ -726,18 +894,19 @@ export type Account = z.infer<typeof Account>;
 export const RuntimeLevelLaunch = z.object({
   /** 开会话后用 session/set_mode 切到的模式编号（智能体声明了 modes 的）。 */
   modeId: z.string().nullable().default(null),
-  /** 额外的环境变量（不含密钥）。 */
-  env: z.record(z.string(), z.string()).default({}),
-  args: z.array(z.string()).default([]),
+  /** 额外的环境变量（不含密钥）。值可能是路径，搬数据目录时按前缀改写；args 同样。 */
+  env: z.record(z.string(), absPath()).default({}),
+  args: z.array(absPath()).default([]),
 });
 export type RuntimeLevelLaunch = z.infer<typeof RuntimeLevelLaunch>;
 
 /** 启动命令（m4-spec 2.2），只有 acp 有。 */
 export const RuntimeLaunch = z.object({
-  command: z.string(),
-  args: z.array(z.string()).default([]),
+  /** 可能是数据目录里装的程序（npm、uv 装的），搬数据目录时按前缀改写；args、env 的值同样（m5-spec 13.4）。 */
+  command: absPath(),
+  args: z.array(absPath()).default([]),
   /** 不含密钥的环境变量。 */
-  env: z.record(z.string(), z.string()).default({}),
+  env: z.record(z.string(), absPath()).default({}),
   /** 环境变量名 → 密钥库里的密钥名。只在关了代理时用（m4-spec 9.2，第 15 节第 1 条）。 */
   secretEnv: z.record(z.string(), z.string()).default({}),
   /** 注册表来的：注册表里的编号和版本（m4-spec 4.7）。 */
@@ -770,11 +939,38 @@ export const RuntimeClaude = z.object({
   /** 认证方式只能在没有未归档的 Agent 用这个条目时改（m4-spec 2.2、5.3）。 */
   auth: E.ClaudeAuth,
   /** 订阅登录时条目自己的配置目录；API 密钥时按 Agent 分开，这里为 null。 */
-  configDir: z.string().nullable().default(null),
+  configDir: absPath().nullable().default(null),
   /** claude 程序的路径；为空在 PATH 里找。 */
-  executable: z.string().nullable().default(null),
+  executable: absPath().nullable().default(null),
 });
 export type RuntimeClaude = z.infer<typeof RuntimeClaude>;
+
+/**
+ * Codex 条目的 dotToolCheck（m5-spec 3.3）：按你的实际 config.toml、Dot 实际的模型，在本机假 Responses 服务上核对，
+ * 请求的 tools 里是否只剩 Dot 的 MCP 工具。版本、模型、配置指纹变了就重跑。
+ */
+export const DotToolCheck = z.object({
+  version: z.string().nullable(),
+  model: z.string().nullable(),
+  configFingerprint: z.string(),
+  ok: z.boolean(),
+  /** 假服务看到的工具名。 */
+  visibleTools: z.array(z.string()),
+  /** 不过时的原因。 */
+  message: z.string().nullable().default(null),
+  checkedAt: Iso,
+});
+export type DotToolCheck = z.infer<typeof DotToolCheck>;
+
+/** 单价（美元每百万 token，m5-spec 6.1）：条目和 API 提供方都可以填，填了就优先用它。 */
+export const ModelPrice = z.object({
+  inputPerM: z.number().nonnegative(),
+  outputPerM: z.number().nonnegative(),
+  cacheReadPerM: z.number().nonnegative(),
+  cacheWritePerM: z.number().nonnegative(),
+  cacheWrite1hPerM: z.number().nonnegative().optional(),
+});
+export type ModelPrice = z.infer<typeof ModelPrice>;
 
 /** 最近一次检测的结果（m4-spec 2.2、第 7 节）。 */
 export const RuntimeStatus = z.object({
@@ -792,6 +988,8 @@ export const RuntimeStatus = z.object({
   capabilities: AgentCapabilities.nullable().default(null),
   message: z.string().nullable().default(null),
   probedAt: Iso.nullable().default(null),
+  /** Codex 条目的 Dot 工具核对（m5-spec 3.3）。没核对过、别的种类没有。 */
+  dotToolCheck: DotToolCheck.nullable().optional(),
 });
 export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
 
@@ -815,6 +1013,8 @@ export const AgentRuntime = z.object({
   status: RuntimeStatus,
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它。 ----
+  price: ModelPrice.nullable().optional(),
 });
 export type AgentRuntime = z.infer<typeof AgentRuntime>;
 
@@ -884,7 +1084,7 @@ export type DotMail = z.infer<typeof DotMail>;
 /** 信息搜集 local 模式能读的范围（m2-spec 2.1、4.3 第 3 条）；web 模式为空。 */
 export const InfoScope = z.object({
   /** 登记时算好的绝对路径。 */
-  roots: z.array(z.string()),
+  roots: z.array(absPath()),
   /** 对应的工作区（开始时重新核对）。 */
   workspaceIds: z.array(z.string()),
   /** 进一步限定的路径或 glob。 */
@@ -1119,5 +1319,121 @@ export const DotCompaction = z.object({
   error: z.string().nullable(),
   startedAt: Iso,
   endedAt: Iso.nullable(),
+  // ---- 里程碑 5（m5-spec 13.3）：谁压缩的。外部大脑自己压缩的是 brain；老数据由 upcast（M5_FIELDS）补 opendots。 ----
+  by: z.enum(["opendots", "brain"]).default("opendots"),
 });
 export type DotCompaction = z.infer<typeof DotCompaction>;
+
+// ---------- 里程碑 5 的新实体（m5-spec 5.1、7.1、9.6、10.5） ----------
+
+/** 外部程序令牌（m5-spec 5.1）。令牌本身不存，只有 sha256。读接口、事件流都去掉 tokenHash。 */
+export const ApiToken = z.object({
+  /** tok_<uuidv7>。 */
+  id: z.string(),
+  /** 1～60 字，没有换行和控制字符，在没吊销的令牌里唯一。会写进 Dot 的信封。 */
+  name: z.string().min(1).max(60),
+  scope: E.ApiTokenScope,
+  /** 过期不单独存，按 expiresAt 算。 */
+  status: E.ApiTokenStatus,
+  /** null 是永不过期。 */
+  expiresAt: Iso.nullable(),
+  createdAt: Iso,
+  claimedAt: Iso.nullable(),
+  revokedAt: Iso.nullable(),
+  /** 令牌的 sha256（十六进制）；领取前为 null。 */
+  tokenHash: z.string().nullable(),
+});
+export type ApiToken = z.infer<typeof ApiToken>;
+
+const HHMM = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "需要 HH:MM");
+/** 定时任务的时间（m5-spec 7.1）。不用 cron。 */
+export const Schedule = z.discriminatedUnion("kind", [
+  /** 按 timezone 解释的本地时间，比如 "2026-11-20T09:00"。 */
+  z.object({ kind: z.literal("once"), at: z.string().regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/, "需要 YYYY-MM-DDTHH:MM") }),
+  /** anchor 是 UTC，默认创建时间。最小间隔看 settings.schedules.minIntervalMin。 */
+  z.object({ kind: z.literal("interval"), everyMinutes: z.number().int().positive(), anchor: Iso }),
+  /** 1～4 个 "HH:MM"；weekdays 1=周一…7=周日，不填是每天。 */
+  z.object({
+    kind: z.literal("daily"),
+    times: z.array(HHMM).min(1).max(4),
+    weekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+  }),
+]);
+export type Schedule = z.infer<typeof Schedule>;
+
+/**
+ * 命令和工具里的写法（m5-spec 7.3）：interval 的 anchor 可以不填，决策函数补成现在（命令的发出时间），存下的 Schedule 里一定有。
+ * 其余和 Schedule 一样。
+ */
+export const ScheduleInput = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("once"), at: z.string().regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/, "需要 YYYY-MM-DDTHH:MM") }),
+  z.object({ kind: z.literal("interval"), everyMinutes: z.number().int().positive(), anchor: Iso.optional() }),
+  z.object({
+    kind: z.literal("daily"),
+    times: z.array(HHMM).min(1).max(4),
+    weekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+  }),
+]);
+export type ScheduleInput = z.infer<typeof ScheduleInput>;
+
+/** 定时任务（m5-spec 7.1）。编号前缀 sch。跟着 Dot 的流走。 */
+export const ScheduledTask = z.object({
+  id: z.string(),
+  dotId: z.string(),
+  /** 一行，≤120 字（D-208）。 */
+  title: z.string().min(1).max(120),
+  /** ≤2000 字，到点原样投给 Dot。 */
+  instruction: z.string().min(1).max(2000),
+  /** 指令正文是谁写的，决定投递的来源。 */
+  author: z.enum(["dot", "user"]),
+  /** 指令正文是经外部程序令牌写的时记令牌编号，否则 null。 */
+  viaTokenId: z.string().nullable(),
+  schedule: Schedule,
+  /** IANA 名，创建时解析好存下。 */
+  timezone: z.string(),
+  /** 停机错过了怎么办。 */
+  catchUp: z.enum(["once", "skip"]).default("once"),
+  status: E.ScheduledTaskStatus,
+  /** UTC；在决策函数里算好写进快照，重放时不重算。 */
+  nextRunAt: Iso.nullable(),
+  /** 改时间、暂停、恢复、触发都加一；巡检用它当 version。 */
+  seq: z.number().int().nonnegative(),
+  lastFiredAt: Iso.nullable(),
+  lastDeliveryId: z.string().nullable(),
+  firedCount: z.number().int().nonnegative(),
+  missedCount: z.number().int().nonnegative(),
+  createdBy: z.enum(["user", "dot"]),
+  /** Dot 申请、你批准的：那条 schedule_request。 */
+  requestId: z.string().nullable(),
+  endsAt: Iso.nullable(),
+  createdAt: Iso,
+  updatedAt: Iso,
+});
+export type ScheduledTask = z.infer<typeof ScheduledTask>;
+
+/**
+ * 密钥库的状态（m5-spec 9.6），读模型 platform_state 的 vault 行。不含任何密钥材料。
+ * reason 是最近一次变化的原因：record（升级后第一次记下）、rotate、enable_passphrase、change_passphrase、
+ * disable_passphrase、recovered（崩溃恢复补记）、reset（忘了口令）等，取值由 E 块定。
+ */
+export const VaultState = z.object({
+  mode: E.VaultMode,
+  /** 主密钥编号（32 位十六进制）。 */
+  keyId: z.string().nullable(),
+  reason: z.string(),
+  changedAt: Iso,
+  rotatedAt: Iso.nullable(),
+});
+export type VaultState = z.infer<typeof VaultState>;
+
+/** 数据目录的状态（m5-spec 10.5、10.7），读模型 platform_state 的 data_dir 行。 */
+export const DataDirState = z.object({
+  /** 现在的数据目录（规范路径）。 */
+  path: absPath(),
+  /** 最近一次搬家；从没搬过为 null。 */
+  moveId: z.string().nullable(),
+  recordedAt: Iso,
+  /** 搬家留下的旧目录（网页的旧目录列表，第 10.7 节）。 */
+  previous: z.array(z.object({ moveId: z.string(), path: absPath(), movedAt: Iso, deletedAt: Iso.nullable() })).default([]),
+});
+export type DataDirState = z.infer<typeof DataDirState>;

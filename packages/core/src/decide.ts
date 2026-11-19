@@ -6,6 +6,7 @@ import type { StateView } from "./state.ts";
 import { HANDLERS } from "./handlers/index.ts";
 import { schedule } from "./schedule.ts";
 import { callerDot } from "./handlers/helpers.ts";
+import { checkClientCommand } from "./handlers/api-token.ts";
 
 export type Handler<T extends CommandType> = (d: Draft, cmd: Command & { body: CommandOf<T> }) => void;
 export type HandlerMap = { [T in CommandType]: Handler<T> };
@@ -49,6 +50,16 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "runtime.install",
   // 没有沙箱时"不跑检查直接合并"（m4-spec 第 10 节）：Dot 不能代你点。
   "branch.merge.skip_checks",
+  // 里程碑 5（m5-spec 13.1）：令牌只能在网页上管；调高任务单预算、直接建和改定时任务只有你（管理档令牌经 actor=client 另行核对）。
+  "api_token.create",
+  "api_token.update",
+  "api_token.revoke",
+  "work_order.set_budget",
+  "schedule.create",
+  "schedule.update",
+  "schedule.pause",
+  "schedule.resume",
+  "schedule.delete",
 ]);
 
 /**
@@ -81,6 +92,9 @@ export const DOT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
   "memory.update",
   "memory.delete",
   "user_profile.update",
+  // 里程碑 5（m5-spec 7.3）：两种都行的 schedule_request（create、cancel）
+  "schedule.request",
+  "schedule.cancel",
 ]);
 
 /**
@@ -88,9 +102,12 @@ export const DOT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
  * 被接受的命令至少产生一个事件，否则视为错误（5.1）。
  */
 export function decide(view: StateView, cmd: Command, ctx: DecideContext): DecideOutput {
-  if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
-  if (cmd.actor === "dot" && !DOT_COMMANDS.has(cmd.body.type)) reject("forbidden", "Dot 不能提交这条命令");
   const d = new Draft(view, ctx);
+  // 外部程序（actor=client，m5-spec 5.4、5.6）：令牌、档位和字段级的限制都在 D 块的 checkClientCommand 里核对，
+  // 过了的照你发的处理（USER_ONLY_COMMANDS 不再挡）。
+  if (cmd.actor === "client") checkClientCommand(d, cmd);
+  else if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
+  if (cmd.actor === "dot" && !DOT_COMMANDS.has(cmd.body.type)) reject("forbidden", "Dot 不能提交这条命令");
   // actor=dot 的命令先认准调用方（m2-spec 3.2）：命令编号里的会话、载荷里的 dotId。处理函数里要用调用方时再调一次，结果一样。
   // 放在这里，还没实现的命令（占位）和以后新加的命令也都先过这一关。
   if (cmd.actor === "dot") callerDot(d, cmd);

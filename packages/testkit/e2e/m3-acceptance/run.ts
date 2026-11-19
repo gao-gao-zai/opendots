@@ -14,7 +14,7 @@
 // Agent 一律不用：驱动是测试外壳的 FakeCodex（不执行 codex），Dot 没有绑项目，派不了 Agent。
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { CommandBodyInput, DotCompaction, DotMessage, DotSession, DotTurn, Memory, Request, StoredEvent } from "@opendots/contracts";
+import { apiModelOf, type CommandBodyInput, type DotCompaction, type DotMessage, type DotSession, type DotTurn, type Memory, type Request, type StoredEvent } from "@opendots/contracts";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, envelopeItems, promptSection } from "../../src/index.ts";
 import { extractDotRequests, filesContainingSecret, messageText, round6, summarizeDots } from "../m2-acceptance/analyze.ts";
@@ -607,15 +607,15 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
     await runStep(STEP.first, (obs) => growUntilCompaction("3", obs));
     /** 网页上换专业 Dot 的模型（换模型不换会话）。 */
     const switchModel = async (modelId: string, what: string): Promise<void> => {
-      const dot = a.store.get("dots", specId)!;
-      if (dot.model.modelId === modelId) return;
-      ok200(await web.patch(`/dots/${specId}`, { model: { ...dot.model, modelId } }), what);
+      const cur = apiModelOf(a.store.get("dots", specId)!);
+      if (cur.modelId === modelId) return;
+      ok200(await web.patch(`/dots/${specId}`, { model: { ...cur, modelId } }), what);
       if ((await settle(what)) !== "ok") throw new Error(`${what}后平台没有停下来`);
     };
     await runStep(STEP.second, async (obs) => {
       // 第 12 节第 9 项：这一次压缩用 compat 有 supportsMidConvoSystemMessages 的模型，存记忆那条通知走 system 角色
       if (systemRoleModelId) await switchModel(systemRoleModelId, `专业 Dot 换成 ${systemRoleModelId}`);
-      obs.model = a.store.get("dots", specId)!.model.modelId;
+      obs.model = apiModelOf(a.store.get("dots", specId)!).modelId;
       const out = await growUntilCompaction("4", obs);
       if (systemRoleModelId) await switchModel(model.modelId, `专业 Dot 换回 ${model.modelId}`);
       return `${out}（模型 ${String(obs.model)}）`;
@@ -681,9 +681,9 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
         type: "settings.update",
         payload: { patch: { usage: { warnAbsoluteTokens: W, warnFraction: SMALL_WINDOW_WARN_FRACTION }, compaction: { userMessagesMaxChars: SMALL_WINDOW_USER_MESSAGES_MAX_CHARS } } },
       });
-      const dot = a.store.get("dots", specId)!;
-      ok200(await web.patch(`/dots/${specId}`, { model: { ...dot.model, contextWindow: W } }), "设置小窗口");
-      check(`专业 Dot 的 contextWindow 改成了 ${W}`, a.store.get("dots", specId)?.model.contextWindow === W, { step: STEP.small, observed: a.store.get("dots", specId)?.model });
+      const cur = apiModelOf(a.store.get("dots", specId)!);
+      ok200(await web.patch(`/dots/${specId}`, { model: { ...cur, contextWindow: W } }), "设置小窗口");
+      check(`专业 Dot 的 contextWindow 改成了 ${W}`, a.store.get("dots", specId)?.model?.contextWindow === W, { step: STEP.small, observed: a.store.get("dots", specId)?.model });
       if ((await settle("改窗口")) !== "ok") throw new Error("改窗口后平台没有停下来");
       // 加长上下文到窗口的 55%
       const target = growTarget(W);
@@ -1200,7 +1200,7 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
   const done = compactionReports.filter((r) => r.status === "completed") as { id: string; trigger: string; step: string; flush: FlushTurnReport | null; thinking: { copiedWithThinking: number; firstAfter: { stopReason: string | null } | null } }[];
   const withThinking = done.filter((r) => r.thinking.copiedWithThinking > 0);
   const item8 = {
-    reasoning: specDot?.model.reasoning ?? null,
+    reasoning: specDot?.model?.reasoning ?? null,
     compactions: done.map((r) => ({ id: r.id, trigger: r.trigger, copiedWithThinking: r.thinking.copiedWithThinking, firstAfter: r.thinking.firstAfter })),
     tested: withThinking.some((r) => r.thinking.firstAfter !== null),
     accepted: withThinking.length > 0 && withThinking.every((r) => r.thinking.firstAfter === null || (r.thinking.firstAfter.stopReason !== "error" && r.thinking.firstAfter.stopReason !== "aborted")),

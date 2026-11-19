@@ -185,10 +185,13 @@ export const CUSTOM_MODEL_CONTEXT_WINDOW = 128_000;
  */
 export function contextWindowVia(resolve: (ref: ModelRef) => Promise<{ model: { contextWindow?: number } }>): (dot: Dot) => Promise<number> {
   return async (dot) => {
-    const own = windowOfModel(dot.model, null);
+    // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1）：当成不知道窗口，A 块另给。
+    const ref = dot.model;
+    if (ref === null) return 0;
+    const own = windowOfModel(ref, null);
     if (own > 0) return own;
     try {
-      return windowOfModel(dot.model, (await resolve(dot.model)).model);
+      return windowOfModel(ref, (await resolve(ref)).model);
     } catch {
       return 0;
     }

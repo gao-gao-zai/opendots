@@ -66,7 +66,7 @@ import {
 import { MemorySettings } from "./pages/settings/MemorySettings.tsx";
 import { invalidateAfterPurgeError } from "./pages/settings/DotsSettings.tsx";
 import { buildTranscript } from "./lib/piMessage.ts";
-import { dot, dotMessage, notification, stored } from "./test/fixtures.ts";
+import { DOT_MODEL, dot, dotMessage, notification, stored } from "./test/fixtures.ts";
 import { dotSession } from "./test/m2-f-fixtures.ts";
 
 const AT = "2026-11-15T10:00:00.000Z";
@@ -144,6 +144,7 @@ function compaction(over: Partial<DotCompaction> = {}): DotCompaction {
     error: null,
     startedAt: AT,
     endedAt: AT,
+    by: "opendots",
     ...over,
   };
 }
@@ -671,7 +672,7 @@ describe("审查修复", () => {
     expect(qc.getQueryData<{ items: DotListItem[] }>(qk.dots())?.items[0]?.compactionTrigger).toBe(120_000);
 
     fresh();
-    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ model: { ...dot().model, contextWindow: 8_000 } }) })));
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ model: { ...DOT_MODEL, contextWindow: 8_000 } }) })));
     expect(stale()).toBe(true);
 
     fresh();

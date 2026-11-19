@@ -6,6 +6,9 @@ import type { Draft } from "../draft.ts";
 import { patrolDue, runModelPatrol, settleReportStreak } from "../patrol.ts";
 import { deliver, deliverToAgentDot, notify, oneLine, setAgent } from "./helpers.ts";
 import { advanceFinishing } from "./lifecycle.ts";
+import { apiTokenExpiringFired } from "./api-token.ts";
+import { budgetPeriodFired } from "./budget.ts";
+import { scheduleDueFired } from "./scheduled-task.ts";
 
 type H = Pick<HandlerMap, "watchdog.fire" | "limit.resume_due" | "account.limit_expired">;
 
@@ -168,6 +171,16 @@ export const watchdogHandlers: H = {
         });
         return;
       }
+      // ---- 里程碑 5（m5-spec 第 14 节"文件冲突"）：逻辑在各块自己的文件里。 ----
+      case "schedule_due":
+        // 定时任务到点（m5-spec 7.4，C 块）。
+        return scheduleDueFired(d, p);
+      case "budget_period":
+        // 花费的周期翻过（m5-spec 6.6，C 块）。
+        return budgetPeriodFired(d, p);
+      case "api_token_expiring":
+        // 令牌快到期（m5-spec 5.2，D 块）。
+        return apiTokenExpiringFired(d, p);
     }
   },
 

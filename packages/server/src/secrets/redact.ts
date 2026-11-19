@@ -3,6 +3,7 @@
 // 一次扫描、长的值优先，替换进去的占位符不会被别的值再替换。少于 4 个字符的值忽略，免得误伤。
 // secret.updated 的内容是密文，永远不动。
 // 清除泄露时另认截断说明前面的半截值（RedactorOptions.clippedSuffixes）。
+// 里程碑 5（m5-spec 5.8）：另外按模式认平台的令牌（odt_、ods_），不管密钥库里有没有值，一律换成 ‹secret:api-token›。
 import type { EventBody } from "@opendots/contracts";
 
 export const SECRET_MIN_LENGTH = 4;
@@ -16,12 +17,28 @@ export function secretPlaceholder(name: string): string {
   return `‹secret:${name}›`;
 }
 
+/** 平台令牌在占位符里的名字。 */
+export const PLATFORM_TOKEN_NAME = "api-token";
+
+/**
+ * 平台的令牌（m5-spec 5.1、5.8）：外部程序的长期令牌 odt_、事件流的临时凭证 ods_，后跟 32 字节随机数的 base64url（43 个字符）。
+ * 前后紧挨着的不能再是 base64url 字符，免得误伤更长的串。
+ */
+const PLATFORM_TOKEN_RE = /(?<![A-Za-z0-9_-])(?:odt|ods)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const PLATFORM_TOKEN_MIN_LENGTH = 4 + 43;
+
+/** 只换平台令牌（createRedactor 的 text 已经包含这一步）。 */
+export function redactPlatformTokens(s: string): string {
+  if (s.length < PLATFORM_TOKEN_MIN_LENGTH || (!s.includes("odt_") && !s.includes("ods_"))) return s;
+  return s.replace(PLATFORM_TOKEN_RE, secretPlaceholder(PLATFORM_TOKEN_NAME));
+}
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 }
 
 export interface Redactor {
-  /** 实际参与替换的不同值的个数。 */
+  /** 实际参与替换的不同值的个数（不含按模式认的平台令牌）。 */
   readonly size: number;
   text(s: string): string;
   /** 深度替换所有字符串（不动对象的键）；没有变化时返回原对象。 */
@@ -83,15 +100,14 @@ export function createRedactor(values: readonly SecretValue[], opts: RedactorOpt
   };
 
   const text = (s: string): string => {
-    if (!re || s.length < SECRET_MIN_LENGTH) return s;
+    if (s.length < SECRET_MIN_LENGTH) return s;
+    if (!re) return redactPlatformTokens(s);
     const full = s.replace(re, (m) => secretPlaceholder(byValue.get(m) ?? "unknown"));
-    return suffixes.length > 0 ? clippedTails(full) : full;
+    return redactPlatformTokens(suffixes.length > 0 ? clippedTails(full) : full);
   };
 
-  const value = <T>(v: T): T => {
-    if (!re) return v;
-    return walk(v) as T;
-  };
+  // 没有已知的值也要走一遍：平台令牌按模式认（m5-spec 5.8）。
+  const value = <T>(v: T): T => walk(v) as T;
 
   const walk = (v: unknown): unknown => {
     if (typeof v === "string") return text(v);

@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 的命令（2.3、3.2、3.7、3.8）。
-import { PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, type Dot, type ModelRef, type Request } from "@opendots/contracts";
+import {
+  PATROL_MIN_INTERVAL_MIN,
+  newSessionBrainFields,
+  patrolIntervalProblem,
+  type Dot,
+  type DotPauseReason,
+  type ModelRef,
+  type Request,
+} from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
+import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
+import { callerDot, clip, deliver, hasControlChar, must, newRequest, notImplemented, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
@@ -21,7 +30,21 @@ type H = Pick<
   | "dot.turn.record"
   | "dot.ask_user"
   | "dot.propose"
+  | "dot.session.bind"
+  | "dot.session.usage"
 >;
+
+/** 自动暂停的通知里写的原因（花费上限的 monthly_cost、total_cost 走 budget.ts，不用这里的话）。 */
+const AUTO_PAUSE_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
+  runaway_tool_calls: "这一批工具调用次数超过上限（失控保护，3.7）",
+  runaway_model_requests: "这一批模型请求次数超过上限（失控保护，3.7）",
+  daily_cost: "今天的花费达到上限（失控保护，3.7）",
+  monthly_cost: "这个月的花费达到上限",
+  total_cost: "平台总的花费达到上限",
+  // 里程碑 5（m5-spec 2.14、2.15）：外部大脑的额度用完、调了自带工具。A 块。
+  account_limit: "大脑的额度用完了",
+  builtin_tool: "大脑自带的工具被调用了",
+};
 
 /**
  * 巡检间隔（m2-spec 5.2）：不小于 5 分钟，并且比 Dot 模型的缓存有效期至少短 5 分钟（有效期未知的不校验）。
@@ -138,8 +161,13 @@ export const dotHandlers: H = {
     const name = checkDotName(p.name);
     const proposal = p.proposalRequestId !== null ? pendingProposal(d, p.proposalRequestId) : null;
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
+    // 里程碑 5（m5-spec 2.1）：API 大脑要选模型；外部大脑（Codex、Claude）由 A 块实现。
+    if (p.brain.kind !== "api") notImplemented("外部大脑的 Dot（A 块，core/src/handlers/dot.ts）");
+    if (p.model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
     // 只有专业 Dot 巡检（m2-spec 5.2）：总 Dot 的模型缓存有效期再短也不用核对巡检间隔。
     if (!chief) checkPatrolInterval(d, p.patrolIntervalMin, p.model);
+    // 花费上限（m5-spec 6.4）：只有你能设，C 块核对。
+    const budget = p.budget === undefined ? DEFAULT_DOT_BUDGET : validateBudgetPatch(d, DEFAULT_DOT_BUDGET, p.budget);
     const id = d.newId("dot");
     const dot = d.put("dots", {
       id,
@@ -161,6 +189,12 @@ export const dotHandlers: H = {
       role: p.role,
       patrolIntervalMin: p.patrolIntervalMin,
       patrol: { seq: 0, lastAt: null },
+      // 里程碑 5（m5-spec 2.1、6.4～6.6）
+      brain: p.brain,
+      budget,
+      pausedPeriod: null,
+      pausedUntil: null,
+      capOverride: {},
     });
     // 第一个会话由 DotRuntime 生成系统提示词和信封标记（3.8、3.9）。
     d.effect({ type: "dot.session.rotate", payload: { dotId: id, oldSessionId: null } });
@@ -204,9 +238,15 @@ export const dotHandlers: H = {
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     // 名字没改（网页整份提交原样写回）不核对：里程碑 1 留下的名字可能不合现在的规则，不能因此改不了别的设置。
     const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
+    // 里程碑 5（m5-spec 2.1）：换大脑、外部大脑的字段由 A 块实现；API 大脑的模型不能清空。
+    if ((p.brain !== undefined && p.brain.kind !== "api") || dot.brain.kind !== "api") {
+      if (p.brain !== undefined || p.model !== undefined) notImplemented("外部大脑的 Dot、换大脑（A 块，core/src/handlers/dot.ts）");
+    }
+    const model = p.model === undefined ? dot.model : p.model;
+    if (dot.brain.kind === "api" && model === null) reject("bad_request", "API 大脑的 Dot 要选模型");
     // 只有专业 Dot 巡检（m2-spec 5.2）。
-    if (roleOf(dot) === "specialist" && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
-      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, p.model ?? dot.model);
+    if (roleOf(dot) === "specialist" && model !== null && (p.patrolIntervalMin !== undefined || p.model !== undefined)) {
+      checkPatrolInterval(d, p.patrolIntervalMin === undefined ? dot.patrolIntervalMin : p.patrolIntervalMin, model);
     }
     const patch: Partial<Dot> = {};
     if (name !== undefined) patch.name = name;
@@ -216,6 +256,8 @@ export const dotHandlers: H = {
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
+    // 花费上限（m5-spec 6.4）：C 块核对。
+    if (p.budget !== undefined) patch.budget = validateBudgetPatch(d, dot.budget, p.budget);
     const next = setDot(d, p.dotId, patch);
     // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
     const changes: string[] = [];
@@ -231,6 +273,11 @@ export const dotHandlers: H = {
   "dot.pause"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
+    // 花费上限的暂停（新原因 monthly_cost、total_cost，或者带周期的）整条交给 C 块（m5-spec 6.5、第 14 节"文件冲突"）。
+    if (isBudgetPause(p)) {
+      budgetOnPause(d, dot, p);
+      return;
+    }
     if (dot.status === "paused") {
       // 已经暂停：你暂停的保持原因；DotRuntime 的自动暂停不覆盖。
       d.put("dots", dot);
@@ -238,14 +285,19 @@ export const dotHandlers: H = {
     }
     noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason }));
     if (p.reason !== "user") {
-      const why = { runaway_tool_calls: "这一批工具调用次数超过上限", runaway_model_requests: "这一批模型请求次数超过上限", daily_cost: "今天的花费达到上限" }[p.reason];
-      notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${why}（失控保护，3.7）。检查对话后可以恢复。`, { dotId: dot.id });
+      notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
     }
     d.result = { dotId: dot.id, status: "paused" };
   },
 
   "dot.resume"(d, cmd) {
-    const dot = must(d, "dots", cmd.body.payload.dotId, "Dot");
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    // 放行（overCap）、因花费上限暂停的恢复（pausedPeriod）整条交给 C 块（m5-spec 6.6、第 14 节"文件冲突"）。
+    if (isBudgetResume(dot, p)) {
+      budgetOnResume(d, dot, p);
+      return;
+    }
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
     noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null }));
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
@@ -297,6 +349,8 @@ export const dotHandlers: H = {
       seedCount: 0,
       contextTokensEstimated: false,
       compactFailures: 0,
+      // 里程碑 5（m5-spec 2.2）：API 大脑的初值；外部大脑由 A 块改写。
+      ...newSessionBrainFields(),
     });
     // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
     const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
@@ -383,6 +437,8 @@ export const dotHandlers: H = {
         errorMessage: null,
         // 这一轮的用途（m3-spec 7.11）。
         purpose: p.purpose,
+        // 花费来源（m5-spec 2.15、6.1）。
+        costSource: p.costSource ?? null,
       });
       // purpose 不是 batch 的（存记忆那一轮、摘要那一轮）不改状态（m3-spec 7.14 第 4 条）。
       if (p.purpose === "batch" && dot.status === "idle") setDot(d, dot.id, { status: "running" });
@@ -464,5 +520,14 @@ export const dotHandlers: H = {
       data: { name, charter: p.charter, projectIds: p.projectIds, reason: p.reason },
     });
     d.result = { requestId: req.id };
+  },
+
+  // ---- 里程碑 5（m5-spec 2.2、2.11、13.1）：外部大脑的会话绑定和上下文读数。A 块。 ----
+  "dot.session.bind"() {
+    notImplemented("dot.session.bind（A 块，core/src/handlers/dot.ts）");
+  },
+
+  "dot.session.usage"() {
+    notImplemented("dot.session.usage（A 块，core/src/handlers/dot.ts）");
   },
 };

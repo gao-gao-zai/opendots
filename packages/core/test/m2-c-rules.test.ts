@@ -2,7 +2,7 @@
 // C 块：按事件算的规则检查（m2-spec 5.4）——同一个错误反复出现、同一条命令连跑、连续失败的轮次，
 // 同一步派了太多 Agent 的提醒，以及过了截止时间、一直没接受两条看门狗规则。
 import { describe, expect, it } from "vitest";
-import { ids } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, ids } from "@opendots/contracts";
 import { Draft } from "../src/draft.ts";
 import { CoreSim, MODEL, boot, deliveries, endTurn, report, setup, spawn } from "./regress/helpers.ts";
 
@@ -110,7 +110,7 @@ describe("C 块：同一条命令连跑（command_loop）", () => {
     const a = startAgent(s, dotId, rootWs);
     const turnId = s.get("agents", a).currentTurnId!;
     for (let i = 0; i < 3; i++) cmd(s, a, "pnpm test");
-    item(s, a, "tool_call", { tool: { server: "opendots", name: "submit_report" } });
+    item(s, a, "tool_call", { tool: { server: AGENT_MCP_SERVER_NAME, name: "submit_report" } });
     item(s, a, "tool_call", { status: "in_progress", tool: { server: "docs", name: "lookup" } }, "itm:codex:x:docs");
     item(s, a, "tool_call", { status: "completed", tool: { server: "docs", name: "lookup" } }, "itm:codex:x:docs");
     expect(s.get("agentTurns", turnId).toolCalls).toBe(4);

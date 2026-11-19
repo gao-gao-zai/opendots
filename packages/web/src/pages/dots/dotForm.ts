@@ -53,15 +53,17 @@ export function formFromProposal(p: DotProposal, requestId: string, base: DotFor
 }
 
 export function formFromDot(dot: Dot): DotFormState {
+  // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1）：模型几项留空，大脑的表单归 F 块。
+  const model = dot.model;
   return {
     name: dot.name,
     charter: dot.charter,
-    provider: dot.model.provider,
-    modelId: dot.model.modelId,
-    reasoning: dot.model.reasoning ?? "",
-    baseUrl: dot.model.baseUrl ?? "",
-    apiKeySecret: dot.model.apiKeySecret ?? "",
-    contextWindow: dot.model.contextWindow,
+    provider: model?.provider ?? EMPTY_DOT_FORM.provider,
+    modelId: model?.modelId ?? "",
+    reasoning: model?.reasoning ?? "",
+    baseUrl: model?.baseUrl ?? "",
+    apiKeySecret: model?.apiKeySecret ?? "",
+    contextWindow: model?.contextWindow ?? null,
     projectIds: [...dot.projectIds],
     permissionCeiling: dot.permissionCeiling,
     orchestrationGuide: dot.orchestrationGuide ?? "",
@@ -155,6 +157,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const m = modelOf(f);
   const old = dot.model;
   if (
+    old === null ||
     m.provider !== old.provider ||
     m.modelId !== old.modelId ||
     m.reasoning !== old.reasoning ||

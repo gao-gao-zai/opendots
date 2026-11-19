@@ -3,6 +3,7 @@
 // 以及里程碑 2 你直接管的 Agent：新建、交给 Dot 接管、归档（m2-spec 第 6 节）。
 import {
   AGENT_HOLDS_SLOT,
+  AGENT_MCP_SERVER_NAME,
   CODEX_RUNTIME_ID,
   DOT_WORK_MIN_TOOLSET,
   PRESET_LABEL,
@@ -96,6 +97,9 @@ export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
   const base = {
     accountId: accountIdFor(runtimeId),
     driver: "codex",
+    // 里程碑 5（m5-spec 5.10 第 1 点）：新 Agent 的会话都是新开的，用新的汇报服务名。createdViaTokenId 由 D 块按调用方填。
+    reportServerName: AGENT_MCP_SERVER_NAME,
+    createdViaTokenId: null,
     status: "queued",
     nativeThreadId: null,
     generation: 0,

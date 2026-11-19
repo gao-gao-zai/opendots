@@ -284,7 +284,11 @@ describe("里程碑 3 验收脚本的干跑", () => {
     expect(report.stepUsage[STEP.first].modelRequests).toBeGreaterThan(0);
     expect(report.settings.compaction).toMatchObject({ keepRecentTokens: 2000, maxPerHour: 10 });
     expect(report.settings.runaway.dailyCostUsd).toBe(0.3);
-    expect(report.dots.find((d: { role: string }) => d.role === "specialist")).toMatchObject({ status: "context_full", model: { contextWindow: 60_000 } });
+    // 小窗口按系统提示词自动选（autoSmallWindow，至少 6 万）：工具集第 5 版多了工具，系统提示词变长，窗口跟着变，这里只看取法
+    const specReport = report.dots.find((d: { role: string }) => d.role === "specialist") as { status: string; model: { contextWindow: number } };
+    expect(specReport.status).toBe("context_full");
+    expect(specReport.model.contextWindow).toBeGreaterThanOrEqual(60_000);
+    expect(specReport.model.contextWindow % 10_000).toBe(0);
     expect(report.notifications.map((n: { kind: string }) => n.kind)).toEqual(expect.arrayContaining(["user_profile_changed", "context_full"]));
     expect(report.totals.costUsd).toBeLessThan(0.5);
     // m3-spec 第 12 节：第 8 项（复制过去的思考内容）、第 9 项（第 3 步 user 角色、第 4 步换模型后 system 角色）都测到了，第 7 项有样本

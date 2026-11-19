@@ -142,7 +142,7 @@ export function translateItem(agentId: string, item: ThreadItem, phase: "started
     case "contextCompaction":
       return { ...baseItem(agentId, item.id, "compaction", phaseStatus(phase)), text: phase === "completed" ? "上下文已压缩" : "正在压缩上下文" };
     // MCP 工具、动态工具、联网搜索都翻成 tool_call（m2-spec 2.2），按条目算工具调用次数（5.2）。
-    // OpenDots 自己注入的报告服务（submit_report）照样记成条目，server 就是注入时的名字 opendots，平台据此不计数。
+    // OpenDots 自己注入的报告服务（submit_report）照样记成条目，server 就是注入时的名字（Agent.reportServerName：M5 起新会话 opendots_agent，老会话 opendots，m5-spec 5.10），平台据此不计数。
     case "mcpToolCall": {
       const status: ItemStatus = item.status === "inProgress" ? "in_progress" : item.status;
       const err = item.error ? `：${item.error.message}` : "";

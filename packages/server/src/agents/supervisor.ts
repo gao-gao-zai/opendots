@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CODEX_RUNTIME_ID,
+  AGENT_MCP_SERVER_NAME,
   ids,
   type Agent,
   type AgentEvent,
@@ -26,10 +27,11 @@ import { ensureAgentStateDir } from "./dirs.ts";
  * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
  * 不预设有 Dot（m2-spec 6.3）：你直接建的 Agent 也用这一份；它开线程时下发、恢复会话时重发（D-162），
  * 按归属切换的话交接前后就不一致了。M1 留下的 Agent 恢复会话时照样换成这一份。
+ * 写的是新会话的汇报服务名 opendots_agent（m5-spec 5.10 第 1 点）；M5 之前开始的会话见 developerInstructionsFor。
  */
 export const DEVELOPER_INSTRUCTIONS = [
   "你在 OpenDots 平台里工作，任务由安排你工作的人（Dot 或用户）交给你。",
-  "每一轮工作结束前，必须调用 MCP 服务 opendots 的工具 submit_report 交回汇报：状态（done / partial / blocked / failed）、做了什么、改动在哪里、遗留问题、需要别人决定的事。",
+  `每一轮工作结束前，必须调用 MCP 服务 ${AGENT_MCP_SERVER_NAME} 的工具 submit_report 交回汇报：状态（done / partial / blocked / failed）、做了什么、改动在哪里、遗留问题、需要别人决定的事。`,
   "不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。",
   "只改和任务有关的文件。遇到需要别人决定的问题，可以提问，或者写进汇报的“需要别人决定的事”。",
 ].join("\n");
@@ -40,10 +42,14 @@ const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
 /**
  * 按智能体的种类和能力给开发者指令（m4-spec 5.5、6.2）：Codex 的就是 DEVELOPER_INSTRUCTIONS，一字不改；
  * 不支持 MCP 的，汇报改成按格式写最后一条回复；Claude 不读配置文件，另加一句先读 CLAUDE.md。
+ * serverName 是这个会话注入的汇报服务名（Agent.reportServerName，m5-spec 5.10 第 1 点）：新会话是 opendots_agent；
+ * M5 之前开始的会话是 opendots，只把服务名换回去，指令和 M5 之前一字不差。
  */
-export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean): string {
-  if (kind === "codex" && supportsMcp) return DEVELOPER_INSTRUCTIONS;
-  const lines = DEVELOPER_INSTRUCTIONS.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
+export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME): string {
+  const base =
+    serverName === AGENT_MCP_SERVER_NAME ? DEVELOPER_INSTRUCTIONS : DEVELOPER_INSTRUCTIONS.replace(`MCP 服务 ${AGENT_MCP_SERVER_NAME} 的`, `MCP 服务 ${serverName} 的`);
+  if (kind === "codex" && supportsMcp) return base;
+  const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
   return lines.join("\n");
 }
@@ -263,8 +269,9 @@ export class AgentSupervisor {
         preset: a.preset,
         network: a.network,
         denyRead: this.deps.denyRead(),
-        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false),
-        mcpServers: [{ name: "opendots", url: this.deps.mcp.url(), bearerToken: token }],
+        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName),
+        // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
+        mcpServers: [{ name: a.reportServerName, url: this.deps.mcp.url(), bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
         ...extra,
         ...(driver.kind !== "codex" && !resume && sessionId ? { sessionId } : {}),

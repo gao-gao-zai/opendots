@@ -43,6 +43,8 @@ export const MUTATING_TOOLS = [
   "memory_update",
   "memory_delete",
   "user_profile_update",
+  // 里程碑 5（m5-spec 7.3）：两种 Dot 都有
+  "schedule_request",
 ] as const satisfies readonly DotToolName[];
 export type MutatingTool = (typeof MUTATING_TOOLS)[number];
 
@@ -456,8 +458,42 @@ function commandOf(
       // 总 Dot 没有"确认档案"的例外，也不带 baseRev（m3-spec 5.3、5.4）。
       return { type: "user_profile.update", payload: { body: clean(p.body), reason: clean(p.reason), by: "dot" } };
     }
+    // ---- 里程碑 5：定时任务的申请和撤销（m5-spec 7.3）。dotId 一律是调用方（D-63）；时间、时区、间隔、数量的核对在决策函数里（C 块） ----
+    case "schedule_request": {
+      // 两种身份是同一份定义，按专业 Dot 的表解析。
+      const p = parseToolParams("specialist", name, raw);
+      if (p.action === "cancel") {
+        const scheduleId = optId(p.scheduleId);
+        const requestId = optId(p.requestId);
+        if ((scheduleId === null) === (requestId === null)) throw new Error(SCHEDULE_CANCEL_FORMAT);
+        return {
+          type: "schedule.cancel",
+          payload: { dotId, ...(scheduleId !== null ? { scheduleId } : {}), ...(requestId !== null ? { requestId } : {}), reason: p.reason },
+        };
+      }
+      if (isBlank(p.title) || isBlank(p.instruction) || !p.schedule) throw new Error(SCHEDULE_CREATE_FORMAT);
+      const timezone = optText(p.timezone);
+      return {
+        type: "schedule.request",
+        payload: {
+          dotId,
+          title: p.title!,
+          instruction: p.instruction!,
+          schedule: p.schedule,
+          ...(timezone !== undefined ? { timezone } : {}),
+          catchUp: p.catchUp ?? "once",
+          reason: p.reason,
+        },
+      };
+    }
   }
 }
+
+/** schedule_request 缺参数时的拒绝（m5-spec 7.3"写明正确格式"）。 */
+const SCHEDULE_CREATE_FORMAT =
+  "action=create 要给 title、instruction、schedule。schedule 三种写法：{kind: \"once\", at: \"2026-12-01T09:00\"}、" +
+  "{kind: \"interval\", everyMinutes: 120}、{kind: \"daily\", times: [\"09:00\"], weekdays: [1, 2, 3, 4, 5]}";
+const SCHEDULE_CANCEL_FORMAT = "action=cancel 要给 scheduleId（sch_ 开头）或 requestId（req_ 开头），只给一个";
 
 // ---------- 改状态工具的结果文字 ----------
 

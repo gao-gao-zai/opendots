@@ -2,9 +2,11 @@
 // 看门狗的规则（m1-spec 5.6）：纯函数，读读模型和内存里的最后活动时间，算出这一次要提交的 watchdog.fire。
 // 去重靠命令编号（5.2）：编号里带对象版本，同一个状态只触发一次；审批提醒再带提醒序号，按间隔重复。
 // 里程碑 2 加了模型巡检、截止时间、一直没接受三条（m2-spec 5.2、5.4），要读整份设置和 Dot、任务单。
+// 里程碑 5 加定时任务到点、花费周期翻过（C 块，m5-spec 7.4、6.6）和令牌快到期（D 块，rules-api-token.ts，5.11）：骨架只留入口。
 import { WORK_ORDER_TERMINAL, WorkOrderStatus, ids, type Agent, type Command, type CommandPayload, type Settings } from "@opendots/contracts";
 import { patrolDueAt, type StateView } from "@opendots/core";
 import type { ActivityTracker } from "../types.ts";
+import { apiTokenFires } from "./rules-api-token.ts";
 
 export type WatchdogFire = CommandPayload<"watchdog.fire">;
 export type WatchdogRule = WatchdogFire["rule"];
@@ -81,6 +83,22 @@ function workOrderFires(view: WatchdogView, input: WatchdogInput, fire: (f: Watc
   }
 }
 
+/**
+ * 定时任务到点（m5-spec 7.4）：status 为 active 且 nextRunAt 不晚于现在的，提交 {rule: "schedule_due", objectId: schId, version: seq}。
+ * C 块实现；骨架什么也不发。
+ */
+function scheduleFires(_view: WatchdogView, _input: WatchdogInput, _fire: (f: WatchdogFire) => void): void {
+  // C 块实现。
+}
+
+/**
+ * 花费周期翻过（m5-spec 6.6）：因月、日上限暂停的 Dot 到了新周期、过期的放行，提交 {rule: "budget_period"}。
+ * C 块实现；骨架什么也不发。
+ */
+function budgetPeriodFires(_view: WatchdogView, _input: WatchdogInput, _fire: (f: WatchdogFire) => void): void {
+  // C 块实现。
+}
+
 export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): WatchdogFire[] {
   const { nowMs } = input;
   const s = input.settings.watchdog;
@@ -142,6 +160,10 @@ export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): Watc
 
   patrolFires(view, input, (f) => out.push(f));
   workOrderFires(view, input, (f) => out.push(f));
+  // 里程碑 5（m5-spec 第 14 节"文件冲突"）
+  scheduleFires(view, input, (f) => out.push(f));
+  budgetPeriodFires(view, input, (f) => out.push(f));
+  apiTokenFires(view, input, (f) => out.push(f));
   return out;
 }
 
