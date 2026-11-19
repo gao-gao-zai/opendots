@@ -767,9 +767,9 @@ export class ExternalDotRuntime {
         return;
       }
       if (caps.steerSources === "user") {
-        const now = deliveries.filter((d) => d.source === "user");
-        if (now.length < deliveries.length) this.holdUntilTurnEnd = true;
-        deliveries = now;
+        // 不收的来源（Agent 汇报等）留在 pending，这一轮结束时 onTurnEnded 的 pump 作为新的一轮发；不设 holdUntilTurnEnd，
+        // 你随后的消息照样插进这一轮（2.8 的表只让 steerSources 不含的来源等这一轮结束；场景 123b）。
+        deliveries = deliveries.filter((d) => d.source === "user");
       }
       if (deliveries.length === 0 && !reseedNow) return;
     }
