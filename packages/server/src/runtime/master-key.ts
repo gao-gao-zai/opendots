@@ -202,7 +202,7 @@ function isSameFile(a: string, b: string): boolean {
   }
 }
 
-function fsyncDir(dir: string): void {
+export function fsyncDir(dir: string): void {
   try {
     const dfd = openSync(dir, "r");
     try {
