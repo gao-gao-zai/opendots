@@ -3,6 +3,8 @@
 // testkit/src/fake-claude-runner.ts）的场景、启用内置 Claude 条目、建一个 Claude 大脑的 Dot、发消息、连假 runner 的脚本一起等停下来。
 // 假 runner 后面是真的 adapter-claude Dot 驱动、server 的启动参数（runtimes/claude-dot.ts）、真的 ExternalDotRuntime、
 // 真的 /dot-mcp、核心、库。不调模型、不连外网、不碰 ~/.claude：假 runner 只连 127.0.0.1 上的平台。
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { CLAUDE_RUNTIME_ID, type DotMessage, type DotSession } from "@opendots/contracts";
 import type { OpenDotsOptions } from "@opendots/server";
 import { FakeClaudeRunner, ManualClock, Scenario, type FakeClaudeDotSession, type FakeClaudeRunnerOptions, type ScenarioOptions } from "../src/index.ts";
@@ -57,12 +59,19 @@ export async function claudeDotScenario(o: ClaudeDotScenarioOptions = {}): Promi
   }
 }
 
+/** 订阅登录的条目的配置目录（场景的临时目录里，不碰 ~/.claude）。 */
+export function subscriptionConfigDir(sc: Scenario): string {
+  return join(sc.root, "claude-subscription");
+}
+
 /** 你启用内置的 Claude 条目：API 密钥经代理（默认），或者订阅登录（配置目录在场景的临时目录里）。启用后检测一次，走假 runner。 */
 export async function enableClaudeRuntime(sc: Scenario, fake: FakeClaudeRunner, subscription = false): Promise<void> {
   if (subscription) {
+    const configDir = subscriptionConfigDir(sc);
+    mkdirSync(configDir, { recursive: true });
     await sc.run("user", {
       type: "runtime.update",
-      payload: { runtimeId: CLAUDE_RUNTIME_ID, enabled: true, claude: { auth: "subscription", configDir: `${sc.dataDir}-claude-config`, executable: null }, modelApi: null },
+      payload: { runtimeId: CLAUDE_RUNTIME_ID, enabled: true, claude: { auth: "subscription", configDir, executable: null }, modelApi: null },
     });
   } else {
     await sc.putSecret(ANTHROPIC_SECRET, ANTHROPIC_KEY);
