@@ -41,7 +41,6 @@ import {
   type DotCompaction,
   type DotMessage,
   type DotPauseReason,
-  type DotRole,
   type DotSession,
   type DotStatus,
   type DotTurnPurpose,
@@ -49,7 +48,6 @@ import {
 } from "@opendots/contracts";
 import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderBatch, type BoardExtra, type CapHit } from "@opendots/core";
 import { compactionTriggerOf, windowOfModel } from "../http/memory-reads.ts";
-import { readInfoResultText } from "../info/files.ts";
 import { cleanText } from "../info/scan.ts";
 import {
   collectUserMessages,
@@ -65,14 +63,10 @@ import { generateSerializedSummary } from "./compaction/summarize-serialized.ts"
 import { buildBatchMessage, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSessionContent } from "./prompt.ts";
-import { runReadTool } from "./read-tools.ts";
-import type { ReadToolContext } from "./read-tools.ts";
+import { dispatchDotTool, stableStringify, type DotToolDeps } from "./tool-dispatch.ts";
 import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
 import {
-  MEMO_TOOLS,
-  NO_CHANGE_TEXT,
   buildAgentTools,
-  isDotTool,
   isMutatingTool,
   prepareToolCommand,
   toolErrorText,
@@ -259,19 +253,6 @@ interface FlushRun {
 
 /** 压缩的一步做完了怎么办：接着看下一步、等清除泄露内容做完再来、整个结束。 */
 type StepOutcome = "next" | "suspended" | "done";
-
-function stableStringify(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
-  if (v && typeof v === "object") {
-    const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "null";
-}
 
 function sameModel(a: ModelRef | null, b: ModelRef): boolean {
   return a !== null && stableStringify(a) === stableStringify(b);
@@ -1685,50 +1666,39 @@ export class DotRuntime {
     const session = this.session;
     const dot = this.dot();
     if (gen !== this.gen || !session || !dot) throw new Error("运行已中止，这个调用没有执行");
-    // 按调用方的身份查工具表（m2-spec 3.1）。M1 留下的 Dot 没有 role，一律是专业 Dot。
-    const role = dot.role ?? "specialist";
-    if (!isDotTool(role, name)) throw new Error(`没有工具 ${name}`);
-    if (isMutatingTool(name)) {
-      if (!pos) throw new Error("内部错误：找不到这个工具调用的位置，没有执行");
-      const { body, redactions, knownSecrets } = prepareToolCommand(name, this.dotId, params, this.deps.redactText ? { redactText: this.deps.redactText } : {});
-      // 命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。同一编号再提交命中回执。
-      const out = await this.submit(ids.dotToolCommand(session.id, pos.ordinal, pos.index), "dot", body);
-      if (out.status === "rejected") throw new Error(out.message);
-      return toolResultText(name, out.result, body, redactions, knownSecrets);
-    }
-    let text: string;
-    if (MEMO_TOOLS.includes(name)) {
-      const key = `${name}\0${stableStringify(params)}`;
-      const seq = this.changeSeq;
-      if (this.memo.get(key) === seq) text = NO_CHANGE_TEXT;
-      else {
-        text = await this.runRead(role, name, params, dot, session);
-        this.memo.set(key, seq);
-      }
-    } else text = await this.runRead(role, name, params, dot, session);
-    // memory_view 读到了（出错的已经抛出去了）：这一轮记一次使用（m3-spec 4.6）。"没有变化"也算：它在这一轮又用了这条。
-    if (name === "memory_view") {
-      const memoryId = (params as { memoryId?: unknown } | null)?.memoryId;
-      if (typeof memoryId === "string") this.noteMemoryUsed(memoryId);
-    }
-    return text;
+    // 共用的工具执行（m5-spec 2.6）。按调用方的身份查工具表（m2-spec 3.1）。M1 留下的 Dot 没有 role，一律是专业 Dot。
+    // 门控（存记忆、失控计数）在 beforeToolCall 里判过了。命令编号由平台生成：会话编号 + 消息序号 + 调用序号（3.6、D-163）。
+    const out = await dispatchDotTool(
+      {
+        deps: this.toolDeps,
+        dot,
+        session,
+        role: dot.role ?? "specialist",
+        commandId: () => (pos ? ids.dotToolCommand(session.id, pos.ordinal, pos.index) : null),
+        memo: { map: this.memo, seq: () => this.changeSeq },
+        onMemoryUsed: (memoryId) => this.noteMemoryUsed(memoryId),
+      },
+      name,
+      params,
+    );
+    // 出错的文字已经转义过（toolErrorText），execTool 再转义一次不变。
+    if (out.isError) throw new Error(out.text);
+    return out.text;
   }
 
-  /** 查询工具：转调 read-tools.ts 的 runReadTool，两种身份都走这里；工具表和参数按身份核对（m2-spec 3.1、3.2）。 */
-  private async runRead(role: DotRole, name: string, params: unknown, dot: Dot, session: DotSession): Promise<string> {
-    const ctx: ReadToolContext = {
-      store: this.deps.store,
-      dot,
-      role,
-      nonce: session.nonce,
-      nowMs: this.deps.clock.nowMs(),
-      workspaceRead: this.deps.workspaceRead,
-      docDiff: this.deps.docDiff,
-      readTextFile: this.deps.readTextFile,
+  /** 工具执行的依赖（tool-dispatch.ts）：改动类工具以 actor=dot 提交。 */
+  private get toolDeps(): DotToolDeps {
+    const d = this.deps;
+    return {
+      store: d.store,
+      clock: d.clock,
+      workspaceRead: d.workspaceRead,
+      docDiff: d.docDiff,
+      readTextFile: d.readTextFile,
+      ...(d.dataDir !== undefined ? { dataDir: d.dataDir } : {}),
+      ...(d.redactText ? { redactText: d.redactText } : {}),
+      submit: (commandId, body) => this.submit(commandId, "dot", body),
     };
-    const dataDir = this.deps.dataDir;
-    if (dataDir !== undefined) ctx.readInfoResult = (infoTaskId) => readInfoResultText(dataDir, infoTaskId);
-    return runReadTool(ctx, name, params);
   }
 
   // ================= 压缩（m3-spec 第 7 节） =================
