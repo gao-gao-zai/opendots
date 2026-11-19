@@ -24,7 +24,8 @@ class Fail {
   }
 }
 
-type Handlers = Record<string, (params: Record<string, unknown>) => unknown>;
+/** later：在这个请求的响应之后再推一帧（推通知用）。 */
+type Handlers = Record<string, (params: Record<string, unknown>, later: (frame: unknown) => void) => unknown>;
 
 /** 进程内的假 `codex app-server`：记下我们发的帧，按方法名回结果（下一拍回，接近真实的 IO）；测试可以直接推通知和服务端请求。 */
 function fakeCodex(handlers: Handlers) {
@@ -45,7 +46,9 @@ function fakeCodex(handlers: Handlers) {
         sent.push(f);
         if (typeof f.method !== "string" || f.id === undefined) continue;
         const h = handlers[f.method];
-        const r = h ? h(f.params ?? {}) : new Fail(`假 app-server 没有 ${f.method}`);
+        // 处理函数里排的帧要晚于响应：响应在下一拍，它们在下下拍。
+        const later = (frame: unknown) => setImmediate(() => setImmediate(() => push(frame)));
+        const r = h ? h(f.params ?? {}, later) : new Fail(`假 app-server 没有 ${f.method}`);
         setImmediate(() => push(r instanceof Fail ? { id: f.id, error: { code: -32000, message: r.message, data: r.data } } : { id: f.id, result: r }));
       }
     },
@@ -299,5 +302,61 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
     t.codex.stderr("note\npanic: boom\n");
     t.codex.exit(101);
     await expect.poll(() => t.events.at(-1)).toEqual({ type: "exited", code: 101, reason: "panic: boom" });
+  });
+  it("OpenDots 让它压缩：thread/compact/start，那一轮的压缩记 by=opendots（压缩前是上一个真实读数、压缩后是估计的）；对方自己在一轮里压缩记 by=brain", async () => {
+    let turns = 0;
+    const t = await opened({ "turn/start": () => ({ turn: { id: `turn_${++turns}` } }), "thread/compact/start": () => ({}) });
+    const kinds = () => t.events.map((e) => (e.type === "item" ? `item:${e.item.kind}` : e.type));
+    await t.session.deliver("一", "turn");
+    t.n("thread/tokenUsage/updated", usage(30_000, 30_200));
+    t.n("turn/completed", { turn: { id: "turn_1", status: "completed", error: null, items: [] } });
+    t.events.splice(0);
+    await t.session.compact("要求", "补发");
+    expect(t.codex.request("thread/compact/start").params).toEqual({ threadId: "thr_1" });
+    t.n("turn/started", { turn: { id: "turn_c" } });
+    t.n("item/started", { turnId: "turn_c", item: { type: "contextCompaction", id: "cc1" } });
+    t.n("thread/tokenUsage/updated", { ...usage(0, 9_000), turnId: "turn_c" });
+    t.n("item/completed", { turnId: "turn_c", item: { type: "contextCompaction", id: "cc1" } });
+    t.n("turn/completed", { turn: { id: "turn_c", status: "completed", error: null, items: [] } });
+    expect(kinds()).toEqual(["turn.started", "usage", "item:compaction", "compaction", "turn.ended"]);
+    expect(t.events[1]).toMatchObject({ type: "usage", quality: "estimate", contextTokens: 9_000, inputTokens: null });
+    expect(t.events[3]).toEqual({ type: "compaction", by: "opendots", ok: true, preTokens: 30_200, postTokensEstimate: 9_000 });
+    t.events.splice(0);
+    await t.session.deliver("二", "turn");
+    t.n("item/started", { turnId: "turn_2", item: { type: "contextCompaction", id: "cc2" } });
+    t.n("item/completed", { turnId: "turn_2", item: { type: "contextCompaction", id: "cc2" } });
+    expect(t.events.find((e) => e.type === "compaction")).toMatchObject({ by: "brain", ok: true });
+  });
+
+  it("对账：userMessages 翻页读出线程里的全部用户消息", async () => {
+    const t = await opened({
+      "thread/turns/list": (p) =>
+        p.cursor === null
+          ? { data: [{ id: "t1", items: [{ type: "userMessage", id: "u1", content: [{ type: "text", text: "一" }, { type: "text", text: "二" }] }, { type: "agentMessage", id: "a1", text: "好" }] }], nextCursor: "c2" }
+          : { data: [{ id: "t2", items: [{ type: "userMessage", id: "u2", content: [{ type: "text", text: "三" }] }] }], nextCursor: null },
+    });
+    expect(await t.session.userMessages!()).toEqual(["一\n二", "三"]);
+    expect(t.codex.sent.filter((f) => f.method === "thread/turns/list").map((f) => f.params!.cursor)).toEqual([null, "c2"]);
+  });
+
+  it("一次性摘要（3.9）：临时线程 ephemeral、不挂 OpenDots 的 MCP，自检 MCP 全关，返回最后一段文字，结束后退订临时线程", async () => {
+    const t = await opened({
+      "thread/start": (p) => (p.ephemeral ? THREAD("thr_tmp") : THREAD("thr_1")),
+      "mcpServerStatus/list": (p) => (p.threadId === "thr_tmp" ? { data: [status("github", "disabled")], nextCursor: null } : STATUSES),
+      "turn/start": (p, later) => {
+        if (p.threadId !== "thr_tmp") return { turn: { id: "turn_1" } };
+        later({ method: "item/completed", params: { threadId: "thr_tmp", turnId: "turn_s", item: { type: "agentMessage", id: "a1", text: "摘要正文" } } });
+        later({ method: "turn/completed", params: { threadId: "thr_tmp", turn: { id: "turn_s", status: "completed", error: null, items: [] } } });
+        return { turn: { id: "turn_s" } };
+      },
+    });
+    expect(await t.session.summarize({ systemPrompt: "SUMMARY", prompt: "请总结", model: null, effort: null })).toBe("摘要正文");
+    const start = t.codex.sent.filter((f) => f.method === "thread/start").at(-1)!;
+    expect(start.params).toMatchObject({ ephemeral: true, developerInstructions: "SUMMARY" });
+    expect(start.params!.config).toMatchObject({ mcp_servers: { github: { enabled: false } } });
+    expect(start.params!.config).not.toHaveProperty("mcp_servers.opendots_dot");
+    expect(t.codex.sent.filter((f) => f.method === "thread/unsubscribe").map((f) => f.params!.threadId)).toEqual(["thr_tmp"]);
+    // 临时线程里的事不推给运行时。
+    expect(t.events).toEqual([]);
   });
 });
