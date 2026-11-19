@@ -115,10 +115,12 @@ describe("条目能不能承载 Dot（第 11.2 节）", () => {
     expect(brainRuntimeReason(runtime({ status: { ...runtime().status, state: "needs_auth" } }))).toBe("没登录");
     expect(brainRuntimeReason(runtime({ status: { ...runtime().status, state: "error", message: "启动失败" } }))).toBe("出错：启动失败");
   });
-  it("Codex 的 dotToolCheck 不过、没核对过都不行（第 16 节第 23 题没选退路）；Claude 不看它", () => {
+  it("Codex 的 dotToolCheck 不过、没核对过、核对的版本不对都不行；不过的写要勾退路才能选（D-308）；Claude 不看它", () => {
     const st = runtime().status;
     const failed = runtime({ status: { ...st, dotToolCheck: { ...st.dotToolCheck!, ok: false, message: "多出了 shell 工具" } } });
-    expect(brainRuntimeReason(failed)).toBe("自带工具关不干净：多出了 shell 工具");
+    expect(brainRuntimeReason(failed)).toBe("自带工具关不干净：多出了 shell 工具。勾上下面的“我知道它可能执行只读命令”才能选");
+    expect(brainRuntimeReason(failed, true)).toBeNull();
+    expect(brainRuntimeReason(runtime({ status: { ...st, version: "0.170.0" } }))).toContain("还没核对过");
     expect(brainRuntimeReason(runtime({ status: { ...st, dotToolCheck: null } }))).toContain("还没核对过");
     expect(brainRuntimeReason(runtime({ id: "rt:claude", kind: "claude", status: { ...st, dotToolCheck: null } }))).toBeNull();
   });
@@ -129,7 +131,7 @@ describe("条目能不能承载 Dot（第 11.2 节）", () => {
       runtime({ id: "rt:acp", kind: "acp", name: "dsh" }),
     ];
     expect(brainRuntimeOptions(list, "codex").map((o) => o.id)).toEqual(["rt:codex"]);
-    expect(brainRuntimeOptions(list, "claude")).toEqual([{ id: "rt:claude", name: "Claude Code", reason: null, subscription: true }]);
+    expect(brainRuntimeOptions(list, "claude")).toEqual([{ id: "rt:claude", name: "Claude Code", reason: null, subscription: true, fallback: false }]);
     expect(brainRuntimeOptions(undefined, "codex")).toEqual([]);
   });
 });

@@ -139,6 +139,24 @@ export function brainChanged(dot: Dot, f: DotFormState): boolean {
   return !sameBrain(brainOfDot(dot), brainOf(f));
 }
 
+/**
+ * 这次改动要不要接替（新开会话、生成摘要接上，m5-spec 2.1；和 core 的 brainNeedsHandover 一致）：种类、条目、外部大脑的模型或强度变了要；
+ * 只改上下文窗口覆盖、退路的勾选不要。网页只在要接替时弹确认框。
+ */
+export function brainNeedsHandover(dot: Dot, f: DotFormState): boolean {
+  const a = brainOfDot(dot);
+  const b = brainOf(f);
+  if (a.kind !== b.kind) return true;
+  if (a.kind === "api" || b.kind === "api") return false;
+  return a.runtimeId !== b.runtimeId || a.model !== b.model || a.effort !== b.effort;
+}
+
+/** 这个 Dot 勾着 D-308 的退路（"我知道它可能执行只读命令"）。 */
+export function dotReadOnlyAck(dot: Pick<Dot, "brain"> | null | undefined): boolean {
+  const b = dot ? brainOfDot(dot) : null;
+  return !!b && b.kind === "codex" && b.readOnlyCommandsAck;
+}
+
 const orNull = (s: string): string | null => (s.trim() ? s.trim() : null);
 
 function modelOf(f: DotFormState) {

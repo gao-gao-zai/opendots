@@ -13,7 +13,7 @@ import { ErrorBox, Fold, Loading } from "../../components/ui.tsx";
 import { brainText } from "../../i18n/zh.ts";
 import { formatTokens } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
-import { GUARANTEE_TEXT, brainProcessLine, brainVersion, selfCheckText, toolCheckText, usageQualityText } from "./brainCard.ts";
+import { GUARANTEE_TEXT, brainProcessLine, brainVersion, fallbackModeText, selfCheckText, toolCheckText, usageQualityText } from "./brainCard.ts";
 import { brainOfDot } from "./dotForm.ts";
 import { friendlyTime } from "./time.ts";
 
@@ -44,6 +44,11 @@ function LabelTable({ labels }: { labels: readonly BrainLabel[] }) {
   );
 }
 
+/** 勾了退路、条目核对没过：一开会话就是退路模式（A 块的 inReadOnlyFallback）。 */
+function dotAck(v: DotBrainView): boolean {
+  return v.brain.kind === "codex" && v.brain.readOnlyCommandsAck && !!v.dotToolCheck && !v.dotToolCheck.ok;
+}
+
 function BrainBody({ v }: { v: DotBrainView }) {
   const proc = brainProcessLine(v);
   const self = selfCheckText(v.selfCheck);
@@ -59,6 +64,7 @@ function BrainBody({ v }: { v: DotBrainView }) {
         items={[
           ["进程", <StatusDot key="p" kind={proc.tone} label={proc.text} />],
           ["版本", version ? `${kindName} ${version}` : "还不知道（进程起来后读到）"],
+          (v.readOnlyFallback || dotAck(v)) && ["模式", <span key="m" className="brain-bad">{fallbackModeText(v.readOnlyFallback === true)}</span>],
           v.runtime && [
             "条目",
             <a key="rt" className="link" href={links.settings("runtimes", v.runtime.id)}>

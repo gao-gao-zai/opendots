@@ -24,11 +24,13 @@ import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
 import { brainText, dotRole, preset as presetLabel, presetMeaning } from "../../i18n/zh.ts";
 import { CreateFooter, SaveFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
-import { brainEffortOptions, brainModelOptions, brainRuntimeOptions } from "./brainForm.ts";
+import { brainEffortOptions, brainModelOptions, brainRuntimeHint, brainRuntimeOptions } from "./brainForm.ts";
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
   brainChanged,
+  brainNeedsHandover,
+  dotReadOnlyAck,
   dotCreateBody,
   dotFormIssues,
   dotUpdateBody,
@@ -77,20 +79,26 @@ function BrainSection({
   update,
   runtimes,
   errorOf,
+  originalAck = false,
 }: {
   form: DotFormState;
   update: (patch: Partial<DotFormState>) => void;
   runtimes: readonly AgentRuntime[] | undefined;
   errorOf: (field: string) => string | undefined;
+  /** 修改时这个 Dot 原来就勾着退路（收回时多说一句）。 */
+  originalAck?: boolean;
 }) {
   const kind = form.brainKind;
-  const options = kind === "api" ? [] : brainRuntimeOptions(runtimes, kind);
+  const ack = form.readOnlyCommandsAck;
+  const options = kind === "api" ? [] : brainRuntimeOptions(runtimes, kind, ack);
   const rt = runtimes?.find((r) => r.id === form.runtimeId) ?? null;
   const picked = options.find((o) => o.id === form.runtimeId) ?? null;
   const efforts = brainEffortOptions(rt, form.brainEffort);
   const switchKind = (k: DotBrain["kind"]) => {
     if (k === kind) return;
-    const first = k === "api" ? null : (brainRuntimeOptions(runtimes, k).find((o) => !o.reason) ?? null);
+    // 先挑核对通过的；只有勾了退路的才挑核对没过的
+    const opts = k === "api" ? [] : brainRuntimeOptions(runtimes, k, ack);
+    const first = opts.find((o) => !o.reason && !o.fallback) ?? opts.find((o) => !o.reason) ?? null;
     update({ brainKind: k, runtimeId: first?.id ?? "", brainModel: "", brainEffort: "" });
   };
   const runtimeError = errorOf("runtimeId");
@@ -122,7 +130,7 @@ function BrainSection({
                       type="radio"
                       name="brain-runtime"
                       label={o.name}
-                      hint={o.reason ?? (o.subscription ? brainText.subscriptionCost : undefined)}
+                      hint={brainRuntimeHint(o)}
                       disabled={!!o.reason && o.id !== form.runtimeId}
                       checked={form.runtimeId === o.id}
                       onChange={() => {
@@ -134,6 +142,18 @@ function BrainSection({
               )}
               {runtimeError && <div className="set-row-msg">{runtimeError}</div>}
             </FormRows>
+            {/* D-308 的退路（第 16 节第 23 题、11.2）：有核对没过的 Codex 条目（或者已经勾了）才出现，每个 Dot 单独勾 */}
+            {kind === "codex" && (ack || options.some((o) => o.fallback)) && (
+              <FormRows>
+                <PickRow
+                  label={brainText.ackLabel}
+                  hint={ack && originalAck ? `${brainText.ackHint}${brainText.ackWithdraw}` : brainText.ackHint}
+                  checked={ack}
+                  onChange={(v) => update({ readOnlyCommandsAck: v })}
+                  className={ack ? "set-pick-danger" : undefined}
+                />
+              </FormRows>
+            )}
             <FormRows>
               <SelectRow
                 label={brainText.model}
@@ -241,7 +261,7 @@ export function DotForm({
   if (chief && existingChief) issues.push({ field: null, text: "已经有总 Dot 了" });
   if (form.brainKind !== "api" && form.runtimeId) {
     // 选着的条目后来用不了了（停用、登录过期、核对不过）：服务端会拒绝，这里先说
-    const o = brainRuntimeOptions(runtimes.data?.items, form.brainKind).find((x) => x.id === form.runtimeId);
+    const o = brainRuntimeOptions(runtimes.data?.items, form.brainKind, form.readOnlyCommandsAck).find((x) => x.id === form.runtimeId);
     const unchanged = dot && !brainChanged(dot, form);
     if (o?.reason && !unchanged) issues.push({ field: "runtimeId", text: brainText.runtimeProblem(o.name, o.reason) });
   }
@@ -255,8 +275,8 @@ export function DotForm({
   const submit = (el: HTMLFormElement) => {
     if (dot) {
       if (!problems.length && changes) {
-        // 改了大脑：下一次空闲时新开会话、生成摘要接上（m5-spec 2.1），先问一句
-        if (brainChanged(dot, form)) setConfirmBrain(true);
+        // 改了大脑：下一次空闲时新开会话、生成摘要接上（m5-spec 2.1），先问一句；只改窗口覆盖、退路的勾选不接替，不问
+        if (brainNeedsHandover(dot, form)) setConfirmBrain(true);
         else update.mutate(changes);
       }
     } else if (attempt.check(el) && !create.isPending) create.mutate();
@@ -312,7 +332,13 @@ export function DotForm({
           />
         </FormRows>
       </Section>
-      <BrainSection form={form} update={updateForm} runtimes={runtimes.data?.items} errorOf={attempt.errorOf} />
+      <BrainSection
+        form={form}
+        update={updateForm}
+        runtimes={runtimes.data?.items}
+        errorOf={attempt.errorOf}
+        originalAck={dotReadOnlyAck(dot)}
+      />
       {apiBrain && (
         <Section title="模型">
           <FormRows>

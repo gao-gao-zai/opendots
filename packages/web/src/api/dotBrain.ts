@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部大脑的状态（m5-spec 2.11、2.16、11.1）：GET /dots/:id/brain。
-// 路由在 A 块的分支上（server/src/http/dot-brain.ts 的 DOT_BRAIN_READ_ROUTES），还没合进 main；响应的形状在服务端（DotBrainResponse，
+// 路由在 A 块的分支上（server/src/http/dot-brain.ts，A 块已挪进 contracts 的 READ_ROUTES），还没合进 main；响应的形状在服务端（DotBrainResponse，
 // 加上 dot/external/runtime.ts 的 ExternalBrainStatus、dot/external/usage.ts 的 UsageLimits），contracts 里没有，这里照抄一份
 // （交回报告"contracts 缺的"）。API 大脑的 Dot 这个接口回 404，网页不查。
 // 进程在不在、是不是在一轮里没有事件：开着大脑卡片时每 15 秒重拉一次；Dot、会话、条目的事件来了也重拉（cacheUpdates.ts）。
@@ -42,6 +42,8 @@ export interface DotBrainView {
   autoCompactLimit: number | null;
   usage: { tokens: number; quality: "exact" | "estimate"; at: string } | null;
   baseOverheadTokens: number | null;
+  /** 正在跑的会话在 D-308 的退路模式上（自带工具只记录、不暂停）。A 块后加的字段，老的响应没有。 */
+  readOnlyFallback?: boolean;
   turnActive: boolean;
   /** 最近一次出错（进程意外退出、恢复失败）；退避重起时有值。 */
   lastError: string | null;

@@ -12,13 +12,25 @@ export interface BrainRuntimeOption {
   reason: string | null;
   /** 订阅登录的 Claude 条目（选它时再显示一次 D-149 的条款提示）。 */
   subscription: boolean;
+  /**
+   * D-308 的退路（第 16 节第 23 题、11.2）：Codex 条目核对过、自带工具关不干净。勾了"我知道它可能执行只读命令"才能选，
+   * 选了就是"不执行命令只靠提示词"。别的原因（没装、没登录、没核对过、核对的版本不对）不能靠勾选放行。
+   */
+  fallback: boolean;
+}
+
+/** Codex 条目核对过（这个版本的）而且没通过：D-308 的退路能放行的只有这一种（core 的 checkExternalBrain）。 */
+export function codexToolCheckFailed(rt: AgentRuntime): boolean {
+  const check = rt.status.dotToolCheck;
+  return rt.kind === "codex" && !!check && check.version === rt.status.version && !check.ok;
 }
 
 /**
- * 条目能不能承载 Dot（第 11.2 节）：已停用、没装、没登录、出错的不行；Codex 还要 dotToolCheck 过了
- * （第 3.3、3.4 节：没核对过的开线程时自检也过不了，一样灰着）。第 16 节第 23 题没选退路，不过的不能靠勾选放行。
+ * 条目能不能承载 Dot（第 11.2 节）：已停用、没装、没登录、出错的不行；Codex 还要这个版本的 dotToolCheck 过了
+ * （第 3.3、3.4 节：没核对过的开线程时自检也过不了，一样灰着；版本变了要重新核对，和 core 的 checkExternalBrain 一致）。
+ * 核对过、没通过的，勾了"我知道它可能执行只读命令"（ack）能选（D-308，第 16 节第 23 题的退路）。
  */
-export function brainRuntimeReason(rt: AgentRuntime): string | null {
+export function brainRuntimeReason(rt: AgentRuntime, ack = false): string | null {
   if (!rt.enabled) return brainText.reason.disabled;
   switch (rt.status.state) {
     case "not_installed":
@@ -32,17 +44,30 @@ export function brainRuntimeReason(rt: AgentRuntime): string | null {
   }
   if (rt.kind === "codex") {
     const check = rt.status.dotToolCheck;
-    if (!check) return brainText.reason.unchecked;
-    if (!check.ok) return brainText.reason.toolCheckFailed(check.message);
+    if (!check || check.version !== rt.status.version) return brainText.reason.unchecked;
+    if (!check.ok) return ack ? null : `${brainText.reason.toolCheckFailed(check.message)}${brainText.reason.needsAck}`;
   }
   return null;
 }
 
-/** 这一种大脑的条目（ACP 条目不能当大脑）。 */
-export function brainRuntimeOptions(runtimes: readonly AgentRuntime[] | undefined, kind: ExternalBrainKind): BrainRuntimeOption[] {
+/** 这一种大脑的条目（ACP 条目不能当大脑）。ack：表单里勾了"我知道它可能执行只读命令"。 */
+export function brainRuntimeOptions(runtimes: readonly AgentRuntime[] | undefined, kind: ExternalBrainKind, ack = false): BrainRuntimeOption[] {
   return (runtimes ?? [])
     .filter((rt) => rt.kind === kind)
-    .map((rt) => ({ id: rt.id, name: rt.name, reason: brainRuntimeReason(rt), subscription: rt.kind === "claude" && rt.claude?.auth === "subscription" }));
+    .map((rt) => ({
+      id: rt.id,
+      name: rt.name,
+      reason: brainRuntimeReason(rt, ack),
+      subscription: rt.kind === "claude" && rt.claude?.auth === "subscription",
+      fallback: codexToolCheckFailed(rt),
+    }));
+}
+
+/** 选项下面的一行字：用不了的写原因；退路放行的写"不执行命令只靠提示词"；订阅的写"订阅，不计费"。 */
+export function brainRuntimeHint(o: BrainRuntimeOption): string | undefined {
+  if (o.reason) return o.reason;
+  if (o.fallback) return brainText.fallbackHint;
+  return o.subscription ? brainText.subscriptionCost : undefined;
 }
 
 /** 模型下拉："用默认"加条目探测到的模型；表单里已经填的（探测结果里没有了）也留着。 */

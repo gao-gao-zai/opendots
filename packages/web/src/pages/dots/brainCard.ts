@@ -37,6 +37,11 @@ export function toolCheckText(c: DotToolCheck | null): { text: string; ok: boole
   return { text: `${v} 的自带工具关不干净：${c.message ?? "核对没有通过"}（${friendlyTime(c.checkedAt)}）`, ok: false };
 }
 
+/** D-308 的退路模式（第 16 节第 23 题）：running 是正在跑的会话就在退路模式上，否则是下次开会话会用。 */
+export function fallbackModeText(running: boolean): string {
+  return `${running ? "退路模式" : "开会话时用退路模式"}：不执行命令只靠提示词（你勾了“我知道它可能执行只读命令”），自带工具被调用只记下来、不暂停`;
+}
+
 /** 大脑的版本：运行时报的优先，没有用条目探测到的。 */
 export function brainVersion(v: Pick<DotBrainView, "version" | "runtime">): string | null {
   return v.version ?? v.runtime?.version ?? null;
