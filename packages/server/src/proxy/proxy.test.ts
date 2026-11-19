@@ -382,8 +382,8 @@ describe("流式透传", () => {
     // 用量：message_start 的整份，message_delta 更新输出
     expect(usages).toEqual([
       {
-        binding: { agentId: "agt_1", generation: 1, runtimeId: CLAUDE_RUNTIME_ID },
-        usage: { inputTokens: 12, outputTokens: 40, cacheCreationInputTokens: 0, cacheReadInputTokens: 3 },
+        binding: { owner: "agent", agentId: "agt_1", generation: 1, runtimeId: CLAUDE_RUNTIME_ID },
+        usage: { inputTokens: 12, outputTokens: 40, cacheCreationInputTokens: 0, cacheReadInputTokens: 3, cacheCreation1hInputTokens: 0, model: null },
       },
     ]);
     expect(proxy.usageOf("agt_1")).toEqual({ requests: 1, inputTokens: 12, outputTokens: 40, cacheCreationInputTokens: 0, cacheReadInputTokens: 3 });
@@ -507,7 +507,7 @@ describe("UsageReader", () => {
     for (const size of [1, 2, 3, 7, 64, bytes.length]) {
       const r = new UsageReader("text/event-stream; charset=utf-8");
       for (let i = 0; i < bytes.length; i += size) r.feed(bytes.subarray(i, i + size));
-      expect(r.end(), `块大小 ${size}`).toEqual({ inputTokens: 101, outputTokens: 21, cacheCreationInputTokens: 7, cacheReadInputTokens: 0 });
+      expect(r.end(), `块大小 ${size}`).toEqual({ inputTokens: 101, outputTokens: 21, cacheCreationInputTokens: 7, cacheReadInputTokens: 0, cacheCreation1hInputTokens: 0, model: null });
     }
   });
 

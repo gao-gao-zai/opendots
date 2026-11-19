@@ -9,8 +9,8 @@ import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../
 import { evaluateWatchdog, watchdogCommand } from "./rules.ts";
 
 export interface WatchdogDeps {
-  /** 读模型（ReadStore 即可）。 */
-  store: Pick<StateView, "find" | "get">;
+  /** 读模型（ReadStore 即可）；花费检查要求和（sum）。 */
+  store: Pick<StateView, "find" | "get" | "sum">;
   sink: CommandSink;
   clock: Clock;
   activity: ActivityTracker;

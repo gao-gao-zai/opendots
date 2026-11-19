@@ -8,13 +8,18 @@
 // - 上游地址只用条目上记的；上游回 401、403 时报给调用方（条目标为 needs_auth）；
 // - 顺手从响应里读用量，读不出不影响转发；
 // - 日志里不写密钥、令牌和请求头。
+// 里程碑 5（m5-spec 4.11、6.2、6.5）：令牌按 owner（Agent，或者外部大脑的 Dot 会话）绑定，用量按 owner 记、按单价算钱
+// （pricing.ts），记账的监听（proxy/spend.ts）挂在 onUsageEvent 上；Dot 的令牌到了花费上限时由挡板（addGate）拒绝，
+// 回专用的错误（402、billing_error、消息前缀 opendots_budget_cap:、x-should-retry: false），CLI 不重试、不当成认证出错（V29）。
+// 请求体照旧不改写；/v1/messages 的请求体旁听一下，看到 clear_thinking 以外的上下文编辑记一条警告（V25）。
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import type { AgentRuntime } from "@opendots/contracts";
 import { isFetchBadPort } from "./ports.ts";
-import type { ProxyBinding, ProxyTokens } from "./tokens.ts";
-import { UsageReader, type ModelUsage } from "./usage.ts";
+import { choosePrice, costOf, loadCatalog, type TokenCounts } from "./pricing.ts";
+import { ownerKey, type ProxyBinding, type ProxyOwner, type ProxyOwnerBinding, type ProxyTokens } from "./tokens.ts";
+import { contextEditsOf, RequestBodySniffer, UsageReader, type ModelUsage } from "./usage.ts";
 
 export interface ProxyLogger {
   warn(msg: string, meta?: Record<string, unknown>): void;
@@ -52,9 +57,78 @@ const DROP_REQUEST = new Set([
 /** 不回给客户端的响应头（逐跳的）。 */
 const DROP_RESPONSE = new Set(["connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "set-cookie"]);
 
-export interface AgentModelUsage extends ModelUsage {
+/** 代理读到的一个 Agent 的用量（m4-spec 9.2 第 6 条，GET /api/agents/:id/model-usage）。 */
+export interface AgentModelUsage {
   /** 读到用量的请求数。 */
   requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationInputTokens: number;
+  cacheReadInputTokens: number;
+}
+
+/** 一个 owner（Agent 或 Dot 会话）的累计用量和按单价算的钱（m5-spec 6.2）。只在内存里，平台重启后从零算。 */
+export interface OwnerUsage extends TokenCounts {
+  /** 读到用量的请求数。 */
+  requests: number;
+  /** 最近一次回应里的模型名。 */
+  model: string | null;
+  /** 查到单价的那些请求的花费之和；一次都没查到为 null（单价未知，m5-spec 6.8）。 */
+  costUsd: number | null;
+  /** 查不到单价的请求数。 */
+  unpricedRequests: number;
+  /** 最近一次用的哪份单价。 */
+  priceRef: string | null;
+}
+
+/** 一个请求读到用量（onUsageEvent 的参数）。 */
+export interface ProxyUsageEvent {
+  binding: ProxyOwnerBinding;
+  usage: ModelUsage;
+  tokens: TokenCounts;
+  /** 这一个请求的花费；查不到单价为 null。 */
+  costUsd: number | null;
+  priceRef: string | null;
+}
+
+/** 挡板拒绝请求时回的错误（Anthropic 的错误格式）。 */
+export interface ProxyRejection {
+  status: number;
+  type: string;
+  message: string;
+  headers?: Record<string, string>;
+}
+
+/** 到花费上限的专用错误的消息前缀（m5-spec 4.11）：适配器在 result 文字里认出它，映射成 errorKind "budget"。 */
+export const BUDGET_CAP_PREFIX = "opendots_budget_cap:";
+
+/**
+ * 到花费上限的专用错误（m5-spec 4.11，V29）：402、billing_error、消息以 opendots_budget_cap: 开头、x-should-retry: false。
+ * 不是 401、403（M4 当成认证出错），也不是 CLI 会重试的 408、409、429、5xx；400 也不行（CLI 去掉 beta 和思考参数重试）。
+ */
+export function budgetCapRejection(text: string): ProxyRejection {
+  return { status: 402, type: "billing_error", message: `${BUDGET_CAP_PREFIX} ${text}`, headers: { "x-should-retry": "false" } };
+}
+
+function emptyOwnerUsage(): OwnerUsage {
+  return { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, model: null, costUsd: null, unpricedRequests: 0, priceRef: null };
+}
+
+/** 读到的用量换成算钱用的 token 数：cache_creation_input_tokens 含 1 小时的部分，5 分钟的是减掉它剩下的。 */
+export function tokensOf(u: ModelUsage): TokenCounts {
+  const oneHour = Math.min(u.cacheCreation1hInputTokens, u.cacheCreationInputTokens);
+  return {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cacheReadTokens: u.cacheReadInputTokens,
+    cacheWriteTokens: u.cacheCreationInputTokens - oneHour,
+    cacheWrite1hTokens: oneHour,
+  };
+}
+
+/** 日志里写的 owner（编号，不含令牌）。 */
+function ownerLabel(b: ProxyOwnerBinding): Record<string, string> {
+  return b.owner === "agent" ? { agentId: b.agentId } : { dotId: b.dotId, dotSessionId: b.dotSessionId };
 }
 
 export interface ModelApiProxyDeps {
@@ -65,7 +139,7 @@ export interface ModelApiProxyDeps {
   secret: (name: string) => string | null;
   /** 上游回了 401、403（m4-spec 9.2 第 7 条）。 */
   onUpstreamAuthError?: (runtimeId: string, status: number) => void;
-  /** 读到一个请求的用量。 */
+  /** 读到一个 Agent 的请求的用量（另见 onUsageEvent：所有 owner，带上按单价算的钱）。 */
   onUsage?: (binding: ProxyBinding, usage: ModelUsage) => void;
   logger?: ProxyLogger;
   /** 只给测试：监听用的端口（返回 0 表示随机），验证避开禁用端口用。 */
@@ -80,21 +154,23 @@ function headerValueOk(v: string): boolean {
 class ProxyError extends Error {
   readonly status: number;
   readonly type: string;
-  constructor(status: number, type: string, message: string) {
+  readonly headers: Record<string, string>;
+  constructor(status: number, type: string, message: string, headers: Record<string, string> = {}) {
     super(message);
     this.status = status;
     this.type = type;
+    this.headers = headers;
   }
 }
 
-function sendError(res: ServerResponse, status: number, type: string, message: string): void {
+function sendError(res: ServerResponse, status: number, type: string, message: string, extra: Record<string, string> = {}): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
   // Anthropic 的错误格式：客户端（SDK、CLI）能按它显示原因。
   const body = JSON.stringify({ type: "error", error: { type, message } });
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+  res.writeHead(status, { ...extra, "content-type": "application/json", "content-length": Buffer.byteLength(body) });
   res.end(body);
 }
 
@@ -134,6 +210,14 @@ export class ModelApiProxy {
   /** 还在进行的请求，按令牌的哈希：令牌作废时一起断开。 */
   readonly #inflight = new Map<string, Set<() => void>>();
   readonly #usage = new Map<string, AgentModelUsage>();
+  /** 按 owner（ownerKey）的累计用量和花费。 */
+  readonly #owners = new Map<string, OwnerUsage>();
+  /** Dot 会话已经记进 Dot 轮次的花费（markDotSessionRecorded 时的累计值）。 */
+  readonly #recorded = new Map<string, number>();
+  readonly #usageListeners = new Set<(e: ProxyUsageEvent) => void>();
+  readonly #gates = new Set<(b: ProxyOwnerBinding) => ProxyRejection | null>();
+  /** 已经警告过的上下文编辑（owner 加编辑种类），每种只记一次。 */
+  readonly #warnedEdits = new Set<string>();
   #offRevoke: (() => void) | null = null;
 
   constructor(deps: ModelApiProxyDeps) {
@@ -156,8 +240,59 @@ export class ModelApiProxy {
     return u ? { ...u } : null;
   }
 
+  /** 一个 owner 的累计用量和花费（m5-spec 6.2）。外部大脑的 Dot 用 dotSessionUsage；Agent 的按轮次记账在 proxy/spend.ts。 */
+  ownerUsage(owner: ProxyOwner): OwnerUsage | null {
+    const u = this.#owners.get(ownerKey(owner));
+    return u ? { ...u } : null;
+  }
+
+  /**
+   * 外部大脑的 Dot 会话经代理的累计用量和花费（m5-spec 2.15、6.2）：外部大脑的运行时按"这一轮结束时减这一轮开始时"
+   * 算出这一轮的 costUsd，提交 dot.turn.record 时带 costSource: "proxy_estimate"。
+   */
+  dotSessionUsage(dotId: string, dotSessionId: string): OwnerUsage | null {
+    return this.ownerUsage({ owner: "dot", dotId, dotSessionId });
+  }
+
+  /** Dot 会话现在的累计花费已经记进 Dot 轮次了（proxy/spend.ts 在 dot.turn.updated 之后调）：挡板只把这之后的算作还没记下的。 */
+  markDotSessionRecorded(dotId: string, dotSessionId: string): void {
+    const key = ownerKey({ owner: "dot", dotId, dotSessionId });
+    this.#recorded.set(key, this.#owners.get(key)?.costUsd ?? 0);
+  }
+
+  /** Dot 会话经代理花了、还没记进 Dot 轮次的钱（挡板查上限时加上，m5-spec 6.3 的 extraUsd）。 */
+  unrecordedDotCost(dotId: string, dotSessionId: string): number {
+    const key = ownerKey({ owner: "dot", dotId, dotSessionId });
+    return Math.max(0, (this.#owners.get(key)?.costUsd ?? 0) - (this.#recorded.get(key) ?? 0));
+  }
+
+  /** Dot 会话结束：忘掉它的累计（令牌已经作废）。 */
+  forgetDotSession(dotId: string, dotSessionId: string): void {
+    const key = ownerKey({ owner: "dot", dotId, dotSessionId });
+    this.#owners.delete(key);
+    this.#recorded.delete(key);
+  }
+
+  /** 每读到一个请求的用量通知一次（带上按单价算的钱）。返回取消监听的函数。 */
+  onUsageEvent(listener: (e: ProxyUsageEvent) => void): () => void {
+    this.#usageListeners.add(listener);
+    return () => this.#usageListeners.delete(listener);
+  }
+
+  /**
+   * 挡板（m5-spec 6.5）：转发 POST /v1/messages 前调用，返回拒绝的错误就不转发。proxy/spend.ts 挂花费上限的挡板
+   * （只挡 Dot 的令牌，Agent 不会收到这个错误）。挡板出错当没挡（记警告）。返回取消的函数。
+   */
+  addGate(gate: (b: ProxyOwnerBinding) => ProxyRejection | null): () => void {
+    this.#gates.add(gate);
+    return () => this.#gates.delete(gate);
+  }
+
   async start(): Promise<{ port: number }> {
     if (this.#server) return { port: this.#port };
+    // 单价目录先加载好：记用量时同步按单价算钱。加载不了的当单价都未知。
+    await loadCatalog();
+
     for (let attempt = 0; attempt < 32; attempt++) {
       const server = createServer((req, res) => {
         this.#handle(req, res).catch((e: unknown) => {
@@ -224,7 +359,7 @@ export class ModelApiProxy {
   }
 
   /** 核对令牌：x-api-key、Authorization: Bearer 里带了的都要是同一个有效令牌。 */
-  #authenticate(req: IncomingMessage): ProxyBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean } {
+  #authenticate(req: IncomingMessage): ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean } {
     const apiKeyHeader = req.headers["x-api-key"];
     const apiKey = Array.isArray(apiKeyHeader) ? null : apiKeyHeader;
     const bearer = bearerOf(req.headers.authorization);
@@ -238,7 +373,7 @@ export class ModelApiProxy {
       presented.push(bearer);
     }
     if (presented.length === 0) throw new ProxyError(401, "authentication_error", "缺少代理令牌");
-    let binding: (ProxyBinding & { hash: string }) | null = null;
+    let binding: (ProxyOwnerBinding & { hash: string }) | null = null;
     for (const t of presented) {
       const b = this.#deps.tokens.lookup(t);
       if (!b || (binding && b.hash !== binding.hash)) throw new ProxyError(401, "authentication_error", "代理令牌无效或已过期");
@@ -272,6 +407,11 @@ export class ModelApiProxy {
       if (!rt || !api || !api.useProxy) throw new ProxyError(403, "permission_error", "这个条目没有经代理的模型接口");
       const method = (req.method ?? "GET").toUpperCase();
       if (!endpointAllowed(method, rest, api.extraPaths ?? [])) throw new ProxyError(404, "not_found_error", "代理只放行模型接口");
+      // 挡板（花费上限，m5-spec 6.5）：只挡模型请求，列模型、数 token 不花钱，不挡。
+      if (method === "POST" && rest === "/v1/messages") {
+        const rejection = this.#checkGates(binding);
+        if (rejection) throw new ProxyError(rejection.status, rejection.type, rejection.message, rejection.headers ?? {});
+      }
       const key = api.secretName ? this.#deps.secret(api.secretName) : null;
       if (!key) throw new ProxyError(401, "authentication_error", `密钥库里没有条目 ${rt.name} 的模型接口密钥`);
       // 密钥里有换行、零宽字符这类放不进请求头的字符时，发请求会同步抛错：先挡住，回明确的错误
@@ -286,7 +426,7 @@ export class ModelApiProxy {
       this.#forward(req, res, { binding, key, upstream, path: `${upstream.pathname.replace(/\/+$/, "")}${rest}${rawQuery !== null ? `?${rawQuery}` : ""}`, method });
     } catch (e) {
       req.resume();
-      if (e instanceof ProxyError) return sendError(res, e.status, e.type, e.message);
+      if (e instanceof ProxyError) return sendError(res, e.status, e.type, e.message, e.headers);
       throw e;
     }
   }
@@ -294,7 +434,7 @@ export class ModelApiProxy {
   #forward(
     req: IncomingMessage,
     res: ServerResponse,
-    x: { binding: ProxyBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean }; key: string; upstream: URL; path: string; method: string },
+    x: { binding: ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean }; key: string; upstream: URL; path: string; method: string },
   ): void {
     const { binding, upstream } = x;
     const headers: OutgoingHttpHeaders = {};
@@ -329,7 +469,7 @@ export class ModelApiProxy {
     } catch (e) {
       // 请求头、路径里有不合法的字符等：同步抛错，还没发出去。不登记在途请求，只记错误码
       req.resume();
-      this.#deps.logger?.warn("模型接口代理发不出上游请求", { runtimeId: binding.runtimeId, agentId: binding.agentId, error: (e as NodeJS.ErrnoException).code ?? "unknown" });
+      this.#deps.logger?.warn("模型接口代理发不出上游请求", { runtimeId: binding.runtimeId, ...ownerLabel(binding), error: (e as NodeJS.ErrnoException).code ?? "unknown" });
       return sendError(res, 502, "api_error", `OpenDots 模型接口代理发不出上游请求：${(e as NodeJS.ErrnoException).code ?? "unknown"}`);
     }
     let finished = false;
@@ -376,7 +516,7 @@ export class ModelApiProxy {
     upReq.on("error", (e: NodeJS.ErrnoException) => {
       done();
       // 只记错误码，不记请求头和地址里的东西
-      this.#deps.logger?.warn("模型接口代理连不上上游", { runtimeId: binding.runtimeId, agentId: binding.agentId, error: e.code ?? e.name });
+      this.#deps.logger?.warn("模型接口代理连不上上游", { runtimeId: binding.runtimeId, ...ownerLabel(binding), error: e.code ?? e.name });
       sendError(res, 502, "api_error", `OpenDots 模型接口代理连不上上游：${e.code ?? e.name}`);
     });
     // 客户端先断开：上游请求也断开，不在没人收的情况下接着跑。
@@ -386,22 +526,91 @@ export class ModelApiProxy {
         upReq.destroy();
       }
     });
+    // 旁听 /v1/messages 的请求体（不改写）：看到 clear_thinking 以外的上下文编辑记一条警告（V25）。
+    if (x.method === "POST" && (x.path.split("?")[0] ?? "").endsWith("/v1/messages")) {
+      const sniffer = new RequestBodySniffer();
+      req.on("data", (c: Buffer) => sniffer.feed(c));
+      req.on("end", () => this.#checkContextEdits(binding, sniffer.end()));
+    }
     req.pipe(upReq);
   }
 
-  #record(binding: ProxyBinding, usage: ModelUsage): void {
-    const cur = this.#usage.get(binding.agentId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 };
-    this.#usage.set(binding.agentId, {
-      requests: cur.requests + 1,
-      inputTokens: cur.inputTokens + usage.inputTokens,
-      outputTokens: cur.outputTokens + usage.outputTokens,
-      cacheCreationInputTokens: cur.cacheCreationInputTokens + usage.cacheCreationInputTokens,
-      cacheReadInputTokens: cur.cacheReadInputTokens + usage.cacheReadInputTokens,
-    });
+  #checkGates(binding: ProxyOwnerBinding): ProxyRejection | null {
+    for (const gate of this.#gates) {
+      try {
+        const r = gate(binding);
+        if (r) return r;
+      } catch (e) {
+        this.#deps.logger?.warn("模型接口代理的挡板出错，当没挡", { ...ownerLabel(binding), error: e instanceof Error ? e.message : "unknown" });
+      }
+    }
+    return null;
+  }
+
+  #checkContextEdits(binding: ProxyOwnerBinding, body: Buffer | null): void {
+    if (!body) return;
+    for (const type of contextEditsOf(body)) {
+      if (type.startsWith("clear_thinking")) continue;
+      const key = `${ownerKey(binding)}:${type}`;
+      if (this.#warnedEdits.has(key)) continue;
+      this.#warnedEdits.add(key);
+      this.#deps.logger?.warn("模型请求里带了 clear_thinking 以外的上下文编辑：旧的工具结果可能被清掉，缓存也会失效（m5-spec V25）", {
+        runtimeId: binding.runtimeId,
+        ...ownerLabel(binding),
+        edit: type.slice(0, 80),
+      });
+    }
+  }
+
+  #record(binding: ProxyOwnerBinding, usage: ModelUsage): void {
+    if (binding.owner === "agent") {
+      const cur = this.#usage.get(binding.agentId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 };
+      this.#usage.set(binding.agentId, {
+        requests: cur.requests + 1,
+        inputTokens: cur.inputTokens + usage.inputTokens,
+        outputTokens: cur.outputTokens + usage.outputTokens,
+        cacheCreationInputTokens: cur.cacheCreationInputTokens + usage.cacheCreationInputTokens,
+        cacheReadInputTokens: cur.cacheReadInputTokens + usage.cacheReadInputTokens,
+      });
+    }
+    // 按单价算钱：条目里填的优先，否则目录（pricing.ts）。查不到单价的花费为 null，不计入（m5-spec 6.8）。
+    let rt: AgentRuntime | null = null;
     try {
-      this.#deps.onUsage?.({ agentId: binding.agentId, generation: binding.generation, runtimeId: binding.runtimeId }, usage);
+      rt = this.#deps.runtime(binding.runtimeId);
     } catch {
-      // 记用量出错不影响转发
+      rt = null;
+    }
+    const tokens = tokensOf(usage);
+    const choice = choosePrice(rt, usage.model);
+    const costUsd = choice ? costOf(tokens, choice.price) : null;
+    const key = ownerKey(binding);
+    const o = this.#owners.get(key) ?? emptyOwnerUsage();
+    this.#owners.set(key, {
+      requests: o.requests + 1,
+      inputTokens: o.inputTokens + tokens.inputTokens,
+      outputTokens: o.outputTokens + tokens.outputTokens,
+      cacheReadTokens: o.cacheReadTokens + tokens.cacheReadTokens,
+      cacheWriteTokens: o.cacheWriteTokens + tokens.cacheWriteTokens,
+      cacheWrite1hTokens: o.cacheWrite1hTokens + tokens.cacheWrite1hTokens,
+      model: usage.model ?? o.model,
+      costUsd: costUsd === null ? o.costUsd : (o.costUsd ?? 0) + costUsd,
+      unpricedRequests: o.unpricedRequests + (costUsd === null ? 1 : 0),
+      priceRef: choice?.ref ?? o.priceRef,
+    });
+    if (binding.owner === "agent") {
+      try {
+        this.#deps.onUsage?.({ owner: "agent", agentId: binding.agentId, generation: binding.generation, runtimeId: binding.runtimeId }, usage);
+      } catch {
+        // 记用量出错不影响转发
+      }
+    }
+    const event: ProxyUsageEvent = { binding, usage, tokens, costUsd, priceRef: choice?.ref ?? null };
+    for (const l of this.#usageListeners) {
+      try {
+        l(event);
+      } catch (e) {
+        this.#deps.logger?.warn("模型接口代理的用量监听出错", { ...ownerLabel(binding), error: e instanceof Error ? e.message : "unknown" });
+      }
     }
   }
 }
