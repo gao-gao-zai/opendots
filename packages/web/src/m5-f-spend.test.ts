@@ -8,7 +8,7 @@ import { qk } from "./api/keys.ts";
 import { AgentPanel } from "./pages/agents/AgentPanel.tsx";
 import { AgentTimeline } from "./pages/agents/Timeline.tsx";
 import { SPEND_INCOMPLETE_TEXT, spendIncomplete, spendText, spendTitle } from "./pages/dots/spend.ts";
-import { woBudgetEditable, woBudgetIssue, woBudgetState, woBudgetValue, woSpendLines } from "./pages/work-orders/budget.ts";
+import { woBudgetEditable, woBudgetIssue, woBudgetPercent, woBudgetState, woBudgetValue, woSpendLines, woSpentText } from "./pages/work-orders/budget.ts";
 import { WorkOrderBudgetPanel, WorkOrderSpendSection } from "./pages/work-orders/WorkOrderBudget.tsx";
 import { WORK_ORDER_DONE } from "./lib/status.ts";
 import { agent, agentSpend, agentTurn, tokenView } from "./test/fixtures.ts";
@@ -128,8 +128,12 @@ describe("任务单的预算（m5-spec 6.7）", () => {
     ]);
   });
 
-  it("任务单页：预算、到了 80%、算哪些、每一轮的花费；合计写明网页上暂时看不到", () => {
-    const wo = detail({ budget: { costUsd: 5, warned: true, reached: false }, infoTasks: [infoTask({ workOrderId: "wo_1", usage: { ...infoTask().usage, costUsd: 0.2 } })] });
+  it("任务单页：已花 / 预算（平台算好的合计）、进度条、分 Agent 和信息搜集、到了 80%、算哪些、每一轮的花费（审查 WO-1）", () => {
+    const wo = detail({
+      budget: { costUsd: 5, warned: true, reached: false },
+      cost: { totalUsd: 4.1, agentsUsd: 3.9, infoUsd: 0.2 },
+      infoTasks: [infoTask({ workOrderId: "wo_1", usage: { ...infoTask().usage, costUsd: 0.2 } })],
+    });
     const out = ssr((qc) =>
       qc.setQueryData(qk.agentTurns("ag_1"), { items: [agentTurn({ spend: agentSpend({ costUsd: null, unpricedModels: ["kimi-k3"] }) })], nextCursor: null }),
     )(createElement(WorkOrderSpendSection, { wo }));
@@ -138,10 +142,20 @@ describe("任务单的预算（m5-spec 6.7）", () => {
     expect(out).toContain("到了 80%");
     expect(out).toContain("改预算");
     expect(out).toContain("只算这个任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话");
-    expect(out).toContain("合计由平台算，网页上暂时看不到");
+    expect(out).toContain("已花 $4.10 / 预算 $5.00");
+    expect(out).toMatch(/class="progress wo-budget-bar is-warn"[^>]*aria-valuenow="82"/);
+    expect(out).toContain("Agent $3.90 · 信息搜集 $0.20");
+    expect(out).not.toContain("网页上暂时看不到");
     expect(out).toContain("1 个有花费");
     expect(out).toContain("Agent 记过的花费（1 轮）");
     expect(out).toContain("单价未知（kimi-k3）");
+  });
+
+  it("已花的说法：没设预算、老的后台没给合计", () => {
+    expect(woSpentText(workOrder({ budget: { costUsd: 2, warned: false, reached: false } }))).toBe("预算 $2.00");
+    expect(woSpentText({ ...workOrder(), cost: { totalUsd: 1.62, agentsUsd: 1.62, infoUsd: 0 } })).toBe("已花 $1.62 · 没设预算");
+    expect(woBudgetPercent({ ...workOrder(), cost: { totalUsd: 1.62, agentsUsd: 1.62, infoUsd: 0 } })).toBeNull();
+    expect(woBudgetPercent({ ...workOrder({ budget: { costUsd: 1, warned: true, reached: true } }), cost: { totalUsd: 1.5, agentsUsd: 1.5, infoUsd: 0 } })).toBe(100);
   });
 
   it("抽屉：没设的写'没设'和'设预算'；结束的任务单不给改", () => {

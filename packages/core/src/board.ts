@@ -527,12 +527,14 @@ export {
   unownedAgentCost,
   unpricedAgentTurns,
   workOrderCost,
+  workOrderCostParts,
   type CapLine,
   type CapPeriodKind,
   type CostOptions,
   type CostParts,
   type CostSourceName,
   type SourceCosts,
+  type WorkOrderCostParts,
 } from "./cost.ts";
 export * from "./schedule-time.ts";
 export {

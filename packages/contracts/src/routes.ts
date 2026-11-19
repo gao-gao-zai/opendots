@@ -213,7 +213,16 @@ export type WorkOrderDetail = WorkOrder & {
   agents: Agent[];
   infoTasks: InfoTask[];
   dotMails: DotMail[];
+  /** 里程碑 5（m5-spec 6.7、11.2）：平台算好的花费（core 的 workOrderCostParts，网页不自己加总）。老的后台没有。 */
+  cost?: WorkOrderCost;
 };
+
+/** 任务单已经花了多少（m5-spec 6.7）：这张单下的 Agent 轮次（按开始时的归属，含中途转走的）加信息搜集，不含 Dot 自己的对话。 */
+export interface WorkOrderCost {
+  totalUsd: number;
+  agentsUsd: number;
+  infoUsd: number;
+}
 
 /** GET /dots/hierarchy 的返回（m2-spec 8.1、8.2 的层级图）。 */
 export interface DotHierarchy {

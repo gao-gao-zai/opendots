@@ -27,7 +27,7 @@ import {
   type WorkOrderDetail,
   type Workspace,
 } from "@opendots/contracts";
-import { buildMemoryIndex, type Collection, type Entities, type Where } from "@opendots/core";
+import { buildMemoryIndex, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import { listRuntimes } from "./runtimes.ts";
@@ -284,6 +284,9 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
       infoTasks: byCreated(store.find("infoTasks", { workOrderId })),
       dotMails: byCreated(store.find("dotMails", { workOrderId })),
     };
+    // 已经花了多少（审查 WO-1）：求和只在 core（不变量 17），网页照这个显示"已花 / 预算"
+    const cost = workOrderCostParts(store, workOrderId);
+    detail.cost = { totalUsd: cost.total, agentsUsd: cost.agents, infoUsd: cost.info };
     return c.json(detail);
   });
 

@@ -51,6 +51,24 @@ describe("GET /dots/:id/costs", () => {
   });
 });
 
+describe("GET /work-orders/:id 的花费（审查 WO-1）", () => {
+  it("平台算好的合计：这张单下的 Agent 轮次（含中途转走的 Agent 在这里跑的）加信息搜集，不含 Dot 自己的对话", async () => {
+    const h = await makeHarness();
+    put(h, (d) => {
+      d.put("dots", fx.dot({ id: "dot_1" }));
+      d.put("workOrders", fx.workOrder({ id: "wo_1", dotId: "dot_1", budget: { costUsd: 2, warned: true, reached: false } }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_1", dotId: "dot_1", sessionId: "dss_1", costUsd: 5, startedAt: NOW }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_1", agentId: "ag_1", dotId: "dot_1", workOrderId: "wo_1", startedAt: NOW, spend: spend(0.5) }));
+      // 中途转到别的单的 Agent：在这张单下跑的那一轮照样算
+      d.put("agentTurns", fx.agentTurn({ id: "atn_2", agentId: "ag_moved", dotId: "dot_1", workOrderId: "wo_1", startedAt: NOW, spend: spend(0.75) }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_3", agentId: "ag_1", ordinal: 1, dotId: "dot_1", workOrderId: "wo_other", startedAt: NOW, spend: spend(9) }));
+      d.put("infoTasks", fx.infoTask({ id: "inf_1", dotId: "dot_1", workOrderId: "wo_1", usage: { modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 1, outputTokens: 1, costUsd: 0.25 } }));
+    });
+    const d = (await (await h.request("GET", "/api/v1/work-orders/wo_1")).json()) as { cost: { totalUsd: number; agentsUsd: number; infoUsd: number } };
+    expect(d.cost).toEqual({ totalUsd: 1.5, agentsUsd: 1.25, infoUsd: 0.25 });
+  });
+});
+
 describe("GET /costs", () => {
   it("按 Dot（含不属于任何 Dot 的）、按天、按来源；不计量的、单价未知的不算钱", async () => {
     const h = await withCosts();

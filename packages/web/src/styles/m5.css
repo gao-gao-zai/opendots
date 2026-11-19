@@ -105,6 +105,8 @@
 .wo-budget-form .numctl { width: 160px; }
 .wo-budget-err { font-size: var(--fs-xs); color: var(--st-err); }
 .wo-budget-note { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.wo-budget-bar { max-width: 360px; }
+.wo-budget-parts { margin: 0; font-size: var(--fs-xs); color: var(--text-3); }
 
 /* ============ 预算：设置 → 预算、Dot 表单的花费上限（pages/settings/BudgetSettings.tsx、pages/dots/DotForm.tsx） ============ */
 .budget-notes { margin-top: 0; padding-left: 1.2em; line-height: 1.7; }

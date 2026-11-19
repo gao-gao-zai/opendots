@@ -154,9 +154,22 @@ export function totalCostInRange(view: Pick<StateView, "sum" | "get" | "find">, 
   return sum;
 }
 
+/** 任务单的花费拆开（m5-spec 6.7）：Agent 轮次（按开始时的归属）、信息搜集，和两项的合计。网页的"已花 / 预算"照它显示（不变量 17）。 */
+export interface WorkOrderCostParts {
+  agents: number;
+  info: number;
+  total: number;
+}
+
+export function workOrderCostParts(view: Pick<StateView, "sum">, workOrderId: string): WorkOrderCostParts {
+  const agents = view.sum("agentTurns", "spend.costUsd", { workOrderId } as Where<AgentTurn>);
+  const info = view.sum("infoTasks", "usage.costUsd", { workOrderId });
+  return { agents, info, total: agents + info };
+}
+
 /** 任务单的花费（m5-spec 6.7）：这个任务单下的 Agent 轮次（按开始时的归属）加信息搜集，不含 Dot 自己的对话。 */
 export function workOrderCost(view: Pick<StateView, "sum">, workOrderId: string): number {
-  return view.sum("agentTurns", "spend.costUsd", { workOrderId } as Where<AgentTurn>) + view.sum("infoTasks", "usage.costUsd", { workOrderId });
+  return workOrderCostParts(view, workOrderId).total;
 }
 
 // ---------- 有没有计量（m5-spec 6.1、6.5） ----------
