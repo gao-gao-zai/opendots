@@ -31,7 +31,7 @@ export function selfCheckText(c: DotBrainView["selfCheck"]): { text: string; ok:
 
 /** Codex 条目的 dotToolCheck 结论（m5-spec 3.3）。 */
 export function toolCheckText(c: DotToolCheck | null): { text: string; ok: boolean | null } {
-  if (!c) return { text: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点“探测”）", ok: null };
+  if (!c) return { text: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）", ok: null };
   const v = c.version ? `Codex ${c.version}` : "Codex";
   if (c.ok) return { text: `${v} 按你的配置在本机模拟核对过，只剩 Dot 的工具（${friendlyTime(c.checkedAt)}）`, ok: true };
   return { text: `${v} 的自带工具关不干净：${c.message ?? "核对没有通过"}（${friendlyTime(c.checkedAt)}）`, ok: false };

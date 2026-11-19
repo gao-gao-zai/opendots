@@ -198,3 +198,8 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 .maintenance-wait { display: flex; align-items: center; gap: var(--sp-2); }
 .gate .maintenance-card .move-progress p { margin: 0; }
 .gate .maintenance-card .move-progress .btn { margin-top: 0; }
+
+/* 外部智能体 → Codex：给 Dot 当大脑的工具核对 */
+.set-row .lab .d .rt-toolcheck { display: flex; align-items: baseline; gap: 6px; color: var(--text-2); }
+.rt-toolcheck .st { position: relative; top: -1px; }
+.set-row .lab .d .rt-toolcheck-why { display: block; margin-top: 2px; }

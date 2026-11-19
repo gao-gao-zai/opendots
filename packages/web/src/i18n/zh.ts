@@ -1144,7 +1144,7 @@ export const brainText = {
     notInstalled: "没装",
     needsAuth: "没登录",
     error: (m: string | null) => (m ? `出错：${m}` : "出错"),
-    unchecked: "还没核对过自带工具能不能关掉（到“外部智能体”里点“探测”）",
+    unchecked: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）",
     toolCheckFailed: (m: string | null) => (m ? `自带工具关不干净：${m}` : "自带工具关不干净，Dot 不能跑在这个配置上"),
     needsAck: "。勾上下面的“我知道它可能执行只读命令”才能选",
   },
