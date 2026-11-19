@@ -5,14 +5,25 @@
 // - 假 runner 里的"一次模型请求"：发给平台代理（带 Dot 的代理令牌）。被挡住时照 CLI 的样子拼出这一段的 result
 //   （V29："API Error: 402 opendots_budget_cap: …"、is_error、terminal_reason api_error、api_error_status 402），
 //   交给真的 runner 的 resultOutcome 认，认出来的失败原样交给假 runner 结束这一轮。这样"驱动报 budget"走的是真的认法。
+// - 搬家（场景 156）：数据目录服务的 DataDirContext，配置目录放在场景根目录下（不碰真的 ~/.config，也不另开系统临时目录）；
+//   网页搬家走完以后，照 main.ts 的循环在新数据目录上接着起服务。
+// - 假 Claude runner 的会话记录按工作目录存（像真的 CLI：`<配置目录>/projects/<工作目录>/<会话>.jsonl`），换了工作目录就恢复不了。
 // 不改 testkit/src 下的共享外壳（另一个执行者在改），需要的都在这里。
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CLAUDE_RUNTIME_ID, type ModelPrice } from "@opendots/contracts";
+import type { OpenDotsOptions } from "@opendots/server";
 import { resultOutcome, type TurnOutcome } from "../../claude-runner/src/map.ts";
 import type { SdkResultMessage } from "../../claude-runner/src/sdk-types.ts";
+import type { RestartRequest } from "../../server/src/app.ts";
+import type { DataDirContext } from "../../server/src/runtime/data-dir/service.ts";
 import { FakeClaudeRunner, ManualClock, Scenario, type FakeClaudeDotSession, type FakeClaudeRunnerOptions, type ScenarioOptions } from "../src/index.ts";
 import { ANTHROPIC_KEY, ANTHROPIC_SECRET, claudeApp, createClaudeDot, settleAll, type ClaudeDotScenario } from "./m5-b-claude-dot-helpers.ts";
+import { startAt } from "./m5-e2-move-helpers.ts";
 
 // ---------- 假上游 ----------
 
@@ -162,4 +173,89 @@ export function localDate(ms: number): string {
 export function nextLocalMidnight(ms: number): number {
   const d = new Date(ms);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+}
+
+// ---------- 搬家（场景 156） ----------
+
+export interface RelocationContext {
+  /** 交给 OpenDotsOptions.dataDirContext（同一个对象，服务每次用都现读 configDir）。 */
+  ctx: DataDirContext;
+  /** requestExit 收到的原因。 */
+  exits: string[];
+  /** 场景建好以后调：配置目录（指针、搬家记录）放到场景根目录下。 */
+  bind(sc: Scenario): void;
+}
+
+/**
+ * 数据目录服务的上下文。场景根目录要等场景建好才知道，所以先给一个不存在的配置目录（启动时只读搬家记录，
+ * 目录不在就是没有），建好后 bind 改到 `<场景根目录>/config`；bind 时核对那个临时的位置没被写过。
+ * 主密钥不跟数据目录走（像设了 OPENDOTS_MASTER_KEY_FILE）：新服务用场景的同一把（场景根目录不变，位置就不变）。
+ */
+export function relocationContext(): RelocationContext {
+  const unbound = join(tmpdir(), `od-g2-unbound-${randomUUID()}`);
+  const exits: string[] = [];
+  const ctx: DataDirContext = {
+    configDir: unbound,
+    source: "default",
+    masterKeyFileFor: () => join(ctx.configDir, "unused", "master.key"),
+    masterKeyFromEnv: true,
+    requestExit: (r) => void exits.push(r),
+  };
+  return {
+    ctx,
+    exits,
+    bind: (sc) => {
+      if (existsSync(unbound)) throw new Error(`场景建好之前有东西写进了临时的配置目录 ${unbound}`);
+      ctx.configDir = join(sc.root, "config");
+    },
+  };
+}
+
+export interface Relocated {
+  /** 新数据目录上的服务（旧的已经停了，临时目录交给它管）。 */
+  sc: Scenario;
+  from: string;
+  to: string;
+  moveId: string;
+  request: RestartRequest;
+}
+
+/**
+ * 网页搬家（第 10.3 节）：搬到 `<场景根目录>/moved`，等搬完；旧服务停下（main.ts 的循环收到 restartRequested 后做的），
+ * 在新数据目录上起新服务（app 是给新服务的替换，加上同一个上下文、交过来的主密钥）。
+ */
+export async function relocate(sc: Scenario, rc: RelocationContext, app: Partial<OpenDotsOptions>): Promise<Relocated> {
+  const from = sc.dataDir;
+  const to = join(sc.root, "moved");
+  const { moveId } = sc.app.dataDirService.startRelocation({ target: to, acceptWarnings: [] });
+  await sc.app.dataDirService.relocationSettled();
+  const request = await sc.app.restartRequested;
+  await sc.app.stop();
+  const next = await startAt(sc, request.dataDir, { ...app, dataDirContext: rc.ctx, unlockedKey: request.unlockedKey });
+  return { sc: next, from, to, moveId, request };
+}
+
+// ---------- 假 Claude runner：会话记录按工作目录存 ----------
+
+/**
+ * 让假 runner 的会话记录像真的 CLI 一样按工作目录存：恢复时工作目录和开这个会话时的不一样，就找不到（sessionNotFound）。
+ * 不改 fake-claude-runner.ts：开会话时先调 dotOpenError（记下这次的工作目录），紧接着同步查 transcripts.has；
+ * 会话开好时 dotOpened 记下它的工作目录。
+ */
+export function claudeTranscriptsByCwd(fake: FakeClaudeRunner): void {
+  const where = new Map<string, string>();
+  let opening: string | null = null;
+  const prev = fake.options.dotOpenError;
+  fake.options.dotOpenError = (p) => {
+    opening = p.cwd;
+    return prev?.(p) ?? null;
+  };
+  const set = fake.transcripts;
+  const has = set.has.bind(set);
+  set.has = (id) => has(id) && (opening === null || where.get(id) === opening);
+  const opened = fake.dotOpened.bind(fake);
+  fake.dotOpened = (s) => {
+    if (!where.has(s.nativeThreadId)) where.set(s.nativeThreadId, s.params.cwd);
+    opened(s);
+  };
 }
