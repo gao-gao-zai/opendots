@@ -5,25 +5,59 @@
 //   （口令模式接着是解锁卡片；接着启动时是维护中页；都由 gate.ts 每秒查 GET /system 换页）；
 // - "不是，退出 OpenDots"：{moved:false}，服务什么都不改、退出；页面写明已经退出，不再重拉。
 // 服务端回 409（code 不是 invalid_state）时，表示原来的目录上还有 OpenDots 在跑，现在不能认作搬家：照实写出来，说下一步怎么做。
+// 页面写出"这里"是哪个目录、是怎么选中的（GET /data-dir 的 path、source）；退出那一项和退出后的页面按来源写具体怎么用回原来那份；
+// "这是搬家"那一项写明原来目录里的工作区副本会停用（10.5 第 4 点，.git 改名）（审查 F-06）。
 import { useState } from "react";
 import { ApiRequestError } from "../../api/client.ts";
 import { useConfirmMove, useDataDir } from "../../api/dataDir.ts";
+import type { DataDirSource } from "../../api/dataDir.ts";
 import { Button } from "../../components/Button.tsx";
 import { BrandMark } from "../../components/icons.tsx";
 import { Card } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
+import { sourceText } from "../settings/dataDir.ts";
 import { serviceExited } from "./gate.ts";
 
 export const confirmMoveText = {
   title: "这个数据目录可能是复制来的",
   move: "这是搬家，以后只用这里",
   exit: "不是，退出 OpenDots",
-  exitHint: "什么都不改，OpenDots 退出。要接着用原来那份，就用原来的目录启动 OpenDots。",
   moving: "正在确认……",
   exiting: "正在退出……",
   moved: "已确认是搬家，正在接着启动……这个页面会自动换成 OpenDots。",
   exited: "OpenDots 已退出，这个数据目录什么都没改。可以关掉这个页面了。",
 } as const;
+
+/** 现在用的数据目录和它的来源。 */
+export interface HereDir {
+  path: string;
+  source: DataDirSource;
+}
+
+/** "现在用的是 <路径>（来源：…）"。 */
+export function hereText(here: HereDir): string {
+  return `现在用的是 ${here.path}（来源：${sourceText(here.source).label}）。`;
+}
+
+/**
+ * 要接着用原来那份，具体怎么做（按现在的数据目录是怎么选中的）。环境变量 OPENDOTS_DATA_DIR 最优先（m5-spec 10.1），
+ * 所以三种来源都是用它指回原来的目录；照原样再启动还会停在这一页。
+ */
+export function exitSteps(source: DataDirSource | null, from: string | null): string {
+  const x = from ? ` ${from}` : "原来的目录";
+  const how =
+    source === "env"
+      ? `把环境变量 OPENDOTS_DATA_DIR 改成${x}，再启动 OpenDots`
+      : source === "pointer"
+        ? `启动时把环境变量 OPENDOTS_DATA_DIR 设成${x}（它比网页搬家时记下的位置优先）`
+        : `启动时把环境变量 OPENDOTS_DATA_DIR 设成${x}`;
+  return `要接着用原来那份：${how}。照原样再启动的话，还会停在这一页。`;
+}
+
+/** 退出那一项的说明。 */
+export function exitHint(source: DataDirSource | null, from: string | null): string {
+  return `什么都不改，OpenDots 退出。${exitSteps(source, from)}`;
+}
 
 export function confirmMoveBody(from: string | null): string {
   return from
@@ -32,7 +66,8 @@ export function confirmMoveBody(from: string | null): string {
 }
 
 export function moveHint(from: string | null): string {
-  return `在${from ? ` ${from} ` : "原来的目录"}里留一个标记，OpenDots 以后不在那里启动；然后在这里接着启动。`;
+  const x = from ? ` ${from} ` : "原来的目录";
+  return `在${x}里留一个标记，OpenDots 以后不在那里启动；${x}里各个工作区的副本会停用（.git 改名，免得有人在那里跑 git 改坏这里的工作区），${x}里的数据停在现在这一刻。然后在这里接着启动。`;
 }
 
 /**
@@ -51,6 +86,7 @@ export type ConfirmMoveOutcome = "moved" | "exited" | null;
 /** 页面本身（状态从外面给，测试直接渲染）。 */
 export function ConfirmMoveView({
   from,
+  here = null,
   pending,
   outcome,
   error,
@@ -58,6 +94,8 @@ export function ConfirmMoveView({
   onExit,
 }: {
   from: string | null;
+  /** 现在用的数据目录（GET /data-dir 还没读到为 null）。 */
+  here?: HereDir | null;
   pending: "move" | "exit" | null;
   outcome: ConfirmMoveOutcome;
   error: unknown;
@@ -74,12 +112,16 @@ export function ConfirmMoveView({
           {outcome === "exited" ? "OpenDots 已退出" : confirmMoveText.title}
         </h1>
         {outcome === "exited" ? (
-          <p>{confirmMoveText.exited}</p>
+          <>
+            <p>{confirmMoveText.exited}</p>
+            <p>{exitSteps(here?.source ?? null, from)}</p>
+          </>
         ) : outcome === "moved" ? (
           <p className="unlock-ok">{confirmMoveText.moved}</p>
         ) : (
           <>
             <p>{confirmMoveBody(from)}</p>
+            {here && <p>{hereText(here)}</p>}
             <p className="small muted">OpenDots 停在这里等你选，Dot、Agent 和定时任务都还没开始跑。</p>
             <div className="confirm-move-choices">
               <div className="confirm-move-choice">
@@ -92,7 +134,7 @@ export function ConfirmMoveView({
                 <Button disabled={busy} onClick={onExit}>
                   {pending === "exit" ? confirmMoveText.exiting : confirmMoveText.exit}
                 </Button>
-                <span className="small muted">{confirmMoveText.exitHint}</span>
+                <span className="small muted">{exitHint(here?.source ?? null, from)}</span>
               </div>
             </div>
             {friendly ? (
@@ -115,6 +157,7 @@ export function ConfirmMovePage() {
   const confirm = useConfirmMove();
   const [outcome, setOutcome] = useState<ConfirmMoveOutcome>(null);
   const from = dd.data?.confirmMove?.from ?? null;
+  const here = dd.data ? { path: dd.data.path, source: dd.data.source } : null;
   const choose = (moved: boolean) =>
     confirm.mutate(moved, {
       onSuccess: (r) => {
@@ -136,6 +179,7 @@ export function ConfirmMovePage() {
   return (
     <ConfirmMoveView
       from={from}
+      here={here}
       pending={confirm.isPending ? (confirm.variables ? "move" : "exit") : null}
       outcome={outcome}
       error={confirm.error}
