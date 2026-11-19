@@ -9,6 +9,7 @@ import type { Schedule } from "@opendots/contracts";
 import { qk } from "./api/keys.ts";
 import type { SchedulePreview } from "./api/schedules.ts";
 import { RequestCard, requestSummary } from "./components/RequestCard.tsx";
+import { scheduleRequestBlocked, upcomingRuns } from "./pages/schedules/ScheduleRequestDetails.tsx";
 import { responseUi } from "./lib/requests.ts";
 import { links, parseHash } from "./lib/router.ts";
 import { SchedulesSettings } from "./pages/settings/SchedulesSettings.tsx";
@@ -29,7 +30,7 @@ import {
   scheduleOriginText,
   scheduleRequestOf,
   scheduleUpdateBody,
-  viaVerb,
+  viaWords,
 } from "./pages/schedules/scheduleForm.ts";
 import type { ScheduleFormState } from "./pages/schedules/scheduleForm.ts";
 import { dot, request, scheduleRow, tokenView } from "./test/fixtures.ts";
@@ -128,9 +129,12 @@ describe("时间构造器（m5-spec 7.2）", () => {
   it("来历、经外部程序的动词、错过几次", () => {
     expect(scheduleOriginText({ createdBy: "user", author: "user", requestId: null })).toContain("你建的");
     expect(scheduleOriginText({ createdBy: "dot", author: "dot", requestId: "req_1" })).toContain("它能自己撤销");
-    expect(scheduleOriginText({ createdBy: "dot", author: "user", requestId: "req_1" })).toContain("批准时改过指令");
-    expect(viaVerb({ createdBy: "user" })).toBe("新建");
-    expect(viaVerb({ createdBy: "dot" })).toBe("修改");
+    expect(scheduleOriginText({ createdBy: "dot", author: "user", requestId: "req_1" })).toContain("指令被改过（算你写的");
+    // 审查 F-SC-3：你建的、建好以后没再更新过的才写"新建"；改过的分不出，写中性的
+    const at = "2026-11-19T01:00:00.000Z";
+    expect(viaWords({ createdBy: "user", createdAt: at, updatedAt: at })).toEqual({ prefix: "经", suffix: "新建" });
+    expect(viaWords({ createdBy: "user", createdAt: at, updatedAt: "2026-11-19T02:00:00.000Z" })).toEqual({ prefix: "指令经", suffix: "写入" });
+    expect(viaWords({ createdBy: "dot", createdAt: at, updatedAt: "2026-11-19T02:00:00.000Z" })).toEqual({ prefix: "经", suffix: "修改" });
     expect(missedText({ missedCount: 0, catchUp: "once" })).toBeNull();
     // 说法中性：平台停机、Dot 暂停时被下一次换掉的都算（审查 F-SC-2）
     expect(missedText({ missedCount: 3, catchUp: "skip" })).toBe(
@@ -175,8 +179,10 @@ describe("Dot 的申请（schedule_request，m5-spec 7.3）", () => {
     expect(out).toContain("前后端管家");
     expect(out).toContain("第二行：别动 main。");
     expect(out).toContain("每周一、二、三、四、五 09:00（Asia/Shanghai）");
+    // 接下来几次用服务端现在算的（审查 F-SC-4），不用申请时算的
     expect(out).toContain("2026-11-20 09:00");
-    expect(out).toContain("2026-11-24 09:00");
+    expect(out).toContain("2026-11-21 09:00");
+    expect(out).not.toContain("2026-11-24 09:00");
     expect(out).toContain("30 天约 22 次，粗估每次 $0.12、30 天 $3.60");
     expect(out).toContain("粗估，不是账单");
     expect(out).toContain("Dot 写的");
@@ -187,6 +193,23 @@ describe("Dot 的申请（schedule_request，m5-spec 7.3）", () => {
     expect(out).toMatch(/<button[^>]*>拒绝<\/button>/);
     // 正文（理由）不在卡片上另写一遍
     expect(out.split("省得你来叫我").length - 1).toBe(1);
+  });
+
+  it("申请放久了：现在算不出来（一次性的时间已经过去）时写原因和下一步，批准置灰；还没算出来时申请里过去的时间标灰（审查 F-SC-4）", () => {
+    const once: Schedule = { kind: "once", at: "2020-01-02T09:00" };
+    const r = scheduleRequest({
+      data: { ...(scheduleRequest().data as Record<string, unknown>), schedule: once, when: "2020-01-02 09:00 一次", nextRuns: ["2020-01-02T01:00:00.000Z"], nextRunsLocal: ["2020-01-02 09:00"] },
+    });
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.dots(), { items: [dot({ name: "前后端管家" })], nextCursor: null });
+      qc.setQueryData(qk.schedulePreview({ dotId: "dot_1", schedule: once, timezone: "Asia/Shanghai" }), { ok: false, reason: "时间 2020-01-02 09:00 已经过去了", timezone: "Asia/Shanghai" });
+    })(createElement(RequestCard, { request: r }));
+    expect(out).toContain("照申请这样批不了：时间 2020-01-02 09:00 已经过去了。点“改了再批”改一下，或者拒绝。");
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>批准<\/button>/);
+    expect(out).toContain('<a class="btn btn-primary" href="#/schedules/new?request=req_s1"');
+    expect(out).toContain('<li class="num-tab muted">2020-01-02 09:00<span class="muted">（已经过去了）</span></li>');
+    expect(scheduleRequestBlocked(undefined)).toBeNull();
+    expect(upcomingRuns({ nextRuns: ["2020-01-02T01:00:00.000Z"], nextRunsLocal: ["2020-01-02 09:00"] }, undefined, new Date("2020-01-01T00:00:00Z"))[0]!.past).toBe(false);
   });
 
   it("处理过的申请：不再算粗估，没有按钮", () => {
@@ -212,6 +235,7 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
     const rows = [
       scheduleRow({ id: "sch_2", title: "周报", status: "paused", missedCount: 2, nextRunAt: null, nextRunLocal: null }),
       scheduleRow({ viaTokenId: "tok_1" }),
+      scheduleRow({ id: "sch_4", title: "后来改过的", status: "paused", viaTokenId: "tok_1", updatedAt: "2026-11-21T00:00:00.000Z" }),
       scheduleRow({ id: "sch_3", title: "删了的", status: "deleted" }),
     ];
     const out = ssr((qc) => {
@@ -224,6 +248,7 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
     expect(out).toContain("全部 Dot");
     expect(out).toContain("1 个生效中");
     expect(out).toContain("经「CI 脚本」新建");
+    expect(out).toContain("指令经「CI 脚本」写入");
     expect(out).toContain("前后端管家 · 每周一、二、三、四、五 09:00（Asia/Shanghai） · 下一次 2026-11-20 09:00");
     expect(out).toContain("错过 2 次");
     expect(out).not.toContain("删了的");
