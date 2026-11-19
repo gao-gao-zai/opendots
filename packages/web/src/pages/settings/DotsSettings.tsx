@@ -15,6 +15,7 @@ import { Empty, ErrorBox, JsonFold, Loading } from "../../components/ui.tsx";
 import { splitLines } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
 import { dotRole, label, t } from "../../i18n/zh.ts";
+import { brainSummary } from "../dots/brainForm.ts";
 import { DotForm } from "../dots/DotForm.tsx";
 import { sortDots } from "../dots/DotsPage.tsx";
 
@@ -37,7 +38,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
                 selected={d.id === selected.id}
                 lead={<Avatar name={d.name} />}
                 title={d.name}
-                sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model ? `${d.model.provider}/${d.model.modelId}` : "外部大脑"}`}
+                sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model ? `${d.model.provider}/${d.model.modelId}` : brainSummary(d.brain, null)}`}
                 status={<DotStateBadge dot={d} />}
                 chevron
               />

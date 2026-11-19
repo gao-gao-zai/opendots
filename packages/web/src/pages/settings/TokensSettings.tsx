@@ -246,7 +246,7 @@ function WebSessions() {
             <div className="set-row set-item" key={s.id}>
               <div className="lab">
                 <div className="h">
-                  {s.current ? tokenText.webCurrent : tokenText.webName(i + 1)}
+                  {tokenText.webName(i + 1)}
                   {s.current && <Tag>{tokenText.webCurrent}</Tag>}
                 </div>
                 <div className="d">
