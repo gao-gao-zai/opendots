@@ -35,7 +35,7 @@ import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type 
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
 import { createCodexDotBrain } from "./dot/codex-brain.ts";
 import { createExternalDots, type ExternalDots } from "./dot/external.ts";
-import { createApiTokenService, type ApiTokenService } from "./http/api-tokens.ts";
+import { createApiTokenService, denyReadWithClientTokens, type ApiTokenService } from "./http/api-tokens.ts";
 import { createSpendService, type SpendService } from "./proxy/spend.ts";
 import { createClaudeDotBrain } from "./runtimes/claude-dot.ts";
 import type { BlockDeps } from "./wiring.ts";
@@ -74,7 +74,7 @@ import { createRedactor, type Redactor, type SecretValue } from "./secrets/redac
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
-import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
+import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
@@ -497,7 +497,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       .find("agentRuntimes", { kind: "claude" })
       .map((r) => r.claude?.configDir ?? null)
       .filter((d): d is string => !!d);
-  const denyRead = () => denyReadPaths({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs() });
+  // 拒绝读取清单加上外部程序的令牌文件目录（m5-spec 5.9，D 块的 denyReadWithClientTokens）。
+  const denyRead = () => denyReadWithClientTokens({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs() });
 
   const supervisor = new AgentSupervisor(
     {
@@ -998,6 +999,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       watchdog?.stop();
       timers.stop();
       for (const off of offs.splice(0)) off();
+      // 正常关闭时先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"，再关 HTTP（m5-spec 5.8）。
+      if (!o.crash) await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
       if (app.http) await app.http.close().catch(() => {});
       app.http = null;
       if (o.crash) {
@@ -1018,7 +1021,6 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       await executor.stop({ abort: true });
       await dots.stop().catch(() => {});
       await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
-      await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
       for (const p of store.find("processes", { status: "running" })) {
         await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
       }

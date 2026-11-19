@@ -7,7 +7,7 @@ import { PROBE_ROUTES, type InfoSearchTestRequest } from "@opendots/contracts";
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
 import { createRedactor } from "../secrets/redact.ts";
-import { allowedOrigins } from "./auth.ts";
+import { allowedOrigins, clientOf } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
 import type { HttpAppDeps, InfoProbes, InfoProbeUsage } from "./deps.ts";
 import { HttpError, badRequest, normalizeCode, notFound, zodDetails } from "./errors.ts";
@@ -21,8 +21,12 @@ export const PROBE_ERROR_MAX = 500;
 export function registerProbeRoutes(app: Hono, deps: HttpAppDeps): void {
   const origins = allowedOrigins(deps.port);
 
-  /** app.ts 的中间件已经对 POST 校验过 Origin；这里再核一遍，免得以后改了方法或中间件就漏掉。 */
+  /**
+   * app.ts 的中间件已经对 POST 校验过 Origin；这里再核一遍，免得以后改了方法或中间件就漏掉。
+   * 只核网页的请求（Cookie）：带令牌的请求不带 Origin，中间件（hostOriginGuard）已经按令牌的规则核过了，档位在 auth 里核过。
+   */
   function requireOrigin(c: Context): void {
+    if (clientOf(c)) return;
     const origin = c.req.header("origin")?.toLowerCase();
     if (!origin || !origins.has(origin)) throw new HttpError("forbidden", "Origin 不被允许");
   }

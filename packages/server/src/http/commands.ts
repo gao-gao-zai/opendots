@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 写接口（7.1、7.2）：按 COMMAND_ROUTES 把请求转成命令，交给命令队列。
-import { COMMAND_ROUTES, Command, PROFILE_SCOPE, type CommandRoute } from "@opendots/contracts";
+import {
+  CLIENT_COMMAND_ID_MAX,
+  COMMAND_ROUTES,
+  Command,
+  PLATFORM_COMMAND_ID_PREFIX,
+  PROFILE_SCOPE,
+  ids,
+  type CommandOutcome,
+  type CommandRoute,
+} from "@opendots/contracts";
 import type { Context, Hono } from "hono";
 import { cleanText, SECRET_PLACEHOLDER } from "../info/scan.ts";
 import { createRedactor } from "../secrets/redact.ts";
+import { clientOf, invalidTokenResponse } from "./auth.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import { apiErrorResponse, badRequest, normalizeCode, zodDetails } from "./errors.ts";
@@ -63,37 +73,75 @@ function trimPath(path: readonly PropertyKey[]): PropertyKey[] {
 /** 所有写接口：contracts 的路由表，加上外部智能体条目的（m4-spec 11.1，见 runtimes.ts）。 */
 export const ALL_COMMAND_ROUTES: readonly CommandRoute[] = [...COMMAND_ROUTES, ...RUNTIME_COMMAND_ROUTES];
 
+/**
+ * 网页给的 commandId 里允许的 `cmd:` 开头：只有测试用的 `cmd:test:`（M1～M4 的场景测试经 HTTP 用这个前缀）。
+ * 别的 `cmd:` 是平台的确定性编号（m5-spec 5.4），网页和令牌都不能用。
+ */
+const WEB_TEST_COMMAND_ID_PREFIX = "cmd:test:";
+
+/** 外部程序给的 commandId（m5-spec 5.4）：不能以 cmd: 开头、最长 400 字。网页给的只挡 cmd: 开头（测试前缀除外）。 */
+export function checkGivenCommandId(given: string, client: boolean): void {
+  if (client && [...given].length > CLIENT_COMMAND_ID_MAX) throw badRequest(`commandId 最长 ${CLIENT_COMMAND_ID_MAX} 字`);
+  if (given.startsWith(PLATFORM_COMMAND_ID_PREFIX) && (client || !given.startsWith(WEB_TEST_COMMAND_ID_PREFIX))) {
+    throw badRequest("commandId 不能以 cmd: 开头（那是平台自己的编号）");
+  }
+}
+
+/** 一条写接口提交完的结果：被接受（给回你原来的 commandId），或者已经是要回的错误响应。 */
+export type RouteSubmit =
+  | { ok: true; commandId: string; outcome: Extract<CommandOutcome, { status: "accepted" }>; result: unknown }
+  | { ok: false; response: Response };
+
+/**
+ * 按路由把请求转成命令并提交（7.1）。网页会话是 actor=user；带令牌的（m5-spec 5.4）是 actor=client，
+ * 命令编号 `cmd:ext:<tokenId>:api:<你给的>`，每个令牌每分钟最多 60 条（超出 429），令牌在排队期间被吊销时 401。
+ * 别的块注册同一路径的路由（比如新建令牌的响应多带配对码）时调它，规则一样。
+ */
+export async function submitCommandRoute(c: Context, route: CommandRoute, deps: HttpAppDeps): Promise<RouteSubmit> {
+  const body = await readJsonObject(c);
+  const given = commandIdOf(body, c.req.header("idempotency-key"));
+  const client = clientOf(c);
+  checkGivenCommandId(given, client !== null);
+  const commandId = client ? ids.clientApiCommand(client.tokenId, given) : given;
+  // 令牌限流（m5-spec 5.6）放在一切准备工作之前：超了就不再跑 git、加密、查文件这些（审查 D-HTTP-2）。
+  if (client && deps.apiTokens && !deps.apiTokens.takeCommandSlot(client.tokenId)) {
+    return { ok: false, response: apiErrorResponse("busy", "这个令牌发命令太快了（每分钟最多 60 条），请稍后再试") };
+  }
+  const purge = { rewrote: false };
+  try {
+    const payload = await payloadFor(route, body, commandId, c, deps, purge);
+    const cleaned = MEMORY_TEXT_FIELDS[route.command] ? cleanMemoryText(payload, MEMORY_TEXT_FIELDS[route.command]!, deps) : null;
+    const parsed = Command.safeParse({
+      commandId,
+      actor: client ? "client" : "user",
+      issuedAt: deps.clock.now(),
+      body: { type: route.command, payload },
+    });
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
+      throw badRequest("请求参数不对", zodDetails(issues));
+    }
+    const outcome = await deps.sink.submit(parsed.data);
+    if (outcome.status === "accepted") {
+      const result = outcome.result ?? null;
+      return { ok: true, commandId: given, outcome, result: cleaned ? withHidden(result, cleaned.hidden) : result };
+    }
+    const code = normalizeCode(outcome.code);
+    if (code === "invalid_token") return { ok: false, response: invalidTokenResponse() };
+    const conflict = code === "conflict" ? memoryConflict(deps, route.command, payload) : null;
+    return { ok: false, response: conflict ? apiErrorResponse(code, conflict.message, { currentRev: conflict.currentRev }) : apiErrorResponse(code, outcome.message) };
+  } finally {
+    // 这次请求改写过：命令提交完了（成没成都算），告诉 Dot 运行时别再等对应的 leak.purged。
+    if (purge.rewrote) deps.purgeSettled?.(commandId);
+  }
+}
+
 export function registerCommandRoutes(app: Hono, deps: HttpAppDeps): void {
   for (const route of ALL_COMMAND_ROUTES) {
     app.on(route.method, API_PREFIX + route.path, async (c) => {
-      const body = await readJsonObject(c);
-      const commandId = commandIdOf(body, c.req.header("idempotency-key"));
-      const purge = { rewrote: false };
-      try {
-        const payload = await payloadFor(route, body, commandId, c, deps, purge);
-        const cleaned = MEMORY_TEXT_FIELDS[route.command] ? cleanMemoryText(payload, MEMORY_TEXT_FIELDS[route.command]!, deps) : null;
-        const parsed = Command.safeParse({
-          commandId,
-          actor: "user",
-          issuedAt: deps.clock.now(),
-          body: { type: route.command, payload },
-        });
-        if (!parsed.success) {
-          const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
-          throw badRequest("请求参数不对", zodDetails(issues));
-        }
-        const outcome = await deps.sink.submit(parsed.data);
-        if (outcome.status === "accepted") {
-          const result = outcome.result ?? null;
-          return c.json({ commandId: outcome.commandId, sequence: outcome.sequence, result: cleaned ? withHidden(result, cleaned.hidden) : result });
-        }
-        const code = normalizeCode(outcome.code);
-        const conflict = code === "conflict" ? memoryConflict(deps, route.command, payload) : null;
-        return conflict ? apiErrorResponse(code, conflict.message, { currentRev: conflict.currentRev }) : apiErrorResponse(code, outcome.message);
-      } finally {
-        // 这次请求改写过：命令提交完了（成没成都算），告诉 Dot 运行时别再等对应的 leak.purged。
-        if (purge.rewrote) deps.purgeSettled?.(commandId);
-      }
+      const r = await submitCommandRoute(c, route, deps);
+      if (!r.ok) return r.response;
+      return c.json({ commandId: r.commandId, sequence: r.outcome.sequence, result: r.result });
     });
   }
 }

@@ -7,6 +7,10 @@ import { HANDLERS } from "./handlers/index.ts";
 import { schedule } from "./schedule.ts";
 import { callerDot } from "./handlers/helpers.ts";
 import { checkClientCommand } from "./handlers/api-token.ts";
+import { holdUnapprovedSpawns } from "./handlers/agent.ts";
+
+// 外部程序的令牌：server 的认证、看门狗规则和决策函数按同一套判断（core 的 index.ts 经这里导出）。
+export { API_TOKEN_EXPIRING_LEAD_MS, API_TOKEN_EXPIRING_MIN_LIFETIME_MS, apiTokenUsable } from "./handlers/api-token.ts";
 
 export type Handler<T extends CommandType> = (d: Draft, cmd: Command & { body: CommandOf<T> }) => void;
 export type HandlerMap = { [T in CommandType]: Handler<T> };
@@ -103,16 +107,25 @@ export const DOT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
  */
 export function decide(view: StateView, cmd: Command, ctx: DecideContext): DecideOutput {
   const d = new Draft(view, ctx);
-  // 外部程序（actor=client，m5-spec 5.4、5.6）：令牌、档位和字段级的限制都在 D 块的 checkClientCommand 里核对，
-  // 过了的照你发的处理（USER_ONLY_COMMANDS 不再挡）。
-  if (cmd.actor === "client") checkClientCommand(d, cmd);
-  else if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
+  let handled = cmd;
+  // 外部程序（actor=client，m5-spec 5.4、5.6）：令牌、档位和字段级的限制都在 checkClientCommand 里核对，
+  // 过了的照你发的处理（USER_ONLY_COMMANDS 不再挡）：处理函数看到的是 actor=user，发出方记在草稿上（d.viaClient），
+  // 要区分外部程序的处理函数（request.respond、agent.create、api_token.claim）看它。命令编号不变，事件和回执里仍带令牌编号。
+  if (cmd.actor === "client") {
+    const token = checkClientCommand(d, cmd);
+    d.viaClient = { tokenId: token.id, name: token.name };
+    handled = { ...cmd, actor: "user" };
+  } else if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
   if (cmd.actor === "dot" && !DOT_COMMANDS.has(cmd.body.type)) reject("forbidden", "Dot 不能提交这条命令");
   // actor=dot 的命令先认准调用方（m2-spec 3.2）：命令编号里的会话、载荷里的 dotId。处理函数里要用调用方时再调一次，结果一样。
   // 放在这里，还没实现的命令（占位）和以后新加的命令也都先过这一关。
   if (cmd.actor === "dot") callerDot(d, cmd);
   const h = HANDLERS[cmd.body.type] as Handler<CommandType>;
-  h(d, cmd as Command & { body: CommandOf<CommandType> });
+  h(d, handled as Command & { body: CommandOf<CommandType> });
+  // 排队判断（schedule）不是这条命令的话：它新建的投递不算外部程序发的。
+  d.viaClient = null;
+  // 要批准而还没批过的 Agent 又要开始干活：重新排队等你批（m5-spec 5.6），排队判断不会去启动它。
+  holdUnapprovedSpawns(d);
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。
   schedule(d);
   // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。
