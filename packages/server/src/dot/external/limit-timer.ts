@@ -3,13 +3,15 @@
 // Dot 停在 paused + pauseReason account_limit + pausedUntil 时挂一个定时器；到点提交 dot.limit_resume_due（actor timer，
 // 编号 ids.dotLimitResume(dotId, pausedUntil)），由决策函数核对是不是还停在同一次额度暂停里（花费到了上限就改成花费上限的暂停）。
 // 启动时按 dots 重新挂一遍，到点时间已过的立即提交；之后跟着 dot.created / dot.updated 重新挂。
+// 同一个重置时间已经提交过一次（恢复以后马上又碰到额度，对方报的还是这个时间，A-LIMIT-SAME-RESET）：这一次另起编号，
+// 最早一分钟以后再提交（命令编号相同会被当成重复，永远不恢复）。
 import { ids, type Command, type Dot, type StoredEvent } from "@opendots/contracts";
 import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../../executor/scheduler.ts";
 import type { Clock, CommandSink, EventFeed, ReadStore } from "../../types.ts";
 import type { DotLogger } from "../deps.ts";
 
 export interface DotLimitTimersDeps {
-  store: Pick<ReadStore, "find">;
+  store: Pick<ReadStore, "find" | "receipt">;
   sink: CommandSink;
   feed: EventFeed;
   clock: Clock;
@@ -17,6 +19,8 @@ export interface DotLimitTimersDeps {
   logger: DotLogger;
   /** 提交抛错后隔多久再试。默认 5 秒。 */
   retryMs?: number;
+  /** 同一个重置时间已经提交过、又暂停在它上面时，最早隔多久再提交。默认 1 分钟。 */
+  againMs?: number;
 }
 
 interface Armed {
@@ -26,9 +30,9 @@ interface Armed {
   handle: TimerHandle | null;
 }
 
-export function dotLimitResumeCommand(dotId: string, pausedUntil: string, issuedAt: string): Command {
+export function dotLimitResumeCommand(dotId: string, pausedUntil: string, issuedAt: string, commandId = ids.dotLimitResume(dotId, pausedUntil)): Command {
   return {
-    commandId: ids.dotLimitResume(dotId, pausedUntil),
+    commandId,
     actor: "timer",
     issuedAt,
     body: { type: "dot.limit_resume_due", payload: { dotId, pausedUntil } },
@@ -39,6 +43,7 @@ export class DotLimitTimers {
   private readonly deps: DotLimitTimersDeps;
   private readonly scheduler: Scheduler;
   private readonly retryMs: number;
+  private readonly againMs: number;
   private readonly armed = new Map<string, Armed>();
   /** 已经送到的命令编号：同一次暂停只提交一次。 */
   private readonly submitted = new Set<string>();
@@ -49,6 +54,7 @@ export class DotLimitTimers {
     this.deps = deps;
     this.scheduler = deps.scheduler ?? realScheduler;
     this.retryMs = deps.retryMs ?? 5_000;
+    this.againMs = deps.againMs ?? 60_000;
   }
 
   /** 先订阅，再按读模型挂一遍，免得中间漏掉变化。 */
@@ -87,16 +93,19 @@ export class DotLimitTimers {
       this.disarm(d.id);
       return;
     }
-    const commandId = ids.dotLimitResume(d.id, until);
-    if (this.submitted.has(commandId)) {
-      this.disarm(d.id);
-      return;
-    }
     const cur = this.armed.get(d.id);
-    if (cur && cur.commandId === commandId) return;
+    if (cur && cur.pausedUntil === until) return;
     this.disarm(d.id);
+    const base = ids.dotLimitResume(d.id, until);
     const parsed = Date.parse(until);
-    const entry: Armed = { commandId, pausedUntil: until, atMs: Number.isNaN(parsed) ? this.deps.clock.nowMs() : parsed, handle: null };
+    let atMs = Number.isNaN(parsed) ? this.deps.clock.nowMs() : parsed;
+    let commandId = base;
+    if (this.submitted.has(base) || this.deps.store.receipt(base) !== null) {
+      // 这个重置时间提交过了（重启前提交的看回执）：另起编号，最早 againMs 以后。
+      atMs = Math.max(atMs, this.deps.clock.nowMs() + this.againMs);
+      commandId = `${base}:again:${new Date(atMs).toISOString()}`;
+    }
+    const entry: Armed = { commandId, pausedUntil: until, atMs, handle: null };
     this.armed.set(d.id, entry);
     this.schedule(d.id, entry, entry.atMs - this.deps.clock.nowMs());
   }
@@ -124,7 +133,7 @@ export class DotLimitTimers {
   }
 
   private async fire(dotId: string, entry: Armed): Promise<void> {
-    const cmd = dotLimitResumeCommand(dotId, entry.pausedUntil, this.deps.clock.now());
+    const cmd = dotLimitResumeCommand(dotId, entry.pausedUntil, this.deps.clock.now(), entry.commandId);
     try {
       const out = await this.deps.sink.submit(cmd);
       if (out.status === "rejected") this.deps.logger.warn(`额度到点恢复的命令被拒绝：${out.message}`, { dotId, commandId: cmd.commandId });
