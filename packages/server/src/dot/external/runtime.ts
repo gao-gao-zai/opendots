@@ -313,6 +313,15 @@ function brainLabel(kind: ExternalBrainKind): string {
   return kind === "codex" ? "Codex" : "Claude";
 }
 
+/** 推断出来的自带工具（没有条目，A-LOCK-1）怎么写：照实说分不清（m5-spec 2.16、3.3）。 */
+export function unseenToolText(kind: ExternalBrainKind): string {
+  return `${brainLabel(kind)} 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具）`;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 /** 换大脑要不要接替（和 core 的 brainNeedsHandover 一样）：种类、条目、外部大脑的模型或强度变了要。 */
 function brainDiffers(a: DotSession["brain"], b: Dot["brain"]): boolean {
   if (a.kind !== b.kind) return true;
@@ -1317,17 +1326,20 @@ export class ExternalDotRuntime {
       case "builtin_tool": {
         // 自带工具（2.9）：照样记下，条目开始时已经打断；dot.pause {reason: builtin_tool}，通知你。
         const tool = item.tool ?? "未知";
+        // 推断出来的（没有条目，A-LOCK-1）：分不清自带工具真跑了还是模型调了不存在的工具，照实写（m5-spec 2.16、3.3）。
+        const inferred = isRecord(item.data) && item.data.inferred === true;
+        const what = inferred ? unseenToolText(live.kind) : `${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了`;
         if (live.result.readOnlyFallback === true) {
           // 退路模式（D-308，第 16 节第 23 题）：只记录，不打断、不暂停。命令被权限配置挡住（一律失败）。
-          this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了（退路模式：只记录，不暂停；命令一律失败）。` });
-          this.log("warn", `退路模式下 ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，只记录`);
+          this.sample.push({ type: "text", text: `[平台] ${what}（退路模式：只记录，不暂停；命令一律失败）。` });
+          this.log("warn", `退路模式下 ${what}，只记录`);
           return;
         }
-        this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，平台已打断这一轮。` });
+        this.sample.push({ type: "text", text: inferred ? `[平台] ${what}，平台已打断这一轮并暂停 Dot。` : `[平台] ${what}，平台已打断这一轮。` });
         const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
         const out = await this.submit(ids.dotPause(turnId), "runtime", {
           type: "dot.pause",
-          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool },
+          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool, ...(inferred ? { builtinInferred: true } : {}) },
         });
         if (out.status === "rejected") this.log("error", `自带工具的暂停被拒绝：${out.message}`);
         return;

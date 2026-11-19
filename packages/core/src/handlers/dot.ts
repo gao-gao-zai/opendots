@@ -397,14 +397,26 @@ export const dotHandlers: H = {
       // 自带工具被调用了（m5-spec 2.9）：说明自带工具没关干净，单独一种通知。
       const brain = dot.brain.kind === "codex" ? "Codex" : dot.brain.kind === "claude" ? "Claude" : "大脑";
       const tool = p.builtinTool ? oneLine(p.builtinTool, 60) : "";
-      notify(
-        d,
-        "dot_builtin_tool",
-        `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
-        `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
-          `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
-        { dotId: dot.id },
-      );
+      if (p.builtinInferred === true) {
+        // 按采样边界推断出来的（没有条目，m5-spec 2.16、3.3）：分不清自带工具真跑了还是模型调了不存在的工具，照实写。
+        notify(
+          d,
+          "dot_builtin_tool",
+          `${dot.name}：${brain} 在一轮里调用了一个看不见的工具`,
+          `${brain} 在这一轮里调用了一个看不见的工具（可能是自带工具真的执行了，也可能是模型试了一个不存在的工具，平台分不清），平台已经打断这一轮、暂停了 Dot。` +
+            `如果是自带工具，看出来时它已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+          { dotId: dot.id },
+        );
+      } else {
+        notify(
+          d,
+          "dot_builtin_tool",
+          `${dot.name}：${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了`,
+          `${brain} 自带的${tool ? ` ${tool} ` : ""}工具被调用了，说明自带工具没有关干净，平台已经打断这一轮、暂停了 Dot。` +
+            `命令可能在打断之前已经跑完了（只读、断网、拒绝读取的权限配置挡住了写和读）。检查对话后可以恢复。`,
+          { dotId: dot.id },
+        );
+      }
     } else if (p.reason === "account_limit") {
       const when = pausedUntil ? `，${pausedUntil} 自动恢复` : "，额度恢复后点继续";
       notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[p.reason]}${when}。没送出的消息都留着。`, { dotId: dot.id });

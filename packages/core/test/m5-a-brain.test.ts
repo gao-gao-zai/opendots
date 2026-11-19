@@ -486,6 +486,20 @@ describe("额度用完和自带工具的暂停（dot.pause、dot.limit_resume_du
     expect(n).toHaveLength(1);
     expect(n[0]!.title).toContain("Codex 自带的 commandExecution 工具被调用了");
   });
+
+  it("builtin_tool 是推断出来的（builtinInferred）：通知照实写分不清，不写工具名、不说没关干净（m5-spec 2.16、3.3）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "builtin_tool", builtinTool: "unseen_tool", builtinInferred: true } } as CommandBodyInput);
+    expect(s.get("dots", dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool" });
+    const n = notificationsOf(s, "dot_builtin_tool");
+    expect(n).toHaveLength(1);
+    expect(n[0]!.title).toContain("Codex 在一轮里调用了一个看不见的工具");
+    expect(n[0]!.title).not.toContain("unseen_tool");
+    expect(n[0]!.body).toContain("可能是自带工具真的执行了，也可能是模型试了一个不存在的工具");
+    expect(n[0]!.body).not.toContain("没有关干净");
+  });
 });
 
 describe("外部程序（actor=client）不能发 A 块的平台内部命令（m5-spec 5.4、5.6）", () => {

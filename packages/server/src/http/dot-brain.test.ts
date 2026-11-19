@@ -79,6 +79,10 @@ describe("GET /dots/:id/brain", () => {
     const tools = body.labels.find((l) => l.rule === "不执行命令、不改文件、不读源码")!;
     expect(tools.guarantee).toBe("best_effort");
     expect(tools.text).toContain("Codex 0.169.0 在本机按你的配置模拟核对过");
+    // 看得见的条目打断暂停；不出条目的按采样边界推断，会多报也会漏报（m5-spec 2.16）。
+    expect(tools.text).toContain("运行中出现自带工具的条目或审批请求就打断暂停（事后的）");
+    expect(tools.text).toContain("只能按采样边界间接推断");
+    expect(tools.text).toContain("会多报（模型调了不存在的工具也报）也会漏报");
   });
 
   it("没起过进程：版本取条目的；读数是估计的照写", async () => {

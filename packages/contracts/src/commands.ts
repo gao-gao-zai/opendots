@@ -208,6 +208,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       resumesAt: S.nullable().optional(),
       /** 里程碑 5 A 块补充（m5-spec 2.9）：builtin_tool 时被调用的自带工具的类型（写进通知），别的原因不看。 */
       builtinTool: S.nullable().optional(),
+      /**
+       * A 块收尾（m5-spec 2.16、3.3）：builtin_tool 是按采样边界推断出来的（没有条目，Codex 的 unseen_tool）。
+       * 分不清是自带工具真跑了还是模型调了不存在的工具，通知照实写。别的原因不看。
+       */
+      builtinInferred: z.boolean().optional(),
     }),
   ),
   /** 里程碑 5（m5-spec 6.6）：overCap 是放行，这个周期里不再按这种上限挡。 */
