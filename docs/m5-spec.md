@@ -384,6 +384,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 | Claude，订阅登录 | `unmetered` | 不生效 |
 
 - Codex 的登录方式先看 `config/read` 里生效的 `model_provider`：不是内置的 `openai`，直接当 `unknown_auth`，不调 `account/read`（自定义提供方时它一律返回 `account: null`）。是 `openai` 才调 `account/read`，带约 10 秒超时（离线时 ChatGPT 登录要等 15 秒的 workspace routing discovery 才报错）：`chatgpt` 标订阅，`apiKey` 标 `token_estimate`，null、超时、报错都当 `unknown_auth`。app-server 会缓存登录状态，你在终端里重新登录后，要等这个 Dot 或 Agent 的 app-server 重起才读得到（0 核对修订，见 m5-checks V41）。只有明确读出是 ChatGPT 登录、而且生效配置里的 `model_provider` 是内置的 `openai`，才标订阅；读不出来、读到别的，都不说成订阅。Codex 的 Agent 照同一张表。
+  - **Codex 的 Agent 怎么记**（A 块收尾修订）：Agent 的驱动不另调 `config/read`，看 `thread/start`、`thread/resume` 响应里的 `modelProvider`（这个线程实际生效的提供方，含 profile 和项目层的配置），是 `openai` 才调 `account/read`（同样约 10 秒超时）；读出的来源随 `session.updated` 交给平台。每次采样（`thread/tokenUsage/updated` 的 `last`，只取真实读数、对得上 OpenDots 轮次的）的 token 随 `usage.updated` 交给平台，一轮结束时按这一轮的采样之和记一次 `agent.spend.record`：`token_estimate` 按目录单价算钱（条目填了单价的优先），`unmetered`、`unknown_auth` 只记 token。Agent 不走代理，所以不会和代理的记账重复。采样只在内存里累计：平台重启时正在跑的那一轮只记重启后的采样（尽力）。
 - 不另设 token 上限（预算可配但不强制）。不用 SDK 的 `maxBudgetUsd`、`taskBudget`：它们按 query 累计，口径和 OpenDots 的预算不同。
 - **定时巡检**照常投递。巡检间隔的缓存检查：Claude 按 1 小时缓存算（第 4.7 节），Codex 不检查。
 

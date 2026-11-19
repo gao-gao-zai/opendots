@@ -9,6 +9,7 @@ import type {
   ManagedChild,
   OutputDelta,
   RequestResponse,
+  SpendSource,
   SteerResult,
 } from "@opendots/contracts";
 import { ids } from "@opendots/contracts";
@@ -39,6 +40,8 @@ export interface CodexSessionOptions {
   logger: AdapterLogger;
   /** 保留多少行 stderr，用在出错信息里。 */
   stderrTailLines?: number;
+  /** usage.updated 带上每次采样的 token（sample），平台按轮次算花费（m5-spec 2.15）。默认不带。 */
+  trackSpend?: boolean;
 }
 
 interface LiveRequest {
@@ -60,6 +63,7 @@ export class CodexSession implements AgentSession {
   readonly child: ManagedChild;
   readonly connection: JsonRpcConnection;
   private readonly logger: AdapterLogger;
+  private readonly trackSpend: boolean;
   private threadId: string | null = null;
   private model: string | null;
 
@@ -95,6 +99,7 @@ export class CodexSession implements AgentSession {
     this.model = opts.model;
     this.logger = opts.logger;
     this.stderrMax = opts.stderrTailLines ?? 40;
+    this.trackSpend = opts.trackSpend ?? false;
     this.connection = new JsonRpcConnection(opts.child, {
       onNotification: (n) => this.guard("通知", () => this.onNotification(n)),
       onRequest: (r) => this.guard("服务端请求", () => this.onServerRequest(r)),
@@ -140,8 +145,8 @@ export class CodexSession implements AgentSession {
 
   // ---------- 打开线程（由 driver 调用） ----------
 
-  /** 记下 thread/start 或 thread/resume 的响应，核对沙箱，发 session.updated。在响应到达时同步调用。 */
-  attachThread(resp: ThreadOpenResponse, expect: SandboxExpectation): void {
+  /** 记下 thread/start 或 thread/resume 的响应，核对沙箱，发 session.updated。在响应到达时同步调用。返回沙箱核对的结论。 */
+  attachThread(resp: ThreadOpenResponse, expect: SandboxExpectation): boolean | null {
     this.threadId = resp.thread.id;
     this.model = resp.model;
     const check = checkSandbox(resp, expect);
@@ -154,6 +159,22 @@ export class CodexSession implements AgentSession {
       sandboxMatches: check.matches,
       message: check.message,
     });
+    return check.matches;
+  }
+
+  /**
+   * 花费来源（m5-spec 2.15）：驱动开完线程、读出登录方式后补进那条 session.updated。驱动在 openSession 返回之前调用，
+   * 那时还没有监听器，事件都在 backlog 里，直接改那一条，事件的先后不变。
+   */
+  setCostSource(source: SpendSource): void {
+    for (let i = this.backlog.length - 1; i >= 0; i--) {
+      const [e, seq] = this.backlog[i]!;
+      if (e.type === "session.updated" && e.status === "ready") {
+        this.backlog[i] = [{ ...e, costSource: source }, seq];
+        return;
+      }
+    }
+    this.logger.warn("花费来源读出来时 session.updated 已经送出，这个会话不按它记账", { agentId: this.agentId, source });
   }
 
   // ---------- 控制方法 ----------
@@ -339,8 +360,12 @@ export class CodexSession implements AgentSession {
       case "item/reasoning/summaryTextDelta":
       case "item/reasoning/textDelta":
         return this.onDelta(n.params as NotificationParams<"item/reasoning/textDelta">, "reasoning");
-      case "thread/tokenUsage/updated":
-        return this.emit(translateTokenUsage(n.params as NotificationParams<"thread/tokenUsage/updated">));
+      case "thread/tokenUsage/updated": {
+        const p = n.params as NotificationParams<"thread/tokenUsage/updated">;
+        const ev = translateTokenUsage(p);
+        const sample = this.trackSpend ? this.spendSample(p) : null;
+        return this.emit(sample ? { ...ev, sample } : ev);
+      }
       case "account/rateLimits/updated":
         return this.onRateLimits(n.params as NotificationParams<"account/rateLimits/updated">);
       case "error": {
@@ -360,6 +385,25 @@ export class CodexSession implements AgentSession {
       default:
         return;
     }
+  }
+
+  /**
+   * 一次采样的 token（m5-spec 2.15、3.8）：只取真实读数（last.inputTokens > 0；压缩后的估计只有 totalTokens），
+   * 而且对得上 OpenDots 的轮次（恢复后的第一条是重放，压缩轮次不对应轮次，都不算）。Codex 的 inputTokens 含缓存命中，
+   * 这里减掉，和代理记的口径一样。
+   */
+  private spendSample(p: NotificationParams<"thread/tokenUsage/updated">): NonNullable<Extract<AgentEvent, { type: "usage.updated" }>["sample"]> | null {
+    const turnId = this.turnOfNative.get(p.turnId);
+    const last = p.tokenUsage.last;
+    if (turnId === undefined || !(last.inputTokens > 0)) return null;
+    const cacheRead = Math.max(0, last.cachedInputTokens);
+    return {
+      turnId,
+      inputTokens: Math.max(0, last.inputTokens - cacheRead),
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: Math.max(0, last.cacheWriteInputTokens ?? 0),
+      outputTokens: Math.max(0, last.outputTokens),
+    };
   }
 
   private onDelta(p: { itemId: string; delta: string }, kind: OutputDelta["kind"]): void {
