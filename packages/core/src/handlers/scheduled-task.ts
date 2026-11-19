@@ -405,7 +405,7 @@ export const scheduledTaskHandlers: H = {
       const schedule = e.schedule !== undefined ? resolveSchedule(d, e.schedule, timezone) : base.schedule;
       const title = e.title !== undefined ? checkTitleText(e.title) : base.title;
       const instruction = e.instruction !== undefined ? checkInstruction(e.instruction) : base.instruction;
-      // ScheduleSpecInput.partial() 里 catchUp 的默认值还在（不写也解析成 once），所以这里拿到的总是有值：照它（契约的问题，见交接说明）。
+      // edits 不带默认值（ScheduleSpecPatch）：没写补跑方式就照申请里的。
       const catchUp = e.catchUp ?? base.catchUp;
       const edited = instruction !== base.instruction;
       checkActiveLimit(d, dot.id);
@@ -467,7 +467,7 @@ export const scheduledTaskHandlers: H = {
     const schedule = p.schedule !== undefined ? resolveSchedule(d, p.schedule, timezone) : t.schedule;
     const title = p.title !== undefined ? checkTitleText(p.title) : t.title;
     const instruction = p.instruction !== undefined ? checkInstruction(p.instruction) : t.instruction;
-    // 同上：catchUp 不写也解析成 once。
+    // 没写补跑方式就不改（ScheduleSpecPatch 不带默认值）。
     const catchUp = p.catchUp ?? t.catchUp;
     const timeChanged = p.schedule !== undefined || p.timezone !== undefined;
     const instructionChanged = instruction !== t.instruction;

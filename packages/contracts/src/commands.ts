@@ -60,15 +60,24 @@ export type WatchdogRule = z.infer<typeof WatchdogRule>;
 export const DotBudgetPatch = z.object({ daily: BudgetCap.optional(), monthly: BudgetCap.optional() });
 export type DotBudgetPatch = z.infer<typeof DotBudgetPatch>;
 
-/** 定时任务的内容（m5-spec 7.1、7.3）：schedule.create、schedule.request 共用。timezone 不给用平台当时的时区。 */
-export const ScheduleSpecInput = z.object({
+const scheduleSpecFields = {
   title: S.min(1).max(120),
   instruction: S.min(1).max(2000),
   schedule: ScheduleInput,
   timezone: S.optional(),
-  catchUp: z.enum(["once", "skip"]).default("once"),
-});
+};
+const ScheduleCatchUp = z.enum(["once", "skip"]);
+
+/** 定时任务的内容（m5-spec 7.1、7.3）：schedule.create（直接建）、schedule.request 共用。timezone 不给用平台当时的时区，catchUp 不给是 once。 */
+export const ScheduleSpecInput = z.object({ ...scheduleSpecFields, catchUp: ScheduleCatchUp.default("once") });
 export type ScheduleSpecInput = z.infer<typeof ScheduleSpecInput>;
+
+/**
+ * 改定时任务的内容：schedule.update、批准申请时的 edits（schedule.create 带 fromRequestId）。都可以不给，不给的不改。
+ * catchUp 不带默认值（审查 C-SCH-1）：zod 4 里 partial() 之后默认值还会补上，不写也成了 once，会把 skip 悄悄改回 once。
+ */
+export const ScheduleSpecPatch = z.object({ ...scheduleSpecFields, catchUp: ScheduleCatchUp }).partial();
+export type ScheduleSpecPatch = z.infer<typeof ScheduleSpecPatch>;
 
 /** 会话开始时由 DotRuntime 生成的内容（m1-spec 3.8、m2-spec 3.3、3.6、m3-spec 6.2）：换会话和压缩共用。 */
 const NewSessionContent = z.object({
@@ -656,9 +665,9 @@ export const CommandBody = z.discriminatedUnion("type", [
    */
   cmd(
     "schedule.create",
-    z.union([z.object({ fromRequestId: S, edits: ScheduleSpecInput.partial().optional() }), ScheduleSpecInput.extend({ dotId: S })]),
+    z.union([z.object({ fromRequestId: S, edits: ScheduleSpecPatch.optional() }), ScheduleSpecInput.extend({ dotId: S })]),
   ),
-  cmd("schedule.update", ScheduleSpecInput.partial().extend({ scheduleId: S })),
+  cmd("schedule.update", ScheduleSpecPatch.extend({ scheduleId: S })),
   cmd("schedule.pause", z.object({ scheduleId: S })),
   cmd("schedule.resume", z.object({ scheduleId: S })),
   cmd("schedule.delete", z.object({ scheduleId: S })),
