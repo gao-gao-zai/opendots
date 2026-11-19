@@ -22,6 +22,7 @@ import type {
   SteerResult,
   TurnFailureKind,
 } from "@opendots/contracts";
+import { FAKE_CHILD_SRC } from "./fake-child.ts";
 
 export const FAKE_CAPABILITIES: AgentCapabilities = {
   turns: { steering: "immediate", steeringMergesMessages: true, interruptStopsCommands: false, steerDuringCompaction: false },
@@ -251,8 +252,8 @@ export class FakeAgentSession implements AgentSession {
   }
 }
 
-/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡。 */
-const CHILD_SRC = `process.stdin.on("data", (d) => { if (String(d).includes("crash")) process.exit(1); }); setInterval(() => {}, 3600_000);`;
+/** 子进程：读到 crash 就以退出码 1 退出，否则一直睡；测试进程没了就自己退出（fake-child.ts）。 */
+const CHILD_SRC = FAKE_CHILD_SRC;
 
 export class FakeCodex implements AgentDriver {
   readonly kind = "codex" as const;

@@ -17,6 +17,7 @@ import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.
 import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from "./faux-dot.ts";
 import { ManualClock } from "./manual-clock.ts";
 import { ScenarioInfo, type ScenarioInfoOptions } from "./scenario-info.ts";
+import { reapScenarioProcesses, spawnedBy, trackScenarioProcesses, type ScenarioProcess } from "./scenario-processes.ts";
 
 type Row<C extends Collection> = Entities[C];
 
@@ -171,6 +172,8 @@ export class Scenario {
   /** 临时目录归这个场景管：close 时删掉。重启出来的新场景接着管。 */
   ownsRoot: boolean;
   private closed = false;
+  /** 取消登记子进程的订阅（scenario-processes.ts）。 */
+  private untrackProcesses: () => void = () => {};
 
   private constructor(
     app: OpenDots,
@@ -229,6 +232,8 @@ export class Scenario {
       ...appRest,
     });
     const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot);
+    // 记下这个服务起的子进程（和库里崩溃前留下的），close 时收掉还活着的（模拟崩溃不结束子进程）。
+    s.untrackProcesses = trackScenarioProcesses(app, s, () => s.closed || app.gateControl.phase() === "stopped");
     // 认 Dot 时先按库里每个 Dot 的 roleLine 原样比对（名字里带换行、伪造编号也认得对）；重启后换成新服务的库。
     model.useDots(() => app.store.find("dots", {}));
     // 序列化办法的摘要请求认不出"你的角色"那一行，按请求选项里的 sessionId（DotSession 编号）认（m3-spec 10.1）。
@@ -510,14 +515,25 @@ export class Scenario {
     return next;
   }
 
+  /** 这个场景的服务登记过的子进程（pid、启动时间、容器），close 之后收掉的就不在了。 */
+  spawnedProcesses(): ScenarioProcess[] {
+    return spawnedBy(this);
+  }
+
   async close(): Promise<void> {
-    if (!this.closed) {
-      this.closed = true;
-      await this.settle().catch(() => {});
-      await this.app.stop();
+    try {
+      if (!this.closed) {
+        this.closed = true;
+        await this.settle().catch(() => {});
+        await this.app.stop();
+      }
+      // 起的网页服务器、假 MCP 服务归最后接手的那个场景（重启后的新场景）关。
+      if (this.info.owner === this) await this.info.closeResources();
+    } finally {
+      // 停了的场景（这一个，和之前模拟崩溃、没人接着收的）起的子进程，还活着的结束掉，等它们真的没了。
+      this.untrackProcesses();
+      await reapScenarioProcesses();
+      if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true });
     }
-    // 起的网页服务器、假 MCP 服务归最后接手的那个场景（重启后的新场景）关。
-    if (this.info.owner === this) await this.info.closeResources();
-    if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true });
   }
 }
