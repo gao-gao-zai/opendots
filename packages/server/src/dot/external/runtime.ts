@@ -42,7 +42,7 @@ import {
   MEMORY_USAGE_MAX_PER_TURN,
   ids,
 } from "@opendots/contracts";
-import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
+import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
 import { cleanText } from "../../info/scan.ts";
 import { localTimeWithOffset, selectBatch } from "../batch.ts";
 import { estimateMessageTokens } from "../compaction/cut-point.ts";
@@ -1771,8 +1771,11 @@ export class ExternalDotRuntime {
   // ================= 失控保护、暂停、出错（m5-spec 2.14、2.15） =================
 
   private capHit(): CapHit | null {
+    // 不计量的（订阅登录、来源 unmetered）不受日、月上限和平台总上限影响（m5-spec 2.15 的表、6.5），和 core、代理的检查一样先看 dotMetered。
+    const dot = this.dot();
+    if (!dot || !dotMetered(this.deps.store, dot)) return null;
     // 经代理的大脑：这一轮已经花了、还没记进 Dot 轮次的钱一起算（m5-spec 6.3 的 extraUsd）。
-    const sessionId = this.dot()?.currentSessionId ?? null;
+    const sessionId = dot.currentSessionId;
     const extraUsd = sessionId && this.deps.proxy ? this.deps.proxy.unrecordedCost(this.dotId, sessionId) : 0;
     return capStatus(this.deps.store, this.dotId, this.deps.clock.nowMs(), extraUsd > 0 ? { extraUsd } : {});
   }
