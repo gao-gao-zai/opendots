@@ -366,6 +366,8 @@ export class DotRuntime {
    * build() 建的是它压缩出来的新会话时，同一批投递接着做，每批的计数不清零（整体审查 cost-1，D-157）。
    */
   private lastSessionId: string | null = null;
+  /** 为哪个会话发起过"大脑不一致"的接替（每个会话每次启动一次，和外部大脑的运行时一样，m5-spec 2.3）。 */
+  private handoverAsked: string | null = null;
 
   // "没有变化"（D-140）：查询的键 → 查询时的变化计数
   private memo = new Map<string, number>();
@@ -745,6 +747,7 @@ export class DotRuntime {
       this.lastSessionId = null;
       return;
     }
+    if (await this.askHandover(dot, dot.currentSessionId)) return;
     if (!this.agent || this.needsRebuild || this.session?.id !== dot.currentSessionId) {
       await this.teardown();
       await this.build(dot, missingToolText);
@@ -754,6 +757,26 @@ export class DotRuntime {
     this.deliver();
     // 压缩失败、resume 的在旧会话上接着做（m3-spec 7.8）。
     if (this.forceContinue) this.kick();
+  }
+
+  /**
+   * 会话的大脑快照是 API、Dot 已经换成了外部大脑（换大脑时排的接替没做完，比如换会话那一步失败了）：发起接替
+   * （m5-spec 2.3："新运行时发现会话的 brain 快照和 Dot 不一致，就发起接替"），每个会话每次启动一次。
+   * 发起了返回 true（压缩期间不投递）；被拒绝、已经发起过的照常在旧会话上接着做。
+   */
+  private async askHandover(dot: Dot, sessionId: string): Promise<boolean> {
+    if (dot.brain.kind === "api" || this.handoverAsked === sessionId) return false;
+    const session = this.deps.store.get("dotSessions", sessionId);
+    if (!session || session.brain.kind !== "api") return false;
+    this.handoverAsked = sessionId;
+    // 编号每次启动不同（重启后可以再发起一次）。
+    const out = await this.submit(`cmd:dothandover:${sessionId}:${this.deps.ids.newId("dotTurn")}`, "runtime", {
+      type: "dot.compact",
+      payload: { dotId: this.dotId, trigger: "manual", resume: false, tokensEstimate: null, contextWindow: null },
+    });
+    if (out.status === "accepted") return true;
+    this.log.warn(`Dot ${this.dotId} 的大脑换成了 ${dot.brain.kind}，发起接替被拒绝，先在旧会话上接着做：${out.message}`);
+    return false;
   }
 
   /** 换模型不换会话：下一次运行起生效，系统提示词和工具集不变。 */
