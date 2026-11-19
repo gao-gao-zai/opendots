@@ -29,6 +29,9 @@
 // - compaction {by}：手动（我们 compact() 起的）是 opendots，CLI 自己的自动压缩是 brain。
 // - reseed.requested：自动压缩后（或者 compact() 没带 reseed）SessionStart 钩子问补什么；respondReseed 回答，runner 最多等 10 秒。
 // - limit.reached、retrying、exited（进程意外退出；close() 引起的不推）。
+// - 会话中途 init 核对不过（m5-spec 4.4）：runner 按失败结束这一轮（turn.ended failed），发 check.failed，随后退出；
+//   这里照推 turn.ended，再推 exited，reason 以协议码开头：`dot_tools_not_locked：…` 或 `mcp_not_connected：…`（后面是给你看的中文）。
+//   运行时认这个前缀，Dot 直接进 error，不重起（CLAUDE_DOT_LOCK_EXIT_CODES）。
 //
 // 补回的内容超过 dotBrain.reseedMaxChars 时，runner 的钩子只回"状态板和记忆索引随后送到"（m5-spec 4.8），这里在那一轮的
 // turn.ended 之前用 session.append 追加全文，追加完再推 turn.ended（运行时不用管这件事）。respondReseed 来晚了（runner 已经
@@ -85,6 +88,22 @@ export const CLAUDE_DOT_CAPABILITIES: DotBrainCapabilities = Object.freeze({
  * 并进下一条真正发请求的消息，所以写成平台的一句说明，越短越好（每次起进程都多一条）。
  */
 export const CLAUDE_DOT_CHECK_TEXT = "（OpenDots 平台：大脑进程已连上，这一条不用回复。）";
+
+/**
+ * 会话中途 init 核对不过时 exited.reason 开头的协议码（m5-spec 4.4）。reason 写作 `<协议码>：<给你看的原因>`，
+ * 运行时认到这个前缀就让 Dot 直接进 error、不重起。
+ */
+export const CLAUDE_DOT_LOCK_EXIT_CODES = ["dot_tools_not_locked", "mcp_not_connected"] as const;
+export type ClaudeDotLockExitCode = (typeof CLAUDE_DOT_LOCK_EXIT_CODES)[number];
+
+/** 会话中途核对不过时 exited 的 reason。 */
+export function claudeDotLockExitReason(code: ClaudeDotLockExitCode, detail: string): string {
+  const what =
+    code === "mcp_not_connected"
+      ? `Claude 和 OpenDots 的 MCP 服务 ${DOT_MCP_SERVER} 断开了，这一轮已经停下`
+      : "Claude 的自带工具没有关干净，这一轮已经停下";
+  return `${code}：${what}：${detail}`;
+}
 
 /** 自动压缩时 PreCompact 钩子并进压缩请求的要求（第一层兜底，m5-spec 4.8）。 */
 export const CLAUDE_DOT_PRESERVE_INSTRUCTIONS =
@@ -572,8 +591,9 @@ export class ClaudeDotSession implements DotBrainSession {
         this.emit({ type: "retrying", attempt: e.attempt });
         return;
       case "check.failed":
-        // 会话中途的 init 核对不过（m5-spec 4.4）：runner 已经按失败结束这一轮，随后退出；退出原因写这个。
-        this.checkFailure = `Claude 的工具锁定核对不过（${e.code}）：${e.message}`;
+        // 会话中途的 init 核对不过（m5-spec 4.4）：runner 已经按失败结束这一轮，随后退出；exited 的 reason 以协议码开头，
+        // 运行时据此直接进 error、不重起。
+        this.checkFailure = claudeDotLockExitReason(e.code, e.message);
         (this.ctx.logger.error ?? this.ctx.logger.warn).call(this.ctx.logger, this.checkFailure, { dotId: this.ctx.dotId, tools: e.tools });
         return;
     }

@@ -12,6 +12,7 @@ import { CliSim, DOT_TOOLS, lifecycle } from "../../claude-runner/test/dot-sim.t
 import {
   CLAUDE_DOT_CAPABILITIES,
   CLAUDE_DOT_CHECK_TEXT,
+  CLAUDE_DOT_LOCK_EXIT_CODES,
   ClaudeDotOpenError,
   ClaudeDotSummaryError,
   createClaudeDotDriver,
@@ -474,17 +475,38 @@ describe("出错和额度", () => {
     expect(x.events.at(-1)).toEqual({ type: "retrying", attempt: 2 });
   });
 
-  it("会话中途 init 多了工具 → 这一轮按失败结束，进程退出，exited 的原因写工具锁定", async () => {
+  it("会话中途 init 多了工具 → 先按失败结束这一轮，再推 exited，reason 以 dot_tools_not_locked 开头（运行时直接进 error）", async () => {
     const x = await opened();
     const a = await x.s.deliver("批 1", "turn");
     x.sim.begin(a.handle, { tools: [...DOT_TOOLS, "Read"] });
     await tick(8);
     expect(x.events.slice(-2)).toEqual([
-      expect.objectContaining({ type: "turn.ended", status: "failed", errorKind: "other" }),
-      { type: "exited", code: 1, reason: expect.stringContaining("工具锁定核对不过（dot_tools_not_locked）") },
+      expect.objectContaining({ type: "turn.ended", status: "failed", errorKind: "other", message: expect.stringMatching(/^dot_tools_not_locked：/) as unknown }),
+      { type: "exited", code: 1, reason: expect.stringMatching(/^dot_tools_not_locked：Claude 的自带工具没有关干净，这一轮已经停下：.*Read/) as unknown },
     ]);
+    expect(CLAUDE_DOT_LOCK_EXIT_CODES.some((c) => (x.events.at(-1) as { reason: string }).reason.startsWith(`${c}：`))).toBe(true);
     expect(x.stats.released).toBe(1);
     await expect(x.s.deliver("x", "turn")).rejects.toThrow();
+  });
+
+  it("会话中途 opendots_dot 断开了 → 同样先结束这一轮，exited 的 reason 以 mcp_not_connected 开头", async () => {
+    const x = await opened();
+    const a = await x.s.deliver("批 1", "turn");
+    x.sim.begin(a.handle, { mcp: "failed" });
+    await tick(8);
+    expect(x.events.slice(-2)).toEqual([
+      expect.objectContaining({ type: "turn.ended", status: "failed", errorKind: "other", message: expect.stringMatching(/^mcp_not_connected：/) as unknown }),
+      { type: "exited", code: 1, reason: expect.stringMatching(/^mcp_not_connected：Claude 和 OpenDots 的 MCP 服务 opendots_dot 断开了/) as unknown },
+    ]);
+  });
+
+  it("没有一轮在跑时中途核对不过（比如追加那一段）→ 只推 exited，reason 同样以协议码开头", async () => {
+    const x = await opened();
+    x.sim.silentInit = { tools: [...DOT_TOOLS, "Bash"] };
+    await x.s.append!("补一段").catch(() => {});
+    await tick(8);
+    expect(x.events.filter((e) => e.type === "turn.ended")).toEqual([]);
+    expect(x.events.at(-1)).toEqual({ type: "exited", code: 1, reason: expect.stringMatching(/^dot_tools_not_locked：/) as unknown });
   });
 
   it("进程意外退出 → exited、作废令牌；close() 引起的不推 exited", async () => {

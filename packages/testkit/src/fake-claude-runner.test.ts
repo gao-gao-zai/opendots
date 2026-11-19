@@ -417,7 +417,7 @@ describe("FakeClaudeRunner 的 Dot 模式（协议 v2）", () => {
     expect(await s.recheck({ extraTools: ["WebFetch"] })).toMatchObject({ code: "dot_tools_not_locked" });
     const ex = await w.until((e) => e.type === "exited");
     expect(ex).toMatchObject({ code: 1 });
-    expect((ex as { reason: string }).reason).toContain("工具锁定核对不过");
+    expect((ex as { reason: string }).reason).toMatch(/^dot_tools_not_locked：.*WebFetch/);
     expect(w.events.find((e) => e.type === "turn.ended")).toMatchObject({ status: "failed", errorKind: "other" });
   });
 

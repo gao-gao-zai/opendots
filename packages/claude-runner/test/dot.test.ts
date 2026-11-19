@@ -290,9 +290,22 @@ describe("Dot 的轮次", () => {
     await tick(3);
     const ev = x.events();
     expect(ev.at(-2)).toMatchObject({ type: "turn.ended", turnId: "t1", status: "failed", failure: { kind: "other" } });
-    expect(String((ev.at(-2)!.failure as { message: string }).message)).toContain("dot_tools_not_locked");
+    expect(String((ev.at(-2)!.failure as { message: string }).message)).toMatch(/^dot_tools_not_locked：/);
     expect(ev.at(-1)).toMatchObject({ type: "check.failed", code: "dot_tools_not_locked", tools: [...DOT_TOOLS, "Read"] });
     expect(x.sim.q.closed).toBe(true);
+    expect(x.exits).toEqual([1]);
+  });
+
+  it("会话中途 opendots_dot 断开了：同样先结束这一轮，check.failed 的 code 是 mcp_not_connected，退出", async () => {
+    const x = harness();
+    await x.open();
+    await x.call("turn.start", { turnId: "t1", text: "x", uuid: "u1" });
+    x.sim.begin("u1", { mcp: "failed" });
+    await tick(3);
+    const ev = x.events();
+    expect(ev.at(-2)).toMatchObject({ type: "turn.ended", turnId: "t1", status: "failed", failure: { kind: "other" } });
+    expect(String((ev.at(-2)!.failure as { message: string }).message)).toMatch(/^mcp_not_connected：/);
+    expect(ev.at(-1)).toMatchObject({ type: "check.failed", code: "mcp_not_connected" });
     expect(x.exits).toEqual([1]);
   });
 
