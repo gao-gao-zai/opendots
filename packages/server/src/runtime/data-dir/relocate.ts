@@ -5,7 +5,7 @@
 // 在原地重启（cleanup.ts）。静默以后目标又不是空的了：停下，什么都不动。
 // 第 7 步：RELOCATING.json 还没删之前出错就撤回已经做了的（MOVED-TO.json、指针），按失败处理；删了以后只剩改记录，出错也接着切过去
 // （记录还是 verified，下次启动按 10.6 补成 switched）。进程在中途崩溃（测试里用 SimulatedCrash 模拟）什么都不收拾，交给下次启动。
-import { existsSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { backup as sqliteBackup, type DatabaseSync } from "node:sqlite";
 import { describeRemoval, removeCopiedTarget } from "./cleanup.ts";
 import { copyDataDir, copyLogs, RelocationCancelled, verifyCopy, type CopyHooks, type CopyProgress, type EntryType } from "./copy.ts";
@@ -104,6 +104,8 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
   /** 目标准备好了（RELOCATING.json 写了或者正要写）：失败时要收拾。 */
   let targetMade = false;
   let createdTarget = false;
+  /** 你事先建好的目标目录原来的权限（失败时改回去）。 */
+  let priorMode: number | null = null;
   /** 复制往目标里写了什么：失败时只删这些（审查 E2-R3）。 */
   const written = new Map<string, EntryType>();
 
@@ -120,6 +122,8 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
           reason = `${failure}。${describeRemoval(r, deps.to, createdTarget)}`;
           deps.log.warn("搬家失败后收拾新目录：没有全删", { to: deps.to, foreign: r.foreign, failed: r.failed });
         }
+        // 你事先建好的目录：权限改回原来的
+        if (!createdTarget && priorMode !== null && existsSync(deps.to)) chmodSync(deps.to, priorMode);
       }
     } catch (e) {
       deps.log.warn("搬家失败后删不掉新目录", { to: deps.to, error: e });
@@ -154,6 +158,14 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
     createdTarget = prepareTarget(deps.to).created;
     rec = updateRecord(deps.configDir, rec, { createdTarget }, deps.now(), platform);
     targetMade = true;
+    // 新目录的根按旧目录的权限（10.4"目录按源目录的权限建"，一般是 0700）：你事先建好的目录可能是 0755，
+    // 复制过去的库（backup() 按 umask 建，0644）就只靠它挡着（审查 E2-R1）。失败时改回原来的
+    if (platform !== "win32") {
+      const mode = statSync(deps.to).mode & 0o7777;
+      const want = statSync(deps.from).mode & 0o7777;
+      if (!createdTarget) priorMode = mode;
+      if (mode !== want) chmodSync(deps.to, want);
+    }
     writeRelocating(deps.to, { version: 1, moveId: deps.moveId, from: deps.from }, platform);
     crash(deps, "after_record_copying");
     // 4. 复制、核对

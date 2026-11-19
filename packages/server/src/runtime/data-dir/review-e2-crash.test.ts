@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adversarial review of block E2 (copy / verify / switch / crash points).
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "../../db/database.ts";
 import { appendEvent } from "../../store/event-log.ts";
+import { ensurePaths, resolvePaths } from "../basics.ts";
 import { acquireInstanceLock, type InstanceLock } from "../instance-lock.ts";
 import { DataDirStartupError, readRelocating, writeRelocating } from "./location.ts";
 import { readRecord, writeRecord, type RelocationRecord } from "./records.ts";
@@ -93,6 +94,38 @@ function gone(f: Fixture): void {
   f.db.close();
   f.lock.release();
 }
+
+describe("review-e2: permissions of the new data dir root", () => {
+  it("target pre-created as an empty 0755 dir: the new data dir root must get the source's 0700, not stay world-readable", async () => {
+    const f = fixture();
+    mkdirSync(f.to, { mode: 0o755 });
+    chmodSync(f.to, 0o755);
+    const r = await relocate(deps(f));
+    expect(r.ok).toBe(true);
+    const dbMode = (statSync(join(f.to, "opendots.db")).mode & 0o777).toString(8);
+    // the DB backup is created with the default umask, so the root dir is the only thing protecting it
+    expect({ root: (statSync(f.to).mode & 0o777).toString(8), db: dbMode }).toEqual({ root: (statSync(f.from).mode & 0o777).toString(8), db: dbMode });
+  });
+
+  it("搬家失败：你事先建好的目录权限改回原来的", async () => {
+    const f = fixture();
+    mkdirSync(f.to, { mode: 0o755 });
+    chmodSync(f.to, 0o755);
+    const r = await relocate(deps(f, { hooks: { copy: { afterCopy: () => writeFileSync(join(f.to, "worktrees", "prj", "ws", "a.txt"), "hellO\n") } } }));
+    expect(r.ok).toBe(false);
+    expect(readdirSync(f.to)).toEqual([]);
+    expect(statSync(f.to).mode & 0o777).toBe(0o755);
+  });
+
+  it("ensurePaths：已经存在的数据目录在 POSIX 上也改成 0700", () => {
+    const f = fixture();
+    const dir = join(f.root, "existing");
+    mkdirSync(dir, { mode: 0o755 });
+    chmodSync(dir, 0o755);
+    ensurePaths(resolvePaths(dir, join(f.root, "k", "master.key")), "linux");
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+});
 
 describe("review-e2: crash recovery", () => {
   // 审查原来断言第二次启动"返回旧目录"；按修法（旧目录的实例锁被占着就一律不动、拒绝启动）改成断言拒绝启动、说明原因
