@@ -301,8 +301,8 @@ export class FakeDotAppServer {
   /** dotToolCheck 过不过。 */
   toolCheckOk = true;
   toolCheckMessage = "多了一个自带工具 shell";
-  /** 跑过的 dotToolCheck（每次的版本、模型、当时的指纹）。 */
-  readonly toolChecks: { version: string | null; model: string | null; fingerprint: string }[] = [];
+  /** 跑过的 dotToolCheck（每次的版本、模型、当时的指纹，和那时最新的 app-server 进程收到过的方法）。 */
+  readonly toolChecks: { version: string | null; model: string | null; fingerprint: string; procMethods: string[] }[] = [];
   /** turn/steer：confirm 照常并进这一轮（推 userMessage）；drop 回成功但不推（送达确认一直不来）。 */
   steerMode: "confirm" | "drop" = "confirm";
   readonly threads = new Map<string, FakeThread>();
@@ -335,7 +335,7 @@ export class FakeDotAppServer {
 
   private async runToolCheck(o: ToolCheckOptions): Promise<DotToolCheck> {
     const fingerprint = dotConfigFingerprint(this.config);
-    this.toolChecks.push({ version: o.version, model: o.model, fingerprint });
+    this.toolChecks.push({ version: o.version, model: o.model, fingerprint, procMethods: this.procs.at(-1)?.methods() ?? [] });
     this.bump();
     const ok = this.toolCheckOk;
     return {
