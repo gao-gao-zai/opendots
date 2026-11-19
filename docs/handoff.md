@@ -1,6 +1,6 @@
 # OpenDots 交接文档
 
-交接日期：2026-11-15，2026-11-17 更新（里程碑 2 完成，真实模型验收通过；里程碑 3 完成，2026-11-18 真实模型验收通过；里程碑 4 完成，2026-11-18 合入 main，DeepSeek Harness 真实验收通过）。接手方可以是新的会话、别的工具，也可以是另一位开发者。按本文从上往下做即可，不需要看之前的聊天记录。
+交接日期：2026-11-15，2026-11-17 更新（里程碑 2 完成，真实模型验收通过；里程碑 3 完成，2026-11-18 真实模型验收通过；里程碑 4 完成，2026-11-18 合入 main，DeepSeek Harness 真实验收通过），2026-11-20 更新（里程碑 5 的代码完成，合入 main，真实验收待做）。接手方可以是新的会话、别的工具，也可以是另一位开发者。按本文从上往下做即可，不需要看之前的聊天记录。
 
 ## 1. 现状
 
@@ -10,18 +10,20 @@
 
 里程碑 3（第 3 步：记忆和压缩）的代码、场景测试和整体审查的修正都已合入 main（`cfde7b1`），2026-11-18 用真实模型验收通过（见 3.7）。
 
-设计阶段的所有决定都写进了文档，最新的是 D-278（快捷键可以自定义，里程碑 4 之后加的；里程碑 4 的是 D-256～D-277，D-276、D-277 是实现时定的；D-255 是开发流程，见 5.1；里程碑 3 的是 D-209～D-254，标了"待你确认"的见 3.7）。其中 D-176～D-207 是里程碑 2 的 32 个问题，按推荐记下，修订或补充已有决定的 18 条标了"**待你确认**"；D-208 是第二轮审查时补的（标题和名字只占一行），也待你确认。写代码时对 spec 的补充和细化记在 `docs/m1-impl-notes.md`、`docs/m2-impl-notes.md`、`docs/m3-impl-notes.md`、`docs/m4-impl-notes.md`。
+设计阶段的所有决定都写进了文档，最新的是 D-314（里程碑 5 的是 D-279～D-314：D-279～D-309 是写 spec 时定的，D-310～D-313 是"0 核对"之后的修订，D-314 是 A 块收尾时定的，都已确认；D-278 是快捷键可以自定义，里程碑 4 之后加的；里程碑 4 的是 D-256～D-277，D-276、D-277 是实现时定的；D-255 是开发流程，见 5.1；里程碑 3 的是 D-209～D-254，标了"待你确认"的见 3.7）。其中 D-176～D-207 是里程碑 2 的 32 个问题，按推荐记下，修订或补充已有决定的 18 条标了"**待你确认**"；D-208 是第二轮审查时补的（标题和名字只占一行），也待你确认。写代码时对 spec 的补充和细化记在 `docs/m1-impl-notes.md`～`docs/m5-impl-notes.md`。
 
-里程碑 4（第 4 步：接入更多智能体）的代码也已合入 main（`6225df0`）：通用 ACP、DeepSeek Harness、Claude 独立进程、四档权限、版本检测，网页用第二版界面。真实模型验收等你同意（见 3.8）。
+里程碑 4（第 4 步：接入更多智能体）的代码也已合入 main（`6225df0`）：通用 ACP、DeepSeek Harness、Claude 独立进程、四档权限、版本检测，网页用第二版界面。DeepSeek Harness 真实验收通过，Claude 还没有用真模型验收过（见 3.8）。
 
-**下一步：** 见 3.8；之后是里程碑 5：让 Dot 跑在 Codex 或 Claude 上。
+里程碑 5（第 5 步：Dot 跑在 Codex 或 Claude 上，外部程序令牌和 MCP 适配层，花费和预算，定时任务，系统通知，密钥的口令模式，数据目录搬家）的代码已合入 main（`8fd4720`），整体审查的修复也合入了。网页对照 design 检查出的问题还在修。真实模型验收要你同意（见 3.9）。
+
+**下一步：** 见 3.9：合入网页的修复，全量跑一次测试；你同意后做真实验收；Windows 上的几项核对。
 
 项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
 
 | 文件 | 内容 |
 | --- | --- |
 | `docs/design.md` | 设计文档草案 v0.9，中文，17 节，**这是事实来源** |
-| `docs/decisions.md` | 决策记录，D-01 到 D-278，每条注明来由，以及是否已被取代或修订 |
+| `docs/decisions.md` | 决策记录，D-01 到 D-314，每条注明来由，以及是否已被取代或修订 |
 | `docs/m1-spec.md` | 里程碑 1 细化设计 v0.4：内部接口、状态机、命令和事件、SQLite 表结构、API、工程结构、实现顺序、要验证的事 |
 | `docs/m1-impl-notes.md` | 里程碑 1 写代码时对 m1-spec 的补充、和 spec 不一致的地方、还留着的问题 |
 | `docs/m2-spec.md` | 里程碑 2 细化设计（草案 v0.2）：只写在里程碑 1 之上的增量；第 12 节是 32 个要你拍板的问题 |
@@ -30,9 +32,11 @@
 | `docs/m3-impl-notes.md` | 里程碑 3 写代码时对 m3-spec 的补充、整体审查每一条的改法、验收脚本的说明；末尾"还没做完的"是已知的遗留问题 |
 | `docs/m4-spec.md` | 里程碑 4 细化设计（v0.2）：接入更多智能体；第 16 节是 19 个要你拍板的问题，实现时改了的地方加了注 |
 | `docs/m4-impl-notes.md` | 里程碑 4 写代码时对 m4-spec 的补充、整体审查 7 条的改法、已知缺口；"真实验收"有 dsh 的结果和 acp 验证第 8 节的答案 |
+| `docs/m5-spec.md` | 里程碑 5 细化设计（v0.4）：外部大脑的 Dot、令牌和 MCP、花费和预算、定时任务、通知、口令模式、数据目录搬家；第 14 节分块，第 15 节不变量，第 16 节是 25 个要你拍板的问题，第 17 节是要核对的事实 |
+| `docs/m5-impl-notes.md` | 里程碑 5 写代码时对 m5-spec 的补充、各块审查和整体审查的改法、迁移 009～012、偏差和已知缺口 |
 | `docs/handoff.md` | 本文 |
 | `docs/research/t3code-notes.md` | T3 Code 源码调研笔记（提交 `f12527e`），m1-spec 引用的源码位置都在这里 |
-| `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md`、`windows.md` |
+| `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md`、`windows.md`、`claude-agent-sdk.md`、`acp.md`；里程碑 5 开工前的本机核对是 `m5-checks.md` |
 | `spikes/` | 技术验证的一次性代码和原始日志，每个子目录自带 package.json，可按结论文档里的命令复现 |
 | `README.md` | README 草稿 |
 | `LICENSE` | GPL v3 官方全文（项目按 GPL-3.0-or-later 发布，D-103） |
@@ -295,7 +299,85 @@ pnpm lint
 - 旧样式和重复面板都清完了：`legacy.css` 已删（还在用的两条间距规则搬进 conversation.css、agents-workorders.css，截图前后一致）；抽屉里重复的面板早先已合成一个 `AgentPanel`、一个 `WorkOrderPanel`（`4dbddc5`）。
 - 已知缺口（没有列密钥名的接口、服务端没有 Claude 订阅的默认 configDir、安装结果只在内存、没有"检测中"状态、代理直连不看 `HTTPS_PROXY`、`FakeClaudeRunner` 没有打断通知）见 m4-impl-notes"偏差和已知缺口"。
 
-**下一个里程碑：** design.md 第 14 节第 5 步：Dot 跑在 Codex 或 Claude 上，按 5.1 的开发流程做。
+**下一个里程碑：** 见 3.9。
+
+### 3.9 里程碑 5（代码已完成，真实验收待做）
+
+范围照 design.md 第 14 节第 5 步，细化设计是 `docs/m5-spec.md`（v0.4）：
+
+- **外部大脑的 Dot：** Dot 加"大脑"字段，可以直接调模型 API，也可以跑在 Codex（App Server）或 Claude（claude-runner）上。两种外部大脑共用一层运行时：批和插话、对话记录、用量、主动压缩和两层兜底、重启、额度、失控保护。Dot 的工具经本地 MCP 服务发。
+- **外部程序令牌和 MCP 适配层：** 网页上建令牌，用配对码领取，三档权限；主端口的 `/mcp`，加小程序 `opendots-mcp`，让你终端里的 Claude Code、Codex 能查看和操作 OpenDots。
+- **花费和预算：** 每一笔花费标来源；每个 Dot 的日、月上限，平台总上限；任务单预算。都可以不配。
+- **定时任务：** Dot 申请、你批准，你也能直接建；到点给 Dot 投一条消息。
+- **系统通知：** 浏览器通知、标签页标题计数、角标。
+- **密钥的口令模式：** 网页上切换；口令模式下每次启动先锁定，在网页上解锁。
+- **数据目录搬家：** 在网页上把数据目录搬到本机另一个位置。
+
+**过程：**
+
+1. **0 核对：** 开工前在本机断网核对 spec 第 17.1 节的行为，不调模型，结论在 `docs/spikes/m5-checks.md`。改了设计的四处记成 D-310～D-313，你确认后 spec 升到 v0.4。
+2. **S 骨架：** 一个 agent 搭好契约、迁移 009～012、投影版本 8、各块的占位。
+3. **并行实现：** A（公共层和 Codex）、B（Claude）、C（花费、预算、定时）、D（令牌和 MCP）四块并行，E（密钥库、数据目录）、F（网页）第二波。每块配 1 个对抗审查，修复交回原实现者。
+4. **分段：** B 分两段，第二段等 A 合并后接进 app。A 合并后又做了收尾，期间定了 D-314：你在 `CODEX_HOME` 里的用户级 `AGENTS.md`，提醒你、让 Dot 别照着做。
+5. **G 跨块场景：** 分两部分。顺带修了 testkit 留下孤儿进程的问题。
+6. **整体审查：** 3 个审查者，各配一个核对人，对照 spec 第 15 节的不变量。报了 7 条，去重后 5 条属实（高 1、中 2、低 2），都修了。
+7. **网页：** 另外对照 design 和你的原话检查，45 条属实，修复还在做（分支 `m5-f3`）。
+
+实现者常因为用量政策的拒绝中途停下。办法是：
+- 留下中间提交，换新的 agent 接着做；
+- 后来把活切小，做完一段就提交。
+
+每块审查的条数、高严重度的改法、偏差和已知缺口，见 `docs/m5-impl-notes.md`。
+
+**现状：**（待补：网页修复合入后全量再跑一次）。
+
+上一次全量是在 A 收尾合并时（`38e6348`）：
+- 场景：181 个文件，577 条全过。
+- 单测：3672 条通过，23 条跳过。
+- 网页：663 条。
+- `pnpm lint`：0 个错误。
+
+**代码在哪里：**
+
+| 位置 | 内容 |
+| --- | --- |
+| `packages/server/src/dot/external/`、`server/src/dot/{external,codex-brain,tool-dispatch,prompt}.ts`、`server/src/mcp/dot-server.ts` | 外部大脑的 Dot 运行时、Codex 大脑的接线、共用的工具执行、Dot 的本地 MCP 服务 |
+| `packages/adapter-codex/src/dot-*.ts`、`user-instructions.ts`；`server/src/runtimes/codex-dot-check.ts` | Codex 的 Dot 驱动、线程参数、模型目录、自带工具核对（`dotToolCheck`）、用户级 `AGENTS.md` |
+| `packages/claude-runner/src/`（`dot-session.ts`、`oneshot.ts` 等）、`packages/adapter-claude/src/dot.ts`、`server/src/runtimes/claude-dot.ts` | Claude：runner 协议第 2 版、Dot 驱动、起 runner |
+| `core/src/{cost,schedule-time,schedule}.ts`、`core/src/handlers/{spend,budget,scheduled-task}.ts`、`server/src/proxy/` | 花费、上限和预算、定时任务、代理记账 |
+| `core/src/decide.ts`、`core/src/handlers/api-token.ts`、`server/src/http/{auth,api-tokens,mcp-endpoint}.ts`、`server/src/cli/mcp-shim.ts` | 令牌、权限档位、`/mcp`、小程序 |
+| `server/src/secrets/`、`server/src/runtime/{gate,service-loop,master-key}.ts`、`server/src/main.ts` | 密钥库、锁定和解锁、关口、启动循环 |
+| `server/src/runtime/data-dir/`、`server/src/store/path-rewrite.ts` | 数据目录搬家、路径改写 |
+| `server/src/db/migrations/009`～`012` | 迁移 009～012 |
+| `packages/web/src/`（`lib/notifier.ts`、`pages/gate/`、`pages/schedules/`、`pages/settings/`、`pages/dots/`） | 网页：通知、关口页、定时任务、令牌、预算、密钥库、数据目录、大脑设置 |
+| `packages/testkit/test/s108-*.test.ts`～`s159-*.test.ts`；`testkit/src/fake-codex.ts`、`fake-claude-runner.ts` | 场景 108～159（另有 114d）；假 Codex、假 runner |
+
+完整的分块对照表见 m5-impl-notes。
+
+**怎么跑测试：** 照 5.1 的命令，每项单独跑。机器负载高时，把 `--maxWorkers` 降到 3：
+- `pnpm typecheck`
+- `pnpm lint`
+- `pnpm vitest run --exclude 'packages/testkit/**' --maxWorkers=3`
+- 网页：`pnpm --filter @opendots/web test` 和 `pnpm build:web`
+- 场景：`pnpm vitest run packages/testkit --maxWorkers=3`
+
+0 核对的脚本在 `packages/testkit/e2e/m5-checks/`：用真的 Codex、Claude CLI 对着假接口跑，不调模型，要断网环境。
+
+**还没做的：**
+
+- **网页修复合入：** 网页对照 design 检查出的问题，在分支 `m5-f3` 上修，合入后全量再跑一次。
+- **真实验收（m5-spec 12.5）：** 要你同意后才调用真模型。Codex 大脑用你的 Codex 登录；花费那一项用 DeepSeek 密钥经代理。每一项开始前先说明调哪个模型、用哪份额度、大概花多少。
+- **Claude：** 还缺 Anthropic 的 API 密钥，Claude 大脑和 Claude Agent 都没有用真模型验收过。有了密钥，照 m5-spec 12.5、m4-spec 12.6 补验。
+- **Windows 上的核对（m5-spec 17.3）：** 要你提供机器或同意用虚拟机，不调模型。
+  - V42：`crypto.argon2` 默认参数在 Windows 上的耗时和内存。
+  - V43：Windows 上的文件和目录操作，包括：改名替换被占用的文件；目录联接的复制；超过 260 个字符的路径；Dot 线程整个拒绝读取根目录的写法等。
+- **已知缺口：** 见 m5-impl-notes 的"偏差和已知缺口"。例如：
+  - 一次性摘要只在经代理时记花费；
+  - 没有删除 Dot 的命令；
+  - 任务单的期限在网页上设不了；
+  - OpenAPI 没有令牌的认证方案。
+
+**之后：** design.md 第 14 节的五步到这里都做完了。再往后是第二版的内容（比如 A2A），开工前先和你确认范围。
 
 ## 4. 不可违反的原则
 
@@ -388,7 +470,7 @@ pnpm lint
   - 用量通过 `thread/tokenUsage/updated` 上报。压缩后报的是估计值；恢复会话后会推送上次读数。
   - `turn/steer` 会立刻进入上下文，`turn/interrupt` 不杀命令。
   - `workspace-write` 沙箱：`.git` 只读、沙箱外可读、默认断网、环境变量里的密钥会传进去（本机实测）。
-  - 审批策略 `untrusted` 已不再支持（官方配置参考）。`item/tool/requestUserInput` 的参数标为实验性。服务端请求共 10 种。
+  - 审批策略 `untrusted`：官方配置参考写着不再推荐，但 0.169.0 实测照常生效，每条命令（连 ls、echo 也算）都先发审批请求（m5-checks V51）。Codex 上的 Dot 线程就用它，审批一律拒绝（D-311）。`item/tool/requestUserInput` 的参数标为实验性。服务端请求共 10 种。
   - TS 类型用 `codex app-server generate-ts --out <目录>` 生成。
   - `thread/resume` 不带配置时，按线程设置的沙箱、环境变量策略、MCP 服务都不保留（本机实测），每次都要重发。
   - 平台附加的指令用 `developerInstructions`；`baseInstructions` 的含义是替换内置的整段指令。
