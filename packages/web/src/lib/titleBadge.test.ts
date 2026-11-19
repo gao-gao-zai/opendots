@@ -10,7 +10,9 @@ describe("标题计数", () => {
     const ntfs = [notification({ id: "x", kind: "dot_error" }), notification({ id: "y", kind: "restart_summary" }), notification({ id: "z", kind: "budget_reached", status: "read" })];
     expect(attentionCount(reqs, ntfs)).toBe(3);
     expect(needsAttention({ status: "unread", kind: "budget_warning" })).toBe(true);
-    expect(needsAttention({ status: "unread", kind: "api_token_claimed" })).toBe(false);
+    expect(needsAttention({ status: "unread", kind: "user_profile_changed" })).toBe(false);
+    // 令牌被领取：不是你做的就要去吊销，算进标题计数（审查 F-NT-2）
+    expect(needsAttention({ status: "unread", kind: "api_token_claimed" })).toBe(true);
     // 任务单完成或失败显示角标（design 9.2，审查 F-NT-1）
     expect(needsAttention({ status: "unread", kind: "work_order_closed" })).toBe(true);
   });

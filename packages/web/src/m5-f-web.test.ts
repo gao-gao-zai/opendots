@@ -18,7 +18,10 @@ import { NotifySettings, pagePort, permissionView } from "./pages/settings/Notif
 import { CreateTokenForm, TokenDetail, TokenDrawer, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
 import { rememberPairing } from "./api/tokens.ts";
 import { tokenText } from "./i18n/zh.ts";
-import { dot, runtime, tokenView } from "./test/fixtures.ts";
+import { dot, notification, runtime, tokenView } from "./test/fixtures.ts";
+import { ssr } from "./test/ssr.ts";
+import { NotificationCard, localizeIsoTimes } from "./components/NotificationCard.tsx";
+import { friendlyTime } from "./pages/dots/time.ts";
 import { DotForm } from "./pages/dots/DotForm.tsx";
 import { BrainSettings } from "./pages/settings/BrainSettings.tsx";
 import { brainText } from "./i18n/zh.ts";
@@ -277,5 +280,22 @@ describe("Dot 的大脑（m5-spec 2.1、11.2）", () => {
     expect(out).toMatch(/<option value="1h" selected="">1 小时<\/option>/);
     expect(out).toContain('value="30"');
     expect(out).toContain('value="600"');
+  });
+});
+
+describe("收件箱里令牌、定时任务的通知（审查 F-NT-2）", () => {
+  it("令牌被领取、快到期的带去令牌页的链接，正文里的 UTC 时间换成本地时间；错过的定时任务链到这个 Dot 的定时任务", () => {
+    const now = new Date("2026-11-20T00:00:00Z");
+    expect(localizeIsoTimes("到期时间 2026-11-27T00:00:00.000Z。到期后……", now)).toBe(`到期时间 ${friendlyTime("2026-11-27T00:00:00.000Z", now)}。到期后……`);
+    expect(localizeIsoTimes("没有时间")).toBe("没有时间");
+    const render = (n: Parameters<typeof notification>[0]) => ssr()(createElement(NotificationCard, { notification: notification(n) }));
+    const claimed = render({ kind: "api_token_claimed", dotId: null, title: "令牌「笔记本」已被领取", body: "如果不是你刚做的，请在设置的令牌页把它吊销。" });
+    expect(claimed).toContain('href="#/settings/tokens"');
+    expect(claimed).toContain("不是你做的就吊销");
+    const expiring = render({ kind: "api_token_expiring", dotId: null, title: "令牌「笔记本」7 天后到期", body: "到期时间 2026-11-27T00:00:00.000Z。" });
+    expect(expiring).not.toContain("2026-11-27T00:00:00.000Z");
+    expect(expiring).toContain('href="#/settings/tokens"');
+    const missed = render({ kind: "schedule_missed", title: "定时任务错过了", body: "错过 2 次" });
+    expect(missed).toContain('href="#/schedules?dot=dot_1"');
   });
 });
