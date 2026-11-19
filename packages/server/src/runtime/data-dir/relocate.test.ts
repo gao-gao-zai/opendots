@@ -351,6 +351,9 @@ describe("搬家记录和两个标记文件的组合（10.6）", () => {
   function rec(f: Fixture, state: RelocationRecord["state"]): RelocationRecord {
     const r: RelocationRecord = { version: 1, moveId: "mov_1", from: f.from, to: f.to, state, reason: null, createdAt: T, updatedAt: T, masterKey: null };
     writeRecord(f.configDir, r);
+    // 搬家的进程已经没了（崩溃）：实例锁、库连接都放掉。旧目录还被锁着的是别的 OpenDots 正在搬家，不动（审查 E2-R2）
+    f.db.close();
+    f.lock.release();
     return r;
   }
 
