@@ -10,7 +10,7 @@ import { backup as sqliteBackup, type DatabaseSync } from "node:sqlite";
 import { describeRemoval, removeCopiedTarget } from "./cleanup.ts";
 import { copyDataDir, copyLogs, RelocationCancelled, verifyCopy, type CopyHooks, type CopyProgress, type EntryType } from "./copy.ts";
 import { placeKeyCopy } from "./keys.ts";
-import { pathFor, readMovedTo, readPointer, writePointer, writeRelocating, MOVED_TO_FILE, type DataDirPointer } from "./location.ts";
+import { fsyncDir, pathFor, readMovedTo, readPointer, writePointer, writeRelocating, MOVED_TO_FILE, type DataDirPointer } from "./location.ts";
 import { updateRecord, writeRecord, type RelocationRecord } from "./records.ts";
 import { switchOver } from "./switch.ts";
 
@@ -83,6 +83,8 @@ class TargetChanged extends Error {
 function prepareTarget(to: string): { created: boolean } {
   try {
     mkdirSync(to, { mode: 0o700 });
+    // 新目录在上级目录里的条目也落盘（审查 E2-R4）
+    fsyncDir(pathFor(process.platform).dirname(to));
     return { created: true };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

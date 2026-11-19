@@ -52,6 +52,8 @@ export interface CopyHooks {
   onOpen?(path: string): void;
   /** 复制完、核对前（测试注入：改一个字节、删一个文件、往源里写东西）。 */
   afterCopy?(): void | Promise<void>;
+  /** 每 fsync 完一个复制过去的文件、目录之后调（测试用的间谍：切换之前每一样都落了盘，审查 E2-R4）。 */
+  onFsync?(path: string): void;
 }
 
 export interface CopyInput {
@@ -137,7 +139,23 @@ export function dbEventStats(db: DatabaseSync): { maxSequence: number; count: nu
   return { maxSequence: Number(r.m), count: Number(r.n) };
 }
 
-/** 第 4 步：复制。目标目录要已经建好（里面只有 RELOCATING.json）。 */
+/** 目录 fsync（让里面新建的条目落盘）。Windows 上做不了（D-171、10.9）：尽力而为，返回做没做成。 */
+async function syncDir(dir: string, platform: NodeJS.Platform): Promise<boolean> {
+  if (platform === "win32") return false;
+  const fh = await open(dir, "r");
+  try {
+    await fh.sync();
+    return true;
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * 第 4 步：复制。目标目录要已经建好（里面只有 RELOCATING.json）。
+ * 每个普通文件写完 fsync 再关，每个目录里的东西写完 fsync 这个目录，最后 fsync 目标根目录（审查 E2-R4）：
+ * 切换（指针、MOVED-TO.json 都是落了盘的）之前，复制过去的数据也要落盘，不然断电以后会在半份拷贝上启动。
+ */
 export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
   const platform = input.platform ?? process.platform;
   const m = pathFor(platform);
@@ -182,6 +200,7 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
         await walk(childRel);
         // 目录的权限位在里面写完以后再设一次（建的时候受 umask 影响）
         if (platform !== "win32") await chmod(d, st.mode & 0o7777);
+        if (await syncDir(d, platform)) input.hooks?.onFsync?.(d);
         continue;
       }
       if (type === "symlink") {
@@ -217,6 +236,8 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
           }
           if (platform !== "win32") await fh.chmod(st.mode & 0o7777);
           await fh.utimes(st.atime, st.mtime);
+          await fh.sync();
+          input.hooks?.onFsync?.(d);
           return h.digest("hex");
         } catch (e) {
           // 这一次建的删掉：重试时重新建，失败时也不留半个文件
@@ -233,6 +254,8 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
     }
   };
   await walk("");
+  // 根目录：数据库、顶层的目录和文件
+  if (await syncDir(input.to, platform)) input.hooks?.onFsync?.(input.to);
   return { entries, skipped, db, copiedBytes: copied };
 }
 
