@@ -3,6 +3,7 @@
 // GET /api/v1/costs（?from&to&groupBy=dot|day|source，读模型求和）。C 块的文件。
 // 任务单预算（POST /api/v1/work-orders/:id/budget）是命令，在 contracts 的 COMMAND_ROUTES。
 // 求和只在 core/cost.ts（不变量 17）：这里只调它、拼成网页要的样子。估算不说成账单：每一笔都带来源。
+import { accountIdFor } from "@opendots/contracts";
 import type { Context, Hono } from "hono";
 import {
   COST_SOURCES,
@@ -15,6 +16,8 @@ import {
   localMonthRange,
   periodKey,
   totalCostInRange,
+  UNMETERED_SOURCES,
+  unmeteredUsage,
   unownedAgentCost,
   unpricedAgentTurns,
   type CostParts,
@@ -46,6 +49,15 @@ function total(p: CostParts): number {
 /** 按来源的拆分，只列有花费的。 */
 function sourceRows(s: SourceCosts): { source: string; label: string; self: number; info: number; agents: number; totalUsd: number }[] {
   return COST_SOURCES.map((source) => ({ source, label: COST_SOURCE_LABEL[source], ...s[source], totalUsd: total(s[source]) })).filter((r) => r.totalUsd > 0);
+}
+
+/**
+ * 不计量的用量（审查 SPEND-1）：订阅额度、登录方式不明的轮次花费是 0，按来源列出轮数和 token（core 的 unmeteredUsage 算好的），
+ * 只列有轮次的。网页照"只显示它自己上报的用量"写。
+ */
+function usageRows(dotId: string, view: Parameters<typeof unmeteredUsage>[0], r: DayRange) {
+  const u = unmeteredUsage(view, r, dotId);
+  return UNMETERED_SOURCES.map((source) => ({ source, label: COST_SOURCE_LABEL[source], ...u[source] })).filter((x) => x.selfTurns + x.agentTurns > 0);
 }
 
 /** `YYYY-MM-DD`（平台本地的那一天 0 点）或 ISO 时间。 */
@@ -83,10 +95,14 @@ export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
         ...parts,
         totalUsd: total(parts),
         bySource: sourceRows(costBySource(store, r, dot.id)),
+        unmeteredUsage: usageRows(dot.id, store, r),
         unpricedAgentTurns: unpricedAgentTurns(store, r, dot.id),
       };
     };
     const settings = store.settings();
+    // 外部大脑的账号额度（对方最近一次报的已用百分比，m5-spec 1.2、2.15）：订阅登录时网页显示它。没有快照为 null。
+    const account = dot.brain.kind === "api" ? null : store.get("accounts", accountIdFor(dot.brain.runtimeId));
+    const snap = account?.lastSnapshot ?? null;
     return c.json({
       dotId: dot.id,
       metered: dotMetered(store, dot),
@@ -98,6 +114,7 @@ export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
       today: period("daily"),
       month: period("monthly"),
       caps: capReport(store, dot.id, nowMs),
+      quota: snap ? { usedPercent: snap.usedPercent, resetsAt: snap.resetsAt, at: snap.at } : null,
       warnPercent: settings.budget.warnPercent,
       autoResume: settings.budget.autoResume,
       timeZoneNote: "日、月按平台进程的本地时区算",

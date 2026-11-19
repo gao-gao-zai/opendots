@@ -27,6 +27,7 @@ import {
   vaultText,
   waitText,
 } from "../settings/vault.ts";
+import { ReadOnlyContext } from "../../lib/readOnly.ts";
 import { readOnlyChosen } from "./gate.ts";
 
 export const unlockText = {
@@ -235,16 +236,19 @@ export function ReadOnlyBanner() {
   );
 }
 
-/** 主区：只读时顶上一条横幅，页面包在 <fieldset disabled> 里（按钮、输入框都置灰，链接照常能点）。 */
+/**
+ * 主区：只读时顶上一条横幅，页面放在只读的上下文里（审查 F-03）：会提交命令的按钮、开关、菜单项、发消息置灰
+ * （lib/readOnly.ts），筛选、搜索、展开、标签切换这些只是看的照常能用；链接照常能点。
+ */
 export function GatedMain({ readOnly, children }: { readOnly: boolean; children: ReactNode }) {
   return (
     <main className={`main${readOnly ? " is-readonly" : ""}`}>
       {readOnly ? (
         <>
           <ReadOnlyBanner />
-          <fieldset className="readonly-scope" disabled>
-            {children}
-          </fieldset>
+          <div className="readonly-scope">
+            <ReadOnlyContext.Provider value={true}>{children}</ReadOnlyContext.Provider>
+          </div>
         </>
       ) : (
         children

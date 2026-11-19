@@ -8,6 +8,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { t } from "../i18n/zh.ts";
 import { currentPlatform, isSendKey, keyInputOf, sendHint, useKeybindings } from "../lib/keybindings.ts";
+import { useReadOnly } from "../lib/readOnly.ts";
 import { Icon } from "./icons.tsx";
 import { ErrorBox } from "./ui.tsx";
 
@@ -35,7 +36,10 @@ export function Composer({
   const ref = useRef<HTMLTextAreaElement>(null);
   const sendKeys = useKeybindings().bindings["composer.send"];
   const platform = currentPlatform();
-  const disabled = !!disabledReason;
+  // 只读模式（lib/readOnly.ts）：不能发消息
+  const ro = useReadOnly();
+  const reason = disabledReason ?? (ro ? "只读模式：先解锁才能发消息" : null);
+  const disabled = !!reason;
   const canSend = !disabled && !pending && text.trim().length > 0;
 
   // 随内容长高（CSS 里限了最高 200px，再多就在框里滚）
@@ -69,7 +73,7 @@ export function Composer({
             ref={ref}
             rows={1}
             value={text}
-            placeholder={disabledReason ?? placeholder}
+            placeholder={reason ?? placeholder}
             aria-label={placeholder}
             disabled={disabled}
             data-composer=""

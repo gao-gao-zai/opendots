@@ -18,13 +18,38 @@ import {
   toolCheckText,
   usageQualityText,
 } from "./pages/dots/brainCard.ts";
-import { compactionDividerText, compactionRecordSub } from "./pages/dots/compaction.ts";
+import {
+  COMPACT_NOW_CONFIRM,
+  NEW_SESSION_TITLE,
+  brainMarkerNote,
+  compactNowConfirm,
+  compactTitle,
+  compactingBadgeText,
+  compactionDividerText,
+  compactionPhaseText,
+  compactionRecordSub,
+} from "./pages/dots/compaction.ts";
+import { BrainTag, DotHeader } from "./pages/dots/DotHeader.tsx";
+import { pauseBanner } from "./pages/dots/pauseBanner.ts";
+import type { PauseBannerInput } from "./pages/dots/pauseBanner.ts";
+import { dotSession } from "./test/m2-f-fixtures.ts";
 import { CompactionRecords, DotSchedules } from "./pages/dots/DotExtras.tsx";
 import { SpendCard } from "./pages/dots/SpendCard.tsx";
-import { capLineState, capLineTitle, capLineValue, capPercent, overCapButtons, overCapForPause, spendText, unpricedText } from "./pages/dots/spend.ts";
+import {
+  capLineState,
+  capLineTitle,
+  capLineValue,
+  capPercent,
+  overCapButtons,
+  overCapForPause,
+  quotaText,
+  spendText,
+  unmeteredUsageText,
+  unpricedText,
+} from "./pages/dots/spend.ts";
 import { buildThread } from "./pages/dots/thread.ts";
 import { Thread } from "./pages/dots/Thread.tsx";
-import { brainView, compactionItem, dot, dotCosts, dotMessage, scheduleRow, tokenView } from "./test/fixtures.ts";
+import { brainView, compactionItem, dot, dotCosts, dotMessage, runtime, scheduleRow, tokenView } from "./test/fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
 
 const codexDot = dot({ model: null, brain: { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } });
@@ -144,7 +169,9 @@ describe("压缩记录（m5-spec 2.12）", () => {
     expect(out).toContain("对方自动压缩（没有先存记忆）");
     expect(out).toContain("OpenDots 主动压缩");
     expect(out).toContain("新开会话接替");
-    expect(out).toContain("生成摘要");
+    // 主动压缩（native）进行中：对方在压缩，不是"生成摘要"（审查 DOT-4）
+    expect(out).toContain("对方在压缩");
+    expect(out).not.toContain("生成摘要");
     expect(out).toContain('href="#/dots/dot_1/sessions/dss_2"');
   });
 
@@ -163,6 +190,34 @@ describe("压缩记录（m5-spec 2.12）", () => {
     const out = ssr()(createElement(Thread, { blocks, dotId: "dot_1", nonce: null }));
     expect(out).toContain('class="cv-marker"');
     expect(out).toContain("Codex 在这里压缩了上下文");
+    // 压缩记录还没读到：只写中性的说法
+    expect(out).toContain("对方压缩了上下文；这条标记不进入上下文");
+    expect(out).not.toContain("没来得及先存记忆");
+  });
+
+  it("标记的悬停说明按是谁发起的分开写：落在 OpenDots 发起的压缩里是存过记忆的，对方自己压缩的才是没来得及存（审查 DOT-3）", () => {
+    const ours = compactionItem({ by: "opendots", startedAt: "2026-11-19T01:00:00.000Z", endedAt: "2026-11-19T01:02:00.000Z", memoryFlush: "done" });
+    const brain = compactionItem({ id: "dcp_2", by: "brain", startedAt: "2026-11-19T03:00:00.000Z", endedAt: "2026-11-19T03:01:00.000Z", memoryFlush: "skipped" });
+    expect(brainMarkerNote("2026-11-19T01:01:00.000Z", [brain, ours])).toBe("OpenDots 让它压缩的，之前已经存了记忆");
+    expect(brainMarkerNote("2026-11-19T03:00:30.000Z", [brain, ours])).toContain("对方自己的自动压缩，没来得及先存记忆");
+    // 还在压缩（没有结束时间）也算
+    expect(brainMarkerNote("2026-11-19T05:00:00.000Z", [{ ...ours, startedAt: "2026-11-19T04:59:00.000Z", endedAt: null }])).toContain("OpenDots 让它压缩的");
+    expect(brainMarkerNote("2026-11-19T01:01:00.000Z", null)).toBe("对方压缩了上下文");
+    // 渲染时用缓存里的压缩记录
+    const msgs = [
+      dotMessage({
+        ordinal: 1,
+        role: "system",
+        excluded: true,
+        createdAt: "2026-11-19T01:01:00.000Z",
+        message: { role: "system", content: "Codex 在这里压缩了上下文", timestamp: 0, opendots: { brainCompaction: true } },
+      }),
+    ];
+    const blocks = buildThread(buildTranscript(msgs), null);
+    const out = ssr((qc) => qc.setQueryData(qk.dotCompactions("dot_1"), { items: [ours, brain], nextCursor: null }))(
+      createElement(Thread, { blocks, dotId: "dot_1", nonce: null }),
+    );
+    expect(out).toContain("OpenDots 让它压缩的，之前已经存了记忆；这条标记不进入上下文");
   });
 });
 
@@ -254,6 +309,28 @@ describe("花费卡（m5-spec 6.1、6.4～6.6、6.8）", () => {
     expect(out).not.toContain("今天放行");
   });
 
+  it("订阅额度、登录方式不明的用量列轮数和 token，外部大脑写对方报的额度百分比；今天、本月都按来源列（审查 SPEND-1、SPEND-2）", () => {
+    const usage = [
+      { source: "unmetered" as const, label: "走订阅额度，不计入花费", selfTurns: 2, agentTurns: 1, inputTokens: 52_000, outputTokens: 3_000 },
+      { source: "unknown_auth" as const, label: "登录方式不明，花费没有计入", selfTurns: 0, agentTurns: 1, inputTokens: 900, outputTokens: 40 },
+    ];
+    const c = dotCosts({
+      metered: false,
+      caps: [],
+      quota: { usedPercent: 42.4, resetsAt: "2026-11-20T00:00:00.000Z", at: "2026-11-19T02:00:00.000Z" },
+      today: { ...dotCosts().today, totalUsd: 0, self: 0, info: 0, agents: 0, bySource: [], unmeteredUsage: usage.slice(0, 1) },
+      month: { ...dotCosts().month, unmeteredUsage: usage },
+    });
+    const out = ssr((qc) => qc.setQueryData(qk.dotCosts("dot_1"), c))(createElement(SpendCard, { dot: codexDot }));
+    expect(out).toContain("今天按来源");
+    expect(out).toContain("本月按来源");
+    expect(out).toContain("输入 52k、输出 3.0k token（3 轮：Dot 自己 2 轮、Agent 1 轮），走订阅额度，不计入花费");
+    expect(out).toContain("登录方式不明，花费没有计入，上限管不到");
+    expect(out).toContain("额度已用 42%");
+    expect(unmeteredUsageText(usage[1]!)).toBe("输入 900、输出 40 token（1 轮：Agent 1 轮），登录方式不明，花费没有计入，上限管不到");
+    expect(quotaText({ usedPercent: null, resetsAt: null }, String)).toBeNull();
+  });
+
   it("一轮 Agent 的花费：金额和来源；单价未知、不计量的照实写", () => {
     expect(spendText({ costUsd: 0.1234, source: "proxy_estimate" })).toBe("$0.12（代理估算）");
     expect(spendText({ costUsd: null, source: "token_estimate" })).toBe("单价未知");
@@ -280,5 +357,114 @@ describe("Dot 详情的定时任务一栏（m5-spec 7、11.2）", () => {
     const out = ssr((qc) => qc.setQueryData(qk.scheduleList({ dotId: "dot_1" }), emptyPage))(createElement(DotSchedules, { dot: dot() }));
     expect(out).toContain("还没有定时任务");
     expect(out).toContain('href="#/schedules/new?dot=dot_1"');
+  });
+});
+
+describe("外部大脑的压缩说法和用量（审查 DOT-1、DOT-4、DOT-8）", () => {
+  it("现在压缩的确认框按大脑写：外部大脑让对方压缩、还是这个会话；订阅的写用订阅额度，不提钱", () => {
+    expect(compactNowConfirm("api", null)).toBe(COMPACT_NOW_CONFIRM);
+    const sub = compactNowConfirm("codex", false);
+    expect(sub).toContain("再让 Codex 按 OpenDots 的要求压缩");
+    expect(sub).toContain("补回状态板和记忆索引");
+    expect(sub).toContain("还是这个会话");
+    expect(sub).toContain("用订阅额度");
+    expect(sub).not.toContain("换成新会话");
+    expect(sub).not.toContain("钱");
+    expect(compactNowConfirm("claude", true)).toContain("按用量计费");
+    expect(compactNowConfirm("claude", null)).not.toMatch(/计费|订阅/);
+  });
+
+  it("进行中的阶段：外部大脑是存记忆 / 对方在压缩 / 补回状态板；写明接替的照换会话说；API 大脑不变", () => {
+    expect(compactionPhaseText({ status: "saving_memory", method: null }, true)).toBe("存记忆");
+    expect(compactionPhaseText({ status: "summarizing", method: null }, true)).toBe("对方在压缩");
+    expect(compactionPhaseText({ status: "swapping", method: "native" }, true)).toBe("补回状态板");
+    expect(compactionPhaseText({ status: "swapping", method: "handover" }, true)).toBe("换会话");
+    expect(compactionPhaseText({ status: "summarizing", method: "in_prefix" }, false)).toBe("生成摘要");
+    expect(compactingBadgeText({ status: "summarizing", method: null }, true)).toBe("正在压缩：对方在压缩");
+    expect(compactingBadgeText({ status: "summarizing" })).toBe("正在压缩：生成摘要");
+  });
+
+  it("悬停提示不露规格编号，外部大脑写还是这个会话", () => {
+    for (const t of [compactTitle("api"), compactTitle("codex"), NEW_SESSION_TITLE]) expect(t).not.toMatch(/spec|\d+\.\d+/);
+    expect(compactTitle("codex")).toContain("还是这个会话");
+    expect(compactTitle("api")).toContain("换成新会话");
+  });
+
+  const extSession = dotSession({
+    id: "dss_1",
+    brain: { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false },
+    usage: { tokens: 60_000, quality: "exact", at: "2026-11-19T01:00:00.000Z" },
+  } as never);
+  const extItem = { ...codexDot, currentSessionId: "dss_1", toolsetVersion: 3, compactionTrigger: 150_000, contextWindow: 0 };
+
+  it("外部大脑不说'模型没有上下文窗口信息'；大脑接口没回来时写还没读到窗口，不退回列表上的 150k", () => {
+    const out = ssr((qc) => qc.setQueryData(qk.dots(), { items: [extItem], nextCursor: null }))(
+      createElement(DotHeader, { dot: { ...codexDot, currentSessionId: "dss_1" }, sessions: [extSession], viewingId: "dss_1" }),
+    );
+    expect(out).not.toContain("没有上下文窗口信息");
+    expect(out).not.toContain("150k");
+    expect(out).toContain("还没读到窗口");
+    expect(out).toContain("上下文 60k");
+  });
+
+  it("大脑接口回来后按它的触发点算", () => {
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.dots(), { items: [extItem], nextCursor: null });
+      qc.setQueryData(qk.dotBrain("dot_1"), brainView({ limits: { limit: 200_000, trigger: 133_600, hard: 190_000 } }));
+    })(createElement(DotHeader, { dot: { ...codexDot, currentSessionId: "dss_1" }, sessions: [extSession], viewingId: "dss_1" }));
+    expect(out).toContain("上下文 60k / 触发点 134k");
+    expect(out).toContain("45%");
+    expect(out).not.toContain("没有上下文窗口信息");
+  });
+});
+
+describe("暂停横幅按原因写下一步（审查 DOT-5）", () => {
+  const base: PauseBannerInput = { reason: "user", pausedPeriod: null, pausedUntil: null, brainKind: "codex", caps: null, autoResume: true, compacting: false, builtinNotice: null };
+  const cap = { scope: "dot" as const, periodKind: "daily" as const, period: "2026-11-19", limitUsd: 5, spentUsd: 5.2, overridden: false, reached: true, warned: true };
+
+  it("花费上限：花了多少 / 上限多少，放行或调高上限再恢复，直接恢复会再暂停，明天自动恢复；压缩停在半路的放行后接着压缩", () => {
+    const b = pauseBanner({ ...base, reason: "daily_cost", pausedPeriod: "2026-11-19", caps: [cap], compacting: true });
+    expect(b.text).toContain("今天的花费到了上限（$5.20 / $5.00）");
+    expect(b.text).not.toContain("失控保护");
+    expect(b.text).toContain("“今天放行”，或者把上限调高后再恢复");
+    expect(b.text).toContain("还在上限会再暂停");
+    expect(b.text).toContain("明天 0 点自动恢复");
+    expect(b.text).toContain("接着压缩");
+    expect(b).toMatchObject({ resumePrimary: false, link: "dotCap" });
+    const month = pauseBanner({ ...base, reason: "total_cost", pausedPeriod: "2026-11", autoResume: false, caps: [{ ...cap, scope: "total", periodKind: "monthly", period: "2026-11" }] });
+    expect(month.text).toContain("“本月放行”");
+    expect(month.text).toContain("关了自动恢复");
+    expect(month.link).toBe("totalCap");
+  });
+
+  it("额度用完：写哪个大脑、预计什么时候自动恢复，恢复不是主按钮；没有时间的写额度恢复后点恢复", () => {
+    const b = pauseBanner({ ...base, reason: "account_limit", pausedUntil: "2026-11-19T08:00:00.000Z" });
+    expect(b.text).toContain("Codex 的额度用完了");
+    expect(b.text).toContain("自动恢复，不用点恢复");
+    expect(b.resumePrimary).toBe(false);
+    const open = pauseBanner({ ...base, reason: "account_limit", brainKind: "claude" });
+    expect(open.text).toContain("Claude 的额度用完了。额度恢复后点“恢复”");
+    expect(open.resumePrimary).toBe(true);
+  });
+
+  it("自带工具：照通知写是哪种工具，给去外部智能体重新核对", () => {
+    const b = pauseBanner({ ...base, reason: "builtin_tool", builtinNotice: "Codex 自带的 commandExecution 工具被调用了，说明自带工具没有关干净。" });
+    expect(b.text).toContain("commandExecution");
+    expect(b.text).toContain("重新核对这个条目");
+    expect(b.link).toBe("runtime");
+    expect(pauseBanner({ ...base, reason: "builtin_tool" }).text).toContain("Codex 自带的工具被调用了");
+  });
+});
+
+describe("顶栏的大脑标签（审查 DOT-7）", () => {
+  it("外部大脑写“Codex · 模型 · 强度”（没选模型的写条目的默认模型）；API 大脑不画", () => {
+    const d = dot({ model: null, brain: { kind: "codex", runtimeId: "rt:codex", model: "gpt-5.5-mini", effort: "high", contextWindow: null, readOnlyCommandsAck: false } });
+    const out = ssr((qc) => qc.setQueryData(qk.runtimes(), { items: [runtime()], nextCursor: null }))(createElement(BrainTag, { dot: d }));
+    expect(out).toBe('<span class="tag cv-brain-tag" title="大脑：Codex · gpt-5.5-mini · high">Codex · gpt-5.5-mini · high</span>');
+    const def = ssr((qc) => qc.setQueryData(qk.runtimes(), { items: [runtime()], nextCursor: null }))(
+      createElement(BrainTag, { dot: { ...d, brain: { ...d.brain, model: null, effort: null } as typeof d.brain } }),
+    );
+    expect(def).toContain(">Codex · gpt-5.5-codex</span>");
+    expect(ssr()(createElement(BrainTag, { dot: dot() }))).toBe("");
   });
 });

@@ -15,6 +15,7 @@ import {
   partLabel,
   progressPercent,
   progressText,
+  copyNoteText,
   runningText,
   sourceText,
   spaceText,
@@ -44,6 +45,13 @@ describe("纯逻辑", () => {
     expect(partLabel("opendots.db")).toBe("数据库");
     expect(partLabel("worktrees")).toBe("工作区");
     expect(partLabel("something-new")).toBe("something-new");
+    // 照服务端实际建的目录写（审查 F-09）：外部智能体在 acp/，没有 runtimes/
+    expect(partLabel("acp")).toBe("外部智能体");
+    expect(partLabel("runtimes")).toBe("runtimes");
+    expect(partLabel("reports")).toBe("汇报");
+    expect(partLabel("claude-sdk")).toBe("Claude 组件");
+    for (const n of ["bin", "empty-hooks", "instance.lock"]) expect(partLabel(n)).toMatch(/^其他/);
+    expect(partLabel("opendots.db-wal")).toContain("数据库");
   });
 
   it("检查通过、警告都勾了才能往下走；有问题的不行", () => {
@@ -59,11 +67,15 @@ describe("纯逻辑", () => {
     expect(runningText({ agents: 0, dots: 0 })).toContain("现在没有正在跑的");
   });
 
-  it("进度：复制时按字节，停下时 0，复制以后满；停下、复制、核对时能取消", () => {
+  it("进度：复制、核对各按字节，停下时 0，核对以后满，没搬成不画；停下、复制、核对时能取消", () => {
     expect(progressPercent(active())).toBe(50);
     expect(progressText(active())).toBe("正在复制：512 MB / 1.0 GB");
     expect(progressPercent(active({ phase: "quiescing" }))).toBe(0);
-    expect(progressPercent(active({ phase: "verifying" }))).toBe(100);
+    // 核对按服务端报的核对过的字节数，不一进核对就停在 100%（审查 F-14）
+    expect(progressPercent(active({ phase: "verifying", copiedBytes: 256 * 1024 * 1024 }))).toBe(25);
+    expect(progressText(active({ phase: "verifying", copiedBytes: 256 * 1024 * 1024 }))).toBe("正在核对：256 MB / 1.0 GB");
+    expect(progressPercent(active({ phase: "switching" }))).toBe(100);
+    for (const phase of ["failed", "crashed", "exiting"] as const) expect(progressPercent(active({ phase }))).toBeNull();
     expect(progressPercent(active({ totalBytes: 0, copiedBytes: 0 }))).toBe(0);
     expect(progressText(active({ phase: "restarting" }))).toBe("正在用新位置重启");
     expect(canCancel("copying")).toBe(true);
@@ -72,12 +84,15 @@ describe("纯逻辑", () => {
     expect(canCancel("restarting")).toBe(false);
   });
 
-  it("上次搬家：搬过来了、没搬成（写原因，旧目录没被改过）、还没做完", () => {
+  it("上次搬家：搬过来了、没搬成（写原因，现在的数据目录没被改过）、还没做完", () => {
     const base = { active: false as const, moveId: "m", from: "/old", to: "/new", reason: null, updatedAt: "2026-11-19T01:00:00.000Z" };
     expect(lastRelocationText({ ...base, state: "done" }, "/new")).toBe("从 /old 搬到了这里。");
     const failed = lastRelocationText({ ...base, state: "failed", reason: "核对没过：worktrees/a 变了" }, "/old");
     expect(failed).toContain("没搬成：核对没过");
-    expect(failed).toContain("旧目录没被改过");
+    // “旧目录”留给搬走以后留下的目录；这里写现在的数据目录和路径（审查 F-14）
+    expect(failed).toContain("现在的数据目录 /old 没被改过");
+    expect(failed).not.toContain("旧目录");
+    expect(copyNoteText("/home/u/.opendots")).toContain("取消后在原地重启，现在的数据目录 /home/u/.opendots 没被改过");
     expect(lastRelocationText({ ...base, state: "switched" }, "/new")).toContain("下次启动时会补完");
   });
 });
@@ -174,6 +189,8 @@ describe("搬到别的位置的对话框", () => {
     expect(out).toContain("同步软件会锁文件");
     expect(out).toContain("要 1.8 GB，剩 50.0 GB");
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>下一步<\/button>/);
+    // 检查不过时也能直接退出，不用按 Esc 或者退回第一步（审查 F-08）
+    expect(out).toMatch(/<button[^>]*>取消<\/button>/);
     // 不出现程序用的代号
     expect(out).not.toContain("not_empty");
     expect(out).not.toContain("sync_folder");
@@ -191,7 +208,22 @@ describe("搬到别的位置的对话框", () => {
     const out = ssr()(createElement(RelocateDialog, { view: dataDirView(), onClose: () => {}, initial: { step: "confirm", target: result.target, result } }));
     expect(out).toContain("正在跑的 Agent 2 个、正在处理消息的 Dot 1 个。");
     expect(out).toContain(dataDirText.restartNote);
+    // 照实说：Agent 停下记为"已中断"，由 Dot 决定接着做，不会自己续跑（design 8.2）
+    expect(dataDirText.restartNote).toContain("正在跑的 Agent 会停下，记为“已中断”，搬完后 Dot 会收到通知，由它决定让哪些接着做");
+    expect(dataDirText.restartNote).not.toContain("搬完接着跑");
     expect(out).toContain(">开始搬</button>");
+    // 确认这一步也有“取消”（审查 F-08）
+    expect(out).toMatch(/<button[^>]*>取消<\/button>/);
+  });
+
+  it("确认那一步的个数用 GET /data-dir 最新的那份，不用打开设置页时的旧数（审查 F-13）", () => {
+    const result = dataDirCheck();
+    const fresh = dataDirView({ running: { agents: 5, dots: 0 } });
+    const out = ssr((qc) => qc.setQueryData(qk.dataDir(), fresh))(
+      createElement(RelocateDialog, { view: dataDirView(), onClose: () => {}, initial: { step: "confirm", target: result.target, result } }),
+    );
+    expect(out).toContain("正在跑的 Agent 5 个、正在处理消息的 Dot 0 个。");
+    expect(out).not.toContain("Agent 2 个");
   });
 
   it("进度：从哪到哪、百分比、阶段、复制时能取消", () => {

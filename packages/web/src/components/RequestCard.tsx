@@ -48,7 +48,7 @@ import {
 } from "../i18n/zh.ts";
 import { useWorkOrderIndex } from "../pages/dots/drawer/workOrderIndex.ts";
 import { When } from "../pages/dots/When.tsx";
-import { ScheduleRequestDetails } from "../pages/schedules/ScheduleRequestDetails.tsx";
+import { ScheduleRequestDetails, scheduleRequestBlocked, useScheduleRequestPreview } from "../pages/schedules/ScheduleRequestDetails.tsx";
 import { friendlyTime } from "../pages/dots/time.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Icon } from "./icons.tsx";
@@ -807,6 +807,9 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   // 标题里已经写了 Dot 的种类（"文档管家在问你""前后端管家想派出…"）
   const dotInTitle = r.kind === "dot_question" || r.kind === "spawn_approval" || r.kind === "info_approval" || r.kind === "schedule_request";
   const scheduleReq = r.kind === "schedule_request";
+  // 照申请这样批不了（比如一次性的时间已经过去了）：批准置灰，说明在 ScheduleRequestDetails 里（审查 F-SC-4）
+  const schedulePreview = useScheduleRequestPreview(scheduleReq ? r : null);
+  const scheduleBlocked = scheduleReq && r.status === "pending" ? scheduleRequestBlocked(schedulePreview.data) : null;
 
   const agentRef = r.agentId ? place === "agent" ? "这个 Agent " : <AgentRef agentId={r.agentId} plain={inbox} /> : "Agent";
   let who: ReactNode;
@@ -1048,10 +1051,15 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
             )}
             {scheduleReq && ui.canRespond && (
               <>
-                <Button variant="primary" disabled={acting} onClick={() => approveSchedule.mutate()} title="照申请原样建这个定时任务">
+                <Button
+                  variant={scheduleBlocked ? "outline" : "primary"}
+                  disabled={acting || !!scheduleBlocked}
+                  onClick={() => approveSchedule.mutate()}
+                  title={scheduleBlocked ?? "照申请原样建这个定时任务"}
+                >
                   批准
                 </Button>
-                <ButtonLink href={links.approveSchedule(r.id)} title="打开照申请预填好的表单，改了再批">
+                <ButtonLink variant={scheduleBlocked ? "primary" : undefined} href={links.approveSchedule(r.id)} title="打开照申请预填好的表单，改了再批">
                   改了再批
                 </ButtonLink>
               </>

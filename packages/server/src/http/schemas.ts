@@ -46,8 +46,11 @@ export const DotListItemSchema = Dot.extend({
   toolsetVersion: z.number().int().nullable(),
   /** 当前会话的压缩触发点（token 数），网页算百分比用（m3-spec 9）；没有会话或不知道窗口时为 null。 */
   compactionTrigger: z.number().int().nullable(),
-  /** 当前模型的上下文窗口（token），0 表示不知道窗口（触发点就是 usage.warnAbsoluteTokens，m3-spec 7.1）。 */
-  contextWindow: z.number().int().nonnegative(),
+  /**
+   * 当前模型的上下文窗口（token），0 表示不知道窗口（触发点就是 usage.warnAbsoluteTokens，m3-spec 7.1）。
+   * 外部大脑是对方上报的窗口（Dot 上覆盖的优先），还没上报为 null（m5-spec 2.11）。
+   */
+  contextWindow: z.number().int().nonnegative().nullable(),
 });
 
 // ---- 里程碑 3 读接口的返回（m3-spec 9.1） ----

@@ -286,9 +286,11 @@ describe("切换（9.7）", () => {
     expect(r.vault.mode()).toBe("passphrase");
     expect(readFileSync(r.keyFile, "utf8")).toContain('"mode": "passphrase"');
     expect(r.store.platformState("vault")).toMatchObject({ keyId: res.keyId, mode: "passphrase", reason: "enable_passphrase" });
-    expect(r.vault.info().notReplaced).toEqual(["A"]);
+    expect(r.vault.info()).toMatchObject({ notReplaced: ["A"], replaced: [] });
     await r.put("A", "sk-enable-new-aaaa");
-    expect(r.vault.info().notReplaced).toEqual([]);
+    // 切换以后新加的不算"切换前就有"，两边都不列；更新过的 A 标"已换"（审查 F-05）
+    await r.put("C", "sk-enable-cccc");
+    expect(r.vault.info()).toMatchObject({ notReplaced: [], replaced: ["A"] });
     r.vault.close();
     const v2 = r.reopen();
     expect(v2.status()).toBe("locked");

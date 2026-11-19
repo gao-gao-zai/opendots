@@ -2,7 +2,7 @@
 // 花费卡（m5-spec 6.1、6.4～6.6、6.8、11.2）的文字和判断：上限那一行写什么、进度、"今天放行"和"本月放行"什么时候给、
 // 花费来源的说法。只照服务端算好的数（GET /dots/:id/costs）显示，不自己求和（不变量 17）。估算不说成账单。
 import type { AgentSpend, AgentTurnStatus, CostSource, DotPauseReason } from "@opendots/contracts";
-import type { CapLine, DotCosts } from "../../api/costs.ts";
+import type { CapLine, DotCosts, UnmeteredUsageRow } from "../../api/costs.ts";
 import { formatTokens } from "../../lib/format.ts";
 import { formatCost } from "../info/info.ts";
 
@@ -103,6 +103,25 @@ export function partsText(p: { self: number; info: number; agents: number }): st
   return `自己 ${formatCost(p.self)} · 信息搜集 ${formatCost(p.info)} · Agent ${formatCost(p.agents)}`;
 }
 
+/**
+ * 不计量的用量一行（审查 SPEND-1）："订阅额度：12k token（3 轮，Dot 自己 2 轮、Agent 1 轮），不计入花费"；
+ * 登录方式不明的另说"上限管不到"。数是服务端算好的（不变量 17），这里只拼字。
+ */
+export function unmeteredUsageText(r: Pick<UnmeteredUsageRow, "source" | "selfTurns" | "agentTurns" | "inputTokens" | "outputTokens">): string {
+  const turns = r.selfTurns + r.agentTurns;
+  const who = [r.selfTurns ? `Dot 自己 ${r.selfTurns} 轮` : null, r.agentTurns ? `Agent ${r.agentTurns} 轮` : null].filter(Boolean).join("、");
+  const tokens = `输入 ${formatTokens(r.inputTokens)}、输出 ${formatTokens(r.outputTokens)} token`;
+  return r.source === "unmetered"
+    ? `${tokens}（${turns} 轮：${who}），走订阅额度，不计入花费`
+    : `${tokens}（${turns} 轮：${who}），登录方式不明，花费没有计入，上限管不到`;
+}
+
+/** 账号额度（对方报的已用百分比，m5-spec 1.2、2.15）："额度已用 42%（11月20日 08:00 重置）"。没报百分比为 null。 */
+export function quotaText(q: { usedPercent: number | null; resetsAt: string | null } | null | undefined, when: (iso: string) => string): string | null {
+  if (!q || q.usedPercent === null) return null;
+  return `额度已用 ${Math.round(q.usedPercent)}%${q.resetsAt ? `（${when(q.resetsAt)} 重置）` : ""}`;
+}
+
 /** 单价未知的 Agent 轮次（m5-spec 6.8）。 */
 export function unpricedText(n: number, period: "today" | "month"): string | null {
   if (n <= 0) return null;
@@ -113,9 +132,11 @@ export function unpricedText(n: number, period: "today" | "month"): string | nul
  * 一轮 Agent 的花费（AgentTurn.spend，m5-spec 6.2、6.8、6.9）：金额（单价未知、不计量的写明）和来源。
  * 同一轮里有的模型没有单价（unpricedModels）：有单价的照常写金额，后面补一句哪些模型单价未知（它们没算进去）。
  */
-export function spendText(s: { costUsd: number | null; source: CostSource; unpricedModels?: readonly string[] }): string {
-  if (s.source === "unmetered") return "走订阅额度，不计入花费";
-  if (s.source === "unknown_auth") return "登录方式不明，花费没有计入";
+export function spendText(s: { costUsd: number | null; source: CostSource; unpricedModels?: readonly string[]; inputTokens?: number; outputTokens?: number }): string {
+  // 不计量的直接写这一轮的 token（审查 SPEND-1：只显示它自己上报的用量）
+  const tokens = s.inputTokens !== undefined && s.outputTokens !== undefined ? ` · ${formatTokens(s.inputTokens + s.outputTokens)} token` : "";
+  if (s.source === "unmetered") return `走订阅额度，不计入花费${tokens}`;
+  if (s.source === "unknown_auth") return `登录方式不明，花费没有计入${tokens}`;
   const unpriced = s.unpricedModels?.length ? s.unpricedModels.join("、") : null;
   if (s.costUsd === null) return unpriced ? `单价未知（${unpriced}）` : "单价未知";
   const money = `${formatCost(s.costUsd)}（${COST_SOURCE_SHORT[s.source]}）`;

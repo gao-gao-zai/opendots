@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { EMPTY_DOT_FORM, dotCreateBody, dotFormProblems, dotUpdateBody, formFromDot } from "./dotForm.ts";
+import { EMPTY_DOT_FORM, dotCreateBody, dotFormProblems, dotPatrolCheck, dotUpdateBody, formFromDot } from "./dotForm.ts";
 import { dot } from "../../test/fixtures.ts";
 
 describe("dotForm", () => {
@@ -39,5 +39,19 @@ describe("dotForm", () => {
       orchestrationGuide: "先规划",
     });
     expect(dotUpdateBody(d, { ...formFromDot(d), projectIds: ["prj_2", "prj_1"] })).toEqual({ projectIds: ["prj_2", "prj_1"] });
+  });
+});
+
+describe("外部大脑的巡检间隔当场核对（审查 FORM-2，和 core 的 checkPatrolForBrain 一样）", () => {
+  const base = { ...EMPTY_DOT_FORM, name: "小点", brainKind: "claude" as const, runtimeId: "rt:claude", provider: "", modelId: "" };
+  it("Claude 按 1 小时缓存算：超过 55 分钟当场报；Codex 只核对下限，再提醒缓存时长不知道", () => {
+    expect(dotPatrolCheck({ ...base, patrolIntervalMin: 90 }, 15)?.level).toBe("error");
+    expect(dotFormProblems({ ...base, patrolIntervalMin: 90 }).join("")).toContain("巡检");
+    expect(dotPatrolCheck({ ...base, patrolIntervalMin: 30 }, 15)).toBeNull();
+    expect(dotFormProblems({ ...base, patrolIntervalMin: 30 })).toEqual([]);
+    const codex = { ...base, brainKind: "codex" as const, runtimeId: "rt:codex" };
+    expect(dotPatrolCheck({ ...codex, patrolIntervalMin: 3 }, 15)).toEqual({ level: "error", text: "巡检间隔不能小于 5 分钟" });
+    expect(dotPatrolCheck({ ...codex, patrolIntervalMin: 90 }, 15)).toEqual({ level: "warn", text: "不知道 Codex 的缓存多久，间隔太长时每次巡检都要重写缓存" });
+    expect(dotFormProblems({ ...codex, patrolIntervalMin: 90 })).toEqual([]);
   });
 });

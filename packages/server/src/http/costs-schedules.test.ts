@@ -51,6 +51,51 @@ describe("GET /dots/:id/costs", () => {
   });
 });
 
+describe("GET /dots/:id/costs 的不计量用量和额度（审查 SPEND-1）", () => {
+  it("订阅额度、登录方式不明的按来源列轮数和 token（Dot 自己的和它派出的 Agent 一起算）；外部大脑带上对方报的额度百分比", async () => {
+    const h = await makeHarness();
+    put(h, (d) => {
+      d.put("agentRuntimes", fx.agentRuntime({ id: CLAUDE_RUNTIME_ID, kind: "claude", name: "Claude", source: "builtin", launch: null, claude: { auth: "subscription" } }));
+      d.put("dots", fx.dot({ id: "dot_s", model: null, brain: { kind: "claude", runtimeId: CLAUDE_RUNTIME_ID } as never }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_s1", dotId: "dot_s", startedAt: NOW, costUsd: 0, costSource: "unmetered", inputTokens: 1200, outputTokens: 300 }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_s2", dotId: "dot_s", startedAt: NOW, costUsd: 0, costSource: "unmetered", inputTokens: 800, outputTokens: null }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_s1", agentId: "ag_s", dotId: "dot_s", startedAt: NOW, spend: { ...spend(null, "unmetered"), inputTokens: 50, outputTokens: 5 } }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_s2", agentId: "ag_u", dotId: "dot_s", startedAt: NOW, spend: { ...spend(null, "unknown_auth"), inputTokens: 70, outputTokens: 7 } }));
+      d.put("accounts", fx.account({ id: "acc:claude", runtimeId: CLAUDE_RUNTIME_ID, lastSnapshot: { usedPercent: 42, resetsAt: "2026-11-16T00:00:00.000Z", at: NOW, raw: null } }));
+    });
+    const body = (await (await h.request("GET", "/api/v1/dots/dot_s/costs")).json()) as Record<string, any>;
+    expect(body.today.totalUsd).toBe(0);
+    expect(body.today.unmeteredUsage).toEqual([
+      { source: "unmetered", label: "走订阅额度，不计入花费", selfTurns: 2, agentTurns: 1, inputTokens: 2050, outputTokens: 305 },
+      { source: "unknown_auth", label: "登录方式不明，花费没有计入", selfTurns: 0, agentTurns: 1, inputTokens: 70, outputTokens: 7 },
+    ]);
+    expect(body.quota).toEqual({ usedPercent: 42, resetsAt: "2026-11-16T00:00:00.000Z", at: NOW });
+    // API 大脑没有额度；没有不计量的轮次时是空的
+    const api = await withCosts();
+    const plain = (await (await api.request("GET", "/api/v1/dots/dot_2/costs")).json()) as Record<string, any>;
+    expect(plain.quota).toBeNull();
+    expect(plain.today.unmeteredUsage).toEqual([]);
+  });
+});
+
+describe("GET /work-orders/:id 的花费（审查 WO-1）", () => {
+  it("平台算好的合计：这张单下的 Agent 轮次（含中途转走的 Agent 在这里跑的）加信息搜集，不含 Dot 自己的对话", async () => {
+    const h = await makeHarness();
+    put(h, (d) => {
+      d.put("dots", fx.dot({ id: "dot_1" }));
+      d.put("workOrders", fx.workOrder({ id: "wo_1", dotId: "dot_1", budget: { costUsd: 2, warned: true, reached: false } }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_1", dotId: "dot_1", sessionId: "dss_1", costUsd: 5, startedAt: NOW }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_1", agentId: "ag_1", dotId: "dot_1", workOrderId: "wo_1", startedAt: NOW, spend: spend(0.5) }));
+      // 中途转到别的单的 Agent：在这张单下跑的那一轮照样算
+      d.put("agentTurns", fx.agentTurn({ id: "atn_2", agentId: "ag_moved", dotId: "dot_1", workOrderId: "wo_1", startedAt: NOW, spend: spend(0.75) }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_3", agentId: "ag_1", ordinal: 1, dotId: "dot_1", workOrderId: "wo_other", startedAt: NOW, spend: spend(9) }));
+      d.put("infoTasks", fx.infoTask({ id: "inf_1", dotId: "dot_1", workOrderId: "wo_1", usage: { modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 1, outputTokens: 1, costUsd: 0.25 } }));
+    });
+    const d = (await (await h.request("GET", "/api/v1/work-orders/wo_1")).json()) as { cost: { totalUsd: number; agentsUsd: number; infoUsd: number } };
+    expect(d.cost).toEqual({ totalUsd: 1.5, agentsUsd: 1.25, infoUsd: 0.25 });
+  });
+});
+
 describe("GET /costs", () => {
   it("按 Dot（含不属于任何 Dot 的）、按天、按来源；不计量的、单价未知的不算钱", async () => {
     const h = await withCosts();
@@ -148,7 +193,7 @@ describe("定时任务的读接口（m5-spec 7.3）", () => {
     expect(body.runsPer30Days).toBe(30);
     const bad = (await (await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "interval", everyMinutes: 5 } } })).json()) as { ok: boolean; reason: string };
     expect(bad.ok).toBe(false);
-    expect(bad.reason).toContain("schedules.minIntervalMin");
+    expect(bad.reason).toContain("在设置的“定时任务”里可以改");
     expect((await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "daily", times: ["09:00"] }, timezone: "Mars/Olympus" } })).status).toBe(400);
     expect((await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "daily", times: ["09:00"] }, dotId: "dot_9" } })).status).toBe(404);
     // 订阅的外部大脑：粗估照实说不按美元计。

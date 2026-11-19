@@ -2,6 +2,8 @@
 // TanStack Query 的查询键。列表一律是 [名字, 筛选条件]，筛选条件的字段名和实体字段同名，
 // 这样事件带来的快照可以直接判断"该不该出现在这个列表里"（见 cacheUpdates.ts）。
 // 不是实体字段的筛选（Agent 的 owner、untracked，Dot 消息的 dotId）在 cacheUpdates.ts 的 LIST_MATCHERS 里另算。
+import type { Settings } from "@opendots/contracts";
+import type { ApiClient } from "./client.ts";
 
 export type ListFilter = Readonly<Record<string, string | undefined>>;
 
@@ -128,6 +130,14 @@ export const qk = {
   /** GET /data-dir（各部分大小服务端缓存一分钟）。 */
   dataDir: () => ["dataDir"] as const,
 };
+
+/**
+ * GET /settings 的查询（useSettings 和系统通知器共用）。gcTime 是 Infinity：系统通知要按服务端的开关和"只显示种类"来弹
+ * （m5-spec 8.2、8.3），哪个页面都开着时也不能被清掉；settings.updated 事件会就地改它。
+ */
+export function settingsQuery(api: ApiClient) {
+  return { queryKey: qk.settings(), queryFn: () => api.get<Settings>("/settings"), gcTime: Infinity };
+}
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };
 

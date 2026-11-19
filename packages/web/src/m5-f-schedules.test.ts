@@ -9,9 +9,11 @@ import type { Schedule } from "@opendots/contracts";
 import { qk } from "./api/keys.ts";
 import type { SchedulePreview } from "./api/schedules.ts";
 import { RequestCard, requestSummary } from "./components/RequestCard.tsx";
+import { scheduleRequestBlocked, upcomingRuns } from "./pages/schedules/ScheduleRequestDetails.tsx";
 import { responseUi } from "./lib/requests.ts";
 import { links, parseHash } from "./lib/router.ts";
-import { SchedulesPage } from "./pages/schedules/SchedulesPage.tsx";
+import { SchedulesSettings } from "./pages/settings/SchedulesSettings.tsx";
+import { SchedulesPage, rowSub } from "./pages/schedules/SchedulesPage.tsx";
 import {
   EMPTY_SCHEDULE_FORM,
   approveEdits,
@@ -20,6 +22,7 @@ import {
   formFromTask,
   formatInZone,
   intervalFormOf,
+  missedDotHint,
   missedText,
   scheduleCreateBody,
   scheduleFormIssues,
@@ -27,8 +30,10 @@ import {
   scheduleOriginText,
   scheduleRequestOf,
   scheduleUpdateBody,
-  viaVerb,
+  syncEditForm,
+  viaWords,
 } from "./pages/schedules/scheduleForm.ts";
+import { DOT_INSTRUCTION_EDIT_NOTE, STALE_EDIT_NOTE, ScheduleForm } from "./pages/schedules/ScheduleForm.tsx";
 import type { ScheduleFormState } from "./pages/schedules/scheduleForm.ts";
 import { dot, request, scheduleRow, tokenView } from "./test/fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
@@ -90,7 +95,7 @@ describe("时间构造器（m5-spec 7.2）", () => {
     const blank = { ...EMPTY_SCHEDULE_FORM };
     expect(scheduleFormIssues(blank, 60).map((x) => x.field)).toEqual(["dotId", "title", "instruction"]);
     expect(scheduleFormIssues(form({ kind: "interval", everyValue: 30, everyUnit: "minutes" }), 60)).toEqual([
-      { field: "time", text: "间隔最少 60 分钟（设置里可以改，15～1440）" },
+      { field: "time", text: "间隔最少 60 分钟（在设置的“定时任务”里可以改，15～1440）" },
     ]);
     expect(scheduleFormIssues(form({ kind: "interval", everyValue: 30, everyUnit: "minutes" }), 15)).toEqual([]);
     expect(scheduleFormIssues(form({ times: ["09:00", "09:00"] }), 60)[0]?.text).toBe("有重复的时刻");
@@ -126,11 +131,20 @@ describe("时间构造器（m5-spec 7.2）", () => {
   it("来历、经外部程序的动词、错过几次", () => {
     expect(scheduleOriginText({ createdBy: "user", author: "user", requestId: null })).toContain("你建的");
     expect(scheduleOriginText({ createdBy: "dot", author: "dot", requestId: "req_1" })).toContain("它能自己撤销");
-    expect(scheduleOriginText({ createdBy: "dot", author: "user", requestId: "req_1" })).toContain("批准时改过指令");
-    expect(viaVerb({ createdBy: "user" })).toBe("新建");
-    expect(viaVerb({ createdBy: "dot" })).toBe("修改");
+    expect(scheduleOriginText({ createdBy: "dot", author: "user", requestId: "req_1" })).toContain("指令被改过（算你写的");
+    // 审查 F-SC-3：你建的、建好以后没再更新过的才写"新建"；改过的分不出，写中性的
+    const at = "2026-11-19T01:00:00.000Z";
+    expect(viaWords({ createdBy: "user", createdAt: at, updatedAt: at })).toEqual({ prefix: "经", suffix: "新建" });
+    expect(viaWords({ createdBy: "user", createdAt: at, updatedAt: "2026-11-19T02:00:00.000Z" })).toEqual({ prefix: "指令经", suffix: "写入" });
+    expect(viaWords({ createdBy: "dot", createdAt: at, updatedAt: "2026-11-19T02:00:00.000Z" })).toEqual({ prefix: "经", suffix: "修改" });
     expect(missedText({ missedCount: 0, catchUp: "once" })).toBeNull();
-    expect(missedText({ missedCount: 3, catchUp: "skip" })).toBe("平台没在运行时错过 3 次（设的是跳过，没有补）");
+    // 说法中性：平台停机、Dot 暂停时被下一次换掉的都算（审查 F-SC-2）
+    expect(missedText({ missedCount: 3, catchUp: "skip" })).toBe(
+      "有 3 次没送到 Dot：平台没在运行时到点的，或者 Dot 暂停、出错时还没收到就被下一次换掉的；平台没在运行时到点的，按设置跳过、没有补",
+    );
+    expect(missedText({ missedCount: 1, catchUp: "once" })).not.toContain("跳过");
+    expect(missedDotHint("paused")).toBe("Dot 现在暂停着，恢复后才会收到");
+    expect(missedDotHint("idle")).toBeNull();
   });
 });
 
@@ -167,8 +181,10 @@ describe("Dot 的申请（schedule_request，m5-spec 7.3）", () => {
     expect(out).toContain("前后端管家");
     expect(out).toContain("第二行：别动 main。");
     expect(out).toContain("每周一、二、三、四、五 09:00（Asia/Shanghai）");
+    // 接下来几次用服务端现在算的（审查 F-SC-4），不用申请时算的
     expect(out).toContain("2026-11-20 09:00");
-    expect(out).toContain("2026-11-24 09:00");
+    expect(out).toContain("2026-11-21 09:00");
+    expect(out).not.toContain("2026-11-24 09:00");
     expect(out).toContain("30 天约 22 次，粗估每次 $0.12、30 天 $3.60");
     expect(out).toContain("粗估，不是账单");
     expect(out).toContain("Dot 写的");
@@ -179,6 +195,23 @@ describe("Dot 的申请（schedule_request，m5-spec 7.3）", () => {
     expect(out).toMatch(/<button[^>]*>拒绝<\/button>/);
     // 正文（理由）不在卡片上另写一遍
     expect(out.split("省得你来叫我").length - 1).toBe(1);
+  });
+
+  it("申请放久了：现在算不出来（一次性的时间已经过去）时写原因和下一步，批准置灰；还没算出来时申请里过去的时间标灰（审查 F-SC-4）", () => {
+    const once: Schedule = { kind: "once", at: "2020-01-02T09:00" };
+    const r = scheduleRequest({
+      data: { ...(scheduleRequest().data as Record<string, unknown>), schedule: once, when: "2020-01-02 09:00 一次", nextRuns: ["2020-01-02T01:00:00.000Z"], nextRunsLocal: ["2020-01-02 09:00"] },
+    });
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.dots(), { items: [dot({ name: "前后端管家" })], nextCursor: null });
+      qc.setQueryData(qk.schedulePreview({ dotId: "dot_1", schedule: once, timezone: "Asia/Shanghai" }), { ok: false, reason: "时间 2020-01-02 09:00 已经过去了", timezone: "Asia/Shanghai" });
+    })(createElement(RequestCard, { request: r }));
+    expect(out).toContain("照申请这样批不了：时间 2020-01-02 09:00 已经过去了。点“改了再批”改一下，或者拒绝。");
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>批准<\/button>/);
+    expect(out).toContain('<a class="btn btn-primary" href="#/schedules/new?request=req_s1"');
+    expect(out).toContain('<li class="num-tab muted">2020-01-02 09:00<span class="muted">（已经过去了）</span></li>');
+    expect(scheduleRequestBlocked(undefined)).toBeNull();
+    expect(upcomingRuns({ nextRuns: ["2020-01-02T01:00:00.000Z"], nextRunsLocal: ["2020-01-02 09:00"] }, undefined, new Date("2020-01-01T00:00:00Z"))[0]!.past).toBe(false);
   });
 
   it("处理过的申请：不再算粗估，没有按钮", () => {
@@ -204,6 +237,7 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
     const rows = [
       scheduleRow({ id: "sch_2", title: "周报", status: "paused", missedCount: 2, nextRunAt: null, nextRunLocal: null }),
       scheduleRow({ viaTokenId: "tok_1" }),
+      scheduleRow({ id: "sch_4", title: "后来改过的", status: "paused", viaTokenId: "tok_1", updatedAt: "2026-11-21T00:00:00.000Z" }),
       scheduleRow({ id: "sch_3", title: "删了的", status: "deleted" }),
     ];
     const out = ssr((qc) => {
@@ -216,6 +250,7 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
     expect(out).toContain("全部 Dot");
     expect(out).toContain("1 个生效中");
     expect(out).toContain("经「CI 脚本」新建");
+    expect(out).toContain("指令经「CI 脚本」写入");
     expect(out).toContain("前后端管家 · 每周一、二、三、四、五 09:00（Asia/Shanghai） · 下一次 2026-11-20 09:00");
     expect(out).toContain("错过 2 次");
     expect(out).not.toContain("删了的");
@@ -234,13 +269,15 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
   it("详情：概况、来历、错过几次、暂停的能恢复和删除，下面是改的表单（照原样预填）", () => {
     const t = scheduleRow({ status: "paused", missedCount: 2, firedCount: 5, lastFiredAt: "2026-11-18T01:00:00.000Z", createdBy: "dot", author: "dot", requestId: "req_1" });
     const out = ssr((qc) => {
-      qc.setQueryData(qk.dots(), { items: [dot({ name: "前后端管家" })], nextCursor: null });
+      qc.setQueryData(qk.dots(), { items: [dot({ name: "前后端管家", status: "paused" })], nextCursor: null });
       qc.setQueryData(qk.scheduleList({}), { items: [t], nextCursor: null });
     })(createElement(SchedulesPage, { route: { page: "schedules", scheduleId: "sch_1", filter: {} } }));
     expect(out).toContain("每天早上看一眼 CI");
     expect(out).toContain("暂停着");
     expect(out).toContain("5 次");
-    expect(out).toContain("平台没在运行时错过 2 次");
+    expect(out).toContain("有 2 次没送到 Dot");
+    // Dot 暂停着：提示去恢复（审查 F-SC-2）
+    expect(out).toContain("Dot 现在暂停着，恢复后才会收到");
     expect(out).toContain("Dot 申请、你批准的");
     expect(out).toMatch(/<button[^>]*>恢复<\/button>/);
     expect(out).toContain("删除");
@@ -298,5 +335,54 @@ describe("定时任务页（m5-spec 7、11.2）", () => {
     expect(out).toMatch(/<button[^>]*type="submit"[^>]*>批准<\/button>/);
     const gone = ssr()(createElement(SchedulesPage, { route }));
     expect(gone).toContain("这条申请已经处理过或者不在了");
+  });
+});
+
+describe("设置里的定时任务一组（审查 F-SC-1）", () => {
+  it("有地址，能改最小间隔（15～1440）和每个 Dot 最多几个；表单的提示指到这里", () => {
+    expect(parseHash(links.settings("schedules"))).toEqual({ page: "settings", section: "schedules", itemId: null });
+    const out = ssr()(createElement(SchedulesSettings));
+    expect(out).toContain("最小间隔");
+    expect(out).toContain("15～1440 分钟");
+    expect(out).toContain("每个 Dot 最多");
+    expect(out).toContain('value="60"');
+    expect(out).toContain('value="10"');
+    const form = ssr()(createElement(SchedulesPage, { route: { page: "schedules", scheduleId: null, filter: {}, creating: true } }));
+    expect(form).not.toContain("设置里可以改）");
+  });
+});
+
+describe("改定时任务的表单（审查 F-SC-5、F-SC-6）", () => {
+  it("任务在别处变了：没改过表单的换成新的；改过的不动，标出来；只是触发了（表单里的几项没变）的什么都不做", () => {
+    const t = scheduleRow();
+    const a = formFromTask(t);
+    const s0 = { f: a, base: a, seen: JSON.stringify(a), stale: false };
+    // 触发：seq、nextRunAt 变了，表单里的几项一样
+    expect(syncEditForm(s0, formFromTask({ ...t, seq: t.seq + 1, nextRunAt: "2026-11-21T01:00:00.000Z" }))).toBe(s0);
+    const b = formFromTask({ ...t, title: "别处改的标题" });
+    expect(syncEditForm(s0, b)).toEqual({ f: b, base: b, seen: JSON.stringify(b), stale: false });
+    const dirty = { ...s0, f: { ...a, instruction: "我正在改" } };
+    const next = syncEditForm(dirty, b);
+    expect(next.stale).toBe(true);
+    expect(next.f.instruction).toBe("我正在改");
+    expect(next.base).toBe(a);
+    expect(STALE_EDIT_NOTE).toContain("重新载入");
+  });
+
+  it("改 Dot 写的任务的指令：提示改了以后算你写的、Dot 不能撤销；没改指令、你写的任务不提示", () => {
+    const t = scheduleRow({ author: "dot", createdBy: "dot", requestId: "req_1" });
+    const render = (task: typeof t, instruction: string) =>
+      ssr()(createElement(ScheduleForm, { mode: { kind: "edit", task }, initial: { ...formFromTask(task), instruction }, cancelHref: "#/schedules" }));
+    expect(render(t, "改过的指令")).toContain(DOT_INSTRUCTION_EDIT_NOTE);
+    expect(render(t, t.instruction)).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
+    expect(render(scheduleRow(), "改过的指令")).not.toContain(DOT_INSTRUCTION_EDIT_NOTE);
+  });
+});
+
+describe("列表一行的“下一次”（审查 F-SC-8）", () => {
+  it("任务时区和这个浏览器不一样时附上时区；一样时不重复写", () => {
+    const t = scheduleRow({ describe: "每隔 2 小时", timezone: "Asia/Shanghai" });
+    expect(rowSub(t, "前后端管家", "Europe/Berlin")).toBe("前后端管家 · 每隔 2 小时 · 下一次 2026-11-20 09:00（Asia/Shanghai）");
+    expect(rowSub(t, "前后端管家", "Asia/Shanghai")).toBe("前后端管家 · 每隔 2 小时 · 下一次 2026-11-20 09:00");
   });
 });

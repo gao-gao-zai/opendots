@@ -21,7 +21,7 @@ import { InfoTaskList } from "../info/InfoBits.tsx";
 import { CancelWorkOrderDialog, cancelMenuItem } from "./CancelWorkOrder.tsx";
 import { DayTime, DeadlineText, DotChip, PlanBar, PlanSteps, SumCell, WorkOrderRefLink, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { planProgress, stallText } from "./workOrders.ts";
-import { WO_BUDGET_SCOPE, woBudgetState, woBudgetValue } from "./budget.ts";
+import { WO_BUDGET_SCOPE, woBudgetCell, woBudgetState } from "./budget.ts";
 import { WorkOrderSpendSection } from "./WorkOrderBudget.tsx";
 
 /** 原样转交的一份报告：展开时才拉全文（GET /agents/:id/turns/:turnId/report）。 */
@@ -103,8 +103,8 @@ function Summary({ wo }: { wo: Detail }) {
         </SumCell>
       )}
       {(wo.budget?.costUsd ?? null) !== null && (
-        <SumCell k="预算" title={woBudgetState(wo)?.detail ?? WO_BUDGET_SCOPE}>
-          <span className="num-tab">{woBudgetValue(wo)}</span>
+        <SumCell k={wo.cost ? "已花 / 预算" : "预算"} title={woBudgetState(wo)?.detail ?? WO_BUDGET_SCOPE}>
+          <span className="num-tab">{woBudgetCell(wo)}</span>
           {woBudgetState(wo) && <span className="muted">· {woBudgetState(wo)!.text}</span>}
         </SumCell>
       )}

@@ -524,15 +524,21 @@ export {
   totalCapLimit,
   totalCapStatus,
   totalCostInRange,
+  unmeteredUsage,
   unownedAgentCost,
   unpricedAgentTurns,
+  UNMETERED_SOURCES,
   workOrderCost,
+  workOrderCostParts,
   type CapLine,
   type CapPeriodKind,
   type CostOptions,
   type CostParts,
   type CostSourceName,
   type SourceCosts,
+  type UnmeteredSourceName,
+  type UnmeteredUsage,
+  type WorkOrderCostParts,
 } from "./cost.ts";
 export * from "./schedule-time.ts";
 export {

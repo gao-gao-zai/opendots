@@ -6,6 +6,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import type { CommandBody, CommandResponse, CommandType, SendMode } from "@opendots/contracts";
 import type { CommandMethod } from "./client.ts";
 import { useServices } from "./services.ts";
+import { ReadOnlyError, useReadOnly } from "../lib/readOnly.ts";
 
 type CommandInput = (typeof CommandBody)["_zod"]["input"];
 /** 命令 payload 的输入类型（带默认值的字段可以不传）。 */
@@ -119,8 +120,11 @@ export interface UseCommandOptions<V> {
 
 export function useCommand<V = void>(toSpec: (v: V) => CommandSpec, opts: UseCommandOptions<V> = {}) {
   const { api, live, queryClient } = useServices();
+  // 只读模式（lib/readOnly.ts）：会提交命令的控件已经置灰，这里兜底，不发请求
+  const readOnly = useReadOnly();
   return useMutation<CommandResponse, Error, V>({
     mutationFn: (v) => {
+      if (readOnly) return Promise.reject(new ReadOnlyError());
       const s = toSpec(v);
       return api.command(s.method, s.path, s.body);
     },

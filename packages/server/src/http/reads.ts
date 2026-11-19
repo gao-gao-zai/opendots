@@ -27,7 +27,7 @@ import {
   type WorkOrderDetail,
   type Workspace,
 } from "@opendots/contracts";
-import { buildMemoryIndex, type Collection, type Entities, type Where } from "@opendots/core";
+import { buildMemoryIndex, externalUsageLimits, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import { listRuntimes } from "./runtimes.ts";
@@ -241,6 +241,20 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     // 网页提示"这个模型没有上下文窗口信息，按 N token 触发压缩"，7.1 末段、9.2）。
     const items = await Promise.all(
       rows.map(async (d): Promise<DotListItem> => {
+        // 外部大脑（m5-spec 2.11，审查 DOT-1）：窗口是对方上报的（你在表单里覆盖的优先），记在当前会话上；触发点按
+        // min(窗口, 对方自动压缩的阈值) 算，和大脑接口的 limits 同一个数。还没上报窗口时 contextWindow 是 null，不是 0
+        // （0 是"模型没报窗口"，网页会提示按 warnAbsoluteTokens 触发）。
+        if (d.brain.kind !== "api") {
+          const s = d.currentSessionId ? store.get("dotSessions", d.currentSessionId) : null;
+          const window = (d.brain.contextWindow ?? s?.contextWindow ?? null) || null;
+          return {
+            ...d,
+            compacting: d.compacting ?? false,
+            toolsetVersion: toolsetVersionOf(d),
+            compactionTrigger: s ? externalUsageLimits(settings, s).trigger : null,
+            contextWindow: window,
+          };
+        }
         const contextWindow = await windowOf(d);
         return {
           ...d,
@@ -284,6 +298,9 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
       infoTasks: byCreated(store.find("infoTasks", { workOrderId })),
       dotMails: byCreated(store.find("dotMails", { workOrderId })),
     };
+    // 已经花了多少（审查 WO-1）：求和只在 core（不变量 17），网页照这个显示"已花 / 预算"
+    const cost = workOrderCostParts(store, workOrderId);
+    detail.cost = { totalUsd: cost.total, agentsUsd: cost.agents, infoUsd: cost.info };
     return c.json(detail);
   });
 

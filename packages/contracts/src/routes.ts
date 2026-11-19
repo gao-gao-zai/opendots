@@ -178,8 +178,9 @@ export interface McpToolsResponse {
  * GET /dots 的每一项：Dot 加上当前会话的 toolsetVersion（没有会话为 null），
  * 和当前会话的压缩触发点 token 数（m3-spec 9.1，网页算百分比用；算不出时为 null），
  * 以及模型的上下文窗口 token 数（0 表示模型没报窗口，网页提示按 warnAbsoluteTokens 触发压缩，m3-spec 7.1、9.2）。
+ * 外部大脑（m5-spec 2.11）：窗口是对方上报的（Dot 上覆盖的优先），还没上报为 null；触发点按 min(窗口, 对方自动压缩的阈值) 算。
  */
-export type DotListItem = Dot & { toolsetVersion: number | null; compactionTrigger: number | null; contextWindow: number };
+export type DotListItem = Dot & { toolsetVersion: number | null; compactionTrigger: number | null; contextWindow: number | null };
 
 /** GET /dots/:id/memories 的每一项（m3-spec 9.1）：Memory 去掉正文，加上使用次数和最后使用时间。 */
 export type MemoryListItem = Omit<Memory, "body"> & { useCount: number; lastUsedAt: string | null };
@@ -213,7 +214,16 @@ export type WorkOrderDetail = WorkOrder & {
   agents: Agent[];
   infoTasks: InfoTask[];
   dotMails: DotMail[];
+  /** 里程碑 5（m5-spec 6.7、11.2）：平台算好的花费（core 的 workOrderCostParts，网页不自己加总）。老的后台没有。 */
+  cost?: WorkOrderCost;
 };
+
+/** 任务单已经花了多少（m5-spec 6.7）：这张单下的 Agent 轮次（按开始时的归属，含中途转走的）加信息搜集，不含 Dot 自己的对话。 */
+export interface WorkOrderCost {
+  totalUsd: number;
+  agentsUsd: number;
+  infoUsd: number;
+}
 
 /** GET /dots/hierarchy 的返回（m2-spec 8.1、8.2 的层级图）。 */
 export interface DotHierarchy {
@@ -312,6 +322,26 @@ export interface SystemInfo {
    * 路径字符串，网页已经在用，所以另起这个名字。
    */
   dataDirInfo?: { path: string; source: "env" | "pointer" | "default"; masterKeyFile: string };
+}
+
+/**
+ * 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 的附加字段 mcpShim（只给网页会话）。网页照它拼出能直接复制运行的
+ * 命令，和小程序 pair 打印的一字不差。老的后台没有这一项。
+ */
+export interface McpShimInfo {
+  /** 跑小程序的 Node：服务自己的 process.execPath（开发时是你装的 Node，安装包里是附带的 Node）。 */
+  nodePath: string;
+  /** 小程序脚本：安装包里是和服务放在一起的 opendots-mcp.mjs，开发时是源码 server/src/cli/mcp-shim.ts。都找不到时为 null。 */
+  scriptPath: string | null;
+  /** 令牌文件所在的目录 <配置目录>/clients：令牌文件是 <clientsDir>/<令牌编号>.json。 */
+  clientsDir: string;
+  /** 服务所在的平台（process.platform）：win32 时网页另给 PowerShell 和 cmd 能跑的写法。 */
+  platform: string;
+}
+
+/** GET /api-tokens 的返回：令牌列表加上小程序的位置。 */
+export interface ApiTokenListMeta {
+  mcpShim?: McpShimInfo | null;
 }
 
 // ---------- 外部程序令牌的档位（m5-spec 5.2、5.6） ----------

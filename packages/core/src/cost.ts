@@ -154,9 +154,22 @@ export function totalCostInRange(view: Pick<StateView, "sum" | "get" | "find">, 
   return sum;
 }
 
+/** 任务单的花费拆开（m5-spec 6.7）：Agent 轮次（按开始时的归属）、信息搜集，和两项的合计。网页的"已花 / 预算"照它显示（不变量 17）。 */
+export interface WorkOrderCostParts {
+  agents: number;
+  info: number;
+  total: number;
+}
+
+export function workOrderCostParts(view: Pick<StateView, "sum">, workOrderId: string): WorkOrderCostParts {
+  const agents = view.sum("agentTurns", "spend.costUsd", { workOrderId } as Where<AgentTurn>);
+  const info = view.sum("infoTasks", "usage.costUsd", { workOrderId });
+  return { agents, info, total: agents + info };
+}
+
 /** 任务单的花费（m5-spec 6.7）：这个任务单下的 Agent 轮次（按开始时的归属）加信息搜集，不含 Dot 自己的对话。 */
 export function workOrderCost(view: Pick<StateView, "sum">, workOrderId: string): number {
-  return view.sum("agentTurns", "spend.costUsd", { workOrderId } as Where<AgentTurn>) + view.sum("infoTasks", "usage.costUsd", { workOrderId });
+  return workOrderCostParts(view, workOrderId).total;
 }
 
 // ---------- 有没有计量（m5-spec 6.1、6.5） ----------
@@ -344,6 +357,48 @@ export function costBySource(view: Pick<StateView, "sum" | "find">, range: DayRa
     const sp = t.spend;
     if (!sp || sp.costUsd === null || !known.has(sp.source)) continue;
     out[sp.source as CostSourceName].agents += sp.costUsd;
+  }
+  return out;
+}
+
+/** 不计量的来源（订阅额度、登录方式不明）：花费是 0，只能看用量（m5-spec 2.15、6.1，design 6.6）。 */
+export const UNMETERED_SOURCES = ["unmetered", "unknown_auth"] as const;
+export type UnmeteredSourceName = (typeof UNMETERED_SOURCES)[number];
+
+/** 一种不计量来源在一段时间里的用量：Dot 自己的轮数、Agent 的轮数、合计的输入和输出 token（两边加在一起）。 */
+export interface UnmeteredUsage {
+  selfTurns: number;
+  agentTurns: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/**
+ * range 里不计量的用量（审查 SPEND-1）：订阅额度、登录方式不明的轮次花费记 0，网页照"只显示它自己上报的用量"写 token 和轮数。
+ * dotId 同 costBySource（字符串只算这个 Dot：它自己的对话和它派出的 Agent）。求和只在这里（不变量 17）。
+ */
+export function unmeteredUsage(view: Pick<StateView, "find">, range: DayRange, dotId?: string | null): Record<UnmeteredSourceName, UnmeteredUsage> {
+  const out = Object.fromEntries(UNMETERED_SOURCES.map((s) => [s, { selfTurns: 0, agentTurns: 0, inputTokens: 0, outputTokens: 0 }])) as Record<
+    UnmeteredSourceName,
+    UnmeteredUsage
+  >;
+  const when = { startedAt: { gte: range.from, lt: range.to } };
+  const dotWhere = dotId === undefined ? {} : { dotId };
+  if (dotId !== null) {
+    for (const s of UNMETERED_SOURCES) {
+      for (const t of view.find("dotTurns", { ...when, ...dotWhere, costSource: s } as Where<DotTurn>)) {
+        out[s].selfTurns++;
+        out[s].inputTokens += t.inputTokens ?? 0;
+        out[s].outputTokens += t.outputTokens ?? 0;
+      }
+    }
+  }
+  for (const t of view.find("agentTurns", { ...when, ...dotWhere } as Where<AgentTurn>)) {
+    const sp = t.spend;
+    if (!sp || (sp.source !== "unmetered" && sp.source !== "unknown_auth")) continue;
+    out[sp.source].agentTurns++;
+    out[sp.source].inputTokens += sp.inputTokens;
+    out[sp.source].outputTokens += sp.outputTokens;
   }
   return out;
 }

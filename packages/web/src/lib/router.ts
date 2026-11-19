@@ -23,6 +23,7 @@ export const SETTINGS_SECTIONS = [
   "brain",
   "budget",
   "patrol",
+  "schedules",
   "info",
   "memory",
   "tokens",

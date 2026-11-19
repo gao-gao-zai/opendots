@@ -16,6 +16,8 @@ export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 export { parseDeadline } from "./handlers/workorder-rules.ts";
 // 压缩的决策函数（m3-spec 8.2，D 块）：测试用的假宿主照同一份处理。
 export { compactionHandlers } from "./handlers/compaction.ts";
+// 外部大脑的实际上限和触发点（m5-spec 2.11）：读接口的 Dot 列表照同一份算（审查 DOT-1）。
+export { externalUsageLimits } from "./handlers/compaction.ts";
 // Dot 写的标题不能有换行和控制字符（agent.spawn、work_order.open、work_order.create）：假宿主照同一份拒绝。
 export { checkTitle } from "./handlers/helpers.ts";
 // 记忆索引和用户档案的文字（m3-spec 4.4、4.5，A 块）：系统提示词、dot_memory_index、网页共用。

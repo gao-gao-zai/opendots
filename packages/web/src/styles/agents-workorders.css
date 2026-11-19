@@ -55,6 +55,7 @@ a.aw-tr-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -
 .aw-sum-cell > dd > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aw-sum-cell > dd .muted { color: var(--text-3); }
 .aw-sum-cell > dd .t, .aw-sum-cell > dd .link { overflow: hidden; text-overflow: ellipsis; }
+.aw-sum-cell > dd > .ag-sum-wrap, .aw-sum-cell > dd > .ag-sum-wrap > .via-token { white-space: normal; overflow-wrap: anywhere; }
 .aw-ellipsis, .ag-ellipsis { display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 button.link.ag-ellipsis { text-align: left; }
 

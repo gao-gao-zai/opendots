@@ -55,7 +55,8 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
   user: "你暂停的",
   runaway_tool_calls: "失控保护：这一批的工具调用次数到了上限",
   runaway_model_requests: "失控保护：这一批的模型请求次数到了上限",
-  daily_cost: "失控保护：今天的花费到了上限",
+  // 三种花费上限一个叫法（审查 DOT-5）：日上限沿用失控保护的设置项，但对你来说就是"今天的花费上限"
+  daily_cost: "今天的花费到了上限",
   // 里程碑 5（m5-spec 6.5、2.14、2.15）
   monthly_cost: "这个月的花费到了上限",
   total_cost: "平台总的花费到了上限",
@@ -533,6 +534,15 @@ export const compactionPhase: Record<CompactionStatus, string> = {
   failed: "失败",
 };
 
+/** Codex、Claude 上的 Dot 主动压缩的阶段（m5-spec 2.12，审查 DOT-4）：对方自己压缩，压缩后补回状态板，不换会话。 */
+export const compactionPhaseExternal: Record<CompactionStatus, string> = {
+  saving_memory: "存记忆",
+  summarizing: "对方在压缩",
+  swapping: "补回状态板",
+  completed: "完成",
+  failed: "失败",
+};
+
 /** 按种类取标签，取不到时原样显示。 */
 export function label(map: Readonly<Record<string, string>>, key: string | null | undefined): string {
   if (!key) return "—";
@@ -864,6 +874,10 @@ export const agentFacts = {
   costShort: "花费",
   costNote: "Claude 估算",
   costTitle: "Claude 按价目表在本地算的会话累计花费，不是账单",
+  // 订阅登录的 Claude 也报 total_cost_usd，但不按用量计费（m5-spec 6.1，审查 AG-1）
+  costSubLabel: "按价目表折算",
+  costSubNote: "走订阅额度，不计入花费",
+  costSubTitle: "Claude 按价目表在本地算的会话累计。订阅登录不按用量计费：这个数不计入花费，花费上限也管不到",
   proxyLabel: "模型调用",
   proxyShort: (requests: number, input: string, output: string) => `${requests} 次 · 入 ${input} · 出 ${output}`,
   proxyTitle: (requests: number, input: string, cacheRead: string, cacheWrite: string, output: string) =>
@@ -942,6 +956,8 @@ export const notifyText = {
     default: "未决定",
     denied: "已拒绝",
     unsupported: "这个浏览器不支持",
+    // 浏览器支持，是这个地址不让弹（不是安全上下文，审查 F-NT-4）
+    insecure: "这个地址不能弹",
   },
   deniedHint: "浏览器已经拒绝了这个网页的通知。要改，去浏览器的网站设置里把这个地址的通知改成允许，再回来刷新。",
   unsupportedHint: "这个浏览器没有网页通知（Notification）。页面在前台时照样有页内提示和标题计数。",
@@ -1029,17 +1045,31 @@ export const tokenText = {
   copy: "复制",
   copied: "已复制",
   tabs: { claude: "Claude Code", codex: "Codex", other: "其他程序" },
-  stepPair: "1. 在终端里领取令牌（opendots-mcp 是安装包附带的小程序，用附带的 Node 跑 opendots-mcp.mjs）：",
+  stepPair: "1. 在终端里领取令牌（用 OpenDots 的 Node 跑小程序 opendots-mcp，路径已经填好，复制就能运行）：",
+  stepPairUnknown: "1. 在终端里领取令牌（用安装包附带的 Node 跑小程序 opendots-mcp.mjs；这个版本的 OpenDots 没告诉网页它们在哪，尖括号要换成真实路径）：",
+  shell: { powershell: "PowerShell：", cmd: "命令提示符（cmd）：" },
   stepPairNote: "它把令牌写进只有你能读的令牌文件，令牌本身不打印，然后打印下一步的命令，路径都已经填好。",
   stepAdd: (app: string) => `2. 接到 ${app}（照上一步打印的运行；重新配对时先运行第一条删掉旧的）：`,
   pathsNote: "网页不知道 Node、opendots-mcp.mjs 和配置目录在哪，下面的尖括号要换成真实路径；照抄上一步打印的最省事。",
+  pathsKnown: "路径是运行 OpenDots 的这台机器上的，和上一步打印的一样。在别的机器上的终端里用时，照那边 pair 打印的运行。",
   otherIntro: "能设请求头的程序（脚本、别的 MCP 客户端）可以不用小程序，自己领取后直接连：",
   otherClaim: "领取（只能用一次，响应里的 token 只出现这一次，自己存好）：",
   otherUse: "之后每个请求带上请求头：",
   otherMcp: (url: string) => `MCP 端点：${url}/mcp；接口：${url}/api/v1/…（和网页同一套）。令牌不能放在地址里。`,
+  otherAccept: "调 /mcp 时请求头 Accept 要同时带 application/json 和 text/event-stream。",
+  otherTicket: (url: string) =>
+    `不能设请求头的程序（比如浏览器的 EventSource）连事件流：先带着令牌 POST ${url}/api/v1/stream-tickets 拿一张临时凭证，60 秒内用 ${url}/api/v1/events?ticket=<临时凭证> 连一次，用过就作废，断线重连要重新拿。`,
   otherWarn: "不要把令牌直接写进 ~/.claude.json 或 ~/.codex/config.toml（claude mcp add --header 就会这样）：这两个文件不在拒绝读取清单里，Agent 能读到。",
   // 详情
   detailTitle: "令牌详情",
+  rename: "改名",
+  renameSave: "保存名字",
+  renameHint: "改了以后，Dot 以后收到的消息里写新名字；已经收到的不改。",
+  // 过期、吊销的下一步（审查 F-TK-2）
+  nextStep: {
+    expired: "已过期，不能再用。要继续用就新建一个令牌，再在终端里重新配对（先删掉旧的配置）。",
+    revoked: "已吊销，不能再用，也不能恢复。要继续用就新建一个令牌，再在终端里重新配对（先删掉旧的配置）。",
+  },
   activityTitle: "最近的操作",
   activityEmpty: "还没有用它做过操作（只记提交的命令，读数据不记）。",
   activityRejected: "被拒绝",
@@ -1191,7 +1221,10 @@ export const brainText = {
   summaryTimeoutSec: ["生成摘要的超时", "换大脑、新开会话接替时，用记下的对话生成摘要最多等多久"],
   claudeCacheTtl: ["Claude 的缓存时长", "1 小时的缓存写入贵一些，两次唤醒隔得久时更省；5 分钟的便宜，隔得久就过期"],
   cacheTtl: { "1h": "1 小时", "5m": "5 分钟" },
-  reseedMaxChars: ["Claude 压缩后直接补回的上限", "压缩后要补回的状态板、记忆索引不超过这么多字时由钩子直接补回；超过的，这一轮结束后再追加全文"],
+  reseedMaxChars: [
+    "Claude 压缩后直接补回的上限",
+    "压缩后要补回的状态板、记忆索引不超过这么多字时由钩子直接补回；超过的，这一轮结束后再追加全文。不要调到 1 万以上：Claude 会把超过 1 万字的钩子输出存成文件、只留开头的预览，Dot 读不到文件，等于没补回",
+  ],
   /** Dot 页头部的一格。 */
   statLabel: "大脑",
   defaultModel: "默认模型",

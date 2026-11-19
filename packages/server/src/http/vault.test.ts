@@ -23,6 +23,7 @@ const INFO: VaultInfo = {
   secretCount: 2,
   undecryptable: [],
   notReplaced: [],
+  replaced: [],
   argon2Supported: true,
   renamePending: false,
   lastUnlockFailedAttempts: null,

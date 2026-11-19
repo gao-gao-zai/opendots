@@ -2,7 +2,7 @@
 // 定时任务的表单（m5-spec 7.1～7.3、11.2）：时间构造器（一次 / 每隔一段时间 / 每天几点和星期几）的状态，拼 schedule.create、
 // schedule.update 的请求体（改的时候只带改过的字段），照 Dot 的申请预填（"改了再批"只带你改过的 edits）。
 // 时间怎么算全在服务端（core 的 schedule-time.ts，POST /schedules/preview）；这里只把下一次换成这个浏览器的时区显示。纯函数，便于测试。
-import type { Request, Schedule, ScheduleInput, ScheduledTask } from "@opendots/contracts";
+import type { DotStatus, Request, Schedule, ScheduleInput, ScheduledTask } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { SchedulePreview } from "../../api/schedules.ts";
 import { WEEKDAY_SHORT } from "../../i18n/zh.ts";
@@ -72,6 +72,24 @@ function timeFields(s: Schedule | ScheduleInput): Pick<ScheduleFormState, "kind"
 
 export function formFromTask(t: ScheduledTask): ScheduleFormState {
   return { dotId: t.dotId, title: t.title, instruction: t.instruction, ...timeFields(t.schedule), timezone: t.timezone, catchUp: t.catchUp };
+}
+
+/** 改的表单和服务端的值怎么对上（审查 F-SC-5）：f 是表单现在的值，base 是载入时服务端的值，seen 是上次看到的服务端值。 */
+export interface EditFormSync {
+  f: ScheduleFormState;
+  base: ScheduleFormState;
+  seen: string;
+  stale: boolean;
+}
+
+/**
+ * 服务端的值变了（任务在别处被改、触发不算：触发不改表单里的几项）：你没改过表单的，换成新的；改过的不动，标 stale，页面提示一句。
+ */
+export function syncEditForm(s: EditFormSync, initial: ScheduleFormState): EditFormSync {
+  const key = JSON.stringify(initial);
+  if (s.seen === key) return s;
+  if (JSON.stringify(s.f) === JSON.stringify(s.base)) return { f: initial, base: initial, seen: key, stale: false };
+  return { ...s, seen: key, stale: true };
 }
 
 /** schedule_request 的 data（core 的 schedule.request 写的：标题、指令、时间、时区、补跑、理由，平台算的接下来 3 次）。 */
@@ -160,7 +178,7 @@ export function scheduleFormIssues(f: ScheduleFormState, minIntervalMin: number)
   if (f.kind === "interval") {
     const s = scheduleInputOf(f);
     if (!s || s.kind !== "interval") out.push({ field: "time", text: "填每隔多久" });
-    else if (s.everyMinutes < minIntervalMin) out.push({ field: "time", text: `间隔最少 ${minIntervalMin} 分钟（设置里可以改，15～1440）` });
+    else if (s.everyMinutes < minIntervalMin) out.push({ field: "time", text: `间隔最少 ${minIntervalMin} 分钟（在设置的“定时任务”里可以改，15～1440）` });
   }
   if (f.kind === "daily") {
     if (f.times.length === 0) out.push({ field: "time", text: "至少填一个时刻" });
@@ -245,17 +263,37 @@ export function estimateLine(p: Extract<SchedulePreview, { ok: true }>): string 
 
 /** 定时任务的来历：谁建的、指令是谁写的（m5-spec 7.1、7.3）。经外部程序的另外标（ViaToken）。 */
 export function scheduleOriginText(t: Pick<ScheduledTask, "createdBy" | "author" | "requestId">): string {
-  if (t.createdBy === "dot") return t.author === "dot" ? "Dot 申请、你批准的，指令是 Dot 写的（它能自己撤销）" : "Dot 申请、你批准时改过指令（算你写的，Dot 不能撤销）";
+  // 批准时改了指令、批准以后又改了指令，author 都变成 user，分不出是哪一次（审查 F-SC-3）
+  if (t.createdBy === "dot") return t.author === "dot" ? "Dot 申请、你批准的，指令是 Dot 写的（它能自己撤销）" : "Dot 申请、你批准的，指令被改过（算你写的，Dot 不能撤销）";
   return "你建的，指令是你写的（Dot 不能撤销）";
 }
 
-/** 经外部程序的那一句前缀："经「名字」新建"或"经「名字」修改"。Dot 申请的只可能是改过指令；你建的按新建写。 */
-export function viaVerb(t: Pick<ScheduledTask, "createdBy">): "新建" | "修改" {
-  return t.createdBy === "dot" ? "修改" : "新建";
+/**
+ * 经外部程序的那一句（审查 F-SC-3）：服务端改了指令时把 viaTokenId 换成这次的令牌，只记最后一次，所以：
+ * - Dot 申请的：批准只能在网页上做，有令牌只可能是后来改了指令，写"经「名字」修改"；
+ * - 你建的、从没改过的（建好以后没再更新过）：写"经「名字」新建"；
+ * - 你建的、后来改过的：分不出令牌是新建时还是修改时写进来的，写中性的"指令经「名字」写入"。
+ */
+export function viaWords(t: Pick<ScheduledTask, "createdBy" | "createdAt" | "updatedAt">): { prefix: string; suffix: string } {
+  if (t.createdBy === "dot") return { prefix: "经", suffix: "修改" };
+  if (t.updatedAt === t.createdAt) return { prefix: "经", suffix: "新建" };
+  return { prefix: "指令经", suffix: "写入" };
 }
 
-/** 错过了几次、补跑方式。 */
+/**
+ * 错过了几次（审查 F-SC-2）：错过次数里有两种（m5-spec 7.4、7.5）：平台没在运行时到点的，和上一次还没送到 Dot（Dot 暂停、出错、
+ * 上下文满）就被新一次换掉的。服务端只记了一个数，这里说法放中性，不说成都是平台停机。
+ */
 export function missedText(t: Pick<ScheduledTask, "missedCount" | "catchUp">): string | null {
   if (t.missedCount <= 0) return null;
-  return `平台没在运行时错过 ${t.missedCount} 次${t.catchUp === "skip" ? "（设的是跳过，没有补）" : ""}`;
+  const skip = t.catchUp === "skip" ? "；平台没在运行时到点的，按设置跳过、没有补" : "";
+  return `有 ${t.missedCount} 次没送到 Dot：平台没在运行时到点的，或者 Dot 暂停、出错时还没收到就被下一次换掉的${skip}`;
+}
+
+/** Dot 现在收不到（暂停、出错、上下文满）：恢复后才会收到下一次。别的状态为 null。 */
+export function missedDotHint(status: DotStatus | null | undefined): string | null {
+  if (status === "paused") return "Dot 现在暂停着，恢复后才会收到";
+  if (status === "error") return "Dot 现在出错了，重试后才会收到";
+  if (status === "context_full") return "Dot 的上下文满了，压缩或新开会话后才会收到";
+  return null;
 }

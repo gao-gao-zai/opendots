@@ -479,6 +479,7 @@ export function vaultInfo(over: Partial<VaultInfo> = {}): VaultInfo {
     secretCount: 3,
     undecryptable: [],
     notReplaced: [],
+    replaced: [],
     argon2Supported: true,
     renamePending: false,
     lastUnlockFailedAttempts: null,

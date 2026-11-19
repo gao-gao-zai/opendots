@@ -2,6 +2,7 @@
 // 按钮（base.css 的 .btn、.icon-btn）。
 // variant：outline 描边（默认，中性）、primary 主按钮（一处只放一个）、ghost 无边框、danger 红色（只用在确认框里）。
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from "react";
+import { READ_ONLY_TITLE, useReadOnly } from "../lib/readOnly.ts";
 import { Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 
@@ -14,10 +15,32 @@ export function buttonClass(variant: ButtonVariant = "outline", size: ButtonSize
 
 type Common = { variant?: ButtonVariant; size?: ButtonSize; icon?: IconName; children?: ReactNode };
 
+/**
+ * 只读模式（lib/readOnly.ts）下按钮默认置灰：大多数按钮会提交命令。只是看的（开抽屉、复制、加载更多、取消）写 viewOnly。
+ */
+type ViewOnly = { viewOnly?: boolean };
+
+function useLock(viewOnly: boolean | undefined, disabled: boolean | undefined, title: string | undefined): { disabled?: boolean; title?: string } {
+  const locked = useReadOnly() && !viewOnly;
+  return locked ? { disabled: true, title: title ? `${title}（${READ_ONLY_TITLE}）` : READ_ONLY_TITLE } : { disabled, title };
+}
+
 /** 按钮。type 默认 "button"（不提交表单）；表单的提交按钮写 type="submit"。 */
-export function Button({ variant, size, icon, children, className, type = "button", ...rest }: Common & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function Button({
+  variant,
+  size,
+  icon,
+  children,
+  className,
+  type = "button",
+  viewOnly,
+  disabled,
+  title,
+  ...rest
+}: Common & ViewOnly & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const lock = useLock(viewOnly, disabled, title);
   return (
-    <button type={type} className={buttonClass(variant, size, className)} {...rest}>
+    <button type={type} className={buttonClass(variant, size, className)} {...rest} {...lock}>
       {icon && <Icon name={icon} size="sm" />}
       {children}
     </button>
@@ -41,10 +64,20 @@ export function IconButton({
   size = "md",
   className,
   type = "button",
+  viewOnly,
+  disabled,
+  title,
   ...rest
-}: { icon: IconName; label: string; size?: ButtonSize } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children">) {
+}: { icon: IconName; label: string; size?: ButtonSize } & ViewOnly & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children">) {
+  const lock = useLock(viewOnly, disabled, title ?? label);
   return (
-    <button type={type} className={["icon-btn", size === "sm" ? "icon-btn-sm" : "", className ?? ""].filter(Boolean).join(" ")} title={label} aria-label={label} {...rest}>
+    <button
+      type={type}
+      className={["icon-btn", size === "sm" ? "icon-btn-sm" : "", className ?? ""].filter(Boolean).join(" ")}
+      aria-label={label}
+      {...rest}
+      {...lock}
+    >
       <Icon name={icon} size={size === "sm" ? "sm" : "md"} />
     </button>
   );

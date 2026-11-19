@@ -9,10 +9,12 @@ import { useState } from "react";
 import type { Notification, NotificationKind } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { qk } from "../api/keys.ts";
+import { useDotCosts } from "../api/costs.ts";
 import { useDot } from "../api/queries.ts";
 import { label, notificationKind, t } from "../i18n/zh.ts";
-import { COMPACT_NOW_CONFIRM, compactRetryAllowed } from "../lib/compactConfirm.ts";
+import { compactNowConfirm, compactRetryAllowed } from "../lib/compactConfirm.ts";
 import { links } from "../lib/router.ts";
+import { friendlyTime } from "../pages/dots/time.ts";
 import { When } from "../pages/dots/When.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { ConfirmDialog } from "./Dialog.tsx";
@@ -20,6 +22,11 @@ import { Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 import { AgentLink, DotLink, WorkOrderLink } from "./links.tsx";
 import { ErrorBox } from "./ui.tsx";
+
+/** 正文里服务端写的 UTC 时间（"2026-11-27T00:00:00.000Z"）换成这台电脑的本地时间（审查 F-NT-2：令牌到期提醒）。 */
+export function localizeIsoTimes(text: string, now: Date = new Date()): string {
+  return text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g, (iso) => friendlyTime(iso, now));
+}
 
 /** 每种通知前面的图标：只区分大类，颜色一律弱化（颜色只表达状态）。 */
 const KIND_ICON: Partial<Record<NotificationKind, IconName>> = {
@@ -60,6 +67,9 @@ export function NotificationCard({ notification: n }: { notification: Notificati
   });
   // 重试压缩要花钱：先在确认框里说清楚（和对话页的"现在压缩"同一段话）；框只在问的时候挂上
   const [asking, setAsking] = useState(false);
+  // 按大脑说（审查 DOT-4）：Codex、Claude 上的 Dot 让对方压缩、还是这个会话；走不走订阅额度问花费接口
+  const brainKind = dot.data?.brain?.kind ?? "api";
+  const costs = useDotCosts(n.dotId, { enabled: asking && brainKind !== "api" });
   const canRetry = compactKind && (compact.isSuccess || compactRetryAllowed(n.kind, dot.data));
   const unread = n.status === "unread";
   const kindText = label(notificationKind, n.kind);
@@ -69,7 +79,7 @@ export function NotificationCard({ notification: n }: { notification: Notificati
       <Icon name={KIND_ICON[n.kind] ?? "info"} />
       <div className="inbox-row-main">
         <div className="inbox-row-text">{n.title}</div>
-        {n.body && <div className="inbox-row-body msg-text">{n.body}</div>}
+        {n.body && <div className="inbox-row-body msg-text">{localizeIsoTimes(n.body)}</div>}
         <div className="inbox-row-meta">
           <span>{kindText}</span>
           {n.dotId && (
@@ -94,6 +104,17 @@ export function NotificationCard({ notification: n }: { notification: Notificati
         {n.kind === "info_mcp_changed" && (
           <div className="inbox-row-actions">
             <a href={links.settings("info")}>去信息搜集设置里重新确认</a>
+          </div>
+        )}
+        {/* 令牌被领取、快到期：去令牌页（审查 F-NT-2） */}
+        {(n.kind === "api_token_claimed" || n.kind === "api_token_expiring") && (
+          <div className="inbox-row-actions">
+            <a href={links.settings("tokens")}>{n.kind === "api_token_claimed" ? "去令牌页（不是你做的就吊销）" : "去令牌页"}</a>
+          </div>
+        )}
+        {n.kind === "schedule_missed" && (
+          <div className="inbox-row-actions">
+            <a href={links.schedules(n.dotId ? { dotId: n.dotId } : {})}>去定时任务</a>
           </div>
         )}
         {n.kind === "user_profile_changed" && (
@@ -130,7 +151,7 @@ export function NotificationCard({ notification: n }: { notification: Notificati
           onConfirm={() => compact.mutate(undefined, { onSettled: () => setAsking(false) })}
           onCancel={() => setAsking(false)}
         >
-          {COMPACT_NOW_CONFIRM}
+          {compactNowConfirm(brainKind, costs.data?.metered ?? null)}
         </ConfirmDialog>
       )}
     </div>

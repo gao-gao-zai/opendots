@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 任务单的花费预算（m5-spec 6.7、11.2）的文字和判断：预算写什么、到了 80% 和到了预算的说法、填的金额对不对、
-// 这张单下记过花费的每一笔。只照服务端记的显示：合计由平台算（core 的 workOrderCost），网页不自己加总（不变量 17），
-// 服务端还没有读合计的接口，所以网页上只列每一笔。
+// 这张单下记过花费的每一笔。只照服务端记的显示：合计由平台算（core 的 workOrderCostParts，GET /work-orders/:id 的 cost），
+// 网页不自己加总（不变量 17）。
 import type { AgentSpend, AgentTurn, AgentTurnStatus, WorkOrder, WorkOrderDetail } from "@opendots/contracts";
 import { formatCost } from "../info/info.ts";
 
@@ -27,6 +27,32 @@ export function woBudgetState(wo: Pick<WorkOrder, "budget">): { text: string; to
   if (b.reached) return { text: "到了预算", tone: "danger", detail: WO_BUDGET_REACHED };
   if (b.warned) return { text: "到了 80%", tone: "warn", detail: WO_BUDGET_WARNED };
   return null;
+}
+
+/** "已花 $1.62 / 预算 $2.00"；没设预算时"已花 $1.62 · 没设预算"；老的后台没给合计时只写预算。 */
+export function woSpentText(wo: Pick<WorkOrderDetail, "budget" | "cost">): string {
+  const budget = wo.budget?.costUsd ?? null;
+  if (!wo.cost) return budget === null ? "预算：没设" : `预算 ${formatCost(budget)}`;
+  const spent = `已花 ${formatCost(wo.cost.totalUsd)}`;
+  return budget === null ? `${spent} · 没设预算` : `${spent} / 预算 ${formatCost(budget)}`;
+}
+
+/** 概要那一格："$1.62 / $2.00"（已花 / 预算）；老的后台没给合计时只写预算。 */
+export function woBudgetCell(wo: Pick<WorkOrderDetail, "budget" | "cost">): string {
+  const budget = woBudgetValue(wo);
+  return wo.cost ? `${formatCost(wo.cost.totalUsd)} / ${budget}` : budget;
+}
+
+/** 进度条：已花占预算的百分之几（最多 100）。没设预算、老的后台没给合计时为 null。 */
+export function woBudgetPercent(wo: Pick<WorkOrderDetail, "budget" | "cost">): number | null {
+  const budget = wo.budget?.costUsd ?? null;
+  if (!wo.cost || budget === null || budget <= 0) return null;
+  return Math.min(100, Math.round((wo.cost.totalUsd / budget) * 100));
+}
+
+/** 分项："Agent $1.25 · 信息搜集 $0.25"（平台算好的两项）。 */
+export function woCostPartsText(cost: NonNullable<WorkOrderDetail["cost"]>): string {
+  return `Agent ${formatCost(cost.agentsUsd)} · 信息搜集 ${formatCost(cost.infoUsd)}`;
 }
 
 /** 填的金额对不对（work_order.set_budget 要求至少 $0.01）。没问题时为 null。 */

@@ -10,8 +10,11 @@ import { useServices } from "./services.ts";
 
 export type DataDirSource = "env" | "pointer" | "default";
 
-/** 搬家走到哪一步了（server/src/runtime/data-dir/relocate.ts 的 RelocationPhase；crashed 只在测试注入崩溃时出现）。 */
-export type RelocationPhase = "quiescing" | "copying" | "verifying" | "master_key" | "switching" | "restarting" | "failed" | "crashed";
+/**
+ * 搬家走到哪一步了（server/src/runtime/data-dir/relocate.ts 的 RelocationPhase；crashed 只在测试注入崩溃时出现；
+ * exiting 是出了收拾不了的意外、服务正在退出，不会自己重启，server/src/runtime/data-dir/service.ts）。
+ */
+export type RelocationPhase = "quiescing" | "copying" | "verifying" | "master_key" | "switching" | "restarting" | "failed" | "crashed" | "exiting";
 
 /** 搬家记录的状态（records.ts 的 RelocationState）。 */
 export type RelocationState = "copying" | "verified" | "switched" | "done" | "failed";
@@ -50,6 +53,7 @@ export type ActiveRelocation = {
   from: string;
   to: string;
   phase: RelocationPhase;
+  /** 复制时是复制过的字节数；核对时从 0 重新数，是核对过的字节数（审查 F-14）。 */
   copiedBytes: number;
   totalBytes: number;
   error: string | null;

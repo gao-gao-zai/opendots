@@ -22,7 +22,7 @@ import type { Route, ScheduleFilter } from "../../lib/router.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { DayTime, SumCell } from "../work-orders/WorkOrderBits.tsx";
 import { ScheduleForm, newScheduleForm } from "./ScheduleForm.tsx";
-import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedText, scheduleOriginText, scheduleRequestOf, viaVerb } from "./scheduleForm.ts";
+import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedDotHint, missedText, scheduleOriginText, scheduleRequestOf, viaWords } from "./scheduleForm.ts";
 
 type Page = Extract<Route, { page: "schedules" }>;
 
@@ -41,11 +41,15 @@ function NextRun({ t }: { t: Pick<ScheduleRow, "status" | "nextRunAt" | "nextRun
   );
 }
 
-function rowSub(t: ScheduleRow, dotName: string | null): string {
+/**
+ * 列表一行的小字。"下一次"是任务时区的本地时间：任务时区和这个浏览器的不一样时附上时区，免得当成本地时间读（审查 F-SC-8）。
+ */
+export function rowSub(t: ScheduleRow, dotName: string | null, browser: string | null = browserTimeZone()): string {
+  const tz = browser && browser !== t.timezone ? `（${t.timezone}）` : "";
   return [
     dotName,
     t.describe,
-    t.status === "active" && t.nextRunLocal ? `下一次 ${t.nextRunLocal}` : null,
+    t.status === "active" && t.nextRunLocal ? `下一次 ${t.nextRunLocal}${tz}` : null,
     t.missedCount > 0 ? `错过 ${t.missedCount} 次` : null,
   ]
     .filter(Boolean)
@@ -106,7 +110,7 @@ function ScheduleList({ filter }: { filter: ScheduleFilter }) {
                   {t.viaTokenId && (
                     <>
                       {" "}
-                      <ViaToken tokenId={t.viaTokenId} suffix={viaVerb(t)} />
+                      <ViaToken tokenId={t.viaTokenId} {...viaWords(t)} />
                     </>
                   )}
                 </>
@@ -135,6 +139,10 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
   const back = links.schedules(filter);
   const loading = !t && q.isPending;
   const missed = t ? missedText(t) : null;
+  // 错过的时候 Dot 正收不到（暂停、出错、上下文满）：提示去恢复（审查 F-SC-2）
+  const dots = useDots();
+  const dotStatus = t ? dots.data?.items.find((d) => d.id === t.dotId)?.status : null;
+  const dotHint = missed ? missedDotHint(dotStatus) : null;
   return (
     <ConversationLayout
       variant="page"
@@ -171,12 +179,21 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
             {t.viaTokenId && (
               <>
                 {"；"}
-                <ViaToken tokenId={t.viaTokenId} suffix={viaVerb(t)} />
+                <ViaToken tokenId={t.viaTokenId} {...viaWords(t)} />
               </>
             )}
             。
           </p>
-          {missed && <div className="notice">{missed}。</div>}
+          {missed && (
+            <div className="notice">
+              {missed}。
+              {dotHint && t && (
+                <>
+                  {dotHint}：<a href={links.dot(t.dotId)}>去 Dot 页</a>。
+                </>
+              )}
+            </div>
+          )}
           {t.status !== "deleted" && (
             <div className="actions-row sch-actions">
               {t.status === "active" && (
@@ -197,7 +214,7 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
           )}
           <ErrorBox error={pause.error ?? resume.error} />
           {t.status !== "deleted" && (
-            <ScheduleForm key={`${t.id}:${t.seq}`} mode={{ kind: "edit", task: t }} initial={formFromTask(t)} cancelHref={back} />
+            <ScheduleForm key={t.id} mode={{ kind: "edit", task: t }} initial={formFromTask(t)} cancelHref={back} />
           )}
           <ConfirmDialog
             open={deleting}

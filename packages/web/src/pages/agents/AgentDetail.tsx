@@ -36,7 +36,10 @@ import {
   AgentWorkOrder,
   PermissionText,
   WorkspaceName,
-  claudeCostText,
+  QueuedNextLink,
+  claudeCostView,
+  queuedNextLink,
+  useClaudeAuth,
   hasContextUsage,
   proxyUsageText,
   runningFor,
@@ -78,13 +81,15 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="开始">
         <DayTime iso={a.createdAt} />
         {ran && <span className="muted">· 已运行 {ran}</span>}
-        {a.createdViaTokenId && (
-          <span className="muted">
-            {" · "}
+      </SumCell>
+      {/* 外部程序建的单独一格，名字能换行，不和时间挤在一起被截掉（审查 AG-3） */}
+      {a.createdViaTokenId && (
+        <SumCell k="来历">
+          <span className="ag-sum-wrap">
             <CreatedVia tokenId={a.createdViaTokenId} />
           </span>
-        )}
-      </SumCell>
+        </SumCell>
+      )}
       {hasContextUsage(a) && (
         <SumCell k="上下文" title="上下文占用">
           <span className="num-tab">{usageText(a)}</span>
@@ -96,7 +101,7 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
 
 /** 不常看的信息，收起来。Claude 估算的花费、经本机代理的模型调用也在这里（有了才写）。 */
 function AgentMeta({ a }: { a: Agent }) {
-  const cost = claudeCostText(a);
+  const cost = claudeCostView(a, useClaudeAuth(a));
   const proxy = useProxyUsage(a);
   const px = proxy ? proxyUsageText(proxy) : null;
   return (
@@ -134,10 +139,10 @@ function AgentMeta({ a }: { a: Agent }) {
           </dd>
           {cost && (
             <>
-              <dt>{agentFacts.costShort}</dt>
-              <dd className="num-tab" title={agentFacts.costTitle}>
-                {cost}
-                <span className="muted"> · {agentFacts.costNote}</span>
+              <dt>{cost.label}</dt>
+              <dd className="num-tab" title={cost.title}>
+                {cost.value}
+                <span className="muted"> · {cost.note}</span>
               </dd>
             </>
           )}
@@ -371,7 +376,12 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       }
     >
       <div className="ag-detail">
-        {note && <div className={`notice${a.status === "failed" ? " danger" : a.status === "stopped" ? " info" : ""}`}>{note}</div>}
+        {note && (
+          <div className={`notice${a.status === "failed" ? " danger" : a.status === "stopped" ? " info" : ""}`}>
+            {note}
+            {queuedNextLink(a) && <> <QueuedNextLink a={a} /></>}
+          </div>
+        )}
         {/* 只在还在停下时显示：归档以后又重新打开，这句就过时了。 */}
         {archiveNoteShown(archiveNote, a.status) && <div className="notice info">{archiveNote}</div>}
         {(interrupt.error || reopen.error) && <ErrorBox error={interrupt.error ?? reopen.error} />}

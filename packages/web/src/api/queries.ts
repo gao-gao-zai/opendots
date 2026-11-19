@@ -32,7 +32,6 @@ import type {
   Project,
   Report,
   Request,
-  Settings,
   SystemInfo,
   WorkOrder,
   WorkOrderDetail,
@@ -41,7 +40,7 @@ import type {
 } from "@opendots/contracts";
 import { ApiRequestError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
-import { qk } from "./keys.ts";
+import { qk, settingsQuery } from "./keys.ts";
 import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter } from "./keys.ts";
 import { useServices } from "./services.ts";
 
@@ -64,7 +63,7 @@ export function useSystem() {
 
 export function useSettings() {
   const { api } = useServices();
-  return useQuery({ queryKey: qk.settings(), queryFn: () => api.get<Settings>("/settings") });
+  return useQuery(settingsQuery(api));
 }
 
 export function useProjects() {

@@ -19,11 +19,14 @@ import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links, navigate } from "../../lib/router.ts";
 import { isOldToolset, lacksMemoryTools } from "../../lib/status.ts";
+import { useDotCosts } from "../../api/costs.ts";
 import {
-  COMPACT_NOW_CONFIRM,
   NEW_SESSION_CONFIRM,
+  NEW_SESSION_TITLE,
   activeCompaction,
   autoFailLimitText,
+  compactNowConfirm,
+  compactTitle,
   compactingBadgeText,
   contextFullText,
   lastFailedCompaction,
@@ -42,9 +45,6 @@ function sessionLabel(s: DotSession, currentId: string | null): string {
   if (s.id === currentId) return `当前会话 · ${friendlyTime(s.startedAt)} 开始`;
   return `旧会话 · ${friendlyTime(s.startedAt)} – ${s.endedAt ? friendlyTime(s.endedAt) : "—"}`;
 }
-
-const COMPACT_TITLE = "先存一次记忆，再写摘要、换成新会话（m3-spec 7.12）。Dot 正在跑的这一轮会先做完";
-const NEW_SESSION_TITLE = "不要摘要、从头开始：新会话里只有记忆、用户档案和状态板（m3-spec 7.12）";
 
 export interface DotControls {
   pause: () => void;
@@ -74,6 +74,9 @@ export function useDotControls(dot: Dot): DotControls {
   const compact = useCommand(() => commands.dotCompact(dot.id), { invalidate: () => [...inv(), qk.dotCompactions(dot.id)] });
   const [asking, setAsking] = useState<"compact" | "new" | null>(null);
   const close = () => setAsking(null);
+  // 确认框按大脑写（审查 DOT-4）；外部大脑要知道走不走订阅额度，问花费接口（和花费卡共用缓存）
+  const brainKind = brainOfDot(dot).kind;
+  const costs = useDotCosts(dot.id, { enabled: brainKind !== "api" && asking === "compact" });
   const dialogs = (
     <>
       <ConfirmDialog
@@ -86,7 +89,7 @@ export function useDotControls(dot: Dot): DotControls {
         onConfirm={() => compact.mutate(undefined, { onSuccess: close })}
         onCancel={close}
       >
-        {COMPACT_NOW_CONFIRM}
+        {compactNowConfirm(brainKind, costs.data?.metered ?? null)}
       </ConfirmDialog>
       <ConfirmDialog
         open={asking === "new"}
@@ -159,6 +162,23 @@ function BrainStat({ dot }: { dot: Dot }) {
   );
 }
 
+/**
+ * 顶栏名字后面的一枚小标签"Codex · 模型 · 强度"（m5-spec 11.2"头部显示"，审查 DOT-7）：不打开详情也知道跑在哪个大脑上。
+ * 只给外部大脑；API 大脑的模型在详情里那一格。
+ */
+export function BrainTag({ dot }: { dot: Dot }) {
+  const brain = brainOfDot(dot);
+  const runtimes = useRuntimes();
+  if (brain.kind === "api") return null;
+  const rt = runtimes.data?.items.find((r) => r.id === brain.runtimeId) ?? null;
+  const text = brainSummary(brain, null, rt);
+  return (
+    <span className="tag cv-brain-tag" title={`${brainText.statLabel}：${text}${rt && !text.startsWith(rt.name) ? `（条目“${rt.name}”）` : ""}`}>
+      {text}
+    </span>
+  );
+}
+
 export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession[]; viewingId: string | null }) {
   const c = useDotControls(dot);
   const dots = useDots();
@@ -168,15 +188,17 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
   const current = sessions.find((s) => s.id === dot.currentSessionId);
   const viewing = sessions.find((s) => s.id === viewingId);
   const listItem = dots.data?.items.find((d) => d.id === dot.id);
-  // 外部大脑（m5-spec 2.11）：读数在会话的 usage 上（带"准确 / 估计"），触发点按实际上限算，在大脑接口的 limits 里
+  // 外部大脑（m5-spec 2.11）：读数在会话的 usage 上（带"准确 / 估计"），触发点按实际上限算，在大脑接口的 limits 里。
+  // 只用大脑接口的数（审查 DOT-1）：接口还没回来时写"还没读到窗口"，不退回列表上的数。
   const external = brainOfDot(dot).kind !== "api";
   const brainView = useDotBrain(dot.id, external);
   const reading = sessionUsageReading(current);
-  const trigger = (external ? brainView.data?.limits?.trigger : null) ?? listItem?.compactionTrigger ?? null;
+  const trigger = external ? (brainView.data?.limits?.trigger ?? null) : (listItem?.compactionTrigger ?? null);
   const usage = usageText(reading?.tokens, trigger);
-  const pct = usagePercent(reading?.tokens, trigger ?? (external ? brainView.data?.limits?.limit : null) ?? listItem?.contextWindow);
-  // 模型没报窗口（m3-spec 7.1 末段、9.2）：照样按 warnAbsoluteTokens 自动压缩，也能手动压缩
-  const noWindow = noContextWindowText(listItem, settings.data?.usage.warnAbsoluteTokens);
+  const pct = usagePercent(reading?.tokens, external ? trigger : (trigger ?? listItem?.contextWindow));
+  const noLimitYet = external && !!reading && pct === null;
+  // 模型没报窗口（m3-spec 7.1 末段、9.2）：照样按 warnAbsoluteTokens 自动压缩，也能手动压缩。外部大脑不说这句（窗口是对方上报的）
+  const noWindow = external ? null : noContextWindowText(listItem, settings.data?.usage.warnAbsoluteTokens);
   const active = activeCompaction(compactions.data?.items ?? []);
   const compacting = dot.compacting || active !== null;
   const locked = c.busy || dot.rotating || compacting;
@@ -198,7 +220,7 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
                   {pct}%<small>{trigger ? "到触发点会自动压缩" : "占上下文窗口"}</small>
                 </>
               ) : (
-                <small className="cv-stat-none">还没有读到用量</small>
+                <small className="cv-stat-none">{noLimitYet ? "还没读到窗口" : "还没有读到用量"}</small>
               )}
             </div>
             {pct !== null && (
@@ -232,13 +254,13 @@ export function DotHeader({ dot, sessions, viewingId }: { dot: Dot; sessions: Do
         )}
         {(compacting || dot.rotating) && (
           <div className="cv-session-state">
-            {compacting && <StatusDot kind="run" label={compactingBadgeText(active)} />}
+            {compacting && <StatusDot kind="run" label={compactingBadgeText(active, external)} />}
             {dot.rotating && <StatusDot kind="run" label="正在换会话" />}
           </div>
         )}
         <div className="cv-session-actions">
           {dot.currentSessionId && dot.status !== "context_full" && (
-            <Button size="sm" disabled={locked} onClick={c.askCompact} title={COMPACT_TITLE}>
+            <Button size="sm" disabled={locked} onClick={c.askCompact} title={compactTitle(brainOfDot(dot).kind)}>
               现在压缩
             </Button>
           )}

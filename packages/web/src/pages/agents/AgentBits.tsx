@@ -3,8 +3,9 @@
 // 里程碑 4（m4-spec 11.2）：外部智能体条目的名字、实际的档位（降过档的另写一行请求的是哪一档）、联网看 effectiveNetwork、
 // 上下文占用按能力标"约"或者不显示（6.2）、Claude 估算的花费、经本机代理的模型调用（9.2 第 6 条）。
 import { useQuery } from "@tanstack/react-query";
-import type { Agent, AgentRuntime, AgentStatus } from "@opendots/contracts";
+import type { Agent, AgentRuntime, AgentStatus, ClaudeAuth } from "@opendots/contracts";
 import { useProjects, useRequests, useSystem, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { useRuntimes } from "../../api/runtimes.ts";
 import { useServices } from "../../api/services.ts";
 import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
@@ -32,6 +33,10 @@ export function AgentStatusDot({ a }: { a: { id: string; status: AgentStatus; qu
  */
 export function statusNote(a: Agent): string | null {
   if (a.status === "queued" && a.queuedReason === "spawn_approval") return null;
+  // 因花费上限、任务单预算排队的，写下一步（m5-spec 6.5～6.7、11.2，审查 AG-2）；链接在 QueuedNextLink
+  if (a.status === "queued" && a.queuedReason === "cost_cap")
+    return `${a.dotId ? "所属 Dot 或平台总的" : "平台总的"}花费到了上限，新的一轮在排队：${a.dotId ? "在 Dot 页“今天放行”“本月放行”，或者" : ""}调高上限后接着跑；到了下一个周期也会接着跑`;
+  if (a.status === "queued" && a.queuedReason === "work_order_budget") return "任务单的预算用完了，新的一轮在排队：在任务单页调高或清掉预算后接着跑";
   if (a.status === "queued" && a.queuedReason) return label(queuedReason, a.queuedReason);
   if (a.status === "limited") return a.limited?.resumeAt ? `额度受限，预计 ${new Date(a.limited.resumeAt).toLocaleString("zh-CN")} 自动续跑` : "额度受限，没有恢复时间";
   if (a.status === "stopping" && a.stopping?.timedOut) return "停止超时：进程还没确认结束，已不占并发名额";
@@ -41,6 +46,23 @@ export function statusNote(a: Agent): string | null {
   // archivePending：你归档了它，或者它的任务单结束了（m2-spec 6.4、3.4），两种都是停下或收尾后归档，这里分不出是哪种。
   if (a.archivePending) return a.status === "stopping" ? "正在停下，停下后归档" : "收尾后归档";
   return null;
+}
+
+/** 因花费上限、任务单预算排队时去哪里处理（审查 AG-2）：Dot 页（放行、改上限）、预算设置、任务单页。别的为 null。 */
+export function queuedNextLink(a: Pick<Agent, "status" | "queuedReason" | "dotId" | "workOrderId">): { href: string; text: string } | null {
+  if (a.status !== "queued") return null;
+  if (a.queuedReason === "cost_cap") return a.dotId ? { href: links.dot(a.dotId), text: "去 Dot 页" } : { href: links.settings("budget"), text: "去调上限" };
+  if (a.queuedReason === "work_order_budget" && a.workOrderId) return { href: links.workOrder(a.workOrderId), text: "去任务单调预算" };
+  return null;
+}
+
+export function QueuedNextLink({ a }: { a: Agent }) {
+  const l = queuedNextLink(a);
+  return l ? (
+    <a className="link small" href={l.href}>
+      {l.text}
+    </a>
+  ) : null;
 }
 
 /**
@@ -149,6 +171,27 @@ export function usageText(a: Pick<Agent, "usage" | "capabilities">): string {
 /** Claude 估算的花费（m4-spec 5.8，result 的 total_cost_usd，会话累计）。别家、还没有的为 null。 */
 export function claudeCostText(a: Pick<Agent, "driver" | "costUsd">): string | null {
   return a.driver === "claude" && a.costUsd !== null ? formatCost(a.costUsd) : null;
+}
+
+/**
+ * Claude 估算的花费那一行怎么写（审查 AG-1）：订阅登录的也报 total_cost_usd，但走订阅额度、不计入花费（每一轮也这么写），
+ * 所以写成"按价目表折算 约 $x · 走订阅额度，不计入花费"；API 密钥的、条目还没读到的照旧"花费 $x · Claude 估算"。
+ */
+export function claudeCostView(
+  a: Pick<Agent, "driver" | "costUsd">,
+  auth: ClaudeAuth | null,
+): { label: string; value: string; note: string; title: string } | null {
+  const cost = claudeCostText(a);
+  if (!cost) return null;
+  if (auth === "subscription") return { label: tf.costSubLabel, value: `约 ${cost}`, note: tf.costSubNote, title: tf.costSubTitle };
+  return { label: tf.costShort, value: cost, note: tf.costNote, title: tf.costTitle };
+}
+
+/** Claude Agent 用的条目的登录方式（GET /runtimes）；别家、还没读到的为 null。 */
+export function useClaudeAuth(a: Pick<Agent, "driver" | "runtimeId">): ClaudeAuth | null {
+  const runtimes = useRuntimes();
+  if (a.driver !== "claude") return null;
+  return runtimes.data?.items.find((r) => r.id === a.runtimeId)?.claude?.auth ?? null;
 }
 
 /** 经本机代理的模型调用（GET /agents/:id/model-usage，m4-spec 9.2 第 6 条）：只在内存里记，平台重启后从零算。 */

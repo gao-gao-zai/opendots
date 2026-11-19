@@ -3,6 +3,7 @@
 // 点开后焦点到第一项；上下键、Home、End 移动；Esc 关上并把焦点还给按钮；点外面、Tab 走开也关上。
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { READ_ONLY_TITLE, useReadOnly } from "../lib/readOnly.ts";
 import { Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 
@@ -18,6 +19,8 @@ export interface MenuItem {
   disabled?: boolean;
   /** 悬停提示，禁用时写原因。 */
   title?: string;
+  /** 只是看的（开抽屉这类）：只读模式下也能点。别的带 onSelect 的项只读时置灰（lib/readOnly.ts）。 */
+  viewOnly?: boolean;
 }
 
 /** items 里的 "separator" 画一条分隔线；null、false 跳过（方便按条件放）。 */
@@ -43,6 +46,7 @@ export function Menu({
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
+  const ro = useReadOnly();
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -156,8 +160,8 @@ export function Menu({
                 className={`menu-item${item.danger ? " is-danger" : ""}`}
                 role="menuitem"
                 tabIndex={-1}
-                disabled={item.disabled}
-                title={item.title}
+                disabled={item.disabled || (ro && !item.viewOnly)}
+                title={ro && !item.viewOnly ? READ_ONLY_TITLE : item.title}
                 onClick={() => select(item)}
               >
                 {item.icon && <Icon name={item.icon} size="sm" />}

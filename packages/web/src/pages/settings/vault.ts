@@ -16,7 +16,8 @@ export const vaultText = {
   lockedRunNote: "口令模式下，开机后不解锁，Dot、Agent 和定时任务都不会跑。",
   notReplacedTitle: "还没到服务商那里换的密钥",
   notReplacedDesc:
-    "这些密钥在切换主密钥之前就有：旧的密文永远留在事件记录里，旧的主密钥文件在磁盘、备份、云同步里也可能有残留。建议到服务商那里换成新的密钥，再到“供应商和密钥”里更新；更新过的就不在这里了。",
+    "这些密钥在切到口令模式之前就有：旧的密文永远留在事件记录里，旧的主密钥文件（明文）在磁盘、备份、云同步里也可能有残留。建议到服务商那里换成新的密钥，再到“供应商和密钥”里更新；更新过的标“已换”。",
+  replacedTag: "已换",
   honestTitle: "口令模式能做到什么、做不到什么",
 } as const;
 
@@ -31,6 +32,22 @@ export const VAULT_HONEST: readonly (readonly [string, string])[] = [
   ["加密的范围", "只有密钥库里的密钥。事件、记忆、汇报、输出、工作区都不加密，两种模式一样"],
   ["外部智能体自己的登录", "不归 OpenDots 管：~/.codex/auth.json、Claude 订阅登录的配置目录"],
 ];
+
+/**
+ * 轮换对话框里旧密文那一句（审查 F-05）。默认模式下轮换完不会列清单（清单只列切到口令模式之前就有的密钥），所以不承诺；
+ * 照实说新的主密钥照样明文存放，只在旧的主密钥文件可能泄露过的时候有用，要彻底就到服务商那里换密钥。
+ */
+export function rotateLeakText(v: Pick<VaultInfo, "mode" | "keyFile">): string {
+  return v.mode === "passphrase"
+    ? "旧的密文留在事件记录里，旧的主密钥文件在磁盘上也可能有残留（是用口令加密的）。切到口令模式之前就有、还没换的密钥照旧列在“还没到服务商那里换的密钥”里。"
+    : `新的主密钥照样以明文存在 ${v.keyFile}，所以只在旧的主密钥文件可能泄露过的时候有用。旧的密文永远留在事件记录里，拿到旧主密钥文件的人照样解得开；要彻底，就到服务商那里换成新的密钥，再到“供应商和密钥”里更新。`;
+}
+
+/** 切到口令模式对话框里的提醒（9.7"旧密文不清"，审查 F-05）：切换以后会列出现有的密钥，建议到服务商那里换。没有密钥时为 null。 */
+export function enableReplaceText(secretCount: number): string | null {
+  if (secretCount <= 0) return null;
+  return `切换以后，现有的 ${secretCount} 个密钥会列在“还没到服务商那里换的密钥”里：旧的密文留在事件记录里，旧的主密钥文件（明文）在磁盘上也可能有残留。建议到服务商那里换成新的密钥，再在这里更新。`;
+}
 
 export function modeText(mode: VaultMode): string {
   return mode === "passphrase" ? "口令模式" : "默认模式";
@@ -81,14 +98,25 @@ export const actionText: Record<VaultAction, { label: string; desc: string }> = 
   },
 };
 
+/** 主密钥文件上次没换成时，四个按钮置灰的原因。 */
+export const RENAME_PENDING_REASON = "主密钥文件上次没换成：重启 OpenDots 以后才能再切换";
+
+/** 主密钥文件没换成时的提示（9.7 第 5 步：改名重试几次都不成功，多半是文件被别的程序占着）。 */
+export const RENAME_PENDING_NOTICE =
+  "主密钥文件没换成：现在用的已经是新的主密钥，照常运行；下次启动时会再换一次文件。要再切换，先重启 OpenDots。" +
+  "多半是主密钥文件被别的程序（比如杀毒软件）占着：重启前可以先把它关掉，或者把主密钥文件所在的目录加进它的白名单。";
+
 /** 每个按钮能不能点；不能点时 reason 写原因和下一步。 */
 export function vaultActionState(v: VaultInfo, action: VaultAction): { enabled: boolean; reason: string | null } {
   const no = (reason: string) => ({ enabled: false, reason });
-  if (v.state === "locked") return no("已锁定：先输入口令解锁");
-  if (v.state === "busy") return no("密钥库正在切换，稍后再试");
-  // 模式不对的先说（默认模式下"改口令"就是没有口令，和 Argon2 无关）
+  // 模式不对的先说（审查 F-10）：锁定时一定是口令模式，"切到口令模式"解锁以后也做不了，不写"先解锁"；
+  // 默认模式下"改口令"就是没有口令，和 Argon2 无关
   if (action === "enable" && v.mode === "passphrase") return no("已经是口令模式");
   if ((action === "change" || action === "disable") && v.mode === "default") return no("现在是默认模式，没有口令");
+  if (v.state === "locked") return no("已锁定：先输入口令解锁");
+  if (v.state === "busy") return no("密钥库正在切换，稍后再试");
+  // 主密钥文件上次没换成（9.7 第 5 步），服务端在重启之前拒绝一切切换（审查 F-07）
+  if (v.renamePending) return no(RENAME_PENDING_REASON);
   const needsArgon = action !== "rotate" || v.mode === "passphrase";
   if (needsArgon && v.argon2Supported === false) return no("这个 Node 不支持 Argon2（编译时用的 OpenSSL 低于 3.2）：换成 Node 官方的安装包才能用口令模式");
   if ((action === "enable" || action === "rotate") && v.undecryptable.length > 0) {

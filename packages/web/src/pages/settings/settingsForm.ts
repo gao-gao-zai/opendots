@@ -89,7 +89,7 @@ export const BUDGET_KEYS: readonly (keyof Settings)[] = ["runaway", "budget"];
 export const BUDGET_GROUPS: SettingGroup[] = [
   {
     title: "每个 Dot 的上限",
-    hint: "每个 Dot 默认的上限，Dot 自己可以改成跟这里、不设或别的金额（设置 → Dot）。计入它自己、它的信息搜集和它派出的有计量的 Agent。",
+    hint: "每个 Dot 默认的上限。你可以在设置 → Dot 里给单个 Dot 改成跟这里、不设或别的金额，Dot 自己改不了。计入它自己、它的信息搜集和它派出的有计量的 Agent。",
     fields: [
       { path: "runaway.dailyCostUsd", label: "每个 Dot 每天（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },
       { path: "budget.dotMonthlyUsd", label: "每个 Dot 每月（美元）", hint: "为空表示不设", kind: "nullableNumber", min: COST_MIN_USD, step: COST_MIN_USD },

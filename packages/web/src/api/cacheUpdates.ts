@@ -147,6 +147,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "invalidate", key: qk.turnReport(turn.agentId, turn.id) },
         // 里程碑 5（m5-spec 6.2）：这一轮的花费（spend）算在开始时所属的 Dot 上
         ...(turn.spend ? costOps() : []),
+        // 任务单详情里平台算好的已花（m5-spec 6.7，审查 WO-1）：按这一轮开始时的归属
+        ...(turn.spend && turn.workOrderId ? [{ op: "invalidate" as const, key: qk.workOrder(turn.workOrderId) }] : []),
       ];
     }
     case "item.updated": {
@@ -176,6 +178,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         { op: "invalidate", key: qk.infoLog(t.id) },
         { op: "invalidate", key: qk.infoPages(t.id) },
         ...(t.startedAt ? costOps() : []),
+        // 任务单详情里平台算好的已花（审查 WO-1）：有花费的才重拉
+        ...(t.workOrderId && (t.usage?.costUsd ?? 0) > 0 ? [{ op: "invalidate" as const, key: qk.workOrder(t.workOrderId) }] : []),
       ];
     }
     case "settings.updated":

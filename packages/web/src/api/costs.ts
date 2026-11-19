@@ -19,6 +19,16 @@ export interface SourceCostRow {
   totalUsd: number;
 }
 
+/** 不计量的用量（订阅额度、登录方式不明，审查 SPEND-1）：花费是 0，只写轮数和 token。服务端（core 的 unmeteredUsage）算好的，只列有轮次的。 */
+export interface UnmeteredUsageRow {
+  source: "unmetered" | "unknown_auth";
+  label: string;
+  selfTurns: number;
+  agentTurns: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 /** 一个周期（今天、本月）的花费。 */
 export interface PeriodCost {
   /** "2026-11-19"（日）或 "2026-11"（月）。 */
@@ -31,6 +41,8 @@ export interface PeriodCost {
   totalUsd: number;
   /** 只列有花费的来源。 */
   bySource: SourceCostRow[];
+  /** 不计量的用量（老的服务端没有这一项）。 */
+  unmeteredUsage?: UnmeteredUsageRow[];
   /** 单价未知（记了用量、没算出钱）的 Agent 轮次（m5-spec 6.8）。 */
   unpricedAgentTurns: number;
 }
@@ -63,6 +75,8 @@ export interface DotCosts {
   today: PeriodCost;
   month: PeriodCost;
   caps: CapLine[];
+  /** 外部大脑的账号额度：对方最近一次报的已用百分比（API 大脑、还没报过为 null；老的服务端没有这一项）。 */
+  quota?: { usedPercent: number | null; resetsAt: string | null; at: string } | null;
   warnPercent: number;
   autoResume: boolean;
   timeZoneNote: string;
@@ -99,9 +113,15 @@ export const costCalls = {
   byDot: (api: ApiClient, q: CostsQuery) => api.get<CostsByDot>("/costs", { ...q, groupBy: "dot" }),
 };
 
-export function useDotCosts(dotId: string) {
+/** enabled 为 false（或没有 dotId）时不查，只读缓存里有的。 */
+export function useDotCosts(dotId: string | null, opts: { enabled?: boolean } = {}) {
   const { api } = useServices();
-  return useQuery({ queryKey: qk.dotCosts(dotId), queryFn: () => costCalls.dot(api, dotId), refetchInterval: 60_000 });
+  return useQuery({
+    queryKey: qk.dotCosts(dotId ?? ""),
+    queryFn: () => costCalls.dot(api, dotId!),
+    enabled: !!dotId && opts.enabled !== false,
+    refetchInterval: 60_000,
+  });
 }
 
 export function useCostsByDot(q: CostsQuery) {

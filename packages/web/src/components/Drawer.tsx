@@ -121,12 +121,12 @@ export function DrawerPanel({
   return (
     <div className="drawer-panel">
       <header className="drawer-head">
-        {ctx?.onBack && <IconButton icon="chevLeft" label="返回" className="back" onClick={ctx.onBack} />}
+        {ctx?.onBack && <IconButton viewOnly icon="chevLeft" label="返回" className="back" onClick={ctx.onBack} />}
         {kicker && <span className="kicker">{kicker}</span>}
         {title && <span className="title">{title}</span>}
         <span className="drawer-tools">
           {tools}
-          {ctx && <IconButton icon="x" label={closeLabel} className="close" onClick={ctx.onClose} data-drawer-focus="" />}
+          {ctx && <IconButton viewOnly icon="x" label={closeLabel} className="close" onClick={ctx.onClose} data-drawer-focus="" />}
         </span>
       </header>
       <div className="drawer-body">{children}</div>

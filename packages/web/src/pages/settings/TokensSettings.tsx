@@ -5,7 +5,17 @@
 // 新建和详情在右边的抽屉里打开（#/settings/tokens/new、#/settings/tokens/<令牌编号>），和外部智能体一样浮在设置内容上面。
 import { useCallback, useEffect, useState } from "react";
 import type { ApiTokenScope } from "@opendots/contracts";
-import { useApiTokenActivity, useApiTokens, useCreateApiToken, usePairing, useRegeneratePairing, useRevokeApiToken, useRevokeWebSession, useWebSessions } from "../../api/tokens.ts";
+import {
+  useApiTokenActivity,
+  useApiTokens,
+  useCreateApiToken,
+  usePairing,
+  useRegeneratePairing,
+  useRenameApiToken,
+  useRevokeApiToken,
+  useRevokeWebSession,
+  useWebSessions,
+} from "../../api/tokens.ts";
 import type { ApiTokenView, WebSessionView } from "../../api/tokens.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { FilterTabs } from "../../components/Controls.tsx";
@@ -24,18 +34,18 @@ import {
   EXPIRY_CHOICES,
   SCOPES,
   STATE_DOT,
-  claimCurl,
+  claimCommands,
   clientCommands,
   commandTypeText,
   countdown,
   displayCode,
   expiresAtFor,
   msLeft,
-  pairCommand,
+  pairCommands,
   tokenNameIssue,
   tokenState,
 } from "./tokens.ts";
-import type { ExpiryChoice } from "./tokens.ts";
+import type { ExpiryChoice, ShellCommand, ShimPaths } from "./tokens.ts";
 
 /** 抽屉里打开什么（路由的 itemId）：new 是新建，别的是令牌编号。 */
 export function tokenDrawerItem(itemId: string | null): { kind: "new" } | { kind: "token"; id: string } | null {
@@ -70,7 +80,7 @@ function CopyCommand({ text }: { text: string }) {
   return (
     <div className="tok-cmd">
       <code className="cmd">{text}</code>
-      <Button size="sm" icon={copied ? "check" : undefined} onClick={() => void copyText(text).then(setCopied)}>
+      <Button size="sm" viewOnly icon={copied ? "check" : undefined} onClick={() => void copyText(text).then(setCopied)}>
         {copied ? tokenText.copied : tokenText.copy}
       </Button>
     </div>
@@ -79,11 +89,26 @@ function CopyCommand({ text }: { text: string }) {
 
 type ClientTab = "claude" | "codex" | "other";
 
-/** 三个标签页：Claude Code、Codex、其他程序（第 5.9 节）。 */
-export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }) {
+/** 一组命令：Windows 上 PowerShell、cmd 各一条，前面标上是哪个。 */
+function ShellCommands({ cmds }: { cmds: readonly ShellCommand[] }) {
+  return (
+    <>
+      {cmds.map((c) => (
+        <div key={c.text}>
+          {c.shell && <p className="set-note">{tokenText.shell[c.shell]}</p>}
+          <CopyCommand text={c.text} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** 三个标签页：Claude Code、Codex、其他程序（第 5.9 节）。路径用服务端给的（GET /api-tokens 的 mcpShim），复制就能运行。 */
+export function ClientSetup({ tokenId, code, shim }: { tokenId: string; code: string; shim: ShimPaths }) {
   const [tab, setTab] = useState<ClientTab>("claude");
   const url = pageOrigin();
-  const cmds = clientCommands(tokenId);
+  const cmds = clientCommands(tokenId, shim);
+  const pathsKnown = !!shim?.scriptPath;
   return (
     <div className="tok-setup">
       <FilterTabs<ClientTab>
@@ -96,22 +121,24 @@ export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }
         <div className="set-stack">
           <p className="set-note">{tokenText.otherIntro}</p>
           <p className="set-note">{tokenText.otherClaim}</p>
-          <CopyCommand text={claimCurl(code, url)} />
+          <ShellCommands cmds={claimCommands(code, url, shim)} />
           <p className="set-note">{tokenText.otherUse}</p>
           <CopyCommand text={AUTH_HEADER} />
           <p className="set-note">{tokenText.otherMcp(url)}</p>
+          <p className="set-note">{tokenText.otherAccept}</p>
+          <p className="set-note">{tokenText.otherTicket(url)}</p>
           <div className="notice">{tokenText.otherWarn}</div>
         </div>
       ) : (
         <div className="set-stack">
-          <p className="set-note">{tokenText.stepPair}</p>
-          <CopyCommand text={pairCommand(code, url)} />
+          <p className="set-note">{pathsKnown ? tokenText.stepPair : tokenText.stepPairUnknown}</p>
+          <ShellCommands cmds={pairCommands(code, url, shim)} />
           <p className="set-note">{tokenText.stepPairNote}</p>
           <p className="set-note">{tokenText.stepAdd(tokenText.tabs[tab])}</p>
           {cmds[tab].map((c) => (
             <CopyCommand key={c} text={c} />
           ))}
-          <p className="set-note">{tokenText.pathsNote}</p>
+          <p className="set-note">{pathsKnown ? tokenText.pathsKnown : tokenText.pathsNote}</p>
         </div>
       )}
     </div>
@@ -122,6 +149,7 @@ export function ClientSetup({ tokenId, code }: { tokenId: string; code: string }
 function PairingBlock({ token }: { token: ApiTokenView }) {
   const pairing = usePairing(token.id);
   const regen = useRegeneratePairing();
+  const shim = useApiTokens().data?.mcpShim ?? null;
   const live = !!pairing && msLeft(pairing.expiresAt, Date.now()) > 0;
   const now = useNowEverySecond(live);
   const left = pairing ? msLeft(pairing.expiresAt, now) : 0;
@@ -139,7 +167,7 @@ function PairingBlock({ token }: { token: ApiTokenView }) {
             <span className="tok-code-left">{tokenText.pairingLeft(countdown(left))}</span>
           </div>
           <p className="set-note">{tokenText.pairingHint}</p>
-          <ClientSetup tokenId={token.id} code={pairing.code} />
+          <ClientSetup tokenId={token.id} code={pairing.code} shim={shim} />
           <div className="actions-row">{button}</div>
         </div>
       ) : (
@@ -413,7 +441,70 @@ export function CreateTokenForm() {
   );
 }
 
-/** 详情：档位、状态、几个时间；等待领取的给配对码；最近的操作；吊销。 */
+/** 详情里的名字一行：没吊销的能改名（api_token.update，审查 F-TK-2）。 */
+function TokenNameRow({ token, all }: { token: ApiTokenView; all: readonly ApiTokenView[] }) {
+  const rename = useRenameApiToken();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(token.name);
+  if (!editing)
+    return (
+      <span className="tok-name-row">
+        <span>{token.name}</span>
+        {token.status !== "revoked" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setName(token.name);
+              rename.reset();
+              setEditing(true);
+            }}
+          >
+            {tokenText.rename}
+          </Button>
+        )}
+      </span>
+    );
+  const others = all.filter((t) => t.id !== token.id);
+  const issue = name.trim() === token.name ? null : tokenNameIssue(name, others);
+  return (
+    <form
+      className="tok-rename"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const n = name.trim();
+        if (issue) return;
+        if (n === token.name) return setEditing(false);
+        rename.mutate({ tokenId: token.id, name: n }, { onSuccess: () => setEditing(false) });
+      }}
+    >
+      {/* 抽屉里窄：不用整行的 TextRow（标签、说明、输入框三栏会撑出横向滚动条），这一行本来就叫"名字" */}
+      <input
+        className="input"
+        aria-label={tokenText.name}
+        aria-invalid={issue ? true : undefined}
+        value={name}
+        maxLength={60}
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus
+        onChange={(e) => setName(e.target.value)}
+      />
+      <small className={issue ? "set-err-text" : "muted"}>{issue ?? tokenText.renameHint}</small>
+      <ErrorBox error={rename.error} />
+      <div className="actions-row">
+        <Button type="submit" size="sm" variant="primary" disabled={rename.isPending || !!issue}>
+          {tokenText.renameSave}
+        </Button>
+        <Button size="sm" viewOnly onClick={() => setEditing(false)}>
+          取消
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** 详情：名字（能改）、档位、状态、几个时间；过期、吊销的写下一步；等待领取的给配对码；最近的操作；吊销。 */
 export function TokenDetail({ tokenId }: { tokenId: string }) {
   const tokens = useApiTokens();
   const activity = useApiTokenActivity(tokenId);
@@ -428,6 +519,7 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
       <DrawerSection>
         <KeyValue
           items={[
+            [tokenText.name, <TokenNameRow key="n" token={token} all={tokens.data.items} />],
             [tokenText.scope, scopeText(token.scope)],
             ["状态", <StatusDot key="s" kind={STATE_DOT[state]} label={tokenText.state[state]} />],
             [tokenText.createdAt, <Time key="c" iso={token.createdAt} />],
@@ -438,6 +530,16 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
           ]}
         />
       </DrawerSection>
+      {(state === "expired" || state === "revoked") && (
+        <DrawerSection>
+          <p className="notice">{tokenText.nextStep[state]}</p>
+          <div className="actions-row">
+            <ButtonLink size="sm" href={links.settings("tokens", "new")}>
+              {tokenText.create}
+            </ButtonLink>
+          </div>
+        </DrawerSection>
+      )}
       {state === "pending" && <PairingBlock token={token} />}
       <DrawerSection title={tokenText.activityTitle} count={activity.isPending ? null : acts.length}>
         <ErrorBox error={activity.error} />
@@ -474,6 +576,9 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
 /** 右边的抽屉：新建、详情，浮在设置内容上面（.rt-drawer-float）。关上回到 #/settings/tokens。 */
 export function TokenDrawer({ itemId }: { itemId: string | null }) {
   const item = tokenDrawerItem(itemId);
+  // 抽屉标题写令牌的名字，有好几个令牌时认得出是哪个（审查 F-TK-2）
+  const tokens = useApiTokens();
+  const name = item?.kind === "token" ? (tokens.data?.items.find((t) => t.id === item.id)?.name ?? null) : null;
   const close = useCallback(() => navigate(links.settings("tokens")), []);
   return (
     <div className="rt-drawer-float">
@@ -484,7 +589,7 @@ export function TokenDrawer({ itemId }: { itemId: string | null }) {
           </DrawerPanel>
         )}
         {item?.kind === "token" && (
-          <DrawerPanel kicker={tokenText.section} title={tokenText.detailTitle}>
+          <DrawerPanel kicker={name ? tokenText.detailTitle : tokenText.section} title={name ?? tokenText.detailTitle}>
             <TokenDetail tokenId={item.id} />
           </DrawerPanel>
         )}

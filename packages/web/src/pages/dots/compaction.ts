@@ -4,6 +4,7 @@
 import {
   COMPACTION_TERMINAL,
   dotToolCommandSessionId,
+  type DotBrain,
   type DotCompactionListItem,
   type DotListItem,
   type DotSession,
@@ -11,7 +12,7 @@ import {
   type Notification,
 } from "@opendots/contracts";
 import { formatTokens } from "../../lib/format.ts";
-import { compactionPhase, compactionTrigger, label } from "../../i18n/zh.ts";
+import { brainText, compactionPhase, compactionPhaseExternal, compactionTrigger, label } from "../../i18n/zh.ts";
 import { formatCost } from "../info/info.ts";
 import { friendlyTime } from "./time.ts";
 
@@ -19,7 +20,16 @@ import { friendlyTime } from "./time.ts";
 export const NEW_SESSION_CONFIRM = "新会话里没有现在这段对话的摘要，只有记忆、用户档案和状态板。只是上下文太长的话，用“现在压缩”。";
 
 /** "现在压缩"的确认框（和收件箱共用，放在 lib/compactConfirm.ts）。 */
-export { COMPACT_NOW_CONFIRM } from "../../lib/compactConfirm.ts";
+export { COMPACT_NOW_CONFIRM, compactNowConfirm } from "../../lib/compactConfirm.ts";
+
+/** 悬停"新开会话"的说明（头部按钮和顶栏菜单共用）。 */
+export const NEW_SESSION_TITLE = "不要摘要、从头开始：新会话里只有记忆、用户档案和状态板";
+
+/** 悬停"现在压缩"的说明，按大脑写（审查 DOT-4）：外部大脑让对方自己压缩，还是这个会话（m5-spec 2.12）。 */
+export function compactTitle(kind: DotBrain["kind"]): string {
+  if (kind === "api") return "先存一次记忆，再写摘要、换成新会话。Dot 正在跑的这一轮会先做完";
+  return `先存一次记忆，再让 ${brainText.kindShort[kind]} 按要求压缩，压缩后补回状态板和记忆索引；还是这个会话。Dot 正在跑的这一轮会先做完`;
+}
 
 /** 头部的用量："上下文 N / 触发点 M"（m3-spec 9.2）。没有读数时为 null。 */
 export function usageText(lastContextTokens: number | null | undefined, trigger: number | null | undefined): string | null {
@@ -62,9 +72,42 @@ export function activeCompaction<T extends Pick<DotCompactionListItem, "status">
   return list.find((c) => !COMPACTION_TERMINAL.includes(c.status)) ?? null;
 }
 
-/** "正在压缩：存记忆 / 生成摘要 / 换会话"的徽标文字。Dot.compacting 为真但还没读到记录时只写"正在压缩"。 */
-export function compactingBadgeText(active: Pick<DotCompactionListItem, "status"> | null): string {
-  return active ? `正在压缩：${label(compactionPhase, active.status)}` : "正在压缩";
+/**
+ * 一次还在进行的压缩走到哪一步。API 大脑是"存记忆 / 生成摘要 / 换会话"；Codex、Claude 上的 Dot 主动压缩是
+ * "存记忆 / 对方在压缩 / 补回状态板"（m5-spec 2.12，审查 DOT-4）。外部大脑在 summarizing 之前还不知道走不走接替
+ * （method 到 swapping 才写），只有记录上写明接替（handover）的才照"生成摘要 / 换会话"说。
+ */
+export function compactionPhaseText(c: Pick<DotCompactionListItem, "status"> & Partial<Pick<DotCompactionListItem, "method">>, external: boolean): string {
+  const native = c.method === "native" || (external && c.method !== "handover");
+  return label(native ? compactionPhaseExternal : compactionPhase, c.status);
+}
+
+/** "正在压缩：存记忆 / ……"的徽标文字。Dot.compacting 为真但还没读到记录时只写"正在压缩"。 */
+/**
+ * 对话里"对方在这里压缩了上下文"那一行的悬停说明（m5-spec 2.9、2.12，审查 DOT-3）。OpenDots 主动压缩时对方也会压缩、也留一行标记，
+ * 这时之前存过记忆；只有对方自己的自动压缩（第一层兜底）才是"没来得及先存记忆"。标记消息本身不带是谁发起的，按时间对压缩记录：
+ * 落在一次 OpenDots 发起的压缩的起止之间（前后各放 5 秒）就算主动的。压缩记录还没读到时只写中性的说法。
+ */
+export function brainMarkerNote(
+  at: string,
+  records: readonly Pick<DotCompactionListItem, "by" | "startedAt" | "endedAt" | "memoryFlush">[] | null,
+): string {
+  const t = Date.parse(at);
+  const slack = 5_000;
+  const ours = records?.find(
+    (c) => c.by === "opendots" && Date.parse(c.startedAt) - slack <= t && (c.endedAt === null || t <= Date.parse(c.endedAt) + slack),
+  );
+  if (ours) {
+    if (ours.memoryFlush === "skipped") return "OpenDots 让它压缩的，这次没有存记忆";
+    if (ours.memoryFlush === "cut_short") return "OpenDots 让它压缩的，之前存了记忆（存记忆那一轮被截停）";
+    return ours.memoryFlush === "done" ? "OpenDots 让它压缩的，之前已经存了记忆" : "OpenDots 让它压缩的";
+  }
+  if (!records) return "对方压缩了上下文";
+  return "对方自己的自动压缩，没来得及先存记忆；OpenDots 压缩后补回了状态板和记忆索引";
+}
+
+export function compactingBadgeText(active: (Pick<DotCompactionListItem, "status"> & Partial<Pick<DotCompactionListItem, "method">>) | null, external = false): string {
+  return active ? `正在压缩：${compactionPhaseText(active, external)}` : "正在压缩";
 }
 
 /**

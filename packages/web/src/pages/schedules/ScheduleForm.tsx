@@ -15,6 +15,7 @@ import { Segmented } from "../../components/Controls.tsx";
 import { FieldRow, FormRows, NumberInput, PickRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
+import { links } from "../../lib/router.ts";
 import { WEEKDAY_SHORT, scheduleCatchUp, scheduleKind } from "../../i18n/zh.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { CreateFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
@@ -31,6 +32,7 @@ import {
   scheduleFormIssues,
   scheduleInputOf,
   scheduleUpdateBody,
+  syncEditForm,
 } from "./scheduleForm.ts";
 import type { IntervalUnit, ScheduleFormState, ScheduleKind, ScheduleRequestSpec } from "./scheduleForm.ts";
 
@@ -73,7 +75,14 @@ export function TimeBuilder({
         </FieldRow>
       )}
       {f.kind === "interval" && (
-        <FieldRow label="每隔" hint={`最少 ${minIntervalMin} 分钟（设置里可以改）。按经过的时间算，不管夏令时`}>
+        <FieldRow
+          label="每隔"
+          hint={
+            <>
+              最少 {minIntervalMin} 分钟（在设置的<a href={links.settings("schedules")}>定时任务</a>里可以改）。按经过的时间算，不管夏令时
+            </>
+          }
+        >
           <span className="sch-every">
             <NumberInput value={f.everyValue} onChange={(everyValue) => update({ everyValue })} min={1} step={1} ariaLabel="每隔多久" />
             <select className="select" aria-label="单位" value={f.everyUnit} onChange={(e) => update({ everyUnit: e.target.value as IntervalUnit })}>
@@ -174,9 +183,34 @@ export function SchedulePreviewView({ input }: { input: PreviewInput | null }) {
 
 type Mode = { kind: "create" } | { kind: "edit"; task: ScheduledTask } | { kind: "approve"; requestId: string; spec: ScheduleRequestSpec };
 
+/** 改的时候任务在别处被改了（审查 F-SC-5）。 */
+export const STALE_EDIT_NOTE =
+  "这个任务刚在别处被改过（标题、指令或时间）。保存的话以表单里的为准，会盖掉那边的改动；要看现在的样子就点“重新载入”，你没保存的改动会丢掉。";
+
+/** 改了 Dot 写的指令（审查 F-SC-6）。 */
+export const DOT_INSTRUCTION_EDIT_NOTE = "改了指令以后，这条指令算你写的：到点时以你的名义投给 Dot，Dot 不能自己撤销。";
+
 /** 新建、改、改了再批共用的表单。onDone 收到新建或改的定时任务编号（批准时服务端返回的）。 */
 export function ScheduleForm({ mode, initial, cancelHref, onDone }: { mode: Mode; initial: ScheduleFormState; cancelHref: string; onDone?: (scheduleId: string | null) => void }) {
   const [f, setF] = useState(initial);
+  // 改的时候任务在别处变了（审查 F-SC-5）：表单不再随 seq 重新挂载。服务端的值变了而你没改过的，换成新的；
+  // 你改过的不动，提示一句，给"重新载入"。只是到点触发了（表单里的几项没变）的什么都不做。
+  const [base, setBase] = useState(initial);
+  const [seen, setSeen] = useState(() => JSON.stringify(initial));
+  const [stale, setStale] = useState(false);
+  const initialKey = JSON.stringify(initial);
+  if (mode.kind === "edit" && seen !== initialKey) {
+    const next = syncEditForm({ f, base, seen, stale }, initial);
+    setSeen(next.seen);
+    setStale(next.stale);
+    if (next.f !== f) setF(next.f);
+    if (next.base !== base) setBase(next.base);
+  }
+  const reload = () => {
+    setF(initial);
+    setBase(initial);
+    setStale(false);
+  };
   const settings = useSettings();
   const dots = useDots();
   const minInterval = settings.data?.schedules?.minIntervalMin ?? 60;
@@ -190,8 +224,16 @@ export function ScheduleForm({ mode, initial, cancelHref, onDone }: { mode: Mode
   const invalidate = () => [qk.schedules(), qk.requests({ status: "pending" })];
   const create = useCommand(() => commands.scheduleCreate(scheduleCreateBody(f)!), { invalidate, onSuccess: done });
   const save = useCommand(
-    (task: ScheduledTask) => commands.scheduleUpdate(task.id, scheduleUpdateBody(task, f) ?? {}),
-    { invalidate, onSuccess: done },
+    (v: { task: ScheduledTask; form: ScheduleFormState }) => commands.scheduleUpdate(v.task.id, scheduleUpdateBody(v.task, v.form) ?? {}),
+    {
+      invalidate,
+      onSuccess: (res, v) => {
+        // 存下的就是新的基准：服务端回来的新值和它一样，不算"在别处被改过"
+        setBase(v.form);
+        setStale(false);
+        done(res);
+      },
+    },
   );
   const approve = useCommand((m: { requestId: string; spec: ScheduleRequestSpec }) => commands.scheduleApprove(m.requestId, approveEdits(m.spec, f)), {
     invalidate,
@@ -200,6 +242,8 @@ export function ScheduleForm({ mode, initial, cancelHref, onDone }: { mode: Mode
   const pending = create.isPending || save.isPending || approve.isPending;
   const unchanged = mode.kind === "edit" && scheduleUpdateBody(mode.task, f) === null;
   const instructionEdited = mode.kind === "approve" && f.instruction !== mode.spec.instruction;
+  // 改 Dot 写的任务的指令：保存后算你写的，Dot 不能自己撤销（core 的 schedule.update 把 author 改成 user，审查 F-SC-6）
+  const dotInstructionEdited = mode.kind === "edit" && mode.task.author === "dot" && f.instruction !== mode.task.instruction;
   const schedule = scheduleInputOf(f);
   const preview: PreviewInput | null = schedule ? { schedule, ...(f.dotId ? { dotId: f.dotId } : {}), ...(f.timezone.trim() ? { timezone: f.timezone.trim() } : {}) } : null;
   const browser = browserTimeZone();
@@ -224,11 +268,19 @@ export function ScheduleForm({ mode, initial, cancelHref, onDone }: { mode: Mode
         if (!attempt.check(e.currentTarget) || pending) return;
         if (mode.kind === "create") create.mutate();
         else if (mode.kind === "edit") {
-          if (!unchanged) save.mutate(mode.task);
+          if (!unchanged) save.mutate({ task: mode.task, form: f });
         } else approve.mutate({ requestId: mode.requestId, spec: mode.spec });
       }}
     >
       {lead}
+      {stale && (
+        <div className="notice info">
+          {STALE_EDIT_NOTE}{" "}
+          <Button size="sm" viewOnly onClick={reload}>
+            重新载入
+          </Button>
+        </div>
+      )}
       <Section title="做什么">
         <FormRows>
           {mode.kind === "create" ? (
@@ -257,6 +309,7 @@ export function ScheduleForm({ mode, initial, cancelHref, onDone }: { mode: Mode
             error={attempt.errorOf("instruction")}
           />
           {instructionEdited && <p className="set-note">你改了指令：批准后这条指令算你写的。</p>}
+          {dotInstructionEdited && <p className="set-note">{DOT_INSTRUCTION_EDIT_NOTE}</p>}
         </FormRows>
       </Section>
       <Section title="什么时候">

@@ -5,7 +5,7 @@
 //
 // 令牌原文只在领取那一次的响应里出现：内存、库、事件、回执、日志里都只有 sha256。配对码、临时凭证也只存哈希。
 import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
-import { CLIENT_COMMANDS_PER_MINUTE, COMMAND_ROUTES, Command, ids, type ApiToken, type ApiTokenScope, type StoredEvent } from "@opendots/contracts";
+import { CLIENT_COMMANDS_PER_MINUTE, COMMAND_ROUTES, Command, ids, type ApiToken, type ApiTokenListMeta, type ApiTokenScope, type StoredEvent } from "@opendots/contracts";
 import { apiTokenUsable } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { posix, win32 } from "node:path";
@@ -579,7 +579,9 @@ export function registerApiTokenRoutes(app: Hono, deps: HttpAppDeps): void {
       .find("apiTokens", {})
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
       .map((t) => apiTokenView(t, deps.apiTokens, now));
-    return c.json({ items });
+    // 小程序的位置（审查 F-TK-1）：网页把"在终端里领取""接到 Claude Code / Codex"的命令填成真实路径
+    const meta: ApiTokenListMeta = { mcpShim: deps.mcpShim?.() ?? null };
+    return c.json({ items, ...meta });
   });
 
   // 新建：走通用的命令提交，被接受后生成配对码（同一个 commandId 重试也重新生成，5.3 第 2 点）

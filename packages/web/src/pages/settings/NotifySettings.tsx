@@ -31,7 +31,7 @@ export function pagePort(loc: Pick<Location, "port" | "protocol">): string {
 }
 
 export function permissionView(permission: PermissionState, secure: boolean, port: string): PermissionView {
-  if (!secure) return { kind: "err", state: notifyText.permission.unsupported, hint: notifyText.insecure(port), canRequest: false };
+  if (!secure) return { kind: "err", state: notifyText.permission.insecure, hint: notifyText.insecure(port), canRequest: false };
   switch (permission) {
     case "granted":
       return { kind: "run", state: notifyText.permission.granted, hint: notifyText.grantedHint, canRequest: false };
@@ -77,11 +77,11 @@ function PermissionRow() {
       <div className="notify-perm">
         <StatusDot kind={v.kind} label={v.state} />
         {v.canRequest && (
-          <Button variant="primary" onClick={request}>
+          <Button variant="primary" viewOnly onClick={request}>
             {notifyText.enable}
           </Button>
         )}
-        {permission === "granted" && secure && <Button onClick={test}>{notifyText.test}</Button>}
+        {permission === "granted" && secure && <Button viewOnly onClick={test}>{notifyText.test}</Button>}
       </div>
     </FieldRow>
   );

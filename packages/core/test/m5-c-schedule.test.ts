@@ -286,7 +286,7 @@ describe("申请和批准（m5-spec 7.3，不变量 19）", () => {
     expect(request(s, dotId, { timezone: "Mars/Olympus" })).toMatchObject({ ok: false, code: "bad_request" });
     const short = request(s, dotId, { schedule: { kind: "interval", everyMinutes: 5 } });
     expect(short).toMatchObject({ ok: false, code: "bad_request" });
-    expect((short as { message: string }).message).toContain("schedules.minIntervalMin");
+    expect((short as { message: string }).message).toContain("在设置的“定时任务”里可以改");
   });
 });
 

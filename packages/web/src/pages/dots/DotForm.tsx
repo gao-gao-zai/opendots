@@ -19,7 +19,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
-import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
+import { PATROL_MIN_INTERVAL_MIN } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
 import type { DotCreateParams } from "../../lib/router.ts";
@@ -34,6 +34,7 @@ import {
   dotReadOnlyAck,
   dotCreateBody,
   dotFormIssues,
+  dotPatrolCheck,
   dotUpdateBody,
   formFromDot,
   formFromProposal,
@@ -314,7 +315,7 @@ export function DotForm({
   const existingChief = dot ? null : (dots.data?.items.find((d) => d.role === "chief") ?? null);
   const defaultPatrol = settings.data?.patrol?.intervalMin ?? 15;
   const apiBrain = form.brainKind === "api";
-  const patrolCheck = chief || !apiBrain ? null : patrolIntervalCheck(form.patrolIntervalMin, defaultPatrol, { provider: form.provider.trim() || "?" });
+  const patrolCheck = chief ? null : dotPatrolCheck(form, defaultPatrol);
 
   const create = useCommand(() => commands.dotCreate(dotCreateBody(form)), {
     invalidate: () => [qk.dots(), qk.requests({ status: "pending" })],

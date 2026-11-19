@@ -75,6 +75,8 @@
 .spend-sources .src { color: var(--text); }
 .spend-sources .amt { font-variant-numeric: tabular-nums; color: var(--text); }
 .spend-sources .lab { color: var(--text-3); overflow-wrap: anywhere; }
+.spend-sources-title { margin-top: var(--sp-3); }
+.spend-sources-title + .spend-sources { margin-top: 4px; }
 .spend-caps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
 .spend-cap-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .spend-cap-head .t { color: var(--text-2); }
@@ -106,6 +108,8 @@
 .wo-budget-form .numctl { width: 160px; }
 .wo-budget-err { font-size: var(--fs-xs); color: var(--st-err); }
 .wo-budget-note { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.wo-budget-bar { max-width: 360px; }
+.wo-budget-parts { margin: 0; font-size: var(--fs-xs); color: var(--text-3); }
 
 /* ============ 预算：设置 → 预算、Dot 表单的花费上限（pages/settings/BudgetSettings.tsx、pages/dots/DotForm.tsx） ============ */
 .budget-notes { margin-top: 0; padding-left: 1.2em; line-height: 1.7; }
@@ -167,7 +171,7 @@
 .main.is-readonly { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .ro-banner { display: flex; align-items: center; gap: var(--sp-3); padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); font-size: var(--fs-sm); color: var(--text); }
 .ro-banner .ro-text { flex: 1; min-width: 0; }
-fieldset.readonly-scope { display: block; min-width: 0; min-height: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.readonly-scope { display: block; min-width: 0; min-height: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; }
 
 /* ============ 设置 → 数据目录（pages/settings/DataDirSettings.tsx）、维护中页的进度 ============ */
 dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
@@ -204,3 +208,13 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 .set-row .lab .d .rt-toolcheck { display: flex; align-items: baseline; gap: 6px; color: var(--text-2); }
 .rt-toolcheck .st { position: relative; top: -1px; }
 .set-row .lab .d .rt-toolcheck-why { display: block; margin-top: 2px; }
+
+/* 顶栏名字后面的大脑标签"Codex · 模型 · 强度"（审查 DOT-7）：太长时截断，悬停看全；很窄时不显示（详情里那一格会换行写全） */
+.cv-brain-tag { margin-left: var(--sp-2); min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
+@media (max-width: 720px) { .cv-brain-tag { display: none; } }
+
+/* 令牌详情的名字一行和改名（审查 F-TK-2） */
+.tok-name-row { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.tok-name-row > span { overflow-wrap: anywhere; }
+.tok-rename { display: grid; gap: var(--sp-2); width: 100%; min-width: 0; }
+.tok-rename > .input { width: 100%; min-width: 0; box-sizing: border-box; }

@@ -10,7 +10,8 @@ import type { DotProposal } from "../../lib/requests.ts";
 import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
 import type { CapForm } from "./dotBudget.ts";
 import { dotNameProblem } from "../../lib/dotName.ts";
-import { patrolIntervalCheck } from "../../lib/patrol.ts";
+import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
+import type { PatrolCheck } from "../../lib/patrol.ts";
 
 export interface DotFormState {
   name: string;
@@ -215,13 +216,25 @@ export function dotFormIssues(f: DotFormState, defaultPatrolMin = 15, original?:
   const monthly = capIssue(f.monthlyCap, "monthly");
   if (monthly) out.push({ field: "monthlyCap", text: monthly });
   const body = original ? dotUpdateBody(original, f) : null;
-  const patrolTouched = !original || (body !== null && (body.model !== undefined || body.patrolIntervalMin !== undefined));
-  // 外部大脑的缓存时长按大脑判断（m5-spec 2.1，Codex 的未知），网页不核对，交给服务端
-  if (api && f.role === "specialist" && f.provider.trim() && patrolTouched) {
-    const c = patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: f.provider.trim() });
+  const patrolTouched = !original || (body !== null && (body.model !== undefined || body.patrolIntervalMin !== undefined || body.brain !== undefined));
+  if (f.role === "specialist" && (!api || f.provider.trim()) && patrolTouched) {
+    const c = dotPatrolCheck(f, defaultPatrolMin);
     if (c?.level === "error") out.push({ field: "patrolIntervalMin", text: c.text });
   }
   return out;
+}
+
+/**
+ * 巡检间隔当场核对（和 core 的 checkPatrolForBrain 一样，审查 FORM-2）：API 大脑照模型的缓存有效期；Claude 按 1 小时缓存算
+ * （m5-spec 4.7）；Codex 的缓存时长不知道，只核对下限，再提醒一句。
+ */
+export function dotPatrolCheck(f: Pick<DotFormState, "brainKind" | "patrolIntervalMin" | "provider">, defaultPatrolMin: number): PatrolCheck | null {
+  if (f.brainKind === "api") return patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: f.provider.trim() || "?" });
+  if (f.brainKind === "claude") return patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: "anthropic" });
+  const v = f.patrolIntervalMin ?? defaultPatrolMin;
+  if (!Number.isFinite(v)) return { level: "error", text: "巡检间隔请填一个数" };
+  if (f.patrolIntervalMin !== null && v < PATROL_MIN_INTERVAL_MIN) return { level: "error", text: `巡检间隔不能小于 ${PATROL_MIN_INTERVAL_MIN} 分钟` };
+  return { level: "warn", text: "不知道 Codex 的缓存多久，间隔太长时每次巡检都要重写缓存" };
 }
 
 /** 表单里还缺什么（dotFormIssues 的说明）；空数组表示可以提交。 */

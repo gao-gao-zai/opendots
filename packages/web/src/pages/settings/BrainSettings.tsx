@@ -40,7 +40,7 @@ export const BRAIN_GROUPS: SettingGroup[] = [
   },
   {
     title: "Claude",
-    fields: [{ path: "dotBrain.reseedMaxChars", label: f("reseedMaxChars")[0], hint: f("reseedMaxChars")[1], kind: "int", min: 1, unit: "字" }],
+    fields: [{ path: "dotBrain.reseedMaxChars", label: f("reseedMaxChars")[0], hint: f("reseedMaxChars")[1], kind: "int", min: 1, max: 10_000, unit: "字" }],
   },
 ];
 

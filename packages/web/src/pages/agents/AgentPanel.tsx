@@ -28,7 +28,9 @@ import {
   PermissionText,
   RuntimeName,
   WorkspaceName,
-  claudeCostText,
+  QueuedNextLink,
+  claudeCostView,
+  useClaudeAuth,
   hasContextUsage,
   proxyUsageText,
   statusNote,
@@ -159,7 +161,7 @@ function LastReport({ agentId }: { agentId: string }) {
  * 轮次；Claude 的加上花费（悬停说明是 Claude 估算的），经代理的加上模型调用。一轮都还没跑的整块不画。
  */
 function Usage({ a }: { a: Agent }) {
-  const cost = claudeCostText(a);
+  const cost = claudeCostView(a, useClaudeAuth(a));
   const proxy = useProxyUsage(a);
   const px = proxy ? proxyUsageText(proxy) : null;
   // 最近一轮记过的花费（m5-spec 6.2）：每一轮的在完整时间线上；网页不自己加总（不变量 17）
@@ -174,10 +176,10 @@ function Usage({ a }: { a: Agent }) {
             hasContextUsage(a) && ["上下文", <span key="c" className="num-tab">{usageText(a)}</span>],
             ["轮次", `${a.turnCount} 轮`],
             !!cost && [
-              agentFacts.costShort,
-              <span key="cost" className="num-tab" title={agentFacts.costTitle}>
-                {cost}
-                <span className="muted"> · {agentFacts.costNote}</span>
+              cost.label,
+              <span key="cost" className="num-tab" title={cost.title}>
+                {cost.value}
+                <span className="muted"> · {cost.note}</span>
               </span>,
             ],
             px && [
@@ -226,6 +228,7 @@ export function AgentPanel({
     <>
       <AgentStatusDot a={a} />
       {statusNote(a) && <span className="muted small">{statusNote(a)}</span>}
+      <QueuedNextLink a={a} />
     </>
   );
   return (

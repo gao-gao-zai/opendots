@@ -48,7 +48,9 @@ export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCateg
 
 /**
  * 不算"需要注意"的未读通知（标题计数、角标不算它们，第 8.4 节）：只是告诉你一声、不用你做什么的。
- * 规格没列哪些算，这里按"不用你动手"挑（交回报告"和 spec 不一样的地方"）。
+ * 规格没列哪些算，这里按"不用你动手"挑（交回报告"和 spec 不一样的地方"）。任务单完成或失败要显示角标
+ * （design 9.2、D-76 原话），不在这里（审查 F-NT-1）。令牌被领取（api_token_claimed）算：不是你做的就要去吊销（审查 F-NT-2）。
+ * 你直接建的 Agent 的消息（agent_update）算不算，留给你拍板。
  */
 export const INFORMATIONAL_KINDS: ReadonlySet<NotificationKind> = new Set<NotificationKind>([
   "restart_summary",
@@ -56,8 +58,6 @@ export const INFORMATIONAL_KINDS: ReadonlySet<NotificationKind> = new Set<Notifi
   "budget_resumed",
   "agent_update",
   "user_profile_changed",
-  "api_token_claimed",
-  "work_order_closed",
 ]);
 
 /** 要弹的东西是从哪来的：known 按它查缓存。 */
@@ -127,7 +127,9 @@ export function candidateOf(event: StoredEvent, agentName: (id: string) => strin
     }
     case "delivery.updated": {
       const d: Delivery = body.payload;
-      if (d.kind !== "scheduled_task" || d.status === "dropped") return null;
+      // 只在到点那一下弹：投递刚出现时是 pending 或 held。后来送到（delivered）的那次更新不弹，不然 Dot 暂停很久后恢复时
+      // 会弹一条"定时任务到点"，像是又触发了一次（审查 F-NT-5）。同一个投递只弹一次，pending 之后的 delivered 也按编号去重。
+      if (d.kind !== "scheduled_task" || (d.status !== "pending" && d.status !== "held")) return null;
       return {
         tag: d.id,
         source: "delivery",
@@ -178,6 +180,8 @@ export function shownOf(c: NotifyCandidate, settings: NotifySettings, dotName: (
 }
 
 export type NotifyAction = "none" | "system" | "toast";
+/** offer 的结果：deferred 是缓存里没有设置，先去拉，拉到了再决定（Notifier.settled 等它做完）。 */
+export type OfferResult = NotifyAction | "deferred";
 export type PermissionState = NotificationPermission | "unsupported";
 
 export interface FocusState {
@@ -245,7 +249,14 @@ export function markSeen(storage: KeyValueStorage | null, memory: string[], tag:
 
 export interface NotifierDeps {
   isLive(): boolean;
+  /** 缓存里的 settings.notify；还没拉过（或者被清掉了）时是 undefined。 */
   settings(): NotifySettings | undefined;
+  /**
+   * 缓存里没有设置时先去服务端拉一次（m5-spec 8.2：开关存在服务端，所有浏览器共用）。拉到了再决定弹不弹；
+   * 拉不到就不弹（不退回默认值：你关掉的分类、"只显示种类"都在服务端，猜错了会把正文弹出去）。
+   * 不给时（测试）退回默认值。
+   */
+  loadSettings?(): Promise<NotifySettings>;
   dotName(id: string): string | null;
   agentName(id: string): string | null;
   /** 这一条在事件来之前就已经在缓存里（已经知道的待处理请求、未读通知）：不是新出现的。 */
@@ -278,7 +289,7 @@ export class Notifier {
   /**
    * 事件流的每个事件都过一遍：要在事件改缓存之前调（known 看的是事件来之前的缓存）。回放的在这里挡掉。
    */
-  handleEvent(event: StoredEvent): NotifyAction {
+  handleEvent(event: StoredEvent): OfferResult {
     if (!this.deps.isLive()) return "none";
     const c = candidateOf(event, (id) => this.deps.agentName(id));
     if (!c || this.deps.known(c)) return "none";
@@ -286,16 +297,31 @@ export class Notifier {
   }
 
   /** GET /system 的关口（App 里的 useGateNotice 调）：从别的状态变成 locked 时弹一次"密钥库已锁定"。 */
-  noteGate(gate: string | undefined, seq: number | null): NotifyAction {
+  noteGate(gate: string | undefined, seq: number | null): OfferResult {
     const prev = this.lastGate;
     this.lastGate = gate ?? "open";
     if (gate !== "locked" || prev === undefined || prev === "locked") return "none";
     return this.offer(vaultLockedCandidate(seq));
   }
 
-  offer(c: NotifyCandidate): NotifyAction {
+  /** 缓存里没有设置、去拉的那几条（测试等它们弹完）。 */
+  settled: Promise<unknown> = Promise.resolve();
+
+  offer(c: NotifyCandidate): OfferResult {
     const d = this.deps;
-    const settings = d.settings() ?? DEFAULT_SETTINGS.notify;
+    const cached = d.settings();
+    if (cached) return this.offerWith(c, cached);
+    if (!d.loadSettings) return this.offerWith(c, DEFAULT_SETTINGS.notify);
+    const pending = d.loadSettings().then(
+      (s) => this.offerWith(c, s),
+      () => "none" as const,
+    );
+    this.settled = Promise.all([this.settled, pending]);
+    return "deferred";
+  }
+
+  private offerWith(c: NotifyCandidate, settings: NotifySettings): NotifyAction {
+    const d = this.deps;
     const action = decide(c.category, settings, { focused: d.focused(), otherFocused: d.otherFocused(), permission: d.permission() });
     if (action === "none") return "none";
     // 系统通知只由负责的标签页弹；页内提示只有有焦点的那个标签页会走到这里。两种都按编号全局去重。

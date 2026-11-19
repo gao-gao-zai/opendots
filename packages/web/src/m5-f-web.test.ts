@@ -15,10 +15,14 @@ import { notifyText } from "./i18n/zh.ts";
 import { createToastStore, pushToast } from "./lib/browserNotifier.ts";
 import type { ToastStore } from "./lib/browserNotifier.ts";
 import { NotifySettings, pagePort, permissionView } from "./pages/settings/NotifySettings.tsx";
-import { CreateTokenForm, TokenDetail, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
+import { CreateTokenForm, TokenDetail, TokenDrawer, TokensSettings, tokenDrawerItem } from "./pages/settings/TokensSettings.tsx";
 import { rememberPairing } from "./api/tokens.ts";
 import { tokenText } from "./i18n/zh.ts";
-import { dot, runtime, tokenView } from "./test/fixtures.ts";
+import { dot, notification, runtime, tokenView } from "./test/fixtures.ts";
+import { ssr } from "./test/ssr.ts";
+import { NotificationCard, localizeIsoTimes } from "./components/NotificationCard.tsx";
+import { ViaToken, viaTokenText } from "./components/ViaClient.tsx";
+import { friendlyTime } from "./pages/dots/time.ts";
 import { DotForm } from "./pages/dots/DotForm.tsx";
 import { BrainSettings } from "./pages/settings/BrainSettings.tsx";
 import { brainText } from "./i18n/zh.ts";
@@ -55,6 +59,8 @@ describe("设置 → 通知（第 8.1、8.5 节）", () => {
   it("不是安全上下文时提示改用 127.0.0.1 或 localhost（带上现在的端口），两个地址权限各开一次", () => {
     const v = permissionView("default", false, "8080");
     expect(v.canRequest).toBe(false);
+    // 状态写地址的问题，不写成浏览器不支持（审查 F-NT-4）
+    expect(v.state).toBe("这个地址不能弹");
     expect(v.hint).toContain("http://127.0.0.1:8080");
     expect(v.hint).toContain("http://localhost:8080");
     expect(v.hint).toContain("各开一次");
@@ -106,6 +112,7 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
       tokenView({ id: "tok_2", name: "CI 脚本", scope: "read", status: "pending", claimedAt: null, lastUsedAt: null, expiresAt: null }),
       tokenView({ id: "tok_3", name: "旧的", scope: "admin", status: "revoked", revokedAt: "2026-11-19T07:00:00.000Z" }),
     ],
+    mcpShim: { nodePath: "/usr/bin/node", scriptPath: "/opt/opendots/opendots-mcp.mjs", clientsDir: "/home/u/.config/opendots/clients", platform: "linux" },
   };
   const sessions = {
     items: [
@@ -166,8 +173,13 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
     expect(out).toContain("ABCD-EFGH-JKLM");
     expect(out).toMatch(/还剩 [45]:\d\d/);
     for (const tab of Object.values(tokenText.tabs)) expect(out).toContain(tab);
-    expect(out).toContain("opendots-mcp pair ABCD-EFGH-JKLM --url");
-    expect(out).toContain("claude mcp add --scope user opendots");
+    // 路径用服务端给的，复制就能运行（审查 F-TK-1）
+    expect(out).toContain("&quot;/usr/bin/node&quot; &quot;/opt/opendots/opendots-mcp.mjs&quot; pair ABCD-EFGH-JKLM --url");
+    expect(out).toContain(
+      "claude mcp add --scope user opendots -- &quot;/usr/bin/node&quot; &quot;/opt/opendots/opendots-mcp.mjs&quot; --token-file &quot;/home/u/.config/opendots/clients/tok_2.json&quot;",
+    );
+    expect(out).not.toContain("&lt;node&gt;");
+    expect(out).toContain(tokenText.pathsKnown);
   });
 
   it("有效的令牌：详情列最近的操作（命令种类写成人话，被拒的标出来带原因），有吊销键，不显示配对码", () => {
@@ -178,6 +190,23 @@ describe("设置 → API 令牌（第 5 节、11.2）", () => {
     expect(out).toContain("只读令牌不能做这件事");
     expect(out).toContain(">吊销<");
     expect(out).not.toContain(tokenText.pairingTitle);
+  });
+
+  it("详情的名字一行能改名；吊销的不能改，写下一步：新建一个再重新配对；抽屉标题写令牌名（审查 F-TK-2）", () => {
+    const render = setup((qc) => {
+      fill(qc);
+      qc.setQueryData(qk.apiTokenActivity("tok_3"), { items: [] });
+    });
+    const active = render(createElement(TokenDetail, { tokenId: "tok_1" }));
+    expect(active).toMatch(/<dt>名字<\/dt><dd><span class="tok-name-row"><span>笔记本上的 Claude Code<\/span><button[^>]*>改名<\/button><\/span><\/dd>/);
+    expect(active).not.toContain(tokenText.nextStep.revoked);
+    const revoked = render(createElement(TokenDetail, { tokenId: "tok_3" }));
+    expect(revoked).toContain("<span>旧的</span></span>");
+    expect(revoked).not.toContain(">改名<");
+    expect(revoked).toContain(tokenText.nextStep.revoked);
+    expect(revoked).toContain('href="#/settings/tokens/new"');
+    const drawer = render(createElement(TokenDrawer, { itemId: "tok_1" }));
+    expect(drawer).toContain('<span class="kicker">令牌详情</span><span class="title">笔记本上的 Claude Code</span>');
   });
 
   it("抽屉打开什么按地址：new 是新建，别的是令牌编号", () => {
@@ -254,5 +283,36 @@ describe("Dot 的大脑（m5-spec 2.1、11.2）", () => {
     expect(out).toMatch(/<option value="1h" selected="">1 小时<\/option>/);
     expect(out).toContain('value="30"');
     expect(out).toContain('value="600"');
+  });
+});
+
+describe("收件箱里令牌、定时任务的通知（审查 F-NT-2）", () => {
+  it("令牌被领取、快到期的带去令牌页的链接，正文里的 UTC 时间换成本地时间；错过的定时任务链到这个 Dot 的定时任务", () => {
+    const now = new Date("2026-11-20T00:00:00Z");
+    expect(localizeIsoTimes("到期时间 2026-11-27T00:00:00.000Z。到期后……", now)).toBe(`到期时间 ${friendlyTime("2026-11-27T00:00:00.000Z", now)}。到期后……`);
+    expect(localizeIsoTimes("没有时间")).toBe("没有时间");
+    const render = (n: Parameters<typeof notification>[0]) => ssr()(createElement(NotificationCard, { notification: notification(n) }));
+    const claimed = render({ kind: "api_token_claimed", dotId: null, title: "令牌「笔记本」已被领取", body: "如果不是你刚做的，请在设置的令牌页把它吊销。" });
+    expect(claimed).toContain('href="#/settings/tokens"');
+    expect(claimed).toContain("不是你做的就吊销");
+    const expiring = render({ kind: "api_token_expiring", dotId: null, title: "令牌「笔记本」7 天后到期", body: "到期时间 2026-11-27T00:00:00.000Z。" });
+    expect(expiring).not.toContain("2026-11-27T00:00:00.000Z");
+    expect(expiring).toContain('href="#/settings/tokens"');
+    const missed = render({ kind: "schedule_missed", title: "定时任务错过了", body: "错过 2 次" });
+    expect(missed).toContain('href="#/schedules?dot=dot_1"');
+  });
+});
+
+describe("经「名字」查不到名字时不写编号（审查 F-SC-7）", () => {
+  it("列表还没读到写“经外部程序”；读到了却没有这个令牌写“经一个已经不在的令牌”，编号只在悬停提示里", () => {
+    expect(viaTokenText({ kind: "loading" }, "经", "新建")).toBe("经外部程序新建");
+    expect(viaTokenText({ kind: "gone" }, "由外部程序", "新建")).toBe("由外部程序一个已经不在的令牌新建");
+    expect(viaTokenText({ kind: "named", name: "CI 脚本" }, "经", "修改")).toBe("经「CI 脚本」修改");
+    const loading = setup()(createElement(ViaToken, { tokenId: "tok_9", suffix: "新建" }));
+    expect(loading).toContain(">经外部程序新建<");
+    expect(loading).not.toContain("tok_9");
+    const gone = ssr((qc) => qc.setQueryData(qk.apiTokens(), { items: [tokenView()], nextCursor: null }))(createElement(ViaToken, { tokenId: "tok_9", suffix: "新建" }));
+    expect(gone).toContain(">经一个已经不在的令牌新建<");
+    expect(gone).toContain('title="外部程序用 API 令牌以你的名义做的（令牌编号 tok_9，已经不在列表里）"');
   });
 });
