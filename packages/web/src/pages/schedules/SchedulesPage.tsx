@@ -22,7 +22,7 @@ import type { Route, ScheduleFilter } from "../../lib/router.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { DayTime, SumCell } from "../work-orders/WorkOrderBits.tsx";
 import { ScheduleForm, newScheduleForm } from "./ScheduleForm.tsx";
-import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedDotHint, missedText, scheduleOriginText, scheduleRequestOf, viaVerb } from "./scheduleForm.ts";
+import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedDotHint, missedText, scheduleOriginText, scheduleRequestOf, viaWords } from "./scheduleForm.ts";
 
 type Page = Extract<Route, { page: "schedules" }>;
 
@@ -106,7 +106,7 @@ function ScheduleList({ filter }: { filter: ScheduleFilter }) {
                   {t.viaTokenId && (
                     <>
                       {" "}
-                      <ViaToken tokenId={t.viaTokenId} suffix={viaVerb(t)} />
+                      <ViaToken tokenId={t.viaTokenId} {...viaWords(t)} />
                     </>
                   )}
                 </>
@@ -175,7 +175,7 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
             {t.viaTokenId && (
               <>
                 {"；"}
-                <ViaToken tokenId={t.viaTokenId} suffix={viaVerb(t)} />
+                <ViaToken tokenId={t.viaTokenId} {...viaWords(t)} />
               </>
             )}
             。

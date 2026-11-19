@@ -245,13 +245,21 @@ export function estimateLine(p: Extract<SchedulePreview, { ok: true }>): string 
 
 /** 定时任务的来历：谁建的、指令是谁写的（m5-spec 7.1、7.3）。经外部程序的另外标（ViaToken）。 */
 export function scheduleOriginText(t: Pick<ScheduledTask, "createdBy" | "author" | "requestId">): string {
-  if (t.createdBy === "dot") return t.author === "dot" ? "Dot 申请、你批准的，指令是 Dot 写的（它能自己撤销）" : "Dot 申请、你批准时改过指令（算你写的，Dot 不能撤销）";
+  // 批准时改了指令、批准以后又改了指令，author 都变成 user，分不出是哪一次（审查 F-SC-3）
+  if (t.createdBy === "dot") return t.author === "dot" ? "Dot 申请、你批准的，指令是 Dot 写的（它能自己撤销）" : "Dot 申请、你批准的，指令被改过（算你写的，Dot 不能撤销）";
   return "你建的，指令是你写的（Dot 不能撤销）";
 }
 
-/** 经外部程序的那一句前缀："经「名字」新建"或"经「名字」修改"。Dot 申请的只可能是改过指令；你建的按新建写。 */
-export function viaVerb(t: Pick<ScheduledTask, "createdBy">): "新建" | "修改" {
-  return t.createdBy === "dot" ? "修改" : "新建";
+/**
+ * 经外部程序的那一句（审查 F-SC-3）：服务端改了指令时把 viaTokenId 换成这次的令牌，只记最后一次，所以：
+ * - Dot 申请的：批准只能在网页上做，有令牌只可能是后来改了指令，写"经「名字」修改"；
+ * - 你建的、从没改过的（建好以后没再更新过）：写"经「名字」新建"；
+ * - 你建的、后来改过的：分不出令牌是新建时还是修改时写进来的，写中性的"指令经「名字」写入"。
+ */
+export function viaWords(t: Pick<ScheduledTask, "createdBy" | "createdAt" | "updatedAt">): { prefix: string; suffix: string } {
+  if (t.createdBy === "dot") return { prefix: "经", suffix: "修改" };
+  if (t.updatedAt === t.createdAt) return { prefix: "经", suffix: "新建" };
+  return { prefix: "指令经", suffix: "写入" };
 }
 
 /**
