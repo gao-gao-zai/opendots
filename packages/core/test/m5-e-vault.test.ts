@@ -3,6 +3,7 @@
 // vault.reset 删掉所有密钥、发 vault_reset 通知；vault.record 记下模式；vault.unlocked 错满 5 次发通知。只认 actor=runtime。
 import { describe, expect, it } from "vitest";
 import { CoreSim } from "../src/testing.ts";
+import { enableClaude, enableDsh, ensureBuiltin } from "./m4-a-helpers.ts";
 
 const K1 = "1".repeat(32);
 const K2 = "2".repeat(32);
@@ -97,6 +98,44 @@ describe("vault.reset", () => {
     expect(n[0]!.body).toContain("我的 OpenAI");
     expect(n[0]!.body).toContain("Brave");
     expect(n[0]!.body).toContain("unused");
+  });
+});
+
+describe("vault.reset 和外部智能体条目", () => {
+  it("用到被放弃的密钥的条目标为 needs_auth（写明原因）；订阅登录的 Claude、不用这些密钥的不动；重新录入、重新检测后回到 ready", () => {
+    const s = new CoreSim();
+    ensureBuiltin(s);
+    enableDsh(s);
+    enableClaude(s);
+    record(s, K1, "passphrase");
+    s.run("runtime", { type: "vault.reset", payload: { keyId: K2, mode: "default" } });
+    const dsh = s.state.get("agentRuntimes", "rt:acp:deepseek-harness")!;
+    expect(dsh.status).toMatchObject({ state: "needs_auth", models: ["DeepSeek V4"] });
+    expect(dsh.status.message).toContain("deepseek");
+    expect(s.state.get("agentRuntimes", "rt:claude")!.status.state).toBe("needs_auth");
+    // Codex 不用密钥库
+    expect(s.state.get("agentRuntimes", "rt:codex")!.status.state).not.toBe("needs_auth");
+    // 没重新录入时检测报 ready 也不算：密钥库里没有这个密钥（启动时会检测所有启用的条目）
+    s.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: "rt:acp:deepseek-harness", status: { ...dsh.status, state: "ready", message: null } } });
+    expect(s.state.get("agentRuntimes", "rt:acp:deepseek-harness")!.status).toMatchObject({ state: "needs_auth", message: expect.stringContaining("密钥库里没有密钥「deepseek」") });
+    // 检测出别的问题（没装好）照实记
+    s.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: "rt:acp:deepseek-harness", status: { ...dsh.status, state: "error", message: "起不来" } } });
+    expect(s.state.get("agentRuntimes", "rt:acp:deepseek-harness")!.status.state).toBe("error");
+    // 重新录入密钥，再检测一次：照现有规则回到 ready
+    s.run("user", { type: "secret.put", payload: { name: "deepseek", ciphertext: "c2", nonce: "n2" } });
+    s.run("runtime", { type: "runtime.probe_result", payload: { runtimeId: "rt:acp:deepseek-harness", status: { ...dsh.status, state: "ready", message: null } } });
+    expect(s.state.get("agentRuntimes", "rt:acp:deepseek-harness")!.status.state).toBe("ready");
+  });
+
+  it("订阅登录的 Claude 条目不看 modelApi 的密钥", () => {
+    const s = new CoreSim();
+    ensureBuiltin(s);
+    enableClaude(s);
+    s.run("user", { type: "runtime.update", payload: { runtimeId: "rt:claude", claude: { auth: "subscription" } } } as never);
+    const before = s.state.get("agentRuntimes", "rt:claude")!;
+    record(s, K1, "passphrase");
+    s.run("runtime", { type: "vault.reset", payload: { keyId: K2, mode: "default" } });
+    expect(s.state.get("agentRuntimes", "rt:claude")!.status.state).toBe(before.status.state);
   });
 });
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 密钥库（m5-spec 第 9 节）：轮换主密钥（vault.rekey）、忘了口令重置（vault.reset）、记下模式（vault.record）、解锁（vault.unlocked）。
 // 都是平台内部的命令（actor=runtime），不进 HTTP 的命令路由。
-import type { Settings } from "@opendots/contracts";
+import type { AgentRuntime, Settings } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { notify, reject } from "./helpers.ts";
@@ -44,6 +44,41 @@ export function secretReferences(d: Draft, names: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * 外部智能体条目要用的密钥名：API 密钥模式的模型接口（订阅登录的 Claude 不看 modelApi 的密钥），加上 launch.secretEnv 里的。
+ */
+export function runtimeSecretNames(rt: AgentRuntime): string[] {
+  const out: string[] = [];
+  const api = rt.modelApi?.secretName;
+  if (api && !(rt.kind === "claude" && rt.claude?.auth === "subscription")) out.push(api);
+  for (const n of Object.values(rt.launch?.secretEnv ?? {})) if (n && !out.includes(n)) out.push(n);
+  return out;
+}
+
+/** 条目要用、密钥库里却没有的第一个密钥名；都在返回 null（9.11"缺密钥的条目进 needs_auth"）。 */
+export function missingRuntimeSecret(rt: AgentRuntime, present: readonly string[]): string | null {
+  const have = new Set(present);
+  return runtimeSecretNames(rt).find((n) => !have.has(n)) ?? null;
+}
+
+/**
+ * 用到被放弃的密钥的外部智能体条目标为 needs_auth（9.11"条目进 needs_auth"），照 m4-spec 9.2 第 7 条的做法只改状态和说明。
+ * 之后的检测也不会把它报成 ready（runtime.probe_result 看密钥在不在，runtime.ts）；重新录入密钥、重新检测后回到 ready。
+ */
+function markRuntimesNeedAuth(d: Draft, names: readonly string[]): void {
+  const dropped = new Set(names);
+  for (const rt of d.find("agentRuntimes", {})) {
+    if (rt.status.state === "needs_auth") continue;
+    const name = runtimeSecretNames(rt).find((n) => dropped.has(n));
+    if (!name) continue;
+    d.put("agentRuntimes", {
+      ...rt,
+      status: { ...rt.status, state: "needs_auth", message: `密钥「${name}」在忘了口令重置时放弃了：重新录入后点"重新检测"` },
+      updatedAt: d.now,
+    });
+  }
+}
+
 export const vaultHandlers: H = {
   /**
    * 轮换（9.7 第 3 步）：密钥名的集合必须和库里一模一样（中途有人加删密钥就拒绝，整个重来），
@@ -73,6 +108,7 @@ export const vaultHandlers: H = {
     for (const name of names) d.emit({ type: "secret.updated", payload: { name, deleted: true, ciphertext: null, nonce: null } });
     d.emit({ type: "vault.updated", payload: { mode: p.mode, keyId: p.keyId, reason: "reset", changedAt: d.now, rotatedAt: d.now } });
     const refs = secretReferences(d, names);
+    markRuntimesNeedAuth(d, names);
     const body =
       names.length === 0
         ? "密钥库已经重置，原来没有保存任何密钥。"

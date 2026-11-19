@@ -17,6 +17,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { clip, must, notify, reject } from "./helpers.ts";
 import { RUNTIME_NAME_MAX, RUNTIME_NAME_RE, builtinRuntime, runtimeByName, unknownStatus } from "./runtime-records.ts";
+import { missingRuntimeSecret } from "./vault.ts";
 
 type H = Pick<
   HandlerMap,
@@ -289,6 +290,9 @@ export const runtimeHandlers: H = {
       status = { ...rt.status, state: "needs_auth", message: p.status.message ?? "上游模型接口拒绝了密钥（401 或 403）：请检查这个条目用的密钥" };
     } else {
       status = { ...p.status, probedAt: d.now };
+      // 检测不调模型、看不出密钥（m4-spec 5.6）：条目要用的密钥密钥库里没有时（比如忘了口令重置后，m5-spec 9.11），不报 ready
+      const missing = status.state === "ready" ? missingRuntimeSecret(rt, d.secretNames()) : null;
+      if (missing) status = { ...status, state: "needs_auth", message: `密钥库里没有密钥「${missing}」：录入后重新检测` };
     }
     d.put("agentRuntimes", withLevels({ ...rt, status, updatedAt: d.now }));
     if (p.reason === "probe" && status.version && status.versionMessage) {
