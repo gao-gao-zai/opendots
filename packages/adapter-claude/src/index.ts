@@ -52,6 +52,7 @@ export {
   type ClaudeDotBrainErrorKind,
   type ClaudeDotDriverDeps,
   type ClaudeDotLaunch,
+  type ClaudeDotLaunchInput,
   type ClaudeDotLockExitCode,
 } from "./dot.ts";
 export { RunnerClosedError, RunnerProtocolError, RunnerRpc, RunnerRpcError } from "./rpc.ts";

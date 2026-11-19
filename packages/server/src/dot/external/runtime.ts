@@ -29,6 +29,7 @@ import {
   type DotBrainItem,
   type DotBrainOpenResult,
   type DotBrainSession,
+  type DotBrainSummarizeInput,
   type DotCompaction,
   type DotMessage,
   type DotPauseReason,
@@ -1985,16 +1986,15 @@ export class ExternalDotRuntime {
     return true;
   }
 
-  private async summaryTurnStart(live: Live): Promise<SummaryTurn | null> {
+  private async summaryTurnStart(sessionId: string, costSource: CostSource | null): Promise<SummaryTurn | null> {
     const id = this.deps.ids.newId("dotTurn");
-    const costSource = live.result.costSource ?? null;
-    const out = await this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId: live.sessionId, dotTurnId: id, phase: "start", purpose: "compaction_summary", costSource }));
+    const out = await this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId, dotTurnId: id, phase: "start", purpose: "compaction_summary", costSource }));
     if (out.status === "rejected") {
       this.log("warn", `记录摘要那一轮被拒绝：${out.message}`);
       return null;
     }
-    const proxyCostAtStart = costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, live.sessionId) ?? 0) : null;
-    return { id, sessionId: live.sessionId, costSource, proxyCostAtStart };
+    const proxyCostAtStart = costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, sessionId) ?? 0) : null;
+    return { id, sessionId, costSource, proxyCostAtStart };
   }
 
   /** 摘要那一轮结束：一次模型请求；花费只有经代理的能记（结束时减开始时），别的来源驱动报不出这一次的用量。 */
@@ -2056,9 +2056,26 @@ export class ExternalDotRuntime {
         this.deps.timers.clearTimeout(timer);
       }
     }
-    if (this.handoverReason?.startsWith("恢复失败")) return none;
-    const live = await this.ensureOpen(dot, session).catch(() => null);
-    if (!live) return none;
+    // 谁来生成摘要（2.12 第 2 步）：旧会话开得了就用它；恢复失败（会话记录不在）时旧会话开不了，驱动能不开会话做一次性摘要的
+    // （Claude 的 oneshot.run，capabilities.summary 为 oneshot_runner）照样生成，同一个条目、同一份额度（4.10，场景 126）；别的不要摘要。
+    let summarize: (input: DotBrainSummarizeInput) => Promise<string>;
+    let costSource: CostSource | null;
+    if (this.handoverReason?.startsWith("恢复失败")) {
+      const old = session.brain;
+      const driver = this.deps.driver(old.kind);
+      if (!driver?.summarize || driver.capabilities.summary !== "oneshot_runner") return none;
+      const dirs = await this.deps.dirs(this.dotId, old.kind).catch(() => null);
+      if (!dirs) return none;
+      const input = { dotId: this.dotId, sessionId: session.id, model: old.model, effort: old.effort, dirs };
+      summarize = (s) => driver.summarize!(input, s);
+      // 花费来源照这个会话上最近一轮（同一个条目、同一种认证）。
+      costSource = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0]?.costSource ?? null;
+    } else {
+      const live = await this.ensureOpen(dot, session).catch(() => null);
+      if (!live) return none;
+      summarize = (s) => live.session.summarize(s);
+      costSource = live.result.costSource ?? null;
+    }
     const rows = this.sessionRows(session.id);
     const lim = usageLimits(settings, session);
     const budget = Math.max(4000, Math.floor((lim.limit ?? 128_000) * 0.5) - settings.compaction.reserveTokens);
@@ -2075,12 +2092,12 @@ export class ExternalDotRuntime {
     const prompt = buildSerializedPromptText(conversation, previousSummaryOf(rows, session.seedCount, session.nonce));
     const brain = session.brain;
     // 摘要那一次记一条轮次（purpose compaction_summary），记在旧会话上，算进这次压缩（2.12 第二层兜底第 2 步）。
-    const turn = await this.summaryTurnStart(live);
+    const turn = await this.summaryTurnStart(session.id, costSource);
     let timer: unknown = null;
     try {
       const r = await untilAborted(
         Promise.race([
-          live.session.summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
+          summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
           new Promise<string>((_, reject) => {
             timer = this.deps.timers.setTimeout(() => reject(new Error(`摘要超时（${settings.dotBrain.summaryTimeoutSec} 秒）`)), timeoutMs);
           }),
