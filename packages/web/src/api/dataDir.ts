@@ -150,11 +150,12 @@ export function useCancelRelocation() {
   });
 }
 
+/** 确认搬家：成功、失败都重拉 GET /system（409 invalid_state 是已经不用确认了，重拉后换页）。 */
 export function useConfirmMove() {
   const { api, queryClient } = useServices();
   return useMutation<{ moved: boolean; moveId: string | null }, Error, boolean>({
     mutationFn: (moved) => dataDirCalls.confirmMove(api, moved),
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: qk.system() });
       void queryClient.invalidateQueries({ queryKey: qk.dataDir() });
     },

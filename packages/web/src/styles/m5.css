@@ -184,3 +184,11 @@ dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
 .move-parts td code { margin-left: var(--sp-2); font-size: var(--fs-sm); }
 .move-parts td:last-child, .move-parts th:last-child { text-align: right; width: 120px; }
 .section > .notice { margin-top: var(--sp-3); }
+
+/* 确认搬家页（m5-spec 10.6） */
+.gate .confirm-move-card { max-width: 540px; }
+.confirm-move-choices { display: grid; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--border); margin-top: var(--sp-2); }
+.confirm-move-choice { display: grid; grid-template-columns: max-content 1fr; align-items: center; gap: var(--sp-3); }
+.gate .confirm-move-choice .btn { margin-top: 0; }
+.gate .notice p { margin: 0; color: inherit; }
+.gate .notice p + p { margin-top: var(--sp-1); }

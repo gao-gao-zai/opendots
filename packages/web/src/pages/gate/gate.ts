@@ -37,13 +37,16 @@ export function gateScreen(gate: Gate | undefined, readOnlyChosen: boolean): { s
 /** 关口没开时多久重拉一次 GET /system。 */
 export const GATE_POLL_MS = 1000;
 
-/** GET /system，关口没开时每秒重拉（服务重启、连不上的时候也接着拉，最后一次拿到的还在）。 */
+/** 你在确认搬家页选了"不是，退出 OpenDots"、服务已经退出：不再每秒重拉（只在这个标签页的内存里）。 */
+export const serviceExited = createStore(false);
+
+/** GET /system，关口没开时每秒重拉（服务重启、连不上的时候也接着拉，最后一次拿到的还在）。服务退出了就不拉。 */
 export function useGateSystem() {
   const { api } = useServices();
   return useQuery({
     queryKey: qk.system(),
     queryFn: () => api.get<SystemInfo>("/system"),
-    refetchInterval: (q) => ((gateOf(q.state.data) ?? "open") !== "open" ? GATE_POLL_MS : false),
+    refetchInterval: (q) => (!serviceExited.get() && (gateOf(q.state.data) ?? "open") !== "open" ? GATE_POLL_MS : false),
   });
 }
 
