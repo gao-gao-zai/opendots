@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import type { Paths } from "../types.ts";
@@ -116,9 +116,27 @@ function codexAuthFile(input: DenyReadInput): string {
   return join(codexHomeOf(input), "auth.json");
 }
 
+const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
+
+/**
+ * `<CODEX_HOME>` 顶层现有的 sqlite 库文件（m5-spec 3.1、D-312）：别的线程（含 Codex 上的 Dot）的对话文字在 `-wal` 里是明文（V50）。
+ * 库名里的数字跟着 Codex 版本变，所以按后缀现列，不写死；只列当时存在的普通文件（不存在的文件型条目在 Windows elevated 下会被建成目录）。
+ * 目录读不了（不存在、没权限）就当没有。
+ */
+export function codexSqliteFiles(codexHome: string): string[] {
+  try {
+    return readdirSync(codexHome, { withFileTypes: true })
+      .filter((d) => d.isFile() && CODEX_SQLITE_FILE.test(d.name))
+      .map((d) => join(codexHome, d.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 拒绝读取（D-134）：OpenDots 数据目录（worktree 除外）、主密钥文件（新位置和数据目录里的旧位置）、~/.ssh、Codex 的登录凭据和对话记录、其他 CLI 的凭据。
- * 不整个拒绝 ~/.codex，Codex 自己要用里面的辅助文件。每条标出是文件还是目录。
+ * 不整个拒绝 ~/.codex（D-312：你选了只拒绝对话记录文件），只拒绝 auth.json、sessions/、archived_sessions/ 和顶层现有的 sqlite 库。每条标出是文件还是目录。
  * 主密钥：
  * - 文件本身总是拒绝；数据目录里的旧位置只在它还存在时才列进来（不存在的文件型条目在 Windows 上会被补建成空文件）。
  * - OpenDots 专用的配置目录（默认位置所在的目录，含各数据目录的 keys/ 子目录、搬迁中途留下的临时文件）在主密钥就放在里面、
@@ -153,6 +171,8 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     // Codex 自己读写 rollout 不经沙箱，Agent 恢复会话不受影响（V50 核对）。
     dir(join(codexHomeOf(input), "sessions")),
     dir(join(codexHomeOf(input), "archived_sessions")),
+    // Codex 的 sqlite 库（D-312）：每次算清单时现列。CODEX_HOME 其余文件（config.toml、技能脚本）照旧可读，你没选整个拒绝。
+    ...codexSqliteFiles(codexHomeOf(input)).map(file),
     dir(join(h, ".aws")),
     dir(join(h, ".azure")),
     dir(join(h, ".config", "gcloud")),
@@ -189,7 +209,8 @@ function placeholderFor(file: string, input: DenyReadInput): string {
  * 旧位置的主密钥不建（建出来的空文件会被当成要迁移的旧密钥）。
  */
 export function denyReadFilesToCreate(input: DenyReadInput): { path: string; content: string }[] {
-  const skip = new Set([input.paths.masterKeyFile, legacyMasterKeyFile(input.paths.dataDir)]);
+  // Codex 的 sqlite 库也不建：列出来时它们就在，中途被删了再建一个空的 -wal、-shm 反而可能坏库（D-312）。
+  const skip = new Set([input.paths.masterKeyFile, legacyMasterKeyFile(input.paths.dataDir), ...codexSqliteFiles(codexHomeOf(input))]);
   return denyReadEntries(input)
     .filter((e) => e.kind === "file" && !skip.has(e.path))
     .map((e) => ({ path: e.path, content: placeholderFor(e.path, input) }));

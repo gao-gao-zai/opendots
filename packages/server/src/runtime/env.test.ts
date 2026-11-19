@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolvePaths } from "./basics.ts";
-import { agentEnvFrom, denyReadEntries, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, externalAgentEnv, withLoopbackNoProxy } from "./env.ts";
+import { agentEnvFrom, codexSqliteFiles, denyReadEntries, denyReadFilesToCreate, denyReadPaths, ensureFilesExist, externalAgentEnv, withLoopbackNoProxy } from "./env.ts";
 import { legacyMasterKeyFile } from "./master-key.ts";
 
 const HOST = {
@@ -165,6 +165,36 @@ describe("外部智能体（Claude、ACP）的环境变量白名单（m4-spec 9.
     expect(dflt).not.toContain(paths.worktreesDir);
     // 目录型的条目不进"要先建的文件"
     expect(denyReadFilesToCreate({ paths, home: "/home/me", codexHome: "/opt/codex-home" }).map((x) => x.path)).not.toContain(join("/opt/codex-home", "sessions"));
+  });
+
+  it("里程碑 5：拒绝读取加上 CODEX_HOME 顶层现有的 sqlite 库，按后缀现列，config.toml 不拒绝（D-312）", () => {
+    const codexHome = mkdtempSync(join(tmpdir(), "opendots-env-codex-"));
+    try {
+      for (const f of ["state_5.sqlite", "state_5.sqlite-wal", "state_5.sqlite-shm", "thread_history_1.sqlite-journal", "config.toml", "notes.sqlite.bak"]) {
+        writeFileSync(join(codexHome, f), "");
+      }
+      mkdirSync(join(codexHome, "dir.sqlite"));
+      const paths = resolvePaths("/data", "/keys/master.key");
+      const entries = denyReadEntries({ paths, home: "/home/me", codexHome });
+      for (const f of ["state_5.sqlite", "state_5.sqlite-wal", "state_5.sqlite-shm", "thread_history_1.sqlite-journal"]) {
+        expect(entries).toContainEqual({ path: join(codexHome, f), kind: "file" });
+      }
+      const listed = entries.map((e) => e.path);
+      expect(listed).not.toContain(join(codexHome, "config.toml"));
+      expect(listed).not.toContain(join(codexHome, "notes.sqlite.bak"));
+      expect(listed).not.toContain(join(codexHome, "dir.sqlite"));
+      expect(listed).not.toContain(codexHome);
+      // 现列：-wal 没了就不再列；库文件不进"要先建的文件"
+      rmSync(join(codexHome, "state_5.sqlite-wal"));
+      expect(denyReadPaths({ paths, home: "/home/me", codexHome })).not.toContain(join(codexHome, "state_5.sqlite-wal"));
+      const toCreate = denyReadFilesToCreate({ paths, home: "/home/me", codexHome }).map((x) => x.path);
+      expect(toCreate).not.toContain(join(codexHome, "state_5.sqlite"));
+      expect(toCreate).not.toContain(join(codexHome, "state_5.sqlite-shm"));
+      // 目录不存在时不报错
+      expect(codexSqliteFiles(join(codexHome, "missing"))).toEqual([]);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
   });
 
   it("里程碑 5：调用方另加的拒绝读取（extra）排在后面，重复的、空路径的去掉", () => {
