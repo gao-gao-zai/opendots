@@ -2,6 +2,8 @@
 // Dot 详情里的花费卡（m5-spec 6.1、6.4～6.6、6.8、11.2）：今天和本月的花费，按"它自己 / 信息搜集 / 它派出的 Agent"拆开，
 // 按来源列出（每种来源照实写怎么得到的，不把估算说成账单），设了的上限和进度条，单价未知的轮数；"今天放行"、"本月放行"。
 // 数都是服务端算的（GET /dots/:id/costs，求和只在 core/cost.ts），这里只显示。
+// 走订阅额度、登录方式不明的花费是 0：照"只显示它自己上报的用量"列出轮数和 token，外部大脑再写对方报的额度百分比（审查 SPEND-1）；
+// 按来源今天、本月都列（审查 SPEND-2）。
 import type { Dot } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { useDotCosts } from "../../api/costs.ts";
@@ -13,7 +15,19 @@ import { Tag } from "../../components/Status.tsx";
 import { ErrorBox, Fold, Loading } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { formatCost } from "../info/info.ts";
-import { COST_SOURCE_SHORT, capLineState, capLineTitle, capLineValue, capPercent, overCapButtons, partsText, unpricedText } from "./spend.ts";
+import {
+  COST_SOURCE_SHORT,
+  capLineState,
+  capLineTitle,
+  capLineValue,
+  capPercent,
+  overCapButtons,
+  partsText,
+  quotaText,
+  unmeteredUsageText,
+  unpricedText,
+} from "./spend.ts";
+import { friendlyTime } from "./time.ts";
 
 function PeriodStat({ title, p }: { title: string; p: PeriodCost }) {
   return (
@@ -25,19 +39,33 @@ function PeriodStat({ title, p }: { title: string; p: PeriodCost }) {
   );
 }
 
-/** 按来源的拆分（本月）：短名、金额，悬停看服务端写好的说法；下面一行把说法写全。 */
-function BySource({ p }: { p: PeriodCost }) {
-  if (!p.bySource.length) return null;
+/**
+ * 按来源的拆分（一个周期）：有花费的写短名、金额，悬停看"自己 / 信息搜集 / Agent"，下面一行把服务端写好的说法写全；
+ * 不计量的（订阅额度、登录方式不明）写轮数和 token。
+ */
+function BySource({ title, p }: { title: string; p: PeriodCost }) {
+  const usage = p.unmeteredUsage ?? [];
+  if (!p.bySource.length && !usage.length) return null;
   return (
-    <ul className="spend-sources">
-      {p.bySource.map((r) => (
-        <li key={r.source} title={partsText(r)}>
-          <span className="src">{COST_SOURCE_SHORT[r.source]}</span>
-          <span className="amt">{formatCost(r.totalUsd)}</span>
-          <span className="lab">{r.label}</span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <div className="spend-sources-title muted small">{title}按来源</div>
+      <ul className="spend-sources">
+        {p.bySource.map((r) => (
+          <li key={r.source} title={partsText(r)}>
+            <span className="src">{COST_SOURCE_SHORT[r.source]}</span>
+            <span className="amt">{formatCost(r.totalUsd)}</span>
+            <span className="lab">{r.label}</span>
+          </li>
+        ))}
+        {usage.map((r) => (
+          <li key={r.source} title={r.label}>
+            <span className="src">{COST_SOURCE_SHORT[r.source]}</span>
+            <span className="amt">不计费</span>
+            <span className="lab">{unmeteredUsageText(r)}</span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -108,6 +136,7 @@ function OverCap({ c, dot }: { c: DotCosts; dot: Dot }) {
 }
 
 function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
+  const quota = quotaText(c.quota, (iso) => friendlyTime(iso));
   const unpricedToday = unpricedText(c.today.unpricedAgentTurns, "today");
   const unpricedMonth = unpricedText(c.month.unpricedAgentTurns, "month");
   return (
@@ -117,9 +146,13 @@ function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
         <PeriodStat title="本月" p={c.month} />
       </div>
       {!c.metered && (
-        <p className="cv-hint">这个 Dot 的大脑走订阅额度或登录方式不明：它自己的对话不计入花费，上限对它不生效；上面只有它的信息搜集和有计量的 Agent。</p>
+        <p className="cv-hint">
+          这个 Dot 的大脑走订阅额度或登录方式不明：它自己的对话不计入花费，上限对它不生效；上面的金额只有它的信息搜集和有计量的 Agent，它自己用了多少 token 在下面按来源列出。
+        </p>
       )}
-      <BySource p={c.month} />
+      {quota && <p className="cv-hint spend-quota">{quota}（对方 {friendlyTime(c.quota!.at)} 报的）</p>}
+      <BySource title="今天" p={c.today} />
+      <BySource title="本月" p={c.month} />
       {(unpricedMonth ?? unpricedToday) && <p className="cv-hint spend-unpriced">{unpricedMonth ?? unpricedToday}</p>}
       <Caps c={c} />
       <OverCap c={c} dot={dot} />

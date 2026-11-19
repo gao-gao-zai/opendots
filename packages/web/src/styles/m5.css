@@ -74,6 +74,8 @@
 .spend-sources .src { color: var(--text); }
 .spend-sources .amt { font-variant-numeric: tabular-nums; color: var(--text); }
 .spend-sources .lab { color: var(--text-3); overflow-wrap: anywhere; }
+.spend-sources-title { margin-top: var(--sp-3); }
+.spend-sources-title + .spend-sources { margin-top: 4px; }
 .spend-caps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
 .spend-cap-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .spend-cap-head .t { color: var(--text-2); }

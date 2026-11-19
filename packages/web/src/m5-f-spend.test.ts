@@ -27,7 +27,8 @@ describe("一轮 Agent 的花费（m5-spec 6.2、6.8、6.9）", () => {
     expect(spendText(agentSpend())).toBe("$0.42（代理估算）");
     expect(spendText(agentSpend({ unpricedModels: ["kimi-k3"] }))).toBe("$0.42（代理估算），另有 kimi-k3 单价未知、没算进去");
     expect(spendText(agentSpend({ costUsd: null, unpricedModels: ["kimi-k3"] }))).toBe("单价未知（kimi-k3）");
-    expect(spendText(agentSpend({ costUsd: null, source: "unmetered" }))).toBe("走订阅额度，不计入花费");
+    // 不计量的直接写这一轮的 token（审查 SPEND-1）
+    expect(spendText(agentSpend({ costUsd: null, source: "unmetered" }))).toBe("走订阅额度，不计入花费 · 54k token");
   });
 
   it("悬停写来源的说法、请求和 token、模型、单价", () => {

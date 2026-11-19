@@ -51,6 +51,33 @@ describe("GET /dots/:id/costs", () => {
   });
 });
 
+describe("GET /dots/:id/costs 的不计量用量和额度（审查 SPEND-1）", () => {
+  it("订阅额度、登录方式不明的按来源列轮数和 token（Dot 自己的和它派出的 Agent 一起算）；外部大脑带上对方报的额度百分比", async () => {
+    const h = await makeHarness();
+    put(h, (d) => {
+      d.put("agentRuntimes", fx.agentRuntime({ id: CLAUDE_RUNTIME_ID, kind: "claude", name: "Claude", source: "builtin", launch: null, claude: { auth: "subscription" } }));
+      d.put("dots", fx.dot({ id: "dot_s", model: null, brain: { kind: "claude", runtimeId: CLAUDE_RUNTIME_ID } as never }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_s1", dotId: "dot_s", startedAt: NOW, costUsd: 0, costSource: "unmetered", inputTokens: 1200, outputTokens: 300 }));
+      d.put("dotTurns", fx.dotTurn({ id: "dtn_s2", dotId: "dot_s", startedAt: NOW, costUsd: 0, costSource: "unmetered", inputTokens: 800, outputTokens: null }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_s1", agentId: "ag_s", dotId: "dot_s", startedAt: NOW, spend: { ...spend(null, "unmetered"), inputTokens: 50, outputTokens: 5 } }));
+      d.put("agentTurns", fx.agentTurn({ id: "atn_s2", agentId: "ag_u", dotId: "dot_s", startedAt: NOW, spend: { ...spend(null, "unknown_auth"), inputTokens: 70, outputTokens: 7 } }));
+      d.put("accounts", fx.account({ id: "acc:claude", runtimeId: CLAUDE_RUNTIME_ID, lastSnapshot: { usedPercent: 42, resetsAt: "2026-11-16T00:00:00.000Z", at: NOW, raw: null } }));
+    });
+    const body = (await (await h.request("GET", "/api/v1/dots/dot_s/costs")).json()) as Record<string, any>;
+    expect(body.today.totalUsd).toBe(0);
+    expect(body.today.unmeteredUsage).toEqual([
+      { source: "unmetered", label: "走订阅额度，不计入花费", selfTurns: 2, agentTurns: 1, inputTokens: 2050, outputTokens: 305 },
+      { source: "unknown_auth", label: "登录方式不明，花费没有计入", selfTurns: 0, agentTurns: 1, inputTokens: 70, outputTokens: 7 },
+    ]);
+    expect(body.quota).toEqual({ usedPercent: 42, resetsAt: "2026-11-16T00:00:00.000Z", at: NOW });
+    // API 大脑没有额度；没有不计量的轮次时是空的
+    const api = await withCosts();
+    const plain = (await (await api.request("GET", "/api/v1/dots/dot_2/costs")).json()) as Record<string, any>;
+    expect(plain.quota).toBeNull();
+    expect(plain.today.unmeteredUsage).toEqual([]);
+  });
+});
+
 describe("GET /work-orders/:id 的花费（审查 WO-1）", () => {
   it("平台算好的合计：这张单下的 Agent 轮次（含中途转走的 Agent 在这里跑的）加信息搜集，不含 Dot 自己的对话", async () => {
     const h = await makeHarness();
