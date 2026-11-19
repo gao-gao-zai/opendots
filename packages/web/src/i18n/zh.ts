@@ -55,7 +55,8 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
   user: "你暂停的",
   runaway_tool_calls: "失控保护：这一批的工具调用次数到了上限",
   runaway_model_requests: "失控保护：这一批的模型请求次数到了上限",
-  daily_cost: "失控保护：今天的花费到了上限",
+  // 三种花费上限一个叫法（审查 DOT-5）：日上限沿用失控保护的设置项，但对你来说就是"今天的花费上限"
+  daily_cost: "今天的花费到了上限",
   // 里程碑 5（m5-spec 6.5、2.14、2.15）
   monthly_cost: "这个月的花费到了上限",
   total_cost: "平台总的花费到了上限",

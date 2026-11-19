@@ -5,7 +5,8 @@
 import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useDot, useDotCompactions, useDotSessions, useMemories } from "../../api/queries.ts";
+import { useDotCosts } from "../../api/costs.ts";
+import { useDot, useDotCompactions, useDotSessions, useMemories, useNotifications, useSettings } from "../../api/queries.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
 import { DotStateBadge } from "../../components/DotState.tsx";
@@ -14,7 +15,7 @@ import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
 import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { dotPauseReason, dotRole, label } from "../../i18n/zh.ts";
+import { dotRole } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { BrainCard } from "./BrainCard.tsx";
@@ -26,7 +27,8 @@ import { DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { CompactionRecords, DotSchedules } from "./DotExtras.tsx";
 import { DotSidePanel } from "./DotSidePanel.tsx";
 import { SpendCard } from "./SpendCard.tsx";
-import { overCapForPause } from "./spend.ts";
+import { pauseBanner } from "./pauseBanner.ts";
+import { isCostPause, overCapForPause } from "./spend.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { entityClickHandler } from "./drawer/entityLinks.ts";
@@ -100,6 +102,28 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   const compacting = d.compacting || activeCompaction(compactions.data?.items ?? []) !== null;
   const locked = c.busy || d.rotating || compacting;
   const lockedWhy = d.rotating ? "正在换会话" : compacting ? "正在压缩" : undefined;
+  // 暂停横幅按原因写下一步（审查 DOT-5）：花费上限要花了多少、上限多少（服务端算好的），自带工具要那条通知写的工具种类
+  const paused = d.status === "paused";
+  const costs = useDotCosts(d.id, { enabled: paused && isCostPause(d.pauseReason) });
+  const settings = useSettings();
+  const unread = useNotifications("unread");
+  const builtinNotice =
+    paused && d.pauseReason === "builtin_tool"
+      ? ([...(unread.data?.items ?? [])].filter((n) => n.kind === "dot_builtin_tool" && n.dotId === d.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.body ?? null)
+      : null;
+  const brain = brainOfDot(d);
+  const pause = paused
+    ? pauseBanner({
+        reason: d.pauseReason,
+        pausedPeriod: d.pausedPeriod,
+        pausedUntil: d.pausedUntil,
+        brainKind: brain.kind,
+        caps: costs.data?.caps ?? null,
+        autoResume: settings.data?.budget.autoResume ?? null,
+        compacting,
+        builtinNotice,
+      })
+    : null;
   const chief = d.role === "chief";
 
   const menu: MenuEntry[] = [
@@ -134,16 +158,31 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
 
   const banner = (
     <>
-      {d.status === "paused" && (
+      {pause && (
         <div className="notice cv-bar">
-          <span className="grow">已暂停{d.pauseReason ? `：${label(dotPauseReason, d.pauseReason)}` : ""}</span>
+          <span className="grow">{pause.text}</span>
           {/* 因花费上限暂停的（m5-spec 6.6）：放行这个周期；恢复也行，但下一次请求前查到还在上限就再暂停 */}
           {overCap && (
             <Button size="sm" variant="primary" disabled={c.busy || over.isPending} onClick={() => over.mutate(overCap)}>
               {overCap === "daily" ? "今天放行" : "本月放行"}
             </Button>
           )}
-          <Button size="sm" variant={overCap ? undefined : "primary"} disabled={c.busy} onClick={c.resume}>
+          {pause.link === "dotCap" && (
+            <ButtonLink size="sm" href={links.settings("dots", d.id)}>
+              改上限
+            </ButtonLink>
+          )}
+          {pause.link === "totalCap" && (
+            <ButtonLink size="sm" href={links.settings("budget")}>
+              改上限
+            </ButtonLink>
+          )}
+          {pause.link === "runtime" && brain.kind !== "api" && (
+            <ButtonLink size="sm" href={links.settings("runtimes", brain.runtimeId)}>
+              去外部智能体核对
+            </ButtonLink>
+          )}
+          <Button size="sm" variant={pause.resumePrimary && !overCap ? "primary" : undefined} disabled={c.busy} onClick={c.resume}>
             恢复
           </Button>
         </div>

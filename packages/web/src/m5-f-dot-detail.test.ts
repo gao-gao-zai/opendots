@@ -29,6 +29,8 @@ import {
   compactionRecordSub,
 } from "./pages/dots/compaction.ts";
 import { DotHeader } from "./pages/dots/DotHeader.tsx";
+import { pauseBanner } from "./pages/dots/pauseBanner.ts";
+import type { PauseBannerInput } from "./pages/dots/pauseBanner.ts";
 import { dotSession } from "./test/m2-f-fixtures.ts";
 import { CompactionRecords, DotSchedules } from "./pages/dots/DotExtras.tsx";
 import { SpendCard } from "./pages/dots/SpendCard.tsx";
@@ -329,5 +331,43 @@ describe("外部大脑的压缩说法和用量（审查 DOT-1、DOT-4、DOT-8）
     expect(out).toContain("上下文 60k / 触发点 134k");
     expect(out).toContain("45%");
     expect(out).not.toContain("没有上下文窗口信息");
+  });
+});
+
+describe("暂停横幅按原因写下一步（审查 DOT-5）", () => {
+  const base: PauseBannerInput = { reason: "user", pausedPeriod: null, pausedUntil: null, brainKind: "codex", caps: null, autoResume: true, compacting: false, builtinNotice: null };
+  const cap = { scope: "dot" as const, periodKind: "daily" as const, period: "2026-11-19", limitUsd: 5, spentUsd: 5.2, overridden: false, reached: true, warned: true };
+
+  it("花费上限：花了多少 / 上限多少，放行或调高上限再恢复，直接恢复会再暂停，明天自动恢复；压缩停在半路的放行后接着压缩", () => {
+    const b = pauseBanner({ ...base, reason: "daily_cost", pausedPeriod: "2026-11-19", caps: [cap], compacting: true });
+    expect(b.text).toContain("今天的花费到了上限（$5.20 / $5.00）");
+    expect(b.text).not.toContain("失控保护");
+    expect(b.text).toContain("“今天放行”，或者把上限调高后再恢复");
+    expect(b.text).toContain("还在上限会再暂停");
+    expect(b.text).toContain("明天 0 点自动恢复");
+    expect(b.text).toContain("接着压缩");
+    expect(b).toMatchObject({ resumePrimary: false, link: "dotCap" });
+    const month = pauseBanner({ ...base, reason: "total_cost", pausedPeriod: "2026-11", autoResume: false, caps: [{ ...cap, scope: "total", periodKind: "monthly", period: "2026-11" }] });
+    expect(month.text).toContain("“本月放行”");
+    expect(month.text).toContain("关了自动恢复");
+    expect(month.link).toBe("totalCap");
+  });
+
+  it("额度用完：写哪个大脑、预计什么时候自动恢复，恢复不是主按钮；没有时间的写额度恢复后点恢复", () => {
+    const b = pauseBanner({ ...base, reason: "account_limit", pausedUntil: "2026-11-19T08:00:00.000Z" });
+    expect(b.text).toContain("Codex 的额度用完了");
+    expect(b.text).toContain("自动恢复，不用点恢复");
+    expect(b.resumePrimary).toBe(false);
+    const open = pauseBanner({ ...base, reason: "account_limit", brainKind: "claude" });
+    expect(open.text).toContain("Claude 的额度用完了。额度恢复后点“恢复”");
+    expect(open.resumePrimary).toBe(true);
+  });
+
+  it("自带工具：照通知写是哪种工具，给去外部智能体重新核对", () => {
+    const b = pauseBanner({ ...base, reason: "builtin_tool", builtinNotice: "Codex 自带的 commandExecution 工具被调用了，说明自带工具没有关干净。" });
+    expect(b.text).toContain("commandExecution");
+    expect(b.text).toContain("重新核对这个条目");
+    expect(b.link).toBe("runtime");
+    expect(pauseBanner({ ...base, reason: "builtin_tool" }).text).toContain("Codex 自带的工具被调用了");
   });
 });
