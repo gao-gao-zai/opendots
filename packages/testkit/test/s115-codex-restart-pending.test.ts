@@ -167,8 +167,7 @@ test("115 平台重启：pending 投递 → 起进程、恢复线程带新凭据
   }
 });
 
-test.fails("115 平台重启后，下一批开头有补说明：重启前执行了、结果没送到大脑的 work_order_open", async () => {
-  // 产品缺陷：重启后补说明未实现（A 块在补）
+test("115 平台重启后，下一批开头有补说明：重启前执行了、结果没送到大脑的 work_order_open", async () => {
   const r = await crashWithPending();
   try {
     expect(r.turnB.text).toContain("下面这些操作平台已经执行了");
