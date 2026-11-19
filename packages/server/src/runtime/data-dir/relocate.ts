@@ -54,6 +54,7 @@ export interface RelocateDeps {
   /** 新服务的主密钥文件。 */
   newMasterKeyFile: string;
   requestRestart(req: RestartRequestLike): void;
+  /** 要复制的普通文件一共多少字节（不含数据库和跳过的，copy.ts 的 copyTotalBytes），进度用。 */
   totalBytes: number;
   signal: AbortSignal;
   onPhase?(phase: RelocationPhase): void;

@@ -122,6 +122,23 @@ function pausedApp(e: Env, A: string) {
 }
 
 describe("review E2 http", { timeout: 30_000 }, () => {
+  it("progress: once everything is copied, copiedBytes reaches the total (the database counts too)", async () => {
+    const e = env();
+    const A = join(e.root, "a");
+    const B = join(e.root, "b");
+    const { a, release, atCopy } = pausedApp(e, A);
+    await a.start();
+    const cookie = await pair(a);
+    const r = await call(a, "POST", "/api/v1/data-dir/relocate", { cookie, body: { target: B } });
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    await atCopy; // 复制已经做完（数据库 backup() 和所有文件），还没开始核对
+    const v = await call(a, "GET", "/api/v1/data-dir", { cookie });
+    release();
+    const rel = v.json.relocation;
+    expect(rel.phase).toBe("copying");
+    expect(rel.copiedBytes / rel.totalBytes).toBeGreaterThan(0.9);
+  });
+
   it("step 0 of another OpenDots start (same config dir, its own OPENDOTS_DATA_DIR) must not tear down a move that is still running", async () => {
     const e = env();
     const A = join(e.root, "a");

@@ -17,6 +17,14 @@ import { MOVED_TO_FILE, pathFor, RELOCATING_FILE } from "./location.ts";
 export const SKIP_TOP: ReadonlySet<string> = new Set(["instance.lock", "instance.lock-journal", "instance.lock-wal", "instance.lock-shm", "instance.json", "opendots.db", "opendots.db-wal", "opendots.db-shm", "opendots.db-journal", MOVED_TO_FILE, RELOCATING_FILE, "logs"]);
 export const DB_FILE = "opendots.db";
 
+/**
+ * 按 measureDataDir 量出的各部分，算要复制的普通文件一共多少字节：去掉顶层跳过的（数据库连同 -wal、-shm，
+ * 实例锁，logs/ 这类）。数据库另外按 backup() 出来的大小算（审查 E2-HTTP-3）。
+ */
+export function copyTotalBytes(parts: readonly { name: string; bytes: number }[]): number {
+  return parts.filter((p) => !SKIP_TOP.has(p.name)).reduce((n, p) => n + p.bytes, 0);
+}
+
 export type EntryType = "file" | "dir" | "symlink";
 
 export interface CopyEntry {
@@ -38,6 +46,9 @@ export interface CopyResult {
   /** 跳过的套接字、管道这类。 */
   skipped: { rel: string; reason: string }[];
   db: { maxSequence: number; count: number };
+  /** backup() 出来的数据库文件的字节数。 */
+  dbBytes: number;
+  /** 复制了多少字节：数据库加上所有普通文件（进度、核对的总数用它）。 */
   copiedBytes: number;
 }
 
@@ -65,6 +76,10 @@ export interface CopyInput {
   backup(db: DatabaseSync, dest: string): Promise<unknown>;
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
+  /**
+   * 要复制的普通文件一共多少字节（不含数据库、logs/ 和别的跳过的，见 copyTotalBytes）。
+   * 进度的总数是它加上 backup() 出来的数据库的实际大小（审查 E2-HTTP-3）。
+   */
   totalBytes?: number;
   onProgress?(p: CopyProgress): void;
   /** 每往目标里建好一样东西（目录、文件、符号链接、数据库）就调一次：失败时只删这些（审查 E2-R3）。 */
@@ -162,8 +177,8 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
   const entries: CopyEntry[] = [];
   const skipped: { rel: string; reason: string }[] = [];
   let copied = 0;
-  const total = input.totalBytes ?? 0;
-  const progress = () => input.onProgress?.({ phase: "copying", copiedBytes: copied, totalBytes: total });
+  let total = input.totalBytes ?? 0;
+  const progress = () => input.onProgress?.({ phase: "copying", copiedBytes: copied, totalBytes: Math.max(total, copied) });
   const checkCancel = () => {
     if (input.signal?.aborted) throw new RelocationCancelled();
   };
@@ -173,6 +188,10 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
   checkCancel();
   input.onCreated?.(DB_FILE, "file");
   await input.backup(input.db, m.join(input.to, DB_FILE));
+  // 数据库一般占数据目录的大头：按 backup() 出来的实际大小算进进度（审查 E2-HTTP-3）
+  const dbBytes = (await stat(m.join(input.to, DB_FILE))).size;
+  copied += dbBytes;
+  total += dbBytes;
   progress();
 
   const walk = async (rel: string): Promise<void> => {
@@ -257,7 +276,7 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
   await walk("");
   // 根目录：数据库、顶层的目录和文件
   if (await syncDir(input.to, platform)) input.hooks?.onFsync?.(input.to);
-  return { entries, skipped, db, copiedBytes: copied };
+  return { entries, skipped, db, dbBytes, copiedBytes: copied };
 }
 
 export interface VerifyInput {
@@ -359,6 +378,9 @@ export async function verifyCopy(input: VerifyInput): Promise<void> {
   } catch (e) {
     problems.push(`新目录的数据库打不开：${(e as Error).message}`);
   }
+  // 数据库查完也算进核对的进度（总数是复制的字节数，含数据库）
+  done += input.result.dbBytes;
+  input.onProgress?.({ phase: "verifying", copiedBytes: done, totalBytes: total });
 
   // 4. 每个没删除的 worktree 在新位置跑一次 git status（能发现 git 不认目录所有者这类问题）
   for (const wt of input.worktrees ?? []) {

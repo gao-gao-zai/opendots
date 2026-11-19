@@ -23,7 +23,7 @@ import type { GateController } from "../gate.ts";
 import { acquireInstanceLock, InstanceLockedError } from "../instance-lock.ts";
 import { checkTarget, measureDataDir, type CheckResult, type DataDirSizes } from "./check.ts";
 import { removeTree } from "./cleanup.ts";
-import type { CopyProgress } from "./copy.ts";
+import { copyTotalBytes, DB_FILE, type CopyProgress } from "./copy.ts";
 import { placeKeyCopy, removeKeyCopy } from "./keys.ts";
 import { isInsidePath, MOVED_TO_FILE, pathFor, readMovedTo, samePath, writeFileAtomic, writeMovedTo, type DataDirSource } from "./location.ts";
 import { listRecords, unfinishedRecords, updateRecord, type RelocationRecord } from "./records.ts";
@@ -498,13 +498,17 @@ export class DataDirService {
     const to = pathFor(platform).resolve(result.target);
     const from = paths.dataDir;
     const controller = new AbortController();
+    // 进度的总数（审查 E2-HTTP-3）：要复制的普通文件（不含 logs/ 和别的跳过的），加上数据库。数据库先按现在的大小估，
+    // backup() 完换成实际大小
+    const filesBytes = copyTotalBytes(result.sizes.parts);
+    const dbEstimate = result.sizes.parts.find((p) => p.name === DB_FILE)?.bytes ?? 0;
     const run: RunningMove = {
       moveId,
       from,
       to,
       phase: "quiescing",
       copiedBytes: 0,
-      totalBytes: result.sizes.total,
+      totalBytes: filesBytes + dbEstimate,
       error: null,
       startedAt: clock.now(),
       controller,
@@ -533,7 +537,7 @@ export class DataDirService {
       masterKey: ctx.masterKeyFromEnv ? null : { from: paths.masterKeyFile, to: ctx.masterKeyFileFor(to) },
       newMasterKeyFile: ctx.masterKeyFromEnv ? paths.masterKeyFile : ctx.masterKeyFileFor(to),
       requestRestart: (req) => app.requestRestart(req),
-      totalBytes: result.sizes.total,
+      totalBytes: filesBytes,
       signal: controller.signal,
       onPhase: (p) => {
         run.phase = p;
