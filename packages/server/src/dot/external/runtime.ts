@@ -109,6 +109,8 @@ export function toolLockFailure(text: string | null | undefined): { code: string
 
 /** 启动时还没结束的轮次记 aborted 的说法（核心的启动对齐记"平台重启"，两者都以"平台重启"开头）。 */
 const RESTART_TURN_TEXT = "平台重启，这一轮没有做完";
+/** 被打断、恢复后要送"上一轮被重启打断"的那一轮的 errorMessage 开头（4.10）：平台重启（核心的启动对齐、启动时记的），大脑进程意外退出。 */
+const INTERRUPTED_TURN_PREFIXES = ["平台重启", "大脑进程退出"] as const;
 
 /** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
 export const NO_SUMMARY_TEXT = "上一个会话没能生成摘要。下面的状态板、记忆索引就是现在的情况；需要的细节可以用查询工具再查。";
@@ -245,6 +247,8 @@ interface InFlightBatch {
    * 给下一轮的（插话被拒以后改开的新一轮）不动（场景 109c、111b 的重复发送）。deliver 收下时填。
    */
   forTurn: number;
+  /** 带了"上一轮被重启打断"（4.10）：确认送达后才算送过（送达前进程又没了的，重起后再送）。 */
+  notice?: boolean;
 }
 
 /** 开着的大脑会话。 */
@@ -710,21 +714,26 @@ export class ExternalDotRuntime {
     for (const t of this.deps.store.find("dotTurns", { sessionId: session.id, endedAt: null })) {
       await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: RESTART_TURN_TEXT, purpose: t.purpose }));
     }
-    // Claude 恢复后不接着做被打断的那一轮（4.10）：这个会话最近的一轮是被平台重启打断的一批（核心的启动对齐或上面记的 aborted），
-    // 而且那一轮的输入已经确认送达（这一轮开始以后记下了 user 消息）：不重发，恢复后送一条"上一轮被重启打断"的平台通知。
-    // 没确认的批（投递还在 pending）照样原样重发。通知那一轮又被重启打断的，下次启动再送一次。
-    if (session.brain.kind === "claude") {
-      const last = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
-      if (last && last.purpose === "batch" && last.errorKind === "aborted" && last.errorMessage?.startsWith("平台重启") === true) {
-        const since = Date.parse(last.startedAt);
-        if (this.sessionRows(session.id).some((r) => r.role === "user" && !r.excluded && Date.parse(r.createdAt) >= since)) this.interruptedNotice = session.id;
-      }
-    }
+    if (this.interruptedTurnLeft(session)) this.interruptedNotice = session.id;
     // 中断后补说明（2.10）：上一轮（连着的没正常结束的轮次）时间段里执行过、对话记录里没有结果的命令，下一批的第一项带上。
     const turns = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 50 });
     const since = missedWindowStart(turns);
     if (since !== null) this.noteMissed(session.id, since);
     if (session.usage?.quality === "exact") await this.submitEstimate(session, null);
+  }
+
+  /**
+   * Claude 恢复后不接着做被打断的那一轮（4.10）：这个会话最近的一轮是被打断的一批（平台重启：核心的启动对齐或启动时记的 aborted；
+   * 大脑进程意外退出，2.14），而且那一轮的输入已经确认送达（这一轮开始以后记下了 user 消息）：不重发，恢复后送一条
+   * "上一轮被重启打断"的平台通知。没确认的批（投递还在 pending）照样原样重发。通知那一轮又被打断的，恢复后再送一次。
+   */
+  private interruptedTurnLeft(session: DotSession): boolean {
+    if (session.brain.kind !== "claude") return false;
+    const last = this.deps.store.find("dotTurns", { sessionId: session.id }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+    if (!last || last.purpose !== "batch" || last.errorKind !== "aborted") return false;
+    if (!INTERRUPTED_TURN_PREFIXES.some((p) => last.errorMessage?.startsWith(p) === true)) return false;
+    const since = Date.parse(last.startedAt);
+    return this.sessionRows(session.id).some((r) => r.role === "user" && !r.excluded && Date.parse(r.createdAt) >= since);
   }
 
   // ================= 发批（m5-spec 2.8） =================
@@ -848,13 +857,11 @@ export class ExternalDotRuntime {
     for (const id of deliveryIds) this.inFlight.add(id);
     if (board) this.takenBoard = board;
     if (mode === "turn") this.nextPurpose = "batch";
-    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0 };
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0, notice };
     const ok = await this.deliverText(live, entry, mode);
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
       if (this.takenBoard === board) this.takenBoard = null;
-    } else if (notice) {
-      this.interruptedNotice = null;
     }
   }
 
@@ -1288,6 +1295,7 @@ export class ExternalDotRuntime {
       this.missed = calls.length > 0 ? { sessionId: live.sessionId, calls } : null;
     }
     if (b.flushOf && this.flush?.compactionId === b.flushOf) this.flush.fromOrdinal = ordinal;
+    if (b.notice === true && this.interruptedNotice === live.sessionId) this.interruptedNotice = null;
     // 一批投递送进上下文：每批的计数清零（D-157）。接替会话时接着计（新会话的批照常清零）。
     if (b.deliveryIds.length > 0) this.resetBatch();
   }
@@ -1630,7 +1638,10 @@ export class ExternalDotRuntime {
     // 留下了补说明的：重起后没有投递也单独开一轮送过去（resumeMissed）。
     const missedLeft = this.missed?.sessionId === session.id;
     if (missedLeft) this.resumeMissed = session.id;
-    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || missedLeft || session.reseedPending !== null;
+    // Claude 被打断的那一轮输入已经确认送达（4.10）：重起恢复后送"上一轮被重启打断"，让它接着处理（没有别的活也要重起）。
+    if (this.interruptedTurnLeft(session)) this.interruptedNotice = session.id;
+    const noticeLeft = this.interruptedNotice === session.id;
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || missedLeft || noticeLeft || session.reseedPending !== null;
     if (hasWork) this.scheduleRetry(session, `大脑进程意外退出：${reason ?? "原因不明"}`);
   }
 
