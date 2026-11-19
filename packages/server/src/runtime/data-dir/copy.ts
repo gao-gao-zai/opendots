@@ -194,11 +194,12 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
       }
       const base = { rel: childRel, type, size: type === "dir" ? 0 : st.size, mode: st.mode & 0o7777, mtimeMs: st.mtimeMs };
       if (type === "dir") {
-        await mkdir(d, { mode: st.mode & 0o7777 });
+        // 先按 0700 建（自己能写），里面的东西复制完再改成源目录的权限：源目录是只读的（0555，比如 Go 的模块缓存）时，
+        // 按最终权限建就写不进去（不是 root 的用户，审查 E2-R5）。建的时候也受 umask 影响，所以总要再设一次
+        await mkdir(d, { mode: 0o700 });
         input.onCreated?.(childRel, "dir");
         entries.push(base);
         await walk(childRel);
-        // 目录的权限位在里面写完以后再设一次（建的时候受 umask 影响）
         if (platform !== "win32") await chmod(d, st.mode & 0o7777);
         if (await syncDir(d, platform)) input.hooks?.onFsync?.(d);
         continue;

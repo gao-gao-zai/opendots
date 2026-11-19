@@ -215,3 +215,55 @@ export function describeRemoval(r: RemoveCopyResult, to: string, createdDir: boo
   if (createdDir) return "新目录已经删掉";
   return `复制进新目录 ${to} 的东西已经删掉（目录是你事先建的，留着）`;
 }
+
+/**
+ * 递归删除整个目录（10.7 删旧目录），删不掉的收集起来。只读的目录先改成自己能写再删里面的东西（审查 E2-R5）；
+ * Windows 上 git 的包文件是只读的：删不掉先改成可写再删。
+ */
+export function removeTree(p: string, failures: string[], opts: { platform?: NodeJS.Platform; beforeRemove?(path: string): void } = {}): void {
+  const platform = opts.platform ?? process.platform;
+  const m = pathFor(platform);
+  let st;
+  try {
+    st = lstatSync(p);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") failures.push(p);
+    return;
+  }
+  if (st.isDirectory()) {
+    makeWritable(p, platform);
+    let names: string[];
+    try {
+      names = readdirSync(p);
+    } catch {
+      failures.push(p);
+      return;
+    }
+    const before = failures.length;
+    for (const n of names) removeTree(m.join(p, n), failures, opts);
+    if (failures.length > before) return;
+    try {
+      opts.beforeRemove?.(p);
+      rmdirSync(p);
+    } catch {
+      failures.push(p);
+    }
+    return;
+  }
+  try {
+    opts.beforeRemove?.(p);
+    unlinkSync(p);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES") {
+      try {
+        chmodSync(p, 0o666);
+        unlinkSync(p);
+        return;
+      } catch {
+        // 落到下面
+      }
+    }
+    failures.push(p);
+  }
+}

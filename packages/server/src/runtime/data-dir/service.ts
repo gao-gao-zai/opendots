@@ -8,7 +8,7 @@
 // - denyReadExtra()：还在的旧目录（带 MOVED-TO.json）整个拒绝读取（10.5 第 8 点）。
 // 没给 DataDirContext（测试里直接建服务）时这些都不做，搬家也不能用。
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { ID_PREFIX, type Command, type CommandOutcome, type DataDirState, type ErrorCode, type Workspace } from "@opendots/contracts";
 import { relocatePath } from "@opendots/core";
@@ -22,6 +22,7 @@ import type { DenyReadEntry } from "../env.ts";
 import type { GateController } from "../gate.ts";
 import { acquireInstanceLock, InstanceLockedError } from "../instance-lock.ts";
 import { checkTarget, measureDataDir, type CheckResult, type DataDirSizes } from "./check.ts";
+import { removeTree } from "./cleanup.ts";
 import type { CopyProgress } from "./copy.ts";
 import { placeKeyCopy } from "./keys.ts";
 import { isInsidePath, MOVED_TO_FILE, pathFor, readMovedTo, samePath, writeFileAtomic, writeMovedTo, type DataDirSource } from "./location.ts";
@@ -143,50 +144,6 @@ function sameFile(a: string, b: string): boolean {
     return realpathSync.native(a) === realpathSync.native(b);
   } catch (e) {
     return (e as NodeJS.ErrnoException).code !== "ENOENT";
-  }
-}
-
-/** 递归删除，删不掉的收集起来（Windows 上 git 的包文件是只读的：先改成可写再删）。 */
-function removeTree(p: string, failures: string[]): void {
-  let st;
-  try {
-    st = lstatSync(p);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") failures.push(p);
-    return;
-  }
-  if (st.isDirectory()) {
-    let names: string[];
-    try {
-      names = readdirSync(p);
-    } catch {
-      failures.push(p);
-      return;
-    }
-    const before = failures.length;
-    for (const n of names) removeTree(join(p, n), failures);
-    if (failures.length > before) return;
-    try {
-      rmdirSync(p);
-    } catch {
-      failures.push(p);
-    }
-    return;
-  }
-  try {
-    unlinkSync(p);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "EPERM" || code === "EACCES") {
-      try {
-        chmodSync(p, 0o666);
-        unlinkSync(p);
-        return;
-      } catch {
-        // 落到下面
-      }
-    }
-    failures.push(p);
   }
 }
 
@@ -665,7 +622,7 @@ export class DataDirService {
         if (e instanceof InstanceLockedError) throw new DataDirError("conflict", `有别的 OpenDots 正在用旧目录 ${old}，没有删`);
         throw e;
       }
-      removeTree(old, failures);
+      removeTree(old, failures, { platform });
     }
     // 旧目录对应的主密钥文件：只在它是按 D-171 算出的默认位置、和现在的不是同一个文件、也没设环境变量时删
     let masterKeyDeleted: string | null = null;
