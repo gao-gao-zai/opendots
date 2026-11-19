@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { ids, type CommandBodyInput, type EffectBody } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, ids, type AgentRuntime, type CommandBodyInput, type EffectBody } from "@opendots/contracts";
 import type { McpReportServer } from "../mcp/report-server.ts";
-import { createExternalDots, ensureDotBrainDirs, tokenEstimateCost, type ExternalDots, type ExternalDotsDeps } from "./external.ts";
+import { brainModel, createExternalDots, ensureDotBrainDirs, tokenEstimateCost, type ExternalDots, type ExternalDotsDeps } from "./external.ts";
 import { EXTERNAL_BRAIN_NOTE } from "./prompt.ts";
 import { DotRuntimeManager, dotEffectHandlers } from "./manager.ts";
 import { CODEX_BRAIN, CoreHost, codexReady, createCodexDot } from "./testing/core-host.ts";
@@ -206,11 +206,35 @@ describe("manager 按大脑种类分派（m5-spec 2.3）", () => {
     await expect(ensureDotBrainDirs("/tmp/x", "../etc", "codex")).rejects.toThrow("Dot 编号不对");
   });
 
-  it("token_estimate 的花费：只用条目填了的单价；Codex 的输入含缓存命中，未命中的按输入单价", () => {
-    const t = { input: 1_000_000, output: 100_000, cacheRead: 400_000, cacheWrite: 0 };
-    expect(tokenEstimateCost(null, t)).toBeNull();
-    const rt = { price: { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.5, cacheWritePerM: 0 } } as never;
-    expect(tokenEstimateCost(rt, t)).toBeCloseTo(0.6 * 2 + 0.1 * 10 + 0.4 * 0.5);
+  it("token_estimate 的花费：单价照 proxy/pricing.ts，条目填了的优先，否则按模型名查目录；Codex 的输入含缓存命中，未命中的按输入单价", () => {
+    const t = { input: 1_000_000, output: 100_000, cacheRead: 400_000, cacheWrite: 20_000 };
+    const models = [
+      { id: "gpt-5.5", provider: "openai", cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } },
+      { id: "free-model", provider: "openai", cost: { input: 0, output: 0 } },
+    ];
+    const cat = { get: (p: string, id: string) => models.find((m) => m.provider === p && m.id === id) ?? null, all: () => models };
+    const rt = { id: CODEX_RUNTIME_ID, kind: "codex", modelApi: null, price: null, status: { state: "ready", dotToolCheck: null } } as unknown as AgentRuntime;
+    // 条目没填单价：按模型名在目录里找（gpt- 前缀是 openai）。
+    expect(tokenEstimateCost(rt, "gpt-5.5", t, cat)).toBeCloseTo(0.6 * 1.25 + 0.1 * 10 + 0.4 * 0.125);
+    // 条目填了单价：用条目的（目录里有也不用），缓存写入按 5 分钟的单价。
+    const priced = { ...rt, price: { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.5, cacheWritePerM: 2.5 } } as AgentRuntime;
+    expect(tokenEstimateCost(priced, "gpt-5.5", t, cat)).toBeCloseTo(0.6 * 2 + 0.1 * 10 + 0.4 * 0.5 + 0.02 * 2.5);
+    // 查不到（没有模型、目录里没有、目录里单价是 0、目录没加载）：不记。
+    expect(tokenEstimateCost(rt, null, t, cat)).toBeNull();
+    expect(tokenEstimateCost(rt, "nope-1", t, cat)).toBeNull();
+    expect(tokenEstimateCost(rt, "free-model", t, cat)).toBeNull();
+    expect(tokenEstimateCost(rt, "gpt-5.5", t, null)).toBeNull();
+    expect(tokenEstimateCost(null, "gpt-5.5", t, null)).toBeNull();
+  });
+
+  it("按模型查单价用的模型：大脑设置的、settings.codex.defaultModel、条目 dotToolCheck 记的模型，依次取", () => {
+    const brain = { kind: "codex", runtimeId: CODEX_RUNTIME_ID, model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } as const;
+    const rt = { status: { dotToolCheck: { model: "gpt-5.6" } } } as unknown as AgentRuntime;
+    expect(brainModel({ ...brain, model: "gpt-5.5" }, rt, "gpt-6")).toBe("gpt-5.5");
+    expect(brainModel(brain, rt, "gpt-6")).toBe("gpt-6");
+    expect(brainModel(brain, rt, null)).toBe("gpt-5.6");
+    expect(brainModel(brain, null, null)).toBeNull();
+    expect(brainModel({ ...brain, kind: "claude" }, rt, "gpt-6")).toBeNull();
   });
 });
 

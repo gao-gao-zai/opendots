@@ -12,6 +12,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { type AgentRuntime, type Dot, type ExternalBrain, type ExternalBrainKind, type StoredEvent } from "@opendots/contracts";
 import { DOT_MCP_PATH, DOT_MCP_SESSION_ENDED, DotMcpServer } from "../mcp/dot-server.ts";
+import { choosePrice, costOf, loadCatalog, loadedCatalog, type ModelCatalog } from "../proxy/pricing.ts";
 import type { McpReportServer } from "../mcp/report-server.ts";
 import { realTimers, type DotLogger, type Timers } from "./deps.ts";
 import { DotLimitTimers } from "./external/limit-timer.ts";
@@ -70,15 +71,26 @@ export async function ensureDotBrainDirs(dataDir: string, dotId: string, kind: E
 }
 
 /**
- * 花费来源是 token_estimate（Codex 用 API 密钥登录，m5-spec 2.15）时这一轮的花费：只用条目里填了的单价（AgentRuntime.price）。
- * Codex 报的输入 token 含缓存命中的部分，未命中的按输入单价算。没填单价返回 null（不记）。
- * 合并 C 块后改用 proxy/pricing.ts 的 choosePrice（条目的、目录里的单价）+ costOf。
+ * 花费来源是 token_estimate（Codex 用 API 密钥登录，m5-spec 2.15）时这一轮的花费：单价照 C 块的 proxy/pricing.ts
+ * （choosePrice：条目里填了的单价优先，否则按模型名查 pi-ai 的模型目录），按 costOf 算。
+ * Codex 报的输入 token 含缓存命中的部分，未命中的按输入单价算；缓存写入按 5 分钟的算（Codex 不报 1 小时的）。
+ * 单价查不到返回 null（不记）。
  */
-export function tokenEstimateCost(rt: AgentRuntime | null, t: TurnTokens): number | null {
-  const p = rt?.price ?? null;
-  if (!p) return null;
+export function tokenEstimateCost(rt: AgentRuntime | null, model: string | null, t: TurnTokens, cat: ModelCatalog | null = loadedCatalog()): number | null {
+  const choice = choosePrice(rt, model, cat);
+  if (!choice) return null;
   const uncached = Math.max(0, t.input - t.cacheRead);
-  return (uncached * p.inputPerM + t.output * p.outputPerM + t.cacheRead * p.cacheReadPerM + t.cacheWrite * p.cacheWritePerM) / 1_000_000;
+  return costOf({ inputTokens: uncached, outputTokens: t.output, cacheReadTokens: t.cacheRead, cacheWriteTokens: t.cacheWrite, cacheWrite1hTokens: 0 }, choice.price);
+}
+
+/**
+ * 这个外部大脑实际用的模型（按模型名查单价用）：大脑设置里选的；没选时和 Codex 的驱动开线程一样取 settings.codex.defaultModel；
+ * 再没有时用条目的 dotToolCheck 记的模型（驱动开线程前按实际要用的模型核对过，见 adapter-codex 的 dot-driver.ts）。
+ */
+export function brainModel(brain: ExternalBrain, rt: AgentRuntime | null, defaultModel: string | null): string | null {
+  if (brain.model) return brain.model;
+  if (brain.kind !== "codex") return null;
+  return defaultModel ?? rt?.status.dotToolCheck?.model ?? null;
 }
 
 class ExternalDotsService implements ExternalDots {
@@ -122,7 +134,10 @@ class ExternalDotsService implements ExternalDots {
       dirs: (dotId, kind) => ensureDotBrainDirs(deps.paths.dataDir, dotId, kind),
       denyRead: () => deps.denyRead(),
       dotCommands: (sessionId, since) => store.dotCommands(sessionId, since),
-      estimateCostUsd: (brain, t) => tokenEstimateCost(store.get("agentRuntimes", brain.runtimeId), t),
+      estimateCostUsd: (brain, t) => {
+        const rt = store.get("agentRuntimes", brain.runtimeId);
+        return tokenEstimateCost(rt, brainModel(brain, rt, store.settings().codex.defaultModel), t);
+      },
       timers,
       logger: this.logger,
       // 和 pi 的 DotRuntime 一样（executor 设置里没有间隔，只有次数 maxAttempts）。
@@ -134,6 +149,8 @@ class ExternalDotsService implements ExternalDots {
   async start(): Promise<void> {
     if (this.started || this.stopped) return;
     this.started = true;
+    // token_estimate 按模型目录查单价（tokenEstimateCost）：目录先加载着（代理的 start() 也加载，只加载一次）。
+    void loadCatalog();
     this.unsubscribe = this.deps.bus.subscribe((e) => this.onEvent(e));
     for (const kind of ["codex", "claude"] as const) {
       const hooks = brainHooks(this.deps.brains[kind]);
