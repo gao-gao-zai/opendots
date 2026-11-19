@@ -77,11 +77,11 @@ function PermissionRow() {
       <div className="notify-perm">
         <StatusDot kind={v.kind} label={v.state} />
         {v.canRequest && (
-          <Button variant="primary" onClick={request}>
+          <Button variant="primary" viewOnly onClick={request}>
             {notifyText.enable}
           </Button>
         )}
-        {permission === "granted" && secure && <Button onClick={test}>{notifyText.test}</Button>}
+        {permission === "granted" && secure && <Button viewOnly onClick={test}>{notifyText.test}</Button>}
       </div>
     </FieldRow>
   );

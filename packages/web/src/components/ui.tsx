@@ -4,6 +4,7 @@ import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiRequestError } from "../api/client.ts";
 import { formatTime, shortId } from "../lib/format.ts";
+import { READ_ONLY_TITLE, useReadOnly } from "../lib/readOnly.ts";
 import { t } from "../i18n/zh.ts";
 import { StatusDot } from "./Status.tsx";
 
@@ -126,6 +127,7 @@ export function ConfirmButton({
   className?: string;
 }) {
   const [armed, setArmed] = useState(false);
+  const ro = useReadOnly();
   useEffect(() => {
     if (!armed) return;
     const h = window.setTimeout(() => setArmed(false), 3000);
@@ -135,7 +137,8 @@ export function ConfirmButton({
     <button
       type="button"
       className={`danger ${armed ? "armed" : ""} ${className ?? ""}`}
-      disabled={disabled}
+      disabled={disabled || ro}
+      title={ro ? READ_ONLY_TITLE : undefined}
       onClick={() => {
         if (armed) {
           setArmed(false);

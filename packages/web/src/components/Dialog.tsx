@@ -59,7 +59,7 @@ export function ConfirmDialog({
       {error ? <ErrorBox error={error} /> : null}
       <div className="dialog-actions">
         {/* 焦点先落在“取消”上：误按回车不会执行危险操作 */}
-        <Button onClick={onCancel} autoFocus>
+        <Button viewOnly onClick={onCancel} autoFocus>
           {cancelLabel}
         </Button>
         <Button variant={confirmVariant} disabled={pending || confirmDisabled} onClick={onConfirm}>

@@ -4,6 +4,9 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { ApiRequestError } from "./api/client.ts";
+import { Button } from "./components/Button.tsx";
+import { Composer } from "./components/Composer.tsx";
+import { FilterTabs, SearchBox, Switch } from "./components/Controls.tsx";
 import { qk } from "./api/keys.ts";
 import { gateOf, gateScreen } from "./pages/gate/gate.ts";
 import { GatedMain, ResetForm, UnlockGate, attemptsLine, unlockStatus, unlockText } from "./pages/gate/UnlockGate.tsx";
@@ -76,12 +79,36 @@ describe("解锁卡片", () => {
 });
 
 describe("只读模式（先只看看）", () => {
-  it("顶上一条横幅带解锁按钮，页面包在 disabled 的 fieldset 里", () => {
-    const out = ssr()(createElement(GatedMain, { readOnly: true, children: createElement("button", { type: "button" }, "发送") }));
+  it("顶上一条横幅带解锁按钮；只把会提交命令的控件置灰，筛选、搜索、展开这些只是看的照常能用（审查 F-03）", () => {
+    const children = createElement(
+      "div",
+      null,
+      createElement(Button, { variant: "primary" }, "保存"),
+      createElement(Button, { viewOnly: true }, "详情"),
+      createElement(FilterTabs, { value: "a", onChange: () => {}, label: "筛选", tabs: [{ value: "a", label: "进行中" }, { value: "b", label: "全部" }] }),
+      createElement(SearchBox, { value: "", onChange: () => {}, placeholder: "搜索记忆" }),
+      createElement("button", { type: "button", className: "link" }, "展开全文"),
+      createElement(Switch, { checked: true, onChange: () => {}, label: "开关" }),
+      createElement(Composer, { placeholder: "给它发消息", onSend: async () => {}, pending: false, error: null }),
+    );
+    const out = ssr()(createElement(GatedMain, { readOnly: true, children }));
     expect(out).toContain(unlockText.banner);
     expect(out).toContain('<main class="main is-readonly">');
-    expect(out).toContain('<fieldset class="readonly-scope" disabled="">');
-    expect(out.indexOf("readonly-scope")).toBeLessThan(out.indexOf("发送"));
+    expect(out).not.toContain("<fieldset");
+    // 会提交命令的：置灰，悬停说明先解锁
+    expect(out).toMatch(/<button type="button" class="btn btn-primary" disabled="" title="只读模式：先解锁才能改">保存<\/button>/);
+    expect(out).toMatch(/<button[^>]*role="switch"[^>]*disabled=""/);
+    expect(out).toContain("只读模式：先解锁才能发消息");
+    // 只是看的：能用
+    expect(out).toMatch(/<button type="button" class="btn">详情<\/button>/);
+    expect(out).toMatch(/<button type="button" role="tab"[^>]*>进行中<\/button>/);
+    expect(out).not.toMatch(/role="tab"[^>]*disabled/);
+    expect(out).toMatch(/<input type="search"[^>]*placeholder="搜索记忆"[^>]*>/);
+    expect(out).not.toMatch(/<input type="search"[^>]*disabled/);
+    expect(out).toContain('<button type="button" class="link">展开全文</button>');
+    // 不在只读模式时照常
+    const open = ssr()(createElement(GatedMain, { readOnly: false, children: createElement(Button, null, "保存") }));
+    expect(open).toBe('<main class="main"><button type="button" class="btn">保存</button></main>');
   });
 
   it("没锁定时照常", () => {

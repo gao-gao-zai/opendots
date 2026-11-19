@@ -32,7 +32,7 @@ export function SaveError({ error, onReload, historyHref }: { error: unknown; on
         {rev !== null ? `（现在是第 ${rev} 版）` : ""}：在你打开之后，别人（多半是 Dot）改过它。你这次没有保存。
       </div>
       <div className="actions-row mem-conflict-actions">
-        <Button size="sm" onClick={onReload}>
+        <Button size="sm" viewOnly onClick={onReload}>
           重新加载
         </Button>
         {historyHref && <a href={historyHref}>看看改了什么</a>}
@@ -188,7 +188,7 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
       )}
       {writes.hasNextPage && (
         <div className="actions-row">
-          <Button size="sm" disabled={writes.isFetchingNextPage} onClick={() => void writes.fetchNextPage()}>
+          <Button size="sm" viewOnly disabled={writes.isFetchingNextPage} onClick={() => void writes.fetchNextPage()}>
             {writes.isFetchingNextPage ? t.common.loading : "再往前"}
           </Button>
         </div>

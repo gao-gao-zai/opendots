@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 小控件：开关、分段选择（主题三选一这类）、筛选标签、搜索框（base.css 的 .switch、.seg、.tabs、.search）。
 import type { KeyboardEvent, ReactNode } from "react";
+import { READ_ONLY_TITLE, useReadOnly } from "../lib/readOnly.ts";
 import { Icon } from "./icons.tsx";
 import type { IconName } from "./icons.tsx";
 
 /** 开关：role=switch。label 是读屏念的名字（旁边已经有可见文字时也要给）。 */
 export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
+  // 只读模式下开关置灰（改设置）
+  const ro = useReadOnly();
   return (
-    <button type="button" className="switch" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)} />
+    <button
+      type="button"
+      className="switch"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled || ro}
+      title={ro ? READ_ONLY_TITLE : undefined}
+      onClick={() => onChange(!checked)}
+    />
   );
 }
 

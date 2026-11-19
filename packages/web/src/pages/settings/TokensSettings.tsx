@@ -70,7 +70,7 @@ function CopyCommand({ text }: { text: string }) {
   return (
     <div className="tok-cmd">
       <code className="cmd">{text}</code>
-      <Button size="sm" icon={copied ? "check" : undefined} onClick={() => void copyText(text).then(setCopied)}>
+      <Button size="sm" viewOnly icon={copied ? "check" : undefined} onClick={() => void copyText(text).then(setCopied)}>
         {copied ? tokenText.copied : tokenText.copy}
       </Button>
     </div>

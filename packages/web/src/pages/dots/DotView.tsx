@@ -221,6 +221,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       actions={
         <>
           <Button
+            viewOnly
             icon="panelRight"
             aria-expanded={drawer.isOpen && drawer.top?.kind === "dot"}
             onClick={() => drawer.toggle({ kind: "dot" })}
