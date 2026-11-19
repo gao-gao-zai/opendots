@@ -26,7 +26,10 @@
 // - usage：每次采样结束一条（runner 按 message.id 合并），quality exact；压缩后 CLI 自己估的（compact_boundary 的 post_tokens）
 //   quality estimate。一段 CLI 轮次的 result 不推 usage（只记下窗口）。window 取 result 里 modelUsage 的 contextWindow，
 //   autoCompactLimit 取 session.contextUsage 的 autoCompactThreshold。
-// - compaction {by}：手动（我们 compact() 起的）是 opendots，CLI 自己的自动压缩是 brain。
+// - compaction {by}：手动（我们 compact() 起的）是 opendots，CLI 自己的自动压缩是 brain。每次成功的压缩在它之前先推一条
+//   item compaction（nativeId 为空），运行时据此记"Claude 在这里压缩了上下文"的标记（m5-spec 2.9，估算从它之后算）。在这次压缩
+//   最早的成功迹象上推一次：hook.requested（SessionStart 钩子只在压缩成功后触发，而且在 compact_boundary 之前，V22：PreCompact、
+//   SessionStart、PostCompact）、压缩后的估计读数、compaction ok，哪个先到用哪个；补发那条消息因此落在标记之后。
 // - reseed.requested：自动压缩后（或者 compact() 没带 reseed）SessionStart 钩子问补什么；respondReseed 回答，runner 最多等 10 秒。
 // - limit.reached、retrying、exited（进程意外退出；close() 引起的不推）。
 // - 会话中途 init 核对不过（m5-spec 4.4）：runner 按失败结束这一轮（turn.ended failed），发 check.failed，随后退出；
@@ -43,6 +46,7 @@ import type {
   CostSource,
   DotBrainCapabilities,
   DotBrainContextUsage,
+  DotBrainDetachedSummaryInput,
   DotBrainDeliverHandle,
   DotBrainDeliverMode,
   DotBrainDriver,
@@ -169,6 +173,9 @@ export interface ClaudeDotLaunch {
   release(): void;
 }
 
+/** 取启动参数用到的：哪个 Dot、哪个会话（代理令牌绑它）、目录。 */
+export type ClaudeDotLaunchInput = Pick<DotBrainOpenInput, "dotId" | "sessionId" | "dirs">;
+
 export interface ClaudeDotDriverDeps {
   processes: ProcessManager;
   /** 跑 runner 的 node。 */
@@ -177,8 +184,8 @@ export interface ClaudeDotDriverDeps {
   runnerEntry: string;
   /** 数据目录里装的 SDK 的入口文件；还没装为 null。每次 open 时取（装好以后不用重建驱动）。 */
   sdkEntry: () => string | null;
-  /** 取这次 open 的启动参数。配置不对抛 ClaudeDotOpenError（brainError: config_rejected）。 */
-  launch(input: DotBrainOpenInput): Promise<ClaudeDotLaunch>;
+  /** 取这次 open（或者不开会话的一次性摘要）的启动参数。配置不对抛 ClaudeDotOpenError（brainError: config_rejected）。 */
+  launch(input: ClaudeDotLaunchInput): Promise<ClaudeDotLaunch>;
   logger?: AdapterLogger;
   timers?: Timers;
   /** 推入消息的 uuid、新会话的编号；测试用。 */
@@ -323,6 +330,8 @@ export class ClaudeDotSession implements DotBrainSession {
    * 这样一次成功的压缩只追加一次，失败的压缩不往没变小的上下文里塞全文。
    */
   private manualReseed: { text: string } | null = null;
+  /** 这次压缩的标记条目已经推过了（compaction 事件到了清掉）。 */
+  private compactionMarked = false;
   private lastExact: number | null = null;
   private lastWindow: number | null = null;
   private lastLimit: number | null = null;
@@ -587,7 +596,10 @@ export class ClaudeDotSession implements DotBrainSession {
         if (e.source === "result") return;
         if (e.source === "assistant") this.lastExact = e.contextTokens;
         // 压缩后只有 CLI 估的数，在下一次真实读数之前算不知道（m5-spec 2.11、4.9）。
-        else if (e.source === "compact_estimate") this.lastExact = null;
+        else if (e.source === "compact_estimate") {
+          this.lastExact = null;
+          this.markCompaction();
+        }
         this.emit({
           type: "usage",
           quality: e.source === "assistant" ? "exact" : "estimate",
@@ -602,6 +614,8 @@ export class ClaudeDotSession implements DotBrainSession {
         return;
       case "compaction":
         if (e.ok) this.lastExact = null;
+        if (e.ok) this.markCompaction();
+        this.compactionMarked = false;
         if (e.trigger === "manual") {
           const r = this.manualReseed;
           this.manualReseed = null;
@@ -610,6 +624,7 @@ export class ClaudeDotSession implements DotBrainSession {
         this.emit({ type: "compaction", by: e.trigger === "manual" ? "opendots" : "brain", ok: e.ok, preTokens: e.preTokens, postTokensEstimate: e.postTokensEstimate });
         return;
       case "hook.requested":
+        this.markCompaction();
         this.emit({ type: "reseed.requested", requestId: e.hookRequestId, trigger: e.trigger });
         return;
       case "limit.reached":
@@ -625,6 +640,13 @@ export class ClaudeDotSession implements DotBrainSession {
         (this.ctx.logger.error ?? this.ctx.logger.warn).call(this.ctx.logger, this.checkFailure, { dotId: this.ctx.dotId, tools: e.tools });
         return;
     }
+  }
+
+  /** 这次压缩的标记条目（m5-spec 2.9），每次压缩只推一条。 */
+  private markCompaction(): void {
+    if (this.compactionMarked) return;
+    this.compactionMarked = true;
+    this.emit({ type: "item", item: { kind: "compaction", nativeId: null, text: null, tool: null, data: null } });
   }
 
   private item(i: Extract<DotEvent, { type: "item" }>["item"]): DotBrainItem {
@@ -684,7 +706,7 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
   }
 
   /** 一次性摘要（第二层兜底，m5-spec 4.2）：单独的短命 runner，同样锁工具、同样核对，不挂 MCP、不写会话记录。 */
-  async function summarize(dotId: string, launch: ClaudeDotLaunch, input: DotBrainOpenInput, model: string | null, s: DotBrainSummarizeInput): Promise<string> {
+  async function summarize(dotId: string, launch: ClaudeDotLaunch, input: Pick<DotBrainOpenInput, "dirs" | "effort">, model: string | null, s: DotBrainSummarizeInput): Promise<string> {
     const sdk = deps.sdkEntry();
     if (!sdk) throw new ClaudeDotSummaryError("一次性摘要失败：还没有安装 Claude Agent SDK", "other");
     const child = await startRunner(dotId, launch, input.dirs.cwd, sdk);
@@ -737,6 +759,28 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
       throw new ClaudeDotSummaryError(`一次性摘要失败：${e instanceof RunnerClosedError ? "claude-runner 提前退出" : errorMessage(e)}${t ? `\n${t}` : ""}`, "other");
     } finally {
       await stop(child);
+    }
+  }
+
+  /**
+   * 不开会话的一次性摘要（DotBrainDriver.summarize）：恢复失败（会话记录不在）时第二层兜底用（m5-spec 2.12、4.10）。现取一份启动参数
+   * （经代理的，令牌绑旧会话），跑完作废。和会话上的 summarize 一样锁工具、一样核对，init 不对就不发提示词。
+   */
+  async function summarizeDetached(input: DotBrainDetachedSummaryInput, s: DotBrainSummarizeInput): Promise<string> {
+    let launch: ClaudeDotLaunch;
+    try {
+      launch = await deps.launch(input);
+    } catch (e) {
+      throw new ClaudeDotSummaryError(`一次性摘要失败：${errorMessage(e)}`, "other");
+    }
+    try {
+      return await summarize(input.dotId, launch, input, input.model ?? launch.defaultModel, s);
+    } finally {
+      try {
+        launch.release();
+      } catch (e) {
+        logger.warn(`作废一次性摘要的代理令牌失败：${errorMessage(e)}`, { dotId: input.dotId });
+      }
     }
   }
 
@@ -881,5 +925,5 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
     }
   }
 
-  return { kind: "claude", capabilities: CLAUDE_DOT_CAPABILITIES, open };
+  return { kind: "claude", capabilities: CLAUDE_DOT_CAPABILITIES, open, summarize: summarizeDetached };
 }
