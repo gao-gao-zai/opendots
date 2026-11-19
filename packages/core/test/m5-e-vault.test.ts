@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 里程碑 5 E 块：密钥库的决策函数（m5-spec 9.6、9.7、9.10、9.11）。vault.rekey 的密钥名集合核对；
+// vault.reset 删掉所有密钥、发 vault_reset 通知；vault.record 记下模式；vault.unlocked 错满 5 次发通知。只认 actor=runtime。
+import { describe, expect, it } from "vitest";
+import { CoreSim } from "../src/testing.ts";
+
+const K1 = "1".repeat(32);
+const K2 = "2".repeat(32);
+
+function withSecrets(names: string[]): CoreSim {
+  const s = new CoreSim();
+  for (const name of names) s.run("user", { type: "secret.put", payload: { name, ciphertext: `ct-${name}`, nonce: `n-${name}` } });
+  return s;
+}
+
+function record(s: CoreSim, keyId = K1, mode: "default" | "passphrase" = "default", reason = "record") {
+  return s.run("runtime", { type: "vault.record", payload: { keyId, mode, reason } });
+}
+
+const sec = (name: string) => ({ name, ciphertext: `new-${name}`, nonce: `nn-${name}` });
+
+describe("vault.rekey", () => {
+  it("库里还没记下 keyId：不能轮换", () => {
+    const s = withSecrets(["A"]);
+    const r = s.try("runtime", { type: "vault.rekey", payload: { keyId: K2, mode: "default", secrets: [sec("A")] } });
+    expect(r).toMatchObject({ ok: false, code: "invalid_state" });
+  });
+
+  it("密钥名集合一模一样：每个密钥一条 secret.updated，加一条 vault.updated（默认 → 口令是 enable_passphrase）", () => {
+    const s = withSecrets(["A", "B"]);
+    record(s);
+    const r = s.run("runtime", { type: "vault.rekey", payload: { keyId: K2, mode: "passphrase", secrets: [sec("B"), sec("A")] } });
+    expect(r.events.map((e) => e.type)).toEqual(["secret.updated", "secret.updated", "vault.updated"]);
+    expect(r.events[0]).toMatchObject({ payload: { name: "B", deleted: false, ciphertext: "new-B", nonce: "nn-B" } });
+    expect(s.state.platformState("vault")).toMatchObject({ mode: "passphrase", keyId: K2, reason: "enable_passphrase" });
+    expect(s.state.platformState("vault")!.rotatedAt).not.toBeNull();
+    // 口令模式下再轮换是 rotate
+    const r2 = s.run("runtime", { type: "vault.rekey", payload: { keyId: K1, mode: "passphrase", secrets: [sec("A"), sec("B")] } });
+    expect(r2.result).toMatchObject({ reason: "rotate" });
+  });
+
+  it.each([
+    ["少了一个", [sec("A")]],
+    ["多了一个", [sec("A"), sec("B"), sec("C")]],
+    ["换了一个", [sec("A"), sec("C")]],
+    ["重复", [sec("A"), sec("A")]],
+  ])("集合不一样（%s）：conflict，什么都不发", (_label, secrets) => {
+    const s = withSecrets(["A", "B"]);
+    record(s);
+    const before = s.state.platformState("vault");
+    const r = s.try("runtime", { type: "vault.rekey", payload: { keyId: K2, mode: "default", secrets } });
+    expect(r).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.state.platformState("vault")).toEqual(before);
+  });
+
+  it("没有密钥时也能轮换（空集合）", () => {
+    const s = new CoreSim();
+    record(s);
+    const r = s.run("runtime", { type: "vault.rekey", payload: { keyId: K2, mode: "default", secrets: [] } });
+    expect(r.events.map((e) => e.type)).toEqual(["vault.updated"]);
+  });
+
+  it("只认平台内部：你、Dot、外部程序都不行", () => {
+    const s = withSecrets(["A"]);
+    record(s);
+    for (const actor of ["user", "dot", "client", "executor"] as const) {
+      const r = s.try(actor, { type: "vault.rekey", payload: { keyId: K2, mode: "default", secrets: [sec("A")] } });
+      expect(r.ok).toBe(false);
+    }
+    expect(s.try("user", { type: "vault.record", payload: { keyId: K2, mode: "default", reason: "x" } }).ok).toBe(false);
+    expect(s.try("user", { type: "vault.reset", payload: { keyId: K2, mode: "default" } }).ok).toBe(false);
+    expect(s.try("user", { type: "vault.unlocked", payload: { failedAttempts: 0 } }).ok).toBe(false);
+  });
+});
+
+describe("vault.reset", () => {
+  it("每个密钥一条 secret.updated {deleted:true}，vault.updated 原因 reset；通知列出用到这些密钥名的地方", () => {
+    const s = withSecrets(["openai-key", "brave-key", "unused"]);
+    record(s, K1, "passphrase");
+    s.run("user", {
+      type: "settings.update",
+      payload: {
+        patch: {
+          providers: [{ provider: "openai", label: "我的 OpenAI", baseUrl: null, apiKeySecret: "openai-key" }],
+          info: { searchSources: [{ id: "b", kind: "brave", label: "Brave", apiKeySecret: "brave-key", enabled: true }] },
+        },
+      },
+    });
+    const r = s.run("runtime", { type: "vault.reset", payload: { keyId: K2, mode: "default" } });
+    const deleted = r.events.filter((e) => e.type === "secret.updated");
+    expect(deleted).toHaveLength(3);
+    expect(deleted.every((e) => (e.payload as { deleted: boolean }).deleted)).toBe(true);
+    expect(s.state.secretNames()).toEqual([]);
+    expect(s.state.platformState("vault")).toMatchObject({ mode: "default", keyId: K2, reason: "reset" });
+    const n = s.state.find("notifications", { kind: "vault_reset" });
+    expect(n).toHaveLength(1);
+    expect(n[0]!.body).toContain("我的 OpenAI");
+    expect(n[0]!.body).toContain("Brave");
+    expect(n[0]!.body).toContain("unused");
+  });
+});
+
+describe("vault.record 和 vault.unlocked", () => {
+  it("record 沿用上一次的 rotatedAt", () => {
+    const s = withSecrets(["A"]);
+    record(s);
+    s.run("runtime", { type: "vault.rekey", payload: { keyId: K2, mode: "default", secrets: [sec("A")] } });
+    const rotatedAt = s.state.platformState("vault")!.rotatedAt;
+    s.advance(1000);
+    record(s, K2, "passphrase", "recovered");
+    expect(s.state.platformState("vault")).toMatchObject({ mode: "passphrase", keyId: K2, reason: "recovered", rotatedAt });
+  });
+
+  it("unlocked：错满 5 次发 vault_unlock_failures 通知，少于 5 次不发", () => {
+    const s = new CoreSim();
+    const a = s.run("runtime", { type: "vault.unlocked", payload: { failedAttempts: 4 } });
+    expect(a.events.map((e) => e.type)).toEqual(["vault.unlocked"]);
+    s.run("runtime", { type: "vault.unlocked", payload: { failedAttempts: 5 } });
+    expect(s.state.find("notifications", { kind: "vault_unlock_failures" })).toHaveLength(1);
+  });
+});
