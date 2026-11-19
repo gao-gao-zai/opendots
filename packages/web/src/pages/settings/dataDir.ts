@@ -27,18 +27,30 @@ export function sourceText(source: DataDirSource): { label: string; note: string
   }
 }
 
-/** 顶层各部分的名字。认不出的照原样显示。 */
+/**
+ * 顶层各部分的名字（审查 F-09：照服务端实际建的目录和文件写）。认不出的照原样显示。
+ * 外部智能体装在 acp/；汇报在 reports/；Claude 组件在 claude-sdk/；bin/ 是 Windows 上管进程用的小程序，empty-hooks/ 是平台跑 git 时指给它的空钩子目录。
+ */
 const PART_LABELS: Record<string, string> = {
   "opendots.db": "数据库",
+  "opendots.db-wal": "数据库（附带文件）",
+  "opendots.db-shm": "数据库（附带文件）",
+  "opendots.db-journal": "数据库（附带文件）",
   worktrees: "工作区",
   outputs: "输出",
+  reports: "汇报",
   logs: "日志",
   memory: "记忆",
   dots: "Dot",
   agents: "Agent",
   info: "信息搜集",
-  runtimes: "外部智能体",
+  acp: "外部智能体",
+  "claude-sdk": "Claude 组件",
   tmp: "临时文件",
+  bin: "其他（管进程的小程序）",
+  "empty-hooks": "其他（空目录）",
+  "instance.lock": "其他（防止同时开两个的锁）",
+  "instance.json": "其他（防止同时开两个的锁）",
 };
 
 export function partLabel(name: string): string {

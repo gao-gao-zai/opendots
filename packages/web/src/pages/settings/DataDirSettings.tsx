@@ -131,6 +131,12 @@ export function RelocateDialog({ view, onClose, initial }: { view: DataDirView; 
   const relocate = useRelocate();
   const progress = useDataDir({ poll: relocate.isSuccess });
   const active = progress.data?.relocation?.active ? progress.data.relocation : null;
+  // 进入确认那一步时重拉一次 GET /data-dir（审查 F-13）：不搬家时它不轮询，设置页开久了正在跑的个数可能是旧的
+  const { refetch } = progress;
+  useEffect(() => {
+    if (step === "confirm") void refetch();
+  }, [step, refetch]);
+  const running = progress.data?.running ?? view.running;
   const runCheck = () =>
     check.mutate(target.trim(), {
       onSuccess: (r) => {
@@ -192,6 +198,7 @@ export function RelocateDialog({ view, onClose, initial }: { view: DataDirView; 
         onCancel={onClose}
         actions={
           <>
+            {cancelBtn}
             <Button onClick={() => setStep("target")}>改路径</Button>
             <Button variant="primary" disabled={!canProceed(result, accepted)} onClick={() => setStep("confirm")}>
               下一步
@@ -209,6 +216,7 @@ export function RelocateDialog({ view, onClose, initial }: { view: DataDirView; 
       onCancel={onClose}
       actions={
         <>
+          {cancelBtn}
           <Button onClick={() => setStep("check")}>上一步</Button>
           <Button variant="primary" disabled={!result} onClick={() => result && relocate.mutate({ target: result.target, acceptWarnings: [...accepted] })}>
             开始搬
@@ -221,7 +229,7 @@ export function RelocateDialog({ view, onClose, initial }: { view: DataDirView; 
         <span aria-hidden="true">→</span>
         <code>{result?.target}</code>
       </div>
-      <p>{runningText(view.running)}</p>
+      <p>{runningText(running)}</p>
       <p>{dataDirText.restartNote}</p>
       <p>{dataDirText.copyNote}</p>
       {view.source === "env" && <p className="notice">{sourceText("env").note}</p>}
