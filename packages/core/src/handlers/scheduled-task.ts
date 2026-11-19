@@ -5,7 +5,6 @@
 // seq 每次触发、改时间、暂停、恢复都加一，所以同一次到点只投一次（不变量 19）。
 import {
   SCHEDULE_PENDING_REQUESTS_MAX,
-  type Command,
   type CommandOf,
   type Delivery,
   type Dot,

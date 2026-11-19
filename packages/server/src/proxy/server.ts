@@ -473,11 +473,22 @@ export class ModelApiProxy {
       return sendError(res, 502, "api_error", `OpenDots 模型接口代理发不出上游请求：${(e as NodeJS.ErrnoException).code ?? "unknown"}`);
     }
     let finished = false;
+    // 用量每个请求结一次账（审查 C-PROXY-1）：正常结束、上游出错或中途断、客户端先断、令牌作废或代理停止时断掉在途请求，
+    // 都把已经读到的记下（读到了 message_start 就有用量）；记过的不再记。状态码 300 及以上的不读（reader 为 null）。
+    let reader: UsageReader | null = null;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      const usage = reader?.end() ?? null;
+      if (usage) this.#record(binding, usage);
+    };
     const set = this.#inflight.get(binding.hash) ?? new Set<() => void>();
     this.#inflight.set(binding.hash, set);
     const kill = () => {
       upReq.destroy();
       res.destroy();
+      settle();
     };
     const done = () => {
       finished = true;
@@ -498,23 +509,35 @@ export class ModelApiProxy {
         out[name] = prev === undefined ? rh[i + 1]! : [...(Array.isArray(prev) ? prev : [prev]), rh[i + 1]!];
       }
       const encoded = upRes.headers["content-encoding"] && upRes.headers["content-encoding"] !== "identity";
-      const reader = status < 300 && !encoded ? new UsageReader(upRes.headers["content-type"]) : null;
+      const r = status < 300 && !encoded ? new UsageReader(upRes.headers["content-type"]) : null;
+      reader = r;
       res.writeHead(status, out);
       res.flushHeaders();
-      if (reader) upRes.on("data", (c: Buffer) => reader.feed(c));
+      if (r) upRes.on("data", (c: Buffer) => r.feed(c));
       upRes.on("end", () => {
         done();
-        const usage = reader?.end() ?? null;
-        if (usage) this.#record(binding, usage);
+        settle();
       });
       upRes.on("error", () => {
         done();
+        settle();
         res.destroy();
+      });
+      // 上游中途断开（socket 被关、没收完）：Node 发 aborted 或者只发 close，不发 end。
+      upRes.on("aborted", () => {
+        done();
+        settle();
+      });
+      upRes.on("close", () => {
+        if (!finished) done();
+        settle();
+        if (!upRes.complete) res.destroy();
       });
       upRes.pipe(res);
     });
     upReq.on("error", (e: NodeJS.ErrnoException) => {
       done();
+      settle();
       // 只记错误码，不记请求头和地址里的东西
       this.#deps.logger?.warn("模型接口代理连不上上游", { runtimeId: binding.runtimeId, ...ownerLabel(binding), error: e.code ?? e.name });
       sendError(res, 502, "api_error", `OpenDots 模型接口代理连不上上游：${e.code ?? e.name}`);
@@ -524,6 +547,7 @@ export class ModelApiProxy {
       if (!finished) {
         done();
         upReq.destroy();
+        settle();
       }
     });
     // 旁听 /v1/messages 的请求体（不改写）：看到 clear_thinking 以外的上下文编辑记一条警告（V25）。
