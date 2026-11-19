@@ -133,6 +133,8 @@ export const READ_ROUTES = [
   "/memory-repos", // { items: MemoryRepo[] }
   "/user-profile", // UserProfile
   "/dot-compactions/:id", // DotCompaction（带摘要全文）
+  // ---- 里程碑 5（m5-spec 11.1） ----
+  "/dots/:id/brain", // 外部大脑的状态和如实标注（m5-spec 2.16）：server 的 http/dot-brain.ts 的 DotBrainResponse；API 大脑的 Dot 404
   "/events", // SSE（7.3）
 ] as const;
 

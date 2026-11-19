@@ -10,6 +10,7 @@ import {
   CheckRunOn,
   DotBrain,
   InfoUsage,
+  ModelPrice,
   ModelRef,
   Report,
   PlanStep,
@@ -60,15 +61,24 @@ export type WatchdogRule = z.infer<typeof WatchdogRule>;
 export const DotBudgetPatch = z.object({ daily: BudgetCap.optional(), monthly: BudgetCap.optional() });
 export type DotBudgetPatch = z.infer<typeof DotBudgetPatch>;
 
-/** 定时任务的内容（m5-spec 7.1、7.3）：schedule.create、schedule.request 共用。timezone 不给用平台当时的时区。 */
-export const ScheduleSpecInput = z.object({
+const scheduleSpecFields = {
   title: S.min(1).max(120),
   instruction: S.min(1).max(2000),
   schedule: ScheduleInput,
   timezone: S.optional(),
-  catchUp: z.enum(["once", "skip"]).default("once"),
-});
+};
+const ScheduleCatchUp = z.enum(["once", "skip"]);
+
+/** 定时任务的内容（m5-spec 7.1、7.3）：schedule.create（直接建）、schedule.request 共用。timezone 不给用平台当时的时区，catchUp 不给是 once。 */
+export const ScheduleSpecInput = z.object({ ...scheduleSpecFields, catchUp: ScheduleCatchUp.default("once") });
 export type ScheduleSpecInput = z.infer<typeof ScheduleSpecInput>;
+
+/**
+ * 改定时任务的内容：schedule.update、批准申请时的 edits（schedule.create 带 fromRequestId）。都可以不给，不给的不改。
+ * catchUp 不带默认值（审查 C-SCH-1）：zod 4 里 partial() 之后默认值还会补上，不写也成了 once，会把 skip 悄悄改回 once。
+ */
+export const ScheduleSpecPatch = z.object({ ...scheduleSpecFields, catchUp: ScheduleCatchUp }).partial();
+export type ScheduleSpecPatch = z.infer<typeof ScheduleSpecPatch>;
 
 /** 会话开始时由 DotRuntime 生成的内容（m1-spec 3.8、m2-spec 3.3、3.6、m3-spec 6.2）：换会话和压缩共用。 */
 const NewSessionContent = z.object({
@@ -196,6 +206,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       period: S.nullable().optional(),
       /** 里程碑 5（m5-spec 2.14）：额度用完（account_limit）时到点自动恢复的时间。 */
       resumesAt: S.nullable().optional(),
+      /** 里程碑 5 A 块补充（m5-spec 2.9）：builtin_tool 时被调用的自带工具的类型（写进通知），别的原因不看。 */
+      builtinTool: S.nullable().optional(),
     }),
   ),
   /** 里程碑 5（m5-spec 6.6）：overCap 是放行，这个周期里不再按这种上限挡。 */
@@ -239,6 +251,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       pending: z.boolean().optional(),
       /** 只能比现在的大，否则拒绝。 */
       brainGeneration: z.number().int().nonnegative().optional(),
+      /**
+       * 里程碑 5 A 块补充（m5-spec 2.11）：对方内置提示词和工具定义的固定开销，本会话第一条真实读数减去当时的估算。
+       * 落库是为了重启后估算照样用它；只记第一次，已经有了的不改。
+       */
+      baseOverheadTokens: z.number().int().nonnegative().optional(),
     }),
   ),
   cmd(
@@ -252,6 +269,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       autoCompactLimit: z.number().int().positive().nullable().default(null),
     }),
   ),
+  /**
+   * 里程碑 5 A 块补充（m5-spec 2.14）：额度用完（account_limit）暂停的 Dot 到了 pausedUntil。只由平台的定时器提交（actor=timer），
+   * 编号 ids.dotLimitResume；Dot 还停在同一次额度暂停里才恢复，否则什么都不做。
+   */
+  cmd("dot.limit_resume_due", z.object({ dotId: S, pausedUntil: S })),
   cmd("dot.message.exclude", z.object({ dotId: S, sessionId: S, ordinal: z.number().int().nonnegative() })),
   cmd(
     "dot.turn.record",
@@ -656,9 +678,9 @@ export const CommandBody = z.discriminatedUnion("type", [
    */
   cmd(
     "schedule.create",
-    z.union([z.object({ fromRequestId: S, edits: ScheduleSpecInput.partial().optional() }), ScheduleSpecInput.extend({ dotId: S })]),
+    z.union([z.object({ fromRequestId: S, edits: ScheduleSpecPatch.optional() }), ScheduleSpecInput.extend({ dotId: S })]),
   ),
-  cmd("schedule.update", ScheduleSpecInput.partial().extend({ scheduleId: S })),
+  cmd("schedule.update", ScheduleSpecPatch.extend({ scheduleId: S })),
   cmd("schedule.pause", z.object({ scheduleId: S })),
   cmd("schedule.resume", z.object({ scheduleId: S })),
   cmd("schedule.delete", z.object({ scheduleId: S })),
@@ -686,9 +708,14 @@ export const CommandBody = z.discriminatedUnion("type", [
   /** 记下（或补记）模式和 keyId，reason 见 VaultState。 */
   cmd("vault.record", z.object({ keyId: S.nullable(), mode: E.VaultMode, reason: S })),
   cmd("vault.unlocked", z.object({ failedAttempts: z.number().int().nonnegative() })),
+  /** 已解锁时验现在的口令（改口令、切回默认、轮换）连错满 5 次（9.10）：马上发系统通知。锁定时的随 vault.unlocked 发。 */
+  cmd("vault.passphrase_failures", z.object({ failedAttempts: z.number().int().positive() })),
   // ---- 数据目录（m5-spec 第 10 节），平台内部 ----
   /**
    * 第一次记下数据目录（from 为 null）；搬家后（from 是旧目录，带 moveId）；旧目录删了（deletedMoveId）。
+   * 搬家后的善后（m5-spec 10.5 第 4、7 点）由平台在提交之前做完，结果随这条命令带进来（E 块加的两项，老写法照样认）：
+   * repairFailures 是 git worktree repair 没修好的工作区（标"有问题"、发 workspace_repair_failed）；
+   * reinstallRuntimeIds 是用 uv 装在数据目录里、要重新安装的条目（发 runtime_reinstall_needed）。
    */
   cmd(
     "data_dir.record",
@@ -697,6 +724,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       from: S.nullable().default(null),
       moveId: S.nullable().default(null),
       deletedMoveId: S.nullable().default(null),
+      repairFailures: z.array(z.object({ workspaceId: S, message: S })).default([]),
+      reinstallRuntimeIds: z.array(S).default([]),
     }),
   ),
   cmd("account.limit_expired", z.object({ accountId: S, limitedUntil: S })),
@@ -722,10 +751,12 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().default(null),
       modelApi: RuntimeModelApi.nullable().default(null),
       claude: RuntimeClaude.nullable().default(null),
+      /** 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它（代理按它算 proxy_estimate，priceRef 是条目编号）。 */
+      price: ModelPrice.nullable().optional(),
     }),
   ),
   /**
-   * 改名字、启用开关、默认模型、启动命令（含按档位的设置）、认证、模型接口。不给的字段不改。
+   * 改名字、启用开关、默认模型、启动命令（含按档位的设置）、认证、模型接口、单价。不给的字段不改。
    * 改了启用开关、启动命令、认证、模型接口的附带重新检测；改 Claude 认证方式时有未归档的 Agent 用这个条目就拒绝（m4-spec 5.3）。
    */
   cmd(
@@ -738,6 +769,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().optional(),
       modelApi: RuntimeModelApi.nullable().optional(),
       claude: RuntimeClaude.nullable().optional(),
+      /** 里程碑 5（m5-spec 6.1）：单价，null 清掉（回到按目录查）。改单价不重新检测。 */
+      price: ModelPrice.nullable().optional(),
     }),
   ),
   /** 内置的不能删；有任何 Agent 在用时拒绝，已归档的也算（m4-spec 2.3）。 */

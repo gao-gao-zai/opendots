@@ -192,12 +192,12 @@ test("场景 21：请求前估算超过实际上限的九成五：不发请求�
   const sc = s;
   sc.model.script(fauxAssistantMessage("收到第一段"), fauxAssistantMessage("收到第二段"));
   sc.model.onSummary(fauxAssistantMessage(SUMMARY));
-  // 第一段约 20000 token：放得下
-  await sc.tell(`第一段：${"a".repeat(80_000)}`);
+  // 第一段约 23000 token（估算按约 3 个字符一个 token），加上开头内容约 11000 token：放得下（S 块起开头内容变长，原来的 8 万字符超了一点）
+  await sc.tell(`第一段：${"a".repeat(70_000)}`);
   await sc.until("第一轮做完", () => sc.model.requests.length === 1 && sc.get("dots", sc.dotId).status === "idle");
   const oldSession = sc.get("dots", sc.dotId).currentSessionId;
-  // 第二段约 18000 token：加上前面的超过 40000 的九成五，这一批的请求不发
-  await sc.tell(`第二段：${"b".repeat(72_000)}`);
+  // 第二段约 20000 token：加上前面的（上一轮上报的用量）超过 40000 的九成五，这一批的请求不发；新会话（摘要接上）里放得下
+  await sc.tell(`第二段：${"b".repeat(60_000)}`);
   await sc.until("新会话里回答了", () => sc.model.requests.length === 3 && sc.get("dots", sc.dotId).currentSessionId !== oldSession);
   await sc.settle();
 

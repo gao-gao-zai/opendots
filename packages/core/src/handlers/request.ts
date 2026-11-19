@@ -215,6 +215,8 @@ export const requestHandlers: H = {
     const p = cmd.body.payload;
     if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份回复");
     const r = must(d, "requests", p.requestId, "请求");
+    // 外部程序（m5-spec 5.6）：只能回答 Agent 的提问和 Dot 的提问，所有审批只能你在网页上处理。
+    if (d.viaClient && r.kind !== "agent_question" && r.kind !== "dot_question") reject("forbidden", "审批只能你在网页上处理");
     if (p.by === "dot") {
       // Dot 只能回答自己的 Agent 的提问（D-45）。
       if (r.kind !== "agent_question") reject("forbidden", "只有你本人能回复审批和平台请求");

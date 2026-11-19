@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 表单的数据：新建时拼 dot.create 的请求体，修改时只带改过的字段（dot.update）。纯函数，便于测试。
 // 里程碑 2：身份（总 Dot / 专业 Dot，建好后不能改）、巡检间隔、照总 Dot 的建议创建（proposalRequestId，m2-spec 3.2）。
-import type { AgentPreset, Dot, DotRole } from "@opendots/contracts";
+// 里程碑 5（m5-spec 2.1、11.2）：大脑三选一（直接调模型 API、Codex、Claude）。外部大脑时 model 为 null，
+// 模型、强度、上下文窗口覆盖都在 brain 里；改了大脑（包括只改外部大脑的模型、强度）服务端在下一次空闲时新开会话接替。
+// 花费上限（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定（dotBudget.ts），只带改过的那一项。
+import type { AgentPreset, Dot, DotBrain, DotRole } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { DotProposal } from "../../lib/requests.ts";
+import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
+import type { CapForm } from "./dotBudget.ts";
 import { dotNameProblem } from "../../lib/dotName.ts";
 import { patrolIntervalCheck } from "../../lib/patrol.ts";
 
@@ -25,6 +30,21 @@ export interface DotFormState {
   patrolIntervalMin: number | null;
   /** 照这条 dot_proposal 请求建的。 */
   proposalRequestId: string | null;
+  /** 大脑（m5-spec 2.1）：api 用上面的模型几项；codex、claude 用下面几项。 */
+  brainKind: DotBrain["kind"];
+  /** 外部智能体条目（种类和 brainKind 一致、已启用）。 */
+  runtimeId: string;
+  /** 空字符串用条目的默认模型。 */
+  brainModel: string;
+  /** 空字符串用对方的默认强度。 */
+  brainEffort: string;
+  /** 手动覆盖的上下文窗口；null 用对方上报的。 */
+  brainContextWindow: number | null;
+  /** D-308 的退路（第 16 节第 23 题）：没用退路时一直是 false，原样保留。 */
+  readOnlyCommandsAck: boolean;
+  /** 花费上限（m5-spec 6.4），默认跟设置。 */
+  dailyCap: CapForm;
+  monthlyCap: CapForm;
 }
 
 export const EMPTY_DOT_FORM: DotFormState = {
@@ -42,6 +62,14 @@ export const EMPTY_DOT_FORM: DotFormState = {
   role: "specialist",
   patrolIntervalMin: null,
   proposalRequestId: null,
+  brainKind: "api",
+  runtimeId: "",
+  brainModel: "",
+  brainEffort: "",
+  brainContextWindow: null,
+  readOnlyCommandsAck: false,
+  dailyCap: INHERIT_CAP,
+  monthlyCap: INHERIT_CAP,
 };
 
 /** 新建总 Dot 的空表单。总 Dot 的权限上限恒为 read_only（m2-spec 2.2）。 */
@@ -53,8 +81,11 @@ export function formFromProposal(p: DotProposal, requestId: string, base: DotFor
 }
 
 export function formFromDot(dot: Dot): DotFormState {
-  // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1）：模型几项留空，大脑的表单归 F 块。
+  // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1）：模型几项留空，切回 API 大脑时再填。
   const model = dot.model;
+  const brain = brainOfDot(dot);
+  const ext = brain.kind === "api" ? null : brain;
+  const budget = dotBudgetOf(dot);
   return {
     name: dot.name,
     charter: dot.charter,
@@ -70,7 +101,71 @@ export function formFromDot(dot: Dot): DotFormState {
     role: dot.role ?? "specialist",
     patrolIntervalMin: dot.patrolIntervalMin ?? null,
     proposalRequestId: null,
+    brainKind: brain.kind,
+    runtimeId: ext?.runtimeId ?? "",
+    brainModel: ext?.model ?? "",
+    brainEffort: ext?.effort ?? "",
+    brainContextWindow: ext?.contextWindow ?? null,
+    readOnlyCommandsAck: ext?.readOnlyCommandsAck ?? false,
+    dailyCap: capFormOf(budget.daily),
+    monthlyCap: capFormOf(budget.monthly),
   };
+}
+
+/** Dot 的大脑；老数据（M5 之前的快照）没有 brain，算 API 大脑。 */
+export function brainOfDot(dot: Pick<Dot, "brain">): DotBrain {
+  return (dot.brain as DotBrain | undefined) ?? { kind: "api" };
+}
+
+/** 表单里的大脑（外部大脑的空项写成 null）。 */
+export function brainOf(f: DotFormState): DotBrain {
+  if (f.brainKind === "api") return { kind: "api" };
+  return {
+    kind: f.brainKind,
+    runtimeId: f.runtimeId,
+    model: orNull(f.brainModel),
+    effort: orNull(f.brainEffort),
+    contextWindow: f.brainContextWindow && f.brainContextWindow > 0 ? Math.round(f.brainContextWindow) : null,
+    readOnlyCommandsAck: f.readOnlyCommandsAck,
+  };
+}
+
+export function sameBrain(a: DotBrain, b: DotBrain): boolean {
+  if (a.kind === "api" || b.kind === "api") return a.kind === b.kind;
+  return (
+    a.kind === b.kind &&
+    a.runtimeId === b.runtimeId &&
+    a.model === b.model &&
+    a.effort === b.effort &&
+    a.contextWindow === b.contextWindow &&
+    a.readOnlyCommandsAck === b.readOnlyCommandsAck
+  );
+}
+
+/**
+ * 修改时这次改了大脑（换种类、换条目，或者只改外部大脑的模型、强度、窗口）：服务端在下一次空闲时新开会话、
+ * 用 OpenDots 记下的对话生成摘要接上（m5-spec 2.1），网页先弹确认框。API 大脑只改模型照旧，不弹。
+ */
+export function brainChanged(dot: Dot, f: DotFormState): boolean {
+  return !sameBrain(brainOfDot(dot), brainOf(f));
+}
+
+/**
+ * 这次改动要不要接替（新开会话、生成摘要接上，m5-spec 2.1；和 core 的 brainNeedsHandover 一致）：种类、条目、外部大脑的模型或强度变了要；
+ * 只改上下文窗口覆盖、退路的勾选不要。网页只在要接替时弹确认框。
+ */
+export function brainNeedsHandover(dot: Dot, f: DotFormState): boolean {
+  const a = brainOfDot(dot);
+  const b = brainOf(f);
+  if (a.kind !== b.kind) return true;
+  if (a.kind === "api" || b.kind === "api") return false;
+  return a.runtimeId !== b.runtimeId || a.model !== b.model || a.effort !== b.effort;
+}
+
+/** 这个 Dot 勾着 D-308 的退路（"我知道它可能执行只读命令"）。 */
+export function dotReadOnlyAck(dot: Pick<Dot, "brain"> | null | undefined): boolean {
+  const b = dot ? brainOfDot(dot) : null;
+  return !!b && b.kind === "codex" && b.readOnlyCommandsAck;
 }
 
 const orNull = (s: string): string | null => (s.trim() ? s.trim() : null);
@@ -88,7 +183,7 @@ function modelOf(f: DotFormState) {
 
 /** 表单里没填好的一处：field 是哪个字段（新建页把说明标在它下面），null 表示不归哪个字段。 */
 export interface DotFormIssue {
-  field: "name" | "provider" | "modelId" | "contextWindow" | "patrolIntervalMin" | null;
+  field: "name" | "provider" | "modelId" | "contextWindow" | "patrolIntervalMin" | "runtimeId" | "brainContextWindow" | "dailyCap" | "monthlyCap" | null;
   text: string;
 }
 
@@ -106,12 +201,23 @@ export function dotFormIssues(f: DotFormState, defaultPatrolMin = 15, original?:
     const nameProblem = dotNameProblem(f.name);
     if (nameProblem) out.push({ field: "name", text: nameProblem });
   }
-  if (!f.provider.trim()) out.push({ field: "provider", text: "请填写模型供应商" });
-  if (!f.modelId.trim()) out.push({ field: "modelId", text: "请填写模型编号" });
-  if (f.contextWindow !== null && !(f.contextWindow >= 1)) out.push({ field: "contextWindow", text: "上下文窗口要是正数，为空用模型目录里的值" });
+  const api = f.brainKind === "api";
+  if (api) {
+    if (!f.provider.trim()) out.push({ field: "provider", text: "请填写模型供应商" });
+    if (!f.modelId.trim()) out.push({ field: "modelId", text: "请填写模型编号" });
+    if (f.contextWindow !== null && !(f.contextWindow >= 1)) out.push({ field: "contextWindow", text: "上下文窗口要是正数，为空用模型目录里的值" });
+  } else {
+    if (!f.runtimeId) out.push({ field: "runtimeId", text: f.brainKind === "codex" ? "请选一个 Codex 条目" : "请选一个 Claude 条目" });
+    if (f.brainContextWindow !== null && !(f.brainContextWindow >= 1)) out.push({ field: "brainContextWindow", text: "上下文窗口要是正数，为空用对方上报的" });
+  }
+  const daily = capIssue(f.dailyCap, "daily");
+  if (daily) out.push({ field: "dailyCap", text: daily });
+  const monthly = capIssue(f.monthlyCap, "monthly");
+  if (monthly) out.push({ field: "monthlyCap", text: monthly });
   const body = original ? dotUpdateBody(original, f) : null;
   const patrolTouched = !original || (body !== null && (body.model !== undefined || body.patrolIntervalMin !== undefined));
-  if (f.role === "specialist" && f.provider.trim() && patrolTouched) {
+  // 外部大脑的缓存时长按大脑判断（m5-spec 2.1，Codex 的未知），网页不核对，交给服务端
+  if (api && f.role === "specialist" && f.provider.trim() && patrolTouched) {
     const c = patrolIntervalCheck(f.patrolIntervalMin, defaultPatrolMin, { provider: f.provider.trim() });
     if (c?.level === "error") out.push({ field: "patrolIntervalMin", text: c.text });
   }
@@ -129,10 +235,12 @@ export function dotFormProblems(f: DotFormState, defaultPatrolMin = 15, original
  */
 export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
   const chief = f.role === "chief";
+  const api = f.brainKind === "api";
   const body: InputOf<"dot.create"> = {
     name: f.name.trim(),
     charter: f.charter,
-    model: modelOf(f),
+    // 外部大脑时 model 必须为 null（m5-spec 2.1）
+    model: api ? modelOf(f) : null,
     projectIds: chief ? [] : f.projectIds,
     permissionCeiling: chief ? "read_only" : f.permissionCeiling,
     orchestrationGuide: orNull(f.orchestrationGuide),
@@ -140,7 +248,20 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
   if (chief) body.role = "chief";
   if (!chief && f.patrolIntervalMin !== null) body.patrolIntervalMin = f.patrolIntervalMin;
   if (f.proposalRequestId) body.proposalRequestId = f.proposalRequestId;
+  if (!api) body.brain = brainOf(f);
+  const budget = budgetPatch({ daily: { kind: "inherit" }, monthly: { kind: "inherit" } }, f);
+  if (budget) body.budget = budget;
   return body;
+}
+
+/** 花费上限里改过的项（和 current 比；自己定却没填好的不带，dotFormIssues 会挡）。都没改时为 null。 */
+export function budgetPatch(current: ReturnType<typeof dotBudgetOf>, f: Pick<DotFormState, "dailyCap" | "monthlyCap">): NonNullable<InputOf<"dot.update">["budget"]> | null {
+  const out: NonNullable<InputOf<"dot.update">["budget"]> = {};
+  const daily = capOf(f.dailyCap);
+  if (daily && !sameCap(daily, current.daily)) out.daily = daily;
+  const monthly = capOf(f.monthlyCap);
+  if (monthly && !sameCap(monthly, current.monthly)) out.monthly = monthly;
+  return Object.keys(out).length ? out : null;
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
@@ -156,7 +277,10 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   if (f.charter !== dot.charter) body.charter = f.charter;
   const m = modelOf(f);
   const old = dot.model;
-  if (
+  if (f.brainKind !== "api") {
+    // 外部大脑：model 改成 null（原来就是 null 的不带）
+    if (old !== null) body.model = null;
+  } else if (
     old === null ||
     m.provider !== old.provider ||
     m.modelId !== old.modelId ||
@@ -167,6 +291,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   ) {
     body.model = m;
   }
+  if (brainChanged(dot, f)) body.brain = brainOf(f);
   // 总 Dot 改不了身份、项目和权限上限（m2-spec 3.2），这几项不带。
   const chief = dot.role === "chief";
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
@@ -174,5 +299,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;
   if (!chief && f.patrolIntervalMin !== (dot.patrolIntervalMin ?? null)) body.patrolIntervalMin = f.patrolIntervalMin;
+  const budget = budgetPatch(dotBudgetOf(dot), f);
+  if (budget) body.budget = budget;
   return Object.keys(body).length ? body : null;
 }

@@ -199,7 +199,7 @@ describe("场景 57：重启时的信息搜集任务", () => {
     await sc.tell("看看刚才的结果");
     await sc.settle();
     expect(sc.get("dots", sc.dotId).status).toBe("idle");
-    expect(sc.find("notifications", { kind: "dot_auto_paused" })).toHaveLength(0);
+    expect(sc.find("notifications", { kind: "budget_reached" })).toHaveLength(0);
 
     // 上限在"不算它"和"算上它"之间：Dot 发请求前就暂停，并通知你。
     await sc.run("user", { type: "settings.update", payload: { patch: { runaway: { dailyCostUsd: others + runningCost / 2 } } } });
@@ -210,9 +210,10 @@ describe("场景 57：重启时的信息搜集任务", () => {
     expect(dot.status).toBe("paused");
     expect(dot.pauseReason).toBe("daily_cost");
     expect(sc.model.for(sc.dotId).requests).toHaveLength(reqs);
-    const n = sc.one("notifications", { kind: "dot_auto_paused" });
+    // 到上限的通知是 budget_reached（m5-spec 6.5，C 块起）。
+    const n = sc.one("notifications", { kind: "budget_reached" });
     expect(n.dotId).toBe(sc.dotId);
-    expect(n.title).toBe("小点 已自动暂停");
-    expect(n.body).toContain("今天的花费达到上限");
+    expect(n.title).toBe("小点 的花费到了上限");
+    expect(n.body).toContain("「小点」今天的花费到了上限");
   });
 });

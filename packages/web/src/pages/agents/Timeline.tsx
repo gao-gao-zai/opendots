@@ -4,7 +4,7 @@
 // 最后是这一轮的结果：出错、汇报（摘要 + 全文收起）、越出改动范围的文件、项目检查。
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { AgentTurn, Item } from "@opendots/contracts";
+import type { AgentSpend, AgentTurn, Item } from "@opendots/contracts";
 import { flattenPages, useAgentItems, useAgentTurns, useCheckRun, useTurnReport } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { StatusDot } from "../../components/Status.tsx";
@@ -13,6 +13,7 @@ import { checkRunStatus, label, reportStatus, turnEndKind, turnKind, turnStatus 
 import { groupByTurn } from "../../lib/timeline.ts";
 import { ItemView, LongText, OutFold, ReasoningGroup, TlEntry } from "./ItemView.tsx";
 import { DayTime } from "../work-orders/WorkOrderBits.tsx";
+import { SPEND_INCOMPLETE_TEXT, spendIncomplete, spendText, spendTitle } from "../dots/spend.ts";
 
 function CheckRunView({ checkRunId, at }: { checkRunId: string; at: string | null }) {
   const { api } = useServices();
@@ -79,6 +80,18 @@ function reportDotStatus(s: string): string {
   return s === "done" ? "completed" : s === "partial" ? "partially_completed" : s;
 }
 
+/** 这一轮的花费和来源（m5-spec 6.2、6.8、11.2）；在跑的写"到现在"，进程中断的标最后几秒可能没记上。 */
+function TurnSpend({ turn, spend }: { turn: AgentTurn; spend: AgentSpend }) {
+  return (
+    <>
+      <span className="ag-spend num-tab" title={spendTitle(spend)}>
+        {turn.status === "running" ? "到现在花费" : "花费"} {spendText(spend)}
+      </span>
+      {spendIncomplete(turn) && <span className="ag-fail">{SPEND_INCOMPLETE_TEXT}</span>}
+    </>
+  );
+}
+
 function RoundHead({ turn, index }: { turn: AgentTurn; index: number }) {
   return (
     <div className="ag-round" title={turn.completedAt ? `结束于 ${new Date(turn.completedAt).toLocaleString("zh-CN")}` : undefined}>
@@ -96,6 +109,7 @@ function RoundHead({ turn, index }: { turn: AgentTurn; index: number }) {
           检查点提交失败
         </span>
       )}
+      {turn.spend && <TurnSpend turn={turn} spend={turn.spend} />}
       {turn.scope && <span>改了 {turn.scope.changed.length} 个文件</span>}
       {turn.scope && turn.scope.outOfScope.length > 0 && (
         <span className="ag-fail" title={turn.scope.outOfScope.join("\n")}>

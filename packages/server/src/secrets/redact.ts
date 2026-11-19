@@ -22,9 +22,10 @@ export const PLATFORM_TOKEN_NAME = "api-token";
 
 /**
  * 平台的令牌（m5-spec 5.1、5.8）：外部程序的长期令牌 odt_、事件流的临时凭证 ods_，后跟 32 字节随机数的 base64url（43 个字符）。
- * 前后紧挨着的不能再是 base64url 字符，免得误伤更长的串。
+ * 只核后面：紧跟着的不能再是 base64url 字符，免得误伤更长的串。前面不限：URL 编码的 `%20`、JSON 里的 `\u0020`、
+ * 查询串的 `%3D` 都以字母数字结尾，挨着令牌也得换掉（审查 D-HTTP-3）；多换一点比漏掉好。
  */
-const PLATFORM_TOKEN_RE = /(?<![A-Za-z0-9_-])(?:odt|ods)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const PLATFORM_TOKEN_RE = /(?:odt|ods)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const PLATFORM_TOKEN_MIN_LENGTH = 4 + 43;
 
 /** 只换平台令牌（createRedactor 的 text 已经包含这一步）。 */

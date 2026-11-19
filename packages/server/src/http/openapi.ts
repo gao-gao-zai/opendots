@@ -10,12 +10,15 @@ import {
   CommandBody,
   CommandConfig,
   CommandResponse,
+  CostSource,
   Delivery,
   Dot,
   DotCompaction,
   DotMail,
   DotMessage,
   DotSession,
+  DotToolCheck,
+  ExternalBrain,
   InfoTask,
   Item,
   McpAllowedTool,
@@ -49,6 +52,7 @@ import {
   type QueryParam,
 } from "./read-filters.ts";
 import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
+import { VAULT_ROUTE_DOCS } from "./vault.ts";
 import {
   DotHierarchySchema,
   DotCompactionListItemSchema,
@@ -126,6 +130,9 @@ const COMPONENTS = {
   InfoSearchTestResponse: InfoSearchTestResponseSchema,
   McpAllowedTool,
   McpToolsResponse: McpToolsResponseSchema,
+  // ---- 里程碑 5（m5-spec 11.1） ----
+  ExternalBrain,
+  DotToolCheck,
 } as const;
 type ComponentName = keyof typeof COMPONENTS;
 
@@ -204,6 +211,84 @@ const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
     summary: "官方 ACP 注册表",
     description: "只在打开\"从注册表添加\"时调；后台缓存 10 分钟，拉取失败不缓存。",
     json: listOf({ type: "object" }),
+  },
+};
+
+/** GET /dots/:id/brain 的返回（server 的 http/dot-brain.ts 的 DotBrainResponse，m5-spec 2.16）。 */
+const NULLABLE_INT = { type: ["integer", "null"] };
+const DOT_BRAIN_RESPONSE: JsonSchema = {
+  type: "object",
+  required: [
+    "dotId",
+    "brain",
+    "process",
+    "sessionId",
+    "nativeThreadId",
+    "brainGeneration",
+    "version",
+    "costSource",
+    "selfCheck",
+    "contextWindow",
+    "autoCompactLimit",
+    "usage",
+    "baseOverheadTokens",
+    "readOnlyFallback",
+    "turnActive",
+    "lastError",
+    "runtime",
+    "dotToolCheck",
+    "limits",
+    "costLabel",
+    "labels",
+  ],
+  properties: {
+    dotId: { type: "string" },
+    brain: ref("ExternalBrain"),
+    process: { type: "string", enum: ["stopped", "starting", "running"] },
+    sessionId: { type: ["string", "null"] },
+    nativeThreadId: { type: ["string", "null"] },
+    brainGeneration: NULLABLE_INT,
+    version: { type: ["string", "null"] },
+    costSource: { anyOf: [jsonSchemaOf(CostSource), { type: "null" }] },
+    selfCheck: {
+      type: ["object", "null"],
+      required: ["ok", "message", "visibleTools"],
+      properties: { ok: { type: "boolean" }, message: { type: ["string", "null"] }, visibleTools: { type: "array", items: { type: "string" } } },
+    },
+    contextWindow: NULLABLE_INT,
+    autoCompactLimit: NULLABLE_INT,
+    usage: {
+      type: ["object", "null"],
+      description: "上下文读数；quality 是 exact（对方报的）或 estimate（OpenDots 估的）",
+      required: ["tokens", "quality", "at"],
+      properties: { tokens: { type: "integer" }, quality: { type: "string", enum: ["exact", "estimate"] }, at: { type: "string" } },
+    },
+    baseOverheadTokens: { ...NULLABLE_INT, description: "固定开销（第一次真实读数减去对话记录的估算，m5-spec 2.11）" },
+    readOnlyFallback: { type: "boolean", description: "正在跑的会话在 D-308 的退路模式上（自带工具只记录、不暂停）" },
+    turnActive: { type: "boolean" },
+    lastError: { type: ["string", "null"] },
+    runtime: {
+      type: ["object", "null"],
+      required: ["id", "name", "enabled", "state", "version"],
+      properties: { id: { type: "string" }, name: { type: "string" }, enabled: { type: "boolean" }, state: { type: "string" }, version: { type: ["string", "null"] } },
+    },
+    dotToolCheck: { anyOf: [ref("DotToolCheck"), { type: "null" }], description: "Codex 条目的自带工具核对（m5-spec 3.3）；Claude 为 null" },
+    limits: {
+      type: ["object", "null"],
+      description: "实际上限、触发点、硬线（m5-spec 2.11）；没有会话为 null",
+      required: ["limit", "trigger", "hard"],
+      properties: { limit: NULLABLE_INT, trigger: { type: "integer" }, hard: NULLABLE_INT },
+    },
+    costLabel: { type: ["string", "null"], description: "花费来源写给你看的话（m5-spec 2.15）" },
+    labels: {
+      type: "array",
+      description: "如实标注（m5-spec 2.16 的表）",
+      items: {
+        type: "object",
+        required: ["rule", "guarantee", "text"],
+        properties: { rule: { type: "string" }, guarantee: { type: "string", enum: ["platform", "best_effort", "partial", "not_applicable"] }, text: { type: "string" } },
+      },
+    },
   },
 };
 
@@ -314,6 +399,12 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/memory-repos": { summary: "每个记忆仓库已经记下和已经提交进 git 的版本", json: listOf(ref("MemoryRepo")) },
   "/user-profile": { summary: "用户档案", json: ref("UserProfile") },
   "/dot-compactions/:id": { summary: "一次压缩（带摘要全文）", json: ref("DotCompaction") },
+  // ---- 里程碑 5 ----
+  "/dots/:id/brain": {
+    summary: "外部大脑的状态和如实标注（m5-spec 2.16）",
+    description: "进程、会话编号和代数、上下文读数和它的质量、自检、条目的核对结论、上限、花费来源和第 2.16 节的如实标注。API 大脑的 Dot 返回 404。",
+    json: DOT_BRAIN_RESPONSE,
+  },
   "/events": { summary: "SSE 事件流（7.3）", query: ["after", "streams"], sse: true },
 };
 
@@ -436,6 +527,17 @@ export function buildOpenApiDocument(version = "0.1.0"): Record<string, unknown>
         "200": { description: "命令已接受", content: { "application/json": { schema: ref("CommandResponse") } } },
         default: ERROR_RESPONSE,
       },
+    };
+  }
+
+  // 密钥库（m5-spec 11.1，http/vault.ts）：只给网页会话；口令字段标 format: password，请求体不进日志
+  for (const route of VAULT_ROUTE_DOCS) {
+    at(route.path)[route.method.toLowerCase()] = {
+      summary: route.summary,
+      description: "只给网页会话（令牌 403 web_only）。",
+      parameters: [],
+      ...(route.body ? { requestBody: { required: true, content: { "application/json": { schema: jsonSchemaOf(route.body, "input") } } } } : {}),
+      responses: { "200": { description: "成功", content: { "application/json": { schema: { type: "object" } } } }, default: ERROR_RESPONSE },
     };
   }
 

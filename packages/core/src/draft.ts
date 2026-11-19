@@ -8,10 +8,12 @@ import {
   type EffectRecord,
   type EventBody,
   type IdKind,
+  type Delivery,
   type Settings,
   type SystemStatus,
   ID_PREFIX,
 } from "@opendots/contracts";
+import { escapeEnvelope } from "./envelope.ts";
 import {
   type Collection,
   type EffectWhere,
@@ -109,6 +111,11 @@ export class Draft implements StateView {
   private readonly platformOverride: Partial<PlatformState> = {};
   private readonly conflicts = new Set<string>();
   result: unknown = null;
+  /**
+   * 这条命令的发出方是外部程序时（actor=client，m5-spec 5.7）：令牌编号和名字。decide 在处理函数前设置、之后清掉，
+   * 处理函数里新建的 source=user 投递由 put 自动加 `via_client=<名字>`、正文照外部内容转义，各处理函数不用改。
+   */
+  viaClient: { tokenId: string; name: string } | null = null;
 
   constructor(base: StateView, ctx: DecideContext) {
     this.base = base;
@@ -231,6 +238,7 @@ export class Draft implements StateView {
 
   /** 写入一个实体的新快照，产生对应的快照事件。 */
   put<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
+    if (c === "deliveries" && this.viaClient) e = this.markViaClient(e as Delivery) as Entities[C];
     const key = keyOf(c, e);
     let w = this.writes.get(c);
     if (!w) {
@@ -249,6 +257,15 @@ export class Draft implements StateView {
       slot.body = snapshotEvent(c, slot.isNew, e);
     }
     return e;
+  }
+
+  /**
+   * 外部程序发的话（m5-spec 5.7）：这条命令里新建的 source=user 投递加 via_client，正文转义信封标记
+   * （外部程序能经读接口读到会话的标记和原文）。读模型里原来就有的投递不动；转义重复做结果不变。
+   */
+  private markViaClient(dl: Delivery): Delivery {
+    if (dl.source !== "user" || this.base.get("deliveries", dl.id) !== null) return dl;
+    return { ...dl, attrs: { ...dl.attrs, via_client: this.viaClient!.name }, text: escapeEnvelope(dl.text) };
   }
 
   /** 改一个实体：读出当前快照，套用修改，写回。 */

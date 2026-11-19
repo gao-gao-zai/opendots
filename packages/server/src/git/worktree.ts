@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // worktree（m1-spec 6.1，D-132）：新建、核对是否完整（重放用，5.5）、删除，以及合并用的临时 worktree（6.6）。
+// 里程碑 5（m5-spec 10.5 第 4 点）：数据目录搬家后的 worktree repair 和旧副本 `.git` 的改名（文件末尾）。
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { Git, GitRepo } from "./git.ts";
 import { GitError } from "./git.ts";
@@ -247,4 +248,74 @@ export async function addDetachedWorktree(git: Git, projectRoot: string, wtPath:
   await mkdir(path.dirname(wtPath), { recursive: true });
   await git.repo(projectRoot).run(["worktree", "add", "--detach", wtPath, commit]);
   return wtPath;
+}
+
+// ---------- 数据目录搬家后（m5-spec 10.5 第 4 点） ----------
+
+export interface WorktreeRepairResult {
+  /** 新位置。 */
+  path: string;
+  ok: boolean;
+  /** 没修好的原因（git 的输出或核对不过的理由）。 */
+  message: string | null;
+}
+
+/**
+ * 搬家后修 worktree：每个项目一次 `git -C <项目目录> worktree repair <新路径…>`（项目里 `.git/worktrees/<名字>/gitdir` 改指新位置，
+ * 新位置的 `.git` 文件本来就指着项目里同一份记录）。修完逐个按 verifyWorktree 核对：元数据互相指着、HEAD 能解析才算修好。
+ * 项目目录不在了的一律算没修好。可以重做：已经修好的再修一次结果一样。
+ */
+export async function repairWorktrees(git: Git, projectRoot: string, newPaths: readonly string[]): Promise<WorktreeRepairResult[]> {
+  if (newPaths.length === 0) return [];
+  if (!existsSync(projectRoot)) return newPaths.map((p) => ({ path: p, ok: false, message: `项目目录 ${projectRoot} 不在了` }));
+  const present = newPaths.filter((p) => existsSync(p));
+  let output = "";
+  if (present.length > 0) {
+    try {
+      const r = await git.repo(projectRoot).run(["worktree", "repair", "--", ...present], { allowCodes: [1, 128] });
+      output = `${r.stderr}${r.stdout}`.trim();
+    } catch (e) {
+      output = (e as Error).message;
+    }
+  }
+  const out: WorktreeRepairResult[] = [];
+  for (const p of newPaths) {
+    if (!existsSync(p)) {
+      out.push({ path: p, ok: false, message: `新位置 ${p} 不存在` });
+      continue;
+    }
+    const check = await verifyWorktree(git, projectRoot, p).catch((e: unknown): WorktreeCheck => ({ complete: false, reason: (e as Error).message, branch: null, head: null }));
+    out.push(check.complete ? { path: p, ok: true, message: null } : { path: p, ok: false, message: [check.reason, output].filter((x) => !!x).join("；") });
+  }
+  return out;
+}
+
+/** 旧 worktree 副本的 `.git` 文件改名后的名字（m5-spec 10.5 第 4 点）。 */
+export function movedGitFileName(moveId: string): string {
+  return `.git.moved-${moveId}`;
+}
+
+/**
+ * 停用旧目录里的一个 worktree 副本：把它的 `.git` 文件改名成 `.git.moved-<moveId>`。旧副本的 `.git` 指向项目里同一个
+ * `.git/worktrees/<名字>`，和新位置共用索引和 HEAD，在旧副本里跑 git 会改坏新位置；改名以后在里面跑 git 报"不是 git 仓库"。
+ * 只动 linked worktree 的 `.git` 文件（是目录的不动）。返回改名后的文件；已经改过的（只剩改名后的那个）也返回它；
+ * 没有 `.git` 文件的返回 null。
+ */
+export async function disableOldWorktreeCopy(oldPath: string, moveId: string): Promise<string | null> {
+  const dotGit = path.join(oldPath, ".git");
+  const moved = path.join(oldPath, movedGitFileName(moveId));
+  const st = await stat(dotGit).catch(() => null);
+  if (!st) return existsSync(moved) ? moved : null;
+  if (!st.isFile()) return null;
+  await rename(dotGit, moved);
+  return moved;
+}
+
+/** 回到旧目录时（m5-spec 10.6）把 `.git.moved-<moveId>` 改回 `.git`。已经改回来的不动。 */
+export async function restoreOldWorktreeCopy(movedFile: string): Promise<boolean> {
+  const dir = path.dirname(movedFile);
+  const dotGit = path.join(dir, ".git");
+  if (!existsSync(movedFile) || existsSync(dotGit)) return false;
+  await rename(movedFile, dotGit);
+  return true;
 }

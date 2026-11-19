@@ -40,6 +40,7 @@ import type {
   MemoryOrigin,
   MemoryType,
   MemoryWriteOp,
+  ScheduledTaskStatus,
 } from "@opendots/contracts";
 
 export const dotStatus: Record<DotStatus, string> = {
@@ -548,6 +549,7 @@ export const t = {
     info: "信息搜集",
     inbox: "收件箱",
     memory: "记忆",
+    schedules: "定时任务",
     settings: "设置",
   },
   stream: {
@@ -924,3 +926,281 @@ export const kbText = {
   /** 抽屉右上角的关闭键。 */
   closeWith: (key: string) => `关闭（${key}）`,
 } as const;
+
+// ---------- 里程碑 5：系统通知（m5-spec 第 8 节，lib/notifier.ts、设置的"通知"页） ----------
+
+export const notifyText = {
+  section: "通知",
+  /** 第 8.5 节，照原话写。 */
+  honest: "只有开着 OpenDots 网页（在后台标签也行）时才会弹出；关掉网页，或浏览器把标签休眠了，就收不到。不开网页也能收到的通知要等托盘程序。",
+  browserTitle: "这个浏览器",
+  browserHint: "权限是浏览器按地址给的：别的浏览器、别的地址要各开一次。",
+  enable: "开启系统通知",
+  permissionLabel: "系统通知",
+  permission: {
+    granted: "已允许",
+    default: "未决定",
+    denied: "已拒绝",
+    unsupported: "这个浏览器不支持",
+  },
+  deniedHint: "浏览器已经拒绝了这个网页的通知。要改，去浏览器的网站设置里把这个地址的通知改成允许，再回来刷新。",
+  unsupportedHint: "这个浏览器没有网页通知（Notification）。页面在前台时照样有页内提示和标题计数。",
+  defaultHint: "点按钮后浏览器会问你一次。",
+  grantedHint: "这个浏览器会弹系统通知。别的浏览器、别的地址要各开一次。",
+  insecure: (port: string) =>
+    `这个地址不是安全上下文，浏览器不给弹通知。改用 http://127.0.0.1:${port} 或 http://localhost:${port} 打开；这两个算两个地址，权限要各开一次。`,
+  categoriesTitle: "弹哪些",
+  categoriesHint: "存在服务端，所有浏览器共用。只弹事件流连上之后新出现的，打开网页前就有的不弹。",
+  categories: {
+    pendingRequests: ["待你处理", "收件箱里新出现的待处理请求，和侧栏的计数一样算"],
+    dotQuestion: ["Dot 提问", "Dot 向你提的问题"],
+    workOrderFinished: ["任务单结束", "完成或失败"],
+    dotTrouble: ["Dot 出状况", "自动暂停、出错、上下文满、压缩失败、大脑调了自带的工具"],
+    budget: ["预算", "花费快到上限、到了上限、任务单预算用完、定时任务错过、花费没有计量、模型价格未知"],
+    vault: ["密钥库", "解锁口令连错 5 次、锁定中等你解锁"],
+    scheduleFired: ["定时任务触发", "定时任务到点，叫醒了 Dot"],
+    agentTurnEnded: ["Agent 一轮结束", "每个 Agent 的每一轮结束都弹，比较多"],
+  },
+  howTitle: "怎么弹",
+  suppressWhenFocused: ["前台时不弹", "页面在前台而且有焦点时，只在页面右下角提示一下"],
+  kindOnly: ["只显示种类", "通知里只写是什么事、哪个 Dot，不写内容"],
+  test: "试弹一条",
+  testTitle: "OpenDots · 试一下",
+  testBody: "系统通知能弹出来。",
+  /** 通知标题里的种类（"种类 · Dot 名"）。 */
+  kind: {
+    vaultLocked: "密钥库已锁定",
+    scheduleFired: "定时任务到点",
+    agentTurnEnded: "Agent 一轮结束",
+  },
+  vaultLockedBody: "口令模式下开机后要先解锁，Dot、Agent 和定时任务才会跑。",
+  agentTurnBody: (agent: string, status: string) => `${agent}：${status}`,
+  titleNote: "不管开没开系统通知，网页的标题前都会写上待你处理的请求数加需要注意的未读通知数，图标上加一个红点。",
+  toastClose: "关闭提示",
+  toastRegion: "页内提示",
+} as const;
+
+/** 设置 → API 令牌（m5-spec 第 5 节、11.2）。 */
+export const tokenText = {
+  section: "API 令牌",
+  sectionDesc: "给你终端里的程序用（Claude Code、Codex、脚本），它们拿令牌经 MCP 或接口以你的名义操作 OpenDots。令牌只在领取那一次交给程序，OpenDots 只存它的哈希。",
+  create: "新建令牌",
+  createTitle: "新建令牌",
+  empty: "还没有令牌。",
+  name: "名字",
+  nameHint: "1～60 字，会写进 Dot 收到的消息里（\"经「名字」\"），在没吊销的令牌里不能重名。",
+  namePlaceholder: "比如：笔记本上的 Claude Code",
+  scope: "档位",
+  scopes: {
+    read: ["只读", "能看所有数据、订阅事件流。不能改任何东西。"],
+    operate: ["可操作", "另外能和 Dot 对话、暂停继续 Dot、派 Agent 和给它发消息、回答 Agent 和 Dot 的提问、取消任务单。不能新建或修改项目、Dot、设置。"],
+    admin: ["管理", "另外能新建和修改项目、工作区、Dot，改设置，写入密钥（永远读不出），写记忆，管定时任务，调高花费上限。"],
+  },
+  approvalsWebOnly: "审批只能你在网页上处理。",
+  adminLimit: "不能改程序路径、模型地址和密钥、审批开关。",
+  expiry: "有效期",
+  expiryChoices: { "7d": "7 天", "30d": "30 天", "90d": "90 天", "1y": "1 年", never: "永不过期" },
+  submit: "建好并给出配对码",
+  nameIssues: {
+    empty: "要填名字",
+    long: "名字最多 60 字",
+    control: "名字不能有换行和控制字符",
+    duplicate: "已经有一个没吊销的令牌叫这个名字",
+  },
+  state: { pending: "等待领取", active: "有效", expired: "已过期", revoked: "已吊销" },
+  createdAt: "建立",
+  claimedAt: "领取",
+  lastUsedAt: "最后使用",
+  expiresAt: "到期",
+  never: "永不",
+  revokedAt: "吊销",
+  details: "详情",
+  revoke: "吊销",
+  revokeTitle: (name: string) => `吊销令牌「${name}」？`,
+  revokeBody: "之后用它的请求一律被拒，开着的连接 1 秒内断开。已经被接受的操作不撤销：它建的 Agent、发出的消息照常，要停在网页上停。吊销了不能恢复，要用就新建一个。",
+  // 配对码
+  pairingTitle: "配对码",
+  pairingHint: "5 分钟内有效，用一次就作废。配对码只显示在这个标签页里，刷新或重启 OpenDots 后要重新生成。",
+  pairingLeft: (left: string) => `还剩 ${left}`,
+  pairingExpired: "配对码已过期，没被用掉的令牌还在等领取。",
+  pairingNone: "这个标签页里没有能用的配对码（刷新过页面，或者是在别处建的）。",
+  regenerate: "重新生成配对码",
+  regenerateHint: "旧的配对码马上作废。",
+  copy: "复制",
+  copied: "已复制",
+  tabs: { claude: "Claude Code", codex: "Codex", other: "其他程序" },
+  stepPair: "1. 在终端里领取令牌（opendots-mcp 是安装包附带的小程序，用附带的 Node 跑 opendots-mcp.mjs）：",
+  stepPairNote: "它把令牌写进只有你能读的令牌文件，令牌本身不打印，然后打印下一步的命令，路径都已经填好。",
+  stepAdd: (app: string) => `2. 接到 ${app}（照上一步打印的运行；重新配对时先运行第一条删掉旧的）：`,
+  pathsNote: "网页不知道 Node、opendots-mcp.mjs 和配置目录在哪，下面的尖括号要换成真实路径；照抄上一步打印的最省事。",
+  otherIntro: "能设请求头的程序（脚本、别的 MCP 客户端）可以不用小程序，自己领取后直接连：",
+  otherClaim: "领取（只能用一次，响应里的 token 只出现这一次，自己存好）：",
+  otherUse: "之后每个请求带上请求头：",
+  otherMcp: (url: string) => `MCP 端点：${url}/mcp；接口：${url}/api/v1/…（和网页同一套）。令牌不能放在地址里。`,
+  otherWarn: "不要把令牌直接写进 ~/.claude.json 或 ~/.codex/config.toml（claude mcp add --header 就会这样）：这两个文件不在拒绝读取清单里，Agent 能读到。",
+  // 详情
+  detailTitle: "令牌详情",
+  activityTitle: "最近的操作",
+  activityEmpty: "还没有用它做过操作（只记提交的命令，读数据不记）。",
+  activityRejected: "被拒绝",
+  notFound: "没有这个令牌（可能已经被删掉了）。",
+  // 网页会话
+  webTitle: "网页会话",
+  webDesc: "配对过的浏览器。吊销后那个浏览器的下一个请求就要重新配对（在终端里打开配对链接）。",
+  webEmpty: "没有别的网页会话。",
+  webCurrent: "这个浏览器",
+  webName: (n: number) => `浏览器 ${n}`,
+  webExpires: "过期",
+  webRevokeTitle: (current: boolean) => (current ? "吊销这个浏览器的会话？" : "吊销这个网页会话？"),
+  webRevokeBody: (current: boolean) =>
+    current ? "相当于在这个浏览器上退出：之后要在终端里重新打开配对链接才能用。" : "那个浏览器的下一个请求就要重新配对。",
+  // 如实标注
+  honestTitle: "如实标注",
+  honestRows: [
+    ["令牌只能做它那一档的事；审批、令牌管理、外部智能体条目只能在网页上；管理档也不能改地址加密钥、启动程序、审批开关这类设置", "平台强制"],
+    ["吊销以后，后面的请求和命令都被拒", "平台强制"],
+    ["长期令牌不出现在地址、日志、事件、回执里", "平台强制"],
+    ["外部程序派 Agent 照 Dot 的批准规则", "平台强制"],
+    [
+      "令牌文件只有你能读",
+      "尽力而为：Linux、macOS 靠 0600，Windows 靠 %APPDATA% 的默认权限；Codex 只读、工作区可写的 Agent 读不到（拒绝读取）；完全访问、Claude、dsh 的 Agent 能读到",
+    ],
+    ["OpenDots 自己的 Agent、Dot 不加载你的 opendots MCP", "尽力而为"],
+    ["防住以你身份运行的恶意程序", "防不住：它能读令牌文件，也能直接做你能做的一切"],
+  ] as const,
+  honestRule: "说法",
+  honestStrength: "力度",
+  selfAgentsNote:
+    "OpenDots 自己的 Agent 和 Dot 用不上你的令牌，但这只是尽力而为：平台给它们的服务叫 opendots_agent、opendots_dot，Codex Agent 的线程里关掉你名叫 opendots 的那一条；你把服务改了名，或者 Agent 是完全访问的，就挡不住。",
+  /** 详情里的操作：命令种类写成人话（认不出的原样写）。 */
+  commandType: {
+    "dot.message.send": "给 Dot 发消息",
+    "dot.pause": "暂停 Dot",
+    "dot.resume": "继续 Dot",
+    "dot.retry": "让 Dot 重试",
+    "dot.compact": "压缩 Dot 的上下文",
+    "dot.session.start_new": "给 Dot 新开会话",
+    "dot.create": "新建 Dot",
+    "dot.update": "修改 Dot",
+    "work_order.cancel": "取消任务单",
+    "work_order.set_budget": "设任务单预算",
+    "agent.create": "新建 Agent",
+    "agent.message.send": "给 Agent 发消息",
+    "agent.interrupt": "打断 Agent",
+    "agent.stop": "停止 Agent",
+    "agent.reopen": "重新打开 Agent",
+    "agent.archive": "归档 Agent",
+    "agent.handover": "把 Agent 交给 Dot",
+    "request.respond": "回答提问",
+    "info.stop": "停止信息搜集",
+    "notification.read": "标记通知已读",
+    "project.create": "新建项目",
+    "project.update": "修改项目",
+    "command_config.propose": "提议检查命令",
+    "workspace.create": "新开工作区",
+    "workspace.reinit": "重新初始化工作区",
+    "workspace.remove": "清理工作区",
+    "settings.update": "改设置",
+    "secret.put": "写入密钥",
+    "secret.delete": "删除密钥",
+    "memory.create": "写记忆",
+    "memory.update": "改记忆",
+    "memory.delete": "删记忆",
+    "memory.revert": "撤销记忆的改动",
+    "user_profile.update": "改用户档案",
+    "schedule.create": "新建定时任务",
+    "schedule.update": "修改定时任务",
+    "schedule.pause": "暂停定时任务",
+    "schedule.resume": "恢复定时任务",
+    "schedule.delete": "删除定时任务",
+    "api_token.claim": "领取令牌",
+  } as Readonly<Record<string, string>>,
+} as const;
+
+/** Dot 的大脑（m5-spec 2.1、4.11、11.2）：Dot 表单的"大脑"一节、设置里的"Dot 的大脑"、Dot 页头部。 */
+export const brainText = {
+  section: "Dot 的大脑",
+  formTitle: "大脑",
+  formDesc: "Dot 用什么来想事情。外部大脑用你已经配好的 Codex 或 Claude Code 条目，工具和权限和直接调模型 API 时一样。",
+  kinds: {
+    api: ["直接调模型 API", "用下面填的模型供应商、模型和密钥（默认）"],
+    codex: ["Codex", "用外部智能体里的一个 Codex 条目，按它的登录方式计费"],
+    claude: ["Claude", "用外部智能体里的一个 Claude Code 条目，按它的登录方式计费"],
+  },
+  kindShort: { api: "模型 API", codex: "Codex", claude: "Claude" },
+  runtime: "条目",
+  runtimeHint: "在设置的“外部智能体”里管。用不了的灰着，写了原因。",
+  runtimePick: "选一个条目",
+  noRuntime: (kind: string) => `还没有 ${kind} 条目，先到设置的“外部智能体”里加一个。`,
+  model: "模型",
+  modelHint: "条目探测到的模型；不选用条目的默认模型。",
+  modelDefault: (m: string | null) => (m ? `用默认（${m}）` : "用默认"),
+  effort: "思考强度",
+  effortDefault: "用默认",
+  contextWindow: "上下文窗口",
+  contextWindowHint: "可选，覆盖对方上报的窗口；为空用对方上报的。",
+  reason: {
+    disabled: "已停用",
+    notInstalled: "没装",
+    needsAuth: "没登录",
+    error: (m: string | null) => (m ? `出错：${m}` : "出错"),
+    unchecked: "还没核对过自带工具能不能关掉（到设置的“外部智能体”里点 Codex 的“重新核对”）",
+    toolCheckFailed: (m: string | null) => (m ? `自带工具关不干净：${m}` : "自带工具关不干净，Dot 不能跑在这个配置上"),
+    needsAck: "。勾上下面的“我知道它可能执行只读命令”才能选",
+  },
+  /** D-308 的退路（第 16 节第 23 题、11.2）：每个 Dot 单独勾，只能在网页上勾。 */
+  ackLabel: "我知道它可能执行只读命令",
+  ackHint:
+    "这个 Codex 的自带工具关不干净（上面写了核对的结论）。勾上后可以选它：不执行命令只靠提示词，运行中调了自带工具只记下来、不暂停。挡住它的是平台强制的权限配置：只读、整个拒绝读取 /、断网、审批一律拒绝，命令一律失败。只对这个 Dot 生效，只能在网页上勾。",
+  ackWithdraw: "收回勾选后，这个 Dot 不能再用核对没通过的 Codex 条目；正跑在退路模式上的会话会被关掉。",
+  fallbackHint: "不执行命令只靠提示词（自带工具关不干净，你勾了“我知道它可能执行只读命令”）",
+  ackMissing: "这个 Codex 条目的自带工具关不干净：勾上“我知道它可能执行只读命令”才能用它",
+  runtimeProblem: (name: string, reason: string) => `条目“${name}”现在用不了：${reason}`,
+  /** D-149 的条款提示（第 4.11 节）：选订阅登录的 Claude 条目承载 Dot 时再显示一次；"命令能读到登录凭据"一条分开写。 */
+  subscriptionTerms:
+    "Anthropic 的条款要求用 Agent SDK 做的应用用 API 密钥认证，也不许转用订阅的登录凭据。OpenDots 夹在你和 Claude Code 之间，算不算违反由你判断，风险由你承担。",
+  subscriptionCreds: "Agent 执行的命令能读到这个条目配置目录里的登录凭据；这一条对 Dot 不适用：Dot 不执行命令。",
+  subscriptionCost: "订阅，不计费",
+  confirmTitle: "换大脑？",
+  confirm: "会新开会话，用 OpenDots 记录的对话生成摘要接上。",
+  confirmDetail: "在 Dot 下一次空闲时换。新的大脑用不上旧的缓存，生成摘要要调一次模型。",
+  confirmOk: "换",
+  // 设置 → Dot 的大脑（dotBrain.*）
+  settingsDesc: "只对跑在 Codex、Claude 上的 Dot 起作用。",
+  idleStopMin: ["空闲多久停进程", "大脑的进程空闲这么久就停掉，下次有事再起、恢复会话（不调模型）；0 是不停"],
+  codexAutoCompactFraction: ["Codex 自动压缩的位置", "下发给 Codex 的自动压缩阈值，占上下文窗口的比例（0.05～1）"],
+  toolTimeoutSec: ["工具调用的超时", "大脑调一次 OpenDots 的工具最多等多久"],
+  compactTimeoutSec: ["压缩的超时", "让大脑按要求压缩上下文最多等多久，超时算压缩失败"],
+  summaryTimeoutSec: ["生成摘要的超时", "换大脑、新开会话接替时，用记下的对话生成摘要最多等多久"],
+  claudeCacheTtl: ["Claude 的缓存时长", "1 小时的缓存写入贵一些，两次唤醒隔得久时更省；5 分钟的便宜，隔得久就过期"],
+  cacheTtl: { "1h": "1 小时", "5m": "5 分钟" },
+  reseedMaxChars: ["Claude 压缩后直接补回的上限", "压缩后要补回的状态板、记忆索引不超过这么多字时由钩子直接补回；超过的，这一轮结束后再追加全文"],
+  /** Dot 页头部的一格。 */
+  statLabel: "大脑",
+  defaultModel: "默认模型",
+} as const;
+
+// ---- 里程碑 5（m5-spec 7、11.2）：定时任务 ----
+
+export const scheduleStatus: Record<ScheduledTaskStatus, string> = {
+  active: "生效中",
+  paused: "已暂停",
+  ended: "已结束",
+  deleted: "已删除",
+};
+
+/** 停机错过了怎么办（catchUp）。 */
+export const scheduleCatchUp: Record<"once" | "skip", [string, string]> = {
+  once: ["补跑一次", "平台没在运行时错过的，起来后补跑一次（错过几次都只补一次）"],
+  skip: ["跳过", "错过的不补，等下一次"],
+};
+
+/** 时间构造器的三种写法。 */
+export const scheduleKind: Record<"once" | "interval" | "daily", string> = {
+  once: "一次",
+  interval: "每隔一段时间",
+  daily: "每天几点",
+};
+
+/** 1=周一…7=周日。 */
+export const WEEKDAY_SHORT = ["", "一", "二", "三", "四", "五", "六", "日"] as const;

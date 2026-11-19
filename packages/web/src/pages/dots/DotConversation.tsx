@@ -3,13 +3,14 @@
 // 消息按 thread.ts 整理成气泡、正文、折起来的状态更新和汇报卡片，画法在 Thread.tsx。
 // 里程碑 3（m3-spec 9.2）：压缩产生的会话开头有一条分隔线（"压缩（自动）：N → M token，存了 K 条记忆，花费 $x"），
 // 点开看摘要全文、存记忆那一轮、带过去的用户原话；种子消息默认折叠。
-import { useEffect, useMemo } from "react";
+import { Fragment, useEffect, useMemo } from "react";
 import type { Delivery, DotSession } from "@opendots/contracts";
 import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useMemoryWrites, useRequests } from "../../api/queries.ts";
 import { DotMessageView } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
 import { Icon } from "../../components/icons.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
+import { ViaClient } from "../../components/ViaClient.tsx";
 import { ErrorBox, Fold, Loading } from "../../components/ui.tsx";
 import { parseEnvelope } from "../../lib/envelope.ts";
 import type { EnvelopeItem } from "../../lib/envelope.ts";
@@ -38,9 +39,12 @@ function PendingDeliveries({ dotId }: { dotId: string }) {
       </div>
       {items.map((d) =>
         d.source === "user" && (d.kind === "user_message" || d.kind === "user_reply") ? (
-          <div key={d.id} className="cv-user is-pending" title={label(deliveryStatus, d.status)}>
-            {d.text}
-          </div>
+          <Fragment key={d.id}>
+            <div className="cv-user is-pending" title={label(deliveryStatus, d.status)}>
+              {d.text}
+            </div>
+            {d.attrs["via_client"] && <ViaClient name={d.attrs["via_client"]} />}
+          </Fragment>
         ) : (
           <div key={d.id} className="cv-pending-item">
             <EnvelopeItemCard item={{ source: d.source, kind: d.kind, attrs: d.attrs, text: d.text }} />

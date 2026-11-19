@@ -15,7 +15,7 @@ import {
 import type { Collection, EffectWhere, Entities, FindOptions, PlatformState, PlatformStateKey, SumField, Where } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
 import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms } from "../memory/search.ts";
-import type { MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
+import type { DotCommandRecord, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
 import { countSql, findSql, sumSql } from "./where.ts";
 
@@ -182,6 +182,27 @@ export class SqliteStore implements ReadStore {
       result: r.result_json === null || r.result_json === undefined ? null : JSON.parse(String(r.result_json)),
       error: r.error === null || r.error === undefined ? null : String(r.error),
     };
+  }
+
+  /**
+   * 一个 Dot 会话 since 及以后被接受的命令（m5-spec 2.10 中断后补说明），按接受的先后。按编号范围查回执，走主键：
+   * `;` 紧跟在 `:` 后面，`[cmd:dot:<会话>:, cmd:dot:<会话>;)` 正好是这个前缀。
+   */
+  dotCommands(sessionId: string, since: string): DotCommandRecord[] {
+    return this.db
+      .all<{ command_id: string; command_type: string; result_json: string | null; accepted_at: string }>(
+        "SELECT command_id, command_type, result_json, accepted_at FROM command_receipts " +
+          "WHERE command_id >= ? AND command_id < ? AND status = 'accepted' AND accepted_at >= ? ORDER BY accepted_at, command_id",
+        `cmd:dot:${sessionId}:`,
+        `cmd:dot:${sessionId};`,
+        since,
+      )
+      .map((r) => ({
+        commandId: r.command_id,
+        commandType: r.command_type,
+        result: r.result_json === null ? null : JSON.parse(r.result_json),
+        acceptedAt: r.accepted_at,
+      }));
   }
 
   eventsAfter(after: number, limit: number, streams?: { kind: string; id: string }[]): StoredEvent[] {

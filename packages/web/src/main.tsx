@@ -13,6 +13,7 @@ import "./styles/conversation.css";
 import "./styles/agents-workorders.css";
 import "./styles/lists.css";
 import "./styles/settings-forms.css";
+import "./styles/m5.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {

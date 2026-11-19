@@ -93,6 +93,22 @@ export const commands = {
   userProfileUpdate: (b: Omit<InputOf<"user_profile.update">, "by">): CommandSpec => ({ method: "PATCH", path: "/user-profile", body: b }),
   /** "现在压缩"、"重试压缩"（m3-spec 7.12、7.9）。 */
   dotCompact: (dotId: string) => post(`/dots/${e(dotId)}/compact`),
+  // ---- 里程碑 5（m5-spec 6.6、6.7、7.3） ----
+  /** "今天放行"、"本月放行"：这个周期里不再按这种上限挡（dot.resume {overCap}）。 */
+  dotResumeOverCap: (dotId: string, overCap: "daily" | "monthly") =>
+    post(`/dots/${e(dotId)}/resume`, { overCap } satisfies Omit<InputOf<"dot.resume">, "dotId">),
+  /** 任务单的花费预算，null 清掉（work_order.set_budget，只有你能调高）。 */
+  workOrderSetBudget: (workOrderId: string, costUsd: number | null) =>
+    post(`/work-orders/${e(workOrderId)}/budget`, { costUsd } satisfies Omit<InputOf<"work_order.set_budget">, "workOrderId">),
+  /** 你直接建定时任务（author 是 user）。 */
+  scheduleCreate: (b: Extract<InputOf<"schedule.create">, { dotId: string }>) => post("/schedules", b),
+  /** 批准 Dot 的申请，可以先改（改了指令的 author 变成 user）。 */
+  scheduleApprove: (fromRequestId: string, edits?: Extract<InputOf<"schedule.create">, { fromRequestId: string }>["edits"]) =>
+    post("/schedules", edits && Object.keys(edits).length ? { fromRequestId, edits } : { fromRequestId }),
+  scheduleUpdate: (scheduleId: string, b: Omit<InputOf<"schedule.update">, "scheduleId">) => post(`/schedules/${e(scheduleId)}/update`, b),
+  schedulePause: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/pause`),
+  scheduleResume: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/resume`),
+  scheduleDelete: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/delete`),
 };
 
 export interface UseCommandOptions<V> {

@@ -2,9 +2,13 @@
 // 网页配对和会话 Cookie（7.4，D-72、D-77、D-128）。
 // 配对码只在内存里，5 分钟有效、用一次就作废；会话 Cookie 30 天有效，库里只存它的 sha256。
 import { createHash, randomBytes as nodeRandomBytes, timingSafeEqual } from "node:crypto";
-import type { MiddlewareHandler } from "hono";
+import { API_TOKEN_SCOPE_RANK, COMMAND_ROUTES, PROBE_ROUTES, READ_ROUTES, type ApiTokenScope } from "@opendots/contracts";
+import type { Context, MiddlewareHandler } from "hono";
 import type { Clock, WebSessionStore } from "../types.ts";
+import type { ApiTokenService, ClientAuth } from "./api-tokens.ts";
 import { apiErrorResponse } from "./errors.ts";
+import { RUNTIME_COMMAND_ROUTES, RUNTIME_READ_ROUTES } from "./runtimes.ts";
+import { setStreamPolicy } from "./sse.ts";
 
 export const SESSION_COOKIE = "od_session";
 export const PAIRING_TTL_MS = 5 * 60_000;
@@ -137,9 +141,44 @@ export function allowedOrigins(port: number): Set<string> {
 
 const STATE_CHANGING = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
+/** 和 commands.ts 的 API_PREFIX 一样（这里不引用 commands.ts：它引用这个文件）。 */
+const PREFIX = "/api/v1";
+/** 领取令牌：不要 Cookie、不要令牌（m5-spec 5.3 第 3 点）。 */
+export const CLAIM_PATH = `${PREFIX}/api-tokens/claim`;
+export const EVENTS_PATH = `${PREFIX}/events`;
+/** 外部程序的 MCP 端点（m5-spec 5.8），不在 /api 下，认证由 mcp-endpoint.ts 自己做（只认 Bearer）。 */
+export const MCP_PATH = "/mcp";
+/** 查询串里出现就一律 400 的参数（m5-spec 5.4 第 2 点）：长期令牌不能进地址和日志。 */
+export const TOKEN_QUERY_KEYS: readonly string[] = ["token", "access_token"];
+
+/** `Authorization: Bearer <x>` 里的 x；没有 Bearer 返回 null（别的认证方式当没带）。 */
+export function bearerOf(header: string | undefined): string | null {
+  if (!header) return null;
+  const m = /^\s*bearer\s+(.*)$/i.exec(header);
+  return m ? m[1]!.trim() : null;
+}
+
+function hasTokenInQuery(url: string): boolean {
+  const q = url.indexOf("?");
+  if (q < 0) return false;
+  const params = new URLSearchParams(url.slice(q + 1));
+  return TOKEN_QUERY_KEYS.some((k) => params.has(k));
+}
+
+/** 带令牌或临时凭证、或者是领取接口的请求（m5-spec 5.3～5.5、5.8）：不要 Origin，带了一律 403。 */
+function isTokenRequest(c: Context): boolean {
+  if (bearerOf(c.req.header("authorization")) !== null) return true;
+  const path = c.req.path;
+  if (path === MCP_PATH) return true;
+  if (path === CLAIM_PATH && c.req.method === "POST") return true;
+  return path === EVENTS_PATH && c.req.query("ticket") !== undefined;
+}
+
 /**
  * 每个请求都校验 Host（防 DNS 重绑定），会改变状态的请求再校验 Origin（7.4，D-77）。http/app.ts 挂在最前面。
- * 里程碑 5：带 `Authorization: Bearer odt_…` 的请求另有规则（带 Origin 的一律 403，不要 Origin），由 D 块加在这里（m5-spec 5.4）。
+ * 里程碑 5（m5-spec 5.4）：Host 之后，查询串里有 token=、access_token= 的一律 400；带 `Authorization: Bearer`、
+ * 事件流的 `?ticket=`、领取接口和 /mcp 是给外部程序的：带 Origin 的一律 403（浏览器里的网页不能用令牌，不回 CORS 预检），
+ * 不要 Origin。别的照旧。
  */
 export function hostOriginGuard(port: number): MiddlewareHandler {
   const hosts = allowedHosts(port);
@@ -147,6 +186,11 @@ export function hostOriginGuard(port: number): MiddlewareHandler {
   return async (c, next) => {
     const host = (c.req.header("host") ?? new URL(c.req.url).host).toLowerCase();
     if (!hosts.has(host)) return apiErrorResponse("forbidden", "Host 不被允许");
+    if (hasTokenInQuery(c.req.url)) return apiErrorResponse("bad_request", "令牌不能放在地址里（查询串里的 token=、access_token=），请用 Authorization 请求头");
+    if (isTokenRequest(c)) {
+      if (c.req.header("origin") !== undefined) return apiErrorResponse("forbidden", "浏览器里的网页不能用令牌（请求带了 Origin）");
+      return next();
+    }
     if (STATE_CHANGING.has(c.req.method)) {
       const origin = c.req.header("origin")?.toLowerCase();
       if (!origin || !origins.has(origin)) return apiErrorResponse("forbidden", "Origin 不被允许");
@@ -155,14 +199,144 @@ export function hostOriginGuard(port: number): MiddlewareHandler {
   };
 }
 
+// ---------- 令牌的路由表（m5-spec 5.2、5.4、11.1） ----------
+
 /**
- * /api/* 的认证：会话 Cookie（7.4）。
- * 里程碑 5：Bearer 令牌、事件流的临时凭证、查询串里带令牌的一律 400、领取接口不要认证，由 D 块加在这里（m5-spec 5.3～5.5）。
+ * 一条路由给令牌开到哪一档：read、operate、admin 是最低档位；web 只认网页会话（令牌 403"这件事只能在网页上做"）；
+ * token 只认令牌（网页会话 403）；public 不要认证（领取）。
  */
-export function apiAuth(deps: { sessions: WebSessionStore; clock: Clock }): MiddlewareHandler {
+export type RouteAccess = ApiTokenScope | "web" | "token" | "public";
+
+interface RouteRule {
+  methods: readonly string[];
+  re: RegExp;
+  access: RouteAccess;
+}
+
+function pathRe(path: string): RegExp {
+  const body = path
+    .split("/")
+    .map((seg) => (seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .join("/");
+  return new RegExp(`^${PREFIX}${body}/?$`);
+}
+
+const GET = ["GET", "HEAD"] as const;
+
+/**
+ * 里程碑 5 各块新加的、不在 contracts 路由表里的路由（m5-spec 11.1）。先于别的规则核对。
+ * 读接口都是只读档；不是命令的 POST 按它做的事定档（试算定时任务给管理档：建定时任务本身要管理档）。
+ */
+const EXTRA_RULES: readonly { methods: readonly string[]; path: string; access: RouteAccess }[] = [
+  { methods: ["POST"], path: "/api-tokens/claim", access: "public" },
+  { methods: GET, path: "/api-tokens/self", access: "token" },
+  { methods: ["POST"], path: "/stream-tickets", access: "token" },
+  { methods: GET, path: "/events", access: "read" },
+  { methods: GET, path: "/openapi.json", access: "read" },
+  { methods: GET, path: "/dots/:id/costs", access: "read" },
+  { methods: GET, path: "/costs", access: "read" },
+  { methods: GET, path: "/schedules", access: "read" },
+  { methods: ["POST"], path: "/schedules/preview", access: "admin" },
+];
+
+/** 整段只认网页的前缀（m5-spec 11.1 末尾）：令牌管理、网页会话、密钥库、数据目录。 */
+const WEB_ONLY_PREFIXES: readonly string[] = ["/api-tokens", "/web-sessions", "/vault", "/data-dir"].map((p) => PREFIX + p);
+
+let rules: RouteRule[] | null = null;
+function routeRules(): RouteRule[] {
+  if (rules) return rules;
+  const out: RouteRule[] = EXTRA_RULES.map((r) => ({ methods: r.methods, re: pathRe(r.path), access: r.access }));
+  for (const r of [...COMMAND_ROUTES, ...RUNTIME_COMMAND_ROUTES]) out.push({ methods: [r.method], re: pathRe(r.path), access: r.tokenScope });
+  for (const p of [...READ_ROUTES, ...RUNTIME_READ_ROUTES]) out.push({ methods: GET, re: pathRe(p), access: "read" });
+  // 会联网、可能花钱的探测（试搜、列远程 MCP 的工具）：管理档（m5-spec 5.2 最后一行）
+  for (const r of PROBE_ROUTES) out.push({ methods: [r.method], re: pathRe(r.path), access: "admin" });
+  rules = out;
+  return rules;
+}
+
+/**
+ * 这条路由令牌能不能用、要哪一档（m5-spec 5.4）。按顺序找第一条对得上的；整段只认网页的前缀、表里都没有的路由一律 web
+ * （新加的路由忘了登记，令牌也用不了，不会悄悄放开）。
+ */
+export function routeAccess(method: string, path: string): RouteAccess {
+  const m = method.toUpperCase();
+  const p = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+  for (const r of routeRules()) if (r.methods.includes(m) && r.re.test(p)) return webOnlyPrefix(p) && r.access !== "public" && r.access !== "token" ? "web" : r.access;
+  return "web";
+}
+
+function webOnlyPrefix(path: string): boolean {
+  return WEB_ONLY_PREFIXES.some((pre) => path === pre || path.startsWith(`${pre}/`));
+}
+
+/** 令牌档位不够时的 403（m5-spec 5.4）；够了返回 null。 */
+export function scopeDenial(scope: ApiTokenScope, access: RouteAccess): Response | null {
+  if (access === "public" || access === "token") return null;
+  if (access === "web") return apiErrorResponse("web_only", "这件事只能在网页上做");
+  if (API_TOKEN_SCOPE_RANK[scope] >= API_TOKEN_SCOPE_RANK[access]) return null;
+  return apiErrorResponse("forbidden", scope === "read" ? "这个令牌是只读的" : "这个令牌没有管理权限");
+}
+
+/** 401：令牌不存在、没领取、吊销、过期都是这一个，不说是哪种（m5-spec 5.4）。 */
+export function invalidTokenResponse(): Response {
+  const r = apiErrorResponse("invalid_token", "令牌无效");
+  r.headers.set("WWW-Authenticate", 'Bearer error="invalid_token"');
+  return r;
+}
+
+/** 按 Hono 的 Context 记（同一个请求的中间件和处理函数共用一个；c.req.raw 会被 bodyLimit 换掉，不能拿来当键）。 */
+const CLIENTS = new WeakMap<Context, ClientAuth>();
+
+/** 这个请求是哪个令牌发的（Bearer 或事件流的临时凭证）；网页会话返回 null。 */
+export function clientOf(c: Context): ClientAuth | null {
+  return CLIENTS.get(c) ?? null;
+}
+
+/**
+ * 令牌连的事件流（m5-spec 5.5）：不推 api_token.* 事件；令牌被吊销、过期（连接表）时关掉。
+ * 事件流的处理函数在 app.ts 里，按请求的 signal 取这里登记的规则（sse.ts 的 setStreamPolicy）。
+ */
+function attachClientStream(c: Context, svc: ApiTokenService, client: ClientAuth): () => void {
+  const conn = svc.connect(client.tokenId);
+  setStreamPolicy(c.req.raw.signal, { hide: (type) => type.startsWith("api_token."), close: conn.signal, onClose: () => conn.release() });
+  return () => conn.release();
+}
+
+/**
+ * /api/* 的认证（7.4、m5-spec 5.3～5.5）：
+ * - POST /api/v1/api-tokens/claim 不要认证（凭配对码，api-tokens.ts 自己核对和限流）；
+ * - 带 `Authorization: Bearer`：按令牌认证，不看 Cookie；无效一律 401；按路由表核对档位；记最后使用时间；
+ * - GET /api/v1/events 带 `?ticket=ods_…`：用掉临时凭证，按它绑定的令牌认证；
+ * - 别的照旧走会话 Cookie。令牌专用的路由（/api-tokens/self、/stream-tickets）网页会话 403。
+ */
+export function apiAuth(deps: { sessions: WebSessionStore; clock: Clock; apiTokens?: ApiTokenService | undefined }): MiddlewareHandler {
   return async (c, next) => {
+    const path = c.req.path;
+    const access = routeAccess(c.req.method, path);
+    if (path === CLAIM_PATH && c.req.method === "POST") return next();
+    const svc = deps.apiTokens;
+    const bearer = bearerOf(c.req.header("authorization"));
+    const ticket = path === EVENTS_PATH ? c.req.query("ticket") : undefined;
+    if (bearer !== null || ticket !== undefined) {
+      const client = !svc ? null : bearer !== null ? svc.authenticate(bearer) : svc.consumeTicket(ticket!);
+      if (!client) return invalidTokenResponse();
+      const denied = scopeDenial(client.scope, access);
+      if (denied) return denied;
+      CLIENTS.set(c, client);
+      svc!.touch(client.tokenId);
+      if (path !== EVENTS_PATH || c.req.method !== "GET") return next();
+      const release = attachClientStream(c, svc!, client);
+      try {
+        await next();
+      } finally {
+        // 没开成事件流（参数不对、平台不可用）：连接表里的登记马上释放；开成了由流关掉时释放
+        if (!(c.res.headers.get("content-type") ?? "").startsWith("text/event-stream")) release();
+      }
+      return;
+    }
     const token = readSessionToken(c.req.header("cookie"));
     if (!verifyWebSession(deps.sessions, deps.clock, token)) return apiErrorResponse("unauthorized", "没有配对或会话已过期");
+    if (access === "token") return apiErrorResponse("forbidden", "这个接口给外部程序用，要带令牌");
     return next();
   };
 }

@@ -16,6 +16,8 @@
 //   写在下面一行。正文里的"工具：""参数："不重复画（请求原文在"…"菜单里）。
 // - 一次问几个问题的提问（Claude 的 AskUserQuestion、Codex 的 requestUserInput），每个问题一组选项，一起回答：
 //   发 answers（q0～q3，多选用 ", " 连接），另带一段"q0: …"一行一个的 text。
+// 里程碑 5（m5-spec 7.3、7.6、11.2）：Dot 申请定时任务（schedule_request）写出完整的指令、时间的说法、接下来 3 次、粗估花费和
+//   Dot 写的理由；"批准"直接发 schedule.create（fromRequestId），"改了再批"打开预填好的表单，"拒绝"必须写理由（会告诉 Dot）。
 // 样子在 styles/conversation.css（cv-req）和 base.css 的 .approval。
 import { useState } from "react";
 import type { FormEvent } from "react";
@@ -46,6 +48,7 @@ import {
 } from "../i18n/zh.ts";
 import { useWorkOrderIndex } from "../pages/dots/drawer/workOrderIndex.ts";
 import { When } from "../pages/dots/When.tsx";
+import { ScheduleRequestDetails } from "../pages/schedules/ScheduleRequestDetails.tsx";
 import { friendlyTime } from "../pages/dots/time.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Icon } from "./icons.tsx";
@@ -770,6 +773,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const [text, setText] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
+  // 定时任务的申请：点了"拒绝"但没写理由时，打开理由框并提示（m5-spec 11.2：拒绝要写理由）
+  const [reasonAsked, setReasonAsked] = useState(false);
   // 回答框和附言框不会同时出现（一个给提问，一个给审批），共用一个随内容长高的 ref
   const textRef = useAutoGrow(text);
   const respond = useCommand((a: { optionId?: string; text?: string }) => commands.requestRespond(r.id, a), {
@@ -778,6 +783,10 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   // 一组一组的回答带 answers（m4-spec 5.7）
   const respondGroups = useCommand((body: NonNullable<ReturnType<typeof groupedResponse>>) => commands.requestRespond(r.id, body), {
     invalidate: () => [qk.requests({ status: "pending" })],
+  });
+  // 批准定时任务的申请：照申请原样建（改了再批走预填的表单）
+  const approveSchedule = useCommand(() => commands.scheduleApprove(r.id), {
+    invalidate: () => [qk.requests({ status: "pending" }), qk.schedules()],
   });
   const place: Place = inDotId ? "conversation" : route.page === "agents" && !!r.agentId && route.agentId === r.agentId ? "agent" : "inbox";
   const inbox = place === "inbox";
@@ -796,7 +805,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
   const d = requestData(r);
   const dotName = dots.data?.items.find((x) => x.id === r.dotId)?.name ?? null;
   // 标题里已经写了 Dot 的种类（"文档管家在问你""前后端管家想派出…"）
-  const dotInTitle = r.kind === "dot_question" || r.kind === "spawn_approval" || r.kind === "info_approval";
+  const dotInTitle = r.kind === "dot_question" || r.kind === "spawn_approval" || r.kind === "info_approval" || r.kind === "schedule_request";
+  const scheduleReq = r.kind === "schedule_request";
 
   const agentRef = r.agentId ? place === "agent" ? "这个 Agent " : <AgentRef agentId={r.agentId} plain={inbox} /> : "Agent";
   let who: ReactNode;
@@ -846,6 +856,14 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
         )}
       </>
     );
+  } else if (r.kind === "schedule_request" && r.dotId) {
+    const title = dataString(d, "title");
+    who = (
+      <>
+        <DotName dotId={r.dotId} />
+        申请定时任务{title ? `「${title}」` : ""}
+      </>
+    );
   } else if (place === "conversation" && r.agentId)
     // 其他种类带着 Agent 的：对话里没有出处那一行，Agent 的链接放在标题前面（收件箱里在出处行）
     who = (
@@ -875,16 +893,28 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
 
   // 请求原文：能处理时从"…"菜单里打开；处理过的卡片没有菜单，直接折在卡片里
   const nativeShown = r.kind === "agent_approval" && r.nativeParams !== null && Object.keys(rec(r.nativeParams)).length > 0;
-  const genericBody = r.body && !question && !["agent_approval", "info_approval", "dot_proposal", "spawn_approval"].includes(r.kind);
+  const genericBody = r.body && !question && !["agent_approval", "info_approval", "dot_proposal", "spawn_approval", "schedule_request"].includes(r.kind);
   // Claude 的审批四个选项都放按钮（m4-spec 5.7、11.2）；别的照旧：批准、拒绝放按钮，其余进"…"菜单
   const { buttons, more } = claude ? { buttons: ui.options, more: [] } : splitDecisions(ui.options);
   const firstApprove = buttons.find((o) => o.tone === "approve")?.id;
   const canAct = !question && (ui.canRespond || (r.kind === "dot_proposal" && pending));
-  const send = (o: ResponseOption) => respond.mutate({ optionId: o.id, text: ui.allowText ? note : undefined });
+  const send = (o: ResponseOption) => {
+    if (scheduleReq && o.tone === "reject" && !note) {
+      setNoteOpen(true);
+      setReasonAsked(true);
+      return;
+    }
+    respond.mutate({ optionId: o.id, text: ui.allowText ? note : undefined });
+  };
+  const acting = respond.isPending || approveSchedule.isPending;
   const menu: MenuEntry[] = [
     ...(ui.canRespond ? more.map((o): MenuEntry => ({ label: decisionLabel(o), disabled: respond.isPending, onSelect: () => send(o) })) : []),
     ui.canRespond && more.length > 0 && ((ui.allowText && !showNote) || nativeShown) && "separator",
-    ui.canRespond && ui.allowText && !showNote && { label: r.kind === "dot_proposal" ? "写不建的理由" : "附一句说明", icon: "message", onSelect: () => setNoteOpen(true) },
+    ui.canRespond && ui.allowText && !showNote && {
+        label: r.kind === "dot_proposal" ? "写不建的理由" : scheduleReq ? "写拒绝的理由" : "附一句说明",
+        icon: "message",
+        onSelect: () => setNoteOpen(true),
+      },
     nativeShown && { label: rawOpen ? "收起请求原文" : "看请求原文", icon: "file", onSelect: () => setRawOpen((v) => !v) },
   ];
   const hasMenu = menu.some((x) => !!x && x !== "separator");
@@ -943,6 +973,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
         r.kind === "spawn_approval" ||
         r.kind === "workspace_request" ||
         r.kind === "command_config_approval" ||
+        scheduleReq ||
         (nativeShown && (rawOpen || !canAct))) && (
         <div className="cv-req-body">
           {r.kind === "dot_proposal" && <ProposalDetails r={r} />}
@@ -950,6 +981,7 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
           {r.kind === "spawn_approval" && <SpawnDetails r={r} onAgentPage={place === "agent"} />}
           {r.kind === "workspace_request" && <WorkspaceDetails r={r} />}
           {r.kind === "command_config_approval" && <CommandConfigDetails r={r} />}
+          {scheduleReq && <ScheduleRequestDetails r={r} />}
           {nativeShown && (rawOpen || !canAct) && <JsonFold value={r.nativeParams} summary={<>请求原文 {r.nativeMethod && <code>{r.nativeMethod}</code>}</>} />}
         </div>
       )}
@@ -1007,18 +1039,29 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
               <textarea ref={textRef} rows={2} value={text} autoFocus={noteOpen} onChange={(e) => setText(e.target.value)} />
             </label>
           )}
+          {scheduleReq && reasonAsked && !note && <p className="cv-req-hint is-danger">拒绝要写一句理由（会告诉 Dot），写好再点“拒绝”。</p>}
           <div className="approval-actions">
             {r.kind === "dot_proposal" && pending && (
               <ButtonLink variant="primary" href={links.newDot({ proposal: r.id })} title="打开预填好的新建 Dot 表单，模型和密钥由你选">
                 按建议创建
               </ButtonLink>
             )}
+            {scheduleReq && ui.canRespond && (
+              <>
+                <Button variant="primary" disabled={acting} onClick={() => approveSchedule.mutate()} title="照申请原样建这个定时任务">
+                  批准
+                </Button>
+                <ButtonLink href={links.approveSchedule(r.id)} title="打开照申请预填好的表单，改了再批">
+                  改了再批
+                </ButtonLink>
+              </>
+            )}
             {ui.canRespond &&
               buttons.map((o) => (
                 <Button
                   key={o.id}
                   variant={r.kind !== "dot_proposal" && o.id === firstApprove ? "primary" : "outline"}
-                  disabled={respond.isPending}
+                  disabled={acting}
                   title={buttonTitle(o, claude)}
                   onClick={() => send(o)}
                 >
@@ -1026,13 +1069,13 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
                 </Button>
               ))}
             {hasMenu && <Menu items={menu} label="更多选项" align="left" size="sm" />}
-            {respond.isPending && <span className="muted small">正在提交…</span>}
+            {acting && <span className="muted small">正在提交…</span>}
           </div>
           {r.kind === "dot_proposal" && pending && <p className="cv-req-hint">按建议创建会打开预填好的新建 Dot 表单，模型和密钥由你选。</p>}
         </>
       )}
       {question && respond.isPending && <p className="cv-req-hint">正在提交…</p>}
-      <ErrorBox error={respond.error ?? respondGroups.error} />
+      <ErrorBox error={respond.error ?? respondGroups.error ?? approveSchedule.error} />
     </section>
   );
 }

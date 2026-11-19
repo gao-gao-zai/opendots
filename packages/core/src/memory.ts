@@ -26,6 +26,7 @@ import {
   type SystemStatus,
 } from "@opendots/contracts";
 import type { DecideOutput } from "./draft.ts";
+import { PATH_REWRITE_COLLECTIONS, rewriteEntityPaths, rewriteSettingsPaths } from "./path-rewrite.ts";
 import {
   type Collection,
   type EffectWhere,
@@ -367,8 +368,16 @@ export class MemoryState implements StateView {
         (this.platform as Record<string, unknown>)[p.key] = p.value;
         break;
       case "data_dir_moved":
-        // E 块：按 contracts 的 ABS_PATH_REWRITE 改写内存里的实体和设置（和 server/src/store/path-rewrite.ts 一样）。
-        throw new Error("not implemented in skeleton: data_dir.moved 的路径改写（E 块）");
+        // 按 contracts 的 ABS_PATH_REWRITE 改写内存里的实体和设置（和 server/src/store/path-rewrite.ts 用同一份纯函数）。
+        for (const c of PATH_REWRITE_COLLECTIONS) {
+          const t = this.table(c);
+          for (const [k, e] of t) {
+            const next = rewriteEntityPaths(c, e, p.from, p.to);
+            if (next) t.set(k, next);
+          }
+        }
+        this._settings = rewriteSettingsPaths(this._settings, p.from, p.to) ?? this._settings;
+        break;
       case "none":
         break;
     }

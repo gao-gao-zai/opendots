@@ -28,6 +28,8 @@ export interface ApiClient {
   getText(path: string, query?: Query): Promise<string>;
   /** 不是命令的 POST（routes.ts 的 PROBE_ROUTES：试搜、列出 MCP 工具），不带 commandId，不产生事件。 */
   post<T>(path: string, body?: Record<string, unknown>): Promise<T>;
+  /** 不是命令的 PUT（m5-spec 11.1 的 PUT /vault/passphrase），同样不带 commandId。 */
+  put<T>(path: string, body?: Record<string, unknown>): Promise<T>;
   command(method: CommandMethod, path: string, body?: Record<string, unknown>): Promise<CommandResponse>;
 }
 
@@ -92,6 +94,14 @@ export function createApiClient(opts: ApiClientOptions = {}): ApiClient {
     async post<T>(path: string, body?: Record<string, unknown>): Promise<T> {
       const res = await send(buildUrl(base, path), {
         method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body ?? {}),
+      });
+      return (await res.json()) as T;
+    },
+    async put<T>(path: string, body?: Record<string, unknown>): Promise<T> {
+      const res = await send(buildUrl(base, path), {
+        method: "PUT",
         headers: { "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify(body ?? {}),
       });

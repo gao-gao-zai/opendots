@@ -96,6 +96,8 @@ export class McpReportServer {
   readonly #sessions = new Map<string, Session>();
   #http: Server | null = null;
   #port = 0;
+  /** 里程碑 5：挂在同一个监听上的别的路径（Dot 的 MCP 服务 /dot-mcp，m5-spec 2.5）。 */
+  readonly #mounts = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>();
 
   constructor(deps: McpReportServerDeps) {
     this.#deps = deps;
@@ -104,6 +106,20 @@ export class McpReportServer {
 
   get url(): string {
     return `http://127.0.0.1:${this.#port}/mcp`;
+  }
+
+  /** 监听的端口，start() 之后才有（没起来时是 0）。 */
+  get port(): number {
+    return this.#port;
+  }
+
+  /**
+   * 里程碑 5 A 块：在同一个监听上挂一个别的路径（m5-spec 2.5 的 /dot-mcp）。处理函数自己做 Host、Origin 检查和认证，
+   * 凭据表和这里的分开：汇报服务的令牌在挂上的路径上不认，挂上的路径的凭据在 /mcp 上也不认。
+   */
+  mount(pathname: string, handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>): void {
+    if (pathname === "/mcp") throw new Error("/mcp 是汇报服务自己的路径");
+    this.#mounts.set(pathname, handler);
   }
 
   async start(): Promise<{ port: number; url: string }> {
@@ -185,6 +201,8 @@ export class McpReportServer {
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const mounted = this.#mounts.get(url.pathname);
+    if (mounted) return mounted(req, res);
     if (url.pathname !== "/mcp") return sendJson(res, 404, "Not Found");
     // 防 DNS 重绑定和网页里的跨站请求：只认本机的 Host，带 Origin 的一律拒绝。
     if (!this.#hostAllowed(req.headers.host) || req.headers.origin !== undefined) return sendJson(res, 403, "Forbidden");

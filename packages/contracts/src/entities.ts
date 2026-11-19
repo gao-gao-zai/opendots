@@ -134,8 +134,9 @@ export const ExternalBrain = z.object({
   /** 你手动覆盖的窗口；null 用对方上报的（m5-spec 2.11）。 */
   contextWindow: z.number().int().positive().nullable().default(null),
   /**
-   * D-308 的退路（第 16 节第 23 题，等 0 核对的 V1）：Codex 的自带工具关不干净时，你在网页上勾了
-   * "我知道它可能执行只读命令"才能选 Codex。V1 通过时用不上，一直是 false。Claude 不看它。
+   * D-308 的退路（第 16 节第 23 题，D-310、D-311 修订）：Codex 的自带工具关不干净（dotToolCheck 核对过、没通过）时，你在网页上
+   * 勾了"我知道它可能执行只读命令"才能选 Codex，这个 Dot 跑在退路模式上（自带工具只记录、不暂停，网页标"不执行命令只靠提示词"）。
+   * 核对通过时不看它。只能你在网页上勾（D 块的入口核对）；收回总是可以的。Claude 不看它。
    */
   readOnlyCommandsAck: z.boolean().default(false),
 });
@@ -656,6 +657,12 @@ export const AgentSpend = z.object({
   priceRef: z.string().nullable(),
   /** 这一轮正常结束时记的为 true。 */
   complete: z.boolean(),
+  /**
+   * 这一轮里单价未知的模型（m5-spec 6.8；审查 C-MONEY-3）：同一轮里有的模型有单价、有的没有时，有单价的照常算进 costUsd，
+   * 没单价的记在这里（每个模型通知一次 price_unknown，网页标"单价未知"）。整轮都没单价时 costUsd 为 null，这里列出读到的模型。
+   * 没有这个字段或为空：都查到了单价（或者读不出模型名）。
+   */
+  unpricedModels: z.array(z.string()).optional(),
 });
 export type AgentSpend = z.infer<typeof AgentSpend>;
 

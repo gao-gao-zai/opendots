@@ -13,6 +13,7 @@ import {
 import { formatTokens } from "../../lib/format.ts";
 import { compactionPhase, compactionTrigger, label } from "../../i18n/zh.ts";
 import { formatCost } from "../info/info.ts";
+import { friendlyTime } from "./time.ts";
 
 /** "新开会话"的确认框（m3-spec 7.12）。 */
 export const NEW_SESSION_CONFIRM = "新会话里没有现在这段对话的摘要，只有记忆、用户档案和状态板。只是上下文太长的话，用“现在压缩”。";
@@ -142,10 +143,12 @@ export function writesCoverCompaction(c: Pick<DotCompactionListItem, "startedAt"
 
 /** 会话分隔线（m3-spec 9.2）："压缩（自动 / 紧急 / 手动）：N → M token，存了 K 条记忆，花费 $x"。 */
 export function compactionDividerText(
-  c: Pick<DotCompactionListItem, "trigger" | "tokensBefore" | "tokensAfter" | "costUsd" | "memoryFlush">,
+  c: Pick<DotCompactionListItem, "trigger" | "tokensBefore" | "tokensAfter" | "costUsd" | "memoryFlush"> & Partial<Pick<DotCompactionListItem, "method">>,
   saved: number,
 ): string {
-  const parts = [`压缩（${label(compactionTrigger, c.trigger)}）：${formatTokens(c.tokensBefore)} → ${formatTokens(c.tokensAfter)} token`];
+  // 外部大脑的第二层兜底（m5-spec 2.12）也开新会话：写"新开会话接替"，和抽屉里的压缩记录一致
+  const what = c.method === "handover" ? "新开会话接替" : "压缩";
+  const parts = [`${what}（${label(compactionTrigger, c.trigger)}）：${formatTokens(c.tokensBefore)} → ${formatTokens(c.tokensAfter)} token`];
   // cut_short：存记忆那一轮被截停（到了上限、超过硬上限、暂停了、重启时正在跑），已经存下的照数（7.4、7.10）
   parts.push(c.memoryFlush === "skipped" ? "没有存记忆" : c.memoryFlush === "cut_short" ? `存了 ${saved} 条记忆（存记忆那一轮被截停）` : `存了 ${saved} 条记忆`);
   parts.push(`花费 ${formatCost(c.costUsd)}`);
@@ -158,4 +161,18 @@ export function splitSeed<T extends { message: { ordinal: number } }>(entries: r
   const rest: T[] = [];
   for (const e of entries) (e.message.ordinal < seedCount ? seed : rest).push(e);
   return { seed, rest };
+}
+
+/** 抽屉里一行压缩记录的小字（m5-spec 2.12）："自动 · 123k → 41k token · 没有存记忆 · 11月19日 14:02"。 */
+export function compactionRecordSub(
+  c: Pick<DotCompactionListItem, "trigger" | "tokensBefore" | "tokensAfter" | "memoryFlush" | "status" | "error" | "startedAt">,
+): string {
+  const parts = [
+    label(compactionTrigger, c.trigger),
+    `${formatTokens(c.tokensBefore)} → ${formatTokens(c.tokensAfter)} token`,
+    c.memoryFlush === "skipped" ? "没有存记忆" : c.memoryFlush === "cut_short" ? "存记忆被截停" : c.memoryFlush === "done" ? "存了记忆" : null,
+    c.status === "failed" ? `没成功：${c.error ?? "原因没有记下"}` : null,
+    friendlyTime(c.startedAt),
+  ];
+  return parts.filter(Boolean).join(" · ");
 }

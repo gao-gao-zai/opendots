@@ -153,6 +153,8 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     file(`${p.dbFile}-wal`),
     file(`${p.dbFile}-shm`),
     file(p.masterKeyFile),
+    // 切换主密钥时的 .next（m5-spec 9.2、9.7）。Windows 上不存在的文件型条目会被补建成空文件，只在它存在时列进来。
+    ...[`${p.masterKeyFile}.next`].filter((f) => (input.platform ?? process.platform) !== "win32" || existsSync(f)).map(file),
     ...[legacyMasterKeyFile(p.dataDir)].filter((f) => existsSync(f)).map(file),
     dir(p.outputsDir),
     dir(p.reportsDir),

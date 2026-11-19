@@ -2,7 +2,7 @@
 // 任务单详情页（m2-spec 8.2，#/work-orders/<id>）：和 Agent 页一样是 760 宽的一栏，顶栏是"任务单 / #12 标题"和状态，
 // "取消任务单"（写理由）在顶栏的"…"菜单里，点了先弹确认框。
 // 内容：概况（办理、来源、截止、时间、原单、停滞）、描述、验收标准、计划（每步的依赖和负责的 Agent）、结果、待决策问题、引用、
-// 原样转交的报告（展开看全文）、名下的 Agent、信息搜集任务、相关的 Dot 消息。
+// 原样转交的报告（展开看全文）、名下的 Agent、花费和预算（m5-spec 6.7，可以设预算）、信息搜集任务、相关的 Dot 消息。
 import { useState } from "react";
 import type { ForwardedReportRef, WorkOrderDetail as Detail } from "@opendots/contracts";
 import { useTurnReport, useWorkOrder } from "../../api/queries.ts";
@@ -21,6 +21,8 @@ import { InfoTaskList } from "../info/InfoBits.tsx";
 import { CancelWorkOrderDialog, cancelMenuItem } from "./CancelWorkOrder.tsx";
 import { DayTime, DeadlineText, DotChip, PlanBar, PlanSteps, SumCell, WorkOrderRefLink, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { planProgress, stallText } from "./workOrders.ts";
+import { WO_BUDGET_SCOPE, woBudgetState, woBudgetValue } from "./budget.ts";
+import { WorkOrderSpendSection } from "./WorkOrderBudget.tsx";
 
 /** 原样转交的一份报告：展开时才拉全文（GET /agents/:id/turns/:turnId/report）。 */
 function ForwardedReport({ r, index }: { r: ForwardedReportRef; index: number }) {
@@ -98,6 +100,12 @@ function Summary({ wo }: { wo: Detail }) {
       {wo.basedOnWorkOrderId && (
         <SumCell k="原单">
           <WorkOrderRefLink id={wo.basedOnWorkOrderId} fallback="原来的任务单" />
+        </SumCell>
+      )}
+      {(wo.budget?.costUsd ?? null) !== null && (
+        <SumCell k="预算" title={woBudgetState(wo)?.detail ?? WO_BUDGET_SCOPE}>
+          <span className="num-tab">{woBudgetValue(wo)}</span>
+          {woBudgetState(wo) && <span className="muted">· {woBudgetState(wo)!.text}</span>}
         </SumCell>
       )}
       {wo.canceledBy && <SumCell k="取消">{wo.canceledBy === "user" ? "你取消的" : "总 Dot 取消的"}</SumCell>}
@@ -195,6 +203,7 @@ function DetailBody({ wo }: { wo: Detail }) {
           <p className="wo-none">还没有派 Agent</p>
         )}
       </Section>
+      <WorkOrderSpendSection wo={wo} />
       {wo.forwardedReports.length > 0 && (
         <Section title={`原样转交的报告（${wo.forwardedReports.length}）`}>
           {wo.forwardedReports.map((r, i) => (

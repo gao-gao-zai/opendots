@@ -319,7 +319,8 @@ describe("调度（2.4、4.6，D-61）", () => {
     const first = infoStart(s, dotId, { question: "1" });
     const second = infoStart(s, dotId, { question: "2" });
     s.run("runtime", { type: "dot.pause", payload: { dotId, reason: "daily_cost" } });
-    expect(s.state.find("notifications", { kind: "dot_auto_paused" })).toHaveLength(1);
+    // 花费上限的暂停发 budget_reached（m5-spec 6.5，不再是里程碑 2 的 dot_auto_paused）。
+    expect(s.state.find("notifications", { kind: "budget_reached" })).toHaveLength(1);
     settle(s, runEffect(s, first.infoTaskId), "succeeded", { status: "completed", result: result(), usage: usage() });
     expect(task(s, second.infoTaskId).status).toBe("queued");
     mutate(s, (d) => d.update("dots", dotId, { status: "error", pauseReason: null }));

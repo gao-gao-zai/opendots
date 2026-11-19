@@ -580,6 +580,26 @@ export const agentHandlers: H = {
     const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");
+    // 外部程序新建的（m5-spec 5.6、5.7）：照 Dot 派活的批准规则（m4-spec 3.5），要批的先建派活批准请求、Agent 排队等你在网页上批；
+    // 记下是哪个令牌建的。你在网页上提交的照旧不用批。
+    const client = d.viaClient;
+    const title = client ? checkTitle(p.title, "Agent") : p.title;
+    let approvalId: string | null = null;
+    if (client && plan.needsApproval) {
+      approvalId = newRequest(d, {
+        kind: "spawn_approval",
+        responseCapability: "platform",
+        dotId: null,
+        agentId: id,
+        title: `批准派出 Agent：${title}（外部程序「${oneLine(client.name, 60)}」新建；${spawnApprovalText(plan, p.network)}）`,
+        body: p.brief,
+        options: [
+          { id: "approve", label: "批准" },
+          { id: "reject", label: "拒绝" },
+        ],
+        data: { preset: plan.level, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
+      }).id;
+    }
     d.put(
       "agents",
       newAgentRecord(d, {
@@ -587,7 +607,7 @@ export const agentHandlers: H = {
         dotId: null,
         workOrderId: null,
         workspaceId: ws.id,
-        title: p.title,
+        title,
         brief: p.brief,
         model: p.model,
         reasoningEffort: p.reasoningEffort,
@@ -596,15 +616,22 @@ export const agentHandlers: H = {
         changeScope: p.changeScope,
         allowSharedWrite: p.allowSharedWrite,
         dedupeKey: null,
-        queuedReason: null,
-        spawnApprovalRequestId: null,
+        queuedReason: approvalId ? "spawn_approval" : null,
+        spawnApprovalRequestId: approvalId,
         createdBy: "user",
+        createdViaTokenId: client?.tokenId ?? null,
         ...runtimeFields(plan, id),
       }),
     );
     d.result = () => {
       const a = d.get("agents", id)!;
-      return { agentId: id, status: a.status, queuedReason: a.queuedReason, ...planResult(d, plan, a.workspaceId) };
+      return {
+        agentId: id,
+        status: a.status,
+        queuedReason: a.queuedReason,
+        ...(client ? { approvalRequestId: approvalId } : {}),
+        ...planResult(d, plan, a.workspaceId),
+      };
     };
   },
 
@@ -709,3 +736,57 @@ export const agentHandlers: H = {
     d.result = { agentId: a.id, status: cur.status };
   },
 };
+
+// ---------- 派活批准只能你在网页上给（m4-spec 3.5，m5-spec 5.6、5.12） ----------
+
+/** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
+const RESTING_WITH_WORK: Agent["status"][] = ["idle", "completed", "interrupted", "failed", "stopped"];
+
+/**
+ * 这个 Agent 要批准而还没批过：名下有派活批准请求，而且没有一条是你批准的（返回最近的一条），否则 null。
+ * 看的是请求的历史，不是 Agent 上的 spawnApprovalRequestId：停止、归档、重新打开、你拒绝、任务单取消都会把那个字段清掉，
+ * "没批过"不能跟着丢。只有你在网页上批准（request.respond 选 approve，只有你能发）才算批过。
+ */
+export function unapprovedSpawnRequest(d: Draft, agentId: string): Request | null {
+  const reqs = d.find("requests", { agentId, kind: "spawn_approval" }, { orderBy: "createdAt" });
+  if (reqs.length === 0) return null;
+  const approved = reqs.some((r) => r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve");
+  return approved ? null : reqs.at(-1)!;
+}
+
+/**
+ * 每条命令的排队判断之前调（decide.ts）：要批准而还没批过的 Agent，要开始干活了（排着队、或者存着消息或答案），
+ * 又没有一张在等你的批准卡片时，照原来那张重新建一张，Agent 排队等你批，不启动。不管这条命令是谁发的
+ * （外部程序、Dot、你自己在网页上发消息）都一样：停止、归档再重新打开、被你拒绝之后再发消息，都绕不过批准。
+ */
+export function holdUnapprovedSpawns(d: Draft): void {
+  const candidates = [
+    ...d.find("agents", { status: "queued" }),
+    ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => !a.archivePending && (a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0)),
+  ];
+  for (const a of candidates) {
+    if (a.spawnApprovalRequestId && d.get("requests", a.spawnApprovalRequestId)?.status === "pending") continue;
+    const last = unapprovedSpawnRequest(d, a.id);
+    if (!last) continue;
+    const fresh = newRequest(d, {
+      kind: "spawn_approval",
+      responseCapability: "platform",
+      dotId: last.dotId,
+      agentId: a.id,
+      title: last.title,
+      body: last.body,
+      options: last.options,
+      data: last.data,
+    });
+    const queued = a.status === "queued";
+    setAgent(d, a.id, {
+      status: "queued",
+      queuedReason: "spawn_approval",
+      spawnApprovalRequestId: fresh.id,
+      // 从没开始过的：批了以后先发简报
+      pendingIntent: !a.briefSent ? "start" : queued ? (a.pendingIntent ?? "send") : "send",
+      queuedAt: queued ? (a.queuedAt ?? d.now) : d.now,
+      queuedFrom: queued ? a.queuedFrom : a.status,
+    });
+  }
+}

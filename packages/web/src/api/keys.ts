@@ -103,6 +103,28 @@ export const qk = {
   runtimeInstall: (id: string) => ["runtimeInstall", id] as const,
   /** 官方 ACP 注册表（GET /acp-registry，后台缓存 10 分钟）。 */
   acpRegistry: () => ["acpRegistry"] as const,
+  // ---- 里程碑 5（m5-spec 5.11、11.1）：外部程序令牌和网页会话。列表上有服务端算的字段（最后使用、配对码到期），
+  // api_token.updated 来了整个重新拉（cacheUpdates.ts）。 ----
+  apiTokens: () => ["apiTokens"] as const,
+  /** 令牌最近的操作（命令回执，没有事件：打开详情时拉）。 */
+  apiTokenActivity: (id: string) => ["apiTokenActivity", id] as const,
+  webSessions: () => ["webSessions"] as const,
+  // ---- 里程碑 5（m5-spec 2.16、6、7）：大脑卡片、花费、定时任务。都有服务端算的字段，相关的事件来了整个重新拉（cacheUpdates.ts）。 ----
+  /** GET /dots/:id/brain（外部大脑的 Dot）。 */
+  dotBrain: (dotId: string) => ["dotBrain", dotId] as const,
+  /** GET /dots/:id/costs；不带 dotId 是全部 Dot 的。 */
+  dotCosts: (dotId?: string) => (dotId === undefined ? (["dotCosts"] as const) : (["dotCosts", dotId] as const)),
+  /** GET /costs；不带查询是全部。 */
+  costs: (q?: Readonly<Record<string, string | undefined>>) => (q === undefined ? (["costs"] as const) : (["costs", q] as const)),
+  /** GET /schedules 和 POST /schedules/preview；schedules() 是全部。 */
+  schedules: () => ["schedules"] as const,
+  scheduleList: (f: Readonly<Record<string, string | undefined>>) => ["schedules", "list", f] as const,
+  schedulePreview: (b: unknown) => ["schedules", "preview", b] as const,
+  // ---- 里程碑 5（m5-spec 9、10、11.1）：密钥库、数据目录。都是服务端按状态算的，相关的事件来了整个重新拉（cacheUpdates.ts）。 ----
+  /** GET /vault。 */
+  vault: () => ["vault"] as const,
+  /** GET /data-dir（各部分大小服务端缓存一分钟）。 */
+  dataDir: () => ["dataDir"] as const,
 };
 
 export type MemoryListFilter = { q?: string; type?: string; status?: string; sort?: string };

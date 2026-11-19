@@ -25,6 +25,8 @@ export interface ViewMessage {
   toolCallId: string | null;
   toolName: string | null;
   isError: boolean;
+  /** 外部大脑自己压缩的标记消息（m5-spec 2.9：role=system，带 opendots.brainCompaction，excluded）。 */
+  brainCompaction: boolean;
 }
 
 function rec(v: unknown): Record<string, unknown> {
@@ -80,6 +82,7 @@ export function toViewMessage(m: DotMessage): ViewMessage {
     toolCallId: str(msg.toolCallId),
     toolName: str(msg.toolName),
     isError: msg.isError === true,
+    brainCompaction: rec(msg.opendots).brainCompaction === true,
   };
 }
 

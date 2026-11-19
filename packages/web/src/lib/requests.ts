@@ -95,7 +95,7 @@ export function responseUi(r: Request): ResponseUi {
         options: [{ id: "decline", label: "拒绝", tone: "reject" }],
         allowText: true,
         textOnly: false,
-        textLabel: "拒绝的理由（可选，会告诉 Dot）",
+        textLabel: "拒绝的理由（必填，会告诉 Dot）",
       };
   }
 }

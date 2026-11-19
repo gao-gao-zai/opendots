@@ -1,0 +1,205 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 里程碑 5 的网页（m5-spec 11.2、第 8 节）：页内提示、通知设置、API 令牌页、Dot 的大脑。
+ * 照 base.css 的规矩：平面、颜色只表达状态、只用 400 和 700 两档字重。
+ */
+
+/* ============ 页内提示（components/Toasts.tsx） ============ */
+.toasts {
+  position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 60;
+  display: grid; gap: var(--sp-2);
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  padding: 10px 8px 10px 14px;
+  border: 1px solid var(--border); border-radius: var(--r-lg);
+  background: var(--bg-raised); box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+.toast-main { flex: 1; min-width: 0; display: grid; gap: 2px; color: var(--text); text-decoration: none; }
+.toast-main:hover .toast-title { text-decoration: underline; }
+.toast-title { font-size: var(--fs-base); font-weight: 700; overflow-wrap: anywhere; }
+.toast-body { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+
+/* ============ 设置 → 通知 ============ */
+.notify-perm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.notify-perm .st-label { font-size: var(--fs-sm); color: var(--text-2); }
+
+/* ============ 设置 → API 令牌 ============ */
+.tok-scope { font-weight: 400; color: var(--text-2); }
+.tok-revoked .lab .h a, .tok-revoked .lab .h { color: var(--text-3); }
+.tok-cmd { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.tok-cmd .cmd { flex: 1; min-width: 0; margin: 0; user-select: all; }
+.tok-code { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); }
+.tok-code-text {
+  font-family: var(--font-mono); font-size: 28px; font-weight: 700; letter-spacing: .06em;
+  color: var(--text); user-select: all;
+}
+.tok-code-left { font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.tok-setup { display: grid; gap: var(--sp-3); }
+.tok-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.tok-acts li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-base); }
+.tok-acts li time { margin-left: auto; font-size: var(--fs-sm); color: var(--text-3); }
+.tok-act-err { flex-basis: 100%; font-size: var(--fs-sm); color: var(--st-err-text); overflow-wrap: anywhere; }
+.tok-honest td:last-child { color: var(--text-2); }
+
+/* ============ Dot 表单的"大脑"（PickRow 的 disabled） ============ */
+.set-pick.is-disabled { cursor: not-allowed; }
+.set-pick.is-disabled .lab .h { color: var(--text-3); }
+.set-pick.is-disabled:hover .lab .h { color: var(--text-3); }
+.brain-runtimes-title { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }
+
+/* ============ Dot 详情：大脑卡片（pages/dots/BrainCard.tsx） ============ */
+.brain-bad { color: var(--st-err-text); }
+.brain-key { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.brain-key .tag { margin-right: 2px; }
+.brain-labels { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); line-height: 1.55; }
+.brain-labels th, .brain-labels td { padding: 6px 8px 6px 0; vertical-align: top; text-align: left; border-top: 1px solid var(--border); }
+.brain-labels th { font-weight: 400; color: var(--text); width: 34%; }
+.brain-labels td:nth-child(2) { white-space: nowrap; }
+.brain-labels td:last-child { color: var(--text-2); }
+/* 用量读数旁的"准确 / 估计" */
+.usage-q {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  font-size: var(--fs-xs); line-height: 16px; color: var(--text-2); vertical-align: 1px;
+}
+.usage-q.is-estimate { border-style: dashed; }
+
+/* ============ Dot 详情：花费卡（pages/dots/SpendCard.tsx） ============ */
+.spend-parts { margin-top: 2px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spend-sources { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: grid; gap: 6px; font-size: var(--fs-sm); }
+.spend-sources li { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px var(--sp-2); align-items: baseline; }
+.spend-sources .src { color: var(--text); }
+.spend-sources .amt { font-variant-numeric: tabular-nums; color: var(--text); }
+.spend-sources .lab { color: var(--text-3); overflow-wrap: anywhere; }
+.spend-caps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.spend-cap-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
+.spend-cap-head .t { color: var(--text-2); }
+.spend-cap-head .val { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.spend-cap .progress { margin-top: 6px; }
+.progress.is-warn > span { background: var(--st-wait); }
+.progress.is-over > span { background: var(--st-err); }
+.spend-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
+.spend-notes { margin: 0; padding-left: 1.2em; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+.drawer-sec > .spend-unpriced { margin-top: var(--sp-2); }
+
+/* ============ 对话：经外部程序、对方压缩的标记 ============ */
+.cv-via { align-self: flex-end; margin-top: calc(-1 * var(--sp-2)); font-size: var(--fs-xs); color: var(--text-3); }
+.cv-marker {
+  align-self: stretch; display: flex; align-items: center; gap: var(--sp-3);
+  font-size: var(--fs-xs); color: var(--text-3); line-height: 1;
+}
+.cv-marker::before, .cv-marker::after { content: ""; flex: 1; border-top: 1px dashed var(--border-strong); }
+.via-token { color: var(--text-2); white-space: nowrap; }
+
+/* ============ Agent 每一轮的花费、任务单的预算（pages/agents/Timeline.tsx、pages/work-orders/WorkOrderBudget.tsx） ============ */
+.ag-round .ag-spend { color: var(--text-2); }
+/* 概况格子里时间后面跟着"由外部程序「名字」新建"时，时间不被挤得叠在后面的字上（长的那段自己省略） */
+.aw-sum-cell > dd > time { flex: none; }
+.wo-budget { display: grid; gap: var(--sp-2); }
+.wo-budget-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-sm); }
+.wo-budget-val { font-size: var(--fs-base); color: var(--text); }
+.wo-budget-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.wo-budget-form .numctl { width: 160px; }
+.wo-budget-err { font-size: var(--fs-xs); color: var(--st-err); }
+.wo-budget-note { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); }
+
+/* ============ 预算：设置 → 预算、Dot 表单的花费上限（pages/settings/BudgetSettings.tsx、pages/dots/DotForm.tsx） ============ */
+.budget-notes { margin-top: 0; padding-left: 1.2em; line-height: 1.7; }
+.dot-cap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.dot-cap .numctl { width: 140px; }
+
+/* ============ 定时任务：列表、详情、表单、预览，收件箱里的申请（pages/schedules/*、components/RequestCard.tsx） ============ */
+.sch-detail { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.sch-detail > .set-note { margin: 0; }
+.sch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.sch-form { margin-top: 0; }
+.sch-every { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.sch-every .numctl { width: 120px; }
+.sch-times { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.sch-time { display: inline-flex; align-items: center; gap: 6px; }
+.sch-time .input { width: 120px; }
+.sch-days { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sch-day {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 28px; padding: 0 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--text-2);
+  cursor: pointer; user-select: none;
+}
+.sch-day > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.sch-day:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sch-day.is-on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.sch-day + .link, .sch-days > .link + .link { margin-left: var(--sp-1); }
+.sch-preview { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.sch-describe { margin: 0; font-size: var(--fs-base); color: var(--text); }
+.sch-describe .muted { margin-left: 4px; color: var(--text-3); }
+.sch-runs { border-collapse: collapse; font-size: var(--fs-sm); width: 100%; max-width: 640px; }
+.sch-runs th { text-align: left; font-weight: 400; color: var(--text-3); padding: 4px 12px 4px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sch-runs td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+.sch-runs td:first-child { color: var(--text-3); }
+.sch-preview > .set-note { margin: 0; }
+.sch-req dd.msg-text { display: block; white-space: pre-wrap; }
+.sch-req-runs { margin: 0; padding-left: 1.4em; display: grid; gap: 2px; }
+.sch-req-runs .muted { margin-left: 4px; font-size: var(--fs-sm); }
+.cv-req-hint.is-danger { color: var(--st-err); }
+
+/* ============ 设置 → 密钥库（pages/settings/VaultSettings.tsx） ============ */
+.vault-why { display: block; margin-top: 2px; color: var(--text-2); }
+.vault-problem { margin: 0; font-size: var(--fs-sm); color: var(--st-err-text); }
+.vault-notices { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+.vault-notices:empty { display: none; }
+.vault-names { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-2); padding: 0; list-style: none; }
+.dialog-body .field + .field, .dialog-body .field + .check { margin-top: var(--sp-3); }
+
+/* ============ 关口：解锁卡片、只读横幅（pages/gate/UnlockGate.tsx） ============ */
+.gate .unlock-card { max-width: 480px; }
+.unlock-form { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.unlock-form p { margin: 0; }
+.unlock-actions { display: flex; align-items: center; gap: var(--sp-4); }
+.gate .unlock-actions .btn { margin-top: 0; }
+.unlock-wait { font-size: var(--fs-sm); color: var(--st-err-text); }
+.gate p.unlock-wait { color: var(--st-err-text); }
+.gate p.unlock-ok { color: var(--text); }
+.unlock-peek { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) 0; border-top: 1px solid var(--border); margin-bottom: var(--sp-2); }
+.gate .unlock-peek .btn { margin-top: 0; }
+.main.is-readonly { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.ro-banner { display: flex; align-items: center; gap: var(--sp-3); padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); font-size: var(--fs-sm); color: var(--text); }
+.ro-banner .ro-text { flex: 1; min-width: 0; }
+fieldset.readonly-scope { display: block; min-width: 0; min-height: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; }
+
+/* ============ 设置 → 数据目录（pages/settings/DataDirSettings.tsx）、维护中页的进度 ============ */
+dialog.dialog.dialog-wide { width: min(600px, 100vw - 32px); }
+.move-route { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); overflow-wrap: anywhere; }
+.move-route code { overflow-wrap: anywhere; }
+.move-check { display: grid; gap: var(--sp-2); }
+.move-check p { margin: 0; }
+.move-problems { margin: 0; padding-left: 20px; color: var(--st-err-text); }
+.move-problems li + li { margin-top: 4px; }
+.move-warnings { display: grid; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); }
+.move-progress { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.move-progress p { margin: 0; }
+.move-phase { color: var(--text); }
+.move-parts { margin-top: var(--sp-3); }
+.move-parts td code { margin-left: var(--sp-2); font-size: var(--fs-sm); }
+.move-parts td:last-child, .move-parts th:last-child { text-align: right; width: 120px; }
+.section > .notice { margin-top: var(--sp-3); }
+
+/* 确认搬家页（m5-spec 10.6） */
+.gate .confirm-move-card { max-width: 540px; }
+.confirm-move-choices { display: grid; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--border); margin-top: var(--sp-2); }
+.confirm-move-choice { display: grid; grid-template-columns: max-content 1fr; align-items: center; gap: var(--sp-3); }
+.gate .confirm-move-choice .btn { margin-top: 0; }
+.gate .notice p { margin: 0; color: inherit; }
+.gate .notice p + p { margin-top: var(--sp-1); }
+
+/* 维护中页（搬家进行中、接着启动） */
+.gate .maintenance-card { max-width: 560px; width: 100%; }
+.maintenance-wait { display: flex; align-items: center; gap: var(--sp-2); }
+.gate .maintenance-card .move-progress p { margin: 0; }
+.gate .maintenance-card .move-progress .btn { margin-top: 0; }
+
+/* 外部智能体 → Codex：给 Dot 当大脑的工具核对 */
+.set-row .lab .d .rt-toolcheck { display: flex; align-items: baseline; gap: 6px; color: var(--text-2); }
+.rt-toolcheck .st { position: relative; top: -1px; }
+.set-row .lab .d .rt-toolcheck-why { display: block; margin-top: 2px; }

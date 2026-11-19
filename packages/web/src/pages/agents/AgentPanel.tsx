@@ -14,10 +14,12 @@ import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
 import { KeyValue } from "../../components/Layout.tsx";
 import { requestDomId, requestSummary } from "../../components/RequestCard.tsx";
 import { StatusDot } from "../../components/Status.tsx";
+import { CreatedVia } from "../../components/ViaClient.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { agentFacts, agentStatus, label, reportStatus } from "../../i18n/zh.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { toolCallName } from "../../lib/timeline.ts";
+import { SPEND_INCOMPLETE_TEXT, spendIncomplete, spendText, spendTitle } from "../dots/spend.ts";
 import { friendlyTime } from "../dots/time.ts";
 import { DayTime, DotChip } from "../work-orders/WorkOrderBits.tsx";
 import {
@@ -160,7 +162,10 @@ function Usage({ a }: { a: Agent }) {
   const cost = claudeCostText(a);
   const proxy = useProxyUsage(a);
   const px = proxy ? proxyUsageText(proxy) : null;
-  if (a.turnCount === 0 && !hasContextUsage(a) && !cost && !px) return null;
+  // 最近一轮记过的花费（m5-spec 6.2）：每一轮的在完整时间线上；网页不自己加总（不变量 17）
+  const turns = useAgentTurns(a.id);
+  const spent = [...(turns.data?.items ?? [])].sort((x, y) => y.ordinal - x.ordinal).find((t) => t.spend);
+  if (a.turnCount === 0 && !hasContextUsage(a) && !cost && !px && !spent) return null;
   return (
     <DrawerSection title="用量">
       <div className="wo-head-kv ag-usage">
@@ -179,6 +184,13 @@ function Usage({ a }: { a: Agent }) {
               agentFacts.proxyLabel,
               <span key="px" className="num-tab" title={px.title}>
                 {px.text}
+              </span>,
+            ],
+            !!spent?.spend && [
+              spent.status === "running" ? "这一轮花费" : "最近一轮花费",
+              <span key="sp" className="num-tab" title={spendTitle(spent.spend)}>
+                {spendText(spent.spend)}
+                {spendIncomplete(spent) && <span className="ag-fail"> · {SPEND_INCOMPLETE_TEXT}</span>}
               </span>,
             ],
           ]}
@@ -236,6 +248,7 @@ export function AgentPanel({
                     ["智能体", <RuntimeName key="rt" runtimeId={a.runtimeId} />],
                     ["权限", <PermissionText key="p" a={a} />],
                     ["最近活动", <DayTime key="t" iso={a.lastActivityAt ?? a.updatedAt} />],
+                    !!a.createdViaTokenId && ["来历", <CreatedVia key="via" tokenId={a.createdViaTokenId} />],
                   ]}
                 />
               </div>

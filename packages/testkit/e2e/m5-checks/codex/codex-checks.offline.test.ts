@@ -19,6 +19,7 @@ import { checkV11, checkV12, checkV5, checkV7, checkV8 } from "./v05-v12-threads
 import { checkV13, checkV15, checkV16, checkV49, checkV6 } from "./v06-v49-mcp.ts";
 import { checkV14, checkV50, checkV51 } from "./v14-v51-sandbox.ts";
 import { checkV41, checkV52 } from "./v41-v52-misc.ts";
+import { checkUnseenTool } from "./dot-driver-real.ts";
 
 // 结果是各项核对返回的 JSON，这里按字段直接取。
 type J = any;
@@ -295,5 +296,22 @@ describe.skipIf(!INNER)("0 核对 Codex（命名空间里，真的 app-server �
       expect(v.programs.filter((p: string) => p.includes("git")), k).toEqual([]);
       expect(v.dests.filter((d: J) => d.family === "AF_INET" && !String(d.addr).startsWith("127.0.0.1:<fake")), k).toEqual([]);
     }
+  });
+
+  it("看不见的工具（A-LOCK-1）：真的 Dot 驱动推断出代码模式的 exec，普通轮次不误报；不存在的工具也报、先说一句再调 exec 的报不出", async () => {
+    const r: J = await checkUnseenTool();
+    for (const side of [r.dotCatalog, r.rawCatalog]) expect(side.selfCheck.ok).toBe(true);
+    const dot = r.dotCatalog.turns;
+    for (const k of ["plain", "reasoningPlain", "mcp", "reasoningMcp", "commentaryMcp"]) expect(dot[k], k).toMatchObject({ status: "completed", unseen: 0 });
+    // 多报的一类：模型调不存在的工具，Codex 回 unsupported call 再采样，和真的 exec 分不清。
+    expect(dot.unsupportedCall).toMatchObject({ unseen: 1, unsupported: true, execRan: false });
+    const raw = r.rawCatalog.turns;
+    for (const k of ["plain", "mcp"]) expect(raw[k], k).toMatchObject({ status: "completed", unseen: 0 });
+    for (const k of ["exec", "reasoningExec", "execThenMcp"]) expect(raw[k], k).toMatchObject({ unseen: 1, execRan: true });
+    // 推出来的在下一次采样开头，exec 已经跑完了（事后的）；像运行时那样打断，后面一直不回的请求不用等。
+    expect(raw.exec.kinds.slice(0, 4)).toEqual(["turn.started", "delivered", "usage", "item:builtin_tool:unseen_tool"]);
+    expect(raw.execExecHang).toMatchObject({ unseen: 1, status: "interrupted" });
+    // 漏报的一类：同一次采样里先有文字。
+    expect(raw.commentaryExec).toMatchObject({ unseen: 0, execRan: true });
   });
 });
