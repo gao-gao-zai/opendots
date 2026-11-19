@@ -9,7 +9,7 @@
 //   存着的结果和这次的版本、模型、配置指纹都对得上就直接用，否则重跑、落库。同一个版本和模型同时只跑一个。
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createCodexDotDriver, createDotCatalogs, type DotToolCheckRequest } from "@opendots/adapter-codex";
+import { createCodexDotDriver, createDotCatalogs, findCodexUserInstructions, type DotToolCheckRequest } from "@opendots/adapter-codex";
 import { CODEX_RUNTIME_ID, type AgentRuntime, type DotToolCheck, type ProcessManager } from "@opendots/contracts";
 import { codexBaseEnv } from "../runtime/env.ts";
 import { runCodexDotToolCheck, type CodexDotCheckOptions } from "../runtimes/codex-dot-check.ts";
@@ -211,5 +211,7 @@ export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOve
   return Object.assign(driver, {
     runtimeChanged: (rt: AgentRuntime) => checker.noteRuntime(rt),
     stop: async () => checker.stop(),
+    // Dot 的 app-server 用的就是这个 CODEX_HOME（3.1）；Codex 每一轮重新读，这里每次现查（D-314）。
+    userInstructions: () => findCodexUserInstructions(codexHome()),
   });
 }

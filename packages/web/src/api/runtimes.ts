@@ -51,6 +51,26 @@ export function useRuntimes() {
   return useQuery({ queryKey: qk.runtimes(), queryFn: () => api.get<ListPage<AgentRuntime>>("/runtimes") });
 }
 
+/** 大脑会自己带进 Dot 上下文的用户级说明文件（服务端 http/runtimes.ts，m5-spec 2.16，D-314）。 */
+export interface RuntimeUserInstructions {
+  runtimeId: string;
+  /** Codex 条目：CODEX_HOME 里生效的 AGENTS.override.md 或 AGENTS.md；别的条目、没有文件的为 null。 */
+  userInstructions: { path: string; file: string } | null;
+}
+
+/** Dot 表单选了 Codex 条目时拉（文件随时会改：不缓存太久，切回窗口时重拉）。 */
+export function useRuntimeUserInstructions(runtimeId: string | null) {
+  const { api } = useServices();
+  return useQuery({
+    queryKey: qk.runtimeUserInstructions(runtimeId ?? ""),
+    queryFn: () => api.get<RuntimeUserInstructions>(`/runtimes/${e(runtimeId ?? "")}/user-instructions`),
+    enabled: !!runtimeId,
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+}
+
 /** 只在打开"从注册表添加"时拉（m4-spec 4.7）；服务端缓存 10 分钟，这边也不重复拉。 */
 export function useAcpRegistry(enabled: boolean) {
   const { api } = useServices();

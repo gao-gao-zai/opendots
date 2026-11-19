@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 当 Dot 的大脑的接线（dot/codex-brain.ts，m5-spec 3.3）：dotToolCheck 什么时候跑、结果怎么存、开线程前怎么取，
 // 模型目录在哪儿生成。核对本身（runCodexDotToolCheck）和 `codex debug models` 换成假的：不起进程、不调模型、不碰 ~/.codex。
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -240,5 +240,17 @@ describe("createCodexDotBrain", () => {
     await settle();
     expect(t.runs).toHaveLength(0);
     await expect(stat(join(t.dataDir, "dots", "codex-catalog", "0.171.0.json"))).rejects.toThrow();
+  });
+
+  it("用户级说明（D-314）：在 Dot 的 app-server 用的 CODEX_HOME 里现查 AGENTS.override.md、AGENTS.md", async () => {
+    const t = await setup();
+    const home = join(t.dataDir, "my-codex-home");
+    await mkdir(home, { recursive: true });
+    t.host.run("user", { type: "settings.update", payload: { patch: { codex: { codexHome: home } } } } as never);
+    expect(await t.brain.userInstructions!()).toBeNull();
+    await writeFile(join(home, "AGENTS.md"), "用中文。\n");
+    expect(await t.brain.userInstructions!()).toEqual({ path: join(home, "AGENTS.md"), file: "AGENTS.md" });
+    await writeFile(join(home, "AGENTS.override.md"), "覆盖\n");
+    expect(await t.brain.userInstructions!()).toEqual({ path: join(home, "AGENTS.override.md"), file: "AGENTS.override.md" });
   });
 });

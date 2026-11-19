@@ -8,7 +8,7 @@ import type { Dot } from "@opendots/contracts";
 import { createApiClient } from "../../api/client.ts";
 import { commands } from "../../api/commands.ts";
 import { dot, runtime } from "../../test/fixtures.ts";
-import { brainEffortOptions, brainModelOptions, brainRuntimeOptions, brainRuntimeReason, brainSummary } from "./brainForm.ts";
+import { brainEffortOptions, brainModelOptions, brainRuntimeOptions, brainRuntimeReason, brainSummary, brainUserInstructionsHint } from "./brainForm.ts";
 import { EMPTY_DOT_FORM, brainChanged, brainOf, dotCreateBody, dotFormIssues, dotUpdateBody, formFromDot } from "./dotForm.ts";
 import type { DotFormState } from "./dotForm.ts";
 
@@ -153,5 +153,20 @@ describe("模型、强度和头部", () => {
     );
     expect(brainSummary({ kind: "claude", runtimeId: "x", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false }, null)).toBe("Claude · 默认模型");
     expect(brainSummary({ kind: "api" }, "claude-sonnet-4-5")).toBe("claude-sonnet-4-5");
+  });
+});
+
+describe("用户级 AGENTS.md 的提醒（m5-spec 2.16，D-314）", () => {
+  it("选 Codex、CODEX_HOME 里有生效的文件：写出路径，说明关不掉、只靠提示词", () => {
+    const hint = brainUserInstructionsHint("codex", { path: "/home/u/.codex/AGENTS.md" });
+    expect(hint).toContain("/home/u/.codex/AGENTS.md 会被 Codex 带进这个 Dot 的上下文");
+    expect(hint).toContain("每一轮重新读");
+    expect(hint).toContain("只靠提示词");
+  });
+  it("没有文件、还没查到、不是 Codex：不提醒", () => {
+    expect(brainUserInstructionsHint("codex", null)).toBeNull();
+    expect(brainUserInstructionsHint("codex", undefined)).toBeNull();
+    expect(brainUserInstructionsHint("claude", { path: "/x/AGENTS.md" })).toBeNull();
+    expect(brainUserInstructionsHint("api", { path: "/x/AGENTS.md" })).toBeNull();
   });
 });

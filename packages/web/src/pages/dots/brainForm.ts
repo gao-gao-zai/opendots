@@ -93,3 +93,12 @@ export function brainSummary(brain: DotBrain, apiModelId: string | null, runtime
   const model = brain.model ?? runtime?.defaultModel ?? brainText.defaultModel;
   return [brainText.kindShort[brain.kind], model, brain.effort].filter(Boolean).join(" · ");
 }
+
+/**
+ * 选了 Codex 条目时的提醒（m5-spec 2.16，D-314）：CODEX_HOME 里有生效的 AGENTS.override.md 或 AGENTS.md，Codex 会把它
+ * 带进 Dot 的上下文。没选 Codex、没有文件、还没查到的返回 null。
+ */
+export function brainUserInstructionsHint(kind: DotBrain["kind"], ui: { path: string } | null | undefined): string | null {
+  if (kind !== "codex" || !ui) return null;
+  return brainText.userInstructions(ui.path);
+}

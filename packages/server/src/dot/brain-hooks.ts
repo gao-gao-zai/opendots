@@ -10,6 +10,17 @@ export interface DotBrainHooks {
   runtimeChanged?(rt: AgentRuntime): void;
   /** 平台关闭：停掉后台的核对进程。crash 为 true 时不提交任何东西。 */
   stop?(opts?: { crash?: boolean }): Promise<void>;
+  /**
+   * 大脑自己会带进 Dot 上下文、平台关不掉的用户级说明文件（m5-spec 2.16，D-314）：Codex 是 CODEX_HOME 里生效的
+   * AGENTS.override.md 或 AGENTS.md。没有返回 null。只读文件，不改。
+   */
+  userInstructions?(): Promise<BrainUserInstructions | null>;
+}
+
+/** 生效的用户级说明文件（Codex 的先后顺序见 adapter-codex 的 user-instructions.ts）。 */
+export interface BrainUserInstructions {
+  path: string;
+  file: string;
 }
 
 export type HookedDotBrainDriver = DotBrainDriver & DotBrainHooks;

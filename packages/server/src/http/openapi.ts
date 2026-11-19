@@ -159,6 +159,14 @@ const SYSTEM_INFO: JsonSchema = {
   },
 };
 
+/** 大脑会自己带进 Dot 上下文的用户级说明文件（m5-spec 2.16，D-314）。 */
+const USER_INSTRUCTIONS: JsonSchema = {
+  type: ["object", "null"],
+  description: "Codex 带进 Dot 上下文、关不掉的用户级说明文件（CODEX_HOME 里生效的 AGENTS.override.md 或 AGENTS.md）；没有为 null",
+  required: ["path", "file"],
+  properties: { path: { type: "string" }, file: { type: "string" } },
+};
+
 /** 外部智能体条目的读接口（m4-spec 11.1，路由在 runtimes.ts）。 */
 const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
   "/runtimes": { summary: "外部智能体条目和检测结果", json: listOf(ref("AgentRuntime")) },
@@ -207,6 +215,12 @@ const RUNTIME_READ_DOCS: Record<string, ReadDoc> = {
       },
     },
   },
+  "/runtimes/:id/user-instructions": {
+    summary: "外部智能体条目当 Dot 的大脑时会带进上下文的用户级说明文件",
+    description:
+      "m5-spec 2.16、D-314：Codex 条目是 CODEX_HOME 里生效的 AGENTS.override.md 或 AGENTS.md（每次现查，Codex 每一轮重新读）；别的条目、没有文件的为 null。",
+    json: { type: "object", required: ["runtimeId", "userInstructions"], properties: { runtimeId: { type: "string" }, userInstructions: USER_INSTRUCTIONS } },
+  },
   "/acp-registry": {
     summary: "官方 ACP 注册表",
     description: "只在打开\"从注册表添加\"时调；后台缓存 10 分钟，拉取失败不缓存。",
@@ -239,6 +253,7 @@ const DOT_BRAIN_RESPONSE: JsonSchema = {
     "dotToolCheck",
     "limits",
     "costLabel",
+    "userInstructions",
     "labels",
   ],
   properties: {
@@ -280,6 +295,7 @@ const DOT_BRAIN_RESPONSE: JsonSchema = {
       properties: { limit: NULLABLE_INT, trigger: { type: "integer" }, hard: NULLABLE_INT },
     },
     costLabel: { type: ["string", "null"], description: "花费来源写给你看的话（m5-spec 2.15）" },
+    userInstructions: USER_INSTRUCTIONS,
     labels: {
       type: "array",
       description: "如实标注（m5-spec 2.16 的表）",

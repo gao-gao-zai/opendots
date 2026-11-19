@@ -2,9 +2,10 @@
 // GET /api/v1/dots/:id/brain（m5-spec 2.16、11.1）：外部大脑的状态加如实标注。运行时的状态由假的 externalDots 给。
 import { CODEX_RUNTIME_ID, READ_ROUTES, type DotToolCheck, type ExternalBrain } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
+import type { BrainUserInstructions } from "../dot/brain-hooks.ts";
 import type { ExternalBrainView, ExternalDots } from "../dot/external.ts";
 import { fx } from "../store/fixtures.ts";
-import { brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
+import { USER_INSTRUCTIONS_RULE, brainLabels, costSourceLabel, inReadOnlyFallback, type DotBrainResponse } from "./dot-brain.ts";
 import { routeAccess } from "./auth.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { makeHarness } from "./test-helpers.ts";
@@ -34,12 +35,16 @@ function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
   };
 }
 
-async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck } = {}) {
+async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck; userInstructions?: BrainUserInstructions | null } = {}) {
   const asked: string[] = [];
   const externalDots = {
     brainStatus: (id: string) => {
       asked.push(id);
       return v;
+    },
+    brainUserInstructions: async (kind: string) => {
+      asked.push(`ui:${kind}`);
+      return o.userInstructions ?? null;
     },
   } as unknown as ExternalDots;
   const h = await makeHarness({ externalDots });
@@ -56,7 +61,7 @@ describe("GET /dots/:id/brain", () => {
     const res = await h.request("GET", "/api/v1/dots/dot_c/brain");
     expect(res.status).toBe(200);
     const body = (await res.json()) as DotBrainResponse;
-    expect(asked).toEqual(["dot_c"]);
+    expect(asked).toEqual(["dot_c", "ui:codex"]);
     expect(body).toMatchObject({
       dotId: "dot_c",
       process: "running",
@@ -94,7 +99,7 @@ describe("GET /dots/:id/brain", () => {
     const sample: Record<keyof DotBrainResponse, true> = {
       dotId: true, brain: true, process: true, sessionId: true, nativeThreadId: true, brainGeneration: true, version: true, costSource: true, selfCheck: true,
       contextWindow: true, autoCompactLimit: true, usage: true, baseOverheadTokens: true, readOnlyFallback: true, turnActive: true, lastError: true,
-      runtime: true, dotToolCheck: true, limits: true, costLabel: true, labels: true,
+      runtime: true, dotToolCheck: true, limits: true, costLabel: true, userInstructions: true, labels: true,
     };
     expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(Object.keys(sample).sort());
     expect([...(schema?.required ?? [])].sort()).toEqual(Object.keys(sample).sort());
@@ -145,5 +150,45 @@ describe("GET /dots/:id/brain", () => {
     expect(inReadOnlyFallback(CODEX, BAD, false)).toBe(false);
     expect(inReadOnlyFallback({ ...ACK, kind: "claude" }, BAD, false)).toBe(false);
     expect(row(brainLabels("claude", null, null, true))).not.toContain("只靠提示词");
+  });
+  it("用户级 AGENTS.md（D-314）：Codex 有生效的文件时给出路径，多一行如实标注；没有就不加；Claude 不查", async () => {
+    const UI: BrainUserInstructions = { path: "/home/u/.codex/AGENTS.md", file: "AGENTS.md" };
+    const a = await harness(view(), { userInstructions: UI });
+    const body = (await (await a.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(body.userInstructions).toEqual(UI);
+    const row = body.labels.find((l) => l.rule === USER_INSTRUCTIONS_RULE)!;
+    expect(row.guarantee).toBe("best_effort");
+    expect(row.text).toContain("/home/u/.codex/AGENTS.md 由 Codex 带进 Dot 的上下文");
+    expect(row.text).toContain("每一轮重新读");
+    // 排在"只认来源为你的指令"后面。
+    const rules = body.labels.map((l) => l.rule);
+    expect(rules.indexOf(USER_INSTRUCTIONS_RULE)).toBe(rules.indexOf('只认来源为"你"的指令') + 1);
+
+    const none = await harness(view());
+    const b = (await (await none.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(b.userInstructions).toBeNull();
+    expect(b.labels.map((l) => l.rule)).not.toContain(USER_INSTRUCTIONS_RULE);
+
+    const CLAUDE: ExternalBrain = { ...CODEX, kind: "claude", runtimeId: "rt:claude" };
+    const c = await harness(view({ brain: CLAUDE }), { brain: CLAUDE, userInstructions: UI });
+    const cb = (await (await c.h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    expect(cb.userInstructions).toBeNull();
+    expect(c.asked).not.toContain("ui:codex");
+    expect(brainLabels("claude", null, null, false, UI).map((l) => l.rule)).not.toContain(USER_INSTRUCTIONS_RULE);
+  });
+
+  it("GET /runtimes/:id/user-instructions：Codex 条目现查；别的条目 null；不存在的 404；令牌只读档能读", async () => {
+    const UI: BrainUserInstructions = { path: "/home/u/.codex/AGENTS.override.md", file: "AGENTS.override.md" };
+    const { h, asked } = await harness(view(), { userInstructions: UI });
+    const res = await h.request("GET", `/api/v1/runtimes/${CODEX_RUNTIME_ID}/user-instructions`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ runtimeId: CODEX_RUNTIME_ID, userInstructions: UI });
+    expect(asked).toEqual(["ui:codex"]);
+    h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: "rt_acp", kind: "acp", name: "别的", status: { state: "ready" } }) });
+    expect(await (await h.request("GET", "/api/v1/runtimes/rt_acp/user-instructions")).json()).toEqual({ runtimeId: "rt_acp", userInstructions: null });
+    expect((await h.request("GET", "/api/v1/runtimes/rt_nope/user-instructions")).status).toBe(404);
+    expect(routeAccess("GET", "/api/v1/runtimes/rt_x/user-instructions")).toBe("read");
+    const doc = buildOpenApiDocument() as { paths: Record<string, Record<string, unknown>> };
+    expect(doc.paths["/runtimes/{id}/user-instructions"]?.get).toBeDefined();
   });
 });

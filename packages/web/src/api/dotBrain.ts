@@ -53,6 +53,11 @@ export interface DotBrainView {
   limits: BrainUsageLimits | null;
   /** 花费来源写给你看的话（m5-spec 2.15 的表）。 */
   costLabel: string | null;
+  /**
+   * Codex 带进 Dot 上下文、关不掉的用户级说明文件（m5-spec 2.16，D-314）；没有、Claude 为 null。A 块后加的字段，老的响应没有。
+   * 标注表里另有一行写明它（labels 照服务端给的显示）。
+   */
+  userInstructions?: { path: string; file: string } | null;
   labels: BrainLabel[];
 }
 

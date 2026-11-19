@@ -17,7 +17,7 @@ import type { McpReportServer } from "../mcp/report-server.ts";
 import { realTimers, type DotLogger, type Timers } from "./deps.ts";
 import { DotLimitTimers } from "./external/limit-timer.ts";
 import { ExternalDotRuntime, type ExternalBrainStatus, type ExternalRuntimeDeps, type TurnTokens } from "./external/runtime.ts";
-import { brainHooks } from "./brain-hooks.ts";
+import { brainHooks, type BrainUserInstructions } from "./brain-hooks.ts";
 import { ownerOf, type DotRuntimeManager, type ExternalDotRouter } from "./manager.ts";
 import { DEFAULT_RETRY_DELAYS_MS } from "./runtime.ts";
 import type { BlockDeps, BlockService, DotBrainDrivers } from "../wiring.ts";
@@ -50,6 +50,8 @@ export interface ExternalBrainView extends ExternalBrainStatus {
 export interface ExternalDots extends BlockService, ExternalDotRouter {
   /** 这个 Dot 的大脑状态；不是外部大脑的、不存在的返回 null。 */
   brainStatus(dotId: string): ExternalBrainView | null;
+  /** 这种大脑会自己带进 Dot 上下文的用户级说明文件（m5-spec 2.16，D-314）；没有、没接上这种大脑的返回 null。 */
+  brainUserInstructions(kind: ExternalBrainKind): Promise<BrainUserInstructions | null>;
 }
 
 /** Dot 编号只用这些字符（拼目录前核对，防止路径穿越）。 */
@@ -225,6 +227,17 @@ class ExternalDotsService implements ExternalDots {
     // 还没有运行时（没起过进程）的照库里的数据给，进程是"停着"。
     const status = (this.runtimes.get(dotId) ?? new ExternalDotRuntime(dotId, this.rtDeps)).status();
     return { ...status, dotId, brain: dot.brain };
+  }
+
+  async brainUserInstructions(kind: ExternalBrainKind): Promise<BrainUserInstructions | null> {
+    const find = brainHooks(this.deps.brains[kind]).userInstructions;
+    if (!find) return null;
+    try {
+      return await find();
+    } catch (e) {
+      this.logger.warn("查用户级说明文件失败", { kind, error: String(e) });
+      return null;
+    }
   }
 
   // ================= 内部 =================

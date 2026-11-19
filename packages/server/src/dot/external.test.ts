@@ -202,6 +202,17 @@ describe("manager 按大脑种类分派（m5-spec 2.3）", () => {
     expect(env.ext.brainStatus("dot_nope")).toBeNull();
   });
 
+  it("用户级说明（D-314）：交给这种大脑驱动的钩子现查；没有钩子、没接上的大脑是 null；查的时候出错也是 null", async () => {
+    const env = await setup();
+    expect(await env.ext.brainUserInstructions("codex")).toBeNull();
+    const hooked = env.driver as unknown as { userInstructions?: () => Promise<{ path: string; file: string } | null> };
+    hooked.userInstructions = async () => ({ path: "/h/.codex/AGENTS.md", file: "AGENTS.md" });
+    expect(await env.ext.brainUserInstructions("codex")).toEqual({ path: "/h/.codex/AGENTS.md", file: "AGENTS.md" });
+    expect(await env.ext.brainUserInstructions("claude")).toBeNull();
+    hooked.userInstructions = async () => Promise.reject(new Error("EACCES"));
+    expect(await env.ext.brainUserInstructions("codex")).toBeNull();
+  });
+
   it("目录：Dot 编号带路径分隔符就不建", async () => {
     await expect(ensureDotBrainDirs("/tmp/x", "../etc", "codex")).rejects.toThrow("Dot 编号不对");
   });
