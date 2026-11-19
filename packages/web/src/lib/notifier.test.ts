@@ -340,7 +340,8 @@ describe("浏览器那一半的纯逻辑", () => {
     expect(store.get().map((x) => x.tag)).toEqual(["t2", "t4", "t5"]);
   });
 
-  it("只是告诉你一声的通知种类不在弹的分类里重复算'需要注意'（任务单结束除外：它要弹，但不算进标题计数）", () => {
-    for (const k of INFORMATIONAL_KINDS) if (k !== "work_order_closed") expect(NOTIFICATION_CATEGORY[k]).toBeUndefined();
+  it("只是告诉你一声的通知种类都不弹；任务单结束要弹，也算进标题计数（审查 F-NT-1）", () => {
+    for (const k of INFORMATIONAL_KINDS) expect(NOTIFICATION_CATEGORY[k]).toBeUndefined();
+    expect(INFORMATIONAL_KINDS.has("work_order_closed")).toBe(false);
   });
 });

@@ -48,7 +48,8 @@ export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCateg
 
 /**
  * 不算"需要注意"的未读通知（标题计数、角标不算它们，第 8.4 节）：只是告诉你一声、不用你做什么的。
- * 规格没列哪些算，这里按"不用你动手"挑（交回报告"和 spec 不一样的地方"）。
+ * 规格没列哪些算，这里按"不用你动手"挑（交回报告"和 spec 不一样的地方"）。任务单完成或失败要显示角标
+ * （design 9.2、D-76 原话），不在这里（审查 F-NT-1）。你直接建的 Agent 的消息（agent_update）算不算，留给你拍板。
  */
 export const INFORMATIONAL_KINDS: ReadonlySet<NotificationKind> = new Set<NotificationKind>([
   "restart_summary",
@@ -57,7 +58,6 @@ export const INFORMATIONAL_KINDS: ReadonlySet<NotificationKind> = new Set<Notifi
   "agent_update",
   "user_profile_changed",
   "api_token_claimed",
-  "work_order_closed",
 ]);
 
 /** 要弹的东西是从哪来的：known 按它查缓存。 */

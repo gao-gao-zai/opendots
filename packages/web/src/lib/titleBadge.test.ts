@@ -11,6 +11,8 @@ describe("标题计数", () => {
     expect(attentionCount(reqs, ntfs)).toBe(3);
     expect(needsAttention({ status: "unread", kind: "budget_warning" })).toBe(true);
     expect(needsAttention({ status: "unread", kind: "api_token_claimed" })).toBe(false);
+    // 任务单完成或失败显示角标（design 9.2，审查 F-NT-1）
+    expect(needsAttention({ status: "unread", kind: "work_order_closed" })).toBe(true);
   });
 
   it("'(N) 原标题'；原标题带着旧计数的先去掉；0 时原样；超过 99 写 99+", () => {
