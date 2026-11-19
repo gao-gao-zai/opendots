@@ -104,7 +104,7 @@ function nextRunAt(s: Schedule, tz: string, afterMs: number): string | null {
 function checkActiveLimit(d: Draft, dotId: string, adding = 1): void {
   const max = d.settings().schedules.maxPerDot;
   const n = d.count("scheduledTasks", { dotId, status: "active" });
-  if (n + adding > max) reject("limit_exceeded", `这个 Dot 生效中的定时任务已有 ${n} 个（上限 ${max}，设置 schedules.maxPerDot），先停掉或删掉不用的`);
+  if (n + adding > max) reject("limit_exceeded", `这个 Dot 生效中的定时任务已有 ${n} 个（上限 ${max}，在设置的“定时任务”里可以改），先停掉或删掉不用的`);
 }
 
 /** 这个 Dot 还没批的定时任务申请。requests 表没有 dot_id 列：按 kind、status 取出（每种最多几条）再筛。 */

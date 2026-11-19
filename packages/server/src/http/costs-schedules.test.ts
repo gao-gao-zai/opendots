@@ -193,7 +193,7 @@ describe("定时任务的读接口（m5-spec 7.3）", () => {
     expect(body.runsPer30Days).toBe(30);
     const bad = (await (await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "interval", everyMinutes: 5 } } })).json()) as { ok: boolean; reason: string };
     expect(bad.ok).toBe(false);
-    expect(bad.reason).toContain("schedules.minIntervalMin");
+    expect(bad.reason).toContain("在设置的“定时任务”里可以改");
     expect((await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "daily", times: ["09:00"] }, timezone: "Mars/Olympus" } })).status).toBe(400);
     expect((await h.request("POST", "/api/v1/schedules/preview", { body: { schedule: { kind: "daily", times: ["09:00"] }, dotId: "dot_9" } })).status).toBe(404);
     // 订阅的外部大脑：粗估照实说不按美元计。

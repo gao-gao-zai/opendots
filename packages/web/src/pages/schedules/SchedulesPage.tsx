@@ -22,7 +22,7 @@ import type { Route, ScheduleFilter } from "../../lib/router.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { DayTime, SumCell } from "../work-orders/WorkOrderBits.tsx";
 import { ScheduleForm, newScheduleForm } from "./ScheduleForm.tsx";
-import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedText, scheduleOriginText, scheduleRequestOf, viaVerb } from "./scheduleForm.ts";
+import { EMPTY_SCHEDULE_FORM, browserTimeZone, formFromRequest, formFromTask, formatInZone, missedDotHint, missedText, scheduleOriginText, scheduleRequestOf, viaVerb } from "./scheduleForm.ts";
 
 type Page = Extract<Route, { page: "schedules" }>;
 
@@ -135,6 +135,10 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
   const back = links.schedules(filter);
   const loading = !t && q.isPending;
   const missed = t ? missedText(t) : null;
+  // 错过的时候 Dot 正收不到（暂停、出错、上下文满）：提示去恢复（审查 F-SC-2）
+  const dots = useDots();
+  const dotStatus = t ? dots.data?.items.find((d) => d.id === t.dotId)?.status : null;
+  const dotHint = missed ? missedDotHint(dotStatus) : null;
   return (
     <ConversationLayout
       variant="page"
@@ -176,7 +180,16 @@ function ScheduleDetail({ scheduleId, filter }: { scheduleId: string; filter: Sc
             )}
             。
           </p>
-          {missed && <div className="notice">{missed}。</div>}
+          {missed && (
+            <div className="notice">
+              {missed}。
+              {dotHint && t && (
+                <>
+                  {dotHint}：<a href={links.dot(t.dotId)}>去 Dot 页</a>。
+                </>
+              )}
+            </div>
+          )}
           {t.status !== "deleted" && (
             <div className="actions-row sch-actions">
               {t.status === "active" && (

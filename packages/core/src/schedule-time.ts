@@ -234,7 +234,7 @@ export function normalizeSchedule(
     }
     case "interval": {
       if (input.everyMinutes < minIntervalMin) {
-        return { ok: false, reason: `间隔太短：最少 ${minIntervalMin} 分钟（设置 schedules.minIntervalMin）。${SCHEDULE_FORMAT_HELP}` };
+        return { ok: false, reason: `间隔太短：最少 ${minIntervalMin} 分钟（在设置的“定时任务”里可以改）。${SCHEDULE_FORMAT_HELP}` };
       }
       if (input.everyMinutes > 366 * 24 * 60) return { ok: false, reason: "间隔太长：最多 366 天" };
       const anchor = input.anchor ?? new Date(nowMs).toISOString();

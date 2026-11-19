@@ -22,6 +22,7 @@ import { PatrolSettings } from "./PatrolSettings.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
 import { RuntimeDrawer, RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
+import { SchedulesSettings } from "./SchedulesSettings.tsx";
 import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
 import { TokenDrawer, TokensSettings } from "./TokensSettings.tsx";
 import { vaultText } from "./vault.ts";
@@ -39,6 +40,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "brain", label: brainText.section },
   { id: "budget", label: "预算" },
   { id: "patrol", label: "巡检" },
+  { id: "schedules", label: "定时任务" },
   { id: "info", label: "信息搜集" },
   { id: "memory", label: "记忆和压缩" },
   { id: "runtimes", label: rtText.section },
@@ -70,6 +72,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <BudgetSettings />;
     case "patrol":
       return <PatrolSettings />;
+    case "schedules":
+      return <SchedulesSettings />;
     case "info":
       return <InfoSettings />;
     case "memory":

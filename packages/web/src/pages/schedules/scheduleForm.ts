@@ -2,7 +2,7 @@
 // 定时任务的表单（m5-spec 7.1～7.3、11.2）：时间构造器（一次 / 每隔一段时间 / 每天几点和星期几）的状态，拼 schedule.create、
 // schedule.update 的请求体（改的时候只带改过的字段），照 Dot 的申请预填（"改了再批"只带你改过的 edits）。
 // 时间怎么算全在服务端（core 的 schedule-time.ts，POST /schedules/preview）；这里只把下一次换成这个浏览器的时区显示。纯函数，便于测试。
-import type { Request, Schedule, ScheduleInput, ScheduledTask } from "@opendots/contracts";
+import type { DotStatus, Request, Schedule, ScheduleInput, ScheduledTask } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { SchedulePreview } from "../../api/schedules.ts";
 import { WEEKDAY_SHORT } from "../../i18n/zh.ts";
@@ -160,7 +160,7 @@ export function scheduleFormIssues(f: ScheduleFormState, minIntervalMin: number)
   if (f.kind === "interval") {
     const s = scheduleInputOf(f);
     if (!s || s.kind !== "interval") out.push({ field: "time", text: "填每隔多久" });
-    else if (s.everyMinutes < minIntervalMin) out.push({ field: "time", text: `间隔最少 ${minIntervalMin} 分钟（设置里可以改，15～1440）` });
+    else if (s.everyMinutes < minIntervalMin) out.push({ field: "time", text: `间隔最少 ${minIntervalMin} 分钟（在设置的“定时任务”里可以改，15～1440）` });
   }
   if (f.kind === "daily") {
     if (f.times.length === 0) out.push({ field: "time", text: "至少填一个时刻" });
@@ -254,8 +254,20 @@ export function viaVerb(t: Pick<ScheduledTask, "createdBy">): "新建" | "修改
   return t.createdBy === "dot" ? "修改" : "新建";
 }
 
-/** 错过了几次、补跑方式。 */
+/**
+ * 错过了几次（审查 F-SC-2）：错过次数里有两种（m5-spec 7.4、7.5）：平台没在运行时到点的，和上一次还没送到 Dot（Dot 暂停、出错、
+ * 上下文满）就被新一次换掉的。服务端只记了一个数，这里说法放中性，不说成都是平台停机。
+ */
 export function missedText(t: Pick<ScheduledTask, "missedCount" | "catchUp">): string | null {
   if (t.missedCount <= 0) return null;
-  return `平台没在运行时错过 ${t.missedCount} 次${t.catchUp === "skip" ? "（设的是跳过，没有补）" : ""}`;
+  const skip = t.catchUp === "skip" ? "；平台没在运行时到点的，按设置跳过、没有补" : "";
+  return `有 ${t.missedCount} 次没送到 Dot：平台没在运行时到点的，或者 Dot 暂停、出错时还没收到就被下一次换掉的${skip}`;
+}
+
+/** Dot 现在收不到（暂停、出错、上下文满）：恢复后才会收到下一次。别的状态为 null。 */
+export function missedDotHint(status: DotStatus | null | undefined): string | null {
+  if (status === "paused") return "Dot 现在暂停着，恢复后才会收到";
+  if (status === "error") return "Dot 现在出错了，重试后才会收到";
+  if (status === "context_full") return "Dot 的上下文满了，压缩或新开会话后才会收到";
+  return null;
 }

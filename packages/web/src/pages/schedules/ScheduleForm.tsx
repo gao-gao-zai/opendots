@@ -15,6 +15,7 @@ import { Segmented } from "../../components/Controls.tsx";
 import { FieldRow, FormRows, NumberInput, PickRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
+import { links } from "../../lib/router.ts";
 import { WEEKDAY_SHORT, scheduleCatchUp, scheduleKind } from "../../i18n/zh.ts";
 import { sortDots } from "../dots/DotsPage.tsx";
 import { CreateFooter, useSubmitAttempt } from "../settings/SettingFields.tsx";
@@ -73,7 +74,14 @@ export function TimeBuilder({
         </FieldRow>
       )}
       {f.kind === "interval" && (
-        <FieldRow label="每隔" hint={`最少 ${minIntervalMin} 分钟（设置里可以改）。按经过的时间算，不管夏令时`}>
+        <FieldRow
+          label="每隔"
+          hint={
+            <>
+              最少 {minIntervalMin} 分钟（在设置的<a href={links.settings("schedules")}>定时任务</a>里可以改）。按经过的时间算，不管夏令时
+            </>
+          }
+        >
           <span className="sch-every">
             <NumberInput value={f.everyValue} onChange={(everyValue) => update({ everyValue })} min={1} step={1} ariaLabel="每隔多久" />
             <select className="select" aria-label="单位" value={f.everyUnit} onChange={(e) => update({ everyUnit: e.target.value as IntervalUnit })}>
