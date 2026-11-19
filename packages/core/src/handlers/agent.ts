@@ -580,6 +580,26 @@ export const agentHandlers: H = {
     const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");
+    // 外部程序新建的（m5-spec 5.6、5.7）：照 Dot 派活的批准规则（m4-spec 3.5），要批的先建派活批准请求、Agent 排队等你在网页上批；
+    // 记下是哪个令牌建的。你在网页上提交的照旧不用批。
+    const client = d.viaClient;
+    const title = client ? checkTitle(p.title, "Agent") : p.title;
+    let approvalId: string | null = null;
+    if (client && plan.needsApproval) {
+      approvalId = newRequest(d, {
+        kind: "spawn_approval",
+        responseCapability: "platform",
+        dotId: null,
+        agentId: id,
+        title: `批准派出 Agent：${title}（外部程序「${oneLine(client.name, 60)}」新建；${spawnApprovalText(plan, p.network)}）`,
+        body: p.brief,
+        options: [
+          { id: "approve", label: "批准" },
+          { id: "reject", label: "拒绝" },
+        ],
+        data: { preset: plan.level, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
+      }).id;
+    }
     d.put(
       "agents",
       newAgentRecord(d, {
@@ -587,7 +607,7 @@ export const agentHandlers: H = {
         dotId: null,
         workOrderId: null,
         workspaceId: ws.id,
-        title: p.title,
+        title,
         brief: p.brief,
         model: p.model,
         reasoningEffort: p.reasoningEffort,
@@ -596,15 +616,22 @@ export const agentHandlers: H = {
         changeScope: p.changeScope,
         allowSharedWrite: p.allowSharedWrite,
         dedupeKey: null,
-        queuedReason: null,
-        spawnApprovalRequestId: null,
+        queuedReason: approvalId ? "spawn_approval" : null,
+        spawnApprovalRequestId: approvalId,
         createdBy: "user",
+        createdViaTokenId: client?.tokenId ?? null,
         ...runtimeFields(plan, id),
       }),
     );
     d.result = () => {
       const a = d.get("agents", id)!;
-      return { agentId: id, status: a.status, queuedReason: a.queuedReason, ...planResult(d, plan, a.workspaceId) };
+      return {
+        agentId: id,
+        status: a.status,
+        queuedReason: a.queuedReason,
+        ...(client ? { approvalRequestId: approvalId } : {}),
+        ...planResult(d, plan, a.workspaceId),
+      };
     };
   },
 
