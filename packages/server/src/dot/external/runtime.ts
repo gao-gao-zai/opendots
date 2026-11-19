@@ -1,0 +1,1925 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 外部大脑的 Dot 的运行时 ExternalDotRuntime（m5-spec 第 2 节）：只认 DotBrainDriver（contracts/dot-brain.ts），不认识 Codex 和 Claude，
+// 两家的差别都在驱动和它声明的能力里。和 pi 的 DotRuntime 一样，数据库是唯一的事实来源；内存里只有开着的大脑会话、
+// 在途的批（发出去还没确认送达的）、这一轮和这次采样的累计。
+//
+// 一个 Dot 一个运行时。对 manager 暴露 reconcile / deliver / rotate / compact / teardown / stop（m5-spec 2.3）；
+// 对 Dot 的 MCP 服务暴露 mcpCall（m5-spec 2.5、2.6）。
+//
+// 做的事：
+// - 有事才起大脑进程（m5-spec 2.13）：要发批、要压缩时 open()；空闲 dotBrain.idleStopMin 分钟后 close()，下次用时恢复。
+//   开会话、恢复会话之前把会话的 brainGeneration 加一并落库（dot.session.bind），提交成功后才签 MCP 凭据（2.2、2.5）。
+//   新开的线程：先 bind {pending: true}，open() 返回后 bind {nativeThreadId, pending: false}（Codex 的做法；Claude 的驱动在
+//   nativeThreadId 为 null 时自己生成编号，也照这样绑定）。
+// - 批和插话（2.8 的表）、送达确认（delivered 才提交 dot.message.append）、恢复后对账（userMessages，没有就原样重发）。
+// - 对话记录（2.9）：一次采样（usage 事件为界）的推理、文字、工具调用合成一条 assistant 消息，工具结果各一条 toolResult。
+// - 用量（2.11）、压缩和两层兜底（2.12）、重启和额度（2.14）、失控保护和花费（2.15）。
+import {
+  type CommandBody,
+  type CommandOutcome,
+  type CommandPayload,
+  type Command,
+  type Actor,
+  type CostSource,
+  type Delivery,
+  type Dot,
+  type DotBrainDeliverMode,
+  type DotBrainDriver,
+  type DotBrainEvent,
+  type DotBrainItem,
+  type DotBrainOpenResult,
+  type DotBrainSession,
+  type DotCompaction,
+  type DotMessage,
+  type DotPauseReason,
+  type DotSession,
+  type DotTurnPurpose,
+  type ExternalBrain,
+  type ExternalBrainKind,
+  type BoardSnapshot,
+  COMPACTION_TERMINAL,
+  MEMORY_USAGE_MAX_PER_TURN,
+  ids,
+} from "@opendots/contracts";
+import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
+import { cleanText } from "../../info/scan.ts";
+import { localTimeWithOffset, selectBatch } from "../batch.ts";
+import { estimateMessageTokens } from "../compaction/cut-point.ts";
+import { messageText } from "../compaction/envelope-items.ts";
+import { serializedSystemPrompt } from "../compaction/pi-prompts.ts";
+import { collectUserMessages, messagesForSummary, previousSummaryOf, selectUserMessages } from "../compaction/prepare.ts";
+import { serializeConversation } from "../compaction/serialize.ts";
+import { buildSerializedPromptText } from "../compaction/summarize-serialized.ts";
+import type { DotLogger, DotRuntimeDeps, Timers } from "../deps.ts";
+import { buildExternalSeed, buildExternalSessionContent } from "../prompt.ts";
+import { BLOCKED_STATUSES, FLUSH_TOOL_BLOCK_TEXT } from "../runtime.ts";
+import { estimateTextTokens } from "../stream.ts";
+import { dispatchDotTool, type DotToolOutcome } from "../tool-dispatch.ts";
+import { isMutatingTool } from "../tools.ts";
+import type { CommandSink, Clock, IdGen, ReadStore } from "../../types.ts";
+import {
+  COMPACT_INSTRUCTIONS,
+  HANDOVER_SEED_INTRO,
+  brainCompactedText,
+  deliveryIdsIn,
+  itemsOf,
+  missedResultsItem,
+  renderExternalBatch,
+  renderFlushBatch,
+  renderPlatformBatch,
+  reseedItems,
+} from "./content.ts";
+import { defaultBaseOverhead, estimateSessionTokens, usageLimits } from "./usage.ts";
+
+/** 这几种状态下不发批、不续跑，进程停掉（m5-spec 2.13、2.14）。 */
+const BLOCKED: readonly string[] = BLOCKED_STATUSES;
+
+/** 压缩那一轮结束后再等 compaction 事件多久。 */
+const COMPACTION_EVENT_GRACE_MS = 5000;
+
+/** 本批工具调用到了上限（m5-spec 2.5）。 */
+export const RUNAWAY_TOOL_TEXT = "本批工具调用已达上限，Dot 已暂停";
+/** Dot 处于 paused、error、context_full 时 MCP 调用的结果（m5-spec 2.5）。 */
+export const DOT_PAUSED_TEXT = "Dot 已暂停";
+/** 凭据绑定的会话或代数不是现在的了（m5-spec 2.5）。 */
+export const SESSION_ENDED_TEXT = "会话已结束";
+/** 驱动在会话中途发现工具没锁住（B 块约定）：exited 的 reason 以这两个协议代码开头时，Dot 直接进 error，不重起。 */
+export const TOOL_LOCK_EXIT_CODES: readonly string[] = ["dot_tools_not_locked", "mcp_not_connected"];
+
+/**
+ * 工具锁定的失败（B 块约定）：文字以协议代码开头、后面跟全角或半角冒号，是的话返回代码和"给你看的那段"。
+ * exited 的 reason 是 `<代码>：<给你看的中文>：<细节>`；runner 结束那一轮时 turn.ended 的 message 是 `<代码>：<细节>`。
+ */
+export function toolLockFailure(text: string | null | undefined): { code: string; message: string } | null {
+  if (!text) return null;
+  for (const code of TOOL_LOCK_EXIT_CODES) {
+    if (!text.startsWith(code)) continue;
+    const sep = text.charAt(code.length);
+    if (sep !== "：" && sep !== ":") continue;
+    const rest = text.slice(code.length + 1);
+    const m = /[：:]/.exec(rest);
+    const head = (m ? rest.slice(0, m.index) : rest).trim();
+    return { code, message: head || rest.trim() || code };
+  }
+  return null;
+}
+
+/** 接替时摘要生成不了，种子里改用的平台说明（m5-spec 2.12 第二层兜底第 2 步）。 */
+export const NO_SUMMARY_TEXT = "上一个会话没能生成摘要。下面的状态板、记忆索引就是现在的情况；需要的细节可以用查询工具再查。";
+
+export interface DotMcpBinding {
+  dotId: string;
+  sessionId: string;
+  generation: number;
+  tools: DotSession["tools"];
+}
+
+/** 外部大脑的运行时要的依赖。都由 createExternalDots 注入，测试里换成假的。 */
+export interface ExternalRuntimeDeps {
+  sink: CommandSink;
+  store: ReadStore;
+  clock: Clock;
+  ids: IdGen;
+  randomBytes(n: number): Uint8Array;
+  /** 这个种类的驱动；没有（没装、条目没接上）返回 null。 */
+  driver(kind: ExternalBrainKind): DotBrainDriver | null;
+  /** 查询工具和改动类工具要的读取函数（tool-dispatch.ts）。 */
+  tools: Pick<DotRuntimeDeps, "workspaceRead" | "docDiff" | "readTextFile" | "dataDir" | "redactText">;
+  /** Dot 的 MCP 服务（mcp/dot-server.ts）：签凭据（同时吊销这个 Dot 的旧代）、吊销。 */
+  mcp: { url(): string; issue(binding: DotMcpBinding): string; revoke(dotId: string): void };
+  /** 确保 `<数据目录>/dots/<dotId>/<kind>/{work,tmp}` 存在（0700），返回 open() 的目录。 */
+  dirs(dotId: string, kind: ExternalBrainKind): Promise<{ cwd: string; stateDir: string; tmpDir: string }>;
+  /** 平台的拒绝读取清单（m5-spec 2.16 的兜底）。 */
+  denyRead(): readonly string[];
+  /** 旧会话是 API 大脑（换成外部大脑）时的接替摘要：manager 用 pi 的序列化办法做；做不了返回 null。 */
+  apiSummary?(dot: Dot, session: DotSession, signal: AbortSignal): Promise<string | null>;
+  /** 花费来源是 token_estimate 时这一轮的花费（目录单价）；不给或返回 null 不记。 */
+  estimateCostUsd?(brain: ExternalBrain, tokens: TurnTokens): number | null;
+  /** 经代理的花费（costSource proxy_estimate）；没接上（C 块还没合并）时不给。 */
+  proxy?: DotProxyLedger;
+  timers: Timers;
+  logger: DotLogger;
+  /** 大脑进程意外退出、open() 失败后的退避间隔。 */
+  retryDelaysMs: number[];
+}
+
+/**
+ * 经模型接口代理的外部大脑（C 块的 proxy：ProxyTokens、ModelProxy）里运行时用到的几个函数。窄接口，合并时接上：
+ * sessionCostUsd → modelProxy.dotSessionUsage(dotId, sessionId)?.costUsd ?? null；unrecordedCost → modelProxy.unrecordedDotCost；
+ * markRecorded → modelProxy.markDotSessionRecorded；forgetSession → modelProxy.forgetDotSession；
+ * revokeSession → proxyTokens.revokeOwner({owner: "dot", dotId, dotSessionId})。
+ */
+export interface DotProxyLedger {
+  /** 这个 Dot 会话经代理的累计花费；没有记录或者有没定价的请求返回 null。 */
+  sessionCostUsd(dotId: string, sessionId: string): number | null;
+  /** 经代理花了、还没记进 Dot 轮次的钱（查花费上限时加上，m5-spec 6.3 的 extraUsd）。 */
+  unrecordedCost(dotId: string, sessionId: string): number;
+  /** 这个会话现在的累计花费已经记进 Dot 轮次了。 */
+  markRecorded(dotId: string, sessionId: string): void;
+  /** 作废这个 Dot 会话的代理令牌（暂停、关进程、会话结束）。 */
+  revokeSession(dotId: string, sessionId: string): void;
+  /** 会话结束：忘掉它的累计。 */
+  forgetSession(dotId: string, sessionId: string): void;
+}
+
+export interface TurnTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** 网页大脑卡片用的运行时状态（m5-spec 2.16）。 */
+export interface ExternalBrainStatus {
+  process: "stopped" | "starting" | "running";
+  sessionId: string | null;
+  nativeThreadId: string | null;
+  brainGeneration: number | null;
+  version: string | null;
+  costSource: CostSource | null;
+  selfCheck: { ok: boolean; message: string | null; visibleTools: readonly string[] } | null;
+  contextWindow: number | null;
+  autoCompactLimit: number | null;
+  usage: { tokens: number; quality: "exact" | "estimate"; at: string } | null;
+  baseOverheadTokens: number | null;
+  turnActive: boolean;
+  lastError: string | null;
+}
+
+type TurnErrorKind = "retry_exhausted" | "context_overflow" | "aborted" | "other" | null;
+
+interface TurnAcc extends TurnTokens {
+  id: string;
+  purpose: DotTurnPurpose;
+  toolCalls: number;
+  modelRequests: number;
+  contextTokens: number | null;
+  memoryIds: string[];
+  started: Promise<CommandOutcome>;
+  sessionId: string;
+  costSource: CostSource | null;
+  /** 这一轮开始时这个会话经代理的累计花费（proxy_estimate 按"结束时减开始时"算这一轮的）。 */
+  proxyCostAtStart: number | null;
+}
+
+/** 发出去、还没确认送达的一次 deliver。 */
+interface InFlightBatch {
+  text: string;
+  deliveryIds: string[];
+  board: BoardSnapshot | null;
+  reseedFor: string | null;
+  /** 存记忆那一轮的输入：落库时记下序号（flushFromOrdinal）。 */
+  flushOf: string | null;
+  /** 带了中断后补说明（2.10）：送达后清掉。 */
+  missed: boolean;
+  /** 带了会话的开头内容（新会话的第一批）。 */
+  seed: boolean;
+}
+
+/** 开着的大脑会话。 */
+interface Live {
+  gen: number;
+  session: DotBrainSession;
+  unsubscribe: () => void;
+  sessionId: string;
+  generation: number;
+  kind: ExternalBrainKind;
+  result: DotBrainOpenResult;
+  /** 恢复后还没对账（2.8）。 */
+  reconcilePending: boolean;
+}
+
+interface FlushRun {
+  compactionId: string;
+  toolCalls: number;
+  modelRequests: number;
+  cut: boolean;
+  fromOrdinal: number | null;
+}
+
+/** 一次采样里攒着的 assistant 内容（2.9）：usage 事件到了合成一条。 */
+type SamplePart =
+  | { type: "thinking"; thinking: string }
+  | { type: "text"; text: string }
+  | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+type TurnRecord = CommandPayload<"dot.turn.record">;
+
+/** dot.turn.record 的命令体：没给的字段用默认值（和 zod 的默认一样）。 */
+function turnRecord(p: Pick<TurnRecord, "dotId" | "sessionId" | "dotTurnId" | "phase"> & Partial<TurnRecord>): CommandBody {
+  return {
+    type: "dot.turn.record",
+    payload: {
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+      toolCalls: 0,
+      modelRequests: 0,
+      contextTokens: null,
+      contextWindow: null,
+      errorKind: null,
+      errorMessage: null,
+      purpose: "batch",
+      ...p,
+    },
+  };
+}
+
+function brainErrorOf(err: unknown): string | null {
+  const b = (err as { brainError?: unknown } | null)?.brainError;
+  return typeof b === "string" ? b : null;
+}
+
+function brainLabel(kind: ExternalBrainKind): string {
+  return kind === "codex" ? "Codex" : "Claude";
+}
+
+/** 换大脑要不要接替（和 core 的 brainNeedsHandover 一样）：种类、条目、外部大脑的模型或强度变了要。 */
+function brainDiffers(a: DotSession["brain"], b: Dot["brain"]): boolean {
+  if (a.kind !== b.kind) return true;
+  if (a.kind === "api" || b.kind === "api") return false;
+  return a.runtimeId !== b.runtimeId || a.model !== b.model || a.effort !== b.effort;
+}
+
+/** tool_result 的 data（B 块约定）：`{content: 文字, isError}`；别的样子写成 JSON 文字，isError 为 false。 */
+export function toolResultOf(data: unknown): { text: string; isError: boolean } {
+  const d = data as { content?: unknown; isError?: unknown } | null;
+  if (d && typeof d === "object" && typeof d.content === "string" && typeof d.isError === "boolean") return { text: d.content, isError: d.isError };
+  return { text: typeof data === "string" ? data : (JSON.stringify(data) ?? "null"), isError: false };
+}
+
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(new Error("已中止"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("已中止"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+export class ExternalDotRuntime {
+  readonly dotId: string;
+  private readonly deps: ExternalRuntimeDeps;
+  private stopped = false;
+  private gen = 0;
+  private chain: Promise<void> = Promise.resolve();
+  private events: Promise<void> = Promise.resolve();
+  private live: Live | null = null;
+  private opening = false;
+  private startedUp = false;
+
+  private nextOrdinal = 0;
+  private ordinalSession: string | null = null;
+  private turnActive = false;
+  private awaitingTurn = false;
+  private turn: TurnAcc | null = null;
+  /** 下一轮的用途（存记忆、压缩摘要、普通的一批）。 */
+  private nextPurpose: DotTurnPurpose = "batch";
+  private sample: SamplePart[] = [];
+  private readonly inFlightBatches = new Map<string, InFlightBatch>();
+  private readonly inFlight = new Set<string>();
+  private baseBoard: BoardSnapshot | null = null;
+  private takenBoard: BoardSnapshot | null = null;
+  private toolsRunning = 0;
+  private batch = { toolCalls: 0, modelRequests: 0 };
+  private flush: FlushRun | null = null;
+  private runaway: Exclude<DotPauseReason, "user"> | null = null;
+  /** 插话被拒（not_steerable）、来源不能插话、工具在跑不能插话：这一轮结束（或工具返回）再发。 */
+  private holdUntilTurnEnd = false;
+  private turnWaiters: (() => void)[] = [];
+  /** 结束了的轮次数（等"发出去的这一轮结束"用，不怕这一轮在登记等待之前就跑完了）。 */
+  private turnsEnded = 0;
+  private compactWaiter: ((r: { ok: boolean; error: string | null; preTokens: number | null }) => void) | null = null;
+  private mergeTimer: unknown = null;
+  private idleTimer: unknown = null;
+  private retryTimer: unknown = null;
+  private retryAttempt = 0;
+  /** baseOverheadTokens（2.11）：本会话第一条真实读数减去当时的估算。只在内存里，重启后等下一条真实读数。 */
+  private overhead: { sessionId: string; tokens: number } | null = null;
+  /** 最近一条读数是不是真实的（2.11）：恢复后、压缩后为 false，下一条真实读数到了为 true。 */
+  private exactReading: number | null = null;
+  /** 恢复失败（thread/rollout 丢了）、上下文超长没救回来：这次压缩走第二层兜底（接替）。 */
+  private handoverReason: string | null = null;
+  /** 中断后补说明（2.10）：这一轮执行过的改动类调用，和看到的工具结果数。 */
+  private executed: { name: string; text: string }[] = [];
+  private resultsSeen = new Map<string, number>();
+  private missed: { name: string; text: string }[] = [];
+  private readonly memo = new Map<string, number>();
+  private changeSeq = 0;
+  private lastError: string | null = null;
+  private memoryIds: string[] = [];
+  /** runner 因为工具锁定核对不过结束了这一轮（turn.ended 的 message 带协议代码）：等 exited，不再发批。 */
+  private lockFailed = false;
+  /** 钩子在对方压缩的 compaction 事件之前就问了补发、已经回答（V22：两者先后没核实）。 */
+  private reseedAnswered = false;
+
+  constructor(dotId: string, deps: ExternalRuntimeDeps) {
+    this.dotId = dotId;
+    this.deps = deps;
+  }
+
+  // ================= 对 manager =================
+
+  /** 对齐状态（dot.wake、dot.updated、启动）：被挡住的停进程；有活的起进程、恢复、对账、发批。 */
+  reconcile(): Promise<void> {
+    return this.serial(() => this.doReconcile());
+  }
+
+  /** 新投递到了：先等 executor.steerMergeWindowMs 攒一下，再按状态发（2.8）。 */
+  deliver(): void {
+    if (this.stopped || this.mergeTimer !== null) return;
+    const ms = this.deps.store.settings().executor.steerMergeWindowMs;
+    this.mergeTimer = this.deps.timers.setTimeout(() => {
+      this.mergeTimer = null;
+      void this.serial(() => this.pump());
+    }, ms);
+  }
+
+  /** 查询缓存失效（D-140）。 */
+  noteChange(): void {
+    this.changeSeq++;
+  }
+
+  /** dot.session.rotate 动作（m3-spec 6.2、m5-spec 2.12）：停下大脑，生成外部大脑的会话内容，提交 dot.session.rotated。 */
+  async rotate(oldSessionId: string | null): Promise<void> {
+    await this.serial(async () => {
+      const dot = this.dot();
+      if (!dot || dot.currentSessionId !== oldSessionId || dot.brain.kind === "api") return;
+      await this.closeLive(true);
+      if (oldSessionId) this.endProxySession(oldSessionId);
+      const nonce = nonceFromBytes(this.deps.randomBytes(8));
+      const content = buildExternalSessionContent(this.deps.store, dot, { nonce, nowMs: this.deps.clock.nowMs(), kind: dot.brain.kind });
+      const out = await this.submit(ids.dotRotate(oldSessionId ?? `init:${this.dotId}`), "runtime", {
+        type: "dot.session.rotated",
+        payload: { dotId: this.dotId, oldSessionId, newSession: { nonce, ...content } },
+      });
+      if (out.status === "rejected" && this.dot()?.currentSessionId === oldSessionId) throw new Error(`换会话被拒绝：${out.message}`);
+      this.resetBatch();
+      this.memo.clear();
+    });
+    await this.reconcile();
+  }
+
+  /**
+   * dot.compact 动作（m5-spec 2.12）：先等这一轮跑完，再按 DotCompaction 的 status 一步步做。重启后照 status 接着做。
+   * 失败时提交 dot.compaction.fail 后正常返回；停止了（关机）抛错，执行器重启后重跑。
+   */
+  async compact(compactionId: string, signal?: AbortSignal): Promise<void> {
+    await untilAborted(this.whenTurnIdle(), signal);
+    for (;;) {
+      if (this.stopped || signal?.aborted) throw new Error("ExternalDotRuntime 已经停止");
+      const next = await this.serial(() => this.compactStep(compactionId, signal));
+      if (!next) break;
+    }
+    await this.reconcile();
+  }
+
+  /** 换大脑、删除：结束进程，吊销凭据。 */
+  async teardown(): Promise<void> {
+    await this.serial(async () => {
+      const sessionId = this.live?.sessionId ?? null;
+      await this.closeLive(true);
+      if (sessionId) this.endProxySession(sessionId);
+    });
+  }
+
+  /** 会话结束（换会话、接替、换大脑、删除）：作废代理令牌，忘掉代理里它的累计（C 块的 spend.ts 收到 dot_session.ended 也会做）。 */
+  private endProxySession(sessionId: string): void {
+    const proxy = this.deps.proxy;
+    if (!proxy) return;
+    proxy.revokeSession(this.dotId, sessionId);
+    proxy.forgetSession(this.dotId, sessionId);
+  }
+
+  /** 平台关闭。crash 为 true 时不提交任何东西（测试模拟崩溃）。 */
+  async stop(opts: { crash?: boolean } = {}): Promise<void> {
+    this.stopped = true;
+    this.clearTimers();
+    for (const w of this.turnWaiters.splice(0)) w();
+    this.compactWaiter?.({ ok: false, error: "平台关闭", preTokens: null });
+    const live = this.live;
+    this.live = null;
+    this.gen++;
+    this.deps.mcp.revoke(this.dotId);
+    if (live) {
+      live.unsubscribe();
+      if (!opts.crash) await live.session.close().catch(() => undefined);
+    }
+    if (!opts.crash) await this.chain.catch(() => undefined);
+  }
+
+  /** 等串行队列和事件处理都停下来（测试用）。 */
+  async whenSettled(): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      await this.chain.catch(() => undefined);
+      await this.events.catch(() => undefined);
+    }
+  }
+
+  status(): ExternalBrainStatus {
+    const dot = this.dot();
+    const session = dot?.currentSessionId ? this.deps.store.get("dotSessions", dot.currentSessionId) : null;
+    const live = this.live;
+    return {
+      process: live ? "running" : this.opening ? "starting" : "stopped",
+      sessionId: session?.id ?? null,
+      nativeThreadId: session?.nativeThreadId ?? null,
+      brainGeneration: session?.brainGeneration ?? null,
+      version: live?.result.version ?? null,
+      costSource: live?.result.costSource ?? null,
+      selfCheck: live ? live.result.selfCheck : null,
+      contextWindow: live?.result.contextWindow ?? session?.contextWindow ?? null,
+      autoCompactLimit: live?.result.autoCompactLimit ?? session?.autoCompactLimit ?? null,
+      usage: session?.usage ?? null,
+      baseOverheadTokens: this.overhead && session && this.overhead.sessionId === session.id ? this.overhead.tokens : null,
+      turnActive: this.turnActive,
+      lastError: this.lastError,
+    };
+  }
+
+  // ================= 对 Dot 的 MCP 服务（m5-spec 2.5、2.6、2.15） =================
+
+  /** 一次 tools/call：核对凭据绑定、平台的限制，交给 dispatchDotTool。不抛错。 */
+  async mcpCall(binding: DotMcpBinding, name: string, args: unknown, commandId: string): Promise<DotToolOutcome> {
+    const dot = this.dot();
+    const session = dot?.currentSessionId ? this.deps.store.get("dotSessions", dot.currentSessionId) : null;
+    if (!dot || !session || session.id !== binding.sessionId || session.brainGeneration !== binding.generation || this.stopped) {
+      return { text: SESSION_ENDED_TEXT, isError: true };
+    }
+    if (BLOCKED.includes(dot.status)) return { text: DOT_PAUSED_TEXT, isError: true };
+    const settings = this.deps.store.settings();
+    const f = this.flush;
+    if (f) {
+      // 存记忆期间只放行记忆工具（m5-spec 2.12 第 1 步，平台强制）；flushMaxToolCalls 代替每批的上限。
+      if (!name.startsWith("memory_")) return { text: FLUSH_TOOL_BLOCK_TEXT, isError: true };
+      if (f.cut) return { text: "存记忆那一轮已经截停，这个调用没有执行", isError: true };
+      if (f.toolCalls >= settings.compaction.flushMaxToolCalls) {
+        f.cut = true;
+        void this.interruptTurn();
+        return { text: `存记忆那一轮的工具调用达到上限（${settings.compaction.flushMaxToolCalls} 次），这个调用没有执行`, isError: true };
+      }
+      f.toolCalls++;
+    } else if (this.batch.toolCalls >= settings.runaway.toolCallsPerBatch) {
+      this.triggerRunaway("runaway_tool_calls");
+      return { text: RUNAWAY_TOOL_TEXT, isError: true };
+    } else this.batch.toolCalls++;
+    if (this.turn) this.turn.toolCalls++;
+    this.onToolStart();
+    try {
+      const out = await dispatchDotTool(
+        {
+          deps: {
+            ...this.deps.tools,
+            store: this.deps.store,
+            clock: this.deps.clock,
+            submit: (id, body) => this.submit(id, "dot", body),
+          },
+          dot,
+          session,
+          role: dot.role ?? "specialist",
+          commandId: () => commandId,
+          memo: { map: this.memo, seq: () => this.changeSeq },
+          onMemoryUsed: (memoryId) => this.noteMemoryUsed(memoryId),
+        },
+        name,
+        args,
+      );
+      if (isMutatingTool(name) && !out.isError) this.executed.push({ name, text: out.text.slice(0, 500) });
+      return out;
+    } finally {
+      this.onToolEnd();
+    }
+  }
+
+  private onToolStart(): void {
+    this.toolsRunning++;
+    this.disarmIdle();
+  }
+
+  private onToolEnd(): void {
+    this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+    // 工具在跑时不能插话的驱动：工具都返回了，等着的批现在发。
+    if (this.toolsRunning === 0 && this.holdUntilTurnEnd && this.live && !this.live.session.capabilities.steerWhileToolRunning) {
+      this.holdUntilTurnEnd = false;
+      this.deliver();
+    }
+  }
+
+  // ================= 对齐 =================
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn);
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private dot(): Dot | null {
+    return this.deps.store.get("dots", this.dotId);
+  }
+
+  private currentSession(dot: Dot | null = this.dot()): DotSession | null {
+    if (!dot?.currentSessionId) return null;
+    return this.deps.store.get("dotSessions", dot.currentSessionId);
+  }
+
+  private undelivered(): Delivery[] {
+    return this.deps.store.find("deliveries", { dotId: this.dotId, status: ["pending", "held"] });
+  }
+
+  private sessionRows(sessionId: string): DotMessage[] {
+    const rows: DotMessage[] = [];
+    for (let after = -1; ; ) {
+      const page = this.deps.store.dotMessages(sessionId, after, 500);
+      if (page.length === 0) break;
+      rows.push(...page);
+      after = page[page.length - 1]!.ordinal;
+    }
+    return rows;
+  }
+
+  private async doReconcile(): Promise<void> {
+    if (this.stopped) return;
+    const dot = this.dot();
+    if (!dot || dot.brain.kind === "api") {
+      await this.closeLive(true);
+      return;
+    }
+    if (!this.startedUp) {
+      this.startedUp = true;
+      await this.startupBookkeeping(dot);
+    }
+    const session = this.currentSession(dot);
+    if (dot.rotating || !session || BLOCKED.includes(dot.status)) {
+      // 暂停、出错、上下文满了、正在换会话（m5-spec 2.13、2.14）：打断，结束进程，pending 的投递保留。
+      await this.closeLive(true);
+      return;
+    }
+    if (this.live && this.live.sessionId !== session.id) await this.closeLive(true);
+    // 压缩期间不取新批（m3-spec 7.14）：dot.compact 动作做完会唤醒。
+    if (dot.compacting) return;
+    await this.pump();
+  }
+
+  /**
+   * OpenDots 启动后第一次对齐（m5-spec 2.14 第 2 步）：上一轮没结束的记 aborted；读数标为未知（运行时的估算）；
+   * 有活的（pending 投递、没做完的补发）随后的 pump 起进程、恢复、对账、补说明。
+   */
+  private async startupBookkeeping(dot: Dot): Promise<void> {
+    const session = this.currentSession(dot);
+    if (!session || session.brain.kind === "api") return;
+    for (const t of this.deps.store.find("dotTurns", { sessionId: session.id, endedAt: null })) {
+      await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: t.id, phase: "end", errorKind: "aborted", errorMessage: "平台重启，这一轮没有做完", purpose: t.purpose }));
+    }
+    if (session.usage?.quality === "exact") await this.submitEstimate(session, null);
+  }
+
+  // ================= 发批（m5-spec 2.8） =================
+
+  private async pump(): Promise<void> {
+    if (this.stopped || this.opening) return;
+    const dot = this.dot();
+    const session = this.currentSession(dot);
+    if (!dot || !session || dot.rotating || dot.compacting || BLOCKED.includes(dot.status) || session.brain.kind === "api") return;
+    // 会话的大脑快照和 Dot 不一致（换了大脑，core 已经排了接替）：不在旧会话上发。
+    if (brainDiffers(session.brain, dot.brain)) return;
+    if (this.flush || this.lockFailed) return;
+    if (this.holdUntilTurnEnd && this.turnActive) return;
+    const rowsAll = this.undelivered();
+    let rows = selectBatch(rowsAll, this.inFlight);
+    const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
+    if (!rows && !reseedNow) {
+      // 没活：nativeThreadPending、有没确认的批（重启后的对账）也要起进程（2.14 第 3 步）。
+      if (!(this.live?.reconcilePending ?? false)) return;
+    }
+    // 新的一轮之前先查花费上限（m5-spec 2.15、6.5）：到了就暂停，投递留在 pending。
+    if (!this.turnActive) {
+      const cap = this.capHit();
+      if (cap) {
+        await this.pauseFor(cap.reason, cap);
+        return;
+      }
+    }
+    const live = await this.ensureOpen(dot, session);
+    if (!live || this.stopped) return;
+    if (live.reconcilePending) {
+      await this.reconcileDelivered(live, session);
+      rows = selectBatch(this.undelivered(), this.inFlight);
+      if (!rows && !reseedNow) {
+        this.armIdle();
+        return;
+      }
+    }
+    const fresh = this.currentSession() ?? session;
+    let mode: DotBrainDeliverMode = this.turnActive || this.awaitingTurn ? "steer" : "turn";
+    let deliveries = rows ?? [];
+    if (mode === "steer") {
+      const caps = live.session.capabilities;
+      if (!caps.steerWhileToolRunning && this.toolsRunning > 0) {
+        this.holdUntilTurnEnd = true;
+        return;
+      }
+      if (caps.steerSources === "user") {
+        const now = deliveries.filter((d) => d.source === "user");
+        if (now.length < deliveries.length) this.holdUntilTurnEnd = true;
+        deliveries = now;
+      }
+      if (deliveries.length === 0 && !reseedNow) return;
+    }
+    await this.send(live, fresh, deliveries, mode);
+  }
+
+  /** 拼一批、deliver，按回执处理被拒（2.8 的表）。 */
+  private async send(live: Live, session: DotSession, deliveries: readonly Delivery[], mode: DotBrainDeliverMode): Promise<void> {
+    const nowMs = this.deps.clock.nowMs();
+    const lead: string[] = [];
+    let board: BoardSnapshot | null = null;
+    let reseedFor: string | null = null;
+    const rows = this.sessionRows(session.id);
+    const inFlight = [...this.inFlightBatches.values()];
+    // 开头内容、补发已经在路上（发出去还没确认送达）的，不再带一遍。
+    const needsSeed = !rows.some((r) => r.ordinal >= session.seedCount) && !inFlight.some((b) => b.seed);
+    if (needsSeed) {
+      // 会话的第一次送达（2.7）：接替出来的会话，种子已经在第 0 条，拼进同一个信封；新开的会话现生成开头内容。
+      if (session.seedCount > 0) {
+        for (const r of rows.filter((x) => x.ordinal < session.seedCount)) lead.push(...itemsOf(messageText(r.message) ?? "", session.nonce));
+      } else {
+        const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs });
+        lead.push(...seed.items);
+        board = seed.board;
+      }
+    } else if (
+      session.reseedPending !== null &&
+      !this.reseedInFlight(session.reseedPending) &&
+      (live.session.capabilities.reseedVia === "next_input" || mode === "turn")
+    ) {
+      // 钩子的驱动正常由钩子补发；到了新的一轮还没补上（钩子没来），并进这次输入。
+      // 压缩后的补发（2.12 第 3 步、第一层兜底）：并进下一次输入。
+      const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs });
+      lead.push(...reseedItems(session.nonce, seed.items));
+      board = seed.board;
+      reseedFor = session.reseedPending;
+    }
+    const missed = this.missed.length > 0;
+    if (missed) lead.unshift(missedResultsItem(session.nonce, this.missed));
+    let extras: BoardExtra[] = [];
+    if (board === null && deliveries.length > 0) {
+      const x = this.boardExtra(nowMs, session);
+      extras = x.extras;
+      board = x.board;
+    }
+    if (deliveries.length === 0 && lead.length === 0) return;
+    const text = renderExternalBatch(session.nonce, nowMs, deliveries, lead, extras);
+    const deliveryIds = deliveries.map((d) => d.id);
+    for (const id of deliveryIds) this.inFlight.add(id);
+    if (board) this.takenBoard = board;
+    if (mode === "turn") this.nextPurpose = "batch";
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missed, seed: needsSeed };
+    const ok = await this.deliverText(live, entry, mode);
+    if (!ok) {
+      for (const id of deliveryIds) this.inFlight.delete(id);
+      if (this.takenBoard === board) this.takenBoard = null;
+    }
+  }
+
+  /** deliver 一段文字；被拒时按 2.8 的表改用另一种或者等这一轮结束。返回有没有发出去。 */
+  private async deliverText(live: Live, entry: InFlightBatch, mode: DotBrainDeliverMode, retried = false): Promise<boolean> {
+    let h;
+    try {
+      if (mode === "turn") this.awaitingTurn = true;
+      h = await live.session.deliver(entry.text, mode);
+    } catch (err) {
+      if (mode === "turn") this.awaitingTurn = false;
+      this.log("warn", `deliver 出错：${errText(err)}`);
+      return false;
+    }
+    if (h.rejected) {
+      if (mode === "turn") this.awaitingTurn = false;
+      if (h.rejected === "no_active_turn" && !retried) return this.deliverText(live, entry, "turn", true);
+      if (h.rejected === "turn_active" && !retried) return this.deliverText(live, entry, "steer", true);
+      // not_steerable（正在压缩）：等这一轮结束再发。
+      this.holdUntilTurnEnd = true;
+      return false;
+    }
+    this.inFlightBatches.set(h.handle, entry);
+    this.disarmIdle();
+    return true;
+  }
+
+  private reseedInFlight(compactionId: string): boolean {
+    for (const b of this.inFlightBatches.values()) if (b.reseedFor === compactionId) return true;
+    return false;
+  }
+
+  /** 这一批末尾要附的状态更新（m2-spec 3.3）：和基线比，有变化才附。 */
+  private boardExtra(nowMs: number, session: DotSession): { extras: BoardExtra[]; board: BoardSnapshot | null } {
+    const dot = this.dot();
+    if (!dot) return { extras: [], board: null };
+    const prev = this.takenBoard ?? this.baseBoard ?? this.savedBoard(session);
+    try {
+      const next = buildBoard(this.deps.store, dot, localTimeWithOffset(nowMs), { prev });
+      const extra = diffBoard(prev, next.snapshot, next.full);
+      return extra ? { extras: [extra], board: next.snapshot } : { extras: [], board: null };
+    } catch (err) {
+      this.log("error", `生成状态更新出错，这一批不附：${errText(err)}`);
+      return { extras: [], board: null };
+    }
+  }
+
+  private savedBoard(session: DotSession): BoardSnapshot | null {
+    let saved: BoardSnapshot | null = session.board ?? null;
+    for (const r of this.sessionRows(session.id)) if (!r.excluded && r.board) saved = r.board;
+    this.baseBoard = saved;
+    return saved;
+  }
+
+  /**
+   * 恢复后对账（m5-spec 2.8）：驱动有 userMessages 的（Codex），按信封里的投递编号认出哪些批其实已经送达，补记 dot.message.append；
+   * 没有的（Claude）什么都不做，没确认的批随后原样重发（投递还在 pending）。
+   */
+  private async reconcileDelivered(live: Live, session: DotSession): Promise<void> {
+    live.reconcilePending = false;
+    const read = live.session.userMessages;
+    if (!read) return;
+    let texts: readonly string[];
+    try {
+      texts = await read.call(live.session);
+    } catch (err) {
+      this.log("warn", `对账读不到对方的记录，没确认的批照样重发：${errText(err)}`);
+      return;
+    }
+    const pending = new Map(this.undelivered().map((d) => [d.id, d] as const));
+    for (const text of texts) {
+      const found = deliveryIdsIn(text, session.nonce).filter((id) => pending.has(id));
+      if (found.length === 0) continue;
+      for (const id of found) pending.delete(id);
+      await this.appendMessage(session.id, "user", { role: "user", content: [{ type: "text", text }], timestamp: this.deps.clock.nowMs() }, { deliveryIds: found });
+    }
+  }
+
+  // ================= 开会话（m5-spec 2.2、2.5、2.13、2.14） =================
+
+  private async ensureOpen(dot: Dot, session: DotSession): Promise<Live | null> {
+    if (this.live && this.live.sessionId === session.id) return this.live;
+    if (this.live) await this.closeLive(true);
+    if (dot.brain.kind === "api" || session.brain.kind === "api") return null;
+    const kind = session.brain.kind;
+    const driver = this.deps.driver(kind);
+    if (!driver) {
+      await this.failDot(session, `${brainLabel(kind)} 大脑不可用：条目没有接上或者已经停用`, "other");
+      return null;
+    }
+    this.opening = true;
+    try {
+      // 大脑代数加一并落库，提交成功后才签凭据（2.2、2.5）；新开的线程先记 pending（2.2）。
+      const generation = session.brainGeneration + 1;
+      const fresh = session.nativeThreadId === null;
+      const bound = await this.submit(this.bindId(session.id, generation, "gen"), "runtime", {
+        type: "dot.session.bind",
+        payload: { dotId: this.dotId, sessionId: session.id, brainGeneration: generation, ...(fresh ? { pending: true } : {}) },
+      });
+      if (bound.status === "rejected") {
+        this.log("warn", `大脑代数落库被拒绝：${bound.message}`);
+        return null;
+      }
+      const token = this.deps.mcp.issue({ dotId: this.dotId, sessionId: session.id, generation, tools: session.tools });
+      const brain = session.brain;
+      let opened: { session: DotBrainSession; result: DotBrainOpenResult };
+      try {
+        const dirs = await this.deps.dirs(this.dotId, kind);
+        opened = await driver.open({
+          dotId: this.dotId,
+          sessionId: session.id,
+          nativeThreadId: session.nativeThreadId,
+          systemPrompt: session.systemPrompt,
+          tools: session.tools,
+          mcp: { url: this.deps.mcp.url(), token },
+          model: brain.model,
+          effort: brain.effort,
+          contextWindow: brain.contextWindow,
+          dirs,
+          auth: {},
+          denyRead: this.deps.denyRead(),
+        });
+      } catch (err) {
+        this.deps.mcp.revoke(this.dotId);
+        await this.openFailed(session, err);
+        return null;
+      }
+      if (this.stopped) {
+        await opened.session.close().catch(() => undefined);
+        return null;
+      }
+      if (!opened.result.selfCheck.ok) {
+        // 自检不过（3.4、4.4）：驱动已经关掉会话，Dot 进 error。
+        this.deps.mcp.revoke(this.dotId);
+        await this.failDot(session, opened.result.selfCheck.message ?? `${brainLabel(kind)} 的自检没有通过`, "other");
+        return null;
+      }
+      if (fresh) {
+        const r = await this.submit(this.bindId(session.id, generation, "thread"), "runtime", {
+          type: "dot.session.bind",
+          payload: { dotId: this.dotId, sessionId: session.id, nativeThreadId: opened.result.nativeThreadId, pending: false },
+        });
+        if (r.status === "rejected") this.log("warn", `线程编号落库被拒绝：${r.message}`);
+      }
+      const gen = ++this.gen;
+      const live: Live = {
+        gen,
+        session: opened.session,
+        unsubscribe: () => undefined,
+        sessionId: session.id,
+        generation,
+        kind,
+        result: opened.result,
+        reconcilePending: !fresh,
+      };
+      live.unsubscribe = opened.session.onEvent((e) => this.onBrainEvent(gen, e));
+      this.live = live;
+      this.lastError = null;
+      this.turnActive = false;
+      this.awaitingTurn = false;
+      this.holdUntilTurnEnd = false;
+      this.syncOrdinal(session.id);
+      this.baseBoard = null;
+      this.takenBoard = null;
+      // 恢复后、第一次请求之前读数未知（2.11）：记 OpenDots 自己的估算，带上对方报的窗口和阈值。
+      this.exactReading = null;
+      await this.submitEstimate(this.currentSession() ?? session, null, opened.result);
+      return live;
+    } finally {
+      this.opening = false;
+    }
+  }
+
+  private bindId(sessionId: string, generation: number, what: "gen" | "thread"): string {
+    return `cmd:dotbind:${sessionId}:${generation}:${what}`;
+  }
+
+  /** open() 失败（B 块约定的 brainError）：resume_failed 走第二层兜底；config_rejected 进 error；别的退避重试。 */
+  private async openFailed(session: DotSession, err: unknown): Promise<void> {
+    const kind = brainErrorOf(err);
+    const message = errText(err);
+    this.lastError = message;
+    if (kind === "resume_failed") {
+      this.log("warn", `恢复会话失败，改为新开会话接替：${message}`);
+      this.handoverReason = `恢复失败：${message}`;
+      await this.requestCompaction(session, "manual", true);
+      return;
+    }
+    if (kind === "config_rejected") {
+      await this.failDot(session, message, "other");
+      return;
+    }
+    this.scheduleRetry(session, `大脑进程起不来：${message}`);
+  }
+
+  /** 退避重试（2.14）：按 retryDelaysMs，最多 executor.maxAttempts 次；都失败，Dot 进入 error。 */
+  private scheduleRetry(session: DotSession, reason: string): void {
+    if (this.stopped) return;
+    this.retryAttempt++;
+    const max = this.deps.store.settings().executor.maxAttempts;
+    if (this.retryAttempt > max) {
+      this.retryAttempt = 0;
+      void this.serial(() => this.failDot(session, `${reason}（已经重试 ${max} 次）`, "retry_exhausted"));
+      return;
+    }
+    const delays = this.deps.retryDelaysMs;
+    const ms = delays[Math.min(this.retryAttempt - 1, delays.length - 1)] ?? 2000;
+    if (this.retryTimer !== null) this.deps.timers.clearTimeout(this.retryTimer);
+    this.retryTimer = this.deps.timers.setTimeout(() => {
+      this.retryTimer = null;
+      void this.reconcile();
+    }, ms);
+  }
+
+  /** 关掉大脑会话（interrupt=true 时先打断这一轮）。这一轮记 aborted，在途的批作废（投递还在 pending）。 */
+  private async closeLive(interrupt: boolean): Promise<void> {
+    this.disarmIdle();
+    const live = this.live;
+    this.live = null;
+    this.gen++;
+    this.lockFailed = false;
+    this.deps.mcp.revoke(this.dotId);
+    if (live) this.deps.proxy?.revokeSession(this.dotId, live.sessionId);
+    if (live) {
+      live.unsubscribe();
+      if (interrupt && this.turnActive) await live.session.interrupt().catch(() => undefined);
+      await live.session.close().catch((err) => this.log("warn", `关闭大脑会话出错：${errText(err)}`));
+    }
+    await this.events.catch(() => undefined);
+    if (this.turn) await this.endTurn("aborted", "大脑会话已关闭", undefined);
+    this.afterTurnGone();
+  }
+
+  private afterTurnGone(): void {
+    this.noteMissed();
+    this.turnActive = false;
+    this.awaitingTurn = false;
+    this.holdUntilTurnEnd = false;
+    this.inFlightBatches.clear();
+    this.inFlight.clear();
+    this.takenBoard = null;
+    this.sample = [];
+    this.flush = null;
+    this.toolsRunning = 0;
+    this.turnsEnded++;
+    for (const w of this.turnWaiters.splice(0)) w();
+    this.compactWaiter?.({ ok: false, error: "大脑会话已关闭", preTokens: null });
+    this.compactWaiter = null;
+  }
+
+  /** 中断后补说明（2.10）：执行过、却没看到对应工具结果的改动类调用，放进下一批的第一项。 */
+  private noteMissed(): void {
+    const seen = new Map(this.resultsSeen);
+    for (const c of this.executed) {
+      const n = seen.get(c.name) ?? 0;
+      if (n > 0) seen.set(c.name, n - 1);
+      else this.missed.push(c);
+    }
+    this.executed = [];
+    this.resultsSeen.clear();
+  }
+
+  private syncOrdinal(sessionId: string): void {
+    if (this.ordinalSession === sessionId) return;
+    const rows = this.sessionRows(sessionId);
+    this.nextOrdinal = rows.length === 0 ? 0 : rows[rows.length - 1]!.ordinal + 1;
+    this.ordinalSession = sessionId;
+  }
+
+  // ================= 驱动的事件（m5-spec 2.4、2.9） =================
+
+  private onBrainEvent(gen: number, e: DotBrainEvent): void {
+    if (gen !== this.gen || this.stopped) return;
+    // 自带工具在条目开始时就打断（2.9，B 块约定第 4 条），不等事件队列。
+    if (e.type === "item" && e.item.kind === "builtin_tool") void this.live?.session.interrupt().catch(() => undefined);
+    this.events = this.events.then(() => this.handleEvent(gen, e)).catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`));
+  }
+
+  private async handleEvent(gen: number, e: DotBrainEvent): Promise<void> {
+    if (gen !== this.gen || this.stopped) return;
+    const live = this.live;
+    if (!live) return;
+    switch (e.type) {
+      case "turn.started":
+        await this.onTurnStarted(live);
+        return;
+      case "delivered":
+        await this.onDelivered(live, e.handle);
+        return;
+      case "item":
+        await this.onItem(live, e.item);
+        return;
+      case "usage":
+        await this.onUsage(live, e);
+        return;
+      case "compaction":
+        await this.onCompaction(live, e);
+        return;
+      case "reseed.requested":
+        await this.onReseedRequested(live, e.requestId);
+        return;
+      case "limit.reached":
+        await this.pauseFor("account_limit", null, e.resetsAt);
+        return;
+      case "retrying":
+        this.log("warn", `${brainLabel(live.kind)} 在重试接口错误（第 ${e.attempt} 次）`);
+        return;
+      case "turn.ended":
+        await this.onTurnEnded(live, e);
+        return;
+      case "exited":
+        await this.onExited(live, e.reason);
+        return;
+    }
+  }
+
+  private async onTurnStarted(live: Live): Promise<void> {
+    this.awaitingTurn = false;
+    if (this.turnActive && this.turn) return;
+    this.turnActive = true;
+    this.disarmIdle();
+    const id = this.deps.ids.newId("dotTurn");
+    const purpose = this.nextPurpose;
+    this.nextPurpose = "batch";
+    const costSource = live.result.costSource ?? null;
+    const started = this.submit(ids.dotTurnStart(id), "runtime", turnRecord({ dotId: this.dotId, sessionId: live.sessionId, dotTurnId: id, phase: "start", purpose, costSource }));
+    this.turn = {
+      id,
+      purpose,
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      toolCalls: 0,
+      modelRequests: 0,
+      contextTokens: null,
+      memoryIds: [],
+      started,
+      sessionId: live.sessionId,
+      costSource,
+      proxyCostAtStart: costSource === "proxy_estimate" ? (this.deps.proxy?.sessionCostUsd(this.dotId, live.sessionId) ?? 0) : null,
+    };
+    this.executed = [];
+    this.resultsSeen.clear();
+    await started;
+  }
+
+  private async onDelivered(live: Live, handle: string): Promise<void> {
+    const b = this.inFlightBatches.get(handle);
+    if (!b) return;
+    this.inFlightBatches.delete(handle);
+    const message = { role: "user", content: [{ type: "text", text: b.text }], timestamp: this.deps.clock.nowMs() };
+    const ordinal = await this.appendMessage(live.sessionId, "user", message, { deliveryIds: b.deliveryIds, board: b.board, reseedFor: b.reseedFor });
+    for (const id of b.deliveryIds) this.inFlight.delete(id);
+    if (ordinal === null) return;
+    if (b.board) {
+      this.baseBoard = b.board;
+      if (this.takenBoard === b.board) this.takenBoard = null;
+    }
+    if (b.missed) this.missed = [];
+    if (b.flushOf && this.flush?.compactionId === b.flushOf) this.flush.fromOrdinal = ordinal;
+    // 一批投递送进上下文：每批的计数清零（D-157）。接替会话时接着计（新会话的批照常清零）。
+    if (b.deliveryIds.length > 0) this.resetBatch();
+  }
+
+  private async onItem(live: Live, item: DotBrainItem): Promise<void> {
+    switch (item.kind) {
+      case "reasoning":
+        if (item.text) this.sample.push({ type: "thinking", thinking: item.text });
+        return;
+      case "assistant_text":
+        if (item.text) this.sample.push({ type: "text", text: item.text });
+        return;
+      case "tool_call": {
+        const args = item.data && typeof item.data === "object" && !Array.isArray(item.data) ? (item.data as Record<string, unknown>) : {};
+        this.sample.push({ type: "toolCall", id: item.nativeId ?? this.deps.ids.newId("dotMessage"), name: item.tool ?? "unknown", arguments: args });
+        return;
+      }
+      case "tool_result": {
+        // 采样还没以 usage 收尾（不该出现，驱动保证了先后）：先把它记下，工具结果排在它后面。
+        if (this.sample.length > 0) await this.flushSample(live, null, false);
+        const r = toolResultOf(item.data);
+        const name = item.tool ?? "unknown";
+        this.resultsSeen.set(name, (this.resultsSeen.get(name) ?? 0) + 1);
+        await this.appendMessage(live.sessionId, "toolResult", {
+          role: "toolResult",
+          toolCallId: item.nativeId ?? "",
+          toolName: name,
+          content: [{ type: "text", text: r.text }],
+          isError: r.isError,
+          timestamp: this.deps.clock.nowMs(),
+        });
+        return;
+      }
+      case "user": {
+        // 不是我们 deliver 的用户消息（B 块约定第 2 条：我们发的只推 delivered）：照样记下。
+        if (this.sample.length > 0) await this.flushSample(live, null, false);
+        await this.appendMessage(live.sessionId, "user", { role: "user", content: [{ type: "text", text: item.text ?? "" }], timestamp: this.deps.clock.nowMs() });
+        return;
+      }
+      case "compaction": {
+        if (this.sample.length > 0) await this.flushSample(live, null, false);
+        // 对方的压缩（2.9）：一条标记消息，excluded，不参与序列化。估算从它之后算。
+        await this.appendMessage(
+          live.sessionId,
+          "system",
+          { role: "system", content: brainCompactedText(live.kind), timestamp: this.deps.clock.nowMs(), opendots: { brainCompaction: true } },
+          { excluded: true },
+        );
+        return;
+      }
+      case "builtin_tool": {
+        // 自带工具（2.9）：照样记下，条目开始时已经打断；dot.pause {reason: builtin_tool}，通知你。
+        const tool = item.tool ?? "未知";
+        this.sample.push({ type: "text", text: `[平台] ${brainLabel(live.kind)} 自带的 ${tool} 工具被调用了，平台已打断这一轮。` });
+        const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
+        const out = await this.submit(ids.dotPause(turnId), "runtime", {
+          type: "dot.pause",
+          payload: { dotId: this.dotId, reason: "builtin_tool", dotTurnId: this.turn?.id ?? null, builtinTool: tool },
+        });
+        if (out.status === "rejected") this.log("error", `自带工具的暂停被拒绝：${out.message}`);
+        return;
+      }
+    }
+  }
+
+  /** 一次采样结束（usage 事件，2.9）：攒着的推理、文字、工具调用合成一条 assistant 消息，用量挂在它上面。 */
+  private async flushSample(live: Live, usage: TurnTokens | null, failed: boolean): Promise<void> {
+    const content = this.sample;
+    this.sample = [];
+    if (content.length === 0) return;
+    const u = usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const brain = this.currentSession()?.brain;
+    const message = {
+      role: "assistant",
+      content,
+      api: `${live.kind}-dot`,
+      provider: live.kind,
+      model: (brain && brain.kind !== "api" ? brain.model : null) ?? "default",
+      usage: {
+        input: u.input,
+        output: u.output,
+        cacheRead: u.cacheRead,
+        cacheWrite: u.cacheWrite,
+        totalTokens: u.input + u.output + u.cacheRead + u.cacheWrite,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: failed ? "aborted" : content.some((c) => c.type === "toolCall") ? "toolUse" : "stop",
+      timestamp: this.deps.clock.nowMs(),
+    };
+    // 以出错或打断结尾的 assistant 消息照 m3 的规则标 excluded（2.9）。
+    await this.appendMessage(live.sessionId, "assistant", message, { excluded: failed });
+  }
+
+  private async onUsage(live: Live, e: Extract<DotBrainEvent, { type: "usage" }>): Promise<void> {
+    const t = this.turn;
+    const settings = this.deps.store.settings();
+    // 每条 usage 算一次模型请求（2.15），三类读数都算（被插话废掉的采样照样计费）。
+    if (t) t.modelRequests++;
+    if (this.flush) this.flush.modelRequests++;
+    else this.batch.modelRequests++;
+    const exact = e.quality === "exact" && e.contextTokens !== null;
+    const tokens: TurnTokens = { input: e.inputTokens ?? 0, output: e.outputTokens ?? 0, cacheRead: e.cacheReadTokens ?? 0, cacheWrite: e.cacheWriteTokens ?? 0 };
+    if (t && exact) {
+      t.input += tokens.input;
+      t.output += tokens.output;
+      t.cacheRead += tokens.cacheRead;
+      t.cacheWrite += tokens.cacheWrite;
+      t.contextTokens = e.contextTokens;
+    }
+    if (exact) {
+      const session = this.currentSession();
+      // baseOverheadTokens（2.11）：本会话第一条真实读数减去当时的估算（采样前的上下文，不含这次的回复）。
+      if (session && this.overhead?.sessionId !== session.id) {
+        const est = estimateSessionTokens({ baseOverhead: 0, systemPrompt: session.systemPrompt, rows: this.sessionRows(session.id) });
+        this.overhead = { sessionId: session.id, tokens: Math.max(0, e.contextTokens! - est) };
+      }
+      this.exactReading = e.contextTokens;
+    } else {
+      // 估计、重放当未知（2.11）：用 OpenDots 的估算；估计的取 max(对方的, 自己的)。
+      this.exactReading = null;
+    }
+    await this.flushSample(live, exact ? tokens : null, false);
+    if (!exact) {
+      const session = this.currentSession();
+      if (session && !t) await this.submitEstimate(session, e.quality === "estimate" ? e.contextTokens : null, { contextWindow: e.window, autoCompactLimit: e.autoCompactLimit });
+    } else if (!t) {
+      // 不在轮次里的真实读数：记到会话上（dot.session.usage）。
+      const session = this.currentSession();
+      if (session) await this.submitUsage(session, e.contextTokens!, "exact", e.window, e.autoCompactLimit);
+    }
+    // 失控保护（2.15）：模型请求数超过上限，打断，暂停。存记忆那一轮按 flushMaxModelRequests 截停。
+    if (this.flush) {
+      if (this.flush.modelRequests >= settings.compaction.flushMaxModelRequests && !this.flush.cut) {
+        this.flush.cut = true;
+        await this.interruptTurn();
+      }
+    } else if (this.batch.modelRequests > settings.runaway.modelRequestsPerBatch) {
+      this.triggerRunaway("runaway_model_requests");
+    }
+  }
+
+  private async onCompaction(live: Live, e: Extract<DotBrainEvent, { type: "compaction" }>): Promise<void> {
+    if (e.by === "opendots") {
+      const w = this.compactWaiter;
+      this.compactWaiter = null;
+      w?.({ ok: e.ok, error: e.ok ? null : `${brainLabel(live.kind)} 的压缩没有成功`, preTokens: e.preTokens });
+      if (e.ok) await this.afterBrainCompaction(e.postTokensEstimate);
+      return;
+    }
+    if (!e.ok) return;
+    // 第一层兜底（2.12）：对方自己压缩了。记一条 by=brain 的压缩，尽快补回（Codex 插话，Claude 钩子）。
+    const session = this.currentSession();
+    if (!session || session.id !== live.sessionId) return;
+    const out = await this.submit(`cmd:dotnative:${session.id}:${this.nextOrdinal}`, "runtime", {
+      type: "dot.compaction.native_completed",
+      payload: { dotId: this.dotId, sessionId: session.id, preTokens: e.preTokens, postTokensEstimate: e.postTokensEstimate },
+    });
+    if (out.status === "rejected") {
+      this.log("warn", `记录对方的压缩被拒绝：${out.message}`);
+      return;
+    }
+    await this.afterBrainCompaction(e.postTokensEstimate);
+    const compactionId = (out.result as { compactionId?: string } | undefined)?.compactionId ?? null;
+    if (this.reseedAnswered && compactionId) {
+      // 钩子先问、已经补发过：记一条带 reseedFor 的标记（排除在外，不进估算和摘要），清掉 reseedPending。
+      this.reseedAnswered = false;
+      await this.appendMessage(
+        live.sessionId,
+        "system",
+        { role: "system", content: "压缩后的补发已经由钩子送达", timestamp: this.deps.clock.nowMs(), opendots: { reseedMarker: true } },
+        { excluded: true, reseedFor: compactionId },
+      );
+      return;
+    }
+    if (live.session.capabilities.reseedVia === "next_input" && this.turnActive) void this.serial(() => this.pump());
+  }
+
+  /** 压缩后读数是估计（2.11）：记 max(对方的估计, 自己的估算)。 */
+  private async afterBrainCompaction(postEstimate: number | null): Promise<void> {
+    this.exactReading = null;
+    const session = this.currentSession();
+    if (session) await this.submitEstimate(session, postEstimate);
+  }
+
+  /** 对方问压缩后要补什么（Claude 的 SessionStart 钩子，2.12）：回现生成的补发内容，记一条补发消息。不依赖它和 compaction 的先后。 */
+  private async onReseedRequested(live: Live, requestId: string): Promise<void> {
+    const session = this.currentSession();
+    const dot = this.dot();
+    if (!session || !dot) return;
+    const nowMs = this.deps.clock.nowMs();
+    const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs });
+    const text = renderPlatformBatch(session.nonce, nowMs, reseedItems(session.nonce, seed.items));
+    // 超过钩子的上限时驱动自己 append 全文（B 块约定），这里不再 append。
+    await live.session.respondReseed(requestId, text).catch((err) => this.log("warn", `回答补发请求出错：${errText(err)}`));
+    // 记下补发。不依赖它和 compaction 事件的先后（V22）：reseedPending 已经记上就带 reseedFor 清掉它；还没记上的，
+    // compaction 事件到了以后 onCompaction 看到这次已经回答过（reseedAnswered），补记一条带 reseedFor 的空补发标记。
+    const fresh = this.currentSession() ?? session;
+    await this.appendMessage(live.sessionId, "user", { role: "user", content: [{ type: "text", text }], timestamp: nowMs }, { board: seed.board, reseedFor: fresh.reseedPending });
+    if (fresh.reseedPending === null) this.reseedAnswered = true;
+  }
+
+  private async onTurnEnded(live: Live, e: Extract<DotBrainEvent, { type: "turn.ended" }>): Promise<void> {
+    const failed = e.status !== "completed";
+    await this.flushSample(live, null, failed);
+    const t = this.turn;
+    let kind: TurnErrorKind = null;
+    if (e.status === "interrupted") kind = "aborted";
+    else if (e.status === "failed") {
+      // usage_limit、budget 由暂停处理（limit.reached、花费上限），这一轮记 aborted（不让 Dot 进 error）。
+      kind = e.errorKind === "context" ? "context_overflow" : e.errorKind === "usage_limit" || e.errorKind === "budget" ? "aborted" : "other";
+    }
+    const message = failed ? (e.message ?? (e.status === "interrupted" ? "这一轮被打断" : "这一轮失败了")) : null;
+    // 工具锁定核对不过（B 块约定）：随后会有 exited，带给你看的那段话；这一轮记 aborted，Dot 进 error 由 exited 那里做（只进一次、用那段话）。
+    if (failed && toolLockFailure(e.message)) {
+      this.lockFailed = true;
+      kind = "aborted";
+    }
+    if (t) await this.endTurn(kind, message, e.costUsd);
+    if (failed) this.noteMissed();
+    else {
+      this.executed = [];
+      this.resultsSeen.clear();
+      this.retryAttempt = 0;
+    }
+    this.turnActive = false;
+    this.awaitingTurn = false;
+    this.toolsRunning = 0;
+    this.turnsEnded++;
+    for (const w of this.turnWaiters.splice(0)) w();
+    if (this.compactWaiter && failed) {
+      const w = this.compactWaiter;
+      this.compactWaiter = null;
+      w({ ok: false, error: message ?? "压缩那一轮失败了", preTokens: null });
+    } else if (this.compactWaiter && t?.purpose === "compaction_summary") {
+      // 压缩那一轮正常结束了，还没看到 compaction 事件：再等一会儿（驱动可能后推），等不到算失败。
+      const w = this.compactWaiter;
+      this.deps.timers.setTimeout(() => {
+        if (this.compactWaiter !== w) return;
+        this.compactWaiter = null;
+        w({ ok: false, error: "压缩那一轮结束了，没有看到压缩完成", preTokens: null });
+      }, COMPACTION_EVENT_GRACE_MS);
+    }
+    if (e.errorKind === "budget") {
+      const cap = this.capHit();
+      await this.pauseFor(cap?.reason ?? "daily_cost", cap);
+    }
+    if (this.runaway) {
+      await this.submitRunawayPause();
+      return;
+    }
+    if (this.lockFailed) return;
+    // 这一轮用不上的批（插话没被采用）：投递还在 pending，下面重新发。
+    this.inFlightBatches.clear();
+    this.inFlight.clear();
+    this.takenBoard = null;
+    const purpose = t?.purpose ?? "batch";
+    if (purpose === "batch") {
+      if (kind === "context_overflow") {
+        // 一轮因为上下文超长失败，对方自己的压缩也没救回来：走第二层兜底（2.12）。
+        this.handoverReason = "上下文超长";
+        const session = this.currentSession();
+        if (session) await this.requestCompaction(session, "emergency", true);
+        return;
+      }
+      if (!failed) await this.afterTurnChecks();
+    }
+    this.holdUntilTurnEnd = false;
+    const dot = this.dot();
+    if (dot && !dot.compacting && !BLOCKED.includes(dot.status)) void this.serial(() => this.pump());
+    this.armIdle();
+  }
+
+  /** 一轮结束后（2.12、2.15）：花费上限到了就暂停；真实读数 ≥ 触发点就压缩（硬线以上紧急压缩）。 */
+  private async afterTurnChecks(): Promise<void> {
+    const cap = this.capHit();
+    if (cap) {
+      await this.pauseFor(cap.reason, cap);
+      return;
+    }
+    const session = this.currentSession();
+    const dot = this.dot();
+    if (!session || !dot || dot.compacting || this.exactReading === null) return;
+    const lim = usageLimits(this.deps.store.settings(), session);
+    if (lim.hard !== null && this.exactReading >= lim.hard) await this.requestCompaction(session, "emergency", false);
+    else if (this.exactReading >= lim.trigger) await this.requestCompaction(session, "threshold", false);
+  }
+
+  private async onExited(live: Live, reason: string | null): Promise<void> {
+    this.log("warn", `${brainLabel(live.kind)} 大脑进程退出：${reason ?? "原因不明"}`);
+    this.live = null;
+    this.gen++;
+    live.unsubscribe();
+    this.deps.mcp.revoke(this.dotId);
+    if (this.turn) await this.endTurn("aborted", `大脑进程退出：${reason ?? "原因不明"}`, undefined);
+    this.afterTurnGone();
+    const session = this.currentSession();
+    if (!session) return;
+    // 会话中途发现工具没锁住（B 块约定）：直接进 error，不重起，错误信息用 reason 里给你看的那段。
+    const lock = toolLockFailure(reason);
+    this.lockFailed = false;
+    if (lock) {
+      if (this.dot()?.status !== "error") await this.failDot(session, lock.message, "other");
+      return;
+    }
+    // 意外退出（2.14）：退避重起、恢复，最多 maxAttempts 次。没活就等下次用时再起。
+    const hasWork = selectBatch(this.undelivered(), new Set()) !== null || this.missed.length > 0 || session.reseedPending !== null;
+    if (hasWork) this.scheduleRetry(session, `大脑进程意外退出：${reason ?? "原因不明"}`);
+  }
+
+  // ================= 轮次、消息 =================
+
+  private async endTurn(kind: TurnErrorKind, message: string | null, reportedCost: number | null | undefined): Promise<void> {
+    const t = this.turn;
+    this.turn = null;
+    if (!t) return;
+    await t.started;
+    const session = this.deps.store.get("dotSessions", t.sessionId);
+    const live = this.live;
+    const brain = session && session.brain.kind !== "api" ? session.brain : undefined;
+    const costSource = t.costSource;
+    const proxy = this.deps.proxy;
+    let costUsd: number | null = null;
+    // 花费（2.15，B 块约定第 5 条）：agent_reported 用 turn.ended 的 costUsd；proxy_estimate 用代理读到的（结束时减开始时）；
+    // token_estimate 按目录单价；别的不记。
+    if (costSource === "agent_reported" && typeof reportedCost === "number") costUsd = reportedCost;
+    else if (costSource === "proxy_estimate" && proxy) {
+      const now = proxy.sessionCostUsd(this.dotId, t.sessionId);
+      costUsd = now === null ? null : Math.max(0, now - (t.proxyCostAtStart ?? 0));
+    } else if (costSource === "token_estimate" && brain) costUsd = this.deps.estimateCostUsd?.(brain, t) ?? null;
+    await this.submit(ids.dotTurnEnd(t.id), "runtime", turnRecord({
+        dotId: this.dotId,
+        sessionId: t.sessionId,
+        dotTurnId: t.id,
+        phase: "end",
+        inputTokens: t.input,
+        outputTokens: t.output,
+        cacheReadTokens: t.cacheRead,
+        cacheWriteTokens: t.cacheWrite,
+        costUsd,
+        toolCalls: t.toolCalls,
+        modelRequests: t.modelRequests,
+        contextTokens: t.contextTokens,
+        contextWindow: live?.result.contextWindow ?? session?.contextWindow ?? null,
+        errorKind: kind,
+        errorMessage: message,
+        purpose: t.purpose,
+        costSource,
+      }));
+    // 代理读到的花费已经记进这一轮（C 块的 spend.ts 在 dot.turn.updated 之后也会调，重复调没关系）。
+    if (costSource === "proxy_estimate") this.deps.proxy?.markRecorded(this.dotId, t.sessionId);
+    if (this.memoryIds.length > 0) {
+      const memoryIds = this.memoryIds.splice(0);
+      const out = await this.submit(ids.memoryUsage(t.id), "runtime", { type: "memory.usage", payload: { dotId: this.dotId, memoryIds, at: this.deps.clock.now() } });
+      if (out.status === "rejected") this.log("warn", `记录记忆使用次数被拒绝：${out.message}`);
+    }
+  }
+
+  private noteMemoryUsed(memoryId: string): void {
+    if (this.memoryIds.includes(memoryId) || this.memoryIds.length >= MEMORY_USAGE_MAX_PER_TURN) return;
+    this.memoryIds.push(memoryId);
+  }
+
+  /** 追加一条消息（dot.message.append），序号由运行时排；返回序号，被拒绝返回 null。 */
+  private async appendMessage(
+    sessionId: string,
+    role: string,
+    message: unknown,
+    opts: { deliveryIds?: string[]; board?: BoardSnapshot | null; reseedFor?: string | null; excluded?: boolean } = {},
+  ): Promise<number | null> {
+    this.syncOrdinal(sessionId);
+    const ordinal = this.nextOrdinal++;
+    const out = await this.submit(ids.dotMessageAppend(sessionId, ordinal), "runtime", {
+      type: "dot.message.append",
+      payload: {
+        dotId: this.dotId,
+        sessionId,
+        ordinal,
+        role,
+        message,
+        deliveryIds: opts.deliveryIds ?? [],
+        excluded: opts.excluded ?? false,
+        ...(opts.board ? { board: opts.board } : {}),
+        ...(opts.reseedFor ? { reseedFor: opts.reseedFor } : {}),
+      },
+    });
+    if (out.status === "rejected") {
+      this.log("error", `消息 ${ordinal} 落库被拒绝：${out.message}`);
+      // 序号以库为准：下次重新读。
+      this.ordinalSession = null;
+      return null;
+    }
+    return ordinal;
+  }
+
+  // ================= 用量（m5-spec 2.11） =================
+
+  /** 读数未知时记 OpenDots 自己的估算（估计的取 max(对方的, 自己的)），带上对方报的窗口和阈值。 */
+  private async submitEstimate(
+    session: DotSession,
+    reported: number | null,
+    limits: { contextWindow: number | null; autoCompactLimit: number | null } | null = null,
+  ): Promise<void> {
+    if (session.brain.kind === "api") return;
+    const overhead = this.overhead?.sessionId === session.id ? this.overhead.tokens : defaultBaseOverhead(session.brain.kind, session.tools);
+    const own = estimateSessionTokens({ baseOverhead: overhead, systemPrompt: session.systemPrompt, rows: this.sessionRows(session.id) });
+    const tokens = Math.max(own, reported ?? 0);
+    await this.submitUsage(session, tokens, "estimate", limits?.contextWindow ?? null, limits?.autoCompactLimit ?? null);
+  }
+
+  private async submitUsage(session: DotSession, tokens: number, quality: "exact" | "estimate", window: number | null, autoCompactLimit: number | null): Promise<void> {
+    const id = `cmd:dotusage:${session.id}:${this.deps.ids.newId("dotTurn")}`;
+    const out = await this.submit(id, "runtime", {
+      type: "dot.session.usage",
+      payload: {
+        dotId: this.dotId,
+        sessionId: session.id,
+        contextTokens: Math.max(0, Math.round(tokens)),
+        quality,
+        window: window !== null && window > 0 ? window : null,
+        autoCompactLimit: autoCompactLimit !== null && autoCompactLimit > 0 ? autoCompactLimit : null,
+      },
+    });
+    if (out.status === "rejected") this.log("warn", `记录读数被拒绝：${out.message}`);
+  }
+
+  // ================= 失控保护、暂停、出错（m5-spec 2.14、2.15） =================
+
+  private capHit(): CapHit | null {
+    // 经代理的大脑：这一轮已经花了、还没记进 Dot 轮次的钱一起算（m5-spec 6.3 的 extraUsd）。
+    const sessionId = this.dot()?.currentSessionId ?? null;
+    const extraUsd = sessionId && this.deps.proxy ? this.deps.proxy.unrecordedCost(this.dotId, sessionId) : 0;
+    return capStatus(this.deps.store, this.dotId, this.deps.clock.nowMs(), extraUsd > 0 ? { extraUsd } : {});
+  }
+
+  private triggerRunaway(reason: Exclude<DotPauseReason, "user">): void {
+    if (this.runaway) return;
+    this.runaway = reason;
+    void this.interruptTurn();
+    // 这一轮已经结束了（不该出现）：直接暂停。
+    if (!this.turnActive) void this.submitRunawayPause();
+  }
+
+  private async submitRunawayPause(): Promise<void> {
+    const reason = this.runaway;
+    this.runaway = null;
+    if (!reason) return;
+    await this.pauseFor(reason, null);
+  }
+
+  private async pauseFor(reason: Exclude<DotPauseReason, "user">, cap: CapHit | null, resumesAt: string | null = null): Promise<void> {
+    // 暂停：先作废这个会话经代理的令牌，正在路上的模型请求到不了上游（C 块的 revokeOwner）。
+    const sessionId = this.dot()?.currentSessionId ?? null;
+    if (sessionId) this.deps.proxy?.revokeSession(this.dotId, sessionId);
+    const turnId = this.turn?.id ?? this.deps.ids.newId("dotTurn");
+    const out = await this.submit(ids.dotPause(turnId), "runtime", {
+      type: "dot.pause",
+      payload: {
+        dotId: this.dotId,
+        reason,
+        dotTurnId: this.turn?.id ?? null,
+        ...(cap && cap.period !== null ? { period: cap.period } : {}),
+        ...(reason === "account_limit" ? { resumesAt } : {}),
+      },
+    });
+    if (out.status === "rejected") this.log("error", `自动暂停被拒绝：${out.message}`);
+  }
+
+  private async interruptTurn(): Promise<void> {
+    const live = this.live;
+    if (live && (this.turnActive || this.awaitingTurn)) await live.session.interrupt().catch((err) => this.log("warn", `打断出错：${errText(err)}`));
+  }
+
+  /** 有活却干不了（大脑不可用、配置被拒、自检不过、退避用完）：记一轮错误，Dot 进 error，通知你（和 pi 的 failBuild 一样）。 */
+  private async failDot(session: DotSession, message: string, kind: "other" | "retry_exhausted"): Promise<void> {
+    this.lastError = message;
+    this.log("error", message);
+    const turnId = this.deps.ids.newId("dotTurn");
+    const start = await this.submit(ids.dotTurnStart(turnId), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: turnId, phase: "start" }));
+    if (start.status === "rejected") return;
+    await this.submit(ids.dotTurnEnd(turnId), "runtime", turnRecord({ dotId: this.dotId, sessionId: session.id, dotTurnId: turnId, phase: "end", errorKind: kind, errorMessage: message }));
+  }
+
+  private resetBatch(): void {
+    this.batch = { toolCalls: 0, modelRequests: 0 };
+  }
+
+  // ================= 压缩（m5-spec 2.12） =================
+
+  /** 运行时自己发起压缩（阈值、紧急、恢复失败的接替）。命令编号按会话和下一条消息的序号。 */
+  private async requestCompaction(session: DotSession, trigger: "threshold" | "emergency" | "manual", resume: boolean): Promise<void> {
+    this.syncOrdinal(session.id);
+    const lim = usageLimits(this.deps.store.settings(), session);
+    const out = await this.submit(ids.dotCompactRequest(session.id, this.nextOrdinal), "runtime", {
+      type: "dot.compact",
+      payload: { dotId: this.dotId, trigger, resume, tokensEstimate: this.exactReading ?? session.usage?.tokens ?? null, contextWindow: lim.limit },
+    });
+    if (out.status === "rejected") this.log("warn", `发起压缩被拒绝：${out.message}`);
+  }
+
+  private whenTurnIdle(): Promise<void> {
+    if (!this.turnActive && !this.awaitingTurn) return Promise.resolve();
+    return new Promise((resolve) => this.turnWaiters.push(resolve));
+  }
+
+  /** 做压缩的一步。返回 true 表示还有下一步。 */
+  private async compactStep(compactionId: string, signal: AbortSignal | undefined): Promise<boolean> {
+    const store = this.deps.store;
+    const c = store.get("dotCompactions", compactionId);
+    if (!c || COMPACTION_TERMINAL.includes(c.status)) return false;
+    const dot = this.dot();
+    const session = store.get("dotSessions", c.sessionId);
+    if (!dot || !session) return false;
+    if (dot.currentSessionId !== c.sessionId) {
+      await this.failCompaction(c, "会话已经换过了");
+      return false;
+    }
+    // 每个阶段开始之前先查花费上限（2.12）：到了就暂停，压缩停在这一阶段，不算失败；恢复后从这里接着做。
+    const cap = this.capHit();
+    if (cap) {
+      if (dot.status !== "paused") await this.pauseFor(cap.reason, cap);
+      return false;
+    }
+    if (dot.status === "paused" && c.status !== "saving_memory") {
+      // 暂停了：等恢复（dot.resume 会唤醒，dot.compact 动作照阶段重跑）。
+      return false;
+    }
+    try {
+      switch (c.status) {
+        case "saving_memory":
+          return await this.stepFlush(c, dot, session, signal);
+        case "summarizing":
+          return await this.stepSummarize(c, dot, session, signal);
+        case "swapping":
+          return await this.stepSwap(c, dot, session);
+        default:
+          return false;
+      }
+    } catch (err) {
+      if (this.stopped || signal?.aborted) throw err;
+      await this.failCompaction(c, `压缩出错：${errText(err)}`);
+      return false;
+    }
+  }
+
+  /** 第 1 步存记忆（2.12）：开一轮，输入 COMPACTION_FLUSH_TEXT；这期间 MCP 只放行记忆工具。旧会话用不了就跳过。 */
+  private async stepFlush(c: DotCompaction, dot: Dot, session: DotSession, signal: AbortSignal | undefined): Promise<boolean> {
+    const skip = async (): Promise<boolean> => {
+      await this.updateCompaction(c, { status: "summarizing", memoryFlush: "skipped" });
+      return true;
+    };
+    if (this.handoverReason !== null || session.brain.kind === "api" || dot.status === "paused") return skip();
+    // 旧大脑起不来：跳过存记忆（m5-spec 2.12：旧大脑用不了时跳过）。
+    const live = await this.ensureOpen(dot, session);
+    if (!live) return skip();
+    this.flush = { compactionId: c.id, toolCalls: 0, modelRequests: 0, cut: false, fromOrdinal: null };
+    this.nextPurpose = "memory_flush";
+    const endedBefore = this.turnsEnded;
+    const entry: InFlightBatch = { text: renderFlushBatch(session.nonce, this.deps.clock.nowMs()), deliveryIds: [], board: null, reseedFor: null, flushOf: c.id, missed: false, seed: false };
+    const sent = await this.deliverText(live, entry, "turn");
+    if (!sent) {
+      this.flush = null;
+      this.nextPurpose = "batch";
+      return skip();
+    }
+    await untilAborted(this.whenTurnEndedSince(endedBefore), signal);
+    const f = this.flush;
+    this.flush = null;
+    await this.updateCompaction(c, { status: "summarizing", memoryFlush: f.cut ? "cut_short" : "done", flushFromOrdinal: f.fromOrdinal });
+    return true;
+  }
+
+  /** 等到 n 之后又有一轮结束（或者大脑会话关了、平台停了）。 */
+  private async whenTurnEndedSince(n: number): Promise<void> {
+    while (this.turnsEnded <= n && !this.stopped) {
+      const live = this.live;
+      if (!live) return;
+      await new Promise<void>((resolve) => this.turnWaiters.push(resolve));
+    }
+  }
+
+  /** 第 2 步（2.12）：主动压缩（native）让对方压缩；接替（handover）生成摘要。 */
+  private async stepSummarize(c: DotCompaction, dot: Dot, session: DotSession, signal: AbortSignal | undefined): Promise<boolean> {
+    const settings = this.deps.store.settings();
+    const handover =
+      this.handoverReason !== null ||
+      session.brain.kind === "api" ||
+      brainDiffers(session.brain, dot.brain) ||
+      c.method === "handover" ||
+      session.compactFailures >= settings.compaction.autoFailuresMax;
+    if (!handover) {
+      const live = await this.ensureOpen(dot, session);
+      if (!live) {
+        // 旧大脑起不来（恢复失败、进程起不来）：这次改走第二层兜底。
+        this.handoverReason ??= "大脑进程起不来";
+        return true;
+      }
+      const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs: this.deps.clock.nowMs() });
+      const reseed = renderPlatformBatch(session.nonce, this.deps.clock.nowMs(), reseedItems(session.nonce, seed.items));
+      const tokensBefore = this.exactReading ?? session.lastContextTokens ?? c.tokensBefore;
+      this.nextPurpose = "compaction_summary";
+      const done = new Promise<{ ok: boolean; error: string | null; preTokens: number | null }>((resolve) => {
+        this.compactWaiter = resolve;
+      });
+      const timeoutMs = settings.dotBrain.compactTimeoutSec * 1000;
+      let timer: unknown = null;
+      const timeout = new Promise<{ ok: boolean; error: string | null; preTokens: number | null }>((resolve) => {
+        timer = this.deps.timers.setTimeout(() => resolve({ ok: false, error: `压缩超时（${settings.dotBrain.compactTimeoutSec} 秒）`, preTokens: null }), timeoutMs);
+      });
+      try {
+        await live.session.compact(COMPACT_INSTRUCTIONS, reseed);
+      } catch (err) {
+        this.compactWaiter = null;
+        if (timer !== null) this.deps.timers.clearTimeout(timer);
+        await this.failCompaction(c, `压缩请求出错：${errText(err)}`);
+        return false;
+      }
+      const r = await untilAborted(Promise.race([done, timeout]), signal).finally(() => {
+        if (timer !== null) this.deps.timers.clearTimeout(timer);
+        this.compactWaiter = null;
+        this.nextPurpose = "batch";
+      });
+      if (!r.ok) {
+        if (this.turnActive) await this.interruptTurn();
+        // 这一轮被代理按花费上限挡住（errorKind budget）：已经暂停，不算失败（2.12）。
+        if (this.dot()?.status === "paused") return false;
+        await this.failCompaction(c, r.error ?? "压缩没有成功");
+        return false;
+      }
+      // 对方压缩完：到 swapping，method native，决策函数收尾（reseedPending 记下这次压缩）。
+      // 补发：Codex 随下一次输入；Claude 的驱动已经把 reseed 交给钩子，这里记下这条补发，清掉 reseedPending。
+      await this.updateCompaction(c, { status: "swapping", method: "native", tokensBefore: r.preTokens ?? tokensBefore });
+      if (live.session.capabilities.reseedVia === "hook") {
+        await this.appendMessage(live.sessionId, "user", { role: "user", content: [{ type: "text", text: reseed }], timestamp: this.deps.clock.nowMs() }, { board: seed.board, reseedFor: c.id });
+      }
+      return false;
+    }
+    // 接替（第二层兜底）：用 OpenDots 记下的对话生成摘要。
+    const summary = await this.handoverSummary(c, dot, session, signal);
+    await this.updateCompaction(c, { status: "swapping", method: "handover", ...(summary !== null ? { summary } : {}) });
+    return true;
+  }
+
+  /**
+   * 接替的摘要（2.12 第二层兜底第 2 步）：serializeConversation（上次压缩以来的消息，放不下只取尾部）+ SUMMARIZATION_SYSTEM_PROMPT +
+   * buildSummaryPrompt。旧大脑还能用就用它（外部大脑用驱动的 summarize，API 大脑用 pi 的序列化办法）；失败返回 null（改用平台说明）。
+   */
+  private async handoverSummary(c: DotCompaction, dot: Dot, session: DotSession, signal: AbortSignal | undefined): Promise<string | null> {
+    const settings = this.deps.store.settings();
+    const timeoutMs = settings.dotBrain.summaryTimeoutSec * 1000;
+    if (session.brain.kind === "api") {
+      if (!this.deps.apiSummary) return null;
+      const ac = new AbortController();
+      const timer = this.deps.timers.setTimeout(() => ac.abort(), timeoutMs);
+      try {
+        return await untilAborted(this.deps.apiSummary(dot, session, ac.signal), signal);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        this.log("warn", `接替的摘要没有生成：${errText(err)}`);
+        return null;
+      } finally {
+        this.deps.timers.clearTimeout(timer);
+      }
+    }
+    if (this.handoverReason?.startsWith("恢复失败")) return null;
+    const live = await this.ensureOpen(dot, session).catch(() => null);
+    if (!live) return null;
+    const rows = this.sessionRows(session.id);
+    const lim = usageLimits(settings, session);
+    const budget = Math.max(4000, Math.floor((lim.limit ?? 128_000) * 0.5) - settings.compaction.reserveTokens);
+    const all = messagesForSummary(rows, { seedCount: session.seedCount, nonce: session.nonce, beforeOrdinal: c.flushFromOrdinal });
+    const picked: typeof all = [];
+    let used = 0;
+    for (let i = all.length - 1; i >= 0; i--) {
+      const n = estimateMessageTokens(all[i]);
+      if (used + n > budget && picked.length > 0) break;
+      used += n;
+      picked.unshift(all[i]!);
+    }
+    const conversation = serializeConversation(picked, { startsMidTurn: picked.length > 0 && picked[0]!.role !== "user" });
+    const prompt = buildSerializedPromptText(conversation, previousSummaryOf(rows, session.seedCount, session.nonce));
+    const brain = session.brain;
+    let timer: unknown = null;
+    try {
+      const text = await untilAborted(
+        Promise.race([
+          live.session.summarize({ systemPrompt: serializedSystemPrompt(session.nonce), prompt, model: brain.model, effort: brain.effort }),
+          new Promise<string>((_, reject) => {
+            timer = this.deps.timers.setTimeout(() => reject(new Error(`摘要超时（${settings.dotBrain.summaryTimeoutSec} 秒）`)), timeoutMs);
+          }),
+        ]),
+        signal,
+      );
+      const redacted = cleanText(this.deps.tools.redactText ?? ((t: string) => t), text).trim();
+      if (!redacted) return null;
+      if (redacted.length > settings.compaction.summaryMaxChars) return null;
+      return redacted;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      this.log("warn", `接替的摘要没有生成，改用平台的说明：${errText(err)}`);
+      return null;
+    } finally {
+      if (timer !== null) this.deps.timers.clearTimeout(timer);
+    }
+  }
+
+  /**
+   * 第 3 步换会话（接替，2.12）：新的会话用 Dot 现在的大脑，开头内容 = 摘要（或平台说明）+ 用户原话 + 用户档案 + 记忆索引 + 完整状态板，
+   * 作为第 0 条（种子），之后跟 pending 的投递作为第一轮输入。旧会话的进程关掉、凭据吊销；旧线程不删。
+   */
+  private async stepSwap(c: DotCompaction, dot: Dot, session: DotSession): Promise<boolean> {
+    if (dot.brain.kind === "api") {
+      await this.failCompaction(c, "Dot 已经换成 API 大脑，接替由 API 大脑的运行时做");
+      return false;
+    }
+    const nowMs = this.deps.clock.nowMs();
+    const store = this.deps.store;
+    const settings = store.settings();
+    const nonce = session.nonce;
+    const rows = this.sessionRows(session.id);
+    const users = selectUserMessages(
+      collectUserMessages({ messages: rows, seedCount: session.seedCount, nonce, deliveries: store.find("deliveries", { dotId: this.dotId, source: "user" }) }),
+      new Set(),
+      settings.compaction.userMessagesMaxChars,
+    );
+    const seed = buildExternalSeed(store, dot, { nonce, nowMs });
+    const items = [renderItem(nonce, "platform", "compaction", {}, HANDOVER_SEED_INTRO)];
+    if (c.summary) items.push(renderItem(nonce, "dot", "compaction_summary", { from_dot: this.dotId, compaction: c.id }, c.summary));
+    else items.push(renderItem(nonce, "platform", "compaction", {}, NO_SUMMARY_TEXT));
+    for (const u of users) items.push(renderItem(nonce, "user", "earlier_user_message", { delivery: u.deliveryId ?? "", at: u.at }, u.text));
+    items.push(...seed.items.slice(1));
+    const text = renderPlatformBatch(nonce, nowMs, items);
+    const content = buildExternalSessionContent(store, dot, { nonce, nowMs, kind: dot.brain.kind });
+    const overhead = defaultBaseOverhead(dot.brain.kind, content.tools);
+    const contextTokens = overhead + estimateTextTokens(content.systemPrompt) + estimateTextTokens(text);
+    await this.closeLive(true);
+    const out = await this.submit(ids.dotCompactionSwap(c.id), "runtime", {
+      type: "dot.session.compacted",
+      payload: {
+        compactionId: c.id,
+        newSession: {
+          systemPrompt: content.systemPrompt,
+          tools: content.tools,
+          board: seed.board,
+          toolsetVersion: content.toolsetVersion,
+          profileRev: seed.profileRev,
+          contextTokens,
+        },
+        messages: [{ role: "user", message: { role: "user", content: [{ type: "text", text }], timestamp: nowMs }, board: null }],
+        seedCount: 1,
+        cutOrdinal: null,
+      },
+    });
+    if (out.status === "rejected") {
+      await this.failCompaction(c, `换会话被拒绝：${out.message}`);
+      return false;
+    }
+    this.endProxySession(session.id);
+    this.handoverReason = null;
+    this.overhead = null;
+    this.ordinalSession = null;
+    this.memo.clear();
+    return false;
+  }
+
+  private async updateCompaction(c: DotCompaction, patch: Omit<Extract<CommandBody, { type: "dot.compaction.update" }>["payload"], "compactionId">): Promise<void> {
+    const out = await this.submit(ids.dotCompactionPhase(c.id, patch.status), "runtime", {
+      type: "dot.compaction.update",
+      payload: { compactionId: c.id, ...patch },
+    });
+    if (out.status === "rejected") throw new Error(`压缩阶段落库被拒绝：${out.message}`);
+  }
+
+  private async failCompaction(c: DotCompaction, error: string): Promise<void> {
+    this.log("warn", `压缩 ${c.id} 失败：${error}`);
+    this.flush = null;
+    const out = await this.submit(ids.dotCompactionFail(c.id), "runtime", {
+      type: "dot.compaction.fail",
+      payload: { compactionId: c.id, error, toContextFull: false },
+    });
+    if (out.status === "rejected") this.log("warn", `记录压缩失败被拒绝：${out.message}`);
+  }
+
+  // ================= 空闲停进程（m5-spec 2.13） =================
+
+  private armIdle(): void {
+    this.disarmIdle();
+    if (!this.live || this.turnActive || this.stopped) return;
+    const min = this.deps.store.settings().dotBrain.idleStopMin;
+    if (min <= 0) return;
+    this.idleTimer = this.deps.timers.setTimeout(() => {
+      this.idleTimer = null;
+      void this.serial(async () => {
+        if (this.turnActive || this.awaitingTurn || this.inFlightBatches.size > 0 || this.toolsRunning > 0) return;
+        await this.closeLive(false);
+      });
+    }, min * 60_000);
+  }
+
+  private disarmIdle(): void {
+    if (this.idleTimer !== null) this.deps.timers.clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  private clearTimers(): void {
+    this.disarmIdle();
+    for (const h of [this.mergeTimer, this.retryTimer]) if (h !== null) this.deps.timers.clearTimeout(h);
+    this.mergeTimer = null;
+    this.retryTimer = null;
+  }
+
+  // ================= 提交 =================
+
+  private async submit(commandId: string, actor: Actor, body: CommandBody): Promise<CommandOutcome> {
+    const cmd: Command = { commandId, actor, issuedAt: this.deps.clock.now(), body };
+    try {
+      return await this.deps.sink.submit(cmd);
+    } catch (err) {
+      return { status: "rejected", commandId, code: "internal", message: errText(err), duplicate: false };
+    }
+  }
+
+  private log(level: "warn" | "error", message: string): void {
+    this.deps.logger[level](`Dot ${this.dotId}：${message}`);
+  }
+}

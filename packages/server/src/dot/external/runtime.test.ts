@@ -1,0 +1,736 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 外部大脑的运行时（m5-spec 第 2 节）：假驱动（testing/fake-brain.ts）+ core 真正的决策函数（testing/core-host.ts）。
+// 不起进程、不调模型、不联网。
+import type { Delivery, DotMessage, DotSession } from "@opendots/contracts";
+import { afterEach, describe, expect, test } from "vitest";
+import { CoreHost, codexReady, createCodexDot } from "../testing/core-host.ts";
+import { CollectingLogger } from "../testing/faux.ts";
+import { CLAUDE_LIKE, FakeBrainDriver, StepTimers, brainError, type FakeBrainSession } from "../testing/fake-brain.ts";
+import { DOT_PAUSED_TEXT, ExternalDotRuntime, RUNAWAY_TOOL_TEXT, SESSION_ENDED_TEXT, toolLockFailure, type DotMcpBinding, type DotProxyLedger, type ExternalRuntimeDeps } from "./runtime.ts";
+
+interface Env {
+  host: CoreHost;
+  dotId: string;
+  driver: FakeBrainDriver;
+  timers: StepTimers;
+  logger: CollectingLogger;
+  rt: ExternalDotRuntime;
+  issued: DotMcpBinding[];
+  revoked: string[];
+  deps: ExternalRuntimeDeps;
+  send(text: string): string;
+  settle(): Promise<void>;
+  session(): DotSession;
+  messages(): DotMessage[];
+  delivery(id: string): Delivery;
+  restart(): Promise<ExternalDotRuntime>;
+}
+
+const envs: Env[] = [];
+
+afterEach(async () => {
+  for (const env of envs.splice(0)) {
+    expect(env.host.internalErrors).toEqual([]);
+    await env.rt.stop();
+  }
+});
+
+async function setup(opts: { driver?: FakeBrainDriver; deps?: Partial<ExternalRuntimeDeps>; settings?: Record<string, unknown> } = {}): Promise<Env> {
+  const host = new CoreHost();
+  codexReady(host);
+  if (opts.settings) host.run("user", { type: "settings.update", payload: { patch: opts.settings } } as never);
+  const dotId = createCodexDot(host);
+  const driver = opts.driver ?? new FakeBrainDriver("codex");
+  const timers = new StepTimers();
+  const logger = new CollectingLogger();
+  const issued: DotMcpBinding[] = [];
+  const revoked: string[] = [];
+  let bytes = 0;
+  const deps: ExternalRuntimeDeps = {
+    sink: host,
+    store: host.store,
+    clock: host.clock,
+    ids: host.ids,
+    randomBytes: (n) => new Uint8Array(n).fill(++bytes),
+    driver: (kind) => (kind === driver.kind ? driver : null),
+    tools: {
+      workspaceRead: async () => "",
+      docDiff: async () => "",
+      readTextFile: async () => "",
+    },
+    mcp: {
+      url: () => "http://127.0.0.1:7999/dot-mcp",
+      issue: (b) => {
+        issued.push(b);
+        return `tok${issued.length}`;
+      },
+      revoke: (id) => {
+        revoked.push(id);
+      },
+    },
+    dirs: async (id, kind) => ({ cwd: `/data/dots/${id}/${kind}/work`, stateDir: `/data/dots/${id}/${kind}`, tmpDir: `/data/dots/${id}/${kind}/tmp` }),
+    denyRead: () => ["/data/secrets"],
+    timers,
+    logger,
+    retryDelaysMs: [1000, 2000],
+    ...opts.deps,
+  };
+  const env: Env = {
+    host,
+    dotId,
+    driver,
+    timers,
+    logger,
+    rt: new ExternalDotRuntime(dotId, deps),
+    issued,
+    revoked,
+    deps,
+    send(text) {
+      const out = host.run("user", { type: "dot.message.send", payload: { dotId, text } } as never);
+      return (out.result as { deliveryId: string }).deliveryId;
+    },
+    async settle() {
+      // 压缩做到一半时串行队列在等对方的事件：不能死等它，最多等一小会儿。
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r, 1));
+        await Promise.race([env.rt.whenSettled(), new Promise((r) => setTimeout(r, 20))]);
+      }
+    },
+    session() {
+      const d = host.store.get("dots", dotId)!;
+      return host.store.get("dotSessions", d.currentSessionId!)!;
+    },
+    messages() {
+      return host.store.find("dotMessages", { sessionId: env.session().id }, { orderBy: "ordinal" });
+    },
+    delivery(id) {
+      return host.store.get("deliveries", id)!;
+    },
+    async restart() {
+      await env.rt.stop({ crash: true });
+      env.rt = new ExternalDotRuntime(dotId, deps);
+      return env.rt;
+    },
+  };
+  // 和 manager 一样：Dot 改了就对齐，有新的 pending 投递就发（manager.ts 的 onEvent）。
+  host.subscribe((e) => {
+    if (e.body.type === "dot.updated" && e.body.payload.id === dotId) void env.rt.reconcile();
+    if (e.body.type === "delivery.updated" && e.body.payload.dotId === dotId && e.body.payload.status === "pending") env.rt.deliver();
+  });
+  envs.push(env);
+  await env.rt.rotate(null);
+  await env.settle();
+  return env;
+}
+
+/** 一轮的开头：对方开始这一轮、确认收到最近一次 deliver。 */
+async function startTurn(env: Env, s: FakeBrainSession = env.driver.session): Promise<void> {
+  s.emit({ type: "turn.started" });
+  s.confirm();
+  await env.settle();
+}
+
+async function endTurn(env: Env, s: FakeBrainSession = env.driver.session, extra: Partial<{ status: "completed" | "interrupted" | "failed"; errorKind: "usage_limit" | "context" | "other" | "budget" | null; message: string | null; costUsd: number | null }> = {}): Promise<void> {
+  s.emit({ type: "turn.ended", status: "completed", errorKind: null, message: null, ...extra });
+  await env.settle();
+}
+
+function usage(contextTokens: number, quality: "exact" | "estimate" | "replay" = "exact") {
+  return { type: "usage", quality, contextTokens, inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, window: 200_000, autoCompactLimit: 180_000 } as const;
+}
+
+describe("开会话（m5-spec 2.2、2.5、2.13）", () => {
+  test("有投递才起进程：代数加一落库后签凭据，open 带上目录、MCP 地址和令牌；新线程先 pending 再绑定编号", async () => {
+    const env = await setup();
+    expect(env.driver.opens).toHaveLength(0);
+    env.send("你好");
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(1);
+    const open = env.driver.opens[0]!;
+    expect(open).toMatchObject({
+      dotId: env.dotId,
+      sessionId: env.session().id,
+      nativeThreadId: null,
+      mcp: { url: "http://127.0.0.1:7999/dot-mcp", token: "tok1" },
+      dirs: { cwd: `/data/dots/${env.dotId}/codex/work`, stateDir: `/data/dots/${env.dotId}/codex`, tmpDir: `/data/dots/${env.dotId}/codex/tmp` },
+      auth: {},
+      denyRead: ["/data/secrets"],
+    });
+    expect(env.issued).toEqual([{ dotId: env.dotId, sessionId: env.session().id, generation: 1, tools: env.session().tools }]);
+    const binds = env.host.accepted("dot.session.bind");
+    expect(binds).toEqual([
+      expect.objectContaining({ brainGeneration: 1, pending: true }),
+      expect.objectContaining({ nativeThreadId: "thr_1", pending: false }),
+    ]);
+    expect(env.session()).toMatchObject({ brainGeneration: 1, nativeThreadId: "thr_1" });
+    // 开完记一条 OpenDots 的估算（2.11），带上对方报的窗口和阈值。
+    expect(env.host.accepted("dot.session.usage").at(-1)).toMatchObject({ quality: "estimate", window: 200_000, autoCompactLimit: 180_000 });
+  });
+
+  test("第一批带开头内容（平台说明、用户档案、记忆索引、完整状态板），投递条目带 delivery 编号；delivered 之后才落库、投递才算送达", async () => {
+    const env = await setup();
+    const id = env.send("帮我看看进度");
+    await env.settle();
+    const d = env.driver.session.last();
+    expect(d.mode).toBe("turn");
+    const nonce = env.session().nonce;
+    for (const kind of ["platform_notice", "user_profile", "memory_index", "status_board"]) expect(d.text).toContain(`kind=${kind}`);
+    expect(d.text).toContain(`delivery=${id}`);
+    expect(d.text.startsWith(`<<od:${nonce}:batch `)).toBe(true);
+    expect(env.delivery(id).status).toBe("pending");
+    expect(env.messages()).toHaveLength(0);
+    await startTurn(env);
+    expect(env.delivery(id).status).toBe("delivered");
+    const [m] = env.messages();
+    expect(m).toMatchObject({ role: "user", excluded: false });
+    expect(env.delivery(id).sessionId).toBe(env.session().id);
+    expect(m!.board).not.toBeNull();
+  });
+
+  test("自检不过：Dot 进 error，凭据吊销", async () => {
+    const driver = new FakeBrainDriver("codex");
+    driver.result = { selfCheck: { ok: false, message: "Codex 的自带工具没有关干净：shell", visibleTools: ["shell"] } };
+    const env = await setup({ driver });
+    env.send("你好");
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "error", errorMessage: "Codex 的自带工具没有关干净：shell" });
+    expect(env.revoked).toContain(env.dotId);
+  });
+
+  test("open 报 config_rejected：Dot 进 error，不重试", async () => {
+    const driver = new FakeBrainDriver("codex");
+    driver.openErrors.push(brainError("config_rejected", "Codex 不接受这份配置：model_provider"));
+    const env = await setup({ driver });
+    env.send("你好");
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "error", errorMessage: "Codex 不接受这份配置：model_provider" });
+    expect(env.timers.delays()).not.toContain(1000);
+  });
+
+  test("open 报别的错：按 retryDelaysMs 退避重试，maxAttempts 次都失败 Dot 进 error", async () => {
+    const driver = new FakeBrainDriver("codex");
+    const env = await setup({ driver, settings: { executor: { maxAttempts: 2 } } });
+    for (let i = 0; i < 3; i++) driver.openErrors.push(brainError(null, "spawn codex ENOENT"));
+    env.send("你好");
+    await env.settle();
+    expect(env.timers.delays()).toContain(1000);
+    env.timers.fire((ms) => ms === 1000);
+    await env.settle();
+    expect(env.timers.delays()).toContain(2000);
+    env.timers.fire((ms) => ms === 2000);
+    await env.settle();
+    expect(driver.opens).toHaveLength(3);
+    expect(env.host.store.get("dots", env.dotId)!.status).toBe("error");
+    expect(env.host.store.get("dots", env.dotId)!.errorMessage).toContain("已经重试 2 次");
+  });
+});
+
+describe("对话记录（m5-spec 2.9）", () => {
+  test("一次采样的推理、文字、工具调用合成一条 assistant 消息，用量挂在上面；工具结果单独一条", async () => {
+    const env = await setup();
+    env.send("查一下");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "reasoning", nativeId: "r1", text: "想一想", tool: null, data: null } });
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "我查一下", tool: null, data: null } });
+    s.emit({ type: "item", item: { kind: "tool_call", nativeId: "call_1", text: null, tool: "dot_status", data: { verbose: true } } });
+    s.emit(usage(30_000));
+    s.emit({ type: "item", item: { kind: "tool_result", nativeId: "call_1", text: null, tool: "dot_status", data: { content: "一切正常", isError: false } } });
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a2", text: "都好", tool: null, data: null } });
+    s.emit(usage(31_000));
+    await endTurn(env);
+    const ms = env.messages().map((m) => ({ role: m.role, excluded: m.excluded, message: m.message as Record<string, unknown> }));
+    expect(ms.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+    expect(ms[1]!.message).toMatchObject({
+      role: "assistant",
+      provider: "codex",
+      stopReason: "toolUse",
+      content: [
+        { type: "thinking", thinking: "想一想" },
+        { type: "text", text: "我查一下" },
+        { type: "toolCall", id: "call_1", name: "dot_status", arguments: { verbose: true } },
+      ],
+      usage: { input: 100, output: 20, cacheRead: 5 },
+    });
+    expect(ms[2]!.message).toMatchObject({ role: "toolResult", toolCallId: "call_1", toolName: "dot_status", isError: false, content: [{ type: "text", text: "一切正常" }] });
+    expect(ms[3]!.message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "都好" }] });
+    const turn = env.host.store.find("dotTurns", { sessionId: env.session().id })[0]!;
+    expect(turn).toMatchObject({ inputTokens: 200, outputTokens: 40, modelRequests: 2, errorKind: null });
+    expect(env.session().usage).toMatchObject({ tokens: 31_000, quality: "exact" });
+    expect(env.host.store.get("dots", env.dotId)!.status).toBe("idle");
+  });
+
+  test("工具结果不是 {content, isError} 的写成 JSON 文字；以打断结尾的采样标 excluded", async () => {
+    const env = await setup();
+    env.send("查一下");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "tool_call", nativeId: "c1", text: null, tool: "dot_status", data: {} } });
+    s.emit(usage(10_000));
+    s.emit({ type: "item", item: { kind: "tool_result", nativeId: "c1", text: null, tool: "dot_status", data: [{ type: "text", text: "x" }] } });
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "说到一半", tool: null, data: null } });
+    await endTurn(env, s, { status: "interrupted" });
+    const ms = env.messages();
+    expect((ms[2]!.message as { content: { text: string }[] }).content[0]!.text).toBe('[{"type":"text","text":"x"}]');
+    expect(ms[3]).toMatchObject({ role: "assistant", excluded: true });
+    expect(env.host.store.find("dotTurns", { sessionId: env.session().id })[0]!.errorKind).toBe("aborted");
+  });
+
+  test("对方自己压缩：记 by=brain 的压缩、标记消息 excluded；补发并进下一次输入，带 reseedFor", async () => {
+    const env = await setup();
+    env.send("第一件事");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "compaction", nativeId: "cmp1", text: null, tool: null, data: null } });
+    s.emit({ type: "compaction", by: "brain", ok: true, preTokens: 150_000, postTokensEstimate: 20_000 });
+    await env.settle();
+    const c = env.host.store.find("dotCompactions", { dotId: env.dotId })[0]!;
+    expect(c).toMatchObject({ status: "completed" });
+    expect(env.session().reseedPending).toBe(c.id);
+    const marker = env.messages().find((m) => m.role === "system")!;
+    expect(marker.excluded).toBe(true);
+    expect(env.session().usage?.quality).toBe("estimate");
+    // 这一轮还在跑：Codex 插话补发。
+    const reseed = s.last();
+    expect(reseed.mode).toBe("steer");
+    expect(reseed.text).toContain("上下文刚压缩过");
+    s.confirm(reseed);
+    await env.settle();
+    expect(env.session().reseedPending).toBeNull();
+    expect(env.messages().at(-1)!.board).not.toBeNull();
+  });
+});
+
+describe("批和插话（m5-spec 2.8 的表）", () => {
+  test("一轮在跑时新的投递插话；回执 no_active_turn 时改开新的一轮", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    const id2 = env.send("二");
+    await env.settle();
+    expect(s.last()).toMatchObject({ mode: "steer" });
+    expect(s.last().text).toContain(`delivery=${id2}`);
+    expect(s.last().text).not.toContain("kind=user_profile");
+    s.confirm();
+    await env.settle();
+    expect(env.delivery(id2).status).toBe("delivered");
+    // 插话被拒（这一轮刚好结束了）：改开新的一轮。
+    s.rejections.push("no_active_turn");
+    const id3 = env.send("三");
+    await env.settle();
+    const tail = s.deliveries.slice(-2);
+    expect(tail.map((d) => `${d.mode}:${d.rejected ?? "ok"}`)).toEqual(["steer:no_active_turn", "turn:ok"]);
+    expect(tail[1]!.text).toContain(`delivery=${id3}`);
+  });
+
+  test("not_steerable（正在压缩）：等这一轮结束再开新的一轮", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.rejections.push("not_steerable");
+    const id2 = env.send("二");
+    await env.settle();
+    expect(s.deliveries.at(-1)).toMatchObject({ mode: "steer", rejected: "not_steerable" });
+    expect(s.accepted()).toHaveLength(1);
+    await endTurn(env);
+    expect(s.last()).toMatchObject({ mode: "turn" });
+    expect(s.last().text).toContain(`delivery=${id2}`);
+  });
+
+  test("只能插你的话的驱动：别的来源等这一轮结束", async () => {
+    const env = await setup({ driver: new FakeBrainDriver("codex", { ...CLAUDE_LIKE, reseedVia: "next_input" }) });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    env.host.run("user", { type: "settings.update", payload: { patch: {} } } as never);
+    // 用户的插话照样插。
+    const u = env.send("插一句");
+    await env.settle();
+    expect(s.last()).toMatchObject({ mode: "steer" });
+    expect(s.last().text).toContain(`delivery=${u}`);
+  });
+});
+
+describe("恢复后对账（m5-spec 2.8、2.14）", () => {
+  test("重启后起进程恢复线程；对方记录里已经有的批补记送达，不重发；没有的重发", async () => {
+    const driver = new FakeBrainDriver("codex");
+    const env = await setup({ driver });
+    const id1 = env.send("一");
+    await env.settle();
+    const sent = driver.session.last().text;
+    // 平台在 delivered 之前崩了：对方其实收到了。
+    driver.nativeUserMessages = () => [sent];
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    expect(driver.opens).toHaveLength(2);
+    expect(driver.opens[1]!.nativeThreadId).toBe("thr_1");
+    expect(env.session().brainGeneration).toBe(2);
+    expect(env.delivery(id1).status).toBe("delivered");
+    expect(driver.session.accepted()).toHaveLength(0);
+    const id2 = env.send("二");
+    await env.settle();
+    expect(driver.session.last().text).toContain(`delivery=${id2}`);
+    expect(driver.session.last().text).not.toContain(`delivery=${id1}`);
+  });
+
+  test("驱动不能对账（没有 userMessages）：没确认的批原样重发", async () => {
+    const driver = new FakeBrainDriver("codex");
+    const env = await setup({ driver });
+    const id1 = env.send("一");
+    await env.settle();
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    expect(driver.session.last().text).toContain(`delivery=${id1}`);
+  });
+
+  test("重启时没结束的一轮记 aborted", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await env.restart();
+    await env.rt.reconcile();
+    await env.settle();
+    const turns = env.host.store.find("dotTurns", { sessionId: env.session().id });
+    expect(turns[0]).toMatchObject({ errorKind: "aborted" });
+    expect(turns[0]!.endedAt).not.toBeNull();
+  });
+});
+
+describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B 块约定）", () => {
+  test("toolLockFailure 认协议代码加全角或半角冒号，取给你看的那段", () => {
+    expect(toolLockFailure("dot_tools_not_locked：Claude 的自带工具没有关干净，这一轮已经停下：init 里有不该有的工具：Read")).toEqual({
+      code: "dot_tools_not_locked",
+      message: "Claude 的自带工具没有关干净，这一轮已经停下",
+    });
+    expect(toolLockFailure("mcp_not_connected:断开了")).toEqual({ code: "mcp_not_connected", message: "断开了" });
+    expect(toolLockFailure("dot_tools_not_lockedX")).toBeNull();
+    expect(toolLockFailure("claude-runner 已退出（code=1）")).toBeNull();
+  });
+
+  test("会话中途工具没锁住：turn.ended（带代码）+ exited，Dot 直接进 error，用给你看的那段，不重起", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "turn.ended", status: "failed", errorKind: "other", message: "dot_tools_not_locked：init 里有不该有的工具：Read" });
+    s.emit({ type: "exited", code: 1, reason: "dot_tools_not_locked：Claude 的自带工具没有关干净，这一轮已经停下：init 里有不该有的工具：Read" });
+    await env.settle();
+    const dot = env.host.store.get("dots", env.dotId)!;
+    expect(dot).toMatchObject({ status: "error", errorMessage: "Claude 的自带工具没有关干净，这一轮已经停下" });
+    const errors = env.host.store.find("notifications", { dotId: env.dotId, kind: "dot_error" });
+    expect(errors).toHaveLength(1);
+    expect(env.timers.delays()).not.toContain(1000);
+    expect(env.driver.opens).toHaveLength(1);
+  });
+
+  test("没有在跑的一轮时只来 exited：同样进 error", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    env.driver.session.emit({ type: "exited", code: 1, reason: "mcp_not_connected：Claude 和 OpenDots 的 MCP 服务断开了，这一轮已经停下：x" });
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "error", errorMessage: "Claude 和 OpenDots 的 MCP 服务断开了，这一轮已经停下" });
+  });
+
+  test("意外退出、还有活：退避重起并恢复，没确认的批重发", async () => {
+    const env = await setup();
+    const id1 = env.send("一");
+    await env.settle();
+    env.driver.session.emit({ type: "exited", code: 137, reason: "被杀了" });
+    await env.settle();
+    expect(env.timers.delays()).toContain(1000);
+    env.timers.fire((ms) => ms === 1000);
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(2);
+    expect(env.driver.opens[1]!.nativeThreadId).toBe("thr_1");
+    expect(env.driver.session.last().text).toContain(`delivery=${id1}`);
+  });
+
+  test("自带工具被调用：条目开始时就打断，dot.pause {builtin_tool}", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "builtin_tool", nativeId: "x1", text: null, tool: "commandExecution", data: null } });
+    expect(s.calls).toContain("interrupt");
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "builtin_tool" });
+    expect(s.closed).toBe(true);
+  });
+
+  test("额度用完：limit.reached → dot.pause {account_limit, resumesAt}", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "limit.reached", resetsAt: "2026-11-19T06:00:00.000Z" });
+    s.emit({ type: "turn.ended", status: "failed", errorKind: "usage_limit", message: "额度用完了" });
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "account_limit", pausedUntil: "2026-11-19T06:00:00.000Z" });
+    expect(env.host.store.find("dotTurns", { sessionId: env.session().id })[0]!.errorKind).toBe("aborted");
+  });
+});
+
+describe("Dot 的 MCP 调用（m5-spec 2.5、2.6、2.15）", () => {
+  test("凭据绑定的会话或代数不是现在的：会话已结束；暂停了：Dot 已暂停", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    const b = env.issued[0]!;
+    expect(await env.rt.mcpCall({ ...b, generation: b.generation - 1 }, "capabilities", {}, "cmd:x")).toEqual({ text: SESSION_ENDED_TEXT, isError: true });
+    const ok = await env.rt.mcpCall(b, "capabilities", {}, "cmd:x");
+    expect(ok.isError, ok.text).toBe(false);
+    env.host.run("user", { type: "dot.pause", payload: { dotId: env.dotId } } as never);
+    expect(await env.rt.mcpCall(b, "capabilities", {}, "cmd:y")).toEqual({ text: DOT_PAUSED_TEXT, isError: true });
+  });
+
+  test("本批工具调用到上限：返回上限文字，打断，dot.pause {runaway_tool_calls}", async () => {
+    const env = await setup({ settings: { runaway: { toolCallsPerBatch: 2 } } });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const b = env.issued[0]!;
+    expect((await env.rt.mcpCall(b, "capabilities", {}, "c1")).isError).toBe(false);
+    expect((await env.rt.mcpCall(b, "capabilities", {}, "c2")).isError).toBe(false);
+    expect(await env.rt.mcpCall(b, "capabilities", {}, "c3")).toEqual({ text: RUNAWAY_TOOL_TEXT, isError: true });
+    expect(env.driver.session.calls).toContain("interrupt");
+    await endTurn(env, env.driver.session, { status: "interrupted" });
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "runaway_tool_calls" });
+  });
+});
+
+describe("花费（m5-spec 2.15）", () => {
+  test("agent_reported：这一轮的花费用 turn.ended 的 costUsd，记花费来源", async () => {
+    const driver = new FakeBrainDriver("codex");
+    driver.result = { costSource: "agent_reported" };
+    const env = await setup({ driver });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env, driver.session, { costUsd: 0.42 });
+    expect(env.host.store.find("dotTurns", { sessionId: env.session().id })[0]).toMatchObject({ costUsd: 0.42, costSource: "agent_reported" });
+  });
+
+  test("proxy_estimate：结束时减开始时；记完 markRecorded；查上限加上还没记下的；暂停作废代理令牌", async () => {
+    let cost = 1;
+    const calls: string[] = [];
+    const proxy: DotProxyLedger = {
+      sessionCostUsd: () => cost,
+      unrecordedCost: () => 0,
+      markRecorded: (_d, s) => calls.push(`mark:${s}`),
+      revokeSession: (_d, s) => calls.push(`revoke:${s}`),
+      forgetSession: (_d, s) => calls.push(`forget:${s}`),
+    };
+    const driver = new FakeBrainDriver("codex");
+    driver.result = { costSource: "proxy_estimate" };
+    const env = await setup({ driver, deps: { proxy } });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    cost = 1.25;
+    await endTurn(env);
+    const sid = env.session().id;
+    expect(env.host.store.find("dotTurns", { sessionId: sid })[0]).toMatchObject({ costUsd: 0.25, costSource: "proxy_estimate" });
+    expect(calls).toContain(`mark:${sid}`);
+    // 日上限 2 美元，已记 0.25，代理那边还有 1.8 没记：新的一轮之前暂停，作废代理令牌。
+    env.host.run("user", { type: "settings.update", payload: { patch: { runaway: { dailyCostUsd: 2 } } } } as never);
+    proxy.unrecordedCost = () => 1.8;
+    env.send("二");
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "daily_cost" });
+    expect(calls).toContain(`revoke:${sid}`);
+  });
+});
+
+describe("空闲停进程（m5-spec 2.13）", () => {
+  test("一轮结束后空闲 idleStopMin 分钟停进程；下一批来了再恢复同一个线程", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    expect(env.timers.delays()).toContain(30 * 60_000);
+    env.timers.fire((ms) => ms === 30 * 60_000);
+    await env.settle();
+    expect(env.driver.session.closed).toBe(true);
+    expect(env.rt.status().process).toBe("stopped");
+    const id2 = env.send("二");
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(2);
+    expect(env.driver.opens[1]!.nativeThreadId).toBe("thr_1");
+    expect(env.driver.session.last().text).toContain(`delivery=${id2}`);
+  });
+});
+
+/** 等 dot.compact 动作排出来，拿到压缩编号。 */
+function compactionOf(env: Env): string {
+  const c = env.host.store.find("dotCompactions", { dotId: env.dotId }, { orderBy: "startedAt", desc: true, limit: 1 })[0];
+  if (!c) throw new Error("没有压缩");
+  return c.id;
+}
+
+describe("主动压缩（native，m5-spec 2.12）", () => {
+  test("真实读数过了触发点：存记忆那一轮只放行记忆工具，再让对方压缩；完成后补发随下一批，清掉 reseedPending", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "好", tool: null, data: null } });
+    s.emit(usage(170_000));
+    await endTurn(env);
+    const id = compactionOf(env);
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ trigger: "threshold", status: "saving_memory" });
+    const run = env.rt.compact(id);
+    await env.settle();
+    // 第 1 步：存记忆那一轮。
+    const flush = s.last();
+    expect(flush.mode).toBe("turn");
+    expect(flush.text).toContain("kind=compaction_flush");
+    await startTurn(env);
+    const b = env.issued[0]!;
+    expect((await env.rt.mcpCall(b, "capabilities", {}, "f1")).isError).toBe(true);
+    await endTurn(env);
+    // 第 2 步：对方压缩。
+    expect(s.calls).toContain("compact");
+    expect(s.compacts[0]!.reseed).toContain("上下文刚压缩过");
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "summarizing", memoryFlush: "done" });
+    s.emit({ type: "compaction", by: "opendots", ok: true, preTokens: 170_000, postTokensEstimate: 30_000 });
+    await run;
+    await env.settle();
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "native" });
+    expect(env.session().reseedPending).toBe(id);
+    expect(env.host.store.get("dots", env.dotId)!.compacting).toBe(false);
+    // 第 3 步：补发并进下一批。
+    const id2 = env.send("二");
+    await env.settle();
+    const next = s.last();
+    expect(next.mode).toBe("turn");
+    expect(next.text).toContain("上下文刚压缩过");
+    expect(next.text).toContain(`delivery=${id2}`);
+    await startTurn(env);
+    expect(env.session().reseedPending).toBeNull();
+  });
+
+  test("对方压缩失败：dot.compaction.fail，Dot 回到 idle", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    env.driver.session.emit(usage(170_000));
+    await endTurn(env);
+    const id = compactionOf(env);
+    const run = env.rt.compact(id);
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    env.driver.session.emit({ type: "compaction", by: "opendots", ok: false, preTokens: 170_000, postTokensEstimate: null });
+    await run;
+    expect(env.host.store.get("dotCompactions", id)!.status).toBe("failed");
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ compacting: false });
+  });
+});
+
+describe("接替（handover，m5-spec 2.12 第二层兜底）", () => {
+  test("换了模型：旧大脑生成摘要，新会话的第 0 条是种子（摘要、用户原话、档案、记忆索引、状态板），随第一批拼进同一个信封", async () => {
+    const env = await setup();
+    const id1 = env.send("我想把首页改成深色");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "收到", tool: null, data: null } });
+    s.emit(usage(20_000));
+    await endTurn(env);
+    const old = env.session();
+    const out = env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...env.host.store.get("dots", env.dotId)!.brain, effort: "high" } } } as never);
+    const id = (out.result as { compactionId: string }).compactionId;
+    const run = env.rt.compact(id);
+    await env.settle();
+    // 存记忆在旧大脑上做。
+    expect(s.last().text).toContain("kind=compaction_flush");
+    await startTurn(env);
+    await endTurn(env);
+    await run;
+    await env.settle();
+    expect(s.calls).toContain("summarize");
+    expect(s.summaries[0]!.prompt).toContain("<conversation>");
+    expect(s.summaries[0]!.prompt).toContain("我想把首页改成深色");
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "handover" });
+    const fresh = env.session();
+    expect(fresh.id).not.toBe(old.id);
+    expect(fresh).toMatchObject({ seedCount: 1, nativeThreadId: null });
+    expect((fresh.brain as { effort: string | null }).effort).toBe("high");
+    expect(s.closed).toBe(true);
+    const seed = env.messages()[0]!;
+    const seedText = (seed.message as { content: { text: string }[] }).content[0]!.text;
+    expect(seedText).toContain("摘要：目标是做完任务。");
+    expect(seedText).toContain("kind=earlier_user_message");
+    expect(seedText).toContain(`delivery=${id1}`);
+    // 第一批：新开的线程，种子的条目拼在投递前面。
+    const id2 = env.send("继续");
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(2);
+    expect(env.driver.opens[1]).toMatchObject({ nativeThreadId: null, effort: "high" });
+    const first = env.driver.session.last().text;
+    expect(first).toContain("摘要：目标是做完任务。");
+    expect(first).toContain(`delivery=${id2}`);
+    expect(first.indexOf("摘要：目标是做完任务。")).toBeLessThan(first.indexOf(`delivery=${id2}`));
+  });
+
+  test("摘要生成不了：种子里改用平台的现状说明", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    env.driver.session.summaryResult = new Error("临时线程起不来");
+    const out = env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...env.host.store.get("dots", env.dotId)!.brain, effort: "low" } } } as never);
+    const id = (out.result as { compactionId: string }).compactionId;
+    const run = env.rt.compact(id);
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    await run;
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "handover" });
+    const seedText = (env.messages()[0]!.message as { content: { text: string }[] }).content[0]!.text;
+    expect(seedText).toContain("上一个会话没能生成摘要");
+  });
+
+  test("恢复会话失败（resume_failed）：新开会话接替，跳过存记忆", async () => {
+    const driver = new FakeBrainDriver("codex");
+    const env = await setup({ driver });
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    await endTurn(env);
+    env.timers.fire((ms) => ms === 30 * 60_000);
+    await env.settle();
+    driver.openErrors.push(brainError("resume_failed", "thread/resume：找不到 rollout"));
+    const id2 = env.send("二");
+    await env.settle();
+    const id = compactionOf(env);
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ trigger: "manual", resume: true });
+    await env.rt.compact(id);
+    await env.settle();
+    expect(env.host.store.get("dotCompactions", id)).toMatchObject({ status: "completed", method: "handover", memoryFlush: "skipped" });
+    expect(env.session().seedCount).toBe(1);
+    // 新会话接着把还没送达的投递送进去。
+    expect(driver.session.last().text).toContain(`delivery=${id2}`);
+  });
+});
