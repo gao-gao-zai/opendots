@@ -57,6 +57,8 @@ export class InProcessRunner {
     this.exited = new Promise((r) => (this.resolveExit = r));
     this.runner = new Runner({
       write: (line) => {
+        // 退出之前写出去的都送达（真的 runner 等标准输出写完才退出，main.ts 的 exit）。
+        if (this.gone) return;
         let f = JSON.parse(line) as Frame;
         if (opts.rewrite) {
           const r = opts.rewrite(f);
@@ -66,7 +68,7 @@ export class InProcessRunner {
         this.sent.push(f);
         const out = `${JSON.stringify(f)}\n`;
         setImmediate(() => {
-          if (!this.gone) for (const l of this.stdout) l(out);
+          for (const l of this.stdout) l(out);
         });
       },
       exit: (code) => this.kill(code, null),
