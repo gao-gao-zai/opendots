@@ -93,7 +93,9 @@ async function failStartup(e: unknown): Promise<never> {
 
 // ---------- 控制通道的读这一半（带 --control-stdio 时，m6-spec 4.5、5.3）：在定数据目录之前就建好、开始读 stdin ----------
 // 托盘的 hello 带 firstRun 时要在自检、定数据目录、开库之前就处理（m6-spec 6.4，v0.6），数据目录有问题、要以 fatal 退出时也处理得了。
-// 关闭请求（shutdown）、托盘没了（EOF）在下面装好关闭的流程以后再挂：在那之前只有定数据目录失败、等 fatal 送达时才会读到消息，那时反正要退出。
+// 关闭请求（shutdown）、托盘没了（EOF）在下面装好关闭的流程以后再挂。定数据目录（补完、回滚没做完的搬家）可能要一会儿，
+// 这中间来的 shutdown（你点了退出、注销、升级时的 --quit）由通道先记下，ch.on("shutdown") 挂上时马上交给它，照常关闭、发 bye
+// （channel.ts）；EOF 由通道记着状态，后挂的 onEnd 也会被调用。
 
 /** 日志文件定下来之前（数据目录还没定），通道的日志只打到 stderr（console 已经改走 stderr）。 */
 let channelLogger: FileLogger | null = null;

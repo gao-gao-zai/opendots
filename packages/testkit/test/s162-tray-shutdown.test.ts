@@ -4,6 +4,8 @@
 //   "子进程"是真的、经进程管理器起的、一直活着的：PATH 里放一个假的 dsh（DeepSeek Harness），`dsh --version` 不退出，
 //   网页上点"重新检测"内置的 DeepSeek Harness 条目（不用启用，不调模型），检测进程就挂在服务下面；
 // - 关掉 stdin（托盘被杀、崩了）：同样正常关闭，bye {reason: "eof"}；
+// - 一起子进程就发 hello、紧接着发 shutdown（E 块：通道在定数据目录之前就开始读，关闭的流程装好之前来的 shutdown 先记下）：
+//   照常关闭，bye {reason: "tray"}，不丢；
 // - 关终端窗口的 SIGHUP：正常关闭，bye {reason: "signal"}；第二次 SIGHUP 不强退；
 // - 正常启动、关闭的全过程里 state.phase 从不出现 moving；stdout 上只有协议；
 // - Agent 拿不到管道（第 5.3 节"安全"、不变量 2）：服务起的子进程（这里是平台的 git，PATH 里换成一个先记下自己的 /proc/$$/fd
@@ -150,6 +152,20 @@ test.runIf(linux)("场景 162：关掉 stdin（托盘被杀）→ 同样正常�
   const again = await openRun(tray);
   again.closeStdin();
   await expectCleanExit(again, "eof");
+}, 120_000);
+
+test.runIf(linux)("场景 162：一起子进程就发 hello、紧接着发 shutdown（服务还在定数据目录、关闭的流程还没装好）→ 不丢：照常关闭，bye tray，退出码 0；重启以后照常", async () => {
+  tray = new FakeTray();
+  // 不等服务的 hello：托盘点了"退出"、注销、升级时的 --quit 都可能这么早
+  const run = tray.launch();
+  run.hello();
+  run.send({ t: "shutdown", reason: "upgrade" });
+  await expectCleanExit(run, "tray");
+  expect(run.stderr()).not.toContain("这种消息还没有人处理");
+  // 重启以后照常
+  const again = await openRun(tray);
+  again.send({ t: "shutdown", reason: "user" });
+  await expectCleanExit(again, "tray");
 }, 120_000);
 
 test.runIf(linux)("场景 162：SIGHUP（关终端窗口）→ 正常关闭，bye signal；第二次 SIGHUP 不强退", async () => {
