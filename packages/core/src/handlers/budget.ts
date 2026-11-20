@@ -23,6 +23,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { resumeStalledCompaction } from "./compaction.ts";
 import { deliver, must, notify, oneLine, reject, setAgent } from "./helpers.ts";
+import { holdAutoResumeForPlatformPause } from "./platform.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<HandlerMap, "work_order.set_budget">;
@@ -90,6 +91,11 @@ export function budgetOnPause(d: Draft, dot: Dot, p: PausePayload): void {
   if (dot.status === "idle" || dot.status === "running") {
     next = d.update("dots", dot.id, { status: "paused", pauseReason: reason, pausedPeriod: period });
     noteDotHealthChange(d, dot, next);
+  } else if (dot.status === "paused" && dot.pauseReason === "platform") {
+    // 全局暂停着又到了花费上限（m6-spec 4.7）：记上花费的原因和周期，照常通知；platform.resume 不再把它一起恢复，等周期翻过或你放行。
+    next = d.update("dots", dot.id, { pauseReason: reason, pausedPeriod: period, platformHeldFrom: null });
+    // 总 Dot 没收到过"暂停了"（全局暂停不告诉它）：按从正常进入异常告诉它（同 dot.ts 里盖过全局暂停的自动暂停）。
+    noteDotHealthChange(d, dot.platformHeldFrom ? dot : { ...dot, status: "idle" }, next);
   } else if (dot.status === "paused" && (isCostReason(dot.pauseReason) || dot.pausedPeriod !== null)) {
     const keepMonthly = periodKindOf(dot.pausedPeriod) === "monthly" && dot.pausedPeriod === localMonth(nowMs) && kind === "daily";
     if (!keepMonthly && (dot.pauseReason !== reason || dot.pausedPeriod !== period)) {
@@ -282,6 +288,8 @@ function rollover(d: Draft): void {
       noteReached(d, next, hit.reason, hit.periodKind, hit.period!, [], hit);
       continue;
     }
+    // 全局暂停期间翻过周期（m6-spec 4.7）：不恢复，改成因 platform 暂停，等 platform.resume 一起恢复。
+    if (holdAutoResumeForPlatformPause(d, dot, dot.pauseReason ?? "daily_cost")) continue;
     const was = dot.pauseReason;
     const next = d.update("dots", dot.id, { status: "idle", pauseReason: null, pausedPeriod: null });
     noteDotHealthChange(d, dot, next);

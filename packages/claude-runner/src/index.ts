@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Claude 独立进程（m4-spec 5.1、5.3）：单独的 Node 程序，运行时从数据目录动态 import() Claude Agent SDK。
 // 只依赖 Node 内置模块和动态加载的 SDK，不引入任何 GPL 代码。入口是 main.ts：`node main.ts --sdk <SDK 入口>`。
-import { fileURLToPath } from "node:url";
+//
+// 这个文件只当库用，被 import 时什么都不跑（m6-spec 4.2）：它会被打进后台服务（server.mjs），以前末尾的
+// `if (import.meta.main) await import("./main.ts")` 打包后在服务进程里成立，runner 的 main 接管了服务的 console 和 stdin，
+// 关掉 stdin 服务就不收尾地退出（m6-checks F2 第 5 条）。runner 只从 main.ts 起；入口文件在源码里的位置见 ./entry.ts。
 
 export * from "./protocol.ts";
 export { RUNNER_VERSION } from "./runner.ts";
@@ -12,9 +15,3 @@ export { validateDotOpen, validateOneshot } from "./runner.ts";
 export { buildDotQueryOptions, buildOneshotOptions, checkDotInit, type InitCheckFailure } from "./options.ts";
 export { composedUserMessage, plainUserMessage, steerUserMessage } from "./messages.ts";
 export type { SdkMessage, SdkOptions, SdkUserMessageIn } from "./sdk-types.ts";
-
-/** runner 的入口文件（核心用 `node <它> --sdk <SDK 入口>` 启动，m4-spec 5.3）。 */
-export const CLAUDE_RUNNER_ENTRY: string = fileURLToPath(new URL("./main.ts", import.meta.url));
-
-// 直接跑这个文件（`node index.ts --sdk …`）时等同于跑 main.ts；当库 import 时什么都不做。
-if (import.meta.main) await import("./main.ts");

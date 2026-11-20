@@ -8,10 +8,10 @@ import { API, tokenHarness } from "../http/m5-d-harness.ts";
 import { clientTokenDir, nextStepCommands } from "./mcp-shim.ts";
 import { mcpShimInfo, SHIM_BUNDLE_NAME } from "./shim-location.ts";
 
-const SOURCE = realpathSync(fileURLToPath(new URL("./mcp-shim.ts", import.meta.url)));
+const SOURCE = realpathSync(fileURLToPath(new URL("./mcp-shim-main.ts", import.meta.url)));
 
 describe("小程序的位置", () => {
-  it("开发时：Node 是服务自己的，脚本是源码 mcp-shim.ts（真实路径），令牌目录和小程序算的一样", () => {
+  it("开发时：Node 是服务自己的，脚本是只做入口的源码 mcp-shim-main.ts（真实路径，layout 给的），令牌目录和小程序算的一样", () => {
     const env = { XDG_CONFIG_HOME: "/cfg" };
     const info = mcpShimInfo({ env, platform: "linux", home: "/home/u" });
     expect(info).toEqual({ nodePath: process.execPath, scriptPath: SOURCE, clientsDir: "/cfg/opendots/clients", platform: "linux" });
@@ -19,7 +19,7 @@ describe("小程序的位置", () => {
     expect(mcpShimInfo({ env: {}, platform: "win32", home: "C:\\Users\\u" }).clientsDir).toBe(clientTokenDir({}, "win32", "C:\\Users\\u"));
   });
 
-  it("安装包里：先找和服务的代码同目录的 opendots-mcp.mjs；都找不到时脚本为 null", () => {
+  it("给了候选位置时找第一个在的（安装包里是 app/opendots-mcp.mjs）；都找不到时脚本为 null", () => {
     const exists = (p: string) => p.endsWith(SHIM_BUNDLE_NAME);
     const bundled = mcpShimInfo({ candidates: ["/opt/OpenDots/app/opendots-mcp.mjs", "/opt/OpenDots/app/mcp-shim.ts"], exists, realpath: (p) => p, nodePath: "/opt/OpenDots/node/bin/node" });
     expect(bundled.scriptPath).toBe("/opt/OpenDots/app/opendots-mcp.mjs");

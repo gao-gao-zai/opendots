@@ -74,7 +74,7 @@ import { loadOrCreateMasterKey } from "./secrets/crypto.ts";
 import { describeKeyFile, KDF_LIMITS, nodeArgon2id, readKeyFile, type Argon2Fn, type KdfLimits, type KdfParams, type ParsedKeyFile } from "./secrets/key-file.ts";
 import { VaultManager } from "./secrets/manager.ts";
 import { checkVaultKey, recoverNextFile, type NextRecovery, type PendingVaultRecord } from "./secrets/recovery.ts";
-import { managedProbeSpawn } from "./runtimes/probe-spawn.ts";
+import { closableProbeProcesses, managedProbeSpawn } from "./runtimes/probe-spawn.ts";
 import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
@@ -93,6 +93,8 @@ import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.
 import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
+import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
+import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install-record.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 import { VERSION } from "./version.ts";
 
@@ -186,6 +188,16 @@ export interface OpenDotsOptions {
   };
   /** 里程碑 5 A、B 块（测试用）：外部大脑的替换（假的 Codex app-server、假的 Claude runner、定时器）。不给用真的。 */
   dotBrains?: { codex?: CodexDotBrainOverrides; claude?: ClaudeDotBrainOverrides; external?: ExternalDotsOverrides };
+  /**
+   * 里程碑 6（m6-spec 4.1）：资源在哪（迁移、info worker、Claude runner、opendots-mcp、odjob.exe、GET /system 的 install）。
+   * 默认是这个进程的 layout()（打包版读 build.json，缺文件时这里就抛 InstallIncompleteError）；测试换成假的安装目录。
+   */
+  layout?: Layout;
+  /**
+   * 换了安装位置时的提醒（m6-spec 4.9 第 2 点，runtime/install-record.ts）：<配置目录>/install.json 记的和这次不同（或者没有记录）、
+   * 有生效的令牌时调一次。默认提交 install.moved（收件箱通知，命令编号用 n.commandId）；抛错算没发成。测试可以换成假的。
+   */
+  installNotice?: (n: InstallMovedNotice) => Promise<void>;
 }
 
 /**
@@ -298,6 +310,9 @@ export interface OpenDots {
   systemInfo(): Promise<SystemInfo>;
 }
 
+/** 静默时等 Codex 这次检测跑完最多等多久（毫秒）：入口关上以后每一步都起不来，正常几十毫秒就返回。 */
+const CODEX_PROBE_SETTLE_MS = 5_000;
+
 /**
  * 组装服务。第一件事是拿数据目录的实例锁（单实例保护）：在打开数据库、清理残留进程之前，
  * 已经有实例在用这个数据目录时直接抛 InstanceLockedError，什么都不动。锁在 stop() 时释放。
@@ -325,6 +340,8 @@ export function createOpenDots(opts: OpenDotsOptions): OpenDots {
 }
 
 function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock): OpenDots {
+  // 资源在哪（m6-spec 4.1）：打包后不能再按各模块的 import.meta.url 拼路径。
+  const L = opts.layout ?? processLayout();
   const clock = opts.clock ?? systemClock;
   const platform = opts.platform ?? process.platform;
   const hostEnv = opts.hostEnv ?? process.env;
@@ -362,7 +379,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 真实时间（不跟测试的假时钟走）：重启时比锁文件的修改时间用（6.7）。
   const bootWallMs = Date.now();
 
-  const db = openDatabase(paths.dbFile);
+  const db = openDatabase(paths.dbFile, { migrationsDir: L.migrationsDir });
   ensureProjections(db);
   const store = new SqliteStore(db);
   // 数据目录（E2）：认搬家、手动搬家时把旧目录对应的主密钥复制过来（m5-spec 10.5 第 2 点、10.6），要在核对主密钥之前
@@ -478,7 +495,16 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   if (nextRecovery.action === "discarded" && nextRecovery.reason === "uncommitted") vault.setNotice("上次的切换没有完成：口令和模式都还是原来的");
   if (nextRecovery.action === "renamed") vault.setNotice("上次的轮换已经提交，主密钥文件在这次启动时换上了");
 
-  const processes = (opts.processManager ?? createProcessManager)({ sink: bus, ids: idGen, clock, platform, paths, logger });
+  // 打包版的 Windows 只用安装目录里预编译的 odjob.exe（m6-spec 4.9 第 1 点、第 8 节）；开发版没有，照旧在数据目录里现编。
+  const processes = (opts.processManager ?? createProcessManager)({
+    sink: bus,
+    ids: idGen,
+    clock,
+    platform,
+    paths,
+    logger,
+    ...(L.odjobExe ? { windows: { odjobPath: L.odjobExe } } : {}),
+  });
   const git = new Git({
     hooksDir: paths.emptyHooksDir,
     hostEnv,
@@ -550,6 +576,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   });
 
   const recorder = new SpawnRecorder(processes);
+  // Codex 的检测不收中止信号（probeCodex 一步接一步，当前一步的进程被结束了会接着起下一步）：入口包一层，
+  // 静默时（runQuiesce）先关上它、结束正在跑的那一步，之后不会再起新的检测进程（m5-spec 10.3 第 2 步，审查 P1）。
+  const codexProbes = closableProbeProcesses(processes);
   const driver: AgentDriver =
     opts.createDrivers?.codex?.(recorder) ??
     opts.createDriver?.(recorder) ??
@@ -564,6 +593,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       logger: { warn: (m, d) => logger.warn(`[codex] ${m}`, d), error: (m, d) => logger.error(`[codex] ${m}`, d) },
       // Codex Agent 的花费来源（m5-spec 2.15）：开线程后读登录方式，采样带 token，花费记账（proxy/spend.ts）按它记。
       trackSpend: true,
+      // 检测（codex --version、login status、短命的 app-server）经进程管理器起，和 Claude、ACP 的检测一样（m6-checks F11）：
+      // 登记成 owner_kind=runtime、放进容器，平台崩溃后重启时按记录清理，Windows 上进 odjob 的 Job。
+      probe: { spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
     });
 
   // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
@@ -585,7 +617,27 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
 
   // 里程碑 4（m4-spec 2.5）：按条目取驱动。Claude、ACP 的驱动按条目建好缓存，配置变了重建；测试经 createDrivers 换成假的。
-  const bindings: RuntimeBindings = { ...defaultRuntimeBindings, ...opts.runtimeBindings };
+  // 小程序 opendots-mcp 的位置（m5-spec 5.9、m6-spec 4.1）：按 layout。GET /api-tokens 带上（网页拼命令用），换了安装位置的核对也用它。
+  // 路径不会变，算一次。
+  let shimInfoCache: ReturnType<typeof mcpShimInfo> | null = null;
+  const shimInfo = (): ReturnType<typeof mcpShimInfo> =>
+    (shimInfoCache ??= mcpShimInfo({ env: hostEnv, platform, home: hostHome, nodePath: L.nodeExe, candidates: [L.mcpShim] }));
+  // 换了安装位置的提醒（m6-spec 4.9 第 2 点）：提交 install.moved，收件箱发一条通知（core 的 handlers/install.ts）。
+  // commandId 用 n.commandId：同一次变化重复提交（上次提交了、没来得及记 install.json）由回执去重；已经发过的（conflict）也算发了。
+  // 别的拒绝抛出去：不记新位置，下次启动再提交。
+  const installNotice =
+    opts.installNotice ??
+    (async (n: InstallMovedNotice): Promise<void> => {
+      const out = await bus.submit({
+        commandId: n.commandId,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "install.moved", payload: { previous: n.previous, current: n.current } },
+      });
+      if (out.status === "rejected" && out.code !== "conflict") throw new Error(`发不出安装位置变了的通知（install.moved）：${out.code} ${out.message}`);
+    });
+  // runner 的入口按 layout（m6-spec 4.1）：开发时是 claude-runner 的 src/main.ts，打包后是 app/claude-runner.mjs。
+  const bindings: RuntimeBindings = { ...defaultRuntimeBindings, claudeRunnerEntry: () => L.claudeRunnerEntry, ...opts.runtimeBindings };
   const adapterLogger = (tag: string) => ({
     warn: (m: string, d?: Record<string, unknown>) => logger.warn(`[${tag}] ${m}`, d),
     error: (m: string, d?: Record<string, unknown>) => logger.error(`[${tag}] ${m}`, d),
@@ -595,7 +647,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const claudeDeps = (rt: AgentRuntime): ClaudeDriverDeps => ({
     processes: recorder,
     runtime: rt,
-    nodePath: process.execPath,
+    nodePath: L.nodeExe,
     runnerEntry: bindings.claudeRunnerEntry(),
     sdkEntry: installedClaudeSdk ?? bindings.findClaudeSdk(paths.dataDir),
     logger: adapterLogger("claude"),
@@ -777,7 +829,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     randomBytes,
   };
   // 外部大脑：Codex 的驱动归 A 块，Claude 的归 B 块；还没有时为 null（这种大脑的 Dot 建不出来）。
-  const brains = { codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex), claude: createClaudeDotBrain(blockDeps, opts.dotBrains?.claude) };
+  const brains = {
+    codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex),
+    // Claude 大脑的 runner 也按 layout 起（m6-checks F2 第 4 条：claude-dot.ts 原来的默认值打包后指到 app/main.ts）
+    claude: createClaudeDotBrain(blockDeps, { nodePath: L.nodeExe, runnerEntry: L.claudeRunnerEntry, ...opts.dotBrains?.claude }),
+  };
   const externalDots = createExternalDots({ ...blockDeps, dots, brains, mcp, ...(opts.dotBrains?.external ? { overrides: opts.dotBrains.external } : {}) });
   const spend = createSpendService(blockDeps);
   const apiTokens = createApiTokenService(blockDeps);
@@ -865,6 +921,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.info?.streamSimple ? { streamSimple: opts.info.streamSimple } : {}),
     redact: redactText,
     revealSecret: (name) => vault.reveal(name),
+    // HTML 转换的 worker 按 layout（m6-spec 4.3）：打包后是 app/info-worker.mjs
+    infoWorker: L.infoWorker,
     env: hostEnv,
     ssrf: { allowLoopbackForTests: opts.info?.allowLoopbackForTests === true, ownPorts },
     ...(opts.info?.lookup ? { lookup: opts.info.lookup } : {}),
@@ -918,6 +976,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
     onInstallResult: (runtimeId, outcome) => void lastInstall.set(runtimeId, outcome),
     logger,
+    installEnv,
   });
   const acpRegistry = createAcpRegistryCache({ fetchRegistry: () => bindings.fetchAcpRegistry(opts.fetch ?? globalThis.fetch), nowMs: () => clock.nowMs() });
   const handlers = createEffectHandlers({
@@ -1000,7 +1059,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
       // 外部智能体条目和检测结果（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目
       runtimes: listRuntimes(store, clock.now()),
-      // 里程碑 6（m6-spec 10.1）：全局暂停的标记。install（B 块，按 layout 和 build.json）、tray（C 块，控制通道）还没填。
+      // 里程碑 6（m6-spec 10.1）：安装方式和位置（按 layout 和 build.json）、全局暂停的标记。tray（C 块，控制通道）还没填。
+      install: installInfo(L),
       paused: store.platformState("paused"),
     };
   };
@@ -1033,6 +1093,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   /** 第 1～4 步。 */
   const runLockedStage = async (): Promise<void> => {
+    // 资源在哪（m6-spec 4.6）：安装目录、channel、Node 版本、架构、commit。
+    logger.info("layout", layoutLogFields(L));
     // 1. 启动自检，不通过就不动任何东西（实例锁在 createOpenDots 里已经拿到，旧主密钥也已经搬好，开库、迁移、投影也已经做完）。
     await selfCheck();
     firstStart = store.lastSequence() === 0;
@@ -1091,10 +1153,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       modelUsage: (agentId) => modelProxy.usageOf(agentId),
       lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
       // 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 带上，网页拼命令用。路径不会变，算一次
-      mcpShim: (() => {
-        let info: ReturnType<typeof mcpShimInfo> | null = null;
-        return () => (info ??= mcpShimInfo({ env: hostEnv, platform, home: hostHome }));
-      })(),
+      mcpShim: shimInfo,
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
       purgeLeak: (commandId, input) =>
         dots.purgeLeak(commandId, async () => {
@@ -1261,6 +1320,17 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     watchdog?.start();
     // 令牌在服务端的部分（D 块）：关口打开之前（关口没开时外部程序的请求在认证之前就挡掉了）。
     await apiTokens.start();
+    // 换了安装位置、有生效的令牌：提醒你重新复制 opendots-mcp 的命令（m6-spec 4.9 第 2 点）。不挡启动。
+    stillStarting();
+    await checkInstallLocation({
+      configDir: masterKeyConfigDir({ env: hostEnv, platform, home: hostHome }),
+      current: { nodeExe: shimInfo().nodePath, mcpShim: shimInfo().scriptPath },
+      platform,
+      now: clock.now(),
+      hasActiveTokens: () => store.find("apiTokens", { status: "active" }).some((t) => t.expiresAt === null || Date.parse(t.expiresAt) > clock.nowMs()),
+      notify: installNotice,
+      logger,
+    });
     // 最后一步期间开始静默的，也算被打断（不打开关口，whenOpen() 不 resolve）
     stillStarting();
   };
@@ -1276,6 +1346,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     for (const off of offs.splice(0)) off();
     // 先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"（m5-spec 5.8）。
     await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
+    // Codex 的检测：关上入口、结束正在跑的那一步，再限时等这次检测跑完（之后每一步都起不来，很快就返回）。
+    // 要在下面按记录结束进程之前：不然结束了当前一步，它接着起的下一步不在那一轮里（审查 P1）。
+    await codexProbes.close();
+    await Promise.race([probing, new Promise<void>((r) => setTimeout(r, CODEX_PROBE_SETTLE_MS).unref())]);
     // 不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑）。
     await executor.stop({ abort: true });
     await dots.stop().catch(() => {});

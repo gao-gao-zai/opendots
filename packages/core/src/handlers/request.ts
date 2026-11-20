@@ -10,6 +10,7 @@ import { respondInfoApproval } from "./info.ts";
 import { respondScheduleRequest } from "./scheduled-task.ts";
 import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./questions.ts";
 import { stopAgent } from "./lifecycle.ts";
+import { markUserActedInPause } from "./platform.ts";
 import { reinitWorkspace } from "./workspace.ts";
 
 type H = Pick<HandlerMap, "request.respond" | "request.cancel">;
@@ -262,6 +263,8 @@ export const requestHandlers: H = {
       // 4.9 插话那一列：正在停止、已归档的 Agent 不再收消息。
       if (a.status === "stopping" || a.status === "archived" || a.archivePending) reject("invalid_state", `Agent「${a.title}」${a.status === "stopping" ? "正在停止" : "已归档"}，不再收消息`);
       if (!a.pendingAnswerRequestIds.includes(r.id)) setAgent(d, a.id, { pendingAnswerRequestIds: [...a.pendingAnswerRequestIds, r.id] });
+      // 全局暂停期间你回答的照常送出（m6-spec 4.7 第 5 点）：记下这一次暂停的编号，排队判断放行一次。Dot 回答的等继续以后。
+      if (p.by === "user") markUserActedInPause(d, a.id);
       wakeLimitedIfFree(d, d.get("agents", a.id)!);
     }
     if (p.by === "user") {

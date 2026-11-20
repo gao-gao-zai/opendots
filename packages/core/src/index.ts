@@ -21,6 +21,8 @@ export { compactionHandlers } from "./handlers/compaction.ts";
 export { externalUsageLimits, windowOverrideOf } from "./handlers/compaction.ts";
 // Dot 写的标题不能有换行和控制字符（agent.spawn、work_order.open、work_order.create）：假宿主照同一份拒绝。
 export { checkTitle } from "./handlers/helpers.ts";
+// 换了安装位置的通知文字（m6-spec 4.9 第 2 点）：server 的 install-record.ts 记日志、测试核对文字用同一份。
+export { INSTALL_MOVED_TEXT, INSTALL_MOVED_TITLE, INSTALL_UNKNOWN_TEXT, INSTALL_UNKNOWN_TITLE, installMovedText } from "./handlers/install.ts";
 // 记忆索引和用户档案的文字（m3-spec 4.4、4.5，A 块）：系统提示词、dot_memory_index、网页共用。
 export * from "./agent-memory/index-text.ts";
 export * from "./agent-memory/profile-text.ts";

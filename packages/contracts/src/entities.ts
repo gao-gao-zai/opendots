@@ -205,6 +205,13 @@ export const Dot = z.object({
   pausedUntil: Iso.nullable().default(null),
   /** 放行（m5-spec 6.6）：这个日期、月份里不再按这种上限挡。过期的由 budget_period 清掉。 */
   capOverride: z.object({ daily: z.string().optional(), monthly: z.string().optional() }).default({}),
+  // ---- 里程碑 6（m6-spec 4.7） ----
+  /**
+   * 全局暂停期间本该自动恢复、被改成因 platform 暂停的 Dot（额度到点、花费周期翻过、压缩或换会话做完）：原来的暂停原因，
+   * 或者原来的状态（error、context_full）。总 Dot 之前收到过它"异常"的说明，platform.resume 恢复它时补一条"恢复正常了"；
+   * 只因全局暂停而暂停的 Dot 没有这一项（总 Dot 没收到过"暂停了"，也就不发"恢复了"）。原因不再是 platform 时清掉。
+   */
+  platformHeldFrom: z.union([E.DotPauseReason, z.enum(["error", "context_full"])]).nullable().optional(),
 });
 export type Dot = z.infer<typeof Dot>;
 
@@ -628,6 +635,12 @@ export const Agent = z.object({
   reportServerName: z.string().default("opendots"),
   /** 外部程序令牌新建的 Agent 记令牌编号（m5-spec 5.7）。 */
   createdViaTokenId: z.string().nullable().default(null),
+  // ---- 里程碑 6（m6-spec 4.7 第 5 点） ----
+  /**
+   * 全局暂停期间你直接对它做了事（你发消息、你回答它的提问、你新建它）：记下当时那一次暂停的编号（PlatformPause.pauseId）。
+   * 和现在的编号相同时，下一次开一轮（或插话）照常放行，放行一次就清掉；别的情况都等继续以后。
+   */
+  userActedInPause: z.string().nullable().optional(),
 });
 export type Agent = z.infer<typeof Agent>;
 
@@ -710,6 +723,9 @@ export const AgentTurn = z.object({
   workOrderId: z.string().nullable().default(null),
   /** 这一轮的累计花费（agent.spend.record 替换，不累加）。 */
   spend: AgentSpend.nullable().default(null),
+  // ---- 里程碑 6（m6-spec 4.7 第 2 点） ----
+  /** 这一轮被全局暂停打断（platform.pause 记下）。以打断结束又没交汇报时，平台给 Dot 写一条说明；不写"你中断了"。 */
+  interruptedBy: z.enum(["platform"]).optional(),
 });
 export type AgentTurn = z.infer<typeof AgentTurn>;
 
@@ -1503,5 +1519,11 @@ export const PlatformPause = z.object({
   since: Iso,
   /** 从哪里点的暂停。 */
   by: E.PlatformPauseVia,
+  /**
+   * 这一次暂停的编号（C 块）：每次点暂停（包括已经暂停着再点）都换成那条命令的编号，since、by 不变，只给显示用。
+   * 暂停期间你直接对 Agent 做的事记下它（Agent.userActedInPause），排队判断只认编号相同的，不比时间（墙上时钟往回调、同一毫秒都不会判错）。
+   * 没有这一项的（手写的旧标记）不放行任何操作。
+   */
+  pauseId: z.string().optional(),
 });
 export type PlatformPause = z.infer<typeof PlatformPause>;

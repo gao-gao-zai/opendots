@@ -3,11 +3,12 @@
 // 后台接线（D 块）只通过这一份 RuntimeBindings 调它们：测试换成假的，app.ts 用 defaultRuntimeBindings。
 // ACP：@opendots/adapter-acp、./acp-install.ts、./acp-registry.ts；Claude：@opendots/adapter-claude、./claude-install.ts。
 import { createAcpDriver, probeAcpRuntime, type AcpDriverDeps, type AcpProbeDeps } from "@opendots/adapter-acp";
-import { claudeRunnerEntry, createClaudeDriver, probeClaudeRuntime, type ClaudeDriverDeps, type ClaudeProbeDeps } from "@opendots/adapter-claude";
+import { createClaudeDriver, probeClaudeRuntime, type ClaudeDriverDeps, type ClaudeProbeDeps } from "@opendots/adapter-claude";
 import type { AgentDriver, AgentRuntime, RuntimeStatus } from "@opendots/contracts";
 import { installAcpRuntime, type AcpInstallDeps, type AcpInstallResult, type SpawnInstall } from "./acp-install.ts";
 import { fetchAcpRegistry, type FetchLike } from "./acp-registry.ts";
 import { findClaudeSdk, installClaudeSdk, type ClaudeInstallDeps, type ClaudeInstallResult, type ClaudeNpmCommand } from "./claude-install.ts";
+import { layout } from "../runtime/layout.ts";
 
 export type { AcpDriverDeps, AcpInstallDeps, AcpInstallResult, AcpProbeDeps, ClaudeDriverDeps, ClaudeInstallDeps, ClaudeInstallResult, ClaudeProbeDeps, FetchLike, SpawnInstall };
 
@@ -28,7 +29,7 @@ export interface RuntimeBindings {
   installClaudeSdk(runtime: AgentRuntime, deps: ClaudeInstallDeps): Promise<ClaudeInstallResult>;
   /** 官方 ACP 注册表的条目（m4-spec 4.7），原样回给网页。 */
   fetchAcpRegistry(fetch: FetchLike): Promise<unknown[]>;
-  /** claude-runner 的入口文件（packages/claude-runner/src/main.ts）。 */
+  /** claude-runner 的入口文件：按 layout（m6-spec 4.1），开发时是 packages/claude-runner/src/main.ts，打包后是 app/claude-runner.mjs。 */
   claudeRunnerEntry(): string;
   /**
    * 数据目录里已经装好的 SDK 的入口文件，没装为 null（m4-spec 5.2）。只认 `<数据目录>/claude-sdk/<版本号>/`：
@@ -45,6 +46,6 @@ export const defaultRuntimeBindings: RuntimeBindings = {
   installAcpRuntime,
   installClaudeSdk,
   fetchAcpRegistry: (fetch) => fetchAcpRegistry(fetch),
-  claudeRunnerEntry,
+  claudeRunnerEntry: () => layout().claudeRunnerEntry,
   findClaudeSdk,
 };

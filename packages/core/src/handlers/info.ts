@@ -282,18 +282,19 @@ type StopBy = NonNullable<InfoTask["stopRequestedBy"]>;
 const STOPPED_MESSAGE: Record<StopBy, string> = {
   user: "用户停止了它",
   work_order: "它挂的任务单已经结束",
-  // 里程碑 6（m6-spec 4.7 第 3 点）：platform.pause 停下的（C 块接上）。
+  // 里程碑 6（m6-spec 4.7 第 3 点）：platform.pause 停下的。
   platform: "平台暂停了所有工作",
 };
 
 /**
- * 停下一个没结束的任务（你停止、任务单结束，2.4）。awaiting_approval、queued 的当场转 stopped；
+ * 停下一个没结束的任务（你停止、任务单结束，2.4；全局暂停，m6-spec 4.7 第 3 点）。awaiting_approval、queued 的当场转 stopped；
  * running 的记 stopRequestedBy，info.run 正在执行就让执行器停下（结果回来时转 stopped）；info.run 还没开始执行的，
  * 执行器不会再送结果回来，当场转 stopped。返回 stopped（当场停下）或 stopping（等结果）。
  * 任务单结束优先于你的停止（结果不再投给 Dot，去向已经写进任务单的通知）；反过来不覆盖。
+ * 全局暂停最弱：已经记了别的原因（你停的、任务单结束）的不改成 platform；你在暂停停下的任务上再点停止，改成你停的。
  */
 function stopTask(d: Draft, t: InfoTask, by: StopBy): "stopped" | "stopping" {
-  const stopRequestedBy: StopBy = t.stopRequestedBy === "work_order" ? "work_order" : by;
+  const stopRequestedBy: StopBy = t.stopRequestedBy === "work_order" ? "work_order" : by === "platform" && t.stopRequestedBy ? t.stopRequestedBy : by;
   const failure: InfoFailure = { kind: "stopped", message: STOPPED_MESSAGE[stopRequestedBy] };
   if (t.status === "awaiting_approval" || t.status === "queued") {
     cancelApproval(d, t);
@@ -366,6 +367,8 @@ function failureExplanation(t: InfoTask, status: InfoTaskStatus, f: InfoFailure)
   if (status === "stopped") {
     if (f.message === NOT_APPROVED_MESSAGE) return "用户没有批准这次联网信息搜集，它没有运行。";
     if (t.stopRequestedBy === "user") return "用户停止了它。";
+    // 全局暂停（m6-spec 4.7 第 3 点）：Dot 继续以后才读到这一条，部分结果另附在后面。
+    if (t.stopRequestedBy === "platform") return "平台暂停了所有工作，它被停下了，继续以后不会自动重跑。要不要重做由你决定。";
     return "它被停下了。";
   }
   switch (f.kind) {
@@ -690,6 +693,22 @@ export function stopInfoTasksOf(d: Draft, workOrderId: string): InfoTaskStopOutc
   return out;
 }
 
+/**
+ * 全局暂停（m6-spec 4.7 第 3 点）：正在跑的信息搜集停下，和你点停止同一条路（stopTask），原因 platform。
+ * 当场停下的（info.run 还没开始执行）当场投 info_failed，等结果的照常在结果回来时投；Dot 暂停着，继续以后才读到"被停下"和部分结果。
+ * 排队的、等批准的不动：schedule.ts 的 startInfoTasks 在暂停期间一个都不启动，继续以后照常排。
+ * 已经要求停下的（你停的、任务单结束的）不再动。返回这次停下的任务编号（按登记先后）。
+ */
+export function stopInfoTasksForPlatformPause(d: Draft): string[] {
+  const out: string[] = [];
+  for (const t of d.find("infoTasks", { status: "running" }, { orderBy: "createdAt" })) {
+    if (t.stopRequestedBy) continue;
+    if (stopTask(d, t, "platform") === "stopped") deliverOutcome(d, d.get("infoTasks", t.id)!, null);
+    out.push(t.id);
+  }
+  return out;
+}
+
 /** stopInfoTasksOf 返回的一项。 */
 export interface InfoTaskStopOutcome {
   infoTaskId: string;
@@ -722,6 +741,10 @@ export function reconcileInfoTasks(d: Draft): { lines: string[]; notifiedDotIds:
     } else if (t.stopRequestedBy === "work_order") {
       next = finish(d, t, "stopped", { failure: { kind: "stopped", message: STOPPED_MESSAGE.work_order } });
       lines.push(`- ${label}：它挂的任务单已经结束，已按停止处理`);
+    } else if (t.stopRequestedBy === "platform") {
+      // 全局暂停时停下的（m6-spec 4.7 第 3 点）：照停止处理，Dot 继续以后收到 info_failed（reason=stopped）。
+      next = finish(d, t, "stopped", { failure: { kind: "stopped", message: STOPPED_MESSAGE.platform } });
+      lines.push(`- ${label}：暂停所有工作时停下的，平台重启前还没停下，已按停止处理`);
     } else {
       next = finish(d, t, "interrupted", { failure: { kind: "interrupted", message: RESTART_MESSAGE } });
       lines.push(`- ${label}：被中断，已告诉 Dot，不会自动重跑`);

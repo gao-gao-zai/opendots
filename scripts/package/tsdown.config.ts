@@ -64,8 +64,6 @@ export default defineConfig([
   entry("server", "packages/server/src/main.ts", GPL_BANNER),
   entry("info-worker", "packages/server/src/info/worker.ts", GPL_BANNER),
   entry("claude-runner", "packages/claude-runner/src/main.ts", MIT_BANNER),
-  // TODO(集成者，B 块合并后)：改成 entry("opendots-mcp", "packages/server/src/cli/mcp-shim-main.ts", GPL_BANNER)，并删掉
-  // scripts/package/entries/。现在的临时入口无条件调 runShim，但 mcp-shim.ts 末尾"是不是主模块"的判断也被打进来，
-  // 构建的产物扫描（main-check）会报出来（m6-checks F13）。
-  entry("opendots-mcp", "scripts/package/entries/opendots-mcp.ts", GPL_BANNER),
+  // 只做入口的文件（m6-spec 3.2 第 3 步、m6-checks F13）：无条件 runShim，不判断"是不是主模块"。
+  entry("opendots-mcp", "packages/server/src/cli/mcp-shim-main.ts", GPL_BANNER),
 ]);

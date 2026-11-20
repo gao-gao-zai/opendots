@@ -14,7 +14,7 @@ import { fx } from "../store/fixtures.ts";
 import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION, ensureProjections, projectionMeta } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { openDatabase, type Db } from "./database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "./migrate.ts";
 
 const T = "2026-11-15T00:00:00.000Z";
 const T2 = "2026-11-15T01:00:00.000Z";
@@ -40,7 +40,7 @@ const EVENTS: EventBody[] = [
 function migrationsUpTo(upTo: number): string {
   const dir = mkdtempSync(join(tmpdir(), "opendots-m004-"));
   dirs.push(dir);
-  for (const m of listMigrations().filter((x) => x.version <= upTo)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= upTo)) copyFileSync(join(defaultMigrationsDir(), m.name), join(dir, m.name));
   return dir;
 }
 

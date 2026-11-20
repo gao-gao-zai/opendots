@@ -50,6 +50,8 @@ export interface InfoEffectDeps {
   retryDelaysMs?: number[];
   /** HTML 转换的时限，默认 10 秒。 */
   htmlTimeoutMs?: number;
+  /** HTML 转换的 worker 入口（m6-spec 4.3）。默认问 layout：开发时是 info/worker.ts，打包后是 app/info-worker.mjs。 */
+  infoWorker?: string;
   /** 结束时等工具关闭（MCP 连接等）、等最后几次提交的最长时间，默认 5 秒。 */
   closeGraceMs?: number;
   logger?: InfoLogger;
