@@ -1,4 +1,4 @@
-# 里程碑 5 实现笔记（草稿）
+# 里程碑 5 实现笔记
 
 这份笔记记录写代码时对 `m5-spec.md`（v0.4）的补充和细化，包括三类细节：spec 没写到的、写得和代码对不上的、实现时必须定下来的。
 
@@ -21,9 +21,9 @@
 - G：跨块场景，分两部分。
 - 整体审查的修复。
 
-网页对照 design 检查出的问题的修复也已合入（`4de6f7c`，31 个提交）：DOT-2、F-04、FORM-1 三条在 A 收尾里先修了；DOT-6 和失控暂停说明里的规格编号，由协调者在合并后补修（`a55e3ff`）。现在写到 main 的 `5d1eb81`。
+网页对照 design 检查出的问题的修复也已合入（`4de6f7c`，31 个提交）：DOT-2、F-04、FORM-1 三条在 A 收尾里先修了；DOT-6 和失控暂停说明里的规格编号，由协调者在合并后补修（`a55e3ff`）。现在写到 main 的 `cf28951`（真实验收和验收后的修复都已合入）。
 
-真实模型验收还没做。
+真实模型验收 2026-11-20 做了一部分，见最后一节"真实验收"：花费、密钥库、搬家都用真的跑过并通过；Codex 大脑因为这台机器连不上 ChatGPT 没跑，Claude 大脑因为没有 Anthropic 的密钥没跑，都标"没有用真模型验收过"。
 
 ## 做了什么、代码在哪里
 
@@ -167,6 +167,8 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 - testkit：185 个文件，581 条通过（没有 `test.fails`）。
 - 其他包：3687 条通过，23 条跳过。
 - 网页：701 条通过。
+
+真实验收以后的修复合入后（main `cf28951`）又跑了一次：testkit 191 个文件、589 条，其他包 3702 条通过、23 条跳过，网页 703 条，都通过；`pnpm typecheck`、`pnpm lint` 0 个错误。
 - `pnpm typecheck`、`pnpm lint`：0 个错误。
 
 ## 迁移 009～012
@@ -304,4 +306,90 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 
 ## 真实验收
 
-还没做，需要你同意后才调用真模型（Codex、DeepSeek；Claude 还缺 Anthropic 的密钥）。
+2026-11-20 你同意后跑的（m5-spec 12.5）。你同意的范围：
+- Codex 大脑用你 `~/.codex` 的登录、花 ChatGPT 订阅额度；
+- DeepSeek 跑 dsh 两小轮，不到 1 美元；
+- 外部程序令牌让 `codex` 真的调一次工具；
+- Claude 大脑不提供密钥，标注没有验收。
+
+| 项 | 结果 |
+| --- | --- |
+| 花费、密钥库、搬家、外部程序令牌（`real-m5-spend.ts`） | 真跑过。97 项：和 Codex 无关的全部通过；7 项没过，都是因为 Codex 连不上 ChatGPT |
+| Codex 大脑（`real-m5-codex-dot.ts`） | **没有用真模型验收过。** 这台机器连不上 ChatGPT 和 OpenAI：`chatgpt.com`、`api.openai.com` 直连和经本机代理都超时，DeepSeek 是通的。你选了标注没有验收。脚本只干跑过（真的 codex 对着假接口，断网） |
+| Claude 大脑 | **没有用真模型验收过：** 没有 Anthropic 的 API 密钥 |
+| 系统通知 | 没在浏览器里实测：这台机器只有 Chrome，没有 Firefox，也没装 Playwright。只有网页的单元测试 |
+| Windows 上的核对（17.3 的 V42、V43） | 没做，要 Windows 机器 |
+
+### 花费、密钥库、搬家、外部程序令牌
+
+`OPENDOTS_E2E_REAL_M5_SPEND=1 OPENDOTS_E2E_M5_CODEX_THREAD_TURN=1 node packages/testkit/e2e/real-m5-spend.ts`，用时 492 秒，花费 $0.0032。
+
+- **花费（V46）：**
+  - dsh 用 DeepSeek-V4.1-Flash，经平台的代理。
+  - 代理记下的 `message.model` 是 `deepseek-flash`，对上了目录里的 `catalog:deepseek/deepseek-flash`。这就是 V46 的答案：真的 DeepSeek 回的模型名在目录里。
+  - 两小轮共 6 次请求：输入 7871、输出 499、缓存读 32640 个 token。花费记录落了库，来源是代理估算，合计和代理记的一样。
+- **密钥库**（真实的默认参数：Argon2id，64 MiB、3 遍、并行 4）：
+  - 切到口令模式 320 毫秒；
+  - 锁着启动 279 毫秒，命令回 423；
+  - 错口令 419 毫秒，回 403；
+  - 解锁 480 毫秒，解锁到关口打开 586 毫秒；
+  - 解锁后密钥还解得开，花费记录还在。
+- **搬家**（真的 git）：
+  - 搬了 1091 毫秒，阶段从 quiescing 到 verifying；新目录上启动用了 1257 毫秒，端口不变，交过来的主密钥直接解锁。
+  - 工作区路径改写了，`git worktree list` 是新位置，旧副本的 `.git` 改了名。
+  - dsh 在新目录接着做完了一步。它收到的接续说明里有原来的简报、最近一次汇报和"旧路径已停用，不要在那里用 git"，我看过，够用。
+  - Codex 线程（直接用驱动开，用你的 `~/.codex`）：`thread/start` 成功；先做一小轮这一步 120 秒超时，因为连不上 ChatGPT；搬家后 `thread/resume` 换了新的 cwd，还是同一个线程，成功了。
+- **外部程序令牌（V48）：**
+  - `pair` 打印的命令和令牌页上的一字不差，令牌文件权限 0600。
+  - `codex mcp list` 列出了这个服务。配置只用命令行的 `-c` 临时加，没改你的文件。
+  - `codex exec` 失败了：一直报 "workspace routing discovery timed out"，连不上 ChatGPT。所以 Codex 经小程序调工具、测试 Dot 收到那句话这几项没验证到。
+  - `claude` 用 0 核对时留下的 SDK 自带程序（2.1.326），HOME 和配置目录都是临时的：`mcp add`、`mcp list` 连上了 OpenDots。没调模型，所以列不出工具名，这一项记为没跑。
+- **你的 `~/.codex`：**
+  - `config.toml` 没有被改。
+  - `sessions/2026/11/20/` 下多了一个对话记录，是上面那个线程的。
+  - 顶层多了几个 sqlite 的 `-shm`、`-wal` 文件，是 Codex 自己开库留下的。
+- **去秘密：** 扫了 99 个文件（报告、日志、两个数据目录、临时 HOME），没有密钥、令牌原文或像 JWT 的字符串。主密钥跑完就删了。
+
+### Codex 大脑的脚本（只干跑过）
+
+`OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m5-codex-dot.ts`：
+- 用真的 codex 0.169.0，对着本机的假 Responses 服务；
+- 在 `unshare -rn` 断网的命名空间里跑，CODEX_HOME 是临时的，不调模型。
+
+最后一次干跑（上面的修复以后，322 秒）：111 项通过。没过的 5 项：
+- 第 2 项 4 条：Codex Agent 的汇报没送到专员。原因在干跑的假模型：Agent 用 Codex 自带的模型目录（gpt-6.x 是代码模式，`submit_report` 要先搜工具），假模型没写这条路；真模型会自己搜。Dot 这边派单、接单、Agent 只读都过了。
+- 第 9 项 1 条软检查：Dot 自己收到的额度推送不进额度快照（见下面的已知缺口）。
+
+12.5 的 9 项和 V44 都写成了检查。要人判断的（摘要质量等），原文放在报告的 review 字段里。真跑预计 Dot 25～35 轮、60～100 次模型请求、30～50 分钟，全走 ChatGPT 订阅额度。网络好了以后：
+
+`OPENDOTS_E2E_REAL_M5_CODEX=1 node packages/testkit/e2e/real-m5-codex-dot.ts`
+
+### 验收中发现的产品问题
+
+- **全新的数据目录里没有 `<数据目录>/tmp`。** `codex debug models --bundled` 用它当工作目录，起进程报 ENOENT，结果核对 Codex 自带工具跑不成，建不了 Codex Dot，真用户也会碰上。已修：`ensurePaths` 一并建好这个目录，权限 0700（`5ac3d2c`，`server/src/runtime/basics.test.ts`）。
+- **建了 `tmp` 以后，场景测试在后台跑了真的 `codex`。** 假 Codex 一探测到 Codex 条目就绪，平台就在后台核对 Dot 的自带工具；以前这一步因为没有 `tmp` 起不来，修了以后真的跑起来了：
+  - 用的是 PATH 里真的 `codex`，把真的 `~/.codex/config.toml` 复制到临时目录（不复制 `auth.json`，没有登录，调不了模型）；
+  - 2026-11-20 中午到下午的几次测试里跑了约 567 次，你的 `config.toml` 没被改（前后哈希一样）。
+  - 已修（`ee5a052`）：testkit 加 `noRealCodexBrain()`，场景默认用它，测 Codex 大脑的场景自己传假的；m2～m4 的干跑脚本也换了。
+  - 顺着这条路修了两个真的进程泄漏：核对被中止或超时时，之后才交回来的 app-server 没人结束；核对生成模型目录期间平台停了，等完还会接着起 app-server。各有单测，`harness-no-orphans` 加了一条崩溃后按记录清理检测进程的场景。
+  - 降级到 M1、M2 的测试库只搬那时就有的进程主人（`M1_PROCESS_FILTER`）。
+- **手动覆盖的窗口不生效。** 只改 `brain.contextWindow` 时不接替（这是对的），但会话里存的大脑快照没改，开会话和算上限都用快照，所以要等下一次接替才生效。这不符合 2.11（"窗口优先用 `brain.contextWindow`"）。已修（`09c24aa`）：
+  - core 的 `windowOverrideOf`：会话和 Dot 现在的大脑只差窗口时，用 Dot 现在的窗口；触发点、硬线、Dot 列表、大脑卡片都跟着变。
+  - 驱动加能力 `appliesContextWindow`。Codex 是 true：下一轮开始前、没有在途的批和在跑的工具时，用新配置恢复同一个线程，`model_auto_compact_token_limit` 跟着变。Claude 是 false：CLI 用自己的阈值，覆盖只影响 OpenDots 自己的触发点。
+  - 2.11 加了实现注。测试：`testkit/test/review-m5w-codex-window-override.test.ts`（拿修之前的代码跑会失败）和 core、server 的单测。
+  - 这次修复做了一次对抗审查（两个审查者、每条独立核对）：报 6 条，属实 4 条（中 3、低 1），1 条重复，1 条驳回。都由原执行者修了（`120e6cd`），审查者的测试收进仓库、已变绿：
+    - 去掉覆盖时，Codex 会话里按旧覆盖换算的阈值一直不清，8～9 万就压缩（`review-m5w-codex-window-override-stale-limit`、`review-lens-window-remove-stale-limit`）；
+    - 一轮进行中调大覆盖，这一轮结束时还按旧阈值，多一次不存记忆的紧急压缩（同一文件第 2 条）；
+    - 先只改窗口、再换模型，旧会话存记忆和做摘要时覆盖被悄悄撤掉（`review-lens-window-handover-snapshot`）；
+    - 覆盖调到当前读数以下时，没先做 OpenDots 自己的压缩（先存记忆）就重开（`review-lens-window-lowered-below-reading`）。
+- **同一轮里压缩以后反复补发。** 干跑里，窗口改得只比当时的上下文大一点：Codex 压缩会保留用户消息，压完仍在阈值之上；平台每次压缩后都插话补发，Codex 采样完又压缩，循环约 30 次，直到失控保护暂停 Dot。已修（`120e6cd`）：同一轮里插话补发最多一次，之后再压缩就随下一轮的输入补发（3.9 实现注）。顺带修了新开一轮的轮次号多算一轮（turn.started 先于 deliver 返回时），补发会记到下一轮名下。场景 `review-m5w-codex-window-then-model` 和运行时单测。
+- **网页没写"没有用真模型验收过"。** 第 16 节第 22 题要求网页和交接文档都写明，网页上漏了。已修（`7389f82`）：Dot 表单选 Codex 或 Claude 时、大脑卡片上，都写"这个大脑还没有用真模型验收过：只用模拟的程序测过，真用起来可能遇到还没发现的问题"。
+- **场景测试的环境用的是真的 HOME**（已知缺口，没改）：Codex 大脑的 `codexHome()` 没设时退回 `~/.codex`，现在场景里已经用不到，但是隐患；检查命令和工作区初始化的场景（s01、s09 等）本来就通过真的 `codex sandbox` 跑（Linux 上的检查沙箱，不连模型）；全量时日志里有一行 `gpg failed to sign`，测试里的 git 读了真的 git 配置。
+- **Dot 自己收到的额度推送不进额度快照**（已知缺口，没改）：
+  - spec 只要求 Dot 收到到上限的推送时报 `limit.reached`，这个做了。
+  - 但额度百分比只来自 Codex Agent 的推送，所以只用 Codex Dot、不跑 Agent 时，花费页上看不到额度百分比。
+- **codex 0.169.0 说 `[features].web_search_request` 已废弃。** Dot 线程下发这个开关时，Codex 推一条 deprecationNotice。已改（`120e6cd`，3.3 实现注）：不再下发它，联网搜索由 `web_search = "disabled"` 关，强制关的特性变成 25 个。用离线的真 codex 0.169.0 核对过：`codex debug models --bundled` 列的 12 个模型 `dotToolCheck` 都通过，只剩 Dot 的工具和 3 个 MCP 资源工具；你在 config.toml 里打开它也不会多出工具（不加工具的已知名单现在 189 个）。
+- **`codex exec` 下标了 destructive 的工具可能被自动拒绝：**
+  - 涉及的是 `opendots_agent_control` 和 `opendots_work_order_cancel`。
+  - 这是按 m5-checks V13 和工具的标注推断的，没测。
+  - 令牌页要不要提示一句，等你定。
