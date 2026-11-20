@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fts5Available, openDatabase, sqliteVersion, type Db } from "./database.ts";
 import { CommandConfig, DEFAULT_CHECK_RUN_ON } from "@opendots/contracts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "./migrate.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -106,7 +106,7 @@ describe("002_command_config_run_on（6.4）", () => {
   it("给已有的命令快照补上运行时机：检查命令用默认值，初始化命令为 null，已经有的不动", () => {
     // 先只跑 001，造出老数据库里的命令快照，再跑全部迁移。
     const dir = tmp();
-    copyFileSync(join(MIGRATIONS_DIR, "001_init.sql"), join(dir, "001_init.sql"));
+    copyFileSync(join(defaultMigrationsDir(), "001_init.sql"), join(dir, "001_init.sql"));
     const db = open(":memory:", { migrate: false });
     runMigrations(db, { dir });
     const legacy = (id: string, kind: string, extra: Record<string, unknown> = {}) =>

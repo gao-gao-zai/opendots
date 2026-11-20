@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
+import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner/entry";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createClaudeDriver } from "../src/driver.ts";
 import type { ClaudeDriverDeps } from "../src/launch.ts";
@@ -258,7 +258,8 @@ describe("真的 runner 进程", () => {
     // 临时配置目录用完删掉。
     expect(fs.existsSync(last.options.env.CLAUDE_CONFIG_DIR!)).toBe(false);
 
-    // 拿包的 index.ts 当入口也一样。
+    // 包的 index.ts 只当库用，拿它当入口什么都不跑（m6-spec 4.2：它会被打进服务，不能自己起 runner 的 main）：
+    // 检测拿不到 initialize 的回复，报 runner 退出了。
     const viaIndex = await probeClaudeRuntime({
       processes: new FakeProcesses(),
       runtime: runtime(),
@@ -267,7 +268,7 @@ describe("真的 runner 进程", () => {
       sdkEntry,
       probeEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, LANG: "C.UTF-8" },
     });
-    expect(viaIndex).toMatchObject({ state: "ready" });
+    expect(viaIndex.state).toBe("error");
   });
 
   it.skipIf(process.platform === "win32")("强杀检测的 runner 时连它起的子进程一起杀（进程组）", async () => {

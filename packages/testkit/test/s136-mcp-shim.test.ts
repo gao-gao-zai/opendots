@@ -15,7 +15,8 @@ import { afterEach, expect, test } from "vitest";
 import { Scenario } from "../src/index.ts";
 import { activeToken, browser, createToken } from "./m5-d-token-helpers.ts";
 
-const SHIM = realpathSync(fileURLToPath(new URL("../../server/src/cli/mcp-shim.ts", import.meta.url)));
+// 开发时小程序的入口是只做入口的 mcp-shim-main.ts（m6-checks F13：mcp-shim.ts 只当库用，直接跑什么都不做）
+const SHIM = realpathSync(fileURLToPath(new URL("../../server/src/cli/mcp-shim-main.ts", import.meta.url)));
 
 let s: Scenario | null = null;
 const scratch: string[] = [];

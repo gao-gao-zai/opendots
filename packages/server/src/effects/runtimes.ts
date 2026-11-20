@@ -27,6 +27,8 @@ export interface RuntimeEffectDeps {
   /** 每次安装的结果（只在内存里，GET /runtimes/:id/install 读）：带 needsChecksumConfirm，网页据此请你确认（m4-spec 4.7）。 */
   onInstallResult?: (runtimeId: string, outcome: RuntimeInstallOutcome) => void;
   logger?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
+  /** 装包的命令跑在什么环境里（spawnInstall 给的那份，不含每次另加的）：只用来看设没设代理，只记变量名（m6-spec 4.6）。 */
+  installEnv?: () => Readonly<Record<string, string | undefined>>;
 }
 
 /** 最近一次安装的结果（GET /runtimes/:id/install）。 */
@@ -115,6 +117,60 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message || e.name : String(e);
 }
 
+/** npm 的缓存目录（m6-spec 4.6）：放在数据目录里，不再用 %LocalAppData%\npm-cache、~/.npm。 */
+export function npmCacheDir(dataDir: string): string {
+  return join(dataDir, "npm-cache");
+}
+
+/** 给 npm 加上 --cache（npm 的配置参数放在子命令前面也认）。 */
+export function withNpmCache(npm: NpmCommand, cacheDir: string): NpmCommand {
+  return { command: npm.command, args: [...npm.args, "--cache", cacheDir] };
+}
+
+/** 这一次调用是不是在跑 npm（命令一样、参数以 npm 自己的参数开头）。 */
+function isNpmCall(npm: NpmCommand, command: string, args: readonly string[]): boolean {
+  return command === npm.command && npm.args.every((a, i) => args[i] === a);
+}
+
+const PROXY_VARS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"];
+
+/** 环境里设了哪些代理变量（只要名字，值里可能带账号口令）。 */
+export function proxyVarsSet(env: Readonly<Record<string, string | undefined>>): string[] {
+  return Object.keys(env)
+    .filter((k) => PROXY_VARS.includes(k.toUpperCase()) && (env[k] ?? "").trim() !== "")
+    .sort();
+}
+
+/**
+ * 装包前先问一次 npm 用的源（m6-spec 4.6）：`npm config get registry`，和接下来装包用同样的命令、环境、缓存参数。
+ * 返回记进日志、安装进度（失败时附在结果里）的一行：源和设没设代理。查不到也不挡安装。
+ */
+async function npmRegistryNote(
+  npm: NpmCommand,
+  spawnInstall: SpawnInstall,
+  o: Parameters<SpawnInstall>[2],
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<string> {
+  let registry: string;
+  try {
+    const r = await spawnInstall(npm.command, [...npm.args, "config", "get", "registry"], {
+      cwd: o.cwd,
+      ...(o.env ? { env: o.env } : {}),
+      timeoutMs: 60_000,
+      ...(o.signal ? { signal: o.signal } : {}),
+    });
+    const out = r.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l !== "");
+    registry = r.code === 0 && out.length > 0 ? out[out.length - 1]! : `读不出来（npm 退出码 ${String(r.code)}）`;
+  } catch (e) {
+    registry = `读不出来（${errText(e)}）`;
+  }
+  const proxies = proxyVarsSet({ ...env, ...o.env });
+  return `npm 的源：${registry}；代理：${proxies.length > 0 ? `设了 ${proxies.join("、")}` : "没有设"}`;
+}
+
 type ProbeEffect = { effectId: string; body: Extract<EffectBody, { type: "runtime.probe" }> };
 type InstallEffect = { effectId: string; body: Extract<EffectBody, { type: "runtime.install" }> };
 
@@ -175,19 +231,29 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
       const rt = store.get("agentRuntimes", p.runtimeId);
       if (!rt) return {};
       const log = (line: string) => deps.logger?.info(`[安装 ${rt.name}] ${line}`);
-      const spawnInstall: SpawnInstall = (command, args, o) => deps.spawnInstall(command, args, { ...o, signal: o.signal ?? ctx.signal });
+      // npm 的缓存放进数据目录（m6-spec 4.6）；第一次真的跑 npm 之前先问一次它用的源（注册表的二进制包、uv 装的不跑 npm，也不问）
+      const npm = withNpmCache(deps.npm(), npmCacheDir(paths.dataDir));
+      const registry: { note: string | null } = { note: null };
+      const spawnRaw: SpawnInstall = (command, args, o) => deps.spawnInstall(command, args, { ...o, signal: o.signal ?? ctx.signal });
+      const spawnInstall: SpawnInstall = async (command, args, o) => {
+        if (registry.note === null && isNpmCall(npm, command, args)) {
+          registry.note = await npmRegistryNote(npm, spawnRaw, o, deps.installEnv?.() ?? {});
+          log(registry.note);
+        }
+        return spawnRaw(command, args, o);
+      };
       let ok = false;
       let needsChecksumConfirm = false;
       let message: string | null = null;
       let launch: RuntimeLaunch | null = null;
       try {
         if (rt.kind === "claude") {
-          const r = await bindings.installClaudeSdk(rt, { dataDir: paths.dataDir, npm: deps.npm(), spawnInstall, log });
+          const r = await bindings.installClaudeSdk(rt, { dataDir: paths.dataDir, npm, spawnInstall, log });
           ok = r.ok;
           message = r.message;
           if (r.ok && r.sdkEntry) deps.onClaudeSdkInstalled?.(r.sdkEntry);
         } else if (rt.kind === "acp") {
-          const r = await bindings.installAcpRuntime(rt, { dataDir: paths.dataDir, npm: deps.npm(), fetch: deps.fetch, spawnInstall, log, confirmNoChecksum: p.confirmNoChecksum });
+          const r = await bindings.installAcpRuntime(rt, { dataDir: paths.dataDir, npm, fetch: deps.fetch, spawnInstall, log, confirmNoChecksum: p.confirmNoChecksum });
           ok = r.ok;
           message = r.message;
           needsChecksumConfirm = !r.ok && r.needsChecksumConfirm === true;
@@ -200,6 +266,8 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
         ok = false;
         message = `安装失败：${errText(err)}`;
       }
+      // 装失败了，把 npm 的源和代理附在结果里（网页上看得到），方便查镜像、代理不生效
+      if (!ok && registry.note !== null) message = message ? `${message}\n${registry.note}` : registry.note;
       const r = await sink.submit({
         commandId: `cmd:rtinstall:${effectId}`,
         actor: "runtime",

@@ -9,7 +9,7 @@ import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { dotToolJsonSchemasV1, type Command, type DriverItem } from "@opendots/contracts";
 import { envelopeItems, textOf, type EnvelopeItem, type FakeAgentSession, type Scenario } from "../../src/index.ts";
 import { openDatabase } from "../../../server/src/db/database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "../../../server/src/db/migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "../../../server/src/db/migrate.ts";
 import { PROJECTION_NAME } from "../../../server/src/store/projector.ts";
 
 export const MIN = 60_000;
@@ -361,7 +361,7 @@ export function downgradeToM1(root: string, dataDir: string, opts: { tamperedDot
   const file = join(dataDir, "opendots.db");
   const m1Dir = join(root, "m1-migrations");
   mkdirSync(m1Dir, { recursive: true });
-  for (const m of listMigrations().filter((x) => x.version <= 2)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(m1Dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= 2)) copyFileSync(join(defaultMigrationsDir(), m.name), join(m1Dir, m.name));
 
   // 先把 WAL 里的内容并回主文件（崩溃停下时可能还没并）。
   const src = openDatabase(file, { migrate: false });

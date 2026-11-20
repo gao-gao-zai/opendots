@@ -31,7 +31,7 @@ export interface ClaudeDriverDeps {
   runtime: AgentRuntime;
   /** 跑 runner 的 node。 */
   nodePath: string;
-  /** runner 的入口文件（@opendots/claude-runner 的 CLAUDE_RUNNER_ENTRY）。 */
+  /** runner 的入口文件：后台服务按 layout 给（开发时是 claude-runner 的 src/main.ts，打包后是 app/claude-runner.mjs）。 */
   runnerEntry: string;
   /** 数据目录里装的 SDK 的入口文件；还没装为 null（m4-spec 5.2）。 */
   sdkEntry: string | null;

@@ -8,12 +8,16 @@
 //   --token-file <路径> [--url <地址>] 桥接：标准输入一行一条 JSON-RPC 消息，POST 到 <url>/mcp，响应写到标准输出
 //   status --token-file <路径>       调 GET /api/v1/api-tokens/self，打印名字、档位、到期时间
 // 令牌不出现在命令行、环境变量、stderr 里。
+//
+// 这个文件只当库用（runShim、processIo 和测试用的函数），不判断"是不是主模块"（m6-spec 3.2 第 3 步、m6-checks F13）：
+// 那个判断经符号链接跑时不成立（什么都不做、以 0 退出），打成单文件后又和入口自己的调用叠在一起跑两遍。
+// 入口是只做 runShim(processIo(...)) 的 cli/mcp-shim-main.ts：开发时 `node packages/server/src/cli/mcp-shim-main.ts`，
+// 打包后是它打成的 app/opendots-mcp.mjs。
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
 export const SHIM_DEFAULT_URL = "http://127.0.0.1:7787";
 export const SHIM_SERVER_NAME = "opendots";
@@ -444,7 +448,11 @@ export async function runShim(io: ShimIo): Promise<number> {
   }
 }
 
-function processIo(): ShimIo {
+/**
+ * 真的进程的标准输入输出、环境（入口 mcp-shim-main.ts 用）。scriptPath 是入口文件自己的路径（入口的 fileURLToPath(import.meta.url)，
+ * Node 跑主模块时已经解析过链接）：pair 打印的命令照它拼，所以必须是能直接跑的入口，不能是这个库文件。
+ */
+export function processIo(scriptPath: string): ShimIo {
   return {
     argv: process.argv.slice(2),
     env: process.env,
@@ -455,12 +463,6 @@ function processIo(): ShimIo {
     stderr: process.stderr,
     fetch: globalThis.fetch,
     nodePath: process.execPath,
-    scriptPath: fileURLToPath(import.meta.url),
+    scriptPath,
   };
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  void runShim(processIo()).then((code) => {
-    process.exitCode = code;
-  });
 }

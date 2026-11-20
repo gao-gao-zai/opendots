@@ -56,12 +56,9 @@ export {
   type ClaudeDotLockExitCode,
 } from "./dot.ts";
 export { RunnerClosedError, RunnerProtocolError, RunnerRpc, RunnerRpcError } from "./rpc.ts";
-/** runner 的入口文件，server 起 runner 时用。 */
-export { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
-import { CLAUDE_RUNNER_ENTRY as RUNNER_ENTRY } from "@opendots/claude-runner";
-export function claudeRunnerEntry(): string {
-  return RUNNER_ENTRY;
-}
+// runner 的入口文件不在这里给（m6-spec 4.1、4.2）：驱动、检测、Dot 大脑都从参数 runnerEntry 拿，后台服务按 layout 传
+// （开发时是 claude-runner 的 src/main.ts，打包后是 app/claude-runner.mjs）。源码里的位置在 @opendots/claude-runner/entry，
+// 只给测试和开发用；这里不再转出，免得它（按 import.meta.url 拼的路径）跟着打进服务。
 export type * from "@opendots/claude-runner/protocol";
 export {
   CLAUDE_BUILTIN_TOOLS_2_1_326,
