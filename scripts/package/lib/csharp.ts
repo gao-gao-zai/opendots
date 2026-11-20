@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 编两个 C# 小程序（m6-spec 3.2 第 5 步、3.3；m6-checks F6）：mono 的 mcs，一律 -sdk:4.8。
-//   - mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口（比如 Process.StandardInputEncoding），
-//     编得过，到 Windows 上一跑到就 MissingMethodException。-sdk:4.8 对照 /usr/lib/mono/4.8-api 的参考程序集，编不过就早发现。
-//   - -langversion:5：Windows 自带的 csc（build-windows.ps1 的退路，Add-Type）只支持 C# 5，源码按 C# 5 写（3.2 第 5 步）。
-//   - odjob.exe：-target:exe（控制台子系统 3），源码是 S/process/odjob-source.ts 的 ODJOB_SOURCE 原样写成文件，
-//     和服务在 Windows 上现编的是同一份（3.1）。
-//   - OpenDots.exe：-target:winexe（GUI 子系统 2），引用 System.Windows.Forms、System.Drawing，源码是 native/windows/tray/ 下的
-//     .cs（不含测试），另加构建时生成的 AssemblyInfo（版本号来自 S/version.ts）。
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { runInToolchain } from "./exec.ts";
+// 两个 C# 小程序（m6-spec 3.2 第 5 步、3.3；m6-checks F6）。
+//   - odjob.exe：本文件用 mono 的 mcs 编，-target:exe（控制台子系统 3）。源码是 S/process/odjob-source.ts 的 ODJOB_SOURCE
+//     原样写成文件，和服务在 Windows 上现编的是同一份（3.1）。
+//       - -sdk:4.8：mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口（比如 Process.StandardInputEncoding），
+//         编得过，到 Windows 上一跑到就 MissingMethodException。-sdk:4.8 对照 /usr/lib/mono/4.8-api 的参考程序集，编不过就早发现。
+//       - -langversion:5：Windows 自带的 csc（build-windows.ps1 的退路）只支持 C# 5，源码按 C# 5 写（3.2 第 5 步）。
+//   - OpenDots.exe（托盘）：不在这里拼源文件和参数，直接调 D 块的 native/windows/tray/build.sh（buildTrayWithScript）：
+//     它自己生成 BuildInfo.cs（程序集特性、版本号），用 tools/ResGen.cs 写出图标、版本信息、清单的 .res 再 -win32res 嵌进去，
+//     编完查 PE 子系统和引用表。build.ts 拿回 OpenDots.exe、OpenDots.ico，自己再查一遍 PE 头和引用表（两道都留着）。
+//     Windows 上的退路 build-windows.ps1 照 build.sh 的三步用 csc 编；它要的 BuildInfo.cs 由 trayBuildInfoCs 按 build.sh 的
+//     模板生成（emit-csharp.ts 写出来），单测 tray-build.test.ts 拿 build.sh 的原文对照。
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { runInToolchain, type RunResult } from "./exec.ts";
 import { parseMonodisAssemblyRefs, type AssemblyRef } from "./pe.ts";
 
 export interface McsOptions {
@@ -17,23 +20,11 @@ export interface McsOptions {
   sources: readonly string[];
   target: "exe" | "winexe";
   refs?: readonly string[];
-  /** 其他参数（-win32icon:、-win32manifest:、@响应文件）。 */
-  extra?: readonly string[];
 }
 
 /** mcs 的参数。 */
 export function mcsArgs(o: McsOptions): string[] {
-  return [
-    "-sdk:4.8",
-    "-langversion:5",
-    `-target:${o.target}`,
-    "-optimize+",
-    "-warnaserror-",
-    `-out:${o.out}`,
-    ...(o.refs ?? []).map((r) => `-r:${r}`),
-    ...(o.extra ?? []),
-    ...o.sources,
-  ];
+  return ["-sdk:4.8", "-langversion:5", `-target:${o.target}`, "-optimize+", "-warnaserror-", `-out:${o.out}`, ...(o.refs ?? []).map((r) => `-r:${r}`), ...o.sources];
 }
 
 export async function compileCs(envSh: string, o: McsOptions): Promise<string> {
@@ -47,75 +38,90 @@ export async function assemblyRefs(envSh: string, exe: string): Promise<Assembly
   return parseMonodisAssemblyRefs(r.stdout);
 }
 
-/** 托盘的源码文件：tray 目录下所有 .cs，跳过 test/、tests/、bin/、obj/ 目录和 *Test.cs、*Tests.cs。按路径排序。 */
-export function traySources(trayDir: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      const p = join(dir, name);
-      if (statSync(p).isDirectory()) {
-        if (!/^(test|tests|bin|obj)$/i.test(name)) walk(p);
-      } else if (name.endsWith(".cs") && !/Tests?\.cs$/.test(name)) {
-        out.push(p);
-      }
-    }
-  };
-  walk(trayDir);
-  return out.sort((a, b) => relative(trayDir, a).localeCompare(relative(trayDir, b)));
+/** 把 ODJOB_SOURCE 原样写成 <outDir>/odjob.cs，返回路径。build.ts（mcs）和 emit-csharp.ts（给 build-windows.ps1）共用。 */
+export function writeOdjobSource(outDir: string, odjobSource: string): string {
+  const p = join(outDir, "odjob.cs");
+  writeFileSync(p, odjobSource, "utf8");
+  return p;
+}
+
+/** 托盘的 commit 写法：和 build.sh 的默认值一样取前 12 位（git rev-parse --short=12）。 */
+export function trayCommit(commit: string): string {
+  return commit.slice(0, 12);
+}
+
+/** build.sh 对版本号、commit 的格式要求（照抄它的正则；不合格时它以退出码 1 结束）。 */
+export const TRAY_VERSION_RE = /^[0-9]+(\.[0-9]+){0,3}([-+][0-9A-Za-z.+-]+)?$/;
+export const TRAY_COMMIT_RE = /^[0-9A-Za-z._-]{1,64}$/;
+
+/**
+ * 4 段的数字版本（AssemblyVersion 只认数字），照 build.sh：去掉第一个 - 或 + 起的后缀，点不够 3 个就补 ".0"。
+ * "0.1.0" → "0.1.0.0"，"1.2.3-beta.1" → "1.2.3.0"，"1" → "1.0.0.0"。
+ */
+export function trayNumericVersion(version: string): string {
+  let n = version.replace(/[-+].*$/, "");
+  while ((n.match(/\./g) ?? []).length < 3) n = `${n}.0`;
+  return n;
 }
 
 /**
- * 托盘的程序集信息（mcs 按它生成 Win32 版本资源）。版本 x.y.z 补成 x.y.z.0；InformationalVersion 带 commit。
- * skip 里的属性（源码自己写了的，比如 "AssemblyTitle"）不生成，免得重复（CS0579）。
+ * 托盘的 BuildInfo.cs，和 native/windows/tray/build.sh 里 `cat >"$OBJ/BuildInfo.cs" <<EOF` 生成的逐字节一样
+ * （单测从 build.sh 读出模板对照）。build-windows.ps1 的退路用它（经 emit-csharp.ts）。
  */
-export function trayAssemblyInfo(version: string, commit: string, skip: ReadonlySet<string> = new Set()): string {
-  const numeric = /^\d+\.\d+\.\d+$/.test(version) ? `${version}.0` : "0.0.0.0";
-  const esc = (s: string): string => s.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  const attrs: [string, string][] = [
-    ["AssemblyTitle", "OpenDots"],
-    ["AssemblyProduct", "OpenDots"],
-    ["AssemblyDescription", "OpenDots 托盘和启动器"],
-    ["AssemblyCopyright", "OpenDots，GPL-3.0-or-later"],
-    ["AssemblyVersion", numeric],
-    ["AssemblyFileVersion", numeric],
-    ["AssemblyInformationalVersion", `${version}+${commit.slice(0, 12)}`],
-  ];
+export function trayBuildInfoCs(version: string, commit: string): string {
+  if (!TRAY_VERSION_RE.test(version)) throw new Error(`版本号不对：${version}`);
+  if (!TRAY_COMMIT_RE.test(commit)) throw new Error(`commit 不对：${commit}`);
+  const numver = trayNumericVersion(version);
   return [
-    "// SPDX-License-Identifier: GPL-3.0-or-later",
-    "// 构建脚本生成（scripts/package/lib/csharp.ts），不要手改：版本号来自 packages/server/src/version.ts。",
+    "// 由 native/windows/tray/build.sh 生成，不要手改。",
     "using System.Reflection;",
-    ...attrs.filter(([name]) => !skip.has(name)).map(([name, value]) => `[assembly: ${name}("${esc(value)}")]`),
+    "using System.Runtime.Versioning;",
+    `[assembly: AssemblyTitle("OpenDots")]`,
+    `[assembly: AssemblyDescription("OpenDots 的托盘和启动器")]`,
+    `[assembly: AssemblyCompany("OpenDots")]`,
+    `[assembly: AssemblyProduct("OpenDots")]`,
+    `[assembly: AssemblyCopyright("GPL-3.0-or-later")]`,
+    `[assembly: AssemblyVersion("${numver}")]`,
+    `[assembly: AssemblyFileVersion("${numver}")]`,
+    `[assembly: AssemblyInformationalVersion("${version}+${commit}")]`,
+    `[assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]`,
+    "static class BuildInfo {",
+    `  public const string Version = "${version}";`,
+    `  public const string Commit = "${commit}";`,
+    "}",
     "",
   ].join("\n");
 }
 
-/** 源码里已经写了的程序集属性名（[assembly: AssemblyTitle(…)] → "AssemblyTitle"）。参数是源码的内容。 */
-export function declaredAssemblyAttributes(texts: readonly string[]): Set<string> {
-  return new Set(texts.flatMap((s) => [...s.matchAll(/\[assembly:\s*(?:System\.Reflection\.)?(Assembly\w+?)(?:Attribute)?\s*\(/g)].map((m) => m[1] as string)));
-}
-
-export interface PreparedCsharp {
-  /** odjob.cs：ODJOB_SOURCE 原样写出来的。 */
-  odjobCs: string;
-  /** 托盘的源码（含生成的 AssemblyInfo.g.cs）；没有托盘源码时为空。 */
-  traySources: string[];
-  /** 提醒（托盘源码自己写了版本号这类）。 */
-  warnings: string[];
+export interface TrayBuild {
+  exe: string;
+  ico: string;
+  /** build.sh 的全部输出（stdout 加 stderr）。 */
+  output: string;
 }
 
 /**
- * 把要编的 C# 源码准备到 outDir：odjob.cs（ODJOB_SOURCE 原样）、托盘的 AssemblyInfo.g.cs（源码写过的属性不生成）。
- * build.ts（mcs）和 build-windows.ps1（Add-Type，经 emit-csharp.ts）用同一份，两条路编的是一样的源码。
+ * 在 Linux 上编托盘：bash <trayDir>/build.sh --out <outDir> --version <版本> --commit <commit>（经工具链环境，mono 要它）。
+ * 失败时抛错，错误里带 build.sh 的输出末尾（mcs 的报错在 stdout，build.sh 自己的报错在 stderr，两边都带）。
  */
-export function prepareCsharp(o: { outDir: string; trayDir: string; odjobSource: string; version: string; commit: string }): PreparedCsharp {
-  const odjobCs = join(o.outDir, "odjob.cs");
-  writeFileSync(odjobCs, o.odjobSource, "utf8");
-  const sources = existsSync(o.trayDir) ? traySources(o.trayDir) : [];
-  if (sources.length === 0) return { odjobCs, traySources: [], warnings: [] };
-  const declared = declaredAssemblyAttributes(sources.map((s) => readFileSync(s, "utf8")));
-  const info = join(o.outDir, "AssemblyInfo.g.cs");
-  writeFileSync(info, trayAssemblyInfo(o.version, o.commit, declared), "utf8");
-  const selfVersioned = ["AssemblyVersion", "AssemblyFileVersion", "AssemblyInformationalVersion"].filter((a) => declared.has(a));
-  const warnings = selfVersioned.length > 0 ? [`托盘源码里自己写了 ${selfVersioned.join("、")}，没有生成：版本号要和 S/version.ts 的 VERSION（${o.version}）一致`] : [];
-  return { odjobCs, traySources: [...sources, info], warnings };
+export async function buildTrayWithScript(o: { envSh: string; trayDir: string; outDir: string; version: string; commit: string }): Promise<TrayBuild> {
+  const script = join(o.trayDir, "build.sh");
+  const r = await runInToolchain(o.envSh, "bash", [script, "--out", o.outDir, "--version", o.version, "--commit", o.commit], { allowFail: true });
+  const output = combinedOutput(r);
+  if (r.code !== 0 || r.signal !== null) {
+    throw new Error(`编托盘失败（${script} 退出码 ${r.code ?? r.signal}）：\n${tailLines(output, 40)}`);
+  }
+  return { exe: join(o.outDir, "OpenDots.exe"), ico: join(o.outDir, "OpenDots.ico"), output };
+}
+
+function combinedOutput(r: RunResult): string {
+  return [r.stdout.trim(), r.stderr.trim()].filter((s) => s !== "").join("\n");
+}
+
+function tailLines(s: string, n: number): string {
+  return s
+    .split("\n")
+    .slice(-n)
+    .map((l) => `    ${l}`)
+    .join("\n");
 }
