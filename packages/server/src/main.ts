@@ -6,61 +6,87 @@
 // 里程碑 5（m5-spec 10.3 第 8 步）：一个进程里可以先后跑多个服务（runtime/service-loop.ts）：搬家后在同一个进程里用新目录重启，
 // 端口不变，日志文件、崩溃日志跟着换到新目录。口令模式下启动后先锁定，在网页上解锁（m5-spec 9.9）。
 // 里程碑 6（m6-spec 4.5）：控制通道最先建好，所以 control/early.ts 必须是第一个 import（它在别的模块的顶层代码之前跑）。
-import "./control/early.ts";
+// 托盘起服务时带 --control-stdio：stdout 只走协议（hello 之后是 state、ack、open.url……，退出前 fatal 或 bye），console 改走 stderr，
+// stdin 读托盘的消息（读到结束就正常关闭）；不读 p 回车、不自动打印配对链接。不带这个参数时一切照旧（不变量 12），
+// 唯一的例外是端口被占改成只打印原因、不打调用栈。
+import { earlyControl } from "./control/early.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
+import type { ControlByeReason } from "@opendots/contracts";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
+import { ControlChannel, type ControlLog } from "./control/channel.ts";
+import { badEnvFailure, fatalExitCode, startupFailure, type StartupFailure } from "./control/fatal.ts";
+import { registerServiceHandlers } from "./control/handlers.ts";
+import { readControlState, StateReporter, watchService } from "./control/state.ts";
 import { layout } from "./runtime/layout.ts";
 import { resolvePaths } from "./runtime/basics.ts";
-import { defaultMasterKeyFile, MASTER_KEY_ENV, masterKeyConfigDir, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
-import { KeyPlacementConflict } from "./runtime/data-dir/keys.ts";
-import { DataDirStartupError, type DataDirSource } from "./runtime/data-dir/location.ts";
+import { defaultMasterKeyFile, MASTER_KEY_ENV, masterKeyConfigDir } from "./runtime/master-key.ts";
+import type { DataDirSource } from "./runtime/data-dir/location.ts";
 import { nextRoundSource, resolveStartupDataDir } from "./runtime/data-dir/startup.ts";
 import { installCrashHandlers } from "./runtime/crash-log.ts";
 import { createFileLogger, type FileLogger } from "./runtime/file-logger.ts";
-import { InstanceLockedError } from "./runtime/instance-lock.ts";
-import { StartupCheckError } from "./runtime/self-check.ts";
 import { runServiceLoop } from "./runtime/service-loop.ts";
-import { VaultStateError } from "./secrets/errors.ts";
 
 const DEFAULT_PORT = 7787;
 
-function portFromEnv(): number {
+/** OPENDOTS_PORT；不是有效的端口时返回 bad_env 的失败（退出码 2）。 */
+function portFromEnv(): number | StartupFailure {
   const raw = process.env.OPENDOTS_PORT;
   if (!raw) return DEFAULT_PORT;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0 || n > 65535) {
-    console.error(`OPENDOTS_PORT 不是有效的端口：${raw}`);
-    process.exit(2);
-  }
+  if (!Number.isInteger(n) || n < 0 || n > 65535) return badEnvFailure(raw);
   return n;
-}
-
-/** 已知的启动失败（数据目录被占用、自检没通过、主密钥冲突或不见了、主密钥编号对不上）：只打印原因，不打印调用栈。 */
-function startupFailure(e: unknown): string | null {
-  if (e instanceof InstanceLockedError || e instanceof StartupCheckError || e instanceof MasterKeyConflictError || e instanceof MasterKeyMissingError) return e.message;
-  if (e instanceof DataDirStartupError || e instanceof KeyPlacementConflict) return e.message;
-  if (e instanceof VaultStateError) return e.message;
-  if (e instanceof Error && e.name === "VaultKeyMismatchError") return e.message;
-  return null;
 }
 
 let appRef: OpenDots | null = null;
 // 晚绑定：服务建好之后才有密钥库；锁定时没有任何密钥值，原样返回。
 const redact = (t: string) => (appRef ? appRef.vault.redactText(t) : t);
 
+// ---------- 退出（m6-spec 4.5）：控制模式下先发 fatal 或 bye，等它送达再退出（POSIX 上写管道是异步的，直接 exit 会丢） ----------
+
+/** 控制通道（带 --control-stdio 时，下面建）；不带时为 null。 */
+let control: ControlChannel | null = null;
+/** 控制通道的 state（带 --control-stdio 时）。 */
+let reporter: StateReporter | null = null;
+/** 第一次要求关闭的原因（控制模式下 bye 带它）。 */
+let byeReason: ControlByeReason | null = null;
+
+/** 已知的启动失败：控制模式下发 fatal {code, message}，等送达，再以 1（bad_env 是 2）退出。原因由调用方打到终端。 */
+async function exitWithFatal(f: StartupFailure): Promise<never> {
+  reporter?.stop();
+  if (control) await control.finish({ t: "fatal", code: f.code, message: f.message });
+  else if (earlyControl) {
+    earlyControl.send({ t: "fatal", code: f.code, message: f.message });
+    await earlyControl.flush();
+  }
+  process.exit(fatalExitCode(f.code));
+}
+
+/** 正常关闭（或关闭时出错）以后：控制模式下发 bye {reason}，等送达再退出。 */
+async function exitWithBye(code: number): Promise<never> {
+  reporter?.stop();
+  if (control) await control.finish({ t: "bye", reason: byeReason ?? "exit" });
+  process.exit(code);
+}
+
+/** 顶层定数据目录时的已知失败：只打印原因（不打调用栈），控制模式下发 fatal。不认识的照旧抛出去。 */
+async function failStartup(e: unknown): Promise<never> {
+  const known = startupFailure(e);
+  if (!known) throw e;
+  console.error(`OpenDots 没有启动：${known.message}`);
+  return exitWithFatal(known);
+}
+
 // 数据目录（m5-spec 10.1，E2）：先按搬家记录补完或回滚没做完的搬家，再按 OPENDOTS_DATA_DIR → 指针 → 默认定下来，
 // 确认能在上面启动（没有 MOVED-TO.json、RELOCATING.json）。日志还没地方写：只打到终端。
+// 控制模式下失败时先发 fatal、等它送达（要等，所以是顶层 await）。
 const configDir = masterKeyConfigDir();
-const initial = (() => {
+const initial = await (async () => {
   try {
     return resolveStartupDataDir({ env: process.env, home: homedir(), configDir, log: (msg, extra) => console.log(msg, extra ?? "") });
   } catch (e) {
-    const known = startupFailure(e);
-    if (!known) throw e;
-    console.error(`OpenDots 没有启动：${known}`);
-    process.exit(1);
+    return failStartup(e);
   }
 })();
 const initialDataDir = initial.dataDir;
@@ -88,32 +114,86 @@ function useLogsDir(dir: string): void {
 /** 启动失败已经写进日志文件了（服务关掉之前写的），外面不再写一遍。 */
 let startupFailureLogged = false;
 
-// 关闭信号：第一次正常关闭，再按一次强制退出。在启动之前就装上，启动途中按 Ctrl-C 也能收干净。
+// 关闭：信号（Ctrl-C、SIGTERM、关终端窗口的 SIGHUP）、托盘的 shutdown、stdin 读到结束、服务自己要退出，都走 beginShutdown，只关一次。
+// 在启动之前就装上，启动途中按 Ctrl-C、托盘要关也能收干净。
 let resolveShutdown!: (signal: string) => void;
 const shutdown = new Promise<string>((r) => (resolveShutdown = r));
 let shuttingDown = false;
+/** 开始正常关闭；已经在关闭了返回 false（不重复关）。设关闭标记：之后 state.phase 报 stopping（m6-spec 4.8）。 */
+function beginShutdown(reason: ControlByeReason, label: string): boolean {
+  if (shuttingDown) return false;
+  shuttingDown = true;
+  byeReason = reason;
+  resolveShutdown(label);
+  reporter?.poke();
+  return true;
+}
 function onSignal(signal: string): void {
   if (shuttingDown) {
+    // SIGHUP（关终端窗口）只关一次，第二次不强退（m6-spec 4.5）；Ctrl-C、SIGTERM 照旧：再来一次强制退出
+    if (signal === "SIGHUP") {
+      fileLog.info("又收到 SIGHUP，已经在关闭了");
+      return;
+    }
     console.log("强制退出。");
     process.exit(1);
   }
-  shuttingDown = true;
   console.log(`收到 ${signal}，正在关闭（再按一次 Ctrl-C 强制退出）……`);
   fileLog.info(`收到 ${signal}，正在关闭`);
-  resolveShutdown(signal);
+  beginShutdown("signal", signal);
 }
 process.on("SIGINT", () => onSignal("SIGINT"));
 process.on("SIGTERM", () => onSignal("SIGTERM"));
+process.on("SIGHUP", () => onSignal("SIGHUP"));
+
+// ---------- 控制通道（带 --control-stdio 时，m6-spec 4.5、4.8、5.3） ----------
+
+/** 通道的日志：写日志文件，同时打到 stderr（console 已经改走 stderr）。日志跟着这一轮的数据目录走，所以每次现取。 */
+const controlLog: ControlLog = {
+  info: (msg, extra) => logger.info(msg, extra),
+  warn: (msg, extra) => logger.warn(msg, extra),
+  error: (msg, extra) => logger.error(msg, extra),
+};
+/** 这一轮服务的订阅（关口、总线），换一轮时取消。 */
+let unwatch: (() => void) | null = null;
+if (earlyControl) {
+  const ch = new ControlChannel(earlyControl, { log: () => controlLog });
+  control = ch;
+  ch.on("shutdown", (m) => {
+    if (beginShutdown("tray", `托盘要求关闭（${m.reason}）`)) {
+      console.log(`托盘要求关闭（${m.reason}），正在关闭……`);
+      fileLog.info("托盘要求关闭", { reason: m.reason });
+    } else fileLog.info("托盘又要求关闭，已经在关闭了", { reason: m.reason });
+  });
+  // 托盘没了（被杀、崩了）：stdin 读到结束，或者写 stdout 时 EPIPE。照收到关闭请求一样正常关掉，不留孤儿进程
+  ch.onEnd((cause) => {
+    if (beginShutdown("eof", "托盘没了")) {
+      console.log("托盘没了（stdin 读到结束），正在关闭……");
+      fileLog.info("托盘没了，正在关闭", { cause });
+    }
+  });
+  registerServiceHandlers(ch, { app: () => appRef, log: controlLog });
+  reporter = new StateReporter({
+    read: (previous) => readControlState({ app: appRef, closing: shuttingDown, version: VERSION, previous }),
+    send: (state) => ch.send({ t: "state", ...state }),
+  });
+  ch.start(process.stdin);
+}
 
 async function main(): Promise<void> {
   const port = portFromEnv();
+  if (typeof port !== "number") {
+    // 和以前一样只打这一行（不带"OpenDots 没有启动："），退出码 2
+    console.error(port.message);
+    return exitWithFatal(port);
+  }
   // 网页目录问 layout（m6-spec 4.1）：开发时是 packages/web/dist，打包后是 app/web。
   const webDist = layout().webDir;
   const staticDir = existsSync(webDist) ? webDist : null;
 
-  // 配对链接只打印在终端里，不写进日志（7.4）。
+  // 配对链接只打印在终端里，不写进日志（7.4）。控制模式下不打印（配对码不进 stderr，m6-spec 4.5）。
   const printPairing = () => {
-    if (!appRef?.pairing) return;
+    if (!appRef?.pairing || control) return;
     console.log(`\n配对链接（5 分钟内有效，只能用一次）：\n  ${appRef.pairing.issue()}\n`);
   };
   let stdinHooked = false;
@@ -141,17 +221,22 @@ async function main(): Promise<void> {
           source: currentSource,
           masterKeyFileFor: (dir) => defaultMasterKeyFile(dir),
           masterKeyFromEnv: !!process.env[MASTER_KEY_ENV],
-          // confirm_move 选"不是"、搬家出了收拾不了的意外：照收到信号一样关掉服务退出
+          // confirm_move 选"不是"、搬家出了收拾不了的意外：照收到信号一样关掉服务退出（控制模式下 bye 的 reason 是 exit）
           requestExit: (reason) => {
-            if (shuttingDown) return;
-            shuttingDown = true;
+            if (!beginShutdown("exit", reason)) return;
             console.log(`${reason}，正在关闭……`);
             fileLog.info("退出", { reason });
-            resolveShutdown(reason);
           },
         },
       });
       appRef = app;
+      // 同进程重启（搬家、搬家失败原地重启）：控制通道不跟着重建，换订阅、重发 state（新一轮从 starting 开始）
+      if (reporter) {
+        unwatch?.();
+        const r = reporter;
+        unwatch = watchService(app, () => r.poke());
+        r.poke();
+      }
       return app;
     },
     onStarted: (app, round) => {
@@ -162,6 +247,12 @@ async function main(): Promise<void> {
       console.log(`主密钥文件：${app.paths.masterKeyFile}`);
       if (app.gate() === "locked") console.log("已锁定，请在网页上输入口令。");
       if (!staticDir) console.log("还没有构建网页：先运行 pnpm build:web。");
+      // 第一轮启动以后才开始发 state：之前的已知失败只发 fatal（stdout 上 hello 之后没有别的，场景 166）
+      reporter?.arm();
+      reporter?.poke();
+      // 控制模式下：不自动打印配对链接（配对码不进 stderr 和日志），stdin 是协议，不读 p 回车（m6-spec 4.5）。
+      // TODO(C3)：托盘要的时候经协议给不带码的配对页地址（第 5.6 节）。
+      if (control) return;
       // 还没有配对过的，启动时直接给一个。
       if (app.webSessions.activeCount(app.clock.now()) === 0) printPairing();
       if (process.stdin.isTTY && !stdinHooked) {
@@ -181,17 +272,25 @@ async function main(): Promise<void> {
     onRestart: (req) => console.log(`正在重启（${req.reason}）……`),
     onAfterStopError: (e) => fileLog.warn("重启前的收尾出错", { error: e }),
   });
-  process.exit(0);
+  unwatch?.();
+  await exitWithBye(0);
 }
 
-main().catch((e: unknown) => {
+main().catch(async (e: unknown) => {
   if (shuttingDown) {
     console.error("关闭时出错：", e);
-    process.exit(1);
+    // 关闭是要求过的：控制模式下照样说一声 bye（退出码 1，托盘看 stderr 的最后几行）
+    await exitWithBye(1);
   }
   const known = startupFailure(e);
   if (!startupFailureLogged) fileLog.error("启动失败", { error: e });
-  if (known) console.error(`OpenDots 没有启动：${known}`);
-  else console.error("OpenDots 启动失败：", e);
+  if (known) {
+    console.error(`OpenDots 没有启动：${known.message}`);
+    await exitWithFatal(known);
+  }
+  console.error("OpenDots 启动失败：", e);
+  // 不认识的失败：没有 fatal（code 只有表里那几种），托盘看退出码和 stderr 的最后几行
+  reporter?.stop();
+  if (earlyControl) await earlyControl.flush();
   process.exit(1);
 });

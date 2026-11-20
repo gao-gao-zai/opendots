@@ -163,6 +163,8 @@ export class DataDirService {
   /** 这次启动在 prepareOnOpen 里放到新位置的主密钥（复制来的目录选"不是，退出"时删掉，审查 E2-PR-4）。 */
   private keyPlaced: { from: string; to: string } | null = null;
   private readonly sizeCache = new Map<string, { at: number; sizes: DataDirSizes }>();
+  /** 搬家标记（m6-spec 4.8）：网页搬家调 quiesce() 之前设上，之后不清（这个服务对象只会停下；新一轮的服务从 false 开始）。 */
+  private movingFlag = false;
 
   private readonly deps: DataDirServiceDeps;
 
@@ -182,6 +184,11 @@ export class DataDirService {
   /** 这一次启动是怎么回事（测试、日志用）。 */
   get openKind(): OpenKind["kind"] {
     return this.kind.kind;
+  }
+
+  /** 搬家标记：控制通道据此把 quiesce() 以后的 state.phase 报成 moving（不然是 stopping）。 */
+  get moving(): boolean {
+    return this.movingFlag;
   }
 
   attach(link: DataDirAppLink): void {
@@ -525,7 +532,11 @@ export class DataDirService {
       platform,
       now: () => clock.now(),
       db: db.raw,
-      quiesce: () => app.quiesce(),
+      // 搬家标记要在 quiesce() 之前设上：quiesce() 一开始关口就变成 maintenance，控制通道这时就要报 moving（m6-spec 4.8）
+      quiesce: () => {
+        this.movingFlag = true;
+        return app.quiesce();
+      },
       worktrees: () => this.activeWorktrees(from).map((w) => w.path),
       gitStatus: async (wt) => {
         try {

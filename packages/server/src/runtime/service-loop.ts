@@ -2,7 +2,8 @@
 // main.ts 的循环（m5-spec 10.3 第 8 步）：一个进程里先后跑多个服务。每一轮建一个服务、启动，等三件事之一：
 // - 关闭信号（Ctrl-C、SIGTERM）：正常关闭，结束循环；
 // - 服务请求同进程重启（搬家、搬家失败后在原地重启）：关掉旧服务（HTTP、日志、数据库、实例锁），做 afterStop（E2 复制 logs/），
-//   再用新的数据目录（和交过来的主密钥）建下一个，端口不变；
+//   再用新的数据目录（和交过来的主密钥）建下一个，端口不变；关旧服务、做 afterStop 的空档里来了关闭信号（托盘发 shutdown 之类），
+//   就不开下一轮，直接结束（m6-spec 4.8：托盘看到的是 moving → stopping → bye，不是再起一遍才关）；
 // - 启动的第 6 步失败（口令模式解锁之后在后台做的）：尽量收干净，抛出去，main.ts 以非零退出码退出。
 // 拆成单独的模块是为了能测：main.ts 一加载就跑，没法直接测。
 import type { RestartRequest } from "../app.ts";
@@ -65,6 +66,11 @@ const NEVER = new Promise<never>(() => {});
 
 export async function runServiceLoop<S extends LoopService>(deps: ServiceLoopDeps<S>): Promise<LoopOutcome> {
   const stopTimeout = deps.stopTimeoutMs ?? 10_000;
+  // 关闭信号来了没有（同步可查：重启的空档里要看一眼）
+  const asked: { signal: string | null } = { signal: null };
+  void deps.shutdown.then((signal) => {
+    asked.signal = signal;
+  });
   let next: LoopRound = { round: 0, ...deps.initial, unlockedKey: null, reason: "start" };
   for (;;) {
     const round = next;
@@ -119,6 +125,11 @@ export async function runServiceLoop<S extends LoopService>(deps: ServiceLoopDep
       } catch (e) {
         deps.onAfterStopError?.(e);
       }
+    }
+    // 重启的空档里要关了：不开下一轮（旧服务已经关掉了），交过来的主密钥没人用了，清零
+    if (asked.signal !== null) {
+      req.unlockedKey?.fill(0);
+      return { kind: "shutdown", signal: asked.signal };
     }
     deps.onRestart?.(req);
     next = {

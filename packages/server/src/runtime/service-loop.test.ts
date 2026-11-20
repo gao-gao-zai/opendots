@@ -113,6 +113,54 @@ describe("runServiceLoop", () => {
     expect(services.map((s) => s.stopped)).toEqual([1, 1, 1]);
   });
 
+  it("重启的空档里（关旧服务、做 afterStop 的时候）来了关闭信号：不开下一轮，直接返回 shutdown；交过来的主密钥清零", async () => {
+    for (const during of ["stop", "afterStop"] as const) {
+      const log: string[] = [];
+      const services: FakeService[] = [];
+      const shutdown = deferred<string>();
+      const restarts: string[] = [];
+      const done = runServiceLoop<FakeService>({
+        initial: { dataDir: "/a", masterKeyFile: "/k/a" },
+        masterKeyFileFor: (d) => `/k${d}`,
+        shutdown: shutdown.promise,
+        create: (round) => {
+          const s = new FakeService(round, log);
+          services.push(s);
+          return s;
+        },
+        onStarted: (s) => log.push(`started ${s.round.round}`),
+        onRestart: (r) => restarts.push(r.reason),
+      });
+      await until(() => log.includes("started 0"));
+      const s0 = services[0]!;
+      if (during === "stop") {
+        // 旧服务关到一半，托盘发了 shutdown
+        const stop = s0.stop.bind(s0);
+        s0.stop = async () => {
+          shutdown.resolve("tray");
+          await stop();
+        };
+      }
+      const key = Buffer.alloc(32, 7);
+      s0.resolveRestart({
+        dataDir: "/b",
+        masterKeyFile: null,
+        unlockedKey: key,
+        reason: "data_dir_move",
+        afterStop: async () => {
+          log.push("afterStop");
+          if (during === "afterStop") shutdown.resolve("tray");
+        },
+      });
+      expect(await done, during).toEqual({ kind: "shutdown", signal: "tray" });
+      expect(services, during).toHaveLength(1);
+      expect(log, during).toEqual(["start 0", "started 0", "stop 0", "afterStop"]);
+      expect(restarts, during).toEqual([]);
+      expect(key.every((b) => b === 0), during).toBe(true);
+      expect(s0.stopped, during).toBe(1);
+    }
+  });
+
   it("afterStop 出错：交给 onAfterStopError，照样重启", async () => {
     const log: string[] = [];
     const services: FakeService[] = [];

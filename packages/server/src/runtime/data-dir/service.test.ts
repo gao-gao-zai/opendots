@@ -287,6 +287,28 @@ describe("网页搬家（10.2、10.3）", { timeout: 30_000 }, () => {
     expect(seen[0]!.totalBytes).toBeGreaterThanOrEqual(4096);
   });
 
+  it("搬家标记（m6-spec 4.8）：关口离开 open 时已经设上（在 quiesce() 之前）；新一轮的服务从 false 开始", async () => {
+    const e = env();
+    const A = join(e.root, "a");
+    const B = join(e.root, "b");
+    const a = makeApp(e, A);
+    await a.start();
+    expect(a.moving()).toBe(false);
+    // 关口一变（quiesce() 一开始就设成 maintenance）就看标记
+    const atGateChange: boolean[] = [];
+    a.gateControl.subscribe(() => atGateChange.push(a.moving()));
+    const cookie = await pair(a);
+    const r = await call(a, "POST", "/api/v1/data-dir/relocate", { cookie, body: { target: B, acceptWarnings: [] } });
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    await a.dataDirService.relocationSettled();
+    const req = await a.restartRequested;
+    expect(atGateChange[0]).toBe(true);
+    expect(a.moving()).toBe(true);
+    const b = await restartInto(e, a, req);
+    expect(a.moving()).toBe(true);
+    expect(b.moving()).toBe(false);
+  });
+
   it("切换以后出了收拾不了的意外：阶段是 exiting（不是 failed），请求退出，不原地重启", async () => {
     const e = env();
     const A = join(e.root, "a");
