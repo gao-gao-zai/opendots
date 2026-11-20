@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.5，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.6，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -11,6 +11,13 @@ v0.5，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
 - v0.5（2026-11-21）：实现中集成者补的空缺，没改任何已确认的决定。
   - 第 4.7 节第 6 点补三句，C2 实现时定的：令牌的操作算"你"；暂停期间开新会话，Dot 照旧暂停；`dot.retry` 照常执行。
   - 控制通道补托盘菜单"登录时启动"要用的 `autostart.set`、`autostart.status`，和交接 `first-run.json` 用的 `hello.firstRun`（第 5.3 节的表、第 6.3 节、第 6.4 节）：原来菜单的显示和点击、安装程序勾选框的值，都没有消息能传。
+- v0.6（2026-11-21）：D2 块对抗审查后集成者补的空缺，没改任何已确认的决定。
+  - 6.1 和不变量 8 的"`--autostart` 启动时不改 Run 键"写清是"程序不自动改"：你在这次运行里自己点开关照做。原文照字面读，连你点菜单都不该写，可 6.3 没说这时菜单变灰，而自启又是最常见的启动方式。
+  - 6.2：`targetExists` 查不了的路径（网络共享、网络盘）按"在"报。原来报"不在"，服务会判成 `moved` 自动改写或删掉另一份还在的拷贝的自启。
+  - 6.4：服务收到 `hello.firstRun` 就在早期控制通道上处理，不等自检；fatal 退出前先等它做完。原来没装 git 的第一次启动，托盘点"退出"以后勾选框的值就丢了。
+  - 5.7：托盘每次起服务前从注册表补上最新的 PATH，装完 Git 点"重试"才找得到。
+  - 5.8：通知的标题、正文去掉控制字符。正文以 U+0000 开头时，气泡会被系统当成"收掉"。
+  - 7.2：第一次安装时另一份 OpenDots 在跑，先问你要不要退出它。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -452,6 +459,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
 - **退出：** 托盘发 `shutdown {reason: "user"}`，图标变灰"正在退出"。服务照正常关闭的做法停下 Agent、写完事件（`stop()`），发 `bye` 后退出。30 秒没退出按 5.2 强制结束。
 - **退出前提醒：** 有正在跑的 Agent 时先问"有 N 个 Agent 正在跑，退出会停下它们，下次启动接着跑。退出吗？"，服务在 `state` 里带 `runningAgents` 供托盘判断。注销、升级时不问。
 - **自检没过：** 典型是没装 git 或低于 2.38（S/runtime/self-check.ts:4）。弹窗写"OpenDots 需要 Git for Windows 2.38 以上"，带下载地址 `https://git-scm.com/download/win`，按钮"重试""退出"。
+- **装完再重试（v0.6 补）：** 托盘的环境变量是它启动时那一份，node 照样继承，所以装完 Git 点"重试"，PATH 里还是没有 git。托盘每次起服务前，只读地打开系统（`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`）和你（`HKCU\Environment`）的 `Path`，展开以后把当前 PATH 里没有的项追加到后面（不分大小写、不看末尾的 `\`），当前的项和顺序不动；读不了或者超长就照原样起，记 tray.log。效果和新开一个终端一样。
 
 ### 5.8 系统通知（已确认，见第 14 节第 7 题）
 
@@ -459,7 +467,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - **谁判断：** 服务。网页通知器里的分类函数（W/lib/notifier.ts 的 `candidateOf`、`shownOf` 和用到的文字）搬到 contracts 的纯函数里，网页和服务共用一份，分类开关照旧用 `settings.notify`（C/settings.ts:260），所有地方一致。
 - **什么时候发给托盘：** 事件提交以后（不是回放）、分类开关开着、而且此刻没有任何网页会话的事件流连着（S/http/sse.ts 按认证方式数在线连接）。网页开着时由网页弹，托盘不弹，不会弹两次。连着但标签页被浏览器休眠了的情况分不出来，这时两边都可能不弹，照实写。
-- **内容：** 同网页（标题"种类 · Dot 名"，正文一行 ≤120 字；开了"只显示种类"就不带正文）。点气泡照"打开 OpenDots"处理，跳到对应页面（服务在 `open.url` 里带上路径）。
+- **内容：** 同网页（标题"种类 · Dot 名"，正文一行 ≤120 字；开了"只显示种类"就不带正文）。控制字符（U+0000～U+001F、U+007F～U+009F）换成空格（v0.6 补）：contracts 的共用函数里去一次，托盘的气泡再去一次。正文以 U+0000 开头时，系统收到的是空正文，等于"收掉气泡"。点气泡照"打开 OpenDots"处理，跳到对应页面（服务在 `open.url` 里带上路径）。
 - **限制，照实写：** 同一时刻只显示一条，新的顶掉旧的；Win10 上会留在通知中心，Win11 上超时后不进通知中心；没有按钮；你开了"专注"就不显示（[通知区域](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)）。服务 10 秒内最多发 1 条，多的合成"还有 N 条，打开 OpenDots 查看"。
 - 锁定时（口令模式开机后）只发一条"OpenDots 已锁定：点这里解锁"（第 6.6 节）。
 
@@ -472,14 +480,16 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `OpenDots`，值 `"<安装目录>\OpenDots.exe" --autostart`（路径必须加引号）。不用管理员权限，任务管理器的"启动应用"里显示 OpenDots 和版本信息里的发布者，你能在那里关掉（[微软](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)）。
 - 不用启动文件夹的快捷方式（建 .lnk 要 COM，托盘里写更麻烦，效果一样）；不用任务计划程序（任务管理器里看不到，默认只在接交流电时启动、跑满 3 天就停，[Syncthing 文档](https://github.com/syncthing/docs/blob/f02059067d50cc30e29fc83f1c0e3636da29ed3b/users/autostart.rst#L100-L127)）；不做系统服务（D-84）。
 - 指向托盘，不指向 node.exe：指向 node 的话任务管理器里显示成 Node.js，还会弹控制台窗口。
-- 微软文档：命令行不超过 260 个字符，超了就拒绝写，并说明原因；从 Run 键启动的程序"should not write to the key during its execution"，所以 `--autostart` 启动时不改 Run 键（6.5）；系统不保证多快执行。
-- 注册表由托盘的 C# 写（`Microsoft.Win32.Registry`），不用 Node 拼 `reg.exe` 的参数。托盘只做四个固定动作，读写的只有这两个值，不接受任意的键名。
+- 微软文档：命令行不超过 260 个字符，超了就拒绝写，并说明原因；从 Run 键启动的程序"should not write to the key during its execution"，所以 `--autostart` 启动时程序不自动改 Run 键（6.4 的 `first-run.json`、6.5 的 `moved` 改指向都不做）；你在这次运行里自己在网页或托盘上点开关，照做（v0.6 写清）；系统不保证多快执行。
+- 注册表由托盘的 C# 写（`Microsoft.Win32.Registry`），不用 Node 拼 `reg.exe` 的参数。托盘只做四个固定动作，写的只有这两个值，不接受任意的键名（只读的另有深浅色主题和 5.7 的 PATH，v0.6 写清）。
 
 ### 6.2 状态由谁判断
 
 托盘原样报事实，服务判断（纯函数 `autostartStatus(facts)`，S/runtime/autostart.ts，表驱动单测）：
 
 - 服务发 `autostart.query`，托盘回 `autostart.facts {runValue, approved, selfCommand, targetExists}`：Run 里 `OpenDots` 的原文（没有为 null）、`StartupApproved\Run` 里同名值的十六进制（没有为 null）、按自己位置拼出的命令、Run 里那个 exe 在不在。
+- `targetExists` 只在确定不在时报 `false`，也就是本地盘符路径、文件不存在。查不了的一律报 `true`，宁可判成 `other_copy` 什么都不动、给你按钮（v0.6 补）：网络共享（`\\server\...`、`\\?\UNC\...`）、`\\.\...`、网络盘，不该为一个注册表值去连网络，也不能在界面线程上卡住。`\\?\C:\...` 去掉前缀按本地路径查。
+- 托盘读注册表出错时不回 `autostart.facts`，服务等 2 秒超时后当 `unsupported`，原因只在 tray.log 里。读不了 HKCU 的 Run 几乎不会发生，照实写。
 - `StartupApproved\Run` 的值是 12 字节：第一个 DWORD 是 02 或 06 表示启用，03 表示被你在任务管理器里关了，后 8 字节是关掉的时间；Run 里有、这里没有的算启用（[windowsir](http://windowsir.blogspot.com/2022/07/startupapprovedrun-pt-ii.html)）。全 0 也算启用（Electron 的认法，[browser_win.cc](https://github.com/electron/electron/blob/46980d7cb59add473650deabf13e0326ee2d2070/shell/browser/browser_win.cc#L226-L247)）。
 
 | 状态 | 条件 | 网页和托盘显示 |
@@ -515,6 +525,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
   - **怎么交接（v0.5 补）：**
     - **托盘：** 不是 `--autostart` 启动时，读 exe 同目录下的 `first-run.json`，读完先删。删不掉、内容不对时记 tray.log，这次不带，宁可不设，也不能每次启动都重放。删掉以后，把值放进每一代服务的 `hello.firstRun`，直到收到这一代服务的第一条 `autostart.status` 为止，第一代服务刚起来就崩了也不会丢。
     - **服务（E 块）：** 收到带 `firstRun` 的 hello，先 query，再照上面两条选动作、apply，然后推 `autostart.status`。这时不走 6.5 的 `moved` 改指向。`--autostart` 启动时托盘不读这个文件，留给下一次非自启的启动。
+    - **什么时候处理（v0.6 补）：** 收到 hello 就在早期控制通道上做（S/main.ts 里 `earlyControl` 那一段在自检、开库之前就挂好了），不等自检、数据目录、开库。服务要以 fatal 退出时（自检没过、数据目录有问题、实例锁被占），先等它推完 `autostart.status`，最多等 3 秒。这样没装 git 的第一次启动，你点"退出"去装 Git，勾选框的值也已经设好了。剩下会丢的只有：服务还没处理完托盘就退了（启动那一两秒里注销、点退出），照实写。
 - **压缩包版：** 默认关。
 
 ### 6.5 免安装版挪了位置
@@ -553,6 +564,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - 关掉 Inno 的 Restart Manager（`CloseApplications=no`）：它对控制台程序发 CTRL_C，对窗口程序发 WM_CLOSE，后台的 node 没有窗口，靠不住（[微软](https://learn.microsoft.com/en-us/windows/win32/rstmgr/guidelines-for-applications)）。Ollama 也关掉了它（ollama.iss:52-53）。
 - `PrepareToInstall` 里：
+  0. **第一次安装时另一份在跑（v0.6 补）：** `{app}\OpenDots.exe` 还不存在，但会话里已经有托盘（`CheckForMutexes('Local\OpenDots.Tray')`，单实例不分安装位置，5.4）。不处理的话，`--after-install` 会被单实例转给那一份，安装版不启动，`first-run.json` 留到你下次手动启动它。问你"另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？"：选"是"，取出新的 `OpenDots.exe` 到 `{tmp}` 跑 `--quit --wait 60`；选"否"或者静默安装，不动另一份，照常装完，告诉你这一份要等那一份退出以后再启动。
   1. `{app}\OpenDots.exe` 存在时跑 `OpenDots.exe --quit --wait 60`（5.4）。托盘照"注销"以外的正常退出走（`shutdown {reason: "upgrade"}`，不弹"有 Agent 在跑"的确认）。`--quit` 只管托盘和它起的服务。
   2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本照 S/process/windows.ts:78 的 `compileCommand` 用 `-EncodedCommand` 传，路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。
   3. 分两类处理：
@@ -797,7 +809,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 5. **退出先软后硬。** 托盘只经控制通道要求关闭，从不发信号；30 秒后才强制结束；stdin 读到 EOF 必定开始正常关闭；关闭只开始一次。注销、关机不在这条里：那时 node 收不到通知，按被强杀算，靠 `synchronous=FULL` 和下次启动的对账。
 6. **Claude Agent SDK 不进包。** 产物的模块清单里没有来自 `@anthropic-ai/claude-agent-sdk` 的模块，也没有它的特征串（不按包名字符串查，第 9.2 节）；只由附带的 npm 装到数据目录（D-39、D-83、D-115）。
 7. **打进包的东西都有来源和许可证。** Node 按钉住的哈希校验；打进去的每个包、安装程序和卸载程序本身（Inno）都有许可证原文，缺了构建失败；包里或同一个发布地点有对应源码和构建脚本。
-8. **你关掉的自启不改回去。** 程序只在你点"重新打开"时写 `StartupApproved`；`--autostart` 启动时不写 Run 键；注册表只碰 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的两个值。
+8. **你关掉的自启不改回去。** 程序只在你点"重新打开"时写 `StartupApproved`；`--autostart` 启动时程序不自动写 Run 键（你自己点开关照做）；注册表只写 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的两个值（只读的另有深浅色主题和 5.7 的 PATH）。
 9. **升级、卸载不碰你的数据，不打断你的终端。** 数据目录和配置目录不在安装目录里；安装程序和卸载程序不删、不改它们；只结束从安装目录启动、没退干净的服务进程（按路径前缀比，不按映像名、不用通配符）；不杀你终端里 Claude、Codex 开着的 `opendots-mcp`。
 10. **全局暂停可撤销、可重启、不会只做一半。** `platform.pause`、`platform.resume` 各是一个决策函数一次提交；`platform.resume` 只恢复因 `platform` 暂停的 Dot；暂停标记在读模型里，重启后不丢；暂停期间平台不自己开始新的 Agent 一轮、不启动信息搜集；暂停停不下的（Codex、dsh 正在跑的命令）照实写在横幅上。
 11. **通知不弹两次。** 有网页事件流连着时托盘不弹；回放不弹；分类和开关只有一份（contracts）。
