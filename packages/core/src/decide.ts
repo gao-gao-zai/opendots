@@ -64,6 +64,9 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "schedule.pause",
   "schedule.resume",
   "schedule.delete",
+  // 里程碑 6（m6-spec 4.7）：全局暂停、继续只有你能做（网页会话、托盘都是 actor=user）；外部程序令牌不能，Dot 不能。
+  "platform.pause",
+  "platform.resume",
 ]);
 
 /**

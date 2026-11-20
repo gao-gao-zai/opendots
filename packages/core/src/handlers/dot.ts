@@ -54,6 +54,8 @@ const AUTO_PAUSE_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
   // 里程碑 5（m5-spec 2.14、2.15）：外部大脑的额度用完、调了自带工具。A 块。
   account_limit: "大脑的额度用完了",
   builtin_tool: "大脑自带的工具被调用了",
+  // 里程碑 6（m6-spec 4.7）：全局暂停由 platform.pause 一次设好，不逐个发通知（不走 dot.pause）；这一项只是兜底。
+  platform: "平台暂停了所有工作",
 };
 
 /**

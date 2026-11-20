@@ -11,6 +11,7 @@ import { dotMailHandlers } from "./dotmail.ts";
 import { infoHandlers } from "./info.ts";
 import { ingestHandlers } from "./ingest.ts";
 import { memoryHandlers } from "./memory.ts";
+import { platformHandlers } from "./platform.ts";
 import { processHandlers } from "./process.ts";
 import { projectHandlers } from "./project.ts";
 import { reconcileHandlers } from "./reconcile.ts";
@@ -53,4 +54,6 @@ export const HANDLERS: HandlerMap = {
   ...apiTokenHandlers,
   ...vaultHandlers,
   ...dataDirHandlers,
+  // 里程碑 6（m6-spec 第 12 节"文件冲突"）：全局暂停先放占位，C 块填 platform.ts。这个文件只有 S 块改。
+  ...platformHandlers,
 };

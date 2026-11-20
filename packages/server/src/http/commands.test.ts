@@ -50,6 +50,14 @@ describe("命令路由", () => {
     });
   });
 
+  it("全局暂停、继续（m6-spec 4.7）：via 固定成 web，网页冒充不了托盘", async () => {
+    const h = await makeHarness();
+    await h.request("POST", "/api/v1/platform/pause", { body: { commandId: "c-p1", via: "tray" } });
+    expect(h.sink.last).toMatchObject({ actor: "user", body: { type: "platform.pause", payload: { via: "web" } } });
+    await h.request("POST", "/api/v1/platform/resume", { headers: { "Idempotency-Key": "c-p2" } });
+    expect(h.sink.last).toMatchObject({ actor: "user", body: { type: "platform.resume", payload: { via: "web" } } });
+  });
+
   it("路径参数按 URL 解码", async () => {
     const h = await makeHarness();
     await h.request("DELETE", `/api/v1/secrets/${encodeURIComponent("my key")}`, { headers: { "Idempotency-Key": "c-6" } });

@@ -52,7 +52,7 @@ export type Projection =
   | { kind: "secret"; name: string; deleted: boolean; ciphertext: string | null; nonce: string | null }
   /** 从读模型里删掉一个实体（只有 runtime.deleted，m4-spec 13.1）。 */
   | { kind: "delete"; collection: Collection; id: string }
-  /** 平台自己的状态（m5-spec 13.4 的 platform_state 表）：vault.updated、data_dir.updated。 */
+  /** 平台自己的状态（m5-spec 13.4 的 platform_state 表）：vault.updated、data_dir.updated；里程碑 6 的 platform.paused、platform.resumed。 */
   | { kind: "platform_state"; key: PlatformStateKey; value: PlatformState[PlatformStateKey] }
   /**
    * 数据目录搬了家（m5-spec 10.6、13.4）：读模型里存绝对路径的字段（contracts 的 ABS_PATH_REWRITE）从 from 换成 to。
@@ -121,6 +121,11 @@ export function projectionOf(e: EventBody): Projection {
       return { kind: "platform_state", key: "data_dir", value: e.payload };
     case "data_dir.moved":
       return { kind: "data_dir_moved", ...e.payload };
+    // 里程碑 6（m6-spec 4.7）：全局暂停的标记放 platform_state 的 paused 行，继续以后写 null（不删行）。
+    case "platform.paused":
+      return { kind: "platform_state", key: "paused", value: e.payload };
+    case "platform.resumed":
+      return { kind: "platform_state", key: "paused", value: null };
     default:
       return { kind: "none" };
   }

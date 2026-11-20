@@ -282,6 +282,8 @@ type StopBy = NonNullable<InfoTask["stopRequestedBy"]>;
 const STOPPED_MESSAGE: Record<StopBy, string> = {
   user: "用户停止了它",
   work_order: "它挂的任务单已经结束",
+  // 里程碑 6（m6-spec 4.7 第 3 点）：platform.pause 停下的（C 块接上）。
+  platform: "平台暂停了所有工作",
 };
 
 /**

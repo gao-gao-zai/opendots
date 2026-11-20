@@ -3,7 +3,7 @@
 import { z } from "zod";
 import * as En from "./entities.ts";
 import { Settings } from "./settings.ts";
-import { StreamKind } from "./enums.ts";
+import { PlatformPauseVia, StreamKind } from "./enums.ts";
 
 function ev<T extends string, P extends z.ZodType>(type: T, payload: P) {
   return z.object({ type: z.literal(type), payload });
@@ -53,6 +53,9 @@ export const EventBody = z.discriminatedUnion("type", [
   ev("data_dir.updated", En.DataDirState),
   /** 投影收到它时，把读模型里旧目录下的绝对路径换成新目录（server/src/store/path-rewrite.ts）。事件本身不改。 */
   ev("data_dir.moved", z.object({ moveId: z.string(), from: z.string(), to: z.string() })),
+  // ---- 里程碑 6（m6-spec 4.7）：全局暂停的标记，投影写进 platform_state 的 paused 行（暂停着是快照，继续以后是 null） ----
+  ev("platform.paused", En.PlatformPause),
+  ev("platform.resumed", z.object({ at: z.string(), by: PlatformPauseVia })),
   ev(
     "conflict_check.recorded",
     z.object({
@@ -150,6 +153,10 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
     case "data_dir.updated":
     case "data_dir.moved":
       return { kind: "system", id: "data_dir" };
+    // 里程碑 6（m6-spec 4.7）：全局暂停一个系统流。
+    case "platform.paused":
+    case "platform.resumed":
+      return { kind: "system", id: "platform" };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };
     case "agent_turn.updated":
