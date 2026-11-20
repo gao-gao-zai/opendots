@@ -22,6 +22,7 @@ import type { Draft } from "../draft.ts";
 import { brainNeedsHandover, dropStaleProfileDeliveries } from "./dot.ts";
 import { must, notify, oneLine, reject } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
+import { holdAutoResumeForPlatformPause } from "./platform.ts";
 
 type H = Pick<
   HandlerMap,
@@ -252,7 +253,7 @@ export const compactionHandlers: H = {
     });
     // context_full、error、running 回到 idle；paused 不论谁暂停的都保持（m3-spec 7.6）。
     const nextStatus = dot.status === "paused" ? "paused" : "idle";
-    const next = d.update("dots", dot.id, {
+    let next = d.update("dots", dot.id, {
       currentSessionId: sid,
       compacting: false,
       status: nextStatus,
@@ -260,11 +261,14 @@ export const compactionHandlers: H = {
       // 换成外部大脑（m5-spec 2.1）：旧的 API 模型留到接替做完（存记忆、摘要还要用它），这里清掉。
       ...(external ? { model: null } : {}),
     });
+    // 全局暂停期间做完（m6-spec 4.7）：本来从 context_full、error 回到 idle 的改成因 platform 暂停、不唤醒，继续时一起恢复。
+    // running 的是你单独继续的 Dot，照常回到 idle。
+    if ((dot.status === "context_full" || dot.status === "error") && holdAutoResumeForPlatformPause(d, dot, dot.status)) next = d.get("dots", dot.id)!;
     noteDotHealthChange(d, dot, next);
     // 新系统提示词里已经是 profileRev 那一版档案（m3-spec 6.3）。
     dropStaleProfileDeliveries(d, dot.id, p.newSession.profileRev);
     // 有排着的投递或者要接着做时唤醒；暂停的不唤醒（m3-spec 7.6、7.7）。
-    if (nextStatus !== "paused") {
+    if (next.status !== "paused") {
       const waiting = d.count("deliveries", { dotId: dot.id, status: "pending" }) > 0;
       if (waiting || c.resume) d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     }
@@ -392,7 +396,9 @@ function finishNativeCompaction(d: Draft, c: DotCompaction): void {
   if (!dot) return;
   // context_full、error 回到 idle；paused 保持（和 dot.session.compacted 一样，m3-spec 7.6）。
   const nextStatus = dot.status === "context_full" || dot.status === "error" ? "idle" : dot.status;
-  const next = d.update("dots", dot.id, { compacting: false, status: nextStatus, ...(nextStatus === "idle" && dot.status !== "idle" ? { errorMessage: null } : {}) });
+  let next = d.update("dots", dot.id, { compacting: false, status: nextStatus, ...(nextStatus === "idle" && dot.status !== "idle" ? { errorMessage: null } : {}) });
+  // 全局暂停期间做完（m6-spec 4.7）：同 dot.session.compacted，改成因 platform 暂停、不唤醒。
+  if ((dot.status === "context_full" || dot.status === "error") && holdAutoResumeForPlatformPause(d, dot, dot.status)) next = d.get("dots", dot.id)!;
   noteDotHealthChange(d, dot, next);
   // 有排着的投递或者要接着做时唤醒（补发跟着下一批一起送，m5-spec 3.9）；暂停的不唤醒。
   if (next.status !== "paused") {

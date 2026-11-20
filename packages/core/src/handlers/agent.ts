@@ -55,6 +55,7 @@ import {
   setAgent,
 } from "./helpers.ts";
 import { formatReport, stopAgent } from "./lifecycle.ts";
+import { markUserActedInPause, platformPaused } from "./platform.ts";
 import { fallbackCapabilities, needsStateDir, runtimeByName, runtimeOf, stateDirName, unusableReason } from "./runtime-records.ts";
 
 type H = Pick<
@@ -500,6 +501,8 @@ export const agentHandlers: H = {
     }
     const next = setAgent(d, a.id, patch);
     if (p.from === "user") {
+      // 全局暂停期间你直接发的照常送出（m6-spec 4.7 第 5 点）：记下这一次暂停的编号，排队判断放行一次。
+      markUserActedInPause(d, a.id);
       const how = { queue: "排队发送", steer: "插话", interrupt_then_send: "打断后发送" }[mode];
       userActedOnAgent(d, next, `你给 Agent「${oneLine(a.title, 120)}」发了消息（${how}）：\n${clip(p.text, 2000)}`);
     }
@@ -620,6 +623,8 @@ export const agentHandlers: H = {
         spawnApprovalRequestId: approvalId,
         createdBy: "user",
         createdViaTokenId: client?.tokenId ?? null,
+        // 全局暂停期间你新建的照常启动（m6-spec 4.7 第 5 点）：记下这一次暂停的编号，排队判断放行第一轮。
+        userActedInPause: platformPaused(d)?.pauseId ?? null,
         ...runtimeFields(plan, id),
       }),
     );

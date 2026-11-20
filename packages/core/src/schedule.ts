@@ -7,6 +7,7 @@ import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
 import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
+import { platformPaused, userActedInThisPause } from "./handlers/platform.ts";
 import { MERGE_ACTIVE, startMerge } from "./handlers/workspace.ts";
 
 type Blocker = NonNullable<Agent["queuedReason"]>;
@@ -62,12 +63,45 @@ function costBlocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   return null;
 }
 
+/**
+ * 全局暂停（m6-spec 4.7 第 5 点，platform_paused）：排队的 Agent 不启动，平台不给 Agent 发待发列表里的消息、不开新的一轮。
+ * 挡在决策函数里（和花费上限同一处），不挡在效果执行器：重放结果一样。
+ * 你在这一次暂停期间直接对它做的事（你发消息、你回答它的提问、你新建它）照常：处理那条命令时在 Agent 上记下暂停的编号
+ * （platform.ts 的 markUserActedInPause），这里只认编号相同的、而且还有你的东西要送的（hasUserWork），不比时间；
+ * 开了一轮就清掉（startAgents），之后 Dot 发的、平台自己续跑的（额度恢复、提问过期）照样等继续以后。
+ */
+function platformBlocker(d: Draft, a: Agent): Blocker | null {
+  const paused = platformPaused(d);
+  if (!paused || (userActedInThisPause(paused, a) && hasUserWork(d, a))) return null;
+  return "platform_paused";
+}
+
+/**
+ * 还有你的东西要送：你发的待发消息、你回答的待送答案、你建的 Agent 还没发的简报。记号在、但你的都已经插话送进去了的，
+ * 只剩 Dot 的不开新的一轮。
+ */
+function hasUserWork(d: Draft, a: Agent): boolean {
+  if (a.outbox.some((m) => m.from === "user")) return true;
+  if (a.pendingAnswerRequestIds.some((id) => d.get("requests", id)?.answeredBy === "user")) return true;
+  return a.pendingIntent === "start" && !a.briefSent && a.createdBy === "user";
+}
+
+/** 暂停期间凭你的操作放行了一次（开了一轮）：清掉记号（下一次还得是你再做点什么）。 */
+function consumePauseExemption(d: Draft, agentId: string): void {
+  if (!platformPaused(d)) return;
+  const a = d.get("agents", agentId);
+  if (a?.userActedInPause) setAgent(d, agentId, { userActedInPause: null });
+}
+
 function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
   const ws = d.get("workspaces", a.workspaceId);
   if (!ws || ws.status !== "ready") return "workspace_not_ready";
   // 只挡同一个条目的 Agent（m4-spec 2.4）：账号按 Agent 所在的条目算。
   if (accountLimited(d, accountIdFor(a.runtimeId))) return "account_limited";
+  // 全局暂停放在花费上限前面：两种都挡着时排队原因写暂停（你刚做的、管得最宽的那个），也省得求和。继续以后下一遍调度重新判断。
+  const platform = platformBlocker(d, a);
+  if (platform) return platform;
   const cost = costBlocker(d, a, memo);
   if (cost) return cost;
   if (freeSlots(d) <= 0) return "concurrency";
@@ -113,18 +147,24 @@ function startAgents(d: Draft): void {
     if (intent === "start" && !a.briefSent) startWithBrief(d, a.id);
     else if (intent === "limit_resume") beginTurn(d, a.id, "limit_resume", LIMIT_RESUME_TEXT);
     else beginTurn(d, a.id, a.outbox.length === 0 && a.pendingAnswerRequestIds.length > 0 ? "answer" : "message", null);
+    consumePauseExemption(d, a.id);
   }
 }
 
 /** 插话（4.9）：running 且进程在时，把 steer 方式的消息和待送答案合成一次 agent.steer。同一轮里每条只插一次。 */
 function steerAgents(d: Draft): void {
   const windowMs = d.settings().executor.steerMergeWindowMs;
+  // 全局暂停期间（m6-spec 4.7 第 5 点）只在你这一次暂停里直接对它做过事时插，而且只插你发的话、你回答的提问；
+  // 别的（Dot 暂停那一刻还在路上的工具调用发的）留在待发列表里，这一轮被打断以后随继续以后的新一轮发出，不插进正在被打断的这一轮。
+  const paused = platformPaused(d);
   for (const a of d.find("agents", { status: "running", sessionLoaded: true })) {
     if (!a.currentTurnId) continue;
     // 不能中途插话的（m4-spec 6.2）：消息在 agent.message.send 里已经改成排队，待送答案也等这一轮结束、随新一轮发出。
     if (a.capabilities.turns.steering === "none") continue;
-    const steerMsgs = a.outbox.filter((m) => m.mode === "steer");
-    if (steerMsgs.length === 0 && a.pendingAnswerRequestIds.length === 0) continue;
+    if (paused && !userActedInThisPause(paused, a)) continue;
+    const steerMsgs = a.outbox.filter((m) => m.mode === "steer" && (!paused || m.from === "user"));
+    const answerIds = paused ? a.pendingAnswerRequestIds.filter((id) => d.get("requests", id)?.answeredBy === "user") : a.pendingAnswerRequestIds;
+    if (steerMsgs.length === 0 && answerIds.length === 0) continue;
     const tried = new Set<string>();
     // 还在等合并窗口的插话：新的这条用同一个执行时间，执行器会把它们合成一次（4.4）。
     let pendingAt: string | null = null;
@@ -134,7 +174,7 @@ function steerAgents(d: Draft): void {
       if (rec.status === "pending" && rec.availableAt > d.now && (pendingAt === null || rec.availableAt < pendingAt)) pendingAt = rec.availableAt;
     }
     const msgs = steerMsgs.filter((m) => !tried.has(m.id));
-    const answers = a.pendingAnswerRequestIds.filter((id) => !tried.has(id)).map((id) => d.get("requests", id)).filter((r) => !!r && r.status === "answered");
+    const answers = answerIds.filter((id) => !tried.has(id)).map((id) => d.get("requests", id)).filter((r) => !!r && r.status === "answered");
     if (msgs.length === 0 && answers.length === 0) continue;
     const parts: string[] = [];
     for (const r of answers) {
@@ -151,6 +191,8 @@ function steerAgents(d: Draft): void {
       },
       { availableAt },
     );
+    // 插话不清记号：插话没送成（这一轮先结束了）的还留在待发列表里，这一轮结束后凭记号随新一轮发出；
+    // 送成了的从待发列表里拿掉，只剩 Dot 的时排队判断（hasUserWork）照样挡着。
   }
 }
 
@@ -173,8 +215,11 @@ function startMerges(d: Draft): void {
  * 这里只挡住，不暂停（决策函数里不知道 Dot 是不是正在跑一轮）；"暂停并通知你"由 server 那边补上，和挡住成对
  * （第三轮审查 core-cap-1；DotRuntime.noteInfoCost、proxy/spend.ts 的 SpendService）。
  * 同一遍里每个 Dot 只算一次：这一遍启动的任务还没有用量，不改变结果。没设上限的不求和；用到时才算。
+ * 全局暂停期间一个都不启动（m6-spec 4.7 第 3 点、不变量 10）：发起它的 Dot 多半暂停着，本来就跳过；你单独继续的 Dot、
+ * 暂停期间你新建的 Dot 登记的也一样排着，继续以后照常按先来先启动。
  */
 function startInfoTasks(d: Draft): void {
+  if (platformPaused(d)) return;
   const max = d.settings().info.maxConcurrent;
   let running = d.find("infoTasks", { status: "running" }).length;
   if (running >= max) return;
