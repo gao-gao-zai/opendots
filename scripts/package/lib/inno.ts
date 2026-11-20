@@ -9,7 +9,9 @@
 //   OdCommit   commit（40 位）
 //   OdStage    组装好的目录（Windows 路径），[Files] 的 Source 从这里取
 //   OdArch     x64
-// 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup.exe，.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
+//   OdIcon     托盘的图标 OpenDots.ico（Windows 路径，给 SetupIconFile）：D 块的 build.sh 用 tools/ResGen.cs 画的，和 exe 里嵌的是同一份。
+//              它不在 OdStage 里（2.1 的目录里没有它）；编不出托盘时不传，.iss 里用 #ifdef OdIcon。
+// 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup-win-x64.exe（3.2 第 8 步），.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
 import { runInToolchain, run, type RunResult } from "./exec.ts";
 
 export interface IsccOptions {
@@ -19,6 +21,8 @@ export interface IsccOptions {
   stage: string;
   version: string;
   commit: string;
+  /** 托盘的 OpenDots.ico；没有时不传 OdIcon。 */
+  icon?: string | null;
 }
 
 /** wine 里看本机路径：Z: 盘就是 /。 */
@@ -34,6 +38,7 @@ export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[]
     `/DOdCommit=${o.commit}`,
     `/DOdStage=${toWin(o.stage)}`,
     "/DOdArch=x64",
+    ...(o.icon ? [`/DOdIcon=${toWin(o.icon)}`] : []),
     `/O${toWin(o.outDir)}`,
     `/F${o.baseName}`,
     toWin(o.iss),

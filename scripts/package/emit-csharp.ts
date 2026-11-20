@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 给 build-windows.ps1 用：把要编的 C# 源码准备到一个目录（和 build.ts 用 mcs 编的是同一份，lib/csharp.ts 的 prepareCsharp）。
+// 给 build-windows.ps1 用：把 Windows 上要编的 C# 源码里由构建生成的那部分写到一个目录。
 //
-//   node scripts/package/emit-csharp.ts <输出目录> [--tray-dir <目录>]
+//   node scripts/package/emit-csharp.ts <输出目录>
 //
-// 写出 odjob.cs（S/process/odjob-source.ts 的 ODJOB_SOURCE 原样）、托盘的 AssemblyInfo.g.cs（版本号来自 S/version.ts），
-// 再写一个 tray-sources.txt：托盘要编的 .cs 的绝对路径，一行一个（没有托盘源码时是空文件）。提醒打到 stderr。
+// 写出：
+//   odjob.cs        S/process/odjob-source.ts 的 ODJOB_SOURCE 原样（和 build.ts 用 mcs 编的、服务现编的是同一份）
+//   BuildInfo.cs    托盘的程序集特性和版本号，和 native/windows/tray/build.sh 生成的逐字节一样（lib/csharp.ts 的 trayBuildInfoCs，
+//                   单测拿 build.sh 的原文对照）；版本号来自 S/version.ts，commit 取 HEAD 的前 12 位（build.sh 的默认值）
+//   buildinfo.json  {version, commit}：ps1 给 ResGen.exe 传 --version、--commit 用
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
-import { prepareCsharp } from "./lib/csharp.ts";
+import { trayBuildInfoCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
-const args = process.argv.slice(2);
-const out = args[0];
-const ti = args.indexOf("--tray-dir");
-const trayDir = ti >= 0 && args[ti + 1] !== undefined ? resolve(args[ti + 1] as string) : join(REPO, "native", "windows", "tray");
-if (out === undefined || out.startsWith("--")) {
-  console.error("用法：node scripts/package/emit-csharp.ts <输出目录> [--tray-dir <目录>]");
+const out = process.argv[2];
+if (out === undefined || out.startsWith("--") || process.argv.length > 3) {
+  console.error("用法：node scripts/package/emit-csharp.ts <输出目录>");
   process.exitCode = 2;
 } else {
   const outDir = resolve(out);
   mkdirSync(outDir, { recursive: true });
-  const commit = execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true }).trim();
-  const prep = prepareCsharp({ outDir, trayDir, odjobSource: ODJOB_SOURCE, version: VERSION, commit });
-  writeFileSync(join(outDir, "tray-sources.txt"), prep.traySources.map((s) => `${s}\n`).join(""), "utf8");
-  for (const w of prep.warnings) console.error(w);
-  console.log(`odjob.cs、tray-sources.txt（托盘 ${prep.traySources.length} 个文件）写在 ${outDir}`);
+  const commit = trayCommit(execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true }).trim());
+  writeOdjobSource(outDir, ODJOB_SOURCE);
+  writeFileSync(join(outDir, "BuildInfo.cs"), trayBuildInfoCs(VERSION, commit), "utf8");
+  writeFileSync(join(outDir, "buildinfo.json"), `${JSON.stringify({ version: VERSION, commit })}\n`, "utf8");
+  console.log(`odjob.cs、BuildInfo.cs、buildinfo.json 写在 ${outDir}（版本 ${VERSION}，commit ${commit}）`);
 }
