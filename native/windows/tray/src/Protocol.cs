@@ -123,7 +123,19 @@ public static class Protocol {
     string err = null;
     switch (m.T) {
       case "hello":
+        // 先只看 v：别的版本的服务可能改了 hello 的其余字段，严格校验的话托盘认不出"版本不一致"，一直停在"正在启动"。
+        // v 是整数但不等于 Version：其余字段能取就取（取不到是 null、0），照常解出来，交给 TrayCore 走版本不一致。
         m.V = Int(o, "v", false, ref err);
+        if (err != null) break;
+        if (m.V != Version) {
+          string loose = null;
+          m.Version = Str(o, "version", true, ref loose);
+          loose = null;
+          m.Pid = Int(o, "pid", false, ref loose);
+          loose = null;
+          m.Node = Str(o, "node", true, ref loose);
+          break;
+        }
         m.Version = Str(o, "version", false, ref err);
         m.Pid = Int(o, "pid", false, ref err);
         m.Node = Str(o, "node", false, ref err);

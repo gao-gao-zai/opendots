@@ -181,7 +181,15 @@ public static class Json {
         while (Pos < s.Length && s[Pos] >= '0' && s[Pos] <= '9') Pos++;
         if (Pos == d) throw Err("指数后面没有数字");
       }
-      return double.Parse(s.Substring(start, Pos - start), NumberStyles.Float, CultureInfo.InvariantCulture);
+      // 超出 double 范围的数（比如 1e400）：.NET Framework 抛 OverflowException、新的运行时给无穷大，这里一律当坏 JSON
+      double v;
+      try {
+        v = double.Parse(s.Substring(start, Pos - start), NumberStyles.Float, CultureInfo.InvariantCulture);
+      } catch (OverflowException) {
+        throw Err("数字超出范围");
+      }
+      if (double.IsInfinity(v) || double.IsNaN(v)) throw Err("数字超出范围");
+      return v;
     }
   }
 
@@ -269,6 +277,8 @@ public static class Json {
         case '\f': sb.Append("\\f"); continue;
       }
       if (c < 0x20) { AppendU(sb, c); continue; }
+      // U+2028、U+2029 也写成 \u：Node 的 readline 把它们当行尾，原样写出去一行会被切成几段（Windows 的文件夹名里允许这两个字符）
+      if (c == '\u2028' || c == '\u2029') { AppendU(sb, c); continue; }
       if (Char.IsHighSurrogate(c)) {
         if (i + 1 < s.Length && Char.IsLowSurrogate(s[i + 1])) { sb.Append(c).Append(s[i + 1]); i++; }
         else AppendU(sb, c);

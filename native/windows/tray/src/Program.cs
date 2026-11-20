@@ -22,11 +22,10 @@ static class Program {
 
     Native.MakeStdHandlesNonInheritable();
 
-    SingleInstance single = SingleInstance.Acquire(!args.Autostart);
-    if (single == null) {
-      log.Write(args.Autostart ? "已经有一个托盘在跑（登录自启），退出" : "已经有一个托盘在跑，转给它打开");
-      return 0;
-    }
+    // 已经有托盘在跑：照 SignalOpenToRunningTray（和自动打开是同一个条件）决定要不要让它打开网页，自己退出。
+    // 单实例的互斥量、事件打不开（被提权的实例占着、同名不同类型）时 Acquire 记一行日志，也照"已有实例"退出
+    SingleInstance single = SingleInstance.Acquire(args.SignalOpenToRunningTray, log.Write);
+    if (single == null) return 0;
 
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);

@@ -4,7 +4,7 @@
 // 又在运行时画各个状态的托盘图标，还能在 mono 上测。
 // 图案：2×2 的四个点，左上那个是空心的（"open dot"）。状态角标在右下（暂停、锁、问号、红叉），有待处理时右上加红点。
 // 灰色的那一种跟随任务栏的深浅色（dark 为 true 时用浅一点的灰）。
-// 只用 C# 5 语法，只引用 mscorlib。
+// 只用 C# 5 语法，引用 mscorlib 和 System（PNG 用 System.IO.Compression.DeflateStream）。
 using System;
 using System.IO;
 
@@ -12,8 +12,8 @@ public static class IconArt {
   /// <summary>托盘图标画这几种尺寸（第 5.5 节：16、20、24、32 对应 100%、125%、150%、200% 缩放）。</summary>
   public static readonly int[] TraySizes = { 16, 20, 24, 32 };
   /// <summary>exe 的图标多画几种（资源管理器的各种视图）。</summary>
-  // 不画 256：不压缩的 256 像素一张就是 260 KB（exe 会到 390 KB）；资源管理器的"超大图标"视图从 64 放大，有点糊，托盘程序不在乎。
-  public static readonly int[] ExeSizes = { 16, 20, 24, 32, 40, 48, 64 };
+  // 256 像素那张写成 PNG（见 IconImage），资源管理器的大图标、超大图标视图用它；不压缩的话一张就是 260 KB。
+  public static readonly int[] ExeSizes = { 16, 20, 24, 32, 40, 48, 64, 256 };
 
   const uint Blue = 0xFF2F6FEB;
   const uint GrayLight = 0xFF767676;    // 浅色任务栏上的灰
@@ -201,9 +201,10 @@ public static class IconArt {
 
   /// <summary>
   /// 一张图在 .ico 和 RT_ICON 资源里的样子：BITMAPINFOHEADER（高度写两倍）、32 位 BGRA（从下往上）、1 位的 AND 掩码。
-  /// 都写成 BMP（不压成 PNG）。
+  /// 256 像素的写成 PNG（Vista 起支持；不压缩一张就是 260 KB），别的写成 BMP。
   /// </summary>
   public static byte[] IconImage(int size, uint[] argb) {
+    if (size >= PngFromSize) return Png(size, argb);
     int maskStride = ((size + 31) / 32) * 4;
     int xorBytes = size * size * 4, andBytes = maskStride * size;
     using (MemoryStream ms = new MemoryStream(40 + xorBytes + andBytes)) {
@@ -251,5 +252,85 @@ public static class IconArt {
   public static void WriteDirEntryHead(BinaryWriter w, int size, int bytes) {
     w.Write((byte)(size >= 256 ? 0 : size)); w.Write((byte)(size >= 256 ? 0 : size));
     w.Write((byte)0); w.Write((byte)0); w.Write((short)1); w.Write((short)32); w.Write(bytes);
+  }
+
+  // ---------- PNG（只给 256 像素那张用） ----------
+
+  /// <summary>从这个尺寸起写成 PNG。</summary>
+  public const int PngFromSize = 256;
+
+  /// <summary>
+  /// RGBA 8 位、不隔行的 PNG。每行的过滤方式是 0（None），zlib 流用 DeflateStream（System.dll）压，前后补 zlib 头和 Adler-32。
+  /// 同一个运行时、同样的输入写出来的字节一样。
+  /// </summary>
+  public static byte[] Png(int size, uint[] argb) {
+    byte[] raw = new byte[size * (1 + size * 4)];
+    int k = 0;
+    for (int y = 0; y < size; y++) {
+      raw[k++] = 0;
+      for (int x = 0; x < size; x++) {
+        uint p = argb[y * size + x];
+        raw[k++] = (byte)((p >> 16) & 0xFF); raw[k++] = (byte)((p >> 8) & 0xFF); raw[k++] = (byte)(p & 0xFF); raw[k++] = (byte)(p >> 24);
+      }
+    }
+    byte[] deflated;
+    using (MemoryStream ms = new MemoryStream()) {
+      using (System.IO.Compression.DeflateStream z = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Optimal, true)) {
+        z.Write(raw, 0, raw.Length);
+      }
+      deflated = ms.ToArray();
+    }
+    using (MemoryStream zlib = new MemoryStream()) {
+      zlib.WriteByte(0x78); zlib.WriteByte(0xDA);
+      zlib.Write(deflated, 0, deflated.Length);
+      WriteBE(zlib, Adler32(raw));
+      using (MemoryStream png = new MemoryStream()) {
+        png.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, 0, 8);
+        using (MemoryStream ihdr = new MemoryStream()) {
+          WriteBE(ihdr, (uint)size); WriteBE(ihdr, (uint)size);
+          ihdr.WriteByte(8); ihdr.WriteByte(6); ihdr.WriteByte(0); ihdr.WriteByte(0); ihdr.WriteByte(0);
+          Chunk(png, "IHDR", ihdr.ToArray());
+        }
+        Chunk(png, "IDAT", zlib.ToArray());
+        Chunk(png, "IEND", new byte[0]);
+        return png.ToArray();
+      }
+    }
+  }
+
+  static void Chunk(Stream s, string type, byte[] data) {
+    WriteBE(s, (uint)data.Length);
+    byte[] t = System.Text.Encoding.ASCII.GetBytes(type);
+    s.Write(t, 0, 4);
+    s.Write(data, 0, data.Length);
+    uint crc = Crc32(Crc32(0xFFFFFFFF, t), data) ^ 0xFFFFFFFF;
+    WriteBE(s, crc);
+  }
+
+  static void WriteBE(Stream s, uint v) {
+    s.WriteByte((byte)(v >> 24)); s.WriteByte((byte)(v >> 16)); s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v);
+  }
+
+  static uint[] crcTable;
+
+  /// <summary>PNG 的 CRC-32（多项式 0xEDB88320），c 是上一段的中间值（第一段传 0xFFFFFFFF，最后异或 0xFFFFFFFF）。</summary>
+  public static uint Crc32(uint c, byte[] data) {
+    if (crcTable == null) {
+      uint[] t = new uint[256];
+      for (uint n = 0; n < 256; n++) {
+        uint v = n;
+        for (int i = 0; i < 8; i++) v = (v & 1) != 0 ? 0xEDB88320 ^ (v >> 1) : v >> 1;
+        t[n] = v;
+      }
+      crcTable = t;
+    }
+    foreach (byte b in data) c = crcTable[(c ^ b) & 0xFF] ^ (c >> 8);
+    return c;
+  }
+
+  static uint Adler32(byte[] data) {
+    uint a = 1, b = 0;
+    foreach (byte x in data) { a = (a + x) % 65521; b = (b + a) % 65521; }
+    return (b << 16) | a;
   }
 }

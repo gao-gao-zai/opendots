@@ -27,23 +27,45 @@ public sealed class SingleInstance {
   SingleInstance(EventWaitHandle open, EventWaitHandle quit) { openEvent = open; quitEvent = quit; }
 
   /// <summary>
-  /// 抢单实例。抢到了返回实例（之后调 Listen）；已经有一个托盘了，给它发"打开"（signalOpen 为 false 时不发：
-  /// 登录自启时已经有托盘在跑，不该替你打开浏览器），返回 null（调用方直接退出）。
+  /// 抢单实例。抢到了返回实例（之后调 Listen）。已经有一个托盘了：给它发"打开"（signalOpen 为 false 时不发：
+  /// 登录自启、升级完拉起来时不该替你打开浏览器），返回 null（调用方直接退出）。
+  /// 互斥量、事件打不开（被提权的实例占着：UnauthorizedAccessException；同名的是别的类型：WaitHandleCannotBeOpenedException）
+  /// 时记一行日志，也返回 null，照"已有实例"退出，不抛出去（审查 S3）。
   /// </summary>
-  public static SingleInstance Acquire(bool signalOpen) {
-    EventWaitHandle open = new EventWaitHandle(false, EventResetMode.AutoReset, OpenEventName);
-    EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName);
-    bool createdNew;
-    Mutex m = new Mutex(true, MutexName, out createdNew);
-    if (!createdNew) {
-      if (signalOpen) open.Set();
-      open.Close();
-      quit.Close();
-      m.Close();
+  public static SingleInstance Acquire(bool signalOpen, Action<string> log) {
+    return Acquire(MutexName, OpenEventName, QuitEventName, signalOpen, log);
+  }
+
+  /// <summary>同上，名字由调用方给（单测用别的名字）。</summary>
+  internal static SingleInstance Acquire(string mutexName, string openName, string quitName, bool signalOpen, Action<string> log) {
+    EventWaitHandle open = null, quit = null;
+    Mutex m = null;
+    try {
+      open = new EventWaitHandle(false, EventResetMode.AutoReset, openName);
+      quit = new EventWaitHandle(false, EventResetMode.AutoReset, quitName);
+      bool createdNew;
+      m = new Mutex(true, mutexName, out createdNew);
+      if (!createdNew) {
+        if (signalOpen) open.Set();
+        log(signalOpen ? "已经有一个托盘在跑，转给它打开" : "已经有一个托盘在跑，不打开，退出");
+        Close(open, quit, m);
+        return null;
+      }
+    } catch (UnauthorizedAccessException e) {
+      log("单实例的互斥量、事件打不开（没有权限，可能有一个提权运行的托盘占着）：" + e.Message + "。照已有实例处理，退出");
+      Close(open, quit, m);
+      return null;
+    } catch (WaitHandleCannotBeOpenedException e) {
+      log("单实例的互斥量、事件打不开（同名的是别的类型）：" + e.Message + "。照已有实例处理，退出");
+      Close(open, quit, m);
       return null;
     }
     heldMutex = m;   // 不主动释放：主线程结束（进程退出）时随之放开，--quit 据此知道托盘退了
     return new SingleInstance(open, quit);
+  }
+
+  static void Close(params WaitHandle[] hs) {
+    foreach (WaitHandle h in hs) { if (h != null) { try { h.Close(); } catch (Exception) { } } }
   }
 
   /// <summary>起一个后台线程等两个事件；收到后经 poster 投给界面线程。</summary>
@@ -64,11 +86,28 @@ public sealed class SingleInstance {
 
   /// <summary>
   /// --quit --wait N：让正在跑的托盘退出，最多等 waitSeconds 秒。
-  /// 返回退出码：0 已经退了（或者本来就没有托盘），1 到时间还没退。
+  /// 返回退出码：0 已经退了（或者本来就没有托盘），1 到时间还没退，或者事件、互斥量打不开（记一行日志，审查 S3）。
   /// </summary>
   public static int Quit(int waitSeconds, Action<string> log) {
+    return Quit(MutexName, QuitEventName, waitSeconds, log);
+  }
+
+  /// <summary>同上，名字由调用方给（单测用别的名字）。</summary>
+  internal static int Quit(string mutexName, string quitName, int waitSeconds, Action<string> log) {
+    try {
+      return QuitCore(mutexName, quitName, waitSeconds, log);
+    } catch (UnauthorizedAccessException e) {
+      log("--quit：单实例的事件、互斥量打不开（没有权限，可能是提权运行的托盘）：" + e.Message);
+      return 1;
+    } catch (WaitHandleCannotBeOpenedException e) {
+      log("--quit：单实例的事件、互斥量打不开（同名的是别的类型）：" + e.Message);
+      return 1;
+    }
+  }
+
+  static int QuitCore(string mutexName, string quitName, int waitSeconds, Action<string> log) {
     EventWaitHandle quit;
-    if (!EventWaitHandle.TryOpenExisting(QuitEventName, out quit)) {
+    if (!EventWaitHandle.TryOpenExisting(quitName, out quit)) {
       log("--quit：没有正在跑的托盘");
       return 0;
     }
@@ -82,7 +121,7 @@ public sealed class SingleInstance {
 
     // 先等 Mutex：托盘的主线程结束时放开（abandoned 也算）
     Mutex m;
-    if (Mutex.TryOpenExisting(MutexName, out m)) {
+    if (Mutex.TryOpenExisting(mutexName, out m)) {
       bool got = false;
       try { got = m.WaitOne(Remaining(sw, budget)); }
       catch (AbandonedMutexException) { got = true; }

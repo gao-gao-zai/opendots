@@ -112,17 +112,12 @@ sealed class TrayApp : ApplicationContext {
   ServiceHost host;
   bool darkTaskbar;
   bool exiting;
-  long sessionQueryAt = -1;
   public int ExitCode;
 
   public TrayApp(TrayArgs args, SingleInstance single, TrayLog log, string exePath) {
     this.log = log;
     layout = InstallLayout.FromExe(exePath);
-    TrayInfo info = new TrayInfo();
-    info.TrayVersion = BuildInfo.Version;
-    info.ExePath = Path.GetFullPath(exePath);
-    info.LaunchedBy = args.LaunchedBy;
-    info.AutoOpen = args.AutoOpen;
+    TrayInfo info = args.ToTrayInfo(BuildInfo.Version, Path.GetFullPath(exePath));
     core = new TrayCore(info);
 
     // BeginInvoke 要一个有句柄的控件，在界面线程上建
@@ -324,20 +319,14 @@ sealed class TrayApp : ApplicationContext {
       stoppedForm = null;
     }
     stoppedShown = s;
-    string retry = s.Kind == StopKind.CrashLoop ? "重新启动" : "重试";
-    string[] buttons;
-    int keepOpen;
-    if (s.GitDownload) { buttons = new string[] { retry, "下载 Git", "退出" }; keepOpen = 1; }
-    else if (s.ViewLog) { buttons = new string[] { retry, "查看日志", "退出" }; keepOpen = 1; }
-    else { buttons = new string[] { retry, "退出" }; keepOpen = -1; }
+    DialogButtons buttons = DialogButtons.Stopped(s);   // 默认按钮是"重试/重新启动"
     PromptForm f = null;
     f = new PromptForm("OpenDots", s.Title, s.Text, buttons, delegate(int i) {
       if (stoppedForm == f) stoppedForm = null;
-      if (i == 0) Apply(core.ManualRestart(Now()));
-      else if (i == buttons.Length - 1) Apply(core.RequestQuit(Now(), "user", true));
+      if (i == buttons.Restart) Apply(core.ManualRestart(Now()));
+      else if (i == buttons.Quit) Apply(core.RequestQuit(Now(), "user", true));
       // 点右上角关掉（-1）：图标照旧是红的，菜单里可以"重新启动"
     }, false);
-    f.KeepOpenButton = keepOpen;
     f.OnButtonWithoutClosing = delegate {
       if (s.GitDownload) { try { ShellOpen(TrayCore.GitDownloadUrl); } catch (Exception ex) { log.Write("打开下载页失败：" + ex.Message); } }
       else OpenLogFolder();
@@ -368,7 +357,7 @@ sealed class TrayApp : ApplicationContext {
 
   void ShowNotice(string title, string text) {
     PromptForm f = null;
-    f = new PromptForm("OpenDots", title, text, new string[] { "知道了" }, delegate(int i) { notices.Remove(f); }, true);
+    f = new PromptForm("OpenDots", title, text, DialogButtons.Single("知道了"), delegate(int i) { notices.Remove(f); }, true);
     notices.Add(f);
     f.Show();
     f.Activate();
@@ -377,9 +366,10 @@ sealed class TrayApp : ApplicationContext {
   void ConfirmQuit(string question) {
     if (quitForm != null && !quitForm.IsDisposed) { quitForm.ShowAndActivate(); return; }
     PromptForm f = null;
-    f = new PromptForm("OpenDots", "退出 OpenDots", question, new string[] { "退出", "不退出" }, delegate(int i) {
+    DialogButtons buttons = DialogButtons.QuitConfirm();   // 默认按钮是"不退出"
+    f = new PromptForm("OpenDots", "退出 OpenDots", question, buttons, delegate(int i) {
       if (quitForm == f) quitForm = null;
-      if (i == 0) Apply(core.RequestQuit(Now(), "user", true));
+      if (i == buttons.Quit) Apply(core.RequestQuit(Now(), "user", true));
     }, false);
     quitForm = f;
     f.Show();
@@ -397,7 +387,7 @@ sealed class TrayApp : ApplicationContext {
       "托盘日志：" + log.Path + "\n\n" +
       "OpenDots 是自由软件，按 GNU GPL 3.0 或更新版本发布。许可证和对应源码在安装目录的 licenses、source 里。";
     PromptForm f = null;
-    f = new PromptForm("关于 OpenDots", "OpenDots " + BuildInfo.Version, text, new string[] { "确定" }, delegate(int i) {
+    f = new PromptForm("关于 OpenDots", "OpenDots " + BuildInfo.Version, text, DialogButtons.Single("确定"), delegate(int i) {
       if (aboutForm == f) aboutForm = null;
     }, false);
     aboutForm = f;
@@ -408,17 +398,20 @@ sealed class TrayApp : ApplicationContext {
   // ---------- 注销、关机 ----------
 
   void OnQueryEndSession() {
-    sessionQueryAt = Now();
     log.Write("注销、关机（WM_QUERYENDSESSION）");
     Apply(core.SessionEnding(Now()));
   }
 
   void OnEndSession() {
-    // 会话真的要结束了：在这里最多等到收到 WM_QUERYENDSESSION 之后的 4 秒，然后放手（之后系统随时会结束托盘）
+    // 会话真的要结束了。前面没有 WM_QUERYENDSESSION 时，TrayCore.SessionEnded 先照它处理（发 shutdown session_end）；
+    // 然后在这里最多等到第一次收到注销之后的 4 秒，就放手（之后系统随时会结束托盘）
+    List<Effect> fx = core.SessionEnded(Now());
+    if (fx.Count > 0) {
+      log.Write("注销、关机：没收到 WM_QUERYENDSESSION 就来了 WM_ENDSESSION");
+      Apply(fx);
+    }
     ServiceHost h = host;
-    long start = sessionQueryAt >= 0 ? sessionQueryAt : Now();
-    int remaining = (int)Math.Max(0, TrayCore.SessionEndTimeoutMs - (Now() - start));
-    bool exited = h == null || h.WaitForExit(remaining);
+    bool exited = h == null || h.WaitForExit(core.SessionEndRemainingMs(Now()));
     log.Write("注销、关机（WM_ENDSESSION）：服务" + (exited ? "已退出" : "在 4 秒内没退出，不等了"));
   }
 }

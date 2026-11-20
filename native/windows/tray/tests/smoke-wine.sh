@@ -5,7 +5,7 @@
 # 用法：native/windows/tray/tests/smoke-wine.sh [--out <build.sh 的产物目录>] [--display N] [--only A,B,…]
 #   场景：A 手动启动（自动打开、第二个实例、--quit）、B 崩溃 70 后 2 秒重启（--autostart）、C fatal 的中文、D 卡住 30 秒强杀、
 #        E 10 分钟内第 4 次崩溃停下、F 版本不一致、G 服务自己以 0 退出、H 坏行和超长行、I 核对式配对的窗口、J 注销（wineboot --end-session）、
-#        K 没有托盘时 --quit
+#        K 没有托盘时 --quit。C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
 # 结果写在 <仓库>/release/wine-smoke/<时间>/（release/ 被忽略）：report.txt、每个场景的安装目录、fake-log.txt、tray.log、截图。
 #
 # 环境：调用的人先设好 WINEPREFIX、WINEARCH（这台开发机上 source /opt/opendots-build/scripts/env.sh）。
@@ -32,8 +32,9 @@ RUN="$REPO/release/wine-smoke/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$RUN"
 mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -r:System.dll -target:exe -out:"$OUT/SmokeWine.exe" \
   "$HERE/tests/SmokeWine.cs" "$HERE/src/InstallLayout.cs"
+mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -target:exe -out:"$OUT/FocusProbe.exe" "$HERE/tests/FocusProbe.cs"
 set +e
-mono "$OUT/SmokeWine.exe" --tray "$OUT/OpenDots.exe" --fake "$OUT/FakeService.exe" --run "$RUN" --display "$DISPLAY_NUM" "${ONLY[@]}"
+mono "$OUT/SmokeWine.exe" --tray "$OUT/OpenDots.exe" --fake "$OUT/FakeService.exe" --run "$RUN" --display "$DISPLAY_NUM" --probe "$OUT/FocusProbe.exe" "${ONLY[@]}"
 rc=$?
 set -e
 # 截图转成 PNG（只用 python3 的标准库）

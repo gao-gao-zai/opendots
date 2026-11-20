@@ -7,7 +7,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-/// <summary>一个标题、一段话、几个按钮的小窗口。点按钮回调按钮的序号；点右上角关掉回调 -1。</summary>
+/// <summary>一个标题、一段话、几个按钮的小窗口。点按钮回调按钮的序号；点右上角关掉回调 -1。按钮和默认按钮见 DialogButtons（TrayView.cs）。</summary>
 sealed class PromptForm : Form {
   readonly Action<int> onAnswer;
   readonly Label heading;
@@ -15,7 +15,7 @@ sealed class PromptForm : Form {
   readonly FlowLayoutPanel buttons;
   bool answered;
 
-  public PromptForm(string title, string headingText, string bodyText, string[] buttonTexts, Action<int> onAnswer, bool topMost) {
+  public PromptForm(string title, string headingText, string bodyText, DialogButtons spec, Action<int> onAnswer, bool topMost) {
     this.onAnswer = onAnswer;
     Text = title;
     Font = SystemFonts.MessageBoxFont;
@@ -55,19 +55,35 @@ sealed class PromptForm : Form {
     buttons.FlowDirection = FlowDirection.RightToLeft;
     buttons.Anchor = AnchorStyles.Right;
     buttons.Margin = new Padding(0, Scale(12), 0, 0);
-    // 从右往左排：最后一个按钮在最右边
+    // 从右往左排：最后一个按钮在最右边。Tab 顺序照序号（从左往右），不照加进去的顺序
+    string[] buttonTexts = spec.Texts;
+    byIndex = new Button[buttonTexts.Length];
     for (int i = buttonTexts.Length - 1; i >= 0; i--) {
       Button b = new Button();
       b.Text = buttonTexts[i];
       b.AutoSize = true;
       b.MinimumSize = new Size(Scale(84), 0);
+      b.TabIndex = i;
       int index = i;
       b.Click += delegate { Answer(index); };
       buttons.Controls.Add(b);
-      if (i == 0) AcceptButton = b;
+      byIndex[i] = b;
     }
     root.Controls.Add(buttons);
     Controls.Add(root);
+    // 初始焦点和回车都给默认按钮（审查 S2）。正文是只读文本框时它排在按钮前面，不让它抢初始焦点
+    defaultButton = byIndex[Math.Max(0, Math.Min(spec.Default, byIndex.Length - 1))];
+    AcceptButton = defaultButton;
+    ActiveControl = defaultButton;
+    KeepOpenButton = spec.KeepOpen;
+  }
+
+  readonly Button[] byIndex;
+  readonly Button defaultButton;
+
+  protected override void OnShown(EventArgs e) {
+    base.OnShown(e);
+    defaultButton.Select();
   }
 
   public Action<int> OnButtonWithoutClosing;   // 不关窗口的按钮（比如"查看日志"）
@@ -204,6 +220,17 @@ sealed class PairConfirmForm : Form {
     root.Controls.Add(buttons);
     CancelButton = no;      // Esc 算"不是"；不设 AcceptButton：回车不能替你点"是我"
     Controls.Add(root);
+    // 初始焦点明确给"不是"（不靠加按钮的顺序）：焦点在按钮上时回车、空格点的是它。
+    // 要在按钮加进窗口以后设：之前设 ActiveControl 会抛 ArgumentException（"Invisible or disabled control cannot be activated"），窗口弹不出来
+    noButton = no;
+    ActiveControl = no;
+  }
+
+  readonly Button noButton;
+
+  protected override void OnShown(EventArgs e) {
+    base.OnShown(e);
+    noButton.Select();
   }
 
   void Answer(bool ok) {

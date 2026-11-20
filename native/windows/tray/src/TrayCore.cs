@@ -38,6 +38,7 @@ public sealed class StoppedInfo {
   public string Text;
   public bool GitDownload;      // 自检没过、和 git 有关：给"下载 Git for Windows"的按钮（第 5.7 节）
   public bool ViewLog;          // "查看日志"按钮
+  public bool ShutdownError;    // 这一代说过 bye 才以 1、2 退出（关闭时出错，不是启动失败）：标题、提示文字不同，别的照旧
 }
 
 public sealed class Effect {
@@ -120,6 +121,7 @@ public sealed class TrayCore {
 
   string quitReason;
   bool sessionEnd;
+  long sessionEndAt = -1;   // 第一次收到注销、关机（WM_QUERYENDSESSION 或 WM_ENDSESSION）的时间
   StoppedInfo stopped;
 
   bool autoOpenPending;
@@ -331,20 +333,47 @@ public sealed class TrayCore {
     e.Text = url;
   }
 
-  /// <summary>只打开本机的 http 地址：ShellExecute 什么都能起，服务出了错也不能让它起别的程序。</summary>
+  /// <summary>
+  /// 只打开本机的 http 地址：ShellExecute 什么都能起，服务出了错也不能让它起别的程序、开外部网站。两道检查都要过：
+  /// 1. 照原文查 authority（"http://" 后面到第一个 / ? # 之前）：只能是 127.0.0.1、localhost、[::1]，后面可以跟 :端口。
+  ///    userinfo（http://127.0.0.1:80@evil.example/）、%40、127.0.0.1.evil.com 都过不了这一道。
+  /// 2. Uri.TryCreate 解析：Scheme 是 http、UserInfo 为空、Host 和端口跟第 1 步看到的一样（防 .NET 和浏览器理解不一样）。
+  /// 另外整串不许有空白、引号、控制字符和反斜杠（浏览器把反斜杠当 /，.NET 的 Uri 不一定）。
+  /// </summary>
   public static bool IsLocalUrl(string url) {
-    if (url == null) return false;
-    string[] prefixes = { "http://127.0.0.1:", "http://127.0.0.1/", "http://localhost:", "http://localhost/", "http://[::1]:", "http://[::1]/" };
-    foreach (string p in prefixes) {
-      if (url.StartsWith(p, StringComparison.Ordinal)) {
-        for (int i = 0; i < url.Length; i++) {
-          char c = url[i];
-          if (c <= 0x20 || c == '"' || c == 0x7f) return false;  // 不许有空白、引号、控制字符
-        }
-        return true;
-      }
+    if (string.IsNullOrEmpty(url) || url.Length > 4096) return false;
+    for (int i = 0; i < url.Length; i++) {
+      char c = url[i];
+      if (c <= 0x20 || c == '"' || c == '\\' || c == 0x7f || (c >= 0x80 && c <= 0x9f)) return false;
     }
-    return false;
+    const string scheme = "http://";
+    if (!url.StartsWith(scheme, StringComparison.Ordinal)) return false;
+    int end = url.Length;
+    foreach (char stop in new char[] { '/', '?', '#' }) {
+      int at = url.IndexOf(stop, scheme.Length);
+      if (at >= 0 && at < end) end = at;
+    }
+    string authority = url.Substring(scheme.Length, end - scheme.Length);
+    string host = null;
+    foreach (string h in new string[] { "127.0.0.1", "localhost", "[::1]" }) {
+      if (authority.StartsWith(h, StringComparison.Ordinal)) { host = h; break; }
+    }
+    if (host == null) return false;
+    string rest = authority.Substring(host.Length);
+    int port = 80;
+    if (rest.Length > 0) {
+      if (rest[0] != ':' || rest.Length < 2 || rest.Length > 6) return false;
+      port = 0;
+      for (int i = 1; i < rest.Length; i++) {
+        if (rest[i] < '0' || rest[i] > '9') return false;
+        port = port * 10 + (rest[i] - '0');
+      }
+      if (port < 1 || port > 65535) return false;
+    }
+    Uri u;
+    if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+    if (u.Scheme != Uri.UriSchemeHttp || u.UserInfo.Length != 0 || u.Port != port) return false;
+    return u.Host == host;
   }
 
   /// <summary>服务进程退出了（读线程读完 stdout 以后投来的，所以这一代的消息都已经处理过）。</summary>
@@ -374,7 +403,7 @@ public sealed class TrayCore {
       return fx;
     }
     if (fatalCode != null || exitCode == 1 || exitCode == 2) {
-      Stop(fx, FatalInfo(fatalCode, fatalMessage, exitCode, stderrTail));
+      Stop(fx, FatalInfo(fatalCode, fatalMessage, exitCode, stderrTail, byeReason));
       return fx;
     }
     if (exitCode == 0) {
@@ -404,7 +433,7 @@ public sealed class TrayCore {
     return fx;
   }
 
-  static StoppedInfo FatalInfo(string code, string message, int exitCode, string[] stderrTail) {
+  static StoppedInfo FatalInfo(string code, string message, int exitCode, string[] stderrTail, string byeReason) {
     StoppedInfo s = new StoppedInfo();
     s.Kind = StopKind.Fatal;
     s.Code = code;
@@ -418,12 +447,16 @@ public sealed class TrayCore {
       s.ViewLog = false;
       return s;
     }
-    s.Title = "OpenDots 启动失败";
+    // 这一代说过再见（bye）才以 1、2 退出：不是启动失败，是关闭时出错（比如你在网页上选了退出、stop() 出错，C 块发 bye 后退出码 1）。
+    // 只改标题和说明，不重启、按钮照旧（第 5.2 节的表不变）
+    s.ShutdownError = code == null && byeReason != null;
+    s.Title = s.ShutdownError ? "OpenDots 退出时出错" : "OpenDots 启动失败";
     if (reason != null) s.Text = reason;
     else {
-      // 没有 fatal（未知的启动失败）：用 stderr 的最后几行
+      // 没有 fatal（未知的启动失败、关闭时出错）：用 stderr 的最后几行
       string tail = Tail(stderrTail);
-      s.Text = "后台服务以退出码 " + exitCode + " 退出。" + (tail.Length > 0 ? tail : "没有更多信息，可以查看日志。");
+      s.Text = (byeReason != null ? "后台服务关闭时出错，以退出码 " + exitCode + " 退出。" : "后台服务以退出码 " + exitCode + " 退出。")
+        + (tail.Length > 0 ? tail : "没有更多信息，可以查看日志。");
     }
     return s;
   }
@@ -577,8 +610,27 @@ public sealed class TrayCore {
     get { return HandshakeOk && phase == SupervisorPhase.Running && state != null && state.Phase == "open"; }
   }
 
-  /// <summary>WM_QUERYENDSESSION：尽力发 shutdown {reason: "session_end"}，最多等 4 秒。</summary>
-  public List<Effect> SessionEnding(long now) { return RequestQuit(now, "session_end", true); }
+  /// <summary>注销、关机（WM_QUERYENDSESSION）：发 shutdown session_end，最多等 4 秒，不问。幂等。</summary>
+  public List<Effect> SessionEnding(long now) {
+    if (sessionEndAt < 0) sessionEndAt = now;
+    return RequestQuit(now, "session_end", true);
+  }
+
+  /// <summary>
+  /// 会话真的要结束了（WM_ENDSESSION，wParam 为 TRUE）。前面没收到 WM_QUERYENDSESSION 时照 SessionEnding 处理，
+  /// 不然一次 shutdown 都没发就干等；收到过就什么也不做。
+  /// </summary>
+  public List<Effect> SessionEnded(long now) {
+    if (sessionEndAt >= 0) return new List<Effect>();
+    return SessionEnding(now);
+  }
+
+  /// <summary>从第一次收到注销、关机算起，还能等服务多少毫秒（0～4000）。</summary>
+  public int SessionEndRemainingMs(long now) {
+    long start = sessionEndAt >= 0 ? sessionEndAt : now;
+    long left = SessionEndTimeoutMs - (now - start);
+    return (int)Math.Max(0, Math.Min(SessionEndTimeoutMs, left));
+  }
 
   // ---------- 小工具 ----------
 

@@ -41,7 +41,8 @@ public static class TrayView {
         v.Base = IconBase.Error;
         v.Badge = IconBadge.Cross;
         StoppedInfo st = core.Stopped;
-        v.Tooltip = st != null && st.Kind == StopKind.CrashLoop ? "OpenDots：已停止" : "OpenDots：启动失败";
+        v.Tooltip = st != null && st.Kind == StopKind.CrashLoop ? "OpenDots：已停止"
+          : st != null && st.ShutdownError ? "OpenDots：退出时出错" : "OpenDots：启动失败";
         return Fit(v);
       }
       case SupervisorPhase.Quitting:
@@ -115,5 +116,48 @@ public static class TrayView {
     int n = max;
     if (n > 0 && Char.IsHighSurrogate(s[n - 1])) n--;
     return s.Substring(0, n);
+  }
+}
+
+/// <summary>
+/// 一个弹窗的按钮：文字（按序号，从左往右）、默认按钮（初始焦点和回车落在它上面）、不关窗口的按钮。
+/// 默认按钮一律是不会丢东西的那个：停下的窗口是"重试/重新启动"，退出确认是"不退出"
+/// （审查 S2：原来焦点落在"退出"上，回车、空格就把托盘退了）。Dialogs.cs 的 PromptForm 照这里设焦点和 AcceptButton。
+/// </summary>
+public sealed class DialogButtons {
+  public string[] Texts;
+  public int Default;
+  public int KeepOpen = -1;   // 点了不关窗口（"查看日志""下载 Git"）
+  public int Restart = -1;    // "重试/重新启动"
+  public int Quit = -1;       // "退出"
+
+  /// <summary>停下的窗口（第 5.2 节）：[重试或重新启动, 查看日志或下载 Git, 退出]，默认"重试"。</summary>
+  public static DialogButtons Stopped(StoppedInfo s) {
+    DialogButtons b = new DialogButtons();
+    string retry = s != null && s.Kind == StopKind.CrashLoop ? "重新启动" : "重试";
+    if (s != null && s.GitDownload) { b.Texts = new string[] { retry, "下载 Git", "退出" }; b.KeepOpen = 1; }
+    else if (s != null && s.ViewLog) { b.Texts = new string[] { retry, "查看日志", "退出" }; b.KeepOpen = 1; }
+    else b.Texts = new string[] { retry, "退出" };
+    b.Restart = 0;
+    b.Quit = b.Texts.Length - 1;
+    b.Default = b.Restart;
+    return b;
+  }
+
+  /// <summary>有 Agent 在跑时退出前的确认（第 5.7 节）：[退出, 不退出]，默认"不退出"。</summary>
+  public static DialogButtons QuitConfirm() {
+    DialogButtons b = new DialogButtons();
+    b.Texts = new string[] { "退出", "不退出" };
+    b.Quit = 0;
+    b.Default = 1;
+    return b;
+  }
+
+  /// <summary>只有一个按钮的提示（"知道了""确定"）。</summary>
+  public static DialogButtons Single(string text) {
+    DialogButtons b = new DialogButtons();
+    b.Texts = new string[] { text };
+    b.Default = 0;
+    return b;
   }
 }

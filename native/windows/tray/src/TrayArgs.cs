@@ -35,6 +35,23 @@ public sealed class TrayArgs {
   /// <summary>服务起来后要不要自动"打开"一次：手动启动和 --after-install 要，--autostart、--after-upgrade 不要。</summary>
   public bool AutoOpen { get { return !Autostart && !AfterUpgrade; } }
 
+  /// <summary>
+  /// 已经有托盘在跑时，这次启动要不要让它打开网页（第 5.4 节）。和 AutoOpen 是同一个条件：本来就要自动打开的启动才转给它打开，
+  /// 登录自启、升级完拉起来的不替你开浏览器（审查 S5：原来 Program 用的是 !Autostart，--after-upgrade 会让已有的托盘开浏览器）。
+  /// Program 只从这里取，交给 TrayCore 的 AutoOpen 只从 ToTrayInfo 取，单测对照两处。
+  /// </summary>
+  public bool SignalOpenToRunningTray { get { return AutoOpen; } }
+
+  /// <summary>交给 TrayCore 的启动信息。</summary>
+  public TrayInfo ToTrayInfo(string trayVersion, string exePath) {
+    TrayInfo info = new TrayInfo();
+    info.TrayVersion = trayVersion;
+    info.ExePath = exePath;
+    info.LaunchedBy = LaunchedBy;
+    info.AutoOpen = AutoOpen;
+    return info;
+  }
+
   public static TrayArgs Parse(string[] args) {
     TrayArgs a = new TrayArgs();
     bool sawWait = false;

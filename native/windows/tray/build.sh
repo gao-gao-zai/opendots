@@ -97,13 +97,13 @@ SRC=(
 PURE=(
   "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/LineSplitter.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs"
   "$HERE/src/TrayLog.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/TrayArgs.cs" "$HERE/src/IconArt.cs"
-  "$HERE/src/ServiceHost.cs"
+  "$HERE/src/ServiceHost.cs" "$HERE/src/SingleInstance.cs"
 )
 
 echo "== 版本 $VERSION（$NUMVER），commit $COMMIT，输出 $OUT"
 
 # 1. 资源：图标、版本信息、清单
-"${MCS[@]}" -target:exe -out:"$OBJ/ResGen.exe" "$HERE/tools/ResGen.cs" "$HERE/src/IconArt.cs" "$HERE/src/TrayView.cs" \
+"${MCS[@]}" -target:exe -out:"$OBJ/ResGen.exe" -r:System.dll "$HERE/tools/ResGen.cs" "$HERE/src/IconArt.cs" "$HERE/src/TrayView.cs" \
   "$HERE/src/TrayCore.cs" "$HERE/src/Protocol.cs" "$HERE/src/Json.cs"
 mono "$OBJ/ResGen.exe" --version "$VERSION" --commit "$COMMIT" --manifest "$HERE/app.manifest" \
   --out "$OBJ/OpenDots.res" --ico "$OUT/OpenDots.ico"
@@ -133,5 +133,5 @@ echo "OpenDots.exe：$(stat -c %s "$OUT/OpenDots.exe") 字节"
 if [ "$RUN_TESTS" = 1 ]; then
   "${MCS[@]}" -target:exe -out:"$OUT/FakeService.exe" "$HERE/tests/FakeService.cs" "$HERE/src/Json.cs"
   "${MCS[@]}" -target:exe -out:"$OUT/TrayTests.exe" -r:System.dll "$HERE/tests/TrayTests.cs" "${PURE[@]}"
-  mono "$OUT/TrayTests.exe" "$OUT/FakeService.exe" "$REPO/packages/contracts/src/control.ts"
+  mono "$OUT/TrayTests.exe" "$OUT/FakeService.exe" "$REPO/packages/contracts/src/control.ts" "$HERE/src"
 fi

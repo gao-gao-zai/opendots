@@ -3,7 +3,8 @@
 // 假服务（tests/FakeService.cs）冒充 node\node.exe。每个场景一个安装目录（路径带中文和空格），看假服务记下的 fake-log.txt、
 // 托盘的退出码和 tray.log 判断对不对。
 // 用法（tests/smoke-wine.sh 会这样调）：
-//   mono SmokeWine.exe --tray <OpenDots.exe> --fake <FakeService.exe> --run <输出目录> --display <N> [--only 场景,场景]
+//   mono SmokeWine.exe --tray <OpenDots.exe> --fake <FakeService.exe> --run <输出目录> --display <N> [--only 场景,场景] [--probe <FocusProbe.exe>]
+// 给了 --probe 时，C、E、F、I 场景在弹窗出来以后用 FocusProbe（tests/FocusProbe.cs）在 wine 里读初始焦点在哪个按钮上（审查 S2）。
 // 环境：WINEPREFIX、WINEARCH 由调用的人设好；DISPLAY 由这里按 --display 设。只结束自己起的进程（Xvfb、wine），最后 wineserver -k。
 // 只用 C# 5 语法。
 using System;
@@ -14,7 +15,7 @@ using System.Text;
 using System.Threading;
 
 static class SmokeWine {
-  static string trayExe, fakeExe, runDir, display, prefix, trayLogPath;
+  static string trayExe, fakeExe, probeExe, runDir, display, prefix, trayLogPath;
   static readonly List<string> results = new List<string>();
   static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
   static int bad;
@@ -27,6 +28,7 @@ static class SmokeWine {
       switch (argv[i]) {
         case "--tray": trayExe = Path.GetFullPath(argv[i + 1]); break;
         case "--fake": fakeExe = Path.GetFullPath(argv[i + 1]); break;
+        case "--probe": probeExe = Path.GetFullPath(argv[i + 1]); break;
         case "--run": runDir = Path.GetFullPath(argv[i + 1]); break;
         case "--display": display = argv[i + 1]; break;
         case "--only": only = new HashSet<string>(argv[i + 1].Split(',')); break;
@@ -214,6 +216,25 @@ static class SmokeWine {
     }
   }
 
+  // 审查 S2：弹窗出来时键盘焦点在哪个按钮上（回车、空格按的是它）。FocusProbe 在 wine 里跑，结果写在 <场景>/<name>.txt
+  static void CheckFocus(Install i, string name, string title, string want) {
+    if (probeExe == null) { Say("  没给 --probe，不查焦点"); return; }
+    string outFile = Path.Combine(i.Root, name + ".txt");
+    // 用正斜杠：mono 在 Linux 上拆命令行时会吃掉没加引号的反斜杠
+    int code = RunWine(new string[] { probeExe, "Z:" + outFile }, 60000);
+    string text = File.Exists(outFile) ? File.ReadAllText(outFile, Utf8) : "";
+    Say("  焦点（" + name + "）：" + text.Trim().Replace("\t", " / ").Replace("\n", " | "));
+    Check(code == 0, "FocusProbe 退出码 " + code);
+    bool found = false;
+    foreach (string line in text.Split('\n')) {
+      string[] f = line.Split('\t');
+      if (f.Length < 2 || f[0] != title) continue;
+      found = true;
+      Check(f[1] == want, "窗口 " + title + " 的初始焦点应在 " + want + " 上，实际在 " + f[1]);
+    }
+    Check(found, "没找到窗口 " + title);
+  }
+
   static void Scenario(HashSet<string> only, string name, Action<string> body) {
     if (only != null && !only.Contains(name.Substring(0, 1))) return;
     Say("== " + name);
@@ -323,6 +344,7 @@ static class SmokeWine {
     Check(tl.Contains("self_check") && tl.Contains("没有找到 git：请安装 Git for Windows 2.38 以上（张三的电脑）"), "fatal 的中文原样：" + tl);
     Check(!i.Tray.HasExited, "托盘还在（等你点）");
     Screenshot(i, "fatal-dialog");
+    CheckFocus(i, "focus-fatal", "OpenDots", "重试");
     Check(Quit(i, 30, 60000) == 0, "停下以后 --quit");
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
   }
@@ -354,6 +376,7 @@ static class SmokeWine {
     Check(!i.Tray.HasExited, "托盘还在");
     Check(i.TrayLog().Contains("不再重启"), "tray.log：" + i.TrayLog());
     Screenshot(i, "crashloop-dialog");
+    CheckFocus(i, "focus-crashloop", "OpenDots", "重新启动");
     Check(Quit(i, 30, 60000) == 0, "--quit");
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
   }
@@ -368,6 +391,7 @@ static class SmokeWine {
     Check(i.Gen() == 1, "不重启");
     Check(i.TrayLog().Contains("版本不一致"), "tray.log：" + i.TrayLog());
     Screenshot(i, "mismatch-dialog");
+    CheckFocus(i, "focus-mismatch", "OpenDots", "重试");
     Check(Quit(i, 30, 60000) == 0, "--quit");
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
   }
@@ -404,6 +428,7 @@ static class SmokeWine {
     // 没有窗口管理器时 winex11 关一个窗口要等 2 秒（等 WM_STATE），r1 关掉以后 r2 才出来，所以多等一会儿
     Thread.Sleep(5000);
     Screenshot(i, "pair-r2");
+    CheckFocus(i, "focus-pair-r2", "OpenDots：核对配对", "不是");
     Check(Quit(i, 30, 60000) == 0, "--quit");
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
     Check(!i.TrayLog().Contains("482913") && !i.TrayLog().Contains("135790"), "核对的数字不进 tray.log");

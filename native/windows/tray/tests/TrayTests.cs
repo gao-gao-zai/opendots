@@ -20,6 +20,7 @@ static class TrayTests {
   static int Main(string[] argv) {
     fakeExe = argv.Length > 0 ? Path.GetFullPath(argv[0]) : null;
     contractTs = argv.Length > 1 ? Path.GetFullPath(argv[1]) : null;
+    traySrc = argv.Length > 2 ? Path.GetFullPath(argv[2]) : null;
     Run("协议：和 packages/contracts/src/control.ts 对得上", ProtoMatchesContract);
     Run("JSON：基本值和中文", JsonBasics);
     Run("JSON：转义和 \\u、代理对、落单的代理项", JsonEscapes);
@@ -55,6 +56,16 @@ static class TrayTests {
     Run("托盘日志：1 MB 滚动一份、一行一条", LogRotate);
     Run("图标：每种都画得出来、每次一样", Icons);
     Run("图标：.ico 的格式", IcoFormat);
+    Run("图标：exe 的 256 像素那张是 PNG，能解回原图", IcoPng);
+    Run("审查 P1：U+2028、U+2029 写成 \\u，一行不会被 readline 切开", ReviewLineSeparators);
+    Run("审查 P4/S1：只打开本机的 http 地址（userinfo、反斜杠、%40、假域名）", ReviewLocalUrl);
+    Run("审查 S5：已有托盘时要不要让它打开，和自动打开是同一个条件", ReviewSignalOpen);
+    Run("审查 S4：没有 WM_QUERYENDSESSION 就来了 WM_ENDSESSION，照样发 session_end", ReviewEndSession);
+    Run("审查 P2：hello 先看 v，别的版本改了其余字段也认得出版本不一致", ReviewHelloVersionFirst);
+    Run("审查 S2：弹窗的默认按钮是不丢东西的那个", ReviewDialogDefaults);
+    Run("审查 S3：单实例的互斥量、事件打不开时记日志、照已有实例退出", ReviewSingleInstance);
+    Run("审查 P3：超出 double 范围的数字是坏 JSON", ReviewNumberOverflow);
+    Run("审查 supervision S3：说过 bye 才以 1 退出，标题是“退出时出错”", ReviewByeThenExit1);
     if (fakeExe != null && File.Exists(fakeExe)) {
       Run("管道：中文往返不乱码、没有 BOM", PipeEcho);
       Run("管道：fatal 的中文、退出前的消息先到", PipeFatal);
@@ -431,6 +442,7 @@ static class TrayTests {
         case "quitc": return Core.RequestQuit(now, "user", true);
         case "upgrade": return Core.RequestQuit(now, "upgrade", true);
         case "session": return Core.SessionEnding(now);
+        case "endsession": return Core.SessionEnded(now);
         case "open": return Core.RequestOpen(now, arg.Length > 0 ? arg : null);
         case "pair": return Core.RequestPairing(now, false);
         case "paircopy": return Core.RequestPairing(now, true);
@@ -974,6 +986,388 @@ static class TrayTests {
       expectOffset += bytes;
     }
     Eq(expectOffset, ico.Length, "总长");
+  }
+
+  // ---------- 审查修复（D1 对抗审查） ----------
+
+  static string traySrc;
+
+  /// <summary>托盘的源文件（Program.cs、TrayApp.cs、Dialogs.cs 引用 WinForms，单测编不进来，照源文件查调用的是不是测过的那几个）。</summary>
+  static string Src(string file) {
+    if (traySrc == null) throw new Exception("没给托盘源码目录（第三个参数）");
+    return File.ReadAllText(Path.Combine(traySrc, file), Encoding.UTF8);
+  }
+
+  static void IcoPng() {
+    // 已知的 CRC-32 测试向量，先确认 CRC 本身对
+    Eq(0xCBF43926u, IconArt.Crc32(0xFFFFFFFF, Encoding.ASCII.GetBytes("123456789")) ^ 0xFFFFFFFF, "CRC-32 的测试向量");
+    byte[] ico = IconArt.Ico(IconArt.ExeSizes, IconBase.Normal, IconBadge.None, false);
+    True(Array.IndexOf(IconArt.ExeSizes, 256) >= 0, "exe 图标有 256 像素那张");
+    Eq(IconArt.ExeSizes.Length, (int)BitConverter.ToUInt16(ico, 4), "张数");
+    int bmpBytes = 0, pngBytes = 0;
+    for (int i = 0; i < IconArt.ExeSizes.Length; i++) {
+      int e = 6 + 16 * i, size = IconArt.ExeSizes[i];
+      int bytes = BitConverter.ToInt32(ico, e + 8), off = BitConverter.ToInt32(ico, e + 12);
+      if (size < 256) { bmpBytes += bytes; Eq(40, BitConverter.ToInt32(ico, off), size + "：BMP"); continue; }
+      pngBytes = bytes;
+      Eq(0, (int)ico[e], "256 写成宽 0");
+      Eq(0, (int)ico[e + 1], "256 写成高 0");
+      byte[] png = new byte[bytes];
+      Array.Copy(ico, off, png, 0, bytes);
+      CheckPng(png, size, IconArt.Render(size, IconBase.Normal, IconBadge.None, false));
+    }
+    True(pngBytes > 0 && pngBytes < 30 * 1024, "256 像素的 PNG 不到 30 KB：" + pngBytes);
+    Console.WriteLine("     （exe 图标：256 像素的 PNG " + pngBytes + " 字节，其余 BMP 一共 " + bmpBytes + " 字节）");
+    byte[] again = IconArt.Ico(IconArt.ExeSizes, IconBase.Normal, IconBadge.None, false);
+    True(Convert.ToBase64String(ico) == Convert.ToBase64String(again), "写两次一样");
+  }
+
+  static uint BE(byte[] b, int at) { return ((uint)b[at] << 24) | ((uint)b[at + 1] << 16) | ((uint)b[at + 2] << 8) | b[at + 3]; }
+
+  static void CheckPng(byte[] png, int size, uint[] argb) {
+    byte[] sig = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+    for (int i = 0; i < 8; i++) Eq(sig[i], png[i], "PNG 签名");
+    int p = 8;
+    MemoryStream idat = new MemoryStream();
+    List<string> types = new List<string>();
+    while (p < png.Length) {
+      int len = (int)BE(png, p);
+      string type = Encoding.ASCII.GetString(png, p + 4, 4);
+      types.Add(type);
+      byte[] typeAndData = new byte[4 + len];
+      Array.Copy(png, p + 4, typeAndData, 0, 4 + len);
+      Eq(IconArt.Crc32(0xFFFFFFFF, typeAndData) ^ 0xFFFFFFFF, BE(png, p + 8 + len), type + " 的 CRC");
+      if (type == "IHDR") {
+        Eq((uint)size, BE(png, p + 8), "宽");
+        Eq((uint)size, BE(png, p + 12), "高");
+        Eq(8, (int)png[p + 16], "8 位");
+        Eq(6, (int)png[p + 17], "RGBA");
+      }
+      if (type == "IDAT") idat.Write(png, p + 8, len);
+      if (type == "IEND") Eq(0xAE426082u, BE(png, p + 8), "IEND 的 CRC（固定值）");
+      p += 12 + len;
+    }
+    Eq("IHDR,IDAT,IEND", string.Join(",", types.ToArray()), "块的顺序");
+    byte[] z = idat.ToArray();
+    Eq(0, ((z[0] << 8) | z[1]) % 31, "zlib 头的校验");
+    Eq(8, z[0] & 0x0F, "deflate");
+    byte[] raw;
+    using (MemoryStream src = new MemoryStream(z, 2, z.Length - 6))
+    using (System.IO.Compression.DeflateStream d = new System.IO.Compression.DeflateStream(src, System.IO.Compression.CompressionMode.Decompress))
+    using (MemoryStream dst = new MemoryStream()) {
+      d.CopyTo(dst);
+      raw = dst.ToArray();
+    }
+    Eq(size * (1 + size * 4), raw.Length, "解压后的长度");
+    uint a = 1, b = 0;
+    foreach (byte x in raw) { a = (a + x) % 65521; b = (b + a) % 65521; }
+    Eq((b << 16) | a, BE(z, z.Length - 4), "Adler-32");
+    for (int y = 0; y < size; y++) {
+      int row = y * (1 + size * 4);
+      Eq(0, (int)raw[row], "过滤方式");
+      for (int x = 0; x < size; x++) {
+        uint px = argb[y * size + x];
+        int k = row + 1 + x * 4;
+        uint got = ((uint)raw[k + 3] << 24) | ((uint)raw[k] << 16) | ((uint)raw[k + 1] << 8) | raw[k + 2];
+        if (got != px) throw new Exception("像素 (" + x + "," + y + ") 不一样");
+      }
+    }
+  }
+
+  static void ReviewLineSeparators() {
+    Eq("\"a\\u2028b\\u2029c\"", Json.Stringify("a\u2028b\u2029c"), "写成 \\u");
+    string exe = "C:\\Users\\张三\\怪\u2028文件夹\u2029\\OpenDots.exe";
+    string hello = Protocol.Hello("0.1.0", exe, "user");
+    foreach (char c in new char[] { '\n', '\r', '\u2028', '\u2029' }) True(hello.IndexOf(c) < 0, "hello 一行里没有 U+" + ((int)c).ToString("X4"));
+    Eq(exe, (string)((Dictionary<string, object>)Json.Parse(hello))["exePath"], "解回来原样");
+    // 收的方向：服务那边按 JSON.stringify 原样写 U+2028 也照收（托盘只按 \n 切）
+    Decoded d = Protocol.DecodeServiceLine("{\"t\":\"fatal\",\"code\":\"data_dir\",\"message\":\"目录\u2028名字\"}");
+    Eq("目录\u2028名字", d.Message.Message, "收到原样的 U+2028");
+    LineSplitter s = new LineSplitter(1000, LineSplitter.Overflow.Discard);
+    List<SplitLine> o = Feed(s, "a\u2028b\u2029c\n");
+    Eq(1, o.Count, "托盘按行切时不把 U+2028、U+2029 当行尾");
+  }
+
+  static void ReviewLocalUrl() {
+    string[] ok = {
+      "http://127.0.0.1:7787/", "http://127.0.0.1/", "http://127.0.0.1:7787/pair?x=1#y", "http://localhost:1/", "http://localhost/",
+      "http://[::1]:5/x?y=1#z", "http://[::1]/", "http://127.0.0.1:65535/", "http://127.0.0.1:7787/@evil.example",
+      "http://127.0.0.1:7787?@evil.example", "http://127.0.0.1:7787#@evil.example",
+    };
+    string[] bad = {
+      // userinfo
+      "http://127.0.0.1:80@evil.example/", "http://127.0.0.1@evil.example/", "http://localhost:7787@evil.example/",
+      "http://user:pw@127.0.0.1:7787/", "http://user@localhost/", "http://[::1]@evil.example/",
+      // 反斜杠
+      "http://127.0.0.1\\@evil.example/", "http://127.0.0.1:7787\\..\\x", "http://127.0.0.1:7787/a\\b", "http://evil.example\\127.0.0.1/",
+      // %40 等编码
+      "http://127.0.0.1%40evil.example/", "http://evil.example%40127.0.0.1/", "http://127.0.0.1:7787%40evil.example/", "http://127.0.0.1%2F@evil.example/",
+      // 假域名
+      "http://127.0.0.1.evil.com/", "http://localhost.evil.com/", "http://[::1].evil.com/", "http://127.0.0.1x/", "http://localhostx/",
+      // 端口不对
+      "http://127.0.0.1:/", "http://127.0.0.1:0/", "http://127.0.0.1:65536/", "http://127.0.0.1:123456/", "http://127.0.0.1:7787x/", "http://127.0.0.1:+1/",
+      // 别的主机写法、别的协议、残缺的
+      "http://127.0.0.2/", "http://127.1/", "http://2130706433/", "http://LOCALHOST/", "http://[0:0:0:0:0:0:0:1]/", "HTTP://127.0.0.1/",
+      "https://127.0.0.1/", "http:/127.0.0.1/", "http:127.0.0.1/", "//127.0.0.1/", "http://", "file:///C:/Windows/notepad.exe",
+      // 空白、引号、控制字符
+      "http://127.0.0.1/ x", "http://127.0.0.1/\t", "http://127.0.0.1/\"", "http://127.0.0.1/\u0085", "http://127.0.0.1/\u007f", " http://127.0.0.1/",
+    };
+    foreach (string u in ok) True(TrayCore.IsLocalUrl(u), "应当认：" + u);
+    foreach (string u in bad) True(!TrayCore.IsLocalUrl(u), "不该认：" + u);
+    // 接到 TrayCore：带 userinfo 的 open.url 不打开
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("-", Summary(s.Do(3, "line {\"t\":\"open.url\",\"url\":\"http://127.0.0.1:80@evil.example/\"}")), "带 userinfo 的不打开");
+    Eq("-", Summary(s.Do(4, "line {\"t\":\"pairing\",\"url\":\"http://127.0.0.1\\\\@evil.example/\"}")), "带反斜杠的配对地址不打开");
+  }
+
+  static void ReviewSignalOpen() {
+    string[] flags = { "--autostart", "--after-install", "--after-upgrade" };
+    for (int mask = 0; mask < 8; mask++) {
+      List<string> a = new List<string>();
+      for (int b = 0; b < 3; b++) if ((mask & (1 << b)) != 0) a.Add(flags[b]);
+      TrayArgs t = TrayArgs.Parse(a.ToArray());
+      TrayInfo info = t.ToTrayInfo("0.1.0", "C:\\x\\OpenDots.exe");
+      string what = "[" + string.Join(" ", a.ToArray()) + "]";
+      Eq(info.AutoOpen, t.SignalOpenToRunningTray, "同一个条件 " + what);
+      Eq(t.AutoOpen, info.AutoOpen, "ToTrayInfo 的 AutoOpen " + what);
+      Eq(t.LaunchedBy, info.LaunchedBy, "ToTrayInfo 的 launchedBy " + what);
+    }
+    True(TrayArgs.Parse(new string[0]).SignalOpenToRunningTray, "手动启动：转给已有的托盘打开");
+    True(TrayArgs.Parse(new string[] { "--after-install" }).SignalOpenToRunningTray, "装完：转给它打开");
+    True(!TrayArgs.Parse(new string[] { "--after-upgrade" }).SignalOpenToRunningTray, "升级完：不让它开浏览器");
+    True(!TrayArgs.Parse(new string[] { "--autostart" }).SignalOpenToRunningTray, "登录自启：不让它开");
+    string program = Src("Program.cs"), app = Src("TrayApp.cs");
+    True(program.Contains("SingleInstance.Acquire(args.SignalOpenToRunningTray, log.Write)"), "Program 用 SignalOpenToRunningTray 决定要不要转给它打开");
+    True(!program.Contains("!args.Autostart") && !program.Contains("args.AutoOpen"), "Program 不再自己拼条件");
+    True(app.Contains("args.ToTrayInfo(") && !app.Contains("info.AutoOpen ="), "TrayApp 的 AutoOpen 只从 ToTrayInfo 来");
+  }
+
+  static void ReviewEndSession() {
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open agents=2");
+    Eq(SessionEndWait(s, 1000), 4000, "还没注销时按现在算，最多 4 秒");
+    Eq("Send:shutdown/session_end", Summary(s.Do(1000, "endsession")), "直接来 WM_ENDSESSION：发 session_end，有 Agent 也不问");
+    Eq(4000, s.Core.SessionEndRemainingMs(1000), "从这时起最多等 4 秒");
+    Eq(1500, s.Core.SessionEndRemainingMs(3500), "过了 2.5 秒剩 1.5 秒");
+    Eq(0, s.Core.SessionEndRemainingMs(9000), "过了 4 秒就是 0");
+    Eq("-", Summary(s.Do(1200, "endsession")), "再来一次不重复发");
+    Eq("ExitTray:0", Summary(s.Do(5000, "tick")), "4 秒到了放手");
+    // 正常顺序：先 QUERY 再 END，END 不再发，等待从 QUERY 算起
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("Send:shutdown/session_end", Summary(s.Do(1000, "session")), "WM_QUERYENDSESSION");
+    Eq("-", Summary(s.Do(2500, "endsession")), "WM_ENDSESSION 不重复发");
+    Eq(2500, s.Core.SessionEndRemainingMs(2500), "从 QUERY 算起");
+    // 你点了退出、服务还没退时直接来了 WM_ENDSESSION：补发 session_end
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("Send:shutdown/user", Summary(s.Do(1000, "quitc")), "先是你点的退出");
+    Eq("Send:shutdown/session_end", Summary(s.Do(2000, "endsession")), "补发 session_end");
+    Eq("ExitTray:0", Summary(s.Do(6000, "tick")), "4 秒后放手（不等 30 秒）");
+    // 服务已经停下（启动失败）时：直接退
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "exit 1");
+    Eq("ExitTray:0", Summary(s.Do(100, "endsession")), "停下时直接退");
+    string app = Src("TrayApp.cs");
+    True(app.Contains("core.SessionEnded(Now())") && app.Contains("core.SessionEndRemainingMs(Now())"), "TrayApp 的 WM_ENDSESSION 走这两个");
+  }
+
+  static int SessionEndWait(Sim s, long now) { return s.Core.SessionEndRemainingMs(now); }
+
+  static void ReviewHelloVersionFirst() {
+    string[] other = {
+      "{\"t\":\"hello\",\"v\":2}",
+      "{\"t\":\"hello\",\"v\":2,\"version\":{\"major\":1},\"pid\":\"abc\",\"node\":null,\"extra\":[1]}",
+      "{\"t\":\"hello\",\"v\":0,\"version\":\"0.0.1\"}",
+      "{\"t\":\"hello\",\"v\":-3,\"ver\":\"x\"}",
+    };
+    foreach (string l in other) {
+      Decoded d = Protocol.DecodeServiceLine(l);
+      Eq(DecodeKind.Message, d.Kind, "别的版本也解得出来：" + l);
+      True(d.Message.V != Protocol.Version, "v");
+    }
+    Decoded k = Protocol.DecodeServiceLine("{\"t\":\"hello\",\"v\":2,\"version\":\"9.0.0\",\"pid\":7,\"node\":\"v30\"}");
+    True(k.Message.Version == "9.0.0" && k.Message.Pid == 7 && k.Message.Node == "v30", "别的版本的其余字段能取就取");
+    string[] bad = {
+      "{\"t\":\"hello\",\"v\":1}",
+      "{\"t\":\"hello\",\"v\":1,\"version\":1,\"pid\":1,\"node\":\"x\"}",
+      "{\"t\":\"hello\",\"v\":1,\"version\":\"0.1.0\",\"pid\":\"1\",\"node\":\"x\"}",
+      "{\"t\":\"hello\",\"v\":\"2\",\"version\":\"0.1.0\",\"pid\":1,\"node\":\"x\"}",
+      "{\"t\":\"hello\",\"v\":1.5}",
+      "{\"t\":\"hello\",\"v\":null}",
+      "{\"t\":\"hello\"}",
+    };
+    foreach (string l in bad) Eq("bad_fields", Protocol.DecodeServiceLine(l).Reason, "v 是 1 时其余字段照旧严格、v 不是整数是坏行：" + l);
+    // 接到 TrayCore：关 stdin，退出后弹版本不一致，不重启
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start");
+    Eq("CloseStdin", Summary(s.Do(1, "line {\"t\":\"hello\",\"v\":2,\"newField\":{}}")), "认出版本不一致");
+    List<Effect> fx = s.Do(2, "exit 0");
+    Eq("ShowStopped:VersionMismatch", Summary(fx), "退出后弹窗");
+    True(Find(fx, EffectKind.ShowStopped)[0].Stop.Text.Contains("协议 2"), "写了服务的协议版本");
+    Eq("-", Summary(s.Do(5000, "tick")), "不重启");
+  }
+
+  static void ReviewDialogDefaults() {
+    StoppedInfo fatal = new StoppedInfo();
+    fatal.Kind = StopKind.Fatal;
+    fatal.ViewLog = true;
+    DialogButtons b = DialogButtons.Stopped(fatal);
+    Eq("重试,查看日志,退出", string.Join(",", b.Texts), "启动失败的按钮");
+    Eq("重试", b.Texts[b.Default], "启动失败：默认重试");
+    Eq("退出", b.Texts[b.Quit], "退出按钮");
+    Eq("查看日志", b.Texts[b.KeepOpen], "不关窗口的按钮");
+    StoppedInfo git = new StoppedInfo();
+    git.Kind = StopKind.Fatal;
+    git.GitDownload = true;
+    b = DialogButtons.Stopped(git);
+    Eq("重试,下载 Git,退出", string.Join(",", b.Texts), "git 的按钮");
+    Eq("重试", b.Texts[b.Default], "git：默认重试");
+    StoppedInfo loop = new StoppedInfo();
+    loop.Kind = StopKind.CrashLoop;
+    loop.ViewLog = true;
+    Eq("重新启动", DialogButtons.Stopped(loop).Texts[DialogButtons.Stopped(loop).Default], "反复崩溃：默认重新启动");
+    StoppedInfo bare = new StoppedInfo();
+    bare.Kind = StopKind.LaunchError;
+    b = DialogButtons.Stopped(bare);
+    Eq("重试,退出", string.Join(",", b.Texts), "没有第三个按钮");
+    True(b.Default == 0 && b.Quit == 1 && b.KeepOpen == -1, "默认重试");
+    DialogButtons q = DialogButtons.QuitConfirm();
+    Eq("退出,不退出", string.Join(",", q.Texts), "退出确认的按钮");
+    Eq("不退出", q.Texts[q.Default], "退出确认：默认不退出");
+    True(q.Default != q.Quit, "默认按钮不是退出");
+    Eq(0, DialogButtons.Single("知道了").Default, "一个按钮");
+    // TrayCore 实际给出的几种停下：默认按钮都不是"退出"
+    string[][] flows = { new string[] { "start", "exit 1" }, new string[] { "start", "launchfail" }, new string[] { "start", "hello2", "exit 0" },
+                         new string[] { "start", "exit 70", "tick", "exit 70", "tick", "exit 70", "tick", "exit 70" } };
+    foreach (string[] flow in flows) {
+      Sim s = new Sim("autostart", false);
+      long t = 0;
+      List<Effect> last = null;
+      foreach (string step in flow) { List<Effect> fx = s.Do(t, step); t += 3000; if (Find(fx, EffectKind.ShowStopped).Count > 0) last = fx; }
+      True(last != null, "停下了：" + string.Join(" ", flow));
+      DialogButtons d = DialogButtons.Stopped(Find(last, EffectKind.ShowStopped)[0].Stop);
+      True(d.Default != d.Quit && (d.Texts[d.Default] == "重试" || d.Texts[d.Default] == "重新启动"), "默认按钮：" + string.Join(" ", flow));
+    }
+    // WinForms 那一半（初始焦点、回车）：照源文件查用的是 spec.Default；真的焦点在 wine 冒烟里用 FocusProbe 查（C、E、I 场景），Windows 上 W 项再看
+    string dlg = Src("Dialogs.cs"), app = Src("TrayApp.cs");
+    True(dlg.Contains("AcceptButton = defaultButton;") && dlg.Contains("ActiveControl = defaultButton;") && dlg.Contains("defaultButton.Select();"),
+         "PromptForm 的回车、初始焦点都给默认按钮");
+    True(!dlg.Contains("if (i == 0) AcceptButton"), "不再把第一个按钮当回车键");
+    True(dlg.Contains("ActiveControl = no;") && dlg.Contains("noButton.Select();") && !dlg.Contains("AcceptButton = yes"), "配对窗口的初始焦点是\"不是\"，没有回车键");
+    // ActiveControl 要在按钮加进窗口以后设，之前设会抛 ArgumentException、窗口弹不出来（wine 冒烟 I 场景抓到过）
+    True(After(dlg, "class PromptForm", "Controls.Add(root);", "ActiveControl = defaultButton;"), "PromptForm：先 Controls.Add(root) 再设 ActiveControl");
+    True(After(dlg, "class PairConfirmForm", "Controls.Add(root);", "ActiveControl = no;"), "PairConfirmForm：先 Controls.Add(root) 再设 ActiveControl");
+    True(app.Contains("DialogButtons.Stopped(s)") && app.Contains("DialogButtons.QuitConfirm()"), "TrayApp 的两个窗口用这里的按钮");
+  }
+
+  /// <summary>源文件里 section 之后，first 出现在 second 之前（两个都要有）。</summary>
+  static bool After(string text, string section, string first, string second) {
+    int s = text.IndexOf(section, StringComparison.Ordinal);
+    if (s < 0) return false;
+    int a = text.IndexOf(first, s, StringComparison.Ordinal), b = text.IndexOf(second, s, StringComparison.Ordinal);
+    return a >= 0 && b >= 0 && a < b;
+  }
+
+  static void ReviewSingleInstance() {
+    string tag = "OpenDots.Test." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
+    List<string> logs = new List<string>();
+    Action<string> log = delegate(string s) { logs.Add(s); };
+    // 正常：第一个抢到；第二个返回 null，signalOpen 为 true 时给第一个发"打开"，false 时不发
+    string mx = "Local\\" + tag, ev = mx + ".Open", qv = mx + ".Quit";
+    SingleInstance first = SingleInstance.Acquire(mx, ev, qv, true, log);
+    True(first != null, "第一个抢到");
+    using (EventWaitHandle open = EventWaitHandle.OpenExisting(ev)) {
+      True(SingleInstance.Acquire(mx, ev, qv, false, log) == null, "第二个（不转打开）返回 null");
+      True(!open.WaitOne(0), "signalOpen=false 不发打开");
+      True(SingleInstance.Acquire(mx, ev, qv, true, log) == null, "第二个（转打开）返回 null");
+      True(open.WaitOne(0), "signalOpen=true 发了打开");
+    }
+    True(logs.Exists(delegate(string l) { return l.Contains("不打开"); }) && logs.Exists(delegate(string l) { return l.Contains("转给它打开"); }), "两种都记了日志");
+    // 同名的是别的类型（WaitHandleCannotBeOpenedException）：记日志、返回 null，不抛出去
+    string mx2 = "Local\\" + tag + ".b", ev2 = mx2 + ".Open", qv2 = mx2 + ".Quit";
+    logs.Clear();
+    using (Semaphore squat = new Semaphore(1, 1, ev2)) {
+      SingleInstance r = SingleInstance.Acquire(mx2, ev2, qv2, true, log);
+      True(r == null, "打不开时照已有实例处理");
+      True(logs.Count == 1 && logs[0].Contains("打不开") && logs[0].Contains("同名的是别的类型"), "记了原因：" + string.Join(" | ", logs.ToArray()));
+      Mutex left;
+      True(!Mutex.TryOpenExisting(mx2, out left), "没有留下互斥量（下次能正常起）");
+    }
+    True(SingleInstance.Acquire(mx2, ev2, qv2, true, log) != null, "占着的东西没了以后能正常抢到");
+    // --quit：Quit 事件的名字被别的类型占着：不抛出去，退出码 0 或 1，记一行日志
+    string mx3 = "Local\\" + tag + ".c", qv3 = mx3 + ".Quit";
+    logs.Clear();
+    using (Semaphore squat = new Semaphore(1, 1, qv3)) {
+      int code = SingleInstance.Quit(mx3, qv3, 1, log);
+      True(code == 0 || code == 1, "退出码：" + code);
+      True(logs.Count >= 1, "记了日志");
+      Console.WriteLine("     （Quit 事件被别的类型占着时：退出码 " + code + "，" + logs[0] + "）");
+    }
+    // 没有托盘：0
+    logs.Clear();
+    Eq(0, SingleInstance.Quit("Local\\" + tag + ".none", "Local\\" + tag + ".none.Quit", 1, log), "没有托盘时 --quit 是 0");
+    // 没有权限（UnauthorizedAccessException，被提权的实例占着）mono 上造不出来：两处都和上面同一个 catch 结构，Windows 上 W 项再看
+    True(Src("SingleInstance.cs").Contains("catch (UnauthorizedAccessException e)"), "两种异常都接住");
+  }
+
+  static void ThrowsJson(string s) {
+    try { Json.Parse(s); } catch (JsonException) { return; }
+    throw new Exception(s + "：应当报 JsonException");
+  }
+
+  static void ReviewNumberOverflow() {
+    ThrowsJson("1e400");
+    ThrowsJson("-1e400");
+    ThrowsJson("[1, 1e999]");
+    ThrowsJson("{\"a\":123456789012345678901234567890123456789012345678901234567890e300}");
+    Eq(1.7976931348623157e308, (double)Json.Parse("1.7976931348623157e308"), "最大的 double 照收");
+    Eq(0.0, (double)Json.Parse("1e-400"), "下溢到 0 照收（和 JSON.parse 一样）");
+    Decoded d = Protocol.DecodeServiceLine("{\"t\":\"hello\",\"v\":1e400,\"version\":\"0.1.0\",\"pid\":1,\"node\":\"v\"}");
+    Eq("not_json", d.Reason, "协议上归 not_json");
+    // 接到 TrayCore：坏行忽略，不崩
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start");
+    Eq("-", Summary(s.Do(1, "line {\"t\":\"state\",\"pending\":1e400}")), "忽略");
+  }
+
+  static void ReviewByeThenExit1() {
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    s.Do(3, "bye exit");
+    List<Effect> fx = s.Do(4, "exit 1");
+    Eq("ShowStopped:Fatal", Summary(fx), "不重启、弹窗");
+    StoppedInfo st = Find(fx, EffectKind.ShowStopped)[0].Stop;
+    Eq("OpenDots 退出时出错", st.Title, "标题");
+    True(st.ShutdownError, "标记");
+    True(st.Text.Contains("关闭时出错") && st.Text.Contains("退出码 1") && st.Text.Contains("最后一行"), "说明：" + st.Text);
+    Eq("OpenDots：退出时出错", TrayView.Compute(s.Core).Tooltip, "提示文字");
+    Eq("重试", DialogButtons.Stopped(st).Texts[DialogButtons.Stopped(st).Default], "按钮照旧");
+    Eq("-", Summary(s.Do(5000, "tick")), "不重启");
+    // 退出码 2 一样
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "bye signal");
+    Eq("OpenDots 退出时出错", Find(s.Do(3, "exit 2"), EffectKind.ShowStopped)[0].Stop.Title, "退出码 2");
+    // 没说 bye：照旧"启动失败"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello");
+    st = Find(s.Do(2, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == "OpenDots 启动失败" && !st.ShutdownError, "没说 bye");
+    Eq("OpenDots：启动失败", TrayView.Compute(s.Core).Tooltip, "提示文字照旧");
+    // 有 fatal：照 fatal（启动失败）
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "fatal data_dir"); s.Do(3, "bye exit");
+    st = Find(s.Do(4, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == "OpenDots 启动失败" && st.Code == "data_dir" && !st.ShutdownError, "有 fatal 照 fatal");
+    // 上一代说过 bye、以 70 崩溃重启；这一代没说 bye 就以 1 退出：照旧"启动失败"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "bye exit");
+    Eq("-", Summary(s.Do(3, "exit 70")), "bye 后以 70 退出照崩溃");
+    Eq("StartChild:2,Send:hello", Summary(s.Do(2003, "tick")), "2 秒后重启");
+    s.Do(2004, "hello");
+    st = Find(s.Do(2005, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    Eq("OpenDots 启动失败", st.Title, "bye 不跨代");
   }
 
   // ---------- 管道（用假服务） ----------
