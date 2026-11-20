@@ -535,8 +535,9 @@ export const Agent = z.object({
   pendingAnswerRequestIds: z.array(z.string()),
   /** 为什么在排队（2.3）。 */
   /** 里程碑 5 加 cost_cap（花费上限）、work_order_budget（任务单预算，m5-spec 6.5、6.7）。 */
+  /** 里程碑 6 加 platform_paused（全局暂停期间不开新的一轮，m6-spec 4.7 第 5 点）。 */
   queuedReason: z
-    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget"])
+    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused"])
     .nullable(),
   spawnApprovalRequestId: z.string().nullable(),
   /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */
@@ -1208,8 +1209,11 @@ export const InfoTask = z.object({
   failure: InfoFailure.nullable(),
   usage: InfoUsage,
   dedupeKey: z.string().nullable(),
-  /** 谁要求停下：你在网页上点了停止，或者它挂的任务单结束了（m2-spec 2.4）。 */
-  stopRequestedBy: z.enum(["user", "work_order"]).nullable(),
+  /**
+   * 谁要求停下：你在网页上点了停止，或者它挂的任务单结束了（m2-spec 2.4）。
+   * 里程碑 6 加 platform：全局暂停停下的（m6-spec 4.7 第 3 点），和你点停止走同一条路，Dot 继续以后收到"被停下"和部分结果。
+   */
+  stopRequestedBy: z.enum(["user", "work_order", "platform"]).nullable(),
   /** `<数据目录>/info/<id>/log.jsonl`。 */
   logFile: z.string().nullable(),
   createdAt: Iso,
@@ -1490,3 +1494,14 @@ export const DataDirState = z.object({
   previous: z.array(z.object({ moveId: z.string(), path: absPath(), movedAt: Iso, deletedAt: Iso.nullable() })).default([]),
 });
 export type DataDirState = z.infer<typeof DataDirState>;
+
+/**
+ * 全局暂停的标记（m6-spec 4.7 第 4 点），读模型 platform_state 的 paused 行：暂停着是 {since, by}，没暂停（继续以后）是 null。
+ * 由 platform.paused、platform.resumed 两个事件投影，重启后照旧。
+ */
+export const PlatformPause = z.object({
+  since: Iso,
+  /** 从哪里点的暂停。 */
+  by: E.PlatformPauseVia,
+});
+export type PlatformPause = z.infer<typeof PlatformPause>;

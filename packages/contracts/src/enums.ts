@@ -7,6 +7,7 @@ export type DotStatus = z.infer<typeof DotStatus>;
 
 // 里程碑 5（m5-spec 13.3）：monthly_cost、total_cost（第 6.5 节）、account_limit（外部大脑额度用完，第 2.14 节）、
 // builtin_tool（外部大脑调了自带工具，第 2.16 节）。
+// 里程碑 6（m6-spec 4.7）：platform = 全局暂停（platform.pause）停下的，platform.resume 只恢复这一种。
 export const DotPauseReason = z.enum([
   "user",
   "runaway_tool_calls",
@@ -16,6 +17,7 @@ export const DotPauseReason = z.enum([
   "total_cost",
   "account_limit",
   "builtin_tool",
+  "platform",
 ]);
 export type DotPauseReason = z.infer<typeof DotPauseReason>;
 
@@ -394,3 +396,9 @@ export type VaultMode = z.infer<typeof VaultMode>;
 /** 服务的关口（m5-spec 10.8）。 */
 export const Gate = z.enum(["open", "locked", "confirm_move", "maintenance"]);
 export type Gate = z.infer<typeof Gate>;
+
+// ---- 里程碑 6（m6-spec 4.7） ----
+
+/** 全局暂停、继续是从哪里点的（m6-spec 4.7）：网页会话，或者托盘经控制通道发来的（actor 都是 user）。 */
+export const PlatformPauseVia = z.enum(["web", "tray"]);
+export type PlatformPauseVia = z.infer<typeof PlatformPauseVia>;

@@ -733,6 +733,14 @@ export const CommandBody = z.discriminatedUnion("type", [
       reinstallRuntimeIds: z.array(S).default([]),
     }),
   ),
+  // ---- 全局暂停（m6-spec 4.7）：只有你能发（网页会话、托盘），外部程序令牌不能（HTTP 回 403，决策函数也不认） ----
+  /**
+   * 暂停所有工作：一个决策函数一次提交（没暂停的 Dot 设成 platform 暂停、正在跑的 Agent 打断、正在跑的信息搜集停下、记标记）。
+   * via 是从哪里点的：HTTP 路由固定成 web，托盘经控制通道提交的是 tray。已经暂停着的再发一次不改标记。
+   */
+  cmd("platform.pause", z.object({ via: E.PlatformPauseVia.default("web") })),
+  /** 继续：只恢复因 platform 暂停的 Dot，清掉标记；被打断的 Agent 不自动续跑，停下的信息搜集不重跑。 */
+  cmd("platform.resume", z.object({ via: E.PlatformPauseVia.default("web") })),
   cmd("account.limit_expired", z.object({ accountId: S, limitedUntil: S })),
   cmd(
     "runtime.reconcile",

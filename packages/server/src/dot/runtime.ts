@@ -112,6 +112,8 @@ const RUNAWAY_TEXT: Record<Exclude<DotPauseReason, "user">, string> = {
   total_cost: "平台总的花费达到上限，Dot 已暂停",
   account_limit: "大脑的额度用完了，Dot 已暂停",
   builtin_tool: "大脑自带的工具被调用了，Dot 已暂停",
+  // 里程碑 6（m6-spec 4.7）：全局暂停由 platform.pause 设，这个运行时不会用到。
+  platform: "平台暂停了所有工作，Dot 已暂停",
 };
 
 /** 到了花费上限时 dot.pause 带的周期（m5-spec 6.5）；骨架的 capStatus 不给周期，就不带。 */

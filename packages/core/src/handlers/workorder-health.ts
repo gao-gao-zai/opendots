@@ -23,6 +23,8 @@ const PAUSE_REASON: Record<NonNullable<Dot["pauseReason"]>, string> = {
   total_cost: "平台总的花费达到上限，平台自动暂停了它",
   account_limit: "它的大脑额度用完了，平台暂停了它，到点自动恢复",
   builtin_tool: "它的大脑调了自带的工具，平台暂停了它",
+  // 里程碑 6（m6-spec 4.7）：全局暂停。要不要告诉总 Dot 由 C 块定（platform.pause 里调不调 noteDotHealthChange）。
+  platform: "用户暂停了所有工作，继续以后自动恢复",
 };
 
 /** results.ts 里新开会话失败时 errorMessage 的开头。 */

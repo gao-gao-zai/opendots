@@ -10,6 +10,7 @@ import type {
   CommandConfig,
   DataDirState,
   Delivery,
+  PlatformPause,
   Dot,
   DotCompaction,
   DotMail,
@@ -109,6 +110,11 @@ export const COLLECTIONS: readonly Collection[] = [
 export interface PlatformState {
   vault: VaultState;
   data_dir: DataDirState;
+  /**
+   * 里程碑 6（m6-spec 4.7）：全局暂停的标记。platform.paused 写快照，platform.resumed 写 null（行留着，值是 JSON 的 null）。
+   * 读出来是 null 就是没暂停：从没暂停过（没有这一行）和继续以后一样。
+   */
+  paused: PlatformPause | null;
 }
 export type PlatformStateKey = keyof PlatformState;
 

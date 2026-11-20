@@ -62,6 +62,8 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
   total_cost: "平台总的花费到了上限",
   account_limit: "大脑的额度用完了",
   builtin_tool: "大脑调了自带的工具",
+  // 里程碑 6（m6-spec 4.7）：S 块跟着契约补的最少文字，W 块再定
+  platform: "暂停了所有工作",
 };
 
 export const workOrderStatus: Record<WorkOrderStatus, string> = {
@@ -192,6 +194,8 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
   // 里程碑 5（m5-spec 6.5、6.7）
   cost_cap: "花费到了上限",
   work_order_budget: "任务单的预算用完了",
+  // 里程碑 6（m6-spec 4.7）：S 块跟着契约补的最少文字，W 块再定
+  platform_paused: "暂停了所有工作",
 };
 
 export const preset: Record<AgentPreset, string> = {

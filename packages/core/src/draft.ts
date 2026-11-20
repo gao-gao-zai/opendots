@@ -226,7 +226,9 @@ export class Draft implements StateView {
   }
 
   platformState<K extends PlatformStateKey>(key: K): PlatformState[K] | null {
-    return (this.platformOverride[key] as PlatformState[K] | undefined) ?? this.base.platformState(key);
+    // 按"这条命令里写过没有"判断，不用 ??：paused 继续以后写的是 null，不能退回读模型里原来的值。
+    if (key in this.platformOverride) return this.platformOverride[key] as PlatformState[K];
+    return this.base.platformState(key);
   }
 
   /** 这个实体是不是这条命令里新建的（读模型里原来没有）。 */
@@ -284,6 +286,9 @@ export class Draft implements StateView {
     if (body.type === "system.updated") this.systemOverride = body.payload;
     if (body.type === "vault.updated") this.platformOverride.vault = body.payload;
     if (body.type === "data_dir.updated") this.platformOverride.data_dir = body.payload;
+    // 里程碑 6（m6-spec 4.7）：全局暂停的标记。
+    if (body.type === "platform.paused") this.platformOverride.paused = body.payload;
+    if (body.type === "platform.resumed") this.platformOverride.paused = null;
     if (body.type === "conflict_check.recorded") {
       for (const x of body.payload.conflicts) this.conflicts.add(`${body.payload.projectId}\0${x.branchA}\0${x.branchB}\0${x.fingerprint}`);
     }

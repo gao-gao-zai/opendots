@@ -95,7 +95,10 @@ import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 
-export const VERSION = "0.1.0";
+import { VERSION } from "./version.ts";
+
+// 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。
+export { VERSION };
 
 export interface OpenDotsOptions {
   dataDir: string;
@@ -251,6 +254,12 @@ export interface OpenDots {
   readonly dataDirService: DataDirService;
   /** 现在的关口。 */
   gate(): Gate;
+  /**
+   * 搬家标记（m6-spec 4.8）：数据目录的服务在调 quiesce() 之前设上，控制通道据此把 state.phase 报成 moving（不然是 stopping）。
+   * 搬家完成、搬家失败原地重启时新一轮建好就清掉（新的服务对象从 false 开始）。
+   * TODO(C 块)：骨架恒为 false；C 块在 runtime/data-dir/service.ts 里设，在这里读出来。
+   */
+  moving(): boolean;
   /**
    * 启动的第 1～4 步（m5-spec 9.9）：自检（含 Argon2 试算）、清理残留进程和平台容器、残留锁文件，起 HTTP。
    * 结束时关口是 locked（口令模式没解锁）、confirm_move（E2），没有挡着的时候是 maintenance（马上接着做第 6 步）。
@@ -993,6 +1002,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
       // 外部智能体条目和检测结果（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目
       runtimes: listRuntimes(store, clock.now()),
+      // 里程碑 6（m6-spec 10.1）：全局暂停的标记。install（B 块，按 layout 和 build.json）、tray（C 块，控制通道）还没填。
+      paused: store.platformState("paused"),
     };
   };
 
@@ -1335,6 +1346,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     gateControl: gate,
     dataDirService: dataDirSvc,
     gate: () => gate.gate(),
+    // TODO(C 块)：读 dataDirSvc 设的搬家标记（m6-spec 4.8）。
+    moving: () => false,
     restartRequested,
 
     startLocked() {

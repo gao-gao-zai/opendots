@@ -6,7 +6,8 @@
 // 列表返回 { items, nextCursor }；分页的读接口用 ?after=&limit=。
 import type { CommandType } from "./commands.ts";
 import type { AgentStatus, ApiTokenScope, DotRole, DotStatus, Gate, VaultMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
-import type { Agent, AgentRuntime, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, WorkOrder } from "./entities.ts";
+import type { Agent, AgentRuntime, Dot, DotCompaction, DotMail, InfoTask, Memory, MemoryUsage, MemoryWrite, PlatformPause, WorkOrder } from "./entities.ts";
+import type { AutostartAction, AutostartStatus } from "./control.ts";
 import type { McpAllowedTool } from "./settings.ts";
 
 export interface CommandRoute {
@@ -87,6 +88,10 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/api-tokens", command: "api_token.create", params: {}, tokenScope: "web" },
   { method: "PATCH", path: "/api-tokens/:id", command: "api_token.update", params: { id: "tokenId" }, tokenScope: "web" },
   { method: "POST", path: "/api-tokens/:id/revoke", command: "api_token.revoke", params: { id: "tokenId" }, tokenScope: "web" },
+  // ---- 里程碑 6（m6-spec 4.7、10.1）：全局暂停、继续只能在网页会话里做（令牌 403，它会停掉所有人的活，和 D-293 同一类）。
+  // 托盘经控制通道提交（via: "tray"），不走这两条路由；这里把 via 固定成 web，网页冒充不了托盘。 ----
+  { method: "POST", path: "/platform/pause", command: "platform.pause", params: {}, fixed: { via: "web" }, tokenScope: "web" },
+  { method: "POST", path: "/platform/resume", command: "platform.resume", params: {}, fixed: { via: "web" }, tokenScope: "web" },
 ];
 
 /** 读接口（GET）。返回读模型里的实体（contracts/entities.ts）。 */
@@ -322,6 +327,96 @@ export interface SystemInfo {
    * 路径字符串，网页已经在用，所以另起这个名字。
    */
   dataDirInfo?: { path: string; source: "env" | "pointer" | "default"; masterKeyFile: string };
+  // ---- 里程碑 6（m6-spec 10.1）。可选：老的后台没有。 ----
+  /** 安装方式和位置（server 的 runtime/layout.ts，打包版读 build.json）。 */
+  install?: InstallInfo;
+  /** 有没有托盘经控制通道连着（m6-spec 4.5、5.3）。 */
+  tray?: { connected: boolean; trayVersion: string | null };
+  /** 全局暂停的标记（m6-spec 4.7）：读模型 platform_state 的 paused 行，没暂停为 null。 */
+  paused?: PlatformPause | null;
+}
+
+/**
+ * 安装方式（m6-spec 2.1）：安装程序装的、Windows 压缩包、Linux 压缩包、开发时直接跑源码。
+ * 网页按它显示安装方式，自启按它决定默认值（第 6.4 节）。
+ */
+export type InstallChannel = "installer" | "zip" | "tar" | "dev";
+
+/**
+ * GET /system 的 install（m6-spec 10.1）。开发版 channel 是 dev，installDir、appDir、commit、builtAt 为 null；
+ * nodePath 一直是跑服务的那个 Node（process.execPath）。
+ */
+export interface InstallInfo {
+  channel: InstallChannel;
+  installDir: string | null;
+  appDir: string | null;
+  nodePath: string;
+  nodeVersion: string;
+  arch: string;
+  commit: string | null;
+  builtAt: string | null;
+}
+
+// ---------- 登录时自动启动（m6-spec 6.2、6.3、10.1） ----------
+
+/**
+ * GET /api/v1/autostart 的返回，POST 也返回改完以后的这一份。只给网页会话；不进事件库（是系统状态，不是 OpenDots 的数据）。
+ * 服务经控制通道问托盘（autostart.query），2 秒没回就是 unsupported 加原因。状态以注册表为准，库里不另存。
+ */
+export interface AutostartInfo {
+  status: AutostartStatus;
+  /** 这一份 OpenDots 写进 Run 的命令（托盘报的 selfCommand）；没有托盘连着为 null。 */
+  command: string | null;
+  /** other_copy、moved 时 Run 里指向的那个 exe。 */
+  otherPath: string | null;
+  /** 说明：unsupported 的原因、命令超过 260 个字符写不进去等；没有为 null。 */
+  limitNote: string | null;
+}
+
+/** POST /api/v1/autostart 的请求体（m6-spec 6.2 的四种动作）。reenable 只在 disabled_by_you 时可用。 */
+export interface AutostartRequest {
+  action: AutostartAction;
+}
+
+/** /autostart 的两条路由（m6-spec 10.1）：不是命令，只认网页会话，Origin 校验照旧；不用密钥，locked、confirm_move 时也能用。 */
+export const AUTOSTART_ROUTES = [
+  { method: "GET", path: "/autostart" }, // AutostartInfo
+  { method: "POST", path: "/autostart" }, // AutostartRequest → AutostartInfo
+] as const;
+
+// ---------- 核对式配对（m6-spec 5.6、10.1） ----------
+
+/**
+ * 核对式配对的路由：不在 /api 下，不要会话，Host、Origin 照常校验。只在控制模式下、托盘开的 2 分钟窗口里有效；
+ * GET /pair?code= 照旧给终端打印的链接用（不变量 12）。
+ */
+export const PAIR_REQUEST_ROUTES = [
+  { method: "POST", path: "/pair/requests" }, // 无请求体 → PairRequestCreated，另设等待凭证的 Cookie
+  { method: "GET", path: "/pair/requests/:id" }, // 带等待凭证 → PairRequestView；approved 时同时设会话 Cookie
+] as const;
+
+/**
+ * POST /pair/requests 的返回：给配对页显示的 6 位数字（不是秘密，用来让你在托盘里认出是不是这个浏览器发的申请）。
+ * 等待凭证只在 HttpOnly、SameSite=Strict 的临时 Cookie 里，不在响应体里。
+ */
+export interface PairRequestCreated {
+  requestId: string;
+  /** 6 位数字，比如 "482913"。 */
+  code: string;
+  /** 这次申请作废的时间（核对窗口 2 分钟没回答就作废）。 */
+  expiresAt: string;
+}
+
+/**
+ * 一次配对申请的状态：等你在托盘里核对、你点了"是我"、你点了"不是"、超时作废、
+ * 作废（同一个窗口里来了第二个申请，两个都作废；窗口关了）。
+ */
+export type PairRequestStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
+
+/** GET /pair/requests/:id 的返回。approved 时会话 Cookie 已经设好，配对页跳到首页。 */
+export interface PairRequestView {
+  requestId: string;
+  status: PairRequestStatus;
 }
 
 /**

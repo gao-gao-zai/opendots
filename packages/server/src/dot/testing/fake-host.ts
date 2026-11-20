@@ -923,6 +923,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
         total_cost: "平台总的花费达到上限",
         account_limit: "大脑的额度用完了",
         builtin_tool: "大脑自带的工具被调用了",
+        platform: "平台暂停了所有工作",
       }[p.reason];
       d.put("notifications", {
         id: d.newId("notification"),

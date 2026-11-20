@@ -5,11 +5,13 @@
 // 日志写到 <数据目录>/logs/（同时打到终端）；没接住的异常写崩溃日志后以非零退出码退出。
 // 里程碑 5（m5-spec 10.3 第 8 步）：一个进程里可以先后跑多个服务（runtime/service-loop.ts）：搬家后在同一个进程里用新目录重启，
 // 端口不变，日志文件、崩溃日志跟着换到新目录。口令模式下启动后先锁定，在网页上解锁（m5-spec 9.9）。
+// 里程碑 6（m6-spec 4.5）：控制通道最先建好，所以 control/early.ts 必须是第一个 import（它在别的模块的顶层代码之前跑）。
+import "./control/early.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
+import { layout } from "./runtime/layout.ts";
 import { resolvePaths } from "./runtime/basics.ts";
 import { defaultMasterKeyFile, MASTER_KEY_ENV, masterKeyConfigDir, MasterKeyConflictError, MasterKeyMissingError } from "./runtime/master-key.ts";
 import { KeyPlacementConflict } from "./runtime/data-dir/keys.ts";
@@ -105,7 +107,8 @@ process.on("SIGTERM", () => onSignal("SIGTERM"));
 
 async function main(): Promise<void> {
   const port = portFromEnv();
-  const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
+  // 网页目录问 layout（m6-spec 4.1）：开发时是 packages/web/dist，打包后是 app/web。
+  const webDist = layout().webDir;
   const staticDir = existsSync(webDist) ? webDist : null;
 
   // 配对链接只打印在终端里，不写进日志（7.4）。
