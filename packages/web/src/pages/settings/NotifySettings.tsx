@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 通知（m5-spec 第 8 节、11.2）：开启按钮和这个浏览器的权限状态（8.1）、如实标注（8.5）、
-// 分类开关和"前台时不弹"、"只显示种类"（8.2、8.3，存在服务端的 settings.notify，所有浏览器共用）。
+// 分类开关和"前台时不弹"、"只显示种类"（8.2、8.3，存在服务端的 settings.notify，所有浏览器和托盘的气泡共用，m6-spec 5.8）。
 // 权限只能在点击里要（Firefox 72+、Safari 要求）；不是安全上下文时浏览器不给弹，提示改用 127.0.0.1 或 localhost 打开。
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button.tsx";

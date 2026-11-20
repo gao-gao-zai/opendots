@@ -523,8 +523,10 @@ dialog.dialog::backdrop { background: rgb(0 0 0 / 0.4); }
   overflow: hidden;
 }
 .app.sb-collapsed { --sidebar-w: var(--sidebar-rail); }
-/* 主区：页面自己决定布局（新页面用 Layout.tsx 的 ConversationLayout、ListLayout，铺满这里） */
-.main { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+/* 主区：顶上是横幅（只读、全局暂停，pages/gate/UnlockGate.tsx 的 GatedMain，没有横幅时这一行高度是 0），
+   下面 .main-scope 铺满剩下的：页面自己决定布局（新页面用 Layout.tsx 的 ConversationLayout、ListLayout，铺满这里） */
+.main { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.main-scope { display: block; min-width: 0; min-height: 0; height: 100%; }
 
 .sidebar {
   display: flex; flex-direction: column;

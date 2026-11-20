@@ -62,8 +62,8 @@ export const dotPauseReason: Record<DotPauseReason, string> = {
   total_cost: "平台总的花费到了上限",
   account_limit: "大脑的额度用完了",
   builtin_tool: "大脑调了自带的工具",
-  // 里程碑 6（m6-spec 4.7）：S 块跟着契约补的最少文字，W 块再定
-  platform: "暂停了所有工作",
+  // 里程碑 6（m6-spec 4.7）：全局暂停（网页顶上的横幅或托盘菜单的"暂停"）
+  platform: "你暂停了所有工作",
 };
 
 export const workOrderStatus: Record<WorkOrderStatus, string> = {
@@ -194,8 +194,8 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
   // 里程碑 5（m5-spec 6.5、6.7）
   cost_cap: "花费到了上限",
   work_order_budget: "任务单的预算用完了",
-  // 里程碑 6（m6-spec 4.7）：S 块跟着契约补的最少文字，W 块再定
-  platform_paused: "暂停了所有工作",
+  // 里程碑 6（m6-spec 4.7）：全局暂停时排队的不启动；继续以后照常按排队的先后启动（core/schedule.ts 的 startAgents，D-150）
+  platform_paused: "所有工作暂停着，继续以后按先来先到启动",
 };
 
 export const preset: Record<AgentPreset, string> = {
@@ -663,10 +663,12 @@ export const t = {
     wsBranch: "分支",
     wsBase: "起点",
   },
+  /** 没有配对的整页（App.tsx 的 PairingGate）。body 照 m6-spec 10.2 的原话：托盘的菜单，和终端里的 p 回车（打印新的配对链接）。 */
   auth: {
-    title: "请在终端里打开配对链接",
-    body: "OpenDots 启动时会在终端里打印一个一次性的配对链接（5 分钟内有效）。用这个浏览器打开它，就能继续使用。",
-    hint: "链接过期了？在终端里重新生成一个。",
+    // 过期、被吊销后也是这一页，所以不说"还没有"。托盘的"配对新的浏览器"用默认浏览器打开配对页；按住 Shift 点只复制地址、
+    // 同样开 2 分钟的配对窗口（托盘的 TrayApp.cs、TrayCore.cs，server 的 control/pairing.ts）。终端 p 打印的链接 5 分钟内有效（http/auth.ts）。
+    title: "这个浏览器没有配对",
+    body: "在任务栏右下角的 OpenDots 图标上点右键，选“配对新的浏览器”，它会用系统默认的浏览器打开配对页。这个浏览器不是默认浏览器的话，按住 Shift 再点这一项，会复制配对页的地址，2 分钟内粘贴到这个浏览器的地址栏里打开。在终端里运行的，在终端里输入 p 回车，用这个浏览器打开打印出来的配对链接（5 分钟内有效）。",
     retry: "我已经配对了，重新检查",
   },
   common: {
@@ -953,8 +955,13 @@ export const kbText = {
 
 export const notifyText = {
   section: "通知",
-  /** 第 8.5 节，照原话写。 */
-  honest: "只有开着 OpenDots 网页（在后台标签也行）时才会弹出；关掉网页，或浏览器把标签休眠了，就收不到。不开网页也能收到的通知要等托盘程序。",
+  /**
+   * m5-spec 8.5 的如实标注，里程碑 6 照 m6-spec 5.8、10.2 改：托盘只看有没有任何网页会话的事件流连着（server 的 control/notify.ts），
+   * 不管浏览器允没允许通知，所以网页开着、浏览器没允许时两边都不弹；标签页被休眠了、事件流还连着的也一样。
+   * 托盘 10 秒内最多发一条，多出来的到点一起发，几条合成"还有 N 条，打开 OpenDots 查看"。
+   */
+  honest:
+    "开着 OpenDots 网页（在后台标签也行）、而且这个浏览器允许了系统通知时，由网页弹出；所有浏览器里的 OpenDots 网页都关掉以后，由托盘弹出气泡（只在 Windows 的安装版和压缩包版里）。网页开着时托盘不弹：浏览器没允许通知，或者把标签休眠了，就两边都不弹。托盘的气泡同一时刻只显示一条，10 秒内最多一条，多的合成“还有 N 条”。",
   browserTitle: "这个浏览器",
   browserHint: "权限是浏览器按地址给的：别的浏览器、别的地址要各开一次。",
   enable: "开启系统通知",
@@ -974,7 +981,9 @@ export const notifyText = {
   insecure: (port: string) =>
     `这个地址不是安全上下文，浏览器不给弹通知。改用 http://127.0.0.1:${port} 或 http://localhost:${port} 打开；这两个算两个地址，权限要各开一次。`,
   categoriesTitle: "弹哪些",
-  categoriesHint: "存在服务端，所有浏览器共用。只弹事件流连上之后新出现的，打开网页前就有的不弹。",
+  // 只弹新出现的：网页认"事件流连上之前缓存里已经有的"（lib/notifier.ts 的 known），托盘认"这一轮服务挂上来时库里已经有的"
+  // （server 的 control/notify.ts），所以分开写。
+  categoriesHint: "存在服务端，所有浏览器和托盘的气泡共用。只弹新出现的：网页弹它连上事件流以后出现的，托盘弹 OpenDots 这次启动以后出现的；之前就有的不弹。",
   categories: {
     pendingRequests: ["待你处理", "收件箱里新出现的待处理请求，和侧栏的计数一样算"],
     dotQuestion: ["Dot 提问", "Dot 向你提的问题"],
@@ -1060,6 +1069,13 @@ export const tokenText = {
   stepAdd: (app: string) => `2. 接到 ${app}（照上一步打印的运行；重新配对时先运行第一条删掉旧的）：`,
   pathsNote: "网页不知道 Node、opendots-mcp.mjs 和配置目录在哪，下面的尖括号要换成真实路径；照抄上一步打印的最省事。",
   pathsKnown: "路径是运行 OpenDots 的这台机器上的，和上一步打印的一样。在别的机器上的终端里用时，照那边 pair 打印的运行。",
+  // 已领取的令牌：重新接到 Claude Code、Codex（m6-spec 4.9：安装位置变了的通知链到令牌页，要有能复制的命令）。
+  // 这里没有"上一步"：路径那句不说"和上一步打印的一样"（安装位置变了以后正好不一样）。
+  reconnectTitle: "接到 Claude Code、Codex",
+  reconnectIntro: "安装位置变了，或者要接到另一个程序时，运行下面两条：第一条删掉旧的，第二条按这次的位置重新加。令牌文件还是原来那个，不用重新领取。",
+  reconnectInstaller: "安装版的路径不带版本号，升级以后不用重新加；挪了安装位置、或者从压缩包版换成安装版时才要重新运行。",
+  reconnectPathsKnown: "路径是运行 OpenDots 的这台机器上的。在别的机器上的终端里用时，照那边 pair 打印的运行。",
+  reconnectPathsNote: "网页不知道 Node、opendots-mcp.mjs 和配置目录在哪，下面的尖括号要换成真实路径。",
   otherIntro: "能设请求头的程序（脚本、别的 MCP 客户端）可以不用小程序，自己领取后直接连：",
   otherClaim: "领取（只能用一次，响应里的 token 只出现这一次，自己存好）：",
   otherUse: "之后每个请求带上请求头：",
