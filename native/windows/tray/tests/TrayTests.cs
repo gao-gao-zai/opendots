@@ -66,6 +66,17 @@ static class TrayTests {
     Run("审查 S3：单实例的互斥量、事件打不开时记日志、照已有实例退出", ReviewSingleInstance);
     Run("审查 P3：超出 double 范围的数字是坏 JSON", ReviewNumberOverflow);
     Run("审查 supervision S3：说过 bye 才以 1 退出，标题是“退出时出错”", ReviewByeThenExit1);
+    Run("6.2：四个动作在假注册表上的前后状态，别的值、别的键不动", AutostartActions);
+    Run("6.1：命令行超过 260 个字符，enable、repoint 拒绝写", AutostartTooLong);
+    Run("6.2：autostart.facts 的内容（原文、小写十六进制、类型不对、读写出错）", AutostartFactsTable);
+    Run("6.2：targetExists 从 Run 的值里取路径", AutostartTargetPath);
+    Run("6.4：first-run.json（true、false、坏的、删不掉、读不了、--autostart 不碰）", FirstRunFile);
+    Run("6.4：firstRun 每一代都带，直到这一代报了 autostart.status", FirstRunAcrossGenerations);
+    Run("5.8：notify 气泡：截断、空正文、点气泡带最近那条的 id", NotifyBalloon);
+    Run("5.5：第一次启动的气泡看标记文件 tray-hint-shown", FirstLaunchMarker);
+    Run("5.5、6.3：菜单“登录时启动”的状态表", AutostartMenu);
+    Run("6.2：TrayCore 收 autostart.query、autostart.apply", AutostartViaCore);
+    Run("不变量 8：只有 autostart.apply 会写注册表，--autostart 启动时托盘自己不写", AutostartOnlyOnApply);
     if (fakeExe != null && File.Exists(fakeExe)) {
       Run("管道：中文往返不乱码、没有 BOM", PipeEcho);
       Run("管道：fatal 的中文、退出前的消息先到", PipeFatal);
@@ -335,6 +346,7 @@ static class TrayTests {
     Eq(Sorted(Matches(ts, "svc\\(\"([a-z.]+)\"")), Sorted(Protocol.ServiceTypes), "服务发的类型");
     Eq(EnumOf(ts, @"export const ControlPhase = z\.enum\(\[([^\]]*)\]\)", "ControlPhase"), Sorted(Protocol.Phases), "phase");
     Eq(EnumOf(ts, @"export const AutostartAction = z\.enum\(\[([^\]]*)\]\)", "AutostartAction"), Sorted(Protocol.AutostartActions), "autostart.apply 的 action");
+    Eq(EnumOf(ts, @"export const AutostartStatus = z\.enum\(\[([^\]]*)\]\)", "AutostartStatus"), Sorted(Protocol.AutostartStatuses), "autostart.status 的 status");
     Eq(EnumOf(ts, @"svc\(""pair\.cancel"", \{[^}]*reason: z\.enum\(\[([^\]]*)\]\)", "pair.cancel 的 reason"), Sorted(Protocol.CancelReasons), "pair.cancel 的 reason");
     Eq(EnumOf(ts, @"svc\(""ack"", \{ of: z\.enum\(\[([^\]]*)\]\)", "ack 的 of"), Sorted(Protocol.AckOf), "ack 的 of");
     Eq(EnumOf(ts, @"export const TrayLaunchedBy = z\.enum\(\[([^\]]*)\]\)", "TrayLaunchedBy"),
@@ -342,11 +354,34 @@ static class TrayTests {
                              TrayArgs.Parse(new string[] { "--after-install" }).LaunchedBy }), "launchedBy");
     // 托盘发的每种类型都在契约里，契约里托盘该发的每种托盘都会发
     string[] built = { Protocol.Hello("0.1.0", "x", "user"), Protocol.Open(null), Protocol.Pairing(), Protocol.PairAnswer("r", true), Protocol.Pause(),
-                       Protocol.Resume(), Protocol.Shutdown("user"), Protocol.AutostartFacts("q", null, null, "x", true), Protocol.AutostartDone("a", true, null) };
+                       Protocol.Resume(), Protocol.Shutdown("user"), Protocol.AutostartFacts("q", null, null, "x", true), Protocol.AutostartDone("a", true, null),
+                       Protocol.AutostartSet(true) };
     List<string> trayTypes = new List<string>();
     foreach (string b in built) trayTypes.Add((string)((Dictionary<string, object>)Json.Parse(b))["t"]);
     Eq(Sorted(Matches(ts, "tray\\(\"([a-z.]+)\"")), Sorted(trayTypes), "托盘发的类型");
     Eq(EnumOf(ts, @"export const TrayShutdownReason = z\.enum\(\[([^\]]*)\]\)", "TrayShutdownReason"), "session_end,upgrade,user", "shutdown 的 reason");
+    // D2 补的三处（集成者的决定）：hello 的 firstRun、autostart.set、autostart.status 的字段，和托盘编出来的对一遍
+    One(ts, @"tray\(""hello"", \{[^}]*(firstRun): z\.object\(\{ autostart: z\.boolean\(\) \}\)\.optional\(\),", "hello 的 firstRun");
+    One(ts, @"svc\(""autostart\.status"", \{ (status): AutostartStatus \}\)", "autostart.status 的 status");
+    Dictionary<string, object> hello = (Dictionary<string, object>)Json.Parse(Protocol.Hello("0.1.0", "x", "user", true));
+    Eq("autostart", Sorted(((Dictionary<string, object>)hello["firstRun"]).Keys), "firstRun 只有 autostart");
+    True(((Dictionary<string, object>)hello["firstRun"])["autostart"] is bool, "firstRun.autostart 是 true/false");
+    True(!((Dictionary<string, object>)Json.Parse(Protocol.Hello("0.1.0", "x", "user", null))).ContainsKey("firstRun"), "没有 first-run.json 时不带 firstRun");
+    // 单行定义的几种托盘消息：字段名和托盘编出来的一样（多一个少一个都抓得住）
+    string[][] shapes = {
+      new string[] { "autostart.facts", Protocol.AutostartFacts("q", "r", "a", "s", true) },
+      new string[] { "autostart.done", Protocol.AutostartDone("a", false, "e") },
+      new string[] { "autostart.set", Protocol.AutostartSet(false) },
+      new string[] { "pair.answer", Protocol.PairAnswer("r", true) },
+      new string[] { "shutdown", Protocol.Shutdown("user") },
+    };
+    foreach (string[] sh in shapes) {
+      string body = One(ts, @"tray\(""" + sh[0].Replace(".", "\\.") + @""", \{ ([^\n]*) \}\),", sh[0] + " 的字段");
+      List<string> keys = Matches(body, @"(?:^|, )(\w+): ");
+      Dictionary<string, object> built2 = (Dictionary<string, object>)Json.Parse(sh[1]);
+      built2.Remove("t");
+      Eq(Sorted(keys), Sorted(built2.Keys), sh[0] + " 的字段名");
+    }
   }
 
   // ---------- 按行切 ----------
@@ -401,13 +436,15 @@ static class TrayTests {
 
   sealed class Sim {
     public TrayCore Core;
-    public Sim(string launchedBy, bool autoOpen) {
+    public Sim(string launchedBy, bool autoOpen) : this(launchedBy, autoOpen, null, null) { }
+    public Sim(string launchedBy, bool autoOpen, bool? firstRun, Autostart autostart) {
       TrayInfo info = new TrayInfo();
       info.TrayVersion = "0.1.0";
-      info.ExePath = "C:\\Users\\张 三\\OpenDots\\OpenDots.exe";
+      info.ExePath = SimExe;
       info.LaunchedBy = launchedBy;
       info.AutoOpen = autoOpen;
-      Core = new TrayCore(info);
+      info.FirstRunAutostart = firstRun;
+      Core = new TrayCore(info, autostart);
     }
 
     public List<Effect> Do(long now, string action) {
@@ -448,6 +485,21 @@ static class TrayTests {
         case "paircopy": return Core.RequestPairing(now, true);
         case "answer": { string[] a = arg.Split(' '); return Core.AnswerPair(now, a[0], a[1] == "true"); }
         case "pause": return Core.RequestPauseToggle(now);
+        // D2
+        case "notify": {
+          // notify <id> [标题]：正文固定是"正文"；notifynull <id>：正文是 null
+          string[] a = arg.Split(new char[] { ' ' }, 2);
+          return Core.OnLine(now, gen, "{\"t\":\"notify\",\"id\":" + Json.Stringify(a[0]) + ",\"title\":" + Json.Stringify(a.Length > 1 ? a[1] : "提问 · 小助手")
+            + ",\"body\":\"正文\"}", false);
+        }
+        case "notifynull": return Core.OnLine(now, gen, "{\"t\":\"notify\",\"id\":" + Json.Stringify(arg) + ",\"title\":\"提问\",\"body\":null}", false);
+        case "status": return Core.OnLine(now, gen, "{\"t\":\"autostart.status\",\"status\":" + Json.Stringify(arg) + "}", false);
+        case "statusold": return Core.OnLine(now, gen - 1, "{\"t\":\"autostart.status\",\"status\":" + Json.Stringify(arg) + "}", false);
+        case "query": return Core.OnLine(now, gen, "{\"t\":\"autostart.query\",\"id\":" + Json.Stringify(arg) + "}", false);
+        case "apply": { string[] a = arg.Split(' '); return Core.OnLine(now, gen, "{\"t\":\"autostart.apply\",\"id\":" + Json.Stringify(a[0]) + ",\"action\":" + Json.Stringify(a[1]) + "}", false); }
+        case "click": return Core.BalloonClicked(now);
+        case "local": return Core.ShowLocalBalloon(now, Balloons.Startup(false, true, "0.1.0"));
+        case "toggle": return Core.RequestAutostartToggle(now);
       }
       throw new Exception("不认识的动作 " + action);
     }
@@ -466,6 +518,10 @@ static class TrayTests {
           if (t == "shutdown") t += "/" + o["reason"];
           if (t == "pair.answer") t += "/" + o["requestId"] + "/" + o["ok"];
           if (t == "open" && o.ContainsKey("notifyId")) t += "/" + o["notifyId"];
+          if (t == "hello" && o.ContainsKey("firstRun")) t += "/firstRun=" + ((bool)((Dictionary<string, object>)o["firstRun"])["autostart"] ? "true" : "false");
+          if (t == "autostart.set") t += "/" + ((bool)o["on"] ? "true" : "false");
+          if (t == "autostart.facts") t += "/" + o["id"];
+          if (t == "autostart.done") t += "/" + o["id"] + "/" + ((bool)o["ok"] ? "ok" : "fail");
           parts.Add("Send:" + t);
           break;
         }
@@ -477,6 +533,7 @@ static class TrayTests {
         case EffectKind.ClosePairConfirm: parts.Add("ClosePairConfirm:" + e.Id); break;
         case EffectKind.OpenUrl: parts.Add("OpenUrl:" + e.Text); break;
         case EffectKind.CopyUrl: parts.Add("CopyUrl:" + e.Text); break;
+        case EffectKind.ShowBalloon: parts.Add("ShowBalloon:" + (e.Id ?? "local")); break;
         default: parts.Add(e.Kind.ToString()); break;
       }
     }
@@ -484,6 +541,7 @@ static class TrayTests {
   }
 
   const long M = 60 * 1000;
+  const string SimExe = "C:\\Users\\张 三\\OpenDots\\OpenDots.exe";
   const string Boot = "StartChild:1,Send:hello";
 
   static readonly string[][] SupervisionCases = new string[][] {
@@ -986,6 +1044,733 @@ static class TrayTests {
       expectOffset += bytes;
     }
     Eq(expectOffset, ico.Length, "总长");
+  }
+
+  // ---------- D2：自启的注册表、first-run.json、气泡、菜单"登录时启动" ----------
+
+  /// <summary>
+  /// 内存里的注册表（只给单测用；mono 上绝不碰真的注册表，它会写到 ~/.mono）。键 → 值名 → 值，
+  /// 除了托盘碰的两个值，还放了别的值、别的键当哨兵，动作做完对一遍没被碰过。Writes 记下每一次写（含删）。
+  /// </summary>
+  sealed class FakeReg : IAutostartRegistry {
+    public const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    public const string ApprovedPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    public const string Name = "OpenDots";
+    public readonly SortedDictionary<string, SortedDictionary<string, RegRead>> Keys =
+      new SortedDictionary<string, SortedDictionary<string, RegRead>>(StringComparer.Ordinal);
+    public readonly List<string> Writes = new List<string>();
+    public Exception ThrowOnRead, ThrowOnWrite;
+
+    static string PathOf(AutostartKey k) { return k == AutostartKey.Run ? RunPath : ApprovedPath; }
+
+    public FakeReg Key(string path) {
+      if (!Keys.ContainsKey(path)) Keys[path] = new SortedDictionary<string, RegRead>(StringComparer.Ordinal);
+      return this;
+    }
+    public FakeReg Set(string path, string name, RegRead v) { Key(path); Keys[path][name] = v; return this; }
+    /// <summary>典型的一台机器：两个键都在，各有一个别的值；别的键里也有叫 OpenDots 的值（都不该碰）。</summary>
+    public static FakeReg Typical() {
+      return new FakeReg().Set(RunPath, "OneDrive", Sz("\"C:\\Users\\张 三\\OneDrive.exe\" /background"))
+        .Set(ApprovedPath, "OneDrive", Bin(3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8))
+        .Set(@"Software\Microsoft\Windows\CurrentVersion\RunOnce", Name, Sz("C:\\x.exe"))
+        .Set(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder", Name, Bin(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    }
+
+    public static RegRead Sz(string s) { RegRead r = new RegRead(); r.Kind = RegKind.String; r.Text = s; return r; }
+    public static RegRead Expand(string s) { RegRead r = new RegRead(); r.Kind = RegKind.ExpandString; r.Text = s; return r; }
+    public static RegRead Bin(params int[] b) {
+      RegRead r = new RegRead();
+      r.Kind = RegKind.Binary;
+      r.Bytes = new byte[b.Length];
+      for (int i = 0; i < b.Length; i++) r.Bytes[i] = (byte)b[i];
+      return r;
+    }
+    public static RegRead Dword() { RegRead r = new RegRead(); r.Kind = RegKind.Other; return r; }
+
+    public RegRead Read(AutostartKey key) {
+      if (ThrowOnRead != null) throw ThrowOnRead;
+      SortedDictionary<string, RegRead> k;
+      RegRead v;
+      if (!Keys.TryGetValue(PathOf(key), out k) || !k.TryGetValue(Name, out v)) return RegRead.Missing;
+      RegRead c = new RegRead();
+      c.Kind = v.Kind;
+      c.Text = v.Text;
+      c.Bytes = v.Bytes == null ? null : (byte[])v.Bytes.Clone();
+      return c;
+    }
+    public bool KeyExists(AutostartKey key) {
+      if (ThrowOnRead != null) throw ThrowOnRead;
+      return Keys.ContainsKey(PathOf(key));
+    }
+    public void WriteRun(string command) {
+      if (ThrowOnWrite != null) throw ThrowOnWrite;
+      Writes.Add("WriteRun");
+      Set(RunPath, Name, Sz(command));
+    }
+    public bool WriteApproved(byte[] data) {
+      if (ThrowOnWrite != null) throw ThrowOnWrite;
+      Writes.Add("WriteApproved");
+      if (!Keys.ContainsKey(ApprovedPath)) return false;
+      RegRead r = new RegRead();
+      r.Kind = RegKind.Binary;
+      r.Bytes = (byte[])data.Clone();
+      Keys[ApprovedPath][Name] = r;
+      return true;
+    }
+    public void Delete(AutostartKey key) {
+      if (ThrowOnWrite != null) throw ThrowOnWrite;
+      Writes.Add("Delete:" + key);
+      SortedDictionary<string, RegRead> k;
+      if (Keys.TryGetValue(PathOf(key), out k)) k.Remove(Name);
+    }
+
+    static string Show(RegRead v) {
+      switch (v.Kind) {
+        case RegKind.String: return "sz:" + v.Text;
+        case RegKind.ExpandString: return "expand:" + v.Text;
+        case RegKind.Binary: return "bin:" + Autostart.Hex(v.Bytes);
+      }
+      return v.Kind.ToString();
+    }
+    /// <summary>两个值的样子："Run 的值 | StartupApproved 的值"，没有值写 -，键不在写 (没有键)。</summary>
+    public string Mine() { return ValueAt(RunPath) + " | " + ValueAt(ApprovedPath); }
+    string ValueAt(string path) {
+      SortedDictionary<string, RegRead> k;
+      if (!Keys.TryGetValue(path, out k)) return "(没有键)";
+      RegRead v;
+      return k.TryGetValue(Name, out v) ? Show(v) : "-";
+    }
+    /// <summary>除了那两个值以外的所有键和值。</summary>
+    public string Others() {
+      StringBuilder sb = new StringBuilder();
+      foreach (KeyValuePair<string, SortedDictionary<string, RegRead>> k in Keys) {
+        sb.Append('[').Append(k.Key).Append(']');
+        foreach (KeyValuePair<string, RegRead> v in k.Value) {
+          if (v.Key == Name && (k.Key == RunPath || k.Key == ApprovedPath)) continue;
+          sb.Append(' ').Append(v.Key).Append('=').Append(Show(v.Value));
+        }
+        sb.Append('\n');
+      }
+      return sb.ToString();
+    }
+  }
+
+  const string Self = "\"" + SimExe + "\" --autostart";
+  const string Enabled12 = "020000000000000000000000";
+  const string Disabled12 = "030000000a0b0c0d0e0f1011";
+
+  static Autostart AutostartOn(FakeReg reg, string exe, Func<string, bool> exists) {
+    return new Autostart(reg, exe, exists, delegate(string s) { return s.Replace("%LOCALAPPDATA%", "C:\\Users\\张 三\\AppData\\Local"); });
+  }
+
+  static Autostart AutostartOn(FakeReg reg) { return AutostartOn(reg, SimExe, delegate(string p) { return false; }); }
+
+  static byte[] Cat(params byte[][] parts) {
+    List<byte> o = new List<byte>();
+    foreach (byte[] p in parts) o.AddRange(p);
+    return o.ToArray();
+  }
+
+  static void Seed(FakeReg reg, string path, string v) {
+    if (v == "nokey") { reg.Keys.Remove(path); return; }
+    reg.Key(path);
+    if (v == "-") return;
+    if (v.StartsWith("sz:")) reg.Set(path, FakeReg.Name, FakeReg.Sz(v.Substring(3)));
+    else if (v.StartsWith("expand:")) reg.Set(path, FakeReg.Name, FakeReg.Expand(v.Substring(7)));
+    else if (v.StartsWith("bin:")) {
+      string h = v.Substring(4);
+      int[] b = new int[h.Length / 2];
+      for (int i = 0; i < b.Length; i++) b[i] = Convert.ToInt32(h.Substring(i * 2, 2), 16);
+      reg.Set(path, FakeReg.Name, FakeReg.Bin(b));
+    } else throw new Exception("不认识的种子 " + v);
+  }
+
+  static void AutostartActions() {
+    // 每行：起始的 Run 值 | 起始的 StartupApproved 值（nokey 是键不在）| 动作 | 成没成 | 做完的样子
+    string[][] cases = {
+      new string[] { "-", "-", "enable", "ok", "sz:" + Self + " | -" },
+      new string[] { "sz:C:\\旧\\OpenDots.exe", "bin:" + Disabled12, "enable", "ok", "sz:" + Self + " | -" },
+      new string[] { "-", "nokey", "enable", "ok", "sz:" + Self + " | (没有键)" },
+      new string[] { "sz:" + Self, "bin:" + Disabled12, "disable", "ok", "- | -" },
+      new string[] { "-", "-", "disable", "ok", "- | -" },
+      new string[] { "-", "nokey", "disable", "ok", "- | (没有键)" },
+      new string[] { "sz:" + Self, "bin:" + Disabled12, "reenable", "ok", "sz:" + Self + " | bin:" + Enabled12 },
+      new string[] { "sz:" + Self, "-", "reenable", "ok", "sz:" + Self + " | bin:" + Enabled12 },
+      new string[] { "sz:" + Self, "nokey", "reenable", "fail", "sz:" + Self + " | (没有键)" },
+      new string[] { "sz:\"D:\\别的\\OpenDots.exe\" --autostart", "bin:" + Disabled12, "repoint", "ok", "sz:" + Self + " | bin:" + Disabled12 },
+      new string[] { "expand:%LOCALAPPDATA%\\x.exe", "-", "repoint", "ok", "sz:" + Self + " | -" },
+      new string[] { "sz:" + Self, "bin:" + Disabled12, "bogus", "fail", "sz:" + Self + " | bin:" + Disabled12 },
+    };
+    foreach (string[] c in cases) {
+      FakeReg reg = FakeReg.Typical();
+      Seed(reg, FakeReg.RunPath, c[0]);
+      Seed(reg, FakeReg.ApprovedPath, c[1]);
+      string others = reg.Others();
+      AutostartResult r = AutostartOn(reg).Apply(c[2]);
+      string what = c[2] + "（起始 " + c[0] + " | " + c[1] + "）";
+      Eq(c[3], r.Ok ? "ok" : "fail", what + "：成没成");
+      Eq(c[4], reg.Mine(), what + "：做完的样子");
+      Eq(others, reg.Others(), what + "：别的值、别的键没动");
+      True(r.Ok ? r.Error == null : !string.IsNullOrEmpty(r.Error), what + "：error");
+      True(r.Log != null && r.Log.Contains(c[2]), what + "：日志");
+    }
+    // reenable 键不在：不建键，原因写明，一次都没写
+    FakeReg nokey = new FakeReg().Set(FakeReg.RunPath, FakeReg.Name, FakeReg.Sz(Self));
+    AutostartResult rr = AutostartOn(nokey).Apply("reenable");
+    True(!rr.Ok && rr.Error.Contains("不存在"), "reenable 键不在：" + rr.Error);
+    True(!nokey.Keys.ContainsKey(FakeReg.ApprovedPath), "reenable 不建 StartupApproved\\Run 键");
+    Eq("", string.Join(",", nokey.Writes.ToArray()), "reenable 键不在：一次都没写");
+    // 写的顺序：enable 先写 Run 再删 StartupApproved；disable 两个都删；repoint 只写 Run
+    FakeReg order = FakeReg.Typical();
+    AutostartOn(order).Apply("enable");
+    Eq("WriteRun,Delete:StartupApproved", string.Join(",", order.Writes.ToArray()), "enable 的顺序");
+    order.Writes.Clear();
+    AutostartOn(order).Apply("disable");
+    Eq("Delete:Run,Delete:StartupApproved", string.Join(",", order.Writes.ToArray()), "disable");
+    order.Writes.Clear();
+    AutostartOn(order).Apply("repoint");
+    Eq("WriteRun", string.Join(",", order.Writes.ToArray()), "repoint 只写 Run");
+    Eq(Enabled12, Autostart.Hex(Autostart.EnabledApproved), "02 加 11 个 0");
+  }
+
+  static void AutostartTooLong() {
+    // selfCommand = "<exe>" --autostart，比 exe 的路径多 14 个字符
+    string exe260 = "C:\\" + new string('a', 246 - 3 - 4) + ".exe";
+    Eq(260, Autostart.SelfCommandFor(exe260).Length, "造出 260 个字符的命令");
+    string exe261 = "C:\\" + new string('a', 247 - 3 - 4) + ".exe";
+    Eq(261, Autostart.SelfCommandFor(exe261).Length, "造出 261 个字符的命令");
+    foreach (string action in new string[] { "enable", "repoint" }) {
+      FakeReg ok = FakeReg.Typical();
+      True(AutostartOn(ok, exe260, null).Apply(action).Ok, action + "：正好 260 个字符能写");
+      Eq("\"" + exe260 + "\" --autostart", ok.Keys[FakeReg.RunPath][FakeReg.Name].Text, action + "：写进去的是自己的命令");
+      FakeReg reg = FakeReg.Typical();
+      Seed(reg, FakeReg.RunPath, "sz:C:\\旧\\OpenDots.exe");
+      Seed(reg, FakeReg.ApprovedPath, "bin:" + Disabled12);
+      string before = reg.Mine(), others = reg.Others();
+      AutostartResult r = AutostartOn(reg, exe261, null).Apply(action);
+      True(!r.Ok, action + "：261 个字符拒绝");
+      True(r.Error.Contains("261") && r.Error.Contains("260"), action + "：原因写明长度和上限：" + r.Error);
+      Eq(before, reg.Mine(), action + "：拒绝时什么都没动");
+      Eq(others, reg.Others(), action + "：别的也没动");
+      Eq(0, reg.Writes.Count, action + "：一次都没写");
+    }
+    // 不写 Run 的两个动作不受长度限制
+    FakeReg d = FakeReg.Typical();
+    Seed(d, FakeReg.RunPath, "sz:x");
+    True(AutostartOn(d, exe261, null).Apply("disable").Ok, "disable 不看长度");
+    True(AutostartOn(d, exe261, null).Apply("reenable").Ok, "reenable 不看长度");
+  }
+
+  static void AutostartFactsTable() {
+    Func<string, bool> exists = delegate(string p) { return p == SimExe || p == "C:\\Users\\张 三\\AppData\\Local\\OpenDots\\OpenDots.exe"; };
+    // 每行：Run 的值 | StartupApproved 的值 | runValue | approved | targetExists
+    string[][] cases = {
+      new string[] { "-", "-", null, null, "false" },
+      new string[] { "sz:" + Self, "-", Self, null, "true" },
+      new string[] { "sz:" + Self, "bin:" + Disabled12, Self, Disabled12, "true" },
+      new string[] { "sz:\"D:\\不在\\OpenDots.exe\" --autostart", "nokey", "\"D:\\不在\\OpenDots.exe\" --autostart", null, "false" },
+      new string[] { "sz:", "-", "", null, "false" },
+      // REG_EXPAND_SZ：原文照报，查在不在时展开
+      new string[] { "expand:\"%LOCALAPPDATA%\\OpenDots\\OpenDots.exe\" --autostart", "-", "\"%LOCALAPPDATA%\\OpenDots\\OpenDots.exe\" --autostart", null, "true" },
+      // 十六进制小写、不带分隔符；全 0、空的也原样报（算不算启用是服务的事）
+      new string[] { "sz:" + Self, "bin:ABCDEF000000000000000000", Self, "abcdef000000000000000000", "true" },
+      new string[] { "sz:" + Self, "bin:", Self, "", "true" },
+    };
+    foreach (string[] c in cases) {
+      FakeReg reg = FakeReg.Typical();
+      Seed(reg, FakeReg.RunPath, c[0]);
+      Seed(reg, FakeReg.ApprovedPath, c[1]);
+      string error;
+      AutostartFacts f = AutostartOn(reg, SimExe, exists).Query(out error);
+      string what = "facts（" + c[0] + " | " + c[1] + "）";
+      True(f != null && error == null, what + "：读得出来");
+      Eq(c[2], f.RunValue, what + "：runValue");
+      Eq(c[3], f.Approved, what + "：approved");
+      Eq(c[4], f.TargetExists ? "true" : "false", what + "：targetExists");
+      Eq(Self, f.SelfCommand, what + "：selfCommand");
+      Eq(0, reg.Writes.Count, what + "：查不写");
+    }
+    // 不是字符串的 Run 值（REG_BINARY、REG_DWORD）报 null；不是 REG_BINARY 的 StartupApproved 值报 null
+    FakeReg odd = FakeReg.Typical().Set(FakeReg.RunPath, FakeReg.Name, FakeReg.Bin(1, 2)).Set(FakeReg.ApprovedPath, FakeReg.Name, FakeReg.Sz("03"));
+    string err;
+    AutostartFacts o = AutostartOn(odd, SimExe, exists).Query(out err);
+    True(o.RunValue == null && o.Approved == null && !o.TargetExists, "类型不对的值都报 null");
+    odd.Set(FakeReg.RunPath, FakeReg.Name, FakeReg.Dword()).Set(FakeReg.ApprovedPath, FakeReg.Name, FakeReg.Dword());
+    o = AutostartOn(odd, SimExe, exists).Query(out err);
+    True(o.RunValue == null && o.Approved == null, "REG_DWORD 也报 null");
+    // 读不了：Query 返回 null 和原因（TrayCore 据此不回 facts）
+    FakeReg locked = FakeReg.Typical();
+    locked.ThrowOnRead = new System.Security.SecurityException("不允许所请求的注册表访问权");
+    o = AutostartOn(locked).Query(out err);
+    True(o == null && err.Contains("SecurityException") && err.Contains("注册表访问权"), "读不了：" + err);
+    // 写不了：安全、权限、IO（还有别的）异常都接住，回 ok:false 带类型和原因
+    Exception[] boom = { new System.Security.SecurityException("安全"), new UnauthorizedAccessException("拒绝访问"), new IOException("磁盘"), new InvalidOperationException("别的") };
+    foreach (Exception ex in boom) {
+      foreach (string action in new string[] { "enable", "disable", "reenable", "repoint" }) {
+        FakeReg w = FakeReg.Typical();
+        w.ThrowOnWrite = ex;
+        AutostartResult r = AutostartOn(w).Apply(action);
+        True(!r.Ok && r.Error.Contains(ex.GetType().Name) && r.Error.Contains(ex.Message), action + " 遇到 " + ex.GetType().Name + "：" + r.Error);
+      }
+      FakeReg rd = FakeReg.Typical();
+      rd.ThrowOnRead = ex;
+      True(!AutostartOn(rd).Apply("reenable").Ok, "reenable 查键时出错也接住：" + ex.GetType().Name);
+    }
+  }
+
+  static void AutostartTargetPath() {
+    // 每行：Run 的值 → 取出的路径（null 是取不出、不合法）
+    string[][] cases = {
+      new string[] { "\"C:\\Program Files\\OpenDots\\OpenDots.exe\" --autostart", "C:\\Program Files\\OpenDots\\OpenDots.exe" },
+      new string[] { "  \"C:\\张 三\\OpenDots.exe\"", "C:\\张 三\\OpenDots.exe" },
+      new string[] { "\"C:\\a b\\OpenDots.exe", null },                                           // 引号没配对
+      new string[] { "\"\" --autostart", null },
+      new string[] { "C:\\Program Files\\OpenDots\\OpenDots.exe --autostart", "C:\\Program Files\\OpenDots\\OpenDots.exe" },   // 不带引号：到 .exe 为止
+      new string[] { "C:\\a.exe.bak\\OpenDots.EXE --autostart", "C:\\a.exe.bak\\OpenDots.EXE" },   // .exe 后面不是空白的不算
+      new string[] { "C:\\tools\\run --autostart", "C:\\tools\\run" },                                // 没有 .exe：取第一个空白之前的
+      new string[] { "c:/x/OpenDots.exe", "c:/x/OpenDots.exe" },
+      new string[] { "OpenDots.exe --autostart", null },                                              // 相对路径
+      new string[] { "\\OpenDots\\OpenDots.exe", null },
+      new string[] { "\\\\server\\share\\OpenDots.exe", null },                                       // UNC 不查（会连网络）
+      new string[] { "\"\\\\server\\share\\OpenDots.exe\" --autostart", null },
+      new string[] { "\\\\?\\C:\\OpenDots.exe", null },
+      new string[] { "\\\\.\\C:\\OpenDots.exe", null },
+      new string[] { "C:OpenDots.exe", null },                                                        // 盘符后面不是 \
+      new string[] { "\"C:\\a|b\\OpenDots.exe\"", null },
+      new string[] { "\"C:\\a\\OpenDots.exe:流\"", null },
+      new string[] { "C:\\a\\*.exe", null },
+      new string[] { "\"C:\\a\\Open\u0001Dots.exe\"", null },
+      new string[] { "", null },
+      new string[] { "   ", null },
+      new string[] { "1:\\x.exe", null },
+    };
+    foreach (string[] c in cases) Eq(c[1], Autostart.ExtractExePath(c[0]), "取路径：" + c[0]);
+    Eq(null, Autostart.ExtractExePath(null), "null");
+    // targetExists：只拿取出来的路径去查；取不出、查的时候抛异常、太长、没给查的函数，一律 false，不抛
+    List<string> asked = new List<string>();
+    Func<string, bool> rec = delegate(string p) { asked.Add(p); return true; };
+    True(Autostart.TargetExists("\"C:\\x\\OpenDots.exe\" --autostart", rec), "在");
+    Eq("C:\\x\\OpenDots.exe", string.Join("|", asked.ToArray()), "查的是取出来的路径");
+    asked.Clear();
+    foreach (string[] c in cases) if (c[1] == null) True(!Autostart.TargetExists(c[0], rec), "不合法的一律 false：" + c[0]);
+    True(!Autostart.TargetExists(null, rec), "null");
+    True(!Autostart.TargetExists("C:\\" + new string('a', 40000) + ".exe", rec), "超过 32767 个字符算 false");
+    Eq(0, asked.Count, "不合法的根本不去查");
+    True(!Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new ArgumentException("路径中具有非法字符"); }), "查的时候抛异常算 false");
+    True(!Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new PathTooLongException(); }), "路径太长算 false");
+    True(!Autostart.TargetExists("C:\\x.exe", null), "没给查的函数");
+  }
+
+  /// <summary>内存里的文件（first-run.json、标记文件）：删不掉、读不了、写不了都造得出来，Calls 数碰了几次。</summary>
+  sealed class FakeFiles : IFileOps {
+    public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+    public readonly List<string> Dirs = new List<string>();
+    public bool FailExists, FailRead, FailDelete, FailWrite;
+    public int Calls;
+    public bool Exists(string p) { Calls++; if (FailExists) throw new UnauthorizedAccessException("拒绝访问"); return Files.ContainsKey(p); }
+    public byte[] ReadAtMost(string p, int max) {
+      Calls++;
+      if (FailRead) throw new IOException("另一个程序正在使用此文件");
+      byte[] b = Files[p];
+      byte[] o = new byte[Math.Min(b.Length, max + 1)];
+      Array.Copy(b, o, o.Length);
+      return o;
+    }
+    public void WriteAllText(string p, string t) { Calls++; if (FailWrite) throw new UnauthorizedAccessException("只读"); Files[p] = Encoding.UTF8.GetBytes(t); }
+    public void Delete(string p) { Calls++; if (FailDelete) throw new IOException("另一个程序正在使用此文件"); Files.Remove(p); }
+    public void CreateDirectory(string p) { Calls++; if (FailWrite) throw new UnauthorizedAccessException("只读"); Dirs.Add(p); }
+  }
+
+  const string AppDir = "C:\\Users\\张 三\\AppData\\Local\\Programs\\OpenDots";
+
+  static void FirstRunFile() {
+    string path = Path.Combine(AppDir, FirstRun.FileName);
+    Eq("first-run.json", FirstRun.FileName, "文件名");
+    // 每行：内容 → 返回值（null 是不带）、删了没有
+    object[][] cases = {
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": true}"), (bool?)true, true },
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\":false}\r\n"), (bool?)false, true },
+      new object[] { Cat(new byte[] { 0xEF, 0xBB, 0xBF }, Encoding.UTF8.GetBytes("{\"autostart\": true}")), (bool?)true, true },     // Inno 的 UTF-8 带 BOM
+      new object[] { Cat(new byte[] { 0xFF, 0xFE }, Encoding.Unicode.GetBytes("{\"autostart\": false}")), (bool?)false, true },      // UTF-16
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": true, \"version\": 1}"), (bool?)true, true },                              // 多的键不管
+      // 坏的：删掉、不带
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": \"true\"}"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": 1}"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": null}"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("{}"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("[true]"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("true"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("autostart=true"), null, true },
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": true"), null, true },
+      new object[] { new byte[0], null, true },
+      new object[] { new byte[] { (byte)'{', 0xC3, 0x28, (byte)'}' }, null, true },                                                        // 不合法的 UTF-8
+      // 不合法的字节在字符串里：宽松解码会换成 U+FFFD、照样是合法的 JSON，所以要严格解码才认得出
+      new object[] { Cat(Encoding.UTF8.GetBytes("{\"autostart\": true, \"x\": \""), new byte[] { 0xFF }, Encoding.UTF8.GetBytes("\"}")), null, true },
+      new object[] { Cat(new byte[] { 0xFF, 0xFE }, Encoding.Unicode.GetBytes("{\"autostart\": true, \"x\": \""), new byte[] { 0x00, 0xD8 }, Encoding.Unicode.GetBytes("\"}")), null, true },  // UTF-16 里落单的代理
+      new object[] { Encoding.UTF8.GetBytes("{\"autostart\": true, \"pad\": \"" + new string('x', 5000) + "\"}"), null, true },          // 太大
+    };
+    foreach (object[] c in cases) {
+      FakeFiles fs = new FakeFiles();
+      fs.Files[path] = (byte[])c[0];
+      List<string> logs = new List<string>();
+      bool? got = FirstRun.Take(AppDir, false, fs, logs.Add);
+      string shown = Encoding.UTF8.GetString((byte[])c[0]);
+      string what = "first-run.json [" + shown.Substring(0, Math.Min(40, shown.Length)) + "]";
+      Eq((bool?)c[1], got, what + "：返回值");
+      Eq((bool)c[2], !fs.Files.ContainsKey(path), what + "：删了");
+      True(logs.Count >= 1, what + "：记了日志");
+      if (got == null) True(logs[0].Contains("内容不对"), what + "：日志说内容不对：" + logs[0]);
+    }
+    // 没有这个文件：不带，不记日志
+    FakeFiles none = new FakeFiles();
+    List<string> l0 = new List<string>();
+    Eq(null, FirstRun.Take(AppDir, false, none, l0.Add), "没有文件");
+    Eq(0, l0.Count, "没有文件不记日志");
+    // 删不掉：记日志、这次不带，文件留着
+    FakeFiles stuck = new FakeFiles();
+    stuck.Files[path] = Encoding.UTF8.GetBytes("{\"autostart\": true}");
+    stuck.FailDelete = true;
+    List<string> l1 = new List<string>();
+    Eq(null, FirstRun.Take(AppDir, false, stuck, l1.Add), "删不掉不带");
+    True(stuck.Files.ContainsKey(path), "删不掉：文件还在");
+    True(l1.Count == 1 && l1[0].Contains("删不掉") && l1[0].Contains("IOException"), "删不掉记日志：" + string.Join("|", l1.ToArray()));
+    // 内容坏、又删不掉：记两行，不带
+    FakeFiles badStuck = new FakeFiles();
+    badStuck.Files[path] = Encoding.UTF8.GetBytes("坏的");
+    badStuck.FailDelete = true;
+    List<string> l2 = new List<string>();
+    Eq(null, FirstRun.Take(AppDir, false, badStuck, l2.Add), "坏的、删不掉");
+    Eq(2, l2.Count, "坏的、删不掉：两行日志");
+    // 读不了：记日志，留着下次
+    FakeFiles busy = new FakeFiles();
+    busy.Files[path] = Encoding.UTF8.GetBytes("{\"autostart\": true}");
+    busy.FailRead = true;
+    List<string> l3 = new List<string>();
+    Eq(null, FirstRun.Take(AppDir, false, busy, l3.Add), "读不了");
+    True(busy.Files.ContainsKey(path) && l3.Count == 1 && l3[0].Contains("读不了"), "读不了：留着、记日志");
+    // --autostart：不读、不删，一次都不碰
+    FakeFiles auto = new FakeFiles();
+    auto.Files[path] = Encoding.UTF8.GetBytes("{\"autostart\": true}");
+    List<string> l4 = new List<string>();
+    Eq(null, FirstRun.Take(AppDir, true, auto, l4.Add), "--autostart 不带");
+    Eq(0, auto.Calls, "--autostart 一次都不碰文件");
+    True(auto.Files.ContainsKey(path) && l4.Count == 0, "--autostart：文件还在、不记日志");
+    // TrayApp 按命令行传 --autostart（源文件里查）
+    True(Src("TrayApp.cs").Contains("FirstRun.Take(layout.InstallDir, args.Autostart, RealFileOps.Instance, log.Write)"), "TrayApp 照 --autostart 传");
+    // 真的文件：RealFileOps 读、删
+    string root = TempDir();
+    try {
+      string real = Path.Combine(root, FirstRun.FileName);
+      File.WriteAllText(real, "{\"autostart\": false}", new UTF8Encoding(true));
+      List<string> l5 = new List<string>();
+      Eq((bool?)false, FirstRun.Take(root, false, RealFileOps.Instance, l5.Add), "真文件");
+      True(!File.Exists(real), "真文件删掉了");
+      File.WriteAllBytes(real, new byte[10000]);
+      Eq(FirstRun.MaxBytes + 1, RealFileOps.Instance.ReadAtMost(real, FirstRun.MaxBytes).Length, "最多多读一个字节");
+    } finally {
+      Directory.Delete(root, true);
+    }
+  }
+
+  static void RunFlow(Sim sim, string[] steps) {
+    for (int i = 0; i < steps.Length; i++) {
+      string step = steps[i];
+      int colon = step.IndexOf(':');
+      int arrow = step.LastIndexOf(" => ", StringComparison.Ordinal);
+      long t = long.Parse(step.Substring(0, colon));
+      string action = step.Substring(colon + 1, arrow - colon - 1);
+      string want = step.Substring(arrow + 4);
+      string got = Summary(sim.Do(t, action));
+      if (got != want) throw new Exception("第 " + (i + 1) + " 步 [" + step + "]：实际 " + got);
+    }
+  }
+
+  static void FirstRunAcrossGenerations() {
+    // first-run.json 读到 true：hello 带上；这一代报了 autostart.status 以后，下一代的 hello 不再带
+    RunFlow(new Sim("install", true, true, null), new string[] {
+      "0:start => StartChild:1,Send:hello/firstRun=true", "10:hello => -", "20:state open => Send:open",
+      "30:status off => -", "1000:exit 70 => -", "3000:tick => StartChild:2,Send:hello",
+    });
+    // 没等到 status 就崩了：下一代照样带；上一代迟到的 status、hello 之前的 status 都不算
+    Sim s = new Sim("install", true, false, null);
+    RunFlow(s, new string[] {
+      "0:start => StartChild:1,Send:hello/firstRun=false", "10:hello => -", "1000:exit 70 => -",
+      "3000:tick => StartChild:2,Send:hello/firstRun=false", "3001:statusold on => -", "3002:status on => -",
+      "4000:exit 70 => -", "6000:tick => StartChild:3,Send:hello/firstRun=false", "6010:hello => -",
+      "6020:status on => -", "7000:exit 70 => -", "9000:tick => StartChild:4,Send:hello",
+    });
+    Eq(null, s.Core.FirstRunPending, "收到以后不再带");
+    // 版本不一致的那一代照样带（它不处理），它报的 status 不认；手动重新启动的那一代也带
+    RunFlow(new Sim("install", true, true, null), new string[] {
+      "0:start => StartChild:1,Send:hello/firstRun=true", "10:hello2 => CloseStdin", "20:status on => -",
+      "30:exit 0 => ShowStopped:VersionMismatch", "40:restart => HideStopped,StartChild:2,Send:hello/firstRun=true",
+    });
+    // 没有 first-run.json：从来不带
+    RunFlow(new Sim("user", true, null, null), new string[] { "0:start => " + Boot, "1000:exit 70 => -", "3000:tick => StartChild:2,Send:hello" });
+    // 坏的 status 是坏行：不算处理过
+    Sim bad = new Sim("install", true, true, null);
+    RunFlow(bad, new string[] { "0:start => StartChild:1,Send:hello/firstRun=true", "10:hello => -", "20:status maybe => -" });
+    Eq((bool?)true, bad.Core.FirstRunPending, "坏的 status 不算");
+  }
+
+  static void NotifyBalloon() {
+    Eq(63, Balloons.TitleMax, "标题上限：szInfoTitle[64] 减结尾的 0");
+    Eq(255, Balloons.TextMax, "正文上限：szInfo[256] 减结尾的 0");
+    // 截断：正好的不动；超了取前 max-1 个加"…"；不切开代理对
+    string t63 = new string('标', 63), t64 = new string('标', 64);
+    Eq(t63, Balloons.Fit(t63, 63), "63 个不截");
+    Eq(new string('标', 62) + "…", Balloons.Fit(t64, 63), "64 个截成 62 个加…");
+    Eq(63, Balloons.Fit(t64, 63).Length, "截完正好 63");
+    Eq(new string('a', 255), Balloons.Fit(new string('a', 255), 255), "正文 255 个不截");
+    Eq(new string('a', 254) + "…", Balloons.Fit(new string('a', 256), 255), "正文 256 个截成 254 个加…");
+    string emoji = new string('a', 61) + "😀" + "bbbb";   // 第 62、63 个单元是一对代理
+    string fit = Balloons.Fit(emoji, 63);
+    Eq(new string('a', 61) + "…", fit, "不把代理对切成两半");
+    foreach (char ch in fit) True(!Char.IsSurrogate(ch), "没有落单的代理项");
+    Eq(new string('a', 61) + "😀", Balloons.Fit(new string('a', 61) + "😀", 63), "正好 63 个单元（含代理对）不截");
+    // 正文是 null、空的、全是空白：用不带内容的占位（.NET 遇到空的 tipText 抛 ArgumentException）
+    foreach (string body in new string[] { null, "", "  \t" }) Eq(Balloons.EmptyBodyText, Balloons.ForNotify("提问", body).Text, "空正文：[" + body + "]");
+    True(Balloons.EmptyBodyText.Length > 0 && Balloons.EmptyBodyText.Length <= Balloons.TextMax, "占位不空、不超");
+    Eq("", Balloons.ForNotify(null, "x").Title, "标题 null 当空的");
+    // 经 TrayCore：弹什么、点了带哪个 id
+    Sim s = new Sim("autostart", false, null, null);
+    RunFlow(s, new string[] {
+      "0:start => " + Boot, "5:notify n0 => -",                             // hello 之前不认
+      "10:hello => -", "20:state open => -",
+      "30:notify n1 => ShowBalloon:n1", "40:notify n2 => ShowBalloon:n2",   // 新的顶掉旧的
+      "50:click => Send:open/n2", "60:click => Send:open",                  // 点过就清掉：再来一次只是"打开"
+      "70:notify n3 => ShowBalloon:n3", "80:local => ShowBalloon:local", "90:click => Send:open",   // 本地气泡顶掉了 n3
+      "100:notifynull n4 => ShowBalloon:n4", "110:click => Send:open/n4",
+    });
+    List<Effect> fx = s.Do(120, "notify n5 " + new string('题', 100));
+    Effect b = Find(fx, EffectKind.ShowBalloon)[0];
+    True(b.Title.Length == 63 && b.Title.EndsWith("…"), "长标题截到 63：" + b.Title.Length);
+    Eq("正文", b.Text, "正文");
+    Eq("n5", b.Id, "id");
+    fx = s.Do(130, "notifynull n6");
+    Eq(Balloons.EmptyBodyText, Find(fx, EffectKind.ShowBalloon)[0].Text, "null 正文用占位");
+    Eq(0, Find(fx, EffectKind.Log).Count, "notify 的内容不进日志");
+    // HTTP 还没起来时点气泡：先记着，起来以后发的 open 带着这个 id
+    RunFlow(new Sim("autostart", false, null, null), new string[] {
+      "0:start => " + Boot, "10:hello => -", "20:state starting nourl => -", "30:notify n1 => ShowBalloon:n1",
+      "40:click => -", "50:state open => Send:open/n1",
+    });
+    // 正在退出时不弹
+    RunFlow(new Sim("autostart", false, null, null), new string[] {
+      "0:start => " + Boot, "10:hello => -", "20:state open => -", "30:quitc => Send:shutdown/user", "40:notify n1 => -", "50:local => -",
+    });
+    // 启动时的本地气泡：升级优先，第一次启动弹"在 ^ 里"，都不是不弹
+    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, true, "0.2.0").Title, "升级");
+    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, false, "0.2.0").Title, "升级（不是第一次）");
+    Eq(Balloons.HintTitle, Balloons.Startup(false, true, "0.2.0").Title, "第一次启动");
+    True(Balloons.HintTitle.Contains("任务栏右下角的 ^ 里"), "第一次启动的文字");
+    Eq(null, Balloons.Startup(false, false, "0.2.0"), "都不是不弹");
+    True(Balloons.Startup(true, false, new string('9', 100)).Title.Length <= 63, "版本号再长也截住");
+    // 启动时的本地气泡点了是"打开"、不带 id（服务还没起来时先记着）
+    RunFlow(new Sim("user", false, null, null), new string[] {
+      "0:local => ShowBalloon:local", "1:start => " + Boot, "10:hello => -", "20:click => -", "30:state open => Send:open",
+    });
+    // WinForms 那一半：点气泡交给 BalloonClicked，弹的就是效果里截好的文字（源文件里查）
+    string app = Src("TrayApp.cs");
+    True(app.Contains("icon.BalloonTipClicked += delegate { Apply(core.BalloonClicked(Now())); };"), "点气泡交给 TrayCore");
+    True(app.Contains("icon.ShowBalloonTip(BalloonTimeoutMs, e.Title, e.Text, ToolTipIcon.None)"), "弹的就是效果里的文字");
+    True(!app.Contains("BalloonTipClosed +="), "超时关掉不清 id");
+    True(After(app, "icon.Visible = true;", "icon.Visible = true;", "core.ShowLocalBalloon("), "本地气泡在图标显示以后弹");
+  }
+
+  static void FirstLaunchMarker() {
+    string dir = "C:\\Users\\张 三\\AppData\\Local\\OpenDots";
+    string marker = Path.Combine(dir, FirstLaunchHint.MarkerName);
+    Eq("tray-hint-shown", FirstLaunchHint.MarkerName, "标记文件名（卸载时 F 块删它）");
+    FakeFiles fs = new FakeFiles();
+    List<string> logs = new List<string>();
+    True(FirstLaunchHint.Take(dir, "0.1.0", fs, logs.Add), "第一次");
+    True(fs.Files.ContainsKey(marker) && fs.Dirs.Contains(dir), "记下了标记");
+    True(!FirstLaunchHint.Take(dir, "0.1.0", fs, logs.Add), "第二次不弹");
+    Eq(0, logs.Count, "正常时不记日志");
+    FakeFiles ro = new FakeFiles();
+    ro.FailWrite = true;
+    True(FirstLaunchHint.Take(dir, "0.1.0", ro, logs.Add), "记不下照样弹");
+    True(logs.Count == 1 && logs[0].Contains("记不下"), "记不下记日志");
+    FakeFiles broken = new FakeFiles();
+    broken.FailExists = true;
+    True(!FirstLaunchHint.Take(dir, "0.1.0", broken, logs.Add), "查不了不弹");
+    // TrayApp 把标记放在 tray.log 旁边（%LOCALAPPDATA%\OpenDots\），升级时也记
+    True(Src("TrayApp.cs").Contains("FirstLaunchHint.Take(log.Directory, BuildInfo.Version, RealFileOps.Instance, log.Write)"), "标记在 tray.log 的目录");
+  }
+
+  static void AutostartMenu() {
+    // 每行：状态 → 文字、勾、能不能点、点了发什么
+    string[][] table = {
+      new string[] { "on", "登录时启动", "勾", "能点", "Send:autostart.set/false" },
+      new string[] { "off", "登录时启动", "不勾", "能点", "Send:autostart.set/true" },
+      new string[] { "disabled_by_you", "登录时启动（在任务管理器里关掉了）", "不勾", "能点", "Send:autostart.set/true" },
+      new string[] { "other_copy", "登录时启动（指向另一份）", "不勾", "能点", "Send:autostart.set/true" },
+      new string[] { "moved", "登录时启动", "不勾", "能点", "Send:autostart.set/true" },
+      new string[] { "unsupported", "登录时启动", "不勾", "灰", "-" },
+    };
+    foreach (string[] row in table) {
+      Sim s = new Sim("autostart", false, null, null);
+      RunFlow(s, new string[] { "0:start => " + Boot, "10:hello => -", "20:state open => -", "30:status " + row[0] + " => -" });
+      TrayViewModel v = TrayView.Compute(s.Core);
+      Eq(row[1], v.AutostartText, row[0] + "：文字");
+      Eq(row[2], v.AutostartChecked ? "勾" : "不勾", row[0] + "：勾");
+      Eq(row[3], v.AutostartEnabled ? "能点" : "灰", row[0] + "：能不能点");
+      Eq(row[4], Summary(s.Do(40, "toggle")), row[0] + "：点了");
+      Eq(row[0], s.Core.AutostartStatus, row[0] + "：点了不自己改状态");
+    }
+    // 还没报、服务没在跑、换了一代：灰，不勾，点了什么都不发
+    Sim m = new Sim("autostart", false, null, null);
+    Func<string> show = delegate {
+      TrayViewModel v = TrayView.Compute(m.Core);
+      return v.AutostartText + "/" + (v.AutostartChecked ? "勾" : "不勾") + "/" + (v.AutostartEnabled ? "能点" : "灰");
+    };
+    Eq("登录时启动/不勾/灰", show(), "还没起");
+    m.Do(0, "start");
+    Eq("登录时启动/不勾/灰", show(), "还没 hello");
+    m.Do(10, "hello");
+    m.Do(20, "state starting nourl");
+    Eq("登录时启动/不勾/灰", show(), "hello 了但还没报状态");
+    Eq("-", Summary(m.Do(25, "toggle")), "还没报状态点了不发");
+    m.Do(30, "status on");
+    Eq("登录时启动/勾/能点", show(), "报了 on（autostart.set 不等 HTTP）");
+    m.Do(40, "status maybe");
+    Eq("登录时启动/勾/能点", show(), "坏的 status 不改");
+    m.Do(1000, "exit 70");
+    Eq("登录时启动/不勾/灰", show(), "服务退了：清掉");
+    Eq("-", Summary(m.Do(1100, "toggle")), "服务没在跑点了不发");
+    m.Do(3000, "tick");
+    m.Do(3010, "hello");
+    Eq("登录时启动/不勾/灰", show(), "新的一代：等它重新报");
+    m.Do(3020, "status disabled_by_you");
+    Eq("登录时启动（在任务管理器里关掉了）/不勾/能点", show(), "新的一代报了");
+    m.Do(3030, "quitc");
+    Eq("灰", TrayView.Compute(m.Core).AutostartEnabled ? "能点" : "灰", "正在退出：灰");
+    Eq("-", Summary(m.Do(3040, "toggle")), "正在退出点了不发");
+    // 停下以后：灰
+    Sim st = new Sim("autostart", false, null, null);
+    st.Do(0, "start");
+    st.Do(10, "hello");
+    st.Do(20, "status on");
+    st.Do(30, "exit 1");
+    True(!TrayView.Compute(st.Core).AutostartEnabled, "停下以后：灰");
+    // 版本不一致的服务报的状态不认
+    Sim mm = new Sim("autostart", false, null, null);
+    mm.Do(0, "start");
+    mm.Do(10, "hello2");
+    mm.Do(20, "status on");
+    True(!TrayView.Compute(mm.Core).AutostartEnabled && mm.Core.AutostartStatus == null, "版本不一致：不认");
+    // TrayApp 照 TrayView 设菜单项（源文件里查）
+    string app = Src("TrayApp.cs");
+    True(app.Contains("miAutostart.Checked = v.AutostartChecked;") && app.Contains("miAutostart.Enabled = v.AutostartEnabled;")
+         && app.Contains("miAutostart.Text = v.AutostartText;"), "菜单项照 TrayView");
+    True(app.Contains("Apply(core.RequestAutostartToggle(Now()))") && !app.Contains("CheckOnClick"), "点了交给 TrayCore，不自己改勾");
+  }
+
+  static void AutostartViaCore() {
+    FakeReg reg = FakeReg.Typical();
+    Sim s = new Sim("user", false, null, AutostartOn(reg, SimExe, delegate(string p) { return p == SimExe; }));
+    RunFlow(s, new string[] {
+      "0:start => " + Boot, "5:query q0 => -",            // hello 之前不认
+      "10:hello => -", "20:query q1 => Send:autostart.facts/q1",
+      "30:apply a1 enable => Send:autostart.done/a1/ok", "40:query q2 => Send:autostart.facts/q2",
+      "50:apply a2 reenable => Send:autostart.done/a2/ok", "60:apply a3 disable => Send:autostart.done/a3/ok",
+      "70:apply a4 bogus => -",                             // 不认识的动作是坏行
+    });
+    Eq("- | -", reg.Mine(), "做完是关的");
+    // facts 的内容
+    List<Effect> fx = s.Do(80, "query q3");
+    Dictionary<string, object> f = (Dictionary<string, object>)Json.Parse(Find(fx, EffectKind.Send)[0].Text);
+    True(f["runValue"] == null && f["approved"] == null && (bool)f["targetExists"] == false && (string)f["selfCommand"] == Self && (string)f["id"] == "q3", "关的时候的 facts");
+    s.Do(90, "apply a5 enable");
+    fx = s.Do(100, "query q4");
+    f = (Dictionary<string, object>)Json.Parse(Find(fx, EffectKind.Send)[0].Text);
+    True((string)f["runValue"] == Self && f["approved"] == null && (bool)f["targetExists"], "开了以后的 facts");
+    // 动作记日志
+    fx = s.Do(110, "apply a6 repoint");
+    True(Find(fx, EffectKind.Log).Count == 1 && Find(fx, EffectKind.Log)[0].Text.Contains("repoint"), "动作记日志");
+    // 读不了：不回 facts，记日志；写不了：回 ok:false 带原因
+    reg.ThrowOnRead = new UnauthorizedAccessException("拒绝访问");
+    fx = s.Do(120, "query q5");
+    Eq("-", Summary(fx), "读不了不回");
+    True(Find(fx, EffectKind.Log).Count == 1 && Find(fx, EffectKind.Log)[0].Text.Contains("拒绝访问"), "读不了记日志");
+    reg.ThrowOnRead = null;
+    reg.ThrowOnWrite = new IOException("磁盘满");
+    fx = s.Do(130, "apply a7 enable");
+    Eq("Send:autostart.done/a7/fail", Summary(fx), "写不了回失败");
+    Eq("写注册表出错：IOException：磁盘满", (string)((Dictionary<string, object>)Json.Parse(Find(fx, EffectKind.Send)[0].Text))["error"], "失败的原因");
+    // 没给注册表（TrayCore 的一参数构造）：query 不回，apply 回失败
+    RunFlow(new Sim("user", false), new string[] {
+      "0:start => " + Boot, "10:hello => -", "20:query q => -", "30:apply a enable => Send:autostart.done/a/fail",
+    });
+    // Run 里的值大到 facts 超过一行的上限：不回（不发半截）
+    FakeReg huge = FakeReg.Typical().Set(FakeReg.RunPath, FakeReg.Name, FakeReg.Sz(new string('x', 70000)));
+    Sim h = new Sim("user", false, null, AutostartOn(huge));
+    h.Do(0, "start");
+    h.Do(10, "hello");
+    Eq("-", Summary(h.Do(20, "query q")), "facts 太长不回");
+  }
+
+  static void AutostartOnlyOnApply() {
+    // 不变量 8：托盘只在收到 autostart.apply 时写注册表。--autostart 启动、带 firstRun、点菜单、点气泡、查询……都不写
+    foreach (string kind in new string[] { "autostart", "user", "install" }) {
+      FakeReg reg = FakeReg.Typical();
+      Seed(reg, FakeReg.RunPath, "sz:\"D:\\挪走了\\OpenDots.exe\" --autostart");   // moved：E 会选 repoint，但那是服务的事
+      Sim s = new Sim(kind, kind != "autostart", kind == "install" ? (bool?)true : null, AutostartOn(reg));
+      string[] flow = { "start", "hello", "state open", "query q1", "status moved", "toggle", "notify n1", "click", "local", "click",
+                        "open", "pair", "pause", "query q2", "status on", "toggle", "exit 70", "tick", "hello", "query q3", "status off",
+                        "toggle", "session" };
+      long t = 0;
+      foreach (string step in flow) { s.Do(t, step); t += 3000; }
+      Eq("", string.Join(",", reg.Writes.ToArray()), kind + "：没有 apply 就一次都不写");
+    }
+    FakeReg r2 = FakeReg.Typical();
+    Sim s2 = new Sim("autostart", false, null, AutostartOn(r2));
+    s2.Do(0, "start");
+    s2.Do(10, "hello");
+    s2.Do(20, "apply a1 repoint");
+    Eq("WriteRun", string.Join(",", r2.Writes.ToArray()), "--autostart 启动时，服务要求了才写");
+    // 源文件：注册表只在 AutostartRegistry.cs 里碰（TrayApp 还有一处只读的深浅色），值名、键名都是写死的常量
+    string regSrc = Src("AutostartRegistry.cs"), app = Src("TrayApp.cs"), core = Src("TrayCore.cs");
+    System.Text.RegularExpressions.Regex registry = new System.Text.RegularExpressions.Regex(@"(?<![\w.])Registry\.|Microsoft\.Win32");
+    foreach (string f in Directory.GetFiles(traySrc, "*.cs")) {
+      string name = Path.GetFileName(f);
+      if (name == "AutostartRegistry.cs" || name == "TrayApp.cs") continue;
+      True(!registry.IsMatch(File.ReadAllText(f, Encoding.UTF8)), name + " 不碰注册表");
+    }
+    Eq(1, Matches(app, @"(Registry\.CurrentUser)").Count, "TrayApp 只有深浅色那一处");
+    True(app.Contains(@"Registry.CurrentUser.OpenSubKey(@""Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"")"), "深浅色那一处是只读打开");
+    foreach (string w in new string[] { "SetValue", "DeleteValue", "CreateSubKey", "DeleteSubKey", "\"reg", "WriteRun", "WriteApproved", "autostart.Apply" })
+      True(!app.Contains(w), "TrayApp 不写注册表：" + w);
+    True(regSrc.Contains("const string RunKeyPath = @\"Software\\Microsoft\\Windows\\CurrentVersion\\Run\";")
+         && regSrc.Contains("const string ApprovedKeyPath = @\"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run\";")
+         && regSrc.Contains("const string ValueName = \"OpenDots\";"), "键名、值名是写死的常量");
+    // 每个注册表调用的参数都是这几个常量
+    string[][] calls = {
+      new string[] { "OpenSubKey(", @"OpenSubKey\((?:PathOf\(key\)|ApprovedKeyPath), (?:true|false)\)" },
+      new string[] { "CreateSubKey(", @"CreateSubKey\(RunKeyPath\)" },
+      new string[] { "SetValue(", @"SetValue\(ValueName, (?:command|data), RegistryValueKind\.(?:String|Binary)\)" },
+      new string[] { "DeleteValue(", @"DeleteValue\(ValueName, false\)" },
+      new string[] { "GetValue(", @"GetValue\(ValueName, null, RegistryValueOptions\.DoNotExpandEnvironmentNames\)" },
+      new string[] { "GetValueKind(", @"GetValueKind\(ValueName\)" },
+    };
+    foreach (string[] c in calls) {
+      int all = Matches(regSrc, "(" + System.Text.RegularExpressions.Regex.Escape(c[0]) + ")").Count;
+      True(all > 0, c[0] + " 用到了");
+      Eq(all, Matches(regSrc, "(" + c[1] + ")").Count, c[0] + " 的参数都是写死的");
+    }
+    foreach (string w in new string[] { "Process", "\"reg", "LocalMachine", "Registry.Users", "OpenBaseKey", "DeleteSubKey", "OpenRemoteBaseKey" })
+      True(!regSrc.Contains(w), "AutostartRegistry 不用 " + w);
+    // 写注册表的入口只有 autostart.apply 那一处
+    Eq(1, Matches(core, @"(autostart\.Apply\()").Count, "TrayCore 只有一处 autostart.Apply");
+    Eq(2, Matches(core, @"(DoAutostartApply\()").Count, "DoAutostartApply：定义一处、调用一处");
+    True(After(core, "case \"autostart.apply\":", "case \"autostart.apply\":", "DoAutostartApply(fx, m.Id, m.Action);"), "调用在 autostart.apply 的分支里");
+    // 单测的程序集里没有真的注册表（build.sh 的 PURE 不含 AutostartRegistry.cs）
+    True(Type.GetType("WindowsAutostartRegistry") == null, "单测没编进真的注册表");
+    string build = File.ReadAllText(Path.Combine(Path.GetDirectoryName(traySrc), "build.sh"), Encoding.UTF8);
+    int pure = build.IndexOf("\nPURE=(", StringComparison.Ordinal);
+    int pureEnd = pure < 0 ? -1 : build.IndexOf("\n)", pure, StringComparison.Ordinal);
+    True(pure > 0 && pureEnd > pure && build.Substring(pure, pureEnd - pure).IndexOf("AutostartRegistry.cs", StringComparison.Ordinal) < 0, "PURE 里没有 AutostartRegistry.cs");
   }
 
   // ---------- 审查修复（D1 对抗审查） ----------

@@ -15,6 +15,7 @@
 //   flood <n>                      往 stderr 写 n 行，再往 stdout 发 n 条不认识的类型
 //   openurl <url>                  serve 时回 open.url、pairing 用的地址（默认 http://example.invalid/，托盘不会打开）
 //   sleep <毫秒> | bye <reason> | exit <码>
+//   recv [n]                       读 stdin 的 n 行（默认 1）记进日志，不回答（EOF 就不读了）
 //   serve                          读 stdin：shutdown → bye tray、退出码 0；open → open.url；pairing → pairing；
 //                                  pause/resume → ack {ok:false}；EOF → bye eof、退出码 0
 //   hang                           读 stdin 但不理 shutdown；EOF 以后也不退（测 30 秒强制结束）
@@ -117,6 +118,11 @@ static class FakeService {
       case "serve": code = Serve(); return true;
       case "hang": Hang(); return true;
       case "echo": code = Echo(); return true;
+      case "recv": {
+        int n = w.Length > 1 ? int.Parse(w[1], CultureInfo.InvariantCulture) : 1;
+        for (int i = 0; i < n; i++) if (Recv(In()) == null) break;
+        return false;
+      }
     }
     Log("unknown command " + w[0]);
     return false;
@@ -137,7 +143,13 @@ static class FakeService {
       + ",\"dataDir\":" + Q("C:\\Users\\张 三\\.opendots") + ",\"version\":\"0.1.0\"}";
   }
 
-  static StreamReader In() { return new StreamReader(Console.OpenStandardInput(), Utf8, false); }
+  static StreamReader stdin;
+
+  // 同一个 StreamReader：recv 读过的、缓冲着的行，后面的 serve 接着读
+  static StreamReader In() {
+    if (stdin == null) stdin = new StreamReader(Console.OpenStandardInput(), Utf8, false);
+    return stdin;
+  }
 
   static string Recv(StreamReader r) {
     string l = r.ReadLine();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 图标、提示文字、菜单状态（m6-spec 5.5 的两张表），由 TrayCore 的状态推出来。纯函数，能在 mono 上测。
+// 图标、提示文字、菜单状态（m6-spec 5.5 的两张表，"登录时启动"照 6.2、6.3），由 TrayCore 的状态推出来。纯函数，能在 mono 上测。
 // 只用 C# 5 语法，只引用 mscorlib。
 using System;
 
@@ -16,6 +16,9 @@ public sealed class TrayViewModel {
   public string PauseText;
   public bool PauseEnabled;
   public bool RestartEnabled;
+  public string AutostartText;
+  public bool AutostartChecked;
+  public bool AutostartEnabled;
 }
 
 public static class TrayView {
@@ -35,6 +38,9 @@ public static class TrayView {
     if (s != null && s.Paused) v.PauseText = "继续";
     if (s != null && s.Phase == "locked") v.OpenText = "解锁 OpenDots…";
     v.RestartEnabled = core.Phase == SupervisorPhase.Stopped;
+    v.AutostartText = AutostartText(core.AutostartStatus);
+    v.AutostartChecked = core.AutostartStatus == "on";
+    v.AutostartEnabled = core.AutostartMenuEnabled;
 
     switch (core.Phase) {
       case SupervisorPhase.Stopped: {
@@ -101,6 +107,16 @@ public static class TrayView {
         break;
     }
     return Fit(v);
+  }
+
+  /// <summary>
+  /// "登录时启动"的文字（第 6.2 节的表）：on 打勾；off、moved 不打勾；disabled_by_you、other_copy 不打勾，加一句短的说明
+  /// （详细的说明和"重新打开""改成这一份"按钮在网页上）。unsupported、还没报、服务没在跑时变灰（AutostartMenuEnabled）。
+  /// </summary>
+  public static string AutostartText(string status) {
+    if (status == "disabled_by_you") return "登录时启动（在任务管理器里关掉了）";
+    if (status == "other_copy") return "登录时启动（指向另一份）";
+    return "登录时启动";
   }
 
   static string PendingSuffix(int pending) { return pending > 0 ? "，" + pending + " 件待你处理" : ""; }

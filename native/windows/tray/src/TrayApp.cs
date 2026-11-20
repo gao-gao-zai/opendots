@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 托盘程序的界面部分（m6-spec 5.2～5.7）：通知区域的图标、右键菜单、几个小窗口，把 TrayCore 的"效果"落到 Windows 上。
+// 托盘程序的界面部分（m6-spec 5.2～5.8、6.3）：通知区域的图标、右键菜单、几个小窗口，把 TrayCore 的"效果"落到 Windows 上。
 // 判断都在 TrayCore 里；这里只做 WinForms 和进程的事。
 // 线程：界面线程跑 WinForms 的消息循环；ServiceHost 的读写线程、单实例的等待线程只经 BeginInvoke 投消息过来（不用 Invoke）。
 using System;
@@ -100,7 +100,7 @@ sealed class TrayApp : ApplicationContext {
   readonly ControlPoster poster;
   readonly NotifyIcon icon;
   readonly ContextMenuStrip menu;
-  readonly ToolStripMenuItem miOpen, miPair, miPause, miLogs, miRestart, miAbout, miQuit;
+  readonly ToolStripMenuItem miOpen, miPair, miPause, miAutostart, miLogs, miRestart, miAbout, miQuit;
   readonly Timer timer = new Timer();
   readonly SessionWindow session;
   readonly Dictionary<string, PairConfirmForm> pairForms = new Dictionary<string, PairConfirmForm>(StringComparer.Ordinal);
@@ -113,12 +113,21 @@ sealed class TrayApp : ApplicationContext {
   bool darkTaskbar;
   bool exiting;
   public int ExitCode;
+  /// <summary>气泡显示多久（毫秒）。Vista 以后系统不认这个值，按"辅助功能"里的通知时长来；留着给老系统。</summary>
+  const int BalloonTimeoutMs = 10000;
 
   public TrayApp(TrayArgs args, SingleInstance single, TrayLog log, string exePath) {
     this.log = log;
     layout = InstallLayout.FromExe(exePath);
     TrayInfo info = args.ToTrayInfo(BuildInfo.Version, Path.GetFullPath(exePath));
-    core = new TrayCore(info);
+    log.Write("托盘启动：版本 " + BuildInfo.Version + "（" + BuildInfo.Commit + "），launchedBy " + info.LaunchedBy
+      + (args.Ignored.Count > 0 ? "，忽略了不认识的参数 " + string.Join(" ", args.Ignored.ToArray()) : ""));
+    // 安装程序的"登录时启动"勾选框（第 6.4、7.3 节）：不是 --autostart 启动时读 {app}\first-run.json、读完就删，
+    // 值在 hello 的 firstRun 里交给服务（服务选动作，归 E 块）。托盘自己不照它写注册表
+    info.FirstRunAutostart = FirstRun.Take(layout.InstallDir, args.Autostart, RealFileOps.Instance, log.Write);
+    // 注册表只碰两个写死的值（AutostartRegistry.cs），只在服务发 autostart.apply 时写
+    Autostart autostart = new Autostart(new WindowsAutostartRegistry(), info.ExePath, File.Exists, Environment.ExpandEnvironmentVariables);
+    core = new TrayCore(info, autostart);
 
     // BeginInvoke 要一个有句柄的控件，在界面线程上建
     ui = new Control();
@@ -134,13 +143,14 @@ sealed class TrayApp : ApplicationContext {
       Apply(core.RequestPairing(Now(), copy));
     });
     miPause = Item("暂停所有工作", delegate { Apply(core.RequestPauseToggle(Now())); });
-    // TODO(D2)：登录时启动（勾选），第 6.3 节；状态经 autostart.query/apply 同网页
+    // 登录时启动（第 5.5、6.3 节）：勾照服务最近一条 autostart.status，点了发 autostart.set，不自己改勾、不自己写注册表
+    miAutostart = Item("登录时启动", delegate { Apply(core.RequestAutostartToggle(Now())); });
     miLogs = Item("打开日志文件夹", delegate { OpenLogFolder(); });
     miRestart = Item("重新启动 OpenDots", delegate { Apply(core.ManualRestart(Now())); });
     miAbout = Item("关于 OpenDots", delegate { ShowAbout(); });
     miQuit = Item("退出 OpenDots", delegate { Apply(core.RequestQuit(Now(), "user", false)); });
     menu.Items.AddRange(new ToolStripItem[] {
-      miOpen, miPair, miPause, new ToolStripSeparator(), miLogs, miRestart, miAbout, new ToolStripSeparator(), miQuit,
+      miOpen, miPair, miPause, miAutostart, new ToolStripSeparator(), miLogs, miRestart, miAbout, new ToolStripSeparator(), miQuit,
     });
     menu.Opening += delegate { UpdateView(); };
 
@@ -151,6 +161,8 @@ sealed class TrayApp : ApplicationContext {
       // 左键单击、双击都是"打开"：双击的第二下 NotifyIcon 不再发 MouseClick，所以只开一次
       if (e.Button == MouseButtons.Left) Apply(core.RequestOpen(Now(), null));
     };
+    // 点气泡：照"打开 OpenDots"，带上那条 notify 的 id（第 5.8 节）。气泡超时关掉（BalloonTipClosed）不管
+    icon.BalloonTipClicked += delegate { Apply(core.BalloonClicked(Now())); };
     UpdateView();
     icon.Visible = true;
     SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -165,11 +177,10 @@ sealed class TrayApp : ApplicationContext {
       delegate { Apply(core.RequestOpen(Now(), null)); },
       delegate { log.Write("收到 --quit"); Apply(core.RequestQuit(Now(), "upgrade", true)); });
 
-    log.Write("托盘启动：版本 " + BuildInfo.Version + "（" + BuildInfo.Commit + "），launchedBy " + info.LaunchedBy
-      + (args.Ignored.Count > 0 ? "，忽略了不认识的参数 " + string.Join(" ", args.Ignored.ToArray()) : ""));
-    if (args.AfterInstall || args.AfterUpgrade) {
-      // TODO(E、F)：安装版第一次启动照 {app}\first-run.json 设自启（第 6.4、7.3 节）；--after-upgrade 弹气泡"已升级到 <版本>"（D2）
-    }
+    // 本地气泡（图标已经显示了才弹得出来）：--after-upgrade 弹"已升级到 <版本>"；第一次启动弹"在 ^ 里"（第 5.5、7.1 节）。
+    // 升级时也记下标记：升级前用过的人知道图标在哪
+    bool firstLaunch = FirstLaunchHint.Take(log.Directory, BuildInfo.Version, RealFileOps.Instance, log.Write);
+    Apply(core.ShowLocalBalloon(Now(), Balloons.Startup(args.AfterUpgrade, firstLaunch, BuildInfo.Version)));
     CleanOldNode();
     Apply(core.Start(Now()));
   }
@@ -217,6 +228,7 @@ sealed class TrayApp : ApplicationContext {
       case EffectKind.CloseAllPairConfirms: foreach (string id in new List<string>(pairForms.Keys)) ClosePair(id); break;
       case EffectKind.ShowNotice: ShowNotice(e.Title, e.Text); break;
       case EffectKind.ConfirmQuit: ConfirmQuit(e.Text); break;
+      case EffectKind.ShowBalloon: icon.ShowBalloonTip(BalloonTimeoutMs, e.Title, e.Text, ToolTipIcon.None); break;
     }
   }
 
@@ -275,6 +287,9 @@ sealed class TrayApp : ApplicationContext {
     miPause.Text = v.PauseText;
     miPause.Enabled = v.PauseEnabled;
     miRestart.Enabled = v.RestartEnabled;
+    miAutostart.Text = v.AutostartText;
+    miAutostart.Checked = v.AutostartChecked;
+    miAutostart.Enabled = v.AutostartEnabled;
   }
 
   void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) {

@@ -15,7 +15,7 @@
 #   TrayTests.exe、FakeService.exe（--test 时）
 #
 # 依赖：mono 的 mcs、mono、monodis（Ubuntu 的 mono-devel）。不联网。
-# 在这台开发机上先 source /opt/opendots-build/scripts/env.sh（HOME、XDG_* 指到工具目录，mono 不往真主目录写东西）。
+# 不用改 HOME、XDG_*：mono 只在用到注册表等功能时才往 ~/.mono 写，单测不碰真注册表（AutostartRegistry.cs 不编进单测，见下面的 PURE）。
 #
 # 为什么这样编（A 块的构建脚本照这里调用或照抄）：
 #   - 一律带 -sdk:4.8：默认对照的是 mono 自己的程序集，.NET Framework 4.8 没有的接口（比如 ProcessStartInfo.StandardInputEncoding）
@@ -87,15 +87,21 @@ static class BuildInfo {
 }
 EOF
 
+# TrayCore 用到的纯逻辑（构建工具 ResGen 也要编 TrayCore，所以单列）
+CORE=(
+  "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs"
+  "$HERE/src/Autostart.cs" "$HERE/src/Balloons.cs"
+)
 SRC=(
-  "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/LineSplitter.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs"
+  "${CORE[@]}" "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs"
   "$HERE/src/TrayLog.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/TrayArgs.cs" "$HERE/src/IconArt.cs"
   "$HERE/src/ServiceHost.cs" "$HERE/src/SingleInstance.cs" "$HERE/src/Native.cs"
-  "$HERE/src/Dialogs.cs" "$HERE/src/TrayApp.cs" "$HERE/src/Program.cs"
+  "$HERE/src/AutostartRegistry.cs" "$HERE/src/Dialogs.cs" "$HERE/src/TrayApp.cs" "$HERE/src/Program.cs"
 )
-# 不引用 WinForms 的那几个（单测、假服务、构建工具用）
+# 不引用 WinForms 的那几个（单测、假服务、构建工具用）。
+# AutostartRegistry.cs（真的注册表）故意不在这里：mono 在 Linux 上会把注册表模拟写到 ~/.mono，单测只用内存里的假实现
 PURE=(
-  "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/LineSplitter.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs"
+  "${CORE[@]}" "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs"
   "$HERE/src/TrayLog.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/TrayArgs.cs" "$HERE/src/IconArt.cs"
   "$HERE/src/ServiceHost.cs" "$HERE/src/SingleInstance.cs"
 )
@@ -103,8 +109,7 @@ PURE=(
 echo "== 版本 $VERSION（$NUMVER），commit $COMMIT，输出 $OUT"
 
 # 1. 资源：图标、版本信息、清单
-"${MCS[@]}" -target:exe -out:"$OBJ/ResGen.exe" -r:System.dll "$HERE/tools/ResGen.cs" "$HERE/src/IconArt.cs" "$HERE/src/TrayView.cs" \
-  "$HERE/src/TrayCore.cs" "$HERE/src/Protocol.cs" "$HERE/src/Json.cs"
+"${MCS[@]}" -target:exe -out:"$OBJ/ResGen.exe" -r:System.dll "$HERE/tools/ResGen.cs" "$HERE/src/IconArt.cs" "${CORE[@]}"
 mono "$OBJ/ResGen.exe" --version "$VERSION" --commit "$COMMIT" --manifest "$HERE/app.manifest" \
   --out "$OBJ/OpenDots.res" --ico "$OUT/OpenDots.ico"
 
