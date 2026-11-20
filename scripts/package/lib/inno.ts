@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 编安装程序（m6-spec 3.2 第 8 步、3.3；m6-checks F8）：Inno Setup 7.1.1 的 ISCC。
+// Linux 上在 wine 里跑（本机只有 64 位的 wine 9.0，7.1.1 能编；6.7.4 的编译器是 32 位的，不用）。
+// wine 一律先 source 工具目录的 env.sh（HOME、WINEPREFIX 在工具目录里）；跑完对这个 WINEPREFIX 跑 wineserver -k。
+// Windows 上（build-windows.ps1 的退路）直接跑本机装的 ISCC.exe。
+//
+// 传给 .iss（F 块写 scripts/package/windows/opendots.iss）的预处理变量：
+//   OdVersion  版本号（S/version.ts 的 VERSION），给 AppVersion
+//   OdCommit   commit（40 位）
+//   OdStage    组装好的目录（Windows 路径），[Files] 的 Source 从这里取
+//   OdArch     x64
+// 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup.exe，.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
+import { runInToolchain, run, type RunResult } from "./exec.ts";
+
+export interface IsccOptions {
+  iss: string;
+  outDir: string;
+  baseName: string;
+  stage: string;
+  version: string;
+  commit: string;
+}
+
+/** wine 里看本机路径：Z: 盘就是 /。 */
+export function wineWinPath(unixPath: string): string {
+  if (!unixPath.startsWith("/")) throw new Error(`要绝对路径：${unixPath}`);
+  return `Z:${unixPath.replaceAll("/", "\\")}`;
+}
+
+/** ISCC 的参数（路径已经是 Windows 形式）。 */
+export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[] {
+  return [
+    `/DOdVersion=${o.version}`,
+    `/DOdCommit=${o.commit}`,
+    `/DOdStage=${toWin(o.stage)}`,
+    "/DOdArch=x64",
+    `/O${toWin(o.outDir)}`,
+    `/F${o.baseName}`,
+    toWin(o.iss),
+  ];
+}
+
+export interface WineIsccEnv {
+  /** 工具目录的 env.sh。 */
+  envSh: string;
+  /** 用哪个 wine 前缀（Inno 7 装在它的 C:\Inno7）。默认 env.sh 里的。 */
+  winePrefix?: string;
+  /** wine 里 ISCC.exe 的路径，默认 C:\Inno7\ISCC.exe。 */
+  isccExe?: string;
+}
+
+export async function runIsccWine(o: IsccOptions, env: WineIsccEnv): Promise<RunResult> {
+  const extraEnv: Record<string, string> = { WINEDEBUG: "-all" };
+  if (env.winePrefix !== undefined) extraEnv.WINEPREFIX = env.winePrefix;
+  try {
+    return await runInToolchain(env.envSh, "wine", [env.isccExe ?? "C:\\Inno7\\ISCC.exe", ...isccArgs(o, wineWinPath)], { extraEnv });
+  } finally {
+    // 只结束这个前缀的 wineserver（和它下面的 wine 进程）。
+    await runInToolchain(env.envSh, "wineserver", ["-k"], { extraEnv, allowFail: true });
+  }
+}
+
+/** Windows 上直接跑 ISCC.exe。 */
+export function runIsccNative(o: IsccOptions, isccExe: string): Promise<RunResult> {
+  return run(isccExe, isccArgs(o, (p) => p));
+}
