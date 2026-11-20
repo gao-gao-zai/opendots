@@ -3,7 +3,6 @@
 // 用一次性配对码换会话 Cookie；写接口自动补 commandId、带同源的 Origin。用 node:http 直接连本机，不经过代理。
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { createServer } from "node:net";
 
 export interface WebResponse<T = any> {
   status: number;
@@ -19,22 +18,6 @@ export interface WebApi {
 
 /** 你的服务正在用的端口：验收的平台绝不能用它（m3-spec 12.1"不碰正在跑的服务"）。 */
 export const USER_SERVICE_PORT = 7787;
-
-/** 找一个空闲端口（127.0.0.1），不会是 7787。 */
-export async function freePort(): Promise<number> {
-  for (let i = 0; i < 20; i++) {
-    const port = await new Promise<number>((resolve, reject) => {
-      const s = createServer();
-      s.once("error", reject);
-      s.listen(0, "127.0.0.1", () => {
-        const p = (s.address() as { port: number }).port;
-        s.close(() => resolve(p));
-      });
-    });
-    if (port !== USER_SERVICE_PORT) return port;
-  }
-  throw new Error("找不到 7787 以外的空闲端口");
-}
 
 function call(port: number, method: string, path: string, opts: { cookie?: string; body?: string } = {}): Promise<{ status: number; headers: Record<string, unknown>; text: string }> {
   const headers: Record<string, string> = { Host: `127.0.0.1:${port}` };

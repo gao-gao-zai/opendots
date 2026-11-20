@@ -35,7 +35,7 @@ import { masterKeyConfigDir } from "../../../server/src/runtime/master-key.ts";
 import { FakeCodex, FauxDotModel, git, makeRepo } from "../../src/index.ts";
 import { round6 } from "../m2-acceptance/analyze.ts";
 import { readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
-import { USER_SERVICE_PORT, freePort } from "../m3-acceptance/web.ts";
+import { USER_SERVICE_PORT } from "../m3-acceptance/web.ts";
 import { DSH_ID, SECRET_NAME, addUsage, costOf, pickModel, priceOf, resolveDshEntry, type M4Usage } from "../m4-acceptance/run.ts";
 import { WireTap, wireOf } from "../m4-acceptance/wire.ts";
 import {
@@ -364,7 +364,7 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
 
   // ---------- 平台 ----------
   const startApp = async (label: string, o: { source: DataDirContext["source"]; unlockedKey?: Buffer | null }): Promise<void> => {
-    if (port === 0) port = await freePort();
+    // 第一次用端口 0 让系统直接分配，启动后记下实际端口，之后重启沿用它（先挑空闲端口再绑会被别的进程抢走，EADDRINUSE）。
     if (port === USER_SERVICE_PORT) throw new Error("拿到的端口是 7787，不用");
     const a = createOpenDots({
       dataDir,
@@ -388,6 +388,7 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
     await a.start();
     if (!a.http || !a.pairing) throw new Error("平台的 HTTP 服务没起来");
     if (a.http.port === USER_SERVICE_PORT) throw new Error("平台监听在 7787 上，停下");
+    if (port === 0) port = a.http.port;
     ports.push(a.http.port);
     web = await webSession(a.http.port, a.pairing.issue());
     offs.push(startResponder(a, () => web, progress));

@@ -30,7 +30,7 @@ import {
 } from "../e2e/m3-acceptance/analyze.ts";
 import { DRY_THINKING, runDryM3Acceptance } from "../e2e/m3-acceptance/dry.ts";
 import { DEFAULT_SYSTEM_ROLE_MODEL, FLUSH_TOOL_BLOCK_TEXT, PROMISE, STEP, Scrubber, TEXTS, mark, removeKeyMaterial, runM3Acceptance } from "../e2e/m3-acceptance/run.ts";
-import { USER_SERVICE_PORT, freePort } from "../e2e/m3-acceptance/web.ts";
+import { USER_SERVICE_PORT } from "../e2e/m3-acceptance/web.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -242,11 +242,6 @@ describe("里程碑 3 验收的纯函数", () => {
     ).rejects.toThrow(/info\.resolveModel、info\.streamSimple/);
   });
 
-  it("空闲端口不会是 7787", async () => {
-    const p = await freePort();
-    expect(p).toBeGreaterThan(0);
-    expect(p).not.toBe(USER_SERVICE_PORT);
-  });
 });
 
 describe("里程碑 3 验收脚本的干跑", () => {

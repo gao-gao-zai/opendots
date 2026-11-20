@@ -47,7 +47,7 @@ import {
   type FlushTurnReport,
   type TurnUsage,
 } from "./analyze.ts";
-import { USER_SERVICE_PORT, connectWeb, freePort, type WebApi, type WebResponse } from "./web.ts";
+import { USER_SERVICE_PORT, connectWeb, type WebApi, type WebResponse } from "./web.ts";
 
 export { DEFAULT_KEY_FILE, DEFAULT_MODEL, Scrubber };
 
@@ -353,14 +353,13 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
       throw new Error(`密钥文件：${(e as Error).message}`);
     }
 
-    platformPort = await freePort();
-    if (platformPort === USER_SERVICE_PORT) throw new Error("拿到的端口是 7787，不用");
     const { dot: dotOpts, ...restApp } = cfg.app ?? {};
     app = createOpenDots({
       dataDir,
       // 主密钥放在临时目录里（数据目录外面），不碰真的 ~/.config。
       masterKeyFile: join(root, "keys", "master.key"),
-      port: platformPort,
+      // 端口 0 让系统直接分配，启动后读实际端口：先挑空闲端口再绑会被别的进程抢走（EADDRINUSE）。
+      port: 0,
       hostEnv: cfg.hostEnv,
       logger: { info: (m, d) => log("info", m, d), warn: (m, d) => log("warn", m, d), error: (m, d) => log("error", m, d) },
       // 不用 Agent：假的 Codex 驱动，探测结果是假的"已登录"，不执行 codex。
@@ -373,6 +372,7 @@ export async function runM3Acceptance(cfg: M3Config): Promise<M3Result> {
     progress(`临时目录：${root}`);
     await a.start();
     if (!a.http || !a.pairing) throw new Error("平台的 HTTP 服务没起来");
+    platformPort = a.http.port;
     if (a.http.port === USER_SERVICE_PORT) throw new Error("平台监听在 7787 上，停下");
     const web: WebApi = await connectWeb(a.http.port, a.pairing.issue());
     progress(`平台在 127.0.0.1:${a.http.port}，网页已配对`);

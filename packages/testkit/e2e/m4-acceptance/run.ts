@@ -29,7 +29,7 @@ import { FakeCodex, makeRepo } from "../../src/index.ts";
 import { filesContainingSecret, round6 } from "../m2-acceptance/analyze.ts";
 import { DEFAULT_KEY_FILE, Scrubber, readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
 import { removeKeyMaterial } from "../m3-acceptance/run.ts";
-import { USER_SERVICE_PORT, connectWeb, freePort, type WebApi, type WebResponse } from "../m3-acceptance/web.ts";
+import { USER_SERVICE_PORT, connectWeb, type WebApi, type WebResponse } from "../m3-acceptance/web.ts";
 import { WireTap, containerPids, exitMarkers, pidAlive, processesMatching, toolTraces, wireOf, type ToolTrace, type WireEntry } from "./wire.ts";
 
 export { DEFAULT_KEY_FILE, Scrubber };
@@ -512,13 +512,12 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
 
   // ---------- 平台 ----------
   const startApp = async (label: string): Promise<void> => {
-    const port = await freePort();
-    if (port === USER_SERVICE_PORT) throw new Error("拿到的端口是 7787，不用");
     const a = createOpenDots({
       dataDir,
       // 主密钥放在临时目录里（数据目录外面），不碰真的 ~/.config。
       masterKeyFile: join(root, "keys", "master.key"),
-      port,
+      // 端口 0 让系统直接分配，启动后读实际端口：先挑空闲端口再绑会被别的进程抢走（EADDRINUSE）。
+      port: 0,
       hostEnv: cfg.hostEnv,
       logger: { info: (m, d) => log("info", m, d), warn: (m, d) => log("warn", m, d), error: (m, d) => log("error", m, d) },
       // 不用 Codex：假的 Codex 驱动，不执行 codex。

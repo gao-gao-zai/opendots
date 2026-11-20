@@ -25,7 +25,7 @@ import {
 import { createOpenDots, createProcessManager, type OpenDots } from "@opendots/server";
 import { makeRepo } from "../../src/index.ts";
 import { serialize } from "../m2-acceptance/run.ts";
-import { USER_SERVICE_PORT, connectWeb, freePort, type WebApi, type WebResponse } from "../m3-acceptance/web.ts";
+import { USER_SERVICE_PORT, connectWeb, type WebApi, type WebResponse } from "../m3-acceptance/web.ts";
 import { authFilePresent, configDiff, listSessionFiles, scanForJwt, snapshotConfig, type ConfigSnapshot } from "./codex-dot-guard.ts";
 import { CHIEF_CHARTER, CHIEF_NAME, SPECIALIST_CHARTER, SPECIALIST_NAME, TEXT, filler, type CodexDotMarkers } from "./codex-dot-text.ts";
 import { CodexWireTap, redactText, type CodexWireEntry, type RedactHits } from "./codex-dot-wire.ts";
@@ -401,12 +401,11 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
   };
 
   const startApp = async (label: string): Promise<void> => {
-    const port = await freePort();
-    if (port === USER_SERVICE_PORT) throw new Error("拿到的端口是 7787，不用");
     const a = createOpenDots({
       dataDir,
       masterKeyFile: join(root, "keys", "master.key"),
-      port,
+      // 端口 0 让系统直接分配，启动后读实际端口：先挑空闲端口再绑会被别的进程抢走（EADDRINUSE）。
+      port: 0,
       hostEnv: cfg.hostEnv,
       logger: { info: (msg, d) => log("info", msg, d), warn: (msg, d) => log("warn", msg, d), error: (msg, d) => log("error", msg, d) },
       // 进程照样由平台的进程管理器起、登记、结束；包一层只是旁听 codex app-server 的标准输入输出
