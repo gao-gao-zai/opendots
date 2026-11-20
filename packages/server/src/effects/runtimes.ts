@@ -142,6 +142,23 @@ export function proxyVarsSet(env: Readonly<Record<string, string | undefined>>):
 }
 
 /**
+ * npm 的源进日志、安装失败的结果之前去掉用户名、口令和查询串（审查 R4）：源的网址里可以写
+ * `https://user:token@host/path?token=…`。保留协议、主机、端口、路径。不是网址的照同样的规则去掉 `//…@` 和 `?`、`#` 以后的部分。
+ */
+export function registryForLog(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.username = "";
+    u.password = "";
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return raw.replace(/\/\/[^/\s]*@/, "//").replace(/[?#].*$/, "");
+  }
+}
+
+/**
  * 装包前先问一次 npm 用的源（m6-spec 4.6）：`npm config get registry`，和接下来装包用同样的命令、环境、缓存参数。
  * 返回记进日志、安装进度（失败时附在结果里）的一行：源和设没设代理。查不到也不挡安装。
  */
@@ -163,7 +180,7 @@ async function npmRegistryNote(
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter((l) => l !== "");
-    registry = r.code === 0 && out.length > 0 ? out[out.length - 1]! : `读不出来（npm 退出码 ${String(r.code)}）`;
+    registry = r.code === 0 && out.length > 0 ? registryForLog(out[out.length - 1]!) : `读不出来（npm 退出码 ${String(r.code)}）`;
   } catch (e) {
     registry = `读不出来（${errText(e)}）`;
   }

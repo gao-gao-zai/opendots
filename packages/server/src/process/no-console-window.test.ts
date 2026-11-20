@@ -262,7 +262,8 @@ export function scanSource(file: string, src: string, posixOnly = false): ScanRe
         if (/\bfunction\s*$/.test(before) || next === "{" || (next === ":" && /(\basync|[{,;}]|^)\s*$/.test(before))) continue;
         const args = code.slice(open, open + bareArgs.length);
         calls.push(`${file}:${lineOf(m.index)} ${orig}`);
-        if (!/\bwindowsHide\s*:\s*true\b/.test(args)) add("windowsHide", m.index, `${local}${args}`);
+        // 看去掉字符串内容的那份：写在字符串里的 "windowsHide: true" 不算带了（报告里显示原文）
+        if (!/\bwindowsHide\s*:\s*true\b/.test(bareArgs)) add("windowsHide", m.index, `${local}${args}`);
       }
     }
     // 4. Windows 上会生效的 detached
@@ -353,6 +354,12 @@ describe("扫描器自己", () => {
     expect(rules(`import { execFileSync, type ExecFileOptions } from "child_process";\nexecFileSync("git", ["status"], { encoding: "utf8" });`)).toEqual(["2:windowsHide"]);
     expect(rules(`import { spawnChild } from "./pgroup.ts";\nawait spawnChild(f, a, { cwd, env: { ...e, X: f(1) } });`)).toEqual(["2:windowsHide"]);
     expect(rules(`import { spawnChild } from "./pgroup.ts";\nawait spawnChild(f, a, { cwd, env: { ...e, X: f(1) }, windowsHide: true });`)).toEqual([]);
+  });
+
+  it("windowsHide: true 只写在字符串、模板里（参数、注释文字）不算带了", () => {
+    expect(rules(`import { spawn } from "node:child_process";\nspawn("a", ["windowsHide: true"], { stdio: "pipe" });`)).toEqual(["2:windowsHide"]);
+    expect(rules(`import { spawn } from "node:child_process";\nspawn("a", [\`--x=windowsHide: true\`], {});`)).toEqual(["2:windowsHide"]);
+    expect(rules(`import { spawn } from "node:child_process";\nspawn("a", ["windowsHide: true"], { windowsHide: true });`)).toEqual([]);
   });
 
   it("当值传出去、整体引入、require、import() 都失败", () => {

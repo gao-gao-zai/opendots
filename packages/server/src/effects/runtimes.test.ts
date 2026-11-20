@@ -18,6 +18,7 @@ import {
   npmCacheDir,
   probeFailureStatus,
   proxyVarsSet,
+  registryForLog,
   withNpmCache,
   type RuntimeEffectDeps,
   type RuntimeInstallOutcome,
@@ -219,6 +220,40 @@ describe("runtime.install 动作", () => {
     expect(logs).toContain(`[安装 ${t.store.get("agentRuntimes", "rt:acp:npmfail")!.name}] ${note}`);
     expect(t.sink.last?.body.payload).toMatchObject({ ok: false, message: `npm 退出码 0，装不上\n${note}` });
     expect(JSON.stringify(logs)).not.toContain("secret");
+  });
+
+  it("npm 的源带用户名、口令、查询串（审查 R4）：进日志和安装结果之前去掉，保留路径", async () => {
+    const logs: string[] = [];
+    const t = setup(
+      {
+        installAcpRuntime: async (_rt, d) => {
+          await d.spawnInstall(d.npm.command, [...d.npm.args, "install", "x"], { cwd: d.dataDir });
+          return { ok: false, message: "装不上" };
+        },
+      },
+      {
+        logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+        spawnInstall: async (_c, args) =>
+          args.includes("config")
+            ? { code: 0, stdout: "https://bob:s3cret-pass@npm.corp.example:8443/repo/npm/?authToken=tok-xyz#frag\n", stderr: "" }
+            : { code: 1, stdout: "", stderr: "" },
+      },
+    );
+    t.put({ id: "rt:acp:cred", source: "registry" });
+    await t.install("eff_22", "rt:acp:cred");
+    const note = "npm 的源：https://npm.corp.example:8443/repo/npm/；代理：没有设";
+    expect(logs.some((l) => l.endsWith(note))).toBe(true);
+    expect(t.sink.last?.body.payload).toMatchObject({ ok: false, message: `装不上\n${note}` });
+    const all = JSON.stringify([logs, t.sink.last?.body.payload]);
+    for (const secret of ["bob", "s3cret-pass", "tok-xyz", "authToken", "frag"]) expect(all).not.toContain(secret);
+  });
+
+  it("registryForLog：网址去掉用户名、口令、查询串、片段；不是网址的照同样的规则去掉", () => {
+    expect(registryForLog("https://registry.npmjs.org/")).toBe("https://registry.npmjs.org/");
+    expect(registryForLog("https://u:p@r.example/a/b?x=1")).toBe("https://r.example/a/b");
+    expect(registryForLog("https://only-user@r.example/")).toBe("https://r.example/");
+    expect(registryForLog("//u:p@r.example/a?t=1")).toBe("//r.example/a");
+    expect(registryForLog("undefined")).toBe("undefined");
   });
 
   it("不跑 npm 的安装（注册表的二进制包、uv）不问 npm 的源", async () => {
