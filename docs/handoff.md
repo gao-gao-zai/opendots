@@ -329,8 +329,8 @@ pnpm lint
 
 每块审查的条数、高严重度的改法、偏差和已知缺口，见 `docs/m5-impl-notes.md`。
 
-**现状：** 代码全部合入 main（`cf28951`，含真实验收后的修复），2026-11-20 全量：
-- 场景：191 个文件，589 条全过，没有 `test.fails`。
+**现状：** 代码全部合入 main（`1296049`，含真实验收后的修复，以及测试和真主目录隔开），2026-11-20 全量：
+- 场景：192 个文件，600 条全过，没有 `test.fails`。
 - 单测：3702 条通过，23 条跳过。
 - 网页：703 条。
 - `pnpm typecheck`、`pnpm lint`：0 个错误。
@@ -347,6 +347,7 @@ pnpm lint
   - Codex 的 `web_search_request` 已废弃，改用 `web_search = "disabled"`；
   - 网页没写"没有用真模型验收过"。
 - 你的 `~/.codex/config.toml` 没被改；`sessions/` 下多了一个对话记录。
+- 之后把测试和真的主目录隔开了（`9cc8292`，m5-impl-notes 有细节）：测试进程的 HOME、TMPDIR 是临时目录，场景的平台环境用 `<临时根目录>/home`，git 不读真的全局、系统配置，`Scenario.create` 遇到指到真主目录的 HOME、CODEX_HOME、git 配置直接报错（守卫 `harness-home-isolation.test.ts`）。检查用的 `codex sandbox` 照旧是真的（不调模型），只是主目录换成了临时的。
 
 **代码在哪里：**
 
