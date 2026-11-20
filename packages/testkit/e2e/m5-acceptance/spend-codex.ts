@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 5 真实验收（e2e/real-m5-spend.ts）里和 Codex、Claude Code 的命令行打交道的部分：
 // - 搬家前后的 Codex 线程：直接用平台的 Codex 驱动（createCodexDriver）开会话，只做 thread/start、thread/resume，
-//   不发 turn/start（不调模型）。恢复时是新起的 app-server 进程（V14：同一个进程里线程还加载着时新 cwd 不生效）。
+//   默认不发 turn/start（不调模型）；没有 turn 的线程 Codex 不写 rollout、之后恢复不了，所以要核对恢复时可以先做一小轮。
+//   恢复时是新起的 app-server 进程（V14：同一个进程里线程还加载着时新 cwd 不生效）。
 //   旁听 app-server 的标准输出，取 thread/start、thread/resume 的响应里的 cwd。进程只结束这里自己起的。
 // - codex mcp list --json：只留我们那一条（你 config.toml 里别的服务不进报告）。
 // - codex exec：一次。标准输入不给（不然它等标准输入），--json 的事件只留工具调用和最后一条回复。
@@ -131,6 +132,8 @@ export interface CodexThreadResult {
   modelProvider: string | null;
   sandbox: unknown;
   ms: number;
+  /** 开线程后做的那一轮（只在 turnText 给了时）：没有 turn 的线程 Codex 不写 rollout，之后恢复不了。 */
+  turn: { status: string | null; failure: string | null; ms: number } | null;
   error: string | null;
   stderrTail: string | null;
 }
@@ -144,10 +147,15 @@ export interface CodexThreadOptions {
   cwd: string;
   agentId: string;
   resume: string | null;
+  /** 开好线程后发这一轮（调一次模型：干跑是假的 Responses，真跑是你的 ChatGPT 额度）；null 不发。 */
+  turnText?: string | null;
+  turnTimeoutMs?: number;
+  /** 会话的环境变量（OpenSessionInput.env；干跑：假 Responses 的"密钥"，codexBaseEnv 不传它）。 */
+  sessionEnv?: Record<string, string>;
   log?: (level: "debug" | "warn" | "error", msg: string, data?: unknown) => void;
 }
 
-/** 一次 thread/start 或 thread/resume（只读、不联网的档位，不发 turn），然后关掉会话、结束进程。 */
+/** 一次 thread/start 或 thread/resume（只读、不联网的档位；给了 turnText 才发一轮），然后关掉会话、结束进程。 */
 export async function codexThread(o: CodexThreadOptions): Promise<CodexThreadResult> {
   const pm = new TapProcesses();
   const method = o.resume ? "thread/resume" : "thread/start";
@@ -172,7 +180,7 @@ export async function codexThread(o: CodexThreadOptions): Promise<CodexThreadRes
     reasoningEffort: null,
     preset: "read_only",
     network: false,
-    env: {},
+    env: o.sessionEnv ?? {},
     denyRead: [],
     developerInstructions: "OpenDots 里程碑 5 验收：只开线程、不发消息。",
     mcpServers: [],
@@ -196,6 +204,27 @@ export async function codexThread(o: CodexThreadOptions): Promise<CodexThreadRes
         if (j.id !== undefined && th && th.id === threadId) resp = j.result!;
       }
     }
+    let turn: CodexThreadResult["turn"] = null;
+    if (o.turnText) {
+      const t1 = Date.now();
+      const turnId = `m5-thread-turn-${t1}`;
+      const done = new Promise<{ status: string; failure: string | null }>((res) =>
+        session.onEvent((ev) => {
+          if (ev.type === "turn.terminal" && ev.turnId === turnId) res({ status: ev.status, failure: ev.failure ? `${ev.failure.kind}: ${ev.failure.message}` : null });
+        }),
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<{ status: string; failure: string | null }>((res) => (timer = setTimeout(() => res({ status: "timeout", failure: null }), o.turnTimeoutMs ?? 120_000)));
+      try {
+        await session.startTurn({ turnId, text: o.turnText });
+        const r = await Promise.race([done, timeout]);
+        turn = { status: r.status, failure: r.failure ? clip(r.failure, 600) : null, ms: Date.now() - t1 };
+      } catch (e) {
+        turn = { status: "error", failure: clip((e as Error).message, 600), ms: Date.now() - t1 };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
     await session.close().catch(() => {});
     const cwd = typeof resp?.cwd === "string" ? resp.cwd : typeof (resp?.thread as { cwd?: unknown } | undefined)?.cwd === "string" ? ((resp!.thread as { cwd: string }).cwd) : null;
     return {
@@ -206,13 +235,14 @@ export async function codexThread(o: CodexThreadOptions): Promise<CodexThreadRes
       modelProvider: typeof resp?.modelProvider === "string" ? resp.modelProvider : null,
       sandbox: resp?.sandbox ?? null,
       ms: Date.now() - t0,
+      turn,
       error: null,
       stderrTail,
     };
   } catch (e) {
     const err = e as Error & { stderr?: string };
     stderrTail = typeof err.stderr === "string" ? clip(err.stderr.slice(-1500), 1500) : null;
-    return { ok: false, method, threadId: null, cwd: null, modelProvider: null, sandbox: null, ms: Date.now() - t0, error: err.message, stderrTail };
+    return { ok: false, method, threadId: null, cwd: null, modelProvider: null, sandbox: null, ms: Date.now() - t0, turn: null, error: err.message, stderrTail };
   } finally {
     await pm.terminateAll();
   }

@@ -11,7 +11,7 @@
 //   这几项记为没跑。Claude Code：有 SDK 带的 claude 程序、又在网络命名空间里时，用临时的 HOME 和 CLAUDE_CONFIG_DIR 只做
 //   mcp add / list / get（不调模型）。
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -123,6 +123,8 @@ export function codexExecScript(server: string): (req: FakeResponsesRequest) => 
     const line = /「([^」]+)」/.exec(prompt)?.[1] ?? null;
     const calls = inp.filter((i) => i.type === "function_call" && typeof i.name === "string" && i.name.startsWith("opendots_")).length;
     const usage = { input_tokens: 9000, cached_tokens: 8000, output_tokens: 40, reasoning_tokens: 0 };
+    // 搬家前的线程那一轮（[M5·thread]）：回一个字
+    if (!prompt) return responsesText("好", usage);
     if (!dotId || !line) return responsesText("提示词里没有 dotId 或要发的话", usage);
     const ns = `mcp__${server}`;
     if (calls === 0) return { kind: "ok", items: [{ type: "function_call", namespace: ns, name: "opendots_overview", arguments: "{}" }], usage };
@@ -184,7 +186,7 @@ export async function runDryM5Spend(opts: M5SpendDryOptions): Promise<M5SpendRes
       cliEnv: env,
       threadBaseEnv: { PATH: env.PATH, HOME: chHome, LANG: "C.UTF-8", OPENDOTS_FAKE_RESPONSES_KEY: FAKE_RESPONSES_KEY },
       execArgs: ["--ignore-user-config", ...dryExecOverrides(responses.baseUrl).flatMap((c) => ["-c", c])],
-      approvalProbe: true,
+      threadTurn: true,
       execTimeoutMs: 120_000,
       real: false,
     };
@@ -245,5 +247,7 @@ export async function runDryM5Spend(opts: M5SpendDryOptions): Promise<M5SpendRes
     up.server.closeAllConnections();
     await new Promise<void>((r) => up.server.close(() => r()));
     await responses.stop().catch(() => {});
+    // 假密钥只是假的，也不留
+    rmSync(dirname(keyFile), { recursive: true, force: true });
   }
 }

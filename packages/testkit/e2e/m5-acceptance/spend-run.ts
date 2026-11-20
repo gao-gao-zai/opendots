@@ -26,7 +26,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { dirname, join, relative, resolve } from "node:path";
 import { DSH_TESTED_VERSION } from "@opendots/adapter-acp";
 import type { Agent, AgentRuntime, AgentTurn, CommandBodyInput, Delivery, Request } from "@opendots/contracts";
-import { codexBaseEnv, createOpenDots, createProcessManager, defaultMasterKeyFile, type OpenDots, type OpenDotsOptions } from "@opendots/server";
+import { createOpenDots, createProcessManager, defaultMasterKeyFile, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { nextStepCommands, readTokenFile } from "../../../server/src/cli/mcp-shim.ts";
 import { readMovedTo, readPointer } from "../../../server/src/runtime/data-dir/location.ts";
 import { readRecord } from "../../../server/src/runtime/data-dir/records.ts";
@@ -80,6 +80,7 @@ export const TOKEN_NAMES = { codex: "m5-codex", claude: "m5-claude" } as const;
 export const TEXTS = {
   spend: "[M5·spend] 这是一次很短的验收，请尽量少用工具：读一下工作区里的 README.md，用一句话说它是做什么的，然后调 submit_report 汇报（status 为 done，summary 就写那一句话）。不要改任何文件，不要跑命令。",
   cont: "[M5·continue] 再读一次工作区里的 README.md，确认你还能读到它，然后调 submit_report 汇报（status 为 done，summary 写一句话：你读到的第一行是什么）。不要改文件，不要跑命令。",
+  thread: "[M5·thread] 只回一个字：好。不要调用任何工具。",
   codex: (o: { dotId: string; line: string; server: string }) =>
     `[M5·codex] 这是 OpenDots 的验收测试。请只用名为 ${o.server} 的 MCP 服务的工具，不要运行任何 shell 命令、不要改文件。依次做三件事：` +
     `1. 调 opendots_overview 看概况；2. 调 opendots_dot_send，dotId 是 ${o.dotId}，text 是「${o.line}」（只发「」里的原文，不加别的字）；` +
@@ -101,8 +102,10 @@ export interface CodexSetup {
   threadBaseEnv: Record<string, string>;
   /** exec 后面固定的参数（--ignore-user-config、模型、干跑的假模型提供方）。 */
   execArgs: string[];
-  /** 先不写 default_tools_approval_mode 跑一次 exec，看 MCP 调用是不是被挡（只在干跑里做：不调真模型）。 */
-  approvalProbe: boolean;
+  /** 搬家前开的线程先做一小轮（调一次模型）：没有 turn 的线程 Codex 不写 rollout，搬家后恢复不了。干跑总是做（假模型）。 */
+  threadTurn: boolean;
+  /** 线程会话的环境变量（干跑：假 Responses 的"密钥"）。 */
+  threadSessionEnv?: Record<string, string>;
   execTimeoutMs: number;
   real: boolean;
 }
@@ -256,6 +259,11 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
   const ok200 = (r: { status: number; body: any }, what: string, want = 200): any => {
     if (r.status !== want) throw new Error(`${what}：HTTP ${r.status} ${oneLine(serialize(r.body), 600)}`);
     return r.body;
+  };
+  /** 命令路由回 { commandId, sequence, result }：取 result。 */
+  const res200 = (r: { status: number; body: any }, what: string): any => {
+    const b = ok200(r, what);
+    return b && typeof b === "object" && "result" in b ? b.result : b;
   };
   const run = async (body: CommandBodyInput): Promise<any> => {
     const out = await A().run("user", body);
@@ -456,7 +464,8 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
   let codexDiff: CodexHomeDiff | null = null;
   let codexThreadStart: CodexThreadResult | null = null;
   let codexThreadResume: CodexThreadResult | null = null;
-  const threadEnv = codex ? codexBaseEnv(codex.threadBaseEnv, process.platform) : {};
+  // 入口已经按 codexBaseEnv 挑好（真跑）；干跑另外带假 Responses 的"密钥"（codexBaseEnv 不传它）
+  const threadEnv = codex ? codex.threadBaseEnv : {};
 
   let stopError: string | null = null;
   try {
@@ -501,11 +510,11 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
       model ??= pickModel(rt.status.models);
       check("挑到了 flash 模型", dry || (model !== null && /flash/i.test(model)), { step, soft: true, observed: { model, models: rt.status.models } });
 
-      projectId = ok200(await W().command("POST", "/projects", { name: "m5-demo", rootPath: repo, defaultBranch: "main" }), "建项目").projectId as string;
-      const workspaceId = ok200(await W().command("POST", "/workspaces", { projectId, shortName: "m5" }), "建工作区").workspaceId as string;
+      projectId = res200(await W().command("POST", "/projects", { name: "m5-demo", rootPath: repo, defaultBranch: "main" }), "建项目").projectId as string;
+      const workspaceId = res200(await W().command("POST", "/workspaces", { projectId, shortName: "m5" }), "建工作区").workspaceId as string;
       if ((await waitFor("工作区就绪", () => a.store.get("workspaces", workspaceId)?.status === "ready", 120_000)) !== "ok") throw new Error("工作区没就绪");
       obs.workspace = { id: workspaceId, path: a.store.get("workspaces", workspaceId)!.path };
-      const created = ok200(
+      const created = res200(
         await W().command("POST", "/agents", { workspaceId, title: "M5 验收（dsh）", brief: TEXTS.spend, preset: "workspace_write", network: false, model, reasoningEffort: cfg.reasoning ?? null, runtimeId: DSH_ID }),
         "建 dsh 的 Agent",
       );
@@ -623,12 +632,13 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
       // 搬家前开一个 Codex 线程：只 thread/start，不发 turn（不调模型）
       let cxWs: { id: string; path: string } | null = null;
       if (codex) {
-        const id = ok200(await W().command("POST", "/workspaces", { projectId, shortName: "m5cx" }), "建 Codex 用的工作区").workspaceId as string;
+        const id = res200(await W().command("POST", "/workspaces", { projectId, shortName: "m5cx" }), "建 Codex 用的工作区").workspaceId as string;
         if ((await waitFor("Codex 工作区就绪", () => a0.store.get("workspaces", id)?.status === "ready", 120_000)) !== "ok") throw new Error("Codex 工作区没就绪");
         cxWs = { id, path: a0.store.get("workspaces", id)!.path };
-        codexThreadStart = await codexThread({ codexBin: codex.bin, codexHome: codex.codexHome, baseEnv: threadEnv, cwd: cxWs.path, agentId: "agt_m5_codex_probe", resume: null, log });
+        codexThreadStart = await codexThread({ codexBin: codex.bin, codexHome: codex.codexHome, baseEnv: threadEnv, cwd: cxWs.path, agentId: "agt_m5_codex_probe", resume: null, turnText: codex.threadTurn ? TEXTS.thread : null, ...(codex.threadSessionEnv ? { sessionEnv: codex.threadSessionEnv } : {}), log });
         obs.codexThreadStart = codexThreadStart;
-        check("搬家前：Codex thread/start（不发 turn），线程的 cwd 是旧位置的工作区", codexThreadStart.ok && codexThreadStart.cwd === cxWs.path, { step, expected: cxWs.path, observed: { ok: codexThreadStart.ok, cwd: codexThreadStart.cwd, error: codexThreadStart.error } });
+        check(`搬家前：Codex thread/start（${codex.threadTurn ? "再做一小轮" : "不发 turn"}），线程的 cwd 是旧位置的工作区`, codexThreadStart.ok && codexThreadStart.cwd === cxWs.path, { step, expected: cxWs.path, observed: { ok: codexThreadStart.ok, cwd: codexThreadStart.cwd, turn: codexThreadStart.turn, error: codexThreadStart.error } });
+        if (codex.threadTurn) check("搬家前开的 Codex 线程做完了一小轮", codexThreadStart.turn?.status === "completed", { step, observed: codexThreadStart.turn });
       } else C.notRun("搬家前后的 Codex 线程（thread/start、thread/resume 带新 cwd）", (cfg.codex as { skip: string }).skip, { step });
 
       // 网页：先检查，再开始搬
@@ -743,9 +753,11 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
       if (codex && cxWs && codexThreadStart?.ok && codexThreadStart.threadId) {
         const cxNew = a.store.get("workspaces", cxWs.id)!.path;
         check("Codex 用的工作区路径也换成了新的", cxNew === join(movedDir, relative(oldDir, cxWs.path)), { step, observed: cxNew });
-        codexThreadResume = await codexThread({ codexBin: codex.bin, codexHome: codex.codexHome, baseEnv: threadEnv, cwd: cxNew, agentId: "agt_m5_codex_probe", resume: codexThreadStart.threadId, log });
+        codexThreadResume = await codexThread({ codexBin: codex.bin, codexHome: codex.codexHome, baseEnv: threadEnv, cwd: cxNew, agentId: "agt_m5_codex_probe", resume: codexThreadStart.threadId, ...(codex.threadSessionEnv ? { sessionEnv: codex.threadSessionEnv } : {}), log });
         obs.codexThreadResume = codexThreadResume;
-        check("搬家后：Codex thread/resume（新起的 app-server）恢复的是同一个线程，cwd 是新位置", codexThreadResume.ok && codexThreadResume.threadId === codexThreadStart.threadId && codexThreadResume.cwd === cxNew, {
+        if (!codex.threadTurn && !codexThreadResume.ok && /no rollout found/i.test(codexThreadResume.error ?? ""))
+          C.notRun("搬家后：Codex thread/resume 带新 cwd", "没有 turn 的线程 Codex 不写 rollout，恢复时报 no rollout found；要核对就设 OPENDOTS_E2E_M5_CODEX_THREAD_TURN=1（线程先做一小轮，调一次模型，ChatGPT 额度）", { step, observed: codexThreadResume.error });
+        else check("搬家后：Codex thread/resume（新起的 app-server）恢复的是同一个线程，cwd 是新位置", codexThreadResume.ok && codexThreadResume.threadId === codexThreadStart.threadId && codexThreadResume.cwd === cxNew, {
           step,
           expected: `${codexThreadStart.threadId} @ ${cxNew}`,
           observed: { ok: codexThreadResume.ok, threadId: codexThreadResume.threadId, cwd: codexThreadResume.cwd, error: codexThreadResume.error, stderr: codexThreadResume.stderrTail },
@@ -804,7 +816,9 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
         const clash = codexBefore ? configHasMcpServer(codexBefore, m.name) : false;
         const server = clash ? `${m.name}_m5acc` : m.name;
         obs.codexServerName = { printed: m.name, used: server, clashWithYourConfig: clash };
-        const overrides = codexMcpOverrides(m, server, { approve: true });
+        // 照 pair 打印的 codex mcp add 原样换成 -c（不另加 default_tools_approval_mode：OpenDots 的工具标了
+        // destructiveHint=false、openWorldHint=false，codex exec 的审批策略 never 下也直接调通；标了 destructive 的两个工具不行）
+        const overrides = codexMcpOverrides(m, server, { approve: false });
         obs.codexOverrides = overrides.map((x) => scrubber.scrub("report", x));
         const ml = await codexMcpList({ bin: codex.bin, env: codex.cliEnv, overrides, name: server, timeoutMs: 60_000, ...(cfg.signal ? { signal: cfg.signal } : {}) });
         obs.codexMcpList = ml;
@@ -815,23 +829,6 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
         });
         const execBase = ["--json", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", join(root, "codex-cwd"), ...codex.execArgs];
         mkdirSync(join(root, "codex-cwd"), { recursive: true });
-        if (codex.approvalProbe) {
-          // 只照令牌页那一行配（不写 default_tools_approval_mode）：codex exec 的审批策略是 never，MCP 调用会被挡
-          const probe = await codexExec({
-            bin: codex.bin,
-            env: codex.cliEnv,
-            args: [...execBase, ...codexMcpOverrides(m, server, { approve: false }).flatMap((c) => ["-c", c])],
-            prompt: TEXTS.codex({ dotId, line: `M5-PROBE-${rand(6)}`, server }),
-            timeoutMs: codex.execTimeoutMs,
-            ...(cfg.signal ? { signal: cfg.signal } : {}),
-          });
-          obs.codexExecNoApproval = probe;
-          check("只照令牌页的 codex mcp add 配时，codex exec（审批策略 never）调 OpenDots 的工具被挡（要另加 default_tools_approval_mode）", probe.mcpCalls.length > 0 && probe.mcpCalls.every((c) => c.status === "failed" && /approval/i.test(c.error ?? "")), {
-            step,
-            soft: true,
-            observed: probe.mcpCalls.map((c) => ({ tool: c.tool, status: c.status, error: c.error })),
-          });
-        }
         const marker = `M5-CODEX-${rand(10)}`;
         const since = nowIso();
         const ex: CodexExecResult = await codexExec({ bin: codex.bin, env: codex.cliEnv, args: [...execBase, ...overrides.flatMap((c) => ["-c", c])], prompt: TEXTS.codex({ dotId, line: marker, server }), timeoutMs: codex.execTimeoutMs, ...(cfg.signal ? { signal: cfg.signal } : {}) });

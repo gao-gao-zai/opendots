@@ -32,6 +32,8 @@
 //   OPENDOTS_E2E_M5_CODEX_MODEL     codex exec 的模型（-m），默认用 codex 自己的默认
 //   OPENDOTS_E2E_M5_CODEX_EFFORT    codex exec 的思考强度（-c model_reasoning_effort），默认 low；设成空串用 codex 的默认
 //   OPENDOTS_E2E_M5_NO_CODEX        设成 1 时不跑 Codex 的几项（线程恢复、mcp list、exec）
+//   OPENDOTS_E2E_M5_CODEX_THREAD_TURN 设成 1 时搬家前开的 Codex 线程先做一小轮（多调一次模型，ChatGPT 额度）。不设时只 thread/start，
+//                                   没有 turn 的线程 Codex 不写 rollout，搬家后的 thread/resume 记为没跑
 //   OPENDOTS_E2E_CLAUDE_BIN         SDK 带的 claude 程序（只做 mcp add / list / get，不调模型），
 //                                   默认 /tmp/m5chk-claude-sdk 里的那个（存在时）；没有就记为没跑
 //   OPENDOTS_E2E_M5_TMP             临时目录建在哪里，默认系统的临时目录
@@ -163,7 +165,7 @@ try {
       totalTimeoutMs,
       offline: inNetns && !noCodex,
       codexBin: env.OPENDOTS_E2E_CODEX_BIN || null,
-      claudeBin: inNetns ? claudeBin : null,
+      claudeBin,
       signal: ac.signal,
       scrubber,
     });
@@ -191,7 +193,7 @@ try {
           threadBaseEnv: codexBaseEnv(hostEnv, process.platform),
           // 不读你的 config.toml（模型、MCP、别的设置都不受它影响）；登录照样从 CODEX_HOME 读
           execArgs: ["--ignore-user-config", ...(env.OPENDOTS_E2E_M5_CODEX_MODEL ? ["-m", env.OPENDOTS_E2E_M5_CODEX_MODEL] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : [])],
-          approvalProbe: false,
+          threadTurn: env.OPENDOTS_E2E_M5_CODEX_THREAD_TURN === "1",
           execTimeoutMs: 6 * 60_000,
           real: true,
         };
