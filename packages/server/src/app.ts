@@ -94,10 +94,9 @@ import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
-
 import { VERSION } from "./version.ts";
 
-// 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。
+// 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
 export { VERSION };
 
 export interface OpenDotsOptions {
