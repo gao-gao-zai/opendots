@@ -107,7 +107,9 @@ if (-not (Test-Path -LiteralPath $traySrcDir)) {
     'src\TrayView.cs',
     'src\TrayCore.cs',
     'src\Protocol.cs',
-    'src\Json.cs'
+    'src\Json.cs',
+    'src\Autostart.cs',
+    'src\Balloons.cs'
   )
   $resGenRefs = @('System.dll', 'System.Core.dll')
   # 第 2 步托盘的引用（build.sh 的 -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll，加上 mcs 默认带的 System.Core）
