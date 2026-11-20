@@ -23,6 +23,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { resumeStalledCompaction } from "./compaction.ts";
 import { deliver, must, notify, oneLine, reject, setAgent } from "./helpers.ts";
+import { holdAutoResumeForPlatformPause } from "./platform.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<HandlerMap, "work_order.set_budget">;
@@ -282,6 +283,8 @@ function rollover(d: Draft): void {
       noteReached(d, next, hit.reason, hit.periodKind, hit.period!, [], hit);
       continue;
     }
+    // 全局暂停期间翻过周期（m6-spec 4.7）：不恢复，改成因 platform 暂停，等 platform.resume 一起恢复。
+    if (holdAutoResumeForPlatformPause(d, dot)) continue;
     const was = dot.pauseReason;
     const next = d.update("dots", dot.id, { status: "idle", pauseReason: null, pausedPeriod: null });
     noteDotHealthChange(d, dot, next);

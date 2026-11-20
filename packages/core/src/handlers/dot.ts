@@ -17,6 +17,7 @@ import {
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
+import { holdAutoResumeForPlatformPause } from "./platform.ts";
 import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./compaction.ts";
 import { capStatus, dotMetered } from "../cost.ts";
 import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
@@ -473,6 +474,11 @@ export const dotHandlers: H = {
         setDot(d, dot.id, { status: "paused", pauseReason: cap.reason });
         notify(d, "dot_auto_paused", `${dot.name} 已自动暂停`, `${AUTO_PAUSE_TEXT[cap.reason]}。检查对话后可以恢复。`, { dotId: dot.id });
       }
+      d.result = { dotId: dot.id, status: "paused" };
+      return;
+    }
+    // 全局暂停期间到点（m6-spec 4.7）：不恢复，改成因 platform 暂停，等 platform.resume 一起恢复。
+    if (holdAutoResumeForPlatformPause(d, resumed)) {
       d.result = { dotId: dot.id, status: "paused" };
       return;
     }
