@@ -172,6 +172,10 @@ function BrainSection({
         </FormRows>
         {kind !== "api" && (
           <>
+            {/* 外部大脑都还没有用真模型验收过：选的时候就照实写 */}
+            <div className="notice brain-not-accepted">
+              <p>{brainText.notAccepted}</p>
+            </div>
             <p className="brain-runtimes-title">
               {brainText.runtime}：{brainText.runtimeHint}
             </p>

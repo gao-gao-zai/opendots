@@ -242,6 +242,18 @@ describe("Dot 的大脑（m5-spec 2.1、11.2）", () => {
     expect(out).toMatch(/name="brain" checked=""/);
     expect(out).toContain(">供应商<");
     expect(out).toContain(">密钥名<");
+    // 直接调模型 API 的不写"没有用真模型验收过"
+    expect(out).not.toContain(brainText.notAccepted);
+  });
+
+  it("选了 Codex、Claude：写明这个大脑还没有用真模型验收过（话说得直白，不带规格编号和字段名）", () => {
+    const claudeDot = dot({ model: null, brain: { kind: "claude", runtimeId: "rt:claude", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } });
+    for (const d of [codexDot, claudeDot]) {
+      const out = setup(fill)(createElement(DotForm, { dot: d }));
+      expect(out).toContain(`<div class="notice brain-not-accepted"><p>${brainText.notAccepted}</p></div>`);
+    }
+    expect(brainText.notAccepted).toContain("还没有用真模型验收过");
+    expect(brainText.notAccepted).not.toMatch(/[A-Za-z_]|第 \d+ 节|m5|spec/);
   });
 
   it("外部大脑：隐藏供应商、接口地址、密钥；列 Codex 条目，用不了的灰着写原因；模型下拉带'用默认'", () => {
