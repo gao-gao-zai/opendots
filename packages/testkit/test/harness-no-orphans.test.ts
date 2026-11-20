@@ -4,6 +4,8 @@
 // 按场景记下的 pid 和启动时间查（scenarioProcessAlive），不按命令行搜。
 // 另外：假智能体的子进程看父进程，测试进程没了（工具超时杀掉 vitest 之类）就自己退出。
 import { spawn } from "node:child_process";
+import { CODEX_RUNTIME_ID } from "@opendots/contracts";
+import type { OpenDotsOptions } from "@opendots/server";
 import { afterEach, expect, test } from "vitest";
 import {
   FAKE_CHILD_SRC,
@@ -90,6 +92,62 @@ test("restart({crash: true}) 以后再 close：崩溃前的、重启后起的都
   // 新场景接手后又崩溃一次：没有下一次启动来清理
   await sc.app.stop({ crash: true });
   expect(alive(after)).toHaveLength(running);
+
+  await sc.close();
+  s = null;
+  expect(alive([...before, ...after])).toEqual([]);
+});
+
+/**
+ * 后台的 Codex dotToolCheck 换成假的：经真的进程管理器起一个睡觉的 node（owner_kind=runtime、归 rt:codex，和真的核对一样），
+ * 一直不结束，也不理中止信号（真的崩溃时没人结束它）。不起真的 codex。
+ */
+function hangingToolCheck(): NonNullable<OpenDotsOptions["dotBrains"]> {
+  return {
+    codex: {
+      // 外壳默认的 noRealCodexBrain 不许 Codex 大脑起进程：这里放行到真的进程管理器（起的是睡觉的 node）
+      processManager: (real) => real,
+      bundledModels: async () => JSON.stringify({ models: [{ slug: "gpt-5.5", display_name: "GPT-5.5", shell_type: "local", tool_mode: "default" }] }),
+      runToolCheck: async (o) => {
+        await o.processes.spawn({
+          owner: { kind: "runtime", id: CODEX_RUNTIME_ID },
+          agentId: null,
+          generation: 0,
+          command: process.execPath,
+          args: ["-e", FAKE_CHILD_SRC],
+          cwd: o.tmpRoot,
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        });
+        return new Promise(() => {});
+      },
+    },
+  };
+}
+
+const runtimeRunning = (sc: Scenario) => sc.find("processes", { status: "running" }).filter((p) => p.ownerKind === "runtime");
+
+test("检测、核对的进程（owner_kind=runtime）：崩溃后重启按记录结束；新场景起的再崩溃一次，close 也收掉", async () => {
+  const first = await Scenario.create({ app: { dotBrains: hangingToolCheck() } });
+  s = first;
+  await first.waitFor("核对进程登记上", () => runtimeRunning(first).length > 0);
+  const rec = runtimeRunning(first)[0]!;
+  const before = first.spawnedProcesses();
+  expect(before.map((p) => p.processId)).toEqual([rec.id]);
+
+  // 模拟崩溃不结束子进程：崩溃以后、重启之前核对进程还活着
+  let aliveAtCrash = -1;
+  s = await first.restart({ crash: true, app: { dotBrains: hangingToolCheck() }, beforeStart: () => void (aliveAtCrash = alive(before).length) });
+  const sc = s;
+  expect(aliveAtCrash).toBe(1);
+  // 重启的残留清理按记录结束了它（和 Agent 的进程一样，不看主人是谁）
+  expect(alive(before)).toEqual([]);
+  expect(sc.app.store.get("processes", rec.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
+  // 新场景探测完又跑一次核对，又起一个
+  await sc.waitFor("新的核对进程登记上", () => runtimeRunning(sc).length > 0);
+  const after = sc.spawnedProcesses();
+  expect(alive(after)).toHaveLength(1);
+  await sc.app.stop({ crash: true });
+  expect(alive(after)).toHaveLength(1);
 
   await sc.close();
   s = null;

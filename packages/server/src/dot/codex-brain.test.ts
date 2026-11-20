@@ -94,6 +94,7 @@ async function setup(opts: SetupOptions = {}) {
   });
   return {
     host,
+    deps,
     checker,
     dataDir,
     brain,
@@ -251,6 +252,38 @@ describe("createCodexDotBrain", () => {
     expect(t.runs).toHaveLength(0);
     // 驱动带的钩子就是它
     expect(typeof t.brain.recheckTools).toBe("function");
+  });
+
+  it("生成模型目录（`codex debug models --bundled`）的时候平台关闭了：之后不再起核对的 app-server", async () => {
+    const t = await setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let asked!: () => void;
+    const catalogAsked = new Promise<void>((r) => (asked = r));
+    const runs: CodexDotCheckOptions[] = [];
+    const checker = new CodexDotToolChecker({
+      ...(t.deps as unknown as ConstructorParameters<typeof CodexDotToolChecker>[0]),
+      processes: t.deps.processes,
+      codexBinary: () => "codex",
+      codexHome: () => join(t.dataDir, "codex-home"),
+      baseEnv: {},
+      windowsSandbox: () => null,
+      modelCatalog: async (v) => {
+        asked();
+        await gate;
+        return `/catalog/${v}.json`;
+      },
+      run: async (o) => {
+        runs.push(o);
+        return { version: o.version, model: o.model, configFingerprint: "sha256:x", ok: true, visibleTools: [], message: null, checkedAt: t.host.clock.now() };
+      },
+    });
+    const p = checker.ensure({ version: "0.171.0", model: null, fingerprint: "sha256:x", force: true });
+    await catalogAsked;
+    checker.stop();
+    release();
+    await expect(p).rejects.toThrow("平台正在关闭");
+    expect(runs).toHaveLength(0);
   });
 
   it("关闭后不再跑核对", async () => {

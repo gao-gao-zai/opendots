@@ -795,6 +795,25 @@ export interface FakeCodexBrainOverrides {
   bundledModels: (version: string) => Promise<string>;
 }
 
+/** noRealCodexBrain 拒绝时的说明。 */
+export const NO_REAL_CODEX_MESSAGE = "测试里不起真的 codex：要用 Codex 大脑、dotToolCheck，给 dotBrains.codex（FakeCodexAppServer.brainOverrides()）";
+
+/**
+ * OpenDotsOptions.dotBrains.codex 的默认替换（场景外壳和直接建服务的测试、干跑用）：Codex 大脑这一块一律不起真的 codex。
+ * FakeCodex 探测出 rt:codex 就绪、带版本，平台照真代码在后台跑 dotToolCheck（m5-spec 3.3）：先 `codex debug models --bundled`
+ * 生成模型目录，再从 CODEX_HOME（没设置时是开发机真的 ~/.codex）复制 config.toml、起两次 `codex app-server`。
+ * 不换掉的话跑的是 PATH 里真的 codex，HOME 也是真的主目录。这里三样都直接报错：dotToolCheck 记不下结论（平台只记一条警告），
+ * 不起进程、不提交事件；有 Codex 大脑的 Dot 也起不了 app-server（要测的给 FakeCodexAppServer.brainOverrides()）。
+ */
+export function noRealCodexBrain(): FakeCodexBrainOverrides {
+  const refuse = () => Promise.reject(new Error(NO_REAL_CODEX_MESSAGE));
+  return {
+    processManager: (real) => ({ spawn: refuse, terminate: (id, reason) => real.terminate(id, reason) }),
+    runToolCheck: refuse,
+    bundledModels: refuse,
+  };
+}
+
 /** 假 app-server 的全部状态：线程、进程、收到的请求，和测试改的行为。 */
 export class FakeCodexAppServer {
   config: Record<string, unknown>;

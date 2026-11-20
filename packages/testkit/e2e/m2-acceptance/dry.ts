@@ -18,6 +18,7 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
   lastToolResult,
+  noRealCodexBrain,
   textOf,
   type TurnScript,
 } from "../../src/index.ts";
@@ -265,6 +266,8 @@ export async function runDryAcceptance(opts: DryOptions): Promise<DryResult> {
       codexHome: null,
       app: {
         createDriver: (processManager) => (codex = new FakeCodex({ processManager, script })),
+        // 干跑不起真的 codex：后台的 dotToolCheck 不跑
+        dotBrains: { codex: noRealCodexBrain() },
         dot: { resolveModel: dotModel.resolveModel, streamSimple: dotModel.streamSimple, retryDelaysMs: [0, 0, 0], timers: clock },
         info: { resolveModel: infoModel.resolveModel, streamSimple: infoModel.streamSimple, retryDelaysMs: [0, 0, 0], timers: clock },
         clock,

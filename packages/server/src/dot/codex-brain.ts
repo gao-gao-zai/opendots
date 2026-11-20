@@ -121,7 +121,12 @@ export class CodexDotToolChecker {
   private async runOnce(version: string, model: string | null): Promise<DotToolCheck> {
     if (this.stopped) throw new Error("平台正在关闭");
     const d = this.deps;
+    // 中止信号在开头取：stop() 会换一个新的，等完模型目录再取就拿到没中止的那个了。
+    const signal = this.abort.signal;
     const settings = d.settings();
+    const modelCatalogJson = await d.modelCatalog(version);
+    // 生成模型目录（`codex debug models --bundled`）的时候平台关闭了：不再起核对的 app-server（没人会结束它们）。
+    if (this.stopped || signal.aborted) throw new Error("平台正在关闭");
     const check = await d.run({
       processes: d.processes,
       codexBinary: d.codexBinary(),
@@ -132,10 +137,10 @@ export class CodexDotToolChecker {
       tmpRoot: d.paths.tmpDir,
       version,
       model,
-      modelCatalogJson: await d.modelCatalog(version),
+      modelCatalogJson,
       toolTimeoutSec: settings.dotBrain.toolTimeoutSec,
       now: () => d.clock.now(),
-      signal: this.abort.signal,
+      signal,
       logger: { warn: (m, extra) => d.logger.warn(`[codex-dot-check] ${m}`, { extra }) },
     });
     if (!this.stopped) await this.save(check);

@@ -459,11 +459,16 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
 
   const start = async (env: Record<string, string>, cwd: string, args: string[]): Promise<RunningServer> => {
     if (stopped) throw new CheckAborted(stopped);
-    const child = await guard(
-      o.processes.spawn({ owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: o.codexBinary, args, cwd, env }),
-    );
-    children.push(child);
-    if (stopped) void o.processes.terminate(child.processId, "check_timeout").catch(() => {});
+    // 进程管理器起进程是异步的：中止、超时的时候还没交回来的，交回来以后照样记下、照样结束。
+    // 不然 guard 先拒绝了，这个 app-server（标准输入一直开着）没人管，一直跑下去（平台关闭时在"结束所有进程"之后才交回来的也收不到）。
+    const spawning = o.processes
+      .spawn({ owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: o.codexBinary, args, cwd, env })
+      .then((c) => {
+        children.push(c);
+        if (stopped) void o.processes.terminate(c.processId, "check_timeout").catch(() => {});
+        return c;
+      });
+    const child = await guard(spawning);
     const notes: InboundNotification[] = [];
     const noteWaiters: { pred: (n: InboundNotification) => boolean; resolve: (n: InboundNotification) => void }[] = [];
     let conn: JsonRpcConnection;
