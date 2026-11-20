@@ -7,6 +7,7 @@ export * from "./fake-codex.ts";
 export * from "./fake-mcp.ts";
 export * from "./fake-responses.ts";
 export * from "./fake-search.ts";
+export * from "./fake-tray.ts";
 export * from "./fake-web.ts";
 export * from "./faux-dot.ts";
 export * from "./faux-info.ts";
