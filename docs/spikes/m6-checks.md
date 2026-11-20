@@ -1,6 +1,6 @@
 # Spike：里程碑 6 的"0 核对"
 
-2026-11-21。对应 [m6-spec.md](../m6-spec.md) v0.3 第 15.1 节。第一部分是和打包有关的 F1～F5、F7、F9～F13（F6、F8 要装 mono、wine，不在这一部分）。SEA 的结论单独写在 [m6-sea.md](./m6-sea.md)。
+2026-11-21。对应 [m6-spec.md](../m6-spec.md) v0.3 第 15.1 节。第一部分是和打包有关的 F1～F5、F7、F9～F13；第二部分是要装 mono、wine 的 F6、F8（在文末"要改 spec 的地方"之前）。SEA 的结论单独写在 [m6-sea.md](./m6-sea.md)。
 
 **适用条件：**
 
@@ -311,6 +311,92 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 
 ---
 
+# 第二部分：工具链（F6、F8）
+
+2026-11-21。照 D-319 在这台机器上装了 mono、wine、Inno。
+
+**这一部分是集成者补写的。** 做这部分的子 agent 已经做完了编译、在 wine 下运行和打安装程序。它在交报告之前被平台按使用政策拒绝了（"refused this request under its usage policy. Do not retry"），所以没有交来报告，也没有重试。下面的结论是集成者读它留下的日志和产物、重跑几条只读的检查写成的。重跑的检查有：PE 头、`monodis`、TrayCore 测试、mcs 的 `-sdk` 对照、Inno 的签名和哈希。没调模型。
+
+**装了什么、放在哪：**
+
+| 项 | 值 |
+| --- | --- |
+| mono | apt 装的 `mono-devel` 6.8.0.105（Ubuntu 24.04 的包，装进 `/usr`，连带 154 个包） |
+| wine | apt 装的 `wine`、`wine64` 9.0（只有 64 位，没装 `wine32:i386`）；另有 `xvfb` |
+| Inno Setup | 6.7.4、7.1.1（x64 版安装程序），装进 wine 前缀 |
+| 工具目录 | `<local-toolchain>`，2.9 GB：`dl/` 是下载，`src/` 是样品源码，`out/` 是产物，`logs/`，`scripts/env.sh` 让 HOME、XDG_*、WINEPREFIX 都指到这个目录 |
+| docker | Inno 6 的编译器是 32 位的，本机的 64 位 wine 跑不了。所以 agent 起过一个一次性容器 `opendots-f8-inno`：先拉 `amake/innosetup`，超时了；改用本地已有的 Debian 12 镜像，在里面装了 `wine32`（8.0），把工具目录挂成 `/tc`，wine 前缀用 `/tc/wine-docker`。容器已经删掉，Debian 12 镜像还在本机。spec 没写可以用 docker，这一步事先没问你 |
+
+## F6：mono 编托盘和 odjob
+
+**结论：能用，但必须加 `-sdk:4.8`。**
+
+- **样品：** `src/tray/{Tray,TrayCore,TrayCoreTests,Echo}.cs`（托盘的最小样品，Echo 是假服务）、`src/odjob/odjob.cs`，产物在 `out/f6/`。
+- **PE 头（集成者重读）：**
+  - `OpenDots.exe`：PE32，子系统 2（WINDOWS_GUI），13.8 KB。
+  - `odjob.exe`：PE32，子系统 3（WINDOWS_CUI），11.8 KB。
+  - machine 都是 0x14c。CLR 程序是 AnyCPU，在 64 位 Windows 上按 64 位跑。
+  - 和第 3.2 节第 7 步要求的子系统一致。
+- **引用表（`monodis --assemblyref`）：**
+  - 托盘只引用 mscorlib、System、System.Windows.Forms、System.Drawing（都是 4.0.0.0）。
+  - odjob 只引用 mscorlib。
+  - 没有带进 mono 自己的程序集。
+- **TrayCore 测试：** `mono out/f6/TrayCoreTests.exe` 跑了 16 个用例、92 步，0 失败。覆盖的有：
+  - 2 秒后重启，10 分钟内第 4 次崩溃就停下，边界是"差 1 毫秒"；
+  - 手动重新启动后崩溃记录清零；
+  - 退出码 0 时托盘跟着退，退出码 70 但你选了退出时不重启；
+  - 30 秒强制结束；注销最多等 4 秒；
+  - 等重启的 2 秒里你选了退出；启动失败后手动重试。
+- **变异：** `out/f6/mut/` 里改了 `CrashLimit`、`RestartDelayMs` 的两份变体，用来看测试能不能抓住改动。日志里没有留下结果，这一条没核实。
+- **wine 下实跑：** 托盘起 Echo 当子进程、重启一代（gen=2），收到 quit 后子进程以 0 退出，托盘以 0 退出（`out/f6/tray-wine*.log`）。
+  - 带 `-bom` 的那一版故意用了带 BOM 的编码对象，子进程收到的第一个字符是 U+FEFF。
+  - 不带 BOM 的那一版，第一个字符是 `{`。
+  - 第 5.3 节的编码约束是对的。
+- **新发现：mcs 默认编译对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口。** 下表是集成者重跑的对照：
+
+| 样品 | 默认 | `-sdk:4.8` |
+| --- | --- | --- |
+| `p.StandardInputEncoding = …`（.NET Framework 4.8 没有，.NET Core 2.1 起才有） | **编得过** | CS1061，编不过 |
+| `Environment.TickCount64` | CS0117 | CS0117 |
+| C# 6 的插值字符串、`?.`、`nameof` | 编得过 | 编得过 |
+
+  默认编出来的 exe 在 Windows 的 .NET Framework 4.8 上一跑到这一行就报 `MissingMethodException`，Linux 上的 mono 测试测不出来。偏偏第 5.3 节点名不能用的就是 `StandardInputEncoding`。所以构建脚本编两个 exe 都要带 `-sdk:4.8`，对照 `/usr/lib/mono/4.8-api` 的参考程序集，D 块的开发也一样。`out/sdktest/` 里有按 4.5、4.7.2、4.8、4.8-api 分别编的 odjob，都编得过。
+- **可重复构建：** 同一份 odjob 源码编两次（`out/f6/det/`），哈希不一样：mcs 每次写新的 MVID 和时间戳。spec 没有要求可重复构建，记下来；要做的话 A 块得另想办法，比如编完把这两处清零。
+
+**对 spec 的影响：** 第 3.2 节第 7 步、第 3.3 节的 mcs 命令加 `-sdk:4.8`，写明理由；第 15.1 节 F6 标成已核实。
+
+## F8：wine 加 Inno 编安装程序
+
+**结论：用 Inno 7.1.1（D-320 的首选）。** 它在本机只有 64 位的 wine 9.0 上就能编。6.7.4 的编译器是 32 位的，要 32 位 wine，只在 docker 里编成过。
+
+- **样品：** `src/iss/opendots-test.iss`。用了 `PrivilegesRequired=lowest`、`CloseApplications=no`、`{autopf}`、`[Run]` 带 `--after-install` 和 `postinstall nowait`、`[Code]` 的 `PrepareToInstall` 和 `Log`；带 `/DX64` 时加上 `SetupArchitecture=x64`。
+- **编译结果：**
+
+| 编译器 | 在哪编的 | 结果 | 产物 |
+| --- | --- | --- | --- |
+| 7.1.1，32 位安装程序 | 本机 wine 9.0 | 成功（2.8 秒） | 2,163,478 字节 |
+| 7.1.1，`/DX64`，64 位安装程序 | 本机 wine 9.0 | 成功（4.8 秒） | 2,908,823 字节，PE32+，machine 0x8664，子系统 2 |
+| 7.1.1，32 位和 64 位 | docker（Debian 12 + wine 8.0 的 32 位） | 成功，大小和本机编的一样 | — |
+| 6.7.4 | docker | 成功（3.3 秒） | 2,163,344 字节 |
+| 6.7.4 | 本机 | 安装程序能在 wine 的实验性 WoW64 模式下跑，但没有在本机编成过 | — |
+
+- **下载校验（集成者重做）：**
+  - 6.7.4：`.issig` 用 `def02.ispublickey` 验过，ECDSA P-256，大小、哈希、签名都对。验签照 issrc 的 `ISSigFunc.pas` 实现在 `scripts/issig-verify.py`。哈希 `a5499293…0e8c` 和 GitHub release 接口给的 digest 一致。
+  - 7.1.1-x64：只比对了 GitHub release 接口的 digest，一致（`8a5a6711…b3f0`）。它的 `.issig` 没下载，没验签。
+  - 两份公钥（官网的和 GitHub 上的）一样。
+- **没核实的：**
+  - 编出来的安装程序在 wine 里装上以后，注册表写到了哪里（`f8-docker.sh` 有 `setup`、`query` 两步，看 HKCU 的 Uninstall 键在、HKLM 的不在），日志里没有留下结果。
+  - Windows 上的 SmartScreen 和"智能应用控制"照旧要靠 W 系列实测。
+  - 7.1.1 的 `.issig` 没验签。
+
+**对 spec 的影响：**
+- 第 3.3 节写明：7.1.1 在只有 64 位的 wine 上能编，6.7.4 要 32 位 wine（`wine32:i386`），所以用 7。
+- `build-windows.ps1` 的退路不变。
+- 构建机装 Inno 前，照 6.7.4 的做法用 `.issig` 验签，A 块把验签的做法写进构建说明。
+- 第 15.1 节 F8 标成已核实，安装后的注册表那一条留到 W 系列。
+
+---
+
 ## 要改 spec 的地方（汇总）
 
 | 节 | 改什么 | 来自 |
@@ -330,7 +416,9 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 | 9.2 第 2 条 | 特征串：`Query closed before response received`、`CLAUDE_AGENT_SDK_VERSION`；必须取代码里的串，不取注释 | F12 |
 | 11.2 第 7 步 | 删掉"fake-codex，`settings.codex.binary` 指过去"（做不到）；写清接法（`openai/gpt-5` + `baseUrl` 指 FakeResponses + `OPENAI_API_KEY`）；三选一 (a)(b)(c)，推荐 (b) 新写一个独立的假 app-server | F7 |
 | 第 14 节第 15 题 | "已知的结论"补：不带 VFS 时 `import()` 加载不了文件系统上的模块，带 VFS 时 Worker 加载不了 VFS 里的文件；`--version`、`-e` 也跑内嵌主脚本 | F9 |
-| 15.1 | F1、F2、F3、F4、F5、F7、F9～F13 标"已核实，见 m6-checks" | 全部 |
+| 3.2 第 7 步、3.3 | mcs 一律带 `-sdk:4.8`（默认对照 mono 自己的程序集，`StandardInputEncoding` 这种 .NET Framework 4.8 没有的接口也编得过，到 Windows 上才报 `MissingMethodException`） | F6 |
+| 3.3 | 用 Inno 7.1.1：只有 64 位的 wine 9.0 能编；6.7.4 的编译器是 32 位，要 `wine32:i386`。装 Inno 前用 `.issig` 验签 | F8 |
+| 15.1 | F1～F13 标"已核实，见 m6-checks"（F8 的安装后注册表留到 W 系列） | 全部 |
 
 ## 没做完的
 
@@ -340,3 +428,6 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 - F5：release-keys 有没有只含在任 key 的 keyring（`gpg-only-active-keys/`）没看，用的是全量 `gpg/pubring.kbx`。
 - F12：只确认了 `sdk.mjs`、`core.mjs`；SDK 的平台包（`claude-agent-sdk-<平台>-<架构>`，带 `claude` 程序）没取，没挑它的特征（按模块清单那条已经能挡住）。
 - 没有在 packaged 目录里跑 Claude runtime 的探测（要装 SDK、要配条目）；runner 只单独用假 SDK 试过。
+- F6：两份变异体（`CrashLimit`、`RestartDelayMs`）测试抓不抓得住，没留下结果。
+- F8：编出来的安装程序在 wine 里装上以后注册表写到哪，没留下结果，留到 W 系列；7.1.1 的 `.issig` 没验签。
+- 第一部分留下的临时文件（`/tmp/od-sea-other-*.mjs` 300 个、`opendots-toolchain/src/claude-sdk-f12`）集成者已删。
