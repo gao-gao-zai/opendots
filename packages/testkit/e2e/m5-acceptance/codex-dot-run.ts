@@ -738,7 +738,9 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       check(4, "补发的状态板里有没结束的第二张单", userText.includes(m.wo2Title), { observed: obs.afterCompaction });
       check(4, "补发后 reseedPending 清掉了", afterQ?.reseedPending === null, { observed: afterQ?.reseedPending ?? null });
       check(4, "补发后 Dot 知道手上没结束的任务单", q.reply.includes(m.wo2Title), { model: true, observed: clip(q.reply, 300) });
-      const est = c?.tokensAfter ?? null;
+      // tokensAfter 等压缩后下一条真实读数到了才补记（m5-spec 压缩记录 completed 那一条）：问完再读一次压缩记录
+      const cNow = (c ? compactionsOf(ids.chief, t0).find((x) => x.id === c.id) : null) ?? c;
+      const est = cNow?.tokensAfter ?? null;
       const exact = exactNext?.inputTokens ?? null;
       check(4, "tokensAfter 和压缩后第一次真实读数对得上（相差在 3 倍以内）", est !== null && exact !== null && est > 0 && exact / est < 3 && est / exact < 3, {
         soft: true,

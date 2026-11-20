@@ -125,11 +125,14 @@ export class DryBrain {
       const t = tools.find((x) => x.endsWith(`:${name}`) && x.includes("/"));
       return t ? t.slice(0, t.indexOf("/")) : null;
     };
-    const role = nsOf("submit_report") ? "agent" : nsOf("agent_spawn") ? "specialist" : nsOf("work_order_create") ? "chief" : tools.some((t) => t.startsWith("mcp__opendots")) ? "dot" : "summary";
+    // Codex Agent 的模型目录没改过：gpt-6.x 开着 code mode，MCP 工具可能只在 exec 的说明里（脚本里用 tools.<名字> 调）
+    const nested = responsesCodeModeNested(body);
+    const nestedOf = (name: string): string | null => nested.find((n) => n === name || n.endsWith(`__${name}`)) ?? null;
+    const role = nsOf("submit_report") || nestedOf("submit_report") ? "agent" : nsOf("agent_spawn") ? "specialist" : nsOf("work_order_create") ? "chief" : tools.some((t) => t.startsWith("mcp__opendots")) ? "dot" : "summary";
     // 每种角色第一次来时记下它拿到的工具（排查认错角色用）
     if (!this.seenRoles.has(role)) {
       this.seenRoles.add(role);
-      this.note(req, role, null, -1, `tools ${tools.join(",").slice(0, 1500)} nested ${responsesCodeModeNested(body).join(",").slice(0, 500)}`);
+      this.note(req, role, null, -1, `tools ${tools.join(",").slice(0, 1500)} nested ${nested.join(",").slice(0, 500)}`);
     }
     const input = responsesInput(body);
     let lastUser = -1;
@@ -144,7 +147,7 @@ export class DryBrain {
       ...input.slice(0, Math.max(0, lastUser)).map((it) => responsesItemText(it)),
     ].join("\n");
     const allText = [instructions, ...input.map((it) => responsesItemText(it))].join("\n");
-    const done = input.slice(lastUser + 1).filter((it) => it.type === "function_call").length;
+    const done = input.slice(lastUser + 1).filter((it) => it.type === "function_call" || it.type === "custom_tool_call").length;
     const key = lastMarker(lastText);
     const plan = this.plan(role, key, lastText, earlier, allText);
     const step = plan[Math.min(done, plan.length - 1)]!;
@@ -155,6 +158,17 @@ export class DryBrain {
     }
     if ("call" in step) {
       const ns = nsOf(step.call);
+      const inExec = ns ? null : nestedOf(step.call);
+      if (inExec) {
+        this.note(req, role, key, done, `exec tools.${inExec}`);
+        const code = `const r = await tools.${inExec}(${JSON.stringify(step.args)}); text(JSON.stringify(r));`;
+        return {
+          kind: "ok",
+          items: [{ type: "raw", item: { type: "custom_tool_call", status: "completed", call_id: `call_m5_${++this.callSeq}`, name: "exec", input: code } }],
+          usage,
+          headers,
+        };
+      }
       if (!ns) {
         this.note(req, role, key, done, `text（没有工具 ${step.call}）`);
         return { kind: "ok", items: [{ type: "message", text: `没有 ${step.call} 这个工具` }], usage, headers };
