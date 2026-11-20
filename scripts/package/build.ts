@@ -594,6 +594,11 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
     log(`  跳过安装程序：没有 ${relative(REPO, iss)}（F 块写）`);
     return files;
   }
+  // opendots.iss 没有托盘编不了（#error）；--allow-incomplete 时只出压缩包
+  if (!existsSync(join(root, "OpenDots.exe"))) {
+    log("  跳过安装程序：没有 OpenDots.exe（托盘没编出来）");
+    return files;
+  }
   const winePrefix = ctx.opts.winePrefix ?? process.env.OPENDOTS_WINEPREFIX;
   const innoLicensePath = ctx.opts.innoLicense ?? (winePrefix ? join(winePrefix, "drive_c", "Inno7", "license.txt") : "/opt/opendots-build/wine/drive_c/Inno7/license.txt");
   if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
