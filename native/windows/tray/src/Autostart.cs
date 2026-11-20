@@ -46,7 +46,7 @@ public sealed class AutostartFacts {
   public string RunValue;       // Run 里 OpenDots 的原文，没有为 null
   public string Approved;       // StartupApproved\Run 里同名值的小写十六进制，没有为 null
   public string SelfCommand;    // "<本 exe 的完整路径>" --autostart
-  public bool TargetExists;     // Run 里那个 exe 在不在（Run 里没有时为 false）
+  public bool TargetExists;     // Run 里那个 exe 在不在：只有确定不在时为 false，查不了的报 true（见 Autostart.TargetExists）；Run 里没有时为 false
 }
 
 /// <summary>autostart.apply 做完的结果。</summary>
@@ -66,16 +66,20 @@ public sealed class Autostart {
   readonly string selfCommand;
   readonly Func<string, bool> fileExists;
   readonly Func<string, string> expandEnv;
+  readonly Func<char, bool> isNetworkDrive;
 
   /// <param name="exePath">本 exe 的完整路径</param>
-  /// <param name="fileExists">查 Run 里那个 exe 在不在（Windows 上是 File.Exists；单测给假的）</param>
+  /// <param name="fileExists">查 Run 里那个 exe 在不在（Windows 上是 File.Exists；单测给假的）。只拿本地盘符的路径去查</param>
   /// <param name="expandEnv">REG_EXPAND_SZ 的值展开环境变量（Windows 上是 Environment.ExpandEnvironmentVariables）</param>
-  public Autostart(IAutostartRegistry reg, string exePath, Func<string, bool> fileExists, Func<string, string> expandEnv) {
+  /// <param name="isNetworkDrive">这个盘符是不是网络盘（Windows 上看 DriveInfo.DriveType 是不是 Network；单测给假的）</param>
+  public Autostart(IAutostartRegistry reg, string exePath, Func<string, bool> fileExists, Func<string, string> expandEnv,
+                   Func<char, bool> isNetworkDrive) {
     if (reg == null) throw new ArgumentNullException("reg");
     this.reg = reg;
     selfCommand = SelfCommandFor(exePath);
     this.fileExists = fileExists;
     this.expandEnv = expandEnv;
+    this.isNetworkDrive = isNetworkDrive;
   }
 
   public string SelfCommand { get { return selfCommand; } }
@@ -98,7 +102,7 @@ public sealed class Autostart {
       if (run.Kind == RegKind.String || run.Kind == RegKind.ExpandString) {
         f.RunValue = run.Text;
         string target = run.Kind == RegKind.ExpandString && expandEnv != null ? SafeExpand(run.Text) : run.Text;
-        f.TargetExists = TargetExists(target, fileExists);
+        f.TargetExists = TargetExists(target, fileExists, isNetworkDrive);
       }
       RegRead ap = reg.Read(AutostartKey.StartupApproved);
       // StartupApproved 的值不是 REG_BINARY：报 null（等于"没有这个值"，第 6.2 节里没有的算启用）。
@@ -170,22 +174,38 @@ public sealed class Autostart {
 
   // ---------- Run 的值里的 exe 路径（targetExists） ----------
 
-  /// <summary>Run 的值指向的 exe 在不在。取不出路径、路径不合法时一律 false，不抛异常。</summary>
-  public static bool TargetExists(string runValue, Func<string, bool> fileExists) {
-    if (fileExists == null) return false;
+  /// <summary>File.Exists 能可靠回答的最长路径（MAX_PATH 260 含结尾的 0）。更长的不去查：没开长路径支持时 File.Exists 一律说没有。</summary>
+  public const int MaxCheckedPathChars = 259;
+
+  /// <summary>
+  /// Run 的值指向的 exe 在不在（第 6.2 节）。只有能确定不在时才报 false：取得出本地盘符的路径（\\?\X:\… 去掉前缀照本地算），
+  /// 那个盘不是网络盘，fileExists 说没有。别的一律报 true（"在"）：服务据此判成 other_copy，什么都不自动改，给你按钮；
+  /// 报 false 的话服务会判成 moved，照 6.5 自动 repoint、照 6.4 可能 disable，把另一份还在的拷贝的自启改掉。报 true 的有：
+  /// - UNC（\\server\…）、\\?\UNC\…、\\.\…、相对路径、看不懂的格式：不是本地盘符的路径，查不了；
+  /// - 网络盘（映射的 Z:\）：File.Exists 要走网络，网络盘断开时会在界面线程上卡住，不查；
+  /// - 路径太长（超过 259 个字符）、查的时候出错、没给查的函数。
+  /// Run 里没有值（runValue 为 null）时为 false：没有可查的东西。不抛异常。
+  /// </summary>
+  public static bool TargetExists(string runValue, Func<string, bool> fileExists, Func<char, bool> isNetworkDrive) {
+    if (runValue == null) return false;
     string path = ExtractExePath(runValue);
-    if (path == null) return false;
-    try { return fileExists(path); } catch (Exception) { return false; }
+    if (path == null || path.Length > MaxCheckedPathChars || fileExists == null || isNetworkDrive == null) return true;
+    try {
+      if (isNetworkDrive(path[0])) return true;
+      return fileExists(path);
+    } catch (Exception) {
+      return true;
+    }
   }
 
   /// <summary>
-  /// 从 Run 的值里取出 exe 的路径；取不出、不合法时返回 null。
-  /// - 开头（去掉前导空白）是引号：取引号里面的，没有配对的引号算不合法。
+  /// 从 Run 的值里取出要查的本地 exe 路径；取不出、不是本地盘符的路径时返回 null（targetExists 当作"在"）。
+  /// - 开头（去掉前导空白）是引号：取引号里面的，没有配对的引号算取不出。
   /// - 不带引号：照 CreateProcess 处理不带引号的路径的方式，从左往右找第一个"以 .exe 结尾、后面是空白或到头"的位置，
   ///   取它之前的（C:\Program Files\OpenDots\OpenDots.exe --autostart 取到 .exe 为止）；没有 .exe 时取第一个空白之前的。
-  /// - 只认盘符开头的绝对路径（C:\…）：相对路径、\开头、UNC（\\server\…）、\\?\、\\.\ 一律 null。
-  ///   UNC 不去查：File.Exists 会连那台机器（SMB），不该因为 Run 里的一个值去连网络。
-  /// - 路径里有不合法的字符（引号、&lt;、&gt;、|、控制字符、通配符……）算不合法。
+  /// - \\?\X:\… 去掉 \\?\ 照本地路径算。
+  /// - 只认盘符开头的绝对路径（C:\…）：相对路径、\ 开头、UNC（\\server\…）、\\?\UNC\…、\\.\… 一律 null。
+  /// - 路径里有不合法的字符（引号、&lt;、&gt;、|、控制字符、通配符……）也是 null。
   /// </summary>
   public static string ExtractExePath(string runValue) {
     if (runValue == null) return null;
@@ -210,6 +230,7 @@ public sealed class Autostart {
         path = sp < 0 ? s : s.Substring(0, sp);
       }
     }
+    if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);   // \\?\UNC\… 去掉前缀以后也不是盘符开头
     return IsDriveAbsolute(path) ? path : null;
   }
 

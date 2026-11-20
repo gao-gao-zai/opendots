@@ -3,6 +3,7 @@
 // 同一时刻只显示一条，新的顶掉旧的（Shell_NotifyIcon 本来就这样）；限流、合并、锁定时那一条都是服务的事，托盘收到什么弹什么。
 // 只用 C# 5 语法，只引用 mscorlib，能在 mono 上测。
 using System;
+using System.Text;
 
 public sealed class Balloon {
   public string Title;
@@ -35,11 +36,34 @@ public static class Balloons {
     return s.Substring(0, n) + "…";
   }
 
+  /// <summary>
+  /// 先清洗再截：去掉控制字符（Clean），清完是空的正文换成占位，最后截到上限（Fit）。
+  /// </summary>
   public static Balloon Make(string title, string text) {
     Balloon b = new Balloon();
-    b.Title = Fit(title, TitleMax);
-    b.Text = Fit(string.IsNullOrEmpty(text) || text.Trim().Length == 0 ? EmptyBodyText : text, TextMax);
+    string t = Clean(title), x = Clean(text);
+    b.Title = Fit(t, TitleMax);
+    b.Text = Fit(x.Length == 0 ? EmptyBodyText : x, TextMax);
     return b;
+  }
+
+  /// <summary>
+  /// 控制字符（U+0000～U+001F、U+007F～U+009F，换行、制表符也在内）换成空格，连续的空白合成一个空格，去掉头尾的空白。
+  /// Shell_NotifyIcon 拿到的是以 0 结尾的字符串：正文以 U+0000 开头时 szInfo 是空串，等于把气泡收掉；
+  /// 标题、正文中间的 U+0000 会把后面的悄悄截掉。null 当空的。
+  /// </summary>
+  public static string Clean(string s) {
+    if (s == null) return "";
+    StringBuilder sb = new StringBuilder(s.Length);
+    bool gap = false;
+    foreach (char c0 in s) {
+      char c = c0 <= '\u001F' || (c0 >= '\u007F' && c0 <= '\u009F') ? ' ' : c0;
+      if (Char.IsWhiteSpace(c)) { gap = true; continue; }
+      if (gap && sb.Length > 0) sb.Append(' ');
+      gap = false;
+      sb.Append(c);
+    }
+    return sb.ToString();
   }
 
   /// <summary>服务的 notify {title, body}。</summary>

@@ -6,7 +6,7 @@
 //   mono SmokeWine.exe --tray <OpenDots.exe> --fake <FakeService.exe> --run <输出目录> --display <N> [--only 场景,场景] [--probe <FocusProbe.exe>]
 // 给了 --probe 时，C、E、F、I 场景在弹窗出来以后用 FocusProbe（tests/FocusProbe.cs）在 wine 里读初始焦点在哪个按钮上（审查 S2）。
 // D2 加的：L 真的注册表（scratch 前缀里 query → enable → query → disable → reenable 出错 → repoint，再造一个被任务管理器关掉的值，
-// 换另一份 OpenDots 走 reenable → enable → disable；别的值、别的键当哨兵），M first-run.json 和 tray-hint-shown，N 气泡的截图。
+// 换另一份 OpenDots 走 reenable → enable → disable；别的值、别的键当哨兵），M first-run.json 和 tray-hint-shown，N 气泡的截图，O 起服务前补上注册表里新加的 Path（L 的第三轮看本地不在的 targetExists）。
 // 注册表的准备、核对用 wine 自带的 reg.exe（只在这个 scratch 前缀里）；托盘自己只用 .NET 的注册表类。
 // 环境：WINEPREFIX、WINEARCH 由调用的人设好；DISPLAY 由这里按 --display 设。只结束自己起的进程（Xvfb、wine），最后 wineserver -k。
 // 只用 C# 5 语法。
@@ -74,6 +74,7 @@ static class SmokeWine {
       Scenario(only, "L-注册表", ScenarioRegistry);
       Scenario(only, "M-first-run", ScenarioFirstRun);
       Scenario(only, "N-气泡", ScenarioBalloon);
+      Scenario(only, "O-PATH", ScenarioPathRefresh);
     } catch (Exception e) {
       bad++;
       Say("驱动出错：" + e);
@@ -588,6 +589,14 @@ static class SmokeWine {
       Check(s1 == @"REG_SZ C:\sentinel.exe --keep", "Run 里别的值没动：" + s1);
       Check(s2 == "REG_SZ keep", "别的键里同名的值没动：" + s2);
       Check(s3 != null && s3.ToLowerInvariant() == "reg_binary 0300000000000000000000ff", "StartupApproved 里别的值没动：" + s3);
+
+      // 第三轮（审查 R1）：Run 指向本地盘上不在的 exe，经真的 DriveInfo、File.Exists 报 false（这是唯一报 false 的情形）
+      Check(Reg("add", RunKey, "/v", "OpenDots", "/t", "REG_SZ", "/d", @"C:\missing-opendots\OpenDots.exe --autostart", "/f") == 0, "造一个指向本地不在的 Run");
+      Install k = New(name + "/第三份", "hello; " + Q("m1") + "; recv 2; exit 0");
+      Launch(k, "--autostart");
+      Check(WaitTrayExit(k, 60000) == 0, "第三轮：托盘退出码 0");
+      Dictionary<string, object> m1 = Reply(k, "m1");
+      Check((string)m1["runValue"] == @"C:\missing-opendots\OpenDots.exe --autostart" && !(bool)m1["targetExists"], "本地盘上不在：targetExists false：" + m1["targetExists"]);
     } finally {
       // 收拾：都是固定的路径。StartupApproved\Run 键是这个场景建的（前缀里本来没有），整个删掉
       Reg("delete", RunKey, "/v", "OpenDots", "/f");
@@ -652,6 +661,42 @@ static class SmokeWine {
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
     Check(!i.TrayLog().Contains("TTTTTTTT") && !i.TrayLog().Contains("bbbbbbbb"), "notify 的内容不进 tray.log");
     Check(!i.TrayLog().Contains("处理 ShowBalloon 出错"), "弹气泡没出错：" + i.TrayLog());
+  }
+
+  // 审查（5.7、7.3 第 4 步）：托盘跑着的时候往你的 HKCU\Environment 加一项 Path（像装了 Git），服务崩溃重启后的那一代拿得到；
+  // 前一代没有，当前 PATH 的项和顺序不动。HKCU\Environment 的 Path 本来就有的话不碰它，这一场算失败
+  const string UserEnvKey = @"HKCU\Environment";
+  static void ScenarioPathRefresh(string name) {
+    Check(RegValue(UserEnvKey, "Path") == null, "这个前缀的 HKCU\\Environment 本来就有 Path，不碰它");
+    Install i = New(name, "hello; env PATH; sleep 8000; exit 70", "hello; env PATH; exit 0");
+    bool added = false;
+    try {
+      Launch(i, "--autostart");
+      WaitFor(delegate { return i.Log().Contains("gen=1 env PATH="); }, 60000, "第 1 代记下 PATH");
+      Check(Reg("add", UserEnvKey, "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", @"%SystemDrive%\opendots-smoke-git\cmd", "/f") == 0, "往 HKCU\\Environment 加 Path");
+      added = true;
+      Check(WaitTrayExit(i, 90000) == 0, "托盘退出码 0");
+      string log = i.Log();
+      string p1 = EnvLine(log, 1), p2 = EnvLine(log, 2);
+      Say("  第 1 代的 PATH：" + p1);
+      Say("  第 2 代的 PATH：" + p2);
+      Check(p1.IndexOf("opendots-smoke-git", StringComparison.OrdinalIgnoreCase) < 0, "第 1 代还没有");
+      Check(p2 == p1 + (p1.EndsWith(";") ? "" : ";") + @"C:\opendots-smoke-git\cmd", "第 2 代在原来的后面补上了展开的那一项");
+      string tl = i.TrayLog();
+      Check(tl.Contains(@"补上注册表里新加的 1 项：C:\opendots-smoke-git\cmd"), "tray.log 记了补上的：" + tl);
+      Check(!tl.Contains("读注册表里的 Path 出错") && !tl.Contains("不是字符串"), "读注册表没出错");
+    } finally {
+      if (added) Reg("delete", UserEnvKey, "/v", "Path", "/f");   // 固定路径
+      Say("  收拾以后：HKCU\\Environment 的 Path " + (RegValue(UserEnvKey, "Path") ?? "没有"));
+    }
+  }
+
+  static string EnvLine(string log, int gen) {
+    string needle = "gen=" + gen + " env PATH=";
+    int at = log.IndexOf(needle, StringComparison.Ordinal);
+    if (at < 0) throw new Exception("第 " + gen + " 代没记 PATH：" + log);
+    int end = log.IndexOf('\n', at);
+    return log.Substring(at + needle.Length, (end < 0 ? log.Length : end) - at - needle.Length).TrimEnd('\r');
   }
 
   // 没有托盘在跑时 --quit：马上以 0 退出

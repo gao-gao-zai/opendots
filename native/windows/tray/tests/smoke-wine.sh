@@ -6,7 +6,8 @@
 #   场景：A 手动启动（自动打开、第二个实例、--quit）、B 崩溃 70 后 2 秒重启（--autostart）、C fatal 的中文、D 卡住 30 秒强杀、
 #        E 10 分钟内第 4 次崩溃停下、F 版本不一致、G 服务自己以 0 退出、H 坏行和超长行、I 核对式配对的窗口、J 注销（wineboot --end-session）、
 #        K 没有托盘时 --quit、L 真的注册表（scratch 前缀里的 HKCU，autostart.query/apply 的四个动作和哨兵）、M first-run.json 和 tray-hint-shown、
-#        N 气泡（--after-upgrade 的本地气泡、长标题长正文的 notify，各截一张）。C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
+#        N 气泡（--after-upgrade 的本地气泡、长标题长正文的 notify，各截一张）、
+#        O 起服务前补上 HKCU\Environment 里新加的 Path（审查 5.7）。C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
 # 结果写在 <仓库>/release/wine-smoke/<时间>/（release/ 被忽略）：report.txt、每个场景的安装目录、fake-log.txt、tray.log、截图。
 #
 # 环境：调用的人先设好 WINEPREFIX、WINEARCH（这台开发机上是 /opt/opendots-build/wine、win64），不用改 HOME、XDG_*：

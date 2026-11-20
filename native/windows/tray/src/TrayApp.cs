@@ -103,6 +103,7 @@ sealed class TrayApp : ApplicationContext {
   readonly ToolStripMenuItem miOpen, miPair, miPause, miAutostart, miLogs, miRestart, miAbout, miQuit;
   readonly Timer timer = new Timer();
   readonly SessionWindow session;
+  readonly IEnvironmentRegistry envRegistry = new WindowsEnvironmentRegistry();
   readonly Dictionary<string, PairConfirmForm> pairForms = new Dictionary<string, PairConfirmForm>(StringComparer.Ordinal);
   readonly List<PromptForm> notices = new List<PromptForm>();
   PromptForm stoppedForm;
@@ -125,8 +126,9 @@ sealed class TrayApp : ApplicationContext {
     // 安装程序的"登录时启动"勾选框（第 6.4、7.3 节）：不是 --autostart 启动时读 {app}\first-run.json、读完就删，
     // 值在 hello 的 firstRun 里交给服务（服务选动作，归 E 块）。托盘自己不照它写注册表
     info.FirstRunAutostart = FirstRun.Take(layout.InstallDir, args.Autostart, RealFileOps.Instance, log.Write);
-    // 注册表只碰两个写死的值（AutostartRegistry.cs），只在服务发 autostart.apply 时写
-    Autostart autostart = new Autostart(new WindowsAutostartRegistry(), info.ExePath, File.Exists, Environment.ExpandEnvironmentVariables);
+    // 写注册表只碰两个写死的值（AutostartRegistry.cs），只在服务发 autostart.apply 时写。
+    // targetExists 只查本地盘：网络盘、UNC 不查，当作在（Autostart.TargetExists）
+    Autostart autostart = new Autostart(new WindowsAutostartRegistry(), info.ExePath, File.Exists, Environment.ExpandEnvironmentVariables, IsNetworkDrive);
     core = new TrayCore(info, autostart);
 
     // BeginInvoke 要一个有句柄的控件，在界面线程上建
@@ -193,6 +195,14 @@ sealed class TrayApp : ApplicationContext {
 
   long Now() { return clock.ElapsedMilliseconds; }
 
+  /// <summary>
+  /// targetExists 用：这个盘符是不是网络盘（GetDriveType 是 DRIVE_REMOTE）。是的话不去 File.Exists（网络盘断开时会卡住界面线程）。
+  /// 出错时抛出去，Autostart.TargetExists 接住、当作"在"。
+  /// </summary>
+  static bool IsNetworkDrive(char letter) {
+    return new DriveInfo(letter.ToString()).DriveType == DriveType.Network;
+  }
+
   // 第 7.2 节第 4 步：升级时正在跑的 node.exe 被改名成 node.exe.old-<时间> 让路，这里清掉；删不掉（MCP 桥还开着）就下次再试
   void CleanOldNode() {
     InstallLayout.CleanResult r = layout.CleanOldNode();
@@ -244,6 +254,9 @@ sealed class TrayApp : ApplicationContext {
           Apply(core.OnChildExit(Now(), g, code, tail));
         },
         BackgroundLog);
+      // 服务继承托盘启动时的环境：你在托盘跑着时装了 Git 再点"重试"，要把注册表里新加的 PATH 补上（第 5.7 节、7.3 第 4 步）。
+      // 只读注册表；读不了、超长都照原样起（PathRefresh 记日志）
+      h.SetEnvironment("PATH", PathRefresh.Compute(Environment.GetEnvironmentVariable("PATH"), envRegistry, Environment.ExpandEnvironmentVariables, log.Write));
       h.Start();
       host = h;
       log.Write("服务进程已起：pid " + h.Pid);

@@ -72,6 +72,15 @@ public sealed class ServiceHost {
   public int Pid { get { return pid; } }
   public bool HasExited { get { return Thread.VolatileRead(ref exited) == 1; } }
 
+  /// <summary>
+  /// 给服务进程设一个环境变量（在 Start 之前调；别的照继承托盘的）。value 为 null 时什么也不做。
+  /// 起服务前的 PATH 用它（PathRefresh，第 5.7 节）。Windows 上环境变量名不分大小写，设 PATH 就是改 Path。
+  /// </summary>
+  public void SetEnvironment(string name, string value) {
+    if (value == null) return;
+    psi.EnvironmentVariables[name] = value;
+  }
+
   /// <summary>起进程和四个后台线程。起不来时抛异常（调用方照 OnLaunchFailed 处理）。</summary>
   public void Start() {
     Process p = new Process();

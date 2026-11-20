@@ -77,6 +77,8 @@ static class TrayTests {
     Run("5.5、6.3：菜单“登录时启动”的状态表", AutostartMenu);
     Run("6.2：TrayCore 收 autostart.query、autostart.apply", AutostartViaCore);
     Run("不变量 8：只有 autostart.apply 会写注册表，--autostart 启动时托盘自己不写", AutostartOnlyOnApply);
+    Run("审查 R1：targetExists 查不了的（UNC、\\\\?\\UNC、\\\\.\\、网络盘）报在，只有本地确定不在才报 false", ReviewTargetUnknown);
+    Run("审查 5.7：起服务前补上注册表里新加的 PATH（追加、去重、读失败、超长）", ReviewPathRefresh);
     if (fakeExe != null && File.Exists(fakeExe)) {
       Run("管道：中文往返不乱码、没有 BOM", PipeEcho);
       Run("管道：fatal 的中文、退出前的消息先到", PipeFatal);
@@ -84,6 +86,7 @@ static class TrayTests {
       Run("管道：关掉 stdin，服务读到 EOF 正常退出", PipeEof);
       Run("管道：强制结束卡住的服务", PipeKill);
       Run("管道：超长行丢掉、后面的照收", PipeBigLine);
+      Run("管道：起服务前设的 PATH 交到服务进程手里（5.7）", PipeEnvironment);
     } else {
       Console.WriteLine("（没给 FakeService.exe，跳过管道测试）");
     }
@@ -1159,8 +1162,11 @@ static class TrayTests {
   const string Enabled12 = "020000000000000000000000";
   const string Disabled12 = "030000000a0b0c0d0e0f1011";
 
+  /// <summary>单测里的网络盘：N: 是映射的网络盘，别的是本地盘。</summary>
+  static bool FakeNetworkDrive(char d) { return d == 'N' || d == 'n'; }
+
   static Autostart AutostartOn(FakeReg reg, string exe, Func<string, bool> exists) {
-    return new Autostart(reg, exe, exists, delegate(string s) { return s.Replace("%LOCALAPPDATA%", "C:\\Users\\张 三\\AppData\\Local"); });
+    return new Autostart(reg, exe, exists, delegate(string s) { return s.Replace("%LOCALAPPDATA%", "C:\\Users\\张 三\\AppData\\Local"); }, FakeNetworkDrive);
   }
 
   static Autostart AutostartOn(FakeReg reg) { return AutostartOn(reg, SimExe, delegate(string p) { return false; }); }
@@ -1269,7 +1275,9 @@ static class TrayTests {
       new string[] { "sz:" + Self, "-", Self, null, "true" },
       new string[] { "sz:" + Self, "bin:" + Disabled12, Self, Disabled12, "true" },
       new string[] { "sz:\"D:\\不在\\OpenDots.exe\" --autostart", "nokey", "\"D:\\不在\\OpenDots.exe\" --autostart", null, "false" },
-      new string[] { "sz:", "-", "", null, "false" },
+      new string[] { "sz:", "-", "", null, "true" },                                          // 空的：取不出路径，查不了，当作在
+      new string[] { "sz:\"\\\\nas\\共享\\OpenDots.exe\" --autostart", "-", "\"\\\\nas\\共享\\OpenDots.exe\" --autostart", null, "true" },   // UNC：不查
+      new string[] { "sz:\"N:\\OpenDots\\OpenDots.exe\" --autostart", "-", "\"N:\\OpenDots\\OpenDots.exe\" --autostart", null, "true" },     // 网络盘：不查
       // REG_EXPAND_SZ：原文照报，查在不在时展开
       new string[] { "expand:\"%LOCALAPPDATA%\\OpenDots\\OpenDots.exe\" --autostart", "-", "\"%LOCALAPPDATA%\\OpenDots\\OpenDots.exe\" --autostart", null, "true" },
       // 十六进制小写、不带分隔符；全 0、空的也原样报（算不算启用是服务的事）
@@ -1319,7 +1327,7 @@ static class TrayTests {
   }
 
   static void AutostartTargetPath() {
-    // 每行：Run 的值 → 取出的路径（null 是取不出、不合法）
+    // 每行：Run 的值 → 要查的本地路径（null 是取不出、不是本地盘符的路径：查不了）
     string[][] cases = {
       new string[] { "\"C:\\Program Files\\OpenDots\\OpenDots.exe\" --autostart", "C:\\Program Files\\OpenDots\\OpenDots.exe" },
       new string[] { "  \"C:\\张 三\\OpenDots.exe\"", "C:\\张 三\\OpenDots.exe" },
@@ -1329,12 +1337,16 @@ static class TrayTests {
       new string[] { "C:\\a.exe.bak\\OpenDots.EXE --autostart", "C:\\a.exe.bak\\OpenDots.EXE" },   // .exe 后面不是空白的不算
       new string[] { "C:\\tools\\run --autostart", "C:\\tools\\run" },                                // 没有 .exe：取第一个空白之前的
       new string[] { "c:/x/OpenDots.exe", "c:/x/OpenDots.exe" },
+      new string[] { "\\\\?\\C:\\OpenDots\\OpenDots.exe --autostart", "C:\\OpenDots\\OpenDots.exe" },   // \\?\ 去掉前缀照本地算
+      new string[] { "\"\\\\?\\D:\\张 三\\OpenDots.exe\" --autostart", "D:\\张 三\\OpenDots.exe" },
       new string[] { "OpenDots.exe --autostart", null },                                              // 相对路径
       new string[] { "\\OpenDots\\OpenDots.exe", null },
-      new string[] { "\\\\server\\share\\OpenDots.exe", null },                                       // UNC 不查（会连网络）
+      new string[] { "\\\\server\\share\\OpenDots.exe", null },                                       // UNC：不是本地盘符的路径
       new string[] { "\"\\\\server\\share\\OpenDots.exe\" --autostart", null },
-      new string[] { "\\\\?\\C:\\OpenDots.exe", null },
+      new string[] { "//server/share/OpenDots.exe", null },
+      new string[] { "\\\\?\\UNC\\server\\share\\OpenDots.exe", null },
       new string[] { "\\\\.\\C:\\OpenDots.exe", null },
+      new string[] { "\\\\?\\Volume{0b1c2d3e-0000-0000-0000-000000000000}\\OpenDots.exe", null },
       new string[] { "C:OpenDots.exe", null },                                                        // 盘符后面不是 \
       new string[] { "\"C:\\a|b\\OpenDots.exe\"", null },
       new string[] { "\"C:\\a\\OpenDots.exe:流\"", null },
@@ -1346,19 +1358,176 @@ static class TrayTests {
     };
     foreach (string[] c in cases) Eq(c[1], Autostart.ExtractExePath(c[0]), "取路径：" + c[0]);
     Eq(null, Autostart.ExtractExePath(null), "null");
-    // targetExists：只拿取出来的路径去查；取不出、查的时候抛异常、太长、没给查的函数，一律 false，不抛
+    // targetExists：只拿取出来的本地路径去查。查不了的（取不出、不是本地盘符的路径、太长、查的时候出错、没给查的函数）一律当作在，不抛
     List<string> asked = new List<string>();
-    Func<string, bool> rec = delegate(string p) { asked.Add(p); return true; };
-    True(Autostart.TargetExists("\"C:\\x\\OpenDots.exe\" --autostart", rec), "在");
+    Func<string, bool> rec = delegate(string p) { asked.Add(p); return false; };
+    Func<char, bool> local = delegate(char d) { return false; };
+    True(!Autostart.TargetExists("\"C:\\x\\OpenDots.exe\" --autostart", rec, local), "本地盘、说没有：false");
     Eq("C:\\x\\OpenDots.exe", string.Join("|", asked.ToArray()), "查的是取出来的路径");
     asked.Clear();
-    foreach (string[] c in cases) if (c[1] == null) True(!Autostart.TargetExists(c[0], rec), "不合法的一律 false：" + c[0]);
-    True(!Autostart.TargetExists(null, rec), "null");
-    True(!Autostart.TargetExists("C:\\" + new string('a', 40000) + ".exe", rec), "超过 32767 个字符算 false");
-    Eq(0, asked.Count, "不合法的根本不去查");
-    True(!Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new ArgumentException("路径中具有非法字符"); }), "查的时候抛异常算 false");
-    True(!Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new PathTooLongException(); }), "路径太长算 false");
-    True(!Autostart.TargetExists("C:\\x.exe", null), "没给查的函数");
+    True(Autostart.TargetExists("\"C:\\x\\OpenDots.exe\" --autostart", delegate(string p) { return true; }, local), "本地盘、说有：true");
+    foreach (string[] c in cases) if (c[1] == null) True(Autostart.TargetExists(c[0], rec, local), "查不了的当作在：" + c[0]);
+    True(!Autostart.TargetExists(null, rec, local), "Run 里没有值：false（没什么可查的）");
+    Eq(259, Autostart.MaxCheckedPathChars, "能查的路径最长 259 个字符（MAX_PATH 260 含结尾的 0）");
+    True(Autostart.TargetExists("C:\\" + new string('a', 40000) + ".exe", rec, local), "超过 32767 个字符：查不了");
+    True(Autostart.TargetExists("C:\\" + new string('a', Autostart.MaxCheckedPathChars - 6) + ".exe", rec, local), "超过 259 个字符：不去查（没开长路径时 File.Exists 一律说没有）");
+    Eq(0, asked.Count, "查不了的根本不去查");
+    True(!Autostart.TargetExists("C:\\" + new string('a', Autostart.MaxCheckedPathChars - 7) + ".exe", rec, local), "正好 259 个字符照查");
+    Eq(1, asked.Count, "259 个字符的查了");
+    True(Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new ArgumentException("路径中具有非法字符"); }, local), "查的时候抛异常：当作在");
+    True(Autostart.TargetExists("C:\\x.exe", delegate(string p) { throw new IOException("网络名不再可用"); }, local), "IO 出错：当作在");
+    True(Autostart.TargetExists("C:\\x.exe", null, local), "没给查的函数：当作在");
+    True(Autostart.TargetExists("C:\\x.exe", rec, null), "没给查盘符的函数：当作在");
+    True(Autostart.TargetExists("C:\\x.exe", rec, delegate(char d) { throw new ArgumentException("盘符不对"); }), "查盘符出错：当作在");
+  }
+
+  // 审查 R1、Fr3：查不了的路径报"在"，服务判成 other_copy、不自动改；只有本地盘符的路径、File.Exists 说没有，才报 false（服务判成 moved）
+  static void ReviewTargetUnknown() {
+    List<string> asked = new List<string>();
+    Func<string, bool> none = delegate(string p) { asked.Add(p); return false; };            // 本地盘上什么都没有
+    Func<string, bool> all = delegate(string p) { asked.Add(p); return true; };
+    Func<char, bool> net = FakeNetworkDrive;                                                    // N: 是网络盘
+    // UNC、\\?\UNC\、\\.\：不查，报在
+    True(Autostart.TargetExists("\"\\\\nas\\共享\\OpenDots\\OpenDots.exe\" --autostart", none, net), "UNC");
+    True(Autostart.TargetExists("\"\\\\?\\UNC\\nas\\共享\\OpenDots.exe\" --autostart", none, net), "\\\\?\\UNC\\");
+    True(Autostart.TargetExists("\\\\.\\pipe\\OpenDots.exe --autostart", none, net), "\\\\.\\");
+    Eq(0, asked.Count, "UNC 这几种一次都没去查");
+    // \\?\C:\：去掉前缀照本地查，在和不在各一个
+    True(Autostart.TargetExists("\"\\\\?\\C:\\OpenDots\\OpenDots.exe\" --autostart", all, net), "\\\\?\\C: 在");
+    True(!Autostart.TargetExists("\"\\\\?\\C:\\OpenDots\\OpenDots.exe\" --autostart", none, net), "\\\\?\\C: 不在");
+    Eq("C:\\OpenDots\\OpenDots.exe|C:\\OpenDots\\OpenDots.exe", string.Join("|", asked.ToArray()), "查的是去掉前缀的");
+    asked.Clear();
+    // 网络盘：不查（断开时 File.Exists 会卡住界面线程），报在；盘符大小写都认
+    True(Autostart.TargetExists("\"N:\\OpenDots\\OpenDots.exe\" --autostart", none, net), "网络盘");
+    True(Autostart.TargetExists("n:\\OpenDots\\OpenDots.exe --autostart", none, net), "网络盘（小写盘符）");
+    True(Autostart.TargetExists("\"\\\\?\\N:\\OpenDots\\OpenDots.exe\"", none, net), "\\\\?\\ 加网络盘");
+    Eq(0, asked.Count, "网络盘没去查");
+    List<char> drives = new List<char>();
+    Autostart.TargetExists("\"D:\\x\\OpenDots.exe\"", none, delegate(char d) { drives.Add(d); return false; });
+    Eq("D", new string(drives.ToArray()), "问的是 Run 里那个盘符");
+    asked.Clear();
+    // 本地盘、不在：false（这是唯一报 false 的情形）
+    True(!Autostart.TargetExists("\"D:\\挪走了\\OpenDots.exe\" --autostart", none, net), "本地盘不在");
+    Eq(1, asked.Count, "本地盘查了一次");
+    // 经 Query：UNC 的那份报在（服务据此判成 other_copy），本地不在的报 false（moved）
+    FakeReg reg = FakeReg.Typical();
+    Seed(reg, FakeReg.RunPath, "sz:\"\\\\nas\\共享\\OpenDots.exe\" --autostart");
+    string err;
+    Autostart a = new Autostart(reg, SimExe, none, delegate(string s) { return s; }, net);
+    True(a.Query(out err).TargetExists, "Query：UNC 报在");
+    Seed(reg, FakeReg.RunPath, "expand:\"%NAS%\\OpenDots.exe\" --autostart");
+    True(new Autostart(reg, SimExe, none, delegate(string s) { return s.Replace("%NAS%", "\\\\nas\\共享"); }, net).Query(out err).TargetExists, "Query：展开以后是 UNC，报在");
+    Seed(reg, FakeReg.RunPath, "sz:\"D:\\挪走了\\OpenDots.exe\" --autostart");
+    True(!a.Query(out err).TargetExists, "Query：本地不在报 false");
+    // 源文件：TrayApp 给的查盘符函数看的是 DriveType.Network
+    string app = Src("TrayApp.cs");
+    True(app.Contains("File.Exists, Environment.ExpandEnvironmentVariables, IsNetworkDrive)"), "TrayApp 把查盘符的函数传进去");
+    True(app.Contains("return new DriveInfo(letter.ToString()).DriveType == DriveType.Network;"), "网络盘看 DriveType.Network");
+  }
+
+  /// <summary>内存里的两份 Path（系统的、你的）。</summary>
+  sealed class FakeEnvReg : IEnvironmentRegistry {
+    public RegRead Machine = RegRead.Missing, User = RegRead.Missing;
+    public Exception Throw;
+    public int Calls;
+    public RegRead ReadPath(EnvScope scope) {
+      Calls++;
+      if (Throw != null) throw Throw;
+      return scope == EnvScope.Machine ? Machine : User;
+    }
+    public static RegRead Sz(string s) { RegRead r = new RegRead(); r.Kind = RegKind.String; r.Text = s; return r; }
+    public static RegRead Expand(string s) { RegRead r = new RegRead(); r.Kind = RegKind.ExpandString; r.Text = s; return r; }
+  }
+
+  static string Refresh(string current, FakeEnvReg reg, List<string> logs) {
+    return PathRefresh.Compute(current, reg, delegate(string s) { return s.Replace("%SystemRoot%", "C:\\WINDOWS").Replace("%USERPROFILE%", "C:\\Users\\张 三"); }, logs.Add);
+  }
+
+  // 审查（5.7、7.3 第 4 步）：装完 Git 再点"重试"，服务要拿到注册表里新加的 PATH
+  static void ReviewPathRefresh() {
+    const string Cur = "C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\Users\\张 三\\AppData\\Local\\Microsoft\\WindowsApps";
+    List<string> logs = new List<string>();
+    // 追加：系统的先、你的后；当前的项和顺序不动
+    FakeEnvReg reg = new FakeEnvReg();
+    reg.Machine = FakeEnvReg.Expand("%SystemRoot%\\system32;%SystemRoot%;C:\\Program Files\\Git\\cmd");
+    reg.User = FakeEnvReg.Expand("%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;%USERPROFILE%\\bin");
+    Eq(Cur + ";C:\\Program Files\\Git\\cmd;C:\\Users\\张 三\\bin", Refresh(Cur, reg, logs), "追加注册表里新加的两项");
+    True(logs.Count == 1 && logs[0].Contains("2 项") && logs[0].Contains("C:\\Program Files\\Git\\cmd"), "记一行：" + string.Join("|", logs.ToArray()));
+    // 去重：不分大小写、去掉末尾的 \、去掉头尾空白；空项跳过；当前 PATH 里重复的、末尾带 ; 的照原样
+    logs.Clear();
+    reg.Machine = FakeEnvReg.Sz("c:\\windows\\SYSTEM32\\; C:\\Windows ;;;");
+    reg.User = FakeEnvReg.Sz("C:\\WINDOWS\\system32");
+    string same = Cur + ";C:\\WINDOWS;";
+    True(object.ReferenceEquals(same, Refresh(same, reg, logs)), "没有要加的：原样返回（同一个字符串）");
+    Eq(0, logs.Count, "没有要加的不记日志");
+    reg.Machine = FakeEnvReg.Sz(";;C:\\Git\\cmd\\;;c:\\git\\CMD; ;");
+    reg.User = FakeEnvReg.Sz("C:\\GIT\\cmd");
+    Eq(Cur + ";C:\\WINDOWS;C:\\Git\\cmd\\", Refresh(Cur + ";C:\\WINDOWS;", reg, logs), "注册表里自己重复的只加一次，末尾已有 ; 不再加");
+    // REG_SZ 不展开，REG_EXPAND_SZ 展开
+    logs.Clear();
+    reg.Machine = FakeEnvReg.Sz("%SystemRoot%\\x");
+    reg.User = FakeEnvReg.Expand("%SystemRoot%\\y");
+    Eq("A;%SystemRoot%\\x;C:\\WINDOWS\\y", Refresh("A", reg, logs), "REG_SZ 照原文、REG_EXPAND_SZ 展开");
+    // 两份都没有：原样，不记日志
+    logs.Clear();
+    Eq(Cur, Refresh(Cur, new FakeEnvReg(), logs), "都没有");
+    Eq(0, logs.Count, "都没有不记日志");
+    // 当前没有 PATH：只有注册表里的
+    reg.Machine = FakeEnvReg.Sz("C:\\a;C:\\b");
+    reg.User = RegRead.Missing;
+    Eq("C:\\a;C:\\b", Refresh(null, reg, logs), "当前没有 PATH");
+    Eq("C:\\a;C:\\b", Refresh("", reg, logs), "当前 PATH 是空的");
+    // 读失败：照原样，记一行
+    foreach (Exception ex in new Exception[] { new System.Security.SecurityException("不允许所请求的注册表访问权"), new UnauthorizedAccessException("拒绝访问"), new IOException("磁盘") }) {
+      logs.Clear();
+      FakeEnvReg bad = new FakeEnvReg();
+      bad.Throw = ex;
+      Eq(Cur, Refresh(Cur, bad, logs), "读失败照原样：" + ex.GetType().Name);
+      True(logs.Count == 1 && logs[0].Contains(ex.GetType().Name) && logs[0].Contains("照原样起服务"), "读失败记一行：" + string.Join("|", logs.ToArray()));
+    }
+    // 系统的读得到、你的类型不对：也照原样（不加一半）
+    logs.Clear();
+    reg.Machine = FakeEnvReg.Sz("C:\\new");
+    RegRead dword = new RegRead();
+    dword.Kind = RegKind.Other;
+    reg.User = dword;
+    Eq(Cur, Refresh(Cur, reg, logs), "类型不对照原样");
+    True(logs.Count == 1 && logs[0].Contains("不是字符串"), "类型不对记一行：" + string.Join("|", logs.ToArray()));
+    // 展开出错：照原样
+    logs.Clear();
+    reg.Machine = FakeEnvReg.Expand("%X%");
+    reg.User = RegRead.Missing;
+    Eq(Cur, PathRefresh.Compute(Cur, reg, delegate(string s) { throw new ArgumentException("展开出错"); }, logs.Add), "展开出错照原样");
+    Eq(1, logs.Count, "展开出错记一行");
+    // 超长：合并后超过 32767 个字符就一项也不加
+    logs.Clear();
+    string big = "C:\\" + new string('p', PathRefresh.MaxChars - 3 - 5);   // 32762 个字符
+    reg.Machine = FakeEnvReg.Sz("C:\\ab");                                  // 加上是 32762 + 1 + 5 = 32768
+    reg.User = RegRead.Missing;
+    Eq(big, Refresh(big, reg, logs), "超过 32767：照原样");
+    True(logs.Count == 1 && logs[0].Contains("32767") && logs[0].Contains("32768"), "超长记一行：" + string.Join("|", logs.ToArray()));
+    logs.Clear();
+    reg.Machine = FakeEnvReg.Sz("C:\\a");                                   // 正好 32767
+    Eq(PathRefresh.MaxChars, Refresh(big, reg, logs).Length, "正好 32767 照加");
+    // 源文件：每次起服务之前都补（StartChild 里、h.Start() 之前），读的是真注册表的只读实现
+    string app = Src("TrayApp.cs");
+    True(After(app, "void StartChild(int gen) {",
+      "h.SetEnvironment(\"PATH\", PathRefresh.Compute(Environment.GetEnvironmentVariable(\"PATH\"), envRegistry, Environment.ExpandEnvironmentVariables, log.Write));",
+      "h.Start();"), "StartChild 在 Start 之前补 PATH");
+    True(app.Contains("readonly IEnvironmentRegistry envRegistry = new WindowsEnvironmentRegistry();"), "用真注册表的实现");
+    string env = Src("EnvironmentRegistry.cs");
+    True(env.Contains("const string MachineKeyPath = @\"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\";")
+         && env.Contains("const string UserKeyPath = \"Environment\";") && env.Contains("const string ValueName = \"Path\";"), "键名、值名是写死的常量");
+    foreach (string w in new string[] { "SetValue", "DeleteValue", "CreateSubKey", "DeleteSubKey", "OpenBaseKey", "OpenRemoteBaseKey", "Process", ", true)" })
+      True(!env.Contains(w), "EnvironmentRegistry 只读：不用 " + w);
+    Eq(1, Matches(env, @"(OpenSubKey\()").Count, "只有一处 OpenSubKey");
+    True(env.Contains("root.OpenSubKey(path, false)"), "只读打开");
+    Eq(Matches(env, @"(GetValue\()").Count, Matches(env, @"(GetValue\(ValueName, null, RegistryValueOptions\.DoNotExpandEnvironmentNames\))").Count, "GetValue 读的是 Path、不展开");
+    True(Type.GetType("WindowsEnvironmentRegistry") == null, "单测没编进真的注册表");
+    string build = File.ReadAllText(Path.Combine(Path.GetDirectoryName(traySrc), "build.sh"), Encoding.UTF8);
+    int pure = build.IndexOf("\nPURE=(", StringComparison.Ordinal);
+    int pureEnd = pure < 0 ? -1 : build.IndexOf("\n)", pure, StringComparison.Ordinal);
+    True(pure > 0 && pureEnd > pure && build.Substring(pure, pureEnd - pure).IndexOf("EnvironmentRegistry.cs", StringComparison.Ordinal) < 0, "PURE 里没有 EnvironmentRegistry.cs");
   }
 
   /// <summary>内存里的文件（first-run.json、标记文件）：删不掉、读不了、写不了都造得出来，Calls 数碰了几次。</summary>
@@ -1532,6 +1701,20 @@ static class TrayTests {
     foreach (string body in new string[] { null, "", "  \t" }) Eq(Balloons.EmptyBodyText, Balloons.ForNotify("提问", body).Text, "空正文：[" + body + "]");
     True(Balloons.EmptyBodyText.Length > 0 && Balloons.EmptyBodyText.Length <= Balloons.TextMax, "占位不空、不超");
     Eq("", Balloons.ForNotify(null, "x").Title, "标题 null 当空的");
+    // 控制字符（审查 U1）：换成空格、连续的空白合成一个、去掉头尾；清完是空的正文用占位。以 U+0000 开头的正文会把气泡收掉
+    Eq("x", Balloons.ForNotify("提问", "\u0000x").Text, "正文以 NUL 开头");
+    Eq(Balloons.EmptyBodyText, Balloons.ForNotify("提问", "\u0000").Text, "正文只有一个 NUL");
+    Eq(Balloons.EmptyBodyText, Balloons.ForNotify("提问", " \u0000 ").Text, "正文是空白夹 NUL");
+    Eq("提 问", Balloons.ForNotify("提\u0000问", "x").Title, "标题里的 NUL 不截掉后面的");
+    Eq("第一行 第二行 完", Balloons.ForNotify("提问", "第一行\r\n第二行\t\t完\n").Text, "换行、制表符");
+    Eq("a b c", Balloons.ForNotify("a\u007Fb\u009F\u0085c", "x").Title, "U+007F～U+009F 也换掉");
+    Eq("a b", Balloons.Clean("  a 　  b  "), "别的空白也合成一个、去掉头尾");
+    Eq("", Balloons.Clean(null), "Clean(null)");
+    foreach (string dirty in new string[] { "\u0000x", "提\u0000问", "a\u001Fb\u007F\u009F", "\u0001\u0002" })
+      foreach (char ch in Balloons.ForNotify(dirty, dirty).Title + Balloons.ForNotify(dirty, dirty).Text)
+        True(ch >= ' ' && !(ch >= '\u007F' && ch <= '\u009F'), "清完没有控制字符：" + (int)ch);
+    // 先清再截：清完不超的不截
+    Eq(new string('a', 63), Balloons.ForNotify(new string('a', 63) + "\n\n\n", "x").Title, "头尾的换行去掉以后正好 63 个");
     // 经 TrayCore：弹什么、点了带哪个 id
     Sim s = new Sim("autostart", false, null, null);
     RunFlow(s, new string[] {
@@ -1730,12 +1913,13 @@ static class TrayTests {
     s2.Do(10, "hello");
     s2.Do(20, "apply a1 repoint");
     Eq("WriteRun", string.Join(",", r2.Writes.ToArray()), "--autostart 启动时，服务要求了才写");
-    // 源文件：注册表只在 AutostartRegistry.cs 里碰（TrayApp 还有一处只读的深浅色），值名、键名都是写死的常量
+    // 源文件：注册表只在 AutostartRegistry.cs 里写（EnvironmentRegistry.cs 只读 Path，见 ReviewPathRefresh；TrayApp 还有一处只读的深浅色），
+    // 值名、键名都是写死的常量
     string regSrc = Src("AutostartRegistry.cs"), app = Src("TrayApp.cs"), core = Src("TrayCore.cs");
     System.Text.RegularExpressions.Regex registry = new System.Text.RegularExpressions.Regex(@"(?<![\w.])Registry\.|Microsoft\.Win32");
     foreach (string f in Directory.GetFiles(traySrc, "*.cs")) {
       string name = Path.GetFileName(f);
-      if (name == "AutostartRegistry.cs" || name == "TrayApp.cs") continue;
+      if (name == "AutostartRegistry.cs" || name == "EnvironmentRegistry.cs" || name == "TrayApp.cs") continue;
       True(!registry.IsMatch(File.ReadAllText(f, Encoding.UTF8)), name + " 不碰注册表");
     }
     Eq(1, Matches(app, @"(Registry\.CurrentUser)").Count, "TrayApp 只有深浅色那一处");
@@ -2171,7 +2355,10 @@ static class TrayTests {
     public ServiceHost Host;
     public readonly string Dir;
 
-    public PipeRun(string script) {
+    public PipeRun(string script) : this(script, null) { }
+
+    /// <summary>before：Start 之前对 ServiceHost 做的事（设环境变量）。</summary>
+    public PipeRun(string script, Action<ServiceHost> before) {
       Dir = TempDir();
       string scriptPath = Path.Combine(Dir, "server.mjs");
       File.WriteAllText(scriptPath, script + "\n", new UTF8Encoding(false));
@@ -2180,6 +2367,7 @@ static class TrayTests {
         delegate(int g, string line, bool tooLong) { if (tooLong) TooLong++; else Lines.Add(line); },
         delegate(int g, int code, string[] tail) { ExitCode = code; Tail = tail; },
         delegate(string s) { });
+      if (before != null) before(Host);
       Host.Start();
     }
 
@@ -2282,6 +2470,28 @@ static class TrayTests {
       Eq(1, r.TooLong, "超长行报一次");
       Eq(2, r.Lines.Count, "后面两行照收");
       Eq(DecodeKind.Message, Protocol.DecodeServiceLine(r.Lines[0]).Kind, "带 BOM 的 state 能解");
+    } finally { r.Cleanup(); }
+  }
+
+  // 第 5.7 节：起服务前补上的 PATH 真的交到了服务进程手里；别的环境变量照继承
+  static void PipeEnvironment() {
+    string path0 = Environment.GetEnvironmentVariable("PATH");
+    string path = path0 + ":/opendots-补上的 路径";
+    PipeRun r = new PipeRun("env PATH; env OPENDOTS_TEST_ENV; env OPENDOTS_TEST_NULL; env HOME; exit 0", delegate(ServiceHost h) {
+      h.SetEnvironment("PATH", path);
+      h.SetEnvironment("OPENDOTS_TEST_ENV", "值 1;C:\\x");
+      h.SetEnvironment("OPENDOTS_TEST_NULL", null);   // null：什么也不做
+    });
+    try {
+      r.WaitExit(10000);
+      Eq(0, r.ExitCode, "退出码");
+      string log = r.FakeLog();
+      True(log.Contains("env PATH=" + path + "\n"), "PATH 是设的那个：" + log);
+      True(log.Contains("env OPENDOTS_TEST_ENV=值 1;C:\\x\n"), "中文、分号原样");
+      True(log.Contains("env OPENDOTS_TEST_NULL=(没有)\n"), "null 不设");
+      string home = Environment.GetEnvironmentVariable("HOME");
+      if (home != null) True(log.Contains("env HOME=" + home + "\n"), "别的照继承");
+      Eq(path0, Environment.GetEnvironmentVariable("PATH"), "托盘自己的 PATH 没变");
     } finally { r.Cleanup(); }
   }
 }
