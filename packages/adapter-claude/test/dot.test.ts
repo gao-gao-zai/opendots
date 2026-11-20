@@ -157,6 +157,7 @@ describe("驱动", () => {
       reseedVia: "hook",
       compactInstructions: true,
       summary: "oneshot_runner",
+      appliesContextWindow: false,
     });
   });
 });

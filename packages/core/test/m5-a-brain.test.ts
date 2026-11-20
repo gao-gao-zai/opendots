@@ -7,7 +7,7 @@ import { Draft } from "../src/draft.ts";
 import { brainNeedsHandover } from "../src/handlers/dot.ts";
 import { dotWakeLimited } from "../src/handlers/dotmail-deliver.ts";
 import { deliver } from "../src/handlers/helpers.ts";
-import { externalUsageLimits } from "../src/handlers/compaction.ts";
+import { externalUsageLimits, windowOverrideOf } from "../src/handlers/compaction.ts";
 import { CoreSim, MODEL, createDot, notificationsOf, setupA } from "./m2-a-helpers.ts";
 import { enableClaude, ensureBuiltin, probeResult } from "./m4-a-helpers.ts";
 
@@ -269,13 +269,33 @@ describe("读数（dot.session.usage、dot.turn.record）", () => {
   it("实际上限和触发点：min(窗口, 阈值)；brain.contextWindow 优先；都不知道时只看绝对值", () => {
     const settings = { usage: { warnAbsoluteTokens: 150_000, warnFraction: 0.8, hardFraction: 0.95 } };
     const brain = { ...CODEX, readOnlyCommandsAck: false };
-    expect(externalUsageLimits(settings, { brain, contextWindow: 258_400, autoCompactLimit: 232_560 })).toEqual({ limit: 232_560, trigger: 150_000, hard: 220_932 });
-    expect(externalUsageLimits(settings, { brain: { ...brain, contextWindow: 100_000 }, contextWindow: 258_400, autoCompactLimit: 232_560 })).toEqual({
+    expect(externalUsageLimits(settings, { brain, contextWindow: 258_400, autoCompactLimit: 232_560 }, brain)).toEqual({ limit: 232_560, trigger: 150_000, hard: 220_932 });
+    const small = { ...brain, contextWindow: 100_000 };
+    expect(externalUsageLimits(settings, { brain: small, contextWindow: 258_400, autoCompactLimit: 232_560 }, small)).toEqual({
       limit: 100_000,
       trigger: 80_000,
       hard: 95_000,
     });
-    expect(externalUsageLimits(settings, { brain, contextWindow: null, autoCompactLimit: null })).toEqual({ limit: null, trigger: 150_000, hard: null });
+    expect(externalUsageLimits(settings, { brain, contextWindow: null, autoCompactLimit: null }, brain)).toEqual({ limit: null, trigger: 150_000, hard: null });
+  });
+
+  it("窗口覆盖看 Dot 现在的大脑：只改了窗口（不接替）马上算数；要接替的旧会话、Dot 不在了照会话快照（m5-spec 2.11）", () => {
+    const settings = { usage: { warnAbsoluteTokens: 150_000, warnFraction: 0.8, hardFraction: 0.95 } };
+    const snap = { ...CODEX, readOnlyCommandsAck: false };
+    const session = { brain: snap, contextWindow: 258_400, autoCompactLimit: 232_560 };
+    // 会话快照没覆盖，Dot 现在覆盖成 10 万：按 10 万算。
+    expect(windowOverrideOf(snap, { ...snap, contextWindow: 100_000 })).toBe(100_000);
+    expect(externalUsageLimits(settings, session, { ...snap, contextWindow: 100_000 })).toEqual({ limit: 100_000, trigger: 80_000, hard: 95_000 });
+    // 勾选也改了（不接替）：照样用 Dot 现在的。
+    expect(windowOverrideOf(snap, { ...snap, contextWindow: 100_000, readOnlyCommandsAck: true })).toBe(100_000);
+    // 快照覆盖成 10 万，Dot 现在去掉了覆盖：按对方上报的（和阈值）算。
+    const snapSmall = { ...snap, contextWindow: 100_000 };
+    expect(externalUsageLimits(settings, { ...session, brain: snapSmall }, snap)).toEqual({ limit: 232_560, trigger: 150_000, hard: 220_932 });
+    // 换了模型（要接替）：旧会话还在存记忆、做摘要，照它自己的快照。
+    expect(windowOverrideOf(snapSmall, { ...snap, model: "gpt-5.5", contextWindow: 50_000 })).toBe(100_000);
+    expect(windowOverrideOf(snapSmall, { kind: "api" })).toBe(100_000);
+    expect(windowOverrideOf(snapSmall, null)).toBe(100_000);
+    expect(windowOverrideOf({ kind: "api" }, { kind: "api" })).toBeNull();
   });
 });
 
@@ -319,6 +339,21 @@ describe("外部大脑的主动压缩（method native）", () => {
     // 只补记一次。
     usage(s, dotId, 155_000, "exact");
     expect(s.get("dotCompactions", id).tokensAfter).toBe(151_000);
+    expect(sessionOf(s, dotId).compactFailures).toBe(1);
+  });
+
+  it("只改了窗口覆盖（不接替）：会话快照不变，压缩后的读数马上按新窗口的触发点核对（m5-spec 2.11）", () => {
+    const { s, dotId, id } = setupNative();
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "summarizing", method: "native" } } as CommandBodyInput);
+    s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "swapping" } } as CommandBodyInput);
+    // 对方上报的窗口 258400、阈值 232560：触发点 15 万。你把窗口覆盖成 10 万：触发点变成 8 万。
+    const r = s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 100_000 } } } as CommandBodyInput);
+    expect(r.result).toEqual({ dotId });
+    expect(s.get("dots", dotId)).toMatchObject({ compacting: false, brain: { contextWindow: 100_000 } });
+    expect(sessionOf(s, dotId).brain).toMatchObject({ contextWindow: null });
+    // 9 万没到旧的触发点（15 万），到了新的（8 万）：算失败一次。
+    usage(s, dotId, 90_000, "exact");
+    expect(s.get("dotCompactions", id).tokensAfter).toBe(90_000);
     expect(sessionOf(s, dotId).compactFailures).toBe(1);
   });
 

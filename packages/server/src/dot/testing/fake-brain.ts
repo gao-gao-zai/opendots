@@ -24,6 +24,7 @@ export const CODEX_LIKE: DotBrainCapabilities = {
   reseedVia: "next_input",
   compactInstructions: false,
   summary: "temp_thread",
+  appliesContextWindow: true,
 };
 
 /** 和 Claude 驱动一样的能力（插话只有你的、钩子补发）。 */
@@ -34,6 +35,7 @@ export const CLAUDE_LIKE: DotBrainCapabilities = {
   reseedVia: "hook",
   compactInstructions: true,
   summary: "oneshot_runner",
+  appliesContextWindow: false,
 };
 
 export interface FakeDelivery {

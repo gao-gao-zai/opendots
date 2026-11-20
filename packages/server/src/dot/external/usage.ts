@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部大脑的上下文用量（m5-spec 2.11）：实际上限、触发点、硬线，和读数未知时 OpenDots 自己的估算。
-// 公式和 core 的 externalUsageLimits（handlers/compaction.ts）一样：决策函数核对"效果不好"、运行时判断什么时候压缩用的是同一个数。
-import type { DotMessage, DotSession, Settings } from "@opendots/contracts";
+// 上限直接用 core 的 externalUsageLimits（handlers/compaction.ts）：决策函数核对"效果不好"、运行时判断什么时候压缩用的是同一个数。
+import type { DotBrain, DotMessage, DotSession, Settings } from "@opendots/contracts";
+import { externalUsageLimits } from "@opendots/core";
 import { estimateMessageTokens } from "../compaction/cut-point.ts";
 import { estimateTextTokens } from "../stream.ts";
 
@@ -23,14 +24,16 @@ export interface UsageLimits {
   hard: number | null;
 }
 
-/** 窗口优先用 brain.contextWindow（你手动覆盖的），否则用对方上报的。 */
-export function usageLimits(settings: Pick<Settings, "usage">, session: Pick<DotSession, "brain" | "contextWindow" | "autoCompactLimit">): UsageLimits {
-  const u = settings.usage;
-  const window = (session.brain.kind !== "api" ? session.brain.contextWindow : null) ?? session.contextWindow;
-  const known = [window, session.autoCompactLimit].filter((n): n is number => n !== null && n > 0);
-  const limit = known.length > 0 ? Math.min(...known) : null;
-  if (limit === null) return { limit: null, trigger: u.warnAbsoluteTokens, hard: null };
-  return { limit, trigger: Math.min(u.warnAbsoluteTokens, Math.floor(limit * u.warnFraction)), hard: Math.floor(limit * u.hardFraction) };
+/**
+ * 窗口优先用你手动覆盖的，否则用对方上报的。覆盖看 Dot 现在的大脑（dotBrain）：只改窗口不接替（m5-spec 2.1），会话里的大脑快照
+ * 不跟着变，改了马上算数（2.11）；要接替的旧会话照快照。
+ */
+export function usageLimits(
+  settings: Pick<Settings, "usage">,
+  session: Pick<DotSession, "brain" | "contextWindow" | "autoCompactLimit">,
+  dotBrain: DotBrain | null,
+): UsageLimits {
+  return externalUsageLimits(settings, session, dotBrain);
 }
 
 /** 对话记录里对方压缩的标记消息（m5-spec 2.9）：role=system，带 opendots.brainCompaction。 */

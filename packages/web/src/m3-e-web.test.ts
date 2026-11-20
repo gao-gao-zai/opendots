@@ -679,6 +679,12 @@ describe("审查修复", () => {
     applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ currentSessionId: "dss_2" }) })));
     expect(stale()).toBe(true);
 
+    // 外部大脑只改了窗口覆盖（不接替，m5-spec 2.11）：触发点马上按新窗口算，列表也重新拉。
+    const codex = { kind: "codex", runtimeId: "rt:codex", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } as const;
+    qc.setQueryData(qk.dots(), listOf([dotItem({ model: null, brain: codex })]));
+    applyCacheOps(qc, planCacheOps(stored({ type: "dot.updated", payload: dot({ model: null, brain: { ...codex, contextWindow: 100_000 } }) })));
+    expect(stale()).toBe(true);
+
     fresh();
     applyCacheOps(qc, planCacheOps(stored({ type: "dot.created", payload: dot({ id: "dot_9" }) })));
     expect(stale()).toBe(true);

@@ -86,6 +86,7 @@ export const CLAUDE_DOT_CAPABILITIES: DotBrainCapabilities = Object.freeze({
   reseedVia: "hook",
   compactInstructions: true,
   summary: "oneshot_runner",
+  appliesContextWindow: false,
 });
 
 /**

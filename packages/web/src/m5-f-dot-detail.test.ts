@@ -9,6 +9,7 @@ import { renderItem } from "../../core/src/envelope.ts";
 import { EnvelopeItemCard } from "./components/EnvelopeCards.tsx";
 import { viaClientName } from "./components/ViaClient.tsx";
 import { buildTranscript } from "./lib/piMessage.ts";
+import { brainText } from "./i18n/zh.ts";
 import { BrainCard } from "./pages/dots/BrainCard.tsx";
 import {
   brainProcessLine,
@@ -122,6 +123,16 @@ describe("大脑卡片（m5-spec 2.16、11.2）", () => {
     expect(out).toContain("大脑：Claude");
     expect(out).not.toContain("<dt>核对</dt>");
     expect(out).toContain("估计");
+  });
+
+  it("Codex、Claude 的卡片都写明这个大脑还没有用真模型验收过；接口还没回来、大脑还没接上时也写", () => {
+    const note = `<div class="notice brain-not-accepted"><p>${brainText.notAccepted}</p></div>`;
+    expect(ssr((qc) => qc.setQueryData(qk.dotBrain("dot_1"), brainView()))(createElement(BrainCard, { dot: codexDot }))).toContain(note);
+    const claude = brainView({ brain: { kind: "claude", runtimeId: "rt:claude", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false }, dotToolCheck: null });
+    const claudeDot = dot({ model: null, brain: claude.brain });
+    expect(ssr((qc) => qc.setQueryData(qk.dotBrain("dot_1"), claude))(createElement(BrainCard, { dot: claudeDot }))).toContain(note);
+    // 还在拉接口
+    expect(ssr()(createElement(BrainCard, { dot: codexDot }))).toContain(note);
   });
 
   it("API 大脑的 Dot 没有大脑卡片（也不查接口）", () => {

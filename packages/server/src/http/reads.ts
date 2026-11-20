@@ -27,7 +27,7 @@ import {
   type WorkOrderDetail,
   type Workspace,
 } from "@opendots/contracts";
-import { buildMemoryIndex, externalUsageLimits, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
+import { buildMemoryIndex, externalUsageLimits, windowOverrideOf, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import { listRuntimes } from "./runtimes.ts";
@@ -246,12 +246,12 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
         // （0 是"模型没报窗口"，网页会提示按 warnAbsoluteTokens 触发）。
         if (d.brain.kind !== "api") {
           const s = d.currentSessionId ? store.get("dotSessions", d.currentSessionId) : null;
-          const window = (d.brain.contextWindow ?? s?.contextWindow ?? null) || null;
+          const window = ((s ? windowOverrideOf(s.brain, d.brain) : d.brain.contextWindow) ?? s?.contextWindow ?? null) || null;
           return {
             ...d,
             compacting: d.compacting ?? false,
             toolsetVersion: toolsetVersionOf(d),
-            compactionTrigger: s ? externalUsageLimits(settings, s).trigger : null,
+            compactionTrigger: s ? externalUsageLimits(settings, s, d.brain).trigger : null,
             contextWindow: window,
           };
         }

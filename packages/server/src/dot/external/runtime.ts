@@ -42,7 +42,7 @@ import {
   MEMORY_USAGE_MAX_PER_TURN,
   ids,
 } from "@opendots/contracts";
-import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, type BoardExtra, type CapHit } from "@opendots/core";
+import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, windowOverrideOf, type BoardExtra, type CapHit } from "@opendots/core";
 import { cleanText } from "../../info/scan.ts";
 import { localTimeWithOffset, selectBatch } from "../batch.ts";
 import { estimateMessageTokens } from "../compaction/cut-point.ts";
@@ -272,6 +272,8 @@ interface Live {
   result: DotBrainOpenResult;
   /** 恢复后还没对账（2.8）。 */
   reconcilePending: boolean;
+  /** 开会话时给驱动的窗口覆盖（open 的 contextWindow，2.11）；你后来改了，下一轮开始前重新打开（windowStale）。 */
+  window: number | null;
 }
 
 interface FlushRun {
@@ -799,6 +801,12 @@ export class ExternalDotRuntime {
         return;
       }
     }
+    // 开着的会话是按旧的窗口覆盖开的（只改窗口不接替，2.1、2.11）：要开新的一轮、而且这一轮之前没有在途的东西时，先关掉进程，
+    // 下面的 ensureOpen 照 Dot 现在的覆盖恢复线程（和空闲停进程以后恢复一样，开发者指令、工具集、线程都不变）。
+    if (this.live && this.live.sessionId === session.id && this.windowStale(this.live, dot) && this.quiet()) {
+      this.log("warn", `窗口覆盖改了（${this.live.window ?? "没覆盖"} → ${windowOverrideOf(session.brain, dot.brain) ?? "没覆盖"}），重新打开大脑会话让新值生效`);
+      await this.closeLive(false);
+    }
     const live = await this.ensureOpen(dot, session);
     if (!live || this.stopped) return;
     if (live.reconcilePending) {
@@ -1012,6 +1020,9 @@ export class ExternalDotRuntime {
       }
       const token = this.deps.mcp.issue({ dotId: this.dotId, sessionId: session.id, generation, tools: session.tools });
       const brain = session.brain;
+      const current = this.dot();
+      // 窗口覆盖看 Dot 现在的大脑（2.11）：只改窗口不接替，会话里的大脑快照还是旧的；要接替的旧会话照快照。
+      const window = windowOverrideOf(brain, current?.brain ?? null);
       let opened: { session: DotBrainSession; result: DotBrainOpenResult };
       try {
         const dirs = await this.deps.dirs(this.dotId, kind);
@@ -1024,12 +1035,12 @@ export class ExternalDotRuntime {
           mcp: { url: this.deps.mcp.url(), token },
           model: brain.model,
           effort: brain.effort,
-          contextWindow: brain.contextWindow,
+          contextWindow: window,
           dirs,
           auth: {},
           denyRead: this.deps.denyRead(),
           // D-308 的退路：勾选看 Dot 现在的大脑（只改勾选不接替，会话里的大脑快照不跟着变）。
-          ...(readOnlyAck(this.dot(), kind) ? { readOnlyFallback: true } : {}),
+          ...(readOnlyAck(current, kind) ? { readOnlyFallback: true } : {}),
         });
       } catch (err) {
         this.deps.mcp.revoke(this.dotId);
@@ -1063,6 +1074,7 @@ export class ExternalDotRuntime {
         kind,
         result: opened.result,
         reconcilePending: !fresh,
+        window,
       };
       live.unsubscribe = opened.session.onEvent((e) => this.onBrainEvent(gen, e));
       this.live = live;
@@ -1084,6 +1096,23 @@ export class ExternalDotRuntime {
 
   private bindId(sessionId: string, generation: number, what: "gen" | "thread"): string {
     return `cmd:dotbind:${sessionId}:${generation}:${what}`;
+  }
+
+  /**
+   * 开着的会话用的窗口覆盖过时了（2.11）：驱动会把覆盖下发给对方（appliesContextWindow，Codex 换算成自动压缩阈值，只在开线程、
+   * 恢复时下发），而 Dot 现在的覆盖和开会话时给的不一样。不下发的驱动（Claude）不用重开：覆盖只影响 OpenDots 的触发点和硬线，
+   * 那边一直按 Dot 现在的算。
+   */
+  private windowStale(live: Live, dot: Dot): boolean {
+    if (!live.session.capabilities.appliesContextWindow) return false;
+    const session = this.deps.store.get("dotSessions", live.sessionId);
+    if (!session) return false;
+    return windowOverrideOf(session.brain, dot.brain) !== live.window;
+  }
+
+  /** 这一轮之外没有在途的东西（和空闲停进程的条件一样，2.13）：关掉进程不丢、不重发任何东西。 */
+  private quiet(): boolean {
+    return !this.turnActive && !this.awaitingTurn && this.delivering === null && this.inFlightBatches.size === 0 && this.toolsRunning === 0;
   }
 
   /** open() 失败（B 块约定的 brainError）：resume_failed 走第二层兜底；config_rejected 进 error；别的退避重试。 */
@@ -1639,7 +1668,7 @@ export class ExternalDotRuntime {
     const session = this.currentSession();
     const dot = this.dot();
     if (!session || !dot || dot.compacting || this.exactReading === null) return;
-    const lim = usageLimits(this.deps.store.settings(), session);
+    const lim = usageLimits(this.deps.store.settings(), session, dot.brain);
     if (lim.hard !== null && this.exactReading >= lim.hard) await this.requestCompaction(session, "emergency", false);
     else if (this.exactReading >= lim.trigger) await this.requestCompaction(session, "threshold", false);
   }
@@ -1861,7 +1890,7 @@ export class ExternalDotRuntime {
   /** 运行时自己发起压缩（阈值、紧急、恢复失败的接替）。命令编号按会话和下一条消息的序号。 */
   private async requestCompaction(session: DotSession, trigger: "threshold" | "emergency" | "manual", resume: boolean): Promise<void> {
     this.syncOrdinal(session.id);
-    const lim = usageLimits(this.deps.store.settings(), session);
+    const lim = usageLimits(this.deps.store.settings(), session, this.dot()?.brain ?? null);
     const out = await this.submit(ids.dotCompactRequest(session.id, this.nextOrdinal), "runtime", {
       type: "dot.compact",
       payload: { dotId: this.dotId, trigger, resume, tokensEstimate: this.exactReading ?? session.usage?.tokens ?? null, contextWindow: lim.limit },
@@ -2155,7 +2184,7 @@ export class ExternalDotRuntime {
       costSource = live.result.costSource ?? null;
     }
     const rows = this.sessionRows(session.id);
-    const lim = usageLimits(settings, session);
+    const lim = usageLimits(settings, session, dot.brain);
     const budget = Math.max(4000, Math.floor((lim.limit ?? 128_000) * 0.5) - settings.compaction.reserveTokens);
     const all = messagesForSummary(rows, { seedCount: session.seedCount, nonce: session.nonce, beforeOrdinal: c.flushFromOrdinal });
     const picked: typeof all = [];

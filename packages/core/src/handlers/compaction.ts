@@ -11,6 +11,7 @@ import {
   type CompactionStatus,
   type CompactionTrigger,
   type Dot,
+  type DotBrain,
   type DotCompaction,
   type DotSession,
   type Settings,
@@ -18,7 +19,7 @@ import {
 import { dotCostOnDay, localDayRange } from "../cost.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { dropStaleProfileDeliveries } from "./dot.ts";
+import { brainNeedsHandover, dropStaleProfileDeliveries } from "./dot.ts";
 import { must, notify, oneLine, reject } from "./helpers.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
@@ -320,16 +321,28 @@ export const compactionHandlers: H = {
 };
 
 /**
- * 实际上限和触发点（m5-spec 2.11）：实际上限 = min(窗口, 对方自动压缩的阈值)，窗口优先用 brain.contextWindow；
- * 触发点 = min(warnAbsoluteTokens, floor(实际上限 × warnFraction))，硬线 = floor(实际上限 × hardFraction)。都不知道时
- * 触发点只看 warnAbsoluteTokens，硬线为 null。服务端的 ExternalDotRuntime 照同一个公式（server/src/dot/external/usage.ts）。
+ * 这个会话算上限用的手动覆盖窗口（m5-spec 2.11）：Dot 现在的大脑和会话的大脑快照只差窗口覆盖、退路的勾选（不用接替，2.1）时，
+ * 用 Dot 现在的 brain.contextWindow：你改了马上算数，不等下一次接替。要接替的（换了种类、条目、模型、强度，旧会话还在存记忆、
+ * 做摘要）照会话快照里的。dotBrain 为 null（Dot 不在了）也用快照。
+ */
+export function windowOverrideOf(sessionBrain: DotBrain, dotBrain: DotBrain | null): number | null {
+  const brain = dotBrain && !brainNeedsHandover(sessionBrain, dotBrain) ? dotBrain : sessionBrain;
+  return brain.kind === "api" ? null : brain.contextWindow;
+}
+
+/**
+ * 实际上限和触发点（m5-spec 2.11）：实际上限 = min(窗口, 对方自动压缩的阈值)，窗口优先用手动覆盖的（windowOverrideOf：
+ * Dot 现在的 brain.contextWindow），否则用对方上报的；触发点 = min(warnAbsoluteTokens, floor(实际上限 × warnFraction))，
+ * 硬线 = floor(实际上限 × hardFraction)。都不知道时触发点只看 warnAbsoluteTokens，硬线为 null。
+ * 服务端的 ExternalDotRuntime、读接口都调这一份（server/src/dot/external/usage.ts）。
  */
 export function externalUsageLimits(
   settings: Pick<Settings, "usage">,
   session: Pick<DotSession, "brain" | "contextWindow" | "autoCompactLimit">,
+  dotBrain: DotBrain | null,
 ): { limit: number | null; trigger: number; hard: number | null } {
   const u = settings.usage;
-  const window = (session.brain.kind !== "api" ? session.brain.contextWindow : null) ?? session.contextWindow;
+  const window = windowOverrideOf(session.brain, dotBrain) ?? session.contextWindow;
   const known = [window, session.autoCompactLimit].filter((n): n is number => n !== null && n > 0);
   const limit = known.length > 0 ? Math.min(...known) : null;
   if (limit === null) return { limit: null, trigger: u.warnAbsoluteTokens, hard: null };
@@ -363,7 +376,7 @@ export function noteExactReading(d: Draft, session: DotSession, tokens: number):
   d.put("dotCompactions", { ...c, tokensAfter: tokens });
   // 平台发起的自动压缩（阈值、越过硬线的紧急压缩，A-COMPACT-4）才算；你点的、对方自己压缩的不算。
   if (c.by !== "opendots" || c.trigger === "manual") return session;
-  if (tokens < externalUsageLimits(d.settings(), session).trigger) return session;
+  if (tokens < externalUsageLimits(d.settings(), session, d.get("dots", session.dotId)?.brain ?? null).trigger) return session;
   const next = { ...session, compactFailures: session.compactFailures + 1 };
   d.put("dotSessions", next);
   return next;

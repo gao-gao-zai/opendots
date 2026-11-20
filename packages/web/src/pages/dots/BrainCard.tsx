@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 详情里外部大脑的卡片（m5-spec 2.11、2.16、11.2）：进程在不在、"重试中"、大脑的版本、开线程的自检、Codex 的 dotToolCheck、
-// 花费来源、读数和它的上限，以及第 2.16 节的如实标注（哪些平台强制、哪些尽力而为）。API 大脑的 Dot 没有这张卡片。
+// 花费来源、读数和它的上限，以及第 2.16 节的如实标注（哪些平台强制、哪些尽力而为）；外部大脑还没有用真模型验收过，卡片上照实写
+// （第 1 节的表、第 16 节第 22 题）。API 大脑的 Dot 没有这张卡片。
 // 数据来自 GET /dots/:id/brain（A 块的路由，响应形状见 api/dotBrain.ts）。
 import { toolCheckAckable, type Dot } from "@opendots/contracts";
 import { ApiRequestError } from "../../api/client.ts";
@@ -124,6 +125,10 @@ export function BrainCard({ dot }: { dot: Dot }) {
   const missing = q.error instanceof ApiRequestError && q.error.status === 404;
   return (
     <DrawerSection title={`大脑：${brainText.kindShort[brain.kind]}`} more={<a className="link" href={links.settings("runtimes")}>外部智能体</a>}>
+      {/* 外部大脑都还没有用真模型验收过：卡片上一直写着，接口没回来时也写 */}
+      <div className="notice brain-not-accepted">
+        <p>{brainText.notAccepted}</p>
+      </div>
       {q.data ? (
         <BrainBody v={q.data} />
       ) : missing ? (

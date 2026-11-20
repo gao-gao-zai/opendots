@@ -1169,6 +1169,8 @@ export const brainText = {
   effortDefault: "用默认",
   contextWindow: "上下文窗口",
   contextWindowHint: "可选，覆盖对方上报的窗口；为空用对方上报的。",
+  /** Codex、Claude 都还没有用真模型验收过：Dot 表单选外部大脑时、Dot 的大脑卡片上照实写。 */
+  notAccepted: "这个大脑还没有用真模型验收过：只用模拟的程序测过，真用起来可能遇到还没发现的问题。",
   reason: {
     disabled: "已停用",
     notInstalled: "没装",

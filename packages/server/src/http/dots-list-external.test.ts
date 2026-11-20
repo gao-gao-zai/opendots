@@ -41,4 +41,18 @@ describe("GET /dots：外部大脑的窗口和触发点（审查 DOT-1）", () =
     expect(items.get("dot_u")).toMatchObject({ contextWindow: null, compactionTrigger: u.warnAbsoluteTokens });
     expect(items.get("dot_n")).toMatchObject({ contextWindow: null, compactionTrigger: null });
   });
+
+  it("只改了窗口覆盖（不接替）：会话快照还是旧的，窗口和触发点按 Dot 现在的覆盖算；去掉覆盖的回到对方上报的（m5-spec 2.11）", async () => {
+    const h = await makeHarness();
+    put(h, (d) => {
+      d.put("dots", fx.dot({ id: "dot_s", model: null, brain: { ...CODEX, contextWindow: 100_000 }, currentSessionId: "dss_s" }));
+      d.put("dotSessions", fx.dotSession({ id: "dss_s", dotId: "dot_s", brain: CODEX, contextWindow: 200_000, autoCompactLimit: 167_000 }));
+      d.put("dots", fx.dot({ id: "dot_c", model: null, brain: CODEX, currentSessionId: "dss_c" }));
+      d.put("dotSessions", fx.dotSession({ id: "dss_c", dotId: "dot_c", brain: { ...CODEX, contextWindow: 100_000 }, contextWindow: 200_000, autoCompactLimit: 167_000 }));
+    });
+    const items = await list(h);
+    const u = h.store.settings().usage;
+    expect(items.get("dot_s")).toMatchObject({ contextWindow: 100_000, compactionTrigger: Math.min(u.warnAbsoluteTokens, Math.floor(100_000 * u.warnFraction)) });
+    expect(items.get("dot_c")).toMatchObject({ contextWindow: 200_000, compactionTrigger: Math.min(u.warnAbsoluteTokens, Math.floor(167_000 * u.warnFraction)) });
+  });
 });

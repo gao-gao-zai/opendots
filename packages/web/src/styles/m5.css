@@ -51,6 +51,9 @@
 .set-pick.is-disabled:hover .lab .h { color: var(--text-3); }
 .set-pick.is-disabled .lab a { cursor: pointer; }
 .brain-runtimes-title { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }
+/* 外部大脑还没有用真模型验收过（表单、大脑卡片） */
+.brain-not-accepted p { margin: 0; }
+.drawer-sec > .brain-not-accepted { margin-bottom: var(--sp-3); }
 
 /* ============ Dot 详情：大脑卡片（pages/dots/BrainCard.tsx） ============ */
 .brain-bad { color: var(--st-err-text); }

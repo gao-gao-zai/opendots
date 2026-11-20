@@ -108,6 +108,7 @@ export const CODEX_DOT_CAPABILITIES: DotBrainCapabilities = Object.freeze({
   reseedVia: "next_input",
   compactInstructions: false,
   summary: "temp_thread",
+  appliesContextWindow: true,
 });
 
 export interface DotTimers {
