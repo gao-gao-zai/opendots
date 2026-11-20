@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 常规的最下面：OpenDots 自己的版本、数据目录、平台、Agent 数，和自检结果（GET /system）。
 // 原来在"系统和 Codex"里；里程碑 4 那一节换成"外部智能体"（m4-spec 11.2），Codex 的几项进了 Codex 卡片，这几行挪到这里。
+// 里程碑 6（m6-spec 10.2）：加 GET /system 的 install：安装方式、安装位置、架构、commit（Node 版本就是下面自检的那一行）。
+// 开发版的安装位置、commit 是 null，照实写"没有（开发版直接跑源码）"；老的后台没有 install，不写这几行。
 import type { ReactNode } from "react";
+import type { InstallInfo } from "@opendots/contracts";
 import { useSystem } from "../../api/queries.ts";
 import { FormRows } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { rtText } from "../../i18n/zh.ts";
+import { friendlyTime } from "../dots/time.ts";
+import { channelText, installText, orNone } from "./startup.ts";
 
 /** 只读的一行：左边名字，右边值（左对齐，能换行）。 */
 export function InfoRow({ k, children }: { k: ReactNode; children: ReactNode }) {
@@ -30,6 +35,28 @@ export function gitVersion(v: string | null): string | null {
   return v ? v.replace(/^git version\s+/i, "") : null;
 }
 
+/** 安装方式那几行（10.2）。 */
+export function InstallRows({ install }: { install: InstallInfo }) {
+  const ch = install.channel;
+  return (
+    <>
+      <InfoRow k="安装方式">{channelText(ch)}</InfoRow>
+      <InfoRow k="安装位置">{install.installDir ? <code>{install.installDir}</code> : orNone(null, ch)}</InfoRow>
+      <InfoRow k="架构">{install.arch}</InfoRow>
+      <InfoRow k="commit">
+        {install.commit ? (
+          <span className="set-inline">
+            <code>{install.commit}</code>
+            {install.builtAt && <span className="muted">{installText.builtAt(friendlyTime(install.builtAt))}</span>}
+          </span>
+        ) : (
+          orNone(null, ch)
+        )}
+      </InfoRow>
+    </>
+  );
+}
+
 export function SystemInfoSection() {
   const system = useSystem();
   if (system.isPending) return <Loading />;
@@ -43,6 +70,7 @@ export function SystemInfoSection() {
           <code>{s.dataDir}</code>
         </InfoRow>
         <InfoRow k="平台">{s.platform}</InfoRow>
+        {s.install && <InstallRows install={s.install} />}
         <InfoRow k="Agent">
           {s.runningAgents} 个在运行，上限 {s.maxConcurrentAgents}
         </InfoRow>

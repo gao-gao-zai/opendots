@@ -106,13 +106,13 @@ describe("只读模式（先只看看）", () => {
     expect(out).toMatch(/<input type="search"[^>]*placeholder="搜索记忆"[^>]*>/);
     expect(out).not.toMatch(/<input type="search"[^>]*disabled/);
     expect(out).toContain('<button type="button" class="link">展开全文</button>');
-    // 不在只读模式时照常
+    // 不在只读模式时照常（里程碑 6：横幅的位置一直在，没有横幅时是空的，页面不会因为横幅出现、消失重新挂载）
     const open = ssr()(createElement(GatedMain, { readOnly: false, children: createElement(Button, null, "保存") }));
-    expect(open).toBe('<main class="main"><button type="button" class="btn">保存</button></main>');
+    expect(open).toBe('<main class="main"><div class="main-banners"></div><div class="main-scope"><button type="button" class="btn">保存</button></div></main>');
   });
 
   it("没锁定时照常", () => {
     const out = ssr()(createElement(GatedMain, { readOnly: false, children: createElement("p", null, "x") }));
-    expect(out).toBe('<main class="main"><p>x</p></main>');
+    expect(out).toBe('<main class="main"><div class="main-banners"></div><div class="main-scope"><p>x</p></div></main>');
   });
 });

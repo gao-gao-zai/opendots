@@ -2,9 +2,11 @@
 // 设置 → API 令牌（m5-spec 第 5 节、11.2）：令牌列表（名字、档位、状态、建立、领取、最后使用、到期），
 // 新建（档位三选一、有效期）、建好后大字显示配对码和倒计时、"Claude Code / Codex / 其他程序"三个标签页的命令，
 // 详情列最近的操作，吊销；页底是网页会话列表和第 5.12 节的表。
+// 里程碑 6（m6-spec 4.9、10.2）：已领取的令牌的详情里也有接到 Claude Code、Codex 的两条命令（安装位置变了的通知链到这里）。
 // 新建和详情在右边的抽屉里打开（#/settings/tokens/new、#/settings/tokens/<令牌编号>），和外部智能体一样浮在设置内容上面。
 import { useCallback, useEffect, useState } from "react";
-import type { ApiTokenScope } from "@opendots/contracts";
+import type { ApiTokenScope, InstallChannel } from "@opendots/contracts";
+import { useSystem } from "../../api/queries.ts";
 import {
   useApiTokenActivity,
   useApiTokens,
@@ -143,6 +145,56 @@ export function ClientSetup({ tokenId, code, shim }: { tokenId: string; code: st
       )}
     </div>
   );
+}
+
+type ReconnectTab = "claude" | "codex";
+
+export interface ReconnectViewProps {
+  tokenId: string;
+  shim: ShimPaths;
+  /** GET /system 的 install.channel（老的后台没有为 null）：安装版另写一句升级以后不用重新加。 */
+  channel: InstallChannel | null;
+  tab: ReconnectTab;
+  onTab: (tab: ReconnectTab) => void;
+}
+
+/**
+ * 已领取的令牌：接到 Claude Code、Codex 的两条命令（先删掉旧的，再按这次的位置加），和配对时 ClientSetup 的第 2 步同一份
+ * （clientCommands，和小程序 pair 打印的一字不差）。令牌文件在配置目录的 clients 下（<配置目录>/clients/<令牌编号>.json），
+ * 不随安装位置变，所以不用重新领取。
+ */
+export function ReconnectView({ tokenId, shim, channel, tab, onTab }: ReconnectViewProps) {
+  const cmds = clientCommands(tokenId, shim);
+  const pathsKnown = !!shim?.scriptPath;
+  return (
+    <DrawerSection title={tokenText.reconnectTitle}>
+      <div className="set-stack">
+        <p className="set-note">{tokenText.reconnectIntro}</p>
+        {channel === "installer" && <p className="set-note">{tokenText.reconnectInstaller}</p>}
+        <div className="tok-setup">
+          <FilterTabs<ReconnectTab>
+            label={tokenText.reconnectTitle}
+            value={tab}
+            onChange={onTab}
+            tabs={(["claude", "codex"] as const).map((v) => ({ value: v, label: tokenText.tabs[v] }))}
+          />
+          <div className="set-stack">
+            {cmds[tab].map((c) => (
+              <CopyCommand key={c} text={c} />
+            ))}
+            <p className="set-note">{pathsKnown ? tokenText.reconnectPathsKnown : tokenText.reconnectPathsNote}</p>
+          </div>
+        </div>
+      </div>
+    </DrawerSection>
+  );
+}
+
+function ReconnectBlock({ token }: { token: ApiTokenView }) {
+  const [tab, setTab] = useState<ReconnectTab>("claude");
+  const shim = useApiTokens().data?.mcpShim ?? null;
+  const channel = useSystem().data?.install?.channel ?? null;
+  return <ReconnectView tokenId={token.id} shim={shim} channel={channel} tab={tab} onTab={setTab} />;
 }
 
 /** 等待领取的令牌：配对码大字、倒计时、命令；没有能用的配对码时给"重新生成配对码"。 */
@@ -504,7 +556,7 @@ function TokenNameRow({ token, all }: { token: ApiTokenView; all: readonly ApiTo
   );
 }
 
-/** 详情：名字（能改）、档位、状态、几个时间；过期、吊销的写下一步；等待领取的给配对码；最近的操作；吊销。 */
+/** 详情：名字（能改）、档位、状态、几个时间；过期、吊销的写下一步；等待领取的给配对码；已领取的给接到 Claude Code、Codex 的命令；最近的操作；吊销。 */
 export function TokenDetail({ tokenId }: { tokenId: string }) {
   const tokens = useApiTokens();
   const activity = useApiTokenActivity(tokenId);
@@ -541,6 +593,7 @@ export function TokenDetail({ tokenId }: { tokenId: string }) {
         </DrawerSection>
       )}
       {state === "pending" && <PairingBlock token={token} />}
+      {state === "active" && <ReconnectBlock token={token} />}
       <DrawerSection title={tokenText.activityTitle} count={activity.isPending ? null : acts.length}>
         <ErrorBox error={activity.error} />
         {activity.isPending ? (
