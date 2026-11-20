@@ -410,7 +410,8 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       hostEnv: cfg.hostEnv,
       logger: { info: (msg, d) => log("info", msg, d), warn: (msg, d) => log("warn", msg, d), error: (msg, d) => log("error", msg, d) },
       // 进程照样由平台的进程管理器起、登记、结束；包一层只是旁听 codex app-server 的标准输入输出
-      processManager: tap.wrap(createProcessManager),
+      // 干跑在用户命名空间里：systemd 的 scope 起不了子进程（spawn systemd-run 报 ENOENT），用进程组
+      processManager: tap.wrap(cfg.dry ? (deps) => createProcessManager({ ...deps, linux: { ...deps.linux, force: "pgroup" } }) : createProcessManager),
     });
     app = a;
     installSpy(a);
@@ -510,6 +511,11 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       check(0, "从检测出的模型列表里挑到 Dot 的模型", models.a !== null, { observed: models });
       check(0, "挑到第二个模型（第 6 项换模型用）", models.b !== null && models.b !== models.a, { observed: models });
       if (!models.a) throw new Error("没有可用的 Codex 模型");
+      // 建 Codex 大脑的 Dot 之前，条目的 dotToolCheck 要已经核对过（m5-spec 3.3）
+      const tcWait = await waitFor("Codex 条目的 dotToolCheck 核对完", () => A().store.get("agentRuntimes", CODEX_RUNTIME_ID)?.status.dotToolCheck?.ok !== undefined, 180_000);
+      const tc0 = A().store.get("agentRuntimes", CODEX_RUNTIME_ID)?.status.dotToolCheck ?? null;
+      check(0, "条目的 dotToolCheck 核对通过", tcWait === "ok" && tc0?.ok === true, { observed: tc0 });
+      if (tc0?.ok !== true) throw new Error(`dotToolCheck 没通过：${oneLine(show(tc0), 300)}`);
 
       ids.repo = makeRepo(join(root, "repo"), { "README.md": `${m.readmeLine}\n\n验收 OpenDots 里程碑 5 Codex 大脑的小仓库。\n` });
       const prj = (await run({ type: "project.create", payload: { name: "m5-codex", rootPath: ids.repo, isGitRepo: true, defaultBranch: "main" } })) as { projectId: string; workspaceId: string };

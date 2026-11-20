@@ -80,6 +80,9 @@ export function ensurePaths(p: Paths, platform: NodeJS.Platform = process.platfo
   for (const d of [p.worktreesDir, p.outputsDir, p.reportsDir, p.emptyHooksDir, p.logsDir]) mkdirSync(d, { recursive: true });
   // 记忆仓库只给 Dot 看（m3-spec 3.2），和数据目录一样只给自己读写。
   mkdirSync(p.memoryDir, { recursive: true, mode: 0o700 });
+  // 平台私有的临时目录（D-170）：`codex debug models --bundled`、探测之类拿它当工作目录，
+  // 全新的数据目录里没有它时起进程报 spawn ENOENT（Codex 大脑的 dotToolCheck 跑不成，建不了 Codex Dot）。
+  mkdirSync(p.tmpDir, { recursive: true, mode: 0o700 });
 }
 
 /** 输出增量只在内存里转发（D-145）。 */
