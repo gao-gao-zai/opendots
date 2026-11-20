@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 托盘的判断逻辑（m6-spec 5.2 的表、5.3、5.5～5.7）：看住服务进程、处理协议消息、决定弹什么。
+// 托盘的判断逻辑（m6-spec 5.2 的表、5.3、5.5～5.8、6.2、6.4）：看住服务进程、处理协议消息、决定弹什么。
 // 不引用 WinForms、不读时钟、不起线程：时间（毫秒，单调递增）由调用方传进来，输出是一串"效果"由界面去做。
 // 这样能在 Linux 的 mono 上跑表驱动的单测（第 11.3 节）。只用 C# 5 语法，只引用 mscorlib。
 //
@@ -26,6 +26,7 @@ public enum EffectKind {
   ConfirmQuit,          // 有 Agent 在跑，问你退不退（Number 是个数，Text 是问句）
   Log,                  // 记进托盘日志（Text）
   ViewChanged,          // 图标、提示文字、菜单要刷新
+  ShowBalloon,          // 托盘气泡（Title、Text 已经截好）；Id 是 notify 的 id，本地的气泡（第一次启动、升级后）为 null
 }
 
 public enum StopKind { None, Fatal, CrashLoop, VersionMismatch, LaunchError }
@@ -55,6 +56,7 @@ public sealed class Effect {
     else if (Kind == EffectKind.Send || Kind == EffectKind.OpenUrl || Kind == EffectKind.CopyUrl) sb.Append("(").Append(Text).Append(")");
     else if (Kind == EffectKind.ShowPairConfirm) sb.Append("(").Append(Id).Append(",").Append(Text).Append(")");
     else if (Kind == EffectKind.ClosePairConfirm) sb.Append("(").Append(Id).Append(")");
+    else if (Kind == EffectKind.ShowBalloon) sb.Append("(").Append(Id ?? "local").Append(")");
     return sb.ToString();
   }
 }
@@ -65,6 +67,8 @@ public sealed class TrayInfo {
   public string ExePath;
   public string LaunchedBy;     // autostart、user、install
   public bool AutoOpen;         // 服务起来后自动"打开"一次（TrayArgs.AutoOpen）
+  /// <summary>读到的 first-run.json 的 autostart（FirstRun.Take）；没读到为 null。hello 的 firstRun 照它带。</summary>
+  public bool? FirstRunAutostart;
 }
 
 public enum SupervisorPhase {
@@ -95,6 +99,7 @@ public sealed class TrayCore {
   public const string GitDownloadUrl = "https://git-scm.com/download/win";
 
   readonly TrayInfo info;
+  readonly Autostart autostart;   // 注册表的两个值（第 6.1、6.2 节）；null 时 autostart.query 不回、autostart.apply 回失败
   readonly List<long> crashes = new List<long>();
   readonly HashSet<string> pairDialogs = new HashSet<string>(StringComparer.Ordinal);
 
@@ -118,6 +123,7 @@ public sealed class TrayCore {
   string byeReason;
   ControlState state;
   int badLines;
+  string autostartStatus;   // 这一代最近一条 autostart.status（菜单"登录时启动"照它显示）
 
   string quitReason;
   bool sessionEnd;
@@ -132,10 +138,16 @@ public sealed class TrayCore {
   bool duplicateNoticed;  // 提示过"两个申请都作废"（不用 long.MinValue 当"从没提示过"：now 减它会溢出成负数）
   long lastDuplicateNotice;
   string lastDataDir;
+  bool? firstRunPending;    // first-run.json 的值：每一代的 hello 都带上，直到收到第一条 autostart.status
+  string balloonNotifyId;   // 最近弹的那条气泡的 notify id（本地的为 null），点气泡时带上
 
-  public TrayCore(TrayInfo info) {
+  public TrayCore(TrayInfo info) : this(info, null) { }
+
+  public TrayCore(TrayInfo info, Autostart autostart) {
     if (info == null) throw new ArgumentNullException("info");
     this.info = info;
+    this.autostart = autostart;
+    firstRunPending = info.FirstRunAutostart;
     // 手动启动（不是 --autostart）时，服务进入 open 或 locked 后自动"打开"一次（第 5.6 节）。--after-install 照手动启动，
     // --after-upgrade 不开浏览器（第 7.1 节）。
     autoOpenPending = info.AutoOpen;
@@ -161,6 +173,18 @@ public sealed class TrayCore {
   /// <summary>最近一次 state 里的数据目录（服务停了以后也留着，"打开日志文件夹"用）。</summary>
   public string LastDataDir { get { return lastDataDir; } }
   public TrayInfo Info { get { return info; } }
+  /// <summary>这一代最近一条 autostart.status 的 status；还没收到、服务没在跑时为 null。</summary>
+  public string AutostartStatus { get { return autostartStatus; } }
+  /// <summary>下一个 hello 还带不带 firstRun（null 是不带）。</summary>
+  public bool? FirstRunPending { get { return firstRunPending; } }
+
+  /// <summary>
+  /// 菜单"登录时启动"能不能点（第 5.5、6.3 节）：服务在跑、hello 对上了、这一代报过状态、状态不是 unsupported。
+  /// 还没报状态、unsupported、服务没在跑时变灰。
+  /// </summary>
+  public bool AutostartMenuEnabled {
+    get { return HandshakeOk && phase == SupervisorPhase.Running && autostartStatus != null && autostartStatus != "unsupported"; }
+  }
 
   /// <summary>能马上给服务发请求：子进程在跑、hello 对上了、HTTP 起来了（state.url 有值）。</summary>
   bool CanRequestNow { get { return HandshakeOk && phase == SupervisorPhase.Running && state != null && state.Url != null; } }
@@ -203,10 +227,12 @@ public sealed class TrayCore {
     byeReason = null;
     state = null;
     badLines = 0;
-    Log(fx, why + "：第 " + generation + " 代（累计重启 " + restartCount + " 次）");
+    autostartStatus = null;   // 每一代重新等服务报
+    Log(fx, why + "：第 " + generation + " 代（累计重启 " + restartCount + " 次）"
+      + (firstRunPending.HasValue ? "，hello 带 firstRun（autostart " + (firstRunPending.Value ? "true" : "false") + "）" : ""));
     Effect start = Add(fx, EffectKind.StartChild);
     start.Number = generation;
-    Send(fx, Protocol.Hello(info.TrayVersion, info.ExePath, info.LaunchedBy));
+    Send(fx, Protocol.Hello(info.TrayVersion, info.ExePath, info.LaunchedBy, firstRunPending));
     Add(fx, EffectKind.ViewChanged);
   }
 
@@ -288,13 +314,88 @@ public sealed class TrayCore {
         if (!m.Ok) Notice(fx, m.Of == "resume" ? "没能继续" : "没能暂停", m.Message ?? "服务拒绝了这个请求。");
         break;
       case "notify":
-        // TODO(D2)：托盘气泡（第 5.8 节）。点气泡时发 open {notifyId: m.Id}，用 RequestOpen(now, m.Id)。
+        // 托盘气泡（第 5.8 节）：收到什么弹什么，新的顶掉旧的（限流、合并、锁定时的那一条是服务的事）。内容不进日志
+        if (phase != SupervisorPhase.Running) break;
+        ShowBalloon(fx, Balloons.ForNotify(m.Title, m.Body), m.Id);
         break;
       case "autostart.query":
+        AnswerAutostartQuery(fx, m.Id);
+        break;
       case "autostart.apply":
-        // TODO(D2)：读写 Run、StartupApproved\Run 两个值（第 6.1、6.2 节），回 autostart.facts、autostart.done。
+        // 托盘写注册表只有这一处（不变量 8）：服务要求的四个固定动作之一。--autostart 启动时不自动改由服务保证（第 6.1、6.5 节）
+        DoAutostartApply(fx, m.Id, m.Action);
+        break;
+      case "autostart.status":
+        autostartStatus = m.Status;
+        if (firstRunPending.HasValue) {
+          // 服务报了状态，说明它处理过这一代 hello 里的 firstRun（E 块）；以后的 hello 不再带
+          Log(fx, "服务报了自启状态（" + m.Status + "），以后的 hello 不再带 firstRun");
+          firstRunPending = null;
+        }
+        Add(fx, EffectKind.ViewChanged);
         break;
     }
+    return fx;
+  }
+
+  void AnswerAutostartQuery(List<Effect> fx, string id) {
+    if (autostart == null) { Log(fx, "自启：这个托盘没有注册表可查，不回 autostart.facts"); return; }
+    string error;
+    AutostartFacts f = autostart.Query(out error);
+    // 读不了（没有权限等）：不回，服务 2 秒等不到回答就当 unsupported，不拿一份读错的事实去判断、去改
+    if (f == null) { Log(fx, "自启：" + error + "，不回 autostart.facts"); return; }
+    string line = Protocol.AutostartFacts(id, f.RunValue, f.Approved, f.SelfCommand, f.TargetExists);
+    if (!Protocol.FitsLine(line)) { Log(fx, "自启：Run 里的值太长，autostart.facts 超过一行的上限，不回"); return; }
+    Send(fx, line);
+  }
+
+  void DoAutostartApply(List<Effect> fx, string id, string action) {
+    if (autostart == null) {
+      Log(fx, "自启：这个托盘没有注册表可写，" + action + " 没做");
+      Send(fx, Protocol.AutostartDone(id, false, "这个托盘不能设登录时启动"));
+      return;
+    }
+    AutostartResult r = autostart.Apply(action);
+    Log(fx, r.Log);
+    string line = Protocol.AutostartDone(id, r.Ok, r.Error);
+    if (!Protocol.FitsLine(line)) line = Protocol.AutostartDone(id, r.Ok, r.Ok ? null : "出错的原因太长，见托盘日志 tray.log");
+    Send(fx, line);
+  }
+
+  void ShowBalloon(List<Effect> fx, Balloon b, string notifyId) {
+    balloonNotifyId = notifyId;
+    Effect e = Add(fx, EffectKind.ShowBalloon);
+    e.Title = b.Title;
+    e.Text = b.Text;
+    e.Id = notifyId;
+  }
+
+  /// <summary>本地的气泡（第一次启动的"在 ^ 里"、升级后的"已升级到 &lt;版本&gt;"）：点它照"打开 OpenDots"，不带 notifyId。</summary>
+  public List<Effect> ShowLocalBalloon(long now, Balloon b) {
+    List<Effect> fx = new List<Effect>();
+    if (b == null || phase == SupervisorPhase.Quitting || phase == SupervisorPhase.Exited) return fx;
+    ShowBalloon(fx, b, null);
+    return fx;
+  }
+
+  /// <summary>
+  /// 你点了气泡：照"打开 OpenDots"处理，带上最近弹的那条的 notify id（第 5.8 节）。同一时刻只有一条气泡，新的顶掉旧的，
+  /// 所以点到的就是最近弹的那条。气泡超时消失（BalloonTipClosed）时不清：Win10 上它还留在通知中心里，之后点它还是这一条。
+  /// </summary>
+  public List<Effect> BalloonClicked(long now) {
+    string id = balloonNotifyId;
+    balloonNotifyId = null;
+    return RequestOpen(now, id);
+  }
+
+  /// <summary>
+  /// 你点了菜单的"登录时启动"：发 autostart.set {on: 现在没勾上}，服务按当前状态选动作（E 块），做完再报 autostart.status。
+  /// 托盘不自己改勾，也不自己写注册表。
+  /// </summary>
+  public List<Effect> RequestAutostartToggle(long now) {
+    List<Effect> fx = new List<Effect>();
+    if (!AutostartMenuEnabled) return fx;
+    Send(fx, Protocol.AutostartSet(autostartStatus != "on"));
     return fx;
   }
 
@@ -385,6 +486,7 @@ public sealed class TrayCore {
     giveUpAt = -1;
     if (state != null && state.DataDir != null) lastDataDir = state.DataDir;
     state = null;
+    autostartStatus = null;
     openPending = false;
     pairingPending = false;
     pairingCopy = false;
