@@ -1,14 +1,15 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.3，2026-11-20。v0.2 你已确认（第 14 节全部按推荐，记为 D-316～D-332）。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.4，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
 - v0.1（2026-11-20）：初稿。事实来源是六路调研（两路读代码，四路查资料）；写进正文的代码位置都在 main `d919dfb` 上重新核对过。
 - v0.2（2026-11-20）：按一轮对抗审查（16 条）修订，每条都对着代码和外部资料核过，接受 15 条（其中 2 条只接受一部分），拒绝 1 条。改了：升级、卸载时不杀你终端里的 `opendots-mcp`，`node.exe` 被占着就改名让路（7.2、7.4，第 14 节第 16 题）；托盘不再把带码的配对链接交给浏览器，改成在托盘里核对数字（5.6，第 17 题）；全局暂停改成一个决策函数一次提交，照实写 Codex、dsh 的打断停不下命令，信息搜集也停（4.7，第 6 题）；注销、关机按被强杀写，不再说会收到 SIGHUP（4.5、5.2）；托盘必须在后台线程不停读两路输出，协议两边都用不带 BOM 的 UTF-8（5.3）；`state.phase` 不再直接用关口，免得开机、关闭时显示"正在搬数据目录"（4.8）；控制通道在定数据目录之前就建好，补全 `fatal` 的种类（4.5）；托盘和 odjob 分开编（GUI 和控制台子系统），补全 libuv 不弹窗的条件（3.3、4.4）；Inno 6 和 7 交给你选（第 5 题）；许可证清单加上 Inno；SDK 不进包的扫描改按模块清单；`opendots-mcp.mjs` 的入口改成无条件运行；删掉压缩包版留下的坏自启项（6.4、6.5）；B 块改成高风险，预计时间相应加长（第 12 节）。没改：强杀 node 后"整棵树结束"的说法，生产里的子进程都经进程管理器起，审查举的直接 spawn 是测试用的默认实现（5.2 只把范围写准）。
 - v0.3（2026-11-20）：你确认了第 14 节全部 17 题（按推荐），记为 D-316～D-332（第 k 题对应 D-(315+k)）。正文里的"待你确认"改成"已确认"，内容没改。
+- v0.4（2026-11-21）：按 0 核对（[m6-checks.md](./spikes/m6-checks.md) 的 F1～F13）改，没改任何已确认的决定。改了：体积按实测（2.1）；Node 验签用分离签名（3.2 第 2 步）；tsdown 的配法、外部模块、产物扫描的 `.ts` 规则按实测收窄，`opendots-mcp` 的入口写清怎么拆（3.2 第 3 步，13 第 3 条）；网页的许可证清单用 JSON、不留在 `app/web/`（3.2 第 4、6 步）；mcs 一律带 `-sdk:4.8`，Inno 用 7.1.1、装之前验 `.issig`（3.2 第 5 步、3.3）；runner 入口的实测后果（4.2）；`windowsHide` 的现状和扫描白名单、libuv 行号钉到 v1.52.1（4.4、5.2）；Codex 的检测现在不经进程管理器，B 块接上（5.2）；控制通道只用三路标准句柄（5.3）；版权注释会被去掉、`THIRD_PARTY_NOTICES.txt` 是唯一来源，SDK 的特征串（9.1、9.2）；打包后的场景 1 干跑写清接法，接假 Codex 的做法列成第 18 题（11.2 第 7 步，待你确认）；C 块拆成 C1～C3、D 块拆成 D1、D2，场景 168 归 B（第 12 节）；第 15.1 节标上核对结果。代码位置照旧按 main `d919dfb`（和 m6-checks 同一份代码）；S 骨架合并以后有的文件行号变了，比如 S/app.ts 的 :549 现在是 :557，:1106 现在是 :1116。
 
-[design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20，带"未核实"的列进第 15 节。
+[design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
 ---
 
@@ -25,7 +26,7 @@ v0.3，2026-11-20。v0.2 你已确认（第 14 节全部按推荐，记为 D-316
 5. **安装、升级、卸载**（第 7 节）：按当前用户安装，不要管理员权限；程序在跑时能覆盖升级；数据目录不动。
 6. **许可证和对应源码**（第 9 节）。
 7. **API 和网页**（第 10 节），场景测试从 160 号起（第 11 节）。
-8. **SEA 技术验证**：只在本机 Linux 上验证，结论写进 `docs/spikes/m6-sea.md`，不进产品（D-115，第 14 节第 15 题）。
+8. **SEA 技术验证**：只在本机 Linux 上验证，结论写进 `docs/spikes/m6-sea.md`，不进产品（D-115，第 14 节第 15 题）。0 核对已做完（F9）：D-115 不变，不用 SEA。另外实测到两条：不带 VFS 时 `import()` 加载不了文件系统上的模块（`ERR_UNKNOWN_BUILTIN_MODULE`），runner 加载不了 SDK；带 VFS 时 Worker 加载不了 VFS 里的文件；`--version`、`-e` 也照样跑内嵌的主脚本。
 
 Windows 先行。Linux 只出一个附带 Node 的压缩包，macOS 不做（已确认，见第 14 节第 1 题）。
 
@@ -75,7 +76,7 @@ OpenDots\
 
 - **Node 目录必须保持官方布局：** 找 npm 是按 `process.execPath` 旁边的 `node_modules\npm\bin\npm-cli.js`（S/effects/runtimes.ts:108-112）；找不到时退回 `npm.cmd`，而进程管理器在 Windows 上拒绝直接起 .cmd（S/process/resolve.ts:42、66）。所以 node 目录整个原样放，构建脚本不删里面的文件。
 - **`channel`：** `installer`、`zip`、`tar`、`dev` 四种。网页按它显示安装方式，自启按它决定默认值（第 6.4 节）。
-- **体积（估计）：** Node 解压后 112.9MB（2398 个文件），服务不压缩约 10～15MB（压缩后试打是 4.23MB），网页 856KB。安装包用 LZMA 压，预计 45～55MB。
+- **体积：** Node 解压后 112.9MB（2398 个文件）。四个 .mjs 实测共 10.5MB（`server.mjs` 9.1MB、`info-worker.mjs` 1.2MB、`claude-runner.mjs` 117KB、`opendots-mcp.mjs` 15KB），`.map` 另 18.5MB，带 `.map` 时 `app/` 约 29MB。网页实测 1.13MB（5 个文件）。安装包用 LZMA 压，预计 45～55MB（未实测）。
 
 ### 2.2 压缩包版
 
@@ -105,17 +106,34 @@ OpenDots\
 `pnpm package --target win-x64`（另有 `linux-x64`；`--all` 两个都出）：
 
 1. **检查：** 工作区干净（有未提交的改动时拒绝，除非带 `--dirty`，产物名加 `-dirty`），记下 commit。`pnpm install --frozen-lockfile`。
-2. **下载 Node 并校验：** 版本和每个文件的 SHA-256 钉在 `scripts/package/node.json`（`{version: "26.13.1", files: {"win-x64.zip": "<sha256>", "linux-x64.tar.xz": "<sha256>"}}`）。下载到 `release/.cache/`，哈希不对就停。钉的时候（换 Node 版本时）由 `scripts/package/pin-node.ts` 用 [release-keys](https://github.com/nodejs/release-keys) 的 keyring 跑 `gpgv` 验 `SHASUMS256.txt.asc`，再把哈希写进 `node.json`（[做法](https://github.com/nodejs/node#verifying-binaries)）。v26.13.1 的签名调研时验过，签名人 Antoine du Hamel（5BE8A3F6C8A5C01D106C0AD820B1A390B168D356）。平时构建不联网验签，只比哈希。
-3. **打服务：** tsdown，四个入口各自单独构建（配置写成数组）：rolldown 多入口时会切出共享块，设 `codeSplitting:false` 实测直接报错"multiple inputs are not supported"。
+2. **下载 Node 并校验：** 版本和每个文件的 SHA-256 钉在 `scripts/package/node.json`（`{version: "26.13.1", files: {"win-x64.zip": "<sha256>", "linux-x64.tar.xz": "<sha256>"}}`，0 核对已写好，多记的 `signer` 字段可留可删）。下载到 `release/.cache/`，哈希不对就停。组装时去掉压缩包的顶层目录（`node-v26.13.1-win-x64/`），里面原样放进 `node/`。
+   - **钉的时候**（换 Node 版本时）由 `scripts/package/pin-node.ts` 验签，再把哈希写进 `node.json`（[做法](https://github.com/nodejs/node#verifying-binaries)）。keyring 用 [release-keys](https://github.com/nodejs/release-keys) 的 `gpg/pubring.kbx`，放临时目录，不建 `~/.gnupg`。验法二选一：
+     - `gpgv --keyring <临时 keyring> SHASUMS256.txt.sig SHASUMS256.txt`（分离签名）；
+     - 或者 `gpgv --keyring <临时 keyring> --output - SHASUMS256.txt.asc`，**从输出里**取哈希。
+   - 不能只跑 `gpgv SHASUMS256.txt.asc` 再读旁边的 `SHASUMS256.txt`：`.asc` 是明文签名，验的是它里面嵌的那份文本，旁边的文件没验，gpgv 照样报 Good signature，只多一句 `WARNING: not a detached signature; file 'SHASUMS256.txt' was NOT verified!`（F5）。
+   - v26.13.1 已经这样验过：签名人 Antoine du Hamel（5BE8A3F6C8A5C01D106C0AD820B1A390B168D356），两个文件的哈希和 `SHASUMS256.txt` 一致（F5）。平时构建不联网验签，只比哈希。
+3. **打服务：** tsdown，四个入口各自单独构建（配置写成数组）：rolldown 多入口时会切出共享块，设 `codeSplitting:false` 实测直接报错"multiple inputs are not supported"。草稿 `scripts/package/tsdown.config.ts` 已经照下面配好、打通（F1），四个一起打 2.5～4 秒。
    - `server.mjs` ← S/main.ts；`info-worker.mjs` ← S/info/worker.ts；`claude-runner.mjs` ← `packages/claude-runner/src/main.ts`；`opendots-mcp.mjs` ← `S/cli/mcp-shim-main.ts`（新，只有一行：无条件调 `runShim(processIo())`）。
-   - **为什么 `opendots-mcp` 要单独一个入口：** S/cli/mcp-shim.ts:462 用 `fileURLToPath(import.meta.url) === process.argv[1]` 判断自己是不是主模块。`import.meta.url` 是解析过链接的真实路径，`argv[1]` 只是 `path.resolve` 过。你手打的命令经过 subst 盘符、目录联接时两边对不上，小程序就什么也不做、以退出码 0 退出，你终端里的 Claude 只看到 MCP 起不来。打包的入口不做这个判断；`mcp-shim.ts` 照旧导出 `runShim` 给测试用，开发时照旧 `node mcp-shim.ts`。
-   - 依赖全部打进去：tsdown 默认不打 dependencies（[文档](https://tsdown.dev/options/dependencies)），用 `deps.alwaysBundle`。留作外部的只有 `node:*` 和三个可选原生模块（ws 的 `bufferutil`、`utf-8-validate`，linkedom 的 `canvas`，proxy-agent-negotiate 的 `kerberos`，都在 try 里）。
+   - 配置里的入口一律写绝对路径（按配置文件的位置算，`new URL("../../…", import.meta.url)`）：写相对路径时 tsdown 报 `[UNRESOLVED_ENTRY] Cannot resolve entry module packages/server/src/info/worker.ts`（F1）。
+   - **为什么 `opendots-mcp` 要单独一个入口：** S/cli/mcp-shim.ts:462 用 `fileURLToPath(import.meta.url) === process.argv[1]` 判断自己是不是主模块。`import.meta.url` 是解析过链接的真实路径，`argv[1]` 只是 `path.resolve` 过。你手打的命令经过 subst 盘符、目录联接时两边对不上，小程序就什么也不做、以退出码 0 退出，你终端里的 Claude 只看到 MCP 起不来。0 核对经目录符号链接跑 `node <链接>/cli/mcp-shim.ts`，果然什么都不打印、退出码 0（F13）。
+   - **怎么拆（F13）：** 只加一个新入口不够。照现在的源码打包，`mcp-shim.ts` 自己的判断也被打进来（产物 `opendots-mcp.mjs:394`），直接跑（不经链接）时它也成立，`runShim` 跑两遍：不带参数时用法打印两遍；桥接模式下就是两个桥读同一个 stdin、往同一个 stdout 写，你终端里的 Claude、Codex 收到乱的、重复的响应。所以：
+     - 删掉 `mcp-shim.ts` 末尾的判断（:462-466），导出 `processIo()`（:447-460），`runShim` 照旧导出给测试用；
+     - 新的 `S/cli/mcp-shim-main.ts` 只做 `runShim(processIo())`，开发时跑 `node packages/server/src/cli/mcp-shim-main.ts`；
+     - S/cli/shim-location.ts:33 开发时的候选从 `./mcp-shim.ts` 改成 `./mcp-shim-main.ts`，网页令牌页和 `pair` 打印的命令跟着变；
+     - 0 核对的临时入口 `scripts/package/entries/opendots-mcp.ts` 删掉，`tsdown.config.ts` 改指 `mcp-shim-main.ts`。
+     - 不改的话，下面"入口文件里出现 `=== process.argv[1]`"的扫描会让构建失败。这条扫描是对的，留着。
+   - 依赖全部打进去：tsdown 默认不打 dependencies（[文档](https://tsdown.dev/options/dependencies)），用 `deps.alwaysBundle`。留作外部的只有 Node 内置模块和四个可选原生模块（`deps.neverBundle`：ws 的 `bufferutil`、`utf-8-validate`，linkedom 的 `canvas`，proxy-agent-negotiate 的 `kerberos`，都在 try 里）。内置模块不全带 `node:` 前缀：有的依赖写 `fs`、`fs/promises`、`path`，`server.mjs` 顶部就有。要是用 tsdown 的 `deps.onlyImport` 做白名单，内置模块本来就放行（F1）。
+   - 可选原生模块缺了不报错（F1、F2）：`server.mjs` 里 `bufferutil`、`utf-8-validate` 在 `try` 里经 `__require`（`createRequire(import.meta.url)`）加载，`info-worker.mjs` 里 `canvas` 缺了走 `canvas_shim`；`kerberos` 没出现（`proxy-agent-negotiate` 没被打进去）。
    - 不压缩：Oxc 的压缩器文档自称 alpha（[文档](https://tsdown.dev/options/minification)），出了问题看调用栈也方便。带 `.map`。
-   - 动态 import（S/app.ts:1106 的 `pi-ai/compat`、S/runtime/models.ts:17）要内联进同一个文件，不切块。怎么配未核实，第 15.1 节 F1。
-   - 打完扫一遍产物：出现 `import.meta.main`、`new URL("./`（白名单以外的）、`.ts"` 结尾的模块路径，四个入口文件里出现 `=== process.argv[1]` 这类"是不是主模块"的判断，构建失败（第 13 节第 3 条）。
-4. **构建网页：** `pnpm build:web`，开 vite 的 `build.license` 收集网页依赖的许可证（默认关，vite index.d.ts:2862）。拷到 `app/web/`。
-5. **编译小程序：** `OpenDots.exe` 和 `odjob.exe`，目标 .NET Framework 4.x（Windows 10/11 自带 4.8），系统自带的 csc 只支持 C# 5，源码按 C# 5 写。两个的子系统不一样：`OpenDots.exe` 是 GUI（不然一启动就弹控制台），`odjob.exe` 是控制台程序，和现编的一致（S/process/windows.ts:80 是 `-OutputType ConsoleApplication`；它继承 node 的隐藏控制台、用 stderr 握手，都靠这个）。编完读 PE 头的 Subsystem 字段断言：`OpenDots.exe` 是 2（GUI），`odjob.exe` 是 3（控制台），不对就失败。在哪编见第 3.3 节。
-6. **组装：** 按 2.1 拷文件，写 `build.json`，拷 `migrations/*.sql`（S/db/migrate.ts:9 按目录读）。生成许可证文件和对应源码包（第 9 节）。
+   - 动态 import（S/app.ts:1106 的 `pi-ai/compat`、S/runtime/models.ts:17）内联进同一个文件，不切块：每个入口单独一份配置，`outputOptions.codeSplitting: false`（F1 已核实，打出来是 `Promise.resolve().then(() => (init_compat(), compat_exports))`）。每个产物一个 `.mjs` 加一个 `.map`，没有别的块。
+   - 打完扫一遍产物，下面任何一条命中就构建失败（第 13 节第 3 条）：
+     - 出现 `import.meta.main`；
+     - `packages/` 来源的模块（按 `.map` 定位）里出现 `new URL("./` 或者指向 `.ts` 的模块路径。B 块改完 layout 以后这里一处都不该有；
+     - 四个入口文件里出现 `=== process.argv[1]` 这类"是不是主模块"的判断。
+     - `.ts` 的规则不能对整个产物查（F1）：`server.mjs` 里有 pi-ai 按变量加载的 10 处 `importOAuthModule("./anthropic.ts")`、`importNodeOnlyApi("./bedrock-converse-stream.ts")`（走不到，4.3），还有 4 处内联进来的 package.json 里的 `"types": "./build/…/index.d.ts"`，都会误报。只查 `packages/` 来源的模块；做不到按来源查时，退一步只查 `new URL("./….ts"` 和 `import("./….ts")` 两种写法，pi-ai 的 `dist/auth/oauth/load.js`、`dist/api/bedrock-converse-stream.lazy.js` 列白名单。pi-ai 自己的 `new URL(变量, import.meta.url)` 不会命中 `new URL("./`。
+4. **构建网页：** `pnpm build:web`，开 vite 的 `build.license` 收集网页依赖的许可证（默认关，vite index.d.ts:2862-2866）。用 JSON：`build.license: { fileName: ".vite/license.json" }`，每项 `{name, version, identifier, text}`，合并进 `THIRD_PARTY_NOTICES.txt` 省事（改 vite.config.ts 或在构建脚本里编程调用 vite 的 `build()` 都行，F4）。清单只列打进网页的 npm 包（现在 6 个，都是 MIT），不列工作区包。它写在网页输出目录里，读完就挪走：`app/web/` 里不留 `.vite/`，不然静态服务会把它原样给出去（F2 实测 `GET /.vite/license.md` 回 200）。拷到 `app/web/`。
+5. **编译小程序：** `OpenDots.exe` 和 `odjob.exe`，目标 .NET Framework 4.x（Windows 10/11 自带 4.8），系统自带的 csc 只支持 C# 5，源码按 C# 5 写。两个的子系统不一样：`OpenDots.exe` 是 GUI（不然一启动就弹控制台），`odjob.exe` 是控制台程序，和现编的一致（S/process/windows.ts:80 是 `-OutputType ConsoleApplication`；它继承 node 的隐藏控制台、用 stderr 握手，都靠这个）。编完读 PE 头的 Subsystem 字段断言：`OpenDots.exe` 是 2（GUI），`odjob.exe` 是 3（控制台），不对就失败。在 Linux 上用 mono 的 `mcs` 编，两个 exe 一律带 `-sdk:4.8`，理由和命令见第 3.3 节。
+6. **组装：** 按 2.1 拷文件，写 `build.json`，拷 `migrations/*.sql`（S/db/migrate.ts:9 按目录读）。`app/web/` 里没有 `.vite/`（第 4 步）。生成许可证文件和对应源码包（第 9 节）。
 7. **自检：** 组装好的目录里每个 `layout` 路径都存在（第 4.1 节），`node app/server.mjs --version` 能跑（只在构建机的平台上跑得了，Windows 包在 Linux 上只做静态检查）。
 8. **出包：** zip（Windows）、tar.gz（Linux），用 Node 自己写或调系统的 `zip`、`tar`，文件时间统一成 commit 时间，便于比对。Windows 再跑 Inno 出 `OpenDots-<版本>-setup-win-x64.exe`。最后写 `SHA256SUMS.txt`。
 
@@ -124,11 +142,25 @@ OpenDots\
 | 步骤 | 在这台 Linux 上 | 备注 |
 | --- | --- | --- |
 | 下载校验 Node、tsdown、网页、组装、zip、tar.gz | 能 | 不用装新东西（tsdown 进 devDependencies） |
-| 编译 `OpenDots.exe`、`odjob.exe` | 要装 mono 的 `mcs`：`OpenDots.exe` 用 `-target:winexe -r:System.Windows.Forms.dll`，`odjob.exe` 用 `-target:exe` | 本机没装 mono，也没装 dotnet。mono 编出来的 exe 在 Windows 的 .NET Framework 4.8 上跑不跑得通、WinForms 引用对不对得上、exe 里有没有带进 mono 自己的东西，未核实（第 15.1 节 F6） |
-| 跑 Inno Setup 出安装程序 | 要装 wine 加 Inno（或用 amake/innosetup 的 docker 镜像，里面是 6.7.1） | 用 6.7.4 还是 7.1.1 见第 14 节第 5 题；7 在 wine 下能不能编未核实，F8 两个都试 |
-| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用系统 PowerShell 的 `Add-Type`（和现编 odjob 同一条路，S/process/windows.ts:80）编两个 exe：`OpenDots.exe` 用 `-OutputType WindowsApplication`，`odjob.exe` 用 `-OutputType ConsoleApplication`；再跑本机装的 Inno | 退路。也是以后上 GitHub Actions（windows-latest）的做法 |
+| 编译 `OpenDots.exe`、`odjob.exe` | 能（F6 已核实）：apt 的 `mono-devel` 6.8.0.105。`OpenDots.exe` 用 `mcs -sdk:4.8 -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll`，`odjob.exe` 用 `mcs -sdk:4.8 -target:exe` | PE 头：`OpenDots.exe` 是 PE32、子系统 2，`odjob.exe` 是 PE32、子系统 3，machine 都是 0x14c（AnyCPU，64 位 Windows 上按 64 位跑）。引用表（`monodis --assemblyref`）：托盘只有 mscorlib、System、System.Windows.Forms、System.Drawing（都是 4.0.0.0），odjob 只有 mscorlib，没带进 mono 自己的程序集。在 Windows 的 .NET Framework 4.8 上跑不跑得通照旧要 W4 |
+| 跑 Inno Setup 出安装程序 | 能（F8 已核实）：apt 的 `wine`、`wine64` 9.0（只有 64 位，没装 `wine32:i386`）加 Inno Setup 7.1.1（x64 版安装程序，装进 wine 前缀） | 照第 5 题用 7.1.1。只有 64 位的 wine 9.0 就能编，32 位和 64 位的安装程序都编得出来（2.8 秒、4.8 秒；带 `/DX64` 时 `SetupArchitecture=x64`，产物是 PE32+）。6.7.4 的编译器是 32 位的，本机的 64 位 wine 跑不了，要装 `wine32:i386`；0 核对只在 docker 里（Debian 12 加 32 位的 wine 8.0）编成过。所以不用 6.7.4，也不用 `amake/innosetup` 镜像（里面是 6.7.1） |
+| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用系统 PowerShell 的 `Add-Type`（和现编 odjob 同一条路，S/process/windows.ts:80）编两个 exe：`OpenDots.exe` 用 `-OutputType WindowsApplication`，`odjob.exe` 用 `-OutputType ConsoleApplication`；再跑本机装的 Inno | 退路，不变。也是以后上 GitHub Actions（windows-latest）的做法 |
 
-推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（已确认，见第 14 节第 4 题）。
+**mcs 为什么一律带 `-sdk:4.8`：** mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口。默认编出来的 exe 在 Windows 的 .NET Framework 4.8 上一跑到那一行就报 `MissingMethodException`，Linux 上的 mono 测试测不出来。偏偏第 5.3 节点名不能用的 `StandardInputEncoding` 就是一个。带 `-sdk:4.8` 时对照 `/usr/lib/mono/4.8-api` 的参考程序集，编不过。0 核对的对照（F6）：
+
+| 样品 | 默认 | `-sdk:4.8` |
+| --- | --- | --- |
+| `p.StandardInputEncoding = …`（.NET Framework 4.8 没有，.NET Core 2.1 起才有） | **编得过** | CS1061，编不过 |
+| `Environment.TickCount64` | CS0117 | CS0117 |
+| C# 6 的插值字符串、`?.`、`nameof` | 编得过 | 编得过 |
+
+- 构建脚本、D1、D2 开发时都带 `-sdk:4.8`。
+- 表里第 3 行：mcs 默认接受 C# 6，"源码按 C# 5 写"（3.2 第 5 步，`build-windows.ps1` 的 `Add-Type` 只认 C# 5）它查不出来。加 `-langversion:5` 让它查（mcs 有这个取值，未在本机试）。
+- 同一份源码编两次哈希不一样：mcs 每次写新的 MVID 和时间戳（F6）。这一版不要求可重复构建，3.2 第 8 步的"便于比对"对两个 exe 不成立；要做的话 A 块编完把这两处清零。
+
+**装 Inno 之前验签：** 构建机装 Inno 之前，用下载页给的 `.issig` 和官方公钥 `def02.ispublickey` 验安装程序的大小、SHA-256 和 ECDSA P-256 签名，做法照 issrc 的 `ISSigFunc.pas`。0 核对这样验过 6.7.4（官网和 GitHub 上的两份公钥一样）；7.1.1 只比对了 GitHub release 接口给的 digest（`8a5a6711…b3f0`），`.issig` 没下载、没验签：这台机器上已经装进 wine 前缀的这份要补验，以后的构建机装之前照上面验（F8）。0 核对的验签脚本在工具目录 `<local-toolchain>/scripts/issig-verify.py`，没进仓库；A 块把验签的做法写进构建说明。
+
+推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（已确认，见第 14 节第 4 题）。0 核对已经照这样装好（工具目录 `<local-toolchain>`，m6-checks 第二部分）。
 
 ### 3.4 版本号
 
@@ -149,34 +181,44 @@ OpenDots\
 
 | 名字 | 打包后 | 开发时（照现在） | 原来在哪 |
 | --- | --- | --- | --- |
-| `webDir` | `app/web` | `packages/web/dist` | S/main.ts:108，写死 `../../web/dist` |
-| `migrationsDir` | `app/migrations` | `S/db/migrations` | S/db/migrate.ts:9 |
-| `infoWorker` | `app/info-worker.mjs` | `S/info/worker.ts` | S/info/runner.ts:42 |
-| `claudeRunnerEntry` | `app/claude-runner.mjs` | `packages/claude-runner/src/main.ts` | `packages/claude-runner/src/index.ts:17`，经 S/app.ts:592、S/runtimes/claude-dot.ts:201 传给子进程 |
-| `mcpShim` | `app/opendots-mcp.mjs` | `S/cli/mcp-shim.ts` | S/cli/shim-location.ts 已经这样找，改成用 layout 的结果，不再自己猜 |
+| `webDir` | `app/web` | `packages/web/dist` | S/main.ts:108，写死 `../../web/dist`，打包后指到安装目录外面，首页 404（F2） |
+| `migrationsDir` | `app/migrations` | `S/db/migrations` | S/db/migrate.ts:9。打包后 `import.meta.url` 是 `app/server.mjs`，`app/migrations/` 碰巧就在旁边，照现在的写法也对（F2：12 条迁移都跑了）；改成问 layout 是为了不靠巧合 |
+| `infoWorker` | `app/info-worker.mjs` | `S/info/worker.ts` | S/info/runner.ts:42，打包后报 `MODULE_NOT_FOUND …/app/worker.ts`（F2） |
+| `claudeRunnerEntry` | `app/claude-runner.mjs` | `packages/claude-runner/src/main.ts` | `packages/claude-runner/src/index.ts:17` 的 `CLAUDE_RUNNER_ENTRY`，经 adapter-claude/src/index.ts:60-64 的 `claudeRunnerEntry()`、S/app.ts:592、S/runtimes/claude-dot.ts:202 传给子进程，打包后报 `Cannot find module '…/app/main.ts'`（F2）。`bindings.claudeRunnerEntry()` 和 claude-dot 的默认值都改成取 layout |
+| `mcpShim` | `app/opendots-mcp.mjs` | `S/cli/mcp-shim-main.ts`（3.2 第 3 步） | S/cli/shim-location.ts:32-34 已经先找 `./opendots-mcp.mjs`（打包后找得对，F2），改成用 layout 的结果，不再自己猜 |
 | `odjobExe` | `<安装目录>/odjob.exe`（存在时） | `null`（照旧在数据目录里现编） | S/process/windows.ts:22 的 `odjobPath` 已经有，但 S/app.ts:474 建进程管理器时没传 `windows` 选项（S/process/manager.ts:73），要接上 |
 | `nodeExe` | `process.execPath`（`node/node.exe`） | 同左 | 不变 |
 | `installDir`、`channel`、`build` | 从 `build.json` 读 | `null`、`dev` | 新的 |
 
 - `createOpenDots` 的选项里本来就有 `staticDir`，main.ts 改成传 `layout.webDir`。迁移、worker、runner 的路径都做成可注入的参数，默认取 layout，测试照旧能换。
-- **打包版缺了任何一项就拒绝启动**（退出码 1，原因写明"安装不完整：缺 <文件>，请重新安装"）。开发版照旧：没构建网页时打印提示（S/main.ts:161）。
+- **打包版缺了任何一项就拒绝启动**（退出码 1，原因写明"安装不完整：缺 <文件>，请重新安装"），不打印"先运行 pnpm build:web"。开发版照旧：没构建网页时打印提示（S/main.ts:161）。
+- 0 核对按上表给打包后的 `server.mjs` 打了 4 行临时补丁（runner 入口、删 `import.meta.main`、worker、网页目录，m6-checks F2），首页、资源、worker、关闭都正常。B 块照上表改源码，补丁不进仓库。
 
 ### 4.2 claude-runner 的入口（高危，必须改）
 
-- `packages/claude-runner/src/index.ts:20` 有 `if (import.meta.main) await import("./main.ts")`。试打出来是 `if (import.meta.main) await …init_main()`：打进服务以后，服务一启动 runner 也跑起来，接管 console（`packages/claude-runner/src/main.ts:11-14`）和 stdin。
+- `packages/claude-runner/src/index.ts:20` 有 `if (import.meta.main) await import("./main.ts")`。打出来是 `server.mjs:217483` 的 `if (import.meta.main) await Promise.resolve().then(() => (init_main(), main_exports));`：打进服务以后，服务一启动 runner 也跑起来，接管 console（`packages/claude-runner/src/main.ts:11-14`）和 stdin（:50-52）。
+- **0 核对实测的后果（F2 第 5 条）：**
+  - 服务启动的几行（`OpenDots 0.1.0 已启动…`、配对链接）本该在 stdout，全跑到了 stderr；
+  - stdin 被当成 runner 的 JSON-RPC：写一行 `{"jsonrpc":"2.0","id":1,"method":"ping"}`，stdout 回 `没有这个方法：ping` 的错误；
+  - **关掉 stdin，服务立刻以退出码 0 退出**，不走正常关闭，日志里没有"正在关闭"（runner 的 `stdinClosed()` 调 `process.exit`）。
+  - 托盘的控制通道就是 stdin/stdout：不删这一行，`--control-stdio` 根本用不了，托盘一关 stdin 服务就不收尾地退出。
 - 改法：删掉这一行。runner 的入口一直是 `main.ts`（index.ts:17 的 `CLAUDE_RUNNER_ENTRY` 指的就是它），没有人用 `node index.ts` 跑。服务只引用 runner 的 `protocol.ts` 和入口常量，入口常量改由 layout 给。
-- runner 单独打成 `claude-runner.mjs`，只含 runner 自己的 MIT 代码（它只引用 `node:` 和相对路径），旁边放它的 LICENSE。加载 SDK 的 `import(pathToFileURL(...))` 是按变量的（runner.ts:63），打包器不碰它，SDK 照旧在 `<数据目录>/claude-sdk/` 里，由附带的 npm 装（D-39、D-83、D-115）。
+- runner 单独打成 `claude-runner.mjs`，只含 runner 自己的 MIT 代码（它只引用 `node:` 和相对路径；F1：`.map` 的 13 个源文件都在 `packages/claude-runner/src/`），旁边放它的 LICENSE。加载 SDK 的 `import(pathToFileURL(...))` 是按变量的（runner.ts:63），打包器不碰它，SDK 照旧在 `<数据目录>/claude-sdk/` 里，由附带的 npm 装（D-39、D-83、D-115）。F2 单独跑 `claude-runner.mjs --sdk <假 SDK>`，协议正常，加载 SDK 那条路通。
 
 ### 4.3 info worker、迁移、Bedrock
 
-- **info worker：** `new Worker(layout.infoWorker, { execArgv: [] })`。linkedom、readability、turndown 只有 worker 用，打进 `info-worker.mjs`，主包里没有它们。tsdown 和 rolldown 不会自动打 worker（[tsdown#491](https://github.com/rolldown/tsdown/issues/491)），所以单独作为入口。S/info/local/regex.ts:81 的 eval worker 用的是内联代码，不受影响。
+- **info worker：** `new Worker(layout.infoWorker, { execArgv: [] })`。linkedom、readability、turndown 只有 worker 用，打进 `info-worker.mjs`，主包里没有它们（F1：`info-worker.mjs` 里 16 个包，主包里都没有）。tsdown 和 rolldown 不会自动打 worker（[tsdown#491](https://github.com/rolldown/tsdown/issues/491)），所以单独作为入口。单独跑 `info-worker.mjs` 转一段 HTML，结果正常（F2）。S/info/local/regex.ts:81 的 eval worker 用的是内联代码，不受影响。
 - **迁移：** 照旧按文件名顺序读目录，目录由 layout 给。构建脚本核对拷过去的文件和源码目录一字不差。
 - **pi-ai 按变量加载的两处**（`dist/auth/oauth/load.js:20`、`dist/api/bedrock-converse-stream.lazy.js:20`）：OpenDots 没有用 OAuth，供应商里也没有 Bedrock（contracts、server、web 里搜不到 bedrock），打包后走不到。冒烟测试断言它们不会被加载；以后加 Bedrock 要先调 `registerLazyBedrockProvider()`。
 
 ### 4.4 不弹控制台窗口
 
 - 托盘用 `CreateProcess` 加 `CREATE_NO_WINDOW` 启动 node（.NET 里是 `UseShellExecute=false`、`CreateNoWindow=true`）。node 拿到一个看不见的控制台，它再起的 git、codex、odjob 都继承这个控制台，不会闪窗。
-- 服务起子进程现在的写法保持不变：都是管道，不用 `inherit`，Windows 上不用 `detached`，直接调 `child_process` 的地方都带 `windowsHide: true`（现在都带了：S/process/windows.ts:89、:162，S/git/exec.ts:36，三个适配器的 probe）。`detached` 对应 `DETACHED_PROCESS`，子进程会有自己的控制台窗口（Node 文档 child_process.md:928-931）；libuv 只在设了 `windowsHide`、而且三路 stdio 都不是 `inherit` 时才加 `CREATE_NO_WINDOW`（[process.c:1099-1115](https://github.com/libuv/libuv/blob/v1.x/src/win/process.c)）。没设 `windowsHide` 时子进程继承 node 的隐藏控制台，也不闪窗，但不再靠这个。加一个单测扫 S、各适配器和 claude-runner 的源码（不含测试文件）：出现 `stdio: "inherit"`、win32 上的 `detached: true`、直接调 `node:child_process` 的 `spawn`、`execFile` 却没带 `windowsHide: true` 的，就失败；只在 POSIX 上走的（S/process/linux.ts、proctable.ts）列白名单，注入进来的 `spawn` 变量（比如 adapter-acp/src/probe.ts:293）不算（第 13 节第 4 条）。
+- 服务起子进程现在的写法保持不变：都是管道，不用 `inherit`，Windows 上不用 `detached`，直接调 `child_process` 的地方都带 `windowsHide: true`（F11 逐个看过，Windows 上会走到的都带了：S/process/windows.ts:89、:162，S/git/exec.ts:36，S/workspace/process.ts:68、:104，`packages/claude-runner/src/install-info.ts:93`，三个适配器的 probe）。`detached` 对应 `DETACHED_PROCESS`，子进程会有自己的控制台窗口（Node 文档 child_process.md:928-931）；libuv 只在设了 `windowsHide`、而且三路 stdio 都不是 `inherit` 时才加 `CREATE_NO_WINDOW`（[v1.52.1 process.c#L1034-L1049](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L1034-L1049)，Node v26.13.1 自带的 libuv 就是 1.52.1）。没设 `windowsHide` 时子进程继承 node 的隐藏控制台，也不闪窗，但不再靠这个。
+- 加一个单测扫 S、各适配器和 claude-runner 的源码（不含测试文件）：出现 `stdio: "inherit"`、win32 上的 `detached: true`、直接调 `node:child_process` 的 `spawn`、`execFile` 却没带 `windowsHide: true` 的，就失败（第 13 节第 4 条）。放行的（F11）：
+  - 只在 POSIX 上走的，按文件放行：S/process/linux.ts（:136 的四路 pipe、:385 的 `systemctl`）、S/process/proctable.ts（:89 的 `/bin/ps`，darwin）、S/process/pgroup.ts（:99-106 没带 `windowsHide`，:105 是字面的 `detached: true`；只在 darwin 和其他 POSIX 用，win32 走 windows 后端，S/process/manager.ts:72-78）。
+  - `S/git/test-helpers.ts:38` 的 `execFileSync("git", …)` 没带 `windowsHide`：它在 `src/` 里，但只被 5 个 `*.test.ts` import。要么改名挪进测试目录，要么按"只被测试 import"放行。
+  - 注入进来的 `spawn` 变量（比如 adapter-acp/src/probe.ts:293、:341）不算。
 - 不用 `wscript`、`powershell -WindowStyle Hidden` 这类土办法：前者 VBScript 已弃用，后者自己会先闪一下。
 
 ### 4.5 控制通道（给托盘用）
@@ -279,7 +321,7 @@ OpenDots\
 
 ### 5.1 用什么做
 
-一个 C# WinForms 程序 `OpenDots.exe`，目标 .NET Framework 4.8（Windows 10/11 自带），零依赖，预计几十 KB（未实测）。理由：
+一个 C# WinForms 程序 `OpenDots.exe`，目标 .NET Framework 4.8（Windows 10/11 自带），零依赖，预计几十 KB（0 核对的最小样品 13.8 KB，F6）。理由：
 
 - 和 odjob 同一套编译方式（`Add-Type`，S/process/windows.ts:80）。
 - 别的候选：systray2 实际已没人维护（最新 2.1.4 是 2022-05，底层 Go 程序 2021-09 起没有提交）；fyne.io/systray 维护着，但要引入 Go 工具链；Rust tray-icon 要整套 Rust 工具链；Electron、Tauri 太重，需要的只是一个图标加菜单。
@@ -304,8 +346,14 @@ OpenDots.exe（托盘，GUI，没有控制台）
 | 退出码 1、2（启动失败，第 4.5 节 `fatal` 的那几种），或收到了 `fatal` | 不重启。图标变红，弹窗写原因（`fatal.message`，没有时用 stderr 的最后几行），按钮"查看日志""重试""退出" |
 | 退出码 70（崩溃，S/runtime/crash-log.ts）或别的 | 2 秒后重启；10 分钟内第 4 次崩溃就不再重启，图标变红，提示"OpenDots 反复崩溃，已停下"，可以手动"重新启动"。和 SyncTrayzor 的"1 分钟内满 4 次就停"一个思路，窗口放宽到 10 分钟：一次启动要开库、对账，可能超过 15 秒 |
 | 托盘崩了、被任务管理器结束 | 服务的 stdin 读到 EOF，正常关闭（4.5）。不自动拉起托盘：下次登录或你双击时再起 |
-| 服务卡住，关闭请求 30 秒内没退出 | 托盘结束 node 进程（`TerminateProcess`）。node 的子进程在 libuv 建的 Job 里（KILL_ON_JOB_CLOSE），odjob 跟着结束，它持有的 Job 关掉，它管的整棵树结束（S/process/windows.ts:4-5）。这只对经进程管理器起的进程成立：libuv 的 Job 设了 `SILENT_BREAKAWAY_OK`，node 直接起的进程的后代不在里面（[process.c:77-96](https://github.com/libuv/libuv/blob/v1.x/src/win/process.c)）。生产里 Codex、Claude runner、检测、平台 git、npm 都经进程管理器（S/app.ts:478、:598、:606、:901）；直接起的只剩 `odjob kill` 这类短命的，和开发版现编 odjob 时的 PowerShell。下次启动按崩溃恢复对账 |
+| 服务卡住，关闭请求 30 秒内没退出 | 托盘结束 node 进程（`TerminateProcess`）。node 的子进程在 libuv 建的 Job 里（KILL_ON_JOB_CLOSE），odjob 跟着结束，它持有的 Job 关掉，它管的整棵树结束（S/process/windows.ts:4-5）。这只对经进程管理器起的进程成立：libuv 的 Job 设了 `SILENT_BREAKAWAY_OK`，node 直接起的进程的后代不在里面（[v1.52.1 process.c#L77-L96](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L77-L96)）。经进程管理器的：Codex 会话、Claude runner、Claude 和 ACP 的检测、平台 git、npm（S/app.ts:478、:598、:606、:901）。**Codex 的检测现在不经进程管理器**（F11）：`codex --version`、`codex login status`、检测用的 `codex app-server` 是服务直接起的，不登记、不进 odjob 的 Job；强杀 node 时这个直接子进程在 libuv 的 Job 里会跟着死，它的后代（npm 装的 Codex 再起的原生 `codex.exe`）会留下来，直到发现 stdin 断了。每步 20 秒超时，影响小。B 块把它接上（见下），接上以后直接起的只剩 `odjob kill` 这类短命的，和开发版现编 odjob 时的 PowerShell。下次启动按崩溃恢复对账 |
 | 注销、关机 | 等同于被强杀（第 4.5 节）：node 收不到任何通知。托盘收到 `SessionEnding`（`WM_QUERYENDSESSION`）时尽力发 `shutdown {reason: "session_end"}`，最多等 4 秒就放手，不保证那时 node 还在。事件库是 `synchronous=FULL`（D-169），被强杀也不丢已提交的事件，下次启动对账。W2 实测时按"被强杀"去核对 |
+
+**Codex 的检测也经进程管理器（B 块）：** 这一条照上表"都经进程管理器"的意思把实现补齐，不是新决定。
+
+- 现在：S/app.ts:549-560 建 Codex 驱动时没传 `probe`。驱动的 `probe()`（adapter-codex/src/driver.ts:145-153）调 `probeCodex({…, ...deps.probe})`，`spawn` 落到默认的 `defaultProbeSpawn`（adapter-codex/src/probe.ts:39-40，直接 `nodeSpawn`；默认值在 probe.ts:169-175）。
+- 改法：B 块在 S/app.ts 建 Codex 驱动的地方传 `probe: { spawn: managedProbeSpawn(processes, CODEX_RUNTIME_ID, paths.tmpDir) }`（S/runtimes/probe-spawn.ts；`CODEX_RUNTIME_ID` 是 C/ids.ts:83 的 `"rt:codex"`）。和 Claude、ACP 的检测（S/app.ts:598、:606）是同一个函数：登记成 `owner_kind=runtime` 的进程，放进它自己的容器，平台崩溃后重启时按记录清理，结束时整棵树一起结束。Codex 的 `ProbeSpawn` 不带 `cwd`，和 Claude 的一样落到 `fallbackCwd`。
+- B 块加一条单测：生产配置下 Codex 的检测经进程管理器（假的进程管理器记到 `--version`、`login status`、`app-server` 三次），adapter-codex 自己的默认值不动（测试照旧用它）。
 
 ### 5.3 托盘和服务之间的协议
 
@@ -332,12 +380,15 @@ OpenDots.exe（托盘，GUI，没有控制台）
 **托盘这边的实现约束：**
 
 - **两路输出不停地读：** Windows 上 Node 写管道是同步的（POSIX 上是异步的），收的一方不读，管道写满后 node 整个事件循环就卡住（Node 文档 process.md 的"A note on process I/O"）。服务看起来卡死，然后被 5.2 的 30 秒超时强杀。所以托盘用两个后台线程不停读 stdout、stderr（stderr 只留最后 200 行的环形缓冲），任何对话框、菜单都不挡读。读线程把协议消息投给 UI 线程用 `BeginInvoke`，不用 `Invoke`：UI 线程开着模态框（比如退出前的确认）时，`Invoke` 会让读线程跟着停下。写 stdin 也放一个后台线程和队列，UI 线程不直接写。Linux 上的假托盘测不出这一条，靠 D 块的对抗审查和 Windows 验收（第 11.5 节第 4 步）。
-- **编码：** .NET Framework 4.8 的 `ProcessStartInfo` 没有 `StandardInputEncoding`（.NET Core 2.1 起才有），`StandardInput` 默认用 `Console.InputEncoding`，中文 Windows 上是 GBK 一类的代码页；`StandardOutputEncoding`、`StandardErrorEncoding` 不设时也一样（[dotnet/runtime#22051](https://github.com/dotnet/runtime/issues/22051)）。`exePath` 里的中文用户名、`fatal.message`、`notify` 的中文都会乱码。所以：`StandardOutputEncoding`、`StandardErrorEncoding` 设成 `new UTF8Encoding(false)`；stdin 用 `new StreamWriter(StandardInput.BaseStream, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true }`。用带 BOM 的编码对象（`Encoding.UTF8`，或者控制台代码页是 65001 时的 `Console.InputEncoding`）往管道写，第一行前面会多出 3 个字节，JSON 就解析失败；服务读协议时也容忍并去掉行首的 U+FEFF。mono 默认就是 UTF-8，Linux 上的 `TrayCore` 测试测不出来，靠第 11.1 节的单测（服务这边）和 W10（托盘这边）。
+- **编码：** .NET Framework 4.8 的 `ProcessStartInfo` 没有 `StandardInputEncoding`（.NET Core 2.1 起才有），`StandardInput` 默认用 `Console.InputEncoding`，中文 Windows 上是 GBK 一类的代码页；`StandardOutputEncoding`、`StandardErrorEncoding` 不设时也一样（[dotnet/runtime#22051](https://github.com/dotnet/runtime/issues/22051)）。`exePath` 里的中文用户名、`fatal.message`、`notify` 的中文都会乱码。所以：`StandardOutputEncoding`、`StandardErrorEncoding` 设成 `new UTF8Encoding(false)`；stdin 用 `new StreamWriter(StandardInput.BaseStream, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true }`。用带 BOM 的编码对象（`Encoding.UTF8`，或者控制台代码页是 65001 时的 `Console.InputEncoding`）往管道写，第一行前面会多出 3 个字节，JSON 就解析失败；服务读协议时也容忍并去掉行首的 U+FEFF。F6 在 wine 下实跑过：用带 BOM 的编码对象，子进程收到的第一个字符是 U+FEFF；不带 BOM 时是 `{`。mono 默认就是 UTF-8，Linux 上的 `TrayCore` 测试测不出来，靠第 11.1 节的单测（服务这边）和 W10（托盘这边）。另外，mcs 不带 `-sdk:4.8` 时 `StandardInputEncoding` 也编得过，到 Windows 上才报 `MissingMethodException`，所以一律带（第 3.3 节）。
 
 **安全：本机别的程序能不能冒充。**
 
 - 管道是匿名的，只有托盘和它起的 node 有句柄，没有名字可连、不开端口，本机别的程序找不到它。
-- **Agent 拿不到管道：** node 起子进程时如果把自己继承来的 stdin、stdout 句柄也传下去，Agent 就能读到协议、替你回配对核对的"是我"、发"暂停""退出"。Node 启动时调 `uv_disable_stdio_inheritance()` 把继承来的 stdio 设成不可继承（未核实，第 15.2 节 W3）；服务自己起子进程都用新建的管道（4.4）。这一条是 m1-spec 7.4 第 4 点"Agent 拿不到会话"的前提（Agent 能替你核对配对，就能拿到会话），在 Linux 上用 `/proc/<pid>/fd` 自动测，在 Windows 上实测（第 13 节第 2 条）。
+- **Agent 拿不到管道：** node 起子进程时如果把自己继承来的 stdin、stdout 句柄也传下去，Agent 就能读到协议、替你回配对核对的"是我"、发"暂停""退出"。这一条是 m1-spec 7.4 第 4 点"Agent 拿不到会话"的前提（Agent 能替你核对配对，就能拿到会话），在 Linux 上用 `/proc/<pid>/fd` 自动测，在 Windows 上实测（第 13 节第 2 条）。
+  - Node 启动时调 `uv_disable_stdio_inheritance()`（[node.cc#L889-L893](https://github.com/nodejs/node/blob/v26.13.1/src/node.cc#L889-L893)，`node` 可执行文件一定会调）。Linux 上它给 0～15 号和之后连续打开的描述符设 `FD_CLOEXEC`（[unix/core.c#L800-L809](https://github.com/libuv/libuv/blob/v1.52.1/src/unix/core.c#L800-L809)）；Windows 上把三个标准句柄和 CRT 继承表（`STARTUPINFO.lpReserved2`）里的句柄都去掉 `HANDLE_FLAG_INHERIT`（[win/process-stdio.c#L68-L95](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process-stdio.c#L68-L95)）。服务自己起子进程都用新建的管道（4.4）。
+  - Linux 上已核实（F10）：打包后的服务经进程管理器起的假 `codex app-server`，`/proc/$$/fd` 里只有新的 0～2 和进程管理器自己的第四路，没有服务的那三个。Windows 上只读了源码，W3 照旧实机核对。
+  - **控制通道只用标准输入输出，不另开句柄。** libuv 在 Windows 上起子进程时 `bInheritHandles` 是 TRUE（[win/process.c#L1067-L1076](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L1067-L1076)），所有仍可继承的句柄都会进子进程。托盘把三路管道作为 `hStdInput`、`hStdOutput`、`hStdError` 传给 node（.NET 的 `Process.Start` 加 `RedirectStandard*` 就是这样），上面那一步能把它们清掉；再加一个靠句柄继承传的第四个句柄（不是标准句柄、也不在 CRT 表里），node 不会清它的继承标志，会漏给每个子进程。
 - 单实例用的命名对象（5.4）同一用户的程序都能碰到，最多能让 OpenDots 打开一次网页或退出。以你的身份运行的恶意程序本来就防不住（design 10.2 局限），这里不多加防护。
 
 ### 5.4 单实例
@@ -474,7 +525,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ### 7.1 安装程序（已确认，见第 14 节第 5 题）
 
-推荐 Inno Setup，许可是自有的宽松条款（[license](https://jrsoftware.org/files/is/license.txt)）。版本：官方下载页现在推荐 Inno Setup 7（7.1.1，2026-10-28），它加了扩展长度路径的支持，去掉了 MAX_PATH 的限制；6.7.4 同一天发布，还在维护（[下载页](https://jrsoftware.org/isdl.php)）。7 在 wine 下能不能编没验证，用哪个见第 14 节第 5 题。VS Code 的用户版、Ollama 都用 Inno（[code.iss](https://github.com/microsoft/vscode/blob/main/build/win32/code.iss)、[ollama.iss](https://github.com/ollama/ollama/blob/main/app/ollama.iss)），Ollama 的形态（后台加托盘加自启）和 OpenDots 最像，脚本结构照它写。不选：WiX（Linux 上跑不了，二进制有 OSMF EULA）、MSIX（不签名装不上；AppData 写入被重定向，codex、git、npm 在 AppData 新建的东西你自己的终端看不到）、Squirrel（2020 年起停更）。NSIS 是退路：makensis 能在 Linux 上原生跑，但关进程、HKCU 卸载项都要自己写。
+推荐 Inno Setup，许可是自有的宽松条款（[license](https://jrsoftware.org/files/is/license.txt)）。版本：官方下载页现在推荐 Inno Setup 7（7.1.1，2026-10-28），它加了扩展长度路径的支持，去掉了 MAX_PATH 的限制；6.7.4 同一天发布，还在维护（[下载页](https://jrsoftware.org/isdl.php)）。7.1.1 在只有 64 位的 wine 下能编（F8），照第 5 题用 7.1.1（第 3.3 节）。VS Code 的用户版、Ollama 都用 Inno（[code.iss](https://github.com/microsoft/vscode/blob/main/build/win32/code.iss)、[ollama.iss](https://github.com/ollama/ollama/blob/main/app/ollama.iss)），Ollama 的形态（后台加托盘加自启）和 OpenDots 最像，脚本结构照它写。不选：WiX（Linux 上跑不了，二进制有 OSMF EULA）、MSIX（不签名装不上；AppData 写入被重定向，codex、git、npm 在 AppData 新建的东西你自己的终端看不到）、Squirrel（2020 年起停更）。NSIS 是退路：makensis 能在 Linux 上原生跑，但关进程、HKCU 卸载项都要自己写。
 
 脚本 `scripts/package/windows/opendots.iss`：
 
@@ -547,16 +598,17 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - `COPYING`：OpenDots 的 GPL-3.0 全文。
 - `THIRD_PARTY_NOTICES.txt`：构建脚本生成。来源：
-  - 打进 `server.mjs`、`info-worker.mjs`、`opendots-mcp.mjs` 的包（试打是 83 个）：按打包器的模块清单找到每个包的目录，取 LICENSE、NOTICE 原文。许可证分布：MIT 50、BSD-2 13、Apache-2.0 12（都没有 NOTICE）、ISC 4、BSD-3 2、Unlicense 1、MIT AND Zlib 1。
+  - 打进 `server.mjs`、`info-worker.mjs`、`opendots-mcp.mjs` 的包（F1 实测 83 个"包名@版本"，77 个包名）：按打包器的模块清单找到每个包的目录，取 LICENSE、NOTICE 原文。许可证分布：MIT 50、BSD-2 13、Apache-2.0 12（都没有 NOTICE）、ISC 4、BSD-3 2、Unlicense 1、MIT AND Zlib 1。
   - npm 包里没带 LICENSE 文件的 8 个（pi-agent-core、pi-ai、pi-schema、pi-telemetry 1.5.2，clean-git-ref 2.0.1，data-uri-to-buffer 4.0.1，diff3 0.0.3，standardwebhooks 1.1.1）：从源码仓库取原文，放进 `scripts/package/licenses/<包名>@<版本>.txt` 提交进仓库。打进去的包缺许可证原文，构建失败。
-  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步）。
+  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步，JSON）。
   - 现有的 `THIRD_PARTY_NOTICES.md`（pi-coding-agent 1.5.2）照抄的代码声明。
   - **Inno Setup（只在 Windows 安装版里）：** 安装程序的外壳和留在安装目录里的 `unins000.exe` 都是 Inno 的二进制，随产品分发，按下面"进产物的都列"的规则要列，放 Inno 的版权行和许可全文（[license.txt](https://jrsoftware.org/files/is/license.txt)）。它的许可本身只要求二进制里原有的版权声明不删（第 2 条），致谢"感谢但不强制"（第 3 条）。压缩包版没有 Inno 的东西，不列。
-  - `OpenDots.exe`、`odjob.exe` 是 OpenDots 自己的代码，GPL-3.0。mono 编的 exe 里应该只有我们的 IL 和对 .NET Framework 程序集的引用，不带 mono 自己的代码，0 核对时看一眼引用表确认（第 15.1 节 F6）。
+  - `OpenDots.exe`、`odjob.exe` 是 OpenDots 自己的代码，GPL-3.0。mono 编的 exe 里只有我们的 IL 和对 .NET Framework 程序集的引用：F6 看过引用表，托盘只引用 mscorlib、System、System.Windows.Forms、System.Drawing，odjob 只引用 mscorlib，没带进 mono 自己的程序集，不用列 mono。
 - `claude-runner.LICENSE`：runner 的 MIT 声明（`packages/claude-runner/LICENSE`），同时也放在 `app/claude-runner.mjs` 旁边。
 - Node 的 LICENSE 在 `node\LICENSE` 原样保留（159KB，含 OpenSSL、ICU、V8、npm 等），`THIRD_PARTY_NOTICES.txt` 开头注明它的位置。
-- 不压缩，所以产物里各文件头的版权注释还在；rolldown 会不会去掉某些注释未核实（第 15.1 节 F3），不依赖它，以 `THIRD_PARTY_NOTICES.txt` 为准。
-- `@hono/zod-openapi`（S 的 package.json:18）声明了但没用到，打包前从依赖里删掉，免得进清单。
+- **产物里的版权注释靠不住，`THIRD_PARTY_NOTICES.txt` 是唯一来源（F3）：** rolldown 不压缩也只留三类注释：legal 注释（含 `@license`、`@preserve`，或以 `/*!`、`//!` 开头）、注解（`@__PURE__` 等）、JSDoc（`/** … */`）；普通的 `/* … */` 和 `//` 注释一律去掉。很多包的版权头是普通注释：依赖源文件里带版权注释的，`server.mjs` 92 段去掉了 61 段，`info-worker.mjs` 7 段去掉了 3 段。比如 `@mozilla/readability` 的 Apache-2.0 文件头（`Copyright (c) 2010 Arc90 Inc`）在 `info-worker.mjs` 里一处都没有。所以每个包的 LICENSE、NOTICE 一律按模块清单取原文，不指望产物里留着。
+- 我们自己源文件开头的 `// SPDX-License-Identifier: …` 也被去掉了。四个产物开头用 tsdown 的 `banner` 写自己的许可证声明，用 legal 注释的形式（`/*! … */`）才留得住：`claude-runner.mjs` 写 MIT，另外三个写 GPL-3.0-or-later。草稿 `scripts/package/tsdown.config.ts` 已经这样配。
+- `@hono/zod-openapi`（S 的 package.json:18）声明了但没用到：它没被 import，摇树摇掉了，没进任何产物（F1），按模块清单生成时本来就不会进清单。从依赖里删掉只是整洁，不影响清单。
 - 构建时用到、不进产物的（tsdown、vite、lightningcss 的 MPL-2.0 等）不列。进产物的都列，包括安装程序和卸载程序本身。
 
 ### 9.2 Claude Agent SDK 照旧不打包
@@ -564,7 +616,9 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - 包里没有 SDK、没有 `claude` CLI。第一次启用 Claude 时，由附带的 npm 装到 `<数据目录>/claude-sdk/<版本>/`（D-39、D-83、D-115、handoff 第 4 节）。
 - **怎么查：** 不按包名字符串查。服务和 runner 自己的代码里本来就有 `@anthropic-ai/claude-agent-sdk` 这个字符串（npm 安装的参数、找 SDK 的路径：S/runtimes/claude-install.ts:37、:52，adapter-claude/src/versions.ts:18，claude-runner/src/install-info.ts:8，后者会打进 `claude-runner.mjs`），按字面查会一直失败，最后只会被放宽成什么也不查。改成两条：
   1. 按打包器的模块清单（或 `.map` 的 `sources`）断言四个产物里没有一个模块来自 `node_modules/@anthropic-ai/claude-agent-sdk/`（也不来自它的平台包 `claude-agent-sdk-<平台>-<架构>`）。
-  2. 再查一个特征串：0 核对时从钉住版本的 SDK 的 `sdk.mjs` 里挑一段它独有、我们代码里不会出现的标识，写进构建脚本；产物里出现就失败。
+  2. 再查特征串，产物里出现就失败。用两条（F12）：`Query closed before response received`（`sdk.mjs` 里是 `function rI(){return Error("Query closed before response received")}`）和 `CLAUDE_AGENT_SDK_VERSION`（导出名，和 `process.env.CLAUDE_AGENT_SDK_VERSION="0.3.326"`）。钉住的 0.3.326（adapter-claude/src/versions.ts:11 的 `CLAUDE_TESTED_SDK_VERSION`）的 `sdk.mjs` 里各有，同包的 `core.mjs` 里也各有 1 次，SDK 的别的入口被打进来也查得到；我们的四个产物和 `packages/**/*.ts` 里都没有。
+     - 特征串必须是代码里的字面量或标识符，不能取注释：SDK 被打进来时注释会被去掉（9.1），`Anthropic PBC`、`Version: 0.3.326` 这种只在注释里的查不到。
+     - 换 SDK 版本（versions.ts）时，重新确认这两个串还在。
   - 11.1 有一个反例测试：临时让一个入口 import SDK，构建必须失败（第 13 节第 6 条）。现在没有任何 package.json 声明这个依赖，第 1 条平时一定过，它防的是以后有人加进来。
 - `@anthropic-ai/sdk`（0.129.0，MIT）是另一个包，pi-ai 用它直接调 Anthropic 的接口，照常打进去，上面的规则不能误伤它。
 
@@ -631,8 +685,13 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 3. 网页首页和一个资源文件能取到（静态目录对）。
 4. 信息搜集：对 testkit 的假网页（fake-web）跑一次 `fetch_url`，走 `info-worker.mjs`。
 5. Claude：用 testkit 的假 SDK 起一次 runner 探测（`claude-runner.mjs --sdk <假 SDK>`），断言服务进程自己没有接管 console（4.2 的回归）。
-6. `opendots-mcp.mjs`：领一个令牌，调一次只读工具；再经一个指向安装目录的符号链接跑一次，照样能用（入口不做"是不是主模块"的判断，3.2 第 3 步）。
-7. 场景 1 的干跑：假 Codex（testkit 的 fake-codex，`settings.codex.binary` 指过去）加假模型接口（fake-responses），走"交代一件事 → 派 Agent → 检查点提交 → 交回"。假模型能不能从外面接进打包后的服务，0 核对里确定（第 15.1 节 F7）；接不进就只跑到派 Agent。
+6. `opendots-mcp.mjs`：领一个令牌，调一次只读工具；再经一个指向安装目录的符号链接跑一次，照样能用（入口不做"是不是主模块"的判断，3.2 第 3 步）。不带参数直接跑、经链接跑，用法都只打印一遍、退出码 2（F13 的回归：照现在的源码打包，直接跑会打印两遍）。
+7. 场景 1 的干跑（待确认，见第 14 节第 18 题）：走"交代一件事 → 派 Agent → 检查点提交 → 交回"。
+   - **假模型的接法（F7 已核实，不用改服务）：** 冒烟脚本直接 import testkit 的 `FakeResponses`（`packages/testkit/src/fake-responses.ts`，只用 Node 内置模块），起在 127.0.0.1。Dot 的模型用 pi-ai 内置的 `openai/gpt-5`（api 是 `openai-responses`），模型配置的 `baseUrl` 指到 `http://127.0.0.1:<端口>/v1`；服务的环境变量给 `OPENAI_API_KEY=sk-fake-…`：模型和供应商都没填密钥名时，pi-ai 自己读供应商的环境变量（S/runtime/models.ts）。
+   - 步骤：经配对拿会话 Cookie；`PATCH /settings {patch: {codex: {binary: <假 codex>}}}`；`POST /projects`（临时 git 仓库）；`POST /dots {model: {provider: "openai", modelId: "gpt-5", baseUrl: <假服务>}, projectIds: [...]}`；`POST /dots/:id/messages`。假服务按请求里 `function_call_output` 的个数依次回 `work_order_open` → `workspace_request` → `agent_spawn` → 一句话。
+   - **假 Codex：** testkit 的 `fake-codex`（`packages/testkit/src/fake-codex.ts`）接不进来：它是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；打包后的服务只能经 `settings.codex.binary` 换 Codex。按 (b) 写：testkit 新写一个独立的假 `codex app-server`，stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放；`--version`、`login status` 照检测要的回；收到 `turn/start` 时改工作区里的文件、调 `submit_report`。`settings.codex.binary` 指到它的启动脚本。归 G 块，估计半天到一天。
+   - 断言：任务单、工作区（worktree，`ready`）、Agent 记录；检查点提交进了工作区的分支；Dot 收到交回的汇报；假模型只收到 `POST /v1/responses`。
+   - 退路（第 18 题的 (a)）：只跑到"派 Agent"，断言任务单、工作区、Agent 记录、假 codex 被以 `app-server` 起过。0 核对就是这样跑的：5 个模型请求，Agent 派出后因为假 codex 退出而 `failed`；在 `unshare -rn` 的断网命名空间里重跑结果一样，整个过程不用外网。
 8. `pause`、`resume`、`shutdown`，退出码 0；再起一次，关掉 stdin，正常退出；`kill -9` 后再起，能对账。
 9. 全程断言：配对码不出现在 stderr、`logs/`、`open.url`、`pairing` 里，也不出现在任何子进程的命令行（`/proc/<pid>/cmdline`）里；Agent 子进程的 `/proc/<pid>/fd` 里没有控制通道的管道（13 第 2 条）；stdout 上每一行都是协议；没有任何东西写到临时 HOME 以外。
 
@@ -641,7 +700,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 ### 11.3 没有显示器时怎么测托盘逻辑
 
 - **假托盘：** `packages/testkit/src/fake-tray.ts`，Node 写的，照托盘的做法起服务（三路管道、`--control-stdio`），能发每一种消息、断言收到的消息、模拟托盘被杀（关掉 stdin）。服务这边的逻辑都靠它测（场景 160 起）。
-- **C# 的 `TrayCore`：** 看守进程的状态机（第 5.2 节的表：退出码怎么办、10 分钟 4 次、30 秒超时）写成不引用 WinForms 的类，输入是"子进程退出了、过了多久、收到了什么消息"，输出是"重启、停下、弹什么"。装了 mono 就在 Linux 上用一个小的测试程序跑表驱动的用例；没装就只在 Windows 上人工验收（第 14 节第 4 题）。
+- **C# 的 `TrayCore`：** 看守进程的状态机（第 5.2 节的表：退出码怎么办、10 分钟 4 次、30 秒超时）写成不引用 WinForms 的类，输入是"子进程退出了、过了多久、收到了什么消息"，输出是"重启、停下、弹什么"。装了 mono 就在 Linux 上用一个小的测试程序跑表驱动的用例（mono 已装好；0 核对的样品 `TrayCoreTests.exe` 16 个用例、92 步在 mono 上全过，覆盖 2 秒重启、10 分钟第 4 次停下的边界、30 秒强制结束、注销等 4 秒等，F6）。D1 照这个写。
 - 图标、菜单、气泡、注册表只在 Windows 上人工看。
 
 ### 11.4 场景（160 号起）
@@ -679,29 +738,38 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ## 12. 分块、风险等级、文件归属
 
-照 handoff 5.1（D-255）。先做"0 核对"，再搭骨架，然后四块并行，第二波三块，最后冒烟和 Windows 验收。
+照 handoff 5.1（D-255）。先做"0 核对"，再搭骨架，然后 A、B、C1、C2、D1 五块并行，C3、D2 分别接在 C1、D1 后面，第二波 E、F、W 三块，最后冒烟和 Windows 验收。0 核对和 S 骨架已经做完。
 
 | 块 | 内容 | 主要文件 | 风险 | 审查 |
 | --- | --- | --- | --- | --- |
 | 0 核对 | 第 15.1 节的本机核对，不调模型：tsdown 四个入口能打、动态 import 内联、打出来的服务在 Linux 上跑通现有的冒烟；vite `build.license`；Node zip 的内容；SEA 验证（结论写 `docs/spikes/m6-sea.md`）。装 mono、wine 之前先问你。结论写 `docs/spikes/m6-checks.md`，改了设计的告诉你 | `docs/spikes/m6-*.md`、`scripts/package/` 的草稿 | 低 | 集成者读结论 |
 | S 骨架 | contracts：控制通道协议的类型（`C/control.ts`，含 `pair.confirm`、`pair.answer`）、`SystemInfo` 加 `install`、`tray`、`paused`，`/autostart` 和 `/pair/requests` 的路由类型，`platform.pause`、`platform.resume` 命令和事件，`DotPauseReason` 加 `platform`（core/handlers/dot.ts 的 `AUTO_PAUSE_TEXT` 跟着补一项），Agent 的排队原因加 `platform_paused`；读模型的暂停标记（`platform_state` 的新一行，不用新迁移）；core 里 `handlers/platform.ts` 的占位并加进 `index.ts`；`runtime/layout.ts` 的接口和开发版实现；`VERSION` 挪到 `S/version.ts`；`S/control/early.ts` 的占位，main.ts 第一个 import 它 | `packages/contracts/**`、`server/src/db/**`、`server/src/store/projector.ts`、`core/src/handlers/{index,dot}.ts`、`server/src/runtime/layout.ts`、`server/src/version.ts` | 高（契约、读模型） | 并到整体审查；集成者看 diff |
 | A 构建脚本 | 第 3、9 节：`scripts/package/**`（Node 的钉版和校验、tsdown 配置、组装、许可证清单（含 Inno）、源码包、zip、tar.gz、产物扫描（含 SDK 的模块清单和特征串、入口判断、PE 子系统）、`build-windows.ps1`）；根 `package.json` 的脚本和 tsdown 依赖 | `scripts/package/**`、根 `package.json`、`pnpm-lock.yaml` | 中（下载校验是供应链，按高一级查哈希那一段） | 自查；哈希校验那一段集成者逐行看 |
-| B 服务端适配 | 第 4.1～4.4、4.6、4.9 节：各处改用 layout；claude-runner 入口（删 `import.meta.main`）；`opendots-mcp` 的打包入口 `S/cli/mcp-shim-main.ts`；worker、迁移、网页目录；接上 `odjobPath`；`build.json` 和 `install`；npm 的缓存和日志；安装位置变了的通知；源码扫描的单测（含 `windowsHide`） | `server/src/{main.ts 里找资源的部分,app.ts,db/migrate.ts,info/runner.ts,cli/shim-location.ts,cli/mcp-shim-main.ts,effects/runtimes.ts}`、`packages/claude-runner/src/index.ts`、`packages/adapter-claude/src/**`（只改入口常量） | 高：4.2 的 runner 入口会让服务进程接管 console 和 stdin，接 `odjobPath` 是进程管理（D-255：一块里有一处高风险，整块按高查） | 一个对抗审查，对照不变量 3、4 和 11.2 第 5、6 步 |
-| C 控制通道和暂停 | 第 4.5、4.7、4.8、5.6、5.8 节：`early.ts`、`--control-stdio`、console 改走 stderr、EOF 关闭、SIGHUP、`fatal` 的各种 `code`、`bye`、核对式配对（配对页、`/pair/requests`、窗口、`pair.confirm`）、`state` 和 phase 对照、`open.url`；`platform.pause`、`resume` 的决策函数，core/schedule.ts 的挡点，信息搜集的停下；通知分类搬到 contracts 和转发；`/autostart` 路由的服务端转发；假托盘；场景 160～166、168 | `server/src/main.ts`、`server/src/control/**`（新）、`core/src/handlers/{platform,info}.ts`、`core/src/schedule.ts`、`server/src/runtime/data-dir/service.ts`（搬家标记）、`server/src/http/{app,sse,system,autostart}.ts`、`contracts/src/notify.ts`（新）、`testkit/src/fake-tray.ts` | 高（重启、并发、配对的安全） | 一个对抗审查 |
-| D 托盘 | 第 5 节、第 6.1、6.2 节的注册表动作：`OpenDots.exe` 的 C# 源码、`TrayCore`、读写线程和编码（5.3 的实现约束）、配对核对窗口、图标、版本资源、清单文件；mono 上的 `TrayCore` 测试 | `native/windows/tray/**` | 高（进程、重启） | 一个对抗审查（对照第 5.2 节的表、5.3 的实现约束和第 13 节）；Windows 上人工验收 |
+| B 服务端适配 | 第 4.1～4.4、4.6、4.9 节：各处改用 layout；claude-runner 入口（删 `import.meta.main`）；`opendots-mcp` 的打包入口 `S/cli/mcp-shim-main.ts` 和 `mcp-shim.ts` 的拆法（3.2 第 3 步）；worker、迁移、网页目录；接上 `odjobPath`；Codex 的检测接上 `managedProbeSpawn`（5.2）；`build.json` 和 `install`；npm 的缓存和日志；安装位置变了的通知和 `install.json`（4.9），场景 168；源码扫描的单测（含 `windowsHide`，4.4 的放行规则） | `server/src/{main.ts 里找资源的部分,app.ts,db/migrate.ts,info/runner.ts,cli/shim-location.ts,cli/mcp-shim.ts,cli/mcp-shim-main.ts,runtimes/claude-dot.ts,effects/runtimes.ts}`、`packages/claude-runner/src/index.ts`、`packages/adapter-claude/src/**`（只改入口常量）、`testkit/test/s168-*` | 高：4.2 的 runner 入口会让服务进程接管 console 和 stdin，接 `odjobPath`、Codex 的检测是进程管理（D-255：一块里有一处高风险，整块按高查） | 一个对抗审查，对照不变量 3、4 和 11.2 第 5、6 步 |
+| C1 控制通道 | 第 4.5、4.8 节，第 5.3 节的服务这一边：`early.ts`、`--control-stdio`、console 改走 stderr、生命周期（`hello`、`shutdown`、EOF 关闭、SIGHUP、`bye`）、`fatal` 的各种 `code`（`startupFailure()` 返回 `{code, message}`、`port_in_use`）、`state` 和 phase 对照、搬家标记、托盘 `pause`、`resume` 的 `ack`（提交 `platform.pause`、`platform.resume`，actor `user`、`via: "tray"`；决策函数归 C2）、`GET /system` 的 `tray`；假托盘；场景 162、163（"只发一条已锁定通知"那一句除外）、164、166 | `server/src/main.ts`、`server/src/control/**`、`server/src/runtime/data-dir/service.ts`（搬家标记）、`testkit/src/fake-tray.ts`、`testkit/test/s{162,163,164,166}-*` | 高（启动、关闭、同进程重启时的控制通道） | 一个对抗审查（对照第 4.5 节、4.8 节的表和不变量 5、12、14） |
+| C2 全局暂停 | 第 4.7 节：`platform.pause`、`platform.resume` 的决策函数，core/schedule.ts 的挡点（排队原因 `platform_paused`），信息搜集的停下（原因 `platform`），要不要告诉总 Dot（S 骨架在 workorder-health.ts 留了注释）；场景 161。只动 core：命令、事件、路由（令牌回 403）、读模型的标记 S 骨架已经有了 | `core/src/handlers/{platform,info,workorder-health}.ts`、`core/src/schedule.ts`、`testkit/test/s161-*` | 高（一次提交、重放、重启后不会只暂停一半） | 一个对抗审查（对照第 4.7 节和不变量 10） |
+| C3 配对、通知、自启转发 | 第 5.6、5.8 节，第 6.3 节的服务这一边：核对式配对（配对页、`POST /pair/requests`、`GET /pair/requests/:id`、2 分钟窗口、`pairing`、`pair.confirm`、`pair.answer`、限频）、`open.url`（有没有会话、点气泡跳的路径）；通知分类搬到 contracts，托盘通知转发（数事件流的在线连接、10 秒合并、锁定时只发一条"已锁定"）；`/autostart` 路由的服务端转发（`autostart.query`、`autostart.apply`，2 秒没回就 `unsupported`）；场景 160、165，和场景 163 里"只发一条已锁定通知"那一句 | `server/src/control/**`（C1 合并后接着加）、`server/src/http/{app,auth,sse,autostart}.ts`、`contracts/src/notify.ts`（新）、`web/src/lib/notifier.ts`（只改成引用 contracts 那份）、`testkit/test/s{160,165}-*` | 高（配对的安全） | 一个对抗审查（对照第 5.6 节和不变量 1、11） |
+| D1 托盘主体 | 第 5 节的托盘这一边：进程看护（5.2 的表，`TrayCore`）、协议和读写线程、编码（5.3）、单实例（5.4）、菜单、图标、提示（5.5）、打开和配对核对窗口（5.6）、退出和启动失败（5.7）；托盘日志（4.6）；启动参数 `--autostart`、`--after-install`、`--after-upgrade`、`--quit --wait`；启动时清 `node\*.old-*`（7.2）；版本资源、清单文件；mono 上的 `TrayCore` 测试 | `native/windows/tray/**` | 高（进程、重启） | 一个对抗审查（对照第 5.2 节的表、5.3 的实现约束和第 13 节）；Windows 上人工验收 |
+| D2 气泡和自启 | 第 5.8 节的托盘这一边：显示 `notify`，点气泡照"打开"处理；第一次启动的"在 ^ 里"（5.5）、`--after-upgrade` 的"已升级"也走这里。第 6.1、6.2、6.5 节的托盘这一边：回 `autostart.facts`，`autostart.apply` 的四个固定动作（只碰 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的值），`--autostart` 启动时不写 Run 键；读、删 `first-run.json`（6.4） | `native/windows/tray/**`（D1 合并后接着加） | 高（写注册表，不变量 8） | 一个对抗审查（对照第 6.2 节的表和不变量 8）；Windows 上人工验收 |
 | E 自启 | 第 6 节：`autostartStatus` 和动作选择（含 `first-run.json`）、单测、场景 167 | `server/src/runtime/autostart.ts`、`testkit/test/s167-*` | 中 | 自查 |
-| F 安装程序 | 第 7 节：`opendots.iss`、`PrepareToInstall`（列进程、分两类、给 MCP 桥改名让路）、卸载的 `[Code]`、`first-run.json`、`--after-install`、`--after-upgrade`；托盘启动时清 `node\*.old-*` 的那几行归 D | `scripts/package/windows/**` | 中；结束进程、改名、删注册表那一段按高查 | 自查；那一段由整体审查里看进程的那位对照不变量 9 逐行看；Windows 上人工验收 |
+| F 安装程序 | 第 7 节：`opendots.iss`、`PrepareToInstall`（列进程、分两类、给 MCP 桥改名让路）、卸载的 `[Code]`、`first-run.json`、`--after-install`、`--after-upgrade`；托盘启动时清 `node\*.old-*` 的那几行归 D1 | `scripts/package/windows/**` | 中；结束进程、改名、删注册表那一段按高查 | 自查；那一段由整体审查里看进程的那位对照不变量 9 逐行看；Windows 上人工验收 |
 | W 网页 | 第 10.2 节 | `packages/web/**` | 低 | 测试和构建；照 5.1 先让一个独立的 agent 对照你的原话检查一遍文字 |
-| G 冒烟 | 第 11.2 节的 `package-smoke.ts`；整套 testkit | `packages/testkit/e2e/package-smoke.ts` | 低 | 测试 |
+| G 冒烟 | 第 11.2 节的 `package-smoke.ts`；假 `codex app-server`（11.2 第 7 步，待确认，见第 14 节第 18 题）；整套 testkit | `packages/testkit/e2e/package-smoke.ts`、testkit 里新加的假 app-server | 低 | 测试 |
 | V 验收 | 第 11.5 节，要你的 Windows 机器 | 交接文档 | — | 你 |
 
-- **顺序：** 0 → S → A、B、C、D 并行 → 逐块合并 → E、F、W 并行（E、F 依赖 C 的转发和 D 的注册表动作）→ G → 整套 testkit → V。
-- **文件冲突：** `server/src/main.ts` 归 C；B 只改"找网页目录"那一行，由 S 先把它改成调 `layout.webDir()`，B 实现 layout。`app.ts` 归 B（接 `odjobPath`、注入路径），C 的控制通道不进 `app.ts`，只用 `createOpenDots` 返回的对象；C 要的搬家标记由 C 在 `runtime/data-dir/service.ts` 里设，经返回的对象读，要往 `app.ts` 加的那一个字段由 S 先留好。`core/src/handlers/index.ts` 只有 S 改。
+- **顺序：** 0 → S → A、B、C1、C2、D1 并行；C3 在 C1 合并后开始，D2 在 D1 合并后开始 → 逐块合并 → E、F、W 并行（E 依赖 C3 的 `/autostart` 转发和 D2 的注册表动作；F 依赖 D1 的 `--quit --wait` 和 D2 读 `first-run.json`）→ G → 整套 testkit → V。
+- **文件冲突：**
+  - `server/src/main.ts` 归 C1；B 只改"找网页目录"那一行（S 已经改成调 `layout.webDir()`），B 实现 layout。
+  - `app.ts` 归 B（接 `odjobPath`、注入路径、Codex 检测的 `managedProbeSpawn`）。C1 的控制通道不进 `app.ts`，只用 `createOpenDots` 返回的对象。搬家标记由 C1 在 `runtime/data-dir/service.ts` 里设，S 已经在 app.ts 留好 `moving()`，C1 只改读它的那一行（app.ts 里的 `TODO(C 块)`）。
+  - `GET /system` 是在 app.ts 里拼的，没有单独的 `http/system.ts`：`install` 归 B；`tray` 归 C1，C1 经 `createOpenDots` 的一个选项把控制通道的状态传进去，app.ts 里只加读它的一行，合并时集成者对着 B 的改动看。
+  - `server/src/control/**` 由 C1 先建，C3 在 C1 合并后往里加配对、通知、自启的消息；`native/windows/tray/**` 由 D1 先建，D2 在 D1 合并后往里加。前后两块不同时改。
+  - core 只有 C2 改，C1、C3 不碰 core；`core/src/handlers/index.ts` 只有 S 改（已改完）。
+  - `web/src/lib/notifier.ts`：C3 只把分类函数改成引用 contracts 那份，W 在 C3 合并后才开始。
 - **整体审查：** 两个审查者，一个看进程和重启（5.2 的表、EOF、注销按被强杀、搬家时的控制通道、phase 对照、暂停一次提交和重启、升级时的关进程和 MCP 桥改名），一个看安全和许可（核对式配对、配对码不进命令行和剪贴板、Agent 拿不到管道、注册表只碰两个值、哈希校验、许可证清单、SDK 不进包），对照第 13 节。
 
-**预计时间：** Linux 上的实现到出包、过冒烟，15～24 小时。v0.1 估 12～20 小时，这一版加了核对式配对（服务、配对页、托盘窗口三处）、MCP 桥的改名让路、`early.ts` 和 `fatal` 的种类、暂停的信息搜集，B 块多一次对抗审查。里程碑 5 实际用了约 27 小时，比估计多很多；这次 C# 和 Inno 的工具链在 Linux 上没验证过，所以给宽一点。Windows 验收要你在场 3～5 小时（比 v0.1 多了注销、开着 MCP 桥升级、确认框开着 1 分钟这几项），发现问题回来改再验一轮的话再加 4～8 小时。开工前照 5.1 第 8 条再报一次额度。
+**预计时间：** Linux 上的实现到出包、过冒烟，15～24 小时。v0.1 估 12～20 小时，这一版加了核对式配对（服务、配对页、托盘窗口三处）、MCP 桥的改名让路、`early.ts` 和 `fatal` 的种类、暂停的信息搜集，B 块多一次对抗审查。里程碑 5 实际用了约 27 小时，比估计多很多；这次 C# 和 Inno 的工具链在 Linux 上只跑通了编译（F6、F8），编出来的东西在 Windows 上能不能用还没验证，所以给宽一点。v0.4 把 C、D 拆成五块（对抗审查从 3 个变成 6 个），预计时间不改。Windows 验收要你在场 3～5 小时（比 v0.1 多了注销、开着 MCP 桥升级、确认框开着 1 分钟这几项），发现问题回来改再验一轮的话再加 4～8 小时。开工前照 5.1 第 8 条再报一次额度。
 
-**最大的风险：** Windows 上才看得到的行为（不弹窗、管道句柄不被 Agent 继承、注销时被强杀后的对账、托盘读管道不卡、协议的中文编码、正在跑的 `node.exe` 能不能改名、注册表和任务管理器的联动、SmartScreen 和智能应用控制）在 Linux 上一样也测不了，而 mono 编的 exe 和 wine 跑的 Inno 能不能用也没验证。每发现一个问题都要经你的 Windows 机器往返一次。缓解：0 核对先把工具链跑通，D 块尽早出一个最小的托盘给你试（只有图标、打开网页、配对核对、退出），不等全做完。
+**最大的风险：** Windows 上才看得到的行为（不弹窗、管道句柄不被 Agent 继承、注销时被强杀后的对账、托盘读管道不卡、协议的中文编码、正在跑的 `node.exe` 能不能改名、注册表和任务管理器的联动、SmartScreen 和智能应用控制）在 Linux 上一样也测不了；mono 编的 exe 和 wine 编的安装程序在 Linux 上编得出来（F6、F8），在 Windows 上能不能用也还没验证（W4）。每发现一个问题都要经你的 Windows 机器往返一次。缓解：0 核对已经把工具链跑通，D1 尽早出一个最小的托盘给你试（只有图标、打开网页、配对核对、退出），不等全做完。
 
 ---
 
@@ -709,7 +777,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 1. **配对码只走控制通道和终端。** 控制模式下托盘交给浏览器的地址不带码，配对要你在托盘里核对；配对码、核对用的数字不出现在任何进程的命令行、剪贴板、日志、stderr、事件、错误信息、崩溃日志里。终端（TTY）里照旧打印带码的链接。照实写：它防的是读命令行、读剪贴板这种偷看，防不住以你身份运行、会模拟点击的程序（第 5.6 节）。Linux 冒烟查 `/proc/<pid>/cmdline`，Windows 上用 Process Explorer 看。
 2. **Agent 拿不到控制通道。** 服务起子进程一律用新建的管道，继承来的 stdin、stdout 不可继承；Linux 上用 `/proc/<pid>/fd` 自动测，Windows 上实测。
-3. **打包版里每个子进程入口都是打好的 `.mjs`，无条件运行。** 产物里没有 `import.meta.main`，没有指向 `.ts` 的路径，入口不做"是不是主模块"的判断，服务进程不会跑起 runner 的 `main`；layout 缺任何一项就拒绝启动。
+3. **打包版里每个子进程入口都是打好的 `.mjs`，无条件运行。** 产物里没有 `import.meta.main`；来自 `packages/` 的模块里没有指向 `.ts` 的路径（pi-ai 按变量加载、走不到的两处列白名单，第 3.2 节第 3 步）；入口不做"是不是主模块"的判断，直接跑和经链接跑都只跑一遍；服务进程不会跑起 runner 的 `main`；layout 缺任何一项就拒绝启动。
 4. **不弹控制台窗口。** 托盘以 `CREATE_NO_WINDOW` 起 node；服务起子进程不用 `inherit`，Windows 上不用 `detached`，直接调 `child_process` 的都带 `windowsHide: true`；托盘是 GUI 子系统，odjob 是控制台子系统。
 5. **退出先软后硬。** 托盘只经控制通道要求关闭，从不发信号；30 秒后才强制结束；stdin 读到 EOF 必定开始正常关闭；关闭只开始一次。注销、关机不在这条里：那时 node 收不到通知，按被强杀算，靠 `synchronous=FULL` 和下次启动的对账。
 6. **Claude Agent SDK 不进包。** 产物的模块清单里没有来自 `@anthropic-ai/claude-agent-sdk` 的模块，也没有它的特征串（不按包名字符串查，第 9.2 节）；只由附带的 npm 装到数据目录（D-39、D-83、D-115）。
@@ -726,7 +794,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ## 14. 要你拍板的问题
 
-每题附推荐。你已全部按推荐确认（2026-11-20），第 k 题记为 D-(315+k)。
+每题附推荐。第 1～17 题你已按推荐确认（2026-11-20），第 k 题记为 D-(315+k)；第 18 题（v0.4 新加）待你确认，正文先按推荐写。
 
 1. **各平台做到哪一步**：Windows 做完整的（安装程序、压缩包、托盘、自启）。Linux 只出一个附带 Node 的 tar.gz 加启动脚本，没有托盘，自启只在文档里给 systemd 用户单元的写法；它主要用来在这台开发机上对打好的包跑冒烟。macOS 不做：没有 Mac 测，而 SMAppService 要求整个 .app 至少 ad-hoc 签名。另一个做法是 Linux 也做 XDG autostart 的开关，但没有托盘，起来了你也看不到。推荐：如上（第 1.1、2.3 节）。
 2. **托盘用什么做**：C# WinForms，目标 .NET Framework 4.8（Win10/11 自带），零依赖，和 odjob 同一套编译方式（托盘编成 GUI 子系统，odjob 照旧是控制台程序）；判断逻辑放 Node，托盘只画图标、菜单、气泡、看住子进程、写两个注册表值。另外的候选：fyne systray（Go，维护着，但要引入 Go 工具链）、Rust tray-icon、Electron、Tauri（太重）、systray2（没人维护了）。推荐：C#（第 5.1 节）。
@@ -745,6 +813,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 15. **SEA**：只在这台 Linux 上做技术验证（`node --build-sea`、`mainFormat:"module"`、`useVfs`），结论写 `docs/spikes/m6-sea.md`，不进产品。已知的结论：SEA 仍是 Stability 1.1；`spawn(process.execPath, [脚本])` 跑的还是内嵌的主脚本，claude-runner 和 opendots-mcp 只能由主脚本按参数分派；注入后官方签名失效。推荐：如上（D-115 不变）。
 16. **升级、卸载时你终端里的 `opendots-mcp` 怎么办**（v0.2 新加）：你加进 Claude Code、Codex 的 `opendots-mcp` 就是 `{app}\node\node.exe` 跑 `opendots-mcp.mjs`，终端里的 Claude、Codex 开着它就一直在跑，升级时 `node.exe` 被占着。v0.1 会按路径把它强杀，你那边只看到 MCP 断了。推荐：不杀；`node.exe` 被占着就改名成 `node.exe.old-<时间>` 再装新的（Windows 允许给正在跑的 exe 改名），正在跑的桥继续用旧文件，下次开 Claude、Codex 时用新的，托盘启动时清掉旧文件；改名也不行时，安装界面点名请你关掉，给"重试"，不强杀、不装一半。卸载时也不杀，列出来请你关掉，或者跳过、留下这几个文件并写明位置；最后一页给出去掉 `opendots-mcp` 的两条命令。另外的做法：(a) 一律停下来请你关掉终端里的 Claude、Codex（每次升级都要关）；(b) 照 v0.1 强杀；(c) 给桥单独放一份不带版本号的 `node.exe`（附带的 Node 换版本时照样被占）。改名在 Windows 上能不能做，W9 实测；不行就退到 (a)。推荐：改名让路（第 7.2、7.4 节）。
 17. **托盘怎么把配对交给浏览器**（v0.2 新加）：v0.1 让托盘打开带码的配对链接，可链接会出现在浏览器进程的命令行里，同一用户的程序不用特权就读得到。以你身份运行的 Agent（Claude、dsh、完全访问的 Codex）能抢先用掉这个码，拿到一个 30 天的网页会话，而网页会话能做所有审批（D-293），等于 Agent 自己批准自己；按住 Shift 复制时还会进剪贴板历史。v0.1 说"和打印在终端里一样"是错的：终端打印不进命令行。推荐：托盘只打开不带码的 `/pair`，页面显示 6 位数字，托盘弹窗请你核对后点"是我"，配对的结果只经控制通道；只在你点了托盘以后 2 分钟内接受申请，同时来两个就都作废；配对完成后托盘弹一次"刚有一个浏览器完成了配对"，链到网页会话列表（能吊销）。照实写：会模拟点击的程序还是能替你点"是我"，这一条只防偷看。这修订 m1-spec 7.4 第 1 点的"配对链接只显示在终端和托盘里"：托盘模式下不再有链接，终端里照旧打印。另一个做法：照 v0.1 给带码的链接，只加配对完成的提醒，复制时设 `ExcludeClipboardContentFromMonitorProcessing`、`CanIncludeInClipboardHistory=0` 不进剪贴板历史；抢码的空子照样在，不变量 1 要改成"配对链接会出现在浏览器进程的命令行里"。推荐：核对式（第 5.6 节）。
+18. **打包后的场景 1 干跑怎么接假 Codex**（v0.4 新加，待你确认）：第 11.2 节第 7 步原来写"假 Codex 用 testkit 的 fake-codex，`settings.codex.binary` 指过去"，做不到：`fake-codex` 是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；testkit 里也没有说 app-server 协议的独立假程序。假模型已经接得进去（F7：`openai/gpt-5` 加 `baseUrl` 指 FakeResponses 加 `OPENAI_API_KEY`，不用改服务），0 核对跑到了"派 Agent"。三个做法：(a) 只跑到"派 Agent"：断言任务单、工作区、Agent 记录、假 codex 被以 `app-server` 起过；不用新代码，但"检查点提交 → 交回"在打包后的服务上没人测，要等 Windows 上用真 Codex 的第 11.5 节第 9 步。(b) testkit 新写一个独立的假 `codex app-server`：stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放，收到 `turn/start` 时改文件、调 `submit_report`；`settings.codex.binary` 指过去，走完整个场景 1；新工作，估计半天到一天，归 G 块。(c) 真的 codex 加 FakeResponses，在 `unshare -rn` 的断网命名空间里跑（m5-checks 的做法）：不用新写假程序，但要跑真的 codex，照规矩每次先问你，构建机上也得装着 codex。推荐：(b)；时间不够就退到 (a)（第 11.2 节）。
 
 ---
 
@@ -752,21 +821,23 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ### 15.1 在这台 Linux 机器上，不调模型就能核对的（"0 核对"块）
 
-| 号 | 事实 | 怎么验 | 影响哪节 |
-| --- | --- | --- | --- |
-| F1 | tsdown 0.23.7 能把 `server.mjs` 打成一个文件：动态 import（S/app.ts:1106、S/runtime/models.ts:17）内联、不切块；`node:sqlite` 等原样留作外部 | 试打，看产物是不是一个文件，跑现有的冒烟 | 3.2 |
-| F2 | 打包后的服务在 Linux 上跑通：迁移、网页、worker、runner、小程序都找得到；可选原生模块缺了不报错 | 第 11.2 节的冒烟先手工跑一遍 | 4.1～4.3 |
-| F3 | rolldown 打包、不压缩时会不会去掉依赖文件头的许可证注释 | 打完 grep 几个已知的版权行 | 9.1 |
-| F4 | vite 8.3.8 的 `build.license` 产物的格式和位置 | 构建一次 | 3.2、9.1 |
-| F5 | Node 26.13.1 的 win-x64.zip 里有 LICENSE（调研时解开看过，159KB）、npm 的布局和 `defaultNpmCommand` 拼的路径一致 | 解开对照 S/effects/runtimes.ts:110 | 2.1 |
-| F6 | mono 的 `mcs` 能编托盘（`-target:winexe`，引用 `System.Windows.Forms`）和 odjob（`-target:exe`），PE 子系统分别是 2 和 3；exe 的引用表里只有 .NET Framework 的程序集，没有带进 mono 自己的东西；`TrayCore` 的测试在 mono 上能跑（装 mono 之前先问你） | 装好后编一次，用 `monodis --assemblyref` 看引用 | 3.2、3.3、9.1、11.3 |
-| F7 | 打包后的服务能不能从外面接假模型（fake-responses 当 OpenAI 兼容的供应商）跑场景 1 的干跑 | 试 | 11.2 |
-| F8 | wine 加 Inno 能编出安装程序，6.7.4 和 7.1.1 都试（装之前先问你） | 编一个最小的 .iss | 3.3、7.1、第 14 节第 5 题 |
-| F9 | SEA 的几条（第 14 节第 15 题） | `node --build-sea` | 1.1 |
-| F10 | 服务起的子进程（Codex 的假程序、runner）拿不到控制通道的管道 | `/proc/<pid>/fd` | 5.3、13 第 2 条 |
-| F11 | 每个直接调 `child_process` 的地方都带 `windowsHide`、不 `inherit`、Windows 上不 `detached`（adapter-claude/src/probe.ts:41 和 adapter-acp/src/probe.ts:45 的 `detached: group` 在 win32 上是 false；生产里探测走 `managedProbeSpawn`，S/app.ts:598、:606） | 读代码，加单测 | 4.4 |
-| F12 | Claude Agent SDK 的 `sdk.mjs` 里挑一个它独有、我们的代码里不会出现的特征串 | 在临时目录装一份钉住的版本，挑完写进构建脚本 | 9.2 |
-| F13 | 打包后的 `opendots-mcp.mjs` 经符号链接跑也能用；改动前的写法经符号链接跑会什么都不做、以 0 退出（证明这条改动有必要） | 两种都跑一次 | 3.2 |
+0 核对已做完（2026-11-21），F1～F13 都已核实，结论和证据见 [docs/spikes/m6-checks.md](./spikes/m6-checks.md)（F9 另见 [m6-sea.md](./spikes/m6-sea.md)），要改 spec 的地方已经落进正文（v0.4）。"结果"一列写结论和没做完的部分。
+
+| 号 | 事实 | 怎么验 | 影响哪节 | 结果 |
+| --- | --- | --- | --- | --- |
+| F1 | tsdown 0.23.7 能把 `server.mjs` 打成一个文件：动态 import（S/app.ts:1106、S/runtime/models.ts:17）内联、不切块；`node:sqlite` 等原样留作外部 | 试打，看产物是不是一个文件，跑现有的冒烟 | 2.1、3.2、9.1、13 第 3 条 | 已核实，见 docs/spikes/m6-checks.md。每入口一份配置加 `codeSplitting:false`；外部的是 Node 内置模块（有的不带 `node:` 前缀）和四个可选原生模块；`.ts` 的扫描规则要收窄 |
+| F2 | 打包后的服务在 Linux 上跑通：迁移、网页、worker、runner、小程序都找得到；可选原生模块缺了不报错 | 第 11.2 节的冒烟先手工跑一遍 | 3.2 第 4、6 步、4.1～4.3 | 已核实，见 docs/spikes/m6-checks.md。坏了 4 处（网页、worker、runner 入口、`import.meta.main`），迁移碰巧对，`.vite/` 会被静态服务给出去；打临时补丁后全部正常。没做完：没在打包的目录里跑 Claude 条目的检测（要装 SDK、配条目），runner 只单独用假 SDK 试过 |
+| F3 | rolldown 打包、不压缩时会不会去掉依赖文件头的许可证注释 | 打完 grep 几个已知的版权行 | 9.1 | 已核实，见 docs/spikes/m6-checks.md。会去掉普通注释里的版权头，只留 legal 注释、注解和 JSDoc |
+| F4 | vite 8.3.8 的 `build.license` 产物的格式和位置 | 构建一次 | 2.1、3.2、9.1 | 已核实，见 docs/spikes/m6-checks.md。输出目录里的 `.vite/license.md`，可以改成 JSON |
+| F5 | Node 26.13.1 的 win-x64.zip 里有 LICENSE（调研时解开看过，159KB）、npm 的布局和 `defaultNpmCommand` 拼的路径一致 | 解开对照 S/effects/runtimes.ts:110 | 2.1、3.2 第 2 步 | 已核实，见 docs/spikes/m6-checks.md。哈希和签名对，布局对得上，`node.json` 已写。没做完：release-keys 有没有只含在任 key 的 keyring（`gpg-only-active-keys/`）没看，用的是全量的 `gpg/pubring.kbx` |
+| F6 | mono 的 `mcs` 能编托盘（`-target:winexe`，引用 `System.Windows.Forms`）和 odjob（`-target:exe`），PE 子系统分别是 2 和 3；exe 的引用表里只有 .NET Framework 的程序集，没有带进 mono 自己的东西；`TrayCore` 的测试在 mono 上能跑（装 mono 之前先问你） | 装好后编一次，用 `monodis --assemblyref` 看引用 | 3.2、3.3、5.1、5.3、9.1、11.3 | 已核实，见 docs/spikes/m6-checks.md 第二部分。都成立，但必须带 `-sdk:4.8`；样品 `TrayCore` 测试 16 个用例全过；wine 下实跑过托盘。没做完：改了 `CrashLimit`、`RestartDelayMs` 的两份变异体测试抓不抓得住，没留下结果；在 Windows 的 .NET Framework 4.8 上跑是 W4 |
+| F7 | 打包后的服务能不能从外面接假模型（fake-responses 当 OpenAI 兼容的供应商）跑场景 1 的干跑 | 试 | 11.2、第 14 节第 18 题 | 已核实，见 docs/spikes/m6-checks.md。假模型能接（`openai/gpt-5` 加 `baseUrl` 加 `OPENAI_API_KEY`），断网也一样。没做完：只跑到"派 Agent"，"检查点提交 → 交回"没跑，缺独立的假 app-server（第 18 题） |
+| F8 | wine 加 Inno 能编出安装程序，6.7.4 和 7.1.1 都试（装之前先问你） | 编一个最小的 .iss | 3.3、7.1、第 14 节第 5 题 | 已核实，见 docs/spikes/m6-checks.md 第二部分。7.1.1 在只有 64 位的 wine 9.0 上能编，用它；6.7.4 要 32 位 wine，只在 docker 里编成过。没做完：编出来的安装程序装上以后注册表写到哪里没留下结果，留到 W 系列（W9）；7.1.1 的 `.issig` 没验签 |
+| F9 | SEA 的几条（第 14 节第 15 题） | `node --build-sea` | 1.1 | 已核实，见 docs/spikes/m6-checks.md 和 m6-sea.md。D-115 不变，不用 SEA。没做完：交叉生成的 Windows SEA 没在 Windows 上跑；`useVfs` 下的网页静态服务、`useSnapshot`、`useCodeCache` 没试；签名失效只按文档写（这台机器没有 `osslsigncode`） |
+| F10 | 服务起的子进程（Codex 的假程序、runner）拿不到控制通道的管道 | `/proc/<pid>/fd` | 4.4、5.2、5.3、13 第 2 条 | 已核实，见 docs/spikes/m6-checks.md。Linux 上实测成立，Windows 上按源码对三路标准句柄成立，所以控制通道只用三路标准句柄。没做完：Windows 部分只读了源码，W3 的实机核对照旧 |
+| F11 | 每个直接调 `child_process` 的地方都带 `windowsHide`、不 `inherit`、Windows 上不 `detached`（adapter-claude/src/probe.ts:41 和 adapter-acp/src/probe.ts:45 的 `detached: group` 在 win32 上是 false；生产里探测走 `managedProbeSpawn`，S/app.ts:598、:606） | 读代码，加单测 | 4.4、5.2 | 已核实，见 docs/spikes/m6-checks.md。成立，但 Codex 的检测不经进程管理器（5.2，B 块接上）；`S/git/test-helpers.ts` 在 `src/` 里、没带 `windowsHide`，只有测试用（4.4 的放行规则） |
+| F12 | Claude Agent SDK 的 `sdk.mjs` 里挑一个它独有、我们的代码里不会出现的特征串 | 在临时目录装一份钉住的版本，挑完写进构建脚本 | 9.2 | 已核实，见 docs/spikes/m6-checks.md。`Query closed before response received`、`CLAUDE_AGENT_SDK_VERSION`。没做完：只看了 `sdk.mjs`、`core.mjs`，SDK 的平台包（`claude-agent-sdk-<平台>-<架构>`）没取、没挑它的特征（按模块清单那条已经能挡住）；还没写进构建脚本，归 A 块 |
+| F13 | 打包后的 `opendots-mcp.mjs` 经符号链接跑也能用；改动前的写法经符号链接跑会什么都不做、以 0 退出（证明这条改动有必要） | 两种都跑一次 | 3.2、4.1、11.2 | 已核实，见 docs/spikes/m6-checks.md。两条都成立；另外发现照现在的源码打包、直接跑时同一件事做两遍，`mcp-shim.ts` 末尾的判断要删（3.2 第 3 步） |
 
 ### 15.2 要你的 Windows 机器、要你同意的
 
@@ -774,13 +845,13 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 | --- | --- | --- | --- |
 | W1 | 托盘用 `CreateNoWindow` 起 node 后，派 Agent、跑检查、git、odjob 现编都不闪窗 | 第 11.5 节第 2 步 | 4.4 |
 | W2 | 注销、关机时的实际顺序：预期 node 收不到任何通知、被直接结束（第 4.5 节）；托盘收到 `SessionEnding` 时 node 还在不在，4 秒内能关多少；被强杀后下次启动对账正常 | 注销一次，看服务和托盘的日志 | 4.5、5.2 |
-| W3 | Node 启动时把继承来的 stdio 句柄设成不可继承（`uv_disable_stdio_inheritance`），Agent 进程里没有托盘管道的句柄 | Process Explorer 看 Agent 进程的句柄；或在 Agent 里试写那个句柄值 | 5.3、13 第 2 条 |
-| W4 | mono 编的 `OpenDots.exe`、`odjob.exe` 在 .NET Framework 4.8 上正常（WinForms、Job 对象），托盘不弹控制台、odjob 的握手照旧 | 装一遍 | 3.3 |
+| W3 | Node 启动时把继承来的 stdio 句柄设成不可继承（`uv_disable_stdio_inheritance`），Agent 进程里没有托盘管道的句柄（Linux 上实测、Windows 上按源码已核实，F10；这里是实机核对） | Process Explorer 看 Agent 进程的句柄；或在 Agent 里试写那个句柄值 | 5.3、13 第 2 条 |
+| W4 | mono 编的 `OpenDots.exe`、`odjob.exe`（带 `-sdk:4.8`，F6）在 .NET Framework 4.8 上正常（WinForms、Job 对象），托盘不弹控制台、odjob 的握手照旧 | 装一遍 | 3.3 |
 | W5 | .NET Framework 4.8 上 `NotifyIcon.Text` 的长度上限（63 还是 127）、气泡在 Win10、Win11 上的样子、点击事件 | 看 | 5.5、5.8 |
 | W6 | Run 键加 `StartupApproved` 和任务管理器"启动应用"的联动：显示的名字和发布者、关掉后的字节、`reenable` 以后任务管理器显示启用 | 手动开关几次 | 6.1、6.2 |
 | W7 | npm 装的 Codex 在 Windows 上的布局（`codex.cmd`、原生 `codex.exe` 在哪） | 看你机器上的 | 第 14 节第 14 题 |
 | W8 | 智能应用控制开着时，没签名的 `OpenDots.exe`、`odjob.exe` 会不会被拦（由 node 用 `CreateProcess` 起的那个也算） | 你的机器开着才验得了；关着就照文档写 | 8 |
-| W9 | Inno 的 `PrepareToInstall` 按路径前缀找进程（目录名带 `[`、`'` 也对）、分出 MCP 桥不杀、正在跑的 `node.exe` 能改名、`--quit` 的等待、升级后 `postinstall nowait` 拉起托盘、托盘清掉 `node.exe.old-*`、卸载删掉两个注册表值 | 第 11.5 节第 7、8 步 | 7.2、7.4、第 14 节第 16 题 |
+| W9 | Inno 的 `PrepareToInstall` 按路径前缀找进程（目录名带 `[`、`'` 也对）、分出 MCP 桥不杀、正在跑的 `node.exe` 能改名、`--quit` 的等待、升级后 `postinstall nowait` 拉起托盘、托盘清掉 `node.exe.old-*`、卸载删掉两个注册表值；装上以后卸载项写在 HKCU（`<AppId>_is1`），HKLM 下没有（F8 在 wine 里没留下结果，留到这里） | 第 11.5 节第 7、8 步 | 7.2、7.4、第 14 节第 16 题 |
 | W10 | 中文、带空格的用户名下：安装、npm 装 Claude SDK（`--ignore-scripts`）、Run 值、`opendots-mcp` 命令都能用；协议上的中文（`hello` 的 `exePath`、`fatal.message`、`notify`）不乱码；用小写盘符的路径手打一次 `opendots-mcp pair` 也能用 | 临时账户（先问你） | 3.2、5.3、6.1、7.1 |
 | W11 | Win11 上新图标收在"^"里，第一次启动的气泡能看到 | 看 | 5.5 |
 | W12 | 场景 1 用真 Codex 和最便宜的模型跑通（**调模型，先问你**） | 第 11.5 节第 9 步 | handoff 3.10 验收 |
