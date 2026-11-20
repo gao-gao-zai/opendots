@@ -744,6 +744,13 @@ export const CommandBody = z.discriminatedUnion("type", [
    * （比如里程碑 5 时领的令牌），不知道你加的命令是不是这次的。commandId 由平台按上次的记录拼，同一次变化重复提交只算一次。
    */
   cmd("install.moved", z.object({ previous: InstallLocation.nullable(), current: InstallLocation })),
+  // ---- 登录时自启改了指向（m6-spec 6.5），平台内部 ----
+  /**
+   * 服务启动时（不是 --autostart 启动、hello 不带 firstRun）查到自启指向一个已经不在的 exe（moved），请托盘 repoint 到这一份、
+   * 做成了以后提交，收件箱发一条通知"自启已改成指向 <新路径>"（托盘另弹一条气泡）。from 是原来指向的 exe，to 是这一份的 exe。
+   * commandId 每次改指向都不一样（改完状态就不是 moved 了，不会重复提交）。
+   */
+  cmd("autostart.repointed", z.object({ from: S, to: S })),
   // ---- 全局暂停（m6-spec 4.7）：只有你能发（网页会话、托盘），外部程序令牌不能（HTTP 回 403，决策函数也不认） ----
   /**
    * 暂停所有工作：一个决策函数一次提交（没暂停的 Dot 设成 platform 暂停、正在跑的 Agent 打断、正在跑的信息搜集停下、记标记）。

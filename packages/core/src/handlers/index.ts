@@ -3,6 +3,7 @@
 import type { HandlerMap } from "../decide.ts";
 import { agentHandlers } from "./agent.ts";
 import { apiTokenHandlers } from "./api-token.ts";
+import { autostartHandlers } from "./autostart.ts";
 import { budgetHandlers } from "./budget.ts";
 import { compactionHandlers } from "./compaction.ts";
 import { dataDirHandlers } from "./data-dir.ts";
@@ -59,4 +60,6 @@ export const HANDLERS: HandlerMap = {
   ...platformHandlers,
   // 里程碑 6 B 块（m6-spec 4.9 第 2 点）：换了安装位置的提醒。
   ...installHandlers,
+  // 里程碑 6 E 块（m6-spec 6.5）：免安装版挪了位置，自启改成指向这一份的提醒。
+  ...autostartHandlers,
 };

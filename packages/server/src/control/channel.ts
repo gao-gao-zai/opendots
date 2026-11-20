@@ -13,7 +13,8 @@
 //   托盘没发 hello 就发别的，照常处理（hello 不是前提，只用来核对版本）。
 // - stdin 读到结束、stdin 出错、stdout 没了（EPIPE）：调 onEnd 的回调一次（main.ts 照"托盘没了"正常关闭，bye 的 reason 是 eof）。
 // - 分发可以扩展：on(t, handler) 挂上（同一种类型后挂的替换先挂的）。这里挂 shutdown（main.ts）；control/handlers.ts 挂
-//   open、pause、resume；C3 块挂 open（替换）、pairing、pair.answer；E 块挂 autostart.facts、autostart.done。没人挂的类型记日志后忽略。
+//   open、pause、resume；C3 块挂 open（替换）、pairing、pair.answer、autostart.facts、autostart.done；E 块挂 autostart.set，
+//   再用 onHello 接托盘的 hello（firstRun、launchedBy）。没人挂的类型记日志后忽略。
 import type { Readable } from "node:stream";
 import { CONTROL_MAX_LINE_BYTES, CONTROL_PROTOCOL_VERSION, decodeTrayLine, type ServiceMessage, type TrayMessageOf, type TrayMessageType } from "@opendots/contracts";
 import type { EarlyControl } from "./early.ts";
@@ -48,6 +49,7 @@ export class ControlChannel {
   private readonly log: () => ControlLog;
   private readonly handlers = new Map<HandledTrayType, TrayHandler<HandledTrayType>>();
   private readonly endFns: ((cause: ControlEndCause) => void)[] = [];
+  private readonly helloFns: ((hello: TrayHello) => void)[] = [];
   private ended: ControlEndCause | null = null;
   private hello: TrayHello | null = null;
   private versionMismatch = false;
@@ -74,6 +76,15 @@ export class ControlChannel {
   onEnd(fn: (cause: ControlEndCause) => void): void {
     if (this.ended) fn(this.ended);
     else this.endFns.push(fn);
+  }
+
+  /**
+   * 收到托盘的 hello（协议版本对得上）时调用（E 块：firstRun、launchedBy，第 6.4、6.5 节）。已经收到过就马上调用。
+   * 版本不一致的 hello 不调（之后只认 shutdown）。
+   */
+  onHello(fn: (hello: TrayHello) => void): void {
+    if (this.hello && !this.versionMismatch) fn(this.hello);
+    else this.helloFns.push(fn);
   }
 
   /** 托盘的 hello（没收到为 null）：trayVersion、exePath、launchedBy。 */
@@ -185,7 +196,14 @@ export class ControlChannel {
         this.versionMismatch = true;
         this.log().error("控制通道：托盘和服务的协议版本不一致，之后只认关闭请求", { tray: m.v, service: CONTROL_PROTOCOL_VERSION, trayVersion: m.trayVersion });
       } else {
-        this.log().info("托盘连上了", { trayVersion: m.trayVersion, launchedBy: m.launchedBy });
+        this.log().info("托盘连上了", { trayVersion: m.trayVersion, launchedBy: m.launchedBy, ...(m.firstRun ? { firstRun: m.firstRun } : {}) });
+        for (const fn of this.helloFns.splice(0)) {
+          try {
+            fn(m);
+          } catch (e) {
+            this.log().error("控制通道：处理托盘的 hello 出错", { error: e instanceof Error ? e.message : String(e) });
+          }
+        }
       }
       return;
     }
