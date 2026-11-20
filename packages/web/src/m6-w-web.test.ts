@@ -393,7 +393,7 @@ describe("全局暂停：横幅和常规页的按钮（第 4.7 节、10.2）", (
     const running = ssr((q) => q.setQueryData(qk.system(), system()))(createElement(PlatformPauseSection));
     expect(running).toContain("<h2>全局暂停</h2>");
     expect(pauseText.before).toBe(
-      "暂停后：正在跑的 Agent 这一轮会被打断（会话留着），正在跑的信息搜集会停下；继续以后它们不会自己接着跑，由 Dot 处理汇报时决定。Dot 不处理消息，排队的 Agent 和信息搜集不启动。Codex、dsh 已经在跑的命令会跑完，可能还在改文件。",
+      "暂停后：正在跑的 Agent 这一轮会被打断（会话留着），正在跑的信息搜集会停下；继续以后它们不会自己接着跑：Dot 派的由 Dot 处理汇报时决定，你直接建的要你再发消息。Dot 不处理消息，排队的 Agent 和信息搜集不启动。Codex、dsh 已经在跑的命令会跑完，可能还在改文件。",
     );
     expect(running).toContain(pauseText.before);
     expect(pauseText.stopHint).toBe("要马上停下这些命令，到 Agent 页对它点“停止”：会结束它的进程，这一轮做到一半的也停下。");
