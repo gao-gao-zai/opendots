@@ -490,6 +490,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - 服务发 `autostart.query`，托盘回 `autostart.facts {runValue, approved, selfCommand, targetExists}`：Run 里 `OpenDots` 的原文（没有为 null）、`StartupApproved\Run` 里同名值的十六进制（没有为 null）、按自己位置拼出的命令、Run 里那个 exe 在不在。
 - `targetExists` 只在确定不在时报 `false`，也就是本地盘符路径、文件不存在。查不了的一律报 `true`，宁可判成 `other_copy` 什么都不动、给你按钮（v0.6 补）：网络共享（`\\server\...`、`\\?\UNC\...`）、`\\.\...`、网络盘，不该为一个注册表值去连网络，也不能在界面线程上卡住。`\\?\C:\...` 去掉前缀按本地路径查。
+- 判断的细处（v0.6 按 E 块补）：Run 里是同一个 exe、参数不一样的（没有 `--autostart`、多了参数），算 `other_copy` 并说明，点"改成这一份"改正；Run 的值看不懂的当成指向别的 exe；值里的环境变量不展开。`StartupApproved` 认不出的值（不是 02、06、03 开头，又不全是 0）按 `disabled_by_you` 算并写明：程序从不自己写它，认不出时给你"重新打开"，比当成开着稳妥。
 - 托盘读注册表出错时不回 `autostart.facts`，服务等 2 秒超时后当 `unsupported`，原因只在 tray.log 里。读不了 HKCU 的 Run 几乎不会发生，照实写。
 - `StartupApproved\Run` 的值是 12 字节：第一个 DWORD 是 02 或 06 表示启用，03 表示被你在任务管理器里关了，后 8 字节是关掉的时间；Run 里有、这里没有的算启用（[windowsir](http://windowsir.blogspot.com/2022/07/startupapprovedrun-pt-ii.html)）。全 0 也算启用（Electron 的认法，[browser_win.cc](https://github.com/electron/electron/blob/46980d7cb59add473650deabf13e0326ee2d2070/shell/browser/browser_win.cc#L226-L247)）。
 
@@ -521,8 +522,8 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - **安装版：** 安装程序有一个勾选框"登录时启动 OpenDots"，默认勾上（D-84 写的就是登录时自启）。只在第一次安装时出现，升级时不出现、不改你的设置。
 - 勾选框不由安装程序直接写注册表，改成在 `{app}\first-run.json` 里记 `{autostart: true | false}`，托盘第一次启动时照它处理，然后删掉这个文件。理由：以管理员身份运行安装程序时，HKCU 可能写进管理员自己的配置（[Inno 论坛](https://groups.google.com/g/innosetup/c/k5vbQ6PRi3g)）；托盘总是以你的身份跑。
-  - `autostart: true`：照 6.2 的 `enable` 写。
-  - `autostart: false`：Run 里没有、或者指向另一份还在的 OpenDots（`other_copy`），不动；指向一个已经不存在的 exe（`moved`，多半是你删掉的压缩包版留下的），照 `disable` 删掉这个坏掉的值，不按 6.5 改指向这一份。你在安装时没勾，就不替你打开。
+  - `autostart: true`：照 6.2 的 `enable` 写。v0.6 按 E 块写细：`off` 用 `enable`；`other_copy`、`moved` 用 `repoint`，不用 `enable`（`enable` 会删掉 `StartupApproved`，等于替你打开你在任务管理器里关掉的那一项）；`on`、`disabled_by_you` 不动。
+  - `autostart: false`：Run 里没有、或者指向另一份还在的 OpenDots（`other_copy`），不动；指向一个已经不存在的 exe（`moved`，多半是你删掉的压缩包版留下的），照 `disable` 删掉这个坏掉的值，不按 6.5 改指向这一份。你在安装时没勾，就不替你打开。Run 已经指向这一份（`on`）的，照 `disable` 关掉（v0.6 按 E 块补）。
   - **怎么交接（v0.5 补）：**
     - **托盘：** 不是 `--autostart` 启动时，读 exe 同目录下的 `first-run.json`，读完先删。删不掉、内容不对时记 tray.log，这次不带，宁可不设，也不能每次启动都重放。删掉以后，把值放进每一代服务的 `hello.firstRun`，直到收到这一代服务的第一条 `autostart.status` 为止，第一代服务刚起来就崩了也不会丢。
     - **服务（E 块）：** 收到带 `firstRun` 的 hello，先 query，再照上面两条选动作、apply，然后推 `autostart.status`。这时不走 6.5 的 `moved` 改指向。`--autostart` 启动时托盘不读这个文件，留给下一次非自启的启动。
@@ -534,7 +535,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 托盘不是以 `--autostart` 启动时（`--autostart` 时不写 Run 键，6.1）查一次状态：
 
 - `on`、`off`、`disabled_by_you`：不动。
-- `moved`：当作你把解压目录挪了位置，`repoint` 到这一份，网页和托盘提示一次"自启已改成指向 <新路径>"。挪走以后的第一次登录不会自启，没法补救，网页上写明。安装版第一次启动时先照 `first-run.json` 处理（6.4），不走这一条。
+- `moved`：当作你把解压目录挪了位置，`repoint` 到这一份，网页和托盘提示一次"自启已改成指向 <新路径>"（v0.6：网页的提示是收件箱里的一条通知，要开了库才能提交，所以这一步等进入 `open` 才做；锁着时只查、不改）。挪走以后的第一次登录不会自启，没法补救，网页上写明。安装版第一次启动时先照 `first-run.json` 处理（6.4），不走这一条。
 - `other_copy`：两份并存，不动，网页显示"自启指向另一份"和按钮。
 - 只认值名 `OpenDots`。Run 里另有你自己建的指向 OpenDots 的值，不管。
 - **删掉压缩包版：** 压缩包版没有卸载程序，你删掉解压目录后，Run 里的 `OpenDots` 值还在，指向一个不存在的 exe，任务管理器的"启动应用"里一直留着一条坏掉的项。照实处理：网页"启动和托盘"一节在压缩包版里写明"删掉这个文件夹之前，先在这里或托盘菜单里关掉'登录时启动'"；忘了关的话，在任务管理器里关掉那一项，或者装上安装版（6.4 会删掉它，或者你勾了自启就改成指向安装版），或者再起任何一份压缩包版（照上面的 `moved` 改指向它）。不另加"移除这一份"的菜单项：关掉"登录时启动"就是这个动作。
