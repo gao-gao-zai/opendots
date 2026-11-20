@@ -86,7 +86,7 @@ Dot.model: ModelRef | null // 改成可空
 
 | 字段 | 说明 |
 | --- | --- |
-| `brain` | 会话开始时大脑的快照。会话内不变；大脑改了就接替 |
+| `brain` | 会话开始时大脑的快照。会话内不变；大脑改了就接替（实现注：只改窗口覆盖不接替时，窗口这一项跟着改，见第 2.11 节的实现注） |
 | `nativeThreadId` | Codex 的线程编号，或 Claude 的会话编号 |
 | `nativeThreadPending` | true：已经发出开线程的请求，还没确认（M4 的教训）。见下 |
 | `contextWindow` | 对方最近上报的窗口 |
@@ -265,7 +265,9 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 
 - **实际上限** = min(窗口, 对方自动压缩的阈值)。窗口优先用 `brain.contextWindow`，否则用对方上报的。
 - **触发点** = min(`usage.warnAbsoluteTokens`, floor(实际上限 × `usage.warnFraction`))，默认就是 min(15 万, 0.8 × 实际上限)（D-143 第 2 点）。**硬线** = 实际上限 × `usage.hardFraction`。
-- 实现注（验收后补）：只改窗口覆盖不接替（第 2.1 节），会话里的 `brain` 快照不跟着变，所以窗口覆盖一律看 Dot 现在的 `brain.contextWindow`（core 的 `windowOverrideOf`；要接替的旧会话还在存记忆、做摘要，照快照）：触发点、硬线马上按它算，驱动每次开会话、恢复时 `open` 带的 `contextWindow` 也是它。会话开着时改了覆盖：Codex 的驱动会下发它（能力 `appliesContextWindow` 为 true：换算成线程配置的 `model_auto_compact_token_limit`，只在开线程、恢复时下发），运行时不在一轮中途动进程，等下一轮要开始、没有在途的批和工具时先关掉进程，再照新的覆盖 `thread/resume` 同一个线程，和空闲停进程以后恢复一样（开发者指令、工具集、线程都不变，前缀照样只追加）。Claude 的驱动不下发（`appliesContextWindow` 为 false：CLI 用自己的窗口和默认阈值，第 4.3 节不传改阈值的变量），不重开，覆盖只影响 OpenDots 的触发点和硬线。
+- 实现注（验收后补，审查后改）：只改窗口覆盖不接替（第 2.1 节），覆盖对这个会话马上生效：`dot.update` 把它记进会话的 `brain` 快照（模型、强度这些不变），快照一直是"这个会话实际按什么跑"；core 的 `windowOverrideOf` 不用接替时看 Dot 现在的 `brain.contextWindow`，要接替的旧会话还在存记忆、做摘要时照快照，也就是它一直在用的覆盖（先只改窗口、再换模型或强度，旧会话不会退回会话开始时的覆盖；审查 W2）。会话已经在接替里时再改窗口，是给新大脑的，旧会话的快照不动。触发点、硬线马上按新覆盖算，驱动每次开会话、恢复时 `open` 带的 `contextWindow` 也是它。会话开着时改了覆盖：Codex 的驱动会下发它（能力 `appliesContextWindow` 为 true：换算成线程配置的 `model_auto_compact_token_limit` = floor(覆盖 × `dotBrain.codexAutoCompactFraction`)，只在开线程、恢复时下发），运行时不在一轮中途动进程，等下一轮要开始、没有在途的批和工具时先关掉进程，再照新的覆盖 `thread/resume` 同一个线程，和空闲停进程以后恢复一样（开发者指令、工具集、线程都不变，前缀照样只追加）。Claude 的驱动不下发（`appliesContextWindow` 为 false：CLI 用自己的窗口和默认阈值，第 4.3 节不传改阈值的变量），不重开，覆盖只影响 OpenDots 的触发点和硬线。
+  - Codex 会话记的 `autoCompactLimit` 是下发的阈值，跟着覆盖走：`dot.update` 改覆盖时一起改成新覆盖换算的，去掉覆盖时清空（恢复以后驱动照你的 `config.toml` 报：写了窗口按它换算，写了阈值用它，都没写为 null，Codex 用自己的默认）。重开之前旧进程报的阈值是旧覆盖换算的，运行时不把它记回会话；驱动 `open` 报的窗口是 Codex 自己的（`config.toml` 的 `model_context_window`，没写为 null），不是覆盖。不这样的话，旧覆盖换算的阈值会一直留在 min() 里：去掉覆盖以后触发点永远按旧的算；一轮中途调大覆盖，这一轮结束时按旧阈值紧急压缩、跳过存记忆（审查 F1、F2）。读接口的上限（`GET /dots/:id/brain` 的 `limits`）和运行时判断压缩用的是同一份会话记录，不用开着的进程报的。
+  - 一轮结束时、以及要照新覆盖重开之前（覆盖调小到现在的读数以下，审查 W3），真实读数到了新的触发点就先在开着的进程上压缩：它的阈值还是旧的，存记忆那一轮不会让它先压缩，压完再重开；不然重开时下发的阈值比现在的上下文还小，Codex 在下一轮开头自己压缩，不存记忆。开着的进程还是按旧覆盖开的时候，硬线（要不要跳过存记忆）按 min(新覆盖, 它实际的阈值) 算。进程已经停了的（空闲停进程、重启）不在这里压缩：恢复时就按新覆盖下发，越线时 Codex 在下一轮开头自己压缩，照第一层兜底记。
 - **每条读数分四类：**
 
 | 类别 | 是什么 | 怎么用 |
@@ -481,6 +483,7 @@ config.mcp_servers.opendots_dot = {
 - **特性开关：** `config.features.<名字> = false`，共 26 个：`apply_patch_freeform`、`code_mode`、`code_mode_only`、`code_mode_only_strict_3p_tools`、`code_mode_tool_search`、`current_time_reminder`、`default_mode_request_user_input`、`deferred_executor`、`executor_capability_discovery_v2`、`goals`、`js_repl`、`mcp_2026_07_28`、`memories`、`multi_agent`、`multi_agent_v2`、`non_prefixed_mcp_tool_names`、`plugins`、`request_permissions_tool`、`send_message_to_user_async`、`shell_tool`、`sleep_tool`、`token_budget`、`tool_search`、`unified_exec`、`view_image`、`web_search_request`。另加 `config.features.mentions_v2 = true`（关掉它 MCP 工具也没了）、`config.web_search = "disabled"`、`config.tools.experimental_request_user_input.enabled = false`。
   - 原来的 `config.tools.update_plan = false` 去掉：它让 `thread/start` 失败（类型不对），而且本来就没有 update_plan 工具。`config.tools.web_search = false` 去掉：不起作用，要用顶层的 `web_search = "disabled"`。
   - 不认识的键 Codex 不报错，忽略后推一条 `configWarning`。驱动看到就记进日志；键不生效时多出来的工具，由下面的 `dotToolCheck` 抓请求看出来。
+  - 实现注（验收干跑后补）：`web_search_request` 不再下发，关掉的特性现在是 25 个（D-310 的锁定配置里少了这一项，别的不变）。它在 0.169.0 上已经废弃，下发 `false` 会让 `thread/start` 推一条 `deprecationNotice`（验收干跑第 1 项看到的配置警告）；web search 工具由顶层的 `web_search = "disabled"` 关。离线用真 codex 0.169.0（断网）核对过：不下发它以后没有 `deprecationNotice`；`codex debug models --bundled` 列出的 12 个模型，产品的 `dotToolCheck` 都通过，只剩 Dot 的工具和 3 个 MCP 资源工具；你在 `config.toml` 里写了 `[features] web_search_request = true` 或者 `web_search = "live"`，也不会多出 web search。所以它进了"已知不加工具"的名单（下面说的 188 个加上它，189 个），你开着它照样能开线程。
 - **模型目录：** 每个 Dot 线程下发 `config.model_catalog_json = <文件>`。文件由 OpenDots 在条目探测时用 `codex debug models --bundled` 的输出生成（离线能跑，不调模型）：每个模型去掉 `tool_mode`、`multi_agent_version`、`apply_patch_tool_type`、`web_search_tool_type`，`experimental_supported_tools` 清空，`shell_type` 设 `"disabled"`，`supports_search_tool` 设 false。存成 `<数据目录>/dots/codex-catalog/<Codex 版本>.json`（0600），Codex 版本变了重新生成。
   - 两样都下发以后，离线核对的 10 个模型（目录里 9 个加一个目录外的）都只剩 Dot 的工具和 3 个 MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）。这 3 个只要挂了 MCP 服务就有，关不掉；它们只能读 MCP 服务的资源，Dot 的 MCP 服务不提供资源，你配的服务都按第 3.5 节关掉了，`dotToolCheck` 放行它们。
   - 代价：这个线程的模型元数据（上下文窗口、截断策略、内置提示词）来自 OpenDots 生成的文件，不是 Codex 当时的最新信息。内置提示词 6.x、5.6 不变，gpt-5.5 少了 160 字的 apply_patch 说明。Dot 用的模型不在文件里时 Codex 用兜底元数据并推警告，工具同样只剩 3 个。用 ChatGPT 登录时后端下发的模型信息会不会盖过这份文件，离线看不到，真实验收看（V44）。
@@ -547,6 +550,7 @@ config.mcp_servers.opendots_dot = {
 - **主动压缩：** `thread/compact/start`，不带要求。等 `item/completed`（contextCompaction）和这一轮的 `turn/completed`；`thread/compacted` 已弃用，不等它。
 - **补发（`reseedVia: next_input`）：** 下一次 `turn/start` 的输入第一项是平台信封里的"压缩后上下文"：现生成的完整状态板、记忆索引、用户档案，后面跟 pending 的投递。没有 pending 投递就不开轮次，等下一批来再一起发：模型在这之前什么都看不到，效果等于立刻补发。补发的状态板快照写进 `DotMessage.board`。压缩后的前缀 = 内置指令 + `developerInstructions` + Codex 的压缩结果 + 这一条，之后照常追加。
 - **Codex 在一轮中自己压缩**（第一层）：等 `item/completed` 后立刻插话补发。插话被拒（not_steerable、no_active_turn）就放进下一轮输入第一项。V4 实测：一轮中的压缩在工具结果之后、下一次采样之前，压缩期间和刚结束时插话都被接受，作为 userMessage 进下一次请求；轮次之间越过阈值时，压缩在下一轮开头做（`turn/started` 之后先 contextCompaction，再是这一轮的输入），这时补发跟在这一轮输入后面，用插话送（0 核对修订，见 m5-checks V4）。
+  - 实现注（验收干跑后补）：同一轮里插话补发最多一次。Codex 压缩时保留用户消息（离线用真 codex 0.169.0 核对过），上一次插话补发的内容还在它的上下文里；压缩后仍在它自己的阈值之上时（干跑第 5 项把窗口覆盖改得只比当时的上下文大一点，里面还有一大段用户消息），每次插话都让它采样完马上又压缩，平台再补发，一直循环到失控保护（`runaway_model_requests`）暂停 Dot，接着改模型发起的接替也停在 summarizing（干跑第 6、7 项）。所以这一轮里再压缩，只记 by=brain 的压缩、更新 `reseedPending`，补发留到下一轮输入的第一项；输入里已经带了补发的那一轮，再压缩也不插话。
 - **一次性摘要（第二层）：** 在同一个 app-server 里开一个临时线程：`ephemeral: true`、不挂 OpenDots 的 MCP、你配的 MCP 服务照第 3.5 节全部关掉、第 3.3 节的工具全关（含模型目录）、第 3.2 节的只读权限配置、`approvalPolicy: "untrusted"`（0 核对修订，见 m5-checks V51），`developerInstructions` 是 `SUMMARIZATION_SYSTEM_PROMPT`。开线程后照第 3.4 节自检（第 2 项改成"所有 MCP 服务都是 disabled"，0 核对修订，见 m5-checks V6），不过就不发提示词，改用平台的现状说明（第 2.12 节）。它的输入是 `serializeConversation` 的输出，里面有 Agent 汇报和外部内容，可能夹带指令，所以和正式线程一样锁。一轮结束取 `agentMessage` 的文字，然后 `thread/unsubscribe`。V12 实测：临时线程和普通线程在同一个 app-server 里能并存；它不写 rollout、不进 `thread/list`，只在 `CODEX_HOME/shell_snapshots/` 留一个 shell 环境快照，不含对话内容（0 核对修订，见 m5-checks V12）。
   - 恢复失败（线程或 rollout 丢了）时没有开着的 app-server：驱动起一个短命的（带 `--disable plugins`），照开线程前那一套读生效配置、查特性、按模型核对自带工具、对指纹（第 3.3 节；勾了退路、核对出多了自带工具的照样做），再开上面的临时线程、自检、做摘要，做完结束进程。起进程、核对加摘要一共不超过 `dotBrain.summaryTimeoutSec`。核对、自检不过就不发提示词，改用平台的现状说明（A 块收尾修订，场景 114d）。
 - **上下文超长的失败**：`codexErrorInfo` 是 `contextWindowExceeded`（流里的 `response.failed` 和 HTTP 400 都是，`willRetry: false`），映射成 `errorKind: "context"`（0 核对修订，见 m5-checks V10）。

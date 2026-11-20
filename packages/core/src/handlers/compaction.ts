@@ -322,8 +322,9 @@ export const compactionHandlers: H = {
 
 /**
  * 这个会话算上限用的手动覆盖窗口（m5-spec 2.11）：Dot 现在的大脑和会话的大脑快照只差窗口覆盖、退路的勾选（不用接替，2.1）时，
- * 用 Dot 现在的 brain.contextWindow：你改了马上算数，不等下一次接替。要接替的（换了种类、条目、模型、强度，旧会话还在存记忆、
- * 做摘要）照会话快照里的。dotBrain 为 null（Dot 不在了）也用快照。
+ * 用 Dot 现在的 brain.contextWindow：你改了马上算数，不等下一次接替（dot.update 也把它记进快照，syncSessionWindow）。
+ * 要接替的（换了种类、条目、模型、强度，旧会话还在存记忆、做摘要）照会话快照里的：快照里是旧会话一直在用的覆盖。
+ * dotBrain 为 null（Dot 不在了）也用快照。
  */
 export function windowOverrideOf(sessionBrain: DotBrain, dotBrain: DotBrain | null): number | null {
   const brain = dotBrain && !brainNeedsHandover(sessionBrain, dotBrain) ? dotBrain : sessionBrain;

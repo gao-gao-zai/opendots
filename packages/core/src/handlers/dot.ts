@@ -122,6 +122,25 @@ export function brainNeedsHandover(a: DotBrain, b: DotBrain): boolean {
   return a.runtimeId !== b.runtimeId || a.model !== b.model || a.effort !== b.effort;
 }
 
+/**
+ * 只改窗口覆盖不接替（m5-spec 2.1、2.11 实现注）：覆盖对这个会话马上生效，会话的大脑快照记下它，快照一直是"这个会话实际按什么跑"。
+ * 之后再做要接替的改动时，旧会话存记忆、做摘要照快照，还是它一直在用的覆盖，不会退回会话开始时的（审查 W2）。
+ * 会话还在接替里（快照和新大脑要接替）的不动：新的覆盖是给新大脑的。
+ * Codex 把覆盖换算成线程配置的自动压缩阈值 floor(覆盖 × codexAutoCompactFraction)（第 3.2 节，驱动只在开线程、恢复时下发）：
+ * 会话记的阈值同时改成新覆盖换算的，去掉覆盖时清空（恢复以后驱动照你的 config.toml 报）。下一轮开始前运行时一定照新覆盖重开，
+ * 所以触发点、硬线马上按新的算；不改的话，旧覆盖换算的阈值会一直留在 min() 里（审查 F1、F2）。
+ */
+function syncSessionWindow(d: Draft, session: DotSession, brain: DotBrain): void {
+  const s = session.brain;
+  if (s.kind === "api" || brain.kind === "api" || brainNeedsHandover(s, brain) || s.contextWindow === brain.contextWindow) return;
+  const next: DotSession = { ...session, brain: { ...s, contextWindow: brain.contextWindow } };
+  if (s.kind === "codex") {
+    const fraction = d.settings().dotBrain.codexAutoCompactFraction;
+    next.autoCompactLimit = brain.contextWindow === null ? null : Math.floor(brain.contextWindow * fraction);
+  }
+  d.put("dotSessions", next);
+}
+
 /** 两个大脑一字不差（网页整份提交原样写回时不再核对条目）。 */
 function sameBrain(a: DotBrain, b: DotBrain): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -360,6 +379,7 @@ export const dotHandlers: H = {
     if (changes.length > 0) {
       rosterNotice(d, next, `名册有变化：用户修改了${ROLE_LABEL[roleOf(next)]}「${oneLine(next.name, 60)}」（${next.id}）：${changes.join("；")}。`);
     }
+    if (brainChanged && session) syncSessionWindow(d, session, brain);
     // 换大脑：有会话就排一次接替（manual，m5-spec 2.1），新会话跑在新的大脑上。
     if (handover && session) {
       const r = beginCompaction(d, next, session, { trigger: "manual", resume: false, tokensEstimate: null });

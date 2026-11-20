@@ -52,7 +52,7 @@ export interface DotBrainOpenInput {
   model: string | null;
   effort: string | null;
   /**
-   * 你手动覆盖的窗口，null 是没覆盖（m5-spec 2.11）。看 Dot 现在的大脑：只改窗口不接替，会话里的大脑快照不跟着变。
+   * 你手动覆盖的窗口，null 是没覆盖（m5-spec 2.11）。只改窗口不接替马上生效：看 Dot 现在的大脑（core 也记进会话的快照）。
    * capabilities.appliesContextWindow 为 true 的驱动下发给对方，为 false 的不看。
    */
   contextWindow: number | null;
@@ -81,7 +81,9 @@ export interface DotBrainSelfCheck {
 
 export interface DotBrainOpenResult {
   nativeThreadId: string;
+  /** 对方自己的窗口（Codex 是 config.toml 的 model_context_window），不是 open 带的覆盖；不知道为 null。 */
   contextWindow: number | null;
+  /** 对方这个进程用的自动压缩阈值（Codex 是下发的 model_auto_compact_token_limit，覆盖换算的就是它）；不知道为 null。 */
   autoCompactLimit: number | null;
   selfCheck: DotBrainSelfCheck;
   /**

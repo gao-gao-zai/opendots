@@ -38,12 +38,12 @@ test("Codex 大脑只改窗口覆盖：不接替；暂停恢复后 thread/resume
   expect(autoCompactLimitOf(thread.startParams)).toBe(232_560);
   const session = sessionOf(m);
 
-  // ---- 只改窗口覆盖：不接替（没有压缩记录、会话不变），会话里的大脑快照不变 ----
+  // ---- 只改窗口覆盖：不接替（没有压缩记录、会话不变），会话里的大脑快照记下新覆盖，会话记的阈值换成新覆盖换算的 ----
   const r = await sc.run("user", { type: "dot.update", payload: { dotId, brain: { ...BRAIN, contextWindow: 100_000 } } });
   expect(r).toEqual({ dotId });
   await untilAll(m, "改完窗口停下来", () => true);
   expect(sc.find("dotCompactions", { dotId })).toHaveLength(0);
-  expect(sessionOf(m)).toMatchObject({ id: session.id, brain: { contextWindow: null } });
+  expect(sessionOf(m)).toMatchObject({ id: session.id, brain: { contextWindow: 100_000 }, autoCompactLimit: 90_000 });
   expect(sc.get("dots", dotId).brain).toMatchObject({ contextWindow: 100_000 });
 
   // ---- 暂停（进程停掉）、恢复、再发一条：恢复同一个线程，阈值按新覆盖 floor(100000 × 0.9) ----
@@ -56,7 +56,7 @@ test("Codex 大脑只改窗口覆盖：不接替；暂停恢复后 thread/resume
   expect(thread.resumes).toHaveLength(1);
   expect(thread.resumes[0]).toMatchObject({ threadId: thread.id, excludeTurns: true, developerInstructions: session.systemPrompt });
   expect(autoCompactLimitOf(thread.resumes[0]!)).toBe(90_000);
-  expect(sessionOf(m)).toMatchObject({ id: session.id, autoCompactLimit: 90_000, brain: { contextWindow: null } });
+  expect(sessionOf(m)).toMatchObject({ id: session.id, autoCompactLimit: 90_000, brain: { contextWindow: 100_000 } });
 
   // ---- 进程开着、空闲时改成 12 万：不马上动进程；下一条来了先关掉旧进程、恢复同一个线程，阈值 108000 ----
   await sc.run("user", { type: "dot.update", payload: { dotId, brain: { ...BRAIN, contextWindow: 120_000 } } });

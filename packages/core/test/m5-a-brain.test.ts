@@ -297,6 +297,36 @@ describe("读数（dot.session.usage、dot.turn.record）", () => {
     expect(windowOverrideOf(snapSmall, null)).toBe(100_000);
     expect(windowOverrideOf({ kind: "api" }, { kind: "api" })).toBeNull();
   });
+
+  it("只改窗口覆盖（dot.update）：快照记下新覆盖；Codex 记的阈值换成新覆盖换算的，去掉时清空；之后要接替，旧会话照它一直在用的覆盖（m5-spec 2.11，审查 F1、F2、W2）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    usage(s, dotId, 30_000, "exact", { window: 258_400, autoCompactLimit: 232_560 });
+    const update = (brain: Record<string, unknown>) => s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, ...brain } } } as CommandBodyInput);
+    const limits = () => externalUsageLimits(s.state.settings(), sessionOf(s, dotId), s.get("dots", dotId).brain);
+    // 调大到 20 万：Codex 恢复时下发 floor(20 万 × 0.9) = 180000，马上按它算（下一轮开始前运行时照它重开）。
+    update({ contextWindow: 200_000 });
+    expect(sessionOf(s, dotId)).toMatchObject({ brain: { contextWindow: 200_000 }, contextWindow: 258_400, autoCompactLimit: 180_000 });
+    expect(limits()).toEqual({ limit: 180_000, trigger: 144_000, hard: 171_000 });
+    // 去掉覆盖：阈值清空（恢复以后驱动照你的 config.toml 报），只按对方上报的窗口算。
+    update({ contextWindow: null });
+    expect(sessionOf(s, dotId)).toMatchObject({ brain: { contextWindow: null }, autoCompactLimit: null });
+    expect(limits()).toEqual({ limit: 258_400, trigger: 150_000, hard: 245_480 });
+    usage(s, dotId, 30_000, "estimate", { autoCompactLimit: 232_560 });
+    expect(sessionOf(s, dotId).autoCompactLimit).toBe(232_560);
+    // 覆盖成 10 万以后只改强度（要接替）：旧会话的快照不动，存记忆、摘要照它一直在用的 10 万。
+    update({ contextWindow: 100_000 });
+    const old = sessionOf(s, dotId);
+    const r = update({ contextWindow: 100_000, effort: "high" });
+    expect((r.result as { compactionId?: string }).compactionId).toBeTruthy();
+    expect(s.get("dotSessions", old.id)).toMatchObject({ brain: { effort: null, contextWindow: 100_000 }, autoCompactLimit: 90_000 });
+    expect(windowOverrideOf(s.get("dotSessions", old.id).brain, s.get("dots", dotId).brain)).toBe(100_000);
+    // 接替还没做完时再改新大脑的窗口：是给新大脑的，旧会话不动。
+    update({ contextWindow: 50_000, effort: "high" });
+    expect(s.get("dotSessions", old.id)).toMatchObject({ brain: { effort: null, contextWindow: 100_000 }, autoCompactLimit: 90_000 });
+    expect(windowOverrideOf(s.get("dotSessions", old.id).brain, s.get("dots", dotId).brain)).toBe(100_000);
+  });
 });
 
 describe("外部大脑的主动压缩（method native）", () => {
@@ -342,16 +372,17 @@ describe("外部大脑的主动压缩（method native）", () => {
     expect(sessionOf(s, dotId).compactFailures).toBe(1);
   });
 
-  it("只改了窗口覆盖（不接替）：会话快照不变，压缩后的读数马上按新窗口的触发点核对（m5-spec 2.11）", () => {
+  it("只改了窗口覆盖（不接替）：会话快照记下新覆盖，Codex 记的阈值换成新覆盖换算的，压缩后的读数马上按新的触发点核对（m5-spec 2.11）", () => {
     const { s, dotId, id } = setupNative();
     s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "summarizing", method: "native" } } as CommandBodyInput);
     s.run("runtime", { type: "dot.compaction.update", payload: { compactionId: id, status: "swapping" } } as CommandBodyInput);
-    // 对方上报的窗口 258400、阈值 232560：触发点 15 万。你把窗口覆盖成 10 万：触发点变成 8 万。
+    // 对方上报的窗口 258400、阈值 232560：触发点 15 万。你把窗口覆盖成 10 万：Codex 恢复时下发 floor(10 万 × 0.9) = 90000，
+    // 触发点变成 floor(90000 × 0.8) = 72000。
     const r = s.run("user", { type: "dot.update", payload: { dotId, brain: { ...CODEX, contextWindow: 100_000 } } } as CommandBodyInput);
     expect(r.result).toEqual({ dotId });
     expect(s.get("dots", dotId)).toMatchObject({ compacting: false, brain: { contextWindow: 100_000 } });
-    expect(sessionOf(s, dotId).brain).toMatchObject({ contextWindow: null });
-    // 9 万没到旧的触发点（15 万），到了新的（8 万）：算失败一次。
+    expect(sessionOf(s, dotId)).toMatchObject({ brain: { model: CODEX.model, contextWindow: 100_000 }, autoCompactLimit: 90_000 });
+    // 9 万没到旧的触发点（15 万），到了新的（72000）：算失败一次。
     usage(s, dotId, 90_000, "exact");
     expect(s.get("dotCompactions", id).tokensAfter).toBe(90_000);
     expect(sessionOf(s, dotId).compactFailures).toBe(1);
