@@ -384,7 +384,39 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
     - 覆盖调到当前读数以下时，没先做 OpenDots 自己的压缩（先存记忆）就重开（`review-lens-window-lowered-below-reading`）。
 - **同一轮里压缩以后反复补发。** 干跑里，窗口改得只比当时的上下文大一点：Codex 压缩会保留用户消息，压完仍在阈值之上；平台每次压缩后都插话补发，Codex 采样完又压缩，循环约 30 次，直到失控保护暂停 Dot。已修（`120e6cd`）：同一轮里插话补发最多一次，之后再压缩就随下一轮的输入补发（3.9 实现注）。顺带修了新开一轮的轮次号多算一轮（turn.started 先于 deliver 返回时），补发会记到下一轮名下。场景 `review-m5w-codex-window-then-model` 和运行时单测。
 - **网页没写"没有用真模型验收过"。** 第 16 节第 22 题要求网页和交接文档都写明，网页上漏了。已修（`7389f82`）：Dot 表单选 Codex 或 Claude 时、大脑卡片上，都写"这个大脑还没有用真模型验收过：只用模拟的程序测过，真用起来可能遇到还没发现的问题"。
-- **场景测试的环境用的是真的 HOME**（已知缺口，没改）：Codex 大脑的 `codexHome()` 没设时退回 `~/.codex`，现在场景里已经用不到，但是隐患；检查命令和工作区初始化的场景（s01、s09 等）本来就通过真的 `codex sandbox` 跑（Linux 上的检查沙箱，不连模型）；全量时日志里有一行 `gpg failed to sign`，测试里的 git 读了真的 git 配置。
+- **场景测试的环境用的是真的 HOME。** 已修（`9cc8292`）：测试不再读写你真的主目录。
+  - **原来的问题**：场景给平台的 `hostEnv` 是真的 `HOME=/root`，平台里好几处还直接用 `os.homedir()`。于是：
+    - 检查命令、工作区初始化（s01、s09、s12、s14～s16、s18、s19、s24、s26、s30 等）跑的真 `codex sandbox` 读你的 `~/.codex/config.toml`（放一个坏的 config.toml 它就报 TOML 错），还往 `~/.codex/tmp/arg0-linux/` 写辅助程序；
+    - 平台的单测 `workspace/checks.test.ts`、`sandbox.test.ts`、`sandbox-probe.test.ts` 直接拿 `process.env` 当 `hostEnv`，同样读写你的 `~/.codex`；
+    - 平台的 git 读你的 `~/.gitconfig`；
+    - 拒绝读取清单要列出 `~/.codex` 顶层的 sqlite 库，会读这个目录；
+    - Codex 大脑的 `codexHome()` 没设时退回 `os.homedir()/.codex`，这是 `dotToolCheck` 复制 config.toml 的来处（场景靠 `noRealCodexBrain` 才没走到）。
+  - **改法**：
+    - 场景的主目录是 `<临时根目录>/home`（`Scenario.hostEnv`），重启不变。`Scenario.create` 遇到 HOME、CODEX_HOME、XDG_CONFIG_HOME、git 全局配置指到真主目录的 `hostEnv` 直接报错；
+    - 平台的主目录一律从 `hostEnv` 取（`hostHomeDir`，app.ts 和 codex-brain.ts）。正式运行时 `hostEnv` 就是 `process.env`，结果和 `os.homedir()` 一样；
+    - testkit 自己跑的 git、假 Codex 和假 runner 的子进程用一个进程级的临时主目录（`test-home.ts`），git 不读全局、系统配置；
+    - 根目录 `vitest.config.ts` 加了 setupFiles：每个测试进程开跑前把 HOME 换成临时目录，去掉指到真主目录的 XDG_*、CODEX_HOME、CLAUDE_CONFIG_DIR、git 全局配置。直接继承 `process.env` 的单测和子进程也就碰不到真主目录；
+    - TMPDIR 也换：测试进程的 TMPDIR 是和临时主目录并列的另一个临时目录，场景的是 `<临时根目录>/tmp`。主目录要是在 codex 认的临时目录里面（TMPDIR，没设是 /tmp），codex 不在 CODEX_HOME 下建辅助程序，输出里多一行 `WARNING: proceeding, even though we could not create PATH aliases`。这样会和真用时不一样，`checks.test.ts` 比对检查输出的那条就会失败；
+    - 干跑：m2 的干跑原来用真的 HOME，改成临时目录；m5 花费的干跑原来会在后台跑真的 Codex 大脑 `dotToolCheck`，现在也用 `noRealCodexBrain`。
+  - **真的 `codex sandbox` 保留**：用 strace 核对过，它不连网（没有 inet 的 connect），不调模型，只读写 `$HOME/.codex`。s18 要验证的是真沙箱拦得住（拒绝读取、断网），换成假的就测不到了。现在它拿到的是临时 HOME。
+  - **`gpg failed to sign` 那一行**：不是真的 git 配置（你的 `~/.gitconfig` 里没有 gpgsign）。是 s29 的对照步骤故意在测试仓库里配了 `commit.gpgsign=true` 和一个假的 gpg，确认不加固的 git 会执行它。testkit 的 `git()` 现在把标准错误收进错误信息，不再打到输出里。
+  - **守卫**：`testkit/test/harness-home-isolation.test.ts`，查这几件事：
+    - 测试进程和 testkit 的 git 环境不指到真主目录；
+    - 守卫自己认得出 HOME、CODEX_HOME、XDG_CONFIG_HOME、GIT_CONFIG_GLOBAL、CLAUDE_CONFIG_DIR 指到真主目录，也认得出没给 HOME；
+    - 场景的 `hostEnv` 指到真主目录时 `Scenario.create` 报错；
+    - Codex 大脑按场景主目录找 `.codex`；
+    - 真 `codex sandbox` 里的初始化命令看到的是场景的 HOME；
+    - 拒绝读取清单没有真主目录下的路径；
+    - 检查点提交的身份来自场景主目录的 `.gitconfig`。
+
+    拿改之前的平台代码跑，Codex 大脑和拒绝读取那两条失败；拿真 HOME 的场景跑，场景那几条全失败。
+  - **全量核对**：在私有挂载命名空间里，把 `/root` 换成放了"金丝雀"文件的 tmpfs（每次读都更新访问时间）。金丝雀有坏的 `~/.codex/config.toml`、`auth.json`，开了 gpgsign、用户名是 REAL-HOME-CANARY 的 `~/.gitconfig`，还有 `~/.config/git/`、`~/.claude/settings.json`、`~/.ssh/`。在里面跑了：
+    - 全量 testkit：192 个文件、600 条通过；
+    - `pnpm test` 剩下的部分（server、core、contracts、三个 adapter、claude-runner、testkit/src）：314 个文件、3722 条通过、23 条跳过；
+    - 干跑：m2、m3、m4、m5 花费（设了 `OPENDOTS_E2E_M5_NO_CODEX=1`，不跑那一次对着假模型的 `codex exec`）都通过；m5 Codex 大脑和上一次干跑一样，111 项通过，没过的还是上面那 4 项和 1 项软检查。
+
+    跑完 `/root` 下的金丝雀一个都没被读过、改过。唯一新建的是 `~/.local/share/vitest/.vitest-secret-token`：这是 vitest 主进程自己在 setupFiles 之前写的（它的 API 令牌，按 XDG_DATA_HOME 或 `~/.local/share` 放），不是测试写的，干跑没有它。`pnpm typecheck`、`pnpm lint` 0 个错误。网页的测试（`packages/web`，不在 `pnpm test` 里）没改，没重跑。
+  - **还会用真 `~/.codex` 的**：只有真验收（不是干跑）的 `real-m5-codex-dot.ts` 和 `real-m5-spend.ts`，它们要用你的 Codex 登录，是有意的，跑之前要你同意。
 - **Dot 自己收到的额度推送不进额度快照**（已知缺口，没改）：
   - spec 只要求 Dot 收到到上限的推送时报 `limit.reached`，这个做了。
   - 但额度百分比只来自 Codex Agent 的推送，所以只用 Codex Dot、不跑 Agent 时，花费页上看不到额度百分比。

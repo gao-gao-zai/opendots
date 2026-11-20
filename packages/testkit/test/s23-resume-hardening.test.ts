@@ -2,13 +2,13 @@
 // 场景 23（9.4）：恢复会话（额度续跑、重启后续跑）后，密钥过滤、MCP 注入和沙箱都还在（D-162、4.4、4.6、4.7）。
 // FakeCodex 代替了适配器，所以这里断言平台交给适配器的 OpenSessionInput；再用真实适配器的线程配置构造函数
 // （buildThreadStartParams / buildThreadResumeParams，纯函数，不起 Codex）核对这份输入在 thread/resume 里会变成什么。
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { ENV_EXCLUDE, buildThreadResumeParams, buildThreadStartParams } from "@opendots/adapter-codex";
 import { AGENT_MCP_SERVER_NAME, type AgentEvent, type OpenSessionInput } from "@opendots/contracts";
 import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { ManualClock, Scenario, fauxAssistantMessage, fauxToolCall, type FakeAgentSession, type ScenarioOptions, type TurnScript } from "../src/index.ts";
+import { processTestHome } from "../src/test-home.ts";
 
 const MIN = 60_000;
 const SECRET = "sk-test-should-never-reach-agent-0123456789";
@@ -18,7 +18,8 @@ const PROXY = "http://127.0.0.1:3128";
 /** 平台自己的环境里带着密钥和代理设置（D-134、D-162 第 4 点）。 */
 const HOST_ENV: Record<string, string> = {
   PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: process.env.HOME ?? "/tmp",
+  // 临时的主目录（不是开发机真的主目录），拒绝读取清单按它算
+  HOME: processTestHome(),
   LANG: "C.UTF-8",
   FOO_API_KEY: SECRET,
   GITHUB_TOKEN: GH_SECRET,
@@ -120,7 +121,7 @@ function expectHardened(input: OpenSessionInput, sc: Scenario): void {
   expect(JSON.stringify(input)).not.toContain(SECRET);
   expect(JSON.stringify(input)).not.toContain(GH_SECRET);
   // 拒绝读取（D-134 第 3 点）：主密钥的新位置（数据目录外面）总是挡住；数据目录里的旧位置已经搬走、不存在，就不列进来
-  const home = homedir();
+  const home = HOST_ENV.HOME!;
   expect(input.denyRead).toEqual(
     expect.arrayContaining([join(home, ".ssh"), join(home, ".codex", "auth.json"), join(sc.dataDir, "opendots.db"), sc.app.paths.masterKeyFile]),
   );

@@ -57,6 +57,7 @@ import type {
 } from "@opendots/adapter-claude";
 import { ids, type AgentDriver, type AgentRuntime, type DotBrainDriver, type ManagedChild, type ProcessManager, type Report } from "@opendots/contracts";
 import { FAKE_CHILD_PARENT_WATCH } from "./fake-child.ts";
+import { processTestHome } from "./test-home.ts";
 
 /** 假 runner 的入口和 SDK 入口：进程管理器的包装认这个入口，换成假进程。 */
 export const FAKE_CLAUDE_RUNNER_ENTRY = "/opendots-fake/claude-runner/main.ts";
@@ -1117,7 +1118,7 @@ export class FakeClaudeRunner {
           ...spec,
           command: process.execPath,
           args: ["-e", CHILD_SRC],
-          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp" },
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: processTestHome() },
         });
         const proc = new FakeRunnerProcess(this);
         proc.real = real;

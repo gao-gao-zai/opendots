@@ -24,6 +24,7 @@ import type {
   TurnFailureKind,
 } from "@opendots/contracts";
 import { FAKE_CHILD_SRC } from "./fake-child.ts";
+import { processTestHome } from "./test-home.ts";
 
 export const FAKE_CAPABILITIES: AgentCapabilities = {
   turns: { steering: "immediate", steeringMergesMessages: true, interruptStopsCommands: false, steerDuringCompaction: false },
@@ -303,7 +304,8 @@ export class FakeCodex implements AgentDriver {
       command: cmd.command,
       args: cmd.args,
       cwd: input.cwd,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp" },
+      // 假的子进程也不给真的主目录
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: processTestHome() },
     });
     const threadId = input.resume?.nativeThreadId ?? `thr-fake-${++this.threads}`;
     const s = new FakeAgentSession(this, input, child, threadId);

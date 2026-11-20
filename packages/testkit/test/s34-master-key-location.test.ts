@@ -2,10 +2,11 @@
 // 主密钥文件和数据目录分开放（design 10.2、D-78 第 2 点）：场景里主密钥不在数据目录下，重启后已保存的密钥照样能解开；
 // 旧版本留在数据目录里的主密钥，启动时搬走；新旧两份不一样时拒绝启动。
 import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { Scenario, scenarioMasterKeyFile } from "../src/index.ts";
+import { isInRealHome } from "../src/test-home.ts";
 
 let s: Scenario | null = null;
 const scratch: string[] = [];
@@ -31,7 +32,7 @@ test("场景 34：主密钥文件在数据目录外面，重启后已保存的�
   const keyFile = s.app.paths.masterKeyFile;
   expect(keyFile).toBe(scenarioMasterKeyFile(root));
   expect(keyFile.startsWith(join(root, "data"))).toBe(false);
-  expect(keyFile.startsWith(join(homedir(), ".config"))).toBe(false);
+  expect(isInRealHome(keyFile)).toBe(false);
   await putSecret(s, "DEMO_TOKEN", "demo-token-value-0123456789");
   expect(existsSync(keyFile)).toBe(true);
   expect(existsSync(join(s.dataDir, "master.key"))).toBe(false);
