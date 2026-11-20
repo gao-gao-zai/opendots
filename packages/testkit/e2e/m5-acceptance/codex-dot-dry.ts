@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { OFFLINE_TOML } from "../m5-checks/codex/app-server.ts";
 import {
   FakeResponses,
+  responsesCodeModeNested,
   responsesFlatToolNames,
   responsesInput,
   responsesItemText,
@@ -59,6 +60,7 @@ export class DryBrain {
   /** 每个 prompt_cache_key 上一次请求的输入 token：下一次按前缀算缓存命中。 */
   private readonly lastInput = new Map<string, number>();
   private callSeq = 0;
+  private readonly seenRoles = new Set<string>();
   /** 第 7 项第二段：要不要让 r2-start 那一轮停在调完工具之后（直到连接断开）。 */
   hangAfterRestartMemo = true;
 
@@ -124,6 +126,11 @@ export class DryBrain {
       return t ? t.slice(0, t.indexOf("/")) : null;
     };
     const role = nsOf("submit_report") ? "agent" : nsOf("agent_spawn") ? "specialist" : nsOf("work_order_create") ? "chief" : tools.some((t) => t.startsWith("mcp__opendots")) ? "dot" : "summary";
+    // 每种角色第一次来时记下它拿到的工具（排查认错角色用）
+    if (!this.seenRoles.has(role)) {
+      this.seenRoles.add(role);
+      this.note(req, role, null, -1, `tools ${tools.join(",").slice(0, 1500)} nested ${responsesCodeModeNested(body).join(",").slice(0, 500)}`);
+    }
     const input = responsesInput(body);
     let lastUser = -1;
     input.forEach((it, i) => {

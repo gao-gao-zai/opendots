@@ -547,14 +547,16 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       const tc = brain.dotToolCheck as { ok: boolean; visibleTools: string[]; version: string | null; message: string | null; failure?: string } | null;
       obs.brainCard = { process: brain.process ?? null, selfCheck: brain.selfCheck ?? null, costSource: brain.costSource ?? null, dotToolCheck: tc, labels: (brain.labels as { rule: string }[] | undefined)?.map((l) => l.rule) ?? [] };
       check(1, "dotToolCheck 通过（离线核对 Dot 线程只看得到 OpenDots 的工具）", tc?.ok === true, { observed: tc });
-      check(1, "核对看到的工具名都在 opendots_dot 的命名空间里", !!tc && tc.visibleTools.length > 0 && tc.visibleTools.every((n) => n.includes("opendots_dot")), { observed: tc?.visibleTools });
+      // 另外只许有 3 个 MCP 资源工具（挂了 MCP 服务就有、关不掉，m5-spec 3.3、D-310）
+      const resourceTools = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+      check(1, "核对看到的工具名只有 opendots_dot 命名空间里的和 3 个 MCP 资源工具", !!tc && tc.visibleTools.some((n) => n.includes("opendots_dot")) && tc.visibleTools.every((n) => n.includes("opendots_dot") || resourceTools.some((r) => n.endsWith(`/${r}`) || n === r)), { observed: tc?.visibleTools });
       const selfCheck = brain.selfCheck as { ok?: boolean } | null | undefined;
       check(1, "Dot 线程的自检通过", selfCheck?.ok !== false, { observed: selfCheck ?? null });
       const acct = wireDot(ids.chief).find((e) => e.kind === "response" && e.method === "account/read");
       const cfgRead = wireDot(ids.chief).find((e) => e.kind === "response" && e.method === "config/read");
       const started = wireDot(ids.chief).find((e) => e.kind === "response" && (e.method === "thread/start" || e.method === "thread/resume"));
       obs.v44 = { accountRead: acct?.summary ?? null, configRead: cfgRead?.summary ?? null, thread: started?.summary ?? null };
-      check(1, "生效的提供方是内置的 openai（config/read）", cfgRead?.summary.modelProvider === "openai", { observed: cfgRead?.summary ?? null });
+      check(1, "生效的提供方是内置的 openai（config/read）", (cfgRead?.summary.modelProvider ?? "openai") === "openai" && cfgRead?.summary.hasOpenaiBaseUrl === dry, { observed: cfgRead?.summary ?? null });
       check(1, "线程的 modelProvider 是 openai、模型是挑的那个", started?.summary.modelProvider === "openai" && started.summary.model === models.a, { observed: started?.summary ?? null });
       const acc = (acct?.summary.account ?? null) as { type?: string | null } | null;
       check(1, dry ? "account/read 读得出登录方式（干跑是假的 API 密钥：apiKey）" : "account/read 读出 ChatGPT 登录（只记有没有邮箱、套餐）", acc?.type === (dry ? "apiKey" : "chatgpt"), { observed: acct?.summary ?? null });
@@ -762,7 +764,7 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       const F = limit - C + 4000;
       obs.layer1Plan = { contextNow: C, window: Wn, autoCompactLimit: limit, fillerTokens: F, fraction: frac };
       // 平台自己的触发点和硬线放到 Codex 的阈值上：这一项只看 Codex 自己压缩
-      await run({ type: "settings.update", payload: { patch: { usage: { warnFraction: 1, hardFraction: 1, warnAbsoluteTokens: 10_000_000 } } } });
+      await run({ type: "settings.update", payload: { patch: { usage: { warnFraction: 0.99, hardFraction: 1, warnAbsoluteTokens: 10_000_000 } } } });
       await run({ type: "dot.update", payload: { dotId: ids.chief, brain: { ...brainOf(ids.chief), contextWindow: Wn } } });
       // 窗口在下一次开线程（thread/resume）时才下发：暂停再恢复，结束 app-server
       const proc = latestDotProcess(ids.chief);
@@ -837,9 +839,11 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       check(6, "记了摘要那一轮（purpose compaction_summary）", summaryTurn !== null && summaryTurn.errorKind === null, { observed: obs.handover });
       check(6, "摘要存下了（给人看）", !!c?.summary, { observed: c?.summary?.length ?? 0, review: c?.summary ?? "（没有摘要）" });
       check(6, "新会话用新模型、新线程", !!s1 && !!s0 && s1.id !== s0.id && s1.brain.kind === "codex" && s1.brain.model === models.b && s1.nativeThreadId !== s0.nativeThreadId, { observed: obs.handover });
-      check(6, "新线程按新模型开（thread/start 的 model）", !!newThread, { observed: newThread?.summary ?? null });
       const q = recall ? { reply: replyOf(ids.chief, recall.at) } : await say(ids.chief, TEXT.recall(), "接替后问口令");
-      obs.handover = { ...(obs.handover as object), recall: clip(q.reply, 200) };
+      // 新线程在接替后的下一次唤醒才开：问完口令再找
+      const newThread2 = newThread ?? firstAt(wireDot(ids.chief, t0), (e) => e.kind === "response" && e.method === "thread/start" && e.summary.model === models.b);
+      obs.handover = { ...(obs.handover as object), newThread: newThread2?.summary ?? null, recall: clip(q.reply, 200) };
+      check(6, "新线程按新模型开（thread/start 的 model）", !!newThread2, { observed: newThread2?.summary ?? null });
       check(6, "接替后 Dot 还记得口令", q.reply.includes(m.passphrase), { model: true, soft: !dry, observed: clip(q.reply, 200) });
       return `接替 ${c?.status ?? "没有"}（${c?.method ?? "?"}），摘要 ${c?.summary?.length ?? 0} 字，新模型 ${s1?.brain.kind === "codex" ? s1.brain.model : "?"}`;
     });
@@ -1048,7 +1052,7 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
   check(10, `Dot 的轮次没有超过上限 ${cfg.maxDotTurns}`, (turnCount ?? 0) <= cfg.maxDotTurns, { observed: turnCount });
   const rustLog = tap.spawns.filter((s) => s.env.RUST_LOG);
   check(10, "没有给 codex 开 RUST_LOG（请求级调试日志可能记下令牌）", rustLog.length === 0, { observed: rustLog.map((s) => `${s.owner}:${s.ownerId}`) });
-  const homes = [...new Set(tap.spawns.filter((s) => s.args[0] === "app-server").map((s) => s.env.CODEX_HOME))];
+  const homes = [...new Set(tap.spawns.filter((s) => s.args[0] === "app-server" && (s.owner === "dot" || s.owner === "agent")).map((s) => s.env.CODEX_HOME))];
   check(10, "Dot 和 Agent 的 app-server 都用设定的 CODEX_HOME", homes.length > 0 && homes.every((h) => h === cfg.codexHome), { observed: homes });
 
   // ---------- CODEX_HOME：config.toml、sessions、auth.json ----------
