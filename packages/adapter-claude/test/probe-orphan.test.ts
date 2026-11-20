@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner";
+import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner/entry";
 import { describe, expect, it } from "vitest";
 import { realSdkEntry } from "../../claude-runner/test/real-sdk/sdk-entry.ts";
 import { probeClaudeRuntime } from "../src/probe.ts";

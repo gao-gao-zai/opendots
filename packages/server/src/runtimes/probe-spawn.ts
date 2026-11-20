@@ -23,7 +23,7 @@ function spawnError(e: unknown): Error & { code?: string } {
  * 给条目 runtimeId 的检测用的 ProbeSpawn。cwd 不给时（Claude 的检测）用 fallbackCwd。
  * kill 不分信号，一律由进程管理器结束整棵树（它先 SIGTERM，等不到再 SIGKILL）。
  */
-export function managedProbeSpawn(processes: ProcessManager, runtimeId: string, fallbackCwd: string): AcpProbeSpawn & ClaudeProbeSpawn {
+export function managedProbeSpawn(processes: Pick<ProcessManager, "spawn" | "terminate">, runtimeId: string, fallbackCwd: string): AcpProbeSpawn & ClaudeProbeSpawn {
   return (command, args, opts) => {
     const out: DataListener[] = [];
     const err: DataListener[] = [];
@@ -85,5 +85,63 @@ export function managedProbeSpawn(processes: ProcessManager, runtimeId: string, 
       },
     };
     return probeChild;
+  };
+}
+
+/** 关上以后再起检测进程时的错误（适配器当成"起不来"，这一步很快失败，不再往下等）。 */
+export class ProbesClosedError extends Error {
+  constructor() {
+    super("服务正在关闭，不再起检测进程");
+    this.name = "ProbesClosedError";
+  }
+}
+
+/** 能关上的检测进程入口（closableProbeProcesses）。 */
+export interface ClosableProbeProcesses {
+  /** 给 managedProbeSpawn 用：关上以前照常经进程管理器起，关上以后一律报 ProbesClosedError。 */
+  readonly processes: Pick<ProcessManager, "spawn" | "terminate">;
+  /**
+   * 关上（m5-spec 10.3 第 2 步：静默返回以后不会再有东西启动）：之后不再起新的检测进程；正在起的等它起好，
+   * 和已经在跑的一起结束掉（整棵树）。结束完 resolve，不抛错。可以调多次。
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * 包一层进程管理器，给不收中止信号的检测用（Codex 的 probeCodex：--version、login status、app-server 一步接一步，
+ * 当前一步的进程被结束了它会接着起下一步）。关上以后起新的一律失败，正在跑的结束掉：probeCodex 每一步都很快失败、返回。
+ */
+export function closableProbeProcesses(processes: Pick<ProcessManager, "spawn" | "terminate">): ClosableProbeProcesses {
+  let closed = false;
+  const starting = new Set<Promise<unknown>>();
+  const live = new Set<string>();
+  const end = (id: string) => processes.terminate(id, "stop").catch(() => {});
+  return {
+    processes: {
+      async spawn(spec) {
+        if (closed) throw new ProbesClosedError();
+        const p = processes.spawn(spec);
+        starting.add(p);
+        try {
+          const child = await p;
+          live.add(child.processId);
+          void child.exited.then(
+            () => live.delete(child.processId),
+            () => live.delete(child.processId),
+          );
+          // 起的途中关上了：close() 可能已经数过 live，这里自己结束它
+          if (closed) void end(child.processId);
+          return child;
+        } finally {
+          starting.delete(p);
+        }
+      },
+      terminate: (id, reason) => processes.terminate(id, reason),
+    },
+    async close() {
+      closed = true;
+      await Promise.allSettled(starting);
+      await Promise.all([...live].map(end));
+    },
   };
 }

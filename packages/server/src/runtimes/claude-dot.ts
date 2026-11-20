@@ -11,10 +11,11 @@
 //   抛 ClaudeDotOpenError（brainError: config_rejected），message 是给你看的中文。
 // - 会话结束（close、进程退出、打不开）时作废这次的令牌；同一个会话后来又开了新的一代时不作废（issueFor 已经作废了旧的）。
 import path from "node:path";
-import { claudeRunnerEntry, ClaudeDotOpenError, createClaudeDotDriver, type ClaudeDotDriverDeps, type ClaudeDotLaunch, type ClaudeDotLaunchInput } from "@opendots/adapter-claude";
+import { ClaudeDotOpenError, createClaudeDotDriver, type ClaudeDotDriverDeps, type ClaudeDotLaunch, type ClaudeDotLaunchInput } from "@opendots/adapter-claude";
 import type { AgentRuntime, CostSource, DotBrainDriver, ProcessManager } from "@opendots/contracts";
 import type { ProxyOwner, ProxyOwnerBinding } from "../proxy/tokens.ts";
 import { externalAgentEnv } from "../runtime/env.ts";
+import { layout } from "../runtime/layout.ts";
 import type { BlockDeps } from "../wiring.ts";
 import { findClaudeSdk } from "./claude-install.ts";
 
@@ -59,7 +60,7 @@ export interface ClaudeDotBrainOverrides {
   proxy?: DotProxyAccess;
   /** 默认 process.execPath。 */
   nodePath?: string;
-  /** 默认 @opendots/claude-runner 的入口。 */
+  /** 默认按 layout（m6-spec 4.1）：开发时是 claude-runner 的 src/main.ts，打包后是 app/claude-runner.mjs。 */
   runnerEntry?: string;
   /** 默认数据目录里装好的 SDK（findClaudeSdk）。 */
   sdkEntry?: () => string | null;
@@ -199,7 +200,7 @@ export function createClaudeDotBrain(deps: BlockDeps, overrides: ClaudeDotBrainO
   return createClaudeDotDriver({
     processes,
     nodePath: overrides.nodePath ?? process.execPath,
-    runnerEntry: overrides.runnerEntry ?? claudeRunnerEntry(),
+    runnerEntry: overrides.runnerEntry ?? layout().claudeRunnerEntry,
     sdkEntry: overrides.sdkEntry ?? (() => findClaudeSdk(deps.paths.dataDir)),
     launch: createClaudeDotLauncher(deps, proxy),
     logger: prefixed(deps.logger),

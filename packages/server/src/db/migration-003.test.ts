@@ -10,7 +10,7 @@ import { fx } from "../store/fixtures.ts";
 import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION, ensureProjections, projectionMeta } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { openDatabase, type Db } from "./database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "./migrate.ts";
 
 const T = "2026-11-15T00:00:00.000Z";
 const dirs: string[] = [];
@@ -44,7 +44,7 @@ function m1<T extends object>(kind: keyof typeof M2_KEYS, e: T): T {
 function m1Database(): Db {
   const dir = mkdtempSync(join(tmpdir(), "opendots-m003-"));
   dirs.push(dir);
-  for (const m of listMigrations().filter((x) => x.version <= 2)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= 2)) copyFileSync(join(defaultMigrationsDir(), m.name), join(dir, m.name));
   const db = openDatabase(":memory:", { migrate: false });
   dbs.push(db);
   expect(runMigrations(db, { dir })).toEqual(["001_init.sql", "002_command_config_run_on.sql"]);

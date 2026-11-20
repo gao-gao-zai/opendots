@@ -49,6 +49,7 @@ import { bundledPackages, readManifest, type BundleManifest, type BundledPackage
 import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
 import { checkAssemblyRefs, checkPe, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./lib/pe.ts";
 import { formatFindings, scanBundle, type Finding } from "./lib/scan.ts";
+import { bundledNode, checkServerVersion, isNativeTarget } from "./lib/self-check.ts";
 import { buildWeb } from "./lib/web.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -509,7 +510,7 @@ async function buildExes(ctx: BuildContext, root: string): Promise<void> {
   if (!haveTray) problem(opts, "没有 OpenDots.exe（托盘源码 native/windows/tray/ 还没有）");
 }
 
-/** 第 7 步：组装好的目录里每个 layout 路径都在（m6-spec 4.1）；本机平台的包再跑一下附带的 node。 */
+/** 第 7 步：组装好的目录里每个 layout 路径都在（m6-spec 4.1）；本机平台的包再跑一下附带的 node 和 app/server.mjs --version。 */
 async function selfCheck(ctx: BuildContext, root: string, target: Target): Promise<void> {
   const win = target === "win-x64";
   const need = [
@@ -534,12 +535,17 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
   if (existsSync(join(root, "app", "web", ".vite"))) throw new Error("app/web/ 里有 .vite/");
   const migCount = (await readdir(join(root, "app", "migrations"))).filter((f) => f.endsWith(".sql")).length;
   log(`  layout 路径都在（迁移 ${migCount} 个）`);
-  if (!win && process.platform === "linux") {
-    const v = (await run(join(root, "node", "bin", "node"), ["--version"])).stdout.trim();
+  // 只在构建机自己的平台上跑（别的平台的 node 跑不起来）
+  if (isNativeTarget(target)) {
+    const node = bundledNode(root, target);
+    const v = (await run(node, ["--version"])).stdout.trim();
     if (v !== `v${ctx.pin.version}`) throw new Error(`附带的 node --version 是 ${v}，应该是 v${ctx.pin.version}`);
     log(`  附带的 node --version：${v}`);
-    // TODO(B/C 块)：服务支持 --version 以后，在这里跑 node app/server.mjs --version 并核对版本号（3.2 第 7 步）。
-    // 现在的 main.ts 不认这个参数，跑了会直接起服务（默认端口 7787），所以不跑。
+    // 3.2 第 7 步：stdout 恰好是 `<版本号>\n`、退出码 0，否则构建失败（临时主目录、数据目录、端口 0，见 lib/self-check.ts）
+    await checkServerVersion({ node, serverMjs: join(root, "app", "server.mjs"), expected: VERSION });
+    log(`  node app/server.mjs --version：${VERSION}`);
+  } else {
+    log(`  不是这台机器的平台（${process.platform}-${process.arch}），不跑附带的 node 和 app/server.mjs --version`);
   }
 }
 

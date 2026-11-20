@@ -9,6 +9,7 @@ import { dataDirHandlers } from "./data-dir.ts";
 import { dotHandlers } from "./dot.ts";
 import { dotMailHandlers } from "./dotmail.ts";
 import { infoHandlers } from "./info.ts";
+import { installHandlers } from "./install.ts";
 import { ingestHandlers } from "./ingest.ts";
 import { memoryHandlers } from "./memory.ts";
 import { platformHandlers } from "./platform.ts";
@@ -56,4 +57,6 @@ export const HANDLERS: HandlerMap = {
   ...dataDirHandlers,
   // 里程碑 6（m6-spec 第 12 节"文件冲突"）：全局暂停先放占位，C 块填 platform.ts。这个文件只有 S 块改。
   ...platformHandlers,
+  // 里程碑 6 B 块（m6-spec 4.9 第 2 点）：换了安装位置的提醒。
+  ...installHandlers,
 };

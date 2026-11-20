@@ -10,6 +10,8 @@
 // stdin 读托盘的消息（读到结束就正常关闭）；不读 p 回车、不自动打印配对链接。不带这个参数时一切照旧（不变量 12），
 // 唯一的例外是端口被占改成只打印原因、不打调用栈。
 import { earlyControl } from "./control/early.ts";
+// `--version`（m6-spec 3.2 第 7 步）：打印版本号就退出，在下面定数据目录之前（cli/version-flag.ts）；带 --control-stdio 时不认。
+import "./cli/version-flag.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";

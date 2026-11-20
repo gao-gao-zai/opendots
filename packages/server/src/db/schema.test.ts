@@ -44,7 +44,7 @@ import {
 } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { openDatabase } from "./database.ts";
-import { MIGRATIONS_DIR, listMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations } from "./migrate.ts";
 
 /** 命令回执的状态没有单独的枚举，取值来自 types.ts 的 Receipt。 */
 const RECEIPT_STATUS = ["accepted", "rejected"] as const;
@@ -153,7 +153,7 @@ describe("跑完所有迁移后的 CHECK 和 contracts 一致", () => {
 
   it("迁移文件里没有双引号字符串（DQS=0）", () => {
     for (const m of listMigrations()) {
-      const sql = readFileSync(join(MIGRATIONS_DIR, m.name), "utf8");
+      const sql = readFileSync(join(defaultMigrationsDir(), m.name), "utf8");
       expect(stripComments(sql), m.name).not.toMatch(/"/);
     }
   });
