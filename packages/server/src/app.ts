@@ -74,7 +74,7 @@ import { loadOrCreateMasterKey } from "./secrets/crypto.ts";
 import { describeKeyFile, KDF_LIMITS, nodeArgon2id, readKeyFile, type Argon2Fn, type KdfLimits, type KdfParams, type ParsedKeyFile } from "./secrets/key-file.ts";
 import { VaultManager } from "./secrets/manager.ts";
 import { checkVaultKey, recoverNextFile, type NextRecovery, type PendingVaultRecord } from "./secrets/recovery.ts";
-import { managedProbeSpawn } from "./runtimes/probe-spawn.ts";
+import { closableProbeProcesses, managedProbeSpawn } from "./runtimes/probe-spawn.ts";
 import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
@@ -310,6 +310,9 @@ export interface OpenDots {
   run(actor: Actor, body: CommandBodyInput, commandId?: string): Promise<CommandOutcome>;
   systemInfo(): Promise<SystemInfo>;
 }
+
+/** 静默时等 Codex 这次检测跑完最多等多久（毫秒）：入口关上以后每一步都起不来，正常几十毫秒就返回。 */
+const CODEX_PROBE_SETTLE_MS = 5_000;
 
 /**
  * 组装服务。第一件事是拿数据目录的实例锁（单实例保护）：在打开数据库、清理残留进程之前，
@@ -574,6 +577,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   });
 
   const recorder = new SpawnRecorder(processes);
+  // Codex 的检测不收中止信号（probeCodex 一步接一步，当前一步的进程被结束了会接着起下一步）：入口包一层，
+  // 静默时（runQuiesce）先关上它、结束正在跑的那一步，之后不会再起新的检测进程（m5-spec 10.3 第 2 步，审查 P1）。
+  const codexProbes = closableProbeProcesses(processes);
   const driver: AgentDriver =
     opts.createDrivers?.codex?.(recorder) ??
     opts.createDriver?.(recorder) ??
@@ -590,7 +596,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       trackSpend: true,
       // 检测（codex --version、login status、短命的 app-server）经进程管理器起，和 Claude、ACP 的检测一样（m6-checks F11）：
       // 登记成 owner_kind=runtime、放进容器，平台崩溃后重启时按记录清理，Windows 上进 odjob 的 Job。
-      probe: { spawn: managedProbeSpawn(processes, CODEX_RUNTIME_ID, paths.tmpDir) },
+      probe: { spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
     });
 
   // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
@@ -1333,6 +1339,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     for (const off of offs.splice(0)) off();
     // 先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"（m5-spec 5.8）。
     await apiTokens.stop().catch((e: unknown) => logger.warn("关闭令牌服务失败", { error: String(e) }));
+    // Codex 的检测：关上入口、结束正在跑的那一步，再限时等这次检测跑完（之后每一步都起不来，很快就返回）。
+    // 要在下面按记录结束进程之前：不然结束了当前一步，它接着起的下一步不在那一轮里（审查 P1）。
+    await codexProbes.close();
+    await Promise.race([probing, new Promise<void>((r) => setTimeout(r, CODEX_PROBE_SETTLE_MS).unref())]);
     // 不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑）。
     await executor.stop({ abort: true });
     await dots.stop().catch(() => {});
