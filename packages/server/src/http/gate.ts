@@ -8,6 +8,8 @@
 //   * /vault/**、/data-dir/**、GET /system 不挡，各自按状态检查；网页会话的列表和吊销在 maintenance 以外不挡（"配对、网页会话"能做）。
 // 关口开着时只多一条：密钥库正在切换（busy）时写入、删除密钥回 409（m5-spec 9.7）。
 // 配对（GET /pair，不在 /api 下，建会话要写库）在 http/app.ts 里按关口挡：只有 maintenance 回 503，locked、confirm_move 照常配对。
+// 核对式配对（POST /pair/requests、GET /pair/requests/:id，m6-spec 5.6）同样，在 http/auth.ts 里。
+// 登录时自启（/autostart，m6-spec 10.1）：locked、confirm_move 时网页会话的 POST 也放行，maintenance 回 503（http/autostart.ts）。
 // /mcp 由 mcp-endpoint.ts 自己按关口挡（D 块）。
 import type { Gate } from "@opendots/contracts";
 import type { Context, MiddlewareHandler } from "hono";
@@ -91,6 +93,8 @@ export function gateGuard(deps: GateGuardDeps): MiddlewareHandler {
     }
     if (exempt(method, p)) return next();
     if (isClientRequest(c)) return gateErrorResponse(gate);
+    // 登录时自启（m6-spec 10.1）：不用密钥，locked、confirm_move 时也能用；maintenance 由路由自己回 503
+    if (gate !== "maintenance" && p === "/autostart") return next();
     if (gate !== "maintenance" && under(p, "/web-sessions")) return next();
     if (READ_METHODS.has(method)) {
       if (SECRET_READS.some((re) => re.test(p))) return gateErrorResponse(gate);

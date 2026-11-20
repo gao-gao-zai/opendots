@@ -4,8 +4,9 @@
 // - 锁定时托盘发 pause：不提交，回 ack {ok: false}，原因和 HTTP 回 423 时一样；
 // - 在网页上解锁以后 phase 变成 open；这时 pause 不再因为关口被拒（全局暂停的决策函数是 C2 块的，没合进来之前照实回拒绝的原因）；
 // - 全过程不出现 moving；
-// - 重启以后：照旧是口令模式，又停在锁定。
-// TODO(C3)：锁定时只发一条"已锁定"通知（托盘通知转发，第 5.8 节）。
+// - 锁定时只发一条"OpenDots 已锁定：点这里解锁"的气泡（第 5.8 节），进入 locked 等 15 秒的宽限（盖住网页的重连）再发；
+//   点它回首页（网页的解锁页）；锁定期间再报几次 state 也不再发；
+// - 重启以后：照旧是口令模式，又停在锁定；这回标签页一直开着（网页会话的事件流在宽限里重连上来）：不发"已锁定"，网页自己显示（审查 N1）。
 // 主密钥文件、浏览器的会话由 seedWebSession 在进程内先准备好（默认的 Argon2 参数，main.ts 读得了）。不调任何模型。
 import { afterEach, expect, test } from "vitest";
 import { FakeTray, seedWebSession, trayWebClient, type TrayRun } from "../src/index.ts";
@@ -18,6 +19,10 @@ afterEach(async () => {
 
 const PASS = "seven quiet herons over the reservoir";
 const LOCKED = "已锁定：先输入口令解锁";
+/** 锁定时给托盘的那一条气泡（control/notify.ts 的 TRAY_NOTIFY_TEXT）。 */
+const LOCKED_NOTE = { title: "OpenDots 已锁定", body: "点这里解锁" };
+/** 进入 locked 以后等多久再发（control/notify.ts 的 LOCKED_GRACE_MS）。 */
+const LOCKED_GRACE_MS = 15_000;
 
 function portOf(run: TrayRun): number {
   return Number(new URL(run.lastState()!.url!).port);
@@ -31,6 +36,7 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   await run.waitFor("hello");
   run.hello();
   const locked = await run.waitForState((s) => s.phase === "locked", { label: "state.phase 是 locked" });
+  const lockedAt = performance.now();
   expect(locked.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
   expect(locked.dataDir).toBe(tray.dataDir);
   // 锁定之前没报过别的阶段（第一条 state 就是 locked：启动完成之前不发 state）
@@ -43,6 +49,17 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   from = run.messages.length;
   run.send({ t: "resume" });
   expect(await run.waitFor("ack", () => true, { from })).toEqual({ t: "ack", of: "resume", ok: false, message: LOCKED });
+  // 宽限还没过：还没发
+  if (performance.now() - lockedAt < LOCKED_GRACE_MS - 1000) expect(run.of("notify")).toEqual([]);
+
+  // 没有网页连着：过了宽限只发一条"已锁定"
+  const note = await run.waitFor("notify", (m) => m.title === LOCKED_NOTE.title, { label: "已锁定的气泡" });
+  expect(performance.now() - lockedAt).toBeGreaterThanOrEqual(LOCKED_GRACE_MS - 500);
+  expect(note).toEqual({ t: "notify", id: note.id, ...LOCKED_NOTE });
+  let from0 = run.messages.length;
+  run.send({ t: "open", notifyId: note.id });
+  expect((await run.waitFor("open.url", () => true, { from: from0 })).url).toBe(locked.url);
+  expect(run.of("notify")).toEqual([note]);
 
   // 网页上解锁
   const web = trayWebClient(portOf(run), cookie);
@@ -73,10 +90,33 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   // 解锁后第 6 步在后台做（starting），做完 open
   expect(seen[0]).toBe("locked");
   expect(seen.filter((p) => p !== "starting")).toEqual(["locked", "open", "stopping"]);
+  // 整个过程只有那一条
+  expect(run.of("notify")).toEqual([note]);
 
-  // 重启以后：照旧口令模式，又停在锁定
+  // 重启以后：照旧口令模式，又停在锁定。标签页一直开着：网页会话的事件流在宽限里重连上来，托盘不弹"已锁定"
   const again = tray.launch();
-  await again.waitForState((s) => s.phase === "locked", { label: "重启后 state.phase 是 locked" });
+  await again.waitFor("hello");
+  again.hello();
+  const locked2 = await again.waitForState((s) => s.phase === "locked", { label: "重启后 state.phase 是 locked" });
+  const lockedAt2 = performance.now();
+  const ac = new AbortController();
+  const stream = await fetch(`${locked2.url}api/v1/events`, { headers: { cookie }, signal: ac.signal });
+  expect(stream.status).toBe(200);
+  const reader = stream.body!.getReader();
+  // 读到第一帧：服务那边已经数上了这条流
+  expect((await reader.read()).done).toBe(false);
+  expect(performance.now() - lockedAt2).toBeLessThan(LOCKED_GRACE_MS);
+  // 等过宽限（这里没有别的东西可等：要看的是"到点也不发"）
+  await new Promise((r) => setTimeout(r, LOCKED_GRACE_MS + 3000));
+  from0 = again.messages.length;
+  again.send({ t: "pause" });
+  expect(await again.waitFor("ack", () => true, { from: from0 })).toEqual({ t: "ack", of: "pause", ok: false, message: LOCKED });
+  expect(again.of("notify")).toEqual([]);
+  ac.abort();
+  await reader.cancel().catch(() => {});
+  // GET /system 的 tray：托盘连着，版本是假托盘 hello 里报的
+  const sys = (await (await fetch(`${locked2.url}api/v1/system`, { headers: { cookie } })).json()) as { tray?: unknown };
+  expect(sys.tray).toEqual({ connected: true, trayVersion: "0.0.0-fake" });
   again.closeStdin();
   expect((await again.waitExit()).code).toBe(0);
   expect(again.messages.at(-1)).toEqual({ t: "bye", reason: "eof" });

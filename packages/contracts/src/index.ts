@@ -16,3 +16,4 @@ export * from "./cache.ts";
 export * from "./abs-path.ts";
 export * from "./dot-brain.ts";
 export * from "./control.ts";
+export * from "./notify.ts";

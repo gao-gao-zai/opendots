@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HTTP 层入口（m1-spec 7）：Host/Origin 校验、配对、会话 Cookie、REST、SSE、OpenAPI、静态文件。
 // 里程碑 2（m2-spec 8.1）：CSP、两个探测接口（info-probes.ts）。
+// 里程碑 6（m6-spec 5.6、5.8、10.1）：控制模式下的核对式配对（配对页、/pair/requests）、事件流按认证方式数在线连接、/autostart 的转发。
 import { StreamKind } from "@opendots/contracts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { currentTrayLink, type TrayLink } from "../control/link.ts";
+import { PAIR_PAGE_HTML } from "../control/pair-page.ts";
 import { registerApiTokenRoutes } from "./api-tokens.ts";
-import { apiAuth, createWebSession, hostOriginGuard } from "./auth.ts";
+import { apiAuth, clientOf, createWebSession, hostOriginGuard, registerTrayPairRoutes } from "./auth.ts";
+import { registerAutostartRoutes, type AutostartJudge } from "./autostart.ts";
 import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
 import { registerCostRoutes } from "./costs.ts";
 import { registerDataDirRoutes } from "./data-dir.ts";
@@ -47,8 +51,17 @@ function isApiPath(path: string): boolean {
   return path === "/api" || path.startsWith("/api/");
 }
 
-export function createHttpApp(deps: HttpAppDeps): Hono {
+/** 里程碑 6 托盘那一半的依赖（都可以不给）。 */
+export interface TrayHttpDeps {
+  /** 托盘这条线（测试注入）；不给（undefined）时每个请求现取这个进程装上的（control/link.ts），终端里跑为 null。 */
+  tray?: TrayLink | null | undefined;
+  /** 自启的事实 → 状态（E 块，测试注入）；不给时用 http/autostart.ts 的默认。 */
+  autostartJudge?: AutostartJudge | undefined;
+}
+
+export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   const app = new Hono();
+  const trayOf = (): TrayLink | null => (deps.tray !== undefined ? deps.tray : currentTrayLink());
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return apiErrorResponse(err.code, err.message, err.details);
@@ -77,10 +90,11 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
   // Host 每个请求都校验（防 DNS 重绑定）；会改变状态的请求再校验 Origin（7.4，D-77）。带令牌的请求的规则由 D 块加在 auth.ts 里。
   app.use("*", hostOriginGuard(deps.port));
 
-  // 配对：一次性配对码换会话 Cookie
+  // 配对：一次性配对码换会话 Cookie。控制模式下（有托盘这条线）不带 code 的给核对式配对的页面（m6-spec 5.6），带 code 的照旧（不变量 12）
   app.get("/pair", (c) => {
-    const code = c.req.query("code") ?? "";
     const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+    if (c.req.query("code") === undefined && trayOf()) return c.html(PAIR_PAGE_HTML, 200, headers);
+    const code = c.req.query("code") ?? "";
     // 建会话要写库：关口是 maintenance（启动第 6 步、静默、搬家）时库里不写，按关口回 503；配对码不消耗，之后还能用（m5-spec 10.3 第 2 步、10.8）。
     // locked、confirm_move 时照常配对：要先配对才能在网页上解锁、确认搬家。
     if ((deps.gate?.() ?? "open") === "maintenance") {
@@ -94,6 +108,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
     const { cookie } = createWebSession(deps.sessions, deps.clock);
     return c.body(null, 302, { ...headers, Location: "/", "Set-Cookie": cookie });
   });
+  registerTrayPairRoutes(app, deps, trayOf);
 
   // 关口（m5-spec 10.8，http/gate.ts）：外部程序的请求在认证之前挡（关口没开时不认证、不记最后使用时间），网页会话的在认证之后挡。
   // /mcp 由 mcp-endpoint.ts 自己挡。
@@ -128,6 +143,9 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
     if (streams !== null && !Array.isArray(streams)) throw badRequest(streams.error);
     // HEAD 的响应体会被丢掉、不会取消，开了流就收不回来
     if (c.req.raw.method === "HEAD") return new Response(null, { status: 200, headers: SSE_HEADERS });
+    // 控制模式下数在线的流（网页会话的、外部程序的分开数）：没有网页连着时通知才转给托盘（m6-spec 5.8）
+    const tray = trayOf();
+    const auth = clientOf(c) ? "token" : "web";
     const body = openEventStream({
       feed: deps.feed,
       output: deps.output,
@@ -138,6 +156,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
       scheduler: deps.scheduler,
       signal: c.req.raw.signal,
       onError: (err) => deps.logger?.error("SSE 补发失败", { error: String(err) }),
+      ...(tray ? { track: () => tray.streams.open(auth) } : {}),
     });
     return new Response(body, { status: 200, headers: SSE_HEADERS });
   });
@@ -155,6 +174,7 @@ export function createHttpApp(deps: HttpAppDeps): Hono {
   registerMcpEndpoint(app, deps);
   registerCommandRoutes(app, deps);
   registerProbeRoutes(app, deps);
+  registerAutostartRoutes(app, deps, trayOf, deps.autostartJudge);
   app.all("/api/*", () => apiErrorResponse("not_found", "没有这个接口"));
 
   if (deps.staticDir) registerStatic(app, deps.staticDir);

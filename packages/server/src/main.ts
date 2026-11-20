@@ -19,7 +19,8 @@ import type { ControlByeReason } from "@opendots/contracts";
 import { createOpenDots, VERSION, type OpenDots } from "./app.ts";
 import { ControlChannel, type ControlLog } from "./control/channel.ts";
 import { badEnvFailure, fatalExitCode, startupFailure, type StartupFailure } from "./control/fatal.ts";
-import { registerServiceHandlers } from "./control/handlers.ts";
+import { registerServiceHandlers, type TrayServices } from "./control/handlers.ts";
+import { installTrayLink } from "./control/link.ts";
 import { readControlState, StateReporter, watchService } from "./control/state.ts";
 import { layout } from "./runtime/layout.ts";
 import { resolvePaths } from "./runtime/basics.ts";
@@ -156,8 +157,10 @@ const controlLog: ControlLog = {
   warn: (msg, extra) => logger.warn(msg, extra),
   error: (msg, extra) => logger.error(msg, extra),
 };
-/** 这一轮服务的订阅（关口、总线），换一轮时取消。 */
+/** 这一轮服务的订阅（关口、总线、托盘通知），换一轮时取消。 */
 let unwatch: (() => void) | null = null;
+/** 跟着控制通道的配对、通知、自启转发（带 --control-stdio 时，m6-spec 5.6、5.8、6.3）。 */
+let tray: TrayServices | null = null;
 if (earlyControl) {
   const ch = new ControlChannel(earlyControl, { log: () => controlLog });
   control = ch;
@@ -174,10 +177,17 @@ if (earlyControl) {
       fileLog.info("托盘没了，正在关闭", { cause });
     }
   });
-  registerServiceHandlers(ch, { app: () => appRef, log: controlLog });
+  const services = registerServiceHandlers(ch, { app: () => appRef, log: controlLog });
+  tray = services;
+  // HTTP 层每一轮都重建，配对页、/autostart、事件流的计数每个请求现取（control/link.ts）
+  installTrayLink(services.link);
   reporter = new StateReporter({
     read: (previous) => readControlState({ app: appRef, closing: shuttingDown, version: VERSION, previous }),
-    send: (state) => ch.send({ t: "state", ...state }),
+    send: (state) => {
+      ch.send({ t: "state", ...state });
+      // 进入 locked 时发一条"已锁定"的气泡（m6-spec 5.8、场景 163）
+      services.noteState(state);
+    },
   });
   ch.start(process.stdin);
 }
@@ -230,13 +240,21 @@ async function main(): Promise<void> {
             fileLog.info("退出", { reason });
           },
         },
+        // GET /system 的 tray（m6-spec 10.1）：带 --control-stdio 时看控制通道；不带是没有托盘
+        ...(tray ? { trayInfo: tray.trayInfo } : {}),
       });
       appRef = app;
       // 同进程重启（搬家、搬家失败原地重启）：控制通道不跟着重建，换订阅、重发 state（新一轮从 starting 开始）
       if (reporter) {
         unwatch?.();
         const r = reporter;
-        unwatch = watchService(app, () => r.poke());
+        const offState = watchService(app, () => r.poke());
+        // 托盘气泡：这一轮的总线（事件提交以后，不是回放）；库里已有的待处理、未读的算已经知道的
+        const offNotify = tray?.attach(app) ?? null;
+        unwatch = () => {
+          offState();
+          offNotify?.();
+        };
         r.poke();
       }
       return app;
@@ -253,7 +271,7 @@ async function main(): Promise<void> {
       reporter?.arm();
       reporter?.poke();
       // 控制模式下：不自动打印配对链接（配对码不进 stderr 和日志），stdin 是协议，不读 p 回车（m6-spec 4.5）。
-      // TODO(C3)：托盘要的时候经协议给不带码的配对页地址（第 5.6 节）。
+      // 配对由托盘要（"打开"、"配对新的浏览器"），经协议给不带码的配对页地址，在托盘里核对 6 位数字（control/handlers.ts，第 5.6 节）。
       if (control) return;
       // 还没有配对过的，启动时直接给一个。
       if (app.webSessions.activeCount(app.clock.now()) === 0) printPairing();

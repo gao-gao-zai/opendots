@@ -8,43 +8,27 @@
 // - 标题"种类 · Dot 名"，正文是请求或通知的一行标题（≤120 字），纯文本；kindOnly 时不写正文；
 // - 点击把窗口拉到前面，跳到对应页面。
 // candidateOf、decide 是纯函数（测试直接调）；Notifier 把浏览器的东西都从 deps 注入（lib/browserNotifier.ts 接上真的）。
-import type { Delivery, Notification, NotificationKind, Request, Settings, StoredEvent } from "@opendots/contracts";
-import { DEFAULT_SETTINGS } from "@opendots/contracts";
-import { label, notificationKind, notifyText, requestKind, turnStatus } from "../i18n/zh.ts";
+// 里程碑 6（m6-spec 5.8）：分类函数（candidateOf、shownOf）和它们用到的文字搬到了 contracts 的 notify.ts，服务转给托盘的气泡
+// 用同一份；这里只是引用（点了去哪照旧按这里的 router.ts 拼），行为不变。
+import type { NotificationKind, Settings, StoredEvent } from "@opendots/contracts";
+import {
+  DEFAULT_SETTINGS,
+  NOTIFICATION_CATEGORY,
+  NOTIFY_BODY_MAX,
+  NOTIFY_CATEGORIES,
+  notifyCandidateOf,
+  notifyOneLine,
+  notifyShownOf,
+  vaultLockedNotifyCandidate,
+  type NotifyCandidate,
+  type NotifyCategory,
+  type NotifyShown,
+} from "@opendots/contracts";
 import { links } from "./router.ts";
 
 export type NotifySettings = Settings["notify"];
-/** settings.notify 里的分类开关（不含 suppressWhenFocused、kindOnly 两个选项）。 */
-export type NotifyCategory = Exclude<keyof NotifySettings, "suppressWhenFocused" | "kindOnly">;
-
-/** 分类，按第 8.2 节表里的顺序（设置页照这个顺序列）。 */
-export const NOTIFY_CATEGORIES: readonly NotifyCategory[] = [
-  "pendingRequests",
-  "dotQuestion",
-  "workOrderFinished",
-  "dotTrouble",
-  "budget",
-  "vault",
-  "scheduleFired",
-  "agentTurnEnded",
-];
-
-/** 通知的种类 → 分类（第 8.2 节的表）。表里没有的种类不弹系统通知，只进收件箱（照样算进标题计数）。 */
-export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCategory>> = {
-  work_order_closed: "workOrderFinished",
-  dot_auto_paused: "dotTrouble",
-  dot_error: "dotTrouble",
-  context_full: "dotTrouble",
-  compaction_failed: "dotTrouble",
-  dot_builtin_tool: "dotTrouble",
-  budget_warning: "budget",
-  budget_reached: "budget",
-  work_order_budget_reached: "budget",
-  schedule_missed: "budget",
-  cost_untracked: "budget",
-  price_unknown: "budget",
-  vault_unlock_failures: "vault",
-};
+export type { NotifyCandidate, NotifyCategory, NotifyShown, NotifySource } from "@opendots/contracts";
+export { NOTIFICATION_CATEGORY, NOTIFY_CATEGORIES };
 
 /**
  * 不算"需要注意"的未读通知（标题计数、角标不算它们，第 8.4 节）：只是告诉你一声、不用你做什么的。
@@ -60,123 +44,26 @@ export const INFORMATIONAL_KINDS: ReadonlySet<NotificationKind> = new Set<Notifi
   "user_profile_changed",
 ]);
 
-/** 要弹的东西是从哪来的：known 按它查缓存。 */
-export type NotifySource = "request" | "notification" | "delivery" | "turn" | "vault";
-
-/** 一条要弹的东西。tag 是请求或通知的编号（同一个编号只弹一次）。 */
-export interface NotifyCandidate {
-  tag: string;
-  source: NotifySource;
-  category: NotifyCategory;
-  /** 种类的文字（标题的前半）。 */
-  kind: string;
-  dotId: string | null;
-  /** 一行标题（正文）。 */
-  line: string;
-  href: string;
-}
-
-/** 真正显示出来的：标题、正文（kindOnly 时为空）、点了去哪。 */
-export interface NotifyShown {
-  tag: string;
-  title: string;
-  body: string;
-  href: string;
-}
-
-export const BODY_MAX = 120;
+export const BODY_MAX = NOTIFY_BODY_MAX;
 
 /** 一行纯文本：空白合成一个空格，超过 120 个字（按码点）截断加"…"。 */
 export function oneLine(text: string, max = BODY_MAX): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  const chars = Array.from(flat);
-  return chars.length <= max ? flat : `${chars.slice(0, max - 1).join("")}…`;
+  return notifyOneLine(text, max);
 }
 
-/** 通知点了去哪：任务单的去任务单，Dot 的去 Dot，别的去收件箱。 */
-function notificationHref(n: Notification): string {
-  if (n.workOrderId) return links.workOrder(n.workOrderId);
-  if (n.dotId) return links.dot(n.dotId);
-  return links.inbox();
-}
-
-const TERMINAL_TURN = new Set(["completed", "interrupted", "failed"]);
-
-/**
- * 事件 → 要弹的东西（还没看开关、去重、焦点）。agentName 用来写 Agent 一轮结束的正文。
- * - 请求：状态是 pending 的；dot_question 归"Dot 提问"，其余归"待你处理"（和侧栏一样，所有待处理的都算）。
- * - 通知：未读的，按 NOTIFICATION_CATEGORY 归类。
- * - 投递：定时任务叫醒 Dot 的（scheduled_task）。
- * - Agent 的一轮：结束了的（完成、被打断、失败）。
- */
+/** 事件 → 要弹的东西（contracts 的 notifyCandidateOf，链接按网页的 router.ts 拼）。 */
 export function candidateOf(event: StoredEvent, agentName: (id: string) => string | null = () => null): NotifyCandidate | null {
-  const body = event.body;
-  switch (body.type) {
-    case "request.updated": {
-      const r: Request = body.payload;
-      if (r.status !== "pending") return null;
-      const category: NotifyCategory = r.kind === "dot_question" ? "dotQuestion" : "pendingRequests";
-      return { tag: r.id, source: "request", category, kind: label(requestKind, r.kind), dotId: r.dotId, line: oneLine(r.title), href: links.inbox() };
-    }
-    case "notification.updated": {
-      const n: Notification = body.payload;
-      if (n.status !== "unread") return null;
-      const category = NOTIFICATION_CATEGORY[n.kind];
-      if (!category) return null;
-      return { tag: n.id, source: "notification", category, kind: label(notificationKind, n.kind), dotId: n.dotId, line: oneLine(n.title), href: notificationHref(n) };
-    }
-    case "delivery.updated": {
-      const d: Delivery = body.payload;
-      // 只在到点那一下弹：投递刚出现时是 pending 或 held。后来送到（delivered）的那次更新不弹，不然 Dot 暂停很久后恢复时
-      // 会弹一条"定时任务到点"，像是又触发了一次（审查 F-NT-5）。同一个投递只弹一次，pending 之后的 delivered 也按编号去重。
-      if (d.kind !== "scheduled_task" || (d.status !== "pending" && d.status !== "held")) return null;
-      return {
-        tag: d.id,
-        source: "delivery",
-        category: "scheduleFired",
-        kind: notifyText.kind.scheduleFired,
-        dotId: d.dotId,
-        line: oneLine(d.text),
-        href: links.dot(d.dotId),
-      };
-    }
-    case "agent_turn.updated": {
-      const turn = body.payload;
-      if (!TERMINAL_TURN.has(turn.status)) return null;
-      const name = agentName(turn.agentId) ?? "Agent";
-      return {
-        tag: turn.id,
-        source: "turn",
-        category: "agentTurnEnded",
-        kind: notifyText.kind.agentTurnEnded,
-        dotId: turn.dotId ?? null,
-        line: oneLine(notifyText.agentTurnBody(name, label(turnStatus, turn.status))),
-        href: links.agent(turn.agentId),
-      };
-    }
-    default:
-      return null;
-  }
+  return notifyCandidateOf(event, agentName, links);
 }
 
 /** 密钥库锁着（GET /system 的 gate 变成 locked）：tag 带上当时的事件序号，同一次锁定各个标签页算同一条。 */
 export function vaultLockedCandidate(seq: number | null): NotifyCandidate {
-  return {
-    tag: `vault-locked:${seq ?? 0}`,
-    source: "vault",
-    category: "vault",
-    kind: notifyText.kind.vaultLocked,
-    dotId: null,
-    line: notifyText.vaultLockedBody,
-    // 密钥库的设置页还没有（归后面的块）：先去收件箱
-    href: links.inbox(),
-  };
+  return vaultLockedNotifyCandidate(seq, links);
 }
 
 /** 标题"种类 · Dot 名"（没有 Dot 的只写种类），正文一行；kindOnly 时正文为空。 */
 export function shownOf(c: NotifyCandidate, settings: NotifySettings, dotName: (id: string) => string | null): NotifyShown {
-  const name = c.dotId ? dotName(c.dotId) : null;
-  return { tag: c.tag, title: name ? `${c.kind} · ${name}` : c.kind, body: settings.kindOnly ? "" : c.line, href: c.href };
+  return notifyShownOf(c, settings, dotName);
 }
 
 export type NotifyAction = "none" | "system" | "toast";

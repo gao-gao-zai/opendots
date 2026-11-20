@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 网页配对和会话 Cookie（7.4，D-72、D-77、D-128）。
 // 配对码只在内存里，5 分钟有效、用一次就作废；会话 Cookie 30 天有效，库里只存它的 sha256。
+// 里程碑 6（m6-spec 5.6）：控制模式下的核对式配对的路由（registerTrayPairRoutes）：配对页、POST /pair/requests、GET /pair/requests/:id。
 import { createHash, randomBytes as nodeRandomBytes, timingSafeEqual } from "node:crypto";
-import { API_TOKEN_SCOPE_RANK, COMMAND_ROUTES, PROBE_ROUTES, READ_ROUTES, type ApiTokenScope } from "@opendots/contracts";
-import type { Context, MiddlewareHandler } from "hono";
+import {
+  API_TOKEN_SCOPE_RANK,
+  COMMAND_ROUTES,
+  PROBE_ROUTES,
+  READ_ROUTES,
+  type ApiTokenScope,
+  type Gate,
+  type PairRequestCreated,
+  type PairRequestView,
+} from "@opendots/contracts";
+import type { Context, Hono, MiddlewareHandler } from "hono";
+import type { TrayLink } from "../control/link.ts";
+import { PAIR_PAGE_CSS, PAIR_PAGE_JS } from "../control/pair-page.ts";
+import { PAIR_APPROVED_GRACE_MS, PAIR_REQUEST_TTL_MS } from "../control/pairing.ts";
 import type { Clock, WebSessionStore } from "../types.ts";
 import type { ApiTokenService, ClientAuth } from "./api-tokens.ts";
 import { apiErrorResponse } from "./errors.ts";
+import { gateErrorResponse } from "./gate.ts";
 import { RUNTIME_ACTION_ROUTES, RUNTIME_COMMAND_ROUTES, RUNTIME_READ_ROUTES } from "./runtimes.ts";
 import { setStreamPolicy } from "./sse.ts";
 
@@ -101,17 +115,22 @@ export function createWebSession(
   return { token, cookie: `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` };
 }
 
-/** 从 Cookie 头里取会话令牌。 */
-export function readSessionToken(cookieHeader: string | undefined): string | null {
+/** 从 Cookie 头里取一个 Cookie 的值（第一个同名的；空值当没有）。 */
+export function readCookie(cookieHeader: string | undefined, name: string): string | null {
   if (!cookieHeader) return null;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() !== SESSION_COOKIE) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
     const v = part.slice(eq + 1).trim();
     return v.length > 0 ? v : null;
   }
   return null;
+}
+
+/** 从 Cookie 头里取会话令牌。 */
+export function readSessionToken(cookieHeader: string | undefined): string | null {
+  return readCookie(cookieHeader, SESSION_COOKIE);
 }
 
 /** 校验会话：存在且没过期就返回 true，并按需更新 lastSeenAt；过期的顺手删掉。 */
@@ -341,4 +360,118 @@ export function apiAuth(deps: { sessions: WebSessionStore; clock: Clock; apiToke
     if (access === "token") return apiErrorResponse("forbidden", "这个接口给外部程序用，要带令牌");
     return next();
   };
+}
+
+// ---------- 核对式配对（m6-spec 5.6、10.1） ----------
+
+/** 等待凭证的 Cookie：只给发申请的那个配对页（HttpOnly，脚本读不到；SameSite=Strict；只发给 /pair/requests 下）。 */
+export const PAIR_WAIT_COOKIE = "od_pair_wait";
+export const PAIR_WAIT_PATH = "/pair/requests";
+/** 等待凭证的 Cookie 活多久（秒）：申请作废的时间，再加通过以后来取会话的宽限。 */
+export const PAIR_WAIT_MAX_AGE_S = Math.ceil((PAIR_REQUEST_TTL_MS + PAIR_APPROVED_GRACE_MS) / 1000);
+
+/** 配对相关的响应都不缓存、不带 Referer。 */
+const PAIR_HEADERS: Record<string, string> = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+
+/** 申请时发的等待凭证。 */
+export function pairWaitCookie(token: string): string {
+  return `${PAIR_WAIT_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=${PAIR_WAIT_PATH}; Max-Age=${PAIR_WAIT_MAX_AGE_S}`;
+}
+
+/** 用掉以后清掉等待凭证。 */
+export function clearPairWaitCookie(): string {
+  return `${PAIR_WAIT_COOKIE}=; HttpOnly; SameSite=Strict; Path=${PAIR_WAIT_PATH}; Max-Age=0`;
+}
+
+function pairJson(body: unknown, status: 200 | 201, cookies: readonly string[] = []): Response {
+  const headers = new Headers({ "Content-Type": "application/json; charset=UTF-8", ...PAIR_HEADERS });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+/**
+ * 浏览器标明是跨站、同站（本机别的端口、别的子域）发来的：一律拒绝，在登记申请、算失败之前就挡掉（审查 P4）。
+ * 配对页自己发的是 same-origin；没有这个头的（老浏览器、非浏览器的客户端）照旧靠 hostOriginGuard 的 Host、Origin 校验。
+ */
+function crossSiteFetch(c: Context): boolean {
+  const v = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+  return v === "cross-site" || v === "same-site";
+}
+
+function withPairHeaders(res: Response): Response {
+  for (const [k, v] of Object.entries(PAIR_HEADERS)) res.headers.set(k, v);
+  return res;
+}
+
+export interface TrayPairRouteDeps {
+  sessions: WebSessionStore;
+  clock: Clock;
+  gate?: (() => Gate) | undefined;
+}
+
+/** 没开配对窗口时的说法（第 5.6 节第 4 点：窗口外的申请直接拒绝，不弹窗）。 */
+export const PAIR_NO_WINDOW_MESSAGE = "现在没有开配对窗口：在任务栏右下角的 OpenDots 图标上点右键，选'配对新的浏览器'，再点'重新申请'。";
+export const PAIR_DUPLICATE_MESSAGE = "同时来了两个配对申请，都已作废：不是你开的话，可能有程序在冒充。请在托盘里重新点'配对新的浏览器'。";
+export const PAIR_RATE_LIMITED_MESSAGE = "配对申请失败的次数太多（可能有程序在冒充），这次的配对窗口已作废：请过一分钟再从托盘重新点'配对新的浏览器'。";
+export const PAIR_CROSS_SITE_MESSAGE = "别的网站（含本机别的端口上的页面）不能发配对申请";
+export const PAIR_UNKNOWN_MESSAGE = "没有这个配对申请（或者已经用过了）";
+export const PAIR_NO_TRAY_MESSAGE = "在终端里运行时，用终端打印的配对链接（输入 p 回车生成）";
+
+/**
+ * 控制模式下的核对式配对（第 5.6 节）。GET /pair（不带 code）给配对页，在 http/app.ts 里；这里是页面的脚本、样式和两条接口。
+ * 都不在 /api 下、不要会话；Host、Origin 由 hostOriginGuard 照常校验（POST 要同源的 Origin）；浏览器标了 Sec-Fetch-Site 是
+ * cross-site、same-site 的两条接口一律 403（不登记、不算失败）。
+ * trayOf() 为 null（终端里跑，不带 --control-stdio）时一律 404，配对照旧走 GET /pair?code=（不变量 12）。
+ * 响应、错误信息、日志里都不带等待凭证；6 位数字只在 POST 的响应体里给这个页面（经控制通道另给托盘）。
+ */
+export function registerTrayPairRoutes(app: Hono, deps: TrayPairRouteDeps, trayOf: () => TrayLink | null): void {
+  const notFoundText = (c: Context) => c.text("Not Found", 404);
+  app.get("/pair/pair.js", (c) => (trayOf() ? c.body(PAIR_PAGE_JS, 200, { "Content-Type": "text/javascript; charset=utf-8", ...PAIR_HEADERS }) : notFoundText(c)));
+  app.get("/pair/pair.css", (c) => (trayOf() ? c.body(PAIR_PAGE_CSS, 200, { "Content-Type": "text/css; charset=utf-8", ...PAIR_HEADERS }) : notFoundText(c)));
+
+  app.post(PAIR_WAIT_PATH, (c) => {
+    const tray = trayOf();
+    if (!tray) return withPairHeaders(apiErrorResponse("not_found", PAIR_NO_TRAY_MESSAGE));
+    if (crossSiteFetch(c)) return withPairHeaders(apiErrorResponse("forbidden", PAIR_CROSS_SITE_MESSAGE));
+    // 建会话要写库：maintenance 时回 503（页面过一会儿再试），不算失败、不登记申请。locked、confirm_move 照常配对
+    if ((deps.gate?.() ?? "open") === "maintenance") return withPairHeaders(gateErrorResponse("maintenance"));
+    const r = tray.pairing.create();
+    if (!r.ok) {
+      switch (r.reason) {
+        case "rate_limited":
+          return withPairHeaders(apiErrorResponse("busy", PAIR_RATE_LIMITED_MESSAGE));
+        case "no_window":
+          return withPairHeaders(apiErrorResponse("forbidden", PAIR_NO_WINDOW_MESSAGE));
+        case "duplicate":
+          return withPairHeaders(apiErrorResponse("conflict", PAIR_DUPLICATE_MESSAGE));
+      }
+    }
+    const body: PairRequestCreated = { requestId: r.requestId, code: r.code, expiresAt: r.expiresAt };
+    return pairJson(body, 201, [pairWaitCookie(r.waitToken)]);
+  });
+
+  app.get(`${PAIR_WAIT_PATH}/:id`, (c) => {
+    const tray = trayOf();
+    if (!tray) return withPairHeaders(apiErrorResponse("not_found", PAIR_NO_TRAY_MESSAGE));
+    if (crossSiteFetch(c)) return withPairHeaders(apiErrorResponse("forbidden", PAIR_CROSS_SITE_MESSAGE));
+    if ((deps.gate?.() ?? "open") === "maintenance") return withPairHeaders(gateErrorResponse("maintenance"));
+    const requestId = c.req.param("id");
+    // 没带等待凭证的：当成没有这个申请，不算失败（control/pairing.ts 的 poll）；带了不对的算
+    const r = tray.pairing.poll(requestId, readCookie(c.req.header("cookie"), PAIR_WAIT_COOKIE));
+    if (r.kind === "unknown") return withPairHeaders(apiErrorResponse("not_found", PAIR_UNKNOWN_MESSAGE));
+    if (r.kind === "status") {
+      const view: PairRequestView = { requestId, status: r.status };
+      return pairJson(view, 200);
+    }
+    // 你在托盘里点了"是我"：建会话（写库）。正在静默、关闭时写不进去：回 503，申请留着，页面过一会儿再来取
+    let cookie: string;
+    try {
+      cookie = createWebSession(deps.sessions, deps.clock).cookie;
+    } catch {
+      return withPairHeaders(gateErrorResponse("maintenance"));
+    }
+    tray.pairing.complete(requestId);
+    const view: PairRequestView = { requestId, status: "approved" };
+    return pairJson(view, 200, [cookie, clearPairWaitCookie()]);
+  });
 }
