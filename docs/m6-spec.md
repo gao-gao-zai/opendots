@@ -1,11 +1,12 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.2，2026-11-20。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（待你确认，见第 14 节第 k 题）"。
+v0.3，2026-11-20。v0.2 你已确认（第 14 节全部按推荐，记为 D-316～D-332）。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
 - v0.1（2026-11-20）：初稿。事实来源是六路调研（两路读代码，四路查资料）；写进正文的代码位置都在 main `d919dfb` 上重新核对过。
 - v0.2（2026-11-20）：按一轮对抗审查（16 条）修订，每条都对着代码和外部资料核过，接受 15 条（其中 2 条只接受一部分），拒绝 1 条。改了：升级、卸载时不杀你终端里的 `opendots-mcp`，`node.exe` 被占着就改名让路（7.2、7.4，第 14 节第 16 题）；托盘不再把带码的配对链接交给浏览器，改成在托盘里核对数字（5.6，第 17 题）；全局暂停改成一个决策函数一次提交，照实写 Codex、dsh 的打断停不下命令，信息搜集也停（4.7，第 6 题）；注销、关机按被强杀写，不再说会收到 SIGHUP（4.5、5.2）；托盘必须在后台线程不停读两路输出，协议两边都用不带 BOM 的 UTF-8（5.3）；`state.phase` 不再直接用关口，免得开机、关闭时显示"正在搬数据目录"（4.8）；控制通道在定数据目录之前就建好，补全 `fatal` 的种类（4.5）；托盘和 odjob 分开编（GUI 和控制台子系统），补全 libuv 不弹窗的条件（3.3、4.4）；Inno 6 和 7 交给你选（第 5 题）；许可证清单加上 Inno；SDK 不进包的扫描改按模块清单；`opendots-mcp.mjs` 的入口改成无条件运行；删掉压缩包版留下的坏自启项（6.4、6.5）；B 块改成高风险，预计时间相应加长（第 12 节）。没改：强杀 node 后"整棵树结束"的说法，生产里的子进程都经进程管理器起，审查举的直接 spawn 是测试用的默认实现（5.2 只把范围写准）。
+- v0.3（2026-11-20）：你确认了第 14 节全部 17 题（按推荐），记为 D-316～D-332（第 k 题对应 D-(315+k)）。正文里的"待你确认"改成"已确认"，内容没改。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20，带"未核实"的列进第 15 节。
 
@@ -26,7 +27,7 @@ v0.2，2026-11-20。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md
 7. **API 和网页**（第 10 节），场景测试从 160 号起（第 11 节）。
 8. **SEA 技术验证**：只在本机 Linux 上验证，结论写进 `docs/spikes/m6-sea.md`，不进产品（D-115，第 14 节第 15 题）。
 
-Windows 先行。Linux 只出一个附带 Node 的压缩包，macOS 不做（待你确认，见第 14 节第 1 题）。
+Windows 先行。Linux 只出一个附带 Node 的压缩包，macOS 不做（已确认，见第 14 节第 1 题）。
 
 ### 1.2 不做的，以及临时怎么处理
 
@@ -39,10 +40,10 @@ Windows 先行。Linux 只出一个附带 Node 的压缩包，macOS 不做（待
 | 便携模式（数据放在解压目录里） | 不做 | 数据目录照旧是 `%USERPROFILE%\.opendots`，压缩包版和安装版共用 |
 | 在网页上改端口；端口被占时自动换端口 | 以后 | 端口照旧默认 7787，只认 `OPENDOTS_PORT`。被占时托盘写明"端口 7787 被别的程序占用"和改法。不自动换：`opendots-mcp` 的默认地址写死 7787（S/cli/mcp-shim.ts:11-18），换了你终端里的 Claude、Codex 就连不上 |
 | 在网页里填 npm 的镜像和代理 | 以后 | 附带的 npm 照旧读你的 `.npmrc` 和 `HTTPS_PROXY`。装包的日志里打出实际用的 registry（第 4.6 节） |
-| 原生 toast 通知（WinRT） | 以后 | 要注册 AUMID、开始菜单快捷方式和 COM 激活。第一版用托盘气泡（第 5.8 节，待你确认，见第 14 节第 7 题） |
+| 原生 toast 通知（WinRT） | 以后 | 要注册 AUMID、开始菜单快捷方式和 COM 激活。第一版用托盘气泡（第 5.8 节，已确认，见第 14 节第 7 题） |
 | 在本机记住口令（DPAPI、钥匙串） | 不做 | 违背 D-78，也抵消了口令模式的用处。口令模式下开机后是锁着的（第 6.6 节） |
-| 卸载时删除你的数据 | 不做 | 卸载的最后一页列出数据目录和配置目录的位置（第 7.4 节，待你确认，见第 14 节第 10 题） |
-| 代码签名 | 见第 8 节 | 第一版不签名（待你确认，见第 14 节第 11 题） |
+| 卸载时删除你的数据 | 不做 | 卸载的最后一页列出数据目录和配置目录的位置（第 7.4 节，已确认，见第 14 节第 10 题） |
+| 代码签名 | 见第 8 节 | 第一版不签名（已确认，见第 14 节第 11 题） |
 
 **两处文档出入：** D-315 的理由里写"原本排在 m1-spec 第 10 节第 4 步"，m1-spec 第 10 节里打包是第 5 项（m1-spec.md:1330）；m1-spec 第 11 节的"打包分发"一项（m1-spec.md:1356）一直没做。不影响范围，本里程碑做完时一起改掉。
 
@@ -68,7 +69,7 @@ OpenDots\
 │  ├─ web\                 网页静态文件（vite 的产物）
 │  └─ build.json           {version, commit, builtAt, node, platform, arch, channel}
 ├─ licenses\               COPYING（GPL-3.0）、THIRD_PARTY_NOTICES.txt、claude-runner 的 LICENSE、SOURCE.txt
-├─ source\                 对应源码 opendots-<版本>-source.tar.gz（第 9.3 节，待你确认，见第 14 节第 12 题）
+├─ source\                 对应源码 opendots-<版本>-source.tar.gz（第 9.3 节，已确认，见第 14 节第 12 题）
 └─ unins000.exe、unins000.dat   Inno 的卸载程序
 ```
 
@@ -82,7 +83,7 @@ OpenDots\
 - 不写注册表，不建快捷方式。双击 `OpenDots.exe` 启动。自启默认关，在托盘菜单或网页上开（第 6.4 节）。
 - 数据目录和安装版共用：同一时刻只能跑一份（实例锁，S/runtime/instance-lock.ts），第二份的托盘会说明（第 5.4 节）。
 
-### 2.3 Linux 压缩包（待你确认，见第 14 节第 1 题）
+### 2.3 Linux 压缩包（已确认，见第 14 节第 1 题）
 
 - `opendots-<版本>-linux-x64.tar.gz`：`node/`（官方 linux-x64 的 tar.xz 解开）、`app/`（同上）、`licenses/`、`source/`，加一个启动脚本 `opendots`（`exec "$(dirname "$0")/node/bin/node" "$(dirname "$0")/app/server.mjs" "$@"`）。
 - 没有托盘，照旧在终端里跑（输入 p 回车给配对链接，S/main.ts:164-170）。
@@ -127,7 +128,7 @@ OpenDots\
 | 跑 Inno Setup 出安装程序 | 要装 wine 加 Inno（或用 amake/innosetup 的 docker 镜像，里面是 6.7.1） | 用 6.7.4 还是 7.1.1 见第 14 节第 5 题；7 在 wine 下能不能编未核实，F8 两个都试 |
 | 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用系统 PowerShell 的 `Add-Type`（和现编 odjob 同一条路，S/process/windows.ts:80）编两个 exe：`OpenDots.exe` 用 `-OutputType WindowsApplication`，`odjob.exe` 用 `-OutputType ConsoleApplication`；再跑本机装的 Inno | 退路。也是以后上 GitHub Actions（windows-latest）的做法 |
 
-推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（待你确认，见第 14 节第 4 题）。
+推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（已确认，见第 14 节第 4 题）。
 
 ### 3.4 版本号
 
@@ -220,7 +221,7 @@ OpenDots\
 - 用附带的 npm 装包（dsh、Claude SDK）时，先跑一次 `npm config get registry`（带同样的环境），把结果和是否设了代理记进日志和安装进度里，方便查镜像、代理不生效的问题。npm 缓存改到 `<数据目录>/npm-cache`（`--cache`），不再用 `%LocalAppData%\npm-cache`。
 - 托盘自己的日志不放数据目录：数据目录由服务解析（指针文件、环境变量），托盘不知道。写 `%LOCALAPPDATA%\OpenDots\tray.log`，只记进程起停、退出码、重启次数，最多 1 MB，滚动一份。
 
-### 4.7 全局暂停（待你确认，见第 14 节第 6 题）
+### 4.7 全局暂停（已确认，见第 14 节第 6 题）
 
 现在没有全局暂停：只有一次一个 Dot 的 `dot.pause`、`dot.resume`（C/commands.ts:199-219），定时任务的 `schedule.pause`（C/commands.ts:689），Agent 只能 `agent.interrupt` 或 `agent.stop`（C/commands.ts:450-451）；并发上限必须大于 0（C/settings.ts:61），不能设成 0 来暂停；`quiesce()` 之后回不到 open（S/runtime/gate.ts:55-59）。托盘的"暂停"新加两个命令。
 
@@ -231,7 +232,7 @@ OpenDots\
   4. 读模型记 `platform.paused = {since, by}`，事件 `platform.paused`。放进 `platform_state` 表的新一行 `paused`（迁移 012 已经有这张表，存键值），不用新迁移。
   5. 暂停期间：排队的 Agent 不启动；平台不给 Agent 发待发列表里的消息、不开新的一轮（你在网页上直接对 Agent 的操作照常）；定时任务到点照常投递，Dot 暂停着，消息排队。挡点放在 core/schedule.ts 里（和花费上限的 `costBlocker` 同一处，排队原因加 `platform_paused`），不放在效果执行器：在决策函数里挡，重放结果一样。
   6. 不挡的：你在网页上的操作（发消息、批准、新建）、正在跑的项目检查和合并（跑完为止）、看门狗的提问过期和审批提醒。停滞检测对暂停的 Dot 本来就不报。
-- **照实写，暂停停不下什么：** Codex 和 dsh 的打断只结束这一轮（能力 `turns.interruptStopsCommands` 是 `false`，m4-spec 6.2），已经在跑的命令会跑完，可能还在改文件（D-122）；Claude 的打断会停下命令。横幅、托盘提示和设置页都照这个写（第 10.2 节）。要真正停下，可以对这些 Agent 结束进程树，代价是这一轮丢了、命令跑到一半（待你确认，见第 14 节第 6 题）。
+- **照实写，暂停停不下什么：** Codex 和 dsh 的打断只结束这一轮（能力 `turns.interruptStopsCommands` 是 `false`，m4-spec 6.2），已经在跑的命令会跑完，可能还在改文件（D-122）；Claude 的打断会停下命令。横幅、托盘提示和设置页都照这个写（第 10.2 节）。要真正停下，可以对这些 Agent 结束进程树，代价是这一轮丢了、命令跑到一半（已确认，见第 14 节第 6 题）。
 - **`platform.resume {}`：** 同样一个决策函数一次提交。只恢复原因是 `platform` 的 Dot；你单独暂停的、因花费上限暂停的保持原样。清掉标记，排队的 Agent 按先来先到启动，被打断的 Agent 不自动续跑（等 Dot 处理汇报时决定），停下的信息搜集不重跑。
 - **重启：** 标记在读模型里，重启后照旧是暂停。托盘图标显示暂停。
 - **谁能做：** 网页会话和托盘。外部程序令牌不能（它会停掉所有人的活，和 D-293 里"只能网页做的事"同一类）。托盘发来的记 actor `user`、`via: "tray"`。
@@ -274,7 +275,7 @@ OpenDots\
 
 ---
 
-## 5. 启动器和托盘（待你确认，见第 14 节第 2、3 题）
+## 5. 启动器和托盘（已确认，见第 14 节第 2、3 题）
 
 ### 5.1 用什么做
 
@@ -374,11 +375,11 @@ OpenDots.exe（托盘，GUI，没有控制台）
 
 图标按 16、20、24、32 像素各画一份，跟随系统的深浅色。Win11 上新图标默认收在"^"溢出区里，没有公开接口能提出来：第一次启动弹一个气泡"OpenDots 在任务栏右下角的 ^ 里"。
 
-### 5.6 打开网页和配对（待你确认，见第 14 节第 9、17 题）
+### 5.6 打开网页和配对（已确认，见第 14 节第 9、17 题）
 
 - 托盘不知道你的浏览器里有没有会话 Cookie，由服务判断：你点"打开"时，服务没有任何有效网页会话（`webSessions.activeCount`，S/main.ts:163 现在就是这样判断"第一次"的），回配对页；有，回普通地址。托盘用系统默认浏览器打开（`ShellExecute`）。
 - 换一个浏览器时，普通地址会显示"没有配对"。这一页的文字改成"在任务栏的 OpenDots 图标上点右键，选'配对新的浏览器'"（第 10.2 节）。
-- **配对码不交给浏览器（待你确认，见第 14 节第 17 题）。** v0.1 让托盘用 `ShellExecute` 打开带码的配对链接，这不行：链接成了浏览器进程的命令行参数，同一用户的程序不用特权就读得到。以你身份运行的 Agent（Claude、dsh、完全访问的 Codex，Windows 上它们大多不在独立用户的沙箱里）轮询进程列表，就能抢在浏览器前面用掉这个一次性的码，拿到一个 30 天的网页会话。网页会话能做所有审批（D-293），等于 Agent 能自己批准自己。终端打印不进任何进程的命令行，v0.1 说"和打印在终端里一样"是错的。按住 Shift 复制时还会进剪贴板历史，开了云剪贴板还会同步出去。改成在托盘里核对：
+- **配对码不交给浏览器（已确认，见第 14 节第 17 题）。** v0.1 让托盘用 `ShellExecute` 打开带码的配对链接，这不行：链接成了浏览器进程的命令行参数，同一用户的程序不用特权就读得到。以你身份运行的 Agent（Claude、dsh、完全访问的 Codex，Windows 上它们大多不在独立用户的沙箱里）轮询进程列表，就能抢在浏览器前面用掉这个一次性的码，拿到一个 30 天的网页会话。网页会话能做所有审批（D-293），等于 Agent 能自己批准自己。终端打印不进任何进程的命令行，v0.1 说"和打印在终端里一样"是错的。按住 Shift 复制时还会进剪贴板历史，开了云剪贴板还会同步出去。改成在托盘里核对：
   1. 你点"打开""配对新的浏览器"（或者手动启动时托盘自动"打开"）时，服务开一个 2 分钟的配对窗口，回不带码的 `http://127.0.0.1:<端口>/pair`，托盘用 `ShellExecute` 打开。
   2. 配对页向服务申请（`POST /pair/requests`，Host、Origin 照常校验），服务回一个 6 位数字和一个只给这个页面用的等待凭证（HttpOnly、SameSite=Strict 的临时 Cookie）。页面显示"请在任务栏弹出的 OpenDots 窗口里核对：482 913"。
   3. 服务经控制通道发 `pair.confirm {requestId, code}`。托盘弹一个置顶的小窗"浏览器上显示的是 482 913 吗？"，按钮"是我""不是"。你点"是我"，托盘回 `pair.answer {requestId, ok: true}`，服务把这次申请标成通过；配对页轮询（`GET /pair/requests/:id`，带等待凭证）时拿到会话 Cookie，跳到首页。
@@ -396,7 +397,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
 - **退出前提醒：** 有正在跑的 Agent 时先问"有 N 个 Agent 正在跑，退出会停下它们，下次启动接着跑。退出吗？"，服务在 `state` 里带 `runningAgents` 供托盘判断。注销、升级时不问。
 - **自检没过：** 典型是没装 git 或低于 2.38（S/runtime/self-check.ts:4）。弹窗写"OpenDots 需要 Git for Windows 2.38 以上"，带下载地址 `https://git-scm.com/download/win`，按钮"重试""退出"。
 
-### 5.8 系统通知（待你确认，见第 14 节第 7 题）
+### 5.8 系统通知（已确认，见第 14 节第 7 题）
 
 D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事件流再做"。推荐这一版就做，用托盘气泡：
 
@@ -442,7 +443,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 "常规"页加一节"启动和托盘"（第 10.2 节）：状态、开关、上面表里的说明和按钮。托盘菜单的"登录时启动"是同一个开关。服务经控制通道转给托盘，没有托盘连着时显示 `unsupported`。
 
-### 6.4 默认值（待你确认，见第 14 节第 8 题）
+### 6.4 默认值（已确认，见第 14 节第 8 题）
 
 - **安装版：** 安装程序有一个勾选框"登录时启动 OpenDots"，默认勾上（D-84 写的就是登录时自启）。只在第一次安装时出现，升级时不出现、不改你的设置。
 - 勾选框不由安装程序直接写注册表，改成在 `{app}\first-run.json` 里记 `{autostart: true | false}`，托盘第一次启动时照它处理，然后删掉这个文件。理由：以管理员身份运行安装程序时，HKCU 可能写进管理员自己的配置（[Inno 论坛](https://groups.google.com/g/innosetup/c/k5vbQ6PRi3g)）；托盘总是以你的身份跑。
@@ -471,7 +472,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ## 7. 安装、升级、卸载
 
-### 7.1 安装程序（待你确认，见第 14 节第 5 题）
+### 7.1 安装程序（已确认，见第 14 节第 5 题）
 
 推荐 Inno Setup，许可是自有的宽松条款（[license](https://jrsoftware.org/files/is/license.txt)）。版本：官方下载页现在推荐 Inno Setup 7（7.1.1，2026-10-28），它加了扩展长度路径的支持，去掉了 MAX_PATH 的限制；6.7.4 同一天发布，还在维护（[下载页](https://jrsoftware.org/isdl.php)）。7 在 wine 下能不能编没验证，用哪个见第 14 节第 5 题。VS Code 的用户版、Ollama 都用 Inno（[code.iss](https://github.com/microsoft/vscode/blob/main/build/win32/code.iss)、[ollama.iss](https://github.com/ollama/ollama/blob/main/app/ollama.iss)），Ollama 的形态（后台加托盘加自启）和 OpenDots 最像，脚本结构照它写。不选：WiX（Linux 上跑不了，二进制有 OSMF EULA）、MSIX（不签名装不上；AppData 写入被重定向，codex、git、npm 在 AppData 新建的东西你自己的终端看不到）、Squirrel（2020 年起停更）。NSIS 是退路：makensis 能在 Linux 上原生跑，但关进程、HKCU 卸载项都要自己写。
 
@@ -489,7 +490,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
   1. `{app}\OpenDots.exe` 存在时跑 `OpenDots.exe --quit --wait 60`（5.4）。托盘照"注销"以外的正常退出走（`shutdown {reason: "upgrade"}`，不弹"有 Agent 在跑"的确认）。`--quit` 只管托盘和它起的服务。
   2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本照 S/process/windows.ts:78 的 `compileCommand` 用 `-EncodedCommand` 传，路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。
   3. 分两类处理：
-     - **你终端里的 MCP 桥：** 命令行里带 `opendots-mcp.mjs` 的 `{app}\node\node.exe`。你加进 Claude Code、Codex 的 `opendots-mcp` 命令就是它（10.2 的令牌页拼的），只要终端里的 Claude、Codex 开着就一直在跑，升级时经常碰到。不杀：杀了你那边只看到 MCP 断了，不知道原因（待你确认，见第 14 节第 16 题）。
+     - **你终端里的 MCP 桥：** 命令行里带 `opendots-mcp.mjs` 的 `{app}\node\node.exe`。你加进 Claude Code、Codex 的 `opendots-mcp` 命令就是它（10.2 的令牌页拼的），只要终端里的 Claude、Codex 开着就一直在跑，升级时经常碰到。不杀：杀了你那边只看到 MCP 断了，不知道原因（已确认，见第 14 节第 16 题）。
      - **其余的**（没退干净的服务、odjob、runner）：`Stop-Process -Force`，再等 5 秒。
   4. **给 MCP 桥让路：** 桥占着的只有 `{app}\node\node.exe`（脚本 `opendots-mcp.mjs` 启动时读完就关了）。把它改名成 `node\node.exe.old-<时间>`：Windows 允许给正在跑的 exe 改名，不允许覆盖、删除。新版照常写进去；正在跑的桥继续用旧文件，你下次开 Claude、Codex 时用新的。托盘每次启动时试着删掉 `node\*.old-*`，删不掉（桥还开着）就下次再删。旧的桥连新的服务没问题：它只是把 JSON-RPC 原样转给 `/mcp`，令牌文件的格式有版本号（S/cli/mcp-shim.ts 的 `TOKEN_FILE_VERSION`），格式变了的那一版要在发版说明里写"请重开终端里的 Claude、Codex"。能不能改名在 Windows 上实测（第 15.2 节 W9）。
   5. 改名也失败、或者还有别的占着的文件：安装界面点名"终端里的 Claude Code、Codex 开着 OpenDots 的 MCP 桥（N 个），请关掉它们后点重试"（不是桥的照实列出路径），按钮"重试""取消"。不强杀桥，不装一半。
@@ -505,10 +506,10 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 从开发版换到安装版：数据目录相同，直接接着用；`opendots-mcp` 的命令按 4.9 提醒你重新复制。
 
-### 7.4 卸载（待你确认，见第 14 节第 10 题）
+### 7.4 卸载（已确认，见第 14 节第 10 题）
 
 - `[UninstallRun]` 先跑 `OpenDots.exe --quit --wait 60`，再照 7.2 第 2、3 步：没退干净的服务进程结束掉，MCP 桥不杀。
-- MCP 桥还开着时，`{app}\node\node.exe` 删不掉（改名也只是换个名字留在原地；按用户安装没有权限登记"重启后删除"）。卸载程序列出来，请你关掉终端里的 Claude Code、Codex 后点"重试"；你选"跳过"就留下这几个文件，最后一页写明位置，关掉桥以后手动删（待你确认，见第 14 节第 16 题）。
+- MCP 桥还开着时，`{app}\node\node.exe` 删不掉（改名也只是换个名字留在原地；按用户安装没有权限登记"重启后删除"）。卸载程序列出来，请你关掉终端里的 Claude Code、Codex 后点"重试"；你选"跳过"就留下这几个文件，最后一页写明位置，关掉桥以后手动删（已确认，见第 14 节第 16 题）。
 - 删：安装目录（Inno 自动）、开始菜单和桌面的快捷方式（Inno 自动）、Run 的 `OpenDots` 值和 `StartupApproved\Run` 的同名值（`[Code]` 里删，只在 Run 的值指向本安装目录时删，指向另一份的不动）、托盘自己的日志 `%LOCALAPPDATA%\OpenDots\tray.log`。
 - 留：数据目录（事件、记忆、worktree、Claude SDK、编译缓存）、配置目录（主密钥、令牌文件、`data-dir.json`）。卸载的最后一页写明这两个位置，"要彻底删除，手动删掉这两个目录；删掉主密钥后已保存的密钥再也解不开"。同一页还写明：你加进 Claude Code、Codex 的 `opendots-mcp` 要自己去掉（`claude mcp remove --scope user opendots`、`codex mcp remove opendots`，S/cli/mcp-shim.ts:186-189 打印的就是这两条），不然它们每次启动都会报 MCP 起不来。
 - 不提供"同时删除数据"的勾选框：数据里有记忆和密钥，而且数据目录可能被搬过（指针文件）、可能是环境变量指定的，卸载程序里算对它不值得冒删错的风险。
@@ -516,7 +517,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ---
 
-## 8. 代码签名和 SmartScreen（待你确认，见第 14 节第 11 题）
+## 8. 代码签名和 SmartScreen（已确认，见第 14 节第 11 题）
 
 **不签名的后果：**
 
@@ -567,7 +568,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
   - 11.1 有一个反例测试：临时让一个入口 import SDK，构建必须失败（第 13 节第 6 条）。现在没有任何 package.json 声明这个依赖，第 1 条平时一定过，它防的是以后有人加进来。
 - `@anthropic-ai/sdk`（0.129.0，MIT）是另一个包，pi-ai 用它直接调 Anthropic 的接口，照常打进去，上面的规则不能误伤它。
 
-### 9.3 GPL 对应源码（待你确认，见第 14 节第 12 题）
+### 9.3 GPL 对应源码（已确认，见第 14 节第 12 题）
 
 打包后的 JS 不管压不压缩都是目标代码，GPLv3 第 1 节说对应源码包括构建脚本，第 6 节要求随目标代码提供对应源码，或者在同一个地方提供同等的获取方式（[GPLv3](https://www.gnu.org/licenses/gpl-3.0.txt)）。现在仓库没有 git remote，还没有公开的发布地点。推荐：
 
@@ -725,7 +726,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ## 14. 要你拍板的问题
 
-每题附推荐；你回"yes"就全部按推荐，记为新的决定（编号由集成者在 decisions.md 里接着排）。
+每题附推荐。你已全部按推荐确认（2026-11-20），第 k 题记为 D-(315+k)。
 
 1. **各平台做到哪一步**：Windows 做完整的（安装程序、压缩包、托盘、自启）。Linux 只出一个附带 Node 的 tar.gz 加启动脚本，没有托盘，自启只在文档里给 systemd 用户单元的写法；它主要用来在这台开发机上对打好的包跑冒烟。macOS 不做：没有 Mac 测，而 SMAppService 要求整个 .app 至少 ad-hoc 签名。另一个做法是 Linux 也做 XDG autostart 的开关，但没有托盘，起来了你也看不到。推荐：如上（第 1.1、2.3 节）。
 2. **托盘用什么做**：C# WinForms，目标 .NET Framework 4.8（Win10/11 自带），零依赖，和 odjob 同一套编译方式（托盘编成 GUI 子系统，odjob 照旧是控制台程序）；判断逻辑放 Node，托盘只画图标、菜单、气泡、看住子进程、写两个注册表值。另外的候选：fyne systray（Go，维护着，但要引入 Go 工具链）、Rust tray-icon、Electron、Tauri（太重）、systray2（没人维护了）。推荐：C#（第 5.1 节）。
