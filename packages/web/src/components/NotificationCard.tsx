@@ -112,6 +112,12 @@ export function NotificationCard({ notification: n }: { notification: Notificati
             <a href={links.settings("tokens")}>{n.kind === "api_token_claimed" ? "去令牌页（不是你做的就吊销）" : "去令牌页"}</a>
           </div>
         )}
+        {/* 换了安装位置：去令牌页复制新的 opendots-mcp 命令（m6-spec 4.9 第 2 点） */}
+        {n.kind === "install_moved" && (
+          <div className="inbox-row-actions">
+            <a href={links.settings("tokens")}>去令牌页复制新的命令</a>
+          </div>
+        )}
         {n.kind === "schedule_missed" && (
           <div className="inbox-row-actions">
             <a href={links.schedules(n.dotId ? { dotId: n.dotId } : {})}>去定时任务</a>

@@ -335,6 +335,8 @@ export const notificationKind: Record<NotificationKind, string> = {
   workspace_repair_failed: "工作区修复失败",
   runtime_reinstall_needed: "外部智能体要重新安装",
   cost_untracked: "花费没有计量",
+  // 里程碑 6（m6-spec 4.9 第 2 点）
+  install_moved: "安装位置变了",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {

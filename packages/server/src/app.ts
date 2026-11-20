@@ -194,9 +194,8 @@ export interface OpenDotsOptions {
    */
   layout?: Layout;
   /**
-   * 换了安装位置时的提醒（m6-spec 4.9 第 2 点，runtime/install-record.ts）：<配置目录>/install.json 记的和这次不同、有生效的令牌时调一次。
-   * TODO(收件箱通知)：contracts 还没有发这条收件箱通知的命令（要 contracts 的命令和通知种类、core 的决策函数、网页的令牌页链接），
-   * 默认只记一条警告日志；有了命令以后默认改成提交它，命令编号用 n.commandId。测试注入假的看调没调。
+   * 换了安装位置时的提醒（m6-spec 4.9 第 2 点，runtime/install-record.ts）：<配置目录>/install.json 记的和这次不同（或者没有记录）、
+   * 有生效的令牌时调一次。默认提交 install.moved（收件箱通知，命令编号用 n.commandId）；抛错算没发成。测试可以换成假的。
    */
   installNotice?: (n: InstallMovedNotice) => Promise<void>;
 }
@@ -623,11 +622,19 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let shimInfoCache: ReturnType<typeof mcpShimInfo> | null = null;
   const shimInfo = (): ReturnType<typeof mcpShimInfo> =>
     (shimInfoCache ??= mcpShimInfo({ env: hostEnv, platform, home: hostHome, nodePath: L.nodeExe, candidates: [L.mcpShim] }));
-  // 换了安装位置的提醒（m6-spec 4.9 第 2 点）。TODO(收件箱通知)：还没有发收件箱通知的命令，默认先记日志（见 OpenDotsOptions.installNotice）。
+  // 换了安装位置的提醒（m6-spec 4.9 第 2 点）：提交 install.moved，收件箱发一条通知（core 的 handlers/install.ts）。
+  // commandId 用 n.commandId：同一次变化重复提交（上次提交了、没来得及记 install.json）由回执去重；已经发过的（conflict）也算发了。
+  // 别的拒绝抛出去：不记新位置，下次启动再提交。
   const installNotice =
     opts.installNotice ??
     (async (n: InstallMovedNotice): Promise<void> => {
-      logger.warn(`${n.title}，${n.body}`, { previous: n.previous, current: n.current });
+      const out = await bus.submit({
+        commandId: n.commandId,
+        actor: "runtime",
+        issuedAt: clock.now(),
+        body: { type: "install.moved", payload: { previous: n.previous, current: n.current } },
+      });
+      if (out.status === "rejected" && out.code !== "conflict") throw new Error(`发不出安装位置变了的通知（install.moved）：${out.code} ${out.message}`);
     });
   // runner 的入口按 layout（m6-spec 4.1）：开发时是 claude-runner 的 src/main.ts，打包后是 app/claude-runner.mjs。
   const bindings: RuntimeBindings = { ...defaultRuntimeBindings, claudeRunnerEntry: () => L.claudeRunnerEntry, ...opts.runtimeBindings };
