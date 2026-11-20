@@ -30,6 +30,10 @@ it("ensurePaths 建好记忆仓库的目录（m3-spec 3.2），POSIX 上只给�
     const st = statSync(p.memoryDir);
     expect(st.isDirectory()).toBe(true);
     if (process.platform !== "win32") expect(st.mode & 0o777).toBe(0o700);
+    // 私有临时目录也建好：Codex 的 debug models、探测拿它当工作目录，没有它起进程报 ENOENT
+    const tmp = statSync(p.tmpDir);
+    expect(tmp.isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(tmp.mode & 0o777).toBe(0o700);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
