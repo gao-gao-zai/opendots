@@ -655,6 +655,95 @@ describe("空闲停进程（m5-spec 2.13）", () => {
   });
 });
 
+describe("窗口覆盖（m5-spec 2.1、2.11）", () => {
+  test("只改窗口不接替：触发点马上按新窗口算；开着的会话不在一轮中途重开，插话照常进这一轮；下一轮开始前重开、恢复同一个线程，open 带新窗口", async () => {
+    const env = await setup();
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    expect(env.driver.opens[0]!.contextWindow).toBeNull();
+    await startTurn(env);
+    const s1 = env.driver.session;
+    // 一轮进行中把窗口覆盖成 10 万：不接替（没有压缩记录），会话里的大脑快照不变，开着的会话不关。
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 100_000 } } } as never);
+    await env.settle();
+    expect(env.host.store.find("dotCompactions", { dotId: env.dotId })).toHaveLength(0);
+    expect(env.session().brain).toMatchObject({ contextWindow: null });
+    expect(s1.closed).toBe(false);
+    // 这一轮里你又说了一句：插话进同一轮，不重开。
+    const id2 = env.send("二");
+    await env.settle();
+    expect(s1.last()).toMatchObject({ mode: "steer" });
+    expect(s1.last().text).toContain(`delivery=${id2}`);
+    s1.confirm();
+    s1.emit(usage(30_000));
+    await endTurn(env);
+    expect(s1.closed).toBe(false);
+    expect(env.driver.opens).toHaveLength(1);
+    // 下一轮：先关掉旧进程，照 Dot 现在的覆盖恢复同一个线程，再发这一批。
+    const id3 = env.send("三");
+    await env.settle();
+    expect(s1.closed).toBe(true);
+    expect(env.driver.opens).toHaveLength(2);
+    expect(env.driver.opens[1]).toMatchObject({ nativeThreadId: "thr_1", contextWindow: 100_000, systemPrompt: env.session().systemPrompt });
+    const s2 = env.driver.session;
+    expect(s2).not.toBe(s1);
+    expect(s2.last()).toMatchObject({ mode: "turn" });
+    expect(s2.last().text).toContain(`delivery=${id3}`);
+    expect(env.logger.lines.join("\n")).toContain("窗口覆盖改了");
+    // 9 万：旧的触发点（min(15 万, 0.8 × 18 万)）没到，新的（0.8 × 10 万）到了：发起阈值压缩，带上新的实际上限。
+    await startTurn(env, s2);
+    s2.emit(usage(90_000));
+    await endTurn(env, s2);
+    const c = env.host.store.get("dotCompactions", compactionOf(env))!;
+    expect(c).toMatchObject({ trigger: "threshold", tokensBefore: 90_000 });
+    expect(env.host.accepted("dot.compact").at(-1)).toMatchObject({ trigger: "threshold", contextWindow: 100_000 });
+    // 覆盖没再变：之后不再重开。
+    expect(env.driver.opens).toHaveLength(2);
+  });
+
+  test("驱动不下发窗口（appliesContextWindow false，Claude 那样）：改了覆盖不重开会话，触发点照样按新窗口算", async () => {
+    const env = await setup({ driver: new FakeBrainDriver("codex", { ...CODEX_LIKE, appliesContextWindow: false }) });
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit(usage(30_000));
+    await endTurn(env);
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 100_000 } } } as never);
+    await env.settle();
+    env.send("二");
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(1);
+    expect(s.closed).toBe(false);
+    await startTurn(env);
+    s.emit(usage(90_000));
+    await endTurn(env);
+    expect(env.host.accepted("dot.compact").at(-1)).toMatchObject({ trigger: "threshold", contextWindow: 100_000 });
+  });
+
+  test("暂停后恢复（进程停了）：再开时 open 带 Dot 现在的覆盖，不用会话里的旧快照", async () => {
+    const env = await setup();
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    env.driver.session.emit(usage(30_000));
+    await endTurn(env);
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 120_000 } } } as never);
+    env.host.run("user", { type: "dot.pause", payload: { dotId: env.dotId } } as never);
+    await env.settle();
+    expect(env.driver.session.closed).toBe(true);
+    env.host.run("user", { type: "dot.resume", payload: { dotId: env.dotId } } as never);
+    env.send("二");
+    await env.settle();
+    expect(env.driver.opens).toHaveLength(2);
+    expect(env.driver.opens[1]).toMatchObject({ nativeThreadId: "thr_1", contextWindow: 120_000 });
+    expect(env.session().brain).toMatchObject({ contextWindow: null });
+  });
+});
+
 /** 等 dot.compact 动作排出来，拿到压缩编号。 */
 function compactionOf(env: Env): string {
   const c = env.host.store.find("dotCompactions", { dotId: env.dotId }, { orderBy: "startedAt", desc: true, limit: 1 })[0];

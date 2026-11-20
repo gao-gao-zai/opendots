@@ -88,8 +88,9 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "dot.updated": {
       const d = body.payload;
       return [
-        // 压缩触发点按模型的上下文窗口算，没有当前会话时为 null（m3-spec 7.1）：这两样变了就重新拉 Dot 列表
-        { op: "listRefetchIfChanged", name: "dots", idField: "id", id: d.id, fields: { model: d.model, currentSessionId: d.currentSessionId } },
+        // 压缩触发点按模型的上下文窗口算，没有当前会话时为 null（m3-spec 7.1）：这两样变了就重新拉 Dot 列表；
+        // 外部大脑的窗口覆盖改了（只改窗口不接替，m5-spec 2.11）触发点马上变，大脑变了也重新拉
+        { op: "listRefetchIfChanged", name: "dots", idField: "id", id: d.id, fields: { model: d.model, currentSessionId: d.currentSessionId, brain: d.brain } },
         ...entityOps("dots", qk.dot(d.id), d),
         { op: "hierarchy", change: { kind: "dot", entity: d } },
         // 里程碑 5：上限、放行、暂停的周期在 Dot 上，花费卡跟着重拉；大脑、会话变了大脑卡片重拉（只有开着的才真的去拉）

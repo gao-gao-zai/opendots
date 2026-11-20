@@ -164,7 +164,7 @@ export function registerDotBrainRoutes(app: Hono, deps: HttpAppDeps): void {
       version,
       runtime: rt ? { id: rt.id, name: rt.name, enabled: rt.enabled, state: rt.status.state, version: rt.status.version ?? null } : null,
       dotToolCheck: check,
-      limits: session ? usageLimits(deps.store.settings(), { brain: session.brain, contextWindow: view.contextWindow, autoCompactLimit: view.autoCompactLimit }) : null,
+      limits: session ? usageLimits(deps.store.settings(), { brain: session.brain, contextWindow: view.contextWindow, autoCompactLimit: view.autoCompactLimit }, dot.brain) : null,
       costLabel: costSourceLabel(view.costSource),
       userInstructions,
       labels: brainLabels(view.brain.kind, check, version, inReadOnlyFallback(view.brain, check, view.readOnlyFallback), userInstructions),

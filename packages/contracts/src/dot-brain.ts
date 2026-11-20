@@ -25,6 +25,12 @@ export interface DotBrainCapabilities {
   compactInstructions: boolean;
   /** 第二层兜底的一次性摘要怎么跑：Codex 同一进程里开临时线程，Claude 单独的短命 runner。 */
   summary: "temp_thread" | "oneshot_runner";
+  /**
+   * open 的 contextWindow（你手动覆盖的窗口）会不会下发给对方（m5-spec 2.11）。Codex 会：换算成线程配置的
+   * model_auto_compact_token_limit，只在开线程、恢复时下发。Claude 不会：CLI 用自己报的窗口和默认的自动压缩阈值，覆盖只影响
+   * OpenDots 的触发点和硬线。为 true 时，会话开着的时候你改了覆盖，运行时在下一轮开始前关掉进程、恢复线程，让新值生效。
+   */
+  appliesContextWindow: boolean;
 }
 
 /** 冻结的工具集（DotSession.tools 的一项），只用来核对。 */
@@ -45,6 +51,10 @@ export interface DotBrainOpenInput {
   mcp: { url: string; token: string };
   model: string | null;
   effort: string | null;
+  /**
+   * 你手动覆盖的窗口，null 是没覆盖（m5-spec 2.11）。看 Dot 现在的大脑：只改窗口不接替，会话里的大脑快照不跟着变。
+   * capabilities.appliesContextWindow 为 true 的驱动下发给对方，为 false 的不看。
+   */
   contextWindow: number | null;
   /** 大脑的目录（m5-spec 2.13）：工作目录是空的。 */
   dirs: { cwd: string; stateDir: string; tmpDir: string };

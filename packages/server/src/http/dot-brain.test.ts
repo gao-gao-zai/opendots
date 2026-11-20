@@ -86,6 +86,15 @@ describe("GET /dots/:id/brain", () => {
     expect(tools.text).toContain("会多报（模型调了不存在的工具也报）也会漏报");
   });
 
+  it("只改了窗口覆盖（不接替，会话快照还是旧的）：上限马上按 Dot 现在的覆盖算（m5-spec 2.11）", async () => {
+    const small: ExternalBrain = { ...CODEX, contextWindow: 100_000 };
+    const { h } = await harness(view({ brain: small }), { brain: small });
+    expect(h.store.get("dotSessions", "dss_c")!.brain).toMatchObject({ contextWindow: null });
+    const body = (await (await h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    const u = h.store.settings().usage;
+    expect(body.limits).toEqual({ limit: 100_000, trigger: Math.min(u.warnAbsoluteTokens, Math.floor(100_000 * u.warnFraction)), hard: Math.floor(100_000 * u.hardFraction) });
+  });
+
   it("没起过进程：版本取条目的；读数是估计的照写", async () => {
     const { h } = await harness(view({ process: "stopped", version: null, usage: { tokens: 20_000, quality: "estimate", at: "2026-11-19T01:00:00.000Z" }, selfCheck: null }));
     const body = (await (await h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;

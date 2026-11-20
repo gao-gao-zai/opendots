@@ -265,6 +265,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 
 - **实际上限** = min(窗口, 对方自动压缩的阈值)。窗口优先用 `brain.contextWindow`，否则用对方上报的。
 - **触发点** = min(`usage.warnAbsoluteTokens`, floor(实际上限 × `usage.warnFraction`))，默认就是 min(15 万, 0.8 × 实际上限)（D-143 第 2 点）。**硬线** = 实际上限 × `usage.hardFraction`。
+- 实现注（验收后补）：只改窗口覆盖不接替（第 2.1 节），会话里的 `brain` 快照不跟着变，所以窗口覆盖一律看 Dot 现在的 `brain.contextWindow`（core 的 `windowOverrideOf`；要接替的旧会话还在存记忆、做摘要，照快照）：触发点、硬线马上按它算，驱动每次开会话、恢复时 `open` 带的 `contextWindow` 也是它。会话开着时改了覆盖：Codex 的驱动会下发它（能力 `appliesContextWindow` 为 true：换算成线程配置的 `model_auto_compact_token_limit`，只在开线程、恢复时下发），运行时不在一轮中途动进程，等下一轮要开始、没有在途的批和工具时先关掉进程，再照新的覆盖 `thread/resume` 同一个线程，和空闲停进程以后恢复一样（开发者指令、工具集、线程都不变，前缀照样只追加）。Claude 的驱动不下发（`appliesContextWindow` 为 false：CLI 用自己的窗口和默认阈值，第 4.3 节不传改阈值的变量），不重开，覆盖只影响 OpenDots 的触发点和硬线。
 - **每条读数分四类：**
 
 | 类别 | 是什么 | 怎么用 |
