@@ -59,6 +59,13 @@ export class DryBrain {
   readonly decisions: DryDecision[] = [];
   /** 每个 prompt_cache_key 上一次请求的输入 token：下一次按前缀算缓存命中。 */
   private readonly lastInput = new Map<string, number>();
+  /**
+   * 每个 prompt_cache_key 上一次正常请求走到这一轮的第几步。Codex 一轮中途自己压缩时把这一轮的调用记录换成了摘要，压缩后数
+   * 不到调过的工具：照压缩前走到的那一步接着走（真模型看摘要也知道调过了），不从头再调一遍（干跑第 5 项压缩后一直重调 dot_status）。
+   */
+  private readonly progress = new Map<string, { last: string; done: number }>();
+  private readonly carried = new Map<string, { last: string; done: number }>();
+  private lastKey = "";
   private callSeq = 0;
   private readonly seenRoles = new Set<string>();
   /** 第 7 项第二段：要不要让 r2-start 那一轮停在调完工具之后（直到连接断开）。 */
@@ -116,6 +123,10 @@ export class DryBrain {
     if (responsesRequestKind(req) === "compaction") {
       const key = String((req.body as { prompt_cache_key?: unknown } | null)?.prompt_cache_key ?? "");
       if (key) this.lastInput.delete(key);
+      // 压缩请求不带 prompt_cache_key 时算在上一次正常请求的头上。压缩前那一步（调工具）已经做完了，压缩后从下一步接着走。
+      const pk = key || this.lastKey;
+      const p = pk ? this.progress.get(pk) : undefined;
+      if (pk && p) this.carried.set(pk, { last: p.last, done: p.done + 1 });
       this.note(req, "compaction", null, 0, "compaction");
       return { kind: "ok", items: [{ type: "raw", item: { type: "compaction", encrypted_content: `ENC-M5-${req.n}` } }], usage: { input_tokens: Math.ceil(req.bytes / 4), output_tokens: 200 }, headers };
     }
@@ -147,7 +158,13 @@ export class DryBrain {
       ...input.slice(0, Math.max(0, lastUser)).map((it) => responsesItemText(it)),
     ].join("\n");
     const allText = [instructions, ...input.map((it) => responsesItemText(it))].join("\n");
-    const done = input.slice(lastUser + 1).filter((it) => it.type === "function_call" || it.type === "custom_tool_call").length;
+    const cacheKey = String((body as { prompt_cache_key?: unknown } | null)?.prompt_cache_key ?? "");
+    const carry = cacheKey ? this.carried.get(cacheKey) : undefined;
+    const done = (carry?.last === lastText ? carry.done : 0) + input.slice(lastUser + 1).filter((it) => it.type === "function_call" || it.type === "custom_tool_call").length;
+    if (cacheKey) {
+      this.progress.set(cacheKey, { last: lastText, done });
+      this.lastKey = cacheKey;
+    }
     const key = lastMarker(lastText);
     const plan = this.plan(role, key, lastText, earlier, allText);
     const step = plan[Math.min(done, plan.length - 1)]!;
@@ -276,7 +293,8 @@ export class DryBrain {
         return [{ text: wos.length ? `没结束的任务单：${wos.join("、")}` : "不知道有哪些任务单。" }];
       }
       case "l1":
-        return [{ call: "dot_status", args: {} }, { text: "看完了。" }];
+        // 最后一句前停 1.5 秒：Codex 压缩后接着采样，给平台插话补发留出"这一轮还在跑"的窗口（真模型采样也要几秒）
+        return [{ call: "dot_status", args: {} }, { text: "看完了。", delayMs: 1500 }];
       case "recall":
       case "r3": {
         const pass = earlier.match(/PASS-[A-Z0-9]+/)?.[0] ?? last.replace(/\[M5:[a-z0-9-]+\][^\n]*/g, "").match(/PASS-[A-Z0-9]+/)?.[0] ?? null;

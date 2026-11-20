@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（26 个特性、模型目录、权限配置整个拒绝 /、
+// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（25 个特性、模型目录、权限配置整个拒绝 /、
 // untrusted）、恢复和临时摘要线程、--disable plugins、config/read 的指纹和特性名单、开线程前的配置检查。
 import { describe, expect, it } from "vitest";
 import { ENV_EXCLUDE } from "./config.ts";
@@ -60,7 +60,7 @@ const CONFIG = {
 };
 
 describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
-  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 /、26 个特性关、模型目录、你的 MCP 服务逐个关", () => {
+  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 /、25 个特性关、模型目录、你的 MCP 服务逐个关", () => {
     const p = buildDotThreadStartParams(INPUT);
     expect(p).toEqual({
       cwd: INPUT.cwd,
@@ -71,8 +71,11 @@ describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
       ephemeral: false,
       config: CONFIG,
     });
-    expect(DOT_FEATURES_OFF).toHaveLength(26);
-    expect(Object.keys(DOT_FEATURES_FORCED)).toHaveLength(27);
+    expect(DOT_FEATURES_OFF).toHaveLength(25);
+    expect(Object.keys(DOT_FEATURES_FORCED)).toHaveLength(26);
+    // 已经废弃的 web_search_request 不下发（下发就推 deprecationNotice）；联网搜索靠 web_search = "disabled"（3.3 实现注）。
+    expect((p.config as { features: Record<string, unknown> }).features).not.toHaveProperty("web_search_request");
+    expect((p.config as { web_search: unknown }).web_search).toBe("disabled");
     expect(p).not.toHaveProperty("sandbox");
     expect(p).not.toHaveProperty("baseInstructions");
     // 0 核对去掉的两项：tools.update_plan 让 thread/start 失败，tools.web_search 不起作用。
@@ -145,5 +148,7 @@ describe("config/read 的指纹和配置检查（m5-spec 3.3、3.5）", () => {
     expect(dotConfigProblem(facts({ enabledFeatures: ["steer"] }), "0.170.0")).toBe("你在 Codex 里开了 steer，Dot 不能跑在这个配置上（Codex 0.170.0 还没核对过哪些特性不加工具）");
     expect(dotConfigProblem(facts({ enabledFeatures: [] }), "0.170.0")).toBeNull();
     expect(unlistedEnabledFeatures(["mentions_v2", "shell_tool", "rollout_budget"], "0.169.0")).toEqual(["rollout_budget"]);
+    // 老版本开联网搜索的写法（[features] web_search_request = true）：不再强制关，但在已知不加工具的名单里，照样能开（3.3 实现注）。
+    expect(unlistedEnabledFeatures(["web_search_request", "web_search_cached"], "0.169.0")).toEqual([]);
   });
 });

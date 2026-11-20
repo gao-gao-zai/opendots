@@ -1115,7 +1115,7 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     session: CodexDotSession,
     input: Pick<DotBrainOpenInput, "dotId" | "model" | "effort" | "contextWindow" | "dirs" | "readOnlyFallback">,
     version: string,
-  ): Promise<{ facts: DotConfigFacts; fallback: boolean; window: number | null; base: Omit<DotThreadInput, "developerInstructions" | "mcp"> }> {
+  ): Promise<{ facts: DotConfigFacts; fallback: boolean; base: Omit<DotThreadInput, "developerInstructions" | "mcp"> }> {
     const conn = session.connection;
     await session.rpc("initialize", { clientInfo: { ...CLIENT_INFO }, capabilities: { experimentalApi: false, requestAttestation: false } });
     conn.notify("initialized");
@@ -1154,13 +1154,13 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       autoCompactTokenLimit: limit,
       tmpDir: input.dirs.tmpDir,
     };
-    return { facts, fallback, window, base };
+    return { facts, fallback, base };
   }
 
   async function openInner(session: CodexDotSession, input: DotBrainOpenInput, version: string): Promise<DotBrainOpenResult> {
     const conn = session.connection;
     const prep = await prepareThread(session, input, version);
-    const { facts, fallback, window } = prep;
+    const { facts, fallback } = prep;
     const threadInput: DotThreadInput = { ...prep.base, developerInstructions: input.systemPrompt, mcp: { url: input.mcp.url, token: input.mcp.token } };
     session.threadInput = threadInput;
     session.autoCompactLimit = threadInput.autoCompactTokenLimit ?? facts.autoCompactTokenLimit;
@@ -1179,7 +1179,9 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       resp = await session.rpc("thread/start", buildDotThreadStartParams(threadInput), { onResult });
     }
     const selfCheck = await session.selfCheck(resp, input.tools);
-    const base = { nativeThreadId: resp.thread.id, contextWindow: window, autoCompactLimit: session.autoCompactLimit, version, ...(fallback ? { readOnlyFallback: true } : {}) };
+    // 报的窗口是对方自己的（config.toml 的 model_context_window，没写为 null）：你的覆盖是 OpenDots 给的，core 另外按 Dot 的大脑算
+    // （windowOverrideOf）。报覆盖的话，去掉覆盖以后会话里会一直留着它（审查 W1）。阈值照样报下发的（按覆盖换算的就是它）。
+    const base = { nativeThreadId: resp.thread.id, contextWindow: facts.modelContextWindow, autoCompactLimit: session.autoCompactLimit, version, ...(fallback ? { readOnlyFallback: true } : {}) };
     if (!selfCheck.ok) {
       await session.close();
       return { ...base, selfCheck, costSource: null };

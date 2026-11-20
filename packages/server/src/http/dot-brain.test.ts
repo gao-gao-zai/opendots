@@ -36,7 +36,10 @@ function view(o: Partial<ExternalBrainView> = {}): ExternalBrainView {
   };
 }
 
-async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; check?: DotToolCheck; userInstructions?: BrainUserInstructions | null } = {}) {
+async function harness(
+  v: ExternalBrainView | null,
+  o: { brain?: ExternalBrain; check?: DotToolCheck; userInstructions?: BrainUserInstructions | null; session?: { brain: ExternalBrain; autoCompactLimit: number | null } } = {},
+) {
   const asked: string[] = [];
   const externalDots = {
     brainStatus: (id: string) => {
@@ -51,7 +54,8 @@ async function harness(v: ExternalBrainView | null, o: { brain?: ExternalBrain; 
   const h = await makeHarness({ externalDots });
   h.store.append({ type: "runtime.updated", payload: fx.agentRuntime({ id: CODEX_RUNTIME_ID, kind: "codex", name: "Codex", source: "builtin", launch: null, status: { state: "ready", version: "0.169.0", dotToolCheck: o.check ?? CHECK } }) });
   h.store.append({ type: "dot.created", payload: fx.dot({ id: "dot_c", model: null, brain: o.brain ?? CODEX, currentSessionId: "dss_c" }) });
-  h.store.append({ type: "dot_session.started", payload: fx.dotSession({ id: "dss_c", dotId: "dot_c", brain: CODEX }) });
+  const sess = o.session ?? { brain: CODEX, autoCompactLimit: 232_560 };
+  h.store.append({ type: "dot_session.started", payload: fx.dotSession({ id: "dss_c", dotId: "dot_c", contextWindow: 258_400, ...sess }) });
   h.store.append({ type: "dot.created", payload: fx.dot({ id: "dot_api" }) });
   return { h, asked };
 }
@@ -93,6 +97,15 @@ describe("GET /dots/:id/brain", () => {
     const body = (await (await h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
     const u = h.store.settings().usage;
     expect(body.limits).toEqual({ limit: 100_000, trigger: Math.min(u.warnAbsoluteTokens, Math.floor(100_000 * u.warnFraction)), hard: Math.floor(100_000 * u.hardFraction) });
+  });
+
+  it("一轮进行中调大了覆盖（10 万 → 20 万，进程还是按旧覆盖开的）：上限照会话记的（新覆盖换算的阈值）算，和运行时判断压缩用的一样（审查 F2）", async () => {
+    const big: ExternalBrain = { ...CODEX, contextWindow: 200_000 };
+    const { h } = await harness(view({ brain: big, autoCompactLimit: 90_000 }), { brain: big, session: { brain: big, autoCompactLimit: 180_000 } });
+    const body = (await (await h.request("GET", "/api/v1/dots/dot_c/brain")).json()) as DotBrainResponse;
+    // 进程的阈值照实写旧的；触发点、硬线按下一轮开始前重开以后的。
+    expect(body.autoCompactLimit).toBe(90_000);
+    expect(body.limits).toEqual({ limit: 180_000, trigger: 144_000, hard: 171_000 });
   });
 
   it("没起过进程：版本取条目的；读数是估计的照写", async () => {

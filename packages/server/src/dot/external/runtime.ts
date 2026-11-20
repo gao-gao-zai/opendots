@@ -405,6 +405,12 @@ export class ExternalDotRuntime {
   private turnsEnded = 0;
   /** 开始了的轮次数（InFlightBatch.forTurn 用）。 */
   private turnsStarted = 0;
+  /**
+   * 压缩后的补发进过哪一轮（turnsStarted 的值，插话进这一轮或者作为新一轮的输入）。同一轮里对方又压缩了，不再插话补发，
+   * 留到下一轮输入的第一项（m5-spec 3.9 实现注）：Codex 压缩时保留用户消息，上一次补发还在它的上下文里；压缩后仍在它自己的
+   * 阈值之上时，每次插话都让它采样完马上又压缩，平台再补发，一直循环到失控保护（干跑第 5 项撞上过）。
+   */
+  private reseededTurn = -1;
   /** 正在处理 turn.ended（这一轮已经结束，turnActive 还没清）：不再往里插话。 */
   private turnEnding = false;
   /**
@@ -786,7 +792,7 @@ export class ExternalDotRuntime {
     }
     const rowsAll = this.undelivered();
     let rows = selectBatch(rowsAll, this.inFlight);
-    const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending);
+    const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending) && this.reseededTurn !== this.turnsStarted;
     const missedNow = this.resumeMissed === session.id && !this.turnActive && !this.awaitingTurn && this.missedToSend(session.id).length > 0;
     const noticeNow = this.interruptedNotice === session.id && !this.turnActive && !this.awaitingTurn;
     if (!rows && !reseedNow && !missedNow && !noticeNow) {
@@ -804,6 +810,10 @@ export class ExternalDotRuntime {
     // 开着的会话是按旧的窗口覆盖开的（只改窗口不接替，2.1、2.11）：要开新的一轮、而且这一轮之前没有在途的东西时，先关掉进程，
     // 下面的 ensureOpen 照 Dot 现在的覆盖恢复线程（和空闲停进程以后恢复一样，开发者指令、工具集、线程都不变）。
     if (this.live && this.live.sessionId === session.id && this.windowStale(this.live, dot) && this.quiet()) {
+      // 覆盖调小到现在的读数以下（审查 W3）：先在开着的进程上照常压缩（它的阈值还是旧的，存记忆那一轮不会让它先压缩），压完再照
+      // 新覆盖重开。不然重开时下发的阈值比现在的上下文还小，Codex 在下一轮开头自己压缩，不存记忆。被拒绝了（次数上限等）照常重开。
+      const due = this.exactReading === null ? null : this.compactionDue(session, dot, this.exactReading);
+      if (due && (await this.requestCompaction(session, due, false))) return;
       this.log("warn", `窗口覆盖改了（${this.live.window ?? "没覆盖"} → ${windowOverrideOf(session.brain, dot.brain) ?? "没覆盖"}），重新打开大脑会话让新值生效`);
       await this.closeLive(false);
     }
@@ -858,10 +868,11 @@ export class ExternalDotRuntime {
     } else if (
       session.reseedPending !== null &&
       !this.reseedInFlight(session.reseedPending) &&
-      (live.session.capabilities.reseedVia === "next_input" || mode === "turn")
+      (live.session.capabilities.reseedVia === "next_input" || mode === "turn") &&
+      (mode === "turn" || this.reseededTurn !== this.turnsStarted)
     ) {
       // 钩子的驱动正常由钩子补发；到了新的一轮还没补上（钩子没来），并进这次输入。
-      // 压缩后的补发（2.12 第 3 步、第一层兜底）：并进下一次输入。
+      // 压缩后的补发（2.12 第 3 步、第一层兜底）：并进下一次输入。这一轮已经补发过的，不再插话（reseededTurn）。
       const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs });
       lead.push(...reseedItems(session.nonce, seed.items));
       board = seed.board;
@@ -892,6 +903,8 @@ export class ExternalDotRuntime {
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
       if (this.takenBoard === board) this.takenBoard = null;
+    } else if (reseedFor !== null) {
+      this.reseededTurn = entry.forTurn;
     }
   }
 
@@ -901,6 +914,9 @@ export class ExternalDotRuntime {
     const gate = { done: new Promise<void>((r) => (release = r)), mode };
     this.delivering = gate;
     let h;
+    // 新开的一轮是发出去时的下一轮：Codex 在 turn/start 的结果里就推 turn.started，事件队列可能比这里的 await 先处理完，
+    // 回来再按 turnsStarted 加一就多算了一轮（reseededTurn 因此把下一轮当成补发过，干跑第 5 项压缩后没插话补发）。
+    const startedBefore = this.turnsStarted;
     try {
       if (mode === "turn") this.awaitingTurn = true;
       try {
@@ -924,7 +940,7 @@ export class ExternalDotRuntime {
         this.holdUntilTurnEnd = true;
         return false;
       }
-      entry.forTurn = mode === "steer" && this.turnActive ? this.turnsStarted : this.turnsStarted + 1;
+      entry.forTurn = mode === "turn" ? startedBefore + 1 : this.turnActive ? this.turnsStarted : this.turnsStarted + 1;
       this.inFlightBatches.set(h.handle, entry);
       this.disarmIdle();
       return true;
@@ -1021,7 +1037,7 @@ export class ExternalDotRuntime {
       const token = this.deps.mcp.issue({ dotId: this.dotId, sessionId: session.id, generation, tools: session.tools });
       const brain = session.brain;
       const current = this.dot();
-      // 窗口覆盖看 Dot 现在的大脑（2.11）：只改窗口不接替，会话里的大脑快照还是旧的；要接替的旧会话照快照。
+      // 窗口覆盖看 Dot 现在的大脑（2.11）：只改窗口不接替马上生效（core 也把它记进会话的快照）；要接替的旧会话照快照里它一直在用的。
       const window = windowOverrideOf(brain, current?.brain ?? null);
       let opened: { session: DotBrainSession; result: DotBrainOpenResult };
       try {
@@ -1108,6 +1124,15 @@ export class ExternalDotRuntime {
     const session = this.deps.store.get("dotSessions", live.sessionId);
     if (!session) return false;
     return windowOverrideOf(session.brain, dot.brain) !== live.window;
+  }
+
+  /**
+   * 对方报的自动压缩阈值记不记到会话上（2.11）：开着的进程是按旧的窗口覆盖开的（windowStale），它报的是旧覆盖换算的，下一轮开始前
+   * 就照新覆盖重开了；core 改覆盖时已经把会话记的阈值换成新的（syncSessionWindow），不拿旧的盖回去（审查 F1、F2）。
+   */
+  private reportedLimit(live: Live, limit: number | null): number | null {
+    const dot = this.dot();
+    return dot && this.windowStale(live, dot) ? null : limit;
   }
 
   /** 这一轮之外没有在途的东西（和空闲停进程的条件一样，2.13）：关掉进程不丢、不重发任何东西。 */
@@ -1491,12 +1516,12 @@ export class ExternalDotRuntime {
     await this.flushSample(live, exact ? tokens : null, false);
     if (!exact) {
       const session = this.currentSession();
-      if (session && !t) await this.submitEstimate(session, e.quality === "estimate" ? e.contextTokens : null, { contextWindow: e.window, autoCompactLimit: e.autoCompactLimit });
+      if (session && !t) await this.submitEstimate(session, e.quality === "estimate" ? e.contextTokens : null, { contextWindow: e.window, autoCompactLimit: this.reportedLimit(live, e.autoCompactLimit) });
     } else {
       // 不在轮次里的真实读数：记到会话上（dot.session.usage）。压缩以后第一条真实读数在轮次里也马上记（"效果不好"按它判，
       // 补记 tokensAfter，m5-spec 2.12；A-COMPACT-1）：不等这一轮结束时的最后一条。
       const session = this.currentSession();
-      if (session && (!t || this.awaitsFirstReading(session))) await this.submitUsage(session, e.contextTokens!, "exact", e.window, e.autoCompactLimit);
+      if (session && (!t || this.awaitsFirstReading(session))) await this.submitUsage(session, e.contextTokens!, "exact", e.window, this.reportedLimit(live, e.autoCompactLimit));
     }
     // 失控保护（2.15）：模型请求数超过上限，打断，暂停。存记忆那一轮按 flushMaxModelRequests 截停。
     if (this.flush) {
@@ -1668,9 +1693,24 @@ export class ExternalDotRuntime {
     const session = this.currentSession();
     const dot = this.dot();
     if (!session || !dot || dot.compacting || this.exactReading === null) return;
-    const lim = usageLimits(this.deps.store.settings(), session, dot.brain);
-    if (lim.hard !== null && this.exactReading >= lim.hard) await this.requestCompaction(session, "emergency", false);
-    else if (this.exactReading >= lim.trigger) await this.requestCompaction(session, "threshold", false);
+    const due = this.compactionDue(session, dot, this.exactReading);
+    if (due) await this.requestCompaction(session, due, false);
+  }
+
+  /**
+   * 真实读数到了要不要压缩、怎么压（2.12）：到触发点压缩，到硬线紧急压缩（跳过存记忆）。触发点按会话现在的上限算（usageLimits：
+   * 窗口覆盖看 Dot 现在的，会话记的阈值 core 改覆盖时已经换成新覆盖换算的，下一轮就按它跑；审查 F2）。开着的进程还是按旧覆盖开的
+   * （windowStale，下一轮开始前才重开）时，存记忆那一轮还在这个进程上跑，它的阈值还是旧的：硬线按它实际的阈值算，覆盖调小到读数
+   * 以下时照常先存记忆（审查 W3）。
+   */
+  private compactionDue(session: DotSession, dot: Dot, reading: number): "threshold" | "emergency" | null {
+    const settings = this.deps.store.settings();
+    const lim = usageLimits(settings, session, dot.brain);
+    if (reading < lim.trigger) return null;
+    const live = this.live;
+    const flushLim =
+      live && live.sessionId === session.id && this.windowStale(live, dot) ? usageLimits(settings, { ...session, autoCompactLimit: live.result.autoCompactLimit }, dot.brain) : lim;
+    return flushLim.hard !== null && reading >= flushLim.hard ? "emergency" : "threshold";
   }
 
   private async onExited(live: Live, reason: string | null): Promise<void> {
@@ -1887,8 +1927,8 @@ export class ExternalDotRuntime {
 
   // ================= 压缩（m5-spec 2.12） =================
 
-  /** 运行时自己发起压缩（阈值、紧急、恢复失败的接替）。命令编号按会话和下一条消息的序号。 */
-  private async requestCompaction(session: DotSession, trigger: "threshold" | "emergency" | "manual", resume: boolean): Promise<void> {
+  /** 运行时自己发起压缩（阈值、紧急、恢复失败的接替）。命令编号按会话和下一条消息的序号。返回 false 表示被拒绝了。 */
+  private async requestCompaction(session: DotSession, trigger: "threshold" | "emergency" | "manual", resume: boolean): Promise<boolean> {
     this.syncOrdinal(session.id);
     const lim = usageLimits(this.deps.store.settings(), session, this.dot()?.brain ?? null);
     const out = await this.submit(ids.dotCompactRequest(session.id, this.nextOrdinal), "runtime", {
@@ -1896,6 +1936,7 @@ export class ExternalDotRuntime {
       payload: { dotId: this.dotId, trigger, resume, tokensEstimate: this.exactReading ?? session.usage?.tokens ?? null, contextWindow: lim.limit },
     });
     if (out.status === "rejected") this.log("warn", `发起压缩被拒绝：${out.message}`);
+    return out.status !== "rejected";
   }
 
   private stopStepForPause(): void {

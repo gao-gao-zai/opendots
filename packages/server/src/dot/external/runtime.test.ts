@@ -306,6 +306,120 @@ describe("对话记录（m5-spec 2.9）", () => {
     expect(env.session().reseedPending).toBeNull();
     expect(env.messages().at(-1)!.board).not.toBeNull();
   });
+
+  test("同一轮里对方又压缩：不再插话补发（上一次补发还在它的上下文里），补发留到下一轮输入的第一项（m5-spec 3.9 实现注）", async () => {
+    const env = await setup();
+    env.send("第一件事");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    let n = 0;
+    const brainCompacts = async () => {
+      s.emit({ type: "item", item: { kind: "compaction", nativeId: `cmp${++n}`, text: null, tool: null, data: null } });
+      s.emit({ type: "compaction", by: "brain", ok: true, preTokens: 190_000, postTokensEstimate: 185_000 });
+      await env.settle();
+    };
+    await brainCompacts();
+    const first = s.last();
+    expect(first.mode).toBe("steer");
+    expect(first.text).toContain("上下文刚压缩过");
+    s.confirm(first);
+    await env.settle();
+    expect(env.session().reseedPending).toBeNull();
+    // 压缩后仍在它自己的阈值之上，采样完又压缩（干跑第 5 项的样子）：不再插话，否则一直循环到失控保护。
+    const sent = s.deliveries.length;
+    for (let i = 0; i < 3; i++) await brainCompacts();
+    expect(s.deliveries.length).toBe(sent);
+    const comps = env.host.store.find("dotCompactions", { dotId: env.dotId });
+    expect(comps.filter((c) => c.by === "brain")).toHaveLength(4);
+    expect(env.session().reseedPending).toBe(comps.at(-1)!.id);
+    // 这一轮里你的消息照样插话，但不带补发。
+    const id2 = env.send("第二件事");
+    await env.settle();
+    expect(s.last()).toMatchObject({ mode: "steer" });
+    expect(s.last().text).toContain(`delivery=${id2}`);
+    expect(s.last().text).not.toContain("上下文刚压缩过");
+    s.confirm();
+    await env.settle();
+    await endTurn(env);
+    expect(env.host.store.get("dots", env.dotId)!.status).not.toBe("paused");
+    // 下一轮：补发是输入的第一项，送达后清掉 reseedPending。
+    const id3 = env.send("第三件事");
+    await env.settle();
+    const next = s.last();
+    expect(next.mode).toBe("turn");
+    expect(next.text.indexOf("上下文刚压缩过")).toBeGreaterThanOrEqual(0);
+    expect(next.text.indexOf("上下文刚压缩过")).toBeLessThan(next.text.indexOf(`delivery=${id3}`));
+    await startTurn(env);
+    expect(env.session().reseedPending).toBeNull();
+    // 新的一轮里对方再压缩：这一轮的输入已经带了补发，同样不再插话。
+    const before = s.deliveries.length;
+    await brainCompacts();
+    expect(s.deliveries.length).toBe(before);
+    await endTurn(env);
+    // 再下一轮的输入照样带上补发（上一轮里那次压缩的）。
+    env.send("第四件事");
+    await env.settle();
+    expect(s.last().text).toContain("上下文刚压缩过");
+    await startTurn(env);
+    await endTurn(env);
+    // 这一轮的输入没带补发：对方一压缩就插话补发。
+    env.send("第五件事");
+    await env.settle();
+    expect(s.last().text).not.toContain("上下文刚压缩过");
+    await startTurn(env);
+    await brainCompacts();
+    expect(s.last()).toMatchObject({ mode: "steer" });
+    expect(s.last().text).toContain("上下文刚压缩过");
+  });
+
+  test("新开的一轮在 deliver 返回之前就开始了（Codex 在 turn/start 的结果里推 turn.started）：补发记进的还是那一轮，下一轮对方压缩照样插话补发", async () => {
+    const env = await setup();
+    env.send("第一件事");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    // 像 Codex：turn/start 的结果到了先推 turn.started，事件队列处理完了 deliver 才返回（干跑第 5 项撞上过：补发记成了下一轮）。
+    const deliver = s.deliver.bind(s);
+    s.deliver = async (text, mode) => {
+      const h = await deliver(text, mode);
+      if (mode === "turn" && !h.rejected) {
+        s.emit({ type: "turn.started" });
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      return h;
+    };
+    let n = 0;
+    const brainCompacts = async () => {
+      s.emit({ type: "item", item: { kind: "compaction", nativeId: `cmp${++n}`, text: null, tool: null, data: null } });
+      s.emit({ type: "compaction", by: "brain", ok: true, preTokens: 190_000, postTokensEstimate: 185_000 });
+      await env.settle();
+    };
+    // 第一轮里压缩两次：第一次插话补发，第二次留到下一轮输入。
+    await brainCompacts();
+    s.confirm();
+    await env.settle();
+    await brainCompacts();
+    await endTurn(env);
+    env.send("第二件事");
+    await env.settle();
+    expect(s.last().mode).toBe("turn");
+    expect(s.last().text).toContain("上下文刚压缩过");
+    s.confirm();
+    await env.settle();
+    expect(env.session().reseedPending).toBeNull();
+    await endTurn(env);
+    // 第三轮的输入没带补发：对方一压缩就插话补发。
+    env.send("第三件事");
+    await env.settle();
+    expect(s.last().mode).toBe("turn");
+    expect(s.last().text).not.toContain("上下文刚压缩过");
+    s.confirm();
+    await env.settle();
+    await brainCompacts();
+    expect(s.last()).toMatchObject({ mode: "steer" });
+    expect(s.last().text).toContain("上下文刚压缩过");
+  });
 });
 
 describe("批和插话（m5-spec 2.8 的表）", () => {
@@ -664,11 +778,11 @@ describe("窗口覆盖（m5-spec 2.1、2.11）", () => {
     expect(env.driver.opens[0]!.contextWindow).toBeNull();
     await startTurn(env);
     const s1 = env.driver.session;
-    // 一轮进行中把窗口覆盖成 10 万：不接替（没有压缩记录），会话里的大脑快照不变，开着的会话不关。
+    // 一轮进行中把窗口覆盖成 10 万：不接替（没有压缩记录），会话里的大脑快照记下新覆盖（模型、强度不变），开着的会话不关。
     env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 100_000 } } } as never);
     await env.settle();
     expect(env.host.store.find("dotCompactions", { dotId: env.dotId })).toHaveLength(0);
-    expect(env.session().brain).toMatchObject({ contextWindow: null });
+    expect(env.session().brain).toMatchObject({ contextWindow: 100_000 });
     expect(s1.closed).toBe(false);
     // 这一轮里你又说了一句：插话进同一轮，不重开。
     const id2 = env.send("二");
@@ -718,12 +832,14 @@ describe("窗口覆盖（m5-spec 2.1、2.11）", () => {
     expect(env.driver.opens).toHaveLength(1);
     expect(s.closed).toBe(false);
     await startTurn(env);
-    s.emit(usage(90_000));
+    // 这个假驱动的种类是 codex：core 照 Codex 把覆盖换算成阈值 floor(10 万 × 0.9) = 90000（syncSessionWindow），
+    // 实际上限 90000，触发点 72000、硬线 85500。8 万：阈值压缩，带上新的实际上限。
+    s.emit(usage(80_000));
     await endTurn(env);
-    expect(env.host.accepted("dot.compact").at(-1)).toMatchObject({ trigger: "threshold", contextWindow: 100_000 });
+    expect(env.host.accepted("dot.compact").at(-1)).toMatchObject({ trigger: "threshold", contextWindow: 90_000 });
   });
 
-  test("暂停后恢复（进程停了）：再开时 open 带 Dot 现在的覆盖，不用会话里的旧快照", async () => {
+  test("暂停后恢复（进程停了）：再开时 open 带 Dot 现在的覆盖，会话快照也记下了它", async () => {
     const env = await setup();
     const brain = env.host.store.get("dots", env.dotId)!.brain;
     env.send("一");
@@ -740,7 +856,57 @@ describe("窗口覆盖（m5-spec 2.1、2.11）", () => {
     await env.settle();
     expect(env.driver.opens).toHaveLength(2);
     expect(env.driver.opens[1]).toMatchObject({ nativeThreadId: "thr_1", contextWindow: 120_000 });
-    expect(env.session().brain).toMatchObject({ contextWindow: null });
+    expect(env.session().brain).toMatchObject({ contextWindow: 120_000 });
+  });
+
+  test("改了覆盖、还没重开：旧进程报的阈值（旧覆盖换算的）不记回会话；重开以后照新进程报的记（审查 F1、F2）", async () => {
+    const env = await setup();
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s1 = env.driver.session;
+    s1.emit(usage(30_000));
+    await endTurn(env);
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 100_000 } } } as never);
+    await env.settle();
+    expect(env.session().autoCompactLimit).toBe(90_000);
+    // 旧进程在轮次之外又报了一条读数，带着它开线程时的阈值：不盖回会话。
+    s1.emit({ ...usage(31_000), autoCompactLimit: 232_560 });
+    await env.settle();
+    expect(env.session()).toMatchObject({ usage: { tokens: 31_000, quality: "exact" }, autoCompactLimit: 90_000 });
+    // 下一轮照新覆盖重开：新进程报的照记。
+    env.send("二");
+    await env.settle();
+    expect(s1.closed).toBe(true);
+    expect(env.driver.opens[1]).toMatchObject({ contextWindow: 100_000 });
+    env.driver.session.emit({ ...usage(32_000), autoCompactLimit: 90_000 });
+    await env.settle();
+    expect(env.session().autoCompactLimit).toBe(90_000);
+  });
+
+  test("覆盖调小到现在的读数以下：重开之前先在开着的进程上压缩（先存记忆），压完再照新覆盖重开（审查 W3）", async () => {
+    const env = await setup();
+    const brain = env.host.store.get("dots", env.dotId)!.brain;
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s1 = env.driver.session;
+    // 没覆盖：实际上限 min(20 万, 18 万)，触发点 144000。9.2 万不压缩。
+    s1.emit(usage(92_000));
+    await endTurn(env);
+    expect(env.host.store.find("dotCompactions", { dotId: env.dotId })).toHaveLength(0);
+    // 覆盖改成 10 万：新的上限 min(10 万, 90000) = 90000，触发点 72000，读数已经过了。开着的进程阈值还是 18 万：
+    // 硬线按它算是 min(10 万, 18 万) × 0.95 = 95000，9.2 万没到，阈值压缩（先存记忆），不是紧急压缩。
+    env.host.run("user", { type: "dot.update", payload: { dotId: env.dotId, brain: { ...brain, contextWindow: 100_000 } } } as never);
+    await env.settle();
+    env.send("二");
+    await env.settle();
+    expect(env.host.accepted("dot.compact").at(-1)).toMatchObject({ trigger: "threshold", tokensEstimate: 92_000, contextWindow: 90_000 });
+    expect(env.host.store.get("dotCompactions", compactionOf(env))).toMatchObject({ trigger: "threshold", status: "saving_memory" });
+    // 还没重开：存记忆那一轮在开着的旧进程上跑。
+    expect(s1.closed).toBe(false);
+    expect(env.driver.opens).toHaveLength(1);
   });
 });
 

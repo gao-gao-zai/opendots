@@ -797,7 +797,8 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
         batchTurns: batches.map((t) => ({ errorKind: t.errorKind, modelRequests: t.modelRequests })),
         reply: clip(r.reply, 200),
       };
-      check(5, "恢复线程时下发了改小的窗口和自动压缩阈值", open?.summary.modelContextWindow === Wn && open.summary.autoCompactTokenLimit === limit, { observed: { want: { window: Wn, limit }, got: open?.summary ?? null } });
+      // 窗口覆盖本身不下发（m5-spec 3.2 只下发 model_auto_compact_token_limit），线程配置里没有 model_context_window
+      check(5, "恢复线程时下发了按改小的窗口算的自动压缩阈值（窗口本身不下发）", open?.summary.autoCompactTokenLimit === limit && open.summary.modelContextWindow === null, { observed: { want: { window: Wn, limit, modelContextWindow: null }, got: open?.summary ?? null } });
       check(5, "Codex 在一轮中途自己压缩了（调完工具之后、同一轮里）", !!comp && !!toolBefore && !!turnDone && turnDone.ms > comp.ms, { model: true, observed: obs.layer1 });
       check(5, "平台记了一条对方压缩（by brain，trigger emergency，没有先存记忆）", byBrain !== null && byBrain.trigger === "emergency" && byBrain.memoryFlush === "skipped", { observed: obs.layer1 });
       check(5, "压缩后立刻补发（同一轮里插话送进去）", reseedRows.length > 0 && !!steerAfter, { observed: obs.layer1 });

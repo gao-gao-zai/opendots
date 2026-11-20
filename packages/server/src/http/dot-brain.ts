@@ -164,7 +164,9 @@ export function registerDotBrainRoutes(app: Hono, deps: HttpAppDeps): void {
       version,
       runtime: rt ? { id: rt.id, name: rt.name, enabled: rt.enabled, state: rt.status.state, version: rt.status.version ?? null } : null,
       dotToolCheck: check,
-      limits: session ? usageLimits(deps.store.settings(), { brain: session.brain, contextWindow: view.contextWindow, autoCompactLimit: view.autoCompactLimit }, dot.brain) : null,
+      // 触发点、硬线和运行时判断压缩用的是同一份（会话记的窗口、阈值）：开着的进程还是按旧覆盖开的时候，它报的阈值是旧的，
+      // 下一轮开始前就照新覆盖重开了（m5-spec 2.11；审查 F2）。
+      limits: session ? usageLimits(deps.store.settings(), session, dot.brain) : null,
       costLabel: costSourceLabel(view.costSource),
       userInstructions,
       labels: brainLabels(view.brain.kind, check, version, inReadOnlyFallback(view.brain, check, view.readOnlyFallback), userInstructions),
