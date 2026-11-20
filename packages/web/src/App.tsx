@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 整个应用：左边一条侧栏（components/Sidebar.tsx），右边按 hash 路由显示页面；没配对（401）时整页提示去终端里打开配对链接。
+// 整个应用：左边一条侧栏（components/Sidebar.tsx），右边按 hash 路由显示页面；没配对（401）时整页提示怎么配对（托盘菜单，或者终端里输入 p 回车）。
 // 全局快捷键（D-278，lib/globalKeys.ts）在这里挂一次。
 // 里程碑 5（m5-spec 第 8 节）：标题计数和图标红点（lib/titleBadge.ts）、密钥库锁定的通知（lib/gateNotice.ts）、
 // 页内提示（components/Toasts.tsx）也在这里挂一次；系统通知本身由事件流驱动（api/services.ts）。
 // 关口（m5-spec 9.9、10.6、10.8，pages/gate/gate.ts）：锁定时先显示解锁卡片，"先只看看"时照常显示、顶上一条只读横幅、
 // 主区包在 <fieldset disabled> 里（会提交命令的按钮、输入框都置灰）；这个数据目录可能是复制来的时整页是确认搬家页；
 // 正在搬、正在接着启动时整页是维护中页（服务重启后每秒重连，连上了整个网页重新拉）。
+// 里程碑 6（m6-spec 10.2）：全局暂停时主区顶上一条暂停横幅（GatedMain 里，components/PlatformPause.tsx）。
 import { useSettings } from "./api/queries.ts";
 import { useServices } from "./api/services.ts";
 import { Button } from "./components/Button.tsx";
@@ -33,7 +34,8 @@ import { ConfirmMovePage } from "./pages/gate/ConfirmMovePage.tsx";
 import { MaintenancePage } from "./pages/gate/MaintenancePage.tsx";
 import { GatedMain, UnlockGate } from "./pages/gate/UnlockGate.tsx";
 
-function PairingGate() {
+/** 没有配对（401）：整页说怎么配对（m6-spec 5.6、10.2）。 */
+export function PairingGate() {
   const { unauthorized, live, queryClient } = useServices();
   return (
     <div className="gate">
@@ -43,7 +45,6 @@ function PairingGate() {
           {t.auth.title}
         </h1>
         <p>{t.auth.body}</p>
-        <p className="small">{t.auth.hint}</p>
         <Button
           variant="primary"
           onClick={() => {

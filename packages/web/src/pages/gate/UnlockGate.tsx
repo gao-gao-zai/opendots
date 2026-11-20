@@ -28,6 +28,7 @@ import {
   waitText,
 } from "../settings/vault.ts";
 import { ReadOnlyContext } from "../../lib/readOnly.ts";
+import { PlatformPauseBanner } from "../../components/PlatformPause.tsx";
 import { readOnlyChosen } from "./gate.ts";
 
 export const unlockText = {
@@ -237,22 +238,24 @@ export function ReadOnlyBanner() {
 }
 
 /**
- * 主区：只读时顶上一条横幅，页面放在只读的上下文里（审查 F-03）：会提交命令的按钮、开关、菜单项、发消息置灰
- * （lib/readOnly.ts），筛选、搜索、展开、标签切换这些只是看的照常能用；链接照常能点。
+ * 主区：顶上是横幅（只读时一条只读横幅；全局暂停时一条暂停横幅，m6-spec 10.2），下面是页面。
+ * 只读时页面放在只读的上下文里（审查 F-03）：会提交命令的按钮、开关、菜单项、发消息置灰（lib/readOnly.ts），
+ * 筛选、搜索、展开、标签切换这些只是看的照常能用；链接照常能点。暂停横幅的"继续"也在只读的上下文里。
+ * 结构不随横幅变（横幅只占 .main-banners 里的位置）：暂停、继续时页面不会重新挂载，输入框里没发的字、滚动位置都还在。
  */
 export function GatedMain({ readOnly, children }: { readOnly: boolean; children: ReactNode }) {
   return (
     <main className={`main${readOnly ? " is-readonly" : ""}`}>
-      {readOnly ? (
-        <>
-          <ReadOnlyBanner />
-          <div className="readonly-scope">
-            <ReadOnlyContext.Provider value={true}>{children}</ReadOnlyContext.Provider>
-          </div>
-        </>
-      ) : (
-        children
-      )}
+      <div className="main-banners">
+        {/* 只读横幅的"解锁"不在只读的上下文里：它就是出路 */}
+        {readOnly && <ReadOnlyBanner />}
+        <ReadOnlyContext.Provider value={readOnly}>
+          <PlatformPauseBanner />
+        </ReadOnlyContext.Provider>
+      </div>
+      <div className="main-scope">
+        <ReadOnlyContext.Provider value={readOnly}>{children}</ReadOnlyContext.Provider>
+      </div>
     </main>
   );
 }

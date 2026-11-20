@@ -340,3 +340,9 @@
 .set-form-foot { display: grid; gap: var(--sp-3); }
 .set-form-note { font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3); }
 .set-form-note:empty { display: none; }
+
+/* 常规 → 启动和托盘（pages/settings/StartupSettings.tsx）：右边是开关，或者一句说明加一个按钮（路径可能很长，能折行）；
+   服务给的说明（不支持的原因等）占满一行排在最下面 */
+.autostart-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); min-width: 0; max-width: 100%; }
+.autostart-note { min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.autostart-limit { flex: 1 1 100%; min-width: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }

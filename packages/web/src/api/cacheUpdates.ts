@@ -269,6 +269,19 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     // 密钥的名字和密文不显示；密钥库那一节的"密钥个数""还没换的"跟着它变
     case "secret.updated":
       return [{ op: "invalidate", key: qk.vault() }];
+    // 里程碑 6（m6-spec 4.7）：全局暂停的标记在 GET /system 的 paused 里（每页顶上的横幅、常规页的按钮读它）。
+    // 先就地改，横幅马上出现、消失；再重拉一次：这时要是有一个事件之前发出的 GET /system 还没回来，它会被取消重发，
+    // 不会拿旧的 paused 盖掉刚改的。Dot、Agent、信息搜集的变化各有自己的事件。
+    case "platform.paused":
+      return [
+        { op: "patch", key: qk.system(), patch: { paused: body.payload } },
+        { op: "invalidate", key: qk.system() },
+      ];
+    case "platform.resumed":
+      return [
+        { op: "patch", key: qk.system(), patch: { paused: null } },
+        { op: "invalidate", key: qk.system() },
+      ];
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];
