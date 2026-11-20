@@ -20,6 +20,7 @@ import type { EarlyControl } from "./early.ts";
 import { registerServiceHandlers, type HandlerService } from "./handlers.ts";
 import { PAIR_FAILURE_LIMIT, PAIR_REQUEST_TTL_MS, PAIR_WINDOW_MS } from "./pairing.ts";
 import { LOCKED_GRACE_MS, TRAY_NOTIFY_TEXT } from "./notify.ts";
+import { WEB_REFUSAL_TEXT } from "../runtime/autostart.ts";
 import { ManualTimers } from "./test-timers.ts";
 
 function fakeOut(): EarlyControl & { sent: ServiceMessage[]; close(): void } {
@@ -481,6 +482,23 @@ describe("/autostart 的转发（第 6.3、10.1 节）", () => {
     const res = await p;
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "off", command: FACTS.selfCommand, otherPath: null, limitNote: null });
+    // 算出的状态推给托盘（菜单上的勾，第 6.3 节，E 块）
+    expect(w.sentOf("autostart.status")).toEqual([{ t: "autostart.status", status: "off" }]);
+  });
+
+  it("一次只做一件（E 块）：两个请求同时来，第二个等第一个问完才问托盘", async () => {
+    const w = await wire({ judge: testJudge });
+    const a = w.request("GET", "/api/v1/autostart", { cookie: w.h.cookie, origin: null });
+    const b = w.request("GET", "/api/v1/autostart", { cookie: w.h.cookie, origin: null });
+    await until(() => w.sentOf("autostart.query").length === 1);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    expect(w.sentOf("autostart.query")).toHaveLength(1);
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[0]!.id, ...FACTS });
+    expect(((await (await a).json()) as AutostartInfo).status).toBe("off");
+    await until(() => w.sentOf("autostart.query").length === 2);
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[1]!.id, ...FACTS, runValue: FACTS.selfCommand });
+    expect(((await (await b).json()) as AutostartInfo).status).toBe("on");
+    expect(w.sentOf("autostart.status").map((m) => m.status)).toEqual(["off", "on"]);
   });
 
   it("托盘 2 秒没回：unsupported 加原因；之后才来的回答不影响下一次", async () => {
@@ -526,6 +544,9 @@ describe("/autostart 的转发（第 6.3、10.1 节）", () => {
     w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[1]!.id, ...FACTS });
     await until(() => w.sentOf("autostart.apply").length === 1);
     w.line({ t: "autostart.done", id: w.sentOf("autostart.apply")[0]!.id, ok: false, error: "拒绝访问" });
+    // 没改成也再问一次、推给托盘（E 块）
+    await until(() => w.sentOf("autostart.query").length === 3);
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[2]!.id, ...FACTS });
     const r2 = await p2;
     expect(r2.status).toBe(409);
     expect(((await r2.json()) as { error: { message: string } }).error.message).toContain("拒绝访问");
@@ -565,16 +586,33 @@ describe("/autostart 的转发（第 6.3、10.1 节）", () => {
     expect(w.sentOf("autostart.query")).toHaveLength(3);
   });
 
-  it("E 块接上之前（默认的判断）：状态 unsupported，动作不做；托盘没了（stdout 断了），在等的回 unsupported", async () => {
+  it("默认的判断（第 6.2 节的表，E 块）：disabled_by_you 时 enable 回 409、不发 apply（不碰 StartupApproved），reenable 才发；托盘没了（stdout 断了），在等的回 unsupported", async () => {
     const w = await wire();
+    const offByYou = { ...FACTS, runValue: FACTS.selfCommand, approved: "030000000000000000000000" };
     const p = w.request("POST", "/api/v1/autostart", { cookie: w.h.cookie, body: { action: "enable" } });
     await until(() => w.sentOf("autostart.query").length === 1);
-    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[0]!.id, ...FACTS });
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[0]!.id, ...offByYou });
     const r = await p;
     expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ error: { code: "invalid_state", message: WEB_REFUSAL_TEXT.enableDisabledByYou } });
     expect(w.sentOf("autostart.apply")).toEqual([]);
-    const g = w.request("GET", "/api/v1/autostart", { cookie: w.h.cookie, origin: null });
+    expect(w.sentOf("autostart.status")).toEqual([{ t: "autostart.status", status: "disabled_by_you" }]);
+
+    const p2 = w.request("POST", "/api/v1/autostart", { cookie: w.h.cookie, body: { action: "reenable" } });
     await until(() => w.sentOf("autostart.query").length === 2);
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[1]!.id, ...offByYou });
+    await until(() => w.sentOf("autostart.apply").length === 1);
+    expect(w.sentOf("autostart.apply")[0]!.action).toBe("reenable");
+    w.line({ t: "autostart.done", id: w.sentOf("autostart.apply")[0]!.id, ok: true, error: null });
+    await until(() => w.sentOf("autostart.query").length === 3);
+    w.line({ t: "autostart.facts", id: w.sentOf("autostart.query")[2]!.id, ...offByYou, approved: "020000000000000000000000" });
+    const r2 = await p2;
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toEqual({ status: "on", command: FACTS.selfCommand, otherPath: null, limitNote: null });
+    expect(w.sentOf("autostart.status").map((m) => m.status)).toEqual(["disabled_by_you", "on"]);
+
+    const g = w.request("GET", "/api/v1/autostart", { cookie: w.h.cookie, origin: null });
+    await until(() => w.sentOf("autostart.query").length === 4);
     w.out.close();
     const info = (await (await g).json()) as AutostartInfo;
     expect(info.status).toBe("unsupported");

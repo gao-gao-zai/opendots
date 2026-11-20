@@ -10,6 +10,7 @@
 // 只结束自己起的进程。
 // C3（m6-spec 5.6、5.8、6.3）：托盘核对配对（answerPairing）、照给的事实回自启的问题（serveAutostart）；
 // 配对页那一侧（浏览器）的 pairPageRequest、pairPagePoll、pairPageWait，和一次走完的 pairViaTray。
+// E（m6-spec 6.4）：hello 能带 firstRun（安装程序的勾选框）。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -222,9 +223,16 @@ export class TrayRun {
     if (this.child.stdin.writable) this.child.stdin.write(`${line}\n`);
   }
 
-  /** 托盘的 hello。 */
-  hello(o: { v?: number; launchedBy?: "autostart" | "user" | "install" } = {}): void {
-    this.send({ t: "hello", v: o.v ?? CONTROL_PROTOCOL_VERSION, trayVersion: "0.0.0-fake", exePath: join(this.tray.root, "OpenDots.exe"), launchedBy: o.launchedBy ?? "user" });
+  /** 托盘的 hello。firstRun 是安装程序的勾选框（first-run.json，m6-spec 6.4）：托盘收到这一代服务的第一条 autostart.status 之前每一代都带。 */
+  hello(o: { v?: number; launchedBy?: "autostart" | "user" | "install"; firstRun?: { autostart: boolean }; exePath?: string } = {}): void {
+    this.send({
+      t: "hello",
+      v: o.v ?? CONTROL_PROTOCOL_VERSION,
+      trayVersion: "0.0.0-fake",
+      exePath: o.exePath ?? join(this.tray.root, "OpenDots.exe"),
+      launchedBy: o.launchedBy ?? "user",
+      ...(o.firstRun ? { firstRun: o.firstRun } : {}),
+    });
   }
 
   /** 模拟托盘被杀、崩了：服务的 stdin 读到结束。 */

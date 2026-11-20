@@ -9,6 +9,8 @@
 // 托盘起服务时带 --control-stdio：stdout 只走协议（hello 之后是 state、ack、open.url……，退出前 fatal 或 bye），console 改走 stderr，
 // stdin 读托盘的消息（读到结束就正常关闭）；不读 p 回车、不自动打印配对链接。不带这个参数时一切照旧（不变量 12），
 // 唯一的例外是端口被占改成只打印原因、不打调用栈。
+// 登录时自启（m6-spec 6.4，v0.6，E 块）：控制通道在定数据目录之前就开始读 stdin，托盘的 hello 带 firstRun（安装程序的勾选框）的，
+// 不等自检、数据目录、开库就照它设置；要以 fatal 退出时先等它推完 autostart.status，最多等 3 秒（control/autostart-flow.ts）。
 import { earlyControl } from "./control/early.ts";
 // `--version`（m6-spec 3.2 第 7 步）：打印版本号就退出，在下面定数据目录之前（cli/version-flag.ts）；带 --control-stdio 时不认。
 import "./cli/version-flag.ts";
@@ -55,9 +57,15 @@ let reporter: StateReporter | null = null;
 /** 第一次要求关闭的原因（控制模式下 bye 带它）。 */
 let byeReason: ControlByeReason | null = null;
 
+/** 跟着控制通道的配对、通知、自启转发（带 --control-stdio 时，m6-spec 5.6、5.8、6.3）。下面在定数据目录之前就建好。 */
+let tray: TrayServices | null = null;
+
 /** 已知的启动失败：控制模式下发 fatal {code, message}，等送达，再以 1（bad_env 是 2）退出。原因由调用方打到终端。 */
 async function exitWithFatal(f: StartupFailure): Promise<never> {
   reporter?.stop();
+  // 托盘 hello 里的 firstRun（安装程序的勾选框）先做完、推完 autostart.status，最多等 3 秒（m6-spec 6.4，v0.6）：
+  // 没装 git 的第一次启动，你点"退出"去装 Git，勾选框的值也已经设好了
+  await tray?.autostart.beforeExit();
   if (control) await control.finish({ t: "fatal", code: f.code, message: f.message });
   else if (earlyControl) {
     earlyControl.send({ t: "fatal", code: f.code, message: f.message });
@@ -69,6 +77,8 @@ async function exitWithFatal(f: StartupFailure): Promise<never> {
 /** 正常关闭（或关闭时出错）以后：控制模式下发 bye {reason}，等送达再退出。 */
 async function exitWithBye(code: number): Promise<never> {
   reporter?.stop();
+  // 启动那一两秒里就要关的（托盘点了退出）：firstRun 也先做完，最多等 3 秒（同上）
+  await tray?.autostart.beforeExit();
   if (control) await control.finish({ t: "bye", reason: byeReason ?? "exit" });
   process.exit(code);
 }
@@ -79,6 +89,29 @@ async function failStartup(e: unknown): Promise<never> {
   if (!known) throw e;
   console.error(`OpenDots 没有启动：${known.message}`);
   return exitWithFatal(known);
+}
+
+// ---------- 控制通道的读这一半（带 --control-stdio 时，m6-spec 4.5、5.3）：在定数据目录之前就建好、开始读 stdin ----------
+// 托盘的 hello 带 firstRun 时要在自检、定数据目录、开库之前就处理（m6-spec 6.4，v0.6），数据目录有问题、要以 fatal 退出时也处理得了。
+// 关闭请求（shutdown）、托盘没了（EOF）在下面装好关闭的流程以后再挂。定数据目录（补完、回滚没做完的搬家）可能要一会儿，
+// 这中间来的 shutdown（你点了退出、注销、升级时的 --quit）由通道先记下，ch.on("shutdown") 挂上时马上交给它，照常关闭、发 bye
+// （channel.ts）；EOF 由通道记着状态，后挂的 onEnd 也会被调用。
+
+/** 日志文件定下来之前（数据目录还没定），通道的日志只打到 stderr（console 已经改走 stderr）。 */
+let channelLogger: FileLogger | null = null;
+/** 通道的日志：写日志文件，同时打到 stderr。日志跟着这一轮的数据目录走，所以每次现取。 */
+const controlLog: ControlLog = {
+  info: (msg, extra) => (channelLogger ? channelLogger.info(msg, extra) : console.error(msg, extra ?? "")),
+  warn: (msg, extra) => (channelLogger ? channelLogger.warn(msg, extra) : console.error(msg, extra ?? "")),
+  error: (msg, extra) => (channelLogger ? channelLogger.error(msg, extra) : console.error(msg, extra ?? "")),
+};
+if (earlyControl) {
+  const ch = new ControlChannel(earlyControl, { log: () => controlLog });
+  control = ch;
+  tray = registerServiceHandlers(ch, { app: () => appRef, log: controlLog });
+  // HTTP 层每一轮都重建，配对页、/autostart、事件流的计数每个请求现取（control/link.ts）
+  installTrayLink(tray.link);
+  ch.start(process.stdin);
 }
 
 // 数据目录（m5-spec 10.1，E2）：先按搬家记录补完或回滚没做完的搬家，再按 OPENDOTS_DATA_DIR → 指针 → 默认定下来，
@@ -104,6 +137,7 @@ let logger: FileLogger = createFileLogger({ dir: initialPaths.logsDir, redact })
 /** 启动、关闭这类记录：终端上已经有给人看的提示，这里只写文件。 */
 let fileLog: FileLogger = createFileLogger({ dir: initialPaths.logsDir, redact, console: null });
 let logsDir = initialPaths.logsDir;
+channelLogger = logger;
 
 function useLogsDir(dir: string): void {
   if (dir === logsDir) return;
@@ -112,6 +146,7 @@ function useLogsDir(dir: string): void {
   uninstallCrash = installCrashHandlers({ dir, redact, version: VERSION });
   logger = createFileLogger({ dir, redact });
   fileLog = createFileLogger({ dir, redact, console: null });
+  channelLogger = logger;
 }
 
 /** 启动失败已经写进日志文件了（服务关掉之前写的），外面不再写一遍。 */
@@ -149,21 +184,13 @@ process.on("SIGINT", () => onSignal("SIGINT"));
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 process.on("SIGHUP", () => onSignal("SIGHUP"));
 
-// ---------- 控制通道（带 --control-stdio 时，m6-spec 4.5、4.8、5.3） ----------
+// ---------- 控制通道的关闭和 state（带 --control-stdio 时，m6-spec 4.5、4.8、5.3） ----------
 
-/** 通道的日志：写日志文件，同时打到 stderr（console 已经改走 stderr）。日志跟着这一轮的数据目录走，所以每次现取。 */
-const controlLog: ControlLog = {
-  info: (msg, extra) => logger.info(msg, extra),
-  warn: (msg, extra) => logger.warn(msg, extra),
-  error: (msg, extra) => logger.error(msg, extra),
-};
 /** 这一轮服务的订阅（关口、总线、托盘通知），换一轮时取消。 */
 let unwatch: (() => void) | null = null;
-/** 跟着控制通道的配对、通知、自启转发（带 --control-stdio 时，m6-spec 5.6、5.8、6.3）。 */
-let tray: TrayServices | null = null;
-if (earlyControl) {
-  const ch = new ControlChannel(earlyControl, { log: () => controlLog });
-  control = ch;
+if (control && tray) {
+  const ch = control;
+  const services = tray;
   ch.on("shutdown", (m) => {
     if (beginShutdown("tray", `托盘要求关闭（${m.reason}）`)) {
       console.log(`托盘要求关闭（${m.reason}），正在关闭……`);
@@ -177,10 +204,6 @@ if (earlyControl) {
       fileLog.info("托盘没了，正在关闭", { cause });
     }
   });
-  const services = registerServiceHandlers(ch, { app: () => appRef, log: controlLog });
-  tray = services;
-  // HTTP 层每一轮都重建，配对页、/autostart、事件流的计数每个请求现取（control/link.ts）
-  installTrayLink(services.link);
   reporter = new StateReporter({
     read: (previous) => readControlState({ app: appRef, closing: shuttingDown, version: VERSION, previous }),
     send: (state) => {
@@ -189,7 +212,6 @@ if (earlyControl) {
       services.noteState(state);
     },
   });
-  ch.start(process.stdin);
 }
 
 async function main(): Promise<void> {
@@ -311,6 +333,8 @@ main().catch(async (e: unknown) => {
   console.error("OpenDots 启动失败：", e);
   // 不认识的失败：没有 fatal（code 只有表里那几种），托盘看退出码和 stderr 的最后几行
   reporter?.stop();
+  // firstRun 照样先做完，最多等 3 秒（同 exitWithFatal）
+  await tray?.autostart.beforeExit();
   if (earlyControl) await earlyControl.flush();
   process.exit(1);
 });

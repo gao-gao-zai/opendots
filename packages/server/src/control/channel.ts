@@ -13,7 +13,11 @@
 //   托盘没发 hello 就发别的，照常处理（hello 不是前提，只用来核对版本）。
 // - stdin 读到结束、stdin 出错、stdout 没了（EPIPE）：调 onEnd 的回调一次（main.ts 照"托盘没了"正常关闭，bye 的 reason 是 eof）。
 // - 分发可以扩展：on(t, handler) 挂上（同一种类型后挂的替换先挂的）。这里挂 shutdown（main.ts）；control/handlers.ts 挂
-//   open、pause、resume；C3 块挂 open（替换）、pairing、pair.answer；E 块挂 autostart.facts、autostart.done。没人挂的类型记日志后忽略。
+//   open、pause、resume；C3 块挂 open（替换）、pairing、pair.answer、autostart.facts、autostart.done；E 块挂 autostart.set，
+//   再用 onHello 接托盘的 hello（firstRun、launchedBy）。没人挂的类型记日志后忽略。
+// - 例外是 shutdown（E 块）：main.ts 在定数据目录之前就开始读（6.4 的 firstRun 要早处理），关闭的流程装好以后才挂 shutdown。
+//   这中间（补完、回滚没做完的搬家可能要一会儿）来的 shutdown 不能丢：丢了服务照常起来，托盘等 30 秒强制结束（不变量 5）。
+//   所以没人挂时先记下第一条（之后来的不再记，只记日志），on("shutdown") 挂上时马上交给它。
 import type { Readable } from "node:stream";
 import { CONTROL_MAX_LINE_BYTES, CONTROL_PROTOCOL_VERSION, decodeTrayLine, type ServiceMessage, type TrayMessageOf, type TrayMessageType } from "@opendots/contracts";
 import type { EarlyControl } from "./early.ts";
@@ -48,6 +52,7 @@ export class ControlChannel {
   private readonly log: () => ControlLog;
   private readonly handlers = new Map<HandledTrayType, TrayHandler<HandledTrayType>>();
   private readonly endFns: ((cause: ControlEndCause) => void)[] = [];
+  private readonly helloFns: ((hello: TrayHello) => void)[] = [];
   private ended: ControlEndCause | null = null;
   private hello: TrayHello | null = null;
   private versionMismatch = false;
@@ -58,6 +63,8 @@ export class ControlChannel {
   private pendingBytes = 0;
   /** 正在丢一行太长的（丢到下一个 "\n" 为止）。 */
   private discarding = false;
+  /** 关闭的流程装好之前来的 shutdown（只记第一条）：on("shutdown") 挂上时交给它。 */
+  private heldShutdown: TrayMessageOf<"shutdown"> | null = null;
 
   constructor(out: EarlyControl, opts: { log: () => ControlLog }) {
     this.out = out;
@@ -65,15 +72,31 @@ export class ControlChannel {
     out.onOutputClosed(() => this.end("stdout_closed"));
   }
 
-  /** 挂一种类型的处理函数（同一种类型后挂的替换先挂的）。 */
+  /** 挂一种类型的处理函数（同一种类型后挂的替换先挂的）。挂 shutdown 时记着一条先来的，马上交给它。 */
   on<T extends HandledTrayType>(t: T, handler: TrayHandler<T>): void {
-    this.handlers.set(t, handler as unknown as TrayHandler<HandledTrayType>);
+    const h = handler as unknown as TrayHandler<HandledTrayType>;
+    this.handlers.set(t, h);
+    if (t === "shutdown" && this.heldShutdown) {
+      const m = this.heldShutdown;
+      this.heldShutdown = null;
+      this.log().info("控制通道：关闭的流程装好了，处理先记下的关闭请求", { reason: m.reason });
+      this.dispatch(m, h);
+    }
   }
 
   /** 托盘没了（stdin 读到结束、出错，stdout 没了）时调用一次；已经没了就马上调用。 */
   onEnd(fn: (cause: ControlEndCause) => void): void {
     if (this.ended) fn(this.ended);
     else this.endFns.push(fn);
+  }
+
+  /**
+   * 收到托盘的 hello（协议版本对得上）时调用（E 块：firstRun、launchedBy，第 6.4、6.5 节）。已经收到过就马上调用。
+   * 版本不一致的 hello 不调（之后只认 shutdown）。
+   */
+  onHello(fn: (hello: TrayHello) => void): void {
+    if (this.hello && !this.versionMismatch) fn(this.hello);
+    else this.helloFns.push(fn);
   }
 
   /** 托盘的 hello（没收到为 null）：trayVersion、exePath、launchedBy。 */
@@ -101,7 +124,7 @@ export class ControlChannel {
     await this.out.flush();
   }
 
-  /** 开始读 stdin（处理函数都挂好以后再调，免得来的消息没人接）。只能调一次。 */
+  /** 开始读 stdin（处理函数都挂好以后再调，免得来的消息没人接；shutdown 例外，没人接时先记下）。只能调一次。 */
   start(input: Readable): void {
     if (this.started) throw new Error("控制通道已经在读了");
     this.started = true;
@@ -185,7 +208,14 @@ export class ControlChannel {
         this.versionMismatch = true;
         this.log().error("控制通道：托盘和服务的协议版本不一致，之后只认关闭请求", { tray: m.v, service: CONTROL_PROTOCOL_VERSION, trayVersion: m.trayVersion });
       } else {
-        this.log().info("托盘连上了", { trayVersion: m.trayVersion, launchedBy: m.launchedBy });
+        this.log().info("托盘连上了", { trayVersion: m.trayVersion, launchedBy: m.launchedBy, ...(m.firstRun ? { firstRun: m.firstRun } : {}) });
+        for (const fn of this.helloFns.splice(0)) {
+          try {
+            fn(m);
+          } catch (e) {
+            this.log().error("控制通道：处理托盘的 hello 出错", { error: e instanceof Error ? e.message : String(e) });
+          }
+        }
       }
       return;
     }
@@ -195,11 +225,24 @@ export class ControlChannel {
     }
     const h = this.handlers.get(m.t);
     if (!h) {
+      if (m.t === "shutdown") {
+        if (this.heldShutdown) this.log().info("控制通道：又收到关闭请求，已经记着一条了，等关闭的流程装好再处理", { reason: m.reason });
+        else {
+          this.heldShutdown = m;
+          this.log().info("控制通道：收到关闭请求，先记下，等关闭的流程装好再处理", { reason: m.reason });
+        }
+        return;
+      }
       this.log().warn("控制通道：这种消息还没有人处理，忽略", { t: m.t });
       return;
     }
+    this.dispatch(m, h);
+  }
+
+  /** 交给处理函数：出错（同步抛、异步 reject）只记日志，不崩。 */
+  private dispatch(m: TrayMessageOf<HandledTrayType>, h: TrayHandler<HandledTrayType>): void {
     try {
-      const r = h(m as TrayMessageOf<HandledTrayType>);
+      const r = h(m);
       if (r && typeof (r as Promise<void>).then === "function") {
         (r as Promise<void>).catch((e: unknown) => this.log().error("控制通道：处理消息出错", { t: m.t, error: e instanceof Error ? e.message : String(e) }));
       }

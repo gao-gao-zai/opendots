@@ -20,7 +20,7 @@
 // - 窗口开着时配对申请被限频、窗口作废了（control/pairing.ts）：发一条"可能有程序在冒充"，同样不看分类开关和网页开没开。
 // 系统的这几条不合并，发出去也算进"10 秒内 1 条"。
 // 攒着的到点时网页连上来了：攒着的不发了（网页那边自己弹，审查 N3）。
-import { NOTIFY_LINKS, notifyCandidateOf, notifyShownOf, type Gate, type StoredEvent } from "@opendots/contracts";
+import { NOTIFY_LINKS, notifyCandidateOf, notifyOneLine, notifyShownOf, type Gate, type StoredEvent } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import type { ControlLog } from "./channel.ts";
 
@@ -191,6 +191,14 @@ export class TrayNotifier {
   /** 窗口开着时配对申请被限频、窗口作废了（审查 P2）：马上发，点了去会话列表（看看有没有不认识的浏览器）。 */
   pairingRateLimited(): void {
     this.sendNow({ title: TRAY_NOTIFY_TEXT.rateLimitedTitle, body: TRAY_NOTIFY_TEXT.rateLimitedBody, href: SESSIONS_HREF });
+  }
+
+  /**
+   * 登录时自启的提示（E 块，control/autostart-flow.ts）：自启改了指向（第 6.5 节"网页和托盘提示一次"）、托盘菜单或安装时的选择没改成。
+   * 和配对的那两条一样马上发，不看分类开关和网页开没开：是你在托盘上点的结果，或者网页那边只进收件箱、不弹。正文去掉控制字符、截成一行。
+   */
+  notice(title: string, body: string, href: string): void {
+    this.sendNow({ title, body: notifyOneLine(body), href });
   }
 
   /** 收尾：停定时器（攒着的、"已锁定"的宽限），攒着的不发了。 */

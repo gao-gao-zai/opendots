@@ -42,6 +42,7 @@ export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCateg
   price_unknown: "budget",
   vault_unlock_failures: "vault",
   // install_moved（换了安装位置，m6-spec 4.9 第 2 点）没有分类：只进收件箱，不弹（B 块定的）。
+  // autostart_repointed（自启改了指向，m6-spec 6.5）也没有分类：网页进收件箱，托盘由服务另发一条气泡（E 块），分类了的话会再转一次。
 };
 
 /** 要弹的东西是从哪来的：网页按它查缓存（"已经知道的"不弹），服务按它查读模型。 */
@@ -146,6 +147,7 @@ export const NOTIFY_TEXT = {
     cost_untracked: "花费没有计量",
     // 里程碑 6（m6-spec 4.9 第 2 点）
     install_moved: "安装位置变了",
+    autostart_repointed: "自启改了指向",
   } satisfies Record<NotificationKind, string>,
   turnStatus: {
     running: "进行中",
@@ -169,9 +171,18 @@ export function notifyLabel(map: Readonly<Record<string, string>>, key: string |
   return map[key] ?? key;
 }
 
-/** 一行纯文本：空白合成一个空格，超过 120 个字（按码点）截断加"…"。 */
+/**
+ * 去掉控制字符（m6-spec 5.8，v0.6）：U+0000～U+001F、U+007F～U+009F（换行、制表符也在内）换成空格，再把空白合成一个空格、去掉头尾的。
+ * 系统通知拿到的是以 0 结尾的字符串：正文以 U+0000 开头时等于空正文（气泡被收掉），中间的 U+0000 会把后面的悄悄截掉。托盘的气泡再去一次。
+ */
+export function notifyClean(text: string): string {
+  // oxlint-disable-next-line no-control-regex -- 就是要找出控制字符
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** 一行纯文本：去掉控制字符（notifyClean），超过 120 个字（按码点）截断加"…"。 */
 export function notifyOneLine(text: string, max = NOTIFY_BODY_MAX): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = notifyClean(text);
   const chars = Array.from(flat);
   return chars.length <= max ? flat : `${chars.slice(0, max - 1).join("")}…`;
 }
@@ -260,5 +271,6 @@ export function vaultLockedNotifyCandidate(seq: number | null, links: NotifyLink
 /** 标题"种类 · Dot 名"（没有 Dot 的只写种类），正文一行；kindOnly 时正文为空。 */
 export function notifyShownOf(c: NotifyCandidate, settings: NotifySettings, dotName: (id: string) => string | null): NotifyShown {
   const name = c.dotId ? dotName(c.dotId) : null;
-  return { tag: c.tag, title: name ? `${c.kind} · ${name}` : c.kind, body: settings.kindOnly ? "" : c.line, href: c.href };
+  // 标题也去掉控制字符（Dot 名是你起的，第 5.8 节"标题、正文"）；正文的 line 已经是 notifyOneLine 过的
+  return { tag: c.tag, title: notifyClean(name ? `${c.kind} · ${name}` : c.kind), body: settings.kindOnly ? "" : c.line, href: c.href };
 }

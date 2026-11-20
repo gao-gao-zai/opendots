@@ -227,6 +227,8 @@ export const NotificationKind = z.enum([
   "cost_untracked",
   // 里程碑 6（m6-spec 4.9 第 2 点）：换了安装位置，opendots-mcp 的命令要重新复制。
   "install_moved",
+  // 里程碑 6（m6-spec 6.5）：免安装版挪了位置，登录时自启改成指向这一份。
+  "autostart_repointed",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 export const NotificationStatus = z.enum(["unread", "read"]);
