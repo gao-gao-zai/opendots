@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir } from "../db/migrate.ts";
 import { defaultShimCandidates } from "../cli/shim-location.ts";
+import { fatalExitCode, startupFailure } from "../control/fatal.ts";
 import { InstallIncompleteError, installInfo, layout, layoutLogFields, resolveLayout, type BuildInfo, type LayoutFs } from "./layout.ts";
 
 const BUILD: BuildInfo = { version: "0.1.0", commit: "abc1234", builtAt: "2026-11-21T00:00:00.000Z", node: "26.13.1", platform: "linux", arch: "x64", channel: "tar" };
@@ -204,9 +205,28 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     expect(() => resolveLayout({ moduleDir: join(install, "app"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
   });
 
-  it("没有 build.json 就是开发版（不看环境变量）", () => {
+  it("没有 build.json、模块是 layout.ts 源码：开发版（不看环境变量）", () => {
     const install = fakeInstall({ omit: ["app/build.json"] });
     expect(resolveLayout({ moduleDir: join(install, "app"), platform: "linux" }).packaged).toBe(false);
+    expect(resolveLayout({ moduleDir: join(install, "app"), moduleFile: join(install, "app", "layout.ts"), platform: "linux" }).packaged).toBe(false);
+  });
+
+  it("没有 build.json、模块却是打包好的 server.mjs（审查 E1）：安装不完整，缺 app/build.json", () => {
+    const install = fakeInstall({ omit: ["app/build.json"] });
+    const app = join(install, "app");
+    expect(() => resolveLayout({ moduleDir: app, moduleFile: join(app, "server.mjs"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
+    // 只给模块文件（目录从它推出来）、Windows 的分隔符
+    expect(() => resolveLayout({ moduleFile: join(app, "server.mjs"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
+    const winApp = "C:\\Users\\U\\AppData\\Local\\Programs\\OpenDots\\app";
+    const noFiles: LayoutFs = { isFile: () => false, isDir: () => false, readText: () => "", list: () => [] };
+    expect(() => resolveLayout({ moduleFile: win32.join(winApp, "server.mjs"), platform: "win32", fs: noFiles })).toThrow(new InstallIncompleteError("app\\build.json"));
+  });
+
+  it("安装不完整的错误交给控制通道：startupFailure 认成 install_incomplete，原因就是错误自己的话，退出码 1（审查第 6 条）", () => {
+    const err = new InstallIncompleteError("app/claude-runner.mjs");
+    expect(startupFailure(err)).toEqual({ code: "install_incomplete", message: err.message });
+    expect(err.message).toContain("app/claude-runner.mjs");
+    expect(fatalExitCode("install_incomplete")).toBe(1);
   });
 });
 

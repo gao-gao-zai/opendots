@@ -11,7 +11,7 @@
 // 用到它的地方：main.ts 的网页目录；db/migrate.ts 的迁移目录；info/runner.ts 的 worker；app.ts 传给 Claude 驱动、
 // Claude 大脑的 runner 入口，传给进程管理器的 odjob.exe，cli/shim-location.ts 的 opendots-mcp，GET /system 的 install。
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, posix, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { InstallChannel, InstallInfo } from "@opendots/contracts";
 
@@ -65,6 +65,11 @@ export interface LayoutFs {
 export interface LayoutInput {
   /** 这个模块所在的目录（测试注入）。默认是 import.meta.url 所在的目录：开发时是 server/src/runtime，打包后是 app。 */
   moduleDir?: string;
+  /**
+   * 这个模块的文件（测试注入），默认是 import.meta.url。是 layout.ts 源码就是开发版；不是（打包后是 app/server.mjs 这类打包好的文件）
+   * 却没有 build.json，当作安装不完整（审查 E1），不悄悄按开发版去找 packages/web/dist 这些不存在的路径。
+   */
+  moduleFile?: string;
   /** 默认 process.execPath。 */
   execPath?: string;
   /** 按哪个系统拼路径、要不要 odjob.exe。默认 process.platform。 */
@@ -118,14 +123,21 @@ export const PACKAGED_FILES = {
 
 const CHANNELS: readonly BuildInfo["channel"][] = ["installer", "zip", "tar"];
 
+/** 开发时这个模块就是这个文件（直接跑源码）；打包后它被打进 app/server.mjs 这类文件里。 */
+const DEV_MODULE_FILE = "layout.ts";
+
 /** 按这个模块的位置算出资源的位置。打包版缺了任何一项抛 InstallIncompleteError。 */
 export function resolveLayout(input: LayoutInput = {}): Layout {
   const platform = input.platform ?? process.platform;
   const fs = input.fs ?? realFs;
-  const moduleDir = input.moduleDir ?? dirname(fileURLToPath(import.meta.url));
-  const execPath = input.execPath ?? process.execPath;
   const p = posixOrNative(platform);
-  if (fs.isFile(p.join(moduleDir, PACKAGED_FILES.build))) return packagedLayout(moduleDir, execPath, platform, fs);
+  const moduleFile = input.moduleFile ?? fileURLToPath(import.meta.url);
+  const moduleDir = input.moduleDir ?? p.dirname(moduleFile);
+  const execPath = input.execPath ?? process.execPath;
+  const buildFile = p.join(moduleDir, PACKAGED_FILES.build);
+  if (fs.isFile(buildFile)) return packagedLayout(moduleDir, execPath, platform, fs);
+  // 打包好的文件旁边没有 build.json：安装不完整（缺 app/build.json），不是开发版
+  if (p.basename(moduleFile) !== DEV_MODULE_FILE) throw new InstallIncompleteError(p.relative(p.dirname(moduleDir), buildFile));
   return devLayout(moduleDir, execPath, platform);
 }
 
