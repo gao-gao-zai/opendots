@@ -4,8 +4,8 @@
 // - 锁定时托盘发 pause：不提交，回 ack {ok: false}，原因和 HTTP 回 423 时一样；
 // - 在网页上解锁以后 phase 变成 open；这时 pause 不再因为关口被拒（全局暂停的决策函数是 C2 块的，没合进来之前照实回拒绝的原因）；
 // - 全过程不出现 moving；
-// - 重启以后：照旧是口令模式，又停在锁定。
-// TODO(C3)：锁定时只发一条"已锁定"通知（托盘通知转发，第 5.8 节）。
+// - 锁定时只发一条"OpenDots 已锁定：点这里解锁"的气泡（第 5.8 节），点它回首页（网页的解锁页）；锁定期间再报几次 state 也不再发；
+// - 重启以后：照旧是口令模式，又停在锁定，又是一条"已锁定"。
 // 主密钥文件、浏览器的会话由 seedWebSession 在进程内先准备好（默认的 Argon2 参数，main.ts 读得了）。不调任何模型。
 import { afterEach, expect, test } from "vitest";
 import { FakeTray, seedWebSession, trayWebClient, type TrayRun } from "../src/index.ts";
@@ -18,6 +18,8 @@ afterEach(async () => {
 
 const PASS = "seven quiet herons over the reservoir";
 const LOCKED = "已锁定：先输入口令解锁";
+/** 锁定时给托盘的那一条气泡（control/notify.ts 的 TRAY_NOTIFY_TEXT）。 */
+const LOCKED_NOTE = { title: "OpenDots 已锁定", body: "点这里解锁" };
 
 function portOf(run: TrayRun): number {
   return Number(new URL(run.lastState()!.url!).port);
@@ -35,6 +37,12 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   expect(locked.dataDir).toBe(tray.dataDir);
   // 锁定之前没报过别的阶段（第一条 state 就是 locked：启动完成之前不发 state）
   expect(run.states()[0]!.phase).toBe("locked");
+  // 只发一条"已锁定"
+  const note = await run.waitFor("notify", (m) => m.title === LOCKED_NOTE.title, { label: "已锁定的气泡" });
+  expect(note).toEqual({ t: "notify", id: note.id, ...LOCKED_NOTE });
+  let from0 = run.messages.length;
+  run.send({ t: "open", notifyId: note.id });
+  expect((await run.waitFor("open.url", () => true, { from: from0 })).url).toBe(locked.url);
 
   // 锁定时 pause：ack ok:false，原因同 423
   let from = run.messages.length;
@@ -43,6 +51,7 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   from = run.messages.length;
   run.send({ t: "resume" });
   expect(await run.waitFor("ack", () => true, { from })).toEqual({ t: "ack", of: "resume", ok: false, message: LOCKED });
+  expect(run.of("notify")).toEqual([note]);
 
   // 网页上解锁
   const web = trayWebClient(portOf(run), cookie);
@@ -73,10 +82,20 @@ test.runIf(process.platform === "linux")("场景 163：口令模式启动 → lo
   // 解锁后第 6 步在后台做（starting），做完 open
   expect(seen[0]).toBe("locked");
   expect(seen.filter((p) => p !== "starting")).toEqual(["locked", "open", "stopping"]);
+  // 整个过程只有那一条
+  expect(run.of("notify")).toEqual([note]);
 
   // 重启以后：照旧口令模式，又停在锁定
   const again = tray.launch();
+  await again.waitFor("hello");
+  again.hello();
   await again.waitForState((s) => s.phase === "locked", { label: "重启后 state.phase 是 locked" });
+  const note2 = await again.waitFor("notify", () => true, { label: "重启后已锁定的气泡" });
+  expect(note2).toEqual({ t: "notify", id: note2.id, ...LOCKED_NOTE });
+  from0 = again.messages.length;
+  again.send({ t: "pause" });
+  expect(await again.waitFor("ack", () => true, { from: from0 })).toEqual({ t: "ack", of: "pause", ok: false, message: LOCKED });
+  expect(again.of("notify")).toEqual([note2]);
   again.closeStdin();
   expect((await again.waitExit()).code).toBe(0);
   expect(again.messages.at(-1)).toEqual({ t: "bye", reason: "eof" });

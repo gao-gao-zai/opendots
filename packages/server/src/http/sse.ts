@@ -47,6 +47,39 @@ export interface EventStreamOptions {
   /** 请求断开时触发（node-server 的 request.signal）。 */
   signal?: AbortSignal;
   onError?: (err: unknown) => void;
+  /**
+   * 流开起来时调一次，返回的函数在流关掉时调一次（m6-spec 5.8：按认证方式数在线的连接，StreamCounter.open）。
+   * 开之前请求就已经断开了的不调。
+   */
+  track?: () => () => void;
+}
+
+/** 事件流是谁连的：网页会话（Cookie），还是外部程序（令牌、临时凭证）。 */
+export type StreamAuth = "web" | "token";
+
+/**
+ * 在线的事件流按认证方式数（m6-spec 5.8）：此刻没有任何网页会话的事件流连着时，服务才把通知转给托盘的气泡
+ * （网页开着时由网页弹，不弹两次，不变量 11）。外部程序的流不算网页。
+ * 连着但标签页被浏览器休眠了的情况分不出来，照样算连着。
+ */
+export class StreamCounter {
+  private readonly n: Record<StreamAuth, number> = { web: 0, token: 0 };
+
+  /** 一条流开起来了；返回的函数在它关掉时调（多调几次只算一次）。 */
+  open(auth: StreamAuth): () => void {
+    this.n[auth]++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.n[auth]--;
+    };
+  }
+
+  /** 此刻在线的条数。 */
+  count(auth: StreamAuth): number {
+    return this.n[auth];
+  }
 }
 
 /**
@@ -212,6 +245,7 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
         signal.addEventListener("abort", onAbort, { once: true });
         cleanups.push(() => signal.removeEventListener("abort", onAbort));
       }
+      if (opts.track) cleanups.push(opts.track());
       try {
         catchUp();
       } catch (err) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 系统通知（m5-spec 第 8 节）：事件 → 要弹的东西、开关和焦点、去重、只由负责的标签页弹、回放不弹、只弹新出现的。
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS } from "@opendots/contracts";
+import { DEFAULT_SETTINGS, NOTIFY_LINKS, NOTIFY_TEXT, notifyCandidateOf, notifyShownOf } from "@opendots/contracts";
 import type { AgentTurn, Delivery, StoredEvent } from "@opendots/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { qk } from "../api/keys.ts";
@@ -24,6 +24,8 @@ import {
 } from "./notifier.ts";
 import type { KeyValueStorage, NotifierDeps, NotifyShown, NotifySettings } from "./notifier.ts";
 import { notification, request, stored } from "../test/fixtures.ts";
+import { notificationKind, notifyText, requestKind, turnStatus } from "../i18n/zh.ts";
+import { links } from "./router.ts";
 
 const N: NotifySettings = DEFAULT_SETTINGS.notify;
 
@@ -346,5 +348,32 @@ describe("浏览器那一半的纯逻辑", () => {
   it("只是告诉你一声的通知种类都不弹；任务单结束要弹，也算进标题计数（审查 F-NT-1）", () => {
     for (const k of INFORMATIONAL_KINDS) expect(NOTIFICATION_CATEGORY[k]).toBeUndefined();
     expect(INFORMATIONAL_KINDS.has("work_order_closed")).toBe(false);
+  });
+});
+
+describe("分类和文字只有一份：contracts 的 notify.ts（m6-spec 5.8、不变量 11）", () => {
+  it("通知用到的种类文字和网页 i18n 的原话一致", () => {
+    expect(NOTIFY_TEXT.requestKind).toEqual(requestKind);
+    expect(NOTIFY_TEXT.notificationKind).toEqual(notificationKind);
+    expect(NOTIFY_TEXT.turnStatus).toEqual(turnStatus);
+    expect(NOTIFY_TEXT.kind).toEqual(notifyText.kind);
+    expect(NOTIFY_TEXT.vaultLockedBody).toBe(notifyText.vaultLockedBody);
+    expect(NOTIFY_TEXT.agentTurnBody("修登录页", "失败")).toBe(notifyText.agentTurnBody("修登录页", "失败"));
+  });
+
+  it("服务拼的链接（NOTIFY_LINKS，托盘气泡用）和网页 router 的一样", () => {
+    for (const id of ["dot_1", "a/b c", "工单#1"]) {
+      expect(NOTIFY_LINKS.dot(id)).toBe(links.dot(id));
+      expect(NOTIFY_LINKS.agent(id)).toBe(links.agent(id));
+      expect(NOTIFY_LINKS.workOrder(id)).toBe(links.workOrder(id));
+    }
+    expect(NOTIFY_LINKS.inbox()).toBe(links.inbox());
+  });
+
+  it("网页这边的 candidateOf、shownOf 就是 contracts 的那份（只是链接按 router 拼）", () => {
+    const e = ntfEvent({ id: "ntf_x", kind: "dot_error", dotId: "dot_9", title: "  出错了\n第二行 " });
+    expect(candidateOf(e)).toEqual(notifyCandidateOf(e, () => null, NOTIFY_LINKS));
+    const c = candidateOf(e)!;
+    expect(shownOf(c, { ...N, kindOnly: true }, () => "研究")).toEqual(notifyShownOf(c, { ...N, kindOnly: true }, () => "研究"));
   });
 });
