@@ -1345,8 +1345,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     gateControl: gate,
     dataDirService: dataDirSvc,
     gate: () => gate.gate(),
-    // TODO(C 块)：读 dataDirSvc 设的搬家标记（m6-spec 4.8）。
-    moving: () => false,
+    moving: () => dataDirSvc.moving,
     restartRequested,
 
     startLocked() {
