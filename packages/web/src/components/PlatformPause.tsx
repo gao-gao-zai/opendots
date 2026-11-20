@@ -14,14 +14,25 @@ import { useServices } from "../api/services.ts";
 import { Button } from "./Button.tsx";
 import { ErrorBox } from "./ui.tsx";
 
-/** 暂停管什么、管不住什么（第 4.7 节"照实写"：Codex、dsh 的打断只结束这一轮，已经在跑的命令会跑完）。 */
-const PAUSE_EFFECT = "Dot 不处理消息，排队的 Agent 和信息搜集不启动。Codex、dsh 已经在跑的命令会跑完。";
+/**
+ * 暂停管什么、管不住什么（第 4.7 节"照实写"：Codex、dsh 的打断只结束这一轮，已经在跑的命令会跑完，可能还在改文件，
+ * 第 14 节第 6 题）。
+ */
+const PAUSE_EFFECT = "Dot 不处理消息，排队的 Agent 和信息搜集不启动。Codex、dsh 已经在跑的命令会跑完，可能还在改文件。";
+
+/**
+ * 点下去马上会怎样（第 4.7 节第 2、3 点和"继续"那一条，core 的 handlers/platform.ts）：在一轮里的 Agent 走平台的打断，
+ * 会话留着；正在跑的信息搜集停下；继续时被打断的不自动续跑、停下的不重跑，由 Dot 处理汇报时决定。
+ */
+const PAUSE_NOW = "正在跑的 Agent 这一轮会被打断（会话留着），正在跑的信息搜集会停下；继续以后它们不会自己接着跑，由 Dot 处理汇报时决定。";
 
 export const pauseText = {
-  /** 第 10.2 节，照原话写。 */
+  /** 第 10.2 节的横幅（加上第 14 节第 6 题的"可能还在改文件"）。 */
   banner: `已暂停：${PAUSE_EFFECT}`,
-  /** 常规页按钮旁的话（没暂停的时候）：和横幅同一句，开头换成"暂停后"。 */
-  before: `暂停后：${PAUSE_EFFECT}`,
+  /** 常规页按钮旁的话（没暂停的时候）：先写点下去马上会怎样，再写横幅上的那句。 */
+  before: `暂停后：${PAUSE_NOW}${PAUSE_EFFECT}`,
+  /** 常规页暂停那一节的一条：停不下的命令怎么办（和 Agent 页"停止"确认框的说法一样，pages/agents/AgentDetail.tsx）。 */
+  stopHint: "要马上停下这些命令，到 Agent 页对它点“停止”：会结束它的进程，这一轮做到一半的也停下。",
   section: "全局暂停",
   pause: "暂停所有工作",
   pausing: "正在暂停……",

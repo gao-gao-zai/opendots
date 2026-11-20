@@ -4,7 +4,9 @@
 //   下一个周期会不会自动恢复照设置写（budget.autoResume）；压缩停在半路的，放行后接着压缩（2.12）；
 // - 额度用完（2.14）：<大脑> 的额度用完了，到点自动恢复（pausedUntil），不用点恢复；
 // - 自带工具被调用（2.9）：说明自带工具没关干净；检查对话，去"外部智能体"里重新核对这个条目，再恢复；
-// - 失控保护、你暂停的：检查对话后恢复。
+// - 失控保护、你暂停的：检查对话后恢复；
+// - 全局暂停（m6-spec 4.7，原因 platform）：所有工作一起恢复要点页面顶上（或托盘菜单）的"继续"；这里的"恢复"只恢复这一个 Dot，
+//   不是主按钮。它要派的 Agent 照样排队（core/schedule.ts 的 platformBlocker 只放行你直接对 Agent 做的事）。
 // 纯函数，便于测试；数字照服务端算好的（GET /dots/:id/costs 的 caps），网页不自己加总（不变量 17）。
 import type { DotBrain, DotPauseReason } from "@opendots/contracts";
 import type { CapLine } from "../../api/costs.ts";
@@ -70,6 +72,13 @@ export function pauseBanner(i: PauseBannerInput): PauseBanner {
   if (i.reason === "builtin_tool") {
     const what = i.builtinNotice ?? `${brain} 自带的工具被调用了，说明自带工具没有关干净，平台已经打断这一轮。命令可能在打断之前已经跑完了。`;
     return { text: `已暂停：${what} 先检查对话，再去“外部智能体”里重新核对这个条目，然后恢复。`, resumePrimary: true, link: "runtime" };
+  }
+  if (i.reason === "platform") {
+    return {
+      text: "已暂停：你暂停了所有工作。点页面顶上的“继续”，或者托盘菜单里的“继续”，所有工作一起恢复；在这里点“恢复”只恢复这一个 Dot，它要派的 Agent 还是要等所有工作继续以后才启动。",
+      resumePrimary: false,
+      link: null,
+    };
   }
   if (i.reason === "runaway_tool_calls" || i.reason === "runaway_model_requests") {
     return { text: `${head}。检查对话，确认它没有在打转，再点“恢复”。`, resumePrimary: true, link: null };
