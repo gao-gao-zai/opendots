@@ -1,0 +1,8 @@
+{
+  "version": "26.13.1",
+  "signer": "Antoine du Hamel <5BE8A3F6C8A5C01D106C0AD820B1A390B168D356>",
+  "files": {
+    "win-x64.zip": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+    "linux-x64.tar.xz": "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
+  }
+}
