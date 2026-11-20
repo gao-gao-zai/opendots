@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.4，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.5，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -8,6 +8,9 @@ v0.4，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
 - v0.2（2026-11-20）：按一轮对抗审查（16 条）修订，每条都对着代码和外部资料核过，接受 15 条（其中 2 条只接受一部分），拒绝 1 条。改了：升级、卸载时不杀你终端里的 `opendots-mcp`，`node.exe` 被占着就改名让路（7.2、7.4，第 14 节第 16 题）；托盘不再把带码的配对链接交给浏览器，改成在托盘里核对数字（5.6，第 17 题）；全局暂停改成一个决策函数一次提交，照实写 Codex、dsh 的打断停不下命令，信息搜集也停（4.7，第 6 题）；注销、关机按被强杀写，不再说会收到 SIGHUP（4.5、5.2）；托盘必须在后台线程不停读两路输出，协议两边都用不带 BOM 的 UTF-8（5.3）；`state.phase` 不再直接用关口，免得开机、关闭时显示"正在搬数据目录"（4.8）；控制通道在定数据目录之前就建好，补全 `fatal` 的种类（4.5）；托盘和 odjob 分开编（GUI 和控制台子系统），补全 libuv 不弹窗的条件（3.3、4.4）；Inno 6 和 7 交给你选（第 5 题）；许可证清单加上 Inno；SDK 不进包的扫描改按模块清单；`opendots-mcp.mjs` 的入口改成无条件运行；删掉压缩包版留下的坏自启项（6.4、6.5）；B 块改成高风险，预计时间相应加长（第 12 节）。没改：强杀 node 后"整棵树结束"的说法，生产里的子进程都经进程管理器起，审查举的直接 spawn 是测试用的默认实现（5.2 只把范围写准）。
 - v0.3（2026-11-20）：你确认了第 14 节全部 17 题（按推荐），记为 D-316～D-332（第 k 题对应 D-(315+k)）。正文里的"待你确认"改成"已确认"，内容没改。
 - v0.4（2026-11-21）：按 0 核对（[m6-checks.md](./spikes/m6-checks.md) 的 F1～F13）改，没改任何已确认的决定。改了：体积按实测（2.1）；Node 验签用分离签名（3.2 第 2 步）；tsdown 的配法、外部模块、产物扫描的 `.ts` 规则按实测收窄，`opendots-mcp` 的入口写清怎么拆（3.2 第 3 步，13 第 3 条）；网页的许可证清单用 JSON、不留在 `app/web/`（3.2 第 4、6 步）；mcs 一律带 `-sdk:4.8`，Inno 用 7.1.1、装之前验 `.issig`（3.2 第 5 步、3.3）；runner 入口的实测后果（4.2）；`windowsHide` 的现状和扫描白名单、libuv 行号钉到 v1.52.1（4.4、5.2）；Codex 的检测现在不经进程管理器，B 块接上（5.2）；控制通道只用三路标准句柄（5.3）；版权注释会被去掉、`THIRD_PARTY_NOTICES.txt` 是唯一来源，SDK 的特征串（9.1、9.2）；打包后的场景 1 干跑写清接法，接假 Codex 的做法列成第 18 题（11.2 第 7 步，待你确认）；C 块拆成 C1～C3、D 块拆成 D1、D2，场景 168 归 B（第 12 节）；第 15.1 节标上核对结果。代码位置照旧按 main `d919dfb`（和 m6-checks 同一份代码）；S 骨架合并以后有的文件行号变了，比如 S/app.ts 的 :549 现在是 :557，:1106 现在是 :1116。
+- v0.5（2026-11-21）：实现中集成者补的空缺，没改任何已确认的决定。
+  - 第 4.7 节第 6 点补三句，C2 实现时定的：令牌的操作算"你"；暂停期间开新会话，Dot 照旧暂停；`dot.retry` 照常执行。
+  - 控制通道补托盘菜单"登录时启动"要用的 `autostart.set`、`autostart.status`，和交接 `first-run.json` 用的 `hello.firstRun`（第 5.3 节的表、第 6.3 节、第 6.4 节）：原来菜单的显示和点击、安装程序勾选框的值，都没有消息能传。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -273,7 +276,7 @@ OpenDots\
   3. 正在跑的信息搜集任务停下：和你点停止同一条路（core/handlers/info.ts 的 `stopTask`），停下的原因加一种 `platform`（"平台暂停了所有工作"），Dot 继续以后收到"被停下"和已有的部分结果。排队的本来就不启动：core/schedule.ts 的 `startInfoTasks` 跳过暂停着的 Dot。
   4. 读模型记 `platform.paused = {since, by}`，事件 `platform.paused`。放进 `platform_state` 表的新一行 `paused`（迁移 012 已经有这张表，存键值），不用新迁移。
   5. 暂停期间：排队的 Agent 不启动；平台不给 Agent 发待发列表里的消息、不开新的一轮（你在网页上直接对 Agent 的操作照常）；定时任务到点照常投递，Dot 暂停着，消息排队。挡点放在 core/schedule.ts 里（和花费上限的 `costBlocker` 同一处，排队原因加 `platform_paused`），不放在效果执行器：在决策函数里挡，重放结果一样。
-  6. 不挡的：你在网页上的操作（发消息、批准、新建）、正在跑的项目检查和合并（跑完为止）、看门狗的提问过期和审批提醒。停滞检测对暂停的 Dot 本来就不报。
+  6. 不挡的：你在网页上的操作（发消息、批准、新建）、正在跑的项目检查和合并（跑完为止）、看门狗的提问过期和审批提醒。停滞检测对暂停的 Dot 本来就不报。（v0.5，C2 实现时集成者定的）外部程序令牌做的操作和网页上的一样算"你"，照常执行：D-293 只是不让令牌提交暂停、继续本身。暂停期间你给一个因 `platform` 暂停的 Dot 开新会话，Dot 照旧暂停着，原因还是 `platform`，继续时一起恢复。`dot.retry` 照常执行。
 - **照实写，暂停停不下什么：** Codex 和 dsh 的打断只结束这一轮（能力 `turns.interruptStopsCommands` 是 `false`，m4-spec 6.2），已经在跑的命令会跑完，可能还在改文件（D-122）；Claude 的打断会停下命令。横幅、托盘提示和设置页都照这个写（第 10.2 节）。要真正停下，可以对这些 Agent 结束进程树，代价是这一轮丢了、命令跑到一半（已确认，见第 14 节第 6 题）。
 - **`platform.resume {}`：** 同样一个决策函数一次提交。只恢复原因是 `platform` 的 Dot；你单独暂停的、因花费上限暂停的保持原样。清掉标记，排队的 Agent 按先来先到启动，被打断的 Agent 不自动续跑（等 Dot 处理汇报时决定），停下的信息搜集不重跑。
 - **重启：** 标记在读模型里，重启后照旧是暂停。托盘图标显示暂停。
@@ -361,7 +364,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
 
 | 方向 | 类型 | 内容 |
 | --- | --- | --- |
-| 托盘 → 服务 | `hello` | `{v, trayVersion, exePath, launchedBy: "autostart" \| "user" \| "install"}` |
+| 托盘 → 服务 | `hello` | `{v, trayVersion, exePath, launchedBy: "autostart" \| "user" \| "install", firstRun?: {autostart}}`。`firstRun` 见第 6.4 节（v0.5 补） |
 | | `open` | 你点了"打开 OpenDots"；服务回 `open.url` |
 | | `pairing` | 你点了"配对新的浏览器"；服务回 `pairing` |
 | | `pair.answer` | `{requestId, ok}`：你在核对窗口里点了"是我"或"不是"（第 5.6 节） |
@@ -369,12 +372,14 @@ OpenDots.exe（托盘，GUI，没有控制台）
 | | `shutdown` | `{reason: "user" \| "upgrade" \| "session_end"}` |
 | | `autostart.facts` | 回 `autostart.query`，原样报注册表里的东西（第 6.2 节） |
 | | `autostart.done` | `{ok, error}` |
+| | `autostart.set` | `{on}`：你在托盘菜单里勾或取消"登录时启动"（第 6.3 节，v0.5 补） |
 | 服务 → 托盘 | `hello` | `{v, version, pid, node}` |
 | | `state` | 第 4.8 节 |
 | | `open.url`、`pairing` | `{url}`，见第 5.6 节。控制模式下 `url` 里不带配对码 |
 | | `pair.confirm` | `{requestId, code}`：请你核对浏览器上显示的数字（第 5.6 节） |
 | | `notify` | `{id, title, body}`，见第 5.8 节 |
 | | `autostart.query`、`autostart.apply` | 第 6.2 节 |
+| | `autostart.status` | `{status}`：服务每次算出状态后推给托盘，托盘只用它显示菜单上的勾（第 6.3 节，v0.5 补） |
 | | `fatal`、`bye` | 第 4.5 节 |
 
 **托盘这边的实现约束：**
@@ -494,12 +499,22 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 "常规"页加一节"启动和托盘"（第 10.2 节）：状态、开关、上面表里的说明和按钮。托盘菜单的"登录时启动"是同一个开关。服务经控制通道转给托盘，没有托盘连着时显示 `unsupported`。
 
+托盘菜单这一边（v0.5 补，原来第 5.3 节的表里没有对应的消息）：
+- **显示：** 服务每次算出状态后发 `autostart.status {status}`，托盘按最后一条显示。`on` 打勾；`off`、`disabled_by_you`、`other_copy`、`moved` 不打勾，其中 `disabled_by_you`、`other_copy` 的菜单文字后面加简短说明；`unsupported`、还没收到、服务没在跑时变灰。托盘自己不判断状态。
+- **点击：** 托盘发 `autostart.set {on}`，`on` 是你想要的结果，不是"切换"。服务按当前状态选动作（E 块），重复发也安全：
+  - `on: true`：`off` → `enable`，`disabled_by_you` → `reenable`，`other_copy`、`moved` → `repoint`，`on` → 不动。
+  - `on: false`：`on` → `disable`，其余都不动。别的那一份的值不删；`disabled_by_you` 本来就是关着的，你在任务管理器里的选择不动。
+- 做完以后再查一次，推新的 `autostart.status`。
+
 ### 6.4 默认值（已确认，见第 14 节第 8 题）
 
 - **安装版：** 安装程序有一个勾选框"登录时启动 OpenDots"，默认勾上（D-84 写的就是登录时自启）。只在第一次安装时出现，升级时不出现、不改你的设置。
 - 勾选框不由安装程序直接写注册表，改成在 `{app}\first-run.json` 里记 `{autostart: true | false}`，托盘第一次启动时照它处理，然后删掉这个文件。理由：以管理员身份运行安装程序时，HKCU 可能写进管理员自己的配置（[Inno 论坛](https://groups.google.com/g/innosetup/c/k5vbQ6PRi3g)）；托盘总是以你的身份跑。
   - `autostart: true`：照 6.2 的 `enable` 写。
   - `autostart: false`：Run 里没有、或者指向另一份还在的 OpenDots（`other_copy`），不动；指向一个已经不存在的 exe（`moved`，多半是你删掉的压缩包版留下的），照 `disable` 删掉这个坏掉的值，不按 6.5 改指向这一份。你在安装时没勾，就不替你打开。
+  - **怎么交接（v0.5 补）：**
+    - **托盘：** 不是 `--autostart` 启动时，读 exe 同目录下的 `first-run.json`，读完先删。删不掉、内容不对时记 tray.log，这次不带，宁可不设，也不能每次启动都重放。删掉以后，把值放进每一代服务的 `hello.firstRun`，直到收到这一代服务的第一条 `autostart.status` 为止，第一代服务刚起来就崩了也不会丢。
+    - **服务（E 块）：** 收到带 `firstRun` 的 hello，先 query，再照上面两条选动作、apply，然后推 `autostart.status`。这时不走 6.5 的 `moved` 改指向。`--autostart` 启动时托盘不读这个文件，留给下一次非自启的启动。
 - **压缩包版：** 默认关。
 
 ### 6.5 免安装版挪了位置
@@ -751,7 +766,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 | C3 配对、通知、自启转发 | 第 5.6、5.8 节，第 6.3 节的服务这一边：核对式配对（配对页、`POST /pair/requests`、`GET /pair/requests/:id`、2 分钟窗口、`pairing`、`pair.confirm`、`pair.answer`、限频）、`open.url`（有没有会话、点气泡跳的路径）；通知分类搬到 contracts，托盘通知转发（数事件流的在线连接、10 秒合并、锁定时只发一条"已锁定"）；`/autostart` 路由的服务端转发（`autostart.query`、`autostart.apply`，2 秒没回就 `unsupported`）；场景 160、165，和场景 163 里"只发一条已锁定通知"那一句 | `server/src/control/**`（C1 合并后接着加）、`server/src/http/{app,auth,sse,autostart}.ts`、`contracts/src/notify.ts`（新）、`web/src/lib/notifier.ts`（只改成引用 contracts 那份）、`testkit/test/s{160,165}-*` | 高（配对的安全） | 一个对抗审查（对照第 5.6 节和不变量 1、11） |
 | D1 托盘主体 | 第 5 节的托盘这一边：进程看护（5.2 的表，`TrayCore`）、协议和读写线程、编码（5.3）、单实例（5.4）、菜单、图标、提示（5.5）、打开和配对核对窗口（5.6）、退出和启动失败（5.7）；托盘日志（4.6）；启动参数 `--autostart`、`--after-install`、`--after-upgrade`、`--quit --wait`；启动时清 `node\*.old-*`（7.2）；版本资源、清单文件；mono 上的 `TrayCore` 测试 | `native/windows/tray/**` | 高（进程、重启） | 一个对抗审查（对照第 5.2 节的表、5.3 的实现约束和第 13 节）；Windows 上人工验收 |
 | D2 气泡和自启 | 第 5.8 节的托盘这一边：显示 `notify`，点气泡照"打开"处理；第一次启动的"在 ^ 里"（5.5）、`--after-upgrade` 的"已升级"也走这里。第 6.1、6.2、6.5 节的托盘这一边：回 `autostart.facts`，`autostart.apply` 的四个固定动作（只碰 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的值），`--autostart` 启动时不写 Run 键；读、删 `first-run.json`（6.4） | `native/windows/tray/**`（D1 合并后接着加） | 高（写注册表，不变量 8） | 一个对抗审查（对照第 6.2 节的表和不变量 8）；Windows 上人工验收 |
-| E 自启 | 第 6 节：`autostartStatus` 和动作选择（含 `first-run.json`）、单测、场景 167 | `server/src/runtime/autostart.ts`、`testkit/test/s167-*` | 中 | 自查 |
+| E 自启 | 第 6 节：`autostartStatus` 和动作选择（含 `first-run.json`）、服务这边的 `hello.firstRun`、`autostart.set`、`autostart.status`（6.3、6.4，v0.5 补）、单测、场景 167 | `server/src/runtime/autostart.ts`、`testkit/test/s167-*` | 中 | 自查 |
 | F 安装程序 | 第 7 节：`opendots.iss`、`PrepareToInstall`（列进程、分两类、给 MCP 桥改名让路）、卸载的 `[Code]`、`first-run.json`、`--after-install`、`--after-upgrade`；托盘启动时清 `node\*.old-*` 的那几行归 D1 | `scripts/package/windows/**` | 中；结束进程、改名、删注册表那一段按高查 | 自查；那一段由整体审查里看进程的那位对照不变量 9 逐行看；Windows 上人工验收 |
 | W 网页 | 第 10.2 节 | `packages/web/**` | 低 | 测试和构建；照 5.1 先让一个独立的 agent 对照你的原话检查一遍文字 |
 | G 冒烟 | 第 11.2 节的 `package-smoke.ts`；假 `codex app-server`（11.2 第 7 步，待确认，见第 14 节第 18 题）；整套 testkit | `packages/testkit/e2e/package-smoke.ts`、testkit 里新加的假 app-server | 低 | 测试 |

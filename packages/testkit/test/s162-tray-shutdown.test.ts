@@ -171,7 +171,8 @@ test.runIf(linux)("场景 162：坏行、不认识的类型、协议版本不一
   run.sendRaw('{"t":"pause","extra":[1,2]}');
   run.sendRaw(`\uFEFF{"t":"open"}\r`);
   const url = await run.waitFor("open.url");
-  expect(url.url).toBe(run.lastState()!.url);
+  // 还没有网页会话："打开"回不带码的配对页（第 5.6 节，C3 块）
+  expect(url.url).toBe(`${run.lastState()!.url}pair`);
   // 版本不一致：之后的 open 不回，shutdown 照常
   run.hello({ v: 99 });
   const before = run.messages.length;

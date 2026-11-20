@@ -106,7 +106,7 @@ export interface OpenDatabaseOptions {
   busyTimeoutMs?: number;
   /** 打开后跑迁移。默认 true。 */
   migrate?: boolean;
-  /** 迁移目录，默认 db/migrations。 */
+  /** 迁移目录，默认问 layout（开发时 db/migrations，打包后 app/migrations）。 */
   migrationsDir?: string;
 }
 

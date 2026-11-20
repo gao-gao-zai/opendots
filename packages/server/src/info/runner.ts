@@ -2,6 +2,7 @@
 // 信息搜集的运行器（m2-spec 4.1–4.6）：在平台进程里用 pi-agent-core 的 Agent 跑一个只读的小循环。
 // runInfoTask 永不抛错：异常、abort、超时、到上限都在内部收住，返回 completed / failed / stopped 和累计用量。
 // 执行器对非致命异常会重试，每次从头搜索、重新花钱，还会覆盖日志，所以这里绝不把异常抛出去。
+import { pathToFileURL } from "node:url";
 import { Agent as PiAgent, type AgentMessage, type AgentTool, type AfterToolCallContext, type AfterToolCallResult, type BeforeToolCallContext, type BeforeToolCallResult, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   cleanupSessionResources,
@@ -30,6 +31,7 @@ import { clipExternal, externalOf, isNotSent, isPlatformResult, LIMIT_TEXT, plat
 import { webToolProvider } from "./web/provider.ts";
 import type { HtmlConversion } from "./html.ts";
 import { HTML_WORKER_SLOTS, runWorkerJob } from "./worker-run.ts";
+import { layout } from "../runtime/layout.ts";
 
 export type InfoRunResult = EffectResultOf<"info.run">;
 
@@ -39,7 +41,6 @@ export const HTML_TIMEOUT_MS = 10_000;
 export const CONTEXT_FINAL_FRACTION = 0.8;
 /** 用时到了时限的这个比例，就要求立即交回。 */
 export const TIME_FINAL_FRACTION = 0.8;
-const WORKER_URL = new URL("./worker.ts", import.meta.url);
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** 中止之后等 Agent 停下的最长时间（工具不理 signal 时不至于卡住结算）。 */
 const IDLE_GRACE_MS = 5000;
@@ -297,7 +298,12 @@ class InfoRun {
             ...(this.deps.tlsCa ? { ca: this.deps.tlsCa } : {}),
           }),
         convertHtml: (html, baseUrl, signal, maxChars) =>
-          runWorkerJob<HtmlConversion>(WORKER_URL, { kind: "html", html, baseUrl, maxChars }, { timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS, signal, slots: HTML_WORKER_SLOTS }),
+          // worker 入口问 layout（m6-spec 4.3）：打成单文件后原来的 new URL("./worker.ts", import.meta.url) 指到 app/worker.ts，起不来
+          runWorkerJob<HtmlConversion>(pathToFileURL(this.deps.infoWorker ?? layout().infoWorker), { kind: "html", html, baseUrl, maxChars }, {
+            timeoutMs: this.deps.htmlTimeoutMs ?? HTML_TIMEOUT_MS,
+            signal,
+            slots: HTML_WORKER_SLOTS,
+          }),
         savePage: (meta, md) => this.files.writePage(meta, md),
         now: () => this.deps.clock.now(),
       })(ctx);

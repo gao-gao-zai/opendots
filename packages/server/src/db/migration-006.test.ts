@@ -13,7 +13,7 @@ import { fx } from "../store/fixtures.ts";
 import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION, ensureProjections, projectionMeta } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { openDatabase, type Db } from "./database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "./migrate.ts";
 
 const T = "2026-11-15T00:00:00.000Z";
 const dirs: string[] = [];
@@ -53,7 +53,7 @@ const M3_EVENTS: EventBody[] = [
 function migrationsUpTo5(): string {
   const dir = mkdtempSync(join(tmpdir(), "opendots-m006-"));
   dirs.push(dir);
-  for (const m of listMigrations().filter((x) => x.version <= 5)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= 5)) copyFileSync(join(defaultMigrationsDir(), m.name), join(dir, m.name));
   return dir;
 }
 

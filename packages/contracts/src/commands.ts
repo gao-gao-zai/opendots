@@ -32,6 +32,10 @@ export const PlanStepInput = PlanStep.partial({ status: true, agentIds: true, no
   id: S.optional(),
 });
 
+/** opendots-mcp 命令里写死的两个路径（m6-spec 4.9 第 2 点）：跑服务的 Node、小程序（找不到为 null）。 */
+export const InstallLocation = z.object({ nodeExe: S, mcpShim: S.nullable() });
+export type InstallLocation = z.infer<typeof InstallLocation>;
+
 /** 待对方拍板的问题（m2-spec 3.2，D-58）：最多 10 条，每条 ≤ 500 字。 */
 export const DecisionsNeeded = z.array(S.max(500)).max(10);
 /** 要转交的原始报告（m2-spec 3.2）：turnId 省略时取这个 Agent 最近一份有汇报的轮次。 */
@@ -733,6 +737,13 @@ export const CommandBody = z.discriminatedUnion("type", [
       reinstallRuntimeIds: z.array(S).default([]),
     }),
   ),
+  // ---- 换了安装位置（m6-spec 4.9 第 2 点），平台内部 ----
+  /**
+   * 服务启动时核对 <配置目录>/install.json：opendots-mcp 命令里写死的两个路径（Node、小程序）和这次的不一样、
+   * 而且有生效的外部程序令牌时提交，发一条收件箱通知（链到令牌页）。previous 为 null 是位置不明：没有 install.json
+   * （比如里程碑 5 时领的令牌），不知道你加的命令是不是这次的。commandId 由平台按上次的记录拼，同一次变化重复提交只算一次。
+   */
+  cmd("install.moved", z.object({ previous: InstallLocation.nullable(), current: InstallLocation })),
   // ---- 全局暂停（m6-spec 4.7）：只有你能发（网页会话、托盘），外部程序令牌不能（HTTP 回 403，决策函数也不认） ----
   /**
    * 暂停所有工作：一个决策函数一次提交（没暂停的 Dot 设成 platform 暂停、正在跑的 Agent 打断、正在跑的信息搜集停下、记标记）。

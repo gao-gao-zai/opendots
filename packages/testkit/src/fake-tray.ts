@@ -8,6 +8,8 @@
 // 起的服务一律用这些临时目录，PATH 只有临时的 bin（默认放真的 git 和跑测试的 node，codex 之类一律没有：不起真的 Agent、不联网）。
 // 端口默认 0；7787 是你在用的，给了就报错。起之前照 test-home.ts 的 homeIsolationProblems 检查环境，指到真主目录就报错。
 // 只结束自己起的进程。
+// C3（m6-spec 5.6、5.8、6.3）：托盘核对配对（answerPairing）、照给的事实回自启的问题（serveAutostart）；
+// 配对页那一侧（浏览器）的 pairPageRequest、pairPagePoll、pairPageWait，和一次走完的 pairViaTray。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +20,9 @@ import {
   CONTROL_PROTOCOL_VERSION,
   decodeServiceLine,
   encodeControlLine,
+  type AutostartAction,
   type ControlState,
+  type PairRequestStatus,
   type ServiceMessage,
   type ServiceMessageOf,
   type ServiceMessageType,
@@ -167,6 +171,7 @@ export class TrayRun {
   private stderrText = "";
   private stdoutBuf = "";
   private readonly waiters = new Set<() => void>();
+  private readonly listeners = new Set<(m: ServiceMessage) => void>();
 
   constructor(tray: FakeTray, env: Record<string, string>, args: string[]) {
     this.tray = tray;
@@ -261,6 +266,42 @@ export class TrayRun {
     );
   }
 
+  /** 每收到一条协议消息调一次（之后收到的；返回取消的函数）。 */
+  onMessage(fn: (m: ServiceMessage) => void): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+
+  /**
+   * 托盘核对配对（第 5.6 节第 3 点）：等第 from 条以后的 pair.confirm（给了 requestId 就等那一个），回 pair.answer {ok}，返回那条 pair.confirm。
+   * ok 为 false 就是你点了"不是"（关掉核对窗口也是）。
+   */
+  async answerPairing(ok: boolean, o: { from?: number; requestId?: string; timeoutMs?: number } = {}): Promise<ServiceMessageOf<"pair.confirm">> {
+    const c = await this.waitFor("pair.confirm", (m) => o.requestId === undefined || m.requestId === o.requestId, {
+      ...(o.from !== undefined ? { from: o.from } : {}),
+      ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+      label: "收到 pair.confirm",
+    });
+    this.send({ t: "pair.answer", requestId: c.requestId, ok });
+    return c;
+  }
+
+  /**
+   * 照给的事实回自启的问题（第 6.2 节，D2 托盘这一边的样子）：之后收到的 autostart.query 回 autostart.facts，
+   * autostart.apply 回 autostart.done（done 不给就是做成了）。返回取消的函数；记下收到的动作。
+   */
+  serveAutostart(facts: AutostartFactsReply | (() => AutostartFactsReply), done: (action: AutostartAction) => { ok: boolean; error: string | null } = () => ({ ok: true, error: null })): { stop(): void; actions: AutostartAction[] } {
+    const actions: AutostartAction[] = [];
+    const stop = this.onMessage((m) => {
+      if (m.t === "autostart.query") this.send({ t: "autostart.facts", id: m.id, ...(typeof facts === "function" ? facts() : facts) });
+      else if (m.t === "autostart.apply") {
+        actions.push(m.action);
+        this.send({ t: "autostart.done", id: m.id, ...done(m.action) });
+      }
+    });
+    return { stop, actions };
+  }
+
   /** 等服务退出（超时报错，不杀它；kill() 才杀）。 */
   waitExit(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<TrayExit> {
     return this.until("服务退出", () => this.exitInfo, timeoutMs, true);
@@ -316,8 +357,10 @@ export class TrayRun {
       this.stdoutBuf = this.stdoutBuf.slice(i + 1);
       this.stdoutLines.push(line);
       const r = decodeServiceLine(line);
-      if (r.kind === "message") this.messages.push(r.message);
-      else this.nonProtocol.push(line);
+      if (r.kind === "message") {
+        this.messages.push(r.message);
+        for (const l of Array.from(this.listeners)) l(r.message);
+      } else this.nonProtocol.push(line);
     }
     this.wake();
   }
@@ -353,6 +396,117 @@ export function pidAlive(pid: number): boolean {
   } catch {
     return true;
   }
+}
+
+/** autostart.facts 去掉 t、id（托盘原样报的注册表事实）。 */
+export interface AutostartFactsReply {
+  runValue: string | null;
+  approved: string | null;
+  selfCommand: string;
+  targetExists: boolean;
+}
+
+// ---------- 配对页那一侧（浏览器，m6-spec 5.6） ----------
+
+/** 等待凭证的 Cookie 名（http/auth.ts 的 PAIR_WAIT_COOKIE）。 */
+export const PAIR_WAIT_COOKIE_NAME = "od_pair_wait";
+
+export interface PairPageRequest {
+  status: number;
+  /** 响应体（JSON；解析不了为原文）。 */
+  body: unknown;
+  requestId: string | null;
+  code: string | null;
+  /** 等待凭证的 Cookie（"od_pair_wait=…"，可以直接放进 Cookie 头）；没拿到为 null。 */
+  waitCookie: string | null;
+  /** 原样的 Set-Cookie。 */
+  setCookies: string[];
+}
+
+async function bodyOf(res: Response): Promise<unknown> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/** 配对页打开时做的：同源 POST /pair/requests（带 Origin）。 */
+export async function pairPageRequest(port: number, o: { origin?: string | null; cookie?: string } = {}): Promise<PairPageRequest> {
+  const base = `http://127.0.0.1:${port}`;
+  const origin = o.origin === undefined ? base : o.origin;
+  const res = await fetch(`${base}/pair/requests`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(origin ? { origin } : {}), ...(o.cookie ? { cookie: o.cookie } : {}) },
+    body: "{}",
+  });
+  const body = await bodyOf(res);
+  const setCookies = res.headers.getSetCookie();
+  const wait = setCookies.find((c) => c.startsWith(`${PAIR_WAIT_COOKIE_NAME}=`));
+  const ok = res.status === 201 && typeof body === "object" && body !== null;
+  return {
+    status: res.status,
+    body,
+    requestId: ok ? String((body as { requestId: unknown }).requestId) : null,
+    code: ok ? String((body as { code: unknown }).code) : null,
+    waitCookie: wait ? wait.split(";")[0]! : null,
+    setCookies,
+  };
+}
+
+export interface PairPagePoll {
+  status: number;
+  body: unknown;
+  /** 申请的状态（200 时）。 */
+  state: PairRequestStatus | null;
+  /** 通过时发的会话 Cookie（"od_session=…"）。 */
+  sessionCookie: string | null;
+  setCookies: string[];
+}
+
+/** 配对页问结果：GET /pair/requests/:id，带（或不带）等待凭证。 */
+export async function pairPagePoll(port: number, requestId: string, cookie: string | null): Promise<PairPagePoll> {
+  const res = await fetch(`http://127.0.0.1:${port}/pair/requests/${encodeURIComponent(requestId)}`, { headers: cookie ? { cookie } : {} });
+  const body = await bodyOf(res);
+  const setCookies = res.headers.getSetCookie();
+  const session = setCookies.find((c) => c.startsWith("od_session="));
+  return {
+    status: res.status,
+    body,
+    state: res.status === 200 ? ((body as { status: PairRequestStatus }).status ?? null) : null,
+    sessionCookie: session ? session.split(";")[0]! : null,
+    setCookies,
+  };
+}
+
+/** 一直问到不是 pending（托盘的回答经 stdin 送到，服务处理完之前问到的是 pending；页面本来就每秒问一次）。 */
+export async function pairPageWait(port: number, requestId: string, cookie: string | null, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<PairPagePoll> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await pairPagePoll(port, requestId, cookie);
+    if (r.state !== "pending") return r;
+    if (Date.now() >= deadline) throw new Error(`配对申请 ${requestId} 一直是 pending`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/**
+ * 一次走完核对式配对：托盘点"配对新的浏览器"（pairing），配对页申请，托盘核对（数字对得上才点"是我"），配对页取到会话 Cookie。
+ * 返回会话 Cookie 和这次的 6 位数字、等待凭证（不变量 1 的断言要拿它们去搜日志）。
+ */
+export async function pairViaTray(run: TrayRun, port: number): Promise<{ cookie: string; code: string; waitCookie: string; requestId: string }> {
+  const from = run.messages.length;
+  run.send({ t: "pairing" });
+  await run.waitFor("pairing", () => true, { from });
+  const req = await pairPageRequest(port);
+  if (req.status !== 201 || !req.requestId || !req.code || !req.waitCookie) throw new Error(`配对申请没成功：${req.status} ${JSON.stringify(req.body)}`);
+  const confirm = await run.waitFor("pair.confirm", (m) => m.requestId === req.requestId, { from });
+  if (confirm.code !== req.code) throw new Error("托盘收到的数字和配对页的不一样");
+  run.send({ t: "pair.answer", requestId: req.requestId, ok: true });
+  const done = await pairPageWait(port, req.requestId, req.waitCookie);
+  if (done.state !== "approved" || !done.sessionCookie) throw new Error(`配对没通过：${done.status} ${JSON.stringify(done.body)}`);
+  return { cookie: done.sessionCookie, code: req.code, waitCookie: req.waitCookie, requestId: req.requestId };
 }
 
 // ---------- 给场景用：先在进程内把数据目录准备好 ----------

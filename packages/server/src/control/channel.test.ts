@@ -3,7 +3,7 @@
 // 托盘的 hello 版本不一致时之后只认 shutdown；stdin 读到结束、stdout 没了都调 onEnd 一次；处理函数可以替换、出错不崩；
 // open、pause、resume 的处理（handlers.ts）：锁定、维护时 ack ok:false 带原因，决策函数拒绝时照实回，接受时 ok:true。
 import { PassThrough } from "node:stream";
-import type { CommandOutcome, Gate, ServiceMessage } from "@opendots/contracts";
+import { DEFAULT_SETTINGS, type CommandOutcome, type Gate, type ServiceMessage } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { ControlChannel, type ControlLog } from "./channel.ts";
 import type { EarlyControl } from "./early.ts";
@@ -272,15 +272,17 @@ describe("ControlChannel：读和分发", () => {
 });
 
 /** 假的服务：关口、HTTP 可以改；submit 记下命令，按 outcome 回。 */
-function fakeService(o: { gate?: Gate; port?: number | null; outcome?: CommandOutcome | Error } = {}) {
+function fakeService(o: { gate?: Gate; port?: number | null; outcome?: CommandOutcome | Error; sessions?: number } = {}) {
   const submitted: { commandId: string; actor: string; body: unknown }[] = [];
-  const st = { gate: o.gate ?? "open", port: o.port === undefined ? 4567 : o.port, outcome: o.outcome };
+  const st = { gate: o.gate ?? "open", port: o.port === undefined ? 4567 : o.port, outcome: o.outcome, sessions: o.sessions ?? 1 };
   const app: HandlerService = {
     gate: () => st.gate as Gate,
     get http() {
       return st.port === null ? null : { port: st.port };
     },
     clock: { now: () => "2026-11-21T00:00:00.000Z" },
+    webSessions: { activeCount: () => st.sessions },
+    store: { settings: () => DEFAULT_SETTINGS },
     async submit(cmd) {
       submitted.push(cmd);
       if (st.outcome instanceof Error) throw st.outcome;
@@ -301,7 +303,7 @@ describe("open、pause、resume（handlers.ts）", () => {
     return s;
   }
 
-  it("open：回普通地址（实际端口，不带配对码）；HTTP 还没起来不回", () => {
+  it("open：有网页会话时回普通地址（实际端口，不带配对码）；HTTP 还没起来不回", () => {
     const svc = fakeService({ port: 50999 });
     const { ch, out } = wired(svc);
     ch.handleLine('{"t":"open"}');

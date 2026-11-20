@@ -12,28 +12,31 @@
 //   --allow-incomplete     扫描有发现、缺许可证原文、缺托盘源码时也继续出包，产物名加 -incomplete，退出码 3。这样的包不能发布，
 //                          只给开发时看组装结果用
 //   --no-inno              不出安装程序
-//   --tray-dir <目录>       托盘的 C# 源码（默认 native/windows/tray，D 块写；没有就跳过 OpenDots.exe）
+//   --tray-dir <目录>       托盘目录（默认 native/windows/tray，D 块写）：用它的 build.sh 编 OpenDots.exe；没有 build.sh 就跳过
 //   --iss <文件>            Inno 脚本（默认 scripts/package/windows/opendots.iss，F 块写；没有就跳过安装程序）
 //   --toolchain-env <文件>  mono、wine 的环境（默认 /opt/opendots-build/scripts/env.sh，也可用 OPENDOTS_TOOLCHAIN_ENV）
 //   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认 env.sh 里的；Inno 7 要装在它的 C:\Inno7）
 //   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt）
-//   --prebuilt-exe <目录>   不用 mcs 编，直接取这个目录里的 OpenDots.exe、odjob.exe（build-windows.ps1 用；PE 检查照做）
+//   --prebuilt-exe <目录>   不用 mcs、build.sh 编，直接取这个目录里的 odjob.exe、OpenDots.exe、OpenDots.ico
+//                          （build-windows.ps1 用；PE 检查照做）
 //   --iscc <ISCC.exe>      Windows 上直接跑的 ISCC（build-windows.ps1 用）
 //
 // 步骤（m6-spec v0.4 第 3.2 节的编号）：
 //   1 检查（工作区、commit、pnpm install） 2 Node 下载校验 3 tsdown 打四个入口 + 产物扫描 4 网页
 //   5 两个 exe（Windows） 6 组装、许可证、对应源码 7 自检 8 出包（zip、tar.gz、Inno）、SHA256SUMS.txt
 //
-// 产物：release/<版本>/（OpenDots-<版本>-win-x64.zip、OpenDots-<版本>-setup.exe、opendots-<版本>-linux-x64.tar.gz、
+// 产物：release/<版本>/（OpenDots-<版本>-win-x64.zip、OpenDots-<版本>-setup-win-x64.exe、opendots-<版本>-linux-x64.tar.gz、
 //       opendots-<版本>-source.tar.gz、SHA256SUMS.txt）。中间目录：release/.stage/。Node 缓存：release/.cache/。
 //
 // 构建机的前置条件：
 //   - Node 24.15 以上、pnpm（package.json 的 packageManager）、git、unzip、zip、GNU tar、xz、gzip。
-//   - Windows 包：mono 的 mcs、monodis（apt 的 mono-devel），带 -sdk:4.8 要有 /usr/lib/mono/4.8-api。
+//   - Windows 包：mono 的 mcs、mono、monodis（apt 的 mono-devel），带 -sdk:4.8 要有 /usr/lib/mono/4.8-api；
+//     托盘由 native/windows/tray/build.sh 编（经 --toolchain-env 的环境跑，和 mcs、monodis 一样）。
 //   - 安装程序：wine（64 位就行）加 Inno Setup 7.1.1，装在 wine 前缀的 C:\Inno7。装之前验 Inno 安装程序的签名：
 //     node scripts/package/verify-issig.ts <def02.ispublickey> <innosetup-7.1.1-x64.exe> <innosetup-7.1.1-x64.exe.issig>
 //     （公钥和 .issig 从 https://jrsoftware.org/isdl.php 取）。
-//   - 在 Windows 上：用 scripts/package/build-windows.ps1（Add-Type 编两个 exe，再调本脚本）。
+//   - 在 Windows 上：用 scripts/package/build-windows.ps1（.NET Framework 自带的 csc 照 build.sh 的步骤编托盘，
+//     Add-Type 编 odjob，再调本脚本）。
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile, chmod, copyFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -41,7 +44,7 @@ import { fileURLToPath } from "node:url";
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
-import { assemblyRefs, compileCs, prepareCsharp } from "./lib/csharp.ts";
+import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
 import { run } from "./lib/exec.ts";
 import { runIsccNative, runIsccWine } from "./lib/inno.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, type PackageLicense, type WebLicense } from "./lib/licenses.ts";
@@ -49,6 +52,7 @@ import { bundledPackages, readManifest, type BundleManifest, type BundledPackage
 import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
 import { checkAssemblyRefs, checkPe, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./lib/pe.ts";
 import { formatFindings, scanBundle, type Finding } from "./lib/scan.ts";
+import { bundledNode, checkServerVersion, isNativeTarget } from "./lib/self-check.ts";
 import { buildWeb } from "./lib/web.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -314,7 +318,7 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const results: { target: Target; files: string[] }[] = [];
-  const stagedTargets: { target: Target; top: string; parent: string }[] = [];
+  const stagedTargets: { target: Target; top: string; parent: string; icon: string | null }[] = [];
   for (const target of opts.targets) {
     stagedTargets.push(await stageTarget(ctx, target));
   }
@@ -342,7 +346,7 @@ async function main(argv: string[]): Promise<number> {
 }
 
 /** 组装一个目标（第 2、5、6、7 步）。返回组装好的目录（parent/top）。 */
-async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target: Target; top: string; parent: string }> {
+async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target: Target; top: string; parent: string; icon: string | null }> {
   const { opts, version } = ctx;
   const win = target === "win-x64";
   step(`2 Node（${target}）`);
@@ -404,9 +408,10 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
   await mkdir(join(root, "source"));
   await copyFile(join(STAGE, "source", ctx.sourceArchive), join(root, "source", ctx.sourceArchive));
 
+  let icon: string | null = null;
   if (win) {
     step("5 两个 exe");
-    await buildExes(ctx, root);
+    icon = await buildExes(ctx, root, parent);
   } else {
     // 启动脚本（2.3）
     const launcher = join(root, "opendots");
@@ -416,7 +421,7 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
 
   step(`7 自检（${target}）`);
   await selfCheck(ctx, root, target);
-  return { target, top, parent };
+  return { target, top, parent, icon };
 }
 
 async function writeBuildJson(ctx: BuildContext, root: string, target: Target, channel: "installer" | "zip" | "tar"): Promise<void> {
@@ -449,42 +454,55 @@ async function writeNotices(ctx: BuildContext, root: string, target: Target, inn
   await writeFile(join(root, "licenses", "THIRD_PARTY_NOTICES.txt"), text);
 }
 
-/** 第 5 步：odjob.exe、OpenDots.exe，编完查 PE 子系统和引用表。 */
-async function buildExes(ctx: BuildContext, root: string): Promise<void> {
+/**
+ * 第 5 步：odjob.exe、OpenDots.exe，编完查 PE 子系统和引用表。返回托盘图标 OpenDots.ico 的位置（放在组装目录旁边，不进 zip，
+ * 给 ISCC 的 OdIcon）；没有托盘时为 null。
+ *   - odjob.exe：这里用 mcs 编 ODJOB_SOURCE。
+ *   - OpenDots.exe：调 D 块的 <tray-dir>/build.sh（它生成 BuildInfo.cs，用 tools/ResGen.cs 写出图标、版本信息、清单的 .res
+ *     再 -win32res 嵌进去，自己查 PE 子系统和引用表），拿回 OpenDots.exe 和 OpenDots.ico；build.sh 失败时整个构建失败。
+ *     这里不再拼托盘的源文件和 mcs 参数，也不生成程序集特性（会和 BuildInfo.cs 重复）。
+ *   - --prebuilt-exe（build-windows.ps1）：直接取目录里的 odjob.exe、OpenDots.exe、OpenDots.ico。
+ * 下面的 PE 头、引用表检查对两条路都做（build.sh 自己也查，两道都留着）。
+ */
+async function buildExes(ctx: BuildContext, root: string, parent: string): Promise<string | null> {
   const { opts } = ctx;
-  const csDir = join(STAGE, "csharp");
-  await cleanStage(csDir);
-  await mkdir(csDir, { recursive: true });
   const odjob = join(root, "odjob.exe");
   const tray = join(root, "OpenDots.exe");
+  const icon = join(parent, "OpenDots.ico");
   let haveTray = false;
 
   if (opts.prebuiltExe !== undefined) {
-    await copyFile(join(opts.prebuiltExe, "odjob.exe"), odjob);
-    if (existsSync(join(opts.prebuiltExe, "OpenDots.exe"))) {
-      await copyFile(join(opts.prebuiltExe, "OpenDots.exe"), tray);
+    const pre = (f: string): string => join(opts.prebuiltExe as string, f);
+    await copyFile(pre("odjob.exe"), odjob);
+    if (existsSync(pre("OpenDots.exe"))) {
+      if (!existsSync(pre("OpenDots.ico"))) throw new Error(`${opts.prebuiltExe} 里有 OpenDots.exe，没有 OpenDots.ico（build-windows.ps1 的 ResGen 那一步写它）`);
+      await copyFile(pre("OpenDots.exe"), tray);
+      await copyFile(pre("OpenDots.ico"), icon);
       haveTray = true;
     }
     log(`  用 ${opts.prebuiltExe} 里预先编好的 exe`);
   } else {
     if (!existsSync(opts.toolchainEnv)) throw new Error(`找不到工具链环境 ${opts.toolchainEnv}（--toolchain-env）`);
-    // odjob：ODJOB_SOURCE 原样写成文件；托盘：源码加生成的 AssemblyInfo（和 build-windows.ps1 共用 prepareCsharp）
-    const trayDir = opts.trayDir;
-    const prep = prepareCsharp({ outDir: csDir, trayDir, odjobSource: ODJOB_SOURCE, version: ctx.version, commit: ctx.commit });
-    for (const w of prep.warnings) console.warn(`  ${w}`);
-    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [prep.odjobCs], target: "exe" });
+    const csDir = join(STAGE, "csharp");
+    await cleanStage(csDir);
+    await mkdir(csDir, { recursive: true });
+    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [writeOdjobSource(csDir, ODJOB_SOURCE)], target: "exe" });
     log(`  odjob.exe 编好${out1 ? `：${out1}` : ""}`);
 
-    if (prep.traySources.length === 0) {
-      log(`  跳过 OpenDots.exe：${existsSync(trayDir) ? `${trayDir} 里没有 .cs` : `没有 ${relative(REPO, trayDir)}/`}（D 块的托盘源码还没合进来）`);
+    const script = join(opts.trayDir, "build.sh");
+    if (!existsSync(script)) {
+      log(`  跳过 OpenDots.exe：没有 ${relative(REPO, script)}（D 块的托盘）`);
     } else {
-      const extra: string[] = [];
-      const has = (f: string): boolean => existsSync(join(trayDir, f));
-      if (has("OpenDots.ico")) extra.push(`-win32icon:${join(trayDir, "OpenDots.ico")}`);
-      if (has("app.manifest")) extra.push(`-win32manifest:${join(trayDir, "app.manifest")}`);
-      if (has("mcs.rsp")) extra.push(`@${join(trayDir, "mcs.rsp")}`);
-      const out2 = await compileCs(opts.toolchainEnv, { out: tray, sources: prep.traySources, target: "winexe", refs: ["System.Windows.Forms.dll", "System.Drawing.dll"], extra });
-      log(`  OpenDots.exe 编好（${prep.traySources.length - 1} 个源文件加生成的 AssemblyInfo.g.cs）${out2 ? `：${out2}` : ""}`);
+      const trayOut = join(STAGE, "tray-build");
+      await cleanStage(trayOut);
+      // commit 照 build.sh 的默认值取前 12 位：OpenDots.exe 的 InformationalVersion、ProductVersion 是 <版本>+<12 位>
+      const commit = trayCommit(ctx.commit);
+      log(`  OpenDots.exe：bash ${relative(REPO, script)} --out ${relative(REPO, trayOut)} --version ${ctx.version} --commit ${commit}`);
+      const t = await buildTrayWithScript({ envSh: opts.toolchainEnv, trayDir: opts.trayDir, outDir: trayOut, version: ctx.version, commit });
+      for (const l of t.output.split("\n")) log(`    | ${l}`);
+      for (const f of [t.exe, t.ico]) if (!existsSync(f)) throw new Error(`${script} 退出码 0，但没有写出 ${f}`);
+      await copyFile(t.exe, tray);
+      await copyFile(t.ico, icon);
       haveTray = true;
     }
   }
@@ -506,10 +524,11 @@ async function buildExes(ctx: BuildContext, root: string): Promise<void> {
     }
   }
   if (problems.length > 0) throw new Error(`exe 检查不过：\n${problems.map((p) => `  ${p}`).join("\n")}`);
-  if (!haveTray) problem(opts, "没有 OpenDots.exe（托盘源码 native/windows/tray/ 还没有）");
+  if (!haveTray) problem(opts, `没有 OpenDots.exe（没有 ${relative(REPO, join(opts.trayDir, "build.sh"))}）`);
+  return haveTray ? icon : null;
 }
 
-/** 第 7 步：组装好的目录里每个 layout 路径都在（m6-spec 4.1）；本机平台的包再跑一下附带的 node。 */
+/** 第 7 步：组装好的目录里每个 layout 路径都在（m6-spec 4.1）；本机平台的包再跑一下附带的 node 和 app/server.mjs --version。 */
 async function selfCheck(ctx: BuildContext, root: string, target: Target): Promise<void> {
   const win = target === "win-x64";
   const need = [
@@ -534,17 +553,22 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
   if (existsSync(join(root, "app", "web", ".vite"))) throw new Error("app/web/ 里有 .vite/");
   const migCount = (await readdir(join(root, "app", "migrations"))).filter((f) => f.endsWith(".sql")).length;
   log(`  layout 路径都在（迁移 ${migCount} 个）`);
-  if (!win && process.platform === "linux") {
-    const v = (await run(join(root, "node", "bin", "node"), ["--version"])).stdout.trim();
+  // 只在构建机自己的平台上跑（别的平台的 node 跑不起来）
+  if (isNativeTarget(target)) {
+    const node = bundledNode(root, target);
+    const v = (await run(node, ["--version"])).stdout.trim();
     if (v !== `v${ctx.pin.version}`) throw new Error(`附带的 node --version 是 ${v}，应该是 v${ctx.pin.version}`);
     log(`  附带的 node --version：${v}`);
-    // TODO(B/C 块)：服务支持 --version 以后，在这里跑 node app/server.mjs --version 并核对版本号（3.2 第 7 步）。
-    // 现在的 main.ts 不认这个参数，跑了会直接起服务（默认端口 7787），所以不跑。
+    // 3.2 第 7 步：stdout 恰好是 `<版本号>\n`、退出码 0，否则构建失败（临时主目录、数据目录、端口 0，见 lib/self-check.ts）
+    await checkServerVersion({ node, serverMjs: join(root, "app", "server.mjs"), expected: VERSION });
+    log(`  node app/server.mjs --version：${VERSION}`);
+  } else {
+    log(`  不是这台机器的平台（${process.platform}-${process.arch}），不跑附带的 node 和 app/server.mjs --version`);
   }
 }
 
 /** 第 8 步：出一个目标的包。 */
-async function packTarget(ctx: BuildContext, s: { target: Target; top: string; parent: string }, outDir: string, label: string): Promise<string[]> {
+async function packTarget(ctx: BuildContext, s: { target: Target; top: string; parent: string; icon: string | null }, outDir: string, label: string): Promise<string[]> {
   const root = join(s.parent, s.top);
   const files: string[] = [];
   if (s.target === "linux-x64") {
@@ -575,8 +599,9 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
   if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
   await writeBuildJson(ctx, root, s.target, "installer");
   await writeNotices(ctx, root, s.target, await readFile(innoLicensePath, "utf8"));
-  const baseName = `OpenDots-${label}-setup`;
-  const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit };
+  // 3.2 第 8 步：OpenDots-<版本>-setup-win-x64.exe
+  const baseName = `OpenDots-${label}-setup-win-x64`;
+  const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit, icon: s.icon };
   const r =
     process.platform === "win32"
       ? await runIsccNative(isccOpts, ctx.opts.iscc ?? join(process.env["ProgramFiles"] ?? "C:\\Program Files", "Inno Setup 7", "ISCC.exe"))

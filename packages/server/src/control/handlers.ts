@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 控制通道上服务自己处理的几种消息（m6-spec 4.7、5.3、5.6）：open、pause、resume。shutdown 由 main.ts 挂（它管关闭的流程）。
-// C3 块会用 channel.on("open", …) 替换这里的 open（没有网页会话时回配对页、开配对窗口），再挂 pairing、pair.answer；
-// E 块挂 autostart.facts、autostart.done。
+// 控制通道上服务自己处理的几种消息（m6-spec 4.7、5.3、5.6、5.8、6.3）：open、pairing、pair.answer、pause、resume、
+// autostart.facts、autostart.done。shutdown 由 main.ts 挂（它管关闭的流程）。
+// - open：没有任何有效网页会话时开 2 分钟的配对窗口、回不带码的 /pair 地址；有会话时回普通地址，点的是气泡（notifyId）就带上那一条的页面路径。
+// - pairing（"配对新的浏览器"）：开配对窗口，回 pairing {url}（不带码的 /pair）。
+// - pair.answer：托盘核对的结果交给 control/pairing.ts。
+// - autostart.facts、autostart.done：对上 control/autostart-link.ts 在等的问题。
+// 配对、通知、自启转发要跟着控制通道活一辈子（不跟着同进程重启重建），所以在这里建好，交给 main.ts（TrayServices）。
 import { randomUUID } from "node:crypto";
 import type { CommandOutcome, Gate } from "@opendots/contracts";
+import type { StateView } from "@opendots/core";
+import { StreamCounter } from "../http/sse.ts";
+import { AutostartLink, type AutostartLinkOptions } from "./autostart-link.ts";
 import type { ControlChannel, ControlLog } from "./channel.ts";
+import type { TrayLink } from "./link.ts";
+import { TrayNotifier, type NotifyRound, type TrayNotifierOptions } from "./notify.ts";
+import { TrayPairing, type TrayPairingOptions } from "./pairing.ts";
 
 /** 处理函数要用的那部分服务（OpenDots 满足它）；还没建好、两轮之间为 null。 */
 export interface HandlerService {
@@ -12,6 +22,10 @@ export interface HandlerService {
   readonly http: { port: number } | null;
   submit(cmd: { commandId: string; actor: "user"; issuedAt: string; body: { type: "platform.pause" | "platform.resume"; payload: { via: "tray" } } }): Promise<CommandOutcome>;
   readonly clock: { now(): string };
+  /** 有效的网页会话（没有时"打开"回配对页）。 */
+  readonly webSessions: { activeCount(now: string): number };
+  /** 设置（"已锁定"的气泡看"密钥库"分类开没开）。 */
+  readonly store: Pick<StateView, "settings">;
 }
 
 export interface HandlerHost {
@@ -20,6 +34,28 @@ export interface HandlerHost {
   log: Pick<ControlLog, "info" | "warn">;
   /** 命令编号（测试注入）。 */
   newId?: () => string;
+}
+
+/** 测试注入的时钟、编号、时长。 */
+export interface TrayServiceOptions {
+  pairing?: Pick<TrayPairingOptions, "timers" | "newCode" | "randomBytes" | "windowMs" | "ttlMs">;
+  notify?: Pick<TrayNotifierOptions, "timers" | "intervalMs" | "lockedGraceMs" | "newId">;
+  autostart?: Pick<AutostartLinkOptions, "timers" | "timeoutMs" | "newId">;
+}
+
+/** 跟着控制通道的那几样（main.ts 拿去装进 control/link.ts、每轮挂通知、每次 state 报阶段）。 */
+export interface TrayServices {
+  readonly link: TrayLink;
+  readonly notifier: TrayNotifier;
+  /** 挂上一轮服务（通知订阅总线），返回摘掉的函数。 */
+  attach(round: NotifyRound): () => void;
+  /** 每发一次 state 调一次：进入 locked 后过了宽限发一条"已锁定"的气泡（第 5.8 节、场景 163）。 */
+  noteState(state: { phase: string }): void;
+  /**
+   * GET /system 的 tray（m6-spec 10.1）：connected 是控制通道还通着、协议版本对得上（托盘还没发 hello 也算连着：hello 只用来核对版本）；
+   * trayVersion 是托盘 hello 里报的（没收到为 null；版本不一致时照样报，方便看是哪个托盘）。
+   */
+  trayInfo(): { connected: boolean; trayVersion: string | null };
 }
 
 /** 关口没开时为什么不能暂停、继续：和 HTTP 回 423、503 时的说法一样（http/gate.ts 的 gateErrorResponse）。 */
@@ -68,17 +104,98 @@ async function pauseOrResume(of: "pause" | "resume", host: HandlerHost, channel:
   }
 }
 
-/** 挂上 open、pause、resume。 */
-export function registerServiceHandlers(channel: ControlChannel, host: HandlerHost): void {
-  // TODO(C3)：没有任何有效网页会话时（webSessions.activeCount）开 2 分钟的配对窗口、回不带码的 /pair 地址；notifyId 对应页面的路径（第 5.6、5.8 节）。
-  channel.on("open", () => {
-    const http = host.app()?.http;
-    if (!http) {
-      host.log.warn("托盘要打开网页，但 HTTP 还没起来，不回");
+/** 服务的配对页地址（不带码，不变量 1）。 */
+export function pairPageUrl(port: number): string {
+  return `${serviceUrl(port)}pair`;
+}
+
+/** 有效的网页会话个数；读不到（库出错）时当成有，回普通地址（不因为读库失败就开配对窗口）。 */
+function activeSessions(app: HandlerService, log: HandlerHost["log"]): number {
+  try {
+    return app.webSessions.activeCount(app.clock.now());
+  } catch (e) {
+    log.warn("托盘要打开网页：读不到网页会话，回普通地址", { error: e instanceof Error ? e.message : String(e) });
+    return 1;
+  }
+}
+
+/** 挂上 open、pairing、pair.answer、pause、resume、autostart.facts、autostart.done，建好配对、通知、自启转发。 */
+export function registerServiceHandlers(channel: ControlChannel, host: HandlerHost, opts: TrayServiceOptions = {}): TrayServices {
+  const log = host.log;
+  let ended = false;
+  const connected = (): boolean => !ended && !channel.mismatched;
+  const streams = new StreamCounter();
+  const notifier = new TrayNotifier({
+    ...opts.notify,
+    send: (n) => {
+      if (connected()) channel.send({ t: "notify", id: n.id, title: n.title, body: n.body });
+    },
+    webStreams: () => streams.count("web"),
+    webOpened: () => streams.opened("web"),
+    log,
+  });
+  const pairing = new TrayPairing({
+    ...opts.pairing,
+    send: {
+      confirm: (requestId, code) => channel.send({ t: "pair.confirm", requestId, code }),
+      cancel: (requestId, reason) => channel.send({ t: "pair.cancel", requestId, reason }),
+    },
+    log,
+    onPaired: () => notifier.paired(),
+    onRateLimited: () => notifier.pairingRateLimited(),
+  });
+  const autostart = new AutostartLink({ ...opts.autostart, send: (m) => channel.send(m), connected, log });
+  channel.onEnd(() => {
+    ended = true;
+    autostart.closeAll();
+    notifier.stop();
+  });
+
+  channel.on("open", (m) => {
+    const app = host.app();
+    const http = app?.http;
+    if (!app || !http) {
+      log.warn("托盘要打开网页，但 HTTP 还没起来，不回");
       return;
     }
-    channel.send({ t: "open.url", url: serviceUrl(http.port) });
+    if (activeSessions(app, log) === 0) {
+      // 还没有配对过的浏览器：开配对窗口，打开配对页（第 5.6 节第 1 点）
+      pairing.openWindow();
+      channel.send({ t: "open.url", url: pairPageUrl(http.port) });
+      return;
+    }
+    const href = m.notifyId ? notifier.hrefOf(m.notifyId) : null;
+    channel.send({ t: "open.url", url: `${serviceUrl(http.port)}${href ?? ""}` });
   });
+  channel.on("pairing", () => {
+    const http = host.app()?.http;
+    if (!http) {
+      log.warn("托盘要配对新的浏览器，但 HTTP 还没起来，不回");
+      return;
+    }
+    pairing.openWindow();
+    channel.send({ t: "pairing", url: pairPageUrl(http.port) });
+  });
+  channel.on("pair.answer", (m) => pairing.answer(m.requestId, m.ok));
   channel.on("pause", () => pauseOrResume("pause", host, channel));
   channel.on("resume", () => pauseOrResume("resume", host, channel));
+  channel.on("autostart.facts", (m) => autostart.onFacts(m));
+  channel.on("autostart.done", (m) => autostart.onDone(m));
+
+  const link: TrayLink = { pairing, autostart, streams, connected };
+  return {
+    link,
+    notifier,
+    attach: (round) => notifier.attach(round),
+    trayInfo: () => ({ connected: connected(), trayVersion: channel.trayHello()?.trayVersion ?? null }),
+    noteState: (state) => {
+      notifier.notePhase(state.phase, () => {
+        try {
+          return host.app()?.store.settings().notify.vault ?? true;
+        } catch {
+          return true;
+        }
+      });
+    },
+  };
 }

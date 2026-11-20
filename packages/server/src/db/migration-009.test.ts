@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Db } from "./database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "./migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "./migrate.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -18,7 +18,7 @@ afterEach(() => {
 function migrationsUpTo(version: number): string {
   const dir = mkdtempSync(join(tmpdir(), "opendots-m009-"));
   dirs.push(dir);
-  for (const m of listMigrations().filter((x) => x.version <= version)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= version)) copyFileSync(join(defaultMigrationsDir(), m.name), join(dir, m.name));
   return dir;
 }
 

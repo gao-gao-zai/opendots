@@ -6,7 +6,8 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./protocol": "./src/protocol.ts"
+    "./protocol": "./src/protocol.ts",
+    "./entry": "./src/entry.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

@@ -12,7 +12,7 @@ import { MemoryAuthor, MemoryStatus, MemoryType, MemoryWriteOp, CompactionStatus
 import { StartupCheckError, createOpenDots } from "@opendots/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { openDatabase, type Db } from "../../server/src/db/database.ts";
-import { MIGRATIONS_DIR, listMigrations, runMigrations } from "../../server/src/db/migrate.ts";
+import { defaultMigrationsDir, listMigrations, runMigrations } from "../../server/src/db/migrate.ts";
 import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION } from "../../server/src/store/projector.ts";
 import { Scenario, memoryGitLog, memoryRepoDir, repoHistoryMismatch, scenarioMasterKeyFile } from "../src/index.ts";
 import { M1_PROCESS_FILTER } from "./helpers/g3-board-patrol.ts";
@@ -66,7 +66,7 @@ function downgradeToM2(root: string, dataDir: string, tamperedDotName: string): 
   const file = join(dataDir, "opendots.db");
   const m2Dir = join(root, "m2-migrations");
   mkdirSync(m2Dir, { recursive: true });
-  for (const m of listMigrations().filter((x) => x.version <= 5)) copyFileSync(join(MIGRATIONS_DIR, m.name), join(m2Dir, m.name));
+  for (const m of listMigrations().filter((x) => x.version <= 5)) copyFileSync(join(defaultMigrationsDir(), m.name), join(m2Dir, m.name));
   const src = openDatabase(file, { migrate: false });
   src.get("PRAGMA wal_checkpoint(TRUNCATE)");
   src.close();

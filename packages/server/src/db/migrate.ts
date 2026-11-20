@@ -3,10 +3,17 @@
 // 已发布的迁移不改，只追加新的。
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { layout } from "../runtime/layout.ts";
 import type { Db } from "./database.ts";
 
-export const MIGRATIONS_DIR = fileURLToPath(new URL("./migrations/", import.meta.url));
+/**
+ * 迁移目录（m6-spec 4.1）：问 layout，开发时是 db/migrations，打包后是 app/migrations。
+ * 打包后原来按 import.meta.url 拼的 ./migrations/ 碰巧也对（server.mjs 就在 app 里，m6-checks F2 第 2 条），改成问 layout 是为了不靠巧合。
+ * 用的时候才算（不在模块顶层），打包版缺文件时是启动时的普通错误。
+ */
+export function defaultMigrationsDir(): string {
+  return layout().migrationsDir;
+}
 
 const FILE_RE = /^(\d{3,})_[A-Za-z0-9_.-]*\.sql$/;
 
@@ -16,7 +23,7 @@ export interface MigrationFile {
   path: string;
 }
 
-export function listMigrations(dir: string = MIGRATIONS_DIR): MigrationFile[] {
+export function listMigrations(dir: string = defaultMigrationsDir()): MigrationFile[] {
   const out: MigrationFile[] = [];
   for (const name of readdirSync(dir)) {
     const m = FILE_RE.exec(name);

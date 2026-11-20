@@ -11,7 +11,18 @@ import { resolvePaths } from "../runtime/basics.ts";
 import { defaultRuntimeBindings, type RuntimeBindings, type RuntimeProbeOutcome, type SpawnInstall } from "../runtimes/bindings.ts";
 import { fx } from "../store/fixtures.ts";
 import type { EffectContext } from "../types.ts";
-import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./runtimes.ts";
+import {
+  codexRuntimeStatus,
+  createRuntimeEffectHandlers,
+  defaultNpmCommand,
+  npmCacheDir,
+  probeFailureStatus,
+  proxyVarsSet,
+  registryForLog,
+  withNpmCache,
+  type RuntimeEffectDeps,
+  type RuntimeInstallOutcome,
+} from "./runtimes.ts";
 
 const READY: RuntimeProbeOutcome = {
   state: "ready",
@@ -51,7 +62,7 @@ function effect(id: string, body: EffectBody): EffectRecord {
   };
 }
 
-function setup(over: Partial<RuntimeBindings> = {}) {
+function setup(over: Partial<RuntimeBindings> = {}, extra: Partial<RuntimeEffectDeps> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "od-rteff-"));
   const paths = resolvePaths(dataDir, join(dataDir, "master.key"));
   const store = new FakeReadStore();
@@ -68,6 +79,7 @@ function setup(over: Partial<RuntimeBindings> = {}) {
   const spawns: { command: string; args: readonly string[]; signal: AbortSignal | undefined }[] = [];
   const spawnInstall: SpawnInstall = async (command, args, o) => {
     spawns.push({ command, args, signal: o.signal });
+    if (args.includes("config")) return { code: 0, stdout: "https://registry.npmmirror.com/\n", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
   const bindings: RuntimeBindings = { ...defaultRuntimeBindings, ...over };
@@ -87,12 +99,13 @@ function setup(over: Partial<RuntimeBindings> = {}) {
     spawnInstall,
     onClaudeSdkInstalled: (e) => sdkInstalled.push(e),
     onInstallResult: (id, o) => installs.push([id, o]),
+    ...extra,
   });
   const ctx: EffectContext = { attempt: 1, signal: new AbortController().signal };
   const probe = (id: string, runtimeId: string) => handlers["runtime.probe"](effect(id, { type: "runtime.probe", payload: { runtimeId } }) as never, ctx);
   const install = (id: string, runtimeId: string, confirmNoChecksum = false) =>
     handlers["runtime.install"](effect(id, { type: "runtime.install", payload: { runtimeId, confirmNoChecksum } }) as never, ctx);
-  return { paths, store, sink, clock, calls, sdkInstalled, installs, put, spawns, spawnInstall, probe, install, ctx };
+  return { paths, store, sink, clock, calls, sdkInstalled, installs, put, spawns, spawnInstall, probe, install, ctx, cache: npmCacheDir(dataDir) };
 }
 
 const bodies = (cmds: Command[]) => cmds.map((c) => [c.commandId, c.body.type]);
@@ -177,8 +190,90 @@ describe("runtime.install 动作", () => {
     ]);
     expect(t.sink.commands[0]?.body.payload).toEqual({ runtimeId: CLAUDE_RUNTIME_ID, ok: true, message: "装好了", launch: null });
     expect(t.sdkInstalled).toEqual(["/data/claude-sdk/1/sdk.mjs"]);
-    // 安装命令带上动作的中止信号（你停掉安装时 npm 一起停）
-    expect(t.spawns).toEqual([{ command: "/node", args: ["/npm-cli.js", "install"], signal: t.ctx.signal }]);
+    // 安装命令带上动作的中止信号（你停掉安装时 npm 一起停）；装之前先问一次 npm 的源；缓存在数据目录里（m6-spec 4.6）
+    expect(t.spawns).toEqual([
+      { command: "/node", args: ["/npm-cli.js", "--cache", t.cache, "config", "get", "registry"], signal: t.ctx.signal },
+      { command: "/node", args: ["/npm-cli.js", "--cache", t.cache, "install"], signal: t.ctx.signal },
+    ]);
+  });
+
+  it("npm 的源和代理（m6-spec 4.6）：第一次跑 npm 前问一次，记进日志；装失败时附在结果里；代理只记变量名", async () => {
+    const logs: string[] = [];
+    const t = setup(
+      {
+        installAcpRuntime: async (_rt, d) => {
+          const a = await d.spawnInstall(d.npm.command, [...d.npm.args, "install", "x"], { cwd: d.dataDir });
+          const b = await d.spawnInstall(d.npm.command, [...d.npm.args, "install", "y"], { cwd: d.dataDir });
+          return { ok: false, message: `npm 退出码 ${String(a.code ?? b.code)}，装不上` };
+        },
+      },
+      {
+        logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+        installEnv: () => ({ PATH: "/bin", https_proxy: "http://user:secret@proxy:8080", NO_PROXY: "127.0.0.1" }),
+      },
+    );
+    t.put({ id: "rt:acp:npmfail", source: "registry" });
+    await t.install("eff_20", "rt:acp:npmfail");
+    // 只问一次源
+    expect(t.spawns.map((s) => s.args.slice(3).join(" "))).toEqual(["config get registry", "install x", "install y"]);
+    const note = "npm 的源：https://registry.npmmirror.com/；代理：设了 https_proxy";
+    expect(logs).toContain(`[安装 ${t.store.get("agentRuntimes", "rt:acp:npmfail")!.name}] ${note}`);
+    expect(t.sink.last?.body.payload).toMatchObject({ ok: false, message: `npm 退出码 0，装不上\n${note}` });
+    expect(JSON.stringify(logs)).not.toContain("secret");
+  });
+
+  it("npm 的源带用户名、口令、查询串（审查 R4）：进日志和安装结果之前去掉，保留路径", async () => {
+    const logs: string[] = [];
+    const t = setup(
+      {
+        installAcpRuntime: async (_rt, d) => {
+          await d.spawnInstall(d.npm.command, [...d.npm.args, "install", "x"], { cwd: d.dataDir });
+          return { ok: false, message: "装不上" };
+        },
+      },
+      {
+        logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+        spawnInstall: async (_c, args) =>
+          args.includes("config")
+            ? { code: 0, stdout: "https://bob:s3cret-pass@npm.corp.example:8443/repo/npm/?authToken=tok-xyz#frag\n", stderr: "" }
+            : { code: 1, stdout: "", stderr: "" },
+      },
+    );
+    t.put({ id: "rt:acp:cred", source: "registry" });
+    await t.install("eff_22", "rt:acp:cred");
+    const note = "npm 的源：https://npm.corp.example:8443/repo/npm/；代理：没有设";
+    expect(logs.some((l) => l.endsWith(note))).toBe(true);
+    expect(t.sink.last?.body.payload).toMatchObject({ ok: false, message: `装不上\n${note}` });
+    const all = JSON.stringify([logs, t.sink.last?.body.payload]);
+    for (const secret of ["bob", "s3cret-pass", "tok-xyz", "authToken", "frag"]) expect(all).not.toContain(secret);
+  });
+
+  it("registryForLog：网址去掉用户名、口令、查询串、片段；不是网址的照同样的规则去掉", () => {
+    expect(registryForLog("https://registry.npmjs.org/")).toBe("https://registry.npmjs.org/");
+    expect(registryForLog("https://u:p@r.example/a/b?x=1")).toBe("https://r.example/a/b");
+    expect(registryForLog("https://only-user@r.example/")).toBe("https://r.example/");
+    expect(registryForLog("//u:p@r.example/a?t=1")).toBe("//r.example/a");
+    expect(registryForLog("undefined")).toBe("undefined");
+  });
+
+  it("不跑 npm 的安装（注册表的二进制包、uv）不问 npm 的源", async () => {
+    const t = setup({
+      installAcpRuntime: async (_rt, d) => {
+        await d.spawnInstall("uv", ["tool", "install", "x"], { cwd: d.dataDir });
+        return { ok: false, message: "uv 装不上" };
+      },
+    });
+    t.put({ id: "rt:acp:uv", source: "registry" });
+    await t.install("eff_21", "rt:acp:uv");
+    expect(t.spawns.map((s) => s.command)).toEqual(["uv"]);
+    expect(t.sink.last?.body.payload).toMatchObject({ ok: false, message: "uv 装不上" });
+  });
+
+  it("--cache 加在 npm 自己的参数后面；代理变量不分大小写，空的不算", () => {
+    expect(withNpmCache({ command: "/node", args: ["/npm-cli.js"] }, "/d/npm-cache")).toEqual({ command: "/node", args: ["/npm-cli.js", "--cache", "/d/npm-cache"] });
+    expect(withNpmCache({ command: "npm", args: [] }, "/d/npm-cache")).toEqual({ command: "npm", args: ["--cache", "/d/npm-cache"] });
+    expect(npmCacheDir("/d")).toBe(join("/d", "npm-cache"));
+    expect(proxyVarsSet({ HTTPS_PROXY: "http://p", http_proxy: "http://q", ALL_PROXY: " ", NO_PROXY: "x" })).toEqual(["HTTPS_PROXY", "http_proxy"]);
   });
 
   it("ACP：确认没有校验和的选择带给 B 块；装好的入口换进启动命令，按档位的设置留着", async () => {
