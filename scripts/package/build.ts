@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// OpenDots 的打包构建（m6-spec 第 2、3、9 节；按 docs/spikes/m6-checks.md 的实测收窄）。
+//
+//   pnpm package --target linux-x64            （或 win-x64；--all 两个都出）
+//   node scripts/package/build.ts --target win-x64 [选项]
+//
+// 选项：
+//   --target <win-x64|linux-x64>  可以给多次；--all 等于两个都给
+//   --dirty                工作区有未提交的改动也构建，产物名加 -dirty（源码包是 HEAD 的内容，和二进制不完全对应）
+//   --offline              不联网：Node 只用 release/.cache/ 里的（缓存里没有就停），pnpm install 带 --offline
+//   --skip-install         不跑 pnpm install --frozen-lockfile（已经装好时省时间）
+//   --allow-incomplete     扫描有发现、缺许可证原文、缺托盘源码时也继续出包，产物名加 -incomplete，退出码 3。这样的包不能发布，
+//                          只给开发时看组装结果用
+//   --no-inno              不出安装程序
+//   --tray-dir <目录>       托盘的 C# 源码（默认 native/windows/tray，D 块写；没有就跳过 OpenDots.exe）
+//   --iss <文件>            Inno 脚本（默认 scripts/package/windows/opendots.iss，F 块写；没有就跳过安装程序）
+//   --toolchain-env <文件>  mono、wine 的环境（默认 /opt/opendots-build/scripts/env.sh，也可用 OPENDOTS_TOOLCHAIN_ENV）
+//   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认 env.sh 里的；Inno 7 要装在它的 C:\Inno7）
+//   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt）
+//   --prebuilt-exe <目录>   不用 mcs 编，直接取这个目录里的 OpenDots.exe、odjob.exe（build-windows.ps1 用；PE 检查照做）
+//   --iscc <ISCC.exe>      Windows 上直接跑的 ISCC（build-windows.ps1 用）
+//
+// 步骤（m6-spec v0.4 第 3.2 节的编号）：
+//   1 检查（工作区、commit、pnpm install） 2 Node 下载校验 3 tsdown 打四个入口 + 产物扫描 4 网页
+//   5 两个 exe（Windows） 6 组装、许可证、对应源码 7 自检 8 出包（zip、tar.gz、Inno）、SHA256SUMS.txt
+//
+// 产物：release/<版本>/（OpenDots-<版本>-win-x64.zip、OpenDots-<版本>-setup.exe、opendots-<版本>-linux-x64.tar.gz、
+//       opendots-<版本>-source.tar.gz、SHA256SUMS.txt）。中间目录：release/.stage/。Node 缓存：release/.cache/。
+//
+// 构建机的前置条件：
+//   - Node 24.15 以上、pnpm（package.json 的 packageManager）、git、unzip、zip、GNU tar、xz、gzip。
+//   - Windows 包：mono 的 mcs、monodis（apt 的 mono-devel），带 -sdk:4.8 要有 /usr/lib/mono/4.8-api。
+//   - 安装程序：wine（64 位就行）加 Inno Setup 7.1.1，装在 wine 前缀的 C:\Inno7。装之前验 Inno 安装程序的签名：
+//     node scripts/package/verify-issig.ts <def02.ispublickey> <innosetup-7.1.1-x64.exe> <innosetup-7.1.1-x64.exe.issig>
+//     （公钥和 .issig 从 https://jrsoftware.org/isdl.php 取）。
+//   - 在 Windows 上：用 scripts/package/build-windows.ps1（Add-Type 编两个 exe，再调本脚本）。
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile, chmod, copyFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
+import { VERSION } from "../../packages/server/src/version.ts";
+import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
+import { assemblyRefs, compileCs, traySources, trayAssemblyInfo } from "./lib/csharp.ts";
+import { run } from "./lib/exec.ts";
+import { runIsccNative, runIsccWine } from "./lib/inno.ts";
+import { collectPackageLicenses, renderNotices, renderSourceInfo, type PackageLicense, type WebLicense } from "./lib/licenses.ts";
+import { bundledPackages, readManifest, type BundleManifest, type BundledPackage } from "./lib/manifest.ts";
+import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
+import { checkAssemblyRefs, checkPe, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./lib/pe.ts";
+import { formatFindings, scanBundle, type Finding } from "./lib/scan.ts";
+import { buildWeb } from "./lib/web.ts";
+
+const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
+const REPO_SLASH = REPO.replaceAll("\\", "/");
+const RELEASE = join(REPO, "release");
+const STAGE = join(RELEASE, ".stage");
+const CACHE = join(RELEASE, ".cache");
+const PKG_DIR = join(REPO, "scripts", "package");
+const DEFAULT_TOOLCHAIN_ENV = "/opt/opendots-build/scripts/env.sh";
+
+/** 四个入口（名字和 tsdown.config.ts 一致）。 */
+const ENTRIES = ["server", "info-worker", "claude-runner", "opendots-mcp"] as const;
+
+interface Options {
+  targets: Target[];
+  dirty: boolean;
+  offline: boolean;
+  skipInstall: boolean;
+  allowIncomplete: boolean;
+  noInno: boolean;
+  toolchainEnv: string;
+  winePrefix: string | undefined;
+  innoLicense: string | undefined;
+  prebuiltExe: string | undefined;
+  iscc: string | undefined;
+  iss: string;
+  trayDir: string;
+}
+
+function parseArgs(argv: string[]): Options {
+  const o: Options = {
+    targets: [],
+    dirty: false,
+    offline: false,
+    skipInstall: false,
+    allowIncomplete: false,
+    noInno: false,
+    toolchainEnv: process.env.OPENDOTS_TOOLCHAIN_ENV ?? DEFAULT_TOOLCHAIN_ENV,
+    winePrefix: undefined,
+    innoLicense: undefined,
+    prebuiltExe: undefined,
+    iscc: undefined,
+    iss: join(PKG_DIR, "windows", "opendots.iss"),
+    trayDir: join(REPO, "native", "windows", "tray"),
+  };
+  const value = (i: number, flag: string): string => {
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith("--")) throw new UsageError(`${flag} 后面要跟一个值`);
+    return v;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    switch (a) {
+      case "--target": {
+        const t = value(i++, a);
+        if (!(t in NODE_ARCHIVE_KEY)) throw new UsageError(`不认识的目标：${t}（win-x64 或 linux-x64）`);
+        if (!o.targets.includes(t as Target)) o.targets.push(t as Target);
+        break;
+      }
+      case "--all":
+        for (const t of Object.keys(NODE_ARCHIVE_KEY) as Target[]) if (!o.targets.includes(t)) o.targets.push(t);
+        break;
+      case "--dirty":
+        o.dirty = true;
+        break;
+      case "--offline":
+        o.offline = true;
+        break;
+      case "--skip-install":
+        o.skipInstall = true;
+        break;
+      case "--allow-incomplete":
+        o.allowIncomplete = true;
+        break;
+      case "--no-inno":
+        o.noInno = true;
+        break;
+      case "--toolchain-env":
+        o.toolchainEnv = resolve(value(i++, a));
+        break;
+      case "--wineprefix":
+        o.winePrefix = resolve(value(i++, a));
+        break;
+      case "--inno-license":
+        o.innoLicense = resolve(value(i++, a));
+        break;
+      case "--prebuilt-exe":
+        o.prebuiltExe = resolve(value(i++, a));
+        break;
+      case "--tray-dir":
+        o.trayDir = resolve(value(i++, a));
+        break;
+      case "--iss":
+        o.iss = resolve(value(i++, a));
+        break;
+      case "--iscc":
+        o.iscc = resolve(value(i++, a));
+        break;
+      default:
+        throw new UsageError(`不认识的参数：${a}`);
+    }
+  }
+  if (o.targets.length === 0) throw new UsageError("要给 --target win-x64、--target linux-x64 或 --all");
+  return o;
+}
+
+class UsageError extends Error {}
+
+/** tsdown 的命令行入口（node_modules/tsdown/package.json 的 bin）。 */
+function tsdownBin(): string {
+  const dir = join(REPO, "node_modules", "tsdown");
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { bin: string | Record<string, string> };
+  const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin.tsdown;
+  if (bin === undefined) throw new Error("node_modules/tsdown/package.json 里没有 bin");
+  return join(dir, bin);
+}
+
+const log = (s: string): void => console.log(s);
+const step = (s: string): void => console.log(`\n== ${s}`);
+
+/** 不能发布的原因（--allow-incomplete 时收集，产物名加 -incomplete）。 */
+const incomplete: string[] = [];
+function problem(opts: Options, what: string): void {
+  if (!opts.allowIncomplete) throw new Error(what);
+  incomplete.push(what);
+  console.warn(`！！${what}（--allow-incomplete：继续，这份包不能发布）`);
+}
+
+/** 只删 release/.stage/ 下面的目录（防止路径算错删到别处）。 */
+async function cleanStage(dir: string): Promise<void> {
+  const rel = relative(STAGE, dir);
+  if (rel === "" || rel.startsWith("..") || resolve(dir) === resolve(STAGE)) throw new Error(`拒绝删 release/.stage/ 以外的目录：${dir}`);
+  await rm(dir, { recursive: true, force: true });
+}
+
+async function git(args: string[]): Promise<string> {
+  return (await run("git", ["-C", REPO, ...args])).stdout.trim();
+}
+
+interface BuildContext {
+  opts: Options;
+  version: string;
+  commit: string;
+  commitTime: number;
+  builtAt: string;
+  pin: NodePin;
+  bundleDir: string;
+  manifests: BundleManifest[];
+  packages: BundledPackage[];
+  findings: Finding[];
+  webDir: string;
+  webLicenses: WebLicense[];
+  licenses: PackageLicense[];
+  sourceArchive: string;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const opts = parseArgs(argv);
+  for (const t of opts.targets) {
+    if (t === "linux-x64" && process.platform === "win32") throw new UsageError("linux-x64 的包只在 Linux 上出");
+  }
+
+  // ---- 1 检查 ----
+  step("1 检查");
+  const status = await git(["status", "--porcelain"]);
+  const dirty = status !== "";
+  if (dirty && !opts.dirty) {
+    console.error(`工作区有未提交的改动，拒绝构建（要构建就带 --dirty，产物名加 -dirty）：\n${status}`);
+    return 1;
+  }
+  const commit = await git(["rev-parse", "HEAD"]);
+  const commitTime = Number(await git(["log", "-1", "--format=%ct", "HEAD"]));
+  log(`版本 ${VERSION}，commit ${commit}${dirty ? "（工作区有改动）" : ""}`);
+  if (!opts.skipInstall) {
+    // Windows 上 pnpm 是 .cmd，node 不让不带 shell 起：build-windows.ps1 自己先装好，再带 --skip-install 调这里
+    if (process.platform === "win32") throw new UsageError("Windows 上先跑 pnpm install --frozen-lockfile，再带 --skip-install");
+    await run("pnpm", ["install", "--frozen-lockfile", ...(opts.offline ? ["--offline"] : [])], { cwd: REPO, inherit: true });
+  }
+  const pin = parseNodePin(JSON.parse(readFileSync(join(PKG_DIR, "node.json"), "utf8")));
+  await mkdir(STAGE, { recursive: true });
+
+  // ---- 3 打服务 + 扫描 ----
+  step("3 tsdown 打四个入口");
+  const bundleDir = join(STAGE, "bundle");
+  await cleanStage(bundleDir);
+  // 用 node 直接跑 tsdown 的 bin（Windows 上 node 不让不带 shell 起 .cmd）
+  await run(process.execPath, [tsdownBin(), "-c", join(PKG_DIR, "tsdown.config.ts")], {
+    cwd: REPO,
+    env: { ...process.env, OPENDOTS_PACKAGE_OUT: bundleDir },
+    inherit: true,
+  });
+  const produced = (await readdir(bundleDir)).sort();
+  const expected = ENTRIES.flatMap((e) => [`${e}.mjs`, `${e}.mjs.map`]).sort();
+  if (produced.join(",") !== expected.join(",")) throw new Error(`tsdown 的产物不是预期的 8 个文件（是不是切出了共享块？）：${produced.join(", ")}`);
+  const manifests = ENTRIES.map((e) => readManifest(join(bundleDir, `${e}.mjs.map`), `${e}.mjs`));
+  const packages = bundledPackages(manifests);
+  for (const e of ENTRIES) {
+    const sz = (await stat(join(bundleDir, `${e}.mjs`))).size;
+    const m = manifests.find((x) => x.artifact === `${e}.mjs`) as BundleManifest;
+    log(`  ${e}.mjs ${sz} 字节，${m.sources.length} 个源文件，${packages.filter((p) => p.artifacts.includes(`${e}.mjs`)).length} 个 npm 包`);
+  }
+  log(`  一共 ${packages.length} 个 npm 包（名字@版本）`);
+
+  step("3 产物扫描");
+  const findings: Finding[] = [];
+  for (const m of manifests) {
+    findings.push(...scanBundle({ manifest: m, code: await readFile(join(bundleDir, m.artifact), "utf8"), repoRoot: REPO_SLASH }));
+  }
+  // runner 只能含 MIT 的 runner 自己的代码（9.1）：来源全在 packages/claude-runner/ 下。
+  const runner = manifests.find((m) => m.artifact === "claude-runner.mjs") as BundleManifest;
+  for (const s of runner.sources) {
+    if (s !== null && !s.startsWith(`${REPO_SLASH}/packages/claude-runner/src/`)) {
+      findings.push({ rule: "sdk-module", artifact: runner.artifact, line: null, text: `claude-runner.mjs 里有 runner 以外的模块：${s}`, sources: [s] });
+    }
+  }
+  if (findings.length > 0) {
+    console.error(`产物扫描有 ${findings.length} 处发现：`);
+    for (const l of formatFindings(findings)) console.error(l);
+    problem(opts, `产物扫描有 ${findings.length} 处发现（${[...new Set(findings.map((f) => f.rule))].join("、")}）`);
+  } else {
+    log("  没有发现");
+  }
+
+  // ---- 4 网页 ----
+  step("4 网页");
+  const webDir = join(STAGE, "web");
+  await cleanStage(webDir);
+  const webLicenses = await buildWeb(REPO, webDir);
+  log(`  网页依赖 ${webLicenses.length} 个：${webLicenses.map((w) => `${w.name}@${w.version}`).join("、")}`);
+
+  // ---- 6 许可证原文（先查，缺了早停） ----
+  step("6 许可证");
+  const licenses = collectPackageLicenses(packages, join(PKG_DIR, "licenses"));
+  const missing = licenses.filter((l) => l.from === "missing");
+  log(`  包自带 ${licenses.filter((l) => l.from === "package").length} 个，scripts/package/licenses/ 补的 ${licenses.filter((l) => l.from === "override").length} 个，缺 ${missing.length} 个`);
+  if (missing.length > 0) {
+    problem(opts, `缺许可证原文的包：${missing.map((l) => `${l.pkg.name}@${l.pkg.version}`).join("、")}（放进 scripts/package/licenses/<包名>@<版本>.txt）`);
+  }
+
+  // 对应源码包（9.3）：git archive HEAD
+  const sourceArchive = `opendots-${VERSION}-source.tar.gz`;
+  const sourceDir = join(STAGE, "source");
+  await cleanStage(sourceDir);
+  await mkdir(sourceDir, { recursive: true });
+  await run("git", ["-C", REPO, "archive", "--format=tar.gz", `--prefix=opendots-${VERSION}-source/`, "-o", join(sourceDir, sourceArchive), "HEAD"]);
+  log(`  源码包 ${sourceArchive}：${(await stat(join(sourceDir, sourceArchive))).size} 字节`);
+
+  const ctx: BuildContext = {
+    opts,
+    version: VERSION,
+    commit,
+    commitTime,
+    builtAt: new Date().toISOString(),
+    pin,
+    bundleDir,
+    manifests,
+    packages,
+    findings,
+    webDir,
+    webLicenses,
+    licenses,
+    sourceArchive,
+  };
+
+  const results: { target: Target; files: string[] }[] = [];
+  const stagedTargets: { target: Target; top: string; parent: string }[] = [];
+  for (const target of opts.targets) {
+    stagedTargets.push(await stageTarget(ctx, target));
+  }
+
+  // ---- 8 出包 ----
+  step("8 出包");
+  const label = `${VERSION}${dirty ? "-dirty" : ""}${incomplete.length > 0 ? "-incomplete" : ""}`;
+  const outDir = join(RELEASE, label);
+  await mkdir(outDir, { recursive: true });
+  for (const s of stagedTargets) results.push({ target: s.target, files: await packTarget(ctx, s, outDir, label) });
+  const srcOut = join(outDir, sourceArchive);
+  await copyFile(join(sourceDir, sourceArchive), srcOut);
+  const all = [...results.flatMap((r) => r.files), srcOut];
+  const sums: string[] = [];
+  for (const f of all) sums.push(`${(await digestFile(f)).sha256}  ${relative(outDir, f)}`);
+  await writeFile(join(outDir, "SHA256SUMS.txt"), `${sums.join("\n")}\n`);
+  log(`\n产物在 ${outDir}：`);
+  for (const f of all) log(`  ${relative(outDir, f)}  ${(await stat(f)).size} 字节`);
+  log("  SHA256SUMS.txt");
+  if (incomplete.length > 0) {
+    console.warn(`\n！！这份包不能发布（-incomplete），原因：\n${incomplete.map((r) => `  - ${r}`).join("\n")}`);
+    return 3;
+  }
+  return 0;
+}
+
+/** 组装一个目标（第 2、5、6、7 步）。返回组装好的目录（parent/top）。 */
+async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target: Target; top: string; parent: string }> {
+  const { opts, version } = ctx;
+  const win = target === "win-x64";
+  step(`2 Node（${target}）`);
+  const fetch: FetchLike | null = opts.offline ? null : (globalThis.fetch as unknown as FetchLike);
+  const archive = await ensureNodeArchive({ pin: ctx.pin, target, cacheDir: CACHE, fetch, log: (l) => log(`  ${l}`) });
+
+  step(`6 组装（${target}）`);
+  const top = win ? `OpenDots-${version}-win-x64` : `opendots-${version}-linux-x64`;
+  const parent = join(STAGE, target);
+  await cleanStage(parent);
+  const root = join(parent, top);
+  await mkdir(root, { recursive: true });
+
+  // node/：官方包去掉顶层目录，原样放，不删里面的文件（2.1）
+  const nodeTop = nodeArchiveName(ctx.pin.version, target).replace(/\.(zip|tar\.xz)$/, "");
+  await extractStripTop(archive, join(root, "node"), nodeTop);
+
+  // app/
+  const app = join(root, "app");
+  await mkdir(app, { recursive: true });
+  for (const e of ENTRIES) {
+    await copyFile(join(ctx.bundleDir, `${e}.mjs`), join(app, `${e}.mjs`));
+    await copyFile(join(ctx.bundleDir, `${e}.mjs.map`), join(app, `${e}.mjs.map`));
+  }
+  await copyFile(join(REPO, "packages", "claude-runner", "LICENSE"), join(app, "claude-runner.LICENSE"));
+  // migrations/：S/db/migrate.ts 按目录读；拷完逐个核对和源码一字不差（m6-checks F2 第 2 条）
+  const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
+  const migs = (await readdir(migSrc)).filter((f) => f.endsWith(".sql")).sort();
+  if (migs.length === 0) throw new Error(`${migSrc} 里没有 .sql`);
+  await mkdir(join(app, "migrations"));
+  for (const f of migs) {
+    await copyFile(join(migSrc, f), join(app, "migrations", f));
+    if (!(await readFile(join(migSrc, f))).equals(await readFile(join(app, "migrations", f)))) throw new Error(`迁移文件拷过去不一样：${f}`);
+  }
+  await cp(ctx.webDir, join(app, "web"), { recursive: true });
+  if (existsSync(join(app, "web", ".vite"))) throw new Error("app/web/ 里有 .vite/");
+  await writeBuildJson(ctx, root, target, win ? "zip" : "tar");
+
+  // licenses/、source/
+  const lic = join(root, "licenses");
+  await mkdir(lic);
+  await copyFile(join(REPO, "LICENSE"), join(lic, "COPYING"));
+  await copyFile(join(REPO, "packages", "claude-runner", "LICENSE"), join(lic, "claude-runner.LICENSE"));
+  await writeNotices(ctx, root, target, null);
+  const nodeSha = ctx.pin.files[NODE_ARCHIVE_KEY[target]] as string;
+  await writeFile(
+    join(lic, "SOURCE.txt"),
+    renderSourceInfo({
+      version,
+      commit: ctx.commit,
+      dirty: ctx.opts.dirty && (await git(["status", "--porcelain"])) !== "",
+      sourceArchive: ctx.sourceArchive,
+      nodeVersion: ctx.pin.version,
+      nodeFile: nodeArchiveName(ctx.pin.version, target),
+      nodeSha256: nodeSha,
+      target,
+    }),
+  );
+  await mkdir(join(root, "source"));
+  await copyFile(join(STAGE, "source", ctx.sourceArchive), join(root, "source", ctx.sourceArchive));
+
+  if (win) {
+    step("5 两个 exe");
+    await buildExes(ctx, root);
+  } else {
+    // 启动脚本（2.3）
+    const launcher = join(root, "opendots");
+    await writeFile(launcher, `#!/bin/sh\n# OpenDots ${version}：用附带的 Node 跑后台服务。参数原样交给服务。\nexec "$(dirname "$0")/node/bin/node" "$(dirname "$0")/app/server.mjs" "$@"\n`);
+    await chmod(launcher, 0o755);
+  }
+
+  step(`7 自检（${target}）`);
+  await selfCheck(ctx, root, target);
+  return { target, top, parent };
+}
+
+async function writeBuildJson(ctx: BuildContext, root: string, target: Target, channel: "installer" | "zip" | "tar"): Promise<void> {
+  // 字段照 S/runtime/layout.ts 的 BuildInfo
+  const info = {
+    version: ctx.version,
+    commit: ctx.commit,
+    builtAt: ctx.builtAt,
+    node: ctx.pin.version,
+    platform: target === "win-x64" ? "win32" : "linux",
+    arch: "x64",
+    channel,
+  };
+  await writeFile(join(root, "app", "build.json"), `${JSON.stringify(info, null, 2)}\n`);
+}
+
+async function writeNotices(ctx: BuildContext, root: string, target: Target, innoLicense: string | null): Promise<void> {
+  const nodeLicense = await readFile(join(root, "node", "LICENSE"), "utf8");
+  const text = renderNotices({
+    version: ctx.version,
+    commit: ctx.commit,
+    nodeVersion: ctx.pin.version,
+    packages: ctx.licenses,
+    web: ctx.webLicenses,
+    adaptedNotices: await readFile(join(REPO, "THIRD_PARTY_NOTICES.md"), "utf8"),
+    nodeLicense,
+    innoLicense,
+    nodeLicensePath: target === "win-x64" ? "node\\LICENSE" : "node/LICENSE",
+  });
+  await writeFile(join(root, "licenses", "THIRD_PARTY_NOTICES.txt"), text);
+}
+
+/** 第 5 步：odjob.exe、OpenDots.exe，编完查 PE 子系统和引用表。 */
+async function buildExes(ctx: BuildContext, root: string): Promise<void> {
+  const { opts } = ctx;
+  const csDir = join(STAGE, "csharp");
+  await cleanStage(csDir);
+  await mkdir(csDir, { recursive: true });
+  const odjob = join(root, "odjob.exe");
+  const tray = join(root, "OpenDots.exe");
+  let haveTray = false;
+
+  if (opts.prebuiltExe !== undefined) {
+    await copyFile(join(opts.prebuiltExe, "odjob.exe"), odjob);
+    if (existsSync(join(opts.prebuiltExe, "OpenDots.exe"))) {
+      await copyFile(join(opts.prebuiltExe, "OpenDots.exe"), tray);
+      haveTray = true;
+    }
+    log(`  用 ${opts.prebuiltExe} 里预先编好的 exe`);
+  } else {
+    if (!existsSync(opts.toolchainEnv)) throw new Error(`找不到工具链环境 ${opts.toolchainEnv}（--toolchain-env）`);
+    // odjob：ODJOB_SOURCE 原样写成文件
+    const odjobCs = join(csDir, "odjob.cs");
+    await writeFile(odjobCs, ODJOB_SOURCE, "utf8");
+    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [odjobCs], target: "exe" });
+    log(`  odjob.exe 编好${out1 ? `：${out1}` : ""}`);
+
+    const trayDir = opts.trayDir;
+    const sources = existsSync(trayDir) ? traySources(trayDir) : [];
+    if (sources.length === 0) {
+      log(`  跳过 OpenDots.exe：${existsSync(trayDir) ? `${trayDir} 里没有 .cs` : `没有 ${relative(REPO, trayDir)}/`}（D 块的托盘源码还没合进来）`);
+    } else {
+      const extra: string[] = [];
+      const has = (f: string): boolean => existsSync(join(trayDir, f));
+      if (has("OpenDots.ico")) extra.push(`-win32icon:${join(trayDir, "OpenDots.ico")}`);
+      if (has("app.manifest")) extra.push(`-win32manifest:${join(trayDir, "app.manifest")}`);
+      if (has("mcs.rsp")) extra.push(`@${join(trayDir, "mcs.rsp")}`);
+      const all = [...sources];
+      // 源码里已经写了的程序集属性不再生成（重复会 CS0579）；版本号三项要是源码自己写了，提醒它和 VERSION 一致
+      const declared = new Set(sources.flatMap((s) => [...readFileSync(s, "utf8").matchAll(/\[assembly:\s*(?:System\.Reflection\.)?(Assembly\w+?)(?:Attribute)?\s*\(/g)].map((m) => m[1] as string)));
+      const info = join(csDir, "AssemblyInfo.g.cs");
+      await writeFile(info, trayAssemblyInfo(ctx.version, ctx.commit, declared), "utf8");
+      all.push(info);
+      const selfVersioned = ["AssemblyVersion", "AssemblyFileVersion", "AssemblyInformationalVersion"].filter((a) => declared.has(a));
+      if (selfVersioned.length > 0) console.warn(`  托盘源码里自己写了 ${selfVersioned.join("、")}，没有生成：版本号要和 S/version.ts 的 VERSION（${ctx.version}）一致`);
+      const out2 = await compileCs(opts.toolchainEnv, { out: tray, sources: all, target: "winexe", refs: ["System.Windows.Forms.dll", "System.Drawing.dll"], extra });
+      log(`  OpenDots.exe 编好（${sources.length} 个源文件）${out2 ? `：${out2}` : ""}`);
+      haveTray = true;
+    }
+  }
+
+  const checks: [string, number][] = [[odjob, SUBSYSTEM_CONSOLE]];
+  if (haveTray) checks.push([tray, SUBSYSTEM_GUI]);
+  const problems: string[] = [];
+  for (const [exe, want] of checks) {
+    const info = readPeInfo(await readFile(exe));
+    const name = relative(root, exe);
+    log(`  ${name}：machine 0x${info.machine.toString(16)}，${info.pe32plus ? "PE32+" : "PE32"}，子系统 ${info.subsystem}，CLR ${info.clr ? "有" : "没有"}，${(await stat(exe)).size} 字节`);
+    problems.push(...checkPe(info, want).map((p) => `${name}：${p}`));
+    if (process.platform !== "win32" || existsSync(opts.toolchainEnv)) {
+      const refs = await assemblyRefs(opts.toolchainEnv, exe);
+      log(`    引用：${refs.map((r) => `${r.name} ${r.version} ${r.publicKey}`).join("；")}`);
+      problems.push(...checkAssemblyRefs(refs).map((p) => `${name}：${p}`));
+    } else {
+      log("    （Windows 上没有 monodis，不查引用表；Add-Type 编的只会引用 .NET Framework 的程序集）");
+    }
+  }
+  if (problems.length > 0) throw new Error(`exe 检查不过：\n${problems.map((p) => `  ${p}`).join("\n")}`);
+  if (!haveTray) problem(opts, "没有 OpenDots.exe（托盘源码 native/windows/tray/ 还没有）");
+}
+
+/** 第 7 步：组装好的目录里每个 layout 路径都在（m6-spec 4.1）；本机平台的包再跑一下附带的 node。 */
+async function selfCheck(ctx: BuildContext, root: string, target: Target): Promise<void> {
+  const win = target === "win-x64";
+  const need = [
+    "app/server.mjs",
+    "app/info-worker.mjs",
+    "app/claude-runner.mjs",
+    "app/opendots-mcp.mjs",
+    "app/claude-runner.LICENSE",
+    "app/build.json",
+    "app/web/index.html",
+    "app/migrations",
+    "licenses/COPYING",
+    "licenses/THIRD_PARTY_NOTICES.txt",
+    "licenses/claude-runner.LICENSE",
+    "licenses/SOURCE.txt",
+    `source/${ctx.sourceArchive}`,
+    "node/LICENSE",
+    ...(win ? ["node/node.exe", "node/node_modules/npm/bin/npm-cli.js", "odjob.exe"] : ["node/bin/node", "node/lib/node_modules/npm/bin/npm-cli.js", "opendots"]),
+  ];
+  const lacking = need.filter((p) => !existsSync(join(root, ...p.split("/"))));
+  if (lacking.length > 0) throw new Error(`组装好的目录缺：${lacking.join("、")}`);
+  if (existsSync(join(root, "app", "web", ".vite"))) throw new Error("app/web/ 里有 .vite/");
+  const migCount = (await readdir(join(root, "app", "migrations"))).filter((f) => f.endsWith(".sql")).length;
+  log(`  layout 路径都在（迁移 ${migCount} 个）`);
+  if (!win && process.platform === "linux") {
+    const v = (await run(join(root, "node", "bin", "node"), ["--version"])).stdout.trim();
+    if (v !== `v${ctx.pin.version}`) throw new Error(`附带的 node --version 是 ${v}，应该是 v${ctx.pin.version}`);
+    log(`  附带的 node --version：${v}`);
+    // TODO(B/C 块)：服务支持 --version 以后，在这里跑 node app/server.mjs --version 并核对版本号（3.2 第 7 步）。
+    // 现在的 main.ts 不认这个参数，跑了会直接起服务（默认端口 7787），所以不跑。
+  }
+}
+
+/** 第 8 步：出一个目标的包。 */
+async function packTarget(ctx: BuildContext, s: { target: Target; top: string; parent: string }, outDir: string, label: string): Promise<string[]> {
+  const root = join(s.parent, s.top);
+  const files: string[] = [];
+  if (s.target === "linux-x64") {
+    const out = join(outDir, `opendots-${label}-linux-x64.tar.gz`);
+    await makeTarGz(s.parent, s.top, out, ctx.commitTime);
+    files.push(out);
+    return files;
+  }
+  // 压缩包版：channel=zip，许可证不含 Inno
+  await writeBuildJson(ctx, root, s.target, "zip");
+  await writeNotices(ctx, root, s.target, null);
+  const zip = join(outDir, `OpenDots-${label}-win-x64.zip`);
+  await makeZip(s.parent, s.top, zip, ctx.commitTime);
+  files.push(zip);
+
+  // 安装版：channel=installer，许可证加 Inno
+  const iss = ctx.opts.iss;
+  if (ctx.opts.noInno) {
+    log("  跳过安装程序：--no-inno");
+    return files;
+  }
+  if (!existsSync(iss)) {
+    log(`  跳过安装程序：没有 ${relative(REPO, iss)}（F 块写）`);
+    return files;
+  }
+  const winePrefix = ctx.opts.winePrefix ?? process.env.OPENDOTS_WINEPREFIX;
+  const innoLicensePath = ctx.opts.innoLicense ?? (winePrefix ? join(winePrefix, "drive_c", "Inno7", "license.txt") : "/opt/opendots-build/wine/drive_c/Inno7/license.txt");
+  if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
+  await writeBuildJson(ctx, root, s.target, "installer");
+  await writeNotices(ctx, root, s.target, await readFile(innoLicensePath, "utf8"));
+  const baseName = `OpenDots-${label}-setup`;
+  const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit };
+  const r =
+    process.platform === "win32"
+      ? await runIsccNative(isccOpts, ctx.opts.iscc ?? join(process.env["ProgramFiles"] ?? "C:\\Program Files", "Inno Setup 7", "ISCC.exe"))
+      : await runIsccWine(isccOpts, { envSh: ctx.opts.toolchainEnv, ...(winePrefix ? { winePrefix } : {}) });
+  const tail = r.stdout.trim().split("\n").slice(-3).join(" / ");
+  log(`  ISCC：${tail}`);
+  const setup = join(outDir, `${baseName}.exe`);
+  if (!existsSync(setup)) throw new Error(`ISCC 没有写出 ${setup}`);
+  const info = readPeInfo(await readFile(setup));
+  log(`  ${baseName}.exe：${info.pe32plus ? "PE32+" : "PE32"}，machine 0x${info.machine.toString(16)}，子系统 ${info.subsystem}`);
+  files.push(setup);
+  // 留在 stage 里的是压缩包版的样子，免得以后误拿
+  await writeBuildJson(ctx, root, s.target, "zip");
+  await writeNotices(ctx, root, s.target, null);
+  return files;
+}
+
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (err) {
+  if (err instanceof UsageError) {
+    console.error(err.message);
+    process.exitCode = 2;
+  } else {
+    console.error(`\n构建失败：${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
+}

@@ -6,11 +6,15 @@
   "engines": { "node": ">=24.15" },
   "packageManager": "pnpm@12.21.0",
   "scripts": {
-    "typecheck": "pnpm -r --parallel typecheck",
+    "typecheck": "pnpm -r --parallel typecheck && tsc --noEmit -p scripts/package",
     "test": "vitest run",
-    "lint": "oxlint packages",
+    "lint": "oxlint packages scripts",
     "dev": "node packages/server/src/main.ts",
-    "build:web": "pnpm --filter @opendots/web build"
+    "build:web": "pnpm --filter @opendots/web build",
+    "package": "node scripts/package/build.ts",
+    "package:linux": "node scripts/package/build.ts --target linux-x64",
+    "package:windows": "node scripts/package/build.ts --target win-x64",
+    "package:all": "node scripts/package/build.ts --all"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

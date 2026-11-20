@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { describe, expect, it } from "vitest";
+import { collectPackageLicenses, findLicenseFiles, parseWebLicenses, renderNotices, renderSourceInfo, type LicenseFs } from "./licenses.ts";
+import type { BundledPackage } from "./manifest.ts";
+
+/** 内存里的文件系统：路径 → 内容（目录用结尾的 / 标出来）。 */
+function memFs(files: Record<string, string>): LicenseFs {
+  const paths = Object.keys(files);
+  return {
+    readdir: (d) => [...new Set(paths.filter((p) => p.startsWith(`${d}/`)).map((p) => p.slice(d.length + 1).split("/")[0] as string))].sort(),
+    isDir: (p) => paths.some((x) => x.startsWith(`${p}/`)),
+    readFile: (p) => {
+      const t = files[p];
+      if (t === undefined) throw new Error(`ENOENT ${p}`);
+      return t;
+    },
+    exists: (p) => p in files || paths.some((x) => x.startsWith(`${p}/`)),
+  };
+}
+
+const pkg = (name: string, version: string, dir: string): BundledPackage => ({ name, version, dir, artifacts: ["server.mjs"], license: "MIT" });
+
+describe("许可证原文", () => {
+  const fs = memFs({
+    "/nm/a/LICENSE": "MIT a",
+    "/nm/a/license.js": "module.exports = 1",
+    "/nm/a/index.js": "",
+    "/nm/b/LICENCE.md": "MIT b",
+    "/nm/b/NOTICE": "notice b",
+    "/nm/c/index.js": "",
+    "/nm/d/THIRD_PARTY_NOTICES/typebox.txt": "MIT typebox",
+    "/nm/d/index.js": "",
+    "/ov/d@4.0.0.txt": "来源：仓库\n\nMIT d",
+    "/ov/@s/e@1.0.0.txt": "MIT e",
+    "/nm/e/package.json": "{}",
+  });
+
+  it("包目录顶层的 LICENSE、LICENCE、NOTICE 都收，代码文件不算，THIRD_PARTY_NOTICES 目录里的也收", () => {
+    expect(findLicenseFiles("/nm/a", fs).map((f) => f.name)).toEqual(["LICENSE"]);
+    expect(findLicenseFiles("/nm/b", fs).map((f) => f.name)).toEqual(["LICENCE.md", "NOTICE"]);
+    expect(findLicenseFiles("/nm/d", fs)).toEqual([{ name: "THIRD_PARTY_NOTICES/typebox.txt", text: "MIT typebox" }]);
+  });
+
+  it("包里没有就取 scripts/package/licenses/<包名>@<版本>.txt，再没有算缺", () => {
+    const r = collectPackageLicenses([pkg("a", "1.0.0", "/nm/a"), pkg("c", "2.0.0", "/nm/c"), pkg("d", "4.0.0", "/nm/d"), pkg("@s/e", "1.0.0", "/nm/e")], "/ov", fs);
+    expect(r.map((x) => [x.pkg.name, x.from, x.files.map((f) => f.name)])).toEqual([
+      ["a", "package", ["LICENSE"]],
+      ["c", "missing", []],
+      // 只有抄来的别人的许可证（THIRD_PARTY_NOTICES）不算自己的：自己的从 override 取，抄来的也保留
+      ["d", "override", ["scripts/package/licenses/d@4.0.0.txt", "THIRD_PARTY_NOTICES/typebox.txt"]],
+      ["@s/e", "override", ["scripts/package/licenses/@s/e@1.0.0.txt"]],
+    ]);
+  });
+
+  it("网页的 license.json", () => {
+    expect(parseWebLicenses([{ name: "react", version: "19.3.1", identifier: "MIT", text: "T" }])).toEqual([{ name: "react", version: "19.3.1", identifier: "MIT", text: "T" }]);
+    expect(() => parseWebLicenses({})).toThrow(/不是数组/);
+    expect(() => parseWebLicenses([{ name: "x" }])).toThrow(/没有 name 或 version/);
+  });
+
+  const base = {
+    version: "0.1.0",
+    commit: "abc",
+    nodeVersion: "26.13.1",
+    packages: collectPackageLicenses([pkg("a", "1.0.0", "/nm/a"), pkg("c", "2.0.0", "/nm/c")], "/ov", fs),
+    web: [{ name: "react", version: "19.3.1", identifier: "MIT", text: "React MIT" }],
+    adaptedNotices: "# 第三方声明\n\n## pi-coding-agent 1.5.2",
+    nodeLicense: "Node.js is licensed for use as follows: …",
+    nodeLicensePath: "node\\LICENSE",
+  };
+
+  it("THIRD_PARTY_NOTICES.txt：各节都在，缺原文的标出来；Inno 只在安装版里", () => {
+    const zip = renderNotices({ ...base, innoLicense: null });
+    for (const s of ["a@1.0.0（MIT）", "MIT a", "react@19.3.1（MIT）", "React MIT", "pi-coding-agent 1.5.2", "Node.js is licensed", "node\\LICENSE", "缺许可证原文"]) expect(zip).toContain(s);
+    expect(zip).not.toContain("Inno Setup");
+    const setup = renderNotices({ ...base, innoLicense: "Inno Setup License\n==\nCopyright (C) 1997-2026 Jordan Russell." });
+    expect(setup).toContain("4. Inno Setup");
+    expect(setup).toContain("Jordan Russell");
+    expect(setup).toContain("5. Node.js");
+  });
+
+  it("SOURCE.txt：commit、源码包、构建命令、Node 的地址和哈希", () => {
+    const t = renderSourceInfo({ version: "0.1.0", commit: "abc", dirty: false, sourceArchive: "opendots-0.1.0-source.tar.gz", nodeVersion: "26.13.1", nodeFile: "node-v26.13.1-win-x64.zip", nodeSha256: "e2ed", target: "win-x64" });
+    for (const s of ["commit：abc", "source/opendots-0.1.0-source.tar.gz", "pnpm package --target win-x64", "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip", "SHA-256：e2ed"]) expect(t).toContain(s);
+    expect(t).not.toContain("不能发布");
+    expect(renderSourceInfo({ version: "0.1.0", commit: "abc", dirty: true, sourceArchive: "s", nodeVersion: "1.2.3", nodeFile: "f", nodeSha256: "h", target: "linux-x64" })).toContain("不能发布");
+  });
+});

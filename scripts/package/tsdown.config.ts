@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 打包后台服务的 tsdown 配置（m6-spec 3.2 第 3 步）。草稿：0 核对（15.1 F1）时写的，B 块接着改。
+// 打包后台服务的 tsdown 配置（m6-spec 3.2 第 3 步）。0 核对（15.1 F1）时写的，A 块的 build.ts 调它。
 //
 // 四个入口各自单独构建（配置写成数组）：rolldown 多入口时会切出共享块，而 codeSplitting:false 不支持多入口。
-// 每个入口：依赖全部打进去（deps.alwaysBundle），node:* 留外部，可选原生模块留外部（都在 try 里，缺了不报错），
+// 每个入口：依赖全部打进去（deps.alwaysBundle），Node 内置模块留外部，可选原生模块留外部（都在 try 里，缺了不报错），
 // 动态 import 内联进同一个文件（codeSplitting:false），不压缩，带 .map。
 // 0 核对的结果见 docs/spikes/m6-checks.md 第一部分。
 //
-// 用法（仓库根目录）：node_modules/.bin/tsdown -c scripts/package/tsdown.config.ts
-// 输出目录取 OPENDOTS_PACKAGE_OUT（构建脚本给 release/.stage/<目标>/app），默认 release/.stage/app。
+// 用法：平时由 scripts/package/build.ts 调（输出到 release/.stage/bundle，打完扫描产物）。
+// 单独跑（仓库根目录）：node_modules/.bin/tsdown -c scripts/package/tsdown.config.ts
+// 输出目录取 OPENDOTS_PACKAGE_OUT，默认 release/.stage/app。
 import { fileURLToPath } from "node:url";
 import { defineConfig, type UserConfig } from "tsdown";
 
@@ -63,6 +64,8 @@ export default defineConfig([
   entry("server", "packages/server/src/main.ts", GPL_BANNER),
   entry("info-worker", "packages/server/src/info/worker.ts", GPL_BANNER),
   entry("claude-runner", "packages/claude-runner/src/main.ts", MIT_BANNER),
-  // 临时入口，B 块换成 S/cli/mcp-shim-main.ts（并把 mcp-shim.ts 末尾"是不是主模块"的判断挪走，见 m6-checks.md F13）
+  // TODO(集成者，B 块合并后)：改成 entry("opendots-mcp", "packages/server/src/cli/mcp-shim-main.ts", GPL_BANNER)，并删掉
+  // scripts/package/entries/。现在的临时入口无条件调 runShim，但 mcp-shim.ts 末尾"是不是主模块"的判断也被打进来，
+  // 构建的产物扫描（main-check）会报出来（m6-checks F13）。
   entry("opendots-mcp", "scripts/package/entries/opendots-mcp.ts", GPL_BANNER),
 ]);
