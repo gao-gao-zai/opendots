@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wine 下的冒烟（m6-spec 11.3）：先 build.sh --test 编出 OpenDots.exe、FakeService.exe，再用 tests/SmokeWine.cs 在 wine 里实跑托盘。
+#
+# 用法：native/windows/tray/tests/smoke-wine.sh [--out <build.sh 的产物目录>] [--display N] [--only A,B,…]
+#   场景：A 手动启动（自动打开、第二个实例、--quit）、B 崩溃 70 后 2 秒重启（--autostart）、C fatal 的中文、D 卡住 30 秒强杀、
+#        E 10 分钟内第 4 次崩溃停下、F 版本不一致、G 服务自己以 0 退出、H 坏行和超长行、I 核对式配对的窗口、J 注销（wineboot --end-session）、
+#        K 没有托盘时 --quit
+# 结果写在 <仓库>/release/wine-smoke/<时间>/（release/ 被忽略）：report.txt、每个场景的安装目录、fake-log.txt、tray.log、截图。
+#
+# 环境：调用的人先设好 WINEPREFIX、WINEARCH（这台开发机上 source /opt/opendots-build/scripts/env.sh）。
+# 驱动只结束自己起的 Xvfb 和 wine 进程，最后对这个 WINEPREFIX 跑 wineserver -k。
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+OUT="$REPO/release/.stage/tray"
+DISPLAY_NUM=97
+ONLY=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT="$2"; shift 2 ;;
+    --display) DISPLAY_NUM="$2"; shift 2 ;;
+    --only) ONLY=(--only "$2"); shift 2 ;;
+    *) echo "smoke-wine.sh：不认识的参数 $1" >&2; exit 2 ;;
+  esac
+done
+: "${WINEPREFIX:?先设 WINEPREFIX（source env.sh）}"
+for f in OpenDots.exe FakeService.exe; do
+  [ -f "$OUT/$f" ] || { echo "smoke-wine.sh：没有 $OUT/$f，先跑 build.sh --test" >&2; exit 1; }
+done
+RUN="$REPO/release/wine-smoke/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$RUN"
+mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -r:System.dll -target:exe -out:"$OUT/SmokeWine.exe" \
+  "$HERE/tests/SmokeWine.cs" "$HERE/src/InstallLayout.cs"
+set +e
+mono "$OUT/SmokeWine.exe" --tray "$OUT/OpenDots.exe" --fake "$OUT/FakeService.exe" --run "$RUN" --display "$DISPLAY_NUM" "${ONLY[@]}"
+rc=$?
+set -e
+# 截图转成 PNG（只用 python3 的标准库）
+for x in "$RUN"/*/*.xwd; do
+  [ -e "$x" ] || continue
+  python3 -I "$HERE/tests/xwd2png.py" "$x" "${x%.xwd}.png" && rm -f -- "$x"
+done
+echo "结果在 $RUN"
+exit $rc
