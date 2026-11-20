@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- OpenDots.exe 的清单（m6-spec 5.1、5.5）：tools/ResGen.cs 把它作为 RT_MANIFEST 1 写进 .res，编译时用 -win32res 嵌进 exe。
+     - asInvoker：以你的身份跑，不要管理员（托盘读写的是 HKCU、%LOCALAPPDATA%）。
+     - supportedOS：Windows 10/11（不声明的话系统按老程序兼容处理）。
+     - dpiAware true：系统 DPI 感知。WinForms（.NET Framework 4.8）的按显示器 DPI 缩放要另配 app.config，单文件的托盘不带，
+       所以用系统级；托盘图标按 SystemInformation.SmallIconSize 取 16、20、24、32 里对应的一张。 -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+    </windowsSettings>
+  </application>
+</assembly>
