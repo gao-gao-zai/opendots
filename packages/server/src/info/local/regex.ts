@@ -2,7 +2,8 @@
 // grep 的正则放在 worker 线程里跑（m2-spec 4.1、4.3 第 3 条，第 11 节第 14 项）：模型给的正则在大文件上回溯是同步的，
 // AbortSignal 打断不了，放在主线程会卡住整个平台（HTTP、DotRuntime、执行器、看门狗共用一个事件循环）。
 // 每个文件设时限，超时就 terminate。worker 用 resourceLimits 限内存。不用 re2：它是原生模块，Windows 上的安装和许可证都要另外核实。
-import { Worker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
+import { createWorker } from "../../control/worker-stdio.ts";
 import { WorkerSlots } from "../worker-run.ts";
 
 /** worker 的代码（eval 方式启动，不依赖文件位置）：逐行 test，返回命中的行号（从 0 开始），最多 max 个。 */
@@ -78,7 +79,8 @@ export class RegexRunner {
     const heap = this.opts.maxHeapMb ?? 64;
     let w: Worker;
     try {
-      w = new Worker(WORKER_SOURCE, {
+      // 经 createWorker：控制模式下 worker 的 stdout 改走 stderr，不混进协议那一路（m6-spec 4.5）
+      w = createWorker(WORKER_SOURCE, {
         eval: true,
         resourceLimits: { maxOldGenerationSizeMb: heap, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
         stdout: false,

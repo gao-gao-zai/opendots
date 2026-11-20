@@ -76,29 +76,46 @@ test.runIf(linux)("场景 166：自检没过（PATH 里没有 git）→ fatal se
 }, 120_000);
 
 test.runIf(linux)("场景 166：端口被占 → fatal port_in_use；终端里（不带 --control-stdio）也只打原因、不打调用栈；端口放了再起照常", async () => {
-  const blocker = createServer();
-  servers.push(blocker);
-  await new Promise<void>((r) => blocker.listen(0, "127.0.0.1", () => r()));
-  const port = (blocker.address() as { port: number }).port;
-  const t = newTray({ port });
-  const msg = await expectFatal(t.launch(), "port_in_use");
-  expect(msg).toContain(`端口 ${port}`);
+  const t = newTray();
+  // 放掉端口到服务 listen 之间有个空档，并行的测试 listen(0) 可能正好挑中它（ab77a7c 删 freePort 就是因为撞上过）：
+  // 重启那一步又碰上 port_in_use 时整个重来（新占一个端口 → 看到 fatal → 放掉 → 再起），最多 3 次。
+  const ATTEMPTS = 3;
+  for (let attempt = 1; ; attempt++) {
+    const blocker = createServer();
+    servers.push(blocker);
+    await new Promise<void>((r) => blocker.listen(0, "127.0.0.1", () => r()));
+    const port = (blocker.address() as { port: number }).port;
+    const env = { OPENDOTS_PORT: String(port) };
+    const msg = await expectFatal(t.launch({ env }), "port_in_use");
+    expect(msg).toContain(`端口 ${port}`);
 
-  // 终端里：退出码 1，stderr 一行原因，没有调用栈；stdout 上不出现协议
-  const term = t.launch({ args: [] });
-  const exit = await term.waitExit();
-  expect(exit.code).toBe(1);
-  expect(term.stderr()).toContain(`OpenDots 没有启动：端口 ${port} 已经被别的程序占用了`);
-  expect(term.stderr()).not.toMatch(/\n\s+at /);
-  expect(term.messages).toEqual([]);
+    // 终端里：退出码 1，stderr 一行原因，没有调用栈；stdout 上不出现协议
+    const term = t.launch({ args: [], env });
+    const exit = await term.waitExit();
+    expect(exit.code).toBe(1);
+    expect(term.stderr()).toContain(`OpenDots 没有启动：端口 ${port} 已经被别的程序占用了`);
+    expect(term.stderr()).not.toMatch(/\n\s+at /);
+    expect(term.messages).toEqual([]);
 
-  // 重启以后：端口放了，同一个端口起得来
-  servers.splice(servers.indexOf(blocker), 1);
-  await new Promise<void>((r) => blocker.close(() => r()));
-  const ok = await openRun(t);
-  expect(ok.lastState()!.url).toBe(`http://127.0.0.1:${port}/`);
-  await shutdown(ok);
-}, 120_000);
+    // 重启以后：端口放了，同一个端口起得来
+    servers.splice(servers.indexOf(blocker), 1);
+    await new Promise<void>((r) => blocker.close(() => r()));
+    const ok = t.launch({ env });
+    const opened = await ok.waitForState((s) => s.phase === "open", { label: "state.phase 是 open" }).then(
+      () => true,
+      () => false,
+    );
+    if (!opened) {
+      const fatal = ok.of("fatal")[0];
+      // 空档里端口被别人拿走了：重来
+      if (fatal?.code === "port_in_use" && attempt < ATTEMPTS) continue;
+      throw new Error(`第 ${attempt} 次：端口 ${port} 放了以后没起来：${JSON.stringify(ok.messages)}\n${ok.stderrTail()}`);
+    }
+    expect(ok.lastState()!.url).toBe(`http://127.0.0.1:${port}/`);
+    await shutdown(ok);
+    return;
+  }
+}, 180_000);
 
 test.runIf(linux)("场景 166：指针指的目录不在 → fatal data_dir", async () => {
   const t = newTray({ dataDir: null });

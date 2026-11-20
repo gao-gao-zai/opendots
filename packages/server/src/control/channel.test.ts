@@ -172,6 +172,27 @@ describe("ControlChannel：读和分发", () => {
     expect(() => ch.start(new PassThrough())).toThrow();
   });
 
+  it("stdin 出错（PassThrough.destroy(err)）：onEnd 拿到 stdin_error，只调一次，没有没接住的异常", async () => {
+    const { ch, log } = setup();
+    const ends: string[] = [];
+    ch.onEnd((c) => ends.push(c));
+    const input = new PassThrough();
+    ch.start(input);
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    // vitest 自己也挂了 uncaughtException；这里另挂一个只为看见有没有漏掉的
+    process.on("uncaughtException", onUncaught);
+    try {
+      input.destroy(new Error("读 stdin 出错"));
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+    expect(uncaught).toEqual([]);
+    expect(ends).toEqual(["stdin_error"]);
+    expect(log.lines.filter((l) => l.msg.includes("读 stdin 出错"))).toHaveLength(1);
+  });
+
   it("stdout 没了（EPIPE）：和 EOF 一样调 onEnd，只调一次", () => {
     const { ch, out } = setup();
     const ends: string[] = [];

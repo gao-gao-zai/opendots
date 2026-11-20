@@ -117,13 +117,14 @@ export function sameState(a: ControlState, b: ControlState): boolean {
 
 /** 可以注入的时钟和定时器（测试用假的，不真的等）。 */
 export interface ReporterTimers {
+  /** 单调时钟（毫秒）：只用来算离上一次发过了多久，不能用墙上时钟（往回调会让合并的定时器排到很久以后）。 */
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
 }
 
 export const realTimers: ReporterTimers = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   setTimeout: (fn, ms) => {
     const t = setTimeout(fn, ms);
     t.unref();
@@ -195,12 +196,14 @@ export class StateReporter {
       return;
     }
     if (this.trailing !== null) return;
+    // 夹在 [0, windowMs]：就算注入的时钟往回跳了，等着的那一份也不会拖过一个合并窗口
+    const delay = Math.min(this.windowMs, Math.max(0, this.lastSentAt + this.windowMs - now));
     this.trailing = this.timers.setTimeout(() => {
       this.trailing = null;
       if (this.stopped) return;
       const latest = this.read();
       if (latest && (!this.lastSent || !sameState(latest, this.lastSent))) this.emit(latest, this.timers.now());
-    }, this.lastSentAt + this.windowMs - now);
+    }, delay);
   }
 
   /** 不再发（发 fatal、bye 之前）：停掉定时器。 */

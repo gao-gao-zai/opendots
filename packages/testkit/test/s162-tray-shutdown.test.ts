@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 162（m6-spec 11.4、5.2、5.7、4.5）：控制模式下的关闭。用假托盘（testkit 的 fake-tray.ts）照托盘的做法起真的 main.ts。
-// - 托盘发 shutdown：发 bye {reason: "tray"}、退出码 0、服务起的子进程都结束；关闭途中再来一次 shutdown 不强退；
+// - 托盘发 shutdown：发 bye {reason: "tray"}、退出码 0、服务起的子进程都结束；关闭途中再来一次 shutdown 不强退。
+//   "子进程"是真的、经进程管理器起的、一直活着的：PATH 里放一个假的 dsh（DeepSeek Harness），`dsh --version` 不退出，
+//   网页上点"重新检测"内置的 DeepSeek Harness 条目（不用启用，不调模型），检测进程就挂在服务下面；
 // - 关掉 stdin（托盘被杀、崩了）：同样正常关闭，bye {reason: "eof"}；
 // - 关终端窗口的 SIGHUP：正常关闭，bye {reason: "signal"}；第二次 SIGHUP 不强退；
 // - 正常启动、关闭的全过程里 state.phase 从不出现 moving；stdout 上只有协议；
@@ -8,17 +10,21 @@
 //   再 exec 真 git 的小脚本）手里没有服务从托盘继承来的那三个管道。
 // 重启以后：同一台机器再起一次照常打开（上一次关干净了，实例锁放了）。
 // 不调任何模型；PATH 里只有 git 和 node，没有 codex。
-import { mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { FakeTray, findOnPath, pidAlive, type TrayRun } from "../src/index.ts";
+import { DEEPSEEK_HARNESS_RUNTIME_ID } from "@opendots/contracts";
+import { FakeTray, findOnPath, pidAlive, seedWebSession, trayWebClient, type TrayRun } from "../src/index.ts";
 
 let tray: FakeTray | null = null;
 const scratch: string[] = [];
+/** 假 dsh 的 pid：服务没结束它的话（断言已经失败了）这里结束它，不留到 30 秒以后。 */
+const fakeDsh: number[] = [];
 afterEach(async () => {
   await tray?.close();
   tray = null;
+  for (const pid of fakeDsh.splice(0)) if (pidAlive(pid)) process.kill(pid, "SIGKILL");
   for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -52,6 +58,41 @@ async function openRun(t: FakeTray): Promise<TrayRun> {
   return run;
 }
 
+/**
+ * 假的 dsh：起来先在 pidDir 里留一个 dsh-<pid> 的空文件，然后一直不退（`dsh --version` 也不回）。shebang 是跑测试的 node 的绝对路径。
+ * 父进程没了以后再等 30 秒才自己退：断言"关闭以后都不在了"时它要是还活着，一定是服务没结束它（不是它自己看到父进程没了退的）；
+ * 30 秒以后自己退是给测试进程被杀的情况兜底，不留孤儿。测试里漏下的由 afterEach 结束（只结束这里起的）。
+ */
+function hangingDsh(pidDir: string): string {
+  const watchParent = `const parent = process.ppid; let gone = 0; setInterval(() => { if (process.ppid !== parent || process.ppid === 1) { if (++gone >= 60) process.exit(0); } }, 500);`;
+  return `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(pidDir)} + "/dsh-" + process.pid, "");\n${watchParent}\n`;
+}
+
+/** 等目录里出现第一个 dsh-<pid> 文件（inotify，不轮询），返回 pid。 */
+function waitDshPid(dir: string, timeoutMs = 30_000): Promise<number> {
+  const found = () => {
+    const f = readdirSync(dir).find((n) => n.startsWith("dsh-"));
+    return f ? Number(f.slice(4)) : null;
+  };
+  return new Promise((resolve, reject) => {
+    const done = (pid: number) => {
+      clearTimeout(timer);
+      w.close();
+      resolve(pid);
+    };
+    const w = watch(dir, () => {
+      const pid = found();
+      if (pid !== null) done(pid);
+    });
+    const timer = setTimeout(() => {
+      w.close();
+      reject(new Error(`等假 dsh 起来超时（${timeoutMs} 毫秒）`));
+    }, timeoutMs);
+    const pid = found();
+    if (pid !== null) done(pid);
+  });
+}
+
 function logText(t: FakeTray): string {
   const dir = join(t.dataDir!, "logs");
   return readdirSync(dir)
@@ -60,7 +101,10 @@ function logText(t: FakeTray): string {
 }
 
 test.runIf(linux)("场景 162：托盘发 shutdown → bye tray、退出码 0、子进程都结束；关闭途中再来一次不强退；重启以后照常打开", async () => {
-  tray = new FakeTray();
+  const pidDir = realpathSync(mkdtempSync(join(tmpdir(), "od-s162-dsh-")));
+  scratch.push(pidDir);
+  tray = new FakeTray({ bin: { dsh: hangingDsh(pidDir) } });
+  const { cookie } = await seedWebSession(tray);
   const run = await openRun(tray);
   const open = run.lastState()!;
   expect(open).toMatchObject({ phase: "open", paused: null, pending: 0, runningAgents: 0, dataDir: tray.dataDir, version: expect.any(String) });
@@ -71,14 +115,23 @@ test.runIf(linux)("场景 162：托盘发 shutdown → bye tray、退出码 0、
   expect(run.stderr()).not.toContain("/pair?code=");
   expect(run.stderr()).not.toContain("输入 p 回车");
 
+  // 让服务起一个一直活着的子进程：重新检测 DeepSeek Harness → 进程管理器起 `dsh --version`（假的，不退）
+  const web = trayWebClient(Number(new URL(open.url!).port), cookie);
+  const probe = await web("POST", `/runtimes/${encodeURIComponent(DEEPSEEK_HARNESS_RUNTIME_ID)}/probe`, {});
+  expect(probe.status, await probe.clone().text()).toBeLessThan(300);
+  const dshPid = await waitDshPid(pidDir);
+  fakeDsh.push(dshPid);
   const kids = run.childPids();
+  expect(kids.length).toBeGreaterThan(0);
+  expect(kids).toContain(dshPid);
+  expect(pidAlive(dshPid)).toBe(true);
   run.send({ t: "shutdown", reason: "user" });
   run.send({ t: "shutdown", reason: "user" });
   await expectCleanExit(run, "tray");
   // 关闭途中报了 stopping（关闭标记），没有被第二次 shutdown 强退
   expect(phases(run)).toEqual(["open", "stopping"]);
   expect(logText(tray)).toContain("托盘又要求关闭，已经在关闭了");
-  for (const pid of kids) expect(pidAlive(pid), `子进程 ${pid} 还活着`).toBe(false);
+  for (const pid of [...kids, dshPid]) expect(pidAlive(pid), `子进程 ${pid} 还活着`).toBe(false);
 
   // 重启以后：同一个数据目录再起一次，照常打开（实例锁放了，没有当成崩溃）
   const again = await openRun(tray);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 在 worker 线程里跑同步的重活（m2-spec 4.1"同步的重活放进 worker_threads"、4.3 第 2 条）：每次一个新线程，
 // 设时限和 resourceLimits，超时就 terminate。主线程的事件循环不会被一个几 MB 的 HTML 卡住。
-import { Worker, type ResourceLimits } from "node:worker_threads";
+import type { ResourceLimits, Worker } from "node:worker_threads";
+import { createWorker } from "../control/worker-stdio.ts";
 
 export type WorkerOutcome<T> =
   | { ok: true; value: T }
@@ -95,7 +96,8 @@ function runWorker<T>(script: URL, data: unknown, o: WorkerRunOptions, onGone: (
     let worker: Worker;
     try {
       // 不继承父进程的 execArgv（--eval、测试框架的加载参数之类对 worker 没用，还可能让它起不来）。
-      worker = new Worker(script, { workerData: data, resourceLimits: o.resourceLimits ?? DEFAULT_WORKER_LIMITS, execArgv: [] });
+      // 经 createWorker：控制模式下 worker 的 console.log 改走 stderr，不混进协议那一路的 stdout（m6-spec 4.5）。
+      worker = createWorker(script, { workerData: data, resourceLimits: o.resourceLimits ?? DEFAULT_WORKER_LIMITS, execArgv: [] });
     } catch (e) {
       onGone();
       resolve({ ok: false, kind: "error", message: `起不了 worker：${(e as Error).message}` });

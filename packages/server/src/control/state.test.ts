@@ -2,9 +2,9 @@
 // state 的各个字段和发送时机（m6-spec 4.8）：phase 的对照表逐行、库关了沿用上一次的、合并 500 毫秒内的变化、phase 变了马上发、
 // arm() 之前不发、stop() 以后不发。定时器用假的，不真的等。
 import type { ControlState, PlatformPause } from "@opendots/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GatePhase } from "../runtime/gate.ts";
-import { controlPhase, readControlState, StateReporter, type PhaseInput, type ReporterTimers, type StateSource } from "./state.ts";
+import { controlPhase, readControlState, realTimers, StateReporter, type PhaseInput, type ReporterTimers, type StateSource } from "./state.ts";
 
 const svc = (gatePhase: GatePhase, o: Partial<NonNullable<PhaseInput["service"]>> = {}): PhaseInput["service"] => ({
   gatePhase,
@@ -101,31 +101,39 @@ describe("readControlState", () => {
   });
 });
 
-/** 假时钟和定时器：advance() 推进时间并按到期顺序调。 */
-function fakeTimers(): ReporterTimers & { advance(ms: number): void; pending(): number } {
-  let now = 1_000_000;
+/**
+ * 假时钟和定时器：advance() 推进时间并按到期顺序调。定时器按真实流逝的时间（mono）排；
+ * now() 另加一个偏移，jump() 只改偏移——模拟注入的时钟被往回调了，而定时器照常（setTimeout 本来就不看墙上时钟）。
+ */
+function fakeTimers(): ReporterTimers & { advance(ms: number): void; jump(ms: number): void; pending(): number } {
+  let mono = 1_000_000;
+  let offset = 0;
   let seq = 0;
   const timers = new Map<number, { at: number; fn: () => void }>();
   return {
-    now: () => now,
+    now: () => mono + offset,
     setTimeout: (fn, ms) => {
       const id = ++seq;
-      timers.set(id, { at: now + ms, fn });
+      timers.set(id, { at: mono + ms, fn });
       return id;
     },
     clearTimeout: (h) => {
       timers.delete(h as number);
     },
     advance(ms: number) {
-      const end = now + ms;
+      const end = mono + ms;
       for (;;) {
         const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
         if (!due) break;
         timers.delete(due[0]);
-        now = due[1].at;
+        mono = due[1].at;
         due[1].fn();
       }
-      now = end;
+      mono = end;
+    },
+    /** now() 直接跳（可以是负的，模拟往回调），不触发、不挪定时器。 */
+    jump(ms: number) {
+      offset += ms;
     },
     pending: () => timers.size,
   };
@@ -224,6 +232,30 @@ describe("StateReporter：什么时候发", () => {
     h.t.advance(1);
     expect(h.sent).toHaveLength(2);
     expect(h.sent[1]!.pending).toBe(3);
+  });
+
+  it("时钟往回跳 1 小时：下一次字段变化还是在 500 毫秒内发出（合并延迟夹在 [0, 500]），之后照常", () => {
+    const h = harness({ pollMs: 1_000 });
+    h.r.arm();
+    h.t.jump(-3_600_000);
+    h.st.pending = 4;
+    h.r.poke();
+    h.t.advance(500);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]!.pending).toBe(4);
+    // 兜底照常：下一次变化不用等手动 poke
+    h.st.running = 2;
+    h.t.advance(1_000);
+    expect(h.sent.at(-1)!.runningAgents).toBe(2);
+  });
+
+  it("真的时钟是单调时钟（performance.now），墙上时钟改了不影响", () => {
+    const spy = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
+    try {
+      expect(Math.abs(realTimers.now() - performance.now())).toBeLessThan(1_000);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("stop() 以后不再发，定时器都停掉", () => {

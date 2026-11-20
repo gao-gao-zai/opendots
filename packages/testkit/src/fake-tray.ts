@@ -74,8 +74,9 @@ export interface TrayExit {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** 照 main.ts 的解析拦：不设、空串（main.ts 当成 7787），或者 Number() 以后是 7787（" 7787"、"7787.0"、"0x1e6b" 都算）。 */
 function checkPort(port: string | undefined): void {
-  if (port === undefined || port === "" || port === String(USER_PORT)) throw new Error(`假托盘起的服务不能用端口 ${USER_PORT}（你在用），也不能不设（不设就是 ${USER_PORT}）：用 0`);
+  if (!port || Number(port) === USER_PORT) throw new Error(`假托盘起的服务不能用端口 ${USER_PORT}（你在用），也不能不设（不设就是 ${USER_PORT}）：用 0`);
 }
 
 /** 一台"机器"：临时目录、环境变量、PATH。 */
@@ -91,6 +92,8 @@ export class FakeTray {
   private readonly runs: TrayRun[] = [];
 
   constructor(o: FakeTrayOptions = {}) {
+    // 先查端口，再建临时目录（拒绝了就不留下目录）
+    checkPort(o.env?.OPENDOTS_PORT ?? String(o.port ?? 0));
     this.ownsRoot = !o.root;
     this.root = o.root ?? realpathSync(mkdtempSync(join(tmpdir(), "od-fake-tray-")));
     this.home = join(this.root, "home");

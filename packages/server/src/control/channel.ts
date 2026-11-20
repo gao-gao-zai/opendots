@@ -96,7 +96,9 @@ export class ControlChannel {
     const rl = createInterface({ input, crlfDelay: Infinity });
     rl.on("line", (line) => this.handleLine(line));
     rl.on("close", () => this.end("stdin_eof"));
-    input.on("error", (e: Error) => {
+    // input 的 error 由 readline 自己先挂的监听转发成 rl 的 error：rl 上没人接就直接抛（进程走崩溃处理、不发 bye）。
+    // 所以接在 rl 上，不接在 input 上（input 上后挂的那条永远轮不到）。
+    rl.on("error", (e: Error) => {
       this.log().warn("控制通道：读 stdin 出错，照托盘没了处理", { error: e.message });
       this.end("stdin_error");
     });

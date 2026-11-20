@@ -256,7 +256,6 @@ export interface OpenDots {
   /**
    * 搬家标记（m6-spec 4.8）：数据目录的服务在调 quiesce() 之前设上，控制通道据此把 state.phase 报成 moving（不然是 stopping）。
    * 搬家完成、搬家失败原地重启时新一轮建好就清掉（新的服务对象从 false 开始）。
-   * TODO(C 块)：骨架恒为 false；C 块在 runtime/data-dir/service.ts 里设，在这里读出来。
    */
   moving(): boolean;
   /**
