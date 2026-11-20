@@ -7,7 +7,7 @@
 //     和服务在 Windows 上现编的是同一份（3.1）。
 //   - OpenDots.exe：-target:winexe（GUI 子系统 2），引用 System.Windows.Forms、System.Drawing，源码是 native/windows/tray/ 下的
 //     .cs（不含测试），另加构建时生成的 AssemblyInfo（版本号来自 S/version.ts）。
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { runInToolchain } from "./exec.ts";
 import { parseMonodisAssemblyRefs, type AssemblyRef } from "./pe.ts";
@@ -87,4 +87,35 @@ export function trayAssemblyInfo(version: string, commit: string, skip: Readonly
     ...attrs.filter(([name]) => !skip.has(name)).map(([name, value]) => `[assembly: ${name}("${esc(value)}")]`),
     "",
   ].join("\n");
+}
+
+/** 源码里已经写了的程序集属性名（[assembly: AssemblyTitle(…)] → "AssemblyTitle"）。参数是源码的内容。 */
+export function declaredAssemblyAttributes(texts: readonly string[]): Set<string> {
+  return new Set(texts.flatMap((s) => [...s.matchAll(/\[assembly:\s*(?:System\.Reflection\.)?(Assembly\w+?)(?:Attribute)?\s*\(/g)].map((m) => m[1] as string)));
+}
+
+export interface PreparedCsharp {
+  /** odjob.cs：ODJOB_SOURCE 原样写出来的。 */
+  odjobCs: string;
+  /** 托盘的源码（含生成的 AssemblyInfo.g.cs）；没有托盘源码时为空。 */
+  traySources: string[];
+  /** 提醒（托盘源码自己写了版本号这类）。 */
+  warnings: string[];
+}
+
+/**
+ * 把要编的 C# 源码准备到 outDir：odjob.cs（ODJOB_SOURCE 原样）、托盘的 AssemblyInfo.g.cs（源码写过的属性不生成）。
+ * build.ts（mcs）和 build-windows.ps1（Add-Type，经 emit-csharp.ts）用同一份，两条路编的是一样的源码。
+ */
+export function prepareCsharp(o: { outDir: string; trayDir: string; odjobSource: string; version: string; commit: string }): PreparedCsharp {
+  const odjobCs = join(o.outDir, "odjob.cs");
+  writeFileSync(odjobCs, o.odjobSource, "utf8");
+  const sources = existsSync(o.trayDir) ? traySources(o.trayDir) : [];
+  if (sources.length === 0) return { odjobCs, traySources: [], warnings: [] };
+  const declared = declaredAssemblyAttributes(sources.map((s) => readFileSync(s, "utf8")));
+  const info = join(o.outDir, "AssemblyInfo.g.cs");
+  writeFileSync(info, trayAssemblyInfo(o.version, o.commit, declared), "utf8");
+  const selfVersioned = ["AssemblyVersion", "AssemblyFileVersion", "AssemblyInformationalVersion"].filter((a) => declared.has(a));
+  const warnings = selfVersioned.length > 0 ? [`托盘源码里自己写了 ${selfVersioned.join("、")}，没有生成：版本号要和 S/version.ts 的 VERSION（${o.version}）一致`] : [];
+  return { odjobCs, traySources: [...sources, info], warnings };
 }

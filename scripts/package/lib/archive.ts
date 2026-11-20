@@ -7,6 +7,13 @@ import { join } from "node:path";
 import { run } from "./exec.ts";
 
 /**
+ * Windows 自带的 bsdtar：写全路径，免得 PATH 里先找到 Git for Windows 带的 GNU tar（它不认 zip，也不认 C: 路径）。
+ */
+function windowsTar(): string {
+  return join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows", "System32", "tar.exe");
+}
+
+/**
  * 解开官方 Node 包并去掉顶层目录（m6-checks F5）：解到 <dest>.x/，要求里面只有一个叫 expectedTop 的目录，把它改名成 dest。
  * dest 必须还不存在。
  */
@@ -15,7 +22,7 @@ export async function extractStripTop(archive: string, dest: string, expectedTop
   await rm(tmp, { recursive: true, force: true });
   await mkdir(tmp, { recursive: true });
   if (archive.endsWith(".zip")) {
-    if (process.platform === "win32") await run("tar", ["-xf", archive, "-C", tmp]);
+    if (process.platform === "win32") await run(windowsTar(), ["-xf", archive, "-C", tmp]);
     else await run("unzip", ["-q", archive, "-d", tmp]);
   } else if (archive.endsWith(".tar.xz")) {
     await run("tar", ["-xJf", archive, "-C", tmp]);
@@ -61,7 +68,7 @@ export async function makeZip(parent: string, top: string, out: string, epochSec
   await rm(out, { force: true });
   await setTreeMtime(join(parent, top), epochSeconds);
   if (process.platform === "win32") {
-    await run("tar", ["-a", "-c", "-f", out, "-C", parent, top]);
+    await run(windowsTar(), ["-a", "-c", "-f", out, "-C", parent, top]);
     return;
   }
   // -X：不存 uid/gid 和 Unix 时间的扩展字段；TZ=UTC：DOS 时间按 UTC 写，和构建机的时区无关；-@：按给定的顺序（已排序）。

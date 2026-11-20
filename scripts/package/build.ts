@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
-import { assemblyRefs, compileCs, traySources, trayAssemblyInfo } from "./lib/csharp.ts";
+import { assemblyRefs, compileCs, prepareCsharp } from "./lib/csharp.ts";
 import { run } from "./lib/exec.ts";
 import { runIsccNative, runIsccWine } from "./lib/inno.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, type PackageLicense, type WebLicense } from "./lib/licenses.ts";
@@ -468,15 +468,14 @@ async function buildExes(ctx: BuildContext, root: string): Promise<void> {
     log(`  用 ${opts.prebuiltExe} 里预先编好的 exe`);
   } else {
     if (!existsSync(opts.toolchainEnv)) throw new Error(`找不到工具链环境 ${opts.toolchainEnv}（--toolchain-env）`);
-    // odjob：ODJOB_SOURCE 原样写成文件
-    const odjobCs = join(csDir, "odjob.cs");
-    await writeFile(odjobCs, ODJOB_SOURCE, "utf8");
-    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [odjobCs], target: "exe" });
+    // odjob：ODJOB_SOURCE 原样写成文件；托盘：源码加生成的 AssemblyInfo（和 build-windows.ps1 共用 prepareCsharp）
+    const trayDir = opts.trayDir;
+    const prep = prepareCsharp({ outDir: csDir, trayDir, odjobSource: ODJOB_SOURCE, version: ctx.version, commit: ctx.commit });
+    for (const w of prep.warnings) console.warn(`  ${w}`);
+    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [prep.odjobCs], target: "exe" });
     log(`  odjob.exe 编好${out1 ? `：${out1}` : ""}`);
 
-    const trayDir = opts.trayDir;
-    const sources = existsSync(trayDir) ? traySources(trayDir) : [];
-    if (sources.length === 0) {
+    if (prep.traySources.length === 0) {
       log(`  跳过 OpenDots.exe：${existsSync(trayDir) ? `${trayDir} 里没有 .cs` : `没有 ${relative(REPO, trayDir)}/`}（D 块的托盘源码还没合进来）`);
     } else {
       const extra: string[] = [];
@@ -484,16 +483,8 @@ async function buildExes(ctx: BuildContext, root: string): Promise<void> {
       if (has("OpenDots.ico")) extra.push(`-win32icon:${join(trayDir, "OpenDots.ico")}`);
       if (has("app.manifest")) extra.push(`-win32manifest:${join(trayDir, "app.manifest")}`);
       if (has("mcs.rsp")) extra.push(`@${join(trayDir, "mcs.rsp")}`);
-      const all = [...sources];
-      // 源码里已经写了的程序集属性不再生成（重复会 CS0579）；版本号三项要是源码自己写了，提醒它和 VERSION 一致
-      const declared = new Set(sources.flatMap((s) => [...readFileSync(s, "utf8").matchAll(/\[assembly:\s*(?:System\.Reflection\.)?(Assembly\w+?)(?:Attribute)?\s*\(/g)].map((m) => m[1] as string)));
-      const info = join(csDir, "AssemblyInfo.g.cs");
-      await writeFile(info, trayAssemblyInfo(ctx.version, ctx.commit, declared), "utf8");
-      all.push(info);
-      const selfVersioned = ["AssemblyVersion", "AssemblyFileVersion", "AssemblyInformationalVersion"].filter((a) => declared.has(a));
-      if (selfVersioned.length > 0) console.warn(`  托盘源码里自己写了 ${selfVersioned.join("、")}，没有生成：版本号要和 S/version.ts 的 VERSION（${ctx.version}）一致`);
-      const out2 = await compileCs(opts.toolchainEnv, { out: tray, sources: all, target: "winexe", refs: ["System.Windows.Forms.dll", "System.Drawing.dll"], extra });
-      log(`  OpenDots.exe 编好（${sources.length} 个源文件）${out2 ? `：${out2}` : ""}`);
+      const out2 = await compileCs(opts.toolchainEnv, { out: tray, sources: prep.traySources, target: "winexe", refs: ["System.Windows.Forms.dll", "System.Drawing.dll"], extra });
+      log(`  OpenDots.exe 编好（${prep.traySources.length - 1} 个源文件加生成的 AssemblyInfo.g.cs）${out2 ? `：${out2}` : ""}`);
       haveTray = true;
     }
   }
