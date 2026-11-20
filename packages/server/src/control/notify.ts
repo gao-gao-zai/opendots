@@ -13,14 +13,21 @@
 //   多了几条就合成一条"还有 N 条，打开 OpenDots 查看"（点了去收件箱）。
 // - 锁定时（口令模式开机后）只发一条"OpenDots 已锁定：点这里解锁"（第 6.6 节），事件一律不转；解锁（state 变成 open）以后
 //   再锁定才会再发。它归"密钥库"分类（设置页的说明里就有"锁定中等你解锁"），分类关了就不发。
+//   进入 locked 以后先等 15 秒的宽限（盖住 EventSource 的重连）：到点时还是 locked、而且这段时间里没有网页会话的事件流连上过
+//   （StreamCounter 的 opened 只增不减，进入 locked 时记下、到点时比一下），才发。服务重启时标签页一直开着的，网页重连上来
+//   自己会显示"密钥库已锁定"，托盘就不再弹一次（审查 N1）。
 // - 配对完成后发一条"刚有一个浏览器完成了配对"（第 5.6 节第 5 点），点了去网页的会话列表；这是安全提醒，不看分类开关和网页开没开。
-// 系统的这两条不合并，发出去也算进"10 秒内 1 条"。
+// - 窗口开着时配对申请被限频、窗口作废了（control/pairing.ts）：发一条"可能有程序在冒充"，同样不看分类开关和网页开没开。
+// 系统的这几条不合并，发出去也算进"10 秒内 1 条"。
+// 攒着的到点时网页连上来了：攒着的不发了（网页那边自己弹，审查 N3）。
 import { NOTIFY_LINKS, notifyCandidateOf, notifyShownOf, type Gate, type StoredEvent } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import type { ControlLog } from "./channel.ts";
 
 /** 10 秒内最多发 1 条。 */
 export const NOTIFY_INTERVAL_MS = 10_000;
+/** 进入 locked 以后等多久再发"已锁定"（盖住网页 EventSource 的重连）。 */
+export const LOCKED_GRACE_MS = 15_000;
 /** 记多少个弹过的编号（多了从最早的忘）。 */
 export const NOTIFY_SEEN_MAX = 2000;
 /** 记多少条气泡的去向（点气泡时用；多了从最早的忘，忘了的点开是首页）。 */
@@ -35,6 +42,8 @@ export const TRAY_NOTIFY_TEXT = {
   lockedBody: "点这里解锁",
   pairedTitle: "刚有一个浏览器完成了配对",
   pairedBody: "点这里查看已配对的浏览器；不是你配的，在那里吊销它。",
+  rateLimitedTitle: "配对窗口已作废",
+  rateLimitedBody: "配对申请失败的次数太多，可能有程序在冒充。请过一分钟再从托盘重新配对。",
   moreTitle: "OpenDots",
   more: (n: number) => `还有 ${n} 条，打开 OpenDots 查看`,
 } as const;
@@ -74,9 +83,12 @@ export interface TrayNotifierOptions {
   send(n: TrayNotice): void;
   /** 此刻在线的网页会话的事件流条数。 */
   webStreams(): number;
+  /** 到现在一共连上过几条网页会话的事件流（只增不减）：进入 locked 以后的宽限里有没有网页连上来。 */
+  webOpened(): number;
   log: Pick<ControlLog, "info" | "warn">;
   timers?: NotifyTimers;
   intervalMs?: number;
+  lockedGraceMs?: number;
   /** 气泡编号（测试注入）。 */
   newId?: () => string;
 }
@@ -97,13 +109,20 @@ export class TrayNotifier {
   private lastSentAt = Number.NEGATIVE_INFINITY;
   private held: Pending[] = [];
   private timer: unknown = null;
-  private lockedSent = false;
+  /** 最近一次报的阶段。 */
+  private phase: string | null = null;
+  /** 这次锁定已经有了结果（发了、网页连上来了不用发、分类关着）：变成 open 以后才清掉。 */
+  private lockedDone = false;
+  /** 宽限的定时器。 */
+  private lockedTimer: unknown = null;
   private counter = 0;
+  private readonly lockedGraceMs: number;
 
   constructor(o: TrayNotifierOptions) {
     this.o = o;
     this.timers = o.timers ?? realNotifyTimers;
     this.intervalMs = o.intervalMs ?? NOTIFY_INTERVAL_MS;
+    this.lockedGraceMs = o.lockedGraceMs ?? LOCKED_GRACE_MS;
   }
 
   /**
@@ -140,19 +159,28 @@ export class TrayNotifier {
   }
 
   /**
-   * state 的阶段（main.ts 每发一次 state 调一次）：进入 locked 时发一条"已锁定"（这次锁定只发一次），变成 open 以后才会再发。
-   * vaultEnabled 是"密钥库"分类开没开。
+   * state 的阶段（main.ts 每发一次 state 调一次）：进入 locked 以后等 15 秒的宽限，到点时还是 locked、宽限里没有网页会话的
+   * 事件流连上过，发一条"已锁定"（这次锁定只发一次），变成 open 以后才会再发。宽限没到就变成别的阶段（解锁中、关闭），不发；
+   * 之后又回到 locked（没经过 open）重新等。vaultEnabled 是"密钥库"分类开没开（到点时看）。
    */
   notePhase(phase: string, vaultEnabled: () => boolean): void {
-    if (phase === "open") {
-      this.lockedSent = false;
+    this.phase = phase;
+    if (phase !== "locked") {
+      this.clearLockedTimer();
+      if (phase === "open") this.lockedDone = false;
       return;
     }
-    if (phase !== "locked" || this.lockedSent) return;
-    this.lockedSent = true;
-    if (!vaultEnabled()) return;
-    if (this.o.webStreams() > 0) return;
-    this.sendNow({ title: TRAY_NOTIFY_TEXT.lockedTitle, body: TRAY_NOTIFY_TEXT.lockedBody, href: "" });
+    if (this.lockedDone || this.lockedTimer !== null) return;
+    const opened = this.o.webOpened();
+    this.lockedTimer = this.timers.setTimeout(() => {
+      this.lockedTimer = null;
+      if (this.phase !== "locked" || this.lockedDone) return;
+      this.lockedDone = true;
+      // 宽限里网页连上来过（或者一直开着）：网页自己显示"密钥库已锁定"
+      if (this.o.webOpened() !== opened || this.o.webStreams() > 0) return;
+      if (!vaultEnabled()) return;
+      this.sendNow({ title: TRAY_NOTIFY_TEXT.lockedTitle, body: TRAY_NOTIFY_TEXT.lockedBody, href: "" });
+    }, this.lockedGraceMs);
   }
 
   /** 配对完成（第 5.6 节第 5 点）：马上发，点了去会话列表。 */
@@ -160,11 +188,22 @@ export class TrayNotifier {
     this.sendNow({ title: TRAY_NOTIFY_TEXT.pairedTitle, body: TRAY_NOTIFY_TEXT.pairedBody, href: SESSIONS_HREF });
   }
 
-  /** 收尾：停定时器，攒着的不发了。 */
+  /** 窗口开着时配对申请被限频、窗口作废了（审查 P2）：马上发，点了去会话列表（看看有没有不认识的浏览器）。 */
+  pairingRateLimited(): void {
+    this.sendNow({ title: TRAY_NOTIFY_TEXT.rateLimitedTitle, body: TRAY_NOTIFY_TEXT.rateLimitedBody, href: SESSIONS_HREF });
+  }
+
+  /** 收尾：停定时器（攒着的、"已锁定"的宽限），攒着的不发了。 */
   stop(): void {
     if (this.timer !== null) this.timers.clearTimeout(this.timer);
     this.timer = null;
     this.held = [];
+    this.clearLockedTimer();
+  }
+
+  private clearLockedTimer(): void {
+    if (this.lockedTimer !== null) this.timers.clearTimeout(this.lockedTimer);
+    this.lockedTimer = null;
   }
 
   private onEvent(round: NotifyRound, e: StoredEvent): void {
@@ -211,6 +250,8 @@ export class TrayNotifier {
     }
     const held = this.held;
     this.held = [];
+    // 攒着的时候网页连上来了：归网页弹，这里不发（审查 N3）
+    if (this.o.webStreams() > 0) return;
     if (held.length === 1) this.sendNow(held[0]!);
     else this.sendNow({ title: TRAY_NOTIFY_TEXT.moreTitle, body: TRAY_NOTIFY_TEXT.more(held.length), href: NOTIFY_LINKS.inbox() });
   }

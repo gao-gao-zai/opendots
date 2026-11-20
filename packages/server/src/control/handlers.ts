@@ -39,7 +39,7 @@ export interface HandlerHost {
 /** 测试注入的时钟、编号、时长。 */
 export interface TrayServiceOptions {
   pairing?: Pick<TrayPairingOptions, "timers" | "newCode" | "randomBytes" | "windowMs" | "ttlMs">;
-  notify?: Pick<TrayNotifierOptions, "timers" | "intervalMs" | "newId">;
+  notify?: Pick<TrayNotifierOptions, "timers" | "intervalMs" | "lockedGraceMs" | "newId">;
   autostart?: Pick<AutostartLinkOptions, "timers" | "timeoutMs" | "newId">;
 }
 
@@ -49,8 +49,13 @@ export interface TrayServices {
   readonly notifier: TrayNotifier;
   /** 挂上一轮服务（通知订阅总线），返回摘掉的函数。 */
   attach(round: NotifyRound): () => void;
-  /** 每发一次 state 调一次：进入 locked 时发一条"已锁定"的气泡（第 5.8 节、场景 163）。 */
+  /** 每发一次 state 调一次：进入 locked 后过了宽限发一条"已锁定"的气泡（第 5.8 节、场景 163）。 */
   noteState(state: { phase: string }): void;
+  /**
+   * GET /system 的 tray（m6-spec 10.1）：connected 是控制通道还通着、协议版本对得上（托盘还没发 hello 也算连着：hello 只用来核对版本）；
+   * trayVersion 是托盘 hello 里报的（没收到为 null；版本不一致时照样报，方便看是哪个托盘）。
+   */
+  trayInfo(): { connected: boolean; trayVersion: string | null };
 }
 
 /** 关口没开时为什么不能暂停、继续：和 HTTP 回 423、503 时的说法一样（http/gate.ts 的 gateErrorResponse）。 */
@@ -126,6 +131,7 @@ export function registerServiceHandlers(channel: ControlChannel, host: HandlerHo
       if (connected()) channel.send({ t: "notify", id: n.id, title: n.title, body: n.body });
     },
     webStreams: () => streams.count("web"),
+    webOpened: () => streams.opened("web"),
     log,
   });
   const pairing = new TrayPairing({
@@ -136,6 +142,7 @@ export function registerServiceHandlers(channel: ControlChannel, host: HandlerHo
     },
     log,
     onPaired: () => notifier.paired(),
+    onRateLimited: () => notifier.pairingRateLimited(),
   });
   const autostart = new AutostartLink({ ...opts.autostart, send: (m) => channel.send(m), connected, log });
   channel.onEnd(() => {
@@ -180,6 +187,7 @@ export function registerServiceHandlers(channel: ControlChannel, host: HandlerHo
     link,
     notifier,
     attach: (round) => notifier.attach(round),
+    trayInfo: () => ({ connected: connected(), trayVersion: channel.trayHello()?.trayVersion ?? null }),
     noteState: (state) => {
       notifier.notePhase(state.phase, () => {
         try {

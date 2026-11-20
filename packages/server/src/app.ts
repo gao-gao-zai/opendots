@@ -198,6 +198,11 @@ export interface OpenDotsOptions {
    * 有生效的令牌时调一次。默认提交 install.moved（收件箱通知，命令编号用 n.commandId）；抛错算没发成。测试可以换成假的。
    */
   installNotice?: (n: InstallMovedNotice) => Promise<void>;
+  /**
+   * 里程碑 6（m6-spec 10.1）：GET /system 的 tray（托盘经控制通道连着没有、托盘报的版本），每次读现取。main.ts 带 --control-stdio 时给
+   * （control/handlers.ts 的 TrayServices.trayInfo）；不给是没有托盘：{connected: false, trayVersion: null}。
+   */
+  trayInfo?: () => { connected: boolean; trayVersion: string | null };
 }
 
 /**
@@ -1059,8 +1064,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       runningAgents: store.find("agents", { status: ["starting", "running", "waiting", "finishing", "stopping"] }).length,
       // 外部智能体条目和检测结果（m4-spec 7.3、11.1）：已有的加上还没补齐的内置条目
       runtimes: listRuntimes(store, clock.now()),
-      // 里程碑 6（m6-spec 10.1）：安装方式和位置（按 layout 和 build.json）、全局暂停的标记。tray（C 块，控制通道）还没填。
+      // 里程碑 6（m6-spec 10.1）：安装方式和位置（按 layout 和 build.json）、托盘（控制通道）、全局暂停的标记。
       install: installInfo(L),
+      tray: opts.trayInfo?.() ?? { connected: false, trayVersion: null },
       paused: store.platformState("paused"),
     };
   };

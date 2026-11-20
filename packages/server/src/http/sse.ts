@@ -64,10 +64,12 @@ export type StreamAuth = "web" | "token";
  */
 export class StreamCounter {
   private readonly n: Record<StreamAuth, number> = { web: 0, token: 0 };
+  private readonly total: Record<StreamAuth, number> = { web: 0, token: 0 };
 
   /** 一条流开起来了；返回的函数在它关掉时调（多调几次只算一次）。 */
   open(auth: StreamAuth): () => void {
     this.n[auth]++;
+    this.total[auth]++;
     let released = false;
     return () => {
       if (released) return;
@@ -79,6 +81,11 @@ export class StreamCounter {
   /** 此刻在线的条数。 */
   count(auth: StreamAuth): number {
     return this.n[auth];
+  }
+
+  /** 到现在一共开过的条数（只增不减；托盘的"已锁定"看宽限里有没有网页连上来过）。 */
+  opened(auth: StreamAuth): number {
+    return this.total[auth];
   }
 }
 

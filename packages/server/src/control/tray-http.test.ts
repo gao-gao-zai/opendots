@@ -2,8 +2,10 @@
 // 控制通道和 HTTP 接起来（m6-spec 5.6、5.8、6.3、10.1，不变量 1、11、12）：
 // - 核对式配对：托盘的 open（没有会话）、pairing 开窗口，回不带码的 /pair；配对页 POST /pair/requests 拿 6 位数字、等待凭证（只在 Cookie 里），
 //   托盘收到 pair.confirm，回 pair.answer；页面带凭证来取会话 Cookie。窗口外拒绝、不弹窗；两个申请都作废；超时；限频；Host、Origin；
-//   等待凭证只给本页；6 位数字、等待凭证不进日志和错误信息；终端模式照旧。
-// - 事件流按认证方式数在线连接。
+//   等待凭证只给本页；跨站、同站（Sec-Fetch-Site）的一律拒绝；6 位数字、等待凭证不进日志和错误信息；终端模式照旧。
+//   窗口开着时被限频：窗口作废，托盘收到"可能有程序在冒充"（审查 P2）。
+// - 事件流按认证方式数在线连接；"已锁定"的气泡等 15 秒宽限，宽限里网页连上过就不发（审查 N1）。
+// - TrayServices.trayInfo（GET /system 的 tray）。
 // - /autostart 经控制通道转给托盘，2 秒没回、没有托盘是 unsupported；只给网页会话；locked 时也能用，maintenance 回 503。
 import { type AutostartInfo, type Gate, type ServiceMessage } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
@@ -17,6 +19,7 @@ import { ControlChannel, type ControlLog } from "./channel.ts";
 import type { EarlyControl } from "./early.ts";
 import { registerServiceHandlers, type HandlerService } from "./handlers.ts";
 import { PAIR_FAILURE_LIMIT, PAIR_REQUEST_TTL_MS, PAIR_WINDOW_MS } from "./pairing.ts";
+import { LOCKED_GRACE_MS, TRAY_NOTIFY_TEXT } from "./notify.ts";
 import { ManualTimers } from "./test-timers.ts";
 
 function fakeOut(): EarlyControl & { sent: ServiceMessage[]; close(): void } {
@@ -249,14 +252,25 @@ describe("核对式配对：托盘开窗口、配对页", () => {
     expect(w.sentOf("notify")).toEqual([]);
   });
 
-  it("限频：一分钟内失败超过 10 次，新的申请回 429（窗口开着也一样），不弹窗", async () => {
+  it("限频：一分钟内失败超过 10 次，新的申请回 429，不弹窗；窗口开着时被限频，窗口作废、托盘收到警告，限频解除后冒充的申请是窗口外 403（审查 P2）", async () => {
     const w = await wire();
     for (let i = 0; i < PAIR_FAILURE_LIMIT + 1; i++) expect((await w.apply()).res.status).toBe(403);
+    expect(w.sentOf("notify")).toEqual([]);
     w.line({ t: "pairing" });
     const a = await w.apply();
     expect(a.res.status).toBe(429);
     expect((a.json as { error: { code: string } }).error.code).toBe("busy");
+    expect(a.setCookies).toEqual([]);
     expect(w.sentOf("pair.confirm")).toEqual([]);
+    const warn = w.sentOf("notify");
+    expect(warn).toEqual([{ t: "notify", id: warn[0]!.id, title: TRAY_NOTIFY_TEXT.rateLimitedTitle, body: TRAY_NOTIFY_TEXT.rateLimitedBody }]);
+    expect(w.tray.link.pairing.windowOpen()).toBe(false);
+    // 限频解除以后，冒充的程序抢先来申请：窗口已经没了
+    w.timers.advance(60_000);
+    expect(w.tray.link.pairing.blocked()).toBe(false);
+    expect((await w.apply()).res.status).toBe(403);
+    expect(w.sentOf("pair.confirm")).toEqual([]);
+    expect(w.sentOf("notify")).toHaveLength(1);
     // 轮询瞎猜等待凭证也算失败
     const v = await wire();
     for (let i = 0; i < PAIR_FAILURE_LIMIT + 1; i++) expect((await v.poll(`pr_guess${i}`, `${PAIR_WAIT_COOKIE}=guess`)).status).toBe(404);
@@ -281,6 +295,41 @@ describe("核对式配对：托盘开窗口、配对页", () => {
     expect(w.sentOf("pair.confirm")).toEqual([]);
     expect(w.tray.link.pairing.windowOpen()).toBe(true);
     expect((await w.apply({ origin: `http://localhost:${PORT}`, host: `localhost:${PORT}` })).res.status).toBe(201);
+  });
+
+  it("Sec-Fetch-Site 是 cross-site、same-site（本机别的端口上的页面）的：申请、取会话都 403，在算失败之前挡掉；same-origin、没有这个头的照常（审查 P4）", async () => {
+    const w = await wire();
+    w.line({ t: "pairing" });
+    for (let i = 0; i < PAIR_FAILURE_LIMIT * 2; i++) {
+      for (const site of ["cross-site", "same-site", "Same-Site"]) {
+        const r = await w.apply({ headers: { "Sec-Fetch-Site": site } });
+        expect(r.res.status).toBe(403);
+        expect(r.setCookies).toEqual([]);
+        const p = await w.request("GET", "/pair/requests/pr_x", { origin: null, cookie: `${PAIR_WAIT_COOKIE}=guess`, headers: { "Sec-Fetch-Site": site } });
+        expect(p.status).toBe(403);
+      }
+    }
+    expect(w.sentOf("pair.confirm")).toEqual([]);
+    expect(w.tray.link.pairing.blocked()).toBe(false);
+    expect(w.tray.link.pairing.windowOpen()).toBe(true);
+    const a = await w.apply({ headers: { "Sec-Fetch-Site": "same-origin" } });
+    expect(a.res.status).toBe(201);
+    const id = (a.json as { requestId: string }).requestId;
+    // 已经登记了的申请：跨站的轮询带着对的凭证也拿不到
+    w.line({ t: "pair.answer", requestId: id, ok: true });
+    expect((await w.request("GET", `/pair/requests/${id}`, { origin: null, cookie: a.waitCookie, headers: { "Sec-Fetch-Site": "same-site" } })).status).toBe(403);
+    expect(await (await w.poll(id, a.waitCookie)).json()).toEqual({ requestId: id, status: "approved" });
+    // 没有这个头（老浏览器、非浏览器的客户端）：照旧靠 Origin
+    w.line({ t: "pairing" });
+    expect((await w.apply()).res.status).toBe(201);
+  });
+
+  it("没带等待凭证的轮询：404，不算失败；带错的才算（审查 P4）", async () => {
+    const w = await wire();
+    for (let i = 0; i < PAIR_FAILURE_LIMIT * 3; i++) expect((await w.poll(`pr_x${i}`, null)).status).toBe(404);
+    expect(w.tray.link.pairing.blocked()).toBe(false);
+    for (let i = 0; i <= PAIR_FAILURE_LIMIT; i++) expect((await w.poll(`pr_x${i}`, `${PAIR_WAIT_COOKIE}=wrong`)).status).toBe(404);
+    expect(w.tray.link.pairing.blocked()).toBe(true);
   });
 
   it("等待凭证只给本页：不带 Cookie、只带会话 Cookie、带别的申请的凭证都问不到（404），地址里带凭证也不认", async () => {
@@ -535,10 +584,13 @@ describe("/autostart 的转发（第 6.3、10.1 节）", () => {
 });
 
 describe("托盘气泡接在控制通道上", () => {
-  it("进入 locked 只发一条'已锁定'，点它（没有会话时）去配对页；控制通道断了以后不再发", async () => {
+  it("进入 locked 过了 15 秒的宽限只发一条'已锁定'，点它（没有会话时）去配对页；控制通道断了以后不再发", async () => {
     const w = await wire();
     w.tray.noteState({ phase: "locked" });
     w.tray.noteState({ phase: "locked" });
+    w.timers.advance(LOCKED_GRACE_MS - 1);
+    expect(w.sentOf("notify")).toEqual([]);
+    w.timers.advance(1);
     const notes = w.sentOf("notify");
     expect(notes).toEqual([{ t: "notify", id: notes[0]!.id, title: "OpenDots 已锁定", body: "点这里解锁" }]);
     w.line({ t: "open", notifyId: notes[0]!.id });
@@ -549,6 +601,76 @@ describe("托盘气泡接在控制通道上", () => {
     w.tray.noteState({ phase: "open" });
     w.out.close();
     w.tray.noteState({ phase: "locked" });
+    w.timers.advance(LOCKED_GRACE_MS);
     expect(w.sentOf("notify")).toHaveLength(1);
+    expect(w.timers.pending).toBe(0);
+  });
+
+  it("服务重启、标签页一直开着：宽限里网页的事件流重连上来，就不发'已锁定'（网页自己显示）；连上又断了也算（审查 N1）", async () => {
+    const w = await wire({ gate: "locked" });
+    w.tray.noteState({ phase: "locked" });
+    w.timers.advance(3000);
+    const web = await w.request("GET", "/api/v1/events", { cookie: w.h.cookie, origin: null });
+    expect(web.status).toBe(200);
+    const reader = new SseReader(web.body!);
+    await reader.frames(1);
+    await reader.cancel();
+    expect(w.tray.link.streams.count("web")).toBe(0);
+    w.timers.advance(LOCKED_GRACE_MS);
+    expect(w.sentOf("notify")).toEqual([]);
+  });
+
+  it("外部程序（令牌）的事件流不算网页：宽限里只有它连着，到点照发'已锁定'", async () => {
+    // 关口开着（令牌的流锁定时进不来）；托盘这边按 state 的阶段算锁定
+    const w = await wire();
+    w.tray.noteState({ phase: "locked" });
+    const tok = await w.request("GET", "/api/v1/events", { origin: null, headers: { Authorization: "Bearer odt_good" } });
+    expect(tok.status).toBe(200);
+    const reader = new SseReader(tok.body!);
+    await reader.frames(1);
+    expect(w.tray.link.streams.opened("token")).toBe(1);
+    w.timers.advance(LOCKED_GRACE_MS);
+    expect(w.sentOf("notify").map((m) => m.title)).toEqual(["OpenDots 已锁定"]);
+    await reader.cancel();
+  });
+
+  it("没有网页时攒着的气泡，到点时网页连上来了：不发（审查 N3）", async () => {
+    const w = await wire();
+    const listeners = new Set<(e: never) => void>();
+    // 用读模型的通知直接驱动（和 notify.test.ts 一样的事件），这里看的是接在控制通道、事件流计数上
+    w.tray.attach({
+      bus: { subscribe: (fn) => (listeners.add(fn as never), () => void listeners.delete(fn as never)) },
+      store: w.h.store,
+      gate: () => w.st.gate,
+    });
+    const at = "2026-11-21T00:00:00.000Z";
+    const fire = (id: string) => {
+      const e = w.h.store.append({ type: "request.updated", payload: { id, status: "pending", kind: "agent_approval", title: `要执行 ${id}`, dotId: null, agentId: null, createdAt: at, updatedAt: at } } as never);
+      for (const l of [...listeners]) l(e as never);
+    };
+    fire("req_1");
+    fire("req_2");
+    fire("req_3");
+    expect(w.sentOf("notify")).toHaveLength(1);
+    const web = await w.request("GET", "/api/v1/events", { cookie: w.h.cookie, origin: null });
+    const reader = new SseReader(web.body!);
+    await reader.frames(1);
+    w.timers.advance(10_000);
+    expect(w.sentOf("notify")).toHaveLength(1);
+    await reader.cancel();
+  });
+});
+
+describe("GET /system 的 tray（第 10.1 节）", () => {
+  it("控制通道通着就是 connected（hello 之前 trayVersion 为 null）；hello 以后带托盘的版本；版本不一致、托盘没了都是 connected: false", async () => {
+    const w = await wire();
+    expect(w.tray.trayInfo()).toEqual({ connected: true, trayVersion: null });
+    w.line({ t: "hello", v: 1, trayVersion: "0.6.0", exePath: "C:\\OpenDots\\OpenDots.exe", launchedBy: "user" });
+    expect(w.tray.trayInfo()).toEqual({ connected: true, trayVersion: "0.6.0" });
+    const v = await wire();
+    v.line({ t: "hello", v: 99, trayVersion: "9.0.0", exePath: "C:\\OpenDots\\OpenDots.exe", launchedBy: "user" });
+    expect(v.tray.trayInfo()).toEqual({ connected: false, trayVersion: "9.0.0" });
+    w.out.close();
+    expect(w.tray.trayInfo()).toEqual({ connected: false, trayVersion: "0.6.0" });
   });
 });

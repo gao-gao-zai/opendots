@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 控制通道这边的测试用的手动定时器：now() 是假的时钟，advance() 按时间先后触发到点的定时器。
+// 控制通道这边的测试用的手动定时器：ms 是假的单调时钟（now()、elapsed() 读它），advance() 按时间先后触发到点的定时器；
+// wallNow() 是假的墙上时钟，平时跟着单调时钟走，jumpWall() 让它单独往前跳、往回调（单调时钟和定时器不受影响）。
 export class ManualTimers {
   ms: number;
+  /** 墙上时钟比单调时钟多出来的（jumpWall 改它）。 */
+  wallShift = 0;
   private seq = 0;
   private readonly due = new Map<number, { at: number; fn: () => void }>();
 
@@ -10,6 +13,13 @@ export class ManualTimers {
   }
 
   readonly now = (): number => this.ms;
+  readonly elapsed = (): number => this.ms;
+  readonly wallNow = (): number => this.ms + this.wallShift;
+
+  /** 墙上时钟跳 ms 毫秒（负数是往回调）。 */
+  jumpWall(ms: number): void {
+    this.wallShift += ms;
+  }
 
   readonly setTimeout = (fn: () => void, ms: number): unknown => {
     const id = ++this.seq;

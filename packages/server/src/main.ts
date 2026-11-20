@@ -240,6 +240,8 @@ async function main(): Promise<void> {
             fileLog.info("退出", { reason });
           },
         },
+        // GET /system 的 tray（m6-spec 10.1）：带 --control-stdio 时看控制通道；不带是没有托盘
+        ...(tray ? { trayInfo: tray.trayInfo } : {}),
       });
       appRef = app;
       // 同进程重启（搬家、搬家失败原地重启）：控制通道不跟着重建，换订阅、重发 state（新一轮从 starting 开始）

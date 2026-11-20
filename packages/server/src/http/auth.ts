@@ -389,6 +389,15 @@ function pairJson(body: unknown, status: 200 | 201, cookies: readonly string[] =
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+/**
+ * 浏览器标明是跨站、同站（本机别的端口、别的子域）发来的：一律拒绝，在登记申请、算失败之前就挡掉（审查 P4）。
+ * 配对页自己发的是 same-origin；没有这个头的（老浏览器、非浏览器的客户端）照旧靠 hostOriginGuard 的 Host、Origin 校验。
+ */
+function crossSiteFetch(c: Context): boolean {
+  const v = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+  return v === "cross-site" || v === "same-site";
+}
+
 function withPairHeaders(res: Response): Response {
   for (const [k, v] of Object.entries(PAIR_HEADERS)) res.headers.set(k, v);
   return res;
@@ -403,13 +412,15 @@ export interface TrayPairRouteDeps {
 /** 没开配对窗口时的说法（第 5.6 节第 4 点：窗口外的申请直接拒绝，不弹窗）。 */
 export const PAIR_NO_WINDOW_MESSAGE = "现在没有开配对窗口：在任务栏右下角的 OpenDots 图标上点右键，选'配对新的浏览器'，再点'重新申请'。";
 export const PAIR_DUPLICATE_MESSAGE = "同时来了两个配对申请，都已作废：不是你开的话，可能有程序在冒充。请在托盘里重新点'配对新的浏览器'。";
-export const PAIR_RATE_LIMITED_MESSAGE = "配对申请失败的次数太多，请过一分钟再试";
+export const PAIR_RATE_LIMITED_MESSAGE = "配对申请失败的次数太多（可能有程序在冒充），这次的配对窗口已作废：请过一分钟再从托盘重新点'配对新的浏览器'。";
+export const PAIR_CROSS_SITE_MESSAGE = "别的网站（含本机别的端口上的页面）不能发配对申请";
 export const PAIR_UNKNOWN_MESSAGE = "没有这个配对申请（或者已经用过了）";
 export const PAIR_NO_TRAY_MESSAGE = "在终端里运行时，用终端打印的配对链接（输入 p 回车生成）";
 
 /**
  * 控制模式下的核对式配对（第 5.6 节）。GET /pair（不带 code）给配对页，在 http/app.ts 里；这里是页面的脚本、样式和两条接口。
- * 都不在 /api 下、不要会话；Host、Origin 由 hostOriginGuard 照常校验（POST 要同源的 Origin）。
+ * 都不在 /api 下、不要会话；Host、Origin 由 hostOriginGuard 照常校验（POST 要同源的 Origin）；浏览器标了 Sec-Fetch-Site 是
+ * cross-site、same-site 的两条接口一律 403（不登记、不算失败）。
  * trayOf() 为 null（终端里跑，不带 --control-stdio）时一律 404，配对照旧走 GET /pair?code=（不变量 12）。
  * 响应、错误信息、日志里都不带等待凭证；6 位数字只在 POST 的响应体里给这个页面（经控制通道另给托盘）。
  */
@@ -418,9 +429,10 @@ export function registerTrayPairRoutes(app: Hono, deps: TrayPairRouteDeps, trayO
   app.get("/pair/pair.js", (c) => (trayOf() ? c.body(PAIR_PAGE_JS, 200, { "Content-Type": "text/javascript; charset=utf-8", ...PAIR_HEADERS }) : notFoundText(c)));
   app.get("/pair/pair.css", (c) => (trayOf() ? c.body(PAIR_PAGE_CSS, 200, { "Content-Type": "text/css; charset=utf-8", ...PAIR_HEADERS }) : notFoundText(c)));
 
-  app.post(PAIR_WAIT_PATH, () => {
+  app.post(PAIR_WAIT_PATH, (c) => {
     const tray = trayOf();
     if (!tray) return withPairHeaders(apiErrorResponse("not_found", PAIR_NO_TRAY_MESSAGE));
+    if (crossSiteFetch(c)) return withPairHeaders(apiErrorResponse("forbidden", PAIR_CROSS_SITE_MESSAGE));
     // 建会话要写库：maintenance 时回 503（页面过一会儿再试），不算失败、不登记申请。locked、confirm_move 照常配对
     if ((deps.gate?.() ?? "open") === "maintenance") return withPairHeaders(gateErrorResponse("maintenance"));
     const r = tray.pairing.create();
@@ -441,8 +453,10 @@ export function registerTrayPairRoutes(app: Hono, deps: TrayPairRouteDeps, trayO
   app.get(`${PAIR_WAIT_PATH}/:id`, (c) => {
     const tray = trayOf();
     if (!tray) return withPairHeaders(apiErrorResponse("not_found", PAIR_NO_TRAY_MESSAGE));
+    if (crossSiteFetch(c)) return withPairHeaders(apiErrorResponse("forbidden", PAIR_CROSS_SITE_MESSAGE));
     if ((deps.gate?.() ?? "open") === "maintenance") return withPairHeaders(gateErrorResponse("maintenance"));
     const requestId = c.req.param("id");
+    // 没带等待凭证的：当成没有这个申请，不算失败（control/pairing.ts 的 poll）；带了不对的算
     const r = tray.pairing.poll(requestId, readCookie(c.req.header("cookie"), PAIR_WAIT_COOKIE));
     if (r.kind === "unknown") return withPairHeaders(apiErrorResponse("not_found", PAIR_UNKNOWN_MESSAGE));
     if (r.kind === "status") {
