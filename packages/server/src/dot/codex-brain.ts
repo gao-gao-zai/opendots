@@ -7,11 +7,10 @@
 // - dotToolCheck（3.3）：条目探测后（rt:codex 的 runtime.updated，版本变了、结果没了）重跑一次，结果连同条目现在的状态
 //   作为 runtime.probe_result 提交（探测结果里没有它，提交会把它冲掉）；开线程、恢复之前驱动再要一次（ensureToolCheck）：
 //   存着的结果和这次的版本、模型、配置指纹都对得上就直接用，否则重跑、落库。同一个版本和模型同时只跑一个。
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { createCodexDotDriver, createDotCatalogs, findCodexUserInstructions, type DotToolCheckRequest } from "@opendots/adapter-codex";
 import { CODEX_RUNTIME_ID, type AgentRuntime, type DotToolCheck, type ProcessManager } from "@opendots/contracts";
-import { codexBaseEnv } from "../runtime/env.ts";
+import { codexBaseEnv, hostHomeDir } from "../runtime/env.ts";
 import { runCodexDotToolCheck, type CodexDotCheckOptions } from "../runtimes/codex-dot-check.ts";
 import type { BlockDeps } from "../wiring.ts";
 import { BrainCheckUnavailable, type HookedDotBrainDriver } from "./brain-hooks.ts";
@@ -198,7 +197,8 @@ export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOve
   const baseEnv = codexBaseEnv(deps.hostEnv, deps.platform);
   const codexHomeSetting = () => settings().codex.codexHome;
   // dotToolCheck 从这里复制 config.toml（只复制这一个文件）。没设置时和 Codex 一样：CODEX_HOME，再不然 ~/.codex。
-  const codexHome = () => codexHomeSetting() ?? baseEnv.CODEX_HOME ?? join(homedir(), ".codex");
+  // ~ 是平台环境里的主目录（hostEnv 的 HOME，app-server 拿到的也是它），不是 os.homedir()：场景测试给的干净主目录也照它算。
+  const codexHome = () => codexHomeSetting() ?? baseEnv.CODEX_HOME ?? join(hostHomeDir(deps.hostEnv, deps.platform), ".codex");
   const windowsSandbox = () => (deps.platform === "win32" ? (deps.store.system()?.codex.windowsSandbox?.effective ?? null) : null);
   const env = () => {
     const home = codexHomeSetting();

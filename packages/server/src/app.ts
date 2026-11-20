@@ -4,7 +4,6 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
@@ -322,6 +321,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const clock = opts.clock ?? systemClock;
   const platform = opts.platform ?? process.platform;
   const hostEnv = opts.hostEnv ?? process.env;
+  // 主目录一律从平台环境取（hostEnv 的 HOME / USERPROFILE，没有再退回 os.homedir()）：正式运行时 hostEnv 就是 process.env，结果一样；
+  // 场景测试给一个干净的主目录，拒绝读取清单、主密钥的配置目录、Codex 的 sqlite 库都按它算，不读开发机真的主目录。
+  const hostHome = hostHomeDir(hostEnv, platform);
   const randomBytes = opts.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
   // 模型接口代理的令牌（m4-spec 9.2）：只在内存里；令牌也脱敏（第 15 节第 17 条），作废了的留一些。
   const proxyTokens = new ProxyTokens({ randomBytes });
@@ -383,7 +385,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       return r ? (JSON.parse(r.value_json) as VaultState) : null;
     })();
     const storedSecrets = db.get<{ n: number }>("SELECT count(*) AS n FROM secrets")?.n ?? 0;
-    const configDir = masterKeyConfigDir({ env: hostEnv, platform, home: homedir() });
+    const configDir = masterKeyConfigDir({ env: hostEnv, platform, home: hostHome });
     nextRecovery = recoverNextFile({ keyFile: paths.masterKeyFile, dbKeyId: dbVault?.keyId ?? null, limits: kdfLimits, logger, platform });
     // 库里已有密文、主密钥文件却不见了（比如移动过数据目录，按数据目录区分的默认位置变了）：不悄悄新建一把，拒绝启动。
     assertMasterKeyPresent({ keyFile: paths.masterKeyFile, storedSecrets, configDir });
@@ -520,7 +522,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     prepareElevated: () => {
       // elevated 会把不存在的拒绝读取文件建成同名目录（docs/spikes/windows.md 4.1、D-166），先建好空文件。
       try {
-        const created = ensureFilesExist(denyReadFilesToCreate({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform }));
+        const created = ensureFilesExist(denyReadFilesToCreate({ paths, home: hostHome, codexHome: codexHome(), env: hostEnv, platform }));
         if (created.length > 0) logger.info("用 elevated 之前先建好了拒绝读取的文件", { created });
       } catch (e) {
         logger.warn("用 elevated 之前没能建好拒绝读取的文件，不用 elevated", { error: String(e) });
@@ -677,7 +679,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 拒绝读取清单加上外部程序的令牌文件目录（m5-spec 5.9，D 块的 denyReadWithClientTokens）。
   // 还在的旧数据目录（带 MOVED-TO.json）整个拒绝读取（m5-spec 10.5 第 8 点，E2）。
   const denyRead = () =>
-    denyReadWithClientTokens({ paths, home: homedir(), codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra() });
+    denyReadWithClientTokens({ paths, home: hostHome, codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra() });
 
   const supervisor = new AgentSupervisor(
     {
@@ -870,8 +872,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       }),
     localTools:
       opts.info?.localTools ??
-      // 主目录从平台环境取（hostEnv 的 HOME / USERPROFILE，没有再退回 os.homedir()）：场景测试能给一个干净的主目录。
-      createLocalToolProvider({ store, denyRead, home: hostHomeDir(hostEnv, platform), env: hostEnv, platform, masterKeyFile: paths.masterKeyFile }),
+      // 主目录从平台环境取（hostHome）：场景测试能给一个干净的主目录。
+      createLocalToolProvider({ store, denyRead, home: hostHome, env: hostEnv, platform, masterKeyFile: paths.masterKeyFile }),
     ...(opts.info?.timers ? { timers: opts.info.timers } : {}),
     ...(opts.info?.retryDelaysMs ? { retryDelaysMs: opts.info.retryDelaysMs } : {}),
     logger: { warn: (m, d) => logger.warn(`[info] ${m}`, d) },
@@ -1082,7 +1084,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 带上，网页拼命令用。路径不会变，算一次
       mcpShim: (() => {
         let info: ReturnType<typeof mcpShimInfo> | null = null;
-        return () => (info ??= mcpShimInfo({ env: hostEnv, platform, home: homedir() }));
+        return () => (info ??= mcpShimInfo({ env: hostEnv, platform, home: hostHome }));
       })(),
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
       purgeLeak: (commandId, input) =>
@@ -1094,7 +1096,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       probeProject: (root) => probeProjectDir(git, root),
       // settings.info.allowedDirs 的核对（m2-spec 4.6）。
       checkSettingsPatch: (patch) =>
-        checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: homedir(), masterKeyFile: paths.masterKeyFile, platform }),
+        checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: hostHome, masterKeyFile: paths.masterKeyFile, platform }),
       infoProbes: createInfoProbes({
         settings,
         revealSecret: (name) => vault.reveal(name),

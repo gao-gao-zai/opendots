@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DSH_BIN_RELATIVE, DSH_NPM_PACKAGE, DSH_TESTED_VERSION } from "@opendots/adapter-acp";
 import { TEST_KDF, TEST_KDF_LIMITS } from "@opendots/server";
-import { FakeResponses, responsesText, type FakeResponsesReply, type FakeResponsesRequest } from "../../src/index.ts";
+import { FakeResponses, noRealCodexBrain, responsesText, type FakeResponsesReply, type FakeResponsesRequest } from "../../src/index.ts";
 import { FAKE_PROVIDER, OFFLINE_TOML, providerToml } from "../m5-checks/codex/app-server.ts";
 import { runM5Spend, type CodexSetup, type ClaudeSetup, type M5SpendResult } from "./spend-run.ts";
 import type { SecretScrubber } from "./spend-checks.ts";
@@ -221,6 +221,8 @@ export async function runDryM5Spend(opts: M5SpendDryOptions): Promise<M5SpendRes
         },
         npm: { command: "/bin/false", args: [] },
         executor: { backoff: () => 0 },
+        // 干跑不起真的 codex 当 Dot 大脑：后台的 dotToolCheck 不跑（Codex 线程的核对另外直接开，见 spend-codex.ts）
+        dotBrains: { codex: noRealCodexBrain() },
       },
       extraChecks: (check) => {
         const r = up.log.requests;

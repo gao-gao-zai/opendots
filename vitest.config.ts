@@ -7,5 +7,7 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "packages/web/**"],
     testTimeout: 30_000,
     pool: "forks",
+    // 测试不碰真的主目录：HOME 换成临时目录，git 不读真的全局、系统配置（packages/testkit/src/test-home.ts）
+    setupFiles: ["packages/testkit/src/vitest-isolate-home.ts"],
   },
 });

@@ -203,6 +203,9 @@ export async function runDryAcceptance(opts: DryOptions): Promise<DryResult> {
   const keyFile = join(opts.root, "fake-secrets", "deepseek.key");
   mkdirSync(dirname(keyFile), { recursive: true, mode: 0o700 });
   writeFileSync(keyFile, `${fakeKey}\n`, { mode: 0o600 });
+  // 平台的主目录是临时目录：平台的 git、拒绝读取清单、Codex 的位置都按它算，不碰你真的主目录（~/.codex、~/.gitconfig）
+  const home = join(opts.root, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
   const server = await startFakeDeepSeek(fakeKey);
   const clock = new ManualClock();
   const pump = setInterval(() => clock.advance(200), 10);
@@ -256,7 +259,7 @@ export async function runDryAcceptance(opts: DryOptions): Promise<DryResult> {
       keyFile,
       searchBaseUrl: server.url,
       // 不给代理变量：干跑不联网
-      hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", LANG: "C.UTF-8" },
+      hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8" },
       totalTimeoutMs: opts.totalTimeoutMs ?? 120_000,
       idleTimeoutMs: 30_000,
       probeTimeoutMs: 20_000,

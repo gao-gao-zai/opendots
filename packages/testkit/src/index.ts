@@ -16,3 +16,4 @@ export * from "./scenario.ts";
 export * from "./scenario-info.ts";
 export * from "./scenario-memory.ts";
 export * from "./scenario-processes.ts";
+export * from "./test-home.ts";

@@ -5,6 +5,8 @@
 // 里程碑 2（m2-spec 9.1）：`dots` 选项建总 Dot 和几个专业 Dot（`chief` 是建总 Dot 的快捷方式）；tell、dotTool 可以指定 Dot；
 // advanceBy 按看门狗的步长推进时间；`sc.info` 是信息搜集的假模型、假搜索来源、本机网页和假 MCP 服务（scenario-info.ts）。
 // 里程碑 5：Codex 当 Dot 大脑那一块（dotBrains.codex）默认换成 noRealCodexBrain，后台的 dotToolCheck 不起真的 codex。
+// 平台的环境（hostEnv）给一个干净的主目录 <临时根目录>/home：平台的 git、检查用的 codex sandbox、Codex 大脑找 CODEX_HOME
+// 都按它算，不读写开发机真的 ~/.codex、~/.gitconfig、~/.config（test-home.ts；指到真主目录时 Scenario.create 直接报错）。
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -19,6 +21,7 @@ import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from
 import { ManualClock } from "./manual-clock.ts";
 import { ScenarioInfo, type ScenarioInfoOptions } from "./scenario-info.ts";
 import { reapScenarioProcesses, spawnedBy, trackScenarioProcesses, type ScenarioProcess } from "./scenario-processes.ts";
+import { homeIsolationProblems, makeTestHome, processTestHome } from "./test-home.ts";
 
 type Row<C extends Collection> = Entities[C];
 
@@ -102,24 +105,42 @@ function testLogger() {
   return { info: w("info"), warn: w("warn"), error: w("error") };
 }
 
-/** 平台自己的环境：只给最少的几个变量，测试不受开发机环境影响。 */
-function testHostEnv(): Record<string, string> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", LANG: "C.UTF-8" };
+/**
+ * 平台自己的环境：只给最少的几个变量，测试不受开发机环境影响。主目录是给的临时目录（场景用 <临时根目录>/home）：
+ * 平台的 git 读它下面的 .gitconfig，codex sandbox 用它下面的 .codex，都是空的。
+ * 给了 tmp 时带上 TMPDIR（场景用 <临时根目录>/tmp）：codex 认的临时目录不包住主目录，才会像真用时一样在 CODEX_HOME 下建辅助程序（test-home.ts）。
+ */
+export function testHostEnv(home: string, tmp?: string): Record<string, string> {
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8", ...(tmp ? { TMPDIR: tmp } : {}) };
   if (process.platform === "win32") {
-    for (const k of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"]) {
+    for (const k of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"]) {
       const v = process.env[k];
       if (v) env[k] = v;
     }
+    env.USERPROFILE = home;
+    env.APPDATA = join(home, "AppData", "Roaming");
+    env.LOCALAPPDATA = join(home, "AppData", "Local");
+    if (tmp) env.TEMP = env.TMP = tmp;
   }
   return env;
 }
 
+/** testkit 自己跑 git（建仓库、看提交）的环境：临时主目录，不读系统配置和全局配置，固定的提交身份。 */
+export function testGitEnv(): Record<string, string> {
+  return {
+    ...testHostEnv(processTestHome()),
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+  };
+}
+
+/** 跑一条 git，返回标准输出。标准错误不打到测试输出里：失败时在抛出的错误信息里（故意失败的对照不留一行 "gpg failed to sign"）。 */
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: { ...testHostEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-  }).trim();
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: testGitEnv(), stdio: ["pipe", "pipe", "pipe"] }).trim();
 }
 
 /** 建一个带一次提交的 git 仓库。 */
@@ -170,6 +191,8 @@ export class Scenario {
   dots: Record<string, string> = {};
   /** 总 Dot 的编号；没有总 Dot 时为空串。 */
   chiefDotId = "";
+  /** 平台自己的环境（createOpenDots 的 hostEnv）：默认 testHostEnv(<临时根目录>/home, <临时根目录>/tmp)，`app.hostEnv` 给了用给的。 */
+  readonly hostEnv: Readonly<Record<string, string | undefined>>;
   /** 临时目录归这个场景管：close 时删掉。重启出来的新场景接着管。 */
   ownsRoot: boolean;
   private closed = false;
@@ -186,7 +209,9 @@ export class Scenario {
     dataDir: string,
     repo: string,
     ownsRoot: boolean,
+    hostEnv: Readonly<Record<string, string | undefined>>,
   ) {
+    this.hostEnv = hostEnv;
     this.app = app;
     this.codex = codex;
     this.model = model;
@@ -212,14 +237,21 @@ export class Scenario {
     const info = opts.info instanceof ScenarioInfo ? opts.info : new ScenarioInfo(opts.info);
     // options.info 按字段合并：opts.app.info 里给的（比如 mcpTools）盖过外壳的默认，没给的照样用假模型、假来源。
     // dotBrains.codex 也按字段合并：默认不起真的 codex（noRealCodexBrain，后台的 dotToolCheck 不跑），测 Codex 大脑的场景给自己的。
-    const { info: appInfo, dotBrains: appBrains, ...appRest } = opts.app ?? {};
+    const { info: appInfo, dotBrains: appBrains, hostEnv: appHostEnv, ...appRest } = opts.app ?? {};
+    // 平台的主目录：<临时根目录>/home（重启时 root 不变，主目录也不变）。测试自己给的 hostEnv 也不许指到真的主目录。
+    const hostEnv = appHostEnv ?? testHostEnv(makeTestHome(join(root, "home")), makeTestHome(join(root, "tmp")));
+    const problems = homeIsolationProblems(hostEnv);
+    if (problems.length > 0) {
+      if (ownsRoot) rmSync(root, { recursive: true, force: true });
+      throw new ScenarioError(`场景的环境碰到了真的主目录：${problems.join("；")}`);
+    }
     let codex: FakeCodex | null = null;
     const app = createOpenDots({
       dataDir,
       // 主密钥放在数据目录外面的临时位置（D-78 第 2 点），绝不碰真的 ~/.config；重启时 root 不变，主密钥也不变。
       masterKeyFile: scenarioMasterKeyFile(root),
       port: opts.http ? 0 : null,
-      hostEnv: testHostEnv(),
+      hostEnv,
       logger: testLogger(),
       createDriver: (pm) => {
         codex = new FakeCodex({ processManager: pm, ...(opts.script ? { script: opts.script } : {}), ...opts.fakeCodex });
@@ -234,7 +266,7 @@ export class Scenario {
       ...(clock ? { clock, watchdog: { scheduler: clock } } : {}),
       ...appRest,
     });
-    const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot);
+    const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot, hostEnv);
     // 记下这个服务起的子进程（和库里崩溃前留下的），close 时收掉还活着的（模拟崩溃不结束子进程）。
     s.untrackProcesses = trackScenarioProcesses(app, s, () => s.closed || app.gateControl.phase() === "stopped");
     // 认 Dot 时先按库里每个 Dot 的 roleLine 原样比对（名字里带换行、伪造编号也认得对）；重启后换成新服务的库。

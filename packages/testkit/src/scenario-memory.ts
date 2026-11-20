@@ -14,7 +14,7 @@ import { getInitialSystemMessage, getSystemMessageText, type TranscriptContext }
 import type { CommandBodyInput, CommandOutcome, MemoryWrite } from "@opendots/contracts";
 import { envelopeItems, type EnvelopeItem } from "./envelope.ts";
 import { textOf } from "./faux-dot.ts";
-import type { Scenario } from "./scenario.ts";
+import { testGitEnv, type Scenario } from "./scenario.ts";
 
 // ---------- 记忆仓库和 git ----------
 
@@ -23,14 +23,14 @@ export function memoryRepoDir(sc: Scenario, scope: string): string {
   return scope === "profile" ? join(sc.app.paths.memoryDir, "profile") : join(sc.app.paths.memoryDir, "dots", scope);
 }
 
-/** 用系统的 git 读仓库（不读用户的全局配置）。 */
+/** 用系统的 git 读仓库（临时主目录，不读用户的全局、系统配置）。 */
 function gitIn(dir: string, args: string[], maxBuffer = 64 * 1024 * 1024): string {
   return execFileSync("git", args, {
     cwd: dir,
     encoding: "utf8",
     maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", LANG: "C.UTF-8" },
+    env: testGitEnv(),
   });
 }
 
@@ -106,7 +106,7 @@ export function gitObjectsContain(dir: string, needle: string): boolean {
     cwd: dir,
     maxBuffer: 256 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: testGitEnv(),
   });
   return all.includes(Buffer.from(needle, "utf8"));
 }
