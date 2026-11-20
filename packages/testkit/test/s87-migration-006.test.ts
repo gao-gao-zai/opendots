@@ -15,6 +15,7 @@ import { openDatabase, type Db } from "../../server/src/db/database.ts";
 import { MIGRATIONS_DIR, listMigrations, runMigrations } from "../../server/src/db/migrate.ts";
 import { PROJECTION_NAME, PROJECTION_SCHEMA_VERSION } from "../../server/src/store/projector.ts";
 import { Scenario, memoryGitLog, memoryRepoDir, repoHistoryMismatch, scenarioMasterKeyFile } from "../src/index.ts";
+import { M1_PROCESS_FILTER } from "./helpers/g3-board-patrol.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -58,7 +59,7 @@ function strip(table: string, p: Record<string, unknown>): Record<string, unknow
 }
 
 /**
- * 把数据目录里的库改成里程碑 2 的形状（只跑 001–005，投影版本 4）。读模型里一个 Dot 的名字故意改掉：
+ * 把数据目录里的库改成里程碑 2 的形状（只跑 001–005，投影版本 4；进程表只搬那时就有的主人，M1_PROCESS_FILTER）。读模型里一个 Dot 的名字故意改掉：
  * 升级后按事件重建才会改回来。
  */
 function downgradeToM2(root: string, dataDir: string, tamperedDotName: string): void {
@@ -83,7 +84,7 @@ function downgradeToM2(root: string, dataDir: string, tamperedDotName: string): 
       const m2Cols = db.all<{ name: string }>(`PRAGMA main.table_info(${t})`).map((c) => c.name);
       const m3Cols = new Set(db.all<{ name: string }>(`PRAGMA m3.table_info(${t})`).map((c) => c.name));
       const cols = m2Cols.filter((c) => m3Cols.has(c)).join(", ");
-      db.exec(`INSERT INTO main.${t} (${cols}) SELECT ${cols} FROM m3.${t}`);
+      db.exec(`INSERT INTO main.${t} (${cols}) SELECT ${cols} FROM m3.${t}${t === "processes" ? M1_PROCESS_FILTER : ""}`);
     }
     db.exec("DETACH DATABASE m3");
     for (const e of db.all<{ sequence: number; event_type: string; payload_json: string }>("SELECT sequence, event_type, payload_json FROM events")) {

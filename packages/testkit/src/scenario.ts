@@ -4,6 +4,7 @@
 // 等待一律用"等某个状态出现"或"等执行器、Dot、总线都停下来"，不 sleep、不轮询时间。
 // 里程碑 2（m2-spec 9.1）：`dots` 选项建总 Dot 和几个专业 Dot（`chief` 是建总 Dot 的快捷方式）；tell、dotTool 可以指定 Dot；
 // advanceBy 按看门狗的步长推进时间；`sc.info` 是信息搜集的假模型、假搜索来源、本机网页和假 MCP 服务（scenario-info.ts）。
+// 里程碑 5：Codex 当 Dot 大脑那一块（dotBrains.codex）默认换成 noRealCodexBrain，后台的 dotToolCheck 不起真的 codex。
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import type { Actor, CommandBodyInput, CommandOutcome, DotToolName, DriverFactor
 import type { Collection, Entities } from "@opendots/core";
 import { dotCommandIdFor } from "@opendots/core/testing";
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
-import { FakeCodex, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
+import { FakeCodex, noRealCodexBrain, type FakeCodexOptions, type TurnScript } from "./fake-codex.ts";
 import { FauxDotModel, fauxAssistantMessage, fauxToolCall, lastToolResult } from "./faux-dot.ts";
 import { ManualClock } from "./manual-clock.ts";
 import { ScenarioInfo, type ScenarioInfoOptions } from "./scenario-info.ts";
@@ -210,7 +211,8 @@ export class Scenario {
     const clock = opts.clock === "real" ? null : (opts.clock ?? new ManualClock());
     const info = opts.info instanceof ScenarioInfo ? opts.info : new ScenarioInfo(opts.info);
     // options.info 按字段合并：opts.app.info 里给的（比如 mcpTools）盖过外壳的默认，没给的照样用假模型、假来源。
-    const { info: appInfo, ...appRest } = opts.app ?? {};
+    // dotBrains.codex 也按字段合并：默认不起真的 codex（noRealCodexBrain，后台的 dotToolCheck 不跑），测 Codex 大脑的场景给自己的。
+    const { info: appInfo, dotBrains: appBrains, ...appRest } = opts.app ?? {};
     let codex: FakeCodex | null = null;
     const app = createOpenDots({
       dataDir,
@@ -227,6 +229,7 @@ export class Scenario {
       dot: { resolveModel: model.resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0], ...(clock ? { timers: clock } : {}) },
       // 信息搜集用自己的假模型（FauxInfoModel），请求不会落进 FauxDotModel 的队列（m2-spec 9.1）。
       info: { ...info.appOptions(clock), ...appInfo },
+      dotBrains: { ...appBrains, codex: { ...noRealCodexBrain(), ...appBrains?.codex } },
       executor: { backoff: () => 0, ...(clock ? { scheduler: clock } : {}) },
       ...(clock ? { clock, watchdog: { scheduler: clock } } : {}),
       ...appRest,

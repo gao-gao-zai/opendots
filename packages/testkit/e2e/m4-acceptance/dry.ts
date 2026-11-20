@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DSH_BIN_RELATIVE, DSH_NPM_PACKAGE, DSH_TESTED_VERSION } from "@opendots/adapter-acp";
 import type { OpenDotsOptions } from "@opendots/server";
+import { noRealCodexBrain } from "../../src/index.ts";
 import { DSH_ID, runM4Acceptance, type M4Result, type Scrubber } from "./run.ts";
 
 export interface M4DryOptions {
@@ -120,6 +121,8 @@ export async function runDryM4Acceptance(opts: M4DryOptions): Promise<M4DryResul
         },
         npm: { command: "/bin/false", args: [] },
         executor: { backoff: () => 0 },
+        // 干跑不起真的 codex：后台的 dotToolCheck 不跑
+        dotBrains: { codex: noRealCodexBrain() },
       },
       extraChecks: (_ctx, check) => {
         const r = up.log.requests;

@@ -346,8 +346,14 @@ function stripM2(collection: keyof typeof M2_KEYS, payload: Record<string, unkno
 }
 
 /**
+ * 里程碑 1（001 的 CHECK）只有这三种进程主人。后来加的（008 的 runtime：外部智能体的检测、Codex 的 dotToolCheck；
+ * 009 的 dot）M1 的库里不可能有，降级时不搬（照搬会撞上 M1 的 CHECK）。里程碑 2（001～005）也一样。
+ */
+export const M1_PROCESS_FILTER = " WHERE owner_kind IN ('agent','check_run','workspace')";
+
+/**
  * 把一个停下来的数据目录里的库降成里程碑 1 的形状（场景 61）：新建一个只跑 001、002 的库，
- * 把 M1 就有的表按 M1 的列原样搬过去；事件和读模型的 payload 去掉第 2 节加的字段，会话换成 M1 的工具集；
+ * 把 M1 就有的表按 M1 的列原样搬过去（进程表只搬 M1 就有的主人，M1_PROCESS_FILTER）；事件和读模型的 payload 去掉第 2 节加的字段，会话换成 M1 的工具集；
  * 设置去掉第 2 个里程碑加的几组，批次原文去掉状态更新；投影版本记成 1。
  * 读模型里 Dot 的名字改成 tamperedDotName（事件里不改），升级后按事件重建就会改回来。
  */
@@ -375,7 +381,7 @@ export function downgradeToM1(root: string, dataDir: string, opts: { tamperedDot
       const m1Cols = db.all<{ name: string }>(`PRAGMA main.table_info(${t})`).map((c) => c.name);
       const m2Cols = new Set(db.all<{ name: string }>(`PRAGMA m2.table_info(${t})`).map((c) => c.name));
       const cols = m1Cols.filter((c) => m2Cols.has(c)).join(", ");
-      db.exec(`INSERT INTO main.${t} (${cols}) SELECT ${cols} FROM m2.${t}`);
+      db.exec(`INSERT INTO main.${t} (${cols}) SELECT ${cols} FROM m2.${t}${t === "processes" ? M1_PROCESS_FILTER : ""}`);
     }
     db.exec("DETACH DATABASE m2");
 

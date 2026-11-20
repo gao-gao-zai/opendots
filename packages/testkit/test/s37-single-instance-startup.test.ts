@@ -23,7 +23,7 @@ import {
   type PlatformProcessManager,
   type ProcessManagerDeps,
 } from "@opendots/server";
-import { FakeCodex, Scenario, fauxAssistantMessage, fauxToolCall, lastToolResult } from "../src/index.ts";
+import { FakeCodex, Scenario, fauxAssistantMessage, fauxToolCall, lastToolResult, noRealCodexBrain } from "../src/index.ts";
 
 let s: Scenario | null = null;
 const apps: OpenDots[] = [];
@@ -98,6 +98,8 @@ function bareApp(dataDir: string, extra: Partial<OpenDotsOptions> = {}): OpenDot
     hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dirname(dataDir), LANG: "C.UTF-8" },
     logger: QUIET,
     createDriver: (pm) => new FakeCodex({ processManager: pm }),
+    // 和场景外壳一样：后台的 dotToolCheck 不起真的 codex
+    dotBrains: { codex: noRealCodexBrain() },
     watchdog: false,
     ...extra,
   });

@@ -19,6 +19,7 @@ import {
   fauxToolCall,
   lastBatchIndex,
   messageText,
+  noRealCodexBrain,
   prefixMismatch,
   type DotFallback,
   type EnvelopeItem,
@@ -258,6 +259,8 @@ export async function runDryM3Acceptance(opts: M3DryOptions): Promise<M3DryResul
       dot: { resolveModel, streamSimple: model.streamSimple, retryDelaysMs: [0, 0, 0] },
       info: { resolveModel: async () => noInfo(), streamSimple: () => noInfo(), retryDelaysMs: [0, 0, 0] },
       executor: { backoff: () => 0 },
+      // 干跑不起真的 codex：后台的 dotToolCheck 不跑
+      dotBrains: { codex: noRealCodexBrain() },
     },
     onReady: (c) => scriptDots(model, c),
     extraChecks: (c, check) => {

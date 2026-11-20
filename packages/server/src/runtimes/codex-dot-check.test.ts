@@ -484,4 +484,35 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     expect(r.ok).toBe(false);
     expect(rec.spawns).toHaveLength(0);
   });
+
+  it("中止时进程还在起（进程管理器还没回来）：起好以后照样结束，不留没人管的 app-server", async () => {
+    const { pm, rec } = fakeProcesses();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calledSpawn!: () => void;
+    const spawnCalled = new Promise<void>((r) => (calledSpawn = r));
+    let late: Promise<ManagedChild> | null = null;
+    // 第一个 app-server 等放行才交回来（像 systemd 建 scope 那样慢）；假进程当场建好（那时临时 CODEX_HOME 还在）
+    const slow: ProcessManager = {
+      spawn: (spec) => {
+        const started = pm.spawn(spec);
+        late = gate.then(() => started);
+        calledSpawn();
+        return late;
+      },
+      terminate: (id, reason) => pm.terminate(id, reason),
+    };
+    const ac = new AbortController();
+    const p = runCodexDotToolCheck(options(slow, { signal: ac.signal, timeoutMs: 60_000 }));
+    await spawnCalled;
+    ac.abort();
+    const r = await p;
+    expect(r).toMatchObject({ ok: false, failure: "not_run" });
+    expect(r.message).toContain("中止");
+    // 核对已经结束了，进程这时才起好
+    release();
+    const child = await late!;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rec.terminated).toContainEqual({ processId: child.processId, reason: "check_timeout" });
+  });
 });
