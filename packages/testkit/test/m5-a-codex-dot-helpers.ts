@@ -51,11 +51,32 @@ export async function codexDotScenario(o: { fake?: FakeCodexAppServer; scenario?
   }
 }
 
-/** 崩溃（或正常）重启 OpenDots：同一个假 app-server、同一个时钟接着用（线程在假 app-server 上，跨重启都在）。 */
+/**
+ * 崩溃（或正常）重启 OpenDots：同一个假 app-server、同一个时钟接着用（线程在假 app-server 上，跨重启都在）。
+ * 和 codexDotScenario 开头一样，等这次启动的 rt:codex 探测落库、dotToolCheck 又记回来再返回：启动时的探测把条目状态整份换掉
+ * （没有 dotToolCheck），平台在后台重跑核对再记回来（m5-spec 3.3）。这次重跑不在 settle 等的那几样里（不是动作、不是 Agent、
+ * 不是 Dot 的一轮），中间有文件读写，settle 可能在它记回来之前就停了；这时改 Codex 大脑的 dot.update 会被拒绝
+ * （"还没有核对过自带工具"）。
+ */
 export async function restartCodexDot(m: CodexDotScenario, crash: boolean): Promise<CodexDotScenario> {
+  const since = m.sc.app.store.lastSequence();
   const sc = await m.sc.restart({ crash, app: { dotBrains: codexDotBrains(m.fake, m.clock) } });
   m.fake.tracker = sc.codex;
+  try {
+    await sc.waitFor("重启后 rt:codex 探测完、dotToolCheck 记回来", () => codexProbedSince(sc, since));
+  } catch (e) {
+    await sc.close().catch(() => {});
+    throw e;
+  }
   return { ...m, sc };
+}
+
+/** since 之后 rt:codex 有过探测结果（runtime.updated），而且现在的 dotToolCheck 是现在这个版本的、通过。 */
+function codexProbedSince(sc: Scenario, since: number): boolean {
+  const probed = sc.events("runtime.updated").some((e) => e.sequence > since && (e.payload as { id?: string }).id === CODEX_RUNTIME_ID);
+  if (!probed) return false;
+  const st = sc.app.store.get("agentRuntimes", CODEX_RUNTIME_ID)?.status;
+  return !!st?.dotToolCheck?.ok && st.dotToolCheck.version === st.version;
 }
 
 /** 连假 app-server 的脚本、请求处理一起等系统停下来（来回等到事件序号不再变）。 */
