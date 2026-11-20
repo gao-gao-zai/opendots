@@ -44,7 +44,15 @@ export type FakeResponsesReplyItem =
   | { type: "raw"; item: Record<string, unknown> };
 
 export type FakeResponsesReply =
-  | { kind: "ok"; items: FakeResponsesReplyItem[]; usage?: Partial<FakeResponsesUsage>; /** 发 response.created 之后、条目之前等多久。 */ delayMs?: number }
+  | {
+      kind: "ok";
+      items: FakeResponsesReplyItem[];
+      usage?: Partial<FakeResponsesUsage>;
+      /** 发 response.created 之后、条目之前等多久。 */
+      delayMs?: number;
+      /** 额外的响应头（比如 Codex 读额度用的 x-codex-primary-used-percent）。 */
+      headers?: Record<string, string>;
+    }
   | { kind: "http_error"; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: "failed"; code: string; message: string }
   /** 只发 response.created，然后不再发（直到连接被关）。 */
@@ -223,7 +231,7 @@ export class FakeResponses {
       return;
     }
     const id = `resp_${++this.respSeq}`;
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", ...(reply.kind === "ok" ? (reply.headers ?? {}) : {}) });
     this.open.add(res);
     res.on("close", () => this.open.delete(res));
     const send = (type: string, data: Record<string, unknown>) => {
