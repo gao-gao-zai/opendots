@@ -17,10 +17,12 @@ import {
   must,
   noteAgentUpdate,
   notify,
+  oneLine,
   releaseLiveRequests,
   setAgent,
   skippedNoSandbox,
 } from "./helpers.ts";
+import { PLATFORM_PAUSE_FOLLOWUP_SKIPPED, platformPaused } from "./platform.ts";
 
 /**
  * 追问汇报（4.8）。不预设有 Dot（m2-spec 6.3）：你直接建的 Agent 也会收到，交接前后写法一致。
@@ -357,6 +359,12 @@ export function advanceFinishing(d: Draft, agentId: string): void {
           break;
         }
         const hasQueued = a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0;
+        if (!f.followupAsked && !f.followupSkippedReason && !hasQueued && a.sessionLoaded && platformPaused(d)) {
+          // 全局暂停期间不追问（m6-spec 4.7 第 5 点：平台不开新的一轮）：不管这一轮是暂停前开的、平台的打断没成功照常结束的，
+          // 还是你在暂停期间让它开的。Dot 收到"没有汇报"，原因写明。
+          save({ step: 5, followupSkippedReason: PLATFORM_PAUSE_FOLLOWUP_SKIPPED });
+          break;
+        }
         if (!f.followupAsked && !f.followupSkippedReason && !hasQueued && a.sessionLoaded) {
           const followup = a.capabilities.reports.supportsMcp ? FOLLOWUP_TEXT : NO_MCP_FOLLOWUP_TEXT;
           const ft = newTurn(d, a, "followup", followup);
@@ -443,9 +451,11 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
   const notes: string[] = [];
   if (turn.checkpointError) notes.push(`检查点提交失败，改动还在工作目录里：${turn.checkpointError}`);
   const report = turn.report;
+  // 全局暂停打断的（m6-spec 4.7 第 2 点）：说明是平台暂停了所有工作，不写"你中断了"；继续以后不自动续跑（口径同重启对账的平台说明）。
+  const byPlatform = f.endKind === "interrupt" && turn.interruptedBy === "platform";
   const kindNote: Record<TurnEndKind, string> = {
     normal: "",
-    interrupt: "这一轮被中断，没有跑检查。",
+    interrupt: byPlatform ? "平台暂停了所有工作，这一轮被打断，没有跑检查。继续以后不会自动续跑，要不要续跑由你决定。" : "这一轮被中断，没有跑检查。",
     usage_limit: "这一轮因为额度受限而失败，没有跑检查。",
     failure: "这一轮失败了，没有跑检查。",
   };
@@ -504,6 +514,20 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
   if (f.endKind === "failure") {
     const last = turn.lastAgentMessage ? `\nAgent 最后一条消息：\n${clip(turn.lastAgentMessage, 4000)}` : "";
     deliverToAgentDot(d, a, "agent_error", "platform", `这一轮失败：${f.failureMessage ?? turn.failure?.message ?? "原因未知"}${last}`, { turn: turn.id });
+  }
+  if (byPlatform && !report) {
+    // 被全局暂停打断、没交汇报（Codex、dsh 被打断时多半交不了）：不投的话 Dot 继续以后什么都收不到，这些 Agent 就一直闲着。
+    // Dot 暂停着，这条排着（pending），继续以后 dot.wake 时拼进一批。
+    const last = turn.lastAgentMessage ? `\nAgent 最后一条消息：\n${clip(turn.lastAgentMessage, 4000)}` : "";
+    deliverToAgentDot(
+      d,
+      a,
+      "agent_no_report",
+      "platform",
+      `平台暂停了所有工作，打断了 Agent「${oneLine(a.title, 120)}」（${a.id}）这一轮，没有交回汇报，工作区里的改动都在。` +
+        `继续以后不会自动续跑，要不要续跑由你决定：${a.dotId ? "用 agent_send 发消息" : "给它发一条消息"}，平台会先恢复会话再开新一轮。${notes.length ? `\n${notes.join("\n")}` : ""}${last}`,
+      { turn: turn.id },
+    );
   }
 }
 

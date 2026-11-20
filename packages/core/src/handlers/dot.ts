@@ -400,7 +400,18 @@ export const dotHandlers: H = {
       budgetOnPause(d, dot, p);
       return;
     }
-    if (dot.status === "paused") {
+    // 全局暂停着（原因 platform）又来了更强的自动暂停（自带工具、失控保护、额度用完、日花费保护）：记上它、照常发通知，
+    // 往下走没暂停时的那条路，platform.resume 就不会把它一起恢复（m6-spec 4.7）。
+    // 你暂停的（pauseReason user）不在这里：再来自动暂停照旧不覆盖原因、不通知（M5 的规则，这次不改），继续要你点。
+    const overPlatform = dot.status === "paused" && dot.pauseReason === "platform" && p.reason !== "user" && p.reason !== "platform";
+    if (dot.status === "paused" && !overPlatform) {
+      // 你在全局暂停着的 Dot 上再点暂停：改成你暂停的，继续时不再一起恢复（m6-spec 4.7）。
+      // 总 Dot 没收到过"暂停了"的（只因全局暂停而暂停）按你手动暂停告诉它（held，不唤醒）；之前收到过异常说明的不再投。
+      if (p.reason === "user" && dot.pauseReason === "platform") {
+        noteDotHealthChange(d, dot.platformHeldFrom ? dot : { ...dot, status: "idle" }, setDot(d, dot.id, { pauseReason: "user", platformHeldFrom: null }));
+        d.result = { dotId: dot.id, status: "paused" };
+        return;
+      }
       // 你手动暂停一个因花费上限暂停的 Dot：改成你暂停的，不再随周期翻过自动恢复（m5-spec 6.6；审查 C-MONEY-2）。
       if (cmd.actor === "user" && p.reason === "user" && dot.pausedPeriod !== null) {
         setDot(d, dot.id, { pauseReason: "user", pausedPeriod: null });
@@ -419,7 +430,10 @@ export const dotHandlers: H = {
     }
     // 额度用完（m5-spec 2.14）：记下到点自动恢复的时间，平台的定时器到点提交 dot.limit_resume_due。
     const pausedUntil = p.reason === "account_limit" ? (p.resumesAt ?? null) : null;
-    noteDotHealthChange(d, dot, setDot(d, p.dotId, { status: "paused", pauseReason: p.reason, pausedUntil }));
+    const paused = setDot(d, p.dotId, { status: "paused", pauseReason: p.reason, pausedUntil, ...(overPlatform ? { platformHeldFrom: null } : {}) });
+    // 盖过全局暂停的：总 Dot 没收到过"暂停了"的（全局暂停不告诉它），按从正常进入异常告诉它，继续以后它知道这个 Dot 还停着；
+    // 暂停期间被接管的（platformHeldFrom，之前收到过异常说明）不再投。
+    noteDotHealthChange(d, overPlatform && !dot.platformHeldFrom ? { ...dot, status: "idle" } : dot, paused);
     if (p.reason === "builtin_tool") {
       // 自带工具被调用了（m5-spec 2.9）：说明自带工具没关干净，单独一种通知。
       const brain = dot.brain.kind === "codex" ? "Codex" : dot.brain.kind === "claude" ? "Claude" : "大脑";
@@ -478,7 +492,7 @@ export const dotHandlers: H = {
       return;
     }
     // 全局暂停期间到点（m6-spec 4.7）：不恢复，改成因 platform 暂停，等 platform.resume 一起恢复。
-    if (holdAutoResumeForPlatformPause(d, resumed)) {
+    if (holdAutoResumeForPlatformPause(d, resumed, "account_limit")) {
       d.result = { dotId: dot.id, status: "paused" };
       return;
     }
@@ -497,7 +511,9 @@ export const dotHandlers: H = {
       return;
     }
     if (dot.status !== "paused") reject("invalid_state", "Dot 没有暂停");
-    noteDotHealthChange(d, dot, setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null }));
+    const resumed = setDot(d, dot.id, { status: "idle", pauseReason: null, pausedUntil: null, platformHeldFrom: null });
+    // 全局暂停期间你单独继续一个只因全局暂停而暂停的 Dot：总 Dot 没收到过"暂停了"，也不发"恢复了"（同 platform.resume）。
+    if (dot.pauseReason !== "platform" || dot.platformHeldFrom) noteDotHealthChange(d, dot, resumed);
     d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     resumeStalledCompaction(d, dot.id);
     d.result = { dotId: dot.id, status: "idle" };
@@ -552,21 +568,26 @@ export const dotHandlers: H = {
       ...newSessionBrainFields(),
       brain: dot.brain,
     });
-    // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。
-    const keepPaused = dot.status === "paused" && dot.pauseReason === "user";
+    // 任何状态都回到 idle；你暂停的，新会话里仍是 paused（2.3）。全局暂停的（platform）也一样：原因不变、不唤醒，继续时一起恢复，
+    // 暂停期间你点"新开会话"的也是（m6-spec 4.7；你想让它跑可以单独继续它）。
+    const keepPaused = dot.status === "paused" && (dot.pauseReason === "user" || dot.pauseReason === "platform");
+    // 全局暂停期间做完、本来要回到 idle 的（出错、上下文满了、别的原因暂停的）：改成因 platform 暂停，继续时一起恢复。
+    // 你单独继续的（idle、running）照常回到 idle。
+    const heldFrom = keepPaused || dot.status === "idle" || dot.status === "running" ? null : dot.status === "paused" ? dot.pauseReason : dot.status;
     const rotated = setDot(d, dot.id, {
       currentSessionId: sid,
       rotating: false,
       status: keepPaused ? "paused" : "idle",
-      pauseReason: keepPaused ? "user" : null,
+      pauseReason: keepPaused ? dot.pauseReason : null,
       errorMessage: null,
       // 外部大脑（m5-spec 2.1）：换大脑后留着的旧 API 模型到这里清掉。
       ...(dot.brain.kind !== "api" && dot.model !== null ? { model: null } : {}),
     });
-    noteDotHealthChange(d, dot, rotated);
+    const held = heldFrom !== null && holdAutoResumeForPlatformPause(d, rotated, heldFrom);
+    noteDotHealthChange(d, dot, held ? d.get("dots", dot.id)! : rotated);
     // 新系统提示词里已经是 profileRev 那一版档案：不大于它的档案投递作废（m3-spec 6.3、8.2）。
     dropStaleProfileDeliveries(d, dot.id, p.newSession.profileRev);
-    d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
+    if (!held && !(keepPaused && dot.pauseReason === "platform")) d.effect({ type: "dot.wake", payload: { dotId: dot.id } });
     d.result = { dotId: dot.id, sessionId: sid };
   },
 
