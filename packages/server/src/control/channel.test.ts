@@ -172,6 +172,60 @@ describe("ControlChannel：读和分发", () => {
     expect(() => ch.start(new PassThrough())).toThrow();
   });
 
+  it('按 "\\n" 切行：JSON 字符串里不转义的 U+2028、U+2029 整行照常解码（readline 会把它们当行尾切开）', async () => {
+    const { ch, log } = setup();
+    const got: unknown[] = [];
+    ch.on("pause", (m) => {
+      got.push(m);
+    });
+    const input = new PassThrough();
+    ch.start(input);
+    const exePath = "C:\\Users\\张三\\新\u2028文件夹\u2029乙\\OpenDots.exe";
+    const hello = JSON.stringify({ t: "hello", v: 1, trayVersion: "0.1.0", exePath, launchedBy: "user" });
+    // JSON.stringify 不转义这两个字符：线上就是原样的
+    expect(hello).toContain("\u2028");
+    expect(hello).toContain("\u2029");
+    input.write(`${hello}\n{"t":"pause"}\n`);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(log.lines).toEqual([expect.objectContaining({ level: "info", msg: "托盘连上了" })]);
+    expect(ch.trayHello()?.exePath).toBe(exePath);
+    expect(got).toEqual([{ t: "pause" }]);
+  });
+
+  it("多字节字符被分到两块里：按字节切、整行再解码，不切坏字符", async () => {
+    const { ch, log } = setup();
+    const input = new PassThrough();
+    ch.start(input);
+    const exePath = "D:\\程序\\OpenDots.exe";
+    const bytes = Buffer.from(`${JSON.stringify({ t: "hello", v: 1, trayVersion: "0.1.0", exePath, launchedBy: "autostart" })}\r\n`, "utf8");
+    const cut = bytes.indexOf(Buffer.from("程", "utf8")) + 1;
+    input.write(bytes.subarray(0, cut));
+    input.write(bytes.subarray(cut));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(log.lines.filter((l) => l.level !== "info")).toEqual([]);
+    expect(ch.trayHello()).toMatchObject({ exePath, launchedBy: "autostart" });
+  });
+
+  it('1 MB 不带换行，再来 "\\n"：只记一条 too_long，不无限攒；之后的消息照常处理', async () => {
+    const { ch, log } = setup();
+    const got: string[] = [];
+    ch.on("pause", () => {
+      got.push("pause");
+    });
+    const input = new PassThrough();
+    ch.start(input);
+    const piece = Buffer.alloc(16 * 1024, 0x61);
+    for (let i = 0; i < 64; i++) input.write(piece);
+    input.write("\n");
+    input.write('{"t":"pause"}\n');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(log.lines).toHaveLength(1);
+    expect(log.lines[0]).toMatchObject({ level: "warn", extra: { reason: "too_long" } });
+    expect(got).toEqual(["pause"]);
+    // 攒的字节在上限那里就丢了，没有留下 1 MB
+    expect((ch as unknown as { pendingBytes: number }).pendingBytes).toBe(0);
+  });
+
   it("stdin 出错（PassThrough.destroy(err)）：onEnd 拿到 stdin_error，只调一次，没有没接住的异常", async () => {
     const { ch, log } = setup();
     const ends: string[] = [];
