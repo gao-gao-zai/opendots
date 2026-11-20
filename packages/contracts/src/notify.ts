@@ -41,6 +41,7 @@ export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCateg
   cost_untracked: "budget",
   price_unknown: "budget",
   vault_unlock_failures: "vault",
+  // install_moved（换了安装位置，m6-spec 4.9 第 2 点）没有分类：只进收件箱，不弹（B 块定的）。
 };
 
 /** 要弹的东西是从哪来的：网页按它查缓存（"已经知道的"不弹），服务按它查读模型。 */
@@ -143,6 +144,8 @@ export const NOTIFY_TEXT = {
     workspace_repair_failed: "工作区修复失败",
     runtime_reinstall_needed: "外部智能体要重新安装",
     cost_untracked: "花费没有计量",
+    // 里程碑 6（m6-spec 4.9 第 2 点）
+    install_moved: "安装位置变了",
   } satisfies Record<NotificationKind, string>,
   turnStatus: {
     running: "进行中",
