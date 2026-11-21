@@ -145,13 +145,16 @@ describe("THIRD_PARTY_NOTICES.txt（9.1）", () => {
   const commit = "c".repeat(40);
   const pkg = (name: string, version: string) => ({ name, version, dir: `/r/node_modules/${name}`, artifacts: ["server.mjs"], license: "MIT" });
   const NODE_LICENSE = "Node.js is licensed for use as follows:\n\nCopyright Node.js contributors.\n";
-  const render = (o: { inno?: string | null; missing?: boolean; packages?: ReturnType<typeof pkg>[] } = {}) =>
+  const render = (o: { inno?: string | null; missing?: boolean; webMissing?: boolean; packages?: ReturnType<typeof pkg>[] } = {}) =>
     renderNotices({
       version: "0.1.0",
       commit,
       nodeVersion: "26.13.1",
       packages: (o.packages ?? [pkg("hono", "4.9.0"), pkg("@scope/x", "1.0.0")]).map((p, i) => ({ pkg: p, from: o.missing && i === 1 ? "missing" : "package", files: [{ name: "LICENSE", text: "MIT License" }] })),
-      web: [{ name: "react", version: "19.0.0", identifier: "MIT", text: "MIT" }],
+      web: [
+        { name: "react", version: "19.0.0", identifier: "MIT", from: "vite", file: null, text: "MIT" },
+        ...(o.webMissing ? [{ name: "tiny", version: "1.0.0", from: "missing" as const, file: null, text: null }] : []),
+      ],
       adaptedNotices: "# 改编的代码\n",
       nodeLicense: NODE_LICENSE,
       innoLicense: o.inno ?? null,
@@ -196,6 +199,8 @@ describe("THIRD_PARTY_NOTICES.txt（9.1）", () => {
   });
   it("缺原文、Node 的 LICENSE 和包里的不一样、commit 不对：报出来", () => {
     expect(checkNotices(render({ missing: true }), want()).join("\n")).toMatch(/缺许可证原文/);
+    // 网页依赖缺原文（vite 没给、scripts/package/licenses/ 里也没有）用同一个标记，一样查得出来
+    expect(checkNotices(render({ webMissing: true }), want()).join("\n")).toMatch(/缺许可证原文/);
     expect(checkNotices(render(), want({ nodeLicense: "别的 LICENSE\n" })).join("\n")).toMatch(/没有附 node\\LICENSE 的全文/);
     expect(checkNotices(render(), want({ commit: "d".repeat(40) })).join("\n")).toMatch(/第一行不是/);
     expect(checkNotices(render(), want({ nodeLicense: "" })).join("\n")).toMatch(/没有附/);

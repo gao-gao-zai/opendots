@@ -15,7 +15,7 @@
 //   --tray-dir <目录>       托盘目录（默认 native/windows/tray，D 块写）：用它的 build.sh 编 OpenDots.exe；没有 build.sh 就跳过
 //   --iss <文件>            Inno 脚本（默认 scripts/package/windows/opendots.iss，F 块写；没有就跳过安装程序）
 //   --toolchain-env <文件>  mono、wine 的环境（默认 /opt/opendots-build/scripts/env.sh，也可用 OPENDOTS_TOOLCHAIN_ENV）
-//   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认 env.sh 里的；Inno 7 要装在它的 C:\Inno7）
+//   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认 env.sh 里的，也可用 OPENDOTS_WINEPREFIX；Inno 7 要装在它的 C:\Inno7）
 //   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt）
 //   --prebuilt-exe <目录>   不用 mcs、build.sh 编，直接取这个目录里的 odjob.exe、OpenDots.exe、OpenDots.ico
 //                          （build-windows.ps1 用；PE 检查照做）
@@ -47,7 +47,8 @@ import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
 import { defaultToolchainEnv, run } from "./lib/exec.ts";
 import { runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
-import { collectPackageLicenses, renderNotices, renderSourceInfo, type PackageLicense, type WebLicense } from "./lib/licenses.ts";
+import { linuxLauncher } from "./lib/launcher.ts";
+import { collectPackageLicenses, renderNotices, renderSourceInfo, resolveWebLicenses, type PackageLicense, type WebNotice } from "./lib/licenses.ts";
 import { bundledPackages, readManifest, type BundleManifest, type BundledPackage } from "./lib/manifest.ts";
 import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
 import { checkAssemblyRefs, checkPe, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./lib/pe.ts";
@@ -203,7 +204,7 @@ interface BuildContext {
   packages: BundledPackage[];
   findings: Finding[];
   webDir: string;
-  webLicenses: WebLicense[];
+  webLicenses: WebNotice[];
   licenses: PackageLicense[];
   sourceArchive: string;
 }
@@ -279,8 +280,8 @@ async function main(argv: string[]): Promise<number> {
   step("4 网页");
   const webDir = join(STAGE, "web");
   await cleanStage(webDir);
-  const webLicenses = await buildWeb(REPO, webDir);
-  log(`  网页依赖 ${webLicenses.length} 个：${webLicenses.map((w) => `${w.name}@${w.version}`).join("、")}`);
+  const webFromVite = await buildWeb(REPO, webDir);
+  log(`  网页依赖 ${webFromVite.length} 个：${webFromVite.map((w) => `${w.name}@${w.version}`).join("、")}`);
 
   // ---- 6 许可证原文（先查，缺了早停） ----
   step("6 许可证");
@@ -289,6 +290,13 @@ async function main(argv: string[]): Promise<number> {
   log(`  包自带 ${licenses.filter((l) => l.from === "package").length} 个，scripts/package/licenses/ 补的 ${licenses.filter((l) => l.from === "override").length} 个，缺 ${missing.length} 个`);
   if (missing.length > 0) {
     problem(opts, `缺许可证原文的包：${missing.map((l) => `${l.pkg.name}@${l.pkg.version}`).join("、")}（放进 scripts/package/licenses/<包名>@<版本>.txt）`);
+  }
+  // 网页依赖：vite 只认 license、licence、copying 开头的文件，它没给出原文的同样从 scripts/package/licenses/ 取
+  const webLicenses = resolveWebLicenses(webFromVite, join(PKG_DIR, "licenses"));
+  const webMissing = webLicenses.filter((w) => w.from === "missing");
+  log(`  网页依赖 vite 给了原文的 ${webLicenses.filter((w) => w.from === "vite").length} 个，scripts/package/licenses/ 补的 ${webLicenses.filter((w) => w.from === "override").length} 个，缺 ${webMissing.length} 个`);
+  if (webMissing.length > 0) {
+    problem(opts, `缺许可证原文的网页依赖：${webMissing.map((w) => `${w.name}@${w.version}`).join("、")}（vite 没给出原文；放进 scripts/package/licenses/<包名>@<版本>.txt）`);
   }
 
   // 对应源码包（9.3）：git archive HEAD
@@ -414,7 +422,7 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
   } else {
     // 启动脚本（2.3）
     const launcher = join(root, "opendots");
-    await writeFile(launcher, `#!/bin/sh\n# OpenDots ${version}：用附带的 Node 跑后台服务。参数原样交给服务。\nexec "$(dirname "$0")/node/bin/node" "$(dirname "$0")/app/server.mjs" "$@"\n`);
+    await writeFile(launcher, linuxLauncher(version));
     await chmod(launcher, 0o755);
   }
 

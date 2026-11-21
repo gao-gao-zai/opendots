@@ -7,7 +7,8 @@
 // 给了 --probe 时，C、E、F、I 场景在弹窗出来以后用 FocusProbe（tests/FocusProbe.cs）在 wine 里读初始焦点在哪个按钮上（审查 S2）。
 // D2 加的：L 真的注册表（scratch 前缀里 query → enable → query → disable → reenable 出错 → repoint，再造一个被任务管理器关掉的值，
 // 换另一份 OpenDots 走 reenable → enable → disable；别的值、别的键当哨兵），M first-run.json 和 tray-hint-shown，N 气泡的截图，O 起服务前补上注册表里新加的 Path（L 的第三轮看本地不在的 targetExists）。
-// 后加的：P --quit --only-self（另一个目录拷出来的 exe 不让托盘退、退出码 3，同一个 exe 让它退），Q --after-cancel（不开浏览器、不弹气泡、不记标记）。
+// 后加的：P --quit --only-self（另一个目录拷出来的 exe 不让托盘退、退出码 3，同一个 exe 让它退），Q --after-cancel（不开浏览器、不弹气泡、不记标记），
+// R 提权托盘的 Quit 事件打不开（tests/EventSquat.cs 建一个拒绝所有人的事件冒充）：--only-self 报 4，不带报 1（审查 proc-windows-2）。
 // 注册表的准备、核对用 wine 自带的 reg.exe（只在这个 scratch 前缀里）；托盘自己只用 .NET 的注册表类。
 // 环境：WINEPREFIX、WINEARCH 由调用的人设好；DISPLAY 由这里按 --display 设。只结束自己起的进程（Xvfb、wine），最后 wineserver -k。
 // 只用 C# 5 语法。
@@ -19,7 +20,7 @@ using System.Text;
 using System.Threading;
 
 static class SmokeWine {
-  static string trayExe, fakeExe, probeExe, runDir, display, prefix, trayLogPath;
+  static string trayExe, fakeExe, probeExe, squatExe, runDir, display, prefix, trayLogPath;
   static readonly List<string> results = new List<string>();
   static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
   static int bad;
@@ -33,6 +34,7 @@ static class SmokeWine {
         case "--tray": trayExe = Path.GetFullPath(argv[i + 1]); break;
         case "--fake": fakeExe = Path.GetFullPath(argv[i + 1]); break;
         case "--probe": probeExe = Path.GetFullPath(argv[i + 1]); break;
+        case "--squat": squatExe = Path.GetFullPath(argv[i + 1]); break;
         case "--run": runDir = Path.GetFullPath(argv[i + 1]); break;
         case "--display": display = argv[i + 1]; break;
         case "--only": only = new HashSet<string>(argv[i + 1].Split(',')); break;
@@ -78,6 +80,7 @@ static class SmokeWine {
       Scenario(only, "O-PATH", ScenarioPathRefresh);
       Scenario(only, "P-只退自己", ScenarioOnlySelf);
       Scenario(only, "Q-after-cancel", ScenarioAfterCancel);
+      Scenario(only, "R-提权托盘的quit", ScenarioElevatedQuit);
     } catch (Exception e) {
       bad++;
       Say("驱动出错：" + e);
@@ -160,6 +163,13 @@ static class SmokeWine {
     if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch (Exception) { } throw new Exception("wine " + string.Join(" ", args) + " 超时"); }
     p.WaitForExit();
     stdout = text;
+    return p.ExitCode;
+  }
+
+  /// <summary>跑 wine 的命令，只等进程退出（不等 stdout、stderr 读到结束）。</summary>
+  static int RunWineExitOnly(string[] args, int timeoutMs) {
+    Process p = StartWine(args);
+    if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch (Exception) { } throw new Exception("wine " + string.Join(" ", args) + " 超时"); }
     return p.ExitCode;
   }
 
@@ -781,5 +791,41 @@ static class SmokeWine {
     Check(i.TrayLog().Contains("launchedBy install（--after-cancel：安装取消了，重新拉起）"), "tray.log 记了是 --after-cancel");
     Check(Quit(i, 30, 60000) == 0, "--quit");
     Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
+  }
+
+  // 审查 proc-windows-2：托盘以管理员身份跑时，普通权限的 --quit 打不开它的 Quit 事件。EventSquat 建一个拒绝所有人的同名事件冒充它（没有真的托盘）。
+  // 带 --only-self 认不出是哪一份：4，不发；不带照旧：1
+  static void ScenarioElevatedQuit(string name) {
+    if (squatExe == null) throw new Exception("没给 --squat");
+    Install i = New(name, "hello; serve");
+    string ready = Path.Combine(i.Root, "squat-ready.txt"), stop = Path.Combine(i.Root, "squat-stop.txt");
+    // 用正斜杠：mono 在 Linux 上拆命令行时会吃掉没加引号的反斜杠
+    Process squat = StartWine(new string[] { squatExe, "Z:" + ready, "Z:" + stop });
+    try {
+      WaitFor(delegate { return File.Exists(ready) || squat.HasExited; }, 60000, "EventSquat 建好事件");
+      WaitFor(delegate { return File.Exists(ready) && new FileInfo(ready).Length > 0; }, 5000, "就绪文件写完");
+      string r = File.ReadAllText(ready, Utf8).Trim();
+      Say("  EventSquat：" + r);
+      Check(r == "ok", "EventSquat 没建好：" + r);
+      // 只等进程退出，不等它的 stdout、stderr 读到结束：EventSquat 活着时，这两个管道要等它退出才读得到结束
+      // （wine 下的现象，从 bash 直接跑 --quit 是马上退的），用 RunWine 会白等到 EventSquat 自己退出
+      Stopwatch sw = Stopwatch.StartNew();
+      int q = RunWineExitOnly(new string[] { i.Exe, "--quit", "--only-self", "--wait", "5" }, 60000);
+      Say("  --quit --only-self 退出码 " + q + "，" + sw.ElapsedMilliseconds + " 毫秒");
+      sw = Stopwatch.StartNew();
+      int q1 = RunWineExitOnly(new string[] { i.Exe, "--quit", "--wait", "5" }, 60000);
+      Say("  --quit 退出码 " + q1 + "，" + sw.ElapsedMilliseconds + " 毫秒");
+      string tl = i.TrayLog();
+      Say("  tray.log：" + LineWith(tl, "--quit："));
+      Check(q == 4, "带 --only-self：退出码 4");
+      Check(tl.Contains("--quit：单实例的 Quit 事件打不开（没有权限，可能是提权运行的托盘），确定不了是不是这一份，不让它退出"), "带 --only-self：tray.log 记了认不出");
+      Check(q1 == 1, "不带 --only-self：照旧退出码 1");
+      Check(tl.Contains("--quit：单实例的事件、互斥量打不开（没有权限，可能是提权运行的托盘）"), "不带 --only-self：tray.log 照旧");
+      Check(i.Gen() == 0, "没起服务");
+    } finally {
+      File.WriteAllText(stop, "stop");
+      if (!squat.WaitForExit(30000)) { try { squat.Kill(); } catch (Exception) { } }
+    }
+    Check(squat.ExitCode == 0, "EventSquat 退出码 " + squat.ExitCode);
   }
 }

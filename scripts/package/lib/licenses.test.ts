@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { collectPackageLicenses, findLicenseFiles, parseWebLicenses, renderNotices, renderSourceInfo, type LicenseFs } from "./licenses.ts";
+import { collectPackageLicenses, findLicenseFiles, MISSING_LICENSE, parseWebLicenses, renderNotices, renderSourceInfo, resolveWebLicenses, type LicenseFs } from "./licenses.ts";
 import type { BundledPackage } from "./manifest.ts";
 
 /** 内存里的文件系统：路径 → 内容（目录用结尾的 / 标出来）。 */
@@ -33,6 +33,14 @@ describe("许可证原文", () => {
     "/ov/d@4.0.0.txt": "来源：仓库\n\nMIT d",
     "/ov/@s/e@1.0.0.txt": "MIT e",
     "/nm/e/package.json": "{}",
+    // 只有 NOTICE：f 有 override，g 没有
+    "/nm/f/NOTICE": "notice f",
+    "/nm/f/index.js": "",
+    "/ov/f@1.0.0.txt": "Apache-2.0 f",
+    "/nm/g/NOTICE.md": "notice g",
+    "/nm/h/COPYING.LESSER": "LGPL h",
+    "/nm/h/NOTICE": "notice h",
+    "/ov/tiny@1.0.0.txt": "ISC tiny（从源码仓库取）",
   });
 
   it("包目录顶层的 LICENSE、LICENCE、NOTICE 都收，代码文件不算，THIRD_PARTY_NOTICES 目录里的也收", () => {
@@ -52,6 +60,45 @@ describe("许可证原文", () => {
     ]);
   });
 
+  it("只有 NOTICE 不算自带许可证：有 override 取 override，没有算缺，NOTICE 都留着；COPYING.* 算自带", () => {
+    const r = collectPackageLicenses([pkg("f", "1.0.0", "/nm/f"), pkg("g", "2.0.0", "/nm/g"), pkg("h", "3.0.0", "/nm/h"), pkg("b", "1.0.0", "/nm/b")], "/ov", fs);
+    expect(r.map((x) => [x.pkg.name, x.from, x.files.map((f) => f.name)])).toEqual([
+      ["f", "override", ["scripts/package/licenses/f@1.0.0.txt", "NOTICE"]],
+      ["g", "missing", ["NOTICE.md"]],
+      ["h", "package", ["COPYING.LESSER", "NOTICE"]],
+      ["b", "package", ["LICENCE.md", "NOTICE"]],
+    ]);
+    const t = renderNotices({ ...base, packages: r, innoLicense: null });
+    expect(t).toContain("Apache-2.0 f");
+    expect(t).toContain("notice f");
+    expect(t).toMatch(/g@2\.0\.0（MIT）\n用在：server\.mjs\n！！缺许可证原文（这份包不能发布）\n\n\[NOTICE\.md\]\n\nnotice g/);
+  });
+
+  it("网页依赖：vite 给了原文用它；没给（或给的是空的）取 scripts/package/licenses/，再没有算缺", () => {
+    const r = resolveWebLicenses(
+      [
+        { name: "react", version: "19.3.1", identifier: "MIT", text: "React MIT" },
+        { name: "tiny", version: "1.0.0", identifier: "ISC" },
+        { name: "@s/e", version: "1.0.0", text: "  \n" },
+        { name: "nolic", version: "0.1.0", identifier: "MIT" },
+      ],
+      "/ov",
+      fs,
+    );
+    expect(r).toEqual([
+      { name: "react", version: "19.3.1", identifier: "MIT", from: "vite", file: null, text: "React MIT" },
+      { name: "tiny", version: "1.0.0", identifier: "ISC", from: "override", file: "scripts/package/licenses/tiny@1.0.0.txt", text: "ISC tiny（从源码仓库取）" },
+      { name: "@s/e", version: "1.0.0", from: "override", file: "scripts/package/licenses/@s/e@1.0.0.txt", text: "MIT e" },
+      { name: "nolic", version: "0.1.0", identifier: "MIT", from: "missing", file: null, text: null },
+    ]);
+    const t = renderNotices({ ...base, web: r, innoLicense: null });
+    expect(t).toContain("2. 网页依赖（app/web，4 个）");
+    expect(t).toContain("tiny@1.0.0（ISC）\n\n[scripts/package/licenses/tiny@1.0.0.txt]\n\nISC tiny（从源码仓库取）\n");
+    // 缺原文和 npm 包用同一个标记（package-check.ts 的 checkNotices 按它查）
+    expect(t).toContain(`nolic@0.1.0（MIT）\n${MISSING_LICENSE}（这份包不能发布）\n`);
+    expect(t).not.toContain("vite 没有给出");
+  });
+
   it("网页的 license.json", () => {
     expect(parseWebLicenses([{ name: "react", version: "19.3.1", identifier: "MIT", text: "T" }])).toEqual([{ name: "react", version: "19.3.1", identifier: "MIT", text: "T" }]);
     expect(() => parseWebLicenses({})).toThrow(/不是数组/);
@@ -63,7 +110,7 @@ describe("许可证原文", () => {
     commit: "abc",
     nodeVersion: "26.13.1",
     packages: collectPackageLicenses([pkg("a", "1.0.0", "/nm/a"), pkg("c", "2.0.0", "/nm/c")], "/ov", fs),
-    web: [{ name: "react", version: "19.3.1", identifier: "MIT", text: "React MIT" }],
+    web: [{ name: "react", version: "19.3.1", identifier: "MIT", from: "vite" as const, file: null, text: "React MIT" }],
     adaptedNotices: "# 第三方声明\n\n## pi-coding-agent 1.5.2",
     nodeLicense: "Node.js is licensed for use as follows: …",
     nodeLicensePath: "node\\LICENSE",
@@ -82,6 +129,8 @@ describe("许可证原文", () => {
   it("SOURCE.txt：commit、源码包、构建命令、Node 的地址和哈希", () => {
     const t = renderSourceInfo({ version: "0.1.0", commit: "abc", dirty: false, sourceArchive: "opendots-0.1.0-source.tar.gz", nodeVersion: "26.13.1", nodeFile: "node-v26.13.1-win-x64.zip", nodeSha256: "e2ed", target: "win-x64" });
     for (const s of ["commit：abc", "source/opendots-0.1.0-source.tar.gz", "pnpm package --target win-x64", "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip", "SHA-256：e2ed"]) expect(t).toContain(s);
+    // Windows 包的工具链、安装程序的 Inno、详细说明在哪、从源码包重建时 commit 不同
+    for (const s of ["--toolchain-env <文件>", "OPENDOTS_TOOLCHAIN_ENV", "mcs、monodis 和 wine", "--wineprefix <目录>", "C:\\Inno7", "--inno-license <文件>", "scripts/package/build.ts 文件开头", "app/build.json 等处写的 commit 会和原来的包不一样"]) expect(t).toContain(s);
     expect(t).not.toContain("不能发布");
     expect(renderSourceInfo({ version: "0.1.0", commit: "abc", dirty: true, sourceArchive: "s", nodeVersion: "1.2.3", nodeFile: "f", nodeSha256: "h", target: "linux-x64" })).toContain("不能发布");
   });

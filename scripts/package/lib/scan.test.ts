@@ -3,12 +3,15 @@
 import { describe, expect, it } from "vitest";
 import type { BundleManifest } from "./manifest.ts";
 import { checkAssemblyRefs, checkPe, parseMonodisAssemblyRefs, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./pe.ts";
-import { isClaudeAgentSdkSource, scanBundle, type Finding } from "./scan.ts";
+import { isClaudeAgentSdkSource, scanBundle, tsLiterals, type Finding } from "./scan.ts";
 
 const ROOT = "/repo";
 const NM = `${ROOT}/node_modules/.pnpm`;
 const OURS = `${ROOT}/packages/server/src/x.ts`;
 const PI_LOAD = `${NM}/@earendil-works+pi-ai@1.5.2/node_modules/@earendil-works/pi-ai/dist/auth/oauth/load.js`;
+const LAYOUT = `${ROOT}/packages/server/src/runtime/layout.ts`;
+const RUNNER = `${ROOT}/packages/server/src/info/runner.ts`;
+const DEP = `${NM}/some-dep@1.0.0/node_modules/some-dep/index.js`;
 
 /** 一个产物：每行给出代码和来源（来源是 sources 的下标）。 */
 function bundle(artifact: string, sources: string[], lines: [string, number[]][]): { manifest: BundleManifest; code: string } {
@@ -74,6 +77,65 @@ describe("scanBundle", () => {
     expect(rules(f)).toEqual(["ts-path@1"]);
   });
 
+  it("反例：我们的代码里不带 ./ 的 .ts 路径（四种写法）都报", () => {
+    const f = scan(bundle("server.mjs", [OURS], [
+      ['const w = new URL("worker.ts", import.meta.url);', [0]],
+      ['const w = join(import.meta.dirname, "worker.ts");', [0]],
+      ['const w = join(dirname(fileURLToPath(import.meta.url)), "info", "worker.ts");', [0]],
+      ['const ENTRY = fileURLToPath(new URL("main.ts", import.meta.url));', [0]],
+    ]));
+    expect(rules(f)).toEqual(["ts-path@1", "new-url-relative@1", "ts-path@2", "ts-path@3", "ts-path@4", "new-url-relative@4"]);
+    expect(f[2]?.text).toBe('…mport.meta.dirname, "worker.ts");');
+  });
+
+  it("我们的代码里：单引号、模板串、带目录的也报；.d.ts、单独的扩展名、通配不算", () => {
+    const f = scan(bundle("server.mjs", [OURS], [
+      ["spawn(process.execPath, ['cli/mcp-shim-main.ts']);", [0]],
+      ["const e = `${dir}/main.ts`;", [0]],
+      ["const e = `${name}.ts`;", [0]],
+      ['const t = "index.d.ts"; if (f.endsWith(".ts")) glob("src/**/*.ts");', [0]],
+    ]));
+    expect(rules(f)).toEqual(["ts-path@1", "ts-path@2", "ts-path@3"]);
+  });
+
+  it("layout.ts 开发版布局的四个字面量放行；同样的字面量换个来源、layout.ts 里别的字面量、混了别的来源的行照样报", () => {
+    const ok = scan(bundle("server.mjs", [LAYOUT], [
+      ['const DEV_MODULE_FILE = "layout.ts";', [0]],
+      ['infoWorker: p.join(serverSrc, "info", "worker.ts"),', [0]],
+      ['claudeRunnerEntry: p.join(packagesDir, "claude-runner", "src", "main.ts"),', [0]],
+      ['mcpShim: p.join(serverSrc, "cli", "mcp-shim-main.ts"),', [0]],
+    ]));
+    expect(ok).toEqual([]);
+    const f = scan(bundle("server.mjs", [LAYOUT, RUNNER, OURS], [
+      ['const w = join(import.meta.dirname, "worker.ts");', [1]],
+      ['const m = "main.ts";', [2]],
+      ['infoWorker: p.join(serverSrc, "info", "runner.ts"),', [0]],
+      ['mcpShim: p.join(serverSrc, "cli", "./mcp-shim-main.ts"),', [0]],
+      ['const DEV_MODULE_FILE = "layout.ts"; const w = "worker.ts";', [0, 1]],
+      // 同一行里放行的在前、不放行的在后：照样报后面那个
+      ['p.join(serverSrc, "info", "worker.ts"); p.join(serverSrc, "x.ts");', [0]],
+    ]));
+    expect(rules(f)).toEqual(["ts-path@1", "ts-path@2", "ts-path@3", "ts-path@4", "ts-path@5", "ts-path@6"]);
+    expect(f[0]?.sources).toEqual(["packages/server/src/info/runner.ts"]);
+    expect(f[5]?.text).toContain('"x.ts"');
+  });
+
+  it("依赖里的行只报 ./、../ 开头的（不带 ./ 的 .ts 名字、new URL 不查）；packages/ 下的 node_modules 不算我们的代码", () => {
+    const nested = `${ROOT}/packages/web/node_modules/some-dep/index.js`;
+    const f = scan(bundle("server.mjs", [DEP, nested], [
+      ['const w = new URL("worker.ts", import.meta.url);', [0]],
+      ['const w = join(import.meta.dirname, "worker.ts");', [1]],
+      ['await import("./lazy.ts");', [0]],
+    ]));
+    expect(rules(f)).toEqual(["ts-path@3"]);
+  });
+
+  it("tsLiterals：取出字面量；注释里的撇号打乱不了", () => {
+    expect(tsLiterals('a("x.ts", \'y/z.ts\')').map((h) => h.literal)).toEqual(["x.ts", "y/z.ts"]);
+    expect(tsLiterals('// don\'t do this: join(d, "w.ts")').map((h) => h.literal)).toEqual(["w.ts"]);
+    expect(tsLiterals('"a.d.ts" ".ts" "*.ts" "a.mts" "a.tsx"')).toEqual([]);
+  });
+
   it("new URL 按产物位置拼相对路径：报；拼网址、按变量拼：不报", () => {
     const f = scan(bundle("server.mjs", [OURS], [
       ['const MIGRATIONS = fileURLToPath(new URL("./migrations/", import.meta.url));', [0]],
@@ -83,6 +145,17 @@ describe("scanBundle", () => {
     ]));
     expect(rules(f)).toEqual(["new-url-relative@1", "new-url-relative@2"]);
     expect(f[0]?.sources).toEqual(["packages/server/src/x.ts"]);
+  });
+
+  it("我们的代码里 new URL 的相对路径不带 ./ 也报；带协议的、/ 开头的不报", () => {
+    const f = scan(bundle("server.mjs", [OURS], [
+      ['const MIGRATIONS = fileURLToPath(new URL("migrations/", import.meta.url));', [0]],
+      ["const d = new URL(`${sub}/x`, import.meta.url);", [0]],
+      ['new URL(".", import.meta.url)', [0]],
+      ['new URL("file:///opt/x", import.meta.url); new URL("node:fs", import.meta.url)', [0]],
+      ['new URL("/abs/x", import.meta.url)', [0]],
+    ]));
+    expect(rules(f)).toEqual(["new-url-relative@1", "new-url-relative@2", "new-url-relative@3"]);
   });
 });
 

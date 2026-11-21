@@ -13,7 +13,7 @@ import type { ApiTokenService } from "../http/api-tokens.ts";
 import { PAGE_CSP, createHttpApp } from "../http/app.ts";
 import { PAIR_NO_WINDOW_MESSAGE, PAIR_WAIT_COOKIE, readSessionToken, sessionHashOf } from "../http/auth.ts";
 import type { AutostartJudge } from "../http/autostart.ts";
-import { BASE, PORT, SseReader, makeHarness } from "../http/test-helpers.ts";
+import { BASE, PORT, SseReader, makeHarness, type Harness } from "../http/test-helpers.ts";
 import { AUTOSTART_TIMEOUT_MS } from "./autostart-link.ts";
 import { ControlChannel, type ControlLog } from "./channel.ts";
 import type { EarlyControl } from "./early.ts";
@@ -81,7 +81,17 @@ interface Req {
 }
 
 async function wire(o: { gate?: Gate; judge?: AutostartJudge } = {}) {
-  const h = await makeHarness({ apiTokens: fakeApiTokens });
+  // 网页会话的列表和吊销接在这个测试的假会话表上（吊销以后网页的事件流要断开）
+  let hh: Harness | null = null;
+  const apiTokens = {
+    ...fakeApiTokens,
+    webSessions: {
+      list: (now: string) => [...hh!.sessions.rows.values()].filter((x) => x.expiresAt > now),
+      delete: (hash: string) => hh!.sessions.delete(hash),
+    },
+  } as unknown as ApiTokenService;
+  const h = await makeHarness({ apiTokens });
+  hh = h;
   const st = { gate: o.gate ?? ("open" as Gate) };
   const out = fakeOut();
   const log = recorder();
@@ -674,18 +684,7 @@ describe("托盘气泡接在控制通道上", () => {
 
   it("没有网页时攒着的气泡，到点时网页连上来了：不发（审查 N3）", async () => {
     const w = await wire();
-    const listeners = new Set<(e: never) => void>();
-    // 用读模型的通知直接驱动（和 notify.test.ts 一样的事件），这里看的是接在控制通道、事件流计数上
-    w.tray.attach({
-      bus: { subscribe: (fn) => (listeners.add(fn as never), () => void listeners.delete(fn as never)) },
-      store: w.h.store,
-      gate: () => w.st.gate,
-    });
-    const at = "2026-11-21T00:00:00.000Z";
-    const fire = (id: string) => {
-      const e = w.h.store.append({ type: "request.updated", payload: { id, status: "pending", kind: "agent_approval", title: `要执行 ${id}`, dotId: null, agentId: null, createdAt: at, updatedAt: at } } as never);
-      for (const l of [...listeners]) l(e as never);
-    };
+    const fire = attachBus(w);
     fire("req_1");
     fire("req_2");
     fire("req_3");
@@ -697,7 +696,60 @@ describe("托盘气泡接在控制通道上", () => {
     expect(w.sentOf("notify")).toHaveLength(1);
     await reader.cancel();
   });
+
+  it("网页会话被吊销：它开着的事件流马上断开，网页计数回到 0，托盘气泡又能发出（整体审查 sec-pairing-1）", async () => {
+    const w = await wire();
+    const fire = attachBus(w);
+    const web = await w.request("GET", "/api/v1/events", { cookie: w.h.cookie, origin: null });
+    const reader = new SseReader(web.body!);
+    await reader.frames(1);
+    expect(w.tray.link.streams.count("web")).toBe(1);
+    fire("req_1");
+    expect(w.sentOf("notify")).toEqual([]);
+    const list = (await (await w.request("GET", "/api/v1/web-sessions", { cookie: w.h.cookie, origin: null })).json()) as { items: { id: string; current: boolean }[] };
+    const del = await w.request("DELETE", `/api/v1/web-sessions/${list.items.find((x) => x.current)!.id}`, { cookie: w.h.cookie });
+    expect(del.status).toBe(200);
+    await expect(reader.frames(1)).rejects.toThrow("SSE 流已结束");
+    expect(w.tray.link.streams.count("web")).toBe(0);
+    fire("req_2");
+    expect(w.sentOf("notify").map((m) => m.body)).toEqual(["要执行 req_2"]);
+  });
+
+  it("网页会话过期：巡检时断开它的事件流，网页计数回到 0，托盘气泡又能发出", async () => {
+    const w = await wire();
+    const fire = attachBus(w);
+    const web = await w.request("GET", "/api/v1/events", { cookie: w.h.cookie, origin: null });
+    const reader = new SseReader(web.body!);
+    await reader.frames(1);
+    expect(w.tray.link.streams.count("web")).toBe(1);
+    const hash = sessionHashOf(readSessionToken(w.h.cookie)!);
+    const row = w.h.sessions.rows.get(hash)!;
+    w.h.sessions.rows.set(hash, { ...row, expiresAt: new Date(w.h.clock.nowMs() - 1).toISOString() });
+    // 还没巡检：流还在
+    fire("req_1");
+    expect(w.sentOf("notify")).toEqual([]);
+    w.h.scheduler.tick();
+    await expect(reader.frames(10)).rejects.toThrow("SSE 流已结束");
+    expect(w.tray.link.streams.count("web")).toBe(0);
+    fire("req_2");
+    expect(w.sentOf("notify").map((m) => m.body)).toEqual(["要执行 req_2"]);
+  });
 });
+
+/** 用一条假的总线挂上通知（和 notify.test.ts 一样的事件），返回提交一条待处理请求的函数。这里看的是接在控制通道、事件流计数上。 */
+function attachBus(w: Awaited<ReturnType<typeof wire>>): (id: string) => void {
+  const listeners = new Set<(e: never) => void>();
+  w.tray.attach({
+    bus: { subscribe: (fn) => (listeners.add(fn as never), () => void listeners.delete(fn as never)) },
+    store: w.h.store,
+    gate: () => w.st.gate,
+  });
+  const at = "2026-11-21T00:00:00.000Z";
+  return (id) => {
+    const e = w.h.store.append({ type: "request.updated", payload: { id, status: "pending", kind: "agent_approval", title: `要执行 ${id}`, dotId: null, agentId: null, createdAt: at, updatedAt: at } } as never);
+    for (const l of [...listeners]) l(e as never);
+  };
+}
 
 describe("GET /system 的 tray（第 10.1 节）", () => {
   it("控制通道通着就是 connected（hello 之前 trayVersion 为 null）；hello 以后带托盘的版本；版本不一致、托盘没了都是 connected: false", async () => {

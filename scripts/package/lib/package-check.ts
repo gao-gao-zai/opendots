@@ -2,6 +2,7 @@
 // Windows 包在 Linux 上的静态检查（m6-spec 11.2 最后一段）：目录（2.1、2.2）、文件、build.json、许可证（9.1、9.3）、
 // 产物扫描（3.2 第 3 步，第 13 节第 3、6 条）。这里是纯函数，读文件、解压、跑 monodis 在 check-windows.ts。
 // 每个检查返回不合格的说明（空数组 = 通过）。路径一律相对包的顶层目录、正斜杠，目录结尾带 /（和 archive.ts 的 listTree 一样）。
+import { MISSING_LICENSE } from "./licenses.ts";
 import type { BundleManifest } from "./manifest.ts";
 
 /** 四个入口（和 build.ts、tsdown.config.ts 一致）。 */
@@ -143,7 +144,7 @@ export function checkNotices(text: string, want: NoticesExpect): string[] {
   if (!text.includes(`1. 打进 app/*.mjs 的 npm 包（${want.packages.length} 个）`)) out.push(`第 1 节的包数不是模块清单里的 ${want.packages.length} 个`);
   const heads = new Set(lines.map((l) => l.replace(/（[^）]*）$/, "")));
   for (const p of want.packages) if (!heads.has(`${p.name}@${p.version}`)) out.push(`没有 ${p.name}@${p.version} 那一节`);
-  if (text.includes("！！缺许可证原文")) out.push("有的包缺许可证原文（！！缺许可证原文）");
+  if (text.includes(MISSING_LICENSE)) out.push(`有的包缺许可证原文（${MISSING_LICENSE}）`);
   if (want.nodeLicense.trim() === "" || !text.includes(want.nodeLicense.trimEnd())) out.push(`没有附 ${want.nodeLicensePath} 的全文（或者和包里的不一样）`);
   if (!text.includes(`Node.js ${want.nodeVersion}（${want.nodeLicensePath} 原文）`)) out.push(`没有 "Node.js ${want.nodeVersion}（${want.nodeLicensePath} 原文）" 那一节`);
   const hasInno = text.includes(INNO_SECTION);

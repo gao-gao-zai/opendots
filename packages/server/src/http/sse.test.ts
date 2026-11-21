@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EventBody, StoredEvent } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
+import { WEB_STREAM_SWEEP_MS } from "./auth.ts";
 import { HEARTBEAT_MS, formatSse, openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { FakeFeed, FakeReadStore, ManualScheduler, SseReader, makeHarness, type Harness, type ParsedFrame } from "./test-helpers.ts";
 
@@ -178,7 +179,8 @@ describe("GET /api/v1/events", () => {
     const h = await makeHarness();
     const { sse } = await open(h);
     await sse.frames(1);
-    expect([...h.scheduler.timers.values()].map((t) => t.ms)).toEqual([HEARTBEAT_MS]);
+    // 心跳一个；网页会话的流还有一个巡检（会话吊销、过期时断开，sec-pairing-1）
+    expect([...h.scheduler.timers.values()].map((t) => t.ms).sort((a, b) => a - b)).toEqual([WEB_STREAM_SWEEP_MS, HEARTBEAT_MS]);
     expect(h.feed.listeners.size).toBe(1);
     expect(h.feed.outputListeners.size).toBe(1);
     h.scheduler.tick();

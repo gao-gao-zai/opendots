@@ -40,6 +40,11 @@ public sealed class StoppedInfo {
   public bool GitDownload;      // 自检没过、和 git 有关：给"下载 Git for Windows"的按钮（第 5.7 节）
   public bool ViewLog;          // "查看日志"按钮
   public bool ShutdownError;    // 这一代说过 bye 才以 1、2 退出（关闭时出错，不是启动失败）：标题、提示文字不同，别的照旧
+  /// <summary>
+  /// 这一代起来过（收到过 phase 不是 starting 的 state：HTTP 起来了）才以 1、2 退出，没有 fatal、没说 bye：多半是你在任务管理器里
+  /// 结束了 node（TerminateProcess 的退出码是 1）。标题、提示文字换成"后台服务意外退出"，按钮、不重启都照旧（审查 proc-windows-3）。
+  /// </summary>
+  public bool UnexpectedExit;
 }
 
 public sealed class Effect {
@@ -140,6 +145,7 @@ public sealed class TrayCore {
   string lastDataDir;
   bool? firstRunPending;    // first-run.json 的值：每一代的 hello 都带上，直到收到第一条 autostart.status
   string balloonNotifyId;   // 最近弹的那条气泡的 notify id（本地的为 null），点气泡时带上
+  bool serviceUp;           // 这一代收到过 phase 不是 starting 的 state（HTTP 起来过）：以 1、2 退出时不叫"启动失败"
 
   public TrayCore(TrayInfo info) : this(info, null) { }
 
@@ -225,6 +231,7 @@ public sealed class TrayCore {
     fatalCode = null;
     fatalMessage = null;
     byeReason = null;
+    serviceUp = false;        // 不跨代：重启后的这一代还没起来时以 1 退出，照旧是"启动失败"
     state = null;
     badLines = 0;
     autostartStatus = null;   // 每一代重新等服务报
@@ -278,6 +285,7 @@ public sealed class TrayCore {
     switch (m.T) {
       case "state":
         state = m.State;
+        if (state.Phase != null && state.Phase != "starting") serviceUp = true;
         if (state.DataDir != null) lastDataDir = state.DataDir;
         Add(fx, EffectKind.ViewChanged);
         Flush(fx);
@@ -505,7 +513,7 @@ public sealed class TrayCore {
       return fx;
     }
     if (fatalCode != null || exitCode == 1 || exitCode == 2) {
-      Stop(fx, FatalInfo(fatalCode, fatalMessage, exitCode, stderrTail, byeReason));
+      Stop(fx, FatalInfo(fatalCode, fatalMessage, exitCode, stderrTail, byeReason, serviceUp));
       return fx;
     }
     if (exitCode == 0) {
@@ -535,7 +543,7 @@ public sealed class TrayCore {
     return fx;
   }
 
-  static StoppedInfo FatalInfo(string code, string message, int exitCode, string[] stderrTail, string byeReason) {
+  static StoppedInfo FatalInfo(string code, string message, int exitCode, string[] stderrTail, string byeReason, bool serviceUp) {
     StoppedInfo s = new StoppedInfo();
     s.Kind = StopKind.Fatal;
     s.Code = code;
@@ -552,16 +560,24 @@ public sealed class TrayCore {
     // 这一代说过再见（bye）才以 1、2 退出：不是启动失败，是关闭时出错（比如你在网页上选了退出、stop() 出错，C 块发 bye 后退出码 1）。
     // 只改标题和说明，不重启、按钮照旧（第 5.2 节的表不变）
     s.ShutdownError = code == null && byeReason != null;
-    s.Title = s.ShutdownError ? "OpenDots 退出时出错" : "OpenDots 启动失败";
+    // 这一代起来过、没有 fatal、没说 bye 就以 1、2 退出：不是启动失败，是运行中意外退出（任务管理器结束 node 的退出码是 1）。
+    // 也只改标题和说明（审查 proc-windows-3）
+    s.UnexpectedExit = code == null && byeReason == null && serviceUp;
+    s.Title = s.ShutdownError ? "OpenDots 退出时出错" : s.UnexpectedExit ? UnexpectedExitTitle : "OpenDots 启动失败";
     if (reason != null) s.Text = reason;
     else {
-      // 没有 fatal（未知的启动失败、关闭时出错）：用 stderr 的最后几行
+      // 没有 fatal（未知的启动失败、关闭时出错、运行中意外退出）：用 stderr 的最后几行
       string tail = Tail(stderrTail);
-      s.Text = (byeReason != null ? "后台服务关闭时出错，以退出码 " + exitCode + " 退出。" : "后台服务以退出码 " + exitCode + " 退出。")
+      s.Text = (byeReason != null ? "后台服务关闭时出错，以退出码 " + exitCode + " 退出。"
+          : s.UnexpectedExit ? "后台服务在运行中以退出码 " + exitCode + " 退出，可能是在任务管理器里被结束了。"
+          : "后台服务以退出码 " + exitCode + " 退出。")
         + (tail.Length > 0 ? tail : "没有更多信息，可以查看日志。");
     }
     return s;
   }
+
+  /// <summary>运行中意外退出时弹窗的标题（提示文字是"OpenDots：后台服务意外退出"，TrayView）。</summary>
+  public const string UnexpectedExitTitle = "OpenDots 后台服务意外退出";
 
   static string Tail(string[] lines) {
     if (lines == null || lines.Length == 0) return "";
