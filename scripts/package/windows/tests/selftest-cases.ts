@@ -38,7 +38,11 @@ function unesc(s: string): string {
   return out;
 }
 
-type Case = { kind: "psquote" | "b64" | "unesc" | "runexe" | "scan" | "normpath" | "samepath" | "hastask" | "json"; arg: string; want: string };
+type Case = {
+  kind: "psquote" | "b64" | "unesc" | "runexe" | "scan" | "normpath" | "samepath" | "hastask" | "json" | "writable" | "elevation";
+  arg: string;
+  want: string;
+};
 
 /** 两个参数用 Tab 隔开（helpers-selftest.iss 的 Split2）。 */
 const two = (a: string, b: string) => `${a}\t${b}`;
@@ -92,6 +96,24 @@ function pathAndJsonCases(): Case[] {
   ];
 }
 
+/**
+ * ProbeWritable、TokenElevationKind 的用例（opendots.iss 的 DecideTarget、RefuseElevated 用它们，v0.9 补）。
+ * 这两个不是纯函数，期望值照 wine 前缀写死：C:\windows\temp 写得进去；Z:\proc 是 Linux 的 /proc，建不了目录
+ * （wine 不管 ACL，只能这样模拟写不进去的目录）；Q: 盘不存在；wine 9 里的进程都是 TokenElevationTypeFull（2）。
+ * writable 的结果是 1 或 0 接着实际试的目录，探测目录没删干净的话再接 |leftover。
+ */
+function probeCases(): Case[] {
+  return [
+    ...[
+      ["C:\\windows\\temp\\od-selftest-missing\\a\\OpenDots", "1C:\\windows\\temp"],
+      ["C:\\windows\\temp\\", "1C:\\windows\\temp"],
+      ["Z:\\proc\\od-selftest\\OpenDots", "0Z:\\proc"],
+      ["Q:\\nope\\OpenDots", "1"],
+    ].map(([a, w]) => ({ kind: "writable" as const, arg: a!, want: w! })),
+    { kind: "elevation", arg: "", want: "2" },
+  ];
+}
+
 export function cases(ps1: string): Case[] {
   const apps = [
     "C:\\Users\\张 三\\AppData\\Local\\Programs\\OpenDots",
@@ -115,6 +137,7 @@ export function cases(ps1: string): Case[] {
     ].map(([a, w]) => ({ kind: "runexe" as const, arg: a!, want: w! })),
     ...apps.map((a) => ({ kind: "scan" as const, arg: a, want: scanParams(ps1, a) })),
     ...pathAndJsonCases(),
+    ...probeCases(),
   ];
   // 写死的期望值和 TS 版对一遍，免得两边一起错
   for (const c of list) if (c.kind === "runexe" && extractRunExe(c.arg) !== c.want) throw new Error(`scan-script.ts 的 extractRunExe(${JSON.stringify(c.arg)}) 不对`);

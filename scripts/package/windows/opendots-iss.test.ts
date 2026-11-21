@@ -92,11 +92,12 @@ describe("opendots.iss 的 [Setup]", () => {
 });
 
 describe("opendots.iss 的安装部分", () => {
-  it("[Run]：postinstall nowait，不加 skipifsilent，参数按升级与否选（7.1）", () => {
+  it("[Run]：postinstall nowait runasoriginaluser，不加 skipifsilent，参数按升级与否选（7.1）", () => {
     const run = section("Run");
     expect(run).toHaveLength(1);
     expect(run[0]).toMatch(/^Filename: "\{app\}\\OpenDots\.exe"; Parameters: "\{code:TrayLaunchParams\}";/);
-    expect(run[0]).toMatch(/Flags: postinstall nowait;/);
+    expect(run[0]).toMatch(/Flags: postinstall nowait runasoriginaluser;/);
+    expect(run[0]).not.toMatch(/runascurrentuser/);
     expect(run[0]).not.toMatch(/skipifsilent/);
     expect(run[0]).toMatch(/Check: ShouldLaunchTray$/);
     expect(code).toMatch(/if IsUpgrade then Result := '--after-upgrade' else Result := '--after-install';/);
@@ -183,6 +184,34 @@ describe("opendots.iss 的安装部分", () => {
     expect(ISS).not.toMatch(/filesandordirs/);
   });
 
+  it("以管理员身份运行的安装程序不装：只拦 TokenElevationTypeFull，/ODALLOWELEVATED 只给 wine 冒烟（7.1，v0.9 补）", () => {
+    // InitializeSetup 一开头就查，拦下就返回 False（Setup 退出码 1），什么都还没读、没改
+    expect(fn("InitializeSetup")).toMatch(/^function InitializeSetup: Boolean;\s+begin\s+Result := False;\s+if RefuseElevated then Exit;\s+PrevAppPath := '';/);
+    const r = fn("RefuseElevated");
+    expect(r).toContain("Kind := TokenElevationKind;");
+    expect(r).toContain("if Kind <> ElevationFull then Exit;");
+    expect(r).toMatch(/for I := 1 to ParamCount do\s+if CompareText\(ParamStr\(I\), '\/ODALLOWELEVATED'\) = 0 then begin\s+Log\([^;]*\);\s+Exit;/);
+    expect(r).toContain("'请直接双击运行安装程序，不要选“以管理员身份运行”，也不要在管理员终端里运行。");
+    expect(r).toContain("if not WizardSilent then MsgBox(Msg, mbError, MB_OK);");
+    // 跳过开关在拦下之前；拦下要先写日志（静默安装只看得到日志）
+    expect(r.indexOf("ODALLOWELEVATED")).toBeLessThan(r.indexOf("Result := True;"));
+    expect(r.indexOf("Log(Msg);")).toBeGreaterThan(r.indexOf("Result := True;"));
+    // 不按 IsAdmin 拦：关了 UAC 的机器上 IsAdmin 总是真
+    expect(r).not.toMatch(/if [^;]*IsAdmin/);
+    // TOKEN_ELEVATION_TYPE 的取值、GetTokenInformation 的信息类（TokenElevationType = 18）、TOKEN_QUERY
+    const t = fn("TokenElevationKind");
+    expect(t).toContain("OdOpenProcessToken(OdGetCurrentProcess, TokenQueryAccess, Token)");
+    expect(t).toMatch(/if OdGetTokenInformation\(Token, TokenElevationTypeClass, V, 4, Len\) then\s+if Len = 4 then Result := V;/);
+    expect(t).toContain("OdCloseHandle(Token);");
+    for (const c of ["TokenQueryAccess = $0008;", "TokenElevationTypeClass = 18;", "ElevationDefault = 1;", "ElevationFull = 2;", "ElevationLimited = 3;"]) expect(HELPERS).toContain(c);
+    expect(HELPERS).toContain("external 'OpenProcessToken@advapi32.dll stdcall'");
+    expect(HELPERS).toContain("external 'GetTokenInformation@advapi32.dll stdcall'");
+    // 冒烟每一次装都带开关，另有一步不带、看它被拦下
+    const smoke = text("./tests/smoke-wine.sh");
+    expect(smoke).toMatch(/\/ODALLOWELEVATED/);
+    expect(smoke).toContain("以管理员身份运行的，没有安装");
+  });
+
   it("升级只有一个判断：卸载项的 App Path 就是安装目录，OpenDots.exe 也在（7.1）", () => {
     expect(fn("IsUpgrade")).toContain("Result := PrevValid and SamePath(PrevAppPath, WizardDirValue);");
     expect(fn("IsFirstInstall")).toContain("Result := not IsUpgrade;");
@@ -205,6 +234,14 @@ describe("opendots.iss 的安装部分", () => {
       "SurveyDir(Dir, '', Others, Residue);",
       "'OpenDots 要装进空目录或原来装 OpenDots 的目录，请换一个（比如在后面加上 \\OpenDots）。'",
       "TargetKind := dkResidue",
+      // 7.1（v0.9 补）：前面都能装才实测写不写得进去，写不进去就不能装
+      "if (Result = '') and not ProbeWritable(Dir, Base) then begin",
+      "if TargetKind = dkUpgrade then",
+      "'请先在 设置→应用 里卸载那一份，再重新运行安装程序。'",
+      "'OpenDots 按当前用户安装，当前用户写不进 ' + Base + '（Program Files 这类位置要管理员权限）。'",
+      "'请换一个目录，比如 ' + ExpandConstant('{autopf}\\OpenDots') + '。'",
+      "TargetKind := 0;",
+      "if Result <> '' then Log(",
     ];
     let at = 0;
     for (const s of order) {
@@ -249,11 +286,17 @@ describe("opendots.iss 的卸载部分（7.4、不变量 9）", () => {
     for (const name of ["InstallDelete", "UninstallDelete", "Files", "Dirs"]) {
       for (const l of section(name)) expect(l).not.toMatch(/\.opendots|userappdata|%APPDATA|\{%USERPROFILE|\{userprofile/i);
     }
-    // [Code] 里只有 PruneDir 删文件、删目录（照清单，只在 {app} 的四个目录里）；别处只改名 node.exe
+    // [Code] 里只有 PruneDir 删文件、删目录（照清单，只在 {app} 的四个目录里）；
+    // ProbeWritable 只删它自己刚建的探测目录和里面的文件；别处只改名 node.exe
     const prune = fn("PruneDir");
     expect(prune.match(/\bDeleteFile\(/g)).toHaveLength(1);
     expect(prune.match(/\bRemoveDir\(/g)).toHaveLength(1);
-    expect(code.replace(prune, "")).not.toMatch(/\b(DelTree|DeleteFile|RemoveDir)\s*\(/);
+    const probe = fn("ProbeWritable");
+    expect(probe.match(/\b(DelTree|DeleteFile|RemoveDir)\s*\([^)]*\)/g)).toEqual(["DeleteFile(F)", "RemoveDir(Probe)"]);
+    expect(probe).toMatch(/until not FileOrDirExists\(Probe\) or \(I > 100\);\s+if not CreateDir\(Probe\) then begin[^]*Exit;\s+end;\s+F := AddBackslash\(Probe\) \+ 'probe\.tmp';/);
+    // 探测目录不以 node 开头：SurveyDir、IsResidueFile 不会把它当成上次卸载的残留
+    expect(probe).toContain("Probe := AddBackslash(Base) + 'opendots-write-probe-' + Stamp + '-' + IntToStr(I);");
+    expect(code.replace(prune, "").replace(probe, "")).not.toMatch(/\b(DelTree|DeleteFile|RemoveDir)\s*\(/);
     expect(code.match(/\bRenameFile\(/g)).toHaveLength(2);
     expect(code).not.toMatch(/^\[UninstallRun\]/m);
   });
