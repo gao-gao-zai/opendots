@@ -19,7 +19,7 @@
 // 建不了命名空间或者设了 OPENDOTS_E2E_M5_NO_NETNS=1 时不进命名空间，codex、claude 那几项记为没跑。
 //
 // 环境变量（真跑）：
-//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE  密钥文件，默认 /etc/opendots/deepseek.key（只读一次，读进来直接加密存进密钥库）
+//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE  密钥文件，真跑必须设，没有默认位置（只读一次，读进来直接加密存进密钥库）
 //   OPENDOTS_E2E_DSH_PREFIX         已有的 dsh 安装（npm --prefix 的目录，或者入口文件），默认 /tmp/opendots-acp-spike/dsh
 //   OPENDOTS_E2E_M5_MODEL           dsh 的模型（检测出的显示名），默认挑名字里有 Flash 的
 //   OPENDOTS_E2E_M5_REASONING       dsh 的思考强度，默认用 dsh 自己的默认
@@ -55,7 +55,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexBaseEnv } from "@opendots/server";
-import { DEFAULT_KEY_FILE, pickHostEnv } from "./m2-acceptance/run.ts";
+import { MISSING_KEY_FILE_MESSAGE, keyFileFromEnv, pickHostEnv } from "./m2-acceptance/run.ts";
 import { runDryM5Spend } from "./m5-acceptance/spend-dry.ts";
 import { SecretScrubber } from "./m5-acceptance/spend-checks.ts";
 import { runM5Spend, type ClaudeSetup, type CodexSetup, type M5SpendResult } from "./m5-acceptance/spend-run.ts";
@@ -67,6 +67,12 @@ if (!dry && env.OPENDOTS_E2E_REAL_M5_SPEND !== "1") {
   console.error(
     "这个脚本会调用真实模型：DeepSeek（按量计费，上限 $0.5）和一次 codex exec（你的 ChatGPT 订阅额度）。确认要跑时设置 OPENDOTS_E2E_REAL_M5_SPEND=1；只想干跑设置 OPENDOTS_E2E_DRY=1。",
   );
+  process.exit(2);
+}
+// 真跑的密钥文件只认 OPENDOTS_E2E_DEEPSEEK_KEY_FILE（没有默认位置）：没设就在建临时目录之前停下。干跑不读它
+const keyFile = dry ? "" : keyFileFromEnv(env);
+if (keyFile === null) {
+  console.error(MISSING_KEY_FILE_MESSAGE);
   process.exit(2);
 }
 const SDK_CLAUDE = "/tmp/m5chk-claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude";
@@ -204,7 +210,7 @@ try {
     result = await runM5Spend({
       mode: "real",
       root,
-      keyFile: env.OPENDOTS_E2E_DEEPSEEK_KEY_FILE || DEFAULT_KEY_FILE,
+      keyFile,
       hostEnv,
       totalTimeoutMs,
       stepTimeoutMs: num("OPENDOTS_E2E_STEP_TIMEOUT_MIN", 6) * 60_000,

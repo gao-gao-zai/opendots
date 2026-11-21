@@ -27,12 +27,12 @@ import { DEEPSEEK_HARNESS_RUNTIME_ID, type Agent, type AgentRuntime, type AgentT
 import { createOpenDots, createProcessManager, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, makeRepo } from "../../src/index.ts";
 import { filesContainingSecret, round6 } from "../m2-acceptance/analyze.ts";
-import { DEFAULT_KEY_FILE, Scrubber, readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
+import { MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv, readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
 import { removeKeyMaterial } from "../m3-acceptance/run.ts";
 import { USER_SERVICE_PORT, connectWeb, type WebApi, type WebResponse } from "../m3-acceptance/web.ts";
 import { WireTap, containerPids, exitMarkers, pidAlive, processesMatching, toolTraces, wireOf, type ToolTrace, type WireEntry } from "./wire.ts";
 
-export { DEFAULT_KEY_FILE, Scrubber };
+export { MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv };
 
 // ---------------- 常量 ----------------
 

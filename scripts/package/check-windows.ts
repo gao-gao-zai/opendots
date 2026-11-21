@@ -19,8 +19,9 @@
 //                          安装程序和托盘之间的过渡文件（first-run.json、node\node.exe.old-*，见 lib/package-check.ts）不算多出来的
 //   --linux-tarball <文件>   和 Linux 包对照（第 8 项）；不给就不对照（不算跳过）
 //   --inno-license <文件>    安装版：Inno 的 license.txt，查声明里附的是不是它；不给就只查有没有 Inno 那一节（不算跳过）
-//   --toolchain-env <文件>   跑 monodis 的环境，和 build.ts 一样（默认 OPENDOTS_TOOLCHAIN_ENV 或工具目录的 env.sh）；
-//                          没有这个文件时退回 PATH 里的 monodis
+//   --toolchain-env <文件>   跑 monodis 的环境文件，和 build.ts 一样（不给时用环境变量 OPENDOTS_TOOLCHAIN_ENV；没有默认位置，
+//                          样例 scripts/package/windows/toolchain-env.example.sh）。给了而文件不在算用法不对；两个都没给时
+//                          退回 PATH 里的 monodis，PATH 里也没有就跳过引用表那一项
 //   --strict               有跳过的项（缺 monodis、缓存里没有官方 Node 包、压缩包旁边没有 SHA256SUMS.txt、和 Linux 包的 commit
 //                          不一样）也算没通过。smoke:package 带它
 // 解压到临时目录（os.tmpdir() 下，结束时删掉）。退出码：0 通过，1 有不合格（--strict 时也包括有跳过的），2 用法不对。
@@ -33,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, listTree } from "./lib/archive.ts";
 import { assemblyRefs } from "./lib/csharp.ts";
-import { defaultToolchainEnv, run } from "./lib/exec.ts";
+import { run, TOOLCHAIN_ENV_EXAMPLE, TOOLCHAIN_ENV_VAR, toolchainEnvFromEnv, toolchainEnvProblem } from "./lib/exec.ts";
 import { bundledPackages, manifestFromMap, type BundleManifest, type SourceMapJson } from "./lib/manifest.ts";
 import { digestFile, nodeArchiveName, nodeCachePath, NODE_ARCHIVE_KEY, parseNodePin } from "./lib/node-dist.ts";
 import {
@@ -111,7 +112,8 @@ interface Args {
   installed: boolean;
   linuxTarball: string | null;
   innoLicense: string | null;
-  toolchainEnv: string;
+  /** --toolchain-env 或 OPENDOTS_TOOLCHAIN_ENV；都没给为 null（退回 PATH 里的 monodis）。 */
+  toolchainEnv: string | null;
   strict: boolean;
 }
 
@@ -120,7 +122,7 @@ function parseArgs(argv: string[]): Args {
   let installed = false;
   let linuxTarball: string | null = null;
   let innoLicense: string | null = null;
-  let toolchainEnv = defaultToolchainEnv();
+  let toolchainEnv = toolchainEnvFromEnv();
   let strict = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
@@ -146,16 +148,25 @@ function parseArgs(argv: string[]): Args {
   if (installed && !statSync(input).isDirectory()) throw new UsageError(`--installed 要一个目录：${input}`);
   for (const f of [linuxTarball, innoLicense]) if (f !== null && !existsSync(f)) throw new UsageError(`没有 ${f}`);
   if (innoLicense !== null && !installed) throw new UsageError("--inno-license 只对 --installed 有用（压缩包版没有 Inno 的东西）");
+  // 给了环境文件而它不在：说明配错了，不悄悄退回 PATH 里的 monodis
+  if (toolchainEnv !== null) {
+    const problem = toolchainEnvProblem(toolchainEnv, "查 exe 的引用表（monodis）");
+    if (problem !== null) throw new UsageError(problem);
+  }
   return { input, installed, linuxTarball, innoLicense, toolchainEnv, strict };
 }
 
-/** monodis --assemblyref：和 build.ts 一样走工具链的环境（lib/csharp.ts）；没有环境文件时退回 PATH 里的 monodis（HOME 换成临时目录）。 */
+/**
+ * monodis --assemblyref：给了环境文件时和 build.ts 一样走工具链的环境（lib/csharp.ts）；没给时退回 PATH 里的 monodis
+ * （HOME 换成临时目录）。都没有时为 null。
+ */
 async function monodisRefs(args: Args, scratch: string): Promise<{ how: string; refs: (exe: string) => Promise<AssemblyRef[]> } | null> {
-  if (existsSync(args.toolchainEnv)) return { how: `工具链环境 ${args.toolchainEnv}`, refs: (exe) => assemblyRefs(args.toolchainEnv, exe) };
+  const envSh = args.toolchainEnv;
+  if (envSh !== null) return { how: `工具链环境 ${envSh}`, refs: (exe) => assemblyRefs(envSh, exe) };
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(scratch, "mono-home"), XDG_CONFIG_HOME: join(scratch, "mono-home", ".config") };
   const found = (await run("sh", ["-c", "command -v monodis"], { allowFail: true, env })).stdout.trim();
   if (found === "") return null;
-  return { how: `PATH 里的 ${found}（没有 ${args.toolchainEnv}）`, refs: async (exe) => parseMonodisAssemblyRefs((await run("monodis", ["--assemblyref", exe], { env })).stdout) };
+  return { how: `PATH 里的 ${found}（没给 --toolchain-env、${TOOLCHAIN_ENV_VAR}）`, refs: async (exe) => parseMonodisAssemblyRefs((await run("monodis", ["--assemblyref", exe], { env })).stdout) };
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -235,7 +246,7 @@ async function main(argv: string[]): Promise<number> {
       if (monodis !== null) {
         const refs = await monodis.refs(join(root, exe));
         report(`${exe} 的引用表只有 .NET Framework 4.x 的程序集：${refs.map((r) => r.name).join("、")}（monodis：${monodis.how}）`, checkAssemblyRefs(refs));
-      } else skip(`${exe} 的引用表`, `没有 ${args.toolchainEnv}，PATH 里也没有 monodis（mono-devel）`);
+      } else skip(`${exe} 的引用表`, `没给 mono 的环境文件，PATH 里也没有 monodis：用 --toolchain-env <文件> 或环境变量 ${TOOLCHAIN_ENV_VAR} 指定（照 ${TOOLCHAIN_ENV_EXAMPLE} 写），或者把 mono-devel 的 monodis 放进 PATH`);
     }
     report(`OpenDots.exe 的版本是 ${VERSION}+${commit.slice(0, 12)}（和 build.json 的 commit 对得上）`, checkTrayVersion(await readFile(join(root, "OpenDots.exe")), VERSION, commit));
     if (args.installed) {

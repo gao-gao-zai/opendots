@@ -216,7 +216,7 @@ async function installLocked(runtime: AgentRuntime, deps: ClaudeInstallDeps, pre
       return {
         ok: true,
         sdkEntry: entry,
-        message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}，但 SDK 自带的 claude 程序没有装上（这个平台没有，或者 npm 跳过了可选依赖）；检测时会在 PATH 里找 claude`,
+        message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}，但 SDK 自带的 claude 程序没有装上（这个平台没有，或者 npm 跳过了可选依赖）；检测时会在 PATH 里找 claude${process.platform === "win32" ? "（Windows 上只认 claude.exe，npm 装的 claude.cmd 起不了，那样要在条目里填 claude.exe 的路径）" : ""}`,
       };
     }
     return { ok: true, sdkEntry: entry, message: `已安装 Claude Agent SDK ${CLAUDE_TESTED_SDK_VERSION}` };

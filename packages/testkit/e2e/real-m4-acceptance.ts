@@ -13,7 +13,7 @@
 //   OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m4-acceptance.ts
 //
 // 环境变量：
-//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE   密钥文件，默认 /etc/opendots/deepseek.key（只读一次，读进来直接加密存进密钥库，不打印）
+//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE   密钥文件，真跑必须设，没有默认位置（只读一次，读进来直接加密存进密钥库，不打印）
 //   OPENDOTS_E2E_DSH_PREFIX          已有的 dsh 安装（npm --prefix 的目录，或者入口文件）：不经 runtime.install，直接改条目的启动命令
 //                                    （第 1 步的"装好了"那两项就不查了）
 //   OPENDOTS_E2E_M4_MODEL            dsh 的模型（检测出的显示名），默认挑 DeepSeek-V4.1-Flash，没有就挑名字里有 Flash 的
@@ -40,12 +40,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pickHostEnv } from "./m2-acceptance/run.ts";
 import { runDryM4Acceptance } from "./m4-acceptance/dry.ts";
-import { DEFAULT_KEY_FILE, Scrubber, runM4Acceptance, type M4Result } from "./m4-acceptance/run.ts";
+import { MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv, runM4Acceptance, type M4Result } from "./m4-acceptance/run.ts";
 
 const env = process.env;
 const dry = env.OPENDOTS_E2E_DRY === "1";
 if (!dry && env.OPENDOTS_E2E_REAL_M4 !== "1") {
   console.error("这个脚本会安装 dsh、调用真实模型（DeepSeek）并产生费用。确认要跑时设置 OPENDOTS_E2E_REAL_M4=1；只想干跑设置 OPENDOTS_E2E_DRY=1。");
+  process.exit(2);
+}
+// 真跑的密钥文件只认 OPENDOTS_E2E_DEEPSEEK_KEY_FILE（没有默认位置）：没设就在建临时目录之前停下。干跑不读它
+const keyFile = dry ? "" : keyFileFromEnv(env);
+if (keyFile === null) {
+  console.error(MISSING_KEY_FILE_MESSAGE);
   process.exit(2);
 }
 
@@ -109,7 +115,7 @@ try {
     result = await runM4Acceptance({
       mode: "real",
       root,
-      keyFile: env.OPENDOTS_E2E_DEEPSEEK_KEY_FILE || DEFAULT_KEY_FILE,
+      keyFile,
       // HOME 指到临时目录：平台和 dsh 不碰你的主目录
       hostEnv: { ...pickHostEnv(env), HOME: home },
       totalTimeoutMs,

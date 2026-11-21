@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 编安装程序（m6-spec 3.2 第 8 步、3.3；m6-checks F8）：Inno Setup 7.1.1 的 ISCC。
 // Linux 上在 wine 里跑（本机只有 64 位的 wine 9.0，7.1.1 能编；6.7.4 的编译器是 32 位的，不用）。
-// wine 一律先 source --toolchain-env 给的环境文件（默认工具目录的 env.sh，HOME、WINEPREFIX 在工具目录里）；编之前在这个前缀里设 ShowDotFiles=Y
+// wine 一律先 source --toolchain-env（或 OPENDOTS_TOOLCHAIN_ENV）给的环境文件（样例 scripts/package/windows/toolchain-env.example.sh，
+// HOME、XDG_*、WINEPREFIX 都指到工具目录）；编之前在这个前缀里设 ShowDotFiles=Y
 // （WINE_SHOW_DOTFILES，不然 . 开头的文件打不进去），跑完对这个 WINEPREFIX 跑 wineserver -k。
 // 注意：64 位的安装程序（SetupArchitecture=x64）启动时要 WOW64，看 SysWOW64\kernel32.dll 在不在；只有 64 位的 wine 前缀里没有它，
 // 装好的安装程序在那里跑不起来（"does not support the version of Windows"），编是能编的。scripts/package/windows/tests/smoke-wine.sh 的说明。
@@ -75,10 +76,15 @@ export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[]
   ];
 }
 
+/** 装了 Inno 7 的 wine 前缀里 Inno 的 license.txt（C:\Inno7\license.txt）：build.ts 的 --inno-license 不给时用。 */
+export function innoLicenseInPrefix(winePrefix: string): string {
+  return join(winePrefix, "drive_c", "Inno7", "license.txt");
+}
+
 export interface WineIsccEnv {
-  /** 工具目录的 env.sh。 */
+  /** --toolchain-env 给的环境文件。 */
   envSh: string;
-  /** 用哪个 wine 前缀（Inno 7 装在它的 C:\Inno7）。默认 env.sh 里的。 */
+  /** 用哪个 wine 前缀（Inno 7 装在它的 C:\Inno7）。默认环境文件里的 WINEPREFIX。 */
   winePrefix?: string;
   /** wine 里 ISCC.exe 的路径，默认 C:\Inno7\ISCC.exe。 */
   isccExe?: string;

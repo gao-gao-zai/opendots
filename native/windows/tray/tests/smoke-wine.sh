@@ -14,7 +14,8 @@
 #        C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
 # 结果写在 <仓库>/release/wine-smoke/<时间>/（release/ 被忽略）：report.txt、每个场景的安装目录、fake-log.txt、tray.log、截图。
 #
-# 环境：调用的人先设好 WINEPREFIX、WINEARCH（这台开发机上是 /opt/opendots-build/wine、win64），不用改 HOME、XDG_*：
+# 环境：调用的人先设好 WINEPREFIX、WINEARCH（比如工具链环境文件里的那个 64 位前缀、win64，见 scripts/package/windows/README.md），
+# 不用改 HOME、XDG_*：
 # 驱动把 DBUS_SESSION_BUS_ADDRESS 指到不存在的套接字，免得 libdbus 自动起 dbus-daemon、往 ~/.dbus 写地址文件。
 # 驱动只结束自己起的 Xvfb 和 wine 进程，最后对这个 WINEPREFIX 跑 wineserver -k。
 set -euo pipefail

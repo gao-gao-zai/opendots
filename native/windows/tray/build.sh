@@ -20,7 +20,7 @@
 # 为什么这样编（A 块的构建脚本照这里调用或照抄）：
 #   - 一律带 -sdk:4.8：默认对照的是 mono 自己的程序集，.NET Framework 4.8 没有的接口（比如 ProcessStartInfo.StandardInputEncoding）
 #     也编得过，到 Windows 上才报 MissingMethodException（m6-checks F6）。-sdk:4.8 对照 /usr/lib/mono/4.8-api 的参考程序集。
-#   - 一律带 -langversion:5：Windows 上的退路 build-windows.ps1 用 Add-Type / .NET Framework 自带的 csc，只认 C# 5（spec 3.2 第 5 步）。
+#   - 一律带 -langversion:5：Windows 上的退路 build-windows.ps1 用 .NET Framework 自带的 csc.exe，只认 C# 5（spec 3.2 第 5 步）。
 #   - -target:winexe：GUI 子系统，不然一启动就弹控制台。编完用 tools/PeCheck.cs 读 PE 头断言子系统是 2。
 #   - 图标、版本信息、清单由 tools/ResGen.cs 写成一个 .res，用 -win32res 嵌进去（mcs 没有 -win32manifest）。
 #     Windows 上用 csc 编时同样可以 /win32res:OpenDots.res。

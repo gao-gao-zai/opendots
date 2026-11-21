@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * OpenDots 网页的共用样式：重置、字体、控件、状态、卡片、菜单、抽屉、页面布局、外壳（侧栏）。
- * 照设计样稿 v2（opendots-design-v2 的 app.css、README）移植。颜色、字号、间距都用 tokens.css 的令牌。
+ * 照设计样稿 v2（未公开）的 app.css、README 移植。颜色、字号、间距都用 tokens.css 的令牌。
  * 各页面自己的样式放在 conversation.css、agents-workorders.css、lists.css、settings-forms.css，不改这里。
  *
  * 规矩（README 的设计原则）：

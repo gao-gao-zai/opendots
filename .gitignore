@@ -49,4 +49,6 @@ Thumbs.db
 # spike 生成的 Codex 协议类型（用 `codex app-server generate-ts` 重新生成）
 spikes/codex-app-server/gen/
 spikes/*/output/
-.claude/worktrees/
+
+# Claude Code 的本地状态（worktree、本机设置）。现在仓库里没有要跟踪的 .claude/ 文件
+.claude/

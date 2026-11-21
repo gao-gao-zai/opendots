@@ -8,7 +8,7 @@
 //   OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m2-acceptance.ts
 //
 // 环境变量：
-//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE  密钥文件，默认 /etc/opendots/deepseek.key（只读一次，读进来直接加密存进密钥库）
+//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE  密钥文件，真跑必须设，没有默认位置（只读一次，读进来直接加密存进密钥库）
 //   OPENDOTS_E2E_TIMEOUT_MIN        整个流程的时间上限（分钟），默认 30
 //   OPENDOTS_E2E_IDLE_MIN           平台这么久没有任何事件就不再等（分钟），默认 10
 //   OPENDOTS_E2E_PATROL             设成 0 不做第二步（触发模型巡检的那张单）
@@ -26,12 +26,18 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDryAcceptance } from "./m2-acceptance/dry.ts";
-import { DEFAULT_KEY_FILE, DEFAULT_MODEL, LIMITS, Scrubber, pickHostEnv, runM2Acceptance, type AcceptanceResult } from "./m2-acceptance/run.ts";
+import { DEFAULT_MODEL, LIMITS, MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv, pickHostEnv, runM2Acceptance, type AcceptanceResult } from "./m2-acceptance/run.ts";
 
 const env = process.env;
 const dry = env.OPENDOTS_E2E_DRY === "1";
 if (!dry && env.OPENDOTS_E2E_REAL_M2 !== "1") {
   console.error("这个脚本会调用真实模型（DeepSeek、Codex）并产生费用。确认要跑时设置 OPENDOTS_E2E_REAL_M2=1；只想干跑设置 OPENDOTS_E2E_DRY=1。");
+  process.exit(2);
+}
+// 真跑的密钥文件只认 OPENDOTS_E2E_DEEPSEEK_KEY_FILE（没有默认位置）：没设就在建临时目录之前停下。干跑不读它
+const keyFile = dry ? "" : keyFileFromEnv(env);
+if (keyFile === null) {
+  console.error(MISSING_KEY_FILE_MESSAGE);
   process.exit(2);
 }
 
@@ -89,7 +95,7 @@ try {
     result = await runM2Acceptance({
       mode: "real",
       root,
-      keyFile: env.OPENDOTS_E2E_DEEPSEEK_KEY_FILE || DEFAULT_KEY_FILE,
+      keyFile,
       model: { provider: DEFAULT_MODEL.provider, modelId: env.OPENDOTS_E2E_MODEL || DEFAULT_MODEL.modelId },
       searchBaseUrl: env.OPENDOTS_E2E_DEEPSEEK_SEARCH_URL || null,
       hostEnv: pickHostEnv(env),
