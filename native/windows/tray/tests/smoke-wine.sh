@@ -8,7 +8,8 @@
 #        K 没有托盘时 --quit、L 真的注册表（scratch 前缀里的 HKCU，autostart.query/apply 的四个动作和哨兵）、M first-run.json 和 tray-hint-shown、
 #        N 气泡（--after-upgrade 的本地气泡、长标题长正文的 notify，各截一张）、
 #        O 起服务前补上 HKCU\Environment 里新加的 Path（审查 5.7）、P --quit --only-self（另一份不退、退出码 3，同一个 exe 退）、
-#        Q --after-cancel（不开浏览器、不弹气泡、不记 tray-hint-shown）。C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
+#        Q --after-cancel（不开浏览器、不弹气泡、不记 tray-hint-shown）、R 提权托盘的 Quit 事件打不开（tests/EventSquat.cs 冒充；--only-self 报 4，不带报 1）。
+#        C、E、F、I 还用 tests/FocusProbe.cs 查弹窗的初始焦点（审查 S2）
 # 结果写在 <仓库>/release/wine-smoke/<时间>/（release/ 被忽略）：report.txt、每个场景的安装目录、fake-log.txt、tray.log、截图。
 #
 # 环境：调用的人先设好 WINEPREFIX、WINEARCH（这台开发机上是 /opt/opendots-build/wine、win64），不用改 HOME、XDG_*：
@@ -37,8 +38,9 @@ mkdir -p "$RUN"
 mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -r:System.dll -target:exe -out:"$OUT/SmokeWine.exe" \
   "$HERE/tests/SmokeWine.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/Json.cs"
 mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -target:exe -out:"$OUT/FocusProbe.exe" "$HERE/tests/FocusProbe.cs"
+mcs -sdk:4.8 -langversion:5 -nologo -warn:4 -warnaserror+ -codepage:utf8 -target:winexe -out:"$OUT/EventSquat.exe" "$HERE/tests/EventSquat.cs"
 set +e
-mono "$OUT/SmokeWine.exe" --tray "$OUT/OpenDots.exe" --fake "$OUT/FakeService.exe" --run "$RUN" --display "$DISPLAY_NUM" --probe "$OUT/FocusProbe.exe" "${ONLY[@]}"
+mono "$OUT/SmokeWine.exe" --tray "$OUT/OpenDots.exe" --fake "$OUT/FakeService.exe" --run "$RUN" --display "$DISPLAY_NUM" --probe "$OUT/FocusProbe.exe" --squat "$OUT/EventSquat.exe" "${ONLY[@]}"
 rc=$?
 set -e
 # 截图转成 PNG（只用 python3 的标准库）
