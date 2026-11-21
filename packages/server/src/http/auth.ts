@@ -22,7 +22,7 @@ import type { ApiTokenService, ClientAuth } from "./api-tokens.ts";
 import { apiErrorResponse } from "./errors.ts";
 import { gateErrorResponse } from "./gate.ts";
 import { RUNTIME_ACTION_ROUTES, RUNTIME_COMMAND_ROUTES, RUNTIME_READ_ROUTES } from "./runtimes.ts";
-import { setStreamPolicy } from "./sse.ts";
+import { realScheduler, setStreamPolicy, type Scheduler } from "./sse.ts";
 
 export const SESSION_COOKIE = "od_session";
 export const PAIRING_TTL_MS = 5 * 60_000;
@@ -147,6 +147,87 @@ export function verifyWebSession(sessions: WebSessionStore, clock: Clock, token:
   const seen = Date.parse(s.lastSeenAt);
   if (!(nowMs - seen < SESSION_TOUCH_INTERVAL_MS)) sessions.touch(hash, clock.now());
   return true;
+}
+
+/** 网页会话的事件流的巡检间隔：会话被删（吊销）、过期以后 1 秒内断开它开着的流。 */
+export const WEB_STREAM_SWEEP_MS = 1_000;
+
+/**
+ * 网页会话开着的事件流，按会话哈希登记（m5-spec 5.11 的网页会话这一半；整体审查 sec-pairing-1）。
+ * 吊销（DELETE /api/v1/web-sessions/:id）以后马上断开这个会话的所有流；会话过期、被别的路径删掉的，由巡检在 1 秒内断开。
+ * 不断开的话流会一直开到重启：网页其实已经没了会话，托盘那边的 StreamCounter 却一直当作"网页在看"，压着事件气泡。
+ * 断开走事件流自己的收尾（sse.ts 的 StreamPolicy.close），StreamCounter 的计数随之减掉。
+ * 巡检的定时器只在有流登记着时跑（每秒每条流查一次库），最后一条流关掉就停。只在内存里。
+ */
+export class WebSessionStreams {
+  private readonly conns = new Map<string, Set<AbortController>>();
+  private readonly o: { sessions: Pick<WebSessionStore, "get">; clock: Clock };
+  private readonly scheduler: Scheduler;
+  private readonly sweepMs: number;
+  private timer: unknown = null;
+
+  constructor(o: { sessions: Pick<WebSessionStore, "get">; clock: Clock; scheduler?: Scheduler | undefined; sweepMs?: number }) {
+    this.o = o;
+    this.scheduler = o.scheduler ?? realScheduler;
+    this.sweepMs = o.sweepMs ?? WEB_STREAM_SWEEP_MS;
+  }
+
+  /** 登记一条流；signal 在会话被吊销、过期时触发，release 在流关掉时调（多调几次只算一次）。 */
+  connect(sessionHash: string): { signal: AbortSignal; release(): void } {
+    const ac = new AbortController();
+    let set = this.conns.get(sessionHash);
+    if (!set) this.conns.set(sessionHash, (set = new Set()));
+    set.add(ac);
+    this.timer ??= this.scheduler.setInterval(() => this.sweep(), this.sweepMs);
+    return {
+      signal: ac.signal,
+      release: () => {
+        const cur = this.conns.get(sessionHash);
+        if (!cur?.delete(ac)) return;
+        if (cur.size === 0) this.conns.delete(sessionHash);
+        this.stopIfIdle();
+      },
+    };
+  }
+
+  /** 断开这个会话的所有流（吊销时马上调）。 */
+  revoke(sessionHash: string, reason = "网页会话已被吊销"): void {
+    const set = this.conns.get(sessionHash);
+    if (!set) return;
+    this.conns.delete(sessionHash);
+    for (const ac of set) ac.abort(new Error(reason));
+    this.stopIfIdle();
+  }
+
+  /** 巡检一次：库里没有了（被删）、过期了的会话，断开它的流。读库出错的这次跳过。 */
+  sweep(): void {
+    const now = this.o.clock.nowMs();
+    // 一边遍历一边删（revoke）：Map 允许，删掉的不会再遍历到
+    for (const hash of this.conns.keys()) {
+      let s: ReturnType<WebSessionStore["get"]>;
+      try {
+        s = this.o.sessions.get(hash);
+      } catch {
+        continue;
+      }
+      if (!s) this.revoke(hash, "网页会话已被吊销");
+      else if (Date.parse(s.expiresAt) <= now) this.revoke(hash, "网页会话已过期");
+    }
+  }
+
+  /** 开着的流的条数（给了哈希只数这个会话的；测试用）。 */
+  count(sessionHash?: string): number {
+    if (sessionHash !== undefined) return this.conns.get(sessionHash)?.size ?? 0;
+    let n = 0;
+    for (const set of this.conns.values()) n += set.size;
+    return n;
+  }
+
+  private stopIfIdle(): void {
+    if (this.conns.size > 0 || this.timer === null) return;
+    this.scheduler.clearInterval(this.timer);
+    this.timer = null;
+  }
 }
 
 /** 允许的 Host 和 Origin（D-77）。 */
@@ -330,7 +411,13 @@ function attachClientStream(c: Context, svc: ApiTokenService, client: ClientAuth
  * - GET /api/v1/events 带 `?ticket=ods_…`：用掉临时凭证，按它绑定的令牌认证；
  * - 别的照旧走会话 Cookie。令牌专用的路由（/api-tokens/self、/stream-tickets）网页会话 403。
  */
-export function apiAuth(deps: { sessions: WebSessionStore; clock: Clock; apiTokens?: ApiTokenService | undefined }): MiddlewareHandler {
+export function apiAuth(deps: {
+  sessions: WebSessionStore;
+  clock: Clock;
+  apiTokens?: ApiTokenService | undefined;
+  /** 网页会话开着的事件流（吊销、过期时断开）；不给就不登记。 */
+  webStreams?: WebSessionStreams | undefined;
+}): MiddlewareHandler {
   return async (c, next) => {
     const path = c.req.path;
     const access = routeAccess(c.req.method, path);
@@ -358,7 +445,16 @@ export function apiAuth(deps: { sessions: WebSessionStore; clock: Clock; apiToke
     const token = readSessionToken(c.req.header("cookie"));
     if (!verifyWebSession(deps.sessions, deps.clock, token)) return apiErrorResponse("unauthorized", "没有配对或会话已过期");
     if (access === "token") return apiErrorResponse("forbidden", "这个接口给外部程序用，要带令牌");
-    return next();
+    if (path !== EVENTS_PATH || c.req.method !== "GET" || !deps.webStreams) return next();
+    // 网页会话的事件流：按会话哈希登记，吊销、过期时断开（sse.ts 按请求的 signal 取这里的规则）
+    const conn = deps.webStreams.connect(sessionHashOf(token!));
+    setStreamPolicy(c.req.raw.signal, { close: conn.signal, onClose: () => conn.release() });
+    try {
+      await next();
+    } finally {
+      // 没开成事件流（参数不对之类）：马上释放；开成了由流关掉时释放
+      if (!(c.res.headers.get("content-type") ?? "").startsWith("text/event-stream")) conn.release();
+    }
   };
 }
 
