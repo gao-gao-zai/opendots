@@ -157,10 +157,13 @@ let startupFailureLogged = false;
 let resolveShutdown!: (signal: string) => void;
 const shutdown = new Promise<string>((r) => (resolveShutdown = r));
 let shuttingDown = false;
+/** 第一次要求关闭时的说明（同 shutdown resolve 的值）：同步可查，循环第一轮建服务之前要马上看得到（runtime/service-loop.ts）。 */
+let shutdownLabel: string | null = null;
 /** 开始正常关闭；已经在关闭了返回 false（不重复关）。设关闭标记：之后 state.phase 报 stopping（m6-spec 4.8）。 */
 function beginShutdown(reason: ControlByeReason, label: string): boolean {
   if (shuttingDown) return false;
   shuttingDown = true;
+  shutdownLabel = label;
   byeReason = reason;
   resolveShutdown(label);
   reporter?.poke();
@@ -238,6 +241,8 @@ async function main(): Promise<void> {
     initial: { dataDir: initialPaths.dataDir, masterKeyFile: initialPaths.masterKeyFile },
     masterKeyFileFor: (dir) => defaultMasterKeyFile(dir),
     shutdown,
+    // 启动途中要关（m6-spec 4.5）：托盘一起服务就发的 shutdown 在关闭的流程装好时就交过来了，那时 shutdown 已经 resolve
+    shutdownRequested: () => shutdownLabel,
     create: (round) => {
       useLogsDir(resolvePaths(round.dataDir, round.masterKeyFile).logsDir);
       if (round.round > 0) fileLog.info("同进程重启", { reason: round.reason, dataDir: round.dataDir });
@@ -305,6 +310,13 @@ async function main(): Promise<void> {
           if (line.trim().toLowerCase() === "p") printPairing();
         });
       }
+    },
+    // 启动被关闭请求打断（第 1～4 步做完了，第 6 步没做或者停在了检查点，m6-spec 4.5）：不写"已启动"、不报 open；
+    // 之前没发过 state 的从这里开始发，报 stopping（关口已经是 quiesced）。场景 166 的"hello 之后只有 fatal"说的是已知失败，不受影响
+    onInterrupted: (app, round, signal) => {
+      fileLog.info("启动途中要关闭，不再接着启动", { round: round.round, signal, port: app.http?.port ?? null });
+      reporter?.arm();
+      reporter?.poke();
     },
     onStartFailed: (_app, e) => {
       // 先写日志再关：关掉之后数据库也关了，脱敏要读密钥库会失败，整条记录只剩"脱敏失败"，启动失败的原因就丢了。
