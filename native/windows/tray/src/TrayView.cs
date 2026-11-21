@@ -48,7 +48,8 @@ public static class TrayView {
         v.Badge = IconBadge.Cross;
         StoppedInfo st = core.Stopped;
         v.Tooltip = st != null && st.Kind == StopKind.CrashLoop ? "OpenDots：已停止"
-          : st != null && st.ShutdownError ? "OpenDots：退出时出错" : "OpenDots：启动失败";
+          : st != null && st.ShutdownError ? "OpenDots：退出时出错"
+          : st != null && st.UnexpectedExit ? "OpenDots：后台服务意外退出" : "OpenDots：启动失败";
         return Fit(v);
       }
       case SupervisorPhase.Quitting:

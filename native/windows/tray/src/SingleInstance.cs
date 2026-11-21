@@ -5,6 +5,7 @@
 // - --quit：给 Local\OpenDots.Tray.Quit 发信号，等托盘进程退出（--wait 秒，默认 60），退出码 0 表示已经退了。
 // - --quit --only-self（审查 F-UNINST-3）：名字不分安装位置，卸载、升级安装版时跑的 --quit 会让另一份（压缩包版）直接退出。
 //   带 --only-self 时发信号之前先看正在跑的托盘是不是这一份 exe 起的（DecideOnlySelf），不是就不发，退出码 3 或 4。
+//   Quit 事件没有权限打开（托盘是以管理员身份跑的）时认不出是哪一份：带 --only-self 报 4，不带照旧报 1（审查 proc-windows-2）。
 // 没有竞争窗口的做法：每个实例先"打开或新建"两个自动复位的事件，再抢 Mutex。第二个实例给 Open 发的信号会一直留在事件上，
 // 第一个实例哪怕还没开始等，开始等的时候也能收到。--quit 只打开已有的 Quit 事件，不新建：没有托盘时不留下一个发过信号的事件，
 // 免得之后起来的托盘一启动就退出。
@@ -103,9 +104,9 @@ public sealed class SingleInstance {
 
   // --quit 的退出码（安装程序照这个分，F 块）。2 是参数不对，在 Program 里
   public const int QuitExited = 0;          // 已经退了，或者本来就没有托盘
-  public const int QuitFailed = 1;          // 到时间还没退，或者事件、互斥量打不开
+  public const int QuitFailed = 1;          // 到时间还没退，或者事件、互斥量打不开（带 --only-self 时 Quit 事件没有权限打开是 4）
   public const int QuitOtherCopy = 3;       // --only-self：正在跑的是另一份 OpenDots，没让它退
-  public const int QuitUnknownCopy = 4;     // --only-self：确定不了正在跑的是不是这一份（读不到路径、找不到进程），没让它退
+  public const int QuitUnknownCopy = 4;     // --only-self：确定不了正在跑的是不是这一份（Quit 事件没有权限打开、读不到路径、找不到进程），没让它退
 
   /// <summary>
   /// --quit --wait N [--only-self]：让正在跑的托盘退出，最多等 waitSeconds 秒。
@@ -127,8 +128,14 @@ public sealed class SingleInstance {
   /// </summary>
   internal static int Quit(string mutexName, string quitName, int waitSeconds, bool onlySelf,
                            Func<Process, Process[]> listOthers, Func<Process, string> pathOf, string selfPath, Action<string> log) {
+    return Quit(mutexName, quitName, waitSeconds, onlySelf, OpenQuitEvent, listOthers, pathOf, selfPath, log);
+  }
+
+  /// <summary>同上，打开 Quit 事件的办法也由调用方给（单测用：mono 上造不出"没有权限"）。openQuit 没有这个事件时返回 null。</summary>
+  internal static int Quit(string mutexName, string quitName, int waitSeconds, bool onlySelf, Func<string, EventWaitHandle> openQuit,
+                           Func<Process, Process[]> listOthers, Func<Process, string> pathOf, string selfPath, Action<string> log) {
     try {
-      return QuitCore(mutexName, quitName, waitSeconds, onlySelf, listOthers, pathOf, selfPath, log);
+      return QuitCore(mutexName, quitName, waitSeconds, onlySelf, openQuit, listOthers, pathOf, selfPath, log);
     } catch (UnauthorizedAccessException e) {
       log("--quit：单实例的事件、互斥量打不开（没有权限，可能是提权运行的托盘）：" + e.Message);
       return 1;
@@ -138,10 +145,19 @@ public sealed class SingleInstance {
     }
   }
 
-  static int QuitCore(string mutexName, string quitName, int waitSeconds, bool onlySelf,
+  static int QuitCore(string mutexName, string quitName, int waitSeconds, bool onlySelf, Func<string, EventWaitHandle> openQuit,
                       Func<Process, Process[]> listOthers, Func<Process, string> pathOf, string selfPath, Action<string> log) {
     EventWaitHandle quit;
-    if (!EventWaitHandle.TryOpenExisting(quitName, out quit)) {
+    try {
+      quit = openQuit(quitName);
+    } catch (UnauthorizedAccessException e) {
+      // 托盘是以管理员身份跑的：我们打不开它建的事件，也就认不出它是不是这一份（审查 proc-windows-2）。
+      // 带 --only-self 时照"认不出"报 4，不发；不带时照旧由 Quit 接住，报 1
+      if (!onlySelf) throw;
+      log("--quit：单实例的 Quit 事件打不开（没有权限，可能是提权运行的托盘），确定不了是不是这一份，不让它退出：" + e.Message);
+      return QuitUnknownCopy;
+    }
+    if (quit == null) {
       log("--quit：没有正在跑的托盘");
       return 0;
     }
@@ -240,6 +256,12 @@ public sealed class SingleInstance {
 
   static bool HasExited(Process p) {
     try { return p.HasExited; } catch (Exception) { return false; }   // 提权的进程查不了，当作还在
+  }
+
+  /// <summary>打开已有的 Quit 事件（只打开，不新建）；没有返回 null。没有权限时抛 UnauthorizedAccessException，同名的是别的类型时抛 WaitHandleCannotBeOpenedException。</summary>
+  static EventWaitHandle OpenQuitEvent(string name) {
+    EventWaitHandle h;
+    return EventWaitHandle.TryOpenExisting(name, out h) ? h : null;
   }
 
   /// <summary>进程的 exe 完整路径（MainModule.FileName）；读不到（提权的进程、已经退了）返回 null。</summary>

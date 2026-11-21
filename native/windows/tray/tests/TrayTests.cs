@@ -65,6 +65,8 @@ static class TrayTests {
     Run("审查 S2：弹窗的默认按钮是不丢东西的那个", ReviewDialogDefaults);
     Run("审查 S3：单实例的互斥量、事件打不开时记日志、照已有实例退出", ReviewSingleInstance);
     Run("审查 F-UNINST-3：--quit --only-self 只让这一份 exe 起的托盘退出", ReviewOnlySelf);
+    Run("审查 proc-windows-2：提权托盘的 Quit 事件打不开，带 --only-self 报 4", ReviewQuitElevated);
+    Run("审查 proc-windows-3：起来过的服务以 1 退出叫“后台服务意外退出”", ReviewUnexpectedExit);
     Run("审查 P3：超出 double 范围的数字是坏 JSON", ReviewNumberOverflow);
     Run("审查 supervision S3：说过 bye 才以 1 退出，标题是“退出时出错”", ReviewByeThenExit1);
     Run("6.2：四个动作在假注册表上的前后状态，别的值、别的键不动", AutostartActions);
@@ -2463,7 +2465,7 @@ static class TrayTests {
     string src = Src("SingleInstance.cs");
     True(After(src, "static int QuitCore(", "OnlySelfDecision d = DecideOnlySelf(Describe(trays, pathOf), selfPath, MutexExists(mutexName));", "quit.Set();"), "QuitCore 在 Set 之前判断");
     True(After(src, "static int QuitCore(", "if (!d.Send) { quit.Close(); return d.ExitCode; }", "quit.Set();"), "不发就在 Set 之前返回");
-    True(After(src, "static int QuitCore(", "EventWaitHandle.TryOpenExisting(quitName, out quit)", "OnlySelfDecision d"), "先打开 Quit 事件（没有就是没有托盘，0）");
+    True(After(src, "static int QuitCore(", "quit = openQuit(quitName);", "OnlySelfDecision d"), "先打开 Quit 事件（没有就是没有托盘，0）");
     True(src.Contains("return Quit(MutexName, QuitEventName, waitSeconds, onlySelf, OtherTrays, MainModulePath, MainModulePath(Process.GetCurrentProcess()), log);"),
       "真的 --quit：列 OtherTrays，自己和别人都用 MainModulePath 读");
     True(src.Contains("ProcessModule m = p.MainModule;") && src.Contains("return m == null ? null : m.FileName;"), "读的是 MainModule.FileName");
@@ -2471,6 +2473,122 @@ static class TrayTests {
     True(src.Replace("\r\n", "\n").Contains("      if (!Mutex.TryOpenExisting(mutexName, out m)) return false;\n    } catch (UnauthorizedAccessException) {\n      return true;\n    }"),
       "互斥量没有权限打开算在");
     True(src.Contains("Process.GetProcessesByName(self.ProcessName)") && src.Contains("sameSession = p.SessionId == self.SessionId"), "同名、同会话");
+  }
+
+  static void ReviewQuitElevated() {
+    const string me = @"C:\Users\a\AppData\Local\Programs\OpenDots\OpenDots.exe";
+    string tag = "OpenDots.Test." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
+    string mx = "Local\\" + tag + ".pw2", qv = mx + ".Quit";
+    List<string> logs = new List<string>();
+    Action<string> log = delegate(string x) { logs.Add(x); };
+    // 打不开事件时还没到认人那一步：列进程、读路径都不该调（调了就抛，测试失败）
+    Func<Process, Process[]> noList = delegate(Process self) { throw new Exception("打不开 Quit 事件时不该列进程"); };
+    Func<Process, string> noRead = delegate(Process p) { throw new Exception("打不开 Quit 事件时不该读路径"); };
+    Func<string, EventWaitHandle> denied = delegate(string n) { throw new UnauthorizedAccessException("拒绝访问。"); };
+    Func<string, EventWaitHandle> wrongType = delegate(string n) { throw new WaitHandleCannotBeOpenedException("同名的是别的类型"); };
+    Func<string, EventWaitHandle> missing = delegate(string n) { return null; };
+    // 提权运行的托盘（Quit 事件没有权限打开）：带 --only-self 认不出是哪一份，4，不发
+    logs.Clear();
+    Eq(4, SingleInstance.Quit(mx, qv, 5, true, denied, noList, noRead, me, log), "带 --only-self：4");
+    Eq(1, logs.Count, "记一行：" + string.Join(" | ", logs.ToArray()));
+    Eq("--quit：单实例的 Quit 事件打不开（没有权限，可能是提权运行的托盘），确定不了是不是这一份，不让它退出：拒绝访问。", logs[0], "日志的字");
+    Eq(SingleInstance.QuitUnknownCopy, 4, "就是\"认不出\"的那个 4");
+    // 不带 --only-self：照旧 1
+    logs.Clear();
+    Eq(1, SingleInstance.Quit(mx, qv, 5, false, denied, noList, noRead, null, log), "不带 --only-self：照旧 1");
+    True(logs.Count == 1 && logs[0].StartsWith("--quit：单实例的事件、互斥量打不开（没有权限，可能是提权运行的托盘）："), "不带：日志照旧 " + string.Join(" | ", logs.ToArray()));
+    // 同名的是别的类型：两种都照旧 1（不是提权的托盘：托盘自己也建不起来）
+    Eq(1, SingleInstance.Quit(mx, qv, 5, true, wrongType, noList, noRead, me, log), "同名的是别的类型，带 --only-self：照旧 1");
+    Eq(1, SingleInstance.Quit(mx, qv, 5, false, wrongType, noList, noRead, null, log), "同名的是别的类型，不带：照旧 1");
+    // 没有事件：两种都是 0（没有托盘）
+    Eq(0, SingleInstance.Quit(mx, qv, 5, true, missing, noList, noRead, me, log), "没有事件，带 --only-self：0");
+    Eq(0, SingleInstance.Quit(mx, qv, 5, false, missing, noList, noRead, null, log), "没有事件，不带：0");
+    // 打得开的照常往下走（真的事件、假的列进程）：另一份还是 3
+    using (EventWaitHandle q = new EventWaitHandle(false, EventResetMode.AutoReset, qv)) {
+      Eq(3, SingleInstance.Quit(mx, qv, 5, true, delegate(string n) { return EventWaitHandle.OpenExisting(n); },
+        delegate(Process self) { return new Process[] { Process.GetCurrentProcess() }; }, delegate(Process p) { return @"D:\zip\OpenDots.exe"; }, me, log), "打得开：照常认人");
+      True(!q.WaitOne(0), "没发");
+    }
+    // 源码：真的 --quit 用 OpenQuitEvent（TryOpenExisting，只打开不新建）；没有权限的接法只在 --only-self 时变，发信号之前
+    string src = Src("SingleInstance.cs");
+    True(src.Contains("return Quit(mutexName, quitName, waitSeconds, onlySelf, OpenQuitEvent, listOthers, pathOf, selfPath, log);"), "真的打开办法");
+    True(src.Contains("return EventWaitHandle.TryOpenExisting(name, out h) ? h : null;"), "只打开已有的");
+    True(After(src, "static int QuitCore(", "if (!onlySelf) throw;", "return QuitUnknownCopy;") && After(src, "static int QuitCore(", "return QuitUnknownCopy;", "quit.Set();"),
+      "不带 --only-self 照旧抛给 Quit（1）；带的在发信号之前报 4");
+  }
+
+  static void ReviewUnexpectedExit() {
+    // 起来过（state open）、没有 fatal、没说 bye，以 1 退出（任务管理器结束 node）：标题、提示换成"后台服务意外退出"，不重启、按钮照旧
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    List<Effect> fx = s.Do(3, "exit 1");
+    Eq("ShowStopped:Fatal", Summary(fx), "不重启、弹窗（和启动失败一样）");
+    StoppedInfo st = Find(fx, EffectKind.ShowStopped)[0].Stop;
+    Eq("OpenDots 后台服务意外退出", st.Title, "标题");
+    Eq(TrayCore.UnexpectedExitTitle, st.Title, "常量");
+    True(st.UnexpectedExit && !st.ShutdownError && st.Code == null && st.Kind == StopKind.Fatal && st.ViewLog, "标记、种类、查看日志");
+    Eq("后台服务在运行中以退出码 1 退出，可能是在任务管理器里被结束了。\n\n最后的输出：\n最后一行", st.Text, "说明（带 stderr 的最后几行）");
+    Eq("OpenDots：后台服务意外退出", TrayView.Compute(s.Core).Tooltip, "提示文字");
+    DialogButtons b = DialogButtons.Stopped(st);
+    Eq("重试|查看日志|退出", string.Join("|", b.Texts), "按钮照旧");
+    Eq("重试", b.Texts[b.Default], "默认按钮照旧");
+    Eq("-", Summary(s.Do(5000, "tick")), "不自动重启（照旧）");
+    Eq("HideStopped,StartChild:2,Send:hello", Summary(s.Do(5001, "restart")), "重试照旧");
+    // 别的"起来过"的阶段一样（HTTP 起来了）；退出码 2 一样；带着 stderr 的最后几行
+    foreach (string ph in new string[] { "locked", "confirm_move", "moving", "stopping" }) {
+      s = new Sim("autostart", false);
+      s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state " + ph);
+      Eq(TrayCore.UnexpectedExitTitle, Find(s.Do(3, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "phase " + ph);
+    }
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state starting nourl"); s.Do(3, "state open");
+    st = Find(s.Do(4, "exit 2"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == TrayCore.UnexpectedExitTitle && st.Text.StartsWith("后台服务在运行中以退出码 2 退出"), "退出码 2：" + st.Text);
+    // 起来过以后又回到 starting（同进程重启：moving → starting），照算起来过
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open"); s.Do(3, "state moving"); s.Do(4, "state starting");
+    Eq(TrayCore.UnexpectedExitTitle, Find(s.Do(5, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "回到 starting 也算起来过");
+    // 没起来过：只有 hello、只有 starting 的 state：照旧"启动失败"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello");
+    st = Find(s.Do(2, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == "OpenDots 启动失败" && !st.UnexpectedExit && st.Text.StartsWith("后台服务以退出码 1 退出。"), "只有 hello：照旧");
+    Eq("OpenDots：启动失败", TrayView.Compute(s.Core).Tooltip, "只有 hello：提示照旧");
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state starting nourl"); s.Do(3, "state starting");
+    Eq("OpenDots 启动失败", Find(s.Do(4, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "只有 starting：照旧");
+    // 有 fatal：照 fatal（启动失败），哪怕起来过
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state locked"); s.Do(3, "fatal data_dir");
+    st = Find(s.Do(4, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == "OpenDots 启动失败" && st.Code == "data_dir" && !st.UnexpectedExit, "有 fatal 照 fatal");
+    // 说过 bye：照旧"退出时出错"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open"); s.Do(3, "bye exit");
+    st = Find(s.Do(4, "exit 1"), EffectKind.ShowStopped)[0].Stop;
+    True(st.Title == "OpenDots 退出时出错" && st.ShutdownError && !st.UnexpectedExit, "说过 bye 照旧");
+    // 不跨代：上一代起来过、以 70 崩溃重启；这一代还没起来就以 1 退出：照旧"启动失败"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("-", Summary(s.Do(3, "exit 70")), "70 照崩溃");
+    Eq("StartChild:2,Send:hello", Summary(s.Do(2003, "tick")), "2 秒后重启");
+    s.Do(2004, "hello");
+    Eq("OpenDots 启动失败", Find(s.Do(2005, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "起来过不跨代");
+    // 重试以后的那一代也重新算
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq(TrayCore.UnexpectedExitTitle, Find(s.Do(3, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "第 1 代起来过");
+    s.Do(4, "restart"); s.Do(5, "hello");
+    Eq("OpenDots 启动失败", Find(s.Do(6, "exit 1"), EffectKind.ShowStopped)[0].Stop.Title, "重试后的第 2 代没起来过");
+    // 70 和别的崩溃、0 都不受影响
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("ExitTray:0", Summary(s.Do(3, "exit 0")), "0 照旧跟着退出");
+    // 没有 stderr：说明后面接"没有更多信息"
+    s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    st = Find(s.Core.OnChildExit(3, s.Core.Generation, 1, new string[0]), EffectKind.ShowStopped)[0].Stop;
+    Eq("后台服务在运行中以退出码 1 退出，可能是在任务管理器里被结束了。没有更多信息，可以查看日志。", st.Text, "说明（没有 stderr）");
   }
 
   static void ThrowsJson(string s) {
