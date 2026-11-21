@@ -20,7 +20,7 @@
 // 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup-win-x64.exe（3.2 第 8 步），.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
 import { readdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { runInToolchain, run, type RunResult } from "./exec.ts";
+import { requireToolchainEnv, runInToolchain, run, toolchainWinePrefix, type RunResult } from "./exec.ts";
 
 export interface IsccOptions {
   iss: string;
@@ -79,6 +79,41 @@ export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[]
 /** 装了 Inno 7 的 wine 前缀里 Inno 的 license.txt（C:\Inno7\license.txt）：build.ts 的 --inno-license 不给时用。 */
 export function innoLicenseInPrefix(winePrefix: string): string {
   return join(winePrefix, "drive_c", "Inno7", "license.txt");
+}
+
+/**
+ * --inno-license 不给时 Inno 的 license.txt 在哪：ISCC 用的那个 wine 前缀里的 C:\Inno7\license.txt。前缀是 winePrefix
+ * （--wineprefix 或 OPENDOTS_WINEPREFIX），没给时是环境文件里的 WINEPREFIX（baseEnv 是 source 之前的环境）；
+ * envSh 为 null（Windows 上，build-windows.ps1）不推，要给 --inno-license。
+ */
+export function innoLicenseDefault(winePrefix: string | undefined, envSh: string | null, baseEnv: NodeJS.ProcessEnv = process.env): string {
+  if (winePrefix) return innoLicenseInPrefix(winePrefix);
+  if (envSh === null) throw new Error("要 Inno 的 license.txt：用 --inno-license <文件> 给出（build-windows.ps1 给的是 ISCC.exe 旁边的 license.txt）");
+  const fromEnv = toolchainWinePrefix(envSh, baseEnv);
+  if (fromEnv === null) throw new Error(`不知道 Inno 的 license.txt 在哪：环境文件 ${envSh} 里没有设 WINEPREFIX。用 --wineprefix <目录>（或 OPENDOTS_WINEPREFIX）指出装了 Inno 7 的 wine 前缀，或者用 --inno-license <文件>`);
+  return innoLicenseInPrefix(fromEnv);
+}
+
+export interface InnoSetupPlan {
+  /** 在 wine 里跑 ISCC 用的环境文件；Windows 上直接跑本机的 ISCC.exe，为 null。 */
+  envSh: string | null;
+  /** Inno 的 license.txt：--inno-license，不给时照 innoLicenseDefault 推。 */
+  license: string;
+}
+
+/**
+ * 出安装程序之前定下怎么跑 ISCC、license.txt 在哪（build.ts 的 packTarget 用）。Windows 上直接跑本机的 ISCC.exe；
+ * 别处在 wine 里跑，要环境文件（没给、文件不在就抛错）。winePrefix 是 --wineprefix 或 OPENDOTS_WINEPREFIX。
+ */
+export function innoSetupPlan(o: {
+  platform: NodeJS.Platform;
+  toolchainEnv: string | null;
+  winePrefix: string | undefined;
+  innoLicense: string | undefined;
+  baseEnv?: NodeJS.ProcessEnv;
+}): InnoSetupPlan {
+  const envSh = o.platform === "win32" ? null : requireToolchainEnv(o.toolchainEnv, "在 wine 里跑 ISCC 出安装程序");
+  return { envSh, license: o.innoLicense ?? innoLicenseDefault(o.winePrefix, envSh, o.baseEnv) };
 }
 
 export interface WineIsccEnv {

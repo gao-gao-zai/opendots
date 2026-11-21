@@ -5,7 +5,7 @@
 #   （删上一版留下的旧文件、拷到一半失败）、卸载（目录里有你自己的文件）、带中文、空格、'、[ ] 的目录、桌面图标、
 #   OpenDots.exe 不见了的那一份；托盘这一边（5.4 的 --quit --only-self、--after-cancel）：odjob.exe、OpenDots.exe 被占着时
 #   不装、把这一份重新打开，认不出的托盘（返回 4）、另一份（返回 3）不让它退。
-#   v0.9 补：以管理员身份运行的安装程序不装（wine 里的进程都是 TokenElevationTypeFull，所以除了专门看它被拦下的那一步，
+#   v1.0 补：以管理员身份运行的安装程序不装（wine 里的进程都是 TokenElevationTypeFull，所以除了专门看它被拦下的那一步，
 #   每次装都带 /ODALLOWELEVATED 跳过这项检查）；写不进去的安装目录不装（wine 不管 ACL，用 Z:\proc 模拟）。
 #   Windows 上才能验的部分（PowerShell 列进程、结束进程、给正在跑的 node.exe 改名）见文末。
 #
@@ -13,6 +13,8 @@
 #   结果默认写在 <仓库>/release/wine-installer-smoke/<时间>/（release/ 被忽略）：report.txt、各步的 Inno 日志、托盘日志。
 #   第一次安装以后对装好的目录跑 scripts/package/check-windows.ts --installed --strict（给了 --linux-tarball 时也和 Linux 包对照）。
 #   pnpm smoke:package --installer 会自己准备前缀副本再调这里。
+#   直接运行时要设 OPENDOTS_TOOLCHAIN_ENV（样例 scripts/package/windows/toolchain-env.example.sh），或者把 monodis 放进 PATH，
+#   不然 check-windows --strict 那一步不过。
 #
 # 环境：调用的人先设好 WINEPREFIX、WINEARCH=win64（WINEDEBUG=-all 省得刷屏）。
 #   - 用一份可以弄脏的前缀：脚本往里装 OpenDots、写 HKCU 的 Run 和 StartupApproved\Run、在 C:\users\<你>\ 下建几个目录。
