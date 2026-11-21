@@ -237,7 +237,7 @@ followUp：运行期间 followUp 三条 F1～F3，另 steer 一条 S1（`steerin
 
 ```bash
 cd spikes/pi-agent-core
-npm install --proxy <local-proxy> --https-proxy <local-proxy>   # 版本已在 package.json 锁为 1.5.2
+npm install                        # 版本已在 package.json 锁为 1.5.2；要经代理时加 --proxy、--https-proxy 指向本机代理
 node 01-steer-timing.ts            # 3.1 插话时机（parallel / 纯文字 / sequential）
 node 02-spawn-and-report.ts        # 3.2 派完就走 + 汇报送入，含空闲坑、收尾竞态、投递包装
 node 03-steering-mode.ts           # 3.3 steeringMode / followUpMode 两种模式对比

@@ -1415,7 +1415,7 @@ OPENDOTS_E2E_REAL_M2=1 node packages/testkit/e2e/real-m2-acceptance.ts
 
 - 干跑：`OPENDOTS_E2E_DRY=1`。用假模型、假 Codex、本机的假搜索服务，不联网；密钥用临时目录里的假密钥文件，不读真的密钥文件。`packages/testkit/test/e2e-m2-acceptance-dry.test.ts` 在测试里跑这条干跑。
 - 环境变量见脚本文件头。
-- 密钥只从文件读一次（默认 `<workspace>/deepseek.key`），读进来直接加密存进密钥库。跑完之后，脚本再查一遍：传给平台和 Codex 的环境变量、登记的命令行、数据目录、日志和报告里出现了密钥原文，都算验收失败；运行脚本的 shell 自己的环境变量里有，只提醒，不算失败。
+- 密钥只从文件读一次（用 `OPENDOTS_E2E_DEEPSEEK_KEY_FILE` 指定的密钥文件），读进来直接加密存进密钥库。跑完之后，脚本再查一遍：传给平台和 Codex 的环境变量、登记的命令行、数据目录、日志和报告里出现了密钥原文，都算验收失败；运行脚本的 shell 自己的环境变量里有，只提醒，不算失败。
 - 收件箱里的请求由脚本代你回（`run.ts` 的 `decideResponse`、`startResponder`）：联网信息搜集自动批准；派活、工作区、命令配置的审批一律不批准；新建 Dot 的建议不建；Agent 的审批选拒绝，没有就选取消，两样都没有的不答，留在收件箱里；提问一律答"按你的判断办"，其中 Agent 的提问先留给 Dot，2 分钟没人答才由脚本答。
 - 数据目录和项目目录建在临时目录里，跑完不删，报告写在 `<临时目录>/report.json`。
 

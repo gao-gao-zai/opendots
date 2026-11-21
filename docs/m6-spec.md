@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.9，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题你已确认按 (a)（D-333）。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v1.0，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题你已确认按 (a)（D-333）。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -42,6 +42,15 @@ v0.9，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - `confirm_move` 时托盘也自动打开一次浏览器，记为 D-335：5.6。
   - 搬数据目录时不复制 npm 缓存，记为 D-336：4.6，以及 m5-spec 10.4。
   - 另外，11.5 补上整体审查以后要在 Windows 上看的几项。
+- v1.0（2026-11-21）：把 Windows 验收（V）里修好的写进来，没改任何已确认的决定。四组修复都已合进 main：odjob（`54f567d`）、检查命令和 claude-runner（`e661fa1`）、安装程序（`c37fe11`）、托盘（`1d00ad8`）。
+  - 3.2 第 5 步、3.3、4.9、5.1、5.2：开发版现编 odjob、`build-windows.ps1` 编两个 exe 都改用 .NET Framework 自带的 `csc.exe`，不再用 PowerShell 的 `Add-Type`（路径里有 `[`、`]` 时报错）。
+  - 3.3、9.3：出 Windows 包的工具链环境不再有默认位置，必须给 `--toolchain-env <文件>` 或设 `OPENDOTS_TOOLCHAIN_ENV`。
+  - 5.2：托盘到 `WM_ENDSESSION`（wParam 为 TRUE）才发 `shutdown {reason: "session_end"}`，注销被取消时照常运行。
+  - 5.4：第二个实例转"打开"之前、托盘每次打开浏览器之前交出前台权限。5.6：按住 Shift 复制时剪贴板被占着，再试两次，都不成就告诉你。5.7："已停下"的窗口置顶；服务的环境按名字不分大小写只留一份。
+  - 5.3：记一条已知缺口，平台公用的 Job 名可能被抢先建。
+  - 6.4、7.1、7.2：以管理员身份运行的安装程序不装；写不进去的安装目录在目录页拦下；`[Run]` 写明 `runasoriginaluser`。11.2：wine 冒烟每次装都带 `/ODALLOWELEVATED`。
+  - 11.3 补托盘 wine 冒烟的场景列表，含新加的 S、T。11.5 第 12 步补 V 修复以后只能在真 Windows 上验的几项。15.2 的 W2、W9 跟着改。
+  - 检查命令的 PowerShell 参数、Windows 上另拒绝读取的几个目录、就绪检查里的 `.ps1`、`odjob kill` 的根进程参数、claude-runner 只认 `claude.exe`，分别写进 m1-spec 4.4、4.5、6.4，m1-impl-notes，m4-spec 2.2，以及 D-134、D-165、D-167、D-168、D-175、D-318、D-320、D-329 后面的"V 验收修复"。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -168,7 +177,7 @@ OpenDots\
      - 四个入口文件里出现 `=== process.argv[1]` 这类"是不是主模块"的判断。
      - `.ts` 的规则不能对整个产物查（F1）：`server.mjs` 里有 pi-ai 按变量加载的 10 处 `importOAuthModule("./anthropic.ts")`、`importNodeOnlyApi("./bedrock-converse-stream.ts")`（走不到，4.3），还有 4 处内联进来的 package.json 里的 `"types": "./build/…/index.d.ts"`，都会误报。只查 `packages/` 来源的模块；做不到按来源查时，退一步只查 `new URL("./….ts"` 和 `import("./….ts")` 两种写法，pi-ai 的 `dist/auth/oauth/load.js`、`dist/api/bedrock-converse-stream.lazy.js` 列白名单。pi-ai 自己的 `new URL(变量, import.meta.url)` 不会命中 `new URL("./`。
 4. **构建网页：** `pnpm build:web`，开 vite 的 `build.license` 收集网页依赖的许可证（默认关，vite index.d.ts:2862-2866）。用 JSON：`build.license: { fileName: ".vite/license.json" }`，每项 `{name, version, identifier, text}`，合并进 `THIRD_PARTY_NOTICES.txt` 省事（改 vite.config.ts 或在构建脚本里编程调用 vite 的 `build()` 都行，F4）。清单只列打进网页的 npm 包（现在 6 个，都是 MIT），不列工作区包。它写在网页输出目录里，读完就挪走：`app/web/` 里不留 `.vite/`，不然静态服务会把它原样给出去（F2 实测 `GET /.vite/license.md` 回 200）。拷到 `app/web/`。
-5. **编译小程序：** `OpenDots.exe` 和 `odjob.exe`，目标 .NET Framework 4.x（Windows 10/11 自带 4.8），系统自带的 csc 只支持 C# 5，源码按 C# 5 写。两个的子系统不一样：`OpenDots.exe` 是 GUI（不然一启动就弹控制台），`odjob.exe` 是控制台程序，和现编的一致（S/process/windows.ts:80 是 `-OutputType ConsoleApplication`；它继承 node 的隐藏控制台、用 stderr 握手，都靠这个）。编完读 PE 头的 Subsystem 字段断言：`OpenDots.exe` 是 2（GUI），`odjob.exe` 是 3（控制台），不对就失败。在 Linux 上用 mono 的 `mcs` 编，两个 exe 一律带 `-sdk:4.8`，理由和命令见第 3.3 节。
+5. **编译小程序：** `OpenDots.exe` 和 `odjob.exe`，目标 .NET Framework 4.x（Windows 10/11 自带 4.8），系统自带的 csc 只支持 C# 5，源码按 C# 5 写。两个的子系统不一样：`OpenDots.exe` 是 GUI（不然一启动就弹控制台），`odjob.exe` 是控制台程序，和开发版现编的一致（S/process/windows.ts 的 `ODJOB_CSC_FLAGS` 里是 `/target:exe`；它继承 node 的隐藏控制台、用 stderr 握手，都靠这个）。编完读 PE 头的 Subsystem 字段断言：`OpenDots.exe` 是 2（GUI），`odjob.exe` 是 3（控制台），不对就失败。在 Linux 上用 mono 的 `mcs` 编，两个 exe 一律带 `-sdk:4.8`，理由和命令见第 3.3 节。
 6. **组装：** 按 2.1 拷文件，写 `build.json`，拷 `migrations/*.sql`（S/db/migrate.ts:9 按目录读）。`app/web/` 里没有 `.vite/`（第 4 步）。生成许可证文件和对应源码包（第 9 节）。
 7. **自检：** 组装好的目录里每个 `layout` 路径都存在（第 4.1 节），`node app/server.mjs --version` 能跑（只在构建机的平台上跑得了，Windows 包在 Linux 上只做静态检查）。
 8. **出包：** zip（Windows）、tar.gz（Linux），用 Node 自己写或调系统的 `zip`、`tar`，文件时间统一成 commit 时间，便于比对。Windows 再跑 Inno 出 `OpenDots-<版本>-setup-win-x64.exe`。最后写 `SHA256SUMS.txt`。
@@ -184,7 +193,7 @@ OpenDots\
 | 下载校验 Node、tsdown、网页、组装、zip、tar.gz | 能 | 不用装新东西（tsdown 进 devDependencies） |
 | 编译 `OpenDots.exe`、`odjob.exe` | 能（F6 已核实）：apt 的 `mono-devel` 6.8.0.105。`OpenDots.exe` 用 `mcs -sdk:4.8 -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll`，`odjob.exe` 用 `mcs -sdk:4.8 -target:exe` | PE 头：`OpenDots.exe` 是 PE32、子系统 2，`odjob.exe` 是 PE32、子系统 3，machine 都是 0x14c（AnyCPU，64 位 Windows 上按 64 位跑）。引用表（`monodis --assemblyref`）：托盘只有 mscorlib、System、System.Windows.Forms、System.Drawing（都是 4.0.0.0），odjob 只有 mscorlib，没带进 mono 自己的程序集。在 Windows 的 .NET Framework 4.8 上跑不跑得通照旧要 W4 |
 | 跑 Inno Setup 出安装程序 | 能（F8 已核实）：apt 的 `wine`、`wine64` 9.0（只有 64 位，没装 `wine32:i386`）加 Inno Setup 7.1.1（x64 版安装程序，装进 wine 前缀） | 照第 5 题用 7.1.1。只有 64 位的 wine 9.0 就能编，32 位和 64 位的安装程序都编得出来（2.8 秒、4.8 秒；带 `/DX64` 时 `SetupArchitecture=x64`，产物是 PE32+）。6.7.4 的编译器是 32 位的，本机的 64 位 wine 跑不了，要装 `wine32:i386`；0 核对只在 docker 里（Debian 12 加 32 位的 wine 8.0）编成过。所以不用 6.7.4，也不用 `amake/innosetup` 镜像（里面是 6.7.1） |
-| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用系统 PowerShell 的 `Add-Type`（和现编 odjob 同一条路，S/process/windows.ts:80）编两个 exe：`OpenDots.exe` 用 `-OutputType WindowsApplication`，`odjob.exe` 用 `-OutputType ConsoleApplication`；再跑本机装的 Inno | 退路，不变。也是以后上 GitHub Actions（windows-latest）的做法 |
+| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用 .NET Framework 4 自带的 `csc.exe` 编两个 exe：`odjob.exe` 用 `/target:exe`，参数和开发版现编 odjob 的一样（S/process/windows.ts 的 `ODJOB_CSC_FLAGS`，单测对照）；`OpenDots.exe` 照 `native/windows/tray/build.sh` 的三步，用 `/target:winexe`；再跑本机装的 Inno。v1.0 改：原来用 PowerShell 的 `Add-Type`，路径里有 `[`、`]` 时 `-OutputAssembly` 直接报错；脚本里找仓库目录也改用 `-LiteralPath` | 退路，不变。也是以后上 GitHub Actions（windows-latest）的做法 |
 
 **mcs 为什么一律带 `-sdk:4.8`：** mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口。默认编出来的 exe 在 Windows 的 .NET Framework 4.8 上一跑到那一行就报 `MissingMethodException`，Linux 上的 mono 测试测不出来。偏偏第 5.3 节点名不能用的 `StandardInputEncoding` 就是一个。带 `-sdk:4.8` 时对照 `/usr/lib/mono/4.8-api` 的参考程序集，编不过。0 核对的对照（F6）：
 
@@ -195,12 +204,14 @@ OpenDots\
 | C# 6 的插值字符串、`?.`、`nameof` | 编得过 | 编得过 |
 
 - 构建脚本、D1、D2 开发时都带 `-sdk:4.8`。
-- 表里第 3 行：mcs 默认接受 C# 6，"源码按 C# 5 写"（3.2 第 5 步，`build-windows.ps1` 的 `Add-Type` 只认 C# 5）它查不出来。加 `-langversion:5` 让它查（mcs 有这个取值，未在本机试）。
+- 表里第 3 行：mcs 默认接受 C# 6，"源码按 C# 5 写"（3.2 第 5 步，Windows 上 .NET Framework 自带的 csc 只认 C# 5）它查不出来。加 `-langversion:5` 让它查（mcs 有这个取值，未在本机试）。
 - 同一份源码编两次哈希不一样：mcs 每次写新的 MVID 和时间戳（F6）。这一版不要求可重复构建，3.2 第 8 步的"便于比对"对两个 exe 不成立；要做的话 A 块编完把这两处清零。
 
-**装 Inno 之前验签：** 构建机装 Inno 之前，用下载页给的 `.issig` 和官方公钥 `def02.ispublickey` 验安装程序的大小、SHA-256 和 ECDSA P-256 签名，做法照 issrc 的 `ISSigFunc.pas`。0 核对这样验过 6.7.4（官网和 GitHub 上的两份公钥一样）；7.1.1 只比对了 GitHub release 接口给的 digest（`8a5a6711…b3f0`），`.issig` 没下载、没验签：这台机器上已经装进 wine 前缀的这份要补验，以后的构建机装之前照上面验（F8）。0 核对的验签脚本在工具目录 `<local-toolchain>/scripts/issig-verify.py`，没进仓库；A 块把验签的做法写进构建说明。
+**装 Inno 之前验签：** 构建机装 Inno 之前，用下载页给的 `.issig` 和官方公钥 `def02.ispublickey` 验安装程序的大小、SHA-256 和 ECDSA P-256 签名，做法照 issrc 的 `ISSigFunc.pas`。0 核对这样验过 6.7.4（官网和 GitHub 上的两份公钥一样）；7.1.1 只比对了 GitHub release 接口给的 digest（`8a5a6711…b3f0`），`.issig` 没下载、没验签：这台机器上已经装进 wine 前缀的这份要补验，以后的构建机装之前照上面验（F8）。0 核对的验签脚本在工具链目录的 `scripts/issig-verify.py`，没进仓库；A 块把验签的做法写进构建说明。
 
-推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（已确认，见第 14 节第 4 题）。0 核对已经照这样装好（工具目录 `<local-toolchain>`，m6-checks 第二部分）。
+推荐：在这台机器上装 mono 和 wine 加 Inno，全流程在 Linux 上出包，再拿到你的 Windows 上验收；装之前先问你（已确认，见第 14 节第 4 题）。0 核对已经照这样装好（放在一个单独的工具链目录里，m6-checks 第二部分）。
+
+**工具链环境（v1.0 改）：** 构建脚本不假定工具链在哪。出 Windows 包必须给 `--toolchain-env <文件>`，或者设 `OPENDOTS_TOOLCHAIN_ENV`，没有默认位置。这个 sh 文件把 mcs、monodis、wine 放进 PATH，给 mono、wine 一个单独的 HOME 和 wine 前缀，不碰你真的家目录。样例是 `scripts/package/windows/toolchain-env.example.sh`。`check-windows.ts` 跑 monodis 时也一样。
 
 ### 3.4 版本号
 
@@ -357,7 +368,7 @@ OpenDots\
 
 ### 4.9 首次启动和换了安装位置
 
-- odjob 优先用安装目录里预编译的（4.1），不再在第一次启动时用 PowerShell 现编；现编只留给开发版。正式包只用预编译的，理由见第 8 节（智能应用控制会拦现编出来的没签名的 exe）。
+- odjob 优先用安装目录里预编译的（4.1），不再在第一次启动时现编；现编只留给开发版（v1.0 起用 .NET Framework 自带的 `csc.exe`，参数数组直接传，工作目录是 `<数据目录>\bin`，命令行里只有十六进制的文件名，数据目录的路径带空格、引号、`[`、`]` 都不进命令行）。正式包只用预编译的，理由见第 8 节（智能应用控制会拦现编出来的没签名的 exe）。
 - **`opendots-mcp` 的位置变了：** 服务在 `<配置目录>/install.json` 记上次的 `nodeExe` 和 `mcpShim`。这次不一样、而且有生效的外部程序令牌时，收件箱发一条通知"OpenDots 的安装位置变了，加进 Claude、Codex 的 opendots-mcp 命令要重新复制"，链到令牌页。从开发版换到安装版、从压缩包换到安装版都会碰到。
 
 ---
@@ -368,7 +379,7 @@ OpenDots\
 
 一个 C# WinForms 程序 `OpenDots.exe`，目标 .NET Framework 4.8（Windows 10/11 自带），零依赖，预计几十 KB（0 核对的最小样品 13.8 KB，F6）。理由：
 
-- 和 odjob 同一套编译方式（`Add-Type`，S/process/windows.ts:80）。
+- 和 odjob 同一套编译方式：Linux 上用 mono 的 `mcs`，Windows 上用 .NET Framework 自带的 `csc.exe`（3.3；v1.0 改，原来写的是 `Add-Type`）。
 - 别的候选：systray2 实际已没人维护（最新 2.1.4 是 2022-05，底层 Go 程序 2021-09 起没有提交）；fyne.io/systray 维护着，但要引入 Go 工具链；Rust tray-icon 要整套 Rust 工具链；Electron、Tauri 太重，需要的只是一个图标加菜单。
 - 判断逻辑尽量放在 Node 这边（打开网页给哪个地址、自启是什么状态、通知弹不弹），托盘只负责画图标、菜单、气泡、看住子进程、读写两个注册表值。这样大部分逻辑能在 vitest 里用假托盘测（第 11.3 节）。
 - C# 里只有看守进程那一段（5.2）有点状态，写在一个不引用 WinForms 的类 `TrayCore` 里，能装 mono 就在 Linux 上测（第 11.3 节）。
@@ -392,8 +403,8 @@ OpenDots.exe（托盘，GUI，没有控制台）
 | 退出码 1、2（启动失败，第 4.5 节 `fatal` 的那几种），或收到了 `fatal` | 不重启。图标变红，弹窗写原因（`fatal.message`，没有时用 stderr 的最后几行），按钮"查看日志""重试""退出" |
 | 退出码 70（崩溃，S/runtime/crash-log.ts）或别的 | 2 秒后重启；10 分钟内第 4 次崩溃就不再重启，图标变红，提示"OpenDots 反复崩溃，已停下"，可以手动"重新启动"。和 SyncTrayzor 的"1 分钟内满 4 次就停"一个思路，窗口放宽到 10 分钟：一次启动要开库、对账，可能超过 15 秒 |
 | 托盘崩了、被任务管理器结束 | 服务的 stdin 读到 EOF，正常关闭（4.5）。不自动拉起托盘：下次登录或你双击时再起 |
-| 服务卡住，关闭请求 30 秒内没退出 | 托盘结束 node 进程（`TerminateProcess`）。node 的子进程在 libuv 建的 Job 里（KILL_ON_JOB_CLOSE），odjob 跟着结束，它持有的 Job 关掉，它管的整棵树结束（S/process/windows.ts:4-5）。这只对经进程管理器起的进程成立：libuv 的 Job 设了 `SILENT_BREAKAWAY_OK`，node 直接起的进程的后代不在里面（[v1.52.1 process.c#L77-L96](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L77-L96)）。经进程管理器的：Codex 会话、Claude runner、Claude 和 ACP 的检测、平台 git、npm（S/app.ts:478、:598、:606、:901）。**Codex 的检测现在不经进程管理器**（F11）：`codex --version`、`codex login status`、检测用的 `codex app-server` 是服务直接起的，不登记、不进 odjob 的 Job；强杀 node 时这个直接子进程在 libuv 的 Job 里会跟着死，它的后代（npm 装的 Codex 再起的原生 `codex.exe`）会留下来，直到发现 stdin 断了。每步 20 秒超时，影响小。B 块把它接上（见下），接上以后直接起的只剩 `odjob kill` 这类短命的，和开发版现编 odjob 时的 PowerShell。下次启动按崩溃恢复对账 |
-| 注销、关机 | 等同于被强杀（第 4.5 节）：node 收不到任何通知。托盘收到 `SessionEnding`（`WM_QUERYENDSESSION`）时尽力发 `shutdown {reason: "session_end"}`，最多等 4 秒就放手，不保证那时 node 还在。事件库是 `synchronous=FULL`（D-169），被强杀也不丢已提交的事件，下次启动对账。W2 实测时按"被强杀"去核对 |
+| 服务卡住，关闭请求 30 秒内没退出 | 托盘结束 node 进程（`TerminateProcess`）。node 的子进程在 libuv 建的 Job 里（KILL_ON_JOB_CLOSE），odjob 跟着结束，它持有的 Job 关掉，它管的整棵树结束（S/process/windows.ts:4-5）。这只对经进程管理器起的进程成立：libuv 的 Job 设了 `SILENT_BREAKAWAY_OK`，node 直接起的进程的后代不在里面（[v1.52.1 process.c#L77-L96](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L77-L96)）。经进程管理器的：Codex 会话、Claude runner、Claude 和 ACP 的检测、平台 git、npm（S/app.ts:478、:598、:606、:901）。**Codex 的检测现在不经进程管理器**（F11）：`codex --version`、`codex login status`、检测用的 `codex app-server` 是服务直接起的，不登记、不进 odjob 的 Job；强杀 node 时这个直接子进程在 libuv 的 Job 里会跟着死，它的后代（npm 装的 Codex 再起的原生 `codex.exe`）会留下来，直到发现 stdin 断了。每步 20 秒超时，影响小。B 块把它接上（见下），接上以后直接起的只剩 `odjob kill` 这类短命的，和开发版现编 odjob 时的 `csc.exe`。下次启动按崩溃恢复对账 |
+| 注销、关机 | 等同于被强杀（第 4.5 节）：node 收不到任何通知。托盘照微软的规矩分两步（v1.0 改）：收到 `WM_QUERYENDSESSION` 只答"可以"、记日志，什么都不停，因为注销还可能被取消；收到 `WM_ENDSESSION`、wParam 为 TRUE 时才尽力发 `shutdown {reason: "session_end"}`，从这时起最多等 4 秒就放手，不保证那时 node 还在；wParam 为 FALSE（被别的程序挡住、你在"这些应用阻止注销"里点了取消）照常运行，只记一行"照常运行"。原来在 `WM_QUERYENDSESSION` 就发关闭，注销一取消，托盘还在、服务已经停了。事件库是 `synchronous=FULL`（D-169），被强杀也不丢已提交的事件，下次启动对账。W2 实测时按"被强杀"去核对 |
 
 **Codex 的检测也经进程管理器（B 块）：** 这一条照上表"都经进程管理器"的意思把实现补齐，不是新决定。
 
@@ -438,10 +449,16 @@ OpenDots.exe（托盘，GUI，没有控制台）
   - Linux 上已核实（F10）：打包后的服务经进程管理器起的假 `codex app-server`，`/proc/$$/fd` 里只有新的 0～2 和进程管理器自己的第四路，没有服务的那三个。Windows 上只读了源码，W3 照旧实机核对。
   - **控制通道只用标准输入输出，不另开句柄。** libuv 在 Windows 上起子进程时 `bInheritHandles` 是 TRUE（[win/process.c#L1067-L1076](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L1067-L1076)），所有仍可继承的句柄都会进子进程。托盘把三路管道作为 `hStdInput`、`hStdOutput`、`hStdError` 传给 node（.NET 的 `Process.Start` 加 `RedirectStandard*` 就是这样），上面那一步能把它们清掉；再加一个靠句柄继承传的第四个句柄（不是标准句柄、也不在 CRT 表里），node 不会清它的继承标志，会漏给每个子进程。
 - 单实例用的命名对象（5.4）同一用户的程序都能碰到，最多能让 OpenDots 打开一次网页或退出。以你的身份运行的恶意程序本来就防不住（design 10.2 局限），这里不多加防护。
+- **已知缺口（V 验收时找到，低）：平台公用的 Job 名可能被抢先建。** 平台的 git 共用一个 Job，名字是 `Local\opendots-<数据目录路径的 sha256 前 8 位>-platform`（S/process/windows.ts 的 `jobName`），算得出来；`odjob run --shared` 遇到同名对象（`ERROR_ALREADY_EXISTS`）直接接着用，不核对是谁建的。`Local\` 按登录会话分、不按用户分，elevated 沙箱里以 `CodexSandboxOffline` 运行的命令和你在同一个会话里，被提示注入以后可以趁两次平台 git 之间先建一个同名对象并一直占着：
+  - 建的是别的类型（比如一个互斥量），或者 Job 的 DACL 不放行你：平台所有的 git 都起不来（odjob 报错 6 或 5，服务报 `spawn_failed`），直到那个进程退出；重启时清理平台 Job 也失败，残留的锁不删。
+  - 建的是放行你的 Job：平台的 git 会被放进它的 Job，它能随时结束正在提交的 git。
+  - 受管进程的 Job 名里有随机的 UUIDv7，不受影响。以你身份运行的 Agent（Claude、dsh、完全访问的 Codex）本来就有全部权限，抢名字对它们不算提权。所以只在 elevated 下有意义，后果是拒绝服务，记为低。两个前提没在真机上核对：会话的 `BaseNamedObjects` 让不让沙箱账户建对象，沙箱命令的令牌能不能建（推断能）。
+  - 这一版不改。以后的改法：平台 Job 名加一个随机串，存在数据目录里（沙箱账户读不到；不能只放内存，重启时 `cleanupPlatform` 要用上一次的名字确认崩溃前的 git 都结束了）；odjob 建 Job 时显式给只放行你和 SYSTEM 的 DACL；`--shared` 遇到已有的对象先核对所有者，不是你就报错，写明"平台 Job 名被别的账户或别的对象占用"，不只报 `spawn_failed`。真机验收加一条：以 `CodexSandboxOffline` 运行的命令先建同名互斥量，平台的 git 报清楚的错。
 
 ### 5.4 单实例
 
 - 托盘启动时建 `Local\OpenDots.Tray` 的 Mutex（每个登录会话一个，不分安装位置）。已经有了：给命名事件 `Local\OpenDots.Tray.Open` 发信号，第一个托盘收到后照"打开 OpenDots"处理，第二个直接退出。双击开始菜单的图标、压缩包版和安装版同时点，都是这条路（Jellyfin 用 Mutex，[Program.cs:33-38](https://github.com/jellyfin/jellyfin-server-windows)）。
+- **前台权限（v1.0 补）：** 第二个实例发信号之前先调 `AllowSetForegroundWindow(ASFW_ANY)`，把自己的前台权限交出去：它是你双击时由资源管理器起的，有权限；常驻的托盘早就起来了，没有，它打开的浏览器只会闪任务栏按钮，到不了前面。交给任何进程（`ASFW_ANY`），因为真正要用的是托盘之后经 `ShellExecute` 起的浏览器。常驻托盘每次 `ShellExecute` 之前也调一次（你刚点了图标或菜单时托盘有权限，没有权限时这一下无害地失败）。tray.log 第二个实例那一行写"前台权限交出去了"或"没交成"。
 - `--quit`：给 `Local\OpenDots.Tray.Quit` 发信号，等托盘进程退出（`--wait <秒>`，默认 60），退出码 0 表示已经退了。安装程序升级、卸载时用（第 7.2 节）。
 - `--quit --only-self`（v0.7 补）：单实例不分安装位置，光用 `--quit` 会让另一份（压缩包版）正在跑的 OpenDots 不经确认就退出，Agent 也被打断。带上 `--only-self` 时先找出同一会话里正在跑的托盘，比较它的程序路径（完整路径，不分大小写）。是本 exe 才发信号，退出码照旧；是另一份就不发，退出码 3；读不到路径（比如提权运行的托盘）也不发，退出码 4。安装程序、卸载程序一律带 `--only-self`。
   - 退出码（D2 实现时定的）：
@@ -503,6 +520,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
   5. 配对完成后托盘弹一次气泡"刚有一个浏览器完成了配对"，点开是网页上的会话列表（m5-spec 5.11，能吊销）。
   - 配对页是服务自己出的一个小页面，和现在的 `GET /pair` 在同一处（S/http/app.ts:81），不靠网页的构建产物；关口的规则照旧（`maintenance` 时回 503，`locked`、`confirm_move` 时照常配对）。
   - 6 位数字只经控制通道到托盘；浏览器的命令行、剪贴板里只有不带秘密的地址，按住 Shift 复制的也是它。
+  - **按住 Shift 复制（v1.0 补）：** 复制成功弹本地气泡"已复制配对页的地址 / 粘贴到要配对的浏览器的地址栏里打开。"剪贴板是独占的，被别的程序占着（远程桌面的剪贴板同步、远程控制软件、剪贴板工具）时放不进去：隔 400 毫秒再试，最多再试 2 次；都不成就弹托盘自己的置顶窗口"没能复制配对页的地址"，说明剪贴板被占着、剪贴板里还是原来的内容、可以再按住 Shift 点一次，附上不带码的地址。原来只记日志，你看不出没复制上。气泡在勿扰模式下看不到，所以失败一定弹窗。
   - **照实写：** 6 位数字本身不是秘密，它显示在页面上，用来让你分清"是不是我这个浏览器发的申请"。以你身份运行、会模拟点击的程序还是能替你点"是我"（同一个桌面、同一个完整性级别），这一条只防读命令行、读剪贴板这种偷看，防不住这种程序（design 10.2 的局限）。
   - 终端里跑（不带 `--control-stdio`）照旧打印带码的链接（S/http/auth.ts:37-58 的 PairingManager，5 分钟有效，只能用一次，新的出来旧的作废），不变量 12 不变。
 - 手动启动（不是 `--autostart`）时，服务进入 `open`、`locked` 或 `confirm_move`（v0.9 补，D-335：确认搬家只能在网页上答）后托盘自动"打开"一次，只开一次，确认搬家以后进入 `open` 不再开第二次。`--autostart` 时不打开浏览器。
@@ -513,7 +531,9 @@ OpenDots.exe（托盘，GUI，没有控制台）
 - **退出：** 托盘发 `shutdown {reason: "user"}`，图标变灰"正在退出"。服务照正常关闭的做法停下 Agent、写完事件（`stop()`），发 `bye` 后退出。30 秒没退出按 5.2 强制结束。
 - **退出前提醒：** 有正在跑的 Agent 时先问"有 N 个 Agent 正在跑，退出会停下它们，下次启动接着跑。退出吗？"，服务在 `state` 里带 `runningAgents` 供托盘判断。注销、升级时不问。
 - **自检没过：** 典型是没装 git 或低于 2.38（S/runtime/self-check.ts:4）。弹窗写"OpenDots 需要 Git for Windows 2.38 以上"，带下载地址 `https://git-scm.com/download/win`，按钮"重试""退出"。
+- **"已停下"的窗口置顶（v1.0 补）：** 启动失败、后台服务意外退出、反复崩溃停下、版本不一致这几种窗口都置顶，和核对窗口一样。它们多半是后台出的事，托盘这时没有前台权限，不置顶就压在你正在用的窗口后面。
 - **装完再重试（v0.6 补）：** 托盘的环境变量是它启动时那一份，node 照样继承，所以装完 Git 点"重试"，PATH 里还是没有 git。托盘每次起服务前，只读地打开系统（`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`）和你（`HKCU\Environment`）的 `Path`，展开以后把当前 PATH 里没有的项追加到后面（不分大小写、不看末尾的 `\`），当前的项和顺序不动；读不了或者超长就照原样起，记 tray.log。效果和新开一个终端一样。
+- **服务的环境由托盘自己建（v1.0 补）：** Windows 的环境块允许两项名字只差大小写（`Path` 和 `PATH`、`TMP` 和 `tmp`），从 Cygwin、MSYS 一类的 shell、自己拼环境的脚本起托盘时会有。.NET Framework 4.8 的 `ProcessStartInfo.EnvironmentVariables` 碰到这种环境直接抛 `ArgumentException`，原来服务就永远起不来。现在托盘自己重建服务的环境：名字不分大小写，每组只留一项，留值等于托盘自己读到的那一项（`Environment.GetEnvironmentVariable` 的结果，上面补 PATH 用的也是它）；几项都一样或都对不上时留名字按序数排前的。tray.log 只记名字，比如"PATH、Path 留 Path"，不记值。重建也失败时不碰环境，服务照原样继承托盘的，这次不补 PATH。
 
 ### 5.8 系统通知（已确认，见第 14 节第 7 题）
 
@@ -574,7 +594,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 ### 6.4 默认值（已确认，见第 14 节第 8 题）
 
 - **安装版：** 安装程序有一个勾选框"登录时启动 OpenDots"，默认勾上（D-84 写的就是登录时自启）。只在第一次安装时出现，升级时不出现、不改你的设置。
-- 勾选框不由安装程序直接写注册表，改成在 `{app}\first-run.json` 里记 `{autostart: true | false}`，托盘第一次启动时照它处理，然后删掉这个文件。理由：以管理员身份运行安装程序时，HKCU 可能写进管理员自己的配置（[Inno 论坛](https://groups.google.com/g/innosetup/c/k5vbQ6PRi3g)）；托盘总是以你的身份跑。
+- 勾选框不由安装程序直接写注册表，改成在 `{app}\first-run.json` 里记 `{autostart: true | false}`，托盘第一次启动时照它处理，然后删掉这个文件。理由：以管理员身份运行安装程序时，HKCU 可能写进管理员自己的配置（[Inno 论坛](https://groups.google.com/g/innosetup/c/k5vbQ6PRi3g)）；托盘以你的身份跑。v1.0 写准：后一句不是自然成立的，靠的是以管理员身份运行的安装程序不装（7.1），所以 `[Run]` 拉起的托盘是你的身份。
   - `autostart: true`：照 6.2 的 `enable` 写。v0.6 按 E 块写细：`off` 用 `enable`；`other_copy`、`moved` 用 `repoint`，不用 `enable`（`enable` 会删掉 `StartupApproved`，等于替你打开你在任务管理器里关掉的那一项）；`on`、`disabled_by_you` 不动。
   - `autostart: false`：Run 里没有、或者指向另一份还在的 OpenDots（`other_copy`），不动；指向一个已经不存在的 exe（`moved`，多半是你删掉的压缩包版留下的），照 `disable` 删掉这个坏掉的值，不按 6.5 改指向这一份。你在安装时没勾，就不替你打开。Run 已经指向这一份（`on`）的，照 `disable` 关掉（v0.6 按 E 块补）。
   - **怎么交接（v0.5 补）：**
@@ -612,8 +632,17 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - `PrivilegesRequired=lowest`，不设 `PrivilegesRequiredOverridesAllowed`；`DefaultDirName={autopf}\OpenDots`；`AppId` 固定一个 GUID；卸载项写 HKCU（`<AppId>_is1`）。
 - 开始菜单建 `OpenDots` 快捷方式；"桌面图标"是可选任务，默认不勾。
-- `[Run]`：`{app}\OpenDots.exe --after-install`，`postinstall nowait`，不加 `skipifsilent`，静默升级后也会拉起托盘（[文档](https://jrsoftware.org/ishelp/topic_runsection.htm)）。`--after-install` 照手动启动处理（5.6 自动打开一次网页），升级时（安装程序判断已有旧版）改带 `--after-upgrade`，只弹气泡"已升级到 <版本>"，不开浏览器。
+- `[Run]`：`{app}\OpenDots.exe --after-install`，`postinstall nowait runasoriginaluser`，不加 `skipifsilent`，静默升级后也会拉起托盘（[文档](https://jrsoftware.org/ishelp/topic_runsection.htm)）。`runasoriginaluser` 本来就是 `postinstall` 的默认，v1.0 写明；安装程序是你自己提权启动的时候它降不了权，所以有下面"以管理员身份运行的不装"。`--after-install` 照手动启动处理（5.6 自动打开一次网页），升级时（安装程序判断已有旧版）改带 `--after-upgrade`，只弹气泡"已升级到 <版本>"，不开浏览器。
 - 安装路径里有中文、空格都要能用（第 11.5 节第 1 步用"张 三"这样的用户名测）。
+- **以管理员身份运行的不装（v1.0 补）：** `PrivilegesRequired=lowest` 只是不主动要权限。你右键"以管理员身份运行"、在管理员终端里跑、或者在 UAC 框里输入了另一个管理员账户的密码时，安装程序本身就是提权的，`[Run]` 的 `runasoriginaluser` 和 `ExecAsOriginalUser` 都降不了权：装完拉起的托盘、它起的服务、Claude Code、Codex 都会带着管理员令牌跑；输入别的账户的密码时还会装进那个账户。
+  - `InitializeSetup` 一开头读这个进程令牌的 `TokenElevationType`，只拦 Full（2），这时还什么都没读、没改。Default（1，关了 UAC 或者标准用户）、Limited（3，管理员账户直接双击）、读不出来（0）照常装。不按 `IsAdmin` 判断：关了 UAC 的机器上它总是真。
+  - 拦下时写日志；有界面时弹框"安装程序是以管理员身份运行的，没有安装。请直接双击运行安装程序，不要选'以管理员身份运行'，也不要在管理员终端里运行。……"，然后以退出码 1 结束（静默安装不弹框，退出码也是 1）。
+  - 命令行带 `/ODALLOWELEVATED` 时跳过这项检查，只给 wine 冒烟用：wine 里所有进程的令牌都是 Full（11.2）。照实写：这个开关谁都能在命令行上传，等于公开的绕过。
+  - 卸载程序没加同样的检查：以管理员身份卸载不拉起托盘，影响小。以 SYSTEM 身份运行时令牌是 Default，不拦。
+- **安装目录要写得进去（v1.0 补）：** 目录定下来、前面的检查都过了以后，用这个进程的令牌实测一次，不按路径前缀判断：目录存在就在里面试，不存在就在最近一个存在的上级目录里试；建一个 `opendots-write-probe-<时间>-<n>` 目录（不以 `node` 开头，不会被当成上次卸载的残留），在里面写一个文件，马上删掉。往上找不到存在的目录（比如盘不存在）就放行，交给 Inno 自己报错。
+  - 所有种类都查，升级也查：不查的话升级会先在给 `node.exe` 改名那一步失败，提示成"被别的程序占着"，原因不对。这一步在退出托盘、列进程之前。
+  - 写不进去时的提示分两种。第一次安装："OpenDots 按当前用户安装，当前用户写不进 <实际试的目录>（Program Files 这类位置要管理员权限）。请换一个目录，比如 <`{autopf}\OpenDots` 展开后的路径>。"升级："OpenDots 装在 <目录>，当前用户写不进这个目录（可能是以前以管理员身份装的）。请先在 设置→应用 里卸载那一份，再重新运行安装程序。"
+  - 有界面时在目录页弹出提示、停在目录页；静默安装在 `PrepareToInstall` 失败，退出码 7。
 - **安装目录只给 OpenDots 用（v0.7 补）：** 升级时安装程序要删旧文件、结束从安装目录启动的进程，所以必须先确认这个目录确实是 OpenDots 的。
   - 算"是 OpenDots 的"只有两种：一是 HKCU 卸载项的 `Inno Setup: App Path` 规范化后不分大小写等于 `{app}`，并且 `{app}\OpenDots.exe` 在；二是 `{app}\OpenDots.exe` 和 `{app}\app\build.json` 都在，并且 `channel` 是 `installer`。光有 `app\server.mjs` 不算。
   - 卸载时你选了"跳过"留下的残留目录也算：里面只剩 `node\node.exe`、`node\node.exe.old-*` 和空目录。这时照 7.2 第 2～5 步列进程、改名、点名 MCP 桥。
@@ -628,7 +657,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - `PrepareToInstall` 里：
   0. **第一次安装时另一份在跑（v0.6 补；v0.7：升级时 `--only-self` 返回 3 也走这一步）：** `{app}\OpenDots.exe` 还不存在，但会话里已经有托盘（`CheckForMutexes('Local\OpenDots.Tray')`，单实例不分安装位置，5.4）。不处理的话，`--after-install` 会被单实例转给那一份，安装版不启动，`first-run.json` 留到你下次手动启动它。问你"另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？"：选"是"，取出新的 `OpenDots.exe` 到 `{tmp}` 跑 `--quit --wait 60`；选"否"或者静默安装（`WizardSilent`，不论带不带 `/SUPPRESSMSGBOXES`），不动另一份，照常装完，告诉你这一份要等那一份退出以后再启动。
   1. `{app}\OpenDots.exe` 存在时跑 `OpenDots.exe --quit --only-self --wait 60`（5.4）。托盘照"注销"以外的正常退出走（`shutdown {reason: "upgrade"}`，不弹"有 Agent 在跑"的确认）。`--quit` 只管托盘和它起的服务。退出前先记下托盘原来在不在跑，取消时要用。
-  2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本照 S/process/windows.ts:78 的 `compileCommand` 用 `-EncodedCommand` 传，路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。只结束同一会话里的进程：别的会话或账户的（几个账户共用一个手选的安装目录、你又以管理员身份运行安装程序时，提权的 PowerShell 读得到、也杀得掉）不结束，照第 5 步请你去那边退出。
+  2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本用 `-EncodedCommand`（UTF-16LE 的 Base64）传，测试用的 TS 版在 `scripts/package/windows/scan-script.ts`；路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。只结束同一会话里的进程：别的会话或账户的（几个账户共用一个手选的安装目录时会碰到）不结束，照第 5 步请你去那边退出。原来这里还举了"你又以管理员身份运行安装程序，提权的 PowerShell 读得到、也杀得掉"的情况，v1.0 起走不到：以管理员身份运行的安装程序在 `InitializeSetup` 就不装了（7.1）。
   3. 分两类处理：
      - **你终端里的 MCP 桥：** 命令行里带 `opendots-mcp.mjs` 的 `{app}\node\node.exe`。你加进 Claude Code、Codex 的 `opendots-mcp` 命令就是它（10.2 的令牌页拼的），只要终端里的 Claude、Codex 开着就一直在跑，升级时经常碰到。不杀：杀了你那边只看到 MCP 断了，不知道原因（已确认，见第 14 节第 16 题）。
      - **其余的**（没退干净的服务、odjob、runner）：`Stop-Process -Force`，再等 5 秒。
@@ -725,7 +754,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - 构建脚本用 `git archive <commit>` 出 `opendots-<版本>-source.tar.gz`（所有进 git 的文件：源码、`pnpm-lock.yaml`、`scripts/package/`、托盘源码、文档），放进包的 `source/`，同时放在 `release/<版本>/` 和二进制一起发布。几 MB，不在乎这点体积。
 - `licenses/SOURCE.txt` 写明：版本、commit、源码包在哪、怎么构建（`pnpm install --frozen-lockfile && pnpm package --target win-x64`）、附带的 Node 是官方原版（给出下载地址和哈希）。
-  - v0.8 补：Windows 包要的工具链参数写出来：`--toolchain-env`，给一个把 mcs、monodis、wine 放进 PATH 的 sh 文件；安装程序另要 `--wineprefix` 或 `--inno-license`。再指向 `scripts/package/build.ts` 文件头的说明。
+  - v0.8 补：Windows 包要的工具链参数写出来：`--toolchain-env`，给一个把 mcs、monodis、wine 放进 PATH 的 sh 文件；安装程序另要 `--wineprefix` 或 `--inno-license`。再指向 `scripts/package/build.ts` 文件头的说明。v1.0：`--toolchain-env` 没有默认位置，不给就要设 `OPENDOTS_TOOLCHAIN_ENV`，样例在 `scripts/package/windows/toolchain-env.example.sh`（3.3）。
   - 还写明：从源码包重新构建时，`build.json` 里的 commit 会和原包不同。
 - 有了公开仓库以后再改成"源码在同一个发布页"。
 
@@ -803,11 +832,17 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - 在 wine 里静默装好以后，对安装目录照样查（`check-windows.ts --installed <目录>`）：`channel` 是 `installer`，声明里有 Inno 那一节、内容是 Inno 的 license.txt 原文，`unins000.exe`（PE、子系统 2）和 `unins000.dat` 都在，`node\` 和官方压缩包逐个文件一致。安装版允许多出 `first-run.json` 和 `node\node.exe.old-*`，压缩包版一个多余的文件都不许有。
 - 要出安装程序、要 wine，慢（一次约 15 分钟），所以是可选的一步：`pnpm smoke:package --installer`，发版前跑。它把工具链的 wine 前缀复制一份来用，出包和安装都在副本里做，跑完结束这个前缀的 wineserver 并删掉副本。
 - `--strict`：检查里有跳过的项时退出码不为 0，冒烟带上它。跳过的项包括没装 monodis、没有 Node 缓存、没有 `SHA256SUMS`、Linux 包的 commit 对不上。没给的可选参数（`--linux-tarball`、`--inno-license`）不算跳过。
+- 安装程序的 wine 冒烟（`scripts/package/windows/tests/smoke-wine.sh`，v1.0 补）：wine 里所有进程的令牌都是提权的（`TokenElevationTypeFull`），所以每次装都带 `/ODALLOWELEVATED`（7.1）。第 1 步另有两种：一次不带它、也不带 `/SUPPRESSMSGBOXES`，断言退出码 1、没卡在对话框上、没装任何文件、没写卸载项；`/DIR=Z:\proc\…` 模拟写不进去的目录（wine 不管 ACL，Linux 的 `/proc` 里建不了目录），断言退出码 7、提示和建议的目录对、没走到列进程。Default、Limited 两种令牌和按 ACL 写不进去的目录 wine 里造不出来，留给 11.5。
 
 ### 11.3 没有显示器时怎么测托盘逻辑
 
 - **假托盘：** `packages/testkit/src/fake-tray.ts`，Node 写的，照托盘的做法起服务（三路管道、`--control-stdio`），能发每一种消息、断言收到的消息、模拟托盘被杀（关掉 stdin）。服务这边的逻辑都靠它测（场景 160 起）。
 - **C# 的 `TrayCore`：** 看守进程的状态机（第 5.2 节的表：退出码怎么办、10 分钟 4 次、30 秒超时）写成不引用 WinForms 的类，输入是"子进程退出了、过了多久、收到了什么消息"，输出是"重启、停下、弹什么"。装了 mono 就在 Linux 上用一个小的测试程序跑表驱动的用例（mono 已装好；0 核对的样品 `TrayCoreTests.exe` 16 个用例、92 步在 mono 上全过，覆盖 2 秒重启、10 分钟第 4 次停下的边界、30 秒强制结束、注销等 4 秒等，F6）。D1 照这个写。
+- **托盘的 wine 冒烟：** `native/windows/tray/tests/smoke-wine.sh` 先编出 `OpenDots.exe` 和假服务，再在 wine 里实跑托盘，每个场景一个安装目录（路径带中文和空格）。场景：
+  - A 手动启动（自动打开、第二个实例、`--quit`）；B 崩溃 70 后 2 秒重启（`--autostart`）；C `fatal` 的中文；D 卡住 30 秒强杀；E 10 分钟内第 4 次崩溃停下；F 版本不一致；G 服务自己以 0 退出；H 坏行和超长行；I 核对式配对的窗口；J 注销（`wineboot --end-session`）；
+  - K 没有托盘时 `--quit`；L 真的注册表（autostart 的四个动作）；M `first-run.json` 和只弹一次的"在 ^ 里"；N 气泡；O 起服务前补 `HKCU\Environment` 里新加的 Path（5.7）；P `--quit --only-self`；Q `--after-cancel`；R 提权托盘的 Quit 事件打不开（`--only-self` 报 4，不带报 1）；
+  - v1.0 补两个：**S** 注销被取消（`tests/SessionPoke.cs` 发 `WM_QUERYENDSESSION`，再发 wParam 为 FALSE 的 `WM_ENDSESSION`：托盘、服务照常在，5.2）；**T** 环境块里有只差大小写的两项（`tests/EnvDupLaunch.cs` 这样起托盘：服务照常起、每组只拿到一份，5.7）。
+  - C、E、F、I 还查弹窗的初始焦点在哪个按钮上。
 - 图标、菜单、气泡、注册表只在 Windows 上人工看。
 
 ### 11.4 场景（160 号起）
@@ -850,6 +885,29 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
     - 装好的 `node\` 里有 `.` 开头的文件（比如 `node_modules\npm\.npmrc`）。
     - 搬过数据目录、服务停在 `confirm_move` 时双击启动：浏览器自动打开。
     - 在网页上吊销正开着的这个浏览器的会话：页面停下，托盘气泡又能弹（5.8）。
+12. v1.0 补，V 验收修复以后要在 Windows 上看的（Linux 上只跑过单测和 wine 冒烟）：
+    - odjob（3.3、4.9、5.3）：
+      - 派一个 Codex Agent，在设置页检测一次 Codex（`codex --version`）：子进程一退出 odjob 就退，不再空等 60 秒。在网页上停掉 Agent：`odjob kill` 很快返回 `killed`、退出码 0，服务日志里没有 "counting the process id list instead" 那行。
+      - 跳出 Job 的后代：完全访问的 Codex Agent 用商店版 pwsh 跑 `ping -t localhost`，在任务管理器里结束 `codex.exe`，pwsh 和 ping 都被结束。再正常关一个 ACP Agent，没有残留。
+      - 顺带核对两个没实测的前提（Process Explorer 看）：根进程退出了、句柄还开着时，按进程号打得开、取得到创建时间；商店版 pwsh 的父进程是 `codex.exe`。
+      - 开发版：数据目录的路径里带 `[1]` 和空格，第一次起受管进程时 csc 能编出 odjob；csc 认 `/utf8output`、`/codepage:65001`。
+      - 在带 `[`、`]` 的仓库路径下跑 `build-windows.ps1`，能编出 `odjob.exe`。后面的 `& $resGenExe`、`Invoke-Checked $peCheckExe` 这次没改，在这种路径下也看一眼。
+    - 项目检查、沙箱、Claude（m1-spec 4.4、6.4，m4-spec 2.2）：
+      - elevated 和 mxc 两种实现下，检查命令写 `npm --version`、`npx --version` 能跑；检查命令里再起的 PowerShell 也认 `PSExecutionPolicyPreference`。
+      - 组策略把执行策略设成 Restricted 或 AllSigned 的机器上（没有这样的机器就跳过）：就绪检查出提醒，写的策略名对；命令前面那句 try/catch 接得住被拦时的异常，命令不中断。
+      - 中文 Windows（代码页 936）上，PowerShell 和 .NET 的中文报错在检查结果里能读；git 等常用工具的中文输出没有因此变乱。
+      - Agent 读不到 gcloud、gh 的真实配置目录；`_netrc`、`.netrc` 在 curl 和 git 下照 m1-spec 4.4 说的那样。以前用 elevated 跑过的机器上可能有一个 OpenDots 建的空 `%USERPROFILE%\.netrc`，你有 `_netrc` 的话删掉它。
+      - Claude：原生安装器装在 `%USERPROFILE%\.local\bin\claude.exe` 时，条目不填路径也找得到；只有 npm 的 `claude.cmd` 时，设置页显示新的说明；只给 PATH、HOME 这几个变量时 `claude.exe --version` 能跑。
+    - 安装程序（7.1）：
+      - 右键"以管理员身份运行"：弹框说不装，退出。在管理员终端里跑 `/SILENT`：退出码 1。标准用户在 UAC 框里输管理员密码（over-the-shoulder）：同样被拦下。
+      - 管理员账户直接双击、标准用户、关了 UAC 的机器：照常装。装完在任务管理器"详细信息"里加上"已提升"列，`OpenDots.exe`、`node.exe` 都是"否"。看一下装完拉起的托盘（`runasoriginaluser`）、升级后 `ExecAsOriginalUser` 拉起的托盘是谁的身份。
+      - 不提权运行，带 `/DIR="C:\Program Files\OpenDots"`：有界面时弹出提示、停在目录页；`/SILENT` 时退出码 7；安装日志里有"写入测试：在 C:\Program Files 里建不了目录"。
+    - 托盘（5.2、5.4、5.6、5.7）：
+      - 注销被取消：开一个有没保存内容的记事本，点注销，在"这些应用阻止注销"的界面点取消：托盘和服务都在，Agent 没停（也可以用 `release/.stage/tray/SessionPoke.exe <输出文件>` 模拟）。再正常注销一次：`tray.log` 先写"答应，先不停服务"，再写"开始退出（session_end）"，最后是"服务已退出"或"在 4 秒内没退出"。
+      - 前台：浏览器被挡住或最小化时，分别从资源管理器、桌面快捷方式、开始菜单再双击 OpenDots：浏览器来到前面，不只是任务栏闪。`tray.log` 里第二个实例那行写的是"前台权限交出去了"还是"没交成"。左键单击托盘图标也试一次。
+      - 浏览器在前台时 `taskkill /F /IM node.exe`："后台服务意外退出"的窗口出在浏览器上面。
+      - 在 cmd 里跑 `release/.stage/tray/EnvDupLaunch.exe "<OpenDots.exe 的完整路径>" --autostart`：服务照常起，`tray.log` 里有"建服务的环境时报错……自己按不分大小写重建"和"PATH、Path 留 Path"这样的行。
+      - 开着远程桌面（或别的长时间占着剪贴板的程序），按住 Shift 点"配对新的浏览器"：先再试，最后弹"没能复制"。正常时弹"已复制"的气泡（开着勿扰看不到是预期的）。
 
 没做到的写进交接文档。
 
@@ -963,14 +1021,14 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 | 号 | 事实 | 怎么验 | 影响哪节 |
 | --- | --- | --- | --- |
 | W1 | 托盘用 `CreateNoWindow` 起 node 后，派 Agent、跑检查、git、odjob 现编都不闪窗 | 第 11.5 节第 2 步 | 4.4 |
-| W2 | 注销、关机时的实际顺序：预期 node 收不到任何通知、被直接结束（第 4.5 节）；托盘收到 `SessionEnding` 时 node 还在不在，4 秒内能关多少；被强杀后下次启动对账正常 | 注销一次，看服务和托盘的日志 | 4.5、5.2 |
+| W2 | 注销、关机时的实际顺序：预期 node 收不到任何通知、被直接结束（第 4.5 节）；托盘收到 `WM_ENDSESSION`（wParam 为 TRUE）时 node 还在不在，4 秒内能关多少；被强杀后下次启动对账正常；注销被取消时什么都没停（v1.0 补，第 11.5 节第 12 步） | 注销一次，看服务和托盘的日志 | 4.5、5.2 |
 | W3 | Node 启动时把继承来的 stdio 句柄设成不可继承（`uv_disable_stdio_inheritance`），Agent 进程里没有托盘管道的句柄（Linux 上实测、Windows 上按源码已核实，F10；这里是实机核对） | Process Explorer 看 Agent 进程的句柄；或在 Agent 里试写那个句柄值 | 5.3、13 第 2 条 |
 | W4 | mono 编的 `OpenDots.exe`、`odjob.exe`（带 `-sdk:4.8`，F6）在 .NET Framework 4.8 上正常（WinForms、Job 对象），托盘不弹控制台、odjob 的握手照旧 | 装一遍 | 3.3 |
 | W5 | .NET Framework 4.8 上 `NotifyIcon.Text` 的长度上限（63 还是 127）、气泡在 Win10、Win11 上的样子、点击事件 | 看 | 5.5、5.8 |
 | W6 | Run 键加 `StartupApproved` 和任务管理器"启动应用"的联动：显示的名字和发布者、关掉后的字节、`reenable` 以后任务管理器显示启用 | 手动开关几次 | 6.1、6.2 |
 | W7 | npm 装的 Codex 在 Windows 上的布局（`codex.cmd`、原生 `codex.exe` 在哪） | 看你机器上的 | 第 14 节第 14 题 |
 | W8 | 智能应用控制开着时，没签名的 `OpenDots.exe`、`odjob.exe` 会不会被拦（由 node 用 `CreateProcess` 起的那个也算） | 你的机器开着才验得了；关着就照文档写 | 8 |
-| W9 | Inno 的 `PrepareToInstall` 按路径前缀找进程（目录名带 `[`、`'` 也对）、分出 MCP 桥不杀、正在跑的 `node.exe` 能改名、`--quit` 的等待、升级后 `postinstall nowait` 拉起托盘、托盘清掉 `node.exe.old-*`、卸载删掉两个注册表值；装上以后卸载项写在 HKCU（`<AppId>_is1`），HKLM 下没有（F8 在 wine 里没留下结果，留到这里） | 第 11.5 节第 7、8 步 | 7.2、7.4、第 14 节第 16 题 |
+| W9 | Inno 的 `PrepareToInstall` 按路径前缀找进程（目录名带 `[`、`'` 也对）、分出 MCP 桥不杀、正在跑的 `node.exe` 能改名、`--quit` 的等待、升级后 `postinstall nowait` 拉起托盘、托盘清掉 `node.exe.old-*`、卸载删掉两个注册表值；装上以后卸载项写在 HKCU（`<AppId>_is1`），HKLM 下没有（F8 在 wine 里没留下结果，留到这里） | 第 11.5 节第 7、8 步；以管理员身份运行被拦下、写不进去的目录在目录页拦下（v1.0 补）是第 12 步 | 7.1、7.2、7.4、第 14 节第 16 题 |
 | W10 | 中文、带空格的用户名下：安装、npm 装 Claude SDK（`--ignore-scripts`）、Run 值、`opendots-mcp` 命令都能用；协议上的中文（`hello` 的 `exePath`、`fatal.message`、`notify`）不乱码；用小写盘符的路径手打一次 `opendots-mcp pair` 也能用 | 临时账户（先问你） | 3.2、5.3、6.1、7.1 |
 | W11 | Win11 上新图标收在"^"里，第一次启动的气泡能看到 | 看 | 5.5 |
 | W12 | 场景 1 用真 Codex 和最便宜的模型跑通（**调模型，先问你**） | 第 11.5 节第 9 步 | handoff 3.10 验收 |

@@ -26,7 +26,7 @@
 | `release/.stage/tools/f10-fd.mjs` | 管道继承（F10） |
 | `release/.stage/tools/f13-mcp.mjs` | 经符号链接跑打包的 `opendots-mcp.mjs`：领令牌、桥接调只读工具（F13） |
 
-这台机器的执行环境不让命令行里直接设 `HOME`，所以临时 HOME 都由驱动脚本在 `spawn` 的 `env` 里给；npm 用 `--cache`、`--userconfig` 指到 `<local-toolchain>/home/` 代替。
+打包用的 mono、wine 要一个单独的 HOME，不碰真的家目录；开发环境里也不在命令行上直接设 `HOME`，所以临时 HOME 都由驱动脚本在 `spawn` 的 `env` 里给；npm 用 `--cache`、`--userconfig` 指到工具链目录的 `home/` 代替。
 
 提交了的草稿：`scripts/package/tsdown.config.ts`、`scripts/package/entries/opendots-mcp.ts`（临时入口）、`scripts/package/node.json`，根 `package.json` 加了 `tsdown` 0.23.7（精确版本），`pnpm-lock.yaml` 跟着变。
 
@@ -156,7 +156,7 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864  node-v26.13.1-linux-x64.tar.xz （sha256sum 和 SHASUMS256.txt 的同名行一字不差）
 ```
 
-- keyring：`https://github.com/nodejs/release-keys/raw/main/gpg/pubring.kbx`（直连超时，加 `--proxy socks5h://<local-proxy>` 下到；95,960 字节，"GPG keybox database version 1, created-at Tue Sep 1 2026"），放 `release/.cache/release-keys/`。
+- keyring：`https://github.com/nodejs/release-keys/raw/main/gpg/pubring.kbx`（直连超时，经本机代理下到；95,960 字节，"GPG keybox database version 1, created-at Tue Sep 1 2026"），放 `release/.cache/release-keys/`。
 - `gpgv --keyring <临时>/pubring.kbx SHASUMS256.txt.sig SHASUMS256.txt`：`Good signature from "Antoine du Hamel <antoine.duhamel@platformatic.dev>"`，`using EDDSA key 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`，签名时间 2026-11-12 00:42:28 CST。
 - **要注意：** `gpgv --keyring … SHASUMS256.txt.asc` 也报 Good signature，但多一句 `WARNING: not a detached signature; file 'SHASUMS256.txt' was NOT verified!`：`.asc` 是明文签名（clearsign），验的是 `.asc` 里嵌的那份文本，不是旁边的 `SHASUMS256.txt`。`gpgv --output - SHASUMS256.txt.asc` 取出的文本和 `SHASUMS256.txt` 只差末尾一个空行。
 - zip 布局（顶层目录 `node-v26.13.1-win-x64/`，2398 个文件，解开 112,902,128 字节）：`LICENSE` 159,309 字节、`node.exe` 100,089,160 字节、`node_modules/npm/bin/npm-cli.js`（56 字节，内容是 `require('../lib/cli.js')(process)`）、`npm`、`npm.cmd`、`npm.ps1`、`npx*`、`nodevars.bat`、`install_tools.bat`、`CHANGELOG.md`、`README.md`。runtimes.ts:110 的 Windows 分支拼 `join(dirname(execPath), "node_modules", "npm", "bin", "npm-cli.js")`，对得上。
@@ -269,7 +269,7 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 **证据：**
 
 - 版本：packages/adapter-claude/src/versions.ts:11 `CLAUDE_TESTED_SDK_VERSION = "0.3.326"`。
-- 取包：`npm install` 到临时目录先直连超时（`ETIMEDOUT`）、再经 `HTTPS_PROXY=<local-proxy>` 被拒（`ECONNREFUSED <local-proxy>`，代理没开）；改用 `npm pack @anthropic-ai/claude-agent-sdk@0.3.326 --pack-destination <local-toolchain>/dl/claude-sdk-0.3.326 --cache <local-toolchain>/home/.npm --userconfig <local-toolchain>/home/.npmrc` 直连成功（只取这一个 tgz，不装依赖），解到同目录的 `x/`。`sdk.mjs` 1,460,163 字节，压缩过的，开头 `// (c) Anthropic PBC. All rights reserved. …`、`// Version: 0.3.326`。没打包、没提交它的任何文件。
+- 取包：`npm install` 到临时目录先直连超时（`ETIMEDOUT`）、再经 `HTTPS_PROXY` 指的本机代理被拒（`ECONNREFUSED`，那个代理端口没开）；改用 `npm pack @anthropic-ai/claude-agent-sdk@0.3.326 --pack-destination <工具链目录>/dl/claude-sdk-0.3.326 --cache <工具链目录>/home/.npm --userconfig <工具链目录>/home/.npmrc` 直连成功（只取这一个 tgz，不装依赖），解到同目录的 `x/`。`sdk.mjs` 1,460,163 字节，压缩过的，开头 `// (c) Anthropic PBC. All rights reserved. …`、`// Version: 0.3.326`。没打包、没提交它的任何文件。
 - 候选串在三处的出现次数（`grep -c -F`）：
 
 | 串 | `sdk.mjs` | 我们的四个产物 | `packages/**/*.ts` 的文件数 |
@@ -324,7 +324,7 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 | mono | apt 装的 `mono-devel` 6.8.0.105（Ubuntu 24.04 的包，装进 `/usr`，连带 154 个包） |
 | wine | apt 装的 `wine`、`wine64` 9.0（只有 64 位，没装 `wine32:i386`）；另有 `xvfb` |
 | Inno Setup | 6.7.4、7.1.1（x64 版安装程序），装进 wine 前缀 |
-| 工具目录 | `<local-toolchain>`，2.9 GB：`dl/` 是下载，`src/` 是样品源码，`out/` 是产物，`logs/`，`scripts/env.sh` 让 HOME、XDG_*、WINEPREFIX 都指到这个目录 |
+| 工具目录 | 单独的工具链目录（`<工具链目录>`），2.9 GB：`dl/` 是下载，`src/` 是样品源码，`out/` 是产物，`logs/`，`scripts/env.sh` 让 HOME、XDG_*、WINEPREFIX 都指到这个目录。m6-spec v1.0 起构建脚本不再假定工具链在哪：出 Windows 包必须给 `--toolchain-env <文件>` 或设 `OPENDOTS_TOOLCHAIN_ENV`，样例是 `scripts/package/windows/toolchain-env.example.sh`（m6-spec 3.3） |
 | docker | Inno 6 的编译器是 32 位的，本机的 64 位 wine 跑不了。所以 agent 起过一个一次性容器 `opendots-f8-inno`：先拉 `amake/innosetup`，超时了；改用本地已有的 Debian 12 镜像，在里面装了 `wine32`（8.0），把工具目录挂成 `/tc`，wine 前缀用 `/tc/wine-docker`。容器已经删掉，Debian 12 镜像还在本机。spec 没写可以用 docker，这一步事先没问你 |
 
 ## F6：mono 编托盘和 odjob
@@ -430,4 +430,4 @@ e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7  node-v26.13.1-
 - 没有在 packaged 目录里跑 Claude runtime 的探测（要装 SDK、要配条目）；runner 只单独用假 SDK 试过。
 - F6：两份变异体（`CrashLimit`、`RestartDelayMs`）测试抓不抓得住，没留下结果。
 - F8：编出来的安装程序在 wine 里装上以后注册表写到哪，没留下结果，留到 W 系列；7.1.1 的 `.issig` 没验签。
-- 第一部分留下的临时文件（`/tmp/od-sea-other-*.mjs` 300 个、`opendots-toolchain/src/claude-sdk-f12`）集成者已删。
+- 第一部分留下的临时文件（`/tmp/od-sea-other-*.mjs` 300 个、工具链目录的 `src/claude-sdk-f12`）集成者已删。

@@ -23,7 +23,7 @@
 
 网页对照 design 检查出的问题的修复也已合入（`4de6f7c`，31 个提交）：DOT-2、F-04、FORM-1 三条在 A 收尾里先修了；DOT-6 和失控暂停说明里的规格编号，由协调者在合并后补修（`a55e3ff`）。现在写到 main 的 `cf28951`（真实验收和验收后的修复都已合入）。
 
-真实模型验收 2026-11-20 做了一部分，见最后一节"真实验收"：花费、密钥库、搬家都用真的跑过并通过；Codex 大脑因为这台机器连不上 ChatGPT 没跑，Claude 大脑因为没有 Anthropic 的密钥没跑，都标"没有用真模型验收过"。
+真实模型验收 2026-11-20 做了一部分，见最后一节"真实验收"：花费、密钥库、搬家都用真的跑过并通过；Codex 大脑因为开发环境当时的网络访问不了 ChatGPT 没跑，Claude 大脑因为没有 Anthropic 的密钥没跑，都标"没有用真模型验收过"。
 
 ## 做了什么、代码在哪里
 
@@ -315,7 +315,7 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 | 项 | 结果 |
 | --- | --- |
 | 花费、密钥库、搬家、外部程序令牌（`real-m5-spend.ts`） | 真跑过。97 项：和 Codex 无关的全部通过；7 项没过，都是因为 Codex 连不上 ChatGPT |
-| Codex 大脑（`real-m5-codex-dot.ts`） | **没有用真模型验收过。** 这台机器连不上 ChatGPT 和 OpenAI：`chatgpt.com`、`api.openai.com` 直连和经本机代理都超时，DeepSeek 是通的。你选了标注没有验收。脚本只干跑过（真的 codex 对着假接口，断网） |
+| Codex 大脑（`real-m5-codex-dot.ts`） | **没有用真模型验收过。** 开发环境当时的网络访问不了 ChatGPT 和 OpenAI：`chatgpt.com`、`api.openai.com` 直连和经本机代理都超时，DeepSeek 是通的。你选了标注没有验收。脚本只干跑过（真的 codex 对着假接口，断网） |
 | Claude 大脑 | **没有用真模型验收过：** 没有 Anthropic 的 API 密钥 |
 | 系统通知 | 没在浏览器里实测：这台机器只有 Chrome，没有 Firefox，也没装 Playwright。只有网页的单元测试 |
 | Windows 上的核对（17.3 的 V42、V43） | 没做，要 Windows 机器 |
