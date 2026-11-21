@@ -8,7 +8,7 @@ import { bodyLimit } from "hono/body-limit";
 import { currentTrayLink, type TrayLink } from "../control/link.ts";
 import { PAIR_PAGE_HTML } from "../control/pair-page.ts";
 import { registerApiTokenRoutes } from "./api-tokens.ts";
-import { apiAuth, clientOf, createWebSession, hostOriginGuard, registerTrayPairRoutes } from "./auth.ts";
+import { apiAuth, clientOf, createWebSession, hostOriginGuard, registerTrayPairRoutes, WebSessionStreams } from "./auth.ts";
 import { registerAutostartRoutes, type AutostartJudge } from "./autostart.ts";
 import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
 import { registerCostRoutes } from "./costs.ts";
@@ -113,8 +113,10 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   // 关口（m5-spec 10.8，http/gate.ts）：外部程序的请求在认证之前挡（关口没开时不认证、不记最后使用时间），网页会话的在认证之后挡。
   // /mcp 由 mcp-endpoint.ts 自己挡。
   app.use("/api/*", gateGuardForTokens(deps));
-  // /api/* 都要会话 Cookie（里程碑 5 的令牌认证由 D 块加在 auth.ts 的 apiAuth 里）
-  app.use("/api/*", apiAuth(deps));
+  // /api/* 都要会话 Cookie（里程碑 5 的令牌认证由 D 块加在 auth.ts 的 apiAuth 里）。
+  // 网页会话开着的事件流按会话登记：吊销、过期以后 1 秒内断开（整体审查 sec-pairing-1）
+  const webStreams = new WebSessionStreams({ sessions: deps.sessions, clock: deps.clock, scheduler: deps.scheduler });
+  app.use("/api/*", apiAuth({ ...deps, webStreams }));
   app.use("/api/*", gateGuard(deps));
   app.use(
     "/api/*",
@@ -168,7 +170,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerCostRoutes(app, deps);
   registerScheduleRoutes(app, deps);
   registerApiTokenRoutes(app, deps);
-  registerWebSessionRoutes(app, deps);
+  registerWebSessionRoutes(app, deps, webStreams);
   registerVaultRoutes(app, deps);
   registerDataDirRoutes(app, deps);
   registerMcpEndpoint(app, deps);
