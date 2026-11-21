@@ -28,7 +28,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-- 仓库：github.com/pingdotgg/t3code，浅克隆于 `/tmp/t3code-research`
+- 仓库：github.com/pingdotgg/t3code，浅克隆了下面这个 commit
 - 版本：commit `f12527ecf0ee45b39a0e1a4464cb0fe8ae3ad843`（2026-11-14）
 - 只读；未安装依赖、未运行任何脚本。
 - 下文路径均相对仓库根目录。
