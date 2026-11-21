@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Windows 的 Job 小程序 odjob 的 C# 源码（D-168），从 spikes/windows/jobrun.cs 改来。
-// 第一次用时由 windows.ts 写进数据目录，用系统自带的 Windows PowerShell 5.1（Add-Type）编译成 exe。
+// 正式包用预编译的 odjob.exe（m6-spec 4.9）；开发版第一次用时由 windows.ts 写进数据目录，用 .NET Framework 自带的 csc.exe 编译成 exe。
 // 只能用 C# 5 的语法（.NET Framework 自带的编译器）。
 //
 // 用法：
@@ -14,15 +14,30 @@
 //     不带 --shared 时，子进程结束后结束整个 Job（先结束跳出 Job 的后代），确认都没了才退出，退出码和子进程一样。
 //     --shared（平台 git 用的公共 Job）只等子进程，不结束 Job。
 //     启动前出错：标准错误输出第一行写 "ODJOB1 err <错误码> <说明>"，退出码 200 以上。
-//   odjob kill <Job 名>
+//     根进程自己退出以后，它已经不在 Job 的进程列表里：结束 Job 时也从它往下找跳出 Job 的后代，
+//     它的句柄等这一步做完再关（开着句柄，进程号就不会被回收）。审查 odjob-escaped-after-root-exit、WIN-04。
+//   odjob kill <Job 名> [<根进程号> <根进程的创建时间>]
 //     先按父进程号找出 Job 里进程的后代中不在 Job 里的（用创建时间核对，防止进程号复用），结束它们，
 //     再结束 Job，等到 Job 里没有活着的进程。标准输出写 "killed" 或 "gone"（Job 已经不在），退出码 0。
-export const ODJOB_VERSION = 1;
+//     根进程号和创建时间可选，就是握手里的那两个（创建时间是 .NET 的 "o" 格式）。根进程可能已经自己退出了
+//     （比如 ACP 关掉标准输入以后马上就结束进程）。按这个号打开的进程创建时间对得上，才从它往下找：
+//     它还活着，或者退出了但 odjob run 还拿着它的句柄。打不开，或者对不上（进程号被复用了），就不用它。
+//     解析不了也当没给。
+//
+// 查 Job 里还有几个活着的进程，用 QueryInformationJobObject 的类 1（JOBOBJECT_BASIC_ACCOUNTING_INFORMATION）。
+// 长度必须正好是结构的大小：真 Windows 上给 64 报 ERROR_BAD_LENGTH（24），wine 不查（Windows 验收 V-1）。
+// 原来每次都查不了，KillTree 空等满 60 秒：odjob run 在子进程结束后多挂 60 秒，odjob kill 等 60 秒后报 203。
+// 现在查不了就退到类 3 的进程号列表，在标准错误输出写一行；两种都查不了就不等了。
+// odjob-source.test.ts 按 Windows SDK 的结构大小核对每一处传给 Query/SetInformationJobObject 的长度。
+//
+// ODJOB_VERSION：kill 的参数在 v2 加了根进程。开发版现编的 exe 文件名里带它和源码的哈希，源码一改就会重编。
+export const ODJOB_VERSION = 2;
 
 export const ODJOB_SOURCE = String.raw`// SPDX-License-Identifier: GPL-3.0-or-later
 // OpenDots odjob（由 packages/server/src/process/odjob-source.ts 生成，不要手改）。
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -31,6 +46,8 @@ public static class OdJob {
   [StructLayout(LayoutKind.Sequential)] struct IO_COUNTERS { public ulong a, b, c, d, e, f; }
   [StructLayout(LayoutKind.Sequential)] struct BASIC_LIMIT { public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
   [StructLayout(LayoutKind.Sequential)] struct EXT_LIMIT { public BASIC_LIMIT Basic; public IO_COUNTERS Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
+  // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION：4 个 LARGE_INTEGER 加 4 个 DWORD，32 位、64 位都是 48 字节。
+  [StructLayout(LayoutKind.Sequential)] struct BASIC_ACCOUNTING { public long TotalUserTime; public long TotalKernelTime; public long ThisPeriodTotalUserTime; public long ThisPeriodTotalKernelTime; public uint TotalPageFaultCount; public uint TotalProcesses; public uint ActiveProcesses; public uint TotalTerminatedProcesses; }
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct STARTUPINFO { public int cb; public string r, d, t; public int x, y, xs, ys, xc, yc, fill, flags; public short show, r2; public IntPtr r3, hIn, hOut, hErr; }
   [StructLayout(LayoutKind.Sequential)] struct STARTUPINFOEX { public STARTUPINFO si; public IntPtr attr; }
   [StructLayout(LayoutKind.Sequential)] struct PROCINFO { public IntPtr hProcess, hThread; public int pid, tid; }
@@ -39,6 +56,8 @@ public static class OdJob {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObjectW(IntPtr a, string n);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr OpenJobObjectW(uint acc, bool inh, string n);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref EXT_LIMIT i, int l);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr j, int c, out BASIC_ACCOUNTING i, int l, IntPtr ret);
+  // 只给类 3（进程号列表，长度可变）用。
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr j, int c, IntPtr buf, int l, IntPtr ret);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr j, uint code);
@@ -75,11 +94,27 @@ public static class OdJob {
   const uint TH32CS_SNAPPROCESS = 0x2;
   const int ERROR_FILE_NOT_FOUND = 2;
   const int ERROR_ALREADY_EXISTS = 183;
+  // QueryInformationJobObject、SetInformationJobObject 的信息类
+  const int JobObjectBasicAccountingInformation = 1;
+  const int JobObjectBasicProcessIdList = 3;
+  const int JobObjectExtendedLimitInformation = 9;
 
   public static int Main(string[] args) {
     try {
       if (args.Length >= 2 && args[0] == "run") return Run(args[1], args.Length >= 3 && args[2] == "--shared");
-      if (args.Length == 2 && args[0] == "kill") return Kill(args[1]);
+      if ((args.Length == 2 || args.Length == 4) && args[0] == "kill") {
+        uint rootPid = 0;
+        long rootCreated = 0;
+        DateTime t;
+        // 根进程的参数解析不了就当没给：结束 Job 要紧。
+        if (args.Length == 4 && uint.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out rootPid)
+            && DateTime.TryParseExact(args[3], "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out t)) {
+          rootCreated = t.ToFileTimeUtc();
+        } else {
+          rootPid = 0;
+        }
+        return Kill(args[1], rootPid, rootCreated);
+      }
       return Fail(87, "bad arguments");
     } catch (Exception e) {
       return Fail(0, e.GetType().Name + ": " + e.Message);
@@ -107,7 +142,7 @@ public static class OdJob {
     if (Marshal.GetLastWin32Error() == ERROR_ALREADY_EXISTS && !shared) return Fail(ERROR_ALREADY_EXISTS, "job already exists: " + name);
     EXT_LIMIT info = new EXT_LIMIT();
     info.Basic.LimitFlags = KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(typeof(EXT_LIMIT)))) return Fail(Marshal.GetLastWin32Error(), "SetInformationJobObject failed");
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, Marshal.SizeOf(typeof(EXT_LIMIT)))) return Fail(Marshal.GetLastWin32Error(), "SetInformationJobObject failed");
 
     STARTUPINFOEX six = new STARTUPINFOEX();
     six.si.flags = STARTF_USESTDHANDLES;
@@ -144,7 +179,7 @@ public static class OdJob {
       return Fail(err, "AssignProcessToJobObject failed");
     }
     long created, exited, kernel, user;
-    GetProcessTimes(pi.hProcess, out created, out exited, out kernel, out user);
+    if (!GetProcessTimes(pi.hProcess, out created, out exited, out kernel, out user)) created = 0;
     Console.Error.WriteLine("ODJOB1 ok " + pi.pid + " " + DateTime.FromFileTimeUtc(created).ToString("o"));
     Console.Error.Flush();
     ResumeThread(pi.hThread);
@@ -152,12 +187,17 @@ public static class OdJob {
     WaitForSingleObject(pi.hProcess, INFINITE);
     uint code;
     GetExitCodeProcess(pi.hProcess, out code);
+    // 根进程自己退出了，已经不在 Job 的进程列表里，拿它当找跳出 Job 的后代的起点（审查 odjob-escaped-after-root-exit、WIN-04）。
+    // 它的句柄等 KillTree 做完再关：开着句柄进程号就不会被回收，父进程号是它、创建时间不早于它的，一定是它的子进程。
+    if (!shared) {
+      string why;
+      KillTree(job, (uint)pi.pid, created, out why);
+    }
     CloseHandle(pi.hProcess);
-    if (!shared) KillTree(job);
     return unchecked((int)code);
   }
 
-  static int Kill(string name) {
+  static int Kill(string name, uint rootPid, long rootCreated) {
     IntPtr job = OpenJobObjectW(JOB_ALL_ACCESS, false, name);
     if (job == IntPtr.Zero) {
       int err = Marshal.GetLastWin32Error();
@@ -165,17 +205,25 @@ public static class OdJob {
       Console.Error.WriteLine("ODJOB1 err " + err + " OpenJobObject failed");
       return 202;
     }
-    bool done = KillTree(job);
+    // 根进程：按进程号打开、创建时间对得上才拿它当起点（它还活着，或者退出了但 odjob run 还拿着它的句柄）。
+    // 打不开（进程对象已经没了，odjob run 自己的 KillTree 已经做完）或者对不上（进程号被复用了）就不用。
+    if (rootPid != 0 && (rootCreated == 0 || CreationTime(rootPid) != rootCreated)) rootPid = 0;
+    string why;
+    bool done = KillTree(job, rootPid, rootCreated, out why);
     CloseHandle(job);
-    if (!done) { Console.Error.WriteLine("ODJOB1 err 1460 job still has processes"); return 203; }
+    if (!done) { Console.Error.WriteLine("ODJOB1 err " + why); return 203; }
     Console.Out.WriteLine("killed");
     return 0;
   }
 
   // 先结束跳出 Job 的后代，再结束 Job，等到 Job 里没有活着的进程（最多 60 秒）。
-  static bool KillTree(IntPtr job) {
+  // rootPid 不是 0 时（rootCreated 是它的创建时间），也从它往下找跳出 Job 的后代：根进程退出以后不在 Job 的进程列表里。
+  // 局限：跳出 Job 的进程要是在这之前已经先结束了（比如根进程正常退出时自己结束了它），它的后代的父进程号指向一个
+  // 已经没了的进程，按父进程号追不到，只能漏掉。要补上，得在根进程活着时定期扫一遍、记下跳出去的进程，这一版没做。
+  // 都结束了返回 true；否则 why 写原因（"<错误码> <说明>"）。
+  static bool KillTree(IntPtr job, uint rootPid, long rootCreated, out string why) {
     List<IntPtr> escaped = new List<IntPtr>();
-    foreach (uint pid in FindEscaped(job)) {
+    foreach (uint pid in FindEscaped(job, rootPid, rootCreated)) {
       IntPtr h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
       if (h == IntPtr.Zero) continue;
       TerminateProcess(h, 1);
@@ -184,27 +232,45 @@ public static class OdJob {
     TerminateJobObject(job, 1);
     foreach (IntPtr h in escaped) { WaitForSingleObject(h, 10000); CloseHandle(h); }
     for (int i = 0; i < 3000; i++) {
-      if (ActiveProcesses(job) == 0) return true;
+      int err;
+      int n = ActiveProcesses(job, out err);
+      if (n == 0) { why = null; return true; }
+      // 两种查法都不行：查不出来，空等 60 秒也没用。
+      if (n < 0) { why = err + " cannot query job"; return false; }
       Thread.Sleep(20);
       if (i % 50 == 49) TerminateJobObject(job, 1);
     }
+    why = "1460 job still has processes";
     return false;
   }
 
-  static int ActiveProcesses(IntPtr job) {
-    IntPtr buf = Marshal.AllocHGlobal(64);
-    try {
-      if (!QueryInformationJobObject(job, 1, buf, 64, IntPtr.Zero)) return -1;
-      return Marshal.ReadInt32(buf, 40);
-    } finally { Marshal.FreeHGlobal(buf); }
+  static bool warnedAccounting = false;
+
+  // Job 里还活着的进程数。类 1 查不了时退到类 3 的进程号列表（第一次在标准错误输出写一行）；两种都不行返回 -1，err 是错误码。
+  static int ActiveProcesses(IntPtr job, out int err) {
+    BASIC_ACCOUNTING info;
+    if (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, out info, Marshal.SizeOf(typeof(BASIC_ACCOUNTING)), IntPtr.Zero)) {
+      err = 0;
+      return (int)info.ActiveProcesses;
+    }
+    err = Marshal.GetLastWin32Error();
+    if (!warnedAccounting) {
+      warnedAccounting = true;
+      Console.Error.WriteLine("odjob: QueryInformationJobObject(JobObjectBasicAccountingInformation) failed with error " + err + ", counting the process id list instead");
+      Console.Error.Flush();
+    }
+    List<uint> pids = JobPids(job);
+    if (pids == null) { err = Marshal.GetLastWin32Error(); return -1; }
+    return pids.Count;
   }
 
+  // Job 里活着的进程号（类 3，长度可变）；查不了返回 null。
   static List<uint> JobPids(IntPtr job) {
     List<uint> list = new List<uint>();
     int sz = 8 + IntPtr.Size * 8192;
     IntPtr buf = Marshal.AllocHGlobal(sz);
     try {
-      if (!QueryInformationJobObject(job, 3, buf, sz, IntPtr.Zero)) return list;
+      if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, buf, sz, IntPtr.Zero)) return null;
       int n = Marshal.ReadInt32(buf, 4);
       for (int i = 0; i < n; i++) list.Add((uint)Marshal.ReadIntPtr(buf, 8 + i * IntPtr.Size).ToInt64());
     } finally { Marshal.FreeHGlobal(buf); }
@@ -230,13 +296,17 @@ public static class OdJob {
     } finally { CloseHandle(h); }
   }
 
-  // 从 Job 里的进程出发按父进程号往下找；子进程的创建时间早于"父进程"的，说明进程号被复用了，不算。
-  static List<uint> FindEscaped(IntPtr job) {
+  // 从 Job 里的进程（rootPid 不是 0 时还有它）出发，按父进程号往下找；子进程的创建时间早于"父进程"的，说明进程号被复用了，不算。
+  static List<uint> FindEscaped(IntPtr job, uint rootPid, long rootCreated) {
     Dictionary<uint, long> known = new Dictionary<uint, long>();
-    foreach (uint pid in JobPids(job)) {
-      long c = CreationTime(pid);
-      if (c != 0) known[pid] = c;
+    List<uint> inJob = JobPids(job);
+    if (inJob != null) {
+      foreach (uint pid in inJob) {
+        long c = CreationTime(pid);
+        if (c != 0) known[pid] = c;
+      }
     }
+    if (rootPid != 0 && rootCreated != 0 && !known.ContainsKey(rootPid)) known[rootPid] = rootCreated;
     List<uint[]> entries = new List<uint[]>();
     IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return new List<uint>();

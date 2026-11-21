@@ -2,9 +2,10 @@
 # 文件带 UTF-8 BOM：Windows PowerShell 5.1 读没有 BOM 的脚本时按系统代码页解，中文会乱、引号会错位。
 # OpenDots 在 Windows 上出包的退路（m6-spec 3.3）：Linux 构建机（mono、wine 加 Inno）用不了的时候，
 # 或者以后上 GitHub Actions（windows-latest）时用。和 Linux 上的 scripts/package/build.ts 只差两处：
-#   - 两个 exe 用 .NET Framework 自带的编译器编（只认 C# 5，3.2 第 5 步），不用 mono：
-#       odjob.exe     Add-Type -OutputType ConsoleApplication，和服务在 Windows 上现编 odjob 是同一条路（S/process/windows.ts:80），
-#                     源码是 emit-csharp.ts 写出的 odjob.cs（ODJOB_SOURCE 原样）。
+#   - 两个 exe 用 .NET Framework 自带的编译器 csc.exe 编（只认 C# 5，3.2 第 5 步），不用 mono：
+#       odjob.exe     csc /target:exe，参数 $odjobCscFlags 和服务在 Windows 上现编 odjob 的一样（S/process/windows.ts 的 ODJOB_CSC_FLAGS，
+#                     单测对照），源码是 emit-csharp.ts 写出的 odjob.cs（ODJOB_SOURCE 原样）。原来用 Add-Type，路径里有 [ 或 ]
+#                     时 -OutputAssembly 直接报错（审查 add-type-path-wildcard）。
 #       OpenDots.exe  照 native/windows/tray/build.sh 的三步，直接调 csc.exe（为什么不用 Add-Type 见下面"托盘"一节）：
 #                     1 编 tools/ResGen.cs 并跑它，写出 OpenDots.res（图标、版本信息、清单）和 OpenDots.ico；
 #                     2 /target:winexe /win32res:OpenDots.res 编 src\*.cs 加 BuildInfo.cs；
@@ -19,7 +20,7 @@
 #
 # 前置条件：
 #   - Windows 10 1803 以上或 Windows 11，x64，带 .NET Framework 4.8（系统自带）；
-#     用 Windows PowerShell 5.1 跑（不是 PowerShell 7：7 的 Add-Type 用的是 Roslyn，认 C# 新语法，编出来的也不是对着 .NET Framework 的）。
+#     用 Windows PowerShell 5.1 跑（不是 PowerShell 7：查引用表用的 Assembly.ReflectionOnlyLoad 只有 .NET Framework 有）。
 #   - Node 24.15 以上、pnpm（版本见 package.json 的 packageManager）、git，都在 PATH 里。
 #   - 系统自带的 C:\Windows\System32\tar.exe（解 Node 的 zip、打 zip 用）。
 #   - Inno Setup 7.1.1（不出安装程序时带 -NoInno 可以不装）。装之前验签：
@@ -44,8 +45,9 @@ Set-StrictMode -Version 3
 if ($PSVersionTable.PSVersion.Major -ne 5) {
   throw "要用 Windows PowerShell 5.1 跑（现在是 $($PSVersionTable.PSVersion)）：两个 exe 要用 .NET Framework 自带的 C# 5 编译器编"
 }
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-Set-Location $repo
+# -LiteralPath：-Path 会把 [ ] 当通配符，仓库路径里有它们就找不到（审查 add-type-path-wildcard）
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+Set-Location -LiteralPath $repo
 
 function Invoke-Checked([string]$file, [string[]]$arguments) {
   & $file @arguments
@@ -72,8 +74,16 @@ New-Item -ItemType Directory -Path $objDir | Out-Null
 Invoke-Checked 'node' @('scripts/package/emit-csharp.ts', $csDir)
 $buildInfo = Get-Content -LiteralPath (Join-Path $csDir 'buildinfo.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 
-# odjob.exe：控制台子系统（ConsoleApplication），只引用 mscorlib
-Add-Type -Path (Join-Path $csDir 'odjob.cs') -OutputAssembly (Join-Path $exeDir 'odjob.exe') -OutputType ConsoleApplication
+# 两个 exe 都用 .NET Framework 4 自带的 csc.exe 编
+$csc = @(
+  (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+  (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($null -eq $csc) { throw '找不到 .NET Framework 4 自带的 csc.exe（%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe）' }
+
+# odjob.exe：控制台子系统，只引用 mscorlib。参数和 S/process/windows.ts 的 ODJOB_CSC_FLAGS 一样（单测对照）
+$odjobCscFlags = @('/nologo', '/noconfig', '/langversion:5', '/target:exe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output')
+Invoke-Checked $csc ($odjobCscFlags + @("/out:$(Join-Path $exeDir 'odjob.exe')", (Join-Path $csDir 'odjob.cs')))
 Write-Host '  odjob.exe 编好'
 
 # ---- 托盘 OpenDots.exe：照 native/windows/tray/build.sh 的三步 ----
@@ -89,11 +99,6 @@ $traySrcDir = Join-Path $trayDir 'src'
 if (-not (Test-Path -LiteralPath $traySrcDir)) {
   Write-Host '  跳过 OpenDots.exe：没有 native\windows\tray\src\（D 块）'
 } else {
-  $csc = @(
-    (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
-    (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
-  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-  if ($null -eq $csc) { throw '找不到 .NET Framework 4 自带的 csc.exe（%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe）' }
   # 环境变量 LIB 里有不存在的目录时 csc 报 CS1668 警告，/warnaserror+ 会把它变成错误；装过 VS 的机器上常见，这里清掉
   $env:LIB = $null
   # 对应 build.sh 的 MCS=(mcs -sdk:4.8 -langversion:5 -nologo -optimize+ -warn:4 -warnaserror+ -nowarn:1591 -codepage:utf8 ...)
