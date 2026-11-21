@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 编安装程序（m6-spec 3.2 第 8 步、3.3；m6-checks F8）：Inno Setup 7.1.1 的 ISCC。
 // Linux 上在 wine 里跑（本机只有 64 位的 wine 9.0，7.1.1 能编；6.7.4 的编译器是 32 位的，不用）。
-// wine 一律先 source --toolchain-env 给的环境文件（默认工具目录的 env.sh，HOME、WINEPREFIX 在工具目录里）；跑完对这个 WINEPREFIX 跑 wineserver -k。
+// wine 一律先 source --toolchain-env 给的环境文件（默认工具目录的 env.sh，HOME、WINEPREFIX 在工具目录里）；编之前在这个前缀里设 ShowDotFiles=Y
+// （WINE_SHOW_DOTFILES，不然 . 开头的文件打不进去），跑完对这个 WINEPREFIX 跑 wineserver -k。
 // 注意：64 位的安装程序（SetupArchitecture=x64）启动时要 WOW64，看 SysWOW64\kernel32.dll 在不在；只有 64 位的 wine 前缀里没有它，
 // 装好的安装程序在那里跑不起来（"does not support the version of Windows"），编是能编的。scripts/package/windows/tests/smoke-wine.sh 的说明。
 // Windows 上（build-windows.ps1 的退路）直接跑本机装的 ISCC.exe。
@@ -89,10 +90,19 @@ export interface WineIsccEnv {
  */
 export const WINE_UNSET_ENV = ["TMPDIR"] as const;
 
+/**
+ * wine 默认把 . 开头的文件报成隐藏文件，ISCC 的通配符跳过隐藏文件：不设这个，安装程序里的 node\ 少了官方压缩包里的
+ * node_modules\npm\.npmrc 等 4 个文件（2.1：node\ 原样放）。每个 wine 进程启动时读 HKCU\Software\Wine 的 ShowDotFiles，
+ * 所以编之前在这个前缀里设好（写进前缀，重复设没有影响）。
+ */
+export const WINE_SHOW_DOTFILES = ["reg", "add", "HKCU\\Software\\Wine", "/v", "ShowDotFiles", "/d", "Y", "/f"] as const;
+
 export async function runIsccWine(o: IsccOptions, env: WineIsccEnv): Promise<RunResult> {
   const extraEnv: Record<string, string> = { WINEDEBUG: "-all" };
   if (env.winePrefix !== undefined) extraEnv.WINEPREFIX = env.winePrefix;
   try {
+    const dot = await runInToolchain(env.envSh, "wine", WINE_SHOW_DOTFILES, { extraEnv, unset: WINE_UNSET_ENV, allowFail: true });
+    if (dot.code !== 0) throw new Error(`wine 前缀里设 ShowDotFiles=Y 失败（退出码 ${dot.code ?? dot.signal}）：${dot.stderr.trim().split("\n").slice(-3).join(" / ")}`);
     return await runInToolchain(env.envSh, "wine", [env.isccExe ?? "C:\\Inno7\\ISCC.exe", ...isccArgs(o, wineWinPath)], { extraEnv, unset: WINE_UNSET_ENV });
   } finally {
     // 只结束这个前缀的 wineserver（和它下面的 wine 进程）。
