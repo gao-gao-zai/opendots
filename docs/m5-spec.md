@@ -1373,7 +1373,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 - 不在任何项目目录、任何 worktree、`settings.info.allowedDirs`（D-205）、主密钥所在的配置目录、拒绝读取清单里的路径里面。
 - 不是网络文件系统：Linux、macOS 看 `statfs` 的类型，NFS、SMB/CIFS、FUSE 一律拒绝；Windows 拒绝 `\\` 开头的 UNC 路径。SQLite 的 WAL 在网络盘上不可靠。映射成盘符的网络盘认不出来，文档写明。
 - 在 OneDrive、Dropbox、iCloud、Google Drive 这类同步目录里（按路径和 `OneDrive*` 环境变量判断）：警告。同步软件会锁文件、改文件，SQLite 可能损坏。
-- 剩余空间 ≥ 数据目录大小 × 1.1 + 512 MiB。大小用 `lstat` 逐个加，硬链接按份算。
+- 剩余空间 ≥ 数据目录大小 × 1.1 + 512 MiB。大小用 `lstat` 逐个加，硬链接按份算。数据目录大小不算不复制的 npm 缓存（D-336，第 10.4 节），空间不够时原因里分开写这两个数。
 - Windows：最长的文件路径会超过 260 个字符时警告；目标不在 `%USERPROFILE%` 下时警告（新目录继承上级权限，本机其他用户可能读到；OpenDots 不改 ACL）。
 - 数据目录是用 `OPENDOTS_DATA_DIR` 指定的：提醒"搬完要把环境变量改成新位置，否则下次启动会被拒绝"。
 
