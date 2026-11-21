@@ -788,7 +788,7 @@ export const rtText = {
   sandboxSetupRunning: "正在初始化…",
   sandboxSetupHint: "只对 elevated 模式有用，可能会弹出管理员授权。",
   claudeExecutable: "claude 程序",
-  claudeExecutableHint: "为空在 PATH 里找",
+  claudeExecutableHint: "为空先用 SDK 自带的 claude，没有再在 PATH 里找。Windows 上只认 claude.exe，npm 装的 claude.cmd 起不了",
   upstream: "上游地址",
   upstreamHint: "Anthropic 兼容的模型接口",
   needUpstream: "要填上游地址",

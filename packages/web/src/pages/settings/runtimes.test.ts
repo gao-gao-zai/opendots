@@ -552,6 +552,9 @@ describe("页面", () => {
   it("Claude 的认证：在更多设置里；订阅登录给登录命令和风险说明，要登录时登录命令露在卡片上", () => {
     const key = card(claude, { config: true });
     for (const s of ["认证", "API 密钥", "订阅登录", "模型密钥", "上游地址", "claude 程序"]) expect(key, s).toContain(s);
+    // claude 程序为空时先用 SDK 自带的；Windows 上只认 claude.exe（RuntimeClaude.executable 的注释）
+    expect(key).toContain("为空先用 SDK 自带的 claude，没有再在 PATH 里找。Windows 上只认 claude.exe，npm 装的 claude.cmd 起不了");
+    expect(key).not.toContain("为空在 PATH 里找");
     expect(key).not.toContain("CLAUDE_CONFIG_DIR");
     const sub = { ...claude, modelApi: null, claude: { auth: "subscription" as const, configDir: "/d/claude/rt_claude/config", executable: null } };
     const out = card(sub, { config: true });
