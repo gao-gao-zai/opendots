@@ -142,6 +142,19 @@ export function driverVersionNotice(d: Draft, x: { runtimeId: string; title: str
   notify(d, "driver_version", x.title, x.message, { id });
 }
 
+/**
+ * Codex 条目的 dotToolCheck（m5-spec 3.1、3.3：版本变了才重跑）。探测结果自己带了的（服务跑完核对提交的）用它的；
+ * 没带的（平常的探测）：这次是 ready、版本和存着的结论一样，留着存着的；版本变了、没探测出版本、不是 ready（没装、没登录、
+ * 探测本身出错）的清掉，下一次 ready 的探测以后服务重跑（server 的 dot/codex-brain.ts）。
+ * 配置指纹、模型对不对不在这里看：开线程、恢复之前驱动再要一次（ensureToolCheck）。
+ */
+function carryDotToolCheck(prev: RuntimeStatus, next: RuntimeStatus): RuntimeStatus {
+  if (next.dotToolCheck !== undefined) return next;
+  const kept = prev.dotToolCheck ?? null;
+  if (kept && next.state === "ready" && next.version !== null && kept.version === next.version) return { ...next, dotToolCheck: kept };
+  return next;
+}
+
 /** 版本提示的标题。Codex 的照以前写"Codex 版本 X"。 */
 function versionTitle(rt: AgentRuntime, version: string): string {
   return rt.id === CODEX_RUNTIME_ID ? `Codex 版本 ${version}` : `${rt.name} 版本 ${version}`;
@@ -282,7 +295,7 @@ export const runtimeHandlers: H = {
   /**
    * 检测结果（m4-spec 第 7 节）。条目已经删了的只记一笔。支持的档位照条目的配置算。
    * reason=upstream_auth：代理记下了上游的 401、403（9.2 第 7 条），用密钥的条目标为 needs_auth，别的照旧。
-   * 版本提示按条目和版本去重（7.2）。
+   * 版本提示按条目和版本去重（7.2）。Codex 的 dotToolCheck 版本没变就留着（carryDotToolCheck）。
    */
   "runtime.probe_result"(d, cmd) {
     const p = cmd.body.payload;
@@ -297,6 +310,7 @@ export const runtimeHandlers: H = {
       // 检测不调模型、看不出密钥（m4-spec 5.6）：条目要用的密钥密钥库里没有时（比如忘了口令重置后，m5-spec 9.11），不报 ready
       const missing = status.state === "ready" ? missingRuntimeSecret(rt, d.secretNames()) : null;
       if (missing) status = { ...status, state: "needs_auth", message: `密钥库里没有密钥「${missing}」：录入后重新检测` };
+      status = carryDotToolCheck(rt.status, status);
     }
     d.put("agentRuntimes", withLevels({ ...rt, status, updatedAt: d.now }));
     if (p.reason === "probe" && status.version && status.versionMessage) {

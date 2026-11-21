@@ -4,8 +4,10 @@
 //
 // 这里只做接线：驱动本身在 adapter-codex 的 dot-driver.ts（开线程、自检、事件翻译），核对在 runtimes/codex-dot-check.ts。
 // - 模型目录（3.3）：`<数据目录>/dots/codex-catalog/<版本>.json`，用 `codex debug models --bundled` 的输出生成（离线，不调模型）。
-// - dotToolCheck（3.3）：条目探测后（rt:codex 的 runtime.updated，版本变了、结果没了）重跑一次，结果连同条目现在的状态
-//   作为 runtime.probe_result 提交（探测结果里没有它，提交会把它冲掉）；开线程、恢复之前驱动再要一次（ensureToolCheck）：
+// - dotToolCheck（3.3）：平常的探测结果里没有它，core 的 runtime.probe_result 在版本没变、探测是 ready 时留着存着的结论，
+//   版本变了、不是 ready 时清掉（carryDotToolCheck）。条目探测后（rt:codex 的 runtime.updated）存着的不是这个版本的（清掉了、
+//   版本变了）才重跑一次；结果也作为 runtime.probe_result 提交，带上条目现在的状态（它的 status 是整份的，没有单记核对结果的命令），
+//   提交以后的 runtime.updated 版本对得上，不会再跑一次。开线程、恢复之前驱动再要一次（ensureToolCheck）：
 //   存着的结果和这次的版本、模型、配置指纹都对得上就直接用，否则重跑、落库。同一个版本和模型同时只跑一个。
 import { join } from "node:path";
 import { createCodexDotDriver, createDotCatalogs, findCodexUserInstructions, type DotToolCheckRequest } from "@opendots/adapter-codex";
@@ -56,7 +58,7 @@ export class CodexDotToolChecker {
     return this.run(req.version, req.model);
   }
 
-  /** 条目探测后：版本知道了、存着的结果不是这个版本的，重跑一次。 */
+  /** 条目探测后：版本知道了、存着的结果不是这个版本的（版本变了，或者探测不是 ready 时 core 清掉了），重跑一次。 */
   noteRuntime(rt: AgentRuntime): void {
     if (this.stopped || rt.id !== CODEX_RUNTIME_ID || !rt.enabled || rt.status.state !== "ready") return;
     const version = rt.status.version;
@@ -146,7 +148,10 @@ export class CodexDotToolChecker {
     return check;
   }
 
-  /** 连同条目现在的状态一起提交（probe_result 整份替换状态）。 */
+  /**
+   * 记下核对结果：runtime.probe_result 的 status 是整份的，带上条目现在的状态、换上这次的结论（core 用结果自己带的结论）。
+   * 提交以后的 runtime.updated 里结论的版本对得上，noteRuntime 不再跑。
+   */
   private async save(check: DotToolCheck): Promise<void> {
     const d = this.deps;
     const rt = d.store.get("agentRuntimes", CODEX_RUNTIME_ID);
