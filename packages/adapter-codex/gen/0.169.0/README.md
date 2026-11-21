@@ -7,7 +7,7 @@
   生成器在 `codex-rs/app-server-protocol`（`src/export.rs`，用 ts-rs 从 Rust 类型导出），类型和注释来自那里的
   `src/protocol/` 和它引用的同一仓库里的其他 crate。
 - 生成命令：`codex app-server generate-ts --out <目录>`。
-- 许可证：Apache-2.0，全文见同目录的 [LICENSE](./LICENSE)（Apache 软件基金会发布的标准原文）。上游仓库根目录的
+- 许可证：Apache-2.0，全文见同目录的 [LICENSE](./LICENSE)（标签 `rust-v0.169.0` 里上游 `LICENSE` 的原样复制）。上游仓库根目录的
   `NOTICE` 见仓库根目录 `THIRD_PARTY_NOTICES.md` 里 OpenAI Codex 那一节。
 - 不是生成的文件：`LICENSE`、本说明，以及 `package.json`（`"type": "commonjs"` 的原因见
   `../../src/protocol.ts` 开头；`"license": "Apache-2.0"`）。

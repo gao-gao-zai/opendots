@@ -102,8 +102,10 @@ describe("SPDX 头的规则", () => {
 });
 
 describe("仓库", () => {
-  it("受版本管理的源码文件都有 SPDX 头，许可证按目录，MIT 的文件不 import GPL 的代码", () => {
-    const tracked = execFileSync("git", ["-C", REPO, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  // 源码包（git archive）里没有 .git，跳过。测试把 HOME 换成了临时目录，读不到全局的 safe.directory，
+  // 仓库目录的属主又可能不是当前用户，所以在命令行上放行（只跑 ls-files，只读）。
+  it.skipIf(!existsSync(join(REPO, ".git")))("受版本管理的源码文件都有 SPDX 头，许可证按目录，MIT 的文件不 import GPL 的代码", () => {
+    const tracked = execFileSync("git", ["-c", "safe.directory=*", "-C", REPO, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
       .split("\0")
       .filter((p) => p !== "" && existsSync(join(REPO, p)));
     expect(tracked.length).toBeGreaterThan(1000);
