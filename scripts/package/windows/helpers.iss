@@ -1,6 +1,6 @@
 ﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // opendots.iss 的 [Code] 用的纯函数（不碰文件、注册表、进程），单独放一个文件，
-// 好让 tests/helpers-selftest.iss 在 wine 里跑一遍，和 Node 算的结果对照（tests/smoke-wine.sh）。
+// 好让 tests/helpers-selftest.iss 在 wine 里跑一遍，和 Node 算的结果对照（tests/helpers-selftest.sh）。
 // 由 opendots.iss 在 [Code] 里 #include，所以这里只写 Pascal（注释用 //，不用 ;）和 ISPP 指令。
 
 const
@@ -141,4 +141,119 @@ begin
       Exit;
     end;
   Result := S;
+end;
+
+// 路径规范化后比较用：/ 换成 \，去掉 \\?\（UNC 的不去），展开 . 和 ..，去掉结尾的 \（根目录的不去）
+function NormPath(const P: String): String;
+begin
+  Result := Trim(P);
+  StringChangeEx(Result, '/', '\', True);
+  if (Copy(Result, 1, 4) = '\\?\') and (Uppercase(Copy(Result, 5, 4)) <> 'UNC\') then
+    Result := Copy(Result, 5, Length(Result));
+  if Result <> '' then Result := RemoveBackslashUnlessRoot(ExpandFileName(Result));
+end;
+
+// 两个路径是不是同一个目录（规范化以后不分大小写比；有一个是空的就不算）
+function SamePath(const A, B: String): Boolean;
+var
+  NA, NB: String;
+begin
+  NA := NormPath(A);
+  NB := NormPath(B);
+  Result := (NA <> '') and (NB <> '') and (AnsiUppercase(NA) = AnsiUppercase(NB));
+end;
+
+// Inno 记在卸载项里的 "Inno Setup: Selected Tasks"（逗号分开）里有没有这个任务
+function HasTask(const Selected, Name: String): Boolean;
+var
+  F: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  F := StringSplit(Selected, [','], stExcludeEmpty);
+  for I := 0 to GetArrayLength(F) - 1 do
+    if CompareText(Trim(F[I]), Name) = 0 then Result := True;
+end;
+
+// 从 S[I]（是 "）开始读一个 JSON 字符串，还原转义；读完 I 指向右引号后面。不合 JSON 的返回 False
+function JsonReadString(const S: String; var I: Integer; var Value: String): Boolean;
+var
+  C: Char;
+  N: Integer;
+  Done: Boolean;
+begin
+  Result := False;
+  Value := '';
+  Done := False;
+  I := I + 1;
+  while (I <= Length(S)) and not Done do begin
+    C := S[I];
+    if C = '"' then begin
+      I := I + 1;
+      Result := True;
+      Done := True;
+    end else if C = '\' then begin
+      if I + 1 > Length(S) then Exit;
+      C := S[I + 1];
+      if (C = '"') or (C = '\') or (C = '/') then Value := Value + C
+      else if C = 'b' then Value := Value + #8
+      else if C = 'f' then Value := Value + #12
+      else if C = 'n' then Value := Value + #10
+      else if C = 'r' then Value := Value + #13
+      else if C = 't' then Value := Value + #9
+      else if C = 'u' then begin
+        if (I + 5 > Length(S)) or (Pos('-', Copy(S, I + 2, 4)) > 0) or (Pos('+', Copy(S, I + 2, 4)) > 0) or (Pos(' ', Copy(S, I + 2, 4)) > 0) then Exit;
+        N := StrToIntDef('$' + Copy(S, I + 2, 4), -1);
+        if N < 0 then Exit;
+        Value := Value + Chr(N);
+        I := I + 4;
+      end else
+        Exit;
+      I := I + 2;
+    end else begin
+      if Ord(C) < 32 then Exit;
+      Value := Value + C;
+      I := I + 1;
+    end;
+  end;
+end;
+
+function JsonSkipWs(const S: String; I: Integer): Integer;
+begin
+  Result := I;
+  while (Result <= Length(S)) and ((S[Result] = ' ') or (S[Result] = #9) or (S[Result] = #10) or (S[Result] = #13)) do
+    Result := Result + 1;
+end;
+
+// 取 JSON 最外层对象里名为 Name 的字符串字段（build.json 的 channel、data-dir.json 的 dataDir）。
+// 字符串当整体跳过，里面的 { } " 不会认错；只认最外层的键。没有这个键、值不是字符串、JSON 坏了都返回 False
+function JsonStringField(const S, Name: String; var Value: String): Boolean;
+var
+  I, J, Depth: Integer;
+  C: Char;
+  Tok: String;
+  Done: Boolean;
+begin
+  Result := False;
+  Value := '';
+  Depth := 0;
+  Done := False;
+  I := 1;
+  while (I <= Length(S)) and not Done do begin
+    C := S[I];
+    if C = '"' then begin
+      if not JsonReadString(S, I, Tok) then Exit;
+      J := JsonSkipWs(S, I);
+      if (Depth = 1) and (J <= Length(S)) and (S[J] = ':') and (Tok = Name) then begin
+        J := JsonSkipWs(S, J + 1);
+        if (J <= Length(S)) and (S[J] = '"') then Result := JsonReadString(S, J, Value);
+        if not Result then Value := '';
+        Done := True;
+      end;
+    end else begin
+      if (C = '{') or (C = '[') then Depth := Depth + 1
+      else if (C = '}') or (C = ']') then Depth := Depth - 1;
+      I := I + 1;
+    end;
+  end;
 end;

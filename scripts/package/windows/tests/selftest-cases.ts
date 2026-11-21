@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// helpers.iss 自测的用例和对照（tests/smoke-wine.sh 调）：
+// helpers.iss 自测的用例和对照（write、check 由 tests/helpers-selftest.sh 调，scan-log 由 tests/smoke-wine.sh 调）：
 //   node selftest-cases.ts write <用例文件>             写用例
 //   node selftest-cases.ts check <用例文件> <结果文件>   对照 Inno 在 wine 里算出来的结果，全对退出码 0
 //   node selftest-cases.ts scan-log <安装日志> <安装目录>  安装日志里记下的 -EncodedCommand 和按这个目录拼的一样，退出码 0
@@ -38,7 +38,59 @@ function unesc(s: string): string {
   return out;
 }
 
-type Case = { kind: "psquote" | "b64" | "unesc" | "runexe" | "scan"; arg: string; want: string };
+type Case = { kind: "psquote" | "b64" | "unesc" | "runexe" | "scan" | "normpath" | "samepath" | "hastask" | "json"; arg: string; want: string };
+
+/** 两个参数用 Tab 隔开（helpers-selftest.iss 的 Split2）。 */
+const two = (a: string, b: string) => `${a}\t${b}`;
+
+/**
+ * NormPath、SamePath、HasTask、JsonStringField 的用例和写死的期望值（opendots.iss 判断升级、安装目录、
+ * 上次的桌面图标、build.json 的 channel、data-dir.json 的 dataDir 用它们）。json 的结果是 1<值> 或 0，值照 esc 写。
+ */
+function pathAndJsonCases(): Case[] {
+  return [
+    ...[
+      ["C:/Users/a/OpenDots/", "C:\\Users\\a\\OpenDots"],
+      ["\\\\?\\C:\\a\\b\\", "C:\\a\\b"],
+      ["C:\\", "C:\\"],
+      ["C:\\a\\.\\b\\..\\c", "C:\\a\\c"],
+      ["  C:\\x y\\  ", "C:\\x y"],
+      ["\\\\srv\\share\\x\\", "\\\\srv\\share\\x"],
+      ["", ""],
+    ].map(([a, w]) => ({ kind: "normpath" as const, arg: a!, want: w! })),
+    ...[
+      [two("C:\\Users\\A\\OpenDots", "c:/users/a/opendots/"), "1"],
+      [two("C:\\Users\\张 三\\Ä\\OpenDots", "c:\\users\\张 三\\ä\\opendots\\"), "1"],
+      [two("\\\\?\\C:\\a", "C:\\a"), "1"],
+      [two("C:\\a", "C:\\ab"), "0"],
+      [two("C:\\a\\..\\b", "C:\\b"), "1"],
+      [two("", ""), "0"],
+      [two("C:\\a", ""), "0"],
+    ].map(([a, w]) => ({ kind: "samepath" as const, arg: a!, want: w! })),
+    ...[
+      [two("autostart,desktopicon", "desktopicon"), "1"],
+      [two("Autostart, DesktopIcon", "desktopicon"), "1"],
+      [two("autostart", "desktopicon"), "0"],
+      [two("desktopicon2,xdesktopicon", "desktopicon"), "0"],
+      [two("", "desktopicon"), "0"],
+    ].map(([a, w]) => ({ kind: "hastask" as const, arg: a!, want: w! })),
+    ...[
+      [two("dataDir", '{"version":1,"dataDir":"C:\\\\x y\\\\张三"}'), "1C:\\x y\\张三"],
+      [two("dataDir", '{"a":{"dataDir":"inner"},"dataDir":"outer"}'), "1outer"],
+      [two("dataDir", '{"note":"\\"dataDir\\": \\"fake\\" {","dataDir" : "real"}'), "1real"],
+      [two("dataDir", '{"dataDir":"a\\u4e2d\\n\\/\\"x"}'), "1a中|000a/\"x"],
+      [two("dataDir", '{"dataDir":5}'), "0"],
+      [two("dataDir", '{"dataDir":"bad\\x"}'), "0"],
+      [two("dataDir", '{"dataDir":"unterminated'), "0"],
+      [two("dataDir", '{"dataDir":"\\u00"}'), "0"],
+      [two("dataDir", '{"dataDir":"raw\ttab"}'), "0"],
+      [two("dataDir", '{"other":"dataDir"}'), "0"],
+      [two("channel", '\uFEFF{\r\n  "channel": "installer",\r\n  "list": ["channel", "zip"]\r\n}'), "1installer"],
+      [two("channel", '[{"channel":"zip"}]'), "0"],
+      [two("channel", '["channel","zip"]'), "0"],
+    ].map(([a, w]) => ({ kind: "json" as const, arg: a!, want: w! })),
+  ];
+}
 
 export function cases(ps1: string): Case[] {
   const apps = [
@@ -62,6 +114,7 @@ export function cases(ps1: string): Case[] {
       ["", ""],
     ].map(([a, w]) => ({ kind: "runexe" as const, arg: a!, want: w! })),
     ...apps.map((a) => ({ kind: "scan" as const, arg: a, want: scanParams(ps1, a) })),
+    ...pathAndJsonCases(),
   ];
   // 写死的期望值和 TS 版对一遍，免得两边一起错
   for (const c of list) if (c.kind === "runexe" && extractRunExe(c.arg) !== c.want) throw new Error(`scan-script.ts 的 extractRunExe(${JSON.stringify(c.arg)}) 不对`);

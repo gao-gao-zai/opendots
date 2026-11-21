@@ -3,13 +3,16 @@
 ;
 ; 由 scripts/package/build.ts 第 8 步调 ISCC 编（参数由 scripts/package/lib/inno.ts 的 isccArgs 拼）：
 ;   ISCC /DOdVersion=<版本> /DOdCommit=<commit> /DOdStage=<组装好的目录> /DOdArch=x64 [/DOdIcon=<ico>]
-;        /O<输出目录> /FOpenDots-<版本>-setup-win-x64 opendots.iss
+;        /DOdManifest=<文件清单> /O<输出目录> /FOpenDots-<版本>-setup-win-x64 opendots.iss
 ; OdStage 是组装好的安装版目录（2.1 的布局：OpenDots.exe、odjob.exe、node\、app\、licenses\、source\），原样装进 {app}。
+; OdManifest 是 OdStage 的文件清单（lib/inno.ts 的 writeInstallManifest），装完照它删上一版留下的旧文件。
 ;
 ; 对照 spec 的位置：
-;   7.1  [Setup]（PrivilegesRequired=lowest、{autopf}、AppId、HKCU 卸载项）、[Icons]、[Tasks]、[Run]
+;   7.1  [Setup]（PrivilegesRequired=lowest、{autopf}、AppId、HKCU 卸载项）、[Icons]、[Tasks]、[Run]；
+;        [Code] DecideTarget：安装目录只能是空目录或 OpenDots 自己的目录，升级只认卸载项指向的那个目录
 ;   6.4  [Tasks] autostart、[Code] WriteFirstRunJson
-;   7.2  [Setup] CloseApplications=no；[Code] PrepareToInstall → QuitTray、ClearInstallDir（RunScan、改名 node.exe）
+;   7.2  [Setup] CloseApplications=no；[Code] PrepareToInstall → QuitTray、ClearInstallDir（RunScan、改名 node.exe）；
+;        CurStepChanged(ssPostInstall) → PruneOldFiles（不在拷文件之前整目录删）
 ;        第 0 步（v0.6）：[Code] PrepareToInstall 里 CheckForMutexes、AskQuitOtherTray，CurPageChanged 的说明
 ;   7.4  [Code] CurUninstallStepChanged（usUninstall：QuitTray、UninstallClearProcesses、DeleteAutostartIfOurs；
 ;        usDone：ShowUninstallSummary）、[UninstallDelete]
@@ -22,6 +25,9 @@
 #ifndef OdStage
   #error 缺 /DOdStage=<组装好的安装目录>（scripts/package/lib/inno.ts 的 isccArgs）
 #endif
+#ifndef OdManifest
+  #error 缺 /DOdManifest=<文件清单>（scripts/package/lib/inno.ts 的 writeInstallManifest）
+#endif
 #ifndef OdCommit
   #define OdCommit "unknown"
 #endif
@@ -33,6 +39,9 @@
 #endif
 #if !FileExists(AddBackslash(OdStage) + "OpenDots.exe")
   #error OdStage 里没有 OpenDots.exe（托盘没编出来时 build.ts 不该调 ISCC）
+#endif
+#if !FileExists(OdManifest)
+  #error 找不到 OdManifest 给的文件清单
 #endif
 
 ; AppId 固定，以后的版本都用这一个（7.1）。卸载项在 HKCU\...\Uninstall\{AppId}_is1。
@@ -66,6 +75,8 @@ PrivilegesRequired=lowest
 DefaultDirName={autopf}\OpenDots
 ; 升级时沿用上次的目录，不再问
 DisableDirPage=auto
+; 目录已经存在时不用 Inno 那句通用的"仍要安装吗"：[Code] 的 DecideTarget 自己查，不是空目录、也不是 OpenDots 的目录就拒绝
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 ; 7.2：关掉 Restart Manager（后台的 node 没有窗口，靠不住），由 [Code] 自己让托盘退出、结束没退干净的进程
 CloseApplications=no
@@ -102,19 +113,17 @@ Name: "autostart"; Description: "登录时启动 OpenDots"; Check: IsFirstInstal
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
-; 覆盖安装前删掉上一版的程序文件，免得留下改了名的旧文件（迁移、网页资源、npm）。
-; 只在 {app} 确实是一份 OpenDots 时删（IsExistingInstall，PrepareToInstall 里定），不碰你自己的目录。
-; 数据目录 %USERPROFILE%\.opendots、配置目录 %APPDATA%\OpenDots 不在 {app} 里，这里碰不到（不变量 9）。
-Type: filesandordirs; Name: "{app}\app"; Check: IsExistingInstall
-Type: filesandordirs; Name: "{app}\licenses"; Check: IsExistingInstall
-Type: filesandordirs; Name: "{app}\source"; Check: IsExistingInstall
-Type: filesandordirs; Name: "{app}\node\node_modules"; Check: IsExistingInstall
-Type: files; Name: "{autodesktop}\OpenDots.lnk"; Tasks: not desktopicon
+; 不在拷文件之前整目录删程序文件：拷到一半失败时 {app} 里至少还是全套。上一版留下、这一版没有的文件，
+; 装完由 [Code] 的 PruneOldFiles 照文件清单删（只删 app\、licenses\、source\、node\node_modules\ 下面的）。
+; 桌面图标：只在升级、上一次选了桌面图标、这一次没选时，删上一版建的那个。第一次安装不碰你桌面上的 OpenDots.lnk。
+Type: files; Name: "{autodesktop}\OpenDots.lnk"; Tasks: not desktopicon; Check: PrevHadDesktopIcon
 
 [Files]
 ; OpenDots.exe 放第一条：固实压缩时 PrepareToInstall 里 ExtractTemporaryFile 取它最快
 Source: "{#OdStage}\OpenDots.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#OdStage}\*"; Excludes: "\OpenDots.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 文件清单：不装进 {app}，装完由 PruneOldFiles 用 ExtractTemporaryFile 取出来
+Source: "{#OdManifest}"; DestDir: "{tmp}"; DestName: "install-manifest.txt"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\OpenDots"; Filename: "{app}\OpenDots.exe"; WorkingDir: "{app}"
@@ -147,15 +156,28 @@ const
   ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
   RunValueName = 'OpenDots';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdBraced}_is1';
+  // FILE_ATTRIBUTE_REPARSE_POINT（junction、符号链接）：不进去、不删、不列
+  FAReparse = $400;
+  // 安装目录是哪一种（DecideTarget 定）。0 = 还没定，或者不能装进去
+  dkEmpty = 1;       // 不存在，或者是空的
+  dkResidue = 2;     // 只剩上次卸载留下的 node\node.exe、node\node.exe.old-*（卸载时 MCP 桥开着，你选了跳过）
+  dkInstaller = 3;   // 安装版的 OpenDots（app\build.json 的 channel 是 installer），OpenDots.exe 在、或者卸载项登记的就是它
+                     // （OpenDots.exe 不见了），但不是升级：按第一次安装
+  dkUpgrade = 4;     // 卸载项的 App Path 就是它，OpenDots.exe 也在：升级
 
 var
-  PrevInstallFound: Boolean;  // 注册表里有上一次的安装，那个目录里 OpenDots.exe 还在（升级）
-  ExistingInstall: Boolean;   // PrepareToInstall 时 {app} 已经是一份 OpenDots
+  PrevAppPath: String;        // 卸载项记的上一次的安装目录（没有就是空）
+  PrevValid: Boolean;         // PrevAppPath 里 OpenDots.exe 还在
+  PrevTasks: String;          // 上一次选的任务（卸载项的 Inno Setup: Selected Tasks）
+  TargetDir: String;          // DecideTarget 最近一次看的目录
+  TargetKind: Integer;        // DecideTarget 的结论（dk*）
   OtherTrayChecked: Boolean;
   OtherTrayRunning: Boolean;  // 装完时会话里还有托盘在跑（另一份，或者没退掉的旧版）
   RenamedNode: String;        // node.exe 改成的名字；没装完就失败时 DeinitializeSetup 改回来
+  InstallStarted: Boolean;    // 进了 ssInstall：开始改 {app} 里的文件了
   InstallDone: Boolean;
   AutostartNote: TNewStaticText;
+  TasksListShrunk: Boolean;
   // 最近一次 RunScan 的结果
   ScanOk: Boolean;
   ScanError: String;
@@ -165,6 +187,7 @@ var
   ScanOthers: String;
   // 卸载
   UninstallLeftBridges: Boolean;
+  AutostartLeft: String;      // 删不掉的 Run 值（最后一页告诉你）
 
 #include "helpers.iss"
 
@@ -275,9 +298,122 @@ begin
   end;
 end;
 
-function IsOpenDotsDir(const App: String): Boolean;
+// ---------- 安装目录是不是 OpenDots 的（7.1、7.2，不变量 9） ----------
+
+// 上次卸载时 MCP 桥占着、留下来的：node\node.exe、node\node.exe.old-*（Rel 是相对 {app} 的路径）
+function IsResidueFile(const Rel: String): Boolean;
+var
+  U: String;
 begin
-  Result := FileExists(AddBackslash(App) + 'OpenDots.exe') or FileExists(AddBackslash(App) + 'app\server.mjs');
+  U := Uppercase(Rel);
+  Result := (U = 'NODE\NODE.EXE') or ((Copy(U, 1, 18) = 'NODE\NODE.EXE.OLD-') and (Pos('\', Copy(U, 6, Length(U))) = 0));
+end;
+
+// 看目录里有什么：Others 是上面那几个以外的文件（reparse point 也算），看到一个就停；Residue 是那几个的个数
+procedure SurveyDir(const Dir, Rel: String; var Others, Residue: Integer);
+var
+  FR: TFindRec;
+  More: Boolean;
+begin
+  if not FindFirst(AddBackslash(Dir) + '*', FR) then Exit;
+  try
+    More := True;
+    while More and (Others = 0) do begin
+      if (FR.Name <> '.') and (FR.Name <> '..') then begin
+        if (FR.Attributes and FAReparse) <> 0 then
+          Others := Others + 1
+        else if (FR.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          SurveyDir(AddBackslash(Dir) + FR.Name, Rel + FR.Name + '\', Others, Residue)
+        else if IsResidueFile(Rel + FR.Name) then
+          Residue := Residue + 1
+        else
+          Others := Others + 1;
+      end;
+      if Others = 0 then More := FindNext(FR);
+    end;
+  finally
+    FindClose(FR);
+  end;
+end;
+
+// app\build.json 的 channel（installer / zip）；没有或者读不出来是空串
+function BuildChannel(const App: String): String;
+var
+  Raw: AnsiString;
+  V: String;
+begin
+  Result := '';
+  if LoadStringFromFile(AddBackslash(App) + 'app\build.json', Raw) then
+    if JsonStringField(Utf8Decode(Raw), 'channel', V) then Result := V;
+end;
+
+function KindText(const Kind: Integer): String;
+begin
+  case Kind of
+    dkEmpty: Result := '空的或者还不存在：第一次安装';
+    dkResidue: Result := '只剩上次卸载留下的 node\node.exe：第一次安装，照样给 node.exe 改名让路';
+    dkInstaller: Result := '是安装版的 OpenDots，但不是卸载项登记的、OpenDots.exe 还在的那一份：按第一次安装';
+    dkUpgrade: Result := '卸载项指向它，OpenDots.exe 也在：升级';
+  else
+    Result := '？';
+  end;
+end;
+
+// 定下安装目录以后看能不能装进去（有界面时在目录页点"下一步"时，跳过目录页和静默安装时在 PrepareToInstall）。
+// 返回空串 = 能装，TargetKind 是哪一种；否则是不能装的原因。只读，不改任何东西
+function DecideTarget(const Dir: String): String;
+var
+  Others, Residue: Integer;
+  Channel: String;
+begin
+  Result := '';
+  TargetDir := Dir;
+  TargetKind := 0;
+  if PrevValid and not SamePath(PrevAppPath, Dir) then
+    // 换了位置：原来那份会变成没人登记的孤儿目录
+    Result := 'OpenDots 已经装在 ' + PrevAppPath + '。要换位置，先在 设置→应用 里卸载那一份。'
+  else if PrevValid then
+    TargetKind := dkUpgrade
+  else if not DirExists(Dir) then
+    TargetKind := dkEmpty
+  else begin
+    Channel := BuildChannel(Dir);
+    if (Channel = 'installer') and (FileExists(AddBackslash(Dir) + 'OpenDots.exe') or SamePath(PrevAppPath, Dir)) then
+      TargetKind := dkInstaller
+    else if Channel = 'zip' then
+      Result := '这里是压缩包版的 OpenDots：' + Dir + #13#10 + '安装版请装到别的目录。'
+    else begin
+      Others := 0;
+      Residue := 0;
+      SurveyDir(Dir, '', Others, Residue);
+      if Others > 0 then
+        Result := '这个目录里已经有别的文件：' + Dir + #13#10 +
+          'OpenDots 要装进空目录或原来装 OpenDots 的目录，请换一个（比如在后面加上 \OpenDots）。'
+      else if Residue > 0 then
+        TargetKind := dkResidue
+      else
+        TargetKind := dkEmpty;
+    end;
+  end;
+  if Result <> '' then Log('不能装进 ' + Dir + '：' + Result)
+  else Log('安装目录 ' + Dir + '：' + KindText(TargetKind));
+end;
+
+// 升级的唯一判断（7.1、6.4）：卸载项的 App Path 就是现在的安装目录，那里的 OpenDots.exe 也在。
+// 第 0 步、[Tasks]、first-run.json、--after-install / --after-upgrade、桌面图标都用它
+function IsUpgrade: Boolean;
+begin
+  Result := PrevValid and SamePath(PrevAppPath, WizardDirValue);
+end;
+
+function IsFirstInstall: Boolean;
+begin
+  Result := not IsUpgrade;
+end;
+
+function PrevHadDesktopIcon: Boolean;
+begin
+  Result := IsUpgrade and HasTask(PrevTasks, 'desktopicon');
 end;
 
 // 7.2 第 2～5 步。返回空串 = 可以装；否则是 PrepareToInstall 要显示的原因（不装，旧版原样留着）
@@ -323,72 +459,95 @@ end;
 
 // ---------- 安装 ----------
 
-function IsFirstInstall: Boolean;
-begin
-  Result := not PrevInstallFound;
-end;
-
-function IsExistingInstall: Boolean;
-begin
-  Result := ExistingInstall;
-end;
-
 function InitializeSetup: Boolean;
-var
-  PrevDir: String;
 begin
-  PrevInstallFound := False;
-  if RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', PrevDir) then begin
-    PrevInstallFound := FileExists(AddBackslash(PrevDir) + 'OpenDots.exe');
-    Log('上一次安装在 ' + PrevDir + '，OpenDots.exe ' + Pick(PrevInstallFound, '还在：升级', '不在了：当作第一次安装'));
-  end else
+  PrevAppPath := '';
+  PrevTasks := '';
+  PrevValid := False;
+  if RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', PrevAppPath) and (Trim(PrevAppPath) <> '') then begin
+    RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: Selected Tasks', PrevTasks);
+    PrevValid := FileExists(AddBackslash(PrevAppPath) + 'OpenDots.exe');
+    Log('上一次安装在 ' + PrevAppPath + '，OpenDots.exe ' + Pick(PrevValid, '还在（装回这里就是升级）', '不在了（当作第一次安装）') +
+      '；上一次选的任务：' + PrevTasks);
+  end else begin
+    PrevAppPath := '';
     Log('没有上一次的安装记录：第一次安装');
+  end;
   Result := True;
 end;
 
 procedure InitializeWizard;
 begin
-  // 6.6：勾选框旁边写明口令模式下开机不解锁。任务列表的一项放不下两行，在列表下面另放一行字
-  if IsFirstInstall then begin
-    AutostartNote := TNewStaticText.Create(WizardForm);
-    AutostartNote.Parent := WizardForm.SelectTasksPage;
-    AutostartNote.AutoSize := False;
-    AutostartNote.WordWrap := True;
-    AutostartNote.Left := WizardForm.TasksList.Left;
-    AutostartNote.Width := WizardForm.TasksList.Width;
-    AutostartNote.Height := ScaleY(36);
-    AutostartNote.Caption := '“登录时启动 OpenDots”：口令模式下，开机后不解锁，Dot、Agent 和定时任务都不会跑。以后可以在网页的设置或托盘菜单里改。';
-    WizardForm.TasksList.Height := WizardForm.TasksList.Height - AutostartNote.Height - ScaleY(8);
-    AutostartNote.Top := WizardForm.TasksList.Top + WizardForm.TasksList.Height + ScaleY(8);
-    AutostartNote.Anchors := [akLeft, akRight, akBottom];
+  // 6.6：勾选框旁边写明口令模式下开机不解锁。任务列表的一项放不下两行，在列表下面另放一行字；只在第一次安装时显示（CurPageChanged）
+  AutostartNote := TNewStaticText.Create(WizardForm);
+  AutostartNote.Parent := WizardForm.SelectTasksPage;
+  AutostartNote.AutoSize := False;
+  AutostartNote.WordWrap := True;
+  AutostartNote.Left := WizardForm.TasksList.Left;
+  AutostartNote.Width := WizardForm.TasksList.Width;
+  AutostartNote.Height := ScaleY(36);
+  AutostartNote.Caption := '“登录时启动 OpenDots”：口令模式下，开机后不解锁，Dot、Agent 和定时任务都不会跑。以后可以在网页的设置或托盘菜单里改。';
+  AutostartNote.Anchors := [akLeft, akRight, akBottom];
+  AutostartNote.Visible := False;
+end;
+
+procedure ShowAutostartNote(const Show: Boolean);
+begin
+  if Show = TasksListShrunk then Exit;
+  if Show then
+    WizardForm.TasksList.Height := WizardForm.TasksList.Height - AutostartNote.Height - ScaleY(8)
+  else
+    WizardForm.TasksList.Height := WizardForm.TasksList.Height + AutostartNote.Height + ScaleY(8);
+  AutostartNote.Top := WizardForm.TasksList.Top + WizardForm.TasksList.Height + ScaleY(8);
+  AutostartNote.Visible := Show;
+  TasksListShrunk := Show;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Reason: String;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then begin
+    Reason := DecideTarget(WizardDirValue);
+    // 静默安装没人看对话框：照常往下走，到 PrepareToInstall 以同样的原因失败（退出码 7）
+    if (Reason <> '') and not WizardSilent then begin
+      MsgBox(Reason, mbError, MB_OK);
+      Result := False;
+    end;
   end;
+end;
+
+// 7.2 第 0 步（v0.6）：第一次安装，但会话里已经有一份托盘（单实例不分安装位置），不退出它的话 --after-install 会转给它
+procedure AskQuitOtherTray;
+begin
+  Log('第一次安装，会话里已经有托盘在跑（' + TrayMutex + '）');
+  if WizardSilent then
+    Log('静默安装：当作“否”，不退出另一份，照常装，装完不拉起这一份')
+  else if MsgBox('另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？', mbConfirmation, MB_YESNO) = IDYES then begin
+    Log('你选了退出它：从安装包里取出新的 OpenDots.exe 到 {tmp}');
+    ExtractTemporaryFile('OpenDots.exe');
+    QuitTray(ExpandConstant('{tmp}\OpenDots.exe'));
+  end else
+    Log('你选了否：不退出另一份，照常装，装完不拉起这一份');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   App, Exe: String;
 begin
-  Result := '';
   App := ExpandConstant('{app}');
+  // 目录这时才最终定下来（跳过目录页、静默安装都走到这里）
+  Result := DecideTarget(App);
+  if Result <> '' then Exit;
   Exe := AddBackslash(App) + 'OpenDots.exe';
-  ExistingInstall := IsOpenDotsDir(App);
-  Log('安装目录 ' + App + Pick(ExistingInstall, '，已经是一份 OpenDots', '，还不是 OpenDots 的目录'));
-  if FileExists(Exe) then
+  if TargetKind = dkUpgrade then
     // 7.2 第 1 步：升级时不问，直接让托盘退出
     QuitTray(Exe)
-  else if CheckForMutexes(TrayMutex) then begin
-    // 7.2 第 0 步（v0.6）：第一次安装，但会话里已经有一份托盘（单实例不分安装位置），不退出它的话 --after-install 会转给它
-    Log('第一次安装，会话里已经有托盘在跑（' + TrayMutex + '）');
-    if SuppressibleMsgBox('另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？',
-        mbConfirmation, MB_YESNO, IDNO) = IDYES then begin
-      Log('你选了退出它：从安装包里取出新的 OpenDots.exe 到 {tmp}');
-      ExtractTemporaryFile('OpenDots.exe');
-      QuitTray(ExpandConstant('{tmp}\OpenDots.exe'));
-    end else
-      Log('不退出另一份（你选了否，或者静默安装）：照常装，装完不拉起');
-  end;
-  // 7.2 第 2～5 步：只在 {app} 是一份 OpenDots 时做，免得结束你自己目录里的程序
-  if ExistingInstall then
+  else if CheckForMutexes(TrayMutex) then
+    AskQuitOtherTray;
+  // 7.2 第 2～5 步：只在 {app} 是 OpenDots 的目录（或者上次卸载的残留）时做，不碰别的目录里的程序
+  if TargetKind >= dkResidue then
     Result := ClearInstallDir(App)
   else
     Log('安装目录里没有 OpenDots，不列进程');
@@ -399,7 +558,10 @@ begin
   if not OtherTrayChecked then begin
     OtherTrayRunning := CheckForMutexes(TrayMutex);
     OtherTrayChecked := True;
-    if OtherTrayRunning then Log('装完时会话里还有托盘在跑：不拉起这一份');
+    if OtherTrayRunning then begin
+      Log('装完时会话里还有托盘在跑：不拉起这一份');
+      if WizardSilent then Log('静默安装：这一份装好了但没有启动，要等另一份 OpenDots 退出以后，从开始菜单打开');
+    end;
   end;
   Result := OtherTrayRunning;
 end;
@@ -411,7 +573,7 @@ end;
 
 function TrayLaunchParams(Param: String): String;
 begin
-  if PrevInstallFound then Result := '--after-upgrade' else Result := '--after-install';
+  if IsUpgrade then Result := '--after-upgrade' else Result := '--after-install';
 end;
 
 // 6.4：只在第一次安装时写，内容恰好是 {"autostart": true} 或 {"autostart": false}，UTF-8 不带 BOM（纯 ASCII）
@@ -427,21 +589,140 @@ begin
     Log('写不了 ' + Path + '（托盘这次不设自启）');
 end;
 
+// ---------- 装完删上一版留下的旧文件（7.2；拷文件之前不整目录删） ----------
+
+// 删 Dir（相对 {app} 是 Rel，以 \ 结尾）下面不在清单里的文件、删空了的不在清单里的目录。reparse point 不进去、不删
+procedure PruneDir(const Dir, Rel: String; Keep: TStringList; var Deleted, Failed: Integer);
+var
+  FR: TFindRec;
+  Files, Dirs: TStringList;
+  I: Integer;
+  P: String;
+begin
+  Files := TStringList.Create;
+  Dirs := TStringList.Create;
+  try
+    if FindFirst(AddBackslash(Dir) + '*', FR) then begin
+      try
+        repeat
+          if (FR.Name <> '.') and (FR.Name <> '..') then begin
+            if (FR.Attributes and FAReparse) <> 0 then
+              Log('跳过 reparse point：' + AddBackslash(Dir) + FR.Name)
+            else if (FR.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+              Dirs.Add(FR.Name)
+            else
+              Files.Add(FR.Name);
+          end;
+        until not FindNext(FR);
+      finally
+        FindClose(FR);
+      end;
+    end;
+    for I := 0 to Files.Count - 1 do
+      if Keep.IndexOf(AnsiUppercase(Rel + Files[I])) < 0 then begin
+        P := AddBackslash(Dir) + Files[I];
+        if DeleteFile(P) then begin
+          Deleted := Deleted + 1;
+          Log('删了上一版留下的 ' + P);
+        end else begin
+          Failed := Failed + 1;
+          Log('删不掉上一版留下的 ' + P);
+        end;
+      end;
+    for I := 0 to Dirs.Count - 1 do begin
+      PruneDir(AddBackslash(Dir) + Dirs[I], Rel + Dirs[I] + '\', Keep, Deleted, Failed);
+      // 这一版没有这个目录、里面也删空了才删（RemoveDir 只删得掉空目录）
+      if Keep.IndexOf(AnsiUppercase(Rel + Dirs[I] + '\')) < 0 then
+        if RemoveDir(AddBackslash(Dir) + Dirs[I]) then Log('删了上一版留下的空目录 ' + AddBackslash(Dir) + Dirs[I]);
+    end;
+  finally
+    Files.Free;
+    Dirs.Free;
+  end;
+end;
+
+// Rel 是 app\ 这种相对 {app} 的目录；它本身是 reparse point 时不进去
+procedure PruneRoot(const App, Rel: String; Keep: TStringList; var Deleted, Failed: Integer);
+var
+  Dir: String;
+  FR: TFindRec;
+  Ok: Boolean;
+begin
+  Dir := AddBackslash(App) + RemoveBackslash(Rel);
+  Ok := False;
+  if FindFirst(Dir, FR) then begin
+    Ok := ((FR.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and ((FR.Attributes and FAReparse) = 0);
+    if (FR.Attributes and FAReparse) <> 0 then Log('跳过 reparse point：' + Dir);
+    FindClose(FR);
+  end;
+  if Ok then PruneDir(Dir, Rel, Keep, Deleted, Failed);
+end;
+
+procedure PruneOldFiles(const App: String);
+var
+  Raw: AnsiString;
+  Lines: TArrayOfString;
+  Keep: TStringList;
+  I, Deleted, Failed: Integer;
+  L: String;
+  Loaded: Boolean;
+begin
+  Loaded := False;
+  try
+    ExtractTemporaryFile('install-manifest.txt');
+    Loaded := LoadStringFromFile(ExpandConstant('{tmp}\install-manifest.txt'), Raw);
+  except
+    Log('取不出文件清单：' + GetExceptionMessage);
+  end;
+  if not Loaded then begin
+    Log('没有文件清单，不删上一版留下的文件');
+    Exit;
+  end;
+  Lines := StringSplit(Utf8Decode(Raw), [#10], stExcludeEmpty);
+  Keep := TStringList.Create;
+  try
+    Keep.Sorted := True;
+    for I := 0 to GetArrayLength(Lines) - 1 do begin
+      L := Trim(Lines[I]);
+      if L <> '' then Keep.Add(AnsiUppercase(L));
+    end;
+    // 清单不像样（没有 OpenDots.exe、app\server.mjs）就一个都不删
+    if (Keep.IndexOf('OPENDOTS.EXE') < 0) or (Keep.IndexOf('APP\SERVER.MJS') < 0) then
+      Log('文件清单不完整（' + IntToStr(Keep.Count) + ' 行），不删上一版留下的文件')
+    else begin
+      Deleted := 0;
+      Failed := 0;
+      PruneRoot(App, 'app\', Keep, Deleted, Failed);
+      PruneRoot(App, 'licenses\', Keep, Deleted, Failed);
+      PruneRoot(App, 'source\', Keep, Deleted, Failed);
+      PruneRoot(App, 'node\node_modules\', Keep, Deleted, Failed);
+      Log('上一版留下、这一版没有的文件：删了 ' + IntToStr(Deleted) + ' 个，删不掉 ' + IntToStr(Failed) + ' 个（清单 ' + IntToStr(Keep.Count) + ' 行）');
+    end;
+  finally
+    Keep.Free;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then begin
+  if CurStep = ssInstall then
+    InstallStarted := True
+  else if CurStep = ssPostInstall then begin
     InstallDone := True;
     if IsFirstInstall then
       WriteFirstRunJson
     else
       Log('升级：不写 first-run.json，不改你的自启设置');
+    if TargetKind >= dkInstaller then PruneOldFiles(ExpandConstant('{app}'));
     OtherTrayStillRunning;
   end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and OtherTrayStillRunning then begin
+  if CurPageID = wpSelectTasks then
+    ShowAutostartNote(IsFirstInstall)
+  else if (CurPageID = wpFinished) and OtherTrayStillRunning then begin
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
       '另一份 OpenDots 还在运行，这一份要等你退出它以后再启动：在任务栏右下角那份 OpenDots 的托盘菜单里点“退出”，再从开始菜单打开 OpenDots。';
     WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
@@ -452,13 +733,18 @@ procedure DeinitializeSetup;
 var
   Node: String;
 begin
-  // 改了名但没装完（取消、出错）：新的 node.exe 没写进去的话，把旧的改回来，旧版还能用
+  // 改了名但没装完（取消、出错）：新的 node.exe 没写进去的话，把旧的改回来
   if (RenamedNode <> '') and not InstallDone then begin
     Node := ExpandConstant('{app}\node\node.exe');
     if not FileExists(Node) then begin
       if RenameFile(RenamedNode, Node) then Log('没装完：node.exe 改回来了')
       else Log('没装完：node.exe 改不回来，旧的在 ' + RenamedNode);
     end;
+  end;
+  // 拷文件拷到一半失败：Inno 回滚只删这次新建的文件，被覆盖的旧文件回不来，旧版不一定还能用
+  if InstallStarted and not InstallDone and (TargetKind >= dkInstaller) then begin
+    Log('这次没装完，OpenDots 现在可能不完整，请重新运行安装程序');
+    if not WizardSilent then MsgBox('这次没装完，OpenDots 现在可能不完整，请重新运行安装程序。', mbError, MB_OK);
   end;
 end;
 
@@ -511,28 +797,58 @@ begin
     Exit;
   end;
   if RegDeleteValue(HKCU, RunKey, RunValueName) then Log('删了 HKCU\' + RunKey + ' 的 OpenDots（' + V + '）')
-  else Log('删不了 HKCU\' + RunKey + ' 的 OpenDots');
+  else Log('删不了 HKCU\' + RunKey + ' 的 OpenDots（' + V + '）');
+  // 不变量 8：Run 还在时不删 StartupApproved，不然你在任务管理器里关掉的那一项会变回开着
+  if RegValueExists(HKCU, RunKey, RunValueName) then begin
+    AutostartLeft := V;
+    Log('Run 的 OpenDots 还在：StartupApproved\Run 的同名值不动，最后一页告诉你');
+    Exit;
+  end;
   if RegValueExists(HKCU, ApprovedKey, RunValueName) then begin
     if RegDeleteValue(HKCU, ApprovedKey, RunValueName) then Log('删了 HKCU\' + ApprovedKey + ' 的 OpenDots')
     else Log('删不了 HKCU\' + ApprovedKey + ' 的 OpenDots');
   end;
 end;
 
-// 卸载后 {app} 里还剩的文件（unins000.* 由卸载程序最后自己删，不算）
-procedure CollectLeftovers(const Dir: String; const Top: Boolean; var List: String; var Count: Integer);
+// 卸载完安装目录里还剩的：只查我们知道可能留下的几样（OpenDots.exe、odjob.exe、first-run.json、node\node.exe、
+// node\node.exe.old-*），不递归，跳过 reparse point。别的东西不列、不叫你删，只记下 Foreign
+procedure CollectLeftovers(const App: String; var List: String; var Count: Integer; var Foreign: Boolean);
 var
   FR: TFindRec;
+  U: String;
+  NodeDir: Boolean;
 begin
-  if FindFirst(AddBackslash(Dir) + '*', FR) then begin
+  NodeDir := False;
+  if FindFirst(AddBackslash(App) + '*', FR) then begin
     try
       repeat
         if (FR.Name <> '.') and (FR.Name <> '..') then begin
-          if (FR.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-            CollectLeftovers(AddBackslash(Dir) + FR.Name, False, List, Count)
-          else if not (Top and (Lowercase(Copy(FR.Name, 1, 5)) = 'unins')) then begin
+          U := Uppercase(FR.Name);
+          if (FR.Attributes and FAReparse) <> 0 then
+            Foreign := True
+          else if (FR.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
+            if U = 'NODE' then NodeDir := True else Foreign := True;
+          end else if (U = 'OPENDOTS.EXE') or (U = 'ODJOB.EXE') or (U = 'FIRST-RUN.JSON') then begin
             Count := Count + 1;
-            if Count <= 20 then List := List + '  ' + AddBackslash(Dir) + FR.Name + #13#10;
-          end;
+            if Count <= 20 then List := List + '  ' + AddBackslash(App) + FR.Name + #13#10;
+          end else if Copy(U, 1, 5) <> 'UNINS' then
+            // unins000.exe、unins000.dat 由卸载程序最后自己删
+            Foreign := True;
+        end;
+      until not FindNext(FR);
+    finally
+      FindClose(FR);
+    end;
+  end;
+  if NodeDir and FindFirst(AddBackslash(App) + 'node\*', FR) then begin
+    try
+      repeat
+        if (FR.Name <> '.') and (FR.Name <> '..') then begin
+          if ((FR.Attributes and (FAReparse or FILE_ATTRIBUTE_DIRECTORY)) = 0) and IsResidueFile('node\' + FR.Name) then begin
+            Count := Count + 1;
+            if Count <= 20 then List := List + '  ' + AddBackslash(App) + 'node\' + FR.Name + #13#10;
+          end else
+            Foreign := True;
         end;
       until not FindNext(FR);
     finally
@@ -541,11 +857,23 @@ begin
   end;
 end;
 
+// data-dir.json 的 dataDir（搬过的数据目录的实际位置），读不出来返回 False
+function ReadDataDir(const PointerFile: String; var Dir: String): Boolean;
+var
+  Raw: AnsiString;
+begin
+  Result := False;
+  Dir := '';
+  if LoadStringFromFile(PointerFile, Raw) then
+    Result := JsonStringField(Utf8Decode(Raw), 'dataDir', Dir) and (Dir <> '');
+end;
+
 // 7.4 第 4 点：最后一页。只显示，什么都不删
 procedure ShowUninstallSummary(const App: String);
 var
-  Home, Config, DataEnv, Text, Left: String;
+  Home, Config, PointerFile, Moved, DataEnv, Text, Left: String;
   Count: Integer;
+  Foreign: Boolean;
 begin
   Home := GetEnv('USERPROFILE');
   if Home = '' then Home := ExpandConstant('{%USERPROFILE}');
@@ -554,8 +882,13 @@ begin
   Config := AddBackslash(Config) + 'OpenDots';
   Text := 'OpenDots 的程序已经卸载，下面这些留着没删：' + #13#10#13#10 +
     '数据目录（事件、记忆、worktree、Claude SDK、编译缓存）：' + #13#10 + '  ' + AddBackslash(Home) + '.opendots' + #13#10;
-  if FileExists(AddBackslash(Config) + 'data-dir.json') then
-    Text := Text + '  数据目录搬过：实际位置写在 ' + AddBackslash(Config) + 'data-dir.json 的 dataDir 里' + #13#10;
+  PointerFile := AddBackslash(Config) + 'data-dir.json';
+  if FileExists(PointerFile) then begin
+    if ReadDataDir(PointerFile, Moved) then
+      Text := Text + '  实际的数据目录：' + Moved + #13#10
+    else
+      Text := Text + '  数据目录搬过：实际位置写在 ' + PointerFile + ' 的 dataDir 里（读不出来）。删配置目录之前先记下 data-dir.json 里的 dataDir' + #13#10;
+  end;
   DataEnv := GetEnv('OPENDOTS_DATA_DIR');
   if DataEnv <> '' then
     Text := Text + '  环境变量 OPENDOTS_DATA_DIR 指定了数据目录：' + DataEnv + #13#10;
@@ -566,13 +899,19 @@ begin
     '  codex mcp remove opendots' + #13#10;
   Left := '';
   Count := 0;
-  if DirExists(App) then CollectLeftovers(App, True, Left, Count);
+  Foreign := False;
+  if DirExists(App) then CollectLeftovers(App, Left, Count, Foreign);
   if Count > 0 then begin
     Text := Text + #13#10 + '安装目录里这些文件没删掉';
     if UninstallLeftBridges then Text := Text + '（MCP 桥还开着）';
-    Text := Text + '，关掉终端里的 Claude Code、Codex 以后手动删：' + #13#10 + Left;
-    if Count > 20 then Text := Text + '  ……一共 ' + IntToStr(Count) + ' 个，都在 ' + App + #13#10;
+    Text := Text + '，关掉还在用它们的程序（终端里的 Claude Code、Codex，或者还在运行的 OpenDots）以后手动删：' + #13#10 + Left;
+    if Count > 20 then Text := Text + '  ……一共 ' + IntToStr(Count) + ' 个' + #13#10;
   end;
+  if Foreign then
+    Text := Text + #13#10 + '安装目录 ' + App + ' 里还有不是 OpenDots 装的文件，没有动。' + #13#10;
+  if AutostartLeft <> '' then
+    Text := Text + #13#10 + '登录时启动的 OpenDots 删不掉（HKCU\' + RunKey + ' 的 OpenDots：' + AutostartLeft + '）。' +
+      '请在任务管理器的“启动应用”里关掉它，或者用注册表编辑器删掉这个值。' + #13#10;
   Log(Text);
   if not UninstallSilent then MsgBox(Text, mbInformation, MB_OK);
 end;

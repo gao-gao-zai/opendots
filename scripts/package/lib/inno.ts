@@ -13,7 +13,11 @@
 //   OdArch     x64
 //   OdIcon     托盘的图标 OpenDots.ico（Windows 路径，给 SetupIconFile）：D 块的 build.sh 用 tools/ResGen.cs 画的，和 exe 里嵌的是同一份。
 //              它不在 OdStage 里（2.1 的目录里没有它）；编不出托盘时不传，.iss 里用 #ifdef OdIcon。
+//   OdManifest OdStage 的文件清单（writeInstallManifest 写的，不在 OdStage 里）。安装程序带上它（dontcopy），升级装完以后
+//              照它删掉 app\、licenses\、source\、node\node_modules\ 里上一版留下、这一版没有的文件（不在拷文件之前整目录删）。
 // 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup-win-x64.exe（3.2 第 8 步），.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
+import { readdir, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { runInToolchain, run, type RunResult } from "./exec.ts";
 
 export interface IsccOptions {
@@ -25,6 +29,28 @@ export interface IsccOptions {
   commit: string;
   /** 托盘的 OpenDots.ico；没有时不传 OdIcon。 */
   icon?: string | null;
+  /** writeInstallManifest 写的文件清单。 */
+  manifest: string;
+}
+
+/**
+ * 安装版的文件清单（OdManifest）：stage 下每个文件、每个目录相对 stage 的路径，分隔符是 \，目录以 \ 结尾，
+ * 一行一个，排好序，UTF-8 不带 BOM。opendots.iss 不分大小写比。
+ */
+export function installManifestText(paths: { rel: string; dir: boolean }[]): string {
+  const lines = paths.map((p) => p.rel.replaceAll("/", "\\") + (p.dir ? "\\" : ""));
+  lines.sort();
+  return lines.map((l) => `${l}\n`).join("");
+}
+
+/** 写 stage 的文件清单到 out（out 不能在 stage 里，不然它自己也被装进去），返回行数。 */
+export async function writeInstallManifest(stage: string, out: string): Promise<number> {
+  const rel = relative(stage, out);
+  if (!rel.startsWith("..")) throw new Error(`文件清单不能写在 stage 里：${out}`);
+  const entries = await readdir(stage, { recursive: true, withFileTypes: true });
+  const paths = entries.map((e) => ({ rel: relative(stage, join(e.parentPath, e.name)), dir: e.isDirectory() }));
+  await writeFile(out, installManifestText(paths), "utf8");
+  return paths.length;
 }
 
 /** wine 里看本机路径：Z: 盘就是 /。 */
@@ -41,6 +67,7 @@ export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[]
     `/DOdStage=${toWin(o.stage)}`,
     "/DOdArch=x64",
     ...(o.icon ? [`/DOdIcon=${toWin(o.icon)}`] : []),
+    `/DOdManifest=${toWin(o.manifest)}`,
     `/O${toWin(o.outDir)}`,
     `/F${o.baseName}`,
     toWin(o.iss),

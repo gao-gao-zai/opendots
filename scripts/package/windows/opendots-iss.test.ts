@@ -3,7 +3,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isccArgs, wineWinPath } from "../lib/inno.ts";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installManifestText, isccArgs, wineWinPath, writeInstallManifest } from "../lib/inno.ts";
 import { APP_PLACEHOLDER, embeddedScanScript, extractRunExe, psQuote, scanParams, scanScriptFor } from "./scan-script.ts";
 import { cases } from "./tests/selftest-cases.ts";
 
@@ -29,6 +32,15 @@ function section(name: string): string[] {
 }
 const setup = section("Setup");
 const code = ISS.slice(ISS.indexOf("[Code]")) + HELPERS;
+
+/** [Code] 里一个 function / procedure 的全文（到下一个顶格的 function / procedure 为止）。 */
+function fn(name: string): string {
+  const m = new RegExp(`^(function|procedure) ${name}\\b`, "m").exec(code);
+  if (!m) throw new Error(`[Code] 里没有 ${name}`);
+  const rest = code.slice(m.index + 1);
+  const next = /^(function|procedure) /m.exec(rest);
+  return code.slice(m.index, next ? m.index + 1 + next.index : undefined);
+}
 
 describe("opendots.iss 的 [Setup]", () => {
   it("带 BOM 的 UTF-8（Inno 认 BOM 才按 UTF-8 读中文）", () => {
@@ -61,9 +73,11 @@ describe("opendots.iss 的 [Setup]", () => {
     expect(ISS).toMatch(/#ifdef OdIcon\r?\nSetupIconFile=\{#OdIcon\}\r?\n#endif/);
   });
 
-  it("缺 OdVersion、OdStage 或者 OdStage 里没有 OpenDots.exe 时编不过", () => {
+  it("缺 OdVersion、OdStage、OdManifest 或者 OdStage 里没有 OpenDots.exe 时编不过", () => {
     expect(ISS).toMatch(/#ifndef OdVersion\s+#error/);
     expect(ISS).toMatch(/#ifndef OdStage\s+#error/);
+    expect(ISS).toMatch(/#ifndef OdManifest\s+#error/);
+    expect(ISS).toMatch(/#if !FileExists\(OdManifest\)\s+#error/);
     expect(ISS).toMatch(/#if !FileExists\(AddBackslash\(OdStage\) \+ "OpenDots\.exe"\)\s+#error/);
   });
 });
@@ -76,7 +90,7 @@ describe("opendots.iss 的安装部分", () => {
     expect(run[0]).toMatch(/Flags: postinstall nowait;/);
     expect(run[0]).not.toMatch(/skipifsilent/);
     expect(run[0]).toMatch(/Check: ShouldLaunchTray$/);
-    expect(code).toMatch(/if PrevInstallFound then Result := '--after-upgrade' else Result := '--after-install';/);
+    expect(code).toMatch(/if IsUpgrade then Result := '--after-upgrade' else Result := '--after-install';/);
   });
 
   it("自启的勾选框只在第一次安装时出现，默认勾上；装的时候只写 first-run.json（6.4）", () => {
@@ -100,21 +114,75 @@ describe("opendots.iss 的安装部分", () => {
     expect(code).toContain("TrayMutex = 'Local\\OpenDots.Tray';");
     expect(code).toContain("Exec(Exe, '--quit --wait 60',");
     expect(code).toContain("另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？");
-    expect(code).toMatch(/SuppressibleMsgBox\('另一份 OpenDots 正在运行。[^']*',\s+mbConfirmation, MB_YESNO, IDNO\) = IDYES/);
+    // 静默安装（不管带没带 /SUPPRESSMSGBOXES）不弹框，当作"否"
+    const ask = fn("AskQuitOtherTray");
+    expect(ask).toMatch(/if WizardSilent then\s+Log\('静默安装：当作“否”/);
+    expect(ask).toMatch(/else if MsgBox\('另一份 OpenDots 正在运行。[^']*', mbConfirmation, MB_YESNO\) = IDYES then/);
+    expect(code).not.toMatch(/SuppressibleMsgBox\(/);
     expect(code).toMatch(/ExtractTemporaryFile\('OpenDots\.exe'\);\s+QuitTray\(ExpandConstant\('\{tmp\}\\OpenDots\.exe'\)\);/);
     // 托盘认得这几个参数
     const args = readFileSync(here("../../../native/windows/tray/src/TrayArgs.cs"), "utf8");
     for (const a of ["--after-install", "--after-upgrade", "--quit", "--wait"]) expect(args).toContain(`"${a}"`);
   });
 
-  it("[InstallDelete] 只删 {app} 里的程序文件，只在 {app} 是一份 OpenDots 时删", () => {
-    for (const l of section("InstallDelete")) {
-      if (l.includes("{autodesktop}")) {
-        expect(l).toBe('Type: files; Name: "{autodesktop}\\OpenDots.lnk"; Tasks: not desktopicon');
-        continue;
-      }
-      expect(l).toMatch(/^Type: filesandordirs; Name: "\{app\}\\(app|licenses|source|node\\node_modules)"; Check: IsExistingInstall$/);
+  it("[InstallDelete] 不在拷文件之前删程序目录；桌面图标只在升级、上次选过时删", () => {
+    expect(section("InstallDelete")).toEqual(['Type: files; Name: "{autodesktop}\\OpenDots.lnk"; Tasks: not desktopicon; Check: PrevHadDesktopIcon']);
+    expect(fn("PrevHadDesktopIcon")).toContain("Result := IsUpgrade and HasTask(PrevTasks, 'desktopicon');");
+    expect(ISS).not.toMatch(/filesandordirs/);
+  });
+
+  it("升级只有一个判断：卸载项的 App Path 就是安装目录，OpenDots.exe 也在（7.1）", () => {
+    expect(fn("IsUpgrade")).toContain("Result := PrevValid and SamePath(PrevAppPath, WizardDirValue);");
+    expect(fn("IsFirstInstall")).toContain("Result := not IsUpgrade;");
+    expect(fn("InitializeSetup")).toMatch(/RegQueryStringValue\(HKCU, UninstallKey, 'Inno Setup: App Path', PrevAppPath\)/);
+    expect(fn("InitializeSetup")).toContain("PrevValid := FileExists(AddBackslash(PrevAppPath) + 'OpenDots.exe');");
+    // 旧的几种判断都不要了
+    expect(code).not.toMatch(/PrevInstallFound|IsExistingInstall|IsOpenDotsDir/);
+  });
+
+  it("安装目录只能是空目录或 OpenDots 的目录（DecideTarget）", () => {
+    const d = fn("DecideTarget");
+    const order = [
+      "if PrevValid and not SamePath(PrevAppPath, Dir) then",
+      "'OpenDots 已经装在 ' + PrevAppPath + '。要换位置，先在 设置→应用 里卸载那一份。'",
+      "TargetKind := dkUpgrade",
+      "if not DirExists(Dir) then",
+      "if (Channel = 'installer') and (FileExists(AddBackslash(Dir) + 'OpenDots.exe') or SamePath(PrevAppPath, Dir)) then",
+      "else if Channel = 'zip' then",
+      "'安装版请装到别的目录。'",
+      "SurveyDir(Dir, '', Others, Residue);",
+      "'OpenDots 要装进空目录或原来装 OpenDots 的目录，请换一个（比如在后面加上 \\OpenDots）。'",
+      "TargetKind := dkResidue",
+    ];
+    let at = 0;
+    for (const s of order) {
+      const i = d.indexOf(s, at);
+      expect(i, s).toBeGreaterThanOrEqual(0);
+      at = i;
     }
+    // app\server.mjs 不算数；残留只认 node\node.exe、node\node.exe.old-*
+    expect(code).not.toMatch(/server\.mjs'\)/);
+    expect(fn("IsResidueFile")).toContain("(U = 'NODE\\NODE.EXE') or ((Copy(U, 1, 18) = 'NODE\\NODE.EXE.OLD-')");
+    // 有界面时在目录页拦下来，静默安装到 PrepareToInstall 以同样的原因失败
+    expect(fn("NextButtonClick")).toMatch(/if CurPageID = wpSelectDir then begin\s+Reason := DecideTarget\(WizardDirValue\);[^]*if \(Reason <> ''\) and not WizardSilent then begin\s+MsgBox\(Reason, mbError, MB_OK\);\s+Result := False;/);
+    expect(fn("PrepareToInstall")).toMatch(/Result := DecideTarget\(App\);\s+if Result <> '' then Exit;/);
+    // 只在 OpenDots 的目录里列进程、给 node.exe 改名
+    expect(fn("PrepareToInstall")).toMatch(/if TargetKind >= dkResidue then\s+Result := ClearInstallDir\(App\)/);
+    expect(setup).toContain("DirExistsWarning=no");
+  });
+
+  it("装完照文件清单删上一版留下的旧文件，只在四个目录里删，不进 reparse point", () => {
+    expect(section("Files")).toContain('Source: "{#OdManifest}"; DestDir: "{tmp}"; DestName: "install-manifest.txt"; Flags: dontcopy');
+    const p = fn("PruneOldFiles");
+    expect(p.match(/PruneRoot\(App, '[^']*'/g)).toEqual(["PruneRoot(App, 'app\\'", "PruneRoot(App, 'licenses\\'", "PruneRoot(App, 'source\\'", "PruneRoot(App, 'node\\node_modules\\'"]);
+    expect(p).toContain("if (Keep.IndexOf('OPENDOTS.EXE') < 0) or (Keep.IndexOf('APP\\SERVER.MJS') < 0) then");
+    expect(fn("PruneDir")).toMatch(/if \(FR\.Attributes and FAReparse\) <> 0 then\s+Log\('跳过 reparse point/);
+    expect(fn("PruneRoot")).toContain("((FR.Attributes and FAReparse) = 0)");
+    expect(code).toContain("FAReparse = $400;");
+    expect(fn("CurStepChanged")).toContain("if TargetKind >= dkInstaller then PruneOldFiles(ExpandConstant('{app}'));");
+    // 拷到一半失败：说实话
+    expect(fn("DeinitializeSetup")).toMatch(/if InstallStarted and not InstallDone and \(TargetKind >= dkInstaller\) then begin[^]*if not WizardSilent then MsgBox\('这次没装完，OpenDots 现在可能不完整，请重新运行安装程序。'/);
+    expect(code).not.toContain("旧版还能用");
   });
 });
 
@@ -129,8 +197,11 @@ describe("opendots.iss 的卸载部分（7.4、不变量 9）", () => {
     for (const name of ["InstallDelete", "UninstallDelete", "Files", "Dirs"]) {
       for (const l of section(name)) expect(l).not.toMatch(/\.opendots|userappdata|%APPDATA|\{%USERPROFILE|\{userprofile/i);
     }
-    // [Code] 里不删文件、不删目录：只改名 node.exe
-    expect(code).not.toMatch(/\b(DelTree|DeleteFile|RemoveDir)\s*\(/);
+    // [Code] 里只有 PruneDir 删文件、删目录（照清单，只在 {app} 的四个目录里）；别处只改名 node.exe
+    const prune = fn("PruneDir");
+    expect(prune.match(/\bDeleteFile\(/g)).toHaveLength(1);
+    expect(prune.match(/\bRemoveDir\(/g)).toHaveLength(1);
+    expect(code.replace(prune, "")).not.toMatch(/\b(DelTree|DeleteFile|RemoveDir)\s*\(/);
     expect(code.match(/\bRenameFile\(/g)).toHaveLength(2);
     expect(code).not.toMatch(/^\[UninstallRun\]/m);
   });
@@ -142,6 +213,26 @@ describe("opendots.iss 的卸载部分（7.4、不变量 9）", () => {
     const deletes = code.match(/RegDeleteValue\([^)]*\)/g) ?? [];
     expect(deletes.sort()).toEqual(["RegDeleteValue(HKCU, ApprovedKey, RunValueName)", "RegDeleteValue(HKCU, RunKey, RunValueName)"]);
     expect(code).toMatch(/if \(P = ''\) or \(AnsiUppercase\(P\) <> AnsiUppercase\(Mine\)\) then begin\s+Log\('Run 的 OpenDots 值指向别处/);
+    // 不变量 8：Run 的值还在（删不掉）时不删 StartupApproved
+    const d = fn("DeleteAutostartIfOurs");
+    const guard = d.indexOf("if RegValueExists(HKCU, RunKey, RunValueName) then begin");
+    expect(guard).toBeGreaterThan(d.indexOf("RegDeleteValue(HKCU, RunKey, RunValueName)"));
+    expect(guard).toBeLessThan(d.indexOf("RegDeleteValue(HKCU, ApprovedKey, RunValueName)"));
+    expect(d).toMatch(/AutostartLeft := V;[^]*Exit;/);
+  });
+
+  it("最后一页只查几样自己的文件，不递归，别的文件不叫你删", () => {
+    const c = fn("CollectLeftovers");
+    expect(c.match(/CollectLeftovers\(/g)).toHaveLength(1);
+    expect(c).toContain("(U = 'OPENDOTS.EXE') or (U = 'ODJOB.EXE') or (U = 'FIRST-RUN.JSON')");
+    expect(c).toContain("IsResidueFile('node\\' + FR.Name)");
+    expect(c).toContain("FAReparse");
+    const s = fn("ShowUninstallSummary");
+    expect(s).toContain("'安装目录 ' + App + ' 里还有不是 OpenDots 装的文件，没有动。'");
+    expect(s).toContain("'  实际的数据目录：' + Moved");
+    expect(s).toContain("删配置目录之前先记下 data-dir.json 里的 dataDir");
+    expect(s).toContain("if UninstallLeftBridges then Text := Text + '（MCP 桥还开着）';");
+    expect(fn("ReadDataDir")).toContain("JsonStringField(Utf8Decode(Raw), 'dataDir', Dir)");
   });
 
   it("最后一页写明两个目录和两条命令", () => {
@@ -236,18 +327,44 @@ describe("scan-script.ts（和 helpers.iss 同一算法）", () => {
 });
 
 describe("lib/inno.ts 的 ISCC 参数（和 .iss 的约定）", () => {
-  it("OdVersion、OdCommit、OdStage、OdArch、可选的 OdIcon，/O、/F，最后是 .iss", () => {
-    const o = { iss: "/r/scripts/package/windows/opendots.iss", outDir: "/r/release/0.1.0", baseName: "OpenDots-0.1.0-setup-win-x64", stage: "/r/s", version: "0.1.0", commit: "abc" };
+  it("OdVersion、OdCommit、OdStage、OdArch、可选的 OdIcon、OdManifest，/O、/F，最后是 .iss", () => {
+    const o = { iss: "/r/scripts/package/windows/opendots.iss", outDir: "/r/release/0.1.0", baseName: "OpenDots-0.1.0-setup-win-x64", stage: "/r/s", version: "0.1.0", commit: "abc", manifest: "/r/m.txt" };
     expect(isccArgs({ ...o, icon: "/r/i.ico" }, wineWinPath)).toEqual([
       "/DOdVersion=0.1.0",
       "/DOdCommit=abc",
       "/DOdStage=Z:\\r\\s",
       "/DOdArch=x64",
       "/DOdIcon=Z:\\r\\i.ico",
+      "/DOdManifest=Z:\\r\\m.txt",
       "/OZ:\\r\\release\\0.1.0",
       "/FOpenDots-0.1.0-setup-win-x64",
       "Z:\\r\\scripts\\package\\windows\\opendots.iss",
     ]);
     expect(isccArgs({ ...o, icon: null }, wineWinPath)).not.toContainEqual(expect.stringMatching(/OdIcon/));
+  });
+});
+
+describe("lib/inno.ts 的文件清单（OdManifest）", () => {
+  it("分隔符是 \\，目录以 \\ 结尾，排好序，一行一个", () => {
+    expect(installManifestText([{ rel: "app/server.mjs", dir: false }, { rel: "app", dir: true }, { rel: "OpenDots.exe", dir: false }, { rel: "node/node_modules/a b/中.js", dir: false }])).toBe(
+      "OpenDots.exe\napp\\\napp\\server.mjs\nnode\\node_modules\\a b\\中.js\n",
+    );
+  });
+
+  it("照 stage 写清单；不能写在 stage 里", async () => {
+    const root = await mkdtemp(join(tmpdir(), "od-manifest-"));
+    try {
+      const stage = join(root, "stage");
+      await mkdir(join(stage, "app", "sub"), { recursive: true });
+      await writeFile(join(stage, "OpenDots.exe"), "x");
+      await writeFile(join(stage, "app", "server.mjs"), "x");
+      await writeFile(join(stage, "app", "sub", "y.js"), "x");
+      const out = join(root, "install-manifest.txt");
+      expect(await writeInstallManifest(stage, out)).toBe(5);
+      expect(await readFile(out, "utf8")).toBe("OpenDots.exe\napp\\\napp\\server.mjs\napp\\sub\\\napp\\sub\\y.js\n");
+      await expect(writeInstallManifest(stage, join(stage, "m.txt"))).rejects.toThrow(/不能写在 stage 里/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
