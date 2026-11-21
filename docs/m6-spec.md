@@ -275,6 +275,10 @@ OpenDots\
   `startupFailure()` 改成返回 `{code, message}`。端口被占加进白名单以后，终端里也改成只打印原因、不打调用栈，退出码照旧 1，这是不变量 12 唯一的例外。
 - 不带这个参数时（开发、Linux 压缩包、你在终端里跑）行为完全不变。
 - **启动期间要关（v0.8 补）：** 启动期间来的关闭请求（`shutdown`、stdin 结束、SIGHUP）会打断启动，不等第 6 步做完。第 1～4 步（开库、迁移、起 HTTP）不打断，做完再看有没有要关；第 6 步在下一个检查点停下。每一轮建服务之前也看一眼。打断以后不发 `state {phase: "open"}`，也不再起新的检测子进程。
+  - C1 实现时定的几点：
+    - 被打断时不写"OpenDots 已启动"，不打印地址，也不给配对链接；只记一条"启动途中要关闭"，`state` 报 `stopping`。
+    - 关闭请求要是在建服务之前就到了，服务根本不建，托盘看到的是 `hello` 之后直接 `bye`，中间没有 `state`。托盘任何时候收到 `bye` 都照常处理。
+    - 打断时第 6 步刚好也失败了，按正常关闭处理，不报 `fatal`。
 
 **信号、注销和关机：**
 
@@ -679,7 +683,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - `THIRD_PARTY_NOTICES.txt`：构建脚本生成。来源：
   - 打进 `server.mjs`、`info-worker.mjs`、`opendots-mcp.mjs` 的包（F1 实测 83 个"包名@版本"，77 个包名）：按打包器的模块清单找到每个包的目录，取 LICENSE、NOTICE 原文。许可证分布：MIT 50、BSD-2 13、Apache-2.0 12（都没有 NOTICE）、ISC 4、BSD-3 2、Unlicense 1、MIT AND Zlib 1。
   - npm 包里没带 LICENSE 文件的 8 个（pi-agent-core、pi-ai、pi-schema、pi-telemetry 1.5.2，clean-git-ref 2.0.1，data-uri-to-buffer 4.0.1，diff3 0.0.3，standardwebhooks 1.1.1）：从源码仓库取原文，放进 `scripts/package/licenses/<包名>@<版本>.txt` 提交进仓库。打进去的包缺许可证原文，构建失败。
-  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步，JSON）。vite 只收 license、licence、copying 开头的文件，找不到时那一项没有原文。这时也去 `scripts/package/licenses/` 找补的原文，找不到就构建失败（v0.8 补）。
+  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步，JSON）。vite 只收 license、licence、copying 开头的文件，找不到时那一项没有原文。这时也去 `scripts/package/licenses/` 找补的原文，找不到就构建失败（v0.8 补）。网页依赖的 NOTICE vite 也不收：现在 6 个网页依赖都是 MIT，包里都没有 NOTICE；以后加 Apache-2.0 的网页依赖时要另外补上。
   - "自带许可证"要求至少有一个 license、licence 或 copying 开头的文件；NOTICE、THIRD_PARTY_NOTICES 只算附带。只有 NOTICE 的包算缺原文，照上一条去找补的（v0.8 补）。
   - 现有的 `THIRD_PARTY_NOTICES.md`（pi-coding-agent 1.5.2）照抄的代码声明。
   - **Inno Setup（只在 Windows 安装版里）：** 安装程序的外壳和留在安装目录里的 `unins000.exe` 都是 Inno 的二进制，随产品分发，按下面"进产物的都列"的规则要列，放 Inno 的版权行和许可全文（[license.txt](https://jrsoftware.org/files/is/license.txt)）。它的许可本身只要求二进制里原有的版权声明不删（第 2 条），致谢"感谢但不强制"（第 3 条）。压缩包版没有 Inno 的东西，不列。
