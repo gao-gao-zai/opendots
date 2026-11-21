@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 复制和核对（m5-spec 10.4）。
 // 复制：自己写遍历（不用 fs.cp：它会把相对符号链接改成指向源目录的绝对链接，verbatimSymlinks 又不改指向旧目录的绝对链接）。
-// 跳过实例锁、数据库文件、MOVED-TO.json 和 logs/：实例锁文件和数据库文件一次都不用 fs 打开（POSIX 上本进程关掉这个文件的
+// 跳过实例锁、数据库文件、MOVED-TO.json、logs/ 和 npm-cache/：实例锁文件和数据库文件一次都不用 fs 打开（POSIX 上本进程关掉这个文件的
 // 任何一个描述符，就会丢掉实例锁和 SQLite 的锁），lstat、readdir 可以。数据库用 node:sqlite 的 backup() 从开着的连接复制。
+// npm-cache/ 根本不复制（审查 R5，NOT_COPIED_TOP）。
 // 核对全部通过才切换：路径集合、类型、大小和复制时记下的快照一样，源也没变；每个文件的 sha256；目标库 integrity_check 和事件数；
 // 每个 worktree 跑一次 git status；目标根目录写一个探测文件。
 import { createHash } from "node:crypto";
@@ -13,8 +14,35 @@ import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { MOVED_TO_FILE, pathFor, RELOCATING_FILE } from "./location.ts";
 
-/** 顶层跳过的名字：实例锁（连同 SQLite 给它建的 -journal 这类）、数据库、旧目录的标记、日志（第 8 步另外复制）。 */
-export const SKIP_TOP: ReadonlySet<string> = new Set(["instance.lock", "instance.lock-journal", "instance.lock-wal", "instance.lock-shm", "instance.json", "opendots.db", "opendots.db-wal", "opendots.db-shm", "opendots.db-journal", MOVED_TO_FILE, RELOCATING_FILE, "logs"]);
+/**
+ * 数据目录顶层不复制的（审查 R5）：npm 的缓存（effects/runtimes.ts 的 npmCacheDir，m6-spec 4.6）能重新下载，可能很大。
+ * 复制不碰它，进度的总字节数、空间检查（check.ts）不算它，核对第 1 步按跳过的去掉，复制结果的 skipped 里列出来（值是原因）。
+ * 新位置上没有它：下次装包时 npm 自己建（--cache 指的目录不在时 npm 会建，连上级目录）。旧目录里的原样留着，删旧目录（10.7）时一起删。
+ * 只认数据目录顶层这一个名字，别处叫 npm-cache 的目录（比如 worktree 里的）照常复制。
+ */
+export const NOT_COPIED_TOP: ReadonlyMap<string, string> = new Map([["npm-cache", "npm 的缓存，能重新下载，不复制"]]);
+
+/** 顶层跳过的名字：实例锁（连同 SQLite 给它建的 -journal 这类）、数据库、旧目录的标记、日志（第 8 步另外复制）、不复制的（NOT_COPIED_TOP）。 */
+export const SKIP_TOP: ReadonlySet<string> = new Set([
+  "instance.lock",
+  "instance.lock-journal",
+  "instance.lock-wal",
+  "instance.lock-shm",
+  "instance.json",
+  "opendots.db",
+  "opendots.db-wal",
+  "opendots.db-shm",
+  "opendots.db-journal",
+  MOVED_TO_FILE,
+  RELOCATING_FILE,
+  "logs",
+  ...NOT_COPIED_TOP.keys(),
+]);
+
+/** measureDataDir 量出的各部分里不复制的（NOT_COPIED_TOP）一共多少字节：空间检查从总数里减掉。 */
+export function notCopiedBytes(parts: readonly { name: string; bytes: number }[]): number {
+  return parts.filter((p) => NOT_COPIED_TOP.has(p.name)).reduce((n, p) => n + p.bytes, 0);
+}
 export const DB_FILE = "opendots.db";
 
 /**
@@ -43,7 +71,7 @@ export interface CopyEntry {
 
 export interface CopyResult {
   entries: CopyEntry[];
-  /** 跳过的套接字、管道这类。 */
+  /** 跳过的：套接字、管道这类，还有顶层不复制的（NOT_COPIED_TOP，比如 npm-cache）。 */
   skipped: { rel: string; reason: string }[];
   db: { maxSequence: number; count: number };
   /** backup() 出来的数据库文件的字节数。 */
@@ -201,7 +229,11 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
     names = names.sort();
     for (const name of names) {
       checkCancel();
-      if (rel === "" && SKIP_TOP.has(name)) continue;
+      if (rel === "") {
+        const notCopied = NOT_COPIED_TOP.get(name);
+        if (notCopied !== undefined) skipped.push({ rel: name, reason: notCopied });
+        if (SKIP_TOP.has(name)) continue;
+      }
       const childRel = rel === "" ? name : `${rel}/${name}`;
       const s = m.join(src, name);
       const d = m.join(dst, name);

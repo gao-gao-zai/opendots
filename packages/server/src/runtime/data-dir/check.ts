@@ -3,6 +3,7 @@
 // 文件系统的几样操作（statfs、可写检查）可以注入，Windows 的路径规则用 path.win32 测（10.9）。
 import { accessSync, constants, lstatSync, readdirSync, statfsSync, statSync } from "node:fs";
 import type { DenyReadEntry } from "../env.ts";
+import { notCopiedBytes } from "./copy.ts";
 import { canonicalPath, insideCanonical, pathFor, type DataDirSource } from "./location.ts";
 
 export interface CheckIssue {
@@ -179,7 +180,9 @@ export function checkTarget(input: CheckInput): CheckResult {
   const problem = (code: string, message: string) => problems.push({ code, message });
   const warn = (code: string, message: string) => warnings.push({ code, message });
   const sizes = input.sizes ?? measureDataDir(input.dataDir, platform);
-  const requiredBytes = requiredBytesFor(sizes.total);
+  // 不复制的（npm 的缓存，审查 R5）不要新位置的空间
+  const notCopied = notCopiedBytes(sizes.parts);
+  const requiredBytes = requiredBytesFor(sizes.total - notCopied);
   const target = input.target.trim();
   const done = (freeBytes: number | null): CheckResult => ({ target, ok: problems.length === 0, problems, warnings, requiredBytes, freeBytes, sizes });
 
@@ -274,7 +277,8 @@ export function checkTarget(input: CheckInput): CheckResult {
     }
   }
   if (freeBytes !== null && freeBytes < requiredBytes) {
-    problem("not_enough_space", `剩余空间不够：要 ${requiredBytes} 字节（数据目录 ${sizes.total} 字节 × 1.1 + 512 MiB），只剩 ${freeBytes} 字节。`);
+    const base = notCopied > 0 ? `数据目录 ${sizes.total} 字节，不算不复制的 npm 缓存 ${notCopied} 字节` : `数据目录 ${sizes.total} 字节`;
+    problem("not_enough_space", `剩余空间不够：要 ${requiredBytes} 字节（${base}，× 1.1 + 512 MiB），只剩 ${freeBytes} 字节。`);
   }
 
   const sync = syncFolderOf(target, input.env, platform);
