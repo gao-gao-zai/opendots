@@ -7,6 +7,7 @@
 // 给了 --probe 时，C、E、F、I 场景在弹窗出来以后用 FocusProbe（tests/FocusProbe.cs）在 wine 里读初始焦点在哪个按钮上（审查 S2）。
 // D2 加的：L 真的注册表（scratch 前缀里 query → enable → query → disable → reenable 出错 → repoint，再造一个被任务管理器关掉的值，
 // 换另一份 OpenDots 走 reenable → enable → disable；别的值、别的键当哨兵），M first-run.json 和 tray-hint-shown，N 气泡的截图，O 起服务前补上注册表里新加的 Path（L 的第三轮看本地不在的 targetExists）。
+// 后加的：P --quit --only-self（另一个目录拷出来的 exe 不让托盘退、退出码 3，同一个 exe 让它退），Q --after-cancel（不开浏览器、不弹气泡、不记标记）。
 // 注册表的准备、核对用 wine 自带的 reg.exe（只在这个 scratch 前缀里）；托盘自己只用 .NET 的注册表类。
 // 环境：WINEPREFIX、WINEARCH 由调用的人设好；DISPLAY 由这里按 --display 设。只结束自己起的进程（Xvfb、wine），最后 wineserver -k。
 // 只用 C# 5 语法。
@@ -75,6 +76,8 @@ static class SmokeWine {
       Scenario(only, "M-first-run", ScenarioFirstRun);
       Scenario(only, "N-气泡", ScenarioBalloon);
       Scenario(only, "O-PATH", ScenarioPathRefresh);
+      Scenario(only, "P-只退自己", ScenarioOnlySelf);
+      Scenario(only, "Q-after-cancel", ScenarioAfterCancel);
     } catch (Exception e) {
       bad++;
       Say("驱动出错：" + e);
@@ -223,6 +226,10 @@ static class SmokeWine {
 
   static int Quit(Install i, int waitSeconds, int timeoutMs) {
     return RunWine(new string[] { i.Exe, "--quit", "--wait", waitSeconds.ToString() }, timeoutMs);
+  }
+
+  static int QuitOnlySelf(string exe, int waitSeconds, int timeoutMs) {
+    return RunWine(new string[] { exe, "--quit", "--only-self", "--wait", waitSeconds.ToString() }, timeoutMs);
   }
 
   static int WaitTrayExit(Install i, int timeoutMs) {
@@ -707,5 +714,72 @@ static class SmokeWine {
     Say("  --quit 退出码 " + q + "，" + sw.ElapsedMilliseconds + " 毫秒");
     Check(q == 0, "--quit 退出码 0");
     Check(i.Gen() == 0, "没起服务");
+  }
+
+  // 审查 F-UNINST-3：--quit --only-self 只让这一份 exe 起的托盘退出。另一份是同一个 OpenDots.exe 拷到另一个目录（只跑 --quit，用不着 node、app）
+  static void ScenarioOnlySelf(string name) {
+    Install i = New(name, "hello; state open; serve");
+    string otherDir = Path.Combine(i.Root, "另一份 目录");
+    Directory.CreateDirectory(otherDir);
+    string other = Path.Combine(otherDir, "OpenDots.exe");
+    File.Copy(trayExe, other, true);
+    Stopwatch sw = Stopwatch.StartNew();
+    int q = QuitOnlySelf(other, 5, 60000);
+    Say("  没有托盘时 --quit --only-self 退出码 " + q + "，" + sw.ElapsedMilliseconds + " 毫秒");
+    Check(q == 0, "没有托盘时 --quit --only-self 是 0");
+    q = RunWine(new string[] { other, "--only-self" }, 60000);
+    Say("  单给 --only-self 退出码 " + q);
+    Check(q == 2, "单给 --only-self 是参数错，退出码 2");
+    Check(i.TrayLog().Contains("--quit 的参数不对：--only-self 只能和 --quit 一起用"), "tray.log 记了参数错");
+
+    Launch(i, "--autostart");
+    WaitFor(delegate { return i.Log().Contains("recv {\"t\":\"hello\""); }, 60000, "服务进入 serve");
+    // 另一份跑 --quit --only-self：不发 Quit，3，托盘照常跑
+    sw = Stopwatch.StartNew();
+    q = QuitOnlySelf(other, 10, 60000);
+    Say("  另一份跑 --quit --only-self 退出码 " + q + "，" + sw.ElapsedMilliseconds + " 毫秒");
+    string tl = i.TrayLog();
+    Say("  tray.log：" + LineWith(tl, "--quit："));
+    Check(q == 3, "另一份：退出码 3");
+    Check(tl.Contains("--quit：正在跑的是另一份 OpenDots（") && tl.Contains("安装 目录\\OpenDots.exe），不让它退出"), "tray.log 记了是另一份、带着它的路径");
+    Check(!i.Tray.HasExited, "托盘还在");
+    // 托盘还在听：第二个实例（手动启动）让它打开一次；服务没收到 shutdown
+    Check(RunWine(new string[] { i.Exe }, 60000) == 0, "第二个实例退出码 0");
+    WaitFor(delegate { return i.Count("recv {\"t\":\"open\"}") >= 1; }, 20000, "托盘还在听（第二个实例让它打开）");
+    Check(!i.Log().Contains("\"t\":\"shutdown\""), "服务没收到 shutdown");
+    Check(!i.Tray.HasExited, "托盘还在（第二次看）");
+    // 同一个 exe 跑 --quit --only-self：照常退，0
+    sw = Stopwatch.StartNew();
+    q = QuitOnlySelf(i.Exe, 30, 60000);
+    Say("  同一个 exe 跑 --quit --only-self 退出码 " + q + "，" + sw.ElapsedMilliseconds + " 毫秒");
+    Check(q == 0, "同一个 exe：退出码 0");
+    Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
+    Check(i.Log().Contains("recv {\"t\":\"shutdown\",\"reason\":\"upgrade\"}"), "发的是 shutdown upgrade");
+    tl = i.TrayLog();
+    Check(tl.Contains("--quit：正在跑的托盘是这一份（") && tl.Contains("--quit：托盘已退出"), "tray.log 记了是这一份、已退出");
+  }
+
+  static string LineWith(string text, string needle) {
+    List<string> r = new List<string>();
+    foreach (string line in text.Split('\n')) if (line.Contains(needle)) r.Add(line.Trim());
+    return string.Join(" | ", r.ToArray());
+  }
+
+  // --after-cancel（安装取消了，把旧版重新拉起来）：launchedBy install，不开浏览器，不弹本地气泡（截一张看），不记 tray-hint-shown
+  static void ScenarioAfterCancel(string name) {
+    string marker = Path.Combine(prefix, "drive_c/users/" + Environment.UserName + "/AppData/Local/OpenDots/tray-hint-shown");
+    if (File.Exists(marker)) File.Delete(marker);
+    Install i = New(name, "hello; state open; serve");
+    Launch(i, "--after-cancel");
+    WaitFor(delegate { return i.Log().Contains("recv {\"t\":\"hello\""); }, 60000, "服务进入 serve");
+    Thread.Sleep(3000);
+    Screenshot(i, "after-cancel");
+    string h = HelloOf(i.Log(), 1);
+    Check(h.Contains("\"launchedBy\":\"install\""), "hello 的 launchedBy 是 install：" + h);
+    Check(i.Count("recv {\"t\":\"open\"") == 0, "不开浏览器");
+    Check(!File.Exists(marker), "不记 tray-hint-shown（没弹过\"在 ^ 里\"）");
+    Check(i.TrayLog().Contains("launchedBy install（--after-cancel：安装取消了，重新拉起）"), "tray.log 记了是 --after-cancel");
+    Check(Quit(i, 30, 60000) == 0, "--quit");
+    Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
   }
 }

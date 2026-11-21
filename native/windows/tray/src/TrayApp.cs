@@ -122,6 +122,7 @@ sealed class TrayApp : ApplicationContext {
     layout = InstallLayout.FromExe(exePath);
     TrayInfo info = args.ToTrayInfo(BuildInfo.Version, Path.GetFullPath(exePath));
     log.Write("托盘启动：版本 " + BuildInfo.Version + "（" + BuildInfo.Commit + "），launchedBy " + info.LaunchedBy
+      + (args.AfterCancel ? "（--after-cancel：安装取消了，重新拉起）" : "")
       + (args.Ignored.Count > 0 ? "，忽略了不认识的参数 " + string.Join(" ", args.Ignored.ToArray()) : ""));
     // 安装程序的"登录时启动"勾选框（第 6.4、7.3 节）：不是 --autostart 启动时读 {app}\first-run.json、读完就删，
     // 值在 hello 的 firstRun 里交给服务（服务选动作，归 E 块）。托盘自己不照它写注册表
@@ -180,9 +181,10 @@ sealed class TrayApp : ApplicationContext {
       delegate { log.Write("收到 --quit"); Apply(core.RequestQuit(Now(), "upgrade", true)); });
 
     // 本地气泡（图标已经显示了才弹得出来）：--after-upgrade 弹"已升级到 <版本>"；第一次启动弹"在 ^ 里"（第 5.5、7.1 节）。
-    // 升级时也记下标记：升级前用过的人知道图标在哪
-    bool firstLaunch = FirstLaunchHint.Take(log.Directory, BuildInfo.Version, RealFileOps.Instance, log.Write);
-    Apply(core.ShowLocalBalloon(Now(), Balloons.Startup(args.AfterUpgrade, firstLaunch, BuildInfo.Version)));
+    // 升级时也记下标记：升级前用过的人知道图标在哪。--after-cancel（安装取消了，把旧版重新拉起来）什么都不弹，也不记标记：
+    // 没弹过"在 ^ 里"，下次正常启动照样弹
+    bool firstLaunch = !args.AfterCancel && FirstLaunchHint.Take(log.Directory, BuildInfo.Version, RealFileOps.Instance, log.Write);
+    Apply(core.ShowLocalBalloon(Now(), Balloons.Startup(args.AfterUpgrade, args.AfterCancel, firstLaunch, BuildInfo.Version)));
     CleanOldNode();
     Apply(core.Start(Now()));
   }
