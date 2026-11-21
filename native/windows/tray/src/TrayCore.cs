@@ -154,8 +154,8 @@ public sealed class TrayCore {
     this.info = info;
     this.autostart = autostart;
     firstRunPending = info.FirstRunAutostart;
-    // 手动启动（不是 --autostart）时，服务进入 open 或 locked 后自动"打开"一次（第 5.6 节）。--after-install 照手动启动，
-    // --after-upgrade 不开浏览器（第 7.1 节）。
+    // 手动启动（不是 --autostart）时，服务进入 open、locked 或 confirm_move 后自动"打开"一次（第 5.6 节）。--after-install 照手动启动，
+    // --after-upgrade、--after-cancel 不开浏览器（第 7.1 节、5.4）。
     autoOpenPending = info.AutoOpen;
   }
 
@@ -687,7 +687,8 @@ public sealed class TrayCore {
     return fx;
   }
 
-  // 等着的"打开""配对"在 HTTP 起来以后（state.url 有值）发；手动启动的自动"打开"在 open 或 locked 时发一次（第 5.6 节）
+  // 等着的"打开""配对"在 HTTP 起来以后（state.url 有值）发；手动启动的自动"打开"在 open、locked 或 confirm_move 时发一次（第 5.6 节）。
+  // confirm_move（等你确认数据目录）只有网页能答，所以也开（D2 审查 S2，你定的）；只开一次：确认以后进 open 不再开
   void Flush(List<Effect> fx) {
     if (!CanRequestNow) return;
     if (pairingPending) { pairingPending = false; Send(fx, Protocol.Pairing()); }
@@ -696,7 +697,7 @@ public sealed class TrayCore {
       autoOpenPending = false;
       Send(fx, Protocol.Open(openNotifyId));
       openNotifyId = null;
-    } else if (autoOpenPending && (state.Phase == "open" || state.Phase == "locked")) {
+    } else if (autoOpenPending && (state.Phase == "open" || state.Phase == "locked" || state.Phase == "confirm_move")) {
       autoOpenPending = false;
       Send(fx, Protocol.Open(null));
     }
