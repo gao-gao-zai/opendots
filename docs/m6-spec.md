@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.7，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.8，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -25,6 +25,16 @@ v0.7，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - 7.2：`--quit` 只让本安装目录的托盘退出（5.4 的 `--only-self`）；往下装之前先试独占打开 `OpenDots.exe`、`odjob.exe`；不结束别的会话的进程；只有我们要写、要删的位置上的进程才挡路；旧文件改到拷完以后按清单删；取消或者没装完时照实告诉你，文件完整就把旧版拉起来；列进程没有总时限，记成已知缺口。
   - 7.4：卸载照实写成 `[Code]` 的 `usUninstall`，不是 `[UninstallRun]`；最后一页只列已知会留下的文件，写出搬过的数据目录的实际位置；Run 的值删掉了才删 `StartupApproved` 的同名值。
   - 不变量 9 补一句：只碰确实是 OpenDots 的安装目录。
+- v0.8（2026-11-21）：按整体审查补的空缺，没改任何已确认的决定。审查分 4 路（服务进程、Windows 进程、配对和会话、许可证和打包），14 条里成立 11 条、驳回 3 条。11 条里 3 条是实现的错，改代码就行，不涉及 spec：进程扫描脚本的逗号优先级、网页依赖缺原文只写占位、只有 NOTICE 的包也算自带。剩下的改了：
+  - 2.3：Linux 启动脚本先解析符号链接，再找附带的 Node。原来经 `~/.local/bin` 里的链接跑会报 127。
+  - 3.2 第 3 步、不变量 3：`.ts` 的规则不再要求 `./` 前缀；开发版 layout 里的几个文件名列进白名单。
+  - 4.5：启动期间来的关闭请求（`shutdown`、stdin 结束、SIGHUP）会打断启动，不再等第 6 步做完。
+  - 5.2：这一代已经跑起来过的服务以退出码 1 退出（比如被任务管理器结束），文字改成"后台服务意外退出"。
+  - 5.4：带 `--only-self` 时，打不开提权运行的托盘的信号，退出码是 4。
+  - 5.8、不变量 11：吊销、过期的网页会话会断开它开着的事件流，托盘的通知不会因此一直被压着。
+  - 9.1：只有 NOTICE、没有 LICENSE 的包算缺原文；网页依赖缺原文时也去找补的原文。
+  - 9.3：`SOURCE.txt` 写出 Windows 包要的工具链参数，并说明重新构建出来的 commit 会不同。
+  - 11.2：第 6 步加上经符号链接跑启动脚本；安装版也做静态检查；检查有跳过的项时可以让它失败。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -103,7 +113,7 @@ OpenDots\
 
 ### 2.3 Linux 压缩包（已确认，见第 14 节第 1 题）
 
-- `opendots-<版本>-linux-x64.tar.gz`：`node/`（官方 linux-x64 的 tar.xz 解开）、`app/`（同上）、`licenses/`、`source/`，加一个启动脚本 `opendots`（`exec "$(dirname "$0")/node/bin/node" "$(dirname "$0")/app/server.mjs" "$@"`）。
+- `opendots-<版本>-linux-x64.tar.gz`：`node/`（官方 linux-x64 的 tar.xz 解开）、`app/`（同上）、`licenses/`、`source/`，加一个启动脚本 `opendots`（`d=$(dirname "$(readlink -f "$0")")`，再 `exec "$d/node/bin/node" "$d/app/server.mjs" "$@"`）。先解析符号链接（v0.8 补）：链接到 `~/.local/bin` 里再跑，`$0` 是链接本身，原来的写法会去链接所在的目录找 node，报 127。`readlink -f` 是 GNU coreutils 的，Linux x64 上都有。
 - 没有托盘，照旧在终端里跑（输入 p 回车给配对链接，S/main.ts:164-170）。
 - 主要用途是在这台 Linux 开发机上对打好的包跑冒烟和干跑（第 11.2 节）。自启只在文档里给 systemd 用户单元的写法：以你自己的身份运行，读得到 `~/.codex`，不违背 D-84 的理由；但拿不到 shell 里设的 PATH（[ArchWiki](https://wiki.archlinux.org/title/Systemd/User)），单元里要写 codex、git 的绝对路径。
 
@@ -146,6 +156,8 @@ OpenDots\
    - 打完扫一遍产物，下面任何一条命中就构建失败（第 13 节第 3 条）：
      - 出现 `import.meta.main`；
      - `packages/` 来源的模块（按 `.map` 定位）里出现 `new URL("./` 或者指向 `.ts` 的模块路径。B 块改完 layout 以后这里一处都不该有；
+       - v0.8 补：查的是所有以 `.ts` 结尾的字符串字面量（排除 `.d.ts`），不要求 `./`、`../` 前缀。`new URL("worker.ts", import.meta.url)`、`join(import.meta.dirname, "worker.ts")` 这类写法都要报。
+       - 唯一的白名单是开发版的 layout：`runtime/layout.ts` 里的 `"layout.ts"`、`"worker.ts"`、`"main.ts"`、`"mcp-shim-main.ts"`，按"来源文件加字面量"定死。打包版有 `build.json`，走不到这几行（4.1）。
      - 四个入口文件里出现 `=== process.argv[1]` 这类"是不是主模块"的判断。
      - `.ts` 的规则不能对整个产物查（F1）：`server.mjs` 里有 pi-ai 按变量加载的 10 处 `importOAuthModule("./anthropic.ts")`、`importNodeOnlyApi("./bedrock-converse-stream.ts")`（走不到，4.3），还有 4 处内联进来的 package.json 里的 `"types": "./build/…/index.d.ts"`，都会误报。只查 `packages/` 来源的模块；做不到按来源查时，退一步只查 `new URL("./….ts"` 和 `import("./….ts")` 两种写法，pi-ai 的 `dist/auth/oauth/load.js`、`dist/api/bedrock-converse-stream.lazy.js` 列白名单。pi-ai 自己的 `new URL(变量, import.meta.url)` 不会命中 `new URL("./`。
 4. **构建网页：** `pnpm build:web`，开 vite 的 `build.license` 收集网页依赖的许可证（默认关，vite index.d.ts:2862-2866）。用 JSON：`build.license: { fileName: ".vite/license.json" }`，每项 `{name, version, identifier, text}`，合并进 `THIRD_PARTY_NOTICES.txt` 省事（改 vite.config.ts 或在构建脚本里编程调用 vite 的 `build()` 都行，F4）。清单只列打进网页的 npm 包（现在 6 个，都是 MIT），不列工作区包。它写在网页输出目录里，读完就挪走：`app/web/` 里不留 `.vite/`，不然静态服务会把它原样给出去（F2 实测 `GET /.vite/license.md` 回 200）。拷到 `app/web/`。
@@ -262,6 +274,7 @@ OpenDots\
 
   `startupFailure()` 改成返回 `{code, message}`。端口被占加进白名单以后，终端里也改成只打印原因、不打调用栈，退出码照旧 1，这是不变量 12 唯一的例外。
 - 不带这个参数时（开发、Linux 压缩包、你在终端里跑）行为完全不变。
+- **启动期间要关（v0.8 补）：** 启动期间来的关闭请求（`shutdown`、stdin 结束、SIGHUP）会打断启动，不等第 6 步做完。第 1～4 步（开库、迁移、起 HTTP）不打断，做完再看有没有要关；第 6 步在下一个检查点停下。每一轮建服务之前也看一眼。打断以后不发 `state {phase: "open"}`，也不再起新的检测子进程。
 
 **信号、注销和关机：**
 
@@ -360,6 +373,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
 | 情况 | 怎么办 |
 | --- | --- |
 | 服务以退出码 0 退出（你在网页上选了退出、确认搬家时选"不是"，S/main.ts:142-148） | 托盘跟着退出 |
+| 这一代已经到过 `running`，又以退出码 1 退出、没发 `fatal`（v0.8 补：典型是你在任务管理器里结束了 node，`TerminateProcess` 给的退出码是 1） | 和下一行一样不重启，按钮照旧，只是文字写"后台服务意外退出"，不写"启动失败" |
 | 退出码 1、2（启动失败，第 4.5 节 `fatal` 的那几种），或收到了 `fatal` | 不重启。图标变红，弹窗写原因（`fatal.message`，没有时用 stderr 的最后几行），按钮"查看日志""重试""退出" |
 | 退出码 70（崩溃，S/runtime/crash-log.ts）或别的 | 2 秒后重启；10 分钟内第 4 次崩溃就不再重启，图标变红，提示"OpenDots 反复崩溃，已停下"，可以手动"重新启动"。和 SyncTrayzor 的"1 分钟内满 4 次就停"一个思路，窗口放宽到 10 分钟：一次启动要开库、对账，可能超过 15 秒 |
 | 托盘崩了、被任务管理器结束 | 服务的 stdin 读到 EOF，正常关闭（4.5）。不自动拉起托盘：下次登录或你双击时再起 |
@@ -422,6 +436,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
     | 有一个正在跑的托盘是本 exe | 发，照常等它退 | 0 已退，1 超时或打不开 |
     | 都读得到路径，没有一个是本 exe | 不发 | 3 |
     | 有读不到路径的（提权运行的托盘），又没有确定是本 exe 的；或者读不到自己的路径 | 不发 | 4 |
+    | 确定是本 exe，但打不开它的退出信号（提权运行的托盘，`UnauthorizedAccessException`，v0.8 补） | 不发 | 4 |
     | 一个托盘进程都找不到，单实例的互斥量还在 | 不发 | 4 |
     | 一个托盘进程都找不到，互斥量也没了（托盘刚好退了） | 不发 | 0 |
     | 单给 `--only-self`、不带 `--quit` | 不起托盘 | 2 |
@@ -488,7 +503,7 @@ OpenDots.exe（托盘，GUI，没有控制台）
 D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事件流再做"。推荐这一版就做，用托盘气泡：
 
 - **谁判断：** 服务。网页通知器里的分类函数（W/lib/notifier.ts 的 `candidateOf`、`shownOf` 和用到的文字）搬到 contracts 的纯函数里，网页和服务共用一份，分类开关照旧用 `settings.notify`（C/settings.ts:260），所有地方一致。
-- **什么时候发给托盘：** 事件提交以后（不是回放）、分类开关开着、而且此刻没有任何网页会话的事件流连着（S/http/sse.ts 按认证方式数在线连接）。网页开着时由网页弹，托盘不弹，不会弹两次。连着但标签页被浏览器休眠了的情况分不出来，这时两边都可能不弹，照实写。
+- **什么时候发给托盘：** 事件提交以后（不是回放）、分类开关开着、而且此刻没有任何网页会话的事件流连着（S/http/sse.ts 按认证方式数在线连接）。网页会话被吊销、过期以后，它开着的事件流 1 秒内断开，不再算连着（v0.8 补：原来不断，托盘会一直以为网页在看，直到重启都不弹）。网页开着时由网页弹，托盘不弹，不会弹两次。连着但标签页被浏览器休眠了的情况分不出来，这时两边都可能不弹，照实写。
 - **内容：** 同网页（标题"种类 · Dot 名"，正文一行 ≤120 字；开了"只显示种类"就不带正文）。控制字符（U+0000～U+001F、U+007F～U+009F）换成空格（v0.6 补）：contracts 的共用函数里去一次，托盘的气泡再去一次。正文以 U+0000 开头时，系统收到的是空正文，等于"收掉气泡"。点气泡照"打开 OpenDots"处理，跳到对应页面（服务在 `open.url` 里带上路径）。
 - **限制，照实写：** 同一时刻只显示一条，新的顶掉旧的；Win10 上会留在通知中心，Win11 上超时后不进通知中心；没有按钮；你开了"专注"就不显示（[通知区域](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)）。服务 10 秒内最多发 1 条，多的合成"还有 N 条，打开 OpenDots 查看"。
 - 锁定时（口令模式开机后）只发一条"OpenDots 已锁定：点这里解锁"（第 6.6 节）。
@@ -664,7 +679,8 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - `THIRD_PARTY_NOTICES.txt`：构建脚本生成。来源：
   - 打进 `server.mjs`、`info-worker.mjs`、`opendots-mcp.mjs` 的包（F1 实测 83 个"包名@版本"，77 个包名）：按打包器的模块清单找到每个包的目录，取 LICENSE、NOTICE 原文。许可证分布：MIT 50、BSD-2 13、Apache-2.0 12（都没有 NOTICE）、ISC 4、BSD-3 2、Unlicense 1、MIT AND Zlib 1。
   - npm 包里没带 LICENSE 文件的 8 个（pi-agent-core、pi-ai、pi-schema、pi-telemetry 1.5.2，clean-git-ref 2.0.1，data-uri-to-buffer 4.0.1，diff3 0.0.3，standardwebhooks 1.1.1）：从源码仓库取原文，放进 `scripts/package/licenses/<包名>@<版本>.txt` 提交进仓库。打进去的包缺许可证原文，构建失败。
-  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步，JSON）。
+  - 网页依赖：vite 的 `build.license` 产物（3.2 第 4 步，JSON）。vite 只收 license、licence、copying 开头的文件，找不到时那一项没有原文。这时也去 `scripts/package/licenses/` 找补的原文，找不到就构建失败（v0.8 补）。
+  - "自带许可证"要求至少有一个 license、licence 或 copying 开头的文件；NOTICE、THIRD_PARTY_NOTICES 只算附带。只有 NOTICE 的包算缺原文，照上一条去找补的（v0.8 补）。
   - 现有的 `THIRD_PARTY_NOTICES.md`（pi-coding-agent 1.5.2）照抄的代码声明。
   - **Inno Setup（只在 Windows 安装版里）：** 安装程序的外壳和留在安装目录里的 `unins000.exe` 都是 Inno 的二进制，随产品分发，按下面"进产物的都列"的规则要列，放 Inno 的版权行和许可全文（[license.txt](https://jrsoftware.org/files/is/license.txt)）。它的许可本身只要求二进制里原有的版权声明不删（第 2 条），致谢"感谢但不强制"（第 3 条）。压缩包版没有 Inno 的东西，不列。
   - `OpenDots.exe`、`odjob.exe` 是 OpenDots 自己的代码，GPL-3.0。mono 编的 exe 里只有我们的 IL 和对 .NET Framework 程序集的引用：F6 看过引用表，托盘只引用 mscorlib、System、System.Windows.Forms、System.Drawing，odjob 只引用 mscorlib，没带进 mono 自己的程序集，不用列 mono。
@@ -692,6 +708,8 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 - 构建脚本用 `git archive <commit>` 出 `opendots-<版本>-source.tar.gz`（所有进 git 的文件：源码、`pnpm-lock.yaml`、`scripts/package/`、托盘源码、文档），放进包的 `source/`，同时放在 `release/<版本>/` 和二进制一起发布。几 MB，不在乎这点体积。
 - `licenses/SOURCE.txt` 写明：版本、commit、源码包在哪、怎么构建（`pnpm install --frozen-lockfile && pnpm package --target win-x64`）、附带的 Node 是官方原版（给出下载地址和哈希）。
+  - v0.8 补：Windows 包要的工具链参数写出来：`--toolchain-env`，给一个把 mcs、monodis、wine 放进 PATH 的 sh 文件；安装程序另要 `--wineprefix` 或 `--inno-license`。再指向 `scripts/package/build.ts` 文件头的说明。
+  - 还写明：从源码包重新构建时，`build.json` 里的 commit 会和原包不同。
 - 有了公开仓库以后再改成"源码在同一个发布页"。
 
 ---
@@ -749,7 +767,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 3. 网页首页和一个资源文件能取到（静态目录对）。
 4. 信息搜集：对 testkit 的假网页（fake-web）跑一次 `fetch_url`，走 `info-worker.mjs`。
 5. Claude：用 testkit 的假 SDK 起一次 runner 探测（`claude-runner.mjs --sdk <假 SDK>`），断言服务进程自己没有接管 console（4.2 的回归）。
-6. `opendots-mcp.mjs`：领一个令牌，调一次只读工具；再经一个指向安装目录的符号链接跑一次，照样能用（入口不做"是不是主模块"的判断，3.2 第 3 步）。不带参数直接跑、经链接跑，用法都只打印一遍、退出码 2（F13 的回归：照现在的源码打包，直接跑会打印两遍）。
+6. `opendots-mcp.mjs`：领一个令牌，调一次只读工具；再经一个指向安装目录的符号链接跑一次，照样能用（入口不做"是不是主模块"的判断，3.2 第 3 步）。不带参数直接跑、经链接跑，用法都只打印一遍、退出码 2（F13 的回归：照现在的源码打包，直接跑会打印两遍）。再经符号链接跑一次启动脚本 `opendots --version`（v0.8 补，2.3）。
 7. 场景 1 的干跑（待确认，见第 14 节第 18 题）：走"交代一件事 → 派 Agent → 检查点提交 → 交回"。
    - **假模型的接法（F7 已核实，不用改服务）：** 冒烟脚本直接 import testkit 的 `FakeResponses`（`packages/testkit/src/fake-responses.ts`，只用 Node 内置模块），起在 127.0.0.1。Dot 的模型用 pi-ai 内置的 `openai/gpt-5`（api 是 `openai-responses`），模型配置的 `baseUrl` 指到 `http://127.0.0.1:<端口>/v1`；服务的环境变量给 `OPENAI_API_KEY=sk-fake-…`：模型和供应商都没填密钥名时，pi-ai 自己读供应商的环境变量（S/runtime/models.ts）。
    - 步骤：经配对拿会话 Cookie；`PATCH /settings {patch: {codex: {binary: <假 codex>}}}`；`POST /projects`（临时 git 仓库）；`POST /dots {model: {provider: "openai", modelId: "gpt-5", baseUrl: <假服务>}, projectIds: [...]}`；`POST /dots/:id/messages`。假服务按请求里 `function_call_output` 的个数依次回 `work_order_open` → `workspace_request` → `agent_spawn` → 一句话。
@@ -762,6 +780,12 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 9. 全程断言：配对码不出现在 stderr、`logs/`、`open.url`、`pairing` 里，也不出现在任何子进程的命令行（`/proc/<pid>/cmdline`）里；Agent 子进程的 `/proc/<pid>/fd` 里没有控制通道的管道（13 第 2 条）；stdout 上每一行都是协议；没有任何东西写到临时 HOME 以外。
 
 这些不调模型、不联网，进合并点的测试（单独一个命令，不进 vitest 的默认集合，因为要先出包）。Windows 包在 Linux 上只做静态检查：目录、文件、`build.json`、许可证、产物扫描。
+
+安装版的静态检查（v0.8 补）：
+
+- 在 wine 里静默装好以后，对安装目录照样查：`channel` 是 `installer`，声明里有 Inno 那一节，`unins000.exe`、`unins000.dat` 都在。
+- 要出安装程序、要 wine，慢，所以是可选的一步，发版前跑。
+- 静态检查有跳过的项时，`--strict` 让它失败；冒烟带上它。
 
 ### 11.3 没有显示器时怎么测托盘逻辑
 
@@ -849,7 +873,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 1. **配对码只走控制通道和终端。** 控制模式下托盘交给浏览器的地址不带码，配对要你在托盘里核对；配对码、核对用的数字不出现在任何进程的命令行、剪贴板、日志、stderr、事件、错误信息、崩溃日志里。终端（TTY）里照旧打印带码的链接。照实写：它防的是读命令行、读剪贴板这种偷看，防不住以你身份运行、会模拟点击的程序（第 5.6 节）。Linux 冒烟查 `/proc/<pid>/cmdline`，Windows 上用 Process Explorer 看。
 2. **Agent 拿不到控制通道。** 服务起子进程一律用新建的管道，继承来的 stdin、stdout 不可继承；Linux 上用 `/proc/<pid>/fd` 自动测，Windows 上实测。
-3. **打包版里每个子进程入口都是打好的 `.mjs`，无条件运行。** 产物里没有 `import.meta.main`；来自 `packages/` 的模块里没有指向 `.ts` 的路径（pi-ai 按变量加载、走不到的两处列白名单，第 3.2 节第 3 步）；入口不做"是不是主模块"的判断，直接跑和经链接跑都只跑一遍；服务进程不会跑起 runner 的 `main`；layout 缺任何一项就拒绝启动。
+3. **打包版里每个子进程入口都是打好的 `.mjs`，无条件运行。** 产物里没有 `import.meta.main`；来自 `packages/` 的模块里没有指向 `.ts` 的路径（pi-ai 按变量加载、走不到的两处列白名单；开发版 layout 的几个文件名也是白名单，v0.8 补；第 3.2 节第 3 步）；入口不做"是不是主模块"的判断，直接跑和经链接跑都只跑一遍；服务进程不会跑起 runner 的 `main`；layout 缺任何一项就拒绝启动。
 4. **不弹控制台窗口。** 托盘以 `CREATE_NO_WINDOW` 起 node；服务起子进程不用 `inherit`，Windows 上不用 `detached`，直接调 `child_process` 的都带 `windowsHide: true`；托盘是 GUI 子系统，odjob 是控制台子系统。
 5. **退出先软后硬。** 托盘只经控制通道要求关闭，从不发信号；30 秒后才强制结束；stdin 读到 EOF 必定开始正常关闭；关闭只开始一次。注销、关机不在这条里：那时 node 收不到通知，按被强杀算，靠 `synchronous=FULL` 和下次启动的对账。
 6. **Claude Agent SDK 不进包。** 产物的模块清单里没有来自 `@anthropic-ai/claude-agent-sdk` 的模块，也没有它的特征串（不按包名字符串查，第 9.2 节）；只由附带的 npm 装到数据目录（D-39、D-83、D-115）。
@@ -857,7 +881,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 8. **你关掉的自启不改回去。** 程序只在你点"重新打开"时写 `StartupApproved`；`--autostart` 启动时程序不自动写 Run 键（你自己点开关照做）；注册表只写 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的两个值（只读的另有深浅色主题和 5.7 的 PATH）。
 9. **升级、卸载不碰你的数据，不打断你的终端。** 只碰确实是 OpenDots 的安装目录，安装目录只给 OpenDots 用（7.1，v0.7 补）；不让另一份 OpenDots 不经确认就退出；数据目录和配置目录不在安装目录里；安装程序和卸载程序不删、不改它们；只结束从安装目录启动、没退干净的服务进程（按路径前缀比，不按映像名、不用通配符）；不杀你终端里 Claude、Codex 开着的 `opendots-mcp`。
 10. **全局暂停可撤销、可重启、不会只做一半。** `platform.pause`、`platform.resume` 各是一个决策函数一次提交；`platform.resume` 只恢复因 `platform` 暂停的 Dot；暂停标记在读模型里，重启后不丢；暂停期间平台不自己开始新的 Agent 一轮、不启动信息搜集；暂停停不下的（Codex、dsh 正在跑的命令）照实写在横幅上。
-11. **通知不弹两次。** 有网页事件流连着时托盘不弹；回放不弹；分类和开关只有一份（contracts）。
+11. **通知不弹两次。** 有网页事件流连着时托盘不弹（吊销、过期的网页会话的流会被断开，不算连着，v0.8 补）；回放不弹；分类和开关只有一份（contracts）。
 12. **没托盘时一切照旧。** 不带 `--control-stdio` 时，终端里的行为、退出码、配对链接的打印和现在完全一样。唯一的例外：端口被占改成只打印原因、不打调用栈（第 4.5 节）。
 13. **托盘不让服务卡住。** 托盘在后台线程不停读 stdout、stderr，对话框不挡读，读线程投给 UI 线程用 `BeginInvoke`；协议两边都是不带 BOM 的 UTF-8，服务容忍行首的 U+FEFF（第 5.3 节）。
 14. **托盘显示的状态和服务的真实阶段一致。** `state.phase` 按第 4.8 节的对照表推出来，正常启动、关闭的过程中从不出现 `moving`。
