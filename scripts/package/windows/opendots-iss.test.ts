@@ -47,6 +47,15 @@ describe("opendots.iss 的 [Setup]", () => {
     for (const f of ["./opendots.iss", "./helpers.iss", "./tests/helpers-selftest.iss"]) expect([...raw(f).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
   });
 
+  it("[Code] 里没有以 # 字符开头、接着拼字符串的表达式（Pascal Script 按 AnsiString 折叠，中文变成问号）", () => {
+    for (const f of ["./opendots.iss", "./helpers.iss", "./tests/helpers-selftest.iss"]) {
+      const bad = text(f)
+        .split(/\r?\n/)
+        .filter((l) => !l.trim().startsWith("//") && /(\(|:=|,|\bthen|\belse)\s*#\d+(#\d+)*\s*\+/.test(l));
+      expect(bad, f).toEqual([]);
+    }
+  });
+
   it("按当前用户装、不让改成给所有用户装，装到 {autopf}\\OpenDots（7.1）", () => {
     expect(setup).toContain("PrivilegesRequired=lowest");
     expect(ISS).not.toMatch(/PrivilegesRequiredOverridesAllowed/i);
@@ -108,21 +117,64 @@ describe("opendots.iss 的安装部分", () => {
     expect(code).toContain("口令模式下，开机后不解锁，Dot、Agent 和定时任务都不会跑");
   });
 
-  it("升级先 --quit；第一次装时另一份在跑先问你（7.2 第 0、1 步）", () => {
+  it("升级先 --quit --only-self；另一份在跑先问你（7.2 第 0、1 步）", () => {
     const tray = readFileSync(here("../../../native/windows/tray/src/SingleInstance.cs"), "utf8");
     expect(tray).toContain('MutexName = @"Local\\OpenDots.Tray"');
     expect(code).toContain("TrayMutex = 'Local\\OpenDots.Tray';");
-    expect(code).toContain("Exec(Exe, '--quit --wait 60',");
+    // 升级、卸载只让这一份 exe 起的托盘退出；第 0 步问过你、你选了"是"才不带 --only-self
+    expect(code).toContain("QuitSelf = '--quit --only-self --wait 60';");
+    expect(code).toContain("QuitAny = '--quit --wait 60';");
+    expect(fn("QuitTray")).toContain("Exec(Exe, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code)");
+    expect(fn("QuitTray")).toContain("Result := Code;");
+    const prep = fn("PrepareToInstall");
+    expect(prep).toMatch(/Before := CheckForMutexes\(TrayMutex\);\s+Code := QuitTray\(Exe, QuitSelf\);\s+TrayWasOurs := Before and \(\(Code = 0\) or \(Code = 1\)\);/);
+    expect(prep).toMatch(/if Code = 3 then\s+AskQuitOtherTray\(/);
+    expect(fn("CurUninstallStepChanged")).toContain("Code := QuitTray(AddBackslash(App) + 'OpenDots.exe', QuitSelf);");
+    expect(code.match(/QuitTray\([^;]*\)/g)?.filter((c) => !c.includes("QuitSelf") && !c.includes("QuitAny"))).toEqual(["QuitTray(const Exe, Params: String)"]);
     expect(code).toContain("另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？");
     // 静默安装（不管带没带 /SUPPRESSMSGBOXES）不弹框，当作"否"
     const ask = fn("AskQuitOtherTray");
     expect(ask).toMatch(/if WizardSilent then\s+Log\('静默安装：当作“否”/);
     expect(ask).toMatch(/else if MsgBox\('另一份 OpenDots 正在运行。[^']*', mbConfirmation, MB_YESNO\) = IDYES then/);
     expect(code).not.toMatch(/SuppressibleMsgBox\(/);
-    expect(code).toMatch(/ExtractTemporaryFile\('OpenDots\.exe'\);\s+QuitTray\(ExpandConstant\('\{tmp\}\\OpenDots\.exe'\)\);/);
+    expect(code).toMatch(/ExtractTemporaryFile\('OpenDots\.exe'\);\s+QuitTray\(ExpandConstant\('\{tmp\}\\OpenDots\.exe'\), QuitAny\);/);
     // 托盘认得这几个参数
     const args = readFileSync(here("../../../native/windows/tray/src/TrayArgs.cs"), "utf8");
-    for (const a of ["--after-install", "--after-upgrade", "--quit", "--wait"]) expect(args).toContain(`"${a}"`);
+    for (const a of ["--after-install", "--after-upgrade", "--after-cancel", "--quit", "--only-self", "--wait"]) expect(args).toContain(`"${a}"`);
+  });
+
+  it("往下装之前独占打开 OpenDots.exe、odjob.exe；没装成、文件没动时用 --after-cancel 重新打开（7.2 第 5、6 步）", () => {
+    const busy = fn("BusyExe");
+    expect(busy).toContain("TFileStream.Create(P, fmOpenReadWrite or fmShareExclusive);");
+    expect(busy).toContain("Names[0] := 'OpenDots.exe';");
+    expect(busy).toContain("Names[1] := 'odjob.exe';");
+    const clear = fn("ClearInstallDir");
+    // 不管列进程成不成功都试；在改名 node.exe（第一处改动）之前
+    expect(clear).toMatch(/\n    Busy := BusyExe\(App\);/);
+    expect(clear.indexOf("Busy := BusyExe(App);")).toBeLessThan(clear.indexOf("RenameFile("));
+    expect(clear).toContain("'OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后点重试。'");
+    expect(fn("RelaunchTray")).toContain("ExecAsOriginalUser(Exe, '--after-cancel', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code)");
+    expect(fn("RelaunchTray")).toMatch(/if CheckForMutexes\(TrayMutex\) then begin/);
+    const deinit = fn("DeinitializeSetup");
+    expect(deinit).toMatch(/if InstallStarted and not InstallDone and \(TargetKind >= dkInstaller\) then begin[^]*end else if TrayWasOurs and not InstallStarted then\s+(\/\/[^\n]*\s+)?RelaunchTray;/);
+    // 照实写：没有装新版，OpenDots 会重新打开；不写"旧版原样留着"
+    expect(fn("CancelText")).toContain("'点“取消”就不装新版，OpenDots 会重新打开。'");
+    expect(fn("NotInstalled")).toContain("'OpenDots 会重新打开。'");
+    expect(code).not.toContain("旧版原样留着");
+    expect(code.match(/'--after-upgrade'/g)).toHaveLength(1);
+  });
+
+  it("只有挡路的进程才拦：自己的程序、exe 在要写要删的位置上；第一遍结束失败的也算；别的会话的请你去那边退出", () => {
+    const scan = fn("RunScan");
+    expect(scan).toMatch(/end else if Tag = 'F' then begin\s+[^]*ScanBlockCount := ScanBlockCount \+ 1;/);
+    expect(scan).toMatch(/if Pos\('b', Flags\) = 0 then\s+Log\('  不挡路，只记下：/);
+    expect(scan).toContain("if Pos('o', Flags) > 0 then ScanOtherSession := True;");
+    expect(fn("BlockText")).toContain("请到那个会话或账户里从托盘菜单退出 OpenDots");
+    expect(fn("ClearInstallDir")).toContain("if ScanOk and (ScanBlockCount > 0) then begin");
+    const un = fn("UninstallClearProcesses");
+    expect(un).toContain("if (ScanBridgeCount = 0) and (ScanBlockCount = 0) then Exit;");
+    // 最后一页的"（MCP 桥还开着）"只在真的有桥时写
+    expect(un).toContain("UninstallLeftBridges := ScanBridgeCount > 0;");
   });
 
   it("[InstallDelete] 不在拷文件之前删程序目录；桌面图标只在升级、上次选过时删", () => {
@@ -231,7 +283,7 @@ describe("opendots.iss 的卸载部分（7.4、不变量 9）", () => {
     expect(s).toContain("'安装目录 ' + App + ' 里还有不是 OpenDots 装的文件，没有动。'");
     expect(s).toContain("'  实际的数据目录：' + Moved");
     expect(s).toContain("删配置目录之前先记下 data-dir.json 里的 dataDir");
-    expect(s).toContain("if UninstallLeftBridges then Text := Text + '（MCP 桥还开着）';");
+    expect(s).toMatch(/if UninstallLeftBridges then Text := Text \+ '（MCP 桥还开着）'\s+else if UninstallLeftProcs then Text := Text \+ '（还有程序在运行）';/);
     expect(fn("ReadDataDir")).toContain("JsonStringField(Utf8Decode(Raw), 'dataDir', Dir)");
   });
 
@@ -280,6 +332,26 @@ describe("scan-processes.ps1（7.2 第 2、3 步）", () => {
     expect(joined.match(/Stop-Process/g)).toHaveLength(1);
     expect(joined).toContain("Stop-Process -InputObject $pr -Force");
     expect(joined).toContain("AddSeconds(5)");
+  });
+
+  it("别的会话里的不结束；挡路的只有自己的程序和要写、要删的位置上的；祖先里的 OpenDots.exe 不跳过", () => {
+    const joined = codeLines.join("\n");
+    expect(joined).toContain("$mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId");
+    expect(joined).toContain("$other = ($null -eq $p.SessionId) -or ([int]$p.SessionId -ne $mySession)");
+    // 先跳过桥、不认识的、别的会话的，再结束
+    const first = joined.slice(joined.indexOf("foreach ($f in @(Scan)) {"));
+    const stop = first.indexOf("Stop-Process");
+    for (const s of ["if ($f.Bridge) { continue }", 'if (-not $f.Known) { Write-Output ("U`t" + $line); continue }', 'if ($f.Other) { Write-Output ("O`t" + $line); continue }']) {
+      const i = first.indexOf(s);
+      expect(i, s).toBeGreaterThanOrEqual(0);
+      expect(i, s).toBeLessThan(stop);
+    }
+    expect(joined).toContain("$areas = @($nodeDir, $prefix + 'app\\', $prefix + 'licenses\\', $prefix + 'source\\')");
+    expect(joined).toContain("Blocks = ($known -or (InArea $exe))");
+    expect(joined).toContain("return ($rest.StartsWith('unins', $ord) -and $rest.EndsWith('.exe', $ord))");
+    expect(joined).toContain("if ($anc.ContainsKey($id) -and (-not $known)) { continue }");
+    expect(joined).toContain("if ($f.Blocks) { $flags += 'b' }");
+    expect(joined).toContain("if ($f.Other) { $flags += 'o' }");
   });
 
   it("安装目录只从占位符进来，正好一处", () => {

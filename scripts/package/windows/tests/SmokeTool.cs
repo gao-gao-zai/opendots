@@ -11,6 +11,7 @@
 //   wait-locked <秒>     等到 lock 占好了，退出码 0；到时间还没有，退出码 1
 //   unlock               让 lock 关掉文件退出
 //   wait-gone <文件> <秒> 等到文件不在了（比如托盘读走了 first-run.json），退出码 0；到时间还在，退出码 1
+//   wait-text <文件> <字> <秒> 等到文件里有这段字（比如卸载日志写到 Log closed），退出码 0；到时间还没有，退出码 1
 // 等的时候每 100 毫秒看一次，有上限，不会一直等下去。
 using System;
 using System.IO;
@@ -43,8 +44,28 @@ static class SmokeTool {
       if (!int.TryParse(args[2], out seconds)) return 2;
       return WaitGone(args[1], seconds);
     }
-    Console.Error.WriteLine("用法：SmokeTool hold | wait-tray <秒> | wait-no-tray <秒> | lock <文件> <秒> | wait-locked <秒> | unlock | wait-gone <文件> <秒>");
+    if (args.Length == 4 && args[0] == "wait-text") {
+      if (!int.TryParse(args[3], out seconds)) return 2;
+      return WaitText(args[1], args[2], seconds);
+    }
+    Console.Error.WriteLine("用法：SmokeTool hold | wait-tray <秒> | wait-no-tray <秒> | lock <文件> <秒> | wait-locked <秒> | unlock | wait-gone <文件> <秒> | wait-text <文件> <字> <秒>");
     return 2;
+  }
+
+  static int WaitText(string path, string text, int seconds) {
+    DateTime end = DateTime.UtcNow.AddSeconds(seconds);
+    while (true) {
+      try {
+        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (StreamReader r = new StreamReader(fs, true)) {
+          if (r.ReadToEnd().Contains(text)) return 0;
+        }
+      } catch (IOException) {
+      } catch (UnauthorizedAccessException) {
+      }
+      if (DateTime.UtcNow >= end) return 1;
+      Thread.Sleep(100);
+    }
   }
 
   static int Hold() {

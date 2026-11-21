@@ -11,10 +11,11 @@
 ;   7.1  [Setup]（PrivilegesRequired=lowest、{autopf}、AppId、HKCU 卸载项）、[Icons]、[Tasks]、[Run]；
 ;        [Code] DecideTarget：安装目录只能是空目录或 OpenDots 自己的目录，升级只认卸载项指向的那个目录
 ;   6.4  [Tasks] autostart、[Code] WriteFirstRunJson
-;   7.2  [Setup] CloseApplications=no；[Code] PrepareToInstall → QuitTray、ClearInstallDir（RunScan、改名 node.exe）；
-;        CurStepChanged(ssPostInstall) → PruneOldFiles（不在拷文件之前整目录删）
+;   7.2  [Setup] CloseApplications=no；[Code] PrepareToInstall → QuitTray（--only-self）、ClearInstallDir（RunScan、
+;        BusyExe 独占打开、改名 node.exe）；CurStepChanged(ssPostInstall) → PruneOldFiles（不在拷文件之前整目录删）；
+;        没装成：DeinitializeSetup → RelaunchTray（--after-cancel），拷到一半失败照实说
 ;        第 0 步（v0.6）：[Code] PrepareToInstall 里 CheckForMutexes、AskQuitOtherTray，CurPageChanged 的说明
-;   7.4  [Code] CurUninstallStepChanged（usUninstall：QuitTray、UninstallClearProcesses、DeleteAutostartIfOurs；
+;   7.4  [Code] CurUninstallStepChanged（usUninstall：QuitTray（--only-self）、UninstallClearProcesses、DeleteAutostartIfOurs；
 ;        usDone：ShowUninstallSummary）、[UninstallDelete]
 ; 列进程的 PowerShell 在同目录的 scan-processes.ps1，编译时逐行嵌进 [Code] 的 ScanScriptTemplate（helpers.iss）。
 ; 文件是带 BOM 的 UTF-8（Inno 认 BOM 才按 UTF-8 读中文）。
@@ -156,6 +157,9 @@ const
   ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
   RunValueName = 'OpenDots';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdBraced}_is1';
+  // 7.2 第 1 步、7.4：升级、卸载只让这一份 exe 起的托盘退出（5.4 的 --only-self）；第 0 步问过你、你选了"是"，用 QuitAny
+  QuitSelf = '--quit --only-self --wait 60';
+  QuitAny = '--quit --wait 60';
   // FILE_ATTRIBUTE_REPARSE_POINT（junction、符号链接）：不进去、不删、不列
   FAReparse = $400;
   // 安装目录是哪一种（DecideTarget 定）。0 = 还没定，或者不能装进去
@@ -176,6 +180,7 @@ var
   RenamedNode: String;        // node.exe 改成的名字；没装完就失败时 DeinitializeSetup 改回来
   InstallStarted: Boolean;    // 进了 ssInstall：开始改 {app} 里的文件了
   InstallDone: Boolean;
+  TrayWasOurs: Boolean;       // 升级前在跑的托盘是这一份（--quit --only-self 让它退了）：没装成、文件又没动时重新拉起
   AutostartNote: TNewStaticText;
   TasksListShrunk: Boolean;
   // 最近一次 RunScan 的结果
@@ -183,20 +188,24 @@ var
   ScanError: String;
   ScanBridgeCount: Integer;
   ScanBridgePids: String;
-  ScanOtherCount: Integer;
-  ScanOthers: String;
+  ScanBlockCount: Integer;    // 挡路的：自己的程序，或者 exe 在要写、要删的位置上（第一遍结束失败的也算）
+  ScanBlocks: String;
+  ScanOtherSession: Boolean;  // 挡路的里面有在别的会话或账户里的
+  ScanFailedPids: String;     // 第一遍结束失败的进程号（;1;2; 这样），复查时不再重复列
   // 卸载
   UninstallLeftBridges: Boolean;
+  UninstallLeftProcs: Boolean;
   AutostartLeft: String;      // 删不掉的 Run 值（最后一页告诉你）
 
 #include "helpers.iss"
 
 // ---------- 列进程、结束进程（7.2 第 2、3 步） ----------
 
-// 跑一遍 scan-processes.ps1：结束 {app} 下没退干净的自己的程序（不碰 MCP 桥），再复查一遍还剩什么
+// 跑一遍 scan-processes.ps1：结束 {app} 下没退干净的自己的程序（不碰 MCP 桥，不碰别的会话里的），再复查一遍还剩什么。
+// 挡路的只有自己的程序、exe 在要写要删的位置上的；别的只写日志（7.2 第 3 步，v0.7）
 procedure RunScan(const App: String);
 var
-  Params, Line, Tag, Path: String;
+  Params, Line, Tag, Path, Flags, Why: String;
   Output: TExecOutput;
   Code, I: Integer;
   F: TArrayOfString;
@@ -205,8 +214,10 @@ begin
   ScanError := '';
   ScanBridgeCount := 0;
   ScanBridgePids := '';
-  ScanOtherCount := 0;
-  ScanOthers := '';
+  ScanBlockCount := 0;
+  ScanBlocks := '';
+  ScanOtherSession := False;
+  ScanFailedPids := ';';
   Params := ScanParams(App);
   Log('列进程：' + PowerShellExe + ' ' + Params);
   try
@@ -239,17 +250,34 @@ begin
     if GetArrayLength(F) < 3 then Continue;
     Tag := F[0];
     Path := Unesc(F[2]);
+    // 第 4 个字段：F 是结束失败的原因，S 是标记（行尾的 Tab 被 Trim 去掉时就是没有标记）
+    Flags := '';
+    if GetArrayLength(F) > 3 then Flags := F[3];
     if Tag = 'B' then begin
       ScanBridgeCount := ScanBridgeCount + 1;
       if ScanBridgePids <> '' then ScanBridgePids := ScanBridgePids + '、';
       ScanBridgePids := ScanBridgePids + F[1];
+    end else if Tag = 'F' then begin
+      // 第一遍结束失败的也挡路（复查时它可能刚好退了，宁可让你再点一次重试）
+      Why := Unesc(Flags);
+      ScanBlockCount := ScanBlockCount + 1;
+      ScanFailedPids := ScanFailedPids + F[1] + ';';
+      ScanBlocks := ScanBlocks + '  ' + Path + '（进程号 ' + F[1] + '，结束不了：' + Why + '）' + #13#10;
     end else if Tag = 'S' then begin
-      ScanOtherCount := ScanOtherCount + 1;
-      ScanOthers := ScanOthers + '  ' + Path + '（进程号 ' + F[1] + '）' + #13#10;
+      if Pos('b', Flags) = 0 then
+        Log('  不挡路，只记下：' + Path + '（进程号 ' + F[1] + '）')
+      else begin
+        if Pos('o', Flags) > 0 then ScanOtherSession := True;
+        if Pos(';' + F[1] + ';', ScanFailedPids) = 0 then begin
+          ScanBlockCount := ScanBlockCount + 1;
+          ScanBlocks := ScanBlocks + '  ' + Path + '（进程号 ' + F[1] + Pick(Pos('o', Flags) > 0, '，在别的会话或账户里', '') + '）' + #13#10;
+        end;
+      end;
     end;
   end;
   if ScanOk then
-    Log('复查：MCP 桥 ' + IntToStr(ScanBridgeCount) + ' 个，其他还在的 ' + IntToStr(ScanOtherCount) + ' 个')
+    Log('复查：MCP 桥 ' + IntToStr(ScanBridgeCount) + ' 个，挡路的 ' + IntToStr(ScanBlockCount) + ' 个' +
+      Pick(ScanOtherSession, '（有的在别的会话或账户里）', ''))
   else begin
     if ScanError = '' then
       ScanError := 'PowerShell 没有输出 OD-SCAN-OK（退出码 ' + IntToStr(Code) + '）';
@@ -257,20 +285,38 @@ begin
   end;
 end;
 
-// 7.2 第 1 步：OpenDots.exe --quit --wait 60。0 = 托盘退了或者本来没在跑，1 = 60 秒没退完，2 = 参数不对
-procedure QuitTray(const Exe: String);
+// 挡路的进程，请你怎么处理
+function BlockText: String;
+begin
+  if ScanOtherSession then
+    Result := '下面这些 OpenDots 的程序在别的会话或账户里运行（比如另一个登录的账户、远程桌面），安装程序不结束它们：' + #13#10#13#10 +
+      ScanBlocks + #13#10 + '请到那个会话或账户里从托盘菜单退出 OpenDots，关掉其余的程序后点“重试”。'
+  else
+    Result := '下面这些从安装目录启动的程序还在运行（结束不了，或者不是 OpenDots 装的、但在要覆盖或删除的位置上）：' + #13#10#13#10 +
+      ScanBlocks + #13#10 + '请关掉它们后点“重试”。';
+end;
+
+// 7.2 第 1 步：OpenDots.exe <Params>，返回退出码（起不来是 -1）。Params 是 QuitSelf（升级、卸载）或 QuitAny（第 0 步问过你以后）。
+// 0 = 托盘退了或者本来没在跑，1 = 60 秒没退完或者打不开，2 = 参数不对，
+// 3 = 在跑的是另一份（--only-self 不让它退），4 = 认不出在跑的托盘是哪一份（--only-self 不让它退）。
+// 认不得 --only-self 的旧版托盘把它当成不认识的参数忽略，照 --quit --wait 60 退出
+function QuitTray(const Exe, Params: String): Integer;
 var
   Code: Integer;
 begin
-  Log('跑 "' + Exe + '" --quit --wait 60');
-  if not Exec(Exe, '--quit --wait 60', ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+  Result := -1;
+  Log('跑 "' + Exe + '" ' + Params);
+  if not Exec(Exe, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
     Log('起不来（' + SysErrorMessage(Code) + '），接着按路径结束');
     Exit;
   end;
+  Result := Code;
   case Code of
     0: Log('--quit 退出码 0：托盘退了，或者本来就没在跑');
-    1: Log('--quit 退出码 1：60 秒内没退完，接着按路径结束');
+    1: Log('--quit 退出码 1：60 秒内没退完（或者打不开它），接着按路径结束');
     2: Log('--quit 退出码 2：参数不对，接着按路径结束');
+    3: Log('--quit 退出码 3：在跑的是另一份 OpenDots，没让它退');
+    4: Log('--quit 退出码 4：认不出在跑的托盘是哪一份（可能是以管理员身份运行的），没让它退');
   else
     Log('--quit 退出码 ' + IntToStr(Code) + '，接着按路径结束');
   end;
@@ -416,22 +462,75 @@ begin
   Result := IsUpgrade and HasTask(PrevTasks, 'desktopicon');
 end;
 
-// 7.2 第 2～5 步。返回空串 = 可以装；否则是 PrepareToInstall 要显示的原因（不装，旧版原样留着）
+// 点"取消"会怎样（7.2 第 6 步，v0.7）：这时还没改任何文件；托盘是我们让它退的，就会重新打开
+function CancelText: String;
+begin
+  if TrayWasOurs then
+    Result := '点“取消”就不装新版，OpenDots 会重新打开。'
+  else if TargetKind >= dkInstaller then
+    Result := '点“取消”就不装新版，已经装的 OpenDots 不变。'
+  else
+    Result := '点“取消”就不装。';
+end;
+
+// PrepareToInstall 返回的原因（安装程序显示它，然后只能退出）。
+// 不写成 #13#10 + '中文' 这样以 # 字符开头的常量表达式：Pascal Script 按 AnsiString 折叠，中文变成问号（wine 里实测）
+function NotInstalled(const Why: String): String;
+begin
+  Result := '没有装新版：' + Why;
+  if TrayWasOurs then Result := Result + #13#10#13#10 + 'OpenDots 会重新打开。';
+end;
+
+// 试着独占打开 OpenDots.exe、odjob.exe：打不开就是还有程序在用它（列进程看不到的，比如以管理员身份运行的托盘）。
+// 只打开、不写，打开了马上关
+function BusyExe(const App: String): String;
+var
+  Names: TArrayOfString;
+  I: Integer;
+  P: String;
+  S: TFileStream;
+begin
+  Result := '';
+  SetArrayLength(Names, 2);
+  Names[0] := 'OpenDots.exe';
+  Names[1] := 'odjob.exe';
+  for I := 0 to GetArrayLength(Names) - 1 do begin
+    P := AddBackslash(App) + Names[I];
+    if FileExists(P) then begin
+      try
+        S := TFileStream.Create(P, fmOpenReadWrite or fmShareExclusive);
+        S.Free;
+      except
+        Log('独占打开 ' + P + ' 失败：' + GetExceptionMessage);
+        Result := Result + '  ' + P + #13#10;
+      end;
+    end;
+  end;
+end;
+
+// 7.2 第 2～5 步。返回空串 = 可以装；否则是 PrepareToInstall 要显示的原因（这时还没改任何文件）
 function ClearInstallDir(const App: String): String;
 var
-  Node, OldName, Msg: String;
+  Node, OldName, Msg, Busy: String;
 begin
   Result := '';
   Node := AddBackslash(App) + 'node\node.exe';
   while True do begin
     RunScan(App);
-    // 先看有没有结束不了的：这时还没改任何文件，点取消就原样留着旧版
-    if ScanOk and (ScanOtherCount > 0) then begin
-      if AskRetry('还有 OpenDots 的程序没退出',
-          '下面这些从安装目录启动的程序还在运行（结束不了，或者不是 OpenDots 装的），可能占着要覆盖的文件：' + #13#10#13#10 +
-          ScanOthers + #13#10 + '请关掉它们后点“重试”；点“取消”就不装，旧版原样留着。', '取消') then
+    // 先看有没有挡路的：这时还没改任何文件
+    if ScanOk and (ScanBlockCount > 0) then begin
+      if AskRetry('还有 OpenDots 的程序没退出', BlockText + #13#10 + CancelText, '取消') then
         Continue;
-      Result := '没有装：安装目录里还有程序在运行。' + #13#10#13#10 + ScanOthers;
+      Result := NotInstalled('安装目录里还有程序在运行。' + #13#10#13#10 + ScanBlocks);
+      Exit;
+    end;
+    // --quit 没退成、列进程又看不到的（v0.7）：不管列进程成不成功都试一次
+    Busy := BusyExe(App);
+    if Busy <> '' then begin
+      if AskRetry('OpenDots 还在运行', 'OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后点重试。' + #13#10#13#10 +
+          Busy + #13#10 + CancelText, '取消') then
+        Continue;
+      Result := NotInstalled('OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后重新运行安装程序。' + #13#10#13#10 + Busy);
       Exit;
     end;
     // 7.2 第 4 步：给 MCP 桥让路。改名不影响正在跑的桥；不知道有没有桥时（列不出进程）也改，反正无害，托盘下次启动会删掉
@@ -450,9 +549,9 @@ begin
       Msg := Node + ' 被别的程序占着，改不了名，请关掉占着它的程序后点重试'
     else
       Msg := '终端里的 Claude Code、Codex 可能开着 OpenDots 的 MCP 桥（列不出进程：' + ScanError + '），请关掉它们后点重试';
-    if AskRetry('OpenDots 的 node.exe 被占着', Msg + #13#10#13#10 + '不会强行结束 MCP 桥，也不会只装一半；点“取消”就不装，旧版原样留着。', '取消') then
+    if AskRetry('OpenDots 的 node.exe 被占着', Msg + #13#10#13#10 + '不会强行结束 MCP 桥，也不会只装一半。' + CancelText, '取消') then
       Continue;
-    Result := '没有装：' + Msg;
+    Result := NotInstalled(Msg);
     Exit;
   end;
 end;
@@ -518,16 +617,17 @@ begin
   end;
 end;
 
-// 7.2 第 0 步（v0.6）：第一次安装，但会话里已经有一份托盘（单实例不分安装位置），不退出它的话 --after-install 会转给它
-procedure AskQuitOtherTray;
+// 7.2 第 0 步（v0.6；v0.7：升级时 --only-self 返回 3 也走这一步）：会话里有另一份托盘（单实例不分安装位置），
+// 不退出它的话 --after-install / --after-upgrade 会转给它。问过你、你选了"是"才让它退（QuitAny，不带 --only-self）
+procedure AskQuitOtherTray(const Why: String);
 begin
-  Log('第一次安装，会话里已经有托盘在跑（' + TrayMutex + '）');
+  Log(Why);
   if WizardSilent then
     Log('静默安装：当作“否”，不退出另一份，照常装，装完不拉起这一份')
   else if MsgBox('另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？', mbConfirmation, MB_YESNO) = IDYES then begin
     Log('你选了退出它：从安装包里取出新的 OpenDots.exe 到 {tmp}');
     ExtractTemporaryFile('OpenDots.exe');
-    QuitTray(ExpandConstant('{tmp}\OpenDots.exe'));
+    QuitTray(ExpandConstant('{tmp}\OpenDots.exe'), QuitAny);
   end else
     Log('你选了否：不退出另一份，照常装，装完不拉起这一份');
 end;
@@ -535,17 +635,25 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   App, Exe: String;
+  Before: Boolean;
+  Code: Integer;
 begin
   App := ExpandConstant('{app}');
   // 目录这时才最终定下来（跳过目录页、静默安装都走到这里）
   Result := DecideTarget(App);
   if Result <> '' then Exit;
   Exe := AddBackslash(App) + 'OpenDots.exe';
-  if TargetKind = dkUpgrade then
-    // 7.2 第 1 步：升级时不问，直接让托盘退出
-    QuitTray(Exe)
-  else if CheckForMutexes(TrayMutex) then
-    AskQuitOtherTray;
+  if (TargetKind >= dkInstaller) and FileExists(Exe) then begin
+    // 7.2 第 1 步：不问，只让这一份 exe 起的托盘退出。先记下托盘原来在不在跑：没装成时要把它重新拉起来
+    Before := CheckForMutexes(TrayMutex);
+    Code := QuitTray(Exe, QuitSelf);
+    TrayWasOurs := Before and ((Code = 0) or (Code = 1));
+    if TrayWasOurs then Log('退出的是这个目录的托盘：没装成、文件又没动时用 --after-cancel 重新打开');
+    if Code = 3 then
+      AskQuitOtherTray('会话里在跑的是另一份 OpenDots（不是 ' + Exe + ' 起的）');
+    // 4（认不出）：不让它退，交给 ClearInstallDir 的独占打开去拦
+  end else if CheckForMutexes(TrayMutex) then
+    AskQuitOtherTray('第一次安装，会话里已经有托盘在跑（' + TrayMutex + '）');
   // 7.2 第 2～5 步：只在 {app} 是 OpenDots 的目录（或者上次卸载的残留）时做，不碰别的目录里的程序
   if TargetKind >= dkResidue then
     Result := ClearInstallDir(App)
@@ -729,6 +837,28 @@ begin
   end;
 end;
 
+// 7.2 第 6 步（v0.7）：没装成、文件也没动，托盘原来是这一份在跑：以你的身份重新拉起它。
+// --after-cancel：照手动启动，不开浏览器、不弹气泡（--after-upgrade 会弹"已升级"，这时并没有升级）
+procedure RelaunchTray;
+var
+  Exe: String;
+  Code: Integer;
+begin
+  Exe := ExpandConstant('{app}\OpenDots.exe');
+  if not FileExists(Exe) then begin
+    Log('没装成：' + Exe + ' 不在，不重新打开');
+    Exit;
+  end;
+  if CheckForMutexes(TrayMutex) then begin
+    Log('没装成：会话里还有托盘在跑，不重新打开');
+    Exit;
+  end;
+  if ExecAsOriginalUser(Exe, '--after-cancel', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('没装成：重新打开 OpenDots（"' + Exe + '" --after-cancel）')
+  else
+    Log('没装成：重新打开 OpenDots 失败（' + SysErrorMessage(Code) + '）');
+end;
+
 procedure DeinitializeSetup;
 var
   Node: String;
@@ -741,40 +871,48 @@ begin
       else Log('没装完：node.exe 改不回来，旧的在 ' + RenamedNode);
     end;
   end;
-  // 拷文件拷到一半失败：Inno 回滚只删这次新建的文件，被覆盖的旧文件回不来，旧版不一定还能用
   if InstallStarted and not InstallDone and (TargetKind >= dkInstaller) then begin
+    // 拷文件拷到一半失败：Inno 回滚只删这次新建的文件，被覆盖的旧文件回不来，旧版不一定还能用。不拉起托盘
     Log('这次没装完，OpenDots 现在可能不完整，请重新运行安装程序');
+    if TrayWasOurs then Log('文件可能不完整：不重新打开 OpenDots');
     if not WizardSilent then MsgBox('这次没装完，OpenDots 现在可能不完整，请重新运行安装程序。', mbError, MB_OK);
-  end;
+  end else if TrayWasOurs and not InstallStarted then
+    // 在 PrepareToInstall 里取消、失败，或者之后、拷文件之前退出：{app} 里的文件一个没动
+    RelaunchTray;
 end;
 
 // ---------- 卸载（7.4） ----------
 
-// 7.4 第 1 点：结束没退干净的进程，MCP 桥不杀；桥还开着就请你关掉后重试，或者跳过
+// 7.4 第 1 点：结束没退干净的进程，MCP 桥不杀；桥还开着、或者有挡路的结束不了，就请你关掉后重试，或者跳过。
+// 不挡路的（不是我们装的、也不在要删的位置上）只写日志
 procedure UninstallClearProcesses(const App: String);
 var
   Text: String;
 begin
   UninstallLeftBridges := False;
+  UninstallLeftProcs := False;
   while True do begin
     RunScan(App);
     if not ScanOk then begin
       Log('卸载：列不出进程，照常删；删不掉的最后一页列出来');
       Exit;
     end;
-    if (ScanBridgeCount = 0) and (ScanOtherCount = 0) then Exit;
+    if (ScanBridgeCount = 0) and (ScanBlockCount = 0) then Exit;
     Text := '';
     if ScanBridgeCount > 0 then
       Text := '它们占着 ' + AddBackslash(App) + 'node\node.exe（进程号 ' + ScanBridgePids + '），卸载程序删不掉。' + #13#10;
-    if ScanOtherCount > 0 then
-      Text := Text + '另外这些从安装目录启动的程序还在运行：' + #13#10 + ScanOthers;
-    Text := Text + #13#10 + '请关掉终端里的 Claude Code、Codex 后点“重试”；点“跳过”就留下这几个文件，卸载完会告诉你位置，关掉以后手动删。';
+    if ScanBlockCount > 0 then
+      Text := Text + BlockText + #13#10;
+    if ScanBridgeCount > 0 then
+      Text := Text + #13#10 + '请关掉终端里的 Claude Code、Codex 后点“重试”；';
+    Text := Text + '点“跳过”就留下这几个文件，卸载完会告诉你位置，关掉以后手动删。';
     if ScanBridgeCount > 0 then begin
       if AskRetry('终端里的 Claude Code、Codex 开着 OpenDots 的 MCP 桥（' + IntToStr(ScanBridgeCount) + ' 个）', Text, '跳过') then Continue;
     end else begin
       if AskRetry('还有 OpenDots 的程序没退出', Text, '跳过') then Continue;
     end;
-    UninstallLeftBridges := True;
+    UninstallLeftBridges := ScanBridgeCount > 0;
+    UninstallLeftProcs := ScanBlockCount > 0;
     Exit;
   end;
 end;
@@ -903,7 +1041,8 @@ begin
   if DirExists(App) then CollectLeftovers(App, Left, Count, Foreign);
   if Count > 0 then begin
     Text := Text + #13#10 + '安装目录里这些文件没删掉';
-    if UninstallLeftBridges then Text := Text + '（MCP 桥还开着）';
+    if UninstallLeftBridges then Text := Text + '（MCP 桥还开着）'
+    else if UninstallLeftProcs then Text := Text + '（还有程序在运行）';
     Text := Text + '，关掉还在用它们的程序（终端里的 Claude Code、Codex，或者还在运行的 OpenDots）以后手动删：' + #13#10 + Left;
     if Count > 20 then Text := Text + '  ……一共 ' + IntToStr(Count) + ' 个' + #13#10;
   end;
@@ -919,12 +1058,18 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   App: String;
+  Code: Integer;
 begin
   App := ExpandConstant('{app}');
   if CurUninstallStep = usUninstall then begin
     Log('卸载 ' + App);
-    // 7.4 第 1 点的顺序：先让托盘退出，再结束没退干净的，然后才删自启项（托盘退了就不会再写 Run）
-    if FileExists(AddBackslash(App) + 'OpenDots.exe') then QuitTray(AddBackslash(App) + 'OpenDots.exe');
+    // 7.4 第 1 点的顺序：先让托盘退出，再结束没退干净的，然后才删自启项（托盘退了就不会再写 Run）。
+    // 只让这一份 exe 起的托盘退出：另一份（比如压缩包版）在跑时返回 3，不动它，照常卸载，列进程本来就只看 {app}
+    if FileExists(AddBackslash(App) + 'OpenDots.exe') then begin
+      Code := QuitTray(AddBackslash(App) + 'OpenDots.exe', QuitSelf);
+      if Code = 3 then Log('卸载：在跑的是另一份 OpenDots，不让它退，照常卸载 ' + App)
+      else if Code = 4 then Log('卸载：认不出在跑的托盘是哪一份，不让它退；照常卸载，删不掉的最后一页列出来');
+    end;
     UninstallClearProcesses(App);
     DeleteAutostartIfOurs(App);
   end else if CurUninstallStep = usDone then

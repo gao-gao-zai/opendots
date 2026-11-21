@@ -3,7 +3,9 @@
 # 在 wine 里实跑 opendots.iss 编出来的安装程序（m6-spec 7.1～7.4、6.4、11.2）：
 #   不能装进去的目录（别的项目、压缩包版、已经装在别处）、上次卸载留下的 node.exe 被占着、第一次安装、覆盖升级
 #   （删上一版留下的旧文件、拷到一半失败）、卸载（目录里有你自己的文件）、带中文、空格、'、[ ] 的目录、桌面图标、
-#   OpenDots.exe 不见了的那一份。Windows 上才能验的部分（PowerShell 列进程、结束进程、给正在跑的 node.exe 改名）见文末。
+#   OpenDots.exe 不见了的那一份；托盘这一边（5.4 的 --quit --only-self、--after-cancel）：odjob.exe、OpenDots.exe 被占着时
+#   不装、把这一份重新打开，认不出的托盘（返回 4）、另一份（返回 3）不让它退。
+#   Windows 上才能验的部分（PowerShell 列进程、结束进程、给正在跑的 node.exe 改名）见文末。
 #
 # 用法：scripts/package/windows/tests/smoke-wine.sh --setup <OpenDots-*-setup-win-x64.exe> [--out <结果目录>]
 #   结果默认写在 <仓库>/release/wine-installer-smoke/<时间>/（release/ 被忽略）：report.txt、各步的 Inno 日志、托盘日志。
@@ -96,6 +98,12 @@ unlockfile() { tool unlock && wait "$LOCKPID"; }
 setup() { local log="$1"; shift; wine "$SETUPW" /VERYSILENT /SUPPRESSMSGBOXES "/LOG=$(zpath "$log")" "$@"; }
 uninstall() { local exe="$1" log="$2"; wine "$exe" /VERYSILENT /SUPPRESSMSGBOXES "/LOG=$(zpath "$log")"; }
 quittray() { wine "$1\\OpenDots.exe" --quit --wait 60 && tool wait-no-tray 30; }
+# tray.log 里最近一次"托盘启动："那一行有没有这段字
+traystart() { grep -F "托盘启动：" "$LOCAL/OpenDots/tray.log" 2>/dev/null | tail -1 | grep -qF -- "$1"; }
+# 另一份 OpenDots：把装好的 OpenDots.exe 拷到结果目录里跑（照 native/windows/tray/tests/SmokeWine.cs 的 P 场景）。
+# 只拷 exe：起不来服务，托盘停在"启动失败"，照样占着单实例、听 Quit，也碰不到数据目录
+OTHER="$OUT/另一份 目录"
+OTHERW="$(zpath "$OTHER")"
 # 卸载程序的第一段把自己拷到临时目录再起第二段；等这个前缀里的 wine 进程都退了（最多 5 分钟）
 settle() { timeout 300 wineserver -w; }
 
@@ -216,8 +224,10 @@ rc=$?
 check "升级退出码 0（实际 $rc）" test "$rc" -eq 0
 L="$OUT/6-upgrade.log"
 check "日志：认出是升级" haslog "$L" "卸载项指向它，OpenDots.exe 也在：升级"
-check "日志：先跑了 --quit" haslog "$L" "OpenDots.exe\" --quit --wait 60"
+check "日志：先跑了 --quit --only-self" haslog "$L" "OpenDots.exe\" --quit --only-self --wait 60"
 check "日志：--quit 退出码 0" haslog "$L" "--quit 退出码 0"
+check "日志：记下退出的是这个目录的托盘" haslog "$L" "退出的是这个目录的托盘"
+check "托盘日志：--only-self 认出是这一份" grep -qF "正在跑的托盘是这一份" "$LOCAL/OpenDots/tray.log"
 if kill -0 "$TRAY" 2>/dev/null; then bad "旧托盘在升级前退出了（进程 $TRAY 还在）"; else wait "$TRAY"; ok "旧托盘在升级前退出了"; fi
 check "日志：列进程用 -EncodedCommand" haslog "$L" "-ExecutionPolicy Bypass -EncodedCommand "
 check "日志：wine 里列不出进程，照实记下" haslog "$L" "列不出进程："
@@ -236,7 +246,29 @@ check "升级后的托盘起来了" tool wait-tray 60
 node "$HERE/selftest-cases.ts" scan-log "$L" "$APPW" >>"$REPORT" 2>&1
 check "日志里的 -EncodedCommand 解开就是 scan-processes.ps1（目录 $APPW）" test "$?" -eq 0
 
-say "== 7 升级时拷文件拷到一半失败（app\\server.mjs 被占着）：说实话，不删旧文件"
+say "== 6b 升级时 odjob.exe 被占着（列进程看不到的那种，比如以管理员身份运行的）：不装，什么都不改，OpenDots 重新打开"
+sha256sum "$APP/OpenDots.exe" "$APP/odjob.exe" "$APP/node/node.exe" "$APP/app/server.mjs" >"$OUT/6b-before.txt"
+check "占住了 odjob.exe" lockfile "$APPW\\odjob.exe" odjob
+setup "$OUT/6b-busy-odjob.log"
+rc=$?
+L="$OUT/6b-busy-odjob.log"
+check "退出码 7（实际 $rc）" test "$rc" -eq 7
+check "日志：先让这一份的托盘退了" haslog "$L" "退出的是这个目录的托盘"
+check "日志：独占打开 odjob.exe 失败" haslog "$L" "独占打开 $APPW\\odjob.exe 失败"
+check "日志：点名 OpenDots 还在运行" haslog "$L" "OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后点重试"
+check "日志：照实说会重新打开" haslog "$L" "点“取消”就不装新版，OpenDots 会重新打开。"
+check "日志：没装成的原因照实写" haslog "$L" "PrepareToInstall failed: 没有装新版：OpenDots 还在运行"
+# 原因的最后一行单独是"OpenDots 会重新打开。"（以 #13#10 开头拼中文时 Pascal Script 会把中文折成问号）
+check "日志：原因最后一行是“OpenDots 会重新打开。”，中文没变成问号" sh -c 'tr -d "\r" <"$1" | grep -qxE " *OpenDots 会重新打开。"' _ "$L"
+check "日志：没给 node.exe 改名" not haslog "$L" "node.exe 改名成 "
+check "日志：用 --after-cancel 重新打开" haslog "$L" "没装成：重新打开 OpenDots（\"$APPW\\OpenDots.exe\" --after-cancel）"
+check "文件一个没动" sha256sum -c --quiet "$OUT/6b-before.txt"
+check "放开 odjob.exe" unlockfile
+check "OpenDots 重新起来了" tool wait-tray 60
+check "托盘日志：这次是 --after-cancel 起的" traystart "（--after-cancel：安装取消了，重新拉起）"
+check "托盘日志：认得 --after-cancel（没有不认识的参数）" not traystart "忽略了不认识的参数"
+
+say "== 7 升级时拷文件拷到一半失败（app\\server.mjs 被占着）：说实话，不删旧文件，不重新打开"
 printf 'stale\n' >"$APP/app/stale2.mjs"
 sha256sum "$APP/app/server.mjs" >"$OUT/server-before.txt"
 check "占住了 app\\server.mjs" lockfile "$APPW\\app\\server.mjs" server
@@ -246,16 +278,67 @@ L="$OUT/7-upgrade-fail.log"
 check "升级没成功（退出码 $rc）" test "$rc" -ne 0
 check "日志：这次没装完，OpenDots 可能不完整" haslog "$L" "这次没装完，OpenDots 现在可能不完整，请重新运行安装程序"
 check "日志：没装完就不照清单删旧文件" not haslog "$L" "上一版留下、这一版没有的文件"
+check "日志：文件可能不完整，不重新打开" haslog "$L" "文件可能不完整：不重新打开 OpenDots"
+check "日志：没有用 --after-cancel 重新打开" not haslog "$L" "没装成：重新打开 OpenDots"
+check "托盘没有被拉起来" tool wait-no-tray 10
 check "上一版留下的 app\\stale2.mjs 还在（拷文件之前不整目录删）" test -f "$APP/app/stale2.mjs"
 check "app\\build.json 还在" test -f "$APP/app/build.json"
 check "被占着的 app\\server.mjs 原样" sha256sum -c --quiet "$OUT/server-before.txt"
 check "node\\node.exe 在（新的拷进去了，或者改名的改回来了）" test -f "$APP/node/node.exe"
 check "放开 app\\server.mjs" unlockfile
+
+say "== 7b 托盘没在跑、OpenDots.exe 被占着：不装，不拉起"
+check "占住了 OpenDots.exe" lockfile "$APPW\\OpenDots.exe" tray
+setup "$OUT/7b-busy-tray.log"
+rc=$?
+L="$OUT/7b-busy-tray.log"
+check "退出码 7（实际 $rc）" test "$rc" -eq 7
+check "日志：独占打开 OpenDots.exe 失败" haslog "$L" "独占打开 $APPW\\OpenDots.exe 失败"
+check "日志：托盘原来没在跑，照实说已经装的不变" haslog "$L" "点“取消”就不装新版，已经装的 OpenDots 不变。"
+check "日志：没有用 --after-cancel 重新打开" not haslog "$L" "没装成：重新打开 OpenDots"
+check "放开 OpenDots.exe" unlockfile
 setup "$OUT/7-upgrade-again.log"
 rc=$?
 check "重新运行安装程序：退出码 0（实际 $rc）" test "$rc" -eq 0
 check "这回删了 app\\stale2.mjs" test ! -e "$APP/app/stale2.mjs"
 check "升级后的托盘起来了" tool wait-tray 60
+
+say "== 7c 认不出在跑的托盘（--only-self 返回 4）：不让它退，独占打开没拦住就照常装，装完不拉起"
+check "让托盘退出" quittray "$APPW"
+tool hold >"$OUT/hold.txt" 2>&1 &
+HOLD=$!
+check "假托盘占住了 Local\\OpenDots.Tray" tool wait-tray 60
+setup "$OUT/7c-unknown-tray.log"
+rc=$?
+L="$OUT/7c-unknown-tray.log"
+check "升级退出码 0（实际 $rc）" test "$rc" -eq 0
+check "日志：--quit 退出码 4" haslog "$L" "--quit 退出码 4"
+check "日志：装完时还有托盘在跑，不拉起这一份" haslog "$L" "装完时会话里还有托盘在跑：不拉起这一份"
+check "假托盘没收到 Quit" not holdsaw quit
+wine "$APPW\\OpenDots.exe" --quit --wait 60
+check "假托盘退出了" tool wait-no-tray 30
+if ! kill -0 "$HOLD" 2>/dev/null; then wait "$HOLD"; fi
+
+say "== 7d 另一份 OpenDots 在跑（--only-self 返回 3）：静默升级当作“否”，不让它退，装完不拉起"
+mkdir -p "$OTHER"
+cp "$APP/OpenDots.exe" "$OTHER/OpenDots.exe"
+wine "$OTHERW\\OpenDots.exe" >"$OUT/tray-other.txt" 2>&1 &
+OTHERPID=$!
+check "另一份起来了" tool wait-tray 60
+setup "$OUT/7d-other-tray.log"
+rc=$?
+L="$OUT/7d-other-tray.log"
+check "升级退出码 0（实际 $rc）" test "$rc" -eq 0
+check "日志：--quit 退出码 3" haslog "$L" "--quit 退出码 3"
+check "日志：认出是另一份" haslog "$L" "会话里在跑的是另一份 OpenDots"
+check "日志：静默安装当作“否”" haslog "$L" "静默安装：当作“否”，不退出另一份"
+check "日志：装完不拉起这一份" haslog "$L" "装完时会话里还有托盘在跑：不拉起这一份"
+check "另一份还在跑" kill -0 "$OTHERPID"
+check "托盘日志：--only-self 认出是另一份" grep -qF "正在跑的是另一份 OpenDots（" "$LOCAL/OpenDots/tray.log"
+check "让另一份退出" quittray "$OTHERW"
+if ! kill -0 "$OTHERPID" 2>/dev/null; then wait "$OTHERPID"; fi
+wine "$APPW\\OpenDots.exe" >"$OUT/tray-manual-2.txt" 2>&1 &
+check "手动起的托盘起来了" tool wait-tray 60
 
 say "== 8 卸载（7.4）：Run 指向本安装目录（大小写不同），安装目录里有你自己的文件"
 printf 'fake rotated log\n' >"$LOCAL/OpenDots/tray.log.1"
@@ -273,8 +356,8 @@ rc=$?
 settle
 check "卸载退出码 0（实际 $rc）" test "$rc" -eq 0
 L="$OUT/8-uninstall.log"
-check "日志：先让托盘退出" haslog "$L" "OpenDots.exe\" --quit --wait 60"
-check "日志：--quit 在列进程之前" before "$L" "--quit --wait 60" "列进程："
+check "日志：先让托盘退出" haslog "$L" "OpenDots.exe\" --quit --only-self --wait 60"
+check "日志：--quit 在列进程之前" before "$L" "--quit --only-self --wait 60" "列进程："
 check "日志：列进程在删自启项之前" before "$L" "列进程：" "删了 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 的 OpenDots"
 check "日志：删自启项在删文件之前" before "$L" "删了 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 的 OpenDots" "Deleting file"
 check "托盘退出了" tool wait-no-tray 30
@@ -339,27 +422,37 @@ check "OpenDots.exe 装回来了" test -f "$APP2/OpenDots.exe"
 check "托盘起来了" tool wait-tray 60
 check "托盘启动时读走了 first-run.json" tool wait-gone "$APP2W\\first-run.json" 60
 
-say "== 11 卸载：Run 指向另一份，data-dir.json 读不出来"
+say "== 11 卸载：另一份 OpenDots 在跑（--only-self 返回 3，不让它退），Run 指向另一份，data-dir.json 读不出来"
 check "让托盘退出" quittray "$APP2W"
+wine "$OTHERW\\OpenDots.exe" >"$OUT/tray-other-2.txt" 2>&1 &
+OTHERPID=$!
+check "另一份起来了" tool wait-tray 60
 cp "$ROAM/OpenDots/data-dir.json" "$OUT/data-dir.json.bak"
 printf '{"version":1,"dataDir":5}\n' >"$ROAM/OpenDots/data-dir.json"
 wine reg add "$RUN" /v OpenDots /t REG_SZ /d '"C:\Other\OpenDots\OpenDots.exe" --autostart' /f >/dev/null
 wine reg add "$APPROVED" /v OpenDots /t REG_BINARY /d 030000000000000000000000 /f >/dev/null
 uninstall "$APP2W\\unins000.exe" "$OUT/11-uninstall-special.log"
 rc=$?
-settle
+# 另一份还在跑，不能等这个前缀里的 wine 进程都退（settle）：等卸载程序的第二段把日志写完
+check "卸载程序走完了（日志写到 Log closed）" tool wait-text "$(zpath "$OUT/11-uninstall-special.log")" "Log closed" 300
 cp "$OUT/data-dir.json.bak" "$ROAM/OpenDots/data-dir.json"
 L="$OUT/11-uninstall-special.log"
 check "卸载退出码 0（实际 $rc）" test "$rc" -eq 0
+check "日志：--quit 退出码 3" haslog "$L" "--quit 退出码 3"
+check "日志：另一份不让它退，照常卸载" haslog "$L" "卸载：在跑的是另一份 OpenDots，不让它退，照常卸载"
+check "另一份还在跑" kill -0 "$OTHERPID"
 check "日志：Run 指向别处，不动" haslog "$L" "Run 的 OpenDots 值指向别处"
 check "Run 的 OpenDots（另一份的）还在" regval "$RUN" OpenDots
 check "StartupApproved\\Run 的 OpenDots（另一份的）还在" regval "$APPROVED" OpenDots
 check "日志：读不出 dataDir 时叫你先记下" haslog "$L" "（读不出来）。删配置目录之前先记下 data-dir.json 里的 dataDir"
 check "安装目录删干净了" test ! -e "$APP2"
+check "让另一份退出" quittray "$OTHERW"
+if ! kill -0 "$OTHERPID" 2>/dev/null; then wait "$OTHERPID"; fi
 snap >"$OUT/data-after-2.txt"
 check "数据目录、配置目录一个字节没动" cmp -s "$OUT/data-before.txt" "$OUT/data-after-2.txt"
 
 say "== 12 收尾"
+check "各步的 Inno 日志里，我们写的中文都没变成问号" not grep -qF '???' "$OUT"/[0-9]*.log
 for v in OpenDots OpenDotsSmokeOther; do
   wine reg delete "$RUN" /v "$v" /f >/dev/null 2>&1
   wine reg delete "$APPROVED" /v "$v" /f >/dev/null 2>&1
@@ -370,6 +463,9 @@ rmdir "$PROJ/app" "$PROJ/node" "$PROJ" "$ZIPD/app" "$ZIPD"
 wineserver -k
 say "PASS $PASSN 条，FAIL $FAILN 条。结果在 $OUT"
 say "wine 里验不了、要在 Windows 上验的：PowerShell 的 Get-CimInstance 列进程和 Stop-Process（wine 的 powershell.exe 是空壳），"
+say "  所以别的会话里的进程不结束、只有要写要删位置上的进程才挡路、第一遍结束失败也挡路这几条只有文字检查；"
 say "  MCP 桥开着时给正在跑的 node.exe 改名（W9）、改名失败时的重试和取消、卸载时的重试和跳过（都是对话框），向导各页的样子、"
-say "  目录页上拦下不能装的目录（有界面时的 MsgBox），junction、符号链接（reparse point）不进去，Run 值删不掉时不删 StartupApproved。"
+say "  目录页上拦下不能装的目录（有界面时的 MsgBox），junction、符号链接（reparse point）不进去，Run 值删不掉时不删 StartupApproved；"
+say "  以管理员身份运行的托盘（这里用 SmokeTool lock 占住 exe 模拟独占打开失败，用假托盘模拟 --only-self 返回 4），"
+say "  提权运行安装程序时 ExecAsOriginalUser 以谁的身份重新打开 OpenDots。"
 [ "$FAILN" -eq 0 ]
