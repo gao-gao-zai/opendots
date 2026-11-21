@@ -74,8 +74,8 @@ describe("C# 和 Inno 的参数", () => {
   it("ISCC 的参数：预处理变量、/O、/F，wine 里路径走 Z: 盘；有托盘图标时加 OdIcon", () => {
     expect(wineWinPath("/media/x/y.iss")).toBe("Z:\\media\\x\\y.iss");
     expect(() => wineWinPath("rel")).toThrow();
-    const base = { iss: "/a/o.iss", outDir: "/out", baseName: "OpenDots-0.1.0-setup-win-x64", stage: "/st", version: "0.1.0", commit: "abc" };
-    expect(isccArgs(base, wineWinPath)).toEqual(["/DOdVersion=0.1.0", "/DOdCommit=abc", "/DOdStage=Z:\\st", "/DOdArch=x64", "/OZ:\\out", "/FOpenDots-0.1.0-setup-win-x64", "Z:\\a\\o.iss"]);
+    const base = { iss: "/a/o.iss", outDir: "/out", baseName: "OpenDots-0.1.0-setup-win-x64", stage: "/st", version: "0.1.0", commit: "abc", manifest: "/m.txt" };
+    expect(isccArgs(base, wineWinPath)).toEqual(["/DOdVersion=0.1.0", "/DOdCommit=abc", "/DOdStage=Z:\\st", "/DOdArch=x64", "/DOdManifest=Z:\\m.txt", "/OZ:\\out", "/FOpenDots-0.1.0-setup-win-x64", "Z:\\a\\o.iss"]);
     expect(isccArgs({ ...base, icon: null }, wineWinPath)).not.toContain("/DOdIcon=");
     expect(isccArgs({ ...base, icon: "/st/OpenDots.ico" }, wineWinPath)).toContain("/DOdIcon=Z:\\st\\OpenDots.ico");
   });

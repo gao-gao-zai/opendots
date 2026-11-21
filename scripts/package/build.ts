@@ -46,7 +46,7 @@ import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
 import { run } from "./lib/exec.ts";
-import { runIsccNative, runIsccWine } from "./lib/inno.ts";
+import { runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, type PackageLicense, type WebLicense } from "./lib/licenses.ts";
 import { bundledPackages, readManifest, type BundleManifest, type BundledPackage } from "./lib/manifest.ts";
 import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
@@ -594,14 +594,22 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
     log(`  跳过安装程序：没有 ${relative(REPO, iss)}（F 块写）`);
     return files;
   }
+  // opendots.iss 没有托盘编不了（#error）；--allow-incomplete 时只出压缩包
+  if (!existsSync(join(root, "OpenDots.exe"))) {
+    log("  跳过安装程序：没有 OpenDots.exe（托盘没编出来）");
+    return files;
+  }
   const winePrefix = ctx.opts.winePrefix ?? process.env.OPENDOTS_WINEPREFIX;
   const innoLicensePath = ctx.opts.innoLicense ?? (winePrefix ? join(winePrefix, "drive_c", "Inno7", "license.txt") : "/opt/opendots-build/wine/drive_c/Inno7/license.txt");
   if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
   await writeBuildJson(ctx, root, s.target, "installer");
   await writeNotices(ctx, root, s.target, await readFile(innoLicensePath, "utf8"));
+  // 升级装完以后照这份清单删上一版留下的旧文件（opendots.iss 的 PruneOldFiles）；写在 stage 外面，免得它自己也被装进去
+  const manifest = join(s.parent, "install-manifest.txt");
+  log(`  文件清单 ${relative(REPO, manifest)}：${await writeInstallManifest(root, manifest)} 行`);
   // 3.2 第 8 步：OpenDots-<版本>-setup-win-x64.exe
   const baseName = `OpenDots-${label}-setup-win-x64`;
-  const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit, icon: s.icon };
+  const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit, icon: s.icon, manifest };
   const r =
     process.platform === "win32"
       ? await runIsccNative(isccOpts, ctx.opts.iscc ?? join(process.env["ProgramFiles"] ?? "C:\\Program Files", "Inno Setup 7", "ISCC.exe"))
