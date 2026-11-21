@@ -3,7 +3,8 @@
 #
 # 怎么用：opendots.iss 编译时用 ISPP 把这个文件逐行嵌进 [Code]（以 # 开头的整行、空行去掉，其余原样）；
 # 运行时把 __OD_APP__ 换成按 PowerShell 单引号规则写好的安装目录（' 和 U+2018～U+201B 都写成两个），
-# 整段按 UTF-16LE 转 Base64，用 powershell.exe -EncodedCommand 跑（照 packages/server/src/process/windows.ts 的 compileCommand）。
+# 整段按 UTF-16LE 转 Base64，用 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand 跑
+# （helpers.iss 的 ScanParams）：脚本不经命令行的引号转义，安装目录里有空格、引号也拆不开命令。
 #
 # 写这个文件的规矩（scripts/package/windows/opendots-iss.test.ts 会查）：
 #   - 代码行只用 ASCII；中文只写在以 # 开头的整行注释里。不写行尾注释、块注释、here-string。

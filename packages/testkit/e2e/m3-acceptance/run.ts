@@ -18,7 +18,7 @@ import { apiModelOf, type CommandBodyInput, type DotCompaction, type DotMessage,
 import { createOpenDots, type OpenDots, type OpenDotsOptions } from "@opendots/server";
 import { FakeCodex, envelopeItems, promptSection } from "../../src/index.ts";
 import { extractDotRequests, filesContainingSecret, messageText, round6, summarizeDots } from "../m2-acceptance/analyze.ts";
-import { DEFAULT_KEY_FILE, DEFAULT_MODEL, Scrubber, decideResponse, readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
+import { DEFAULT_MODEL, MISSING_KEY_FILE_MESSAGE, Scrubber, decideResponse, keyFileFromEnv, readKeyFile, secretExposure, serialize } from "../m2-acceptance/run.ts";
 import {
   assistantText,
   autoSmallWindow,
@@ -49,7 +49,7 @@ import {
 } from "./analyze.ts";
 import { USER_SERVICE_PORT, connectWeb, type WebApi, type WebResponse } from "./web.ts";
 
-export { DEFAULT_KEY_FILE, DEFAULT_MODEL, Scrubber };
+export { DEFAULT_MODEL, MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv };
 
 // ---------------- 常量 ----------------
 

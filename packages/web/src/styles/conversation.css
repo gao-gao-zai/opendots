@@ -4,7 +4,7 @@
  * （components/DotMessageView.tsx、EnvelopeCards.tsx、DotMailCard.tsx），
  * 以及对话页、收件箱、Agent 页共用的请求卡（components/RequestCard.tsx）。
  * 只有改对话页的人写这个文件。共用的控件、布局、抽屉、审批卡、底部输入区在 base.css，不在这里重写。
- * 照设计稿 opendots-design-v2 的 app.css；类名都带 cv- 前缀，不和 base.css 撞名。
+ * 照设计样稿 v2（未公开）的 app.css；类名都带 cv- 前缀，不和 base.css 撞名。
  */
 
 /* 外层拦点击用的包装（任务单、Agent 的链接在抽屉里打开）：不占布局，子元素照样是对话栏、抽屉的直接子项 */

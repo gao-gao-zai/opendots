@@ -9,7 +9,7 @@
 //   OPENDOTS_E2E_DRY=1 node packages/testkit/e2e/real-m3-acceptance.ts
 //
 // 环境变量：
-//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE    密钥文件，默认 /etc/opendots/deepseek.key（只读一次，读进来直接加密存进密钥库）
+//   OPENDOTS_E2E_DEEPSEEK_KEY_FILE    密钥文件，真跑必须设，没有默认位置（只读一次，读进来直接加密存进密钥库）
 //   OPENDOTS_E2E_MODEL                Dot 的模型（pi-ai 的 deepseek 供应商下的编号），默认 deepseek-flash
 //   OPENDOTS_E2E_TIMEOUT_MIN          整个流程的时间上限（分钟），默认 45
 //   OPENDOTS_E2E_STEP_TIMEOUT_MIN     每发一条消息后等平台停下来的上限（分钟），默认 8
@@ -36,12 +36,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pickHostEnv } from "./m2-acceptance/run.ts";
 import { runDryM3Acceptance } from "./m3-acceptance/dry.ts";
-import { DEFAULT_KEY_FILE, DEFAULT_MODEL, DEFAULT_REASONING, DEFAULT_SYSTEM_ROLE_MODEL, Scrubber, runM3Acceptance, type M3Result } from "./m3-acceptance/run.ts";
+import { DEFAULT_MODEL, DEFAULT_REASONING, DEFAULT_SYSTEM_ROLE_MODEL, MISSING_KEY_FILE_MESSAGE, Scrubber, keyFileFromEnv, runM3Acceptance, type M3Result } from "./m3-acceptance/run.ts";
 
 const env = process.env;
 const dry = env.OPENDOTS_E2E_DRY === "1";
 if (!dry && env.OPENDOTS_E2E_REAL_M3 !== "1") {
   console.error("这个脚本会调用真实模型（DeepSeek）并产生费用。确认要跑时设置 OPENDOTS_E2E_REAL_M3=1；只想干跑设置 OPENDOTS_E2E_DRY=1。");
+  process.exit(2);
+}
+// 真跑的密钥文件只认 OPENDOTS_E2E_DEEPSEEK_KEY_FILE（没有默认位置）：没设就在建临时目录之前停下。干跑不读它
+const keyFile = dry ? "" : keyFileFromEnv(env);
+if (keyFile === null) {
+  console.error(MISSING_KEY_FILE_MESSAGE);
   process.exit(2);
 }
 
@@ -91,7 +97,7 @@ try {
     result = await runM3Acceptance({
       mode: "real",
       root,
-      keyFile: env.OPENDOTS_E2E_DEEPSEEK_KEY_FILE || DEFAULT_KEY_FILE,
+      keyFile,
       model: { provider: DEFAULT_MODEL.provider, modelId: env.OPENDOTS_E2E_MODEL || DEFAULT_MODEL.modelId },
       // HOME 指到临时目录：平台不碰你的主目录
       hostEnv: { ...pickHostEnv(env), HOME: home },

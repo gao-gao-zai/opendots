@@ -106,7 +106,7 @@ begin
 end;
 
 // 给 powershell.exe 的参数：脚本里的 __OD_APP__ 换成加了引号的安装目录，整段 -EncodedCommand
-// （照 packages/server/src/process/windows.ts 的 compileCommand；scripts/package/windows/scan-script.ts 是同一算法的 TS 版，测试拿它对照）
+// （脚本不经命令行的引号转义；scripts/package/windows/scan-script.ts 是同一算法的 TS 版，测试拿它对照）
 function ScanParams(const App: String): String;
 var
   Script: String;

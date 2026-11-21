@@ -131,6 +131,9 @@ describe("许可证原文", () => {
     for (const s of ["commit：abc", "source/opendots-0.1.0-source.tar.gz", "pnpm package --target win-x64", "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip", "SHA-256：e2ed"]) expect(t).toContain(s);
     // Windows 包的工具链、安装程序的 Inno、详细说明在哪、从源码包重建时 commit 不同
     for (const s of ["--toolchain-env <文件>", "OPENDOTS_TOOLCHAIN_ENV", "mcs、monodis 和 wine", "--wineprefix <目录>", "C:\\Inno7", "--inno-license <文件>", "scripts/package/build.ts 文件开头", "app/build.json 等处写的 commit 会和原来的包不一样"]) expect(t).toContain(s);
+    // 工具链的环境文件没有默认位置，指向仓库里的样例和说明，不写开发机上的路径
+    for (const s of ["没有默认位置", "scripts/package/windows/toolchain-env.example.sh", "scripts/package/windows/README.md"]) expect(t).toContain(s);
+    expect(t).not.toContain("开发机");
     expect(t).not.toContain("不能发布");
     expect(renderSourceInfo({ version: "0.1.0", commit: "abc", dirty: true, sourceArchive: "s", nodeVersion: "1.2.3", nodeFile: "f", nodeSha256: "h", target: "linux-x64" })).toContain("不能发布");
   });

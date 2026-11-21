@@ -1,0 +1,11 @@
+# 行尾：进仓库的文本文件一律是 LF，检出时也是 LF（Windows 上 core.autocrlf=true 也不转）。
+# - 现在仓库里全是 LF（git ls-files --eol）。.iss、.ps1、.cs 也是 LF：ISCC、ISPP、Windows PowerShell 5.1、csc、mcs 都认 LF，
+#   打包也不转行尾（Linux 上就是拿这几个 LF 文件出的 Windows 包）。
+# - 固定成 LF 还有一个用处：opendots-iss.test.ts 按 \n 拆 scan-processes.ps1，和 ISPP 嵌进 [Code] 的结果对照；
+#   Windows 上检出成 CRLF 的话两边对不上。
+# - 二进制文件由 git 自己认出来（text=auto），不转换。
+* text=auto eol=lf
+
+# cmd.exe 要 CRLF：只有 LF 的批处理里 goto、call :标签会找错位置。仓库里现在没有这类文件，先标上。
+*.cmd text eol=crlf
+*.bat text eol=crlf

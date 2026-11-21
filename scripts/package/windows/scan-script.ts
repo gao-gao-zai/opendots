@@ -2,7 +2,8 @@
 // opendots.iss 列进程那一段的 TS 版（m6-spec 7.2 第 2 步）：同一个算法写两遍，测试拿这边的结果对照 Inno 里跑出来的。
 //   - embeddedScanScript：照 helpers.iss 的 ScanScriptTemplate（ISPP 编译时）的规则，去掉 scan-processes.ps1 里 # 开头的整行和空行
 //   - psQuote：PowerShell 单引号字符串，' 和 U+2018～U+201B 都写两个（PowerShell 把这几个都当单引号）
-//   - scanParams：给 powershell.exe 的参数，-EncodedCommand 是 UTF-16LE 的 Base64（照 packages/server/src/process/windows.ts 的 compileCommand）
+//   - scanParams：给 powershell.exe 的参数，照 helpers.iss 的 ScanParams：-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass，
+//     脚本整段转成 UTF-16LE 的 Base64 用 -EncodedCommand 给（不经命令行的引号转义，安装目录里有空格、引号也拆不开命令）
 // 只给测试和 wine 冒烟（tests/smoke-wine.sh）用，不进安装包。
 
 export const APP_PLACEHOLDER = "__OD_APP__";

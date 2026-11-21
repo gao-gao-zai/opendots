@@ -48,7 +48,13 @@ export const CommandConfig = z.object({
   projectId: z.string(),
   kind: E.CommandConfigKind,
   name: z.string(),
-  /** 一行命令，由平台的 shell 执行（Linux/macOS: sh -c；Windows: powershell -Command）。 */
+  /**
+   * 一行命令，由平台的 shell 执行（server 的 workspace/sandbox.ts 的 shellFor）。
+   * - Linux、macOS：`sh -c <命令>`。
+   * - Windows：`powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <前缀><命令>`（Windows PowerShell 5.1）。
+   *   前缀是 WINDOWS_PS_UTF8_PREFIX，把 PowerShell 的输出编码改成不带 BOM 的 UTF-8，中文的报错不再乱码。
+   *   副作用：只按 OEM 代码页（简体中文系统是 936）输出的老工具（cmd 的内置命令之类），输出反而成了乱码。
+   */
   commandLine: z.string(),
   timeoutSec: z.number().int().positive(),
   /** 检查命令在哪些情况下跑；初始化命令为 null。早期的检查命令没有这一项，按默认值算（见 checkRunOn）。 */
@@ -964,7 +970,7 @@ export const RuntimeClaude = z.object({
   auth: E.ClaudeAuth,
   /** 订阅登录时条目自己的配置目录；API 密钥时按 Agent 分开，这里为 null。 */
   configDir: absPath().nullable().default(null),
-  /** claude 程序的路径；为空在 PATH 里找。 */
+  /** claude 程序的路径；为空时用 SDK 自带的，再没有在 PATH 里找（Windows 上只认 claude.exe，npm 装的 claude.cmd 起不了）。 */
   executable: absPath().nullable().default(null),
 });
 export type RuntimeClaude = z.infer<typeof RuntimeClaude>;

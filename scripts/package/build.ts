@@ -14,9 +14,11 @@
 //   --no-inno              不出安装程序
 //   --tray-dir <目录>       托盘目录（默认 native/windows/tray，D 块写）：用它的 build.sh 编 OpenDots.exe；没有 build.sh 就跳过
 //   --iss <文件>            Inno 脚本（默认 scripts/package/windows/opendots.iss，F 块写；没有就跳过安装程序）
-//   --toolchain-env <文件>  mono、wine 的环境（默认 /opt/opendots-build/scripts/env.sh，也可用 OPENDOTS_TOOLCHAIN_ENV）
-//   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认 env.sh 里的，也可用 OPENDOTS_WINEPREFIX；Inno 7 要装在它的 C:\Inno7）
-//   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt）
+//   --toolchain-env <文件>  mono、wine 的环境文件（不给时用环境变量 OPENDOTS_TOOLCHAIN_ENV；没有默认位置）。在 Linux 上出
+//                          Windows 包必须给其中一个，不然一开始就停。照 scripts/package/windows/toolchain-env.example.sh 写，
+//                          要装什么见 scripts/package/windows/README.md
+//   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认环境文件里的 WINEPREFIX，也可用 OPENDOTS_WINEPREFIX；Inno 7 要装在它的 C:\Inno7）
+//   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt，前缀照上一条；Windows 上要给）
 //   --prebuilt-exe <目录>   不用 mcs、build.sh 编，直接取这个目录里的 odjob.exe、OpenDots.exe、OpenDots.ico
 //                          （build-windows.ps1 用；PE 检查照做）
 //   --iscc <ISCC.exe>      Windows 上直接跑的 ISCC（build-windows.ps1 用）
@@ -32,11 +34,13 @@
 //   - Node 24.15 以上、pnpm（package.json 的 packageManager）、git、unzip、zip、GNU tar、xz、gzip。
 //   - Windows 包：mono 的 mcs、mono、monodis（apt 的 mono-devel），带 -sdk:4.8 要有 /usr/lib/mono/4.8-api；
 //     托盘由 native/windows/tray/build.sh 编（经 --toolchain-env 的环境跑，和 mcs、monodis 一样）。
+//     环境文件的写法见 scripts/package/windows/toolchain-env.example.sh。
 //   - 安装程序：wine（64 位就行）加 Inno Setup 7.1.1，装在 wine 前缀的 C:\Inno7。装之前验 Inno 安装程序的签名：
 //     node scripts/package/verify-issig.ts <def02.ispublickey> <innosetup-7.1.1-x64.exe> <innosetup-7.1.1-x64.exe.issig>
 //     （公钥和 .issig 从 https://jrsoftware.org/isdl.php 取）。
-//   - 在 Windows 上：用 scripts/package/build-windows.ps1（.NET Framework 自带的 csc 照 build.sh 的步骤编托盘，
-//     Add-Type 编 odjob，再调本脚本）。
+//   - 在 Windows 上：用 scripts/package/build-windows.ps1（不要 mono、wine 和环境文件。两个 exe 都用 .NET Framework 自带的
+//     csc.exe 编：托盘照 build.sh 的三步，odjob 的参数和服务在 Windows 上现编时一样（S/process/windows.ts 的 ODJOB_CSC_FLAGS）；
+//     再带 --prebuilt-exe、--iscc、--inno-license 调本脚本）。
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile, chmod, copyFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -45,8 +49,8 @@ import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts"
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
-import { defaultToolchainEnv, run } from "./lib/exec.ts";
-import { runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
+import { requireToolchainEnv, run, toolchainEnvFromEnv, toolchainEnvProblem, toolchainWinePrefix } from "./lib/exec.ts";
+import { innoLicenseInPrefix, runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
 import { linuxLauncher } from "./lib/launcher.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, resolveWebLicenses, type PackageLicense, type WebNotice } from "./lib/licenses.ts";
 import { bundledPackages, readManifest, type BundleManifest, type BundledPackage } from "./lib/manifest.ts";
@@ -73,7 +77,8 @@ interface Options {
   skipInstall: boolean;
   allowIncomplete: boolean;
   noInno: boolean;
-  toolchainEnv: string;
+  /** --toolchain-env 或 OPENDOTS_TOOLCHAIN_ENV；都没给为 null（用到时 requireToolchainEnv 报错）。 */
+  toolchainEnv: string | null;
   winePrefix: string | undefined;
   innoLicense: string | undefined;
   prebuiltExe: string | undefined;
@@ -90,7 +95,7 @@ function parseArgs(argv: string[]): Options {
     skipInstall: false,
     allowIncomplete: false,
     noInno: false,
-    toolchainEnv: defaultToolchainEnv(),
+    toolchainEnv: toolchainEnvFromEnv(),
     winePrefix: undefined,
     innoLicense: undefined,
     prebuiltExe: undefined,
@@ -213,6 +218,11 @@ async function main(argv: string[]): Promise<number> {
   const opts = parseArgs(argv);
   for (const t of opts.targets) {
     if (t === "linux-x64" && process.platform === "win32") throw new UsageError("linux-x64 的包只在 Linux 上出");
+  }
+  // 在 Linux 上出 Windows 包要 mono（编 exe、查引用表）和 wine（安装程序）：没给环境文件就现在停，不等打完服务、网页再报
+  if (opts.targets.includes("win-x64") && process.platform !== "win32") {
+    const problem = toolchainEnvProblem(opts.toolchainEnv, "在 Linux 上出 Windows 包（--target win-x64）");
+    if (problem !== null) throw new UsageError(problem);
   }
 
   // ---- 1 检查 ----
@@ -489,11 +499,11 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
     }
     log(`  用 ${opts.prebuiltExe} 里预先编好的 exe`);
   } else {
-    if (!existsSync(opts.toolchainEnv)) throw new Error(`找不到工具链环境 ${opts.toolchainEnv}（--toolchain-env）`);
+    const envSh = requireToolchainEnv(opts.toolchainEnv, "编 odjob.exe、OpenDots.exe（mcs）");
     const csDir = join(STAGE, "csharp");
     await cleanStage(csDir);
     await mkdir(csDir, { recursive: true });
-    const out1 = await compileCs(opts.toolchainEnv, { out: odjob, sources: [writeOdjobSource(csDir, ODJOB_SOURCE)], target: "exe" });
+    const out1 = await compileCs(envSh, { out: odjob, sources: [writeOdjobSource(csDir, ODJOB_SOURCE)], target: "exe" });
     log(`  odjob.exe 编好${out1 ? `：${out1}` : ""}`);
 
     const script = join(opts.trayDir, "build.sh");
@@ -505,7 +515,7 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
       // commit 照 build.sh 的默认值取前 12 位：OpenDots.exe 的 InformationalVersion、ProductVersion 是 <版本>+<12 位>
       const commit = trayCommit(ctx.commit);
       log(`  OpenDots.exe：bash ${relative(REPO, script)} --out ${relative(REPO, trayOut)} --version ${ctx.version} --commit ${commit}`);
-      const t = await buildTrayWithScript({ envSh: opts.toolchainEnv, trayDir: opts.trayDir, outDir: trayOut, version: ctx.version, commit });
+      const t = await buildTrayWithScript({ envSh, trayDir: opts.trayDir, outDir: trayOut, version: ctx.version, commit });
       for (const l of t.output.split("\n")) log(`    | ${l}`);
       for (const f of [t.exe, t.ico]) if (!existsSync(f)) throw new Error(`${script} 退出码 0，但没有写出 ${f}`);
       await copyFile(t.exe, tray);
@@ -522,12 +532,12 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
     const name = relative(root, exe);
     log(`  ${name}：machine 0x${info.machine.toString(16)}，${info.pe32plus ? "PE32+" : "PE32"}，子系统 ${info.subsystem}，CLR ${info.clr ? "有" : "没有"}，${(await stat(exe)).size} 字节`);
     problems.push(...checkPe(info, want).map((p) => `${name}：${p}`));
-    if (process.platform !== "win32" || existsSync(opts.toolchainEnv)) {
-      const refs = await assemblyRefs(opts.toolchainEnv, exe);
+    if (process.platform !== "win32" || opts.toolchainEnv !== null) {
+      const refs = await assemblyRefs(requireToolchainEnv(opts.toolchainEnv, "查 exe 的引用表（monodis）"), exe);
       log(`    引用：${refs.map((r) => `${r.name} ${r.version} ${r.publicKey}`).join("；")}`);
       problems.push(...checkAssemblyRefs(refs).map((p) => `${name}：${p}`));
     } else {
-      log("    （Windows 上没有 monodis，不查引用表；Add-Type 编的只会引用 .NET Framework 的程序集）");
+      log("    （Windows 上没有 monodis，这里不查引用表；build-windows.ps1 编完已经用反射查过两个 exe 的引用表）");
     }
   }
   if (problems.length > 0) throw new Error(`exe 检查不过：\n${problems.map((p) => `  ${p}`).join("\n")}`);
@@ -607,7 +617,9 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
     return files;
   }
   const winePrefix = ctx.opts.winePrefix ?? process.env.OPENDOTS_WINEPREFIX;
-  const innoLicensePath = ctx.opts.innoLicense ?? (winePrefix ? join(winePrefix, "drive_c", "Inno7", "license.txt") : "/opt/opendots-build/wine/drive_c/Inno7/license.txt");
+  // Windows 上直接跑本机的 ISCC.exe；别处在 wine 里跑，要环境文件
+  const envSh = process.platform === "win32" ? null : requireToolchainEnv(ctx.opts.toolchainEnv, "在 wine 里跑 ISCC 出安装程序");
+  const innoLicensePath = ctx.opts.innoLicense ?? innoLicenseDefault(winePrefix, envSh);
   if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
   await writeBuildJson(ctx, root, s.target, "installer");
   await writeNotices(ctx, root, s.target, await readFile(innoLicensePath, "utf8"));
@@ -618,9 +630,9 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
   const baseName = `OpenDots-${label}-setup-win-x64`;
   const isccOpts = { iss, outDir, baseName, stage: root, version: ctx.version, commit: ctx.commit, icon: s.icon, manifest };
   const r =
-    process.platform === "win32"
+    envSh === null
       ? await runIsccNative(isccOpts, ctx.opts.iscc ?? join(process.env["ProgramFiles"] ?? "C:\\Program Files", "Inno Setup 7", "ISCC.exe"))
-      : await runIsccWine(isccOpts, { envSh: ctx.opts.toolchainEnv, ...(winePrefix ? { winePrefix } : {}) });
+      : await runIsccWine(isccOpts, { envSh, ...(winePrefix ? { winePrefix } : {}) });
   const tail = r.stdout.trim().split("\n").slice(-3).join(" / ");
   log(`  ISCC：${tail}`);
   const setup = join(outDir, `${baseName}.exe`);
@@ -632,6 +644,18 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
   await writeBuildJson(ctx, root, s.target, "zip");
   await writeNotices(ctx, root, s.target, null);
   return files;
+}
+
+/**
+ * --inno-license 不给时 Inno 的 license.txt 在哪：ISCC 用的那个 wine 前缀里的 C:\Inno7\license.txt。前缀是 --wineprefix
+ * （OPENDOTS_WINEPREFIX），没指定时是环境文件里的 WINEPREFIX；Windows 上（build-windows.ps1）不推，要给 --inno-license。
+ */
+function innoLicenseDefault(winePrefix: string | undefined, envSh: string | null): string {
+  if (winePrefix) return innoLicenseInPrefix(winePrefix);
+  if (envSh === null) throw new Error("要 Inno 的 license.txt：用 --inno-license <文件> 给出（build-windows.ps1 给的是 ISCC.exe 旁边的 license.txt）");
+  const fromEnv = toolchainWinePrefix(envSh);
+  if (fromEnv === null) throw new Error(`不知道 Inno 的 license.txt 在哪：环境文件 ${envSh} 里没有设 WINEPREFIX。用 --wineprefix <目录>（或 OPENDOTS_WINEPREFIX）指出装了 Inno 7 的 wine 前缀，或者用 --inno-license <文件>`);
+  return innoLicenseInPrefix(fromEnv);
 }
 
 try {

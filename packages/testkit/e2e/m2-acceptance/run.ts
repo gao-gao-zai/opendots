@@ -34,8 +34,16 @@ import {
 
 /** 密钥在密钥库里的名字（之后只用这个名字引用）。 */
 export const SECRET_NAME = "deepseek_api_key";
-/** 默认的密钥文件（权限 600）。脚本运行时才读，可以用 OPENDOTS_E2E_DEEPSEEK_KEY_FILE 改。 */
-export const DEFAULT_KEY_FILE = "/etc/opendots/deepseek.key";
+/** 真跑要的 DeepSeek 密钥文件（一行密钥，权限 600）只从这个环境变量来，没有默认位置。脚本运行时才读，干跑不读。 */
+export const KEY_FILE_ENV = "OPENDOTS_E2E_DEEPSEEK_KEY_FILE";
+/** 真跑而没设 OPENDOTS_E2E_DEEPSEEK_KEY_FILE 时的报错（各个 real-*.ts 在建临时目录之前报，退出码 2）。 */
+export const MISSING_KEY_FILE_MESSAGE =
+  "真跑要 DeepSeek 的密钥文件：设环境变量 OPENDOTS_E2E_DEEPSEEK_KEY_FILE=<文件>（文件里只有一行密钥，权限 600），没有默认位置。只想干跑设 OPENDOTS_E2E_DRY=1。";
+/** OPENDOTS_E2E_DEEPSEEK_KEY_FILE 给的密钥文件；没设、空的为 null。只看环境变量，不碰文件。 */
+export function keyFileFromEnv(env: NodeJS.ProcessEnv): string | null {
+  const v = env[KEY_FILE_ENV];
+  return v === undefined || v === "" ? null : v;
+}
 /** Dot、信息搜集都用这个模型（pi-ai 内置目录里的 deepseek/deepseek-flash）。 */
 export const DEFAULT_MODEL = { provider: "deepseek", modelId: "deepseek-flash" } as const;
 /** DeepSeek Search API 的价格：每 1000 次返回了结果的请求 0.75 美元（平台不计这笔钱，报告里按次数估一个上限）。 */

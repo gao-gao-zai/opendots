@@ -18,6 +18,9 @@
 //                                         对已有的包冒烟；不给时找 release/<版本>/（或 <版本>-dirty/）里的；
 //                                         再带 --installer 时用 zip 旁边的 OpenDots-<版本>-setup-win-x64.exe
 //   其他参数：--linux-only（不做 Windows 的检查；和 --build 一起时只出 Linux 的包）、--codex dispatch|full
+//   出 Windows 的包（--build 不带 --linux-only）和 --installer 要 mono、wine 的环境文件：设 OPENDOTS_TOOLCHAIN_ENV
+//   （没有默认位置；样例 scripts/package/windows/toolchain-env.example.sh）。只做 Windows 包的静态检查时可以不设，
+//   check-windows.ts 退回 PATH 里的 monodis。
 //
 // 不调任何真模型、不联网（假模型、假网页、假代理都在 127.0.0.1，端口 0；出包用 --offline），不碰 7787，不碰 ~/.codex、~/.claude、
 // ~/.config。只结束自己起的进程（wine 那边：smoke-wine.sh 只结束自己起的，最后对这份前缀副本 wineserver -k，这里再补一次）。
@@ -27,7 +30,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultToolchainEnv } from "../../../scripts/package/lib/exec.ts";
+import { TOOLCHAIN_ENV_VAR, toolchainEnvFromEnv, toolchainEnvProblem, toolchainWinePrefix } from "../../../scripts/package/lib/exec.ts";
 import { VERSION } from "../../server/src/version.ts";
 import { isolateProcessHome } from "../src/test-home.ts";
 
@@ -73,13 +76,17 @@ function parseArgs(argv: string[]): Args {
   return a;
 }
 
-/** 工具链 env.sh 里的 WINEPREFIX（build.ts 默认拿它跑 ISCC，Inno 7 装在它的 C:\Inno7）。在子进程里 source，不改这个进程的环境。 */
-function toolchainWinePrefix(envSh: string): string {
-  if (!existsSync(envSh)) throw new UsageError(`--installer 要工具链的环境文件 ${envSh}（OPENDOTS_TOOLCHAIN_ENV）`);
-  const r = spawnSync("bash", ["-c", '. "$1" >/dev/null 2>&1 && printf %s "$WINEPREFIX"', "bash", envSh], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
-  const p = r.status === 0 ? r.stdout.trim() : "";
-  if (p === "") throw new UsageError(`从 ${envSh} 读不出 WINEPREFIX`);
-  return p;
+/**
+ * 工具链环境文件（OPENDOTS_TOOLCHAIN_ENV，没有默认位置）里的 WINEPREFIX：build.ts 默认拿它跑 ISCC，Inno 7 装在它的 C:\Inno7。
+ * 在子进程里 source，不改这个进程的环境。
+ */
+function sharedWinePrefix(): { envSh: string; prefix: string } {
+  const envSh = toolchainEnvFromEnv();
+  const problem = toolchainEnvProblem(envSh, "--installer（拷工具链的 wine 前缀）");
+  if (problem !== null) throw new UsageError(problem);
+  const prefix = toolchainWinePrefix(envSh as string, { PATH: "/usr/bin:/bin" });
+  if (prefix === null) throw new UsageError(`从 ${envSh} 读不出 WINEPREFIX`);
+  return { envSh: envSh as string, prefix };
 }
 
 interface WinePrefixCopy {
@@ -95,7 +102,7 @@ interface WinePrefixCopy {
  * 出包的 ISCC 也用这份，免得 build.ts 最后的 wineserver -k 碰到别人在共用前缀里的 wine 进程）。
  */
 function copyWinePrefix(work: string): WinePrefixCopy {
-  const base = toolchainWinePrefix(defaultToolchainEnv());
+  const { envSh, prefix: base } = sharedWinePrefix();
   if (!existsSync(join(base, "drive_c", "Inno7", "ISCC.exe"))) throw new UsageError(`${base} 里没有 C:\\Inno7\\ISCC.exe（Inno Setup 7）`);
   const dir = join(work, "wine-prefix");
   const c0 = Date.now();
@@ -128,6 +135,8 @@ function copyWinePrefix(work: string): WinePrefixCopy {
     WINEPREFIX: dir,
     WINEARCH: "win64",
     WINEDEBUG: "-all",
+    // smoke-wine.sh 里的 check-windows.ts 拿它跑 monodis，和出包时一样
+    [TOOLCHAIN_ENV_VAR]: envSh,
     ...shared,
   };
   return { dir, env, buildEnv: shared };
