@@ -11,6 +11,8 @@
 // C3（m6-spec 5.6、5.8、6.3）：托盘核对配对（answerPairing）、照给的事实回自启的问题（serveAutostart）；
 // 配对页那一侧（浏览器）的 pairPageRequest、pairPagePoll、pairPageWait，和一次走完的 pairViaTray。
 // E（m6-spec 6.4）：hello 能带 firstRun（安装程序的勾选框）。
+// G（m6-spec 11.2）：FakeTrayOptions.server 换成打好的包里的 node 和 app/server.mjs，对包跑冒烟（e2e/package-smoke.ts）；
+// 终端模式下等启动的几行用 waitForText。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +65,17 @@ export interface FakeTrayOptions {
    * 默认 { git: 真的 git, node: 跑测试的 node }。
    */
   bin?: Record<string, string | { link: string } | null>;
+  /**
+   * 起哪个服务（G 块，m6-spec 11.2）：默认用跑测试的 node 跑源码的 main.ts；对打好的包跑冒烟时给包里的
+   * `node/bin/node` 和 `app/server.mjs`。
+   */
+  server?: ServerCommand;
+}
+
+/** 服务的命令：`<node> <entry> <参数…>`。 */
+export interface ServerCommand {
+  node: string;
+  entry: string;
 }
 
 export interface LaunchOptions {
@@ -93,12 +106,15 @@ export class FakeTray {
   readonly dataDir: string | null;
   readonly binDir: string;
   readonly env: Readonly<Record<string, string>>;
+  /** launch() 起的服务。 */
+  readonly server: ServerCommand;
   private readonly ownsRoot: boolean;
   private readonly runs: TrayRun[] = [];
 
   constructor(o: FakeTrayOptions = {}) {
     // 先查端口，再建临时目录（拒绝了就不留下目录）
     checkPort(o.env?.OPENDOTS_PORT ?? String(o.port ?? 0));
+    this.server = o.server ?? { node: process.execPath, entry: SERVER_MAIN_TS };
     this.ownsRoot = !o.root;
     this.root = o.root ?? realpathSync(mkdtempSync(join(tmpdir(), "od-fake-tray-")));
     this.home = join(this.root, "home");
@@ -176,7 +192,7 @@ export class TrayRun {
 
   constructor(tray: FakeTray, env: Record<string, string>, args: string[]) {
     this.tray = tray;
-    this.child = spawn(process.execPath, [SERVER_MAIN_TS, ...args], { env, cwd: tray.root, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawn(tray.server.node, [tray.server.entry, ...args], { env, cwd: tray.root, stdio: ["pipe", "pipe", "pipe"] });
     this.child.stdout.setEncoding("utf8");
     this.child.stderr.setEncoding("utf8");
     this.child.stdout.on("data", (d: string) => this.onStdout(d));
@@ -272,6 +288,14 @@ export class TrayRun {
       },
       o.timeoutMs,
     );
+  }
+
+  /**
+   * 等 stdout（完整的行连起来）或 stderr 的原文里出现 re，返回匹配。终端模式（不带 --control-stdio）下等启动的几行用；
+   * 控制模式下 stdout 只有协议，用 waitFor。G 块（包冒烟）加的。
+   */
+  waitForText(where: "stdout" | "stderr", re: RegExp, o: { timeoutMs?: number; label?: string } = {}): Promise<RegExpExecArray> {
+    return this.until(o.label ?? `${where} 里出现 ${re}`, () => re.exec(where === "stdout" ? this.stdoutLines.join("\n") : this.stderrText), o.timeoutMs);
   }
 
   /** 每收到一条协议消息调一次（之后收到的；返回取消的函数）。 */
