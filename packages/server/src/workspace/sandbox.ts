@@ -65,8 +65,28 @@ export interface SandboxArgsInput {
   restrictSlashTmp?: boolean;
 }
 
+/**
+ * Windows 上命令前面加的一段（WIN-09）：Windows PowerShell 5.1 被重定向时按 OEM 代码页输出（简体中文系统是 936），
+ * 服务按 UTF-8 解码，中文的报错就成了乱码；这里改成不带 BOM 的 UTF-8。没有控制台时设它会抛错（.NET Framework 要调
+ * SetConsoleOutputCP），所以包 try。副作用：PowerShell 解码它截获的原生程序输出时也按 UTF-8，node、git 这样的正好；
+ * 少数按 OEM 代码页输出的老程序（cmd 的内置命令之类）反而成了乱码。
+ */
+export const WINDOWS_PS_UTF8_PREFIX = "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; ";
+
+/**
+ * 跑命令用的 shell。Windows 上是 Windows PowerShell 5.1：
+ * - `-ExecutionPolicy Bypass`（WIN-01）：Windows 客户端默认的执行策略是 Restricted，npm、npx 和 npm 全局装的 pnpm、tsc 之类
+ *   先解析到同目录的 .ps1 shim，会被拦下（"running scripts is disabled on this system"）。elevated 下命令以沙箱账户跑，
+ *   你给自己账户设的 CurrentUser 策略也不管用。执行策略不是安全边界（Microsoft 文档 about_Execution_Policies），
+ *   这里跑的本来就是沙箱里的不可信命令，设成 Bypass 不降低安全性。组策略设的 MachinePolicy、UserPolicy 仍然盖过它，
+ *   那样的机器上 .ps1 照样被拦，就绪检查会报出来（sandbox-probe.ts）。命令里再起的 powershell 靠环境变量
+ *   PSExecutionPolicyPreference 继承（windowsCoreExtras）。
+ * - 命令前面加 WINDOWS_PS_UTF8_PREFIX（WIN-09）。
+ */
 export function shellFor(platform: NodeJS.Platform, commandLine: string): string[] {
-  return platform === "win32" ? ["powershell", "-NoProfile", "-NonInteractive", "-Command", commandLine] : ["sh", "-c", commandLine];
+  return platform === "win32"
+    ? ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${WINDOWS_PS_UTF8_PREFIX}${commandLine}`]
+    : ["sh", "-c", commandLine];
 }
 
 export function sandboxArgs(input: SandboxArgsInput): string[] {
@@ -136,10 +156,20 @@ export function proxyEnv(hostEnv: Readonly<Record<string, string | undefined>>):
   return out;
 }
 
-/** Windows 上 inherit="core" 会去掉的几个系统变量，用 set 补上（D-167 第 1 点）。 */
+/**
+ * Windows 上 PowerShell 进程作用域的执行策略（WIN-01）：PowerShell 启动时读这个变量当 Process 作用域的策略，
+ * 命令里再起的 powershell、Codex Agent 自己用 PowerShell 跑的命令也就不被执行策略拦下 npm 的 .ps1 shim。
+ * 优先级照旧：组策略（MachinePolicy、UserPolicy）> Process > CurrentUser > LocalMachine。为什么可以设成 Bypass 见 shellFor。
+ */
+export const WINDOWS_PS_POLICY_ENV: Readonly<Record<string, string>> = { PSExecutionPolicyPreference: "Bypass" };
+
+/**
+ * Windows 上 inherit="core" 会去掉的几个系统变量，用 set 补上（D-167 第 1 点）；再加上 PowerShell 的执行策略
+ * （WINDOWS_PS_POLICY_ENV，WIN-01）。项目检查、初始化和 Codex Agent 都用它。
+ */
 export function windowsCoreExtras(hostEnv: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform = process.platform): Record<string, string> {
   if (platform !== "win32") return {};
-  return pickEnv(hostEnv, ["OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PSModulePath", "ALLUSERSPROFILE", "PUBLIC"]);
+  return { ...pickEnv(hostEnv, ["OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PSModulePath", "ALLUSERSPROFILE", "PUBLIC"]), ...WINDOWS_PS_POLICY_ENV };
 }
 
 export interface SandboxRunInput {

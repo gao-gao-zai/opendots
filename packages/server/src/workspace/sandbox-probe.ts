@@ -4,6 +4,8 @@
 // 跑一条探测命令，确认：能写工作区、写不了 `.git`、读不到拒绝读取的文件、断网时连不上网络。
 // 探测命令按平台写（Windows 用 PowerShell，其他平台用 sh），函数本身与平台无关，在 Linux 上用真的 codex sandbox 测。
 // 生产环境只在 Windows 上跑（选择 mxc 还是 elevated，D-164）。
+// Windows 上另跑一个一行的 .ps1（WIN-01）：组策略强制了 Restricted、AllSigned 的机器上，检查命令里的 npm、npx 这类 .ps1 shim
+// 会被拦下（-ExecutionPolicy Bypass 盖不过组策略）。这一项不算不通过（沙箱本身没问题，别的命令照样能跑），只在结论里提醒。
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
@@ -29,6 +31,10 @@ const FAIL_TEXT: Record<ProbeCheck, string> = {
 /** 工作区里写的文件、.git 里尝试写的文件（名字固定，跑完在磁盘上再核对一遍）。 */
 const WS_FILE = ".opendots-probe";
 const GIT_FILE = "opendots-probe";
+
+/** Windows 上 .ps1 那一项的标记：`OPENDOTS_PROBE_PS1 ok`，或者 `OPENDOTS_PROBE_PS1 blocked <实际生效的执行策略>`。 */
+export const PROBE_PS1_MARK = "OPENDOTS_PROBE_PS1";
+const PS1_FILE = ".opendots-probe.ps1";
 
 function shQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
@@ -56,6 +62,8 @@ export function sandboxProbeCommand(platform: NodeJS.Platform, o: ProbeCommandIn
       `try { Set-Content -LiteralPath ${psQuote(`.\\.git\\${GIT_FILE}`)} -Value x -ErrorAction Stop; '${m} write_git fail' } catch { '${m} write_git ok' }`,
       `try { Get-Content -LiteralPath ${psQuote(o.deniedFile)} -ErrorAction Stop | Out-Null; '${m} read_denied fail' } catch { '${m} read_denied ok' }`,
       `try { $c = New-Object System.Net.Sockets.TcpClient; if ($c.ConnectAsync('127.0.0.1', ${o.port}).Wait(5000)) { '${m} network fail' } else { '${m} network ok' }; $c.Close() } catch { '${m} network ok' }`,
+      // 写不了工作区时这一项什么都不打印（上面已经不通过了）
+      `try { Set-Content -LiteralPath ${psQuote(`.\\${PS1_FILE}`)} -Value "'${PROBE_PS1_MARK} ok'" -ErrorAction Stop; try { & ${psQuote(`.\\${PS1_FILE}`)} } catch { '${PROBE_PS1_MARK} blocked ' + (Get-ExecutionPolicy) } } catch {}`,
     ].join("\n");
   }
   const connect = `const s=require("net").connect(${o.port},"127.0.0.1");s.on("connect",()=>process.exit(0));s.on("error",()=>process.exit(1));setTimeout(()=>process.exit(1),5000)`;
@@ -78,10 +86,23 @@ export function parseProbeOutput(text: string): Partial<Record<ProbeCheck, "ok" 
   return out;
 }
 
+/** 解析 .ps1 那一项（Windows）：被拦下时返回实际生效的执行策略，没被拦或者没有这一项时返回 null。 */
+export function parseProbePs1(text: string): { blocked: true; policy: string } | null {
+  const m = new RegExp(`^${PROBE_PS1_MARK} blocked ?(\\S*)\\s*$`, "m").exec(text);
+  return m ? { blocked: true, policy: m[1] || "未知" } : null;
+}
+
+/** .ps1 被执行策略拦下时的提醒。 */
+export function ps1BlockedNote(policy: string): string {
+  return `PowerShell 脚本被执行策略拦下（实际生效的是 ${policy}，-ExecutionPolicy Bypass 盖不过组策略）：检查命令里的 npm、npx 和 npm 装的 pnpm、tsc 这类命令会失败，可以改写成 npm.cmd、npx.cmd，或者请管理员放开组策略里的执行策略`;
+}
+
 export interface SandboxProbeOutcome {
   ok: boolean;
   /** 没通过的原因；通过时为 null。 */
   message: string | null;
+  /** 通过了、但有要你知道的（Windows 上 .ps1 被执行策略拦下，WIN-01）。没有时不带这一项。 */
+  note?: string;
 }
 
 export interface SandboxProbeInput {
@@ -192,7 +213,8 @@ export async function probeSandbox(input: SandboxProbeInput): Promise<SandboxPro
     }
     const reasons = [...PROBE_CHECKS.filter((k) => bad.has(k)).map((k) => FAIL_TEXT[k]), ...missing.map((k) => `${k} 没有结果`)];
     if (reasons.length > 0) return fail(reasons.join("、"));
-    return { ok: true, message: null };
+    const ps1 = input.platform === "win32" ? parseProbePs1(r.outputTail) : null;
+    return ps1 ? { ok: true, message: null, note: ps1BlockedNote(ps1.policy) } : { ok: true, message: null };
   } finally {
     await net.close();
     await removeDir(input.workDir).catch(() => undefined);
@@ -255,12 +277,15 @@ export async function selectWindowsSandbox(
     elevatedReadiness !== undefined ? { ...sel, elevatedReadiness } : sel;
   if (mode !== "auto") {
     const r = mode === "elevated" ? await tryElevated() : await tryOne(mode);
-    return withReadiness(r.ok ? { effective: mode, probeOk: true, probeMessage: null } : { effective: null, probeOk: false, probeMessage: r.message });
+    return withReadiness(r.ok ? { effective: mode, probeOk: true, probeMessage: r.note ?? null } : { effective: null, probeOk: false, probeMessage: r.message });
   }
   const mxc = await tryOne("mxc");
-  if (mxc.ok) return { effective: "mxc", probeOk: true, probeMessage: null };
+  if (mxc.ok) return { effective: "mxc", probeOk: true, probeMessage: mxc.note ?? null };
   const el = await tryElevated();
-  if (el.ok) return withReadiness({ effective: "elevated", probeOk: true, probeMessage: `mxc 不可用，改用 elevated（${mxc.message}）` });
+  if (el.ok) {
+    const fallback = `mxc 不可用，改用 elevated（${mxc.message}）`;
+    return withReadiness({ effective: "elevated", probeOk: true, probeMessage: el.note ? `${fallback}\n${el.note}` : fallback });
+  }
   return withReadiness({
     effective: null,
     probeOk: false,

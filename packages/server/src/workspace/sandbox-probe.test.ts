@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 沙箱就绪检查（D-165）：探测命令、输出解析、mxc/elevated 的选择；Linux 上用真的 codex sandbox 跑一遍（不调模型）。
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTestEnv } from "../git/test-helpers.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { localProcessManager } from "./process.ts";
-import { parseProbeOutput, probeSandbox, sandboxProbeCommand, selectWindowsSandbox, type ElevatedPreflight, type SandboxProbeInput, type SandboxProbeOutcome } from "./sandbox-probe.ts";
+import {
+  parseProbeOutput,
+  parseProbePs1,
+  probeSandbox,
+  ps1BlockedNote,
+  sandboxProbeCommand,
+  selectWindowsSandbox,
+  type ElevatedPreflight,
+  type SandboxProbeInput,
+  type SandboxProbeOutcome,
+} from "./sandbox-probe.ts";
 
 function hasCodex(): boolean {
   try {
@@ -28,9 +38,12 @@ describe("探测命令", () => {
     expect(cmd).toContain("./.git/opendots-probe");
   });
 
-  it("PowerShell 版：Windows 的路径写法，单引号转义成两个", () => {
+  it("PowerShell 版：Windows 的路径写法，单引号转义成两个；另跑一个一行的 .ps1（WIN-01）", () => {
     const cmd = sandboxProbeCommand("win32", { deniedFile: "C:\\Users\\o'k\\.opendots\\master.key", port: 4321, node: "node.exe" });
-    expect(cmd.split("\n")).toHaveLength(4);
+    expect(cmd.split("\n")).toHaveLength(5);
+    expect(cmd.split("\n")[4]).toBe(
+      "try { Set-Content -LiteralPath '.\\.opendots-probe.ps1' -Value \"'OPENDOTS_PROBE_PS1 ok'\" -ErrorAction Stop; try { & '.\\.opendots-probe.ps1' } catch { 'OPENDOTS_PROBE_PS1 blocked ' + (Get-ExecutionPolicy) } } catch {}",
+    );
     expect(cmd).toContain("-LiteralPath '.\\.git\\opendots-probe'");
     expect(cmd).toContain("Get-Content -LiteralPath 'C:\\Users\\o''k\\.opendots\\master.key'");
     expect(cmd).toContain("ConnectAsync('127.0.0.1', 4321)");
@@ -40,6 +53,14 @@ describe("探测命令", () => {
   it("解析输出：只认 OPENDOTS_PROBE 开头的行，其余输出（报错）忽略", () => {
     const text = "sh: 1: cannot create ./.git/x: Read-only file system\nOPENDOTS_PROBE write_workspace ok\r\nOPENDOTS_PROBE write_git ok\nOPENDOTS_PROBE network fail\nOPENDOTS_PROBE bogus ok\n";
     expect(parseProbeOutput(text)).toEqual({ write_workspace: "ok", write_git: "ok", network: "fail" });
+  });
+
+  it(".ps1 那一项：被拦下时拿到实际生效的执行策略；没被拦、没有这一项都是 null；不算进四项", () => {
+    expect(parseProbePs1("OPENDOTS_PROBE network ok\r\nOPENDOTS_PROBE_PS1 blocked AllSigned\r\n")).toEqual({ blocked: true, policy: "AllSigned" });
+    expect(parseProbePs1("OPENDOTS_PROBE_PS1 blocked \n")).toEqual({ blocked: true, policy: "未知" });
+    expect(parseProbePs1("OPENDOTS_PROBE_PS1 ok\n")).toBeNull();
+    expect(parseProbePs1("OPENDOTS_PROBE write_workspace ok\n")).toBeNull();
+    expect(parseProbeOutput("OPENDOTS_PROBE_PS1 blocked Restricted\n")).toEqual({});
   });
 });
 
@@ -125,6 +146,22 @@ describe("selectWindowsSandbox", () => {
     expect(r.probeMessage).toContain("读不到 elevated 的 Windows 沙箱状态：超时");
   });
 
+  it("通过了、但 .ps1 被执行策略拦下（WIN-01）：照样选它，提醒写进 probeMessage", async () => {
+    const note = ps1BlockedNote("Restricted");
+    expect(note).toContain("Restricted");
+    expect(note).toContain("npm.cmd");
+    const a = fake({ mxc: { ...OK, note }, elevated: OK });
+    expect(await selectWindowsSandbox("auto", a.probe, a.elevated)).toEqual({ effective: "mxc", probeOk: true, probeMessage: note });
+    const b = fake({ mxc: BAD("mxc 的就绪检查没通过：超时"), elevated: { ...OK, note } });
+    expect(await selectWindowsSandbox("auto", b.probe, b.elevated)).toMatchObject({
+      effective: "elevated",
+      probeOk: true,
+      probeMessage: `mxc 不可用，改用 elevated（mxc 的就绪检查没通过：超时）\n${note}`,
+    });
+    const c = fake({ mxc: OK, elevated: { ...OK, note } });
+    expect(await selectWindowsSandbox("elevated", c.probe, c.elevated)).toMatchObject({ effective: "elevated", probeOk: true, probeMessage: note });
+  });
+
   it("拒绝读取的文件建不了：不带着缺口跑 elevated", async () => {
     const f = fake({ mxc: BAD("mxc 的就绪检查没通过：超时"), elevated: OK }, "ready", new Error("没能先建好拒绝读取的文件：C:\\Users\\u\\.npmrc 不是文件"));
     const r = await selectWindowsSandbox("auto", f.probe, f.elevated);
@@ -147,6 +184,53 @@ describe("probeSandbox 的前提", () => {
     writeFileSync(f, "x");
     expect((await probeSandbox({ ...base, impl: "mxc", denyRead: [], deniedFile: f })).message).toBe(`mxc 的就绪检查没通过：${f} 不在拒绝读取列表里`);
     expect(existsSync(base.outputFile)).toBe(false);
+  });
+});
+
+describe("probeSandbox 的 Windows 输出（假 codex：照 Windows 上的样子打印各项，不起真的沙箱）", () => {
+  let env: TestEnv;
+  beforeEach(() => (env = makeTestEnv("od-sbxprobe-win-")));
+  afterEach(() => env.cleanup());
+
+  /** 假 codex：在 -C 给的目录里写工作区的探测文件，打印四项都通过，再打印 .ps1 那一项（ps1 给的那一行）。 */
+  function fakeCodex(ps1: string): string {
+    const f = path.join(env.dir, "fake-codex");
+    const lines = ["write_workspace", "write_git", "read_denied", "network"].map((k) => `OPENDOTS_PROBE ${k} ok`);
+    const src = [
+      `const a = process.argv.slice(2); const cwd = a[a.indexOf("-C") + 1];`,
+      `require("node:fs").writeFileSync(require("node:path").join(cwd, ".opendots-probe"), "ok");`,
+      `process.stdout.write(${JSON.stringify(`${[...lines, ps1].join("\r\n")}\r\n`)});`,
+    ].join("\n");
+    writeFileSync(f, `#!${process.execPath}\n${src}\n`, { mode: 0o755 });
+    return f;
+  }
+
+  const input = (codexBinary: string): SandboxProbeInput => {
+    const secret = path.join(env.dir, "master.key");
+    writeFileSync(secret, "TOPSECRET");
+    return {
+      platform: "win32",
+      impl: "mxc",
+      processes: localProcessManager(),
+      git: env.git,
+      workDir: path.join(env.dir, "probe"),
+      denyRead: [secret],
+      deniedFile: secret,
+      outputFile: path.join(env.dir, "probe.log"),
+      codexBinary,
+      codexHome: null,
+      hostEnv: { PATH: process.env.PATH ?? "" },
+    };
+  };
+
+  it(".ps1 被组策略拦下：照样通过，带上提醒（实际生效的策略）", async () => {
+    const r = await probeSandbox(input(fakeCodex("OPENDOTS_PROBE_PS1 blocked AllSigned")));
+    expect(r).toEqual({ ok: true, message: null, note: ps1BlockedNote("AllSigned") });
+    expect(readdirSync(env.dir)).not.toContain("probe");
+  });
+
+  it(".ps1 跑得起来：没有提醒", async () => {
+    expect(await probeSandbox(input(fakeCodex("OPENDOTS_PROBE_PS1 ok")))).toEqual({ ok: true, message: null });
   });
 });
 
