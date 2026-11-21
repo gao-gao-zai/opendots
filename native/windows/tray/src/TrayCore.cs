@@ -100,6 +100,10 @@ public sealed class TrayCore {
   public const int StderrLinesInDialog = 15;
   /// <summary>一代里坏行最多记几条日志。</summary>
   const int MaxBadLineLogs = 5;
+  /// <summary>Shift 复制配对页的地址失败（剪贴板被别的程序占着）以后再试几次、隔多久（毫秒）。都不成就弹窗告诉你。</summary>
+  public const int CopyRetries = 2;
+  public const long CopyRetryDelayMs = 400;
+  public const string CopyFailedTitle = "没能复制配对页的地址";
 
   public const string GitDownloadUrl = "https://git-scm.com/download/win";
 
@@ -132,7 +136,11 @@ public sealed class TrayCore {
 
   string quitReason;
   bool sessionEnd;
-  long sessionEndAt = -1;   // 第一次收到注销、关机（WM_QUERYENDSESSION 或 WM_ENDSESSION）的时间
+  long sessionEndAt = -1;   // 收到 WM_ENDSESSION（wParam 为 TRUE，会话真的要结束）的时间；WM_QUERYENDSESSION 不算
+  // Shift 复制配对页的地址失败了（剪贴板被别的程序占着）：隔一会儿再试（审查 tray-clipboard-contended）
+  string copyRetryUrl;
+  long copyRetryAt = -1;
+  int copyFailures;
   StoppedInfo stopped;
 
   bool autoOpenPending;
@@ -438,8 +446,54 @@ public sealed class TrayCore {
 
   void OpenOrCopy(List<Effect> fx, string url, bool copy) {
     if (!IsLocalUrl(url)) { Log(fx, "服务给的地址不是本机的 http 地址，不打开"); return; }
+    if (copy) {
+      // 新的一次复制：之前没复制成、还在等着再试的那一次作废，重新计数
+      copyFailures = 0;
+      copyRetryAt = -1;
+      copyRetryUrl = null;
+    }
     Effect e = Add(fx, copy ? EffectKind.CopyUrl : EffectKind.OpenUrl);
     e.Text = url;
+  }
+
+  /// <summary>TrayApp 把配对页的地址放进了剪贴板：弹一条气泡告诉你已复制（审查 tray-clipboard-contended：不然按住 Shift 以后看不出复制了没有）。</summary>
+  public List<Effect> CopyDone(long now) {
+    List<Effect> fx = new List<Effect>();
+    bool retried = copyFailures > 0;
+    copyFailures = 0;
+    copyRetryAt = -1;
+    copyRetryUrl = null;
+    Log(fx, "配对页的地址已复制到剪贴板" + (retried ? "（再试以后）" : ""));
+    if (phase != SupervisorPhase.Quitting && phase != SupervisorPhase.Exited) ShowBalloon(fx, Balloons.Copied(), null);
+    return fx;
+  }
+
+  /// <summary>
+  /// 放进剪贴板失败了（.NET 自己已经重试过一轮；多半是剪贴板被别的程序占着：远程桌面的 rdpclip、远程控制软件、剪贴板工具）。
+  /// 隔 CopyRetryDelayMs 再试，最多再试 CopyRetries 次（Tick 发 CopyUrl）；都不成就弹托盘自己的窗口告诉你，不只记日志
+  /// （气泡在勿扰模式、关了通知时看不到）。error 只进日志。
+  /// </summary>
+  public List<Effect> CopyFailed(long now, string url, string error) {
+    List<Effect> fx = new List<Effect>();
+    copyFailures++;
+    if (copyFailures <= CopyRetries && phase != SupervisorPhase.Exited) {
+      copyRetryUrl = url;
+      copyRetryAt = now + CopyRetryDelayMs;
+      Log(fx, "复制配对页的地址失败（第 " + copyFailures + " 次）：" + error + "，" + CopyRetryDelayMs + " 毫秒后再试");
+      return fx;
+    }
+    Log(fx, "复制配对页的地址失败（第 " + copyFailures + " 次）：" + error + "，不再试，弹窗告诉你");
+    copyFailures = 0;
+    copyRetryAt = -1;
+    copyRetryUrl = null;
+    if (phase != SupervisorPhase.Quitting && phase != SupervisorPhase.Exited) Notice(fx, CopyFailedTitle, CopyFailedText(url));
+    return fx;
+  }
+
+  /// <summary>复制失败的弹窗正文。地址不带码（第 5.6 节），可以照着在要配对的浏览器里打开。</summary>
+  public static string CopyFailedText(string url) {
+    return "剪贴板正被别的程序占着（比如远程桌面、剪贴板工具），地址没有复制进去，剪贴板里还是原来的内容。\n\n"
+      + "请再按住 Shift 点一次\"配对新的浏览器\"；也可以在要配对的浏览器里打开 " + url;
   }
 
   /// <summary>
@@ -590,6 +644,16 @@ public sealed class TrayCore {
   /// <summary>界面的定时器（每 200 毫秒左右）调一次。</summary>
   public List<Effect> Tick(long now) {
     List<Effect> fx = new List<Effect>();
+    if (copyRetryAt >= 0 && now >= copyRetryAt) {
+      // 复制配对页的地址再试一次（CopyFailed）。和服务无关，退出时不试
+      copyRetryAt = -1;
+      string url = copyRetryUrl;
+      copyRetryUrl = null;
+      if (url != null && phase != SupervisorPhase.Quitting && phase != SupervisorPhase.Exited) {
+        Effect c = Add(fx, EffectKind.CopyUrl);
+        c.Text = url;
+      }
+    }
     if (phase == SupervisorPhase.RestartWait && restartAt >= 0 && now >= restartAt) {
       restartAt = -1;
       restartCount++;
@@ -729,22 +793,36 @@ public sealed class TrayCore {
     get { return HandshakeOk && phase == SupervisorPhase.Running && state != null && state.Phase == "open"; }
   }
 
-  /// <summary>注销、关机（WM_QUERYENDSESSION）：发 shutdown session_end，最多等 4 秒，不问。幂等。</summary>
-  public List<Effect> SessionEnding(long now) {
-    if (sessionEndAt < 0) sessionEndAt = now;
-    return RequestQuit(now, "session_end", true);
+  /// <summary>
+  /// 注销、关机的询问（WM_QUERYENDSESSION）：只答"可以"，什么都不停，也不发 shutdown（审查 tray-endsession-cancel）。
+  /// 微软的文档要求收到它马上回答，清理留到 WM_ENDSESSION：答了"可以"以后，注销还可能被别的程序挡住、你在"这些应用阻止注销"里点了"取消"，
+  /// 这时来的是 wParam 为 FALSE 的 WM_ENDSESSION（SessionCancelled），服务和托盘都得照常在。服务的关闭撤不回，所以 shutdown 挪到 SessionEnded 里发。
+  /// </summary>
+  public List<Effect> SessionQuery(long now) {
+    List<Effect> fx = new List<Effect>();
+    Log(fx, "注销、关机（WM_QUERYENDSESSION）：答应，先不停服务，等 WM_ENDSESSION");
+    return fx;
+  }
+
+  /// <summary>注销、关机被取消了（WM_ENDSESSION，wParam 为 FALSE）：前面什么都没停，照常运行。</summary>
+  public List<Effect> SessionCancelled(long now) {
+    List<Effect> fx = new List<Effect>();
+    Log(fx, sessionEndAt >= 0 ? "注销、关机被取消（WM_ENDSESSION 的 wParam 为 FALSE），可是已经在退了"
+      : "注销、关机被取消（WM_ENDSESSION 的 wParam 为 FALSE）：照常运行");
+    return fx;
   }
 
   /// <summary>
-  /// 会话真的要结束了（WM_ENDSESSION，wParam 为 TRUE）。前面没收到 WM_QUERYENDSESSION 时照 SessionEnding 处理，
-  /// 不然一次 shutdown 都没发就干等；收到过就什么也不做。
+  /// 会话真的要结束了（WM_ENDSESSION，wParam 为 TRUE）：发 shutdown session_end，从这时起最多等 4 秒，有 Agent 也不问（第 5.2 节）。
+  /// 系统要等所有程序从 WM_ENDSESSION 返回才结束会话，TrayApp 就在消息处理里等（SessionEndRemainingMs）。幂等：再来一次什么也不做。
   /// </summary>
   public List<Effect> SessionEnded(long now) {
     if (sessionEndAt >= 0) return new List<Effect>();
-    return SessionEnding(now);
+    sessionEndAt = now;
+    return RequestQuit(now, "session_end", true);
   }
 
-  /// <summary>从第一次收到注销、关机算起，还能等服务多少毫秒（0～4000）。</summary>
+  /// <summary>从收到 WM_ENDSESSION（wParam 为 TRUE）算起，还能等服务多少毫秒（0～4000）；还没收到时按现在算。</summary>
   public int SessionEndRemainingMs(long now) {
     long start = sessionEndAt >= 0 ? sessionEndAt : now;
     long left = SessionEndTimeoutMs - (now - start);

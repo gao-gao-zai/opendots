@@ -62,13 +62,15 @@ static class TrayIcons {
 /// <summary>
 /// 收 WM_QUERYENDSESSION、WM_ENDSESSION 的隐藏顶层窗口（消息专用窗口收不到这两个广播）。
 /// 注销、关机时托盘尽力发 shutdown {reason: "session_end"}，最多等 4 秒就放手（第 5.2 节）。
+/// 照微软的文档：WM_QUERYENDSESSION 马上答"可以"、什么都不停；到 WM_ENDSESSION 再看 wParam，TRUE 才停服务，
+/// FALSE（注销被别的程序挡住、你点了"取消"）照常运行（审查 tray-endsession-cancel）。
 /// </summary>
 sealed class SessionWindow : NativeWindow {
   const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016;
   readonly Action onQuery;
-  readonly Action onEnd;
+  readonly Action<bool> onEnd;   // true：会话真的要结束；false：注销、关机被取消
 
-  public SessionWindow(Action onQuery, Action onEnd) {
+  public SessionWindow(Action onQuery, Action<bool> onEnd) {
     this.onQuery = onQuery;
     this.onEnd = onEnd;
     CreateParams cp = new CreateParams();
@@ -82,8 +84,8 @@ sealed class SessionWindow : NativeWindow {
       m.Result = new IntPtr(1);   // 不拦着注销
       return;
     }
-    if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero) {
-      try { onEnd(); } catch (Exception) { }
+    if (m.Msg == WM_ENDSESSION) {
+      try { onEnd(m.WParam != IntPtr.Zero); } catch (Exception) { }
       m.Result = IntPtr.Zero;
       return;
     }
@@ -234,7 +236,7 @@ sealed class TrayApp : ApplicationContext {
       case EffectKind.ShowStopped: ShowStopped(e.Stop); break;
       case EffectKind.HideStopped: if (stoppedForm != null) { stoppedForm.CloseSilently(); stoppedForm = null; } break;
       case EffectKind.OpenUrl: ShellOpen(e.Text); break;
-      case EffectKind.CopyUrl: Clipboard.SetText(e.Text); break;
+      case EffectKind.CopyUrl: CopyToClipboard(e.Text); break;
       case EffectKind.ShowPairConfirm: ShowPairConfirm(e.Id, e.Text); break;
       case EffectKind.ClosePairConfirm: ClosePair(e.Id); break;
       case EffectKind.CloseAllPairConfirms: foreach (string id in new List<string>(pairForms.Keys)) ClosePair(id); break;
@@ -318,10 +320,33 @@ sealed class TrayApp : ApplicationContext {
   // ---------- 打开 ----------
 
   void ShellOpen(string target) {
+    // 前台锁（审查 tray-second-instance-foreground）：托盘常驻在后台，它起的浏览器没有权限把窗口带到前面，只会闪任务栏按钮。
+    // 托盘这时有权限的话（你刚点了图标、菜单，或者第二个实例刚把权限转过来）就转给接下来起的浏览器；没有权限就是一次无害的失败
+    Native.AllowAnyForeground();
     ProcessStartInfo psi = new ProcessStartInfo(target);
     psi.UseShellExecute = true;    // ShellExecute：系统默认浏览器、资源管理器
     psi.ErrorDialog = false;
     using (Process.Start(psi)) { }
+  }
+
+  // 剪贴板每轮最多试几次、隔多久（毫秒）。一轮最多卡住界面线程约半秒；轮与轮之间由 TrayCore 隔 400 毫秒（CopyFailed、Tick）
+  const int ClipboardTries = 5, ClipboardTryDelayMs = 100;
+
+  /// <summary>
+  /// 按住 Shift 点"配对新的浏览器"：把配对页的地址（不带码）放进剪贴板。剪贴板是全局独占的，被别的程序占着（远程桌面的 rdpclip、
+  /// 远程控制软件、剪贴板工具）时打不开、抛 ExternalException；交给 TrayCore 隔一会儿再试，都不成就弹窗（审查 tray-clipboard-contended）。
+  /// 和 Clipboard.SetText 一样放 UnicodeText、copy 为 true（托盘退了内容还在），只是重试次数自己定。
+  /// </summary>
+  void CopyToClipboard(string text) {
+    try {
+      DataObject data = new DataObject();
+      data.SetData(DataFormats.UnicodeText, false, text);
+      Clipboard.SetDataObject(data, true, ClipboardTries, ClipboardTryDelayMs);
+    } catch (Exception ex) {
+      Apply(core.CopyFailed(Now(), text, ex.GetType().Name + "：" + ex.Message));
+      return;
+    }
+    Apply(core.CopyDone(Now()));
   }
 
   void OpenLogFolder() {
@@ -356,7 +381,7 @@ sealed class TrayApp : ApplicationContext {
       if (i == buttons.Restart) Apply(core.ManualRestart(Now()));
       else if (i == buttons.Quit) Apply(core.RequestQuit(Now(), "user", true));
       // 点右上角关掉（-1）：图标照旧是红的，菜单里可以"重新启动"
-    }, false);
+    }, true);   // 置顶（审查 tray-async-dialog-behind）：多半是后台出的事，托盘没有前台权限，不置顶就压在你正在用的窗口后面，和核对窗口一样
     f.OnButtonWithoutClosing = delegate {
       if (s.GitDownload) { try { ShellOpen(TrayCore.GitDownloadUrl); } catch (Exception ex) { log.Write("打开下载页失败：" + ex.Message); } }
       else OpenLogFolder();
@@ -427,19 +452,20 @@ sealed class TrayApp : ApplicationContext {
 
   // ---------- 注销、关机 ----------
 
+  // WM_QUERYENDSESSION：只答"可以"（SessionWindow 返回 1），什么都不停。注销还可能被取消（审查 tray-endsession-cancel）
   void OnQueryEndSession() {
-    log.Write("注销、关机（WM_QUERYENDSESSION）");
-    Apply(core.SessionEnding(Now()));
+    Apply(core.SessionQuery(Now()));
   }
 
-  void OnEndSession() {
-    // 会话真的要结束了。前面没有 WM_QUERYENDSESSION 时，TrayCore.SessionEnded 先照它处理（发 shutdown session_end）；
-    // 然后在这里最多等到第一次收到注销之后的 4 秒，就放手（之后系统随时会结束托盘）
-    List<Effect> fx = core.SessionEnded(Now());
-    if (fx.Count > 0) {
-      log.Write("注销、关机：没收到 WM_QUERYENDSESSION 就来了 WM_ENDSESSION");
-      Apply(fx);
+  void OnEndSession(bool ending) {
+    if (!ending) {
+      // 注销、关机被取消了：前面什么都没停，照常运行
+      Apply(core.SessionCancelled(Now()));
+      return;
     }
+    // 会话真的要结束了：发 shutdown session_end（服务已经停下时直接退出），然后就在这里最多等 4 秒，就放手。
+    // 系统要等所有程序从 WM_ENDSESSION 返回才结束会话，之后随时会结束托盘
+    Apply(core.SessionEnded(Now()));
     ServiceHost h = host;
     bool exited = h == null || h.WaitForExit(core.SessionEndRemainingMs(Now()));
     log.Write("注销、关机（WM_ENDSESSION）：服务" + (exited ? "已退出" : "在 4 秒内没退出，不等了"));

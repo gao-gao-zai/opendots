@@ -11,8 +11,10 @@
 // - 句柄：只经 RedirectStandard* 传三路管道，不另开要继承的句柄（F10：node 只清这三个和 CRT 表里的继承标志）。
 // 只用 C# 5 语法，只引用 mscorlib、System。
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -43,6 +45,8 @@ public sealed class ServiceHost {
   readonly object tailLock = new object();
   static readonly string CloseMarker = "\0close";   // 队列里的"关掉 stdin"（不会是协议的一行：JSON 里的 \0 必须转义）
 
+  StringDictionary childEnv;   // 服务进程的环境（ChildEnvironment），第一次 SetEnvironment 时建
+  bool childEnvFailed;          // 建不出来：服务照原样继承托盘的环境
   Process process;
   StreamWriter stdin;
   Thread outThread, errThread;
@@ -73,12 +77,73 @@ public sealed class ServiceHost {
   public bool HasExited { get { return Thread.VolatileRead(ref exited) == 1; } }
 
   /// <summary>
-  /// 给服务进程设一个环境变量（在 Start 之前调；别的照继承托盘的）。value 为 null 时什么也不做。
+  /// 给服务进程设一个环境变量（在 Start 之前调；别的照继承托盘的，见 ChildEnvironment）。value 为 null 时什么也不做。
   /// 起服务前的 PATH 用它（PathRefresh，第 5.7 节）。Windows 上环境变量名不分大小写，设 PATH 就是改 Path。
   /// </summary>
   public void SetEnvironment(string name, string value) {
     if (value == null) return;
-    psi.EnvironmentVariables[name] = value;
+    StringDictionary env = ChildEnvironment();
+    if (env == null) { log("服务的环境建不出来，这次不设 " + name + "，服务照原样继承托盘的环境"); return; }
+    env[name] = value;
+  }
+
+  /// <summary>
+  /// 服务进程的环境：托盘自己的环境，名字不分大小写只留一份（MergeEnvironment，审查 tray-env-duplicate-keys）。
+  /// Windows 的环境块允许两项名字只差大小写（Path 和 PATH、TMP 和 tmp：Cygwin、MSYS 一类的 shell、自己拼环境的脚本起托盘时会有）。
+  /// .NET Framework 4.x 的 ProcessStartInfo.EnvironmentVariables 第一次取时先把一个不分大小写的空字典放进字段，再把
+  /// Environment.GetEnvironmentVariables()（区分大小写）逐项 Add 进去，碰到第二项就抛 ArgumentException，服务就永远起不来。
+  /// 所以抛了以后再取一次（拿到的是字段里那份不完整的字典），清空，按 MergeEnvironment 重新填；没抛也一样重新填，两条路结果一致。
+  /// 再取一次还抛（实现不是这样）时返回 null：不碰环境，服务原样继承托盘的（lpEnvironment 为 NULL），只是这次不补 PATH。
+  /// </summary>
+  StringDictionary ChildEnvironment() {
+    if (childEnv != null || childEnvFailed) return childEnv;
+    StringDictionary env;
+    try {
+      env = psi.EnvironmentVariables;
+    } catch (ArgumentException e) {
+      log("托盘的环境里有名字只差大小写的变量，.NET 建服务的环境时报错（" + e.Message + "），自己按不分大小写重建");
+      try { env = psi.EnvironmentVariables; } catch (ArgumentException) { env = null; }
+    }
+    if (env == null) { childEnvFailed = true; return null; }
+    List<string> duplicates = new List<string>();
+    List<KeyValuePair<string, string>> merged = MergeEnvironment(Environment.GetEnvironmentVariables(), Environment.GetEnvironmentVariable, duplicates);
+    env.Clear();
+    foreach (KeyValuePair<string, string> kv in merged) env[kv.Key] = kv.Value;
+    if (duplicates.Count > 0) log("服务的环境里只差大小写的变量各留一份（留托盘自己读到的那个值）：" + string.Join("；", duplicates.ToArray()));
+    childEnv = env;
+    return env;
+  }
+
+  /// <summary>
+  /// 把一份环境（区分大小写的 Environment.GetEnvironmentVariables()）按名字不分大小写合并，每组只留一项，按名字（区分大小写的序数）排好。
+  /// 留哪一项是确定的：留值等于 lookup(名字) 的那一项。lookup 是 Environment.GetEnvironmentVariable，Windows 上它不分大小写、
+  /// 取环境块里第一个对上的，也就是托盘自己（包括 PathRefresh 读的 PATH）看到的值；几项值都一样或者都对不上时留名字排在前面的。
+  /// 只记名字不记值（值可能有密钥）：duplicates 里每组一条"Path、PATH 留 Path"，可以为 null。
+  /// </summary>
+  public static List<KeyValuePair<string, string>> MergeEnvironment(IDictionary parent, Func<string, string> lookup, List<string> duplicates) {
+    Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
+    Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+    foreach (DictionaryEntry e in parent) {
+      string name = e.Key as string;
+      if (string.IsNullOrEmpty(name) || values.ContainsKey(name)) continue;
+      values[name] = e.Value as string ?? "";
+      List<string> g;
+      if (!groups.TryGetValue(name, out g)) { g = new List<string>(); groups[name] = g; }
+      g.Add(name);
+    }
+    List<KeyValuePair<string, string>> result = new List<KeyValuePair<string, string>>();
+    foreach (List<string> names in groups.Values) {
+      names.Sort(StringComparer.Ordinal);
+      string keep = names[0];
+      if (names.Count > 1) {
+        string seen = lookup != null ? lookup(names[0]) : null;
+        foreach (string n in names) { if (values[n] == seen) { keep = n; break; } }
+        if (duplicates != null) duplicates.Add(string.Join("、", names.ToArray()) + " 留 " + keep);
+      }
+      result.Add(new KeyValuePair<string, string>(keep, values[keep]));
+    }
+    result.Sort(delegate(KeyValuePair<string, string> a, KeyValuePair<string, string> b) { return string.CompareOrdinal(a.Key, b.Key); });
+    return result;
   }
 
   /// <summary>起进程和四个后台线程。起不来时抛异常（调用方照 OnLaunchFailed 处理）。</summary>

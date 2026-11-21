@@ -9,6 +9,8 @@
 // 换另一份 OpenDots 走 reenable → enable → disable；别的值、别的键当哨兵），M first-run.json 和 tray-hint-shown，N 气泡的截图，O 起服务前补上注册表里新加的 Path（L 的第三轮看本地不在的 targetExists）。
 // 后加的：P --quit --only-self（另一个目录拷出来的 exe 不让托盘退、退出码 3，同一个 exe 让它退），Q --after-cancel（不开浏览器、不弹气泡、不记标记），
 // R 提权托盘的 Quit 事件打不开（tests/EventSquat.cs 建一个拒绝所有人的事件冒充）：--only-self 报 4，不带报 1（审查 proc-windows-2）。
+// V 验收的真 Windows 审查加的：S 注销被取消（tests/SessionPoke.cs 发 WM_QUERYENDSESSION、wParam 为 FALSE 的 WM_ENDSESSION）：托盘、服务照常在
+// （审查 tray-endsession-cancel）；T 环境块里有只差大小写的两项（tests/EnvDupLaunch.cs 用这样的环境起托盘）：服务照常起、只拿到一份（审查 tray-env-duplicate-keys）。
 // 注册表的准备、核对用 wine 自带的 reg.exe（只在这个 scratch 前缀里）；托盘自己只用 .NET 的注册表类。
 // 环境：WINEPREFIX、WINEARCH 由调用的人设好；DISPLAY 由这里按 --display 设。只结束自己起的进程（Xvfb、wine），最后 wineserver -k。
 // 只用 C# 5 语法。
@@ -20,7 +22,7 @@ using System.Text;
 using System.Threading;
 
 static class SmokeWine {
-  static string trayExe, fakeExe, probeExe, squatExe, runDir, display, prefix, trayLogPath;
+  static string trayExe, fakeExe, probeExe, squatExe, pokeExe, envDupExe, runDir, display, prefix, trayLogPath;
   static readonly List<string> results = new List<string>();
   static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
   static int bad;
@@ -35,6 +37,8 @@ static class SmokeWine {
         case "--fake": fakeExe = Path.GetFullPath(argv[i + 1]); break;
         case "--probe": probeExe = Path.GetFullPath(argv[i + 1]); break;
         case "--squat": squatExe = Path.GetFullPath(argv[i + 1]); break;
+        case "--poke": pokeExe = Path.GetFullPath(argv[i + 1]); break;
+        case "--envdup": envDupExe = Path.GetFullPath(argv[i + 1]); break;
         case "--run": runDir = Path.GetFullPath(argv[i + 1]); break;
         case "--display": display = argv[i + 1]; break;
         case "--only": only = new HashSet<string>(argv[i + 1].Split(',')); break;
@@ -81,6 +85,8 @@ static class SmokeWine {
       Scenario(only, "P-只退自己", ScenarioOnlySelf);
       Scenario(only, "Q-after-cancel", ScenarioAfterCancel);
       Scenario(only, "R-提权托盘的quit", ScenarioElevatedQuit);
+      Scenario(only, "S-注销被取消", ScenarioSessionCancel);
+      Scenario(only, "T-环境变量只差大小写", ScenarioEnvDuplicates);
     } catch (Exception e) {
       bad++;
       Say("驱动出错：" + e);
@@ -499,6 +505,54 @@ static class SmokeWine {
     string log = i.Log();
     Check(log.Contains("recv {\"t\":\"shutdown\",\"reason\":\"session_end\"}"), "发了 shutdown session_end（有 Agent 也不问）");
     Say("  托盘退出码 " + i.Tray.ExitCode);
+  }
+
+  // 注销被取消（审查 tray-endsession-cancel）：SessionPoke 先发 WM_QUERYENDSESSION，再发 wParam 为 FALSE 的 WM_ENDSESSION。
+  // 托盘不退、服务没收到 shutdown、还是第 1 代；过了 4 秒也一样；之后照常转"打开"、--quit 照常退
+  static void ScenarioSessionCancel(string name) {
+    if (pokeExe == null) throw new Exception("没给 --poke（tests/SessionPoke.cs）");
+    Install i = New(name, "hello; state open agents=2; serve");
+    Launch(i, "--autostart");
+    WaitFor(delegate { return i.Log().Contains("recv {\"t\":\"hello\""); }, 60000, "hello");
+    Thread.Sleep(1500);
+    string outFile = Path.Combine(i.Root, "poke.txt");
+    int code = RunWine(new string[] { pokeExe, "Z:" + outFile }, 60000);
+    string text = File.Exists(outFile) ? File.ReadAllText(outFile, Utf8).Trim() : "";
+    Say("  SessionPoke 退出码 " + code + "：" + text);
+    Check(code == 0 && text == "query=1 end=ok", "QUERY 答了 1，取消发到了：" + text);
+    Thread.Sleep(6000);   // 比 4 秒长
+    Check(!i.Tray.HasExited, "取消以后托盘还在");
+    Check(!i.Log().Contains("\"t\":\"shutdown\""), "服务没收到 shutdown");
+    Check(i.Gen() == 1 && !i.Log().Contains("gen=1 exit"), "服务还是第 1 代、没退");
+    string tl = i.TrayLog();
+    Check(tl.Contains("WM_QUERYENDSESSION）：答应，先不停服务") && tl.Contains("注销、关机被取消") && tl.Contains("照常运行"), "tray.log 记了 QUERY 和取消：" + tl);
+    Check(!tl.Contains("开始退出"), "没开始退出");
+    // 还在照常干活：第二个实例转来的"打开"照收（--autostart 起的，之前一次 open 都没有）
+    Check(RunWine(new string[] { i.Exe }, 60000) == 0, "第二个实例退出码 0");
+    WaitFor(delegate { return i.Count("recv {\"t\":\"open\"}") >= 1; }, 20000, "取消以后第二个实例让它打开");
+    Check(Quit(i, 30, 60000) == 0, "--quit");
+    Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0");
+    Check(i.Log().Contains("recv {\"t\":\"shutdown\",\"reason\":\"upgrade\"}"), "最后是 --quit 的 shutdown upgrade");
+  }
+
+  // 环境块里有只差大小写的两项（审查 tray-env-duplicate-keys）：EnvDupLaunch 在原来的环境后面加上 Path（和 PATH 只差大小写）、
+  // OPENDOTS_DUP=大写、opendots_dup=小写。服务照常起，拿到的是托盘自己读到的那一份（原来的 PATH、"大写"），tray.log 记了留哪个
+  static void ScenarioEnvDuplicates(string name) {
+    if (envDupExe == null) throw new Exception("没给 --envdup（tests/EnvDupLaunch.cs）");
+    Install i = New(name, "hello; env PATH; env OPENDOTS_DUP; state open; serve");
+    i.Tray = StartWine(new string[] { envDupExe, i.Exe, "--autostart" });
+    WaitFor(delegate { return i.Log().Contains("recv {\"t\":\"hello\""); }, 60000, "服务起来了（进入 serve）");
+    string log = i.Log();
+    string p = EnvLine(log, 1);
+    Say("  服务的 PATH：" + p);
+    Check(p.IndexOf("opendots-dup-path", StringComparison.OrdinalIgnoreCase) < 0, "PATH 是托盘读到的那一项，不是后加的 Path");
+    Check(log.Contains("gen=1 env OPENDOTS_DUP=大写"), "OPENDOTS_DUP 是托盘读到的那个值：" + log);
+    string tl = i.TrayLog();
+    Check(!tl.Contains("起不来服务"), "没有起不来：" + tl);
+    Check(tl.Contains("OPENDOTS_DUP、opendots_dup 留 OPENDOTS_DUP"), "tray.log 记了留哪个：" + tl);
+    Say("  .NET 建环境时" + (tl.Contains("建服务的环境时报错") ? "抛了 ArgumentException（照 .NET Framework 的路子接住了）" : "没抛（wine-mono 的实现不一样）"));
+    Check(Quit(i, 30, 60000) == 0, "--quit");
+    Check(WaitTrayExit(i, 10000) == 0, "托盘退出码 0（EnvDupLaunch 照传）");
   }
 
   // ---------- D2：注册表、first-run.json、气泡 ----------
