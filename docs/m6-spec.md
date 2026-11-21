@@ -604,8 +604,9 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
   5. 改名也失败、或者还有别的占着的文件：安装界面点名"终端里的 Claude Code、Codex 开着 OpenDots 的 MCP 桥（N 个），请关掉它们后点重试"（不是桥的照实列出路径），按钮"重试""取消"。不强杀桥，不装一半。
      - 挡路的只有两种（v0.7 补）：OpenDots 自己的程序；程序文件落在安装程序要写、要删的位置上的（`{app}\OpenDots.exe`、`odjob.exe`、`unins*.exe`，`{app}\node\`、`app\`、`licenses\`、`source\` 下）。别的只写日志。
      - 往下装之前，无条件试着独占打开 `{app}\OpenDots.exe`、`{app}\odjob.exe`，打不开也走这一步，点名"OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后点重试"。原因：`--quit` 没退成，列进程又可能看不到它（提权运行的托盘读不到路径、PowerShell 被拦）。原来这种情况照样往下装，覆盖 `OpenDots.exe` 失败，旧版也坏了。
-  6. **取消或者装不成（v0.7 补）：** 在这一步取消或失败时，文件还没动。托盘原来在跑，就以你的身份重新拉起 `{app}\OpenDots.exe --after-cancel`（5.4 补的参数：照手动启动，但不开浏览器、不弹气泡；`--after-upgrade` 会弹"已升级到 <版本>"，这时并没有升级）。提示照实写"没有装新版，OpenDots 会重新打开"，不写"旧版原样留着"：`--quit` 已经让它退出了。
+  6. **取消或者装不成（v0.7 补）：** 在这一步取消或失败时，文件还没动。托盘原来在跑，就以你的身份重新拉起 `{app}\OpenDots.exe --after-cancel`（5.4 补的参数：照手动启动，但不开浏览器、不弹气泡；`--after-upgrade` 会弹"已升级到 <版本>"，这时并没有升级）。提示照实写"没有装新版，OpenDots 会重新打开"，不写"旧版原样留着"：`--quit` 已经让它退出了。F 实现时定的两点：会话里还有托盘在跑（比如 `--quit` 超时）就不拉；第 0 步问过你、让另一份退出的，没装成也不拉它，安装程序不知道它在哪。
 - **旧文件拷完以后再删（v0.7 补）：** 编安装包时生成新版的文件清单；拷完（`ssPostInstall`）再删 `{app}\app`、`licenses`、`source`、`node\node_modules` 里不在清单上的旧文件，遍历时跳过 junction 这类重解析点。不在拷文件之前整目录删：Inno 回滚不恢复删掉的旧文件，中途取消或失败（磁盘满、文件被占着）会留下没有 `app\server.mjs` 的旧版。Inno 也不备份被覆盖的文件，所以拷到一半失败时旧版仍然可能不完整：这时照实告诉你"这次没装完，OpenDots 现在可能不完整，请重新运行安装程序"（静默安装只写日志），不拉起托盘。
+- 静默安装的对话框：第 0 步只要是静默安装就当作"否"。"重试/取消"沿用 Inno 的规矩：只带 `/VERYSILENT`、不带 `/SUPPRESSMSGBOXES` 时照样弹，无人值守的部署要两个都带。
 - **已知缺口：** 列进程的 PowerShell 没有总时限（Inno 的 `ExecAndCaptureOutput` 只能等它结束）。脚本里会阻塞的地方大多有上限（`Get-CimInstance -OperationTimeoutSec`、等进程退出的 5 秒），PowerShell 本身被杀毒软件挂起、WMI 卡在连接阶段时，安装界面会停在"准备安装"。没复现过，这一版不改。
 - 数据目录 `%USERPROFILE%\.opendots`、配置目录 `%APPDATA%\OpenDots` 不在安装目录里，覆盖安装不碰。
 - 升级后第一次启动：服务照常跑迁移（S/db/migrate.ts），和开发版升级一样。附带的 Node 版本变了不影响数据目录里装的 Claude SDK、dsh（纯 JS）。odjob 的预编译版本跟着换。
@@ -621,7 +622,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ### 7.4 卸载（已确认，见第 14 节第 10 题）
 
-- 卸载程序的 `[Code]`（`CurUninstallStepChanged(usUninstall)`，删文件之前）先跑 `OpenDots.exe --quit --only-self --wait 60`，再照 7.2 第 2、3 步：没退干净的服务进程结束掉，MCP 桥不杀。v0.7 照实改：原来写的是 `[UninstallRun]`，实现时改在 `[Code]` 里做，才能看退出码、列进程、弹"重试""跳过"。`--only-self` 返回 3（正在跑的是另一份）时不动它，照常卸载。
+- 卸载程序的 `[Code]`（`CurUninstallStepChanged(usUninstall)`，删文件之前）先跑 `OpenDots.exe --quit --only-self --wait 60`，再照 7.2 第 2、3 步：没退干净的服务进程结束掉，MCP 桥不杀。v0.7 照实改：原来写的是 `[UninstallRun]`，实现时改在 `[Code]` 里做，才能看退出码、列进程、弹"重试""跳过"。`--only-self` 返回 3（正在跑的是另一份）时不动它，照常卸载。返回 4（认不出，比如提权运行的托盘）时也照常卸载，不做 7.2 第 5 步的独占打开检查（F 实现时定的）：你要的就是卸载，删不掉的 `OpenDots.exe` 列在最后一页，请你关掉以后手动删。
 - MCP 桥还开着时，`{app}\node\node.exe` 删不掉（改名也只是换个名字留在原地；按用户安装没有权限登记"重启后删除"）。卸载程序列出来，请你关掉终端里的 Claude Code、Codex 后点"重试"；你选"跳过"就留下这几个文件，最后一页写明位置，关掉桥以后手动删（已确认，见第 14 节第 16 题）。
 - 删：安装目录（Inno 自动）、开始菜单和桌面的快捷方式（Inno 自动）、Run 的 `OpenDots` 值和 `StartupApproved\Run` 的同名值（`[Code]` 里删，只在 Run 的值指向本安装目录时删，指向另一份的不动；v0.7：Run 的值删掉了才删 `StartupApproved` 的同名值，不然任务管理器里你关掉的那一项会变回"已启用"，删不掉 Run 时写进最后一页）、托盘自己的日志 `%LOCALAPPDATA%\OpenDots\tray.log`。
 - 最后一页列"没删掉的文件"时，只查已知会留下的几样：`node\node.exe`、`node\node.exe.old-*`、`OpenDots.exe`、`odjob.exe`、`first-run.json`。不递归整个安装目录（v0.7 补）：安装目录里要是有别的文件，原来会把它们，甚至数据目录、主密钥，都列成"请手动删"。有别的文件时只写一句"安装目录里还有不是 OpenDots 装的文件，没有动"。
