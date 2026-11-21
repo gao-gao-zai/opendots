@@ -14,7 +14,8 @@
     "package": "node scripts/package/build.ts",
     "package:linux": "node scripts/package/build.ts --target linux-x64",
     "package:windows": "node scripts/package/build.ts --target win-x64",
-    "package:all": "node scripts/package/build.ts --all"
+    "package:all": "node scripts/package/build.ts --all",
+    "smoke:package": "node packages/testkit/e2e/package-smoke.ts --build"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
