@@ -13,10 +13,11 @@ static class Program {
     TrayArgs args = TrayArgs.Parse(argv);
     TrayLog log = new TrayLog(TrayLog.DefaultPath(), TrayLog.DefaultMaxBytes);
 
-    if (args.Quit) {
-      // 安装程序升级、卸载前跑（第 7.2、7.4 节）：不起托盘，只让正在跑的那个退出
+    if (args.QuitMode) {
+      // 安装程序升级、卸载前跑（第 7.2、7.4 节）：不起托盘，只让正在跑的那个退出。
+      // --only-self：只让这一份 exe 起的托盘退出，别的位置的那一份（比如压缩包版）不动（审查 F-UNINST-3）
       if (args.Error != null) { log.Write("--quit 的参数不对：" + args.Error); return 2; }
-      return SingleInstance.Quit(args.QuitWaitSeconds, log.Write);
+      return SingleInstance.Quit(args.QuitWaitSeconds, args.OnlySelf, log.Write);
     }
     if (args.Error != null) log.Write("参数不对，忽略：" + args.Error);
 

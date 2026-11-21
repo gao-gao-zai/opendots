@@ -70,10 +70,12 @@ public static class Balloons {
   public static Balloon ForNotify(string title, string body) { return Make(title, body); }
 
   /// <summary>
-  /// 启动时弹哪一条本地气泡（最多一条）：--after-upgrade 弹"已升级到 &lt;版本&gt;"，不然第一次启动弹"在 ^ 里"，都不是就不弹。
-  /// 点这两条都照"打开 OpenDots"处理（不带 notifyId）。
+  /// 启动时弹哪一条本地气泡（最多一条）：--after-cancel 什么都不弹（安装取消了，什么都没升级，把旧版重新拉起来）；
+  /// --after-upgrade 弹"已升级到 &lt;版本&gt;"，不然第一次启动弹"在 ^ 里"，都不是就不弹。
+  /// 点这两条都照"打开 OpenDots"处理（不带 notifyId）。--after-cancel 时 TrayApp 也不去记第一次启动的标记（不算弹过）。
   /// </summary>
-  public static Balloon Startup(bool afterUpgrade, bool firstLaunch, string version) {
+  public static Balloon Startup(bool afterUpgrade, bool afterCancel, bool firstLaunch, string version) {
+    if (afterCancel) return null;
     if (afterUpgrade) return Make("OpenDots 已升级到 " + version, "OpenDots 照常在后台运行，点这里打开。");
     if (firstLaunch) return Make(HintTitle, HintText);
     return null;
