@@ -494,7 +494,7 @@ config.mcp_servers.opendots_dot = {
   - **怎么看工具：** 对自定义提供方，Codex 用 responses-lite 的写法：请求体没有顶层 `tools`，工具在 `input` 第一项（`type: "additional_tools"`）里按命名空间分组。核对把顶层 `tools` 和 `additional_tools` 都读出来，要求只有命名空间 `mcp__opendots_dot` 下、名字等于会话冻结工具集的工具，加上述 3 个资源工具；有别的就不过。内置 `openai` 提供方的写法离线没见过，读不出来也算不过。
   - 再让假服务回一次带命名空间的 `function_call` 调一个只读的 Dot 工具，确认关掉以后 MCP 工具能调通。
 - **配置指纹：** 用 `config/read` 读出你的生效配置里会影响工具的部分（`features`、`tools`、`profile`、`model_provider`、`model_catalog_json`、`include_*`、`mcp_servers` 的名单），算 sha256，记进结果。
-- 结果记进条目的探测结果 `RuntimeStatus.dotToolCheck = { version, model, configFingerprint, ok, visibleTools, checkedAt }`。Codex 版本变了就重跑。不过时另记 `failure`（没过的种类）：`extra_tools`（多出了自带工具，另记 `extraTools`）、`dot_tools`（Dot 的工具缺了或调不通）、`provider`（核对用的假提供方没生效，没跑）、`sandbox`（核对线程的权限配置不对，没跑）、`not_run`（超时、中止、出错、没发出请求、这一轮没正常结束）。这个字段之前存下的结论没有种类，照 `extra_tools` 对待（A 块收尾修订，网页审查 F-04）。
+- 结果记进条目的探测结果 `RuntimeStatus.dotToolCheck = { version, model, configFingerprint, ok, visibleTools, checkedAt }`。Codex 版本变了就重跑。探测结果本身不带这个字段：版本没变、这次是 `ready` 时留着原来的结论（没通过的也留着）；版本变了、没探测出版本、不是 `ready`（没装、没登录、探测出错）时清掉，回到 `ready` 再重跑（里程碑 6 补）。不过时另记 `failure`（没过的种类）：`extra_tools`（多出了自带工具，另记 `extraTools`）、`dot_tools`（Dot 的工具缺了或调不通）、`provider`（核对用的假提供方没生效，没跑）、`sandbox`（核对线程的权限配置不对，没跑）、`not_run`（超时、中止、出错、没发出请求、这一轮没正常结束）。这个字段之前存下的结论没有种类，照 `extra_tools` 对待（A 块收尾修订，网页审查 F-04）。
 - **每次开线程、恢复之前：** 再读一次生效配置。指纹和核对时不一样（你改过 `config.toml`），先重跑一次 `dotToolCheck`（几秒，不调模型）再开。另外查一遍 `features`：你开着的特性，去掉 Dot 线程强制设置的，剩下的必须都在"已知不加工具"的名单里，不在就不开，写明"你在 Codex 里开了 <特性>，Dot 不能跑在这个配置上"。名单是 0.169.0 上逐个打开都不改工具的 188 个特性（m5-checks 附录），按 Codex 版本存在适配器里；版本变了，名单要重核（`run.ts --only V1 --full`），没重核的版本名单为空，只有你没开任何特性时才能用。
 - **不过或没核对过：** 这个条目不能承载 Dot（失败即关闭）。网页上 Codex 选项置灰，写明"Codex <版本> 的自带工具关不干净：<多出来的工具>"，给"重新核对"按钮。已经跑在上面的 Dot 进入 error。"重新核对"走专用接口 `POST /api/runtimes/:id/dot-tool-check`（第 11.1 节），不重新检测 Codex：不看存着的结论，按各个 Codex 大脑的 Dot 实际用的模型（Dot 选的，没选用默认模型）各核对一次，等核对完返回；条目只存一份结论，有不过的存不过的那一份（A 块收尾修订）。
   - **按没过的种类写（A 块收尾修订，网页审查 F-04、FORM-1）：** 只有 `extra_tools` 写"Codex <版本> 的自带工具关不干净：<多出来的工具>"，下一步是在 Codex 的配置里关掉它、再"重新核对"；D-308 的勾选（第 16 节第 23 题）写在后面，作为另一个选择。别的种类写"Codex <版本> 的自带工具没核对成：<原因>"（`dot_tools` 写"Dot 的工具不对"），下一步是"重新核对"；`provider`、`sandbox` 先看 `config.toml`。Dot 表单里用不了的条目都给一个去这个条目卡片的链接（启用、看怎么装、看怎么登录、重新核对）。退路只放行 `extra_tools`（和没有种类的旧结论）：没跑成、Dot 的工具不对的等于没核对过，core 的 `checkExternalBrain`、驱动开线程、网页都照这个。
@@ -1500,7 +1500,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 | POST | `/api/dots/:id/resume` | （改）可带 `overCap: "daily" \| "monthly"`（第 6.6 节） |
 | GET | `/api/dots/:id/brain` | 大脑的状态：进程、会话编号、读数和它的质量、自检结果、如实标注（第 2.16 节） |
 | GET | `/api/dots/:id/costs` | 今天、本月的花费和上限，按来源和"自己 / 信息搜集 / Agent"拆分 |
-| POST | `/api/runtimes/:id/probe` | （改）Codex 条目顺带跑 `dotToolCheck`（第 3.3 节） |
+| POST | `/api/runtimes/:id/probe` | （改）Codex 条目版本变了、或者还没有结论时顺带跑 `dotToolCheck`（第 3.3 节）；版本没变就留着原来的结论，要强制重跑走"重新核对"（`POST /api/runtimes/:id/dot-tool-check`）。里程碑 6 补：原来每次探测都把结论冲掉，刚启动、手动检测后的几秒里 Codex 大脑会被拒 |
 | POST | `/api/runtimes/:id/dot-tool-check` | 不是命令，只认网页：重新核对 Codex 的自带工具，按各个 Codex 大脑的 Dot 用的模型各核对一次，等核对完返回存下的结论；Codex 还不能用 409（第 3.3 节，A 块收尾修订） |
 | POST | `/api/work-orders/:id/budget` | `work_order.set_budget` |
 | GET | `/api/costs` | `?from&to&groupBy=dot\|day\|source`，读模型求和 |
