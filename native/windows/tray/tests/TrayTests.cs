@@ -64,6 +64,7 @@ static class TrayTests {
     Run("审查 P2：hello 先看 v，别的版本改了其余字段也认得出版本不一致", ReviewHelloVersionFirst);
     Run("审查 S2：弹窗的默认按钮是不丢东西的那个", ReviewDialogDefaults);
     Run("审查 S3：单实例的互斥量、事件打不开时记日志、照已有实例退出", ReviewSingleInstance);
+    Run("审查 F-UNINST-3：--quit --only-self 只让这一份 exe 起的托盘退出", ReviewOnlySelf);
     Run("审查 P3：超出 double 范围的数字是坏 JSON", ReviewNumberOverflow);
     Run("审查 supervision S3：说过 bye 才以 1 退出，标题是“退出时出错”", ReviewByeThenExit1);
     Run("6.2：四个动作在假注册表上的前后状态，别的值、别的键不动", AutostartActions);
@@ -501,7 +502,7 @@ static class TrayTests {
         case "query": return Core.OnLine(now, gen, "{\"t\":\"autostart.query\",\"id\":" + Json.Stringify(arg) + "}", false);
         case "apply": { string[] a = arg.Split(' '); return Core.OnLine(now, gen, "{\"t\":\"autostart.apply\",\"id\":" + Json.Stringify(a[0]) + ",\"action\":" + Json.Stringify(a[1]) + "}", false); }
         case "click": return Core.BalloonClicked(now);
-        case "local": return Core.ShowLocalBalloon(now, Balloons.Startup(false, true, "0.1.0"));
+        case "local": return Core.ShowLocalBalloon(now, Balloons.Startup(false, false, true, "0.1.0"));
         case "toggle": return Core.RequestAutostartToggle(now);
       }
       throw new Exception("不认识的动作 " + action);
@@ -926,8 +927,57 @@ static class TrayTests {
     True(TrayArgs.Parse(new string[] { "--quit", "--wait", "abc" }).Error != null, "--wait 不是数");
     True(TrayArgs.Parse(new string[] { "--quit", "--wait", "99999" }).Error != null, "--wait 太大");
     True(TrayArgs.Parse(new string[] { "--wait", "5" }).Error != null, "--wait 没有 --quit");
+    True(!TrayArgs.Parse(new string[] { "--wait", "5" }).QuitMode, "单给 --wait 不是 --quit 模式（照旧：记日志、照常启动）");
     a = TrayArgs.Parse(new string[] { "--whatever", "x" });
     Eq(2, a.Ignored.Count, "不认识的忽略");
+    // --only-self：只能和 --quit 一起用；单给它是 --quit 模式下的参数错（Program 以 2 结束，不起托盘）
+    a = TrayArgs.Parse(new string[] { "--quit", "--only-self" });
+    True(a.Quit && a.OnlySelf && a.QuitMode && a.Error == null && a.QuitWaitSeconds == 60, "--quit --only-self");
+    a = TrayArgs.Parse(new string[] { "--only-self", "--wait", "7", "--quit" });
+    True(a.Quit && a.OnlySelf && a.Error == null && a.QuitWaitSeconds == 7, "顺序随意");
+    True(!TrayArgs.Parse(new string[] { "--quit" }).OnlySelf, "不带就不是");
+    a = TrayArgs.Parse(new string[] { "--only-self" });
+    True(a.OnlySelf && !a.Quit && a.QuitMode, "单给 --only-self 也走 --quit 模式");
+    Eq("--only-self 只能和 --quit 一起用", a.Error, "单给 --only-self 是参数错");
+    a = TrayArgs.Parse(new string[] { "--autostart", "--only-self" });
+    True(a.QuitMode && a.Error != null, "--autostart --only-self：参数错，不起托盘");
+    a = TrayArgs.Parse(new string[] { "--quit", "--only-self", "--wait", "abc" });
+    True(a.QuitMode && a.Error != null && a.Error.Contains("--wait"), "--wait 不对照旧报");
+    // --after-cancel：launchedBy install，不自动打开，不转给已有的托盘打开
+    a = TrayArgs.Parse(new string[] { "--after-cancel" });
+    True(a.AfterCancel && a.Error == null && !a.QuitMode, "--after-cancel");
+    Eq("install", a.LaunchedBy, "--after-cancel 的 launchedBy");
+    True(!a.AutoOpen && !a.SignalOpenToRunningTray, "--after-cancel 不开浏览器");
+    True(!a.Autostart && !a.AfterInstall && !a.AfterUpgrade, "别的和手动启动一样");
+    TrayInfo ci = a.ToTrayInfo("0.1.0", "C:\\x\\OpenDots.exe");
+    True(ci.LaunchedBy == "install" && !ci.AutoOpen, "交给 TrayCore 的也是 install、不打开");
+    // 和 --after-install、--after-upgrade、--autostart、--quit 互斥：参数错，当作没给 --after-cancel（不是 --quit 模式时照常启动）
+    string[][] clashes = {
+      new string[] { "--after-cancel", "--after-install" }, new string[] { "--after-upgrade", "--after-cancel" },
+      new string[] { "--after-cancel", "--autostart" }, new string[] { "--quit", "--after-cancel" },
+      new string[] { "--after-cancel", "--autostart", "--after-upgrade" },
+    };
+    foreach (string[] c in clashes) {
+      TrayArgs t = TrayArgs.Parse(c);
+      string what = string.Join(" ", c);
+      True(t.Error != null && t.Error.StartsWith("--after-cancel 不能和 "), what + "：参数错（" + t.Error + "）");
+      True(!t.AfterCancel, what + "：当作没给 --after-cancel");
+    }
+    a = TrayArgs.Parse(new string[] { "--after-cancel", "--after-install" });
+    True(a.AfterInstall && a.AutoOpen && a.Error.Contains("--after-install"), "撞了 --after-install：照 --after-install 走");
+    a = TrayArgs.Parse(new string[] { "--after-cancel", "--autostart" });
+    Eq("autostart", a.LaunchedBy, "撞了 --autostart：照 --autostart 走");
+    a = TrayArgs.Parse(new string[] { "--after-cancel", "--after-upgrade" });
+    True(a.AfterUpgrade && !a.AutoOpen && a.Error.Contains("--after-upgrade"), "撞了 --after-upgrade：照 --after-upgrade 走");
+    a = TrayArgs.Parse(new string[] { "--quit", "--after-cancel" });
+    True(a.QuitMode && a.Error.Contains("--quit"), "撞了 --quit：--quit 模式的参数错（退出码 2）");
+    a = TrayArgs.Parse(new string[] { "--after-cancel", "--after-cancel" });
+    True(a.AfterCancel && a.Error == null, "给两遍不算撞");
+    // Program：--quit 模式看 QuitMode，参数错以 2 结束，--only-self 交给 SingleInstance.Quit
+    string program = Src("Program.cs");
+    True(program.Contains("if (args.QuitMode) {") && !program.Contains("if (args.Quit) {"), "Program 看 QuitMode");
+    True(After(program, "if (args.QuitMode) {", "if (args.Error != null) { log.Write(\"--quit 的参数不对：\" + args.Error); return 2; }", "SingleInstance.Quit(args.QuitWaitSeconds, args.OnlySelf, log.Write)"),
+      "先查参数错（2），再带着 OnlySelf 去 Quit");
   }
 
   static void Layout() {
@@ -1742,13 +1792,21 @@ static class TrayTests {
     RunFlow(new Sim("autostart", false, null, null), new string[] {
       "0:start => " + Boot, "10:hello => -", "20:state open => -", "30:quitc => Send:shutdown/user", "40:notify n1 => -", "50:local => -",
     });
-    // 启动时的本地气泡：升级优先，第一次启动弹"在 ^ 里"，都不是不弹
-    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, true, "0.2.0").Title, "升级");
-    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, false, "0.2.0").Title, "升级（不是第一次）");
-    Eq(Balloons.HintTitle, Balloons.Startup(false, true, "0.2.0").Title, "第一次启动");
+    // 启动时的本地气泡：--after-cancel 什么都不弹，升级优先，第一次启动弹"在 ^ 里"，都不是不弹
+    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, false, true, "0.2.0").Title, "升级");
+    Eq("OpenDots 已升级到 0.2.0", Balloons.Startup(true, false, false, "0.2.0").Title, "升级（不是第一次）");
+    Eq(Balloons.HintTitle, Balloons.Startup(false, false, true, "0.2.0").Title, "第一次启动");
     True(Balloons.HintTitle.Contains("任务栏右下角的 ^ 里"), "第一次启动的文字");
-    Eq(null, Balloons.Startup(false, false, "0.2.0"), "都不是不弹");
-    True(Balloons.Startup(true, false, new string('9', 100)).Title.Length <= 63, "版本号再长也截住");
+    Eq(null, Balloons.Startup(false, false, false, "0.2.0"), "都不是不弹");
+    True(Balloons.Startup(true, false, false, new string('9', 100)).Title.Length <= 63, "版本号再长也截住");
+    Eq(null, Balloons.Startup(false, true, false, "0.2.0"), "--after-cancel：不弹");
+    Eq(null, Balloons.Startup(false, true, true, "0.2.0"), "--after-cancel：第一次启动也不弹\"在 ^ 里\"");
+    Eq(null, Balloons.Startup(true, true, true, "0.2.0"), "--after-cancel：不弹\"已升级\"（解析时两个撞了会去掉 --after-cancel，这里只看函数本身）");
+    // TrayApp 照解析出的参数调：--after-cancel 时不去记第一次启动的标记（短路，不调 Take）
+    string startupSrc = Src("TrayApp.cs");
+    True(startupSrc.Contains("bool firstLaunch = !args.AfterCancel && FirstLaunchHint.Take(log.Directory, BuildInfo.Version, RealFileOps.Instance, log.Write);"),
+      "--after-cancel 不记 tray-hint-shown");
+    True(startupSrc.Contains("Balloons.Startup(args.AfterUpgrade, args.AfterCancel, firstLaunch, BuildInfo.Version)"), "Startup 拿到 AfterCancel");
     // 启动时的本地气泡点了是"打开"、不带 id（服务还没起来时先记着）
     RunFlow(new Sim("user", false, null, null), new string[] {
       "0:local => ShowBalloon:local", "1:start => " + Boot, "10:hello => -", "20:click => -", "30:state open => Send:open",
@@ -2091,10 +2149,10 @@ static class TrayTests {
   }
 
   static void ReviewSignalOpen() {
-    string[] flags = { "--autostart", "--after-install", "--after-upgrade" };
-    for (int mask = 0; mask < 8; mask++) {
+    string[] flags = { "--autostart", "--after-install", "--after-upgrade", "--after-cancel" };
+    for (int mask = 0; mask < 16; mask++) {
       List<string> a = new List<string>();
-      for (int b = 0; b < 3; b++) if ((mask & (1 << b)) != 0) a.Add(flags[b]);
+      for (int b = 0; b < 4; b++) if ((mask & (1 << b)) != 0) a.Add(flags[b]);
       TrayArgs t = TrayArgs.Parse(a.ToArray());
       TrayInfo info = t.ToTrayInfo("0.1.0", "C:\\x\\OpenDots.exe");
       string what = "[" + string.Join(" ", a.ToArray()) + "]";
@@ -2279,6 +2337,140 @@ static class TrayTests {
     Eq(0, SingleInstance.Quit("Local\\" + tag + ".none", "Local\\" + tag + ".none.Quit", 1, log), "没有托盘时 --quit 是 0");
     // 没有权限（UnauthorizedAccessException，被提权的实例占着）mono 上造不出来：两处都和上面同一个 catch 结构，Windows 上 W 项再看
     True(Src("SingleInstance.cs").Contains("catch (UnauthorizedAccessException e)"), "两种异常都接住");
+  }
+
+  // 正在跑的进程："?" 是读不到路径（null），"<空>" 是读到空串，别的是路径；进程号从 100 起
+  static List<RunningTray> Trays(string spec) {
+    List<RunningTray> r = new List<RunningTray>();
+    if (spec.Length == 0) return r;
+    string[] paths = spec.Split('|');
+    for (int i = 0; i < paths.Length; i++) r.Add(new RunningTray(100 + i, paths[i] == "?" ? null : paths[i] == "<空>" ? "" : paths[i]));
+    return r;
+  }
+
+  static void ReviewOnlySelf() {
+    const string me = @"C:\Users\a\AppData\Local\Programs\OpenDots\OpenDots.exe";
+    const string zip = @"D:\tools\OpenDots\OpenDots.exe";
+    const string zip2 = @"E:\OpenDots 2\OpenDots.exe";
+    // 退出码约定（安装程序照这个分，F 块）
+    Eq(0, SingleInstance.QuitExited, "0 已退");
+    Eq(1, SingleInstance.QuitFailed, "1 超时或打不开");
+    Eq(3, SingleInstance.QuitOtherCopy, "3 是另一份");
+    Eq(4, SingleInstance.QuitUnknownCopy, "4 确定不了");
+    // 每行：自己的路径（<null> 是读不到）| 互斥量在不在 | 正在跑的 | 结果 | 说明
+    string[][] table = {
+      new string[] { me, "y", me, "send:0", "只有这一份：发" },
+      new string[] { me, "y", me.ToUpperInvariant(), "send:0", "大小写不同照样是这一份" },
+      new string[] { me, "y", @"c:\users\A\appdata\local\programs\opendots\opendots.EXE", "send:0", "混着大小写" },
+      new string[] { me, "y", zip, "no:3", "另一份：不发，3" },
+      new string[] { me, "y", zip + "|" + zip2, "no:3", "两份别的：3" },
+      new string[] { me, "y", zip + "|" + me, "send:0", "有一个是这一份就发" },
+      new string[] { me, "y", me + "|" + zip, "send:0", "顺序不要紧" },
+      new string[] { me, "y", "?|" + me, "send:0", "有读不到的，但有一个确定是这一份：发" },
+      new string[] { me, "y", "?", "no:4", "读不到路径：4" },
+      new string[] { me, "y", "<空>", "no:4", "读到空串当读不到" },
+      new string[] { me, "y", zip + "|?", "no:4", "另一份加读不到的：4（读不到的可能就是这一份）" },
+      new string[] { me, "y", "", "no:4", "找不到进程、互斥量还在：4" },
+      new string[] { me, "n", "", "no:0", "找不到进程、互斥量也没了：托盘已经退了，0，不发" },
+      new string[] { me, "n", zip, "no:3", "互斥量只在一个进程都没有时看" },
+      new string[] { me, "n", "?", "no:4", "互斥量没了也不改读不到的结论" },
+      new string[] { me, "y", me + ".old", "no:3", "前缀一样不算" },
+      new string[] { me, "y", @"C:\Users\a\AppData\Local\Programs\OpenDots 2\OpenDots.exe", "no:3", "隔壁目录不算" },
+      new string[] { "<null>", "y", me, "no:4", "自己的路径读不到：4" },
+      new string[] { "", "y", me, "no:4", "自己的路径是空串：4" },
+      new string[] { "<null>", "n", "", "no:4", "自己的路径读不到时先报 4" },
+    };
+    foreach (string[] row in table) {
+      string self = row[0] == "<null>" ? null : row[0];
+      OnlySelfDecision d = SingleInstance.DecideOnlySelf(Trays(row[2]), self, row[1] == "y");
+      Eq(row[3], (d.Send ? "send:" : "no:") + d.ExitCode, row[4]);
+      True(!string.IsNullOrEmpty(d.Message) && d.Message.StartsWith("--quit："), row[4] + "：有日志（" + d.Message + "）");
+    }
+    // 日志的字
+    Eq("--quit：正在跑的是另一份 OpenDots（" + zip + "），不让它退出", SingleInstance.DecideOnlySelf(Trays(zip), me, true).Message, "3 的日志");
+    Eq("--quit：正在跑的是另一份 OpenDots（" + zip + "；" + zip2 + "），不让它退出",
+       SingleInstance.DecideOnlySelf(Trays(zip + "|" + zip.ToLowerInvariant() + "|" + zip2), me, true).Message, "几份别的都列出来、同一个不重复");
+    string m4 = SingleInstance.DecideOnlySelf(Trays(zip + "|?"), me, true).Message;
+    True(m4.Contains("读不到") && m4.Contains("进程 101") && m4.Contains("提权") && m4.Contains(zip) && m4.Contains(me) && m4.Contains("不让它退出"), "4（读不到）的日志：" + m4);
+    string m4b = SingleInstance.DecideOnlySelf(Trays(""), me, true).Message;
+    True(m4b.Contains("找不到正在跑的托盘进程") && m4b.Contains("不让它退出"), "4（找不到）的日志：" + m4b);
+    True(SingleInstance.DecideOnlySelf(Trays(""), me, false).Message.Contains("已经退了"), "0 的日志");
+    True(SingleInstance.DecideOnlySelf(Trays(me), me, true).Message.Contains(me), "发的时候记下是哪一份");
+    List<RunningTray> withNull = Trays(me);
+    withNull.Insert(0, null);
+    True(SingleInstance.DecideOnlySelf(withNull, me, true).Send, "列表里的 null 跳过");
+
+    // 走一遍 QuitCore（单测用自己的名字；列进程、读路径换成假的）
+    string tag = "OpenDots.Test." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
+    List<string> logs = new List<string>();
+    Action<string> log = delegate(string x) { logs.Add(x); };
+    Process cur = Process.GetCurrentProcess();
+    Func<Process, Process[]> one = delegate(Process self) { return new Process[] { cur }; };
+    Func<Process, Process[]> none = delegate(Process self) { return new Process[0]; };
+    Func<Process, string> noRead = delegate(Process p) { throw new Exception("不带 --only-self 不该读路径"); };
+    // 一个已经退了的进程（自己起的 mono --version），当作"等它退"的对象
+    ProcessStartInfo dsi = new ProcessStartInfo("mono", "--version");
+    dsi.UseShellExecute = false;
+    dsi.RedirectStandardOutput = true;
+    Process done = Process.Start(dsi);
+    done.StandardOutput.ReadToEnd();
+    done.WaitForExit();
+    string mx = "Local\\" + tag + ".os", qv = mx + ".Quit";
+    using (EventWaitHandle q = new EventWaitHandle(false, EventResetMode.AutoReset, qv))
+    using (Mutex held = new Mutex(false, mx)) {
+      logs.Clear();
+      Eq(3, SingleInstance.Quit(mx, qv, 5, true, one, delegate(Process p) { return zip; }, me, log), "另一份：3");
+      True(!q.WaitOne(0), "另一份：没发 Quit");
+      True(logs.Contains("--quit：正在跑的是另一份 OpenDots（" + zip + "），不让它退出"), "另一份：日志 " + string.Join(" | ", logs.ToArray()));
+      Eq(4, SingleInstance.Quit(mx, qv, 5, true, one, delegate(Process p) { return null; }, me, log), "读不到（进程还在）：4");
+      True(!q.WaitOne(0), "读不到：没发");
+      Eq(4, SingleInstance.Quit(mx, qv, 5, true, one, delegate(Process p) { return me; }, null, log), "自己的路径读不到：4");
+      True(!q.WaitOne(0), "自己的读不到：没发");
+      Eq(4, SingleInstance.Quit(mx, qv, 5, true, none, delegate(Process p) { return me; }, me, log), "找不到进程、互斥量在：4");
+      True(!q.WaitOne(0), "找不到进程：没发");
+      Eq(4, SingleInstance.Quit(mx, qv, 5, true, delegate(Process self) { return new Process[] { done }; }, delegate(Process p) { return null; }, me, log),
+        "读不到路径、已经退了的进程不算，剩下一个都没有、互斥量在：4");
+      True(!q.WaitOne(0), "没发");
+      logs.Clear();
+      Eq(0, SingleInstance.Quit(mx, qv, 5, true, delegate(Process self) { return new Process[] { done }; }, delegate(Process p) { return me.ToLowerInvariant(); }, me, log),
+        "是这一份：发，等它退，0");
+      True(q.WaitOne(0), "是这一份：发了 Quit");
+      True(logs.Count >= 2 && logs[0].Contains("是这一份") && logs.Exists(delegate(string x) { return x.Contains("已通知托盘退出"); }), "先记认出来了，再记已通知：" + string.Join(" | ", logs.ToArray()));
+      // 不带 --only-self：照旧，不读路径，直接发
+      Eq(0, SingleInstance.Quit(mx, qv, 5, false, none, noRead, null, log), "不带 --only-self：照旧 0");
+      True(q.WaitOne(0), "不带 --only-self：发了");
+      Eq(1, SingleInstance.Quit(mx, qv, 0, false, one, noRead, null, log), "不带 --only-self：有进程也不读路径，照旧等它退（这里它不会退，等 0 秒：1）");
+      True(q.WaitOne(0), "不带 --only-self：有进程也发了");
+    }
+    // 事件在、互斥量没了、找不到进程：托盘已经退了，0，不发
+    string mx2 = "Local\\" + tag + ".os2", qv2 = mx2 + ".Quit";
+    using (EventWaitHandle q2 = new EventWaitHandle(false, EventResetMode.AutoReset, qv2)) {
+      logs.Clear();
+      Eq(0, SingleInstance.Quit(mx2, qv2, 5, true, none, delegate(Process p) { return me; }, me, log), "托盘已经退了：0");
+      True(!q2.WaitOne(0), "托盘已经退了：没发");
+      True(logs.Exists(delegate(string x) { return x.Contains("已经退了"); }), "托盘已经退了：日志");
+      Eq(3, SingleInstance.Quit(mx2, qv2, 5, true, one, delegate(Process p) { return zip; }, me, log), "互斥量没了也照样认另一份：3");
+      // 读不到路径的：还活着的照算（4），已经退了的不算（剩下一个都没有、互斥量也没了：0）
+      Eq(4, SingleInstance.Quit(mx2, qv2, 5, true, one, delegate(Process p) { return null; }, me, log), "读不到路径、进程还活着：照算，4");
+      Eq(0, SingleInstance.Quit(mx2, qv2, 5, true, delegate(Process self) { return new Process[] { done }; }, delegate(Process p) { return null; }, me, log),
+        "读不到路径、已经退了：不算，托盘已经退了，0");
+      True(!q2.WaitOne(0), "这几次都没发");
+    }
+    // 没有托盘（事件都没有）：0，和不带 --only-self 一样
+    Eq(0, SingleInstance.Quit("Local\\" + tag + ".none", "Local\\" + tag + ".none.Quit", 5, true, one, delegate(Process p) { return zip; }, me, log), "没有托盘：0");
+
+    // 源码：先认人再发；真的读法两边一样（MainModule.FileName）；列的是同会话、同名的进程
+    string src = Src("SingleInstance.cs");
+    True(After(src, "static int QuitCore(", "OnlySelfDecision d = DecideOnlySelf(Describe(trays, pathOf), selfPath, MutexExists(mutexName));", "quit.Set();"), "QuitCore 在 Set 之前判断");
+    True(After(src, "static int QuitCore(", "if (!d.Send) { quit.Close(); return d.ExitCode; }", "quit.Set();"), "不发就在 Set 之前返回");
+    True(After(src, "static int QuitCore(", "EventWaitHandle.TryOpenExisting(quitName, out quit)", "OnlySelfDecision d"), "先打开 Quit 事件（没有就是没有托盘，0）");
+    True(src.Contains("return Quit(MutexName, QuitEventName, waitSeconds, onlySelf, OtherTrays, MainModulePath, MainModulePath(Process.GetCurrentProcess()), log);"),
+      "真的 --quit：列 OtherTrays，自己和别人都用 MainModulePath 读");
+    True(src.Contains("ProcessModule m = p.MainModule;") && src.Contains("return m == null ? null : m.FileName;"), "读的是 MainModule.FileName");
+    // 互斥量没有权限打开（提权的托盘占着）mono 上造不出来：算"在"（找不到进程时报 4，不报 0），只能查源码
+    True(src.Replace("\r\n", "\n").Contains("      if (!Mutex.TryOpenExisting(mutexName, out m)) return false;\n    } catch (UnauthorizedAccessException) {\n      return true;\n    }"),
+      "互斥量没有权限打开算在");
+    True(src.Contains("Process.GetProcessesByName(self.ProcessName)") && src.Contains("sameSession = p.SessionId == self.SessionId"), "同名、同会话");
   }
 
   static void ThrowsJson(string s) {

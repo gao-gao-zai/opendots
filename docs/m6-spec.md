@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.6，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.7，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -19,6 +19,12 @@ v0.6，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - 5.7：托盘每次起服务前从注册表补上最新的 PATH，装完 Git 点"重试"才找得到。
   - 5.8：通知的标题、正文去掉控制字符。正文以 U+0000 开头时，气泡会被系统当成"收掉"。
   - 7.2：第一次安装时另一份 OpenDots 在跑，先问你要不要退出它。
+- v0.7（2026-11-21）：F 块（安装程序）对抗审查后集成者补的空缺，没改任何已确认的决定。审查在 wine 里复现了：装进本来有东西的目录后，升级会递归删掉你自己的 `app\`、`source\`、`licenses\`；拷文件中途失败后旧版缺了 `app\server.mjs`；`--quit` 会让另一份 OpenDots 不经确认就退出。
+  - 7.1：安装目录只给 OpenDots 用。非空的别人的目录、压缩包版的目录都拒绝；已经装过一份时换目录也拒绝。是不是升级只用一个判断。
+  - 5.4：托盘加 `--quit --only-self` 和 `--after-cancel`。
+  - 7.2：`--quit` 只让本安装目录的托盘退出（5.4 的 `--only-self`）；往下装之前先试独占打开 `OpenDots.exe`、`odjob.exe`；不结束别的会话的进程；只有我们要写、要删的位置上的进程才挡路；旧文件改到拷完以后按清单删；取消或者没装完时照实告诉你，文件完整就把旧版拉起来；列进程没有总时限，记成已知缺口。
+  - 7.4：卸载照实写成 `[Code]` 的 `usUninstall`，不是 `[UninstallRun]`；最后一页只列已知会留下的文件，写出搬过的数据目录的实际位置；Run 的值删掉了才删 `StartupApproved` 的同名值。
+  - 不变量 9 补一句：只碰确实是 OpenDots 的安装目录。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -408,6 +414,21 @@ OpenDots.exe（托盘，GUI，没有控制台）
 
 - 托盘启动时建 `Local\OpenDots.Tray` 的 Mutex（每个登录会话一个，不分安装位置）。已经有了：给命名事件 `Local\OpenDots.Tray.Open` 发信号，第一个托盘收到后照"打开 OpenDots"处理，第二个直接退出。双击开始菜单的图标、压缩包版和安装版同时点，都是这条路（Jellyfin 用 Mutex，[Program.cs:33-38](https://github.com/jellyfin/jellyfin-server-windows)）。
 - `--quit`：给 `Local\OpenDots.Tray.Quit` 发信号，等托盘进程退出（`--wait <秒>`，默认 60），退出码 0 表示已经退了。安装程序升级、卸载时用（第 7.2 节）。
+- `--quit --only-self`（v0.7 补）：单实例不分安装位置，光用 `--quit` 会让另一份（压缩包版）正在跑的 OpenDots 不经确认就退出，Agent 也被打断。带上 `--only-self` 时先找出同一会话里正在跑的托盘，比较它的程序路径（完整路径，不分大小写）。是本 exe 才发信号，退出码照旧；是另一份就不发，退出码 3；读不到路径（比如提权运行的托盘）也不发，退出码 4。安装程序、卸载程序一律带 `--only-self`。
+  - 退出码（D2 实现时定的）：
+
+    | 看到的 | 发不发 | 退出码 |
+    |---|---|---|
+    | 有一个正在跑的托盘是本 exe | 发，照常等它退 | 0 已退，1 超时或打不开 |
+    | 都读得到路径，没有一个是本 exe | 不发 | 3 |
+    | 有读不到路径的（提权运行的托盘），又没有确定是本 exe 的；或者读不到自己的路径 | 不发 | 4 |
+    | 一个托盘进程都找不到，单实例的互斥量还在 | 不发 | 4 |
+    | 一个托盘进程都找不到，互斥量也没了（托盘刚好退了） | 不发 | 0 |
+    | 单给 `--only-self`、不带 `--quit` | 不起托盘 | 2 |
+
+  - 照实写两个漏洞：托盘要是用 8.3 短路径启动的，读到的路径可能是短名，会被当成另一份，报 3（Run 值和快捷方式都用长路径，按理碰不到）。另一份在跑时，本 exe 恰好有个刚起来、马上要退出的第二实例，这时会发信号，退出的是另一份。读不到路径的情况在 mono、wine 上造不出来，在 Windows 上实测（第 11.5 节）。
+  - 7.2 第 0 步不带 `--only-self`：那一步是问过你、你选了"是"，本来就要让另一份退出。
+- `--after-cancel`（v0.7 补）：安装程序取消以后把旧版重新拉起来时用（7.2 第 6 步）。`launchedBy` 是 `install`，不自动打开浏览器，不弹本地气泡，别的和手动启动一样。
 - 托盘之外的实例（你在终端里跑的开发版）占着数据目录时，服务以"已经有一个 OpenDots 在用：进程 N"退出（S/main.ts:40），托盘照 5.2 第二行弹窗。
 
 ### 5.5 菜单、图标、提示
@@ -561,19 +582,31 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 - 开始菜单建 `OpenDots` 快捷方式；"桌面图标"是可选任务，默认不勾。
 - `[Run]`：`{app}\OpenDots.exe --after-install`，`postinstall nowait`，不加 `skipifsilent`，静默升级后也会拉起托盘（[文档](https://jrsoftware.org/ishelp/topic_runsection.htm)）。`--after-install` 照手动启动处理（5.6 自动打开一次网页），升级时（安装程序判断已有旧版）改带 `--after-upgrade`，只弹气泡"已升级到 <版本>"，不开浏览器。
 - 安装路径里有中文、空格都要能用（第 11.5 节第 1 步用"张 三"这样的用户名测）。
+- **安装目录只给 OpenDots 用（v0.7 补）：** 升级时安装程序要删旧文件、结束从安装目录启动的进程，所以必须先确认这个目录确实是 OpenDots 的。
+  - 算"是 OpenDots 的"只有两种：一是 HKCU 卸载项的 `Inno Setup: App Path` 规范化后不分大小写等于 `{app}`，并且 `{app}\OpenDots.exe` 在；二是 `{app}\OpenDots.exe` 和 `{app}\app\build.json` 都在，并且 `channel` 是 `installer`。光有 `app\server.mjs` 不算。
+  - 卸载时你选了"跳过"留下的残留目录也算：里面只剩 `node\node.exe`、`node\node.exe.old-*` 和空目录。这时照 7.2 第 2～5 步列进程、改名、点名 MCP 桥。
+  - 第一次安装选的目录已存在、非空、又不是上面几种：拒绝，请你换一个（比如在后面加上 `\OpenDots`）。压缩包版的目录（`channel` 是 `zip`）也拒绝。有界面时在目录页拒绝，静默安装时在 `PrepareToInstall` 返回原因。
+  - 已经装在 A、这次 `/DIR` 给了 B：拒绝，请你先卸载那一份。不拒绝的话，卸载项改指向 B，A 成了没人登记、卸不掉的目录。卸载项还在、但 A 里已经没有 `OpenDots.exe` 时，按第一次安装处理。
+  - 是不是升级只用一个判断：卸载项的 App Path 等于 `{app}`，并且那里的 `OpenDots.exe` 在。目录定下来以后再算。7.2 第 0 步、自启勾选框、`first-run.json`、`--after-install` 还是 `--after-upgrade` 都按它。
+- 桌面图标：只在升级、并且上一次勾了"桌面图标"时，才删 `{autodesktop}\OpenDots.lnk`。第一次安装不碰你桌面上已有的同名快捷方式。
 
 ### 7.2 程序在跑时覆盖升级
 
 - 关掉 Inno 的 Restart Manager（`CloseApplications=no`）：它对控制台程序发 CTRL_C，对窗口程序发 WM_CLOSE，后台的 node 没有窗口，靠不住（[微软](https://learn.microsoft.com/en-us/windows/win32/rstmgr/guidelines-for-applications)）。Ollama 也关掉了它（ollama.iss:52-53）。
 - `PrepareToInstall` 里：
-  0. **第一次安装时另一份在跑（v0.6 补）：** `{app}\OpenDots.exe` 还不存在，但会话里已经有托盘（`CheckForMutexes('Local\OpenDots.Tray')`，单实例不分安装位置，5.4）。不处理的话，`--after-install` 会被单实例转给那一份，安装版不启动，`first-run.json` 留到你下次手动启动它。问你"另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？"：选"是"，取出新的 `OpenDots.exe` 到 `{tmp}` 跑 `--quit --wait 60`；选"否"或者静默安装，不动另一份，照常装完，告诉你这一份要等那一份退出以后再启动。
-  1. `{app}\OpenDots.exe` 存在时跑 `OpenDots.exe --quit --wait 60`（5.4）。托盘照"注销"以外的正常退出走（`shutdown {reason: "upgrade"}`，不弹"有 Agent 在跑"的确认）。`--quit` 只管托盘和它起的服务。
-  2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本照 S/process/windows.ts:78 的 `compileCommand` 用 `-EncodedCommand` 传，路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。
+  0. **第一次安装时另一份在跑（v0.6 补；v0.7：升级时 `--only-self` 返回 3 也走这一步）：** `{app}\OpenDots.exe` 还不存在，但会话里已经有托盘（`CheckForMutexes('Local\OpenDots.Tray')`，单实例不分安装位置，5.4）。不处理的话，`--after-install` 会被单实例转给那一份，安装版不启动，`first-run.json` 留到你下次手动启动它。问你"另一份 OpenDots 正在运行。装好以后要先退出它，这一份才会启动。现在退出它吗？"：选"是"，取出新的 `OpenDots.exe` 到 `{tmp}` 跑 `--quit --wait 60`；选"否"或者静默安装（`WizardSilent`，不论带不带 `/SUPPRESSMSGBOXES`），不动另一份，照常装完，告诉你这一份要等那一份退出以后再启动。
+  1. `{app}\OpenDots.exe` 存在时跑 `OpenDots.exe --quit --only-self --wait 60`（5.4）。托盘照"注销"以外的正常退出走（`shutdown {reason: "upgrade"}`，不弹"有 Agent 在跑"的确认）。`--quit` 只管托盘和它起的服务。退出前先记下托盘原来在不在跑，取消时要用。
+  2. 列出还在跑、从 `{app}` 下启动的进程，带上命令行（`Get-CimInstance Win32_Process`，同一用户的进程读得到）。按可执行文件的路径找，不按映像名：按 `node.exe` 名字杀会杀掉你别的 Node 程序。路径按前缀比（`.StartsWith(<app>\, OrdinalIgnoreCase)`），不用 `-like`：`-like` 会把路径里的 `[`、`]` 当成通配符。脚本照 S/process/windows.ts:78 的 `compileCommand` 用 `-EncodedCommand` 传，路径里的 `'` 按 PowerShell 的规则写成两个，不直接拼进命令字符串。只结束同一会话里的进程：别的会话或账户的（几个账户共用一个手选的安装目录、你又以管理员身份运行安装程序时，提权的 PowerShell 读得到、也杀得掉）不结束，照第 5 步请你去那边退出。
   3. 分两类处理：
      - **你终端里的 MCP 桥：** 命令行里带 `opendots-mcp.mjs` 的 `{app}\node\node.exe`。你加进 Claude Code、Codex 的 `opendots-mcp` 命令就是它（10.2 的令牌页拼的），只要终端里的 Claude、Codex 开着就一直在跑，升级时经常碰到。不杀：杀了你那边只看到 MCP 断了，不知道原因（已确认，见第 14 节第 16 题）。
      - **其余的**（没退干净的服务、odjob、runner）：`Stop-Process -Force`，再等 5 秒。
   4. **给 MCP 桥让路：** 桥占着的只有 `{app}\node\node.exe`（脚本 `opendots-mcp.mjs` 启动时读完就关了）。把它改名成 `node\node.exe.old-<时间>`：Windows 允许给正在跑的 exe 改名，不允许覆盖、删除。新版照常写进去；正在跑的桥继续用旧文件，你下次开 Claude、Codex 时用新的。托盘每次启动时试着删掉 `node\*.old-*`，删不掉（桥还开着）就下次再删。旧的桥连新的服务没问题：它只是把 JSON-RPC 原样转给 `/mcp`，令牌文件的格式有版本号（S/cli/mcp-shim.ts 的 `TOKEN_FILE_VERSION`），格式变了的那一版要在发版说明里写"请重开终端里的 Claude、Codex"。能不能改名在 Windows 上实测（第 15.2 节 W9）。
   5. 改名也失败、或者还有别的占着的文件：安装界面点名"终端里的 Claude Code、Codex 开着 OpenDots 的 MCP 桥（N 个），请关掉它们后点重试"（不是桥的照实列出路径），按钮"重试""取消"。不强杀桥，不装一半。
+     - 挡路的只有两种（v0.7 补）：OpenDots 自己的程序；程序文件落在安装程序要写、要删的位置上的（`{app}\OpenDots.exe`、`odjob.exe`、`unins*.exe`，`{app}\node\`、`app\`、`licenses\`、`source\` 下）。别的只写日志。
+     - 往下装之前，无条件试着独占打开 `{app}\OpenDots.exe`、`{app}\odjob.exe`，打不开也走这一步，点名"OpenDots 还在运行（可能是以管理员身份运行的），请从托盘菜单退出后点重试"。原因：`--quit` 没退成，列进程又可能看不到它（提权运行的托盘读不到路径、PowerShell 被拦）。原来这种情况照样往下装，覆盖 `OpenDots.exe` 失败，旧版也坏了。
+  6. **取消或者装不成（v0.7 补）：** 在这一步取消或失败时，文件还没动。托盘原来在跑，就以你的身份重新拉起 `{app}\OpenDots.exe --after-cancel`（5.4 补的参数：照手动启动，但不开浏览器、不弹气泡；`--after-upgrade` 会弹"已升级到 <版本>"，这时并没有升级）。提示照实写"没有装新版，OpenDots 会重新打开"，不写"旧版原样留着"：`--quit` 已经让它退出了。
+- **旧文件拷完以后再删（v0.7 补）：** 编安装包时生成新版的文件清单；拷完（`ssPostInstall`）再删 `{app}\app`、`licenses`、`source`、`node\node_modules` 里不在清单上的旧文件，遍历时跳过 junction 这类重解析点。不在拷文件之前整目录删：Inno 回滚不恢复删掉的旧文件，中途取消或失败（磁盘满、文件被占着）会留下没有 `app\server.mjs` 的旧版。Inno 也不备份被覆盖的文件，所以拷到一半失败时旧版仍然可能不完整：这时照实告诉你"这次没装完，OpenDots 现在可能不完整，请重新运行安装程序"（静默安装只写日志），不拉起托盘。
+- **已知缺口：** 列进程的 PowerShell 没有总时限（Inno 的 `ExecAndCaptureOutput` 只能等它结束）。脚本里会阻塞的地方大多有上限（`Get-CimInstance -OperationTimeoutSec`、等进程退出的 5 秒），PowerShell 本身被杀毒软件挂起、WMI 卡在连接阶段时，安装界面会停在"准备安装"。没复现过，这一版不改。
 - 数据目录 `%USERPROFILE%\.opendots`、配置目录 `%APPDATA%\OpenDots` 不在安装目录里，覆盖安装不碰。
 - 升级后第一次启动：服务照常跑迁移（S/db/migrate.ts），和开发版升级一样。附带的 Node 版本变了不影响数据目录里装的 Claude SDK、dsh（纯 JS）。odjob 的预编译版本跟着换。
 
@@ -588,10 +621,11 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ### 7.4 卸载（已确认，见第 14 节第 10 题）
 
-- `[UninstallRun]` 先跑 `OpenDots.exe --quit --wait 60`，再照 7.2 第 2、3 步：没退干净的服务进程结束掉，MCP 桥不杀。
+- 卸载程序的 `[Code]`（`CurUninstallStepChanged(usUninstall)`，删文件之前）先跑 `OpenDots.exe --quit --only-self --wait 60`，再照 7.2 第 2、3 步：没退干净的服务进程结束掉，MCP 桥不杀。v0.7 照实改：原来写的是 `[UninstallRun]`，实现时改在 `[Code]` 里做，才能看退出码、列进程、弹"重试""跳过"。`--only-self` 返回 3（正在跑的是另一份）时不动它，照常卸载。
 - MCP 桥还开着时，`{app}\node\node.exe` 删不掉（改名也只是换个名字留在原地；按用户安装没有权限登记"重启后删除"）。卸载程序列出来，请你关掉终端里的 Claude Code、Codex 后点"重试"；你选"跳过"就留下这几个文件，最后一页写明位置，关掉桥以后手动删（已确认，见第 14 节第 16 题）。
-- 删：安装目录（Inno 自动）、开始菜单和桌面的快捷方式（Inno 自动）、Run 的 `OpenDots` 值和 `StartupApproved\Run` 的同名值（`[Code]` 里删，只在 Run 的值指向本安装目录时删，指向另一份的不动）、托盘自己的日志 `%LOCALAPPDATA%\OpenDots\tray.log`。
-- 留：数据目录（事件、记忆、worktree、Claude SDK、编译缓存）、配置目录（主密钥、令牌文件、`data-dir.json`）。卸载的最后一页写明这两个位置，"要彻底删除，手动删掉这两个目录；删掉主密钥后已保存的密钥再也解不开"。同一页还写明：你加进 Claude Code、Codex 的 `opendots-mcp` 要自己去掉（`claude mcp remove --scope user opendots`、`codex mcp remove opendots`，S/cli/mcp-shim.ts:186-189 打印的就是这两条），不然它们每次启动都会报 MCP 起不来。
+- 删：安装目录（Inno 自动）、开始菜单和桌面的快捷方式（Inno 自动）、Run 的 `OpenDots` 值和 `StartupApproved\Run` 的同名值（`[Code]` 里删，只在 Run 的值指向本安装目录时删，指向另一份的不动；v0.7：Run 的值删掉了才删 `StartupApproved` 的同名值，不然任务管理器里你关掉的那一项会变回"已启用"，删不掉 Run 时写进最后一页）、托盘自己的日志 `%LOCALAPPDATA%\OpenDots\tray.log`。
+- 最后一页列"没删掉的文件"时，只查已知会留下的几样：`node\node.exe`、`node\node.exe.old-*`、`OpenDots.exe`、`odjob.exe`、`first-run.json`。不递归整个安装目录（v0.7 补）：安装目录里要是有别的文件，原来会把它们，甚至数据目录、主密钥，都列成"请手动删"。有别的文件时只写一句"安装目录里还有不是 OpenDots 装的文件，没有动"。
+- 留：数据目录（事件、记忆、worktree、Claude SDK、编译缓存）、配置目录（主密钥、令牌文件、`data-dir.json`）。卸载的最后一页写明这两个位置，"要彻底删除，手动删掉这两个目录；删掉主密钥后已保存的密钥再也解不开"。数据目录搬过时，读出 `data-dir.json` 的 `dataDir`，写成"实际的数据目录：<路径>"，只显示，不删（v0.7 补）；读不出来时提醒你删配置目录之前先记下它。同一页还写明：你加进 Claude Code、Codex 的 `opendots-mcp` 要自己去掉（`claude mcp remove --scope user opendots`、`codex mcp remove opendots`，S/cli/mcp-shim.ts:186-189 打印的就是这两条），不然它们每次启动都会报 MCP 起不来。
 - 不提供"同时删除数据"的勾选框：数据里有记忆和密钥，而且数据目录可能被搬过（指针文件）、可能是环境变量指定的，卸载程序里算对它不值得冒删错的风险。
 - 不撤 Codex 沙箱在工作区上加的 ACL（D-164 的 elevated 留下的），照实写在文档里。
 
@@ -758,6 +792,12 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 6. 口令模式：开机后锁定，气泡，解锁。
 7. 升级：在跑的时候装一个版本号加一的包，托盘自动退出、升级、重新起来，数据还在，自启状态不变。再做一次，这次先在终端里开着接了 `opendots-mcp` 的 Claude Code：升级成功，Claude 那边的 MCP 不断，`node\node.exe.old-*` 在你关掉 Claude 以后的下一次托盘启动时删掉（7.2）。安装到带 `[`、`'` 的目录里再升级一次（路径匹配）。
 8. 卸载：自启项、快捷方式都没了，数据目录和配置目录都在，最后一页写了去掉 `opendots-mcp` 的命令。终端里开着 MCP 桥时卸载，卸载程序点名请你关掉。
+   - v0.7 补几项：
+     - 压缩包版在跑时卸载安装版，压缩包版不退出（`--only-self` 返回 3）。
+     - 以管理员身份运行托盘后再升级：`--only-self` 返回 4，安装程序独占打开 `OpenDots.exe` 失败，提示"可能是以管理员身份运行的"，不往下装。
+     - 在"重试/取消"点取消：OpenDots 重新起来，不开浏览器，不弹"已升级"。
+     - 选一个非空的目录：被拒绝。
+     - 数据目录搬过时，卸载最后一页写出实际位置。
 9. 场景 1：用真的 Codex 和最便宜的模型跑一遍（m1-spec 第 10 节第 4 步）。**会调模型，照例先问你。**
 10. 第 15.2 节列的几项。
 
@@ -778,7 +818,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 | C1 控制通道 | 第 4.5、4.8 节，第 5.3 节的服务这一边：`early.ts`、`--control-stdio`、console 改走 stderr、生命周期（`hello`、`shutdown`、EOF 关闭、SIGHUP、`bye`）、`fatal` 的各种 `code`（`startupFailure()` 返回 `{code, message}`、`port_in_use`）、`state` 和 phase 对照、搬家标记、托盘 `pause`、`resume` 的 `ack`（提交 `platform.pause`、`platform.resume`，actor `user`、`via: "tray"`；决策函数归 C2）、`GET /system` 的 `tray`；假托盘；场景 162、163（"只发一条已锁定通知"那一句除外）、164、166 | `server/src/main.ts`、`server/src/control/**`、`server/src/runtime/data-dir/service.ts`（搬家标记）、`testkit/src/fake-tray.ts`、`testkit/test/s{162,163,164,166}-*` | 高（启动、关闭、同进程重启时的控制通道） | 一个对抗审查（对照第 4.5 节、4.8 节的表和不变量 5、12、14） |
 | C2 全局暂停 | 第 4.7 节：`platform.pause`、`platform.resume` 的决策函数，core/schedule.ts 的挡点（排队原因 `platform_paused`），信息搜集的停下（原因 `platform`），要不要告诉总 Dot（S 骨架在 workorder-health.ts 留了注释）；场景 161。只动 core：命令、事件、路由（令牌回 403）、读模型的标记 S 骨架已经有了 | `core/src/handlers/{platform,info,workorder-health}.ts`、`core/src/schedule.ts`、`testkit/test/s161-*` | 高（一次提交、重放、重启后不会只暂停一半） | 一个对抗审查（对照第 4.7 节和不变量 10） |
 | C3 配对、通知、自启转发 | 第 5.6、5.8 节，第 6.3 节的服务这一边：核对式配对（配对页、`POST /pair/requests`、`GET /pair/requests/:id`、2 分钟窗口、`pairing`、`pair.confirm`、`pair.answer`、限频）、`open.url`（有没有会话、点气泡跳的路径）；通知分类搬到 contracts，托盘通知转发（数事件流的在线连接、10 秒合并、锁定时只发一条"已锁定"）；`/autostart` 路由的服务端转发（`autostart.query`、`autostart.apply`，2 秒没回就 `unsupported`）；场景 160、165，和场景 163 里"只发一条已锁定通知"那一句 | `server/src/control/**`（C1 合并后接着加）、`server/src/http/{app,auth,sse,autostart}.ts`、`contracts/src/notify.ts`（新）、`web/src/lib/notifier.ts`（只改成引用 contracts 那份）、`testkit/test/s{160,165}-*` | 高（配对的安全） | 一个对抗审查（对照第 5.6 节和不变量 1、11） |
-| D1 托盘主体 | 第 5 节的托盘这一边：进程看护（5.2 的表，`TrayCore`）、协议和读写线程、编码（5.3）、单实例（5.4）、菜单、图标、提示（5.5）、打开和配对核对窗口（5.6）、退出和启动失败（5.7）；托盘日志（4.6）；启动参数 `--autostart`、`--after-install`、`--after-upgrade`、`--quit --wait`；启动时清 `node\*.old-*`（7.2）；版本资源、清单文件；mono 上的 `TrayCore` 测试 | `native/windows/tray/**` | 高（进程、重启） | 一个对抗审查（对照第 5.2 节的表、5.3 的实现约束和第 13 节）；Windows 上人工验收 |
+| D1 托盘主体 | 第 5 节的托盘这一边：进程看护（5.2 的表，`TrayCore`）、协议和读写线程、编码（5.3）、单实例（5.4）、菜单、图标、提示（5.5）、打开和配对核对窗口（5.6）、退出和启动失败（5.7）；托盘日志（4.6）；启动参数 `--autostart`、`--after-install`、`--after-upgrade`、`--quit --wait`（v0.7 加 `--only-self` 和 `--after-cancel`）；启动时清 `node\*.old-*`（7.2）；版本资源、清单文件；mono 上的 `TrayCore` 测试 | `native/windows/tray/**` | 高（进程、重启） | 一个对抗审查（对照第 5.2 节的表、5.3 的实现约束和第 13 节）；Windows 上人工验收 |
 | D2 气泡和自启 | 第 5.8 节的托盘这一边：显示 `notify`，点气泡照"打开"处理；第一次启动的"在 ^ 里"（5.5）、`--after-upgrade` 的"已升级"也走这里。第 6.1、6.2、6.5 节的托盘这一边：回 `autostart.facts`，`autostart.apply` 的四个固定动作（只碰 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的值），`--autostart` 启动时不写 Run 键；读、删 `first-run.json`（6.4） | `native/windows/tray/**`（D1 合并后接着加） | 高（写注册表，不变量 8） | 一个对抗审查（对照第 6.2 节的表和不变量 8）；Windows 上人工验收 |
 | E 自启 | 第 6 节：`autostartStatus` 和动作选择（含 `first-run.json`）、服务这边的 `hello.firstRun`、`autostart.set`、`autostart.status`（6.3、6.4，v0.5 补）、单测、场景 167 | `server/src/runtime/autostart.ts`、`testkit/test/s167-*` | 中 | 自查 |
 | F 安装程序 | 第 7 节：`opendots.iss`、`PrepareToInstall`（列进程、分两类、给 MCP 桥改名让路）、卸载的 `[Code]`、`first-run.json`、`--after-install`、`--after-upgrade`；托盘启动时清 `node\*.old-*` 的那几行归 D1 | `scripts/package/windows/**` | 中；结束进程、改名、删注册表那一段按高查 | 自查；那一段由整体审查里看进程的那位对照不变量 9 逐行看；Windows 上人工验收 |
@@ -812,7 +852,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 6. **Claude Agent SDK 不进包。** 产物的模块清单里没有来自 `@anthropic-ai/claude-agent-sdk` 的模块，也没有它的特征串（不按包名字符串查，第 9.2 节）；只由附带的 npm 装到数据目录（D-39、D-83、D-115）。
 7. **打进包的东西都有来源和许可证。** Node 按钉住的哈希校验；打进去的每个包、安装程序和卸载程序本身（Inno）都有许可证原文，缺了构建失败；包里或同一个发布地点有对应源码和构建脚本。
 8. **你关掉的自启不改回去。** 程序只在你点"重新打开"时写 `StartupApproved`；`--autostart` 启动时程序不自动写 Run 键（你自己点开关照做）；注册表只写 `Run` 和 `StartupApproved\Run` 下名为 `OpenDots` 的两个值（只读的另有深浅色主题和 5.7 的 PATH）。
-9. **升级、卸载不碰你的数据，不打断你的终端。** 数据目录和配置目录不在安装目录里；安装程序和卸载程序不删、不改它们；只结束从安装目录启动、没退干净的服务进程（按路径前缀比，不按映像名、不用通配符）；不杀你终端里 Claude、Codex 开着的 `opendots-mcp`。
+9. **升级、卸载不碰你的数据，不打断你的终端。** 只碰确实是 OpenDots 的安装目录，安装目录只给 OpenDots 用（7.1，v0.7 补）；不让另一份 OpenDots 不经确认就退出；数据目录和配置目录不在安装目录里；安装程序和卸载程序不删、不改它们；只结束从安装目录启动、没退干净的服务进程（按路径前缀比，不按映像名、不用通配符）；不杀你终端里 Claude、Codex 开着的 `opendots-mcp`。
 10. **全局暂停可撤销、可重启、不会只做一半。** `platform.pause`、`platform.resume` 各是一个决策函数一次提交；`platform.resume` 只恢复因 `platform` 暂停的 Dot；暂停标记在读模型里，重启后不丢；暂停期间平台不自己开始新的 Agent 一轮、不启动信息搜集；暂停停不下的（Codex、dsh 正在跑的命令）照实写在横幅上。
 11. **通知不弹两次。** 有网页事件流连着时托盘不弹；回放不弹；分类和开关只有一份（contracts）。
 12. **没托盘时一切照旧。** 不带 `--control-stdio` 时，终端里的行为、退出码、配对链接的打印和现在完全一样。唯一的例外：端口被占改成只打印原因、不打调用栈（第 4.5 节）。
