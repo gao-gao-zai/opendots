@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Experiment 3: thread/compact/start + thread/tokenUsage/updated, before/after compaction and after resume.
 // phase "compact": resume the thread from steer.ts in a fresh app-server with a compact_prompt override,
 //                  try an extra (non-schema) field on thread/compact/start, steer during compaction,

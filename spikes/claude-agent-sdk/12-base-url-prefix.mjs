@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Does the CLI keep a path prefix in ANTHROPIC_BASE_URL (m4-spec 9.2 proxy: http://127.0.0.1:<port>/p/<entry>)?
 import { startSession, userMsg, brief, writeLog } from "./lib.mjs";
 const s = await startSession("12-prefix", { baseUrlSuffix: "/p/rt-claude", options: { model: "claude-sonnet-5-5" } });

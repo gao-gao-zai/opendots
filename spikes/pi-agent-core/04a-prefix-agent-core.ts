@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 4a：前缀不被改写（agent-core 层）。用假模型记录每次模型请求实际收到的 messages
 // （已经过 transformContext / convertToLlm / normalizeContext，即交给 provider 之前的样子），
 // 检查第 k+1 次请求是否以第 k 次请求的全部消息原样开头。

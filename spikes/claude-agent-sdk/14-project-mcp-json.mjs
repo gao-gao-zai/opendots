@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Does a project .mcp.json (stdio server = code execution at startup) get loaded?
 import fs from "node:fs";
 import path from "node:path";

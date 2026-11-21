@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V19、V53（m5-spec 17.1，第 16 节第 24 题，D-288）：client_composed 的效果。
 // - 不带 client_composed 时，SDK 送进去的消息里的 `@路径` 是否真的被展开（读到工作区外、HOME 下的文件），开头的 `/` 是否真的被当成命令；
 // - 哪些改写能让 CLI 不再识别（`@`、`/` 前后插字符）；

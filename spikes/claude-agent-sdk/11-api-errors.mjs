@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // How API failures surface: 401, 429 (with 1 retry allowed), 400.
 import { startSession, userMsg, brief, writeLog } from "./lib.mjs";
 const out = [];

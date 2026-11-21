@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V26、V27（m5-spec 17.1、2.11、4.7、4.10）：
 // - 各轮之间、关掉再恢复、杀掉再恢复前后，system 和 tools 是否一字不差（计费头除外），messages 是否只在后面追加；
 // - Dot 模式下 CLI 自己加进请求的内容有多少字（换算成 baseOverheadTokens 的估算）；

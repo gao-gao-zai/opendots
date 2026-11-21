@@ -440,6 +440,7 @@ sealed class TrayApp : ApplicationContext {
       "安装位置：" + layout.InstallDir + "\n" +
       "数据目录：" + (core.LastDataDir ?? "（服务还没报告）") + "\n" +
       "托盘日志：" + log.Path + "\n\n" +
+      "Copyright (C) 2026 gao-gao-zai\n" +
       "OpenDots 是自由软件，按 GNU GPL 3.0 或更新版本发布。许可证和对应源码在安装目录的 licenses、source 里。";
     PromptForm f = null;
     f = new PromptForm("关于 OpenDots", "OpenDots " + BuildInfo.Version, text, DialogButtons.Single("确定"), delegate(int i) {

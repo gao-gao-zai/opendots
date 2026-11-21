@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 供应商条目里填的单价（m5-spec 6.1）：API Dot、信息搜集用的模型按它算 measured 花费。用 pi-ai 内置目录，不联网。
 import { describe, expect, it } from "vitest";
 import { Settings } from "@opendots/contracts";

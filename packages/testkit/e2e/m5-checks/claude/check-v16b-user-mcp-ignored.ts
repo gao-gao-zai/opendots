@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V16 补充（m5-spec 5.10 第 4 点）：你用 `claude mcp add --scope user` 加的 opendots，在 OpenDots 自己开的
 // Claude 会话里会不会被加载。配置目录里先照用户的做法加一条 stdio 服务（启动时建标记文件），再分别用
 // Dot 的参数、Agent 的参数（claude-runner 的 buildQueryOptions）开会话；最后一种放开 strictMcpConfig 和

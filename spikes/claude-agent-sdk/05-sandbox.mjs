@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (k) the CLI's own Bash sandbox (bubblewrap on Linux) switched on from SDK options: what it restricts,
 // whether canUseTool is still asked. socat is not installed here; an extracted copy is put on PATH.
 import fs from "node:fs";

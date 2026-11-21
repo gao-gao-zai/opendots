@@ -127,7 +127,7 @@ static class ResGen {
       new string[] { "FileDescription", "OpenDots" },
       new string[] { "FileVersion", fileVersion },
       new string[] { "InternalName", "OpenDots" },
-      new string[] { "LegalCopyright", "GPL-3.0-or-later" },
+      new string[] { "LegalCopyright", "Copyright (C) 2026 gao-gao-zai (GPL-3.0-or-later)" },
       new string[] { "OriginalFilename", "OpenDots.exe" },
       new string[] { "ProductName", "OpenDots" },
       new string[] { "ProductVersion", version + "+" + commit },

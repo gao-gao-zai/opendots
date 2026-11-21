@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Minimal MCP server over Streamable HTTP on 127.0.0.1 that requires a bearer token and exposes
 // one tool, submit_report. Stateless: a new server + transport per request.
 import http from "node:http";

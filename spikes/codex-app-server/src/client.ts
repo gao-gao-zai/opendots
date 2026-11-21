@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal typed JSON-RPC client for `codex app-server` (stdio, one JSON object per line).
 // All protocol types come from the generated bindings in ../gen/stable (codex 0.169.0).
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";

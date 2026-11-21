@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Which Bash commands does the CLI itself auto-allow (no canUseTool) in default / acceptEdits / dontAsk?
 // canUseTool answers deny, so nothing that asks actually runs.
 import { startSession, userMsg, writeLog } from "./lib.mjs";

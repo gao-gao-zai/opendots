@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V23、V30（m5-spec 17.1）：
 // - getContextUsage({detail: "summary"}) 发不发请求（数 /v1/messages 和 count_tokens），返回哪些字段；full 发不发；
 // - 各模型默认的自动压缩阈值（不设 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE、CLAUDE_CODE_AUTO_COMPACT_WINDOW）。

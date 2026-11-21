@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Shared harness for the spike experiments. Every experiment runs the REAL Claude Code CLI (the
 // binary bundled with @anthropic-ai/claude-agent-sdk) against the fake API on 127.0.0.1 with an
 // environment built from scratch. Run experiments through ./run.sh, which also puts the whole

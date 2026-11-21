@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review-c: UsageReader 逐字节喂、CRLF、message_delta 带累计的 input/cache（新 API）时的读法（核对用）。
 import { expect, it } from "vitest";
 import { UsageReader } from "./usage.ts";

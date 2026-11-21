@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // 一个最小的 HTTP MCP 服务（Streamable HTTP，只回 JSON，要 Bearer 令牌），扮演 `/dot-mcp`（m5-spec 2.5）。
 // 不依赖 MCP 的包，免得 CLI 那边的行为和 SDK 的实现搅在一起。工具和每个工具的耗时都可以配。
 import http from "node:http";

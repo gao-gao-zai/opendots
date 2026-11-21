@@ -22,10 +22,10 @@ const OPTIONAL_NATIVE = ["bufferutil", "utf-8-validate", "canvas", "kerberos"];
 
 /**
  * 产物开头的声明：rolldown 只留 @license、/*!、//! 和 JSDoc 形式的注释，源文件开头的 `// SPDX-License-Identifier` 会被去掉（F3）。
- * claude-runner.mjs 只含 runner 自己的 MIT 代码，单独写明。
+ * claude-runner.mjs 只含 runner 自己的 MIT 代码，单独写明。版权行和 packages/claude-runner/LICENSE、THIRD_PARTY_NOTICES.md 开头一致（D-338）。
  */
-const GPL_BANNER = "/*! OpenDots — SPDX-License-Identifier: GPL-3.0-or-later. 第三方组件的许可证见安装目录的 licenses/。 */";
-const MIT_BANNER = "/*! OpenDots claude-runner — SPDX-License-Identifier: MIT. 见同目录的 claude-runner.LICENSE。 */";
+const GPL_BANNER = "/*! OpenDots — Copyright (C) 2026 gao-gao-zai — SPDX-License-Identifier: GPL-3.0-or-later. 第三方组件的许可证见安装目录的 licenses/。 */";
+const MIT_BANNER = "/*! OpenDots claude-runner — Copyright (c) 2026 gao-gao-zai — SPDX-License-Identifier: MIT. 见同目录的 claude-runner.LICENSE。 */";
 
 function entry(name: string, file: string, banner: string): UserConfig {
   return {

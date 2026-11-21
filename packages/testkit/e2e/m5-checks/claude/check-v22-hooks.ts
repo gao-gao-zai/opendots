@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V22（m5-spec 17.1、4.8）：SDK 模式下的压缩钩子。
 // - SessionStart（matcher "compact"）钩子在手动（`/compact`）和自动压缩后是否都触发；
 // - 它返回的 additionalContext 落在下一次请求的哪里；超过 1 万字时是全文、预览还是文件；

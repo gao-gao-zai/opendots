@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: the brain process exits during the memory-flush turn of a compaction
 import { expect, test } from "vitest";
 import { setup, usage } from "./review-a-env.ts";

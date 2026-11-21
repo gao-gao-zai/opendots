@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // node:sqlite 在 Windows 上的验证（docs/spikes/windows.md 第 1 节）。在任意目录运行：node sqlite-test.mjs
 // SQLite 编译时 DQS=0，字符串常量必须用单引号；这里用 § 占位、运行时换成单引号，是为了方便在 shell 里写文件。
 import { DatabaseSync } from "node:sqlite";

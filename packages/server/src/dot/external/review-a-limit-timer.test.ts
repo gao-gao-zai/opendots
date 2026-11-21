@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: account_limit pause whose resumesAt equals the one of an earlier pause that already auto-resumed
 import { expect, test } from "vitest";
 import type { CommandBodyInput } from "@opendots/contracts";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Review of m5 block C: scheduled tasks.
 import { ids, type CommandBodyInput, type ScheduledTask } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";

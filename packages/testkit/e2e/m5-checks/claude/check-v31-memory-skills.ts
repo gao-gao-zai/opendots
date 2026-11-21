@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V31（m5-spec 17.1、4.3）：settings.autoMemoryEnabled: false 和 skills: [] 的效果。
 // 同一个 Dot 会话参数，分别去掉这两项，看请求体里有没有记忆、技能相关的内容，init 里的 skills，配置目录里有没有记忆目录。
 // 再拿 claude_code 预设对照一次（Agent 那边能看到记忆说明长什么样）。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // No model call: list models and their reasoning efforts.
 import { AppServer } from "./client.ts";
 const s = new AppServer("logs/models.jsonl");

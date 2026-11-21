@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: compaction stopped at a phase by the spend cap (m5-spec 2.12 "resume from the stopped phase") never continues on an external-brain Dot
 import { expect, test } from "vitest";
 import { FakeBrainDriver } from "../testing/fake-brain.ts";

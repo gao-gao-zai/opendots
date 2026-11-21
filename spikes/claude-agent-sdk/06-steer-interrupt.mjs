@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (d) a second user message while a Bash tool is running, with priority next / now / later / none;
 // (e) interrupt() while a tool runs and while the model is streaming. bypassPermissions so nothing asks
 // (IS_SANDBOX=1 because this machine runs the spike as root).

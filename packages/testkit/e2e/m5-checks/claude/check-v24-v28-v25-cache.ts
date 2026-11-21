@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V24、V28、V25（m5-spec 17.1、4.3、4.7）：
 // - CLAUDE_CODE_PROMPT_CACHE_TTL 的值怎么写；请求里的 cache_control 是否带 ttl: "1h"；
 // - FORCE_PROMPT_CACHING_5M、设置里的 promptCacheTtl、ENABLE_PROMPT_CACHING_1H 的优先级；

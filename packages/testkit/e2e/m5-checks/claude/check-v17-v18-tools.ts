@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V17、V18（m5-spec 17.1）：tools: [] 去掉了哪些工具；init 和请求里的 tools；dontAsk 加全名 allowedTools 的放行和拒绝；
 // oneshot.run 那套参数（persistSession: false、maxTurns: 1、不挂 MCP）的 init。
 import fs from "node:fs";

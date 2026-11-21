@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 1：插话时机。模型一次返回一批 3 个工具调用（其中 slow_tool 要 3 秒），
 // 在 slow_tool 执行期间调用 agent.steer()。看插话何时、在什么位置进入上下文。
 // 另附 B 场景：模型正在流式输出（没有工具调用）时插话。
