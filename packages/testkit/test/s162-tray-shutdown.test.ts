@@ -6,12 +6,15 @@
 // - 关掉 stdin（托盘被杀、崩了）：同样正常关闭，bye {reason: "eof"}；
 // - 一起子进程就发 hello、紧接着发 shutdown（E 块：通道在定数据目录之前就开始读，关闭的流程装好之前来的 shutdown 先记下）：
 //   照常关闭，bye {reason: "tray"}，不丢；
+// - 启动途中来的关闭请求（上一条的 shutdown，和一起来就关掉 stdin）打断启动（第 4.5 节）：不等第 6 步做完，
+//   从不报 state {phase: "open"}，关闭请求之后日志里没有"OpenDots 已启动"，也不再起检测子进程
+//   （PATH 里放一个被调就留记号的假 codex：Codex 的检测在第 6 步，它没被调过）；
 // - 关终端窗口的 SIGHUP：正常关闭，bye {reason: "signal"}；第二次 SIGHUP 不强退；
 // - 正常启动、关闭的全过程里 state.phase 从不出现 moving；stdout 上只有协议；
 // - Agent 拿不到管道（第 5.3 节"安全"、不变量 2）：服务起的子进程（这里是平台的 git，PATH 里换成一个先记下自己的 /proc/$$/fd
 //   再 exec 真 git 的小脚本）手里没有服务从托盘继承来的那三个管道。
 // 重启以后：同一台机器再起一次照常打开（上一次关干净了，实例锁放了）。
-// 不调任何模型；PATH 里只有 git 和 node，没有 codex。
+// 不调任何模型；PATH 里只有 git 和 node（打断启动的两个用例另放一个不连网、马上退出的假 codex）。
 import { mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,6 +105,47 @@ function logText(t: FakeTray): string {
     .join("\n");
 }
 
+/** 日志文件里的记录，按先后（文件名是日期，一个文件里一行一条）。 */
+function logEntries(t: FakeTray): { msg: string; meta?: Record<string, unknown> }[] {
+  const dir = join(t.dataDir!, "logs");
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".log"))
+    .sort()
+    .flatMap((f) => readFileSync(join(dir, f), "utf8").split("\n"))
+    .filter((l) => l.trim() !== "")
+    .map((l) => JSON.parse(l) as { msg: string; meta?: Record<string, unknown> });
+}
+
+/** 假的 codex：被调一次就在 dir 里留一个 codex-<pid> 的空文件，马上以 1 退出（检测当没装好，不连网、不调模型）。 */
+function markingCodex(dir: string): string {
+  return `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(dir)} + "/codex-" + process.pid, "");\nprocess.exit(1);\n`;
+}
+
+function codexCalls(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((n) => n.startsWith("codex-"))
+    .sort();
+}
+
+/**
+ * 启动被关闭请求打断以后（第 4.5 节）：从没报过 open；日志里关闭请求（closeMsg，最后一条）之后没有"OpenDots 已启动"；
+ * 假 codex 没有比 before 多被调（Codex 的检测在第 6 步，打断以后不再起检测子进程）。
+ */
+function expectInterrupted(run: TrayRun, t: FakeTray, closeMsg: string, codexDir: string, before: string[]): void {
+  expect(phases(run)).not.toContain("open");
+  const entries = logEntries(t);
+  const at = entries.findLastIndex((e) => e.msg === closeMsg);
+  expect(at, `日志里没有"${closeMsg}"`).toBeGreaterThanOrEqual(0);
+  expect(entries.slice(at + 1).filter((e) => e.msg === "OpenDots 已启动" || e.msg === "OpenDots 已重启")).toEqual([]);
+  expect(codexCalls(codexDir)).toEqual(before);
+}
+
+function codexDirFor(): string {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "od-s162-codex-")));
+  scratch.push(d);
+  return d;
+}
+
 test.runIf(linux)("场景 162：托盘发 shutdown → bye tray、退出码 0、子进程都结束；关闭途中再来一次不强退；重启以后照常打开", async () => {
   const pidDir = realpathSync(mkdtempSync(join(tmpdir(), "od-s162-dsh-")));
   scratch.push(pidDir);
@@ -142,26 +186,37 @@ test.runIf(linux)("场景 162：托盘发 shutdown → bye tray、退出码 0、
   await expectCleanExit(again, "tray");
 }, 120_000);
 
-test.runIf(linux)("场景 162：关掉 stdin（托盘被杀）→ 同样正常关闭，bye eof，退出码 0", async () => {
-  tray = new FakeTray();
+test.runIf(linux)("场景 162：关掉 stdin（托盘被杀）→ 同样正常关闭，bye eof，退出码 0；启动途中关掉的打断启动", async () => {
+  const codexDir = codexDirFor();
+  tray = new FakeTray({ bin: { codex: markingCodex(codexDir) } });
   const run = await openRun(tray);
   run.closeStdin();
   await expectCleanExit(run, "eof");
   expect(run.stderr()).toContain("托盘没了");
+  // 一起子进程就发 hello、紧接着关掉 stdin（托盘刚起服务就崩了）：打断启动，不等第 6 步做完（第 4.5 节）
+  const before = codexCalls(codexDir);
+  const early = tray.launch();
+  early.hello();
+  early.closeStdin();
+  await expectCleanExit(early, "eof");
+  expectInterrupted(early, tray, "托盘没了，正在关闭", codexDir, before);
   // 重启以后照常
   const again = await openRun(tray);
   again.closeStdin();
   await expectCleanExit(again, "eof");
 }, 120_000);
 
-test.runIf(linux)("场景 162：一起子进程就发 hello、紧接着发 shutdown（服务还在定数据目录、关闭的流程还没装好）→ 不丢：照常关闭，bye tray，退出码 0；重启以后照常", async () => {
-  tray = new FakeTray();
+test.runIf(linux)("场景 162：一起子进程就发 hello、紧接着发 shutdown（服务还在定数据目录、关闭的流程还没装好）→ 不丢：照常关闭，bye tray，退出码 0；打断启动；重启以后照常", async () => {
+  const codexDir = codexDirFor();
+  tray = new FakeTray({ bin: { codex: markingCodex(codexDir) } });
   // 不等服务的 hello：托盘点了"退出"、注销、升级时的 --quit 都可能这么早
   const run = tray.launch();
   run.hello();
   run.send({ t: "shutdown", reason: "upgrade" });
   await expectCleanExit(run, "tray");
   expect(run.stderr()).not.toContain("这种消息还没有人处理");
+  // 打断启动（第 4.5 节）：不等第 6 步做完，不报 open，不再起检测子进程
+  expectInterrupted(run, tray, "托盘要求关闭", codexDir, []);
   // 重启以后照常
   const again = await openRun(tray);
   again.send({ t: "shutdown", reason: "user" });
