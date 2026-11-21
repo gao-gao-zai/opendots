@@ -60,7 +60,7 @@ T3 Code 的"provider instance"是同一个意思。账号和条目一对一：�
 | `defaultModel` | 为空用这家自己的默认 |
 | `launch` | 只有 `acp` 有：`command`、`args`、`env`（不含密钥的环境变量）、`secretEnv`（环境变量名 → 密钥库里的密钥名）。注册表来的另记 `registryId`、`registryVersion`。另有 `levels`：按档位填的模式编号、额外环境变量、额外参数（第 3.7 节）；内置 dsh 的由平台按第 3.2 节生成 |
 | `modelApi` | `claude` 和 `acp` 有：`upstreamUrl`（上游模型接口地址）、`secretName`（密钥库里的密钥名）、`useProxy`（默认开，第 9.2 节）。订阅登录的 Claude 条目没有 |
-| `claude` | 只有 `claude` 有：认证方式（第 5.6 节）、`configDir`、`executable`（`claude` 程序的路径，为空在 PATH 里找）。认证方式只能在没有未归档的 Agent 用这个条目时改，因为它决定 Agent 的配置目录（第 5.3 节） |
+| `claude` | 只有 `claude` 有：认证方式（第 5.6 节）、`configDir`、`executable`（`claude` 程序的路径，为空在 PATH 里找。V 验收修复，m6-spec v1.0：Windows 上 PATH 里只认 `claude.exe`，变量名不分大小写；为空、SDK 自带的 `claude` 也没装上、PATH 里只有 npm 装的 `claude.cmd` 或 `.bat` 时，检测报错，说明请在这里填 `claude.exe` 的路径或重新安装 SDK，不再报笼统的"找不到 claude 程序"，和 D-329 对 `codex.cmd` 的做法一样）。认证方式只能在没有未归档的 Agent 用这个条目时改，因为它决定 Agent 的配置目录（第 5.3 节） |
 | `status` | 最近一次检测的结果（第 7 节）：`state`（`ready` / `not_installed` / `needs_auth` / `error` / `unknown`）、`version`、`versionMessage`、`models`、`efforts`（可选的思考强度）、`supportedLevels`、`capabilities`（第 6.1 节）、`message`、`probedAt` |
 | `createdAt`、`updatedAt` | |
 

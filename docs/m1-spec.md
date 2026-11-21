@@ -480,13 +480,13 @@ interface AgentCapabilities {
 
 响应回来后，核对里面的沙箱和预期一致；不一致就关闭会话（`process.terminate`，原因"配置核对失败"），Agent 转为 `failed`，投递给 Dot。你在 `~/.codex/config.toml` 里配置的其他 MCP 服务照常加载（D-159）。
 
-**拒绝读取（D-134、D-162）：** 用 Codex 的权限配置（permission profiles）实现：`permissions.<名字>.filesystem.<路径> = "deny"`，配置继承内置的 `:read-only` 或 `:workspace`，通过 `config.default_permissions` 指定。权限配置不能和 `sandbox` 参数同时用。拒绝的路径：OpenDots 数据目录、主密钥文件、`~/.ssh`、`~/.codex/auth.json`、其他 CLI 的凭据文件。不整个拒绝 `~/.codex`，Codex 自己要用里面的辅助文件。`codex sandbox -P` 下实测生效；app-server 里模型执行的命令是否同样生效，要验证（第 11 节）。做不到的话，退回到给每个 Agent 一个专用的 `CODEX_HOME`：这只能把 Codex 自己的凭据隔开，挡不住 `~/.ssh`、OpenDots 数据目录和主密钥文件。这种情况下，网页上要像"完全访问"那样明确提示，派活批准页面也写明。
+**拒绝读取（D-134、D-162）：** 用 Codex 的权限配置（permission profiles）实现：`permissions.<名字>.filesystem.<路径> = "deny"`，配置继承内置的 `:read-only` 或 `:workspace`，通过 `config.default_permissions` 指定。权限配置不能和 `sandbox` 参数同时用。拒绝的路径：OpenDots 数据目录、主密钥文件、`~/.ssh`、`~/.codex/auth.json`、其他 CLI 的凭据文件。不整个拒绝 `~/.codex`，Codex 自己要用里面的辅助文件。`codex sandbox -P` 下实测生效；app-server 里模型执行的命令是否同样生效，要验证（第 11 节）。做不到的话，退回到给每个 Agent 一个专用的 `CODEX_HOME`：这只能把 Codex 自己的凭据隔开，挡不住 `~/.ssh`、OpenDots 数据目录和主密钥文件。这种情况下，网页上要像"完全访问"那样明确提示，派活批准页面也写明。V 验收修复（m6-spec v1.0）：Windows 上另拒绝读取 `%APPDATA%\gcloud`、`%APPDATA%\GitHub CLI`、`%APPDATA%\gnupg`（没有 `APPDATA` 时按 `<主目录>\AppData\Roaming` 算），以及 `CLOUDSDK_CONFIG`、`GH_CONFIG_DIR`、`XDG_CONFIG_HOME\gh`、`GNUPGHOME` 指的目录（只认绝对路径，加在默认位置之外）；`~\_netrc`、`~\.netrc` 只在存在时才列，也就不会被预先建成空文件：curl（git 的 HTTP 也走它）先找到空的 `.netrc` 就不再读 `_netrc`。
 
 **类型：** `codex app-server generate-ts` 生成的类型放进 `packages/adapter-codex/gen/<版本>/`，提交进仓库。方法到响应类型的映射手写一份（spike 的 `src/client.ts` 可以直接搬过来）。这个包的 tsconfig 用 `moduleResolution: bundler`。里程碑 1 不打开 `experimentalApi`，服务端请求按 stable 的 10 种处理；以后打开的话，要补上 `currentTime/read`。
 
 **版本：** `probe` 读到的版本低于或高于测试过的版本，都在网页上提示；高于时建议先跑一遍回放测试（D-142）。
 
-**Windows 沙箱（D-164、D-165、D-166）：** 启动 app-server 和 `codex sandbox` 时都显式传 `-c windows.sandbox="<实现>"`，不打开 `features.prefer_mxc`，不用 `unelevated`。实现按设置选：默认先探测 `mxc`，通过就用它，否则用 `elevated`。`probe` 调用 `windowsSandbox/readiness`（`ready`、`notConfigured`、`updateRequired`），但只当参考：真正的就绪检查是用 `codex sandbox -P <平台的配置>` 在临时工作区里跑一条探测命令，确认能写工作区、写不了 `.git`、读不到拒绝的路径、断网时连不上外网。elevated 没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，`mode` 只用 `elevated`（要你在 UAC 里点一次），立即返回，完成时收到 `windowsSandbox/setupCompleted` 通知，平台自己设超时。所有 Agent 和项目检查共用一个 `CODEX_HOME`、一份拒绝列表，拒绝的文件先建好。验证结果见 `docs/spikes/windows.md`。实现细节（D-175）：每次运行重新选实现，选完之前派 Agent、跑检查都等着；用 elevated 之前先读它的 readiness，不是 `ready` 就不跑探测命令，只提示初始化；每次用 elevated 之前把拒绝列表里不存在的文件建成空文件。
+**Windows 沙箱（D-164、D-165、D-166）：** 启动 app-server 和 `codex sandbox` 时都显式传 `-c windows.sandbox="<实现>"`，不打开 `features.prefer_mxc`，不用 `unelevated`。实现按设置选：默认先探测 `mxc`，通过就用它，否则用 `elevated`。`probe` 调用 `windowsSandbox/readiness`（`ready`、`notConfigured`、`updateRequired`），但只当参考：真正的就绪检查是用 `codex sandbox -P <平台的配置>` 在临时工作区里跑一条探测命令，确认能写工作区、写不了 `.git`、读不到拒绝的路径、断网时连不上外网。elevated 没就绪时，网页上提示并提供初始化入口：`windowsSandbox/setupStart`，`mode` 只用 `elevated`（要你在 UAC 里点一次），立即返回，完成时收到 `windowsSandbox/setupCompleted` 通知，平台自己设超时。所有 Agent 和项目检查共用一个 `CODEX_HOME`、一份拒绝列表，拒绝的文件先建好。验证结果见 `docs/spikes/windows.md`。实现细节（D-175）：每次运行重新选实现，选完之前派 Agent、跑检查都等着；用 elevated 之前先读它的 readiness，不是 `ready` 就不跑探测命令，只提示初始化；每次用 elevated 之前把拒绝列表里不存在的文件建成空文件。V 验收修复（m6-spec v1.0）：Windows 上的探测命令另在临时工作区里写一个一行的 `.opendots-probe.ps1` 再执行它；被执行策略拦下时用 `Get-ExecutionPolicy` 读出实际生效的策略，作为提醒写进 `probeMessage`（npm、npx 和 npm 装的命令会失败，可以改写成 `npm.cmd`、`npx.cmd`，或者请管理员放开组策略）。这一项只提醒，不算不通过：沙箱本身没问题，别的命令照样能跑。
 
 **方法对应：**
 
@@ -539,7 +539,7 @@ interface AgentCapabilities {
 | 平台 | 怎么管住整棵进程树 | 怎么结束 |
 | --- | --- | --- |
 | Linux | 每个进程放进一个独立的 cgroup v2：优先用 `systemd-run --user --scope` 创建，没有 systemd 时用委派给当前用户的 cgroup | 写 `cgroup.kill` |
-| Windows | 由一个 C# 小程序 `odjob` 建命名 Job（只设 `KILL_ON_JOB_CLOSE`，不设 `BREAKAWAY_OK` 和 UI 限制），挂起启动进程、放进 Job 后再恢复；根进程设 `DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`（D-168） | 先按父进程号结束跳出 Job 的后代，再结束 Job |
+| Windows | 由一个 C# 小程序 `odjob` 建命名 Job（只设 `KILL_ON_JOB_CLOSE`，不设 `BREAKAWAY_OK` 和 UI 限制），挂起启动进程、放进 Job 后再恢复；根进程设 `DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`（D-168） | 先按父进程号结束跳出 Job 的后代，再结束 Job。V 验收修复（m6-spec v1.0）：`odjob kill <Job 名> [<根进程号> <创建时间>]`，服务把握手里（或进程记录里）根进程的号和创建时间传进去；根进程自己已经退出时，从它往下找跳出 Job 的后代（按号打开的进程创建时间对得上才当起点）。跳出 Job 的进程要是比根进程先结束，它的后代按父进程号就追不到了 |
 | macOS | 进程组，加上按进程树逐个核对 | 逐个结束 |
 
 每个受管进程在 `processes` 表里记下：属于谁（Agent、某次检查运行，或者工作区，即初始化命令）、代次、进程号、启动时间、命令行、cgroup 路径或 Job 对象名。项目检查的进程挂在对应的 Agent 名下，停止 Agent 时一起结束；初始化命令的进程挂在工作区名下（2.3），停止规则见下面第 3 步。每次结束进程，`process.terminate` 都记下原因：停止、命令超时、空闲关闭、归档、配置核对失败、重启清理。平台自己调用的 git 放进一个专用的容器，不逐条登记（6.7）。
@@ -1072,6 +1072,7 @@ Codex 的 `workspace-write` 沙箱里 `.git` 是只读的，Agent 自己提交�
 - 每个项目可以有几条检查命令，每条有名字、命令行、超时（默认 10 分钟）、在哪些情况下跑：三个开关"每次交回汇报后跑"（默认开）、"只读 Agent 交回汇报后也跑"（默认关）、"合并前跑"（默认开）（D-172）。只读预设的 Agent 交回汇报后，只跑打开了第二个开关的命令，在只读沙箱里跑，不计检查产物。
 - 命令由你在网页上添加；先是"提议"状态，你在收件箱里批准后才生效。命令改动后要重新批准。
 - **检查等于执行不可信代码。** 命令实际执行的是 Agent 能改的文件，所以在沙箱里跑：用 `codex sandbox -P <权限配置>`，预设不比交回汇报的那个 Agent 宽，默认断网；环境变量只带最少的那些，不注入任何密钥。本机实测 `codex sandbox` 可以当执行器用：退出码原样传出，权限配置里的拒绝读取规则生效。
+- Windows 上命令交给系统自带的 PowerShell 5.1 跑。V 验收修复（m6-spec v1.0）：参数是 `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <命令>`，命令前面加一句 `try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; `，中文 Windows 上 PowerShell 和 .NET 的中文报错才不乱码；副作用是只按 OEM 代码页（比如 936）输出的老工具，输出反而会乱。环境里另带 `PSExecutionPolicyPreference=Bypass`（D-167），命令里再起的 PowerShell 和 npm 的 `.ps1` 包装脚本也不被执行策略拦下。执行策略不是安全边界，组策略照样优先。
 - **检查产物：** 跑之前记下工作区里现有的未跟踪文件；跑完后新出现的，算作检查产物：不进检查点提交，不算越界，在投递里提醒 Dot 把它们加进 `.gitignore`（D-158）。产物清单记在工作区的快照里，跨轮次保留：检查点提交在项目检查之前，这一次的产物要到之后的提交才排除。文件被删掉或被加进 `.gitignore` 后，从清单里移除。
 - 检查的进程挂在这个 Agent 名下（4.5），停止 Agent 时一起结束：记录上属于这次检查运行（`owner_kind = 'check_run'`），带着 Agent 编号，所以检查进程退出不算 Agent 自己的进程退出（4.8）。检查期间 Agent 处在 `finishing`，写锁照常持有。
 - 临时目录（D-170）：检查和初始化的权限配置同样把 `/tmp` 改为只读；每条命令一个私有临时目录 `<数据目录>/tmp/runs/<名字>`（名字取"<运行编号>#<序号>"的 sha256 前 12 个十六进制字符，理由同 4.6），作为 `codex sandbox` 进程的 `TMPDIR`，跑完就删。启动时清掉 `tmp/runs/` 的残留，以及已归档、找不到的 Agent 的临时目录；命令把目录改成只读的，删之前先改回可写（不跟随符号链接），一项删不掉只记警告，不影响别的。

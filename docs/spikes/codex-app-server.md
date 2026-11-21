@@ -172,7 +172,7 @@
 
 ```bash
 cd spikes/codex-app-server
-npm i  # 按需配置本机代理
+npm i                            # 要经代理时加 --proxy、--https-proxy 指向本机代理
 npm run gen                      # 重新生成 gen/stable 和 gen/experimental
 npm run typecheck                # strict，应通过
 npm run typecheck:experimental   # experimental 类型，应通过

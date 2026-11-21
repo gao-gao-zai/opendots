@@ -620,7 +620,7 @@ interface SearchHit { title: string; url: string; snippet: string; publishedAt?:
 - 只允许 `http`、`https`。主机名用 WHATWG `new URL()` 规范化之后再检查。
 - SSRF 防护（`server/src/info/ssrf.ts`）：解析主机名，解析出的每个地址都必须是"全球单播"地址，用 `ipaddr.js` 一类库的地址分类判断（许可证要核实，第 11 节第 2 项），不自己维护一张列表。至少要挡住：IPv4 的 `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`198.18.0.0/15`、`224.0.0.0/4`、`240.0.0.0/4`、`255.255.255.255`；IPv6 的 `::`、`::1`、`::/96`（IPv4 兼容）、`::ffff:0:0/96`（IPv4 映射）、`64:ff9b::/96`（NAT64）、`2001::/32`（Teredo）、`2002::/16`（6to4）、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`。内嵌 IPv4 的几类，取出内嵌的地址再判断一遍。IP 字面量同样检查。每次抓取前取 `os.networkInterfaces()`，本机所有接口的地址一律拒绝：绑在 `0.0.0.0` 上的本机服务，用本机的公网地址也能抓到。
 - 直连时，连接钉住检查过的地址，防 DNS 重绑定。重定向最多 5 次，每一跳重新检查。
-- 走代理（`HTTPS_PROXY`）时，HTTPS 用 CONNECT，主机名交给代理去解析，本机检查的结果对代理不成立，钉住地址也就失效了；代理在内网时还能借它打内网。做法：CONNECT 写检查过的 IP 字面量，TLS 的 SNI 和 `Host` 仍用原主机名。做不到的话（第 11 节第 3 项），配了代理时这一条从平台强制改成尽力而为，网页设置页写明。开发机本来就走本机 10808 的代理（handoff 第 7 节），这一项必须先验证。
+- 走代理（`HTTPS_PROXY`）时，HTTPS 用 CONNECT，主机名交给代理去解析，本机检查的结果对代理不成立，钉住地址也就失效了；代理在内网时还能借它打内网。做法：CONNECT 写检查过的 IP 字面量，TLS 的 SNI 和 `Host` 仍用原主机名。做不到的话（第 11 节第 3 项），配了代理时这一条从平台强制改成尽力而为，网页设置页写明。开发机本来就走本机代理（handoff 第 7 节），这一项必须先验证。
 - 大小和时间：响应体按解压后的字节流式计数，超过 `settings.info.fetchMaxBytes`（默认 5 MB）就中止、截断，防压缩炸弹；30 秒是包括读正文在内的总时限，慢速响应也占不了更久。
 - 内容类型：`text/html` 先抽正文、再转 Markdown；`text/plain`、`text/markdown` 原样；`application/json` 格式化后原样；`application/xml` 原样；其他类型返回"不支持的内容类型"。HTML 的解析和转换放在 worker 线程里（`server/src/info/worker.ts`），每次设时限（默认 10 秒）和 `resourceLimits`，超时就 `terminate`，返回"页面太复杂，转换超时"。转换用的库见 4.7 末尾。
 - 返回：标题、最终网址、分页的 Markdown，每页约 2 万字，`page` 翻页。整页存到 `pages/<n>.md`。
@@ -1335,7 +1335,7 @@ CREATE INDEX info_tasks_by_dot_started ON info_tasks(dot_id, started_at, cost_us
 | --- | --- | --- | --- |
 | 1. 模型自带的搜索 | pi-ai 1.5.2 下，用 `onPayload` 加上 Anthropic、OpenAI 的服务端搜索工具后，回答的文字和引用的网址能不能拿到 | 实现中：先读 pi-ai 源码，不调模型；真的调要先征得同意 | 4.3 第 1 条，第 12 节第 19 题 |
 | 2. 新引入的库 | `@mozilla/readability`、`linkedom`、`turndown`、`ipaddr.js` 的版本、许可证、体积、速度 | 开工前（npm 核实） | 4.3 第 2 条，许可证边界 |
-| 3. 代理和 SSRF | Node 自带的 fetch（undici）怎么走 `HTTPS_PROXY`；能不能让 CONNECT 写检查过的 IP 字面量，同时 SNI 和 `Host` 用原主机名。做不到时，走代理的 SSRF 防护保持"尽力而为" | 实现中（开发机走本机 10808 的代理，handoff 第 7 节） | 4.3 第 2 条、4.7 |
+| 3. 代理和 SSRF | Node 自带的 fetch（undici）怎么走 `HTTPS_PROXY`；能不能让 CONNECT 写检查过的 IP 字面量，同时 SNI 和 `Host` 用原主机名。做不到时，走代理的 SSRF 防护保持"尽力而为" | 实现中（开发机走本机代理，handoff 第 7 节） | 4.3 第 2 条、4.7 |
 | 4. 远程 MCP | SDK 1.32.2 的 Streamable HTTP 客户端、`listTools` 的注解、令牌的传法；怎么不声明 `sampling`、`roots`、`elicitation`；能不能在 SDK 读完响应前按字节截断 | 实现中 | 4.3 第 4 条 |
 | 5. 状态更新和缓存 | 每批带状态更新时，相邻两次请求的前缀是否逐字节相同；真实模型下的命中率 | 实现中（假模型逐字节比）；验收（真实模型）。验收时用 DeepSeek 测了：除了会话的第一批，带状态更新的四批，每批第一次请求命中 91.8%–95.3%，前缀没失效（m2-impl-notes"真实验收"） | 3.3、3.6 |
 | 6. 巡检的花费和缓存时长 | 1 小时缓存下一次巡检的实际花费；OpenAI 默认缓存是不是 30 分钟 | 验收。验收时用 DeepSeek、5 分钟间隔测了：一次巡检约 0.00037 美元，命中 93.3%；Anthropic 1 小时缓存和 OpenAI 的没测 | 5.2 |

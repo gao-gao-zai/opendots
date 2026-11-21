@@ -14,11 +14,11 @@
 
 里程碑 4（第 4 步：接入更多智能体）的代码也已合入 main（`6225df0`）：通用 ACP、DeepSeek Harness、Claude 独立进程、四档权限、版本检测，网页用第二版界面。DeepSeek Harness 真实验收通过，Claude 还没有用真模型验收过（见 3.8）。
 
-里程碑 5（第 5 步：Dot 跑在 Codex 或 Claude 上，外部程序令牌和 MCP 适配层，花费和预算，定时任务，系统通知，密钥的口令模式，数据目录搬家）已完成，代码合入 main。2026-11-20 的真实验收：花费、密钥库、搬家用真的跑过并通过；Codex 大脑因为这台机器连不上 ChatGPT 没跑，Claude 大脑因为没有 Anthropic 的密钥没跑，网页和本文都写明"没有用真模型验收过"（见 3.9）。
+里程碑 5（第 5 步：Dot 跑在 Codex 或 Claude 上，外部程序令牌和 MCP 适配层，花费和预算，定时任务，系统通知，密钥的口令模式，数据目录搬家）已完成，代码合入 main。2026-11-20 的真实验收：花费、密钥库、搬家用真的跑过并通过；Codex 大脑因为开发环境当时的网络访问不了 ChatGPT 没跑，Claude 大脑因为没有 Anthropic 的密钥没跑，网页和本文都写明"没有用真模型验收过"（见 3.9）。
 
 **下一步：** 里程碑 6：打包、托盘和自启（D-315，见 3.10），先写细化设计 m6-spec。里程碑 5 留下的见 3.9"还没做的"：网络好了以后补 Codex 大脑的真实验收；有了 Anthropic 密钥补 Claude；Windows 上的几项核对。
 
-项目目录原来是 `E:\dot`；当前在 Linux 机器上的 `<workspace>/projects/opendots`。现有文件：
+项目一开始放在原来的 Windows 项目目录里，现在在一台 Linux 机器上开发，下面的路径都相对仓库根目录。现有文件：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -66,7 +66,7 @@
 
 ### 3.1 删除旧代码（✅ 已完成）
 
-旧项目 dot-codex-controller 的残留（`src/`、`test/`、`config/`、`package.json`、旧 `.gitignore`）已经删掉，`.gitignore` 按 TS 项目重写了。
+旧项目的残留（`src/`、`test/`、`config/`、`package.json`、旧 `.gitignore`）已经删掉，`.gitignore` 按 TS 项目重写了。
 
 ### 3.2 确认 design.md 第 16 节的待定项（✅ 已完成）
 
@@ -198,7 +198,7 @@ pnpm lint
   - 第 1 项（模型自带的搜索）只读了 pi-ai 的源码，没有真的调模型。
   - 第 13 项（在 Windows 上实跑本地读取）没做。
   - 远程 MCP 没有接真实的 MCP 服务跑过；本地读取（mode=local）没有用真实模型跑过，场景 54 用的是假模型。
-- **密钥：** 验收用的 DeepSeek 密钥在 `<workspace>/deepseek.key`（权限 600，不在仓库里）。它在聊天里出现过，建议你换掉，换完删这个文件。
+- **密钥：** 验收用的 DeepSeek 密钥放在用 `OPENDOTS_E2E_DEEPSEEK_KEY_FILE` 指定的密钥文件里（权限 600，不在仓库里）。
 - **decisions.md 里标了"待你确认"的 D-176～D-208 等你确认。** 你改了哪一题，就按 decisions.md 的规矩再记一条，再改代码。
 - **已知的遗留问题**：`docs/m2-impl-notes.md` 末尾"还没做的"，都不影响主流程。例如：
   - 远程 MCP 的参数 schema 遇到很宽的 anyOf 时，参数校验在主线程上偏慢；
@@ -252,9 +252,8 @@ pnpm lint
 
 - **真实模型验收（m3-spec 12.1）：2026-11-18 你同意后跑过，通过。** DeepSeek，27 次请求、$0.1363、101 秒；四次压缩（两次自动 in_prefix、两次紧急 serialized）都完成，硬检查全过，3 项软检查没达到。每一步的花费、命中率、摘要原文和两件等你定的事（中文 token 估算偏多 30%～50% 要不要调；触发紧急压缩的输入本身放不下时要不要直接进 `context_full`）见 `docs/m3-impl-notes.md` 的"真实验收"。临时目录已删。
 - **decisions.md 里标了"待你确认"的条目。** 第二十六节 D-209～D-239 里标了的，加上第二十七节的 D-240（被打断的输入照样回答）、D-241（紧急压缩没有可摘要的内容直接进 `context_full`）、D-248（序列化摘要的来源说明和转义）、D-251（设置的取值范围）、D-252（验收触发点约 21000）、D-253（验收换 v4-pro、开思考）。你改了哪一条，就按 decisions.md 的规矩再记一条，再改代码。
-- **网页风格。** `<workspace>/README.md` 有三个方向的静态样稿：A 进程单调度台、B 主线与支线、C 页边笔录。评审推荐 B，分两步落地。网页代码没改，等你选。
+- **网页风格。** 设计样稿（未公开）有三个方向的静态样稿：A 进程单调度台、B 主线与支线、C 页边笔录。评审推荐 B，分两步落地。网页代码没改，等你选。
 - **Windows 实机。** 里程碑 2 留下的第 11 节第 13 项（Windows 上实跑本地读取）没做；m3-spec 第 12 节第 1、2 项在 Windows 上的部分（一次 git 提交多久、Node 自带的 SQLite 有没有 trigram）也没测。里程碑 1 留下的打包分发、Windows 和 macOS 上的实机运行照旧。
-- **密钥更换。** 3.6 建议换掉的 DeepSeek 密钥（`<workspace>/deepseek.key`），真实验收也要用；可以跑完验收再换，换完删这个文件。
 
 **还没做的：** `docs/m3-impl-notes.md` 末尾"还没做的"，都不影响主流程。例如：
 
@@ -380,7 +379,7 @@ pnpm lint
 
 **还没做的：**
 
-- **Codex 大脑没有用真模型验收过：** 2026-11-20 你同意了，但这台机器连不上 ChatGPT 和 OpenAI（直连和经本机代理都超时），你选了标注未验收。网络好了以后先问你，再跑：`OPENDOTS_E2E_REAL_M5_CODEX=1 node packages/testkit/e2e/real-m5-codex-dot.ts`。预计 30～50 分钟、60～100 次请求，走 ChatGPT 订阅额度。外部程序令牌里 `codex exec` 经小程序调工具那一项，也因为同样的原因没验证到，在 `real-m5-spend.ts` 里一起补。
+- **Codex 大脑没有用真模型验收过：** 2026-11-20 你同意了，但开发环境当时的网络访问不了 ChatGPT 和 OpenAI（直连和经本机代理都超时），你选了标注未验收。网络好了以后先问你，再跑：`OPENDOTS_E2E_REAL_M5_CODEX=1 node packages/testkit/e2e/real-m5-codex-dot.ts`。预计 30～50 分钟、60～100 次请求，走 ChatGPT 订阅额度。外部程序令牌里 `codex exec` 经小程序调工具那一项，也因为同样的原因没验证到，在 `real-m5-spend.ts` 里一起补。
 - **Claude：** 还缺 Anthropic 的 API 密钥，Claude 大脑和 Claude Agent 都没有用真模型验收过。有了密钥，照 m5-spec 12.5、m4-spec 12.6 补验。
 - **系统通知没在浏览器里实测：** 这台机器只有 Chrome，没有 Firefox，也没装 Playwright。你方便时在自己的浏览器里看一下通知弹不弹。
 - **Windows 上的核对（m5-spec 17.3）：** 要你提供机器或同意用虚拟机，不调模型。
@@ -541,7 +540,7 @@ pnpm lint
 
 ## 7. 环境备注
 
-- 当前 Linux 机器：Node 26.13.1（nodesource 源改成了 `node_26.x`，原来的源文件备份在 `/tmp/nodesource.list.bak`），Codex CLI 0.169.0 已装好，并已用 ChatGPT 账号登录；网络走本机 10808 端口的代理（环境变量里已配好）。
+- 开发用的 Linux 机器：Node 26.13.1，Codex CLI 0.169.0 已装好并已登录；开发环境要经本机代理访问外网（环境变量里已配好）。
 - Windows 相关的验证项要在 Windows 上做；前缀缓存的验证需要一个模型 API 密钥。
 - 上一个会话写过一份关于项目和用户偏好的记忆，但没能同步最新进展。不要依赖那份记忆，以本文和两份设计文档为准。
 

@@ -16,7 +16,7 @@
 - 〔测〕`claude` 是原生程序，不需要 Node；Node 只给独立进程和 SDK 用。
 - 〔读〕`pathToClaudeCodeExecutable` 可以指向你自己装的 `claude`（m4-spec 条目的 `executable`）。这时可选依赖用不上，可以 `npm i --omit=optional` 省掉 371 MB（〔文〕npm 行为，没测）。
 - 〔读〕SDK 注释里的最低 CLI 版本：`mcpServersDelivery: 'initialize'`、`pluginDelivery: 'initialize'` 要 ≥ 2.1.261，`verbatimPrompts` 要 ≥ 2.1.248。建议独立进程要求 ≥ 2.1.261，测过的版本记 2.1.326。版本从 `system/init.claude_code_version` 读。
-- 〔测〕本机经 <local-proxy> 代理装包 TLS 失败（ECONNRESET），直连加 `--fetch-retries 5 --fetch-timeout 600000` 成功。`@anthropic-ai/claude-code` 的 postinstall 报"not covered by allowScripts"，但二进制照样在。
+- 〔测〕经本机代理装包 TLS 失败（ECONNRESET），直连加 `--fetch-retries 5 --fetch-timeout 600000` 成功。`@anthropic-ai/claude-code` 的 postinstall 报"not covered by allowScripts"，但二进制照样在。
 
 ## 2. SDK 和 CLI 之间的线路协议
 
