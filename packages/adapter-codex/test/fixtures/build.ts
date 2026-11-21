@@ -424,7 +424,7 @@ function usageLimit(): Entry[] {
         limitId: "codex",
         limitName: null,
         normalModelSlug: null,
-        primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: 1795250648 },
+        primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: 1800000000 },
         secondary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1794700000 },
         credits: null,
         individualLimit: null,
@@ -438,7 +438,7 @@ function usageLimit(): Entry[] {
     ...openWorkspace(),
     ...turnStart("继续", syntheticTurnResponse(T2)),
     inn(syntheticTurnStarted(T2)),
-    inn(rate(6, null), "普通的额度通知只记录（D-156）"),
+    inn(rate(42, null), "普通的额度通知只记录（D-156）"),
     inn({
       method: "error",
       params: {
