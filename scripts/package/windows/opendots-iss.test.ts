@@ -184,7 +184,7 @@ describe("opendots.iss 的安装部分", () => {
     expect(ISS).not.toMatch(/filesandordirs/);
   });
 
-  it("以管理员身份运行的安装程序不装：只拦 TokenElevationTypeFull，/ODALLOWELEVATED 只给 wine 冒烟（7.1，v0.9 补）", () => {
+  it("以管理员身份运行的安装程序不装：只拦 TokenElevationTypeFull，/ODALLOWELEVATED 只给 wine 冒烟（7.1，v1.0 补）", () => {
     // InitializeSetup 一开头就查，拦下就返回 False（Setup 退出码 1），什么都还没读、没改
     expect(fn("InitializeSetup")).toMatch(/^function InitializeSetup: Boolean;\s+begin\s+Result := False;\s+if RefuseElevated then Exit;\s+PrevAppPath := '';/);
     const r = fn("RefuseElevated");
@@ -234,7 +234,7 @@ describe("opendots.iss 的安装部分", () => {
       "SurveyDir(Dir, '', Others, Residue);",
       "'OpenDots 要装进空目录或原来装 OpenDots 的目录，请换一个（比如在后面加上 \\OpenDots）。'",
       "TargetKind := dkResidue",
-      // 7.1（v0.9 补）：前面都能装才实测写不写得进去，写不进去就不能装
+      // 7.1（v1.0 补）：前面都能装才实测写不写得进去，写不进去就不能装
       "if (Result = '') and not ProbeWritable(Dir, Base) then begin",
       "if TargetKind = dkUpgrade then",
       "'请先在 设置→应用 里卸载那一份，再重新运行安装程序。'",

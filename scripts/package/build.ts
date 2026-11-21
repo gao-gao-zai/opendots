@@ -49,8 +49,8 @@ import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts"
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
-import { requireToolchainEnv, run, toolchainEnvFromEnv, toolchainEnvProblem, toolchainWinePrefix } from "./lib/exec.ts";
-import { innoLicenseInPrefix, runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
+import { requireToolchainEnv, run, toolchainEnvFromEnv, toolchainEnvProblem } from "./lib/exec.ts";
+import { innoSetupPlan, runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
 import { linuxLauncher } from "./lib/launcher.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, resolveWebLicenses, type PackageLicense, type WebNotice } from "./lib/licenses.ts";
 import { bundledPackages, readManifest, type BundleManifest, type BundledPackage } from "./lib/manifest.ts";
@@ -618,8 +618,7 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
   }
   const winePrefix = ctx.opts.winePrefix ?? process.env.OPENDOTS_WINEPREFIX;
   // Windows 上直接跑本机的 ISCC.exe；别处在 wine 里跑，要环境文件
-  const envSh = process.platform === "win32" ? null : requireToolchainEnv(ctx.opts.toolchainEnv, "在 wine 里跑 ISCC 出安装程序");
-  const innoLicensePath = ctx.opts.innoLicense ?? innoLicenseDefault(winePrefix, envSh);
+  const { envSh, license: innoLicensePath } = innoSetupPlan({ platform: process.platform, toolchainEnv: ctx.opts.toolchainEnv, winePrefix, innoLicense: ctx.opts.innoLicense });
   if (!existsSync(innoLicensePath)) throw new Error(`找不到 Inno 的 license.txt：${innoLicensePath}（--inno-license）`);
   await writeBuildJson(ctx, root, s.target, "installer");
   await writeNotices(ctx, root, s.target, await readFile(innoLicensePath, "utf8"));
@@ -644,18 +643,6 @@ async function packTarget(ctx: BuildContext, s: { target: Target; top: string; p
   await writeBuildJson(ctx, root, s.target, "zip");
   await writeNotices(ctx, root, s.target, null);
   return files;
-}
-
-/**
- * --inno-license 不给时 Inno 的 license.txt 在哪：ISCC 用的那个 wine 前缀里的 C:\Inno7\license.txt。前缀是 --wineprefix
- * （OPENDOTS_WINEPREFIX），没指定时是环境文件里的 WINEPREFIX；Windows 上（build-windows.ps1）不推，要给 --inno-license。
- */
-function innoLicenseDefault(winePrefix: string | undefined, envSh: string | null): string {
-  if (winePrefix) return innoLicenseInPrefix(winePrefix);
-  if (envSh === null) throw new Error("要 Inno 的 license.txt：用 --inno-license <文件> 给出（build-windows.ps1 给的是 ISCC.exe 旁边的 license.txt）");
-  const fromEnv = toolchainWinePrefix(envSh);
-  if (fromEnv === null) throw new Error(`不知道 Inno 的 license.txt 在哪：环境文件 ${envSh} 里没有设 WINEPREFIX。用 --wineprefix <目录>（或 OPENDOTS_WINEPREFIX）指出装了 Inno 7 的 wine 前缀，或者用 --inno-license <文件>`);
-  return innoLicenseInPrefix(fromEnv);
 }
 
 try {

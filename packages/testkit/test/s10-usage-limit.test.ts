@@ -104,7 +104,7 @@ test("场景 10：普通的额度通知只记录用量，不让 Agent 受限，�
   s = await Scenario.create({
     script: byTitle({
       统计: async (sess) => {
-        // 额度只用了 6% 时也会来一条额度快照（D-156 的理由）。
+        // 额度使用率很低时也会来一条额度快照（D-156 的理由）。
         sess.emit(snapshot(6, farReset));
         await finishWithReport(sess, "统计好了");
       },

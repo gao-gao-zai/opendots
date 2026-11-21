@@ -511,7 +511,7 @@ interface AgentCapabilities {
 | `thread/tokenUsage/updated` | `usage.updated`（取 `last`；只有 `totalTokens` 时 `isEstimate: true`） |
 | `turn/completed` | `turn.terminal`。失败原因看 `codexErrorInfo`：`usageLimitExceeded` 为 `usage_limit` |
 | `error` | `willRetry` 为 true 的，记一条 `notice` 条目；否则记一条 `error` 条目。这一轮怎么结束，以 `turn/completed` 为准 |
-| `account/rateLimits/updated` | `account.updated`。每次采样后都会来一条（额度只用了 6% 时也有），只记录。`rateLimitReachedType` 非空时，才产生 `limit.reached`，恢复时间取 `resetsAt × 1000`（D-156） |
+| `account/rateLimits/updated` | `account.updated`。每次采样后都会来一条（额度使用率很低时也有），只记录。`rateLimitReachedType` 非空时，才产生 `limit.reached`，恢复时间取 `resetsAt × 1000`（D-156） |
 
 **服务端请求：每一种都有处理（D-142）。** Codex 0.169.0 stable 的服务端请求共 10 种：
 
@@ -1009,7 +1009,7 @@ CREATE TABLE projection_meta (name TEXT PRIMARY KEY, schema_version INTEGER NOT 
 - `deliveries` 只有四种状态；"在 pi 队列里"和"在途"只记在内存里（3.2）。`held` 用于 Agent 的中间消息，`dropped` 用于折叠掉的中间消息。每条投递是信封里的一个条目，`source` 就是这个条目的来源（3.3）。
 - `agents.dedupe_key` 不设唯一约束，死掉的 Agent 的键可以再用，由决策函数按 3.6 的规则查。
 - 汇报、检查点提交、改动范围检查的结果记在 `agent_turns` 上；日花费和用量提醒按 `dot_turns` 算；看门狗的"只提醒一次"靠命令编号去重，不需要单独的表。
-- `processes.started_at_os` 和 `command_line` 只在 macOS 上用来核对，防止进程号被复用后杀错；Linux 和 Windows 以 cgroup、Job 对象为准（D-151）。
+- `processes.started_at_os` 和 `command_line` 只在 macOS 上用来核对，防止进程号被复用后杀错；Linux 和 Windows 以 cgroup、Job 对象为准（D-151）。V 验收修复（m6-spec v1.0）：Windows 重启清理时也把记录里的进程号和 `started_at_os` 交给 `odjob kill <Job 名> <根进程号> <创建时间>`，用来找跳出 Job 的后代（4.5 的表）；odjob 按创建时间核对，进程号被复用了就不用。结束的仍是 Job 对象。
 - 大块内容（汇报全文、命令完整输出、检查完整输出）存成数据目录下的文件，表里只放路径和摘要。流式增量不入库（D-145）。
 - 迁移是按编号命名的 SQL 文件（`001_init.sql`、`002_xxx.sql`），启动时按顺序执行，记录在 `schema_migrations` 表里。已发布的迁移不改，只追加新的。
 - 里程碑 2 的迁移（里程碑 2 补充）：`003_chief_dot.sql`（总 Dot、Dot 之间的消息、信息搜集任务，见 m2-spec 7.7），`004_history_indexes.sql`（长期运行的查询，D-03），`005_info_task_cost.sql`。004 加新列 `dot_turns.dot_id`、`work_orders.created_at`、`work_orders.based_on_work_order_id`；加索引 `dot_turns_by_dot(dot_id, started_at, dot_turn_id)`、`info_tasks_by_dot_started(dot_id, started_at)`、`work_orders_by_issuer_created(issuer_dot_id, created_at, work_order_id)`、`work_orders_by_status(status)`、`work_orders_by_based_on(based_on_work_order_id)`、`agents_by_status(status)`；`work_orders_by_dedupe` 重建成 `(issuer_dot_id, dedupe_key, created_at, work_order_id)`，上面的 `agents_by_work_order` 重建成 `(work_order_id, status)`。`005_info_task_cost.sql`（第三轮审查，日花费只对花费求和）给 `info_tasks` 加 `cost_usd`，`info_tasks_by_dot_started` 重建成 `(dot_id, started_at, cost_usd)` 的覆盖索引。三个迁移都只改表结构、不回填：003 把投影版本（`projection_meta.schema_version`，`server/src/store/projector.ts` 的 `PROJECTION_SCHEMA_VERSION`）从 1 升到 2，004 再升到 3，005 升到 4，版本不同时启动按事件重建读模型。
@@ -1020,7 +1020,7 @@ CREATE TABLE projection_meta (name TEXT PRIMARY KEY, schema_version INTEGER NOT 
 T3 Code 的做法是不重新接上进程。OpenDots 也这样做（D-126，取代 D-69 第 2 点），但不能假定子进程会随服务退出：Codex 在沙箱里跑的命令在独立的会话里，OpenDots 崩溃时它们可能还活着（D-138）。
 
 0. **自检。** 先拿单实例锁（`<数据目录>/instance.lock`，同一个数据目录只能有一个 OpenDots，在打开数据库之前拿），再搬主密钥、打开并迁移数据库、核对主密钥（D-171）；然后检查 Node 不低于 24.15、SQLite 带 FTS5、git 不低于 2.38，不满足就以退出码 1 退出，不清理进程、不对账、不启动 Agent。Codex 的版本和登录状态不挡启动，只在网页上报告。
-1. **先清理残留进程。** 对 `processes` 表里没结束的记录：Linux 读它所在 cgroup 的 `cgroup.procs`，非空就写 `cgroup.kill`；Windows 结束记录的 Job 对象；macOS 核对同一进程号的启动时间和命令行，对得上才结束。平台调用 git 用的容器也清理一遍，再按 6.7 处理平台自己留下的锁文件（进程组方式确认不了平台的 git 已结束，不删锁，D-174）。清理完成前，不启动任何 Agent。
+1. **先清理残留进程。** 对 `processes` 表里没结束的记录：Linux 读它所在 cgroup 的 `cgroup.procs`，非空就写 `cgroup.kill`；Windows 结束记录的 Job 对象（V 验收修复，m6-spec v1.0：同时把记录里的根进程号和创建时间传给 `odjob kill`，先结束跳出 Job 的后代）；macOS 核对同一进程号的启动时间和命令行，对得上才结束。平台调用 git 用的容器也清理一遍，再按 6.7 处理平台自己留下的锁文件（进程组方式确认不了平台的 git 已结束，不删锁，D-174）。清理完成前，不启动任何 Agent。
 2. **对账命令 `runtime.reconcile`**，编号是 `cmd:reconcile:startup:<启动时间>`，一次性产生下面所有事件。
 3. **Agent：** 第 1 步已经结束了所有进程，所以所有 Agent 的 `sessionLoaded` 一律改为 false。再按状态处理：
    - `starting` 的：带"额度续跑"意图的，退回 `queued`，保留意图，按名额和写锁重新续跑（D-146、D-156）；任务简报还没发出去的（没有原生线程，或者第一轮还没开始），退回 `queued`，按名额重新启动；其余的，按 `running` 处理。

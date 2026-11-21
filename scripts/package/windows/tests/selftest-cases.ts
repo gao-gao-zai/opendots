@@ -97,7 +97,7 @@ function pathAndJsonCases(): Case[] {
 }
 
 /**
- * ProbeWritable、TokenElevationKind 的用例（opendots.iss 的 DecideTarget、RefuseElevated 用它们，v0.9 补）。
+ * ProbeWritable、TokenElevationKind 的用例（opendots.iss 的 DecideTarget、RefuseElevated 用它们，v1.0 补）。
  * 这两个不是纯函数，期望值照 wine 前缀写死：C:\windows\temp 写得进去；Z:\proc 是 Linux 的 /proc，建不了目录
  * （wine 不管 ACL，只能这样模拟写不进去的目录）；Q: 盘不存在；wine 9 里的进程都是 TokenElevationTypeFull（2）。
  * writable 的结果是 1 或 0 接着实际试的目录，探测目录没删干净的话再接 |leftover。

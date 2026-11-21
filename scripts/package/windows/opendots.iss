@@ -411,7 +411,7 @@ end;
 
 // 定下安装目录以后看能不能装进去（有界面时在目录页点"下一步"时，跳过目录页和静默安装时在 PrepareToInstall）。
 // 返回空串 = 能装，TargetKind 是哪一种；否则是不能装的原因。
-// 不改任何已有的东西，只建一个探测用的临时目录、马上删（ProbeWritable，v0.9 补）
+// 不改任何已有的东西，只建一个探测用的临时目录、马上删（ProbeWritable，v1.0 补）
 function DecideTarget(const Dir: String): String;
 var
   Others, Residue: Integer;
@@ -446,7 +446,7 @@ begin
         TargetKind := dkEmpty;
     end;
   end;
-  // 7.1（v0.9 补）：用这个进程的令牌实测写不写得进去（不按路径判断：以管理员身份运行时 Program Files 本来就写得进去）。
+  // 7.1（v1.0 补）：用这个进程的令牌实测写不写得进去（不按路径判断：以管理员身份运行时 Program Files 本来就写得进去）。
   // 不查的话，选了 C:\Program Files\OpenDots 这类位置要到拷文件时才报"拒绝访问"；升级时会先在给 node.exe 改名那一步
   // 报成"被别的程序占着"。在退出托盘、列进程之前查
   if (Result = '') and not ProbeWritable(Dir, Base) then begin
@@ -575,7 +575,7 @@ end;
 
 // ---------- 安装 ----------
 
-// 7.1（v0.9 补）：安装程序是以管理员身份运行的（右键"以管理员身份运行"、在管理员终端里跑、在 UAC 框里输入了
+// 7.1（v1.0 补）：安装程序是以管理员身份运行的（右键"以管理员身份运行"、在管理员终端里跑、在 UAC 框里输入了
 // 另一个管理员账户的密码），就不装。PrivilegesRequired=lowest 只是不主动要权限；你自己提权启动时 Setup 就是提权的，
 // [Run] 的 runasoriginaluser 和 ExecAsOriginalUser 都降不了权（Setup 没有自己提权，手里没有原来身份的进程），
 // 装完拉起的托盘、它起的服务、Claude Code、Codex 就都带着管理员令牌跑；输入别的账户的密码时，还会装进那个账户。
