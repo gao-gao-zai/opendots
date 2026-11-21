@@ -278,7 +278,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
     ]);
     expect(items[7]?.text).toBe("done");
     expect(rec.of("usage.updated")).toEqual([{ type: "usage.updated", contextTokens: 14342, isEstimate: false, totalTokens: 57017, window: 258400, costUsd: null }]);
-    expect(rec.of("account.updated")[0]).toMatchObject({ usedPercent: 6, resetsAt: "2026-11-21T08:44:08.000Z", reached: false });
+    expect(rec.of("account.updated")[0]).toMatchObject({ usedPercent: 42, resetsAt: "2027-01-15T08:00:00.000Z", reached: false });
     expect(rec.of("limit.reached")).toEqual([]);
     expect(rec.outputs).toEqual([
       { itemId: itm("exec-0000f17e-0000-4000-8000-000000000142"), kind: "command_output", chunk: "done\n" },
@@ -444,7 +444,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
       ["error", "failed", "You've hit your usage limit. Try again later."],
     ]);
     expect(rec.of("account.updated").map((e) => e.reached)).toEqual([false, true, true]);
-    expect(rec.of("limit.reached")).toEqual([{ type: "limit.reached", resetsAt: "2026-11-21T08:44:08.000Z", message: "Codex 额度已达上限（rate_limit_reached）" }]);
+    expect(rec.of("limit.reached")).toEqual([{ type: "limit.reached", resetsAt: "2027-01-15T08:00:00.000Z", message: "Codex 额度已达上限（rate_limit_reached）" }]);
     expectSeqs(rec);
   });
 
