@@ -9,7 +9,8 @@
 ;
 ; 对照 spec 的位置：
 ;   7.1  [Setup]（PrivilegesRequired=lowest、{autopf}、AppId、HKCU 卸载项）、[Icons]、[Tasks]、[Run]；
-;        [Code] DecideTarget：安装目录只能是空目录或 OpenDots 自己的目录，升级只认卸载项指向的那个目录
+;        [Code] DecideTarget：安装目录只能是空目录或 OpenDots 自己的目录，升级只认卸载项指向的那个目录，
+;        还要当前用户写得进去（ProbeWritable）；InitializeSetup → RefuseElevated：以管理员身份运行的不装
 ;   6.4  [Tasks] autostart、[Code] WriteFirstRunJson
 ;   7.2  [Setup] CloseApplications=no；[Code] PrepareToInstall → QuitTray（--only-self）、ClearInstallDir（RunScan、
 ;        BusyExe 独占打开、改名 node.exe）；CurStepChanged(ssPostInstall) → PruneOldFiles（不在拷文件之前整目录删）；
@@ -71,7 +72,8 @@ VersionInfoVersion={#OdNumVer}
 VersionInfoProductVersion={#OdNumVer}
 VersionInfoProductTextVersion={#OdVersion}+{#OdCommit}
 VersionInfoDescription=OpenDots 安装程序
-; 7.1：按当前用户装，不要管理员权限，不让你在界面上改成给所有用户装
+; 7.1：按当前用户装，不要管理员权限，不让你在界面上改成给所有用户装。
+; 这只是不主动要权限：以管理员身份运行的，[Code] 的 InitializeSetup 不装（RefuseElevated）
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\OpenDots
 ; 升级时沿用上次的目录，不再问
@@ -133,7 +135,9 @@ Name: "{autodesktop}\OpenDots"; Filename: "{app}\OpenDots.exe"; WorkingDir: "{ap
 [Run]
 ; 7.1：不加 skipifsilent，静默升级后也拉起托盘。第一次装带 --after-install（托盘打开一次网页），升级带 --after-upgrade（只弹气泡）。
 ; 另一份 OpenDots 还在跑时不拉（ShouldLaunchTray）：单实例会把参数转给那一份，这一份起不来（7.2 第 0 步）。
-Filename: "{app}\OpenDots.exe"; Parameters: "{code:TrayLaunchParams}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,OpenDots}"; Flags: postinstall nowait; Check: ShouldLaunchTray
+; runasoriginaluser 是 postinstall 的默认，写明而已：安装程序是你自己提权启动的（以管理员身份运行）时它降不了权，
+; 所以那种情况 InitializeSetup 直接不装（RefuseElevated）
+Filename: "{app}\OpenDots.exe"; Parameters: "{code:TrayLaunchParams}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,OpenDots}"; Flags: postinstall nowait runasoriginaluser; Check: ShouldLaunchTray
 
 [UninstallDelete]
 ; 7.4：托盘自己的日志、轮换下来的上一份、"在任务栏右下角"气泡的标记（都在 %LOCALAPPDATA%\OpenDots，不是 Roaming 的配置目录）
@@ -406,11 +410,12 @@ begin
 end;
 
 // 定下安装目录以后看能不能装进去（有界面时在目录页点"下一步"时，跳过目录页和静默安装时在 PrepareToInstall）。
-// 返回空串 = 能装，TargetKind 是哪一种；否则是不能装的原因。只读，不改任何东西
+// 返回空串 = 能装，TargetKind 是哪一种；否则是不能装的原因。
+// 不改任何已有的东西，只建一个探测用的临时目录、马上删（ProbeWritable，v0.9 补）
 function DecideTarget(const Dir: String): String;
 var
   Others, Residue: Integer;
-  Channel: String;
+  Channel, Base: String;
 begin
   Result := '';
   TargetDir := Dir;
@@ -440,6 +445,18 @@ begin
       else
         TargetKind := dkEmpty;
     end;
+  end;
+  // 7.1（v0.9 补）：用这个进程的令牌实测写不写得进去（不按路径判断：以管理员身份运行时 Program Files 本来就写得进去）。
+  // 不查的话，选了 C:\Program Files\OpenDots 这类位置要到拷文件时才报"拒绝访问"；升级时会先在给 node.exe 改名那一步
+  // 报成"被别的程序占着"。在退出托盘、列进程之前查
+  if (Result = '') and not ProbeWritable(Dir, Base) then begin
+    if TargetKind = dkUpgrade then
+      Result := 'OpenDots 装在 ' + Dir + '，当前用户写不进这个目录（可能是以前以管理员身份装的）。' + #13#10 +
+        '请先在 设置→应用 里卸载那一份，再重新运行安装程序。'
+    else
+      Result := 'OpenDots 按当前用户安装，当前用户写不进 ' + Base + '（Program Files 这类位置要管理员权限）。' + #13#10 +
+        '请换一个目录，比如 ' + ExpandConstant('{autopf}\OpenDots') + '。';
+    TargetKind := 0;
   end;
   if Result <> '' then Log('不能装进 ' + Dir + '：' + Result)
   else Log('安装目录 ' + Dir + '：' + KindText(TargetKind));
@@ -558,8 +575,40 @@ end;
 
 // ---------- 安装 ----------
 
+// 7.1（v0.9 补）：安装程序是以管理员身份运行的（右键"以管理员身份运行"、在管理员终端里跑、在 UAC 框里输入了
+// 另一个管理员账户的密码），就不装。PrivilegesRequired=lowest 只是不主动要权限；你自己提权启动时 Setup 就是提权的，
+// [Run] 的 runasoriginaluser 和 ExecAsOriginalUser 都降不了权（Setup 没有自己提权，手里没有原来身份的进程），
+// 装完拉起的托盘、它起的服务、Claude Code、Codex 就都带着管理员令牌跑；输入别的账户的密码时，还会装进那个账户。
+// 只拦 TokenElevationTypeFull：关了 UAC 的机器、标准用户是 Default，管理员账户双击是 Limited，照常装。
+// /ODALLOWELEVATED 跳过这项检查，只给 wine 冒烟用（wine 里的进程都是 Full，tests/smoke-wine.sh）。返回 True = 不装。
+// 开关自己逐个比命令行参数：{param:} 只认 /名字=值 的写法
+function RefuseElevated: Boolean;
+var
+  Kind, I: Integer;
+  Msg: String;
+begin
+  Result := False;
+  Kind := TokenElevationKind;
+  Log('令牌：TokenElevationType ' + IntToStr(Kind) + '（1 没有拆分令牌，2 提权了，3 没提权，0 读不出来），IsAdmin ' + Pick(IsAdmin, '是', '否'));
+  if Kind <> ElevationFull then Exit;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/ODALLOWELEVATED') = 0 then begin
+      Log('命令行带了 /ODALLOWELEVATED：不管是不是以管理员身份运行（只给 wine 冒烟用）');
+      Exit;
+    end;
+  Result := True;
+  Msg := '安装程序是以管理员身份运行的，没有安装。' + #13#10#13#10 +
+    '请直接双击运行安装程序，不要选“以管理员身份运行”，也不要在管理员终端里运行。OpenDots 按当前用户安装，不需要管理员权限。' + #13#10#13#10 +
+    '以管理员身份安装的话，装完启动的 OpenDots 和它启动的 Claude Code、Codex 都会带着管理员权限运行；' +
+    '在 UAC 框里输入了另一个账户的密码时，还会装进那个账户。';
+  Log(Msg);
+  if not WizardSilent then MsgBox(Msg, mbError, MB_OK);
+end;
+
 function InitializeSetup: Boolean;
 begin
+  Result := False;
+  if RefuseElevated then Exit;
   PrevAppPath := '';
   PrevTasks := '';
   PrevValid := False;
@@ -838,7 +887,8 @@ begin
 end;
 
 // 7.2 第 6 步（v0.7）：没装成、文件也没动，托盘原来是这一份在跑：以你的身份重新拉起它。
-// --after-cancel：照手动启动，不开浏览器、不弹气泡（--after-upgrade 会弹"已升级"，这时并没有升级）
+// --after-cancel：照手动启动，不开浏览器、不弹气泡（--after-upgrade 会弹"已升级"，这时并没有升级）。
+// ExecAsOriginalUser 在 Setup 是你自己提权启动的时候降不了权，那种情况 InitializeSetup 已经不装了（RefuseElevated）
 procedure RelaunchTray;
 var
   Exe: String;

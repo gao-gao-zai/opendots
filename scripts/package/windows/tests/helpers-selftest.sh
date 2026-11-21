@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # helpers.iss 的自测：在 wine 里用 ISCC 编 tests/helpers-selftest.iss，跑它算一遍 selftest-cases.ts 写的用例，
-# 再由 selftest-cases.ts 对照（PsQuote、Base64、Unesc、ExtractRunExe、-EncodedCommand、NormPath、SamePath、HasTask、JsonStringField）。
+# 再由 selftest-cases.ts 对照（PsQuote、Base64、Unesc、ExtractRunExe、-EncodedCommand、NormPath、SamePath、HasTask、JsonStringField，
+# 还有 ProbeWritable、TokenElevationKind：期望值照 wine 前缀写死）。
 #
 # 用法：scripts/package/windows/tests/helpers-selftest.sh [--out <结果目录>]
 #   结果默认写在 <仓库>/release/wine-helpers-selftest/<时间>/（release/ 被忽略）：in.txt、out.txt、log.txt、report.txt。

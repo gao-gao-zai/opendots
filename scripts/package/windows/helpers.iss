@@ -1,6 +1,7 @@
 ﻿// SPDX-License-Identifier: GPL-3.0-or-later
-// opendots.iss 的 [Code] 用的纯函数（不碰文件、注册表、进程），单独放一个文件，
-// 好让 tests/helpers-selftest.iss 在 wine 里跑一遍，和 Node 算的结果对照（tests/helpers-selftest.sh）。
+// opendots.iss 的 [Code] 用的函数，单独放一个文件，好让 tests/helpers-selftest.iss 在 wine 里跑一遍，
+// 和 Node 算的结果对照（tests/helpers-selftest.sh）。大多是纯函数（不碰文件、注册表、进程）；文件末尾的
+// TokenElevationKind（读这个进程的令牌）和 ProbeWritable（建一个探测用的目录、马上删）例外。
 // 由 opendots.iss 在 [Code] 里 #include，所以这里只写 Pascal（注释用 //，不用 ;）和 ISPP 指令。
 
 const
@@ -256,4 +257,74 @@ begin
       I := I + 1;
     end;
   end;
+end;
+
+// ---------- 下面两个不是纯函数，也放这里，好让 tests/helpers-selftest.iss 在 wine 里实跑 ----------
+
+const
+  TokenQueryAccess = $0008;   // TOKEN_QUERY
+  TokenElevationTypeClass = 18;
+  ElevationDefault = 1;       // 没有拆分令牌：关了 UAC，或者标准用户
+  ElevationFull = 2;          // 提权了：以管理员身份运行、管理员终端、在 UAC 框里输入了（别的）管理员账户的密码
+  ElevationLimited = 3;       // 管理员账户没提权（双击运行）
+
+function OdGetCurrentProcess: NativeInt; external 'GetCurrentProcess@kernel32.dll stdcall';
+function OdOpenProcessToken(Process: NativeInt; Access: DWORD; var Token: NativeInt): BOOL; external 'OpenProcessToken@advapi32.dll stdcall';
+function OdGetTokenInformation(Token: NativeInt; InfoClass: Integer; var Info: DWORD; InfoLength: DWORD; var ReturnLength: DWORD): BOOL; external 'GetTokenInformation@advapi32.dll stdcall';
+function OdCloseHandle(Handle: NativeInt): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+// 这个进程的令牌是哪一种（TOKEN_ELEVATION_TYPE：1 Default、2 Full、3 Limited）；读不出来是 0。
+// wine 9 里所有进程都是 2（Full）。BOOL 不能和 Boolean 一起 and（Pascal Script 报类型不符），所以分开写
+function TokenElevationKind: Integer;
+var
+  Token: NativeInt;
+  V, Len: DWORD;
+begin
+  Result := 0;
+  if not OdOpenProcessToken(OdGetCurrentProcess, TokenQueryAccess, Token) then Exit;
+  V := 0;
+  Len := 0;
+  if OdGetTokenInformation(Token, TokenElevationTypeClass, V, 4, Len) then
+    if Len = 4 then Result := V;
+  OdCloseHandle(Token);
+end;
+
+// 7.1（v0.9 补）：Dir 写不写得进去。Dir 不存在时往上找最近一个存在的上级目录（Inno 要从那里往下建），
+// 在那里建一个探测用的子目录、在里面写一个文件，马上删掉。用这个进程的令牌实测，不按路径判断
+// （以管理员身份运行时 Program Files 本来就写得进去）。Base 是实际试的目录；往上找不到存在的目录时 Base 是空串、
+// 返回 True，交给 Inno 自己报错。探测目录叫 opendots-write-probe-<时间>-<n>，不以 node 开头，
+// DecideTarget 的 SurveyDir 不会把它当成上次卸载的残留
+function ProbeWritable(const Dir: String; var Base: String): Boolean;
+var
+  Up, Stamp, Probe, F: String;
+  I: Integer;
+begin
+  Result := True;
+  Base := RemoveBackslashUnlessRoot(Dir);
+  while not DirExists(Base) do begin
+    Up := ExtractFileDir(Base);
+    if (Up = '') or (Up = Base) then begin
+      Log('写入测试：' + Dir + ' 往上找不到存在的目录，不试');
+      Base := '';
+      Exit;
+    end;
+    Base := Up;
+  end;
+  Stamp := GetDateTimeString('yyyymmddhhnnsszzz', #0, #0);
+  I := 0;
+  repeat
+    Probe := AddBackslash(Base) + 'opendots-write-probe-' + Stamp + '-' + IntToStr(I);
+    I := I + 1;
+  until not FileOrDirExists(Probe) or (I > 100);
+  if not CreateDir(Probe) then begin
+    Log('写入测试：在 ' + Base + ' 里建不了目录，写不进去');
+    Result := False;
+    Exit;
+  end;
+  F := AddBackslash(Probe) + 'probe.tmp';
+  Result := SaveStringToFile(F, 'x', False);
+  if Result then Log('写入测试：' + Base + ' 写得进去')
+  else Log('写入测试：在 ' + Base + ' 里建得了目录，写不了文件');
+  DeleteFile(F);
+  if not RemoveDir(Probe) then Log('写入测试：探测用的目录删不掉：' + Probe);
 end;

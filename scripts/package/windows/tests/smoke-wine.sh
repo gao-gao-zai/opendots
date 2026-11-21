@@ -5,6 +5,8 @@
 #   （删上一版留下的旧文件、拷到一半失败）、卸载（目录里有你自己的文件）、带中文、空格、'、[ ] 的目录、桌面图标、
 #   OpenDots.exe 不见了的那一份；托盘这一边（5.4 的 --quit --only-self、--after-cancel）：odjob.exe、OpenDots.exe 被占着时
 #   不装、把这一份重新打开，认不出的托盘（返回 4）、另一份（返回 3）不让它退。
+#   v0.9 补：以管理员身份运行的安装程序不装（wine 里的进程都是 TokenElevationTypeFull，所以除了专门看它被拦下的那一步，
+#   每次装都带 /ODALLOWELEVATED 跳过这项检查）；写不进去的安装目录不装（wine 不管 ACL，用 Z:\proc 模拟）。
 #   Windows 上才能验的部分（PowerShell 列进程、结束进程、给正在跑的 node.exe 改名）见文末。
 #
 # 用法：scripts/package/windows/tests/smoke-wine.sh --setup <OpenDots-*-setup-win-x64.exe> [--out <结果目录>] [--linux-tarball <tar.gz>]
@@ -110,7 +112,8 @@ holdsaw() { tr -d '\r' <"$OUT/hold.txt" | grep -qx -- "$1"; }
 LOCKPID=""
 lockfile() { tool lock "$1" 600 >"$OUT/lock-$2.txt" 2>&1 & LOCKPID=$!; tool wait-locked 60; }
 unlockfile() { tool unlock && wait "$LOCKPID"; }
-setup() { local log="$1"; shift; wine "$SETUPW" /VERYSILENT /SUPPRESSMSGBOXES "/LOG=$(zpath "$log")" "$@"; }
+# /ODALLOWELEVATED：wine 里的进程都是提权的（TokenElevationTypeFull），不带它安装程序一律不装（7.1，第 1 步专门看这个）
+setup() { local log="$1"; shift; wine "$SETUPW" /VERYSILENT /SUPPRESSMSGBOXES /ODALLOWELEVATED "/LOG=$(zpath "$log")" "$@"; }
 uninstall() { local exe="$1" log="$2"; wine "$exe" /VERYSILENT /SUPPRESSMSGBOXES "/LOG=$(zpath "$log")"; }
 quittray() { wine "$1\\OpenDots.exe" --quit --wait 60 && tool wait-no-tray 30; }
 # tray.log 里最近一次"托盘启动："那一行有没有这段字
@@ -135,7 +138,18 @@ printf '{"version":1,"dataDir":"C:\\\\opendots-smoke-no-such-dir\\\\data"}\n' >"
 snap >"$OUT/data-before.txt"
 say "   数据目录、配置目录里 $(wc -l <"$OUT/data-before.txt") 个文件，哈希记在 data-before.txt"
 
-say "== 1 不能装进去的目录（还没装过 OpenDots）：别的项目、压缩包版；什么都不改"
+say "== 1 以管理员身份运行的不装；不能装进去的目录（还没装过 OpenDots）：别的项目、压缩包版、写不进去的；什么都不改"
+# 不带 /ODALLOWELEVATED，也不带 /SUPPRESSMSGBOXES：静默安装时不弹框，InitializeSetup 返回 False，退出码 1
+timeout 120 wine "$SETUPW" /VERYSILENT "/LOG=$(zpath "$OUT/1-elevated.log")"
+rc=$?
+L="$OUT/1-elevated.log"
+check "以管理员身份运行（wine 里都是）：退出码 1，没有卡在对话框上（实际 $rc，124 是 2 分钟超时）" test "$rc" -eq 1
+check "日志：令牌是 TokenElevationTypeFull" haslog "$L" "令牌：TokenElevationType 2（"
+check "日志：以管理员身份运行的，没有安装" haslog "$L" "安装程序是以管理员身份运行的，没有安装。"
+check "日志：叫你直接双击运行" haslog "$L" "请直接双击运行安装程序，不要选“以管理员身份运行”"
+check "日志：还没读上一次的安装记录就停了" not haslog "$L" "上一次的安装记录"
+check "没有装进任何文件" test ! -e "$APP"
+check "没写卸载项" not regkey "HKCU\\$UNKEY"
 mkdir -p "$PROJ/app" "$PROJ/node"
 printf 'my server\n' >"$PROJ/app/server.mjs"
 printf 'my node\n' >"$PROJ/node/node.exe"
@@ -161,6 +175,16 @@ check "压缩包版的目录：退出码 7（实际 $rc）" test "$rc" -eq 7
 check "日志：这里是压缩包版" haslog "$OUT/1-zip.log" "这里是压缩包版的 OpenDots：$ZIPDW"
 tree "$ZIPD" >"$OUT/zip-after.txt"
 check "压缩包版的目录一个字节没动" cmp -s "$OUT/zip-before.txt" "$OUT/zip-after.txt"
+# 写不进去的目录：wine 不管 ACL，Z:\proc 是 Linux 的 /proc，在里面建不了目录（真 Windows 上是 C:\Program Files 这类）
+NOWRITEW='Z:\proc\opendots-smoke\OpenDots'
+setup "$OUT/1-nowrite.log" "/DIR=$NOWRITEW"
+rc=$?
+L="$OUT/1-nowrite.log"
+check "写不进去的目录：退出码 7（实际 $rc）" test "$rc" -eq 7
+check "日志：在 Z:\\proc 里建不了目录" haslog "$L" '写入测试：在 Z:\proc 里建不了目录，写不进去'
+check "日志：当前用户写不进，请换一个目录（给出 {autopf}\\OpenDots）" haslog "$L" "当前用户写不进 Z:\\proc（Program Files 这类位置要管理员权限）。"
+check "日志：建议的目录是 $APPW" haslog "$L" "请换一个目录，比如 $APPW。"
+check "日志：没跑到列进程、退出托盘" not haslog "$L" "列进程："
 check "没写卸载项" not regkey "HKCU\\$UNKEY"
 
 say "== 2 上次卸载留下的 node.exe 被占着（MCP 桥开着）：不装，什么都不改"
@@ -184,11 +208,14 @@ printf 'my own shortcut\n' >"$DESK"
 tool hold >"$OUT/hold.txt" 2>&1 &
 HOLD=$!
 check "假托盘占住了 Local\\OpenDots.Tray" tool wait-tray 60
-timeout 300 wine "$SETUPW" /VERYSILENT "/LOG=$(zpath "$OUT/3-install.log")"
+timeout 300 wine "$SETUPW" /VERYSILENT /ODALLOWELEVATED "/LOG=$(zpath "$OUT/3-install.log")"
 rc=$?
 check "安装程序退出码 0，没有卡在对话框上（实际 $rc，124 是 5 分钟超时）" test "$rc" -eq 0
 L="$OUT/3-install.log"
 check "日志：没有上一次的安装记录" haslog "$L" "没有上一次的安装记录：第一次安装"
+check "日志：带了 /ODALLOWELEVATED，不查是不是以管理员身份运行" haslog "$L" "命令行带了 /ODALLOWELEVATED"
+check "日志：安装目录写得进去" haslog "$L" "写入测试：$APPW 写得进去"
+check "探测用的目录删掉了" test -z "$(find "$APP" -maxdepth 1 -name 'opendots-write-probe-*' -print -quit)"
 check "日志：第一次安装，会话里已经有托盘" haslog "$L" "第一次安装，会话里已经有托盘在跑（Local\\OpenDots.Tray）"
 check "日志：静默安装当作“否”" haslog "$L" "静默安装：当作“否”，不退出另一份"
 check "日志：认出上次卸载留下的目录" haslog "$L" "只剩上次卸载留下的 node\\node.exe"
@@ -492,5 +519,7 @@ say "  所以别的会话里的进程不结束、只有要写要删位置上的�
 say "  MCP 桥开着时给正在跑的 node.exe 改名（W9）、改名失败时的重试和取消、卸载时的重试和跳过（都是对话框），向导各页的样子、"
 say "  目录页上拦下不能装的目录（有界面时的 MsgBox），junction、符号链接（reparse point）不进去，Run 值删不掉时不删 StartupApproved；"
 say "  以管理员身份运行的托盘（这里用 SmokeTool lock 占住 exe 模拟独占打开失败，用假托盘模拟 --only-self 返回 4），"
-say "  提权运行安装程序时 ExecAsOriginalUser 以谁的身份重新打开 OpenDots。"
+say "  以管理员身份运行安装程序时被拦下（有界面时的 MsgBox；wine 没有 UAC 拆分令牌，分不出 Default、Limited，这里只验了 Full 被拦），"
+say "  管理员账户双击运行（Limited）、标准用户、关了 UAC（Default）照常装，任务管理器里 OpenDots.exe、node.exe 不是“已提升”；"
+say "  ExecAsOriginalUser、runasoriginaluser 以谁的身份拉起 OpenDots；按 ACL 写不进去的目录（C:\\Program Files\\OpenDots，目录页的 MsgBox）。"
 [ "$FAILN" -eq 0 ]
