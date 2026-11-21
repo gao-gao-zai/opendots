@@ -53,10 +53,9 @@ export async function codexDotScenario(o: { fake?: FakeCodexAppServer; scenario?
 
 /**
  * 崩溃（或正常）重启 OpenDots：同一个假 app-server、同一个时钟接着用（线程在假 app-server 上，跨重启都在）。
- * 和 codexDotScenario 开头一样，等这次启动的 rt:codex 探测落库、dotToolCheck 又记回来再返回：启动时的探测把条目状态整份换掉
- * （没有 dotToolCheck），平台在后台重跑核对再记回来（m5-spec 3.3）。这次重跑不在 settle 等的那几样里（不是动作、不是 Agent、
- * 不是 Dot 的一轮），中间有文件读写，settle 可能在它记回来之前就停了；这时改 Codex 大脑的 dot.update 会被拒绝
- * （"还没有核对过自带工具"）。
+ * 和 codexDotScenario 开头一样，等这次启动的 rt:codex 探测落库、现在的 dotToolCheck 是这个版本的、通过再返回。版本没变时
+ * 启动的探测留着存着的结论（core 的 runtime.probe_result，m5-spec 3.3），探测落库就成立；版本变了的（测试换了假 Codex 的版本）
+ * 要等平台在后台重跑核对再记回来，这次重跑不在 settle 等的那几样里（不是动作、不是 Agent、不是 Dot 的一轮），所以照条件等。
  */
 export async function restartCodexDot(m: CodexDotScenario, crash: boolean): Promise<CodexDotScenario> {
   const since = m.sc.app.store.lastSequence();

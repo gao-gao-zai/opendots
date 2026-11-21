@@ -188,6 +188,62 @@ describe("建外部大脑的 Dot（dot.create）", () => {
   });
 });
 
+describe("探测结果和存着的 dotToolCheck（runtime.probe_result，m5-spec 3.1、3.3：版本变了才重跑）", () => {
+  const payload = { name: "x", charter: "y", role: "chief", model: null, brain: CODEX } as never;
+  const checkOf = (s: CoreSim) => s.get("agentRuntimes", CODEX_RUNTIME_ID).status.dotToolCheck ?? null;
+
+  it("版本没变、是 ready、探测结果没带：留着存着的结论，Codex 照样能选（不等服务重跑核对）", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const before = checkOf(s);
+    probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0", models: ["gpt-5.5"] });
+    expect(checkOf(s)).toEqual(before);
+    expect(s.get("agentRuntimes", CODEX_RUNTIME_ID).status).toMatchObject({ state: "ready", version: "0.169.0", models: ["gpt-5.5"] });
+    expect(s.try("user", { type: "dot.create", payload })).toMatchObject({ ok: true });
+  });
+
+  it("没通过的结论也一样留着（换了 Codex 的配置由开线程时的配置指纹管）", () => {
+    const s = new CoreSim();
+    codexReady(s, toolCheck({ ok: false, failure: "extra_tools", extraTools: ["exec"], message: "多出来的工具：exec" }));
+    probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0" });
+    expect(checkOf(s)).toMatchObject({ ok: false, failure: "extra_tools", version: "0.169.0" });
+  });
+
+  it("版本变了、没探测出版本：清掉（下一次 ready 的探测以后服务重跑）", () => {
+    const a = new CoreSim();
+    codexReady(a);
+    probeResult(a, CODEX_RUNTIME_ID, { version: "0.170.0" });
+    expect(checkOf(a)).toBeNull();
+    expect(a.try("user", { type: "dot.create", payload })).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("还没有核对过") });
+    const b = new CoreSim();
+    codexReady(b);
+    probeResult(b, CODEX_RUNTIME_ID, { state: "not_installed", version: null });
+    expect(checkOf(b)).toBeNull();
+  });
+
+  it("不是 ready（没登录、探测本身出错，版本照旧）：清掉，失败即关闭", () => {
+    for (const state of ["needs_auth", "error", "unknown"] as const) {
+      const s = new CoreSim();
+      codexReady(s);
+      probeResult(s, CODEX_RUNTIME_ID, { state, version: "0.169.0", message: "x" });
+      expect(checkOf(s), state).toBeNull();
+      // 回到 ready 也不会凭空回来：要服务重跑
+      probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0" });
+      expect(checkOf(s), state).toBeNull();
+    }
+  });
+
+  it("探测结果自己带了（服务跑完核对提交的）：用新的，不管存着的；带 null 就是清掉", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const fresh = toolCheck({ model: "gpt-5.4", configFingerprint: "sha256:y", checkedAt: "2026-11-20T00:00:00.000Z" });
+    probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0", dotToolCheck: fresh });
+    expect(checkOf(s)).toEqual(fresh);
+    probeResult(s, CODEX_RUNTIME_ID, { version: "0.169.0", dotToolCheck: null });
+    expect(checkOf(s)).toBeNull();
+  });
+});
+
 describe("会话绑定（dot.session.bind）", () => {
   it("brainGeneration 只增不减：相等、更小都拒绝（m5-spec 2.2、12.2）", () => {
     const s = new CoreSim();
