@@ -8,9 +8,10 @@
 // - Codex Agent 恢复时 cwd 是新的，恢复的还是原来的线程，第一条消息带搬家说明；
 // - Claude Agent 开了新会话（不恢复原来的），带接续说明和搬家说明；
 // - 旧目录有 MOVED-TO.json，在拒绝读取清单里（新起的会话的 denyRead 里也有）；旧 worktree 副本的 .git 改了名；
+// - 顶层的 npm-cache/（npm 的缓存，审查 R5）不复制：新位置没有它，旧目录里的原样留着；
 // - 停着的合并照常应用（快进新位置的 worktree）；
 // - 删旧目录：旧目录没了，旧目录对应的主密钥也删了，不再拒绝读取。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { readMovedTo, readPointer } from "../../server/src/runtime/data-dir/location.ts";
@@ -119,6 +120,15 @@ test("场景 152：网页搬家——路径、worktree、Codex 恢复、Claude �
   expect(s.get("merges", m.mergeId)).toMatchObject({ status: "applying", checkedOutAt: base.path, targetBranch: baseBranch });
   const oldBaseHead = git(base.path, "rev-parse", "HEAD");
 
+  // 4. npm 的缓存（装 Claude SDK 这类时 npm 用的 --cache，在数据目录顶层）：能重新下载，搬家不复制（审查 R5）
+  const npmCache = join(oldDir, "npm-cache");
+  mkdirSync(join(npmCache, "_cacache", "index-v5", "ab"), { recursive: true });
+  writeFileSync(join(npmCache, "_cacache", "index-v5", "ab", "entry"), "缓存的索引\n");
+  mkdirSync(join(npmCache, "_logs"));
+  writeFileSync(join(npmCache, "_logs", "debug-0.log"), "npm 的日志\n");
+  const cacheFiles = ["_cacache/index-v5/ab/entry", "_logs/debug-0.log"];
+  const cacheBefore = cacheFiles.map((f) => [f, readFileSync(join(npmCache, f), "utf8"), statSync(join(npmCache, f)).mtimeMs]);
+
   // ---- 网页搬家 ----
   const target = join(s.root, "moved");
   const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: [] });
@@ -166,6 +176,10 @@ test("场景 152：网页搬家——路径、worktree、Codex 恢复、Claude �
   expect(marker).toMatchObject({ moveId, to: target });
   expect([...marker!.gitFilesRenamed].sort()).toEqual([code, doc, base].map((w) => join(w.path, `.git.moved-${moveId}`)).sort());
   expect(s2.app.dataDirService.denyReadExtra()).toEqual([{ path: oldDir, kind: "dir" }]);
+
+  // ---- npm 的缓存：新位置没有，旧目录里的原样留着（内容、修改时间都没变） ----
+  expect(existsSync(join(target, "npm-cache"))).toBe(false);
+  expect(cacheFiles.map((f) => [f, readFileSync(join(npmCache, f), "utf8"), statSync(join(npmCache, f)).mtimeMs])).toEqual(cacheBefore);
 
   // ---- 停着的合并照常应用：快进新位置的 worktree ----
   await s2.until("合并结束", () => !["queued", "preparing", "checking", "applying"].includes(s2.get("merges", m.mergeId).status));

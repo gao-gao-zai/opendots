@@ -186,7 +186,7 @@ export async function relocate(deps: RelocateDeps): Promise<RelocateOutcome> {
       ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
       ...(deps.hooks?.copy ? { hooks: deps.hooks.copy } : {}),
     });
-    if (result.skipped.length > 0) deps.log.info("复制时跳过了套接字、管道这类文件", { skipped: result.skipped });
+    if (result.skipped.length > 0) deps.log.info("复制时跳过了这些（npm 的缓存、套接字、管道这类）", { skipped: result.skipped });
     await deps.hooks?.copy?.afterCopy?.();
     crash(deps, "after_copy");
     phase("verifying");
