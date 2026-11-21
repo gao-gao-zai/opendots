@@ -43,7 +43,7 @@ v1.0，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - 搬数据目录时不复制 npm 缓存，记为 D-336：4.6，以及 m5-spec 10.4。
   - 另外，11.5 补上整体审查以后要在 Windows 上看的几项。
 - v1.0（2026-11-21）：把 Windows 验收（V）里修好的写进来，没改任何已确认的决定。四组修复都已合进 main：odjob（`54f567d`）、检查命令和 claude-runner（`e661fa1`）、安装程序（`c37fe11`）、托盘（`1d00ad8`）。
-  - 3.2 第 5 步、3.3、4.9、5.1、5.2：开发版现编 odjob、`build-windows.ps1` 编两个 exe 都改用 .NET Framework 自带的 `csc.exe`，不再用 PowerShell 的 `Add-Type`（路径里有 `[`、`]` 时报错）。
+  - 3.2 第 5 步、3.3、4.9、5.1、5.2：开发版现编 odjob、`build-windows.ps1` 里的 `odjob.exe` 改用 .NET Framework 自带的 `csc.exe`（V 修复），不再用 PowerShell 的 `Add-Type`（路径里有 `[`、`]` 时报错）；`OpenDots.exe` 早就直接用 csc，v0.9 写错了，这次一并改正。
   - 3.3、9.3：出 Windows 包的工具链环境不再有默认位置，必须给 `--toolchain-env <文件>` 或设 `OPENDOTS_TOOLCHAIN_ENV`。
   - 5.2：托盘到 `WM_ENDSESSION`（wParam 为 TRUE）才发 `shutdown {reason: "session_end"}`，注销被取消时照常运行。
   - 5.4：第二个实例转"打开"之前、托盘每次打开浏览器之前交出前台权限。5.6：按住 Shift 复制时剪贴板被占着，再试两次，都不成就告诉你。5.7："已停下"的窗口置顶；服务的环境按名字不分大小写只留一份。
@@ -193,7 +193,7 @@ OpenDots\
 | 下载校验 Node、tsdown、网页、组装、zip、tar.gz | 能 | 不用装新东西（tsdown 进 devDependencies） |
 | 编译 `OpenDots.exe`、`odjob.exe` | 能（F6 已核实）：apt 的 `mono-devel` 6.8.0.105。`OpenDots.exe` 用 `mcs -sdk:4.8 -target:winexe -r:System.Windows.Forms.dll -r:System.Drawing.dll`，`odjob.exe` 用 `mcs -sdk:4.8 -target:exe` | PE 头：`OpenDots.exe` 是 PE32、子系统 2，`odjob.exe` 是 PE32、子系统 3，machine 都是 0x14c（AnyCPU，64 位 Windows 上按 64 位跑）。引用表（`monodis --assemblyref`）：托盘只有 mscorlib、System、System.Windows.Forms、System.Drawing（都是 4.0.0.0），odjob 只有 mscorlib，没带进 mono 自己的程序集。在 Windows 的 .NET Framework 4.8 上跑不跑得通照旧要 W4 |
 | 跑 Inno Setup 出安装程序 | 能（F8 已核实）：apt 的 `wine`、`wine64` 9.0（只有 64 位，没装 `wine32:i386`）加 Inno Setup 7.1.1（x64 版安装程序，装进 wine 前缀） | 照第 5 题用 7.1.1。只有 64 位的 wine 9.0 就能编，32 位和 64 位的安装程序都编得出来（2.8 秒、4.8 秒；带 `/DX64` 时 `SetupArchitecture=x64`，产物是 PE32+）。6.7.4 的编译器是 32 位的，本机的 64 位 wine 跑不了，要装 `wine32:i386`；0 核对只在 docker 里（Debian 12 加 32 位的 wine 8.0）编成过。所以不用 6.7.4，也不用 `amake/innosetup` 镜像（里面是 6.7.1） |
-| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用 .NET Framework 4 自带的 `csc.exe` 编两个 exe：`odjob.exe` 用 `/target:exe`，参数和开发版现编 odjob 的一样（S/process/windows.ts 的 `ODJOB_CSC_FLAGS`，单测对照）；`OpenDots.exe` 照 `native/windows/tray/build.sh` 的三步，用 `/target:winexe`；再跑本机装的 Inno。v1.0 改：原来用 PowerShell 的 `Add-Type`，路径里有 `[`、`]` 时 `-OutputAssembly` 直接报错；脚本里找仓库目录也改用 `-LiteralPath` | 退路，不变。也是以后上 GitHub Actions（windows-latest）的做法 |
+| 在 Windows 上编 | 能：`scripts/package/build-windows.ps1` 用 .NET Framework 4 自带的 `csc.exe` 编两个 exe：`odjob.exe` 用 `/target:exe`，参数和开发版现编 odjob 的一样（S/process/windows.ts 的 `ODJOB_CSC_FLAGS`，单测对照）；`OpenDots.exe` 照 `native/windows/tray/build.sh` 的三步，用 `/target:winexe`；再跑本机装的 Inno。v1.0 改：`odjob.exe` 改用 csc（V 修复），原来用 PowerShell 的 `Add-Type`，路径里有 `[`、`]` 时 `-OutputAssembly` 直接报错；`OpenDots.exe` 早就直接用 csc，v0.9 写错了，这次一并改正；脚本里找仓库目录也改用 `-LiteralPath` | 退路，不变。也是以后上 GitHub Actions（windows-latest）的做法 |
 
 **mcs 为什么一律带 `-sdk:4.8`：** mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口。默认编出来的 exe 在 Windows 的 .NET Framework 4.8 上一跑到那一行就报 `MissingMethodException`，Linux 上的 mono 测试测不出来。偏偏第 5.3 节点名不能用的 `StandardInputEncoding` 就是一个。带 `-sdk:4.8` 时对照 `/usr/lib/mono/4.8-api` 的参考程序集，编不过。0 核对的对照（F6）：
 
@@ -379,7 +379,7 @@ OpenDots\
 
 一个 C# WinForms 程序 `OpenDots.exe`，目标 .NET Framework 4.8（Windows 10/11 自带），零依赖，预计几十 KB（0 核对的最小样品 13.8 KB，F6）。理由：
 
-- 和 odjob 同一套编译方式：Linux 上用 mono 的 `mcs`，Windows 上用 .NET Framework 自带的 `csc.exe`（3.3；v1.0 改，原来写的是 `Add-Type`）。
+- 和 odjob 同一套编译方式：Linux 上用 mono 的 `mcs`，Windows 上用 .NET Framework 自带的 `csc.exe`（3.3；v1.0 改正：原来写的是 `Add-Type`，托盘实际早就用 csc）。
 - 别的候选：systray2 实际已没人维护（最新 2.1.4 是 2022-05，底层 Go 程序 2021-09 起没有提交）；fyne.io/systray 维护着，但要引入 Go 工具链；Rust tray-icon 要整套 Rust 工具链；Electron、Tauri 太重，需要的只是一个图标加菜单。
 - 判断逻辑尽量放在 Node 这边（打开网页给哪个地址、自启是什么状态、通知弹不弹），托盘只负责画图标、菜单、气泡、看住子进程、读写两个注册表值。这样大部分逻辑能在 vitest 里用假托盘测（第 11.3 节）。
 - C# 里只有看守进程那一段（5.2）有点状态，写在一个不引用 WinForms 的类 `TrayCore` 里，能装 mono 就在 Linux 上测（第 11.3 节）。
@@ -892,6 +892,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
       - 顺带核对两个没实测的前提（Process Explorer 看）：根进程退出了、句柄还开着时，按进程号打得开、取得到创建时间；商店版 pwsh 的父进程是 `codex.exe`。
       - 开发版：数据目录的路径里带 `[1]` 和空格，第一次起受管进程时 csc 能编出 odjob；csc 认 `/utf8output`、`/codepage:65001`。
       - 在带 `[`、`]` 的仓库路径下跑 `build-windows.ps1`，能编出 `odjob.exe`。后面的 `& $resGenExe`、`Invoke-Checked $peCheckExe` 这次没改，在这种路径下也看一眼。
+      - elevated 沙箱模式下，让一个以 `CodexSandboxOffline` 身份运行的命令试着创建名叫 `Local\opendots-<K>-platform` 的互斥量（K 是数据目录路径的 sha256 前 8 位，S/process/windows.ts 的 `jobName`），占着时让平台跑一次 git：记下建没建成、平台的 git 报什么错。做完让那个命令退出。这只是确认 5.3"平台 Job 名可能被抢先建"那条已知缺口的前提，这一版不修。
     - 项目检查、沙箱、Claude（m1-spec 4.4、6.4，m4-spec 2.2）：
       - elevated 和 mxc 两种实现下，检查命令写 `npm --version`、`npx --version` 能跑；检查命令里再起的 PowerShell 也认 `PSExecutionPolicyPreference`。
       - 组策略把执行策略设成 Restricted 或 AllSigned 的机器上（没有这样的机器就跳过）：就绪检查出提醒，写的策略名对；命令前面那句 try/catch 接得住被拦时的异常，命令不中断。
@@ -902,7 +903,8 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
       - 右键"以管理员身份运行"：弹框说不装，退出。在管理员终端里跑 `/SILENT`：退出码 1。标准用户在 UAC 框里输管理员密码（over-the-shoulder）：同样被拦下。
       - 管理员账户直接双击、标准用户、关了 UAC 的机器：照常装。装完在任务管理器"详细信息"里加上"已提升"列，`OpenDots.exe`、`node.exe` 都是"否"。看一下装完拉起的托盘（`runasoriginaluser`）、升级后 `ExecAsOriginalUser` 拉起的托盘是谁的身份。
       - 不提权运行，带 `/DIR="C:\Program Files\OpenDots"`：有界面时弹出提示、停在目录页；`/SILENT` 时退出码 7；安装日志里有"写入测试：在 C:\Program Files 里建不了目录"。
-    - 托盘（5.2、5.4、5.6、5.7）：
+      - 在管理员终端里带 `/ODALLOWELEVATED` 运行，`/DIR="C:\Program Files\OpenDots"`：写入测试通过（安装日志写"写入测试：C:\Program Files 写得进去"），探测用的 `opendots-write-probe-…` 目录已经删掉。这样装上的是提权身份，看完卸掉。
+    - 托盘（5.2、5.4、5.6、5.7）：下面用到的 `SessionPoke.exe`、`EnvDupLaunch.exe` 是测试工具，不在安装包和压缩包里，只在 Linux 打包机上由 `native/windows/tray/tests/smoke-wine.sh` 编出来（在 `release/.stage/tray/`）。从打包机拷过去，或者在 Windows 上用 csc 编 `native/windows/tray/tests/` 下对应的 `.cs`（`SessionPoke.cs` 用 `/target:exe`，`EnvDupLaunch.cs` 用 `/target:winexe`）。
       - 注销被取消：开一个有没保存内容的记事本，点注销，在"这些应用阻止注销"的界面点取消：托盘和服务都在，Agent 没停（也可以用 `release/.stage/tray/SessionPoke.exe <输出文件>` 模拟）。再正常注销一次：`tray.log` 先写"答应，先不停服务"，再写"开始退出（session_end）"，最后是"服务已退出"或"在 4 秒内没退出"。
       - 前台：浏览器被挡住或最小化时，分别从资源管理器、桌面快捷方式、开始菜单再双击 OpenDots：浏览器来到前面，不只是任务栏闪。`tray.log` 里第二个实例那行写的是"前台权限交出去了"还是"没交成"。左键单击托盘图标也试一次。
       - 浏览器在前台时 `taskkill /F /IM node.exe`："后台服务意外退出"的窗口出在浏览器上面。

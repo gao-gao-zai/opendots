@@ -39,7 +39,8 @@
 | `docs/research/t3code-notes.md` | T3 Code 源码调研笔记（提交 `f12527e`），m1-spec 引用的源码位置都在这里 |
 | `docs/spikes/` | 技术验证结论：`pi-agent-core.md`、`codex-app-server.md`、`windows.md`、`claude-agent-sdk.md`、`acp.md`；里程碑 5 开工前的本机核对是 `m5-checks.md` |
 | `spikes/` | 技术验证的一次性代码和原始日志，每个子目录自带 package.json，可按结论文档里的命令复现 |
-| `README.md` | README 草稿 |
+| `README.md` | README（英文） |
+| `README.zh-CN.md` | README 的中文版，和英文版一起改 |
 | `LICENSE` | GPL v3 官方全文（项目按 GPL-3.0-or-later 发布，D-103） |
 | `.gitignore` | TS（Node）项目版本 |
 
@@ -421,6 +422,8 @@ pnpm lint
 
 **下一步：** m6-spec v0.3 你已确认（第 14 节全部按推荐，D-316～D-332）。照第 12 节开工，先做"0 核对"块。
 
+**待办：** Windows 验收（m6-spec 11.5）做完以后、推送到 GitHub 之前（D-337、D-338），按验收结果更新 `README.md` 和 `README.zh-CN.md` 的"现状"表和"已知的缺口"里 Windows 那一条（现在写的是"找到的问题已经改好，改过以后还没在真机上重新验过"），两份一起改。
+
 ## 4. 不可违反的原则
 
 这些是用户明确强调过、或者反复否决过替代方案的。
@@ -540,7 +543,7 @@ pnpm lint
 
 ## 7. 环境备注
 
-- 开发用的 Linux 机器：Node 26.13.1，Codex CLI 0.169.0 已装好并已登录；开发环境要经本机代理访问外网（环境变量里已配好）。
+- 开发用的 Linux 机器：Node 26.13.1，Codex CLI 0.169.0 已装好，并已用 ChatGPT 账号登录；开发环境要经本机代理访问外网（环境变量里已配好）。
 - Windows 相关的验证项要在 Windows 上做；前缀缓存的验证需要一个模型 API 密钥。
 - 上一个会话写过一份关于项目和用户偏好的记忆，但没能同步最新进展。不要依赖那份记忆，以本文和两份设计文档为准。
 
