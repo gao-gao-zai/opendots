@@ -9,6 +9,9 @@
 #   - 代码行只用 ASCII；中文只写在以 # 开头的整行注释里。不写行尾注释、块注释、here-string。
 #   - 不用 -like、-match 比路径：-like 把 [ ] 当通配符。只用 StartsWith、EndsWith、Equals 加 OrdinalIgnoreCase。
 #   - 按可执行文件的完整路径认进程，不按映像名：按 node.exe 名字杀会杀掉你别的 Node 程序。
+#   - 数组里每一项是表达式时整项加括号：逗号比 + 绑得紧，@($a + 'x', $a + 'y') 是一个字符串（$a + ('x', $a) + 'y'）。
+#   - Get-CimInstance、Get-Process、Stop-Process 直接按名字调，不写模块限定名：opendots-iss.test.ts 用 pwsh 跑这份脚本时
+#     把它们换成只记录的替身，写成 Microsoft.PowerShell.Management\Stop-Process 就绕过替身、碰到真进程。
 #
 # 输出每行一条，字段用制表符分开。路径里的控制字符、非 ASCII 字符和 | 写成 |xxxx（四位十六进制），
 # 这样输出只有 ASCII，不受控制台代码页影响，[Code] 那边再还原。第一遍（结束）：
@@ -39,8 +42,8 @@ try {
 $app = __OD_APP__
 $prefix = $app.TrimEnd('\') + '\'
 $nodeDir = $prefix + 'node\'
-$ours = @($prefix + 'OpenDots.exe', $prefix + 'odjob.exe')
-$areas = @($nodeDir, $prefix + 'app\', $prefix + 'licenses\', $prefix + 'source\')
+$ours = @(($prefix + 'OpenDots.exe'), ($prefix + 'odjob.exe'))
+$areas = @($nodeDir, ($prefix + 'app\'), ($prefix + 'licenses\'), ($prefix + 'source\'))
 $ord = [System.StringComparison]::OrdinalIgnoreCase
 $mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
 function Esc([string]$s) {

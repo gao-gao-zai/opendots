@@ -328,7 +328,7 @@ describe("scan-processes.ps1（7.2 第 2、3 步）", () => {
     expect(joined).toContain("$cmd.IndexOf('opendots-mcp.mjs', $ord) -ge 0");
     expect(joined).toContain("if ($f.Bridge) { continue }");
     expect(joined).toContain("if (-not $f.Known) {");
-    expect(joined).toContain("$ours = @($prefix + 'OpenDots.exe', $prefix + 'odjob.exe')");
+    // 只结束自己装的几个 exe（$ours 正好两项）：scan-processes.test.ts 用 pwsh 真跑
     expect(joined.match(/Stop-Process/g)).toHaveLength(1);
     expect(joined).toContain("Stop-Process -InputObject $pr -Force");
     expect(joined).toContain("AddSeconds(5)");
@@ -346,7 +346,7 @@ describe("scan-processes.ps1（7.2 第 2、3 步）", () => {
       expect(i, s).toBeGreaterThanOrEqual(0);
       expect(i, s).toBeLessThan(stop);
     }
-    expect(joined).toContain("$areas = @($nodeDir, $prefix + 'app\\', $prefix + 'licenses\\', $prefix + 'source\\')");
+    // $areas、$ours 有几项、每种进程是结束还是挡路：scan-processes.test.ts 用 pwsh 真跑（只比原文看不出逗号的优先级）
     expect(joined).toContain("Blocks = ($known -or (InArea $exe))");
     expect(joined).toContain("return ($rest.StartsWith('unins', $ord) -and $rest.EndsWith('.exe', $ord))");
     expect(joined).toContain("if ($anc.ContainsKey($id) -and (-not $known)) { continue }");

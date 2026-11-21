@@ -463,7 +463,7 @@ rmdir "$PROJ/app" "$PROJ/node" "$PROJ" "$ZIPD/app" "$ZIPD"
 wineserver -k
 say "PASS $PASSN 条，FAIL $FAILN 条。结果在 $OUT"
 say "wine 里验不了、要在 Windows 上验的：PowerShell 的 Get-CimInstance 列进程和 Stop-Process（wine 的 powershell.exe 是空壳），"
-say "  所以别的会话里的进程不结束、只有要写要删位置上的进程才挡路、第一遍结束失败也挡路这几条只有文字检查；"
+say "  所以别的会话里的进程不结束、只有要写要删位置上的进程才挡路、第一遍结束失败也挡路这几条，只在 scan-processes.test.ts 里用 pwsh 和假的进程表跑过；"
 say "  MCP 桥开着时给正在跑的 node.exe 改名（W9）、改名失败时的重试和取消、卸载时的重试和跳过（都是对话框），向导各页的样子、"
 say "  目录页上拦下不能装的目录（有界面时的 MsgBox），junction、符号链接（reparse point）不进去，Run 值删不掉时不删 StartupApproved；"
 say "  以管理员身份运行的托盘（这里用 SmokeTool lock 占住 exe 模拟独占打开失败，用假托盘模拟 --only-self 返回 4），"
