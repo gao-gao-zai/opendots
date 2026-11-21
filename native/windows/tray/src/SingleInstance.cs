@@ -49,13 +49,23 @@ public sealed class SingleInstance {
   /// 登录自启、升级完拉起来时不该替你打开浏览器），返回 null（调用方直接退出）。
   /// 互斥量、事件打不开（被提权的实例占着：UnauthorizedAccessException；同名的是别的类型：WaitHandleCannotBeOpenedException）
   /// 时记一行日志，也返回 null，照"已有实例"退出，不抛出去（审查 S3）。
+  /// 转给它打开之前先调 grantForeground（Native.AllowAnyForeground）把自己的前台权限交出去（审查 tray-second-instance-foreground）：
+  /// 这个实例是你双击时由资源管理器起的，有权限；正在跑的托盘早就起来了，没有，它打开的浏览器就到不了前面、只闪任务栏按钮。
+  /// 交给任何进程（ASFW_ANY）而不是只交给托盘：托盘之后经 ShellExecute 起的浏览器进程也要能用上，不靠权限沿着进程往下传。
+  /// 返回 true 表示交出去了；null 时不交。
   /// </summary>
-  public static SingleInstance Acquire(bool signalOpen, Action<string> log) {
-    return Acquire(MutexName, OpenEventName, QuitEventName, signalOpen, log);
+  public static SingleInstance Acquire(bool signalOpen, Func<bool> grantForeground, Action<string> log) {
+    return Acquire(MutexName, OpenEventName, QuitEventName, signalOpen, grantForeground, log);
   }
 
-  /// <summary>同上，名字由调用方给（单测用别的名字）。</summary>
+  /// <summary>同上，名字由调用方给（单测用别的名字），不交前台权限。</summary>
   internal static SingleInstance Acquire(string mutexName, string openName, string quitName, bool signalOpen, Action<string> log) {
+    return Acquire(mutexName, openName, quitName, signalOpen, null, log);
+  }
+
+  /// <summary>同上，名字、交前台权限的办法都由调用方给（单测用）。</summary>
+  internal static SingleInstance Acquire(string mutexName, string openName, string quitName, bool signalOpen, Func<bool> grantForeground,
+                                         Action<string> log) {
     EventWaitHandle open = null, quit = null;
     Mutex m = null;
     try {
@@ -64,8 +74,13 @@ public sealed class SingleInstance {
       bool createdNew;
       m = new Mutex(true, mutexName, out createdNew);
       if (!createdNew) {
-        if (signalOpen) open.Set();
-        log(signalOpen ? "已经有一个托盘在跑，转给它打开" : "已经有一个托盘在跑，不打开，退出");
+        string foreground = "";
+        if (signalOpen) {
+          // 先交权限再发信号：托盘收到信号后很快就会打开浏览器
+          if (grantForeground != null) foreground = grantForeground() ? "（前台权限交出去了）" : "（前台权限没交成：这个进程自己也没有）";
+          open.Set();
+        }
+        log(signalOpen ? "已经有一个托盘在跑，转给它打开" + foreground : "已经有一个托盘在跑，不打开，退出");
         Close(open, quit, m);
         return null;
       }

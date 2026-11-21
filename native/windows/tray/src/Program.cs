@@ -24,8 +24,9 @@ static class Program {
     Native.MakeStdHandlesNonInheritable();
 
     // 已经有托盘在跑：照 SignalOpenToRunningTray（和自动打开是同一个条件）决定要不要让它打开网页，自己退出。
-    // 单实例的互斥量、事件打不开（被提权的实例占着、同名不同类型）时 Acquire 记一行日志，也照"已有实例"退出
-    SingleInstance single = SingleInstance.Acquire(args.SignalOpenToRunningTray, log.Write);
+    // 单实例的互斥量、事件打不开（被提权的实例占着、同名不同类型）时 Acquire 记一行日志，也照"已有实例"退出。
+    // 转给它打开之前先把前台权限交出去，它打开的浏览器才能到前面（审查 tray-second-instance-foreground）
+    SingleInstance single = SingleInstance.Acquire(args.SignalOpenToRunningTray, Native.AllowAnyForeground, log.Write);
     if (single == null) return 0;
 
     Application.EnableVisualStyles();

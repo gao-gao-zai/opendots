@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 托盘气泡的文字（m6-spec 5.5、5.8、7.1）：服务的 notify、第一次启动的"在 ^ 里"、升级后的"已升级到 <版本>"。
+// 托盘气泡的文字（m6-spec 5.5、5.8、7.1）：服务的 notify、第一次启动的"在 ^ 里"、升级后的"已升级到 <版本>"、按住 Shift 复制配对页地址后的"已复制"。
 // 同一时刻只显示一条，新的顶掉旧的（Shell_NotifyIcon 本来就这样）；限流、合并、锁定时那一条都是服务的事，托盘收到什么弹什么。
 // 只用 C# 5 语法，只引用 mscorlib，能在 mono 上测。
 using System;
@@ -79,5 +79,10 @@ public static class Balloons {
     if (afterUpgrade) return Make("OpenDots 已升级到 " + version, "OpenDots 照常在后台运行，点这里打开。");
     if (firstLaunch) return Make(HintTitle, HintText);
     return null;
+  }
+
+  /// <summary>按住 Shift 点"配对新的浏览器"、地址放进了剪贴板（审查 tray-clipboard-contended）。点它照"打开 OpenDots"处理，和别的本地气泡一样。</summary>
+  public static Balloon Copied() {
+    return Make("已复制配对页的地址", "粘贴到要配对的浏览器的地址栏里打开。");
   }
 }

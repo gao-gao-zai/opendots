@@ -61,6 +61,10 @@ static class TrayTests {
     Run("审查 P4/S1：只打开本机的 http 地址（userinfo、反斜杠、%40、假域名）", ReviewLocalUrl);
     Run("审查 S5：已有托盘时要不要让它打开，和自动打开是同一个条件", ReviewSignalOpen);
     Run("审查 S4：没有 WM_QUERYENDSESSION 就来了 WM_ENDSESSION，照样发 session_end", ReviewEndSession);
+    Run("审查 tray-endsession-cancel：QUERY 什么都不停，注销被取消后托盘、服务照常在", ReviewEndSessionCancel);
+    Run("审查 tray-second-instance-foreground、tray-async-dialog-behind：前台锁下的打开和弹窗", ReviewForegroundLock);
+    Run("审查 tray-clipboard-contended：剪贴板被占着时再试，都不成就弹窗；成了弹气泡", ReviewClipboardContended);
+    Run("审查 tray-env-duplicate-keys：只差大小写的环境变量各留一份，留哪个是确定的", ReviewEnvDuplicates);
     Run("审查 P2：hello 先看 v，别的版本改了其余字段也认得出版本不一致", ReviewHelloVersionFirst);
     Run("审查 S2：弹窗的默认按钮是不丢东西的那个", ReviewDialogDefaults);
     Run("审查 S3：单实例的互斥量、事件打不开时记日志、照已有实例退出", ReviewSingleInstance);
@@ -484,8 +488,11 @@ static class TrayTests {
         case "quit": return Core.RequestQuit(now, "user", false);
         case "quitc": return Core.RequestQuit(now, "user", true);
         case "upgrade": return Core.RequestQuit(now, "upgrade", true);
-        case "session": return Core.SessionEnding(now);
-        case "endsession": return Core.SessionEnded(now);
+        case "session": return Core.SessionQuery(now);          // WM_QUERYENDSESSION
+        case "endsession": return Core.SessionEnded(now);       // WM_ENDSESSION，wParam 为 TRUE
+        case "endcancel": return Core.SessionCancelled(now);    // WM_ENDSESSION，wParam 为 FALSE（注销被取消）
+        case "copyok": return Core.CopyDone(now);
+        case "copyfail": return Core.CopyFailed(now, arg, "ExternalException：剪贴板打不开");
         case "open": return Core.RequestOpen(now, arg.Length > 0 ? arg : null);
         case "pair": return Core.RequestPairing(now, false);
         case "paircopy": return Core.RequestPairing(now, true);
@@ -608,13 +615,24 @@ static class TrayTests {
       "40100:exit -1 => -" },
     new string[] { "升级（--quit）：发 shutdown upgrade，同样 30 秒",
       "0:start => " + Boot, "10:hello => -", "20:state open agents=3 => Send:open", "100:upgrade => Send:shutdown/upgrade", "30099:tick => -", "30100:tick => KillChild" },
-    new string[] { "注销、关机：发 shutdown session_end，最多等 4 秒就放手（不强杀）",
-      "0:start => " + Boot, "10:hello => -", "5000:session => Send:shutdown/session_end", "8999:tick => -", "9000:tick => ExitTray:0" },
+    new string[] { "注销、关机：WM_QUERYENDSESSION 什么都不停，WM_ENDSESSION 才发 shutdown session_end，从那时起最多等 4 秒就放手（不强杀）",
+      "0:start => " + Boot, "10:hello => -", "5000:session => -", "5500:endsession => Send:shutdown/session_end", "9499:tick => -", "9500:tick => ExitTray:0" },
     new string[] { "注销时服务及时退了：托盘退出",
-      "0:start => " + Boot, "10:hello => -", "5000:session => Send:shutdown/session_end", "6000:exit 0 => ExitTray:0" },
+      "0:start => " + Boot, "10:hello => -", "5000:session => -", "5000:endsession => Send:shutdown/session_end", "6000:exit 0 => ExitTray:0" },
     new string[] { "正在退出时来了注销：补发 session_end，等待缩到 4 秒",
-      "0:start => " + Boot, "10:hello => -", "1000:quitc => Send:shutdown/user", "2000:session => Send:shutdown/session_end",
+      "0:start => " + Boot, "10:hello => -", "1000:quitc => Send:shutdown/user", "2000:session => -", "2000:endsession => Send:shutdown/session_end",
       "5999:tick => -", "6000:tick => ExitTray:0" },
+    new string[] { "注销被取消（审查 tray-endsession-cancel）：什么都没停，照常运行、照常看着服务",
+      "0:start => " + Boot, "10:hello => -", "20:state open agents=2 => Send:open", "5000:session => -", "5100:endcancel => -", "9100:tick => -",
+      "40000:tick => -", "41000:open => Send:open", "50000:exit 70 => -", "52000:tick => StartChild:2,Send:hello" },
+    new string[] { "取消以后又注销了一次：照常发 session_end、4 秒",
+      "0:start => " + Boot, "10:hello => -", "5000:session => -", "5100:endcancel => -", "60000:session => -", "60100:endsession => Send:shutdown/session_end",
+      "64099:tick => -", "64100:tick => ExitTray:0" },
+    new string[] { "停下时注销被取消：还是停下，不退出",
+      "0:start => " + Boot, "100:exit 1 => ShowStopped:Fatal", "200:session => -", "300:endcancel => -", "5000:tick => -", "6000:open => ShowStopped:Fatal" },
+    new string[] { "你点了退出、还在等服务时注销被取消：照常退（30 秒那一档不缩短）",
+      "0:start => " + Boot, "10:hello => -", "1000:quitc => Send:shutdown/user", "2000:session => -", "2100:endcancel => -", "6100:tick => -",
+      "30999:tick => -", "31000:tick => KillChild" },
     new string[] { "正在退出时再点退出：不重复发",
       "0:start => " + Boot, "1000:quitc => Send:shutdown/user", "2000:quitc => -", "3000:upgrade => -" },
     new string[] { "等重启的 2 秒里你选了退出：直接退，之后不再起",
@@ -715,7 +733,8 @@ static class TrayTests {
     // 注销、升级不问
     s = new Sim("user", true);
     s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open agents=5");
-    Eq("Send:shutdown/session_end", Summary(s.Do(3, "session")), "注销不问");
+    Eq("-", Summary(s.Do(3, "session")), "注销的询问：什么都不停");
+    Eq("Send:shutdown/session_end", Summary(s.Do(4, "endsession")), "注销不问");
     s = new Sim("user", true);
     s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open agents=5");
     Eq("Send:shutdown/upgrade", Summary(s.Do(3, "upgrade")), "升级不问");
@@ -2003,7 +2022,7 @@ static class TrayTests {
       Sim s = new Sim(kind, kind != "autostart", kind == "install" ? (bool?)true : null, AutostartOn(reg));
       string[] flow = { "start", "hello", "state open", "query q1", "status moved", "toggle", "notify n1", "click", "local", "click",
                         "open", "pair", "pause", "query q2", "status on", "toggle", "exit 70", "tick", "hello", "query q3", "status off",
-                        "toggle", "session" };
+                        "toggle", "session", "endsession" };
       long t = 0;
       foreach (string step in flow) { s.Do(t, step); t += 3000; }
       Eq("", string.Join(",", reg.Writes.ToArray()), kind + "：没有 apply 就一次都不写");
@@ -2208,7 +2227,7 @@ static class TrayTests {
     True(!TrayArgs.Parse(new string[] { "--after-upgrade" }).SignalOpenToRunningTray, "升级完：不让它开浏览器");
     True(!TrayArgs.Parse(new string[] { "--autostart" }).SignalOpenToRunningTray, "登录自启：不让它开");
     string program = Src("Program.cs"), app = Src("TrayApp.cs");
-    True(program.Contains("SingleInstance.Acquire(args.SignalOpenToRunningTray, log.Write)"), "Program 用 SignalOpenToRunningTray 决定要不要转给它打开");
+    True(program.Contains("SingleInstance.Acquire(args.SignalOpenToRunningTray, Native.AllowAnyForeground, log.Write)"), "Program 用 SignalOpenToRunningTray 决定要不要转给它打开，转之前交前台权限");
     True(!program.Contains("!args.Autostart") && !program.Contains("args.AutoOpen"), "Program 不再自己拼条件");
     True(app.Contains("args.ToTrayInfo(") && !app.Contains("info.AutoOpen ="), "TrayApp 的 AutoOpen 只从 ToTrayInfo 来");
   }
@@ -2222,13 +2241,17 @@ static class TrayTests {
     Eq(1500, s.Core.SessionEndRemainingMs(3500), "过了 2.5 秒剩 1.5 秒");
     Eq(0, s.Core.SessionEndRemainingMs(9000), "过了 4 秒就是 0");
     Eq("-", Summary(s.Do(1200, "endsession")), "再来一次不重复发");
+    Eq(1500, s.Core.SessionEndRemainingMs(3500), "再来一次也不重新计时");
     Eq("ExitTray:0", Summary(s.Do(5000, "tick")), "4 秒到了放手");
-    // 正常顺序：先 QUERY 再 END，END 不再发，等待从 QUERY 算起
+    // 正常顺序：先 QUERY 再 END。QUERY 什么都不停（审查 tray-endsession-cancel），END 才发，等待从 END 算起
     s = new Sim("autostart", false);
     s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
-    Eq("Send:shutdown/session_end", Summary(s.Do(1000, "session")), "WM_QUERYENDSESSION");
-    Eq("-", Summary(s.Do(2500, "endsession")), "WM_ENDSESSION 不重复发");
-    Eq(2500, s.Core.SessionEndRemainingMs(2500), "从 QUERY 算起");
+    Eq("-", Summary(s.Do(1000, "session")), "WM_QUERYENDSESSION 不发 shutdown");
+    Eq(SupervisorPhase.Running, s.Core.Phase, "QUERY 以后还在跑");
+    Eq(null, s.Core.QuitReason, "QUERY 不算开始退出");
+    Eq("Send:shutdown/session_end", Summary(s.Do(2500, "endsession")), "WM_ENDSESSION 才发");
+    Eq(4000, s.Core.SessionEndRemainingMs(2500), "从 END 算起最多 4 秒（QUERY 到 END 之间被挡住多久都不吃掉这 4 秒）");
+    Eq("-", Summary(s.Do(2600, "session")), "END 以后再来 QUERY：什么也不做");
     // 你点了退出、服务还没退时直接来了 WM_ENDSESSION：补发 session_end
     s = new Sim("autostart", false);
     s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
@@ -2241,6 +2264,193 @@ static class TrayTests {
     Eq("ExitTray:0", Summary(s.Do(100, "endsession")), "停下时直接退");
     string app = Src("TrayApp.cs");
     True(app.Contains("core.SessionEnded(Now())") && app.Contains("core.SessionEndRemainingMs(Now())"), "TrayApp 的 WM_ENDSESSION 走这两个");
+  }
+
+  // 审查 tray-endsession-cancel：QUERY 以后注销被取消（WM_ENDSESSION 的 wParam 为 FALSE），托盘和服务都照常在。
+  // 每种起点：QUERY、取消都不发 shutdown、不退、阶段不变；之后真注销一次照常发 session_end
+  static void ReviewEndSessionCancel() {
+    string[][] starts = {
+      new string[] { "运行中、有 Agent", "start", "hello", "state open agents=2" },
+      new string[] { "还在 starting", "start", "hello", "state starting nourl" },
+      new string[] { "hello 之前", "start" },
+      new string[] { "锁定", "start", "hello", "state locked" },
+      new string[] { "等重启的 2 秒里", "start", "hello", "exit 70" },
+      new string[] { "停下了", "start", "exit 1" },
+    };
+    foreach (string[] st in starts) {
+      Sim s = new Sim("user", true);
+      long t = 0;
+      for (int i = 1; i < st.Length; i++) s.Do(t++, st[i]);
+      SupervisorPhase before = s.Core.Phase;
+      int gen = s.Core.Generation;
+      List<Effect> fx = s.Do(100, "session");
+      fx.AddRange(s.Do(200, "endcancel"));
+      foreach (Effect e in fx) True(e.Kind == EffectKind.Log, st[0] + "：QUERY、取消只记日志，实际有 " + e.Kind);
+      Eq(before, s.Core.Phase, st[0] + "：阶段不变");
+      Eq(gen, s.Core.Generation, st[0] + "：没有换一代");
+      Eq(null, s.Core.QuitReason, st[0] + "：没开始退出");
+      Eq("-", Summary(s.Do(900, "tick")), st[0] + "：取消以后 4 秒那一档不在");
+      Eq(4000, s.Core.SessionEndRemainingMs(5000), st[0] + "：没记下注销的时间");
+      List<Effect> end = s.Do(6000, "endsession");
+      if (before == SupervisorPhase.Stopped || before == SupervisorPhase.RestartWait) Eq("ExitTray:0", Summary(end), st[0] + "：真注销时服务不在，直接退");
+      else Eq("Send:shutdown/session_end", Summary(end), st[0] + "：真注销时照常发 session_end");
+    }
+    // 取消的日志：照常运行
+    Sim c = new Sim("user", true);
+    c.Do(0, "start"); c.Do(1, "hello");
+    List<Effect> q = c.Do(2, "session"), x = c.Do(3, "endcancel");
+    True(q.Count == 1 && q[0].Text.Contains("WM_QUERYENDSESSION") && q[0].Text.Contains("先不停"), "QUERY 的日志：" + (q.Count > 0 ? q[0].Text : ""));
+    True(x.Count == 1 && x[0].Text.Contains("被取消") && x[0].Text.Contains("照常运行"), "取消的日志：" + (x.Count > 0 ? x[0].Text : ""));
+    // TrayApp、SessionWindow：QUERY 只调 SessionQuery、答 1；END 把 wParam 交下去，FALSE 走 SessionCancelled
+    string app = Src("TrayApp.cs");
+    int qAt = app.IndexOf("void OnQueryEndSession()", StringComparison.Ordinal);
+    int eAt = app.IndexOf("void OnEndSession(bool ending)", StringComparison.Ordinal);
+    True(qAt >= 0 && eAt > qAt, "TrayApp 有 OnQueryEndSession、OnEndSession(bool)");
+    string query = app.Substring(qAt, eAt - qAt);
+    True(query.Contains("core.SessionQuery(Now())") && !query.Contains("RequestQuit") && !query.Contains("SessionEnded"), "QUERY 只调 SessionQuery：" + query);
+    string endBody = app.Substring(eAt, app.IndexOf("core.SessionEnded(Now())", eAt, StringComparison.Ordinal) - eAt);
+    True(endBody.Contains("if (!ending)") && endBody.Contains("core.SessionCancelled(Now())") && endBody.Contains("return;"), "wParam 为 FALSE 走 SessionCancelled、不往下：" + endBody);
+    True(app.Contains("onEnd(m.WParam != IntPtr.Zero)") && app.Contains("if (m.Msg == WM_ENDSESSION) {"), "SessionWindow 两种 WM_ENDSESSION 都交下去");
+    True(app.Contains("m.Result = new IntPtr(1);   // 不拦着注销"), "QUERY 照旧答 1");
+    True(!Src("TrayCore.cs").Contains("SessionEnding("), "没有在 QUERY 时就退的旧入口");
+  }
+
+  // 前台锁：常驻的托盘起浏览器之前把权限转出去；后台出事弹的"已停下"窗口置顶（和核对窗口一样）。效果只有真 Windows 上看得到，这里查源码
+  static void ReviewForegroundLock() {
+    string app = Src("TrayApp.cs"), native = Src("Native.cs"), dialogs = Src("Dialogs.cs");
+    True(native.Contains("const int ASFW_ANY = -1;") && native.Contains("AllowSetForegroundWindow(ASFW_ANY)"), "Native 交给任何进程（ASFW_ANY）");
+    True(native.Contains("catch (Exception) { return false; }"), "不是 Windows、调用失败都不抛");
+    int open = app.IndexOf("void ShellOpen(string target) {", StringComparison.Ordinal);
+    True(open >= 0, "有 ShellOpen");
+    int grant = app.IndexOf("Native.AllowAnyForeground();", open, StringComparison.Ordinal);
+    int start = app.IndexOf("Process.Start(psi)", open, StringComparison.Ordinal);
+    True(grant > open && start > grant, "ShellOpen 先交权限再 ShellExecute");
+    int stopped = app.IndexOf("void ShowStopped(StoppedInfo s) {", StringComparison.Ordinal);
+    int next = app.IndexOf("void ShowPairConfirm(", StringComparison.Ordinal);
+    True(stopped >= 0 && next > stopped, "有 ShowStopped");
+    string body = app.Substring(stopped, next - stopped);
+    True(body.Contains("}, true);   // 置顶") && !body.Contains("}, false);"), "已停下的窗口置顶：" + body);
+    True(dialogs.Contains("TopMost = topMost;") && dialogs.Contains("TopMost = true;"), "PromptForm 照参数置顶，核对窗口照旧置顶");
+    int notice = app.IndexOf("void ShowNotice(", StringComparison.Ordinal);
+    True(notice >= 0 && app.IndexOf("delegate(int i) { notices.Remove(f); }, true);", notice, StringComparison.Ordinal) > notice, "提示窗口照旧置顶");
+  }
+
+  static void ReviewClipboardContended() {
+    const string url = "http://127.0.0.1:7787/pair";
+    string pairing = "line {\"t\":\"pairing\",\"url\":\"" + url + "\"}";
+    Sim s = new Sim("autostart", false);
+    s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state open");
+    Eq("Send:pairing", Summary(s.Do(3, "paircopy")), "按住 Shift");
+    Eq("CopyUrl:" + url, Summary(s.Do(4, pairing)), "复制");
+    // 一直被占着：隔 400 毫秒再试两次，第三次失败弹窗
+    Eq("-", Summary(s.Do(10, "copyfail " + url)), "第 1 次失败：先不说");
+    Eq("-", Summary(s.Do(409, "tick")), "不到 400 毫秒不试");
+    Eq("CopyUrl:" + url, Summary(s.Do(410, "tick")), "400 毫秒后再试");
+    Eq("-", Summary(s.Do(411, "tick")), "只试一次");
+    Eq("-", Summary(s.Do(420, "copyfail " + url)), "第 2 次失败");
+    Eq("CopyUrl:" + url, Summary(s.Do(820, "tick")), "再试");
+    List<Effect> fx = s.Do(830, "copyfail " + url);
+    Eq("ShowNotice", Summary(fx), "第 3 次失败：弹窗告诉你");
+    Effect n = Find(fx, EffectKind.ShowNotice)[0];
+    Eq(TrayCore.CopyFailedTitle, n.Title, "标题");
+    True(n.Text.Contains("剪贴板") && n.Text.Contains("Shift") && n.Text.Contains(url) && n.Text.Contains("原来的内容"), "正文说清楚了：" + n.Text);
+    True(Find(fx, EffectKind.Log)[0].Text.Contains("剪贴板打不开"), "原因进日志");
+    Eq("-", Summary(s.Do(5000, "tick")), "不再试");
+    Eq(TrayCore.CopyFailedText(url), n.Text, "正文就是 CopyFailedText");
+    // 再试一次就成了：弹"已复制"的气泡（本地气泡，点它照"打开"）
+    s.Do(6000, "paircopy");
+    Eq("CopyUrl:" + url, Summary(s.Do(6001, pairing)), "又复制");
+    Eq("-", Summary(s.Do(6002, "copyfail " + url)), "失败一次");
+    Eq("CopyUrl:" + url, Summary(s.Do(6402, "tick")), "再试");
+    Eq("ShowBalloon:local", Summary(s.Do(6403, "copyok")), "成了：气泡");
+    Eq("-", Summary(s.Do(7000, "tick")), "成了就不再试");
+    Eq("Send:open", Summary(s.Do(7001, "click")), "点气泡照打开");
+    // 一次就成：照样弹气泡
+    s.Do(8000, "paircopy"); s.Do(8001, pairing);
+    Eq("ShowBalloon:local", Summary(s.Do(8002, "copyok")), "一次就成");
+    // 失败了两次、还等着再试时你又按住 Shift 点了一次：旧的作废，重新计数
+    s.Do(9000, "paircopy"); s.Do(9001, pairing);
+    s.Do(9002, "copyfail " + url); s.Do(9402, "tick"); s.Do(9403, "copyfail " + url);
+    s.Do(9500, "paircopy");
+    Eq("CopyUrl:" + url, Summary(s.Do(9501, pairing)), "新的一次复制");
+    Eq("-", Summary(s.Do(9803, "tick")), "旧的那次再试作废了");
+    Eq("-", Summary(s.Do(9502, "copyfail " + url)), "新的一次第 1 次失败：先不说（重新计数）");
+    Eq("CopyUrl:" + url, Summary(s.Do(9902, "tick")), "新的一次再试");
+    // 正在退出：不再试、不弹
+    s.Do(9903, "copyfail " + url);
+    s.Do(9950, "quitc");
+    Eq("-", Summary(s.Do(10400, "tick")), "退出时不再试");
+    Eq("-", Summary(s.Do(10500, "copyfail " + url)), "退出时失败了也不弹窗");
+    Eq("-", Summary(s.Do(10501, "copyok")), "退出时成了也不弹气泡");
+    // 气泡的文字
+    Balloon b = Balloons.Copied();
+    True(b.Title.Length > 0 && b.Title.Length <= Balloons.TitleMax && b.Text.Length > 0 && b.Text.Length <= Balloons.TextMax, "气泡文字不空、不超");
+    // TrayApp：CopyUrl 走 CopyToClipboard，失败交给 CopyFailed，成了交给 CopyDone，不再用 Clipboard.SetText（重试次数由自己定）
+    string app = Src("TrayApp.cs");
+    True(app.Contains("case EffectKind.CopyUrl: CopyToClipboard(e.Text); break;"), "CopyUrl 走 CopyToClipboard");
+    True(app.Contains("Clipboard.SetDataObject(data, true, ClipboardTries, ClipboardTryDelayMs);") && !app.Contains("Clipboard.SetText("), "自己定重试次数");
+    True(app.Contains("Apply(core.CopyFailed(Now(), text,") && app.Contains("Apply(core.CopyDone(Now()));"), "成败都交给 TrayCore");
+  }
+
+  static void ReviewEnvDuplicates() {
+    System.Collections.Hashtable env = new System.Collections.Hashtable();
+    env["Path"] = "C:\\a"; env["PATH"] = "C:\\b"; env["TMP"] = "t1"; env["tmp"] = "t2"; env["Other"] = "o";
+    env["X"] = "1"; env["x"] = "1"; env["A"] = "1"; env["a"] = "2"; env["Empty"] = "";
+    // lookup 照 Windows 的 GetEnvironmentVariable：不分大小写，给环境块里第一个对上的
+    Func<string, string> lookup = delegate(string name) {
+      switch (name.ToUpperInvariant()) {
+        case "PATH": return "C:\\b";
+        case "TMP": return "t2";
+        case "X": return "1";
+        case "A": return null;   // 对不上（不该有的情况）：留名字排在前面的
+      }
+      return (string)env[name];
+    };
+    List<string> dups = new List<string>();
+    List<KeyValuePair<string, string>> r = ServiceHost.MergeEnvironment(env, lookup, dups);
+    Eq("A=1|Empty=|Other=o|PATH=C:\\b|X=1|tmp=t2", JoinEnv(r), "每组一项，留托盘读到的那个值，按名字排好");
+    dups.Sort(StringComparer.Ordinal);
+    Eq("A、a 留 A|PATH、Path 留 PATH|TMP、tmp 留 tmp|X、x 留 X", string.Join("|", dups.ToArray()), "只记名字");
+    foreach (string d in dups) True(!d.Contains("C:\\") && !d.Contains("t1") && !d.Contains("t2"), "不记值：" + d);
+    // 托盘读到的是 Path 那一项时就留 Path
+    Eq("Path=C:\\a", JoinEnv(ServiceHost.MergeEnvironment(Pairs("PATH", "C:\\b", "Path", "C:\\a"), delegate(string n) { return "C:\\a"; }, null)), "留值对上的那一项");
+    // 确定：放进去的顺序不同，结果一样
+    for (int seed = 0; seed < 20; seed++) {
+      List<string> names = new List<string>(new string[] { "Path", "PATH", "TMP", "tmp", "Other", "X", "x", "A", "a", "Empty" });
+      Random rnd = new Random(seed);
+      System.Collections.Hashtable h = new System.Collections.Hashtable();
+      while (names.Count > 0) { int i = rnd.Next(names.Count); h[names[i]] = env[names[i]]; names.RemoveAt(i); }
+      Eq("A=1|Empty=|Other=o|PATH=C:\\b|X=1|tmp=t2", JoinEnv(ServiceHost.MergeEnvironment(h, lookup, null)), "顺序 " + seed);
+    }
+    // 没有重复：原样（只是排好）
+    List<string> none = new List<string>();
+    Eq("A=1|B=2", JoinEnv(ServiceHost.MergeEnvironment(Pairs("B", "2", "A", "1"), delegate(string n) { return null; }, none)), "没有重复");
+    Eq(0, none.Count, "没有重复时不记");
+    // ServiceHost：SetEnvironment 不再直接改 psi.EnvironmentVariables，经 ChildEnvironment：接住 ArgumentException 再取一次、清空、重填
+    string host = Src("ServiceHost.cs");
+    int set = host.IndexOf("public void SetEnvironment(", StringComparison.Ordinal);
+    int child = host.IndexOf("StringDictionary ChildEnvironment() {", StringComparison.Ordinal);
+    int merge = host.IndexOf("public static List<KeyValuePair<string, string>> MergeEnvironment(", StringComparison.Ordinal);
+    True(set >= 0 && child > set && merge > child, "三个都在");
+    string setBody = host.Substring(set, child - set), childBody = host.Substring(child, merge - child);
+    True(setBody.Contains("ChildEnvironment()") && !setBody.Contains("psi.EnvironmentVariables"), "SetEnvironment 经 ChildEnvironment");
+    True(childBody.Contains("catch (ArgumentException e)") && childBody.Contains("try { env = psi.EnvironmentVariables; } catch (ArgumentException) { env = null; }")
+      && childBody.Contains("env.Clear();") && childBody.Contains("MergeEnvironment(Environment.GetEnvironmentVariables(), Environment.GetEnvironmentVariable, duplicates)"),
+      "接住、再取一次、清空、按 MergeEnvironment 重填：" + childBody);
+    int other = host.IndexOf("EnvironmentVariables", merge, StringComparison.Ordinal);
+    True(other < 0, "别处不碰 EnvironmentVariables");
+  }
+
+  static string JoinEnv(List<KeyValuePair<string, string>> r) {
+    List<string> parts = new List<string>();
+    foreach (KeyValuePair<string, string> kv in r) parts.Add(kv.Key + "=" + kv.Value);
+    return string.Join("|", parts.ToArray());
+  }
+
+  static System.Collections.Hashtable Pairs(params string[] kv) {
+    System.Collections.Hashtable h = new System.Collections.Hashtable();
+    for (int i = 0; i + 1 < kv.Length; i += 2) h[kv[i]] = kv[i + 1];
+    return h;
   }
 
   static int SessionEndWait(Sim s, long now) { return s.Core.SessionEndRemainingMs(now); }
@@ -2355,6 +2565,23 @@ static class TrayTests {
       True(open.WaitOne(0), "signalOpen=true 发了打开");
     }
     True(logs.Exists(delegate(string l) { return l.Contains("不打开"); }) && logs.Exists(delegate(string l) { return l.Contains("转给它打开"); }), "两种都记了日志");
+    // 审查 tray-second-instance-foreground：转给它打开之前先交前台权限（发信号之前），不转的时候不交
+    using (EventWaitHandle open = EventWaitHandle.OpenExisting(ev)) {
+      List<string> order = new List<string>();
+      Func<bool> grant = delegate { order.Add(open.WaitOne(0) ? "交权限时已经发了信号" : "交权限"); return true; };
+      logs.Clear();
+      True(SingleInstance.Acquire(mx, ev, qv, false, grant, log) == null, "不转打开：返回 null");
+      Eq("", string.Join(",", order.ToArray()), "不转打开时不交权限");
+      True(!open.WaitOne(0), "也没发信号");
+      True(SingleInstance.Acquire(mx, ev, qv, true, grant, log) == null, "转打开：返回 null");
+      Eq("交权限", string.Join(",", order.ToArray()), "交了一次，在发信号之前");
+      True(open.WaitOne(0), "然后发了信号");
+      True(logs.Exists(delegate(string l) { return l.Contains("转给它打开") && l.Contains("前台权限交出去了"); }), "日志记了交成了：" + string.Join(" | ", logs.ToArray()));
+      logs.Clear();
+      True(SingleInstance.Acquire(mx, ev, qv, true, delegate { return false; }, log) == null, "交不成也照常转");
+      True(open.WaitOne(0), "交不成照样发信号");
+      True(logs.Exists(delegate(string l) { return l.Contains("前台权限没交成"); }), "日志记了没交成：" + string.Join(" | ", logs.ToArray()));
+    }
     // 同名的是别的类型（WaitHandleCannotBeOpenedException）：记日志、返回 null，不抛出去
     string mx2 = "Local\\" + tag + ".b", ev2 = mx2 + ".Open", qv2 = mx2 + ".Quit";
     logs.Clear();
@@ -2828,11 +3055,20 @@ static class TrayTests {
   static void PipeEnvironment() {
     string path0 = Environment.GetEnvironmentVariable("PATH");
     string path = path0 + ":/opendots-补上的 路径";
-    PipeRun r = new PipeRun("env PATH; env OPENDOTS_TEST_ENV; env OPENDOTS_TEST_NULL; env HOME; exit 0", delegate(ServiceHost h) {
-      h.SetEnvironment("PATH", path);
-      h.SetEnvironment("OPENDOTS_TEST_ENV", "值 1;C:\\x");
-      h.SetEnvironment("OPENDOTS_TEST_NULL", null);   // null：什么也不做
-    });
+    // 审查 tray-env-duplicate-keys：托盘的环境里两项名字只差大小写（Linux 上本来就区分，正好造得出来），服务只拿到一份
+    Environment.SetEnvironmentVariable("OPENDOTS_DUP", "大写");
+    Environment.SetEnvironmentVariable("opendots_dup", "小写");
+    PipeRun r;
+    try {
+      r = new PipeRun("env PATH; env OPENDOTS_TEST_ENV; env OPENDOTS_TEST_NULL; env HOME; env OPENDOTS_DUP; env opendots_dup; exit 0", delegate(ServiceHost h) {
+        h.SetEnvironment("PATH", path);
+        h.SetEnvironment("OPENDOTS_TEST_ENV", "值 1;C:\\x");
+        h.SetEnvironment("OPENDOTS_TEST_NULL", null);   // null：什么也不做
+      });
+    } finally {
+      Environment.SetEnvironmentVariable("OPENDOTS_DUP", null);
+      Environment.SetEnvironmentVariable("opendots_dup", null);
+    }
     try {
       r.WaitExit(10000);
       Eq(0, r.ExitCode, "退出码");
@@ -2842,6 +3078,7 @@ static class TrayTests {
       True(log.Contains("env OPENDOTS_TEST_NULL=(没有)\n"), "null 不设");
       string home = Environment.GetEnvironmentVariable("HOME");
       if (home != null) True(log.Contains("env HOME=" + home + "\n"), "别的照继承");
+      True(log.Contains("env OPENDOTS_DUP=大写\n") && log.Contains("env opendots_dup=(没有)\n"), "只差大小写的两项只留一份（托盘自己读到的那个）：" + log);
       Eq(path0, Environment.GetEnvironmentVariable("PATH"), "托盘自己的 PATH 没变");
     } finally { r.Cleanup(); }
   }
