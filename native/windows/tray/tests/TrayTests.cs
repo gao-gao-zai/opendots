@@ -41,7 +41,7 @@ static class TrayTests {
     Run("5.2：上一代迟到的消息、退出一律忽略", StaleGeneration);
     Run("5.7：退出前的提醒", QuitPrompt);
     Run("5.6：手动启动自动打开一次，--autostart 不打开", AutoOpen);
-    Run("5.6：锁定时也自动打开；等确认搬家时不打开", AutoOpenPhases);
+    Run("5.6：锁定时、等确认数据目录时也自动打开，只开一次", AutoOpenPhases);
     Run("5.6：HTTP 起来之前点打开，先记着", DeferredOpen);
     Run("5.6：只打开本机的 http 地址", LocalUrl);
     Run("5.6：配对、按住 Shift 复制地址", Pairing);
@@ -748,10 +748,51 @@ static class TrayTests {
     Sim s = new Sim("user", true);
     s.Do(0, "start"); s.Do(1, "hello");
     Eq("Send:open", Summary(s.Do(2, "state locked")), "locked 时开");
+    Eq("-", Summary(s.Do(3, "state open")), "解锁后进 open 不再开");
+    // confirm_move（等你在网页上确认数据目录，只有网页能答）：也开一次（D2 审查 S2）
     s = new Sim("user", true);
     s.Do(0, "start"); s.Do(1, "hello");
-    Eq("-", Summary(s.Do(2, "state confirm_move")), "confirm_move 不开（照 spec 字面）");
-    Eq("Send:open", Summary(s.Do(3, "state open")), "确认后进 open 再开");
+    Eq("-", Summary(s.Do(2, "state starting nourl")), "starting 不开");
+    Eq("-", Summary(s.Do(3, "state starting")), "starting（有 url）也不开");
+    Eq("Send:open", Summary(s.Do(4, "state confirm_move")), "confirm_move 时开");
+    True(!s.Core.AutoOpenPending, "开过就不再等着开");
+    Eq("-", Summary(s.Do(5, "state confirm_move pending=1")), "还在 confirm_move：不再开");
+    Eq("-", Summary(s.Do(6, "state open")), "确认以后进 open 不再开第二次");
+    Eq("-", Summary(s.Do(7, "state locked")), "之后进 locked 也不再开");
+    // 只在 open、locked、confirm_move 这三个阶段开：moving、stopping 不开
+    s = new Sim("user", true);
+    s.Do(0, "start"); s.Do(1, "hello");
+    Eq("-", Summary(s.Do(2, "state moving")), "moving 不开");
+    Eq("-", Summary(s.Do(3, "state stopping")), "stopping 不开");
+    Eq("Send:open", Summary(s.Do(4, "state open")), "open 开（还没开过）");
+    // confirm_move 时 url 还没有：等有了再开，只开一次
+    s = new Sim("user", true);
+    s.Do(0, "start"); s.Do(1, "hello");
+    Eq("-", Summary(s.Do(2, "state confirm_move nourl")), "没有 url 先不开");
+    Eq("Send:open", Summary(s.Do(3, "state confirm_move")), "url 有了就开");
+    Eq("-", Summary(s.Do(4, "state open")), "进 open 不再开");
+    // 不自动打开的启动照旧不开（照 TrayArgs 解析出来的，交给 TrayCore 的那一份）：--autostart、--after-upgrade、--after-cancel
+    // （后两个 launchedBy 都是 install）。--after-install 照手动启动，开
+    string[][] noOpen = { new string[] { "--autostart" }, new string[] { "--after-upgrade" }, new string[] { "--after-cancel" } };
+    foreach (string[] flags in noOpen) {
+      TrayInfo ti = TrayArgs.Parse(flags).ToTrayInfo("0.1.0", SimExe);
+      string what = string.Join(" ", flags);
+      True(!ti.AutoOpen, what + "：AutoOpen 为假");
+      foreach (string ph in new string[] { "confirm_move", "locked", "open" }) {
+        s = new Sim(ti.LaunchedBy, ti.AutoOpen);
+        s.Do(0, "start"); s.Do(1, "hello");
+        Eq("-", Summary(s.Do(2, "state " + ph)), what + "：" + ph + " 不开");
+      }
+      s = new Sim(ti.LaunchedBy, ti.AutoOpen);
+      s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "state confirm_move");
+      Eq("-", Summary(s.Do(3, "state open")), what + "：确认以后进 open 也不开");
+    }
+    Eq("install", TrayArgs.Parse(new string[] { "--after-upgrade" }).LaunchedBy, "--after-upgrade 的 launchedBy");
+    Eq("install", TrayArgs.Parse(new string[] { "--after-cancel" }).LaunchedBy, "--after-cancel 的 launchedBy");
+    TrayInfo inst = TrayArgs.Parse(new string[] { "--after-install" }).ToTrayInfo("0.1.0", SimExe);
+    s = new Sim(inst.LaunchedBy, inst.AutoOpen);
+    s.Do(0, "start"); s.Do(1, "hello");
+    Eq("Send:open", Summary(s.Do(2, "state confirm_move")), "--after-install（launchedBy install，照手动启动）：confirm_move 开");
     // 第一次 fatal 没开成，点重试后起来照样自动开（7.3 第 4 步：装好 git 后重试）
     s = new Sim("user", true);
     s.Do(0, "start"); s.Do(1, "hello"); s.Do(2, "exit 1");
