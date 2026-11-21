@@ -93,7 +93,7 @@ OpenDots\
 
 - **Node 目录必须保持官方布局：** 找 npm 是按 `process.execPath` 旁边的 `node_modules\npm\bin\npm-cli.js`（S/effects/runtimes.ts:108-112）；找不到时退回 `npm.cmd`，而进程管理器在 Windows 上拒绝直接起 .cmd（S/process/resolve.ts:42、66）。所以 node 目录整个原样放，构建脚本不删里面的文件。
 - **`channel`：** `installer`、`zip`、`tar`、`dev` 四种。网页按它显示安装方式，自启按它决定默认值（第 6.4 节）。
-- **体积：** Node 解压后 112.9MB（2398 个文件）。四个 .mjs 实测共 10.5MB（`server.mjs` 9.1MB、`info-worker.mjs` 1.2MB、`claude-runner.mjs` 117KB、`opendots-mcp.mjs` 15KB），`.map` 另 18.5MB，带 `.map` 时 `app/` 约 29MB。网页实测 1.13MB（5 个文件）。安装包用 LZMA 压，预计 45～55MB（未实测）。
+- **体积：** Node 解压后 112.9MB（2398 个条目，其中文件 1938 个，G1 实测）。四个 .mjs 实测共 10.5MB（`server.mjs` 9.1MB、`info-worker.mjs` 1.2MB、`claude-runner.mjs` 117KB、`opendots-mcp.mjs` 15KB），`.map` 另 18.5MB，带 `.map` 时 `app/` 约 29MB。网页实测 1.13MB（5 个文件）。安装包用 LZMA 压，预计 45～55MB（未实测）。
 
 ### 2.2 压缩包版
 
@@ -755,6 +755,8 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
    - **假 Codex：** testkit 的 `fake-codex`（`packages/testkit/src/fake-codex.ts`）接不进来：它是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；打包后的服务只能经 `settings.codex.binary` 换 Codex。按 (b) 写：testkit 新写一个独立的假 `codex app-server`，stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放；`--version`、`login status` 照检测要的回；收到 `turn/start` 时改工作区里的文件、调 `submit_report`。`settings.codex.binary` 指到它的启动脚本。归 G 块，估计半天到一天。
    - 断言：任务单、工作区（worktree，`ready`）、Agent 记录；检查点提交进了工作区的分支；Dot 收到交回的汇报；假模型只收到 `POST /v1/responses`。
    - 退路（第 18 题的 (a)）：只跑到"派 Agent"，断言任务单、工作区、Agent 记录、假 codex 被以 `app-server` 起过。0 核对就是这样跑的：5 个模型请求，Agent 派出后因为假 codex 退出而 `failed`；在 `unshare -rn` 的断网命名空间里重跑结果一样，整个过程不用外网。
+     - G1 实现时补的两点：假 codex 除了 `--version`，还要对 `login status` 回退出码 0 和"Logged in using an API key"，不然检测结果是 `needs_auth`。设好 `settings.codex.binary` 以后，要先等 `rt:codex` 重新检测成 `ready` 再给 Dot 发消息，不然还是 `not_installed`。这两种状态都会被 core 的 `unusableReason` 挡住，派不出 Agent。0 核对那次派得出去，是碰巧赶在检测完之前。
+     - 工作区有两个：项目根目录本身（`project_root`），和 Dot 要的 worktree。Dot 调 `workspace_request` 时没带 `workOrderId`，所以任务单和工作区的关联落在 Agent 上：Agent 同时挂着 `workspaceId` 和 `workOrderId`。
 8. `pause`、`resume`、`shutdown`，退出码 0；再起一次，关掉 stdin，正常退出；`kill -9` 后再起，能对账。
 9. 全程断言：配对码不出现在 stderr、`logs/`、`open.url`、`pairing` 里，也不出现在任何子进程的命令行（`/proc/<pid>/cmdline`）里；Agent 子进程的 `/proc/<pid>/fd` 里没有控制通道的管道（13 第 2 条）；stdout 上每一行都是协议；没有任何东西写到临时 HOME 以外。
 
