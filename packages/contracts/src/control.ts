@@ -91,8 +91,19 @@ function tray<T extends string, P extends z.ZodRawShape>(t: T, shape: P) {
 }
 
 export const TrayMessage = z.discriminatedUnion("t", [
-  /** 第一条。v 不等于 CONTROL_PROTOCOL_VERSION 时服务照样回自己的 hello（托盘据此提示版本不一致），不往下处理。 */
-  tray("hello", { v: z.number().int(), trayVersion: S, exePath: S, launchedBy: TrayLaunchedBy }),
+  /**
+   * 第一条。v 不等于 CONTROL_PROTOCOL_VERSION 时服务照样回自己的 hello（托盘据此提示版本不一致），不往下处理。
+   * firstRun：托盘读到安装程序写的 {app}\first-run.json（第 6.4、7.3 节）时带上，内容照抄文件里的 autostart。
+   * 托盘读完就删掉文件，之后每一代服务的 hello 都带着，直到收到这一代服务的第一条 autostart.status（说明服务处理过了）。
+   * （firstRun 是 D2 块按集成者的决定补的，第 5.3 节的表里没写；只加了可选字段，协议版本不变。）
+   */
+  tray("hello", {
+    v: z.number().int(),
+    trayVersion: S,
+    exePath: S,
+    launchedBy: TrayLaunchedBy,
+    firstRun: z.object({ autostart: z.boolean() }).optional(),
+  }),
   /**
    * 你点了"打开 OpenDots"（或者手动启动后托盘自动"打开"一次）：服务回 open.url。
    * notifyId 是点的那条气泡（notify 的 id），服务据此在地址里带上对应页面的路径（第 5.8 节）；直接点菜单时不带。
@@ -115,6 +126,12 @@ export const TrayMessage = z.discriminatedUnion("t", [
   tray("autostart.facts", { id: S, runValue: S.nullable(), approved: S.nullable(), selfCommand: S, targetExists: z.boolean() }),
   /** 回 autostart.apply：做成了没有，没做成时 error 是原因。id 照抄 autostart.apply 的。 */
   tray("autostart.done", { id: S, ok: z.boolean(), error: S.nullable() }),
+  /**
+   * 你在托盘菜单里勾上或取消了"登录时启动"（第 5.5、6.3 节）。on 是你想要的结果，不是"切换"：服务按当前状态选动作
+   * （off 时 enable、disabled_by_you 时 reenable、other_copy 时 repoint，on 为 false 时 disable），所以重复发也安全。
+   * （autostart.set 是 D2 块按集成者的决定补的，第 5.3 节的表里没写；服务这边的处理归 E 块。）
+   */
+  tray("autostart.set", { on: z.boolean() }),
 ]);
 export type TrayMessage = z.infer<typeof TrayMessage>;
 export type TrayMessageType = TrayMessage["t"];
@@ -165,6 +182,12 @@ export const ServiceMessage = z.discriminatedUnion("t", [
   svc("autostart.query", { id: S }),
   /** 请托盘做一种注册表动作（第 6.2 节），托盘回 autostart.done。id 同上。 */
   svc("autostart.apply", { id: S, action: AutostartAction }),
+  /**
+   * 服务每次算出自启的状态（autostartStatus(facts)，第 6.2 节）后推给托盘，托盘只用它显示菜单上"登录时启动"的勾。
+   * 托盘收到这一代服务的第一条后，hello 不再带 firstRun。
+   * （autostart.status 是 D2 块按集成者的决定补的，第 5.3 节的表里没写。）
+   */
+  svc("autostart.status", { status: AutostartStatus }),
   /** 回 pause、resume：命令接受了没有，拒绝时（锁定时回 423 那种）message 是原因。 */
   svc("ack", { of: z.enum(["pause", "resume"]), ok: z.boolean(), message: S.nullable() }),
   /** 已知的启动失败，发完就退出（退出码 1，bad_env 是 2）。message 是给你看的原因，不带配对码、密钥。 */

@@ -71,6 +71,15 @@ function quote(s: string): string {
   return `"${s.replace(/"/g, '\\"')}"`;
 }
 
+/**
+ * PowerShell 的双引号字符串（m6-spec 10.2 安装版的 `& "<安装目录>\node\node.exe" "<安装目录>\app\opendots-mcp.mjs"`）：
+ * 里面的 $ 会被当成变量、反引号是转义符，弯双引号“”„也会结束字符串（Windows 的文件名里能有这几个，没有直的双引号）：
+ * 前面各加一个反引号。空格、中文、单引号（直的、弯的）在双引号里都照原样，不用管。
+ */
+function psQuote(s: string): string {
+  return `"${s.replace(/[`$"“”„]/g, "`$&")}"`;
+}
+
 /** 一条能复制的命令；shell 是 Windows 上分 PowerShell、cmd 时的标注（别的平台为 null）。 */
 export interface ShellCommand {
   shell: "powershell" | "cmd" | null;
@@ -84,14 +93,18 @@ function isWindows(shim: ShimPaths): boolean {
 /**
  * 小程序领取令牌的命令（第 5.9 节），url 是现在打开网页用的地址。服务端给了路径时用附带的 Node 跑 opendots-mcp.mjs
  * （开发时是源码 mcp-shim.ts），复制就能运行；Windows 上 PowerShell 开头要加 &，cmd 不能加，分两条给。
+ * 安装版的路径是 <安装目录>\node\node.exe 和 <安装目录>\app\opendots-mcp.mjs（m6-spec 2.1、10.2），不带版本号，升级后不用改。
+ * PowerShell 那条按 PowerShell 的规矩加引号（psQuote）；cmd 的双引号里只有 % 会展开（%名字% 正好是个环境变量时），没法转义，照原样。
  */
 export function pairCommands(code: string, url: string, shim: ShimPaths): ShellCommand[] {
   const args = `pair ${displayCode(code)} --url ${url}`;
-  const node = quote(shim?.nodePath ?? "<node>");
-  const script = quote(shim?.scriptPath ?? "<opendots-mcp.mjs>");
+  const nodePath = shim?.nodePath ?? "<node>";
+  const scriptPath = shim?.scriptPath ?? "<opendots-mcp.mjs>";
+  const node = quote(nodePath);
+  const script = quote(scriptPath);
   if (isWindows(shim)) {
     return [
-      { shell: "powershell", text: `& ${node} ${script} ${args}` },
+      { shell: "powershell", text: `& ${psQuote(nodePath)} ${psQuote(scriptPath)} ${args}` },
       { shell: "cmd", text: `${node} ${script} ${args}` },
     ];
   }

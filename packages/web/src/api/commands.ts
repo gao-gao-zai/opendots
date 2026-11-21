@@ -110,6 +110,11 @@ export const commands = {
   schedulePause: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/pause`),
   scheduleResume: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/resume`),
   scheduleDelete: (scheduleId: string) => post(`/schedules/${e(scheduleId)}/delete`),
+  // ---- 里程碑 6（m6-spec 4.7）：全局暂停、继续。via 由服务端固定成 web（托盘经控制通道提交），这里不传 ----
+  /** 暂停所有工作：结果里有暂停的标记（paused）。 */
+  platformPause: () => post("/platform/pause"),
+  /** 继续：没暂停时回 409 invalid_state。 */
+  platformResume: () => post("/platform/resume"),
 };
 
 export interface UseCommandOptions<V> {

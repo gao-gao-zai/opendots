@@ -5,11 +5,13 @@
 // - pairing（"配对新的浏览器"）：开配对窗口，回 pairing {url}（不带码的 /pair）。
 // - pair.answer：托盘核对的结果交给 control/pairing.ts。
 // - autostart.facts、autostart.done：对上 control/autostart-link.ts 在等的问题。
+// - autostart.set（托盘菜单的"登录时启动"）、托盘的 hello（firstRun、launchedBy）、每次的 state：交给 control/autostart-flow.ts（E 块，第 6.3～6.5 节）。
 // 配对、通知、自启转发要跟着控制通道活一辈子（不跟着同进程重启重建），所以在这里建好，交给 main.ts（TrayServices）。
 import { randomUUID } from "node:crypto";
 import type { CommandOutcome, Gate } from "@opendots/contracts";
 import type { StateView } from "@opendots/core";
 import { StreamCounter } from "../http/sse.ts";
+import { AutostartFlow, type AutostartFlowOptions, type AutostartRepointedCommand } from "./autostart-flow.ts";
 import { AutostartLink, type AutostartLinkOptions } from "./autostart-link.ts";
 import type { ControlChannel, ControlLog } from "./channel.ts";
 import type { TrayLink } from "./link.ts";
@@ -20,7 +22,10 @@ import { TrayPairing, type TrayPairingOptions } from "./pairing.ts";
 export interface HandlerService {
   gate(): Gate;
   readonly http: { port: number } | null;
-  submit(cmd: { commandId: string; actor: "user"; issuedAt: string; body: { type: "platform.pause" | "platform.resume"; payload: { via: "tray" } } }): Promise<CommandOutcome>;
+  /** 托盘的暂停、继续（actor user、via tray），和自启改了指向的通知（actor runtime，E 块）。 */
+  submit(
+    cmd: { commandId: string; actor: "user"; issuedAt: string; body: { type: "platform.pause" | "platform.resume"; payload: { via: "tray" } } } | AutostartRepointedCommand,
+  ): Promise<CommandOutcome>;
   readonly clock: { now(): string };
   /** 有效的网页会话（没有时"打开"回配对页）。 */
   readonly webSessions: { activeCount(now: string): number };
@@ -41,15 +46,21 @@ export interface TrayServiceOptions {
   pairing?: Pick<TrayPairingOptions, "timers" | "newCode" | "randomBytes" | "windowMs" | "ttlMs">;
   notify?: Pick<TrayNotifierOptions, "timers" | "intervalMs" | "lockedGraceMs" | "newId">;
   autostart?: Pick<AutostartLinkOptions, "timers" | "timeoutMs" | "newId">;
+  autostartFlow?: Pick<AutostartFlowOptions, "timers" | "newId">;
 }
 
 /** 跟着控制通道的那几样（main.ts 拿去装进 control/link.ts、每轮挂通知、每次 state 报阶段）。 */
 export interface TrayServices {
   readonly link: TrayLink;
   readonly notifier: TrayNotifier;
+  /** 登录时自启（E 块）：main.ts 退出前 await autostart.beforeExit()，等 firstRun 做完（最多 3 秒，第 6.4 节）。 */
+  readonly autostart: AutostartFlow;
   /** 挂上一轮服务（通知订阅总线），返回摘掉的函数。 */
   attach(round: NotifyRound): () => void;
-  /** 每发一次 state 调一次：进入 locked 后过了宽限发一条"已锁定"的气泡（第 5.8 节、场景 163）。 */
+  /**
+   * 每发一次 state 调一次：进入 locked 后过了宽限发一条"已锁定"的气泡（第 5.8 节、场景 163）；
+   * HTTP 起来了、进入 open 时做启动时的自启检查（第 6.5 节，E 块）。
+   */
   noteState(state: { phase: string }): void;
   /**
    * GET /system 的 tray（m6-spec 10.1）：connected 是控制通道还通着、协议版本对得上（托盘还没发 hello 也算连着：hello 只用来核对版本）；
@@ -119,7 +130,7 @@ function activeSessions(app: HandlerService, log: HandlerHost["log"]): number {
   }
 }
 
-/** 挂上 open、pairing、pair.answer、pause、resume、autostart.facts、autostart.done，建好配对、通知、自启转发。 */
+/** 挂上 open、pairing、pair.answer、pause、resume、autostart.facts、autostart.done、autostart.set，建好配对、通知、自启转发。 */
 export function registerServiceHandlers(channel: ControlChannel, host: HandlerHost, opts: TrayServiceOptions = {}): TrayServices {
   const log = host.log;
   let ended = false;
@@ -145,11 +156,22 @@ export function registerServiceHandlers(channel: ControlChannel, host: HandlerHo
     onRateLimited: () => notifier.pairingRateLimited(),
   });
   const autostart = new AutostartLink({ ...opts.autostart, send: (m) => channel.send(m), connected, log });
+  const autostartFlow = new AutostartFlow({
+    ...opts.autostartFlow,
+    link: autostart,
+    connected,
+    notice: (title, body, href) => notifier.notice(title, body, href),
+    app: () => host.app(),
+    log,
+  });
   channel.onEnd(() => {
     ended = true;
     autostart.closeAll();
+    autostartFlow.onEnd();
     notifier.stop();
   });
+  // 托盘的 hello：带 firstRun 的就在这里（早期控制通道上，自检、开库之前）开始照安装时的选择设置（第 6.4 节，v0.6）
+  channel.onHello((h) => autostartFlow.onHello(h));
 
   channel.on("open", (m) => {
     const app = host.app();
@@ -181,14 +203,17 @@ export function registerServiceHandlers(channel: ControlChannel, host: HandlerHo
   channel.on("resume", () => pauseOrResume("resume", host, channel));
   channel.on("autostart.facts", (m) => autostart.onFacts(m));
   channel.on("autostart.done", (m) => autostart.onDone(m));
+  channel.on("autostart.set", (m) => autostartFlow.set(m.on));
 
   const link: TrayLink = { pairing, autostart, streams, connected };
   return {
     link,
     notifier,
+    autostart: autostartFlow,
     attach: (round) => notifier.attach(round),
     trayInfo: () => ({ connected: connected(), trayVersion: channel.trayHello()?.trayVersion ?? null }),
     noteState: (state) => {
+      autostartFlow.notePhase(state.phase);
       notifier.notePhase(state.phase, () => {
         try {
           return host.app()?.store.settings().notify.vault ?? true;

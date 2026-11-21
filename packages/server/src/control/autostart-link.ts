@@ -3,9 +3,10 @@
 // 服务发 autostart.query {id}，托盘回 autostart.facts {id, runValue, approved, selfCommand, targetExists}；
 // 服务发 autostart.apply {id, action}，托盘回 autostart.done {id, ok, error}。id 用来对上回答。
 // 2 秒没回、没有托盘连着（控制通道断了、协议版本不一致、终端里跑），调用方一律当成 unsupported。
-// 这里只管转发和超时；事实 → 状态（autostartStatus）、能不能做这个动作、first-run.json 是 E 块的（server/src/runtime/autostart.ts）。
+// 这里只管转发、超时、推状态、排队；事实 → 状态（autostartStatus）、能不能做这个动作在 server/src/runtime/autostart.ts（E 块），
+// 托盘菜单、first-run.json、启动时的检查在 control/autostart-flow.ts（E 块）。
 import { randomUUID } from "node:crypto";
-import type { AutostartAction, ServiceMessage, TrayMessageOf } from "@opendots/contracts";
+import type { AutostartAction, AutostartStatus, ServiceMessage, TrayMessageOf } from "@opendots/contracts";
 import type { ControlLog } from "./channel.ts";
 
 /** 等托盘回答最多等多久（毫秒）。 */
@@ -56,6 +57,7 @@ export class AutostartLink {
   private readonly timers: AutostartTimers;
   private readonly timeoutMs: number;
   private readonly waiting = new Map<string, Waiting>();
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(o: AutostartLinkOptions) {
     this.o = o;
@@ -92,6 +94,27 @@ export class AutostartLink {
       this.timers.clearTimeout(w.timer);
       w.resolve({ ok: false, why: "no_tray" });
     }
+  }
+
+  /**
+   * 推 autostart.status（第 6.3 节，E 块）：服务每次算出状态后推给托盘，托盘只用它显示菜单上的勾；托盘收到这一代的第一条以后，
+   * hello 不再带 firstRun。没有托盘连着时不发。
+   */
+  pushStatus(status: AutostartStatus): void {
+    if (this.o.connected()) this.o.send({ t: "autostart.status", status });
+  }
+
+  /**
+   * 一次只做一件自启的事（E 块）：网页的 GET、POST，托盘菜单的 autostart.set，first-run.json，启动时的检查排队一个一个来，
+   * 不会两边同时问、同时改，各自看到的状态和做的动作对得上。每一步最多等 2 秒，排队不会卡死。fn 出错不影响后面的。
+   */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private ask(kind: Waiting["kind"], msg: (id: string) => ServiceMessage): Promise<AutostartReply<AutostartFacts> | AutostartReply<AutostartDone>> {

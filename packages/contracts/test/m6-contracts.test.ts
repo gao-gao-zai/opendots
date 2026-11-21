@@ -58,9 +58,9 @@ describe("控制通道：取值（m6-spec 4.5、4.8、6.2）", () => {
 
   it("两个方向都有第 5.3 节表里的类型", () => {
     const tray = TrayMessage.options.map((o) => o.shape.t.value);
-    for (const t of ["hello", "open", "pairing", "pair.answer", "pause", "resume", "shutdown", "autostart.facts", "autostart.done"]) expect(tray).toContain(t);
+    for (const t of ["hello", "open", "pairing", "pair.answer", "pause", "resume", "shutdown", "autostart.facts", "autostart.done", "autostart.set"]) expect(tray).toContain(t);
     const svc = ServiceMessage.options.map((o) => o.shape.t.value);
-    for (const t of ["hello", "state", "open.url", "pairing", "pair.confirm", "notify", "autostart.query", "autostart.apply", "ack", "fatal", "bye"]) expect(svc).toContain(t);
+    for (const t of ["hello", "state", "open.url", "pairing", "pair.confirm", "notify", "autostart.query", "autostart.apply", "autostart.status", "ack", "fatal", "bye"]) expect(svc).toContain(t);
   });
 });
 
@@ -112,6 +112,29 @@ describe("控制通道：解一行（m6-spec 5.3）", () => {
     for (const code of ControlFatalCode.options) expect(decodeServiceLine(JSON.stringify({ t: "fatal", code, message: "x" })), code).toMatchObject({ kind: "message" });
     expect(decodeServiceLine('{"t":"pair.confirm","requestId":"pr_1","code":"482913"}')).toMatchObject({ kind: "message" });
     expect(decodeServiceLine('{"t":"pair.confirm","requestId":"pr_1","code":"48291"}')).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+  });
+
+  it("D2 按集成者的决定补的三处：hello 的 firstRun、autostart.set、autostart.status", () => {
+    // hello 的 firstRun 是可选的：不带照旧，带了要是 {autostart: boolean}
+    const withFirstRun = { ...trayHello, firstRun: { autostart: true } };
+    expect(decodeTrayLine(JSON.stringify(withFirstRun))).toEqual({ kind: "message", message: withFirstRun });
+    expect(decodeTrayLine(JSON.stringify({ ...trayHello, firstRun: { autostart: false } }))).toMatchObject({ kind: "message", message: { firstRun: { autostart: false } } });
+    expect(decodeTrayLine(JSON.stringify(trayHello))).toEqual({ kind: "message", message: trayHello });
+    for (const bad of [{ autostart: "yes" }, {}, null, true]) {
+      expect(decodeTrayLine(JSON.stringify({ ...trayHello, firstRun: bad })), JSON.stringify(bad)).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+    }
+    // autostart.set：on 是想要的结果
+    for (const on of [true, false]) expect(decodeTrayLine(JSON.stringify({ t: "autostart.set", on }))).toEqual({ kind: "message", message: { t: "autostart.set", on } });
+    expect(decodeTrayLine('{"t":"autostart.set"}')).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+    expect(decodeTrayLine('{"t":"autostart.set","on":"toggle"}')).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+    // autostart.status：六种状态都认，别的是坏行；两个方向不混
+    for (const status of AutostartStatus.options) {
+      expect(decodeServiceLine(JSON.stringify({ t: "autostart.status", status })), status).toEqual({ kind: "message", message: { t: "autostart.status", status } });
+    }
+    expect(decodeServiceLine('{"t":"autostart.status","status":"maybe"}')).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+    expect(decodeServiceLine('{"t":"autostart.status"}')).toMatchObject({ kind: "invalid", reason: "bad_fields" });
+    expect(decodeTrayLine('{"t":"autostart.status","status":"on"}')).toEqual({ kind: "unknown", t: "autostart.status" });
+    expect(decodeServiceLine('{"t":"autostart.set","on":true}')).toEqual({ kind: "unknown", t: "autostart.set" });
   });
 
   it("编出来是一行：字符串里的换行转义掉，解回来一样", () => {

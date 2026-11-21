@@ -2,6 +2,7 @@
 // 设置 → 常规：外观（主题，只存在这个浏览器里）、并发、失控保护、看门狗、工作区、默认编排指引（GET/PATCH /settings），
 // 最下面是系统信息和自检（GET /system）。用量（压缩触发点）在"记忆和压缩"里，Codex 的几项在"外部智能体"的 Codex 卡片里。
 // 里程碑 2 加总 Dot 的默认编排指引（m2-spec 3.4）。只保存这一页管的顶层段（GENERAL_KEYS）。
+// 里程碑 6（m6-spec 10.2）：表单下面、系统信息上面加"全局暂停"和"启动和托盘"两节（StartupSettings.tsx），马上生效，不进"保存"。
 import { Segmented } from "../../components/Controls.tsx";
 import { FieldRow, FormRows, TextAreaRow } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
@@ -11,6 +12,7 @@ import { useThemeChoice } from "../../lib/theme.ts";
 import type { ThemeChoice } from "../../lib/theme.ts";
 import { GENERAL_KEYS, SETTING_GROUPS, settingsProblems } from "./settingsForm.ts";
 import { GroupSections, SaveBar, useSettingsSection } from "./SettingFields.tsx";
+import { PlatformPauseSection, StartupSection } from "./StartupSettings.tsx";
 import { SystemInfoSection } from "./SystemInfoSection.tsx";
 
 /** 外观：主题三选一，选了马上生效（存在这个浏览器的 localStorage，不进服务端的设置，也不算“改动”）。 */
@@ -74,6 +76,8 @@ export function GeneralSettings() {
         </Section>
         <SaveBar section={section} problems={problems} groups={SETTING_GROUPS} />
       </form>
+      <PlatformPauseSection />
+      <StartupSection />
       <SystemInfoSection />
     </>
   );

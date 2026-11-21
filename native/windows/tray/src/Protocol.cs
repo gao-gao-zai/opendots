@@ -33,6 +33,8 @@ public sealed class ServiceMsg {
   public string Body;
   // autostart.apply
   public string Action;
+  // autostart.status（D2）
+  public string Status;
   // ack
   public string Of;
   public bool Ok;
@@ -70,11 +72,13 @@ public static class Protocol {
 
   internal static readonly HashSet<string> ServiceTypes = new HashSet<string>(StringComparer.Ordinal) {
     "hello", "state", "open.url", "pairing", "pair.confirm", "pair.cancel", "notify",
-    "autostart.query", "autostart.apply", "ack", "fatal", "bye",
+    "autostart.query", "autostart.apply", "autostart.status", "ack", "fatal", "bye",
   };
 
   public static readonly string[] Phases = { "starting", "confirm_move", "locked", "open", "moving", "stopping" };
   internal static readonly string[] AutostartActions = { "enable", "disable", "reenable", "repoint" };
+  /// <summary>autostart.status 的六种（第 6.2 节的表），和 contracts 的 AutostartStatus 一致。</summary>
+  public static readonly string[] AutostartStatuses = { "on", "off", "disabled_by_you", "other_copy", "moved", "unsupported" };
   internal static readonly string[] AckOf = { "pause", "resume" };
   internal static readonly string[] CancelReasons = { "duplicate", "expired" };
   static readonly Regex SixDigits = new Regex("^[0-9]{6}$", RegexOptions.CultureInvariant);
@@ -187,6 +191,10 @@ public static class Protocol {
         m.Id = Str(o, "id", false, ref err);
         m.Action = Enum(o, "action", AutostartActions, ref err);
         break;
+      case "autostart.status":
+        // 照契约严格查：不认识的状态是坏行（忽略，菜单照上一条显示）
+        m.Status = Enum(o, "status", AutostartStatuses, ref err);
+        break;
       case "ack":
         m.Of = Enum(o, "of", AckOf, ref err);
         m.Ok = Bool(o, "ok", ref err);
@@ -243,8 +251,15 @@ public static class Protocol {
   // ---------- 编码（托盘 → 服务） ----------
 
   public static string Hello(string trayVersion, string exePath, string launchedBy) {
-    return Json.Stringify(new Json.Obj().Add("t", "hello").Add("v", Version).Add("trayVersion", trayVersion)
-      .Add("exePath", exePath).Add("launchedBy", launchedBy));
+    return Hello(trayVersion, exePath, launchedBy, null);
+  }
+
+  /// <summary>firstRunAutostart 有值时带上 firstRun {autostart}（安装程序的 first-run.json，第 6.4、7.3 节；D2 按集成者的决定补的可选字段）。</summary>
+  public static string Hello(string trayVersion, string exePath, string launchedBy, bool? firstRunAutostart) {
+    Json.Obj o = new Json.Obj().Add("t", "hello").Add("v", Version).Add("trayVersion", trayVersion)
+      .Add("exePath", exePath).Add("launchedBy", launchedBy);
+    if (firstRunAutostart.HasValue) o.Add("firstRun", new Json.Obj().Add("autostart", firstRunAutostart.Value));
+    return Json.Stringify(o);
   }
 
   public static string Open(string notifyId) {
@@ -266,7 +281,7 @@ public static class Protocol {
     return Json.Stringify(new Json.Obj().Add("t", "shutdown").Add("reason", reason));
   }
 
-  // autostart.facts、autostart.done 是 D2 块的（第 6.2 节），编码先放在这里，D2 接注册表时直接用。
+  // autostart.facts、autostart.done：回 autostart.query、autostart.apply（第 6.2 节）
   public static string AutostartFacts(string id, string runValue, string approved, string selfCommand, bool targetExists) {
     return Json.Stringify(new Json.Obj().Add("t", "autostart.facts").Add("id", id).Add("runValue", runValue)
       .Add("approved", approved).Add("selfCommand", selfCommand).Add("targetExists", targetExists));
@@ -274,6 +289,11 @@ public static class Protocol {
 
   public static string AutostartDone(string id, bool ok, string error) {
     return Json.Stringify(new Json.Obj().Add("t", "autostart.done").Add("id", id).Add("ok", ok).Add("error", error));
+  }
+
+  /// <summary>你在托盘菜单里勾上（on）或取消了"登录时启动"：on 是想要的结果，不是"切换"（D2 按集成者的决定补的）。</summary>
+  public static string AutostartSet(bool on) {
+    return Json.Stringify(new Json.Obj().Add("t", "autostart.set").Add("on", on));
   }
 
   /// <summary>编好的一行是否在上限之内（UTF-8 字节数）。超了的不发（写出端会丢掉并记日志）。</summary>

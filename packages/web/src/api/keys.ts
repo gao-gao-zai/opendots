@@ -129,6 +129,9 @@ export const qk = {
   vault: () => ["vault"] as const,
   /** GET /data-dir（各部分大小服务端缓存一分钟）。 */
   dataDir: () => ["dataDir"] as const,
+  // ---- 里程碑 6（m6-spec 6.3、10.1）：登录时自启。以注册表为准，每次问托盘，没有事件（api/autostart.ts）。 ----
+  /** GET /autostart。 */
+  autostart: () => ["autostart"] as const,
 };
 
 /**

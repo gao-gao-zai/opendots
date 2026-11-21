@@ -123,6 +123,47 @@ describe("ControlChannel：读和分发", () => {
     expect(got).toEqual(["shutdown"]);
   });
 
+  it("关闭的流程装好之前来的 shutdown（E 块：定数据目录之前就开始读）：先记下第一条，on('shutdown') 挂上时马上交给它，只交一次", async () => {
+    const { ch, log } = setup();
+    const input = new PassThrough();
+    ch.start(input);
+    input.write('{"t":"shutdown","reason":"upgrade"}\n{"t":"shutdown","reason":"user"}\n{"t":"pause"}\n');
+    await new Promise((r) => setTimeout(r, 10));
+    // shutdown 不算"没人处理、忽略"；别的类型照旧忽略
+    expect(log.lines.filter((l) => l.level === "warn").map((l) => l.extra)).toEqual([{ t: "pause" }]);
+    expect(log.lines.some((l) => l.msg === "控制通道：收到关闭请求，先记下，等关闭的流程装好再处理")).toBe(true);
+    const got: unknown[] = [];
+    ch.on("shutdown", (m) => {
+      got.push(m);
+    });
+    // 记着的是第一条
+    expect(got).toEqual([{ t: "shutdown", reason: "upgrade" }]);
+    // 交过了就不再交：替换处理函数也不会再收到那一条
+    ch.on("shutdown", (m) => {
+      got.push(m);
+    });
+    expect(got).toHaveLength(1);
+    // 挂上以后来的照常交
+    input.write('{"t":"shutdown","reason":"session_end"}\n');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(got).toEqual([
+      { t: "shutdown", reason: "upgrade" },
+      { t: "shutdown", reason: "session_end" },
+    ]);
+  });
+
+  it("只来一条 shutdown、后挂处理函数：调一次；处理函数抛错也只记日志", () => {
+    const { ch, log } = setup();
+    ch.handleLine('{"t":"shutdown","reason":"user"}');
+    let calls = 0;
+    ch.on("shutdown", () => {
+      calls++;
+      throw new Error("关闭出错");
+    });
+    expect(calls).toBe(1);
+    expect(log.lines.filter((l) => l.level === "error").map((l) => l.extra?.error)).toEqual(["关闭出错"]);
+  });
+
   it("后挂的处理函数替换先挂的（C3 换 open）；没人挂的类型记日志后忽略", () => {
     const { ch, log } = setup();
     const got: string[] = [];

@@ -118,6 +118,12 @@ export function NotificationCard({ notification: n }: { notification: Notificati
             <a href={links.settings("tokens")}>去令牌页复制新的命令</a>
           </div>
         )}
+        {/* 免安装版挪了位置，自启改成指向这一份：去常规页看"登录时启动"（m6-spec 6.5） */}
+        {n.kind === "autostart_repointed" && (
+          <div className="inbox-row-actions">
+            <a href={links.settings("general")}>去设置看登录时启动</a>
+          </div>
+        )}
         {n.kind === "schedule_missed" && (
           <div className="inbox-row-actions">
             <a href={links.schedules(n.dotId ? { dotId: n.dotId } : {})}>去定时任务</a>
