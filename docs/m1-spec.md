@@ -511,7 +511,7 @@ interface AgentCapabilities {
 | `thread/tokenUsage/updated` | `usage.updated`（取 `last`；只有 `totalTokens` 时 `isEstimate: true`） |
 | `turn/completed` | `turn.terminal`。失败原因看 `codexErrorInfo`：`usageLimitExceeded` 为 `usage_limit` |
 | `error` | `willRetry` 为 true 的，记一条 `notice` 条目；否则记一条 `error` 条目。这一轮怎么结束，以 `turn/completed` 为准 |
-| `account/rateLimits/updated` | `account.updated`。每次采样后都会来一条（额度只用了 6% 时也有），只记录。`rateLimitReachedType` 非空时，才产生 `limit.reached`，恢复时间取 `resetsAt × 1000`（D-156） |
+| `account/rateLimits/updated` | `account.updated`。每次采样后都会来一条（额度使用率很低时也有），只记录。`rateLimitReachedType` 非空时，才产生 `limit.reached`，恢复时间取 `resetsAt × 1000`（D-156） |
 
 **服务端请求：每一种都有处理（D-142）。** Codex 0.169.0 stable 的服务端请求共 10 种：
 
