@@ -46,6 +46,8 @@ function realProcesses(): ProcessManager & { kids: Map<string, { child: ChildPro
     kids,
     spawn(spec) {
       const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, stdio: "pipe" });
+      // 和真进程管理器一致：退出由 exited 上报，关闭后的 stdin 写入可能报 EPIPE。
+      child.stdin?.on("error", () => {});
       const processId = `prc_${++n}`;
       const exited = new Promise<{ code: number | null; signal: string | null }>((r) => child.on("exit", (code, signal) => r({ code, signal })));
       kids.set(processId, { child, exited });

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 审查 E2-R5（原来是 review-e2-ro-repro.mjs，用 nobody 用户跑）：数据目录里有只读目录（0555，比如 Go 的模块缓存）时，
-// 不是 root 的用户复制、回滚、删旧目录都会失败。测试是 root 跑的，权限挡不住，所以用钩子确认顺序：
+// 不是 root 的用户复制、回滚、删旧目录都会失败。测试用钩子确认顺序，也覆盖 root 不受权限阻挡的情形：
 // 往一个目录里写东西、从里面删东西的那一刻，这个目录自己能写；复制完才改成源目录的权限。
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { backup as sqliteBackup } from "node:sqlite";
@@ -22,7 +22,9 @@ const locks: InstanceLock[] = [];
 afterEach(() => {
   for (const l of locks.splice(0)) l.release();
   for (const d of dbs.splice(0)) d.close();
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  const failures: string[] = [];
+  for (const r of roots.splice(0)) removeTree(r, failures);
+  expect(failures).toEqual([]);
 });
 
 const writable = (dir: string) => (statSync(dir).mode & 0o200) !== 0;

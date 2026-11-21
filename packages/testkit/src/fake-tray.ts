@@ -32,6 +32,7 @@ import {
   type TrayMessage,
 } from "@opendots/contracts";
 import { createOpenDots, createProcessManager, defaultMasterKeyFile } from "@opendots/server";
+import { parseProcStat } from "../../server/src/process/proctable.ts";
 import { FakeCodex, noRealCodexBrain } from "./fake-codex.ts";
 import { homeIsolationProblems } from "./test-home.ts";
 
@@ -398,19 +399,21 @@ export class TrayRun {
   }
 }
 
-/** 一个进程的直接子进程（Linux 的 /proc/<pid>/task/<tid>/children）；读不到为空。 */
+/** 一个进程的直接子进程（Linux 的 /proc/<pid>/stat）；读不到为空。 */
 export function processChildren(pid: number): number[] {
   const out: number[] = [];
   try {
-    for (const tid of readdirSync(`/proc/${pid}/task`)) {
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
       try {
-        for (const s of readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8").trim().split(/\s+/)) if (s) out.push(Number(s));
+        const stat = parseProcStat(readFileSync(`/proc/${name}/stat`, "utf8"));
+        if (stat?.ppid === pid) out.push(stat.pid);
       } catch {
-        // 线程刚退出
+        // 进程刚退出，或者没有读取权限
       }
     }
   } catch {
-    // 进程不在了，或者不是 Linux
+    // 没有 /proc，或者不是 Linux
   }
   return out;
 }

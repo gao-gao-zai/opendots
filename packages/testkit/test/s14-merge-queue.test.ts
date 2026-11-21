@@ -156,7 +156,7 @@ test("场景 14：检查期间目标分支被别人移动了：旧值对不上�
   extraDirs.push(hookDir);
   const hook = join(hookDir, "hook.sh");
   const wrapper = join(hookDir, "codex");
-  writeFileSync(wrapper, `#!/bin/sh\nif [ -f "${hook}" ]; then mv "${hook}" "${hook}.ran"; sh "${hook}.ran"; fi\nexec /usr/bin/codex "$@"\n`);
+  writeFileSync(wrapper, `#!/bin/sh\nif [ -f "${hook}" ]; then mv "${hook}" "${hook}.ran"; sh "${hook}.ran"; fi\nexec codex "$@"\n`);
   chmodSync(wrapper, 0o755);
   s = await Scenario.create({ app: { codexBinary: wrapper } });
   const sc = s;
