@@ -18,6 +18,10 @@
 #   - 前缀里要有 C:\windows\syswow64\kernel32.dll（空文件就行）。Inno 7 的 64 位安装程序启动时看它判断系统支持 WOW64，
 #     只有 64 位的 wine 前缀里没有，安装程序报 "This program does not support the version of Windows" 退出。真的 x64 Windows 都有。
 #     脚本不替你建。
+#   - 没有 X 时（不给 DISPLAY）前缀的图形驱动要设成 null：wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d null /f，
+#     再 wineserver -w。不然 Inno 建不了它那个隐藏的窗口，一启动就 "Error reading FComponentsList.Offset … Code: 1400.
+#     Invalid window handle."、退出码 1（静默安装也一样）。脚本只检查，不替你设。
+#   - 环境里不能有 TMPDIR：本机的 wine 9.0 有 TMPDIR 就一启动 free(): invalid pointer；脚本自己 unset。
 #   - 前缀里还不能有装好的 OpenDots（%LOCALAPPDATA%\Programs\OpenDots），也不能有脚本要建的那几个目录。
 #   - 托盘起的服务：脚本先放一个指向不存在目录的 %APPDATA%\OpenDots\data-dir.json，服务在起 HTTP 之前就以 fatal 退出；
 #     另设 OPENDOTS_PORT=0，不碰 7787。
@@ -45,6 +49,13 @@ mkdir -p "$OUT"
 REPORT="$OUT/report.txt"
 : >"$REPORT"
 export OPENDOTS_PORT=0
+# 本机的 wine 9.0 环境里有 TMPDIR（什么值都一样）就一启动 free(): invalid pointer、SIGABRT（scripts/package/lib/inno.ts 的 WINE_UNSET_ENV）
+unset TMPDIR
+# 没有 DISPLAY 时前缀的图形驱动要是 null，见开头的说明
+if [ -z "${DISPLAY:-}" ] && ! wine reg query 'HKCU\Software\Wine\Drivers' /v Graphics 2>/dev/null | grep -qi 'REG_SZ *null'; then
+  echo "smoke-wine.sh：没有 DISPLAY，前缀里 HKCU\\Software\\Wine\\Drivers 的 Graphics 也不是 null，见脚本开头的说明" >&2
+  exit 2
+fi
 
 WUSER="$(id -un)"
 U="$WINEPREFIX/drive_c/users/$WUSER"

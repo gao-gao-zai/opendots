@@ -12,8 +12,8 @@
 //   pnpm smoke:package                    先出包（--all --offline --skip-install --no-inno），再冒烟
 //   pnpm smoke:package --dirty            工作区有改动时：出 -dirty 的包
 //   pnpm smoke:package --installer        发版前跑（慢，默认不开）：出包时也出安装程序（不带 --no-inno），把工具链的 wine 前缀
-//                                         拷一份到临时目录，出包的 ISCC 和 smoke-wine.sh 都用这份副本，跑完删掉；
-//                                         smoke-wine.sh 的结果在 release/wine-installer-smoke/<时间>/
+//                                         拷一份到临时目录（图形驱动设成 null，不要 X），出包的 ISCC 和 smoke-wine.sh 都用
+//                                         这份副本，跑完删掉；smoke-wine.sh 的结果在 release/wine-installer-smoke/<时间>/
 //   node packages/testkit/e2e/package-smoke.ts [--tarball <linux 的 tar.gz>] [--win <Windows 的 zip 或组装目录>]
 //                                         对已有的包冒烟；不给时找 release/<版本>/（或 <版本>-dirty/）里的；
 //                                         再带 --installer 时用 zip 旁边的 OpenDots-<版本>-setup-win-x64.exe
@@ -84,9 +84,9 @@ function toolchainWinePrefix(envSh: string): string {
 
 interface WinePrefixCopy {
   dir: string;
-  /** smoke-wine.sh 的环境：从空的开始拼，不继承 DISPLAY（wine 不开窗口）、HOME（换成临时目录）。 */
+  /** smoke-wine.sh 的环境：从空的开始拼，不继承 DISPLAY（wine 不开窗口）、HOME（换成临时目录）、TMPDIR（见 lib/inno.ts 的 WINE_UNSET_ENV）。 */
   env: NodeJS.ProcessEnv;
-  /** 出包时加在 build.ts 环境上的（ISCC 经 env.sh 跑，WINEPREFIX 用 --wineprefix 给）。 */
+  /** 出包时加在 build.ts 环境上的（ISCC 经 env.sh 跑，WINEPREFIX 用 --wineprefix 给；TMPDIR 由 runIsccWine 去掉）。 */
   buildEnv: Record<string, string>;
 }
 
@@ -123,7 +123,7 @@ function copyWinePrefix(work: string): WinePrefixCopy {
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local", "state"),
-    TMPDIR: tmpdir(),
+    // 不给 TMPDIR：本机的 wine 9.0 环境里有 TMPDIR 就一启动 free(): invalid pointer（lib/inno.ts 的 WINE_UNSET_ENV）
     LANG: "C.UTF-8",
     WINEPREFIX: dir,
     WINEARCH: "win64",
@@ -131,6 +131,16 @@ function copyWinePrefix(work: string): WinePrefixCopy {
     ...shared,
   };
   return { dir, env, buildEnv: shared };
+}
+
+/**
+ * 前缀副本的图形驱动设成 null（smoke-wine.sh 开头的说明）：不给 DISPLAY 时 Inno 建不了它那个隐藏的窗口，
+ * 一启动就 "Error reading FComponentsList.Offset … Code: 1400. Invalid window handle." 退出码 1。等 wineserver 退了（注册表写回去）再往下。
+ */
+function setNullGraphics(p: WinePrefixCopy): void {
+  const r = spawnSync("wine", ["reg", "add", "HKCU\\Software\\Wine\\Drivers", "/v", "Graphics", "/d", "null", "/f"], { env: p.env, encoding: "utf8", timeout: 120_000 });
+  spawnSync("wineserver", ["-w"], { env: p.env, stdio: "ignore", timeout: 60_000 });
+  if (r.status !== 0) throw new Error(`前缀副本里设 Graphics=null 失败（退出码 ${r.status ?? r.signal}）：${(r.stderr ?? "").trim().split("\n").slice(-3).join(" / ")}`);
 }
 
 /** 结束这份前缀的 wineserver（和它下面的 wine 进程，都是这里起的），等它退了再删前缀。 */
@@ -170,7 +180,10 @@ async function main(argv: string[]): Promise<number> {
   const work = realpathSync(mkdtempSync(join(tmpdir(), "od-package-smoke-")));
   let prefix: WinePrefixCopy | null = null;
   try {
-    if (args.installer) prefix = copyWinePrefix(work);
+    if (args.installer) {
+      prefix = copyWinePrefix(work);
+      setNullGraphics(prefix);
+    }
     return await smoke(args, work, prefix, t0);
   } finally {
     if (prefix !== null) dropWinePrefix(prefix);

@@ -83,14 +83,20 @@ export interface WineIsccEnv {
   isccExe?: string;
 }
 
+/**
+ * 本机的 wine 9.0（Ubuntu 的包）只要环境里有 TMPDIR（什么值都一样，空的也是）就一启动 free(): invalid pointer、SIGABRT。
+ * 调 build.ts 的人常设 TMPDIR（testkit 的 isolateProcessHome、CI），所以跑 wine 前去掉。
+ */
+export const WINE_UNSET_ENV = ["TMPDIR"] as const;
+
 export async function runIsccWine(o: IsccOptions, env: WineIsccEnv): Promise<RunResult> {
   const extraEnv: Record<string, string> = { WINEDEBUG: "-all" };
   if (env.winePrefix !== undefined) extraEnv.WINEPREFIX = env.winePrefix;
   try {
-    return await runInToolchain(env.envSh, "wine", [env.isccExe ?? "C:\\Inno7\\ISCC.exe", ...isccArgs(o, wineWinPath)], { extraEnv });
+    return await runInToolchain(env.envSh, "wine", [env.isccExe ?? "C:\\Inno7\\ISCC.exe", ...isccArgs(o, wineWinPath)], { extraEnv, unset: WINE_UNSET_ENV });
   } finally {
     // 只结束这个前缀的 wineserver（和它下面的 wine 进程）。
-    await runInToolchain(env.envSh, "wineserver", ["-k"], { extraEnv, allowFail: true });
+    await runInToolchain(env.envSh, "wineserver", ["-k"], { extraEnv, unset: WINE_UNSET_ENV, allowFail: true });
   }
 }
 
