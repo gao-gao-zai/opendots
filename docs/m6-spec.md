@@ -1,6 +1,6 @@
 # OpenDots 里程碑 6 细化设计
 
-v0.8，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题待你确认。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
+v0.9，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐，记为 D-316～D-332）；v0.4 按 0 核对（[m6-checks.md](./spikes/m6-checks.md)）改，新加的第 18 题你已确认按 (a)（D-333）。在 [m1-spec.md](./m1-spec.md) 到 [m5-spec.md](./m5-spec.md) 和已经写完的里程碑 5 代码（main `d919dfb`）之上，只写增量。第 14 节列了要你拍板的问题，每题附推荐；你确认之前，正文按推荐写，改动已有决定的地方标"（已确认，见第 14 节第 k 题）"。
 
 修订记录：
 
@@ -36,6 +36,12 @@ v0.8，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - 9.3：`SOURCE.txt` 写出 Windows 包要的工具链参数，并说明重新构建出来的 commit 会不同。
   - 11.2：第 6 步加上经符号链接跑启动脚本；安装版也做静态检查；检查有跳过的项时可以让它失败。
   - 3.2 第 8 步：在 wine 里跑 ISCC 的三条前提。其中 `ShowDotFiles` 是实跑查出来的真缺陷：原来的安装程序里，`node\` 少了 `.` 开头的 4 个文件。
+- v0.9（2026-11-21）：你定了四件事。
+  - 第 18 题按 (a)，记为 D-333：推荐由 (b) 改成 (a)，因为 G1 的冒烟已经实测，打包后的服务能起 Codex、派出 Agent。
+  - P1 照实写进文档，以后再加固，记为 D-334：5.6，以及 m1-spec 7.4、design 10.1 和 10.4。
+  - `confirm_move` 时托盘也自动打开一次浏览器，记为 D-335：5.6。
+  - 搬数据目录时不复制 npm 缓存，记为 D-336：4.6，以及 m5-spec 10.4。
+  - 另外，11.5 补上整体审查以后要在 Windows 上看的几项。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -299,7 +305,7 @@ OpenDots\
 ### 4.6 日志
 
 - 启动时多记一行：`layout`（安装目录、channel、Node 版本、架构、commit）。
-- 用附带的 npm 装包（dsh、Claude SDK）时，先跑一次 `npm config get registry`（带同样的环境），把结果和是否设了代理记进日志和安装进度里，方便查镜像、代理不生效的问题。npm 缓存改到 `<数据目录>/npm-cache`（`--cache`），不再用 `%LocalAppData%\npm-cache`。
+- 用附带的 npm 装包（dsh、Claude SDK）时，先跑一次 `npm config get registry`（带同样的环境），把结果和是否设了代理记进日志和安装进度里，方便查镜像、代理不生效的问题。npm 缓存改到 `<数据目录>/npm-cache`（`--cache`），不再用 `%LocalAppData%\npm-cache`。搬数据目录时不复制它（v0.9 补，D-336，m5-spec 10.4）。
 - 托盘自己的日志不放数据目录：数据目录由服务解析（指针文件、环境变量），托盘不知道。写 `%LOCALAPPDATA%\OpenDots\tray.log`，只记进程起停、退出码、重启次数，最多 1 MB，滚动一份。
 
 ### 4.7 全局暂停（已确认，见第 14 节第 6 题）
@@ -499,7 +505,8 @@ OpenDots.exe（托盘，GUI，没有控制台）
   - 6 位数字只经控制通道到托盘；浏览器的命令行、剪贴板里只有不带秘密的地址，按住 Shift 复制的也是它。
   - **照实写：** 6 位数字本身不是秘密，它显示在页面上，用来让你分清"是不是我这个浏览器发的申请"。以你身份运行、会模拟点击的程序还是能替你点"是我"（同一个桌面、同一个完整性级别），这一条只防读命令行、读剪贴板这种偷看，防不住这种程序（design 10.2 的局限）。
   - 终端里跑（不带 `--control-stdio`）照旧打印带码的链接（S/http/auth.ts:37-58 的 PairingManager，5 分钟有效，只能用一次，新的出来旧的作废），不变量 12 不变。
-- 手动启动（不是 `--autostart`）时，服务进入 `open` 或 `locked` 后托盘自动"打开"一次。`--autostart` 时不打开浏览器。
+- 手动启动（不是 `--autostart`）时，服务进入 `open`、`locked` 或 `confirm_move`（v0.9 补，D-335：确认搬家只能在网页上答）后托盘自动"打开"一次，只开一次，确认搬家以后进入 `open` 不再开第二次。`--autostart` 时不打开浏览器。
+- **照实写（D-334）：浏览器的 Cookie 不按端口隔离（RFC 6265 第 8.5 节）。** 以你身份运行的程序（包括完全访问的 Agent）可以在 127.0.0.1 的另一个端口起一个服务，再让你的浏览器打开它（`start http://127.0.0.1:<端口>/`）。浏览器会把 127.0.0.1 上 OpenDots 的会话 Cookie 一起带过去：从外部程序打开的导航没有发起方，`SameSite=Strict` 也照带。那个程序就能拿到一个完整的网页会话，能做所有审批，等于自己批准自己。核对式配对的等待凭证也能这样拿到。另外，能写数据目录的程序可以直接往库里塞一条网页会话。所以网页会话只防你浏览的别的网站，不防本机以你身份运行、会起服务或写数据目录的程序。以后的加固方向是再加一个按来源（含端口）隔离的秘密，比如存进 sessionStorage、每个请求用请求头带上；这一版不做。
 
 ### 5.7 退出和启动失败
 
@@ -778,7 +785,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 4. 信息搜集：对 testkit 的假网页（fake-web）跑一次 `fetch_url`，走 `info-worker.mjs`。
 5. Claude：用 testkit 的假 SDK 起一次 runner 探测（`claude-runner.mjs --sdk <假 SDK>`），断言服务进程自己没有接管 console（4.2 的回归）。
 6. `opendots-mcp.mjs`：领一个令牌，调一次只读工具；再经一个指向安装目录的符号链接跑一次，照样能用（入口不做"是不是主模块"的判断，3.2 第 3 步）。不带参数直接跑、经链接跑，用法都只打印一遍、退出码 2（F13 的回归：照现在的源码打包，直接跑会打印两遍）。再经符号链接跑一次启动脚本 `opendots --version`（v0.8 补，2.3）。
-7. 场景 1 的干跑（待确认，见第 14 节第 18 题）：走"交代一件事 → 派 Agent → 检查点提交 → 交回"。
+7. 场景 1 的干跑（已确认按退路 (a)，D-333，见第 14 节第 18 题）：只跑到"派 Agent"，见下面的"退路"。"检查点提交 → 交回"由 11.5 第 9 步用真 Codex 跑。下面 (b) 的写法留着，以后做发版回归时用。原来的目标是走完"交代一件事 → 派 Agent → 检查点提交 → 交回"。
    - **假模型的接法（F7 已核实，不用改服务）：** 冒烟脚本直接 import testkit 的 `FakeResponses`（`packages/testkit/src/fake-responses.ts`，只用 Node 内置模块），起在 127.0.0.1。Dot 的模型用 pi-ai 内置的 `openai/gpt-5`（api 是 `openai-responses`），模型配置的 `baseUrl` 指到 `http://127.0.0.1:<端口>/v1`；服务的环境变量给 `OPENAI_API_KEY=sk-fake-…`：模型和供应商都没填密钥名时，pi-ai 自己读供应商的环境变量（S/runtime/models.ts）。
    - 步骤：经配对拿会话 Cookie；`PATCH /settings {patch: {codex: {binary: <假 codex>}}}`；`POST /projects`（临时 git 仓库）；`POST /dots {model: {provider: "openai", modelId: "gpt-5", baseUrl: <假服务>}, projectIds: [...]}`；`POST /dots/:id/messages`。假服务按请求里 `function_call_output` 的个数依次回 `work_order_open` → `workspace_request` → `agent_spawn` → 一句话。
    - **假 Codex：** testkit 的 `fake-codex`（`packages/testkit/src/fake-codex.ts`）接不进来：它是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；打包后的服务只能经 `settings.codex.binary` 换 Codex。按 (b) 写：testkit 新写一个独立的假 `codex app-server`，stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放；`--version`、`login status` 照检测要的回；收到 `turn/start` 时改工作区里的文件、调 `submit_report`。`settings.codex.binary` 指到它的启动脚本。归 G 块，估计半天到一天。
@@ -837,6 +844,12 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
      - 数据目录搬过时，卸载最后一页写出实际位置。
 9. 场景 1：用真的 Codex 和最便宜的模型跑一遍（m1-spec 第 10 节第 4 步）。**会调模型，照例先问你。**
 10. 第 15.2 节列的几项。
+11. v0.8、v0.9 补，整体审查以后要在 Windows 上看的：
+    - 升级时留着一个没退干净的托盘或 odjob：被结束，不当成挡路（进程扫描脚本的修复，只在 Linux 的 pwsh 里用假的进程表跑过）；`{app}` 下的外来 exe 挡路。
+    - 任务管理器里结束后台 node：托盘写"后台服务意外退出"，不写"启动失败"。
+    - 装好的 `node\` 里有 `.` 开头的文件（比如 `node_modules\npm\.npmrc`）。
+    - 搬过数据目录、服务停在 `confirm_move` 时双击启动：浏览器自动打开。
+    - 在网页上吊销正开着的这个浏览器的会话：页面停下，托盘气泡又能弹（5.8）。
 
 没做到的写进交接文档。
 
@@ -860,7 +873,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 | E 自启 | 第 6 节：`autostartStatus` 和动作选择（含 `first-run.json`）、服务这边的 `hello.firstRun`、`autostart.set`、`autostart.status`（6.3、6.4，v0.5 补）、单测、场景 167 | `server/src/runtime/autostart.ts`、`testkit/test/s167-*` | 中 | 自查 |
 | F 安装程序 | 第 7 节：`opendots.iss`、`PrepareToInstall`（列进程、分两类、给 MCP 桥改名让路）、卸载的 `[Code]`、`first-run.json`、`--after-install`、`--after-upgrade`；托盘启动时清 `node\*.old-*` 的那几行归 D1 | `scripts/package/windows/**` | 中；结束进程、改名、删注册表那一段按高查 | 自查；那一段由整体审查里看进程的那位对照不变量 9 逐行看；Windows 上人工验收 |
 | W 网页 | 第 10.2 节 | `packages/web/**` | 低 | 测试和构建；照 5.1 先让一个独立的 agent 对照你的原话检查一遍文字 |
-| G 冒烟 | 第 11.2 节的 `package-smoke.ts`；假 `codex app-server`（11.2 第 7 步，待确认，见第 14 节第 18 题）；整套 testkit | `packages/testkit/e2e/package-smoke.ts`、testkit 里新加的假 app-server | 低 | 测试 |
+| G 冒烟 | 第 11.2 节的 `package-smoke.ts`；11.2 第 7 步按退路 (a)（D-333，不写假 `codex app-server`）；整套 testkit | `packages/testkit/e2e/package-smoke.ts` | 低 | 测试 |
 | V 验收 | 第 11.5 节，要你的 Windows 机器 | 交接文档 | — | 你 |
 
 - **顺序：** 0 → S → A、B、C1、C2、D1 并行；C3 在 C1 合并后开始，D2 在 D1 合并后开始 → 逐块合并 → E、F、W 并行（E 依赖 C3 的 `/autostart` 转发和 D2 的注册表动作；F 依赖 D1 的 `--quit --wait` 和 D2 读 `first-run.json`）→ G → 整套 testkit → V。
@@ -900,7 +913,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 ## 14. 要你拍板的问题
 
-每题附推荐。第 1～17 题你已按推荐确认（2026-11-20），第 k 题记为 D-(315+k)；第 18 题（v0.4 新加）待你确认，正文先按推荐写。
+每题附推荐。第 1～17 题你已按推荐确认（2026-11-20），第 k 题记为 D-(315+k)；第 18 题（v0.4 新加）你已确认按 (a)（2026-11-21，D-333）。
 
 1. **各平台做到哪一步**：Windows 做完整的（安装程序、压缩包、托盘、自启）。Linux 只出一个附带 Node 的 tar.gz 加启动脚本，没有托盘，自启只在文档里给 systemd 用户单元的写法；它主要用来在这台开发机上对打好的包跑冒烟。macOS 不做：没有 Mac 测，而 SMAppService 要求整个 .app 至少 ad-hoc 签名。另一个做法是 Linux 也做 XDG autostart 的开关，但没有托盘，起来了你也看不到。推荐：如上（第 1.1、2.3 节）。
 2. **托盘用什么做**：C# WinForms，目标 .NET Framework 4.8（Win10/11 自带），零依赖，和 odjob 同一套编译方式（托盘编成 GUI 子系统，odjob 照旧是控制台程序）；判断逻辑放 Node，托盘只画图标、菜单、气泡、看住子进程、写两个注册表值。另外的候选：fyne systray（Go，维护着，但要引入 Go 工具链）、Rust tray-icon、Electron、Tauri（太重）、systray2（没人维护了）。推荐：C#（第 5.1 节）。
@@ -919,7 +932,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 15. **SEA**：只在这台 Linux 上做技术验证（`node --build-sea`、`mainFormat:"module"`、`useVfs`），结论写 `docs/spikes/m6-sea.md`，不进产品。已知的结论：SEA 仍是 Stability 1.1；`spawn(process.execPath, [脚本])` 跑的还是内嵌的主脚本，claude-runner 和 opendots-mcp 只能由主脚本按参数分派；注入后官方签名失效。推荐：如上（D-115 不变）。
 16. **升级、卸载时你终端里的 `opendots-mcp` 怎么办**（v0.2 新加）：你加进 Claude Code、Codex 的 `opendots-mcp` 就是 `{app}\node\node.exe` 跑 `opendots-mcp.mjs`，终端里的 Claude、Codex 开着它就一直在跑，升级时 `node.exe` 被占着。v0.1 会按路径把它强杀，你那边只看到 MCP 断了。推荐：不杀；`node.exe` 被占着就改名成 `node.exe.old-<时间>` 再装新的（Windows 允许给正在跑的 exe 改名），正在跑的桥继续用旧文件，下次开 Claude、Codex 时用新的，托盘启动时清掉旧文件；改名也不行时，安装界面点名请你关掉，给"重试"，不强杀、不装一半。卸载时也不杀，列出来请你关掉，或者跳过、留下这几个文件并写明位置；最后一页给出去掉 `opendots-mcp` 的两条命令。另外的做法：(a) 一律停下来请你关掉终端里的 Claude、Codex（每次升级都要关）；(b) 照 v0.1 强杀；(c) 给桥单独放一份不带版本号的 `node.exe`（附带的 Node 换版本时照样被占）。改名在 Windows 上能不能做，W9 实测；不行就退到 (a)。推荐：改名让路（第 7.2、7.4 节）。
 17. **托盘怎么把配对交给浏览器**（v0.2 新加）：v0.1 让托盘打开带码的配对链接，可链接会出现在浏览器进程的命令行里，同一用户的程序不用特权就读得到。以你身份运行的 Agent（Claude、dsh、完全访问的 Codex）能抢先用掉这个码，拿到一个 30 天的网页会话，而网页会话能做所有审批（D-293），等于 Agent 自己批准自己；按住 Shift 复制时还会进剪贴板历史。v0.1 说"和打印在终端里一样"是错的：终端打印不进命令行。推荐：托盘只打开不带码的 `/pair`，页面显示 6 位数字，托盘弹窗请你核对后点"是我"，配对的结果只经控制通道；只在你点了托盘以后 2 分钟内接受申请，同时来两个就都作废；配对完成后托盘弹一次"刚有一个浏览器完成了配对"，链到网页会话列表（能吊销）。照实写：会模拟点击的程序还是能替你点"是我"，这一条只防偷看。这修订 m1-spec 7.4 第 1 点的"配对链接只显示在终端和托盘里"：托盘模式下不再有链接，终端里照旧打印。另一个做法：照 v0.1 给带码的链接，只加配对完成的提醒，复制时设 `ExcludeClipboardContentFromMonitorProcessing`、`CanIncludeInClipboardHistory=0` 不进剪贴板历史；抢码的空子照样在，不变量 1 要改成"配对链接会出现在浏览器进程的命令行里"。推荐：核对式（第 5.6 节）。
-18. **打包后的场景 1 干跑怎么接假 Codex**（v0.4 新加，待你确认）：第 11.2 节第 7 步原来写"假 Codex 用 testkit 的 fake-codex，`settings.codex.binary` 指过去"，做不到：`fake-codex` 是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；testkit 里也没有说 app-server 协议的独立假程序。假模型已经接得进去（F7：`openai/gpt-5` 加 `baseUrl` 指 FakeResponses 加 `OPENAI_API_KEY`，不用改服务），0 核对跑到了"派 Agent"。三个做法：(a) 只跑到"派 Agent"：断言任务单、工作区、Agent 记录、假 codex 被以 `app-server` 起过；不用新代码，但"检查点提交 → 交回"在打包后的服务上没人测，要等 Windows 上用真 Codex 的第 11.5 节第 9 步。(b) testkit 新写一个独立的假 `codex app-server`：stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放，收到 `turn/start` 时改文件、调 `submit_report`；`settings.codex.binary` 指过去，走完整个场景 1；新工作，估计半天到一天，归 G 块。(c) 真的 codex 加 FakeResponses，在 `unshare -rn` 的断网命名空间里跑（m5-checks 的做法）：不用新写假程序，但要跑真的 codex，照规矩每次先问你，构建机上也得装着 codex。推荐：(b)；时间不够就退到 (a)（第 11.2 节）。
+18. **打包后的场景 1 干跑怎么接假 Codex**（v0.4 新加；你已确认按 (a)，2026-11-21，D-333。推荐由 (b) 改成 (a)，因为 G1 的冒烟已经实测，打包后的服务能起 Codex、派出 Agent，剩下的交给 11.5 第 9 步）：第 11.2 节第 7 步原来写"假 Codex 用 testkit 的 fake-codex，`settings.codex.binary` 指过去"，做不到：`fake-codex` 是进程内的 `AgentDriver`，经 `createOpenDots` 的 `createDrivers` 选项注入，不是可执行文件；testkit 里也没有说 app-server 协议的独立假程序。假模型已经接得进去（F7：`openai/gpt-5` 加 `baseUrl` 指 FakeResponses 加 `OPENAI_API_KEY`，不用改服务），0 核对跑到了"派 Agent"。三个做法：(a) 只跑到"派 Agent"：断言任务单、工作区、Agent 记录、假 codex 被以 `app-server` 起过；不用新代码，但"检查点提交 → 交回"在打包后的服务上没人测，要等 Windows 上用真 Codex 的第 11.5 节第 9 步。(b) testkit 新写一个独立的假 `codex app-server`：stdio 上的 JSON-RPC，照 `packages/adapter-codex/test/fixtures/*.ndjson` 的帧回放，收到 `turn/start` 时改文件、调 `submit_report`；`settings.codex.binary` 指过去，走完整个场景 1；新工作，估计半天到一天，归 G 块。(c) 真的 codex 加 FakeResponses，在 `unshare -rn` 的断网命名空间里跑（m5-checks 的做法）：不用新写假程序，但要跑真的 codex，照规矩每次先问你，构建机上也得装着 codex。推荐：(b)；时间不够就退到 (a)（第 11.2 节）。
 
 ---
 

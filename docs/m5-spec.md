@@ -1399,7 +1399,7 @@ design 10.2、D-78 第 3 点、D-114。口令模式只保护密钥库里的密�
 **复制：**
 
 - 自己写遍历，不用 `fs.cp`：`fs.cp` 默认把相对符号链接改成指向源目录的绝对链接，`verbatimSymlinks` 又不会改指向旧目录的绝对链接。
-- 跳过 `instance.lock`、`instance.json`、`opendots.db` 和它的 `-wal`、`-shm`、`-journal`、`MOVED-TO.json`，以及 `logs/`（第 10.3 节第 8 步另外复制）。实例锁文件和数据库文件**一次都不能用 fs 打开**：POSIX 上，本进程关掉这个文件的任何一个描述符，就会丢掉实例锁和 SQLite 的锁。`lstat`、`readdir` 可以。
+- 跳过 `instance.lock`、`instance.json`、`opendots.db` 和它的 `-wal`、`-shm`、`-journal`、`MOVED-TO.json`，以及 `logs/`（第 10.3 节第 8 步另外复制）。还跳过顶层的 `npm-cache/`（里程碑 6 加的 npm 缓存，D-336）：它能重新下载，可能很大，搬过去以后新位置从空的缓存开始，旧位置原样留着；进度的总字节数不算它，核对时也去掉。实例锁文件和数据库文件**一次都不能用 fs 打开**：POSIX 上，本进程关掉这个文件的任何一个描述符，就会丢掉实例锁和 SQLite 的锁。`lstat`、`readdir` 可以。
 - 数据库用 `node:sqlite` 的 `backup()` 从开着的连接复制，得到一致的快照。复制前先记下源库的 `max(sequence)` 和事件条数。
 - 普通文件：流式复制，同时算源文件的 sha256；保留权限位（POSIX）和修改时间。目录按源目录的权限建。
 - 符号链接：相对的原样建；绝对的、指向旧数据目录里面的，换成新目录里对应的位置；指向外面的原样建。Windows 的目录联接（pnpm 用它）一样处理。没有权限建符号链接时停下报错。
