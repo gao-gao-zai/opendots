@@ -71,12 +71,12 @@ Agent 在 git worktree 里干活。由平台代为提交，在沙箱里跑项目
 | 3 | 记忆、压缩和用户档案 | 真实模型验收通过（DeepSeek） |
 | 4 | 通用 ACP、DeepSeek Harness、Claude 独立进程、统一权限档位、版本检测 | DeepSeek Harness 通过；Claude Agent 没有用真模型跑过 |
 | 5 | Dot 跑在 Codex 或 Claude 上、外部程序令牌和 MCP、花费和预算、定时任务、通知、口令模式、搬数据目录 | 花费、密钥库、搬数据目录通过；跑在 Codex 或 Claude 上的 Dot 没有用真模型跑过 |
-| 6 | 打包（Windows 安装程序和压缩包、Linux tar.gz，都附带 Node）、Windows 托盘、登录时自启、全局暂停 | Linux 包跑过冒烟；Windows 包在 wine 里跑过冒烟，正在一台真的 Windows 11 上验收 |
+| 6 | 打包（Windows 安装程序和压缩包、Linux tar.gz，都附带 Node）、Windows 托盘、登录时自启、全局暂停 | Linux 包和 Windows 包分别在 Linux 和 wine 里跑过冒烟。Windows 11 真机验收发现的问题已修好，修复后等待真机复验 |
 
 已知的缺口：
 
 - **Claude：** Claude Agent 和跑在 Claude 上的 Dot 都还没有用真模型验过。
-- **Windows：** 在真的 Windows 11 上，目前验过安装、托盘和退出，发现的问题都已修好。升级、卸载、登录时自启，以及在 Windows 上跑 Agent，都还没有在真机上验过。
+- **Windows：** 在真的 Windows 11 上，目前验过安装、托盘和退出。发现的问题已修好，修复后还没在这台机器上重新验过。升级、卸载、登录时自启，以及在 Windows 上跑 Agent，也等待真机验证。
 - **模型接口：** 真实模型的验收到现在只用过 DeepSeek 的模型。其他供应商来自 pi-ai 的模型目录，没有和 OpenDots 一起试过。
 - **macOS：** 没有安装包，macOS 的代码路径从没在 Mac 上跑过。
 - 界面只有中文，安装包没有代码签名。
@@ -85,8 +85,8 @@ Agent 在 git worktree 里干活。由平台代为提交，在沙箱里跑项目
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows 10/11，x64 | `OpenDots-0.1.0-setup-win-x64.exe`（安装程序）或 `OpenDots-0.1.0-win-x64.zip` | 有托盘、登录时自启。只在 Windows 11 上测过 |
-| Linux，x64 | `opendots-0.1.0-linux-x64.tar.gz` | 没有托盘，没有登录时自启，在终端里跑 |
+| Windows 11，x64 | `OpenDots-0.1.0-setup-win-x64.exe`（安装程序）或 `OpenDots-0.1.0-win-x64.zip` | 有托盘、登录时自启。Windows 10 没测过，安装程序要求 Windows 10 以上 |
+| Linux，x64 | `opendots-0.1.0-linux-x64.tar.gz` | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
 | macOS | 无 | 不支持 |
 
 每个包都附带官方的 Node.js 26.13.1，跑起来不用你自己装 Node。发布时还附带对应源码 `opendots-0.1.0-source.tar.gz` 和 `SHA256SUMS.txt`。
@@ -96,7 +96,7 @@ Agent 在 git worktree 里干活。由平台代为提交，在沙箱里跑项目
 - **git** 2.38 以上。
 - **Codex CLI**，装好并登录。OpenDots 测过的是 Codex 0.169.0，其他版本会给出提示。Codex Agent 和跑在 Codex 上的 Dot 都用它，项目检查也在它的沙箱里跑。
 - **模型的 API 密钥**，给直接调模型接口的 Dot 用。密钥存在 OpenDots 的密钥库里。
-- **Claude（可选）。** OpenDots 不附带 Claude Code，也不附带 Claude Agent SDK。你第一次启用 Claude 时，设置页会提示要装 SDK；你确认后，OpenDots 用附带的 npm 从 npm 下载到你的数据目录（版本锁定为测过的 0.3.326）。也可以改用你自己装的 `claude`（2.1.261 以上）。认证以 Anthropic API 密钥为主；订阅登录是可选项，由你自己在自己的终端里登录。
+- **Claude（可选）。** 使用 Claude 始终需要安装 Claude Agent SDK。第一次启用时，设置页会提示安装；你确认后，OpenDots 用附带的 npm 下载到你的数据目录（版本锁定为测过的 0.3.326）。条目默认用 SDK 自带的 `claude` 程序。如果你已经装了 `claude` 2.1.261 以上，可以在条目里填它的可执行文件路径，配合 SDK 使用。认证以 Anthropic API 密钥为主；订阅登录是可选项，由你自己在自己的终端里登录。
 - **DeepSeek Harness（可选）。** 内置一个条目，默认停用。启用时 OpenDots 从 npm 装到数据目录，也可以用你 `PATH` 里已有的 `dsh`。要一个 DeepSeek 的 API 密钥。
 
 ### Windows
@@ -108,7 +108,7 @@ Agent 在 git worktree 里干活。由平台代为提交，在沙箱里跑项目
 
 压缩包版不用安装：解压到任意位置，双击 `OpenDots.exe`。压缩包版默认不开登录时自启，可以在托盘菜单或网页设置里打开。压缩包版和安装版共用一个数据目录，同一时刻只能跑一份。
 
-如果你的 Codex 是用 npm 装的，`PATH` 里找到的是 `codex.cmd`，OpenDots 不能直接起它，Codex 的检测会失败并提示要指向 `.exe`。在设置页把 Codex 的路径填成 `codex.exe`。
+如果你的 Codex 是用 npm 装的，`PATH` 里找到的是 `codex.cmd`，OpenDots 不能直接起它，Codex 的检测会失败并提示要指向 `.exe`。在设置页填 **npm 包的 `node_modules` 目录树内原生 `codex.exe` 的完整路径**。这个程序和 `codex.cmd` 启动脚本分开放置。只填 `codex.exe`，只有它所在的目录在 `PATH` 上时才找得到。
 
 ### Linux
 
@@ -119,6 +119,36 @@ cd opendots-0.1.0-linux-x64
 ```
 
 终端里会打印一次性的配对链接（5 分钟内有效，只能用一次），用浏览器打开即可。输入 `p` 回车生成新的链接，Ctrl-C 退出。
+
+#### 用 systemd 登录时自启
+
+下面的用户单元只是示例，还没在真机上测过。保存为 `~/.config/systemd/user/opendots.service`，按你的安装位置修改 `ExecStart`、`WorkingDirectory` 和 `PATH`。启动脚本要写绝对路径，`PATH` 里要写 Codex 和 git 所在的绝对目录，因为用户服务不会加载 shell 里的 PATH 设置。例如，程序是 `/opt/codex/bin/codex`，就把 `/opt/codex/bin` 放进 `PATH`。也可以在网页设置里填写 Codex 的完整可执行文件路径。
+
+```ini
+[Unit]
+Description=OpenDots
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/opendots-0.1.0-linux-x64
+ExecStart="%h/apps/opendots-0.1.0-linux-x64/opendots"
+Environment="PATH=/opt/codex/bin:/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+保存后，在你自己的终端运行以下命令，为当前用户启用自启。
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now opendots.service
+journalctl --user -u opendots
+```
+
+还没配对过浏览器时，服务会把配对链接打印到标准输出。用 `journalctl --user -u opendots` 能看到这些输出。每个链接 5 分钟内有效，只能用一次。
 
 ### 数据和设置
 
@@ -218,7 +248,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 ## 安全说明
 
-OpenDots 是单用户工具，以你的身份运行。Agent 默认在它所用智能体的沙箱里干活，平台不在沙箱外跑 Agent 写的代码，OpenDots 存的 API 密钥也不交给 Agent。各家沙箱能约束到什么程度不一样（比如 DeepSeek Harness 关不住网，也挡不住读文件），审批卡片上会照实写。以你的身份运行的其他程序，能做到你能做的一切，包括接管网页会话。对提示注入的防护只能降低风险，不能消除。威胁模型见 `docs/design.md` 第 10.4 节。
+OpenDots 是单用户工具，以你的身份运行。Agent 默认在它所用智能体的沙箱里干活，平台在沙箱里跑 Agent 写的代码。模型接口代理开启时，Agent 拿到的是本机代理的短期令牌，上游 API 密钥留在 OpenDots 里。关了代理的 ACP 条目会拿到真实密钥。你批准了“完全访问”的 Agent 能读到你的所有文件，包括存下来的凭据。各家沙箱能约束到什么程度不一样（比如 DeepSeek Harness 关不住网，也挡不住读文件），审批卡片上会照实写。以你的身份运行的其他程序，能做到你能做的一切，包括接管网页会话。对提示注入的防护只能降低风险，不能消除。威胁模型见 `docs/design.md` 第 10.4 节。
 
 ## 许可证
 

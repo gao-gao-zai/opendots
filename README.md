@@ -71,12 +71,12 @@ Agents work in git worktrees. OpenDots makes the commits for them, runs the proj
 | 3 | Memory, compaction and the user profile | Passed a real-model acceptance run (DeepSeek) |
 | 4 | Generic ACP, DeepSeek Harness, the Claude runner, the unified permission levels and version checks | DeepSeek Harness passed; Claude Agents have not been run against a real model |
 | 5 | Dots running on Codex or Claude, external-program tokens and MCP, spend and budgets, scheduled tasks, notifications, passphrase mode, moving the data directory | Spend, the secret store and moving the data directory passed; Dots running on Codex or Claude have not been run against real models |
-| 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux package smoke-tested; Windows packages smoke-tested under wine and being checked on a real Windows 11 machine |
+| 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux and Windows packages smoke-tested on Linux and under wine respectively. Problems found during Windows 11 acceptance were fixed, and the fixes await another run on the real machine |
 
 Known gaps:
 
 - **Claude:** neither Claude Agents nor Dots running on Claude have been tested with a real model yet.
-- **Windows:** on a real Windows 11 machine, installing, the tray and shutting down have been checked so far, and the problems found were fixed. Upgrading, uninstalling, start at login and running Agents on Windows have not been verified on a real machine yet.
+- **Windows:** installing, the tray and shutting down have been checked on a real Windows 11 machine. The problems found were fixed, and the fixes have not yet been checked again on that machine. Upgrading, uninstalling, start at login and running Agents on Windows also await real-machine verification.
 - **Model APIs:** real-model runs so far used DeepSeek models only. Other providers come from pi-ai's catalog and have not been tried with OpenDots.
 - **macOS:** there is no package, and the macOS code paths have never run on a Mac.
 - The UI is Chinese only, and the packages are not code-signed.
@@ -85,8 +85,8 @@ Known gaps:
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Windows 10/11, x64 | `OpenDots-0.1.0-setup-win-x64.exe` (installer) or `OpenDots-0.1.0-win-x64.zip` | Tray icon, start at login. Only tested on Windows 11 |
-| Linux, x64 | `opendots-0.1.0-linux-x64.tar.gz` | No tray and no start at login; run it in a terminal |
+| Windows 11, x64 | `OpenDots-0.1.0-setup-win-x64.exe` (installer) or `OpenDots-0.1.0-win-x64.zip` | Tray icon, start at login. Windows 10 has not been tested. The installer requires Windows 10 or newer |
+| Linux, x64 | `opendots-0.1.0-linux-x64.tar.gz` | Run it in a terminal. An example systemd user unit for start at login is below |
 | macOS | none | Not supported |
 
 Each package bundles the official Node.js 26.13.1, so you do not need to install Node to run it. A release also ships `opendots-0.1.0-source.tar.gz` (the corresponding source) and `SHA256SUMS.txt`.
@@ -96,7 +96,7 @@ Each package bundles the official Node.js 26.13.1, so you do not need to install
 - **git** 2.38 or newer.
 - **Codex CLI**, installed and signed in. OpenDots is tested with Codex 0.169.0 and shows a warning for other versions. It is used for Codex Agents and for Dots that run on Codex, and project checks run inside its sandbox.
 - **A model API key** for Dots that call a model API directly. Keys are kept in OpenDots's secret store.
-- **Claude (optional).** OpenDots ships neither Claude Code nor the Claude Agent SDK. The first time you enable Claude, the settings page asks you to install the SDK; when you confirm, OpenDots downloads it from npm with its bundled npm into your data directory (pinned to the tested version, 0.3.326). You can also point it at a `claude` you installed yourself (2.1.261 or newer). Authentication is mainly an Anthropic API key; a subscription login is optional and you do it yourself in your own terminal.
+- **Claude (optional).** Using Claude always requires the Claude Agent SDK. The first time you enable Claude, the settings page asks you to install it; when you confirm, OpenDots downloads it with its bundled npm into your data directory (pinned to the tested version, 0.3.326). By default the entry uses the `claude` program supplied with the SDK. If you already installed `claude` 2.1.261 or newer, you can set its executable path in the entry and use it with the SDK. Authentication is mainly an Anthropic API key; a subscription login is optional and you do it yourself in your own terminal.
 - **DeepSeek Harness (optional).** A built-in entry, off by default. When you enable it, OpenDots installs it from npm into the data directory, or you can use a `dsh` already on your `PATH`. It needs a DeepSeek API key.
 
 ### Windows
@@ -108,7 +108,7 @@ Each package bundles the official Node.js 26.13.1, so you do not need to install
 
 The zip needs no installation: extract it anywhere and double-click `OpenDots.exe`. Start at login is off by default for the zip; turn it on from the tray menu or the web settings. The zip and the installed version share one data directory, and only one of them can run at a time.
 
-If you installed Codex through npm, what `PATH` has is `codex.cmd`, which OpenDots cannot start directly, so the Codex check fails and asks for an `.exe`. Set the Codex path to `codex.exe` in the settings page.
+If you installed Codex through npm, what `PATH` has is `codex.cmd`, which OpenDots cannot start directly, so the Codex check fails and asks for an `.exe`. Set the Codex path in the settings page to the **full path to the native `codex.exe`** inside the npm package's `node_modules` tree. This executable is separate from the `codex.cmd` launcher. A bare `codex.exe` is found only when its directory is on `PATH`.
 
 ### Linux
 
@@ -119,6 +119,36 @@ cd opendots-0.1.0-linux-x64
 ```
 
 The terminal prints a one-time pairing link (valid for 5 minutes, single use); open it in your browser. Type `p` and press Enter for a new link, and Ctrl-C to quit.
+
+#### Start at login with systemd
+
+The following user-unit example has not been tested on a real machine. Save it as `~/.config/systemd/user/opendots.service`, adjusting `ExecStart`, `WorkingDirectory` and `PATH` to your installation. Use an absolute path for the launcher and absolute directories for Codex and git in `PATH`, since a user service does not load your shell's PATH settings. For example, an executable at `/opt/codex/bin/codex` needs `/opt/codex/bin` in `PATH`. You can also set Codex's full executable path in the web settings.
+
+```ini
+[Unit]
+Description=OpenDots
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/opendots-0.1.0-linux-x64
+ExecStart="%h/apps/opendots-0.1.0-linux-x64/opendots"
+Environment="PATH=/opt/codex/bin:/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+After saving the unit, run these commands in your own terminal to enable it for your user account.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now opendots.service
+journalctl --user -u opendots
+```
+
+When no browser has been paired, the service prints a pairing link to standard output. `journalctl --user -u opendots` shows that output. Each link expires after 5 minutes and can be used only once.
 
 ### Data and settings
 
@@ -218,7 +248,7 @@ The design documents and implementation notes are written mainly in Chinese.
 
 ## Security notes
 
-OpenDots is a single-user tool that runs as you. Agents work inside their agent's sandbox by default, OpenDots does not run Agent-written code outside a sandbox, and the API keys OpenDots stores are not handed to Agents. How much a sandbox can enforce differs between agents (DeepSeek Harness, for example, cannot block network access or file reads), and approval cards say so. Other programs running under your account can do whatever you can, including taking over the web session. Defences against prompt injection reduce the risk but cannot remove it. The threat model is in section 10.4 of `docs/design.md`.
+OpenDots is a single-user tool that runs as you. Agents work inside their agent's sandbox by default, and OpenDots runs Agent-written code in a sandbox. With the model API proxy enabled, an Agent receives a short-lived local proxy token, and the upstream API key stays in OpenDots. An ACP entry with its proxy disabled receives the real key. An Agent approved for full access can read all your files, including stored credentials. How much a sandbox can enforce differs between agents (DeepSeek Harness, for example, cannot block network access or file reads), and approval cards say so. Other programs running under your account can do whatever you can, including taking over the web session. Defences against prompt injection reduce the risk but cannot remove it. The threat model is in section 10.4 of `docs/design.md`.
 
 ## License
 
