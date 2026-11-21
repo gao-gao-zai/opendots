@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: you pause the Dot while the memory-flush turn of a compaction (or the native compaction turn) is running
 import { expect, test } from "vitest";
 import { setup, usage } from "./review-a-env.ts";

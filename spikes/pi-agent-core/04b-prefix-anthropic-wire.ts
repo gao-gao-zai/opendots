@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 4b：前缀不被改写（provider 线上请求层）。
 // 用 pi-ai 真实的 Anthropic provider（anthropic-messages API），把 baseUrl 指向本机一个假的 Anthropic 服务器，
 // 服务器按脚本回 SSE，同时记录每次 POST /v1/messages 的请求体。不连外网、不花钱。

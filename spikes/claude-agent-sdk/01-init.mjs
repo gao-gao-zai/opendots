@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (a) init message, (j) first requests, (l) files + outbound connections. One plain text turn, then a second turn.
 import fs from "node:fs";
 import { execSync } from "node:child_process";

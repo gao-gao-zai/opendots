@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // 里程碑 5"0 核对"（m5-spec 12.3、17.1）用的假 Anthropic Messages API。只绑 127.0.0.1，什么都不转发。
 // 照 packages/claude-runner/test/real-sdk/fake-api.ts（MIT，本仓库自己写的）的思路重写，多了：
 // 记下完整的请求头（密钥只记长度）和请求体、可编排的用量、带响应头的错误、count_tokens 计数。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Capture the raw SDK <-> CLI stdio (stream-json + control_request/control_response) to judge how
 // much a fake CLI would have to implement. One approval, one steer, one interrupt.
 import fs from "node:fs";

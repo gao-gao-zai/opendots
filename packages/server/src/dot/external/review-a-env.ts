@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review helper (copied from runtime.test.ts setup)
 import type { Delivery, DotMessage, DotSession } from "@opendots/contracts";
 import { CoreHost, codexReady, createCodexDot } from "../testing/core-host.ts";

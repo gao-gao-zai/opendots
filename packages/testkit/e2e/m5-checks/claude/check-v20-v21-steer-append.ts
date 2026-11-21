@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V20、V21（m5-spec 17.1）：
 // - 带 client_composed 时，`next` 插话是否仍包成 "The user sent a new message while you were working" 的 system 消息（不带的也比一次）；
 // - `shouldQuery: false` 的消息只写进记录、不发请求，下一条真正发请求的消息把它带上。

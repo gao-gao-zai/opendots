@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: builtin_tool seen at item start -> interrupt + pause; a parallel MCP call of the same sampling arriving right after
 import { expect, test } from "vitest";
 import { ids } from "@opendots/contracts";

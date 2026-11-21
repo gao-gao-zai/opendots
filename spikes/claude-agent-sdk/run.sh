@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
 # Run one spike experiment in a fresh network namespace (loopback only) with an environment built
 # from scratch, so neither the parent's ANTHROPIC_* / proxy variables nor any outbound traffic can
 # reach the claude child. Usage: ./run.sh 01-init.mjs

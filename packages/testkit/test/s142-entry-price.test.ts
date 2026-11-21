@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 142 后半（m5-spec 6.1、6.8）：单价未知的模型先不计入、通知你一次；你在条目里填了单价之后，代理按它算（priceRef 是条目编号）。
 // 真实的模型接口代理加一个本机的假上游（回声请求里的模型名），不联网、不调模型。
 import { createServer, type Server } from "node:http";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V29（m5-spec 17.1、2.12、2.14、4.11）：假接口回 429、529、额度错误时 CLI 推什么事件、重试几次；
 // 代理到花费上限时回的专用错误（400、invalid_request_error、消息前缀 opendots_budget_cap:、x-should-retry: false）
 // CLI 是否不重试，result 里能不能认出前缀。每种情况开一个新会话。

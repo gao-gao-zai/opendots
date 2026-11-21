@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (c) what each canUseTool answer does: deny, deny+interrupt, allow with updatedInput, allow with
 // updatedPermissions (session rule, setMode). permissionMode=default.
 import fs from "node:fs";

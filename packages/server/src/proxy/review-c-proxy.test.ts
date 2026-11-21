@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review-c: 代理在客户端中途断开、令牌中途作废、上游中途出错时丢掉已经读到的用量（m5-spec 6.2、6.9）。
 import { createServer, request, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";

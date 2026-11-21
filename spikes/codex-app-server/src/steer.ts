@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Experiment 1: turn/steer while a long shell command is running; two steers back to back;
 // then turn/steer with no active turn.
 import { writeFileSync } from "node:fs";

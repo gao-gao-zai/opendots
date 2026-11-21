@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Fake Anthropic Messages API for the spike. Binds 127.0.0.1 only, never forwards anything.
 // Every request is recorded (headers minus credentials, full body). Responses are produced by a
 // "director" function the experiment supplies; the default director understands directives that

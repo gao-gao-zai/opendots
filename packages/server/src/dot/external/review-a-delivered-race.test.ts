@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // review: delivered{handle} arriving before deliver() resolves (Codex item/completed userMessage read before the turn/start RPC response)
 import { expect, test } from "vitest";
 import type { DotBrainDeliverHandle, DotBrainDeliverMode, DotBrainOpenInput } from "@opendots/contracts";

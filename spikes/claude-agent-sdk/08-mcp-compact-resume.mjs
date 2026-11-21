@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (h) HTTP MCP server with bearer header: approval by default, pre-approval via allowedTools;
 // (f) '/compact' with instructions: compact_boundary and the request the fake API gets;
 // (g) resume by session id in a new query without re-sending options;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 5（顺带）：能否不启动 pi-coding-agent 的 TUI / 会话管理，只 import 压缩相关函数来用。
 // 用 pi-ai 自带的 faux provider 生成"摘要"，不调用真实模型。
 const tImport = performance.now();

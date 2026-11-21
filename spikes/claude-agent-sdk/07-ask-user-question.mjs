@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (i) AskUserQuestion: what canUseTool receives, which answer shapes work, and whether it is still
 // routed to canUseTool under bypassPermissions / dontAsk.
 import { startSession, userMsg, brief, writeLog } from "./lib.mjs";

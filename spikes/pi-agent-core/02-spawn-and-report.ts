@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 2："派完就走"的 agent_spawn 工具 + 后台汇报送入。
 // A：汇报到达时 Dot 正在运行 -> steer 排队，下一个空档进入上下文。
 // B：汇报到达时 Dot 已空闲 -> 比较 steer / prompt / continue 的行为，找坑。

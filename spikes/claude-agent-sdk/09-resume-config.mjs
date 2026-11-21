@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (g) what a resume keeps: permission mode, system prompt append (snapshot), session id; forkSession.
 import crypto from "node:crypto";
 import { startSession, userMsg, brief, writeLog } from "./lib.mjs";

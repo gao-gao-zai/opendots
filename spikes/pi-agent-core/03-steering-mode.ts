@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 验证 3：steeringMode "all" vs 默认 "one-at-a-time"；followUp 队列及 followUpMode。
 import { createHarness, delayTool, fauxAssistantMessage, fauxText, fauxToolCall, log, sleep, check, finish, user, textOf } from "./lib.ts";
 

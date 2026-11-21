@@ -1,5 +1,33 @@
 # T3 Code 内部实现调研笔记（供 OpenDots 里程碑 1 细化设计参考）
 
+**出处和许可：** 本文引用的源码、文档节选取自 T3 Code（https://github.com/pingdotgg/t3code ，commit
+`f12527ecf0ee45b39a0e1a4464cb0fe8ae3ad843`），按 MIT 许可使用；版权行和许可全文照该 commit 根目录的 `LICENSE` 原样附在下面。
+T3 Code 只作 OpenDots 的设计参考，见仓库根目录的 `THIRD_PARTY_NOTICES.md`。
+
+```
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 - 仓库：github.com/pingdotgg/t3code，浅克隆于 `/tmp/t3code-research`
 - 版本：commit `f12527ecf0ee45b39a0e1a4464cb0fe8ae3ad843`（2026-11-14）
 - 只读；未安装依赖、未运行任何脚本。

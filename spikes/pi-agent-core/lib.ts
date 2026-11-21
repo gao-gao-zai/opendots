@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared harness for the pi-agent-core spike: faux model, timeline logger, helpers.
 // Uses pi-ai's built-in faux provider (@earendil-works/pi-ai/dist/providers/faux.js); no real model is called.
 import { Agent } from "@earendil-works/pi-agent-core";

@@ -1,5 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // 里程碑 5"0 核对"的 Claude 部分（m5-spec 12.3、17.1）：公共部分。
+// - 许可证：loadSdk 在进程内 import 闭源的 Claude Agent SDK，所以本文件、调 loadSdk 的核对脚本和它们用到的
+//   fake-anthropic.ts、fake-mcp.ts 和 claude-runner 一样按 MIT（D-39、D-83、D-263），只能 import Node 内置模块、
+//   claude-runner 和本目录里 MIT 的文件，不能 import GPL 的代码（scripts/package/lib/spdx.test.ts 查）。
+//   不加载 SDK 的（check-v16-mcp-add.ts、要 import adapter-acp 的 check-v33-dsh-user-mcp.ts、几个测试文件）仍是 GPL。
 // - 真 SDK（`@anthropic-ai/claude-agent-sdk` 0.3.326）和它自带的 `claude` 2.1.326 从 OPENDOTS_CLAUDE_SDK_DIR
 //   （默认 /tmp/m5chk-claude-sdk，`npm install --prefix` 的目录）运行时动态 import，不进仓库、不进锁文件。
 // - 模型请求一律打到本机的假 Anthropic 接口（fake-anthropic.ts），密钥是假的；HOME、CLAUDE_CONFIG_DIR、TMPDIR

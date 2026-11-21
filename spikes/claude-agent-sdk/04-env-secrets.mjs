@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Security: can Bash commands, hooks and stdio MCP servers see the API key the CLI got from env?
 // Variants: A plain env key; B CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1; C apiKeyHelper (no key in env);
 // D B + IS_SANDBOX unset check is implicit. Fake key only.

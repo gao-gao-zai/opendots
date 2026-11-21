@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // V19、V53 补充：每轮开头的附加内容（turn-start attachment pass）在什么情况下才有东西，带 client_composed 时少了什么。
 // 场景（Agent 模式，claude-runner 的参数）：第一轮让模型用 Read 读工作区子目录里的文件（子目录有 CLAUDE.md），
 // 读完以后在磁盘上改这个文件，第二轮发一句中性的话；带和不带 client_composed 各跑一遍，比较第二轮第一条请求新增的内容。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Condense a JSONL protocol log into a timeline: elapsed ms, direction, method, key details.
 // Streaming deltas are collapsed into a count per run.
 import { readFileSync } from "node:fs";

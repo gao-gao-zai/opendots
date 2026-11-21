@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // (b) when is canUseTool called, per permissionMode, for Bash / Read / Write / Edit, inside and outside cwd.
 // canUseTool always answers allow (unchanged input) and records what it received.
 import fs from "node:fs";

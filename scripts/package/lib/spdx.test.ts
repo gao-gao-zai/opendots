@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 受版本管理的源码文件都有 SPDX 头，许可证按目录（公开前检查 LIC-4、LIC-2；D-39、D-83、D-103、D-263），规则见 spdx.ts；
+// 另外核对仓库里的许可证文件：版权行（D-338）、Codex 生成类型的 Apache-2.0 声明（LIC-1）。
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { checkSpdx, headerLine, importSpecifiers, needsSpdx, spdxOf, type RepoFile } from "./spdx.ts";
+
+const REPO = fileURLToPath(new URL("../../../", import.meta.url));
+const read = (rel: string) => readFileSync(join(REPO, rel), "utf8");
+
+describe("SPDX 头的规则", () => {
+  it("哪些文件要有头：源码要，数据文件和 Codex 生成的类型不要", () => {
+    for (const p of ["packages/server/src/main.ts", "packages/web/src/App.tsx", "spikes/a/run.sh", "native/windows/tray/src/TrayApp.cs", "scripts/package/build-windows.ps1", "x/y.py", "a.mjs", "a.css", "a.sql", "a.html", "a.iss"]) {
+      expect(needsSpdx(p), p).toBe(true);
+    }
+    for (const p of ["package.json", "a.jsonl", "a.ndjson", "README.md", "pnpm-lock.yaml", "LICENSE", "a.txt", "packages/adapter-codex/gen/0.169.0/ClientRequest.ts"]) {
+      expect(needsSpdx(p), p).toBe(false);
+    }
+  });
+
+  it("头在第一行；#! 和 <!doctype 之后在第二行；BOM、\\r 不算", () => {
+    expect(headerLine("// SPDX-License-Identifier: MIT\nx")).toBe("// SPDX-License-Identifier: MIT");
+    expect(headerLine("\uFEFF# SPDX-License-Identifier: MIT\r\nx")).toBe("# SPDX-License-Identifier: MIT");
+    expect(headerLine("#!/bin/sh\n# SPDX-License-Identifier: MIT\n")).toBe("# SPDX-License-Identifier: MIT");
+    expect(headerLine("<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n")).toBe("<!-- SPDX-License-Identifier: MIT -->");
+    expect(headerLine("")).toBeNull();
+  });
+
+  it("写法按文件类型", () => {
+    expect(spdxOf("a.ts", "// SPDX-License-Identifier: GPL-3.0-or-later\n")).toBe("GPL-3.0-or-later");
+    expect(spdxOf("a.cs", "// SPDX-License-Identifier: GPL-3.0-or-later AND MIT\n")).toBe("GPL-3.0-or-later AND MIT");
+    expect(spdxOf("a.sh", "#!/bin/sh\n# SPDX-License-Identifier: MIT\n")).toBe("MIT");
+    expect(spdxOf("a.css", "/* SPDX-License-Identifier: MIT */\n")).toBe("MIT");
+    expect(spdxOf("a.sql", "-- SPDX-License-Identifier: MIT\n")).toBe("MIT");
+    expect(spdxOf("a.html", "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n")).toBe("MIT");
+    expect(spdxOf("a.iss", "\uFEFF; SPDX-License-Identifier: GPL-3.0-or-later\n")).toBe("GPL-3.0-or-later");
+    expect(spdxOf("helpers.iss", "\uFEFF// SPDX-License-Identifier: GPL-3.0-or-later\n")).toBe("GPL-3.0-or-later");
+    // 注释符号不对、不在头一行（shebang 后面隔了一行也不算），都不算
+    expect(spdxOf("a.sh", "// SPDX-License-Identifier: MIT\n")).toBeNull();
+    expect(spdxOf("a.ts", "# SPDX-License-Identifier: MIT\n")).toBeNull();
+    expect(spdxOf("a.ts", "// 说明\n// SPDX-License-Identifier: MIT\n")).toBeNull();
+    expect(spdxOf("a.sh", "#!/bin/sh\n# 说明\n# SPDX-License-Identifier: MIT\n")).toBeNull();
+    expect(spdxOf("a.ts", "#!/usr/bin/env node\n// SPDX-License-Identifier: MIT\n")).toBe("MIT");
+    expect(spdxOf("a.ts", "// SPDX-License-Identifier: \n")).toBeNull();
+  });
+
+  it("import 的模块名：静态、动态、export … from、require、只有副作用的", () => {
+    const text = [
+      'import fs from "node:fs";',
+      "import {",
+      "  a,",
+      '} from "./a.ts";',
+      'export type { B } from "../b.ts";',
+      'import "./side.mjs";',
+      'const m = await import("./dyn.mjs");',
+      "const r = require('./req.js');",
+    ].join("\n");
+    expect(importSpecifiers(text).sort()).toEqual(["../b.ts", "./a.ts", "./dyn.mjs", "./req.js", "./side.mjs", "node:fs"].sort());
+  });
+
+  const mit = "// SPDX-License-Identifier: MIT\n";
+  const gpl = "// SPDX-License-Identifier: GPL-3.0-or-later\n";
+  const f = (path: string, text: string): RepoFile => ({ path, text });
+
+  it("缺头、不认识的许可证、MIT 目录里写了别的", () => {
+    expect(
+      checkSpdx([
+        f("packages/x/src/a.ts", "export {};\n"),
+        f("packages/x/src/b.ts", "// SPDX-License-Identifier: Apache-2.0\n"),
+        f("packages/claude-runner/src/c.ts", gpl),
+        f("spikes/claude-agent-sdk/d.mjs", gpl),
+        f("packages/x/src/ok.ts", gpl),
+        f("packages/x/data.json", "{}"),
+        f("packages/adapter-codex/gen/0.169.0/E.ts", "export type E = 1;\n"),
+      ]),
+    ).toEqual([
+      "packages/x/src/a.ts：开头没有 SPDX-License-Identifier（写法见 scripts/package/lib/spdx.ts）",
+      "packages/x/src/b.ts：不认识的许可证 Apache-2.0",
+      "packages/claude-runner/src/c.ts：这个目录按 MIT 发布，头写的是 GPL-3.0-or-later",
+      "spikes/claude-agent-sdk/d.mjs：这个目录按 MIT 发布，头写的是 GPL-3.0-or-later",
+    ]);
+  });
+
+  it("MIT 的文件只能 import MIT 的文件和 @opendots/claude-runner；GPL 的文件 import MIT 的不管", () => {
+    const files = [
+      f("t/mit-a.ts", `${mit}import { x } from "./gpl.ts";\nimport { y } from "./mit-b.ts";\nimport type { Z } from "../packages/claude-runner/src/p.ts";\n`),
+      f("t/mit-b.ts", `${mit}import { s } from "@opendots/server";\nimport { r } from "@opendots/claude-runner/protocol";\nimport { z } from "zod";\nimport "./no-such-file.ts";\nimport j from "./data.json";\n`),
+      f("t/mit-c.mjs", `${mit}const sdk = await import("./gpl");\n`),
+      f("t/gpl.ts", `${gpl}import { a } from "./mit-a.ts";\n`),
+      f("t/data.json", "{}"),
+      f("packages/claude-runner/src/p.ts", mit),
+    ];
+    expect(checkSpdx(files)).toEqual([
+      "t/mit-a.ts：MIT 的文件 import 了 t/gpl.ts（GPL-3.0-or-later）",
+      "t/mit-b.ts：MIT 的文件 import 了 @opendots/server（@opendots/* 里只有 claude-runner 是 MIT）",
+      "t/mit-c.mjs：MIT 的文件 import 了 t/gpl.ts（GPL-3.0-or-later）",
+    ]);
+  });
+});
+
+describe("仓库", () => {
+  it("受版本管理的源码文件都有 SPDX 头，许可证按目录，MIT 的文件不 import GPL 的代码", () => {
+    const tracked = execFileSync("git", ["-C", REPO, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+      .split("\0")
+      .filter((p) => p !== "" && existsSync(join(REPO, p)));
+    expect(tracked.length).toBeGreaterThan(1000);
+    const files = tracked.filter(needsSpdx).map((p) => ({ path: p, text: read(p) }));
+    expect(checkSpdx(files)).toEqual([]);
+    // claude-runner 和在进程内加载 SDK 的核对脚本是 MIT（LIC-2）
+    const lic = (p: string) => spdxOf(p, read(p));
+    for (const p of ["packages/claude-runner/src/main.ts", "packages/testkit/e2e/m5-checks/claude/harness.ts", "packages/testkit/e2e/m5-checks/claude/check-v17-v18-tools.ts"]) expect(lic(p), p).toBe("MIT");
+    // 不加载 SDK、或者要 import adapter-acp 的仍是 GPL
+    for (const p of ["packages/testkit/e2e/m5-checks/claude/check-v16-mcp-add.ts", "packages/testkit/e2e/m5-checks/claude/check-v33-dsh-user-mcp.ts"]) expect(lic(p), p).toBe("GPL-3.0-or-later");
+  });
+
+  it("版权行（D-338）：claude-runner 的 MIT 许可、THIRD_PARTY_NOTICES.md 开头", () => {
+    const runner = read("packages/claude-runner/LICENSE").split("\n");
+    expect(runner[0]).toBe("MIT License");
+    expect(runner[2]).toBe("Copyright (c) 2026 gao-gao-zai");
+    const notices = read("THIRD_PARTY_NOTICES.md");
+    expect(notices.split("\n").slice(0, 4)).toContain("OpenDots Copyright (C) 2026 gao-gao-zai");
+    expect(notices).toContain("GPL-3.0-or-later");
+    expect(JSON.parse(read("packages/claude-runner/package.json")).license).toBe("MIT");
+    expect(JSON.parse(read("spikes/claude-agent-sdk/package.json")).license).toBe("MIT");
+  });
+
+  it("Codex 生成的类型（LIC-1）：目录里有 Apache-2.0 全文和来源说明，THIRD_PARTY_NOTICES.md 附了同一份全文", () => {
+    const dir = "packages/adapter-codex/gen/0.169.0";
+    const apache = read(`${dir}/LICENSE`);
+    expect(apache.trim().startsWith("Apache License\n                           Version 2.0, January 2004")).toBe(true);
+    expect(apache).toContain("END OF TERMS AND CONDITIONS");
+    expect(JSON.parse(read(`${dir}/package.json`))).toEqual({ type: "commonjs", license: "Apache-2.0" });
+    expect(read(`${dir}/README.md`)).toContain("codex app-server generate-ts");
+    const notices = read("THIRD_PARTY_NOTICES.md");
+    expect(notices).toContain("## OpenAI Codex 0.169.0");
+    expect(notices).toContain(apache.replace(/^\n+/, "").trimEnd());
+  });
+});

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Two `next` steers during one tool: merged into one message or two? And a steer sent while /compact runs.
 import { startSession, userMsg, brief, writeLog } from "./lib.mjs";
 import { defaultDirector, classify } from "./fake-api.mjs";

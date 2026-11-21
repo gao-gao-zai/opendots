@@ -80,7 +80,7 @@ export function trayBuildInfoCs(version: string, commit: string): string {
     `[assembly: AssemblyDescription("OpenDots 的托盘和启动器")]`,
     `[assembly: AssemblyCompany("OpenDots")]`,
     `[assembly: AssemblyProduct("OpenDots")]`,
-    `[assembly: AssemblyCopyright("GPL-3.0-or-later")]`,
+    `[assembly: AssemblyCopyright("Copyright (C) 2026 gao-gao-zai (GPL-3.0-or-later)")]`,
     `[assembly: AssemblyVersion("${numver}")]`,
     `[assembly: AssemblyFileVersion("${numver}")]`,
     `[assembly: AssemblyInformationalVersion("${version}+${commit}")]`,

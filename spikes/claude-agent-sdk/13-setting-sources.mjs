@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Can files in the workspace (.claude/settings.json, CLAUDE.md) change permissions, env or the
 // prompt? Compare settingSources: [] (what OpenDots would use) with ["project"].
 import fs from "node:fs";

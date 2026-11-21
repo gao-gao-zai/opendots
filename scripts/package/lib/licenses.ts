@@ -10,7 +10,8 @@
 // 缺原文的在 THIRD_PARTY_NOTICES.txt 里一律标 MISSING_LICENSE，package-check.ts 的 checkNotices 按它查。
 //
 // 内容：打进 server.mjs、info-worker.mjs、claude-runner.mjs、opendots-mcp.mjs 的 npm 包（按模块清单），网页依赖
-// （vite build.license 的 JSON），仓库里 THIRD_PARTY_NOTICES.md 记的改编代码，Inno Setup（只在安装版里），Node.js 的 LICENSE。
+// （vite build.license 的 JSON），仓库里 THIRD_PARTY_NOTICES.md 记的第三方代码（改编进源码的、只随源码包分发的生成代码），
+// Inno Setup（只在安装版里），Node.js 的 LICENSE。
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BundledPackage } from "./manifest.ts";
@@ -152,7 +153,7 @@ export interface NoticesInput {
   nodeVersion: string;
   packages: readonly PackageLicense[];
   web: readonly WebNotice[];
-  /** 仓库根目录 THIRD_PARTY_NOTICES.md 的全文（改编进源码的第三方代码）。 */
+  /** 仓库根目录 THIRD_PARTY_NOTICES.md 的全文（OpenDots 的版权行，改编进源码、收进源码包的第三方代码）。 */
   adaptedNotices: string;
   /** Node 的 LICENSE 全文（附带的官方包里的）。 */
   nodeLicense: string;
@@ -173,6 +174,8 @@ export function renderNotices(input: NoticesInput): string {
     `OpenDots ${input.version}（commit ${input.commit}）第三方声明 / Third-party notices`,
     RULE,
     "",
+    "OpenDots Copyright (C) 2026 gao-gao-zai",
+    "",
     "OpenDots 整体按 GPL-3.0-or-later 发布，全文见同目录的 COPYING。",
     "OpenDots.exe、odjob.exe 和 app/ 下的 server.mjs、info-worker.mjs、opendots-mcp.mjs 里我们自己的代码是 GPL-3.0-or-later；",
     "app/claude-runner.mjs 只含 claude-runner 自己的代码（MIT，见同目录的 claude-runner.LICENSE）。",
@@ -185,7 +188,7 @@ export function renderNotices(input: NoticesInput): string {
     "目录：",
     `  1. 打进 app/*.mjs 的 npm 包（${npm.length} 个）`,
     `  2. 网页依赖（app/web，${input.web.length} 个）`,
-    "  3. 改编进 OpenDots 源码的第三方代码",
+    "  3. OpenDots 源码里的第三方代码",
     ...(input.innoLicense !== null ? ["  4. Inno Setup（安装程序和卸载程序 unins000.exe）", "  5. Node.js"] : ["  4. Node.js"]),
     "",
   );
@@ -207,7 +210,7 @@ export function renderNotices(input: NoticesInput): string {
     out.push("");
   }
 
-  out.push(RULE, "3. 改编进 OpenDots 源码的第三方代码（仓库根目录 THIRD_PARTY_NOTICES.md 原文）", RULE, "", input.adaptedNotices.trimEnd(), "");
+  out.push(RULE, "3. OpenDots 源码里的第三方代码（仓库根目录 THIRD_PARTY_NOTICES.md 原文）", RULE, "", input.adaptedNotices.trimEnd(), "");
 
   let n = 4;
   if (input.innoLicense !== null) {

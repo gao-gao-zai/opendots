@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Compile-time probes for the generated bindings (checked by `npm run typecheck`, never run).
 import type { ReasoningEffort } from "../gen/stable/index.ts"; // lives in the root namespace, not v2/
 import type { CodexErrorInfo, ThreadCompactStartParams, UserInput } from "../gen/stable/v2/index.ts";

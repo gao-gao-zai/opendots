@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Windows 验证用的 Job 小程序（docs/spikes/windows.md 第 3 节）。
 // 编译：Add-Type -Path jobrun.cs -OutputAssembly jobrun.exe -OutputType ConsoleApplication
 // 用法：jobrun <Job 名> <命令...>    jobrun --list <名字>    jobrun --terminate <名字>

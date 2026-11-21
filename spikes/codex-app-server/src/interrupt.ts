@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Experiment 1b: turn/interrupt while a long shell command is running (contrast with turn/steer).
 import { execSync } from "node:child_process";
 import { AppServer, sleep, text } from "./client.ts";
