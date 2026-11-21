@@ -145,6 +145,7 @@ export function codexSqliteFiles(codexHome: string): string[] {
 export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
   const h = input.home;
   const p = input.paths;
+  const win = (input.platform ?? process.platform) === "win32";
   const file = (path: string): DenyReadEntry => ({ path, kind: "file" });
   const dir = (path: string): DenyReadEntry => ({ path, kind: "dir" });
   // 数据目录里除了 worktree 以外的部分（worktree 就在数据目录下，是 Agent 干活的地方，不能整个拒绝）。
@@ -181,18 +182,44 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     dir(join(h, ".config", "gh")),
     file(join(h, ".docker", "config.json")),
     file(join(h, ".kube", "config")),
-    file(join(h, ".netrc")),
+    // Windows 上只在存在时列（WIN-02）：预先建出空的 .netrc，curl（git 的 HTTP 也走它）先找到它，就不再读你的 _netrc 了
+    ...[join(h, ".netrc")].filter((f) => !win || existsSync(f)).map(file),
     file(join(h, ".git-credentials")),
     file(join(h, ".npmrc")),
     file(join(h, ".pypirc")),
     dir(join(h, ".gnupg")),
     file(join(h, ".claude", ".credentials.json")),
+    ...(win ? windowsCredentialEntries(h, input.env ?? process.env) : []),
     ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
     ...(input.claudeConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
     ...(input.extra ?? []).filter((e) => e.path.trim() !== ""),
   ];
   const seen = new Set<string>();
   return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
+}
+
+/**
+ * Windows 上其他 CLI 凭据的真实位置（WIN-02，D-134 第 3 点）。上面 Linux 的那几条（~/.config/gcloud、~/.config/gh、~/.gnupg）
+ * 照旧列着（Git for Windows 自带的 gpg 用 ~/.gnupg），另加：
+ * - Google Cloud CLI：%APPDATA%\gcloud（credentials.db、access_tokens.db、application_default_credentials.json），设了 CLOUDSDK_CONFIG 时也列它；
+ * - GitHub CLI：%APPDATA%\GitHub CLI（hosts.yml），设了 GH_CONFIG_DIR 时也列它，设了 XDG_CONFIG_HOME 时也列其中的 gh；
+ * - Gpg4win：%APPDATA%\gnupg，设了 GNUPGHOME 时也列它；
+ * - curl、git 认的 ~\_netrc：文件型条目，只在存在时列（不存在的文件型条目 elevated 会建成同名目录，denyReadFilesToCreate 也会建出空文件）。
+ * 目录型条目不存在也照列：elevated 只给不存在的文件型条目建东西。环境变量的值不是绝对路径的不列（相对路径不知道相对谁）。
+ * 变量名不分大小写地找（Windows 上的环境变量名本来就不分）。
+ */
+function windowsCredentialEntries(home: string, env: Readonly<Record<string, string | undefined>>): DenyReadEntry[] {
+  // 和清单里别的条目一样用本机的 join（生产环境就跑在 Windows 上）；环境变量的值按 Windows 的规矩看是不是绝对路径
+  const j = join;
+  const abs = (name: string): string | null => {
+    const v = Object.values(pickEnv(env, [name]))[0]?.trim();
+    return v && win32.isAbsolute(v) ? v : null;
+  };
+  const appData = abs("APPDATA") ?? j(home, "AppData", "Roaming");
+  const xdg = abs("XDG_CONFIG_HOME");
+  const dirs = [abs("CLOUDSDK_CONFIG"), j(appData, "gcloud"), abs("GH_CONFIG_DIR"), xdg ? j(xdg, "gh") : null, j(appData, "GitHub CLI"), abs("GNUPGHOME"), j(appData, "gnupg")];
+  const netrc = j(home, "_netrc");
+  return [...dirs.filter((d): d is string => d !== null).map((path): DenyReadEntry => ({ path, kind: "dir" })), ...(existsSync(netrc) ? [{ path: netrc, kind: "file" as const }] : [])];
 }
 
 export function denyReadPaths(input: DenyReadInput): string[] {

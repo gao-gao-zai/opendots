@@ -12,7 +12,7 @@ import { initRepo, makeTestEnv } from "../git/test-helpers.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
-import { permissionProfileToml, runSandboxed, sandboxArgs, tailOf } from "./sandbox.ts";
+import { permissionProfileToml, runSandboxed, sandboxArgs, shellFor, tailOf, windowsCoreExtras } from "./sandbox.ts";
 import type { SandboxRunInput, Schedule } from "./sandbox.ts";
 
 function hasCodex(): boolean {
@@ -40,13 +40,32 @@ describe("sandboxArgs", () => {
     expect(args).toContain('shell_environment_policy.inherit="core"');
     expect(args).toContain('shell_environment_policy.set={"CI"="1"}');
     expect(args.slice(-5)).toEqual(["opendots_check", "--", "sh", "-c", "pnpm test"]);
-    expect(sandboxArgs({ cwd: "C:\\w", commandLine: "npm test", preset: "workspace_write", network: false, denyRead: [], platform: "win32" }).slice(-5)).toEqual([
+    expect(sandboxArgs({ cwd: "C:\\w", commandLine: "npm test", preset: "workspace_write", network: false, denyRead: [], platform: "win32" }).slice(-9)).toEqual([
+      "--",
       "powershell",
+      "-NoLogo",
       "-NoProfile",
       "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
       "-Command",
-      "npm test",
+      "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; npm test",
     ]);
+  });
+
+  it("Windows 的 PowerShell（WIN-01、WIN-09）：执行策略 Bypass（npm 的 .ps1 shim 不被拦），输出改成 UTF-8；别的系统照旧 sh -c", () => {
+    const ps = shellFor("win32", "npx tsc --noEmit");
+    expect(ps.slice(0, ps.indexOf("-Command"))).toEqual(["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]);
+    // 先设输出编码（没有控制台时设不了，包在 try 里），再跑你的命令；命令原样放在最后
+    expect(ps.at(-1)).toMatch(/^try \{ \[Console\]::OutputEncoding = New-Object System\.Text\.UTF8Encoding \$false \} catch \{\}; npx tsc --noEmit$/);
+    expect(shellFor("linux", "npx tsc --noEmit")).toEqual(["sh", "-c", "npx tsc --noEmit"]);
+    expect(shellFor("darwin", "x")).toEqual(["sh", "-c", "x"]);
+  });
+
+  it("Windows 上补的变量带上 PSExecutionPolicyPreference=Bypass（命令里再起的 powershell 也继承）；别的系统什么都不补", () => {
+    const host = { OS: "Windows_NT", PSModulePath: "C:\\m", PSExecutionPolicyPreference: "Restricted", SECRET: "x" };
+    expect(windowsCoreExtras(host, "win32")).toEqual({ OS: "Windows_NT", PSModulePath: "C:\\m", PSExecutionPolicyPreference: "Bypass" });
+    expect(windowsCoreExtras(host, "linux")).toEqual({});
   });
 
   it("tailOf 取最后若干行", () => {

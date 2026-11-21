@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DotRunnerSession } from "./dot-session.ts";
-import { cliVersion as defaultCliVersion, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
+import { claudeShimMessage, cliVersion as defaultCliVersion, envValue, findWindowsShim, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
 import { runOneshot } from "./oneshot.ts";
 import { ALWAYS_DISALLOWED_TOOLS, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
 import {
@@ -47,6 +47,8 @@ export interface RunnerDeps {
   exit(code: number): void;
   /** runner 自己的环境变量，只用来在 PATH 里找 `claude`。 */
   env: Record<string, string | undefined>;
+  /** 测试用：按哪个系统找 `claude`（默认 process.platform）。 */
+  platform?: string;
   isRoot: boolean;
   /** 命令行 `--sdk` 给的 SDK 入口；initialize 的 sdkPath 优先。 */
   sdkPathArg: string | null;
@@ -424,11 +426,17 @@ export class Runner {
     } catch (e) {
       throw new RunnerError(RUNNER_ERRORS.sdkLoadFailed, `加载 Claude Agent SDK 失败：${errorText(e)}`);
     }
-    this.protocolOk = true;
+    const platform = this.deps.platform ?? process.platform;
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(this.deps.env)) if (typeof v === "string") env[k] = v;
-    this.executable = resolveClaudeExecutable(sdkPath, typeof p.executable === "string" && p.executable ? p.executable : null, env.PATH);
-    const cli = this.executable ? await (this.deps.cliVersion ?? defaultCliVersion)(this.executable, env) : null;
+    // Windows 上 PATH 叫 Path：拷成普通对象以后变量名分大小写了，不分大小写地取
+    const pathVar = envValue(env, "PATH", platform);
+    this.executable = resolveClaudeExecutable(sdkPath, typeof p.executable === "string" && p.executable ? p.executable : null, pathVar, platform);
+    // 只找到 npm 装的 claude.cmd：明确说清楚（和 codex.cmd 一样，D-329），不当成"找不到 claude"
+    const shim = this.executable ? null : findWindowsShim("claude", pathVar, platform);
+    if (shim) throw new RunnerError(RUNNER_ERRORS.internal, claudeShimMessage(shim));
+    this.protocolOk = true;
+    const cli = this.executable ? await (this.deps.cliVersion ?? ((exe, e) => defaultCliVersion(exe, e, undefined, platform)))(this.executable, env) : null;
     return { ...base, sdkVersion: readSdkVersion(sdkPath), cliVersion: cli };
   }
 

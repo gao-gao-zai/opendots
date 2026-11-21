@@ -18,9 +18,10 @@ const HOST = {
   OPENAI_API_KEY: "sk-should-not-pass",
 };
 
-it("Windows 上不联网的 Agent 也补上 D-167 那六个系统变量，但没有代理变量", () => {
+it("Windows 上不联网的 Agent 也补上 D-167 那六个系统变量和 PowerShell 的执行策略（WIN-01），但没有代理变量", () => {
   const env = agentEnvFrom(HOST, false, "win32");
-  expect(Object.keys(env).sort()).toEqual(["ALLUSERSPROFILE", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE", "PSModulePath", "PUBLIC"]);
+  expect(Object.keys(env).sort()).toEqual(["ALLUSERSPROFILE", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE", "PSExecutionPolicyPreference", "PSModulePath", "PUBLIC"]);
+  expect(env.PSExecutionPolicyPreference).toBe("Bypass");
 });
 
 it("联网的 Agent 再加上代理变量；密钥一律不带", () => {
@@ -104,6 +105,54 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
     mkdirSync(join(i.home, ".git-credentials"), { recursive: true });
     expect(() => ensureFilesExist(denyReadFilesToCreate(i))).toThrow(`没能先建好拒绝读取的文件：${join(i.home, ".git-credentials")} 不是文件`);
     expect(statSync(join(i.home, ".npmrc")).isFile()).toBe(true);
+  });
+
+  it("Windows（WIN-02）：另拒绝 %APPDATA% 下 gcloud、GitHub CLI、gnupg 和环境变量指的目录；_netrc、.netrc 只在存在时列，也不先建", () => {
+    const i = input();
+    const appData = join(dir, "roaming");
+    const env = {
+      APPDATA: appData,
+      cloudsdk_config: join(dir, "gcloud-cfg"),
+      GH_CONFIG_DIR: join(dir, "gh-cfg"),
+      XDG_CONFIG_HOME: join(dir, "xdg"),
+      GNUPGHOME: "relative\\gnupg",
+    };
+    const win = { ...i, env, platform: "win32" as const };
+    const entries = denyReadEntries(win);
+    for (const d of [join(appData, "gcloud"), join(appData, "GitHub CLI"), join(appData, "gnupg"), join(dir, "gcloud-cfg"), join(dir, "gh-cfg"), join(dir, "xdg", "gh")]) {
+      expect(entries).toContainEqual({ path: d, kind: "dir" });
+    }
+    // Linux 的那几条照旧在（Git for Windows 的 gpg 用 ~/.gnupg）
+    expect(entries).toContainEqual({ path: join(i.home, ".gnupg"), kind: "dir" });
+    expect(entries).toContainEqual({ path: join(i.home, ".config", "gh"), kind: "dir" });
+    // 不是绝对路径的变量值不列
+    expect(entries.map((e) => e.path).some((p) => p.includes("relative"))).toBe(false);
+    // _netrc、.netrc 都不存在：都不列，也不先建（空的 .netrc 会挡住 _netrc）
+    const paths = entries.map((e) => e.path);
+    expect(paths).not.toContain(join(i.home, "_netrc"));
+    expect(paths).not.toContain(join(i.home, ".netrc"));
+    const toCreate = denyReadFilesToCreate(win).map((f) => f.path);
+    expect(toCreate).not.toContain(join(i.home, "_netrc"));
+    expect(toCreate).not.toContain(join(i.home, ".netrc"));
+    expect(toCreate).toContain(join(i.home, ".git-credentials"));
+    // 存在时作为文件型条目列进来（已经有了，ensureFilesExist 不会动它）
+    mkdirSync(i.home, { recursive: true });
+    writeFileSync(join(i.home, "_netrc"), "machine example.com\n");
+    writeFileSync(join(i.home, ".netrc"), "");
+    const after = denyReadEntries(win);
+    expect(after).toContainEqual({ path: join(i.home, "_netrc"), kind: "file" });
+    expect(after).toContainEqual({ path: join(i.home, ".netrc"), kind: "file" });
+  });
+
+  it("Windows 没给 APPDATA：按 <主目录>\\AppData\\Roaming 算；别的系统不加这些条目，.netrc 不存在也照列", () => {
+    const i = input();
+    const win = denyReadPaths({ ...i, env: {}, platform: "win32" });
+    expect(win).toContain(join(i.home, "AppData", "Roaming", "gcloud"));
+    expect(win).toContain(join(i.home, "AppData", "Roaming", "GitHub CLI"));
+    const linux = denyReadEntries({ ...i, env: { APPDATA: join(dir, "roaming"), GH_CONFIG_DIR: join(dir, "gh-cfg") }, platform: "linux" });
+    expect(linux.map((e) => e.path).some((p) => p.includes("roaming") || p.includes("AppData") || p.includes("gh-cfg") || p.endsWith("_netrc"))).toBe(false);
+    expect(linux).toContainEqual({ path: join(i.home, ".netrc"), kind: "file" });
+    expect(denyReadFilesToCreate({ ...i, platform: "linux" }).map((f) => f.path)).toContain(join(i.home, ".netrc"));
   });
 });
 
