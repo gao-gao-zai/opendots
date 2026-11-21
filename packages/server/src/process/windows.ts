@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Windows：每个受管进程一个命名 Job，由 odjob 小程序建（D-168，docs/spikes/windows.md 第 3 节）。
-// odjob 第一次用时用系统自带的 Windows PowerShell 5.1 编译到数据目录里；也可以直接给一个预编译好的路径。
+// odjob 可以直接给一个预编译好的路径（正式包）；不给（开发版）就在第一次用时，用 .NET Framework 自带的 csc.exe 编译到数据目录里。
+// 原来用 PowerShell 的 Add-Type，数据目录里有 [ 或 ] 时 -OutputAssembly 直接报错（审查 add-type-path-wildcard）。
 // 平台 git 共用一个 Job（--shared）。odjob 不是 detached 启动的，留在 Node 的 Job 里：服务崩溃时 odjob 被结束，
 // 它持有的 Job 句柄随之关闭，KILL_ON_JOB_CLOSE 会结束整棵树。
 import { execFile, type ChildProcess } from "node:child_process";
@@ -70,27 +71,59 @@ export function jobName(key: string, suffix: string): string {
   return `Local\\opendots-${key}-${suffix}`;
 }
 
-function psQuote(s: string): string {
-  return `'${s.replace(/'/g, "''")}'`;
+/**
+ * odjob kill 的参数。给了根进程（握手里的进程号和创建时间）就带上：根进程已经自己退出时，
+ * odjob 从它往下找跳出 Job 的后代（审查 odjob-escaped-after-root-exit、WIN-04）。形状不对的不带。
+ */
+export function killArgs(name: string, root?: { pid: number; createdAt: string } | null): string[] {
+  if (root && Number.isSafeInteger(root.pid) && root.pid > 0 && root.pid <= 0xffffffff && /^\S+$/.test(root.createdAt)) {
+    return ["kill", name, String(root.pid), root.createdAt];
+  }
+  return ["kill", name];
 }
 
-/** 编译 odjob 的 PowerShell 命令（-EncodedCommand，免得路径里的引号出问题）。 */
-export function compileCommand(hostEnv: NodeJS.ProcessEnv, csPath: string, exePath: string): { file: string; args: string[] } {
+/** .NET Framework 4 自带的 csc.exe（Windows 10、11 都带 4.8），先找 64 位的。 */
+export function cscCandidates(hostEnv: NodeJS.ProcessEnv): string[] {
   const sysRoot = hostEnv.SystemRoot ?? hostEnv.SYSTEMROOT ?? "C:\\Windows";
-  const script = `$ErrorActionPreference = 'Stop'; Add-Type -Path ${psQuote(csPath)} -OutputAssembly ${psQuote(exePath)} -OutputType ConsoleApplication`;
-  return {
-    file: path.win32.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-  };
+  return [path.win32.join(sysRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), path.win32.join(sysRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe")];
 }
 
-function run(file: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
+/**
+ * 编 odjob 的 csc 参数，和 scripts/package/build-windows.ps1 编 odjob.exe 的一样（控制台程序，只引用 mscorlib，C# 5）。
+ * /codepage:65001：源文件是不带 BOM 的 UTF-8；/utf8output：报错按 UTF-8 输出，Node 按 UTF-8 读。
+ */
+export const ODJOB_CSC_FLAGS: readonly string[] = ["/nologo", "/noconfig", "/langversion:5", "/target:exe", "/platform:anycpu", "/optimize+", "/codepage:65001", "/utf8output"];
+
+/**
+ * 编 odjob 的命令：直接跑 csc.exe，参数数组（不经过 PowerShell，路径不会被当成通配符）。工作目录是 dir，
+ * 源文件和输出只给文件名（odjob-<哈希>-<随机>，都是十六进制），数据目录的路径里有空格、引号、[ ] 都不进命令行。
+ */
+export function compileCommand(csc: string, dir: string, csName: string, exeName: string): { file: string; args: string[]; cwd: string } {
+  for (const n of [csName, exeName]) {
+    if (!/^[\w.-]+$/.test(n)) throw new Error(`编 odjob 的文件名只能有字母、数字、下划线、点、横线：${n}`);
+  }
+  return { file: csc, args: [...ODJOB_CSC_FLAGS, `/out:${exeName}`, csName], cwd: dir };
+}
+
+function run(file: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(file, args, { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(file, args, { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(cwd ? { cwd } : {}) }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : null) : 0;
       resolve({ code, stdout: String(stdout), stderr: String(stderr) });
     });
   });
+}
+
+async function firstExisting(files: readonly string[]): Promise<string | null> {
+  for (const f of files) {
+    try {
+      await access(f);
+      return f;
+    } catch {
+      // 下一个。
+    }
+  }
+  return null;
 }
 
 export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
@@ -113,13 +146,17 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
     }
     await mkdir(dir, { recursive: true });
     const tmp = randomBytes(4).toString("hex");
-    const cs = path.join(dir, `odjob-${hash}-${tmp}.cs`);
-    const tmpExe = path.join(dir, `odjob-${hash}-${tmp}.exe`);
+    const csName = `odjob-${hash}-${tmp}.cs`;
+    const tmpName = `odjob-${hash}-${tmp}.exe`;
+    const cs = path.join(dir, csName);
+    const tmpExe = path.join(dir, tmpName);
     await writeFile(cs, ODJOB_SOURCE, "utf8");
     try {
-      const c = compileCommand(hostEnv, cs, tmpExe);
-      const r = await run(c.file, c.args, hostEnv, 180_000);
-      if (r.code !== 0) throw new Error(`编译 odjob 失败（退出码 ${r.code}）：${(r.stderr || r.stdout).trim().slice(0, 2000)}`);
+      const csc = await firstExisting(cscCandidates(hostEnv));
+      if (!csc) throw new Error(`编译 odjob 失败：找不到 .NET Framework 4 自带的 csc.exe（${cscCandidates(hostEnv).join("、")}）`);
+      const c = compileCommand(csc, dir, csName, tmpName);
+      const r = await run(c.file, c.args, hostEnv, 180_000, c.cwd);
+      if (r.code !== 0) throw new Error(`编译 odjob 失败（${csc} 退出码 ${r.code}）：${(r.stderr || r.stdout).trim().slice(0, 2000)}`);
       try {
         await rename(tmpExe, exe);
       } catch (e) {
@@ -142,9 +179,9 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
     return exePromise;
   };
 
-  const killJob = async (name: string): Promise<void> => {
+  const killJob = async (name: string, root?: { pid: number; createdAt: string }): Promise<void> => {
     const exe = await odjob();
-    const r = await run(exe, ["kill", name], hostEnv, 120_000);
+    const r = await run(exe, killArgs(name, root), hostEnv, 120_000);
     if (r.code !== 0) throw new Error(`结束 Job ${name} 失败（退出码 ${r.code}）：${r.stderr.trim().slice(0, 500)}`);
   };
 
@@ -195,7 +232,8 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
               }
               return;
             }
-            await killJob(name);
+            // 带上根进程：它可能已经自己退出了（比如 ACP 关掉标准输入以后），odjob kill 照样从它找跳出 Job 的后代。
+            await killJob(name, { pid: childPid, createdAt: hs.createdAt });
           },
           release: async () => {},
         };
@@ -207,7 +245,8 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
         logger?.warn("不认识的容器记录，跳过", { processId: rec.id, container: rec.container });
         return false;
       }
-      await killJob(rec.container.slice("job:".length));
+      // 记录里的进程号和创建时间就是握手里的；odjob 按创建时间核对，进程号被复用了就不用。
+      await killJob(rec.container.slice("job:".length), { pid: rec.pid, createdAt: rec.startedAtOs });
       return true;
     },
     async cleanupOrphans() {},
