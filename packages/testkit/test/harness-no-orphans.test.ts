@@ -155,12 +155,20 @@ test("检测、核对的进程（owner_kind=runtime）：崩溃后重启按记�
 });
 
 test("假智能体的子进程：起它的进程没了就自己退出", async () => {
-  // 中间进程起假子进程（标准输入是管道，像进程管理器那样），打印它的 pid，然后自己被杀掉
-  const mid = spawn(
-    process.execPath,
-    ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(FAKE_CHILD_SRC)}], { stdio: ["pipe", "ignore", "ignore"] }); console.log(c.pid); setInterval(() => {}, 1e9);`],
-    { stdio: ["ignore", "pipe", "ignore"] },
-  );
+  // 等假子进程装好父进程监视后，中间进程才打印 pid，测试随后结束中间进程。
+  const childScript = `${FAKE_CHILD_SRC}\nconsole.log("ready");`;
+  const midScript = `
+    const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(childScript)}], { stdio: ["pipe", "pipe", "ignore"] });
+    const lines = require("node:readline").createInterface({ input: c.stdout });
+    lines.on("line", (line) => {
+      if (line === "ready") {
+        console.log(c.pid);
+        lines.close();
+      }
+    });
+    setInterval(() => {}, 1e9);
+  `;
+  const mid = spawn(process.execPath, ["-e", midScript], { stdio: ["ignore", "pipe", "ignore"] });
   const pid = await new Promise<number>((resolve, reject) => {
     let buf = "";
     mid.stdout!.on("data", (d: Buffer) => {
