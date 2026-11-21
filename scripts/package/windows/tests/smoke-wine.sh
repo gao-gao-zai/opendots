@@ -7,8 +7,10 @@
 #   不装、把这一份重新打开，认不出的托盘（返回 4）、另一份（返回 3）不让它退。
 #   Windows 上才能验的部分（PowerShell 列进程、结束进程、给正在跑的 node.exe 改名）见文末。
 #
-# 用法：scripts/package/windows/tests/smoke-wine.sh --setup <OpenDots-*-setup-win-x64.exe> [--out <结果目录>]
+# 用法：scripts/package/windows/tests/smoke-wine.sh --setup <OpenDots-*-setup-win-x64.exe> [--out <结果目录>] [--linux-tarball <tar.gz>]
 #   结果默认写在 <仓库>/release/wine-installer-smoke/<时间>/（release/ 被忽略）：report.txt、各步的 Inno 日志、托盘日志。
+#   第一次安装以后对装好的目录跑 scripts/package/check-windows.ts --installed --strict（给了 --linux-tarball 时也和 Linux 包对照）。
+#   pnpm smoke:package --installer 会自己准备前缀副本再调这里。
 #
 # 环境：调用的人先设好 WINEPREFIX、WINEARCH=win64（WINEDEBUG=-all 省得刷屏）。
 #   - 用一份可以弄脏的前缀：脚本往里装 OpenDots、写 HKCU 的 Run 和 StartupApproved\Run、在 C:\users\<你>\ 下建几个目录。
@@ -25,10 +27,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../../.." && pwd)"
 SETUP=""
 OUT=""
+LINUX_TARBALL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --setup) SETUP="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
+    --linux-tarball) LINUX_TARBALL="$2"; shift 2 ;;
     *) echo "smoke-wine.sh：不认识的参数 $1" >&2; exit 2 ;;
   esac
 done
@@ -191,6 +195,16 @@ check "桌面上你自己的 OpenDots.lnk 没动（第一次安装不碰桌面�
 check "卸载项在 HKCU（$UNKEY）" regkey "HKCU\\$UNKEY"
 check "卸载项不在 HKLM" not regkey "HKLM\\$UNKEY"
 check "安装程序没写 Run 键" not regval "$RUN" OpenDots
+# 装好的目录的静态检查（G 块，m6-spec 11.2）：2.1 的目录（有 unins000.exe、.dat）、build.json 的 channel installer、
+# 声明里有 Inno 那一节且附的是这个前缀里 Inno 的 license.txt、node\ 和官方包一样、exe、许可证、产物扫描；--strict：有跳过的也算失败
+CHECK_ARGS=(--installed "$APP" --strict)
+[ ! -f "$WINEPREFIX/drive_c/Inno7/license.txt" ] || CHECK_ARGS+=(--inno-license "$WINEPREFIX/drive_c/Inno7/license.txt")
+[ -z "$LINUX_TARBALL" ] || CHECK_ARGS+=(--linux-tarball "$LINUX_TARBALL")
+node "$REPO/scripts/package/check-windows.ts" "${CHECK_ARGS[@]}" >"$OUT/3-check-installed.txt" 2>&1
+rc=$?
+sed 's/^/   | /' "$OUT/3-check-installed.txt" >>"$REPORT"
+[ "$rc" -eq 0 ] || sed 's/^/   | /' "$OUT/3-check-installed.txt"
+check "装好的目录过了 check-windows.ts --installed --strict（退出码 $rc，输出在 3-check-installed.txt）" test "$rc" -eq 0
 
 say "== 4 用装好的 OpenDots.exe --quit 让另一份退出"
 wine "$APPW\\OpenDots.exe" --quit --wait 60

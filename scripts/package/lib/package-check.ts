@@ -21,6 +21,18 @@ export const LICENSE_ENTRIES = ["licenses/COPYING", "licenses/THIRD_PARTY_NOTICE
 /** node/ 里服务要用的（S/effects/runtimes.ts 按 node.exe 旁边的 node_modules\npm 找 npm，2.1）。 */
 export const WIN_NODE_REQUIRED = ["node/node.exe", "node/LICENSE", "node/node_modules/npm/bin/npm-cli.js"] as const;
 
+/**
+ * 装好的目录里可能有的、不是包里的过渡文件（只在检查装好的目录时放过）：
+ *   - first-run.json：安装程序写给托盘第一次启动时读的勾选（6.4），托盘读走就删；
+ *   - node/node.exe.old-*：安装程序给被占着的 node.exe 改名让路留下的（7.2），托盘下次启动时删。
+ */
+export const INSTALLED_TRANSIENT: readonly RegExp[] = [/^first-run\.json$/, /^node\/node\.exe\.old-[^/]+$/];
+
+/** entries 里属于 INSTALLED_TRANSIENT 的。 */
+export function transientEntries(entries: readonly string[]): string[] {
+  return entries.filter((e) => INSTALLED_TRANSIENT.some((re) => re.test(e)));
+}
+
 /** entries 里 dir 正下方的一层（dir 为 "" 时是顶层）。 */
 export function childrenOf(entries: readonly string[], dir: string): string[] {
   return entries.filter((e) => e.startsWith(dir) && e !== dir && !e.slice(dir.length).replace(/\/$/, "").includes("/"));
@@ -113,13 +125,15 @@ export interface NoticesExpect {
   /** "node\\LICENSE"（Windows）或 "node/LICENSE"。 */
   nodeLicensePath: string;
   channel: WinChannel | "tar";
+  /** 安装版：Inno 的 license.txt 原文（给了就查声明里附的是不是它）。 */
+  innoLicense?: string;
 }
 
 const INNO_SECTION = "Inno Setup（安装程序和卸载程序 unins000.exe）";
 
 /**
  * THIRD_PARTY_NOTICES.txt（9.1）：开头写着版本和 commit、Node 的 LICENSE 在哪；模块清单里的每个包都有一节、没有"缺原文"；
- * 附了 node\LICENSE 的全文；Inno 只在安装版里有（压缩包版没有 Inno 的东西，不列）。
+ * 附了 node\LICENSE 的全文；Inno 只在安装版里有（压缩包版没有 Inno 的东西，不列），给了 innoLicense 时附的是它的原文。
  */
 export function checkNotices(text: string, want: NoticesExpect): string[] {
   const out: string[] = [];
@@ -135,6 +149,7 @@ export function checkNotices(text: string, want: NoticesExpect): string[] {
   const hasInno = text.includes(INNO_SECTION);
   if (want.channel === "installer" && !hasInno) out.push("安装版的声明里没有 Inno Setup 那一节（9.1）");
   if (want.channel !== "installer" && hasInno) out.push("压缩包版的声明里有 Inno Setup 那一节（压缩包版没有 Inno 的东西，9.1）");
+  if (want.innoLicense !== undefined && (want.innoLicense.trim() === "" || !text.includes(want.innoLicense.trimEnd()))) out.push("声明里附的不是这份 Inno 的 license.txt 原文");
   return out;
 }
 

@@ -14,6 +14,7 @@ import {
   diffHashes,
   runnerForeignSources,
   sumFor,
+  transientEntries,
   type NoticesExpect,
 } from "./package-check.ts";
 import { renderNotices, renderSourceInfo } from "./licenses.ts";
@@ -84,6 +85,17 @@ describe("目录结构（2.1、2.2）", () => {
   it("安装版要有 unins000.exe、unins000.dat", () => {
     expect(layout(goodLayout(), "installer").join("\n")).toMatch(/顶层缺 unins000\.exe[\s\S]*顶层缺 unins000\.dat/);
     expect(layout([...goodLayout(), "unins000.exe", "unins000.dat"], "installer")).toEqual([]);
+  });
+
+  it("装好的目录里的过渡文件（first-run.json、node.exe.old-*）认得出来，别的不算", () => {
+    const installed = [...goodLayout(), "unins000.exe", "unins000.dat", "first-run.json", "node/node.exe.old-1a2b3c", "unins000.msg", "node/first-run.json", "app/first-run.json", "node/node.exe.old-x/", "node/node.exe.old-x/y"];
+    const t = transientEntries(installed);
+    expect(t).toEqual(["first-run.json", "node/node.exe.old-1a2b3c"]);
+    // 去掉过渡文件以后剩下的照常查：多出来的 unins000.msg、放错地方的 first-run.json 都报出来
+    const p = layout(installed.filter((e) => !t.includes(e)), "installer").join("\n");
+    expect(p).toMatch(/顶层多了 unins000\.msg/);
+    expect(p).toMatch(/app\/ 多了 app\/first-run\.json/);
+    expect(layout([...goodLayout(), "unins000.exe", "unins000.dat", "first-run.json"], "installer").join("\n")).toMatch(/顶层多了 first-run\.json/);
   });
 });
 
@@ -166,6 +178,13 @@ describe("THIRD_PARTY_NOTICES.txt（9.1）", () => {
   it("压缩包版有 Inno、安装版没有 Inno：报出来", () => {
     expect(checkNotices(render({ inno: "Inno Setup License\n" }), want()).join("\n")).toMatch(/压缩包版的声明里有 Inno/);
     expect(checkNotices(render(), want({ channel: "installer" })).join("\n")).toMatch(/安装版的声明里没有 Inno/);
+  });
+  it("给了 Inno 的 license.txt：附的是它的原文才过", () => {
+    const INNO = "Inno Setup License\n==================\n\nCopyright (C) 1997-2026 Jordan Russell\n";
+    expect(checkNotices(render({ inno: INNO }), want({ channel: "installer", innoLicense: INNO }))).toEqual([]);
+    expect(checkNotices(render({ inno: INNO }), want({ channel: "installer", innoLicense: `${INNO}\n\n` }))).toEqual([]);
+    expect(checkNotices(render({ inno: "Inno Setup License\n" }), want({ channel: "installer", innoLicense: INNO })).join("\n")).toMatch(/不是这份 Inno 的 license\.txt 原文/);
+    expect(checkNotices(render({ inno: INNO }), want({ channel: "installer", innoLicense: "  \n" })).join("\n")).toMatch(/不是这份 Inno/);
   });
   it("模块清单里有、声明里没有的包：报出来（包数也对不上）", () => {
     const p = checkNotices(render(), want({ packages: [...want().packages, { name: "zod", version: "4.1.0" }] })).join("\n");
