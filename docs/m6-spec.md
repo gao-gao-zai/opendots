@@ -35,6 +35,7 @@ v0.8，2026-11-21。v0.2 你已确认（第 14 节第 1～17 题全部按推荐�
   - 9.1：只有 NOTICE、没有 LICENSE 的包算缺原文；网页依赖缺原文时也去找补的原文。
   - 9.3：`SOURCE.txt` 写出 Windows 包要的工具链参数，并说明重新构建出来的 commit 会不同。
   - 11.2：第 6 步加上经符号链接跑启动脚本；安装版也做静态检查；检查有跳过的项时可以让它失败。
+  - 3.2 第 8 步：在 wine 里跑 ISCC 的三条前提。其中 `ShowDotFiles` 是实跑查出来的真缺陷：原来的安装程序里，`node\` 少了 `.` 开头的 4 个文件。
 
 [design.md](./design.md) 讲"做什么、为什么"，前五份 spec 讲前五个里程碑怎么做，本文讲第 6 步（D-315）在它们上面加什么。冲突时以 design.md 为准。代码位置的约定：S = `packages/server/src`，W = `packages/web/src`，C = `packages/contracts/src`。外部事实的核对日期都是 2026-11-20（0 核对是 2026-11-21），带"未核实"的列进第 15 节。
 
@@ -165,6 +166,10 @@ OpenDots\
 6. **组装：** 按 2.1 拷文件，写 `build.json`，拷 `migrations/*.sql`（S/db/migrate.ts:9 按目录读）。`app/web/` 里没有 `.vite/`（第 4 步）。生成许可证文件和对应源码包（第 9 节）。
 7. **自检：** 组装好的目录里每个 `layout` 路径都存在（第 4.1 节），`node app/server.mjs --version` 能跑（只在构建机的平台上跑得了，Windows 包在 Linux 上只做静态检查）。
 8. **出包：** zip（Windows）、tar.gz（Linux），用 Node 自己写或调系统的 `zip`、`tar`，文件时间统一成 commit 时间，便于比对。Windows 再跑 Inno 出 `OpenDots-<版本>-setup-win-x64.exe`。最后写 `SHA256SUMS.txt`。
+   - 在 wine 里跑 ISCC 的三条前提（v0.8 补，G 块实跑查出来的）：
+     - **编之前在所用的前缀里设 `HKCU\Software\Wine` 的 `ShowDotFiles=Y`。** wine 默认把 `.` 开头的文件报成隐藏文件，ISCC 的通配符会跳过隐藏文件。不设的话，装好的 `node\` 比官方压缩包少 4 个文件（`npm/.npmrc`、node-gyp 的两份 `.release-please-manifest.json`、`qrcode-terminal/.travis.yml`），违反 2.1 的"原样放"。构建脚本每次编之前都设一遍，设不上就停下；重复设没有影响。压缩包版不受影响；在 Windows 上用本机 ISCC 也不受影响，那里 `.` 开头不等于隐藏。
+     - **环境里去掉 TMPDIR。** 本机 apt 装的 wine 9.0，只要环境里有 TMPDIR（空值也算）就会 `free(): invalid pointer` 然后 abort。testkit 的隔离环境和 CI 都会设 TMPDIR。
+     - **没有 X 时，前缀里 `HKCU\Software\Wine\Drivers` 的 `Graphics` 设成 `null`。** 不然静默安装会报 "Invalid window handle"，退出码 1。这一条只影响在 wine 里跑安装程序（11.2 的安装版检查），编译不受影响。
 
 ### 3.3 在 Linux 开发机上能不能全做
 
@@ -788,9 +793,9 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 安装版的静态检查（v0.8 补）：
 
-- 在 wine 里静默装好以后，对安装目录照样查：`channel` 是 `installer`，声明里有 Inno 那一节，`unins000.exe`、`unins000.dat` 都在。
-- 要出安装程序、要 wine，慢，所以是可选的一步，发版前跑。
-- 静态检查有跳过的项时，`--strict` 让它失败；冒烟带上它。
+- 在 wine 里静默装好以后，对安装目录照样查（`check-windows.ts --installed <目录>`）：`channel` 是 `installer`，声明里有 Inno 那一节、内容是 Inno 的 license.txt 原文，`unins000.exe`（PE、子系统 2）和 `unins000.dat` 都在，`node\` 和官方压缩包逐个文件一致。安装版允许多出 `first-run.json` 和 `node\node.exe.old-*`，压缩包版一个多余的文件都不许有。
+- 要出安装程序、要 wine，慢（一次约 15 分钟），所以是可选的一步：`pnpm smoke:package --installer`，发版前跑。它把工具链的 wine 前缀复制一份来用，出包和安装都在副本里做，跑完结束这个前缀的 wineserver 并删掉副本。
+- `--strict`：检查里有跳过的项时退出码不为 0，冒烟带上它。跳过的项包括没装 monodis、没有 Node 缓存、没有 `SHA256SUMS`、Linux 包的 commit 对不上。没给的可选参数（`--linux-tarball`、`--inno-license`）不算跳过。
 
 ### 11.3 没有显示器时怎么测托盘逻辑
 
