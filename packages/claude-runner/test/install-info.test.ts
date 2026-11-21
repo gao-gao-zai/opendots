@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bundledClaude, findOnPath, parseCliVersion, readSdkVersion, resolveClaudeExecutable } from "../src/install-info.ts";
+import { bundledClaude, claudeShimMessage, cliVersion, envValue, findOnPath, findWindowsShim, parseCliVersion, readSdkVersion, resolveClaudeExecutable } from "../src/install-info.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -61,5 +61,40 @@ describe("install-info", () => {
     expect(resolveClaudeExecutable(sdk, null, `/nonexistent${path.delimiter}${bin}`)).toBe(path.join(bin, "claude"));
     expect(resolveClaudeExecutable(sdk, null, undefined)).toBeNull();
     expect(findOnPath("not-exec", bin)).toBeNull();
+  });
+
+  it("Windows（WIN-06）：分号分隔，只认 .exe；只有 claude.cmd 时 findWindowsShim 找得到它，说明里叫你填 claude.exe 的路径", () => {
+    const sdk = layout(null);
+    const npm = path.join(dir, "npm");
+    const local = path.join(dir, "local-bin");
+    fs.mkdirSync(npm);
+    fs.mkdirSync(local);
+    fs.writeFileSync(path.join(npm, "claude.cmd"), "", { mode: 0o755 });
+    fs.writeFileSync(path.join(npm, "claude"), "", { mode: 0o755 });
+    expect(findOnPath("claude", `${npm};`, "win32")).toBeNull();
+    expect(resolveClaudeExecutable(sdk, null, npm, "win32")).toBeNull();
+    expect(findWindowsShim("claude", `;${npm}`, "win32")).toBe(path.join(npm, "claude.cmd"));
+    expect(findWindowsShim("claude", npm, "linux")).toBeNull();
+    expect(claudeShimMessage(path.join(npm, "claude.cmd"))).toContain("claude.exe 的路径");
+    // 原生安装器装的 claude.exe 排在后面也找得到
+    fs.writeFileSync(path.join(local, "claude.exe"), "", { mode: 0o755 });
+    expect(resolveClaudeExecutable(sdk, null, `${npm};${local}`, "win32")).toBe(path.join(local, "claude.exe"));
+    // 别的系统上分号不是分隔符
+    expect(findOnPath("claude", `${npm};${local}`, "linux")).toBeNull();
+    expect(findOnPath("claude", `/nonexistent:${npm}`, "linux")).toBe(path.join(npm, "claude"));
+  });
+
+  it("envValue：Windows 上变量名不分大小写（先认一模一样的），别的系统上分", () => {
+    expect(envValue({ Path: "C:\\bin" }, "PATH", "win32")).toBe("C:\\bin");
+    expect(envValue({ Path: "a", PATH: "b" }, "PATH", "win32")).toBe("b");
+    expect(envValue({ Path: "C:\\bin" }, "PATH", "linux")).toBeUndefined();
+    expect(envValue({}, "PATH", "win32")).toBeUndefined();
+  });
+
+  it("cliVersion：Windows 上 Path 也传给 claude --version（拷的时候不分大小写）", async () => {
+    const fake = path.join(dir, "claude");
+    fs.writeFileSync(fake, `#!${process.execPath}\nconsole.log(process.env.PATH === "/marker" && process.env.DISABLE_AUTOUPDATER === "1" ? "2.1.400 (Claude Code)" : "x")\n`, { mode: 0o755 });
+    expect(await cliVersion(fake, { Path: "/marker" }, 20_000, "win32")).toBe("2.1.400");
+    expect(await cliVersion(fake, { Path: "/marker" }, 20_000, "linux")).toBeNull();
   });
 });

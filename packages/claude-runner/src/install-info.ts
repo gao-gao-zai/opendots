@@ -34,18 +34,52 @@ function isExecutable(p: string): boolean {
   }
 }
 
-/** 在 PATH 里找一个程序。 */
-export function findOnPath(name: string, pathVar: string | undefined): string | null {
-  if (!pathVar) return null;
-  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
-  for (const dir of pathVar.split(path.delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
+/**
+ * 取一个环境变量。Windows 上变量名不分大小写（系统里 PATH 叫 `Path`；process.env 自己不分，拷成普通对象以后就分了），
+ * 先认名字一模一样的，再认大小写不同的；别的系统上照原样。
+ */
+export function envValue(env: Readonly<Record<string, string | undefined>>, name: string, platform: string = process.platform): string | undefined {
+  const exact = env[name];
+  if (exact !== undefined || platform !== "win32") return exact;
+  const upper = name.toUpperCase();
+  const key = Object.keys(env).find((k) => k.toUpperCase() === upper);
+  return key === undefined ? undefined : env[key];
+}
+
+/** PATH 的各个目录（Windows 用分号，别的系统用冒号），空的去掉。 */
+function pathDirs(pathVar: string | undefined, platform: string): string[] {
+  if (!pathVar) return [];
+  return pathVar.split(platform === "win32" ? ";" : ":").filter((d) => d !== "");
+}
+
+/**
+ * 在 PATH 里找一个程序。Windows 上只认 `.exe`：npm 装出来的 `.cmd`、`.bat` 不带 shell 起不了
+ * （Node 20.12.2 起直接报 EINVAL），没有扩展名的文件也起不了。
+ */
+export function findOnPath(name: string, pathVar: string | undefined, platform: string = process.platform): string | null {
+  const ext = platform === "win32" ? ".exe" : "";
+  for (const dir of pathDirs(pathVar, platform)) {
+    const full = path.join(dir, name + ext);
+    if (isExecutable(full)) return full;
+  }
+  return null;
+}
+
+/** Windows 上 PATH 里第一个 `<name>.cmd` 或 `<name>.bat`（npm 全局安装生成的那种）；别的系统上总是 null。 */
+export function findWindowsShim(name: string, pathVar: string | undefined, platform: string = process.platform): string | null {
+  if (platform !== "win32") return null;
+  for (const dir of pathDirs(pathVar, platform)) {
+    for (const ext of [".cmd", ".bat"]) {
       const full = path.join(dir, name + ext);
       if (isExecutable(full)) return full;
     }
   }
   return null;
+}
+
+/** 只找到 npm 装的 `claude.cmd` 时的说明（和 Codex 的 codex.cmd 一样处理）。 */
+export function claudeShimMessage(shim: string): string {
+  return `SDK 自带的 claude 没有装上，PATH 里只有 npm 装的 ${shim}，它不能直接起：请在条目里填 claude.exe 的路径，或者重新安装 Claude Agent SDK`;
 }
 
 /** SDK 自带的 `claude`（可选依赖 `@anthropic-ai/claude-agent-sdk-<平台>-<架构>`），照 SDK 自己找的顺序。 */
@@ -73,9 +107,14 @@ export function bundledClaude(sdkPath: string, platform: string = process.platfo
 /**
  * 用哪个 `claude`：条目指定的；没指定时用 SDK 自带的（默认安装会带上），再没有就在 PATH 里找（m4-spec 2.2）。
  */
-export function resolveClaudeExecutable(sdkPath: string, executable: string | null, pathVar: string | undefined): string | null {
+export function resolveClaudeExecutable(
+  sdkPath: string,
+  executable: string | null,
+  pathVar: string | undefined,
+  platform: string = process.platform,
+): string | null {
   if (executable) return executable;
-  return bundledClaude(sdkPath) ?? findOnPath("claude", pathVar);
+  return bundledClaude(sdkPath, platform) ?? findOnPath("claude", pathVar, platform);
 }
 
 /** `<claude> --version` 的版本号，比如 "2.1.326 (Claude Code)" → "2.1.326"。 */
@@ -84,10 +123,13 @@ export function parseCliVersion(out: string): string | null {
   return m ? m[1]! : null;
 }
 
-/** 跑 `<claude> --version`，环境变量只给 PATH、HOME、LANG。不调模型。 */
-export function cliVersion(exe: string, env: Record<string, string>, timeoutMs = 20_000): Promise<string | null> {
+/** 跑 `<claude> --version`，环境变量只给 PATH、HOME、LANG、TMPDIR（Windows 上变量名不分大小写地取）。不调模型。 */
+export function cliVersion(exe: string, env: Record<string, string>, timeoutMs = 20_000, platform: string = process.platform): Promise<string | null> {
   const small: Record<string, string> = {};
-  for (const k of ["PATH", "HOME", "LANG", "TMPDIR", "DISABLE_AUTOUPDATER"]) if (env[k]) small[k] = env[k]!;
+  for (const k of ["PATH", "HOME", "LANG", "TMPDIR"]) {
+    const v = envValue(env, k, platform);
+    if (v) small[k] = v;
+  }
   small.DISABLE_AUTOUPDATER = "1";
   return new Promise((resolve) => {
     execFile(exe, ["--version"], { env: small, timeout: timeoutMs, windowsHide: true }, (err, stdout) => {

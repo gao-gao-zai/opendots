@@ -42,7 +42,9 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function harness(over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg?: string | null } = {}) {
+function harness(
+  over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg?: string | null; env?: Record<string, string | undefined>; platform?: string } = {},
+) {
   const frames: Frame[] = [];
   const exits: number[] = [];
   const sdk = new FakeSdk();
@@ -51,7 +53,8 @@ function harness(over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg
   const runner = new Runner({
     write: (line) => frames.push(JSON.parse(line) as Frame),
     exit: (c) => exits.push(c),
-    env: { PATH: "/nonexistent-bin", ANTHROPIC_API_KEY: "sk-runner-own-env" },
+    env: over.env ?? { PATH: "/nonexistent-bin", ANTHROPIC_API_KEY: "sk-runner-own-env" },
+    ...(over.platform ? { platform: over.platform } : {}),
     isRoot: false,
     sdkPathArg: over.sdkPathArg === undefined ? sdkPath : over.sdkPathArg,
     loadSdk:
@@ -89,6 +92,47 @@ describe("initialize", () => {
     expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
     expect(h.loaded).toEqual([sdkPath]);
     expect(h.cliCalls).toEqual([fs.realpathSync(bundled)]);
+  });
+
+  it("Windows：PATH 叫 Path 也找得到 claude.exe（SDK 自带的没装上时，WIN-06）", async () => {
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "claude.exe"), "", { mode: 0o755 });
+    // 平台按 win32 算：SDK 自带的找的是 claude-agent-sdk-win32-<架构>/claude.exe，这里没装
+    const h = harness({ env: { Path: `${path.join(dir, "nothing")};${bin}` }, platform: "win32" });
+    const r = await h.init();
+    expect(r.error).toBeUndefined();
+    expect(h.cliCalls).toEqual([path.join(bin, "claude.exe")]);
+  });
+
+  it("Windows：PATH 里只有 npm 装的 claude.cmd，initialize 明确报错，之后的方法一律 notReady（WIN-06）", async () => {
+    const bin = path.join(dir, "npm");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const h = harness({ env: { Path: bin }, platform: "win32" });
+    const r = await h.init();
+    expect(r.error?.code).toBe(RUNNER_ERRORS.internal);
+    expect(r.error?.message).toContain(path.join(bin, "claude.cmd"));
+    expect(r.error?.message).toContain("claude.exe 的路径");
+    expect(h.cliCalls).toEqual([]);
+    expect((await h.call("probe", { configDir: null, auth: "api_key", env: {} })).error?.code).toBe(RUNNER_ERRORS.notReady);
+    // 条目填了 claude.exe 的路径就照常
+    const h2 = harness({ env: { Path: bin }, platform: "win32" });
+    expect((await h2.call("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath, executable: "C:\\tools\\claude.exe" })).error).toBeUndefined();
+    expect(h2.cliCalls).toEqual(["C:\\tools\\claude.exe"]);
+  });
+
+  it("别的系统：PATH 只认大写，claude.cmd 不当回事；什么都没找到时照旧回 cliVersion null", async () => {
+    const bin = path.join(dir, "npm");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "claude.cmd"), "", { mode: 0o755 });
+    fs.rmSync(bundled);
+    const h = harness({ env: { Path: bin, PATH: "/nonexistent-bin" }, platform: "linux" });
+    const r = await h.init();
+    expect(r.result).toMatchObject({ cliVersion: null, sdkVersion: "0.3.326" });
+    expect(h.cliCalls).toEqual([]);
   });
 
   it("条目指定了 claude 时用它", async () => {
