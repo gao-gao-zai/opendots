@@ -45,7 +45,7 @@ import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts"
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
-import { run } from "./lib/exec.ts";
+import { defaultToolchainEnv, run } from "./lib/exec.ts";
 import { runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
 import { linuxLauncher } from "./lib/launcher.ts";
 import { collectPackageLicenses, renderNotices, renderSourceInfo, resolveWebLicenses, type PackageLicense, type WebNotice } from "./lib/licenses.ts";
@@ -62,7 +62,6 @@ const RELEASE = join(REPO, "release");
 const STAGE = join(RELEASE, ".stage");
 const CACHE = join(RELEASE, ".cache");
 const PKG_DIR = join(REPO, "scripts", "package");
-const DEFAULT_TOOLCHAIN_ENV = "/opt/opendots-build/scripts/env.sh";
 
 /** 四个入口（名字和 tsdown.config.ts 一致）。 */
 const ENTRIES = ["server", "info-worker", "claude-runner", "opendots-mcp"] as const;
@@ -91,7 +90,7 @@ function parseArgs(argv: string[]): Options {
     skipInstall: false,
     allowIncomplete: false,
     noInno: false,
-    toolchainEnv: process.env.OPENDOTS_TOOLCHAIN_ENV ?? DEFAULT_TOOLCHAIN_ENV,
+    toolchainEnv: defaultToolchainEnv(),
     winePrefix: undefined,
     innoLicense: undefined,
     prebuiltExe: undefined,

@@ -12,8 +12,8 @@
 // OPENAI_API_KEY=sk-fake-…；信息搜集抓的是 http://[3ffe::1]/doc（6bone，早已不路由），服务的 HTTP_PROXY 指到本机的假 CONNECT
 // 代理，代理一律转到本机的假网页；codex、claude、dsh 都是假的脚本。只结束自己起的进程（TrayRun 的子进程、记下的假 dsh 的 pid）。
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { CLAUDE_TESTED_CLI_VERSION, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
@@ -258,9 +258,33 @@ function usageOnce(node: string, shim: string, env: Record<string, string>): { s
   return { status: r.status, count: r.stderr.split("用法：").length - 1, stdout: r.stdout };
 }
 
+/**
+ * 跑启动脚本的 --version（照构建第 7 步的自检，lib/self-check.ts）：临时 HOME、配置目录、数据目录，端口 0；
+ * PATH 只有系统目录（脚本是 /bin/sh，要 dirname）。--version 不该建数据目录。
+ */
+function launcherVersion(path: string, scratchParent: string): { status: number | null; stdout: string; stderr: string; madeDataDir: boolean } {
+  mkdirSync(scratchParent, { recursive: true });
+  const scratch = mkdtempSync(join(scratchParent, "v-"));
+  const dataDir = join(scratch, "data");
+  const env = { PATH: "/usr/bin:/bin", HOME: scratch, XDG_CONFIG_HOME: join(scratch, ".config"), TMPDIR: scratch, OPENDOTS_DATA_DIR: dataDir, OPENDOTS_PORT: "0", LANG: "C.UTF-8" };
+  const r = spawnSync(path, ["--version"], { env, cwd: scratch, encoding: "utf8", timeout: 30_000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: `${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`, madeDataDir: existsSync(dataDir) };
+}
+
 export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
   const t0 = Date.now();
   const timings: string[] = [];
+  // 不挡后面步骤的断言（check）没过的：记下，全部跑完再算没通过
+  const later: string[] = [];
+  const check = (cond: unknown, what: string, detail?: () => string): void => {
+    if (cond) {
+      console.log(`    ok  ${what}`);
+      return;
+    }
+    const d = detail?.() ?? "";
+    console.log(`    不对 ${what}${d ? `\n         ${d.split("\n").join("\n         ")}` : ""}`);
+    later.push(`${what}${d ? `（${d.split("\n")[0]}）` : ""}`);
+  };
   const step = async (title: string, fn: () => Promise<void>) => {
     const s = Date.now();
     console.log(`\n== ${title}`);
@@ -550,6 +574,22 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
         const u = usageOnce(node, script, shimEnv);
         pass(u.status === 2 && u.count === 1 && u.stdout === "", `不带参数${what}：用法只打印一遍（stderr 里"用法："${u.count} 次），退出码 ${u.status}`);
       }
+      // 启动脚本 opendots（2.3）的 --version：直接跑，和经指向它的符号链接跑（比如 ~/bin/opendots → <安装目录>/opendots）。
+      // 审查 lic-packaging-3：脚本按 $(dirname "$0") 找 node，经链接跑时找错目录、退出码 127。A 块修；修好之前这两条不对，
+      // 用 check（记下、接着跑完别的步骤，最后整个冒烟算没通过）。
+      const launcher = join(root, "opendots");
+      const links = join(o.work, "launcher-links");
+      mkdirSync(join(links, "rel"), { recursive: true });
+      symlinkSync(launcher, join(links, "opendots"));
+      symlinkSync(relative(join(links, "rel"), launcher), join(links, "rel", "opendots"));
+      for (const [what, path] of [
+        ["直接跑启动脚本", launcher],
+        ["经绝对路径的符号链接跑启动脚本", join(links, "opendots")],
+        ["经相对路径的符号链接跑启动脚本", join(links, "rel", "opendots")],
+      ] as const) {
+        const v = launcherVersion(path, join(o.work, "launcher-run"));
+        check(v.status === 0 && v.stdout === `${o.version}\n` && !v.madeDataDir, `${what} --version：输出 ${JSON.stringify(v.stdout)}、退出码 ${v.status}${v.madeDataDir ? "、建了数据目录" : ""}`, () => v.stderr.trim());
+      }
       sample(ev, "A opendots-mcp 以后", runA, allowedA);
     });
 
@@ -757,4 +797,5 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
     for (const c of closers.reverse()) await c().catch(() => {});
   }
   console.log(`\n各步用时：\n${timings.map((t) => `  ${t}`).join("\n")}\nLinux 部分一共 ${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
+  if (later.length > 0) throw new SmokeError(`别的步骤都跑完了，有 ${later.length} 条没过：\n${later.map((l) => `  - ${l}`).join("\n")}`);
 }

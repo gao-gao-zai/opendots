@@ -48,24 +48,38 @@ export function run(cmd: string, args: readonly string[], opts: RunOptions = {})
   });
 }
 
+/** mono、wine 的环境文件的默认位置（build.ts、check-windows.ts 的 --toolchain-env；也可用 OPENDOTS_TOOLCHAIN_ENV）。 */
+export const DEFAULT_TOOLCHAIN_ENV = "/opt/opendots-build/scripts/env.sh";
+
+/** --toolchain-env 不给时用哪个：OPENDOTS_TOOLCHAIN_ENV，否则默认位置。 */
+export function defaultToolchainEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env.OPENDOTS_TOOLCHAIN_ENV ?? DEFAULT_TOOLCHAIN_ENV;
+}
+
 /**
  * 在工具链环境里跑（mono、wine 一律先 source 工具目录的 env.sh：HOME、XDG_*、WINEPREFIX 都指到工具目录，
- * 不碰真的主目录）。extraEnv 在 source 之后再 export，用来换 WINEPREFIX 这类。
+ * 不碰真的主目录）。extraEnv 在 source 之后再 export，用来换 WINEPREFIX 这类；unset 里的在 source 之后去掉。
  */
 export function runInToolchain(
   envSh: string,
   cmd: string,
   args: readonly string[],
-  opts: RunOptions & { extraEnv?: Record<string, string> } = {},
+  opts: RunOptions & { extraEnv?: Record<string, string>; unset?: readonly string[] } = {},
 ): Promise<RunResult> {
-  const exports = Object.entries(opts.extraEnv ?? {})
-    .map(([k, v]) => {
-      if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) throw new Error(`环境变量名不对：${k}`);
-      return `export ${k}=${shellQuote(v)}; `;
-    })
+  return run("bash", ["-c", toolchainScript(envSh, opts.extraEnv ?? {}, opts.unset ?? []), "bash", cmd, ...args], opts);
+}
+
+/** runInToolchain 的 bash -c 脚本：source env.sh，export extraEnv，unset 那几个，再 exec "$@"。 */
+export function toolchainScript(envSh: string, extraEnv: Record<string, string>, unset: readonly string[]): string {
+  const name = (k: string): string => {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) throw new Error(`环境变量名不对：${k}`);
+    return k;
+  };
+  const exports = Object.entries(extraEnv)
+    .map(([k, v]) => `export ${name(k)}=${shellQuote(v)}; `)
     .join("");
-  const script = `. ${shellQuote(envSh)} && ${exports}exec "$@"`;
-  return run("bash", ["-c", script, "bash", cmd, ...args], opts);
+  const unsets = unset.map((k) => `unset ${name(k)}; `).join("");
+  return `. ${shellQuote(envSh)} && ${exports}${unsets}exec "$@"`;
 }
 
 /** 单引号转义，给 bash -c 拼脚本用。 */
