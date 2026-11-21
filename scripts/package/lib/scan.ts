@@ -9,10 +9,16 @@
 //                  换 SDK 版本（adapter-claude/src/versions.ts）时要重新确认这两个串还在。
 //   import-meta-main  出现 import.meta.main（打成单文件后它对每个模块都成立，F2 第 5 条）。
 //   main-check     出现"是不是主模块"的判断：`=== process.argv[1]`、`process.argv[1] ===`、`require.main ===`（F13）。
-//   ts-path        出现指向 .ts 的相对路径字面量（"./x.ts"、'../x.ts'，不含 .d.ts）。来源是白名单里的文件时放行：
-//                  pi-ai 按变量加载、走不到的两个文件（F1）。
-//   new-url-relative  `new URL("./…", import.meta.url)` 这种按产物位置拼的相对路径（打成单文件后 import.meta.url 都是产物本身，
-//                  拼出来的就错了；B 块改成问 layout 以后，我们的代码里不该再有）。
+//   ts-path        出现指向 .ts 的路径字面量（不含 .d.ts）。分两种行：
+//                  - 来源里有我们的代码（仓库 packages/ 下、不在 node_modules 里）的行：凡是以 .ts 结尾的字符串字面量都报，
+//                    不要求 ./ 开头（"worker.ts"、join(import.meta.dirname, "worker.ts")、`${dir}/main.ts` 都算）。
+//                    单独的扩展名 ".ts" 和通配 "*.ts" 不是文件，不算。放行的只有 OUR_TS_LITERAL_ALLOWED 里按来源文件 + 字面量
+//                    列出来的（layout.ts 的开发版布局）。
+//                  - 别的行（依赖）：只报相对路径 "./x.ts"、'../x.ts'；来源是白名单里的文件时放行：pi-ai 按变量加载、
+//                    走不到的两个文件（F1）。
+//   new-url-relative  `new URL("…", import.meta.url)` 这种按产物位置拼的相对路径（打成单文件后 import.meta.url 都是产物本身，
+//                  拼出来的就错了；B 块改成问 layout 以后，我们的代码里不该再有）。我们的代码：第一个参数是不带协议、
+//                  不以 / 开头的字符串就报（"migrations/"、"worker.ts" 也算）；依赖：只报 ./、../ 开头的。
 //   pe-subsystem   见 pe.ts（托盘 2、odjob 3）。
 import type { BundleManifest } from "./manifest.ts";
 
@@ -44,18 +50,84 @@ export const TS_PATH_ALLOWED_SOURCES = [
   "/node_modules/@earendil-works/pi-ai/dist/api/bedrock-converse-stream.lazy.js",
 ] as const;
 
+/**
+ * 我们的代码里放行的 .ts 字面量：按来源文件（相对仓库根目录）+ 字面量全文认，这一行的来源必须全是这个文件。
+ * layout.ts 的开发版布局（直接跑源码时才走；打包版里 resolveLayout 先看到 build.json，走 packagedLayout）。
+ */
+export const OUR_TS_LITERAL_ALLOWED: readonly { source: string; literal: string }[] = [
+  { source: "packages/server/src/runtime/layout.ts", literal: "layout.ts" },
+  { source: "packages/server/src/runtime/layout.ts", literal: "worker.ts" },
+  { source: "packages/server/src/runtime/layout.ts", literal: "main.ts" },
+  { source: "packages/server/src/runtime/layout.ts", literal: "mcp-shim-main.ts" },
+];
+
+/** 一行代码里的命中。 */
+interface Hit {
+  at: number;
+  len: number;
+}
+
+/** 一行的来源。 */
+interface LineSources {
+  /** 绝对路径（正斜杠）；.map 里查不到的为 null。 */
+  abs: readonly (string | null)[];
+  /** 相对仓库根目录。 */
+  rel: readonly string[];
+  /** 有来自我们代码的（仓库 packages/ 下、不在 node_modules 里）。 */
+  ours: boolean;
+}
+
 interface LineRule {
   rule: ScanRule;
-  re: RegExp;
-  /** 命中时，这一行的来源全在白名单里就放行。 */
-  allowedSources?: readonly string[];
+  /** 这一行第一处不放行的命中；没有为 null。 */
+  match(text: string, src: LineSources): Hit | null;
+}
+
+function firstMatch(re: RegExp, text: string): Hit | null {
+  re.lastIndex = 0;
+  const m = re.exec(text);
+  return m === null ? null : { at: m.index, len: m[0].length };
+}
+
+/** 一行里以 .ts 结尾的字符串字面量（不含 .d.ts、单独的 ".ts"、"*.ts"）。按结尾的 `.ts` 加引号找，往回找同一种引号当开头：
+ * 不靠成对匹配引号，注释里的撇号、正则里的引号打乱不了"有没有"，最多让取出来的字面量不对（那就对不上白名单，照样报）。 */
+export function tsLiterals(text: string): (Hit & { literal: string | null })[] {
+  const out: (Hit & { literal: string | null })[] = [];
+  const re = /\.ts(["'`])/g;
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    const before = text[m.index - 1];
+    if (before === undefined || /[\s"'`/\\.*]/.test(before)) continue;
+    if (text.slice(m.index - 2, m.index) === ".d") continue;
+    const end = m.index + 3;
+    const open = text.lastIndexOf(m[1] as string, m.index - 1);
+    const at = open < 0 ? m.index : open;
+    out.push({ at, len: end + 1 - at, literal: open < 0 ? null : text.slice(open + 1, end) });
+  }
+  return out;
+}
+
+function ourTsLiteral(text: string, src: LineSources): Hit | null {
+  for (const h of tsLiterals(text)) {
+    const ok = OUR_TS_LITERAL_ALLOWED.some((a) => a.literal === h.literal && src.rel.length > 0 && src.rel.every((r) => r === a.source));
+    if (!ok) return h;
+  }
+  return null;
+}
+
+const TS_PATH_RELATIVE = /["'`]\.{1,2}\/[^"'`\s]*(?<!\.d)\.ts["'`]/g;
+const NEW_URL_DOT = /new URL\(\s*["'`]\.{1,2}\/[^)]*import\.meta\.url/g;
+const NEW_URL_RELATIVE = /new URL\(\s*["'`](?![a-zA-Z][a-zA-Z0-9+.-]*:|\/)[^)]*import\.meta\.url/g;
+
+/** 来源全在 TS_PATH_ALLOWED_SOURCES 里（只用于依赖的行）。 */
+function piAiAllowed(src: LineSources): boolean {
+  return src.abs.length > 0 && src.abs.every((p) => p !== null && TS_PATH_ALLOWED_SOURCES.some((suffix) => p.endsWith(suffix)));
 }
 
 const LINE_RULES: readonly LineRule[] = [
-  { rule: "import-meta-main", re: /import\.meta\.main\b/g },
-  { rule: "main-check", re: /===\s*process\.argv\[1\]|process\.argv\[1\]\s*===|require\.main\s*===|===\s*require\.main\b/g },
-  { rule: "ts-path", re: /["'`]\.{1,2}\/[^"'`\s]*(?<!\.d)\.ts["'`]/g, allowedSources: TS_PATH_ALLOWED_SOURCES },
-  { rule: "new-url-relative", re: /new URL\(\s*["'`]\.{1,2}\/[^)]*import\.meta\.url/g },
+  { rule: "import-meta-main", match: (t) => firstMatch(/import\.meta\.main\b/g, t) },
+  { rule: "main-check", match: (t) => firstMatch(/===\s*process\.argv\[1\]|process\.argv\[1\]\s*===|require\.main\s*===|===\s*require\.main\b/g, t) },
+  { rule: "ts-path", match: (t, src) => (src.ours ? ourTsLiteral(t, src) : piAiAllowed(src) ? null : firstMatch(TS_PATH_RELATIVE, t)) },
+  { rule: "new-url-relative", match: (t, src) => firstMatch(src.ours ? NEW_URL_RELATIVE : NEW_URL_DOT, t) },
 ];
 
 export interface ScanBundleInput {
@@ -70,6 +142,7 @@ export interface ScanBundleInput {
 export function scanBundle(input: ScanBundleInput): Finding[] {
   const { manifest, code } = input;
   const rel = (p: string | null): string => (p === null ? "?" : p.startsWith(`${input.repoRoot}/`) ? p.slice(input.repoRoot.length + 1) : p);
+  const isOurs = (p: string | null): boolean => p !== null && p.startsWith(`${input.repoRoot}/packages/`) && !p.includes("/node_modules/");
   const findings: Finding[] = [];
 
   // 模块清单：SDK 的模块
@@ -83,16 +156,13 @@ export function scanBundle(input: ScanBundleInput): Finding[] {
   for (const [i, text] of lines.entries()) {
     const srcIdx = manifest.lineSources[i] ?? [];
     const srcPaths = srcIdx.map((s) => manifest.sources[s] ?? null);
+    const src: LineSources = { abs: srcPaths, rel: srcPaths.map(rel), ours: srcPaths.some(isOurs) };
     for (const sig of SDK_SIGNATURES) {
-      if (text.includes(sig)) findings.push({ rule: "sdk-signature", artifact: manifest.artifact, line: i + 1, text: sig, sources: srcPaths.map(rel) });
+      if (text.includes(sig)) findings.push({ rule: "sdk-signature", artifact: manifest.artifact, line: i + 1, text: sig, sources: [...src.rel] });
     }
     for (const r of LINE_RULES) {
-      r.re.lastIndex = 0;
-      const m = r.re.exec(text);
-      if (m === null) continue;
-      const allowed = r.allowedSources;
-      if (allowed !== undefined && srcPaths.length > 0 && srcPaths.every((p) => p !== null && allowed.some((suffix) => p.endsWith(suffix)))) continue;
-      findings.push({ rule: r.rule, artifact: manifest.artifact, line: i + 1, text: snippet(text, m.index, m[0].length), sources: srcPaths.map(rel) });
+      const h = r.match(text, src);
+      if (h !== null) findings.push({ rule: r.rule, artifact: manifest.artifact, line: i + 1, text: snippet(text, h.at, h.len), sources: [...src.rel] });
     }
   }
   return findings;
