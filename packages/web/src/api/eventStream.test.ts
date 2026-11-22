@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import type { StoredEvent } from "@opendots/contracts";
+import type { DotOutputFrame, DotOutputUpdate, StoredEvent } from "@opendots/contracts";
 import { LiveEvents } from "./eventStream.ts";
 import type { EventSourceLike, Scheduler } from "./eventStream.ts";
 import type { OutputFrame } from "./outputStore.ts";
@@ -59,6 +59,7 @@ function setup(opts: { auth?: () => Promise<boolean>; initialAfter?: number } = 
   const sources: FakeSource[] = [];
   const events: StoredEvent[] = [];
   const outputs: OutputFrame[] = [];
+  const dotOutputs: DotOutputUpdate[] = [];
   const resyncs: number[] = [];
   let firstSyncs = 0;
   const scheduler = new FakeScheduler();
@@ -72,13 +73,14 @@ function setup(opts: { auth?: () => Promise<boolean>; initialAfter?: number } = 
     scheduler,
     onEvent: (e) => events.push(e),
     onOutput: (o) => outputs.push(o),
+    onDotOutput: (o) => dotOutputs.push(o),
     onResync: (s) => resyncs.push(s),
     onFirstSync: () => firstSyncs++,
     checkAuth: opts.auth,
     backoffMs: [100, 200],
     initialAfter: opts.initialAfter ?? null,
   });
-  return { live, sources, events, outputs, resyncs, scheduler, firstSyncs: () => firstSyncs };
+  return { live, sources, events, outputs, dotOutputs, resyncs, scheduler, firstSyncs: () => firstSyncs };
 }
 
 /** 等 checkAuth 的 Promise 和后面的 connect 跑完。 */
@@ -160,6 +162,33 @@ describe("LiveEvents", () => {
     expect(t.firstSyncs()).toBe(1);
     t.sources[2]!.fail(true);
     expect(t.scheduler.pending.map((p) => p.ms)).toEqual([100]);
+  });
+
+  it("Dot 的快照和更新不改变事件序号，重连空快照照样交给缓存，旧连接和坏帧忽略", async () => {
+    const t = setup();
+    const item: DotOutputFrame = { dotId: "dot_1", sessionId: "dss_1", streamId: "stream_1", text: "你好", status: "streaming", ordinal: null };
+    t.live.start();
+    const s = t.sources[0]!;
+    s.open();
+    s.emit("synchronized", { sequence: 10 });
+    s.emit("dot-output", { type: "snapshot", items: [item] });
+    s.emit("dot-output", { type: "update", item: { ...item, status: "complete", ordinal: 3 } });
+    for (const bad of [null, {}, { type: "snapshot", items: [null] }, { type: "update", item: { ...item, text: 2 } }, { type: "update", item: { ...item, status: "other" } }, { type: "update", item: { ...item, ordinal: -1 } }]) s.emit("dot-output", bad);
+    expect(t.dotOutputs).toHaveLength(2);
+    expect(t.live.lastSequence).toBe(10);
+    s.fail(true);
+    t.scheduler.runAll();
+    await flush();
+    s.emit("dot-output", { type: "snapshot", items: [item] });
+    t.sources[1]!.open();
+    t.sources[1]!.emit("synchronized", { sequence: 10 });
+    t.sources[1]!.emit("dot-output", { type: "snapshot", items: [] });
+    expect(t.dotOutputs).toEqual([
+      { type: "snapshot", items: [item] },
+      { type: "update", item: { ...item, status: "complete", ordinal: 3 } },
+      { type: "snapshot", items: [] },
+    ]);
+    expect(t.sources[1]!.url).toBe("/api/v1/events?after=10");
   });
 
   it("没登录（401）时停下，不再重连", async () => {

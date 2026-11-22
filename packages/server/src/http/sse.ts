@@ -3,6 +3,8 @@
 // 发 synchronized，冲掉缓冲（跳过已发过的序号），然后转实时。补发超过上限时改发 resync。
 import type { StoredEvent } from "@opendots/contracts";
 import type { EventFeed, OutputChunk, OutputFeed, ReadStore } from "../types.ts";
+import type { DotOutputSource } from "../dot/output.ts";
+import type { DotOutputFrame, DotOutputUpdate } from "@opendots/contracts";
 
 export interface StreamFilter {
   kind: string;
@@ -35,6 +37,7 @@ export const MAX_BACKLOG_FRAMES = 10_000;
 export interface EventStreamOptions {
   feed: EventFeed;
   output: OutputFeed;
+  dotOutput?: DotOutputSource;
   store: ReadStore;
   after: number;
   /** 为空表示不筛选。 */
@@ -155,6 +158,12 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
     !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
   const wantsOutput = (c: OutputChunk): boolean =>
     streams === null || streams.some((s) => s.kind === "agent" && s.id === c.agentId);
+  const wantsDotOutput = (c: DotOutputFrame): boolean =>
+    streams === null || streams.some((s) => s.kind === "dot" && s.id === c.dotId);
+
+  function sendDotOutput(update: DotOutputUpdate): void {
+    send(formatSse({ event: "dot-output", data: JSON.stringify(update) }));
+  }
 
   function close(): void {
     if (closed) return;
@@ -240,6 +249,9 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
           send(formatSse({ event: "output", data: JSON.stringify(chunk) }));
         }),
       );
+      if (opts.dotOutput) cleanups.push(opts.dotOutput.subscribe((item) => {
+        if (live && !closed && wantsDotOutput(item)) sendDotOutput({ type: "update", item });
+      }));
       const timer = scheduler.setInterval(() => send(HEARTBEAT_FRAME), heartbeatMs);
       cleanups.push(() => scheduler.clearInterval(timer));
       for (const signal of [opts.signal, policy?.close]) {
@@ -255,6 +267,7 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
       if (opts.track) cleanups.push(opts.track());
       try {
         catchUp();
+        if (!closed && opts.dotOutput) sendDotOutput({ type: "snapshot", items: opts.dotOutput.snapshot().filter(wantsDotOutput) });
       } catch (err) {
         opts.onError?.(err);
         close();

@@ -146,6 +146,7 @@ class ExternalDotsService implements ExternalDots {
     this.limits = new DotLimitTimers({ store: deps.store, sink: deps.bus, feed: deps.bus, clock: deps.clock, scheduler: timers, logger: this.logger });
     const store = deps.store;
     this.rtDeps = {
+      output: deps.dotOutput,
       sink: deps.bus,
       store,
       clock: deps.clock,

@@ -2,6 +2,7 @@
 // HTTP 层的依赖（由 main.ts 接起来）。
 import type { Dot, Gate, InfoSearchTestRequest, InfoSearchTestResponse, McpShimInfo, McpToolsResponse, SystemInfo, Workspace } from "@opendots/contracts";
 import type { ExternalDots } from "../dot/external.ts";
+import type { DotOutputSource } from "../dot/output.ts";
 import type { DataDirService } from "../runtime/data-dir/service.ts";
 import type {
   Clock,
@@ -66,6 +67,7 @@ export interface HttpAppDeps {
   sink: CommandSink;
   feed: EventFeed;
   output: OutputFeed;
+  dotOutput?: DotOutputSource;
   store: ReadStore;
   clock: Clock;
   /** 预留：HTTP 层目前不需要生成编号。 */

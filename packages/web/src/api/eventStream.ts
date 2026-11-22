@@ -3,7 +3,7 @@
 // 'event' 帧按序号去重后交给缓存更新；'resync' 让全部查询重新拉取；'output' 交给输出缓存；
 // 'synchronized' 之后就是实时的。浏览器自己会带 Last-Event-ID 重连；它放弃了（比如 401、服务没起来），
 // 这里先确认登录状态，再按退避时间用 after=<最后序号> 重新连接。时钟由调用方注入，测试里不用真实时间。
-import type { StoredEvent } from "@opendots/contracts";
+import type { DotOutputFrame, DotOutputUpdate, StoredEvent } from "@opendots/contracts";
 import { createStore } from "../lib/store.ts";
 import type { Store } from "../lib/store.ts";
 import type { OutputFrame } from "./outputStore.ts";
@@ -34,6 +34,7 @@ export interface LiveEventsOptions {
   scheduler: Scheduler;
   onEvent: (event: StoredEvent) => void;
   onOutput: (frame: OutputFrame) => void;
+  onDotOutput?: (update: DotOutputUpdate) => void;
   /** 服务端要补发的太多，改发 resync：客户端重新拉读模型。 */
   onResync: (sequence: number) => void;
   /** 第一次 synchronized：在这之前发出的读请求可能漏掉了订阅前的事件，调用方重新拉一遍。 */
@@ -59,6 +60,14 @@ function parseJson(data: unknown): unknown {
 function sequenceOf(data: unknown): number | null {
   const s = (data as { sequence?: unknown } | null)?.sequence;
   return typeof s === "number" && Number.isFinite(s) ? s : null;
+}
+
+function isDotOutputFrame(value: unknown): value is DotOutputFrame {
+  if (!value || typeof value !== "object") return false;
+  const f = value as Partial<DotOutputFrame>;
+  return typeof f.dotId === "string" && typeof f.sessionId === "string" && typeof f.streamId === "string" && typeof f.text === "string"
+    && (f.status === "streaming" || f.status === "complete" || f.status === "discarded")
+    && (f.ordinal === null || (typeof f.ordinal === "number" && Number.isSafeInteger(f.ordinal) && f.ordinal >= 0));
 }
 
 export class LiveEvents {
@@ -122,6 +131,7 @@ export class LiveEvents {
     src.addEventListener("open", mine(() => this.setState("replaying")));
     src.addEventListener("event", mine((ev) => this.handleEvent(ev)));
     src.addEventListener("output", mine((ev) => this.handleOutput(ev)));
+    src.addEventListener("dot-output", mine((ev) => this.handleDotOutput(ev)));
     src.addEventListener("resync", mine((ev) => this.handleResync(ev)));
     src.addEventListener("synchronized", mine((ev) => this.handleSynchronized(ev)));
     src.addEventListener("error", mine(() => this.handleError(src)));
@@ -142,6 +152,16 @@ export class LiveEvents {
     const data = parseJson(ev.data) as OutputFrame | null;
     if (!data || typeof data.itemId !== "string" || typeof data.chunk !== "string") return;
     this.opts.onOutput(data);
+  }
+
+  private handleDotOutput(ev: MessageEvent): void {
+    const data = parseJson(ev.data) as Partial<DotOutputUpdate> | null;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "snapshot" && Array.isArray(data.items) && data.items.every(isDotOutputFrame)) {
+      this.opts.onDotOutput?.({ type: "snapshot", items: data.items });
+    } else if (data.type === "update" && isDotOutputFrame(data.item)) {
+      this.opts.onDotOutput?.({ type: "update", item: data.item });
+    }
   }
 
   private handleResync(ev: MessageEvent): void {

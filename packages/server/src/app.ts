@@ -76,6 +76,7 @@ import { VaultManager } from "./secrets/manager.ts";
 import { checkVaultKey, recoverNextFile, type NextRecovery, type PendingVaultRecord } from "./secrets/recovery.ts";
 import { closableProbeProcesses, managedProbeSpawn } from "./runtimes/probe-spawn.ts";
 import { RedactingOutputFeed } from "./secrets/output-redact.ts";
+import { DotOutputFeed } from "./dot/output.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
 import type { Clock, IdGen, Paths, WebSessionStore } from "./types.ts";
@@ -436,6 +437,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const output = new MemoryOutputFeed();
   // 外部智能体的流式输出推给网页之前脱敏（第 15 节第 17 条）：和入库用同一个脱敏函数，切在两个片段之间的值也认
   const redactedOutput = new RedactingOutputFeed({ inner: output, redactText, secretValues });
+  const dotOutput = new DotOutputFeed({ redactText, secretValues });
   const webSessions = new SqliteWebSessionStore(db);
   // 关口是 maintenance 时（静默以后、关闭途中）网页会话照样认，只是不再写库（m5-spec 10.3 第 2 步：库里不再写）：
   // 不更新最后使用时间、不顺手删过期的；建新会话（配对）由 HTTP 层先按关口回 503，走到这里的也拒绝。
@@ -826,6 +828,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     proxyTokens,
     modelProxy,
     output,
+    dotOutput,
     settings,
     hostEnv,
     platform,
@@ -1145,6 +1148,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       sink: bus,
       feed: bus,
       output,
+      dotOutput,
       store,
       clock,
       ids: idGen,

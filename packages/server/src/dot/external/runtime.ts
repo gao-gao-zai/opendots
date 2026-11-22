@@ -55,6 +55,7 @@ import type { DotLogger, DotRuntimeDeps, Timers } from "../deps.ts";
 import { buildExternalSeed, buildExternalSessionContent } from "../prompt.ts";
 import { BLOCKED_STATUSES, FLUSH_TOOL_BLOCK_TEXT } from "../runtime.ts";
 import { estimateTextTokens } from "../stream.ts";
+import type { DotOutputSink } from "../output.ts";
 import { dispatchDotTool, type DotToolOutcome } from "../tool-dispatch.ts";
 import { isMutatingTool } from "../tools.ts";
 import type { CommandSink, Clock, DotCommandRecord, IdGen, ReadStore } from "../../types.ts";
@@ -124,6 +125,7 @@ export interface DotMcpBinding {
 
 /** 外部大脑的运行时要的依赖。都由 createExternalDots 注入，测试里换成假的。 */
 export interface ExternalRuntimeDeps {
+  output?: DotOutputSink;
   sink: CommandSink;
   store: ReadStore;
   clock: Clock;
@@ -390,6 +392,7 @@ export class ExternalDotRuntime {
   /** 下一轮的用途（存记忆、压缩摘要、普通的一批）。 */
   private nextPurpose: DotTurnPurpose = "batch";
   private sample: SamplePart[] = [];
+  private preview: { id: string; parts: Map<string, { text: string; complete: boolean }> } | null = null;
   private readonly inFlightBatches = new Map<string, InFlightBatch>();
   private readonly inFlight = new Set<string>();
   private baseBoard: BoardSnapshot | null = null;
@@ -566,7 +569,12 @@ export class ExternalDotRuntime {
       live.unsubscribe();
       if (!opts.crash) await live.session.close().catch(() => undefined);
     }
-    if (!opts.crash) await this.chain.catch(() => undefined);
+    if (!opts.crash) {
+      await this.chain.catch(() => undefined);
+      await this.events.catch(() => undefined);
+      if (live && (this.sample.length > 0 || this.preview)) await this.flushSample(live, null, true);
+    }
+    this.clearPreview();
   }
 
   /** 等串行队列和事件处理都停下来（测试用）。 */
@@ -1194,7 +1202,7 @@ export class ExternalDotRuntime {
     }
     await this.events.catch(() => undefined);
     // 攒着的采样（自带工具的条目、平台的说明，2.9"照样记下"）：没等到 usage 收尾，照打断的规则记一条 excluded 的 assistant 消息。
-    if (live && this.sample.length > 0) await this.flushSample(live, null, true);
+    if (live && (this.sample.length > 0 || this.preview)) await this.flushSample(live, null, true);
     const turn = this.turn;
     if (turn) await this.endTurn("aborted", "大脑会话已关闭", undefined);
     this.afterTurnGone(turn);
@@ -1213,6 +1221,7 @@ export class ExternalDotRuntime {
     this.inFlight.clear();
     this.takenBoard = null;
     this.sample = [];
+    this.clearPreview();
     this.flush = null;
     this.toolsRunning = 0;
     this.turnsEnded++;
@@ -1288,6 +1297,9 @@ export class ExternalDotRuntime {
         return;
       case "item":
         await this.onItem(live, e.item);
+        return;
+      case "text.delta":
+        this.updatePreview(live, e.nativeId, e.text, false);
         return;
       case "usage":
         await this.onUsage(live, e);
@@ -1387,6 +1399,7 @@ export class ExternalDotRuntime {
         return;
       case "assistant_text":
         if (item.text) this.sample.push({ type: "text", text: item.text });
+        this.updatePreview(live, item.nativeId ?? this.deps.ids.newId("dotMessage"), item.text ?? "", true);
         return;
       case "tool_call": {
         const args = item.data && typeof item.data === "object" && !Array.isArray(item.data) ? (item.data as Record<string, unknown>) : {};
@@ -1456,7 +1469,16 @@ export class ExternalDotRuntime {
   private async flushSample(live: Live, usage: TurnTokens | null, failed: boolean): Promise<void> {
     const content = this.sample;
     this.sample = [];
-    if (content.length === 0) return;
+    const preview = this.preview;
+    this.preview = null;
+    // 中断/退出时可能没有 item/completed：把已经收到的可见文字照中断消息的规则保存。
+    if (preview) for (const part of preview.parts.values()) {
+      if (!part.complete && part.text) content.push({ type: "text", text: part.text });
+    }
+    if (content.length === 0) {
+      if (preview) this.deps.output?.complete(preview.id, null);
+      return;
+    }
     const u = usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     const brain = this.currentSession()?.brain;
     const message = {
@@ -1475,9 +1497,27 @@ export class ExternalDotRuntime {
       },
       stopReason: failed ? "aborted" : content.some((c) => c.type === "toolCall") ? "toolUse" : "stop",
       timestamp: this.deps.clock.nowMs(),
+      ...(preview ? { opendots: { streamId: preview.id } } : {}),
     };
     // 以出错或打断结尾的 assistant 消息照 m3 的规则标 excluded（2.9）。
-    await this.appendMessage(live.sessionId, "assistant", message, { excluded: failed });
+    const ordinal = await this.appendMessage(live.sessionId, "assistant", message, { excluded: failed });
+    if (preview) this.deps.output?.complete(preview.id, ordinal);
+  }
+
+  private updatePreview(live: Live, nativeId: string, text: string, complete: boolean): void {
+    const output = this.deps.output;
+    if (!output) return;
+    const preview = this.preview ??= { id: this.deps.ids.newId("dotMessage"), parts: new Map() };
+    const prev = preview.parts.get(nativeId);
+    // 完整条目是权威正文；迟到的增量不能再次追加。
+    if (!complete && prev?.complete) return;
+    preview.parts.set(nativeId, { text: complete ? text : (prev?.text ?? "") + text, complete });
+    output.update({ dotId: this.dotId, sessionId: live.sessionId, streamId: preview.id, text: [...preview.parts.values()].map((p) => p.text).filter(Boolean).join("\n\n") });
+  }
+
+  private clearPreview(): void {
+    this.preview = null;
+    this.deps.output?.discard(this.dotId);
   }
 
   private async onUsage(live: Live, e: Extract<DotBrainEvent, { type: "usage" }>): Promise<void> {
@@ -1719,7 +1759,7 @@ export class ExternalDotRuntime {
     this.gen++;
     live.unsubscribe();
     this.deps.mcp.revoke(this.dotId);
-    if (this.sample.length > 0) await this.flushSample(live, null, true);
+    if (this.sample.length > 0 || this.preview) await this.flushSample(live, null, true);
     const turn = this.turn;
     if (turn) await this.endTurn("aborted", `大脑进程退出：${reason ?? "原因不明"}`, undefined);
     this.afterTurnGone(turn);

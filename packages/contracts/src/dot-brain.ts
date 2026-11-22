@@ -179,6 +179,8 @@ export type DotBrainEvent =
     }
   | { type: "delivered"; handle: string }
   | { type: "item"; item: DotBrainItem }
+  /** 正在生成的可见回答；完整正文仍由 item 提供，不能把增量再写进正式消息。 */
+  | { type: "text.delta"; nativeId: string; text: string }
   | {
       type: "usage";
       quality: DotBrainUsageQuality;

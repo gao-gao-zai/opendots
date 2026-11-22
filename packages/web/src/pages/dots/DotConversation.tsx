@@ -4,7 +4,9 @@
 // 里程碑 3（m3-spec 9.2）：压缩产生的会话开头有一条分隔线（"压缩（自动）：N → M token，存了 K 条记忆，花费 $x"），
 // 点开看摘要全文、存记忆那一轮、带过去的用户原话；种子消息默认折叠。
 import { Fragment, useEffect, useMemo } from "react";
-import type { Delivery, DotSession } from "@opendots/contracts";
+import type { Delivery, DotMessage, DotSession } from "@opendots/contracts";
+import { useDotOutput } from "../../api/dotOutputStore.ts";
+import { useServices } from "../../api/services.ts";
 import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useMemoryWrites, useRequests } from "../../api/queries.ts";
 import { DotMessageView } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
@@ -21,7 +23,27 @@ import { deliveryStatus, label } from "../../i18n/zh.ts";
 import { LazyFold } from "../memory/MemoryBits.tsx";
 import { compactionDividerText, savedMemoryCount, splitSeed, writesCoverCompaction } from "./compaction.ts";
 import { buildThread } from "./thread.ts";
-import { Thread } from "./Thread.tsx";
+import { Prose, Thread } from "./Thread.tsx";
+import { useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
+
+/** 只挂在当前会话：正式消息到达后用它替换临时回答，不重复显示。 */
+function LiveReplies({ dotId, sessionId, messages }: { dotId: string; sessionId: string; messages: readonly DotMessage[] }) {
+  const { dotOutput } = useServices();
+  const frames = useDotOutput(dotOutput, dotId, sessionId);
+  const idx = useWorkOrderIndex();
+  const ordinals = new Set(messages.map((message) => message.ordinal));
+  const persistedStreams = new Set(messages.map((row) => {
+    const message = row.message as { opendots?: { streamId?: unknown } } | null;
+    return message?.opendots?.streamId;
+  }));
+  return <>{frames.filter((frame) => !persistedStreams.has(frame.streamId) && (frame.status !== "complete" || frame.ordinal === null || !ordinals.has(frame.ordinal))).map((frame) => (
+    <div className="cv-dot" key={frame.streamId} aria-busy={frame.status === "streaming"}>
+      <div className="cv-dot-body">
+        {frame.text ? <Prose text={frame.text} idx={idx} /> : <span className="muted">正在回复…</span>}
+      </div>
+    </div>
+  ))}</>;
+}
 
 /** 还没送进 Dot 的投递：你发的话是淡一点的气泡，别的照信封卡片显示。 */
 function PendingDeliveries({ dotId }: { dotId: string }) {
@@ -196,6 +218,7 @@ export function DotConversation({
         </>
       )}
       {messages.isFetchingNextPage && <Loading what="正在读取更多消息…" />}
+      {showPending && <LiveReplies dotId={dotId} sessionId={sessionId} messages={all} />}
       {showPending && <PendingDeliveries dotId={dotId} />}
       {showPending && <PendingRequests dotId={dotId} />}
     </>

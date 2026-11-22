@@ -2,6 +2,7 @@
 import type { EventBody, StoredEvent } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { WEB_STREAM_SWEEP_MS } from "./auth.ts";
+import { DotOutputFeed } from "../dot/output.ts";
 import { HEARTBEAT_MS, formatSse, openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { FakeFeed, FakeReadStore, ManualScheduler, SseReader, makeHarness, type Harness, type ParsedFrame } from "./test-helpers.ts";
 
@@ -27,6 +28,34 @@ async function open(h: Harness, query = "", headers: Record<string, string> = {}
 const seqOf = (f: ParsedFrame) => (JSON.parse(f.data ?? "{}") as StoredEvent).sequence;
 
 describe("GET /api/v1/events", () => {
+  it("Dot 输出按 Dot 筛选，刷新/重连取得当前完整快照，完成后快照不再含旧回答", async () => {
+    const h = await makeHarness();
+    const dotOutput = new DotOutputFeed({ redactText: (s) => s, secretValues: () => [] });
+    const a = { dotId: "dot_a", sessionId: "dss_a", streamId: "s_a", text: "第一段" };
+    dotOutput.update(a);
+    dotOutput.update({ dotId: "dot_b", sessionId: "dss_b", streamId: "s_b", text: "别的 Dot" });
+    const connect = () => new SseReader(openEventStream({ feed: h.feed, output: h.feed, dotOutput, store: h.store, after: 0, streams: [{ kind: "dot", id: "dot_a" }], scheduler: h.scheduler }));
+    const first = connect();
+    const frames = await first.frames(2);
+    expect(frames[0]?.event).toBe("synchronized");
+    expect(frames[1]?.event).toBe("dot-output");
+    expect(JSON.parse(frames[1]?.data ?? "")).toEqual({ type: "snapshot", items: [{ ...a, status: "streaming", ordinal: null }] });
+    dotOutput.update({ ...a, text: "第一段第二段" });
+    const [update] = await first.frames(1);
+    expect(JSON.parse(update?.data ?? "")).toMatchObject({ type: "update", item: { text: "第一段第二段" } });
+    expect(update?.id).toBeUndefined();
+    await first.cancel();
+    const second = connect();
+    const reconnected = await second.frames(2);
+    expect(JSON.parse(reconnected[1]?.data ?? "")).toMatchObject({ type: "snapshot", items: [{ text: "第一段第二段" }] });
+    dotOutput.complete("s_a", 3);
+    const [done] = await second.frames(1);
+    expect(JSON.parse(done?.data ?? "")).toMatchObject({ type: "update", item: { status: "complete", ordinal: 3 } });
+    await second.cancel();
+    const third = connect();
+    expect(JSON.parse((await third.frames(2))[1]?.data ?? "")).toEqual({ type: "snapshot", items: [] });
+    await third.cancel();
+  });
   it("补发 after 之后的事件，发 synchronized，再接上实时事件", async () => {
     const h = await makeHarness();
     for (let i = 0; i < 5; i++) h.store.append(sysEv());

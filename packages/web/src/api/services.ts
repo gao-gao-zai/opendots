@@ -14,11 +14,13 @@ import { applyCacheOps, planCacheOps } from "./cacheUpdates.ts";
 import { qk } from "./keys.ts";
 import { LiveEvents } from "./eventStream.ts";
 import { OutputStore } from "./outputStore.ts";
+import { DotOutputStore } from "./dotOutputStore.ts";
 
 export interface Services {
   api: ApiClient;
   live: LiveEvents;
   output: OutputStore;
+  dotOutput: DotOutputStore;
   /** true：服务端返回了 401，要先配对（7.4）。 */
   unauthorized: Store<boolean>;
   queryClient: QueryClient;
@@ -41,6 +43,7 @@ export function createBrowserServices(queryClient: QueryClient): Services {
   const unauthorized = createStore(false);
   const api = createApiClient({ onUnauthorized: () => unauthorized.set(true) });
   const output = new OutputStore();
+  const dotOutput = new DotOutputStore();
   const toasts = createToastStore();
   // 先建事件流再建通知器：通知器要问事件流是不是 live（回放的不弹）
   let notifier: Notifier | null = null;
@@ -57,6 +60,7 @@ export function createBrowserServices(queryClient: QueryClient): Services {
       applyCacheOps(queryClient, planCacheOps(event));
     },
     onOutput: (frame) => output.append(frame),
+    onDotOutput: (update) => dotOutput.apply(update),
     onResync: () => void queryClient.invalidateQueries(),
     onFirstSync: () => void queryClient.invalidateQueries(),
     checkAuth: async () => {
@@ -81,5 +85,5 @@ export function createBrowserServices(queryClient: QueryClient): Services {
     if (state === "live") wasLive = true;
     prevState = state;
   });
-  return { api, live, output, unauthorized, queryClient, notifier, toasts };
+  return { api, live, output, dotOutput, unauthorized, queryClient, notifier, toasts };
 }

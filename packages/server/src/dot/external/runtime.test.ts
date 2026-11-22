@@ -9,6 +9,7 @@ import { dispatchDotTool } from "../tool-dispatch.ts";
 import { CollectingLogger } from "../testing/faux.ts";
 import { CLAUDE_LIKE, CODEX_LIKE, FakeBrainDriver, StepTimers, brainError, type FakeBrainSession } from "../testing/fake-brain.ts";
 import { CODEX_BASE_OVERHEAD_TOKENS, estimateSessionTokens } from "./usage.ts";
+import { DotOutputFeed } from "../output.ts";
 import { DOT_PAUSED_TEXT, ExternalDotRuntime, RUNAWAY_TOOL_TEXT, SESSION_ENDED_TEXT, toolLockFailure, type DotMcpBinding, type DotProxyLedger, type ExternalRuntimeDeps } from "./runtime.ts";
 
 interface Env {
@@ -142,6 +143,69 @@ async function endTurn(env: Env, s: FakeBrainSession = env.driver.session, extra
 function usage(contextTokens: number, quality: "exact" | "estimate" | "replay" = "exact") {
   return { type: "usage", quality, contextTokens, inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, window: 200_000, autoCompactLimit: 180_000 } as const;
 }
+
+describe("Dot 回答流式预览", () => {
+  test("逐段显示在落库之前；完整条目替换预览，正式消息只存一次且含正确序号", async () => {
+    const output = new DotOutputFeed({ redactText: (s) => s, secretValues: () => [] });
+    const env = await setup({ deps: { output } });
+    env.send("你好");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    s.emit({ type: "text.delta", nativeId: "a1", text: "你" });
+    await env.settle();
+    expect(output.snapshot()).toEqual([expect.objectContaining({ dotId: env.dotId, sessionId: env.session().id, text: "你", status: "streaming" })]);
+    expect(env.messages().filter((m) => m.role === "assistant")).toEqual([]);
+    s.emit({ type: "text.delta", nativeId: "a1", text: "好" });
+    await env.settle();
+    expect(output.snapshot()[0]?.text).toBe("你好");
+    s.emit({ type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "你好！", tool: null, data: null } });
+    await env.settle();
+    expect(output.snapshot()[0]?.text).toBe("你好！");
+    const finished: unknown[] = [];
+    output.subscribe((f) => { if (f.status === "complete") finished.push(f); });
+    s.emit(usage(1000));
+    await endTurn(env);
+    const messages = env.messages().filter((m) => m.role === "assistant");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.message).toMatchObject({ content: [{ type: "text", text: "你好！" }] });
+    expect(finished).toEqual([expect.objectContaining({ ordinal: messages[0]?.ordinal, status: "complete" })]);
+    expect(output.snapshot()).toEqual([]);
+  });
+
+  test("进程退出没有完整条目时保留已生成文字，暂停/退出后不留下生成中的气泡", async () => {
+    const output = new DotOutputFeed({ redactText: (s) => s, secretValues: () => [] });
+    const env = await setup({ deps: { output } });
+    env.send("你好");
+    await env.settle();
+    await startTurn(env);
+    env.driver.session.emit({ type: "text.delta", nativeId: "a1", text: "做到一半" });
+    await env.settle();
+    env.driver.session.emit({ type: "exited", code: 1, reason: "测试退出" });
+    await env.settle();
+    expect(output.snapshot()).toEqual([]);
+    const messages = env.messages().filter((m) => m.role === "assistant");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ excluded: true, message: { content: [{ type: "text", text: "做到一半" }], stopReason: "aborted" } });
+  });
+
+  test.each(["pause", "stop", "crash"])("%s 清理预览；正常关闭保存部分回复，模拟崩溃不写库", async (action) => {
+    const output = new DotOutputFeed({ redactText: (s) => s, secretValues: () => [] });
+    const env = await setup({ deps: { output } });
+    env.send("你好");
+    await env.settle();
+    await startTurn(env);
+    env.driver.session.emit({ type: "text.delta", nativeId: "a1", text: "已收到的部分" });
+    await env.settle();
+    if (action === "pause") env.host.run("user", { type: "dot.pause", payload: { dotId: env.dotId } } as never);
+    else await env.rt.stop({ crash: action === "crash" });
+    await env.settle();
+    expect(output.snapshot()).toEqual([]);
+    const messages = env.messages().filter((m) => m.role === "assistant");
+    if (action === "crash") expect(messages).toEqual([]);
+    else expect(messages).toEqual([expect.objectContaining({ excluded: true, message: expect.objectContaining({ content: [{ type: "text", text: "已收到的部分" }], stopReason: "aborted" }) })]);
+  });
+});
 
 describe("开会话（m5-spec 2.2、2.5、2.13）", () => {
   test("有投递才起进程：代数加一落库后签凭据，open 带上目录、MCP 地址和令牌；新线程先 pending 再绑定编号", async () => {

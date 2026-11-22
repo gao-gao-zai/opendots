@@ -151,6 +151,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
     const body = openEventStream({
       feed: deps.feed,
       output: deps.output,
+      dotOutput: deps.dotOutput,
       store: deps.store,
       after,
       streams,

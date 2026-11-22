@@ -14,6 +14,7 @@ import type { RuntimeDriverRegistry } from "./runtimes/registry.ts";
 import type { FileSecretVault } from "./secrets/vault.ts";
 import type { SqliteStore } from "./store/sqlite-store.ts";
 import type { Clock, IdGen, Paths } from "./types.ts";
+import type { DotOutputFeed } from "./dot/output.ts";
 
 /** app.ts 交给各块工厂函数的东西：照 M1～M4 的组装，各块按需取用，不够的由 E 在第二波补。 */
 export interface BlockDeps {
@@ -32,6 +33,7 @@ export interface BlockDeps {
   proxyTokens: ProxyTokens;
   modelProxy: ModelApiProxy;
   output: MemoryOutputFeed;
+  dotOutput?: DotOutputFeed;
   settings: () => Settings;
   hostEnv: Readonly<Record<string, string | undefined>>;
   platform: NodeJS.Platform;

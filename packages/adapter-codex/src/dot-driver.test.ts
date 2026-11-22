@@ -335,6 +335,30 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
   });
   const mcp = (status: string, result: unknown) => ({ type: "mcpToolCall", id: "m1", server: "opendots_dot", tool: "capabilities", arguments: { a: 1 }, status, result, error: null });
 
+  it("回答增量在完整条目之前发出，忽略别的线程/轮次、空片段和完成后迟到的片段", async () => {
+    const t = await opened();
+    await t.session.deliver("你好", "turn");
+    t.n("item/agentMessage/delta", { itemId: "a1", delta: "你" });
+    expect(t.events.at(-1)).toEqual({ type: "text.delta", nativeId: "a1", text: "你" });
+    expect(t.events.filter((e) => e.type === "item")).toEqual([]);
+    t.n("item/agentMessage/delta", { itemId: "a1", delta: "好" });
+    t.n("item/agentMessage/delta", { threadId: "thr_other", itemId: "a1", delta: "错" });
+    t.n("item/agentMessage/delta", { turnId: "turn_old", itemId: "a1", delta: "错" });
+    t.n("item/agentMessage/delta", { itemId: "a1", delta: "" });
+    t.n("item/completed", { item: { type: "agentMessage", id: "a1", text: "你好" } });
+    t.n("item/agentMessage/delta", { itemId: "a1", delta: "迟到" });
+    t.n("turn/completed", { turn: { id: "turn_1", status: "completed", items: [] } });
+    t.n("item/agentMessage/delta", { itemId: "a2", delta: "结束后" });
+    expect(t.events.filter((e) => e.type === "text.delta")).toEqual([
+      { type: "text.delta", nativeId: "a1", text: "你" },
+      { type: "text.delta", nativeId: "a1", text: "好" },
+    ]);
+    expect(t.events.filter((e) => e.type === "item")).toEqual([
+      { type: "item", item: { kind: "assistant_text", nativeId: "a1", text: "你好", tool: null, data: null } },
+    ]);
+    await t.session.close();
+  });
+
   it("送达靠 userMessage 的文字认；插话拒绝；审批一律拒绝推 builtin_tool（同一条只推一次）；Dot 工具的结果等读数之后推；读数的质量", async () => {
     const t = await opened({ "turn/steer": () => new Fail("busy", { codexErrorInfo: { activeTurnNotSteerable: { turnKind: "review" } } }) });
     expect(await t.session.deliver("二", "steer")).toEqual({ handle: "dlv-1", rejected: "no_active_turn" });

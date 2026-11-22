@@ -436,6 +436,7 @@ export class CodexDotSession implements DotBrainSession {
   private readonly knownTurns = new Set<string>();
   private readonly startedTurns = new Set<string>();
   private readonly completedTurns = new Set<string>();
+  private readonly completedTextItems = new Set<string>();
   private activeTurn: string | null = null;
   private awaitingTurnStart = false;
   private compactPending = false;
@@ -785,6 +786,7 @@ export class CodexDotSession implements DotBrainSession {
     if (!this.completedTurns.has(turnId)) this.activeTurn = turnId;
     if (!this.startedTurns.has(turnId)) {
       this.startedTurns.add(turnId);
+      this.completedTextItems.clear();
       this.retryAttempt = 0;
       this.unseen.reset();
       this.emit({ type: "turn.started" });
@@ -810,6 +812,13 @@ export class CodexDotSession implements DotBrainSession {
         return this.onItemStarted(n.params as NotificationParams<"item/started">);
       case "item/completed":
         return this.onItemCompleted(n.params as NotificationParams<"item/completed">);
+      case "item/agentMessage/delta": {
+        const p = n.params as NotificationParams<"item/agentMessage/delta">;
+        if (p.turnId === this.activeTurn && !this.completedTurns.has(p.turnId) && !this.completedTextItems.has(p.itemId) && p.delta !== "") {
+          this.emit({ type: "text.delta", nativeId: p.itemId, text: p.delta });
+        }
+        return;
+      }
       case "thread/tokenUsage/updated":
         return this.onUsage(n.params as NotificationParams<"thread/tokenUsage/updated">);
       case "account/rateLimits/updated":
@@ -907,7 +916,8 @@ export class CodexDotSession implements DotBrainSession {
       case "userMessage":
         return this.onUserMessage(item);
       case "agentMessage":
-        if (item.text !== "") this.emitItem({ kind: "assistant_text", nativeId: item.id, text: item.text, tool: null, data: null });
+        this.completedTextItems.add(item.id);
+        this.emitItem({ kind: "assistant_text", nativeId: item.id, text: item.text, tool: null, data: null });
         return;
       case "reasoning": {
         const text = item.summary.filter((s) => s !== "").join("\n\n");
