@@ -43,12 +43,12 @@ function seed(h: Harness): void {
   ev("work_order.updated", ent<WorkOrder>({ id: "wo_4", dotId: "dot_s1", title: "旧单", status: "completed", origin: "dot", issuerDotId: "dot_c", createdAt: at(13) }));
   ev("work_order.updated", ent<WorkOrder>({ id: "wo_5", dotId: "dot_s2", title: "M1 的单", status: "canceled", createdAt: at(14) }));
 
-  ev("agent.updated", ent<Agent>({ id: "ag_1", title: "a1", dotId: "dot_s1", workOrderId: "wo_1", status: "running", createdAt: at(20) }));
-  ev("agent.updated", ent<Agent>({ id: "ag_2", title: "a2", dotId: "dot_s1", workOrderId: null, status: "idle", takenOverAt: at(21), createdAt: at(21) }));
-  ev("agent.updated", ent<Agent>({ id: "ag_3", title: "a3", dotId: "dot_s1", workOrderId: "wo_4", status: "archived", createdAt: at(22) }));
-  ev("agent.updated", ent<Agent>({ id: "ag_4", title: "a4", dotId: null, workOrderId: null, status: "running", createdBy: "user", createdAt: at(23) }));
-  ev("agent.updated", ent<Agent>({ id: "ag_5", title: "a5", dotId: null, workOrderId: null, status: "archived", createdBy: "user", createdAt: at(24) }));
-  ev("agent.updated", ent<Agent>({ id: "ag_6", title: "a6", dotId: "dot_s2", workOrderId: null, status: "archived", takenOverAt: at(25), createdAt: at(25) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_1", workspaceId: "ws_test", title: "a1", dotId: "dot_s1", workOrderId: "wo_1", status: "running", createdAt: at(20) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_2", workspaceId: "ws_test", title: "a2", dotId: "dot_s1", workOrderId: null, status: "idle", takenOverAt: at(21), createdAt: at(21) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_3", workspaceId: "ws_test", title: "a3", dotId: "dot_s1", workOrderId: "wo_4", status: "archived", createdAt: at(22) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_4", workspaceId: "ws_test", title: "a4", dotId: null, workOrderId: null, status: "running", createdBy: "user", createdAt: at(23) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_5", workspaceId: "ws_test", title: "a5", dotId: null, workOrderId: null, status: "archived", createdBy: "user", createdAt: at(24) }));
+  ev("agent.updated", ent<Agent>({ id: "ag_6", workspaceId: "ws_test", title: "a6", dotId: "dot_s2", workOrderId: null, status: "archived", takenOverAt: at(25), createdAt: at(25) }));
 
   // createdAt 和编号的先后故意不一致，核对按时间排
   ev("dot_mail.updated", ent<DotMail>({ id: "dml_b", fromDotId: "dot_c", toDotId: "dot_s1", kind: "notice", workOrderId: "wo_1", createdAt: at(30) }));

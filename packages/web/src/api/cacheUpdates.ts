@@ -138,6 +138,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "agent.updated":
       return [
         ...entityOps("agents", qk.agent(body.payload.id), body.payload),
+        ...(body.payload.executionKind === "host" ? [{ op: "invalidate" as const, key: qk.agentHostEnvironment(body.payload.id) }] : []),
         ...detailChild(body.payload.workOrderId, "agents", body.payload),
         { op: "hierarchy", change: { kind: "agent", entity: body.payload } },
       ];

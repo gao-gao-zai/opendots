@@ -15,6 +15,36 @@ import { reinitWorkspace } from "./workspace.ts";
 
 type H = Pick<HandlerMap, "request.respond" | "request.cancel">;
 
+function record(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+}
+
+/** A native tool permission is safe only when the structured protocol identifies
+ * a read-only operation (or our own report MCP), without changing permissions.
+ * Shell command text is deliberately never used as a safety classifier. */
+function safeRestrictedPermission(d: Draft, a: Agent, r: Request, optionId: string): boolean {
+  const raw = record(r.nativeParams);
+  if (!raw) return false;
+  const options = Array.isArray(raw.options) ? raw.options.map(record).filter((o) => o !== null) : [];
+  const selected = options.find((o) => o.optionId === optionId);
+  const once = selected?.kind !== undefined ? selected.kind === "allow_once" : ["allow", "allow-once", "allow_once", "accept"].includes(optionId);
+  if (!once) return false;
+  if (["suggestions", "permissionUpdates", "updatedPermissions"].some((k) => Array.isArray(raw[k]) && (raw[k] as unknown[]).length > 0)) return false;
+  if (["grantRoot", "grantRoots", "writeRoots", "writableRoots", "additionalWriteRoots", "sandboxPolicy", "permissionMode", "permissions"].some((k) => raw[k] !== undefined && raw[k] !== null)) return false;
+  if (typeof raw.blockedPath === "string" && raw.blockedPath.trim()) return false;
+  const reportTool = `mcp__${a.reportServerName}__submit_report`;
+  const itemNativeId = record(r.data)?.itemNativeId;
+  const item = typeof itemNativeId === "string" ? d.find("items", { agentId: a.id, nativeId: itemNativeId })[0] : null;
+  if (item?.type === "command" || item?.type === "file_change") return false;
+  if (raw.toolName === reportTool) return true;
+  if (item?.tool?.server === a.reportServerName && item.tool.name === "submit_report") return true;
+  if (r.nativeMethod === "session/request_permission") {
+    const call = record(raw.toolCall);
+    return ["read", "search", "think"].includes(typeof call?.kind === "string" ? call.kind : "");
+  }
+  return r.nativeMethod === "can_use_tool" && ["Read", "Grep", "Glob", "LS"].includes(typeof raw.toolName === "string" ? raw.toolName : "");
+}
+
 function answerText(r: Request, optionId: string | null, text: string | null): string {
   if (text) return text;
   return r.options.find((o) => o.id === optionId)?.label ?? optionId ?? "";
@@ -240,6 +270,14 @@ export const requestHandlers: H = {
     if (r.kind === "agent_approval") {
       if (p.answers !== undefined) reject("bad_request", "审批不能按问题回答，请选一个选项");
       if (!p.optionId || !r.options.some((o) => o.id === p.optionId)) reject("bad_request", `请从这些选项里选：${r.options.map((o) => o.id).join("、")}`);
+      if (a.driver !== "codex" && a.preset !== "full_access") {
+        // Native permission grants may leave the configured writable roots. These
+        // drivers cannot quiesce and atomically upgrade a running shared lease.
+        const raw = r.nativeParams as { options?: { optionId?: string; kind?: string }[] } | null;
+        const kind = Array.isArray(raw?.options) ? raw.options.find((o) => o.optionId === p.optionId)?.kind : undefined;
+        const denied = kind?.startsWith("reject_") || /^(deny|denied|reject|rejected|decline|declined|cancel|abort)([-_:].*)?$/i.test(p.optionId);
+        if (!denied && !safeRestrictedPermission(d, a, r, p.optionId)) reject("forbidden", "此请求未能证明只读且不扩大写入权限；请拒绝本次请求，需要任意命令或更宽写入范围时另建完全访问 Agent");
+      }
     }
     const { text, answers } = r.kind === "agent_question" ? splitAnswers(r, p, r.responseCapability === "live") : { text: p.text, answers: null };
     if (r.kind !== "agent_approval" && !text && !p.optionId) reject("bad_request", "回答不能为空");

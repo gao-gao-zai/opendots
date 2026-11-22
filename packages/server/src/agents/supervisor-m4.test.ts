@@ -261,8 +261,10 @@ describe("外部智能体开会话", () => {
     expect(t.tokens.lookup(tok1)).toBeNull();
     // ensure_session（第 2 代）发新令牌
     t.sim.state.applyEvent({ type: "agent.updated", payload: { ...t.sim.get("agents", t.agentId)!, nativeThreadId: "thr-1" } as Agent });
-    const ensure = (gen: number) =>
-      t.sup.handlers()["agent.ensure_session"]({ body: { type: "agent.ensure_session", payload: { agentId: t.agentId, generation: gen, turn: null } } } as never, t.ctx);
+    const ensure = (gen: number) => {
+      t.sim.state.applyEvent({ type: "agent.updated", payload: { ...t.sim.get("agents", t.agentId), generation: gen } });
+      return t.sup.handlers()["agent.ensure_session"]({ body: { type: "agent.ensure_session", payload: { agentId: t.agentId, generation: gen, turn: null } } } as never, t.ctx);
+    };
     await ensure(2);
     const tok2 = t.opened[1]!.modelApi!.token;
     expect(tok2).not.toBe(tok1);

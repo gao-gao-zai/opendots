@@ -95,7 +95,7 @@ describe("007_agent_runtimes.sql", () => {
 
   it("里程碑 3 的库跑 007：新表是空的；再跑一遍什么都不做", () => {
     const db = m3Database();
-    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql"]);
+    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql"]);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM agent_runtimes")?.n).toBe(0);
     expect(runMigrations(db)).toEqual([]);
   });
@@ -115,7 +115,8 @@ describe("007_agent_runtimes.sql", () => {
     const mem = new MemoryState();
     for (const body of [...M3_EVENTS, ...M4_EVENTS]) mem.applyEvent(body);
 
-    const old = { runtimeId: CODEX_RUNTIME_ID, driver: "codex", levelRequested: null, capabilities: CODEX_CAPABILITIES, stateDir: null, costUsd: null };
+    // 老能力快照不能因程序升级被自动授予电脑任务能力。
+    const old = { runtimeId: CODEX_RUNTIME_ID, driver: "codex", levelRequested: null, capabilities: { ...CODEX_CAPABILITIES, execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } }, stateDir: null, costUsd: null };
     expect(store.get("agents", "ag_1")).toMatchObject({ ...old, network: false, effectiveNetwork: false });
     expect(store.get("agents", "ag_2")).toMatchObject({ ...old, network: true, effectiveNetwork: true });
     expect(store.get("accounts", "acc_1")).toMatchObject({ driver: "codex", runtimeId: CODEX_RUNTIME_ID });

@@ -22,6 +22,7 @@ import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
+import { HostEnvironmentError, validateHostEnvironment } from "./host-environment.ts";
 
 /**
  * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
@@ -45,9 +46,11 @@ const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
  * serverName 是这个会话注入的汇报服务名（Agent.reportServerName，m5-spec 5.10 第 1 点）：新会话是 opendots_agent；
  * M5 之前开始的会话是 opendots，只把服务名换回去，指令和 M5 之前一字不差。
  */
-export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME): string {
-  const base =
+export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace"): string {
+  let base =
     serverName === AGENT_MCP_SERVER_NAME ? DEVELOPER_INSTRUCTIONS : DEVELOPER_INSTRUCTIONS.replace(`MCP 服务 ${AGENT_MCP_SERVER_NAME} 的`, `MCP 服务 ${serverName} 的`);
+  if (executionKind === "host") base = base.replace("不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。", "这是电脑任务，没有项目工作区；平台不会替你执行 Git 检查、提交或合并。只执行这次明确授权的任务，在汇报中说明实际权限、修改和结果文件位置。恢复后先核实上次结果未确认的系统操作，不能假定它们没有执行并重复操作。");
+  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(process.execPath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
   if (kind === "codex" && supportsMcp) return base;
   const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
@@ -67,6 +70,7 @@ const OUTPUT_INLINE_LIMIT = 8 * 1024;
 
 interface Live {
   generation: number;
+  environmentGeneration?: number;
   /** 这代进程用的驱动种类（Claude、ACP 的发过模型接口令牌）。 */
   kind: RuntimeKind;
   session: AgentSession;
@@ -237,16 +241,30 @@ export class AgentSupervisor {
     }
   }
 
-  private agentAndCwd(agentId: string) {
+  private async agentAndCwd(agentId: string) {
     const a = this.deps.store.get("agents", agentId);
     if (!a) throw new EffectFatalError("other", `Agent ${agentId} 不存在`);
+    if (a.executionKind === "host") {
+      if (a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.state !== "ready") throw new EffectFatalError("environment_missing", "电脑任务工作环境尚未准备就绪");
+      try {
+        const paths = await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
+        return { a, cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], hostTmpDir: paths.tmpDir, environmentGeneration: a.hostEnvironment.generation };
+      } catch (error) {
+        if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message);
+        throw error;
+      }
+    }
+    if (!a.workspaceId) throw new EffectFatalError("other", "项目任务缺少工作区");
     const ws = this.deps.store.get("workspaces", a.workspaceId);
     if (!ws || ws.path.startsWith("pending:")) throw new EffectFatalError("other", "工作区还没建好");
-    return { a, cwd: ws.path };
+    return { a, cwd: ws.path, writeRoots: undefined, hostTmpDir: undefined, environmentGeneration: undefined };
   }
 
   private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
-    const { a, cwd } = this.agentAndCwd(agentId);
+    const { a, cwd, writeRoots, hostTmpDir, environmentGeneration } = await this.agentAndCwd(agentId);
+    if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
+    if (resume && environmentGeneration !== undefined && a.nativeThreadEnvironmentGeneration !== environmentGeneration) throw new EffectFatalError("no_session", "原生线程属于其他工作环境，请新开会话");
+    if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
     const old = this.live.get(agentId);
     if (old && old.generation !== generation) {
       // 换代：旧会话不再接收事件。
@@ -254,34 +272,46 @@ export class AgentSupervisor {
       await old.session.close().catch(() => {});
       if (old.processId) await this.deps.processes.terminate(old.processId, "stop").catch(() => {});
     } else if (old) {
+      if (old.environmentGeneration !== environmentGeneration) throw new EffectFatalError("config_mismatch", "存活会话属于其他工作环境");
       return old;
     }
     const runtimeId = a.runtimeId || CODEX_RUNTIME_ID;
     // 条目停用了照样给；不存在时抛 config_mismatch（m4-spec 2.5）
     const driver = this.deps.drivers.driverFor(runtimeId);
+    if (a.executionKind === "host") {
+      const supports = driver.capabilities.execution;
+      const allowed = a.preset === "workspace_write" ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;
+      if (!allowed) throw new EffectFatalError("config_mismatch", "此驱动尚不支持这个权限档位的电脑任务");
+    }
     // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）：核心派活时算好，老数据重放时照 Codex 的规则补（完全访问为 true）。
     const network = a.effectiveNetwork;
     const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
     const token = this.deps.mcp.issueToken(agentId, generation);
     let session: AgentSession;
+    let openedSession: AgentSession | null = null;
     try {
       session = await driver.openSession({
         agentId,
         generation,
         cwd,
+        ...(a.executionKind === "host" ? { executionKind: "host" as const, writeRoots } : {}),
         model: a.model,
         reasoningEffort: a.reasoningEffort,
         preset: a.preset,
         network: a.network,
         denyRead: this.deps.denyRead(),
-        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName),
+        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind),
         // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
         mcpServers: [{ name: a.reportServerName, url: this.deps.mcp.url(), bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
         ...extra,
+        ...(hostTmpDir ? { tmpDir: hostTmpDir } : {}),
         ...(driver.kind !== "codex" && !resume && sessionId ? { sessionId } : {}),
       });
+      openedSession = session;
+      if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
     } catch (e) {
+      await openedSession?.close().catch(() => {});
       const pid = this.recorder.take(agentId, generation);
       if (pid) await this.deps.processes.terminate(pid, "stop").catch(() => {});
       if (driver.kind !== "codex") {
@@ -290,7 +320,7 @@ export class AgentSupervisor {
       }
       throw e;
     }
-    const entry: Live = { generation, kind: driver.kind, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
+    const entry: Live = { generation, environmentGeneration, kind: driver.kind, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
     this.live.set(agentId, entry);
     session.onEvent((ev, seq) => {
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
@@ -401,11 +431,20 @@ export class AgentSupervisor {
   private need(agentId: string): Live {
     const l = this.live.get(agentId);
     if (!l) throw new EffectFatalError("no_session", "Agent 进程不在");
+    if (l.environmentGeneration !== undefined) {
+      this.verifyHostCurrent(agentId, l.generation, l.environmentGeneration);
+    }
     return l;
   }
 
+  private verifyHostCurrent(agentId: string, generation: number, environmentGeneration: number): void {
+    const a = this.deps.store.get("agents", agentId);
+    if (!a || a.executionKind !== "host" || a.generation !== generation || a.hostEnvironment?.generation !== environmentGeneration || a.hostEnvironment.state !== "ready" || ["stopping", "stopped", "archived"].includes(a.status)) throw new EffectFatalError("config_mismatch", "电脑任务工作环境已变化或已经停止，未发送旧会话消息");
+  }
+
   private async headOf(agentId: string): Promise<string | null> {
-    const { cwd } = this.agentAndCwd(agentId);
+    const { a, cwd } = await this.agentAndCwd(agentId);
+    if (a.executionKind === "host") return null;
     return this.deps.headCommit(cwd).catch(() => null);
   }
 
@@ -420,16 +459,18 @@ export class AgentSupervisor {
         const headCommit = await this.headOf(p.agentId);
         // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
         const l = await this.open(p.agentId, p.generation, null, p.sessionId);
+        this.need(p.agentId);
         await l.session.startTurn({ turnId: p.turnId, text: p.text });
-        return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit };
+        return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit, ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
       "agent.ensure_session": async (e) => {
         const p = e.body.payload;
         const a = this.deps.store.get("agents", p.agentId);
         if (!a?.nativeThreadId) throw new EffectFatalError("no_session", "没有可以恢复的原生线程");
         const l = await this.open(p.agentId, p.generation, a.nativeThreadId);
+        this.need(p.agentId);
         if (p.turn) await l.session.startTurn({ turnId: p.turn.turnId, text: p.turn.text });
-        return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "" };
+        return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
       "agent.send": async (e) => {
         await this.need(e.body.payload.agentId).session.startTurn({ turnId: e.body.payload.turnId, text: e.body.payload.text });

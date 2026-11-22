@@ -96,9 +96,10 @@ export function parseReportBlock(message: string): Report | null {
  * 发给 Agent 的任务简报：不支持 MCP 的，末尾附上汇报要求（m4-spec 6.2）；工作区因为没有沙箱没跑初始化命令的，
  * 写明"需要的依赖自己装"（第 10 节）。
  */
-export function briefText(d: Draft, a: Pick<Agent, "brief" | "capabilities" | "workspaceId">): string {
+export function briefText(d: Draft, a: Pick<Agent, "brief" | "capabilities" | "workspaceId" | "executionKind" | "preset" | "effectiveNetwork" | "hostEnvironment">): string {
   const parts = [a.brief];
-  if (initSkippedNoSandbox(d, a.workspaceId)) parts.push(`【平台说明】${INIT_SKIPPED_TEXT}`);
+  if (a.executionKind === "host") parts.push(`【电脑任务】不绑定项目，不运行 Git 初始化、检查点提交或项目检查。实际权限：${a.preset}，外部联网：${a.effectiveNetwork ? "开启" : "关闭"}；工作环境第 ${a.hostEnvironment?.generation ?? 1} 代。汇报应写明查询结果、实际改动和结果文件位置。`);
+  if (a.workspaceId && initSkippedNoSandbox(d, a.workspaceId)) parts.push(`【平台说明】${INIT_SKIPPED_TEXT}`);
   if (!a.capabilities.reports.supportsMcp) parts.push(REPORT_FORMAT_TEXT);
   return parts.join("\n\n");
 }
@@ -117,7 +118,9 @@ export function continuationText(d: Draft, a: Agent): string {
       ? `【你最后一条回复】\n${clip(replied.lastAgentMessage, 4000)}`
       : "（你还没有交回过汇报，也没有回复过。）";
   return [
-    "【平台的接续说明】原来的会话没法恢复，这是一个新会话。下面是你原来的任务简报和最近的进展，工作区里的改动都还在，接着做就行。",
+    a.executionKind === "host"
+      ? `【平台的接续说明】这是一个新会话，当前工作环境第 ${a.hostEnvironment?.generation ?? 1} 代；旧工作文件可能已清理或丢失。下面的简报只作背景，不是重新执行指令。之前发出的系统操作可能已经执行，结果未确认的命令请先核实，禁止自动重放安装、删除、移动等操作。`
+      : "【平台的接续说明】原来的会话没法恢复，这是一个新会话。下面是你原来的任务简报和最近的进展，工作区里的改动都还在，接着做就行。",
     `【原来的任务简报】\n${briefText(d, a)}`,
     last,
   ].join("\n\n");
@@ -142,7 +145,8 @@ function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: stri
   return a.driver === "acp" ? { nativeThreadId: null, reportServerName } : { reportServerName };
 }
 
-export function isPlatformWorktree(d: Draft, workspaceId: string): boolean {
+export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolean {
+  if (!workspaceId) return false;
   return d.get("workspaces", workspaceId)?.kind === "worktree";
 }
 
@@ -211,10 +215,11 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   // 会话恢复不了（m4-spec 6.2）：不能恢复的智能体，或者重新打开后没有会话可恢复的 dsh、Claude，
   // 或者 Claude 预先定下的会话编号还没真开起来过（上次开会话失败，5.4）。开新会话，附上接续说明。
   const thread = a.nativeThreadId && !a.nativeThreadPending ? a.nativeThreadId : null;
-  const continuation = !loaded && !fresh && a.driver !== "codex" && (!thread || !a.capabilities.sessions.resumable);
+  const continuation = !loaded && !fresh && (a.executionKind === "host" || a.driver !== "codex") && (!thread || !a.capabilities.sessions.resumable);
   // 数据目录搬过家、还没告诉过它的（m5-spec 10.5 第 4、5 点，handlers/data-dir.ts）：接在接续说明后面、别的消息前面。
   const moved = fresh ? null : relocationNote(d, a);
-  const parts = [fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, moved, prefix, answers.text, outboxText(a.outbox)].filter(
+  const uncertain = a.executionKind === "host" && d.find("items", { agentId: a.id, type: "command", status: "failed" }).some((i) => i.outputTail?.includes(HOST_UNCONFIRMED)) ? `【平台说明】${HOST_UNCONFIRMED}` : null;
+  const parts = [uncertain, fresh ? briefText(d, a) : null, continuation ? continuationText(d, a) : null, moved, prefix, answers.text, outboxText(a.outbox)].filter(
     (x): x is string => !!x && x.length > 0,
   );
   const text = parts.join("\n\n") || "请继续。";
@@ -335,7 +340,7 @@ export function advanceFinishing(d: Draft, agentId: string): void {
         break;
       }
       case 2: {
-        if (!isPlatformWorktree(d, a.workspaceId)) {
+        if (a.executionKind === "host" || !a.workspaceId || !isPlatformWorktree(d, a.workspaceId)) {
           save({ step: 3 });
           break;
         }
@@ -381,6 +386,7 @@ export function advanceFinishing(d: Draft, agentId: string): void {
         break;
       }
       case 4: {
+        if (a.executionKind === "host" || !a.workspaceId) { save({ step: 5 }); break; }
         if (!f.scopeEffectId && !f.checkRunId) {
           let scopeEffectId: string | null = null;
           let checkRunId: string | null = null;
@@ -461,8 +467,9 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
   };
   if (report) {
     const head = kindNote[f.endKind];
-    const scopeNote = f.endKind === "normal" && !a.changeScope?.length ? "（未声明改动范围）" : "";
-    const text = [head, formatReport(report, turn.reportFile), scopeNote, ...notes].filter(Boolean).join("\n");
+    const scopeNote = a.executionKind !== "host" && f.endKind === "normal" && !a.changeScope?.length ? "（未声明改动范围）" : "";
+    const targetNote = a.executionKind === "host" ? `电脑任务；实际权限 ${a.preset}；外部联网${a.effectiveNetwork ? "开启" : "关闭"}；工作环境第 ${a.hostEnvironment?.generation ?? 1} 代。` : "";
+    const text = [head, targetNote, formatReport(report, turn.reportFile), scopeNote, ...notes].filter(Boolean).join("\n");
     deliverToAgentDot(d, a, "agent_report", "agent", text, { turn: turn.id });
   }
   if (f.endKind === "normal") {
@@ -524,7 +531,7 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
       a,
       "agent_no_report",
       "platform",
-      `平台暂停了所有工作，打断了 Agent「${oneLine(a.title, 120)}」（${a.id}）这一轮，没有交回汇报，工作区里的改动都在。` +
+      `平台暂停了所有工作，打断了 Agent「${oneLine(a.title, 120)}」（${a.id}）这一轮，没有交回汇报，${a.executionKind === "host" ? "电脑任务文件保留；已经发出的系统操作结果可能未确认，续跑前请先核实" : "工作区里的改动都在"}。` +
         `继续以后不会自动续跑，要不要续跑由你决定：${a.dotId ? "用 agent_send 发消息" : "给它发一条消息"}，平台会先恢复会话再开新一轮。${notes.length ? `\n${notes.join("\n")}` : ""}${last}`,
       { turn: turn.id },
     );
@@ -561,7 +568,7 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
   const dropped = a.outbox;
   for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] })) {
     // 检查点提交照样做：改动要留在工作区的提交里（4.5、4.8）。
-    if (rec.body.type === "checkpoint.commit") continue;
+    if (rec.body.type === "checkpoint.commit" || rec.body.type === "agent.environment.clean") continue;
     d.cancelEffect(rec);
     // 还没开始的项目检查不会再有结果：检查记录直接改为 cancelled（正在跑的会以 cancelled 提交结果）。
     if (rec.status === "pending" && rec.body.type === "check_run.execute") {
@@ -617,6 +624,7 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
 function cancelWorkspaceInitIfUnused(d: Draft, a: Agent): void {
   // 只有在排队等工作区的 Agent 才算"在等"；别的状态（比如 failed 后你手动重新初始化）不动初始化。
   if (a.status !== "queued") return;
+  if (a.executionKind === "host" || !a.workspaceId) return;
   const ws = d.get("workspaces", a.workspaceId);
   if (!ws || (ws.status !== "initializing" && ws.status !== "creating")) return;
   const others = d.find("agents", { workspaceId: ws.id, status: "queued" }).filter((o) => o.id !== a.id);
@@ -641,7 +649,7 @@ export function continueStop(d: Draft, agentId: string): void {
   if (a.stopping.checkpointEffectId) return;
   if (hasLiveProcesses(d, a.id)) return;
   const turnId = a.stopping.turnIdAtStop ?? lastTurn(d, a.id)?.id ?? null;
-  if (isPlatformWorktree(d, a.workspaceId) && turnId) {
+  if (a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId) && turnId) {
     const turn = d.get("agentTurns", turnId);
     const eff = d.effect({
       type: "checkpoint.commit",
@@ -655,6 +663,7 @@ export function continueStop(d: Draft, agentId: string): void {
 
 export function finalizeStop(d: Draft, agentId: string, checkpointNote: string | null): void {
   const a = must(d, "agents", agentId);
+  markUnconfirmedHostCommands(d, a);
   if (a.status !== "stopping" || !a.stopping) return;
   const turn = a.stopping.turnIdAtStop ? d.get("agentTurns", a.stopping.turnIdAtStop) : null;
   // 轮次没等到结束进程就没了：推进了队列、还没处理的插话也没送到（m4-spec 5.8）。
@@ -668,6 +677,7 @@ export function finalizeStop(d: Draft, agentId: string, checkpointNote: string |
 
 function deliverStopped(d: Draft, a: Agent, dropped: OutboxMessage[], turn: AgentTurn | null, checkpointNote: string | null = null): void {
   const parts = [`Agent 已停止${a.stopReason ? `（原因：${a.stopReason}）` : ""}。`];
+  if (a.executionKind === "host") parts.push("电脑任务的工作文件保留。已经发出的系统操作可能已执行，未确认结果请先核实，停止不会撤销主机改动。");
   if (dropped.length > 0) parts.push(`这些消息没有发出去：\n${dropped.map((m) => `- ${clip(m.text, 500)}`).join("\n")}`);
   if (turn?.report) parts.push(`这一轮交过汇报（检查没做完）：\n${formatReport(turn.report, turn.reportFile)}`);
   if (checkpointNote) parts.push(checkpointNote);
@@ -683,10 +693,20 @@ export function lastTurn(d: Draft, agentId: string): AgentTurn | null {
   return d.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0] ?? null;
 }
 
+export const HOST_UNCONFIRMED = "电脑任务命令结果未确认：进程已退出，操作可能已经执行；续跑前核实实际状态，不自动重放。";
+
+export function markUnconfirmedHostCommands(d: Draft, a: Agent): void {
+  if (a.executionKind !== "host") return;
+  for (const item of d.find("items", { agentId: a.id, type: "command", status: "in_progress" })) {
+    d.put("items", { ...item, status: "failed", outputTail: [item.outputTail, HOST_UNCONFIRMED].filter(Boolean).join("\n"), updatedAt: d.now });
+  }
+}
+
 // ---------- 进程意外退出（4.8） ----------
 
 export function onUnexpectedExit(d: Draft, agentId: string): void {
   const a = must(d, "agents", agentId);
+  markUnconfirmedHostCommands(d, a);
   switch (a.status) {
     case "starting":
     case "running":
@@ -707,13 +727,13 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
         noteTurnOutcome(d, a.id, failed);
       }
       releaseLiveRequests(d, a.id, "Agent 进程已退出");
-      if (turn && isPlatformWorktree(d, a.workspaceId)) {
+      if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
         d.effect({
           type: "checkpoint.commit",
           payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
         });
       }
-      const next = setAgent(d, a.id, { status: "failed", failReason: "Agent 进程意外退出", sessionLoaded: false });
+      const next = setAgent(d, a.id, { status: "failed", failReason: "Agent 进程意外退出", sessionLoaded: false, ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}) });
       const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
       const steers = lost.length > 0 ? `\n这些插话进了 Agent 的队列、还没被处理，没有送到：\n${lost.map((m) => `- ${clip(m.text, 300)}`).join("\n")}` : "";
       deliverToAgentDot(d, next, "agent_error", "platform", `Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。${steers}${report}`);

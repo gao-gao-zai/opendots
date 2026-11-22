@@ -19,8 +19,8 @@ export const OPENDOTS_TOOL_SERVER = "opendots";
  */
 export const PLATFORM_TOOL_SERVERS: readonly string[] = [OPENDOTS_TOOL_SERVER, "opendots_agent", "opendots_dot"];
 
-/** 工具集的当前版本（contracts 的 TOOLSET_VERSION，m2-spec 3.6、m3-spec 5.1、m4-spec 13、m5-spec 13.3）。 */
-export const TOOLSET_VERSION = 5;
+/** 工具集的当前版本（contracts 的 TOOLSET_VERSION）；V6 支持电脑任务。 */
+export const TOOLSET_VERSION = 6;
 /** 能接总 Dot 的单、消息和交接的最低工具集版本（contracts 的 DOT_WORK_MIN_TOOLSET，m3-spec 5.1）。 */
 export const DOT_WORK_MIN_TOOLSET = 2;
 
@@ -32,9 +32,13 @@ export function isOldToolset(toolsetVersion: number | null | undefined): boolean
   return typeof toolsetVersion === "number" && toolsetVersion < DOT_WORK_MIN_TOOLSET;
 }
 
-/** 会话还没有记忆工具（工具集比当前版本旧，m3-spec 5.1）：不挡事，下次压缩时自动升级。没有会话的按新会话算。 */
+/** 保留 V5 之前会话的工具升级提醒；V6 的电脑任务升级单独提示。没有会话的按新会话算。 */
 export function lacksMemoryTools(toolsetVersion: number | null | undefined): boolean {
-  return typeof toolsetVersion === "number" && toolsetVersion < TOOLSET_VERSION;
+  return typeof toolsetVersion === "number" && toolsetVersion < 5;
+}
+
+export function lacksHostTools(toolsetVersion: number | null | undefined): boolean {
+  return typeof toolsetVersion === "number" && toolsetVersion < 6;
 }
 
 /**

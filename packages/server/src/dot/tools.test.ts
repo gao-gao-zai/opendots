@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { ChiefDotTools, CommandBody, SpecialistDotTools, SpecialistDotToolsV1, dotToolJsonSchemasV1 } from "@opendots/contracts";
+import { ChiefDotTools, CommandBody, SpecialistDotTools, SpecialistDotToolsV1, SpecialistDotToolsV5, dotToolJsonSchemasV1 } from "@opendots/contracts";
+import { z } from "zod";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { MEMO_TOOLS, MUTATING_TOOLS, buildAgentTools, formatCommandResult, isDotTool, isMutatingTool, parseToolParams, toolCommand } from "./tools.ts";
 import { DEFAULT_DOC_RULES } from "@opendots/contracts";
 
 describe("工具对应的命令（3.6）", () => {
+  test("V5全部冻结工具Schema与无项目支持前逐字节相同，V6派发保留显式host目标", () => {
+    const snapshot = Object.entries(SpecialistDotToolsV5).map(([name, value]) => ({ name, description: value.description, parameters: z.toJSONSchema(value.parameters, { target: "draft-7" }) }));
+    expect(createHash("sha256").update(JSON.stringify(snapshot)).digest("hex")).toBe("7edd0498d77c775992a9cb9ec6e3d67a033efd5bee62036ba20fd751cc18ed5e");
+    expect(toolCommand("agent_spawn", "dot_1", { title: "查盘", brief: "查询磁盘容量", preset: "read_only", target: { kind: "host" } })).toMatchObject({ type: "agent.spawn", payload: { target: { kind: "host" } } });
+  });
   test("每个改状态的工具都生成一条合法的命令", () => {
     const samples: Record<(typeof MUTATING_TOOLS)[number], unknown> = {
       agent_spawn: { title: "t", brief: "b", workspaceId: "ws_1", preset: "read_only" },

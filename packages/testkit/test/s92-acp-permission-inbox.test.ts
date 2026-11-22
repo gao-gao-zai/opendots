@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 92（m4-spec 12.5；4.4、4.6，design 5.5，D-142、D-45，第 15 节第 7 条）：ACP 的权限请求进你的收件箱，你批准；
 // 另一个请求挂着时 Agent 被中断，请求过期。
-// 假 dsh 发 session/request_permission（像 dsh 那样只带 toolCallId），适配器从已经收到的工具调用补全标题；
+// 假 dsh 发 session/request_permission（带结构化只读 kind），适配器从已经收到的工具调用补全标题；
 // 适配器从不替你批准，Dot 也不能代批。中断时适配器先用 cancelled 回答挂着的请求，再发 session/cancel。
 import { afterEach, expect, test } from "vitest";
 import { FakeAcp, webClient, type Scenario } from "../src/index.ts";
@@ -21,11 +21,11 @@ test("场景 92：ACP 权限请求进收件箱，Dot 不能代批、你在网页
   const fake = new FakeAcp({
     agent: {
       prompt: async (t) => {
-        // 第一个请求：先报工具调用（dsh 的 bash），权限请求里只带 toolCallId。
-        await t.toolCall("tc-install", "bash", { rawInput: { command: "npm install left-pad" } });
-        const r1 = await t.permission({ toolCallId: "tc-install" });
+        // 第一个请求：先报只读工具调用，权限请求携带可核对的 kind。
+        await t.toolCall("tc-read", "read", { kind: "read", rawInput: { path: "README.md" } });
+        const r1 = await t.permission({ toolCallId: "tc-read", kind: "read" });
         outcomes.push(r1.outcome as Outcome);
-        await t.toolUpdate("tc-install", { status: "completed", content: [{ type: "content", content: { type: "text", text: "added 1 package" } }] });
+        await t.toolUpdate("tc-read", { status: "completed", content: [{ type: "content", content: { type: "text", text: "README contents" } }] });
         firstAnswered.resolve();
         // 第二个请求：写工作区外的文件，一直挂着，直到你中断。
         await t.toolCall("tc-write", "write", { rawInput: { path: "/etc/hosts" } });
@@ -43,20 +43,20 @@ test("场景 92：ACP 权限请求进收件箱，Dot 不能代批、你在网页
   await enableDsh(sc);
   const wsId = await worktree(sc, "perm");
   const { agentId } = await spawnApproved(sc, {
-    title: "装依赖",
-    brief: "装好依赖，改一下 hosts。完成后用 submit_report 汇报。",
+    title: "读取说明",
+    brief: "读取 README，申请修改 hosts。完成后用 submit_report 汇报。",
     workspaceId: wsId,
     preset: "workspace_write",
     agent: "deepseek-harness",
   });
 
-  // 第一个请求进了收件箱：Agent 在等（waiting），标题从工具调用补全成要运行的命令。
+  // 第一个请求进了收件箱：Agent 在等（waiting），标题从工具调用补全成要读取的工具。
   await reach(sc, "第一个审批进了收件箱", () => sc.find("requests", { agentId, kind: "agent_approval", status: "pending" }).length === 1);
   const req1 = sc.one("requests", { agentId, kind: "agent_approval" });
   expect(req1).toMatchObject({ status: "pending", responseCapability: "live", isBlocking: true, dotId: sc.dotId, nativeMethod: "session/request_permission" });
   expect(req1.id).toMatch(new RegExp(`^req:acp:${agentId}:1:`));
-  expect(req1.title).toBe("智能体请求权限：运行命令：npm install left-pad");
-  expect(req1.body).toContain('"command": "npm install left-pad"');
+  expect(req1.title).toBe("智能体请求权限：read");
+  expect(req1.body).toContain('"path": "README.md"');
   expect(req1.options).toEqual([
     { id: "allow-once", label: "Allow once" },
     { id: "reject-once", label: "Reject" },
@@ -87,8 +87,8 @@ test("场景 92：ACP 权限请求进收件箱，Dot 不能代批、你在网页
   const req2 = sc.find("requests", { agentId, kind: "agent_approval", status: "pending" })[0]!;
   expect(req2.title).toBe("智能体请求权限：修改文件：/etc/hosts");
   expect(sc.get("agents", agentId).status).toBe("waiting");
-  const cmdItem = sc.find("items", { agentId, type: "command" })[0]!;
-  expect(cmdItem).toMatchObject({ command: "npm install left-pad", status: "completed", outputTail: "added 1 package" });
+  const cmdItem = sc.find("items", { agentId, type: "tool_call" }).find((i) => i.tool?.name === "read")!;
+  expect(cmdItem).toMatchObject({ tool: { name: "read" }, status: "completed", outputTail: "README contents" });
 
   // 你中断这一轮：适配器先用 cancelled 回答挂着的请求，再发 session/cancel；请求照 D-142 转为过期。
   const intr = await web.post(`/agents/${encodeURIComponent(agentId)}/interrupt`, {});
@@ -102,7 +102,7 @@ test("场景 92：ACP 权限请求进收件箱，Dot 不能代批、你在网页
   const a = fake.agent(agentId)!;
   expect(a.cancels).toEqual([sc.get("agents", agentId).nativeThreadId]);
   expect(a.permissionOutcomes.map((p) => [p.toolCallId, p.outcome.outcome])).toEqual([
-    ["tc-install", "selected"],
+    ["tc-read", "selected"],
     ["tc-write", "cancelled"],
   ]);
 

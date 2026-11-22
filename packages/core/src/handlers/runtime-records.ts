@@ -108,12 +108,14 @@ export function fallbackCapabilities(kind: AgentRuntime["kind"]): AgentCapabilit
   if (kind === "claude") {
     return {
       ...c,
+      execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
       turns: { steering: "after_tools", steeringMergesMessages: true, interruptStopsCommands: true, steerDuringCompaction: true },
       context: { canCompact: true, compactAcceptsInstructions: true },
     };
   }
   return {
     ...c,
+    execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
     turns: { steering: "none", steeringMergesMessages: false, interruptStopsCommands: false, steerDuringCompaction: false },
     sessions: { resumable: false, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
     context: { canCompact: false, compactAcceptsInstructions: false },

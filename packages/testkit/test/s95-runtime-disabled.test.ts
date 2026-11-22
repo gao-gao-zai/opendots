@@ -85,7 +85,7 @@ test("场景 95：停用条目后 Dot 派不了新的；已经派出的 Agent �
   // 你直接建也一样（选条目、拒绝的规则和 Dot 派的相同）。
   const byUser = await sc.try("user", {
     type: "agent.create",
-    payload: { workspaceId: before.workspaceId, title: "我建的", brief: "x", preset: "read_only", runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID },
+    payload: { workspaceId: before.workspaceId!, title: "我建的", brief: "x", preset: "read_only", runtimeId: DEEPSEEK_HARNESS_RUNTIME_ID },
   });
   expect(byUser).toMatchObject({ status: "rejected", code: "invalid_state" });
   // capabilities 不再列它，只在末尾数一下。

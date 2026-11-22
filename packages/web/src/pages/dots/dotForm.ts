@@ -4,7 +4,7 @@
 // 里程碑 5（m5-spec 2.1、11.2）：大脑三选一（直接调模型 API、Codex、Claude）。外部大脑时 model 为 null，
 // 模型、强度、上下文窗口覆盖都在 brain 里；改了大脑（包括只改外部大脑的模型、强度）服务端在下一次空闲时新开会话接替。
 // 花费上限（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定（dotBudget.ts），只带改过的那一项。
-import type { AgentPreset, Dot, DotBrain, DotRole } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, Dot, DotBrain, DotRole } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { DotProposal } from "../../lib/requests.ts";
 import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
@@ -12,6 +12,7 @@ import type { CapForm } from "./dotBudget.ts";
 import { dotNameProblem } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN, patrolIntervalCheck } from "../../lib/patrol.ts";
 import type { PatrolCheck } from "../../lib/patrol.ts";
+import { brainRuntimeReason } from "./brainForm.ts";
 
 export interface DotFormState {
   name: string;
@@ -23,6 +24,7 @@ export interface DotFormState {
   apiKeySecret: string;
   contextWindow: number | null;
   projectIds: string[];
+  allowHostAgents: boolean;
   permissionCeiling: AgentPreset;
   orchestrationGuide: string;
   /** 总 Dot 只能有一个，不绑项目、不派 Agent（m2-spec 2.4）。 */
@@ -58,6 +60,7 @@ export const EMPTY_DOT_FORM: DotFormState = {
   apiKeySecret: "",
   contextWindow: null,
   projectIds: [],
+  allowHostAgents: false,
   permissionCeiling: "workspace_write",
   orchestrationGuide: "",
   role: "specialist",
@@ -75,6 +78,23 @@ export const EMPTY_DOT_FORM: DotFormState = {
 
 /** 新建总 Dot 的空表单。总 Dot 的权限上限恒为 read_only（m2-spec 2.2）。 */
 export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief", permissionCeiling: "read_only" };
+
+/** 由用户主动选择的模板，可调整大脑并提交创建。 */
+export const COMPUTER_ASSISTANT_FORM: DotFormState = {
+  ...EMPTY_DOT_FORM,
+  name: "电脑助手",
+  charter: "负责电脑信息查询和日常文件任务。使用电脑任务 Agent 执行；默认只读、不联网。需要修改工作目录外的文件时先说明范围，再按权限上限和平台审批规则派发。汇报实际结果、文件位置和未确认的操作。",
+  projectIds: [],
+  allowHostAgents: true,
+  permissionCeiling: "read_only",
+};
+
+/** 模板优先用当前已就绪、工具核对通过的 Codex；模型留空沿用现有 Codex 设置。 */
+export function computerAssistantForm(runtimes: readonly AgentRuntime[] | undefined, defaultRuntime?: string | null): DotFormState {
+  const ready = (runtimes ?? []).filter((rt) => rt.kind === "codex" && rt.status.state === "ready" && brainRuntimeReason(rt) === null);
+  const chosen = ready.find((rt) => rt.id === defaultRuntime) ?? ready[0];
+  return chosen ? { ...COMPUTER_ASSISTANT_FORM, brainKind: "codex", runtimeId: chosen.id } : { ...COMPUTER_ASSISTANT_FORM };
+}
 
 /** 照总 Dot 的建议预填：名字、职责、项目来自建议，模型和密钥由你选。 */
 export function formFromProposal(p: DotProposal, requestId: string, base: DotFormState = EMPTY_DOT_FORM): DotFormState {
@@ -97,6 +117,7 @@ export function formFromDot(dot: Dot): DotFormState {
     apiKeySecret: model?.apiKeySecret ?? "",
     contextWindow: model?.contextWindow ?? null,
     projectIds: [...dot.projectIds],
+    allowHostAgents: dot.allowHostAgents ?? false,
     permissionCeiling: dot.permissionCeiling,
     orchestrationGuide: dot.orchestrationGuide ?? "",
     role: dot.role ?? "specialist",
@@ -259,6 +280,7 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
     orchestrationGuide: orNull(f.orchestrationGuide),
   };
   if (chief) body.role = "chief";
+  if (!chief && f.allowHostAgents) body.allowHostAgents = true;
   if (!chief && f.patrolIntervalMin !== null) body.patrolIntervalMin = f.patrolIntervalMin;
   if (f.proposalRequestId) body.proposalRequestId = f.proposalRequestId;
   if (!api) body.brain = brainOf(f);
@@ -308,6 +330,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   // 总 Dot 改不了身份、项目和权限上限（m2-spec 3.2），这几项不带。
   const chief = dot.role === "chief";
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
+  if (!chief && f.allowHostAgents !== (dot.allowHostAgents ?? false)) body.allowHostAgents = f.allowHostAgents;
   if (!chief && f.permissionCeiling !== dot.permissionCeiling) body.permissionCeiling = f.permissionCeiling;
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;

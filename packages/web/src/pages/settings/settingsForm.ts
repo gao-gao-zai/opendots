@@ -36,7 +36,10 @@ const COST_MIN_USD = 0.01;
 export const SETTING_GROUPS: SettingGroup[] = [
   {
     title: "并发",
-    fields: [{ path: "maxConcurrentAgents", label: "同时运行的 Agent 上限", kind: "int", min: 1 }],
+    fields: [
+      { path: "maxConcurrentAgents", label: "同时运行的 Agent 上限", kind: "int", min: 1 },
+      { path: "maxConcurrentHostAgents", label: "同时运行的电脑任务上限", hint: "电脑任务也计入 Agent 总并发上限；默认 1", kind: "int", min: 1 },
+    ],
   },
   {
     title: "失控保护",
@@ -217,6 +220,7 @@ export function pickPatch(original: Settings, edited: Settings, keys: readonly (
 /** "常规"分区管的顶层段。 */
 export const GENERAL_KEYS: readonly (keyof Settings)[] = [
   "maxConcurrentAgents",
+  "maxConcurrentHostAgents",
   "runaway",
   "watchdog",
   "workspace",

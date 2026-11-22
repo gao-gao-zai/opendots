@@ -64,6 +64,7 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "deliveries.source": DeliverySource.options,
   "work_orders.status": WorkOrderStatus.options,
   "agents.status": AgentStatus.options,
+  "agents.execution_kind": ["workspace", "host"],
   "requests.kind": RequestKind.options,
   "requests.status": RequestStatus.options,
   "requests.response_capability": ResponseCapability.options,

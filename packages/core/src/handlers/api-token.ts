@@ -121,6 +121,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
     case "dot.create": {
       const p = b.payload;
       if (p.proposalRequestId !== null) reject("forbidden", "审批只能你在网页上处理：照总 Dot 的建议新建 Dot 要在网页上点");
+      if (p.allowHostAgents) reject("forbidden", `${FIELD_WEB_ONLY}：允许 Dot 派电脑任务`);
       checkClientDotModel(d, p.model, null);
       checkClientBrainAck(p.brain, null);
       if (PRESET_RANK[p.permissionCeiling] > PRESET_RANK[CLIENT_DOT_CEILING_DEFAULT]) reject("forbidden", `${FIELD_WEB_ONLY}：调高 Dot 的权限上限`);
@@ -129,6 +130,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
     case "dot.update": {
       const p = b.payload;
       const dot = must(d, "dots", p.dotId, "Dot");
+      if (p.allowHostAgents === true && !dot.allowHostAgents) reject("forbidden", `${FIELD_WEB_ONLY}：允许 Dot 派电脑任务`);
       checkClientDotModel(d, p.model, dot.model);
       checkClientBrainAck(p.brain, dot.brain);
       if (p.permissionCeiling !== undefined && PRESET_RANK[p.permissionCeiling] > PRESET_RANK[dot.permissionCeiling]) {

@@ -3,6 +3,7 @@
 // 适配器只翻译协议，不做编排决定；控制方法返回时只表示请求已经送达，结果从事件流回来。
 import type {
   AgentEvent,
+  AgentPreset,
   AgentSession,
   DriverItem,
   DriverRequest,
@@ -38,6 +39,8 @@ export interface CodexSessionOptions {
   child: ManagedChild;
   model: string | null;
   logger: AdapterLogger;
+  executionKind?: "workspace" | "host";
+  preset?: AgentPreset;
   /** 保留多少行 stderr，用在出错信息里。 */
   stderrTailLines?: number;
   /** usage.updated 带上每次采样的 token（sample），平台按轮次算花费（m5-spec 2.15）。默认不带。 */
@@ -64,6 +67,7 @@ export class CodexSession implements AgentSession {
   readonly connection: JsonRpcConnection;
   private readonly logger: AdapterLogger;
   private readonly trackSpend: boolean;
+  private readonly requestPolicy: Pick<CodexSessionOptions, "executionKind" | "preset">;
   private threadId: string | null = null;
   private model: string | null;
 
@@ -100,6 +104,7 @@ export class CodexSession implements AgentSession {
     this.logger = opts.logger;
     this.stderrMax = opts.stderrTailLines ?? 40;
     this.trackSpend = opts.trackSpend ?? false;
+    this.requestPolicy = { executionKind: opts.executionKind, preset: opts.preset };
     this.connection = new JsonRpcConnection(opts.child, {
       onNotification: (n) => this.guard("通知", () => this.onNotification(n)),
       onRequest: (r) => this.guard("服务端请求", () => this.onServerRequest(r)),
@@ -453,7 +458,7 @@ export class CodexSession implements AgentSession {
 
   private onServerRequest(req: InboundRequest): void {
     const disp = classifyServerRequest(
-      { agentId: this.agentId, generation: this.generation, filesOfItem: (id) => this.itemFiles.get(id) ?? null },
+      { agentId: this.agentId, generation: this.generation, ...this.requestPolicy, filesOfItem: (id) => this.itemFiles.get(id) ?? null },
       req,
     );
     if (disp.action === "reject") {

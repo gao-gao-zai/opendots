@@ -16,6 +16,7 @@ import { agentFacts as tf, label, preset, queuedReason, requestCard as rc, works
 import { formatCost } from "../info/info.ts";
 import { useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
 import { agentStatusView } from "./agentState.ts";
+import { hostPresetLabel } from "./agentForm.ts";
 
 /**
  * Agent 的状态（圆点 + 文字）：有等你处理的请求时写"等你批准 / 等你批准派出 / 等你回答"（琥珀色），
@@ -94,9 +95,10 @@ export function AgentWorkOrder({ a, onOpen }: { a: Agent; onOpen?: (workOrderId:
 }
 
 /** 工作区：项目名（worktree 再带上简短名或分支），悬停看目录。 */
-export function WorkspaceName({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceName({ workspaceId }: { workspaceId: string | null }) {
   const workspaces = useWorkspaces();
   const projects = useProjects();
+  if (workspaceId === null) return <span>电脑任务</span>;
   const ws = workspaces.data?.items.find((w) => w.id === workspaceId);
   if (!ws) return <Id id={workspaceId} />;
   const project = projects.data?.items.find((p) => p.id === ws.projectId);
@@ -130,7 +132,7 @@ export function RuntimeName({ runtimeId }: { runtimeId: string }) {
 export function PermissionText({ a, withRuntime = false }: { a: Agent; withRuntime?: boolean }) {
   const requested = a.levelRequested && a.levelRequested !== a.preset ? label(preset, a.levelRequested) : null;
   // 只往严里降，降出来的不会是完全访问
-  const level = a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset);
+  const level = a.preset === "full_access" ? <Tag tone="danger" title={a.executionKind === "host" ? "以 OpenDots 当前用户身份运行，不等于管理员；联网和拒绝读取限制无法保证" : undefined}>完全访问</Tag> : a.executionKind === "host" ? hostPresetLabel[a.preset] : label(preset, a.preset);
   return (
     <span className="ag-perm">
       {withRuntime && <RuntimeName runtimeId={a.runtimeId} />}

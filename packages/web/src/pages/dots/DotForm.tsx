@@ -16,7 +16,8 @@ import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { useRuntimeUserInstructions, useRuntimes } from "../../api/runtimes.ts";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
-import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, SwitchRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { ButtonLink } from "../../components/Button.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN } from "../../lib/patrol.ts";
@@ -29,6 +30,7 @@ import { brainEffortOptions, brainModelOptions, brainRuntimeHint, brainRuntimeOp
 import {
   EMPTY_CHIEF_FORM,
   EMPTY_DOT_FORM,
+  computerAssistantForm,
   brainChanged,
   brainNeedsHandover,
   dotReadOnlyAck,
@@ -151,7 +153,10 @@ function BrainSection({
   const picked = options.find((o) => o.id === form.runtimeId) ?? null;
   const efforts = brainEffortOptions(rt, form.brainEffort);
   const switchKind = (k: DotBrain["kind"]) => {
-    if (k === kind) return;
+    if (k === kind) {
+      update({ brainKind: k });
+      return;
+    }
     // 先挑核对通过的；只有勾了退路的才挑核对没过的
     const opts = k === "api" ? [] : brainRuntimeOptions(runtimes, k, ack);
     const first = opts.find((o) => !o.reason && !o.fallback) ?? opts.find((o) => !o.reason) ?? null;
@@ -299,18 +304,29 @@ export function DotForm({
   create?: DotCreateParams;
 }) {
   const chiefMode = !dot && params?.role === "chief";
-  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : chiefMode ? EMPTY_CHIEF_FORM : EMPTY_DOT_FORM));
+  const settings = useSettings();
+  const runtimes = useRuntimes();
+  const computerTemplate = !dot && !chiefMode && params?.template === "computer-assistant";
+  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : chiefMode ? EMPTY_CHIEF_FORM : computerTemplate ? computerAssistantForm(runtimes.data?.items, settings.data?.agents.defaultRuntime) : EMPTY_DOT_FORM));
+  const [templateBrainInitialized, setTemplateBrainInitialized] = useState(!computerTemplate || (!runtimes.isPending && !settings.isPending));
+  useEffect(() => {
+    if (templateBrainInitialized || runtimes.isPending || settings.isPending) return;
+    setTemplateBrainInitialized(true);
+    const initial = computerAssistantForm(runtimes.data?.items, settings.data?.agents.defaultRuntime);
+    if (initial.brainKind === "codex") setForm((f) => ({ ...f, brainKind: initial.brainKind, runtimeId: initial.runtimeId, brainModel: "", brainEffort: "" }));
+  }, [templateBrainInitialized, runtimes.isPending, runtimes.data, settings.isPending, settings.data?.agents.defaultRuntime]);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const projects = useProjects();
-  const settings = useSettings();
   const dots = useDots();
-  const runtimes = useRuntimes();
   const [confirmBrain, setConfirmBrain] = useState(false);
   const set = <K extends keyof DotFormState>(k: K, v: DotFormState[K]) => {
+    if (["provider", "modelId", "reasoning", "baseUrl", "apiKeySecret", "contextWindow"].includes(k)) setTemplateBrainInitialized(true);
     setSavedAt(null);
     setForm((f) => ({ ...f, [k]: v }));
   };
   const updateForm = (patch: Partial<DotFormState>) => {
+    // 用户已操作大脑选择后，异步条目查询不能覆盖它。
+    setTemplateBrainInitialized(true);
     setSavedAt(null);
     setForm((f) => ({ ...f, ...patch }));
   };
@@ -379,6 +395,12 @@ export function DotForm({
       }}
     >
       {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
+      {!dot && !chief && !params?.template && !params?.proposal && (
+        <div className="notice info">查询电脑信息或处理日常文件，可以从只读的电脑助手开始。<ButtonLink href={links.newDot({ template: "computer-assistant" })}>使用电脑助手模板</ButtonLink></div>
+      )}
+      {!dot && params?.template === "computer-assistant" && !chief && (
+        <div className="notice info">已预填电脑助手模板：无项目、允许电脑任务、权限上限只读。{form.brainKind === "codex" ? "已选用 Codex 大脑，模型留空沿用现有默认设置；你仍可改选，提交后才会创建 Dot。" : "配置大脑后提交，才会创建 Dot。"}</div>
+      )}
       {proposal.state === "applied" && (
         <div className="notice info">
           按总 Dot 的建议预填好了名字、职责和项目，模型和密钥由你选。提交后这条建议就算处理完了，平台会告诉总 Dot。
@@ -462,6 +484,13 @@ export function DotForm({
         </Section>
       )}
       {!chief && (
+        <Section title="电脑任务">
+          <FormRows>
+            <SwitchRow label="允许电脑任务" hint="允许派发不绑定项目的 Agent，仍受下面的权限上限约束。旧会话需新开会话接替后才能使用电脑任务。" checked={form.allowHostAgents} onChange={(v) => set("allowHostAgents", v)} />
+          </FormRows>
+        </Section>
+      )}
+      {!chief && (
         <Section title="绑定的项目">
           <FormRows>
             {projects.data?.items.length ? (
@@ -477,7 +506,7 @@ export function DotForm({
               ))
             ) : (
               <div className="set-row">
-                <span className="muted">还没有项目，可以先在设置里登记。</span>
+                <span className="muted">还没有项目。开启电脑任务后无需绑定项目；项目任务可稍后在设置里登记。</span>
               </div>
             )}
           </FormRows>

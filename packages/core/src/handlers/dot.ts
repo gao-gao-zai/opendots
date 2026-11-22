@@ -248,6 +248,7 @@ export const dotHandlers: H = {
     const chief = p.role === "chief";
     if (chief) {
       if (d.find("dots", {}).some((x) => roleOf(x) === "chief")) reject("conflict", "已经有总 Dot 了：每个用户最多一个");
+      if (p.allowHostAgents) reject("bad_request", "总 Dot 不直接派电脑任务");
       if (p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
       if (p.proposalRequestId !== null) reject("bad_request", "总 Dot 的建议只能用来建专业 Dot");
     }
@@ -272,6 +273,7 @@ export const dotHandlers: H = {
       charter: p.charter,
       model: p.model,
       projectIds: p.projectIds,
+      allowHostAgents: chief ? false : p.allowHostAgents,
       permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",
@@ -329,6 +331,7 @@ export const dotHandlers: H = {
     if (p.role !== undefined) reject("bad_request", "Dot 的身份建好后不能改");
     // 总 Dot 的项目和权限上限不能改（m2-spec 2.4）。原样写回（空项目、只读）照样放行，网页的表单可以整份提交。
     if (roleOf(dot) === "chief") {
+      if (p.allowHostAgents === true) reject("bad_request", "总 Dot 不直接派电脑任务");
       if (p.projectIds !== undefined && p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
       if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
     }
@@ -369,6 +372,7 @@ export const dotHandlers: H = {
     if (brainChanged) patch.brain = brain;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
+    if (p.allowHostAgents !== undefined) patch.allowHostAgents = p.allowHostAgents;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
     // 花费上限（m5-spec 6.4）：C 块核对。

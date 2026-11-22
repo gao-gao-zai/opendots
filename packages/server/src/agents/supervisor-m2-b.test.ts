@@ -106,6 +106,7 @@ describe("开发者指令的中性写法（m2-spec 6.3）", () => {
     // 上一代进程（M1 时开的线程）已经记下原生线程编号；这次是新的一代，恢复会话。
     sim.succeed(sim.one("agent.start"), { nativeThreadId: "thr-old", processId: "prc_old", headCommit: "c0" });
     expect(sim.get("agents", agentId).nativeThreadId).toBe("thr-old");
+    sim.state.applyEvent({ type: "agent.updated", payload: { ...sim.get("agents", agentId), generation: 2 } });
     const eff = { body: { type: "agent.ensure_session", payload: { agentId, generation: 2, turn: { turnId: "agt_t2", text: "继续" } } } };
     const res = await sup.handlers()["agent.ensure_session"](eff as never, ctx());
     expect(res).toMatchObject({ nativeThreadId: "thr-1" });

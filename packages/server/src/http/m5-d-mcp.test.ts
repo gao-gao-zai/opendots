@@ -4,6 +4,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { API, tokenHarness, type TokenHarness } from "./m5-d-harness.ts";
 import { mcpToolNames } from "./mcp-endpoint.ts";
+import { CODEX_RUNTIME_ID, codexCapabilities } from "@opendots/contracts";
+import { builtinRuntime } from "@opendots/core";
 
 const open: TokenHarness[] = [];
 async function harness(over: Parameters<typeof tokenHarness>[0] = {}): Promise<TokenHarness> {
@@ -151,6 +153,22 @@ describe("工具列表（5.8）", () => {
 });
 
 describe("工具（5.8）", () => {
+  it("可操作MCP在零项目环境显式创建电脑任务；缺少或冲突目标都拒绝", async () => {
+    const h = await harness();
+    const rt = builtinRuntime(CODEX_RUNTIME_ID, h.clock.now())!;
+    h.store.append({ type: "runtime.updated", payload: { ...rt, status: { ...rt.status, state: "ready", version: "0.171.0-alpha.13", capabilities: codexCapabilities() } } });
+    const { token } = await h.activeToken("operate");
+    const base = { title: "查询容量", brief: "查询并汇报磁盘容量" };
+    const created = await call(h, token, "opendots_agent_create", { ...base, target: { kind: "host" } });
+    expect(created.isError).toBeFalsy();
+    expect(h.store.find("agents", {})).toEqual([expect.objectContaining({ executionKind: "host", workspaceId: null, preset: "read_only" })]);
+    expect(h.store.find("projects", {})).toEqual([]);
+    expect(h.store.find("workspaces", {})).toEqual([]);
+    for (const fields of [{}, { target: { kind: "host" }, workspaceId: "ws_other" }]) {
+      expect((await call(h, token, "opendots_agent_create", { ...base, ...fields })).isError).toBe(true);
+    }
+    expect(h.store.find("agents", {})).toHaveLength(1);
+  });
   it("概况、看 Dot、收件箱、项目：读读模型写成文字", async () => {
     const h = await harness();
     const ro = (await h.activeToken("read")).token;

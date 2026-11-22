@@ -48,29 +48,42 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
   if (!a) return x.note("Agent 不存在");
   if (a.generation !== generation) return x.note("过期的进程代次");
   if (x.outcome === "succeeded" && x.result) {
-    const r = x.result as { nativeThreadId: string; headCommit?: string | null };
+    const r = x.result as { nativeThreadId: string; headCommit?: string | null; environmentGeneration?: number };
+    if (a.executionKind === "host" && (!a.hostEnvironment || a.hostEnvironment.state !== "ready" || r.environmentGeneration !== a.hostEnvironment.generation)) {
+      const message = "电脑任务启动结果的工作环境代数不符，已拒绝恢复并结束进程";
+      const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+      if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message } });
+      setAgent(d, a.id, { status: "failed", sessionLoaded: false, failReason: message, nativeThreadId: null, nativeThreadEnvironmentGeneration: null, briefSent: true, pendingIntent: null });
+      d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: a.id, reason: "config_mismatch" } });
+      return x.note(message);
+    }
     // 会话真开起来了：预先定下的编号可以恢复了（m4-spec 5.4）。
     const opened = a.nativeThreadPending ? { nativeThreadPending: false } : {};
     const patch = {
       nativeThreadId: r.nativeThreadId,
       sessionLoaded: true,
-      startCommit: a.startCommit ?? r.headCommit ?? null,
+      ...(a.executionKind === "host" ? { nativeThreadEnvironmentGeneration: r.environmentGeneration! } : {}),
+      startCommit: a.executionKind === "host" ? null : a.startCommit ?? r.headCommit ?? null,
       ...opened,
     };
     if (a.status === "stopping") {
       // 停止的时候刚好启动完：进程照样由停止流程结束。
-      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...opened });
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...(a.executionKind === "host" ? { nativeThreadEnvironmentGeneration: r.environmentGeneration! } : {}), ...opened });
       return;
     }
     if (!["starting", "running", "waiting", "finishing"].includes(a.status)) {
       // 结果到得晚，进程已经退出了（Agent 已经 failed 之类）：只记线程，不算进程在（不然之后的消息都会发给不存在的进程）。
-      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...opened });
+      setAgent(d, a.id, { nativeThreadId: r.nativeThreadId, startCommit: patch.startCommit, ...(a.executionKind === "host" ? { nativeThreadEnvironmentGeneration: r.environmentGeneration! } : {}), ...opened });
       return x.note(`Agent 已经是 ${a.status}，进程不在了`);
     }
     setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running", briefSent: true } : patch);
     return;
   }
+  if (a.executionKind === "host") setAgent(d, a.id, { briefSent: true, pendingIntent: null });
   if (x.outcome === "cancelled") return;
+  if (a.executionKind === "host" && a.hostEnvironment && (x.failure?.failureKind === "environment_missing" || x.failure?.failureKind === "config_mismatch")) {
+    setAgent(d, a.id, { hostEnvironment: { ...a.hostEnvironment, state: "missing", error: failText(x) }, sessionLoaded: false });
+  }
   // 启动失败（重试用尽）。
   if (a.status === "stopping") {
     setAgent(d, a.id, { sessionLoaded: false });
@@ -83,7 +96,7 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
     d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
   }
   const what = x.body.type === "agent.start" ? "启动" : "恢复会话";
-  const next = setAgent(d, a.id, { status: "failed", failReason: `${what}失败：${failText(x)}`, sessionLoaded: false, pendingIntent: null });
+  const next = setAgent(d, a.id, { status: "failed", failReason: `${what}失败：${failText(x)}`, sessionLoaded: false, pendingIntent: null, ...(a.executionKind === "host" ? { briefSent: true } : {}) });
   const lost = turn && turn.kind !== "brief" ? `\n这一轮要发的内容没有送达：\n${clip(turn.input, 3000)}` : "";
   deliverToAgentDot(d, next, "agent_error", "platform", `Agent ${what}失败：${failText(x)}${lost}`);
 }
@@ -165,11 +178,43 @@ function terminateResult(d: Draft, x: Ctx<"process.terminate">): void {
   if (p.ownerKind !== "agent") return;
   const a = d.get("agents", p.ownerId);
   if (!a) return;
-  if (a.status === "stopping" && !hasLiveProcesses(d, a.id)) {
+  if (x.outcome === "succeeded" && a.status === "stopping" && !hasLiveProcesses(d, a.id)) {
     // 没有登记过的进程（比如还没 process.started 就停止了），这里推进停止流程。
     setAgent(d, a.id, { sessionLoaded: false });
     continueStop(d, a.id);
   }
+}
+
+function environmentResult(d: Draft, x: Ctx<"agent.environment.prepare"> | Ctx<"agent.environment.clean">): void {
+  const p = x.body.payload;
+  const a = d.get("agents", p.agentId);
+  if (!a || a.executionKind !== "host" || !a.hostEnvironment) return x.note("不是电脑任务");
+  const env = a.hostEnvironment;
+  if (env.generation !== p.environmentGeneration || (x.result && x.result.environmentGeneration !== env.generation)) return x.note("过期的工作环境代数");
+  const cleaning = x.body.type === "agent.environment.clean";
+  if (env.state !== (cleaning ? "cleaning" : "preparing")) return x.note("工作环境已不在等待此动作");
+  if (x.outcome === "succeeded") {
+    setAgent(d, a.id, { hostEnvironment: { ...env, state: cleaning ? "cleaned" : "ready", error: null },
+      ...(cleaning ? { nativeThreadId: null, nativeThreadEnvironmentGeneration: null, nativeThreadPending: false } : {}) });
+  } else if (x.outcome === "failed") {
+    const error = failText(x);
+    const next = setAgent(d, a.id, { hostEnvironment: { ...env, state: cleaning ? "cleaning" : "missing", error },
+      ...(!cleaning && a.status === "queued" ? { status: "failed", failReason: `电脑任务工作目录准备失败：${error}`, queuedReason: null, pendingIntent: null } : {}) });
+    deliverToAgentDot(d, next, "agent_error", "platform", `电脑任务工作文件${cleaning ? "清理" : "准备"}失败：${error}`);
+  }
+}
+
+function closeIdleResult(d: Draft, x: Ctx<"agent.close_idle">): void {
+  const a = d.get("agents", x.body.payload.agentId);
+  if (!a || a.generation !== x.body.payload.generation) return;
+  if (x.outcome === "failed") {
+    const next = setAgent(d, a.id, { failReason: `空闲会话挂起失败：${failText(x)}` });
+    deliverToAgentDot(d, next, "agent_error", "platform", `空闲可写会话未能安全挂起，主机独占任务继续等待。请停止此 Agent 后重试：${failText(x)}`);
+    return;
+  }
+  if (x.outcome !== "succeeded") return;
+  // A completion alone cannot release the lease while any child is still alive.
+  if (!hasLiveProcesses(d, a.id)) setAgent(d, a.id, { sessionLoaded: false });
 }
 
 // ---------- 工作区、检查点、检查 ----------
@@ -456,7 +501,9 @@ const HANDLE: ResultHandlers = {
   },
   "agent.respond": respondResult,
   "agent.followup_report": followupResult,
-  "agent.close_idle": () => {},
+  "agent.close_idle": closeIdleResult,
+  "agent.environment.prepare": environmentResult,
+  "agent.environment.clean": environmentResult,
   "process.terminate": terminateResult,
   "workspace.create_worktree": createWorktreeResult,
   "workspace.init": initResult,

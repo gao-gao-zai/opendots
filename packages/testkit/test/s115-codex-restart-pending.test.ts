@@ -70,7 +70,7 @@ async function crashWithPending(): Promise<Run> {
   let after: ToolCallOutcome | null = null;
   h.onTurn(async (t) => {
     await gate;
-    after = await t.callTool("agent_spawn", { title: "读 README", brief: "读一下 README，用 submit_report 汇报。", workspaceId: rootWs(sc), preset: "read_only" });
+    after = await t.callTool("agent_spawn", { title: "读 README", brief: "读一下 README，用 submit_report 汇报。", target: { kind: "workspace", workspaceId: rootWs(sc) }, preset: "read_only" });
     t.say("派好了。");
     t.usage(3_000);
     t.end();
@@ -97,11 +97,11 @@ test("115 平台重启：pending 投递 → 起进程、恢复线程带新凭据
   const r = await crashWithPending();
   const { h, dotId, sc } = r;
   try {
-    // 起进程：经进程管理器，归这个 Dot；app-server 带 --disable plugins。
+    // 起进程：经进程管理器，归这个 Dot；app-server 禁用 plugins 和 apps。
     expect(h.procs).toHaveLength(2);
     const [p1, p2] = h.procs;
     expect(p2!.spec.owner).toEqual({ kind: "dot", id: dotId });
-    expect(p2!.spec.args).toEqual(["app-server", "--disable", "plugins"]);
+    expect(p2!.spec.args).toEqual(["app-server", "--disable", "plugins", "--disable", "apps"]);
     expect(p2!.spec.env.TMPDIR).toContain(`/dots/${dotId}/codex/tmp`);
     expect(p1!.requests("thread/start")).toHaveLength(1);
     // 恢复：thread/resume 原来的线程，excludeTurns，整套参数重发，带新凭据。

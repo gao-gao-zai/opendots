@@ -37,6 +37,7 @@ import {
   usageText,
   useProxyUsage,
 } from "./AgentBits.tsx";
+import { hostEnvironmentLabel } from "./hostEnvironment.ts";
 
 function short(s: string | null | undefined, n = 48): string {
   const one = (s ?? "").replace(/\s+/g, " ").trim();
@@ -247,7 +248,8 @@ export function AgentPanel({
                   items={[
                     ["任务单", <AgentWorkOrder key="w" a={a} onOpen={onOpenWorkOrder} />],
                     ["Dot", <DotChip key="d" dotId={a.dotId} empty="你直接管" />],
-                    ["工作区", <WorkspaceName key="ws" workspaceId={a.workspaceId} />],
+                    [a.executionKind === "host" ? "执行目标" : "工作区", <WorkspaceName key="ws" workspaceId={a.workspaceId} />],
+                    a.executionKind === "host" && !!a.hostEnvironment && ["工作环境", hostEnvironmentLabel(a.hostEnvironment.state)],
                     ["智能体", <RuntimeName key="rt" runtimeId={a.runtimeId} />],
                     ["权限", <PermissionText key="p" a={a} />],
                     ["最近活动", <DayTime key="t" iso={a.lastActivityAt ?? a.updatedAt} />],

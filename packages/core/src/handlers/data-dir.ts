@@ -17,6 +17,7 @@ import type { Draft } from "../draft.ts";
 import { joinUnder, relativeUnder, relocatePath, rewriteEntityPaths } from "../path-rewrite.ts";
 import type { Collection, Entities } from "../state.ts";
 import { notify, reject } from "./helpers.ts";
+import { stateDirName } from "./runtime-records.ts";
 
 type H = Pick<HandlerMap, "data_dir.record">;
 
@@ -30,9 +31,9 @@ type H = Pick<HandlerMap, "data_dir.record">;
 export function relocationNote(d: Draft, a: Entities["agents"]): string | null {
   const st = d.platformState("data_dir");
   if (!st || st.previous.length === 0) return null;
-  const ws = d.get("workspaces", a.workspaceId);
-  if (!ws) return null;
-  const rel = relativeUnder(ws.path, st.path);
+  const ws = (a.workspaceId ? d.get("workspaces", a.workspaceId) : null);
+  if (!ws && a.executionKind !== "host") return null;
+  const rel = ws ? relativeUnder(ws.path, st.path) : `host-work/${stateDirName(a.id)}/env-${a.hostEnvironment?.generation ?? 1}/work`;
   if (rel === null) return null;
   const notes: string[] = [];
   let turns: readonly Entities["agentTurns"][] | null = null;
@@ -41,7 +42,9 @@ export function relocationNote(d: Draft, a: Entities["agents"]): string | null {
     const to = st.previous[i + 1]?.path ?? st.path;
     const oldPath = joinUnder(m.path, rel);
     const newPath = joinUnder(to, rel);
-    const text = `【平台说明】工作区已从 ${oldPath} 搬到 ${newPath}，之前提到的路径请换成新的。旧路径 ${oldPath} 已经停用，不要在那里用 git。`;
+    const text = a.executionKind === "host"
+      ? `【平台说明】电脑任务工作目录已从 ${oldPath} 搬到 ${newPath}，旧路径已经停用，之前提到的路径请换成新的；已发出的系统操作请先核实结果。`
+      : `【平台说明】工作区已从 ${oldPath} 搬到 ${newPath}，之前提到的路径请换成新的。旧路径 ${oldPath} 已经停用，不要在那里用 git。`;
     turns ??= d.find("agentTurns", { agentId: a.id });
     if (turns.some((t) => t.input.includes(text))) return;
     notes.push(text);
@@ -79,9 +82,9 @@ function resetUnresumableSessions(d: Draft, from: string): number {
   for (const a of d.find("agents", {})) {
     if (a.status === "archived" || a.driver === "codex" || a.nativeThreadId === null) continue;
     // 草稿里已经是新路径：看搬家前的路径是不是在旧目录下
-    const base = d.base.get("workspaces", a.workspaceId);
-    if (!base || relocatePath(base.path, from, "/") === null) continue;
-    d.put("agents", { ...a, nativeThreadId: null, nativeThreadPending: false, updatedAt: d.now });
+    const base = (a.workspaceId ? d.base.get("workspaces", a.workspaceId) : null);
+    if (a.executionKind !== "host" && (!base || relocatePath(base.path, from, "/") === null)) continue;
+    d.put("agents", { ...a, nativeThreadId: null, nativeThreadEnvironmentGeneration: null, nativeThreadPending: false, updatedAt: d.now });
     n += 1;
   }
   return n;

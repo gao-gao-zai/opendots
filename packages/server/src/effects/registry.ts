@@ -12,6 +12,7 @@ import {
   type Workspace,
 } from "@opendots/contracts";
 import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
+import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment } from "../agents/host-environment.ts";
 import type { AgentSupervisor } from "../agents/supervisor.ts";
 import { dotEffectHandlers, type DotRuntimeManager } from "../dot/index.ts";
 import {
@@ -80,10 +81,34 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
   const memory = deps.memory ?? new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
   const sandbox = async (signal: AbortSignal): Promise<SandboxContext> => ({ ...(await deps.sandbox()), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
+  const environmentAgent = (agentId: string, environmentGeneration: number, states: readonly string[]) => {
+    const a = need(store.get("agents", agentId), "Agent ");
+    if (a.executionKind !== "host" || a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.generation !== environmentGeneration || !states.includes(a.hostEnvironment.state)) throw new EffectFatalError("config_mismatch", "电脑任务工作环境代数或状态已变化，未执行旧效果");
+    if (deps.supervisor.isLive(a.id) || store.find("processes", { status: "running" }).some((p) => (p.ownerKind === "agent" && p.ownerId === a.id) || p.agentId === a.id)) throw new EffectFatalError("config_mismatch", "电脑任务仍有存活进程，不能准备或清理工作环境");
+    return a;
+  };
+  const hostOp = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try { return await fn(); }
+    catch (error) { if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message); throw error; }
+  };
 
   return {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
+    "agent.environment.prepare": async (e) => {
+      const { agentId, environmentGeneration } = e.body.payload;
+      const a = environmentAgent(agentId, environmentGeneration, ["preparing", "ready"]);
+      await hostOp(() => a.hostEnvironment!.state === "ready" ? validateHostEnvironment(paths.dataDir, agentId, environmentGeneration) : prepareHostEnvironment(paths.dataDir, agentId, environmentGeneration));
+      environmentAgent(agentId, environmentGeneration, ["preparing", "ready"]);
+      return { environmentGeneration };
+    },
+    "agent.environment.clean": async (e) => {
+      const { agentId, environmentGeneration } = e.body.payload;
+      environmentAgent(agentId, environmentGeneration, ["cleaning"]);
+      await hostOp(() => cleanHostEnvironment(paths.dataDir, agentId, environmentGeneration));
+      environmentAgent(agentId, environmentGeneration, ["cleaning"]);
+      return { environmentGeneration };
+    },
     "info.run": createInfoRunHandler(deps.info),
     // 记忆仓库的提交和重建归 B 块（memory/repo.ts）；`dot.compact` 动作由 dotEffectHandlers 交给 DotRuntime（D 块，m3-spec 8.5）。
     "memory.commit": (e) => memory.commit(e.body.payload.scope), // B 块（m3-spec 3.3）：编号不对是确定性失败，磁盘满、权限照默认策略重试

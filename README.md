@@ -21,7 +21,9 @@ A Dot only manages: it breaks work down, dispatches Agents, follows up, reviews 
 
 Orchestration is the core of the project. Every Agent is recorded in an event-sourced task system: state survives a restart, an interrupted Agent session can be resumed (the Dot decides whether to continue), the same job is not dispatched twice, and Agents that get stuck or go in circles are caught by a watchdog and by periodic patrols.
 
-Agents work in git worktrees. OpenDots makes the commits for them, runs the project's checks in a sandbox, checks that the changes stay within the declared scope, and merges only when the checks pass. Agents run sandboxed by default; full access needs your approval, and only you can answer approvals.
+Project Agents work in git worktrees. OpenDots makes the commits for them, runs the project's checks in a sandbox, checks that the changes stay within the declared scope, and merges only when the checks pass. Agents run sandboxed by default; full access needs your approval, and only you can answer approvals.
+
+Codex also supports **computer tasks** without a project or workspace. Each gets a dedicated working directory, defaults to read-only with external networking off, and uses no Git initialization, project checks or commits. Working files remain until you explicitly clean them up. See the [projectless Agent design](docs/projectless-agent-design.md).
 
 ## What 0.1.0 includes
 
@@ -72,6 +74,8 @@ Agents work in git worktrees. OpenDots makes the commits for them, runs the proj
 | 4 | Generic ACP, DeepSeek Harness, the Claude runner, the unified permission levels and version checks | DeepSeek Harness passed; Claude Agents have not been run against a real model |
 | 5 | Dots running on Codex or Claude, external-program tokens and MCP, spend and budgets, scheduled tasks, notifications, passphrase mode, moving the data directory | Spend, the secret store and moving the data directory passed; Dots running on Codex or Claude have not been run against real models |
 | 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux and Windows packages smoke-tested on Linux and under wine respectively. Problems found during Windows 11 acceptance were fixed, and the fixes await another run on the real machine |
+
+Computer tasks have been checked with native Codex and a synthetic model on Linux and Windows. They have not passed real-model acceptance; these focused checks do not change the Windows release acceptance status below.
 
 Known gaps:
 
@@ -163,6 +167,8 @@ When no browser has been paired, the service prints a pairing link to standard o
 3. In the settings page, add a model provider and its API key for your Dots, and check that Codex is detected.
 4. Add a project (a local git repository) and create a specialist Dot for it: a name, what it is responsible for, and its model.
 5. Tell the Dot what you want done. It plans the work, dispatches Codex Agents into worktrees, follows up and reports back. Approvals and questions show up in the inbox.
+
+For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use version 6 of the tools.
 
 ## Development
 

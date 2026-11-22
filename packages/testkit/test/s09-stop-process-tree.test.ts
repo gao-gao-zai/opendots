@@ -173,7 +173,7 @@ test("场景 9：停止正在跑长命令的 Agent，整棵进程树（含另开
   expect(a.stopping).toBeNull();
   const turn = sc.one("agentTurns", { agentId: agent.id });
   expect(turn.status).toBe("interrupted");
-  const ws = sc.get("workspaces", a.workspaceId);
+  const ws = sc.get("workspaces", a.workspaceId!);
   expect(git(ws.path, "log", "-1", "--format=%B")).toContain(`OpenDots-Stop: ${turn.id}`);
   expect(git(ws.path, "show", "--name-only", "--format=", "HEAD")).toContain("half-done.txt");
   expect(git(ws.path, "status", "--porcelain")).toBe("");
@@ -247,7 +247,7 @@ test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不
   await sc.settle();
 
   const agent = sc.one("agents");
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   const sess = sc.codex.session(agent.id)!;
   sess.endTurn("completed");
   await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);

@@ -118,6 +118,9 @@ export type ThreadItemOf<T extends ThreadItem["type"]> = Extract<ThreadItem, { t
 /** 线程响应：生成的类型之外，实际报文还带 `activePermissionProfile`（实测 0.169.0）。 */
 export type ThreadOpenResponse = (ThreadStartResponse | ThreadResumeResponse) & {
   activePermissionProfile?: { id: string; extends: string | null } | null;
+  /** 0.171 起回报的隐含工作区根；它们也参与 workspaceWrite 的权限计算。 */
+  runtimeWorkspaceRoots?: string[];
+  thread: { environments?: { environmentId: string; cwd: string; runtimeWorkspaceRoots?: string[] }[] };
 };
 
 export type { SandboxPolicy, ThreadItem, UserInput };

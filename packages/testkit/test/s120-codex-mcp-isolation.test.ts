@@ -32,7 +32,7 @@ test("120 Agent 的凭据打 /dot-mcp、Dot 的凭据打汇报服务都被拒；
     // Dot 派一个 Agent（拿到 Agent 的汇报凭据）。
     let spawned: ToolCallOutcome | null = null;
     h.onTurn(async (t) => {
-      spawned = await t.callTool("agent_spawn", { title: "读 README", brief: "读一下 README，用 submit_report 汇报。", workspaceId: rootWs(sc), preset: "read_only" });
+      spawned = await t.callTool("agent_spawn", { title: "读 README", brief: "读一下 README，用 submit_report 汇报。", target: { kind: "workspace", workspaceId: rootWs(sc) }, preset: "read_only" });
       t.say("派好了。");
       t.usage();
       t.end();
@@ -87,7 +87,7 @@ test("120 Agent 的凭据打 /dot-mcp、Dot 的凭据打汇报服务都被拒；
     const dot = sc.get("dots", dotId);
     expect(dot.status).toBe("error");
     expect(dot.errorMessage).toContain("github");
-    expect(dot.errorMessage).toContain("关不掉");
+    expect(dot.errorMessage).toContain("其他 MCP 服务仍未关闭");
     expect(sc.find("notifications", { kind: "dot_error" }).filter((n) => n.dotId === dotId)).toHaveLength(1);
     expect((await canConnect(dotMcpUrl, p2.token!)).ok).toBe(false);
     expect(sc.deliveries().at(-1)!.status).toBe("pending");

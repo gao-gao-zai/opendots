@@ -133,7 +133,7 @@ export function freeSlots(d: Draft): number {
 
 /** 这个 Agent 能不能拿到工作区的写锁（6.1）。只读预设不受限；allowSharedWrite 的放开单写者规则。 */
 export function writeLockFree(d: Draft, agent: Agent): boolean {
-  if (agent.preset === "read_only" || agent.allowSharedWrite) return true;
+  if (agent.executionKind === "host" || agent.preset === "read_only" || agent.allowSharedWrite) return true;
   return !d
     .find("agents", { workspaceId: agent.workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] })
     .some((o) => o.id !== agent.id && o.preset !== "read_only");

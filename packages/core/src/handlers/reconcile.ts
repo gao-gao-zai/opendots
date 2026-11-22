@@ -6,7 +6,7 @@ import type { Draft } from "../draft.ts";
 import { reconcileCompactions } from "./compaction.ts";
 import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
 import { reconcileInfoTasks } from "./info.ts";
-import { advanceFinishing, continueStop, formatReport, isPlatformWorktree } from "./lifecycle.ts";
+import { advanceFinishing, continueStop, formatReport, isPlatformWorktree, markUnconfirmedHostCommands } from "./lifecycle.ts";
 import { settleReportStreak } from "../patrol.ts";
 
 type H = Pick<HandlerMap, "runtime.reconcile">;
@@ -42,9 +42,12 @@ export const reconcileHandlers: H = {
       return u.note;
     };
 
-    // 第 1 步已经结束了所有残留进程：登记为已退出。
+    // Only the OS cleanup acknowledgements prove a whole owned tree is gone.
+    // Unconfirmed records retain their lease and must block new writers.
+    const confirmedCleaned = new Set(p.cleanedProcessIds);
     let cleaned = 0;
     for (const proc of d.find("processes", { status: "running" })) {
+      if (!confirmedCleaned.has(proc.id)) continue;
       d.put("processes", { ...proc, status: "exited", terminateReason: "restart_cleanup", updatedAt: d.now });
       cleaned++;
     }
@@ -79,7 +82,11 @@ export const reconcileHandlers: H = {
     // 第 3 步：Agent。
     let agentCount = 0;
     for (const a0 of d.find("agents", {})) {
-      if (a0.status === "archived") continue;
+      if (a0.status === "archived") {
+        if (a0.sessionLoaded) setAgent(d, a0.id, { sessionLoaded: false });
+        continue;
+      }
+      markUnconfirmedHostCommands(d, a0);
       const dropped: OutboxMessage[] = a0.outbox;
       // 进了外部智能体队列、还没处理的插话（Claude，m4-spec 5.8）：进程没了，和待发列表里的一样列为没送到。
       const cur0 = a0.currentTurnId ? d.get("agentTurns", a0.currentTurnId) : null;
@@ -107,6 +114,11 @@ export const reconcileHandlers: H = {
       switch (a.status) {
         case "starting": {
           agentCount++;
+          if (a.executionKind === "host") {
+            setAgent(d, a.id, { briefSent: true, pendingIntent: null });
+            interruptAgent(d, a.id, n);
+            break;
+          }
           if (a.pendingIntent === "limit_resume") {
             interruptTurn();
             setAgent(d, a.id, { status: "queued", queuedAt: d.now });
@@ -199,6 +211,7 @@ export const reconcileHandlers: H = {
         "OpenDots 已重启",
         [
           `清理残留进程 ${p.cleanedProcessIds.length} 个；中断或恢复的 Agent ${agentCount} 个；过期或转换的请求 ${requestCount} 个；取消的动作 ${effectCount} 个；通知了 ${affectedDots.size} 个 Dot。`,
+          ...(d.count("processes", { status: "running" }) > 0 ? ["还有残留进程尚未确认整棵进程树退出，可写任务继续等待，不能假定上次命令没有执行。"] : []),
           ...userAgentSections(userNotes),
           ...(infoLines.length > 0 ? [`信息搜集：\n${infoLines.join("\n")}`] : []),
           ...(compactions > 0 ? [`${compactions} 个 Dot 的压缩在重启后接着做。`] : []),
@@ -231,12 +244,12 @@ function interruptAgent(d: Draft, agentId: string, n: DotNote): void {
   const a = d.get("agents", agentId)!;
   const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
   if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now, endKind: "interrupt" });
-  if (turn && isPlatformWorktree(d, a.workspaceId)) {
+  if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
     d.effect({ type: "checkpoint.commit", payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" } });
   }
   setAgent(d, a.id, { status: "interrupted", interruptRequested: false, finishing: null });
   const report = turn?.report ? `\n  这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
-  n.interrupted.push(`- 「${oneLine(a.title, 120)}」（${a.id}）${report}`);
+  n.interrupted.push(`- 「${oneLine(a.title, 120)}」（${a.id}）${a.executionKind === "host" ? "：系统操作结果可能未确认，续跑前请核实，不自动重放命令。" : ""}${report}`);
 }
 
 /**

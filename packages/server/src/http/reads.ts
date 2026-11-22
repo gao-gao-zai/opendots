@@ -324,6 +324,12 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     return c.json(list(rows));
   });
   get("/agents/:id", (c) => c.json(mustGet("agents", param(c, "id"))));
+  get("/agents/:id/host-environment", async (c) => {
+    const agent = mustGet("agents", param(c, "id"));
+    if (agent.executionKind !== "host" || !agent.hostEnvironment) throw badRequest("项目任务没有电脑任务环境");
+    if (!deps.hostEnvironment) throw notFound("电脑任务环境服务尚未接入");
+    return c.json(await deps.hostEnvironment(agent));
+  });
   get("/agents/:id/turns", (c) => {
     const agentId = mustGet("agents", param(c, "id")).id;
     return c.json(list(store.find("agentTurns", { agentId }, { orderBy: "ordinal" })));

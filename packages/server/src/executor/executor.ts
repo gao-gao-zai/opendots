@@ -17,6 +17,8 @@ export interface EffectExecutorDeps {
   clock: Clock;
   /** settings.executor.maxAttempts，每次用到时读。 */
   maxAttempts: () => number;
+  /** 同步检查后立刻 claim；共用的状态/租约不能在两者之间被其他动作越过。 */
+  canStart?: (effect: EffectRecord) => boolean;
   /** 第 n 次尝试失败后等多久（毫秒）。默认 1、2、4……秒，最多 60 秒。 */
   backoff?: (attempt: number) => number;
   scheduler?: Scheduler;
@@ -221,6 +223,7 @@ export class EffectExecutor {
         nextAt = nextAt === null ? at : Math.min(nextAt, at);
         continue;
       }
+      if (this.deps.canStart && !this.deps.canStart(head)) continue;
       this.launch(queueKey, takeSteerBatch(rows, nowMs));
     }
     this.armWake(nextAt);

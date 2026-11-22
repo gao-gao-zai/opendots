@@ -230,7 +230,7 @@ function ownAgent(ctx: ReadToolContext, agentId: string): Agent {
 }
 
 function docRulesForAgent(ctx: ReadToolContext, a: Agent): string[] {
-  const ws = ctx.store.get("workspaces", a.workspaceId);
+  const ws = a.workspaceId ? ctx.store.get("workspaces", a.workspaceId) : null;
   const p = ws ? ctx.store.get("projects", ws.projectId) : null;
   return p?.docRules ?? DEFAULT_DOC_RULES;
 }
@@ -349,7 +349,9 @@ function runtimeAbilities(rt: AgentRuntime): string {
         : "能中途插话";
   const resume = c.sessions.resumable ? "能恢复会话" : "不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报";
   const report = c.reports.supportsMcp ? "" : "；没有 submit_report，按格式写最后一条回复，平台从里面读汇报";
-  return `${steer}；${resume}${report}`;
+  const host = c.execution;
+  const hostLevels = host ? [host.hostReadOnly ? "只读" : "", host.hostWorkspaceWrite ? "仅工作目录可写" : "", host.hostFullAccess ? "完全访问（需主机写入独占）" : ""].filter(Boolean) : [];
+  return `${steer}；${resume}${report}；电脑任务：${hostLevels.length ? hostLevels.join("、") : "尚未支持"}`;
 }
 
 /**
@@ -455,6 +457,10 @@ function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | unde
   const q = p.query?.trim().toLowerCase() ?? "";
   const lines = codexLines(ctx, true);
   lines.push(`你的权限上限：${dot.permissionCeiling}`);
+  const session = dot.currentSessionId ? store.get("dotSessions", dot.currentSessionId) : null;
+  const hostAllowed = dot.allowHostAgents && (session?.toolsetVersion ?? 0) >= 6;
+  const hostInUse = store.find("agents", { executionKind: "host", status: ["starting", "running", "waiting", "finishing", "stopping"] }).length;
+  lines.push(`电脑任务：${hostAllowed ? "允许，用 agent_spawn 的 target.kind=host；不需要项目或工作区，默认使用只读" : dot.allowHostAgents ? "已经允许，但当前会话需要接替到第 6 版工具集" : "用户尚未允许；请用户在 Dot 设置中开启"}。名额 ${hostInUse}/${store.settings().maxConcurrentHostAgents}。`);
   lines.push("", "绑定的项目和工作区：");
   let shown = 0;
   for (const pid of dot.projectIds) {
@@ -511,7 +517,7 @@ function chiefCapabilities(ctx: ReadToolContext): string {
       return p ? [projectLabel(p)] : [];
     });
     const sess = legacySession(ctx, d) ? LEGACY_SESSION_TEXT : "会话：新版";
-    lines.push(`- ${dotLabel(ctx, d.id)} [${dotStatusText(d)}]：${projs.length > 0 ? `项目 ${projs.join("、")}` : "没有绑定项目"}；${sess}`);
+    lines.push(`- ${dotLabel(ctx, d.id)} [${dotStatusText(d)}]：${projs.length > 0 ? `项目 ${projs.join("、")}` : "没有绑定项目"}${d.allowHostAgents ? "；允许派电脑任务" : ""}；${sess}`);
   }
   lines.push("", "信息搜集（info_search）：", ...infoLines(ctx));
   return lines.join("\n");
@@ -710,6 +716,9 @@ async function renderReport(ctx: ReadToolContext, agentId: string, turnId: strin
 
 export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "agent_read">): Promise<string> {
   const a = ownAgent(ctx, p.agentId);
+  if (a.executionKind === "host" && (p.what === "changes" || p.what === "doc_diff")) {
+    throw new Error("电脑任务不适用项目变更统计和文档 diff；请查看执行过程或汇报");
+  }
   const attrs: Record<string, string> = { agent: a.id };
   if (a.workOrderId) attrs.work_order = a.workOrderId;
   const kind = `${p.what}:${a.id}:${p.turnId ?? ""}:${p.path ?? ""}`;

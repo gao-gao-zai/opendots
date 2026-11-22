@@ -159,7 +159,7 @@ describe("probeCodex", () => {
   it("Linux：版本、登录、分页的模型列表（去掉隐藏的），收尾时关掉 app-server", async () => {
     const f = fakeSpawn({});
     const r = await probeCodex(opts(f.spawn));
-    expect(r).toEqual({ version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null, versionMessage: null });
+    expect(r).toMatchObject({ version: "0.169.0", loggedIn: true, models: ["gpt-6-luna", "gpt-6-sol"], windowsSandbox: null, message: null, versionMessage: null, capabilities: { execution: { hostReadOnly: true, hostWorkspaceWrite: false, hostFullAccess: true } } });
     expect(f.children.map((c) => c.args)).toEqual([["--version"], ["login", "status"], ["app-server"]]);
     const app = f.children[2];
     expect(app?.ended).toBe(true);
@@ -183,7 +183,7 @@ describe("probeCodex", () => {
   it("找不到 codex：不再往下查", async () => {
     const f = fakeSpawn({ version: (c) => c.fail(Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" })) });
     const r = await probeCodex(opts(f.spawn));
-    expect(r).toEqual({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "找不到 codex，或者读不到它的版本", versionMessage: null });
+    expect(r).toMatchObject({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "找不到 codex，或者读不到它的版本", versionMessage: null, capabilities: { execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } } });
     expect(f.children).toHaveLength(1);
   });
 
@@ -266,4 +266,12 @@ describe("probeCodex", () => {
     expect(f.children[3]).toMatchObject({ command: "/opt/codex-b", env: { CODEX_HOME: "/data/h2" } });
     expect(f.children[5]?.args).toEqual(["app-server", "-c", 'windows.sandbox="mxc"']);
   });
+});
+
+it('电脑任务多目录写入能力只对已验证的原生版本和平台开放', async () => {
+  for (const [platform, version, writable] of [['linux', '0.171.0-alpha.13', true], ['win32', '0.171.0-alpha.13', true], ['linux', '0.172.0', false]] as const) {
+    const fake = fakeSpawn({ version: (child) => { child.stdoutWrite(`codex-cli ${version}\n`); child.exit(0); } });
+    const result = await probeCodex(opts(fake.spawn, { platform, windowsSandbox: platform === 'win32' ? 'mxc' : null }));
+    expect(result.capabilities?.execution).toEqual({ hostReadOnly: true, hostWorkspaceWrite: writable, hostFullAccess: true });
+  }
 });

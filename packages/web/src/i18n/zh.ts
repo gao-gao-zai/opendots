@@ -187,6 +187,9 @@ export const agentStatus: Record<AgentStatus, string> = {
 
 export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = {
   concurrency: "并发名额已满",
+  host_environment: "电脑任务工作目录正在准备",
+  host_concurrency: "电脑任务并发名额已满",
+  host_write_lock: "等待其他写入任务及其进程结束，取得主机写入权限",
   account_limited: "账号额度受限",
   workspace_not_ready: "工作区还没就绪",
   write_lock: "工作区被另一个可写 Agent 占用",

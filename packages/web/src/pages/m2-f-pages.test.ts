@@ -218,7 +218,7 @@ describe("新建 Agent", () => {
     expect(workspaceCreateBody({ projectId: "prj_1", baseRef: " ", shortName: " fix " })).toEqual({ projectId: "prj_1", baseRef: null, shortName: "fix" });
     const f = { ...EMPTY_AGENT_FORM, title: " 修登录 ", brief: "看看", model: "", reasoningEffort: "high", changeScope: "" };
     expect(agentCreateBody(f, "ws_1")).toEqual({
-      workspaceId: "ws_1",
+      target: { kind: "workspace", workspaceId: "ws_1" },
       title: "修登录",
       brief: "看看",
       preset: "workspace_write",

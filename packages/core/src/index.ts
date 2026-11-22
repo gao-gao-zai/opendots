@@ -35,3 +35,5 @@ export { allRuntimes, builtinRuntime, fallbackCapabilities, stateDirName, unusab
 export { sha256Hex } from "./sha256.ts";
 // 数据目录搬家后的路径改写（m5-spec 13.4，E 块）：server 的投影（store/path-rewrite.ts）和内存读模型用同一份。
 export * from "./path-rewrite.ts";
+
+export * from "./host-write.ts";

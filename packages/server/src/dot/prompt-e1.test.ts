@@ -25,6 +25,7 @@ function dot(id: string, x: Partial<Dot> = {}): Dot {
     charter: `职责第一行 ${id}\n第二行不进名册`,
     model: { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null },
     projectIds: [],
+    allowHostAgents: false,
     permissionCeiling: "workspace_write",
     orchestrationGuide: null,
     status: "idle",

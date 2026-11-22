@@ -264,6 +264,7 @@ function commandOf(
           dotId,
           workOrderId: p.workOrderId ?? null,
           workspaceId: p.workspaceId,
+          ...(p.target ? { target: p.target } : {}),
           title: p.title,
           brief: p.brief,
           preset: p.preset,

@@ -27,7 +27,7 @@ function untilAborted(signal: AbortSignal): Promise<never> {
   });
 }
 
-function setup(handlers: Partial<EffectHandlers>, opts: { maxAttempts?: number; logger?: Logger } = {}) {
+function setup(handlers: Partial<EffectHandlers>, opts: { maxAttempts?: number; logger?: Logger; canStart?: (e: EffectRecord) => boolean } = {}) {
   const time = new FakeTime(T0);
   const { db, store } = createTestEffectStore();
   const sink = new FakeSink();
@@ -39,6 +39,7 @@ function setup(handlers: Partial<EffectHandlers>, opts: { maxAttempts?: number; 
     maxAttempts: () => opts.maxAttempts ?? 5,
     scheduler: time,
     logger: opts.logger ?? silentLogger,
+    canStart: opts.canStart,
   });
   let n = 0;
   function add(body: EffectBody, o: { availableAt?: string; createdAt?: string } = {}): string {
@@ -68,6 +69,49 @@ const steer = (text: string, outboxIds: string[], turnId = "agt_1"): EffectBody 
 const wsRemove = (workspaceId = "ws_1"): EffectBody => ({ type: "workspace.remove", payload: { workspaceId } });
 
 describe("EffectExecutor", () => {
+  it("写入资源尚未放行时保留 pending、不消耗重试，停止动作仍可运行，提交变化后重试认领", async () => {
+    let allowed = false;
+    const seen: string[] = [];
+    const h = setup({
+      "workspace.remove": async () => { seen.push("write"); return {}; },
+      "process.terminate": async () => { seen.push("stop"); return { terminated: [] }; },
+    }, { canStart: (e) => e.body.type !== "workspace.remove" || allowed });
+    const write = h.add(wsRemove());
+    h.add({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: "ag_1", reason: "stop" } });
+    h.exec.start();
+    await flush();
+    expect(seen).toEqual(["stop"]);
+    expect(h.store.get(write)).toMatchObject({ status: "pending", attemptCount: 0 });
+    allowed = true;
+    h.exec.notifyCommitted();
+    await h.exec.drain();
+    expect(seen).toEqual(["stop", "write"]);
+    expect(h.store.get(write)).toMatchObject({ status: "succeeded", attemptCount: 1 });
+    await h.exec.stop();
+    h.db.close();
+  });
+
+  it("跨队列检查与认领保持同步，前一个写入效果 running 期间不能被第二个越过", async () => {
+    const firstDone = deferred<{}>();
+    const seen: string[] = [];
+    let h: ReturnType<typeof setup>;
+    h = setup({ "workspace.remove": async (e) => {
+      seen.push(e.body.payload.workspaceId);
+      return seen.length === 1 ? firstDone.promise : {};
+    } }, { canStart: () => !h.store.listOpen().some((e) => e.status === "running") });
+    h.add(wsRemove("ws_a"));
+    const second = h.add(wsRemove("ws_b"));
+    h.exec.start();
+    await flush();
+    expect(seen).toEqual(["ws_a"]);
+    expect(h.store.get(second)?.status).toBe("pending");
+    firstDone.resolve({});
+    await h.exec.drain();
+    expect(seen).toEqual(["ws_a", "ws_b"]);
+    await h.exec.stop();
+    h.db.close();
+  });
+
   it("执行动作并提交成功结果，然后标为 succeeded", async () => {
     const seen: { record: EffectRecord; ctx: EffectContext }[] = [];
     const h = setup({

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSession, OpenSessionInput, OutputDelta } from "@opendots/contracts";
 import { CODEX_CAPABILITIES, createCodexDriver } from "../driver.ts";
+import { buildThreadStartParams } from "../config.ts";
 import { RpcClosedError } from "../jsonrpc.ts";
 import type { AdapterLogger } from "../logger.ts";
 import { RequestNotLiveError, type CodexSession } from "../session.ts";
@@ -111,7 +112,21 @@ const neverTimers = {
 };
 
 async function open(name: string, chunking: Chunking, input: OpenSessionInput = WS_INPUT) {
-  const { player, processManager } = createReplay(loadFixture(name), { chunking });
+  const fixture = loadFixture(name);
+  // 旧转录中的越界批准现在只在已有主机独占租约的完全访问会话里可用。
+  // 保留原始转录，用派生的完全访问握手继续覆盖各种审批回复和退出失效。
+  if (name === "approvals" || name === "exit-pending-approval") {
+    input = { ...input, preset: "full_access" };
+    for (const entry of fixture) {
+      if (entry.type !== "expect_outbound" && entry.type !== "emit_inbound") continue;
+      const frame = entry.frame as { method?: string; params?: unknown; id?: string; result?: object };
+      if (entry.type === "expect_outbound" && frame.method === "thread/start") frame.params = buildThreadStartParams(input);
+      if (entry.type === "emit_inbound" && frame.id === "$id:start" && frame.result) {
+        Object.assign(frame.result, { approvalPolicy: "never", sandbox: { type: "dangerFullAccess" }, activePermissionProfile: null });
+      }
+    }
+  }
+  const { player, processManager } = createReplay(fixture, { chunking });
   const warnings: string[] = [];
   const logger: AdapterLogger = { warn: (m) => void warnings.push(m) };
   const driver = createCodexDriver({
@@ -162,7 +177,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
   it("打开会话：启动参数、完整配置、沙箱核对", async () => {
     const { player, rec, session, driver } = await open("open-workspace", chunking);
     await finish(player);
-    expect(driver.capabilities).toBe(CODEX_CAPABILITIES);
+    expect(driver.capabilities).toEqual({ ...CODEX_CAPABILITIES, execution: { ...CODEX_CAPABILITIES.execution, hostWorkspaceWrite: false } });
     expect(player.spawned).toEqual([
       {
         owner: { kind: "agent", id: AG },

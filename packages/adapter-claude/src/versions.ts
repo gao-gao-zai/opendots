@@ -31,6 +31,7 @@ function deepFreeze<T>(v: T): T {
 
 /** Claude 的能力（m4-spec 5.9，claude 验证 7.3）。 */
 export const CLAUDE_CAPABILITIES: AgentCapabilities = deepFreeze({
+  execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
   turns: {
     steering: "after_tools",
     steeringMergesMessages: true,

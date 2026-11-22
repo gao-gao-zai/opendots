@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
 import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager } from "@opendots/contracts";
-import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, expectedSandbox, restrictsSlashTmp } from "./config.ts";
+import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, expectedSandbox, hostConfigProblem, isOfflineHost, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
 import { detectCodexCostSource } from "./cost-source.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
-import { probeCodex, type ProbeOptions } from "./probe.ts";
-import type { ThreadOpenResponse } from "./protocol.ts";
+import { parseVersion, probeCodex, type ProbeOptions } from "./probe.ts";
+import type { ListMcpServerStatusResponse, ThreadOpenResponse } from "./protocol.ts";
 import { CodexSession } from "./session.ts";
 
 /** Codex 0.169.0 的能力（4.2）。常量在 contracts 里（m4-spec 6.1：老数据的 Agent 投影时也补它），这里接着导出。 */
@@ -75,7 +75,12 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
   const openTimeoutMs = deps.openTimeoutMs ?? 120_000;
 
   async function openSession(input: OpenSessionInput): Promise<AgentSession> {
+    const problem = hostConfigProblem(input);
+    if (problem) throw new CodexOpenError(problem, "");
     const windowsSandbox = resolveDep(deps.windowsSandbox);
+    if (input.executionKind === "host" && input.preset === "workspace_write" && deps.platform !== "linux" && !(deps.platform === "win32" && windowsSandbox === "mxc")) {
+      throw new CodexOpenError("此平台尚未验证 Codex 电脑任务的多目录写入沙箱，请使用只读或另建完全访问 Agent", "");
+    }
     if (deps.platform === "win32" && windowsSandbox === null && input.preset !== "full_access") {
       // 不设 windows.sandbox 时没有沙箱（D-164）；就绪检查没通过也是 null（D-165）。
       throw new CodexOpenError("Windows 上没有选定 Codex 沙箱实现（mxc 或 elevated），或者沙箱的就绪检查没通过，见设置里的 Codex 状态", "");
@@ -85,11 +90,11 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       agentId: input.agentId,
       generation: input.generation,
       command: resolveDep(deps.codexBinary),
-      args: appServerArgs(deps.platform, windowsSandbox),
+      args: appServerArgs(deps.platform, windowsSandbox, isOfflineHost(input)),
       cwd: input.cwd,
       env: sessionEnv(deps, input),
     });
-    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false });
+    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false, executionKind: input.executionKind, preset: input.preset });
     const conn = session.connection;
     const expect = expectedSandbox(input);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,19 +102,46 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       timer = timers.setTimeout(() => reject(new CodexOpenError(`打开 Codex 会话超时（${openTimeoutMs} 毫秒）`, session.stderrText())), openTimeoutMs);
     });
     const open = async (): Promise<void> => {
-      await conn.request("initialize", {
+      const initialized = await conn.request("initialize", {
         clientInfo: { ...CLIENT_INFO },
         capabilities: { experimentalApi: false, requestAttestation: false },
       });
+      if (input.executionKind === "host" && input.preset === "workspace_write" && !supportsHostWorkspaceWrite(deps.platform, parseVersion(initialized.userAgent), windowsSandbox)) {
+        throw new Error("此 Codex 版本尚未验证电脑任务的多目录写入沙箱，请使用已验证的版本");
+      }
       conn.notify("initialized");
+      let threadInput: ThreadConfigInput = input;
+      if (isOfflineHost(input)) {
+        const effective = await conn.request("config/read", { cwd: input.cwd });
+        const mcp = effective.config.mcp_servers;
+        if (mcp !== undefined && mcp !== null && (typeof mcp !== "object" || Array.isArray(mcp))) throw new Error("无法解析现有 MCP 配置，不能保证电脑任务关闭外部联网");
+        threadInput = { ...input, disabledMcpServers: Object.keys(mcp ?? {}) };
+      }
       let modelProvider: string | null = null;
       let sandboxMatches: boolean | null = null;
       const onResult = (r: ThreadOpenResponse) => {
         modelProvider = r.modelProvider;
         sandboxMatches = session.attachThread(r, expect);
+        if (input.executionKind === "host" && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
       };
-      if (input.resume) await conn.request("thread/resume", buildThreadResumeParams(input, input.resume.nativeThreadId), { onResult });
-      else await conn.request("thread/start", buildThreadStartParams(input), { onResult });
+      if (input.resume) await conn.request("thread/resume", buildThreadResumeParams(threadInput, input.resume.nativeThreadId), { onResult });
+      else await conn.request("thread/start", buildThreadStartParams(threadInput), { onResult });
+      if (isOfflineHost(input)) {
+        // 线程级清单核对也覆盖插件注入和恢复后遗留的 MCP；不能只相信配置写入成功。
+        let cursor: string | null = null;
+        const cursors = new Set<string>();
+        do {
+          const page: ListMcpServerStatusResponse = await conn.request("mcpServerStatus/list", { threadId: session.nativeThreadId, cursor });
+          for (const server of page.data) {
+            if (threadInput.disabledMcpServers?.includes(server.name) && server.runtimeStatus === "disabled" && !Object.keys(server.tools).length && !server.resources.length && !server.resourceTemplates.length) continue;
+            const allowed = input.mcpServers.find((s) => s.name === server.name);
+            if (!allowed || server.pluginId || server.httpOrigin !== new URL(allowed.url).origin) throw new Error(`断网电脑任务仍有未授权 MCP 服务：${server.name}`);
+          }
+          cursor = page.nextCursor;
+          if (cursor !== null && cursors.has(cursor)) throw new Error("MCP 服务清单分页重复，无法确认电脑任务关闭外部联网");
+          if (cursor !== null) cursors.add(cursor);
+        } while (cursor !== null);
+      }
       // 花费来源：看线程响应里生效的模型提供方（含 profile、项目层的配置），不是内置的 openai 直接 unknown_auth，
       // 是才调 account/read。沙箱核对不过的会话平台马上关掉，不用读。
       if (deps.trackSpend && sandboxMatches !== false) {
@@ -140,7 +172,8 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
 
   return {
     kind: "codex",
-    capabilities: CODEX_CAPABILITIES,
+    // 版本在 probe 后才可确认；未检测前不广告多根目录写入能力。
+    capabilities: { ...CODEX_CAPABILITIES, execution: { ...CODEX_CAPABILITIES.execution, hostWorkspaceWrite: false } },
     openSession,
     probe(): Promise<DriverProbe> {
       return probeCodex({

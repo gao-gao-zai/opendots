@@ -216,6 +216,11 @@ const M5_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   agentTurns: { schema: AgentTurn, keys: ["dotId", "workOrderId", "spend"] },
 };
 
+const HOST_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  agents: { schema: Agent, keys: ["hostEnvironment", "nativeThreadEnvironmentGeneration"] },
+  dots: { schema: Dot, keys: ["allowHostAgents"] },
+};
+
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
 const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
   // 老数据都是 Codex 派的：实际联网照新派的 Agent 一样用 effectiveNetwork 算（m4-spec 3.4、D-259）。
@@ -230,12 +235,25 @@ const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;
       out ??= { ...row };
       out[k] = spec.schema.shape[k]!.parse(undefined);
+    }
+  }
+  if (c === "agents") {
+    if ((out ?? row).executionKind === undefined) {
+      if (typeof row.workspaceId !== "string" || !row.workspaceId.trim()) throw new Error("旧 Agent 缺少合法工作区，不能推断为电脑任务");
+      out ??= { ...row };
+      out.executionKind = "workspace";
+    }
+    // Old capability snapshots only claimed workspace support, even for Codex.
+    const capabilities = (out ?? row).capabilities as Record<string, unknown> | undefined;
+    if (capabilities && !(row.capabilities as Record<string, unknown> | undefined)?.execution) {
+      out ??= { ...row };
+      out.capabilities = { ...capabilities, execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } };
     }
   }
   const derived = M4_DERIVED[c];

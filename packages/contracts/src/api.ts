@@ -2,6 +2,18 @@
 // REST API 的约定（m1-spec 7.1、7.2）。请求体大多直接复用命令的 payload。
 import { z } from "zod";
 
+export const AgentHostEnvironmentView = z.object({
+  agentId: z.string(),
+  environmentGeneration: z.number().int().positive(),
+  state: z.enum(["preparing", "ready", "cleaning", "cleaned", "missing", "invalid"]),
+  path: z.string().nullable(),
+  workPath: z.string().nullable(),
+  outputPath: z.string().nullable(),
+  bytes: z.number().nonnegative().nullable(),
+  error: z.string().nullable(),
+});
+export type AgentHostEnvironmentView = z.infer<typeof AgentHostEnvironmentView>;
+
 export const ErrorCode = z.enum([
   "bad_request",
   "unauthorized",

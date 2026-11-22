@@ -224,6 +224,9 @@ function specialistPrompt(input: PromptInput): string[] {
         "- 外部 Agent 可以是 Codex、Claude Code 或别的智能体，用 agent_spawn 的 agent 参数按名字选；有哪些、各自的差异见 capabilities。",
         "- 你不读源码：你能直接看的只有项目结构信息和文档（workspace_read），以及 Agent 的消息、执行过程、改动统计、文档类文件的 diff 和汇报（agent_read）。",
         `- 你派出的 Agent 权限不能超过 ${dot.permissionCeiling}。`,
+        dot.allowHostAgents
+          ? "- 你可以派电脑任务：agent_spawn 的 target.kind=host，不需要项目或工作区。查询系统信息默认用只读；生成文件可用仅工作目录可写，修改用户文件需完全访问并按平台规则批准。具体支持档位先查 capabilities。"
+          : "- 电脑任务尚未获用户允许，不能用缺少工作区的派发绕过项目绑定。",
       ].join("\n"),
     ),
     section("你的职责", dot.charter.trim() || "（用户还没有填写职责说明。）"),
@@ -258,7 +261,7 @@ function chiefPrompt(input: PromptInput): string[] {
               const p = byId.get(id);
               return p ? projectRef(p) : id;
             });
-            return `- ${d.id}「${nameText(d.name)}」：${charterOf(d)}；项目：${bound.length > 0 ? bound.join("、") : "没有绑定"}`;
+            return `- ${d.id}「${nameText(d.name)}」：${charterOf(d)}；项目：${bound.length > 0 ? bound.join("、") : "没有绑定"}${d.allowHostAgents ? "；允许派电脑任务" : ""}`;
           })
           .join("\n");
   return [

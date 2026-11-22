@@ -51,6 +51,7 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/agents", command: "agent.create", params: {}, tokenScope: "operate" },
   { method: "POST", path: "/agents/:id/handover", command: "agent.handover", params: { id: "agentId" }, tokenScope: "operate" },
   { method: "POST", path: "/agents/:id/archive", command: "agent.archive", params: { id: "agentId" }, tokenScope: "operate" },
+  { method: "POST", path: "/agents/:id/host-environment/clean", command: "agent.environment.clean", params: { id: "agentId" }, tokenScope: "operate" },
   { method: "POST", path: "/workspaces", command: "workspace.create", params: {}, tokenScope: "admin" },
   { method: "POST", path: "/info-tasks/:id/stop", command: "info.stop", params: { id: "infoTaskId" }, tokenScope: "operate" },
   // ---- 里程碑 3（m3-spec 9.1）：你在网页上写记忆和档案，by 固定为 user ----
@@ -111,6 +112,7 @@ export const READ_ROUTES = [
   "/work-orders/:id", // WorkOrderDetail（m2-spec 8.1）
   "/agents", // ?dotId=&workOrderId=&status=&owner=none&untracked=1 → { items: Agent[] }
   "/agents/:id", // Agent
+  "/agents/:id/host-environment", // 平台管理的电脑任务环境、路径与占用
   "/agents/:id/turns", // { items: AgentTurn[] }
   "/agents/:id/items", // ?after=&limit= → { items: Item[], nextCursor }
   "/agents/:id/items/:itemId/output", // text/plain
@@ -462,6 +464,7 @@ export const CLIENT_COMMAND_SCOPE: Readonly<Partial<Record<CommandType, ApiToken
   "agent.stop": "operate",
   "agent.reopen": "operate",
   "agent.archive": "operate",
+  "agent.environment.clean": "operate",
   "agent.handover": "operate",
   "request.respond": "operate",
   "info.stop": "operate",

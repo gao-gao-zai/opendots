@@ -864,7 +864,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
           origin: "agent",
           reason: "招行导入 Agent 的汇报",
         }),
-        call("branch_merge", { projectId: ledger, sourceBranch: sc.get("workspaces", ag.workspaceId).branch!, workOrderId: ag.workOrderId }),
+        call("branch_merge", { projectId: ledger, sourceBranch: sc.get("workspaces", ag.workspaceId!).branch!, workOrderId: ag.workOrderId }),
       );
     },
     say("合并请求已经提交，平台会先在临时 worktree 里检查。"),
@@ -881,7 +881,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
           workOrderId: woByTitle("导入招商银行 CSV 流水"),
           status: "completed",
           result: "招商银行导入已经合进 main：新增 parseCmb，按 GBK 解码、跳过账户信息和合计行，9 个新测试通过。信用卡账单格式没有样例，没覆盖。",
-          refs: { branches: [sc.get("workspaces", sc.get("agents", agentId).workspaceId).branch!], paths: ["src/import/cmb.ts", "test/import-cmb.test.ts"], agentIds: [agentId] },
+          refs: { branches: [sc.get("workspaces", sc.get("agents", agentId).workspaceId!).branch!], paths: ["src/import/cmb.ts", "test/import-cmb.test.ts"], agentIds: [agentId] },
           forwardReports: [{ agentId }],
         }),
       );
@@ -1827,7 +1827,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<PreviewIds> {
   );
   await tell(docs, "官网的安装步骤好久没核对了，派个 Agent 用 deepseek-harness 通读一遍，列出过时的地方。");
   await settleAll();
-  const docsBranch = sc.get("workspaces", sc.get("agents", agentByTitle("更新导入文档和 CHANGELOG")).workspaceId).branch!;
+  const docsBranch = sc.get("workspaces", sc.get("agents", agentByTitle("更新导入文档和 CHANGELOG")).workspaceId!).branch!;
   director.on(
     docs,
     "文档管家：合并 docs-cmb",

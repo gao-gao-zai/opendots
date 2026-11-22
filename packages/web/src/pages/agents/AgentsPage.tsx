@@ -16,6 +16,8 @@ import { DayTime, useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
 import { AgentStatusDot } from "./AgentBits.tsx";
 import { AgentDetail } from "./AgentDetail.tsx";
 import { AgentForm } from "./AgentForm.tsx";
+import { hostPresetLabel } from "./agentForm.ts";
+import { hostEnvironmentLabel } from "./hostEnvironment.ts";
 
 /** 归属筛选：全部、没有 Dot 的（你直接建的）、有 Dot 但没挂任务单的。 */
 type OwnerChoice = "" | "none" | "untracked";
@@ -146,10 +148,12 @@ function AgentList({ filter }: { filter: AgentFilter }) {
                   <span className="aw-td-main">
                     <span className="aw-t-row">
                       <span className="t">{a.title}</span>
+                      {a.executionKind === "host" && <Tag>电脑任务</Tag>}
                       {isUntrackedAgent(a) && <Tag title="交给 Dot 接管、还没登记进任务单">未挂任务单</Tag>}
                     </span>
                     <span className="ag-sub">
                       <WorkOrderText a={a} titles={titles} nums={nums} />
+                      {a.executionKind === "host" && a.hostEnvironment && <span> · {hostEnvironmentLabel(a.hostEnvironment.state)}</span>}
                       <span className="aw-td-sub">
                         {" · "}
                         {dotName(a.dotId)} · <DayTime iso={a.updatedAt} />
@@ -167,7 +171,7 @@ function AgentList({ filter }: { filter: AgentFilter }) {
                   <AgentStatusDot a={a} />
                 </span>
                 <span className="aw-c-prog ag-c-perm">
-                  {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : label(preset, a.preset)}
+                  {a.preset === "full_access" ? <Tag tone="danger">完全访问</Tag> : a.executionKind === "host" ? hostPresetLabel[a.preset] : label(preset, a.preset)}
                   {a.effectiveNetwork && <span className="muted"> · 联网</span>}
                 </span>
                 <span className="aw-c-time">

@@ -25,16 +25,16 @@ describe("派活：老写法照旧是 Codex", () => {
 
 describe("老数据补默认值（m4-spec 13.2）", () => {
   it("没有里程碑 4 字段的 Agent：rt:codex、Codex 的能力、effectiveNetwork 照 network", () => {
-    const on = upcastEntity("agents", { id: "ag_1", driver: "codex", network: true } as never) as unknown as Record<string, unknown>;
-    expect(on).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, levelRequested: null, effectiveNetwork: true, capabilities: CODEX_CAPABILITIES, stateDir: null, costUsd: null });
-    expect((upcastEntity("agents", { id: "ag_2", network: false } as never) as unknown as Record<string, unknown>)["effectiveNetwork"]).toBe(false);
+    const on = upcastEntity("agents", { id: "ag_1", workspaceId: "ws_legacy", driver: "codex", network: true } as never) as unknown as Record<string, unknown>;
+    expect(on).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, levelRequested: null, effectiveNetwork: true, capabilities: { ...CODEX_CAPABILITIES, execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } }, stateDir: null, costUsd: null });
+    expect((upcastEntity("agents", { id: "ag_2", workspaceId: "ws_legacy", network: false } as never) as unknown as Record<string, unknown>)["effectiveNetwork"]).toBe(false);
     // 每个实体一份自己的能力，改了不影响常量。
     expect(on["capabilities"]).not.toBe(CODEX_CAPABILITIES);
     expect((upcastEntity("accounts", { id: "acc_1", driver: "codex" } as never) as unknown as Record<string, unknown>)["runtimeId"]).toBe(CODEX_RUNTIME_ID);
   });
 
   it("新事件里给了的不动", () => {
-    const a = { id: "ag_1", network: true, effectiveNetwork: false } as never;
+    const a = { id: "ag_1", workspaceId: "ws_legacy", network: true, effectiveNetwork: false } as never;
     expect((upcastEntity("agents", a) as unknown as Record<string, unknown>)["effectiveNetwork"]).toBe(false);
   });
 });

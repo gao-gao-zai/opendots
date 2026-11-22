@@ -17,7 +17,9 @@ export function handoverAgentProblem(a: Agent): string | null {
  */
 export function handoverDotProblem(a: Agent, dot: DotListItem, projectId: string | null): string | null {
   if (dot.role === "chief") return "总 Dot 不能有 Agent";
-  if (projectId !== null && !dot.projectIds.includes(projectId)) return "它没绑定这个 Agent 所在的项目，先在 Dot 的设置里绑定";
+  if (a.executionKind === "host" && !dot.allowHostAgents) return "它没有开启允许电脑任务，请先在 Dot 设置中开启";
+  if (a.executionKind === "host" && typeof dot.toolsetVersion === "number" && dot.toolsetVersion < 6) return "它还在旧会话上，新开会话后才能接管电脑任务";
+  if (a.executionKind !== "host" && projectId !== null && !dot.projectIds.includes(projectId)) return "它没绑定这个 Agent 所在的项目，先在 Dot 的设置里绑定";
   if (PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling]) {
     return `Agent 的权限（${presetLabel[a.preset]}）超过了它的上限（${presetLabel[dot.permissionCeiling]}）`;
   }

@@ -157,6 +157,9 @@ export interface OpenSessionInput {
   agentId: string;
   generation: number;
   cwd: string;
+  /** 旧调用缺省为项目任务；电脑任务用平台准备的稳定目录。 */
+  executionKind?: "workspace" | "host";
+  writeRoots?: string[];
   model: string | null;
   reasoningEffort: string | null;
   preset: E.AgentPreset;

@@ -2,6 +2,7 @@
 // OpenAPI 3.1 文档（7.1）：路由表来自 contracts/routes.ts，结构由 contracts 的 zod 定义生成（z.toJSONSchema）。
 import {
   Agent,
+  AgentHostEnvironmentView,
   AgentRuntime,
   AgentTurn,
   ApiError,
@@ -375,6 +376,7 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
     json: listOf(ref("Agent")),
   },
   "/agents/:id": { summary: "Agent 详情", json: ref("Agent") },
+  "/agents/:id/host-environment": { summary: "电脑任务的工作环境及文件占用", json: z.toJSONSchema(AgentHostEnvironmentView, { target: "draft-7" }) },
   "/agents/:id/turns": { summary: "Agent 的轮次", json: listOf(ref("AgentTurn")) },
   "/agents/:id/items": { summary: "时间线", query: PAGE, json: listOf(ref("Item")) },
   "/agents/:id/items/:itemId/output": { summary: "一条命令的完整输出", text: true },
@@ -506,7 +508,15 @@ function requestBodySchema(route: CommandRoute): JsonSchema {
   for (const k of [...Object.values(route.params), ...Object.keys(route.fixed ?? {})]) {
     if (k in payload.shape) drop[k] = true;
   }
-  return jsonSchemaOf(payload.omit(drop).extend({ commandId }), "input");
+  // 参数细化在提交时执行。生成路由文档需先取字段，Zod 不允许直接 omit 带细化的对象。
+  const schema = jsonSchemaOf(z.object(payload.shape).omit(drop).extend({ commandId }), "input");
+  if (route.command === "agent.create" || route.command === "agent.spawn") {
+    schema.oneOf = [
+      { required: ["target"], not: { required: ["workspaceId"] } },
+      { required: ["workspaceId"], not: { required: ["target"] } },
+    ];
+  }
+  return schema;
 }
 
 const ERROR_RESPONSE = { description: "错误", content: { "application/json": { schema: ref("ApiError") } } };

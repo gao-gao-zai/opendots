@@ -74,6 +74,7 @@ describe("createClaudeDriver", () => {
     expect(d.kind).toBe("claude");
     expect(d.capabilities).toBe(CLAUDE_CAPABILITIES);
     expect(CLAUDE_CAPABILITIES).toEqual({
+      execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
       turns: { steering: "after_tools", steeringMergesMessages: true, interruptStopsCommands: true, steerDuringCompaction: true },
       sessions: { resumable: true, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
       context: { canCompact: true, compactAcceptsInstructions: true },

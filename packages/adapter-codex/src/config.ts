@@ -6,20 +6,34 @@
 //   报 `{ id, extends }`，`sandbox` 报继承来的 readOnly / workspaceWrite，networkAccess 跟 network.enabled 一致；
 // - 完全访问用 `sandbox: "danger-full-access"`，响应 `{ type: "dangerFullAccess" }`，activePermissionProfile 为 null；
 // - `codex sandbox -P` 实测：拒绝的路径读不到；`set` 在 `exclude` 之后生效，代理变量能补回来。
-import type { AgentPreset, OpenSessionInput } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, type AgentPreset, type OpenSessionInput } from "@opendots/contracts";
+import { posix, win32 } from "node:path";
 import type { JsonValue } from "../gen/0.169.0/serde_json/JsonValue.ts";
 import type { AskForApproval, ParamsOf, SandboxPolicy, ThreadOpenResponse } from "./protocol.ts";
 
 /** 平台下发的权限配置名。 */
 export const OPENDOTS_PERMISSION_PROFILE = "opendots";
 
+/** 首个电脑任务原生权限核对版本；各平台的开放范围见验证矩阵。 */
+export const CODEX_HOST_NATIVE_VERSION = "0.171.0-alpha.13";
+export const CODEX_HOST_PERMISSION_POLICY = 1;
+export const CODEX_HOST_PERMISSION_VERIFICATIONS = [
+  { version: CODEX_HOST_NATIVE_VERSION, platform: "linux", windowsSandbox: null },
+  { version: "0.172.0-alpha.2", platform: "linux", windowsSandbox: null },
+  { version: CODEX_HOST_NATIVE_VERSION, platform: "win32", windowsSandbox: "mxc" },
+] as const;
+
+export function supportsHostWorkspaceWrite(platform: string, version: string | null, windowsSandbox: "mxc" | "elevated" | null): boolean {
+  return CODEX_HOST_PERMISSION_VERIFICATIONS.some((entry) => entry.platform === platform && entry.version === version && (platform !== "win32" || entry.windowsSandbox === windowsSandbox));
+}
+
 /** 除了 inherit=core 和默认的 KEY/SECRET/TOKEN 过滤，再显式排除这些（D-167 第 2 点）。 */
 export const ENV_EXCLUDE: readonly string[] = ["*_PROXY", "CODEX_*", "OPENDOTS_*"];
 
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
-  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers"
->;
+  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots"
+> & { disabledMcpServers?: string[] };
 
 type ConfigObject = { [key in string]?: JsonValue };
 
@@ -31,8 +45,40 @@ function codexPreset(preset: AgentPreset): Exclude<AgentPreset, "ask"> {
   return preset === "ask" ? "read_only" : preset;
 }
 
-export function approvalPolicyFor(preset: AgentPreset): AskForApproval {
+export function approvalPolicyFor(preset: AgentPreset, executionKind?: OpenSessionInput["executionKind"]): AskForApproval {
+  if (executionKind === "host") return "never";
   return codexPreset(preset) === "workspace_write" ? "on-request" : "never";
+}
+
+function hostWritable(input: Pick<ThreadConfigInput, "executionKind" | "preset">): boolean {
+  return input.executionKind === "host" && input.preset === "workspace_write";
+}
+
+export function isOfflineHost(input: Pick<ThreadConfigInput, "executionKind" | "preset" | "network">): boolean {
+  return input.executionKind === "host" && input.preset !== "full_access" && !input.network;
+}
+
+/** 平台负责目录归属和真实路径校验；适配器仍拒绝缺失、相对路径和宽于具体工作目录的写入根。 */
+export function hostConfigProblem(input: ThreadConfigInput): string | null {
+  if (input.executionKind !== "host") return null;
+  const path = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd) ? win32 : posix;
+  const canonical = (p: string) => path.isAbsolute(p) && p !== path.parse(p).root && !p.includes("\0") && path.normalize(p) === p;
+  if (!canonical(input.cwd)) return "电脑任务的工作目录必须是规范化的绝对路径";
+  if (isOfflineHost(input)) {
+    for (const server of input.mcpServers) {
+      let url: URL;
+      try { url = new URL(server.url); } catch { return "断网电脑任务的汇报 MCP 必须使用本机 HTTP 地址"; }
+      if (server.name !== AGENT_MCP_SERVER_NAME || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname)) return "断网电脑任务只允许平台注入的本机汇报 MCP";
+    }
+  }
+  if (!hostWritable(input)) return null;
+  if (!input.tmpDir || !canonical(input.tmpDir)) return "仅工作目录可写的电脑任务必须提供独立临时目录";
+  const roots = input.writeRoots;
+  if (!roots?.length || roots.some((p) => !canonical(p))) return "电脑任务的写入根必须是规范化的绝对路径";
+  if (roots.some((p) => input.denyRead.includes(p))) return "电脑任务的写入根不能覆盖拒绝读取的同名目录";
+  if (new Set(roots).size !== roots.length || !roots.includes(input.cwd) || !roots.includes(input.tmpDir)) return "电脑任务的写入根必须包含工作目录和独立临时目录，且不能重复";
+  if (roots.some((a) => roots.some((b) => a !== b && !path.relative(a, b).startsWith(`..${path.sep}`) && path.relative(a, b) !== ".." && !path.isAbsolute(path.relative(a, b))))) return "电脑任务的写入根不能包含其他写入根的父目录";
+  return null;
 }
 
 /** 权限配置继承的内置配置；完全访问不能用权限配置（只能用 sandbox 参数）。 */
@@ -54,6 +100,8 @@ export function restrictsSlashTmp(input: Pick<ThreadConfigInput, "preset" | "tmp
 
 /** `config` 字段：环境变量策略、MCP 注入、权限配置、思考强度。 */
 export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
+  const problem = hostConfigProblem(input);
+  if (problem) throw new Error(problem);
   const config: ConfigObject = {};
   if (input.reasoningEffort) config.model_reasoning_effort = input.reasoningEffort;
   config.shell_environment_policy = {
@@ -64,19 +112,30 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
     set: { ...input.env, ...(restrictsSlashTmp(input) ? { TMPDIR: input.tmpDir! } : {}) },
   };
   const mcp: ConfigObject = {};
+  if (isOfflineHost(input)) {
+    config.web_search = "disabled";
+    config.features = { apps: false, plugins: false };
+    for (const name of input.disabledMcpServers ?? []) mcp[name] = { enabled: false };
+  }
   for (const s of input.mcpServers) {
     mcp[s.name] = {
       url: s.url,
       http_headers: { Authorization: `Bearer ${s.bearerToken}` },
       default_tools_approval_mode: "approve",
+      ...(isOfflineHost(input) ? { enabled: true } : {}),
     };
   }
   config.mcp_servers = mcp;
-  const base = profileBaseFor(input.preset);
+  // :workspace 隐含开放 cwd 和临时目录。电脑任务从只读开始，逐个开放平台解析的根。
+  const base = hostWritable(input) ? ":read-only" : profileBaseFor(input.preset);
   if (base) {
     const filesystem: ConfigObject = {};
     for (const p of input.denyRead) filesystem[p] = "deny";
-    if (restrictsSlashTmp(input)) filesystem[":slash_tmp"] = "read";
+    if (hostWritable(input)) {
+      filesystem[":slash_tmp"] = "read";
+      filesystem[":tmpdir"] = "read";
+      for (const root of input.writeRoots!) filesystem[root] = "write";
+    } else if (restrictsSlashTmp(input)) filesystem[":slash_tmp"] = "read";
     config.permissions = {
       [OPENDOTS_PERMISSION_PROFILE]: { extends: base, filesystem, network: { enabled: input.network } },
     };
@@ -90,7 +149,7 @@ type CommonThreadParams = Omit<ParamsOf<"thread/start">, "ephemeral" | "sessionS
 function commonParams(input: ThreadConfigInput): CommonThreadParams {
   const params: CommonThreadParams = {
     cwd: input.cwd,
-    approvalPolicy: approvalPolicyFor(input.preset),
+    approvalPolicy: approvalPolicyFor(input.preset, input.executionKind),
     approvalsReviewer: "user",
     developerInstructions: input.developerInstructions === "" ? null : input.developerInstructions,
     config: buildThreadConfig(input),
@@ -118,13 +177,20 @@ export interface SandboxExpectation {
   approvalPolicy: AskForApproval;
   /** true：/tmp 必须不可写（D-170）；null 表示不核对。 */
   excludeSlashTmp: boolean | null;
+  /** 电脑任务不接受旧响应省略配置身份、工作目录或可写根。 */
+  host?: { cwd: string; profileBase: string | null; writableRoots: string[] | null };
 }
 
-export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir">): SandboxExpectation {
-  const approvalPolicy = approvalPolicyFor(input.preset);
+export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir"> & Partial<Pick<ThreadConfigInput, "executionKind" | "cwd" | "writeRoots">>): SandboxExpectation {
+  const approvalPolicy = approvalPolicyFor(input.preset, input.executionKind);
+  const host = input.executionKind === "host" ? {
+    cwd: input.cwd!,
+    profileBase: input.preset === "full_access" ? null : ":read-only",
+    writableRoots: input.preset === "workspace_write" ? input.writeRoots!.filter((p) => p !== input.cwd).sort() : null,
+  } : undefined;
   switch (codexPreset(input.preset)) {
     case "read_only":
-      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy, excludeSlashTmp: null };
+      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
     case "workspace_write":
       return {
         policyType: "workspaceWrite",
@@ -132,9 +198,10 @@ export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "netwo
         permissionProfile: OPENDOTS_PERMISSION_PROFILE,
         approvalPolicy,
         excludeSlashTmp: restrictsSlashTmp(input) ? true : null,
+        ...(host ? { host } : {}),
       };
     case "full_access":
-      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy, excludeSlashTmp: null };
+      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
   }
 }
 
@@ -183,6 +250,20 @@ export function checkSandbox(resp: ThreadOpenResponse, expect: SandboxExpectatio
   if (expect.excludeSlashTmp === true && resp.sandbox.type === "workspaceWrite" && resp.sandbox.excludeSlashTmp !== true) {
     problems.push(`/tmp 仍然可写（excludeSlashTmp 是 ${String(resp.sandbox.excludeSlashTmp)}，预期 true）`);
   }
+  if (expect.host) {
+    const host = expect.host;
+    if (resp.cwd !== host.cwd || resp.thread.cwd !== host.cwd) problems.push("电脑任务的实际工作目录与平台分配的目录不一致，不能跨工作环境恢复原生线程");
+    if (resp.activePermissionProfile === undefined) problems.push("电脑任务的响应缺少实际权限配置");
+    if (profile && profile.extends !== host.profileBase) problems.push(`电脑任务的权限配置继承自 ${String(profile.extends)}，预期 ${String(host.profileBase)}`);
+    if ((resp.runtimeWorkspaceRoots || host.writableRoots !== null) && JSON.stringify(resp.runtimeWorkspaceRoots) !== JSON.stringify([host.cwd])) problems.push("电脑任务的隐含工作区根缺失或不一致");
+    const environments = resp.thread.environments;
+    if ((environments || host.writableRoots !== null) && (!environments || environments.length !== 1 || environments.some((env) => env.cwd !== host.cwd || JSON.stringify(env.runtimeWorkspaceRoots) !== JSON.stringify([host.cwd])))) problems.push("电脑任务的原生执行环境与平台分配的目录不一致");
+    if (host.writableRoots !== null && resp.sandbox.type === "workspaceWrite") {
+      const roots = [...resp.sandbox.writableRoots].sort();
+      if (JSON.stringify(roots) !== JSON.stringify(host.writableRoots)) problems.push(`电脑任务的实际写入根不一致：${JSON.stringify(roots)}`);
+      if (resp.sandbox.excludeTmpdirEnvVar !== true) problems.push("电脑任务仍隐含开放 TMPDIR 写入权限");
+    }
+  }
   return {
     matches: problems.length === 0,
     reported,
@@ -191,8 +272,9 @@ export function checkSandbox(resp: ThreadOpenResponse, expect: SandboxExpectatio
 }
 
 /** app-server 的命令行参数；Windows 上显式指定沙箱实现（D-164）。 */
-export function appServerArgs(platform: string, windowsSandbox: "mxc" | "elevated" | null): string[] {
+export function appServerArgs(platform: string, windowsSandbox: "mxc" | "elevated" | null, offlineHost = false): string[] {
   const args = ["app-server"];
   if (platform === "win32" && windowsSandbox) args.push("-c", `windows.sandbox="${windowsSandbox}"`);
+  if (offlineHost) args.push("--disable", "apps", "--disable", "plugins");
   return args;
 }

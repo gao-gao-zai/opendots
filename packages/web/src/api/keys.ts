@@ -64,6 +64,7 @@ export const qk = {
   workOrder: (id: string) => ["workOrder", id] as const,
   agents: (filter: AgentListFilter = {}) => list("agents", filter),
   agent: (id: string) => ["agent", id] as const,
+  agentHostEnvironment: (id: string) => ["agentHostEnvironment", id] as const,
   agentTurns: (agentId: string) => list("agentTurns", { agentId }),
   /** 分页（useInfiniteQuery）。 */
   agentItems: (agentId: string) => ["agentItems", agentId] as const,

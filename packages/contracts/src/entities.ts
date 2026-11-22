@@ -5,6 +5,7 @@ import * as E from "./enums.ts";
 import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
 import { CODEX_RUNTIME_ID } from "./ids.ts";
 import { absPath } from "./abs-path.ts";
+import { HostEnvironment } from "./agent-target.ts";
 
 const Iso = z.string(); // ISO 8601 时间
 const Json = z.unknown();
@@ -173,6 +174,8 @@ export const Dot = z.object({
   model: ModelRef.nullable(),
   projectIds: z.array(z.string()),
   permissionCeiling: E.AgentPreset,
+  /** 只能由用户开启；总 Dot 仍不能派外部 Agent。 */
+  allowHostAgents: z.boolean().default(false),
   /** 默认编排指引（design.md 6.7），为空用平台默认的。 */
   orchestrationGuide: z.string().nullable(),
   status: E.DotStatus,
@@ -258,7 +261,7 @@ export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
  * 工具集的当前版本（m2-spec 3.6、m3-spec 5.1、m4-spec 8.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具），
  * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"），M5 新建的是 5（schedule_request，任务单加 budgetUsd，m5-spec 13.3）。
  */
-export const TOOLSET_VERSION = 5;
+export const TOOLSET_VERSION = 6;
 /** 认识 agent_spawn 的 agent 参数、能选别的外部智能体和"每步审批"的最低工具集版本（m4-spec 8.1）。更旧的会话一律派 Codex。 */
 export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 /**
@@ -513,7 +516,10 @@ export const Agent = z.object({
   /** 你直接建的 Agent 为 null，直到交给某个 Dot（m2-spec 第 6 节）。为 null 时 workOrderId 也为 null。 */
   dotId: z.string().nullable(),
   workOrderId: z.string().nullable(),
-  workspaceId: z.string(),
+  workspaceId: z.string().nullable(),
+  executionKind: z.enum(["workspace", "host"]).default("workspace"),
+  hostEnvironment: HostEnvironment.nullable().default(null),
+  nativeThreadEnvironmentGeneration: z.number().int().positive().nullable().default(null),
   accountId: z.string(),
   /** 条目的种类（m4-spec 2.4），派活时由条目定下，方便按种类查询。里程碑 1～3 只有 codex。 */
   driver: E.RuntimeKind.default("codex"),
@@ -550,7 +556,7 @@ export const Agent = z.object({
   /** 里程碑 5 加 cost_cap（花费上限）、work_order_budget（任务单预算，m5-spec 6.5、6.7）。 */
   /** 里程碑 6 加 platform_paused（全局暂停期间不开新的一轮，m6-spec 4.7 第 5 点）。 */
   queuedReason: z
-    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused"])
+    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused", "host_environment", "host_concurrency", "host_write_lock"])
     .nullable(),
   spawnApprovalRequestId: z.string().nullable(),
   /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */

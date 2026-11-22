@@ -260,7 +260,7 @@ function chiefOrderBlock(w: WorkOrder): string[] {
 function agentBlock(a: Agent): string[] {
   const wo = a.workOrderId ? `，任务单 ${a.workOrderId}` : "";
   const slot = AGENT_HOLDS_SLOT.includes(a.status) ? "，运行中" : "";
-  return [`- ${a.id} [${a.status}${slot}] ${clip(a.title, TITLE_MAX)}（工作区 ${a.workspaceId}${wo}，${a.preset}，已跑 ${a.turnCount} 轮）`];
+  return [`- ${a.id} [${a.status}${slot}] ${clip(a.title, TITLE_MAX)}（${a.executionKind === "host" ? "电脑任务" : `工作区 ${a.workspaceId}`}${wo}，${a.preset}，已跑 ${a.turnCount} 轮）`];
 }
 
 function requestBlock(r: Request): string[] {

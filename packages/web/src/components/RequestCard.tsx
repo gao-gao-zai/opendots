@@ -24,6 +24,7 @@ import type { FormEvent } from "react";
 import type { ReactNode } from "react";
 import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
+import { hostPresetLabel, hostPresetMeaning } from "../pages/agents/agentForm.ts";
 import { qk } from "../api/keys.ts";
 import { useAgent, useDots, useProjects, useSettings, useWorkspaces } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
@@ -116,6 +117,7 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
   const d = requestData(r);
   const p = dataString(d, "preset");
   const requested = dataString(d, "levelRequested");
+  const host = d.executionKind === "host";
   const network = d.network === true;
   const effNet = spawnNetwork(d);
   const runtimeName = dataString(d, "runtimeName");
@@ -126,12 +128,13 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
   const ws = useWorkspaceInfo(dataString(d, "workspaceId"));
   const wsName = ws?.name ?? (path ? baseName(path) : null);
   const wsPath = ws?.path ?? path;
-  const levelNote = p && p !== "full_access" && PRESETS.includes(p) ? levelMeaning[p as AgentPreset] : null;
+  const levelNote = p && p !== "full_access" && PRESETS.includes(p) ? (host ? hostPresetMeaning : levelMeaning)[p as AgentPreset] : null;
   const netNote = network && p !== "full_access";
   const explain = (wsName || levelNote || enforcementText) && (
     <details className="fold">
       <summary>说明</summary>
       <div className="fold-body cv-req-explain">
+        {host && <p>执行目标：电脑任务；平台分配专用工作目录，无需项目。</p>}
         {wsName && (
           <p>
             工作区：<span title={wsPath ? `目录：${wsPath}` : undefined}>{wsName}</span>
@@ -139,7 +142,7 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
         )}
         {levelNote && (
           <p>
-            {label(presetLabel, p)}：{levelNote}
+            {label(host ? hostPresetLabel : presetLabel, p)}：{levelNote}
           </p>
         )}
         {enforcementText && <p>{tr.enforcement(enforcementText)}</p>}
@@ -151,7 +154,7 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
       {p === "full_access" ? (
         <Note danger>
           <strong>完全访问：</strong>
-          {presetMeaning.full_access}
+          {host ? hostPresetMeaning.full_access : presetMeaning.full_access}
         </Note>
       ) : (
         reason && !(netNote && reasonOnlyNetwork(reason)) && <Note icon="shield">{tr.spawnWhy(reason)}</Note>
@@ -169,6 +172,7 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
   return (
     <>
       <dl className="kv">
+        {host && <><dt>执行目标</dt><dd>电脑任务</dd></>}
         {r.body && (
           <>
             <dt>要做的事</dt>
@@ -184,7 +188,7 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
         <dt>权限</dt>
         {/* "说明""任务简报"两个折叠块跟在权限标签后面，不另占一行；展开的那个换到下一行占满 */}
         <dd className="cv-req-perm">
-          <Tag tone={p === "full_access" ? "danger" : undefined}>{p ? label(presetLabel, p) : "—"}</Tag>
+          <Tag tone={p === "full_access" ? "danger" : undefined}>{p ? label(host ? hostPresetLabel : presetLabel, p) : "—"}</Tag>
           {effNet ? <Tag>联网</Tag> : <Tag>不联网</Tag>}
           {requested && requested !== p && <span className="cv-req-down">{tr.requestedLevel(label(presetLabel, requested))}</span>}
           {explain}

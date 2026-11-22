@@ -99,7 +99,7 @@ export function archiveAgent(s: CoreSim, agentId: string): void {
   s.succeed(s.one("agent.start", mine), { nativeThreadId: a.nativeThreadId ?? `thr-${agentId.slice(-4)}`, processId: `prc_${agentId.slice(-4)}`, headCommit: "c0ffee" });
   s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } });
   if (s.get("agents", agentId).status === "stopping") {
-    s.succeed(s.one("process.terminate", (e) => (e.body.payload as { ownerId?: string }).ownerId === agentId));
+    s.succeed(s.one("process.terminate", (e) => (e.body.payload as { ownerId?: string }).ownerId === agentId), { terminated: [] });
   }
   s.run("user", { type: "agent.archive", payload: { agentId } });
 }

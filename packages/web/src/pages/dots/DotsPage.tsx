@@ -25,9 +25,9 @@ export function DotsPage({ route }: { route: Extract<Route, { page: "dots" }> })
   const chief = route.create?.role === "chief";
   if (route.creating) {
     return (
-      <ListLayout title={chief ? "创建总 Dot" : route.create?.proposal ? "按总 Dot 的建议新建 Dot" : "新建 Dot"}>
+      <ListLayout title={chief ? "创建总 Dot" : route.create?.proposal ? "按总 Dot 的建议新建 Dot" : route.create?.template ? "创建电脑助手" : "新建 Dot"}>
         <DotForm
-          key={`${route.create?.role ?? ""}:${route.create?.proposal ?? ""}`}
+          key={`${route.create?.role ?? ""}:${route.create?.proposal ?? ""}:${route.create?.template ?? ""}`}
           create={route.create}
           onDone={(id) => navigate(id ? links.dot(id) : links.dots())}
         />
@@ -51,6 +51,7 @@ export function DotsPage({ route }: { route: Extract<Route, { page: "dots" }> })
               <ButtonLink variant="primary" icon="plus" href={links.newDot()}>
                 新建 Dot
               </ButtonLink>
+              <ButtonLink href={links.newDot({ template: "computer-assistant" })}>创建电脑助手</ButtonLink>
               {!hasChief && (
                 <ButtonLink href={links.newDot({ role: "chief" })} title="总 Dot 把你交代的事分给各个专业 Dot。只能有一个">
                   创建总 Dot

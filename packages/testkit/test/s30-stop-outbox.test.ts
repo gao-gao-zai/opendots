@@ -214,7 +214,7 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
   await sc.settle();
 
   const agent = sc.one("agents");
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   const sess = sc.codex.session(agent.id)!;
   const turnId = agent.currentTurnId!;
   sess.endTurn("completed");
@@ -273,7 +273,7 @@ test("场景 30：被结束的检查留下的新文件按检查产物排除，�
   await sc.settle();
 
   const agent = sc.one("agents");
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   sc.codex.session(agent.id)!.endTurn("completed");
   await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);
   await waitFile(ws.path, ".od-check-started");

@@ -5,6 +5,11 @@
 import { z } from "zod";
 
 export const AgentCapabilities = z.object({
+  execution: z.object({
+    hostReadOnly: z.boolean().default(false),
+    hostWorkspaceWrite: z.boolean().default(false),
+    hostFullAccess: z.boolean().default(false),
+  }).prefault({}),
   turns: z.object({
     /** none：不能中途插话，消息排到这一轮结束（m4-spec 6.2）。 */
     steering: z.enum(["immediate", "after_tools", "none"]),
@@ -31,6 +36,7 @@ function deepFreeze<T>(v: T): T {
 
 /** Codex 0.169.0 的能力（m1-spec 4.2）。adapter-codex 用它；老数据的 Agent 投影时也补它（m4-spec 6.1）。 */
 export const CODEX_CAPABILITIES: AgentCapabilities = deepFreeze({
+  execution: { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true },
   turns: {
     steering: "immediate",
     steeringMergesMessages: false,

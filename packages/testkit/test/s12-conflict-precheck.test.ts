@@ -79,7 +79,7 @@ async function work(sc: Scenario, jobs: Map<string, Job[]>, ws: Workspace, title
 /** 给已经干完一轮的 Agent 再发一条消息，让它再干一轮。 */
 async function workAgain(sc: Scenario, jobs: Map<string, Job[]>, agentId: string, job: Job): Promise<void> {
   const a = sc.get("agents", agentId);
-  const ws = sc.get("workspaces", a.workspaceId);
+  const ws = sc.get("workspaces", a.workspaceId!);
   jobs.set(ws.path, [...(jobs.get(ws.path) ?? []), job]);
   const before = sc.find("agentTurns", { agentId }).length;
   await dotTool(sc, "agent_send", { agentId, text: "再改一处" });

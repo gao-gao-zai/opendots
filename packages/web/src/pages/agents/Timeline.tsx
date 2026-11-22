@@ -92,26 +92,26 @@ function TurnSpend({ turn, spend }: { turn: AgentTurn; spend: AgentSpend }) {
   );
 }
 
-function RoundHead({ turn, index }: { turn: AgentTurn; index: number }) {
+function RoundHead({ turn, index, host }: { turn: AgentTurn; index: number; host: boolean }) {
   return (
     <div className="ag-round" title={turn.completedAt ? `结束于 ${new Date(turn.completedAt).toLocaleString("zh-CN")}` : undefined}>
       <strong>第 {index} 轮</strong>
       <DayTime iso={turn.startedAt} />
       <StatusDot status={turn.status} label={label(turnStatus, turn.status)} />
       {turn.endKind && turn.endKind !== "normal" && <span>{label(turnEndKind, turn.endKind)}</span>}
-      {turn.checkpointCommit && (
+      {!host && turn.checkpointCommit && (
         <span title="检查点提交">
           提交 <code>{turn.checkpointCommit.slice(0, 10)}</code>
         </span>
       )}
-      {turn.checkpointError && (
+      {!host && turn.checkpointError && (
         <span className="ag-fail" title={turn.checkpointError}>
           检查点提交失败
         </span>
       )}
       {turn.spend && <TurnSpend turn={turn} spend={turn.spend} />}
-      {turn.scope && <span>改了 {turn.scope.changed.length} 个文件</span>}
-      {turn.scope && turn.scope.outOfScope.length > 0 && (
+      {!host && turn.scope && <span>改了 {turn.scope.changed.length} 个文件</span>}
+      {!host && turn.scope && turn.scope.outOfScope.length > 0 && (
         <span className="ag-fail" title={turn.scope.outOfScope.join("\n")}>
           {turn.scope.outOfScope.length} 个越出改动范围
         </span>
@@ -121,7 +121,7 @@ function RoundHead({ turn, index }: { turn: AgentTurn; index: number }) {
 }
 
 /** 这一轮的结果：出错、汇报、越界的文件、项目检查。 */
-function TurnEnd({ agentId, turn }: { agentId: string; turn: AgentTurn }) {
+function TurnEnd({ agentId, turn, host }: { agentId: string; turn: AgentTurn; host: boolean }) {
   const r = turn.report;
   const at = turn.completedAt ?? null;
   return (
@@ -163,7 +163,7 @@ function TurnEnd({ agentId, turn }: { agentId: string; turn: AgentTurn }) {
           <FullReport agentId={agentId} turnId={turn.id} />
         </TlEntry>
       )}
-      {turn.scope && turn.scope.outOfScope.length > 0 && (
+      {!host && turn.scope && turn.scope.outOfScope.length > 0 && (
         <TlEntry iso={at} icon="alert">
           <div className="ag-t-kind ag-fail">{turn.scope.outOfScope.length} 个文件越出改动范围</div>
           <OutFold summary="看是哪些文件">
@@ -171,7 +171,7 @@ function TurnEnd({ agentId, turn }: { agentId: string; turn: AgentTurn }) {
           </OutFold>
         </TlEntry>
       )}
-      {turn.checkRunId && <CheckRunView checkRunId={turn.checkRunId} at={at} />}
+      {!host && turn.checkRunId && <CheckRunView checkRunId={turn.checkRunId} at={at} />}
     </>
   );
 }
@@ -202,6 +202,7 @@ export function AgentTimeline({
   brief,
   createdAt,
   pendingRequestIds = [],
+  executionKind = "workspace",
 }: {
   agentId: string;
   /** 还一轮都没开始时，先把任务简报列出来。 */
@@ -209,6 +210,7 @@ export function AgentTimeline({
   createdAt?: string;
   /** 正显示在本页上方的待处理请求。 */
   pendingRequestIds?: readonly string[];
+  executionKind?: "workspace" | "host";
 }) {
   const turns = useAgentTurns(agentId);
   const items = useAgentItems(agentId);
@@ -242,7 +244,7 @@ export function AgentTimeline({
     <section className="ag-timeline" aria-label="时间线">
       {groups.map((g) => (
         <div key={g.turn?.id ?? "loose"}>
-          {g.turn && <RoundHead turn={g.turn} index={g.index} />}
+          {g.turn && <RoundHead turn={g.turn} index={g.index} host={executionKind === "host"} />}
           <ol className="ag-tl">
             {g.turn && g.turn.input && (
               <TlEntry iso={g.turn.startedAt} icon="message">
@@ -251,7 +253,7 @@ export function AgentTimeline({
               </TlEntry>
             )}
             <Entries items={g.items} input={g.turn?.input ?? null} pendingRequestIds={onPage} />
-            {g.turn && <TurnEnd agentId={agentId} turn={g.turn} />}
+            {g.turn && <TurnEnd agentId={agentId} turn={g.turn} host={executionKind === "host"} />}
           </ol>
         </div>
       ))}

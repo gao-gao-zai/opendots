@@ -626,7 +626,7 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
       if (!agentId || !projectId) throw new Error("第 1 步没建好 Agent 和项目");
       const a0 = A();
       const agent0 = a0.store.get("agents", agentId)!;
-      const ws0 = a0.store.get("workspaces", agent0.workspaceId)!;
+      const ws0 = a0.store.get("workspaces", agent0.workspaceId!)!;
       check("dsh 的工作区是数据目录里的 worktree", ws0.path.startsWith(`${oldDir}/`), { step, observed: ws0.path });
       obs.beforeMove = { agentNativeThreadId: agent0.nativeThreadId, workspace: ws0.path };
 
@@ -700,7 +700,7 @@ export async function runM5Spend(cfg: M5SpendConfig): Promise<M5SpendResult> {
       const newKey = keyFor(movedDir);
       const oldKey = keyFor(oldDir);
       check("主密钥照 D-171 复制到了新目录对应的位置（和旧的一字不差，口令模式的包装文件）", existsSync(newKey) && existsSync(oldKey) && readFileSync(newKey).equals(readFileSync(oldKey)), { step, observed: { newKey: relative(root, newKey), exists: existsSync(newKey) } });
-      const ws1 = a.store.get("workspaces", agent0.workspaceId)!;
+      const ws1 = a.store.get("workspaces", agent0.workspaceId!)!;
       const wantWs = join(movedDir, relative(oldDir, ws0.path));
       check("dsh 的工作区路径换成了新目录里的", ws1.path === wantWs && existsSync(join(ws1.path, "README.md")), { step, expected: wantWs, observed: ws1.path });
       const wtList = git(repo, "worktree", "list", "--porcelain")

@@ -19,10 +19,10 @@ import { answerSpawn, createM4Scenario, dotSpawn, waitUntil, type M4Scenario } f
 const MIN = 60_000;
 const CODEX_ACCOUNT = "acc:codex:default";
 /** 里程碑 4 给 Agent、账号加的字段（m4-spec 13.2；对照里程碑 3 的 contracts 逐个列出）。 */
-const M4_AGENT_KEYS = ["runtimeId", "levelRequested", "effectiveNetwork", "capabilities", "stateDir", "costUsd"];
+const M4_AGENT_KEYS = ["runtimeId", "levelRequested", "effectiveNetwork", "capabilities", "stateDir", "costUsd", "executionKind", "hostEnvironment", "nativeThreadEnvironmentGeneration"];
 const M4_ACCOUNT_KEYS = ["runtimeId"];
 /** 里程碑 5 给各实体加的字段（m5-spec 13.2，照 core/src/memory.ts 的 M5_FIELDS）：降回里程碑 3 时一起去掉。 */
-const M5_DOT_KEYS = ["brain", "budget", "pausedPeriod", "pausedUntil", "capOverride"];
+const M5_DOT_KEYS = ["allowHostAgents", "brain", "budget", "pausedPeriod", "pausedUntil", "capOverride"];
 const M5_EVENT_KEYS: [string, readonly string[]][] = [
   ["dot.created", M5_DOT_KEYS],
   ["dot.updated", M5_DOT_KEYS],
@@ -87,6 +87,9 @@ function downgradeToM3(dataDir: string): void {
       db.exec("ALTER TABLE requests_m3 RENAME TO requests");
       db.exec("CREATE INDEX requests_pending ON requests(status, created_at)");
       db.run("DELETE FROM processes WHERE owner_kind = 'dot'");
+      // 无项目支持的迁移 013 也撤掉，确保真实模拟旧库。
+      db.exec("DROP INDEX idx_agents_execution_kind_status");
+      db.exec("ALTER TABLE agents DROP COLUMN execution_kind");
       // 007 建的表、加的列都去掉。
       db.exec("DROP INDEX agents_by_runtime");
       db.exec("DROP TABLE agent_runtimes");
@@ -190,7 +193,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
 
   // 迁移 007～012 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----
@@ -198,7 +201,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   for (const [k, id] of Object.entries(old) as [keyof typeof old, string][]) {
     const a: Agent = sc.get("agents", id);
     expect(a, k).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, driver: "codex", levelRequested: null, stateDir: null, costUsd: null, accountId: CODEX_ACCOUNT });
-    expect(a.capabilities, k).toEqual(codexCapabilities());
+    expect(a.capabilities, k).toEqual({ ...codexCapabilities(), execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } });
     // 实际联网照 Codex 的规则：完全访问关不住网为 true，其余就是联网开关。
     expect(a.effectiveNetwork, k).toBe(expectNet[k]);
     expect(a.status, k).toBe(statusBefore[k]);

@@ -31,10 +31,14 @@ import {
   chosenRuntime,
   levelChoices,
   levelNote,
+  hostLevelChoices,
+  hostPresetLabel,
+  hostPresetMeaning,
   resultId,
   runtimeEfforts,
   runtimeModels,
   selectableWorkspaces,
+  switchExecutionKind,
   usableRuntimes,
   workspaceCreateBody,
 } from "./agentForm.ts";
@@ -44,7 +48,7 @@ import type { AgentFormState, LevelChoice } from "./agentForm.ts";
  * 档位一列里的一行（照 PickRow 的样子，多了"不支持"时灰掉）：名字后面标"降为只读""不支持"，下面一行这一档的意思。
  * 约束强度不在每一行里重复，写在整列下面一次（levelNote）。
  */
-function LevelRow({ c, checked, onPick }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void }) {
+function LevelRow({ c, checked, onPick, host = false }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void; host?: boolean }) {
   const off = c.actual === null;
   const down = !c.supported && c.actual !== null ? c.actual : null;
   const cls = ["set-row set-pick ag-level", checked ? "is-on" : "", off ? "is-off" : "", c.level === "full_access" && checked ? "set-pick-danger" : ""];
@@ -53,11 +57,11 @@ function LevelRow({ c, checked, onPick }: { c: LevelChoice; checked: boolean; on
       <input type="radio" name="preset" checked={checked} disabled={off} onChange={() => onPick(c.level)} />
       <span className="lab">
         <span className="h">
-          {presetLabel[c.level]}
+          {host ? hostPresetLabel[c.level] : presetLabel[c.level]}
           {down && <span className="tag">{tf.downTo(presetLabel[down])}</span>}
           {off && <span className="tag">{tf.unsupported}</span>}
         </span>
-        <span className="d">{levelMeaning[c.level]}</span>
+        <span className="d">{host ? hostPresetMeaning[c.level] : levelMeaning[c.level]}</span>
       </span>
     </label>
   );
@@ -120,8 +124,9 @@ export function NewWorktree({
   );
 }
 
-export function AgentForm() {
-  const [f, setF] = useState<AgentFormState>(EMPTY_AGENT_FORM);
+export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFormState["executionKind"] }) {
+  const [f, setF] = useState<AgentFormState>(() => switchExecutionKind(EMPTY_AGENT_FORM, initialKind));
+  const host = f.executionKind === "host";
   const set = <K extends keyof AgentFormState>(k: K, v: AgentFormState[K]) => setF((x) => ({ ...x, [k]: v }));
   const projects = useProjects();
   const workspaces = useWorkspaces(f.projectId ? { projectId: f.projectId } : {});
@@ -133,10 +138,10 @@ export function AgentForm() {
   const chosen = all.find((w) => w.id === f.workspaceId);
   // 条目：老的后台没有 runtimes（undefined），只当 Codex，不给选
   const runtimes = system.data?.runtimes;
-  const usableRts = usableRuntimes(runtimes);
+  const usableRts = usableRuntimes(runtimes, f.executionKind);
   const rt: AgentRuntime | null = chosenRuntime(usableRts, f.runtimeId, settings.data?.agents.defaultRuntime);
   const levelRt = rt ?? LEGACY_CODEX;
-  const levels = levelChoices(levelRt, f.network);
+  const levels = host ? hostLevelChoices(rt, f.network) : levelChoices(levelRt, f.network);
   const picked = levels.find((c) => c.level === f.preset);
   const actual = picked?.actual ?? null;
   const enfNote = levelNote(levels, actual ? f.preset : null);
@@ -181,6 +186,19 @@ export function AgentForm() {
 
       <Section title="在哪里干活">
         <FormRows>
+          <FieldRow label="执行目标" hint="任务开始后不能切换执行目标">
+            <Segmented<AgentFormState["executionKind"]>
+              label="执行目标"
+              value={f.executionKind}
+              onChange={(kind) => setF((x) => switchExecutionKind(x, kind))}
+              options={[{ value: "workspace", label: "项目任务" }, { value: "host", label: "电脑任务" }]}
+            />
+          </FieldRow>
+          {host ? (
+            <div className="set-row set-row-note">
+              <p>无需项目或工作区。平台会分配专用工作目录；工作文件保留到你显式清理。默认只读、关闭外部联网。</p>
+            </div>
+          ) : <>
           <SelectRow
             label="项目"
             value={f.projectId}
@@ -228,6 +246,7 @@ export function AgentForm() {
               <div className="notice danger">初始化失败：{chosen.initFailReason ?? "原因不明"}。可以在设置的工作区里重新初始化。</div>
             </div>
           )}
+          </>}
         </FormRows>
       </Section>
 
@@ -247,13 +266,13 @@ export function AgentForm() {
 
       <Section title="外部智能体">
         <FormRows>
-          {runtimes !== undefined && (
+          {(runtimes !== undefined || host) && (
             <SelectRow
               label="智能体"
-              hint={rt ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version) : tf.runtimeNone}
+              hint={rt ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version) : host ? "此电脑尚无已验证支持电脑任务的智能体；请在设置里检测条目" : tf.runtimeNone}
               value={rt?.id ?? ""}
               disabled={!rt}
-              onChange={(v) => setF((x) => ({ ...x, runtimeId: v, model: "", reasoningEffort: "" }))}
+              onChange={(v) => setF((x) => ({ ...x, runtimeId: v, model: "", reasoningEffort: "", ...(host ? { preset: "read_only" as const, network: false } : {}) }))}
               error={attempt.errorOf("runtimeId")}
               options={rt ? usableRts.map((r) => ({ value: r.id, label: r.name })) : [{ value: "", label: tf.runtimeEmpty }]}
             />
@@ -281,7 +300,7 @@ export function AgentForm() {
           <FormRows>
             <div role="radiogroup" aria-label="档位" className="set-radios">
               {levels.map((c) => (
-                <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} />
+                <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} host={host} />
               ))}
             </div>
             {enfNote && (
@@ -308,6 +327,7 @@ export function AgentForm() {
                 <div className="notice danger">{networkMeaning}</div>
               </div>
             )}
+            {!host && <>
             <SwitchRow
               label="允许和其他可写的 Agent 共用这个工作区"
               hint="默认一个工作区同时只有一个可写的 Agent"
@@ -322,6 +342,7 @@ export function AgentForm() {
               value={f.changeScope}
               onChange={(v) => set("changeScope", v)}
             />
+            </>}
           </FormRows>
         </div>
       </Section>

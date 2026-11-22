@@ -27,10 +27,11 @@ import {
   type Gate,
   type VaultState,
 } from "@opendots/contracts";
-import { decide } from "@opendots/core";
+import { decide, hostEffectWriteBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
+import { inspectHostEnvironment } from "./agents/host-environment.ts";
 import { CommandBus } from "./bus/index.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
@@ -1007,6 +1008,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     handlers,
     clock,
     maxAttempts: () => settings().executor.maxAttempts,
+    canStart: (effect) => hostEffectWriteBlockers(store, effect).length === 0,
     ...(opts.executor?.backoff ? { backoff: opts.executor.backoff } : {}),
     ...(opts.executor?.scheduler ? { scheduler: opts.executor.scheduler } : {}),
     logger,
@@ -1159,6 +1161,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       systemInfo,
       port,
       readTextFile,
+      hostEnvironment: async (agent) => {
+        const env = agent.hostEnvironment!;
+        const inspected = await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
+        const valid = inspected.state === "ready";
+        return {
+          agentId: agent.id,
+          environmentGeneration: env.generation,
+          state: env.state === "ready" ? inspected.state : env.state,
+          path: valid ? inspected.root : null,
+          workPath: valid ? inspected.cwd : null,
+          outputPath: valid ? inspected.outputDir : null,
+          bytes: inspected.bytes,
+          error: env.error ?? inspected.error,
+        };
+      },
       acpRegistry,
       modelUsage: (agentId) => modelProxy.usageOf(agentId),
       lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,

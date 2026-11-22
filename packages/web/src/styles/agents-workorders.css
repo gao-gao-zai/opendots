@@ -138,6 +138,7 @@ button.link.ag-ellipsis { text-align: left; }
 
 /* ============ Agent 详情（样稿 agent.html） ============ */
 .ag-detail > * + * { margin-top: var(--sp-4); }
+.host-environment > * + * { margin-top: var(--sp-2); }
 .ag-detail > .ag-meta { margin-top: var(--sp-2); }
 /* 待发列表和停止时没发出去的消息两张卡片挨着时隔 8px */
 .ag-detail > .card + .card { margin-top: var(--sp-2); }

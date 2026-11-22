@@ -54,6 +54,7 @@ export const commands = {
   agentStop: (agentId: string, reason = "") =>
     post(`/agents/${e(agentId)}/stop`, { reason } satisfies Omit<InputOf<"agent.stop">, "agentId" | "by">),
   agentReopen: (agentId: string) => post(`/agents/${e(agentId)}/reopen`),
+  agentEnvironmentClean: (agentId: string) => post(`/agents/${e(agentId)}/host-environment/clean`),
   /** 你直接新建 Agent（m2-spec 6.1）：提交表单就是批准；结果是 { agentId, status, queuedReason }。 */
   agentCreate: (b: InputOf<"agent.create">) => post("/agents", b),
   /** 交给 Dot 接管（m2-spec 6.3）。 */

@@ -59,6 +59,7 @@ export const PENDING_PROPOSALS_MAX_RANGE = { min: 1, max: 20 } as const;
 
 export const Settings = z.object({
   maxConcurrentAgents: z.number().int().positive().default(6),
+  maxConcurrentHostAgents: z.number().int().positive().default(1),
   runaway: z
     .object({
       toolCallsPerBatch: z.number().int().positive().default(30),

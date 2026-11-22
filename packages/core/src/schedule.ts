@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
-import { WORK_ORDER_TERMINAL, accountIdFor, type Agent } from "@opendots/contracts";
+import { AGENT_HOLDS_SLOT, WORK_ORDER_TERMINAL, accountIdFor, type Agent } from "@opendots/contracts";
 import { agentMetered, anyCapConfigured, capStatus, totalCapStatus } from "./cost.ts";
 import type { Draft } from "./draft.ts";
+import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
+import { staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
@@ -95,8 +97,11 @@ function consumePauseExemption(d: Draft, agentId: string): void {
 
 function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
-  const ws = d.get("workspaces", a.workspaceId);
-  if (!ws || ws.status !== "ready") return "workspace_not_ready";
+  if (!a.sessionLoaded && d.find("processes", { agentId: a.id, status: "running" }).length > 0) return "host_write_lock";
+  if (a.executionKind !== "host") {
+    const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
+    if (!ws || ws.status !== "ready") return "workspace_not_ready";
+  }
   // 只挡同一个条目的 Agent（m4-spec 2.4）：账号按 Agent 所在的条目算。
   if (accountLimited(d, accountIdFor(a.runtimeId))) return "account_limited";
   // 全局暂停放在花费上限前面：两种都挡着时排队原因写暂停（你刚做的、管得最宽的那个），也省得求和。继续以后下一遍调度重新判断。
@@ -105,7 +110,22 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   const cost = costBlocker(d, a, memo);
   if (cost) return cost;
   if (freeSlots(d) <= 0) return "concurrency";
+  if (a.executionKind === "host") {
+    const activeHosts = d.find("agents", { executionKind: "host" }).filter((x) => x.id !== a.id && AGENT_HOLDS_SLOT.includes(x.status) &&
+      !(x.status === "stopping" && x.stopping?.timedOut && d.find("processes", { agentId: x.id, status: "running" }).length === 0));
+    if (activeHosts.length >= d.settings().maxConcurrentHostAgents) return "host_concurrency";
+  }
   if (!writeLockFree(d, a)) return "write_lock";
+  if (hostWriteBlockers(d, a).length > 0) return "host_write_lock";
+  if (a.executionKind === "host") {
+    const env = a.hostEnvironment;
+    if (!env || env.state !== "ready") {
+      if (env?.state === "preparing" && d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"], type: ["agent.environment.prepare", "agent.environment.clean"] }).length === 0) {
+        d.effect({ type: "agent.environment.prepare", payload: { agentId: a.id, environmentGeneration: env.generation } });
+      }
+      return "host_environment";
+    }
+  }
   return null;
 }
 
@@ -115,6 +135,13 @@ function hasSomethingToSend(a: Agent): boolean {
 
 /** 名额、写锁都满足时启动；先来先启动（D-150）。 */
 function startAgents(d: Draft): void {
+  // Suspending idle sessions preserves their native thread; their process records
+  // continue to block exclusive work until process.exited confirms the tree is gone.
+  for (const a of idleHostWritersToSuspend(d)) {
+    if (!d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["pending", "running", "succeeded", "failed"] }).some((e) => e.body.type === "agent.close_idle" && e.body.payload.generation === a.generation)) {
+      d.effect({ type: "agent.close_idle", payload: { agentId: a.id, generation: a.generation } });
+    }
+  }
   const memo = costMemo(d);
   const queued = d.find("agents", { status: "queued" }, { orderBy: "queuedAt" });
   const resting = d
@@ -125,13 +152,20 @@ function startAgents(d: Draft): void {
     const a = d.get("agents", a0.id)!;
     if (a.status !== "queued" && !(isResumableIdle(a.status) && hasSomethingToSend(a))) continue;
     if (a.status === "failed") {
-      const ws = d.get("workspaces", a.workspaceId);
+      const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
       if (ws?.status === "init_failed") continue;
     }
     if (a.status === "queued" && a.pendingIntent === "send" && !hasSomethingToSend(a)) {
       // 排队是为了发消息，消息已经没了（比如重启清空了待发列表，5.8 第 3 步）：退回原来的状态，不自动开新一轮。
       setAgent(d, a.id, { status: a.queuedFrom ?? "idle", queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
       continue;
+    }
+    if (a.executionKind === "host") {
+      const why = staleSpawnReason(d, a);
+      if (why) {
+        setAgent(d, a.id, { status: "failed", failReason: why, queuedReason: null, pendingIntent: null });
+        continue;
+      }
     }
     const b = blocker(d, a, memo);
     if (b) {

@@ -36,11 +36,11 @@ describe("012_platform_state.sql", () => {
     expect(runMigrations(db, { dir: migrationsUpTo(12) })).toEqual([]);
   });
 
-  it("空库跑完全部迁移，最后一个是 012", () => {
+  it("空库跑完全部迁移，含后续执行目标索引", () => {
     const db = openDatabase(":memory:");
     dbs.push(db);
     expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
     ]);
   });
 });

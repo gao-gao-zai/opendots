@@ -106,6 +106,7 @@ export class Draft implements StateView {
   private readonly newEffects: NewEffect[] = [];
   private readonly cancelled = new Set<string>();
   private readonly stopRequested = new Set<string>();
+  private readonly settled = new Map<string, EffectRecord["status"]>();
   private settingsOverride: Settings | null = null;
   private systemOverride: SystemStatus | null = null;
   private readonly platformOverride: Partial<PlatformState> = {};
@@ -187,7 +188,10 @@ export class Draft implements StateView {
   }
 
   effects(where: EffectWhere): EffectRecord[] {
-    const rows = this.base.effects(where).filter((e) => !this.cancelled.has(e.effectId));
+    const rows = this.base.effects(where).filter((e) => !this.cancelled.has(e.effectId)).map((e) => {
+      const status = this.settled.get(e.effectId);
+      return status ? { ...e, status, completedAt: this.now } : e;
+    }).filter((e) => !where.status || where.status.includes(e.status));
     for (const e of this.newEffects) {
       if (this.cancelled.has(e.effectId)) continue;
       const rec: EffectRecord = {
@@ -282,6 +286,7 @@ export class Draft implements StateView {
 
   /** 非快照事件（effect.settled、timer.skipped 等），按产生顺序追加。 */
   emit(body: EventBody): void {
+    if (body.type === "effect.settled" && (body.payload.outcome === "succeeded" || body.payload.outcome === "failed" || body.payload.outcome === "cancelled")) this.settled.set(body.payload.effectId, body.payload.outcome);
     if (body.type === "settings.updated") this.settingsOverride = body.payload;
     if (body.type === "system.updated") this.systemOverride = body.payload;
     if (body.type === "vault.updated") this.platformOverride.vault = body.payload;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 服务端请求（m1-spec 4.4 的服务端请求表，D-142、D-155、D-159）：
 // 审批和提问转成 DriverRequest 等回复，其余立即拒绝。回复的格式按请求种类区分。
-import { ids, type DriverRequest, type RequestResponse } from "@opendots/contracts";
+import { ids, type AgentPreset, type DriverRequest, type RequestResponse } from "@opendots/contracts";
 import type { InboundRequest } from "./jsonrpc.ts";
 import {
   RPC_METHOD_NOT_FOUND,
@@ -25,6 +25,8 @@ type FileEntry = { path: string; kind: string };
 export interface RequestContext {
   agentId: string;
   generation: number;
+  executionKind?: "workspace" | "host";
+  preset?: AgentPreset;
   /** 这个原生条目已知的文件改动（审批文件改动时列出来）。 */
   filesOfItem(nativeItemId: string): FileEntry[] | null;
 }
@@ -123,9 +125,20 @@ function legacyFiles(changes: { [path in string]?: LegacyFileChange }): FileEntr
   return Object.entries(changes).flatMap(([path, c]) => (c ? [{ path, kind: c.type }] : []));
 }
 
+function denyExpansion(result: unknown): RequestDisposition {
+  return {
+    action: "reject", error: null, result, log: false,
+    notice: "已拒绝原生权限扩张：不能在当前会话中放宽文件访问或沙箱边界。需要修改工作范围外的文件时，请新建完全访问 Agent，由平台协调主机写入。",
+  };
+}
+
 function onCommandApproval(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"item/commandExecution/requestApproval">["params"];
   const net = p.networkApprovalContext ?? null;
+  // 普通命令审批可解除沙箱，不能依据命令文本猜它会不会写文件。
+  // managed-network 和 writeStdin 回调不改变文件沙箱，保留原来的审批路径。
+  const pureNetwork = net !== null && (p.kind === "command" || p.kind === undefined);
+  if (ctx.preset !== "full_access" && (p.proposedExecpolicyAmendment || (p.kind !== "writeStdin" && !pureNetwork))) return denyExpansion({ decision: "decline" });
   const title = p.kind === "writeStdin" ? "向命令的终端输入" : net ? "允许联网" : "运行命令";
   const body = lines(
     p.command ? `命令：${p.command}` : null,
@@ -152,6 +165,7 @@ function onCommandApproval(ctx: RequestContext, req: InboundRequest): RequestDis
 
 function onFileChangeApproval(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"item/fileChange/requestApproval">["params"];
+  if (ctx.preset !== "full_access") return denyExpansion({ decision: "decline" });
   const body = lines(
     describeFiles(ctx.filesOfItem(p.itemId)),
     p.grantRoot ? `申请写入目录：${p.grantRoot}` : null,
@@ -171,6 +185,9 @@ function onFileChangeApproval(ctx: RequestContext, req: InboundRequest): Request
 function onPermissionsApproval(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"item/permissions/requestApproval">["params"];
   const fs = p.permissions.fileSystem;
+  if (ctx.preset !== "full_access" && fs && (ctx.executionKind === "host" || !!fs.write?.length || (fs.entries ?? []).some((e) => e.access !== "read" && e.access !== "deny"))) {
+    return denyExpansion({ permissions: {}, scope: "turn" });
+  }
   const grantsNetwork = p.permissions.network?.enabled === true;
   const fsLines: string[] = [];
   if (fs?.read?.length) fsLines.push(`读取：${fs.read.join("、")}`);
@@ -211,6 +228,7 @@ function legacyDecision(d: string): ReviewDecision {
 
 function onExecCommandApproval(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"execCommandApproval">["params"];
+  if (ctx.preset !== "full_access") return denyExpansion({ decision: { denied: { rejection: "需要新建完全访问 Agent，不能在当前会话中扩大沙箱权限" } } });
   const body = lines(`命令：${p.command.join(" ")}`, `目录：${p.cwd}`, p.reason ? `原因：${p.reason}` : null);
   const request = approval(ctx, req, { title: "运行命令", body, options: LEGACY_OPTIONS, itemNativeId: p.callId });
   return {
@@ -225,6 +243,7 @@ function onExecCommandApproval(ctx: RequestContext, req: InboundRequest): Reques
 
 function onApplyPatchApproval(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"applyPatchApproval">["params"];
+  if (ctx.preset !== "full_access") return denyExpansion({ decision: { denied: { rejection: "需要新建完全访问 Agent，不能在当前会话中扩大沙箱权限" } } });
   const body = lines(
     describeFiles(legacyFiles(p.fileChanges)),
     p.grantRoot ? `申请写入目录：${p.grantRoot}` : null,

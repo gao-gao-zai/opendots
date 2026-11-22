@@ -42,6 +42,7 @@ class World {
       model: { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null },
       projectIds: [],
       permissionCeiling: "workspace_write",
+      allowHostAgents: false,
       orchestrationGuide: null,
       status: "idle",
       pauseReason: null,

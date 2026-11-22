@@ -56,7 +56,7 @@ test("场景 24：初始化成功之后 Agent 才启动，启动时初始化的�
   await sc.until("Agent 这一轮结束", () => sc.find("agents")[0]?.status === "completed");
 
   const agent = sc.one("agents");
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   expect(ws.status).toBe("ready");
   const init = sc.one("checkRuns", { kind: "init", workspaceId: ws.id });
   expect(init.status).toBe("passed");
@@ -91,7 +91,7 @@ test("场景 24：初始化失败：在等的 Agent 转为 failed、从没开过
 
   const agent = sc.one("agents");
   expect(agent.failReason).toContain("工作区初始化失败");
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   expect(ws.status).toBe("init_failed");
   const init = sc.one("checkRuns", { kind: "init", workspaceId: ws.id });
   expect(init.status).toBe("failed");

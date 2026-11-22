@@ -10,6 +10,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   AGENT_HOLDS_SLOT,
+  AgentTarget,
   CLIENT_COMMAND_ID_MAX,
   CLIENT_MCP_SERVER_NAME,
   COMMAND_ROUTES,
@@ -474,9 +475,10 @@ function buildServer(ctx: ToolCtx): McpServer {
     "opendots_agent_create",
     {
       title: "新建 Agent",
-      description: "在一个工作区里新建 Agent。只读、工作区可写、不联网的 Codex Agent 直接启动；别的要你在网页上批准，返回\"已排队，等你在网页上批准\"",
+      description: "新建项目任务或电脑任务。target.kind=host 不需要项目，target.kind=workspace 选择已有工作区；兼容旧 workspaceId，与 target 只给一个。默认只读。其他权限按实际约束在网页批准。",
       inputSchema: {
-        workspaceId: z.string().min(1),
+        workspaceId: z.string().min(1).optional(),
+        target: AgentTarget.optional(),
         title: z.string().min(1),
         brief: z.string().min(1),
         runtimeId: z.string().optional(),
@@ -489,6 +491,7 @@ function buildServer(ctx: ToolCtx): McpServer {
     },
     async (a) => {
       const body: Record<string, unknown> = { workspaceId: a.workspaceId, title: a.title, brief: a.brief, preset: a.level ?? "read_only", network: a.network ?? false, model: a.model ?? null };
+      if (a.target !== undefined) body.target = a.target;
       if (a.runtimeId !== undefined) body.runtimeId = a.runtimeId;
       const r = await runCommand(ctx, R.agentCreate, {}, body, a.clientRequestId);
       const text = (r.content[0] as { text?: string } | undefined)?.text ?? "";

@@ -5,6 +5,7 @@
 // SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
 // 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
+import { AgentTarget, validateAgentTarget } from "./agent-target.ts";
 import { AgentPreset, DotMailKind, LegacyAgentPreset, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
@@ -308,7 +309,7 @@ const budgetUsdParam = z.number().positive().optional().describe("这张任务�
  * 里程碑 5 在末尾加了 schedule_request，work_order_open 加了 budgetUsd（m5-spec 7.3、6.7）。
  * 旧版的会话还用它们开会话时存下的 JSON Schema；这里的参数是旧版的超集，旧版的调用照样解析得了。
  */
-export const SpecialistDotTools = {
+export const SpecialistDotToolsV5 = {
   capabilities: {
     description:
       "查询可用的外部智能体（各自的模型、档位、能力差异）、你绑定的项目和工作区、剩余并发名额、账号是否受限、你的权限上限，以及其他 Dot 的名册（给 dot_send 用）和信息搜集的情况。默认返回简短列表。",
@@ -400,6 +401,19 @@ export const SpecialistDotTools = {
 } as const;
 
 // ---------- 总 Dot（m2-spec 3.2"总 Dot 的工具"） ----------
+
+/** V6：显式电脑任务；V5 及更早会话继续使用已经冻结的 Schema。 */
+export const SpecialistDotTools = {
+  ...SpecialistDotToolsV5,
+  agent_spawn: {
+    description: SpecialistDotToolsV5.agent_spawn.description +
+      " target.kind=workspace 用已绑定项目的工作区；target.kind=host 是电脑任务，不需要项目。电脑任务须用户允许且驱动声明支持，默认用只读；不要把缺少工作区解释成电脑任务。",
+    parameters: SpecialistDotToolsV5.agent_spawn.parameters.omit({ workspaceId: true }).extend({
+      target: AgentTarget.optional(),
+      workspaceId: S.min(1).optional().describe("兼容旧调用，与 target 只给一个"),
+    }).superRefine(validateAgentTarget),
+  },
+} as const;
 
 /**
  * 总 Dot 的工具集。它不能派 Agent，也不能给它们发消息，只能只读查看（D-104）。

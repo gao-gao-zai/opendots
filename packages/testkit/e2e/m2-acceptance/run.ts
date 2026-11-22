@@ -1004,7 +1004,7 @@ function collect(app: OpenDots, c: CollectCtx): Record<string, unknown> {
   const agents = app.store.find("agents", {});
   const rollouts = findRollouts(c.cfg.codexHome, agents.map((a) => a.nativeThreadId).filter((x): x is string => !!x));
   const agentReports = agents.map((a) => {
-    const ws = app.store.get("workspaces", a.workspaceId);
+    const ws = app.store.get("workspaces", a.workspaceId!);
     const turns = app.store.find("agentTurns", { agentId: a.id }).sort((x, y) => x.ordinal - y.ordinal);
     const items = app.store.find("items", { agentId: a.id });
     return {

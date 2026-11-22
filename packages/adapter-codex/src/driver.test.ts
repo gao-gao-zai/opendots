@@ -266,3 +266,75 @@ describe("花费来源（trackSpend）", () => {
     player.assertComplete();
   });
 });
+
+describe('电脑任务实际权限和恢复', () => {
+  const host: OpenSessionInput = { ...INPUT, executionKind: 'host', cwd: '/host/work', writeRoots: ['/host/work', '/host/output', '/private/tmp'], tmpDir: '/private/tmp', resume: null };
+  const hostInit: TranscriptEntry[] = [
+    { type: 'expect_outbound', frame: { id: '$id:init', method: 'initialize', params: '$any' } },
+    { type: 'emit_inbound', frame: { id: '$id:init', result: { userAgent: 'codex/0.171.0-alpha.13' } } },
+    { type: 'expect_outbound', frame: { method: 'initialized' } },
+  ];
+  const configRead: TranscriptEntry[] = [
+    { type: 'expect_outbound', frame: { id: '$id:cfg', method: 'config/read', params: { cwd: '/host/work' } } },
+    { type: 'emit_inbound', frame: { id: '$id:cfg', result: { config: { mcp_servers: { external: { url: 'https://example.invalid/mcp' } } } } } },
+  ];
+  const result = () => ({ ...startResult('test'), cwd: host.cwd, runtimeWorkspaceRoots: [host.cwd], thread: { id: THREAD_ID, cwd: host.cwd, environments: [{ environmentId: 'local', cwd: host.cwd, runtimeWorkspaceRoots: [host.cwd] }] }, approvalPolicy: 'never', activePermissionProfile: { id: 'opendots', extends: ':read-only' }, sandbox: { type: 'workspaceWrite', writableRoots: ['/host/output', '/private/tmp'], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
+
+  it('缺失写入根或未验证平台在启动前拒绝，未验证版本在开线程前拒绝', async () => {
+    const missing = driverFor([]);
+    await expect(missing.driver.openSession({ ...host, writeRoots: undefined })).rejects.toThrow('写入根');
+    expect(missing.player.spawned).toEqual([]);
+    const unsupported = driverFor([], { platform: 'darwin' });
+    await expect(unsupported.driver.openSession(host)).rejects.toThrow('尚未验证');
+    expect(unsupported.player.spawned).toEqual([]);
+    const older = driverFor(init.slice(0, -1));
+    await expect(older.driver.openSession(host)).rejects.toThrow('此 Codex 版本尚未验证');
+    expect(older.player.child?.stdinClosed).toBe(true);
+    older.player.assertComplete();
+  });
+
+  it('冷恢复下发精确根并禁用户MCP，核对线程级已禁用状态', async () => {
+    const { player, driver } = driverFor([
+      ...hostInit, ...configRead,
+      { type: 'expect_outbound', partial: true, frame: { id: '$id:resume', method: 'thread/resume', params: { threadId: THREAD_ID, cwd: host.cwd, approvalPolicy: 'never', excludeTurns: true, config: { web_search: 'disabled', features: { apps: false, plugins: false }, mcp_servers: { external: { enabled: false } } } } } },
+      { type: 'emit_inbound', frame: { id: '$id:resume', result: result() } },
+      { type: 'expect_outbound', frame: { id: '$id:mcp', method: 'mcpServerStatus/list', params: { threadId: THREAD_ID, cursor: null } } },
+      { type: 'emit_inbound', frame: { id: '$id:mcp', result: { data: [{ name: 'external', runtimeStatus: 'disabled', tools: {}, resources: [], resourceTemplates: [] }], nextCursor: null } } },
+    ]);
+    const session = await driver.openSession({ ...host, resume: { nativeThreadId: THREAD_ID } });
+    expect(eventsOf(session)[0]).toMatchObject({ type: 'session.updated', sandboxMatches: true });
+    expect(player.spawned[0]).toMatchObject({ args: ['app-server', '--disable', 'apps', '--disable', 'plugins'], env: { TMPDIR: '/private/tmp' } });
+    player.assertComplete();
+  });
+
+  it('实际沙箱放宽或cwd变化拒绝会话，不能先向模型发送任务', async () => {
+    for (const changed of [{ ...result(), cwd: '/other-env/work' }, { ...result(), sandbox: { ...result().sandbox, writableRoots: ['/host/output', '/private/tmp', '/outside'] } }]) {
+      const { player, driver } = driverFor([...hostInit, ...configRead,
+        { type: 'expect_outbound', frame: { id: '$id:start', method: 'thread/start', params: '$any' } },
+        { type: 'emit_inbound', frame: { id: '$id:start', result: changed } },
+      ]);
+      await expect(driver.openSession(host)).rejects.toThrow('沙箱核对不一致');
+      expect(player.child?.stdinClosed).toBe(true);
+      player.assertComplete();
+    }
+  });
+
+  it('config/read失败或残留外部MCP立即失败，不能假称断网', async () => {
+    const broken = driverFor([...hostInit,
+      { type: 'expect_outbound', frame: { id: '$id:cfg', method: 'config/read', params: '$any' } },
+      { type: 'emit_inbound', frame: { id: '$id:cfg', error: { code: -32600, message: 'cannot read config' } } },
+    ]);
+    await expect(broken.driver.openSession(host)).rejects.toThrow('cannot read config');
+    expect(broken.player.child?.stdinClosed).toBe(true);
+    broken.player.assertComplete();
+    const remaining = driverFor([...hostInit, ...configRead,
+      { type: 'expect_outbound', frame: { id: '$id:start', method: 'thread/start', params: '$any' } },
+      { type: 'emit_inbound', frame: { id: '$id:start', result: result() } },
+      { type: 'expect_outbound', frame: { id: '$id:mcp', method: 'mcpServerStatus/list', params: '$any' } },
+      { type: 'emit_inbound', frame: { id: '$id:mcp', result: { data: [{ name: 'external', runtimeStatus: 'connected', tools: {}, resources: [], resourceTemplates: [] }], nextCursor: null } } },
+    ]);
+    await expect(remaining.driver.openSession(host)).rejects.toThrow('未授权 MCP');
+    expect(remaining.player.child?.stdinClosed).toBe(true);
+    remaining.player.assertComplete();
+  });
+});

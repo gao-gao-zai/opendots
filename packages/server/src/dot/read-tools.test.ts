@@ -135,7 +135,7 @@ describe("查询类工具（3.5）", () => {
   test("capabilities 的外部智能体：能派的每个一段（版本、模型、档位、批准和约束、能力差异），不能用的只数个数（m4-spec 7.3、8.2）", () => {
     const now = new Date(env.host.clock.nowMs()).toISOString();
     const claude = builtinRuntime(CLAUDE_RUNTIME_ID, now)!;
-    const caps = codexCapabilities();
+    const caps = { ...codexCapabilities(), execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } };
     env.host.mutate((d) => {
       d.put("agentRuntimes", {
         ...claude,
@@ -172,15 +172,15 @@ describe("查询类工具（3.5）", () => {
     });
     const c = capabilities(ctx(), {});
     expect(c).toContain("- codex（默认）：Codex（版本 未知，登录状态未知）。");
-    expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写、完全访问。不联网的只读、工作区可写不用用户批准，其余要批准；只读等档位的实际约束：写的范围有系统沙箱，断网，能拒绝读取。能中途插话；能恢复会话。");
+    expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写、完全访问。不联网的只读、工作区可写不用用户批准，其余要批准；只读等档位的实际约束：写的范围有系统沙箱，断网，能拒绝读取。能中途插话；能恢复会话；电脑任务：只读、仅工作目录可写、完全访问（需主机写入独占）。");
     expect(c).toContain(
       "- claude：Claude Code（版本 2.1.0，可用）。模型：默认 claude-sonnet-4-5；可选模型：claude-sonnet-4-5、claude-opus-4-1。档位：只读、每步审批、工作区可写、完全访问。派活都要用户批准（Claude Code 命令联网挡不住，也拒绝读取只拦得住一部分）",
     );
-    expect(c).toContain("能中途插话（等当前工具结束）；能恢复会话。");
+    expect(c).toContain("能中途插话（等当前工具结束）；能恢复会话；电脑任务：尚未支持。");
     expect(c).toContain("- my-agent：ACP 智能体（版本 0.3.0，可用；这个智能体没有在 OpenDots 里测试过）。");
     expect(c).toContain("档位：只读、每步审批（降为只读）、工作区可写（降为只读）、完全访问。");
     expect(c).toContain("写的范围由智能体自己实现，OpenDots 没验证，能联网，挡不住读文件");
-    expect(c).toContain("不能中途插话：发给它的消息排到这一轮结束；不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报；没有 submit_report，按格式写最后一条回复，平台从里面读汇报。");
+    expect(c).toContain("不能中途插话：发给它的消息排到这一轮结束；不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报；没有 submit_report，按格式写最后一条回复，平台从里面读汇报；电脑任务：尚未支持。");
     // 没补齐的 DeepSeek Harness（默认停用）、要登录的 broken：不给派，只在末尾各写一行原因
     expect(c).not.toContain("- deepseek-harness：");
     expect(c).not.toContain("- broken：");

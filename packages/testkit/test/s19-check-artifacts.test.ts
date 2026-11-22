@@ -82,7 +82,7 @@ async function spawn(sc: Scenario, jobs: Map<string, Job[]>, ws: Workspace, job:
 
 /** 再发一条消息让它干一轮；hold 的等它开始跑，否则等收尾完。返回这一轮。 */
 async function again(sc: Scenario, jobs: Map<string, Job[]>, agentId: string, job: Job) {
-  const ws = sc.get("workspaces", sc.get("agents", agentId).workspaceId);
+  const ws = sc.get("workspaces", sc.get("agents", agentId).workspaceId!);
   jobs.set(ws.path, [...(jobs.get(ws.path) ?? []), job]);
   const before = sc.find("agentTurns", { agentId }).length;
   await dotTool(sc, "agent_send", { agentId, text: "继续" });

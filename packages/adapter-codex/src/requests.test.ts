@@ -6,6 +6,7 @@ import { classifyServerRequest, InvalidResponseError, type RequestContext, type 
 const ctx: RequestContext = {
   agentId: "ag",
   generation: 2,
+  preset: "full_access",
   filesOfItem: (id) => (id === "patch" ? [{ path: "/w/a.ts", kind: "update" }] : null),
 };
 
@@ -123,5 +124,33 @@ describe("立即拒绝的请求", () => {
       notice: "Codex 发来不认识的请求 thread/somethingNew，已返回错误",
       log: true,
     });
+  });
+});
+
+describe('原生审批不能绕过主机写入协调', () => {
+  const classify = (method: string, params: unknown, host = false) => classifyServerRequest({ ...ctx, preset: 'workspace_write', ...(host ? { executionKind: 'host' as const } : {}) }, { id: 1, method, params });
+  it.each(['workspace_write', 'read_only', 'ask'] as const)('受限 %s 命令升级一律拒绝，即使命令看起来只读', (preset) => {
+    for (const command of ['ls /', 'rm /outside/user-file']) {
+      const result = classifyServerRequest({ ...ctx, preset }, { id: 1, method: 'item/commandExecution/requestApproval', params: { ...base, kind: 'command', command } });
+      expect(result).toMatchObject({ action: 'reject', result: { decision: 'decline' }, notice: expect.stringContaining('新建完全访问 Agent') });
+    }
+  });
+  it('文件写入审批和旧版命令/patch 审批也不能扩大共享写入租约', () => {
+    expect(classify('item/fileChange/requestApproval', { ...base, grantRoot: '/outside' })).toMatchObject({ action: 'reject', result: { decision: 'decline' } });
+    for (const method of ['execCommandApproval', 'applyPatchApproval']) expect(classify(method, {})).toMatchObject({ action: 'reject', result: { decision: { denied: { rejection: expect.any(String) } } } });
+  });
+  it('额外文件写入不授予；host连额外读取也不放宽DenyRead', () => {
+    for (const fs of [{ write: ['/outside'] }, { entries: [{ path: { type: 'path', path: '/outside' }, access: 'write' }] }, { entries: [{ access: 'unknown' }] }]) {
+      expect(classify('item/permissions/requestApproval', { ...base, permissions: { fileSystem: fs } })).toMatchObject({ action: 'reject', result: { permissions: {}, scope: 'turn' } });
+    }
+    expect(classify('item/permissions/requestApproval', { ...base, permissions: { fileSystem: { read: ['/secret'] } } }, true)).toMatchObject({ action: 'reject', result: { permissions: {}, scope: 'turn' } });
+    expect(classify('item/permissions/requestApproval', { ...base, permissions: { fileSystem: { read: ['/data'] } } }).action).toBe('wait');
+  });
+  it('可判定纯网络和终端输入仍走原有审批，不影响提问', () => {
+    expect(classify('item/commandExecution/requestApproval', { ...base, kind: 'command', networkApprovalContext: { host: 'example.invalid', protocol: 'https' } })).toMatchObject({ action: 'wait', request: { grantsNetwork: true } });
+    expect(classify('item/commandExecution/requestApproval', { ...base, kind: 'writeStdin' })).toMatchObject({ action: 'wait', request: { title: '向命令的终端输入' } });
+    expect(classify('item/permissions/requestApproval', { ...base, permissions: { network: { enabled: true } } }, true)).toMatchObject({ action: 'wait', request: { grantsNetwork: true } });
+    expect(classify('item/commandExecution/requestApproval', { ...base, kind: 'unknown', networkApprovalContext: { host: 'example.invalid', protocol: 'https' } }).action).toBe('reject');
+    expect(classify('item/commandExecution/requestApproval', { ...base, kind: 'command', proposedExecpolicyAmendment: ['sh'], networkApprovalContext: { host: 'example.invalid', protocol: 'https' } }).action).toBe('reject');
   });
 });

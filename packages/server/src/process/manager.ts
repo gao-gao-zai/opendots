@@ -91,18 +91,19 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     return deps.sink.submit(cmd);
   };
 
-  /** 确认整棵树结束；失败时重试几次，最后只记日志（根进程已经退出，不能一直挂着）。 */
+  /** 根进程退出不等于整棵树退出：确认失败时保留容器和未完成状态，持续重试。 */
   const ensureGoneAfterExit = async (handle: ContainerHandle, what: Record<string, unknown>) => {
     for (let attempt = 1; ; attempt++) {
       try {
         await handle.ensureGone(true);
         return;
       } catch (e) {
-        if (attempt >= 5) {
-          logger.error("没能确认进程树已经结束", { ...what, container: handle.container, error: errText(e) });
-          return;
-        }
-        await delay(attempt * 200);
+        const retryInMs = Math.min(5_000, 200 * 2 ** Math.min(attempt - 1, 5));
+        const meta = { ...what, container: handle.container, attempt, retryInMs, error: errText(e) };
+        const message = "没能确认进程树已经结束，保留容器并继续等待";
+        if (attempt < 5) logger.warn(message, meta);
+        else logger.error(message, meta);
+        await delay(retryInMs);
       }
     }
   };
@@ -201,6 +202,7 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
       // 没登记上的进程崩溃后没法清理，不能留着。
       await handle.ensureGone(false).catch(() => {});
       await exitP;
+      await ensureGoneAfterExit(handle, { processId });
       await waitStreamsClosed(launched, closed);
       await handle.release().catch(() => {});
       return fail(new Error(`process.started 没有被接受：${outcome.message}`));

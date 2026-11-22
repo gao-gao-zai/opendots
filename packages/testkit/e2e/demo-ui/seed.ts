@@ -500,7 +500,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<DemoIds> {
     (_ctx, b) => {
       const agentId = itemOf(b, "agent_report")!.attrs.agent!;
       const ag = sc.get("agents", agentId);
-      const branch = sc.get("workspaces", ag.workspaceId).branch!;
+      const branch = sc.get("workspaces", ag.workspaceId!).branch!;
       return say(
         "汇报看过了：改动只在 src/import 和 test 里，没有越界。计划三步都完成，提交合并。",
         call("plan_update", {
@@ -523,7 +523,7 @@ async function seed(sc: Scenario, c: SeedContext): Promise<DemoIds> {
     () => {
       const woId = woByTitle("导入招商银行 CSV 流水");
       const agentId = agentByTitle("实现招商银行 CSV 导入");
-      const branch = sc.get("workspaces", sc.get("agents", agentId).workspaceId).branch!;
+      const branch = sc.get("workspaces", sc.get("agents", agentId).workspaceId!).branch!;
       return say(
         "",
         call("work_order_update", {

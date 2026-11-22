@@ -17,6 +17,8 @@ export const EffectBody = z.discriminatedUnion("type", [
    * 它也就是 nativeThreadId（派活时已经记在 Agent 上）；Codex、ACP 不给、不用。
    */
   eff("agent.start", z.object({ agentId: S, generation: z.number().int(), turnId: S, text: S, sessionId: S.optional() })),
+  eff("agent.environment.prepare", z.object({ agentId: S, environmentGeneration: z.number().int().positive() })),
+  eff("agent.environment.clean", z.object({ agentId: S, environmentGeneration: z.number().int().positive() })),
   /** 开进程、thread/resume（完整配置），可选地接着开一轮（4.9）。 */
   eff(
     "agent.ensure_session",
@@ -198,8 +200,10 @@ export const InfoMcpChange = z.object({
 export type InfoMcpChange = z.infer<typeof InfoMcpChange>;
 
 export const EffectResults = {
-  "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable() }),
-  "agent.ensure_session": z.object({ nativeThreadId: S, processId: S }),
+  "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable(), environmentGeneration: z.number().int().positive().optional() }),
+  "agent.ensure_session": z.object({ nativeThreadId: S, processId: S, environmentGeneration: z.number().int().positive().optional() }),
+  "agent.environment.prepare": z.object({ environmentGeneration: z.number().int().positive() }),
+  "agent.environment.clean": z.object({ environmentGeneration: z.number().int().positive() }),
   "agent.send": z.object({}),
   "agent.steer": z.object({ steerResult: z.enum(["steered", "no_active_turn", "not_steerable"]), outboxIds: z.array(S) }),
   "agent.interrupt": z.object({}),
@@ -298,7 +302,7 @@ export type EffectResultOf<T extends EffectType> = z.infer<(typeof EffectResults
 
 /** 动作失败时 result 里可以带的分类（比如沙箱核对不一致）。 */
 export const EffectFailure = z.object({
-  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "auth", "git", "timeout", "other"]),
+  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "environment_missing", "auth", "git", "timeout", "other"]),
   message: S,
 });
 export type EffectFailure = z.infer<typeof EffectFailure>;

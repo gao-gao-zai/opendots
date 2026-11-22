@@ -15,6 +15,7 @@ import type { AgentPreset, AgentRuntime, LevelRuntime, Workspace } from "@opendo
 import type { InputOf } from "../../api/commands.ts";
 
 export interface AgentFormState {
+  executionKind: "workspace" | "host";
   /** 外部智能体条目；空字符串：用设置里的默认条目（不可用时用第一个可用的，见 chosenRuntime）。 */
   runtimeId: string;
   projectId: string;
@@ -36,6 +37,7 @@ export interface AgentFormState {
 }
 
 export const EMPTY_AGENT_FORM: AgentFormState = {
+  executionKind: "workspace",
   runtimeId: "",
   projectId: "",
   workspaceMode: "existing",
@@ -77,8 +79,35 @@ export function runtimeUsable(rt: AgentRuntime): boolean {
 }
 
 /** 表单里列出的条目：只列启用、可用的，顺序照 /system 的（内置的在前）。 */
-export function usableRuntimes(list: readonly AgentRuntime[] | undefined): AgentRuntime[] {
-  return (list ?? []).filter(runtimeUsable);
+export function usableRuntimes(list: readonly AgentRuntime[] | undefined, kind: AgentFormState["executionKind"] = "workspace"): AgentRuntime[] {
+  return (list ?? []).filter((rt) => runtimeUsable(rt) && (kind === "workspace" || hostLevelChoices(rt, false).some((c) => c.actual !== null)));
+}
+
+/** 切换目标不继承更宽的权限；电脑任务由平台分配目录，不沿用项目写入选项。 */
+export function switchExecutionKind(f: AgentFormState, executionKind: AgentFormState["executionKind"]): AgentFormState {
+  if (f.executionKind === executionKind) return f;
+  return { ...f, executionKind, preset: executionKind === "host" ? "read_only" : EMPTY_AGENT_FORM.preset, network: false, changeScope: "", allowSharedWrite: false };
+}
+
+export const hostPresetLabel: Record<AgentPreset, string> = {
+  read_only: "只读", ask: "每步审批（实际只读）", workspace_write: "仅工作目录可写", full_access: "完全访问",
+};
+export const hostPresetMeaning: Record<AgentPreset, string> = {
+  read_only: "查询系统信息、读取允许读取的文件；默认关闭外部联网。",
+  ask: "当前支持电脑任务的 Codex 不提供每步审批，实际使用只读权限。",
+  workspace_write: "只在平台分配的工作目录、结果目录和本任务临时目录写入；修改外部文件需另建完全访问任务。",
+  full_access: "可以修改用户文件；以 OpenDots 当前用户身份运行，不等于管理员。不能保证关闭联网或保护拒绝读取清单中的文件。",
+};
+
+/** 只信检测快照中已验证的电脑任务档位；旧能力快照默认不开放。 */
+export function hostLevelChoices(rt: AgentRuntime | null, network: boolean): LevelChoice[] {
+  const caps = rt?.status.capabilities?.execution;
+  const supported = rt ? supportedLevels(rt) : [];
+  return LEVELS_STRICT_TO_WIDE.map((level) => {
+    const actual = downgradeLevel(supported, level);
+    const allowed = actual === "read_only" ? caps?.hostReadOnly : actual === "workspace_write" ? caps?.hostWorkspaceWrite : actual === "full_access" ? caps?.hostFullAccess : false;
+    return { level, supported: supported.includes(level) && !!allowed, actual: allowed ? actual : null, enforcement: allowed && rt && actual ? enforcementText(rt, enforcement(rt, actual, network)) : null };
+  });
 }
 
 /**
@@ -157,19 +186,22 @@ export interface RuntimeContext {
  */
 export function agentFormIssues(f: AgentFormState, workspaces: readonly Workspace[], rc?: RuntimeContext): AgentFormIssue[] {
   const out: AgentFormIssue[] = [];
-  if (rc && rc.runtimes !== undefined && !rc.runtime) {
-    out.push({ field: "runtimeId", text: "没有可用的外部智能体：先在设置的外部智能体里启用一个" });
+  const host = f.executionKind === "host";
+  if ((host || (rc && rc.runtimes !== undefined)) && !rc?.runtime) {
+    out.push({ field: "runtimeId", text: host ? "没有支持电脑任务的外部智能体：请先在设置里检测支持的条目" : "没有可用的外部智能体：先在设置的外部智能体里启用一个" });
   }
-  if (rc?.runtime && !downgradeLevel(supportedLevels(rc.runtime), f.preset)) {
+  if (host && rc?.runtime && !hostLevelChoices(rc.runtime, f.network).find((c) => c.level === f.preset)?.actual) {
+    out.push({ field: "preset", text: `「${rc.runtime.name}」尚未验证支持这一档电脑任务，请换用受支持的档位` });
+  } else if (!host && rc?.runtime && !downgradeLevel(supportedLevels(rc.runtime), f.preset)) {
     out.push({ field: "preset", text: `「${rc.runtime.name}」不支持这一档，也没有更严的可用，请换一档` });
   }
-  if (!f.projectId) out.push({ field: "projectId", text: "请选一个项目" });
-  if (f.workspaceMode === "existing") {
+  if (!host && !f.projectId) out.push({ field: "projectId", text: "请选一个项目" });
+  if (!host && f.workspaceMode === "existing") {
     if (!f.workspaceId) out.push({ field: "workspaceId", text: "请选一个工作区，或者新开 worktree" });
     else if (f.projectId && !selectableWorkspaces(workspaces, f.projectId).some((w) => w.id === f.workspaceId)) {
       out.push({ field: "workspaceId", text: "选中的工作区现在不能用（还没 ready）" });
     }
-  } else if (f.projectId) {
+  } else if (!host && f.projectId) {
     // 还没点“新开 worktree”：没有工作区可用，提交了服务端也会拒绝
     out.push({ field: "workspaceId", text: "先新开 worktree，建好之后再提交" });
   }
@@ -192,15 +224,15 @@ export function agentCreateBody(f: AgentFormState, workspaceId: string, runtimeI
   const scope = parseLines(f.changeScope);
   return {
     ...(runtimeId ? { runtimeId } : {}),
-    workspaceId,
+    target: f.executionKind === "host" ? { kind: "host" } : { kind: "workspace", workspaceId },
     title: f.title.trim(),
     brief: f.brief,
     preset: f.preset,
     network: f.network,
     model: orNull(f.model),
     reasoningEffort: orNull(f.reasoningEffort),
-    changeScope: scope.length ? scope : null,
-    allowSharedWrite: f.allowSharedWrite,
+    changeScope: f.executionKind === "host" ? null : scope.length ? scope : null,
+    allowSharedWrite: f.executionKind === "host" ? false : f.allowSharedWrite,
   };
 }
 

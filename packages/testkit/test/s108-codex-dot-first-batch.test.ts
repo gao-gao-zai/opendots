@@ -38,11 +38,11 @@ test("108 Codex 大脑的 Dot：第一批开线程，开头内容在第一项；
   const session = sessionOf(m);
   expect(session.id).toBe(before.id);
 
-  // ---- 进程：经进程管理器起，归这个 Dot（owner_kind=dot），参数多一个 --disable plugins，私有的 work/、tmp/ ----
+  // ---- 进程：经进程管理器起，归这个 Dot（owner_kind=dot），禁用 plugins 和 apps，私有的 work/、tmp/ ----
   expect(fake.processes).toHaveLength(1);
   const proc = fake.processes[0]!;
   const dotDir = join(sc.dataDir, "dots", dotId, "codex");
-  expect(proc.spec).toMatchObject({ owner: { kind: "dot", id: dotId }, agentId: null, args: ["app-server", "--disable", "plugins"], cwd: join(dotDir, "work") });
+  expect(proc.spec).toMatchObject({ owner: { kind: "dot", id: dotId }, agentId: null, args: ["app-server", "--disable", "plugins", "--disable", "apps"], cwd: join(dotDir, "work") });
   expect(proc.spec.env.TMPDIR).toBe(join(dotDir, "tmp"));
   const registered = sc.one("processes", { ownerKind: "dot", ownerId: dotId });
   expect(registered).toMatchObject({ agentId: null, pid: proc.child.pid, status: "running" });

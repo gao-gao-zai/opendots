@@ -70,6 +70,7 @@ export interface ScheduleFilter {
 /** 新建 Dot 时带的参数：建总 Dot，或者照总 Dot 的建议建（m2-spec 3.2）。 */
 export interface DotCreateParams {
   role?: "chief";
+  template?: "computer-assistant";
   /** dot_proposal 请求的编号。 */
   proposal?: string;
 }
@@ -124,9 +125,10 @@ export function parseHash(hash: string): Route {
       if (parts[1] === "new") {
         const create: DotCreateParams = {};
         if (q.get("role") === "chief") create.role = "chief";
+        if (q.get("template") === "computer-assistant") create.template = "computer-assistant";
         setIf(create, "proposal", q.get("proposal"));
         const route: Route = { page: "dots", dotId: null, sessionId: null, creating: true };
-        if (create.role || create.proposal) route.create = create;
+        if (create.role || create.proposal || create.template) route.create = create;
         return route;
       }
       const dotId = dec(parts[1]);
@@ -205,6 +207,7 @@ export function hrefFor(route: Route): string {
         const q = new URLSearchParams();
         if (route.create?.role) q.set("role", route.create.role);
         if (route.create?.proposal) q.set("proposal", route.create.proposal);
+        if (route.create?.template) q.set("template", route.create.template);
         return withQuery("#/dots/new", q);
       }
       if (!route.dotId) return "#/dots";

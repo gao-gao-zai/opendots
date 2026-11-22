@@ -2,8 +2,8 @@
 // probe（m1-spec 4.4）：`codex --version`、`codex login status`，再起一个短命的 app-server 读 `model/list`；
 // Windows 上加 `windowsSandbox/readiness`（只作参考，D-165）。这几个进程不经过进程管理器，各有超时。
 import { spawn as nodeSpawn } from "node:child_process";
-import type { DriverProbe } from "@opendots/contracts";
-import { appServerArgs } from "./config.ts";
+import { CODEX_CAPABILITIES, type DriverProbe } from "@opendots/contracts";
+import { appServerArgs, supportsHostWorkspaceWrite } from "./config.ts";
 import { JsonRpcConnection, type RpcTransport } from "./jsonrpc.ts";
 import { errorMessage, type AdapterLogger } from "./logger.ts";
 import { TESTED_CODEX_VERSION, type ModelListResponse } from "./protocol.ts";
@@ -210,5 +210,14 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
       opts.platform === "win32" ? { readiness, effective: opts.windowsSandbox, probeOk: null, probeMessage: null } : null,
     message: messages.length ? messages.join("；") : null,
     versionMessage: version === null ? null : vm,
+    capabilities: {
+      ...CODEX_CAPABILITIES,
+      execution: {
+        ...CODEX_CAPABILITIES.execution,
+        hostReadOnly: version !== null && (opts.platform !== "win32" || opts.windowsSandbox !== null),
+        hostWorkspaceWrite: supportsHostWorkspaceWrite(opts.platform, version, opts.windowsSandbox),
+        hostFullAccess: version !== null,
+      },
+    },
   };
 }

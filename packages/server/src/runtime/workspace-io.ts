@@ -25,6 +25,7 @@ export function workspaceReadFor(deps: { git: Git; store: ReadStore }) {
 
 export function docDiffFor(deps: { git: Git; store: ReadStore }) {
   return async (agent: Agent, path: string): Promise<string> => {
+    if (agent.executionKind === "host" || !agent.workspaceId) throw new Error("电脑任务不适用项目文档 diff");
     const ws = deps.store.get("workspaces", agent.workspaceId);
     if (!ws) throw new Error("工作区不存在");
     if (!agent.startCommit) throw new Error("这个 Agent 还没有起点提交，看不了 diff");

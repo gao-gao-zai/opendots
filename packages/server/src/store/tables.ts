@@ -179,6 +179,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     dot_id: "dotId",
     work_order_id: "workOrderId",
     workspace_id: "workspaceId",
+    execution_kind: "executionKind",
     account_id: "accountId",
     driver: "driver",
     status: "status",

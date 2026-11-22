@@ -106,7 +106,7 @@ test("场景 8：打断后发送，不投 Agent 异常，等还在跑的命令�
   expect(turns[1]!.startedAt > item.updatedAt).toBe(true);
   // 中断这一轮照样做检查点提交（4.8：interrupt 做第 1、2 步），不追问、不跑检查。
   expect(turns[0]!.checkpointCommit).toMatch(/^[0-9a-f]{40}$/);
-  const ws = sc.get("workspaces", sc.get("agents", agentId).workspaceId);
+  const ws = sc.get("workspaces", sc.get("agents", agentId).workspaceId!);
   expect(git(ws.path, "show", "--name-only", "--format=", turns[0]!.checkpointCommit!)).toContain("fix.txt");
   expect(sc.find("checkRuns", { agentId })).toHaveLength(0);
   expect(turns.some((t) => t.kind === "followup")).toBe(false);

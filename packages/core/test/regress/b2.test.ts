@@ -21,7 +21,7 @@ test("B3: message arriving after idle_close fired is sent via agent.send queued 
   void send;
 });
 
-test("B3b: after the send fails with no_session, agent goes idle/failed and message bounced", () => {
+test("B3b: completed idle close resumes the native session; failed resume bounces the message", () => {
   const { s, dotId, rootWs } = setup();
   const { agentId } = spawn(s, dotId, rootWs);
   boot(s, agentId);
@@ -31,8 +31,11 @@ test("B3b: after the send fails with no_session, agent goes idle/failed and mess
   s.run("watchdog", { type: "watchdog.fire", payload: { rule: "idle_close", objectId: agentId, version: a.version } });
   s.succeed(s.one("agent.close_idle"));
   s.run("dot", { type: "agent.message.send", payload: { agentId, text: "继续", from: "dot" } });
-  s.fail(s.one("agent.send"), "no session", { failureKind: "no_session", message: "Agent 进程不在" });
+  expect(s.pending("agent.send")).toHaveLength(0);
+  s.fail(s.one("agent.ensure_session"), "no session", { failureKind: "no_session", message: "Agent 进程不在" });
   const after = s.get("agents", agentId);
+  expect(after).toMatchObject({ status: "failed", sessionLoaded: false });
+  expect(s.state.find("deliveries", { agentId, kind: "agent_error" })[0]?.text).toContain("继续");
 });
 
 test("B4: stop with an answered live blocking question (no full text) leaves it answered/live; later the agent is stuck in waiting", () => {

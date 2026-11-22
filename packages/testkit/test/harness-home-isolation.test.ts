@@ -129,7 +129,7 @@ describe("场景", () => {
     // Agent 的拒绝读取清单（D-134）也按场景的主目录算：~/.ssh、Codex 的登录凭据
     expect(sc.codex.sessions[0]!.input.denyRead).toEqual(expect.arrayContaining([join(home, ".ssh"), join(home, ".codex", "auth.json")]));
     expect(sc.codex.sessions[0]!.input.denyRead.filter((p) => isInRealHome(p))).toEqual([]);
-    const ws = sc.get("workspaces", sc.one("agents").workspaceId);
+    const ws = sc.get("workspaces", sc.one("agents").workspaceId!);
     expect(git(sc.repo, "log", "-1", "--format=%s", ws.branch!)).toContain("opendots checkpoint");
     expect(git(sc.repo, "log", "-1", "--format=%an <%ae>", ws.branch!)).toBe("场景主目录 <scenario-home@example.test>");
   }, 60_000);

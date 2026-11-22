@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type {
@@ -16,9 +16,11 @@ import type {
   SpawnSpec,
 } from "@opendots/contracts";
 import { CoreSim } from "@opendots/core/testing";
+import { CODEX_CAPABILITIES } from "@opendots/contracts";
 import { AgentSupervisor, SpawnRecorder } from "./supervisor.ts";
 import { MemoryOutputFeed, resolvePaths } from "../runtime/basics.ts";
 import { agentTmpDir } from "../runtime/tmp.ts";
+import { prepareHostEnvironment } from "./host-environment.ts";
 import type { ReadStore } from "../types.ts";
 
 class FakeSession implements AgentSession {
@@ -50,12 +52,13 @@ class FakeSession implements AgentSession {
   }
 }
 
-function setup() {
+function setup(host = false) {
   const sim = new CoreSim();
   const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
   const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
   sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
+  if (host) Object.assign(sim.state.get("agents", agentId)!, { executionKind: "host", workspaceId: null, hostEnvironment: { generation: 1, state: "ready", error: null }, preset: "read_only" });
   const submitted: Command[] = [];
   const submitWaiters: (() => void)[] = [];
   const sink = {
@@ -76,7 +79,7 @@ function setup() {
   const recorder = new SpawnRecorder(inner);
   const driver: AgentDriver = {
     kind: "codex",
-    capabilities: {} as AgentDriver["capabilities"],
+    capabilities: CODEX_CAPABILITIES,
     async probe() {
       return { version: null, loggedIn: null, models: [], windowsSandbox: null, message: null };
     },
@@ -88,6 +91,7 @@ function setup() {
   };
   const dataDir = mkdtempSync(join(tmpdir(), "od-sup-"));
   const touched: string[] = [];
+  const heads: string[] = [];
   const sup = new AgentSupervisor(
     {
       drivers: { driverFor: () => driver, reload() {} },
@@ -101,15 +105,50 @@ function setup() {
       processes: inner,
       denyRead: () => ["/secret"],
       agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
-      headCommit: async () => "head1",
+      headCommit: async (cwd) => { heads.push(cwd); return "head1"; },
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
     recorder,
   );
-  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir };
+  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads };
 }
 
 describe("AgentSupervisor", () => {
+  it("电脑任务使用独立持久目录，不查 Git，传精确工作根和独立 tmp，指令不承诺提交", async () => {
+    const t = setup(true);
+    try {
+      const paths = await prepareHostEnvironment(t.dataDir, t.agentId, 1);
+      const result = await t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
+      expect(t.heads).toEqual([]);
+      expect(result).toMatchObject({ headCommit: null, environmentGeneration: 1 });
+      expect(t.opened[0]).toMatchObject({ executionKind: "host", cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], tmpDir: paths.tmpDir });
+      expect(t.opened[0]!.developerInstructions).toContain("submit_report");
+      expect(t.opened[0]!.developerInstructions).not.toContain("替你做检查点提交");
+      expect(t.opened[0]!.developerInstructions).toContain(JSON.stringify(process.execPath));
+      expect(t.opened[0]!.developerInstructions).toContain("statfsSync");
+    } finally { await t.sup.handlers()["agent.close_idle"]({ body: { payload: { agentId: t.agentId, generation: 1 } } } as never, {} as never); rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
+
+  it("ready 环境实际丢失时拒绝启动，不重建、不调用驱动", async () => {
+    const t = setup(true);
+    try {
+      await expect(t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never)).rejects.toMatchObject({ failureKind: "environment_missing" });
+      expect(t.opened).toEqual([]);
+      expect(t.heads).toEqual([]);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
+
+  it("原生线程不能跨环境恢复，旧进程代数不能启动", async () => {
+    const t = setup(true);
+    try {
+      await prepareHostEnvironment(t.dataDir, t.agentId, 1);
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { nativeThreadId: "thr_old", nativeThreadEnvironmentGeneration: 2 });
+      await expect(t.sup.handlers()["agent.ensure_session"]({ body: { payload: { agentId: a.id, generation: a.generation } } } as never, {} as never)).rejects.toMatchObject({ failureKind: "no_session" });
+      await expect(t.sup.handlers()["agent.start"]({ body: { payload: { agentId: a.id, generation: a.generation + 1 } } } as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened).toEqual([]);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
   it("agent.start 开会话、发简报、事件转成去重编号的 ingest 命令", async () => {
     const { sim, agentId, sup, session, submitted, opened, touched, dataDir } = setup();
     const eff = sim.one("agent.start");

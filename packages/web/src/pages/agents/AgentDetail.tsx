@@ -50,6 +50,8 @@ import {
 import { handoverAgentProblem, handoverChoices, handoverWorkOrders } from "./handover.ts";
 import { AgentTimeline } from "./Timeline.tsx";
 import { useFollowEnd } from "./useFollowEnd.ts";
+import { HostEnvironment } from "./HostEnvironment.tsx";
+import { canReopenHostEnvironment } from "./hostEnvironment.ts";
 
 const MODES: SendMode[] = ["queue", "steer", "interrupt_then_send"];
 /** 发送方式按钮上的字（排队写全"排队发送"，和样稿一致）；说明在输入框下面。 */
@@ -72,7 +74,7 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
       <SumCell k="Dot">
         <DotChip dotId={a.dotId} empty="你直接管" />
       </SumCell>
-      <SumCell k="工作区">
+      <SumCell k={a.executionKind === "host" ? "执行目标" : "工作区"}>
         <WorkspaceName workspaceId={a.workspaceId} />
       </SumCell>
       <SumCell k={agentFacts.runtimeAndLevel}>
@@ -131,7 +133,7 @@ function AgentMeta({ a }: { a: Agent }) {
             {a.reasoningEffort ? ` · ${a.reasoningEffort}` : ""}
           </dd>
           <dt>改动范围</dt>
-          <dd>{a.changeScope?.length ? <code>{a.changeScope.join("  ")}</code> : "没声明"}</dd>
+          <dd>{a.executionKind === "host" ? "不适用（电脑任务）" : a.changeScope?.length ? <code>{a.changeScope.join("  ")}</code> : "没声明"}</dd>
           <dt>进程</dt>
           <dd>
             第 {a.generation} 代，{a.sessionLoaded ? "在运行" : "未加载"}
@@ -154,8 +156,8 @@ function AgentMeta({ a }: { a: Agent }) {
               </dd>
             </>
           )}
-          <dt>起点提交</dt>
-          <dd>{a.startCommit ? <code>{a.startCommit.slice(0, 12)}</code> : "—"}</dd>
+          {a.executionKind !== "host" && <><dt>起点提交</dt>
+          <dd>{a.startCommit ? <code>{a.startCommit.slice(0, 12)}</code> : "—"}</dd></>}
           <dt>最近动静</dt>
           <dd>
             <DayTime iso={a.lastActivityAt} />
@@ -255,7 +257,7 @@ function HandoverDialog({ a, open, onClose }: { a: Agent; open: boolean; onClose
       <label className="field">
         <span>给 Dot 的话（可选）</span>
         <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：接着把登录页的测试补完" />
-        <small>平台会附上它的标题、简报、状态、工作区和待处理的请求</small>
+        <small>平台会附上它的标题、简报、状态、执行目标和待处理的请求</small>
       </label>
       <p className="muted small">交出去之后，它的汇报和异常改投给这个 Dot；审批仍然只能你批。</p>
     </ConfirmDialog>
@@ -303,7 +305,9 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
 
   const requests = (pending.data?.items ?? []).filter((r) => r.agentId === agentId);
   const note = statusNote(a);
-  const blocked = agentAcceptsMessages(a.status) ? null : a.status === "archived" ? "已归档，重新打开后才能发消息" : "正在停止，不能发消息";
+  const blocked = a.executionKind === "host" && a.hostEnvironment && ["cleaned", "missing", "cleaning"].includes(a.hostEnvironment.state)
+    ? "工作环境不可用，请等清理完成或重新打开后再发消息"
+    : agentAcceptsMessages(a.status) ? null : a.status === "archived" ? "已归档，重新打开后才能发消息" : "正在停止，不能发消息";
   const archiveBlock = agentArchiveBlock(a);
   // 停止超时的也能归档：平台再结束一次进程，停下后自动归档（core 的 agent.archive 返回 status=stopping）。
   const archiveText =
@@ -311,7 +315,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       ? "停止已经超时：归档后平台再结束一次进程，停下后自动归档。"
       : a.dotId
         ? "归档后会告诉它的 Dot；之后可以重新打开。"
-        : "归档后不再占工作区；之后可以重新打开。";
+        : a.executionKind === "host" ? "归档后保留工作文件；之后可以重新打开。工作文件需单独清理。" : "归档后不再占工作区；之后可以重新打开。";
 
   const menu: MenuEntry[] = [
     agentInterruptible(a.status) && {
@@ -347,9 +351,9 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       }
       actions={
         <>
-          {a.status === "archived" && (
-            <Button disabled={busy} onClick={() => reopen.mutate()}>
-              重新打开
+          {(a.status === "archived" || canReopenHostEnvironment(a)) && (
+            <Button disabled={busy || a.hostEnvironment?.state === "cleaning"} onClick={() => reopen.mutate()}>
+              {canReopenHostEnvironment(a) ? "新环境重新打开" : "重新打开"}
             </Button>
           )}
           {agentStoppable(a.status) && (
@@ -387,6 +391,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
         {(interrupt.error || reopen.error) && <ErrorBox error={interrupt.error ?? reopen.error} />}
         <Summary a={a} onOpenWorkOrder={(id) => d.open({ kind: "wo", id })} />
         <AgentMeta a={a} />
+        {a.executionKind === "host" && <HostEnvironment a={a} />}
         {requests.length > 0 && (
           <div className="ag-requests">
             {requests.map((r) => (
@@ -396,7 +401,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
             ))}
           </div>
         )}
-        <AgentTimeline agentId={agentId} brief={a.brief} createdAt={a.createdAt} pendingRequestIds={requests.map((r) => r.id)} />
+        <AgentTimeline agentId={agentId} brief={a.brief} createdAt={a.createdAt} pendingRequestIds={requests.map((r) => r.id)} executionKind={a.executionKind} />
         <Outbox title="待发列表：还没发出去的消息" messages={a.outbox} />
         {a.stopping && <Outbox title="停止时没发出去的消息" messages={a.stopping.droppedMessages} />}
       </div>

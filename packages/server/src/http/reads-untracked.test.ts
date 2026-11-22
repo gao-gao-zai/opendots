@@ -24,7 +24,7 @@ async function setup(): Promise<Harness> {
   const ev = (type: string, payload: unknown) => h.store.append({ type, payload } as EventBody);
   ev("dot.created", ent<Dot>({ id: "dot_s", name: "前端", role: "specialist", status: "idle", currentSessionId: "dss_s", createdAt: at(0) }));
   ev("dot_session.started", ent<DotSession>({ id: "dss_s", dotId: "dot_s", status: "active", toolsetVersion: 2 }));
-  for (const a of AGENTS) ev("agent.updated", ent<Agent>({ title: String(a.id), ...a }));
+  for (const a of AGENTS) ev("agent.updated", ent<Agent>({ workspaceId: "ws_test", title: String(a.id), ...a }));
   return h;
 }
 

@@ -62,7 +62,7 @@ test("场景 1：交代一件事，Dot 派 Agent，检查通过后交回结果",
   expect(wo.title).toBe("加说明");
   const agent = sc.one("agents");
   expect(agent.workOrderId).toBe(wo.id);
-  const ws = sc.get("workspaces", agent.workspaceId);
+  const ws = sc.get("workspaces", agent.workspaceId!);
   expect(ws.kind).toBe("worktree");
   expect(ws.status).toBe("ready");
 

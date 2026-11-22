@@ -27,6 +27,7 @@ import { FAKE_CHILD_SRC } from "./fake-child.ts";
 import { processTestHome } from "./test-home.ts";
 
 export const FAKE_CAPABILITIES: AgentCapabilities = {
+  execution: { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true },
   turns: { steering: "immediate", steeringMergesMessages: true, interruptStopsCommands: false, steerDuringCompaction: false },
   sessions: { resumable: true, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
   context: { canCompact: true, compactAcceptsInstructions: false },

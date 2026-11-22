@@ -69,6 +69,7 @@ type H = Pick<
   | "agent.create"
   | "agent.handover"
   | "agent.archive"
+  | "agent.environment.clean"
 >;
 
 /** 新 Agent 的初始快照：排队等启动。agent.spawn 和 agent.create（B 块）共用。里程碑 2 的字段取 contracts 的默认值。 */
@@ -96,6 +97,9 @@ export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
   // 账号按 Agent 所在的条目算（m4-spec 2.4）；没给条目的是 Codex（老写法）。
   const runtimeId = f.runtimeId ?? CODEX_RUNTIME_ID;
   const base = {
+    executionKind: "workspace",
+    hostEnvironment: null,
+    nativeThreadEnvironmentGeneration: null,
     accountId: accountIdFor(runtimeId),
     driver: "codex",
     // 里程碑 5（m5-spec 5.10 第 1 点）：新 Agent 的会话都是新开的，用新的汇报服务名。createdViaTokenId 由 D 块按调用方填。
@@ -206,7 +210,7 @@ function lastDeliveredReport(d: Draft, a: Agent): AgentTurn | null {
  * （第 12 节第 32 题）：待处理的请求只列编号和种类，原文另投一条 source=agent。整段转义，和 userActedOnAgent 一样（D-135）。
  * 标题和项目名可能是 Dot 写的（总 Dot 下的单、专业 Dot 派的 Agent）：带换行就能在这条条目里另起一段"用户的说明"（inj-1）。
  */
-function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrder | null, note: string | null, pending: readonly Request[]): string {
+function handoverText(a: Agent, ws: Workspace | null, projectName: string, wo: WorkOrder | null, note: string | null, pending: readonly Request[]): string {
   const lines = [`用户把 Agent「${oneLine(a.title, 200)}」（${a.id}）交给你接管。`];
   if (note && note.trim()) lines.push("", "用户的说明：", note.trim());
   lines.push(
@@ -214,8 +218,7 @@ function handoverText(a: Agent, ws: Workspace, projectName: string, wo: WorkOrde
     "现状（平台生成）：",
     `- 状态：${a.status}，已跑 ${a.turnCount} 轮`,
     `- 预设：${PRESET_LABEL[a.preset]}${a.effectiveNetwork ? "，联网" : ""}`,
-    `- 项目：${oneLine(projectName, 200)}（${ws.projectId}）`,
-    `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`,
+    ...(ws ? [`- 项目：${oneLine(projectName, 200)}（${ws.projectId}）`, `- 工作区：${ws.path}（${ws.id}）${ws.branch ? `，分支 ${ws.branch}` : ""}`] : [`- 执行目标：电脑任务，工作环境第 ${a.hostEnvironment?.generation ?? 1} 代`]),
     `- 任务单：${wo ? `「${oneLine(wo.title, 200)}」（${wo.id}）` : "没挂"}`,
     `- 待处理的请求：${pending.length ? `${pending.map((r) => `${r.id}（${r.kind}）`).join("、")}，原文见紧接着的一条` : "没有"}`,
     "- 简报：",
@@ -330,11 +333,11 @@ function runtimeFields(plan: SpawnPlan, agentId: string): Partial<Agent> {
  * 派活结果里多出的字段：别的条目写名字，降了档写实际的档位和说明；工作区因为没有沙箱没跑初始化命令的，
  * 写 workspaceNote（m4-spec 第 10 节）。Codex、没降档、初始化照常的和以前一样。
  */
-function planResult(d: Draft, plan: SpawnPlan, workspaceId: string): { agent?: string; level?: AgentPreset; note?: string; workspaceNote?: string } {
+function planResult(d: Draft, plan: SpawnPlan, workspaceId: string | null): { agent?: string; level?: AgentPreset; note?: string; workspaceNote?: string } {
   return {
     ...(plan.rt.id !== CODEX_RUNTIME_ID ? { agent: plan.rt.name } : {}),
     ...(plan.note ? { level: plan.level, note: plan.note } : {}),
-    ...(initSkippedNoSandbox(d, workspaceId) ? { workspaceNote: INIT_SKIPPED_TEXT } : {}),
+    ...(workspaceId && initSkippedNoSandbox(d, workspaceId) ? { workspaceNote: INIT_SKIPPED_TEXT } : {}),
   };
 }
 
@@ -349,6 +352,10 @@ export function staleSpawnReason(d: Draft, a: Agent): string | null {
   if (why) return why;
   if (!supportedLevels(rt).includes(a.preset)) return `「${rt.name}」现在不支持"${PRESET_LABEL[a.preset]}"`;
   const dot = a.dotId ? d.get("dots", a.dotId) : null;
+  if (a.executionKind === "host") {
+    if (!hostLevelSupported(rt.status.capabilities ?? fallbackCapabilities(rt.kind), a.preset)) return `「${rt.name}」尚不支持这个档位的电脑任务`;
+    if (dot && !dot.allowHostAgents) return `「${oneLine(dot.name, 60)}」已经关闭电脑任务权限`;
+  }
   const requested = a.levelRequested ?? a.preset;
   if (dot && PRESET_RANK[requested] > PRESET_RANK[dot.permissionCeiling]) {
     return `"${PRESET_LABEL[requested]}"超过了「${oneLine(dot.name, 60)}」现在的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"`;
@@ -385,6 +392,36 @@ function spawnApprovalData(plan: SpawnPlan, network: boolean): Record<string, un
   };
 }
 
+
+export type NormalizedAgentTarget = { kind: "workspace"; workspaceId: string } | { kind: "host" };
+
+/** Every entry point uses an explicit target. Absence never means host. */
+export function normalizeAgentTarget(p: { target?: NormalizedAgentTarget; workspaceId?: string }): NormalizedAgentTarget {
+  if (p.target !== undefined && p.workspaceId !== undefined) reject("bad_request", "target 和 workspaceId 只能给一个");
+  if (p.target) return p.target;
+  if (typeof p.workspaceId === "string" && p.workspaceId.trim()) return { kind: "workspace", workspaceId: p.workspaceId };
+  reject("bad_request", "必须明确选择项目任务或电脑任务");
+}
+
+function requireHostParameters(p: { changeScope: string[] | null; allowSharedWrite: boolean }): void {
+  if (p.changeScope?.length || p.allowSharedWrite) reject("bad_request", "电脑任务不能设置项目改动范围或共享工作区写入");
+}
+
+function requireHostDot(d: Draft, dot: Dot): void {
+  if (!dot.allowHostAgents) reject("forbidden", "这个 Dot 尚未获准派电脑任务，请用户在设置中开启");
+  const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : null;
+  if (session && session.toolsetVersion < 6) reject("invalid_state", "电脑任务需要第 6 版工具集，请用户给 Dot 新开会话");
+}
+
+export function hostLevelSupported(caps: AgentCapabilities, level: AgentPreset): boolean {
+  const x = caps.execution;
+  return level === "full_access" ? x?.hostFullAccess === true : level === "workspace_write" ? x?.hostWorkspaceWrite === true : x?.hostReadOnly === true;
+}
+
+function requireHostPlan(plan: SpawnPlan): void {
+  if (!hostLevelSupported(plan.capabilities, plan.level)) reject("invalid_state", `「${plan.rt.name}」尚不支持这个档位的电脑任务`);
+}
+
 // ---------- 归档（m2-spec 6.4） ----------
 
 /** 归档前要先当场停下的状态：没有占名额，停下就能归档（D-173 的"queued、没有会话的 limited"）。 */
@@ -397,17 +434,24 @@ export const agentHandlers: H = {
     callerDot(d, cmd);
     requireRole(d, dot, "specialist");
     const title = checkTitle(p.title, "Agent");
+    const target = normalizeAgentTarget(p);
+    const ws = target.kind === "workspace" ? must(d, "workspaces", target.workspaceId, "工作区") : null;
+    if (ws) {
+      if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", "这个工作区不属于你绑定的项目");
+      requireAgentWorkspace(ws);
+    } else {
+      requireHostDot(d, dot);
+      requireHostParameters(p);
+    }
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
       if (same) {
+        if (same.executionKind !== (ws ? "workspace" : "host") || same.workspaceId !== (ws?.id ?? null)) reject("conflict", "这个去重键已用于另一个执行目标，请使用新的去重键");
         d.put("agents", same);
         d.result = { agentId: same.id, status: same.status, deduplicated: true };
         return;
       }
     }
-    const ws = must(d, "workspaces", p.workspaceId, "工作区");
-    if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", "这个工作区不属于你绑定的项目");
-    requireAgentWorkspace(ws);
     // 权限上限按统一的从严到宽顺序比较请求的档位（m4-spec 3.6，第 15 节第 5 条）。
     if (PRESET_RANK[p.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `权限超过上限：你的上限是"${PRESET_LABEL[dot.permissionCeiling]}"`);
@@ -421,6 +465,7 @@ export const agentHandlers: H = {
     }
     const rt = chooseRuntime(d, p, fromLegacySession(d, cmd));
     const plan = planSpawn(rt, p.preset, p.network, p.model);
+    if (!ws) requireHostPlan(plan);
     ensureAccount(d, { runtimeId: rt.id, driver: rt.kind });
     const id = d.newId("agent");
     let approvalId: string | null = null;
@@ -437,7 +482,7 @@ export const agentHandlers: H = {
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title, ...spawnApprovalData(plan, p.network) },
+        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, ...spawnApprovalData(plan, p.network) },
       }).id;
     }
     d.put(
@@ -446,7 +491,9 @@ export const agentHandlers: H = {
         id,
         dotId: dot.id,
         workOrderId: p.workOrderId,
-        workspaceId: ws.id,
+        workspaceId: ws?.id ?? null,
+        executionKind: ws ? "workspace" : "host",
+        hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,
         brief: p.brief,
         model: p.model,
@@ -478,7 +525,7 @@ export const agentHandlers: H = {
       checkDotActsOnAgent(d, cmd, a);
     }
     if (a.status === "stopping" || a.status === "archived") reject("invalid_state", `Agent 处于 ${a.status}，不能发消息`);
-    const ws = d.get("workspaces", a.workspaceId);
+    const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
     if (a.status === "failed" && ws?.status === "init_failed") {
       reject("invalid_state", "工作区初始化失败：请先修好初始化命令，或者换一个工作区派新的 Agent");
     }
@@ -537,10 +584,39 @@ export const agentHandlers: H = {
     d.result = { agentId: a.id, status: d.get("agents", a.id)!.status };
   },
 
+  "agent.environment.clean"(d, cmd) {
+    const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
+    if (a.executionKind !== "host" || !a.hostEnvironment) reject("bad_request", "项目任务没有电脑工作文件可清理");
+    if (!["idle", "completed", "interrupted", "failed", "stopped", "archived"].includes(a.status)) reject("invalid_state", "请先停止 Agent，再清理工作文件");
+    if (a.sessionLoaded || d.find("processes", { agentId: a.id, status: "running" }).length > 0) reject("conflict", "Agent 还有存活进程，请先停止它再清理");
+    const pending = d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] });
+    if (a.hostEnvironment.state === "cleaning") {
+      if (pending.length === 0) d.effect({ type: "agent.environment.clean", payload: { agentId: a.id, environmentGeneration: a.hostEnvironment.generation } });
+      d.put("agents", a); d.result = { agentId: a.id, state: "cleaning" }; return;
+    }
+    if (pending.length > 0) reject("conflict", "Agent 还有未完成的动作，请稍后再清理");
+    if (a.hostEnvironment.state === "cleaned") { d.put("agents", a); d.result = { agentId: a.id, state: "cleaned" }; return; }
+    setAgent(d, a.id, { hostEnvironment: { ...a.hostEnvironment, state: "cleaning", error: null }, nativeThreadId: null, nativeThreadEnvironmentGeneration: null });
+    d.effect({ type: "agent.environment.clean", payload: { agentId: a.id, environmentGeneration: a.hostEnvironment.generation } });
+    d.result = { agentId: a.id, state: "cleaning" };
+  },
+
   "agent.reopen"(d, cmd) {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
-    if (a.status !== "archived") reject("invalid_state", "只有已归档的 Agent 可以重新打开");
+    if (a.hostEnvironment?.state === "cleaning") reject("conflict", "工作文件还在清理，请完成后再重新打开");
+    if (a.status !== "archived" && !(a.executionKind === "host" && ["cleaned", "missing"].includes(a.hostEnvironment?.state ?? "") && ["idle", "completed", "interrupted", "failed", "stopped", "queued"].includes(a.status))) reject("invalid_state", "只有已归档或工作环境已清理/丢失的 Agent 可以重新打开");
+    if (d.find("processes", { agentId: a.id, status: "running" }).length > 0) reject("conflict", "Agent 还有存活进程，不能重新打开");
+    const why = a.executionKind === "host" ? staleSpawnReason(d, a) : null;
+    if (why) reject("invalid_state", why);
     const patch: Partial<Agent> = { status: "idle", archivePending: false, sessionLoaded: false };
+    if (a.executionKind === "host" && a.hostEnvironment && ["cleaned", "missing"].includes(a.hostEnvironment.state)) {
+      if (d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] }).some((e) => e.body.type === "agent.environment.clean" || e.body.type === "agent.environment.prepare")) reject("conflict", "工作环境还有未完成的动作");
+      patch.hostEnvironment = { generation: a.hostEnvironment.generation + 1, state: "preparing", error: null };
+      patch.nativeThreadId = null;
+      patch.nativeThreadEnvironmentGeneration = null;
+      patch.nativeThreadPending = false;
+      d.effect({ type: "agent.environment.prepare", payload: { agentId: a.id, environmentGeneration: a.hostEnvironment.generation + 1 } });
+    }
     // 归档时删掉了 Agent 自己的状态目录（第 15 节第 16 条）：ACP 的会话文件、API 密钥模式下 Claude 的配置目录都没了。
     // 清掉 nativeThreadId，下一轮开新会话、附接续说明（m4-spec 4.2、5.3、6.2、13.1）。
     if (a.driver === "acp") patch.nativeThreadId = null;
@@ -553,7 +629,7 @@ export const agentHandlers: H = {
       patch.stateDir = subscription ? null : stateDirName(a.id);
     }
     setAgent(d, a.id, patch);
-    d.result = { agentId: a.id, status: "idle" };
+    d.result = () => ({ agentId: a.id, status: d.get("agents", a.id)!.status });
   },
 
   "agent.report.submit"(d, cmd) {
@@ -576,11 +652,15 @@ export const agentHandlers: H = {
    */
   "agent.create"(d, cmd) {
     const p = cmd.body.payload;
-    const ws = must(d, "workspaces", p.workspaceId, "工作区");
-    must(d, "projects", ws.projectId, "项目");
-    requireAgentWorkspace(ws);
+    const target = normalizeAgentTarget(p);
+    const ws = target.kind === "workspace" ? must(d, "workspaces", target.workspaceId, "工作区") : null;
+    if (ws) {
+      must(d, "projects", ws.projectId, "项目");
+      requireAgentWorkspace(ws);
+    } else requireHostParameters(p);
     // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
     const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
+    if (!ws) requireHostPlan(plan);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");
     // 外部程序新建的（m5-spec 5.6、5.7）：照 Dot 派活的批准规则（m4-spec 3.5），要批的先建派活批准请求、Agent 排队等你在网页上批；
@@ -600,7 +680,7 @@ export const agentHandlers: H = {
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, workspaceId: ws.id, workspacePath: ws.path, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
+        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
       }).id;
     }
     d.put(
@@ -609,7 +689,9 @@ export const agentHandlers: H = {
         id,
         dotId: null,
         workOrderId: null,
-        workspaceId: ws.id,
+        workspaceId: ws?.id ?? null,
+        executionKind: ws ? "workspace" : "host",
+        hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,
         brief: p.brief,
         model: p.model,
@@ -652,9 +734,10 @@ export const agentHandlers: H = {
     if (a.status === "archived") reject("invalid_state", "Agent 已归档：先重新打开再交接");
     const dot = must(d, "dots", p.dotId, "Dot");
     if (roleOf(dot) !== "specialist") reject("forbidden", "只能交给专业 Dot：总 Dot 不能有 Agent（D-104）");
-    const ws = must(d, "workspaces", a.workspaceId, "工作区");
-    const prj = must(d, "projects", ws.projectId, "项目");
-    if (!dot.projectIds.includes(prj.id)) reject("forbidden", `「${dot.name}」没有绑定项目「${prj.name}」：先在这个 Dot 的设置里绑定它，再交接`);
+    const ws = a.executionKind === "workspace" && a.workspaceId ? must(d, "workspaces", a.workspaceId, "工作区") : null;
+    const prj = ws ? must(d, "projects", ws.projectId, "项目") : null;
+    if (prj && !dot.projectIds.includes(prj.id)) reject("forbidden", `「${dot.name}」没有绑定项目「${prj.name}」：先在这个 Dot 的设置里绑定它，再交接`);
+    if (!ws) requireHostDot(d, dot);
     if (PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `Agent 的预设"${PRESET_LABEL[a.preset]}"超过了「${dot.name}」的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"：权限只能逐层收紧（D-45）`);
     }
@@ -676,7 +759,7 @@ export const agentHandlers: H = {
       dotId: dot.id,
       kind: "agent_handover",
       source: "user",
-      text: handoverText(next, ws, prj.name, wo, p.note, pending),
+      text: handoverText(next, ws, prj?.name ?? "", wo, p.note, pending),
       attrs: agentAttrs(next),
       agentId: a.id,
     });

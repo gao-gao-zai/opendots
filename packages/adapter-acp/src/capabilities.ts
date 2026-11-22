@@ -11,6 +11,7 @@ export const ACP_SUPPORTED_PROTOCOL_VERSION = 1;
 /** 还没检测过（不知道 initialize 回了什么）时的能力：按最保守的算。 */
 export function unknownAcpCapabilities(): AgentCapabilities {
   return {
+    execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
     turns: { steering: "none", steeringMergesMessages: false, interruptStopsCommands: false, steerDuringCompaction: false },
     sessions: { resumable: false, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
     context: { canCompact: false, compactAcceptsInstructions: false },

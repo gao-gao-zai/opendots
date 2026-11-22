@@ -18,7 +18,7 @@ import { DrawerSection } from "../../components/Drawer.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links, navigate } from "../../lib/router.ts";
-import { isOldToolset, lacksMemoryTools } from "../../lib/status.ts";
+import { isOldToolset, lacksHostTools, lacksMemoryTools } from "../../lib/status.ts";
 import { useDotCosts } from "../../api/costs.ts";
 import {
   NEW_SESSION_CONFIRM,
@@ -292,13 +292,20 @@ export function DotBanners({ dot, current }: { dot: Dot; current: DotSession | n
   const oldToolset = !!current && current.status === "active" && isOldToolset(current.toolsetVersion);
   // 会话还没有记忆工具（m3-spec 5.1）：不挡事，只提示一行。
   const noMemoryTools = !oldToolset && !!current && current.status === "active" && lacksMemoryTools(current.toolsetVersion);
-  if (!contextFull && !failLimit && !oldToolset && !noMemoryTools) return null;
+  const noHostTools = dot.role === "specialist" && dot.allowHostAgents && !!current && current.status === "active" && lacksHostTools(current.toolsetVersion);
+  if (!contextFull && !failLimit && !oldToolset && !noMemoryTools && !noHostTools) return null;
   const busy = c.busy || dot.rotating || dot.compacting;
   // context_full 的文字（m3-spec 7.9）：通知里有按估算写好的那句就照用，没有时按最近一次失败的压缩写
   const fullNotice = contextFull ? latestContextFullNotice(unread.data?.items ?? [], dot.id) : null;
   const lastFailed = lastFailedCompaction(list);
   return (
     <>
+      {noHostTools && (
+        <div className="notice info cv-bar">
+          <span className="grow">已允许电脑任务。这个会话使用旧版工具，新开会话接替后才能派发电脑任务。</span>
+          <Button size="sm" variant="primary" disabled={busy} onClick={c.askNewSession}>新开会话</Button>
+        </div>
+      )}
       {noMemoryTools && (
         <div className="notice info cv-bar">
           <span className="grow">这个会话还没有记忆工具，下次压缩时自动升级。</span>

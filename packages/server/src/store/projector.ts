@@ -25,7 +25,8 @@ export const PROJECTION_NAME = "read_model";
  * 8：里程碑 5（m5-spec 13.4）。009～012 的新表（scheduled_tasks、api_tokens、platform_state）和 agent_turns 的新列靠重建写上；
  * 老事件没有的新字段由 core/memory.ts 的 upcastEntity 补默认值（M5_FIELDS）。
  */
-export const PROJECTION_SCHEMA_VERSION = 8;
+// 9：无项目 Agent 的 execution_kind 索引；历史实体由 upcastEntity 补 workspace 目标。
+export const PROJECTION_SCHEMA_VERSION = 9;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

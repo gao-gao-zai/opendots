@@ -3,6 +3,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
+import { AgentTarget, validateAgentTarget } from "./agent-target.ts";
 import {
   AgentSpend,
   BoardSnapshot,
@@ -165,6 +166,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       model: ModelRef.nullable(),
       projectIds: z.array(S).default([]),
       permissionCeiling: E.AgentPreset.default("workspace_write"),
+      allowHostAgents: z.boolean().default(false),
       orchestrationGuide: S.nullable().default(null),
       /** 身份（m2-spec 2.4），建好后不能改。 */
       role: E.DotRole.default("specialist"),
@@ -187,6 +189,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       model: ModelRef.nullable().optional(),
       projectIds: z.array(S).optional(),
       permissionCeiling: E.AgentPreset.optional(),
+      allowHostAgents: z.boolean().optional(),
       orchestrationGuide: S.nullable().optional(),
       patrolIntervalMin: z.number().nullable().optional(),
       /** 身份不能改（m2-spec 2.4）：带了就拒绝。留在结构里是为了给出明确的拒绝理由。 */
@@ -431,7 +434,8 @@ export const CommandBody = z.discriminatedUnion("type", [
     z.object({
       dotId: S,
       workOrderId: S.nullable().default(null),
-      workspaceId: S,
+      workspaceId: S.min(1).optional(),
+      target: AgentTarget.optional(),
       title: S,
       brief: S,
       preset: E.AgentPreset,
@@ -445,7 +449,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       runtimeId: S.optional(),
       /** 按名字选条目（工具集第 4 版 agent_spawn 的 agent 参数，m4-spec 8.1）。和 runtimeId 只给一个。 */
       runtimeName: S.optional(),
-    }),
+    }).superRefine(validateAgentTarget),
   ),
   cmd(
     "agent.message.send",
@@ -457,7 +461,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "agent.create",
     z.object({
-      workspaceId: S,
+      workspaceId: S.min(1).optional(),
+      target: AgentTarget.optional(),
       title: S,
       brief: S,
       preset: E.AgentPreset,
@@ -468,13 +473,14 @@ export const CommandBody = z.discriminatedUnion("type", [
       allowSharedWrite: z.boolean().default(false),
       /** 外部智能体条目（m4-spec 11.2 的派 Agent 表单）。不给用设置里的默认条目。 */
       runtimeId: S.optional(),
-    }),
+    }).superRefine(validateAgentTarget),
   ),
   cmd(
     "agent.handover",
     z.object({ agentId: S, dotId: S, workOrderId: S.nullable().default(null), note: S.nullable().default(null) }),
   ),
   cmd("agent.archive", z.object({ agentId: S })),
+  cmd("agent.environment.clean", z.object({ agentId: S })),
   cmd(
     "agent.event.ingest",
     z.object({ agentId: S, generation: z.number().int(), seq: z.number().int(), at: S, event: AgentEvent }),
