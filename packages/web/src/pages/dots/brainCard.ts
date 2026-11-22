@@ -17,7 +17,7 @@ export const GUARANTEE_TEXT: Record<BrainGuarantee, string> = {
 const BRAIN_NAME: Record<DotBrainView["brain"]["kind"], string> = { codex: "Codex", claude: "Claude" };
 
 /**
- * 进程那一行："在跑 · 这一轮在进行"、"正在启动"、"没在跑"、"出错后重试中：……"、"接口出错，Claude 正在自己重试"。
+ * 进程那一行：区分“大脑正在处理”和“大脑待命”，避免与 Dot 名下任务的状态混淆。
  * tone 给状态点的颜色（wait 是琥珀色的提醒）。
  */
 export function brainProcessLine(
@@ -30,7 +30,7 @@ export function brainProcessLine(
     const who = v.brain ? BRAIN_NAME[v.brain.kind] : "大脑";
     return { text: `接口出错，${who} 正在自己重试（第 ${v.retrying.attempt} 次，最长约 3 分钟）`, tone: "wait" };
   }
-  if (v.process === "running") return { text: v.turnActive ? "进程在跑，这一轮在进行" : "进程在跑，空闲", tone: "run" };
+  if (v.process === "running") return { text: v.turnActive ? "大脑正在处理（进程已启动）" : "大脑待命（进程已启动）", tone: "run" };
   if (v.process === "starting") return { text: "进程正在启动", tone: "wait" };
   return { text: "进程没在跑（空闲时会停掉，有事再起来接着原来的会话）", tone: "idle" };
 }

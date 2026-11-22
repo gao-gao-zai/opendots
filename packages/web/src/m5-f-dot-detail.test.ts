@@ -57,7 +57,7 @@ const codexDot = dot({ model: null, brain: { kind: "codex", runtimeId: "rt:codex
 
 describe("大脑卡片（m5-spec 2.16、11.2）", () => {
   it("进程在不在、重试中：退避重起时写'出错后重试中'和原因", () => {
-    expect(brainProcessLine({ process: "running", turnActive: true, lastError: null })).toEqual({ text: "进程在跑，这一轮在进行", tone: "run" });
+    expect(brainProcessLine({ process: "running", turnActive: true, lastError: null })).toEqual({ text: "大脑正在处理（进程已启动）", tone: "run" });
     expect(brainProcessLine({ process: "stopped", turnActive: false, lastError: null }).tone).toBe("idle");
     expect(brainProcessLine({ process: "starting", turnActive: false, lastError: "app-server 退出了（code 1）" })).toEqual({
       text: "出错后重试中：app-server 退出了（code 1）",
@@ -100,7 +100,7 @@ describe("大脑卡片（m5-spec 2.16、11.2）", () => {
   it("卡片：进程、版本、条目、自检、核对、花费来源、读数带'准确'、上限；'不执行命令'那条一直显示并标尽力而为，其余折起来", () => {
     const out = ssr((qc) => qc.setQueryData(qk.dotBrain("dot_1"), brainView()))(createElement(BrainCard, { dot: codexDot }));
     expect(out).toContain("大脑：Codex");
-    expect(out).toContain("进程在跑，空闲");
+    expect(out).toContain("大脑待命（进程已启动）");
     expect(out).toContain("Codex 0.169.0");
     expect(out).toContain("自检通过");
     expect(out).toContain("按你的配置在本机模拟核对过");
