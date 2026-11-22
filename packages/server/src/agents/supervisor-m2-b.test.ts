@@ -31,7 +31,7 @@ function fakeSession(): AgentSession {
 function setup() {
   const sim = new CoreSim();
   const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
-  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", workflowPolicy: "off", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
   sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
   const opened: OpenSessionInput[] = [];
   const inner: ProcessManager = {

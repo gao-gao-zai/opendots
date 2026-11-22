@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 所有命令的处理函数（5.3）。缺了哪一种，类型检查就过不了。
 import type { HandlerMap } from "../decide.ts";
+import { workflowHandlers } from "./workflow.ts";
+import { skillsModelHandlers } from "./skills-models.ts";
 import { agentHandlers } from "./agent.ts";
 import { apiTokenHandlers } from "./api-token.ts";
 import { autostartHandlers } from "./autostart.ts";
@@ -28,6 +30,8 @@ import { workOrderHandlers } from "./workorder.ts";
 import { workspaceHandlers } from "./workspace.ts";
 
 export const HANDLERS: HandlerMap = {
+  ...skillsModelHandlers,
+  ...workflowHandlers,
   ...projectHandlers,
   ...dotHandlers,
   ...workOrderHandlers,

@@ -73,6 +73,16 @@ function costOps(): CacheOp[] {
 export function planCacheOps(event: StoredEvent): CacheOp[] {
   const body = event.body;
   switch (body.type) {
+    case "skill_package.updated":
+      return entityOps("skillPackages", qk.skillPackage(body.payload.id), body.payload);
+    case "model_profile.updated":
+      return entityOps("modelProfiles", qk.modelProfile(body.payload.id), body.payload);
+    case "model_profile.deleted":
+      return [{ op: "listRemove", name: "modelProfiles", idField: "id", id: body.payload.id }, { op: "invalidate", key: qk.modelProfile(body.payload.id) }];
+    case "workflow.updated":
+      return [...entityOps("workflows", qk.workflow(body.payload.id), body.payload), { op: "invalidate", key: qk.workOrder(body.payload.workOrderId) }];
+    case "workflow_artifact.recorded":
+      return entityOps("workflowArtifacts", qk.workflowArtifact(body.payload.id), body.payload);
     case "project.created":
     case "project.updated":
       return entityOps("projects", qk.project(body.payload.id), body.payload);

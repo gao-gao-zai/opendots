@@ -121,6 +121,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
     case "dot.create": {
       const p = b.payload;
       if (p.proposalRequestId !== null) reject("forbidden", "审批只能你在网页上处理：照总 Dot 的建议新建 Dot 要在网页上点");
+      if (p.workflowPolicy === "ask_before_design_build" || p.skillIds?.length) reject("forbidden", `${FIELD_WEB_ONLY}：Skill 与执行策略`);
       if (p.allowHostAgents) reject("forbidden", `${FIELD_WEB_ONLY}：允许 Dot 派电脑任务`);
       checkClientDotModel(d, p.model, null);
       checkClientBrainAck(p.brain, null);
@@ -130,6 +131,7 @@ function checkClientFields(d: Draft, token: ApiToken, cmd: Command): void {
     case "dot.update": {
       const p = b.payload;
       const dot = must(d, "dots", p.dotId, "Dot");
+      if (p.workflowPolicy !== undefined || p.skillIds !== undefined) reject("forbidden", `${FIELD_WEB_ONLY}：Skill 与执行策略`);
       if (p.allowHostAgents === true && !dot.allowHostAgents) reject("forbidden", `${FIELD_WEB_ONLY}：允许 Dot 派电脑任务`);
       checkClientDotModel(d, p.model, dot.model);
       checkClientBrainAck(p.brain, dot.brain);

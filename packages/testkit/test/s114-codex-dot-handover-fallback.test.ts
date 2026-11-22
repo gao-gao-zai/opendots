@@ -15,6 +15,7 @@ import { HANDOVER_SEED_INTRO } from "../../server/src/dot/external/content.ts";
 import { NO_SUMMARY_TEXT } from "../../server/src/dot/external/runtime.ts";
 import type { FakeCodexAppServer, Scenario } from "../src/index.ts";
 import { codexDotScenario, messagesOf, restartCodexDot, sessionOf, tell, tellNow, settleAll, textOf, untilAll, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 
 let m: CodexDotScenario | null = null;
 afterEach(async () => {
@@ -24,7 +25,7 @@ afterEach(async () => {
 });
 
 const TOPICS = ["第 1 件事：周报按项目分节", "第 2 件事：周三前交", "第 3 件事：附上燃尽图", "第 4 件事：抄送产品组", "第 5 件事：周会挪到周四"];
-const SEED_KINDS = ["platform_notice", "user_profile", "memory_index", "status_board"];
+const SEED_KINDS = ["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board"];
 
 /** 轮次脚本：普通的一轮报 reading()（真实读数）；存记忆那一轮回一句；thread/compact/start 起的那一轮失败；一次性摘要那一轮失败。 */
 function failingEverything(fake: FakeCodexAppServer, reading: () => number): void {
@@ -64,7 +65,8 @@ function expectPlatformSeed(c: CodexDotScenario, sessionId: string, nonce: strin
   expect(rows).toHaveLength(1);
   const text = textOf(rows[0]!);
   const items = parseEnvelope(text, nonce).items;
-  expect(items.map((i) => i.kind)).toEqual(["compaction", "compaction", ...topics.map(() => "earlier_user_message"), "user_profile", "memory_index", "status_board"]);
+  expect(items.map((i) => i.kind)).toEqual(["compaction", "compaction", ...topics.map(() => "earlier_user_message"), "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expectSkillContext(items, c.sc.get("dotSessions", sessionId));
   expect(items[0]).toMatchObject({ source: "platform", body: HANDOVER_SEED_INTRO });
   expect(items[1]).toMatchObject({ source: "platform", body: NO_SUMMARY_TEXT });
   expect(items.some((i) => i.kind === "compaction_summary")).toBe(false);
@@ -253,6 +255,7 @@ test("114c 摘要失败、接替也失败到上限 → context_full（通知你�
   // 新开的会话：开头内容现生成（没有摘要、没有用户原话），后面是这条消息。
   const items = parseEnvelope(thread1.turns[0]!.input, s1.nonce).items;
   expect(items.map((i) => i.kind)).toEqual([...SEED_KINDS, "user_message"]);
+  expectSkillContext(items, s1);
   expect(items.at(-1)).toMatchObject({ source: "user", attrs: { delivery: d6 }, body: "这周的周报开始写吧" });
   // 旧会话最后那份凭据也吊销了；新线程是新凭据。
   expect(thread1.mcp!.token).not.toBe(lastMcp.token);
@@ -332,7 +335,8 @@ test("114d 恢复失败（线程的 rollout 丢了）→ 短命的 app-server �
   expect(thread1.id).not.toBe(thread0.id);
   expect(s1.nativeThreadId).toBe(thread1.id);
   const seed = parseEnvelope(textOf(messagesOf(m, s1.id)[0]!), s0.nonce).items;
-  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", "earlier_user_message", "earlier_user_message", "user_profile", "memory_index", "status_board"]);
+  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", "earlier_user_message", "earlier_user_message", "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expectSkillContext(seed, s1);
   expect(seed[0]).toMatchObject({ source: "platform", body: HANDOVER_SEED_INTRO });
   expect(seed[1]).toMatchObject({ source: "dot", attrs: { compaction: comp.id }, body: SUMMARY });
   expect(seed.filter((i) => i.kind === "earlier_user_message").map((i) => i.body)).toEqual(TOPICS.slice(0, 2));

@@ -96,6 +96,10 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   // 里程碑 5（m5-spec 13.2）
   "api_token.updated": "apiTokens",
   "schedule.updated": "scheduledTasks",
+  "skill_package.updated": "skillPackages",
+  "model_profile.updated": "modelProfiles",
+  "workflow.updated": "workflows",
+  "workflow_artifact.recorded": "workflowArtifacts",
 };
 
 export function projectionOf(e: EventBody): Projection {
@@ -113,6 +117,8 @@ export function projectionOf(e: EventBody): Projection {
       return { kind: "conflicts", projectId: e.payload.projectId, conflicts: e.payload.conflicts };
     case "secret.updated":
       return { kind: "secret", ...e.payload };
+    case "model_profile.deleted":
+      return { kind: "delete", collection: "modelProfiles", id: e.payload.id };
     case "runtime.deleted":
       return { kind: "delete", collection: "agentRuntimes", id: e.payload.id };
     case "vault.updated":
@@ -221,6 +227,13 @@ const HOST_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: read
   dots: { schema: Dot, keys: ["allowHostAgents"] },
 };
 
+const SKILL_WORKFLOW_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  dots: { schema: Dot, keys: ["skillIds", "workflowPolicy"] },
+  dotSessions: { schema: DotSession, keys: ["skillSnapshot", "replyStyleVersion"] },
+  agents: { schema: Agent, keys: ["workflowId", "workflowOperationId", "workflowRole"] },
+  workOrders: { schema: WorkOrder, keys: ["executionPolicy"] },
+};
+
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
 const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
   // 老数据都是 Codex 派的：实际联网照新派的 Agent 一样用 effectiveNetwork 算（m4-spec 3.4、D-259）。
@@ -235,7 +248,7 @@ const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;

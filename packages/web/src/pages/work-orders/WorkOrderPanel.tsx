@@ -4,6 +4,7 @@
 // "取消任务单"在顶上 × 旁边的"…"菜单里；底部只有"在任务单页打开"。任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <Drawer …><WorkOrderPanel workOrderId={id} onOpenAgent={(id) => d.push({ kind: "agent", id })} /></Drawer>
 import { useState } from "react";
+import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
 import type { WorkOrderDetail } from "@opendots/contracts";
 import { useWorkOrder } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
@@ -126,6 +127,7 @@ function PanelBody({ wo, onOpenAgent }: { wo: WorkOrderDetail; onOpenAgent?: (ag
         )}
       </DrawerSection>
       <WorkOrderBudgetPanel wo={wo} />
+      <WorkOrderWorkflows workOrder={wo} compact />
       {wo.infoTasks.length > 0 && (
         <DrawerSection title="信息搜集" count={wo.infoTasks.length}>
           <InfoTaskList tasks={wo.infoTasks} />

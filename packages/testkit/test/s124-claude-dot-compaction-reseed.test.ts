@@ -10,6 +10,7 @@ import { RESEED_FALLBACK_TEXT } from "@opendots/adapter-claude";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
 import { COMPACT_INSTRUCTIONS, RESEED_NOTE, brainCompactedText } from "../../server/src/dot/external/content.ts";
 import { FLUSH_TOOL_BLOCK_TEXT } from "../../server/src/dot/runtime.ts";
+import { expectReplyStyleContext, expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { FakeClaudeRunner } from "../src/index.ts";
 import { claudeDotScenario, messagesOf, runnerSession, sdkText, sessionOf, tell, textOf, untilAll, type ClaudeDotScenario } from "./m5-b-claude-dot-helpers.ts";
 
@@ -78,10 +79,12 @@ test("124 Claude 主动压缩：存记忆 → session.compact 带要求和补回
   expect(rs.compactions[0]!.instructions).toBe(COMPACT_INSTRUCTIONS);
   const reseed1 = rs.compactions[0]!.reseed!;
   const items1 = parseEnvelope(reseed1, session.nonce).items;
-  expect(items1.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expect(items1.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice"]);
+  expectSkillContext(items1, session);
+  expectReplyStyleContext(items1);
   expect(items1[0]!.body).toBe(RESEED_NOTE);
   // 记忆索引里有刚存的那条。
-  expect(items1[3]!.body).toContain("周报的格式 1");
+  expect(items1.find((item) => item.kind === "memory_index")!.body).toContain("周报的格式 1");
   const compactMsg = rs.messages.find((x) => x.via === "compact")!;
   expect(sdkText(compactMsg.message)).toBe(`/compact ${COMPACT_INSTRUCTIONS.trim()}`);
   expect(compactMsg.message.client_composed).toBeUndefined();

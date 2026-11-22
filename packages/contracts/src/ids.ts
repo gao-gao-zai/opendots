@@ -13,6 +13,7 @@ export const ID_PREFIX = {
   dotTurn: "dtn",
   delivery: "dlv",
   workOrder: "wo",
+  workflow: "wf",
   planStep: "stp",
   agent: "ag",
   agentTurn: "agt",
@@ -57,6 +58,7 @@ export const DotSessionId = idSchema("dotSession");
 export const DotTurnId = idSchema("dotTurn");
 export const DeliveryId = idSchema("delivery");
 export const WorkOrderId = idSchema("workOrder");
+export const WorkflowId = idSchema("workflow");
 export const AgentId = idSchema("agent");
 export const AgentTurnId = idSchema("agentTurn");
 export const ItemId = idSchema("item");

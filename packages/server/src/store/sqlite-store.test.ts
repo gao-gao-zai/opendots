@@ -113,6 +113,10 @@ function seedEvents(): EventBody[] {
     { type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:acp:gone", name: "gone", accountId: "acc:acp:gone" }) },
     { type: "runtime.deleted", payload: { id: "rt:acp:gone" } },
     { type: "agent.updated", payload: fx.agent({ id: "ag_5", status: "running", runtimeId: "rt:claude", driver: "claude", accountId: "acc:claude", levelRequested: "ask", effectiveNetwork: true, stateDir: "/state/ag_5", costUsd: 0.25 }) },
+    { type: "skill_package.updated", payload: fx.skillPackage() },
+    { type: "model_profile.updated", payload: fx.modelProfile() },
+    { type: "workflow.updated", payload: fx.workflow() },
+    { type: "workflow_artifact.recorded", payload: fx.workflowArtifact() },
   ];
 }
 
@@ -146,6 +150,10 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   agentRuntimes: C.AgentRuntime,
   apiTokens: C.ApiToken,
   scheduledTasks: C.ScheduledTask,
+  skillPackages: C.SkillPackage,
+  modelProfiles: C.ModelProfile,
+  workflows: C.Workflow,
+  workflowArtifacts: C.WorkflowArtifact,
 };
 
 describe("fixtures", () => {

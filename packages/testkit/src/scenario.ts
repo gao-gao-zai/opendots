@@ -304,7 +304,8 @@ export class Scenario {
       const chief = spec.role === "chief";
       const dot = (await this.run("user", {
         type: "dot.create",
-        payload: { ...rest, model: model ?? FAUX_MODEL, projectIds: projectIds ?? (chief ? [] : [this.projectId]) },
+        // 旧场景显式维持单模型行为；新工作流场景用 spec 开启策略。
+        payload: { workflowPolicy: "off", ...rest, model: model ?? FAUX_MODEL, projectIds: projectIds ?? (chief ? [] : [this.projectId]) },
       })) as { dotId: string };
       this.dots[k] = dot.dotId;
       if (chief) this.chiefDotId = dot.dotId;

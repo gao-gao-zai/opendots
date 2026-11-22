@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
+import { workflowTurnStarted, workflowTurnFinished } from "./workflow-state.ts";
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
 import { AGENT_MCP_SERVER_NAME, selectChecks } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
@@ -153,7 +154,7 @@ export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolea
 // ---------- 轮次 ----------
 
 export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: string, answerRequestIds: string[] = []): AgentTurn {
-  return d.put("agentTurns", {
+  const turn = d.put("agentTurns", {
     id: d.newId("agentTurn"),
     agentId: a.id,
     ordinal: a.turnCount,
@@ -180,6 +181,8 @@ export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: stri
     workOrderId: a.workOrderId,
     spend: null,
   });
+  workflowTurnStarted(d, a, turn);
+  return turn;
 }
 
 /** 已回答、等着用新消息送出的提问（D-155）：下次开新一轮时附在前面。 */
@@ -370,6 +373,10 @@ export function advanceFinishing(d: Draft, agentId: string): void {
           save({ step: 5, followupSkippedReason: PLATFORM_PAUSE_FOLLOWUP_SKIPPED });
           break;
         }
+        if (a.workflowId && !report) {
+          save({ step: 5, followupSkippedReason: "工作流未获额外报告追问的付费操作授权，已受阻，请先核实结果" });
+          break;
+        }
         if (!f.followupAsked && !f.followupSkippedReason && !hasQueued && a.sessionLoaded) {
           const followup = a.capabilities.reports.supportsMcp ? FOLLOWUP_TEXT : NO_MCP_FOLLOWUP_TEXT;
           const ft = newTurn(d, a, "followup", followup);
@@ -437,6 +444,7 @@ export function advanceFinishing(d: Draft, agentId: string): void {
       }
       case 6: {
         if (f.endKind === "usage_limit") {
+          workflowTurnFinished(d, a, turn, false);
           enterLimited(d, a.id);
           return;
         }
@@ -450,6 +458,9 @@ export function advanceFinishing(d: Draft, agentId: string): void {
 }
 
 function finishTo(d: Draft, agentId: string, status: "idle" | "completed"): void {
+  const a = must(d, "agents", agentId);
+  const turn = a.finishing?.turnId ? d.get("agentTurns", a.finishing.turnId) : null;
+  if (turn) workflowTurnFinished(d, a, turn, a.finishing?.endKind === "normal");
   setAgent(d, agentId, { status, finishing: null });
 }
 
@@ -664,6 +675,8 @@ export function continueStop(d: Draft, agentId: string): void {
 export function finalizeStop(d: Draft, agentId: string, checkpointNote: string | null): void {
   const a = must(d, "agents", agentId);
   markUnconfirmedHostCommands(d, a);
+  const source = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  if (source) workflowTurnFinished(d, a, source, false);
   if (a.status !== "stopping" || !a.stopping) return;
   const turn = a.stopping.turnIdAtStop ? d.get("agentTurns", a.stopping.turnIdAtStop) : null;
   // 轮次没等到结束进程就没了：推进了队列、还没处理的插话也没送到（m4-spec 5.8）。
@@ -707,6 +720,8 @@ export function markUnconfirmedHostCommands(d: Draft, a: Agent): void {
 export function onUnexpectedExit(d: Draft, agentId: string): void {
   const a = must(d, "agents", agentId);
   markUnconfirmedHostCommands(d, a);
+  const source = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+  if (source) workflowTurnFinished(d, a, source, false);
   switch (a.status) {
     case "starting":
     case "running":

@@ -37,3 +37,9 @@ export { sha256Hex } from "./sha256.ts";
 export * from "./path-rewrite.ts";
 
 export * from "./host-write.ts";
+
+export * from "./skill-catalog.ts";
+export * from "./model-catalog.ts";
+
+export { skillSnapshotForDot } from "./handlers/skills-models.ts";
+export { workflowAgentProblem, workflowEffectBlockers, workflowPlanHash, workflowArtifactProblem } from "./handlers/workflow-state.ts";

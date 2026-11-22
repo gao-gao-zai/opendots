@@ -209,6 +209,8 @@ export const compactionHandlers: H = {
       // 沿用旧会话的信封标记（m3-spec 7.2）：保留的原文里的条目都是用它包的。
       nonce: old.nonce,
       systemPrompt: p.newSession.systemPrompt,
+      skillSnapshot: old.skillSnapshot,
+      replyStyleVersion: Math.max(old.replyStyleVersion, p.newSession.replyStyleVersion),
       tools: p.newSession.tools,
       startedAt: d.now,
       endedAt: null,

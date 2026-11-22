@@ -60,6 +60,8 @@ const m1Dot = {
 };
 
 /** 里程碑 3 两种身份都加的记忆工具（m3-spec 5.1），按顺序。 */
+const V7_SPECIALIST_TOOLS = ["skill_list", "skill_read", "model_candidates", "workflow_read", "workflow_propose", "workflow_advance", "workflow_cancel"];
+const V7_READ_TOOLS = ["skill_list", "skill_read", "model_candidates", "workflow_read"];
 const M3_MEMORY_TOOLS = ["memory_create", "memory_update", "memory_delete", "memory_view", "memory_search"];
 
 describe("工具表按身份分开（m2-spec 3.1）", () => {
@@ -89,14 +91,14 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
   it("专业 Dot 的表是 V1 加四个新工具（里程碑 3 再在末尾加五个记忆工具），旧工具的参数都还能按旧的调法解析", () => {
     const names = Object.keys(SpecialistDotTools);
     expect(names.slice(0, Object.keys(SpecialistDotToolsV1).length)).toEqual(Object.keys(SpecialistDotToolsV1));
-    expect(names.filter((n) => !M1_NAMES.includes(n) && !M3_MEMORY_TOOLS.includes(n) && n !== "schedule_request").sort()).toEqual([
+    expect(names.filter((n) => !M1_NAMES.includes(n) && !M3_MEMORY_TOOLS.includes(n) && !V7_SPECIALIST_TOOLS.includes(n) && n !== "schedule_request").sort()).toEqual([
       "dot_send",
       "info_read",
       "info_search",
     ]);
     // ask_user 在 V1 里就有；里程碑 2 的表里排在最后（和 dot_send 等共用一份定义），里程碑 3 的记忆工具接在后面（m3-spec 5.1），
     // 里程碑 5 的 schedule_request 在最后（m5-spec 7.3）。
-    expect(names.slice(-10)).toEqual(["ask_user", "dot_send", "info_search", "info_read", ...M3_MEMORY_TOOLS, "schedule_request"]);
+    expect(names.slice(-10 - V7_SPECIALIST_TOOLS.length, -V7_SPECIALIST_TOOLS.length)).toEqual(["ask_user", "dot_send", "info_search", "info_read", ...M3_MEMORY_TOOLS, "schedule_request"]);
     const oldCalls: Record<string, unknown> = {
       agent_spawn: { title: "t", brief: "b", workspaceId: "ws_1", preset: "read_only" },
       work_order_update: { workOrderId: "wo_1", progress: "一半" },
@@ -129,6 +131,7 @@ describe("工具表按身份分开（m2-spec 3.1）", () => {
       "user_profile_update",
       // 里程碑 5（m5-spec 7.3）
       "schedule_request",
+      ...V7_READ_TOOLS,
     ]);
     for (const n of ["agent_spawn", "agent_send", "agent_stop", "agent_answer", "workspace_request", "workspace_read", "work_order_open", "plan_update", "branch_merge"]) {
       expect(isDotToolOf("chief", n), n).toBe(false);

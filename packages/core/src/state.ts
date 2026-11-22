@@ -30,6 +30,10 @@ import type {
   Project,
   Request,
   ScheduledTask,
+  SkillPackage,
+  ModelProfile,
+  Workflow,
+  WorkflowArtifact,
   Settings,
   SystemStatus,
   UserProfile,
@@ -72,6 +76,10 @@ export interface Entities {
   // 里程碑 5（m5-spec 5.1、7.1、13.4）：外部程序的令牌、定时任务。
   apiTokens: ApiToken;
   scheduledTasks: ScheduledTask;
+  skillPackages: SkillPackage;
+  modelProfiles: ModelProfile;
+  workflows: Workflow;
+  workflowArtifacts: WorkflowArtifact;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -104,6 +112,10 @@ export const COLLECTIONS: readonly Collection[] = [
   "agentRuntimes",
   "apiTokens",
   "scheduledTasks",
+  "skillPackages",
+  "modelProfiles",
+  "workflows",
+  "workflowArtifacts",
 ];
 
 /** 平台自己的状态（m5-spec 9.6、10.5，读模型 platform_state 表）：键 → 值。 */

@@ -148,6 +148,10 @@ const LABEL: Partial<Record<Collection, string>> = {
   merges: "合并",
   dotMails: "Dot 消息",
   infoTasks: "信息搜集任务",
+  skillPackages: "Skill",
+  modelProfiles: "模型资料",
+  workflows: "协作工作流",
+  workflowArtifacts: "工作流产物",
 };
 
 /** 还没结束的任务单状态（层级图只列在办的）。 */
@@ -203,6 +207,19 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     return c.json({ ...info, runtimes: info.runtimes ?? listRuntimes(deps.store, deps.clock.now()) });
   });
   get("/settings", (c) => c.json(store.settings()));
+  get("/skills", (c) => c.json(list(store.find("skillPackages", {}, { orderBy: "createdAt" }))));
+  get("/skills/:id", (c) => c.json(mustGet("skillPackages", param(c, "id"))));
+  get("/model-profiles", (c) => c.json(list(store.find("modelProfiles", {}, { orderBy: "name" }))));
+  get("/workflows", (c) => {
+    const where = whereFrom<"workflows">(c, ["workOrderId", "dotId", "state"]);
+    return c.json(list(store.find("workflows", where, { orderBy: "updatedAt", desc: true })));
+  });
+  get("/workflows/:id", (c) => c.json(mustGet("workflows", param(c, "id"))));
+  get("/workflows/:id/artifacts", (c) => {
+    const workflow = mustGet("workflows", param(c, "id"));
+    return c.json(list(store.find("workflowArtifacts", { workflowId: workflow.id }, { orderBy: "createdAt" })));
+  });
+  get("/workflow-artifacts/:id", (c) => c.json(mustGet("workflowArtifacts", param(c, "id"))));
 
   // ---- 项目和工作区 ----
   get("/projects", (c) => c.json(list(store.find("projects", {}))));

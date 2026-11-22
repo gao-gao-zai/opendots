@@ -85,6 +85,10 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   // 里程碑 5（m5-spec 13.2）
   apiTokens: () => "api_token.updated",
   scheduledTasks: () => "schedule.updated",
+  skillPackages: () => "skill_package.updated",
+  modelProfiles: () => "model_profile.updated",
+  workflows: () => "workflow.updated",
+  workflowArtifacts: () => "workflow_artifact.recorded",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {

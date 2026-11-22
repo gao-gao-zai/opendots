@@ -37,6 +37,15 @@ const M5_EVENT_KEYS: [string, readonly string[]][] = [
 ];
 /** 里程碑 5 新加的事件种类（m5-spec 13.2）。 */
 const M5_EVENT_TYPES = ["api_token.updated", "schedule.updated", "vault.updated", "data_dir.updated", "data_dir.moved"];
+/** 迁移 014 的目录、工作流与冻结会话字段也不能混进模拟的 M3 事件。 */
+const M14_TABLES = ["skill_packages", "model_profiles", "workflows", "workflow_artifacts"];
+const M14_EVENT_TYPES = ["skill_package.updated", "model_profile.updated", "model_profile.deleted", "workflow.updated", "workflow_artifact.recorded"];
+const M14_EVENT_KEYS: [string, readonly string[]][] = [
+  ["dot.created", ["skillIds", "workflowPolicy"]], ["dot.updated", ["skillIds", "workflowPolicy"]],
+  ...(["dot_session.started", "dot_session.ended", "dot_session.updated"] as const).map((type): [string, readonly string[]] => [type, ["skillSnapshot", "replyStyleVersion"]]),
+  ["agent.updated", ["workflowId", "workflowOperationId", "workflowRole"]],
+  ["work_order.updated", ["executionPolicy"]],
+];
 
 let m: M4Scenario | null = null;
 afterEach(async () => {
@@ -62,11 +71,13 @@ function downgradeToM3(dataDir: string): void {
       // 里程碑 3 没有外部智能体条目：没有 runtime.* 事件。里程碑 5 的新事件也去掉。
       db.run("DELETE FROM events WHERE event_type IN ('runtime.updated', 'runtime.deleted')");
       for (const t of M5_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
+      for (const t of M14_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
       const strip: [string, readonly string[]][] = [
         ["agent.updated", M4_AGENT_KEYS],
         ["account.updated", M4_ACCOUNT_KEYS],
         ["merge.updated", ["checkSkip"]],
         ...M5_EVENT_KEYS,
+        ...M14_EVENT_KEYS,
       ];
       for (const [type, keys] of strip) {
         for (const r of db.all<{ sequence: number; payload_json: string }>("SELECT sequence, payload_json FROM events WHERE event_type = ?", type)) {
@@ -77,11 +88,12 @@ function downgradeToM3(dataDir: string): void {
       }
       // 里程碑 5 的迁移（009～012）先撤：新表、agent_turns 的新列和索引；requests 去掉 schedule_request，processes 去掉 'dot'。
       for (const t of ["scheduled_tasks", "api_tokens", "api_token_usage", "platform_state"]) db.exec(`DROP TABLE ${t}`);
+      for (const t of M14_TABLES) db.exec(`DROP TABLE ${t}`);
       db.exec("DROP INDEX agent_turns_by_dot_started");
       db.exec("DROP INDEX agent_turns_by_work_order");
       for (const c of ["dot_id", "work_order_id", "cost_usd", "cost_source"]) db.exec(`ALTER TABLE agent_turns DROP COLUMN ${c}`);
       const reqSql = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql;
-      db.exec(reqSql.replace(/CREATE TABLE "?requests"?/, "CREATE TABLE requests_m3").replace(",'schedule_request'", ""));
+      db.exec(reqSql.replace(/CREATE TABLE "?requests"?/, "CREATE TABLE requests_m3").replace(/'workflow_approval'\s*,\s*/, "").replace(/,\s*'schedule_request'/, ""));
       db.exec("INSERT INTO requests_m3 SELECT * FROM requests");
       db.exec("DROP TABLE requests");
       db.exec("ALTER TABLE requests_m3 RENAME TO requests");
@@ -113,7 +125,14 @@ function downgradeToM3(dataDir: string): void {
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'runtime'");
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'dot'");
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql).not.toContain("schedule_request");
+    expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql).not.toContain("workflow_approval");
     expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('scheduled_tasks', 'api_tokens', 'api_token_usage', 'platform_state')")).toEqual([]);
+    for (const table of M14_TABLES) expect(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)).toBeUndefined();
+    for (const type of M14_EVENT_TYPES) expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE event_type = ?", type)?.n).toBe(0);
+    for (const [type, keys] of M14_EVENT_KEYS) for (const row of db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE event_type = ?", type)) {
+      const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+      for (const key of keys) expect(payload).not.toHaveProperty(key);
+    }
     expect(columns(db, "agent_turns")).not.toContain("dot_id");
     expect(projectionMeta(db)?.schemaVersion).toBe(6);
     const agentEvents = db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE event_type = 'agent.updated'");
@@ -191,9 +210,9 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   sc = next;
   await sc.settle();
 
-  // 迁移 007～012 跑过、读模型按事件重建了（投影版本是现在的）。
+  // 迁移 007～014 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

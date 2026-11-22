@@ -4,6 +4,7 @@
 // 内容：概况（办理、来源、截止、时间、原单、停滞）、描述、验收标准、计划（每步的依赖和负责的 Agent）、结果、待决策问题、引用、
 // 原样转交的报告（展开看全文）、名下的 Agent、花费和预算（m5-spec 6.7，可以设预算）、信息搜集任务、相关的 Dot 消息。
 import { useState } from "react";
+import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
 import type { ForwardedReportRef, WorkOrderDetail as Detail } from "@opendots/contracts";
 import { useTurnReport, useWorkOrder } from "../../api/queries.ts";
 import { DotMailCard, RefsView } from "../../components/DotMailCard.tsx";
@@ -132,6 +133,7 @@ function DetailBody({ wo }: { wo: Detail }) {
   return (
     <div className="wo-detail">
       <Summary wo={wo} />
+      <WorkOrderWorkflows workOrder={wo} />
       {wo.status === "input_required" && wo.inputRequired && <div className="notice">需要补充：{wo.inputRequired}</div>}
       {wo.blockedReason && wo.status === "working" && <div className="notice">受阻：{wo.blockedReason}</div>}
       {wo.rejectReason && <div className="notice danger">拒绝的理由：{wo.rejectReason}</div>}

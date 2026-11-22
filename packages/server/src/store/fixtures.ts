@@ -28,9 +28,14 @@ import {
   UserProfile,
   WorkOrder,
   Workspace,
+  SkillPackage,
+  ModelProfile,
+  Workflow,
+  WorkflowArtifact,
   emptyInfoUsage,
 } from "@opendots/contracts";
 import type { z } from "zod";
+import { createHash } from "node:crypto";
 
 const T = "2026-11-15T00:00:00.000Z";
 
@@ -39,6 +44,26 @@ function mk<S extends z.ZodType>(schema: S, value: z.input<S>): z.output<S> {
 }
 
 export const fx = {
+  skillPackage: (o: Partial<SkillPackage> = {}): SkillPackage => mk(SkillPackage, {
+    id: "skill:test@1", skillId: "test", version: "1", contentHash: "a".repeat(64), title: "测试技能", description: "只读说明", body: "先核对证据。",
+    source: "builtin", createdAt: T, updatedAt: T, ...o,
+  }),
+  modelProfile: (o: Partial<ModelProfile> = {}): ModelProfile => mk(ModelProfile, {
+    id: "model:test", name: "测试模型", provider: "test", modelIds: ["test-model"], runtimeKinds: ["codex"], preferredRoles: ["implementation"],
+    origin: "user", createdAt: T, updatedAt: T, ...o,
+  }),
+  workflow: (o: Partial<Workflow> = {}): Workflow => mk(Workflow, {
+    id: "wf_1", dedupeKey: null, dotId: "dot_1", workOrderId: "wo_1", workspaceId: "ws_1", revision: 1, state: "awaiting_approval",
+    plan: { title: "设计与实现", rationale: "需要项目调查", design: { runtimeId: "rt:claude", model: "claude-test", preset: "read_only", network: false }, implementation: { runtimeId: "rt:codex", model: "codex-test", preset: "workspace_write", network: false }, limits: { maxConsultations: 2, maxImplementationTurns: 5, maxDesignTurns: 2, budgetUsd: null }, changeScope: [], baseCommit: "head-1" },
+    approvalRequestId: null, authorizedAt: null, authorizedBy: null, approvedPlanHash: null, designArtifactId: null, implementationAgentId: null, designerAgentId: null,
+    consultationsUsed: 0, designTurnsUsed: 0, implementationTurnsUsed: 0, operations: [], activeOperationId: null, error: null, createdAt: T, updatedAt: T, ...o,
+  }),
+  workflowArtifact: (o: Partial<WorkflowArtifact> = {}): WorkflowArtifact => {
+    const body = o.body ?? "# 设计\n\n项目证据和实施步骤。";
+    return mk(WorkflowArtifact, { id: "wfa_1", workflowId: "wf_1", dotId: "dot_1", revision: 1, operationId: "op_design", kind: "design", version: 1,
+      workspaceId: "ws_1", baseCommit: "head-1", sourceAgentId: "ag_design", sourceTurnId: "turn_design", body,
+      contentHash: createHash("sha256").update(body).digest("hex"), createdAt: T, ...o });
+  },
   project: (o: Partial<Project> = {}): Project =>
     mk(Project, {
       id: "prj_1",

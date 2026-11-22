@@ -15,10 +15,12 @@ import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { useRuntimeUserInstructions, useRuntimes } from "../../api/runtimes.ts";
+import { useSkillPackages } from "../../api/skills.ts";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, SwitchRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { ButtonLink } from "../../components/Button.tsx";
 import { Section } from "../../components/Layout.tsx";
+import { ErrorBox } from "../../components/ui.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
 import { PATROL_MIN_INTERVAL_MIN } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
@@ -43,6 +45,7 @@ import {
 } from "./dotForm.ts";
 import type { DotFormState } from "./dotForm.ts";
 import { inheritLabel } from "./dotBudget.ts";
+import { selectableDotSkills } from "./skillChoices.ts";
 import type { CapForm, CapPeriod } from "./dotBudget.ts";
 
 const PRESETS: AgentPreset[] = ["read_only", "workspace_write", "full_access"];
@@ -318,6 +321,7 @@ export function DotForm({
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const projects = useProjects();
   const dots = useDots();
+  const skills = useSkillPackages();
   const [confirmBrain, setConfirmBrain] = useState(false);
   const set = <K extends keyof DotFormState>(k: K, v: DotFormState[K]) => {
     if (["provider", "modelId", "reasoning", "baseUrl", "apiKeySecret", "contextWindow"].includes(k)) setTemplateBrainInitialized(true);
@@ -483,6 +487,21 @@ export function DotForm({
           </FormRows>
         </Section>
       )}
+      <Section title="工作方法与 Skills" desc="聊天默认简短；完整设计、证据与咨询内容放在任务单文档中。Skill 不改变 Dot 的工具权限。">
+        <FormRows>
+          {selectableDotSkills(skills.data?.items ?? [], form.role).map((s) => (
+            <PickRow key={s.skillId} label={`${s.title} · ${s.version}`} hint={s.description} checked={form.skillIds.includes(s.skillId)} onChange={(on) => set("skillIds", on ? [...form.skillIds, s.skillId] : form.skillIds.filter((id) => id !== s.skillId))} />
+          ))}
+          {skills.isPending && <div className="set-row"><span className="muted">正在读取可用工作方法…</span></div>}
+          {skills.data && form.skillIds.filter((id) => !skills.data.items.some((s) => s.skillId === id && s.enabled && s.roles.includes(form.role))).map((id) => (
+            <PickRow key={id} label={id} hint="已选择的方法当前停用或不适用于此身份；可取消选择" checked onChange={() => set("skillIds", form.skillIds.filter((v) => v !== id))} />
+          ))}
+          {!skills.isPending && !skills.data?.items.length && <div className="set-row"><span className="muted">还没有可选方法，可先到 Skills 设置导入或启用。</span></div>}
+          {!chief && <SwitchRow label="设计与实现分工先申请" hint="只对新项目任务生效：允许的单模型任务照常执行；采用设计—实现协作或更换已绑定执行者时，先向你申请具体模型、权限与次数。已有任务保留原策略。" checked={form.workflowPolicy === "ask_before_design_build"} onChange={(on) => set("workflowPolicy", on ? "ask_before_design_build" : "off")} />}
+        </FormRows>
+        <p className="set-note">版本与来源见 <a href={links.settings("skills")}>Skills</a>，模型偏好与证据见 <a href={links.settings("models")}>模型资料</a>。旧会话需新开会话接替后使用新工具；运行中的工作流保留已批准版本。</p>
+        <ErrorBox error={skills.error} />
+      </Section>
       {!chief && (
         <Section title="电脑任务">
           <FormRows>

@@ -28,6 +28,7 @@ import {
 import {
   COMPACTION_TERMINAL,
   MEMORY_USAGE_MAX_PER_TURN,
+  REPLY_STYLE_VERSION,
   apiModelOf,
   ids,
   type Actor,
@@ -62,7 +63,8 @@ import { generateInPrefixSummary, type ShadowHooks } from "./compaction/summariz
 import { generateSerializedSummary } from "./compaction/summarize-serialized.ts";
 import { buildBatchMessage, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
-import { buildSessionContent } from "./prompt.ts";
+import { buildSessionContent, DEFAULT_DOT_BEHAVIOR } from "./prompt.ts";
+import { replyStyleUpdateText, skillReadReferences, withSkillReadReferences } from "./skill-context.ts";
 import { dispatchDotTool, stableStringify, type DotToolDeps } from "./tool-dispatch.ts";
 import { abortedStream, costOf, estimateContextTokens, usageTokens } from "./stream.ts";
 import {
@@ -127,6 +129,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "med
 interface Carried {
   deliveryIds: string[];
   board: BoardSnapshot | null;
+  replyStyleVersion?: number;
 }
 
 type TurnErrorKind = CommandPayload<"dot.turn.record">["errorKind"];
@@ -664,9 +667,10 @@ export class DotRuntime {
     this.queued = null;
     const nowMs = this.deps.clock.nowMs();
     const { extras, board } = this.boardExtra(nowMs);
-    const message = buildBatchMessage(session.nonce, nowMs, rows, this.model, extras);
+    const replyStyleVersion = this.pendingReplyStyleVersion();
+    const message = buildBatchMessage(session.nonce, nowMs, rows, this.model, replyStyleVersion ? [...extras, { kind: "platform_notice", text: replyStyleUpdateText(DEFAULT_DOT_BEHAVIOR) }] : extras);
     agent.steer(message);
-    const carried: Carried = { deliveryIds, board };
+    const carried: Carried = { deliveryIds, board, ...(replyStyleVersion ? { replyStyleVersion } : {}) };
     this.carried.set(message, carried);
     this.queued = { message, ...carried };
     this.kick();
@@ -1045,6 +1049,13 @@ export class DotRuntime {
     return last !== undefined && last.role !== "assistant" && msgs.some((m) => m.role !== "system");
   }
 
+  private pendingReplyStyleVersion(): number | null {
+    const session = this.session;
+    if (!session || (this.deps.store.get("dotSessions", session.id)?.replyStyleVersion ?? 0) >= REPLY_STYLE_VERSION) return null;
+    if (this.agent?.state.messages.some((message) => this.carried.get(message)?.replyStyleVersion === REPLY_STYLE_VERSION)) return null;
+    return REPLY_STYLE_VERSION;
+  }
+
   /** 同一时间只有一个抽水在跑（3.2 第 4 步）。 */
   private kick(): void {
     if (!this.agent || this.stopped) return;
@@ -1089,6 +1100,15 @@ export class DotRuntime {
       if (!agent.hasQueuedMessages() && !fromContext) return;
       this.forceContinue = false;
       try {
+        // 重启后继续未完的正常任务也要收到更新；没有工作时不会为规则单独开请求。
+        const replyStyleVersion = !agent.hasQueuedMessages() && fromContext ? this.pendingReplyStyleVersion() : null;
+        if (replyStyleVersion && this.session && this.model) {
+          const message = buildBatchMessage(this.session.nonce, this.deps.clock.nowMs(), [], this.model, [{ kind: "platform_notice", text: replyStyleUpdateText(DEFAULT_DOT_BEHAVIOR) }]);
+          this.carried.set(message, { deliveryIds: [], board: null, replyStyleVersion });
+          agent.state.messages = [...agent.state.messages, message];
+          await this.onMessageEnd(gen, message);
+          if (gen !== this.gen || this.isBlocked()) return;
+        }
         if (agent.state.messages.every((m) => m.role === "system")) {
           // 新会话的第一批：continue() 不接受只有系统消息的上下文，改用 prompt() 送进队列里的那条。
           // 它已不在 pi 的队列里，按 3.2 第 3 步算"在途"。
@@ -1317,7 +1337,7 @@ export class DotRuntime {
     // 快照随这条消息落库，和标记送达在同一个事务里（m2-spec 3.3，D-163 第 2 点）；没附状态更新的不带。
     const out = await this.submit(ids.dotMessageAppend(session.id, ordinal), "runtime", {
       type: "dot.message.append",
-      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds, excluded: false, ...(board ? { board } : {}) },
+      payload: { dotId: this.dotId, sessionId: session.id, ordinal, role: message.role, message, deliveryIds, excluded: false, ...(board ? { board } : {}), ...(carried?.replyStyleVersion ? { replyStyleVersion: carried.replyStyleVersion } : {}) },
     });
     if (out.status === "accepted") {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -2124,7 +2144,8 @@ export class DotRuntime {
     const settings = store.settings();
     const rows = this.sessionRows(c.sessionId);
     const nowMs = this.deps.clock.nowMs();
-    const content = buildSessionContent(store, dot, { nonce: old.nonce, nowMs });
+    const skillReadRefs = skillReadReferences(old.skillSnapshot, rows);
+    const content = buildSessionContent(store, dot, { nonce: old.nonce, nowMs, skillSnapshot: old.skillSnapshot, skillReadRefs });
     const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" });
     const userMessages = collectUserMessages({ messages: rows, seedCount: old.seedCount, nonce: old.nonce, deliveries });
     const window = await this.windowOf(dot);
@@ -2132,7 +2153,7 @@ export class DotRuntime {
     const otherPayloadBytes = Buffer.byteLength(
       JSON.stringify({ compactionId: c.id, newSession: { ...content, contextTokens: 0 }, seedCount: 1, cutOrdinal: 0 }),
       "utf8",
-    );
+    ) + Buffer.byteLength(JSON.stringify({ skillReadRefs }), "utf8");
     const prepare = (opts: { emergency: EmergencyInput | null; messages: readonly DotMessage[]; flushFromOrdinal: number | null; keepRecentTokens: number }) =>
       prepareNewSession({
         dotId: this.dotId,
@@ -2181,7 +2202,7 @@ export class DotRuntime {
       payload: {
         compactionId: c.id,
         newSession: { ...content, contextTokens: prep.tokensAfter },
-        messages: prep.messages,
+        messages: prep.messages.map((message, index) => index === 0 ? { ...message, message: withSkillReadReferences(message.message, skillReadRefs) } : message),
         seedCount: prep.seedCount,
         cutOrdinal: prep.cutOrdinal,
       },

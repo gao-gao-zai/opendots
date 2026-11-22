@@ -33,6 +33,7 @@ export async function codexDotScenario(o: { fake?: FakeCodexAppServer; scenario?
     const r = (await sc.run("user", {
       type: "dot.create",
       payload: {
+        workflowPolicy: "off",
         name,
         charter: "帮你管项目",
         model: null,

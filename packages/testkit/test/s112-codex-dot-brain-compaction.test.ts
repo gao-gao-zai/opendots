@@ -13,6 +13,7 @@ import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts
 import { RESEED_NOTE } from "../../server/src/dot/external/content.ts";
 import { FakeRpcError, fakeInputText, type FakeCodexAppServer, type FakeCodexTurn } from "../src/index.ts";
 import { acceptedCommands, codexDotScenario, messagesOf, sessionOf, tell, tellAndHold, tellNow, textOf, untilAll, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
+import { expectReplyStyleContext, expectSkillContext } from "./m5-dot-context-assertions.ts";
 
 let m: CodexDotScenario | null = null;
 afterEach(async () => {
@@ -22,10 +23,14 @@ afterEach(async () => {
 });
 
 /** 补发的条目：一句说明，加开头内容的各项（含完整状态板），没有投递。 */
-const RESEED_KINDS = ["compaction", "platform_notice", "user_profile", "memory_index", "status_board"];
+const RESEED_KINDS = ["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice"];
 
 function kindsOf(c: CodexDotScenario, text: string): string[] {
-  return parseEnvelope(text, sessionOf(c).nonce).items.map((i) => i.kind);
+  const session = sessionOf(c);
+  const items = parseEnvelope(text, session.nonce).items;
+  if (items.some((item) => item.kind === "status_board")) expectSkillContext(items, session);
+  if (items.some((item) => item.kind === "compaction")) expectReplyStyleContext(items);
+  return items.map((i) => i.kind);
 }
 
 /**
@@ -130,7 +135,7 @@ test("112a Codex 在一轮中自己压缩：记 emergency、by brain、没存记
   expect(kindsOf(m, reseed)).toEqual(RESEED_KINDS);
   const env = parseEnvelope(reseed, session.nonce);
   expect(env.items[0]).toMatchObject({ source: "platform", body: RESEED_NOTE });
-  expect(env.items[4]!.body).toContain("# 状态板");
+  expect(env.items.find((item) => item.kind === "status_board")!.body).toContain("# 状态板");
   // Codex 的记录：工具调用、压缩、插话进来的补发，依次。
   expect(t1.items.map((it) => it.type)).toEqual(["userMessage", "agentMessage", "mcpToolCall", "contextCompaction", "userMessage"]);
   expect(t1.steers).toEqual([reseed]);
@@ -202,7 +207,7 @@ test("112b 补发的插话被拒（not_steerable）：这一轮里不重试、�
   expect(kindsOf(m, inputs[1]!)).toEqual([...RESEED_KINDS, "user_message"]);
   const env = parseEnvelope(inputs[1]!, session.nonce);
   expect(env.items[0]!.body).toBe(RESEED_NOTE);
-  expect(env.items[5]).toMatchObject({ source: "user", attrs: { delivery: d2 }, body: "下周的计划也排一下" });
+  expect(env.items.at(-1)).toMatchObject({ source: "user", attrs: { delivery: d2 }, body: "下周的计划也排一下" });
   expect(sc.get("deliveries", d2).status).toBe("delivered");
   expect(sessionOf(m)).toMatchObject({ id: session.id, reseedPending: null });
   const reseedMsg = messagesOf(m, session.id).find((x) => x.role === "user" && textOf(x) === inputs[1]);
@@ -231,7 +236,7 @@ test("112c 补发的插话回 no_active_turn（这一轮刚好结束）：不开
   const c = expectBrainRecord(m, session.id, 233_200);
   expect(t1.steers).toEqual([]);
   // 没有投递：不开轮次（turn/start 只有第一批那一次），reseedPending 留着，Dot 回到 idle。
-  expect(fake.turnInputs().map((x) => kindsOf(m!, x))).toEqual([["platform_notice", "user_profile", "memory_index", "status_board", "user_message"]]);
+  expect(fake.turnInputs().map((x) => kindsOf(m!, x))).toEqual([["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]]);
   expect(sessionOf(m).reseedPending).toBe(c.id);
   expect(sc.get("dots", dotId).status).toBe("idle");
 
@@ -245,7 +250,7 @@ test("112c 补发的插话回 no_active_turn（这一轮刚好结束）：不开
   const inputs = fake.turnInputs();
   expect(inputs).toHaveLength(2);
   expect(kindsOf(m, inputs[1]!)).toEqual([...RESEED_KINDS, "user_message"]);
-  expect(parseEnvelope(inputs[1]!, session.nonce).items[5]!.attrs).toEqual({ delivery: d2 });
+  expect(parseEnvelope(inputs[1]!, session.nonce).items.at(-1)!.attrs).toEqual({ delivery: d2 });
   expect(sessionOf(m).reseedPending).toBeNull();
   expect(fake.errors).toEqual([]);
 });

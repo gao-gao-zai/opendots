@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { EXTERNAL_SEED_NOTE } from "../../server/src/dot/prompt.ts";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { acceptedCommands, codexDotScenario, messagesOf, sessionOf, tell, textOf, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
 
 let m: CodexDotScenario | null = null;
@@ -85,11 +86,12 @@ test("108 Codex 大脑的 Dot：第一批开线程，开头内容在第一项；
   expect(inputs).toHaveLength(1);
   const env = parseEnvelope(inputs[0]!, session.nonce);
   expect(env.batchAt).not.toBeNull();
-  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expectSkillContext(env.items, session);
   expect(env.items[0]).toMatchObject({ source: "platform", body: EXTERNAL_SEED_NOTE });
-  expect(env.items[2]!.attrs).toEqual({ from_dot: dotId });
-  expect(env.items[3]!.body).toContain("# 状态板");
-  expect(env.items[4]).toMatchObject({ source: "user", attrs: { delivery: deliveryId }, body: "帮我看看先做哪个模块" });
+  expect(env.items.find((item) => item.kind === "memory_index")!.attrs).toEqual({ from_dot: dotId });
+  expect(env.items.find((item) => item.kind === "status_board")!.body).toContain("# 状态板");
+  expect(env.items.at(-1)).toMatchObject({ source: "user", attrs: { delivery: deliveryId }, body: "帮我看看先做哪个模块" });
 
   // 送达：Codex 的 userMessage（item/completed）认出是这一批 → 第 0 条消息原样记下，带状态板基线；投递只送达一次。
   const msgs = messagesOf(m, session.id);

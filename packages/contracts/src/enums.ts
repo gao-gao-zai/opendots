@@ -167,6 +167,7 @@ export const ItemStatus = z.enum(["in_progress", "completed", "failed", "decline
 export type ItemStatus = z.infer<typeof ItemStatus>;
 
 export const RequestKind = z.enum([
+  "workflow_approval",
   "agent_approval",
   "agent_question",
   "dot_question",

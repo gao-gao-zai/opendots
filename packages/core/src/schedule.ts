@@ -2,6 +2,8 @@
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
 import { AGENT_HOLDS_SLOT, WORK_ORDER_TERMINAL, accountIdFor, type Agent } from "@opendots/contracts";
 import { agentMetered, anyCapConfigured, capStatus, totalCapStatus } from "./cost.ts";
+import { dispatchWorkflowOperations } from "./handlers/workflow.ts";
+import { workflowAgentProblem, workflowWorkspaceBlocker } from "./handlers/workflow-state.ts";
 import type { Draft } from "./draft.ts";
 import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
 import { staleSpawnReason } from "./handlers/agent.ts";
@@ -97,6 +99,8 @@ function consumePauseExemption(d: Draft, agentId: string): void {
 
 function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
+  if (workflowAgentProblem(d, a, d.now)) return "workflow_stage";
+  if (a.workspaceId && workflowWorkspaceBlocker(d, a.workspaceId, a.workflowId)) return "workflow_stage";
   if (!a.sessionLoaded && d.find("processes", { agentId: a.id, status: "running" }).length > 0) return "host_write_lock";
   if (a.executionKind !== "host") {
     const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
@@ -135,6 +139,7 @@ function hasSomethingToSend(a: Agent): boolean {
 
 /** 名额、写锁都满足时启动；先来先启动（D-150）。 */
 function startAgents(d: Draft): void {
+  dispatchWorkflowOperations(d);
   // Suspending idle sessions preserves their native thread; their process records
   // continue to block exclusive work until process.exited confirms the tree is gone.
   for (const a of idleHostWritersToSuspend(d)) {

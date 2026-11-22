@@ -60,6 +60,7 @@ export function responseUi(r: Request): ResponseUi {
       };
     case "workspace_request":
     case "spawn_approval":
+    case "workflow_approval":
     case "command_config_approval":
       return {
         canRespond,
@@ -115,14 +116,15 @@ const INFO_APPROVAL_DEFAULT = [
 export const REQUEST_KIND_ORDER: Record<RequestKind, number> = {
   agent_approval: 0,
   spawn_approval: 1,
-  info_approval: 2,
-  command_config_approval: 3,
-  workspace_request: 4,
-  agent_question: 5,
-  dot_question: 6,
+  workflow_approval: 2,
+  info_approval: 3,
+  command_config_approval: 4,
+  workspace_request: 5,
+  agent_question: 6,
+  dot_question: 7,
   // 里程碑 5：定时任务的申请不急，排在后面，只比建新 Dot 的建议靠前。
-  schedule_request: 7,
-  dot_proposal: 8,
+  schedule_request: 8,
+  dot_proposal: 9,
 };
 
 export function sortRequests(list: readonly Request[]): Request[] {

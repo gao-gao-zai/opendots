@@ -9,6 +9,7 @@ import type {
   AgentSession,
   Command,
   CommandOutcome,
+  EffectBody,
   ManagedChild,
   OpenSessionInput,
   OutputDelta,
@@ -16,12 +17,18 @@ import type {
   SpawnSpec,
 } from "@opendots/contracts";
 import { CoreSim } from "@opendots/core/testing";
-import { CODEX_CAPABILITIES } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, effectQueueKey, WorkflowOperation } from "@opendots/contracts";
 import { AgentSupervisor, SpawnRecorder } from "./supervisor.ts";
 import { MemoryOutputFeed, resolvePaths } from "../runtime/basics.ts";
 import { agentTmpDir } from "../runtime/tmp.ts";
 import { prepareHostEnvironment } from "./host-environment.ts";
 import type { ReadStore } from "../types.ts";
+import { fx } from "../store/fixtures.ts";
+import { workflowInputPaths } from "../workflows/artifact-files.ts";
+import { workflowPlanHash } from "@opendots/core";
+import { runtimeConfigurationHash } from "../../../core/src/handlers/workflow-state.ts";
+import { EffectExecutor } from "../executor/executor.ts";
+import { createTestEffectStore, FakeSink, FakeTime } from "../executor/testing.ts";
 
 class FakeSession implements AgentSession {
   readonly nativeThreadId = "thr-1";
@@ -55,7 +62,7 @@ class FakeSession implements AgentSession {
 function setup(host = false) {
   const sim = new CoreSim();
   const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
-  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", workflowPolicy: "off", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
   sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
   if (host) Object.assign(sim.state.get("agents", agentId)!, { executionKind: "host", workspaceId: null, hostEnvironment: { generation: 1, state: "ready", error: null }, preset: "read_only" });
@@ -92,6 +99,7 @@ function setup(host = false) {
   const dataDir = mkdtempSync(join(tmpdir(), "od-sup-"));
   const touched: string[] = [];
   const heads: string[] = [];
+  const workspaceState = { head: "head1", trackedDirty: false };
   const sup = new AgentSupervisor(
     {
       drivers: { driverFor: () => driver, reload() {} },
@@ -106,14 +114,126 @@ function setup(host = false) {
       denyRead: () => ["/secret"],
       agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
       headCommit: async (cwd) => { heads.push(cwd); return "head1"; },
+      workflowWorkspaceState: async () => workspaceState,
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
     recorder,
   );
-  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads };
+  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads, workspaceState };
 }
 
 describe("AgentSupervisor", () => {
+  it.each(["agent.start", "agent.ensure_session", "agent.send", "agent.followup_report", "agent.steer"] as const)("%s 工作流原生已接受但应答超时，不由Executor重放", async (type) => {
+    const t = setup();
+    const effects = createTestEffectStore();
+    const sink = new FakeSink();
+    const time = new FakeTime(t.sim.now);
+    const executor = new EffectExecutor({ effects: effects.store, sink, handlers: t.sup.handlers(), clock: time, scheduler: time, maxAttempts: () => 2, backoff: () => 0 });
+    try {
+      const a = t.sim.state.get("agents", t.agentId)!;
+      const operation = WorkflowOperation.parse({ id: "op_design", revision: 1, kind: "design", status: "running", operationKey: "design-once", agentId: a.id, turnId: a.currentTurnId, turnIds: [a.currentTurnId!], createdAt: a.createdAt, updatedAt: a.updatedAt });
+      const workflow = fx.workflow({ dotId: a.dotId!, workspaceId: a.workspaceId!, state: "designing", authorizedAt: a.createdAt, authorizedBy: "user", operations: [operation], activeOperationId: operation.id, designTurnsUsed: 1 });
+      workflow.plan.design = { runtimeId: a.runtimeId, model: "codex-test", preset: a.preset, network: a.network };
+      workflow.plan.limits.maxDesignTurns = 1;
+      workflow.approvedPlanHash = workflowPlanHash(workflow);
+      Object.assign(a, { workOrderId: workflow.workOrderId, model: "codex-test", workflowId: workflow.id, workflowOperationId: operation.id, workflowRole: "design" });
+      t.sim.state.applyEvent({ type: "workflow.updated", payload: workflow });
+      t.sim.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ id: workflow.workOrderId, dotId: a.dotId!, executionPolicy: { mode: "ask_before_design_build", strategy: "workflow", workflowId: workflow.id, singleRuntimeId: null, singleModel: null, singleConfigHash: null } }) });
+      const start = t.sim.one("agent.start");
+      if (type !== "agent.start") {
+        await t.sup.handlers()["agent.start"](start as never, {} as never);
+        a.nativeThreadId = t.session.nativeThreadId;
+      }
+      let nativeCalls = 0;
+      t.session.startTurn = async (input) => { nativeCalls++; t.session.turns.push(input); throw new Error("timeout after native accepted"); };
+      t.session.steer = async () => { nativeCalls++; throw new Error("timeout after native accepted"); };
+      const common = { agentId: a.id, turnId: a.currentTurnId!, text: "已授权的同一轮" };
+      const body: EffectBody = type === "agent.start" ? start.body
+        : type === "agent.ensure_session" ? { type, payload: { agentId: a.id, generation: a.generation, turn: { turnId: common.turnId, text: common.text } } }
+        : type === "agent.followup_report" ? { type, payload: common }
+        : { type, payload: { ...common, outboxIds: [] } };
+      const effectId = "eff:workflow-unknown";
+      effects.store.insert({ effectId, commandId: "cmd:test", queueKey: effectQueueKey(body, effectId), body, availableAt: time.now(), createdAt: time.now() });
+      executor.start();
+      await executor.drain();
+      expect(nativeCalls).toBe(1);
+      expect(effects.store.get(effectId)).toMatchObject({ status: "failed", attemptCount: 1 });
+      expect(sink.ofType("effect.result")[0]!.body.payload).toMatchObject({ outcome: "failed", result: { failureKind: "workflow_outcome_unknown" } });
+      expect(t.sim.state.get("workflows", workflow.id)!.designTurnsUsed).toBe(1);
+    } finally {
+      await executor.stop(); effects.db.close(); t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("普通Agent的原生一般异常仍沿用Executor重试策略", async () => {
+    const t = setup();
+    const effects = createTestEffectStore();
+    const sink = new FakeSink();
+    const time = new FakeTime(t.sim.now);
+    const executor = new EffectExecutor({ effects: effects.store, sink, handlers: t.sup.handlers(), clock: time, scheduler: time, maxAttempts: () => 2, backoff: () => 0 });
+    try {
+      let nativeCalls = 0;
+      t.session.startTurn = async (input) => { nativeCalls++; if (nativeCalls === 1) throw new Error("ordinary retryable failure"); t.session.turns.push(input); };
+      const start = t.sim.one("agent.start");
+      effects.store.insert({ effectId: start.effectId, commandId: "cmd:test", queueKey: start.queueKey, body: start.body, availableAt: time.now(), createdAt: time.now() });
+      executor.start(); await executor.drain();
+      expect(nativeCalls).toBe(2);
+      expect(effects.store.get(start.effectId)).toMatchObject({ status: "succeeded", attemptCount: 2 });
+    } finally {
+      await executor.stop(); effects.db.close(); t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("工作流启动带完整冻结设计，后续发送与已有会话恢复都重新核对输入摘要", async () => {
+    const t = setup();
+    try {
+      const a = t.sim.state.get("agents", t.agentId)!;
+      const artifact = fx.workflowArtifact({ dotId: a.dotId!, workspaceId: a.workspaceId!, baseCommit: "head1" });
+      const operation = WorkflowOperation.parse({ id: "op_implementation", revision: 1, kind: "implementation", status: "queued", operationKey: "implementation-once", agentId: a.id, turnId: a.currentTurnId, designArtifactId: artifact.id, createdAt: a.createdAt, updatedAt: a.updatedAt });
+      const workflow = fx.workflow({ dotId: a.dotId!, workspaceId: a.workspaceId!, state: "implementing", authorizedAt: a.createdAt, authorizedBy: "user", approvedPlanHash: "approved", operations: [operation], activeOperationId: operation.id });
+      const runtime = fx.agentRuntime({ id: a.runtimeId, kind: "codex", status: { state: "ready" } });
+      t.sim.state.applyEvent({ type: "runtime.updated", payload: runtime });
+      workflow.runtimeSnapshot = [{ runtimeId: runtime.id, accountId: runtime.accountId, kind: runtime.kind, configHash: runtimeConfigurationHash(runtime, t.sim.state) }];
+      workflow.approvedPlanHash = workflowPlanHash(workflow);
+      Object.assign(a, { workOrderId: workflow.workOrderId, model: "codex-test", workflowId: workflow.id, workflowOperationId: operation.id, workflowRole: "implementation" });
+      t.sim.state.applyEvent({ type: "workflow.updated", payload: workflow });
+      t.sim.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ id: workflow.workOrderId, dotId: a.dotId!, executionPolicy: { mode: "ask_before_design_build", strategy: "workflow", workflowId: workflow.id, singleRuntimeId: null, singleModel: null, singleConfigHash: null } }) });
+      t.sim.state.applyEvent({ type: "workflow_artifact.recorded", payload: artifact });
+      await t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never);
+      const input = workflowInputPaths(t.dataDir, { workflowId: workflow.id, revision: 1, artifactId: artifact.id, contentHash: artifact.contentHash });
+      expect(readFileSync(input.file, "utf8")).toBe(artifact.body);
+      expect(t.opened[0]!.developerInstructions).toContain(input.file);
+      expect(t.session.turns[0]!.text).toContain(artifact.contentHash);
+      t.sim.state.applyEvent({ type: "runtime.updated", payload: { ...runtime, enabled: false } });
+      await expect(t.sup.handlers()["agent.send"]({ body: { payload: { agentId: a.id, turnId: "next-turn", text: "继续" } } } as never, {} as never)).rejects.toThrow("执行器、账号或权限配置已改变");
+      t.sim.state.applyEvent({ type: "runtime.updated", payload: runtime });
+      t.sim.state.applyEvent({ type: "workflow_artifact.recorded", payload: { ...artifact, body: "changed without updating hash" } });
+      await expect(t.sup.handlers()["agent.send"]({ body: { payload: { agentId: a.id, turnId: "next-turn", text: "继续" } } } as never, {} as never)).rejects.toThrow("哈希不符");
+      Object.assign(a, { nativeThreadId: "thr-1" });
+      await expect(t.sup.handlers()["agent.ensure_session"]({ body: { payload: { agentId: a.id, generation: a.generation, turn: null } } } as never, {} as never)).rejects.toThrow("哈希不符");
+      expect(t.session.turns).toHaveLength(1);
+    } finally { t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
+
+  it("咨询项目出现tracked改动时不打开模型会话", async () => {
+    const t = setup();
+    try {
+      const a = t.sim.state.get("agents", t.agentId)!;
+      const artifact = fx.workflowArtifact({ dotId: a.dotId!, workspaceId: a.workspaceId! });
+      const operation = WorkflowOperation.parse({ id: "op_consult", revision: 1, kind: "consultation", status: "queued", operationKey: "consult-once", agentId: a.id, turnId: a.currentTurnId, designArtifactId: artifact.id, baseCommit: "head1", createdAt: a.createdAt, updatedAt: a.updatedAt });
+      const workflow = fx.workflow({ dotId: a.dotId!, workspaceId: a.workspaceId!, state: "consulting", authorizedAt: a.createdAt, authorizedBy: "user", approvedPlanHash: "approved", operations: [operation], activeOperationId: operation.id });
+      workflow.plan.design = { runtimeId: a.runtimeId, model: "codex-test", preset: "read_only", network: false };
+      workflow.approvedPlanHash = workflowPlanHash(workflow);
+      Object.assign(a, { preset: "read_only", workOrderId: workflow.workOrderId, model: "codex-test", workflowId: workflow.id, workflowOperationId: operation.id, workflowRole: "consultation" });
+      t.sim.state.applyEvent({ type: "workflow.updated", payload: workflow });
+      t.sim.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ id: workflow.workOrderId, dotId: a.dotId!, executionPolicy: { mode: "ask_before_design_build", strategy: "workflow", workflowId: workflow.id, singleRuntimeId: null, singleModel: null, singleConfigHash: null } }) });
+      t.sim.state.applyEvent({ type: "workflow_artifact.recorded", payload: artifact });
+      t.workspaceState.trackedDirty = true;
+      await expect(t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never)).rejects.toThrow("项目检查点已变化");
+      expect(t.opened).toEqual([]);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
+
   it("电脑任务使用独立持久目录，不查 Git，传精确工作根和独立 tmp，指令不承诺提交", async () => {
     const t = setup(true);
     try {

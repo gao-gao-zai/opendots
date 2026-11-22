@@ -53,7 +53,7 @@ export interface PurgeTouched {
 export function purgeLeak(
   db: Db,
   vault: Pick<SecretVault, "reveal" | "values">,
-  paths: Pick<Paths, "outputsDir" | "reportsDir">,
+  paths: Pick<Paths, "outputsDir" | "reportsDir"> & { workflowInputsDir?: string },
   req: PurgeLeakRequest,
   touched?: PurgeTouched,
 ): PurgeLeakReport {
@@ -92,7 +92,7 @@ export function purgeLeak(
     db.exec("PRAGMA secure_delete=OFF");
   }
 
-  for (const dir of [paths.outputsDir, paths.reportsDir]) report.rewrittenFiles += rewriteFiles(dir, redactor);
+  for (const dir of [paths.outputsDir, paths.reportsDir, ...(paths.workflowInputsDir ? [paths.workflowInputsDir] : [])]) report.rewrittenFiles += rewriteFiles(dir, redactor);
   return report;
 }
 

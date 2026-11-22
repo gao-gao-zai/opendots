@@ -17,6 +17,8 @@ import { DotsSettings, PurgeLeak } from "./DotsSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
+import { SkillsSettings } from "./SkillsSettings.tsx";
+import { ModelProfilesSettings } from "./ModelProfilesSettings.tsx";
 import { NotifySettings } from "./NotifySettings.tsx";
 import { PatrolSettings } from "./PatrolSettings.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
@@ -38,6 +40,8 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "workspaces", label: "工作区" },
   { id: "dots", label: "Dot" },
   { id: "brain", label: brainText.section },
+  { id: "skills", label: "Skills" },
+  { id: "models", label: "模型资料" },
   { id: "budget", label: "预算" },
   { id: "patrol", label: "巡检" },
   { id: "schedules", label: "定时任务" },
@@ -68,6 +72,10 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <DotsSettings itemId={route.itemId} />;
     case "brain":
       return <BrainSettings />;
+    case "skills":
+      return <SkillsSettings />;
+    case "models":
+      return <ModelProfilesSettings />;
     case "budget":
       return <BudgetSettings />;
     case "patrol":

@@ -378,6 +378,19 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     next_run_at: "nextRunAt",
     updated_at: "updatedAt",
   }),
+  skillPackages: payloadTable("skillPackages", "skill_packages", "skill_package_id", {
+    skill_id: "skillId", version: "version", enabled: "enabled", source: "source", created_at: "createdAt", updated_at: "updatedAt",
+  }),
+  modelProfiles: payloadTable("modelProfiles", "model_profiles", "model_profile_id", {
+    provider: "provider", enabled: "enabled", origin: "origin", updated_at: "updatedAt",
+  }),
+  workflows: payloadTable("workflows", "workflows", "workflow_id", {
+    dot_id: "dotId", work_order_id: "workOrderId", workspace_id: "workspaceId", revision: "revision", state: "state", updated_at: "updatedAt",
+  }),
+  workflowArtifacts: payloadTable("workflowArtifacts", "workflow_artifacts", "workflow_artifact_id", {
+    workflow_id: "workflowId", dot_id: "dotId", revision: "revision", operation_id: "operationId", kind: "kind", version: "version",
+    source_agent_id: "sourceAgentId", source_turn_id: "sourceTurnId", created_at: "createdAt",
+  }),
 };
 
 /** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions、api_token_usage 不是投影，不在这里。 */

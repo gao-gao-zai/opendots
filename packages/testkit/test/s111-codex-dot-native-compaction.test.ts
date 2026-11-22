@@ -10,6 +10,7 @@
 // turn/completed 一起到。
 import { afterEach, expect, test } from "vitest";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { expectReplyStyleContext, expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { RESEED_NOTE } from "../../server/src/dot/external/content.ts";
 import { EXTERNAL_SEED_NOTE } from "../../server/src/dot/prompt.ts";
 import { FLUSH_TOOL_BLOCK_TEXT } from "../../server/src/dot/runtime.ts";
@@ -153,13 +154,15 @@ test("111a 主动压缩：真实读数过触发点 → 存记忆的一轮只放�
   expect(thread.turns.map((t) => t.kind)).toEqual(["turn", "turn", "compact", "turn"]);
   expect(sessionOf(m).id).toBe(session.id);
   const env = parseEnvelope(inputs[2]!, session.nonce);
-  expect(env.items.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expect(env.items.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice", "user_message"]);
+  expectSkillContext(env.items, session);
+  expectReplyStyleContext(env.items);
   expect(env.items[0]).toMatchObject({ source: "platform", body: RESEED_NOTE });
   expect(env.items[1]).toMatchObject({ source: "platform", body: EXTERNAL_SEED_NOTE });
   // 记忆索引是现生成的：带上存记忆那一轮存下的那条。
-  expect(env.items[3]!.body).toContain("周报的格式");
-  expect(env.items[4]!.body).toContain("# 状态板");
-  expect(env.items[5]).toMatchObject({ source: "user", attrs: { delivery: d2 }, body: "这周的周报开始写吧" });
+  expect(env.items.find((item) => item.kind === "memory_index")!.body).toContain("周报的格式");
+  expect(env.items.find((item) => item.kind === "status_board")!.body).toContain("# 状态板");
+  expect(env.items.at(-1)).toMatchObject({ source: "user", attrs: { delivery: d2 }, body: "这周的周报开始写吧" });
   // 这一批只发进 Codex 一次，只送达一次。
   expect(sentCount(m, d2)).toBe(1);
   expect(deliveredCount(m, d2)).toBe(1);
@@ -206,7 +209,10 @@ test("111b 压缩条目和压缩那一轮的 turn/completed 一起到、压缩�
   // 补发和 d2 只进 Codex 一次：第三次 turn/start 是"补发 + d2"，之后没有别的轮次。
   const inputs = fake.turnInputs();
   expect(inputs).toHaveLength(3);
-  expect(parseEnvelope(inputs[2]!, session.nonce).items.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  const reseedItems = parseEnvelope(inputs[2]!, session.nonce).items;
+  expectSkillContext(reseedItems, session);
+  expectReplyStyleContext(reseedItems);
+  expect(reseedItems.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice", "user_message"]);
   expect(sentCount(m, d2)).toBe(1);
   expect(deliveredCount(m, d2)).toBe(1);
   expect(fake.dotThreads()[0]!.turns.map((t) => t.kind)).toEqual(["turn", "turn", "compact", "turn"]);
@@ -236,9 +242,11 @@ test("111c 主动压缩完没有 pending 投递：不开轮次，补发等下一
   const inputs = fake.turnInputs();
   expect(inputs).toHaveLength(3);
   const env = parseEnvelope(inputs[2]!, session.nonce);
-  expect(env.items.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expect(env.items.map((i) => i.kind)).toEqual(["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice", "user_message"]);
+  expectSkillContext(env.items, session);
+  expectReplyStyleContext(env.items);
   expect(env.items[0]!.body).toBe(RESEED_NOTE);
-  expect(env.items[5]!.attrs).toEqual({ delivery: d2 });
+  expect(env.items.at(-1)!.attrs).toEqual({ delivery: d2 });
   expect(sessionOf(m).reseedPending).toBeNull();
   expect(fake.errors).toEqual([]);
 });

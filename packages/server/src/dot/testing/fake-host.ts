@@ -16,6 +16,7 @@ import {
   AGENT_MCP_SERVER_NAME,
   Command as CommandSchema,
   CODEX_RUNTIME_ID,
+  DEFAULT_SKILL_IDS,
   CommandRejected,
   ID_PREFIX,
   PATROL_MIN_INTERVAL_MIN,
@@ -848,6 +849,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       projectIds: p.projectIds,
       permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       allowHostAgents: p.allowHostAgents,
+      skillIds: p.skillIds ?? [...DEFAULT_SKILL_IDS],
+      workflowPolicy: p.workflowPolicy ?? "ask_before_design_build",
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",
       pauseReason: null,
@@ -979,6 +982,8 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       nonce: p.newSession.nonce,
       systemPrompt: p.newSession.systemPrompt,
       tools: p.newSession.tools,
+      skillSnapshot: p.newSession.skillSnapshot,
+      replyStyleVersion: p.newSession.replyStyleVersion,
       startedAt: d.now,
       endedAt: null,
       lastContextTokens: null,
@@ -1043,6 +1048,10 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       message: JSON.parse(JSON.stringify(p.message)),
       board: p.board ?? null,
     });
+    if (p.replyStyleVersion !== undefined) {
+      const session = must(d, "dotSessions", p.sessionId, "会话");
+      d.put("dotSessions", { ...session, replyStyleVersion: Math.max(session.replyStyleVersion, p.replyStyleVersion) });
+    }
     for (const id of p.deliveryIds) {
       const dl = d.get("deliveries", id);
       if (dl && (dl.status === "pending" || dl.status === "held")) {
@@ -1164,6 +1173,9 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     d.put("agents", {
       id,
       dotId: p.dotId,
+      workflowId: p.workflowId ?? null,
+      workflowOperationId: p.workflowOperationId ?? null,
+      workflowRole: null,
       workOrderId: p.workOrderId,
       workspaceId: p.target?.kind === "workspace" ? p.target.workspaceId : p.workspaceId ?? null,
       executionKind: p.target?.kind === "host" ? "host" : "workspace",

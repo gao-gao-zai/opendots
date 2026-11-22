@@ -38,6 +38,10 @@ import {
   UserProfile,
   WorkOrder,
   Workspace,
+  SkillPackage,
+  ModelProfile,
+  Workflow,
+  WorkflowArtifact,
   type CommandRoute,
   type CommandType,
 } from "@opendots/contracts";
@@ -86,6 +90,10 @@ export function jsonSchemaOf(schema: z.ZodType, io: "input" | "output" = "output
 }
 
 const COMPONENTS = {
+  SkillPackage,
+  ModelProfile,
+  Workflow,
+  WorkflowArtifact,
   AgentRuntime,
   Project,
   CommandConfig,
@@ -345,6 +353,13 @@ interface ReadDoc {
 const PAGE = ["after", "limit"];
 
 const READ_DOCS: Record<ReadPath, ReadDoc> = {
+  "/skills": { summary: "已安装技能及保留版本", json: listOf(ref("SkillPackage")) },
+  "/skills/:id": { summary: "技能完整内容及版本", json: ref("SkillPackage") },
+  "/model-profiles": { summary: "模型特点、证据、价格与用户覆盖", json: listOf(ref("ModelProfile")) },
+  "/workflows": { summary: "协作工作流", query: ["workOrderId", "dotId", "state"], json: listOf(ref("Workflow")) },
+  "/workflows/:id": { summary: "工作流阶段、审批与操作", json: ref("Workflow") },
+  "/workflows/:id/artifacts": { summary: "工作流版本化产物", json: listOf(ref("WorkflowArtifact")) },
+  "/workflow-artifacts/:id": { summary: "工作流完整产物与来源", json: ref("WorkflowArtifact") },
   "/system": { summary: "版本、数据目录和自检结果", json: SYSTEM_INFO },
   "/projects": { summary: "项目列表", json: listOf(ref("Project")) },
   "/projects/:id": { summary: "项目", json: ref("Project") },
@@ -509,7 +524,9 @@ function requestBodySchema(route: CommandRoute): JsonSchema {
     if (k in payload.shape) drop[k] = true;
   }
   // 参数细化在提交时执行。生成路由文档需先取字段，Zod 不允许直接 omit 带细化的对象。
-  const schema = jsonSchemaOf(z.object(payload.shape).omit(drop).extend({ commandId }), "input");
+  const body = z.object(payload.shape).omit(drop).extend({ commandId });
+  // 导入端接收正文/清单；记录身份、摘要、来源和时间由服务器生成。
+  const schema = jsonSchemaOf(route.command === "skill.install" ? body.extend({ package: SkillPackage.omit({ id: true, contentHash: true, source: true, createdAt: true, updatedAt: true }) }) : body, "input");
   if (route.command === "agent.create" || route.command === "agent.spawn") {
     schema.oneOf = [
       { required: ["target"], not: { required: ["workspaceId"] } },

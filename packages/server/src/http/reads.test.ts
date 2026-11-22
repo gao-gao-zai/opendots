@@ -290,7 +290,7 @@ describe("OpenAPI", () => {
     expect(Object.keys(doc.components.schemas.Agent?.properties ?? {})).toContain("status");
     // 请求体去掉了路径参数和服务端补的字段
     const send = doc.paths["/agents/{id}/messages"]?.post?.requestBody?.content["application/json"]?.schema.properties ?? {};
-    expect(Object.keys(send).sort()).toEqual(["commandId", "mode", "text"]);
+    expect(Object.keys(send).sort()).toEqual(["commandId", "mode", "text", "workflowId", "workflowOperationId"]);
     const secret = doc.paths["/secrets/{name}"]?.put?.requestBody?.content["application/json"]?.schema.properties ?? {};
     expect(Object.keys(secret).sort()).toEqual(["commandId", "value"]);
     // 检查命令的运行时机（6.4）：实体和提议命令都带着。

@@ -17,7 +17,7 @@ function world() {
     workspaceId: string;
   };
   const newDot = (name: string, nonce: string) => {
-    const dotId = (s.run("user", { type: "dot.create", payload: { name, model: MODEL, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+    const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name, model: MODEL, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
     const rot = s.one("dot.session.rotate", (e) => (e.body.payload as { dotId: string }).dotId === dotId);
     s.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce, systemPrompt: "sys", tools: [] } } });
     s.succeed(rot);

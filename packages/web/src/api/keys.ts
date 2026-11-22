@@ -25,6 +25,10 @@ export type ListName =
   | "infoTasks"
   | "memoryRepos"
   | "dotCompactions"
+  | "skillPackages"
+  | "modelProfiles"
+  | "workflows"
+  | "workflowArtifacts"
   | "runtimes";
 
 const list = (name: ListName, filter: ListFilter = {}) => [name, filter] as const;
@@ -65,6 +69,14 @@ export const qk = {
   agents: (filter: AgentListFilter = {}) => list("agents", filter),
   agent: (id: string) => ["agent", id] as const,
   agentHostEnvironment: (id: string) => ["agentHostEnvironment", id] as const,
+  skillPackages: () => list("skillPackages"),
+  skillPackage: (id: string) => ["skillPackage", id] as const,
+  modelProfiles: () => list("modelProfiles"),
+  modelProfile: (id: string) => ["modelProfile", id] as const,
+  workflows: (filter: { workOrderId?: string; dotId?: string } = {}) => list("workflows", filter),
+  workflow: (id: string) => ["workflow", id] as const,
+  workflowArtifacts: (workflowId: string) => list("workflowArtifacts", { workflowId }),
+  workflowArtifact: (id: string) => ["workflowArtifact", id] as const,
   agentTurns: (agentId: string) => list("agentTurns", { agentId }),
   /** 分页（useInfiniteQuery）。 */
   agentItems: (agentId: string) => ["agentItems", agentId] as const,

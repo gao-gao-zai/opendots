@@ -40,6 +40,7 @@ import {
   type BoardSnapshot,
   COMPACTION_TERMINAL,
   MEMORY_USAGE_MAX_PER_TURN,
+  REPLY_STYLE_VERSION,
   ids,
 } from "@opendots/contracts";
 import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, windowOverrideOf, type BoardExtra, type CapHit } from "@opendots/core";
@@ -52,7 +53,8 @@ import { collectUserMessages, messagesForSummary, previousSummaryOf, selectUserM
 import { serializeConversation } from "../compaction/serialize.ts";
 import { buildSerializedPromptText } from "../compaction/summarize-serialized.ts";
 import type { DotLogger, DotRuntimeDeps, Timers } from "../deps.ts";
-import { buildExternalSeed, buildExternalSessionContent } from "../prompt.ts";
+import { buildExternalSeed, buildExternalSessionContent, DEFAULT_DOT_BEHAVIOR } from "../prompt.ts";
+import { replyStyleUpdateItem, replyStyleVersionIn, skillReadReferences, withSkillReadReferences } from "../skill-context.ts";
 import { BLOCKED_STATUSES, FLUSH_TOOL_BLOCK_TEXT } from "../runtime.ts";
 import { estimateTextTokens } from "../stream.ts";
 import type { DotOutputSink } from "../output.ts";
@@ -256,6 +258,7 @@ interface InFlightBatch {
   forTurn: number;
   /** 带了"上一轮被重启打断"（4.10）：确认送达后才算送过（送达前进程又没了的，重起后再送）。 */
   notice?: boolean;
+  replyStyleVersion?: number;
 }
 
 /** 开着的大脑会话。 */
@@ -869,7 +872,7 @@ export class ExternalDotRuntime {
       if (session.seedCount > 0) {
         for (const r of rows.filter((x) => x.ordinal < session.seedCount)) lead.push(...itemsOf(messageText(r.message) ?? "", session.nonce));
       } else {
-        const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs });
+        const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs, skillSnapshot: session.skillSnapshot, skillReadRefs: skillReadReferences(session.skillSnapshot, rows) });
         lead.push(...seed.items);
         board = seed.board;
       }
@@ -881,8 +884,9 @@ export class ExternalDotRuntime {
     ) {
       // 钩子的驱动正常由钩子补发；到了新的一轮还没补上（钩子没来），并进这次输入。
       // 压缩后的补发（2.12 第 3 步、第一层兜底）：并进下一次输入。这一轮已经补发过的，不再插话（reseededTurn）。
-      const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs });
+      const seed = buildExternalSeed(this.deps.store, this.dot()!, { nonce: session.nonce, nowMs, skillSnapshot: session.skillSnapshot, skillReadRefs: skillReadReferences(session.skillSnapshot, rows) });
       lead.push(...reseedItems(session.nonce, seed.items));
+      lead.push(replyStyleUpdateItem(session.nonce, DEFAULT_DOT_BEHAVIOR));
       board = seed.board;
       reseedFor = session.reseedPending;
     }
@@ -901,12 +905,14 @@ export class ExternalDotRuntime {
       board = x.board;
     }
     if (deliveries.length === 0 && lead.length === 0) return;
+    const replyStyleVersion = (session.replyStyleVersion ?? 0) < REPLY_STYLE_VERSION && !inFlight.some((batch) => batch.replyStyleVersion === REPLY_STYLE_VERSION) ? REPLY_STYLE_VERSION : undefined;
+    if (replyStyleVersion && !lead.some((item) => item.includes(`reply_style_version=${REPLY_STYLE_VERSION}`))) lead.push(replyStyleUpdateItem(session.nonce, DEFAULT_DOT_BEHAVIOR));
     const text = renderExternalBatch(session.nonce, nowMs, deliveries, lead, extras);
     const deliveryIds = deliveries.map((d) => d.id);
     for (const id of deliveryIds) this.inFlight.add(id);
     if (board) this.takenBoard = board;
     if (mode === "turn") this.nextPurpose = "batch";
-    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0, notice };
+    const entry: InFlightBatch = { text, deliveryIds, board, reseedFor, flushOf: null, missedIds: missed.map((c) => c.commandId), seed: needsSeed, forTurn: 0, notice, ...(replyStyleVersion ? { replyStyleVersion } : {}) };
     const ok = await this.deliverText(live, entry, mode);
     if (!ok) {
       for (const id of deliveryIds) this.inFlight.delete(id);
@@ -1012,7 +1018,8 @@ export class ExternalDotRuntime {
       const found = deliveryIdsIn(text, session.nonce).filter((id) => pending.has(id));
       if (found.length === 0) continue;
       for (const id of found) pending.delete(id);
-      await this.appendMessage(session.id, "user", { role: "user", content: [{ type: "text", text }], timestamp: this.deps.clock.nowMs() }, { deliveryIds: found });
+      const needsStyleUpdate = (this.deps.store.get("dotSessions", session.id)?.replyStyleVersion ?? 0) < REPLY_STYLE_VERSION;
+      await this.appendMessage(session.id, "user", { role: "user", content: [{ type: "text", text }], timestamp: this.deps.clock.nowMs() }, { deliveryIds: found, replyStyleVersion: needsStyleUpdate ? replyStyleVersionIn(text, session.nonce) : undefined });
     }
   }
 
@@ -1375,7 +1382,7 @@ export class ExternalDotRuntime {
       // 带了补说明（2.10）：记下说明过的命令，重启后不再说第二遍。
       ...(b.missedIds.length > 0 ? { opendots: { missedCommandIds: b.missedIds } } : {}),
     };
-    const ordinal = await this.appendMessage(live.sessionId, "user", message, { deliveryIds: b.deliveryIds, board: b.board, reseedFor: b.reseedFor });
+    const ordinal = await this.appendMessage(live.sessionId, "user", message, { deliveryIds: b.deliveryIds, board: b.board, reseedFor: b.reseedFor, replyStyleVersion: b.replyStyleVersion });
     for (const id of b.deliveryIds) this.inFlight.delete(id);
     if (ordinal === null) return;
     if (b.board) {
@@ -1632,14 +1639,21 @@ export class ExternalDotRuntime {
     const dot = this.dot();
     if (!session || !dot) return;
     const nowMs = this.deps.clock.nowMs();
-    const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs });
-    const text = renderPlatformBatch(session.nonce, nowMs, reseedItems(session.nonce, seed.items));
+    const refs = skillReadReferences(session.skillSnapshot, this.sessionRows(session.id));
+    const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs, skillSnapshot: session.skillSnapshot, skillReadRefs: refs });
+    const text = renderPlatformBatch(session.nonce, nowMs, [...reseedItems(session.nonce, seed.items), replyStyleUpdateItem(session.nonce, DEFAULT_DOT_BEHAVIOR)]);
     // 超过钩子的上限时驱动自己 append 全文（B 块约定），这里不再 append。
-    await live.session.respondReseed(requestId, text).catch((err) => this.log("warn", `回答补发请求出错：${errText(err)}`));
+    try {
+      await live.session.respondReseed(requestId, text);
+    } catch (err) {
+      this.log("warn", `回答补发请求出错：${errText(err)}`);
+      // 未送达不能把规则版本标成已确认，也不能消掉尚未补发的状态。
+      return;
+    }
     // 记下补发。不依赖它和 compaction 事件的先后（V22）：reseedPending 已经记上就带 reseedFor 清掉它；还没记上的，
     // compaction 事件到了以后 onCompaction 看到这次已经回答过（reseedAnswered），补记一条带 reseedFor 的空补发标记。
     const fresh = this.currentSession() ?? session;
-    await this.appendMessage(live.sessionId, "user", { role: "user", content: [{ type: "text", text }], timestamp: nowMs }, { board: seed.board, reseedFor: fresh.reseedPending });
+    await this.appendMessage(live.sessionId, "user", withSkillReadReferences({ role: "user", content: [{ type: "text", text }], timestamp: nowMs }, refs), { board: seed.board, reseedFor: fresh.reseedPending, replyStyleVersion: fresh.replyStyleVersion < REPLY_STYLE_VERSION ? REPLY_STYLE_VERSION : undefined });
     if (fresh.reseedPending === null) this.reseedAnswered = true;
   }
 
@@ -1841,7 +1855,7 @@ export class ExternalDotRuntime {
     sessionId: string,
     role: string,
     message: unknown,
-    opts: { deliveryIds?: string[]; board?: BoardSnapshot | null; reseedFor?: string | null; excluded?: boolean } = {},
+    opts: { deliveryIds?: string[]; board?: BoardSnapshot | null; reseedFor?: string | null; excluded?: boolean; replyStyleVersion?: number } = {},
   ): Promise<number | null> {
     this.syncOrdinal(sessionId);
     const ordinal = this.nextOrdinal++;
@@ -1857,6 +1871,7 @@ export class ExternalDotRuntime {
         excluded: opts.excluded ?? false,
         ...(opts.board ? { board: opts.board } : {}),
         ...(opts.reseedFor ? { reseedFor: opts.reseedFor } : {}),
+        ...(opts.replyStyleVersion ? { replyStyleVersion: opts.replyStyleVersion } : {}),
       },
     });
     if (out.status === "rejected") {
@@ -2102,8 +2117,8 @@ export class ExternalDotRuntime {
         this.handoverReason ??= "大脑进程起不来";
         return true;
       }
-      const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs: this.deps.clock.nowMs() });
-      const reseed = renderPlatformBatch(session.nonce, this.deps.clock.nowMs(), reseedItems(session.nonce, seed.items));
+      const seed = buildExternalSeed(this.deps.store, dot, { nonce: session.nonce, nowMs: this.deps.clock.nowMs(), skillSnapshot: session.skillSnapshot, skillReadRefs: skillReadReferences(session.skillSnapshot, this.sessionRows(session.id)) });
+      const reseed = renderPlatformBatch(session.nonce, this.deps.clock.nowMs(), [...reseedItems(session.nonce, seed.items), replyStyleUpdateItem(session.nonce, DEFAULT_DOT_BEHAVIOR)]);
       const tokensBefore = this.exactReading ?? session.lastContextTokens ?? c.tokensBefore;
       this.nextPurpose = "compaction_summary";
       const done = new Promise<{ ok: boolean; error: string | null; preTokens: number | null }>((resolve) => {
@@ -2346,14 +2361,15 @@ export class ExternalDotRuntime {
       new Set(),
       settings.compaction.userMessagesMaxChars,
     );
-    const seed = buildExternalSeed(store, dot, { nonce, nowMs });
+    const skillReadRefs = skillReadReferences(session.skillSnapshot, rows);
+    const seed = buildExternalSeed(store, dot, { nonce, nowMs, skillSnapshot: session.skillSnapshot, skillReadRefs });
     const items = [renderItem(nonce, "platform", "compaction", {}, HANDOVER_SEED_INTRO)];
     if (c.summary) items.push(renderItem(nonce, "dot", "compaction_summary", { from_dot: this.dotId, compaction: c.id }, c.summary));
     else items.push(renderItem(nonce, "platform", "compaction", {}, NO_SUMMARY_TEXT));
     for (const u of users) items.push(renderItem(nonce, "user", "earlier_user_message", { delivery: u.deliveryId ?? "", at: u.at }, u.text));
     items.push(...seed.items.slice(1));
     const text = renderPlatformBatch(nonce, nowMs, items);
-    const content = buildExternalSessionContent(store, dot, { nonce, nowMs, kind: dot.brain.kind });
+    const content = buildExternalSessionContent(store, dot, { nonce, nowMs, kind: dot.brain.kind, skillSnapshot: session.skillSnapshot, skillReadRefs });
     const overhead = defaultBaseOverhead(dot.brain.kind, content.tools);
     const contextTokens = overhead + estimateTextTokens(content.systemPrompt) + estimateTextTokens(text);
     await this.closeLive(true);
@@ -2367,9 +2383,11 @@ export class ExternalDotRuntime {
           board: seed.board,
           toolsetVersion: content.toolsetVersion,
           profileRev: seed.profileRev,
+          skillSnapshot: content.skillSnapshot,
+          replyStyleVersion: content.replyStyleVersion,
           contextTokens,
         },
-        messages: [{ role: "user", message: { role: "user", content: [{ type: "text", text }], timestamp: nowMs }, board: null }],
+        messages: [{ role: "user", message: withSkillReadReferences({ role: "user", content: [{ type: "text", text }], timestamp: nowMs }, skillReadRefs), board: null }],
         seedCount: 1,
         cutOrdinal: null,
       },

@@ -27,7 +27,7 @@ import {
   type Gate,
   type VaultState,
 } from "@opendots/contracts";
-import { decide, hostEffectWriteBlockers } from "@opendots/core";
+import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
@@ -786,6 +786,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           return null;
         }
       },
+      workflowWorkspaceState: async (cwd) => { const repo = git.repo(cwd); return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
       logger,
       // 花费记账在后面才建；事件只在 Agent 跑起来以后才来，那时已经建好了。
       onAgentEvent: (agentId, generation, ev) => spend.noteAgentEvent(agentId, generation, ev),
@@ -1000,6 +1001,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     probe,
     runtimes: runtimeHandlers,
     info: infoDeps,
+    redactText,
     ...(winSandbox.setup ? { windowsSandboxSetup: winSandbox.setup } : {}),
   });
   const executor = new EffectExecutor({
@@ -1008,7 +1010,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     handlers,
     clock,
     maxAttempts: () => settings().executor.maxAttempts,
-    canStart: (effect) => hostEffectWriteBlockers(store, effect).length === 0,
+    canStart: (effect) => hostEffectWriteBlockers(store, effect).length === 0 && workflowEffectBlockers(store, effect.body).length === 0,
     ...(opts.executor?.backoff ? { backoff: opts.executor.backoff } : {}),
     ...(opts.executor?.scheduler ? { scheduler: opts.executor.scheduler } : {}),
     logger,
@@ -1323,6 +1325,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 补齐三个内置条目（m4-spec 13.1），在检测之前。
     const builtin = await bus.submit({ commandId: `cmd:rtbuiltin:${startedAt}`, actor: "runtime", issuedAt: clock.now(), body: { type: "runtime.ensure_builtin", payload: {} } });
     if (builtin.status === "rejected") logger.warn(`补齐内置的外部智能体条目被拒绝：${builtin.message}`);
+    const catalog = await bus.submit({ commandId: `cmd:catalogbuiltin:${startedAt}`, actor: "startup", issuedAt: clock.now(), body: { type: "catalog.ensure_builtin", payload: {} } });
+    if (catalog.status === "rejected") logger.warn(`补齐内置技能和模型资料被拒绝：${catalog.message}`);
     stillStarting();
     await dots.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
@@ -1581,7 +1585,7 @@ export async function purgeLeakEverywhere(
 ): Promise<PurgeLeakReport> {
   // 有要重建的记忆仓库时，在改写数据库的事务里先记到库外（purge-pending）：重建中途失败或进程退出，之后也有人接着做（m3-spec 3.7）。
   const touched: PurgeTouched = { memoryScopes: new Set(), ...(memory ? { persist: (s: ReadonlySet<string>) => memory.markPurgePending(s) } : {}) };
-  const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir }, input, touched);
+  const report = purgeLeak(db, vault, { outputsDir: paths.outputsDir, reportsDir: paths.reportsDir, workflowInputsDir: join(paths.dataDir, "workflow-inputs") }, input, touched);
   report.rewrittenFiles += purgeInfoFiles(paths.dataDir, leakRedactor(vault, input));
   // 记忆仓库的 git 历史（m3-spec 3.7）：这次改写过写入记录的仓库，加上之前没重建完的，按脱敏后的写入从 rev 1 起重新提交。
   // 清除不经过命令，没有地方排动作，所以在这里同步做完、占着那个仓库的锁（memory.commit 等它），再报告完成。

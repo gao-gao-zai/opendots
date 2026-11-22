@@ -2,6 +2,7 @@
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
   PATROL_MIN_INTERVAL_MIN,
+  DEFAULT_SKILL_IDS,
   newSessionBrainFields,
   patrolIntervalProblem,
   toolCheckAckable,
@@ -14,6 +15,7 @@ import {
   type ModelRef,
   type Request,
 } from "@opendots/contracts";
+import { validateSessionSkillSnapshot, validateDotSkills } from "./skills-models.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBudgetResume, validateBudgetPatch } from "./budget.ts";
@@ -271,6 +273,8 @@ export const dotHandlers: H = {
       id,
       name,
       charter: p.charter,
+      skillIds: validateDotSkills(d, p.skillIds ?? (d.viaClient ? [] : DEFAULT_SKILL_IDS)),
+      workflowPolicy: p.workflowPolicy ?? (d.viaClient ? "off" : "ask_before_design_build"),
       model: p.model,
       projectIds: p.projectIds,
       allowHostAgents: chief ? false : p.allowHostAgents,
@@ -368,6 +372,8 @@ export const dotHandlers: H = {
     const patch: Partial<Dot> = {};
     if (name !== undefined) patch.name = name;
     if (p.charter !== undefined) patch.charter = p.charter;
+    if (p.skillIds !== undefined) patch.skillIds = validateDotSkills(d, p.skillIds);
+    if (p.workflowPolicy !== undefined) patch.workflowPolicy = p.workflowPolicy;
     if (model !== dot.model) patch.model = model;
     if (brainChanged) patch.brain = brain;
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
@@ -556,6 +562,8 @@ export const dotHandlers: H = {
       status: "active",
       nonce: p.newSession.nonce,
       systemPrompt: p.newSession.systemPrompt,
+      skillSnapshot: p.newSession.toolsetVersion >= 7 ? validateSessionSkillSnapshot(d, dot, p.newSession.skillSnapshot) : [],
+      replyStyleVersion: p.newSession.replyStyleVersion,
       tools: p.newSession.tools,
       startedAt: d.now,
       endedAt: null,
@@ -622,6 +630,12 @@ export const dotHandlers: H = {
       message: p.message,
       board: p.board ?? null,
     });
+    if (p.replyStyleVersion !== undefined) {
+      if (cmd.actor !== "runtime") reject("forbidden", "只有平台能记录可信回复规则的版本");
+      const session = must(d, "dotSessions", p.sessionId, "会话");
+      if (p.replyStyleVersion <= session.replyStyleVersion) reject("conflict", "这个会话已应用此版本或更新的回复规则，不能重复追加");
+      d.put("dotSessions", { ...session, replyStyleVersion: p.replyStyleVersion });
+    }
     // 同一个事务里把拼进这条消息的投递标为送达（D-163）。
     for (const id of p.deliveryIds) {
       const dl = d.get("deliveries", id);

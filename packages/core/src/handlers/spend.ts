@@ -4,6 +4,8 @@
 // （proxy/spend.ts，Dot 空闲时提交 dot.pause），和调度里的 cost_cap 挡住成对。C 块的文件。
 import type { AgentSpend } from "@opendots/contracts";
 import { anyCapConfigured, capStatus, periodKey, totalCapStatus } from "../cost.ts";
+import { workflowBudgetProblem, updateWorkflow } from "./workflow-state.ts";
+import { setAgent } from "./helpers.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { checkWorkOrderBudget, interruptMeteredAgent, interruptMeteredAgents } from "./budget.ts";
@@ -81,6 +83,17 @@ export const spendHandlers: H = {
     d.put("agentTurns", { ...turn, spend });
     const a = d.get("agents", turn.agentId);
     if (a) noteUntracked(d, a.runtimeId, turn.dotId, spend);
+    if (a?.workflowId) {
+      const workflow = d.get("workflows", a.workflowId);
+      const budget = workflow ? workflowBudgetProblem(d, workflow) : null;
+      if (workflow && budget) {
+        updateWorkflow(d, workflow.id, { state: "blocked", error: budget });
+        if (["running", "waiting"].includes(a.status) && a.currentTurnId && !a.interruptRequested) {
+          d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
+          setAgent(d, a.id, { interruptRequested: true });
+        }
+      }
+    }
     const grew = (spend.costUsd ?? 0) > (prev?.costUsd ?? 0);
     if (grew) {
       // 跨过上限：打断这个 Dot（平台总上限时是所有）正在跑的有计量的 Agent（m5-spec 6.5）。已经要求打断的不再发。

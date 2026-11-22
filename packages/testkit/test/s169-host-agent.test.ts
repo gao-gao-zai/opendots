@@ -55,7 +55,7 @@ test("电脑任务归档保留产物，显式清理后重开新代环境不恢�
   expect(sc.codex.sessions).toHaveLength(1);
 });
 
-test("无绑定项目的专业Dot通过V6工具派电脑任务并收到原有汇报投递", async () => {
+test("无绑定项目的专业Dot通过当前工具派电脑任务并收到原有汇报投递", async () => {
   scenario = await Scenario.create({ bare: true, script: async (session) => {
     await session.submitReport({ status: "done", summary: "只读电脑查询完成", changes: "未修改文件" });
     session.endTurn("completed");
@@ -64,7 +64,7 @@ test("无绑定项目的专业Dot通过V6工具派电脑任务并收到原有汇
   const { dotId } = await sc.run("user", { type: "dot.create", payload: { name: "电脑助手", charter: "负责电脑查询", projectIds: [], allowHostAgents: true, permissionCeiling: "read_only", model: { provider: "faux", modelId: "faux-1" } } }) as { dotId: string };
   await sc.until("专业Dot会话准备完成", () => !sc.get("dots", dotId).rotating);
   const sessionId = sc.get("dots", dotId).currentSessionId!;
-  expect(sc.get("dotSessions", sessionId).toolsetVersion).toBe(6);
+  expect(sc.get("dotSessions", sessionId).toolsetVersion).toBe(7);
   const spawned = await sc.dotTool<{ agentId: string }>("agent_spawn", { target: { kind: "host" }, title: "电脑查询", brief: "查询并汇报", preset: "read_only" }, { dotId });
   await sc.until("专业Dot收到电脑任务汇报", () => sc.find("deliveries", { dotId, kind: "agent_report" }).some((d) => d.status === "delivered"));
   expect(sc.get("agents", spawned.agentId)).toMatchObject({ dotId, executionKind: "host", workspaceId: null, status: "completed" });

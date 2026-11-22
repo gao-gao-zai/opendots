@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pure state-machine regressions: fixtures contain no runtime, HTTP or model calls.
+import { describe, expect, it } from "vitest";
+import { CODEX_CAPABILITIES, ids, type Workflow } from "@opendots/contracts";
+import { fx } from "./workflow-fixtures.ts";
+import { CoreSim } from "../src/testing.ts";
+import { Draft } from "../src/draft.ts";
+import { builtinRuntime } from "../src/handlers/runtime-records.ts";
+import { workflowPlanHash, workflowRuntimeSnapshots, newExecutionPolicy, workflowEffectBlockers } from "../src/handlers/workflow-state.ts";
+import { builtinSkillPackages, normalizeSkillPackage } from "../src/skill-catalog.ts";
+import { skillSnapshotForDot } from "../src/handlers/skills-models.ts";
+
+function world(approved = true) {
+  const s = new CoreSim();
+  for (const id of ["rt:claude", "rt:codex"]) {
+    const runtime = builtinRuntime(id, s.now)!;
+    runtime.enabled = true;
+    runtime.status = { ...runtime.status, state: "ready", version: "fixture", models: [id === "rt:claude" ? "claude-test" : "codex-test"], capabilities: CODEX_CAPABILITIES };
+    s.state.applyEvent({ type: "runtime.updated", payload: runtime });
+  }
+  s.state.applyEvent({ type: "project.created", payload: fx.project() });
+  s.state.applyEvent({ type: "workspace.updated", payload: fx.workspace({ kind: "worktree" }) });
+  s.state.applyEvent({ type: "dot.created", payload: fx.dot({ currentSessionId: null, workflowPolicy: "ask_before_design_build", skillIds: [] }) });
+  let w = fx.workflow({ state: approved ? "proposed" : "awaiting_approval", authorizedBy: approved ? "user" : null, authorizedAt: approved ? s.now : null });
+  s.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ status: "working", executionPolicy: { mode: "ask_before_design_build", strategy: approved ? "workflow" : "undecided", workflowId: approved ? w.id : null, singleRuntimeId: null, singleModel: null, singleConfigHash: null } }) });
+  const d = new Draft(s.state, { now: s.now, newId: (k) => s.newId(k) });
+  w = { ...w, runtimeSnapshot: workflowRuntimeSnapshots(d, w.plan) };
+  w.approvedPlanHash = approved ? workflowPlanHash(w) : null;
+  if (approved) s.state.applyEvent({ type: "workflow.updated", payload: w });
+  return { s, w };
+}
+function advance(s: CoreSim, w: Workflow, action: "start_design" | "start_implementation" | "consult" | "resume_implementation" | "verify", operationKey: string, question?: string) {
+  return s.run("user", { type: "workflow.advance", payload: { dotId: w.dotId, workflowId: w.id, action, operationKey, ...(question ? { question } : {}) } });
+}
+function boot(s: CoreSim) {
+  const start = s.one("agent.start");
+  if (start.body.type !== "agent.start") throw new Error("wrong effect");
+  const id = start.body.payload.agentId;
+  s.succeed(start, { nativeThreadId: `thread-${id}`, processId: "", headCommit: "head-1" });
+  return id;
+}
+function checkpoints(s: CoreSim) {
+  for (const cp of s.pending("checkpoint.commit")) s.succeed(cp, { commit: null, skipped: "no_changes", head: "head-1", excludedLarge: [], excludedArtifacts: [] });
+}
+function terminal(s: CoreSim, id: string, status: "completed" | "failed" = "completed", failure: unknown = null) {
+  s.ingest(id, { type: "turn.terminal", turnId: s.get("agents", id).currentTurnId, nativeTurnId: "native", status, failure });
+  checkpoints(s);
+}
+function capture(s: CoreSim, id: string, reportStatus: "done" | "partial" | "blocked" = "done") {
+  s.run("mcp", { type: "agent.report.submit", payload: { agentId: id, generation: s.get("agents", id).generation, report: { status: reportStatus, summary: "完整的阶段结果和项目证据" } } });
+  terminal(s, id);
+  for (const close of s.pending("agent.close_idle")) s.succeed(close);
+  const effect = s.one("workflow.capture_artifact");
+  if (effect.body.type !== "workflow.capture_artifact") throw new Error("wrong capture");
+  const p = effect.body.payload;
+  const w = s.get("workflows", p.workflowId);
+  const op = w.operations.find((o) => o.id === p.operationId)!;
+  const artifact = fx.workflowArtifact({ id: `wfa_${p.operationId}`, workflowId: w.id, dotId: w.dotId, revision: p.revision, operationId: p.operationId, kind: p.kind,
+    parentArtifactId: op.designArtifactId, workspaceId: w.workspaceId, sourceAgentId: id, sourceTurnId: p.turnId, baseCommit: op.baseCommit ?? "head-1" });
+  s.succeed(effect, { artifact });
+  return artifact;
+}
+function proposal(s: CoreSim, w: Workflow, dedupeKey = "proposal") {
+  return s.run("user", { type: "workflow.propose", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, plan: w.plan, dedupeKey } }).result as { workflowId: string; requestId: string };
+}
+
+describe("workflow authorization and immutable bindings", () => {
+  it("deduplicates a proposal after approval, and refuses another parallel authorization", () => {
+    const { s, w } = world(false); const first = proposal(s, w);
+    s.run("user", { type: "request.respond", payload: { requestId: first.requestId, by: "user", optionId: "approve" } });
+    expect(proposal(s, w)).toMatchObject({ workflowId: first.workflowId, requestId: first.requestId });
+    expect(s.state.find("workflows", {})).toHaveLength(1); expect(s.state.find("requests", { kind: "workflow_approval" })).toHaveLength(1);
+    expect(s.try("user", { type: "workflow.propose", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, plan: w.plan, dedupeKey: "another" } })).toMatchObject({ ok: false, code: "conflict" });
+  });
+  it.each(["single", "adjust"] as const)("lets the user choose %s when the rejected designer is offline", (optionId) => {
+    const { s, w } = world(false); const p = proposal(s, w);
+    const rt = s.get("agentRuntimes", "rt:claude"); s.state.applyEvent({ type: "runtime.updated", payload: { ...rt, status: { ...rt.status, state: "error", message: "offline" } } });
+    expect(s.try("user", { type: "request.respond", payload: { requestId: p.requestId, by: "user", optionId } })).toMatchObject({ ok: true });
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("rejects drift in effective Codex home before the next paid operation", () => {
+    const { s, w } = world(); s.run("user", { type: "settings.update", payload: { patch: { codex: { codexHome: "/tmp/another-home" } } } });
+    expect(s.try("user", { type: "workflow.advance", payload: { dotId: w.dotId, workflowId: w.id, action: "start_design", operationKey: "drift" } })).toMatchObject({ ok: false });
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("keeps basedOn restrictions but never transfers another task's workflow approval", () => {
+    const { s, w } = world(); const d = new Draft(s.state, { now: s.now, newId: (k) => s.newId(k) });
+    expect(newExecutionPolicy(d, w.dotId, w.workOrderId)).toMatchObject({ mode: "ask_before_design_build", strategy: "workflow", workflowId: null });
+  });
+  it("requires a safe Git worktree before any model is paid", () => {
+    const { s, w } = world(false); const ws = s.get("workspaces", w.workspaceId);
+    s.state.applyEvent({ type: "workspace.updated", payload: { ...ws, kind: "project_root" } });
+    expect(s.try("user", { type: "workflow.propose", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, plan: w.plan } })).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+});
+
+describe("one paid platform turn per durable operation", () => {
+  it("does not automatically buy a report followup when the report is missing", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "design-once"); const id = boot(s); terminal(s, id);
+    const current = s.get("workflows", w.id);
+    expect(current).toMatchObject({ state: "blocked", designTurnsUsed: 1 });
+    expect(current.operations[0]).toMatchObject({ status: "uncertain" });
+    expect(s.pending("agent.followup_report")).toHaveLength(0); expect(current.operations[0]!.turnIds).toHaveLength(1);
+  });
+  it("does not replay a limited operation through limit.resume_due", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "limited"); const id = boot(s);
+    terminal(s, id, "failed", { kind: "usage_limit", message: "fixture limit" });
+    const a = s.get("agents", id); expect(a.limited).not.toBeNull();
+    s.run("timer", { type: "limit.resume_due", payload: { agentId: id, sinceSequence: a.limited!.sinceSequence } });
+    expect(s.pending("agent.send")).toHaveLength(0); expect(s.pending("agent.ensure_session")).toHaveLength(0);
+    expect(s.get("workflows", w.id).operations[0]).toMatchObject({ status: "uncertain" });
+  });
+  it("records accepted-native/time-out as uncertain, terminates and never resends", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "unknown");
+    const start = s.one("agent.start"); const id = (start.body.payload as { agentId: string }).agentId;
+    s.fail(start, "native accepted then timed out", { failureKind: "workflow_outcome_unknown", message: "native accepted then timed out" });
+    expect(s.get("workflows", w.id)).toMatchObject({ state: "blocked", designTurnsUsed: 1 });
+    expect(s.get("workflows", w.id).operations[0]).toMatchObject({ status: "uncertain" });
+    expect(s.get("agents", id)).toMatchObject({ briefSent: true, pendingIntent: null, outbox: [] }); expect(s.pending("process.terminate")).toHaveLength(1);
+    expect(s.try("user", { type: "agent.message.send", payload: { agentId: id, from: "user", text: "继续" } })).toMatchObject({ ok: false });
+  });
+  it("captures a known partial result and allows explicit retry within the original quota", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "partial-1"); const id = boot(s); const artifact = capture(s, id, "partial");
+    expect(s.get("workflows", w.id)).toMatchObject({ state: "proposed", designTurnsUsed: 1, activeOperationId: null });
+    expect(s.get("workflowArtifacts", artifact.id)).toBeTruthy();
+    advance(s, w, "start_design", "partial-2");
+    expect(s.get("workflows", w.id).designTurnsUsed).toBe(2); expect(s.pending("agent.ensure_session")).toHaveLength(1);
+    expect(s.state.find("requests", { kind: "workflow_approval" })).toHaveLength(0);
+  });
+  it("does not dispatch again for the same completed operation key", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "once"); capture(s, boot(s));
+    expect(advance(s, w, "start_design", "once").result).toMatchObject({ deduplicated: true }); expect(s.get("workflows", w.id).designTurnsUsed).toBe(1);
+    expect(s.pending("agent.start")).toHaveLength(0); expect(s.pending("agent.ensure_session")).toHaveLength(0);
+  });
+  it("fails closed after a leak scrub changes an immutable artifact body without its hash", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "hash"); const artifact = capture(s, boot(s));
+    s.state.applyEvent({ type: "workflow_artifact.recorded", payload: { ...artifact, body: "[redacted]" } });
+    expect(s.try("user", { type: "workflow.advance", payload: { dotId: w.dotId, workflowId: w.id, action: "start_implementation", operationKey: "bad-hash" } })).toMatchObject({ ok: false });
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+});
+
+describe("baseline reservations and legacy management", () => {
+  it("allows an existing Agent's checkpoint to drain before a reserved workflow starts", () => {
+    const { s, w } = world();
+    s.state.applyEvent({ type: "agent.updated", payload: fx.agent({ id: "ag_old", workspaceId: w.workspaceId, status: "finishing", sessionLoaded: true }) });
+    advance(s, w, "start_design", "wait");
+    const body = { type: "checkpoint.commit" as const, payload: { agentId: "ag_old", workspaceId: w.workspaceId, turnId: "old-turn", turnOrdinal: 1, marker: "turn" as const } };
+    expect(workflowEffectBlockers(s.state, body)).toEqual([]);
+    expect(s.get("workflows", w.id).operations[0]).toMatchObject({ status: "reserved", agentId: null }); expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("rejects another same-workspace reservation before charging its quota", () => {
+    const { s, w } = world(); s.state.applyEvent({ type: "agent.updated", payload: fx.agent({ id: "ag_old", workspaceId: w.workspaceId, status: "running", sessionLoaded: true }) });
+    const other = { ...w, id: "wf_other", workOrderId: "wo_other" }; other.approvedPlanHash = workflowPlanHash(other);
+    s.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ id: other.workOrderId, status: "working", executionPolicy: { mode: "ask_before_design_build", strategy: "workflow", workflowId: other.id, singleRuntimeId: null, singleModel: null, singleConfigHash: null } }) });
+    s.state.applyEvent({ type: "workflow.updated", payload: other }); advance(s, w, "start_design", "first");
+    expect(s.try("user", { type: "workflow.advance", payload: { dotId: other.dotId, workflowId: other.id, action: "start_design", operationKey: "second" } })).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.get("workflows", other.id).designTurnsUsed).toBe(0);
+  });
+  it("freezes an explicit creation default so handover does not pretend to change a live model", () => {
+    const { s, w } = world(false); s.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "codex-test" } } } });
+    const r = s.run("user", { type: "agent.create", payload: { workspaceId: w.workspaceId, title: "direct", brief: "wait", preset: "read_only" } }).result as { agentId: string };
+    expect(s.get("agents", r.agentId).model).toBe("codex-test");
+    s.run("user", { type: "agent.handover", payload: { agentId: r.agentId, dotId: w.dotId, workOrderId: w.workOrderId } });
+    expect(s.get("workOrders", w.workOrderId).executionPolicy).toMatchObject({ strategy: "single", singleModel: "codex-test" });
+    expect(s.get("agents", r.agentId).model).toBe("codex-test");
+  });
+  it("keeps legacy admin dot.create omission safe without silently enabling new policy", () => {
+    const s = new CoreSim();
+    const tokenId = (s.run("user", { type: "api_token.create", payload: { name: "admin", scope: "admin" } }).result as { tokenId: string }).tokenId;
+    s.run("client", { type: "api_token.claim", payload: { tokenId, tokenHash: "f".repeat(64) } }, ids.apiTokenClaim(tokenId));
+    const result = s.run("client", { type: "dot.create", payload: { name: "legacy client", model: { provider: "faux", modelId: "fake" } } }, ids.clientApiCommand(tokenId, "legacy")).result as { dotId: string };
+    expect(s.get("dots", result.dotId)).toMatchObject({ skillIds: [], workflowPolicy: "off" });
+  });
+  it("chooses a disabled current Skill without silently falling back to the older version", () => {
+    const s = new CoreSim(); const sample = builtinSkillPackages(s.now)[0]!;
+    const p1 = normalizeSkillPackage({ ...sample, id: undefined, contentHash: undefined, source: "imported", version: "1.9" }, s.now);
+    const p2 = normalizeSkillPackage({ ...sample, id: undefined, contentHash: undefined, source: "imported", version: "1.10" }, s.now);
+    s.state.applyEvent({ type: "skill_package.updated", payload: p1 }); s.state.applyEvent({ type: "skill_package.updated", payload: { ...p2, enabled: false } });
+    expect(skillSnapshotForDot(s.state, { role: "specialist", skillIds: [sample.skillId] })).toEqual([]);
+  });
+});
+
+describe("crash and session-bound skills", () => {
+  it("never replays a workflow start whose initial acknowledgement was lost at restart", () => {
+    const { s, w } = world(); advance(s, w, "start_design", "crash-start");
+    const pending = s.one("agent.start"); const id = (pending.body.payload as { agentId: string }).agentId;
+    expect(s.get("agents", id).briefSent).toBe(false);
+    s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now, cleanedProcessIds: [] } });
+    expect(s.get("agents", id)).toMatchObject({ status: "interrupted", briefSent: true });
+    expect(s.get("workflows", w.id)).toMatchObject({ state: "blocked" });
+    expect(s.get("workflows", w.id).operations[0]).toMatchObject({ status: "uncertain" });
+    expect(s.pending("agent.start")).toHaveLength(0); expect(s.pending("agent.send")).toHaveLength(0);
+    expect(s.pending("agent.ensure_session")).toHaveLength(0);
+  });
+  it("freezes the session's Skill version when settings change before proposing a workflow", () => {
+    const { s, w } = world(false); s.run("startup", { type: "catalog.ensure_builtin", payload: {} });
+    const dot = s.get("dots", w.dotId);
+    s.state.applyEvent({ type: "dot.updated", payload: { ...dot, skillIds: ["model-routing"] } });
+    const snapshot = skillSnapshotForDot(s.state, s.get("dots", w.dotId));
+    s.run("runtime", { type: "dot.session.rotated", payload: { dotId: w.dotId, oldSessionId: null, newSession: { nonce: "snapshot", systemPrompt: "fixed prefix", tools: [], toolsetVersion: 7, skillSnapshot: snapshot } } });
+    s.run("user", { type: "dot.update", payload: { dotId: w.dotId, skillIds: [] } });
+    const p = proposal(s, w);
+    expect(s.get("workflows", p.workflowId).skillSnapshot.map((x) => x.id)).toEqual(snapshot.map((x) => x.id));
+  });
+});
+
+describe("safe defaults, explicit choices and trusted rule deduplication", () => {
+  it("allows the configured runtime's null/default model semantics without choosing another model", () => {
+    const { s, w } = world(false);
+    const r = s.run("user", { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, title: "small", brief: "read", preset: "read_only" } }).result as { agentId: string };
+    expect(s.get("workOrders", w.workOrderId).executionPolicy).toMatchObject({ strategy: "single", singleRuntimeId: "rt:codex", singleModel: null });
+    expect(s.get("agents", r.agentId).model).toBeNull();
+    expect(s.try("user", { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, title: "switch", brief: "read", model: "codex-test", preset: "read_only" } })).toMatchObject({ ok: false, code: "forbidden" });
+  });
+  it("reuses the permissions explicitly included in the user's single-model choice", () => {
+    const { s, w } = world(false); w.plan.implementation.network = true;
+    const p = proposal(s, w); s.run("user", { type: "request.respond", payload: { requestId: p.requestId, by: "user", optionId: "single" } });
+    s.run("user", { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, title: "approved single", brief: "read", model: w.plan.implementation.model, runtimeId: w.plan.implementation.runtimeId, preset: w.plan.implementation.preset, network: true } });
+    expect(s.state.find("requests", { kind: "spawn_approval" })).toHaveLength(0);
+    expect(s.pending("agent.start")).toHaveLength(1);
+  });
+  it("does not treat unknown/subscription pricing as a zero-dollar budget", () => {
+    const { s, w } = world(false); w.plan.limits.budgetUsd = 10;
+    expect(s.try("user", { type: "workflow.propose", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, plan: w.plan } })).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("applies a trusted style update once without changing the static prompt or waking a model", () => {
+    const s = new CoreSim();
+    const dotId = (s.run("user", { type: "dot.create", payload: { name: "style", model: { provider: "faux", modelId: "fake" }, workflowPolicy: "off", skillIds: [] } }).result as { dotId: string }).dotId;
+    s.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "style001", systemPrompt: "original static prompt", tools: [], toolsetVersion: 6, replyStyleVersion: 0 } } });
+    const sid = s.get("dots", dotId).currentSessionId!;
+    const existingWakes = s.pending("dot.wake").length;
+    s.run("runtime", { type: "dot.message.append", payload: { dotId, sessionId: sid, ordinal: 0, role: "system", message: { role: "system", content: "trusted platform rule" }, replyStyleVersion: 1 } });
+    expect(s.get("dotSessions", sid)).toMatchObject({ systemPrompt: "original static prompt", replyStyleVersion: 1 });
+    expect(s.try("runtime", { type: "dot.message.append", payload: { dotId, sessionId: sid, ordinal: 1, role: "system", message: { role: "system", content: "same version again" }, replyStyleVersion: 1 } })).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.state.find("dotMessages", { sessionId: sid })).toHaveLength(1);
+    expect(s.pending("dot.wake")).toHaveLength(existingWakes);
+  });
+});
+
+describe("workflow dispatch owns the baseline acquisition", () => {
+  it("rejects direct role creation while a reserved operation is still draining an older Agent", () => {
+    const { s, w } = world();
+    s.state.applyEvent({ type: "agent.updated", payload: fx.agent({ id: "ag_old", workspaceId: w.workspaceId, status: "running", sessionLoaded: true }) });
+    advance(s, w, "start_design", "reserved");
+    const op = s.get("workflows", w.id).operations[0]!;
+    for (const changeScope of [null, ["**"]]) {
+      expect(s.try("user", { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, workflowId: w.id, workflowOperationId: op.id,
+        title: "抢派", brief: "should not run", runtimeId: w.plan.design.runtimeId, model: w.plan.design.model, preset: w.plan.design.preset, network: false, changeScope } })).toMatchObject({ ok: false, code: "forbidden" });
+    }
+    expect(s.get("workflows", w.id).operations[0]).toMatchObject({ status: "reserved", agentId: null });
+    expect(s.state.find("agents", {})).toHaveLength(1); expect(s.pending("agent.start")).toHaveLength(0);
+  });
+});

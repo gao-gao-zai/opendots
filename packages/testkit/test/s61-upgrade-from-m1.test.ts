@@ -39,6 +39,8 @@ import {
   ApiTokenStatus,
   ScheduledTaskStatus,
   WorkOrderStatus,
+  WorkflowState,
+  WorkflowArtifactKind,
   WorkspaceKind,
   WorkspaceStatus,
   dotToolJsonSchemasV1,
@@ -132,6 +134,13 @@ const EXPECTED_CHECKS: Record<string, readonly (string | number)[]> = {
   // 里程碑 5（010_budget_schedules.sql、011_api_tokens.sql）
   "scheduled_tasks.status": ScheduledTaskStatus.options,
   "api_tokens.status": ApiTokenStatus.options,
+  // 014：平台 Skill、模型资料与协作。
+  "skill_packages.enabled": [0, 1],
+  "skill_packages.source": ["builtin", "imported"],
+  "model_profiles.enabled": [0, 1],
+  "model_profiles.origin": ["builtin", "user"],
+  "workflows.state": WorkflowState.options,
+  "workflow_artifacts.kind": WorkflowArtifactKind.options,
 };
 
 function checksOf(db: Db): Map<string, (string | number)[]> {
@@ -266,7 +275,7 @@ describe("场景 61：从里程碑 1 升级", () => {
     const upFile = join(s2.root, "m1-upgrade.db");
     copyFileSync(m1Snapshot, upFile);
     const up = open(upFile);
-    expect(runMigrations(up)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql", "006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql"]);
+    expect(runMigrations(up)).toEqual(["003_chief_dot.sql", "004_history_indexes.sql", "005_info_task_cost.sql", "006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql"]);
     expect(projectionMeta(up)?.schemaVersion).toBe(1);
     expect(ensureProjections(up)).toBe(true);
     expect(projectionMeta(up)).toEqual({ schemaVersion: PROJECTION_SCHEMA_VERSION, lastSequence: events.at(-1)!.sequence });
@@ -348,7 +357,7 @@ describe("场景 61：从里程碑 1 升级", () => {
 
     // ---------- 4. 平台直接在这个 M1 的数据目录上启动 ----------
     const db = s2.app.db;
-    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(projectionMeta(db)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
     expect(checksOf(db)).toEqual(checks);
     expect(s2.get("dots", dotId)).toMatchObject({ name: "小点", role: "specialist", patrolIntervalMin: null });

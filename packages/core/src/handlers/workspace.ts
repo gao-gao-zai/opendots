@@ -2,6 +2,7 @@
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
 import { selectChecks } from "@opendots/contracts";
+import { workflowWorkspaceBlocker } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import {
@@ -247,6 +248,8 @@ export const workspaceHandlers: H = {
 
   "workspace.remove"(d, cmd) {
     const ws = must(d, "workspaces", cmd.body.payload.workspaceId, "工作区");
+    const workflow = workflowWorkspaceBlocker(d, ws.id);
+    if (workflow) reject("conflict", workflow);
     if (ws.kind === "project_root") reject("bad_request", "项目根目录不能清理");
     if (ws.kind === "merge_temp") reject("bad_request", "合并用的临时工作区由平台自己清理");
     if (ws.status !== "ready" && ws.status !== "init_failed") reject("invalid_state", `工作区处于 ${ws.status}`);

@@ -36,7 +36,7 @@ function rejection(fn: () => unknown): { code: string; message: string } {
 }
 
 function secondDot(s: CoreSim, projectId: string): string {
-  const dotId = (s.run("user", { type: "dot.create", payload: { name: "第二个", model: MODEL, projectIds: [projectId] } }).result as { dotId: string }).dotId;
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "第二个", model: MODEL, projectIds: [projectId] } }).result as { dotId: string }).dotId;
   const rot = s.one("dot.session.rotate", (e) => (e.body.payload as { dotId: string }).dotId === dotId);
   s.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "efgh5678", systemPrompt: "sys", tools: [] } } });
   s.succeed(rot);
@@ -158,7 +158,7 @@ describe("只许你发的命令（USER_ONLY_COMMANDS）", () => {
   it("别的身份提交一律 forbidden", () => {
     const { s, dotId } = setup();
     const sid = sessionOf(s, dotId);
-    expect(s.try("dot", { type: "dot.create", payload: { name: "x", model: MODEL } }, `cmd:dot:${sid}:0:0`)).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.try("dot", { type: "dot.create", payload: { workflowPolicy: "off", name: "x", model: MODEL } }, `cmd:dot:${sid}:0:0`)).toMatchObject({ ok: false, code: "forbidden" });
     expect(s.try("runtime", { type: "settings.update", payload: { patch: {} } })).toMatchObject({ ok: false, code: "forbidden" });
     expect(s.try("dot", { type: "agent.create", payload: { workspaceId: "ws_1", title: "t", brief: "b", preset: "read_only" } })).toMatchObject({ ok: false, code: "forbidden" });
     expect(s.try("user", { type: "settings.update", payload: { patch: {} } }).ok).toBe(true);
@@ -180,8 +180,8 @@ describe("新命令（第 0 步的占位已经都实现）", () => {
     expect(s.try("user", { type: "dot.update", payload: { dotId, role: "chief" } })).toMatchObject({ ok: false, code: "bad_request" });
     expect(s.try("user", { type: "dot.update", payload: { dotId, patrolIntervalMin: 4 } })).toMatchObject({ ok: false, code: "bad_request" });
     const openai = { provider: "openai", modelId: "gpt" };
-    expect(s.try("user", { type: "dot.create", payload: { name: "x", model: openai, patrolIntervalMin: 26 } })).toMatchObject({ ok: false, code: "bad_request" });
-    expect(s.try("user", { type: "dot.create", payload: { name: "x", model: openai } }).ok).toBe(true);
+    expect(s.try("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "x", model: openai, patrolIntervalMin: 26 } })).toMatchObject({ ok: false, code: "bad_request" });
+    expect(s.try("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "x", model: openai } }).ok).toBe(true);
     // 改设置里的默认间隔：没设自己间隔的 OpenAI Dot 不满足了，拒绝。
     expect(s.try("user", { type: "settings.update", payload: { patch: { patrol: { intervalMin: 40 } } } })).toMatchObject({ ok: false, code: "bad_request" });
     expect(s.try("user", { type: "settings.update", payload: { patch: { patrol: { intervalMin: 20 } } } }).ok).toBe(true);
@@ -328,6 +328,8 @@ describe("Dot 能提交的命令（DOT_COMMANDS）和集中认调用方（m2-spe
         "memory.create", "memory.update", "memory.delete", "user_profile.update",
         // 里程碑 5（m5-spec 7.3）：Dot 申请和撤销定时任务
         "schedule.request", "schedule.cancel",
+        // V7：需用户批准的协作提议、阶段与取消。
+        "workflow.propose", "workflow.advance", "workflow.cancel",
       ].sort(),
     );
     for (const t of DOT_COMMANDS) expect(USER_ONLY_COMMANDS.has(t), t).toBe(false);

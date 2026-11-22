@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
 import { accountIdFor, type Agent, type Request } from "@opendots/contracts";
+import { respondWorkflowApproval } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
@@ -78,6 +79,9 @@ function decision(optionId: string | null, text: string | null): "approve" | "re
 function respondPlatform(d: Draft, r: Request, optionId: string | null, text: string | null): void {
   const data = (r.data ?? {}) as Record<string, unknown>;
   switch (r.kind) {
+    case "workflow_approval":
+      respondWorkflowApproval(d, r, optionId);
+      return;
     case "dot_question": {
       const ans = answerText(r, optionId, text);
       if (!ans) reject("bad_request", "回答不能为空");

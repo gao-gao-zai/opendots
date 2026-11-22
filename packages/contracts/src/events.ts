@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { SkillPackage, ModelProfile } from "./skills.ts";
+import { Workflow, WorkflowArtifact } from "./workflow.ts";
 // 事件（m1-spec 5.4）。多数事件带实体的完整快照，投影直接覆盖写入。
 import { z } from "zod";
 import * as En from "./entities.ts";
@@ -10,6 +12,11 @@ function ev<T extends string, P extends z.ZodType>(type: T, payload: P) {
 }
 
 export const EventBody = z.discriminatedUnion("type", [
+  ev("skill_package.updated", SkillPackage),
+  ev("model_profile.updated", ModelProfile),
+  ev("model_profile.deleted", z.object({ id:z.string() })),
+  ev("workflow.updated", Workflow),
+  ev("workflow_artifact.recorded", WorkflowArtifact),
   ev("project.created", En.Project),
   ev("project.updated", En.Project),
   ev("command_config.updated", En.CommandConfig),
@@ -100,6 +107,9 @@ export interface StoredEvent {
 export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>; id: string } {
   const p = body.payload as Record<string, unknown>;
   switch (body.type) {
+    case "workflow.updated":
+    case "workflow_artifact.recorded":
+      return { kind: "dot", id: String(p.dotId) };
     case "project.created":
     case "project.updated":
       return { kind: "project", id: String(p.id) };

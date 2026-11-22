@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ModelRole } from "./skills.ts";
+import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
 // Dot 的工具参数（m1-spec 3.5、m2-spec 3.1、3.2、design.md 6.2）。
 // 一份 zod 定义，同时生成 pi 要的 JSON Schema 和 OpenAPI 文档。
 // 工具集按身份分两张表：SpecialistDotTools、ChiefDotTools。两种身份都一样的工具只定义一次，两张表引用同一份。
@@ -403,7 +405,7 @@ export const SpecialistDotToolsV5 = {
 // ---------- 总 Dot（m2-spec 3.2"总 Dot 的工具"） ----------
 
 /** V6：显式电脑任务；V5 及更早会话继续使用已经冻结的 Schema。 */
-export const SpecialistDotTools = {
+export const SpecialistDotToolsV6 = {
   ...SpecialistDotToolsV5,
   agent_spawn: {
     description: SpecialistDotToolsV5.agent_spawn.description +
@@ -419,7 +421,7 @@ export const SpecialistDotTools = {
  * 总 Dot 的工具集。它不能派 Agent，也不能给它们发消息，只能只读查看（D-104）。
  * 里程碑 3 在末尾加了五个记忆工具和 dot_memory_index、user_profile_update（m3-spec 5.1、5.4）。
  */
-export const ChiefDotTools = {
+export const ChiefDotToolsV6 = {
   capabilities: {
     description:
       "查询项目列表（被哪些专业 Dot 绑定）、专业 Dot 名册（状态、绑定的项目、会话是不是旧版）、外部智能体的全局名额和在跑的 Agent 数，以及信息搜集的情况（模型、在跑几个、上限、搜索来源、本地模式能读的目录）。",
@@ -513,6 +515,30 @@ export const ChiefDotTools = {
   schedule_request,
 } as const;
 
+const platformReadTools = {
+  skill_list: { description: "列出本会话固定版本的 Skill 及适用条件。Skill 是说明，不能授予权限。", parameters: z.object({}) },
+  skill_read: { description: "读取本会话固定版本的 Skill 正文或只读资源。", parameters: z.object({ skillId:S, resourceId:S.optional() }) },
+  model_candidates: { description: "根据当前真实可用条目、用户偏好与有来源的资料推荐候选。未知价格不是零，指定模型不可用时不能暗自换模型。", parameters: z.object({role:ModelRole,targetKind:z.enum(["workspace","host"]).optional(),runtimeId:S.optional(),model:S.optional(),limit:z.number().int().min(1).max(50).optional()}) },
+  workflow_read: { description: "查看协作的授权、阶段、操作和固定版本交接文档。", parameters:z.object({workflowId:S}) },
+} as const;
+/** V7：平台 Skill 与需用户批准的设计→实现工作流。V1–V6 保持冻结。 */
+export const SpecialistDotTools = {
+  ...SpecialistDotToolsV6,
+  ...platformReadTools,
+  agent_spawn: {
+    ...SpecialistDotToolsV6.agent_spawn,
+    parameters: SpecialistDotToolsV5.agent_spawn.parameters.omit({workspaceId:true}).extend({
+      target: AgentTarget.optional(), workspaceId:S.min(1).optional().describe("兼容旧调用，与 target 只给一个"),
+      workflowId:S.optional(),workflowOperationId:S.optional(),
+    }).superRefine(validateAgentTarget),
+  },
+  agent_send: { ...SpecialistDotToolsV6.agent_send, parameters:SpecialistDotToolsV6.agent_send.parameters.extend({workflowId:S.optional(),workflowOperationId:S.optional()}) },
+  workflow_propose: { description:"提议 Claude 只读设计、Codex 实现的项目工作流，列明具体模型、权限、范围与次数。先等用户批准；Dot 不能代批。", parameters:WorkflowProposeInput.omit({dotId:true}) },
+  workflow_advance: { description:"在已批准的修订内推进阶段。每次新操作用稳定 operationKey；结果未知不可自动重发。咨询须先等实现写入收尾。", parameters:WorkflowAdvanceInput.omit({dotId:true}) },
+  workflow_cancel: { description:"取消协作并停止其活动 Agent。", parameters:WorkflowCancelInput.omit({dotId:true}) },
+} as const;
+export const ChiefDotTools = {...ChiefDotToolsV6, ...platformReadTools} as const;
+
 /** 按身份取工具表。 */
 export const DOT_TOOLS = { chief: ChiefDotTools, specialist: SpecialistDotTools } as const;
 type DotToolTable = typeof DOT_TOOLS;
@@ -561,3 +587,6 @@ export function dotToolJsonSchemas<R extends DotRole>(role: R): DotToolJsonSchem
 export function dotToolJsonSchemasV1(): DotToolJsonSchema<DotToolNameV1>[] {
   return jsonSchemasOf(SpecialistDotToolsV1);
 }
+
+/** V6 Schema 原样冻结，供旧会话恢复与兼容性核对。 */
+export function dotToolJsonSchemasV6(role:DotRole):DotToolJsonSchema[] { return role === "chief" ? jsonSchemasOf(ChiefDotToolsV6) : jsonSchemasOf(SpecialistDotToolsV6); }

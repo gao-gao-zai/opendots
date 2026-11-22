@@ -11,7 +11,7 @@ export function setup(opts: { git?: boolean; maxAgents?: number } = {}) {
     type: "project.create",
     payload: { name: "demo", rootPath: "/tmp/demo", isGitRepo: opts.git ?? true, defaultBranch: "main" },
   }).result as { projectId: string; workspaceId: string };
-  const dotId = (s.run("user", { type: "dot.create", payload: { name: "小点", model: MODEL, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "小点", model: MODEL, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
   const rot = s.one("dot.session.rotate");
   s.run("runtime", {
     type: "dot.session.rotated",

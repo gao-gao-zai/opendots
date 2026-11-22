@@ -23,6 +23,7 @@ import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
 import { HostEnvironmentError, validateHostEnvironment } from "./host-environment.ts";
+import { workflowInputForAgent, workflowOperationForAgent } from "../workflows/artifacts.ts";
 
 /**
  * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
@@ -133,6 +134,8 @@ export interface SupervisorDeps {
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
+  /** 咨询阶段只能阅读已收尾的项目检查点；普通Agent不使用这个额外核对。 */
+  workflowWorkspaceState?: (cwd: string) => Promise<{ head: string | null; trackedDirty: boolean }>;
   logger?: Logger;
   /**
    * 会话的每个事件在转给核心之前先给它看一眼（同步）。花费记账用（proxy/spend.ts）：Codex 的花费来源和每次采样的 token
@@ -265,6 +268,8 @@ export class AgentSupervisor {
     if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
     if (resume && environmentGeneration !== undefined && a.nativeThreadEnvironmentGeneration !== environmentGeneration) throw new EffectFatalError("no_session", "原生线程属于其他工作环境，请新开会话");
     if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
+    const workflowInput = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
+    await this.verifyWorkflowWorkspace(a, cwd);
     const old = this.live.get(agentId);
     if (old && old.generation !== generation) {
       // 换代：旧会话不再接收事件。
@@ -300,7 +305,7 @@ export class AgentSupervisor {
         preset: a.preset,
         network: a.network,
         denyRead: this.deps.denyRead(),
-        developerInstructions: developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind),
+        developerInstructions: [developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind), workflowInput?.instructions].filter(Boolean).join("\n\n"),
         // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
         mcpServers: [{ name: a.reportServerName, url: this.deps.mcp.url(), bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
@@ -310,6 +315,8 @@ export class AgentSupervisor {
       });
       openedSession = session;
       if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
+      await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
+      await this.verifyWorkflowWorkspace(a, cwd);
     } catch (e) {
       await openedSession?.close().catch(() => {});
       const pid = this.recorder.take(agentId, generation);
@@ -448,6 +455,36 @@ export class AgentSupervisor {
     return this.deps.headCommit(cwd).catch(() => null);
   }
 
+  private async workflowText(agentId: string, text: string): Promise<string> {
+    const a = this.deps.store.get("agents", agentId);
+    if (!a) throw new EffectFatalError("no_session", "Agent 进程不在");
+    const input = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
+    if (a.workspaceId) {
+      const workspace = this.deps.store.get("workspaces", a.workspaceId);
+      if (workspace) await this.verifyWorkflowWorkspace(a, workspace.path);
+    }
+    return input ? `${input.instructions}\n\n${text}` : text;
+  }
+
+  private async verifyWorkflowWorkspace(agent: Agent, cwd: string): Promise<void> {
+    const bound = workflowOperationForAgent(this.deps.store, agent);
+    if (bound?.operation.kind !== "consultation") return;
+    if (!bound.operation.baseCommit || !this.deps.workflowWorkspaceState) throw new EffectFatalError("config_mismatch", "设计咨询缺少可核对的项目检查点");
+    const current = await this.deps.workflowWorkspaceState(cwd);
+    if (current.trackedDirty || current.head !== bound.operation.baseCommit) throw new EffectFatalError("config_mismatch", "设计咨询的项目检查点已变化，未发送旧版本问题");
+  }
+
+  /** 原生调用发出后未确认结果，不能让通用 Effect 重试再开一个付费轮次。准备/验证须在调用本方法前完成。 */
+  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>): Promise<T> {
+    const workflowId = this.deps.store.get("agents", agentId)?.workflowId;
+    try {
+      return await send();
+    } catch (error) {
+      if (workflowId) throw new EffectFatalError("workflow_outcome_unknown", "工作流请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
+      throw error;
+    }
+  }
+
   /** agent.* 动作的执行（5.5）。 */
   handlers(): Pick<
     EffectHandlers,
@@ -460,7 +497,8 @@ export class AgentSupervisor {
         // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
         const l = await this.open(p.agentId, p.generation, null, p.sessionId);
         this.need(p.agentId);
-        await l.session.startTurn({ turnId: p.turnId, text: p.text });
+        const text = await this.workflowText(p.agentId, p.text);
+        await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: p.turnId, text }));
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit, ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
       "agent.ensure_session": async (e) => {
@@ -469,22 +507,31 @@ export class AgentSupervisor {
         if (!a?.nativeThreadId) throw new EffectFatalError("no_session", "没有可以恢复的原生线程");
         const l = await this.open(p.agentId, p.generation, a.nativeThreadId);
         this.need(p.agentId);
-        if (p.turn) await l.session.startTurn({ turnId: p.turn.turnId, text: p.turn.text });
+        if (p.turn) {
+          const turn = p.turn;
+          const text = await this.workflowText(p.agentId, turn.text);
+          await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: turn.turnId, text }));
+        }
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
       "agent.send": async (e) => {
-        await this.need(e.body.payload.agentId).session.startTurn({ turnId: e.body.payload.turnId, text: e.body.payload.text });
+        const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
+        const l = this.need(e.body.payload.agentId);
+        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }));
         return {};
       },
       "agent.followup_report": async (e) => {
-        await this.need(e.body.payload.agentId).session.startTurn({ turnId: e.body.payload.turnId, text: e.body.payload.text });
+        const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
+        const l = this.need(e.body.payload.agentId);
+        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }));
         return {};
       },
       "agent.steer": async (e) => {
         const p = e.body.payload;
         const l = this.live.get(p.agentId);
         if (!l) return { steerResult: "no_active_turn" as const, outboxIds: p.outboxIds };
-        const steerResult = await l.session.steer({ turnId: p.turnId, text: p.text });
+        const text = await this.workflowText(p.agentId, p.text);
+        const steerResult = await this.workflowNativeCall(p.agentId, () => l.session.steer({ turnId: p.turnId, text }));
         return { steerResult, outboxIds: p.outboxIds };
       },
       "agent.interrupt": async (e) => {

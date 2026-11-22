@@ -35,6 +35,9 @@ describe("工具对应的命令（3.6）", () => {
       memory_delete: { memoryId: "mem_1", reason: "r" },
       user_profile_update: { body: "档案", reason: "r" },
       schedule_request: { action: "create", title: "每天看一眼", instruction: "看看 CI", schedule: { kind: "daily", times: ["09:00"] }, reason: "r" },
+      workflow_propose: { workOrderId: "wo_1", workspaceId: "ws_1", plan: { title: "设计与实现", rationale: "跨模块改动", design: { runtimeId: "rt:claude", model: "opus", preset: "read_only" }, implementation: { runtimeId: "rt:codex", model: "sol", preset: "workspace_write" }, limits: {} } },
+      workflow_advance: { workflowId: "wf_1", action: "start_design", operationKey: "design:1" },
+      workflow_cancel: { workflowId: "wf_1", reason: "用户取消" },
     };
     for (const name of MUTATING_TOOLS) {
       const body = toolCommand(name, "dot_1", samples[name]);

@@ -22,6 +22,8 @@ describe("dotForm", () => {
       projectIds: ["prj_1"],
       permissionCeiling: "workspace_write",
       orchestrationGuide: null,
+      skillIds: ["model-routing", "claude-design-codex-build"],
+      workflowPolicy: "ask_before_design_build",
     });
   });
 

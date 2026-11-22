@@ -77,7 +77,7 @@ describe("DotStateBadge：顶栏、层级图、设置里的 Dot 状态", () => {
       qc.setQueryData(qk.agents({}), { items: [agent({ dotId: "dot_1", status: "running" })], nextCursor: null }),
     );
     expect(running).toContain("st-run");
-    expect(running).toContain(">运行中<");
+    expect(running).toContain(">任务进行中<");
     const paused = render(createElement(DotStateBadge, { dot: dot({ id: "dot_1", status: "paused", pauseReason: "daily_cost" }) }), () => {});
     expect(paused).toContain("st-err");
     expect(paused).toContain(">已暂停<");

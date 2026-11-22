@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
+import { WorkOrderExecutionPolicy } from "./workflow.ts";
 // 实体快照（m1-spec 2.1、4.3、5.7）。事件里带的就是这些快照，投影按编号覆盖写入。
 import { z } from "zod";
 import * as E from "./enums.ts";
@@ -166,6 +168,8 @@ export const DotBudget = z.object({
 export type DotBudget = z.infer<typeof DotBudget>;
 
 export const Dot = z.object({
+  skillIds: z.array(z.string()).default(DEFAULT_SKILL_IDS),
+  workflowPolicy: WorkflowPolicy.default("off"),
   id: z.string(),
   name: z.string(),
   /** 职责说明（3.9）。 */
@@ -261,7 +265,7 @@ export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
  * 工具集的当前版本（m2-spec 3.6、m3-spec 5.1、m4-spec 8.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具），
  * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"），M5 新建的是 5（schedule_request，任务单加 budgetUsd，m5-spec 13.3）。
  */
-export const TOOLSET_VERSION = 6;
+export const TOOLSET_VERSION = 7;
 /** 认识 agent_spawn 的 agent 参数、能选别的外部智能体和"每步审批"的最低工具集版本（m4-spec 8.1）。更旧的会话一律派 Codex。 */
 export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 /**
@@ -271,6 +275,8 @@ export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 export const DOT_WORK_MIN_TOOLSET = 2;
 
 export const DotSession = z.object({
+  skillSnapshot: z.array(SkillPackage).default([]),
+  replyStyleVersion: z.number().int().nonnegative().default(0),
   id: z.string(),
   dotId: z.string(),
   status: E.DotSessionStatus,
@@ -436,6 +442,7 @@ export const WorkOrderBudget = z.object({
 export type WorkOrderBudget = z.infer<typeof WorkOrderBudget>;
 
 export const WorkOrder = z.object({
+  executionPolicy: WorkOrderExecutionPolicy.default({mode:"off",strategy:"undecided",singleConfigHash:null,singleRuntimeId:null,singleModel:null,workflowId:null}),
   id: z.string(),
   /** 办理它的专业 Dot（m2-spec 2.3）。 */
   dotId: z.string(),
@@ -512,6 +519,9 @@ export const AgentFinishing = z.object({
 export type AgentFinishing = z.infer<typeof AgentFinishing>;
 
 export const Agent = z.object({
+  workflowId: z.string().nullable().default(null),
+  workflowOperationId: z.string().nullable().default(null),
+  workflowRole: z.enum(["design", "implementation", "consultation", "verification"]).nullable().default(null),
   id: z.string(),
   /** 你直接建的 Agent 为 null，直到交给某个 Dot（m2-spec 第 6 节）。为 null 时 workOrderId 也为 null。 */
   dotId: z.string().nullable(),
@@ -556,7 +566,7 @@ export const Agent = z.object({
   /** 里程碑 5 加 cost_cap（花费上限）、work_order_budget（任务单预算，m5-spec 6.5、6.7）。 */
   /** 里程碑 6 加 platform_paused（全局暂停期间不开新的一轮，m6-spec 4.7 第 5 点）。 */
   queuedReason: z
-    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused", "host_environment", "host_concurrency", "host_write_lock"])
+    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused", "host_environment", "host_concurrency", "host_write_lock", "workflow_stage"])
     .nullable(),
   spawnApprovalRequestId: z.string().nullable(),
   /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */

@@ -60,6 +60,7 @@ import { infoResultStoreMax } from "../info/result.ts";
 import { localTimeWithOffset } from "./batch.ts";
 import { isDocPath, sourceFilesRead } from "./glob.ts";
 import { isDotTool, isMutatingTool, parseToolParams } from "./tools.ts";
+import { runPlatformReadTool } from "./platform-tools.ts";
 
 /** 每页最多约 3 万字（3.5）。 */
 export const PAGE_CHARS = 30_000;
@@ -81,6 +82,8 @@ export interface ReadToolContext {
   role: DotRole;
   nonce: string;
   nowMs: number;
+  /** 调用凭据/运行时绑定的会话；技能从它的快照读取，不能借当前 Dot 偷换版本。 */
+  sessionId?: string;
   workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
   docDiff(agent: Agent, path: string): Promise<string>;
   readTextFile(path: string): Promise<string>;
@@ -1316,6 +1319,11 @@ export async function runReadTool(ctx: ReadToolContext, name: string, raw: unkno
       return memorySearch(ctx, parseToolParams(role, name, raw));
     case "dot_memory_index":
       return dotMemoryIndex(ctx, parseToolParams("chief", name, raw));
+    case "skill_list":
+    case "skill_read":
+    case "model_candidates":
+    case "workflow_read":
+      return runPlatformReadTool(ctx, name, raw);
     default:
       throw new Error(`没有工具 ${name}`);
   }

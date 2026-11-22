@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { WorkflowArtifact, WorkflowArtifactKind } from "./workflow.ts";
 // 待执行动作（m1-spec 5.5）。决策函数产生动作，执行器执行，结果作为 effect.result 命令送回。
 import { z } from "zod";
 import { TerminateReason } from "./enums.ts";
@@ -11,6 +12,7 @@ function eff<T extends string, P extends z.ZodType>(type: T, payload: P) {
 }
 
 export const EffectBody = z.discriminatedUnion("type", [
+  eff("workflow.capture_artifact", z.object({workflowId:S,revision:z.number().int().positive(),operationId:S,agentId:S,turnId:S,kind:WorkflowArtifactKind})),
   /** 开进程、开线程、发任务简报。工作区 ready 之后才产生。 */
   /**
    * sessionId（m4-spec 5.4）：新开会话的编号，决策函数生成，重放时不变。Claude 用它当 SDK 的 sessionId，
@@ -125,6 +127,8 @@ export function isProcessBound(type: EffectType): boolean {
 export function effectQueueKey(body: EffectBody, effectId: string): string {
   const p = body.payload as Record<string, unknown>;
   switch (body.type) {
+    case "workflow.capture_artifact":
+      return `workflow:${String(p.workflowId)}`;
     case "process.terminate":
       return `immediate:${effectId}`;
     case "workspace.create_worktree":
@@ -200,6 +204,7 @@ export const InfoMcpChange = z.object({
 export type InfoMcpChange = z.infer<typeof InfoMcpChange>;
 
 export const EffectResults = {
+  "workflow.capture_artifact": z.object({artifact:WorkflowArtifact}),
   "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable(), environmentGeneration: z.number().int().positive().optional() }),
   "agent.ensure_session": z.object({ nativeThreadId: S, processId: S, environmentGeneration: z.number().int().positive().optional() }),
   "agent.environment.prepare": z.object({ environmentGeneration: z.number().int().positive() }),
@@ -302,7 +307,7 @@ export type EffectResultOf<T extends EffectType> = z.infer<(typeof EffectResults
 
 /** 动作失败时 result 里可以带的分类（比如沙箱核对不一致）。 */
 export const EffectFailure = z.object({
-  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "environment_missing", "auth", "git", "timeout", "other"]),
+  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "environment_missing", "auth", "git", "timeout", "workflow_outcome_unknown", "other"]),
   message: S,
 });
 export type EffectFailure = z.infer<typeof EffectFailure>;

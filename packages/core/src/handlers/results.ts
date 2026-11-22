@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 动作结果（5.5）：执行器把每个动作的结果作为 effect.result 送回，决策函数按动作种类推进状态。
 import { COMPACTION_TERMINAL, EffectFailure, EffectResults, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
+import { workflowCaptureResult } from "./workflow.ts";
+import { workflowTurnFinished, updateWorkflowOperation } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
@@ -95,6 +97,7 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
   if (turn && turn.status === "running") {
     d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
   }
+  if (turn) workflowTurnFinished(d, a, turn, false);
   const what = x.body.type === "agent.start" ? "启动" : "恢复会话";
   const next = setAgent(d, a.id, { status: "failed", failReason: `${what}失败：${failText(x)}`, sessionLoaded: false, pendingIntent: null, ...(a.executionKind === "host" ? { briefSent: true } : {}) });
   const lost = turn && turn.kind !== "brief" ? `\n这一轮要发的内容没有送达：\n${clip(turn.input, 3000)}` : "";
@@ -141,6 +144,7 @@ function sendResult(d: Draft, x: Ctx<"agent.send">): void {
   const turn = d.get("agentTurns", x.body.payload.turnId);
   if (!turn || turn.status !== "running") return;
   d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failText(x) } });
+  workflowTurnFinished(d, a, turn, false);
   if (a.currentTurnId === turn.id && (a.status === "running" || a.status === "waiting")) {
     // 进程其实不在了（no_session）：记下来，下一次先恢复会话。
     const loaded = a.sessionLoaded && x.failure?.failureKind !== "no_session";
@@ -489,6 +493,7 @@ function memoryRepoResult(d: Draft, x: Ctx<"memory.commit"> | Ctx<"memory.repo.r
 // ---------- 其余 ----------
 
 const HANDLE: ResultHandlers = {
+  "workflow.capture_artifact": (d, x) => workflowCaptureResult(d, x.body.payload, x.outcome === "succeeded" ? x.result?.artifact ?? null : null, x.error),
   "agent.start": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
   "agent.ensure_session": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
   "agent.send": sendResult,
@@ -598,7 +603,15 @@ export const resultHandlers: H = {
       failure,
       note: (s: string) => notes.push(s),
     };
-    (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);
+    const unknownAgent = failure?.failureKind === "workflow_outcome_unknown" && body.type.startsWith("agent.") && "agentId" in body.payload && typeof body.payload.agentId === "string" ? d.get("agents", body.payload.agentId) : null;
+    if (unknownAgent?.workflowId && unknownAgent.workflowOperationId) {
+      const turn = unknownAgent.currentTurnId ? d.get("agentTurns", unknownAgent.currentTurnId) : null;
+      if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "模型可能已接受操作，结果未确认；不自动重试" } });
+      updateWorkflowOperation(d, unknownAgent.workflowId, unknownAgent.workflowOperationId, { status: "uncertain" }, { state: "blocked", error: failure?.message ?? error ?? "模型操作结果未确认" });
+      setAgent(d, unknownAgent.id, { status: "failed", sessionLoaded: false, briefSent: true, pendingIntent: null, outbox: [], pendingAnswerRequestIds: [], failReason: failure?.message ?? error ?? "模型操作结果未确认" });
+      d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: unknownAgent.id, reason: "stop" } });
+      notes.push("模型操作结果未知，已保留轮次证据并阻止自动重放");
+    } else (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);
     // 收尾往下走了（检查点提交、项目检查有了结果）：交回 done 或 partial 汇报的，清空 errorStreak（m2-spec 5.4）。
     const agentId = (body.payload as { agentId?: unknown }).agentId;
     if (typeof agentId === "string") settleReportStreak(d, agentId);

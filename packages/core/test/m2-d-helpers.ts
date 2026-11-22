@@ -23,7 +23,7 @@ export function infoSetup(info: Record<string, unknown> = {}) {
 
 /** 再建一个 Dot（有会话）；chief 时直接改成总 Dot（总 Dot 的创建归 A 块）。 */
 export function addDot(s: CoreSim, opts: { name?: string; projectIds?: string[]; chief?: boolean } = {}): string {
-  const dotId = (s.run("user", { type: "dot.create", payload: { name: opts.name ?? "另一个", model: MODEL, projectIds: opts.projectIds ?? [] } }).result as { dotId: string }).dotId;
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name: opts.name ?? "另一个", model: MODEL, projectIds: opts.projectIds ?? [] } }).result as { dotId: string }).dotId;
   const rot = s.one("dot.session.rotate", (e) => (e.body.payload as { dotId: string }).dotId === dotId);
   s.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "wxyz6789", systemPrompt: "sys", tools: [] } } });
   s.succeed(rot);

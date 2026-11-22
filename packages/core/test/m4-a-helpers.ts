@@ -75,7 +75,7 @@ export function setupToolset(toolsetVersion = 4, opts: { maxAgents?: number } = 
     type: "project.create",
     payload: { name: "demo", rootPath: "/tmp/demo", isGitRepo: true, defaultBranch: "main" },
   }).result as { projectId: string; workspaceId: string };
-  const dotId = (s.run("user", { type: "dot.create", payload: { name: "小点", model: { provider: "faux", modelId: "faux-1" }, projectIds: [prj.projectId] } }).result as { dotId: string })
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "小点", model: { provider: "faux", modelId: "faux-1" }, projectIds: [prj.projectId] } }).result as { dotId: string })
     .dotId;
   const rot = s.one("dot.session.rotate");
   s.run("runtime", {

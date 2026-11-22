@@ -103,7 +103,7 @@ const DSH = runtime({
 function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets?: Record<string, string>; openError?: Error } = {}) {
   const sim = new CoreSim(NOW);
   const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
-  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
+  const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", workflowPolicy: "off", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
   sim.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "n", systemPrompt: "s", tools: [] } } });
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
   // 核心的派活改动归 A 块：这里直接把 Agent 改成用这个条目

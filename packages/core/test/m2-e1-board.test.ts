@@ -41,6 +41,8 @@ class World {
       charter: "职责",
       model: { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null },
       projectIds: [],
+      skillIds: [],
+      workflowPolicy: "off",
       permissionCeiling: "workspace_write",
       allowHostAgents: false,
       orchestrationGuide: null,

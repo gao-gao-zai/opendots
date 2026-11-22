@@ -33,6 +33,7 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 - Work orders with an A2A-style lifecycle and a plan; messages between Dots; an append-only status board.
 - Two kinds of "brain": call a model API directly (through pi's `pi-ai` and `pi-agent-core`; any provider in pi-ai's model catalog, or a custom base URL), or run on Codex (App Server) or Claude (through `claude-runner`).
 - Between compactions a Dot's context is only appended to, never rewritten, so the cached prompt prefix stays valid.
+- Concise replies and shared platform Skills across all three brain types, with model routing and a Claude-design/Codex-build workflow. Model cards distinguish user preferences, official claims and community observations. Cross-model work needs your approval; design versions, consultation limits and stages are tracked. See [usage and limits](docs/dot-skills-implementation.md) (Chinese).
 
 **Agents**
 
@@ -168,7 +169,7 @@ When no browser has been paired, the service prints a pairing link to standard o
 4. Add a project (a local git repository) and create a specialist Dot for it: a name, what it is responsible for, and its model.
 5. Tell the Dot what you want done. It plans the work, dispatches Codex Agents into worktrees, follows up and reports back. Approvals and questions show up in the inbox.
 
-For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use version 6 of the tools.
+For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use the current tools (computer tasks require at least V6; Skills use V7).
 
 ## Development
 

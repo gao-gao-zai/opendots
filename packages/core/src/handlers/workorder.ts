@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 任务单和计划（2.3、design.md 6.4）；里程碑 2 的完整状态机、总 Dot 下单和取消（m2-spec 2.4、3.2、3.5）。
 import { type Command, type Delivery, type Dot, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
+import { managedSpawn, newExecutionPolicy, workflowRuntime } from "./workflow-state.ts";
+import { cancelWorkflow } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
@@ -240,6 +242,7 @@ export const workOrderHandlers: H = {
       newWorkOrderRecord({
         id,
         dotId: dot.id,
+        executionPolicy: newExecutionPolicy(d, dot.id),
         origin: "user",
         title,
         description: p.description,
@@ -251,7 +254,10 @@ export const workOrderHandlers: H = {
         budget: { costUsd: p.budgetUsd ?? null, warned: false, reached: false },
       }),
     );
-    for (const a of adopt) setAgent(d, a.id, { workOrderId: id });
+    for (const a of adopt) {
+      const binding = managedSpawn(d, { dotId: dot.id, workOrderId: id, preset: a.preset, network: a.network, model: a.model }, a.workspaceId, workflowRuntime(d, a.runtimeId, d.now));
+      setAgent(d, a.id, { workOrderId: id, model: binding.model });
+    }
     d.result = { workOrderId: id, status: "working", ...(adopt.length > 0 ? { adoptedAgentIds: adopt.map((a) => a.id) } : {}) };
   },
 
@@ -374,6 +380,7 @@ export const workOrderHandlers: H = {
       closedAt: d.now,
     });
     // 当场停下的 Agent 不另投"Agent 已停止"，没发出去的消息并进这条通知；还在跑的停下后照常投（4.5、D-173）。
+    for (const w of d.find("workflows", { workOrderId: wo.id })) if (!["completed", "cancelled"].includes(w.state)) cancelWorkflow(d, w, "任务单已取消，停止后续付费操作");
     const outcomes = archiveWorkOrderAgents(d, wo.id, { reason: chief ? "总 Dot 取消了任务单" : "用户取消了任务单", silentImmediateStop: true });
     // 你自己取消的不通知你；总 Dot 取消的通知你（m2-spec 3.5 work_order_closed）。
     // 信息搜集任务按登记的 Dot 分开告诉：办理的 Dot 的写进取消通知；总 Dot 自己的，它取消的写进工具结果，你取消的写进给它的通知。
@@ -480,6 +487,7 @@ export const workOrderHandlers: H = {
         deadline,
         dedupeKey: p.dedupeKey,
         basedOnWorkOrderId: p.basedOnWorkOrderId,
+        executionPolicy: newExecutionPolicy(d, to.id, p.basedOnWorkOrderId),
         status: "submitted",
         plan: [],
         createdAt: d.now,

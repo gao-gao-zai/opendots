@@ -88,7 +88,7 @@ export async function enableClaudeRuntime(sc: Scenario, fake: FakeClaudeRunner, 
 export async function createClaudeDot(m: Omit<ClaudeDotScenario, "dotId">, name: string): Promise<string> {
   const r = (await m.sc.run("user", {
     type: "dot.create",
-    payload: { name, charter: "帮你管项目", model: null, projectIds: [m.sc.projectId], brain: CLAUDE_BRAIN },
+    payload: { workflowPolicy: "off", name, charter: "帮你管项目", model: null, projectIds: [m.sc.projectId], brain: CLAUDE_BRAIN },
   })) as { dotId: string };
   m.sc.dotId ??= r.dotId;
   m.sc.dots[name] = r.dotId;

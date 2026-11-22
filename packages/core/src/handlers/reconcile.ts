@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 重启对账（5.8）：runtime.reconcile 一次性产生所有事件。
 import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
+import { workflowTurnFinished } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { reconcileCompactions } from "./compaction.ts";
@@ -114,7 +115,7 @@ export const reconcileHandlers: H = {
       switch (a.status) {
         case "starting": {
           agentCount++;
-          if (a.executionKind === "host") {
+          if (a.executionKind === "host" || a.workflowId) {
             setAgent(d, a.id, { briefSent: true, pendingIntent: null });
             interruptAgent(d, a.id, n);
             break;
@@ -244,6 +245,7 @@ function interruptAgent(d: Draft, agentId: string, n: DotNote): void {
   const a = d.get("agents", agentId)!;
   const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
   if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now, endKind: "interrupt" });
+  if (turn) workflowTurnFinished(d, a, turn, false);
   if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
     d.effect({ type: "checkpoint.commit", payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" } });
   }

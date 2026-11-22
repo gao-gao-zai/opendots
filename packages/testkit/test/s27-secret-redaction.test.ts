@@ -27,7 +27,7 @@ async function scenario(opts: ScenarioOptions): Promise<Scenario> {
   sc.projectId = prj.projectId;
   const dot = (await sc.run("user", {
     type: "dot.create",
-    payload: { name: "小点", charter: "帮你管项目", model: { provider: "faux", modelId: "faux-1" }, projectIds: [sc.projectId] },
+    payload: { workflowPolicy: "off", name: "小点", charter: "帮你管项目", model: { provider: "faux", modelId: "faux-1" }, projectIds: [sc.projectId] },
   })) as { dotId: string };
   sc.dotId = dot.dotId;
   await sc.settle();

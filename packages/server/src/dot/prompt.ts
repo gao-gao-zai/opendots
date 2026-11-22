@@ -5,6 +5,7 @@
 // 手动新开会话和压缩换会话共用（m3-spec 6.2）。
 import {
   PROFILE_SCOPE,
+  REPLY_STYLE_VERSION,
   TOOLSET_VERSION,
   dotToolJsonSchemas,
   emptyUserProfile,
@@ -14,22 +15,33 @@ import {
   type DotSession,
   type Project,
   type Settings,
+  type SkillPackage,
   type UserProfile,
 } from "@opendots/contracts";
 import { buildBoard, buildMemoryIndex, charterFirstLine, renderItem, renderProfile, type StateView } from "@opendots/core";
 import { localTimeWithOffset } from "./batch.ts";
+import { skillIndexText, skillContextItem, snapshotSkills, type SkillReadReference } from "./skill-context.ts";
 
 /** 专业 Dot 内置的默认编排指引（design.md 6.7）。设置里的 defaultOrchestrationGuide 和 Dot 自己的指引优先。 */
 export const DEFAULT_ORCHESTRATION_GUIDE = [
   "1. 先定契约，再并行，最后集成。多个 Agent 要并行改同一个项目时，先派一个 Agent 把共用的接口、数据结构、目录骨架写定并提交到一个分支；并行的 Agent 都从这个分支开 worktree；最后用 branch_merge 让平台先跑项目检查、通过再合并，有冲突时才派集成 Agent 去解决。契约没定就开始并行，各个 Agent 会各自编出一套。",
   "2. 派活前划清改动范围。并行的 Agent 各自声明 changeScope，尽量不重叠；共享文件（依赖清单、路由注册、数据库迁移等）指定由一个 Agent 负责。",
   "3. 你不亲自审代码。改动一律交给上下文全新的审查 Agent，你只看审查结论、改动统计和项目检查结果。",
-  "4. 难点让两家模型各做一份。最核心、最难的部分，可以交给两个 Agent 各做一份，再派审查 Agent 比较、择优。",
+  "4. 难点先提具体分工，不默认增加模型。简单修复由一个合适的 Agent 完成；需要跨模型设计、实现或咨询时，先说明具体执行者、范围、实际权限、计费与次数，沿用用户已批准的范围，超出时申请新方案。",
   "5. 耦合紧密的单个仓库只用一个 Dot。接口每改一次都要靠 Dot 之间互发消息协调，比在一个 Dot 内部并行更慢；只有上下文真正能分开时才拆。",
   "6. 简报写目标，不写实现。你不读源码，对代码细节了解有限，所以简报只写目标、约束、验收标准和改动范围，具体怎么实现让 Agent 自己看代码决定。",
   "7. 让文档保持新鲜。你靠文档了解项目：改动了模块结构或接口的任务，验收标准里要包括更新相应文档；合并前确认各分支的文档已经更新。",
   "8. 大范围规划交给规划 Agent。需要通读文档和代码才能做的规划，派一个只读的规划 Agent 交回计划草案，你只审草案。",
   "9. 要中途插话的活，用能中途插话的外部智能体。capabilities 里写了哪家能中途插话；不能插话的，发给它的消息要等这一轮结束才送到。",
+].join("\n");
+
+/** 所有 Dot 大脑共用；平台规则不是用户或第三方 Skill 的陈述。 */
+export const DEFAULT_DOT_BEHAVIOR = [
+  "像给同事发消息一样回复。先说结论、关键进展或需要用户决定的事，通常几句话即可；不重复任务、不复述工具过程、不堆砌标题。设计、报告、证据和细节放到可查看的文档，聊天里给结论和链接。",
+  "用户要求详细、事情复杂或省略会影响判断时，再展开。必须说明实际失败、未完成项和重要限制，不能为了简短制造已经完成的印象。用户明确的表达要求优先。",
+  "你负责协调，项目事实由接触项目的 Agent 提供。涉及项目架构、接口或数据结构的决定，先取得 Agent 给出的文件、代码基线与现状证据；不能凭项目名、目录树、记忆或模型印象补造实现事实。",
+  "Agent 无法从项目回答的业务问题，由你一次性向用户澄清；不能让两个 Agent 相互猜用户需求。简单修复不自动变成多模型流程，短汇报不额外派写作 Agent。",
+  "总 Dot 通过任务单向专业 Dot 下派工作；dot_send 只做求助和通知，不作为派活、转派或授权的入口。",
 ].join("\n");
 
 /**
@@ -59,6 +71,9 @@ export interface PromptInput {
   profile: UserProfile;
   /** 这个 Dot 的记忆索引（core 的 buildMemoryIndex 的 text，已经转义），放在状态板前面一节。 */
   memoryIndex: string;
+  /** 已经冻结的版本索引；正文由平台查询工具按需读取。 */
+  skillSnapshot?: readonly SkillPackage[];
+  skillReadRefs?: readonly SkillReadReference[];
 }
 
 function section(title: string, body: string): string {
@@ -230,6 +245,7 @@ function specialistPrompt(input: PromptInput): string[] {
       ].join("\n"),
     ),
     section("你的职责", dot.charter.trim() || "（用户还没有填写职责说明。）"),
+    section("回复与协调", DEFAULT_DOT_BEHAVIOR),
     section("绑定的项目", projectLines),
     section("其他 Dot", `${roster}\n\n求助和通知用 dot_send，收件方照抄这里的编号。`),
     section("编排指引", guide),
@@ -270,6 +286,7 @@ function chiefPrompt(input: PromptInput): string[] {
       `${roleLine(dot)}你把用户要做的事拆成任务单交给专业 Dot，跟进、验收，并向用户汇报。你不能派外部 Agent，也不能给它们发消息，只能只读查看；要查资料，用 info_search。`,
     ),
     section("你的职责", dot.charter.trim() || "（用户还没有填写职责说明。）"),
+    section("回复与协调", DEFAULT_DOT_BEHAVIOR),
     section("项目", projectLines),
     section("专业 Dot 名册", roster),
     section("编排指引", guide),
@@ -305,6 +322,7 @@ export function memoryIndexItem(nonce: string, dotId: string, index: string): st
  */
 export function buildSystemPrompt(input: PromptInput): string {
   const parts = (input.dot.role ?? "specialist") === "chief" ? chiefPrompt(input) : specialistPrompt(input);
+  if (input.skillSnapshot) parts.push(section("平台 Skills", skillIndexText(input.skillSnapshot, input.skillReadRefs)));
   parts.push(section("用户档案", `${PROFILE_SECTION_NOTE}\n\n${profileItem(input.nonce, input.profile)}`));
   parts.push(section("你的记忆索引", `${MEMORY_INDEX_SECTION_NOTE}\n\n${memoryIndexItem(input.nonce, input.dot.id, input.memoryIndex)}`));
   parts.push(input.board.trim());
@@ -320,6 +338,8 @@ export interface SessionContent {
   toolsetVersion: number;
   /** 系统提示词里那一版用户档案的 rev（m3-spec 6.3）：dot.session.rotated / compacted 按它作废旧的档案投递。 */
   profileRev: number;
+  skillSnapshot: SkillPackage[];
+  replyStyleVersion: number;
 }
 
 /**
@@ -327,7 +347,7 @@ export interface SessionContent {
  * 都按读模型现在的样子：名册、项目、用户档案、记忆索引（buildMemoryIndex，含刚存的）、完整状态板，工具集用当前版本。
  * nowMs 是生成时刻（状态板的生成时间）。两次压缩之间这些一个字节都不变（m2-spec 3.6 第 1 条）。
  */
-export function buildSessionContent(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number }): SessionContent {
+export function buildSessionContent(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number; skillSnapshot?: readonly SkillPackage[]; skillReadRefs?: readonly SkillReadReference[] }): SessionContent {
   // 按身份生成系统提示词和工具集（m2-spec 3.4、3.6）。M1 留下的 Dot 没有 role，按专业 Dot。
   const role: DotRole = dot.role ?? "specialist";
   const settings = view.settings();
@@ -343,9 +363,10 @@ export function buildSessionContent(view: StateView, dot: Dot, opts: { nonce: st
   const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
   const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
   const memoryIndex = buildMemoryIndex(view, dot.id, settings).text;
-  const systemPrompt = buildSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce, board: board.full, profile, memoryIndex });
+  const skillSnapshot = opts.skillSnapshot ? structuredClone([...opts.skillSnapshot]) : snapshotSkills(view, dot);
+  const systemPrompt = buildSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce, board: board.full, profile, memoryIndex, skillSnapshot, skillReadRefs: opts.skillReadRefs });
   const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
-  return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev };
+  return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev, skillSnapshot, replyStyleVersion: REPLY_STYLE_VERSION };
 }
 
 // ================= 外部大脑（m5-spec 2.7） =================
@@ -387,6 +408,7 @@ function externalBrainSection(kind: "codex" | "claude", tools: readonly { name: 
 export function buildExternalSystemPrompt(input: Omit<PromptInput, "board" | "profile" | "memoryIndex">, kind: "codex" | "claude", tools: readonly { name: string }[]): string {
   const full: PromptInput = { ...input, board: "", profile: emptyUserProfile(), memoryIndex: "" };
   const parts = (input.dot.role ?? "specialist") === "chief" ? chiefPrompt(full) : specialistPrompt(full);
+  if (input.skillSnapshot) parts.push(section("平台 Skills", skillIndexText(input.skillSnapshot, input.skillReadRefs)));
   parts.push(externalBrainSection(kind, tools));
   return parts.join("\n\n") + "\n";
 }
@@ -398,7 +420,7 @@ export interface ExternalSeed {
   profileRev: number;
 }
 
-export function buildExternalSeed(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number }): ExternalSeed {
+export function buildExternalSeed(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number; skillSnapshot?: readonly SkillPackage[]; skillReadRefs?: readonly SkillReadReference[] }): ExternalSeed {
   const settings = view.settings();
   const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
   const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
@@ -410,6 +432,7 @@ export function buildExternalSeed(view: StateView, dot: Dot, opts: { nonce: stri
     renderItem(n, "dot", "memory_index", { from_dot: dot.id }, memoryIndex),
     renderItem(n, "platform", "status_board", {}, board.full),
   ];
+  if (opts.skillSnapshot) items.splice(1, 0, skillContextItem(n, opts.skillSnapshot, opts.skillReadRefs));
   return { items, board: board.snapshot, profileRev: profile.rev };
 }
 
@@ -417,7 +440,7 @@ export function buildExternalSeed(view: StateView, dot: Dot, opts: { nonce: stri
  * 外部大脑的新会话内容（m5-spec 2.7）：静态的系统提示词和冻结的工具集；状态板快照、档案版本是生成时的（开头内容另由
  * buildExternalSeed 在第一次送达前生成）。
  */
-export function buildExternalSessionContent(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number; kind: "codex" | "claude" }): SessionContent {
+export function buildExternalSessionContent(view: StateView, dot: Dot, opts: { nonce: string; nowMs: number; kind: "codex" | "claude"; skillSnapshot?: readonly SkillPackage[]; skillReadRefs?: readonly SkillReadReference[] }): SessionContent {
   const role: DotRole = dot.role ?? "specialist";
   const settings = view.settings();
   const projects =
@@ -429,8 +452,9 @@ export function buildExternalSessionContent(view: StateView, dot: Dot, opts: { n
         });
   const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== dot.id);
   const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
-  const systemPrompt = buildExternalSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce }, opts.kind, tools);
+  const skillSnapshot = opts.skillSnapshot ? structuredClone([...opts.skillSnapshot]) : snapshotSkills(view, dot);
+  const systemPrompt = buildExternalSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce, skillSnapshot, skillReadRefs: opts.skillReadRefs }, opts.kind, tools);
   const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
   const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
-  return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev };
+  return { systemPrompt, tools, board: board.snapshot, toolsetVersion: TOOLSET_VERSION, profileRev: profile.rev, skillSnapshot, replyStyleVersion: REPLY_STYLE_VERSION };
 }

@@ -5,6 +5,7 @@
 // 记在假 app-server 上，跨 OpenDots 重启都在；崩溃时 OpenDots 不收尾，残留的 app-server 由重启后的清理结束。
 import { afterEach, expect, test } from "vitest";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { codexDotScenario, messagesOf, restartCodexDot, sessionOf, tellNow, textOf, untilAll, type CodexDotScenario } from "./m5-a-codex-dot-helpers.ts";
 
 let m: CodexDotScenario | null = null;
@@ -91,9 +92,12 @@ test("110a RPC 确认后、item/completed 之前崩溃，rollout 里没有这一
   const inputs = fake.turnInputs();
   expect(inputs).toHaveLength(2);
   const env = parseEnvelope(inputs[1]!, session.nonce);
-  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
-  expect(env.items[4]).toMatchObject({ attrs: { delivery: d1 }, body: "把上周的周报整理一下" });
-  expect(parseEnvelope(firstInput, session.nonce).items[4]).toMatchObject({ attrs: { delivery: d1 } });
+  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expectSkillContext(env.items, session);
+  expect(env.items.at(-1)).toMatchObject({ attrs: { delivery: d1 }, body: "把上周的周报整理一下" });
+  const initialItems = parseEnvelope(firstInput, session.nonce).items;
+  expectSkillContext(initialItems, session);
+  expect(initialItems.at(-1)).toMatchObject({ attrs: { delivery: d1 } });
   // rollout 里 d1 只有重发的那一次；平台只记一条 user 消息（重发的那段），只送达一次。
   expect(thread.userMessages()).toEqual([inputs[1]]);
   const users = messagesOf(c, session.id).filter((x) => x.role === "user");

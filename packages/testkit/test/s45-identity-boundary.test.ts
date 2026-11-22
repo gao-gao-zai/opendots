@@ -36,6 +36,8 @@ const CHIEF_TOOLS = [
   "user_profile_update",
   // 里程碑 5（m5-spec 7.3）：总 Dot 和专员都有
   "schedule_request",
+  // V7 的只读方法与资料查询。
+  "skill_list", "skill_read", "model_candidates", "workflow_read",
 ];
 /** 操作 Agent、工作区、计划和合并的工具：只有专业 Dot 有（D-104）。 */
 const SPECIALIST_ONLY = [
@@ -50,6 +52,7 @@ const SPECIALIST_ONLY = [
   "work_order_update",
   "plan_update",
   "branch_merge",
+  "workflow_propose", "workflow_advance", "workflow_cancel",
 ];
 
 let sc: Scenario;

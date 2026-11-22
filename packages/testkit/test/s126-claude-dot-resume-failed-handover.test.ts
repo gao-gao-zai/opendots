@@ -11,6 +11,7 @@ import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts
 import { serializedSystemPrompt } from "../../server/src/dot/compaction/pi-prompts.ts";
 import { HANDOVER_SEED_INTRO } from "../../server/src/dot/external/content.ts";
 import { NO_SUMMARY_TEXT } from "../../server/src/dot/external/runtime.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { FakeClaudeRunner, type FakeClaudeOneshot } from "../src/index.ts";
 import {
   ANTHROPIC_KEY,
@@ -112,7 +113,8 @@ test("126 恢复失败（会话记录不在）→ 第二层兜底：oneshot.run 
   // 开头内容（第 0 条种子）：接替说明、摘要、用户原话、档案、记忆索引、状态板。
   const seedText = textOf(messagesOf(c, s1.id)[0]!);
   const seed = parseEnvelope(seedText, s0.nonce).items;
-  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", "earlier_user_message", "earlier_user_message", "user_profile", "memory_index", "status_board"]);
+  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", "earlier_user_message", "earlier_user_message", "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expectSkillContext(seed, s1);
   expect(seed[0]).toMatchObject({ source: "platform", body: HANDOVER_SEED_INTRO });
   expect(seed[1]).toMatchObject({ source: "dot", attrs: { compaction: comp.id }, body: SUMMARY });
   expect(seed.filter((i) => i.kind === "earlier_user_message").map((i) => i.body)).toEqual(TOPICS);
@@ -141,7 +143,8 @@ test("126b oneshot.run 的 init 多一个工具 → 不发提示词，改用平�
   expect(sc.find("dotCompactions", { dotId })[0]).toMatchObject({ sessionId: s0.id, newSessionId: s1.id, method: "handover", status: "completed", memoryFlush: "skipped", summary: null });
   // 新会话的开头内容用平台的现状说明顶替摘要。
   const seed = parseEnvelope(textOf(messagesOf(c, s1.id)[0]!), s0.nonce).items;
-  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction", "earlier_user_message", "earlier_user_message", "user_profile", "memory_index", "status_board"]);
+  expect(seed.map((i) => i.kind)).toEqual(["compaction", "compaction", "earlier_user_message", "earlier_user_message", "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expectSkillContext(seed, s1);
   expect(seed[1]).toMatchObject({ source: "platform", body: NO_SUMMARY_TEXT });
   expect(seed.some((i) => i.body === SUMMARY)).toBe(false);
   // 你这句照样送进新会话。

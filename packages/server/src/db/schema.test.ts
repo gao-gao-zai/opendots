@@ -39,6 +39,8 @@ import {
   RuntimeState,
   ScheduledTaskStatus,
   WorkOrderStatus,
+  WorkflowState,
+  WorkflowArtifactKind,
   WorkspaceKind,
   WorkspaceStatus,
 } from "@opendots/contracts";
@@ -96,6 +98,12 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   // 里程碑 5（010_budget_schedules.sql、011_api_tokens.sql）
   "scheduled_tasks.status": ScheduledTaskStatus.options,
   "api_tokens.status": ApiTokenStatus.options,
+  "skill_packages.enabled": [0, 1],
+  "skill_packages.source": ["builtin", "imported"],
+  "model_profiles.enabled": [0, 1],
+  "model_profiles.origin": ["builtin", "user"],
+  "workflows.state": WorkflowState.options,
+  "workflow_artifacts.kind": WorkflowArtifactKind.options,
 };
 
 /** FTS5 自己建的影子表（memory_fts 的数据、索引、内容、文档长度、配置），不是迁移写的，不扫描。 */

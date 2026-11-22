@@ -11,6 +11,7 @@ import { afterEach, expect, test } from "vitest";
 import { CLAUDE_BUILTIN_TOOLS_2_1_326, DOT_TOOL_PREFIX } from "@opendots/adapter-claude";
 import { EXTERNAL_SEED_NOTE } from "../../server/src/dot/prompt.ts";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { FakeClaudeRunner } from "../src/index.ts";
 import {
   ANTHROPIC_KEY,
@@ -96,9 +97,10 @@ test("122 Claude 大脑的 Dot：init 核对通过，工具只有 mcp__opendots_
   for (const x of rs.messages) expect(x.message.client_composed).toBe(true);
   expect(rs.messages[0]!.message.shouldQuery).toBe(false);
   const env = parseEnvelope(sdkText(rs.messages[1]!.message), session.nonce);
-  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expect(env.items.map((i) => i.kind)).toEqual(["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"]);
+  expectSkillContext(env.items, session);
   expect(env.items[0]).toMatchObject({ source: "platform", body: EXTERNAL_SEED_NOTE });
-  expect(env.items[4]).toMatchObject({ source: "user", attrs: { delivery: deliveryId }, body: "帮我看看先做哪个模块" });
+  expect(env.items.at(-1)).toMatchObject({ source: "user", attrs: { delivery: deliveryId }, body: "帮我看看先做哪个模块" });
 
   // ---- 工具调用经真的 /dot-mcp：结果不是错误；对话记录照 2.9 记下 ----
   expect(rs.toolCalls).toHaveLength(1);

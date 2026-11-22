@@ -45,6 +45,9 @@ export const MUTATING_TOOLS = [
   "user_profile_update",
   // 里程碑 5（m5-spec 7.3）：两种 Dot 都有
   "schedule_request",
+  "workflow_propose",
+  "workflow_advance",
+  "workflow_cancel",
 ] as const satisfies readonly DotToolName[];
 export type MutatingTool = (typeof MUTATING_TOOLS)[number];
 
@@ -100,6 +103,9 @@ const COMMAND_TOOL: Readonly<Record<string, MutatingTool>> = {
   "user_profile.update": "user_profile_update",
   "schedule.request": "schedule_request",
   "schedule.cancel": "schedule_request",
+  "workflow.propose": "workflow_propose",
+  "workflow.advance": "workflow_advance",
+  "workflow.cancel": "workflow_cancel",
 };
 
 /** 命令种类是哪个改动类工具提交的；不是 Dot 工具提交的种类返回 null。 */
@@ -275,13 +281,21 @@ function commandOf(
           allowSharedWrite: p.allowSharedWrite ?? false,
           dedupeKey: p.dedupeKey ?? null,
           ...(runtimeName !== undefined ? { runtimeName } : {}),
+          ...(p.workflowId !== undefined ? { workflowId: p.workflowId } : {}),
+          ...(p.workflowOperationId !== undefined ? { workflowOperationId: p.workflowOperationId } : {}),
         },
       };
     }
     case "agent_send": {
       const p = parseToolParams("specialist", name, raw);
-      return { type: "agent.message.send", payload: { agentId: p.agentId, text: p.text, mode: p.mode ?? "queue", from: "dot" } };
+      return { type: "agent.message.send", payload: { agentId: p.agentId, text: p.text, mode: p.mode ?? "queue", from: "dot", ...(p.workflowId !== undefined ? { workflowId: p.workflowId } : {}), ...(p.workflowOperationId !== undefined ? { workflowOperationId: p.workflowOperationId } : {}) } };
     }
+    case "workflow_propose":
+      return { type: "workflow.propose", payload: { ...parseToolParams("specialist", name, raw), dotId } };
+    case "workflow_advance":
+      return { type: "workflow.advance", payload: { ...parseToolParams("specialist", name, raw), dotId } };
+    case "workflow_cancel":
+      return { type: "workflow.cancel", payload: { ...parseToolParams("specialist", name, raw), dotId } };
     case "agent_stop": {
       const p = parseToolParams("specialist", name, raw);
       return { type: "agent.stop", payload: { agentId: p.agentId, by: "dot", reason: p.reason ?? "" } };

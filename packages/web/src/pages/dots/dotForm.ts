@@ -4,7 +4,7 @@
 // 里程碑 5（m5-spec 2.1、11.2）：大脑三选一（直接调模型 API、Codex、Claude）。外部大脑时 model 为 null，
 // 模型、强度、上下文窗口覆盖都在 brain 里；改了大脑（包括只改外部大脑的模型、强度）服务端在下一次空闲时新开会话接替。
 // 花费上限（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定（dotBudget.ts），只带改过的那一项。
-import type { AgentPreset, AgentRuntime, Dot, DotBrain, DotRole } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, Dot, DotBrain, DotRole, WorkflowPolicy } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { DotProposal } from "../../lib/requests.ts";
 import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
@@ -25,6 +25,8 @@ export interface DotFormState {
   contextWindow: number | null;
   projectIds: string[];
   allowHostAgents: boolean;
+  skillIds: string[];
+  workflowPolicy: WorkflowPolicy;
   permissionCeiling: AgentPreset;
   orchestrationGuide: string;
   /** 总 Dot 只能有一个，不绑项目、不派 Agent（m2-spec 2.4）。 */
@@ -61,6 +63,8 @@ export const EMPTY_DOT_FORM: DotFormState = {
   contextWindow: null,
   projectIds: [],
   allowHostAgents: false,
+  skillIds: ["model-routing", "claude-design-codex-build"],
+  workflowPolicy: "ask_before_design_build",
   permissionCeiling: "workspace_write",
   orchestrationGuide: "",
   role: "specialist",
@@ -77,7 +81,7 @@ export const EMPTY_DOT_FORM: DotFormState = {
 };
 
 /** 新建总 Dot 的空表单。总 Dot 的权限上限恒为 read_only（m2-spec 2.2）。 */
-export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief", permissionCeiling: "read_only" };
+export const EMPTY_CHIEF_FORM: DotFormState = { ...EMPTY_DOT_FORM, name: "总 Dot", role: "chief", permissionCeiling: "read_only", skillIds: ["model-routing"], workflowPolicy: "off" };
 
 /** 由用户主动选择的模板，可调整大脑并提交创建。 */
 export const COMPUTER_ASSISTANT_FORM: DotFormState = {
@@ -118,6 +122,8 @@ export function formFromDot(dot: Dot): DotFormState {
     contextWindow: model?.contextWindow ?? null,
     projectIds: [...dot.projectIds],
     allowHostAgents: dot.allowHostAgents ?? false,
+    skillIds: [...(dot.skillIds ?? ["model-routing", "claude-design-codex-build"])],
+    workflowPolicy: dot.workflowPolicy ?? "off",
     permissionCeiling: dot.permissionCeiling,
     orchestrationGuide: dot.orchestrationGuide ?? "",
     role: dot.role ?? "specialist",
@@ -281,6 +287,8 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
   };
   if (chief) body.role = "chief";
   if (!chief && f.allowHostAgents) body.allowHostAgents = true;
+  body.skillIds = f.skillIds;
+  body.workflowPolicy = chief ? "off" : f.workflowPolicy;
   if (!chief && f.patrolIntervalMin !== null) body.patrolIntervalMin = f.patrolIntervalMin;
   if (f.proposalRequestId) body.proposalRequestId = f.proposalRequestId;
   if (!api) body.brain = brainOf(f);
@@ -331,6 +339,8 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const chief = dot.role === "chief";
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
   if (!chief && f.allowHostAgents !== (dot.allowHostAgents ?? false)) body.allowHostAgents = f.allowHostAgents;
+  if (!sameList(f.skillIds, dot.skillIds ?? ["model-routing", "claude-design-codex-build"])) body.skillIds = f.skillIds;
+  if (!chief && f.workflowPolicy !== (dot.workflowPolicy ?? "off")) body.workflowPolicy = f.workflowPolicy;
   if (!chief && f.permissionCeiling !== dot.permissionCeiling) body.permissionCeiling = f.permissionCeiling;
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;

@@ -10,7 +10,7 @@ let nonces = 0;
 
 /** 建一个 Dot 并给它开好第一个会话。toolsetVersion 小于 TOOLSET_VERSION 时是 M1 留下的旧会话。 */
 export function createDot(s: CoreSim, payload: Record<string, unknown>, toolsetVersion = TOOLSET_VERSION): string {
-  const dotId = (s.run("user", { type: "dot.create", payload: { model: MODEL, ...payload } as never }).result as { dotId: string }).dotId;
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", model: MODEL, ...payload } as never }).result as { dotId: string }).dotId;
   const rot = s.one("dot.session.rotate", (e) => (e.body.payload as { dotId: string }).dotId === dotId);
   s.run("runtime", {
     type: "dot.session.rotated",

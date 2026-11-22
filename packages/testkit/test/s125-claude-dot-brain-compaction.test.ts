@@ -8,6 +8,7 @@ import { afterEach, expect, test } from "vitest";
 import { CLAUDE_DOT_PRESERVE_INSTRUCTIONS } from "@opendots/adapter-claude";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
 import { RESEED_NOTE, brainCompactedText } from "../../server/src/dot/external/content.ts";
+import { expectReplyStyleContext, expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { FakeClaudeRunner } from "../src/index.ts";
 import { claudeDotScenario, messagesOf, runnerSession, sessionOf, tell, textOf, untilAll, type ClaudeDotScenario } from "./m5-b-claude-dot-helpers.ts";
 
@@ -18,7 +19,7 @@ afterEach(async () => {
 });
 
 /** 补发的条目：一句说明，加开头内容的各项（含完整状态板），没有投递。 */
-const RESEED_KINDS = ["compaction", "platform_notice", "user_profile", "memory_index", "status_board"];
+const RESEED_KINDS = ["compaction", "platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "platform_notice"];
 
 test("125 CLI 自己压缩：hook.requested → 核心现渲染一份回给它；PreCompact 附上保留要求；压缩记录 by brain", async () => {
   let hookText: string | null = null;
@@ -57,8 +58,10 @@ test("125 CLI 自己压缩：hook.requested → 核心现渲染一份回给它�
   expect(rs.reseeds).toEqual([{ trigger: "auto", text: reseed }]);
   const env = parseEnvelope(reseed, session.nonce);
   expect(env.items.map((i) => i.kind)).toEqual(RESEED_KINDS);
+  expectSkillContext(env.items, session);
+  expectReplyStyleContext(env.items);
   expect(env.items[0]).toMatchObject({ source: "platform", body: RESEED_NOTE });
-  expect(env.items[4]!.body).toContain("# 状态板");
+  expect(env.items.find((item) => item.kind === "status_board")!.body).toContain("# 状态板");
   // 不长：钩子直接回全文，不追加；不另开一轮，也不插话、不发 session.compact。
   expect(reseed.length).toBeLessThanOrEqual(10_000);
   expect(rs.appends).toEqual([]);

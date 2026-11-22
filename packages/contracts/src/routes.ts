@@ -29,6 +29,13 @@ export interface CommandRoute {
 export type RouteTokenScope = "operate" | "admin" | "web";
 
 export const COMMAND_ROUTES: readonly CommandRoute[] = [
+  { method: "POST", path: "/skills", command: "skill.install", params: {}, tokenScope: "web" },
+  { method: "POST", path: "/skills/:id/enabled", command: "skill.set_enabled", params: {id:"id"}, tokenScope: "web" },
+  { method: "POST", path: "/model-profiles", command: "model_profile.upsert", params: {}, tokenScope: "web" },
+  { method: "DELETE", path: "/model-profiles/:id", command: "model_profile.delete", params: {id:"id"}, tokenScope: "web" },
+  { method: "POST", path: "/workflows", command: "workflow.propose", params: {}, tokenScope: "web" },
+  { method: "POST", path: "/workflows/:id/advance", command: "workflow.advance", params: {id:"workflowId"}, tokenScope: "web" },
+  { method: "POST", path: "/workflows/:id/cancel", command: "workflow.cancel", params: {id:"workflowId"}, tokenScope: "web" },
   { method: "POST", path: "/system/codex/windows-sandbox/setup", command: "codex.windows_sandbox.setup", params: {}, tokenScope: "web" },
   { method: "POST", path: "/projects", command: "project.create", params: {}, tokenScope: "admin" },
   { method: "PATCH", path: "/projects/:id", command: "project.update", params: { id: "projectId" }, tokenScope: "admin" },
@@ -97,6 +104,7 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
 
 /** 读接口（GET）。返回读模型里的实体（contracts/entities.ts）。 */
 export const READ_ROUTES = [
+  "/skills", "/skills/:id", "/model-profiles", "/workflows", "/workflows/:id", "/workflows/:id/artifacts", "/workflow-artifacts/:id",
   "/system", // SystemInfo
   "/projects", // { items: Project[] }
   "/projects/:id", // Project

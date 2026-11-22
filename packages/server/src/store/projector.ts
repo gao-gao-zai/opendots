@@ -26,7 +26,8 @@ export const PROJECTION_NAME = "read_model";
  * 老事件没有的新字段由 core/memory.ts 的 upcastEntity 补默认值（M5_FIELDS）。
  */
 // 9：无项目 Agent 的 execution_kind 索引；历史实体由 upcastEntity 补 workspace 目标。
-export const PROJECTION_SCHEMA_VERSION = 9;
+// 10：Skill/模型资料和持久工作流、产物；旧 Dot/任务单策略由 upcastEntity 补默认值。
+export const PROJECTION_SCHEMA_VERSION = 10;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

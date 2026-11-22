@@ -30,6 +30,7 @@ import {
   type WorkOrder,
   type Workspace,
 } from "@opendots/contracts";
+import { managedSpawn, bindWorkflowAgent, allowWorkflowMessage, workflowRuntime } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
@@ -466,11 +467,17 @@ export const agentHandlers: H = {
     const rt = chooseRuntime(d, p, fromLegacySession(d, cmd));
     const plan = planSpawn(rt, p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
+    const managed = managedSpawn(d, { ...p, preset: plan.level }, ws?.id ?? null, rt, cmd.actor === "runtime" && cmd.commandId.startsWith("cmd:workflow:"));
+    if (managed.existingAgentId) {
+      const existing = must(d, "agents", managed.existingAgentId, "Agent"); d.put("agents", existing);
+      d.result = { agentId: existing.id, status: existing.status, deduplicated: true }; return;
+    }
+    if (managed.model !== p.model) checkModel(rt, managed.model);
     ensureAccount(d, { runtimeId: rt.id, driver: rt.kind });
     const id = d.newId("agent");
     let approvalId: string | null = null;
     // 派出的 Agent 不经批准就能联网、或者能读到你所有的文件，就要你批准（m4-spec 3.5，第 15 节第 6 条）。
-    if (plan.needsApproval) {
+    if (plan.needsApproval && !managed.approvalCovered) {
       approvalId = newRequest(d, {
         kind: "spawn_approval",
         responseCapability: "platform",
@@ -496,7 +503,10 @@ export const agentHandlers: H = {
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,
         brief: p.brief,
-        model: p.model,
+        model: managed.model,
+        workflowId: managed.workflowId,
+        workflowOperationId: managed.workflowOperationId,
+        workflowRole: managed.workflowRole,
         reasoningEffort: p.reasoningEffort,
         preset: plan.level,
         network: p.network,
@@ -508,6 +518,7 @@ export const agentHandlers: H = {
         ...runtimeFields(plan, id),
       }),
     );
+    bindWorkflowAgent(d, must(d, "agents", id));
     // 名额、写锁、工作区是否 ready 由 schedule 判断；返回的是判断之后的状态。
     // 同一步派了太多 Agent 的提醒（m2-spec 5.4，C 块）：agent.spawn 不指定步骤，传 null。
     const warning = wo ? stepAgentWarning(d, wo, null) : null;
@@ -520,6 +531,7 @@ export const agentHandlers: H = {
   "agent.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
+    allowWorkflowMessage(d, a, p);
     if (cmd.actor === "dot" && p.from !== "dot") reject("forbidden", "Dot 只能以自己的身份发消息");
     if (p.from === "dot") {
       checkDotActsOnAgent(d, cmd, a);
@@ -661,6 +673,8 @@ export const agentHandlers: H = {
     // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
     const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
+    const resolvedModel = p.model ?? (plan.rt.kind === "codex" ? d.settings().codex.defaultModel ?? plan.rt.defaultModel : plan.rt.defaultModel);
+    checkModel(plan.rt, resolvedModel);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");
     // 外部程序新建的（m5-spec 5.6、5.7）：照 Dot 派活的批准规则（m4-spec 3.5），要批的先建派活批准请求、Agent 排队等你在网页上批；
@@ -694,7 +708,7 @@ export const agentHandlers: H = {
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,
         brief: p.brief,
-        model: p.model,
+        model: resolvedModel,
         reasoningEffort: p.reasoningEffort,
         preset: plan.level,
         network: p.network,
@@ -747,9 +761,15 @@ export const agentHandlers: H = {
       if (wo.dotId !== dot.id) reject("forbidden", `这张任务单不是「${dot.name}」办理的`);
       if (wo.status !== "working" && wo.status !== "input_required") reject("invalid_state", `任务单处于 ${wo.status}：只能挂到办理中（working、input_required）的单上`);
     }
+    let handoverModel = a.model;
+    if (wo?.executionPolicy.mode === "ask_before_design_build") {
+      if (a.model === null && a.nativeThreadId) reject("invalid_state", "原线程的实际模型尚未明确，不能把当前默认值当作它的模型；请先核对或新建指定型号的 Agent");
+      const bound = managedSpawn(d, { dotId: dot.id, workOrderId: wo.id, preset: a.preset, network: a.network, model: a.model }, a.workspaceId, workflowRuntime(d, a.runtimeId, d.now));
+      handoverModel = bound.model;
+    }
     requireHandoverSession(d, dot);
 
-    const next = setAgent(d, a.id, { dotId: dot.id, workOrderId: wo?.id ?? null, takenOverAt: d.now });
+    const next = setAgent(d, a.id, { dotId: dot.id, workOrderId: wo?.id ?? null, takenOverAt: d.now, model: handoverModel });
     // 名下还没了结的请求改归这个 Dot；审批仍然只能你批（D-45，request.respond 里核对）。
     const open = d.find("requests", { agentId: a.id, status: ["pending", "answered"] }, { orderBy: "createdAt" });
     for (const r of open) if (r.dotId !== dot.id) d.put("requests", { ...r, dotId: dot.id });

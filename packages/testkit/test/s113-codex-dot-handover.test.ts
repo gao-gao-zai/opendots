@@ -11,6 +11,7 @@
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, expect, test } from "vitest";
 import { parseEnvelope } from "../../server/src/dot/compaction/envelope-items.ts";
+import { expectSkillContext } from "./m5-dot-context-assertions.ts";
 import { SUMMARIZATION_SYSTEM_PROMPT, serializedSystemPrompt } from "../../server/src/dot/compaction/pi-prompts.ts";
 import { HANDOVER_SEED_INTRO } from "../../server/src/dot/external/content.ts";
 import type { FakeCodexAppServer, FakeCodexTurn } from "../src/index.ts";
@@ -77,7 +78,9 @@ const CALL_AGENT_LIST = { jsonrpc: "2.0", id: 2, method: "tools/call", params: {
 const SESSION_ENDED = { jsonrpc: "2.0", error: { code: -32001, message: "会话已结束" }, id: null };
 
 function kindsOf(text: string, nonce: string): string[] {
-  return parseEnvelope(text, nonce).items.map((i) => i.kind);
+  const items = parseEnvelope(text, nonce).items;
+  if (items.some((item) => item.kind === "status_board")) expectSkillContext(items, sessionOf(m!));
+  return items.map((i) => i.kind);
 }
 
 function compactionsOf(c: CodexDotScenario) {
@@ -139,7 +142,7 @@ test("113a 主动压缩连续失败 3 次 → 第 4 次走接替：临时线程�
   // 第 1 步存记忆：旧会话还能用，先存一次（输入只有 compaction_flush）。
   const inputs0 = fake.turnInputs();
   expect(inputs0.map((x) => kindsOf(x, s0.nonce))).toEqual([
-    ["platform_notice", "user_profile", "memory_index", "status_board", "user_message"],
+    ["platform_notice", "platform_notice", "user_profile", "memory_index", "status_board", "user_message"],
     ["compaction_flush"],
     ...[2, 3, 4].flatMap(() => [["user_message"], ["compaction_flush"]]),
   ]);
@@ -185,7 +188,8 @@ test("113a 主动压缩连续失败 3 次 → 第 4 次走接替：临时线程�
   expect(seedRows).toHaveLength(1);
   const seedText = textOf(seedRows[0]!);
   const seedItems = parseEnvelope(seedText, s0.nonce).items;
-  expect(seedItems.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", ...TOPICS.map(() => "earlier_user_message"), "user_profile", "memory_index", "status_board"]);
+  expect(seedItems.map((i) => i.kind)).toEqual(["compaction", "compaction_summary", ...TOPICS.map(() => "earlier_user_message"), "platform_notice", "user_profile", "memory_index", "status_board"]);
+  expectSkillContext(seedItems, s1);
   expect(seedItems[0]).toMatchObject({ source: "platform", body: HANDOVER_SEED_INTRO });
   expect(seedItems[1]).toMatchObject({ source: "dot", attrs: { from_dot: dotId, compaction: c.id }, body: SUMMARY });
   expect(seedItems.filter((i) => i.kind === "earlier_user_message").map((i) => [i.source, i.body])).toEqual(TOPICS.map((t) => ["user", t]));

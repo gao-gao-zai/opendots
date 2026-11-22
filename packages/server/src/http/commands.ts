@@ -17,6 +17,8 @@ import { clientOf, invalidTokenResponse } from "./auth.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import { apiErrorResponse, badRequest, normalizeCode, zodDetails } from "./errors.ts";
+import { normalizeSkillPackage } from "../../../core/src/skill-catalog.ts";
+import { HttpError } from "./errors.ts";
 
 export const API_PREFIX = "/api/v1";
 
@@ -149,6 +151,14 @@ export function registerCommandRoutes(app: Hono, deps: HttpAppDeps): void {
 async function payloadFor(route: CommandRoute, body: Json, commandId: string, c: Context, deps: HttpAppDeps, purge: { rewrote: boolean }): Promise<Json> {
   const param = (name: string) => c.req.param(name) as string | undefined;
   switch (route.command) {
+    case "skill.install": {
+      let normalized;
+      try { normalized = normalizeSkillPackage(body.package, deps.clock.now()); }
+      catch (error) { throw badRequest(error instanceof Error ? error.message : "Skill 包格式不正确"); }
+      const previous = deps.store.find("skillPackages", { skillId: normalized.skillId, version: normalized.version });
+      if (previous.some((p) => p.contentHash !== normalized.contentHash)) throw new HttpError("conflict", "这个 Skill 版本已安装且内容不同，请使用新的版本号");
+      return { package: normalized };
+    }
     case "secret.put": {
       // 先加密再提交；值不回显、不进错误信息（D-72、D-134）
       const value = body.value;

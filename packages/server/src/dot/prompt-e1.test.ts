@@ -6,6 +6,7 @@ import { buildBoard, ITEM_KINDS, MemoryState } from "@opendots/core";
 import {
   CODEX_AGENTS_MD_NOTE,
   DEFAULT_CHIEF_GUIDE,
+  DEFAULT_DOT_BEHAVIOR,
   DEFAULT_ORCHESTRATION_GUIDE,
   EXTERNAL_BRAIN_NOTE,
   ROLE_LINE_RE,
@@ -26,6 +27,8 @@ function dot(id: string, x: Partial<Dot> = {}): Dot {
     model: { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null },
     projectIds: [],
     allowHostAgents: false,
+    skillIds: [],
+    workflowPolicy: "off",
     permissionCeiling: "workspace_write",
     orchestrationGuide: null,
     status: "idle",
@@ -100,6 +103,7 @@ describe("专业 Dot 的系统提示词（m2-spec 3.4）", () => {
     expect(sections(p)).toEqual([
       "你的角色",
       "你的职责",
+      "回复与协调",
       "绑定的项目",
       "其他 Dot",
       "编排指引",
@@ -162,6 +166,7 @@ describe("总 Dot 的系统提示词（m2-spec 3.4）", () => {
     expect(sections(p)).toEqual([
       "你的角色",
       "你的职责",
+      "回复与协调",
       "项目",
       "专业 Dot 名册",
       "编排指引",
@@ -288,5 +293,16 @@ describe("外部大脑的系统提示词：Codex 加一句用户级 AGENTS.md �
     expect(CODEX_AGENTS_MD_NOTE).not.toMatch(/[\\/]\.codex|CODEX_HOME/);
     expect(codexB).toContain(CODEX_AGENTS_MD_NOTE);
     expect(buildExternalSystemPrompt({ ...input, dot: backend, otherDots: [chief, frontend] }, "codex", tools)).toBe(codexA);
+  });
+
+  test("API、Codex 和 Claude 共用简洁回复与项目事实约束，保留用户要求详细的例外", () => {
+    const api = buildSystemPrompt({ ...input, dot: backend, otherDots: [chief, frontend], ...MEM, board: boardOf(backend) });
+    for (const prompt of [api, codexA, claude]) {
+      expect(prompt).toContain(DEFAULT_DOT_BEHAVIOR);
+      expect(prompt).toContain("用户要求详细");
+      expect(prompt).toContain("实际失败、未完成项和重要限制");
+      expect(prompt).toContain("文件、代码基线与现状证据");
+      expect(prompt).toContain("总 Dot 通过任务单");
+    }
   });
 });

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
+import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
 import * as E from "./enums.ts";
@@ -87,6 +89,8 @@ export type ScheduleSpecPatch = z.infer<typeof ScheduleSpecPatch>;
 
 /** 会话开始时由 DotRuntime 生成的内容（m1-spec 3.8、m2-spec 3.3、3.6、m3-spec 6.2）：换会话和压缩共用。 */
 const NewSessionContent = z.object({
+  skillSnapshot: z.array(SkillPackage).default([]),
+  replyStyleVersion: z.number().int().nonnegative().default(REPLY_STYLE_VERSION),
   nonce: S,
   systemPrompt: S,
   tools: z.array(z.object({ name: S, description: S, parameters: z.unknown() })),
@@ -117,6 +121,14 @@ export const MEMORY_BODY_MAX = 20_000;
 export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 export const CommandBody = z.discriminatedUnion("type", [
+  cmd("catalog.ensure_builtin", z.object({})),
+  cmd("skill.install", z.object({ package: SkillPackage })),
+  cmd("skill.set_enabled", z.object({ id: S, enabled: z.boolean() })),
+  cmd("model_profile.upsert", z.object({ profile: ModelProfile })),
+  cmd("model_profile.delete", z.object({ id: S })),
+  cmd("workflow.propose", WorkflowProposeInput),
+  cmd("workflow.advance", WorkflowAdvanceInput),
+  cmd("workflow.cancel", WorkflowCancelInput),
   // ---- 项目 ----
   cmd(
     "project.create",
@@ -160,6 +172,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "dot.create",
     z.object({
+      skillIds: z.array(S).optional(),
+      workflowPolicy: WorkflowPolicy.optional(),
       name: S,
       charter: S.default(""),
       /** API 大脑必填；外部大脑必须为 null（m5-spec 2.1）。 */
@@ -182,6 +196,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "dot.update",
     z.object({
+      skillIds: z.array(S).optional(),
+      workflowPolicy: WorkflowPolicy.optional(),
       dotId: S,
       name: S.optional(),
       charter: S.optional(),
@@ -239,6 +255,7 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "dot.message.append",
     z.object({
+      replyStyleVersion: z.number().int().nonnegative().optional(),
       dotId: S,
       sessionId: S,
       ordinal: z.number().int().nonnegative(),
@@ -432,6 +449,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "agent.spawn",
     z.object({
+      workflowId: S.optional(),
+      workflowOperationId: S.optional(),
       dotId: S,
       workOrderId: S.nullable().default(null),
       workspaceId: S.min(1).optional(),
@@ -453,7 +472,7 @@ export const CommandBody = z.discriminatedUnion("type", [
   ),
   cmd(
     "agent.message.send",
-    z.object({ agentId: S, text: S.min(1), mode: E.SendMode.default("queue"), from: z.enum(["dot", "user"]) }),
+    z.object({ agentId: S, text: S.min(1), mode: E.SendMode.default("queue"), from: z.enum(["dot", "user"]), workflowId: S.optional(), workflowOperationId: S.optional() }),
   ),
   cmd("agent.interrupt", z.object({ agentId: S })),
   cmd("agent.stop", z.object({ agentId: S, by: z.enum(["user", "dot"]), reason: S.default("") })),

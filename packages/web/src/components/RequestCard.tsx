@@ -50,6 +50,7 @@ import {
 import { useWorkOrderIndex } from "../pages/dots/drawer/workOrderIndex.ts";
 import { When } from "../pages/dots/When.tsx";
 import { ScheduleRequestDetails, scheduleRequestBlocked, useScheduleRequestPreview } from "../pages/schedules/ScheduleRequestDetails.tsx";
+import { WorkflowApprovalCard } from "../pages/work-orders/WorkflowApprovalCard.tsx";
 import { friendlyTime } from "../pages/dots/time.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Icon } from "./icons.tsx";
@@ -536,6 +537,8 @@ export function requestSummary(r: Request): string {
       return "在问你一个问题";
     case "spawn_approval":
       return "等你批准派出";
+    case "workflow_approval":
+      return "等你决定设计与实现分工";
     case "workspace_request":
       return "等你批准工作区";
     case "command_config_approval":
@@ -767,7 +770,7 @@ export function requestDomId(requestId: string): string {
  * 一张等你处理的请求卡。`inDotId`（可选）：卡片放在这个 Dot 自己的对话里时传它的 id，卡片是紧凑的样子。
  * 放在请求所属的 Agent 自己的页面上时（按当前路由认）也是紧凑的，标题写"这个 Agent"，不链到自己。
  */
-export function RequestCard({ request: r, inDotId }: { request: Request; inDotId?: string }) {
+function StandardRequestCard({ request: r, inDotId }: { request: Request; inDotId?: string }) {
   const ui = responseUi(r);
   const route = useRoute();
   const dots = useDots();
@@ -1090,4 +1093,8 @@ export function RequestCard({ request: r, inDotId }: { request: Request; inDotId
       <ErrorBox error={respond.error ?? respondGroups.error ?? approveSchedule.error} />
     </section>
   );
+}
+
+export function RequestCard(props: { request: Request; inDotId?: string }) {
+  return props.request.kind === "workflow_approval" ? <WorkflowApprovalCard request={props.request} /> : <StandardRequestCard {...props} />;
 }

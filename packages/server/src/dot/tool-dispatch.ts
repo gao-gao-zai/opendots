@@ -113,6 +113,7 @@ function runRead(ctx: DotToolDispatchContext, name: string, params: unknown): Pr
     role: ctx.role,
     nonce: ctx.session.nonce,
     nowMs: d.clock.nowMs(),
+    sessionId: ctx.session.id,
     workspaceRead: d.workspaceRead,
     docDiff: d.docDiff,
     readTextFile: d.readTextFile,

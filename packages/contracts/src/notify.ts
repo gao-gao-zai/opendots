@@ -96,6 +96,7 @@ export const NOTIFY_BODY_MAX = 120;
  */
 export const NOTIFY_TEXT = {
   requestKind: {
+    workflow_approval: "模型协作批准",
     agent_approval: "Agent 审批",
     agent_question: "Agent 提问",
     dot_question: "Dot 向你提问",

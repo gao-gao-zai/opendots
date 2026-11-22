@@ -3,7 +3,7 @@
 // 请求体的类型取自 contracts 里命令 schema 的输入类型，和服务端校验的是同一份。
 import { useMutation } from "@tanstack/react-query";
 import type { QueryKey } from "@tanstack/react-query";
-import type { CommandBody, CommandResponse, CommandType, SendMode } from "@opendots/contracts";
+import type { CommandBody, CommandResponse, CommandType, ModelProfile, SendMode } from "@opendots/contracts";
 import type { CommandMethod } from "./client.ts";
 import { useServices } from "./services.ts";
 import { ReadOnlyError, useReadOnly } from "../lib/readOnly.ts";
@@ -22,6 +22,13 @@ const e = encodeURIComponent;
 const post = (path: string, body?: Record<string, unknown>): CommandSpec => ({ method: "POST", path, body: body ?? {} });
 
 export const commands = {
+  skillImport: (pkg: Record<string, unknown>) => post("/skills", { package: pkg }),
+  skillEnable: (id: string, enabled: boolean) => post(`/skills/${e(id)}/enabled`, { enabled }),
+  modelProfileSave: (profile: ModelProfile) => post("/model-profiles", { profile }),
+  modelProfileDelete: (id: string): CommandSpec => ({ method: "DELETE", path: `/model-profiles/${e(id)}` }),
+  workflowPropose: (b: InputOf<"workflow.propose">) => post("/workflows", b),
+  workflowAdvance: (id: string, b: Omit<InputOf<"workflow.advance">, "workflowId">) => post(`/workflows/${e(id)}/advance`, b),
+  workflowCancel: (id: string, b: Omit<InputOf<"workflow.cancel">, "workflowId">) => post(`/workflows/${e(id)}/cancel`, b),
   projectCreate: (b: InputOf<"project.create">) => post("/projects", b),
   projectUpdate: (projectId: string, b: Omit<InputOf<"project.update">, "projectId">): CommandSpec => ({
     method: "PATCH",

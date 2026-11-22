@@ -21,6 +21,8 @@ export const SETTINGS_SECTIONS = [
   "codex",
   "dots",
   "brain",
+  "skills",
+  "models",
   "budget",
   "patrol",
   "schedules",

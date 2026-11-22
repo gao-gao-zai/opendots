@@ -141,6 +141,7 @@ export function writeLockFree(d: Draft, agent: Agent): boolean {
 
 /** 工作区的写锁是不是空着（合并时检查签出目标分支的工作区，6.6）。 */
 export function workspaceWriteLockHeld(d: Draft, workspaceId: string): boolean {
+  if (d.find("workflows", { workspaceId }).some((w) => { const op = w.operations.find((o) => o.id === w.activeOperationId); return op && !(op.status === "reserved" && op.agentId === null) && !["cancelled", "completed", "failed", "awaiting_approval"].includes(w.state); })) return true;
   return d.find("agents", { workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((o) => o.preset !== "read_only");
 }
 

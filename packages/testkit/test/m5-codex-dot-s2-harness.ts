@@ -689,6 +689,7 @@ export async function createCodexDot(sc: Scenario, input: { name?: string; role?
   const r = (await sc.run("user", {
     type: "dot.create",
     payload: {
+      workflowPolicy: "off",
       name: input.name ?? "码点",
       charter: "帮你管项目",
       model: null,

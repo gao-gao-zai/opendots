@@ -33,6 +33,7 @@ import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } fro
 import { coversChecks, pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
 import { agentTmpDir, removeDir } from "../runtime/tmp.ts";
 import { isPlatformWorktreeDir } from "../runtime/stale-locks.ts";
+import { captureWorkflowArtifact } from "../workflows/artifacts.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
 export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "signal">;
@@ -56,6 +57,8 @@ export interface EffectRegistryDeps {
   runtimes?: Pick<EffectHandlers, "runtime.probe" | "runtime.install">;
   /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
   memory?: MemoryRepoWriter;
+  /** 工作流权威产物入库前同样清除当前秘密和临时令牌。 */
+  redactText?: (text: string) => string;
 }
 
 function need<T>(v: T | null | undefined, what: string): T {
@@ -95,6 +98,9 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   return {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
+    "workflow.capture_artifact": async (e) => ({ artifact: await captureWorkflowArtifact({ store, paths, now: () => e.createdAt,
+      workspaceState: async (cwd) => { const repo = git.repo(cwd); return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
+      ...(deps.redactText ? { redactText: deps.redactText } : {}) }, e.body.payload) }),
     "agent.environment.prepare": async (e) => {
       const { agentId, environmentGeneration } = e.body.payload;
       const a = environmentAgent(agentId, environmentGeneration, ["preparing", "ready"]);
