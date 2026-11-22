@@ -13,6 +13,7 @@ import { useAgent, useDotCompactions } from "../../api/queries.ts";
 import { AssistantError, DotMessageBody, MemoryToolTitle, ToolCallDetail, roleLabel } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
 import { ViaClient } from "../../components/ViaClient.tsx";
+import { Markdown } from "../../components/Markdown.tsx";
 import { Icon } from "../../components/icons.tsx";
 import type { IconName } from "../../components/icons.tsx";
 import { AgentLink, DotName } from "../../components/links.tsx";
@@ -30,37 +31,10 @@ import { When } from "./When.tsx";
 import { numLabel, useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
 import type { WorkOrderIndex } from "./drawer/workOrderIndex.ts";
 
-// ---------- 正文：段落、列表、`代码`、**加粗**、「任务单标题」链到任务单 ----------
-
-type Para = { type: "p"; lines: string[] } | { type: "ol"; start: number; items: string[] } | { type: "ul"; items: string[] };
-
-/** 按空行分段；以"1. ""- "开头的连续几行是列表。 */
-export function paragraphs(text: string): Para[] {
-  const out: Para[] = [];
-  for (const chunk of text.split(/\n[ \t]*\n/)) {
-    let cur: Para | null = null;
-    for (const line of chunk.split("\n")) {
-      const ol = /^\s*(\d{1,3})[.、)）]\s*(.*)$/.exec(line);
-      const ul = ol ? null : /^\s*[-*•]\s+(.*)$/.exec(line);
-      if (ol) {
-        if (cur?.type === "ol") cur.items.push(ol[2]!);
-        else out.push((cur = { type: "ol", start: Number(ol[1]), items: [ol[2]!] }));
-      } else if (ul) {
-        if (cur?.type === "ul") cur.items.push(ul[1]!);
-        else out.push((cur = { type: "ul", items: [ul[1]!] }));
-      } else if (cur && cur.type !== "p" && /^\s{2,}\S/.test(line)) {
-        cur.items[cur.items.length - 1] += `\n${line.trim()}`;
-      } else if (line.trim() !== "" || cur?.type === "p") {
-        if (cur?.type === "p") cur.lines.push(line);
-        else out.push((cur = { type: "p", lines: [line] }));
-      }
-    }
-  }
-  return out;
-}
+// ---------- Markdown 正文和平台任务引用 ----------
 
 const ID_RE = "(?:wo|ag)_[0-9a-f][0-9a-f-]{15,}";
-const INLINE = new RegExp(`\`([^\`\\n]+)\`|\\*\\*([^*\\n]+)\\*\\*|「([^」\\n]{1,80})」(?:（(${ID_RE})）)?|(${ID_RE})`, "g");
+const INLINE = new RegExp(`「([^」\\n]{1,80})」(?:（(${ID_RE})）)?|(${ID_RE})`, "g");
 
 /** 平台写的编号（wo_…、ag_…）换成任务单编号、Agent 名字；其余的编号括号去掉（界面上不出现内部编号）。 */
 const OTHER_IDS = /（(?:dot|inf|mem|dml|mrg|req|ws|prj|dlv|mwr|dcp|dss)_[0-9a-f][0-9a-f-]{15,}）|\b(?:dot|inf|mem|dml|mrg|req|ws|prj|dlv|mwr|dcp|dss)_[0-9a-f][0-9a-f-]{15,}\b/g;
@@ -83,7 +57,7 @@ function AgentName({ agentId }: { agentId: string }) {
   return <>{a.data?.title ?? "Agent"}</>;
 }
 
-/** 一行字里的 `代码`、**加粗**、「任务单」。 */
+/** 仅处理平台引用；Markdown 语法由独立解析器处理，代码内容不改写。 */
 export function Inline({ text, idx }: { text: string; idx: WorkOrderIndex }) {
   const out: ReactNode[] = [];
   const clean = text.replace(OTHER_IDS, "");
@@ -93,10 +67,8 @@ export function Inline({ text, idx }: { text: string; idx: WorkOrderIndex }) {
     const at = m.index;
     if (at > last) out.push(clean.slice(last, at));
     last = at + m[0].length;
-    const [, code, bold, quoted, quotedId, bareId] = m;
-    if (code !== undefined) out.push(<code key={k++}>{code}</code>);
-    else if (bold !== undefined) out.push(<strong key={k++}>{bold}</strong>);
-    else if (quoted !== undefined) {
+    const [, quoted, quotedId, bareId] = m;
+    if (quoted !== undefined) {
       const id = quotedId ?? idx.byTitle.get(quoted)?.id;
       if (id && quotedId?.startsWith("ag_")) out.push(<span key={k++}>「<AgentLink agentId={quotedId} />」</span>);
       else if (id) out.push(<WoRef key={k++} id={id} title={quoted} idx={idx} />);
@@ -119,33 +91,7 @@ export function Inline({ text, idx }: { text: string; idx: WorkOrderIndex }) {
 
 /** Dot 写的一段话（也用在汇报的正文里）。 */
 export function Prose({ text, idx }: { text: string; idx: WorkOrderIndex }) {
-  return (
-    <>
-      {paragraphs(text).map((p, i) =>
-        p.type === "p" ? (
-          <p key={i}>
-            <Inline text={p.lines.join("\n")} idx={idx} />
-          </p>
-        ) : p.type === "ol" ? (
-          <ol key={i} start={p.start === 1 ? undefined : p.start}>
-            {p.items.map((t, j) => (
-              <li key={j}>
-                <Inline text={t} idx={idx} />
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <ul key={i}>
-            {p.items.map((t, j) => (
-              <li key={j}>
-                <Inline text={t} idx={idx} />
-              </li>
-            ))}
-          </ul>
-        ),
-      )}
-    </>
-  );
+  return <Markdown text={text} renderText={(value) => <Inline text={value} idx={idx} />} />;
 }
 
 // ---------- 总 Dot 下的单 ----------

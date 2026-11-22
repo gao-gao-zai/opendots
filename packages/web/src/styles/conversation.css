@@ -340,3 +340,29 @@ a.stat.cv-stat-link:hover { background: var(--bg-hover); }
 .cv-qs > .approval-actions { margin: 0; }
 /* 合并停在等你点"不跑检查直接合并"：说明下面一个小按钮，和说明左对齐 */
 .cv-merge-act { margin: 0 0 var(--sp-2) 38px; }
+
+/* 标准 Markdown：层级由 DOM 保留，间距限定在正文内，不影响折叠卡片和工具记录。 */
+.cv-markdown { min-width: 0; max-width: 100%; white-space: normal; }
+.cv-markdown > * + *, .cv-markdown li > * + *, .cv-markdown blockquote > * + * { margin-top: 10px; }
+.cv-markdown p { white-space: normal; }
+.cv-markdown :is(ul, ol) { padding-left: 1.7em; }
+.cv-markdown ul { list-style-type: disc; }
+.cv-markdown ul ul { list-style-type: circle; }
+.cv-markdown ul ul ul { list-style-type: square; }
+.cv-markdown li + li { margin-top: 4px; }
+.cv-markdown li > :is(ul, ol) { margin-top: 4px; }
+.cv-markdown li > p + p { margin-top: 8px; }
+.cv-markdown :is(h1, h2, h3, h4, h5, h6) { line-height: 1.5; font-weight: 700; color: var(--text); }
+.cv-markdown h1 { font-size: var(--fs-xl); }
+.cv-markdown h2 { font-size: var(--fs-lg); }
+.cv-markdown :is(h3, h4, h5, h6) { font-size: var(--fs-md); }
+.cv-markdown > :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: 20px; }
+.cv-markdown pre { max-width: 100%; padding: 12px 14px; background: var(--bg-subtle); border-radius: var(--r-md); overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.cv-markdown pre code { padding: 0; background: none; border-radius: 0; font-size: inherit; }
+.cv-markdown blockquote { padding-left: 14px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.cv-markdown .cv-md-task { list-style: none; }
+.cv-markdown input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: middle; }
+.cv-md-table { max-width: 100%; overflow-x: auto; }
+.cv-md-table table { border-collapse: collapse; width: max-content; min-width: 100%; }
+.cv-md-table :is(th, td) { padding: 7px 12px; border: 1px solid var(--border); text-align: left; }
+.cv-md-table th { background: var(--bg-subtle); }
