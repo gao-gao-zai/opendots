@@ -27,6 +27,10 @@
 
 ## 做了什么、代码在哪里
 
+2026-11-22 内置 Apps 隔离修正：Codex 0.171.0-alpha.13 默认启用 `apps`，在 ChatGPT 后端登录下自动注册 `codex_apps`；之前无登录态的工具核对漏掉了这条路径。Dot 在线程配置和专用 app-server 的命令行两处关闭 Apps，关闭特性数增至 27；其他 MCP 服务仍必须明确 `disabled`，错误文案改为服务名和实际状态，避免把内置服务归因于用户配置。9 项回归先失败，修复后 215 项适配器、核对和大脑测试通过；类型检查通过，lint 仅有原先的无用展开警告。
+
+精确版本验证使用 npm 官方 `0.171.0-alpha.13-linux-x64` 原生包，下载后通过官方 SHA-512 完整性校验。在 Linux 断网命名空间和临时合成 ChatGPT 登录下复现旧行为：`codex_apps` 处于 starting；修复后新建、冷恢复和摘要均不含该服务，Dot MCP 仍连接。另对同版本假 Responses 服务验证工具集合仅有 MCP echo 和 3 个资源工具，并实际调通 echo。验证没有读取真实凭据、配置，也未调用外部真实模型。可复用脚本为 `packages/testkit/e2e/m5-checks/codex/check-hosted-apps.ts`，需在仅有 lo 的网络命名空间中运行，并用 `OPENDOTS_M5CHK_CODEX` 指定原生程序。Windows 上的真实 Dot 对话仍待用户重试。
+
 2026-11-22 Codex 特性兼容修正：`wake_on_agent_messages` 加入 Dot 强制关闭清单，关闭特性从 25 个增至 26 个。官方 0.171.0-alpha.13 的该开关只影响原生代理邮箱唤醒，OpenDots 的 MCP 消息由显式 `turn/start`、`turn/steer` 投递。未知版本白名单未扩大，其他未知特性、工具集合、沙箱及配置指纹仍照常核对。回归用例先复现 4 项失败，修正后相关 49 项通过；新建和恢复均覆盖启用该特性的 0.171.0-alpha.13，以及工具核对失败仍拒绝的路径。真正的 Codex 0.172.0-alpha.2 在断网命名空间、临时配置和假模型服务中分别以用户开关开/关验证，Dot 都强制关闭该特性，两次工具集合完全相同（MCP echo 加 3 个资源工具），MCP 调用成功，未调用外部真实模型。
 
 2026-11-22 Windows 验收修正：Dot 的权限配置把根路径键从 `/` 改为 Codex 的跨平台特殊路径 `:root`。Windows 上的 Codex 0.171.0-alpha.13 把 `/` 视为非绝对路径，`thread/start` 因此报 `filesystem path / must be absolute`，工具核对尚未发出模拟模型请求就失败。新建、恢复、摘要和工具核对共用同一处配置，继续继承 `:read-only`、拒绝根路径、断网并拒绝审批。47 项相关测试通过，新增 Windows 盘符和 UNC 工作目录覆盖；断网命名空间中的 Codex 0.172.0-alpha.2 接受配置，返回 `opendots_dot`、`readOnly`、`networkAccess: false`，未启动模型轮次。Windows 更新包后的工具核对与实际权限行为仍待复验。

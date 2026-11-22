@@ -342,8 +342,9 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     expect(r.configFingerprint).toBe(dotConfigFingerprint(BASE_CONFIG(["github"])));
     // 两次起进程：第一次只带 Dot 的参数，第二次加提供方覆盖；都是 owner=runtime。
     expect(rec.spawns).toHaveLength(2);
-    expect(rec.spawns[0]!.spec.args).toEqual(dotAppServerArgs("linux", null));
-    expect(rec.spawns[1]!.spec.args.slice(0, 3)).toEqual(dotAppServerArgs("linux", null));
+    const baseArgs = dotAppServerArgs("linux", null);
+    expect(rec.spawns[0]!.spec.args).toEqual(baseArgs);
+    expect(rec.spawns[1]!.spec.args.slice(0, baseArgs.length)).toEqual(baseArgs);
     expect(rec.spawns[1]!.spec.args).toContain(`model_provider="${DOT_CHECK_PROVIDER}"`);
     for (const s of rec.spawns) {
       expect(s.spec.owner).toEqual({ kind: "runtime", id: CODEX_RUNTIME_ID });
@@ -354,6 +355,7 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     }
     // 线程参数：Dot 的那套，你的 MCP 服务关掉，带模型目录。
     const cfg = rec.threadStarts[0]!.config as Record<string, unknown>;
+    expect((cfg.features as Record<string, unknown>).apps).toBe(false);
     expect(cfg.model_catalog_json).toBe(o.modelCatalogJson);
     expect((cfg.mcp_servers as Record<string, unknown>).github).toEqual({ enabled: false });
     expect(rec.threadStarts[0]!.approvalPolicy).toBe("untrusted");

@@ -525,8 +525,8 @@ export class CodexDotSession implements DotBrainSession {
         );
       }
     }
-    const open = statuses.filter((s) => s.name !== DOT_MCP_SERVER_NAME && s.runtimeStatus !== "disabled").map((s) => s.name);
-    if (open.length) problems.push(`你在 Codex 里配的 MCP 服务 ${open.join("、")} 关不掉`);
+    const open = statuses.filter((s) => s.name !== DOT_MCP_SERVER_NAME && s.runtimeStatus !== "disabled").map((s) => `${s.name}（${s.runtimeStatus ?? "unknown"}）`);
+    if (open.length) problems.push(`其他 MCP 服务仍未关闭：${open.join("、")}`);
     return {
       ok: problems.length === 0,
       message: problems.length ? `Codex 大脑开线程后的自检没通过：${problems.join("；")}` : null,

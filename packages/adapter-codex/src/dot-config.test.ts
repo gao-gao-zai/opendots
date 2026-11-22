@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（26 个特性、模型目录、权限配置整个拒绝 :root、
-// untrusted）、恢复和临时摘要线程、--disable plugins、config/read 的指纹和特性名单、开线程前的配置检查。
+// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（27 个特性、模型目录、权限配置整个拒绝 :root、
+// untrusted）、恢复和临时摘要线程、关闭插件和 Apps、config/read 的指纹和特性名单、开线程前的配置检查。
 import { describe, expect, it } from "vitest";
 import { ENV_EXCLUDE } from "./config.ts";
 import {
@@ -60,7 +60,7 @@ const CONFIG = {
 };
 
 describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
-  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 :root、26 个特性关、模型目录、你的 MCP 服务逐个关", () => {
+  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 :root、27 个特性关、模型目录、你的 MCP 服务逐个关", () => {
     const p = buildDotThreadStartParams(INPUT);
     expect(p).toEqual({
       cwd: INPUT.cwd,
@@ -71,8 +71,9 @@ describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
       ephemeral: false,
       config: CONFIG,
     });
-    expect(DOT_FEATURES_OFF).toHaveLength(26);
-    expect(Object.keys(DOT_FEATURES_FORCED)).toHaveLength(27);
+    expect(DOT_FEATURES_OFF).toHaveLength(27);
+    expect(Object.keys(DOT_FEATURES_FORCED)).toHaveLength(28);
+    expect((p.config as { features: Record<string, unknown> }).features.apps).toBe(false);
     expect((p.config as { features: Record<string, unknown> }).features.wake_on_agent_messages).toBe(false);
     // 已经废弃的 web_search_request 不下发（下发就推 deprecationNotice）；联网搜索靠 web_search = "disabled"（3.3 实现注）。
     expect((p.config as { features: Record<string, unknown> }).features).not.toHaveProperty("web_search_request");
@@ -121,9 +122,9 @@ describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
     expect(c.permissions).toEqual(CONFIG.permissions);
   });
 
-  it("Dot 的 app-server 带 --disable plugins（V52）", () => {
-    expect(dotAppServerArgs("linux", null)).toEqual(["app-server", "--disable", "plugins"]);
-    expect(dotAppServerArgs("win32", "elevated")).toEqual(["app-server", "-c", 'windows.sandbox="elevated"', "--disable", "plugins"]);
+  it("Dot 的 app-server 在读取配置前关闭插件和 Apps", () => {
+    expect(dotAppServerArgs("linux", null)).toEqual(["app-server", "--disable", "plugins", "--disable", "apps"]);
+    expect(dotAppServerArgs("win32", "elevated")).toEqual(["app-server", "-c", 'windows.sandbox="elevated"', "--disable", "plugins", "--disable", "apps"]);
   });
 });
 

@@ -79,7 +79,7 @@ function fakeCodex(handlers: Handlers) {
 
 const CONFIG = { model: "gpt-5.5", model_provider: "openai", model_context_window: 258_400, mcp_servers: { github: { url: "https://x" } }, features: {} };
 const THREAD = (id: string) => ({ thread: { id }, sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: { id: "opendots_dot" }, approvalPolicy: "untrusted", approvalsReviewer: "user" });
-const status = (name: string, runtimeStatus: string, tools: string[] = [], toolsError: string | null = null) => ({ name, runtimeStatus, tools: Object.fromEntries(tools.map((t) => [t, {}])), toolsError });
+const status = (name: string, runtimeStatus: string | null, tools: string[] = [], toolsError: string | null = null) => ({ name, runtimeStatus, tools: Object.fromEntries(tools.map((t) => [t, {}])), toolsError });
 const STATUSES = { data: [status("opendots_dot", "connected", ["capabilities", "ask_user"]), status("github", "disabled")], nextCursor: null };
 const CHECK: DotToolCheck = { version: "0.169.0", model: "gpt-5.5", configFingerprint: dotConfigFingerprint(CONFIG), ok: true, visibleTools: ["mcp__opendots_dot/capabilities"], message: null, checkedAt: "2026-11-19T00:00:00.000Z" };
 
@@ -138,6 +138,32 @@ function setup(h: Handlers, over: Partial<CodexDotDriverDeps> & { check?: (req: 
 }
 
 describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", () => {
+  it.each([null, "thr_old"])("关闭登录态内置 Apps，新建或恢复 %s 后仍核对 codex_apps 已禁用", async (nativeThreadId) => {
+    const version = "0.171.0-alpha.13";
+    const config = { ...CONFIG, features: { apps: true } };
+    const h = handlers({
+      "config/read": () => ({ config, origins: { "features.apps": {} } }),
+      "mcpServerStatus/list": () => ({ data: [...STATUSES.data, status("codex_apps", "disabled")], nextCursor: null }),
+    });
+    const t = setup(h, { version, check: () => ({ ...CHECK, version, configFingerprint: dotConfigFingerprint(config) }) });
+    const { session, result } = await t.driver.open({ ...INPUT, nativeThreadId });
+    expect(result.selfCheck.ok).toBe(true);
+    expect(t.codex.spawned[0]!.args).toEqual(["app-server", "--disable", "plugins", "--disable", "apps"]);
+    expect(t.codex.request(nativeThreadId ? "thread/resume" : "thread/start").params).toMatchObject({ config: { features: { apps: false } } });
+    expect(t.checks).toHaveLength(1);
+    await session.close();
+  });
+
+  it.each(["connected", "failed", "notStarted", "starting", null])("内置 codex_apps 仍为 %s 时自检照样拒绝，不给内置服务豁免", async (runtimeStatus) => {
+    const t = setup(handlers({ "mcpServerStatus/list": () => ({ data: [...STATUSES.data, status("codex_apps", runtimeStatus)], nextCursor: null }) }));
+    const { result } = await t.driver.open(INPUT);
+    expect(result.selfCheck.ok).toBe(false);
+    expect(result.selfCheck.message).toContain(`其他 MCP 服务仍未关闭：codex_apps（${runtimeStatus ?? "unknown"}）`);
+    expect(t.codex.methods()).not.toContain("turn/start");
+    expect(t.codex.methods()).not.toContain("account/read");
+    expect(t.codex.terminated).toEqual(["proc_1"]);
+  });
+
   it.each([null, "thr_old"])("Codex 0.171 开着 wake_on_agent_messages 时仍核对工具，并在新建或恢复 %s 中关闭原生唤醒", async (nativeThreadId) => {
     const version = "0.171.0-alpha.13";
     const config = { ...CONFIG, features: { wake_on_agent_messages: true } };
@@ -164,7 +190,7 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect(t.codex.spawned[0]).toMatchObject({
       owner: { kind: "dot", id: "dot_1" },
       command: "/opt/codex",
-      args: ["app-server", "--disable", "plugins"],
+      args: ["app-server", "--disable", "plugins", "--disable", "apps"],
       cwd: "/d/work",
       env: { PATH: "/bin", CODEX_HOME: "/d/codex-home", TMPDIR: "/d/tmp" },
     });
@@ -205,7 +231,7 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect(result.selfCheck).toMatchObject({ ok: false, visibleTools: ["capabilities", "exec"] });
     expect(result.selfCheck.message).toContain("沙箱是 workspaceWrite，预期 readOnly");
     expect(result.selfCheck.message).toContain("多了 exec，少了 ask_user");
-    expect(result.selfCheck.message).toContain("你在 Codex 里配的 MCP 服务 github 关不掉");
+    expect(result.selfCheck.message).toContain("其他 MCP 服务仍未关闭：github（connected）");
     expect(result.costSource).toBeNull();
     expect(t.codex.methods()).not.toContain("account/read");
     expect(t.codex.terminated).toEqual(["proc_1"]);
