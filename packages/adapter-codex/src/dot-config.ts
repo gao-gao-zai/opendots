@@ -2,7 +2,7 @@
 // Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9），和 Agent 的线程参数（config.ts）分开写，Agent 的路径一字不改。
 // 每次 thread/start、thread/resume 都整套下发（D-162 第 1 点）。写法照 0 核对（docs/spikes/m5-checks.md）定下来的：
 // - 权限配置 opendots_dot：继承 :read-only，用 :root 拒绝读取所有根路径，断网（V51）；审批 untrusted，不传 sandbox；
-// - 关掉 Codex 自己加的上下文（V7）；25 个特性关、mentions_v2 开、web_search = "disabled"、request_user_input 关（V1）；
+// - 关掉 Codex 自己加的上下文（V7）；26 个特性关、mentions_v2 开、web_search = "disabled"、request_user_input 关（V1）；
 // - 模型目录 model_catalog_json（V1、V1C，dot-catalog.ts 生成）；
 // - OpenDots 的 MCP 服务 opendots_dot 带 http_headers、default_tools_approval_mode、omit_tools_from（V13、V49）；
 // - 你配的 MCP 服务逐个 enabled = false（V6：按键合并，不是整表替换）。
@@ -26,7 +26,7 @@ export const DOT_PERMISSION_PROFILE = "opendots_dot";
 export const RESERVED_MCP_SERVER_NAMES: readonly string[] = [DOT_MCP_SERVER_NAME, AGENT_MCP_SERVER_NAME];
 
 /**
- * 第 3.3 节强制关掉的 25 个特性（0.169.0，V1、V52）。D-310 原来是 26 个，还有 web_search_request：0.169.0 上它已经废弃，
+ * 第 3.3 节强制关掉的 26 个特性（0.169.0，V1、V52，另关闭原生 Agent 消息唤醒）。D-310 原来还有 web_search_request：0.169.0 上它已经废弃，
  * 下发（哪怕是 false）就推一条 deprecationNotice；联网搜索只看 web_search = "disabled"，不下发它工具也一样（m5-spec 3.3 实现注）。
  */
 export const DOT_FEATURES_OFF: readonly string[] = [
@@ -55,9 +55,11 @@ export const DOT_FEATURES_OFF: readonly string[] = [
   "tool_search",
   "unified_exec",
   "view_image",
+  // Dot 的消息由 OpenDots 投递，不使用 Codex 原生子 Agent 的会话唤醒。
+  "wake_on_agent_messages",
 ];
 
-/** Dot 线程强制设置的特性：25 个关，mentions_v2 开（关掉它 MCP 工具也没了）。 */
+/** Dot 线程强制设置的特性：26 个关，mentions_v2 开（关掉它 MCP 工具也没了）。 */
 export const DOT_FEATURES_FORCED: Readonly<Record<string, boolean>> = Object.freeze({
   ...Object.fromEntries(DOT_FEATURES_OFF.map((f) => [f, false])),
   mentions_v2: true,
@@ -66,7 +68,7 @@ export const DOT_FEATURES_FORCED: Readonly<Record<string, boolean>> = Object.fre
 /**
  * 0.169.0 上逐个打开都不改工具的 189 个特性（m5-checks 附录的 188 个，V1 的 enableOnTop；加上 web_search_request：不再强制关以后
  * 离线核对过，你在 config.toml 里开着它，web_search = "disabled" 照样生效，工具不变，m5-spec 3.3 实现注）。不在名单里的：
- * 强制设置的 26 个（含 mentions_v2）和 rollout_budget（打开要带参数，没核对）。名单里的 plugins 也被强制关。
+ * 原核对时强制设置的 26 个（含 mentions_v2）和 rollout_budget（打开要带参数，没核对）。名单里的 plugins、wake_on_agent_messages 也被强制关。
  */
 const KNOWN_TOOLLESS_0_169_0 = `
 agent_message_board agent_message_board_mcp analytics_plan_history api_key_cyber_access_programs

@@ -138,6 +138,25 @@ function setup(h: Handlers, over: Partial<CodexDotDriverDeps> & { check?: (req: 
 }
 
 describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", () => {
+  it.each([null, "thr_old"])("Codex 0.171 开着 wake_on_agent_messages 时仍核对工具，并在新建或恢复 %s 中关闭原生唤醒", async (nativeThreadId) => {
+    const version = "0.171.0-alpha.13";
+    const config = { ...CONFIG, features: { wake_on_agent_messages: true } };
+    const fingerprint = dotConfigFingerprint(config);
+    const h = handlers({ "config/read": () => ({ config, origins: { "features.wake_on_agent_messages": {} } }) });
+    const t = setup(h, { version, check: () => ({ ...CHECK, version, configFingerprint: fingerprint }) });
+    const { session } = await t.driver.open({ ...INPUT, nativeThreadId });
+    expect(t.checks).toEqual([{ version, model: "gpt-5.5", fingerprint, force: false }]);
+    expect(t.codex.request(nativeThreadId ? "thread/resume" : "thread/start").params).toMatchObject({
+      config: { features: { wake_on_agent_messages: false, multi_agent: false, multi_agent_v2: false } },
+    });
+    await session.close();
+
+    const bad = setup(h, { version, check: () => ({ ...CHECK, version, configFingerprint: fingerprint, ok: false, message: "多出来的工具：exec" }) });
+    await expect(bad.driver.open({ ...INPUT, nativeThreadId })).rejects.toMatchObject({ brainError: "config_rejected", message: expect.stringContaining("多出来的工具：exec") });
+    expect(bad.codex.methods()).not.toContain("thread/start");
+    expect(bad.codex.methods()).not.toContain("thread/resume");
+  });
+
   it("--disable plugins、归 Dot、TMPDIR；initialize→config/read→核对→thread/start（模型目录、阈值、你的服务关）→等 opendots_dot 连上→account/read", async () => {
     let polls = 0;
     const t = setup(handlers({ "mcpServerStatus/list": () => (++polls === 1 ? { data: [status("opendots_dot", "starting")], nextCursor: null } : STATUSES) }));

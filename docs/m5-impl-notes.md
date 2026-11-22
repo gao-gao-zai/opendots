@@ -27,6 +27,8 @@
 
 ## 做了什么、代码在哪里
 
+2026-11-22 Codex 特性兼容修正：`wake_on_agent_messages` 加入 Dot 强制关闭清单，关闭特性从 25 个增至 26 个。官方 0.171.0-alpha.13 的该开关只影响原生代理邮箱唤醒，OpenDots 的 MCP 消息由显式 `turn/start`、`turn/steer` 投递。未知版本白名单未扩大，其他未知特性、工具集合、沙箱及配置指纹仍照常核对。回归用例先复现 4 项失败，修正后相关 49 项通过；新建和恢复均覆盖启用该特性的 0.171.0-alpha.13，以及工具核对失败仍拒绝的路径。真正的 Codex 0.172.0-alpha.2 在断网命名空间、临时配置和假模型服务中分别以用户开关开/关验证，Dot 都强制关闭该特性，两次工具集合完全相同（MCP echo 加 3 个资源工具），MCP 调用成功，未调用外部真实模型。
+
 2026-11-22 Windows 验收修正：Dot 的权限配置把根路径键从 `/` 改为 Codex 的跨平台特殊路径 `:root`。Windows 上的 Codex 0.171.0-alpha.13 把 `/` 视为非绝对路径，`thread/start` 因此报 `filesystem path / must be absolute`，工具核对尚未发出模拟模型请求就失败。新建、恢复、摘要和工具核对共用同一处配置，继续继承 `:read-only`、拒绝根路径、断网并拒绝审批。47 项相关测试通过，新增 Windows 盘符和 UNC 工作目录覆盖；断网命名空间中的 Codex 0.172.0-alpha.2 接受配置，返回 `opendots_dot`、`readOnly`、`networkAccess: false`，未启动模型轮次。Windows 更新包后的工具核对与实际权限行为仍待复验。
 
 块的划分照 spec 第 14 节。有几块分了段：
