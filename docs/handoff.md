@@ -2,6 +2,8 @@
 
 2026-11-22 续接更新。里程碑 6 的代码已完成，目前在 Windows 真机验收阶段。公开前检查的收尾分支已合入 main（`ceaaf84`），中英文 README 的安装、安全和验收状态说明已补齐（`ee6e8b6`）。下一步继续 m6-spec 11.5 的真机验收，再按 D-338、D-339 处理公开前历史与发布。下文各里程碑的旧测试数字保留为当时的记录。
 
+同日按用户要求补查 [模型社区反馈与协作实践](research/model-community-notes-2026-11-22.md)：阅读用户原帖/追评和Aider architect/editor实践，覆盖6.1/6.2、Claude5.5、Gemini4、DeepSeek4.1，分别记录能力体验、协议/服务/缓存问题与反例。Bug跟踪器样本不当社区共识，旧榜单不用于新型号排名；未访问受限的Reddit/HN内容，未调用真实模型或改配置。
+
 同日补齐 [Claude、Gemini、DeepSeek 具体型号研究](research/model-routing-notes-2026-11-22.md)：官方 SDK/变更记录/Notebook 与社区模型目录分级引用，列出具体 ID、输入输出价、缓存/长提示/促销/峰谷条件，并区分选型建议和本地实测。未核实的官方价格页面和 DeepSeek 新型号明确标注，不据此修改模型默认配置，未调用真实模型。
 
 同日按用户需求形成 [Dot Skills、模型选择与设计—实现协作草案](dot-skills-and-model-routing-design.md)：默认简洁回复、平台统一 Skill、带来源的模型资料及用户偏好、Claude 项目调查设计→Codex 实现→按额度咨询。费用申请、阶段和产物需平台持久状态支持；普通 ask_user 不充当审批。仅设计，尚未实现、测试或部署，未调用真实模型。
