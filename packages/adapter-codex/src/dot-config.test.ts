@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（25 个特性、模型目录、权限配置整个拒绝 /、
+// Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9、12.2）：buildDotThreadParams 的快照（25 个特性、模型目录、权限配置整个拒绝 :root、
 // untrusted）、恢复和临时摘要线程、--disable plugins、config/read 的指纹和特性名单、开线程前的配置检查。
 import { describe, expect, it } from "vitest";
 import { ENV_EXCLUDE } from "./config.ts";
@@ -33,7 +33,7 @@ const INPUT: DotThreadInput = {
 const CONFIG = {
   model_reasoning_effort: "high",
   shell_environment_policy: { inherit: "core", ignore_default_excludes: false, exclude: [...ENV_EXCLUDE], set: { TMPDIR: "/data/dots/dot_1/codex/tmp" } },
-  permissions: { opendots_dot: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } } },
+  permissions: { opendots_dot: { extends: ":read-only", filesystem: { ":root": "deny" }, network: { enabled: false } } },
   default_permissions: "opendots_dot",
   include_environment_context: false,
   include_apps_instructions: false,
@@ -60,7 +60,7 @@ const CONFIG = {
 };
 
 describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
-  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 /、25 个特性关、模型目录、你的 MCP 服务逐个关", () => {
+  it("thread/start 的快照：untrusted、不传 sandbox、权限配置整个拒绝 :root、25 个特性关、模型目录、你的 MCP 服务逐个关", () => {
     const p = buildDotThreadStartParams(INPUT);
     expect(p).toEqual({
       cwd: INPUT.cwd,
@@ -81,6 +81,16 @@ describe("buildDotThreadParams（m5-spec 3.2、3.3）", () => {
     // 0 核对去掉的两项：tools.update_plan 让 thread/start 失败，tools.web_search 不起作用。
     expect(p.config).not.toHaveProperty("tools.update_plan");
     expect((p.config as { tools: Record<string, unknown> }).tools).not.toHaveProperty("web_search");
+  });
+
+  it.each(["C:\\data\\dots\\dot_1\\codex\\work", "D:\\dots\\work", "\\\\server\\share\\dots\\work"])("Windows 工作目录 %s 的新建、恢复和摘要都拒绝全部根路径", (cwd) => {
+    const input = { ...INPUT, cwd };
+    const { mcp: _mcp, ...summary } = input;
+    for (const p of [buildDotThreadStartParams(input), buildDotThreadResumeParams(input, "thr_win"), buildSummaryThreadParams(summary)]) {
+      expect(p.config?.permissions).toEqual(CONFIG.permissions);
+      expect(p.config?.default_permissions).toBe("opendots_dot");
+      expect(p).not.toHaveProperty("sandbox");
+    }
   });
 
   it("没有模型、强度、阈值、目录时不下发对应的键（用 Codex 默认）", () => {

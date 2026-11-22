@@ -247,7 +247,7 @@ describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", (
     expect((await extra.driver.open({ ...INPUT, readOnlyFallback: true })).result.readOnlyFallback).toBe(true);
     expect(params).toMatchObject({
       approvalPolicy: "untrusted",
-      config: { default_permissions: "opendots_dot", permissions: { opendots_dot: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } } } },
+      config: { default_permissions: "opendots_dot", permissions: { opendots_dot: { extends: ":read-only", filesystem: { ":root": "deny" }, network: { enabled: false } } } },
     });
     const events: DotBrainEvent[] = [];
     session.onEvent((e) => events.push(e));

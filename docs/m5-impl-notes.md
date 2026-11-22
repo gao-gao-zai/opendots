@@ -27,6 +27,8 @@
 
 ## 做了什么、代码在哪里
 
+2026-11-22 Windows 验收修正：Dot 的权限配置把根路径键从 `/` 改为 Codex 的跨平台特殊路径 `:root`。Windows 上的 Codex 0.171.0-alpha.13 把 `/` 视为非绝对路径，`thread/start` 因此报 `filesystem path / must be absolute`，工具核对尚未发出模拟模型请求就失败。新建、恢复、摘要和工具核对共用同一处配置，继续继承 `:read-only`、拒绝根路径、断网并拒绝审批。47 项相关测试通过，新增 Windows 盘符和 UNC 工作目录覆盖；断网命名空间中的 Codex 0.172.0-alpha.2 接受配置，返回 `opendots_dot`、`readOnly`、`networkAccess: false`，未启动模型轮次。Windows 更新包后的工具核对与实际权限行为仍待复验。
+
 块的划分照 spec 第 14 节。有几块分了段：
 - **B**：第一段是 runner 和驱动（`09e1723`），要等 A 合并后才能接进 app，所以第二段（`03e4bce`）放在后面。
 - **E**：E1 是密钥库，E2 是数据目录。E1 先合进 E2，再一起合入 main（`628a508`）。

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 线程的参数（m5-spec 3.2、3.3、3.5、3.9），和 Agent 的线程参数（config.ts）分开写，Agent 的路径一字不改。
 // 每次 thread/start、thread/resume 都整套下发（D-162 第 1 点）。写法照 0 核对（docs/spikes/m5-checks.md）定下来的：
-// - 权限配置 opendots_dot：继承 :read-only，整个拒绝读取 "/"，断网（V51）；审批 untrusted，不传 sandbox；
+// - 权限配置 opendots_dot：继承 :read-only，用 :root 拒绝读取所有根路径，断网（V51）；审批 untrusted，不传 sandbox；
 // - 关掉 Codex 自己加的上下文（V7）；25 个特性关、mentions_v2 开、web_search = "disabled"、request_user_input 关（V1）；
 // - 模型目录 model_catalog_json（V1、V1C，dot-catalog.ts 生成）；
 // - OpenDots 的 MCP 服务 opendots_dot 带 http_headers、default_tools_approval_mode、omit_tools_from（V13、V49）；
@@ -170,8 +170,9 @@ export function buildDotThreadConfig(input: DotThreadInput): ConfigObject {
     exclude: [...ENV_EXCLUDE],
     set: input.tmpDir ? { TMPDIR: input.tmpDir } : {},
   };
+  // Codex 的 :root 表示所有文件系统根，兼容 Windows 的盘符和 UNC；"/" 在 Windows 上不是绝对路径。
   config.permissions = {
-    [DOT_PERMISSION_PROFILE]: { extends: ":read-only", filesystem: { "/": "deny" }, network: { enabled: false } },
+    [DOT_PERMISSION_PROFILE]: { extends: ":read-only", filesystem: { ":root": "deny" }, network: { enabled: false } },
   };
   config.default_permissions = DOT_PERMISSION_PROFILE;
   // 关掉 Codex 自己加的上下文（V7）。
