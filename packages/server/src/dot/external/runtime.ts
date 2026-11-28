@@ -83,6 +83,12 @@ const BLOCKED: readonly string[] = BLOCKED_STATUSES;
 /** 压缩那一轮结束后再等 compaction 事件多久。 */
 const COMPACTION_EVENT_GRACE_MS = 5000;
 
+/**
+ * 改动类的 MCP 调用最多等多久，等对方在它之前报来的事件处理完（mcpCall）。正常几毫秒就处理完；等不到（事件处理卡住了）
+ * 照常执行，记一条警告：不能一直等，处理事件的某一步可能在等这个调用返回。
+ */
+export const EVENTS_WAIT_MS = 2000;
+
 /** 本批工具调用到了上限（m5-spec 2.5）。 */
 export const RUNAWAY_TOOL_TEXT = "本批工具调用已达上限，Dot 已暂停";
 /** Dot 处于 paused、error、context_full 时 MCP 调用的结果（m5-spec 2.5）。 */
@@ -383,6 +389,10 @@ export class ExternalDotRuntime {
   private gen = 0;
   private chain: Promise<void> = Promise.resolve();
   private events: Promise<void> = Promise.resolve();
+  /** 排进事件队列的事件有几条、处理完了几条（队列按先后处理）：改动类的 MCP 调用等它之前的事件处理完（mcpCall）。 */
+  private eventsQueued = 0;
+  private eventsHandled = 0;
+  private eventWaiters: { upTo: number; done: () => void }[] = [];
   private live: Live | null = null;
   private opening = false;
   private startedUp = false;
@@ -615,6 +625,10 @@ export class ExternalDotRuntime {
 
   /** 一次 tools/call：核对凭据绑定、平台的限制，交给 dispatchDotTool。不抛错。 */
   async mcpCall(binding: DotMcpBinding, name: string, args: unknown, commandId: string): Promise<DotToolOutcome> {
+    // 改动类工具先等对方在这次调用之前报来的事件处理完（送达确认落库、对方的压缩标记……），和 pi 一样，命令排在模型看到的那一批
+    // 之后落库：决策函数按"下单时最近的那一批"判断是不是你要求的（core 的 triggerOf）。之后才到的批，对方要等工具返回才放进
+    // 上下文（m5-checks V3、V20），不用等。
+    if (isMutatingTool(name) && this.eventsHandled < this.eventsQueued) await this.whenEventsHandled(this.eventsQueued);
     const dot = this.dot();
     const session = dot?.currentSessionId ? this.deps.store.get("dotSessions", dot.currentSessionId) : null;
     if (!dot || !session || session.id !== binding.sessionId || session.brainGeneration !== binding.generation || this.stopped) {
@@ -669,6 +683,31 @@ export class ExternalDotRuntime {
   private onToolStart(): void {
     this.toolsRunning++;
     this.disarmIdle();
+  }
+
+  /** 排在第 upTo 条及以前的事件都处理完；最多等 EVENTS_WAIT_MS，等不到照常返回、记一条警告。 */
+  private whenEventsHandled(upTo: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = this.deps.timers.setTimeout(() => {
+        this.eventWaiters = this.eventWaiters.filter((w) => w.done !== done);
+        this.log("warn", `对方报来的事件还没处理完（等了 ${EVENTS_WAIT_MS / 1000} 秒），这个 MCP 调用照常执行`);
+        resolve();
+      }, EVENTS_WAIT_MS);
+      const done = () => {
+        this.deps.timers.clearTimeout(timer);
+        resolve();
+      };
+      this.eventWaiters.push({ upTo, done });
+    });
+  }
+
+  /** 事件队列处理完第 n 条：叫醒等到这一条的调用。 */
+  private noteEventHandled(n: number): void {
+    this.eventsHandled = n;
+    if (this.eventWaiters.length === 0) return;
+    const ready = this.eventWaiters.filter((w) => w.upTo <= n);
+    this.eventWaiters = this.eventWaiters.filter((w) => w.upTo > n);
+    for (const w of ready) w.done();
   }
 
   private onToolEnd(): void {
@@ -1286,7 +1325,11 @@ export class ExternalDotRuntime {
       this.halted = true;
       void this.live?.session.interrupt().catch(() => undefined);
     }
-    this.events = this.events.then(() => this.handleEvent(gen, e)).catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`));
+    const n = ++this.eventsQueued;
+    this.events = this.events
+      .then(() => this.handleEvent(gen, e))
+      .catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`))
+      .finally(() => this.noteEventHandled(n));
   }
 
   private async handleEvent(gen: number, e: DotBrainEvent): Promise<void> {
