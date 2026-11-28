@@ -179,6 +179,7 @@ cmd:dot:<dotSessionId>:mcp:<generation>:<mcpSessionSeq>:<rpcIdHash>
 
 - `generation` 是落库的 `brainGeneration`；`mcpSessionSeq` 是这个凭据下第几个 MCP 会话（只在内存里：凭据和代数一一对应，代数不重复，序号也就不会撞）；`rpcIdHash` 是 JSON-RPC 请求编号的 sha256 前 16 个十六进制。同一个 MCP 会话里重发同一个请求，命令编号相同，按编号去重；换了进程、重启以后，代数不同，编号一定不同。
 - 前缀仍是 `cmd:dot:<会话>:`，决策函数现有的 `dotToolCommandSessionId` 照样能认出是哪个 Dot 会话发的，`actor=dot` 的核对不用改。
+- 编号里没有消息序号，`work_order.create` 的 `trigger`（m2-spec 3.4）改看下单时这个会话里最近的那一批（跳过被排除的），只认平台用这条消息送达的那三种你的投递（条目头带 `delivery=<编号>`，m3-spec 7.6）；对方自己记的用户消息（Codex 的 `item user`）、补发和种子里的原话不算，代数对不上记 `other`。为了让"最近的那一批"就是模型做决定时看到的那一批，运行时执行改动类的调用前，先等对方在它之前报来的事件处理完（送达确认落库），最多等 2 秒（`EVENTS_WAIT_MS`），等不到照常执行、记一条警告；之后送进去的插话要等工具返回才进对方的记录（m5-checks V3、V20），不会提前算进来。
 - 不用模型给的调用编号（D-163 的理由）。
 
 **平台强制的限制，都在 MCP 服务这一层判，判完才执行：**
