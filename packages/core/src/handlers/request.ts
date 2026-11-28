@@ -80,7 +80,7 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
   const data = (r.data ?? {}) as Record<string, unknown>;
   switch (r.kind) {
     case "workflow_approval":
-      respondWorkflowApproval(d, r, optionId);
+      respondWorkflowApproval(d, r, optionId, text);
       return;
     case "dot_question": {
       const ans = answerText(r, optionId, text);
