@@ -83,6 +83,17 @@ const BLOCKED: readonly string[] = BLOCKED_STATUSES;
 /** 压缩那一轮结束后再等 compaction 事件多久。 */
 const COMPACTION_EVENT_GRACE_MS = 5000;
 
+/**
+ * work_order_create 最多等多久，等对方在它之前报来的事件处理完（mcpCall）。正常几毫秒就处理完。不能一直等：处理事件的某一步
+ * 可能在等这个调用返回。等不到（事件处理卡住了）不执行，回 EVENTS_PENDING_TEXT 让模型稍后再调：这时库里最近的那一批可能还是
+ * 上一批，照它判 trigger 可能错记成 user。
+ */
+export const EVENTS_WAIT_MS = 2000;
+/** work_order_create 等之前的事件超时（EVENTS_WAIT_MS）时的结果。 */
+export const EVENTS_PENDING_TEXT = "平台还在处理之前的消息，这张任务单没有创建，请稍后再调用一次 work_order_create";
+/** 判 trigger 要看下单时库里最近那几批的工具（core 的 triggerOf）：执行前先等之前报来的事件落库。 */
+const TRIGGER_TOOLS: readonly string[] = ["work_order_create"];
+
 /** 本批工具调用到了上限（m5-spec 2.5）。 */
 export const RUNAWAY_TOOL_TEXT = "本批工具调用已达上限，Dot 已暂停";
 /** Dot 处于 paused、error、context_full 时 MCP 调用的结果（m5-spec 2.5）。 */
@@ -259,6 +270,11 @@ interface InFlightBatch {
   /** 带了"上一轮被重启打断"（4.10）：确认送达后才算送过（送达前进程又没了的，重起后再送）。 */
   notice?: boolean;
   replyStyleVersion?: number;
+  /**
+   * 按新开一轮送进去的（最后用的方式是 turn，被拒后改用的也算）：送达时在 user 消息上记 opendots.startsTurn（core 的 triggerOf
+   * 只把这种批当成这一轮每次采样都看得到的；插话送进去的什么时候进模型的上下文说不准）。deliver 收下时填。
+   */
+  startsTurn?: boolean;
 }
 
 /** 开着的大脑会话。 */
@@ -383,6 +399,10 @@ export class ExternalDotRuntime {
   private gen = 0;
   private chain: Promise<void> = Promise.resolve();
   private events: Promise<void> = Promise.resolve();
+  /** 排进事件队列的事件有几条、处理完了几条（队列按先后处理）：work_order_create 等它之前的事件处理完（mcpCall）。 */
+  private eventsQueued = 0;
+  private eventsHandled = 0;
+  private eventWaiters: { upTo: number; done: (handled: boolean) => void }[] = [];
   private live: Live | null = null;
   private opening = false;
   private startedUp = false;
@@ -615,12 +635,17 @@ export class ExternalDotRuntime {
 
   /** 一次 tools/call：核对凭据绑定、平台的限制，交给 dispatchDotTool。不抛错。 */
   async mcpCall(binding: DotMcpBinding, name: string, args: unknown, commandId: string): Promise<DotToolOutcome> {
+    // work_order_create 先等对方在这次调用之前报来的事件处理完（送达确认落库、对方的压缩标记……）：决策函数按下单时库里最近的
+    // 那几批判断是不是你要求的（core 的 triggerOf），这一轮开头那一批要先落库。插话送进去的批 triggerOf 本来就不确定算不算，
+    // 不靠这里的先后。等不到不执行（EVENTS_WAIT_MS）。
+    const pending = TRIGGER_TOOLS.includes(name) && this.eventsHandled < this.eventsQueued && !(await this.whenEventsHandled(this.eventsQueued));
     const dot = this.dot();
     const session = dot?.currentSessionId ? this.deps.store.get("dotSessions", dot.currentSessionId) : null;
     if (!dot || !session || session.id !== binding.sessionId || session.brainGeneration !== binding.generation || this.stopped) {
       return { text: SESSION_ENDED_TEXT, isError: true };
     }
     if (BLOCKED.includes(dot.status) || this.halted) return { text: DOT_PAUSED_TEXT, isError: true };
+    if (pending) return { text: EVENTS_PENDING_TEXT, isError: true };
     const settings = this.deps.store.settings();
     const f = this.flush;
     if (f) {
@@ -669,6 +694,31 @@ export class ExternalDotRuntime {
   private onToolStart(): void {
     this.toolsRunning++;
     this.disarmIdle();
+  }
+
+  /** 排在第 upTo 条及以前的事件都处理完了返回 true；最多等 EVENTS_WAIT_MS，等不到返回 false、记一条警告。 */
+  private whenEventsHandled(upTo: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = this.deps.timers.setTimeout(() => {
+        this.eventWaiters = this.eventWaiters.filter((w) => w.done !== done);
+        this.log("warn", `对方报来的事件还没处理完（等了 ${EVENTS_WAIT_MS / 1000} 秒），这次 work_order_create 没有执行`);
+        done(false);
+      }, EVENTS_WAIT_MS);
+      const done = (handled: boolean) => {
+        this.deps.timers.clearTimeout(timer);
+        resolve(handled);
+      };
+      this.eventWaiters.push({ upTo, done });
+    });
+  }
+
+  /** 事件队列处理完第 n 条：叫醒等到这一条的调用。 */
+  private noteEventHandled(n: number): void {
+    this.eventsHandled = n;
+    if (this.eventWaiters.length === 0) return;
+    const ready = this.eventWaiters.filter((w) => w.upTo <= n);
+    this.eventWaiters = this.eventWaiters.filter((w) => w.upTo > n);
+    for (const w of ready) w.done(true);
   }
 
   private onToolEnd(): void {
@@ -955,6 +1005,7 @@ export class ExternalDotRuntime {
         return false;
       }
       entry.forTurn = mode === "turn" ? startedBefore + 1 : this.turnActive ? this.turnsStarted : this.turnsStarted + 1;
+      entry.startsTurn = mode === "turn";
       this.inFlightBatches.set(h.handle, entry);
       this.disarmIdle();
       return true;
@@ -1286,7 +1337,11 @@ export class ExternalDotRuntime {
       this.halted = true;
       void this.live?.session.interrupt().catch(() => undefined);
     }
-    this.events = this.events.then(() => this.handleEvent(gen, e)).catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`));
+    const n = ++this.eventsQueued;
+    this.events = this.events
+      .then(() => this.handleEvent(gen, e))
+      .catch((err) => this.log("error", `处理大脑事件出错：${errText(err)}`))
+      .finally(() => this.noteEventHandled(n));
   }
 
   private async handleEvent(gen: number, e: DotBrainEvent): Promise<void> {
@@ -1375,12 +1430,17 @@ export class ExternalDotRuntime {
     }
     if (!b) return;
     this.inFlightBatches.delete(handle);
+    const tags = {
+      // 带了补说明（2.10）：记下说明过的命令，重启后不再说第二遍。
+      ...(b.missedIds.length > 0 ? { missedCommandIds: b.missedIds } : {}),
+      // 新开一轮送进去的（不是插话）：core 的 triggerOf 只把这种批当成这一轮每次采样都看得到的（2.5）。
+      ...(b.startsTurn ? { startsTurn: true } : {}),
+    };
     const message = {
       role: "user",
       content: [{ type: "text", text: b.text }],
       timestamp: this.deps.clock.nowMs(),
-      // 带了补说明（2.10）：记下说明过的命令，重启后不再说第二遍。
-      ...(b.missedIds.length > 0 ? { opendots: { missedCommandIds: b.missedIds } } : {}),
+      ...(Object.keys(tags).length > 0 ? { opendots: tags } : {}),
     };
     const ordinal = await this.appendMessage(live.sessionId, "user", message, { deliveryIds: b.deliveryIds, board: b.board, reseedFor: b.reseedFor, replyStyleVersion: b.replyStyleVersion });
     for (const id of b.deliveryIds) this.inFlight.delete(id);

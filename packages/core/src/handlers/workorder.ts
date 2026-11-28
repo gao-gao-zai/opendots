@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 任务单和计划（2.3、design.md 6.4）；里程碑 2 的完整状态机、总 Dot 下单和取消（m2-spec 2.4、3.2、3.5）。
-import { type Command, type Delivery, type Dot, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
+import { type Command, type Delivery, type Dot, type DotMessage, type DotSession, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
 import { managedSpawn, newExecutionPolicy, workflowRuntime } from "./workflow-state.ts";
 import { cancelWorkflow } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -175,12 +175,16 @@ function afterClosed(d: Draft, wo: WorkOrder, opt: { notify: boolean }): InfoTas
 }
 
 /**
- * 总 Dot 下单时，这张单是不是由你的消息引起的（m2-spec 3.4）：从命令编号（会话 + 消息序号 + 调用序号，D-163 第 4 点）
- * 找到这个调用前面最近的那一批投递，里面有你发的消息、你的回答或你对 Agent 的操作（source=user，kind 见 userAskedIn）就记 user，
- * 否则记 other（m3-spec 7.6）。尽力而为：你的消息和被注入的内容可能在同一批里。
+ * 总 Dot 下单时，这张单是不是由你的消息引起的（m2-spec 3.4）：找到这个调用前面最近的那一批投递（role 为 user 或 system、
+ * 没被排除的消息），里面有你发的消息、你的回答或你对 Agent 的操作（source=user，kind 见 USER_TRIGGER_KINDS）就记 user，
+ * 否则记 other（m3-spec 7.6）。尽力而为：你的消息和被注入的内容可能在同一批里。命令编号认不出、找不到会话，记 other。
+ * - API 大脑：命令编号是会话 + 消息序号 + 调用序号（D-163 第 4 点），找序号比它小的那一批。
+ * - 外部大脑（Codex、Claude）：命令编号是 MCP 的拼法（m5-spec 2.5），没有消息序号，见 mcpTriggerOf。
  * 批次消息里每条投递都渲染成 `<<od:<nonce>:item source=<来源> …>>`，来源不是你的正文里 `<<od:` 已经转义，伪造不了。
  */
 export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
+  const mcp = /^cmd:dot:([^:]+):mcp:(\d+):/.exec(cmd.commandId);
+  if (mcp) return mcpTriggerOf(d, mcp[1]!, Number(mcp[2]));
   const m = /^cmd:dot:([^:]+):(\d+):/.exec(cmd.commandId);
   if (!m) return "other";
   const session = d.get("dotSessions", m[1]!);
@@ -190,6 +194,33 @@ export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
     .find("dotMessages", { sessionId: session.id, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })
     .find((x) => x.ordinal < ordinal && !x.excluded);
   return batch && userAskedIn(JSON.stringify(batch.message), session.nonce) ? "user" : "other";
+}
+
+/**
+ * 外部大脑经 Dot 的 MCP 服务下的单（命令编号 `cmd:dot:<会话>:mcp:<代数>:…`）。编号里没有消息序号，模型下这张单时看到了哪一批，
+ * 只能从下单时库里的记录往回推，而且只能推得保守（只会多记 other）：
+ * - 新开一轮的那一批（运行时在消息上记 `opendots.startsTurn`）在对方开始这一轮时就进了上下文，这一轮的每次采样都看得到；
+ *   运行时执行 work_order_create 之前先等它的送达确认落库（ExternalDotRuntime.mcpCall）。
+ * - 这一轮里插话送进去的批，什么时候进模型的上下文说不准（Codex 可能不等在跑的工具返回就确认送达，docs/spikes/codex-app-server.md
+ *   3.1），下单的那次采样可能看到了，也可能没看到。所以从最近的一批往回数到这一轮开头那一批，每一批都要有你的消息才记 user。
+ * - 代数不是会话现在的（旧进程的调用）记 other；只认平台确实用这条消息送达的投递（userDeliveredBy），对方记录里认不出的
+ *   用户消息（Codex 的 item user，可能是旧批的回显）、补发、种子都不算，碰到就记 other；往回 50 条还没到这一轮开头，也记 other。
+ */
+function mcpTriggerOf(d: Draft, sessionId: string, generation: number): WorkOrderTrigger {
+  const session = d.get("dotSessions", sessionId);
+  if (!session || session.brainGeneration !== generation) return "other";
+  for (const row of d.find("dotMessages", { sessionId, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })) {
+    if (row.excluded) continue;
+    if (!userDeliveredBy(d, row, session)) return "other";
+    if (startsTurn(row)) return "user";
+  }
+  return "other";
+}
+
+/** 这一批是新开一轮送进去的（不是插话）：运行时送达时在消息上记 `opendots.startsTurn: true`（m5-spec 2.8）。 */
+function startsTurn(row: DotMessage): boolean {
+  const tags = (row.message as { opendots?: { startsTurn?: unknown } } | null)?.opendots;
+  return tags?.startsTurn === true;
 }
 
 /**
@@ -205,6 +236,27 @@ function userAskedIn(text: string, nonce: string): boolean {
     for (let i = text.indexOf(marker); i >= 0; i = text.indexOf(marker, i + 1)) {
       const next = text[i + marker.length];
       if (next === " " || next === ">") return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * 外部大脑的一批（m5-spec 2.8）：投递条目头里带 `delivery=<投递编号>`。这条消息里有 USER_TRIGGER_KINDS 的条目，而且那个投递
+ * 正是这条消息送达的：同一个会话、来源和种类对得上、送达时间就是这条消息落库的时间（dot.message.append 在同一个命令里标送达）。
+ * 属性值里的空白和 > 都换成了 _（envelope.ts 的 attrString），条目头到第一个 > 为止，` delivery=` 只能是属性名。
+ */
+function userDeliveredBy(d: Draft, row: DotMessage, session: DotSession): boolean {
+  const text = JSON.stringify(row.message);
+  return USER_TRIGGER_KINDS.some((k) => {
+    const marker = `<<od:${session.nonce}:item source=user kind=${k}`;
+    for (let i = text.indexOf(marker); i >= 0; i = text.indexOf(marker, i + 1)) {
+      const at = i + marker.length;
+      const end = text.indexOf(">", at);
+      if (end < 0 || (text[at] !== " " && text[at] !== ">")) continue;
+      const id = / delivery=([\w-]+)/.exec(text.slice(at, end))?.[1];
+      const dl = id ? d.get("deliveries", id) : null;
+      if (dl?.status === "delivered" && dl.sessionId === session.id && dl.deliveredAt === row.createdAt && dl.source === "user" && dl.kind === k) return true;
     }
     return false;
   });

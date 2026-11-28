@@ -179,6 +179,7 @@ cmd:dot:<dotSessionId>:mcp:<generation>:<mcpSessionSeq>:<rpcIdHash>
 
 - `generation` 是落库的 `brainGeneration`；`mcpSessionSeq` 是这个凭据下第几个 MCP 会话（只在内存里：凭据和代数一一对应，代数不重复，序号也就不会撞）；`rpcIdHash` 是 JSON-RPC 请求编号的 sha256 前 16 个十六进制。同一个 MCP 会话里重发同一个请求，命令编号相同，按编号去重；换了进程、重启以后，代数不同，编号一定不同。
 - 前缀仍是 `cmd:dot:<会话>:`，决策函数现有的 `dotToolCommandSessionId` 照样能认出是哪个 Dot 会话发的，`actor=dot` 的核对不用改。
+- 编号里没有消息序号，`work_order.create` 的 `trigger`（m2-spec 3.4）改从下单时这个会话里最近的那一批往回数（跳过被排除的），数到这一轮开头那一批为止（新开一轮送进去的，运行时在这条 user 消息上记 `opendots.startsTurn`，第 2.9 节），每一批都有平台用这条消息送达的那三种你的投递（条目头带 `delivery=<编号>`，m3-spec 7.6）才记 `user`，否则记 `other`；往回 50 条没数到、代数对不上，也记 `other`。不能只看最近的一批：插话送进去的批什么时候进模型的上下文说不准（Codex 在 code mode 下确认插话后约 20 ms 就推 userMessage，不等在跑的命令，见 docs/spikes/codex-app-server.md 3.1；MCP 工具在跑时什么时候推没有核对过），下单的那次采样可能还没看到它。所以这一轮由平台通知开始、你随后插话说的，记 `other`（偏安全，专业 Dot 合并前多问你一次）。对方自己记的用户消息（Codex 的 `item user`）、补发和种子里的原话不算。这一轮开头那一批要先落库：运行时执行 `work_order_create` 前先等对方在它之前报来的事件处理完（送达确认落库），最多等 2 秒（`EVENTS_WAIT_MS`）；等不到不执行，回"平台还在处理之前的消息……请稍后再调用一次"，记一条警告。
 - 不用模型给的调用编号（D-163 的理由）。
 
 **平台强制的限制，都在 MCP 服务这一层判，判完才执行：**
@@ -248,7 +249,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 
 | 对方的条目 | 存成 |
 | --- | --- |
-| 我们发的开头内容、批、通知、补发 | pi 的 user 消息；批带 `deliveryIds`；补发带 `reseedFor`（压缩编号） |
+| 我们发的开头内容、批、通知、补发 | pi 的 user 消息；批带 `deliveryIds`；补发带 `reseedFor`（压缩编号）；新开一轮送进去的（不是插话）在消息上记 `opendots.startsTurn`（第 2.5 节的 `trigger` 用） |
 | 一次采样里的推理摘要、文字、工具调用 | 一条 pi 的 assistant 消息，`provider` 是 `codex` 或 `claude`。采样边界看 `usage` 事件：每次采样结束一条，用量挂在这条消息上。推理只存摘要文字，不存加密内容 |
 | 工具结果 | pi 的 toolResult `{toolCallId, toolName, content, isError}` |
 | 对方的压缩 | 一条标记消息，`excluded = 1`，不参与序列化。网页显示"Codex 在这里压缩了上下文"或"Claude 在这里压缩了上下文" |

@@ -201,7 +201,7 @@ A 块填了第 0 步给它留的空实现：`work_order.create`、`dot.mail.send
 
 1. 核对顺序：认总 Dot，核对标题（`checkTitle`：去掉首尾空白，有换行或控制字符的拒绝，剩下为空的拒绝"任务单的标题不能为空"；第二轮审查修复加的），查去重，然后是收件方、验收标准、截止时间、原单、旧会话、每小时上限。
 2. 去重：按 `createdAt` 取同一个总 Dot、相同 `dedupeKey`、没结束的第一张单。办理方和这次的 `toDotId` 不同返回 `conflict`；相同时 `d.put` 原单产生事件，返回 `{ workOrderId, status, deduplicated: true }`，不投递，也不附 note。
-3. `trigger`（`triggerOf`）：用 `/^cmd:dot:([^:]+):(\d+):/` 从命令编号取会话和消息序号。在这个会话里 role 为 `user` 或 `system` 的消息中，按 ordinal 倒序最多取 50 条，找第一条序号比它小、没被排除的；消息 JSON 里出现 `<<od:<nonce>:item source=user `（带尾随空格）就记 `user`，否则记 `other`。命令编号不是这个格式（比如你在网页上操作）、或者找不到会话，记 `other`。
+3. `trigger`（`triggerOf`）：用 `/^cmd:dot:([^:]+):(\d+):/` 从命令编号取会话和消息序号。在这个会话里 role 为 `user` 或 `system` 的消息中，按 ordinal 倒序最多取 50 条，找第一条序号比它小、没被排除的；消息 JSON 里出现 `<<od:<nonce>:item source=user `（带尾随空格）就记 `user`，否则记 `other`。命令编号不是这个格式（比如你在网页上操作）、或者找不到会话，记 `other`。（M3 起只认 `user_message`、`user_reply`、`user_agent_action` 三种。外部大脑的 `cmd:dot:<会话>:mcp:<代数>:…` 先由 `/^cmd:dot:([^:]+):mcp:(\d+):/` 认出，从下单时最近的那一批往回数到带 `opendots.startsTurn` 的那一批（这一轮开头），每一批条目头里的 `delivery=<编号>` 都要指向平台用这条消息送达的、来源和种类对得上的投递，见 m5-spec 2.5。）
 4. 截止时间（`DEADLINE_RE`）：时区写 `Z`、`±HH:MM` 或 `±HHMM`；日期和时间之间用 `T` 或空格；秒可以省，小数秒只能跟在秒后面（1–9 位）；不分大小写。先去掉首尾空白，存成 `toISOString()`。日期用 `Date.UTC` 回算核对（2 月 31 日拒绝），时、分、秒、时区各自核对范围。拒绝分四种，都是 `bad_request`："没写时区"、"解析不了"、"不是合法的日期和时间"、"不在将来"。
 5. 引用链：不引用原单的层数为 0，引用了的为原单加一；`basedOnDepth(原单) + 1` 超过 `MAX_BASED_ON_DEPTH`（3）返回 `limit_exceeded`"同一件事已经返工三次（引用链超过 3 层），先用 ask_user 问用户"，即原单加三次返工可以，第四次拒绝。原单不存在 `not_found`；没结束 `invalid_state`，提示先等它结束或先用 `work_order_cancel` 取消。
 6. 正文：引用了原单的，末尾加"（平台：这张单引用了原单 X，原单可以用 work_order_read 查看。）"，attrs 加 `based_on`。有截止时间的，attrs 加 `deadline`，正文多一行"截止时间：…（UTC）"。
