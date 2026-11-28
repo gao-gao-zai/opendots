@@ -454,6 +454,10 @@ pnpm lint
 
 **待办：** Windows 验收（m6-spec 11.5）做完以后、推送到 GitHub 之前（D-337、D-338），按验收结果更新 `README.md` 和 `README.zh-CN.md` 的"现状"表和"已知的缺口"里 Windows 那一条（现在写的是"找到的问题已经改好，改过以后还没在真机上重新验过"），两份一起改。
 
+### 3.11 后续计划（还没排期）
+
+- **SSH 远程服务器上的项目、厂商云端 Agent**（D-342）：2026-11-28 只做了调研，你定先不做。结论和动手时第一步要实测的项，见 [research/remote-ssh-and-cloud-agents.md](research/remote-ssh-and-cloud-agents.md)。
+
 ## 4. 不可违反的原则
 
 这些是用户明确强调过、或者反复否决过替代方案的。
