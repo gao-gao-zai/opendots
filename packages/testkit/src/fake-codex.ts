@@ -637,7 +637,10 @@ export class FakeCodexTurn {
     this.resolveEnded();
   }
 
-  /** 收下一次插话（turn/steer 已经回了成功之后调用）。工具在跑时用户消息等工具返回后再推。 */
+  /**
+   * 收下一次插话（turn/steer 已经回了成功之后调用）。工具在跑时用户消息等工具返回后再推：这是假定，没有核对过（真的 Codex
+   * 在 code mode 下确认插话后约 20 ms 就推，docs/spikes/codex-app-server.md 3.1）。core 的 triggerOf 不靠这个先后。
+   */
   acceptSteer(text: string): void {
     this.steers.push(text);
     if (this.toolsInFlight > 0) this.heldSteerMessages.push(text);

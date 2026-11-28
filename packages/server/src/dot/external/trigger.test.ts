@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 外部大脑经 MCP 下的任务单，trigger 怎么算（m5-spec 2.5、m3-spec 7.6）：决策函数找下单时会话里最近的那一批（core 的 triggerOf），
-// 运行时要保证模型做决定时看到的那一批这时已经落库：改动类的 MCP 调用先等对方已经报来的事件处理完（ExternalDotRuntime.mcpCall）。
-import { ids, type WorkOrder } from "@opendots/contracts";
+// 外部大脑经 MCP 下的任务单，trigger 怎么算（m5-spec 2.5、m3-spec 7.6）：决策函数从下单时最近的那一批往回数到这一轮开头那一批
+// （core 的 triggerOf）。运行时在新开一轮送进去的那一批上记 opendots.startsTurn，插话送进去的不记；执行 work_order_create 之前
+// 先等对方已经报来的事件处理完（ExternalDotRuntime.mcpCall），等不到不执行。
+import { ids, type DotMessage, type WorkOrder } from "@opendots/contracts";
 import { expect, test } from "vitest";
 import { rpcIdHash } from "../../mcp/dot-server.ts";
 import { createCodexDot } from "../testing/core-host.ts";
-import { EVENTS_WAIT_MS } from "./runtime.ts";
+import { EVENTS_PENDING_TEXT, EVENTS_WAIT_MS } from "./runtime.ts";
 import { endTurn, setup, startTurn, usage, type Env } from "./review-a-harness.ts";
 
 async function chiefWithSpecialist() {
@@ -99,21 +100,82 @@ test("对方记录里认不出的用户消息（Codex 的 item user，比如旧�
   expect(orders(env)[0]!.trigger).toBe("other");
 });
 
-test("事件队列一直没处理完：最多等 EVENTS_WAIT_MS，照常执行，记一条警告", async () => {
+test("事件队列一直没处理完：最多等 EVENTS_WAIT_MS，这次 work_order_create 不执行（库里最近的还是你上一批的消息，不能照它记 user）", async () => {
   const { env, create } = await chiefWithSpecialist();
   env.send("做个登录页");
   await env.settle();
+  await startTurn(env);
   const s = env.driver.session;
+  expect((await create("登录页")).isError).toBe(false);
+  expect(orders(env)[0]!.trigger).toBe("user");
+  s.emit(usage(1000));
+  await endTurn(env);
+
+  // 下一轮由一条平台通知开始，它的送达确认卡在事件队列里：库里最近的一批还是你上一批的消息。
+  env.host.run("user", { type: "work_order.cancel", payload: { workOrderId: orders(env)[0]!.id, reason: "先不做" } });
+  await env.settle();
+  expect(s.last()).toMatchObject({ mode: "turn" });
   const release = holdAppends(env);
   s.emit({ type: "turn.started" });
   s.confirm();
-  const call = create("登录页");
+  const call = create("改做注册页");
   await new Promise((r) => setTimeout(r, 10));
-  expect(orders(env)).toHaveLength(0);
+  expect(orders(env)).toHaveLength(1);
   expect(env.timers.fire((ms) => ms === EVENTS_WAIT_MS)).toBe(1);
-  expect((await call).isError).toBe(false);
+  expect(await call).toEqual({ text: EVENTS_PENDING_TEXT, isError: true });
   expect(orders(env)).toHaveLength(1);
   expect(env.logger.lines.join("\n")).toContain("事件还没处理完");
+  // 放行以后模型再调一次：这时看到的是平台通知那一批，记 other。
   release();
   await env.settle();
+  expect((await create("改做注册页")).isError).toBe(false);
+  expect(orders(env)[1]!.trigger).toBe("other");
+});
+
+function tagsOf(m: DotMessage | undefined): unknown {
+  return (m?.message as { opendots?: unknown } | undefined)?.opendots;
+}
+
+test("插话送进去的你的消息：对方可能在模型下单之后才放进上下文，这一轮由平台通知开始时记 other；由你的消息开始时记 user", async () => {
+  const { env, create } = await chiefWithSpecialist();
+  env.send("先看看进度");
+  await env.settle();
+  const s = env.driver.session;
+  await startTurn(env);
+  expect((await create("登录页")).isError).toBe(false);
+  s.emit(usage(1000));
+  await endTurn(env);
+
+  // 这一轮由一条平台通知开始（你取消了那张单）。
+  env.host.run("user", { type: "work_order.cancel", payload: { workOrderId: orders(env)[0]!.id, reason: "先不做" } });
+  await env.settle();
+  await startTurn(env);
+  const notice = env.messages().at(-1);
+  expect(notice).toMatchObject({ role: "user" });
+  expect(tagsOf(notice)).toEqual({ startsTurn: true });
+  // 模型照平台通知调了工具；调用还没到平台，你随手发的一句话就插话送进去了，Codex 马上确认送达（spike 3.1：不等在跑的工具）。
+  const said = env.send("对了，顺便看一下测试");
+  await env.settle();
+  expect(s.last()).toMatchObject({ mode: "steer" });
+  s.confirm();
+  await env.settle();
+  const steered = env.messages().at(-1);
+  expect(env.delivery(said)).toMatchObject({ status: "delivered", deliveredAt: steered!.createdAt });
+  expect(tagsOf(steered)).toBeUndefined();
+  expect((await create("改做注册页")).isError).toBe(false);
+  expect(orders(env)[1]!.trigger).toBe("other");
+  s.emit(usage(1200));
+  await endTurn(env);
+
+  // 这一轮由你的消息开始，你又插话说了一句：模型看没看到第二句，都是你要求的。
+  env.send("还是做登录页吧");
+  await env.settle();
+  await startTurn(env);
+  env.send("用新的设计稿");
+  await env.settle();
+  expect(s.last()).toMatchObject({ mode: "steer" });
+  s.confirm();
+  await env.settle();
+  expect((await create("登录页（重下）")).isError).toBe(false);
+  expect(orders(env)[2]!.trigger).toBe("user");
 });

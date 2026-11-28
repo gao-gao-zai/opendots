@@ -197,19 +197,30 @@ export function triggerOf(d: Draft, cmd: Command): WorkOrderTrigger {
 }
 
 /**
- * 外部大脑经 Dot 的 MCP 服务下的单（命令编号 `cmd:dot:<会话>:mcp:<代数>:…`）：找下单时这个会话里最近的那一批。
- * 运行时先等对方已经报来的事件（送达确认等）都落库，再执行改动类的 MCP 调用（ExternalDotRuntime.mcpCall）；之后才到的批，
- * 对方要等在跑的工具返回才放进上下文（m5-checks V3、V20）。所以这时最近的那一批，就是模型做决定时看到的那一批。
- * 比 API 大脑多两条限制，只会多记 other：代数不是会话现在的（旧进程的调用）记 other；只认平台确实用这条消息送达的投递
- * （userDeliveredBy），对方记录里认不出的用户消息（Codex 的 item user，可能是旧批的回显）、补发、种子都不算。
+ * 外部大脑经 Dot 的 MCP 服务下的单（命令编号 `cmd:dot:<会话>:mcp:<代数>:…`）。编号里没有消息序号，模型下这张单时看到了哪一批，
+ * 只能从下单时库里的记录往回推，而且只能推得保守（只会多记 other）：
+ * - 新开一轮的那一批（运行时在消息上记 `opendots.startsTurn`）在对方开始这一轮时就进了上下文，这一轮的每次采样都看得到；
+ *   运行时执行 work_order_create 之前先等它的送达确认落库（ExternalDotRuntime.mcpCall）。
+ * - 这一轮里插话送进去的批，什么时候进模型的上下文说不准（Codex 可能不等在跑的工具返回就确认送达，docs/spikes/codex-app-server.md
+ *   3.1），下单的那次采样可能看到了，也可能没看到。所以从最近的一批往回数到这一轮开头那一批，每一批都要有你的消息才记 user。
+ * - 代数不是会话现在的（旧进程的调用）记 other；只认平台确实用这条消息送达的投递（userDeliveredBy），对方记录里认不出的
+ *   用户消息（Codex 的 item user，可能是旧批的回显）、补发、种子都不算，碰到就记 other；往回 50 条还没到这一轮开头，也记 other。
  */
 function mcpTriggerOf(d: Draft, sessionId: string, generation: number): WorkOrderTrigger {
   const session = d.get("dotSessions", sessionId);
   if (!session || session.brainGeneration !== generation) return "other";
-  const batch = d
-    .find("dotMessages", { sessionId, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })
-    .find((x) => !x.excluded);
-  return batch && userDeliveredBy(d, batch, session) ? "user" : "other";
+  for (const row of d.find("dotMessages", { sessionId, role: ["user", "system"] }, { orderBy: "ordinal", desc: true, limit: 50 })) {
+    if (row.excluded) continue;
+    if (!userDeliveredBy(d, row, session)) return "other";
+    if (startsTurn(row)) return "user";
+  }
+  return "other";
+}
+
+/** 这一批是新开一轮送进去的（不是插话）：运行时送达时在消息上记 `opendots.startsTurn: true`（m5-spec 2.8）。 */
+function startsTurn(row: DotMessage): boolean {
+  const tags = (row.message as { opendots?: { startsTurn?: unknown } } | null)?.opendots;
+  return tags?.startsTurn === true;
 }
 
 /**

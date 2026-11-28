@@ -1398,12 +1398,12 @@ describe("重启（m5-spec 2.2、2.10、2.14，补）", () => {
     expect(note).not.toContain(reqOf(r1.text));
     expect(note).not.toContain(reqOf(r0.text));
     expect(note.match(/- ask_user：/g)).toHaveLength(1);
-    // 送达：这条 user 消息记下说明过的命令。
+    // 送达：这条 user 消息记下说明过的命令（新开一轮送的，也记 startsTurn）。
     env.driver.session.emit({ type: "turn.started" });
     env.driver.session.confirm(first);
     await env.settle();
     const noted = env.messages().find((m) => m.role === "user" && JSON.stringify(m.message).includes(NOTE))!;
-    expect((noted.message as { opendots?: unknown }).opendots).toEqual({ missedCommandIds: [c2] });
+    expect((noted.message as { opendots?: unknown }).opendots).toEqual({ missedCommandIds: [c2], startsTurn: true });
     // 这一轮又没跑完就重启了：连着的两轮都没正常结束，时间段从第二轮开始算；C1 有结果、C2 说明过，都不再说。
     await env.restart();
     await env.rt.reconcile();
