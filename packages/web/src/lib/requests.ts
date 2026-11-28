@@ -67,7 +67,8 @@ export function responseUi(r: Request): ResponseUi {
         options: withTone(r.options.length ? r.options : PLATFORM_DEFAULT),
         allowText: true,
         textOnly: false,
-        textLabel: "附一句说明（可选，会告诉 Dot）",
+        // 命令批准是你自己在项目设置里提的，没有 Dot 可告诉：说明只记在这条请求上。
+        textLabel: r.kind === "command_config_approval" ? "附一句说明（可选）" : "附一句说明（可选，会告诉 Dot）",
       };
     // "按建议创建"不是回复：它打开预填的新建 Dot 表单，提交的 dot.create 带 proposalRequestId（m2-spec 3.2）。
     // 这里只有"不建"，optionId 固定是 decline，理由以 source=user 投给总 Dot。

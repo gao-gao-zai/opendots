@@ -2,6 +2,7 @@
 import { Command, PRESET_RANK, accountIdFor, effectiveNetwork, enforcement, type Request, type Workflow, type WorkflowOperation, type WorkflowArtifact } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
+import { escapeEnvelope } from "../envelope.ts";
 import { sha256Hex } from "../sha256.ts";
 import { agentHandlers } from "./agent.ts";
 import { callerDot, deliver, hasLiveProcesses, must, newRequest, reject, requireAccepted, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
@@ -37,7 +38,8 @@ function requestData(d: Draft, w: Workflow): Record<string, unknown> {
       return { ...b, accountId: accountIdFor(rt.id), driver: rt.kind, effectiveNetwork: effectiveNetwork(rt, b.preset, b.network), enforcement: enforcement(rt, b.preset, b.network) };
     }), budgetScope: "Agent 已报告费用的软上限，不含协调 Dot/压缩；不是 CLI 内部调用的美元硬封顶", unknownPriceIsZero: false };
 }
-export function respondWorkflowApproval(d: Draft, r: Request, option: string | null): void {
+/** 你在批准卡上写的说明（三个选项都可以写）原文转给 Dot；只有空白的当没写。 */
+export function respondWorkflowApproval(d: Draft, r: Request, option: string | null, text: string | null): void {
   if (!["approve", "single", "adjust"].includes(option ?? "")) reject("bad_request", "请选择本任务使用此方案、单模型或先调整");
   const data = r.data as { workflowId?: string; revision?: number; planHash?: string } | null;
   const w = must(d, "workflows", data?.workflowId ?? "", "工作流");
@@ -52,13 +54,17 @@ export function respondWorkflowApproval(d: Draft, r: Request, option: string | n
     if (!snap || runtimeConfigurationHash(rt, d) !== snap.configHash) reject("conflict", "单模型执行器配置已变化，请先调整方案");
   }
   const wo = must(d, "workOrders", w.workOrderId, "任务单");
-  d.put("requests", { ...r, status: "resolved", answeredBy: "user", response: { decision: option }, answeredAt: d.now, resolvedAt: d.now });
+  const note = text?.trim() || null;
+  d.put("requests", { ...r, status: "resolved", answeredBy: "user", response: { decision: option, note }, answeredAt: d.now, resolvedAt: d.now });
   if (option === "approve") updateWorkflow(d, w.id, { state: "proposed", approvalRequestId: null, authorizedAt: d.now, authorizedBy: "user", approvedPlanHash: workflowPlanHash(w), error: null });
   else if (option === "single") {
     d.put("workOrders", { ...wo, executionPolicy: { mode: "ask_before_design_build", strategy: "single", singleRuntimeId: w.plan.implementation.runtimeId, singleModel: w.plan.implementation.model, singleConfigHash: runtimeConfigurationHash(workflowRuntime(d, w.plan.implementation.runtimeId, d.now), d), workflowId: w.id }, updatedAt: d.now });
     updateWorkflow(d, w.id, { state: "cancelled", approvalRequestId: null, error: "用户本任务选择单模型，不再自动建议协作" });
   } else updateWorkflow(d, w.id, { state: "blocked", approvalRequestId: null, error: "用户要求先调整，当前方案未获批准" });
-  deliver(d, { dotId: w.dotId, kind: "platform_notice", source: "user", text: option === "approve" ? `用户批准工作流 ${w.id} 第 ${w.revision} 版，请按已绑定角色与次数执行。` : option === "single" ? "用户本任务选择单模型，不能继续派第二家执行者或重复建议原方案。" : "用户要求先调整方案，暂不新增付费操作。", attrs: { workflow: w.id, work_order: w.workOrderId } });
+  const said = option === "approve" ? `用户批准工作流 ${w.id} 第 ${w.revision} 版，请按已绑定角色与次数执行。` : option === "single" ? "用户本任务选择单模型，不能继续派第二家执行者或重复建议原方案。" : "用户要求先调整方案，暂不新增付费操作。";
+  const extra = note ? `\n${option === "adjust" ? "调整要求" : "说明"}：${note}` : "";
+  // 说明是你写的，但不能借它伪造信封标记：整段转义（3.3、D-135）。
+  deliver(d, { dotId: w.dotId, kind: "platform_notice", source: "user", text: escapeEnvelope(said + extra), attrs: { workflow: w.id, work_order: w.workOrderId } });
 }
 export function cancelWorkflow(d: Draft, w: Workflow, reason: string): void {
   for (const op of w.operations) if (op.agentId && !["completed", "failed", "cancelled"].includes(op.status)) {
