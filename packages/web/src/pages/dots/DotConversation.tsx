@@ -7,7 +7,7 @@ import { Fragment, useEffect, useMemo } from "react";
 import type { Delivery, DotMessage, DotSession } from "@opendots/contracts";
 import { useDotOutput } from "../../api/dotOutputStore.ts";
 import { useServices } from "../../api/services.ts";
-import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useMemoryWrites, useRequests } from "../../api/queries.ts";
+import { flattenPages, useDeliveries, useDotCompaction, useDotCompactions, useDotMessages, useDotMessagesFrom, useMemoryWrites, useRequests } from "../../api/queries.ts";
 import { DotMessageView } from "../../components/DotMessageView.tsx";
 import { EnvelopeItemCard } from "../../components/EnvelopeCards.tsx";
 import { Icon } from "../../components/icons.tsx";
@@ -21,7 +21,7 @@ import { buildTranscript, textOf } from "../../lib/piMessage.ts";
 import type { TranscriptEntry } from "../../lib/piMessage.ts";
 import { deliveryStatus, label } from "../../i18n/zh.ts";
 import { LazyFold } from "../memory/MemoryBits.tsx";
-import { compactionDividerText, savedMemoryCount, splitSeed, writesCoverCompaction } from "./compaction.ts";
+import { compactionDividerText, needsFlushMessages, savedMemoryCount, splitSeed, writesCoverCompaction } from "./compaction.ts";
 import { buildThread } from "./thread.ts";
 import { Prose, Thread } from "./Thread.tsx";
 import { useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
@@ -101,9 +101,9 @@ export function earlierUserItems(seed: readonly TranscriptEntry[], nonce: string
   return out;
 }
 
-/** 存记忆那一轮：旧会话里从 flushFromOrdinal 起、没排除的消息（排除的是摘要请求）。展开时才读旧会话。 */
+/** 存记忆那一轮：旧会话里从 flushFromOrdinal 起、没排除的消息（排除的是摘要请求）。展开时才读，只读这一段；和分隔线数记忆共用缓存。 */
 function FlushTurn({ dotId, sessionId, fromOrdinal, nonce }: { dotId: string; sessionId: string; fromOrdinal: number; nonce: string | null }) {
-  const messages = useDotMessages(dotId, sessionId);
+  const messages = useDotMessagesFrom(dotId, sessionId, fromOrdinal);
   const all = flattenPages(messages.data).filter((m) => m.ordinal >= fromOrdinal && !m.excluded);
   if (messages.isPending) return <Loading />;
   if (messages.error) return <ErrorBox error={messages.error} />;
@@ -125,8 +125,10 @@ function SummaryText({ compactionId }: { compactionId: string }) {
 }
 
 /**
- * 压缩产生的会话前面的分隔线（m3-spec 9.2）。存了几条记忆按这个 Dot 仓库的写入数（存记忆那一轮的工具命令编号带着旧会话和消息序号）；
+ * 压缩产生的会话前面的分隔线（m3-spec 9.2）。存了几条记忆按这个 Dot 仓库的写入数（savedMemoryCount）；
  * 写入按页读，读到比这次压缩更早的一条为止（看旧会话时，那次压缩可能不在第一页）。
+ * 外部大脑新开会话接替（m5-spec 2.12）时存记忆那一轮在旧的外部大脑会话里，MCP 编号没有消息序号：读到这种写入才去读
+ * 旧会话从 flushFromOrdinal 起的消息来对（needsFlushMessages），API 大脑不多发请求。
  */
 export function CompactionDivider({ dotId, session, seed, nonce }: { dotId: string; session: DotSession; seed: readonly TranscriptEntry[]; nonce: string | null }) {
   const compactions = useDotCompactions(dotId);
@@ -138,9 +140,10 @@ export function CompactionDivider({ dotId, session, seed, nonce }: { dotId: stri
   useEffect(() => {
     if (!covered && !isFetchingNextPage && !isError) void fetchNextPage();
   }, [covered, isFetchingNextPage, isError, fetchNextPage]);
+  const flush = useDotMessagesFrom(dotId, c?.sessionId ?? "", c?.flushFromOrdinal ?? 0, !!c && needsFlushMessages(c, loaded));
   if (!session.compactionId) return null;
   const earlier = earlierUserItems(seed, nonce);
-  const saved = c ? savedMemoryCount(c, loaded) : 0;
+  const saved = c ? savedMemoryCount(c, loaded, flattenPages(flush.data)) : 0;
   return (
     <div className="cv-divider">
       <div className="cv-divider-line">

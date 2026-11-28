@@ -149,6 +149,24 @@ export function useDotMessages(dotId: string, sessionId: string | null) {
   return q;
 }
 
+/**
+ * 一个会话从第 fromOrdinal 条起的消息，分页读到底（after 是消息序号）。会话分隔线的存记忆那一轮用它，不读整个旧会话；
+ * 旧会话压缩后不再追加消息，所以不跟事件流。
+ */
+export function useDotMessagesFrom(dotId: string, sessionId: string, fromOrdinal: number, enabled = true) {
+  const { api } = useServices();
+  const q = useInfiniteQuery({
+    queryKey: qk.dotMessagesFrom(dotId, sessionId, fromOrdinal),
+    queryFn: ({ pageParam }) =>
+      api.get<ListPage<DotMessage>>(`/dots/${enc(dotId)}/sessions/${enc(sessionId)}/messages`, { after: pageParam, limit: PAGE_SIZE }),
+    initialPageParam: String(fromOrdinal - 1),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled,
+  });
+  useLoadAll(q);
+  return q;
+}
+
 export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
   const { api } = useServices();
   return useQuery({

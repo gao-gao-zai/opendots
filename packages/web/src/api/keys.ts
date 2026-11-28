@@ -62,6 +62,8 @@ export const qk = {
   dotSessions: (dotId: string) => list("dotSessions", { dotId }),
   /** 分页（useInfiniteQuery）。 */
   dotMessages: (dotId: string, sessionId: string) => ["dotMessages", dotId, sessionId] as const,
+  /** 分页（useInfiniteQuery）：一个会话从第 fromOrdinal 条起的消息（存记忆那一轮）。只读旧会话，不跟事件流。 */
+  dotMessagesFrom: (dotId: string, sessionId: string, fromOrdinal: number) => ["dotMessagesFrom", dotId, sessionId, fromOrdinal] as const,
   deliveries: (dotId: string, status?: string) => list("deliveries", { dotId, status }),
   workOrders: (filter: WorkOrderListFilter = {}) => list("workOrders", filter),
   /** WorkOrderDetail：任务单本身加上名下的 Agent、信息搜集任务和 Dot 消息。 */
