@@ -53,7 +53,7 @@ export function WorkflowApprovalCard({ request: r }: { request: Request }) {
     </div>
     {pending && <>
       {problem && <p className="cv-req-hint">{problem}</p>}
-      <Fold summary="补充说明或调整要求（可选）"><label className="field"><span>你的说明</span><textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></label></Fold>
+      <Fold summary="补充说明或调整要求（可选，会原文转给 Dot）"><label className="field"><span>你的说明</span><textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></label></Fold>
       <div className="approval-actions">
         <Button variant="primary" disabled={respond.isPending || !!problem} onClick={() => respond.mutate("approve")}>本任务使用此方案</Button>
         <Button disabled={respond.isPending || !!problem} onClick={() => respond.mutate("single")}>本任务用单模型</Button>

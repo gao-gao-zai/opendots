@@ -26,6 +26,9 @@ describe("responseUi", () => {
     const ui = responseUi(request({ kind: "spawn_approval", responseCapability: "platform", agentId: null }));
     expect(ui.options.map((o) => o.id)).toEqual(["approve", "reject"]);
     expect(ui.allowText).toBe(true);
+    expect(ui.textLabel).toBe("附一句说明（可选，会告诉 Dot）");
+    // 命令批准没有 Dot：不说"会告诉 Dot"。
+    expect(responseUi(request({ kind: "command_config_approval", responseCapability: "platform", agentId: null })).textLabel).toBe("附一句说明（可选）");
   });
 
   it("已经回答、过期或无法回复的不能再回复", () => {
