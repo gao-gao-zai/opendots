@@ -320,7 +320,7 @@ E 块（`33e6c9f`、`95dc1ef`，审查修复 `34155cf`）改了 `server/src/http
 | `isConflict(err)` | `pages/memory/memory.ts` | 只有 `code === "conflict"` 或 `details.currentRev` 是数字才算"已经被改过"；别的 409（重名、条数上限）显示服务端的原话 |
 | `SaveError`、`reloadAfterRevertConflict(qc, resetRevert, onReload?)` | `pages/memory/MemoryBits.tsx` | 409 时"已经被改过"，给"重新加载"和"看看改了什么"；撤销 409 后的"重新加载"清掉撤销的错误、重新拉历史、记忆和档案 |
 | `COMPACT_NOW_CONFIRM`、`confirmCompact`、`compactRetryAllowed(kind, dot)` | `lib/compactConfirm.ts` | 确认框用 `window.confirm`；通知上的"重试压缩"要 Dot 有当前会话、没在压缩或换会话，`context_full` 的还要 Dot 现在仍是 `context_full`；Dot 没读到时不显示 |
-| `newestFirst`、`lastFailedCompaction`、`savedMemoryCount`、`compactionDividerText` | `pages/dots/compaction.ts` | 压缩记录按 `startedAt` 取最新的；"存了 K 条记忆"数这个 Dot 仓库里命令编号属于旧会话、消息序号 ≥ `flushFromOrdinal` 的写入 |
+| `newestFirst`、`lastFailedCompaction`、`savedMemoryCount`、`compactionDividerText` | `pages/dots/compaction.ts` | 压缩记录按 `startedAt` 取最新的；"存了 K 条记忆"数这个 Dot 仓库里命令编号属于旧会话、消息序号 ≥ `flushFromOrdinal` 的写入。M5 补：外部大脑的 MCP 编号（`cmd:dot:<会话>:mcp:…`）没有消息序号，`savedMemoryCount` 多一个参数，传旧会话从 `flushFromOrdinal` 起的消息（`useDotMessagesFrom`，`after = flushFromOrdinal - 1`，和"存记忆那一轮"的折叠区共用缓存）：编号出现在其中某条 `toolResult` 的 `message.opendots.commandId` 上，或者 `at` 不早于序号 = `flushFromOrdinal` 那条消息的 `createdAt`，就算；消息还没读到时不算。只在读到的写入里有旧会话的 MCP 编号时才去读（`needsFlushMessages`），API 大脑的分隔线不多发请求 |
 | `effectiveMemorySort` | `pages/memory/MemoryPage.tsx` | 有搜索词时多一个"按相关程度"，默认就是它；选了"最近更新"才带 `sort=updated` |
 | `listRefetchIfChanged` | `api/cacheUpdates.ts` | 网页自己的缓存操作：`dot.updated` 的 `model` 或 `currentSessionId` 变了才重新拉 `/dots`，等整批事件处理完再拉；`settings.updated`、`dot.created` 也让 `/dots` 失效，`memory_usage.updated` 也让记忆索引失效 |
 | `memoryToolSummary` | `lib/memoryTool.ts` | 记忆和档案工具调用卡片的标题和链接；放在 `lib/` 是为了组件不从 `pages/` 引用 |

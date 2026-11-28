@@ -7,6 +7,7 @@ import {
   type DotBrain,
   type DotCompactionListItem,
   type DotListItem,
+  type DotMessage,
   type DotSession,
   type MemoryWrite,
   type Notification,
@@ -156,20 +157,58 @@ export function contextFullText(
   return `${dotName} 的上下文放不下了（约 ${formatTokens(lastFailed?.tokensBefore ?? null)} token）。${tail}`;
 }
 
+/** 外部大脑经 MCP 调的工具（m5-spec 2.5）：命令编号是 cmd:dot:<会话>:mcp:<代数>:<MCP 会话序号>:<sha16>，没有消息序号。 */
+function isMcpCommandOf(commandId: string, sessionId: string): boolean {
+  return dotToolCommandSessionId(commandId) === sessionId && commandId.split(":")[3] === "mcp";
+}
+
 /**
- * 压缩那一轮存了几条记忆：存记忆那一轮的工具命令编号是 cmd:dot:<旧会话>:<消息序号>:<第几个调用>，
- * 序号不小于 flushFromOrdinal 的就是（m3-spec 7.4）。writes 是这个 Dot 仓库的写入。
+ * 数"存了几条记忆"要不要读旧会话存记忆那一轮的消息：只有读到的写入里有旧会话的 MCP 编号（外部大脑存的）时才要。
+ * API 大脑的编号带消息序号，不用读，分隔线不多发请求。
+ */
+export function needsFlushMessages(
+  c: Pick<DotCompactionListItem, "sessionId" | "flushFromOrdinal" | "memoryFlush">,
+  writes: readonly Pick<MemoryWrite, "commandId" | "memoryId">[],
+): boolean {
+  if (c.flushFromOrdinal === null || c.memoryFlush === "skipped") return false;
+  return writes.some((w) => !!w.memoryId && isMcpCommandOf(w.commandId, c.sessionId));
+}
+
+/**
+ * 压缩那一轮存了几条记忆（m3-spec 7.4、9.2）。writes 是这个 Dot 仓库的写入，只数记忆的（档案的 memoryId 为 null）。
+ * - API 大脑：存记忆那一轮的工具命令编号是 cmd:dot:<旧会话>:<消息序号>:<第几个调用>，序号不小于 flushFromOrdinal 的就是。
+ * - 外部大脑（新开会话接替，m5-spec 2.12）：MCP 编号没有消息序号，按 flushMessages（旧会话从 flushFromOrdinal 起读到的消息）对：
+ *   编号记在其中某条工具结果的 opendots.commandId 上（不怕落库先后），或者写入时间不早于存记忆那一批（序号 = flushFromOrdinal）
+ *   落库的时间（重启后工具结果对不上命令、没记编号时靠它）。接替以后旧会话不再有别的轮次，和"序号不小于 flushFromOrdinal"一个意思；
+ *   正在跑的那一轮先做完才存记忆，它的写入早于那一批，不算。消息还没读到时这种写入先不算。
  */
 export function savedMemoryCount(
   c: Pick<DotCompactionListItem, "sessionId" | "flushFromOrdinal">,
-  writes: readonly Pick<MemoryWrite, "commandId" | "memoryId">[],
+  writes: readonly Pick<MemoryWrite, "commandId" | "memoryId" | "at">[],
+  flushMessages: readonly Pick<DotMessage, "ordinal" | "role" | "createdAt" | "message">[] = [],
 ): number {
-  if (c.flushFromOrdinal === null) return 0;
+  const from = c.flushFromOrdinal;
+  if (from === null) return 0;
+  const flushIds = new Set<string>();
+  let flushAt = Number.NaN;
+  for (const m of flushMessages) {
+    if (m.ordinal < from) continue;
+    if (m.ordinal === from) flushAt = Date.parse(m.createdAt);
+    if (m.role !== "toolResult") continue;
+    const id = (m.message as { opendots?: { commandId?: unknown } } | null)?.opendots?.commandId;
+    if (typeof id === "string") flushIds.add(id);
+  }
   let n = 0;
   for (const w of writes) {
     if (!w.memoryId || dotToolCommandSessionId(w.commandId) !== c.sessionId) continue;
-    const ordinal = Number(w.commandId.split(":")[3]);
-    if (Number.isInteger(ordinal) && ordinal >= c.flushFromOrdinal) n++;
+    const part = w.commandId.split(":")[3];
+    if (part === "mcp") {
+      // NaN（那一批还没读到）比较都是 false
+      if (flushIds.has(w.commandId) || Date.parse(w.at) >= flushAt) n++;
+      continue;
+    }
+    const ordinal = Number(part);
+    if (Number.isInteger(ordinal) && ordinal >= from) n++;
   }
   return n;
 }

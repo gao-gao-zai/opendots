@@ -322,6 +322,7 @@ dispatchDotTool(ctx: { dotId, sessionId, role, toolsFrozen, commandId, memo, gat
 步骤：
 
 1. **saving_memory：** 旧会话还能用、而且不是超长导致的，先存一次记忆（同上）。否则跳过，记 `skipped`。
+   - 网页分隔线上的"存了 K 条记忆"（m3-spec 9.2）：这一轮在旧的外部大脑会话里跑，MCP 的命令编号（第 2.5 节）没有消息序号，网页读旧会话从 `flushFromOrdinal` 起的消息来对：编号记在其中某条工具结果的 `opendots.commandId` 上（不怕和送达确认落库的先后），或者写入时间不早于存记忆那一批落库的时间（重启后工具结果对不上命令时），都算。接替以后旧会话不再有别的轮次；正在跑的那一轮先做完才存记忆，它的写入早于那一批，不算。
 2. **summarizing：** 用 m3 的 serialized 方法：`serializeConversation`（上次压缩之后记下的消息），放不下时照 `cut-point.ts` 只取能放下的尾部，上限 `MAX_SWAP_PAYLOAD_BYTES` 和 `compaction.summaryMaxChars`；提示词是 `SUMMARIZATION_SYSTEM_PROMPT` 加 `buildSummaryPrompt`。
    - 谁来生成：旧大脑还能用就用旧的（API 大脑用现有的 `generateSerializedSummary`，外部大脑用驱动的 `summarize`）；不能用就用新的。同一个条目、同一份额度，不要求你另配模型。
    - 恢复失败（Claude 的会话记录、Codex 的线程或 rollout 不在）时旧会话开不了，用驱动不开会话的一次性摘要（`DotBrainDriver.summarize`）：Claude 起短命的 runner 跑 `oneshot.run`（第 4.10 节），Codex 起短命的 app-server 开临时线程（第 3.9 节）。同一个条目、同一份额度，同样锁工具、同样核对（A 块收尾修订）。
