@@ -24,6 +24,7 @@ import { createInterface } from "node:readline";
 import type { Dir, FaultCommand, FaultSpec, FromFakeSsh, RunDecision, ToFakeSsh } from "./fake-remote/control.ts";
 import { splitFrame } from "./fake-remote/frame-util.ts";
 import { checkSshArgv, REMOTE_COMMANDS, type SshArgvCheck, sshEnvProblems } from "./fake-remote/ssh-argv.ts";
+import { stopInstanceUnits } from "./systemd-units.ts";
 import { addTripwirePrefix, realFs } from "./tripwire.ts";
 
 export * from "./fake-remote/ssh-argv.ts";
@@ -470,9 +471,21 @@ export class FakeRemote {
     for (const s of this.sockets) s.destroy();
     await new Promise<void>((r) => this.server.close(() => r()));
     const fs = realFs();
+    // 助手按实例编号建的 systemd 单元（root 上是系统的 slice）：假 ssh 后面的助手不继承测试进程的环境，
+    // 不记进 vitest-systemd-units.ts 的名单，这里按 clients/ 下的实例编号停掉（只停这台假远端上的实例的）。
+    let instanceIds: string[] = [];
+    try {
+      instanceIds = fs.readdirSync(join(this.home, ".opendots-remote", "clients"));
+    } catch {
+      instanceIds = [];
+    }
     fs.rmSync(this.home, { recursive: true, force: true });
     fs.rmSync(this.sshDir, { recursive: true, force: true });
     this.untrip();
+    if (instanceIds.length > 0) {
+      const { helperInstanceKey } = await import("@opendots/remote-helper");
+      await stopInstanceUnits(instanceIds.map((id) => helperInstanceKey(id)));
+    }
   }
 
   private accept(sock: Socket): void {
