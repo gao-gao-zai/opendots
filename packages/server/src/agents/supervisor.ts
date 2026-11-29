@@ -81,7 +81,8 @@ interface Live {
 
 export interface McpTokens {
   url(): string;
-  issueToken(agentId: string, generation: number): string;
+  /** machineId：本机的 Agent 为 null，服务器上的是它那台机器（m7-spec 5.3：令牌只在那台机器的转发上认）。 */
+  issueToken(agentId: string, generation: number, machineId: string | null): string;
   revokeAgent(agentId: string): void;
 }
 
@@ -292,7 +293,7 @@ export class AgentSupervisor {
     // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）：核心派活时算好，老数据重放时照 Codex 的规则补（完全访问为 true）。
     const network = a.effectiveNetwork;
     const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
-    const token = this.deps.mcp.issueToken(agentId, generation);
+    const token = this.deps.mcp.issueToken(agentId, generation, a.machineId);
     let session: AgentSession;
     let openedSession: AgentSession | null = null;
     try {

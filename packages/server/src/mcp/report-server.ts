@@ -2,6 +2,10 @@
 // 本机的 MCP 服务（m1-spec 4.7、D-159）：Streamable HTTP，只监听 127.0.0.1，路径 /mcp。
 // 每代 Agent 进程一个临时令牌，令牌绑定这个 Agent 和代次。工具只有一个 submit_report，
 // 被调用时提交命令 agent.report.submit，编号 cmd:mcp:<agentId>:<代次>:<MCP 请求编号>（5.2）。
+//
+// 里程碑 7（m7-spec 第 5 节）：服务器上的 Agent 经助手的转发端口连回来。转发进来的连接不经本机的监听，
+// 由 S/remote/ingress.ts 交给 handleIngress：只走 /mcp，Host 按这台机器的转发端口核对。令牌绑定多一个 machineId：
+// 远端令牌只在它那台机器的转发上认，本机监听收到远端令牌拒绝，转发上收到本机令牌、别的机器的令牌也拒绝。
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -58,6 +62,8 @@ interface TokenBinding {
   tokenHash: string;
   agentId: string;
   generation: number;
+  /** 本机的 Agent 为 null；服务器上的 Agent 是它那台机器（5.3）。 */
+  machineId: string | null;
   /** 这个令牌开过几个会话，用来区分重连后从头计数的 JSON-RPC 请求编号。 */
   sessionCount: number;
 }
@@ -71,6 +77,21 @@ interface Session {
 }
 
 const noopLogger: Logger = { warn: () => {}, error: () => {} };
+
+/** 汇报服务的地址给谁用（5.4）：本机的 Agent 用本机监听的端口；服务器上的 Agent 用那台机器助手的转发端口。 */
+export type McpUrlTarget = { kind: "local" } | { kind: "remote"; machineId: string; remotePort: number };
+
+/** 转发进来的请求是哪台机器、经哪个转发端口（5.2）。 */
+export interface IngressContext {
+  machineId: string;
+  /** 这台机器当前连接上助手报的转发端口（Host 按它核对）。 */
+  remotePort: number;
+}
+
+/** 转发上只放行请求目标正好是 /mcp 或 /mcp?... 的（5.2）：不解析、不规范化，//mcp、/mcp/../p/、绝对 URL 形式都不算。 */
+export function isIngressTarget(target: string | undefined): boolean {
+  return target === "/mcp" || (target !== undefined && target.startsWith("/mcp?"));
+}
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -106,6 +127,13 @@ export class McpReportServer {
 
   get url(): string {
     return `http://127.0.0.1:${this.#port}/mcp`;
+  }
+
+  /** 给 Agent 的地址（5.4）。远端的是服务器上的 127.0.0.1:<转发端口>，经助手转回本机。 */
+  urlFor(target: McpUrlTarget): string {
+    if (target.kind === "local") return this.url;
+    if (!Number.isInteger(target.remotePort) || target.remotePort < 1 || target.remotePort > 65535) throw new Error(`转发端口不合格：${target.remotePort}`);
+    return `http://127.0.0.1:${target.remotePort}/mcp`;
   }
 
   /** 监听的端口，start() 之后才有（没起来时是 0）。 */
@@ -155,16 +183,23 @@ export class McpReportServer {
     });
   }
 
-  /** 给一代进程发令牌（32 字节随机数的十六进制）。同一代重复调用返回同一个；新的一代会作废这个 Agent 旧代次的令牌。 */
-  issueToken(agentId: string, generation: number): string {
+  /**
+   * 给一代进程发令牌（32 字节随机数的十六进制）。同一代重复调用返回同一个；新的一代会作废这个 Agent 旧代次的令牌。
+   * machineId：本机的 Agent 给 null，服务器上的给它那台机器（5.3），没有默认值。同一代换了机器不认，抛错。
+   */
+  issueToken(agentId: string, generation: number, machineId: string | null): string {
+    if (machineId !== null && (typeof machineId !== "string" || machineId === "")) throw new Error("机器编号不合格");
     for (const b of this.#tokens.values()) {
       if (b.agentId !== agentId) continue;
-      if (b.generation === generation) return b.token;
+      if (b.generation === generation) {
+        if (b.machineId !== machineId) throw new Error(`Agent ${agentId} 第 ${generation} 代的令牌绑的是${b.machineId === null ? "本机" : `服务器 ${b.machineId}`}`);
+        return b.token;
+      }
       if (b.generation < generation) this.#revoke(b);
     }
     const token = randomBytes(32).toString("hex");
     const tokenHash = hashToken(token);
-    this.#tokens.set(tokenHash, { token, tokenHash, agentId, generation, sessionCount: 0 });
+    this.#tokens.set(tokenHash, { token, tokenHash, agentId, generation, machineId, sessionCount: 0 });
     return token;
   }
 
@@ -207,8 +242,29 @@ export class McpReportServer {
     // 防 DNS 重绑定和网页里的跨站请求：只认本机的 Host，带 Origin 的一律拒绝。
     if (!this.#hostAllowed(req.headers.host) || req.headers.origin !== undefined) return sendJson(res, 403, "Forbidden");
     const binding = this.#authenticate(req.headers.authorization);
-    if (!binding) return sendJson(res, 401, "令牌无效或已过期", { "www-authenticate": 'Bearer realm="opendots"' });
+    // 本机监听只认本机 Agent 的令牌：服务器上的 Agent 的令牌在这里不认（5.3）
+    if (!binding || binding.machineId !== null) return unauthorized(res);
+    await this.#serve(req, res, binding);
+  }
 
+  /**
+   * 转发进来的请求（5.2）：不走挂载表（/dot-mcp 等），直接走 /mcp 的处理。
+   * 请求目标必须正好是 /mcp 或 /mcp?...；带 Upgrade 的拒绝；Host 必须是 127.0.0.1:<转发端口> 或 localhost:<转发端口>，
+   * 带 Origin 的拒绝；令牌必须是这台机器上的 Agent 的。
+   */
+  async handleIngress(req: IncomingMessage, res: ServerResponse, ctx: IngressContext): Promise<void> {
+    if (!isIngressTarget(req.url)) return sendJson(res, 404, "Not Found");
+    if (req.headers.upgrade !== undefined) return sendJson(res, 400, "不支持 Upgrade", { connection: "close" });
+    const host = req.headers.host;
+    if ((host !== `127.0.0.1:${ctx.remotePort}` && host !== `localhost:${ctx.remotePort}`) || req.headers.origin !== undefined) {
+      return sendJson(res, 403, "Forbidden");
+    }
+    const binding = this.#authenticate(req.headers.authorization);
+    if (!binding || binding.machineId === null || binding.machineId !== ctx.machineId) return unauthorized(res);
+    await this.#serve(req, res, binding);
+  }
+
+  async #serve(req: IncomingMessage, res: ServerResponse, binding: TokenBinding): Promise<void> {
     const sid = req.headers["mcp-session-id"];
     if (typeof sid === "string") {
       const s = this.#sessions.get(sid);
@@ -316,6 +372,10 @@ export class McpReportServer {
     await rename(tmp, file);
     return file;
   }
+}
+
+function unauthorized(res: ServerResponse): void {
+  sendJson(res, 401, "令牌无效或已过期", { "www-authenticate": 'Bearer realm="opendots"' });
 }
 
 function errorResult(text: string): CallToolResult {

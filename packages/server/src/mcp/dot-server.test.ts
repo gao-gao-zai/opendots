@@ -73,7 +73,7 @@ describe("DotMcpServer", () => {
     expect((await post({ authorization: `Bearer ${token}`, origin: "http://evil.example" })).status).toBe(403);
     expect((await post({ authorization: `Bearer ${token}` })).status).toBe(200);
     // 汇报服务的令牌在 /dot-mcp 上不认，Dot 的凭据在 /mcp 上也不认。
-    expect((await post({ authorization: `Bearer ${report.issueToken("ag_x", 1)}` })).status).toBe(401);
+    expect((await post({ authorization: `Bearer ${report.issueToken("ag_x", 1, null)}` })).status).toBe(401);
     const onReport = await fetch(report.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` }, body: initBody });
     expect(onReport.status).toBe(401);
   });
