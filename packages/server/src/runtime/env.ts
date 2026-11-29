@@ -116,7 +116,7 @@ function codexAuthFile(input: DenyReadInput): string {
   return join(codexHomeOf(input), "auth.json");
 }
 
-const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
+export const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
 
 /**
  * `<CODEX_HOME>` 顶层现有的 sqlite 库文件（m5-spec 3.1、D-312）：别的线程（含 Codex 上的 Dot）的对话文字在 `-wal` 里是明文（V50）。

@@ -443,21 +443,53 @@ export function lastLines(text: string, n: number): string {
   return lines.length <= n ? text : lines.slice(-n).join("\n");
 }
 
-// ---------- 没有沙箱（m4-spec 第 10 节） ----------
+// ---------- 没有沙箱（m4-spec 第 10 节；服务器上按机器写，m7-spec 6.6、8.3） ----------
 
-/** 本机没有沙箱（没装 Codex）、命令没跑时，记在每条检查结果上的说明。也用它认出"因为没有沙箱没跑"的检查。 */
-export const NO_SANDBOX_TAIL = "跳过：没有沙箱（本机没有装 Codex），没有在沙箱外跑";
+/** 本机没有沙箱的原因。 */
+export const LOCAL_NO_SANDBOX_WHERE = "本机没有装 Codex";
 
-/** 没有沙箱时的检查结果：给了的每条都记为 skipped；一条都没给的，补一条叫 name 的。 */
-export function noSandboxResults(results: readonly CheckResult[], name: string): CheckResult[] {
+/** 服务器上没有沙箱的原因："服务器 gpu1 上 Codex 的沙箱用不了"（m7-spec 6.6）。 */
+export function remoteNoSandboxWhere(machineName: string): string {
+  return `服务器 ${machineName} 上 Codex 的沙箱用不了`;
+}
+
+/** 这个项目的命令为什么没有沙箱：本机的写"本机没有装 Codex"，服务器上的写那台机器（记录不在时写编号）。 */
+export function noSandboxWhere(d: Draft, projectId: string | null | undefined): string {
+  const machineId = projectId ? (d.get("projects", projectId)?.machineId ?? null) : null;
+  return machineId === null ? LOCAL_NO_SANDBOX_WHERE : remoteNoSandboxWhere(d.get("machines", machineId)?.name ?? machineId);
+}
+
+/** 工作区所在项目的说法（工作区不在时按本机）。 */
+export function noSandboxWhereOfWorkspace(d: Draft, workspaceId: string | null | undefined): string {
+  return noSandboxWhere(d, workspaceId ? d.get("workspaces", workspaceId)?.projectId : null);
+}
+
+/** 没有沙箱、命令没跑时，记在每条检查结果上的说明。也用它认出"因为没有沙箱没跑"的检查。 */
+export function noSandboxTail(where: string = LOCAL_NO_SANDBOX_WHERE): string {
+  return `跳过：没有沙箱（${where}），没有在沙箱外跑`;
+}
+
+/** 本机的那句（m4-spec 第 10 节，逐字不变）。 */
+export const NO_SANDBOX_TAIL = noSandboxTail();
+
+const REMOTE_NO_SANDBOX_TAIL = /^跳过：没有沙箱（服务器 [^\n]+ 上 Codex 的沙箱用不了），没有在沙箱外跑$/;
+
+/** 是不是"因为没有沙箱没跑"的那句（本机的，或者某台服务器的）。 */
+export function isNoSandboxTail(text: string): boolean {
+  return text === NO_SANDBOX_TAIL || REMOTE_NO_SANDBOX_TAIL.test(text);
+}
+
+/** 没有沙箱时的检查结果：给了的每条都记为 skipped；一条都没给的，补一条叫 name 的。where 见 noSandboxWhere。 */
+export function noSandboxResults(results: readonly CheckResult[], name: string, where: string = LOCAL_NO_SANDBOX_WHERE): CheckResult[] {
   const base: readonly CheckResult[] =
     results.length > 0 ? results : [{ commandConfigId: null, name, commandLine: "", status: "skipped", exitCode: null, durationMs: 0, outputTail: "", outputFile: null }];
-  return base.map((r) => ({ ...r, status: "skipped", exitCode: null, durationMs: 0, outputTail: NO_SANDBOX_TAIL }));
+  const tail = noSandboxTail(where);
+  return base.map((r) => ({ ...r, status: "skipped", exitCode: null, durationMs: 0, outputTail: tail }));
 }
 
 /** 这次检查（或初始化）是不是因为没有沙箱没跑：记为取消，每条结果都是 noSandboxResults 写的。 */
 export function skippedNoSandbox(cr: Pick<CheckRun, "status" | "results"> | null): boolean {
-  return !!cr && cr.status === "cancelled" && cr.results.length > 0 && cr.results.every((r) => r.status === "skipped" && r.outputTail === NO_SANDBOX_TAIL);
+  return !!cr && cr.status === "cancelled" && cr.results.length > 0 && cr.results.every((r) => r.status === "skipped" && isNoSandboxTail(r.outputTail));
 }
 
 /** 工作区的初始化命令因为没有沙箱没跑（m4-spec 第 10 节）：派活结果和任务简报里要写明。 */
@@ -466,5 +498,11 @@ export function initSkippedNoSandbox(d: Draft, workspaceId: string): boolean {
   return !!ws?.initCheckRunId && skippedNoSandbox(d.get("checkRuns", ws.initCheckRunId));
 }
 
-/** 写进任务简报和派活结果的那句（m4-spec 第 10 节）。 */
+/** 写进任务简报和派活结果的那句（m4-spec 第 10 节）。本机的逐字不变。 */
 export const INIT_SKIPPED_TEXT = "本机没有沙箱，这个工作区没有跑初始化命令，需要的依赖自己装。";
+
+/** 那句话按工作区所在的机器写（m7-spec 6.6）。 */
+export function initSkippedText(d: Draft, workspaceId: string): string {
+  const where = noSandboxWhereOfWorkspace(d, workspaceId);
+  return where === LOCAL_NO_SANDBOX_WHERE ? INIT_SKIPPED_TEXT : `${where}，这个工作区没有跑初始化命令，需要的依赖自己装。`;
+}

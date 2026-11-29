@@ -19,7 +19,9 @@
     "./git/exec": "./src/git/exec.ts",
     "./git/git": "./src/git/git.ts",
     "./git/worktree-list": "./src/git/worktree-list.ts",
-    "./workspace/copy": "./src/workspace/copy.ts"
+    "./workspace/copy": "./src/workspace/copy.ts",
+    "./workspace/sandbox-args": "./src/workspace/sandbox-args.ts",
+    "./workspace/sandbox-probe-cmd": "./src/workspace/sandbox-probe-cmd.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

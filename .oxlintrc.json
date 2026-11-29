@@ -15,7 +15,9 @@
         "packages/server/src/remote/host.ts",
         "packages/server/src/remote/exec.ts",
         "packages/server/src/remote/backend.ts",
-        "packages/server/src/remote/registry.ts"
+        "packages/server/src/remote/registry.ts",
+        "packages/server/src/remote/deny-read.ts",
+        "packages/server/src/remote/sandbox.ts"
       ],
       "rules": {
         "no-restricted-imports": [

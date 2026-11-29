@@ -74,7 +74,7 @@ describe("助手的运行框架", () => {
     const rpc = new RpcClient(t.local.mux);
     await expect(rpc.request("proc.list", {})).resolves.toEqual({ processes: [] });
     expect((await evt)[0]).toEqual({ event: "proc.exited", processId: "prc_3" });
-    await expect(rpc.request("sandbox.probe", {})).rejects.toMatchObject({ code: "unsupported_op" });
+    await expect(rpc.request("ws.read", {})).rejects.toMatchObject({ code: "unsupported_op" });
   });
 
   it("HELLO 里的实例编号和启动参数不一样：断开，调 shutdown", async () => {

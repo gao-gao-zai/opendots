@@ -7,12 +7,26 @@
 import { createWriteStream, mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ManagedChild, ProcessManager, ProcessOwnerKind, SpawnSpec, TerminateReason } from "@opendots/contracts";
+import type { ManagedChild, ProcessManager, ProcessOwnerKind, SpawnMachine, TerminateReason } from "@opendots/contracts";
+import type { Host } from "../host/api.ts";
 import { pickEnv } from "../git/git.ts";
 import { throwIfLost } from "../remote/errors.ts";
 import { ensureDir, removeDir } from "../runtime/tmp.ts";
+import { sandboxArgs, type SandboxPreset } from "./sandbox-args.ts";
 
-export type SandboxPreset = "read_only" | "workspace_write";
+export {
+  SANDBOX_ENV_EXCLUDE,
+  SANDBOX_PROFILE,
+  WINDOWS_PS_UTF8_PREFIX,
+  permissionProfileToml,
+  sandboxArgs,
+  shellFor,
+  tomlInlineTable,
+  tomlString,
+  type SandboxArgsInput,
+  type SandboxPreset,
+} from "./sandbox-args.ts";
+
 export type SandboxStatus = "passed" | "failed" | "timed_out" | "cancelled";
 
 /** 定时器（测试里注入，不用真实时间）。返回取消函数。 */
@@ -21,93 +35,6 @@ export const realSchedule: Schedule = (ms, fn) => {
   const t = setTimeout(fn, ms);
   return () => clearTimeout(t);
 };
-
-export const SANDBOX_PROFILE = "opendots_check";
-
-/** TOML 基本字符串（JSON 的转义规则是它的子集）。 */
-export function tomlString(s: string): string {
-  return JSON.stringify(s);
-}
-
-export function tomlInlineTable(obj: Record<string, string>): string {
-  return `{${Object.entries(obj)
-    .map(([k, v]) => `${tomlString(k)}=${tomlString(v)}`)
-    .join(", ")}}`;
-}
-
-/**
- * 权限配置：只读继承 :read-only，工作区可写继承 :workspace，加上拒绝读取和联网开关（4.6）。
- * restrictSlashTmp：/tmp 改为只读（D-170），临时文件写进私有的 TMPDIR（`:tmpdir` 仍可写）。
- */
-export function permissionProfileToml(preset: SandboxPreset, network: boolean, denyRead: readonly string[], restrictSlashTmp = false): string {
-  const parts = [`extends=${tomlString(preset === "read_only" ? ":read-only" : ":workspace")}`];
-  const fs = denyRead.map((p) => `${tomlString(p)}="deny"`);
-  if (restrictSlashTmp && preset === "workspace_write") fs.push(`":slash_tmp"="read"`);
-  if (fs.length > 0) parts.push(`filesystem={${fs.join(", ")}}`);
-  parts.push(`network={enabled=${network ? "true" : "false"}}`);
-  return `{${parts.join(", ")}}`;
-}
-
-/** D-167：沙箱里不留代理、Codex 和 OpenDots 自己的变量（联网时代理用 set 显式补上）。 */
-export const SANDBOX_ENV_EXCLUDE = ["*_PROXY", "CODEX_*", "OPENDOTS_*"];
-
-export interface SandboxArgsInput {
-  cwd: string;
-  commandLine: string;
-  preset: SandboxPreset;
-  network: boolean;
-  denyRead: readonly string[];
-  /** 沙箱里的命令能看到的额外变量。 */
-  env?: Record<string, string>;
-  /** 额外的 -c 配置，比如 Windows 上的 `windows.sandbox="mxc"`（D-164）。 */
-  extraConfig?: readonly string[];
-  platform?: NodeJS.Platform;
-  /** /tmp 改为只读（D-170）。 */
-  restrictSlashTmp?: boolean;
-}
-
-/**
- * Windows 上命令前面加的一段（WIN-09）：Windows PowerShell 5.1 被重定向时按 OEM 代码页输出（简体中文系统是 936），
- * 服务按 UTF-8 解码，中文的报错就成了乱码；这里改成不带 BOM 的 UTF-8。没有控制台时设它会抛错（.NET Framework 要调
- * SetConsoleOutputCP），所以包 try。副作用：PowerShell 解码它截获的原生程序输出时也按 UTF-8，node、git 这样的正好；
- * 少数按 OEM 代码页输出的老程序（cmd 的内置命令之类）反而成了乱码。
- */
-export const WINDOWS_PS_UTF8_PREFIX = "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; ";
-
-/**
- * 跑命令用的 shell。Windows 上是 Windows PowerShell 5.1：
- * - `-ExecutionPolicy Bypass`（WIN-01）：Windows 客户端默认的执行策略是 Restricted，npm、npx 和 npm 全局装的 pnpm、tsc 之类
- *   先解析到同目录的 .ps1 shim，会被拦下（"running scripts is disabled on this system"）。elevated 下命令以沙箱账户跑，
- *   你给自己账户设的 CurrentUser 策略也不管用。执行策略不是安全边界（Microsoft 文档 about_Execution_Policies），
- *   这里跑的本来就是沙箱里的不可信命令，设成 Bypass 不降低安全性。组策略设的 MachinePolicy、UserPolicy 仍然盖过它，
- *   那样的机器上 .ps1 照样被拦，就绪检查会报出来（sandbox-probe.ts）。命令里再起的 powershell 靠环境变量
- *   PSExecutionPolicyPreference 继承（windowsCoreExtras）。
- * - 命令前面加 WINDOWS_PS_UTF8_PREFIX（WIN-09）。
- */
-export function shellFor(platform: NodeJS.Platform, commandLine: string): string[] {
-  return platform === "win32"
-    ? ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${WINDOWS_PS_UTF8_PREFIX}${commandLine}`]
-    : ["sh", "-c", commandLine];
-}
-
-export function sandboxArgs(input: SandboxArgsInput): string[] {
-  const c = (kv: string) => ["-c", kv];
-  return [
-    "sandbox",
-    "-C",
-    input.cwd,
-    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead, input.restrictSlashTmp ?? false)}`),
-    ...c(`shell_environment_policy.inherit="core"`),
-    ...c(`shell_environment_policy.ignore_default_excludes=false`),
-    ...c(`shell_environment_policy.exclude=[${SANDBOX_ENV_EXCLUDE.map(tomlString).join(", ")}]`),
-    ...(input.env && Object.keys(input.env).length > 0 ? c(`shell_environment_policy.set=${tomlInlineTable(input.env)}`) : []),
-    ...(input.extraConfig ?? []).flatMap(c),
-    "-P",
-    SANDBOX_PROFILE,
-    "--",
-    ...shellFor(input.platform ?? process.platform, input.commandLine),
-  ];
-}
 
 export const CODEX_HOST_ENV_POSIX = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"];
 export const CODEX_HOST_ENV_WIN = [
@@ -139,8 +66,13 @@ export const CODEX_HOST_ENV_WIN = [
 ];
 
 /** 启动 codex 自己用的干净环境（D-167 第 3 点）：不继承平台的环境，只挑最少的变量。 */
-export function codexHostEnv(hostEnv: Readonly<Record<string, string | undefined>>, codexHome: string | null): Record<string, string> {
-  const env = pickEnv(hostEnv, process.platform === "win32" ? CODEX_HOST_ENV_WIN : CODEX_HOST_ENV_POSIX);
+export function codexHostEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  codexHome: string | null,
+  /** codex 跑在哪个平台上（服务器上是 linux，不看本机，m7-spec 8.4）。 */
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const env = pickEnv(hostEnv, platform === "win32" ? CODEX_HOST_ENV_WIN : CODEX_HOST_ENV_POSIX);
   if (codexHome) env.CODEX_HOME = codexHome;
   return env;
 }
@@ -192,8 +124,15 @@ export interface SandboxRunInput {
   /** 平台自己的环境，只用来挑 codex 进程需要的最少变量。默认 process.env。 */
   hostEnv?: Readonly<Record<string, string | undefined>>;
   extraConfig?: readonly string[];
-  /** 决定用 sh 还是 PowerShell 跑命令，默认 process.platform。 */
+  /** 决定用 sh 还是 PowerShell 跑命令，默认 process.platform。服务器上是 linux。 */
   platform?: NodeJS.Platform;
+  /**
+   * 在哪台机器上跑（m7-spec 6.6）：默认本机。服务器上的 codex 经助手起（`SpawnSpec.machine`），时限另带给助手兜底，
+   * 私有临时目录走 host.fs（这时必须给 host）。
+   */
+  machine?: SpawnMachine;
+  /** 服务器的 Host（machine 是 remote 时必须给）：私有临时目录的建、删。 */
+  host?: Host;
   /** 完整输出写到这里。 */
   outputFile: string;
   /**
@@ -221,6 +160,8 @@ export interface SandboxRunResult {
 }
 
 const TAIL_BYTES = 64 * 1024;
+/** 服务器上的时限比本机的晚这么多（本机的计时器在时先由本机结束、记超时）。 */
+export const REMOTE_DEADLINE_GRACE_MS = 5_000;
 const TAIL_MAX_CHARS = 8000;
 
 /** 输出的最后若干行（6.4：约 50 行）。 */
@@ -275,16 +216,28 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
     ...(input.platform ? { platform: input.platform } : {}),
     restrictSlashTmp: !!input.tmpDir,
   });
-  const hostEnv = codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null);
+  const machine: SpawnMachine = input.machine ?? { kind: "local" };
+  const remoteHost = machine.kind === "remote" ? input.host : null;
+  if (machine.kind === "remote" && (remoteHost === null || remoteHost === undefined || remoteHost.machineId !== machine.machineId)) {
+    throw new Error("服务器上的沙箱命令要给那台机器的 Host（私有临时目录在服务器上）");
+  }
+  const hostEnv = codexHostEnv(input.hostEnv ?? process.env, input.codexHome ?? null, input.platform ?? process.platform);
   if (input.tmpDir) hostEnv.TMPDIR = input.tmpDir;
+  // 私有临时目录（D-170）：本机照旧；服务器上走 host.fs（只许在 clients/<实例编号>/ 下面），先清掉上一次没跑完留下的
   const dropTmp = async () => {
-    if (input.tmpDir) await removeDir(input.tmpDir).catch(() => {});
+    if (!input.tmpDir) return;
+    if (remoteHost) await remoteHost.fs.removeManaged(input.tmpDir).catch(() => {});
+    else await removeDir(input.tmpDir).catch(() => {});
   };
-  // 远端的检查、初始化归 W1（6.6）：接进来时这里换成 Agent 所在的机器
-  const machine: SpawnSpec["machine"] = { kind: "local" };
+  const makeTmp = async (dir: string) => {
+    if (remoteHost) {
+      await remoteHost.fs.removeManaged(dir);
+      await remoteHost.fs.mkdirp(dir);
+    } else await ensureDir(dir);
+  };
   let child: ManagedChild;
   try {
-    if (input.tmpDir) await ensureDir(input.tmpDir);
+    if (input.tmpDir) await makeTmp(input.tmpDir);
     child = await input.processes.spawn({
       machine,
       owner: input.owner,
@@ -294,6 +247,8 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
       args,
       cwd: input.cwd,
       env: hostEnv,
+      // 6.6：助手到点自己杀，本机的计时器丢了也不会跑过头。比本机的时限晚一点，平常照旧由本机记"超时"
+      ...(machine.kind === "remote" ? { deadlineMs: input.timeoutMs + REMOTE_DEADLINE_GRACE_MS } : {}),
     });
   } catch (e) {
     await finishOutput();

@@ -19,10 +19,13 @@ export function agentTmpDir(tmpRoot: string, platform: NodeJS.Platform, agentId:
   return join(tmpRoot, "agents", tmpName(agentId));
 }
 
-/** 一条检查或初始化命令的私有临时目录。Windows 上不用（返回 null）。 */
-export function runTmpDir(tmpRoot: string, platform: NodeJS.Platform, runId: string, index: number): string | null {
+/**
+ * 一条检查或初始化命令的私有临时目录。Windows 上不用（返回 null）。
+ * 服务器上（m7-spec 6.6）看服务器的平台、用服务器的路径规则（pathApi 传 path.posix），不看本机。
+ */
+export function runTmpDir(tmpRoot: string, platform: NodeJS.Platform, runId: string, index: number, pathApi: { join: (...p: string[]) => string } = { join }): string | null {
   if (platform === "win32") return null;
-  return join(tmpRoot, "runs", tmpName(`${runId}#${index}`));
+  return pathApi.join(tmpRoot, "runs", tmpName(`${runId}#${index}`));
 }
 
 export async function ensureDir(dir: string): Promise<void> {

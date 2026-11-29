@@ -172,7 +172,7 @@ afterEach(async () => {
   for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true });
 });
 
-async function effects(rows: Rows, o: { settled?: boolean; gitStub?: boolean } = {}) {
+async function effects(rows: Rows, o: { settled?: boolean; gitStub?: boolean; sandbox?: (m: string | null) => unknown } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "od-g2-fx-"));
   roots.push(root);
   const store = fakeStore(rows);
@@ -202,7 +202,7 @@ async function effects(rows: Rows, o: { settled?: boolean; gitStub?: boolean } =
       if (m === null) throw new Error("测试：远端的动作不该取本机的 Host");
       return host;
     },
-    sandbox: () => ({}),
+    sandbox: o.sandbox ?? (() => ({})),
     probe: async () => {},
     machineSettled: () => o.settled ?? true,
   } as unknown as EffectRegistryDeps);
@@ -281,5 +281,49 @@ describe("动作按机器接线（3.2、4.6 第 5 条、6.5）", () => {
     const t = await effects(remoteRows());
     await t.run("process.terminate", { ownerKind: "agent", ownerId: "ag_r", processId: null, reason: "archive" });
     expect(t.removeManaged).toHaveBeenCalledWith(`/home/alice/.opendots-remote/clients/abc/tmp/agents/${tmpName("ag_r")}`);
+  });
+});
+
+describe("服务器上的检查、初始化、合并检查（W1，m7-spec 6.6）", () => {
+  const checkRun = { checkRunId: "chk_1", workspaceId: "ws_r", agentId: null, generation: 0, preset: "workspace_write", network: false };
+  it("工作区里还有确认不了的进程、这次连上后的清理没做完：推迟，不取沙箱参数、不跑", async () => {
+    const rows = remoteRows();
+    rows.processes!.push(fx.process({ id: "prc_old", ownerKind: "check_run", ownerId: "chk_0", machineId: "mch_1", workspaceId: "ws_r", updatedAt: BEFORE } as never));
+    rows.processes!.push(fx.process({ id: "prc_old2", ownerKind: "agent", ownerId: "ag_r", machineId: "mch_1", updatedAt: BEFORE }));
+    const asked: (string | null)[] = [];
+    const t = await effects(rows, { sandbox: (m) => (asked.push(m), {}) });
+    for (const [type, payload] of [
+      ["check_run.execute", checkRun],
+      ["workspace.init", { workspaceId: "ws_r", checkRunId: "chk_2" }],
+    ] as const) {
+      const e = (await mu(t.run(type, payload))) as Error;
+      expect(isMachineUnavailableError(e), type).toBe(true);
+      expect(e.message).toMatch(/没确认结束的进程/);
+    }
+    const u = await effects(remoteRows(), { settled: false, sandbox: (m) => (asked.push(m), {}) });
+    for (const [type, payload] of [
+      ["check_run.execute", checkRun],
+      ["workspace.init", { workspaceId: "ws_r", checkRunId: "chk_2" }],
+      ["merge.check", { mergeId: "mrg_1", checkRunId: "chk_3" }],
+    ] as const) {
+      const e = (await mu(u.run(type, payload))) as Error;
+      expect(isMachineUnavailableError(e), type).toBe(true);
+      expect(e.message).toMatch(/还没清完/);
+    }
+    expect(asked).toEqual([]);
+    expect([...t.gitCalls, ...u.gitCalls]).toEqual([]);
+  });
+
+  it("清完了：沙箱参数按这台机器取（deps.sandbox 收到机器编号），取不到（还没探测完）时推迟", async () => {
+    const asked: (string | null)[] = [];
+    const t = await effects(remoteRows(), {
+      sandbox: (m) => {
+        asked.push(m);
+        throw new MachineUnavailableError(m ?? "local", "沙箱还没探测完");
+      },
+    });
+    const e = (await mu(t.run("check_run.execute", checkRun))) as Error;
+    expect(isMachineUnavailableError(e)).toBe(true);
+    expect(asked).toEqual(["mch_1"]);
   });
 });

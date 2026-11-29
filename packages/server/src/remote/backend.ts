@@ -262,6 +262,8 @@ export class RemoteProcessManager {
       env: { ...spec.env },
       stdio: { stdin: cin.id, stdout: cout.id, stderr: cerr.id },
       scratch: null,
+      // 6.6：助手到点自己杀（兜底；本机照旧计时）
+      ...(spec.deadlineMs !== undefined ? { deadlineMs: Math.max(1, Math.ceil(spec.deadlineMs)) } : {}),
     };
     let r: ProcSpawnResult;
     try {

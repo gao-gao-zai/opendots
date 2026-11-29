@@ -37,6 +37,9 @@ export const REUSED_SERVER_FILES: readonly string[] = [
   "git/status.ts",
   "workspace/copy.ts",
   "workspace/glob.ts",
+  // W1：sandbox.probe 和项目检查用同一份 codex sandbox 命令行、同一份探测命令和判定（8.3）
+  "workspace/sandbox-args.ts",
+  "workspace/sandbox-probe-cmd.ts",
 ].map((n) => `${REPO_SLASH}/packages/server/src/${n}`);
 
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [

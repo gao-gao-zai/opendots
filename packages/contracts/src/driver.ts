@@ -256,6 +256,11 @@ export interface SpawnSpec {
   cwd: string;
   /** 完整的环境变量（不继承平台的环境，4.4）。 */
   env: Record<string, string>;
+  /**
+   * 时限（毫秒，从起进程算）：服务器上的进程由助手到点自己杀整棵树，本机的计时器丢了也不会跑过头（m7-spec 6.6）。
+   * 只是兜底：调用方照旧自己计时、记"超时"。本机进程不看它。不给就不限。
+   */
+  deadlineMs?: number;
 }
 
 export interface ManagedChild {

@@ -125,19 +125,32 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   /** 服务器上写索引的动作：这次连上以后的清理和陈旧锁处理（4.4、6.4）还没做完时推迟。 */
   const awaitSettled = (m: string | null): void => {
     if (m === null || !deps.machineSettled || deps.machineSettled(m)) return;
-    throw new MachineUnavailableError(m, `服务器 ${machineName(m)} 刚连上，上一次留下的进程和锁还没清完，清完再做`);
+    throw new MachineUnavailableError(m, `服务器 ${machineName(m)} 刚连上（或者现在连不上），上一次留下的进程和锁还没清完，清完再做`);
   };
   const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
   const memory = deps.memory ?? new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
-  // 私有临时目录（D-170）：本机照旧；服务器上的由 W1 接（6.6：`clients/<实例编号>/tmp/runs/`、走 host.fs），这之前不给。
+  // 私有临时目录（D-170）：本机是数据目录的 tmp/；服务器上的（6.6：`clients/<实例编号>/tmp/runs/`、走 host.fs）由 deps.sandbox(m) 给。
+  // 输出照旧写本机的 outputs/checks/<runId>/（D-145），经通道流回来。
   const sandbox = async (m: string | null, signal: AbortSignal): Promise<SandboxContext> => ({
+    ...(m === null ? { tmpRoot: paths.tmpDir } : {}),
     ...(await deps.sandbox(m)),
     processes: deps.processes,
     outputsDir: paths.outputsDir,
-    ...(m === null ? { tmpRoot: paths.tmpDir } : {}),
     signal,
   });
+  /**
+   * 服务器上的检查、初始化（6.6）：这次连上以后的清理还没做完、或者工作区里还有没确认结束的进程（断线时在跑的检查、Agent）时推迟，
+   * 不算尝试次数；连上、确认清掉后执行器被叫醒，重新跑一次（检查随连接断了的也这样：记"连接断了，没跑完"，不算失败）。
+   */
+  const awaitRemoteRun = (m: string | null, workspaceId: string | null, what: string): void => {
+    if (m === null) return;
+    if (workspaceId !== null) {
+      const left = workspaceUnconfirmedProcesses(store, m, workspaceId);
+      if (left.length > 0) throw new MachineUnavailableError(m, `工作区在服务器 ${machineName(m)} 上还有 ${left.length} 个没确认结束的进程，等确认清掉后再${what}`);
+    }
+    awaitSettled(m);
+  };
   const environmentAgent = (agentId: string, environmentGeneration: number, states: readonly string[]) => {
     const a = need(store.get("agents", agentId), "Agent ");
     if (a.executionKind !== "host" || a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.generation !== environmentGeneration || !states.includes(a.hostEnvironment.state)) throw new EffectFatalError("config_mismatch", "电脑任务工作环境代数或状态已变化，未执行旧效果");
@@ -235,6 +248,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const w = ws(e.body.payload.workspaceId);
       const prj = project(w.projectId);
       const m = machineOf(w);
+      awaitRemoteRun(m, w.id, "跑初始化");
       const r = await runInit({
         ...(await sandbox(m, ctx.signal)),
         git: gitOn(m),
@@ -297,6 +311,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
       const m = machineOf(w);
+      awaitRemoteRun(m, w.id, "跑项目检查");
       const agent = p.agentId ? store.get("agents", p.agentId) : null;
       return runChecks({
         ...(await sandbox(m, ctx.signal)),
@@ -352,6 +367,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
       const prj = project(m.projectId);
       const machine = machineOfProject(prj);
+      awaitRemoteRun(machine, null, "跑合并检查");
       const host = hostOn(machine);
       return runMergeCheck({
         ...(await sandbox(machine, ctx.signal)),

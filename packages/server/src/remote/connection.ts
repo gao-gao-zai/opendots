@@ -556,7 +556,10 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
       return;
     }
 
-    if (t.probe !== null) await this.ctx.submitFacts(m.id, toMachineFacts(t.probe, { isolation: isolationOf(hello.isolation), probedAt: this.ctx.nowIso() }));
+    // 沙箱的结果先沿用上次的（连上、清理完以后马上重新探测，8.3）：不然探测完之前 core 会把没沙箱的机器当成有沙箱派活
+    if (t.probe !== null) {
+      await this.ctx.submitFacts(m.id, { ...toMachineFacts(t.probe, { isolation: isolationOf(hello.isolation), probedAt: this.ctx.nowIso() }), sandbox: now.facts?.sandbox ?? null });
+    }
     if (this.stale(gen)) return;
     if (this.ctx.beforeReady && !s.isClosed) {
       await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));

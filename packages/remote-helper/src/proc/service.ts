@@ -180,6 +180,15 @@ export class ProcessService {
     return this.killerInst;
   }
 
+  /**
+   * 平台自己起、不登记运行记录的进程树（W1 的沙箱探测，在平台容器里跑）：按容器、根进程、环境变量标记找全、杀掉。
+   * `bwrap --new-session` 会逃出进程组（X5、X6），进程组方式下靠标记兜住。确认一个不剩返回 true。
+   */
+  async killTree(t: { container: string; pid: number; marker: string }, timeoutMs: number): Promise<boolean> {
+    const target: RunTarget = { container: t.container, pid: t.pid, startTicks: null, cmdlineHash: "", marker: t.marker, descendants: [], trustRoot: true };
+    return this.killer.kill(target, Date.now() + timeoutMs).catch(() => false);
+  }
+
   /** 当前的隔离方式（prepare 之后才有）。 */
   get isolationMode(): IsolationMode | null {
     return this.isolation;
@@ -530,6 +539,16 @@ export class ProcessService {
       return fail(RPC_ERROR.failed, `写运行记录失败：${errText(e)}`);
     }
     run.settled = this.watchExit(run, wired);
+    if (params.deadlineMs !== undefined) {
+      // 时限（m7-spec 6.6）：本机的计时器丢了也不会跑过头。到点杀整棵树，之后照常由 watchExit 确认、发 proc.exited
+      const t = setTimeout(() => {
+        if (run.state === "exited") return;
+        this.o.log(`进程 ${processId} 到了时限，杀整棵树`);
+        void this.killer.kill(this.targetOf(run.rec, true), Date.now() + this.killWaitMs).catch(() => false);
+      }, params.deadlineMs);
+      t.unref?.();
+      void run.settled.finally(() => clearTimeout(t));
+    }
     if (signal.aborted && !this.closing) {
       // 本机取消了：本机会当成没起来，进程不能留着
       const gone = await this.terminate(processId, this.killWaitMs);

@@ -27,6 +27,7 @@ import {
   type SystemInfo,
   type Gate,
   type VaultState,
+  remoteRuntimeId,
 } from "@opendots/contracts";
 import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
@@ -47,6 +48,8 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { effectMachineId } from "./remote/effect-machine.ts";
+import { MachineUnavailableError } from "./remote/errors.ts";
+import { remoteSandboxOptions } from "./remote/sandbox.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
@@ -82,7 +85,7 @@ import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { DotOutputFeed } from "./dot/output.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
-import type { Clock, IdGen, Paths, WebSessionStore } from "./types.ts";
+import { EffectFatalError, type Clock, type IdGen, type Paths, type WebSessionStore } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
@@ -1089,16 +1092,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     processes,
     supervisor,
     dots,
-    sandbox: (machineId) =>
-      machineId === null
-        ? sandboxOptions()
-        : // 服务器上的检查、初始化命令归 W1（6.6）：接上之前每条命令直接算失败、写明原因，绝不在本机的沙箱里跑
-          {
-            denyRead: [],
-            hostEnv: hostFor(machineId).env,
-            unavailable: `还不能在服务器 ${store.get("machines", machineId)?.name ?? machineId} 上跑项目检查和初始化命令（这一版还没接上），没有在本机跑`,
-            redactText,
-          },
+    sandbox: (machineId) => {
+      if (machineId === null) return sandboxOptions();
+      // 服务器上的检查、初始化（6.6、8.3）：codex、CODEX_HOME、环境、拒绝读取、临时目录都按这台机器算，绝不在本机的沙箱里跑
+      const machine = store.get("machines", machineId);
+      if (!machine) throw new EffectFatalError("other", `服务器 ${machineId} 已经删了，这个动作没做`);
+      const instanceId = machines.instanceId();
+      if (instanceId === null) throw new MachineUnavailableError(machineId, `服务器 ${machine.name} 还没连上过`);
+      return remoteSandboxOptions({
+        machine,
+        host: hostFor(machineId),
+        instanceId,
+        claudeConfigDir: store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+        redactText,
+      });
+    },
     probe,
     runtimes: runtimeHandlers,
     info: infoDeps,

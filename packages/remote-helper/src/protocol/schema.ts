@@ -286,6 +286,11 @@ export const procSpawnParamsSchema = z
       .refine((s) => new Set([s.stdin, s.stdout, s.stderr]).size === 3, "三个通道编号不能重复"),
     /** clone 的临时目录（10.3）等：确认进程没了以后一起删。只许在 `clients/<实例编号>/` 下面。 */
     scratch: posixPathSchema.nullable(),
+    /**
+     * 时限（m7-spec 6.6，W1）：从起进程开始算，到点助手自己杀整棵树，本机的计时器丢了也不会跑过头。
+     * 本机照旧自己计时（记"超时"靠本机），这里只是兜底。不给就不限。
+     */
+    deadlineMs: z.number().int().min(1).max(7 * 24 * 3600_000).optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -524,6 +529,44 @@ export const wsUnlockIndexResultSchema = z
   .strict();
 export type WsUnlockIndexResult = z.infer<typeof wsUnlockIndexResultSchema>;
 
+// ---- 沙箱探测（W1：8.3） ----
+
+/** sandbox.probe 的错误码。 */
+export const SANDBOX_ERROR = {
+  /** 探测要用的程序不是可执行的普通文件。 */
+  badProgram: "bad_program",
+} as const;
+
+/**
+ * `sandbox.probe`（m7-spec 8.3，照 D-165）：在 `clients/<实例编号>/tmp/` 下建一个临时 git 仓库，用服务器上的 codex 跑
+ * `codex sandbox -P opendots_check`（和项目检查同一份权限配置），确认能写工作区、写不了 `.git`、读不到拒绝读取清单里的诱饵文件、
+ * 断网时连不上助手自己开的本机端口；跑完在磁盘、端口上再核对一遍。诱饵文件由助手自己建、自己加进清单。
+ * 命令在平台容器里跑（命令是平台写的，不是不可信的），到 timeoutMs 杀整棵树。
+ */
+export const sandboxProbeParamsSchema = z
+  .object({
+    /** 服务器上的 codex、node、git（探测到的或者机器设置里填的，绝对路径）。 */
+    codex: posixPathSchema,
+    node: posixPathSchema,
+    git: posixPathSchema,
+    /** 起 codex 的环境（服务器的事实里挑的那几个，加 CODEX_HOME）。 */
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+    /** 和项目检查、Agent 用的同一份拒绝读取清单（8.4）。 */
+    denyRead: z.array(posixPathSchema).max(1000),
+    timeoutMs: z.number().int().min(1000).max(300_000),
+  })
+  .strict();
+export type SandboxProbeParams = z.infer<typeof sandboxProbeParamsSchema>;
+export const sandboxProbeResultSchema = z
+  .object({
+    ok: z.boolean(),
+    /** 没通过的原因；通过时为 null。 */
+    message: z.string().max(2000).nullable(),
+  })
+  .strict()
+  .refine((r) => r.ok === (r.message === null), "通过时 message 为 null，没通过时要有原因");
+export type SandboxProbeResult = z.infer<typeof sandboxProbeResultSchema>;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -553,6 +596,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "ws.copyIgnored": { params: wsCopyIgnoredParamsSchema, result: wsCopyIgnoredResultSchema },
   "ws.removeWorktreeDir": { params: wsRemoveWorktreeDirParamsSchema, result: wsRemoveWorktreeDirResultSchema },
   "ws.unlockIndex": { params: wsUnlockIndexParamsSchema, result: wsUnlockIndexResultSchema },
+  "sandbox.probe": { params: sandboxProbeParamsSchema, result: sandboxProbeResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

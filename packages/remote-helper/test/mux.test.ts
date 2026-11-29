@@ -147,7 +147,7 @@ describe("请求和回复", () => {
     const rpc = new RpcClient(p.local);
     await expect(rpc.request("facts.refresh", {})).resolves.toEqual([{ processId: "prc_1" }]);
     await expect(rpc.request("ws.probeProject", { path: "/x" })).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
-    await expect(rpc.request("sandbox.probe", {})).rejects.toMatchObject({ code: "unsupported_op" });
+    await expect(rpc.request("ws.read", {})).rejects.toMatchObject({ code: "unsupported_op" });
     await expect(rpc.request("cancel", { id: "x" })).rejects.toMatchObject({ code: "bad_params" });
     expect(p.local.closed).toBe(false);
   });

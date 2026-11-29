@@ -5,7 +5,7 @@
 //
 // 本文件只处理服务器上的东西和 OpenDots 自己的 known_hosts：本机的路径（数据目录下的 known_hosts、临时目录）由调用方算好传进来，
 // 这里不 import node:fs、node:path、node:child_process（12.4 第 5 条）。
-import type { Command, CommandOutcome, EffectResultOf, Machine, MachineFacts, MachineLinkState } from "@opendots/contracts";
+import { remoteRuntimeId, type Command, type CommandOutcome, type EffectResultOf, type Machine, type MachineFacts, type MachineLinkState } from "@opendots/contracts";
 import type { HelperHello } from "@opendots/remote-helper/protocol";
 import { Git } from "../git/git.ts";
 import type { Host } from "../host/api.ts";
@@ -27,6 +27,7 @@ import { confirmHostKeys, fetchHostKeys, type HostKey, readHostKeys, removeHostK
 import { MachineUnavailableError } from "./errors.ts";
 import { createRemoteHost } from "./host.ts";
 import { isolationOf, type LocalMuxSession } from "./mux.ts";
+import { probeRemoteSandbox } from "./sandbox.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
 
 export interface MachineRegistryDeps {
@@ -67,7 +68,13 @@ export interface MachineRegistryDeps {
    * 然后调 onSettled（执行器把推迟的写索引的动作提到现在）。
    */
   afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
+  /**
+   * 这条连接清理完了（settled）；W1 起，沙箱探测（8.3）做完、结果提交了以后也调一次：推迟的检查、初始化
+   * （沙箱还没探测完时推迟的）提到现在。
+   */
   onSettled?: (machineId: string) => void;
+  /** 沙箱探测的时限（测试调小）。 */
+  sandboxProbeTimeoutMs?: number;
 }
 
 /** 连接管理要用的远端进程管理的那一半。 */
@@ -92,6 +99,8 @@ export class MachineRegistry {
   private readonly hosts = new Map<string, { key: string; host: Host; git: Git }>();
   /** 清理和陈旧锁都处理完了的连接（6.4）。 */
   private readonly settledSessions = new WeakSet<LocalMuxSession>();
+  /** 每台机器正在跑的沙箱探测（8.3）；跑着时又要探测的，跑完再来一次。 */
+  private readonly probing = new Map<string, { run: Promise<void>; again: boolean }>();
   private readonly deps: MachineRegistryDeps;
 
   constructor(deps: MachineRegistryDeps) {
@@ -374,7 +383,13 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
-    await this.submitFacts(m.id, toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }));
+    // 沙箱的结果先沿用上次的，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）
+    const latest = this.deps.store.get("machines", m.id);
+    await this.submitFacts(m.id, {
+      ...toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }),
+      sandbox: latest?.facts?.sandbox ?? null,
+    });
+    await this.probeSandbox(m.id);
   }
 
   // ---- 握手后的清理结果（4.4 第 4、5 步） ----
@@ -397,8 +412,57 @@ export class MachineRegistry {
       if (session !== null && !session.isClosed) {
         this.settledSessions.add(session);
         this.deps.onSettled?.(machineId);
+        // 8.3：每次连上跑一次沙箱探测（不挡别的动作：检查点、快进照常；检查在没探测过时推迟）
+        void this.probeSandbox(machineId);
       }
     }
+  }
+
+  // ---- 沙箱探测（8.3） ----
+
+  /**
+   * 跑一次沙箱探测，结果写进 facts.sandbox（只改这一项，别的事实照库里最新的）。连不上、连接中途断了的不提交，下次连上再探测。
+   * 同一台机器一次只跑一个；跑着时又要探测的（比如你点了"重新检测"），跑完再来一次。返回这一轮（含补的那次）跑完。
+   */
+  probeSandbox(machineId: string): Promise<void> {
+    const cur = this.probing.get(machineId);
+    if (cur !== undefined) {
+      cur.again = true;
+      return cur.run;
+    }
+    const entry = { run: Promise.resolve(), again: false };
+    entry.run = (async () => {
+      do {
+        entry.again = false;
+        await this.probeOnce(machineId).catch((e: unknown) => this.deps.logger.warn("沙箱探测没做完", { machineId, error: String(e) }));
+      } while (entry.again && !this.stopped);
+    })().finally(() => this.probing.delete(machineId));
+    this.probing.set(machineId, entry);
+    return entry.run;
+  }
+
+  private async probeOnce(machineId: string): Promise<void> {
+    if (this.stopped) return;
+    const session = this.get(machineId)?.current ?? null;
+    const m = this.deps.store.get("machines", machineId);
+    const instanceId = this.instanceId();
+    if (session === null || session.isClosed || !m || m.facts === null || instanceId === null) return;
+    const sandbox = await probeRemoteSandbox({
+      machine: m,
+      host: this.host(machineId),
+      instanceId,
+      claudeConfigDir: this.deps.store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+      request: (op, params) => session.request(op, params),
+      ...(this.deps.redact ? { redactText: this.deps.redact } : {}),
+      ...(this.deps.sandboxProbeTimeoutMs !== undefined ? { timeoutMs: this.deps.sandboxProbeTimeoutMs } : {}),
+    });
+    // 探测期间连接断了：结果不一定可信（可能是被断线打断的），不提交
+    if (session.isClosed || this.get(machineId)?.current !== session) return;
+    const latest = this.deps.store.get("machines", machineId);
+    if (!latest || latest.facts === null) return;
+    if (sandbox.state === "unavailable") this.deps.logger.warn("服务器上 Codex 的沙箱用不了", { machineId, reason: sandbox.reason });
+    await this.submitFacts(machineId, { ...latest.facts, sandbox });
+    this.deps.onSettled?.(machineId);
   }
 
   /** 报清理结果；返回确认没了、提交了 process.exited 的进程记录编号。 */
