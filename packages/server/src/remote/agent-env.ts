@@ -88,6 +88,22 @@ export function remoteCodexAppServerEnv(m: Pick<Machine, "settings">, facts: Mac
   return { ...remoteBaseEnv(facts), ...(hasMachineProxy(m) ? machineProxyEnv(m) : noProxyEnv(m)) };
 }
 
+/** 服务器上的 Claude 要从登录环境继承的前缀（8.2）。 */
+export const CLAUDE_INHERIT_PREFIXES: readonly string[] = ["ANTHROPIC_", "CLAUDE_CODE_"];
+
+/**
+ * 服务器上的 Claude 进程（runner 和它起的 claude）的环境里本机拼的那部分（8.2、8.4、9.1）：服务器的基本变量，加机器设置里的代理
+ * （没填只放带回环地址的 NO_PROXY，代理由助手从登录环境填）。claude 自己要连模型服务，和 Codex 的 app-server 一样总按联网算。
+ */
+export function remoteClaudeEnv(m: Pick<Machine, "settings">, facts: MachineFacts): Record<string, string> {
+  return remoteCodexAppServerEnv(m, facts);
+}
+
+/** 服务器上的 Claude 要继承的变量（8.2）：ANTHROPIC_*、CLAUDE_CODE_*、机器设置里的名字；联网的（会话总是）再加代理变量。 */
+export function remoteClaudeInheritEnv(m: Pick<Machine, "settings">, o: { network: boolean }): RemoteInheritEnv {
+  return remoteInheritEnv(m, { network: o.network, prefixes: CLAUDE_INHERIT_PREFIXES });
+}
+
 /**
  * Codex Agent 执行命令时补的变量（shell_environment_policy.set，D-162 第 4 点）：联网的给机器设置里的代理。
  * 没填代理（用服务器登录环境里的）时本机不知道值，命令里没有代理变量；app-server 自己照样有（助手填）。

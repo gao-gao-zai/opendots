@@ -8,6 +8,8 @@ import { RUNNER_ERRORS, type InitializeResult } from "@opendots/claude-runner/pr
 import { claudeAuth, defaultProbeEnv, runnerArgs, runnerProcessEnv, type ClaudeDriverDeps, type ProbeChild, type ProbeSpawn, type Timers } from "./launch.ts";
 import { RunnerClosedError, RunnerRpc, RunnerRpcError, type RunnerTransport } from "./rpc.ts";
 import {
+  claudeRemoteSdkMissing,
+  claudeRemoteVersionProblem,
   CLAUDE_RUNNER_PROTOCOL_VERSION,
   CLAUDE_SUPPORTED_LEVELS,
   claudeCapabilities,
@@ -108,21 +110,27 @@ const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
  * 中止时抛 ClaudeProbeAbortedError。
  */
 export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<RuntimeProbeOutcome> {
-  if (!deps.sdkEntry) return outcome("not_installed", "还没有安装 Claude Agent SDK");
+  // 服务器上的（m7-spec 8.2）：每次现算；连不上时 remote() 抛 MachineUnavailableError，原样往外抛（不算检测结果）
+  const remote = deps.remote?.() ?? null;
+  const sdkEntry = remote ? remote.sdkEntry : deps.sdkEntry;
+  if (!sdkEntry) return outcome("not_installed", remote ? claudeRemoteSdkMissing(remote.machineName) : "还没有安装 Claude Agent SDK");
   const signal = deps.signal;
   if (signal?.aborted) throw new ClaudeProbeAbortedError();
   const logger = deps.logger ?? silentAdapterLogger;
   const timers: Timers = deps.timers ?? { setTimeout, clearTimeout };
   const timeoutMs = deps.probeTimeoutMs ?? 90_000;
-  const auth = claudeAuth(deps.runtime);
-  const executable = deps.runtime.claude?.executable ?? null;
-  const configDir = auth === "subscription" ? (deps.runtime.claude?.configDir ?? null) : null;
-  if (auth === "subscription" && !configDir) return outcome("needs_auth", "订阅登录的条目还没有配置目录");
+  const auth = remote ? "subscription" : claudeAuth(deps.runtime);
+  const executable = remote ? remote.executable : (deps.runtime.claude?.executable ?? null);
+  const configDir = remote ? remote.configDir : auth === "subscription" ? (deps.runtime.claude?.configDir ?? null) : null;
+  if (!remote && auth === "subscription" && !configDir) return outcome("needs_auth", "订阅登录的条目还没有配置目录");
   const env = deps.probeEnv ?? defaultProbeEnv();
+  const remoteParams = remote ? { inheritEnv: { names: [...remote.inheritEnv.names], prefixes: [...remote.inheritEnv.prefixes] }, readUserSettings: remote.readUserSettings } : null;
 
   let child: ProbeChild;
   try {
-    child = (deps.probeSpawn ?? defaultProbeSpawn)(deps.nodePath, runnerArgs(deps.runnerEntry, deps.sdkEntry), { env: runnerProcessEnv(env) });
+    child = (deps.probeSpawn ?? defaultProbeSpawn)(remote ? remote.nodePath : deps.nodePath, runnerArgs(remote ? remote.runnerEntry : deps.runnerEntry, sdkEntry), {
+      env: runnerProcessEnv(env),
+    });
   } catch (e) {
     return outcome("error", `起不来 claude-runner：${errorMessage(e)}`);
   }
@@ -136,12 +144,12 @@ export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<Runtime
 
   let init: InitializeResult | null = null;
   const run = async (): Promise<RuntimeProbeOutcome> => {
-    init = await rpc.request("initialize", { protocolVersion: CLAUDE_RUNNER_PROTOCOL_VERSION, sdkPath: deps.sdkEntry!, executable });
+    init = await rpc.request("initialize", { protocolVersion: CLAUDE_RUNNER_PROTOCOL_VERSION, sdkPath: sdkEntry, executable });
     const version = claudeVersionLabel(init);
     const versionMessage = claudeVersionMessage(init);
-    const problem = claudeVersionProblem(init, executable);
+    const problem = remote ? claudeRemoteVersionProblem(init, executable, remote.machineName) : claudeVersionProblem(init, executable);
     if (problem) return outcome(problem.state, problem.message, { version, versionMessage });
-    const r = await rpc.request("probe", { configDir, auth, env });
+    const r = await rpc.request("probe", { configDir, auth, env, ...(remoteParams ? { remote: remoteParams } : {}) });
     const efforts = EFFORT_ORDER.filter((e) => r.models.some((m) => m.efforts.includes(e)));
     const models = [...new Set(r.models.map((m) => m.id))];
     if (!r.authenticated) {
@@ -173,7 +181,7 @@ export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<Runtime
     const stderr = t.stderrText();
     const withStderr = (m: string) => (stderr ? `${m}\n${stderr.slice(-1500)}` : m);
     if (e instanceof RunnerRpcError) {
-      if (e.code === RUNNER_ERRORS.sdkNotFound) return outcome("not_installed", `${e.message}。请重新安装 Claude Agent SDK`);
+      if (e.code === RUNNER_ERRORS.sdkNotFound) return outcome("not_installed", remote ? `${e.message}。${claudeRemoteSdkMissing(remote.machineName)}` : `${e.message}。请重新安装 Claude Agent SDK`);
       if (e.code === RUNNER_ERRORS.sdkLoadFailed) return outcome("error", `${e.message}。请重新安装 Claude Agent SDK`);
       const i = init as InitializeResult | null;
       return outcome("error", withStderr(e.message), i ? { version: claudeVersionLabel(i), versionMessage: claudeVersionMessage(i) } : {});

@@ -86,6 +86,8 @@ function probeFields(): Record<string, string> {
     helper_installed: "yes",
     runsh_installed: "yes",
     runner_installed: "none",
+    claude_sdk_dir: "",
+    claude_sdk_ver: "",
     node_link: "/usr/bin/node",
   };
 }

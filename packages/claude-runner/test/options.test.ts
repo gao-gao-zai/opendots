@@ -10,9 +10,11 @@ import {
   CLAUDE_MD_HINT,
   disallowedToolsFor,
   dotDisallowedTools,
+  inheritedEnv,
   isDotForbiddenEnv,
   permissionModeFor,
 } from "../src/options.ts";
+import { classifyClaudeAccount } from "../src/protocol.ts";
 import { openParams } from "./replay.ts";
 
 const canUseTool = async () => ({ behavior: "allow" as const });
@@ -143,6 +145,46 @@ describe("buildClaudeEnv", () => {
     const env = buildClaudeEnv(openParams({ env: { PATH: "/bin", IS_SANDBOX: "1", CLAUDE_CONFIG_DIR: "/elsewhere" } }), true);
     expect(env.IS_SANDBOX).toBeUndefined();
     expect(env.CLAUDE_CONFIG_DIR).toBe("/data/agents/abc/claude");
+  });
+});
+
+describe("服务器上的（m7-spec 8.2）", () => {
+  it("inheritedEnv：只挑名字和前缀对得上的，CLAUDE_CONFIG_DIR、IS_SANDBOX 不挑；本机的会话一个不挑", () => {
+    const own = { ANTHROPIC_API_KEY: "k", CLAUDE_CODE_X: "1", HTTPS_PROXY: "p", CLAUDE_CONFIG_DIR: "/c", IS_SANDBOX: "1", OTHER: "o", UNDEF: undefined };
+    const remote = { inheritEnv: { names: ["HTTPS_PROXY", "IS_SANDBOX"], prefixes: ["ANTHROPIC_", "CLAUDE_"] }, readUserSettings: false };
+    expect(inheritedEnv(remote, own)).toEqual({ ANTHROPIC_API_KEY: "k", CLAUDE_CODE_X: "1", HTTPS_PROXY: "p" });
+    expect(inheritedEnv(null, own)).toEqual({});
+    expect(inheritedEnv(undefined, own)).toEqual({});
+  });
+
+  it("buildClaudeEnv：继承的盖过核心给的，不按订阅去掉 ANTHROPIC_*，不填代理地址；configDir 为 null 不设", () => {
+    const p = openParams({
+      auth: "subscription",
+      configDir: null,
+      modelApi: { baseUrl: "http://127.0.0.1:1/p/x", token: "proxy-token" },
+      env: { PATH: "/usr/bin", ANTHROPIC_MODEL: "from-core" },
+      remote: { inheritEnv: { names: [], prefixes: ["ANTHROPIC_"] }, readUserSettings: true },
+    });
+    const env = buildClaudeEnv(p, false, { ANTHROPIC_MODEL: "from-server", ANTHROPIC_API_KEY: "sk-server" });
+    expect(env).toMatchObject({ PATH: "/usr/bin", ANTHROPIC_MODEL: "from-server", ANTHROPIC_API_KEY: "sk-server" });
+    expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    const o = buildQueryOptions(p, { executablePath: null, isRoot: false, canUseTool, inherited: {} });
+    expect(o.settingSources).toEqual(["user"]);
+    expect(o.settings).toEqual({ autoMemoryEnabled: false });
+  });
+
+  it("classifyClaudeAccount：API 密钥、第三方接口按密钥算；claude.ai 登录、订阅类型按订阅；都没有不知道", () => {
+    expect(classifyClaudeAccount({ apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "none" })).toBe("api_key");
+    expect(classifyClaudeAccount({ tokenSource: "ANTHROPIC_AUTH_TOKEN" })).toBe("api_key");
+    expect(classifyClaudeAccount({ apiProvider: "bedrock", tokenSource: "claude.ai" })).toBe("api_key");
+    expect(classifyClaudeAccount({ tokenSource: "claude.ai", apiProvider: "firstParty" })).toBe("subscription");
+    expect(classifyClaudeAccount({ tokenSource: "CLAUDE_CODE_OAUTH_TOKEN" })).toBe("subscription");
+    expect(classifyClaudeAccount({ subscriptionType: "max" })).toBe("subscription");
+    // 两样都有按密钥算（多记总比漏记安全）
+    expect(classifyClaudeAccount({ apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "claude.ai" })).toBe("api_key");
+    expect(classifyClaudeAccount({ tokenSource: "none", apiKeySource: "none" })).toBe("unknown");
+    expect(classifyClaudeAccount(null)).toBe("unknown");
   });
 });
 

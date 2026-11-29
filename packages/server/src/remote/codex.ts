@@ -11,7 +11,7 @@ import { ConnectionClosedError, FS_ERROR, RemoteOpError, type FsListResult } fro
 import type { RemoteAgentAccess } from "../agents/supervisor.ts";
 import { managedProbeSpawn } from "../runtimes/probe-spawn.ts";
 import { EffectFatalError } from "../types.ts";
-import { remoteCodexAgentEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
+import { remoteClaudeEnv, remoteCodexAgentEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
 import { isMachineUnavailableError, MachineUnavailableError } from "./errors.ts";
 import type { LocalMuxSession } from "./mux.ts";
 
@@ -187,6 +187,11 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
       const m = deps.machine(machineId);
       if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
       return remoteCodexAgentEnv(m, network);
+    },
+    externalEnv(machineId) {
+      // 服务器上的 Claude（8.2）：claude 自己要连模型服务，总按联网拼（代理填了用填的，没填由助手从登录环境填）
+      const m = machineWithFacts(deps, machineId);
+      return remoteClaudeEnv(m, m.facts);
     },
     mcpUrl(machineId) {
       const port = deps.forwardPort(machineId);

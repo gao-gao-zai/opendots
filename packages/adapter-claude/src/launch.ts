@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 起 runner 要的东西（m4-spec 5.3）：依赖、命令行、runner 自己的环境变量、配置目录。
 import path from "node:path";
-import type { AgentRuntime, ClaudeAuth, ProcessManager } from "@opendots/contracts";
+import type { AgentRuntime, ClaudeAuth, ProcessManager, SpawnMachine } from "@opendots/contracts";
 import type { AdapterLogger } from "./versions.ts";
 
 interface ProbeReadable {
@@ -50,6 +50,34 @@ export interface ClaudeDriverDeps {
   uuid?: () => string;
   /** CLAUDE_AGENT_SDK_CLIENT_APP 的版本部分，默认 0.1.0。 */
   clientVersion?: string;
+  /**
+   * 服务器上的条目（m7-spec 8.2）：每次开会话、检测时现算服务器上的 node、runner、SDK、claude、配置目录。给了它，
+   * 上面的 nodePath、runnerEntry、sdkEntry 不用；检测由 probeSpawn（经助手）起、probeEnv 给服务器的基础环境。
+   * 连不上时它抛出去（MachineUnavailableError），驱动原样往外抛。
+   */
+  remote?: () => ClaudeRemoteLaunch;
+}
+
+/** 服务器上的 Claude 怎么起（m7-spec 8.2）。路径都是服务器上的 posix 路径。 */
+export interface ClaudeRemoteLaunch {
+  /** 在哪台机器上起：带上要从服务器登录环境继承的变量和 claudeRunner（助手核对 runner 的哈希）。 */
+  machine: Extract<SpawnMachine, { kind: "remote" }>;
+  /** 服务器上的 `clients/<实例编号>/node`。 */
+  nodePath: string;
+  /** 服务器上的 `<根>/bin/<助手版本>/claude-runner.mjs`。 */
+  runnerEntry: string;
+  /** 服务器自己 npm 装的 SDK 的入口文件；还没装为 null。 */
+  sdkEntry: string | null;
+  /** 条目设置里的 → 机器设置里的 → 探测到的 claude；都没有为 null（SDK 自带的）。 */
+  executable: string | null;
+  /** 条目的 remote.configDir；为空不设 CLAUDE_CONFIG_DIR（claude 用 ~/.claude）。 */
+  configDir: string | null;
+  /** 读服务器上的用户设置（settingSources: ["user"]）。 */
+  readUserSettings: boolean;
+  /** runner 从自己的环境里挑哪些变量给 Claude（和 machine.inheritEnv 的一样，助手已经填进 runner 的环境）。 */
+  inheritEnv: { names: string[]; prefixes: string[] };
+  /** 机器名（提示里用）。 */
+  machineName: string;
 }
 
 export function claudeAuth(runtime: AgentRuntime): ClaudeAuth {

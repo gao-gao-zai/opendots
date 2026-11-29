@@ -7,6 +7,7 @@
 // 用 IFS= read -r 读第一行再 exec node（dash、bash 下都不多读）。
 // 布局的根是 sshd 起命令时的工作目录（X1 实测是 home）下的 .opendots-remote/，和 run.sh 的远端命令一致。
 import { createHash, randomBytes } from "node:crypto";
+import { CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
 import { BannerScanner, isCanonicalPosixPath } from "@opendots/remote-helper/protocol";
 import { z } from "zod";
 import { FactError, validateProbeFields, type ProbeFacts } from "./facts.ts";
@@ -116,6 +117,8 @@ S_NODE=$(od_get node_setting); S_NODE=$\{S_NODE%x}
 S_GIT=$(od_get git_setting); S_GIT=$\{S_GIT%x}
 S_CODEX=$(od_get codex_setting); S_CODEX=$\{S_CODEX%x}
 S_CLAUDE=$(od_get claude_setting); S_CLAUDE=$\{S_CLAUDE%x}
+SDKV=$(od_get claude_sdk_version); SDKV=$\{SDKV%x}
+case $SDKV in ''|*[!0-9.]*) od_fail bad_sdk_version;; esac
 
 OD_J=""
 f() { OD_J="$OD_J,\"$1\":\"$(od_b64 "$2")\""; }
@@ -298,6 +301,26 @@ if [ -n "$RH" ]; then
   if [ -f "$R/bin/$HV/claude-runner.mjs" ] && [ "$(od_sha "$R/bin/$HV/claude-runner.mjs")" = "$RH" ]; then od_i=yes; fi
 fi
 f runner_installed "$od_i"
+# ---- 服务器自己 npm 装的 Claude Agent SDK（8.2）：照本机 findClaudeSdk，入口文件在、package.json 的版本和目录名一样；先认测过的版本 ----
+OD_SDKD=""; OD_SDKV=""
+od_sdk_try() {
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  od_e="$1/node_modules/@anthropic-ai/claude-agent-sdk"
+  { [ -f "$od_e/sdk.mjs" ] && [ -f "$od_e/package.json" ]; } || return 1
+  od_v=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*$/\1/p' "$od_e/package.json" | head -n 1)
+  # 目录名就是版本（<根>/claude-sdk/<版本>/），package.json 的版本要和它一样（照本机 findClaudeSdk）
+  [ -n "$od_v" ] && [ "$od_v" = "$\{1##*/}" ] || return 1
+  OD_SDKD=$(od_realdir "$1"); OD_SDKV=$od_v
+}
+if [ -d "$R/claude-sdk" ] && [ ! -L "$R/claude-sdk" ]; then
+  if ! od_sdk_try "$R/claude-sdk/$SDKV"; then
+    for od_d in "$R"/claude-sdk/[0-9]*; do
+      od_sdk_try "$od_d" && break
+    done
+  fi
+fi
+f claude_sdk_dir "$OD_SDKD"
+f claude_sdk_ver "$OD_SDKV"
 OD_LINK=""
 if [ -n "$NODE_P" ]; then
   if mkdir -p "$R/clients/$INST" && chmod 700 "$R" "$R/clients" "$R/clients/$INST" && ln -sfn "$NODE_P" "$R/clients/$INST/node"; then
@@ -320,6 +343,13 @@ export interface ProbeParams {
   settings?: { node?: string | null; git?: string | null; codex?: string | null; claude?: string | null };
   nodeMinMajor?: number;
   searchDirs?: readonly string[];
+  /** 先认这个版本的服务器 SDK（8.2）；默认测过的 CLAUDE_TESTED_SDK_VERSION。 */
+  claudeSdkVersion?: string;
+}
+
+function checkSdkVersion(v: string): string {
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v)) throw new Error(`SDK 的版本应是 x.y.z：${JSON.stringify(v)}`);
+  return v;
 }
 
 const hexRe = (min: number, max: number) => new RegExp(`^[0-9a-f]{${min},${max}}$`);
@@ -352,6 +382,7 @@ export function buildProbeScript(p: ProbeParams): string {
       git_setting: checkSettingPath("git", p.settings?.git),
       codex_setting: checkSettingPath("codex", p.settings?.codex),
       claude_setting: checkSettingPath("claude", p.settings?.claude),
+      claude_sdk_version: checkSdkVersion(p.claudeSdkVersion ?? CLAUDE_TESTED_SDK_VERSION),
     },
     MACHINE_ID_SH + PROBE_BODY,
   );

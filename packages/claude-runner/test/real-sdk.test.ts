@@ -210,7 +210,7 @@ describe.skipIf(!SDK_ENTRY || NETNS)("真 SDK", () => {
     const init = await r.call<InitializeResult>("initialize", { protocolVersion: RUNNER_PROTOCOL_VERSION, sdkPath: SDK_ENTRY, executable: null });
     expect(init.cliVersion).not.toBeNull();
     const p = openParams(over);
-    fs.mkdirSync(p.configDir, { recursive: true, mode: 0o700 });
+    if (p.configDir !== null) fs.mkdirSync(p.configDir, { recursive: true, mode: 0o700 });
     const res = await r.call<{ nativeThreadId: string }>("session.open", p);
     threadId = res.nativeThreadId;
     runner = r;

@@ -300,7 +300,7 @@ export class MachineRegistry {
     for (const c of this.conns.values()) c.kill();
   }
 
-  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 归 A2 块。 */
+  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 在 remote/claude.ts（A2），app.ts 接。 */
   handlers(): Pick<EffectHandlers, "machine.probe" | "machine.connect"> {
     return {
       "machine.probe": async (e) => {
@@ -568,6 +568,11 @@ export class MachineRegistry {
       observedHostKeys: r.observedHostKeys,
       observedIdentity: r.observedIdentity,
     });
+  }
+
+  /** 别处（装好 SDK，8.2）改了事实后提交 machine.facts。 */
+  submitMachineFacts(machineId: string, facts: MachineFacts): Promise<void> {
+    return this.submitFacts(machineId, facts);
   }
 
   private async submitFacts(machineId: string, facts: MachineFacts): Promise<void> {

@@ -2,8 +2,8 @@
 // 一个 Claude 会话（m4-spec 5.4）：把 AgentSession 的方法转成 runner 的请求，把 runner 的通知转成统一事件。
 // SDK 消息的映射在 runner 里做，这里只转发、编序号、记下挂着的请求（进程退出时转为过期，D-155）。
 import { randomUUID } from "node:crypto";
-import type { AgentEvent, AgentSession, DriverRequest, ManagedChild, OutputDelta, RequestResponse, SteerResult } from "@opendots/contracts";
-import { RUNNER_ERRORS, type RunnerLog } from "@opendots/claude-runner/protocol";
+import type { AgentEvent, AgentSession, SpendSource, DriverRequest, ManagedChild, OutputDelta, RequestResponse, SteerResult } from "@opendots/contracts";
+import { classifyClaudeAccount, RUNNER_ERRORS, type RunnerAccountInfo, type RunnerLog } from "@opendots/claude-runner/protocol";
 import { RunnerClosedError, RunnerRpc, RunnerRpcError } from "./rpc.ts";
 import { errorMessage, type AdapterLogger } from "./versions.ts";
 
@@ -36,6 +36,14 @@ export interface ClaudeSessionOptions {
   uuid?: () => string;
   /** 保留多少行 stderr，用在出错信息里。 */
   stderrTailLines?: number;
+  /** 服务器上的会话（m7-spec 8.2）：按 runner 在 session.updated 里带的账号信息定花费来源。 */
+  remote?: boolean;
+}
+
+/** 服务器上的 Claude 的花费来源（m7-spec 8.2）：订阅不计费、API 密钥按 SDK 报的美元、读不出来未知。 */
+export function remoteClaudeCostSource(account: Parameters<typeof classifyClaudeAccount>[0]): SpendSource {
+  const kind = classifyClaudeAccount(account);
+  return kind === "subscription" ? "unmetered" : kind === "api_key" ? "agent_reported" : "unknown_auth";
 }
 
 export class ClaudeSession implements AgentSession {
@@ -47,6 +55,7 @@ export class ClaudeSession implements AgentSession {
   private readonly uuid: () => string;
   private threadId: string | null = null;
   private readonly model: string | null;
+  private readonly remote: boolean;
 
   private seq = 0;
   private readonly eventListeners: EventListener[] = [];
@@ -65,6 +74,7 @@ export class ClaudeSession implements AgentSession {
     this.generation = opts.generation;
     this.child = opts.child;
     this.model = opts.model;
+    this.remote = opts.remote ?? false;
     this.logger = opts.logger;
     this.uuid = opts.uuid ?? randomUUID;
     this.stderrMax = opts.stderrTailLines ?? 40;
@@ -212,6 +222,11 @@ export class ClaudeSession implements AgentSession {
   }
 
   private onRunnerEvent(e: AgentEvent): void {
+    if (e.type === "session.updated") {
+      // 账号信息只用来定花费来源，不往外传（统一事件里没有这一项）
+      const { account, ...rest } = e as AgentEvent & { type: "session.updated"; account?: RunnerAccountInfo | null };
+      e = this.remote && rest.status === "ready" ? { ...rest, costSource: remoteClaudeCostSource(account) } : rest;
+    }
     if (e.type === "request.updated") {
       if (e.request.status === "pending") this.live.set(e.request.id, { request: e.request, turnId: e.turnId });
       else this.live.delete(e.request.id);

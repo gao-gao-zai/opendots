@@ -113,6 +113,7 @@ import { RemoteProcessManager } from "./remote/backend.ts";
 import { createRemoteAgentDirs } from "./remote/dirs.ts";
 import { createRemoteHostEnvironments } from "./remote/host-env.ts";
 import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "./remote/codex.ts";
+import { createInstallSdkHandler, createRemoteClaudeDriver, probeRemoteClaude } from "./remote/claude.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -224,7 +225,14 @@ export interface OpenDotsOptions {
    * 里程碑 7（m7-spec 3.2）：连接管理的替换项（测试用）。helperFile 是要传到服务器上的 remote-helper.mjs，
    * 不给时打包版用 app/remote-helper.mjs，开发版用 packages/remote-helper/dist/remote-helper.mjs（pnpm -F @opendots/remote-helper build）。
    */
-  remote?: Partial<Pick<MachineRegistryDeps, "dialer" | "sshProgram" | "tuning">> & { helperFile?: string };
+  remote?: Partial<Pick<MachineRegistryDeps, "dialer" | "sshProgram" | "tuning">> & {
+    helperFile?: string;
+    /**
+     * 随助手传到服务器上的 claude-runner.mjs（m7-spec 3.5、8.2）。不给时用打包好的 app/claude-runner.mjs；开发时没有打包好的单文件
+     * （runner 入口是 src/main.ts，传不过去），为 null 就不传，服务器上的 Claude 起不来（runner_mismatch）。
+     */
+    runnerFile?: string | null;
+  };
 }
 
 /**
@@ -731,6 +739,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     session: (id: string) => machines.get(id)?.current ?? null,
     logger: adapterLogger("codex@remote"),
   };
+  // 服务器上的 Claude 条目（m7-spec 8.2）：经助手起 runner，SDK 是服务器自己装的
+  const remoteClaudeDeps = { ...remoteCodexDeps, logger: adapterLogger("claude@remote") };
   // 服务器上的电脑任务环境（m7-spec 11.2）：准备、核对、清理、查看都经助手的 hostEnv.*，本机的数据目录不碰
   const remoteHostEnv = createRemoteHostEnvironments({
     machine: (id) => store.get("machines", id),
@@ -745,10 +755,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
         : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
     // 里程碑 7（m7-spec 3.2、12.3）：服务器上的条目。Codex 按 Linux 建、经助手起，不包 Windows 沙箱的就绪等待；
-    // Claude 的驱动归 A2，这里先报 config_mismatch
+    // Claude 经助手起服务器上的 runner（8.2）
     buildRemote: (rt) => {
-      if (rt.kind !== "codex") throw new EffectFatalError("config_mismatch", `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
-      return createRemoteCodexDriver(rt, remoteCodexDeps);
+      if (rt.kind === "codex") return createRemoteCodexDriver(rt, remoteCodexDeps);
+      if (rt.kind === "claude") return createRemoteClaudeDriver(rt, remoteClaudeDeps);
+      throw new EffectFatalError("config_mismatch", `服务器上没有 ${rt.name} 这种条目`);
     },
   });
 
@@ -1072,9 +1083,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     paths,
     bindings,
     probeCodex: probe,
-    // 服务器上的条目（m7-spec 3.2）：检测经助手；连不上抛 MachineUnavailableError，执行器连上再测。Claude 的归 A2
-    probeRemote: async (rt) => {
-      if (rt.kind !== "codex") return probeFailureStatus(rt.status, `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
+    // 服务器上的条目（m7-spec 3.2、8.2）：检测经助手；连不上抛 MachineUnavailableError，执行器连上再测
+    probeRemote: async (rt, signal) => {
+      if (rt.kind === "claude") return probeRemoteClaude(rt, { ...remoteClaudeDeps, ...(signal ? { signal } : {}) });
+      if (rt.kind !== "codex") return probeFailureStatus(rt.status, `服务器上没有 ${rt.name} 这种条目`);
       const r = await probeRemoteCodex(rt, remoteCodexDeps);
       return codexRuntimeStatus(r.probe, r.capabilities);
     },
@@ -1101,6 +1113,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 里程碑 7（m7-spec 3.2、3.5）：SSH 服务器的连接管理。本机的 known_hosts、拿指纹的临时目录在数据目录里。
   const remoteHelperFile =
     opts.remote?.helperFile ?? (L.appDir !== null ? join(L.appDir, "remote-helper.mjs") : fileURLToPath(new URL("../../remote-helper/dist/remote-helper.mjs", import.meta.url)));
+  const remoteRunnerFile = opts.remote?.runnerFile !== undefined ? opts.remote.runnerFile : L.appDir !== null ? join(L.appDir, "claude-runner.mjs") : null;
   const machines = new MachineRegistry({
     store,
     bus,
@@ -1111,8 +1124,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     knownHostsPath: join(paths.dataDir, "remote", "known_hosts"),
     pendingKeysPath: join(paths.dataDir, "remote", "pending_known_hosts"),
     tmpDir: paths.tmpDir,
-    // claude-runner 的上传归 A2 块，先不传
-    payload: async () => ({ helper: await readFile(remoteHelperFile), runner: null }),
+    // 助手和 claude-runner 一起传（8.2）；没有打包好的 runner（开发时）就不传
+    payload: async () => ({ helper: await readFile(remoteHelperFile), runner: remoteRunnerFile === null ? null : await readFile(remoteRunnerFile) }),
     ...(platform === "win32"
       ? { odjob: createOdjobProvider({ dataDir: paths.dataDir, ...(L.odjobExe ? { odjobPath: L.odjobExe } : {}), hostEnv: hostEnv as NodeJS.ProcessEnv }), dataDir: paths.dataDir }
       : {}),
@@ -1153,6 +1166,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       ...machines.handlers(),
       // L1（m7-spec 第 10 节）：在服务器上 clone，进度记在内存里
       "project.clone": createProjectCloneHandler({ store, session: (id) => machines.get(id)?.current ?? null, tracker: cloneTracker, redact: redactText }),
+      // A2（m7-spec 8.2）：服务器自己用 npm 装 Claude Agent SDK，装好后把 SDK 并进事实提交（core 跟着重测 Claude 条目）
+      "machine.install_sdk": createInstallSdkHandler({
+        store,
+        session: (id) => machines.get(id)?.current ?? null,
+        submitFacts: (machineId, facts) => machines.submitMachineFacts(machineId, facts),
+        onProgress: (machineId, line) => logger.info("服务器装 SDK", { machineId, line }),
+        redact: redactText,
+      }),
     },
     remoteHostEnv,
     memory: memoryRepos,

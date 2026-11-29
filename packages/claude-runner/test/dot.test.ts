@@ -31,7 +31,7 @@ const signal = (): AbortSignal => new AbortController().signal;
 describe("initialize", () => {
   it("v2：features 有 dot", async () => {
     const x = harness();
-    expect((await x.init()).result).toMatchObject({ protocolVersion: 2, features: ["dot"] });
+    expect((await x.init()).result).toMatchObject({ protocolVersion: 2, features: ["dot", "remote"] });
   });
 });
 

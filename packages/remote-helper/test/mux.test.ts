@@ -159,7 +159,7 @@ describe("请求和回复", () => {
     await handshake(p);
     let aborted = false;
     new RpcServer(p.helper, {
-      "claude.installSdk": (_params, ctx) =>
+      "facts.refresh": (_params, ctx) =>
         new Promise((_res, rej) => {
           ctx.signal.addEventListener("abort", () => {
             aborted = true;
@@ -169,7 +169,7 @@ describe("请求和回复", () => {
     });
     const rpc = new RpcClient(p.local);
     const ac = new AbortController();
-    const r = rpc.request("claude.installSdk", {}, { signal: ac.signal });
+    const r = rpc.request("facts.refresh", {}, { signal: ac.signal });
     await tick();
     ac.abort(new Error("你点了取消"));
     await expect(r).rejects.toThrow("你点了取消");
@@ -182,10 +182,10 @@ describe("请求和回复", () => {
   it("结果超过控制 JSON 上限：回 result_too_large，不发超限的帧", async () => {
     const p = pair();
     await handshake(p);
-    new RpcServer(p.helper, { "claude.installSdk": async () => "x".repeat(LIMITS.maxControlJson) });
+    new RpcServer(p.helper, { "facts.refresh": async () => "x".repeat(LIMITS.maxControlJson) });
     const rpc = new RpcClient(p.local);
-    await expect(rpc.request("claude.installSdk", {})).rejects.toBeInstanceOf(RemoteOpError);
-    await expect(rpc.request("claude.installSdk", {})).rejects.toMatchObject({ code: "result_too_large" });
+    await expect(rpc.request("facts.refresh", {})).rejects.toBeInstanceOf(RemoteOpError);
+    await expect(rpc.request("facts.refresh", {})).rejects.toMatchObject({ code: "result_too_large" });
   });
 
   it("cancel 的结果不合 schema：本机断开（助手不可信）", async () => {

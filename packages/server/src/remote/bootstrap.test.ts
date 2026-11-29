@@ -215,6 +215,42 @@ describe.skipIf(!linux)("探测", () => {
     }
   });
 
+  it("服务器自己装的 SDK（8.2）：要的版本优先，没有就报别的版本；入口文件缺了、版本对不上、符号链接都不算", async () => {
+    const sdkRoot = path.join(s.work, ".opendots-remote", "claude-sdk");
+    const put = async (dir: string, version: string, entry = true): Promise<string> => {
+      const pkg = path.join(sdkRoot, dir, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+      await mkdir(pkg, { recursive: true });
+      await writeFile(path.join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version }, null, 2));
+      if (entry) await writeFile(path.join(pkg, "sdk.mjs"), "export {};\n");
+      return path.join(sdkRoot, dir);
+    };
+    try {
+      for (const shell of shells()) expect((await probe({}, {}, shell)).claudeSdk).toBeNull();
+      // 只有别的版本
+      const other = await put("0.3.300", "0.3.300");
+      expect((await probe({ claudeSdkVersion: "0.3.326" })).claudeSdk).toEqual({ dir: await realpath(other), version: "0.3.300" });
+      // 要的版本在：优先它
+      const want = await put("0.3.326", "0.3.326");
+      for (const shell of shells()) expect((await probe({ claudeSdkVersion: "0.3.326" }, {}, shell)).claudeSdk).toEqual({ dir: await realpath(want), version: "0.3.326" });
+      // 要的版本缺入口文件、目录名和 package.json 的版本对不上：退回别的
+      await rm(path.join(want, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs"));
+      expect((await probe({ claudeSdkVersion: "0.3.326" })).claudeSdk?.version).toBe("0.3.300");
+      await rm(want, { recursive: true });
+      await put("0.3.326", "0.3.999");
+      expect((await probe({ claudeSdkVersion: "0.3.326" })).claudeSdk?.version).toBe("0.3.300");
+      await rm(path.join(sdkRoot, "0.3.326"), { recursive: true });
+      // 符号链接的版本目录不认
+      await rm(other, { recursive: true });
+      const elsewhere = await put("../../sdk-elsewhere", "0.3.326");
+      await symlink(elsewhere, path.join(sdkRoot, "0.3.326"));
+      expect((await probe({ claudeSdkVersion: "0.3.326" })).claudeSdk).toBeNull();
+      expect(() => buildProbeScript({ nonce: newNonce(), instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, claudeSdkVersion: "0.3.326; rm -rf /" })).toThrow();
+    } finally {
+      await rm(sdkRoot, { recursive: true, force: true });
+      await rm(path.join(s.work, "sdk-elsewhere"), { recursive: true, force: true });
+    }
+  });
+
   it("设置里的路径不存在：报 setting_bad，不再往下找", async () => {
     const f = await probe({ settings: { git: "/nonexistent/git" } });
     expect(f.programs.git).toMatchObject({ source: "setting_bad", path: null });

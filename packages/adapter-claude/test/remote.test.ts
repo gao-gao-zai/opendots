@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 服务器上的 Claude（m7-spec 8.2，A2）：驱动按 remote() 现算 node、runner、SDK、claude、配置目录，经进程管理器在服务器上起；
+// runner 从自己的环境（助手从登录环境填的）挑要继承的变量；session.updated 里的账号信息换成花费来源；检测按账号信息判断登录。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AgentEvent, AgentRuntime, OpenSessionInput } from "@opendots/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ClaudeOpenError, createClaudeDriver } from "../src/driver.ts";
+import type { ClaudeDriverDeps, ClaudeRemoteLaunch } from "../src/launch.ts";
+import { probeClaudeRuntime } from "../src/probe.ts";
+import { remoteClaudeCostSource, type ClaudeSession } from "../src/session.ts";
+import { FakeProcesses, InProcessRunner, runtime, sdkLayout } from "./harness.ts";
+
+let dir: string;
+let sdkEntry: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "od-adapter-claude-remote-"));
+  sdkEntry = sdkLayout(path.join(dir, "sdk"));
+});
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const SERVER_ENV = { PATH: "/nonexistent-bin", ANTHROPIC_API_KEY: "sk-server", HTTPS_PROXY: "http://p:1", OTHER: "o" };
+
+function remoteRuntime(over: Partial<AgentRuntime> = {}): AgentRuntime {
+  return runtime({
+    id: "rt:claude@mch_1",
+    name: "Claude@gpu1",
+    source: "machine",
+    machineId: "mch_1",
+    accountId: "acc:claude@mch_1",
+    claude: null,
+    modelApi: null,
+    remote: { executable: null, configDir: null, readUserSettings: true },
+    ...over,
+  } as Partial<AgentRuntime>);
+}
+
+function launch(over: Partial<ClaudeRemoteLaunch> = {}): ClaudeRemoteLaunch {
+  return {
+    machine: { kind: "remote", machineId: "mch_1", inheritEnv: { names: ["HTTPS_PROXY"], prefixes: ["ANTHROPIC_", "CLAUDE_CODE_"] }, claudeRunner: true },
+    nodePath: "/home/u/.opendots-remote/clients/inst/node",
+    runnerEntry: "/home/u/.opendots-remote/bin/hv/claude-runner.mjs",
+    sdkEntry,
+    executable: "/home/u/.local/bin/claude",
+    configDir: null,
+    readUserSettings: true,
+    inheritEnv: { names: ["HTTPS_PROXY"], prefixes: ["ANTHROPIC_", "CLAUDE_CODE_"] },
+    machineName: "gpu1",
+    ...over,
+  };
+}
+
+function input(over: Partial<OpenSessionInput> = {}): OpenSessionInput {
+  return {
+    agentId: "agt_1",
+    generation: 1,
+    cwd: "/home/u/proj",
+    model: "sonnet",
+    reasoningEffort: null,
+    preset: "ask",
+    network: false,
+    env: { PATH: "/usr/bin", HOME: "/home/u", LANG: "C.UTF-8" },
+    denyRead: ["/home/u/.ssh"],
+    tmpDir: "/home/u/.opendots-remote/clients/inst/tmp/agents/x",
+    developerInstructions: "DEV",
+    mcpServers: [{ name: "opendots_agent", url: "http://127.0.0.1:40000/mcp", bearerToken: "tok" }],
+    resume: null,
+    sessionId: "aaaaaaaa-1111-4111-8111-000000000001",
+    runtimeId: "rt:claude@mch_1",
+    stateDir: null,
+    modelApi: null,
+    ...over,
+  };
+}
+
+function driver(p: FakeProcesses, l: () => ClaudeRemoteLaunch = () => launch(), rt = remoteRuntime()) {
+  return createClaudeDriver({ processes: p, runtime: rt, nodePath: "", runnerEntry: "", sdkEntry: null, remote: l });
+}
+
+describe("服务器上的 Claude 驱动", () => {
+  it("按 remote() 起：机器带继承的变量和 claudeRunner，命令是服务器上的 node 和 runner；不在本机建配置目录", async () => {
+    const p = new FakeProcesses(() => new InProcessRunner({ env: SERVER_ENV }));
+    const s = (await driver(p).openSession(input())) as ClaudeSession;
+    expect(p.specs[0]).toMatchObject({
+      machine: launch().machine,
+      command: "/home/u/.opendots-remote/clients/inst/node",
+      args: ["/home/u/.opendots-remote/bin/hv/claude-runner.mjs", "--sdk", sdkEntry],
+      cwd: "/home/u/proj",
+      env: { PATH: "/usr/bin", HOME: "/home/u", LANG: "C.UTF-8" },
+    });
+    expect(p.last.requests("initialize")[0]?.params).toMatchObject({ executable: "/home/u/.local/bin/claude" });
+    expect(p.last.requests("session.open")[0]?.params).toMatchObject({
+      configDir: null,
+      modelApi: null,
+      remote: { inheritEnv: { names: ["HTTPS_PROXY"], prefixes: ["ANTHROPIC_", "CLAUDE_CODE_"] }, readUserSettings: true },
+    });
+    const env = p.last.sdk.last.options.env;
+    expect(env).toMatchObject({ ANTHROPIC_API_KEY: "sk-server", HTTPS_PROXY: "http://p:1" });
+    expect(env.OTHER).toBeUndefined();
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(p.last.sdk.last.options.settingSources).toEqual(["user"]);
+    // 默认的假 SDK 账号是 ANTHROPIC_API_KEY：按 SDK 报的美元记；账号信息本身不往外传
+    const events: AgentEvent[] = [];
+    s.onEvent((e) => events.push(e));
+    expect(events[0]).toMatchObject({ type: "session.updated", status: "ready", costSource: "agent_reported" });
+    expect("account" in (events[0] as object)).toBe(false);
+  });
+
+  it("订阅登录记 unmetered，读不出记 unknown_auth；本机的会话不带 costSource", async () => {
+    for (const [account, source] of [
+      [{ tokenSource: "claude.ai", subscriptionType: "max" }, "unmetered"],
+      [{ tokenSource: "none", apiKeySource: "none" }, "unknown_auth"],
+    ] as const) {
+      const p = new FakeProcesses(() => {
+        const r = new InProcessRunner({ env: SERVER_ENV });
+        r.sdk.onQuery = (q) => {
+          q.account = { ...account };
+        };
+        return r;
+      });
+      const s = (await driver(p).openSession(input())) as ClaudeSession;
+      const events: AgentEvent[] = [];
+      s.onEvent((e) => events.push(e));
+      expect(events[0]).toMatchObject({ type: "session.updated", costSource: source });
+    }
+    expect(remoteClaudeCostSource(null)).toBe("unknown_auth");
+    const local = new FakeProcesses();
+    const s = (await createClaudeDriver({ processes: local, runtime: runtime(), nodePath: "/usr/bin/node", runnerEntry: "/r.ts", sdkEntry }).openSession(
+      input({ stateDir: path.join(dir, "st"), runtimeId: "rt:claude" }),
+    )) as ClaudeSession;
+    const ev: AgentEvent[] = [];
+    s.onEvent((e) => ev.push(e));
+    expect(ev[0]).not.toHaveProperty("costSource");
+  });
+
+  it("服务器上没装 SDK：提示在机器页让服务器装；remote() 抛的错原样往外抛；runner 太旧（不支持 remote）打不开", async () => {
+    await expect(driver(new FakeProcesses(), () => launch({ sdkEntry: null })).openSession(input())).rejects.toThrow("让服务器装 SDK");
+    const unavailable = new Error("连不上");
+    await expect(
+      driver(new FakeProcesses(), () => {
+        throw unavailable;
+      }).openSession(input()),
+    ).rejects.toBe(unavailable);
+    const old = new FakeProcesses(
+      () =>
+        new InProcessRunner({
+          rewrite: (f) => (f.result && typeof f.result === "object" && "features" in (f.result as object) ? { ...f, result: { ...(f.result as object), features: ["dot"] } } : f),
+        }),
+    );
+    await expect(driver(old).openSession(input())).rejects.toBeInstanceOf(ClaudeOpenError);
+    await expect(driver(old).openSession(input())).rejects.toThrow("太旧");
+  });
+
+  it("服务器上找不到 claude：not_installed，提示在服务器上装 claude", async () => {
+    const r = new InProcessRunner({ cliVersion: null });
+    const d: ClaudeDriverDeps = {
+      processes: new FakeProcesses(),
+      runtime: remoteRuntime(),
+      nodePath: "",
+      runnerEntry: "",
+      sdkEntry: null,
+      remote: () => launch({ executable: null }),
+      probeEnv: { PATH: "/usr/bin" },
+      probeSpawn: () => r.probeChild(),
+    };
+    const o = await probeClaudeRuntime(d);
+    expect(o.state).toBe("not_installed");
+    expect(o.message).toContain("服务器 gpu1 上找不到 claude");
+  });
+});
+
+describe("服务器上的 Claude 检测", () => {
+  function probeDeps(r: InProcessRunner, over: Partial<ClaudeRemoteLaunch> = {}) {
+    const spawned: { command: string; args: string[]; env: Record<string, string> }[] = [];
+    const d: ClaudeDriverDeps = {
+      processes: new FakeProcesses(),
+      runtime: remoteRuntime(),
+      nodePath: "",
+      runnerEntry: "",
+      sdkEntry: null,
+      remote: () => launch(over),
+      probeEnv: { PATH: "/usr/bin", HOME: "/home/u" },
+      probeSpawn: (command, args, opts) => {
+        spawned.push({ command, args, env: opts.env });
+        return r.probeChild();
+      },
+    };
+    return { d, spawned };
+  }
+
+  it("起服务器上的 runner，probe 带 remote；已登录按账号信息判断", async () => {
+    const r = new InProcessRunner({ env: SERVER_ENV });
+    r.sdk.onQuery = (q) => {
+      q.account = { tokenSource: "claude.ai", subscriptionType: "pro" };
+    };
+    const { d, spawned } = probeDeps(r, { configDir: "/home/u/.claude-work" });
+    const o = await probeClaudeRuntime(d);
+    expect(o.state).toBe("ready");
+    expect(spawned[0]).toMatchObject({ command: launch().nodePath, args: [launch().runnerEntry, "--sdk", sdkEntry] });
+    expect(r.received.find((f) => f.method === "probe")?.params).toMatchObject({ configDir: "/home/u/.claude-work", remote: { readUserSettings: true } });
+    expect(r.sdk.last.options.env.CLAUDE_CONFIG_DIR).toBe("/home/u/.claude-work");
+    expect(r.sdk.last.options.env.ANTHROPIC_API_KEY).toBe("sk-server");
+  });
+
+  it("没登录：needs_auth，提示在服务器上 /login；没装 SDK：not_installed，不起进程", async () => {
+    const r = new InProcessRunner({ env: SERVER_ENV });
+    r.sdk.onQuery = (q) => {
+      q.account = { tokenSource: "none", apiKeySource: "none" };
+    };
+    const o = await probeClaudeRuntime(probeDeps(r).d);
+    expect(o.state).toBe("needs_auth");
+    expect(o.message).toContain("/login");
+    const none = probeDeps(new InProcessRunner(), { sdkEntry: null });
+    const o2 = await probeClaudeRuntime(none.d);
+    expect(o2).toMatchObject({ state: "not_installed" });
+    expect(o2.message).toContain("让服务器装 SDK");
+    expect(none.spawned).toEqual([]);
+  });
+});

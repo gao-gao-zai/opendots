@@ -9,7 +9,10 @@
 export const RUNNER_PROTOCOL_VERSION = 2;
 
 /** initialize 结果里的 features（m5-spec 4.2）。 */
-export const RUNNER_FEATURES: readonly string[] = Object.freeze(["dot"]);
+export const RUNNER_FEATURES: readonly string[] = Object.freeze(["dot", "remote"]);
+
+/** runner 认 session.open、probe 里的 `remote`（服务器上的 Claude，m7-spec 8.2）。老 runner 没有这一项。 */
+export const RUNNER_FEATURE_REMOTE = "remote";
 
 // ---------- 方法名 ----------
 
@@ -151,6 +154,11 @@ export type RunnerAgentEvent =
       sandbox: unknown;
       sandboxMatches: boolean | null;
       message: string | null;
+      /**
+       * 服务器上的会话（`remote` 不为 null）：CLI 初始化时报的账号信息（initializationResult 的 account），核心据此判断花费怎么记
+       * （m7-spec 8.2）。核心转给平台前去掉这一项，只留判断结果。本机的会话不给。
+       */
+      account?: RunnerAccountInfo | null;
     }
   | { type: "turn.updated"; turnId: string; status: "running"; nativeTurnId: string | null }
   | {
@@ -258,12 +266,55 @@ export interface InitializeResult {
   cliVersion: string | null;
 }
 
+/**
+ * 服务器上的 Claude（m7-spec 8.2）：runner 在服务器上由临时助手起，要继承的变量（`ANTHROPIC_*`、`CLAUDE_CODE_*`、代理、
+ * 机器设置里的名字）由助手从服务器的登录环境填进 runner 自己的环境，值不经本机。runner 按这里的名字和前缀从自己的环境里
+ * 挑出来并进 Claude 进程的环境（`env` 里同名的以挑出来的为准：NO_PROXY 是助手并好回环地址的那份）。
+ * 有这一项时：不按认证方式去掉 `ANTHROPIC_*`，不填代理的地址和令牌；`configDir` 为 null 就不设 CLAUDE_CONFIG_DIR（claude 用 ~/.claude）；
+ * `readUserSettings` 为真时 settingSources 是 ["user"]（读服务器上的 ~/.claude/settings.json）；自动记忆照订阅登录一样关掉（同一个配置目录大家共用）。
+ */
+export interface RunnerRemote {
+  inheritEnv: { names: string[]; prefixes: string[] };
+  readUserSettings: boolean;
+}
+
+/** CLI 报的账号信息（SDK 的 AccountInfo 里核心用得到的几项）。 */
+export interface RunnerAccountInfo {
+  apiKeySource: string | null;
+  tokenSource: string | null;
+  apiProvider: string | null;
+  subscriptionType: string | null;
+}
+
+/** 走订阅（claude.ai 登录）的 tokenSource。 */
+const SUBSCRIPTION_TOKEN_SOURCES: ReadonlySet<string> = new Set(["claude.ai", "CLAUDE_CODE_OAUTH_TOKEN"]);
+const NONE = (v: string | null | undefined): boolean => v === null || v === undefined || v === "" || v === "none";
+
+/**
+ * 账号信息 → 认证方式（m7-spec 8.2，X10 待实测核对字段的取值）：
+ * - 有 API 密钥来源（ANTHROPIC_API_KEY、apiKeyHelper、/login 管理的密钥）、令牌来源是 ANTHROPIC_AUTH_TOKEN / apiKeyHelper、
+ *   或者接的是 Bedrock、Vertex 这类第三方：按 API 密钥算（花费按 SDK 报的美元记）；
+ * - 否则令牌来源是 claude.ai 登录（或 CLAUDE_CODE_OAUTH_TOKEN）、或者报了订阅类型：按订阅算（不计费）；
+ * - 都没有：不知道。
+ * 两样都有时按 API 密钥算：多记总比漏记安全（花费上限，D-297）。
+ */
+export function classifyClaudeAccount(a: Partial<RunnerAccountInfo> | null | undefined): "api_key" | "subscription" | "unknown" {
+  if (!a) return "unknown";
+  if (!NONE(a.apiProvider) && a.apiProvider !== "firstParty") return "api_key";
+  if (!NONE(a.apiKeySource)) return "api_key";
+  if (!NONE(a.tokenSource) && !SUBSCRIPTION_TOKEN_SOURCES.has(a.tokenSource!)) return "api_key";
+  if (!NONE(a.tokenSource) || !NONE(a.subscriptionType)) return "subscription";
+  return "unknown";
+}
+
 export interface ProbeParams {
-  /** 订阅登录时是条目的配置目录；API 密钥时为 null，runner 自己建一个临时目录，用完删掉。 */
+  /** 订阅登录时是条目的配置目录；API 密钥时为 null，runner 自己建一个临时目录，用完删掉。服务器上的（remote）为 null 时不设 CLAUDE_CONFIG_DIR。 */
   configDir: string | null;
   auth: "api_key" | "subscription";
   /** Claude 进程的基础环境变量（白名单，m4-spec 9.3）。API 密钥模式下 runner 另填一个假密钥和不可达的接口地址，检测不调模型。 */
   env: Record<string, string>;
+  /** 服务器上的（m7-spec 8.2）：用服务器自己的登录和密钥，不填假密钥；认证方式按 CLI 报的账号信息判断。 */
+  remote?: RunnerRemote | null;
 }
 
 export interface ProbeModel {
@@ -281,6 +332,8 @@ export interface ProbeResult {
   /** 按条目的认证方式判断是否已登录。 */
   authenticated: boolean;
   message: string | null;
+  /** 服务器上的（remote）：账号信息的全部几项（花费怎么记，8.2）。本机的不给。 */
+  account?: RunnerAccountInfo;
 }
 
 /**
@@ -310,12 +363,17 @@ export interface SessionOpenParams {
   resume: { nativeThreadId: string } | null;
   /** 认证方式（m4-spec 5.6）。订阅登录时不设 ANTHROPIC_API_KEY、ANTHROPIC_BASE_URL。 */
   auth: "api_key" | "subscription";
-  /** CLAUDE_CONFIG_DIR：API 密钥时是 `<stateDir>/claude`，订阅登录时是条目的配置目录（m4-spec 5.3）。 */
-  configDir: string;
+  /**
+   * CLAUDE_CONFIG_DIR：API 密钥时是 `<stateDir>/claude`，订阅登录时是条目的配置目录（m4-spec 5.3）。
+   * 只有服务器上的（remote）可以为 null：不设，claude 用服务器上的 ~/.claude（m7-spec 8.2）。
+   */
+  configDir: string | null;
   /** 模型接口代理（m4-spec 9.2）；关了代理时为 null，真密钥已经在 env 里。 */
   modelApi: { baseUrl: string; token: string } | null;
   /** CLAUDE_AGENT_SDK_CLIENT_APP 的值，`opendots/<版本>`。 */
   clientApp: string;
+  /** 服务器上的 Claude（m7-spec 8.2）；本机的为 null 或不给。 */
+  remote?: RunnerRemote | null;
 }
 
 export interface SessionOpenResult {

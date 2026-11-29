@@ -309,6 +309,11 @@ export const procSpawnParamsSchema = z
      * `env` 里已经有的不覆盖；NO_PROXY、no_proxy 并上回环地址。null 或不给是不继承。
      */
     inherit: inheritEnvSchema.nullable().optional(),
+    /**
+     * 起的是 claude-runner（m7-spec 3.5、8.2，A2）：助手起之前核对 `args[0]` 是 `<根>/bin/<助手版本>/claude-runner.mjs`、
+     * 文件的 sha256 等于 HELLO 里的 `claudeRunnerHash`，对不上回 `runner_mismatch`，不起。
+     */
+    claudeRunner: z.literal(true).optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -771,6 +776,82 @@ export type HostEnvViewResult = z.infer<typeof hostEnvViewResultSchema>;
 /** `hostEnv.prepare` / `validate` / `clean` 的错误码：目录丢了（missing），归属、类型不对（invalid），照本机的 HostEnvironmentError。 */
 export const HOSTENV_ERROR = { missing: "env_missing", invalid: "env_invalid" } as const;
 
+// ---- 服务器自己用 npm 装 Claude Agent SDK（m7-spec 8.2，A2） ----
+
+/** SDK 的版本：只认 x.y.z（和本机 findClaudeSdk 认的目录名一样）。 */
+export const sdkVersionSchema = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/, "SDK 的版本应是 x.y.z");
+
+/** 要装的包：`<名字>@<x.y.z>`，名字照 npm 的规则（可带 @scope/），不能以 - 开头（免得被 npm 当成选项）。 */
+export const npmPackageSpecSchema = z
+  .string()
+  .max(214)
+  .regex(/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*@\d{1,6}\.\d{1,6}\.\d{1,6}$/, "包应写成 名字@x.y.z");
+
+/**
+ * `claude.installSdk`：用服务器上的 npm 装 SDK 和它的三个对等依赖到 `<根>/claude-sdk/<版本>/`（8.2）。
+ * - 同一个版本一次只装一份（锁文件 `<根>/claude-sdk/.install-<版本>.lock`，多个实例共用这个目录）；
+ * - 先装进同一级的暂存目录 `.staging-<版本>-<随机数>`，照本机 findClaudeSdk 的规则核对入口文件和 package.json 的版本，
+ *   对了才换到正式位置；装失败、断线都不会留下一份看着能用的 SDK；
+ * - npm 的进程照 4.2 记运行记录（kind 是 platform，归助手自己管），断线时由收尾杀掉；
+ * - 环境：本机拼的 `env`（服务器的 PATH、HOME 等，机器设置里的代理），加上 `inherit` 让助手从登录环境填的（9.1 的代理变量）；
+ * - 进度（npm 的输出行）经事件 `claude.installSdk.progress` 发回。
+ */
+export const claudeInstallSdkParamsSchema = z
+  .object({
+    installId: processIdSchema,
+    version: sdkVersionSchema,
+    packages: z.array(npmPackageSpecSchema).min(1).max(16),
+    /** 服务器上的 claude 够新时加 `--omit=optional`，不装 SDK 自带的 claude。 */
+    omitOptional: z.boolean(),
+    /** 服务器上的 npm（探测到的，绝对路径）。 */
+    npm: posixPathSchema,
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 4096, "环境变量太多"),
+    inherit: inheritEnvSchema.nullable(),
+  })
+  .strict();
+export type ClaudeInstallSdkParams = z.infer<typeof claudeInstallSdkParamsSchema>;
+
+export const claudeInstallSdkResultSchema = z
+  .object({
+    /** 正式位置（realpath 过）。 */
+    dir: posixPathSchema,
+    /** 装上的 SDK 的 package.json 里的版本。 */
+    version: sdkVersionSchema,
+    /** SDK 的入口文件 `<dir>/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs`。 */
+    entry: posixPathSchema,
+    /** SDK 自带的 claude 装上了没有（`--omit=optional` 时一定没有）。 */
+    bundledClaude: z.boolean(),
+  })
+  .strict();
+export type ClaudeInstallSdkResult = z.infer<typeof claudeInstallSdkResultSchema>;
+
+/** 事件 `claude.installSdk.progress`：npm 输出的一行（助手只截长度，本机显示前再打码）。 */
+export const claudeInstallSdkProgressEvtSchema = z
+  .object({
+    event: z.literal("claude.installSdk.progress"),
+    installId: processIdSchema,
+    line: noCtl(500),
+  })
+  .strict();
+export type ClaudeInstallSdkProgressEvt = z.infer<typeof claudeInstallSdkProgressEvtSchema>;
+
+/** 装 SDK 的错误码。 */
+export const CLAUDE_SDK_ERROR = {
+  /** 这个版本正在装（别的实例或这个实例）。 */
+  busy: "sdk_install_busy",
+  /** npm 退出码不是 0。 */
+  npmFailed: "npm_failed",
+  /** npm 说装好了，入口文件或版本对不上。 */
+  verifyFailed: "sdk_verify_failed",
+  /** 换不到正式位置。 */
+  moveFailed: "sdk_move_failed",
+  /** 服务器上找不到 npm。 */
+  npmNotFound: "npm_not_found",
+} as const;
+
+/** `proc.spawn` 带 `claudeRunner` 时 runner 对不上的错误码（3.5）。 */
+export const RUNNER_MISMATCH = "runner_mismatch";
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -809,6 +890,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "hostEnv.validate": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
   "hostEnv.clean": { params: hostEnvParamsSchema, result: z.object({}).strict() },
   "hostEnv.view": { params: hostEnvParamsSchema, result: hostEnvViewResultSchema },
+  "claude.installSdk": { params: claudeInstallSdkParamsSchema, result: claudeInstallSdkResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

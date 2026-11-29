@@ -244,7 +244,11 @@ export interface DriverFactories {
  * 进程在哪台机器上起（m7-spec 12.3、12.4 第 1 条）：没有默认值，所有调用点（驱动、检查、平台 git、探测）都要显式写。
  * ProcessManager 在最外层按它分派：本机照旧；远端交给 RemoteProcessManager，不经本机的 resolveArgv、windowsJoin、selectBackend。
  */
-export type SpawnMachine = { kind: "local" } | { kind: "remote"; machineId: string; inheritEnv?: RemoteInheritEnv };
+/**
+ * `claudeRunner`：这个进程是服务器上的 claude-runner（`args[0]` 是 `<根>/bin/<助手版本>/claude-runner.mjs`），
+ * 助手起之前核对这个文件的 sha256 等于 HELLO 里本机给的（m7-spec 3.5、8.2），对不上就不起。
+ */
+export type SpawnMachine = { kind: "local" } | { kind: "remote"; machineId: string; inheritEnv?: RemoteInheritEnv; claudeRunner?: true };
 
 /**
  * 服务器上的进程要从服务器登录环境里继承的变量（m7-spec 3.5、8.2、9.1）：本机只给名字和前缀，值由助手从它内存里的

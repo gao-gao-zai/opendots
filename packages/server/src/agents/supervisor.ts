@@ -135,6 +135,11 @@ export interface RemoteAgentAccess {
   agentEnv(machineId: string, network: boolean): Record<string, string>;
   /** 汇报服务给这台机器上的 Agent 的地址：服务器上的 127.0.0.1:<转发端口>。 */
   mcpUrl(machineId: string): string;
+  /**
+   * 服务器上的 Claude 进程的环境里本机拼的那部分（m7-spec 8.2、8.4）：只用服务器的事实和机器设置，本机的 process.env、
+   * 密钥库一个值都不带；要继承的（ANTHROPIC_*、代理）由驱动发名字、助手填值。不给时服务器上的 Claude 开不了会话。
+   */
+  externalEnv?(machineId: string, network: boolean): Record<string, string>;
 }
 
 export interface SupervisorDeps {
@@ -450,8 +455,11 @@ export class AgentSupervisor {
     if (machineId !== null) {
       // 服务器上没有按 Agent 分的状态目录（m7-spec 8.1）：core 给了就是配置错了，不在本机或服务器上悄悄建
       if (a.stateDir !== null) throw new EffectFatalError("config_mismatch", "服务器上的 Agent 不用状态目录");
+      const remote = this.remoteAccess();
+      if (!remote.externalEnv) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的 Claude 的环境");
       tmpDir = await this.remoteTmpDir(a, machineId, rt.kind);
-      stateDir = null;
+      // 服务器上的（8.2）：环境只按服务器算，不经 /p/（D-355），本机的密钥一个都不放（launch、modelApi 对远端条目一律为 null）
+      return { env: remote.externalEnv(machineId, network), tmpDir, runtimeId, stateDir: null, modelApi: null };
     } else {
       tmpDir = ext.tmpDir(a.id);
       if (tmpDir) await ensureDir(tmpDir);
