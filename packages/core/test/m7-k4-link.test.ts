@@ -474,3 +474,88 @@ describe("电脑任务的并发按机器（m7-spec 11.2）", () => {
   });
 });
 
+describe("N1 复核：进程生命周期和写锁", () => {
+  const startOf = (s: CoreSim, agentId: string) => [...s.state.effectRows.values()].filter((e) => e.body.type === "agent.start" && (e.body.payload as { agentId: string }).agentId === agentId);
+
+  it("LIFE-1：开会话时断线，agent.start 取消、代次加一；迟到的进程当场结束，迟到的结果按过期代次丢掉", () => {
+    const { s, dotId, m, remoteWs } = world();
+    const { agentId } = spawn(s, dotId, remoteWs, { preset: "read_only" });
+    const a0 = s.get("agents", agentId);
+    expect(a0.status).toBe("starting");
+    const eff = s.one("agent.start", (e) => (e.body.payload as { agentId: string }).agentId === agentId);
+    // 执行器正在跑这个动作：适配器已经起了进程
+    s.state.setEffectStatus(eff.effectId, "running", s.now);
+    const proc = started(s, agentId, m);
+    link(s, m, "offline", { reason: "断了", lostProcessIds: [proc] });
+    const a1 = s.get("agents", agentId);
+    expect(a1).toMatchObject({ status: "failed", sessionLoaded: false, generation: a0.generation + 1 });
+    expect(s.state.effectRows.get(eff.effectId)).toMatchObject({ stopRequested: true });
+    // 重连以后执行器按原代次又起了一个进程：代次对不上，当场结束
+    ready(s, m);
+    const late = started(s, agentId, m, { generation: a0.generation });
+    expect(s.pending("process.terminate").some((e) => (e.body.payload as { processId: string | null }).processId === late)).toBe(true);
+    // 迟到的成功结果：过期代次，不当会话开着
+    s.succeed(eff, { nativeThreadId: "thr-late", processId: late, headCommit: "c0ffee" });
+    expect(s.get("agents", agentId)).toMatchObject({ status: "failed", sessionLoaded: false });
+  });
+
+  it("LIFE-1：本机开会话时进程意外退出，同样取消 agent.start、加代次", () => {
+    const { s, dotId, rootWs } = setup();
+    const { agentId } = spawn(s, dotId, rootWs, { preset: "read_only" });
+    const g = s.get("agents", agentId).generation;
+    const eff = s.one("agent.start", (e) => (e.body.payload as { agentId: string }).agentId === agentId);
+    s.state.setEffectStatus(eff.effectId, "running", s.now);
+    const proc = started(s, agentId, null);
+    s.run("process", { type: "process.exited", payload: { processId: proc, exitCode: 1 } } as CommandBodyInput);
+    expect(s.get("agents", agentId)).toMatchObject({ status: "failed", generation: g + 1 });
+    expect(s.state.effectRows.get(eff.effectId)).toMatchObject({ stopRequested: true });
+  });
+
+  it("LIFE-2：还没有进程记录的 starting 断线时照样停下：不占名额和写锁，重连后不接着开会话", () => {
+    const { s, dotId, m, remoteWs } = world({ maxAgents: 1 });
+    const { agentId } = spawn(s, dotId, remoteWs);
+    expect(s.get("agents", agentId).status).toBe("starting");
+    link(s, m, "offline", { reason: "断了", lostProcessIds: [] });
+    expect(s.get("agents", agentId)).toMatchObject({ status: "failed" });
+    expect(startOf(s, agentId).every((e) => e.status === "cancelled")).toBe(true);
+    expect(deliveries(s, dotId, "agent_error").some((x) => x.text.includes("和服务器 gpu1 的连接断了"))).toBe(true);
+    // 名额、写锁都放了：重连后同一工作区的新写入者直接开始
+    ready(s, m);
+    expect(startOf(s, agentId).some((e) => e.status === "pending")).toBe(false);
+    const b = spawn(s, dotId, remoteWs);
+    expect(s.get("agents", b.agentId).status).toBe("starting");
+  });
+
+  it("LIFE-4：重启后接着收尾、进程和会话都不在的 finishing，启动时补报的 offline（不带 lostProcessIds）也停下", () => {
+    const { s, dotId, m, remotePrj } = world();
+    const wt = remoteWorktree(s, dotId, remotePrj);
+    const a = liveRemote(s, dotId, wt, m);
+    report(s, a.agentId);
+    endTurn(s, a.agentId);
+    expect(s.get("agents", a.agentId).status).toBe("finishing");
+    // 重启对账：进程确认清掉了，会话不再加载，接着收尾
+    s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now, firstStart: false, cleanedProcessIds: [a.processId] } } as CommandBodyInput);
+    expect(s.get("agents", a.agentId)).toMatchObject({ status: "finishing", sessionLoaded: false });
+    const r = link(s, m, "offline", { reason: "OpenDots 重启了，重新连接", lostProcessIds: [] });
+    expect(r.result).toMatchObject({ stopped: 1 });
+    expect(s.get("agents", a.agentId)).toMatchObject({ status: "failed", finishing: null });
+  });
+
+  it("LIFE-5：断线停下的 Agent 的检查点还没补拍，同一工作区的新写入者等它做完", () => {
+    const { s, dotId, m, remotePrj } = world();
+    const wt = remoteWorktree(s, dotId, remotePrj);
+    const a = liveRemote(s, dotId, wt, m);
+    link(s, m, "offline", { reason: "断了", lostProcessIds: [a.processId] });
+    expect(s.get("agents", a.agentId).status).toBe("failed");
+    const cp = s.one("checkpoint.commit", (e) => (e.body.payload as { agentId: string }).agentId === a.agentId);
+    const b = spawn(s, dotId, wt);
+    ready(s, m);
+    s.run("runtime", { type: "machine.cleaned", payload: { machineId: m, gone: [a.processId] } });
+    s.run("process", { type: "process.exited", payload: { processId: a.processId, exitCode: null, terminateReason: "machine_lost" } });
+    // 进程记录结束了，但检查点还排着：仍然挡在写锁上
+    expect(s.get("agents", b.agentId)).toMatchObject({ status: "queued", queuedReason: "write_lock" });
+    s.succeed(cp, { commit: "c1", skipped: null, head: "c1", excludedLarge: [], excludedArtifacts: [] });
+    expect(s.get("agents", b.agentId).status).toBe("starting");
+  });
+});
+

@@ -116,6 +116,8 @@ interface Rig {
   /** 握手行之后、本机收之前的变换（丢帧用）。 */
   framesFilter: (() => Transform) | null;
   emit: RpcServer["emitEvent"] | null;
+  /** 助手收到的 proc.forget（N1 复核 LIFE-7）。 */
+  forgets: string[];
 }
 
 function rig(over: Partial<Rig> = {}): Rig {
@@ -131,6 +133,7 @@ function rig(over: Partial<Rig> = {}): Rig {
     fail: null,
     framesFilter: null,
     emit: null,
+    forgets: [],
     ...over,
   };
 }
@@ -157,7 +160,12 @@ function inProcDialer(r: Rig): Dialer {
       },
       handlers: ({ emit }) => {
         r.emit = emit;
-        return {};
+        return {
+          "proc.forget": async (params) => {
+            r.forgets.push((params as { processId: string }).processId);
+            return { forgotten: true };
+          },
+        };
       },
     });
     // 流由拥有者关：助手的 Mux 断了，它的 stdout 也结束（像助手进程退出）
@@ -899,6 +907,50 @@ describe("连接管理（registry）", () => {
     const exited = w.commands.find((x) => x.body.type === "process.exited")!;
     expect(exited.body.payload).toMatchObject({ processId: "prc_a", terminateReason: "machine_lost" });
     expect(w.processes.get("prc_a")!.status).toBe("exited");
+    await reg.shutdown(2_000);
+  });
+
+  it("本机记下结束（process.exited 接受了）以后才让助手删运行记录；本机已经不是 running 的也删；没提交成的不删（N1 复核 LIFE-7）", async () => {
+    const w = world();
+    w.processes.set("prc_a", fx.process({ id: "prc_a", machineId: "mch_1" }));
+    w.processes.set("prc_b", fx.process({ id: "prc_b", machineId: "mch_1" }));
+    w.processes.set("prc_old", fx.process({ id: "prc_old", machineId: "mch_1", status: "exited" }));
+    w.reject.add("process.exited:prc_b");
+    const submit = submitTo(w);
+    const r = rig();
+    const reg = registry(w, r, {
+      bus: {
+        submit: async (cmd: Command) =>
+          cmd.body.type === "process.exited" && w.reject.has(`process.exited:${cmd.body.payload.processId}`)
+            ? { status: "rejected" as const, commandId: cmd.commandId, code: "invalid_state", message: "不收", duplicate: false }
+            : submit(cmd),
+      },
+    });
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    r.prepare = () => ({ isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_a", "prc_b", "prc_old"], stuck: [], unknown: [] } });
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => r.forgets.length >= 2);
+    await sleep(50);
+    expect(w.processes.get("prc_a")!.status).toBe("exited");
+    expect(w.processes.get("prc_b")!.status).toBe("running");
+    expect(r.forgets.sort()).toEqual(["prc_a", "prc_old"]);
+    await reg.shutdown(2_000);
+  });
+
+  it("清理结果被拒：一个运行记录都不让助手删", async () => {
+    const w = world();
+    w.reject.add("machine.cleaned");
+    w.processes.set("prc_a", fx.process({ id: "prc_a", machineId: "mch_1" }));
+    const r = rig();
+    const reg = registry(w, r);
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    r.prepare = () => ({ isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_a"], stuck: [], unknown: [] } });
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => w.commands.filter((x) => x.body.type === "machine.cleaned").length > 0);
+    await sleep(100);
+    expect(r.forgets).toEqual([]);
     await reg.shutdown(2_000);
   });
 

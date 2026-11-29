@@ -689,8 +689,15 @@ export class MachineRegistry {
     const unmentioned = [...running].filter((id) => !taken.has(id));
     const dropped = [...hello.cleanup.gone, ...hello.cleanup.stuck, ...hello.cleanup.unknown].filter((id) => !running.has(id));
     if (dropped.length > 0) this.deps.logger.warn("助手报的清理结果里有本机不认识的进程编号，丢掉", { machineId, count: dropped.length, sample: dropped.slice(0, 5) });
-    this.rememberGoneBeforeKnown(machineId, hello.cleanup.gone.filter((id) => !running.has(id) && !mine.has(id) && this.deps.store.get("processes", id) === null));
-    if (running.size === 0 && m.pendingCleanup === null) return [];
+    // 助手报了没了、本机这边不是 running 的：本机库里有记录（以前报回过、本机记过结束）的不用再交代，让助手删记录；
+    // 本机还不认识的（登记还没落库）留着别删，记进 goneBeforeKnown，等以后它 running 时照样算没了
+    const notRunningGone = hello.cleanup.gone.filter((id) => !running.has(id) && !mine.has(id));
+    const strayGone = notRunningGone.filter((id) => this.deps.store.get("processes", id) !== null);
+    this.rememberGoneBeforeKnown(machineId, notRunningGone.filter((id) => this.deps.store.get("processes", id) === null));
+    if (running.size === 0 && m.pendingCleanup === null) {
+      await this.forgetOnHelper(machineId, current, strayGone);
+      return [];
+    }
     const out = await this.submit("machine.cleaned", { machineId, gone, stuck, unknown, unmentioned });
     if (out?.status !== "accepted") return [];
     const exited: string[] = [];
@@ -704,6 +711,7 @@ export class MachineRegistry {
       }
     }
     if (earlier.size === 0) this.goneBeforeKnown.delete(machineId);
+    await this.forgetOnHelper(machineId, current, [...exited, ...strayGone]);
     return exited;
   }
 
@@ -717,6 +725,18 @@ export class MachineRegistry {
     }
     while (set.size > GONE_BEFORE_KNOWN_MAX) set.delete(set.values().next().value as string);
     this.goneBeforeKnown.set(machineId, set);
+  }
+
+  /**
+   * 本机已经记下结束（process.exited 接受了）的，才让助手删运行记录（4.2：报回了本机才删；N1 复核 LIFE-7）。
+   * 没提交成的留着，下次连上助手照样报没了。删不掉（连接断了、助手说进程还在）的只记日志，下次连上再来。
+   */
+  private async forgetOnHelper(machineId: string, session: LocalMuxSession | null, ids: readonly string[]): Promise<void> {
+    if (session === null) return;
+    for (const processId of ids) {
+      if (session.isClosed) return;
+      await session.request("proc.forget", { processId }).catch((e: unknown) => this.deps.logger.warn("让服务器删运行记录失败", { machineId, processId, error: String(e) }));
+    }
   }
 
   // ---- 提交 ----

@@ -183,7 +183,7 @@ function tellDots(d: Draft, agents: readonly Agent[], text: (group: readonly Age
 
 /**
  * 断线（m7-spec 4.6 第 1～3 条）：lostProcessIds 涉及的所有 Agent（只认这台机器上 running 的记录），外加这台机器上
- * 会话还记着加载的 Agent（会话一定随连接断了），先把 sessionLoaded 置成 false 再按状态处理（lifecycle.ts 的 onMachineLost）。
+ * 会话还记着加载的 Agent（会话一定随连接断了）、starting 和 finishing 的 Agent，先把 sessionLoaded 置成 false 再按状态处理（lifecycle.ts 的 onMachineLost）。
  * 进程记录不改，写锁照旧不放。返回停下的 Agent 数（starting、running、waiting、finishing 的）。
  */
 function machineLost(d: Draft, m: Machine, lostProcessIds: readonly string[]): { stopped: number; ignored: string[] } {
@@ -195,6 +195,9 @@ function machineLost(d: Draft, m: Machine, lostProcessIds: readonly string[]): {
     if (proc?.agentId) agentIds.add(proc.agentId);
   }
   for (const a of d.find("agents", { machineId: m.id, sessionLoaded: true })) agentIds.add(a.id);
+  // 还没有进程记录的 starting（开会话做到一半，N1 复核 LIFE-2），以及重启后对账接着收尾、进程和会话都不在的 finishing
+  // （启动时补报的 offline 不带 lostProcessIds，LIFE-4）：一样照 4.6 停下，不然断线期间一直占着并发名额和写锁。
+  for (const a of d.find("agents", { machineId: m.id, status: ["starting", "finishing"] })) agentIds.add(a.id);
   let stopped = 0;
   for (const id of [...agentIds].sort()) {
     if (!d.get("agents", id)) continue;
