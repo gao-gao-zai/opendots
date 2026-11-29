@@ -9,7 +9,7 @@ import { COMMAND_ROUTES, DEFAULT_SETTINGS, NOTIFICATION_CATEGORY, NOTIFY_CATEGOR
 import type { MachineView, Project } from "@opendots/contracts";
 import { commands } from "./api/commands.ts";
 import { qk } from "./api/keys.ts";
-import type { CloneStatusView } from "./api/machines.ts";
+import { cloneUnsettled, type CloneStatusView } from "./api/machines.ts";
 import { MachineBannerView } from "./components/MachineBanner.tsx";
 import { RequestCard } from "./components/RequestCard.tsx";
 import {
@@ -207,6 +207,8 @@ describe("设置 → 项目：三种来源和 clone（2.4、第 10 节）", () =
       rootPath: null,
       startedAt: AT,
       updatedAt: AT,
+      registration: null,
+      projectId: null,
     };
     expect(cloneEffectId({ machineId: "mch_1", targetPath: "/srv/app", effectId: "eff_1" })).toBe("eff_1");
     expect(cloneEffectId(null)).toBeNull();
@@ -214,10 +216,45 @@ describe("设置 → 项目：三种来源和 clone（2.4、第 10 节）", () =
     expect(cloneStatusText(c)).toBe("Receiving objects 42%");
     expect(cloneStatusText({ ...c, phase: null, percent: null })).toBe("正在 clone…");
     expect(cloneStatusText({ ...c, state: "failed", message: "Authentication failed" })).toBe("clone 没成，目标目录没动：Authentication failed");
-    const ok = { ...c, state: "succeeded" as const, rootPath: "/srv/app" };
+    const ok = { ...c, state: "succeeded" as const, rootPath: "/srv/app", registration: "registered" as const, projectId: "prj_2" };
     expect(clonePercent(ok)).toBe(100);
-    expect(clonedProject([project(), project({ id: "prj_2", machineId: "mch_1", rootPath: "/srv/app" })], ok)).toBe("prj_2");
-    expect(clonedProject([project({ rootPath: "/srv/app" })], ok)).toBeNull();
+    expect(cloneStatusText(ok)).toBe("clone 好了，已登记成项目");
+    expect(clonedProject(ok)).toBe("prj_2");
+    expect(cloneUnsettled(ok)).toBe(false);
+    expect(cloneUnsettled(c)).toBe(true);
+  });
+  it("clone 好了不等于登记上了：照后台算的登记情况写（EDGE-3）", () => {
+    const base: CloneStatusView = {
+      effectId: "eff_1",
+      commandId: "cmd_1",
+      machineId: "mch_1",
+      url: "https://github.com/me/app.git",
+      targetPath: "/srv/app",
+      state: "succeeded",
+      phase: null,
+      percent: 100,
+      message: null,
+      rootPath: "/srv/app",
+      startedAt: AT,
+      updatedAt: AT,
+      registration: "pending",
+      projectId: null,
+    };
+    // core 还没处理完：写"正在登记"，接着拉
+    expect(cloneStatusText(base)).toBe("clone 好了，正在登记成项目…");
+    expect(clonedProject(base)).toBeNull();
+    expect(cloneUnsettled(base)).toBe(true);
+    // 没登记上（服务器删了、目录不合格）：不说"已登记"，指到通知和手动登记
+    const lost = { ...base, registration: "not_registered" as const };
+    expect(cloneStatusText(lost)).not.toContain("已登记成项目");
+    expect(cloneStatusText(lost)).toContain("没有登记成项目");
+    expect(cloneStatusText(lost)).toContain("/srv/app");
+    expect(clonedProject(lost)).toBeNull();
+    expect(cloneUnsettled(lost)).toBe(false);
+    // 目录早就登记过：链到那个项目，但不说是这次登记的
+    const existing = { ...base, registration: "existing" as const, projectId: "prj_old" };
+    expect(cloneStatusText(existing)).toContain("没有重复登记");
+    expect(clonedProject(existing)).toBe("prj_old");
   });
   it("渲染：列表写“在 gpu1 上”；登记表单有三种来源", () => {
     const fill = (qc: QueryClient) => {

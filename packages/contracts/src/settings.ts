@@ -257,6 +257,16 @@ export const Settings = z.object({
       maxPerDot: z.number().int().positive().default(10),
     })
     .prefault({}),
+  /** 里程碑 7（m7-spec 14.1、第 20 节第 15 题）：连 SSH 服务器时本机这一头的设置。 */
+  remote: z
+    .object({
+      /**
+       * 本机的 ssh 程序（绝对路径）。为空时 Linux 用 PATH 里的 `ssh`，Windows 用 `%SystemRoot%\System32\OpenSSH\ssh.exe`。
+       * 只能你在网页上改（CLIENT_FORBIDDEN_SETTING_PATHS 的 `remote.*`）；每次拨号时读，改了下次连接生效。
+       */
+      sshProgram: absPath().nullable().default(null),
+    })
+    .prefault({}),
   /** 网页的系统通知（m5-spec 8.2），所有浏览器共用。 */
   notify: z
     .object({
@@ -385,7 +395,7 @@ export const CLIENT_FORBIDDEN_SETTING_PATHS: readonly string[] = [
   "info.mcpServers",
   "info.webRequiresApproval",
   "info.allowedDirs",
-  // 里程碑 7（m7-spec 12.3）：以后放全局的远端设置（比如 ssh 程序的路径），现在先占住。
+  // 里程碑 7（m7-spec 12.3、14.1）：全局的远端设置（本机的 ssh 程序路径，决定跑哪个程序）。
   "remote.*",
 ];
 

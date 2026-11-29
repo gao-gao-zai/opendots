@@ -89,6 +89,8 @@ export const ABS_PATH_KEEP: readonly string[] = [
   /** 数据目录自己的记录（data_dir.updated 写），不经路径改写。 */
   "DataDirState.path",
   "DataDirState.previous[].path",
+  /** 本机的 ssh 程序（m7-spec 14.1）：你装的 OpenSSH，不在数据目录里。 */
+  "Settings.remote.sshProgram",
   // ---- 里程碑 7（m7-spec 12.1）：服务器上的路径，不在本机的数据目录里，一律不改。 ----
   "Machine.settings.paths.node",
   "Machine.settings.paths.git",

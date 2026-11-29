@@ -305,7 +305,7 @@ export function ProjectsSettings({ itemId }: { itemId: string | null }) {
       {projects.isPending ? (
         <Loading />
       ) : itemId === "new" || !selected ? (
-        <ProjectCreate projects={list} />
+        <ProjectCreate />
       ) : (
         <>
           <ProjectEditor key={`${selected.id}:${selected.updatedAt}`} project={selected} />

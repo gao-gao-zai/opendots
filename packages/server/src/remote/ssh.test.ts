@@ -11,6 +11,7 @@ import {
   classifySshFailure,
   fingerprintArgs,
   resolveSshProgram,
+  SSH_PROGRAM_SETTING,
   runShortSsh,
   spawnSsh,
   SshSpawnTimeoutError,
@@ -168,6 +169,13 @@ describe("ssh 程序", () => {
     expect(() => resolveSshProgram({ platform: "win32", hostEnv: {}, configured: "ssh.exe", fs: fs(["ssh.exe"]) })).toThrow(/绝对路径/);
     expect(sshSibling(gh, "ssh-keyscan", "win32")).toBe("C:\\Program Files\\OpenSSH\\ssh-keyscan.exe");
     expect(sshSibling("/usr/bin/ssh", "ssh-keyscan", "linux")).toBe("/usr/bin/ssh-keyscan");
+  });
+  it("找不到时指到网页上真有的那一项（设置 → 机器 → 本机的 ssh 程序，EDGE-1）", () => {
+    expect(() => resolveSshProgram({ platform: "linux", hostEnv: { PATH: "/opt/bin" }, fs: fs([]) })).toThrow(SSH_PROGRAM_SETTING);
+    expect(() => resolveSshProgram({ platform: "win32", hostEnv: { SystemRoot: "C:\\Windows" }, fs: fs([]) })).toThrow(SSH_PROGRAM_SETTING);
+    expect(() => resolveSshProgram({ platform: "linux", hostEnv: { PATH: "/usr/bin" }, configured: "/opt/ssh/bin/ssh", fs: fs(["/usr/bin/ssh"]) })).toThrow(/设置里的 ssh 程序不存在/);
+    // 填了就用填的，不看 PATH
+    expect(resolveSshProgram({ platform: "linux", hostEnv: { PATH: "/usr/bin" }, configured: "/opt/ssh/bin/ssh", fs: fs(["/usr/bin/ssh", "/opt/ssh/bin/ssh"]) })).toBe("/opt/ssh/bin/ssh");
   });
 });
 

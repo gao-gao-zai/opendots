@@ -224,6 +224,23 @@ describe("检测表（2.3，按读模型里的事实）", () => {
     expect(row(withLogins({ state: "logged_in", detail: "x" }), "claude_login")).toMatchObject({ status: "unknown", detail: expect.stringContaining("登录状态未知") });
   });
 
+  it("claude 可以不装（EDGE-5）：用 SDK 自带的时不报红；填了路径却没找到的照样算缺", () => {
+    const sdk = { version: "0.3.326", dir: "/home/me/.opendots-remote/claude-sdk/0.3.326" };
+    // 只装了 SDK：满足
+    expect(row(machine({ facts: facts({ claudeSdk: sdk }) }), "claude")).toMatchObject({ status: "ok", detail: "没装，用 Claude Agent SDK 自带的", hint: null, blocking: false });
+    // SDK 也没装（或者不是测过的版本）：只提醒，不是红点
+    expect(row(machine(), "claude")).toMatchObject({ status: "warn", blocking: false });
+    expect(row(machine(), "claude").detail).toContain("可以不装");
+    expect(row(machine({ facts: facts({ claudeSdk: { version: "0.3.1", dir: "/x" } }) }), "claude").status).toBe("warn");
+    // 机器设置里填了 claude 的路径却找不到：会照填的起，起不来，照样是缺
+    const set = machine({ facts: facts({ claudeSdk: sdk }), settings: { ...machine().settings, paths: { claude: "/opt/claude/bin/claude" } } });
+    expect(row(set, "claude")).toMatchObject({ status: "missing" });
+    expect(row(set, "claude").detail).toContain("/opt/claude/bin/claude");
+    // 装了、版本够：照旧
+    const has = facts({ claudeSdk: sdk, programs: { ...facts().programs, claude: { path: "/home/me/.local/bin/claude", version: "2.1.326" } } });
+    expect(row(machine({ facts: has }), "claude").status).toBe("ok");
+  });
+
   it("SDK、沙箱、进程隔离、代理", () => {
     expect(row(machine(), "claude_sdk").status).toBe("missing");
     expect(row(machine({ facts: facts({ claudeSdk: { version: "0.3.326", dir: "/home/me/.opendots-remote/claude-sdk/0.3.326" } }) }), "claude_sdk").status).toBe("ok");

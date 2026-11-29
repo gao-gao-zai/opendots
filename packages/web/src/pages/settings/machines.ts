@@ -112,7 +112,30 @@ export const machinesText = {
   removedAll: (root: string) => `这台服务器上不再有别的 OpenDots（开发版、正式版各算一份）要用的话，整个 ${root} 都可以删。`,
   removedOk: "知道了",
   pendingRestart: "OpenDots 重启后，上一次留下的进程要等连上、清掉后才确认",
+  // 本机的 ssh 程序（14.1，第 20 节第 15 题）：所有机器共用
+  sshProgramTitle: "本机的 ssh 程序",
+  sshProgramDesc: "连所有服务器都用这个 ssh。改了下次连接（拿指纹、连接、重连）才用新的。",
+  sshProgram: "ssh 程序",
+  sshProgramHint: (platform: string | null) =>
+    platform === "win32"
+      ? "ssh.exe 的绝对路径。为空用系统自带的 %SystemRoot%\\System32\\OpenSSH\\ssh.exe；装在别处（比如 C:\\Program Files\\OpenSSH）时填这里"
+      : "ssh 的绝对路径。为空用 PATH 里的 ssh",
 } as const;
+
+/**
+ * 本机的 ssh 程序（settings.remote.sshProgram）填得对不对：为空（用默认的），或者是本机这种系统的绝对路径
+ * （platform 是 GET /system 报的本机平台，还不知道时两种写法都认）。这里只看写法；存不存在、能不能执行由后台每次拨号时核对，
+ * 出错写在机器的连接状态里。
+ */
+export function sshProgramProblem(text: string, platform: string | null): string | null {
+  const v = text.trim();
+  if (v === "") return null;
+  if (/[\0\n\r]/.test(v)) return "路径里不能有换行或 NUL";
+  const win = /^[A-Za-z]:[\\/]/.test(v) || v.startsWith("\\\\");
+  const posix = v.startsWith("/");
+  if (platform === "win32" ? win : platform === null ? win || posix : posix) return null;
+  return platform === "win32" ? "要填绝对路径，比如 C:\\Program Files\\OpenSSH\\ssh.exe" : platform === null ? "要填绝对路径" : "要填绝对路径，比如 /usr/bin/ssh";
+}
 
 /** 核对指纹的命令（2.2）：每种密钥一行。 */
 export const HOST_KEY_CHECK_COMMAND = 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done';

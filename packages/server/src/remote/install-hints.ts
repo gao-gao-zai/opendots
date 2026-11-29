@@ -164,7 +164,13 @@ export function detectionTable(f: ProbeFacts, opts: { machineProxy?: boolean } =
     }
   }
   rows.push(codex);
-  rows.push(programRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude));
+  const claude = programRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude);
+  // claude 可以不装，用 SDK 自带的（8.2，EDGE-5）：没找到不算缺了必需的（机器设置里填错了路径的照样算）。SDK 连上后才测，这里只提醒
+  if (claude.status === "missing" && f.programs.claude.source !== "setting_bad") {
+    claude.status = "warn";
+    claude.detail = `${claude.detail}：可以不装，用 Claude Agent SDK 自带的`;
+  }
+  rows.push(claude);
   rows.push(programRow("bwrap", f.programs.bwrap, os, "有 bubblewrap（Codex 的沙箱）", null));
 
   const iso =
@@ -281,10 +287,19 @@ export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">, op
   }
   rows.push(codex);
   rows.push(loginRow("codex_login", f.logins?.codex));
-  rows.push(machineProgramRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude, paths.claude));
+  const sdk = f.claudeSdk;
+  const claude = machineProgramRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude, paths.claude);
+  // claude 可以不装（8.2，EDGE-5）：没找到、机器设置里也没填时用 SDK 自带的。SDK 是测过的版本就算满足，没装 SDK 时只提醒（SDK 那行说要装）。
+  // 机器设置里填了路径却找不到的照样算缺：会照填的路径起，起不来。
+  if (claude.status === "missing" && !paths.claude) {
+    const bundled = sdk !== null && sdk.version === CLAUDE_TESTED_SDK_VERSION;
+    claude.status = bundled ? "ok" : "warn";
+    claude.detail = bundled ? "没装，用 Claude Agent SDK 自带的" : "没装：可以不装，装了 Claude Agent SDK 后用它自带的";
+    if (bundled) claude.hint = null;
+  }
+  rows.push(claude);
   rows.push(loginRow("claude_login", f.logins?.claude));
 
-  const sdk = f.claudeSdk;
   const sdkRequired = `服务器自己从 npm 装的 ${CLAUDE_TESTED_SDK_VERSION}`;
   if (sdk === null) {
     rows.push({ item: "claude_sdk", required: sdkRequired, status: "missing", detail: "没装：点“让服务器装 SDK”", hint: null, blocking: false });

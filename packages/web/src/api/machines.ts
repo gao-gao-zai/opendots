@@ -52,6 +52,18 @@ export interface CloneStatusView {
   rootPath: string | null;
   startedAt: string;
   updatedAt: string;
+  /**
+   * 成功以后登记得怎么样（server 的 cloneView 按读模型算，EDGE-3）：pending 是 core 还没处理完结果；registered 登记成了项目；
+   * existing 这个目录早就是一个项目、没有重复登记；not_registered 没登记（原因见通知）。没成功的是 null。
+   */
+  registration: "pending" | "registered" | "existing" | "not_registered" | null;
+  /** registered、existing 时是那个项目。 */
+  projectId: string | null;
+}
+
+/** 这一次还要不要接着拉：在 clone，或者 clone 好了、还没登记完。 */
+export function cloneUnsettled(c: Pick<CloneStatusView, "state" | "registration">): boolean {
+  return c.state === "running" || (c.state === "succeeded" && c.registration === "pending");
 }
 
 /** clone 着的时候多久拉一次进度（毫秒）。 */
@@ -60,13 +72,13 @@ export const CLONE_POLL_MS = 1000;
 /** 刚发出去的 clone 最多等多久出现在进度里（毫秒）：动作排在这台机器的队列里，前面可能有探测、连接。 */
 export const CLONE_WAIT_MS = 120_000;
 
-/** 这台服务器上最近几次 clone（新的在前）。有在跑的就每秒拉一次；watching（刚发出去、进度里还没有这一次）时也拉。 */
+/** 这台服务器上最近几次 clone（新的在前）。有在跑的（或 clone 好了、还没登记完的）就每秒拉一次；watching（刚发出去、进度里还没有这一次）时也拉。 */
 export function useMachineClones(machineId: string | null, watching = false) {
   const { api } = useServices();
   return useQuery({
     queryKey: qk.machineClones(machineId ?? ""),
     queryFn: () => api.get<{ machineId: string; items: CloneStatusView[] }>(`/machines/${encodeURIComponent(machineId ?? "")}/clones`),
     enabled: machineId !== null,
-    refetchInterval: (q) => (watching || (q.state.data?.items ?? []).some((c) => c.state === "running") ? CLONE_POLL_MS : false),
+    refetchInterval: (q) => (watching || (q.state.data?.items ?? []).some(cloneUnsettled) ? CLONE_POLL_MS : false),
   });
 }

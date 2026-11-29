@@ -54,8 +54,10 @@ export interface MachineRegistryDeps {
   /** Windows：odjob.exe（ssh.exe 放进"关闭即结束"的 Job，2.8、14.1）和 Job 名用的数据目录。 */
   odjob?: () => Promise<string>;
   dataDir?: string;
-  /** ssh 程序（默认按 14.1：Linux 用 PATH 里的 ssh，Windows 用系统自带的）。 */
+  /** ssh 程序（默认按 14.1：设置里填的，没填时 Linux 用 PATH 里的 ssh，Windows 用系统自带的）。测试用，给了就不看 configuredSshProgram。 */
   sshProgram?: () => string;
+  /** 设置里填的 ssh 程序（settings.remote.sshProgram，第 20 节第 15 题）；为 null 用默认的。每次拨号、拿指纹时读。 */
+  configuredSshProgram?: () => string | null;
   redact?: (s: string) => string;
   /** 换掉拨号（测试用进程内的假传输）。 */
   dialer?: Dialer;
@@ -157,7 +159,7 @@ export class MachineRegistry {
   constructor(deps: MachineRegistryDeps) {
     this.deps = deps;
     const ingress = deps.ingress;
-    const sshProgram = deps.sshProgram ?? (() => resolveSshProgram({ platform: deps.platform, hostEnv: deps.hostEnv }));
+    const sshProgram = (): string => this.sshProgram();
     const dial =
       deps.dialer ??
       createSshDialer({
@@ -393,10 +395,16 @@ export class MachineRegistry {
     };
   }
 
+  /** 这次拨号、拿指纹用的 ssh 程序（14.1）：测试的替换项 → 设置里填的 → 默认的。找不到抛 SshConfigError。 */
+  private sshProgram(): string {
+    if (this.deps.sshProgram) return this.deps.sshProgram();
+    return resolveSshProgram({ platform: this.deps.platform, hostEnv: this.deps.hostEnv, configured: this.deps.configuredSshProgram?.() ?? null });
+  }
+
   // ---- 指纹（14.2） ----
 
   private target(m: Machine): SshTarget {
-    const program = this.deps.sshProgram ? this.deps.sshProgram() : resolveSshProgram({ platform: this.deps.platform, hostEnv: this.deps.hostEnv });
+    const program = this.sshProgram();
     return { program, alias: m.sshAlias, port: m.port, machineId: m.id, knownHostsPath: this.deps.knownHostsPath, platform: this.deps.platform };
   }
 
