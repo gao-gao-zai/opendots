@@ -260,6 +260,26 @@ describe("重连清理（machine.cleaned，m7-spec 4.4）", () => {
     expect(r.result).toMatchObject({ unmentioned: [], ignored: [a.processId] });
     expect(s.get("machines", m).pendingCleanup).toBeNull();
   });
+
+  it("ready → ready（core 没看到中间的 offline）：since 从新的这次算，上一次连接起的进程照样清（P1 复核第 1 条）", () => {
+    const { s, dotId, m, remoteWs } = world();
+    s.advance(1000);
+    // 上一次连接上起的进程（process.started 晚到，断线时库里还没有；offline 被去抖压着、被重连换掉）
+    const a = liveRemote(s, dotId, remoteWs, m, { preset: "read_only" });
+    const before = s.get("machines", m).link.since;
+    s.advance(1000);
+    ready(s, m);
+    expect(s.get("machines", m).link.since > before).toBe(true);
+    const r = s.run("runtime", { type: "machine.cleaned", payload: { machineId: m, gone: [a.processId] } });
+    expect(r.result).toMatchObject({ gone: [a.processId], ignored: [] });
+    // 别的状态没变时 since 照旧保留
+    s.advance(1000);
+    link(s, m, "offline", { reason: "断了" });
+    const off = s.get("machines", m).link.since;
+    s.advance(1000);
+    link(s, m, "offline", { reason: "还是断着" });
+    expect(s.get("machines", m).link.since).toBe(off);
+  });
 });
 
 describe("放弃进程（machine.abandon_processes，m7-spec 4.5）", () => {

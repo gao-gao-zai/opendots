@@ -639,6 +639,66 @@ describe("一台机器的连接", () => {
     expect(r.dials).toBe(1);
   });
 
+  it("断线之后才登记上的进程（P1 复核第 1 条）：压着的 offline 换成带上它的、马上提交；还连着这条会话时不报", async () => {
+    const w = world();
+    const r = rig();
+    const c = conn(ctxOf(w, inProcDialer(r), { backoffMs: [600_000] }));
+    c.connect({ manual: true });
+    await until(() => c.status === "ready");
+    const s = c.current!;
+    // 还连着（onClosed 还没跑）：什么都不做，断线时 onClosed 自己读库
+    c.reportLateLost(s, ["prc_x"]);
+    expect(w.links.map((l) => l.state)).toEqual(["connecting", "ready"]);
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => c.status === "backoff");
+    // 库里没有 running 的：offline 被去抖压着（刚报过 ready），core 还没看到
+    await sleep(30);
+    expect(w.links.map((l) => l.state)).toEqual(["connecting", "ready"]);
+    expect(c.link.pendingState).toBe("offline");
+    c.reportLateLost(s, ["prc_x"]);
+    await c.link.idle();
+    expect(w.links.at(-1)).toMatchObject({ state: "offline", lost: ["prc_x"] });
+    expect(w.links.at(-1)!.reason).toContain("断了");
+    expect(c.link.pendingState).toBeNull();
+  });
+
+  it("报 ready 之前先等 beforeReady（旧连接上的 process.started 定下来）；等的时候会话断了按连接失败处理，不停在 connecting", async () => {
+    const w = world();
+    const r = rig();
+    let release!: () => void;
+    let gate = new Promise<void>((res) => (release = res));
+    const waits: string[] = [];
+    const c = conn(
+      ctxOf(w, inProcDialer(r), {
+        backoffMs: [30],
+        beforeReady: async (id) => {
+          waits.push(id);
+          await gate;
+        },
+      }),
+    );
+    c.connect({ manual: true });
+    await until(() => waits.length === 1);
+    await sleep(30);
+    expect(c.status).toBe("connecting");
+    expect(c.current).toBeNull();
+    expect(w.links.some((l) => l.state === "ready")).toBe(false);
+    release();
+    await until(() => c.status === "ready");
+    expect(w.links.at(-1)!.state).toBe("ready");
+
+    // 第二次：等的时候助手没了
+    gate = new Promise<void>((res) => (release = res));
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => waits.length === 2);
+    r.helpers[1]!.stop("SIGTERM");
+    await until(() => r.helpers[1]!.mux.closed);
+    await sleep(20);
+    release();
+    await until(() => c.status === "ready" && r.dials === 3);
+    gate = Promise.resolve();
+  });
+
   it("停用、没确认指纹、没实例编号的不连", async () => {
     const w = world({ enabled: false });
     const r = rig();
@@ -661,7 +721,7 @@ describe("一台机器的连接", () => {
 });
 
 describe("连接管理（registry）", () => {
-  function registry(w: World, r: Rig) {
+  function registry(w: World, r: Rig, extra: Partial<ConstructorParameters<typeof MachineRegistry>[0]> = {}) {
     const store = {
       get: (c: string, id: string) => (c === "machines" ? (w.machines.get(id) ?? null) : c === "processes" ? (w.processes.get(id) ?? null) : null),
       find: (c: string, where: Record<string, unknown>) => {
@@ -686,6 +746,7 @@ describe("连接管理（registry）", () => {
       dialer: inProcDialer(r),
       newId: () => `id${++n}`,
       tuning: { heartbeat: null, backoffMs: [30] },
+      ...extra,
     });
   }
 
@@ -752,6 +813,61 @@ describe("连接管理（registry）", () => {
     const exited = w.commands.find((x) => x.body.type === "process.exited")!;
     expect(exited.body.payload).toMatchObject({ processId: "prc_a", terminateReason: "machine_lost" });
     expect(w.processes.get("prc_a")!.status).toBe("exited");
+    await reg.shutdown(2_000);
+  });
+
+  it("清理结果不报这次连接起的进程（4.4 第 5 步，P1 复核第 1 条）；重连前等旧连接上的 process.started", async () => {
+    const w = world();
+    const r = rig();
+    const settles: string[] = [];
+    let mine: string[] = [];
+    let seen: unknown = null;
+    const reg = registry(w, r, {
+      remoteProcesses: () => ({
+        settleStarts: async (id) => {
+          settles.push(id);
+        },
+        sessionProcessIds: (s) => {
+          seen = s;
+          return mine;
+        },
+      }),
+    });
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    expect(settles).toEqual(["mch_1"]);
+    w.processes.set("prc_old", fx.process({ id: "prc_old", machineId: "mch_1" }));
+    w.processes.set("prc_new", fx.process({ id: "prc_new", machineId: "mch_1" }));
+    mine = ["prc_new"];
+    const hello: HelperHello = { protocol: 1, helperVersion: HV, bootId: "0".repeat(32), identity: { machineIdHash: "a".repeat(64), uid: 1 }, isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_new"], stuck: [], unknown: [] } };
+    await reg.reportCleanup("mch_1", hello);
+    expect(seen).toBe(reg.get("mch_1")!.current);
+    const cleaned = w.commands.find((x) => x.body.type === "machine.cleaned")!;
+    expect(cleaned.body.payload).toEqual({ machineId: "mch_1", gone: [], stuck: [], unknown: [], unmentioned: ["prc_old"] });
+    await reg.shutdown(2_000);
+  });
+
+  it("断线之后才登记上的进程：重连确认清掉时按 machine_lost 提交", async () => {
+    const w = world();
+    const r = rig();
+    const reg = registry(w, r, { tuning: { heartbeat: null, backoffMs: [600_000] } });
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    const s = reg.get("mch_1")!.current!;
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => reg.get("mch_1")?.status === "backoff");
+    w.processes.set("prc_late", fx.process({ id: "prc_late", machineId: "mch_1" }));
+    reg.reportLateLost("mch_1", s, ["prc_late"]);
+    await reg.get("mch_1")!.link.idle();
+    expect(w.links.at(-1)).toMatchObject({ state: "offline", lost: ["prc_late"] });
+    // 再报一次（交代过了）不重复
+    reg.reportLateLost("mch_1", s, ["prc_late"]);
+    await reg.get("mch_1")!.link.idle();
+    expect(w.links.filter((l) => l.lost.includes("prc_late"))).toHaveLength(1);
+    r.prepare = () => ({ isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_late"], stuck: [], unknown: [] } });
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => w.commands.some((x) => x.body.type === "process.exited"));
+    expect(w.commands.find((x) => x.body.type === "process.exited")!.body.payload).toMatchObject({ processId: "prc_late", terminateReason: "machine_lost" });
     await reg.shutdown(2_000);
   });
 

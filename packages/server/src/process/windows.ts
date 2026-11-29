@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { Logger } from "./api.ts";
-import { instanceKey, readFirstLine, waitExit, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
+import { assertLocalRecord, instanceKey, readFirstLine, waitExit, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
 import { spawnChild } from "./pgroup.ts";
 import { windowsJoin } from "./quote.ts";
 import { ODJOB_SOURCE, ODJOB_VERSION } from "./odjob-source.ts";
@@ -250,6 +250,7 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
       return { child, stdin: child.stdin!, stdout: child.stdout!, stderr, ready };
     },
     async cleanupRecord(rec: ManagedProcess) {
+      assertLocalRecord(rec);
       if (!rec.container.startsWith("job:")) {
         logger?.warn("不认识的容器记录，跳过", { processId: rec.id, container: rec.container });
         return false;

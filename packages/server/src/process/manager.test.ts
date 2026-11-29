@@ -5,10 +5,11 @@ import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import type { Command, CommandOutcome, ManagedProcess, SpawnSpec } from "@opendots/contracts";
-import type { Backend, ContainerHandle, LaunchInput, Launched } from "./backend.ts";
+import { assertLocalRecord, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
 import { createLinuxBackend } from "./linux.ts";
-import { createProcessManager, type ProcessManagerDeps } from "./manager.ts";
+import { createProcessManager, isRemoteRecord, type ProcessManagerDeps, type RemoteProcesses } from "./manager.ts";
 import { createPgroupBackend } from "./pgroup.ts";
+import { createWindowsBackend } from "./windows.ts";
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -312,5 +313,139 @@ describe("平台 git 的容器清理：如实报告能不能确认平台的 git 
     expect(await createPgroupBackend({ table, platform: "darwin", name: "darwin-pgroup" }).cleanupPlatform()).toBe(false);
     // Linux 指定（或者探测后回退到）进程组：同样确认不了。指定时不做任何探测。
     expect(await createLinuxBackend({ dataDir: "/tmp/odpm-unused", force: "pgroup" }).cleanupPlatform()).toBe(false);
+  });
+});
+
+// ---------- 里程碑 7：按机器分派（m7-spec 3.2、4.10、12.4 第 3 条） ----------
+
+function fakeRemote() {
+  const spawned: SpawnSpec[] = [];
+  const terminated: string[] = [];
+  const cleaned: string[] = [];
+  const live = new Set<string>();
+  const remote: RemoteProcesses = {
+    async spawn(s) {
+      spawned.push(s);
+      const processId = `prc_remote_${spawned.length}`;
+      live.add(processId);
+      return { processId, pid: 7, write() {}, closeStdin() {}, onStdout() {}, onStderr() {}, exited: new Promise(() => {}) };
+    },
+    async terminate(id) {
+      terminated.push(id);
+      live.delete(id);
+    },
+    async terminateOwner(_k, id) {
+      return id === "ag_1" ? ["prc_remote_1"] : [];
+    },
+    has: (id) => live.has(id),
+    async cleanupRecord(rec) {
+      cleaned.push(rec.id);
+      return false;
+    },
+  };
+  return { remote, spawned, terminated, cleaned };
+}
+
+function setupWithRemote(platform: NodeJS.Platform, remote: ProcessManagerDeps["remote"]) {
+  const commands: Command[] = [];
+  const fb = fakeBackend();
+  const pm = createProcessManager({
+    sink: {
+      async submit(cmd) {
+        commands.push(cmd);
+        return { status: "accepted", commandId: cmd.commandId, sequence: 1, result: null, duplicate: false };
+      },
+    },
+    ids: { newId: () => "prc_local" },
+    clock: { now: () => "2026-11-15T00:00:00.000Z", nowMs: () => 0 },
+    platform,
+    paths: { dataDir: "/tmp/x" } as never,
+    backend: fb.backend,
+    ...(remote === undefined ? {} : { remote }),
+  });
+  return { pm, commands, ...fb };
+}
+
+const remoteSpec: SpawnSpec = {
+  ...spec,
+  machine: { kind: "remote", machineId: "mch_1" },
+  // 本机没有这个命令、也没有这个 PATH：走了本机的 resolveArgv 就会报找不到
+  command: "codex-only-on-server",
+  cwd: "/home/u/repo",
+  env: { PATH: "/home/u/.local/bin" },
+};
+
+describe("按机器分派（里程碑 7）", () => {
+  for (const platform of ["linux", "win32"] as const) {
+    it(`远端的在最外层交给远端：不经本机的 resolveArgv、windowsJoin、后端（${platform}）`, async () => {
+      const r = fakeRemote();
+      const s = setupWithRemote(platform, () => r.remote);
+      const child = await s.pm.spawn(remoteSpec);
+      expect(child.processId).toBe("prc_remote_1");
+      expect(r.spawned).toEqual([remoteSpec]);
+      expect(s.launches).toEqual([]);
+      // process.started 由远端那边提交，这里一条命令都不提交
+      expect(s.commands).toEqual([]);
+      // terminate、terminateOwner 也分派过去
+      expect(await s.pm.terminateOwner("agent", "ag_1", "stop")).toEqual(["prc_remote_1"]);
+      await s.pm.terminate("prc_remote_1", "stop");
+      expect(r.terminated).toEqual(["prc_remote_1"]);
+    });
+  }
+
+  it("没接上远端：服务器上的进程一律拒绝，本机后端不碰", async () => {
+    const s = setupWithRemote("linux", undefined);
+    await expect(s.pm.spawn(remoteSpec)).rejects.toThrow(/起不了服务器上的进程/);
+    const later = setupWithRemote("linux", () => null);
+    await expect(later.pm.spawn(remoteSpec)).rejects.toThrow(/起不了服务器上的进程/);
+    expect([...s.launches, ...later.launches]).toEqual([]);
+  });
+
+  it("启动时的清理（4.10）：远端记录不交给本机后端、记录照旧算没确认；本机的照常", async () => {
+    const r = fakeRemote();
+    const s = setupWithRemote("linux", r.remote);
+    const recs = [
+      { id: "prc_local_old", status: "running", container: "fake", machineId: null },
+      { id: "prc_remote_old", status: "running", container: `remote:mch_1:${"b".repeat(32)}:pgid:9`, machineId: "mch_1" },
+      // 只带 machineId（container 坏了）也算远端，不交给本机后端
+      { id: "prc_remote_odd", status: "running", container: "cgroup:/sys/fs/cgroup/x", machineId: "mch_1" },
+    ] as ManagedProcess[];
+    expect(await s.pm.cleanupLeftovers(recs)).toEqual(["prc_local_old"]);
+    expect(s.cleaned).toEqual(["prc_local_old"]);
+    expect(r.cleaned).toEqual(["prc_remote_old", "prc_remote_odd"]);
+    // 没接上远端时也一样跳过
+    const bare = setupWithRemote("linux", undefined);
+    expect(await bare.pm.cleanupLeftovers(recs)).toEqual(["prc_local_old"]);
+    expect(bare.cleaned).toEqual(["prc_local_old"]);
+  });
+
+  it("isRemoteRecord：remote: 前缀或带 machineId", () => {
+    expect(isRemoteRecord({ container: "remote:m:b:x" })).toBe(true);
+    expect(isRemoteRecord({ container: "pgid:1", machineId: "mch_1" })).toBe(true);
+    expect(isRemoteRecord({ container: "pgid:1", machineId: null })).toBe(false);
+  });
+});
+
+describe("本机后端拒绝远端记录（12.4 第 3 条）", () => {
+  const remoteRec = { id: "prc_r", status: "running", pid: 1, startedAtOs: "t", commandLine: "x", container: `remote:mch_1:${"b".repeat(32)}:pgid:1`, machineId: "mch_1" } as ManagedProcess;
+  const withMachine = { ...remoteRec, container: "pgid:1" } as ManagedProcess;
+
+  it("assertLocalRecord", () => {
+    expect(() => assertLocalRecord(remoteRec)).toThrow(/服务器上的/);
+    expect(() => assertLocalRecord(withMachine)).toThrow(/服务器上的/);
+    expect(() => assertLocalRecord({ ...remoteRec, container: "pgid:1", machineId: null })).not.toThrow();
+  });
+
+  it("linux、pgroup、windows 的 cleanupRecord 看到远端记录直接抛错", async () => {
+    const table = { startTime: async () => null, argv: async () => null } as unknown as Parameters<typeof createPgroupBackend>[0]["table"];
+    const backends = [
+      createLinuxBackend({ dataDir: "/tmp/odpm-unused", force: "pgroup" }),
+      createPgroupBackend({ table, platform: "linux", name: "pgroup" }),
+      createWindowsBackend({ dataDir: "/tmp/odpm-unused" }),
+    ];
+    for (const b of backends) {
+      await expect(b.cleanupRecord(remoteRec)).rejects.toThrow(/服务器上的/);
+      await expect(b.cleanupRecord(withMachine)).rejects.toThrow(/服务器上的/);
+    }
   });
 });

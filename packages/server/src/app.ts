@@ -104,6 +104,8 @@ import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { createLocalHost } from "./host/local.ts";
 import type { Host } from "./host/api.ts";
+import { RemoteProcessManager } from "./remote/backend.ts";
+import { createRemoteAgentDirs } from "./remote/dirs.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -524,6 +526,19 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   if (nextRecovery.action === "renamed") vault.setNotice("上次的轮换已经提交，主密钥文件在这次启动时换上了");
 
   // 打包版的 Windows 只用安装目录里预编译的 odjob.exe（m6-spec 4.9 第 1 点、第 8 节）；开发版没有，照旧在数据目录里现编。
+  // 里程碑 7（m7-spec 3.2）：服务器上的进程经助手起（连接管理在下面建，这里按需取它的会话）。
+  const remoteProcesses = new RemoteProcessManager({
+    sink: bus,
+    ids: idGen,
+    clock,
+    logger,
+    session: (machineId) => machines.get(machineId)?.current ?? null,
+    linkSettled: async (machineId) => {
+      await machines.get(machineId)?.link.idle();
+    },
+    // 断线之后才登记上的进程：让连接管理补报 offline（P1 复核第 1 条）
+    lateLost: (machineId, session, processIds) => machines.reportLateLost(machineId, session, processIds),
+  });
   const processes = (opts.processManager ?? createProcessManager)({
     sink: bus,
     ids: idGen,
@@ -531,6 +546,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     platform,
     paths,
     logger,
+    remote: remoteProcesses,
     ...(L.odjobExe ? { windows: { odjobPath: L.odjobExe } } : {}),
   });
   // 本机的 Host（m7-spec 3.3）：平台的 git 在本机的平台容器里跑。服务器上的 Host、Git 由 machines（S/remote/registry.ts）给，见 gitFor。
@@ -802,6 +818,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
+      // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
+      // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      remoteDirs: createRemoteAgentDirs({
+        home: (machineId) => store.get("machines", machineId)?.facts?.home ?? null,
+        instanceId: () => machines.instanceId(),
+        session: (machineId) => machines.get(machineId)?.current ?? null,
+      }),
       redactText: redactText,
       headCommit: async (cwd) => {
         try {
@@ -1036,6 +1059,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
+    // 重连时先等旧连接上没定下来的 process.started；清理结果不报这次连接起的（P1 复核第 1 条）
+    remoteProcesses: () => remoteProcesses,
   });
   const handlers = createEffectHandlers({
     store,

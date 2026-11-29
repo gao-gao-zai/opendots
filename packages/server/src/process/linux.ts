@@ -11,7 +11,7 @@ import type { ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { Logger } from "./api.ts";
-import { instanceKey, readFirstLine, waitExit, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
+import { assertLocalRecord, instanceKey, readFirstLine, waitExit, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
 import {
   CGROUP_ROOT,
   cgroupPopulated,
@@ -342,6 +342,7 @@ export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
       return launchCgroup(mode, input);
     },
     async cleanupRecord(rec: ManagedProcess) {
+      assertLocalRecord(rec);
       if (rec.container.startsWith("cgroup:")) return cleanupCgroupRecord(rec.container.slice("cgroup:".length));
       if (rec.container.startsWith("pgid:")) return pgroup.cleanupRecord(rec);
       logger?.warn("不认识的容器记录，跳过", { processId: rec.id, container: rec.container });

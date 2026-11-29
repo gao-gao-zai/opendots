@@ -7,8 +7,9 @@
 import { createWriteStream, mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ManagedChild, ProcessManager, ProcessOwnerKind, TerminateReason } from "@opendots/contracts";
+import type { ManagedChild, ProcessManager, ProcessOwnerKind, SpawnSpec, TerminateReason } from "@opendots/contracts";
 import { pickEnv } from "../git/git.ts";
+import { throwIfLost } from "../remote/errors.ts";
 import { ensureDir, removeDir } from "../runtime/tmp.ts";
 
 export type SandboxPreset = "read_only" | "workspace_write";
@@ -279,11 +280,13 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
   const dropTmp = async () => {
     if (input.tmpDir) await removeDir(input.tmpDir).catch(() => {});
   };
+  // 远端的检查、初始化归 W1（6.6）：接进来时这里换成 Agent 所在的机器
+  const machine: SpawnSpec["machine"] = { kind: "local" };
   let child: ManagedChild;
   try {
     if (input.tmpDir) await ensureDir(input.tmpDir);
     child = await input.processes.spawn({
-      machine: { kind: "local" },
+      machine,
       owner: input.owner,
       agentId: input.agentId,
       generation: input.generation ?? 0,
@@ -311,16 +314,22 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
   const cancelTimer = schedule(input.timeoutMs, () => stop("timeout", input.timeoutReason ?? "check_timeout"));
   const onAbort = () => stop("abort", "stop");
   input.signal?.addEventListener("abort", onAbort, { once: true });
+  // 远端进程随连接断了（exited 带 lost，m7-spec 4.6 第 6 条）：进程树没确认结束，不算检查失败，临时目录也不能删
+  let lost = false;
   try {
     const exit = await child.exited;
     await finishOutput();
+    if (exit.lost) {
+      lost = true;
+      throwIfLost(exit, machine);
+    }
     if (ended === "abort") return result("cancelled", null);
     if (ended === "timeout") return result("timed_out", null);
     return result(exit.code === 0 ? "passed" : "failed", exit.code);
   } finally {
     cancelTimer();
     input.signal?.removeEventListener("abort", onAbort);
-    // 进程树已经确认结束（child.exited 之后），临时目录里不会再有人写。
-    await dropTmp();
+    // 进程树已经确认结束（child.exited 之后、没带 lost），临时目录里不会再有人写。随连接断了的留给助手的 fs.pruneTmp（4.4）。
+    if (!lost) await dropTmp();
   }
 }
