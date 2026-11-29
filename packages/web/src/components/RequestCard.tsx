@@ -26,9 +26,11 @@ import type { AgentPreset, Request } from "@opendots/contracts";
 import { commands, useCommand } from "../api/commands.ts";
 import { hostPresetLabel, hostPresetMeaning } from "../pages/agents/agentForm.ts";
 import { qk } from "../api/keys.ts";
+import { useMachineNames } from "../api/machines.ts";
 import { useAgent, useDots, useProjects, useSettings, useWorkspaces } from "../api/queries.ts";
 import { RUN_ON_LABEL, runOnOf, runOnText } from "../lib/checkRunOn.ts";
 import { dotNameProblem } from "../lib/dotName.ts";
+import { bodyWithoutRisk, noSandboxRiskOf, spawnMachineLine, spawnMachineName } from "../lib/machineRefs.ts";
 import { dataString, dotProposalOf, infoApprovalOf, requestData, responseUi } from "../lib/requests.ts";
 import type { ResponseOption } from "../lib/requests.ts";
 import { links, useRoute } from "../lib/router.ts";
@@ -80,6 +82,8 @@ function Note({ children, danger, icon = "info" }: { children: ReactNode; danger
 interface WorkspaceInfo {
   name: string;
   path: string;
+  /** 里程碑 7：服务器上的工作区在哪台机器上，本机的为 null。 */
+  machineId: string | null;
 }
 
 function useWorkspaceInfo(workspaceId: string | null): WorkspaceInfo | null {
@@ -90,7 +94,7 @@ function useWorkspaceInfo(workspaceId: string | null): WorkspaceInfo | null {
   if (!ws) return null;
   const project = projects.data?.items.find((p) => p.id === ws.projectId);
   const extra = ws.kind === "worktree" ? (ws.shortName ?? ws.branch) : null;
-  return { name: `${project?.name ?? label(workspaceKind, ws.kind)}${extra ? ` · ${extra}` : ""}`, path: ws.path };
+  return { name: `${project?.name ?? label(workspaceKind, ws.kind)}${extra ? ` · ${extra}` : ""}`, path: ws.path, machineId: ws.machineId ?? null };
 }
 
 /** 目录的最后一段（找不到工作区时只给目录，用它当名字，全路径放进悬停提示）。 */
@@ -129,6 +133,10 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
   const ws = useWorkspaceInfo(dataString(d, "workspaceId"));
   const wsName = ws?.name ?? (path ? baseName(path) : null);
   const wsPath = ws?.path ?? path;
+  // 里程碑 7（m7-spec 11.2 末、8.3、13.2）：服务器上的写明在哪台服务器上；没有沙箱的写风险
+  const machineNames = useMachineNames();
+  const machine = spawnMachineName(d, ws?.machineId ?? null, machineNames);
+  const risk = noSandboxRiskOf(d);
   const levelNote = p && p !== "full_access" && PRESETS.includes(p) ? (host ? hostPresetMeaning : levelMeaning)[p as AgentPreset] : null;
   const netNote = network && p !== "full_access";
   const explain = (wsName || levelNote || enforcementText) && (
@@ -152,7 +160,14 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
   );
   const notes = (
     <>
-      {p === "full_access" ? (
+      {machine && <Note icon="monitor">{spawnMachineLine(machine, host)}</Note>}
+      {risk ? (
+        // 服务器上没有沙箱的 Codex（m7-spec 8.3）：只能完全访问、每次要你批准，写明能碰到什么
+        <Note danger>
+          <strong>没有沙箱：</strong>
+          {risk}
+        </Note>
+      ) : p === "full_access" ? (
         <Note danger>
           <strong>完全访问：</strong>
           {host ? hostPresetMeaning.full_access : presetMeaning.full_access}
@@ -174,10 +189,11 @@ function SpawnDetails({ r, onAgentPage = false }: { r: Request; onAgentPage?: bo
     <>
       <dl className="kv">
         {host && <><dt>执行目标</dt><dd>电脑任务</dd></>}
+        {machine && <><dt>服务器</dt><dd>{machine}</dd></>}
         {r.body && (
           <>
             <dt>要做的事</dt>
-            <dd className="msg-text">{r.body}</dd>
+            <dd className="msg-text">{bodyWithoutRisk(r.body, risk)}</dd>
           </>
         )}
         {runtimeName && (

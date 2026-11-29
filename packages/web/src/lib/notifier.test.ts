@@ -81,8 +81,8 @@ describe("事件 → 要弹的东西（第 8.2 节的分类）", () => {
     expect(candidateOf(turnEvent({ status: "running" }))).toBeNull();
   });
 
-  it("每个分类都有归属（表里的通知种类都是有效分类），设置页按第 8.2 节的顺序列八个", () => {
-    expect(NOTIFY_CATEGORIES).toEqual(["pendingRequests", "dotQuestion", "workOrderFinished", "dotTrouble", "budget", "vault", "scheduleFired", "agentTurnEnded"]);
+  it("每个分类都有归属（表里的通知种类都是有效分类），设置页按第 8.2 节的顺序列八个，后面是里程碑 7 的机器连接", () => {
+    expect(NOTIFY_CATEGORIES).toEqual(["pendingRequests", "dotQuestion", "workOrderFinished", "dotTrouble", "budget", "vault", "scheduleFired", "agentTurnEnded", "machineLink"]);
     for (const c of Object.values(NOTIFICATION_CATEGORY)) expect(NOTIFY_CATEGORIES).toContain(c);
     // 默认开关照第 8.2 节：最后两类关着
     expect(NOTIFY_CATEGORIES.filter((c) => !N[c])).toEqual(["scheduleFired", "agentTurnEnded"]);

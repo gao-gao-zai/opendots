@@ -11,11 +11,16 @@ import {
   enforcementText,
   supportedLevels,
 } from "@opendots/contracts";
-import type { AgentPreset, AgentRuntime, LevelRuntime, Workspace } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, LevelRuntime, MachineView, Project, Workspace } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 
 export interface AgentFormState {
   executionKind: "workspace" | "host";
+  /**
+   * 里程碑 7（m7-spec 11.1、13.2）：电脑任务在哪台机器上跑（机器编号）；空字符串是本机。
+   * 工作区任务不用填：在项目所在的机器上（Project.machineId）。
+   */
+  machineId: string;
   /** 外部智能体条目；空字符串：用设置里的默认条目（不可用时用第一个可用的，见 chosenRuntime）。 */
   runtimeId: string;
   projectId: string;
@@ -38,6 +43,7 @@ export interface AgentFormState {
 
 export const EMPTY_AGENT_FORM: AgentFormState = {
   executionKind: "workspace",
+  machineId: "",
   runtimeId: "",
   projectId: "",
   workspaceMode: "existing",
@@ -83,10 +89,54 @@ export function usableRuntimes(list: readonly AgentRuntime[] | undefined, kind: 
   return (list ?? []).filter((rt) => runtimeUsable(rt) && (kind === "workspace" || hostLevelChoices(rt, false).some((c) => c.actual !== null)));
 }
 
+/**
+ * Agent 在哪台机器上跑（null 是本机）：电脑任务看表单里选的机器，工作区任务看项目在哪台机器上（m7-spec 11.1、12.3）。
+ */
+export function formMachineId(f: Pick<AgentFormState, "executionKind" | "machineId" | "projectId">, projects: readonly Pick<Project, "id" | "machineId">[]): string | null {
+  if (f.executionKind === "host") return f.machineId || null;
+  return projects.find((p) => p.id === f.projectId)?.machineId ?? null;
+}
+
+/** 表单里列出的条目（13.2）：能用的里面只要这台机器的（本机的、或者"Codex@gpu1"这类这台服务器的）。 */
+export function machineRuntimes(list: readonly AgentRuntime[] | undefined, kind: AgentFormState["executionKind"], machineId: string | null): AgentRuntime[] {
+  return usableRuntimes(list, kind).filter((rt) => (rt.machineId ?? null) === machineId);
+}
+
+/** 换了电脑任务的机器：条目、模型、档位都重新选（不同机器上的条目、能力不一样）。 */
+export function switchHostMachine(f: AgentFormState, machineId: string): AgentFormState {
+  if (f.machineId === machineId) return f;
+  return { ...f, machineId, runtimeId: "", model: "", reasoningEffort: "", preset: "read_only", network: false };
+}
+
+type MachineChoice = Pick<MachineView, "id" | "name" | "enabled" | "link">;
+
+/** 服务器的状态写在名字后面：连着的不写，停用、连不上的写出来（照样能选：你直接建的排队等它连上）。 */
+function machineStateNote(m: MachineChoice): string {
+  if (!m.enabled) return "（已停用）";
+  return m.link.state === "ready" ? "" : m.link.state === "connecting" ? "（连接中）" : "（现在连不上）";
+}
+
+/**
+ * 电脑任务"在哪台机器上"的下拉（11.1、13.2）：本机加上登记的服务器。你直接建的不受 Dot 的 hostMachineIds 限制
+ * （core 的 agent.create，O1），所以列全部；选着的机器删了也留一项，免得下拉框显示错。
+ */
+export function hostMachineOptions(machines: readonly MachineChoice[], current: string): { value: string; label: string }[] {
+  const out = [{ value: "", label: "本机" }, ...machines.map((m) => ({ value: m.id, label: `服务器 ${m.name}${machineStateNote(m)}` }))];
+  if (current && !machines.some((m) => m.id === current)) out.push({ value: current, label: `服务器 ${current}（找不到）` });
+  return out;
+}
+
+/** 项目下拉的一项：服务器上的写"在 gpu1 上"。 */
+export function projectOptionLabel(p: Pick<Project, "name" | "machineId">, machines: readonly Pick<MachineView, "id" | "name">[]): string {
+  if (!p.machineId) return p.name;
+  const name = machines.find((m) => m.id === p.machineId)?.name ?? p.machineId;
+  return `${p.name}（在 ${name} 上）`;
+}
+
 /** 切换目标不继承更宽的权限；电脑任务由平台分配目录，不沿用项目写入选项。 */
 export function switchExecutionKind(f: AgentFormState, executionKind: AgentFormState["executionKind"]): AgentFormState {
   if (f.executionKind === executionKind) return f;
-  return { ...f, executionKind, preset: executionKind === "host" ? "read_only" : EMPTY_AGENT_FORM.preset, network: false, changeScope: "", allowSharedWrite: false };
+  return { ...f, executionKind, preset: executionKind === "host" ? "read_only" : EMPTY_AGENT_FORM.preset, network: false, changeScope: "", allowSharedWrite: false, machineId: "" };
 }
 
 export const hostPresetLabel: Record<AgentPreset, string> = {
@@ -224,7 +274,7 @@ export function agentCreateBody(f: AgentFormState, workspaceId: string, runtimeI
   const scope = parseLines(f.changeScope);
   return {
     ...(runtimeId ? { runtimeId } : {}),
-    target: f.executionKind === "host" ? { kind: "host" } : { kind: "workspace", workspaceId },
+    target: f.executionKind === "host" ? (f.machineId ? { kind: "host", machineId: f.machineId } : { kind: "host" }) : { kind: "workspace", workspaceId },
     title: f.title.trim(),
     brief: f.brief,
     preset: f.preset,

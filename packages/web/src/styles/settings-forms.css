@@ -346,3 +346,11 @@
 .autostart-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); min-width: 0; max-width: 100%; }
 .autostart-note { min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .autostart-limit { flex: 1 1 100%; min-width: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
+
+/* 里程碑 7 U2（m7-spec 13.2）：外部智能体按机器分组的小标题（本机一组、每台服务器一组）；在服务器上 clone 的进度 */
+.rt-group-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-3); }
+.rt-group-title h3 { margin: 0; font-size: var(--fs-md, 15px); font-weight: 600; }
+.clone-progress { display: grid; gap: var(--sp-2); min-width: 0; }
+.clone-progress p { margin: 0; overflow-wrap: anywhere; }
+.machine-banner .ro-text { overflow-wrap: anywhere; }
+.clone-progress .clone-failed { color: var(--st-err-text); }

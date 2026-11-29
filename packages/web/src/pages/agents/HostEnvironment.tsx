@@ -10,7 +10,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
 import { copyText } from "../../lib/clipboard.ts";
-import { canCleanHostEnvironment, hostEnvironmentLabel } from "./hostEnvironment.ts";
+import { canCleanHostEnvironment, hostEnvironmentLabel, hostEnvironmentUnreachableText } from "./hostEnvironment.ts";
 
 export interface HostEnvironmentView {
   agentId: string;
@@ -21,6 +21,8 @@ export interface HostEnvironmentView {
   outputPath: string | null;
   bytes: number | null;
   error: string | null;
+  /** 里程碑 7（m7-spec 11.2、13.2）：服务器上的电脑任务，这台服务器现在连不上时是它的名字。老的服务端不带。 */
+  unreachableMachine?: string | null;
 }
 
 export function HostEnvironment({ a }: { a: Agent }) {
@@ -46,13 +48,16 @@ export function HostEnvironment({ a }: { a: Agent }) {
   const queried = env.data?.environmentGeneration === a.hostEnvironment?.generation ? env.data : null;
   const state = snapshotState === "ready" && queried && ["missing", "invalid"].includes(queried.state) ? queried.state : snapshotState;
   const data = queried?.state === state ? queried : null;
-  const error = a.hostEnvironment?.error ?? data?.error;
+  // 服务器连不上（m7-spec 11.2）：路径、占用这时查不到，单独写一段提示，不当成目录出错
+  const unreachable = queried?.unreachableMachine ?? null;
+  const error = a.hostEnvironment?.error ?? (unreachable ? null : data?.error);
   const canClean = canCleanHostEnvironment(a) && state !== "invalid";
   return (
     <section className="card card-pad host-environment" aria-label="电脑任务工作文件">
       <h3 className="sec-title">电脑任务 · {hostEnvironmentLabel(state)}</h3>
       <p className="muted small">项目变更对比、Git 提交和项目检查不适用。实际操作和结果文件见时间线与汇报。</p>
       {error && <div className="notice danger">{error}</div>}
+      {unreachable && <div className="notice">{hostEnvironmentUnreachableText(unreachable)}</div>}
       {state === "cleaned" && <p>消息和汇报已保留。重新打开时会分配新工作环境、新开会话接续；以前的工作文件不会恢复。</p>}
       {state === "missing" && <p className="notice danger">工作目录异常丢失。请恢复原文件，或{snapshotState === "ready" ? "先清理旧环境，再" : ""}使用“新环境重新打开”创建新的工作环境和会话。</p>}
       {state === "invalid" && <p className="notice danger">平台无法确认工作目录归属，无法安全使用或清理。请按上面的错误核对原目录。</p>}
@@ -60,7 +65,7 @@ export function HostEnvironment({ a }: { a: Agent }) {
         <summary>查看工作目录与占用</summary>
         {open && env.isPending && <Loading />}
         <ErrorBox error={env.error} />
-        {data && (
+        {data && !unreachable && (
           <dl className="kv">
             <dt>环境</dt><dd>第 {data.environmentGeneration} 代</dd>
             <dt>工作目录</dt><dd>{data.workPath ? <><code>{data.workPath}</code> <Button onClick={async () => setCopied(await copyText(data.workPath!) ? "work" : "failed")}>{copied === "work" ? "已复制" : "复制路径"}</Button></> : "当前没有工作目录"}</dd>

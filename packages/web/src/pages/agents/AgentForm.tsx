@@ -12,6 +12,7 @@ import { enforcement, runtimeKindLabel } from "@opendots/contracts";
 import type { AgentPreset, AgentRuntime } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
+import { useMachines } from "../../api/machines.ts";
 import { useProjects, useSettings, useSystem, useWorkspaces } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { Segmented } from "../../components/Controls.tsx";
@@ -29,6 +30,11 @@ import {
   agentCreateBody,
   agentFormIssues,
   chosenRuntime,
+  formMachineId,
+  hostMachineOptions,
+  machineRuntimes,
+  projectOptionLabel,
+  switchHostMachine,
   levelChoices,
   levelNote,
   hostLevelChoices,
@@ -39,7 +45,6 @@ import {
   runtimeModels,
   selectableWorkspaces,
   switchExecutionKind,
-  usableRuntimes,
   workspaceCreateBody,
 } from "./agentForm.ts";
 import type { AgentFormState, LevelChoice } from "./agentForm.ts";
@@ -133,12 +138,19 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
   const system = useSystem();
   const ownerOf = useWorkspaceOwners();
   const settings = useSettings();
+  const machines = useMachines();
+  const machineList = machines.data?.items ?? [];
+  const projectList = projects.data?.items ?? [];
+  // 里程碑 7（m7-spec 11.1、13.2）：Agent 在哪台机器上；条目只列这台机器的
+  const machineId = formMachineId(f, projectList);
+  const machine = machineId ? (machineList.find((m) => m.id === machineId) ?? null) : null;
+  const machineLabel = machineId ? (machine?.name ?? machineId) : null;
   const all = workspaces.data?.items ?? [];
   const usable = f.projectId ? selectableWorkspaces(all, f.projectId) : [];
   const chosen = all.find((w) => w.id === f.workspaceId);
   // 条目：老的后台没有 runtimes（undefined），只当 Codex，不给选
   const runtimes = system.data?.runtimes;
-  const usableRts = usableRuntimes(runtimes, f.executionKind);
+  const usableRts = machineRuntimes(runtimes, f.executionKind, machineId);
   const rt: AgentRuntime | null = chosenRuntime(usableRts, f.runtimeId, settings.data?.agents.defaultRuntime);
   const levelRt = rt ?? LEGACY_CODEX;
   const levels = host ? hostLevelChoices(rt, f.network) : levelChoices(levelRt, f.network);
@@ -195,15 +207,27 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
             />
           </FieldRow>
           {host ? (
-            <div className="set-row set-row-note">
-              <p>无需项目或工作区。平台会分配专用工作目录；工作文件保留到你显式清理。默认只读、关闭外部联网。</p>
-            </div>
+            <>
+              {(machineList.length > 0 || f.machineId) && (
+                <SelectRow
+                  label="在哪台机器上"
+                  hint={machineLabel ? tf.hostOnMachine(machineLabel) : tf.hostOnLocal}
+                  value={f.machineId}
+                  onChange={(v) => setF((x) => switchHostMachine(x, v))}
+                  options={hostMachineOptions(machineList, f.machineId)}
+                />
+              )}
+              <div className="set-row set-row-note">
+                <p>无需项目或工作区。平台会分配专用工作目录；工作文件保留到你显式清理。默认只读、关闭外部联网。</p>
+              </div>
+            </>
           ) : <>
           <SelectRow
             label="项目"
+            hint={machineLabel ? tf.projectOnMachine(machineLabel) : undefined}
             value={f.projectId}
-            onChange={(v) => setF((x) => ({ ...x, projectId: v, workspaceId: "" }))}
-            options={[{ value: "", label: "选一个项目" }, ...(projects.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))]}
+            onChange={(v) => setF((x) => ({ ...x, projectId: v, workspaceId: "", runtimeId: "", model: "", reasoningEffort: "" }))}
+            options={[{ value: "", label: "选一个项目" }, ...projectList.map((p) => ({ value: p.id, label: projectOptionLabel(p, machineList) }))]}
             error={attempt.errorOf("projectId")}
           />
           <FieldRow label="工作区" hint={f.projectId ? "用已有的，或者先新开一个 worktree" : "先选项目"}>
@@ -269,7 +293,15 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
           {(runtimes !== undefined || host) && (
             <SelectRow
               label="智能体"
-              hint={rt ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version) : host ? "此电脑尚无已验证支持电脑任务的智能体；请在设置里检测条目" : tf.runtimeNone}
+              hint={
+                rt
+                  ? tf.runtimeHint(runtimeKindLabel(rt), rt.status.version)
+                  : machineLabel
+                    ? tf.runtimeNoneOnMachine(machineLabel, host)
+                    : host
+                      ? "此电脑尚无已验证支持电脑任务的智能体；请在设置里检测条目"
+                      : tf.runtimeNone
+              }
               value={rt?.id ?? ""}
               disabled={!rt}
               onChange={(v) => setF((x) => ({ ...x, runtimeId: v, model: "", reasoningEffort: "", ...(host ? { preset: "read_only" as const, network: false } : {}) }))}

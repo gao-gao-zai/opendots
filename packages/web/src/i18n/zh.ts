@@ -200,7 +200,7 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
   work_order_budget: "任务单的预算用完了",
   // 里程碑 6（m6-spec 4.7）：全局暂停时排队的不启动；继续以后照常按排队的先后启动（core/schedule.ts 的 startAgents，D-150）
   platform_paused: "所有工作暂停着，继续以后按先来先到启动",
-  // 里程碑 7（m7-spec 4.6 第 7 条）：网页再按机器写"等机器 gpu1 连上"（U2 块）
+  // 里程碑 7（m7-spec 4.6 第 7 条）：有机器名时网页写"等机器 gpu1 连上"（lib/machineRefs.ts 的 queuedReasonText）
   machine_unavailable: "等服务器连上",
 };
 
@@ -863,6 +863,14 @@ export const agentForm = {
   runtimeHint: (kind: string, version: string | null) => `${kind}${version ? ` ${version}` : ""} · 只列出启用、可用的，别的在设置里启用`,
   runtimeNone: "在设置的外部智能体里启用一个",
   runtimeEmpty: "没有可用的外部智能体",
+  // 里程碑 7（m7-spec 11.1、13.2）：服务器上的电脑任务、项目
+  hostOnLocal: "默认在本机。也可以选登记过的 SSH 服务器：电脑任务会在服务器上以你的账号运行",
+  hostOnMachine: (name: string) => `这个电脑任务会在服务器 ${name} 上以你的账号运行；连不上时排队，等它连上`,
+  projectOnMachine: (name: string) => `这个项目在服务器 ${name} 上：Agent 也在那台服务器上跑，外部智能体只列那台服务器的`,
+  runtimeNoneOnMachine: (name: string, host: boolean) =>
+    host
+      ? `服务器 ${name} 上还没有验证支持电脑任务的条目：连上、检测过后自动建“Codex@${name}”`
+      : `服务器 ${name} 上还没有能用的条目：连上、检测过后自动建“Codex@${name}”“Claude@${name}”`,
   modelsNone: "没取到模型列表，用默认模型",
   defaultModel: "默认模型",
   defaultModelNamed: (model: string) => `默认模型（${model}）`,
@@ -1006,6 +1014,8 @@ export const notifyText = {
     vault: ["密钥库", "解锁口令连错 5 次、锁定中等你解锁"],
     scheduleFired: ["定时任务触发", "定时任务到点，叫醒了 Dot"],
     agentTurnEnded: ["Agent 一轮结束", "每个 Agent 的每一轮结束都弹，比较多"],
+    // 里程碑 7（m7-spec 2.6 第 5 条、13.2）
+    machineLink: ["机器连接", "和服务器的连接断了（上面的 Agent 已停下）、重新连上后清掉了上一次留下的进程"],
   },
   howTitle: "怎么弹",
   suppressWhenFocused: ["前台时不弹", "页面在前台而且有焦点时，只在页面右下角提示一下"],
