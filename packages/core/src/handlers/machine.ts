@@ -2,9 +2,13 @@
 // 里程碑 7（m7-spec 12.2）：机器的命令。K3 块：登记、改、删、确认指纹和身份、连接、断开、装 SDK、重新探测，
 // 以及连接管理报来的指纹和事实（machine.host_key_result、machine.facts）。
 // K4 块：连接状态（machine.link，4.6 断线、3.5 身份变了）、重连后的清理结果（machine.cleaned，4.4）、放弃进程（4.5）。
-// 还没接上的（L1 块的 project.clone）照旧一律拒绝：远端功能绝不悄悄落到本机（m7-spec 12.4）。
+// L1 块：在服务器上 clone（project.clone，第 10 节）：校验后排一个 project.clone 动作；clone 好的结果回来时照 project.create 登记（results.ts）。
 // 除了四条平台内部的，全部只有你能发（decide.ts 的 USER_ONLY_COMMANDS，D-352）；平台内部的四条只认 actor=runtime。
 import {
+  CLONE_TMP_MARK,
+  cloneBranchProblem,
+  cloneDefaultName,
+  cloneUrlProblem,
   REMOTE_RUNTIME_KINDS,
   remoteRuntimeId,
   remoteRuntimeName,
@@ -132,16 +136,12 @@ function connectBlocker(m: Machine): string | null {
 }
 
 /** 这台机器上还没做完的、本块的动作（machine:<编号> 队列）。 */
-function machineEffects(d: Draft, machineId: string, types?: readonly ("machine.probe" | "machine.connect" | "machine.install_sdk")[]) {
+function machineEffects(d: Draft, machineId: string, types?: readonly ("machine.probe" | "machine.connect" | "machine.install_sdk" | "project.clone")[]) {
   return d.effects({ queueKey: `machine:${machineId}`, status: ["pending", "running"], ...(types ? { type: [...types] } : {}) });
 }
 
 function requirePlatform(cmd: { actor: string }, type: string): void {
   if (cmd.actor !== "runtime") reject("forbidden", `${type} 只由平台内部提交`);
-}
-
-function notYet(): never {
-  reject("invalid_state", "SSH 服务器的功能还没做好");
 }
 
 /** 机器已经删了：平台内部报来的结果跳过（照 machine.host_key_result）。 */
@@ -424,7 +424,39 @@ export const machineHandlers: H = {
     );
     d.result = { machineId: m.id, abandoned: picked, ignored };
   },
-  "project.clone": notYet,
+  /**
+   * 在服务器上 clone（m7-spec 第 10 节，D-354，只有你能发）：机器要连着；地址照 10.2 只收 https、ssh、scp 写法；
+   * 目标是服务器上的绝对路径（父目录要存在、目标不存在或是空目录，由助手核对）。排一个 project.clone 动作（machine:<编号> 队列），
+   * 助手 clone 到同级临时目录再改名；结果回来时登记成项目（results.ts）。
+   */
+  "project.clone"(d, cmd) {
+    const p = cmd.body.payload;
+    const m = must(d, "machines", p.machineId, "服务器");
+    if (!m.enabled) reject("invalid_state", `服务器 ${m.name} 已停用，先启用它`);
+    if (m.link.state !== "ready") reject("invalid_state", `服务器 ${m.name} 没连上，连上后才能在上面 clone`);
+    const urlProblem = cloneUrlProblem(p.url);
+    if (urlProblem) reject("bad_request", urlProblem);
+    if (p.branch !== undefined) {
+      const branchProblem = cloneBranchProblem(p.branch);
+      if (branchProblem) reject("bad_request", branchProblem);
+    }
+    const target = p.targetPath;
+    if (target === "/") reject("bad_request", "目标目录不能是 /");
+    if (target.slice(target.lastIndexOf("/") + 1).includes(CLONE_TMP_MARK)) reject("bad_request", `目标目录的名字里不能有 ${CLONE_TMP_MARK}（这是 OpenDots 的临时目录）`);
+    const home = m.facts?.home ?? null;
+    if (home !== null) {
+      const remoteRoot = home === "/" ? "/.opendots-remote" : `${home}/.opendots-remote`;
+      if (target === remoteRoot || target.startsWith(`${remoteRoot}/`)) reject("bad_request", `目标目录不能放在 OpenDots 自己的目录 ${remoteRoot} 里`);
+    }
+    if (d.find("projects", { machineId: m.id, rootPath: target }).length > 0) reject("conflict", `服务器 ${m.name} 上的目录 ${target} 已经登记过`);
+    const busy = machineEffects(d, m.id, ["project.clone"]).some((e) => e.body.type === "project.clone" && e.body.payload.targetPath === target);
+    if (busy) reject("conflict", `服务器 ${m.name} 上正在往 ${target} clone`);
+    const name = p.name?.trim() || cloneDefaultName(target);
+    // 命令要产生事件：照 machine.refresh，机器记录记一次 updatedAt（clone 的进度在 server 的内存里，不进读模型）
+    save(d, m, {});
+    const effectId = d.effect({ type: "project.clone", payload: { machineId: m.id, url: p.url, targetPath: target, branch: p.branch ?? null, name } });
+    d.result = { machineId: m.id, targetPath: target, effectId };
+  },
 
   /**
    * 拿主机指纹的结果（m7-spec 2.2、14.2，平台内部）：拿到的进 pendingHostKeys 等你确认；和已确认的一样就不用再确认。

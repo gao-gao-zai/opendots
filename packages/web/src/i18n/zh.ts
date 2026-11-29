@@ -349,6 +349,7 @@ export const notificationKind: Record<NotificationKind, string> = {
   // 里程碑 7（m7-spec 2.6、2.7）
   machine_link: "服务器连接",
   machine_cleaned: "服务器上的进程已清理",
+  project_clone: "服务器上 clone 没成",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
