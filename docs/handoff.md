@@ -456,7 +456,7 @@ pnpm lint
 
 ### 3.11 后续计划（还没排期）
 
-- **SSH 远程服务器上的项目、厂商云端 Agent**（D-342）：2026-11-28 只做了调研，你定先不做。结论和动手时第一步要实测的项，见 [research/remote-ssh-and-cloud-agents.md](research/remote-ssh-and-cloud-agents.md)。
+- **SSH 远程服务器上的项目、厂商云端 Agent**（D-342）：2026-11-28 只做了调研，你定先不做。2026-11-29 改成：SSH 服务器上的项目按"断线就停"在里程碑 7 做（D-343～D-355，规格 [m7-spec.md](m7-spec.md)），厂商云端照旧放后续。结论和动手时第一步要实测的项，见 [research/remote-ssh-and-cloud-agents.md](research/remote-ssh-and-cloud-agents.md)。
 
 ## 4. 不可违反的原则
 

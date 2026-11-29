@@ -1,13 +1,14 @@
 # OpenDots 里程碑 7 细化设计：在 SSH 服务器上做项目
 
-v0.2（草稿），2026-11-29。在 [m1-spec.md](./m1-spec.md) 到 [m6-spec.md](./m6-spec.md)、[projectless-agent-design.md](./projectless-agent-design.md) 和 main `02c6701` 之上，只写增量。调研在 [research/remote-ssh-and-cloud-agents.md](./research/remote-ssh-and-cloud-agents.md)（D-342），那份是按"断线继续跑"写的；这一版按你定的"断线就停"收窄，"继续跑"相关的东西（补发、去重、挂起请求、重启接回、常驻服务、接管别人的连接）全部不做，放进第 22 节的后续计划。
+v0.3，2026-11-29。在 [m1-spec.md](./m1-spec.md) 到 [m6-spec.md](./m6-spec.md)、[projectless-agent-design.md](./projectless-agent-design.md) 和 main `02c6701` 之上，只写增量。调研在 [research/remote-ssh-and-cloud-agents.md](./research/remote-ssh-and-cloud-agents.md)（D-342），那份是按"断线继续跑"写的；这一版按你定的"断线就停"收窄，"继续跑"相关的东西（补发、去重、挂起请求、重启接回、常驻服务、接管别人的连接）全部不做，放进第 22 节的后续计划。
 
-第 19 节是建议新增的决定（D-343 起），第 20 节是要你拍板的问题，都附推荐。你确认之前，正文按推荐写，改动已有决定的地方标"（待你确认，D-3xx）"。标"待实测"的，结论以第 16 节的实测为准，实测推翻了就改这里。
+第 19 节是新增的决定（D-343～D-355），第 20 节是要你拍板的问题；2026-11-29 你都按推荐定了（第 18 题、机器名不能改、要继承的环境变量名三条单独问过，也按推荐），决定已写进 decisions.md 第三十九节。标"待实测"的，结论以第 16 节的实测为准，实测推翻了推荐的，再单独问你。
 
 修订记录：
 
 - v0.1（2026-11-29）：初稿。事实来源：D-342 的调研、按代码逐处核对的改动清单（交接 `m7-ssh-code-map-2026-11-29.json`，按"断线就停"删掉了"继续跑"那部分）、你 2026-11-29 定的 16 条要求。写进正文的代码位置都在 main `02c6701` 上核对过。
 - v0.2（2026-11-29）：按复核改。补上在 spawn 之前、驱动构造时就会用本机路径和本机平台的四处调用（3.2、12.4）；服务器上环境变量的值只留在助手内存里，不回本机（3.5、8.2、9.1）；拒绝读取清单整个拒绝服务器上的 Claude 配置目录（8.4）；"放弃进程"只碰不属于当前连接的记录（4.5）；实例编号由事件产生（3.4）；主机写入租约按机器分的推法（4.11）；断线时空闲、收尾中的 Agent 怎么处理（4.6）；助手报来的事实怎么校验、身份变了怎么办（3.5）；心跳按任何帧算（3.6）；SDK 装全四个包（8.2）；远端 Claude 订阅登录记"不计费"（8.2）；D-269、D-77、D-88、D-150 如实标出（第 18 节）；去掉"条目名按机器唯一"和 `S/git/`、`S/workspace/` 的 lint，现有的两处读文件问题拆成单独的块（8.1、12.4、7.6）；按依赖重排分块、重算估时（第 21 节）；clone 先到临时目录（10.3）；另有几处小的事实错误。
+- v0.3（2026-11-29）：你确认了第 19 节的决定和第 20 节的问题（全部按推荐），正文里改动已有决定处的确认标记去掉，决定写进 decisions.md 第三十九节（Z1 的决定部分提前做了）。
 
 代码位置的写法：S = `packages/server/src`，K = `packages/core/src`，C = `packages/contracts/src`，W = `packages/web/src`，H = 新包 `packages/remote-helper/src`。其他包写全名。
 
@@ -220,7 +221,7 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 - 最低版本 22（待实测 X2，第 20 节第 6 题）。
 - **没有 Node：** 不能连。机器页显示"服务器上没有 Node 22 以上"，给安装命令（发行版自带的通常太旧，给 nvm 或 NodeSource 的做法，具体文字 C1 块按当时的官方文档写、实测时核对）。第一版不把本机的 Node 传过去（1.2）。
 
-**两种 ssh 连接，远端命令都是固定的字符串，参数全经 stdin（待你确认，D-344）：**
+**两种 ssh 连接，远端命令都是固定的字符串，参数全经 stdin（D-344）：**
 
 1. **探测、安装连接**（短命）：远端命令 `sh -s`。stdin 是 OpenDots 内置的一段 POSIX sh 脚本。
    - 探测：收集事实（系统、架构、libc、uid、home、`$SHELL`、boot id、`/etc/machine-id` 的哈希、各程序的路径和版本、bubblewrap、systemd 用户实例、cgroup v2、磁盘余量、代理变量名和打码后的代理主机），以 `OPENDOTS-PROBE/1 <随机数>` 开头的一行 JSON 输出。环境变量只收 `PATH`、`HOME`、`USER`、`SHELL`、`LANG` 的值，别的只收名字，密钥、代理地址的值一律不出服务器。
@@ -414,7 +415,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
    不把空闲 Agent 的 `sessionLoaded` 置成 false 的话，第 7 条那条挡板不生效，排队原因也出不了 `machine_unavailable`。
 3. **进程记录不改**，照旧 `running`。这就是写锁不放的原因。
-4. **新规则：进程记录占写锁。** 现在 `writeLockFree`（K/handlers/helpers.ts:135）、`workspaceWriteLockHeld`（helpers.ts:143）只看 Agent 状态。加一条：工作区有任何 `running` 的进程记录，写锁就算被占着。本机也适用（本机重启后没确认清掉的进程记录本来就该挡住新写入者，K/handlers/reconcile.ts 的注释已经这么说）。待你确认，D-345（扩展 D-138、D-150 第 2 点、D-151）。
+4. **新规则：进程记录占写锁。** 现在 `writeLockFree`（K/handlers/helpers.ts:135）、`workspaceWriteLockHeld`（helpers.ts:143）只看 Agent 状态。加一条：工作区有任何 `running` 的进程记录，写锁就算被占着。本机也适用（本机重启后没确认清掉的进程记录本来就该挡住新写入者，K/handlers/reconcile.ts 的注释已经这么说）。D-345（扩展 D-138、D-150 第 2 点、D-151）。
 5. **检查点提交推迟。** 平台 worktree 的 `checkpoint.commit` 在 `onUnexpectedExit` 里会排队。远端的这个动作在工作区还有没确认的进程记录时，抛 `MachineUnavailableError`（4.8），等 4.4 确认后再跑。不能在别的进程可能还在写的时候拍检查点。
 6. 远端的 `ManagedChild.exited`（C/driver.ts:242-251 那组接口）在断线时就结束，带 `lost: true`，驱动和监工能马上收尾；但库里的 `process.exited` 照上面说的，确认后才提交。
 7. 调度：`K/schedule.ts:104` 那条"Agent 没加载会话、但有进程在跑 → `host_write_lock`"，对远端换成新排队原因 `machine_unavailable`，网页写"等机器 gpu1 连上"。
@@ -474,7 +475,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
 - 进程看 `ManagedProcess.machineId`，Agent 看 `Agent.machineId`。`liveBlockers`、`hostWriteBlockers`、`waitingExclusive` 只看同一台机器上的 Agent、进程、动作。归错了会让远端动作挡住本机，或者反过来，所以推法有单独的测试。
 - 远端挡不住本机，本机挡不住远端，两台服务器之间也互不挡。
-- **没有沙箱的服务器（8.3）**：这台机器上的 Codex 只能用完全访问，照现在的规则每个 Agent 都拿独占租约，这台服务器一次只能跑一个 Agent，别的工作区的检查点、建 worktree 也要排队，和"服务器算力更强"的用途冲突。推荐：这台机器上工作区任务的完全访问 Agent 改拿共享租约，彼此照工作区写锁互斥；电脑任务照旧独占；审批卡写明"它能改到这台服务器上别的工作区"。待你确认（第 20 节第 18 题，D-349）。
+- **没有沙箱的服务器（8.3）**：这台机器上的 Codex 只能用完全访问，照现在的规则每个 Agent 都拿独占租约，这台服务器一次只能跑一个 Agent，别的工作区的检查点、建 worktree 也要排队，和"服务器算力更强"的用途冲突。推荐：这台机器上工作区任务的完全访问 Agent 改拿共享租约，彼此照工作区写锁互斥；电脑任务照旧独占；审批卡写明"它能改到这台服务器上别的工作区"。你已定（第 20 节第 18 题，D-349）。
 
 ---
 
@@ -529,7 +530,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
 ### 6.2 worktree 放哪
 
-- 本机照旧。远端放 `~/.opendots-remote/clients/<实例编号>/worktrees/<项目编号>/<工作区编号>/`（补充 D-132，待你确认，D-351）。
+- 本机照旧。远端放 `~/.opendots-remote/clients/<实例编号>/worktrees/<项目编号>/<工作区编号>/`（补充 D-132，D-351）。
 - 建：`git worktree add` 经 `git.run`，路径由本机算好（`path.posix`），助手核对在 `clients/<实例编号>/worktrees/` 下面。
 - 删：`ws.removeWorktreeDir`，只许删这个目录下面的、并且确实是这个项目的 worktree（`git worktree list` 里有，或者 `.git` 文件指回这个项目）。
 - 复制被忽略的文件（`copyIgnoredFiles`，S/workspace/copy.ts:45）：`ws.copyIgnored{projectRoot, worktreePath, patterns}`，在服务器上做，不经本机。
@@ -629,7 +630,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 **进程：** 服务器上 `node claude-runner.mjs --sdk <SDK 入口>`，runner 再起 claude CLI。
 
 - **runner**：MIT 许可的 `claude-runner.mjs`，随助手一起传过去（3.5）。
-- **SDK**：不从本机传，也不随 OpenDots 分发（补充 D-39、D-115，待你确认，D-346）。机器页点"让服务器装 SDK"后（照 m4-spec 5.2 先提示 Anthropic 的商业条款和链接，你点了才装），助手在服务器上用服务器自己的 npm 装：
+- **SDK**：不从本机传，也不随 OpenDots 分发（补充 D-39、D-115，D-346）。机器页点"让服务器装 SDK"后（照 m4-spec 5.2 先提示 Anthropic 的商业条款和链接，你点了才装），助手在服务器上用服务器自己的 npm 装：
   - 装的包直接复用 `CLAUDE_SDK_PACKAGES`（adapter-claude/src/versions.ts:17-22）：SDK `0.3.326`，加上三个对等依赖 `@anthropic-ai/sdk@1.9.0`、`@modelcontextprotocol/sdk@1.32.2`、`zod@4.6.7`。少了对等依赖，runner 起来会找不到包，或者拿到没测过的版本；
   - 参数照 m4-spec 5.2，只把 npm 换成服务器上的、`--prefix` 换成服务器上的目录：`npm install --prefix ~/.opendots-remote/claude-sdk/<版本>/ --ignore-scripts --no-audit --no-fund --fetch-retries 5 --fetch-timeout 600000 <四个包>`；服务器上的 claude ≥ 2.1.261 时加 `--omit=optional`（不装 SDK 自带的 CLI）；
   - 用 `flock` 防两个实例同时装；先装到同一级的临时目录，装完照本机 `findClaudeSdk`（S/runtimes/claude-install.ts:56）的规则核对入口文件、`package.json` 的版本，对了才改名到正式位置；
@@ -657,7 +658,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
 - 驱动从 SDK 的初始化消息里读出认证来源（会话开始时就有，不额外调模型；是哪个字段 X10 核实），随 `session.updated` 交给平台。spend.ts 对远端 Claude 看这个，不看 `rt.claude?.auth`。
 - 订阅登录记 `unmetered`（和本机一样）；API 密钥记 `agent_reported`（SDK 报的 `total_cost_usd`）；读不出来记 `unknown_auth`（"未知"）。
-- 不经 `/p/`，没有 `proxy_estimate`（待你确认，D-355）。
+- 不经 `/p/`，没有 `proxy_estimate`（D-355）。
 
 ### 8.3 服务器上的 Codex 沙箱
 
@@ -673,14 +674,14 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
   - 每次派活都要你批准（`spawn_approval`，D-135），不管 Dot 的最高权限怎么设、有没有别的自动批准，卡上写明："服务器 gpu1 上 Codex 的沙箱用不了（原因）。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件，包括 OpenDots 的助手和别的 Agent 的汇报令牌（14.4）。"
   - 项目检查、初始化走 6.6 的"没有沙箱"那条路。
   - 主机写入租约照 4.11 的推荐，工作区任务不拿独占（第 20 节第 18 题）。
-  - 待你确认，D-349（扩展 D-165）。
+  - D-349（扩展 D-165）。
 - 你在服务器上装好 bubblewrap 后点"重新检测"，过了就恢复正常档位。
 
 ### 8.4 环境、拒绝读取、临时目录按机器算
 
 现在这三样都按本机算（S/runtime/env.ts、S/runtime/tmp.ts）。远端换成按服务器的事实算，只用 `path.posix`，不碰本机的 `existsSync`、`join`：
 
-**拒绝读取**（`remoteDenyReadEntries(facts)`，待你确认，D-350 修订 D-166）：
+**拒绝读取**（`remoteDenyReadEntries(facts)`，D-350 修订 D-166）：
 
 | 条目 | 来源 |
 | --- | --- |
@@ -719,7 +720,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 - 两条路都保证 `NO_PROXY`、`no_proxy` 带回环地址，免得连回本机的汇报请求被服务器的代理截走。
 - 用在：Codex 的 app-server、Claude 进程、`npm install`（8.2）、`git clone`（第 10 节）、联网的初始化命令。
 - 断网档位的 Agent 和检查照现在不给代理变量（D-162 第 4 点）。
-- 待你确认，D-348（补充 D-162 第 4 点）。
+- D-348（补充 D-162 第 4 点）。
 
 ### 9.2 检测缺什么
 
@@ -736,7 +737,7 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
 ### 10.1 入口
 
-- 只在网页上能发：`project.clone{machineId, url, targetPath, branch?, name?}`，放进 `USER_ONLY_COMMANDS`（K/decide.ts:22）。Dot、外部程序令牌都不能（待你确认，D-354）。
+- 只在网页上能发：`project.clone{machineId, url, targetPath, branch?, name?}`，放进 `USER_ONLY_COMMANDS`（K/decide.ts:22）。Dot、外部程序令牌都不能（D-354）。
 - 机器要连着；`targetPath` 是服务器上的绝对路径，父目录要存在，目标本身不能存在（或者是空目录）。
 
 ### 10.2 地址校验
@@ -768,10 +769,10 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 
 ### 11.1 怎么指定
 
-- 新的 `AgentTargetV8`：`{kind:"host", machineId?: string}`。不给 `machineId` 就是本机，和现在一样（待你确认，D-353）。
+- 新的 `AgentTargetV8`：`{kind:"host", machineId?: string}`。不给 `machineId` 就是本机，和现在一样（D-353）。
 - 工具集升到 V8（`TOOLSET_VERSION` 8，C/entities.ts:268；V1–V7 冻结，C/tools.ts:524-538 那份 V7 不动），只有 `agent_spawn` 的 `target` 换成 `AgentTargetV8`。老会话还是 V7，看不到 `machineId`。
 - `Agent` 加 `machineId`：工作区任务从工作区推出来（冗余存一份，方便调度）；电脑任务就是 target 里给的。
-- Dot 加 `hostMachineIds: string[]`（默认空）：这个 Dot 能在哪几台服务器上派电脑任务。和现在的 `allowHostAgents`（C/entities.ts:182）并列，只能在网页上改（待你确认，第 20 节第 16 题）。
+- Dot 加 `hostMachineIds: string[]`（默认空）：这个 Dot 能在哪几台服务器上派电脑任务。和现在的 `allowHostAgents`（C/entities.ts:182）并列，只能在网页上改（第 20 节第 16 题，你已定）。
 
 ### 11.2 规则照本机的电脑任务
 
@@ -838,7 +839,7 @@ Machine = {
 | `project.clone` | 只有你 | 第 10 节 |
 | `machine.host_key_result` / `machine.link` / `machine.facts` / `machine.cleaned` | 平台内部 | 连接管理报结果 |
 
-- 全部放进 `USER_ONLY_COMMANDS`（K/decide.ts:22），不进 `CLIENT_COMMAND_SCOPE`（C/routes.ts:458 起），所以管理员令牌也发不了（待你确认，D-352）。
+- 全部放进 `USER_ONLY_COMMANDS`（K/decide.ts:22），不进 `CLIENT_COMMAND_SCOPE`（C/routes.ts:458 起），所以管理员令牌也发不了（D-352）。
 - 事件：`machine.updated`、`machine.deleted`、`remote.instance_created`（3.4，投影进 `platform_state`）。
 - 动作：`machine.probe`、`machine.connect`、`machine.install_sdk`、`project.clone`，队列键 `machine:<机器编号>`（4.8）。
 - `project.create` 加 `machineId`（默认 null = 本机）。管理员令牌能不能发带 `machineId` 的，第 20 节第 2 题（推荐能）。
@@ -981,7 +982,7 @@ Machine = {
 - **服务器是不可信的一方。** 助手、Agent 都在服务器上，可能被服务器上的东西改。本机对助手发来的每条东西都校验（3.6），不信它报的路径、编号、长度。
 - **不往服务器送的：** 本机的模型接口密钥、API 令牌、主密钥、`/p/` 的代理令牌、Dot 的对话、记忆。汇报令牌是唯一送过去的凭据，一代进程一个，只在那台机器的转发上认（5.3）。反过来，服务器登录环境里的密钥值也不回本机（8.2）。
 - **ssh 密钥不离开你的电脑：** `ForwardAgent=no`。服务器上的 git 凭据是服务器自己的。
-- **单用户前提：** 同一台服务器上的别的用户能看到进程列表、能连 127.0.0.1 上的转发端口。转发端口要汇报令牌才能用，但令牌在 Agent 进程的环境和参数里，`/proc` 能看到。所以只支持你一个人用的服务器（待你确认，D-352）。
+- **单用户前提：** 同一台服务器上的别的用户能看到进程列表、能连 127.0.0.1 上的转发端口。转发端口要汇报令牌才能用，但令牌在 Agent 进程的环境和参数里，`/proc` 能看到。所以只支持你一个人用的服务器（D-352）。
 - **同一个账号下的 Agent 能干什么：** 沙箱里的 Agent 受拒绝读取清单限制（8.4）。完全访问的 Agent（没有沙箱的机器上所有 Codex 都是）能读写你账号在服务器上能碰的所有东西，包括 `~/.opendots-remote/` 下面别的工作区和运行记录。照实说，它能：
   - 读别的 Agent 的 `/proc/<pid>/environ`、`cmdline`，拿到它们的汇报令牌，冒用别的 Agent 汇报；
   - 改服务器上的助手，让下次连接跑改过的：谎报"已清掉"让本机放锁，或者干脆不杀进程。`run.sh` 在 exec 之前核对 `helper.mjs` 的 sha256 和 `node` 链接的指向（3.5），能挡住改 `helper.mjs`、换链接，挡不住改 `run.sh` 本身或 node 程序。
@@ -1123,9 +1124,9 @@ X0 块（第 21 节）把 X1–X6、X8、X9、X12 先做掉，其余的跟着用
 
 ---
 
-## 19. 建议新增的决定（待你确认）
+## 19. 新增的决定（你已确认，2026-11-29）
 
-放进 decisions.md 新的一节"三十九、里程碑 7：SSH 服务器上的项目"。
+已写进 decisions.md 新的一节"三十九、里程碑 7：SSH 服务器上的项目"。
 
 | 编号 | 决定 | 依据 |
 | --- | --- | --- |
@@ -1146,6 +1147,8 @@ X0 块（第 21 节）把 X1–X6、X8、X9、X12 先做掉，其余的跟着用
 ---
 
 ## 20. 要你拍板的问题
+
+2026-11-29 你定：全部按推荐。第 18 题、第 1 题里的"机器名登记后不能改"、8.2 的"要继承的环境变量名"三条单独问过，也按推荐。"待实测"的几题（第 6、7、13 题），实测推翻了推荐再问你。
 
 | # | 问题 | 推荐 | 不选推荐的后果 |
 | --- | --- | --- | --- |
@@ -1202,7 +1205,7 @@ X0 块（第 21 节）把 X1–X6、X8、X9、X12 先做掉，其余的跟着用
 | U2 网页：其他页面 | 13.2 全部 | U1、A1、O1、L1 | 2–3 |
 | S1 端到端 | 本机 sshd 端到端（15.2）；全套 testkit 补漏 | A2、W1、D1 | 1.5–2.5 |
 | B1 打包 | `scripts/package/build.ts` 的 `ENTRIES` 加助手；`PACKAGED_FILES`（S/runtime/layout.ts）加 `remote-helper.mjs`；Windows 包里也带上（助手是 JS，在 Linux 服务器上跑）；来源审计和 SDK 扫描覆盖新文件 | H1、A2 | 0.5–1 |
-| Z1 决定和文档 | 第 19 节写进 decisions.md（三十九节），design.md 的对应处；用户文档：登记机器、检测表、CC Switch 一句话 | 你确认本规格 | 0.5–1 |
+| Z1 文档 | 决定已在 v0.3 写进 decisions.md 第三十九节，design.md、handoff.md 的对应处也改了；剩用户文档：登记机器、检测表、CC Switch 一句话 | 无 | 0.5–1 |
 | V 验收 | 第 17 节，Linux 和 Windows 两边各 15 条；修验收里发现的（M6 的 V 修了 V-1 外加 14 处同类问题） | 全部 | 4–6 |
 
 **并行安排（3 条线）：**
