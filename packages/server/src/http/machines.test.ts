@@ -176,6 +176,12 @@ describe("GET /machines（13.1）", () => {
     }
     expect(routeAccess("GET", "/api/v1/machines")).toBe("read");
   });
+
+  it("网页发起 clone 的 POST /machines/:id/clone 是 project.clone，只认网页会话（D-354）", () => {
+    const r = COMMAND_ROUTES.find((x) => x.command === "project.clone");
+    expect(r).toMatchObject({ method: "POST", path: "/machines/:id/clone", params: { id: "machineId" }, tokenScope: "web" });
+    expect(routeAccess("POST", "/api/v1/machines/mch_1/clone")).toBe("web");
+  });
 });
 
 describe("检测表（2.3，按读模型里的事实）", () => {

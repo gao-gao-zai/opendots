@@ -871,6 +871,11 @@ export const agentForm = {
     host
       ? `服务器 ${name} 上还没有验证支持电脑任务的条目：连上、检测过后自动建“Codex@${name}”`
       : `服务器 ${name} 上还没有能用的条目：连上、检测过后自动建“Codex@${name}”“Claude@${name}”`,
+  // 里程碑 7（m7-spec 8.3，D-349；接 N1）：服务器上的 Codex 没有沙箱
+  noSandboxTitle: "没有沙箱：",
+  noSandboxDirect: "你在这里直接新建，提交表单就算批准了这一次，不再另弹批准卡。",
+  sandboxProbing: (name: string) =>
+    `服务器 ${name} 上 Codex 的沙箱还没探测完（连上、重新检测后自动探测）。要是探测成用不了：完全访问的开工前还要你批准一张写明风险的卡片，别的档位启动不了（转为失败）。`,
   modelsNone: "没取到模型列表，用默认模型",
   defaultModel: "默认模型",
   defaultModelNamed: (model: string) => `默认模型（${model}）`,
@@ -919,12 +924,16 @@ export const agentFacts = {
 /** 合并前的检查没有沙箱、跑不了时（m4-spec 第 10 节，pages/dots/drawer/rows.tsx 的合并记录）。 */
 export const mergeSkip = {
   why: "本机没有装 Codex，合并前的检查没有沙箱可用，没有跑，所以没有合并。要合并只能由你来点。",
+  /** 里程碑 7（m7-spec 8.3、6.6）：服务器上的项目，检查在服务器上跑，没跑是因为那台服务器上 Codex 的沙箱用不了（W1 留给 U2）。 */
+  whyOn: (machine: string) => `服务器 ${machine} 上 Codex 的沙箱用不了，合并前的检查没有跑，所以没有合并。要合并只能由你来点。`,
   button: "不跑检查直接合并",
   confirmTitle: "不跑检查直接合并？",
   confirm: "直接合并",
   /** subject："任务单 #9「导入招商银行 CSV 流水」的改动"或"分支 docs-cmb"。 */
-  confirmBody: (subject: string, target: string) =>
-    `会把${subject}合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；装上 Codex 之后的合并会照常检查。`,
+  confirmBody: (subject: string, target: string, machine: string | null = null) =>
+    `会把${subject}合进 ${target}，合并前的项目检查一条都不跑。只在你确认过这些改动时这样做；${
+      machine ? `服务器 ${machine} 上的沙箱能用之后（装好 bubblewrap、在机器页重新检测），合并会照常检查。` : "装上 Codex 之后的合并会照常检查。"
+    }`,
   into: (target: string) => `合进 ${target}`,
 } as const;
 

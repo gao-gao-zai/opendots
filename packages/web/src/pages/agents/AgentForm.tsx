@@ -33,6 +33,8 @@ import {
   formMachineId,
   hostMachineOptions,
   machineRuntimes,
+  noSandboxOf,
+  onlyFullAccess,
   projectOptionLabel,
   switchHostMachine,
   levelChoices,
@@ -153,12 +155,15 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
   const usableRts = machineRuntimes(runtimes, f.executionKind, machineId);
   const rt: AgentRuntime | null = chosenRuntime(usableRts, f.runtimeId, settings.data?.agents.defaultRuntime);
   const levelRt = rt ?? LEGACY_CODEX;
-  const levels = host ? hostLevelChoices(rt, f.network) : levelChoices(levelRt, f.network);
+  // 里程碑 7（m7-spec 8.3）：服务器上的 Codex 没有沙箱时只剩完全访问，表单上写明风险（提交表单就是批准，N1）
+  const noSandbox = noSandboxOf(machine, rt);
+  const baseLevels = host ? hostLevelChoices(rt, f.network) : levelChoices(levelRt, f.network);
+  const levels = noSandbox?.state === "unavailable" ? onlyFullAccess(baseLevels) : baseLevels;
   const picked = levels.find((c) => c.level === f.preset);
   const actual = picked?.actual ?? null;
   const enfNote = levelNote(levels, actual ? f.preset : null);
   const netForced = networkForced(levelRt, actual);
-  const issues = agentFormIssues(f, all, { runtimes, runtime: rt });
+  const issues = agentFormIssues(f, all, { runtimes, runtime: rt, noSandboxWhere: noSandbox?.state === "unavailable" ? noSandbox.where : null });
   const attempt = useSubmitAttempt(issues);
   const models = runtimeModels(rt, system.data?.codex.models ?? []);
   const efforts = runtimeEfforts(rt);
@@ -338,6 +343,20 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
             {enfNote && (
               <div className="set-row set-row-note">
                 <p className="ag-level-note">{tf.enforcementOn(rt?.name ?? "Codex", enfNote)}</p>
+              </div>
+            )}
+            {noSandbox?.state === "unavailable" && (
+              <div className="set-row set-row-note">
+                <div className="notice danger">
+                  <strong>{tf.noSandboxTitle}</strong>
+                  {noSandbox.risk}
+                  {tf.noSandboxDirect}
+                </div>
+              </div>
+            )}
+            {noSandbox?.state === "probing" && (
+              <div className="set-row set-row-note">
+                <p className="muted small">{tf.sandboxProbing(noSandbox.name)}</p>
               </div>
             )}
             {attempt.errorOf("preset") && (

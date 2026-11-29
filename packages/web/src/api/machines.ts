@@ -57,6 +57,9 @@ export interface CloneStatusView {
 /** clone 着的时候多久拉一次进度（毫秒）。 */
 export const CLONE_POLL_MS = 1000;
 
+/** 刚发出去的 clone 最多等多久出现在进度里（毫秒）：动作排在这台机器的队列里，前面可能有探测、连接。 */
+export const CLONE_WAIT_MS = 120_000;
+
 /** 这台服务器上最近几次 clone（新的在前）。有在跑的就每秒拉一次；watching（刚发出去、进度里还没有这一次）时也拉。 */
 export function useMachineClones(machineId: string | null, watching = false) {
   const { api } = useServices();

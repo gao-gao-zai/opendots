@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import type { Project } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useMachineClones, useMachines } from "../../api/machines.ts";
+import { CLONE_WAIT_MS, useMachineClones, useMachines } from "../../api/machines.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { Segmented } from "../../components/Controls.tsx";
@@ -145,16 +145,21 @@ export function ProjectCreate({ projects }: { projects: readonly Project[] }) {
 /** 一次 clone 的进度：进度条、阶段，成功后链到项目；进度只在内存里，拿不到时写明。 */
 export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; projects: readonly Project[] }) {
   const { queryClient } = useServices();
-  // 刚发出去：拉到这一次之前一直拉（有在跑的，useMachineClones 自己接着拉）
-  const [polled, setPolled] = useState(false);
-  const clones = useMachineClones(ticket.machineId, !polled);
+  // 刚发出去：动作排在这台机器的队列里（前面可能还有探测、连接），开始跑了进度里才有这一次。
+  // 等它出现，最多等 CLONE_WAIT_MS；还没有就当进度丢了（平台重启过，或者动作没跑就失败了：失败另有通知）。
+  const [gaveUp, setGaveUp] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setGaveUp(true), CLONE_WAIT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  const [found, setFound] = useState(false);
+  const clones = useMachineClones(ticket.machineId, !found && !gaveUp);
   const items = clones.data?.items ?? [];
   const item = ticket.effectId ? items.find((c) => c.effectId === ticket.effectId) : items.find((c) => c.targetPath === ticket.targetPath);
   const done = item?.state === "succeeded";
-  const fetched = clones.isFetchedAfterMount;
   useEffect(() => {
-    if (fetched && !polled) setPolled(true);
-  }, [fetched, polled]);
+    if (item && !found) setFound(true);
+  }, [item, found]);
   // 成功了：项目是 core 登记的，事件流会更新列表；这里再拉一次兜底
   useEffect(() => {
     if (done) void queryClient.invalidateQueries({ queryKey: qk.projects() });
@@ -162,7 +167,7 @@ export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; proje
   if (!item) {
     return (
       <div className="clone-progress" role="status">
-        <p className="muted small">{fetched ? pt.lost : pt.running}</p>
+        <p className="muted small">{gaveUp ? pt.lost : pt.queued}</p>
       </div>
     );
   }

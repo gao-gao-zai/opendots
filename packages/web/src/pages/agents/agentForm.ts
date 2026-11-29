@@ -126,6 +126,44 @@ export function hostMachineOptions(machines: readonly MachineChoice[], current: 
   return out;
 }
 
+// ---------- 没有沙箱的服务器（m7-spec 8.3，D-349；接 N1） ----------
+
+/**
+ * 这台服务器上的 Codex 有没有沙箱：
+ * - unavailable：探测成用不了。只能选"完全访问"，表单上写明风险（和 core 的 noSandboxRiskText 一字不差）；
+ *   你在网页上直接新建、提交表单就是批准，core 记 noSandboxRiskAccepted，不另要卡片。
+ * - probing：还没探测完（facts.sandbox 为 null：从没探测过，或者刚连上、重新检测后清空了，N1 复核第 1 条）。
+ *   照常能选，但要是后来探测成用不了，开工前还要你批准一张写明风险的卡片（N1 复核第 3 条）。
+ * 本机、别的条目（Claude 没有系统沙箱，和本机一样）、沙箱能用的为 null。
+ */
+export type NoSandbox = { state: "unavailable"; where: string; risk: string } | { state: "probing"; name: string } | null;
+
+export function noSandboxOf(machine: Pick<MachineView, "name" | "facts"> | null, rt: Pick<AgentRuntime, "kind"> | null): NoSandbox {
+  if (!machine || !rt || rt.kind !== "codex") return null;
+  const sb = machine.facts?.sandbox ?? null;
+  if (sb === null) return { state: "probing", name: machine.name };
+  if (sb.state !== "unavailable") return null;
+  // 照 core 的 codexNoSandboxWhere：原因里的空白压成一个空格，最多 300 个字
+  const reason = clipText(sb.reason.replace(/\s+/g, " ").trim(), 300);
+  const where = `服务器 ${machine.name} 上 Codex 的沙箱用不了（${reason}）`;
+  return { state: "unavailable", where, risk: noSandboxRiskText(where) };
+}
+
+/** 批准卡和表单上写的风险（m7-spec 8.3、14.4，core 的 noSandboxRiskText）。 */
+export function noSandboxRiskText(where: string): string {
+  return `${where}。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件，包括 OpenDots 的助手和别的 Agent 的汇报令牌；它也能改到这台服务器上别的工作区。`;
+}
+
+/** 没有沙箱时只剩"完全访问"一档（另两档 core 派活时拒绝）：别的档灰掉，写"不支持"。 */
+export function onlyFullAccess(levels: readonly LevelChoice[]): LevelChoice[] {
+  return levels.map((c) => (c.level === "full_access" ? c : { ...c, supported: false, actual: null, enforcement: null }));
+}
+
+/** 截到 max 个字（照 core 的 clip，按 UTF-16 长度算，写法一样）。 */
+function clipText(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`;
+}
+
 /** 项目下拉的一项：服务器上的写"在 gpu1 上"。 */
 export function projectOptionLabel(p: Pick<Project, "name" | "machineId">, machines: readonly Pick<MachineView, "id" | "name">[]): string {
   if (!p.machineId) return p.name;
@@ -227,6 +265,8 @@ export interface AgentFormIssue {
 export interface RuntimeContext {
   runtimes: readonly AgentRuntime[] | undefined;
   runtime: AgentRuntime | null;
+  /** 里程碑 7（m7-spec 8.3）：这台服务器上的 Codex 没有沙箱（noSandboxOf 的 where），只能选"完全访问"。不给不查。 */
+  noSandboxWhere?: string | null;
 }
 
 /**
@@ -240,7 +280,10 @@ export function agentFormIssues(f: AgentFormState, workspaces: readonly Workspac
   if ((host || (rc && rc.runtimes !== undefined)) && !rc?.runtime) {
     out.push({ field: "runtimeId", text: host ? "没有支持电脑任务的外部智能体：请先在设置里检测支持的条目" : "没有可用的外部智能体：先在设置的外部智能体里启用一个" });
   }
-  if (host && rc?.runtime && !hostLevelChoices(rc.runtime, f.network).find((c) => c.level === f.preset)?.actual) {
+  if (rc?.runtime && rc.noSandboxWhere && f.preset !== "full_access") {
+    // 和 core 的 noSandboxLevelText 一样的说法：另两档派活时会被拒绝
+    out.push({ field: "preset", text: `${rc.noSandboxWhere}，这台机器上的 Codex 只能用"完全访问"派活` });
+  } else if (host && rc?.runtime && !hostLevelChoices(rc.runtime, f.network).find((c) => c.level === f.preset)?.actual) {
     out.push({ field: "preset", text: `「${rc.runtime.name}」尚未验证支持这一档电脑任务，请换用受支持的档位` });
   } else if (!host && rc?.runtime && !downgradeLevel(supportedLevels(rc.runtime), f.preset)) {
     out.push({ field: "preset", text: `「${rc.runtime.name}」不支持这一档，也没有更严的可用，请换一档` });

@@ -32,10 +32,11 @@ export const projectFormText = {
   cloneSubmit: "开始 clone",
   sshFirst: "ssh 地址第一次连 git 主机要确认指纹，会失败：先在服务器上手动连一次（OpenDots 不替你接受指纹）。",
   running: "正在 clone…",
+  queued: "已经发出，等服务器开始 clone…",
   succeeded: "clone 好了，已登记成项目",
   failed: "clone 没成，目标目录没动",
   noRetry: "不会自动重试：改好后再点一次。",
-  lost: "进度只在 OpenDots 的内存里：重启后看不到这次的进度，到项目列表里看有没有登记上。",
+  lost: "没拿到这次 clone 的进度（进度只在 OpenDots 的内存里，重启后就没了；没开始就失败的会另发一条通知）：到项目列表和通知里看有没有登记上。",
 } as const;
 
 type MachineChoice = Pick<MachineView, "id" | "name" | "enabled" | "link">;
