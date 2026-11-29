@@ -123,6 +123,28 @@ export const commands = {
   platformPause: () => post("/platform/pause"),
   /** 继续：没暂停时回 409 invalid_state。 */
   platformResume: () => post("/platform/resume"),
+  // ---- 里程碑 7（m7-spec 12.2、13.1）：机器的命令只有你在网页上能发（D-352） ----
+  /** 登记：结果是 { machineId, instanceId }，登记后平台去拿主机指纹。 */
+  machineCreate: (b: InputOf<"machine.create">) => post("/machines", b),
+  /** 结果带 appliesOnReconnect：连着时改了别名、端口、设置，下次连接才生效。 */
+  machineUpdate: (machineId: string, b: Omit<InputOf<"machine.update">, "machineId">): CommandSpec => ({
+    method: "PATCH",
+    path: `/machines/${e(machineId)}`,
+    body: b,
+  }),
+  /** 结果是 { machineId, instanceId }：网页写出服务器上要手动删的目录。 */
+  machineDelete: (machineId: string): CommandSpec => ({ method: "DELETE", path: `/machines/${e(machineId)}` }),
+  machineConfirmHostKey: (machineId: string, fingerprints: string[]) =>
+    post(`/machines/${e(machineId)}/confirm-host-key`, { fingerprints } satisfies Omit<InputOf<"machine.confirm_host_key">, "machineId">),
+  machineConfirmIdentity: (machineId: string, identity: InputOf<"machine.confirm_identity">["identity"]) =>
+    post(`/machines/${e(machineId)}/confirm-identity`, { identity } satisfies Omit<InputOf<"machine.confirm_identity">, "machineId">),
+  machineConnect: (machineId: string) => post(`/machines/${e(machineId)}/connect`),
+  machineDisconnect: (machineId: string) => post(`/machines/${e(machineId)}/disconnect`),
+  /** processIds 是你确认时看到的那几个（4.5）。 */
+  machineAbandonProcesses: (machineId: string, processIds: string[]) =>
+    post(`/machines/${e(machineId)}/abandon-processes`, { processIds } satisfies Omit<InputOf<"machine.abandon_processes">, "machineId">),
+  machineInstallClaudeSdk: (machineId: string) => post(`/machines/${e(machineId)}/install-claude-sdk`),
+  machineRefresh: (machineId: string) => post(`/machines/${e(machineId)}/refresh`),
 };
 
 export interface UseCommandOptions<V> {
