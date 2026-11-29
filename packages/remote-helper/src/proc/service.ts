@@ -157,7 +157,8 @@ export class ProcessService {
     return this.o.killWaitMs ?? 10_000;
   }
 
-  private get backend(): Backend {
+  /** 进程隔离的后端（平台 git 的 `git.run` 也用它的平台容器，G1）。 */
+  get backend(): Backend {
     this.backendInst ??=
       this.o.backend ??
       createLinuxBackend({
@@ -196,7 +197,7 @@ export class ProcessService {
   private async doPrepare(hello: LocalHello, facts: HelperFacts): Promise<{ isolation: IsolationMode; cleanup: CleanupResult }> {
     this.facts = facts;
     const L = this.layout;
-    for (const d of [L.root, posix.dirname(L.instanceDir), L.instanceDir, L.runsDir, posix.dirname(L.tmpAgents), L.tmpAgents, L.tmpRuns]) {
+    for (const d of [L.root, posix.dirname(L.instanceDir), L.instanceDir, L.runsDir, posix.dirname(L.tmpAgents), L.tmpAgents, L.tmpRuns, L.emptyHooksDir, L.worktreesDir]) {
       await mkdir(d, { recursive: true, mode: 0o700 });
     }
     for (const d of [L.instanceDir, L.runsDir]) {

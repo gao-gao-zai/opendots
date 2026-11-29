@@ -6,9 +6,10 @@
 //   按名字逐个覆盖成空命令（合并驱动换成 git 自带的 merge-file），名字取自实际生效的配置，
 //   因为只有配置里定义过的驱动才会执行命令；
 // - 看 diff 的命令由调用方加 DIFF_SAFE（--no-textconv --no-ext-diff）。
-import { realpath } from "node:fs/promises";
-import path from "node:path";
-import { defaultExec } from "./exec.ts";
+//
+// 里程碑 7（m7-spec 3.3、6.1）：Git 收一个 Host（没有默认值），在哪台机器上跑、路径怎么算、文件怎么看都按它：
+// 服务器上的 Git 的 exec 是 RemoteExec（经助手的 git.run），路径用 path.posix，环境变量取服务器的事实。
+import type { Host, PathApi } from "../host/api.ts";
 import type { Exec, ExecResult } from "./exec.ts";
 import { PlatformLockTracker, indexLockPathOf, stampOf, writesIndex } from "./locks.ts";
 
@@ -44,11 +45,15 @@ export interface GitVersion {
 }
 
 export interface GitOptions {
-  /** 空的 hooks 目录（Paths.emptyHooksDir）。 */
-  hooksDir: string;
+  /** 在哪台机器上（3.3）。必填。 */
+  host: Host;
+  /** 空的 hooks 目录。默认 host.dirs.emptyHooks（本机是 Paths.emptyHooksDir，服务器是 `clients/<实例编号>/empty-hooks`）。 */
+  hooksDir?: string;
+  /** 换掉 host.exec（测试用）。 */
   exec?: Exec;
+  /** 本机默认 PATH 里的 git；服务器上是探测到的 git 的绝对路径（6.1）。 */
   binary?: string;
-  /** 平台自己的环境，只从里面挑白名单变量。默认 process.env。 */
+  /** 平台自己的环境，只从里面挑白名单变量。默认 host.env（服务器上是探测到的事实，不是本机的 process.env）。 */
   hostEnv?: Readonly<Record<string, string | undefined>>;
   /** 允许执行的过滤器名（比如 lfs），只在它的配置全部来自用户全局配置时才放行。默认一个都不放行。 */
   allowFilters?: readonly string[];
@@ -100,9 +105,17 @@ export function pickEnv(hostEnv: Readonly<Record<string, string | undefined>>, n
   return out;
 }
 
-/** 平台调用 git 的最小环境。 */
-export function minimalGitEnv(hostEnv: Readonly<Record<string, string | undefined>>, cwd: string): Record<string, string> {
-  const names = process.platform === "win32" ? WINDOWS_ENV : POSIX_ENV;
+/**
+ * 平台调用 git 的最小环境。pathApi、platform 是 git 跑在的那台机器的（6.1）：服务器上是 path.posix 和 linux，
+ * hostEnv 也是那台机器的（服务器上是探测到的事实）。
+ */
+export function minimalGitEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  cwd: string,
+  pathApi: PathApi,
+  platform: NodeJS.Platform,
+): Record<string, string> {
+  const names = platform === "win32" ? WINDOWS_ENV : POSIX_ENV;
   return {
     ...pickEnv(hostEnv, names),
     GIT_CONFIG_NOSYSTEM: "1",
@@ -116,7 +129,7 @@ export function minimalGitEnv(hostEnv: Readonly<Record<string, string | undefine
     GIT_EDITOR: ":",
     GIT_SEQUENCE_EDITOR: ":",
     // 不往上找仓库：工作区坏了时不会误用上层目录（比如家目录）的仓库
-    GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(cwd)),
+    GIT_CEILING_DIRECTORIES: pathApi.dirname(pathApi.resolve(cwd)),
   };
 }
 
@@ -143,6 +156,7 @@ export function parseGitVersion(raw: string): GitVersion | null {
 }
 
 export class Git {
+  readonly host: Host;
   readonly binary: string;
   readonly hooksDir: string;
   readonly exec: Exec;
@@ -150,13 +164,15 @@ export class Git {
   readonly allowFilters: readonly string[];
   readonly timeoutMs: number;
   /** 平台 git 的记账：哪些目录里有平台 git 在跑、哪里留下了平台的锁文件（6.7）。 */
-  readonly locks = new PlatformLockTracker();
+  readonly locks: PlatformLockTracker;
 
   constructor(opts: GitOptions) {
+    this.host = opts.host;
     this.binary = opts.binary ?? "git";
-    this.hooksDir = opts.hooksDir;
-    this.exec = opts.exec ?? defaultExec;
-    this.hostEnv = opts.hostEnv ?? process.env;
+    this.hooksDir = opts.hooksDir ?? opts.host.dirs.emptyHooks;
+    this.exec = opts.exec ?? opts.host.exec;
+    this.hostEnv = opts.hostEnv ?? opts.host.env;
+    this.locks = new PlatformLockTracker(opts.host);
     this.allowFilters = opts.allowFilters ?? [];
     this.timeoutMs = opts.timeoutMs ?? 5 * 60_000;
   }
@@ -167,7 +183,8 @@ export class Git {
   }
 
   async version(): Promise<GitVersion> {
-    const r = await this.exec(this.binary, ["version"], { cwd: process.cwd(), env: minimalGitEnv(this.hostEnv, process.cwd()), timeoutMs: 30_000 });
+    const cwd = this.host.dirs.neutralCwd();
+    const r = await this.exec(this.binary, ["version"], { cwd, env: minimalGitEnv(this.hostEnv, cwd, this.host.pathApi, this.host.platform), timeoutMs: 30_000 });
     const v = r.code === 0 ? parseGitVersion(r.stdout) : null;
     if (!v) throw new GitError("version", `无法识别 git 版本：${(r.stdout + r.stderr).trim() || "没有输出"}`);
     return v;
@@ -253,16 +270,20 @@ export class GitRepo {
   }
 
   private baseEnv(): Record<string, string> {
-    return minimalGitEnv(this.git.hostEnv, this.cwd);
+    const h = this.git.host;
+    return minimalGitEnv(this.git.hostEnv, this.cwd, h.pathApi, h.platform);
   }
 
   private async rawRun(args: readonly string[], opts: RunOptions & { env: Record<string, string> }): Promise<ExecResult> {
     const full = [...hardeningArgs(this.git.hooksDir), ...args];
     const tracker = this.git.locks;
     // 写索引的命令：记下开始前锁文件的样子，被结束后据此认出它留下的锁（6.7）。
-    const writer = writesIndex(args);
-    const lockPath = writer ? await indexLockPathOf(this.cwd) : null;
-    const before = lockPath ? await stampOf(lockPath) : null;
+    // 服务器上的 git 由助手在服务器上记（lockEvidence，6.3），本机不碰服务器的文件。
+    const host = this.git.host;
+    const writesIdx = writesIndex(args);
+    const writer = writesIdx && host.kind === "local";
+    const lockPath = writer ? await indexLockPathOf(host, this.cwd) : null;
+    const before = lockPath ? await stampOf(host.fs, lockPath) : null;
     const leave = tracker.enter(this.cwd);
     let r: ExecResult;
     try {
@@ -272,6 +293,7 @@ export class GitRepo {
         timeoutMs: opts.timeoutMs ?? this.git.timeoutMs,
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.input !== undefined ? { input: opts.input } : {}),
+        ...(writesIdx && host.kind === "remote" ? { lockEvidence: true } : {}),
       });
     } catch (e) {
       leave();
@@ -361,13 +383,14 @@ export class GitRepo {
 
   /** 这个目录所在的 git 目录（linked worktree 是 .git/worktrees/<名字>）。 */
   async gitDir(): Promise<string> {
-    return path.resolve(this.cwd, await this.out(["rev-parse", "--absolute-git-dir"]));
+    return this.git.host.pathApi.resolve(this.cwd, await this.out(["rev-parse", "--absolute-git-dir"]));
   }
 
   /** 确认仓库的工作目录就是 cwd（防止仓库配置里的 core.worktree 把操作引到别处）。 */
   async assertToplevel(): Promise<void> {
     const top = await this.out(["rev-parse", "--show-toplevel"]);
-    const [a, b] = await Promise.all([realpath(top), realpath(this.cwd)]);
+    const fs = this.git.host.fs;
+    const [a, b] = await Promise.all([fs.realpath(top), fs.realpath(this.cwd)]);
     if (a !== b) throw new GitError("unsafe_repo", `仓库的工作目录是 ${top}，不是 ${this.cwd}`);
   }
 }

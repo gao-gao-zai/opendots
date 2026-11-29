@@ -21,10 +21,18 @@ export const DEFAULT_OUT = join(PKG_DIR, "dist");
 export const ARTIFACT = "remote-helper.mjs";
 
 /** 允许打进助手的来源（绝对路径，正斜杠）。 */
-/** 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。 */
-export const REUSED_SERVER_FILES: readonly string[] = ["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map(
-  (n) => `${REPO_SLASH}/packages/server/src/process/${n}.ts`,
-);
+/**
+ * 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。
+ * 进程隔离（H2）；平台 git 的锁的记账和本机的文件操作（G1：git.run 的 lockEvidence、fs.*）。
+ */
+export const REUSED_SERVER_FILES: readonly string[] = [
+  ...["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map((n) => `process/${n}.ts`),
+  "git/locks.ts",
+  "git/git.ts",
+  "git/exec.ts",
+  "host/local.ts",
+  "host/api.ts",
+].map((n) => `${REPO_SLASH}/packages/server/src/${n}`);
 
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [
   (p) => p.startsWith(`${REPO_SLASH}/packages/remote-helper/src/`),

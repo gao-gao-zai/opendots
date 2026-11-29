@@ -102,6 +102,8 @@ import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
+import { createLocalHost } from "./host/local.ts";
+import type { Host } from "./host/api.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -271,6 +273,13 @@ export interface OpenDots {
   /** 里程碑 7（m7-spec 3.2）：SSH 服务器的连接管理。 */
   readonly machines: MachineRegistry;
   readonly git: Git;
+  /**
+   * 这台机器的 Git（m7-spec 3.2、6.1）：null 是本机，否则是那台服务器的（经助手）。参数必填，没有默认值（12.4 第 1 条）。
+   * 服务器的机器记录不在抛错；还没连上过抛 MachineUnavailableError。
+   */
+  gitFor(machineId: string | null): Git;
+  /** 这台机器的 Host（3.3），规则同 gitFor。 */
+  hostFor(machineId: string | null): Host;
   readonly clock: Clock;
   readonly ids: IdGen;
   readonly startedAt: string;
@@ -524,9 +533,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     logger,
     ...(L.odjobExe ? { windows: { odjobPath: L.odjobExe } } : {}),
   });
-  const git = new Git({
-    hooksDir: paths.emptyHooksDir,
-    hostEnv,
+  // 本机的 Host（m7-spec 3.3）：平台的 git 在本机的平台容器里跑。服务器上的 Host、Git 由 machines（S/remote/registry.ts）给，见 gitFor。
+  const localHost = createLocalHost({
+    env: hostEnv,
+    tmpDir: paths.tmpDir,
+    worktreesDir: paths.worktreesDir,
+    emptyHooksDir: paths.emptyHooksDir,
     exec: (file, args, o) =>
       processes.runPlatform(file, [...args], { cwd: o.cwd, env: o.env, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}), ...(o.signal ? { signal: o.signal } : {}), ...(o.input !== undefined ? { input: o.input } : {}) }).then(
         (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr, timedOut: false }),
@@ -536,6 +548,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         },
       ),
   });
+  const git = new Git({ host: localHost });
 
   const settings = () => store.settings();
   const codexBinary = () => opts.codexBinary ?? settings().codex.binary ?? "codex";
@@ -1484,6 +1497,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     machines,
     apiTokens,
     git,
+    gitFor: (machineId: string | null) => (machineId === null ? git : machines.git(machineId)),
+    hostFor: (machineId: string | null) => (machineId === null ? localHost : machines.host(machineId)),
     clock,
     ids: idGen,
     startedAt,

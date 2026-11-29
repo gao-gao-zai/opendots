@@ -142,8 +142,8 @@ async function clearOwnedWorktrees(deps: StaleLockDeps, report: StaleLockReport)
   for (const ws of store.find("workspaces", { kind: [...PLATFORM_KINDS] })) {
     if (ws.status === "removed" || ws.path.startsWith("pending:")) continue;
     if (!isPlatformWorktreeDir(deps.worktreesDir, ws.path)) continue;
-    const lock = await indexLockPathOf(ws.path);
-    const stamp = lock ? await stampOf(lock) : null;
+    const lock = await indexLockPathOf(deps.git.host, ws.path);
+    const stamp = lock ? await stampOf(deps.git.host.fs, lock) : null;
     if (!lock || !stamp) continue;
     const reason = !deps.platformGitDead
       ? "没能确认平台的 git 都已结束"
@@ -206,9 +206,9 @@ async function markInterruptedFastForwards(deps: StaleLockDeps, report: StaleLoc
     const where = await checkedOutAt(git.repo(prj.rootPath), m.targetBranch).catch(() => null);
     // 没签出（update-ref，不碰索引）或者签出在 OpenDots 的 worktree 里（上面已经处理），都不用记。
     if (!where || isPlatformWorktreeDir(deps.worktreesDir, where)) continue;
-    const lock = await indexLockPathOf(where);
+    const lock = await indexLockPathOf(git.host, where);
     if (!lock) continue;
-    const stamp = await stampOf(lock);
+    const stamp = await stampOf(git.host.fs, lock);
     if (stamp) {
       // 有锁：平台的 git 确认都已结束、锁又是这次执行期间出现的，才认作平台留下的。
       // 否则（比如执行前就有的、你自己的 git 拿着的）按普通的锁文件处理，不记中断。
@@ -216,7 +216,7 @@ async function markInterruptedFastForwards(deps: StaleLockDeps, report: StaleLoc
       git.locks.adopt(where, lock, stamp);
     } else {
       // 没有锁：索引在这次执行期间被改写过，才可能是快进到一半（git 写完索引、还没移动 HEAD）。
-      const index = await stampOf(lock.slice(0, -".lock".length));
+      const index = await stampOf(git.host.fs, lock.slice(0, -".lock".length));
       if (!index || !within(index.mtimeMs, window)) continue;
       git.locks.adopt(where, null, null);
     }

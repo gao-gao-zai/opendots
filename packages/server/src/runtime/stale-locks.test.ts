@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EffectRecord, ManagedProcess, Merge, Workspace } from "@opendots/contracts";
 import { createWorktree, indexLockPathOf, stampOf } from "../git/index.ts";
+import { nodeHostFs } from "../host/local.ts";
 import { initRepo, makeTestEnv, rawGit, type TestEnv } from "../git/test-helpers.ts";
 import type { ReadStore } from "../types.ts";
 import { handleStaleLocksOnStart, isPlatformWorktreeDir, type StaleLockDeps } from "./stale-locks.ts";
@@ -92,7 +93,7 @@ describe("isPlatformWorktreeDir", () => {
 describe("OpenDots 的 worktree", () => {
   it("进程都已结束、崩溃时 Agent 在里面跑、锁早于这次启动：删掉；项目目录里的锁不碰", async () => {
     const a = await platformWorktree("ws_a");
-    const lockA = (await indexLockPathOf(a))!;
+    const lockA = (await indexLockPathOf(env.git.host, a))!;
     oldLock(lockA);
     const rootLock = path.join(root, ".git", "index.lock");
     oldLock(rootLock);
@@ -106,7 +107,7 @@ describe("OpenDots 的 worktree", () => {
   it("崩溃时平台没在这个工作区里干活（没有执行过的 git 类动作、没有当时在跑的进程）：锁早于启动也不删", async () => {
     const a = await platformWorktree("ws_a");
     const b = await platformWorktree("ws_b");
-    const lockA = (await indexLockPathOf(a))!;
+    const lockA = (await indexLockPathOf(env.git.host, a))!;
     oldLock(lockA);
     const rows: Rows = { workspaces: [ws("ws_a", a, "worktree"), ws("ws_b", b, "worktree")], agents: [{ id: "agt_b", workspaceId: "ws_b" }] };
     const quiet = await handleStaleLocksOnStart(deps(rows));
@@ -125,7 +126,7 @@ describe("OpenDots 的 worktree", () => {
 
   it("执行过的 git 类动作也算依据：正在执行的、执行过在等重试的检查点提交，合并检查的临时目录", async () => {
     const a = await platformWorktree("ws_a");
-    const lockA = (await indexLockPathOf(a))!;
+    const lockA = (await indexLockPathOf(env.git.host, a))!;
     const rows: Rows = { workspaces: [ws("ws_a", a, "worktree")] };
     oldLock(lockA);
     expect((await handleStaleLocksOnStart(deps(rows, { openEffects: () => [rec(checkpoint("ws_a"))] }))).removed).toEqual([lockA]);
@@ -135,7 +136,7 @@ describe("OpenDots 的 worktree", () => {
     // 合并检查的临时目录（数据目录下 worktrees/<项目>/<合并>）。
     const temp = path.join(worktreesDir, "prj_1", "mrg_1");
     rawGit(env, root, ["worktree", "add", "-q", "--detach", temp]);
-    const lockT = (await indexLockPathOf(temp))!;
+    const lockT = (await indexLockPathOf(env.git.host, temp))!;
     oldLock(lockT);
     const tempRows: Rows = { workspaces: [ws("ws_t", temp, "merge_temp")] };
     const check = { type: "merge.check", payload: { mergeId: "mrg_1", projectId: "prj_1", targetBranch: "main" } } as EffectRecord["body"];
@@ -145,8 +146,8 @@ describe("OpenDots 的 worktree", () => {
   it("平台的 git 没能确认结束、工作区还有没确认结束的进程、锁晚于启动：都不删", async () => {
     const a = await platformWorktree("ws_a");
     const b = await platformWorktree("ws_b");
-    const lockA = (await indexLockPathOf(a))!;
-    const lockB = (await indexLockPathOf(b))!;
+    const lockA = (await indexLockPathOf(env.git.host, a))!;
+    const lockB = (await indexLockPathOf(env.git.host, b))!;
     oldLock(lockA);
     writeFileSync(lockB, "");
     const rows: Rows = {
@@ -176,11 +177,11 @@ describe("OpenDots 的 worktree", () => {
 
   it("已删除的工作区、不在 worktree 目录下的 worktree 记录：跳过", async () => {
     const a = await platformWorktree("ws_a");
-    const lockA = (await indexLockPathOf(a))!;
+    const lockA = (await indexLockPathOf(env.git.host, a))!;
     oldLock(lockA);
     const outside = path.join(env.dir, "user-wt");
     rawGit(env, root, ["worktree", "add", "-q", "-b", "u", outside]);
-    const lockU = (await indexLockPathOf(outside))!;
+    const lockU = (await indexLockPathOf(env.git.host, outside))!;
     oldLock(lockU);
     const r = await handleStaleLocksOnStart(
       deps(
@@ -211,7 +212,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
     expect(r.interrupted).toEqual([root]);
     expect(existsSync(lock)).toBe(true);
     expect(env.git.locks.interrupted(root)).toBe(true);
-    expect(env.git.locks.owns(root, lock, await stampOf(lock))).toBe(true);
+    expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(true);
   });
 
   it("锁早于这次执行开始（比如你自己的 git 拿着的）、锁晚于启动、平台的 git 没能确认结束：按普通的锁文件处理，不记中断", async () => {
@@ -222,7 +223,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
     const r1 = await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [late] }));
     expect(r1.interrupted).toEqual([]);
     expect(env.git.locks.interrupted(root)).toBe(false);
-    expect(env.git.locks.owns(root, lock, await stampOf(lock))).toBe(false);
+    expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(false);
     // 锁晚于这次启动。
     writeFileSync(lock, "");
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [effect("running")], bootWallMs: Date.now() - 30_000 }));
@@ -231,7 +232,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
     oldLock(lock);
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [effect("running")], platformGitDead: false }));
     expect(env.git.locks.interrupted(root)).toBe(false);
-    expect(env.git.locks.owns(root, lock, await stampOf(lock))).toBe(false);
+    expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(false);
   });
 
   it("没有锁：索引在这次执行期间被改写过才记中断（快进到一半），否则不记", async () => {
@@ -261,7 +262,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
       });
     const r = await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut()] }));
     expect(r.interrupted).toEqual([root]);
-    expect(env.git.locks.owns(root, lock, await stampOf(lock))).toBe(true);
+    expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(true);
     env.git.locks.clear(root);
     // 锁是放回等待之后才出现的：不是那次被结束的 git 留下的。
     await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut({ updatedAt: new Date(Date.now() - 90_000).toISOString() })] }));

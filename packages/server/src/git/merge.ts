@@ -133,9 +133,10 @@ async function fastForwardIn(input: ApplyMergeInput, where: string): Promise<Mer
   const wt = input.git.repo(where);
   const owned = (await input.isPlatformDir?.(where)) ?? false;
   const tracker = input.git.locks;
-  const lockPath = await indexLockPathOf(where);
+  const host = input.git.host;
+  const lockPath = await indexLockPathOf(host, where);
   if (lockPath && owned) await clearPlatformIndexLock(wt);
-  const stamp = lockPath ? await stampOf(lockPath) : null;
+  const stamp = lockPath ? await stampOf(host.fs, lockPath) : null;
   if (lockPath && stamp) {
     if (!owned && tracker.owns(where, lockPath, stamp)) return platformLockResult(wt, where, `${where} 里有平台上次快进时留下的锁文件（${lockPath}）`);
     return result("dirty", null, `${MERGE_TARGET_LOCKED}: ${where} 里有残留的 index.lock，可能是上次快进到一半时中断，请先处理`);

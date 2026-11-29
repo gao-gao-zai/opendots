@@ -358,6 +358,115 @@ export const fsPruneTmpResultSchema = z
   })
   .strict();
 
+// ---- 平台 git 和文件操作（G1：6.1、3.3、3.6） ----
+
+/** `git.run` 的 stdout 上限（3.6）。 */
+export const GIT_RUN_MAX_STDOUT = 8 * 1024 * 1024;
+/** stderr 只留这么多（多的丢掉，`stderrTruncated` 为真）。 */
+export const GIT_RUN_MAX_STDERR = 1024 * 1024;
+/** 写进 git 标准输入的内容（提交信息、pathspec 列表）放在参数里，控制 JSON 有 1 MiB 的上限。 */
+export const GIT_RUN_MAX_INPUT = 512 * 1024;
+/** `fs.list` 最多列多少个（3.6）。 */
+export const FS_LIST_MAX = 1000;
+/** `fs.statBatch` 一批最多多少个。 */
+export const FS_STAT_BATCH_MAX = 4096;
+/** `fs.writeManaged` 最多写多少。 */
+export const FS_WRITE_MAX = 512 * 1024;
+
+/** 文件操作和 git.run 的错误码（RES 的 error.code）。 */
+export const FS_ERROR = {
+  notFound: "not_found",
+  /** 写操作只许在 `clients/<实例编号>/` 下面（3.6）。 */
+  outsideInstance: "outside_instance",
+  /** 实例目录里助手自己用的（运行记录、锁、instance.json、node 链接）。 */
+  reserved: "reserved_path",
+  /** 路径上有符号链接，或者该是目录的不是目录。 */
+  notDirectory: "not_directory",
+  /** git.run 只能跑探测到的 git（3.6）。 */
+  badBinary: "bad_binary",
+  outputTooLarge: "output_too_large",
+  spawnFailed: "spawn_failed",
+  closing: "closing",
+} as const;
+
+/** 两个都是本机开的奇数通道：助手写，读完发 END；本机不往里写。 */
+const outChannelsSchema = z
+  .object({ stdout: procChannelIdSchema, stderr: procChannelIdSchema })
+  .strict()
+  .refine((s) => s.stdout !== s.stderr, "两个通道编号不能一样");
+
+/**
+ * `git.run`：在平台容器里跑一条平台 git（6.1、6.3）。不经 shell，不登记运行记录（和本机的 runPlatform 一样）。
+ * - `binary` 是探测到的 git（规范化的绝对路径、文件名是 git、realpath 后不变）；机器设置里填了路径的，必须是那个。
+ * - stdout、stderr 经两个通道流回本机；RES 在进程树确认结束以后才回，但 RES 是控制帧、排在数据前面：本机要等 RES 加两个通道都收完。
+ * - `timeoutMs`：到点助手自己杀（结果里 timedOut 为真）。stdout 超过 `maxStdout`：杀掉、回 `output_too_large`。
+ * - `lockEvidence`：写索引的命令。助手开始前记下 index.lock 的样子，被杀（超时、取消）后记下它留下的锁（6.3，D-174），
+ *   给以后的 `ws.unlockIndex` 判断；本机不记服务器上的锁。
+ */
+export const gitRunParamsSchema = z
+  .object({
+    binary: posixPathSchema,
+    args: z.array(noNul(256 * 1024)).max(4096),
+    cwd: posixPathSchema,
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 4096, "环境变量太多"),
+    input: z.string().max(GIT_RUN_MAX_INPUT).nullable(),
+    timeoutMs: z.number().int().min(1).max(24 * 3_600_000),
+    maxStdout: z.number().int().min(1).max(GIT_RUN_MAX_STDOUT),
+    lockEvidence: z.boolean(),
+    stdio: outChannelsSchema,
+  })
+  .strict();
+export type GitRunParams = z.infer<typeof gitRunParamsSchema>;
+
+export const gitRunResultSchema = z
+  .object({
+    /** 退出码；被信号结束（包括超时）时为 null。 */
+    code: z.number().int().nullable(),
+    signal: z.string().max(32).nullable(),
+    timedOut: z.boolean(),
+    stdoutBytes: z.number().int().min(0).max(GIT_RUN_MAX_STDOUT),
+    stderrTruncated: z.boolean(),
+  })
+  .strict();
+export type GitRunResult = z.infer<typeof gitRunResultSchema>;
+
+export const FS_TYPES = ["file", "dir", "symlink", "other"] as const;
+
+const fsStatSchema = z
+  .object({
+    type: z.enum(FS_TYPES),
+    size: z.number().int().min(0),
+    // dev、ino 在有的文件系统上超过 2^53（只用来比较是不是同一个文件），不要求是安全整数
+    dev: z.number().min(0),
+    ino: z.number().min(0),
+    mtimeMs: z.number(),
+    nlink: z.number().int().min(0),
+  })
+  .strict();
+export type FsStat = z.infer<typeof fsStatSchema>;
+
+const pathParams = z.object({ path: posixPathSchema }).strict();
+
+/** 一层目录里的名字：不含 `/`、NUL、换行，不是 `.`、`..`。 */
+const entryNameSchema = z
+  .string()
+  .min(1)
+  .max(255 * 4)
+  .refine((s) => !/[/\0\r\n]/.test(s) && s !== "." && s !== "..", "名字不合格");
+
+export const fsStatBatchParamsSchema = z.object({ paths: z.array(posixPathSchema).max(FS_STAT_BATCH_MAX), follow: z.boolean() }).strict();
+export const fsStatBatchResultSchema = z.object({ stats: z.array(fsStatSchema.nullable()).max(FS_STAT_BATCH_MAX) }).strict();
+export const fsRealpathResultSchema = z.object({ path: posixPathSchema }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z.array(z.object({ name: entryNameSchema, type: z.enum(FS_TYPES) }).strict()).max(FS_LIST_MAX),
+    /** 超过 1000 个，只给了前 1000 个（按名字排）。 */
+    truncated: z.boolean(),
+  })
+  .strict();
+export const fsWriteManagedParamsSchema = z.object({ path: posixPathSchema, data: z.string().max(FS_WRITE_MAX) }).strict();
+const emptyResult = z.object({}).strict();
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -377,6 +486,13 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "proc.forget": { params: procForgetParamsSchema, result: procForgetResultSchema },
   "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
   "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
+  "git.run": { params: gitRunParamsSchema, result: gitRunResultSchema },
+  "fs.statBatch": { params: fsStatBatchParamsSchema, result: fsStatBatchResultSchema },
+  "fs.realpath": { params: pathParams, result: fsRealpathResultSchema },
+  "fs.list": { params: pathParams, result: fsListResultSchema },
+  "fs.mkdirp": { params: pathParams, result: emptyResult },
+  "fs.removeManaged": { params: pathParams, result: emptyResult },
+  "fs.writeManaged": { params: fsWriteManagedParamsSchema, result: emptyResult },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

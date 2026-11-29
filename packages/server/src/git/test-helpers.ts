@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createLocalHost } from "../host/local.ts";
 import { Git } from "./git.ts";
 
 export interface TestEnv {
@@ -28,7 +29,7 @@ export function makeTestEnv(prefix = "od-git-"): TestEnv {
     home,
     hooksDir,
     hostEnv,
-    git: new Git({ hooksDir, hostEnv }),
+    git: new Git({ host: createLocalHost({ env: hostEnv, tmpDir: dir, worktreesDir: dir, emptyHooksDir: hooksDir }) }),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

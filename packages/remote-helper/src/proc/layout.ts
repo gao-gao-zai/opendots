@@ -21,6 +21,10 @@ export interface InstanceLayout {
   /** `tmp/agents/`、`tmp/runs/`（`fs.pruneTmp`，D-170）。 */
   tmpAgents: string;
   tmpRuns: string;
+  /** 平台 git 的 `core.hooksPath`（空目录，6.1）。 */
+  emptyHooksDir: string;
+  /** OpenDots 建的 worktree（6.2）。 */
+  worktreesDir: string;
 }
 
 export function instanceLayout(root: string, instanceId: string): InstanceLayout {
@@ -37,6 +41,8 @@ export function instanceLayout(root: string, instanceId: string): InstanceLayout
     instanceFile: posix.join(instanceDir, "instance.json"),
     tmpAgents: posix.join(instanceDir, "tmp", "agents"),
     tmpRuns: posix.join(instanceDir, "tmp", "runs"),
+    emptyHooksDir: posix.join(instanceDir, "empty-hooks"),
+    worktreesDir: posix.join(instanceDir, "worktrees"),
   };
 }
 
