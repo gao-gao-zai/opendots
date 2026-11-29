@@ -7,6 +7,7 @@ import {
   Settings,
   compactionSettingsProblems,
   patrolIntervalProblem,
+  posixAbsPathProblem,
   type CheckRunOn,
   type CommandConfig,
   type SystemStatus,
@@ -140,10 +141,20 @@ function codexSettingsChanged(a: Settings["codex"], b: Settings["codex"]): boole
 export const projectHandlers: H = {
   "project.create"(d, cmd) {
     const p = cmd.body.payload;
-    // 里程碑 7：服务器上的项目（machineId 不为 null）要等 K3 块接上按机器判重、助手 realpath 之后才收；
-    // 这之前一律拒绝，绝不当成本机项目登记（m7-spec 12.4 的防漏）。
-    if (p.machineId !== null) reject("invalid_state", "还不能登记服务器上的项目");
-    if (d.find("projects", { rootPath: p.rootPath }).length > 0) reject("conflict", `目录 ${p.rootPath} 已经登记过`);
+    // 里程碑 7（m7-spec 2.4、12.5）：服务器上的项目。rootPath 是 server 经助手 realpath 过的（ws.probeProject，D1 块），
+    // 这里再核对一遍：机器在、连着，路径是规范化的 posix 绝对路径，是 git 仓库（worktree 要在服务器上建）。
+    const machineId = p.machineId;
+    if (machineId !== null) {
+      const m = must(d, "machines", machineId, "服务器");
+      if (m.link.state !== "ready") reject("invalid_state", `服务器 ${m.name} 没连上，连上后才能登记项目`);
+      const problem = posixAbsPathProblem(p.rootPath);
+      if (problem) reject("bad_request", `服务器上的路径不合格：${problem}`);
+      if (!p.isGitRepo) reject("bad_request", `服务器 ${m.name} 上的 ${p.rootPath} 不是 git 仓库`);
+    }
+    // 判重按 (machineId, rootPath)（12.5）：不同机器上的同一个路径是两个项目。
+    if (d.find("projects", { machineId, rootPath: p.rootPath }).length > 0) {
+      reject("conflict", machineId === null ? `目录 ${p.rootPath} 已经登记过` : `服务器 ${d.get("machines", machineId)!.name} 上的目录 ${p.rootPath} 已经登记过`);
+    }
     const id = d.newId("project");
     d.put("projects", {
       id,
@@ -156,7 +167,7 @@ export const projectHandlers: H = {
       isGitRepo: p.isGitRepo,
       createdAt: d.now,
       updatedAt: d.now,
-      machineId: null,
+      machineId,
     });
     // 项目根目录本身就是一个工作区，登记时直接是 ready（2.3）。
     const wsId = d.newId("workspace");
@@ -176,7 +187,7 @@ export const projectHandlers: H = {
       artifacts: [],
       createdAt: d.now,
       updatedAt: d.now,
-      machineId: null,
+      machineId,
     });
     d.result = { projectId: id, workspaceId: wsId };
   },

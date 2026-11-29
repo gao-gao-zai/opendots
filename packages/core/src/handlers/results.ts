@@ -14,6 +14,7 @@ import { emptySystem } from "./project.ts";
 import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
 import { afterPrepare, beginInit, finishMerge, mergeChecksSkippedNoSandbox, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
 import { runtimeEffectFailed } from "./runtime.ts";
+import { machineEffectFailed } from "./machine.ts";
 import { ROTATE_FAILED_PREFIX, noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<HandlerMap, "effect.result">;
@@ -553,6 +554,17 @@ const HANDLE: ResultHandlers = {
   },
   "runtime.install": (d, x) => {
     if (x.outcome === "failed") runtimeEffectFailed(d, "install", x.body.payload.runtimeId, failText(x));
+  },
+  // 里程碑 7（m7-spec 12.2）：机器的动作，结果由连接管理另提交平台内部的命令（照 runtime.probe）；动作本身失败时把原因记在机器上。
+  "machine.probe": (d, x) => {
+    if (x.outcome === "failed") machineEffectFailed(d, x.body.payload.machineId, x.body.payload.what === "host_key" ? "拿主机指纹" : "重新检测", failText(x));
+  },
+  "machine.connect": (d, x) => {
+    const what = { connect: "连接", disconnect: "断开", reconnect: "重新连接" }[x.body.payload.action];
+    if (x.outcome === "failed") machineEffectFailed(d, x.body.payload.machineId, what, failText(x));
+  },
+  "machine.install_sdk": (d, x) => {
+    if (x.outcome === "failed") machineEffectFailed(d, x.body.payload.machineId, "装 Claude Agent SDK", failText(x));
   },
   "memory.commit": memoryRepoResult,
   "memory.repo.rebuild": memoryRepoResult,

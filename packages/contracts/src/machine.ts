@@ -16,6 +16,15 @@ export function remoteRuntimeName(kind: "codex" | "claude", machineName: string)
   return `${kind === "codex" ? "Codex" : "Claude"}@${machineName}`;
 }
 
+/** 远端条目只有这两种（m7-spec 8.1）：ACP 没有远端条目。 */
+export const REMOTE_RUNTIME_KINDS = ["codex", "claude"] as const;
+export type RemoteRuntimeKind = (typeof REMOTE_RUNTIME_KINDS)[number];
+
+/** 远端条目的编号（m7-spec 8.1）：`rt:codex@<机器编号>`、`rt:claude@<机器编号>`；账号照 accountIdFor 是 `acc:codex@<机器编号>`。 */
+export function remoteRuntimeId(kind: RemoteRuntimeKind, machineId: string): string {
+  return `rt:${kind}@${machineId}`;
+}
+
 /**
  * ssh 别名的问题（m7-spec 12.1、14.1）：`~/.ssh/config` 的 Host 或 `user@host`。
  * 不能以 - 开头（会被 ssh 当成选项）；不含空白、控制字符；不含 %（ssh 会当 token 展开）。合格返回 null。

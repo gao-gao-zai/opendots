@@ -4,7 +4,11 @@
 import {
   AGENT_HOLDS_SLOT,
   AGENT_MCP_SERVER_NAME,
+  CLAUDE_RUNTIME_ID,
   CODEX_RUNTIME_ID,
+  remoteRuntimeId,
+  remoteRuntimeName,
+  type RemoteRuntimeKind,
   DOT_WORK_MIN_TOOLSET,
   PRESET_LABEL,
   PRESET_RANK,
@@ -36,6 +40,7 @@ import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
 import { upcastEntity } from "../memory.ts";
+import { machineLabel, workspaceMachineId } from "./machine.ts";
 import { stepAgentWarning } from "../patrol.ts";
 import {
   agentAttrs,
@@ -102,7 +107,7 @@ export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
     executionKind: "workspace",
     hostEnvironment: null,
     nativeThreadEnvironmentGeneration: null,
-    // 里程碑 7（m7-spec 11.1）：服务器上的 Agent 由 K3（工作区任务）、O1（电脑任务）块按机器填；现在都是本机。
+    // 里程碑 7（m7-spec 11.1）：派活时按工作区所在的机器填（agent.spawn、agent.create）；电脑任务由 O1 块接服务器。
     machineId: null,
     accountId: accountIdFor(runtimeId),
     driver: "codex",
@@ -288,6 +293,33 @@ function chooseRuntime(d: Draft, p: { runtimeId?: string | undefined; runtimeNam
   return rt;
 }
 
+/**
+ * 条目按机器换算（m7-spec 2.5、8.1，D-347）。machineId 是 Agent 要跑的机器（null 是本机）。
+ * - 本机：远端条目一律拒绝（它只能派到它那台服务器上的项目）。
+ * - 远端：就是这台机器的条目，照用；没指定条目（用设置里的默认），或者指定的是本机内置的 Codex、Claude，按种类换成
+ *   这台机器的"Codex@<机器名>""Claude@<机器名>"（没指定时默认条目是 Claude 的换 Claude，别的都换 Codex）；
+ *   指定了别的条目（你加的本机条目、ACP、别的机器的条目）拒绝，列出这台机器上能用的名字。
+ */
+export function runtimeForMachine(d: Draft, rt: AgentRuntime, machineId: string | null, explicit: boolean): AgentRuntime {
+  if (machineId === null) {
+    if (rt.machineId) reject("bad_request", `「${rt.name}」在服务器 ${machineLabel(d, rt.machineId)} 上，只能派到那台服务器上的项目`);
+    return rt;
+  }
+  if (rt.machineId === machineId) return rt;
+  const label = machineLabel(d, machineId);
+  let kind: RemoteRuntimeKind | null = null;
+  if (!explicit) kind = rt.kind === "claude" ? "claude" : "codex";
+  else if (rt.id === CODEX_RUNTIME_ID) kind = "codex";
+  else if (rt.id === CLAUDE_RUNTIME_ID) kind = "claude";
+  if (kind) {
+    const hit = d.get("agentRuntimes", remoteRuntimeId(kind, machineId));
+    if (hit) return hit;
+    reject("invalid_state", `服务器 ${label} 上还没有「${remoteRuntimeName(kind, label)}」：连上这台服务器、检测过之后会自动建`);
+  }
+  const names = d.find("agentRuntimes", { machineId }).map((r) => `「${r.name}」`);
+  reject("bad_request", `「${rt.name}」不能派到服务器 ${label} 上的项目。这台服务器上能用的：${names.length > 0 ? names.join("、") : "还没有（连上这台服务器、检测过之后会自动建）"}`);
+}
+
 /** 模型按条目的模型列表校验（m4-spec 8.1）：列表非空、又不在列表里的拒绝。Claude 另认 claude- 开头的模型编号。 */
 function checkModel(rt: AgentRuntime, model: string | null): void {
   if (model === null) return;
@@ -471,7 +503,9 @@ export const agentHandlers: H = {
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
       requireAccepted(d, wo);
     }
-    const rt = chooseRuntime(d, p, fromLegacySession(d, cmd));
+    // 里程碑 7（m7-spec 2.5）：工作区在服务器上的，条目换成那台机器的。
+    const machineId = ws ? workspaceMachineId(d, ws) : null;
+    const rt = runtimeForMachine(d, chooseRuntime(d, p, fromLegacySession(d, cmd)), machineId, p.runtimeId !== undefined || p.runtimeName !== undefined);
     const plan = planSpawn(rt, p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
     const managed = managedSpawn(d, { ...p, preset: plan.level }, ws?.id ?? null, rt, cmd.actor === "runtime" && cmd.commandId.startsWith("cmd:workflow:"));
@@ -506,6 +540,8 @@ export const agentHandlers: H = {
         dotId: dot.id,
         workOrderId: p.workOrderId,
         workspaceId: ws?.id ?? null,
+        // 里程碑 7（m7-spec 12.3）：工作区任务在工作区所在的机器上；电脑任务现在都是本机（O1 块接服务器）。
+        machineId,
         executionKind: ws ? "workspace" : "host",
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,
@@ -678,7 +714,8 @@ export const agentHandlers: H = {
       requireAgentWorkspace(ws);
     } else requireHostParameters(p);
     // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
-    const plan = planSpawn(chooseRuntime(d, p, false), p.preset, p.network, p.model);
+    const machineId = ws ? workspaceMachineId(d, ws) : null;
+    const plan = planSpawn(runtimeForMachine(d, chooseRuntime(d, p, false), machineId, p.runtimeId !== undefined), p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
     const resolvedModel = p.model ?? (plan.rt.kind === "codex" ? d.settings().codex.defaultModel ?? plan.rt.defaultModel : plan.rt.defaultModel);
     checkModel(plan.rt, resolvedModel);
@@ -711,6 +748,8 @@ export const agentHandlers: H = {
         dotId: null,
         workOrderId: null,
         workspaceId: ws?.id ?? null,
+        // 里程碑 7（m7-spec 12.3）：工作区任务在工作区所在的机器上；电脑任务现在都是本机（O1 块接服务器）。
+        machineId,
         executionKind: ws ? "workspace" : "host",
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
         title,

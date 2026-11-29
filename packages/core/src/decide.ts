@@ -8,6 +8,7 @@ import { schedule } from "./schedule.ts";
 import { callerDot } from "./handlers/helpers.ts";
 import { checkClientCommand } from "./handlers/api-token.ts";
 import { holdUnapprovedSpawns } from "./handlers/agent.ts";
+import { MACHINE_USER_COMMANDS } from "./handlers/machine.ts";
 
 // 外部程序的令牌：server 的认证、看门狗规则和决策函数按同一套判断（core 的 index.ts 经这里导出）。
 export { API_TOKEN_EXPIRING_LEAD_MS, API_TOKEN_EXPIRING_MIN_LIFETIME_MS, apiTokenUsable } from "./handlers/api-token.ts";
@@ -72,6 +73,9 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   // 里程碑 6（m6-spec 4.7）：全局暂停、继续只有你能做（网页会话、托盘都是 actor=user）；外部程序令牌不能，Dot 不能。
   "platform.pause",
   "platform.resume",
+  // 里程碑 7（m7-spec 12.2，D-352）：机器的登记、改、删、确认指纹和身份、连接、断开、放弃进程、装 SDK、重新探测、clone
+  // 只有你在网页上能发；也不进 CLIENT_COMMAND_SCOPE，管理员令牌发不了。平台内部的四条另在处理函数里只认 actor=runtime。
+  ...MACHINE_USER_COMMANDS,
 ]);
 
 /**
