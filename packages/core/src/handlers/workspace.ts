@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
-import { selectChecks } from "@opendots/contracts";
+import { posixAbsPathProblem, selectChecks } from "@opendots/contracts";
+import { projectMachineId } from "./machine.ts";
 import { workflowWorkspaceBlocker } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
@@ -195,6 +196,8 @@ function newWorktree(d: Draft, prj: Project, x: { baseRef: string | null; shortN
     artifacts: [],
     createdAt: d.now,
     updatedAt: d.now,
+    // 冗余，从项目来（m7-spec 12.3）。
+    machineId: prj.machineId ?? null,
   });
   d.effect({ type: "workspace.create_worktree", payload: { workspaceId: id } });
   return ws;
@@ -231,6 +234,11 @@ export const workspaceHandlers: H = {
       return;
     }
     if (!p.path) reject("bad_request", "用其他目录时请给出 path");
+    // 里程碑 7（m7-spec 12.1）：服务器上的项目，目录是服务器上的路径，照 posixAbsPath 校验（本机的照旧不校验）。
+    if (projectMachineId(d, prj.id) !== null) {
+      const problem = posixAbsPathProblem(p.path);
+      if (problem) reject("bad_request", `服务器上的路径不合格：${problem}`);
+    }
     const req = newRequest(d, {
       kind: "workspace_request",
       responseCapability: "platform",

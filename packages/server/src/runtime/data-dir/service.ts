@@ -300,10 +300,13 @@ export class DataDirService {
     if (existsSync(stale)) rmSync(stale, { force: true });
   }
 
-  /** 没删除、在数据目录里的 worktree 工作区。 */
+  /**
+   * 没删除、在数据目录里的本机 worktree 工作区。服务器上的（machineId 不为 null，m7-spec 12.5）不在本机的数据目录里，
+   * 搬家时不复制、不核对、不 repair，哪怕路径碰巧和本机的数据目录同名。
+   */
   private activeWorktrees(under: string): Workspace[] {
     return this.deps.store
-      .find("workspaces", {})
+      .find("workspaces", { machineId: null })
       .filter((w) => w.kind === "worktree" && w.status !== "removed" && w.status !== "removing" && relocatePath(w.path, under, "/") !== null);
   }
 
@@ -478,7 +481,8 @@ export class DataDirService {
       target,
       dataDir: paths.dataDir,
       source: ctx.source,
-      projects: store.find("projects", {}).map((p) => p.rootPath),
+      // 服务器上的项目（m7-spec 12.5）的根目录是服务器上的路径，和本机的新位置无关。
+      projects: store.find("projects", { machineId: null }).map((p) => p.rootPath),
       worktrees: this.activeWorktrees(paths.dataDir).map((w) => w.path),
       allowedDirs: store.settings().info.allowedDirs,
       configDir: ctx.configDir,

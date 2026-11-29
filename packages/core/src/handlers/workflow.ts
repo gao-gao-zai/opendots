@@ -7,10 +7,13 @@ import { sha256Hex } from "../sha256.ts";
 import { agentHandlers } from "./agent.ts";
 import { callerDot, deliver, hasLiveProcesses, must, newRequest, reject, requireAccepted, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { stopAgent } from "./lifecycle.ts";
+import { workspaceMachineId } from "./machine.ts";
 import { skillSnapshotForDot } from "./skills-models.ts";
 import { canonical, updateWorkflow, updateWorkflowOperation, validateWorkflowBinding, workflowArtifactProblem, workflowAuthorizationProblem,
   workflowBudgetProblem, runtimeConfigurationHash, workflowOperationBinding, workflowPlanHash, workflowRuntime, workflowRuntimeSnapshots, workflowWorkspaceBlocker, recordWorkflowArtifact } from "./workflow-state.ts";
 
+/** 里程碑 7（m7-spec 1.2）：工作流每一步的 git 和文件操作都按本机做（监工的 verifyWorkflowWorkspace、动作的 workspaceState），这一版拒绝。 */
+export const REMOTE_WORKFLOW_TEXT = "工作流这一版还不能用在服务器上的项目上：请用普通的单模型任务";
 const ACTIVE = ["starting", "running", "waiting", "finishing", "stopping"] as const;
 function owner(d: Draft, cmd: Command, dotId: string): void {
   const dot = must(d, "dots", dotId, "Dot"); requireRole(d, dot, "specialist");
@@ -81,6 +84,8 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
     const p = cmd.body.payload; owner(d, cmd, p.dotId);
     const wo = must(d, "workOrders", p.workOrderId, "任务单"); if (wo.dotId !== p.dotId) reject("forbidden", "任务单不属于这个专业 Dot"); requireAccepted(d, wo);
     const ws = must(d, "workspaces", p.workspaceId, "工作区"); const dot = must(d, "dots", p.dotId, "Dot");
+    // 里程碑 7（m7-spec 1.2，第 20 节第 4 题）：工作流这一版不用在服务器上的项目上。
+    if (workspaceMachineId(d, ws) !== null) reject("invalid_state", REMOTE_WORKFLOW_TEXT);
     if (!dot.projectIds.includes(ws.projectId) || ws.status !== "ready") reject("forbidden", "只能对已绑定且就绪的项目工作区提出协作方案");
     if (ws.kind !== "worktree" || !must(d, "projects", ws.projectId, "项目").isGitRepo) reject("invalid_state", "此协作预设需要独立 Git worktree 才能保存一致检查点；请先用 workspace_request 创建工作区，普通单模型任务仍可使用现有目录");
     const dedupeKey = p.dedupeKey ?? `plan_${sha256Hex(canonical({ plan: p.plan, workspaceId: ws.id })).slice(0, 32)}`;
@@ -118,6 +123,9 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
   "workflow.advance"(d, cmd) {
     const p = cmd.body.payload; owner(d, cmd, p.dotId); const w = must(d, "workflows", p.workflowId, "工作流");
     if (w.dotId !== p.dotId) reject("forbidden", "工作流不属于这个 Dot");
+    // 里程碑 7（m7-spec 1.2）：提案时已经挡住了；工作区的项目后来才是远端的不会有（项目的机器登记后不能改），这里兜底。
+    const wfWs = d.get("workspaces", w.workspaceId);
+    if (!wfWs || workspaceMachineId(d, wfWs) !== null) reject("invalid_state", wfWs ? REMOTE_WORKFLOW_TEXT : "工作流的工作区不存在");
     if (p.action === "complete" && w.state === "completed") { d.put("workflows", w); d.result = { workflowId: w.id, state: "completed", deduplicated: true }; return; }
     const existing = w.operations.find((o) => o.revision === w.revision && o.operationKey === p.operationKey);
     if (existing) {

@@ -91,6 +91,8 @@ function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     id: "rt_1",
     kind: "acp",
     name: "my-agent",
+    machineId: null,
+    remote: null,
     source: "local",
     enabled: false,
     accountId: "acc:rt_1",
@@ -475,6 +477,8 @@ describe("页面", () => {
   const local = runtime({
     id: "rt_local",
     name: "my-agent",
+    machineId: null,
+    remote: null,
     enabled: true,
     modelApi: { upstreamUrl: "https://x", secretName: "k", useProxy: false, tokenEnv: "T", baseUrlEnv: "U" },
     launch: { ...runtime().launch!, secretEnv: { T: "k" } },

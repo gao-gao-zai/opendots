@@ -6,7 +6,7 @@ import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
 import { CODEX_RUNTIME_ID } from "./ids.ts";
-import { absPath } from "./abs-path.ts";
+import { absPath, posixAbsPath } from "./abs-path.ts";
 import { HostEnvironment } from "./agent-target.ts";
 
 const Iso = z.string(); // ISO 8601 时间
@@ -25,6 +25,9 @@ export const Project = z.object({
   isGitRepo: z.boolean(),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 7（m7-spec 12.3）。旧事件重放时由 core/src/memory.ts 的 upcast 按这里的默认值补上（K2 块）。 ----
+  /** 项目在哪台服务器上（Machine.id）；null 是本机。登记后不能改。远端项目的 rootPath 是服务器上的 posix 路径。 */
+  machineId: z.string().nullable().default(null),
 });
 export type Project = z.infer<typeof Project>;
 
@@ -109,6 +112,9 @@ export const Workspace = z.object({
   artifacts: z.array(z.string()),
   createdAt: Iso,
   updatedAt: Iso,
+  // ---- 里程碑 7（m7-spec 12.3） ----
+  /** 冗余，从项目来（machineOf(ws) 仍按项目推，找不到就抛错，不回落本机）。null 是本机。 */
+  machineId: z.string().nullable().default(null),
 });
 export type Workspace = z.infer<typeof Workspace>;
 
@@ -180,6 +186,8 @@ export const Dot = z.object({
   permissionCeiling: E.AgentPreset,
   /** 只能由用户开启；总 Dot 仍不能派外部 Agent。 */
   allowHostAgents: z.boolean().default(false),
+  /** 里程碑 7（m7-spec 11.1，D-353）：这个 Dot 能在哪几台服务器上派电脑任务（Machine.id），默认空。只能你在网页上改。 */
+  hostMachineIds: z.array(z.string()).default([]),
   /** 默认编排指引（design.md 6.7），为空用平台默认的。 */
   orchestrationGuide: z.string().nullable(),
   status: E.DotStatus,
@@ -264,8 +272,9 @@ export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
 /**
  * 工具集的当前版本（m2-spec 3.6、m3-spec 5.1、m4-spec 8.1）：M1 的会话是 1，M2 新建的是 2，M3 新建的是 3（加了记忆工具），
  * M4 新建的是 4（agent_spawn 加 agent 参数和"每步审批"），M5 新建的是 5（schedule_request，任务单加 budgetUsd，m5-spec 13.3）。
+ * 6 是显式的电脑任务，7 是平台 Skill 和工作流，8 是 agent_spawn 的 host 目标可以带 machineId（m7-spec 11.1，D-353）。
  */
-export const TOOLSET_VERSION = 7;
+export const TOOLSET_VERSION = 8;
 /** 认识 agent_spawn 的 agent 参数、能选别的外部智能体和"每步审批"的最低工具集版本（m4-spec 8.1）。更旧的会话一律派 Codex。 */
 export const RUNTIME_SELECT_MIN_TOOLSET = 4;
 /**
@@ -528,6 +537,11 @@ export const Agent = z.object({
   workOrderId: z.string().nullable(),
   workspaceId: z.string().nullable(),
   executionKind: z.enum(["workspace", "host"]).default("workspace"),
+  /**
+   * 里程碑 7（m7-spec 11.1、12.3）：Agent 在哪台服务器上跑（Machine.id），null 是本机。
+   * 工作区任务从工作区推出来（冗余存一份，方便调度）；电脑任务就是 target 里给的 machineId。
+   */
+  machineId: z.string().nullable().default(null),
   hostEnvironment: HostEnvironment.nullable().default(null),
   nativeThreadEnvironmentGeneration: z.number().int().positive().nullable().default(null),
   accountId: z.string(),
@@ -565,8 +579,9 @@ export const Agent = z.object({
   /** 为什么在排队（2.3）。 */
   /** 里程碑 5 加 cost_cap（花费上限）、work_order_budget（任务单预算，m5-spec 6.5、6.7）。 */
   /** 里程碑 6 加 platform_paused（全局暂停期间不开新的一轮，m6-spec 4.7 第 5 点）。 */
+  /** 里程碑 7 加 machine_unavailable（服务器连不上，会话没加载、进程记录还没确认清掉，m7-spec 4.6 第 7 条）。 */
   queuedReason: z
-    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused", "host_environment", "host_concurrency", "host_write_lock", "workflow_stage"])
+    .enum(["concurrency", "account_limited", "workspace_not_ready", "write_lock", "spawn_approval", "cost_cap", "work_order_budget", "platform_paused", "host_environment", "host_concurrency", "host_write_lock", "workflow_stage", "machine_unavailable"])
     .nullable(),
   spawnApprovalRequestId: z.string().nullable(),
   /** 开始排队的时间，排队的 Agent 按它先来先到（5.1）。 */
@@ -1085,6 +1100,20 @@ export const RuntimeStatus = z.object({
 });
 export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
 
+/**
+ * 远端条目的设置（m7-spec 8.1）：只有 source=machine 的条目有，本机条目为 null。
+ * 远端条目的 modelApi、launch、claude 一律为 null，不能设；没有 API 密钥模式。
+ */
+export const RuntimeRemote = z.object({
+  /** 服务器上 codex 或 claude 的绝对路径；为空用探测到的。 */
+  executable: posixAbsPath().nullable().default(null),
+  /** Codex 是 CODEX_HOME（为空用服务器默认的 ~/.codex）；Claude 是 CLAUDE_CONFIG_DIR（为空用 ~/.claude）。 */
+  configDir: posixAbsPath().nullable().default(null),
+  /** 只有 Claude 有（8.2）："读服务器上的用户设置"，开了就 settingSources: ["user"]。Codex 为 null。 */
+  readUserSettings: z.boolean().nullable().default(null),
+});
+export type RuntimeRemote = z.infer<typeof RuntimeRemote>;
+
 /** 外部智能体条目（m4-spec 2.2）：一家外部智能体加一套认证，也是一个账号。 */
 export const AgentRuntime = z.object({
   /** 内置的 rt:codex、rt:claude、rt:acp:deepseek-harness；你加的 rt_<uuidv7>。 */
@@ -1107,6 +1136,10 @@ export const AgentRuntime = z.object({
   updatedAt: Iso,
   // ---- 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它。 ----
   price: ModelPrice.nullable().optional(),
+  // ---- 里程碑 7（m7-spec 8.1、12.3）：远端条目 rt:codex@<机器编号>、rt:claude@<机器编号>，source 是 machine。 ----
+  /** 条目在哪台服务器上；本机条目为 null。 */
+  machineId: z.string().nullable().default(null),
+  remote: RuntimeRemote.nullable().default(null),
 });
 export type AgentRuntime = z.infer<typeof AgentRuntime>;
 
@@ -1119,12 +1152,18 @@ export const ManagedProcess = z.object({
   pid: z.number().int(),
   startedAtOs: z.string(),
   commandLine: z.string(),
-  /** cgroup 路径、Job 对象名或进程组号（D-138）。 */
+  /**
+   * cgroup 路径、Job 对象名或进程组号（D-138）。
+   * 远端进程是 `remote:<机器编号>:<boot id>:<助手里的容器>`（m7-spec 4.2、12.4 第 2 条，见 remoteProcessContainer）。
+   */
   container: z.string(),
   status: E.ProcessStatus,
   terminateReason: E.TerminateReason.nullable(),
   exitCode: z.number().int().nullable(),
   updatedAt: Iso,
+  // ---- 里程碑 7（m7-spec 12.3） ----
+  /** 进程在哪台服务器上；null 是本机。 */
+  machineId: z.string().nullable().default(null),
 });
 export type ManagedProcess = z.infer<typeof ManagedProcess>;
 

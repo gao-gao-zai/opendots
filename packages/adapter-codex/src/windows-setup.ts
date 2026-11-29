@@ -82,6 +82,7 @@ async function openElevatedAppServer(o: Pick<WindowsSandboxSetupOptions, "proces
 }> {
   // readiness 按 CODEX_HOME 和沙箱实现算，所以 app-server 也带上 elevated。
   const child: ManagedChild = await o.processManager.spawn({
+    machine: { kind: "local" },
     owner: o.owner,
     agentId: null,
     generation: 0,

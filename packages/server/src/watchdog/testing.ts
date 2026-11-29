@@ -11,6 +11,7 @@ export const MIN = 60_000;
 export function makeAgent(over: Partial<Agent> = {}): Agent {
   return {
     id: "ag_a",
+    machineId: null,
     workflowId: null,
     workflowOperationId: null,
     workflowRole: null,

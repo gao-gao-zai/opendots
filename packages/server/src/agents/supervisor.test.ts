@@ -92,7 +92,7 @@ function setup(host = false) {
     },
     async openSession(input) {
       opened.push(input);
-      await recorder.spawn({ owner: { kind: "agent", id: input.agentId }, agentId: input.agentId, generation: input.generation, command: "codex", args: [], cwd: input.cwd, env: {} });
+      await recorder.spawn({ machine: { kind: "local" }, owner: { kind: "agent", id: input.agentId }, agentId: input.agentId, generation: input.generation, command: "codex", args: [], cwd: input.cwd, env: {} });
       return session;
     },
   };
@@ -317,5 +317,28 @@ describe("AgentSupervisor", () => {
         signal: new AbortController().signal,
       }),
     ).rejects.toMatchObject({ failureKind: "no_session" });
+  });
+
+  // 里程碑 7（m7-spec 1.2，K3 块）：工作流这一版不用在服务器上的项目上；core 已拒提案，监工兜底。
+  it.each(["agent", "project"] as const)("带着 workflowId 的远端 Agent（%s 上记着机器）开会话报 config_mismatch，不开进程", async (where) => {
+    const t = setup();
+    try {
+      const machineId = "mch_00000000-0000-7000-8000-000000000001";
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { workflowId: "wf_remote", ...(where === "agent" ? { machineId } : {}) });
+      if (where === "project") {
+        const ws = t.sim.state.get("workspaces", a.workspaceId!)!;
+        Object.assign(t.sim.state.get("projects", ws.projectId)!, { machineId });
+      }
+      const start = t.sim.one("agent.start");
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("服务器上的项目") });
+      expect(t.opened).toHaveLength(0);
+      // 不带 workflowId 的照常开会话：这条拦截只挡工作流。
+      Object.assign(a, { workflowId: null });
+      await t.sup.handlers()["agent.start"](start as never, {} as never);
+      expect(t.opened).toHaveLength(1);
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
   });
 });

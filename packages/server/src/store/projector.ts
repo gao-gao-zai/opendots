@@ -27,7 +27,9 @@ export const PROJECTION_NAME = "read_model";
  */
 // 9：无项目 Agent 的 execution_kind 索引；历史实体由 upcastEntity 补 workspace 目标。
 // 10：Skill/模型资料和持久工作流、产物；旧 Dot/任务单策略由 upcastEntity 补默认值。
-export const PROJECTION_SCHEMA_VERSION = 10;
+// 11：里程碑 7（m7-spec 12.5）。015_machines.sql 的 machines 表、各表的 machine_id 列靠重建写上；老事件由 upcastEntity 补
+// machineId: null、hostMachineIds: []、remote: null（M7_FIELDS）。实例编号（platform_state 的 remote_instance）按 remote.instance_created 重放，不变。
+export const PROJECTION_SCHEMA_VERSION = 11;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 
@@ -97,9 +99,12 @@ export class Projector {
         break;
       }
       case "platform_state":
+        // keepExisting（实例编号，m7-spec 3.4）：只认第一条，已有这一行就不改。
         this.db.run(
           "INSERT INTO platform_state (key, value_json, updated_at) VALUES (?, ?, ?) " +
-            "ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            (p.keepExisting
+              ? "ON CONFLICT (key) DO NOTHING"
+              : "ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"),
           p.key,
           JSON.stringify(p.value),
           e.occurredAt,

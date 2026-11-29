@@ -845,6 +845,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
       id,
       name,
       charter: p.charter,
+      hostMachineIds: [],
       model: p.model,
       projectIds: p.projectIds,
       permissionCeiling: chief ? "read_only" : p.permissionCeiling,
@@ -1173,6 +1174,7 @@ const HANDLERS: Partial<Record<CommandType, HandlerFn>> = {
     d.put("agents", {
       id,
       dotId: p.dotId,
+      machineId: null,
       workflowId: p.workflowId ?? null,
       workflowOperationId: p.workflowOperationId ?? null,
       workflowRole: null,

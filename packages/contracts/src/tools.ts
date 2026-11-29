@@ -7,7 +7,7 @@ import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from 
 // SpecialistDotToolsV1 是里程碑 1 的工具集原样冻结（toolsetVersion 1）：M1 留下的会话和第 0 步新开的会话都用它，
 // 交给模型的 JSON Schema 一个字节都不变（m2-spec 3.6）。
 import { z } from "zod";
-import { AgentTarget, validateAgentTarget } from "./agent-target.ts";
+import { AgentTarget, AgentTargetV8, validateAgentTarget } from "./agent-target.ts";
 import { AgentPreset, DotMailKind, LegacyAgentPreset, DotRole, InfoMode, MemoryOrigin, MemoryType, SendMode, WorkOrderOrigin, WorkOrderStatus } from "./enums.ts";
 
 const S = z.string();
@@ -521,8 +521,8 @@ const platformReadTools = {
   model_candidates: { description: "根据当前真实可用条目、用户偏好与有来源的资料推荐候选。未知价格不是零，指定模型不可用时不能暗自换模型。", parameters: z.object({role:ModelRole,targetKind:z.enum(["workspace","host"]).optional(),runtimeId:S.optional(),model:S.optional(),limit:z.number().int().min(1).max(50).optional()}) },
   workflow_read: { description: "查看协作的授权、阶段、操作和固定版本交接文档。", parameters:z.object({workflowId:S}) },
 } as const;
-/** V7：平台 Skill 与需用户批准的设计→实现工作流。V1–V6 保持冻结。 */
-export const SpecialistDotTools = {
+/** V7：平台 Skill 与需用户批准的设计→实现工作流。V1–V6 保持冻结。里程碑 7 起 V7 也冻结（m7-spec 11.1）。 */
+export const SpecialistDotToolsV7 = {
   ...SpecialistDotToolsV6,
   ...platformReadTools,
   agent_spawn: {
@@ -537,7 +537,27 @@ export const SpecialistDotTools = {
   workflow_advance: { description:"在已批准的修订内推进阶段。每次新操作用稳定 operationKey；结果未知不可自动重发。咨询须先等实现写入收尾。", parameters:WorkflowAdvanceInput.omit({dotId:true}) },
   workflow_cancel: { description:"取消协作并停止其活动 Agent。", parameters:WorkflowCancelInput.omit({dotId:true}) },
 } as const;
-export const ChiefDotTools = {...ChiefDotToolsV6, ...platformReadTools} as const;
+export const ChiefDotToolsV7 = {...ChiefDotToolsV6, ...platformReadTools} as const;
+
+/**
+ * V8（m7-spec 11.1，D-353）：只有 agent_spawn 的 target 换成 AgentTargetV8，host 目标可以带 machineId，在那台服务器上派电脑任务。
+ * V1–V7 冻结；老会话还是开会话时存下的 V7，看不到 machineId。总 Dot 的工具和 V7 一样。
+ */
+export const SpecialistDotTools = {
+  ...SpecialistDotToolsV7,
+  agent_spawn: {
+    description:
+      SpecialistDotToolsV7.agent_spawn.description +
+      " 电脑任务可以用 target.machineId 指定一台服务器（只能是用户允许你用的机器，见 capabilities），不给就在用户这台电脑上。",
+    parameters: SpecialistDotToolsV5.agent_spawn.parameters.omit({ workspaceId: true }).extend({
+      target: AgentTargetV8.optional(),
+      workspaceId: S.min(1).optional().describe("兼容旧调用，与 target 只给一个"),
+      workflowId: S.optional(),
+      workflowOperationId: S.optional(),
+    }).superRefine(validateAgentTarget),
+  },
+} as const;
+export const ChiefDotTools = { ...ChiefDotToolsV7 } as const;
 
 /** 按身份取工具表。 */
 export const DOT_TOOLS = { chief: ChiefDotTools, specialist: SpecialistDotTools } as const;
@@ -590,3 +610,8 @@ export function dotToolJsonSchemasV1(): DotToolJsonSchema<DotToolNameV1>[] {
 
 /** V6 Schema 原样冻结，供旧会话恢复与兼容性核对。 */
 export function dotToolJsonSchemasV6(role:DotRole):DotToolJsonSchema[] { return role === "chief" ? jsonSchemasOf(ChiefDotToolsV6) : jsonSchemasOf(SpecialistDotToolsV6); }
+
+/** V7 Schema 原样冻结（m7-spec 11.1），供旧会话恢复与兼容性核对。 */
+export function dotToolJsonSchemasV7(role: DotRole): DotToolJsonSchema[] {
+  return role === "chief" ? jsonSchemasOf(ChiefDotToolsV7) : jsonSchemasOf(SpecialistDotToolsV7);
+}

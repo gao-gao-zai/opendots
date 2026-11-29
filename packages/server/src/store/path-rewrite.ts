@@ -3,6 +3,7 @@
 // 要改的字段是 contracts 的 ABS_PATH_REWRITE（值等于 from、或以 from 加路径分隔符开头的才换），不改的是 ABS_PATH_KEEP。
 // 进程记录、事件、动作载荷都不改。逐个实体的改写用 core 的纯函数（core/src/path-rewrite.ts），和内存读模型同一份，
 // 所以重放（重建读模型）的结果和当时一样。索引列（workspaces.path、agents.state_dir 等）跟着实体一起重算。
+// 里程碑 7（m7-spec 12.5）：服务器上的实体（machineId 不为 null 的工作区等）不改写，由 rewriteEntityPaths 跳过（isRemoteEntity）。
 import { isWindowsLikePath, mayContainRelocatable, PATH_REWRITE_COLLECTIONS, rewriteEntityPaths, rewriteSettingsEntry, type Collection, type Entities } from "@opendots/core";
 import type { Db, SqlValue } from "../db/database.ts";
 import { entityRow, TABLES } from "./tables.ts";

@@ -19,7 +19,7 @@ describe("014_skills_workflows.sql", () => {
       }
       const previous = fx.request();
       db.run("INSERT INTO requests (request_id,agent_id,dot_id,kind,status,response_capability,created_at,resolved_at,payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", previous.id, previous.agentId, previous.dotId, previous.kind, previous.status, previous.responseCapability, previous.createdAt, previous.resolvedAt, JSON.stringify(previous));
-      expect(runMigrations(db)).toEqual(["014_skills_workflows.sql"]);
+      expect(runMigrations(db)).toEqual(["014_skills_workflows.sql", "015_machines.sql"]);
       expect(new SqliteStore(db).get("requests", previous.id)).toEqual(previous);
       const workflowRequest = fx.request({ id: "req_workflow", kind: "workflow_approval", responseCapability: "platform" });
       db.run("INSERT INTO requests (request_id,agent_id,dot_id,kind,status,response_capability,created_at,resolved_at,payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", workflowRequest.id, workflowRequest.agentId, workflowRequest.dotId, workflowRequest.kind, workflowRequest.status, workflowRequest.responseCapability, workflowRequest.createdAt, workflowRequest.resolvedAt, JSON.stringify(workflowRequest));
@@ -41,7 +41,7 @@ describe("014_skills_workflows.sql", () => {
       for (const [i, body] of bodies.entries()) appendEvent(db, { eventId: `evt_${i}`, commandId: `cmd_${i}`, occurredAt: "2026-11-22T00:00:00Z", body });
       const history = db.all("SELECT payload_json FROM events ORDER BY sequence");
       ensureProjections(db);
-      expect(PROJECTION_SCHEMA_VERSION).toBe(10);
+      expect(PROJECTION_SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
       const store = new SqliteStore(db);
       expect(store.find("skillPackages", { skillId: "test" }, { orderBy: "version" }).map((p) => [p.version, p.enabled])).toEqual([["1", false], ["2", true]]);
       expect(store.get("modelProfiles", "model:test")).toMatchObject({ userNotes: "用户指定", enabled: false });

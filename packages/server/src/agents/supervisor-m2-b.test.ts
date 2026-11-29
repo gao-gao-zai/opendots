@@ -49,7 +49,7 @@ function setup() {
     },
     async openSession(input) {
       opened.push(input);
-      await recorder.spawn({ owner: { kind: "agent", id: input.agentId }, agentId: input.agentId, generation: input.generation, command: "codex", args: [], cwd: input.cwd, env: {} });
+      await recorder.spawn({ machine: { kind: "local" }, owner: { kind: "agent", id: input.agentId }, agentId: input.agentId, generation: input.generation, command: "codex", args: [], cwd: input.cwd, env: {} });
       return fakeSession();
     },
   };

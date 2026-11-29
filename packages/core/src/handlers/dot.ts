@@ -97,6 +97,8 @@ export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   const rt = runtimeOf(d, brain.runtimeId);
   if (!rt) reject("not_found", `条目 ${brain.runtimeId} 不存在`);
   if (rt.kind === "acp") reject("bad_request", "ACP 条目不能当 Dot 的大脑");
+  // 里程碑 7（m7-spec 1.2、8.1）：Dot 的大脑只跑在本机，服务器上的条目选不了。
+  if (rt.machineId || rt.source === "machine") reject("bad_request", `「${oneLine(rt.name, 60)}」是服务器上的条目，Dot 的大脑只能用本机的条目`);
   if (rt.kind !== brain.kind) reject("bad_request", `条目「${oneLine(rt.name, 60)}」是 ${rt.kind}，不是 ${brain.kind}`);
   if (!rt.enabled) reject("invalid_state", `条目「${oneLine(rt.name, 60)}」已停用`);
   if (brain.kind !== "codex") return;
@@ -278,6 +280,8 @@ export const dotHandlers: H = {
       model: p.model,
       projectIds: p.projectIds,
       allowHostAgents: chief ? false : p.allowHostAgents,
+      // 里程碑 7（m7-spec 11.1）：能在哪几台服务器上派电脑任务，只能你在网页上改（O1 块）；新建的为空。
+      hostMachineIds: [],
       permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",

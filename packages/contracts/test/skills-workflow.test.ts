@@ -7,7 +7,7 @@ import {
 
 describe("平台 Skill 与协作契约", () => {
   it("V7 两种 Dot 角色保留只读与派发的权限边界", () => {
-    expect(TOOLSET_VERSION).toBe(7);
+    expect(TOOLSET_VERSION).toBe(8);
     for (const tools of [ChiefDotTools, SpecialistDotTools]) {
       expect(tools.skill_list).toBeDefined(); expect(tools.skill_read).toBeDefined();
       expect(tools.model_candidates).toBeDefined(); expect(tools.workflow_read).toBeDefined();

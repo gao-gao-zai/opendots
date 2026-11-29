@@ -462,7 +462,7 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
     // 进程管理器起进程是异步的：中止、超时的时候还没交回来的，交回来以后照样记下、照样结束。
     // 不然 guard 先拒绝了，这个 app-server（标准输入一直开着）没人管，一直跑下去（平台关闭时在"结束所有进程"之后才交回来的也收不到）。
     const spawning = o.processes
-      .spawn({ owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: o.codexBinary, args, cwd, env })
+      .spawn({ machine: { kind: "local" }, owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: o.codexBinary, args, cwd, env })
       .then((c) => {
         children.push(c);
         if (stopped) void o.processes.terminate(c.processId, "check_timeout").catch(() => {});

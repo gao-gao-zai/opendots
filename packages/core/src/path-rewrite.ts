@@ -137,8 +137,18 @@ function rewriteBy(entityName: string, value: unknown, from: string, to: string)
   return out;
 }
 
-/** 一个实体里要改写的路径换成新目录下的（m5-spec 13.4）。没有要改的返回 null（调用方不用写回）。 */
+/**
+ * 在服务器上的实体（m7-spec 12.5）：带 machineId（不为 null）的工作区、Agent、条目等，路径都是服务器上的，不在本机的数据目录里，
+ * 搬数据目录时一律不改写，哪怕碰巧和本机的旧目录同名。
+ */
+export function isRemoteEntity(entity: unknown): boolean {
+  const m = (entity as { machineId?: unknown } | null)?.machineId;
+  return typeof m === "string" && m !== "";
+}
+
+/** 一个实体里要改写的路径换成新目录下的（m5-spec 13.4）。没有要改的返回 null（调用方不用写回）。服务器上的实体不改（isRemoteEntity）。 */
 export function rewriteEntityPaths<C extends Collection>(c: C, entity: Entities[C], from: string, to: string): Entities[C] | null {
+  if (isRemoteEntity(entity)) return null;
   const name = Object.keys(ENTITY_COLLECTION).find((k) => ENTITY_COLLECTION[k] === c);
   if (!name) return null;
   const out = rewriteBy(name, entity, from, to);

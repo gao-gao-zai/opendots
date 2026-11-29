@@ -77,6 +77,7 @@ describe.skipIf(!enabled)("Codex 连上汇报服务（端到端，不调模型�
     const { url } = await mcp.start();
     const pm = createProcessManager({ sink, ids: { newId: () => `prc_${randomUUID()}` }, clock, platform: process.platform, paths });
     const child = await pm.spawn({
+      machine: { kind: "local" },
       owner: { kind: "agent", id: "ag_e2e" },
       agentId: "ag_e2e",
       generation: 1,

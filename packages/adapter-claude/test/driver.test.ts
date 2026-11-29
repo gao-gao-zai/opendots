@@ -89,6 +89,7 @@ describe("createClaudeDriver", () => {
     const { s, events, r } = await openWith(p);
     expect(p.specs).toEqual([
       {
+        machine: { kind: "local" },
         owner: { kind: "agent", id: "agt_1" },
         agentId: "agt_1",
         generation: 1,

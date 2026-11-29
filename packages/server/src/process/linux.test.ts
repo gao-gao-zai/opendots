@@ -94,6 +94,7 @@ function startedRecord(cmd: Command): ManagedProcess {
   const p = cmd.body.payload;
   return {
     id: p.processId,
+    machineId: null,
     ownerKind: p.ownerKind,
     ownerId: p.ownerId,
     agentId: p.agentId,
@@ -146,6 +147,7 @@ describe.skipIf(!isLinux).each(strategies)("Linux 进程管理器：%s", (strate
   };
 
   const spec = (args: string[], over: Partial<SpawnSpec> = {}): SpawnSpec => ({
+    machine: { kind: "local" },
     owner: { kind: "agent", id: "ag_test" },
     agentId: "ag_test",
     generation: 1,

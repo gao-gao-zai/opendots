@@ -168,7 +168,7 @@ export class CodexDotToolChecker {
 
 /** 跑 `codex debug models --bundled`，返回标准输出（经进程管理器，归 rt:codex）。 */
 async function bundledModelsVia(processes: ProcessManager, command: string, env: Record<string, string>, cwd: string): Promise<string> {
-  const child = await processes.spawn({ owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command, args: ["debug", "models", "--bundled"], cwd, env });
+  const child = await processes.spawn({ machine: { kind: "local" }, owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command, args: ["debug", "models", "--bundled"], cwd, env });
   let out = "";
   let err = "";
   child.onStdout((c) => {

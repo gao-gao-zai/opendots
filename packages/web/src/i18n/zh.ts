@@ -200,6 +200,8 @@ export const queuedReason: Record<NonNullable<Agent["queuedReason"]>, string> = 
   work_order_budget: "任务单的预算用完了",
   // 里程碑 6（m6-spec 4.7）：全局暂停时排队的不启动；继续以后照常按排队的先后启动（core/schedule.ts 的 startAgents，D-150）
   platform_paused: "所有工作暂停着，继续以后按先来先到启动",
+  // 里程碑 7（m7-spec 4.6 第 7 条）：网页再按机器写"等机器 gpu1 连上"（U2 块）
+  machine_unavailable: "等服务器连上",
 };
 
 export const preset: Record<AgentPreset, string> = {
@@ -344,6 +346,9 @@ export const notificationKind: Record<NotificationKind, string> = {
   install_moved: "安装位置变了",
   // 里程碑 6（m6-spec 6.5）
   autostart_repointed: "自启改了指向",
+  // 里程碑 7（m7-spec 2.6、2.7）
+  machine_link: "服务器连接",
+  machine_cleaned: "服务器上的进程已清理",
 };
 
 export const deliveryKind: Record<DeliveryKind, string> = {
@@ -723,6 +728,8 @@ export const runtimeSourceLabel: Record<import("@opendots/contracts").RuntimeSou
   builtin: "内置",
   registry: "注册表",
   local: "本地命令",
+  // 里程碑 7（m7-spec 8.1）：机器连上后自动建的条目
+  machine: "服务器",
 };
 
 export const rtText = {
