@@ -40,6 +40,7 @@ import {
 import { MARKER_ENV, Killer, type RunTarget } from "./kill.ts";
 import { helperInstanceKey, type InstanceLayout, isCloneScratch, isInside } from "./layout.ts";
 import { InstanceLock } from "./lock.ts";
+import { fillInherited, type LoginEnvResult, readLoginEnv } from "./login-env.ts";
 import { cmdlineHash, createProcFs, type ProcFs } from "./procfs.ts";
 import { MAX_DESCENDANTS, type RunRecord, RunStore } from "./records.ts";
 import { pruneTmp } from "./tmp.ts";
@@ -73,6 +74,11 @@ export interface ProcessServiceOptions {
   /** 进程树结束后最多再等多久让输出管道关闭。 */
   streamCloseTimeoutMs?: number;
   now?: () => Date;
+  /**
+   * 读服务器的登录环境（3.5，测试注入）。不给时跑 `$SHELL -lc 'env -0'`（SHELL 取助手自己的环境）。
+   * 第一次有 proc.spawn 要继承变量时读（只读一次，最多 10 秒），用不着的连接不跑登录 shell；结果只在内存里。
+   */
+  loginEnv?: () => Promise<LoginEnvResult>;
 }
 
 interface Run {
@@ -161,6 +167,8 @@ export class ProcessService {
   private tracking = false;
   private emit: ((evt: Evt) => void) | null = null;
   private mux: Mux | null = null;
+  /** 服务器的登录环境（3.5）：握手时开始读，只在内存里。 */
+  private loginEnvP: Promise<LoginEnvResult> | null = null;
 
   constructor(o: ProcessServiceOptions) {
     this.o = o;
@@ -500,6 +508,22 @@ export class ProcessService {
     }
   }
 
+  /** 开始读登录环境（只读一次）。 */
+  private startLoginEnv(): Promise<LoginEnvResult> {
+    this.loginEnvP ??= (this.o.loginEnv ?? (() => readLoginEnv({ shell: process.env.SHELL, env: process.env, cwd: process.cwd() })))().then(
+      (r) => {
+        // 只记变量个数和原因，不记名字以外的东西（值可能是密钥，8.2）
+        this.o.log(r.problem === null ? `读到服务器的登录环境：${r.env.size} 个变量` : `没读出服务器的登录环境（${r.problem}），要继承的变量一律不填`);
+        return r;
+      },
+      (e: unknown) => {
+        this.o.log(`没读出服务器的登录环境（${errText(e)}），要继承的变量一律不填`);
+        return { env: new Map<string, string>(), problem: errText(e) };
+      },
+    );
+    return this.loginEnvP;
+  }
+
   /** proc.spawn（4.2：记录 fsync 之后才回成功）。 */
   async spawn(raw: ProcSpawnParams, signal: AbortSignal): Promise<ProcSpawnResult> {
     const params = procSpawnParamsSchema.parse(raw);
@@ -511,7 +535,11 @@ export class ProcessService {
     if (params.scratch !== null && !isInside(this.layout.instanceDir, params.scratch)) {
       throw new OpError(PROC_ERROR.badScratch, "scratch 只许在实例目录下面");
     }
-    const file = this.resolveFile(params.command, params.env, params.cwd);
+    // 要继承的变量由助手从登录环境填（3.5、8.2、9.1）：本机给了的不覆盖，值不回本机
+    const inherit = params.inherit ?? null;
+    const childEnv = inherit === null ? { ...params.env } : fillInherited(params.env, inherit, (await this.startLoginEnv()).env).env;
+    if (this.closing) throw new OpError(PROC_ERROR.closing, "助手正在收尾");
+    const file = this.resolveFile(params.command, childEnv, params.cwd);
     const mux = this.mux;
     const channels: Channel[] = [];
     try {
@@ -526,7 +554,7 @@ export class ProcessService {
       kind: params.kind,
       argv: [file, ...params.args],
       cwd: params.cwd,
-      env: params.env,
+      env: childEnv,
       scratch: params.scratch,
       owner: null,
       channels,

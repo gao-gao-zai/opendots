@@ -11,3 +11,4 @@ export { runRecordSchema, type RunRecord } from "./proc/records.ts";
 export { GitRunner, SERVER_LOCK_HOST, type GitRunnerOptions, type OutSink } from "./platform/git.ts";
 export { FsOps, RESERVED_TOP } from "./platform/fs.ts";
 export { WsOps, capReplyText, toWsResult, type WsOpsOptions } from "./platform/ws.ts";
+export { IngressForwarder, INGRESS_HOST, ingressPortOk, type IngressForwarderOptions } from "./forward/ingress.ts";

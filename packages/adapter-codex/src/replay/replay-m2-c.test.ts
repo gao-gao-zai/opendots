@@ -75,6 +75,7 @@ describe("C 块：Codex 的工具条目翻成 tool_call（回放）", () => {
   it("MCP 工具、动态工具、联网搜索各是一个 tool_call 条目，报告服务的 server 是 opendots", async () => {
     const { player, processManager } = createReplay(transcript(), { chunking: "frame" });
     const driver = createCodexDriver({
+      machine: { kind: "local" },
       processManager,
       codexBinary: "/opt/codex/bin/codex",
       codexHome: "/home/u/.local/share/opendots/codex-home",

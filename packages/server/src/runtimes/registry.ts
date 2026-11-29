@@ -11,6 +11,11 @@ export interface RuntimeDriverRegistryDeps {
   runtime: (id: string) => AgentRuntime | null;
   /** 给一个 Claude 或 ACP 条目建驱动。 */
   build: (runtime: AgentRuntime) => AgentDriver;
+  /**
+   * 里程碑 7（m7-spec 3.2、12.3）：给服务器上的条目（machineId 不为 null）建驱动。Codex 的按 Linux 建、不包 Windows 沙箱的
+   * 就绪等待；不给时服务器上的条目一律 config_mismatch。
+   */
+  buildRemote?: (runtime: AgentRuntime) => AgentDriver;
 }
 
 export class RuntimeDriverRegistry implements DriverRegistry {
@@ -22,18 +27,38 @@ export class RuntimeDriverRegistry implements DriverRegistry {
     this.#deps = deps;
   }
 
-  /** 停用的条目照样给（已经派出的 Agent 要能开会话、恢复会话）；不存在时抛错，执行器按"配置不可用"处理。 */
-  driverFor(runtimeId: string): AgentDriver {
-    if (runtimeId === CODEX_RUNTIME_ID) return this.#deps.codex;
+  /**
+   * 停用的条目照样给（已经派出的 Agent 要能开会话、恢复会话）；不存在时抛错，执行器按"配置不可用"处理。
+   * machineId 是 Agent 所在的机器（本机为 null，m7-spec 12.3）：和条目的 machineId 对不上时抛 config_mismatch，
+   * 本机的 Agent 拿不到服务器上的驱动，服务器上的 Agent 也拿不到本机的。
+   */
+  driverFor(runtimeId: string, machineId: string | null): AgentDriver {
+    if (runtimeId === CODEX_RUNTIME_ID) {
+      if (machineId !== null) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 上的 Agent 不能用本机的 Codex`);
+      return this.#deps.codex;
+    }
     const rt = this.#deps.runtime(runtimeId);
     if (!rt) {
       this.#cache.delete(runtimeId);
       throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
     }
-    if (rt.kind === "codex") return this.#deps.codex;
+    const rtMachine = rt.machineId ?? null;
+    if (rtMachine !== machineId) {
+      throw new EffectFatalError(
+        "config_mismatch",
+        machineId === null ? `条目 ${rt.name} 在服务器上，本机的 Agent 不能用` : `条目 ${rt.name} 不在服务器 ${machineId} 上，那台机器上的 Agent 不能用`,
+      );
+    }
+    if (rt.kind === "codex" && rtMachine === null) return this.#deps.codex;
     const hit = this.#cache.get(runtimeId);
     if (hit && sameConfig(hit.runtime, rt)) return hit.driver;
-    const driver = this.#deps.build(rt);
+    let driver: AgentDriver;
+    if (rtMachine !== null) {
+      if (!this.#deps.buildRemote) throw new EffectFatalError("config_mismatch", `平台没有接上服务器上的智能体，开不了 ${rt.name}`);
+      driver = this.#deps.buildRemote(rt);
+    } else {
+      driver = this.#deps.build(rt);
+    }
     this.#cache.set(runtimeId, { runtime: rt, driver });
     return driver;
   }
@@ -62,6 +87,7 @@ export class RuntimeDriverRegistry implements DriverRegistry {
 function sameConfig(a: AgentRuntime, b: AgentRuntime): boolean {
   return (
     a.kind === b.kind &&
-    JSON.stringify([a.launch, a.modelApi, a.claude, a.defaultModel]) === JSON.stringify([b.launch, b.modelApi, b.claude, b.defaultModel])
+    JSON.stringify([a.launch, a.modelApi, a.claude, a.defaultModel, a.machineId ?? null, a.remote ?? null]) ===
+      JSON.stringify([b.launch, b.modelApi, b.claude, b.defaultModel, b.machineId ?? null, b.remote ?? null])
   );
 }

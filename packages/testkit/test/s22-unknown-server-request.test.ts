@@ -89,6 +89,7 @@ async function runAdapterTurn(turnId: string): Promise<AdapterRun> {
   const { player, processManager } = createReplay(transcript(), { chunking: "frame" });
   const warnings: string[] = [];
   const driver = createCodexDriver({
+    machine: { kind: "local" },
     processManager,
     codexBinary: "/opt/codex/bin/codex",
     codexHome: "/home/u/.local/share/opendots/codex-home",

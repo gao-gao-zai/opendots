@@ -48,7 +48,7 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { effectMachineId } from "./remote/effect-machine.ts";
-import { MachineUnavailableError } from "./remote/errors.ts";
+import { isMachineUnavailableError, MachineUnavailableError } from "./remote/errors.ts";
 import { remoteSandboxOptions } from "./remote/sandbox.ts";
 import { Git, GitError } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
@@ -111,6 +111,8 @@ import { createLocalHost } from "./host/local.ts";
 import type { Host } from "./host/api.ts";
 import { RemoteProcessManager } from "./remote/backend.ts";
 import { createRemoteAgentDirs } from "./remote/dirs.ts";
+import { createRemoteHostEnvironments } from "./remote/host-env.ts";
+import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "./remote/codex.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -543,6 +545,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
     // 断线之后才登记上的进程：让连接管理补报 offline（P1 复核第 1 条）
     lateLost: (machineId, session, processIds) => machines.reportLateLost(machineId, session, processIds),
+    // 本机密钥的绊线（m7-spec 8.4 末条）：本机拼进远端启动参数的部分里出现密钥库里的值就不起
+    localSecrets: () => vaultRef?.values() ?? [],
   });
   const processes = (opts.processManager ?? createProcessManager)({
     sink: bus,
@@ -637,6 +641,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     opts.createDriver?.(recorder) ??
     createCodexDriver({
       processManager: recorder,
+      machine: { kind: "local" },
       // 取值函数：改了设置、探测完沙箱之后不用重启。
       codexBinary,
       codexHome,
@@ -717,6 +722,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
     probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
   });
+  // 服务器上的 Codex 条目的驱动和检测（m7-spec 3.2）：机器、实例编号、会话在连接管理里（下面才建，用到时再取）
+  const remoteCodexDeps = {
+    processes: recorder,
+    probeProcesses: codexProbes.processes,
+    machine: (id: string) => store.get("machines", id),
+    instanceId: () => machines.instanceId(),
+    session: (id: string) => machines.get(id)?.current ?? null,
+    logger: adapterLogger("codex@remote"),
+  };
+  // 服务器上的电脑任务环境（m7-spec 11.2）：准备、核对、清理、查看都经助手的 hostEnv.*，本机的数据目录不碰
+  const remoteHostEnv = createRemoteHostEnvironments({
+    machine: (id) => store.get("machines", id),
+    instanceId: () => machines.instanceId(),
+    session: (id) => machines.get(id)?.current ?? null,
+  });
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
     runtime: (id) => store.get("agentRuntimes", id),
@@ -724,6 +744,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       rt.kind === "claude"
         ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
         : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
+    // 里程碑 7（m7-spec 3.2、12.3）：服务器上的条目。Codex 按 Linux 建、经助手起，不包 Windows 沙箱的就绪等待；
+    // Claude 的驱动归 A2，这里先报 config_mismatch
+    buildRemote: (rt) => {
+      if (rt.kind !== "codex") throw new EffectFatalError("config_mismatch", `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
+      return createRemoteCodexDriver(rt, remoteCodexDeps);
+    },
   });
 
   const revealSecret = (name: string): string | null => {
@@ -818,18 +844,29 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       paths,
       output: redactedOutput,
       activity,
-      mcp: { url: () => mcpUrl, issueToken: (a, g) => mcp.issueToken(a, g), revokeAgent: (a) => mcp.revokeAgent(a) },
+      mcp: { url: () => mcpUrl, issueToken: (a, g, m) => mcp.issueToken(a, g, m), revokeAgent: (a) => mcp.revokeAgent(a) },
       processes,
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
       // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      // 服务器上的 Agent 的拒绝读取清单、环境、汇报地址（m7-spec 8.4、9.1、5.4），按服务器算，本机的一律不用
+      remoteAgents: createRemoteAgentAccess({
+        machine: (id) => store.get("machines", id),
+        runtime: (id) => store.get("agentRuntimes", id),
+        instanceId: () => machines.instanceId(),
+        session: (id) => machines.get(id)?.current ?? null,
+        forwardPort: (id) => machines.forwardPort(id),
+        mcpUrlFor: (machineId, remotePort) => mcp.urlFor({ kind: "remote", machineId, remotePort }),
+        logger,
+      }),
       remoteDirs: createRemoteAgentDirs({
         home: (machineId) => store.get("machines", machineId)?.facts?.home ?? null,
         instanceId: () => machines.instanceId(),
         session: (machineId) => machines.get(machineId)?.current ?? null,
       }),
+      remoteHostEnv,
       redactText: redactText,
       // 按工作区所在的机器取 Git（m7-spec 7.3）：服务器连不上时抛 MachineUnavailableError，不当成"没有 HEAD"
       // （不然 startCommit 会悄悄变空、doc_diff 直接拒绝）。只有 git 自己说没有 HEAD（GitError）才是 null。
@@ -1035,6 +1072,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     paths,
     bindings,
     probeCodex: probe,
+    // 服务器上的条目（m7-spec 3.2）：检测经助手；连不上抛 MachineUnavailableError，执行器连上再测。Claude 的归 A2
+    probeRemote: async (rt) => {
+      if (rt.kind !== "codex") return probeFailureStatus(rt.status, `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
+      const r = await probeRemoteCodex(rt, remoteCodexDeps);
+      return codexRuntimeStatus(r.probe, r.capabilities);
+    },
     claudeDeps,
     acpDeps,
     npm: () => opts.npm ?? defaultNpmCommand(process.execPath, platform),
@@ -1075,6 +1118,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       : {}),
     redact: redactText,
     newId: () => idGen.newId("event"),
+    // 转发（m7-spec 5.2）：服务器上的 Agent 经助手的转发端口连回来的 /mcp，交给汇报服务（不经本机监听、不挂 /p/、/dot-mcp）
+    ingress: (req, res, c) => mcp.handleIngress(req, res, c),
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
@@ -1109,6 +1154,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // L1（m7-spec 第 10 节）：在服务器上 clone，进度记在内存里
       "project.clone": createProjectCloneHandler({ store, session: (id) => machines.get(id)?.current ?? null, tracker: cloneTracker, redact: redactText }),
     },
+    remoteHostEnv,
     memory: memoryRepos,
     processes,
     supervisor,
@@ -1296,7 +1342,25 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       readTextFile,
       hostEnvironment: async (agent) => {
         const env = agent.hostEnvironment!;
-        const inspected = await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
+        const machineId = agent.machineId ?? null;
+        let inspected: Awaited<ReturnType<typeof inspectHostEnvironment>>;
+        try {
+          // 服务器上的电脑任务经助手的 hostEnv.view 现查（m7-spec 11.2）
+          inspected = machineId !== null ? await remoteHostEnv.inspect(machineId, agent.id, env.generation) : await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
+        } catch (e) {
+          if (machineId === null || !isMachineUnavailableError(e)) throw e;
+          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页照 error 显示）
+          return {
+            agentId: agent.id,
+            environmentGeneration: env.generation,
+            state: env.state,
+            path: null,
+            workPath: null,
+            outputPath: null,
+            bytes: null,
+            error: env.error ?? `机器 ${store.get("machines", machineId)?.name ?? machineId} 现在连不上`,
+          };
+        }
         const valid = inspected.state === "ready";
         return {
           agentId: agent.id,

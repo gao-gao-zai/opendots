@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/info/testing/index.ts",
+    "./agents/host-environment": "./src/agents/host-environment.ts",
     "./process/linux": "./src/process/linux.ts",
     "./process/cgroup": "./src/process/cgroup.ts",
     "./process/pgroup": "./src/process/pgroup.ts",
@@ -22,7 +23,8 @@
     "./workspace/copy": "./src/workspace/copy.ts",
     "./workspace/read": "./src/workspace/read.ts",
     "./workspace/sandbox-args": "./src/workspace/sandbox-args.ts",
-    "./workspace/sandbox-probe-cmd": "./src/workspace/sandbox-probe-cmd.ts"
+    "./workspace/sandbox-probe-cmd": "./src/workspace/sandbox-probe-cmd.ts",
+    "./proxy/ports": "./src/proxy/ports.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

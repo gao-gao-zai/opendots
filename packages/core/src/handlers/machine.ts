@@ -27,7 +27,8 @@ import { sha256Hex } from "../sha256.ts";
 import { clip, deliver, must, notify, oneLine, reject } from "./helpers.ts";
 import { onMachineLost } from "./lifecycle.ts";
 import { markProcessExited } from "./process.ts";
-import { runtimeByName } from "./runtime-records.ts";
+import { queueProbe } from "./runtime.ts";
+import { remoteRuntimeRecord, runtimeByName } from "./runtime-records.ts";
 
 /** 第 7 个里程碑新加的命令。 */
 export const MACHINE_COMMANDS = [
@@ -547,7 +548,21 @@ export const machineHandlers: H = {
       return;
     }
     save(d, m, { facts: p.facts });
-    d.result = { machineId: m.id };
+    // 连上并探测过后自动建这台机器的两个条目（m7-spec 8.1），已经有的不动；Codex 的每次报事实都重新检测一次（检测经助手，3.2）。
+    // Claude 的检测归 A2，这里不排。
+    const created: string[] = [];
+    for (const kind of REMOTE_RUNTIME_KINDS) {
+      const id = remoteRuntimeId(kind, m.id);
+      if (d.get("agentRuntimes", id)) continue;
+      const rt = remoteRuntimeRecord(kind, m, d.now);
+      // 名字撞上了（机器登记时已经判过重，用户起的名字又不能带 @）：不建，免得名字不唯一
+      if (runtimeByName(d, rt.name)) continue;
+      d.put("agentRuntimes", rt);
+      created.push(id);
+    }
+    const codex = d.get("agentRuntimes", remoteRuntimeId("codex", m.id));
+    if (codex?.enabled) queueProbe(d, codex.id);
+    d.result = { machineId: m.id, createdRuntimes: created };
   },
 
   /**

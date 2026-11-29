@@ -66,17 +66,17 @@ describe("McpReportServer", () => {
     expect(none.status).toBe(401);
     expect(none.headers.get("www-authenticate")).toMatch(/^Bearer/);
     expect((await post({ authorization: "Bearer nope" })).status).toBe(401);
-    expect((await post({ authorization: `Basic ${s.server.issueToken("ag_x", 1)}` })).status).toBe(401);
-    const ok = await post({ authorization: `Bearer ${s.server.issueToken("ag_x", 1)}` });
+    expect((await post({ authorization: `Basic ${s.server.issueToken("ag_x", 1, null)}` })).status).toBe(401);
+    const ok = await post({ authorization: `Bearer ${s.server.issueToken("ag_x", 1, null)}` });
     expect(ok.status).toBe(200);
     // 网页里的跨站请求一律拒绝。
-    expect((await post({ authorization: `Bearer ${s.server.issueToken("ag_x", 1)}`, origin: "http://evil.example" })).status).toBe(403);
+    expect((await post({ authorization: `Bearer ${s.server.issueToken("ag_x", 1, null)}`, origin: "http://evil.example" })).status).toBe(403);
     // SDK 的客户端也拿到 401。
     await expect(connect(url, "bad")).rejects.toThrow();
   });
 
   it("工具定义：只有 submit_report，带标注和中文说明", async () => {
-    const client = await connect(url, s.server.issueToken("ag_tools", 1));
+    const client = await connect(url, s.server.issueToken("ag_tools", 1, null));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["submit_report"]);
     const t = tools[0]!;
@@ -88,9 +88,9 @@ describe("McpReportServer", () => {
   });
 
   it("提交汇报：命令编号带 Agent、代次和请求编号，actor 是 mcp", async () => {
-    const token = s.server.issueToken("ag_1", 3);
+    const token = s.server.issueToken("ag_1", 3, null);
     expect(token).toMatch(/^[0-9a-f]{64}$/);
-    expect(s.server.issueToken("ag_1", 3)).toBe(token);
+    expect(s.server.issueToken("ag_1", 3, null)).toBe(token);
     const client = await connect(url, token);
     const r = await client.callTool({ name: "submit_report", arguments: { status: "done", summary: "改好了", changes: "src/a.ts" } });
     expect(r.isError).toBeFalsy();
@@ -120,7 +120,7 @@ describe("McpReportServer", () => {
   });
 
   it("参数不合法时返回错误，不提交命令", async () => {
-    const client = await connect(url, s.server.issueToken("ag_bad", 1));
+    const client = await connect(url, s.server.issueToken("ag_bad", 1, null));
     const before = s.commands.length;
     const r = await client.callTool({ name: "submit_report", arguments: { status: "great", summary: 1 } });
     expect(r.isError).toBe(true);
@@ -129,7 +129,7 @@ describe("McpReportServer", () => {
   });
 
   it("超过 8000 字的汇报：全文另存，命令里是截短的", async () => {
-    const client = await connect(url, s.server.issueToken("ag_long", 1));
+    const client = await connect(url, s.server.issueToken("ag_long", 1, null));
     const summary = "长".repeat(9000);
     const r = await client.callTool({ name: "submit_report", arguments: { status: "done", summary, decisionsNeeded: "要不要合并？" } });
     expect((r.content as { text: string }[])[0]!.text).toMatch(/已另存/);
@@ -147,7 +147,7 @@ describe("McpReportServer", () => {
   });
 
   it("命令被拒绝时返回 isError 和原因", async () => {
-    const client = await connect(url, s.server.issueToken("ag_rej", 1));
+    const client = await connect(url, s.server.issueToken("ag_rej", 1, null));
     s.setReject("没有进行中的轮次");
     const r = await client.callTool({ name: "submit_report", arguments: { status: "failed", summary: "x" } });
     s.setReject(null);
@@ -157,9 +157,9 @@ describe("McpReportServer", () => {
   });
 
   it("作废令牌：新的一代作废旧代次；revokeAgent 之后 401", async () => {
-    const old = s.server.issueToken("ag_rev", 1);
+    const old = s.server.issueToken("ag_rev", 1, null);
     const client = await connect(url, old);
-    const fresh = s.server.issueToken("ag_rev", 2);
+    const fresh = s.server.issueToken("ag_rev", 2, null);
     expect(fresh).not.toBe(old);
     await expect(client.callTool({ name: "submit_report", arguments: { status: "done", summary: "旧进程" } })).rejects.toThrow();
     const c2 = await connect(url, fresh);
@@ -169,8 +169,8 @@ describe("McpReportServer", () => {
   });
 
   it("别的令牌拿不到这个会话", async () => {
-    const t1 = s.server.issueToken("ag_s1", 1);
-    const t2 = s.server.issueToken("ag_s2", 1);
+    const t1 = s.server.issueToken("ag_s1", 1, null);
+    const t2 = s.server.issueToken("ag_s2", 1, null);
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${t1}` },

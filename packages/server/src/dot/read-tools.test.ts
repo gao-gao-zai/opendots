@@ -4,6 +4,7 @@ import { CLAUDE_RUNTIME_ID, codexCapabilities, type Item } from "@opendots/contr
 import { builtinRuntime } from "@opendots/core";
 import { PAGE_CHARS, agentList, agentRead, capabilities, workOrderRead, workspaceRead, type ReadToolContext } from "./read-tools.ts";
 import { toolCommand } from "./tools.ts";
+import { fx } from "../store/fixtures.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
 
 let env: DotEnv;
@@ -239,5 +240,28 @@ describe("查询类工具（3.5）", () => {
     expect(c).toContain("外部智能体：codex（版本 未知，登录状态未知）");
     expect(c).toContain("可选模型：还没有读到 Codex 的模型列表");
     expect(c).not.toContain("agent 参数");
+  });
+});
+
+describe("capabilities 里能派电脑任务的服务器（m7-spec 11.1）", () => {
+  test("只列 hostMachineIds 里的机器、连没连着和名额；第 8 版之前的会话只说要接替", () => {
+    const m1 = fx.machine({ id: "mch_00000000-0000-7000-8000-0000000000a1", name: "gpu1", link: { state: "ready", since: "2026-11-29T00:00:00.000Z", reason: null } });
+    const m2 = fx.machine({ id: "mch_00000000-0000-7000-8000-0000000000a2", name: "gpu2" });
+    env.host.mutate((d) => {
+      d.put("machines", m1);
+      d.put("machines", m2);
+      d.update("dots", env.dotId, { allowHostAgents: true, hostMachineIds: [m1.id] });
+    });
+    const c = capabilities(ctx(), {});
+    expect(c).toContain("可以用 target.machineId 在这些服务器上派电脑任务");
+    expect(c).toContain(`服务器 gpu1（machineId ${m1.id}，连着），名额 0/1`);
+    expect(c).not.toContain("gpu2");
+    const dot = env.host.dot(env.dotId);
+    env.host.mutate((d) => {
+      d.update("dotSessions", dot.currentSessionId!, { toolsetVersion: 7 });
+    });
+    const old = capabilities(ctx(), {});
+    expect(old).toContain("需要接替到第 8 版工具集才能指定服务器");
+    expect(old).not.toContain("target.machineId");
   });
 });

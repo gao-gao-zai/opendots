@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 服务器上的进程的环境、拒绝读取、程序路径（m7-spec 8.4、9.1、3.5）：一律按服务器的事实（Machine.facts，3.5 校验过）和
+// 机器设置算，只用 node:path/posix，不碰本机的 process.env、fs、path（12.4 第 5 条）。
+//
+// 环境分两部分（8.2、9.1）：
+//   1. 本机拼的：PATH、HOME、USER、SHELL、LANG（没有时 C.UTF-8），机器设置里填了代理时的代理变量，NO_PROXY、no_proxy 带回环地址；
+//   2. 助手填的：本机只给名字和前缀（SpawnMachine.inheritEnv），值由助手从服务器的登录环境里填，不回本机。
+//      机器设置里"要继承的环境变量"的名字，加上没填代理时的代理变量名。
+import * as posix from "node:path/posix";
+import type { AgentRuntime, Machine, MachineFacts, RemoteInheritEnv } from "@opendots/contracts";
+import { remoteInstanceDir } from "./paths.ts";
+
+/** 本机的回环地址（和 runtime/env.ts 的 LOOPBACK_NO_PROXY 一样）：服务器上的 Agent 经助手的转发端口连回汇报服务。 */
+export const LOOPBACK_NO_PROXY: readonly string[] = ["127.0.0.1", "localhost", "::1"];
+
+/** 代理变量的名字（9.1）：大写、小写都有。 */
+export const REMOTE_PROXY_VARS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"] as const;
+
+/** 把回环地址并进 NO_PROXY（保留原有的，去重，不分大小写）。 */
+export function withLoopback(...values: (string | undefined)[]): string {
+  const out: string[] = [...LOOPBACK_NO_PROXY];
+  for (const v of values) {
+    for (const part of (v ?? "").split(",")) {
+      const t = part.trim();
+      if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+    }
+  }
+  return out.join(",");
+}
+
+/** 机器设置里填了代理没有（9.1：https、http、all 有一个就算填了；只填 NO_PROXY 不算）。 */
+export function hasMachineProxy(m: Pick<Machine, "settings">): boolean {
+  const p = m.settings.proxy;
+  return !!(p.https || p.http || p.all);
+}
+
+/** NO_PROXY、no_proxy：回环地址加上机器设置里的 NO_PROXY（两条路都保证带回环地址，9.1）。 */
+function noProxyEnv(m: Pick<Machine, "settings">): Record<string, string> {
+  const v = withLoopback(m.settings.proxy.noProxy);
+  return { NO_PROXY: v, no_proxy: v };
+}
+
+/** 机器设置里的代理变量（本机拼进环境，9.1）。没填为空。 */
+export function machineProxyEnv(m: Pick<Machine, "settings">): Record<string, string> {
+  if (!hasMachineProxy(m)) return {};
+  const p = m.settings.proxy;
+  const env: Record<string, string> = {};
+  const set = (name: string, v: string | undefined) => {
+    if (v) {
+      env[name] = v;
+      env[name.toLowerCase()] = v;
+    }
+  };
+  set("HTTPS_PROXY", p.https);
+  set("HTTP_PROXY", p.http);
+  set("ALL_PROXY", p.all);
+  return { ...env, ...noProxyEnv(m) };
+}
+
+/** 服务器的事实里的基本变量（8.4）：PATH、HOME、USER、SHELL、LANG（没有时 C.UTF-8）。不拿本机 process.env 的任何值。 */
+export function remoteBaseEnv(facts: MachineFacts): Record<string, string> {
+  const env: Record<string, string> = { HOME: facts.home, LANG: facts.env.LANG || "C.UTF-8" };
+  if (facts.env.PATH) env.PATH = facts.env.PATH;
+  if (facts.env.USER) {
+    env.USER = facts.env.USER;
+    env.LOGNAME = facts.env.USER;
+  }
+  const shell = facts.env.SHELL || facts.shell;
+  if (shell) env.SHELL = shell;
+  return env;
+}
+
+/**
+ * 要从服务器登录环境继承的变量（8.2、9.1）：机器设置里"要继承的环境变量"，联网的（network）再加代理变量（机器设置里填了代理时不继承，
+ * 用本机拼的）。prefixes 是调用方另加的（Claude 的 ANTHROPIC_、CLAUDE_CODE_，归 A2）。
+ */
+export function remoteInheritEnv(m: Pick<Machine, "settings">, o: { network: boolean; prefixes?: readonly string[] }): RemoteInheritEnv {
+  const names = new Set<string>(m.settings.inheritEnv);
+  if (o.network && !hasMachineProxy(m)) for (const n of REMOTE_PROXY_VARS) names.add(n);
+  return { names: [...names].sort(), prefixes: [...new Set(o.prefixes ?? [])].sort() };
+}
+
+/**
+ * Codex app-server 进程的环境（本机拼的那部分，8.4、9.1）：服务器的基本变量，加机器设置里的代理（没填就只放带回环地址的
+ * NO_PROXY，代理由助手从登录环境填）。app-server 要连模型服务，总是联网的。
+ */
+export function remoteCodexAppServerEnv(m: Pick<Machine, "settings">, facts: MachineFacts): Record<string, string> {
+  return { ...remoteBaseEnv(facts), ...(hasMachineProxy(m) ? machineProxyEnv(m) : noProxyEnv(m)) };
+}
+
+/**
+ * Codex Agent 执行命令时补的变量（shell_environment_policy.set，D-162 第 4 点）：联网的给机器设置里的代理。
+ * 没填代理（用服务器登录环境里的）时本机不知道值，命令里没有代理变量；app-server 自己照样有（助手填）。
+ */
+export function remoteCodexAgentEnv(m: Pick<Machine, "settings">, network: boolean): Record<string, string> {
+  return network && hasMachineProxy(m) ? machineProxyEnv(m) : {};
+}
+
+/** 服务器上的 codex：条目设置里的 → 机器设置里的 → 探测到的 → 按 PATH 找 codex（9.2）。 */
+export function remoteCodexBinary(m: Pick<Machine, "settings" | "facts">, rt: Pick<AgentRuntime, "remote"> | null): string {
+  return rt?.remote?.executable ?? m.settings.paths.codex ?? m.facts?.programs.codex?.path ?? "codex";
+}
+
+/** 服务器上的 CODEX_HOME：条目设置里的 → 探测时服务器环境里的 → null（Codex 默认的 ~/.codex）。 */
+export function remoteCodexHome(m: Pick<Machine, "facts">, rt: Pick<AgentRuntime, "remote"> | null): string | null {
+  return rt?.remote?.configDir ?? m.facts?.codexHome ?? null;
+}
+
+/** 检测用的工作目录（3.2）：服务器上的 `clients/<实例编号>/tmp/`（助手握手时建好）。 */
+export function remoteProbeCwd(home: string, instanceId: string): string {
+  return posix.join(remoteInstanceDir(home, instanceId), "tmp");
+}
+
+/** fs.list 的一项。 */
+export interface RemoteDirEntry {
+  name: string;
+  type: "file" | "dir" | "symlink" | "other";
+}
+
+export interface RemoteDenyReadInput {
+  /** 服务器的 home（facts.home）。 */
+  home: string;
+  instanceId: string;
+  /** 实际用的 CODEX_HOME；null 是 ~/.codex。 */
+  codexHome: string | null;
+  /** 这台机器上 Claude 条目实际用的配置目录；null 是 ~/.claude。 */
+  claudeConfigDir: string | null;
+  /** 经助手的 fs.list 现列一层；目录不在返回 null。连不上抛 MachineUnavailableError。 */
+  list(dir: string): Promise<RemoteDirEntry[] | null>;
+}
+
+const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
+
+/**
+ * 服务器上的拒绝读取清单（8.4，D-350 修订 D-166），全是 posix 路径：
+ * - home 下各 CLI 的凭据（照本机清单 env.ts，换成服务器的 home）；
+ * - Claude 条目实际用的配置目录，整个；
+ * - CODEX_HOME 的 auth.json、sessions/、archived_sessions/，和顶层现有的 sqlite 文件（每次现列，照 D-312）；
+ * - 助手自己的文件：本实例的 runs/、helper.lock、helper.pid、instance.json；
+ * - clients/ 下别的实例的整个目录（别的实例的 worktree）。
+ * 本机的数据目录、主密钥、记忆、outputs/ 在服务器上不存在，不列；Windows 那几条不列。
+ */
+export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string[]> {
+  const h = input.home;
+  const j = (...p: string[]) => posix.join(...p);
+  const codexHome = input.codexHome ?? j(h, ".codex");
+  const instanceDir = remoteInstanceDir(h, input.instanceId);
+  const clientsDir = posix.dirname(instanceDir);
+  const [codexEntries, clientEntries] = await Promise.all([input.list(codexHome), input.list(clientsDir)]);
+  const list = [
+    j(h, ".ssh"),
+    j(h, ".aws"),
+    j(h, ".azure"),
+    j(h, ".config", "gcloud"),
+    j(h, ".config", "gh"),
+    j(h, ".gnupg"),
+    j(h, ".docker", "config.json"),
+    j(h, ".kube", "config"),
+    j(h, ".netrc"),
+    j(h, ".git-credentials"),
+    j(h, ".npmrc"),
+    j(h, ".pypirc"),
+    input.claudeConfigDir ?? j(h, ".claude"),
+    j(codexHome, "auth.json"),
+    j(codexHome, "sessions"),
+    j(codexHome, "archived_sessions"),
+    ...(codexEntries ?? [])
+      .filter((e) => e.type === "file" && CODEX_SQLITE_FILE.test(e.name))
+      .map((e) => j(codexHome, e.name))
+      .sort(),
+    j(instanceDir, "runs"),
+    j(instanceDir, "helper.lock"),
+    j(instanceDir, "helper.pid"),
+    j(instanceDir, "instance.json"),
+    ...(clientEntries ?? [])
+      .filter((e) => e.name !== input.instanceId)
+      .map((e) => j(clientsDir, e.name))
+      .sort(),
+  ];
+  return [...new Set(list)];
+}

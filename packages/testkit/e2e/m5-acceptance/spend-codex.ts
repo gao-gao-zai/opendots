@@ -161,6 +161,7 @@ export async function codexThread(o: CodexThreadOptions): Promise<CodexThreadRes
   const method = o.resume ? "thread/resume" : "thread/start";
   const t0 = Date.now();
   const driver = createCodexDriver({
+    machine: { kind: "local" },
     processManager: pm,
     codexBinary: o.codexBin,
     codexHome: o.codexHome,

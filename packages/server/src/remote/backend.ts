@@ -37,6 +37,7 @@ import { posixJoin } from "../process/quote.ts";
 import type { Clock, CommandSink, IdGen } from "../types.ts";
 import { MachineUnavailableError } from "./errors.ts";
 import type { LocalMuxSession } from "./mux.ts";
+import { assertNoLocalSecrets, LocalSecretInRemoteSpawnError, type LocalSecret } from "./tripwire.ts";
 
 /** 助手那头 proc.terminate 最多等多久确认整棵树没了（4.3 的 10 秒）。 */
 export const REMOTE_TERMINATE_TIMEOUT_MS = 10_000;
@@ -63,6 +64,11 @@ export interface RemoteProcessManagerDeps {
    * 重连确认清掉时也按 machine_lost 提交。同步调用（补报排进 link 的提交链，linkSettled 会等到它）。
    */
   lateLost?(machineId: string, session: LocalMuxSession, processIds: string[]): void;
+  /**
+   * 本机密钥库里的密钥（m7-spec 8.4 的绊线）：本机拼的命令、参数、环境变量里出现其中任何一个的值，拒绝启动。
+   * 不给就不查（测试）。
+   */
+  localSecrets?(): Iterable<LocalSecret>;
   /** 收到 proc.exited 以后，最多再等多久让 stdout、stderr 的通道发完（毫秒）。 */
   streamCloseTimeoutMs?: number;
   /** proc.terminate 的 timeoutMs。 */
@@ -199,6 +205,16 @@ export class RemoteProcessManager {
     if (spec.machine.kind !== "remote") throw new Error("RemoteProcessManager 只起服务器上的进程");
     const machineId = spec.machine.machineId;
     const kind = procKindOf(spec.owner.kind);
+    // 绊线（8.4）：只查本机拼的部分；助手从登录环境填的值不经这里
+    try {
+      assertNoLocalSecrets(spec, this.deps.localSecrets?.() ?? []);
+    } catch (e) {
+      if (e instanceof LocalSecretInRemoteSpawnError) {
+        this.logger.error("远端启动参数里混进了本机密钥", { machineId, owner: `${spec.owner.kind}:${spec.owner.id}`, secrets: [...e.secretNames] });
+      }
+      throw e;
+    }
+    const inheritEnv = spec.machine.inheritEnv;
     const session = this.deps.session(machineId);
     if (session === null || session.isClosed) throw new MachineUnavailableError(machineId);
     const bootId = session.hello.bootId;
@@ -264,6 +280,8 @@ export class RemoteProcessManager {
       scratch: null,
       // 6.6：助手到点自己杀（兜底；本机照旧计时）
       ...(spec.deadlineMs !== undefined ? { deadlineMs: Math.max(1, Math.ceil(spec.deadlineMs)) } : {}),
+      // 要继承的服务器环境变量（3.5、8.2、9.1）：只发名字和前缀，值由助手填
+      inherit: inheritEnv && (inheritEnv.names.length > 0 || inheritEnv.prefixes.length > 0) ? { names: [...new Set(inheritEnv.names)], prefixes: [...new Set(inheritEnv.prefixes)] } : null,
     };
     let r: ProcSpawnResult;
     try {

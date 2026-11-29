@@ -458,6 +458,7 @@ export async function runM2Acceptance(cfg: AcceptanceConfig): Promise<Acceptance
       // 和平台默认的 Codex 驱动一样（不改 Codex 的配置、不复制登录凭据），只是把 app-server 的标准错误也记进平台日志。
       createDriver: (processManager) =>
         createCodexDriver({
+          machine: { kind: "local" },
           processManager,
           codexBinary: "codex",
           codexHome: null,

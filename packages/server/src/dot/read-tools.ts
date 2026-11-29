@@ -456,6 +456,23 @@ function otherDotLines(ctx: ReadToolContext): string[] {
   });
 }
 
+/**
+ * 能在哪几台服务器上派电脑任务（m7-spec 11.1，D-353）：只列这个 Dot 的 hostMachineIds 里的机器、连没连着和名额。
+ * 第 8 版之前的会话看不到 target.machineId，只说一句要接替。
+ */
+function hostMachineLines(ctx: ReadToolContext, toolsetVersion: number): string[] {
+  const machines = (ctx.dot.hostMachineIds ?? []).map((id) => ctx.store.get("machines", id)).filter((m) => m !== null && m !== undefined);
+  if (machines.length === 0) return [];
+  if (toolsetVersion < 8) return [`用户允许你在 ${machines.length} 台服务器上派电脑任务，但当前会话需要接替到第 8 版工具集才能指定服务器。`];
+  const lines = ["可以用 target.machineId 在这些服务器上派电脑任务（以用户在那台服务器上的账号运行；不给 machineId 就在用户这台电脑上）："];
+  for (const m of machines) {
+    const inUse = ctx.store.find("agents", { executionKind: "host", status: ["starting", "running", "waiting", "finishing", "stopping"] }).filter((a) => a.machineId === m.id).length;
+    const link = m.link.state === "ready" ? "连着" : "现在连不上，派了会排队等它连上";
+    lines.push(`  - 服务器 ${m.name}（machineId ${m.id}，${link}），名额 ${inUse}/${m.settings.maxConcurrentHostAgents}`);
+  }
+  return lines;
+}
+
 /** 专业 Dot 的 capabilities：M1 的内容不变，后面加其他 Dot 的名册和信息搜集的情况（m2-spec 3.2）。 */
 function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | undefined }): string {
   const { store, dot } = ctx;
@@ -464,8 +481,10 @@ function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | unde
   lines.push(`你的权限上限：${dot.permissionCeiling}`);
   const session = dot.currentSessionId ? store.get("dotSessions", dot.currentSessionId) : null;
   const hostAllowed = dot.allowHostAgents && (session?.toolsetVersion ?? 0) >= 6;
-  const hostInUse = store.find("agents", { executionKind: "host", status: ["starting", "running", "waiting", "finishing", "stopping"] }).length;
+  // 本机的名额只算本机的电脑任务（服务器上的各按机器算，m7-spec 11.2）
+  const hostInUse = store.find("agents", { executionKind: "host", status: ["starting", "running", "waiting", "finishing", "stopping"] }).filter((a) => (a.machineId ?? null) === null).length;
   lines.push(`电脑任务：${hostAllowed ? "允许，用 agent_spawn 的 target.kind=host；不需要项目或工作区，默认使用只读" : dot.allowHostAgents ? "已经允许，但当前会话需要接替到第 6 版工具集" : "用户尚未允许；请用户在 Dot 设置中开启"}。名额 ${hostInUse}/${store.settings().maxConcurrentHostAgents}。`);
+  if (hostAllowed) lines.push(...hostMachineLines(ctx, session?.toolsetVersion ?? 0));
   lines.push("", "绑定的项目和工作区：");
   let shown = 0;
   for (const pid of dot.projectIds) {

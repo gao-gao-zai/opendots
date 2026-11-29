@@ -77,6 +77,8 @@ function checkLevelsInUse(d: Draft, cur: AgentRuntime, next: AgentRuntime): void
  * 用到的密钥名都要在密钥库里。
  */
 function checkConfig(d: Draft, rt: AgentRuntime): void {
+  if (rt.machineId !== null || rt.source === "machine") return checkRemoteConfig(rt);
+  if (rt.remote !== null) reject("bad_request", "只有服务器上的条目有 remote 设置");
   if (rt.kind === "codex") {
     if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "Codex 的配置在设置里（settings.codex），条目上只能改名字和启用开关");
     if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
@@ -101,13 +103,30 @@ function checkConfig(d: Draft, rt: AgentRuntime): void {
   }
 }
 
+/**
+ * 服务器上的条目（m7-spec 8.1）：启动命令、模型接口、Claude 设置一律为 null（没有 API 密钥模式）；程序路径、配置目录在 remote 里。
+ * Codex 的默认模型照本机的在设置里，条目上不能填；"读服务器上的用户设置"只有 Claude 有（8.2）。
+ */
+function checkRemoteConfig(rt: AgentRuntime): void {
+  if (rt.source !== "machine" || rt.machineId === null) reject("bad_request", "服务器上的条目要由机器连上后自动建");
+  if (rt.kind !== "codex" && rt.kind !== "claude") reject("bad_request", "服务器上只有 Codex、Claude 的条目");
+  if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "服务器上的条目没有启动命令、模型接口和 Claude 设置：程序路径、配置目录在 remote 里改");
+  if (!rt.remote) reject("bad_request", "服务器上的条目要有 remote 设置");
+  if (rt.kind === "codex") {
+    if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
+    if (rt.remote.readUserSettings !== null) reject("bad_request", "\"读服务器上的用户设置\"只有 Claude 有");
+  } else if (rt.remote.readUserSettings === null) {
+    reject("bad_request", "服务器上的 Claude 条目要选读不读服务器上的用户设置");
+  }
+}
+
 /** 启用前要选好密钥（m4-spec 2.3）：有模型接口的条目没选密钥，启用了也派不出能干活的 Agent。 */
 function checkEnable(rt: AgentRuntime): void {
   if (rt.modelApi && rt.modelApi.secretName === null) reject("invalid_state", `「${rt.name}」还没选密钥：先选好它用的密钥再启用`);
 }
 
-/** 检测（m4-spec 7.1）：同一个条目已经排着一个还没开始的，不再排。 */
-function queueProbe(d: Draft, runtimeId: string): boolean {
+/** 检测（m4-spec 7.1）：同一个条目已经排着一个还没开始的，不再排。机器连上后自动建的远端条目也用（machine.facts）。 */
+export function queueProbe(d: Draft, runtimeId: string): boolean {
   if (d.effects({ queueKey: `runtime:${runtimeId}`, type: ["runtime.probe"], status: ["pending"] }).length > 0) return false;
   d.effect({ type: "runtime.probe", payload: { runtimeId } });
   return true;
@@ -221,7 +240,12 @@ export const runtimeHandlers: H = {
     const p = cmd.body.payload;
     const cur = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
     const next: AgentRuntime = { ...cur };
-    if (p.name !== undefined) next.name = checkName(d, p.name, cur.id);
+    const remote = cur.source === "machine" || cur.machineId !== null;
+    // 服务器上的条目（m7-spec 8.1）：名字跟着机器名（登记后不能改，D-347），只能改启用开关、单价和 remote 设置
+    if (remote && p.name !== undefined && p.name.trim() !== cur.name) reject("bad_request", "服务器上的条目名字跟着机器名，不能改");
+    if (!remote && p.remote !== undefined) reject("bad_request", "只有服务器上的条目有 remote 设置");
+    if (p.name !== undefined && !remote) next.name = checkName(d, p.name, cur.id);
+    if (p.remote !== undefined) next.remote = p.remote;
     if (p.enabled !== undefined) next.enabled = p.enabled;
     if (p.defaultModel !== undefined) next.defaultModel = p.defaultModel;
     if (p.launch !== undefined) next.launch = p.launch;
@@ -240,7 +264,7 @@ export const runtimeHandlers: H = {
     checkConfig(d, next);
     if (next.enabled) checkEnable(next);
     checkLevelsInUse(d, cur, next);
-    const configChanged = !same(cur.launch, next.launch) || !same(cur.modelApi, next.modelApi) || !same(cur.claude, next.claude);
+    const configChanged = !same(cur.launch, next.launch) || !same(cur.modelApi, next.modelApi) || !same(cur.claude, next.claude) || !same(cur.remote, next.remote);
     const enabledNow = next.enabled && !cur.enabled;
     const saved = d.put("agentRuntimes", withLevels({ ...next, updatedAt: d.now }));
     const probing = configChanged || enabledNow ? queueProbe(d, saved.id) : false;
@@ -251,6 +275,7 @@ export const runtimeHandlers: H = {
   "runtime.delete"(d, cmd) {
     const rt = must(d, "agentRuntimes", cmd.body.payload.runtimeId, "外部智能体");
     if (isBuiltin(rt.id)) reject("forbidden", "内置的外部智能体不能删，只能停用");
+    if (rt.source === "machine" || rt.machineId !== null) reject("forbidden", `「${rt.name}」是服务器上的条目，删服务器时一起删；只能停用`);
     const using = d.count("agents", { runtimeId: rt.id });
     if (using > 0) reject("invalid_state", `还有 ${using} 个 Agent 用「${rt.name}」（已归档的也算，它们能重新打开）：只能停用，不能删`);
     if (d.settings().agents.defaultRuntime === rt.id) reject("invalid_state", `「${rt.name}」是设置里的默认外部智能体：先在设置里换一个`);
@@ -275,6 +300,8 @@ export const runtimeHandlers: H = {
     const p = cmd.body.payload;
     const rt = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
     if (rt.kind === "codex") reject("bad_request", "Codex 请自己安装，平台不装");
+    // 服务器上的 Claude SDK 由机器页的"让服务器装 SDK"装（machine.install_claude_sdk，m7-spec 8.2），不在本机装
+    if (rt.machineId !== null) reject("bad_request", `「${rt.name}」在服务器上：SDK 请在机器页让服务器装`);
     if (d.effects({ queueKey: `runtime:${rt.id}`, type: ["runtime.install"], status: ["pending", "running"] }).length > 0) {
       reject("conflict", `「${rt.name}」正在安装`);
     }

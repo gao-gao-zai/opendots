@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 服务器上的进程的环境、拒绝读取、程序路径（m7-spec 8.4、9.1，A1 块）：全按服务器的事实和机器设置算，不拿本机的。
+import type { MachineFacts, MachineSettingsInput } from "@opendots/contracts";
+import { describe, expect, it } from "vitest";
+import { fx } from "../store/fixtures.ts";
+import { SAMPLE_HOME as HOME, sampleFacts } from "./test-fixtures.ts";
+import {
+  hasMachineProxy,
+  machineProxyEnv,
+  remoteBaseEnv,
+  remoteCodexAgentEnv,
+  remoteCodexAppServerEnv,
+  remoteCodexBinary,
+  remoteCodexHome,
+  remoteDenyRead,
+  remoteInheritEnv,
+  remoteProbeCwd,
+  REMOTE_PROXY_VARS,
+  type RemoteDirEntry,
+} from "./agent-env.ts";
+
+const INST = "0123456789abcdef0123456789abcdef";
+const OTHER = "fedcba9876543210fedcba9876543210";
+
+const machine = (settings: MachineSettingsInput = {}, facts: MachineFacts | null = sampleFacts()) => fx.machine({ settings, facts });
+
+describe("remote/agent-env：环境（8.4、9.1）", () => {
+  it("基本变量只来自服务器的事实：LANG 没有时 C.UTF-8，不带本机的任何变量", () => {
+    const env = remoteBaseEnv(sampleFacts());
+    expect(env).toEqual({ HOME, PATH: "/usr/local/bin:/usr/bin:/bin", USER: "alice", LOGNAME: "alice", SHELL: "/bin/bash", LANG: "C.UTF-8" });
+    expect(remoteBaseEnv(sampleFacts({ env: { HOME, LANG: "zh_CN.UTF-8", names: [] } }))).toEqual({ HOME, LANG: "zh_CN.UTF-8", SHELL: "/bin/bash" });
+  });
+
+  it("机器设置里没填代理：app-server 的环境只放带回环地址的 NO_PROXY，代理变量名交给助手从登录环境填", () => {
+    const m = machine({ inheritEnv: ["CUDA_HOME"] });
+    expect(hasMachineProxy(m)).toBe(false);
+    const env = remoteCodexAppServerEnv(m, m.facts!);
+    expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1");
+    expect(env.no_proxy).toBe("127.0.0.1,localhost,::1");
+    expect(env.HTTPS_PROXY).toBeUndefined();
+    const inherit = remoteInheritEnv(m, { network: true });
+    expect(inherit.names).toEqual([...new Set(["CUDA_HOME", ...REMOTE_PROXY_VARS])].sort());
+    expect(inherit.prefixes).toEqual([]);
+    // 不联网的不继承代理
+    expect(remoteInheritEnv(m, { network: false }).names).toEqual(["CUDA_HOME"]);
+    // Agent 的命令里本机不知道代理的值：不补
+    expect(remoteCodexAgentEnv(m, true)).toEqual({});
+  });
+
+  it("机器设置里填了代理：本机拼上（大小写都有、NO_PROXY 带回环地址），不再继承服务器环境里的代理", () => {
+    const m = machine({ proxy: { https: "http://proxy:3128", noProxy: "corp.lan,localhost" } });
+    expect(hasMachineProxy(m)).toBe(true);
+    expect(machineProxyEnv(m)).toEqual({
+      HTTPS_PROXY: "http://proxy:3128",
+      https_proxy: "http://proxy:3128",
+      NO_PROXY: "127.0.0.1,localhost,::1,corp.lan",
+      no_proxy: "127.0.0.1,localhost,::1,corp.lan",
+    });
+    expect(remoteCodexAppServerEnv(m, m.facts!)).toMatchObject({ HTTPS_PROXY: "http://proxy:3128", NO_PROXY: "127.0.0.1,localhost,::1,corp.lan", HOME });
+    expect(remoteInheritEnv(m, { network: true }).names).toEqual([]);
+    expect(remoteCodexAgentEnv(m, true)).toMatchObject({ HTTPS_PROXY: "http://proxy:3128" });
+    expect(remoteCodexAgentEnv(m, false)).toEqual({});
+    // 只填 NO_PROXY 不算填了代理
+    expect(hasMachineProxy(machine({ proxy: { noProxy: "x" } }))).toBe(false);
+  });
+});
+
+describe("remote/agent-env：程序和目录", () => {
+  it("codex：条目的 → 机器设置的 → 探测到的 → codex；CODEX_HOME：条目的 → 探测到的 → null", () => {
+    const remote = (executable: string | null, configDir: string | null) => ({ remote: { executable, configDir, readUserSettings: null } });
+    expect(remoteCodexBinary(machine(), null)).toBe("/usr/local/bin/codex");
+    expect(remoteCodexBinary(machine({ paths: { codex: "/opt/codex" } }), null)).toBe("/opt/codex");
+    expect(remoteCodexBinary(machine({ paths: { codex: "/opt/codex" } }), remote("/srv/codex", null))).toBe("/srv/codex");
+    expect(remoteCodexBinary(machine({}, sampleFacts({ programs: { ...sampleFacts().programs, codex: null } })), null)).toBe("codex");
+    expect(remoteCodexHome(machine(), null)).toBeNull();
+    expect(remoteCodexHome(machine({}, sampleFacts({ codexHome: "/data/codex" })), null)).toBe("/data/codex");
+    expect(remoteCodexHome(machine({}, sampleFacts({ codexHome: "/data/codex" })), remote(null, "/srv/ch"))).toBe("/srv/ch");
+    expect(remoteProbeCwd(HOME, INST)).toBe(`${HOME}/.opendots-remote/clients/${INST}/tmp`);
+  });
+});
+
+describe("remote/agent-env：拒绝读取清单（8.4）", () => {
+  const lister = (dirs: Record<string, RemoteDirEntry[]>) => {
+    const asked: string[] = [];
+    return { asked, list: async (dir: string) => (asked.push(dir), dirs[dir] ?? null) };
+  };
+
+  it("home 下的凭据、Claude 配置目录、CODEX_HOME 的凭据和现有的 sqlite、助手自己的文件、别的实例的目录", async () => {
+    const clients = `${HOME}/.opendots-remote/clients`;
+    const l = lister({
+      [`${HOME}/.codex`]: [
+        { name: "state_5.sqlite", type: "file" },
+        { name: "state_5.sqlite-wal", type: "file" },
+        { name: "config.toml", type: "file" },
+        { name: "logs.sqlite", type: "dir" },
+      ],
+      [clients]: [
+        { name: INST, type: "dir" },
+        { name: OTHER, type: "dir" },
+      ],
+    });
+    const out = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: null, claudeConfigDir: null, list: l.list });
+    expect(l.asked.sort()).toEqual([`${HOME}/.codex`, clients].sort());
+    for (const p of [
+      `${HOME}/.ssh`,
+      `${HOME}/.aws`,
+      `${HOME}/.config/gh`,
+      `${HOME}/.git-credentials`,
+      `${HOME}/.claude`,
+      `${HOME}/.codex/auth.json`,
+      `${HOME}/.codex/sessions`,
+      `${HOME}/.codex/archived_sessions`,
+      `${HOME}/.codex/state_5.sqlite`,
+      `${HOME}/.codex/state_5.sqlite-wal`,
+      `${clients}/${INST}/runs`,
+      `${clients}/${INST}/helper.lock`,
+      `${clients}/${INST}/instance.json`,
+      `${clients}/${OTHER}`,
+    ]) {
+      expect(out).toContain(p);
+    }
+    // 自己的实例目录（worktree 在里面）、config.toml、目录不拒绝
+    expect(out).not.toContain(`${clients}/${INST}`);
+    expect(out).not.toContain(`${HOME}/.codex/config.toml`);
+    expect(out).not.toContain(`${HOME}/.codex/logs.sqlite`);
+    // 本机的路径一条都没有
+    expect(out.every((p) => p.startsWith(`${HOME}/`))).toBe(true);
+  });
+
+  it("条目设置了配置目录：CODEX_HOME、Claude 的配置目录照它；目录不在（null）就不列", async () => {
+    const out = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: "/data/ch", claudeConfigDir: "/data/claude", list: async () => null });
+    expect(out).toContain("/data/ch/auth.json");
+    expect(out).toContain("/data/claude");
+    expect(out).not.toContain(`${HOME}/.claude`);
+  });
+});

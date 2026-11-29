@@ -17,6 +17,11 @@ export interface RuntimeEffectDeps {
   bindings: RuntimeBindings;
   /** Codex 的检测：和以前一样（提交 system.status，也提交 rt:codex 的 runtime.probe_result）。 */
   probeCodex: () => Promise<void>;
+  /**
+   * 里程碑 7（m7-spec 3.2）：服务器上的条目（machineId 不为 null）的检测，经助手。连不上、途中断了抛 MachineUnavailableError：
+   * 不提交结果（上一次的状态留着），执行器重排、不算尝试次数，连上时提前。不给时报检测失败。
+   */
+  probeRemote?: (runtime: AgentRuntime, signal: AbortSignal | undefined) => Promise<RuntimeProbeOutcome>;
   claudeDeps: (runtime: AgentRuntime) => ClaudeDriverDeps;
   acpDeps: (runtime: AgentRuntime) => AcpDriverDeps;
   npm: () => NpmCommand;
@@ -229,6 +234,14 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
     const rt = store.get("agentRuntimes", runtimeId);
     // 条目在排队期间删掉了：没有要检测的
     if (!rt) return;
+    if (rt.machineId) {
+      const outcome = deps.probeRemote
+        ? await untilAborted(deps.probeRemote(rt, signal), signal, "检测")
+        : probeFailureStatus(rt.status, "平台没有接上服务器上的智能体");
+      if (signal?.aborted) throw new RuntimeEffectAborted("检测");
+      await submitProbeResult(runtimeId, outcome, `cmd:rtprobe:${effectId}`);
+      return;
+    }
     if (rt.kind === "codex") return deps.probeCodex();
     const outcome = await probeExternal(rt, effectId, signal);
     if (signal?.aborted) throw new RuntimeEffectAborted("检测");

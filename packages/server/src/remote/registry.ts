@@ -2,11 +2,12 @@
 // 连接管理的入口（m7-spec 3.2）：machines.get(id) 拿这台机器的连接；机器的动作（machine.probe、machine.connect）在这里执行；
 // 握手后报清理结果（4.4 第 4、5 步）；OpenDots 启动时自动连、关闭时最多等 10 秒（2.8、4.10）。
 // 这台机器的 Host 和 Git（G1）在这里给；驱动、沙箱上下文由后面的块（A1、W1）往这里加。
+// 转发（5.2）：每台机器一个 IngressGateway（不监听的 http.Server），助手开的转发通道交给它，再交给汇报服务的 handleIngress。
 //
 // 本文件只处理服务器上的东西和 OpenDots 自己的 known_hosts：本机的路径（数据目录下的 known_hosts、临时目录）由调用方算好传进来，
 // 这里不 import node:fs、node:path、node:child_process（12.4 第 5 条）。
 import { remoteRuntimeId, type Command, type CommandOutcome, type EffectResultOf, type Machine, type MachineFacts, type MachineLinkState } from "@opendots/contracts";
-import type { HelperHello } from "@opendots/remote-helper/protocol";
+import type { Channel, HelperHello } from "@opendots/remote-helper/protocol";
 import { Git } from "../git/git.ts";
 import type { Host } from "../host/api.ts";
 import type { Logger } from "../runtime/basics.ts";
@@ -26,6 +27,7 @@ import {
 import { confirmHostKeys, fetchHostKeys, type HostKey, readHostKeys, removeHostKeys } from "./fingerprint.ts";
 import { MachineUnavailableError } from "./errors.ts";
 import { createRemoteHost } from "./host.ts";
+import { IngressGateway, type IngressHandler } from "./ingress.ts";
 import { isolationOf, type LocalMuxSession } from "./mux.ts";
 import { probeRemoteSandbox } from "./sandbox.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
@@ -55,6 +57,8 @@ export interface MachineRegistryDeps {
   redact?: (s: string) => string;
   /** 换掉拨号（测试用进程内的假传输）。 */
   dialer?: Dialer;
+  /** 转发进来的 /mcp 请求交给谁（app 里是汇报服务的 handleIngress，5.2）。不给：转发通道一律重置。 */
+  ingress?: IngressHandler;
   newId?: () => string;
   /** 测试调小的数字。 */
   tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat">;
@@ -91,6 +95,8 @@ const NO_AUTO: ReadonlySet<MachineLinkState> = new Set<MachineLinkState>(["host_
 
 export class MachineRegistry {
   private readonly conns = new Map<string, MachineConnection>();
+  /** 每台机器一个转发入口（5.2）。 */
+  private readonly gateways = new Map<string, IngressGateway>();
   /** 这次运行里断线时交代过的进程记录（重连确认后提交 machine_lost；别的是 OpenDots 重启前留下的，用 restart_cleanup，4.4 第 5 步）。 */
   private readonly lostThisRun = new Set<string>();
   private readonly ctx: ConnectionContext;
@@ -106,6 +112,7 @@ export class MachineRegistry {
 
   constructor(deps: MachineRegistryDeps) {
     this.deps = deps;
+    const ingress = deps.ingress;
     const sshProgram = deps.sshProgram ?? (() => resolveSshProgram({ platform: deps.platform, hostEnv: deps.hostEnv }));
     const dial =
       deps.dialer ??
@@ -144,6 +151,7 @@ export class MachineRegistry {
       beforeReady: async (id) => {
         await deps.remoteProcesses?.()?.settleStarts(id);
       },
+      ...(ingress ? { onIngress: (id: string, ch: Channel, port: number) => this.gateway(id, ingress).accept(ch, port) } : {}),
       dial,
       nowMs: () => deps.clock.nowMs(),
       nowIso: () => deps.clock.now(),
@@ -240,6 +248,26 @@ export class MachineRegistry {
     return s !== null && !s.isClosed && this.settledSessions.has(s);
   }
 
+  /** 这台机器当前连接上助手报的转发端口（5.4 的 mcp.urlFor 用）；没连着、没报为 null。 */
+  forwardPort(machineId: string): number | null {
+    return this.get(machineId)?.hello?.forwardPort ?? null;
+  }
+
+  private gateway(machineId: string, handler: IngressHandler): IngressGateway {
+    if (this.stopped) throw new Error("连接管理已经关了");
+    let g = this.gateways.get(machineId);
+    if (g === undefined) {
+      g = new IngressGateway(machineId, handler, this.deps.logger);
+      this.gateways.set(machineId, g);
+    }
+    return g;
+  }
+
+  private closeGateway(machineId: string): void {
+    this.gateways.get(machineId)?.close();
+    this.gateways.delete(machineId);
+  }
+
   instanceId(): string | null {
     return this.deps.store.platformState("remote_instance")?.instanceId ?? null;
   }
@@ -261,12 +289,14 @@ export class MachineRegistry {
   /** 正常关闭（2.8、4.10）：每条连接关 stdin，最多等 10 秒（一起等），再关 ssh。 */
   async shutdown(graceMs = SHUTDOWN_GRACE_MS): Promise<void> {
     this.stopped = true;
+    for (const id of this.gateways.keys()) this.closeGateway(id);
     await Promise.all([...this.conns.values()].map((c) => c.shutdown(graceMs).catch((e: unknown) => this.deps.logger.warn("关闭服务器连接出错", { machineId: c.machineId, error: String(e) }))));
   }
 
   /** 模拟崩溃：马上杀掉所有 ssh，不提交任何东西。 */
   kill(): void {
     this.stopped = true;
+    for (const id of this.gateways.keys()) this.closeGateway(id);
     for (const c of this.conns.values()) c.kill();
   }
 
@@ -294,6 +324,7 @@ export class MachineRegistry {
               this.conns.delete(machineId);
             }
             this.hosts.delete(machineId);
+            this.closeGateway(machineId);
             await removeHostKeys(this.deps.knownHostsPath, machineId).catch(() => {});
             await removeHostKeys(this.deps.pendingKeysPath, machineId).catch(() => {});
           } else if (c !== null) {

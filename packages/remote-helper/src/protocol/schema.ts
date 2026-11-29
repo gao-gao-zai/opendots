@@ -264,6 +264,18 @@ export const helperContainerSchema = z
   .max(4200)
   .refine((s) => /^pgid:[1-9]\d{0,9}$/.test(s) || (s.startsWith("cgroup:/sys/fs/cgroup/") && isCanonicalPosixPath(s.slice("cgroup:".length))), "容器不合格");
 
+/** 环境变量名的前缀（`ANTHROPIC_` 这种）：和变量名同样的字符，可以以 _ 结尾。 */
+export const envPrefixSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "环境变量前缀不合格").max(128);
+
+/** `proc.spawn` 的 `inherit`：要继承的变量名和前缀（只有名字，值不经连接）。 */
+export const inheritEnvSchema = z
+  .object({
+    names: z.array(envNameSchema).max(512),
+    prefixes: z.array(envPrefixSchema).max(64),
+  })
+  .strict();
+export type InheritEnv = z.infer<typeof inheritEnvSchema>;
+
 /**
  * `proc.spawn`：起一个受管进程（4.1、4.2）。
  * - 命令按 `env.PATH` 在服务器上解析（posix，不在 cwd 里找）；不经 shell。
@@ -292,6 +304,11 @@ export const procSpawnParamsSchema = z
      * 本机照旧自己计时（记"超时"靠本机），这里只是兜底。不给就不限。
      */
     deadlineMs: z.number().int().min(1).max(7 * 24 * 3600_000).optional(),
+    /**
+     * 要从服务器登录环境继承的变量（3.5、8.2、9.1）：本机只给名字和前缀，值由助手从内存里的登录环境（`$SHELL -lc 'env -0'`）填。
+     * `env` 里已经有的不覆盖；NO_PROXY、no_proxy 并上回环地址。null 或不给是不继承。
+     */
+    inherit: inheritEnvSchema.nullable().optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -544,6 +561,7 @@ export const fsListResultSchema = z
     truncated: z.boolean(),
   })
   .strict();
+export type FsListResult = z.infer<typeof fsListResultSchema>;
 export const fsWriteManagedParamsSchema = z.object({ path: posixPathSchema, data: z.string().max(FS_WRITE_MAX) }).strict();
 const emptyResult = z.object({}).strict();
 
@@ -726,6 +744,33 @@ export const sandboxProbeResultSchema = z
   .refine((r) => r.ok === (r.message === null), "通过时 message 为 null，没通过时要有原因");
 export type SandboxProbeResult = z.infer<typeof sandboxProbeResultSchema>;
 
+/**
+ * `hostEnv.*`（m7-spec 3.6、11.2）：服务器上的电脑任务环境 `clients/<实例编号>/host-work/<短哈希>/env-N/{work,output,tmp}`。
+ * 路径由助手按自己的实例目录算（本机只给 Agent 编号和环境代数），本机再按服务器的 home 和实例编号算一遍核对。
+ */
+export const hostEnvParamsSchema = z
+  .object({
+    agentId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/, "Agent 编号不合格"),
+    environmentGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+export type HostEnvParams = z.infer<typeof hostEnvParamsSchema>;
+export const hostEnvPathsSchema = z
+  .object({ root: posixPathSchema, cwd: posixPathSchema, outputDir: posixPathSchema, tmpDir: posixPathSchema })
+  .strict();
+export type HostEnvPaths = z.infer<typeof hostEnvPathsSchema>;
+/** `hostEnv.view`：和本机的 inspectHostEnvironment 一样，目录丢了、不对不算错误，写在 state、error 里。 */
+export const hostEnvViewResultSchema = hostEnvPathsSchema
+  .extend({
+    state: z.enum(["ready", "missing", "invalid"]),
+    bytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+    error: z.string().max(8192).nullable(),
+  })
+  .strict();
+export type HostEnvViewResult = z.infer<typeof hostEnvViewResultSchema>;
+/** `hostEnv.prepare` / `validate` / `clean` 的错误码：目录丢了（missing），归属、类型不对（invalid），照本机的 HostEnvironmentError。 */
+export const HOSTENV_ERROR = { missing: "env_missing", invalid: "env_invalid" } as const;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -760,6 +805,10 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "ws.removeWorktreeDir": { params: wsRemoveWorktreeDirParamsSchema, result: wsRemoveWorktreeDirResultSchema },
   "ws.unlockIndex": { params: wsUnlockIndexParamsSchema, result: wsUnlockIndexResultSchema },
   "sandbox.probe": { params: sandboxProbeParamsSchema, result: sandboxProbeResultSchema },
+  "hostEnv.prepare": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.validate": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.clean": { params: hostEnvParamsSchema, result: z.object({}).strict() },
+  "hostEnv.view": { params: hostEnvParamsSchema, result: hostEnvViewResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

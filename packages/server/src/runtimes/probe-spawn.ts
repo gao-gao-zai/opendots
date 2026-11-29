@@ -5,7 +5,7 @@
 // 进程管理器起进程是异步的，适配器的 ProbeSpawn 是同步的：起好之前写进标准输入的先排着，起不来时报 error。
 import type { ProbeChild as AcpProbeChild, ProbeSpawn as AcpProbeSpawn } from "@opendots/adapter-acp";
 import type { ProbeSpawn as ClaudeProbeSpawn } from "@opendots/adapter-claude";
-import type { ManagedChild, ProcessManager } from "@opendots/contracts";
+import type { ManagedChild, ProcessManager, SpawnMachine } from "@opendots/contracts";
 import { CommandNotFoundError } from "../process/resolve.ts";
 
 type DataListener = (chunk: string) => void;
@@ -22,8 +22,14 @@ function spawnError(e: unknown): Error & { code?: string } {
 /**
  * 给条目 runtimeId 的检测用的 ProbeSpawn。cwd 不给时（Claude 的检测）用 fallbackCwd。
  * kill 不分信号，一律由进程管理器结束整棵树（它先 SIGTERM，等不到再 SIGKILL）。
+ * machine：在哪台机器上起（m7-spec 3.2：服务器上的条目的检测经助手起）；不给是本机。
  */
-export function managedProbeSpawn(processes: Pick<ProcessManager, "spawn" | "terminate">, runtimeId: string, fallbackCwd: string): AcpProbeSpawn & ClaudeProbeSpawn {
+export function managedProbeSpawn(
+  processes: Pick<ProcessManager, "spawn" | "terminate">,
+  runtimeId: string,
+  fallbackCwd: string,
+  machine: SpawnMachine = { kind: "local" },
+): AcpProbeSpawn & ClaudeProbeSpawn {
   return (command, args, opts) => {
     const out: DataListener[] = [];
     const err: DataListener[] = [];
@@ -37,7 +43,7 @@ export function managedProbeSpawn(processes: Pick<ProcessManager, "spawn" | "ter
     const kill = (c: ManagedChild) => void processes.terminate(c.processId, "stop").catch(() => {});
 
     processes
-      .spawn({ machine: { kind: "local" }, owner: { kind: "runtime", id: runtimeId }, agentId: null, generation: 0, command, args, cwd: opts.cwd ?? fallbackCwd, env: opts.env })
+      .spawn({ machine, owner: { kind: "runtime", id: runtimeId }, agentId: null, generation: 0, command, args, cwd: opts.cwd ?? fallbackCwd, env: opts.env })
       .then(
         (c) => {
           child = c;

@@ -97,12 +97,19 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
     },
   };
   const dataDir = mkdtempSync(join(tmpdir(), "od-sup-"));
+  const driverFor: [string, string | null][] = [];
   const touched: string[] = [];
   const heads: string[] = [];
   const workspaceState = { head: "head1", trackedDirty: false };
   const sup = new AgentSupervisor(
     {
-      drivers: { driverFor: () => driver, reload() {} },
+      drivers: {
+        driverFor: (runtimeId, machineId) => {
+          driverFor.push([runtimeId, machineId]);
+          return driver;
+        },
+        reload() {},
+      },
       store: sim.state as unknown as ReadStore,
       sink,
       clock: { now: () => sim.now, nowMs: () => Date.parse(sim.now) },
@@ -116,12 +123,18 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
       headCommit: opts.headCommit ?? (async (ws) => { heads.push(ws.path); return "head1"; }),
       // 服务器上的 Agent（m7 P1）：临时目录按服务器算、由助手建；这里不给目录
       remoteDirs: { agentTmpDir: () => null, mkdirp: async () => {} },
+      // 服务器上的 Agent 的拒绝读取、环境、汇报地址（m7 A1）：按服务器算
+      remoteAgents: {
+        denyRead: async (machineId, runtimeId) => [`/home/u/.ssh#${machineId}#${runtimeId}`],
+        agentEnv: (machineId, network): Record<string, string> => (network ? { HTTPS_PROXY: `http://remote-proxy#${machineId}` } : {}),
+        mcpUrl: () => "http://127.0.0.1:4567/mcp",
+      },
       workflowWorkspaceState: async () => workspaceState,
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
     recorder,
   );
-  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads, workspaceState };
+  return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads, workspaceState, driverFor };
 }
 
 describe("AgentSupervisor", () => {
@@ -346,6 +359,49 @@ describe("AgentSupervisor", () => {
         signal: new AbortController().signal,
       }),
     ).rejects.toMatchObject({ failureKind: "no_session" });
+  });
+
+  // 里程碑 7（m7-spec 8.1、8.4、5.4，A1 块）：服务器上的 Agent 按它那台机器取驱动，拒绝读取、环境、汇报地址都按服务器算。
+  it("服务器上的 Agent：driverFor 带机器，拒绝读取、环境、汇报地址用 remoteAgents 的，不用本机的", async () => {
+    const t = setup();
+    try {
+      const machineId = "mch_00000000-0000-7000-8000-000000000001";
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { machineId, runtimeId: `rt:codex@${machineId}`, effectiveNetwork: true });
+      await t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never);
+      expect(t.driverFor).toEqual([[`rt:codex@${machineId}`, machineId]]);
+      const input = t.opened[0]!;
+      expect(input.denyRead).toEqual([`/home/u/.ssh#${machineId}#rt:codex@${machineId}`]);
+      expect(input.env).toEqual({ HTTPS_PROXY: `http://remote-proxy#${machineId}` });
+      expect(input.mcpServers[0]!.url).toBe("http://127.0.0.1:4567/mcp");
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("本机的 Agent：driverFor 的机器是 null，用本机的拒绝读取和汇报地址", async () => {
+    const t = setup();
+    try {
+      await t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never);
+      expect(t.driverFor[0]![1]).toBeNull();
+      expect(t.opened[0]!.denyRead).toEqual(["/secret"]);
+      expect(t.opened[0]!.mcpServers[0]!.url).toBe("http://127.0.0.1:1/mcp");
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("服务器上的 Agent 没写条目：config_mismatch，不回落本机的 rt:codex", async () => {
+    const t = setup();
+    try {
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { machineId: "mch_00000000-0000-7000-8000-000000000001", runtimeId: "" });
+      await expect(t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.driverFor).toHaveLength(0);
+      expect(t.opened).toHaveLength(0);
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
   });
 
   // 里程碑 7（m7-spec 1.2，K3 块）：工作流这一版不用在服务器上的项目上；core 已拒提案，监工兜底。

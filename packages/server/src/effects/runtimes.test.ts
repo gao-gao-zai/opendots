@@ -111,6 +111,38 @@ function setup(over: Partial<RuntimeBindings> = {}, extra: Partial<RuntimeEffect
 const bodies = (cmds: Command[]) => cmds.map((c) => [c.commandId, c.body.type]);
 
 describe("runtime.probe 动作", () => {
+  // 里程碑 7 A1 块（m7-spec 3.2、8.1）：服务器上的条目经 probeRemote 检测；连不上时抛出去，不提交结果（留着上次的）
+  it("服务器上的条目：走 probeRemote，不走本机的 Codex 检测；连不上抛出去，不提交结果", async () => {
+    const mid = "mch_00000000-0000-7000-8000-000000000001";
+    const seen: string[] = [];
+    let lost = false;
+    const t = setup({}, {
+      probeRemote: async (rt) => {
+        seen.push(rt.id);
+        if (lost) throw Object.assign(new Error("连不上"), { name: "MachineUnavailableError", machineId: mid });
+        return READY;
+      },
+    });
+    const id = `rt:codex@${mid}`;
+    t.put({ id, kind: "codex", source: "machine", launch: null, machineId: mid, remote: { executable: null, configDir: null, readUserSettings: null } });
+    await t.probe("eff_r1", id);
+    expect(t.calls).toEqual([]);
+    expect(seen).toEqual([id]);
+    expect(t.sink.last).toMatchObject({ commandId: "cmd:rtprobe:eff_r1", body: { type: "runtime.probe_result", payload: { runtimeId: id, status: { state: "ready" } } } });
+    lost = true;
+    await expect(t.probe("eff_r2", id)).rejects.toMatchObject({ name: "MachineUnavailableError" });
+    expect(t.sink.commands).toHaveLength(1);
+  });
+
+  it("服务器上的条目、没接上 probeRemote：报检测失败，留着上次的版本", async () => {
+    const t = setup();
+    const id = "rt:codex@mch_x";
+    t.put({ id, kind: "codex", source: "machine", launch: null, machineId: "mch_x", remote: { executable: null, configDir: null, readUserSettings: null }, status: { state: "ready", version: "0.169.0" } });
+    await t.probe("eff_r3", id);
+    expect(t.calls).toEqual([]);
+    expect(t.sink.last).toMatchObject({ body: { payload: { status: { state: "error", version: "0.169.0" } } } });
+  });
+
   it("Claude：调 C 块的检测，结果作为 runtime.probe_result 提交，时间由后台填", async () => {
     const seen: string[] = [];
     const t = setup({
