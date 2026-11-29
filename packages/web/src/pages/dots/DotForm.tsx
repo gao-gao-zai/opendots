@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import type { AgentPreset, AgentRuntime, Dot, DotBrain } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
+import { useMachineNames } from "../../api/machines.ts";
 import { useDots, useProjects, useRequests, useSettings } from "../../api/queries.ts";
 import { useRuntimeUserInstructions, useRuntimes } from "../../api/runtimes.ts";
 import { useSkillPackages } from "../../api/skills.ts";
@@ -22,6 +23,7 @@ import { ButtonLink } from "../../components/Button.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
+import { onMachineOf } from "../../lib/machineRefs.ts";
 import { PATROL_MIN_INTERVAL_MIN } from "../../lib/patrol.ts";
 import { dotProposalOf } from "../../lib/requests.ts";
 import { links } from "../../lib/router.ts";
@@ -46,6 +48,7 @@ import {
 import type { DotFormState } from "./dotForm.ts";
 import { inheritLabel } from "./dotBudget.ts";
 import { selectableDotSkills } from "./skillChoices.ts";
+import { HostMachinePicks } from "./HostMachinePicks.tsx";
 import type { CapForm, CapPeriod } from "./dotBudget.ts";
 
 const PRESETS: AgentPreset[] = ["read_only", "workspace_write", "full_access"];
@@ -320,6 +323,7 @@ export function DotForm({
   }, [templateBrainInitialized, runtimes.isPending, runtimes.data, settings.isPending, settings.data?.agents.defaultRuntime]);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const projects = useProjects();
+  const machineNames = useMachineNames();
   const dots = useDots();
   const skills = useSkillPackages();
   const [confirmBrain, setConfirmBrain] = useState(false);
@@ -506,6 +510,10 @@ export function DotForm({
         <Section title="电脑任务">
           <FormRows>
             <SwitchRow label="允许电脑任务" hint="允许派发不绑定项目的 Agent，仍受下面的权限上限约束。旧会话需新开会话接替后才能使用电脑任务。" checked={form.allowHostAgents} onChange={(v) => set("allowHostAgents", v)} />
+            {/* 里程碑 7（m7-spec 11.1、13.2）：能在哪几台服务器上派电脑任务，只能在网页上改 */}
+            {(form.allowHostAgents || form.hostMachineIds.length > 0) && (
+              <HostMachinePicks editing={!!dot} selected={form.hostMachineIds} onChange={(ids) => set("hostMachineIds", ids)} />
+            )}
           </FormRows>
         </Section>
       )}
@@ -517,7 +525,7 @@ export function DotForm({
                 <PickRow
                   key={p.id}
                   label={p.name}
-                  hint={p.rootPath}
+                  hint={p.machineId ? `${onMachineOf(machineNames, p.machineId)} · ${p.rootPath}` : p.rootPath}
                   monoHint
                   checked={form.projectIds.includes(p.id)}
                   onChange={(on) => set("projectIds", on ? [...form.projectIds, p.id] : form.projectIds.filter((x) => x !== p.id))}

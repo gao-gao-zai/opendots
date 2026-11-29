@@ -25,7 +25,7 @@ const GOOD_CODEX = '#!/bin/sh\necho ok > ./.opendots-probe\nfor k in write_works
 describe.skipIf(process.platform === "win32")("W1：服务器上的沙箱探测", () => {
   it("连上后探测一次：没有沙箱的 codex 记 unavailable 带原因，探测完叫醒执行器；换成好的、重新检测后变成 ok", async () => {
     const settled: string[] = [];
-    w = await p1World({ onSettled: (id) => settled.push(id) });
+    w = await p1World({ onSettled: (id) => settled.push(id), realSandbox: true });
     const codex = w.remote.installBin("codex", NO_SANDBOX_CODEX);
     await w.connect();
     const m = w.m;
@@ -49,5 +49,13 @@ describe.skipIf(process.platform === "win32")("W1：服务器上的沙箱探测"
     expect(w.s.get("machines", m).facts?.sandbox).toEqual({ state: "ok" });
     // 只改 sandbox 这一项
     expect(w.s.get("machines", m).facts).toMatchObject({ home: facts.home, programs: { codex: { path: codex } } });
+
+    // 重新检测（machine.probe facts）：先把沙箱的结果清成"还没探测完"再重新探测，不沿用上次的（N1 复核第 1 条）
+    const before = w.ofType("machine.facts").length;
+    const probe = { body: { type: "machine.probe", payload: { machineId: m, what: "facts" } } };
+    await w.reg.handlers()["machine.probe"](probe as never, { attempt: 1, signal: new AbortController().signal } as never);
+    const sent = w.ofType("machine.facts").slice(before).map((x) => (x.cmd.body.payload as { facts: { sandbox: unknown } }).facts.sandbox);
+    expect(sent).toEqual([null, { state: "ok" }]);
+    expect(w.s.get("machines", m).facts?.sandbox).toEqual({ state: "ok" });
   }, 90_000);
 });

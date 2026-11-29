@@ -69,7 +69,7 @@ describe("设置 → 通知（第 8.1、8.5 节）", () => {
     expect(pagePort({ port: "7787", protocol: "http:" })).toBe("7787");
   });
 
-  it("页面照实写只在开着网页时才弹；八个分类开关按默认值；有'前台时不弹'和'只显示种类'", () => {
+  it("页面照实写只在开着网页时才弹；九个分类开关（里程碑 7 加了“机器连接”）按默认值；有'前台时不弹'和'只显示种类'", () => {
     const out = setup()(createElement(NotifySettings));
     expect(out).toContain(notifyText.honest);
     for (const [title] of Object.values(notifyText.categories)) expect(out).toContain(title);
@@ -77,8 +77,8 @@ describe("设置 → 通知（第 8.1、8.5 节）", () => {
     expect(out).toContain("只显示种类");
     // 服务端渲染没有 Notification：算这个浏览器不支持
     expect(out).toContain("这个浏览器不支持");
-    // 默认：六个开，定时任务触发、Agent 一轮结束和只显示种类关着；前台时不弹开着（7 个开着的开关）
-    expect(out.match(/aria-checked="true"/g)?.length).toBe(7);
+    // 默认：七个开（含机器连接），定时任务触发、Agent 一轮结束和只显示种类关着；前台时不弹开着（8 个开着的开关）
+    expect(out.match(/aria-checked="true"/g)?.length).toBe(8);
     expect(out.match(/aria-checked="false"/g)?.length).toBe(3);
   });
 
@@ -86,7 +86,7 @@ describe("设置 → 通知（第 8.1、8.5 节）", () => {
     const out = setup((qc) => qc.setQueryData(qk.settings(), { ...DEFAULT_SETTINGS, notify: { ...DEFAULT_SETTINGS.notify, agentTurnEnded: true, kindOnly: true } }))(
       createElement(NotifySettings),
     );
-    expect(out.match(/aria-checked="true"/g)?.length).toBe(9);
+    expect(out.match(/aria-checked="true"/g)?.length).toBe(10);
   });
 });
 

@@ -1349,7 +1349,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           inspected = machineId !== null ? await remoteHostEnv.inspect(machineId, agent.id, env.generation) : await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
         } catch (e) {
           if (machineId === null || !isMachineUnavailableError(e)) throw e;
-          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页照 error 显示）
+          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页另写一段提示，m7-spec 13.2）
+          const name = store.get("machines", machineId)?.name ?? machineId;
           return {
             agentId: agent.id,
             environmentGeneration: env.generation,
@@ -1358,7 +1359,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
             workPath: null,
             outputPath: null,
             bytes: null,
-            error: env.error ?? `机器 ${store.get("machines", machineId)?.name ?? machineId} 现在连不上`,
+            error: env.error ?? `机器 ${name} 现在连不上`,
+            unreachableMachine: name,
           };
         }
         const valid = inspected.state === "ready";
@@ -1377,6 +1379,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       modelUsage: (agentId) => modelProxy.usageOf(agentId),
       lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
       projectClones: (machineId) => cloneTracker.list(machineId),
+      sandboxProbeFailure: (machineId) => machines.sandboxProbeFailure(machineId),
       // 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 带上，网页拼命令用。路径不会变，算一次
       mcpShim: shimInfo,
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。

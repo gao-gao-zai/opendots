@@ -135,6 +135,8 @@ export interface HttpAppDeps {
   lastInstall?: (runtimeId: string) => RuntimeInstallOutcome | null;
   /** 这台服务器上最近几次 clone 的进度（m7-spec 第 10 节；只在内存里，平台重启后清空），新的在前。不给时当没有。 */
   projectClones?: (machineId: string) => CloneStatus[];
+  /** 这台服务器这次连上后的沙箱探测出错（m7-spec 8.3；只在内存里），机器页的检测表写出来。不给时当没有。 */
+  sandboxProbeFailure?: (machineId: string) => { error: string; attempts: number } | null;
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

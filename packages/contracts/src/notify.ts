@@ -24,6 +24,8 @@ export const NOTIFY_CATEGORIES: readonly NotifyCategory[] = [
   "vault",
   "scheduleFired",
   "agentTurnEnded",
+  // 里程碑 7（m7-spec 2.6 第 5 条、13.2）
+  "machineLink",
 ];
 
 /** 通知的种类 → 分类（第 8.2 节的表）。表里没有的种类不弹系统通知，只进收件箱（照样算进标题计数）。 */
@@ -41,6 +43,9 @@ export const NOTIFICATION_CATEGORY: Partial<Record<NotificationKind, NotifyCateg
   cost_untracked: "budget",
   price_unknown: "budget",
   vault_unlock_failures: "vault",
+  // 里程碑 7（m7-spec 2.6 第 5 条、2.7）：分类是"机器连接"
+  machine_link: "machineLink",
+  machine_cleaned: "machineLink",
   // install_moved（换了安装位置，m6-spec 4.9 第 2 点）没有分类：只进收件箱，不弹（B 块定的）。
   // autostart_repointed（自启改了指向，m6-spec 6.5）也没有分类：网页进收件箱，托盘由服务另发一条气泡（E 块），分类了的话会再转一次。
 };

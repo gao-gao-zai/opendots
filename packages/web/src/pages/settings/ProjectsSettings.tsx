@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 设置 → 项目：登记、修改文档规则和要复制的被忽略文件；检查命令和初始化命令的列表和提议（批准在收件箱里）。
+// 里程碑 7（m7-spec 13.2）：登记表单三种来源、clone 进度（ProjectCreate.tsx）；服务器上的项目写"在 gpu1 上"。
 // 样子：上面一组项目（点一个在下面改它），下面是选中项目的设置行、命令列表和提议命令的表单。
 import { useState } from "react";
 import type { CheckRunOn, CommandConfig, CommandConfigKind, Project } from "@opendots/contracts";
@@ -13,53 +14,15 @@ import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Empty, ErrorBox, Loading, Time } from "../../components/ui.tsx";
 import { DEFAULT_RUN_ON, RUN_ON_LABEL, runOnOf, runOnText } from "../../lib/checkRunOn.ts";
 import { splitLines } from "../../lib/format.ts";
-import { links, navigate } from "../../lib/router.ts";
+import { links } from "../../lib/router.ts";
+import { useMachineNames } from "../../api/machines.ts";
 import { commandConfigKind, commandConfigStatus, label, t } from "../../i18n/zh.ts";
+import { ProjectCreate } from "./ProjectCreate.tsx";
+import { projectWhere } from "./projectForm.ts";
 import { SaveFooter } from "./SettingFields.tsx";
 
-function createdProjectId(result: unknown): string | null {
-  const r = result as { projectId?: unknown; id?: unknown } | null | undefined;
-  if (r && typeof r.projectId === "string") return r.projectId;
-  if (r && typeof r.id === "string") return r.id;
-  return null;
-}
-
-function ProjectCreate() {
-  const [name, setName] = useState("");
-  const [rootPath, setRootPath] = useState("");
-  const [description, setDescription] = useState("");
-  const create = useCommand(() => commands.projectCreate({ name: name.trim(), rootPath: rootPath.trim(), description }), {
-    invalidate: () => [qk.projects()],
-    onSuccess: (res) => navigate(links.settings("projects", createdProjectId(res.result))),
-  });
-  return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (name.trim() && rootPath.trim()) create.mutate();
-      }}
-    >
-      <Section title="登记项目">
-        <div className="set-stack">
-          <FormRows>
-            <TextRow label="名字" value={name} onChange={setName} />
-            <TextRow label="根目录" hint="本机上的绝对路径，通常是一个 git 仓库" mono wide value={rootPath} onChange={setRootPath} placeholder="/home/me/code/app" />
-            <TextAreaRow label="说明" value={description} onChange={setDescription} rows={3} />
-          </FormRows>
-          <ErrorBox error={create.error} />
-          <div className="actions-row">
-            <Button variant="primary" type="submit" disabled={!name.trim() || !rootPath.trim() || create.isPending}>
-              {create.isPending ? t.common.saving : "登记"}
-            </Button>
-          </div>
-        </div>
-      </Section>
-    </form>
-  );
-}
-
 function ProjectEditor({ project }: { project: Project }) {
+  const machineNames = useMachineNames();
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
   const [defaultBranch, setDefaultBranch] = useState(project.defaultBranch);
@@ -103,7 +66,7 @@ function ProjectEditor({ project }: { project: Project }) {
         <h2>{project.name}</h2>
         {!project.isGitRepo && <Tag>不是 git 仓库</Tag>}
       </div>
-      <p className="set-item-note mono">{project.rootPath}</p>
+      <p className="set-item-note mono">{projectWhere(project, machineNames)}</p>
       <Section title="基本信息">
         <FormRows>
           <TextRow label="名字" value={name} onChange={edit(setName)} />
@@ -302,6 +265,7 @@ function CommandConfigs({ projectId }: { projectId: string }) {
 
 export function ProjectsSettings({ itemId }: { itemId: string | null }) {
   const projects = useProjects();
+  const machineNames = useMachineNames();
   const list = projects.data?.items ?? [];
   const selected = itemId === "new" ? null : (list.find((p) => p.id === itemId) ?? list[0] ?? null);
   const creating = itemId === "new" || (!list.length && !projects.isPending);
@@ -329,8 +293,8 @@ export function ProjectsSettings({ itemId }: { itemId: string | null }) {
                   selected={selected?.id === p.id}
                   icon="folder"
                   title={p.name}
-                  sub={<span className="mono">{p.rootPath}</span>}
-                  titleAttr={p.rootPath}
+                  sub={<span className="mono">{projectWhere(p, machineNames)}</span>}
+                  titleAttr={projectWhere(p, machineNames)}
                   chevron
                 />
               ))}
@@ -341,7 +305,7 @@ export function ProjectsSettings({ itemId }: { itemId: string | null }) {
       {projects.isPending ? (
         <Loading />
       ) : itemId === "new" || !selected ? (
-        <ProjectCreate />
+        <ProjectCreate projects={list} />
       ) : (
         <>
           <ProjectEditor key={`${selected.id}:${selected.updatedAt}`} project={selected} />

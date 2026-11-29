@@ -28,6 +28,7 @@ import {
   waitText,
 } from "../settings/vault.ts";
 import { ReadOnlyContext } from "../../lib/readOnly.ts";
+import { MachineLinkBanner } from "../../components/MachineBanner.tsx";
 import { PlatformPauseBanner } from "../../components/PlatformPause.tsx";
 import { readOnlyChosen } from "./gate.ts";
 
@@ -252,6 +253,8 @@ export function GatedMain({ readOnly, children }: { readOnly: boolean; children:
         <ReadOnlyContext.Provider value={readOnly}>
           <PlatformPauseBanner />
         </ReadOnlyContext.Provider>
+        {/* 里程碑 7（m7-spec 2.6）：机器连不上、上面有 Agent 停下时 */}
+        <MachineLinkBanner />
       </div>
       <div className="main-scope">
         <ReadOnlyContext.Provider value={readOnly}>{children}</ReadOnlyContext.Provider>

@@ -145,6 +145,8 @@ export const commands = {
     post(`/machines/${e(machineId)}/abandon-processes`, { processIds } satisfies Omit<InputOf<"machine.abandon_processes">, "machineId">),
   machineInstallClaudeSdk: (machineId: string) => post(`/machines/${e(machineId)}/install-claude-sdk`),
   machineRefresh: (machineId: string) => post(`/machines/${e(machineId)}/refresh`),
+  /** 在服务器上 clone（m7-spec 第 10 节）：结果是 { machineId, targetPath, effectId }，进度按 effectId 在 GET /machines/:id/clones 里找。 */
+  projectClone: (machineId: string, b: Omit<InputOf<"project.clone">, "machineId">) => post(`/machines/${e(machineId)}/clone`, b),
 };
 
 export interface UseCommandOptions<V> {

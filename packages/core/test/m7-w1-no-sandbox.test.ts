@@ -60,7 +60,7 @@ function world() {
   const { s, dotId, projectId } = env;
   s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
   const m = createMachine(s);
-  patchMachine(s, m, { hostKeys: [KEY_A] });
+  patchMachine(s, m, { hostKeys: [KEY_A], facts: sandboxFact({ state: "ok" }) });
   s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: ID_A } } as CommandBodyInput);
   remoteRuntime(s, "codex", m, "Codex@gpu1");
   const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: "/home/u/repo", isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };

@@ -3,7 +3,7 @@
 // 会话要是第 8 版工具集；你直接建的不受限制；Agent 记上那台机器、条目换成那台机器的 Codex；审批卡写明在哪台服务器上；
 // hostMachineIds 只有你在网页上能改；等批准期间被移出 hostMachineIds 的不启动。
 import { describe, expect, it } from "vitest";
-import { CODEX_CAPABILITIES, ids, remoteRuntimeId, TOOLSET_VERSION, type AgentRuntime, type CommandBodyInput, type Machine } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, ids, remoteRuntimeId, TOOLSET_VERSION, type AgentRuntime, type CommandBodyInput, type Machine, type MachineFacts } from "@opendots/contracts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
 import { CoreSim } from "../src/testing.ts";
 import { MODEL } from "./regress/helpers.ts";
@@ -15,7 +15,8 @@ function createMachine(s: CoreSim, name: string): string {
   const r = s.run("user", { type: "machine.create", payload: { name, sshAlias: name, singleUserAck: true } } as CommandBodyInput);
   for (const e of s.pending("machine.probe")) s.succeed(e);
   const m = (r.result as { machineId: string }).machineId;
-  s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), hostKeys: [KEY_A] } });
+  // 沙箱探测过、能用（m7-spec 8.3）：没探测完的服务器上不派 Codex
+  s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), hostKeys: [KEY_A], facts: { ...s.get("machines", m).facts, sandbox: { state: "ok" } } as MachineFacts } });
   s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: ID_A } } as CommandBodyInput);
   for (const e of s.pending("machine.connect")) s.succeed(e);
   const base = builtinRuntime("rt:codex", s.now)!;

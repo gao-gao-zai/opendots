@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { CLAUDE_RUNTIME_ID, codexCapabilities, type Item } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, codexCapabilities, remoteRuntimeId, type Item } from "@opendots/contracts";
 import { builtinRuntime } from "@opendots/core";
 import { PAGE_CHARS, agentList, agentRead, capabilities, workOrderRead, workspaceRead, type ReadToolContext } from "./read-tools.ts";
 import { toolCommand } from "./tools.ts";
 import { fx } from "../store/fixtures.ts";
+import { sampleFacts } from "../remote/test-fixtures.ts";
 import { createDotEnv, type DotEnv } from "./testing/faux.ts";
 
 let env: DotEnv;
@@ -265,3 +266,45 @@ describe("capabilities 里能派电脑任务的服务器（m7-spec 11.1）", () 
     expect(old).not.toContain("target.machineId");
   });
 });
+
+describe("capabilities 里没有沙箱的服务器（m7-spec 8.3，D-349，N1 块）", () => {
+  test("这台服务器上的 Codex 条目只写完全访问、每次要批准；电脑任务只有完全访问；沙箱能用的照旧", () => {
+    const now = new Date(env.host.clock.nowMs()).toISOString();
+    const reason = "bwrap: setting up uid map: Permission denied";
+    const m1 = fx.machine({ id: "mch_00000000-0000-7000-8000-0000000000b1", name: "gpu1", link: { state: "ready", since: now, reason: null }, facts: sampleFacts({ sandbox: { state: "unavailable", reason } }) });
+    const m2 = fx.machine({ id: "mch_00000000-0000-7000-8000-0000000000b2", name: "gpu2", link: { state: "ready", since: now, reason: null }, facts: sampleFacts({ sandbox: { state: "ok" } }) });
+    const base = builtinRuntime("rt:codex", now)!;
+    const remote = (m: typeof m1) => ({
+      ...base,
+      id: remoteRuntimeId("codex", m.id),
+      name: `Codex@${m.name}`,
+      source: "machine" as const,
+      enabled: true,
+      accountId: `acc:codex@${m.id}`,
+      machineId: m.id,
+      remote: { executable: null, configDir: null, readUserSettings: null },
+      status: { ...base.status, state: "ready" as const, version: "0.169.0", capabilities: codexCapabilities() },
+    });
+    env.host.mutate((d) => {
+      d.put("machines", m1);
+      d.put("machines", m2);
+      d.put("agentRuntimes", remote(m1));
+      d.put("agentRuntimes", remote(m2));
+      d.update("dots", env.dotId, { allowHostAgents: true, hostMachineIds: [m1.id, m2.id] });
+    });
+    const c = capabilities(ctx(), {});
+    const line = (name: string) => c.split("\n").find((l) => l.startsWith(`- ${name}：`)) ?? "";
+    const gpu1 = line("Codex@gpu1");
+    expect(gpu1).toContain(`档位：只有完全访问（服务器 gpu1 上 Codex 的沙箱用不了（${reason}））`);
+    expect(gpu1).toContain("每次派活都要用户批准");
+    expect(gpu1).toContain("能改到那台服务器上别的工作区");
+    expect(gpu1).toContain("电脑任务：完全访问（需主机写入独占）");
+    expect(gpu1).not.toContain("不用用户批准");
+    const gpu2 = line("Codex@gpu2");
+    expect(gpu2).not.toContain("只有完全访问");
+    expect(gpu2).toContain("不用用户批准");
+    expect(c).toContain(`服务器 gpu1（machineId ${m1.id}，连着），名额 0/1；服务器 gpu1 上 Codex 的沙箱用不了（${reason}）：这台服务器上的 Codex 只能用完全访问`);
+    expect(c).toMatch(new RegExp(`服务器 gpu2（machineId ${m2.id}，连着），名额 0/1$`, "m"));
+  });
+});
+

@@ -24,6 +24,7 @@ import { agentTmpDir } from "../runtime/tmp.ts";
 import { prepareHostEnvironment } from "./host-environment.ts";
 import type { ReadStore } from "../types.ts";
 import { fx } from "../store/fixtures.ts";
+import { sampleFacts } from "../remote/test-fixtures.ts";
 import { workflowInputPaths } from "../workflows/artifact-files.ts";
 import { workflowPlanHash } from "@opendots/core";
 import { runtimeConfigurationHash } from "../../../core/src/handlers/workflow-state.ts";
@@ -374,6 +375,49 @@ describe("AgentSupervisor", () => {
       expect(input.denyRead).toEqual([`/home/u/.ssh#${machineId}#rt:codex@${machineId}`]);
       expect(input.env).toEqual({ HTTPS_PROXY: `http://remote-proxy#${machineId}` });
       expect(input.mcpServers[0]!.url).toBe("http://127.0.0.1:4567/mcp");
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  // 里程碑 7 N1 块（m7-spec 8.3，D-349）：没有沙箱的服务器上 Codex 只能用完全访问。core 已经挡过，监工开会话前兜底。
+  it("没有沙箱的服务器上的 Codex：不是完全访问的报 config_mismatch、不开进程；完全访问的照常开；沙箱能用的照常", async () => {
+    const t = setup();
+    try {
+      const machineId = "mch_00000000-0000-7000-8000-000000000001";
+      const put = (sandbox: { state: "ok" } | { state: "unavailable"; reason: string }) =>
+        t.sim.state.applyEvent({ type: "machine.updated", payload: fx.machine({ id: machineId, name: "gpu1", facts: sampleFacts({ sandbox }) }) });
+      put({ state: "unavailable", reason: "bwrap: setting up uid map: Permission denied" });
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { machineId, runtimeId: `rt:codex@${machineId}`, preset: "workspace_write" });
+      const start = t.sim.one("agent.start");
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("服务器 gpu1 上 Codex 的沙箱用不了") });
+      expect(t.opened).toHaveLength(0);
+      Object.assign(a, { preset: "read_only" });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened).toHaveLength(0);
+      // 完全访问、还没开始干活、没有你批过的写明风险的卡片（动作排着时探测结果变了，N1 复核第 1 条）：不开
+      Object.assign(a, { preset: "full_access", briefSent: false, createdBy: "dot", noSandboxRiskAccepted: undefined });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("写明这条风险") });
+      expect(t.opened).toHaveLength(0);
+      // 批的是没写这条风险的普通卡：一样不开
+      const card = (id: string, data: Record<string, unknown>) =>
+        t.sim.state.applyEvent({ type: "request.updated", payload: fx.request({ id, kind: "spawn_approval", agentId: t.agentId, dotId: a.dotId, responseCapability: "platform", status: "resolved", data, response: { decision: "approve" } as never }) });
+      card("req_plain", { preset: "full_access" });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened).toHaveLength(0);
+      card("req_risk", { preset: "full_access", machineId, noSandboxRisk: "服务器 gpu1 上 Codex 的沙箱用不了" });
+      await t.sup.handlers()["agent.start"](start as never, {} as never);
+      expect(t.opened).toHaveLength(1);
+      t.sup.forget(t.agentId);
+      // 沙箱还没探测完（每次连上、重新检测都清掉重新探测）：当机器还没准备好，执行器挪后
+      t.sim.state.applyEvent({ type: "machine.updated", payload: fx.machine({ id: machineId, name: "gpu1", facts: sampleFacts({ sandbox: null }) }) });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ name: "MachineUnavailableError", message: expect.stringContaining("还没探测完") });
+      expect(t.opened).toHaveLength(1);
+      put({ state: "ok" });
+      Object.assign(a, { preset: "workspace_write" });
+      await t.sup.handlers()["agent.start"](start as never, {} as never);
+      expect(t.opened).toHaveLength(2);
     } finally {
       t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
     }
