@@ -32,6 +32,11 @@ export type ReadResult =
       truncated: boolean;
       /** 还有后续内容时，下一次的起点（doc_diff 分页用）。 */
       nextOffset: number | null;
+      /**
+       * 读文档的操作（doc_toc、doc_section、doc_diff）：解析后（跟随符号链接以后）的相对路径。
+       * 服务器上的 ws.read 把它带回本机，本机按它再判一遍文档规则（m7-spec 7.3）。别的操作没有。
+       */
+      docPath?: string;
     }
   | { kind: "error"; code: ReadErrorCode; message: string };
 
@@ -60,6 +65,8 @@ export const DEFAULT_READ_LIMITS: ReadLimits = {
 };
 
 const ok = (text: string, truncated = false, nextOffset: number | null = null): ReadResult => ({ kind: "ok", text, truncated, nextOffset });
+/** 给读文档的结果带上解析后的路径。 */
+const withDoc = (r: ReadResult, docPath: string): ReadResult => (r.kind === "ok" ? { ...r, docPath } : r);
 const fail = (code: ReadErrorCode, message: string): ReadResult => ({ kind: "error", code, message });
 
 class ReadError extends Error {
@@ -335,8 +342,8 @@ export async function workspaceRead(input: WorkspaceReadInput): Promise<ReadResu
       case "doc_toc": {
         const doc = await readDoc(input.workspacePath, p.path, input.docRules, limits);
         const sections = splitDoc(doc.rel, doc.text);
-        if (sections.length === 0) return ok("（空文档）");
-        return ok(renderToc(sections, doc.text));
+        if (sections.length === 0) return withDoc(ok("（空文档）"), doc.rel);
+        return withDoc(ok(renderToc(sections, doc.text)), doc.rel);
       }
       case "doc_section": {
         if (!p.section) return fail("bad_request", "需要 section（章节编号，来自 doc_toc）");
@@ -346,10 +353,10 @@ export async function workspaceRead(input: WorkspaceReadInput): Promise<ReadResu
         if (!s) return fail("not_found", `没有第 ${p.section} 节，先用 doc_toc 看目录`);
         const body = doc.text.slice(s.start, s.end);
         const c = cut(body, limits.sectionChars);
-        if (!c.truncated) return ok(body);
+        if (!c.truncated) return withDoc(ok(body), doc.rel);
         const kids = childSections(sections, s.number).map((k) => k.number);
         const hint = kids.length > 0 ? `，可以分别读子章节 ${kids.join("、")}` : "";
-        return ok(`${c.text}\n…（本节共 ${[...body].length} 字，只返回了前 ${limits.sectionChars} 字${hint}）`, true);
+        return withDoc(ok(`${c.text}\n…（本节共 ${[...body].length} 字，只返回了前 ${limits.sectionChars} 字${hint}）`, true), doc.rel);
       }
       default:
         return fail("bad_request", `不支持的操作：${String((p as { op: unknown }).op)}`);
@@ -408,9 +415,9 @@ export async function docDiff(input: DocDiffInput): Promise<ReadResult> {
         out = `--- /dev/null\n+++ b/${r.rel}\n@@ -0,0 +1,${lines.length} @@（新文件，未跟踪）\n${lines.map((l) => `+${l}`).join("\n")}\n`;
       }
     }
-    if (out === "") return ok("（没有改动）");
+    if (out === "") return withDoc(ok("（没有改动）"), r.rel);
     const c = cut(out, limits.diffChars, offset);
-    return ok(c.text, c.truncated, c.next);
+    return withDoc(ok(c.text, c.truncated, c.next), r.rel);
   } catch (e) {
     return toError(e);
   }

@@ -59,7 +59,7 @@ class FakeSession implements AgentSession {
   }
 }
 
-function setup(host = false) {
+function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Promise<string | null> } = {}) {
   const sim = new CoreSim();
   const prj = sim.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
   const dotId = (sim.run("user", { type: "dot.create", payload: { name: "d", workflowPolicy: "off", model: { provider: "faux", modelId: "m" }, projectIds: [prj.projectId] } }).result as { dotId: string }).dotId;
@@ -113,7 +113,7 @@ function setup(host = false) {
       processes: inner,
       denyRead: () => ["/secret"],
       agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
-      headCommit: async (cwd) => { heads.push(cwd); return "head1"; },
+      headCommit: opts.headCommit ?? (async (ws) => { heads.push(ws.path); return "head1"; }),
       workflowWorkspaceState: async () => workspaceState,
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
@@ -307,6 +307,33 @@ describe("AgentSupervisor", () => {
     expect(ev.item.output.length).toBe(8192);
     expect(ev.item.output.endsWith("END")).toBe(true);
     expect(readFileSync(ev.item.outputFile, "utf8")).toBe(big);
+  });
+
+  it("驱动给的 outputFile 丢掉，不拿来读（m7-spec 7.4）；短输出不存文件", async () => {
+    const { sim, sup, session, submitted, submitWaiters } = setup();
+    await sup.handlers()["agent.start"](sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
+    session.emit(
+      {
+        type: "item.updated",
+        turnId: null,
+        item: { id: "itm:codex:a:2", nativeId: "2", type: "command", status: "completed", text: null, command: "ls", cwd: null, exitCode: 0, output: "短", outputFile: "/home/u/.ssh/id_ed25519", files: null, requestId: null },
+      },
+      1,
+    );
+    if (submitted.length === 0) await new Promise<void>((r) => submitWaiters.push(r));
+    const ev = (submitted[0]!.body as { payload: { event: { item: Record<string, unknown> } } }).payload.event;
+    expect(ev.item.output).toBe("短");
+    expect("outputFile" in ev.item).toBe(false);
+  });
+
+  it("headCommit：机器连不上抛 MachineUnavailableError（不当成没有 HEAD）；别的错照旧当 null", async () => {
+    const { MachineUnavailableError } = await import("../remote/errors.ts");
+    const down = setup(false, { headCommit: async () => { throw new MachineUnavailableError("mch_x", "服务器 gpu1 现在连不上"); } });
+    await expect(down.sup.handlers()["agent.start"](down.sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal })).rejects.toMatchObject({ name: "MachineUnavailableError" });
+    expect(down.opened).toEqual([]);
+    const broken = setup(false, { headCommit: async () => { throw new Error("没有 HEAD"); } });
+    const res = await broken.sup.handlers()["agent.start"](broken.sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
+    expect(res).toMatchObject({ headCommit: null });
   });
 
   it("进程不在时 agent.send 以 no_session 失败，不重试", async () => {

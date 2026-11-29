@@ -12,7 +12,12 @@
     "./process/pgroup": "./src/process/pgroup.ts",
     "./process/proctable": "./src/process/proctable.ts",
     "./process/backend": "./src/process/backend.ts",
-    "./process/resolve": "./src/process/resolve.ts"
+    "./process/resolve": "./src/process/resolve.ts",
+    "./git/locks": "./src/git/locks.ts",
+    "./host/local": "./src/host/local.ts",
+    "./git/exec": "./src/git/exec.ts",
+    "./git/git": "./src/git/git.ts",
+    "./workspace/read": "./src/workspace/read.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

@@ -153,6 +153,7 @@ describe("git 加固（6.7）", () => {
   it("不透传平台的 GIT_* 环境变量，身份缺省时用 OpenDots", async () => {
     const root = initRepo(env);
     const git = new Git({
+      host: env.git.host,
       hooksDir: env.hooksDir,
       hostEnv: { ...env.hostEnv, GIT_DIR: "/nonexistent", GIT_AUTHOR_NAME: "Leak", GIT_COMMITTER_EMAIL: "leak@x" },
     });
@@ -172,7 +173,7 @@ describe("git 加固（6.7）", () => {
     expect(rawGit(env, root, ["log", "-1", "--format=%an <%ae>|%cn <%ce>"]).trim()).toBe(
       "OpenDots <opendots@localhost>|OpenDots <opendots@localhost>",
     );
-    const e = minimalGitEnv({ PATH: "/bin", HOME: "/h", GIT_DIR: "/x", SECRET_TOKEN: "s" }, "/a/b");
+    const e = minimalGitEnv({ PATH: "/bin", HOME: "/h", GIT_DIR: "/x", SECRET_TOKEN: "s" }, "/a/b", path.posix, "linux");
     expect(Object.keys(e).filter((k) => k.startsWith("GIT_")).sort()).toEqual([
       "GIT_CEILING_DIRECTORIES",
       "GIT_CONFIG_NOSYSTEM",
@@ -228,6 +229,7 @@ describe("git 加固（6.7）", () => {
     expect(parseGitVersion("nope")).toBeNull();
     await expect(env.git.requireGit238()).resolves.toMatchObject({ major: 2 });
     const old = new Git({
+      host: env.git.host,
       hooksDir: env.hooksDir,
       exec: async () => ({ code: 0, stdout: "git version 2.37.9\n", stderr: "" }),
     });

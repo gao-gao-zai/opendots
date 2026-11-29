@@ -12,6 +12,7 @@ import { gitStatus } from "./status.ts";
 import { commitAll, initRepo, makeTestEnv, rawGit, write } from "./test-helpers.ts";
 import type { TestEnv } from "./test-helpers.ts";
 import { createWorktree } from "./worktree.ts";
+import { nodeHostFs } from "../host/local.ts";
 
 let env: TestEnv;
 let root: string;
@@ -30,7 +31,7 @@ function killingGit(match: (args: readonly string[]) => boolean, how: "timeout" 
   const exec: Exec = async (file, args, opts) => {
     if (armed.on && match(args)) {
       armed.on = false;
-      const lock = await indexLockPathOf(opts.cwd);
+      const lock = await indexLockPathOf(env.git.host, opts.cwd);
       if (lock) writeFileSync(lock, "partial");
       if (how === "abort") {
         const e = new Error("操作已取消");
@@ -41,7 +42,7 @@ function killingGit(match: (args: readonly string[]) => boolean, how: "timeout" 
     }
     return defaultExec(file, args, opts);
   };
-  return { git: new Git({ hooksDir: env.hooksDir, hostEnv: env.hostEnv, exec }), armed };
+  return { git: new Git({ host: env.git.host, hooksDir: env.hooksDir, hostEnv: env.hostEnv, exec }), armed };
 }
 
 const sub = (name: string) => (args: readonly string[]) => gitSubcommand(args) === name;
@@ -78,7 +79,7 @@ describe("子命令识别", () => {
 
 describe("PlatformLockTracker", () => {
   it("正在跑的计数、中断标记和锁文件的认定", async () => {
-    const t = new PlatformLockTracker();
+    const t = new PlatformLockTracker(env.git.host);
     const leave1 = t.enter(root);
     const leave2 = t.enter(`${root}/`);
     expect(t.busy(root)).toBe(true);
@@ -90,19 +91,19 @@ describe("PlatformLockTracker", () => {
 
     const lock = path.join(root, ".git", "index.lock");
     writeFileSync(lock, "user");
-    const before = await stampOf(lock);
+    const before = await stampOf(nodeHostFs, lock);
     // 开始前就在的锁，被结束之后还是它：不是平台留下的，只记中断。
     await t.noteKilled(root, before);
     expect(t.interrupted(root)).toBe(true);
-    expect(t.owns(root, lock, await stampOf(lock))).toBe(false);
+    expect(t.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(false);
     t.clear(root);
     expect(t.interrupted(root)).toBe(false);
     // 开始前没有、结束后有：是它留下的。
     await t.noteKilled(root, null);
-    expect(t.owns(root, lock, await stampOf(lock))).toBe(true);
+    expect(t.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(true);
     // 锁文件变了（比如你删了又跑了自己的 git）：不再认。
     utimesSync(lock, new Date(2001, 1, 1), new Date(2001, 1, 1));
-    expect(t.owns(root, lock, await stampOf(lock))).toBe(false);
+    expect(t.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(false);
     // 别的目录不受影响
     expect(t.interrupted(path.join(root, "sub"))).toBe(false);
   });
@@ -114,7 +115,7 @@ describe("OpenDots 的 worktree：检查点提交重放（6.7）", () => {
     const w = await createWorktree(worktreeInput(k.git));
     write(w.path, "wip.txt", "改到一半\n");
     await expect(ckpt(k.git, w.path)).rejects.toMatchObject({ kind: "timeout" });
-    const lock = (await indexLockPathOf(w.path))!;
+    const lock = (await indexLockPathOf(env.git.host, w.path))!;
     expect(existsSync(lock)).toBe(true);
     expect(k.git.locks.interrupted(w.path)).toBe(true);
     const r = await ckpt(k.git, w.path);
@@ -135,7 +136,7 @@ describe("OpenDots 的 worktree：检查点提交重放（6.7）", () => {
   it("不是平台留下的锁（比如 Agent 自己的 git）：不删，提交照常报错", async () => {
     const w = await createWorktree(worktreeInput(env.git));
     write(w.path, "wip.txt", "x\n");
-    const lock = (await indexLockPathOf(w.path))!;
+    const lock = (await indexLockPathOf(env.git.host, w.path))!;
     writeFileSync(lock, "agent");
     expect(await clearPlatformIndexLock(env.git.repo(w.path))).toEqual({ found: [lock], removed: [] });
     await expect(ckpt(env.git, w.path)).rejects.toBeInstanceOf(GitError);
@@ -147,7 +148,7 @@ describe("OpenDots 的 worktree：检查点提交重放（6.7）", () => {
     const w = await createWorktree(worktreeInput(k.git));
     write(w.path, "wip.txt", "x\n");
     await expect(ckpt(k.git, w.path)).rejects.toMatchObject({ kind: "timeout" });
-    const lock = (await indexLockPathOf(w.path))!;
+    const lock = (await indexLockPathOf(env.git.host, w.path))!;
     const leave = k.git.locks.enter(w.path);
     expect((await clearPlatformIndexLock(k.git.repo(w.path))).removed).toEqual([]);
     expect(existsSync(lock)).toBe(true);
@@ -237,7 +238,7 @@ describe("合并的快进（6.6 第 3 步、6.7）", () => {
     rawGit(env, root, ["checkout", "-q", "main"]);
     const base = { ...(await prepared(k.git, target)), isPlatformDir: (d: string) => d === w.path };
     await expect(applyMerge(base)).rejects.toMatchObject({ kind: "timeout" });
-    const lock = (await indexLockPathOf(w.path))!;
+    const lock = (await indexLockPathOf(env.git.host, w.path))!;
     expect(existsSync(lock)).toBe(true);
     const r = await applyMerge(base);
     expect(r.outcome).toBe("merged");
@@ -252,7 +253,7 @@ describe("合并的快进（6.6 第 3 步、6.7）", () => {
     write(root, "f.txt", "f\n");
     commitAll(env, root, "feat");
     rawGit(env, root, ["checkout", "-q", "main"]);
-    const lock = (await indexLockPathOf(w.path))!;
+    const lock = (await indexLockPathOf(env.git.host, w.path))!;
     writeFileSync(lock, "");
     const r = await applyMerge({ ...(await prepared(env.git, target)), isPlatformDir: () => true });
     expect(r.message!.startsWith(`${MERGE_TARGET_LOCKED}:`)).toBe(true);
@@ -262,7 +263,7 @@ describe("合并的快进（6.6 第 3 步、6.7）", () => {
 
 describe("读的命令不拿锁（GIT_OPTIONAL_LOCKS=0）", () => {
   it("平台给 git 的环境里 GIT_OPTIONAL_LOCKS 是 0", () => {
-    expect(minimalGitEnv(env.hostEnv, root).GIT_OPTIONAL_LOCKS).toBe("0");
+    expect(minimalGitEnv(env.hostEnv, root, path, process.platform).GIT_OPTIONAL_LOCKS).toBe("0");
   });
 
   it("索引里的文件信息过期了，平台的 git status 也不顺手刷新、写回索引", async () => {

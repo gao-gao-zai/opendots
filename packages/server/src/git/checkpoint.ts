@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 检查点提交（m1-spec 6.2，D-136、D-153、D-158）：平台在沙箱外 `git add -A` 加 `git commit`。
 // 不提交检查产物和超过大小上限的新文件（只排除这些文件本身）。可重放（5.5）：HEAD 已经带着对应的那一行就不再提交。
-import { lstat } from "node:fs/promises";
-import path from "node:path";
+// 文件的样子经 git.host.fs 看（m7-spec 6.1）：一批新文件一次 statBatch，服务器上一次往返。
 import type { EffectResultOf } from "@opendots/contracts";
+import type { HostFs, HostStat } from "../host/api.ts";
 import type { Git, GitRepo } from "./git.ts";
 import { DIFF_SAFE } from "./git.ts";
 import { clearPlatformIndexLock } from "./locks.ts";
@@ -54,6 +54,15 @@ export function isArtifact(artifacts: readonly string[], rel: string): boolean {
 const literal = (p: string) => `:(literal)${p}`;
 const excluded = (p: string) => `:(exclude,literal)${p}`;
 
+/** 一批最多这么多（助手的 fs.statBatch 一批的上限）。 */
+const STAT_BATCH = 4096;
+
+async function statInBatches(fs: HostFs, paths: readonly string[]): Promise<(HostStat | null)[]> {
+  const out: (HostStat | null)[] = [];
+  for (let i = 0; i < paths.length; i += STAT_BATCH) out.push(...(await fs.statBatch(paths.slice(i, i + STAT_BATCH))));
+  return out;
+}
+
 export async function checkpointCommit(input: CheckpointInput): Promise<CheckpointResult> {
   const repo = input.git.repo(input.path);
   const sig = input.signal ? { signal: input.signal } : {};
@@ -74,6 +83,7 @@ export async function checkpointCommit(input: CheckpointInput): Promise<Checkpoi
   const limit = input.maxNewFileMB * 1024 * 1024;
   const excludedArtifacts: string[] = [];
   const excludedLarge: string[] = [];
+  const fresh: string[] = [];
   for (const e of entries) {
     if (isArtifact(input.artifacts, e.path)) {
       excludedArtifacts.push(e.path);
@@ -81,9 +91,17 @@ export async function checkpointCommit(input: CheckpointInput): Promise<Checkpoi
     }
     const isNew = e.x === "?" || e.x === "A";
     if (!isNew || e.path.endsWith("/")) continue;
-    const st = await lstat(path.join(input.path, e.path)).catch(() => null);
-    if (st?.isFile() && st.size > limit) excludedLarge.push(e.path);
+    fresh.push(e.path);
   }
+  const host = input.git.host;
+  const stats = await statInBatches(
+    host.fs,
+    fresh.map((rel) => host.pathApi.join(input.path, rel)),
+  );
+  fresh.forEach((rel, i) => {
+    const st = stats[i];
+    if (st?.type === "file" && st.size > limit) excludedLarge.push(rel);
+  });
   const exclude = [...excludedArtifacts, ...excludedLarge];
 
   if (exclude.length === 0) {

@@ -8,3 +8,6 @@ export { ProcessService, PROC_ERROR, type ProcessServiceOptions } from "./proc/s
 export { instanceLayout, rootFromHelperPath, helperInstanceKey, type InstanceLayout } from "./proc/layout.ts";
 export { MARKER_ENV } from "./proc/kill.ts";
 export { runRecordSchema, type RunRecord } from "./proc/records.ts";
+export { GitRunner, SERVER_LOCK_HOST, type GitRunnerOptions, type OutSink } from "./platform/git.ts";
+export { FsOps, RESERVED_TOP } from "./platform/fs.ts";
+export { WsOps, capReplyText, toWsResult, type WsOpsOptions } from "./platform/ws.ts";

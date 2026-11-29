@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 连接管理的入口（m7-spec 3.2）：machines.get(id) 拿这台机器的连接；机器的动作（machine.probe、machine.connect）在这里执行；
 // 握手后报清理结果（4.4 第 4、5 步）；OpenDots 启动时自动连、关闭时最多等 10 秒（2.8、4.10）。
-// 这台机器的 Git、驱动、沙箱上下文由后面的块（G1、A1、W1）往这里加。
+// 这台机器的 Host 和 Git（G1）在这里给；驱动、沙箱上下文由后面的块（A1、W1）往这里加。
 //
 // 本文件只处理服务器上的东西和 OpenDots 自己的 known_hosts：本机的路径（数据目录下的 known_hosts、临时目录）由调用方算好传进来，
 // 这里不 import node:fs、node:path、node:child_process（12.4 第 5 条）。
 import type { Command, CommandOutcome, EffectResultOf, Machine, MachineFacts, MachineLinkState } from "@opendots/contracts";
 import type { HelperHello } from "@opendots/remote-helper/protocol";
+import { Git } from "../git/git.ts";
+import type { Host } from "../host/api.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { tmpName } from "../runtime/tmp.ts";
 import { EffectFatalError, type Clock, type CommandSink, type EffectHandlers, type ReadStore } from "../types.ts";
@@ -22,8 +24,11 @@ import {
   toMachineFacts,
 } from "./connection.ts";
 import { confirmHostKeys, fetchHostKeys, type HostKey, readHostKeys, removeHostKeys } from "./fingerprint.ts";
+import { MachineUnavailableError } from "./errors.ts";
+import { createRemoteHost } from "./host.ts";
 import { isolationOf } from "./mux.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
+import { createRemoteWorkspaceIo, type RemoteWorkspaceIo } from "./ws-read.ts";
 
 export interface MachineRegistryDeps {
   store: Pick<ReadStore, "get" | "find" | "platformState">;
@@ -66,6 +71,8 @@ export class MachineRegistry {
   private readonly ctx: ConnectionContext;
   private stopped = false;
   private seq = 0;
+  /** 每台机器的 Host 和 Git（事实变了——git 换了路径、home 变了——就重建）。 */
+  private readonly hosts = new Map<string, { key: string; host: Host; git: Git }>();
   private readonly deps: MachineRegistryDeps;
 
   constructor(deps: MachineRegistryDeps) {
@@ -129,6 +136,54 @@ export class MachineRegistry {
     return c;
   }
 
+  /**
+   * 这台机器的 Host（3.3）：文件操作、git 都经这条连接上的助手。机器记录不在抛错（绝不回落本机）；
+   * 还没探测过、还没有实例编号的抛 MachineUnavailableError（等连上）。调用时不要求连着：每次操作时才找连接。
+   */
+  host(machineId: string): Host {
+    return this.entry(machineId).host;
+  }
+
+  /** 这台机器的 Git（6.1）：binary 是探测到的 git，hooksDir 是服务器上的 `clients/<实例编号>/empty-hooks`，环境是服务器的事实。 */
+  git(machineId: string): Git {
+    return this.entry(machineId).git;
+  }
+
+  /**
+   * Dot 读这台机器上的文件、登记项目前探测（第 7 节，D1）：经这条连接上的助手的 ws.*。机器记录不在抛错（绝不回落本机）；
+   * 调用时不要求连着，每次读时才找连接，连不上抛 MachineUnavailableError。
+   */
+  workspaceIo(machineId: string): RemoteWorkspaceIo {
+    const m = this.deps.store.get("machines", machineId);
+    if (!m) throw new Error(`服务器 ${machineId} 不在了`);
+    return createRemoteWorkspaceIo({
+      machineId,
+      machineName: m.name,
+      gitBinary: m.facts?.programs.git?.path ?? null,
+      session: () => this.get(machineId)?.current ?? null,
+    });
+  }
+
+  private entry(machineId: string): { key: string; host: Host; git: Git } {
+    const m = this.deps.store.get("machines", machineId);
+    if (!m) throw new Error(`服务器 ${machineId} 不在了`);
+    const instanceId = this.instanceId();
+    const facts = m.facts;
+    if (instanceId === null || facts === null) throw new MachineUnavailableError(machineId, `服务器 ${m.name} 还没连上过`);
+    const binary = facts.programs.git?.path ?? null;
+    if (binary === null) throw new Error(`服务器 ${m.name} 上没有找到 git`);
+    const { PATH, HOME, USER, SHELL, LANG } = facts.env;
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries({ PATH, HOME, USER, SHELL, LANG })) if (v !== undefined) env[k] = v;
+    const key = JSON.stringify([instanceId, facts.home, binary, env]);
+    const have = this.hosts.get(machineId);
+    if (have?.key === key) return have;
+    const host = createRemoteHost({ machineId, session: () => this.get(machineId)?.current ?? null, home: facts.home, instanceId, env });
+    const made = { key, host, git: new Git({ host, binary }) };
+    this.hosts.set(machineId, made);
+    return made;
+  }
+
   instanceId(): string | null {
     return this.deps.store.platformState("remote_instance")?.instanceId ?? null;
   }
@@ -182,6 +237,7 @@ export class MachineRegistry {
               c.kill();
               this.conns.delete(machineId);
             }
+            this.hosts.delete(machineId);
             await removeHostKeys(this.deps.knownHostsPath, machineId).catch(() => {});
             await removeHostKeys(this.deps.pendingKeysPath, machineId).catch(() => {});
           } else if (c !== null) {

@@ -17,7 +17,9 @@ import {
   type RuntimeKind,
   type SpawnSpec,
   type TerminateReason,
+  type Workspace,
 } from "@opendots/contracts";
+import { isMachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
@@ -133,7 +135,11 @@ export interface SupervisorDeps {
   agentTmpDir?: (agentId: string, preset: AgentPreset) => string | null;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
-  headCommit: (cwd: string) => Promise<string | null>;
+  /**
+   * 工作区当前的 HEAD（m7-spec 7.3）：按工作区所在的机器取 Git。没有 HEAD 为 null；
+   * 服务器连不上时抛 MachineUnavailableError（执行器把动作挪后，不当成"没有 HEAD"）。
+   */
+  headCommit: (ws: Workspace) => Promise<string | null>;
   /** 咨询阶段只能阅读已收尾的项目检查点；普通Agent不使用这个额外核对。 */
   workflowWorkspaceState?: (cwd: string) => Promise<{ head: string | null; trackedDirty: boolean }>;
   logger?: Logger;
@@ -414,8 +420,13 @@ export class AgentSupervisor {
   private async forward(agentId: string, generation: number, ev: AgentEvent, seq: number): Promise<void> {
     this.deps.activity.touch(agentId, this.deps.clock.nowMs());
     let event = ev;
-    if (ev.type === "item.updated" && ev.item.output && ev.item.output.length > OUTPUT_INLINE_LIMIT) {
-      event = { ...ev, item: { ...ev.item, ...(await this.spillOutput(agentId, ev.item.id, ev.item.output)) } };
+    if (ev.type === "item.updated") {
+      // 驱动给的 outputFile 丢掉，不拿来读（m7-spec 7.4：远端的可能是服务器上的路径）；只认平台自己存的文件
+      const { outputFile: _drop, ...item } = ev.item;
+      event = { ...ev, item };
+      if (item.output && item.output.length > OUTPUT_INLINE_LIMIT) {
+        event = { ...ev, item: { ...item, ...(await this.spillOutput(agentId, item.id, item.output)) } };
+      }
     }
     const now = this.deps.clock.now();
     const outcome = await this.deps.sink.submit({
@@ -451,9 +462,15 @@ export class AgentSupervisor {
   }
 
   private async headOf(agentId: string): Promise<string | null> {
-    const { a, cwd } = await this.agentAndCwd(agentId);
-    if (a.executionKind === "host") return null;
-    return this.deps.headCommit(cwd).catch(() => null);
+    const { a } = await this.agentAndCwd(agentId);
+    if (a.executionKind === "host" || !a.workspaceId) return null;
+    const ws = this.deps.store.get("workspaces", a.workspaceId);
+    if (!ws) return null;
+    // 机器连不上照样抛（m7-spec 7.3）：远端漏改会让 startCommit 悄悄变空
+    return this.deps.headCommit(ws).catch((e: unknown) => {
+      if (isMachineUnavailableError(e)) throw e;
+      return null;
+    });
   }
 
   private async workflowText(agentId: string, text: string): Promise<string> {

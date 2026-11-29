@@ -140,14 +140,14 @@ describe("请求和回复", () => {
     await handshake(p);
     new RpcServer(p.helper, {
       "facts.refresh": async () => [{ processId: "prc_1" }],
-      "fs.realpath": async () => {
+      "hostEnv.view": async () => {
         throw new Error("没有这个文件");
       },
     });
     const rpc = new RpcClient(p.local);
     await expect(rpc.request("facts.refresh", {})).resolves.toEqual([{ processId: "prc_1" }]);
-    await expect(rpc.request("fs.realpath", { path: "/x" })).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
-    await expect(rpc.request("git.run", {})).rejects.toMatchObject({ code: "unsupported_op" });
+    await expect(rpc.request("hostEnv.view", { path: "/x" })).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
+    await expect(rpc.request("sandbox.probe", {})).rejects.toMatchObject({ code: "unsupported_op" });
     await expect(rpc.request("cancel", { id: "x" })).rejects.toMatchObject({ code: "bad_params" });
     expect(p.local.closed).toBe(false);
   });
@@ -180,10 +180,10 @@ describe("请求和回复", () => {
   it("结果超过控制 JSON 上限：回 result_too_large，不发超限的帧", async () => {
     const p = pair();
     await handshake(p);
-    new RpcServer(p.helper, { "fs.list": async () => "x".repeat(LIMITS.maxControlJson) });
+    new RpcServer(p.helper, { "hostEnv.validate": async () => "x".repeat(LIMITS.maxControlJson) });
     const rpc = new RpcClient(p.local);
-    await expect(rpc.request("fs.list", {})).rejects.toBeInstanceOf(RemoteOpError);
-    await expect(rpc.request("fs.list", {})).rejects.toMatchObject({ code: "result_too_large" });
+    await expect(rpc.request("hostEnv.validate", {})).rejects.toBeInstanceOf(RemoteOpError);
+    await expect(rpc.request("hostEnv.validate", {})).rejects.toMatchObject({ code: "result_too_large" });
   });
 
   it("cancel 的结果不合 schema：本机断开（助手不可信）", async () => {
