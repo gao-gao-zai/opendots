@@ -561,9 +561,10 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
       return;
     }
 
-    // 沙箱的结果先沿用上次的（连上、清理完以后马上重新探测，8.3）：不然探测完之前 core 会把没沙箱的机器当成有沙箱派活
+    // 沙箱的结果每次连上都清掉、当"还没探测完"（连上、清理完以后马上重新探测，8.3）：上次的结果不一定还对（服务器上的
+    // bubblewrap 可能卸了、换了配置），core 在探测完之前不派这台机器上的 Codex，监工也不开它的会话（N1 复核第 1 条）
     if (t.probe !== null) {
-      await this.ctx.submitFacts(m.id, { ...toMachineFacts(t.probe, { isolation: isolationOf(hello.isolation), probedAt: this.ctx.nowIso() }), sandbox: now.facts?.sandbox ?? null });
+      await this.ctx.submitFacts(m.id, { ...toMachineFacts(t.probe, { isolation: isolationOf(hello.isolation), probedAt: this.ctx.nowIso() }), sandbox: null });
     }
     if (this.stale(gen)) return;
     if (this.ctx.beforeReady && !s.isClosed) {

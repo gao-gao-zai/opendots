@@ -396,10 +396,24 @@ describe("AgentSupervisor", () => {
       Object.assign(a, { preset: "read_only" });
       await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
       expect(t.opened).toHaveLength(0);
-      Object.assign(a, { preset: "full_access" });
+      // 完全访问、还没开始干活、没有你批过的写明风险的卡片（动作排着时探测结果变了，N1 复核第 1 条）：不开
+      Object.assign(a, { preset: "full_access", briefSent: false, createdBy: "dot", noSandboxRiskAccepted: undefined });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("写明这条风险") });
+      expect(t.opened).toHaveLength(0);
+      // 批的是没写这条风险的普通卡：一样不开
+      const card = (id: string, data: Record<string, unknown>) =>
+        t.sim.state.applyEvent({ type: "request.updated", payload: fx.request({ id, kind: "spawn_approval", agentId: t.agentId, dotId: a.dotId, responseCapability: "platform", status: "resolved", data, response: { decision: "approve" } as never }) });
+      card("req_plain", { preset: "full_access" });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened).toHaveLength(0);
+      card("req_risk", { preset: "full_access", machineId, noSandboxRisk: "服务器 gpu1 上 Codex 的沙箱用不了" });
       await t.sup.handlers()["agent.start"](start as never, {} as never);
       expect(t.opened).toHaveLength(1);
       t.sup.forget(t.agentId);
+      // 沙箱还没探测完（每次连上、重新检测都清掉重新探测）：当机器还没准备好，执行器挪后
+      t.sim.state.applyEvent({ type: "machine.updated", payload: fx.machine({ id: machineId, name: "gpu1", facts: sampleFacts({ sandbox: null }) }) });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ name: "MachineUnavailableError", message: expect.stringContaining("还没探测完") });
+      expect(t.opened).toHaveLength(1);
       put({ state: "ok" });
       Object.assign(a, { preset: "workspace_write" });
       await t.sup.handlers()["agent.start"](start as never, {} as never);

@@ -455,11 +455,11 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
-    // 沙箱的结果先沿用上次的，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）
-    const latest = this.deps.store.get("machines", m.id);
+    // 沙箱的结果清掉、当"还没探测完"，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）。
+    // 不沿用上次的：探测完之前 core 不派这台机器上的 Codex（N1 复核第 1 条）
     await this.submitFacts(m.id, {
       ...toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }),
-      sandbox: latest?.facts?.sandbox ?? null,
+      sandbox: null,
     });
     await this.probeSandbox(m.id);
   }

@@ -19,7 +19,8 @@ import {
   type TerminateReason,
   type Workspace,
 } from "@opendots/contracts";
-import { isMachineUnavailableError } from "../remote/errors.ts";
+import { noSandboxRiskCleared } from "@opendots/core";
+import { isMachineUnavailableError, MachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
@@ -315,14 +316,23 @@ export class AgentSupervisor {
   }
 
   /**
-   * 服务器上的 Codex 开会话前再核对一次沙箱（m7-spec 8.3，D-349；core 的派活、排队判断已经挡过，
-   * 没探测完的也由 core 排着不派，这里只兜底）：用不了的只能用完全访问，别的档位不开会话。
+   * 服务器上的 Codex 开会话前再核对一次沙箱（m7-spec 8.3，D-349；core 的派活、排队判断已经挡过，这里兜底：
+   * 动作排着时重新连上、重新检测、探测结果变了，N1 复核第 1 条）：
+   * - 还没探测完（每次连上、重新检测都清掉重新探测）：不开，当机器还没准备好（执行器挪后，探测完叫醒再试）；
+   * - 用不了的只能用完全访问，别的档位不开会话；
+   * - 完全访问、还没开始干活的：要你认过这条风险（批过写明风险的卡片，或者新建时就知道沙箱用不了），不然不开。
    */
-  private requireRemoteCodexSandbox(machineId: string, preset: AgentPreset): void {
+  private requireRemoteCodexSandbox(machineId: string, a: Agent): void {
     const m = this.deps.store.get("machines", machineId);
-    const sb = m?.facts?.sandbox ?? null;
-    if (m && sb?.state === "unavailable" && preset !== "full_access") {
+    if (!m) return;
+    const sb = m.facts?.sandbox ?? null;
+    if (sb === null) throw new MachineUnavailableError(machineId, `服务器 ${m.name} 上 Codex 的沙箱还没探测完，探测完再开会话`);
+    if (sb.state !== "unavailable") return;
+    if (a.preset !== "full_access") {
       throw new EffectFatalError("config_mismatch", `服务器 ${m.name} 上 Codex 的沙箱用不了，这台机器上的 Codex 只能用"完全访问"`);
+    }
+    if (!a.briefSent && !noSandboxRiskCleared(this.deps.store, a)) {
+      throw new EffectFatalError("config_mismatch", `服务器 ${m.name} 上 Codex 的沙箱用不了，这个完全访问的 Agent 还没有你批过的写明这条风险的派活卡片，没有启动`);
     }
   }
 
@@ -351,7 +361,7 @@ export class AgentSupervisor {
     // 条目停用了照样给；不存在、不在这台机器上时抛 config_mismatch（m4-spec 2.5、m7-spec 12.3）
     const driver = this.deps.drivers.driverFor(runtimeId, machineId);
     const remote = machineId !== null ? this.remoteAccess() : null;
-    if (machineId !== null && driver.kind === "codex") this.requireRemoteCodexSandbox(machineId, a.preset);
+    if (machineId !== null && driver.kind === "codex") this.requireRemoteCodexSandbox(machineId, a);
     if (a.executionKind === "host") {
       const supports = driver.capabilities.execution;
       const allowed = a.preset === "workspace_write" ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;

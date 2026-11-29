@@ -329,7 +329,9 @@ export const machineHandlers: H = {
     if (m.pendingIdentity === null) reject("invalid_state", `服务器 ${m.name} 没有等你确认的身份`);
     if (!sameIdentity(m.pendingIdentity, p.identity)) reject("conflict", `服务器 ${m.name} 的身份又变了，请重新核对`);
     const link = m.link.state === "identity_changed" ? { state: "unknown" as const, reason: null, since: d.now } : m.link;
-    const next = save(d, m, { identity: { ...m.pendingIdentity }, pendingIdentity: null, link });
+    // 身份变了可能是另一台机器（重装了、别名指到了别处）：上一台的沙箱探测结果不算，连上后重新探测完才派 Codex（8.3，N1 复核第 1 条）
+    const facts = m.facts === null ? null : { ...m.facts, sandbox: null };
+    const next = save(d, m, { identity: { ...m.pendingIdentity }, pendingIdentity: null, link, facts });
     if (!connectBlocker(next)) connectEffect(d, m.id, "reconnect");
     d.result = { machineId: m.id };
   },
