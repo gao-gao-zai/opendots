@@ -67,6 +67,11 @@ export interface RemoteSandboxDeps {
   instanceId: string;
   /** 远端 Claude 条目实际用的配置目录（8.4）。 */
   claudeConfigDir?: string | null;
+  /**
+   * 远端 Codex 条目实际用的 CODEX_HOME（`remoteCodexHome(机器, rt:codex@<机器>)`，8.4）：拒绝读取清单、codex sandbox 的 CODEX_HOME
+   * 都按它（和 Codex Agent 一致；本机的检查也用 Codex 设置里的那个）。不给（undefined）用探测到的 `facts.codexHome`。
+   */
+  codexHome?: string | null;
   redactText?: (text: string) => string;
 }
 
@@ -80,19 +85,20 @@ export async function remoteSandboxOptions(d: RemoteSandboxDeps): Promise<Omit<S
   if (facts === null) throw new MachineUnavailableError(m.id, `服务器 ${m.name} 还没连上过`);
   if (facts.sandbox === null) throw new MachineUnavailableError(m.id, `服务器 ${m.name} 的沙箱还没探测完，探测完再跑检查`);
   const codex = remoteCodexBinary(m);
+  const codexHome = d.codexHome !== undefined ? d.codexHome : facts.codexHome;
   const base = {
     machine: { kind: "remote" as const, machineId: m.id },
     host: d.host,
     platform: "linux" as const,
     tmpRoot: d.host.dirs.tmp,
     hostEnv: { ...d.host.env, LANG: d.host.env.LANG ?? "C.UTF-8" },
-    codexHome: facts.codexHome,
+    codexHome,
     networkEnv: remoteProxyEnv(m),
     ...(d.redactText ? { redactText: d.redactText } : {}),
   };
   const reason = facts.sandbox.state === "unavailable" ? facts.sandbox.reason : codex === null ? "没有找到 codex" : null;
   if (reason !== null) return { ...base, denyRead: [], noSandbox: true, noSandboxText: remoteNoSandboxText(m.name, reason) };
-  const denyRead = await remoteDenyReadEntries({ facts, host: d.host, instanceId: d.instanceId, claudeConfigDir: d.claudeConfigDir ?? null });
+  const denyRead = await remoteDenyReadEntries({ facts, host: d.host, instanceId: d.instanceId, claudeConfigDir: d.claudeConfigDir ?? null, codexHome });
   return { ...base, denyRead, codexBinary: codex!, noSandboxText: remoteNoSandboxText(m.name, "没有找到 codex") };
 }
 
@@ -116,12 +122,13 @@ export async function probeRemoteSandbox(d: ProbeDeps): Promise<RemoteSandboxFac
   if (node === null) return { state: "unavailable", reason: "没有找到 node，没法探测" };
   const git = m.settings.paths.git ?? facts.programs.git?.path ?? null;
   if (git === null) return { state: "unavailable", reason: "没有找到 git，没法探测" };
-  const denyRead = await remoteDenyReadEntries({ facts, host: d.host, instanceId: d.instanceId, claudeConfigDir: d.claudeConfigDir ?? null });
+  const codexHome = d.codexHome !== undefined ? d.codexHome : facts.codexHome;
+  const denyRead = await remoteDenyReadEntries({ facts, host: d.host, instanceId: d.instanceId, claudeConfigDir: d.claudeConfigDir ?? null, codexHome });
   const params: SandboxProbeParams = {
     codex,
     node,
     git,
-    env: remoteCodexEnv(d.host.env, facts.codexHome),
+    env: remoteCodexEnv(d.host.env, codexHome),
     denyRead,
     timeoutMs: d.timeoutMs ?? REMOTE_SANDBOX_PROBE_TIMEOUT_MS,
   };

@@ -3,7 +3,9 @@
 // - 进程：服务器上 `node claude-runner.mjs --sdk <SDK 入口>`。node 是 `clients/<实例编号>/node`，runner 随助手传过去
 //   （`<根>/bin/<助手版本>/claude-runner.mjs`，助手起之前核对哈希），SDK 是服务器自己 npm 装的（`<根>/claude-sdk/<版本>/`）。
 // - 环境：本机只按服务器的事实拼基本变量（agent-env.ts），ANTHROPIC_*、CLAUDE_CODE_*、代理只发名字，值由助手从登录环境填进
-//   runner 的环境，runner 再按名字挑给 claude。CLAUDE_CONFIG_DIR 只在条目填了时设。
+//   runner 的环境，runner 再按名字挑给 claude。CLAUDE_CONFIG_DIR 只在条目填了时设。所以 runner 进程自己的环境里也有服务器的
+//   ANTHROPIC_*（runnerProcessEnv 只去掉本机拼的那部分）；和 8.2"runner 自己的环境去掉 ANTHROPIC_*"的字面不同，
+//   claude 子进程本来就有这些值（D-269 的例外），A2 复核第 4 条记作偏差。
 // - 检测也经助手起，途中断线不算检测结果（MachineUnavailableError），留着上一次的状态。
 // - 装 SDK（machine.install_sdk）：经助手的 claude.installSdk，用服务器上的 npm 从 npm 源装，本机不传 SDK（D-346）。
 // 这里不碰本机的 fs、child_process、path（12.4 第 5 条）。
@@ -166,6 +168,9 @@ export function remoteClaudeDriverDeps(rt: AgentRuntime, deps: RemoteClaudeDeps)
     ...(deps.logger ? { logger: deps.logger } : {}),
     // 会话总按联网算：Claude 的联网开关只挡网页工具，命令挡不住，effectiveNetwork 总是 true（levels.ts），本机的 Claude 也总拿代理
     remote: () => remoteClaudeLaunch(rt, deps, true),
+    // 服务器上的 runner、claude 的 stderr 和出错信息（会进运行状态、失败原因、日志）：去掉地址里的 user:pass@（8.2，A2 复核第 3 条）。
+    // 本机的打码（密钥库、令牌）照旧在后面做；助手从登录环境填的值本机不知道，这里打不了（见交付说明）
+    redactRemoteOutput: redactUrlUserinfo,
     // 本机密钥绊线（8.4）：session.open、probe 的 env 不经 RemoteProcessManager.spawn 的检查，这里补上
     checkRemoteEnv: (env, what) => checkLocalSecrets(deps, machineId, (secrets) => assertNoLocalSecretsInEnv(env, secrets, what)),
     // 检测：不联网，不继承代理（只要 ANTHROPIC_*、CLAUDE_CODE_* 和机器设置里的名字），进程经助手起

@@ -147,6 +147,9 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
     expect(out).toContain(`${HOME}/.claude/.credentials.json`);
     expect(out).toContain(`${HOME}/.claude.json`);
     expect(out).not.toContain(`${HOME}/.claude`);
+    // Codex 同理（A2 复核第 2 条）：条目换了 CODEX_HOME，~/.codex 里原来的登录凭据照样拒绝
+    expect(out).toContain(`${HOME}/.codex/auth.json`);
+    expect(out).not.toContain(`${HOME}/.codex`);
   });
 
   it("项目检查、沙箱探测用的 remoteDenyReadEntries 和 Codex Agent 用的是同一份清单", async () => {
@@ -173,5 +176,12 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
       const b = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: null, claudeConfigDir, list: async (dir) => dirs[dir] ?? null });
       expect(a).toEqual(b);
     }
+    // Codex 条目填了配置目录（A2 复核第 1 条）：两条路都按条目的 CODEX_HOME，探测到的 CODEX_HOME 的 auth.json 照样拒绝
+    dirs["/data/ch"] = [{ name: "logs_2.sqlite", type: "file" }];
+    const a = await remoteDenyReadEntries({ facts: { home: HOME, codexHome: "/env/ch" }, host, instanceId: INST, codexHome: "/data/ch" });
+    const b = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: "/data/ch", claudeConfigDir: null, otherCodexHomes: ["/env/ch"], list: async (dir) => dirs[dir] ?? null });
+    expect(a).toEqual(b);
+    expect(a).toEqual(expect.arrayContaining(["/data/ch/auth.json", "/data/ch/logs_2.sqlite", "/env/ch/auth.json", `${HOME}/.codex/auth.json`]));
+    expect(a).not.toContain(`${HOME}/.codex/state_5.sqlite`);
   });
 });

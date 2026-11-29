@@ -80,14 +80,17 @@ function outcome(state: RuntimeProbeOutcome["state"], message: string | null, ex
 }
 
 /** ProbeChild 包成 RunnerRpc 要的样子。 */
-function transportOf(child: ProbeChild): RunnerTransport & { stderrText(): string } {
+function transportOf(child: ProbeChild, redact: ((text: string) => string) | null): RunnerTransport & { stderrText(): string } {
   const listeners: ((c: string) => void)[] = [];
   let stderr = "";
+  let cut = false;
   child.stdout.on("data", (c) => {
     for (const l of listeners) l(String(c));
   });
   child.stderr.on("data", (c) => {
-    stderr = (stderr + String(c)).slice(-4000);
+    const all = stderr + String(c);
+    if (all.length > 4000) cut = true;
+    stderr = all.slice(-4000);
   });
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.on("exit", (code, signal) => resolve({ code, signal }));
@@ -99,7 +102,13 @@ function transportOf(child: ProbeChild): RunnerTransport & { stderrText(): strin
     },
     onStdout: (l) => listeners.push(l),
     exited,
-    stderrText: () => stderr.trim(),
+    stderrText: () => {
+      if (redact === null) return stderr.trim();
+      // 要打码时：截断过的话开头那行可能只剩半个地址（`pass@host`，认不出来），整行不要
+      const nl = stderr.indexOf("\n");
+      const text = cut ? (nl === -1 ? "" : stderr.slice(nl + 1)) : stderr;
+      return redact(text).trim();
+    },
   };
 }
 
@@ -136,7 +145,9 @@ export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<Runtime
   } catch (e) {
     return outcome("error", `起不来 claude-runner：${errorMessage(e)}`);
   }
-  const t = transportOf(child);
+  // 服务器上的：stderr、出错信息回本机之前去掉地址里的 user:pass@（8.2，A2 复核第 3 条）
+  const redact = remote && deps.redactRemoteOutput ? deps.redactRemoteOutput : null;
+  const t = transportOf(child, redact);
   const rpc = new RunnerRpc(t, {
     onNotification: (method, params) => {
       if (method === "log") logger.debug?.(`claude-runner（检测）：${(params as { message: string }).message}`);
@@ -181,10 +192,11 @@ export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<Runtime
   } catch (e) {
     if (e instanceof ClaudeProbeAbortedError) throw e;
     const stderr = t.stderrText();
-    const withStderr = (m: string) => (stderr ? `${m}\n${stderr.slice(-1500)}` : m);
+    const red = redact ?? ((m: string) => m);
+    const withStderr = (m: string) => (stderr ? `${red(m)}\n${stderr.slice(-1500)}` : red(m));
     if (e instanceof RunnerRpcError) {
-      if (e.code === RUNNER_ERRORS.sdkNotFound) return outcome("not_installed", remote ? `${e.message}。${claudeRemoteSdkMissing(remote.machineName)}` : `${e.message}。请重新安装 Claude Agent SDK`);
-      if (e.code === RUNNER_ERRORS.sdkLoadFailed) return outcome("error", `${e.message}。请重新安装 Claude Agent SDK`);
+      if (e.code === RUNNER_ERRORS.sdkNotFound) return outcome("not_installed", remote ? red(`${e.message}。${claudeRemoteSdkMissing(remote.machineName)}`) : `${e.message}。请重新安装 Claude Agent SDK`);
+      if (e.code === RUNNER_ERRORS.sdkLoadFailed) return outcome("error", red(`${e.message}。请重新安装 Claude Agent SDK`));
       const i = init as InitializeResult | null;
       return outcome("error", withStderr(e.message), i ? { version: claudeVersionLabel(i), versionMessage: claudeVersionMessage(i) } : {});
     }
