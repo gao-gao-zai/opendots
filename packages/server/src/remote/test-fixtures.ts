@@ -88,7 +88,7 @@ export interface RunResult {
 /** 在本机的 /bin/sh 里跑（stdin 给 input）；`shell` 换别的 sh（比如 bashAsSh 的）。 */
 export function runSh(args: string[], input: string | Buffer, opts: { cwd: string; env: Record<string, string>; shell?: string; timeoutMs?: number }): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = execFile(opts.shell ?? "/bin/sh", args, { cwd: opts.cwd, env: opts.env, encoding: "buffer", timeout: opts.timeoutMs ?? 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile(opts.shell ?? "/bin/sh", args, { cwd: opts.cwd, env: opts.env, encoding: "buffer", windowsHide: true, timeout: opts.timeoutMs ?? 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null) : 0;
       if (err && code === null && !(err as { killed?: boolean }).killed) {
         reject(err);
