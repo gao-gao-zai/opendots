@@ -105,6 +105,34 @@ const EnvValue = z.string().max(65_536).regex(/^[^\u0000\n\r]*$/, "环境变量�
 export const RemoteProgram = z.object({ path: posixAbsPath(), version: z.string().max(200).nullable() });
 export type RemoteProgram = z.infer<typeof RemoteProgram>;
 
+/**
+ * 服务器上 codex、claude 的登录状态（m7-spec 2.3、9.2）。只存状态和一句说明，不存令牌、密钥（哪怕打了码）、账号、邮箱。
+ * logged_in：能用；not_logged_in：只读检查说没登录；unknown：没法知道（没装、检查超时、没有只读的检查命令）。
+ */
+export const RemoteLoginState = z.enum(["logged_in", "not_logged_in", "unknown"]);
+export type RemoteLoginState = z.infer<typeof RemoteLoginState>;
+export const RemoteLogin = z.object({ state: RemoteLoginState, detail: z.string().max(300) });
+export type RemoteLogin = z.infer<typeof RemoteLogin>;
+
+/** 服务器上 git 的最低版本（m7-spec 2.3、第 20 节第 5 题：要 `merge-tree --write-tree`）。 */
+export const REMOTE_GIT_MIN_VERSION = "2.38.0";
+
+/**
+ * 服务器上的项目能不能登记（第 20 节第 5 题）：按事实里探测到的 git 版本。能登记为 null，不能时返回原因（不带升级命令）。
+ * 事实里没有 git、没有版本、版本解析不了的都不能登记，要先重新检测。
+ */
+export function remoteGitProblem(machineName: string, facts: Pick<MachineFacts, "programs"> | null): string | null {
+  if (facts === null) return `还没检测过服务器 ${machineName}，请先在机器页点"重新检测"`;
+  const git = facts.programs.git;
+  if (git === null) return `服务器 ${machineName} 上没找到 git，装好后在机器页点"重新检测"`;
+  const m = git.version === null ? null : /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(git.version);
+  if (m === null) return `不知道服务器 ${machineName} 上 git 的版本，请先在机器页点"重新检测"`;
+  const [maj, min] = [Number(m[1]), Number(m[2])];
+  const [needMaj, needMin] = REMOTE_GIT_MIN_VERSION.split(".").map(Number) as [number, number];
+  if (maj > needMaj || (maj === needMaj && min >= needMin)) return null;
+  return `服务器 ${machineName} 上的 git 是 ${git.version}，要 ${REMOTE_GIT_MIN_VERSION} 以上才能登记项目。请先升级 git，再在机器页点"重新检测"`;
+}
+
 /** 代理只存打码后的主机（m7-spec 9.1）：值可能带口令，不回本机。 */
 const MaskedProxyHost = z.string().max(300).nullable();
 
@@ -165,6 +193,8 @@ export const MachineFacts = z.object({
   }),
   /** 服务器环境里的代理（9.1）：只存打码后的主机；没设为 null。 */
   proxy: z.object({ https: MaskedProxyHost, http: MaskedProxyHost, all: MaskedProxyHost, noProxySet: z.boolean() }),
+  /** codex、claude 的登录状态（2.3、9.2），探测脚本跑只读检查得来。这一项加上之前存下的事实里没有，重新检测后才有。 */
+  logins: z.object({ codex: RemoteLogin, claude: RemoteLogin }).optional(),
 });
 export type MachineFacts = z.infer<typeof MachineFacts>;
 

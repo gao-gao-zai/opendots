@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 机器页的读接口（m7-spec 13.1）：GET /machines 的 MachineView——检测表（按读模型里的事实算）、没确认清掉的进程（4.5 的范围）、
 // 删机器的两个前提、实例编号、排着的动作；机器的写路由只认网页会话（D-352）。
-import { COMMAND_ROUTES, type Agent, type EffectRecord, type EventBody, type Machine, type MachineFacts, type MachineView, type ManagedProcess } from "@opendots/contracts";
+import { COMMAND_ROUTES, type Agent, type EffectRecord, type EventBody, type Machine, type MachineFacts, type MachineView, type ManagedProcess, type RemoteLogin } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { machineDetectionTable } from "../remote/install-hints.ts";
 import { routeAccess } from "./auth.ts";
@@ -120,7 +120,7 @@ describe("GET /machines（13.1）", () => {
     expect(v.unconfirmed[0]!.agentTitle).toBe("改登录页");
     expect(v.runningProcesses).toBe(3);
     expect(v.instanceId).toBe(HEX32);
-    expect(v.checks?.map((r) => r.item)).toEqual(["os", "node", "git", "codex", "claude", "claude_sdk", "bwrap", "sandbox", "isolation", "proxy"]);
+    expect(v.checks?.map((r) => r.item)).toEqual(["os", "node", "git", "codex", "codex_login", "claude", "claude_login", "claude_sdk", "bwrap", "sandbox", "isolation", "proxy"]);
   });
 
   it("连不上时：这台机器上所有还 running 的都算（lost）；别的机器、本机、已退出的不算", async () => {
@@ -211,6 +211,17 @@ describe("检测表（2.3，按读模型里的事实）", () => {
     expect(codex.hint?.command).toBe("npm install -g @openai/codex");
     expect(row(machine(), "bwrap")).toMatchObject({ status: "warn", hint: { command: "sudo apt-get install -y bubblewrap" } });
     expect(row(machine(), "claude").hint?.command).toBeNull();
+  });
+
+  it("codex、claude 的登录状态两行（2.3、13.1）：已登录 ok、没登录 warn、未知 unknown；旧的事实里没有时写重新检测", () => {
+    expect(row(machine(), "codex_login")).toMatchObject({ status: "unknown", detail: expect.stringContaining("重新检测"), hint: null, blocking: false });
+    expect(row(machine(), "claude_login").status).toBe("unknown");
+    const withLogins = (codex: RemoteLogin) =>
+      machine({ facts: facts({ logins: { codex, claude: { state: "unknown", detail: "claude 没有可靠的只读登录检查命令，登录状态未知" } } }) });
+    expect(row(withLogins({ state: "logged_in", detail: "已登录（ChatGPT）" }), "codex_login")).toMatchObject({ status: "ok", detail: "已登录（ChatGPT）" });
+    expect(row(withLogins({ state: "not_logged_in", detail: "没登录" }), "codex_login")).toMatchObject({ status: "warn", blocking: false });
+    expect(row(withLogins({ state: "unknown", detail: "超时" }), "codex_login").status).toBe("unknown");
+    expect(row(withLogins({ state: "logged_in", detail: "x" }), "claude_login")).toMatchObject({ status: "unknown", detail: expect.stringContaining("登录状态未知") });
   });
 
   it("SDK、沙箱、进程隔离、代理", () => {

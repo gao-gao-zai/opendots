@@ -169,6 +169,7 @@ export class MachineRegistry {
         instanceId: () => this.instanceId(),
         payload: deps.payload,
         ensureKnownHosts: (m) => this.ensureKnownHosts(m),
+        codexHome: (m) => this.codexHomeOf(m.id),
         fetchChangedKeys: (m, target) => this.fetchAndStashKeys(m, target).then((keys) => (keys.length > 0 ? keys.map((k) => k.fingerprint) : null)),
         ...(deps.redact ? { redact: deps.redact } : {}),
         log: deps.logger,
@@ -454,6 +455,11 @@ export class MachineRegistry {
 
   // ---- 重新检测（2.3） ----
 
+  /** 这台机器的 Codex 条目用的 CODEX_HOME（remote.configDir）：探测时按它检查 codex 的登录状态；没设为 null（~/.codex）。 */
+  private codexHomeOf(machineId: string): string | null {
+    return this.deps.store.get("agentRuntimes", remoteRuntimeId("codex", machineId))?.remote?.configDir ?? null;
+  }
+
   /**
    * 重新检测：再跑一次探测脚本（短命的 `sh -s` 连接），校验过的事实提交 machine.facts。
    * 隔离方式取当前连接握手时助手报的。规格里的助手 op `facts.refresh` 没用：探测脚本本来就是事实的来源，结果一样。
@@ -468,7 +474,14 @@ export class MachineRegistry {
     try {
       facts = await runProbe(
         this.target(m),
-        { nonce: newNonce(), instanceId, helperVersion: sha(payload.helper), runnerHash: payload.runner === null ? null : sha(payload.runner), settings: m.settings.paths },
+        {
+          nonce: newNonce(),
+          instanceId,
+          helperVersion: sha(payload.helper),
+          runnerHash: payload.runner === null ? null : sha(payload.runner),
+          settings: m.settings.paths,
+          codexHome: this.codexHomeOf(m.id),
+        },
         this.spawnOpts(),
       );
     } catch (e) {

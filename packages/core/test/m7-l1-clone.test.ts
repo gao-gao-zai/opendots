@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 7 L1 块（m7-spec 第 10 节，D-354）：project.clone 的校验、排动作；clone 的结果回来时登记成项目，失败发通知。
 import { describe, expect, it } from "vitest";
+import { GIT_OK_FACTS } from "./m7-git-facts.ts";
 import { cloneBranchProblem, cloneUrlProblem, effectQueueKey, isProcessBound, type CommandBodyInput, type Machine } from "@opendots/contracts";
 import { USER_ONLY_COMMANDS } from "../src/decide.ts";
 import { CoreSim } from "../src/testing.ts";
@@ -15,7 +16,8 @@ function createMachine(s: CoreSim, name = "gpu1") {
 
 function markReady(s: CoreSim, machineId: string, over: Partial<Machine> = {}) {
   const m = s.get("machines", machineId);
-  s.state.applyEvent({ type: "machine.updated", payload: { ...m, hostKeys: [KEY_A], link: { state: "ready", reason: null, since: s.now }, ...over } });
+  const facts = (m.facts ?? GIT_OK_FACTS) as Machine["facts"];
+  s.state.applyEvent({ type: "machine.updated", payload: { ...m, hostKeys: [KEY_A], link: { state: "ready", reason: null, since: s.now }, facts, ...over } });
 }
 
 function readyMachine(s = new CoreSim()) {

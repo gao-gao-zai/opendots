@@ -305,4 +305,21 @@ describe("渲染（13.1）", () => {
     expect(out).toContain(machinesText.settingsTitle);
     expect(out).toContain("HTTPS_PROXY");
   });
+
+  it("检测表里有 codex、claude 的登录状态两行（13.1）：已登录、没登录、未知", () => {
+    const required = "能用（OpenDots 只检测，登录由你在服务器上管）";
+    const out = render([
+      mv({
+        checks: [
+          { item: "codex_login", required, status: "ok", detail: "已登录（ChatGPT）", hint: null, blocking: false },
+          { item: "claude_login", required, status: "unknown", detail: "claude 没有可靠的只读登录检查命令，登录状态未知（只看了装没装、版本）", hint: null, blocking: false },
+        ],
+      }),
+    ]);
+    expect(out).toContain("codex 登录");
+    expect(out).toContain("claude 登录");
+    expect(out).toContain("已登录（ChatGPT）");
+    expect(out).toContain("登录状态未知");
+    expect(out).not.toContain("codex_login");
+  });
 });

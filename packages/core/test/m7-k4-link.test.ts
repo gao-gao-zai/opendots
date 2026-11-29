@@ -2,6 +2,7 @@
 // 里程碑 7 K4 块（m7-spec 4.4～4.6、4.11、3.5、11.2）：断线（machine.link）、重连清理（machine.cleaned）、放弃进程、
 // 进程记录占写锁、machine_unavailable、主机写入租约按机器、电脑任务并发按机器、身份变了。
 import { describe, expect, it } from "vitest";
+import { GIT_OK_FACTS } from "./m7-git-facts.ts";
 import {
   CODEX_CAPABILITIES,
   remoteProcessContainer,
@@ -66,7 +67,7 @@ function world(opts: { maxAgents?: number } = {}) {
   s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
   const m = createMachine(s);
   // 沙箱探测过、能用（m7-spec 8.3）：没探测完的服务器上不派 Codex
-  patchMachine(s, m, { hostKeys: [KEY_A], facts: { ...s.get("machines", m).facts, sandbox: { state: "ok" } } as MachineFacts });
+  patchMachine(s, m, { hostKeys: [KEY_A], facts: { ...GIT_OK_FACTS, ...s.get("machines", m).facts, sandbox: { state: "ok" } } as unknown as MachineFacts });
   ready(s, m);
   remoteRuntime(s, "codex", m, "Codex@gpu1");
   const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: "/home/u/repo", isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };

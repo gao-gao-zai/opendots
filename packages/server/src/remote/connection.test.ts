@@ -80,6 +80,7 @@ function probeFields(): Record<string, string> {
     npm_src: "",
     npm_path: "",
     npm_ver: "",
+    codex_login: "",
     systemd_user: "no",
     systemd_system: "yes",
     cgroup2: "yes",
