@@ -10,6 +10,12 @@ import { claudeScenario, enableClaude, untilAll } from "./m4-claude-helpers.ts";
 let scenario: Scenario | null = null;
 afterEach(async () => { await scenario?.close(); scenario = null; });
 
+// 这条走完整条设计→实现→咨询→续做→验收链路，活是真的多：约 90 次平台 git 命令（每次都在自己的 systemd scope 里跑，
+// 一次约 0.1 秒）、5 个 Agent 受管进程、几百次 synchronous=FULL 的 SQLite 提交（每次 fsync）。单独跑约 18–24 秒，
+// 几份同时跑时 27–40 秒，整套一起跑时会超过全局的 30 秒。时间都花在这些真实的子进程和落盘上，没有在等计时器或者卡住，
+// 所以单独给 120 秒（8217387 之前的 22b89fa 上子进程的数目和耗时完全一样，不是新改动拖慢的）。
+const FULL_CHAIN_TIMEOUT_MS = 120_000;
+
 test("批准后只派一次设计、捕获长报告全文，Codex接收确切设计；重复操作不重派", async () => {
   const marker = "交接末尾必须保留的验收条件";
   const design = "# 项目设计\n\n" + "基于真实项目文件制定方案，先确认接口和验收。\n".repeat(500) + marker;
@@ -92,4 +98,4 @@ test("批准后只派一次设计、捕获长报告全文，Codex接收确切设
   await advance("complete","complete-1");
   expect(sc.get("workflows",wf.id).state).toBe("completed");
   expect(sc.get("workflows",wf.id).consultationsUsed).toBe(1);
-});
+}, FULL_CHAIN_TIMEOUT_MS);
