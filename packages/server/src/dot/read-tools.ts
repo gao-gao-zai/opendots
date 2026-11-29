@@ -55,6 +55,7 @@ import {
   type Where,
 } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
+import type { DocDiffPage } from "./deps.ts";
 import { pageOf } from "../info/files.ts";
 import { infoResultStoreMax } from "../info/result.ts";
 import { localTimeWithOffset } from "./batch.ts";
@@ -85,7 +86,8 @@ export interface ReadToolContext {
   /** 调用凭据/运行时绑定的会话；技能从它的快照读取，不能借当前 Dot 偷换版本。 */
   sessionId?: string;
   workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
-  docDiff(agent: Agent, path: string): Promise<string>;
+  /** offset 是码点偏移（cursor 里存的就是它），一次回一页（m7-spec 7.6）。 */
+  docDiff(agent: Agent, path: string, offset: number): Promise<DocDiffPage>;
   readTextFile(path: string): Promise<string>;
   /**
    * info_read 用：信息搜集结果的全文（运行器写的 `<dataDir>/info/<id>/result.md`，m2-spec 4.5）。
@@ -745,7 +747,9 @@ export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"speciali
       const rules = docRulesForAgent(ctx, a);
       if (!isDocPath(rules, p.path)) throw new Error(`${p.path} 不是文档类文件，不能看 diff（源码改动交给审查 Agent）`);
       source = "external";
-      page = pageText((await ctx.docDiff(a, p.path)) || "（没有改动）", start ?? 0);
+      // 分页交给 docDiff：cursor 里的偏移按码点数，原样传进去，下一页的偏移原样放回 cursor（m7-spec 7.6）
+      const d = await ctx.docDiff(a, p.path, start ?? 0);
+      page = { body: d.text || (start === null ? "（没有改动）" : "（没有更多内容）"), next: d.nextOffset };
       break;
     }
     case "report":

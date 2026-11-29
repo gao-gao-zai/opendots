@@ -60,7 +60,7 @@ async function setup(host = new CoreHost(), dataDir?: string): Promise<Env> {
     randomBytes: (n) => new Uint8Array(n).fill(7),
     resolveModel: async () => ({ model: faux.getModel() }),
     workspaceRead: async () => "",
-    docDiff: async () => "",
+    docDiff: async () => ({ text: "", nextOffset: null }),
     readTextFile: async () => "",
     streamSimple,
     retryDelaysMs: [10],

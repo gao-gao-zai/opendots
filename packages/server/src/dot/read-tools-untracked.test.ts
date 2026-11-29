@@ -18,7 +18,7 @@ function ctx(host: FakeHost, dotId: string): ReadToolContext {
     nonce: "n0nce",
     nowMs: host.clock.nowMs(),
     workspaceRead: async () => "",
-    docDiff: async () => "",
+    docDiff: async () => ({ text: "", nextOffset: null }),
     readTextFile: async () => "",
   };
 }

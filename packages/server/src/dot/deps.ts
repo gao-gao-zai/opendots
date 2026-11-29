@@ -5,6 +5,12 @@ import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { Clock, CommandSink, EventFeed, IdGen, ReadStore } from "../types.ts";
 
+/** doc_diff 的一页：text 是这一页，nextOffset 是下一页的起点（码点数），没有了是 null。 */
+export interface DocDiffPage {
+  text: string;
+  nextOffset: number | null;
+}
+
 /** 定时器（退避重试用）。测试里注入手动触发的实现。 */
 export interface Timers {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -27,8 +33,8 @@ export interface DotRuntimeDeps {
   resolveModel(ref: ModelRef): Promise<{ model: Model<any>; apiKey?: string }>;
   /** workspace_read 的实际读取（6.5），由工作区模块提供。归属已经检查过。 */
   workspaceRead(ws: Workspace, params: DotToolParams<"specialist", "workspace_read">): Promise<string>;
-  /** 文档类文件的 diff（D-107）。路径已经按文档规则检查过。 */
-  docDiff(agent: Agent, path: string): Promise<string>;
+  /** 文档类文件的 diff（D-107）。路径已经按文档规则检查过。offset 是码点偏移，一次回一页（m7-spec 7.6）。 */
+  docDiff(agent: Agent, path: string, offset: number): Promise<DocDiffPage>;
   /** 读汇报全文之类的文本文件（4.7）。 */
   readTextFile(path: string): Promise<string>;
   /**

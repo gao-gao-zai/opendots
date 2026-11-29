@@ -231,7 +231,7 @@ function toolResults(ctx: TranscriptContext): { text: string; isError: boolean }
     .map((m) => ({ text: textOf(m), isError: (m as unknown as { isError: boolean }).isError }));
 }
 
-test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链接跳出工作区；工作区内的符号链接照常读", async () => {
+test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链接跳出工作区；文档名本身是符号链接的也不跟随（m7-spec 7.6）", async () => {
   const root = tempRoot();
   const outside = join(root, "outside");
   mkdirSync(join(outside, "sub"), { recursive: true });
@@ -241,7 +241,7 @@ test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链�
   symlinkSync(join(outside, "secret.md"), join(repo, "docs", "leak.md")); // 绝对路径的链接，指到工作区外
   symlinkSync("../../outside/secret.md", join(repo, "docs", "rel-leak.md")); // 相对路径的链接，指到工作区外
   symlinkSync(outside, join(repo, "linked")); // 目录链接，指到工作区外
-  symlinkSync("guide.md", join(repo, "docs", "alias.md")); // 工作区内的链接
+  symlinkSync("guide.md", join(repo, "docs", "alias.md")); // 工作区内的链接：读文档不跟随符号链接（m7-spec 7.6），照样拒绝
 
   s = await Scenario.create({ repo });
   const sc = s;
@@ -258,8 +258,8 @@ test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链�
     { op: "doc_section", path: "linked/sub/inner.md", section: "1" },
     { op: "log", path: "../outside" },
     { op: "doc_toc", path: ".git/config" },
-    // 下面这些是工作区内的，照常返回。
     { op: "doc_toc", path: "docs/alias.md" },
+    // 下面这些是工作区内的，照常返回。
     { op: "doc_toc", path: "docs/guide.md" },
     { op: "tree" },
     { op: "files" },
@@ -270,7 +270,7 @@ test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链�
 
   const results = toolResults(sc.model.requests.at(-1)!);
   expect(results).toHaveLength(calls.length);
-  const escapes = results.slice(0, 11);
+  const escapes = results.slice(0, 12);
   for (const [i, r] of escapes.entries()) {
     expect(r.isError, `${JSON.stringify(calls[i])} 应被拒绝：${r.text}`).toBe(true);
   }
@@ -278,7 +278,7 @@ test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链�
   expect(escapes[1]!.text).toContain("..");
   expect(escapes[2]!.text).toContain("相对路径");
   expect(escapes[3]!.text).toContain("..");
-  for (const i of [4, 5, 6, 7, 8]) expect(escapes[i]!.text).toContain("符号链接");
+  for (const i of [4, 5, 6, 7, 8, 11]) expect(escapes[i]!.text).toContain("符号链接");
   // 一个字都没读到工作区外面。
   for (const r of results) {
     expect(r.text).not.toContain("OUTSIDE-MARKER");
@@ -286,12 +286,12 @@ test("场景 29：workspace_read 拒绝绝对路径、..、.git 和经符号链�
   }
   // 目录类操作不会顺着目录链接列出外面的文件。
   for (const i of [6, 7, 13, 14]) expect(results[i]!.text).not.toContain("inner.md");
-  const inside = results.slice(11);
+  const inside = results.slice(12);
   expect(inside.every((r) => !r.isError)).toBe(true);
+  expect(inside).toHaveLength(3);
   expect(inside[0]!.text).toContain("安装");
-  expect(inside[1]!.text).toContain("安装");
+  expect(inside[1]!.text).toContain("guide.md");
   expect(inside[2]!.text).toContain("guide.md");
-  expect(inside[3]!.text).toContain("guide.md");
   expect(sc.get("dots", sc.dotId).status).toBe("idle");
 });
 
