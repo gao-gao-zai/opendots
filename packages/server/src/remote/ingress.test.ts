@@ -7,6 +7,7 @@
 // 5.5 的路径矩阵：转发上 /mcp 通；/p/...、/dot-mcp、/、/mcp/../p/、//mcp、绝对 URL 形式的目标、CONNECT、Upgrade: websocket 全拒；
 // 本机令牌在转发上拒；远端令牌在本机监听上拒；别的机器的令牌拒。另有 Host、Origin（5.3）。
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect } from "node:net";
@@ -441,6 +442,85 @@ describe("IngressGateway", () => {
     expect(closed).toBe(false);
     await until(() => g.channelCount === 0, 3000);
     expect(calls).toBe(1);
+    b.destroy();
+    g.close();
+  });
+
+  it("连上不发、请求头发一半、请求体慢慢滴、keep-alive 的第二个请求发一半：都按超时断开；回得慢的响应不受影响", async () => {
+    const warns: string[] = [];
+    const g = new IngressGateway(
+      M1,
+      async (req, res) => {
+        if (req.url === "/mcp?stream") {
+          // 像 SSE：请求收完了，响应一直开着
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write("data: 1\n\n");
+          return;
+        }
+        req.resume();
+        await once(req, "end");
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+      },
+      { warn: (m) => warns.push(m) },
+      { headersTimeoutMs: 200, requestTimeoutMs: 400, timeoutCheckMs: 50, keepAliveMs: 5000, lingerMs: 100 },
+    );
+    const conn = (first?: string) => {
+      const [a, b] = duplexPair();
+      const st = { out: "", closed: false, closedAt: 0 };
+      const t0 = Date.now();
+      b.on("data", (x: Buffer) => (st.out += x.toString()));
+      a.on("close", () => {
+        st.closed = true;
+        st.closedAt = Date.now() - t0;
+      });
+      g.accept(a, 40000);
+      if (first !== undefined) b.write(first);
+      return { b, st };
+    };
+    const H = "Host: 127.0.0.1:40000\r\n";
+    const nothing = conn();
+    const half = conn(`POST /mcp HTTP/1.1\r\n${H}`);
+    const slow = conn(`POST /mcp HTTP/1.1\r\n${H}Content-Length: 100\r\n\r\nab`);
+    const ka = conn(`POST /mcp HTTP/1.1\r\n${H}Content-Length: 0\r\n\r\n`);
+    const stream = conn(`GET /mcp?stream HTTP/1.1\r\n${H}\r\n`);
+    const drip = setInterval(() => slow.b.write("x"), 50);
+    await until(() => ka.st.out.includes("ok"));
+    ka.b.write("POST /mcp HTTP/1.1\r\nHo");
+    try {
+      await until(() => nothing.st.closed && half.st.closed && slow.st.closed && ka.st.closed, 3000);
+    } finally {
+      clearInterval(drip);
+    }
+    expect(nothing.st.out).toMatch(/^HTTP\/1\.1 408/);
+    expect(half.st.out).toMatch(/^HTTP\/1\.1 408/);
+    expect(slow.st.closedAt).toBeGreaterThanOrEqual(350); // 请求体一直在滴，按整个请求的上限断
+    expect(ka.st.out).toMatch(/408/);
+    expect(warns.some((w) => w.includes("太久没收完"))).toBe(true);
+    await sleep(500);
+    expect(stream.st.closed).toBe(false);
+    expect(stream.st.out).toMatch(/^HTTP\/1\.1 200/);
+    expect(g.channelCount).toBe(1);
+    g.close();
+    expect(stream.st.closed || g.channelCount === 0).toBe(true);
+  });
+
+  it("回了 Connection: close 的响应，对方一直不关：等一会儿销毁通道，不半开着占着", async () => {
+    const g = new IngressGateway(M1, async () => {}, quietLog, { lingerMs: 150 });
+    const [a, b] = duplexPair();
+    let out = "";
+    let ended = false;
+    let closed = false;
+    b.on("data", (x: Buffer) => (out += x.toString()));
+    b.on("end", () => (ended = true));
+    a.on("close", () => (closed = true));
+    g.accept(a, 40000);
+    b.write("GET /p/x HTTP/1.1\r\nHost: 127.0.0.1:40000\r\n\r\n"); // 404，带 Connection: close
+    await until(() => ended);
+    expect(out).toMatch(/^HTTP\/1\.1 404/);
+    expect(closed).toBe(false); // 先只 END，给对方时间关
+    await until(() => closed, 2000);
+    expect(g.channelCount).toBe(0);
     b.destroy();
     g.close();
   });

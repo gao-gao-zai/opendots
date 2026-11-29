@@ -284,7 +284,7 @@ export class Mux extends EventEmitter<MuxEvents> {
   openChannel(): Channel {
     this.assertRole("local", "开进程通道");
     this.assertOpen();
-    if (this.procCount >= this.limits.maxProcChannels) throw new RangeError(`进程通道已经有 ${this.procCount} 个，到上限了`);
+    if (this.atLimit("proc")) throw new RangeError(`进程通道已经有 ${this.procCount} 个，到上限了`);
     const id = this.nextChannelId;
     this.nextChannelId += 2;
     return this.register(id, "proc", false);
@@ -296,7 +296,7 @@ export class Mux extends EventEmitter<MuxEvents> {
     this.assertOpen();
     if (!Number.isInteger(id) || id < 1 || id > 0xffff_ffff || id % 2 !== 1) throw new RangeError(`进程通道编号应是奇数：${id}`);
     if (this.channels.has(id) || this.retired.has(id)) throw new RangeError(`通道 ${id} 已经用过了`);
-    if (this.procCount >= this.limits.maxProcChannels) throw new RangeError(`进程通道已经有 ${this.procCount} 个，到上限了`);
+    if (this.atLimit("proc")) throw new RangeError(`进程通道已经有 ${this.procCount} 个，到上限了`);
     return this.register(id, "proc", true);
   }
 
@@ -305,7 +305,7 @@ export class Mux extends EventEmitter<MuxEvents> {
     this.assertRole("helper", "开转发通道");
     this.assertOpen();
     if (!this.sentHello) throw new Error("握手还没完成");
-    if (this.ingressCount >= this.limits.maxIngressChannels) throw new RangeError(`转发通道已经有 ${this.ingressCount} 个，到上限了`);
+    if (this.atLimit("ingress")) throw new RangeError(`转发通道已经有 ${this.ingressCount} 个，到上限了`);
     const id = this.nextChannelId;
     this.nextChannelId += 2;
     const ch = this.register(id, "ingress", true);
@@ -323,6 +323,21 @@ export class Mux extends EventEmitter<MuxEvents> {
     if (kind === "proc") this.procCount++;
     else this.ingressCount++;
     return ch;
+  }
+
+  /**
+   * 这一类通道是不是到上限了。两头都 END 过的通道不算：对方那头可能已经把它收掉、接着开了新的，
+   * 而这头要等 'end' 和 autoDestroy 跑完（隔一两个 tick）才 retire。两边都按"两头都 END 过"算才一致，
+   * 不然对方的 END 和 OPEN（或 proc.spawn）并成一块到达时，这头会把合规的新通道判成超限。
+   * RST 不用管：发 RST 的一头在 _destroy 里同步 retire，收 RST 的一头在 onRst 里同步 destroy。
+   */
+  private atLimit(kind: ChannelKind): boolean {
+    const n = kind === "proc" ? this.procCount : this.ingressCount;
+    const max = kind === "proc" ? this.limits.maxProcChannels : this.limits.maxIngressChannels;
+    if (n < max) return false;
+    let live = 0;
+    for (const ch of this.channels.values()) if (ch.kind === kind && !ch.finished) live++;
+    return live >= max;
   }
 
   /** @internal 通道关了。 */
@@ -443,7 +458,7 @@ export class Mux extends EventEmitter<MuxEvents> {
     this.parse(f, openSchema);
     if (f.channel % 2 !== 0) throw new ProtocolError(`助手开的通道应是偶数：${f.channel}`);
     if (this.channels.has(f.channel) || this.retired.has(f.channel)) throw new ProtocolError(`通道 ${f.channel} 已经用过了`);
-    if (this.ingressCount >= this.limits.maxIngressChannels) throw new ProtocolError(`转发通道超过 ${this.limits.maxIngressChannels} 个`, { limit: true });
+    if (this.atLimit("ingress")) throw new ProtocolError(`转发通道超过 ${this.limits.maxIngressChannels} 个`, { limit: true });
     const ch = this.register(f.channel, "ingress", true);
     this.emit("open", ch);
   }
@@ -549,6 +564,11 @@ export class Channel extends Duplex {
 
   get established(): boolean {
     return this.isEstablished;
+  }
+
+  /** @internal 两头都 END 过了：不会再有帧，只等本地的流收尾、retire。 */
+  get finished(): boolean {
+    return this.endSent && this.remoteEnded;
   }
 
   /** 本机：proc.spawn 成功了，可以往这个通道发数据了。通道已经关了的话补发 RST，让助手那头也关。 */
