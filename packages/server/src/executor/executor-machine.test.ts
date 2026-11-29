@@ -313,6 +313,32 @@ describe("EffectExecutor：机器连不上（m7-spec 4.8）", () => {
     expect(calls).toBe(3);
   });
 
+  it("G2：服务器上的进程记录结束了（process.updated 不是 running）就唤醒那台机器推迟着的动作；还在跑的、本机的不唤醒", async () => {
+    let left = true;
+    let calls = 0;
+    const h = setup({
+      "checkpoint.commit": async () => {
+        calls++;
+        if (left) throw new MachineUnavailableError("mch_1");
+        return {} as never;
+      },
+    });
+    const id = h.add(checkpoint());
+    h.exec.start();
+    await h.exec.drain();
+    expect(h.store.get(id)).toMatchObject({ status: "pending", availableAt: at(TEN_MIN) });
+    const proc = (status: string, machineId: string | null): EventBody =>
+      ({ type: "process.updated", payload: { id: "prc_1", status, machineId } }) as unknown as EventBody;
+    h.exec.notifyCommitted({ events: [{ body: proc("running", "mch_1") }, { body: proc("exited", null) }] });
+    await h.exec.drain();
+    expect(calls).toBe(1);
+    left = false;
+    h.exec.notifyCommitted({ events: [{ body: proc("exited", "mch_1") }] });
+    await h.exec.drain();
+    expect(calls).toBe(2);
+    expect(h.store.get(id)).toMatchObject({ status: "succeeded" });
+  });
+
   it("机器删了：这台机器上还没做的动作记失败，说明写原因；别的机器不动", async () => {
     const seen: string[] = [];
     const h = setup({

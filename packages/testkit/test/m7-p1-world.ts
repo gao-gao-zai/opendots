@@ -108,7 +108,15 @@ function remoteRuntime(s: CoreSim, machineId: string): AgentRuntime {
   return rt;
 }
 
-export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: number[] } = {}): Promise<P1World> {
+export async function p1World(
+  opts: {
+    platform?: NodeJS.Platform;
+    backoffMs?: number[];
+    /** G2：重连清理之后、这条连接算清理完之前（6.4 的陈旧锁在这里处理）。 */
+    afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
+    onSettled?: (machineId: string) => void;
+  } = {},
+): Promise<P1World> {
   const b = await helperBundle();
   const fs = realFs();
   const s = new CoreSim(new Date().toISOString());
@@ -176,6 +184,8 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
       newId: () => `id${++n}`,
       tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
       remoteProcesses: () => rpmRef,
+      ...(opts.afterCleanup ? { afterCleanup: opts.afterCleanup } : {}),
+      ...(opts.onSettled ? { onSettled: opts.onSettled } : {}),
     });
     const rpm = new RemoteProcessManager({
       sink: bus,

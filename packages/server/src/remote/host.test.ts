@@ -20,6 +20,7 @@ import { checkpointCommit } from "../git/checkpoint.ts";
 import type { Exec } from "../git/exec.ts";
 import { Git, minimalGitEnv } from "../git/git.ts";
 import { clearPlatformIndexLock, indexLockPathOf, stampOf } from "../git/locks.ts";
+import { addDetachedWorktree, createWorktree, removeWorktree, verifyWorktree } from "../git/worktree.ts";
 import { HostUnsupportedError } from "../host/api.ts";
 import { nodeHostFs } from "../host/local.ts";
 import { resolveCommand } from "../process/resolve.ts";
@@ -414,5 +415,106 @@ describe.runIf(isLinux)("经真的助手", () => {
     const git = new Git({ host: hostOf(r), binary: realGit });
     expect(await copyIgnoredFiles(git, root, wt, [".env", "missing.txt"])).toEqual({ copied: [".env"], missing: ["missing.txt"], skipped: [] });
     expect(readFileSync(path.join(wt, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+});
+
+describe("worktree 在服务器上建、核对、删（G2，6.2–6.4）", () => {
+  it("建在 clients/<实例编号>/worktrees 下面；核对完整；中途留下的 locked 去掉后重建；删掉目录和登记", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    const host = hostOf(r);
+    const git = new Git({ host, binary: realGit });
+    const input = { git, projectRoot: root, worktreesDir: host.dirs.worktrees, projectId: "prj_1", workspaceId: "ws_1", workOrderId: null, shortName: "fix", baseRef: null, defaultBranch: "main" };
+    const made = await createWorktree(input);
+    expect(made.path).toBe(path.posix.join(host.dirs.worktrees, "prj_1", "ws_1"));
+    expect(made.branch).toBeTruthy();
+    expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: true, branch: `refs/heads/${made.branch}` });
+    // 再建一次：已经完整，原样返回
+    expect(await createWorktree(input)).toEqual(made);
+    // 登记里有 locked（git worktree add 中途崩溃会留下）：核对不完整，重建时用 git worktree unlock 去掉再删
+    await raw(root, ["worktree", "lock", made.path], r.env);
+    expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: false, reason: "有锁文件 locked" });
+    const again = await createWorktree(input);
+    expect(again.path).toBe(made.path);
+    expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: true });
+    // 没登记的目录
+    const stray = path.posix.join(host.dirs.worktrees, "prj_1", "ws_stray");
+    await mkdir(stray, { recursive: true });
+    expect(await verifyWorktree(git, root, stray)).toMatchObject({ complete: false, reason: "没有登记为这个项目的 worktree" });
+    await removeWorktree(git, root, made.path);
+    expect(existsSync(made.path)).toBe(false);
+    expect(await raw(root, ["worktree", "list", "--porcelain"], r.env)).not.toContain(made.path);
+    // 分支保留
+    expect(await raw(root, ["branch", "--list", again.branch!], r.env)).toContain(again.branch!);
+  });
+
+  it("目录坏了（.git 文件没了）：删目录交给助手，登记由 prune 清掉", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    const host = hostOf(r);
+    const git = new Git({ host, binary: realGit });
+    const head = (await raw(root, ["rev-parse", "HEAD"], r.env)).trim();
+    const wt = await addDetachedWorktree(git, root, path.posix.join(host.dirs.worktrees, "prj_1", "mrg_1"), head);
+    expect(await verifyWorktree(git, root, wt)).toMatchObject({ complete: true, head });
+    await writeFile(path.join(wt, "junk.txt"), "x");
+    await rm(path.join(wt, ".git"));
+    expect(await verifyWorktree(git, root, wt)).toMatchObject({ complete: false, reason: ".git 文件缺失或无效" });
+    await removeWorktree(git, root, wt);
+    expect(existsSync(wt)).toBe(false);
+    expect(await raw(root, ["worktree", "list", "--porcelain"], r.env)).not.toContain(wt);
+  });
+
+  it("ws.removeWorktreeDir：worktrees 外面的、不是这个项目的，都拒绝，文件还在", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    const other = await initRepo(r, "other");
+    const host = hostOf(r);
+    const ops = host.worktree!;
+    await expect(ops.removeWorktreeDir({ binary: realGit, projectRoot: root, path: root })).rejects.toMatchObject({ code: "outside_worktrees" });
+    // 另一个项目的 worktree 放在 worktrees 下面：拿这个项目的名义删，拒绝
+    const theirs = path.posix.join(host.dirs.worktrees, "prj_2", "ws_1");
+    await raw(other, ["worktree", "add", "-q", "--detach", theirs, "HEAD"], r.env);
+    await expect(ops.removeWorktreeDir({ binary: realGit, projectRoot: root, path: theirs })).rejects.toMatchObject({ code: "not_project_worktree" });
+    expect(existsSync(path.join(theirs, "README.md"))).toBe(true);
+    // 用它自己的项目删：可以
+    expect(await ops.removeWorktreeDir({ binary: realGit, projectRoot: other, path: theirs })).toBe(true);
+    expect(existsSync(theirs)).toBe(false);
+  });
+
+  it("ws.copyIgnored：worktree 里的符号链接不能把写引到外面；worktree 不在 worktrees 下面的拒绝", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    await mkdir(path.join(root, "conf"));
+    await writeFile(path.join(root, "conf", "secret.env"), "S=1\n");
+    const host = hostOf(r);
+    const git = new Git({ host, binary: realGit });
+    const wt = path.posix.join(host.dirs.worktrees, "prj_1", "ws_1");
+    await raw(root, ["worktree", "add", "-q", "--detach", wt, "HEAD"], r.env);
+    const outside = path.join(r.base, "outside");
+    await mkdir(outside);
+    await symlink(outside, path.join(wt, "conf"));
+    await expect(copyIgnoredFiles(git, root, wt, ["conf/secret.env"])).rejects.toMatchObject({ code: "escapes_worktree" });
+    expect(existsSync(path.join(outside, "secret.env"))).toBe(false);
+    await expect(copyIgnoredFiles(git, root, root, [".env"])).rejects.toMatchObject({ code: "outside_worktrees" });
+  });
+
+  it("ws.unlockIndex：stale 在进程组方式下确认不了上一个助手的平台 git 结束，锁不删；owned 没有证据也不删", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    const host = hostOf(r);
+    const wt = path.posix.join(host.dirs.worktrees, "prj_1", "ws_1");
+    await raw(root, ["worktree", "add", "-q", "--detach", wt, "HEAD"], r.env);
+    const lock = path.posix.join(root, ".git", "worktrees", "ws_1", "index.lock");
+    await writeFile(lock, "");
+    expect(await host.worktree!.unlockIndex({ path: wt, mode: "stale" })).toMatchObject({ found: [lock], removed: [], kept: "没能确认上一次连接时平台的 git 都已结束" });
+    expect(await host.worktree!.unlockIndex({ path: wt, mode: "owned" })).toMatchObject({ found: [lock], removed: [] });
+    // 项目目录不归 stale 管
+    await expect(host.worktree!.unlockIndex({ path: root, mode: "stale" })).rejects.toMatchObject({ code: "outside_worktrees" });
+    expect(existsSync(lock)).toBe(true);
   });
 });
