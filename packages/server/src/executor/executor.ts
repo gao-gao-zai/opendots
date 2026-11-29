@@ -2,7 +2,10 @@
 // 动作执行器（m1-spec 5.5）：按排队键分组，组内严格按写入顺序、同一时间只跑一个，组之间并发。
 // 结果作为 effect.result 命令送回（cmd:eff:<effectId>，5.2）：每个动作只送一次最终结果，重试在执行器里完成。
 // 停止（4.5）：标为"已被停止"的动作中止信号，结束后以"已取消"提交，不重试。
-import { ids, type Command, type EffectRecord } from "@opendots/contracts";
+// 机器连不上（m7-spec 4.8）：处理函数抛 MachineUnavailableError 的，重排、不算尝试次数，10 分钟后再试；
+// 机器连上时 wakeMachine 提到现在；机器删了，这台机器上还没做的记失败。
+import { ids, machineIdOfQueueKey, type Command, type EffectRecord, type EventBody } from "@opendots/contracts";
+import { isMachineUnavailableError, MACHINE_UNAVAILABLE_RETRY_MS } from "../remote/errors.ts";
 import { EffectFatalError, type Clock, type CommandSink, type EffectContext, type EffectHandlers } from "../types.ts";
 import { defaultBackoff } from "./backoff.ts";
 import { consoleLogger, errorMessage, type Logger } from "./logger.ts";
@@ -23,6 +26,13 @@ export interface EffectExecutorDeps {
   backoff?: (attempt: number) => number;
   scheduler?: Scheduler;
   logger?: Logger;
+  /**
+   * 动作属于哪台机器（m7-spec 4.8）：排在 `machine:<编号>` 队列的不用它也认得；排在别的队列、
+   * 但在服务器上做的（比如远端工作区的检查点）靠它认。wakeMachine、机器删了时用，不在每次调度时调。
+   */
+  machineOf?: (effect: EffectRecord) => string | null;
+  /** 机器连不上时多久以后再试，默认 10 分钟（4.8）。 */
+  machineRetryMs?: number;
 }
 
 /** 总线每次提交后告诉执行器的内容（5.1）。 */
@@ -30,6 +40,8 @@ export interface CommitNotice {
   effects?: readonly { effectId: string }[];
   cancelEffectIds?: readonly string[];
   stopRequestedEffectIds?: readonly string[];
+  /** 这次提交的事件：machine.updated 变成 ready 时 wakeMachine，machine.deleted 时把这台机器上还没做的记失败（4.8）。 */
+  events?: readonly { body: EventBody }[];
 }
 
 export interface DrainOptions {
@@ -50,6 +62,8 @@ interface Run {
   stopRequested: boolean;
   /** 服务关闭时中止的：不提交结果、不改状态，留给重启恢复。 */
   abandoned: boolean;
+  /** 启动这次执行时的序号；wakeMachine 记的序号比它大，说明跑的时候机器连上了。 */
+  seq: number;
   done: Promise<void>;
 }
 
@@ -107,6 +121,15 @@ export class EffectExecutor {
   private started = false;
   private pumping = false;
   private repump = false;
+  /** 抛了 MachineUnavailableError 被挪后的动作 → 机器编号（只在内存里；重启后靠排队键和 machineOf 认）。 */
+  private readonly parked = new Map<string, string>();
+  /** 删掉的机器 → 记失败时的说明。 */
+  private readonly deletedMachines = new Map<string, string>();
+  /** 机器 → 上次 wakeMachine 时的序号。 */
+  private readonly machineWokeSeq = new Map<string, number>();
+  /** 看到过的机器连接状态和名字（只在状态变成 ready 时唤醒）。 */
+  private readonly machineSeen = new Map<string, { ready: boolean; name: string }>();
+  private seq = 0;
 
   constructor(deps: EffectExecutorDeps) {
     this.deps = deps;
@@ -154,7 +177,73 @@ export class EffectExecutor {
         run.controller.abort();
       }
     }
+    for (const e of n.events ?? []) this.onMachineEvent(e.body);
     this.pump();
+  }
+
+  /**
+   * 机器连上了（m7-spec 4.8）：这台机器上还在 pending 的动作，availableAt 提到现在，马上调度。
+   * 正在跑、跑完才抛 MachineUnavailableError 的，不再挪到 10 分钟后，马上再试一次。返回提前了几条。
+   */
+  wakeMachine(machineId: string): number {
+    this.machineWokeSeq.set(machineId, ++this.seq);
+    const n = this.bringForward(machineId);
+    this.pump();
+    return n;
+  }
+
+  /**
+   * 机器删了（m7-spec 4.8）：这台机器上还没做的动作记失败，说明写原因。正在跑的照常结束；
+   * 它们再抛 MachineUnavailableError 时直接记失败，不再重排。
+   */
+  failMachine(machineId: string, message: string): void {
+    this.deletedMachines.set(machineId, message);
+    this.machineWokeSeq.set(machineId, ++this.seq);
+    this.bringForward(machineId);
+    this.pump();
+  }
+
+  private onMachineEvent(body: EventBody): void {
+    if (body.type === "machine.updated") {
+      const m = body.payload;
+      const ready = m.link.state === "ready";
+      const prev = this.machineSeen.get(m.id);
+      this.machineSeen.set(m.id, { ready, name: m.name });
+      if (ready && !prev?.ready) this.wakeMachine(m.id);
+    } else if (body.type === "machine.deleted") {
+      const name = this.machineSeen.get(body.payload.id)?.name ?? body.payload.id;
+      this.machineSeen.delete(body.payload.id);
+      this.failMachine(body.payload.id, `机器 ${name} 已删除，这个动作没做`);
+    }
+  }
+
+  /** 这条动作在哪台机器上做；本机的、认不出的返回 null。 */
+  private machineOfEffect(r: EffectRecord): string | null {
+    const byKey = machineIdOfQueueKey(r.queueKey);
+    if (byKey) return byKey;
+    const parked = this.parked.get(r.effectId);
+    if (parked) return parked;
+    if (!this.deps.machineOf) return null;
+    try {
+      return this.deps.machineOf(r);
+    } catch (e) {
+      this.logger.error("executor: 判断动作属于哪台机器出错", { effectId: r.effectId, error: errorMessage(e) });
+      return null;
+    }
+  }
+
+  /** 这台机器上 pending 的动作提到现在；顺手清掉已经结束的挪后记录。 */
+  private bringForward(machineId: string): number {
+    const open = this.deps.effects.listOpen();
+    const openIds = new Set(open.map((r) => r.effectId));
+    for (const id of this.parked.keys()) if (!openIds.has(id)) this.parked.delete(id);
+    const now = this.deps.clock.now();
+    let n = 0;
+    for (const r of open) {
+      if (r.status !== "pending" || this.machineOfEffect(r) !== machineId) continue;
+      if (this.deps.effects.bringForward(r.effectId, now, now)) n++;
+    }
+    return n;
   }
 
   /**
@@ -244,6 +333,7 @@ export class EffectExecutor {
       controller: new AbortController(),
       stopRequested: claimed.some((r) => r.stopRequested),
       abandoned: false,
+      seq: ++this.seq,
       done: Promise.resolve(),
     };
     for (const r of claimed) this.runs.set(r.effectId, run);
@@ -264,6 +354,11 @@ export class EffectExecutor {
     const type = head.body.type;
     if (this.stopFlagged(run)) {
       await this.settle(run, "cancelled", null, STOPPED_MESSAGE);
+      return;
+    }
+    const deleted = this.deletedMachineMessage(head);
+    if (deleted !== null) {
+      await this.settle(run, "failed", { failureKind: "other", message: deleted }, deleted);
       return;
     }
     const handler = this.deps.handlers[type] as unknown as AnyHandler | undefined;
@@ -290,6 +385,10 @@ export class EffectExecutor {
       return;
     }
     const message = errorMessage(settled.error);
+    if (isMachineUnavailableError(settled.error)) {
+      await this.parkForMachine(run, settled.error.machineId, message);
+      return;
+    }
     if (isFatal(settled.error)) {
       await this.settle(run, "failed", { failureKind: settled.error.failureKind, message }, message);
       return;
@@ -302,6 +401,34 @@ export class EffectExecutor {
       return;
     }
     await this.settle(run, "failed", { failureKind: "other", message }, message);
+  }
+
+  /**
+   * 机器连不上（4.8）：重排，不算尝试次数，availableAt 挪到 10 分钟后。机器删了就记失败；
+   * 跑的时候机器连上了（wakeMachine 在这次执行开始之后），马上再试，不等 10 分钟。
+   */
+  private async parkForMachine(run: Run, machineId: string, message: string): Promise<void> {
+    const deleted = this.deletedMachines.get(machineId);
+    if (deleted !== undefined) {
+      await this.settle(run, "failed", { failureKind: "other", message: deleted }, deleted);
+      return;
+    }
+    const nowMs = this.deps.clock.nowMs();
+    const wokeDuringRun = (this.machineWokeSeq.get(machineId) ?? 0) > run.seq;
+    const delay = wokeDuringRun ? 0 : Math.max(0, this.deps.machineRetryMs ?? MACHINE_UNAVAILABLE_RETRY_MS);
+    const availableAt = new Date(nowMs + delay).toISOString();
+    const now = new Date(nowMs).toISOString();
+    for (const r of run.records) {
+      this.parked.set(r.effectId, machineId);
+      this.deps.effects.requeue(r.effectId, availableAt, message, now, { refundAttempt: true });
+    }
+  }
+
+  /** 动作所在的机器删了时返回记失败的说明，否则 null。 */
+  private deletedMachineMessage(r: EffectRecord): string | null {
+    if (this.deletedMachines.size === 0) return null;
+    const machineId = this.machineOfEffect(r);
+    return machineId === null ? null : (this.deletedMachines.get(machineId) ?? null);
   }
 
   /** 内存里或表里标了"已被停止"，或者已经被总线取消。 */
@@ -324,6 +451,7 @@ export class EffectExecutor {
       // 停了还没送到：保持 running，重启后恢复，同一个命令编号去重。
       if (!ok) return;
       this.deps.effects.finish(r.effectId, outcome, error, this.deps.clock.now());
+      this.parked.delete(r.effectId);
     }
   }
 

@@ -123,9 +123,38 @@ export function isProcessBound(type: EffectType): boolean {
   return PROCESS_BOUND_EFFECTS.includes(type);
 }
 
+// ---------- 按机器排队（m7-spec 4.8、12.2） ----------
+
+/** 远端动作的排队键前缀：一台机器一个队列，一台卡住不挡别的。 */
+export const MACHINE_QUEUE_PREFIX = "machine:";
+
+/**
+ * 排在 `machine:<机器编号>` 队列里的动作（m7-spec 12.2）。payload 必须带 machineId。
+ * 这里用字符串列：这几种动作由 K3、C2、L1 加进 EffectBody，加进来时只要 payload 带 machineId 就自动按机器排队。
+ */
+export const MACHINE_QUEUED_EFFECT_TYPES: readonly string[] = ["machine.probe", "machine.connect", "machine.install_sdk", "project.clone"];
+
+/** 一台机器的排队键。 */
+export function machineQueueKey(machineId: string): string {
+  if (!machineId || machineId.includes(":")) throw new Error(`机器编号不合格：${machineId}`);
+  return `${MACHINE_QUEUE_PREFIX}${machineId}`;
+}
+
+/** 排队键是 `machine:<机器编号>` 时返回机器编号，否则 null。 */
+export function machineIdOfQueueKey(queueKey: string): string | null {
+  if (!queueKey.startsWith(MACHINE_QUEUE_PREFIX)) return null;
+  const id = queueKey.slice(MACHINE_QUEUE_PREFIX.length);
+  return id && !id.includes(":") ? id : null;
+}
+
 /** 排队键（5.5、5.7）。 */
 export function effectQueueKey(body: EffectBody, effectId: string): string {
   const p = body.payload as Record<string, unknown>;
+  if (MACHINE_QUEUED_EFFECT_TYPES.includes(body.type)) {
+    // 没带机器编号就是写错了：不能悄悄排进 "machine:undefined" 或别的队列。
+    if (typeof p.machineId !== "string") throw new Error(`${body.type} 缺 machineId，排不了队`);
+    return machineQueueKey(p.machineId);
+  }
   switch (body.type) {
     case "workflow.capture_artifact":
       return `workflow:${String(p.workflowId)}`;

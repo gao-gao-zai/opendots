@@ -45,6 +45,7 @@ import type { BlockDeps } from "./wiring.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
+import { effectMachineId } from "./remote/effect-machine.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
@@ -1011,6 +1012,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     clock,
     maxAttempts: () => settings().executor.maxAttempts,
     canStart: (effect) => hostEffectWriteBlockers(store, effect).length === 0 && workflowEffectBlockers(store, effect.body).length === 0,
+    machineOf: (effect) => effectMachineId(store, effect),
     ...(opts.executor?.backoff ? { backoff: opts.executor.backoff } : {}),
     ...(opts.executor?.scheduler ? { scheduler: opts.executor.scheduler } : {}),
     logger,
