@@ -740,7 +740,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     logger: adapterLogger("codex@remote"),
   };
   // 服务器上的 Claude 条目（m7-spec 8.2）：经助手起 runner，SDK 是服务器自己装的
-  const remoteClaudeDeps = { ...remoteCodexDeps, logger: adapterLogger("claude@remote") };
+  // 本机密钥绊线（8.4）：session.open、probe 的 env 不经 proc.spawn，发之前也查一遍
+  const remoteClaudeDeps = { ...remoteCodexDeps, logger: adapterLogger("claude@remote"), localSecrets: () => vaultRef?.values() ?? [] };
   // 服务器上的电脑任务环境（m7-spec 11.2）：准备、核对、清理、查看都经助手的 hostEnv.*，本机的数据目录不碰
   const remoteHostEnv = createRemoteHostEnvironments({
     machine: (id) => store.get("machines", id),
@@ -1173,6 +1174,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         submitFacts: (machineId, facts) => machines.submitMachineFacts(machineId, facts),
         onProgress: (machineId, line) => logger.info("服务器装 SDK", { machineId, line }),
         redact: redactText,
+        localSecrets: () => vaultRef?.values() ?? [],
+        logger,
       }),
     },
     remoteHostEnv,

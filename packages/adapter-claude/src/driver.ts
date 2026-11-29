@@ -85,6 +85,8 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
         throw new ClaudeOpenError(`${what}：${e instanceof ClaudeConfigError ? e.message : `建不了配置目录：${errorMessage(e)}`}`, "");
       }
     }
+    // 本机密钥绊线（8.4）：session.open 的 env 不经 proc.spawn 的检查，起进程之前先查（原始的，runnerProcessEnv 过滤之前）
+    if (remote) deps.checkRemoteEnv?.(input.env, "session.open");
     const machine: SpawnMachine = remote ? remote.machine : { kind: "local" };
     const child = await deps.processes.spawn({
       machine,

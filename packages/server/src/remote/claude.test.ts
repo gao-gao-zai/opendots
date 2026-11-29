@@ -5,13 +5,29 @@ import { remoteRuntimeId, type AgentRuntime, type EffectRecord, type Machine, ty
 import { CLAUDE_SDK_PACKAGES, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
 import { ConnectionClosedError, type Evt, RemoteOpError } from "@opendots/remote-helper/protocol";
 import { describe, expect, it } from "vitest";
+import { createRedactor } from "../secrets/redact.ts";
 import { fx } from "../store/fixtures.ts";
 import { EffectFatalError } from "../types.ts";
-import { createInstallSdkHandler, omitBundledClaude, probeRemoteClaude, remoteClaudeExecutable, remoteClaudeLaunch, remoteSdkEntry, type InstallSdkSession } from "./claude.ts";
+import {
+  createInstallSdkHandler,
+  omitBundledClaude,
+  probeRemoteClaude,
+  remoteClaudeDriverDeps,
+  remoteClaudeExecutable,
+  remoteClaudeLaunch,
+  remoteSdkEntry,
+  remoteSdkInstallEnv,
+  type InstallSdkSession,
+} from "./claude.ts";
 import { createRemoteAgentAccess } from "./codex.ts";
 import { isMachineUnavailableError } from "./errors.ts";
 import type { LocalMuxSession } from "./mux.ts";
 import { SAMPLE_HOME as HOME, sampleFacts } from "./test-fixtures.ts";
+import { LocalSecretInRemoteSpawnError } from "./tripwire.ts";
+
+/** 本机密钥库里的一个值（照 app.ts 的 redactText：密钥库的打码 + 令牌）。 */
+const VAULT_VALUE = "sk-ant-local-vault-0123456789";
+const realRedact = (t: string): string => createRedactor([{ name: "anthropic", value: VAULT_VALUE }]).text(t);
 
 const MID = "mch_00000000-0000-7000-8000-000000000001";
 const INST = "0123456789abcdef0123456789abcdef";
@@ -56,6 +72,8 @@ function deps(o: { m?: Machine | null; s?: LocalMuxSession | null; inst?: string
 describe("服务器上的 Claude 怎么起（8.2）", () => {
   it("node 是实例目录下的链接，runner 在 bin/<助手版本>/，SDK 是服务器装的；继承 ANTHROPIC_*、CLAUDE_CODE_*、设置里的名字，会话按联网加代理", () => {
     const l = remoteClaudeLaunch(claudeRuntime(), deps({ m: machine({ settings: { inheritEnv: ["CUDA_HOME"] } }) }), true);
+    // 条目上没选（旧数据）：默认不读服务器上的用户设置（X10 之前，A2 复核第 3 条）
+    expect(remoteClaudeLaunch(claudeRuntime({ remote: { executable: null, configDir: null, readUserSettings: null } }), deps(), true).readUserSettings).toBe(false);
     expect(l).toMatchObject({
       nodePath: `${HOME}/.opendots-remote/clients/${INST}/node`,
       runnerEntry: `${HOME}/.opendots-remote/bin/${HV}/claude-runner.mjs`,
@@ -164,7 +182,8 @@ function installDeps(m: Machine | null, s: InstallSdkSession | null) {
       session: () => s,
       submitFacts: async (machineId: string, facts: MachineFacts) => void submitted.push({ machineId, facts }),
       onProgress: (_m: string, line: string) => void progress.push(line),
-      redact: (x: string) => x.replaceAll("s3cret", "***"),
+      // 照 app.ts：真的打码函数（只认密钥库的值和令牌），地址里的 user:pass@ 由处理函数自己再打一层
+      redact: realRedact,
       newInstallId: () => "sdk_test",
     },
   };
@@ -177,6 +196,7 @@ describe("machine.install_sdk（8.2）", () => {
     const m = machine({ facts: { claudeSdk: null, programs: { ...sampleFacts().programs, npm: npmFact } } });
     const { s, calls, listeners } = sdkSession(async (_op, p, emit) => {
       emit({ event: "claude.installSdk.progress", installId: p.installId as string, line: "fetch https://user:s3cret@registry" } as Evt);
+      emit({ event: "claude.installSdk.progress", installId: p.installId as string, line: `token ${VAULT_VALUE}` } as Evt);
       emit({ event: "claude.installSdk.progress", installId: "sdk_other", line: "别人的" } as Evt);
       return { dir: SDK_DIR, version: CLAUDE_TESTED_SDK_VERSION, entry: `${SDK_DIR}/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs`, bundledClaude: true };
     });
@@ -193,7 +213,7 @@ describe("machine.install_sdk（8.2）", () => {
       env: { HOME, PATH: "/usr/local/bin:/usr/bin:/bin", NO_PROXY: "127.0.0.1,localhost,::1" },
     });
     expect((calls[0]!.params.inherit as { names: string[] }).names).toEqual(expect.arrayContaining(["HTTPS_PROXY", "https_proxy"]));
-    expect(t.progress).toEqual(["fetch https://user:***@registry"]);
+    expect(t.progress).toEqual(["fetch https://***@registry", "token ‹secret:anthropic›"]);
     expect(listeners).toHaveLength(0);
     expect(t.submitted).toEqual([{ machineId: MID, facts: { ...m.facts, claudeSdk: { version: CLAUDE_TESTED_SDK_VERSION, dir: SDK_DIR } } }]);
   });
@@ -213,11 +233,61 @@ describe("machine.install_sdk（8.2）", () => {
   it("助手报错、断线：不重试的失败，原因带错误码的说明（打码）", async () => {
     const m = machine({ facts: { programs: { ...sampleFacts().programs, npm: npmFact } } });
     const run = (err: Error) => createInstallSdkHandler(installDeps(m, sdkSession(async () => Promise.reject(err)).s).deps)(effect(), ctx());
-    const e1 = await run(new RemoteOpError("npm_failed", "npm 退出码 1：token s3cret")).catch((e: unknown) => e);
+    const e1 = await run(new RemoteOpError("npm_failed", `npm 退出码 1：GET https://u:s3cret@registry.example/x 401；${VAULT_VALUE}`)).catch((e: unknown) => e);
     expect(e1).toBeInstanceOf(EffectFatalError);
     expect((e1 as Error).message).toContain("npm 没装成");
+    expect((e1 as Error).message).toContain("https://***@registry.example/x");
     expect((e1 as Error).message).not.toContain("s3cret");
+    expect((e1 as Error).message).not.toContain(VAULT_VALUE);
+    const e2 = await run(new Error("proxy http://p:pw123456@proxy:3128 refused")).catch((e: unknown) => e);
+    expect((e2 as Error).message).not.toContain("pw123456");
     await expect(run(new RemoteOpError("sdk_install_busy", "x"))).rejects.toThrow("正在装");
     await expect(run(new ConnectionClosedError("closed"))).rejects.toThrow("连接断了");
+  });
+});
+
+describe("A2 复核的几条", () => {
+  it("装 SDK：npm 的 PATH 最前面是选中的 node 所在的目录（node 在 nvm 里、非交互 sh 的 PATH 里没有）", () => {
+    const nvm = `${HOME}/.nvm/versions/node/v22.12.0/bin`;
+    const m = machine({ facts: { programs: { ...sampleFacts().programs, node: { path: `${nvm}/node`, version: "22.12.0" }, npm: { path: `${HOME}/.nvm/versions/node/v22.12.0/lib/node_modules/npm/bin/npm-cli.js`, version: "10.9.0" } } } });
+    expect(remoteSdkInstallEnv(m, m.facts!).PATH).toBe(`${nvm}:/usr/local/bin:/usr/bin:/bin`);
+    // 已经在 PATH 里的不重复
+    const sys = machine({ facts: { programs: { ...sampleFacts().programs, node: { path: "/usr/bin/node", version: "22.12.0" } } } });
+    expect(remoteSdkInstallEnv(sys, sys.facts!).PATH).toBe("/usr/bin:/usr/local/bin:/bin");
+  });
+
+  it("装 SDK：发给助手的 env 和要继承的名字里混进了本机密钥库的值，不发请求", async () => {
+    const m = machine({ settings: { inheritEnv: [`X_${VAULT_VALUE.replaceAll("-", "_")}`] }, facts: { programs: { ...sampleFacts().programs, npm: npmFact } } });
+    const { s, calls } = sdkSession(async () => ({}));
+    const errors: unknown[] = [];
+    const t = installDeps(m, s);
+    const h = createInstallSdkHandler({ ...t.deps, localSecrets: () => [{ name: "k", value: VAULT_VALUE.replaceAll("-", "_") }], logger: { error: (_m: string, meta?: unknown) => void errors.push(meta) } });
+    const e = await h(effect(), ctx()).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(EffectFatalError);
+    expect((e as Error).message).toContain("本机密钥");
+    expect((e as Error).message).not.toContain(VAULT_VALUE.replaceAll("-", "_"));
+    expect(calls).toEqual([]);
+    expect(errors).toEqual([{ machineId: MID, secrets: ["k"] }]);
+  });
+
+  it("驱动依赖：session.open、probe 的 env 里有本机密钥就拒绝（查过滤前的原始 env）；没有放行", () => {
+    const d = remoteClaudeDriverDeps(claudeRuntime(), { ...deps(), localSecrets: () => [{ name: "anthropic", value: VAULT_VALUE }] });
+    expect(() => d.checkRemoteEnv!({ PATH: "/usr/bin", ANTHROPIC_API_KEY: VAULT_VALUE }, "session.open")).toThrow(LocalSecretInRemoteSpawnError);
+    expect(() => d.checkRemoteEnv!({ X_API_KEY: `Bearer ${VAULT_VALUE}` }, "probe")).toThrow(/probe 的环境变量 X_API_KEY/);
+    expect(() => d.checkRemoteEnv!({ PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-server-own" }, "session.open")).not.toThrow();
+    // 没接密钥库：不查
+    expect(() => remoteClaudeDriverDeps(claudeRuntime(), deps()).checkRemoteEnv!({ K: VAULT_VALUE }, "probe")).not.toThrow();
+  });
+
+  it("会话的环境照本机的 externalAgentEnv 按 network 给代理（监工给 effectiveNetwork，Claude 总是 true）；会话总继承代理变量", () => {
+    const d = remoteClaudeDriverDeps(claudeRuntime(), deps());
+    expect(d.remote!().inheritEnv.names).toEqual(expect.arrayContaining(["HTTPS_PROXY", "https_proxy"]));
+    const withProxy = machine({ settings: { proxy: { https: "http://mine:3128" } } });
+    const access = createRemoteAgentAccess({ machine: () => withProxy, runtime: () => null, instanceId: () => INST, session: () => null, forwardPort: () => null, mcpUrlFor: () => "" });
+    expect(access.externalEnv!(MID, true)).toMatchObject({ HTTPS_PROXY: "http://mine:3128", https_proxy: "http://mine:3128" });
+    const offline = access.externalEnv!(MID, false);
+    expect(offline.HTTPS_PROXY).toBeUndefined();
+    expect(offline.https_proxy).toBeUndefined();
+    expect(offline.NO_PROXY).toBe("127.0.0.1,localhost,::1");
   });
 });

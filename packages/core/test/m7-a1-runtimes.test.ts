@@ -58,7 +58,7 @@ describe("A1：远端条目自动建（8.1）", () => {
     expect(codex.status.state).toBe("unknown");
     expect(codex.accountId).toBe(`acc:codex@${mid}`);
     const claude = s.get("agentRuntimes", remoteRuntimeId("claude", mid)) as AgentRuntime;
-    expect(claude).toMatchObject({ kind: "claude", name: "Claude@gpu1", claude: null, modelApi: null, remote: { readUserSettings: true } });
+    expect(claude).toMatchObject({ kind: "claude", name: "Claude@gpu1", claude: null, modelApi: null, remote: { readUserSettings: false } });
     expect(probes(s, codex.id)).toHaveLength(1);
     expect(probes(s, claude.id)).toHaveLength(1);
   });

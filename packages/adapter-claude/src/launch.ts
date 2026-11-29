@@ -56,6 +56,11 @@ export interface ClaudeDriverDeps {
    * 连不上时它抛出去（MachineUnavailableError），驱动原样往外抛。
    */
   remote?: () => ClaudeRemoteLaunch;
+  /**
+   * 服务器上的条目：session.open、probe 里给 claude 的 env 发给服务器上的 runner 之前查一遍（m7-spec 8.4 的本机密钥绊线，
+   * A2 复核第 2 条）。查的是过滤前的原始 env；查到就抛（开会话失败、检测报错），不发。
+   */
+  checkRemoteEnv?: (env: Readonly<Record<string, string>>, what: "session.open" | "probe") => void;
 }
 
 /** 服务器上的 Claude 怎么起（m7-spec 8.2）。路径都是服务器上的 posix 路径。 */

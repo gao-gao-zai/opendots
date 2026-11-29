@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { posix } from "node:path";
+import { redactUrlUserinfo } from "./protocol/clone.ts";
 import { type Handler, OpError } from "./protocol/rpc.ts";
 import {
   CLAUDE_SDK_ERROR,
@@ -83,6 +84,30 @@ async function exists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** 比这短的值不打码（照本机 secrets/redact.ts 的 SECRET_MIN_LENGTH：短值误伤太多，也不是真的密钥）。 */
+const MASK_MIN_LENGTH = 8;
+
+/**
+ * npm 输出的打码（8.2"服务器上的密钥值不进事件日志、本机日志"）：先把 `scheme://user:pass@` 的用户信息换成 `***`
+ * （源地址、代理地址里的口令），再把助手从登录环境填进来的值（npm_config_*、NPM_CONFIG_*、代理）原样出现的地方换成 `***`。
+ * 本机自己给的值（env）本机知道，不算；NO_PROXY 不是密钥。
+ */
+export function npmOutputRedactor(given: Readonly<Record<string, string>>, filled: Readonly<Record<string, string>>): (line: string) => string {
+  const values = [
+    ...new Set(
+      Object.entries(filled)
+        .filter(([k, v]) => k !== "NO_PROXY" && k !== "no_proxy" && given[k] !== v && v.length >= MASK_MIN_LENGTH)
+        .flatMap(([, v]) => [v, redactUrlUserinfo(v)])
+        .filter((v) => v.length >= MASK_MIN_LENGTH),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  return (line) => {
+    let out = redactUrlUserinfo(line);
+    for (const v of values) out = out.split(v).join("***");
+    return out;
+  };
 }
 
 /** 装上的 SDK 的 package.json 里的版本；读不出为 null。 */
@@ -237,10 +262,12 @@ export class ClaudeSdkService {
     }
     const cleanup = (): Promise<void> => rm(staging, { recursive: true, force: true }).catch(() => {});
     const env = await svc.withInherited(p.env, p.inherit);
+    // npm 的输出经事件、错误信息回本机：发出去之前打码（源、代理地址里的口令，从登录环境填的值）
+    const redact = npmOutputRedactor(p.env, env);
     let pending = "";
     let tail: string[] = [];
     const onLine = (line: string): void => {
-      const l = line.trimEnd().slice(0, 500);
+      const l = redact(line.trimEnd()).slice(0, 500);
       if (l === "") return;
       tail.push(l);
       if (tail.length > 40) tail = tail.slice(-40);

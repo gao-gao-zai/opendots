@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sdkInstallArgs } from "../src/claude-sdk.ts";
+import { npmOutputRedactor, sdkInstallArgs } from "../src/claude-sdk.ts";
 import { helperHelloSchema, type LocalHello, RpcClient } from "../src/protocol/index.ts";
 import { createHelperRuntime } from "../src/runtime.ts";
 import { localHello, NONCE } from "./fixtures.ts";
@@ -25,7 +25,7 @@ afterEach(async () => {
 const VERSION = "0.3.326";
 const PACKAGES = [`@anthropic-ai/claude-agent-sdk@${VERSION}`, "@anthropic-ai/sdk@1.9.0", "@modelcontextprotocol/sdk@1.32.2", "zod@4.6.7"];
 
-/** 假 npm：参数记进旁边的 args.log；按 FAKE_NPM：ok（写出 SDK 和自带的 claude）、fail、badver、noentry、hang。 */
+/** 假 npm：参数记进旁边的 args.log；按 FAKE_NPM：ok（写出 SDK 和自带的 claude）、fail、leak（把源、代理、令牌打出来）、badver、noentry、hang。 */
 const FAKE_NPM = `#!/bin/sh
 here=$(dirname "$0")
 : > "$here/args.log"
@@ -42,6 +42,7 @@ echo "npm warn deprecated something" >&2
 pkg="$prefix/node_modules/@anthropic-ai/claude-agent-sdk"
 case "$FAKE_NPM" in
   fail) echo "npm error code E404" >&2; echo "npm error 404 Not Found" >&2; exit 1 ;;
+  leak) echo "npm http fetch GET 401 $npm_config_registry/x" >&2; echo "npm error proxy $HTTPS_PROXY refused, token=$npm_config__authToken" >&2; exit 1 ;;
   hang) echo $$ > "$here/pid"; exec sleep 300 ;;
 esac
 mkdir -p "$pkg"
@@ -61,6 +62,8 @@ interface StartOpts {
   mode?: string;
   hello?: Partial<LocalHello>;
   timeoutMs?: number;
+  /** 登录环境（默认只有一个代理）。 */
+  loginEnv?: [string, string][];
 }
 
 async function start(o: StartOpts = {}) {
@@ -90,7 +93,7 @@ async function start(o: StartOpts = {}) {
       descendantIntervalMs: 50,
       lockTermWaitMs: 500,
       // 登录环境换成假的（不跑真的登录 shell）
-      loginEnv: async () => ({ env: new Map([["HTTPS_PROXY", "http://login-proxy:3128"]]), problem: null }),
+      loginEnv: async () => ({ env: new Map(o.loginEnv ?? [["HTTPS_PROXY", "http://login-proxy:3128"]]), problem: null }),
     },
     ...(o.timeoutMs ? { claudeSdk: { timeoutMs: o.timeoutMs } } : {}),
   });
@@ -174,6 +177,36 @@ describe.runIf(isLinux)("claude.installSdk", () => {
     expect(err.code).toBe(code);
     expect(err.message).toContain(text);
     expect(readdirSync(t.sdkRoot)).toEqual([]);
+  });
+
+  it("npm 把源地址、代理口令、令牌打出来：事件和错误信息回本机之前打码（8.2，A2 复核第 1 条）", async () => {
+    const t = await start({
+      mode: "leak",
+      loginEnv: [
+        ["HTTPS_PROXY", "http://pu:proxypass99@login-proxy:3128"],
+        ["npm_config_registry", "https://u:regtoken42@registry.corp/npm"],
+        ["npm_config__authToken", "npmtok_abcdef0123456789"],
+      ],
+    });
+    const err = (await t.rpc.request("claude.installSdk", t.params({ inherit: { names: ["HTTPS_PROXY"], prefixes: ["npm_config_"] } })).catch((e: unknown) => e)) as { code: string; message: string };
+    expect(err.code).toBe("npm_failed");
+    const lines = t.ev.events.filter((e) => e.event === "claude.installSdk.progress").map((e) => (e as unknown as { line: string }).line);
+    const all = [err.message, ...lines].join("\n");
+    // 从登录环境填的值整个打掉（打过用户信息的那份也算）
+    expect(all).toContain("GET 401 ***/x");
+    expect(all).toContain("token=***");
+    for (const secret of ["proxypass99", "regtoken42", "npmtok_abcdef0123456789", "pu:", "u:regtoken"]) expect(all).not.toContain(secret);
+    expect(t.logs.join("\n")).not.toContain("regtoken42");
+  });
+
+  it("npmOutputRedactor：先打地址里的用户信息，再打从登录环境填进来的值；本机给的值、NO_PROXY、短值不打", () => {
+    const r = npmOutputRedactor(
+      { PATH: "/usr/bin:/bin", NO_PROXY: "127.0.0.1" },
+      { PATH: "/usr/bin:/bin", NO_PROXY: "127.0.0.1,corp.lan", npm_config_x: "abcdefghij", npm_config_y: "1", HTTPS_PROXY: "http://a:b@p:1" },
+    );
+    expect(r("PATH /usr/bin:/bin, x=abcdefghij y=1 no=127.0.0.1,corp.lan https://user:pw@h/x http://a:b@p:1")).toBe(
+      "PATH /usr/bin:/bin, x=*** y=1 no=127.0.0.1,corp.lan https://***@h/x ***",
+    );
   });
 
   it("找不到 npm：npm_not_found", async () => {

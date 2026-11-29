@@ -29,6 +29,7 @@ import {
   type ClaudeInstallSdkResult,
   type Evt,
   type Op,
+  redactUrlUserinfo,
   RemoteOpError,
   type RequestOptions,
 } from "@opendots/remote-helper/protocol";
@@ -39,6 +40,7 @@ import { MachineUnavailableError } from "./errors.ts";
 import { lostTrackingProcesses } from "./codex.ts";
 import type { LocalMuxSession } from "./mux.ts";
 import { remoteInstanceDir } from "./paths.ts";
+import { assertNoLocalSecretsInEnv, LocalSecretInRemoteSpawnError, type LocalSecret } from "./tripwire.ts";
 
 /** 服务器上布局的根（3.4）：`<home>/.opendots-remote`（探测时核对过工作目录就是 home）。 */
 export function remoteRoot(home: string): string {
@@ -80,6 +82,24 @@ export interface RemoteClaudeDeps {
   /** 这台机器现在连着的会话（握手过了）；没连着为 null。 */
   session(machineId: string): LocalMuxSession | null;
   logger?: AdapterLogger;
+  /** 本机密钥库里的值（8.4 的绊线）：session.open、probe 的 env 发给服务器之前查。不给不查（只有 proc.spawn 那一道）。 */
+  localSecrets?(): Iterable<LocalSecret>;
+}
+
+/** 本机密钥绊线（8.4）：查到了记日志（只记名字）再抛。 */
+function checkLocalSecrets(
+  deps: { localSecrets?(): Iterable<LocalSecret>; logger?: Pick<AdapterLogger, "error"> },
+  machineId: string,
+  check: (secrets: Iterable<LocalSecret>) => void,
+): void {
+  const secrets = deps.localSecrets?.();
+  if (secrets === undefined) return;
+  try {
+    check(secrets);
+  } catch (e) {
+    if (e instanceof LocalSecretInRemoteSpawnError) deps.logger?.error?.("发给服务器的环境里混进了本机密钥", { machineId, secrets: [...e.secretNames] });
+    throw e;
+  }
 }
 
 type MachineReady = Machine & { facts: MachineFacts };
@@ -93,7 +113,7 @@ function machineWithFacts(deps: Pick<RemoteClaudeDeps, "machine">, machineId: st
 
 /**
  * 这一次怎么起服务器上的 Claude（每次开会话、检测时现算）。连不上、还没实例编号时抛 MachineUnavailableError。
- * `network`：要不要继承代理变量（会话总是要，claude 自己连模型服务；检测不联网）。
+ * `network`：要不要继承代理变量（会话总是要：Claude 的 effectiveNetwork 总是 true，claude 自己也要连模型服务；检测不联网）。
  */
 export function remoteClaudeLaunch(rt: AgentRuntime, deps: Pick<RemoteClaudeDeps, "machine" | "instanceId" | "session">, network: boolean): ClaudeRemoteLaunch {
   const machineId = rt.machineId;
@@ -111,8 +131,8 @@ export function remoteClaudeLaunch(rt: AgentRuntime, deps: Pick<RemoteClaudeDeps
     sdkEntry: remoteSdkEntry(m.facts),
     executable: remoteClaudeExecutable(m, rt),
     configDir: rt.remote?.configDir ?? null,
-    // 机器页的开关（8.2，第 20 节第 7 题）：默认开
-    readUserSettings: rt.remote?.readUserSettings ?? true,
+    // 机器页的开关（8.2，第 20 节第 7 题）：X10 核实 OpenDots 的档位盖得住 settings.json 的权限规则、hooks 之前默认关（A2 复核第 3 条）
+    readUserSettings: rt.remote?.readUserSettings ?? false,
     inheritEnv: { names: [...inheritEnv.names], prefixes: [...inheritEnv.prefixes] },
     machineName: m.name,
   };
@@ -144,7 +164,10 @@ export function remoteClaudeDriverDeps(rt: AgentRuntime, deps: RemoteClaudeDeps)
     runnerEntry: "",
     sdkEntry: null,
     ...(deps.logger ? { logger: deps.logger } : {}),
+    // 会话总按联网算：Claude 的联网开关只挡网页工具，命令挡不住，effectiveNetwork 总是 true（levels.ts），本机的 Claude 也总拿代理
     remote: () => remoteClaudeLaunch(rt, deps, true),
+    // 本机密钥绊线（8.4）：session.open、probe 的 env 不经 RemoteProcessManager.spawn 的检查，这里补上
+    checkRemoteEnv: (env, what) => checkLocalSecrets(deps, machineId, (secrets) => assertNoLocalSecretsInEnv(env, secrets, what)),
     // 检测：不联网，不继承代理（只要 ANTHROPIC_*、CLAUDE_CODE_* 和机器设置里的名字），进程经助手起
     get probeEnv() {
       return remoteClaudeProbeEnv(m(), instance());
@@ -184,6 +207,20 @@ export async function probeRemoteClaude(rt: AgentRuntime, deps: RemoteClaudeDeps
 
 // ---------- 装 SDK（machine.install_sdk） ----------
 
+/**
+ * 装 SDK 的 npm 的环境（本机拼的那部分）：照 Claude 的（服务器的基本变量、机器设置里的代理），PATH 最前面放选中的 node 所在的目录。
+ * npm 开头是 `#!/usr/bin/env node`：node 是在登录 shell 的 PATH 或 ~/.nvm 里找到的（3.5），非交互 sh 的 PATH 里没有它，
+ * 不放进来 npm 就报"env: node: No such file"（A2 复核第 5 条）。助手不会覆盖本机给了的 PATH。
+ */
+export function remoteSdkInstallEnv(m: Pick<Machine, "settings">, facts: MachineFacts): Record<string, string> {
+  const env = remoteClaudeEnv(m, facts);
+  // npm 的路径是 realpath（常是 lib/node_modules/npm/bin/npm-cli.js），它的目录不放
+  const dirs = facts.programs.node ? [posix.dirname(facts.programs.node.path)] : [];
+  const rest = (env.PATH ?? "").split(":").filter((d) => d !== "");
+  env.PATH = [...new Set([...dirs, ...rest])].join(":");
+  return env;
+}
+
 /** 装 SDK 要用的会话的那两样（LocalMuxSession 的子集，测试换成假的）。 */
 export interface InstallSdkSession {
   request(op: Op, params: unknown, opts?: RequestOptions): Promise<unknown>;
@@ -199,6 +236,9 @@ export interface InstallSdkDeps {
   /** 进度的每一行（打码后）。网页的进度条没做，先记日志（交付说明写了）。 */
   onProgress?(machineId: string, line: string): void;
   redact?: (s: string) => string;
+  /** 本机密钥库里的值（8.4 的绊线）：claude.installSdk 的 env 不经 proc.spawn，发之前查。 */
+  localSecrets?(): Iterable<LocalSecret>;
+  logger?: Pick<AdapterLogger, "error">;
   newInstallId?: () => string;
   /** 测试用：装哪个版本（默认测过的）。 */
   version?: string;
@@ -219,7 +259,8 @@ const SDK_ERROR_TEXT: Record<string, string> = {
  * 原因里带 npm 输出的末尾（打码后）。
  */
 export function createInstallSdkHandler(deps: InstallSdkDeps): EffectHandler<"machine.install_sdk"> {
-  const redact = (s: string): string => (deps.redact ? deps.redact(s) : s);
+  // 本机的打码只认密钥库和令牌：地址里的 user:pass@ 另打（照 clone.ts；助手那头已经打过一遍）
+  const redact = (s: string): string => redactUrlUserinfo(deps.redact ? deps.redact(s) : s);
   return async (e: EffectRecord & { body: { type: "machine.install_sdk" } }, ctx) => {
     const { machineId } = e.body.payload;
     const m = deps.store.get("machines", machineId);
@@ -232,7 +273,14 @@ export function createInstallSdkHandler(deps: InstallSdkDeps): EffectHandler<"ma
     if (session === null || session.isClosed) throw new EffectFatalError("other", `服务器 ${m.name} 没连着，SDK 没开始装；连上后再点一次`);
     // 运行记录编号（助手那头 runs/<编号>.json）：每次尝试一个新的
     const installId = deps.newInstallId?.() ?? `sdk_${randomBytes(8).toString("hex")}`;
-    const env = remoteClaudeEnv(m, facts);
+    const env = remoteSdkInstallEnv(m, facts);
+    // npm 要联网：机器设置里没填代理时由助手从登录环境填（9.1）；npm 的源设置也照带
+    const inherit = remoteInheritEnv(m, { network: true, prefixes: ["NPM_CONFIG_", "npm_config_"] });
+    try {
+      checkLocalSecrets(deps, machineId, (secrets) => assertNoLocalSecretsInEnv(env, secrets, "claude.installSdk", [...inherit.names, ...inherit.prefixes]));
+    } catch (err) {
+      throw new EffectFatalError("other", err instanceof Error ? err.message : String(err));
+    }
     const off = session.onEvent((evt) => {
       if (evt.event !== "claude.installSdk.progress") return;
       const r = claudeInstallSdkProgressEvtSchema.safeParse(evt);
@@ -250,8 +298,7 @@ export function createInstallSdkHandler(deps: InstallSdkDeps): EffectHandler<"ma
           omitOptional: omitBundledClaude(m),
           npm,
           env,
-          // npm 要联网：机器设置里没填代理时由助手从登录环境填（9.1）；npm 的源设置也照带
-          inherit: remoteInheritEnv(m, { network: true, prefixes: ["NPM_CONFIG_", "npm_config_"] }),
+          inherit,
         },
         { signal: ctx.signal },
       )) as ClaudeInstallSdkResult;

@@ -220,3 +220,63 @@ describe("服务器上的 Claude 检测", () => {
     expect(none.spawned).toEqual([]);
   });
 });
+
+describe("服务器上的 Claude：本机密钥绊线（A2 复核第 2 条）", () => {
+  it("开会话：session.open 的原始 env 先交给 checkRemoteEnv（含 runnerProcessEnv 会去掉的 ANTHROPIC_*），它抛就不起进程", async () => {
+    const checked: { env: Record<string, string>; what: string }[] = [];
+    const p = new FakeProcesses(() => new InProcessRunner({ env: SERVER_ENV }));
+    const env = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-local-leak", X_API_KEY: "k" };
+    const mk = (check: ClaudeDriverDeps["checkRemoteEnv"]) =>
+      createClaudeDriver({
+        processes: p,
+        runtime: remoteRuntime(),
+        nodePath: "",
+        runnerEntry: "",
+        sdkEntry: null,
+        remote: () => launch(),
+        ...(check ? { checkRemoteEnv: check } : {}),
+      });
+    await mk((e, what) => void checked.push({ env: { ...e }, what })).openSession(input({ network: true, env }));
+    expect(checked).toEqual([{ env, what: "session.open" }]);
+    // 进程的环境照旧过滤（runnerProcessEnv），session.open 的 env 是原始的
+    expect(p.specs[0]!.env).toEqual({ PATH: "/usr/bin" });
+    const n = p.specs.length;
+    await expect(
+      mk(() => {
+        throw new Error("混进了本机密钥");
+      }).openSession(input({ env })),
+    ).rejects.toThrow("混进了本机密钥");
+    expect(p.specs).toHaveLength(n);
+  });
+
+  it("检测：probe 的 env 交给 checkRemoteEnv，它抛就报错、不起 runner", async () => {
+    const checked: string[] = [];
+    const spawned: string[] = [];
+    const r = new InProcessRunner({ env: SERVER_ENV });
+    const base: ClaudeDriverDeps = {
+      processes: new FakeProcesses(),
+      runtime: remoteRuntime(),
+      nodePath: "",
+      runnerEntry: "",
+      sdkEntry: null,
+      remote: () => launch(),
+      probeEnv: { PATH: "/usr/bin", ANTHROPIC_AUTH_TOKEN: "local-token-xyz" },
+      probeSpawn: (command) => {
+        spawned.push(command);
+        return r.probeChild();
+      },
+    };
+    await probeClaudeRuntime({ ...base, checkRemoteEnv: (e, what) => void checked.push(`${what}:${Object.keys(e).sort().join(",")}`) });
+    expect(checked).toEqual(["probe:ANTHROPIC_AUTH_TOKEN,PATH"]);
+    expect(spawned).toHaveLength(1);
+    const o = await probeClaudeRuntime({
+      ...base,
+      checkRemoteEnv: () => {
+        throw new Error("混进了本机密钥（anthropic）");
+      },
+    });
+    expect(o.state).toBe("error");
+    expect(o.message).toContain("混进了本机密钥");
+    expect(spawned).toHaveLength(1);
+  });
+});

@@ -93,7 +93,9 @@ export function remoteRuntimeRecord(kind: RemoteRuntimeKind, machine: { id: stri
     modelApi: null,
     claude: null,
     machineId: machine.id,
-    remote: { executable: null, configDir: null, readUserSettings: kind === "claude" ? true : null },
+    // "读服务器上的用户设置"默认关（m7-spec 8.2）：开了以后 settings.json 里的 permissions.allow、PreToolUse hook 先于 OpenDots 的
+    // 档位和拒绝读取放行，X10 核实盖得住之前不默认开（A2 复核第 3 条）
+    remote: { executable: null, configDir: null, readUserSettings: kind === "claude" ? false : null },
     createdAt: now,
     updatedAt: now,
   };

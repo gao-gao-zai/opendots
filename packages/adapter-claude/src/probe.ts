@@ -128,6 +128,8 @@ export async function probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<Runtime
 
   let child: ProbeChild;
   try {
+    // 本机密钥绊线（8.4）：probe 的 env 经 runner 的 stdin 交给 claude，不经 proc.spawn 的检查
+    if (remote) deps.checkRemoteEnv?.(env, "probe");
     child = (deps.probeSpawn ?? defaultProbeSpawn)(remote ? remote.nodePath : deps.nodePath, runnerArgs(remote ? remote.runnerEntry : deps.runnerEntry, sdkEntry), {
       env: runnerProcessEnv(env),
     });

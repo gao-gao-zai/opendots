@@ -188,10 +188,10 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
       if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
       return remoteCodexAgentEnv(m, network);
     },
-    externalEnv(machineId) {
-      // 服务器上的 Claude（8.2）：claude 自己要连模型服务，总按联网拼（代理填了用填的，没填由助手从登录环境填）
+    externalEnv(machineId, network) {
+      // 服务器上的 Claude（8.2）：照本机的 externalAgentEnv 按 network（监工给的 effectiveNetwork；Claude 总是 true）给不给代理
       const m = machineWithFacts(deps, machineId);
-      return remoteClaudeEnv(m, m.facts);
+      return remoteClaudeEnv(m, m.facts, { network });
     },
     mcpUrl(machineId) {
       const port = deps.forwardPort(machineId);
