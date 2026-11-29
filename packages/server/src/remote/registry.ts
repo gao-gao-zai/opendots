@@ -22,7 +22,7 @@ import {
   toMachineFacts,
 } from "./connection.ts";
 import { confirmHostKeys, fetchHostKeys, type HostKey, readHostKeys, removeHostKeys } from "./fingerprint.ts";
-import { isolationOf } from "./mux.ts";
+import { isolationOf, type LocalMuxSession } from "./mux.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
 
 export interface MachineRegistryDeps {
@@ -52,6 +52,17 @@ export interface MachineRegistryDeps {
   newId?: () => string;
   /** 测试调小的数字。 */
   tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat">;
+  /**
+   * 服务器上的进程管理（RemoteProcessManager，P1 复核第 1 条）。给函数是因为它和连接管理互相引用（app.ts）。
+   * 重连时报 ready 之前等旧连接上还没定下来的 process.started；报清理结果时排除这次连接起的进程。
+   */
+  remoteProcesses?: () => RegistryRemoteProcesses | null;
+}
+
+/** 连接管理要用的远端进程管理的那一半。 */
+export interface RegistryRemoteProcesses {
+  settleStarts(machineId: string): Promise<void>;
+  sessionProcessIds(session: LocalMuxSession): string[];
 }
 
 /** OpenDots 重启前留下的连接状态：重启后都当连不上（ssh 子进程不跟着本机重启，助手读到 EOF 已经清掉了）。 */
@@ -105,6 +116,9 @@ export class MachineRegistry {
       onLost: (_id, lost) => {
         for (const p of lost) this.lostThisRun.add(p);
       },
+      beforeReady: async (id) => {
+        await deps.remoteProcesses?.()?.settleStarts(id);
+      },
       dial,
       nowMs: () => deps.clock.nowMs(),
       nowIso: () => deps.clock.now(),
@@ -127,6 +141,21 @@ export class MachineRegistry {
       this.conns.set(machineId, c);
     }
     return c;
+  }
+
+  /**
+   * 断线之后才登记上的进程（RemoteProcessManager 的 lateLost，P1 复核第 1 条）：交给这台机器的连接补报 offline。
+   * 这次运行里已经交代过的不再报。
+   */
+  reportLateLost(machineId: string, session: LocalMuxSession, processIds: string[]): void {
+    const fresh = processIds.filter((p) => !this.lostThisRun.has(p));
+    if (fresh.length === 0) return;
+    const c = this.conns.get(machineId);
+    if (c === undefined) {
+      for (const p of fresh) this.lostThisRun.add(p);
+      return;
+    }
+    c.reportLateLost(session, fresh);
   }
 
   instanceId(): string | null {
@@ -300,7 +329,15 @@ export class MachineRegistry {
   async reportCleanup(machineId: string, hello: HelperHello): Promise<void> {
     const m = this.deps.store.get("machines", machineId);
     if (!m) return;
-    const running = new Set(this.deps.store.find("processes", { machineId, status: "running" }).map((p) => p.id));
+    // 这次连接起的（报 ready 之后、到这里之间起的）不是"上一次留下的"（4.4 第 5 步），不报
+    const current = this.get(machineId)?.current ?? null;
+    const mine = new Set(current === null ? [] : (this.deps.remoteProcesses?.()?.sessionProcessIds(current) ?? []));
+    const running = new Set(
+      this.deps.store
+        .find("processes", { machineId, status: "running" })
+        .map((p) => p.id)
+        .filter((id) => !mine.has(id)),
+    );
     const taken = new Set<string>();
     const pick = (ids: readonly string[]): string[] => {
       const out: string[] = [];

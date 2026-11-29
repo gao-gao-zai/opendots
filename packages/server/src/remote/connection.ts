@@ -244,6 +244,11 @@ export interface ConnectionContext {
   onReady(machineId: string, hello: HelperHello): Promise<void>;
   /** 断线了（ready 以后），lost 是交代给 core 的进程记录。 */
   onLost?(machineId: string, lost: string[]): void;
+  /**
+   * 握手、核对都过了，报 ready 之前（P1 复核第 1 条）：等旧连接上还没定下来的 process.started（进程管理器的 settleStarts），
+   * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。出错、超时都不影响连接。
+   */
+  beforeReady?(machineId: string): Promise<void>;
   dial: Dialer;
   nowMs(): number;
   nowIso(): string;
@@ -292,6 +297,8 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
   /** 第几次退避（成功连上后清零）。 */
   private backoffIndex = 0;
   private timer: NodeJS.Timeout | null = null;
+  /** 最近一次断线（ready 以后）的原因；补报 offline 时照用。 */
+  private lastLostReason: string | null = null;
   /** 每次开始连接、断开都加一；异步做到一半的发现自己过期了就收手。 */
   private generation = 0;
   private abort: AbortController | null = null;
@@ -388,6 +395,28 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     this.link.dispose();
   }
 
+  /**
+   * 断线时库里还没有、断线之后才登记上的进程（P1 复核第 1 条：process.started 在会话已断之后才被接受）。
+   * - 会话还没按断线处理（onClosed 还没跑）：什么都不做，onClosed 读库时会带上它们；
+   * - 已经断了、还没重新连上：补报一次 machine.link{offline, lostProcessIds}，马上提交（不去抖，也换掉压着的那条），
+   *   core 按 4.6 处理它们的 Agent，重连确认清掉时按 machine_lost 提交；
+   * - 已经在新的会话上连上了（重连时等不到它们，beforeReady 超时）：没法再报 offline，只记下、记日志；
+   * - 已经关了：不报（下次启动照 4.10 处理）。
+   */
+  reportLateLost(s: LocalMuxSession, processIds: string[]): void {
+    if (processIds.length === 0) return;
+    if (this.session === s && this.statusValue === "ready") return;
+    if (this.statusValue === "stopped") return;
+    this.ctx.onLost?.(this.machineId, processIds);
+    if (this.statusValue === "ready") {
+      this.ctx.log.warn("断线之后才登记上的进程，重新连上之前没等到，补报不了断线", { machineId: this.machineId, count: processIds.length });
+      return;
+    }
+    const reason = this.lastLostReason ?? "和服务器的连接断了";
+    this.ctx.log.warn("断线之后才登记上的进程，补报断线", { machineId: this.machineId, count: processIds.length });
+    this.link.report(linkReport("offline", reason, { lostProcessIds: processIds }), { immediate: true });
+  }
+
   /** 模拟崩溃、删掉连接对象：马上杀掉，不再提交任何东西。 */
   kill(): void {
     this.generation++;
@@ -427,6 +456,7 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     s?.close({ kind: "closed", message: reason });
     if (t !== null) void t.end(0);
     if (wasReady) {
+      this.lastLostReason = reason;
       const lost = this.ctx.runningProcessIds(this.machineId);
       this.link.report(linkReport("offline", reason, { lostProcessIds: lost }), { immediate: true });
       this.ctx.onLost?.(this.machineId, lost);
@@ -527,7 +557,16 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     }
 
     if (t.probe !== null) await this.ctx.submitFacts(m.id, toMachineFacts(t.probe, { isolation: isolationOf(hello.isolation), probedAt: this.ctx.nowIso() }));
-    if (this.stale(gen) || s.isClosed) return;
+    if (this.stale(gen)) return;
+    if (this.ctx.beforeReady && !s.isClosed) {
+      await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));
+      if (this.stale(gen)) return;
+    }
+    // 还没 ready 时会话断了：onClosed 不管（只管 ready 以后的），这里按连接失败处理、排退避，不然一直停在 connecting
+    if (s.isClosed) {
+      this.fail(gen, new DialError("offline", "握手之后、连上之前和服务器的连接断了", { retry: true }));
+      return;
+    }
     this.helloValue = hello;
     this.statusValue = "ready";
     this.backoffIndex = 0;
@@ -566,6 +605,7 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     if (t !== null) void t.end(0);
     const tail = t === null ? "" : lastLine(t.stderr());
     const reason = `${closeReasonText(r)}${tail && r.kind === "eof" ? `（${tail}）` : ""}`;
+    this.lastLostReason = reason;
     const lost = this.ctx.runningProcessIds(this.machineId);
     this.ctx.log.warn("和服务器的连接断了", { machineId: this.machineId, reason, lost: lost.length });
     this.link.report(linkReport("offline", reason, { lostProcessIds: lost }));

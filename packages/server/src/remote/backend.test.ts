@@ -106,6 +106,11 @@ interface Rig {
   helper: Helper;
   commands: Command[];
   reject: Set<string>;
+  /** 这几种命令提交时先停住，等测试放行（模拟总线忙）。 */
+  hold: Map<string, Promise<void>>;
+  /** 正停在 hold 上的命令种类。 */
+  holding: string[];
+  lateLost: { machineId: string; session: LocalMuxSession; processIds: string[] }[];
   pm: RemoteProcessManager;
   linkOrder: string[];
   down: () => void;
@@ -113,7 +118,7 @@ interface Rig {
 
 const rigs: Rig[] = [];
 
-async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolean } = {}): Promise<Rig> {
+async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolean; onLateLost?: () => void } = {}): Promise<Rig> {
   const fake = new FakeProcs();
   const up = new PassThrough();
   const downStream = new PassThrough();
@@ -127,11 +132,20 @@ async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolea
   await session.handshake(buildLocalHello({ instanceId: INSTANCE, settings: fx.machine().settings, claudeRunnerHash: null, keepTmp: { agents: [], runs: [] } }), 2000);
   const commands: Command[] = [];
   const reject = new Set<string>();
+  const hold = new Map<string, Promise<void>>();
+  const holding: string[] = [];
+  const lateLost: Rig["lateLost"] = [];
   const linkOrder: string[] = [];
   let n = 0;
   const pm = new RemoteProcessManager({
     sink: {
       async submit(cmd: Command): Promise<CommandOutcome> {
+        const h = hold.get(cmd.body.type);
+        if (h) {
+          holding.push(cmd.body.type);
+          await h;
+          holding.splice(holding.indexOf(cmd.body.type), 1);
+        }
         commands.push(cmd);
         if (reject.has(cmd.body.type)) return { status: "rejected", commandId: cmd.commandId, code: "bad_request", message: "不行", duplicate: false };
         return { status: "accepted", commandId: cmd.commandId, sequence: commands.length, result: null, duplicate: false };
@@ -141,6 +155,10 @@ async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolea
     clock: { now: () => "2026-11-29T00:00:00.000Z", nowMs: () => 0 },
     session: (id) => (id === MACHINE && !opts.noSession ? session : null),
     ...(opts.linkSettled ? { linkSettled: () => opts.linkSettled!() } : {}),
+    lateLost: (machineId, s, processIds) => {
+      lateLost.push({ machineId, session: s, processIds });
+      opts.onLateLost?.();
+    },
     streamCloseTimeoutMs: 500,
     terminateTimeoutMs: 1000,
   });
@@ -150,6 +168,9 @@ async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolea
     helper,
     commands,
     reject,
+    hold,
+    holding,
+    lateLost,
     pm,
     linkOrder,
     down: () => {
@@ -176,6 +197,16 @@ function spec(over: Partial<SpawnSpec> = {}): SpawnSpec {
     cwd: "/home/u/repo",
     env: { PATH: "/home/u/bin:/usr/bin" },
     ...over,
+  };
+}
+
+/** 让这种命令的提交停住，返回放行的函数。 */
+function gate(r: Rig, type: string): () => void {
+  let release!: () => void;
+  r.hold.set(type, new Promise<void>((res) => (release = res)));
+  return () => {
+    r.hold.delete(type);
+    release();
   };
 }
 
@@ -333,5 +364,120 @@ describe("RemoteProcessManager", () => {
     expect(await r.pm.cleanupRecord(remote)).toBe(false);
     await expect(r.pm.cleanupRecord(fx.process({ id: "prc_l", container: "cgroup:/sys/fs/cgroup/x" }))).rejects.toThrow(/不是服务器上的/);
     await expect(r.pm.cleanupRecord(fx.process({ id: "prc_m", machineId: null, container: `remote:${MACHINE}:${BOOT}:pgid:1` }))).rejects.toThrow(/不是服务器上的/);
+  });
+  describe("断线和别的事撞在一起（P1 复核第 1、4 条）", () => {
+    it("proc.spawn 成功后、process.started 被接受前断线：接受后补报一次 offline（lateLost），排在 lost 收尾之前", async () => {
+      const order: string[] = [];
+      const r = await rig({
+        linkSettled: async () => {
+          order.push("wait-link");
+        },
+        onLateLost: () => order.push("late-lost"),
+      });
+      const release = gate(r, "process.started");
+      const p = r.pm.spawn(spec());
+      await until(() => r.holding.includes("process.started"));
+      const id = (r.fake.ops("proc.spawn")[0] as ProcSpawnParams).processId;
+      r.down();
+      await until(() => r.session.isClosed);
+      // 重连时要等这条（settleStarts）：没定下来之前不返回
+      let settled = false;
+      const waiting = r.pm.settleStarts(MACHINE, 5_000).then(() => (settled = true));
+      await sleep(30);
+      expect(settled).toBe(false);
+      release();
+      const child = await p;
+      await waiting;
+      expect(child.processId).toBe(id);
+      expect(r.lateLost).toEqual([{ machineId: MACHINE, session: r.session, processIds: [id] }]);
+      expect(await child.exited).toEqual({ code: null, signal: null, lost: true });
+      // 补报在 lost 等 link 之前：linkSettled 等得到它
+      expect(order).toEqual(["late-lost", "wait-link"]);
+      expect(bodies(r, "process.exited")).toEqual([]);
+      expect(r.pm.has(id)).toBe(false);
+    });
+
+    it("连接一直连着时 process.started 晚到：不补报", async () => {
+      const r = await rig();
+      const release = gate(r, "process.started");
+      const p = r.pm.spawn(spec());
+      await until(() => r.holding.includes("process.started"));
+      release();
+      await p;
+      expect(r.lateLost).toEqual([]);
+      // 没有旧连接上没定下来的：马上返回
+      await r.pm.settleStarts(MACHINE, 5_000);
+    });
+
+    it("起的过程中断线、没回 proc.spawn：settleStarts 不卡（请求收到断线就定下来了）", async () => {
+      const r = await rig();
+      const p = r.pm.spawn(spec()).catch((e: unknown) => e);
+      r.down();
+      await r.pm.settleStarts(MACHINE, 5_000);
+      expect(isMachineUnavailableError(await p)).toBe(true);
+      expect(r.lateLost).toEqual([]);
+    });
+
+    it("已经收到 proc.exited、正在提交 process.exited 时断线：照常提交，exited 不带 lost，不等 machine.link", async () => {
+      let linkWaits = 0;
+      const r = await rig({
+        linkSettled: async () => {
+          linkWaits++;
+        },
+      });
+      const child = await r.pm.spawn(spec());
+      const release = gate(r, "process.exited");
+      r.fake.exit(child.processId, 0);
+      await until(() => r.holding.includes("process.exited"));
+      r.down();
+      await until(() => r.session.isClosed);
+      let done = false;
+      void child.exited.then(() => (done = true));
+      await sleep(30);
+      expect(done).toBe(false);
+      release();
+      expect(await child.exited).toEqual({ code: 0, signal: null });
+      expect(bodies(r, "process.exited")).toEqual([{ processId: child.processId, exitCode: 0, signal: null, terminateReason: null }]);
+      // 连接已经断了：不发 proc.forget（下次连上助手照 4.4 判成没了，本机那时已不是 running，丢掉）
+      expect(r.fake.ops("proc.forget")).toEqual([]);
+      expect(linkWaits).toBe(0);
+      expect(r.lateLost).toEqual([]);
+    });
+
+    it("收到 proc.exited、输出还没发完时断线：通道随连接关掉，照常提交 process.exited", async () => {
+      const r = await rig();
+      const child = await r.pm.spawn(spec());
+      // 只发 proc.exited，stdout、stderr 不发 END（finish 在等输出发完）
+      r.fake.emit!({ event: "proc.exited", processId: child.processId, code: 7, signal: null });
+      await sleep(30);
+      expect(bodies(r, "process.exited")).toEqual([]);
+      r.down();
+      expect(await child.exited).toEqual({ code: 7, signal: null });
+      expect(bodies(r, "process.exited")).toEqual([{ processId: child.processId, exitCode: 7, signal: null, terminateReason: null }]);
+    });
+
+    it("连接断着时 terminate、terminateOwner：等 lost 收尾（machine.link 提交完）再返回，不报已确认结束、不发 proc.terminate", async () => {
+      let releaseLink!: () => void;
+      const linkDone = new Promise<void>((res) => (releaseLink = res));
+      const r = await rig({ linkSettled: () => linkDone });
+      const a = await r.pm.spawn(spec());
+      const c = await r.pm.spawn(spec({ owner: { kind: "check_run", id: "chk_1" } }));
+      r.down();
+      await until(() => r.session.isClosed);
+      let terminated = false;
+      let ownerIds: string[] | null = null;
+      const t = r.pm.terminate(a.processId, "stop").then(() => (terminated = true));
+      const o = r.pm.terminateOwner("agent", "agt_1", "archive").then((ids) => (ownerIds = ids));
+      await sleep(30);
+      expect(terminated).toBe(false);
+      expect(ownerIds).toBeNull();
+      releaseLink();
+      await Promise.all([t, o]);
+      expect(ownerIds).toEqual([]);
+      expect(await a.exited).toMatchObject({ lost: true });
+      expect(await c.exited).toMatchObject({ lost: true });
+      expect(r.fake.ops("proc.terminate")).toEqual([]);
+      expect(bodies(r, "process.exited")).toEqual([]);
+    });
   });
 });

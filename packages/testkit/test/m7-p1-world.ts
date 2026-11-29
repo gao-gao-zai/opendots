@@ -13,6 +13,7 @@ import {
   type CommandBodyInput,
   type CommandOutcome,
   type ManagedChild,
+  type AgentPreset,
   type SpawnSpec,
 } from "@opendots/contracts";
 import { builtinRuntime } from "@opendots/core";
@@ -53,6 +54,7 @@ export interface Submitted {
 export interface P1World {
   s: CoreSim;
   remote: FakeRemote;
+  /** 连接管理、远端进程管理、进程管理器：restart() 之后换成新的一套。 */
   reg: MachineRegistry;
   rpm: RemoteProcessManager;
   pm: ReturnType<typeof createProcessManager>;
@@ -63,13 +65,19 @@ export interface P1World {
   submitted: Submitted[];
   /** 拿指纹 → 确认 → 连上（走 core 的 machine.probe、machine.confirm_host_key、machine.connect 动作）。 */
   connect(): Promise<void>;
-  /** 派一个服务器上的 Agent（只读），返回 agentId；agent.start 动作留着。 */
-  spawnAgent(): string;
+  /** 派一个服务器上的 Agent（默认只读），返回 agentId；agent.start 动作留着。 */
+  spawnAgent(preset?: AgentPreset): string;
   /** 照驱动的做法起这个 Agent 的进程（经进程管理器）。 */
   spawnProcess(agentId: string, command: string, args: string[], env?: Record<string, string>): Promise<ManagedChild>;
   /** agent.start 成功、这一轮跑起来。 */
   boot(agentId: string, processId: string): void;
   ofType(type: string): Submitted[];
+  /** 这种命令提交时先停住（模拟总线忙），返回放行的函数。 */
+  gate(type: string): () => void;
+  /** 正停在 gate 上的命令种类。 */
+  holding(): string[];
+  /** 模拟 OpenDots 崩溃后重启：旧的连接管理直接杀掉（ssh 断，助手读到 EOF 收尾、运行记录留着），换一套新的；库（CoreSim）照旧。 */
+  restart(): void;
   dispose(): Promise<void>;
 }
 
@@ -105,8 +113,17 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
   const fs = realFs();
   const s = new CoreSim(new Date().toISOString());
   const submitted: Submitted[] = [];
+  const holds = new Map<string, Promise<void>>();
+  const holding: string[] = [];
+  const releases: (() => void)[] = [];
   const bus = {
     async submit(cmd: Command): Promise<CommandOutcome> {
+      const h = holds.get(cmd.body.type);
+      if (h) {
+        holding.push(cmd.body.type);
+        await h;
+        holding.splice(holding.indexOf(cmd.body.type), 1);
+      }
       // 每条命令往前走 1 毫秒：machine.cleaned 按 link.since 和进程记录的 updatedAt 比先后（4.4）
       s.advance(1);
       let outcome: CommandOutcome;
@@ -139,52 +156,67 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
   fs.mkdirSync(repo, { recursive: true });
 
   let n = 0;
-  const reg = new MachineRegistry({
-    store: s.state as never,
-    bus,
-    clock: { now: () => new Date().toISOString(), nowMs: () => Date.now() },
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
-    platform: "linux",
-    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/", LANG: "C.UTF-8" },
-    knownHostsPath: join(localDir, "remote", "known_hosts"),
-    pendingKeysPath: join(localDir, "remote", "pending_known_hosts"),
-    tmpDir: join(localDir, "tmp"),
-    payload: async () => ({ helper: fs.readFileSync(b.file), runner: null }),
-    sshProgram: () => remote.sshPath,
-    newId: () => `id${++n}`,
-    tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
-  });
   const ids = { newId: (k: Parameters<CoreSim["newId"]>[0]) => s.newId(k) };
   const clock = { now: () => s.now, nowMs: () => Date.now() };
-  const rpm = new RemoteProcessManager({
-    sink: bus,
-    ids,
-    clock,
-    session: (id) => reg.get(id)?.current ?? null,
-    linkSettled: async (id) => {
-      await reg.get(id)?.link.idle();
-    },
-    streamCloseTimeoutMs: 2_000,
-    terminateTimeoutMs: 5_000,
-  });
-  const pm = createProcessManager({
-    sink: bus,
-    ids,
-    clock,
-    platform: opts.platform ?? "linux",
-    paths: { dataDir: localDir } as never,
-    backend: forbiddenBackend,
-    remote: rpm,
-  });
+  /** 一套连接管理、远端进程管理、进程管理器，照 app.ts 接线（lateLost、remoteProcesses）。 */
+  const build = () => {
+    let rpmRef: RemoteProcessManager | null = null;
+    const reg: MachineRegistry = new MachineRegistry({
+      store: s.state as never,
+      bus,
+      clock: { now: () => new Date().toISOString(), nowMs: () => Date.now() },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      platform: "linux",
+      hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/", LANG: "C.UTF-8" },
+      knownHostsPath: join(localDir, "remote", "known_hosts"),
+      pendingKeysPath: join(localDir, "remote", "pending_known_hosts"),
+      tmpDir: join(localDir, "tmp"),
+      payload: async () => ({ helper: fs.readFileSync(b.file), runner: null }),
+      sshProgram: () => remote.sshPath,
+      newId: () => `id${++n}`,
+      tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
+      remoteProcesses: () => rpmRef,
+    });
+    const rpm = new RemoteProcessManager({
+      sink: bus,
+      ids,
+      clock,
+      session: (id) => reg.get(id)?.current ?? null,
+      linkSettled: async (id) => {
+        await reg.get(id)?.link.idle();
+      },
+      lateLost: (id, session, processIds) => reg.reportLateLost(id, session, processIds),
+      streamCloseTimeoutMs: 2_000,
+      terminateTimeoutMs: 5_000,
+    });
+    rpmRef = rpm;
+    const pm = createProcessManager({
+      sink: bus,
+      ids,
+      clock,
+      platform: opts.platform ?? "linux",
+      paths: { dataDir: localDir } as never,
+      backend: forbiddenBackend,
+      remote: rpm,
+    });
+    return { reg, rpm, pm };
+  };
+  let parts = build();
   const ctx = { attempt: 1, signal: new AbortController().signal } as never;
   let remoteWs = "";
 
   const w: P1World = {
     s,
     remote,
-    reg,
-    rpm,
-    pm,
+    get reg() {
+      return parts.reg;
+    },
+    get rpm() {
+      return parts.rpm;
+    },
+    get pm() {
+      return parts.pm;
+    },
     m,
     dotId,
     get remoteWs() {
@@ -193,6 +225,7 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
     repo,
     submitted,
     async connect() {
+      const reg = parts.reg;
       const probe = s.one("machine.probe");
       await reg.handlers()["machine.probe"](probe as never, ctx);
       s.succeed(probe);
@@ -208,8 +241,8 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
       s.run("user", { type: "dot.update", payload: { dotId, projectIds: [local.projectId, prj.projectId] } });
       remoteWs = prj.workspaceId;
     },
-    spawnAgent() {
-      const r = s.run("user", { type: "agent.spawn", payload: { dotId, workspaceId: remoteWs, title: "看代码", brief: "读一下 README", preset: "read_only" } });
+    spawnAgent(preset = "read_only") {
+      const r = s.run("user", { type: "agent.spawn", payload: { dotId, workspaceId: remoteWs, title: "看代码", brief: "读一下 README", preset } });
       return (r.result as { agentId: string }).agentId;
     },
     spawnProcess(agentId, command, args, env = {}) {
@@ -224,7 +257,7 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
         cwd: repo,
         env: { PATH: "/usr/bin:/bin", [FAKE_REMOTE_MARKER]: remote.id, ...env },
       };
-      return pm.spawn(spec);
+      return parts.pm.spawn(spec);
     },
     boot(agentId, processId) {
       const eff = s.one("agent.start", (e) => (e.body.payload as { agentId?: string }).agentId === agentId);
@@ -235,9 +268,25 @@ export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: nu
     ofType(type) {
       return submitted.filter((x) => x.cmd.body.type === type);
     },
+    gate(type) {
+      let resolve!: () => void;
+      holds.set(type, new Promise<void>((res) => (resolve = res)));
+      const release = () => {
+        holds.delete(type);
+        resolve();
+      };
+      releases.push(release);
+      return release;
+    },
+    holding: () => [...holding],
+    restart() {
+      parts.reg.kill();
+      parts = build();
+    },
     async dispose() {
-      await reg.shutdown(5_000).catch(() => {});
-      reg.kill();
+      for (const r of releases.splice(0)) r();
+      await parts.reg.shutdown(5_000).catch(() => {});
+      parts.reg.kill();
       await remote.dispose();
       fs.rmSync(localDir, { recursive: true, force: true });
     },

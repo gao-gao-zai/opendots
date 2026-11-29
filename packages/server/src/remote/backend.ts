@@ -10,6 +10,10 @@
 // - 断线（4.6 第 6 条）：连接断了时还没收到 proc.exited 的进程，ManagedChild.exited 马上结束、带 `lost: true`，
 //   但库里的 process.exited 不提交（进程记录照旧 running，写锁不放），等重连后助手报清理结果（4.4，registry.ts 提交）。
 //   结束之前先等这台机器的 machine.link 提交完：core 先按 4.6 处理 Agent，驱动、监工后收尾，不抢在断线前面。
+// - 起进程和断线撞在一起（P1 复核第 1 条）：助手回了 proc.spawn 成功、process.started 还在总线上排着时连接断了，
+//   连接管理断线时从库里读不到这条记录（lostProcessIds 里没有它，offline 还可能被去抖压着）。这里在 process.started 被接受后
+//   看到会话已断，就让连接管理补报一次 offline（带上这个编号、马上提交，lateLost），再按断线收尾；
+//   连接管理重连时先等这些还没定下来的 process.started（settleStarts），再报 ready、读库里的 running 报清理结果。
 // - 助手不可信（14.4）：proc.spawn 的结果有 schema（RpcClient 校验），boot id 还要和握手时的一样；proc.exited 按 schema 校验，
 //   不合格按协议错误断开。
 //
@@ -38,6 +42,8 @@ import type { LocalMuxSession } from "./mux.ts";
 export const REMOTE_TERMINATE_TIMEOUT_MS = 10_000;
 /** 断线后等 machine.link 提交完最多多久，再让 ManagedChild.exited 结束（lost）。 */
 const LINK_SETTLE_TIMEOUT_MS = 5_000;
+/** 重连时等旧连接上还没定下来的 process.started 最多多久（settleStarts）。 */
+export const START_SETTLE_TIMEOUT_MS = 10_000;
 
 export interface RemoteProcessManagerDeps {
   sink: CommandSink;
@@ -51,6 +57,12 @@ export interface RemoteProcessManagerDeps {
    * 出错、超时都不影响（只是顺序）。
    */
   linkSettled?(machineId: string): Promise<void>;
+  /**
+   * process.started 在会话已断之后才被接受（P1 复核第 1 条）：连接管理断线时库里还没有这条记录，要补报一次
+   * machine.link{offline, lostProcessIds}（马上提交，不去抖），core 才会按 4.6 处理它的 Agent、照旧不放写锁；
+   * 重连确认清掉时也按 machine_lost 提交。同步调用（补报排进 link 的提交链，linkSettled 会等到它）。
+   */
+  lateLost?(machineId: string, session: LocalMuxSession, processIds: string[]): void;
   /** 收到 proc.exited 以后，最多再等多久让 stdout、stderr 的通道发完（毫秒）。 */
   streamCloseTimeoutMs?: number;
   /** proc.terminate 的 timeoutMs。 */
@@ -115,6 +127,8 @@ interface Entry {
   streamsEnded: Promise<void>;
   /** process.started 已被接受。 */
   started: boolean;
+  /** 起进程这一步定下来了（process.started 被接受，或者没起成、没登记上）。 */
+  startDecided: Deferred<void>;
   /** 收到的 proc.exited（进程树确认结束）。 */
   exit: { code: number | null; signal: string | null } | null;
   exitSeen: Deferred<void>;
@@ -166,6 +180,21 @@ export class RemoteProcessManager {
     return [...this.all.values()].filter((e) => e.machineId === machineId && e.started).map((e) => e.processId);
   }
 
+  /** 在这条会话上起的、还没处理完的进程记录编号（包括还在起的）。重连报清理结果时排除"这次连接起的"（4.4 第 5 步）。 */
+  sessionProcessIds(session: LocalMuxSession): string[] {
+    return [...(this.sessions.get(session)?.entries.keys() ?? [])];
+  }
+
+  /**
+   * 等这台机器的旧连接（已经断了的会话）上还没定下来的 process.started（P1 复核第 1 条）：连接管理重连时在报 ready、
+   * 读库里的 running 报清理结果之前调。最多等 timeoutMs；出错不抛。
+   */
+  async settleStarts(machineId: string, timeoutMs = START_SETTLE_TIMEOUT_MS): Promise<void> {
+    const waiting = [...this.all.values()].filter((e) => e.machineId === machineId && !e.started && e.session.isClosed).map((e) => e.startDecided.promise);
+    if (waiting.length === 0) return;
+    await Promise.race([Promise.all(waiting), delay(timeoutMs)]);
+  }
+
   async spawn(spec: SpawnSpec): Promise<ManagedChild> {
     if (spec.machine.kind !== "remote") throw new Error("RemoteProcessManager 只起服务器上的进程");
     const machineId = spec.machine.machineId;
@@ -205,6 +234,7 @@ export class RemoteProcessManager {
       channels,
       streamsEnded: Promise.all([channelDone(cout), channelDone(cerr)]).then(() => {}),
       started: false,
+      startDecided: deferred<void>(),
       exit: null,
       exitSeen: deferred<void>(),
       terminateReason: null,
@@ -219,6 +249,7 @@ export class RemoteProcessManager {
       state.entries.delete(processId);
       this.all.delete(processId);
       for (const c of channels) c.destroy();
+      entry.startDecided.resolve();
       entry.settled.resolve();
     };
 
@@ -284,6 +315,15 @@ export class RemoteProcessManager {
       throw new Error(`process.started 没有被接受：${outcome.message}`);
     }
     entry.started = true;
+    if (session.isClosed && entry.exit === null) {
+      // 连接在登记之前就断了：连接管理断线时库里还没有这条记录，补报一次 offline（排在 lost 等的 link 提交链上）
+      try {
+        this.deps.lateLost?.(machineId, session, [processId]);
+      } catch (e) {
+        this.logger.error("补报断线时丢掉的进程失败", { processId, machineId, error: errText(e) });
+      }
+    }
+    entry.startDecided.resolve();
     if (entry.exit !== null) void this.finish(entry);
     else if (session.isClosed) void this.lost(entry);
     else if (entry.terminateReason !== null) void this.requestTerminate(entry).catch((e: unknown) => this.logger.warn("结束服务器上的进程失败", { processId, error: errText(e) }));

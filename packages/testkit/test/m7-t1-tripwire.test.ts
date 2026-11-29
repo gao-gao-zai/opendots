@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { exec } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -28,9 +28,11 @@ import {
 import { builtinRuntime } from "@opendots/core";
 import { CoreSim } from "@opendots/core/testing";
 import { AgentSupervisor, SpawnRecorder } from "../../server/src/agents/supervisor.ts";
+import { createRemoteAgentDirs } from "../../server/src/remote/dirs.ts";
+import type { LocalMuxSession } from "../../server/src/remote/mux.ts";
 import { remoteAgentTmpDir } from "../../server/src/remote/paths.ts";
 import { MemoryOutputFeed, resolvePaths } from "../../server/src/runtime/basics.ts";
-import { tmpName } from "../../server/src/runtime/tmp.ts";
+import { agentTmpDir, tmpName } from "../../server/src/runtime/tmp.ts";
 import { RuntimeDriverRegistry } from "../../server/src/runtimes/registry.ts";
 import type { ReadStore } from "../../server/src/types.ts";
 import { p1World } from "./m7-p1-world.ts";
@@ -206,7 +208,13 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
     });
 
     /** CoreSim 里一台连着的服务器、上面一个项目（根目录在假远端的 home 里）、一个派到它上面的 Agent。 */
-    function world(kind: "codex" | "claude", agentOver: Partial<Agent> = {}) {
+    /**
+     * platform 是 win32 时模拟 Windows 的本机（12.4 第 4 条末）：本机的目录按 win32 拼、本机的 agentTmpDir 照 Windows 规则
+     * （Codex 不给，D-170）；服务器上的照样按 posix、照服务器的规则给。本机那几个函数服务器上的 Agent 一个都不该用到。
+     */
+    function world(kind: "codex" | "claude", agentOver: Partial<Agent> = {}, platform: "linux" | "win32" = "linux") {
+      const localJoin = platform === "win32" ? win32.join : join;
+      const localRoot = platform === "win32" ? "C:\\Users\\u\\AppData\\Local\\OpenDots" : dataDir;
       const s = new CoreSim();
       const local = s.run("user", { type: "project.create", payload: { name: "p", rootPath: "/tmp/p", isGitRepo: true } }).result as { projectId: string };
       const dotId = (s.run("user", { type: "dot.create", payload: { name: "d", workflowPolicy: "off", model: { provider: "faux", modelId: "m" }, projectIds: [local.projectId] } }).result as { dotId: string }).dotId;
@@ -285,8 +293,8 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
           external: {
             env: ({ tmpDir }) => ({ PATH: "/usr/bin", ...(tmpDir ? { TMPDIR: tmpDir } : {}) }),
             // 本机的目录：服务器上的 Agent 一个都不该用到
-            tmpDir: (id) => join(dataDir, "tmp", "agents", tmpName(id)),
-            stateDir: (id) => join(dataDir, "agents", tmpName(id)),
+            tmpDir: (id) => localJoin(localRoot, "tmp", "agents", tmpName(id)),
+            stateDir: (id) => localJoin(localRoot, "agents", tmpName(id)),
             modelApi: { baseUrl: () => "http://127.0.0.1:1/p", issue: () => "tok", revokeGeneration() {}, revokeAgent() {} },
             secret: () => null,
           },
@@ -300,14 +308,21 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
           processes: inner,
           denyRead: () => [],
           agentEnv: () => ({ CODEX_ONLY: "1" }),
-          agentTmpDir: (id) => join(dataDir, "tmp", "agents", tmpName(id)),
-          // 照 app.ts：Codex 只有工作区可写的给，路径按服务器的 home 和实例编号算，由助手建
-          remoteDirs: {
-            agentTmpDir: (_machineId, id, k, preset) => (k === "codex" && preset !== "workspace_write" ? null : remoteAgentTmpDir(remote.home, P1_INSTANCE, id)),
-            mkdirp: async (machineId, dir) => {
-              mkdirs.push({ machineId, dir });
-            },
-          },
+          // 照 app.ts：本机的按本机平台（Windows 上 Codex 不给，D-170）
+          agentTmpDir: (id, preset) => agentTmpDir(localJoin(localRoot, "tmp"), platform, id, preset),
+          // 照 app.ts（正式的 createRemoteAgentDirs）：路径按服务器的 home 和实例编号算，由助手的 fs.mkdirp 建
+          remoteDirs: createRemoteAgentDirs({
+            home: () => remote.home,
+            instanceId: () => P1_INSTANCE,
+            session: (machineId) =>
+              ({
+                isClosed: false,
+                request: async (op: string, params: { path: string }) => {
+                  if (op === "fs.mkdirp") mkdirs.push({ machineId, dir: params.path });
+                  return {};
+                },
+              }) as unknown as LocalMuxSession,
+          }),
           headCommit: async () => "head1",
         },
         recorder,
@@ -319,15 +334,23 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
       return { s, m, agentId, opened, mkdirs, start };
     }
 
-    for (const kind of ["codex", "claude"] as const) {
-      it(`${kind}：私有临时目录是服务器上的路径、交给助手建；本机 fs 一次都不碰`, async () => {
-        const t = world(kind);
+    for (const [kind, platform] of [
+      ["codex", "linux"],
+      ["claude", "linux"],
+      ["codex", "win32"],
+      ["claude", "win32"],
+    ] as const) {
+      it(`${kind}（${platform === "win32" ? "Windows 模拟" : "Linux"}）：私有临时目录是服务器上的路径、交给助手建；本机 fs 一次都不碰`, async () => {
+        const t = world(kind, {}, platform);
         installTripwire();
         await t.start();
         expect(tripwireHits()).toEqual([]);
         uninstallTripwire();
         const dir = remoteAgentTmpDir(remote.home, P1_INSTANCE, t.agentId);
         expect(t.opened[0]!.tmpDir).toBe(dir);
+        // 没被本机的 path 处理过（Windows 模拟下也是 posix，没有反斜杠、盘符）
+        expect(dir.startsWith(`${remote.home}/`)).toBe(true);
+        expect(dir).not.toMatch(/\\|^[A-Za-z]:/);
         expect(t.mkdirs).toEqual([{ machineId: t.m, dir }]);
         if (kind === "claude") expect(t.opened[0]!.stateDir).toBeNull();
         // 本机的同名目录没建
@@ -336,12 +359,27 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
       });
     }
 
-    it("服务器上的 Agent 带着状态目录：config_mismatch，不在本机或服务器上悄悄建", async () => {
-      const t = world("claude", { stateDir: "x" });
-      installTripwire();
-      await expect(t.start()).rejects.toThrow(/服务器上的 Agent 不用状态目录/);
-      expect(tripwireHits()).toEqual([]);
-      expect(t.mkdirs).toEqual([]);
+    it("服务器上的 Agent 带着状态目录：config_mismatch，不在本机或服务器上悄悄建（Linux 和 Windows 模拟）", async () => {
+      for (const platform of ["linux", "win32"] as const) {
+        const t = world("claude", { stateDir: "x" }, platform);
+        installTripwire();
+        await expect(t.start()).rejects.toThrow(/服务器上的 Agent 不用状态目录/);
+        expect(tripwireHits()).toEqual([]);
+        uninstallTripwire();
+        expect(t.mkdirs).toEqual([]);
+      }
+    });
+
+    it("只读的 Codex：服务器上不给私有临时目录（D-170）、也不建，Windows 模拟下也一样", async () => {
+      for (const platform of ["linux", "win32"] as const) {
+        const t = world("codex", { preset: "read_only" }, platform);
+        installTripwire();
+        await t.start();
+        expect(tripwireHits()).toEqual([]);
+        uninstallTripwire();
+        expect(t.opened[0]!.tmpDir).toBeNull();
+        expect(t.mkdirs).toEqual([]);
+      }
     });
   });
 });

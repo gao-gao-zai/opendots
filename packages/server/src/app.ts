@@ -103,8 +103,7 @@ import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspa
 import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { RemoteProcessManager } from "./remote/backend.ts";
-import { MachineUnavailableError } from "./remote/errors.ts";
-import { remoteAgentTmpDir } from "./remote/paths.ts";
+import { createRemoteAgentDirs } from "./remote/dirs.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -528,6 +527,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     linkSettled: async (machineId) => {
       await machines.get(machineId)?.link.idle();
     },
+    // 断线之后才登记上的进程：让连接管理补报 offline（P1 复核第 1 条）
+    lateLost: (machineId, session, processIds) => machines.reportLateLost(machineId, session, processIds),
   });
   const processes = (opts.processManager ?? createProcessManager)({
     sink: bus,
@@ -805,22 +806,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
-      remoteDirs: {
-        agentTmpDir: (machineId, agentId, kind, preset) => {
-          // Codex 照 D-170 只给工作区可写的（服务器是 Linux，没有 Windows 的例外）
-          if (kind === "codex" && preset !== "workspace_write") return null;
-          const home = store.get("machines", machineId)?.facts?.home ?? null;
-          const instanceId = machines.instanceId();
-          if (home === null || instanceId === null) throw new MachineUnavailableError(machineId, `还没探测过服务器 ${machineId}`);
-          return remoteAgentTmpDir(home, instanceId, agentId);
-        },
-        mkdirp: async (machineId, dir) => {
-          const s = machines.get(machineId)?.current ?? null;
-          if (s === null) throw new MachineUnavailableError(machineId);
-          // fs.mkdirp 的参数和助手那头的实现归 G1 块（3.6 的表）；没实现时助手回 unsupported_op，开会话失败
-          await s.request("fs.mkdirp", { path: dir });
-        },
-      },
+      // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      remoteDirs: createRemoteAgentDirs({
+        home: (machineId) => store.get("machines", machineId)?.facts?.home ?? null,
+        instanceId: () => machines.instanceId(),
+        session: (machineId) => machines.get(machineId)?.current ?? null,
+      }),
       redactText: redactText,
       headCommit: async (cwd) => {
         try {
@@ -1055,6 +1046,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
+    // 重连时先等旧连接上没定下来的 process.started；清理结果不报这次连接起的（P1 复核第 1 条）
+    remoteProcesses: () => remoteProcesses,
   });
   const handlers = createEffectHandlers({
     store,

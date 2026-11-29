@@ -269,6 +269,8 @@ export interface ManagedChild {
    * 进程树确认结束后才 resolve（D-138）。
    * 里程碑 7（m7-spec 4.6 第 6 条）：远端进程在和服务器的连接断了时就 resolve，带 `lost: true`（code、signal 为 null），
    * 驱动和监工能马上收尾；这时进程树还没确认结束，库里的 process.exited 要等重连确认（4.4）后才提交。本机进程不带 lost。
+   * 等 exited 拿结果、并按"进程树已经确认结束"往下做的调用方（记检查结果、删临时目录……）见到 lost 不能当成退出：
+   * 抛 MachineUnavailableError（server 的 remote/errors.ts 的 throwIfLost），等连上再做。
    */
   readonly exited: Promise<ManagedExit>;
 }
