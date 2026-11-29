@@ -39,6 +39,7 @@ import { managedSpawn, bindWorkflowAgent, allowWorkflowMessage, workflowRuntime 
 import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
+import type { StateView } from "../state.ts";
 import { upcastEntity } from "../memory.ts";
 import { machineLabel, workspaceMachineId } from "./machine.ts";
 import { stepAgentWarning } from "../patrol.ts";
@@ -503,7 +504,7 @@ export function noSandboxSpawnRisk(d: Draft, machineId: string | null, rt: Pick<
 }
 
 /** 这台机器上 Codex 的沙箱用不了时，写明是哪台服务器、为什么（m7-spec 8.3）；本机、别的条目、沙箱能用或还没探测完的返回 null。 */
-export function codexNoSandboxWhere(d: Draft, machineId: string | null, kind: AgentRuntime["kind"]): string | null {
+export function codexNoSandboxWhere(d: StateView, machineId: string | null, kind: AgentRuntime["kind"]): string | null {
   if (machineId === null || kind !== "codex") return null;
   const m = d.get("machines", machineId);
   const sb = m?.facts?.sandbox ?? null;
@@ -520,9 +521,13 @@ function noSandboxRiskText(where: string): string {
   return `${where}。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件，包括 OpenDots 的助手和别的 Agent 的汇报令牌；它也能改到这台服务器上别的工作区。`;
 }
 
-/** 还没开始干活（简报没发）的、没有沙箱的服务器上的 Codex 用的不是完全访问：派不了（m7-spec 8.3）。返回原因，没问题返回 null。 */
-export function noSandboxLevelProblem(d: Draft, a: Agent): string | null {
-  if (a.briefSent || a.preset === "full_access") return null;
+/**
+ * 没有沙箱的服务器上的 Codex 用的不是完全访问：开不了会话（m7-spec 8.3）。返回原因，没问题返回 null。
+ * 还没开始干活（简报没发）的派不了；已经开始、会话没加载着的也接不着干（监工开会话前会拒绝，N1 复核第 2 条）。
+ * 会话还加载着的照旧（那个会话是沙箱能用时开的，监工不再开新的）。
+ */
+export function noSandboxLevelProblem(d: StateView, a: Agent): string | null {
+  if (a.preset === "full_access" || (a.briefSent && a.sessionLoaded)) return null;
   const where = codexNoSandboxWhere(d, a.machineId ?? null, a.driver);
   return where === null ? null : noSandboxLevelText(where);
 }
@@ -530,6 +535,18 @@ export function noSandboxLevelProblem(d: Draft, a: Agent): string | null {
 /** 你在网页上直接建的（不是外部程序建的）：提交表单就是批准（m2-spec 6.1）。 */
 function userCreatedDirectly(a: Agent): boolean {
   return a.createdBy === "user" && !a.createdViaTokenId;
+}
+
+/**
+ * 没有沙箱的服务器上完全访问的 Codex，这条风险你认过了（m7-spec 8.3，D-349）：你批准过一张写明这条风险的派活卡片，
+ * 或者你在网页上直接新建它时沙箱已经探测成"用不了"（noSandboxRiskAccepted）。新建时还没探测完的不算（表单上写不出这条风险）。
+ * 监工开会话前也照这个兜底（server 的 supervisor）。
+ */
+export function noSandboxRiskCleared(view: StateView, a: Agent): boolean {
+  if (userCreatedDirectly(a) && a.noSandboxRiskAccepted === true) return true;
+  return view
+    .find("requests", { agentId: a.id, kind: "spawn_approval" })
+    .some((r) => hasNoSandboxRisk(r) && r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve");
 }
 
 /** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
@@ -546,7 +563,9 @@ function hasNoSandboxRisk(r: Request | null | undefined): boolean {
  * 排队判断会带着简报开新会话，同样要过这一关）：
  * - 不是完全访问的：派不了，转为 failed，告诉 Dot（等着的批准卡片撤掉）；存着的消息留着，排队判断不会拿它去开会话；
  * - 完全访问的：要有一张写明这条风险、你批准了的卡片；没有的（原来的卡片没写这条风险、批过的是没写的那张、写明风险的被你拒绝了），
- *   撤掉没写的那张，重新建一张写明风险的，排队等你批。Dot、外部程序、工作流都绕不过；你在网页上直接建的不另要批准。
+ *   撤掉没写的那张，重新建一张写明风险的，排队等你批。Dot、外部程序、工作流都绕不过；你在网页上直接建、建的时候沙箱已经探测成
+ *   "用不了"的不另要批准（noSandboxRiskCleared），建的时候还没探测完的照样要批（N1 复核第 3 条）。
+ * 已经开始干活（简报发过）、会话没加载着、又不是完全访问的，同样转为 failed（N1 复核第 2 条）。
  */
 export function holdNoSandboxSpawns(d: Draft): void {
   const candidates = [
@@ -554,25 +573,30 @@ export function holdNoSandboxSpawns(d: Draft): void {
     ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0),
   ];
   for (const a of candidates) {
-    if (a.briefSent || a.archivePending) continue;
+    if (a.archivePending) continue;
     const where = codexNoSandboxWhere(d, a.machineId ?? null, a.driver);
     if (where === null) continue;
     const pending = a.spawnApprovalRequestId ? d.get("requests", a.spawnApprovalRequestId) : null;
     const queued = a.status === "queued";
     if (a.preset !== "full_access") {
+      // 已经开始干活、会话还加载着的：照旧用那个会话（noSandboxLevelProblem）
+      if (!noSandboxLevelProblem(d, a)) continue;
       if (pending?.status === "pending") d.put("requests", { ...pending, status: "cancelled", resolvedAt: d.now });
       const why = noSandboxLevelText(where);
-      const failReason = `${why}，没有启动`;
+      // 已经开始干活的（简报发过、会话没加载着）：接不着干，同样转为 failed、写明原因（N1 复核第 2 条），不再一轮轮去开会话、一次次失败
+      const failReason = a.briefSent ? `${why}，不能接着干活` : `${why}，没有启动`;
       // 已经因为这个转成 failed 的（还存着消息）：不再重复处理、重复告诉 Dot
       if (a.status === "failed" && a.failReason === failReason && !pending) continue;
       const next = setAgent(d, a.id, { spawnApprovalRequestId: null, status: "failed", failReason, queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
-      deliverToAgentDot(d, next, "agent_error", "platform", escapeEnvelope(`Agent「${oneLine(a.title, 120)}」（${a.id}）没有启动：${why}。它已转为 failed，要的话用"完全访问"重新派一个（每次都要用户批准）。`));
+      const what = a.briefSent ? "不能接着干活" : "没有启动";
+      deliverToAgentDot(d, next, "agent_error", "platform", escapeEnvelope(`Agent「${oneLine(a.title, 120)}」（${a.id}）${what}：${why}。它已转为 failed，要的话用"完全访问"重新派一个（每次都要用户批准）。`));
       continue;
     }
-    if (userCreatedDirectly(a)) continue;
+    // 完全访问的：已经开始干活的不在这里管（派活时的批准管的是这一次派活）
+    if (a.briefSent) continue;
     if (pending?.status === "pending" && hasNoSandboxRisk(pending)) continue;
+    if (noSandboxRiskCleared(d, a)) continue;
     const reqs = d.find("requests", { agentId: a.id, kind: "spawn_approval" }, { orderBy: "createdAt" });
-    if (reqs.some((r) => hasNoSandboxRisk(r) && r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve")) continue;
     if (pending?.status === "pending") d.put("requests", { ...pending, status: "cancelled", resolvedAt: d.now });
     const last = reqs.at(-1) ?? null;
     const risk = noSandboxRiskText(where);
@@ -951,6 +975,8 @@ export const agentHandlers: H = {
         spawnApprovalRequestId: approvalId,
         createdBy: "user",
         createdViaTokenId: client?.tokenId ?? null,
+        // 沙箱已经探测成"用不了"时你在网页上提交的：提交就是认了这条风险（m7-spec 8.3）；还没探测完的不算，探测成"用不了"后要你批
+        ...(!client && noSandboxRisk !== null ? { noSandboxRiskAccepted: true } : {}),
         // 全局暂停期间你新建的照常启动（m6-spec 4.7 第 5 点）：记下这一次暂停的编号，排队判断放行第一轮。
         userActedInPause: platformPaused(d)?.pauseId ?? null,
         ...runtimeFields(plan, id),

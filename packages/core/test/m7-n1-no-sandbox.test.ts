@@ -176,15 +176,35 @@ describe("排着队时探测成\"用不了\"（m7-spec 8.3，D-349）", () => {
     expect(startedOf(s, a.agentId)).toBe(true);
   });
 
-  it("你在网页上直接建的：不是完全访问的照样转为 failed；完全访问的提交就是批准，照常启动", () => {
+  it("你在网页上直接建的、建的时候还没探测完：不是完全访问的照样转为 failed；完全访问的要批写明风险的卡片（表单上写不出这条风险，N1 复核第 3 条）", () => {
     const { s, m, remoteWs } = world(null);
     const ww = s.run("user", { type: "agent.create", payload: { workspaceId: remoteWs, title: "改", brief: "改", preset: "workspace_write" } } as CommandBodyInput).result as { agentId: string };
     const full = s.run("user", { type: "agent.create", payload: { workspaceId: remoteWs, title: "改", brief: "改", preset: "full_access" } } as CommandBodyInput).result as { agentId: string };
+    expect(s.get("agents", full.agentId).noSandboxRiskAccepted).toBeUndefined();
     expect(startedOf(s, full.agentId)).toBe(false);
     probed(s, m, NONE);
     expect(s.get("agents", ww.agentId)).toMatchObject({ status: "failed", failReason: expect.stringContaining(WHERE) });
-    expect(s.get("agents", full.agentId).spawnApprovalRequestId).toBeNull();
+    const agent = s.get("agents", full.agentId);
+    expect(agent).toMatchObject({ status: "queued", queuedReason: "spawn_approval" });
+    const card = s.get("requests", agent.spawnApprovalRequestId!);
+    expect(card.dotId).toBeNull();
+    expect(riskOf(s, card.id)).toContain(WHERE);
+    expect(startedOf(s, full.agentId)).toBe(false);
+    approve(s, card.id);
     expect(startedOf(s, full.agentId)).toBe(true);
+  });
+
+  it("你在网页上直接建的、建的时候沙箱已经探测成\"用不了\"：提交就是批准，照常启动；交给 Dot 以后也不另要批", () => {
+    const { s, dotId, remoteWs } = world(NONE);
+    const full = s.run("user", { type: "agent.create", payload: { workspaceId: remoteWs, title: "改", brief: "改", preset: "full_access" } } as CommandBodyInput).result as { agentId: string };
+    expect(s.get("agents", full.agentId)).toMatchObject({ noSandboxRiskAccepted: true, spawnApprovalRequestId: null });
+    expect(startedOf(s, full.agentId)).toBe(true);
+    // 交给 Dot、停下、再发消息（简报发过了也好，没发也好，都不再要这张卡）
+    const other = s.run("user", { type: "agent.create", payload: { workspaceId: remoteWs, title: "改2", brief: "改2", preset: "full_access" } } as CommandBodyInput).result as { agentId: string };
+    s.run("user", { type: "agent.stop", payload: { agentId: other.agentId, by: "user" } } as CommandBodyInput);
+    s.run("user", { type: "agent.handover", payload: { agentId: other.agentId, dotId } } as CommandBodyInput);
+    s.run("dot", { type: "agent.message.send", payload: { agentId: other.agentId, text: "接着干", from: "dot" } });
+    expect(s.get("agents", other.agentId).spawnApprovalRequestId).toBeNull();
   });
 
   it("外部程序建的完全访问：照样要重新批写明风险的卡片", () => {
@@ -282,6 +302,95 @@ describe("拒绝、停止以后再发消息也绕不过写明风险的卡片（N
     expect(s.get("agents", a.agentId).status).toBe("failed");
     expect(startedOf(s, a.agentId)).toBe(false);
     expect(deliveries(s, dotId, "agent_error")).toHaveLength(before);
+  });
+});
+
+describe("重新连上、身份变了、开始以后探测结果变了（N1 复核第二轮）", () => {
+  const ID_B = { machineIdHash: "b".repeat(64), uid: 1000 };
+  const agentEffects = (s: CoreSim, agentId: string) => s.pending(undefined, (e) => (e.body.payload as { agentId?: string }).agentId === agentId && e.body.type.startsWith("agent."));
+  const offline = (s: CoreSim, m: string) => s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "offline", reason: "断了", lostProcessIds: [] } } as CommandBodyInput);
+  const ready = (s: CoreSim, m: string, identity = ID_A) => s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: identity } } as CommandBodyInput);
+
+  it("重新连上时连接管理把沙箱清成\"还没探测完\"：批过普通卡、排着队的完全访问不启动，探测成\"用不了\"后要批写明风险的卡", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    offline(s, m);
+    const a = spawn(s, dotId, remoteWs, { preset: "full_access" });
+    approve(s, a.approvalRequestId!);
+    // 连接管理连上：先提交清掉沙箱的事实，再报 ready（connection.ts）
+    patchMachine(s, m, { facts: { ...s.get("machines", m).facts, sandbox: null } as MachineFacts });
+    ready(s, m);
+    expect(s.get("agents", a.agentId)).toMatchObject({ status: "queued", queuedReason: "machine_unavailable" });
+    expect(startedOf(s, a.agentId)).toBe(false);
+    probed(s, m, NONE);
+    const agent = s.get("agents", a.agentId);
+    expect(agent).toMatchObject({ status: "queued", queuedReason: "spawn_approval" });
+    expect(riskOf(s, agent.spawnApprovalRequestId!)).toContain(WHERE);
+    expect(startedOf(s, a.agentId)).toBe(false);
+  });
+
+  it("身份变了、你确认：上一台的沙箱结果清掉，探测完之前不派 Codex；探测成\"用不了\"后要批写明风险的卡", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    offline(s, m);
+    const a = spawn(s, dotId, remoteWs, { preset: "full_access" });
+    approve(s, a.approvalRequestId!);
+    expect(ready(s, m, ID_B).result).toMatchObject({ state: "identity_changed" });
+    s.run("user", { type: "machine.confirm_identity", payload: { machineId: m, identity: ID_B } });
+    expect(s.get("machines", m).facts?.sandbox).toBeNull();
+    ready(s, m, ID_B);
+    expect(s.get("machines", m).link.state).toBe("ready");
+    expect(s.get("agents", a.agentId)).toMatchObject({ status: "queued", queuedReason: "machine_unavailable" });
+    expect(startedOf(s, a.agentId)).toBe(false);
+    probed(s, m, NONE);
+    expect(riskOf(s, s.get("agents", a.agentId).spawnApprovalRequestId!)).toContain(WHERE);
+    expect(startedOf(s, a.agentId)).toBe(false);
+  });
+
+  it("派活时不用批（比如任务单的单模型授权已经覆盖）的完全访问，排着队时探测成\"用不了\"：建一张写明风险的卡", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    offline(s, m);
+    const tmpl = s.get("agents", spawn(s, dotId, remoteWs, { preset: "full_access" }).agentId);
+    // 模拟派活时批准已被覆盖：名下没有任何派活卡片
+    const a = { agentId: "agt_n1_covered" };
+    s.state.applyEvent({ type: "agent.updated", payload: { ...tmpl, id: a.agentId, spawnApprovalRequestId: null, status: "queued", queuedReason: "machine_unavailable", queuedAt: s.now } });
+    patchMachine(s, m, { facts: { ...s.get("machines", m).facts, sandbox: NONE } as MachineFacts });
+    ready(s, m);
+    const agent = s.get("agents", a.agentId);
+    expect(agent).toMatchObject({ status: "queued", queuedReason: "spawn_approval" });
+    const card = s.get("requests", agent.spawnApprovalRequestId!);
+    expect(card.body.startsWith(`【风险】${WHERE}`)).toBe(true);
+    expect(card.data).toMatchObject({ preset: "full_access", machineId: m, workspaceId: remoteWs, noSandboxRisk: expect.stringContaining(WHERE) });
+    expect(startedOf(s, a.agentId)).toBe(false);
+    approve(s, card.id);
+    expect(startedOf(s, a.agentId)).toBe(true);
+  });
+
+  it("已经开始干活、会话没加载着、不是完全访问的，探测成\"用不了\"后再发消息：转为 failed、写明原因，只告诉 Dot 一次，不再去开会话", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    const a = spawn(s, dotId, remoteWs, { preset: "workspace_write" });
+    s.state.applyEvent({ type: "agent.updated", payload: { ...s.get("agents", a.agentId), status: "idle", briefSent: true, sessionLoaded: false, queuedReason: null } });
+    probed(s, m, NONE);
+    const before = agentEffects(s, a.agentId).length;
+    s.run("dot", { type: "agent.message.send", payload: { agentId: a.agentId, text: "接着干", from: "dot" } });
+    const after = s.get("agents", a.agentId);
+    expect(after.status).toBe("failed");
+    expect(after.failReason).toContain(WHERE);
+    expect(after.failReason).toContain("不能接着干活");
+    expect(agentEffects(s, a.agentId)).toHaveLength(before);
+    const msgs = deliveries(s, dotId, "agent_error");
+    expect((msgs.at(-1) as { text: string }).text).toContain(`（${a.agentId}）不能接着干活：${WHERE}`);
+    s.run("dot", { type: "agent.message.send", payload: { agentId: a.agentId, text: "再试", from: "dot" } });
+    expect(s.get("agents", a.agentId).status).toBe("failed");
+    expect(agentEffects(s, a.agentId)).toHaveLength(before);
+    expect(deliveries(s, dotId, "agent_error")).toHaveLength(msgs.length);
+  });
+
+  it("会话还加载着的（沙箱能用时开的）：探测成\"用不了\"后照旧用那个会话，不转 failed", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    const a = spawn(s, dotId, remoteWs, { preset: "workspace_write" });
+    s.state.applyEvent({ type: "agent.updated", payload: { ...s.get("agents", a.agentId), status: "idle", briefSent: true, sessionLoaded: true, queuedReason: null } });
+    probed(s, m, NONE);
+    s.run("dot", { type: "agent.message.send", payload: { agentId: a.agentId, text: "接着干", from: "dot" } });
+    expect(s.get("agents", a.agentId).status).not.toBe("failed");
   });
 });
 
