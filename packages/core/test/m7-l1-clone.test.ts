@@ -87,6 +87,7 @@ describe("project.clone：拒绝的情况（10.1、10.2）", () => {
       ["https://github.com/acme/repo.git --upload-pack=x", "空白"],
       ["https://github.com/a\nb", "控制字符"],
       ["https://user:token@github.com/a/b.git", "口令"],
+      ["https://ghp_0123456789abcdef@github.com/a/b.git", "用户名"],
       ["/srv/repo.git", "本机路径"],
       ["git@-oProxyCommand=x:a/b", "三种写法"],
       ["https://-host/a", "- 开头"],
@@ -157,11 +158,11 @@ describe("project.clone 的结果（10.3）", () => {
 
   it("失败：不登记，发一条 project_clone 通知，带原因、写明目标目录没动、不自动重试；地址里的用户信息打码", () => {
     const { s, machineId } = readyMachine();
-    s.run("user", clone(machineId, { url: "https://bot@github.com/acme/repo.git" }));
+    s.run("user", clone(machineId, { url: "ssh://bot@github.com/acme/repo.git" }));
     s.fail(s.one("project.clone"), "clone 失败：fatal: repository not found", { failureKind: "other", message: "clone 失败：fatal: repository not found" });
     expect(s.state.find("projects", {})).toHaveLength(0);
     const [n] = s.state.find("notifications", { kind: "project_clone" });
-    expect(n?.title).toBe("在服务器 gpu1 上 clone https://***@github.com/acme/repo.git 没成");
+    expect(n?.title).toBe("在服务器 gpu1 上 clone ssh://***@github.com/acme/repo.git 没成");
     expect(n?.body).toContain("repository not found");
     expect(n?.body).toContain("目标目录 /home/u/repo 没动");
     expect(n?.body).toContain("不会自动重试");

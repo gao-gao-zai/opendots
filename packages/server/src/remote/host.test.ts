@@ -380,6 +380,12 @@ describe.runIf(isLinux)("经真的助手", () => {
     await expect(host.fs.realpath(path.join(r.base, "nope"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await host.fs.list(r.base)).map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
     expect(await host.fs.list(path.join(r.base, "nope"))).toEqual([]);
+    // 拒绝读取清单用的 listChecked：不在为 null，带 truncated
+    expect(await host.fs.listChecked!(path.join(r.base, "nope"))).toBeNull();
+    expect(await host.fs.listChecked!(path.join(r.base, "f.txt"))).toBeNull();
+    const checked = await host.fs.listChecked!(r.base);
+    expect(checked?.truncated).toBe(false);
+    expect(checked?.entries.map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
 
     const d = path.posix.join(dirs.tmp, "runs", "job1", "a", "b");
     await host.fs.mkdirp(d);

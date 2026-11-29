@@ -227,6 +227,17 @@ describe("命令（m7-spec 12.2）", () => {
     expect(parse("machine.update", { machineId: MID, sshAlias: "-x" }).success).toBe(false);
   });
 
+  it("要继承的环境变量不能填会换掉配置目录的名字（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）", () => {
+    const base = { name: "gpu1", sshAlias: "u@gpu1.example", singleUserAck: true };
+    for (const n of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"]) {
+      expect(parse("machine.update", { machineId: MID, settings: { inheritEnv: ["A", n] } }).success, n).toBe(false);
+      expect(parse("machine.create", { ...base, settings: { inheritEnv: [n] } }).success, n).toBe(false);
+    }
+    expect(parse("machine.create", { ...base, settings: { inheritEnv: ["OPENAI_BASE_URL"] } }).success).toBe(true);
+    // 存着的机器记录照样能读（服务器拼环境时滤掉）
+    expect(MachineSettings.safeParse({ inheritEnv: ["CODEX_HOME"] }).success).toBe(true);
+  });
+
   it("确认指纹、身份带你看到的那份；放弃进程带编号", () => {
     expect(parse("machine.confirm_host_key", { machineId: MID, fingerprints: [FP] }).success).toBe(true);
     expect(parse("machine.confirm_host_key", { machineId: MID, fingerprints: [] }).success).toBe(false);

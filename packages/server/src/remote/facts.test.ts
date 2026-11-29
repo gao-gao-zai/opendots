@@ -25,6 +25,7 @@ function base(): Record<string, string | Buffer> {
     env_user: "me",
     env_shell: "/bin/bash",
     env_lang: "C.UTF-8",
+    codex_home: "",
     boot_id: "3f2b6a1e-1d2c-4e5f-8a9b-0c1d2e3f4a5b",
     machine_id_hash: "a".repeat(64),
     env_names: "PATH\nHOME\nhttps_proxy\nNO_PROXY",
@@ -92,6 +93,14 @@ describe("探测事实", () => {
     expect(f.installed).toEqual({ helper: false, runSh: false, runner: null });
     expect(f.diskFreeKiB).toBe(123456);
     expect(f.claudeSdk).toBeNull();
+    expect(f.codexHome).toBeNull();
+  });
+
+  it("服务器环境里的 CODEX_HOME（8.4）：记下规范化的路径，不规范的不合格", () => {
+    expect(run({ codex_home: "/data/codex-home" }).codexHome).toBe("/data/codex-home");
+    expect(factOf({ codex_home: "/data/../codex" })).toBe("codex_home");
+    expect(factOf({ codex_home: "rel/codex" })).toBe("codex_home");
+    expect(factOf({ codex_home: undefined })).toBe("codex_home");
   });
 
   it("服务器自己装的 SDK（8.2）：目录和版本都有时记下", () => {

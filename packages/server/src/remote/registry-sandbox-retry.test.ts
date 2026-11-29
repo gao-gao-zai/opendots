@@ -81,6 +81,8 @@ function world(probe: () => Promise<unknown>) {
     isClosed: false,
     request: async (op) => {
       if (op === "sandbox.probe") return probe();
+      // 拒绝读取清单要现列的目录：都是空的
+      if (op === "fs.list") return { entries: [], truncated: false };
       throw new Error(`假连接不支持 ${op}`);
     },
   };

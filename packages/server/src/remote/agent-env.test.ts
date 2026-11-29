@@ -48,6 +48,12 @@ describe("remote/agent-env：环境（8.4、9.1）", () => {
     expect(remoteCodexAgentEnv(m, true)).toEqual({});
   });
 
+  it("以前存下的保留名字（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）不继承：配置目录不会被登录环境换掉", () => {
+    const m = machine({ inheritEnv: ["CUDA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"] });
+    expect(remoteInheritEnv(m, { network: false }).names).toEqual(["CUDA_HOME"]);
+    expect(remoteInheritEnv(m, { network: true, prefixes: ["CLAUDE_CODE_"] }).names).not.toContain("CLAUDE_CONFIG_DIR");
+  });
+
   it("机器设置里填了代理：本机拼上（大小写都有、NO_PROXY 带回环地址），不再继承服务器环境里的代理", () => {
     const m = machine({ proxy: { https: "http://proxy:3128", noProxy: "corp.lan,localhost" } });
     expect(hasMachineProxy(m)).toBe(true);
@@ -164,10 +170,9 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
     };
     const host = {
       fs: {
-        list: async (dir: string) => {
+        listChecked: async (dir: string) => {
           const d = dirs[dir];
-          if (!d) throw new Error("ENOENT");
-          return d;
+          return d ? { entries: d, truncated: false } : null;
         },
       },
     } as unknown as Parameters<typeof remoteDenyReadEntries>[0]["host"];

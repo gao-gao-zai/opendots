@@ -53,6 +53,8 @@ export interface ProbeFacts {
   /** sshd 起命令时的工作目录（realpath 过，等于 home），布局的根在它下面的 .opendots-remote/。 */
   cwd: string;
   env: { path: string; user: string | null; shell: string | null; lang: string | null; names: string[] };
+  /** 探测时服务器环境里的 CODEX_HOME（realpath 过）；没设、目录不在为 null（Codex 默认的 ~/.codex）。 */
+  codexHome: string | null;
   bootId: string;
   machineIdHash: string;
   programs: Record<ProgramName, ProgramFact>;
@@ -160,6 +162,7 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
   const envUser = optional(get("env_user"), (b) => line("env_user", b, 256));
   const envShell = optional(get("env_shell"), (b) => line("env_shell", b, 4096));
   const envLang = optional(get("env_lang"), (b) => line("env_lang", b, 256));
+  const codexHome = optional(get("codex_home"), (b) => pathFact("codex_home", b));
 
   const namesText = text("env_names", get("env_names"), 512 * 300);
   const names = [...new Set(namesText.split("\n").filter((n) => n !== ""))];
@@ -236,6 +239,7 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
     home: passwdHome,
     cwd,
     env: { path: envPath, user: envUser, shell: envShell, lang: envLang, names },
+    codexHome,
     bootId: bootText,
     machineIdHash,
     programs,

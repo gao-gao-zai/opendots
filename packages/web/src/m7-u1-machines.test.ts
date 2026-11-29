@@ -131,6 +131,14 @@ describe("机器设置（9.1、9.2、8.2、11.2）", () => {
     expect(settingsIssues(bad).find((i) => i.field === "proxy.https")?.message).toContain("在服务器的环境里配");
   });
 
+  it("会换掉配置目录的变量（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）不能继承", () => {
+    const f = settingsFormOf(mv());
+    const issues = settingsIssues({ ...f, inheritEnv: "OPENAI_API_KEY\nCODEX_HOME\nCLAUDE_CONFIG_DIR\nXDG_CONFIG_HOME" });
+    expect(issues.map((i) => i.field)).toEqual(["inheritEnv"]);
+    expect(issues[0]?.message).toContain("CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME 不能继承");
+    expect(settingsIssues({ ...f, inheritEnv: "OPENAI_API_KEY\ncodex_home" })).toEqual([]);
+  });
+
   it("只带改了的；settings 里给的那几组整组替换；空的不写", () => {
     const m = mv({ settings: { paths: { node: "/opt/node" }, proxy: {}, inheritEnv: ["A"], maxConcurrentHostAgents: 1 } });
     const f = settingsFormOf(m);

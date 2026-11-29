@@ -22,6 +22,7 @@ function facts(over: Partial<ProbeFacts> = {}, programs: Partial<ProbeFacts["pro
     home: "/home/me",
     cwd: "/home/me",
     env: { path: "/usr/bin:/bin", user: "me", shell: "/bin/bash", lang: null, names: ["PATH"] },
+    codexHome: null,
     bootId: "a".repeat(32),
     machineIdHash: "b".repeat(64),
     programs: {

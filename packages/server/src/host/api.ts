@@ -36,6 +36,11 @@ export interface HostFs {
   statBatch(paths: readonly string[], opts?: { follow?: boolean }): Promise<(HostStat | null)[]>;
   /** 只列一层（不跟随符号链接）；目录不存在、读不了时为空。服务器上最多 1000 个。 */
   list(dir: string): Promise<HostDirent[]>;
+  /**
+   * 只列一层，不吞错（服务器上有，拒绝读取清单用，8.4）：目录不在、不是目录为 null，别的错照样抛；
+   * `truncated` 为 true 时只给了前 1000 个。本机没有（本机的清单直接读 fs）。
+   */
+  listChecked?(dir: string): Promise<{ entries: HostDirent[]; truncated: boolean } | null>;
   /** 建目录（连上级）。服务器上 0700，只许在 `clients/<实例编号>/` 下面。 */
   mkdirp(dir: string): Promise<void>;
   /** 删掉（目录连里面的）；不存在不算错。服务器上只许在 `clients/<实例编号>/` 下面。 */

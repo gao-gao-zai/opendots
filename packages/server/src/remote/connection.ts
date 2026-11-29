@@ -282,6 +282,24 @@ function sameIdentity(a: MachineIdentity, b: MachineIdentity): boolean {
   return a.machineIdHash === b.machineIdHash && a.uid === b.uid;
 }
 
+/**
+ * 重新检测（2.3）跑出来的探测结果能不能提交（3.5）：要和记下的身份、当前连接握手时助手报的身份和 boot id 对得上，
+ * 连着时 home 也不能变。连着时改了别名（指到同一台主机的另一个账号）再点重新检测，事实就会换成另一个账号的，
+ * 旧会话上的 HOME、拒绝读取清单都按错的 home 算。对不上返回原因（不提交），对得上返回 null。
+ */
+export function refreshedFactsProblem(p: Pick<ProbeFacts, "uid" | "machineIdHash" | "bootId" | "home">, o: { identity: MachineIdentity | null; hello: Pick<HelperHello, "identity" | "bootId"> | null; home: string | null }): string | null {
+  const probed: MachineIdentity = { machineIdHash: p.machineIdHash, uid: p.uid };
+  if (o.identity !== null && !sameIdentity(o.identity, probed)) {
+    return "重新检测到的服务器身份（machine-id 或 uid）和记下的不一样：别名可能指到了别的机器或别的账号。没有更新，断开重连后在机器页核对";
+  }
+  if (o.hello !== null) {
+    if (!sameIdentity(o.hello.identity, probed)) return "重新检测到的服务器身份（machine-id 或 uid）和当前连接的不一样：别名可能改过了。没有更新，断开重连后再检测";
+    if (o.hello.bootId !== p.bootId) return "重新检测时服务器的 boot id 和当前连接的不一样（服务器重启过）。没有更新，等重新连上后再检测";
+    if (o.home !== null && o.home !== p.home) return `重新检测到的 home（${p.home}）和当前连接的（${o.home}）不一样。没有更新，断开重连后再检测`;
+  }
+  return null;
+}
+
 function lastLine(s: string): string {
   const lines = s
     .split("\n")
@@ -657,7 +675,7 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
 
 // ---------- 事实：探测的结果 → 合同里的 MachineFacts ----------
 
-/** 探测（3.5，已逐项核对）→ machine.facts 的内容。环境变量只有 PATH、HOME、USER、SHELL、LANG 的值，代理只有打码后的主机。 */
+/** 探测（3.5，已逐项核对）→ machine.facts 的内容。环境变量只有 PATH、HOME、USER、SHELL、LANG 的值和 CODEX_HOME（realpath 过的路径），代理只有打码后的主机。 */
 export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isolation"]; probedAt: string }): MachineFacts {
   const prog = (name: keyof ProbeFacts["programs"]): MachineFacts["programs"]["node"] => {
     const f = p.programs[name];
@@ -687,7 +705,7 @@ export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isol
     bootId: p.bootId,
     machineIdHash: p.machineIdHash,
     programs: { node: prog("node"), npm: prog("npm"), git: prog("git"), codex: prog("codex"), claude: prog("claude"), bwrap: prog("bwrap") },
-    codexHome: null,
+    codexHome: p.codexHome,
     claudeSdk: p.claudeSdk,
     systemdUser: p.systemd.user,
     cgroupV2: p.cgroupV2,

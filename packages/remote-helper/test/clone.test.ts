@@ -178,14 +178,14 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     const t = await start();
     mkdirSync(join(t.work, "keep"));
     writeFileSync(join(t.work, "other.txt"), "x");
-    const p = t.rpc.request("project.clone", { cloneId: cloneId(), url: "https://bot@h.example/fail.git", targetPath: join(t.work, "keep"), branch: null });
+    const p = t.rpc.request("project.clone", { cloneId: cloneId(), url: "ssh://bot@h.example/fail.git", targetPath: join(t.work, "keep"), branch: null });
     const err = await p.then(
       () => null,
       (e: unknown) => e as { code: string; message: string },
     );
     expect(err?.code).toBe("clone_failed");
     expect(err?.message).toContain("退出码 128");
-    expect(err?.message).toContain("fatal: could not read from https://***@h.example/fail.git");
+    expect(err?.message).toContain("fatal: could not read from ssh://***@h.example/fail.git");
     expect(err?.message).not.toContain("bot@");
     expect(readdirSync(t.work).sort()).toEqual(["keep", "other.txt"]);
     expect(readdirSync(join(t.work, "keep"))).toEqual([]);

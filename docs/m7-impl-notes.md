@@ -224,6 +224,13 @@
 - testkit 的 `m7-p1-world.ts` 两边都加了选项（N1 的 realSandbox，A2 的 runner、remoteEnv、localSecrets），合并时都留下。
 - 用户文档写在两份 README 的"在 SSH 服务器上做项目"一节。Node、claude 的安装没写具体命令，只给文档链接，和网页一致（9.2"没核对过的不写进去"）。
 
+### 整体审查（安全）的修复
+
+- SEC-1：探测脚本收集服务器环境里的 `CODEX_HOME`（realpath 过，`codex_home`），写进 `facts.codexHome`；以前一直是 null，`otherCodexHomes` 的保护没起作用。"要继承的环境变量"不许填 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`（命令、网页表单拒绝；以前存下的拼环境时滤掉），配置目录在服务器上的条目里填。
+- SEC-2：重新检测要和记下的身份、当前连接的身份和 boot id 对得上，连着时 home 也不能变，对不上不提交。
+- SEC-3：https 的 clone 地址连用户名也不收（令牌当用户名的写法会留在事件库和 `.git/config`），ssh 的用户名照收。合同、助手两份一起改。
+- SEC-4：项目检查、沙箱探测的拒绝读取清单改用 `fs.listChecked`（不吞错、带 truncated），列目录失败时关上：CODEX_HOME 列不出、列不全整个拒绝；clients/ 等列不出、列不全抛出去。Codex Agent 那条路的 `remoteListDir` 也认 truncated。
+
 ## 前两批整合时的处理
 
 - `fs.list` 只留 G1 的一份。不是目录的错误码改成 `not_directory`；最后一段是指向目录的符号链接时照样列出来（CODEX_HOME 是符号链接时下面的文件也该进拒绝清单）。

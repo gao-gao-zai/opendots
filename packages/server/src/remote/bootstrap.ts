@@ -163,6 +163,8 @@ f env_path "$\{PATH:-}"
 f env_user "$\{USER:-}"
 f env_shell "$\{SHELL:-}"
 f env_lang "$\{LANG:-}"
+# 服务器环境里的 CODEX_HOME（拒绝读取清单要按它算，8.4）：realpath 过；没设、指的目录不在为空
+f codex_home "$(od_realdir "$\{CODEX_HOME:-}")"
 f boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 if OD_MH=$(od_mid /etc/machine-id /var/lib/dbus/machine-id); then f machine_id_hash "$OD_MH"; fi
 
