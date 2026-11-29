@@ -15,7 +15,7 @@ afterEach(() => reaper.cleanup());
 
 /** fs.list 只有一份实现（G1 的 FsOps，3.6）；它只读、不看实例目录。 */
 const fsList = (params: { path: string }): Promise<FsListResult> =>
-  new FsOps(instanceLayout("/nonexistent-odr-root", "inst_fslist"), () => {}).list(params.path);
+  new FsOps(instanceLayout("/nonexistent-odr-root", "0123456789abcdef"), () => {}).list(params.path);
 
 function fakeShell(body: string): string {
   const dir = reaper.tmp("odr-login-");

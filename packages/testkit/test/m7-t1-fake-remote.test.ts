@@ -371,7 +371,8 @@ describe.skipIf(process.platform === "win32")("主连接：run.sh、真助手、
       const c = await connectMain(remote, kh, bundle);
       const rpc = new RpcClient(c.mux);
       const p = sim.pathApi.join(remote.home, ".opendots-remote", "clients");
-      await expect(rpc.request("fs.realpath", { path: p })).rejects.toThrow();
+      // fs.realpath 已经由 G1 实现：posix 路径照常回结果，win32 拼的路径被 schema 拒；这里只看绊线记没记下
+      await rpc.request("fs.realpath", { path: p }).catch(() => null);
       await tick(50);
       if (sim.platform === "win32") {
         expect(remote.violations()).toHaveLength(1);
