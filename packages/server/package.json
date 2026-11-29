@@ -12,7 +12,8 @@
     "./process/pgroup": "./src/process/pgroup.ts",
     "./process/proctable": "./src/process/proctable.ts",
     "./process/backend": "./src/process/backend.ts",
-    "./process/resolve": "./src/process/resolve.ts"
+    "./process/resolve": "./src/process/resolve.ts",
+    "./proxy/ports": "./src/proxy/ports.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."
