@@ -212,25 +212,32 @@ export function sshEnv(hostEnv: NodeJS.ProcessEnv, platform: NodeJS.Platform): R
 
 // ---------- ssh 程序 ----------
 
+/** 报错里指给你的那一项（网页 设置 → 机器 → 本机的 ssh 程序，存在 settings.remote.sshProgram）。 */
+export const SSH_PROGRAM_SETTING = "设置 → 机器 的“本机的 ssh 程序”";
+
 /**
- * ssh 程序的绝对路径（14.1，第 20 节第 15 题）：机器设置里填了就用它（必须是绝对路径、存在、可执行）；
- * 没填时 Linux 用 PATH 里的 `ssh`，Windows 用 `%SystemRoot%\System32\OpenSSH\ssh.exe`。
+ * ssh 程序的绝对路径（14.1，第 20 节第 15 题）：设置里填了（`settings.remote.sshProgram`，设置 → 机器 的"本机的 ssh 程序"）
+ * 就用它（必须是绝对路径、存在、可执行）；没填时 Linux 用 PATH 里的 `ssh`，Windows 用 `%SystemRoot%\System32\OpenSSH\ssh.exe`。
  */
 export function resolveSshProgram(opts: { platform: NodeJS.Platform; hostEnv: NodeJS.ProcessEnv; configured?: string | null; fs?: ResolveFs }): string {
   const fs = opts.fs ?? realResolveFs;
   const win = opts.platform === "win32";
   const pathApi = win ? nodePath.win32 : nodePath.posix;
-  const check = (p: string, what: string): string => {
-    if (!pathApi.isAbsolute(p)) throw new SshConfigError("program", `${what}应是绝对路径：${p}`);
-    if (!fs.isExecutable(p)) throw new SshConfigError("program", `${what}不存在或不能执行：${p}`);
+  const check = (p: string, what: string, tail = ""): string => {
+    if (!pathApi.isAbsolute(p)) throw new SshConfigError("program", `${what}应是绝对路径：${p}${tail}`);
+    if (!fs.isExecutable(p)) throw new SshConfigError("program", `${what}不存在或不能执行：${p}${tail}`);
     return p;
   };
-  if (opts.configured) return check(opts.configured, "机器设置里的 ssh 程序");
+  if (opts.configured) return check(opts.configured, "设置里的 ssh 程序");
   if (win) {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(opts.hostEnv)) if (typeof v === "string") env[k] = v;
     const root = envGet(env, "SystemRoot", true) ?? "C:\\Windows";
-    return check(nodePath.win32.join(root, "System32", "OpenSSH", "ssh.exe"), "系统自带的 ssh ");
+    return check(
+      nodePath.win32.join(root, "System32", "OpenSSH", "ssh.exe"),
+      "系统自带的 ssh ",
+      `。请在 Windows 的"可选功能"里装 OpenSSH 客户端，或在 ${SSH_PROGRAM_SETTING} 里填 ssh.exe 的绝对路径`,
+    );
   }
   const env: Record<string, string> = {};
   const p = opts.hostEnv.PATH;
@@ -238,7 +245,7 @@ export function resolveSshProgram(opts: { platform: NodeJS.Platform; hostEnv: No
   try {
     return resolveCommand("ssh", { env, cwd: "/", platform: opts.platform, fs });
   } catch {
-    throw new SshConfigError("program", "PATH 里找不到 ssh，请安装 OpenSSH 客户端，或在机器设置里填 ssh 程序的绝对路径");
+    throw new SshConfigError("program", `PATH 里找不到 ssh，请安装 OpenSSH 客户端，或在 ${SSH_PROGRAM_SETTING} 里填 ssh 程序的绝对路径`);
   }
 }
 

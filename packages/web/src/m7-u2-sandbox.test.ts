@@ -124,7 +124,7 @@ describe("合并：服务器上的沙箱用不了（8.3，W1 留给 U2 的文字
 describe("clone 刚发出去（第 10 节）", () => {
   it("进度里还没有这一次：写等服务器开始，不当成进度丢了", () => {
     const html = ssr((qc) => qc.setQueryData(qk.machineClones("mch_1"), { machineId: "mch_1", items: [] }))(
-      createElement(CloneProgress, { ticket: { machineId: "mch_1", effectId: "eff_1", targetPath: "/srv/app" }, projects: [] }),
+      createElement(CloneProgress, { ticket: { machineId: "mch_1", effectId: "eff_1", targetPath: "/srv/app" } }),
     );
     expect(html).toContain("已经发出，等服务器开始 clone…");
     expect(html).not.toContain("没拿到这次 clone 的进度");

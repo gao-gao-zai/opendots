@@ -3,7 +3,7 @@
 // 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readFile, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
@@ -106,6 +106,7 @@ import { docDiffFor, machineOfWorkspace, probeProjectDir, probeRemoteProjectDir,
 import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { CloneTracker, createProjectCloneHandler } from "./remote/clone.ts";
+import { loadRemotePayload } from "./remote/payload.ts";
 import { createLocalHost } from "./host/local.ts";
 import type { Host } from "./host/api.ts";
 import { RemoteProcessManager } from "./remote/backend.ts";
@@ -1126,7 +1127,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     pendingKeysPath: join(paths.dataDir, "remote", "pending_known_hosts"),
     tmpDir: paths.tmpDir,
     // 助手和 claude-runner 一起传（8.2）；没有打包好的 runner（开发时）就不传
-    payload: async () => ({ helper: await readFile(remoteHelperFile), runner: remoteRunnerFile === null ? null : await readFile(remoteRunnerFile) }),
+    payload: () => loadRemotePayload({ helperFile: remoteHelperFile, runnerFile: remoteRunnerFile, fromSource: L.appDir === null }),
     ...(platform === "win32"
       ? { odjob: createOdjobProvider({ dataDir: paths.dataDir, ...(L.odjobExe ? { odjobPath: L.odjobExe } : {}), hostEnv: hostEnv as NodeJS.ProcessEnv }), dataDir: paths.dataDir }
       : {}),
@@ -1136,6 +1137,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ingress: (req, res, c) => mcp.handleIngress(req, res, c),
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
+    // 第 20 节第 15 题：ssh 程序网页上能改（设置 → 机器 → 本机的 ssh 程序），每次拨号时读
+    configuredSshProgram: () => settings().remote.sshProgram,
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
     // 重连时先等旧连接上没定下来的 process.started；清理结果不报这次连接起的（P1 复核第 1 条）
     remoteProcesses: () => remoteProcesses,

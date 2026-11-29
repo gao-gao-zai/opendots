@@ -602,7 +602,7 @@ export class ProcessService {
   private async checkRunner(arg: string | undefined): Promise<void> {
     const facts = this.facts!;
     const want = this.runnerHash;
-    if (want === null) throw new OpError(RUNNER_MISMATCH, "本机没有传 claude-runner.mjs，起不了 runner");
+    if (want === null) throw new OpError(RUNNER_MISMATCH, "本机没有传 claude-runner.mjs，起不了 runner（从源码跑的 OpenDots 没有打包好的 runner，服务器上的 Claude 要用出包后的 OpenDots）");
     const expected = posix.join(this.layout.root, "bin", facts.helperVersion, "claude-runner.mjs");
     if (arg !== expected) throw new OpError(RUNNER_MISMATCH, `runner 的路径应是 ${expected}`);
     let got: string;

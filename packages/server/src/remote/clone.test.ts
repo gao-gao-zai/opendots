@@ -10,7 +10,7 @@ import { fx } from "../store/fixtures.ts";
 import { routeAccess } from "../http/auth.ts";
 import { FakeClock, makeHarness } from "../http/test-helpers.ts";
 import { EffectFatalError } from "../types.ts";
-import { type CloneSession, CloneTracker, createProjectCloneHandler } from "./clone.ts";
+import { type CloneSession, type CloneStatus, CloneTracker, cloneView, createProjectCloneHandler } from "./clone.ts";
 
 const URLS = [
   "https://github.com/acme/repo.git",
@@ -158,7 +158,59 @@ describe("project.clone 动作（本机，10.3）", () => {
   });
 });
 
+describe("clone 好了以后的登记情况（cloneView，EDGE-3）", () => {
+  const done = (over: Partial<CloneStatus> = {}): CloneStatus => ({
+    effectId: "eff_1",
+    commandId: "cmd_1",
+    machineId: "mch_1",
+    url: "https://h/a",
+    targetPath: "/home/u/a",
+    state: "succeeded",
+    phase: null,
+    percent: 100,
+    message: null,
+    rootPath: "/home/u/a",
+    startedAt: "2026-11-30T00:00:00.000Z",
+    updatedAt: "2026-11-30T00:01:00.000Z",
+    ...over,
+  });
+  const store = (o: { running?: boolean; project?: { id: string; createdAt: string } | null }) =>
+    ({
+      effects: (w: { effectId?: string; status?: readonly string[] }) =>
+        o.running && w.effectId === "eff_1" && w.status?.includes("running") ? [{ effectId: "eff_1", status: "running" }] : [],
+      find: (c: string, w: { machineId?: string; rootPath?: string }) =>
+        c === "projects" && o.project && w.machineId === "mch_1" && w.rootPath === "/home/u/a" ? [{ id: o.project.id, createdAt: o.project.createdAt }] : [],
+    }) as never;
+
+  it("core 还没处理完结果：pending", () => {
+    expect(cloneView(store({ running: true }), done())).toMatchObject({ registration: "pending", projectId: null });
+  });
+  it("处理完了、clone 回结果之后建的项目：registered，带项目编号", () => {
+    expect(cloneView(store({ project: { id: "prj_1", createdAt: "2026-11-30T00:01:00.500Z" } }), done())).toMatchObject({ registration: "registered", projectId: "prj_1" });
+  });
+  it("目录早就登记过：existing，链到那个项目", () => {
+    expect(cloneView(store({ project: { id: "prj_old", createdAt: "2026-01-01T00:00:00.000Z" } }), done())).toMatchObject({ registration: "existing", projectId: "prj_old" });
+  });
+  it("处理完了却没有项目（服务器删了、目录不合格）：not_registered", () => {
+    expect(cloneView(store({ project: null }), done())).toMatchObject({ registration: "not_registered", projectId: null });
+  });
+  it("还在跑、失败的：两项都是 null", () => {
+    expect(cloneView(store({ running: true }), done({ state: "running", rootPath: null }))).toMatchObject({ registration: null, projectId: null });
+    expect(cloneView(store({}), done({ state: "failed", rootPath: null, message: "x" }))).toMatchObject({ registration: null, projectId: null });
+  });
+});
+
 describe("GET /machines/:id/clones", () => {
+  it("成功的带上登记情况", async () => {
+    const tracker = new CloneTracker(new FakeClock());
+    tracker.start({ effectId: "eff_9", commandId: "cmd_9", machineId: "mch_1", url: "https://h/a", targetPath: "/home/u/a" });
+    tracker.finish("eff_9", { ok: true, rootPath: "/home/u/a" });
+    const h = await makeHarness({ projectClones: (id) => tracker.list(id) });
+    h.store.append({ type: "machine.updated", payload: fx.machine() });
+    const r = await h.request("GET", "/api/v1/machines/mch_1/clones");
+    // 动作记录不在（已经处理完）、也没有项目：没登记上
+    expect(await r.json()).toEqual({ machineId: "mch_1", items: [expect.objectContaining({ effectId: "eff_9", state: "succeeded", registration: "not_registered", projectId: null })] });
+  });
   it("给这台机器的进度；没有的机器 404；只认网页会话", async () => {
     const tracker = new CloneTracker(new FakeClock());
     tracker.start({ effectId: "eff_1", commandId: "cmd_1", machineId: "mch_1", url: "https://h/a", targetPath: "/home/u/a" });

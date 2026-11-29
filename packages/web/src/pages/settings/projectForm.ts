@@ -34,6 +34,10 @@ export const projectFormText = {
   running: "正在 clone…",
   queued: "已经发出，等服务器开始 clone…",
   succeeded: "clone 好了，已登记成项目",
+  registering: "clone 好了，正在登记成项目…",
+  existing: "clone 好了；这个目录早就是一个项目，没有重复登记",
+  notRegistered: (rootPath: string | null) =>
+    `clone 好了，但没有登记成项目（原因见通知）。仓库在服务器上的 ${rootPath ?? "目标目录"}，要的话选“服务器上已有的目录”手动登记。`,
   failed: "clone 没成，目标目录没动",
   noRetry: "不会自动重试：改好后再点一次。",
   lost: "没拿到这次 clone 的进度（进度只在 OpenDots 的内存里，重启后就没了；没开始就失败的会另发一条通知）：到项目列表和通知里看有没有登记上。",
@@ -144,18 +148,30 @@ export function clonePercent(c: Pick<CloneStatusView, "state" | "percent">): num
 }
 
 /** 进度下面的一句话。 */
-export function cloneStatusText(c: Pick<CloneStatusView, "state" | "phase" | "percent" | "message">): string {
-  if (c.state === "succeeded") return projectFormText.succeeded;
+export function cloneStatusText(c: Pick<CloneStatusView, "state" | "phase" | "percent" | "message" | "registration" | "rootPath">): string {
+  if (c.state === "succeeded") {
+    // 助手回了结果不等于登记上了：core 可能不登记（EDGE-3），照后台算的登记情况写
+    switch (c.registration) {
+      case "registered":
+        return projectFormText.succeeded;
+      case "existing":
+        return projectFormText.existing;
+      case "not_registered":
+        return projectFormText.notRegistered(c.rootPath);
+      default:
+        return projectFormText.registering;
+    }
+  }
   if (c.state === "failed") return c.message ? `${projectFormText.failed}：${c.message}` : projectFormText.failed;
   const pct = clonePercent(c);
   if (c.phase) return `${c.phase}${pct !== null ? ` ${pct}%` : ""}`;
   return projectFormText.running;
 }
 
-/** clone 成功后登记上的项目（按 (machineId, rootPath) 找）；还没出现在列表里为 null。 */
-export function clonedProject(projects: readonly Pick<Project, "id" | "machineId" | "rootPath">[], c: Pick<CloneStatusView, "machineId" | "rootPath">): string | null {
-  if (!c.rootPath) return null;
-  return projects.find((p) => p.machineId === c.machineId && p.rootPath === c.rootPath)?.id ?? null;
+/** clone 好了以后链到的项目：登记上的，或者早就登记过的那个；还没登记完、没登记上为 null。 */
+export function clonedProject(c: Pick<CloneStatusView, "state" | "registration" | "projectId">): string | null {
+  if (c.state !== "succeeded") return null;
+  return c.registration === "registered" || c.registration === "existing" ? c.projectId : null;
 }
 
 /** 项目列表上的一行副标题：服务器上的写"在 gpu1 上 · 目录"。 */

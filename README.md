@@ -182,8 +182,11 @@ The interface is Chinese only; button names are given in parentheses.
 ### Requirements
 
 - The server runs Linux on x64 or arm64, and you are its only user.
-- Your local `ssh` logs in with a key without asking for a passphrase (ssh-agent is fine). Passwords, keys with a passphrase and interactive two-factor login are not supported.
+- Your local `ssh` logs in with a key without asking for a passphrase (ssh-agent is fine). Passwords, keys with a passphrase and interactive two-factor login are not supported. On Linux OpenDots uses the `ssh` on your `PATH`; on Windows it uses the built-in `%SystemRoot%\System32\OpenSSH\ssh.exe`. If yours is installed elsewhere (for example `C:\Program Files\OpenSSH`), enter its absolute path under Settings → Machines → "本机的 ssh 程序" (local ssh program).
 - The server needs Node 22 or later and git 2.38 or later. For Codex, install codex and log in. For Claude, the server needs the Claude Agent SDK (the machine page can have the server install it).
+- The 0.1.0 packages do not include this feature, so you need the code on main. There are two ways to run it:
+  - From source (see "Development"): first run `pnpm -F @opendots/remote-helper build` once to build the helper that is sent to the server on each connection (`dist/` is not in the repository; without it every connection fails with "找不到要传到服务器上的助手", helper not found). Running from source has no bundled `claude-runner.mjs` to send, so **Claude on a server does not work** (the helper answers `runner_mismatch`); only Codex on a server does.
+  - Build a package yourself (see "Building packages", for example `pnpm package:linux`) and run the OpenDots in it. The package contains the helper and `claude-runner.mjs`, so Claude on a server works.
 
 ### Registering a machine
 
@@ -219,7 +222,7 @@ After you confirm the fingerprints, OpenDots connects once and runs checks. Each
 | Node | 22 or later | Cannot connect. If Node is installed but not found (for example via nvm), put the absolute path of node in the machine settings |
 | git | 2.38 or later | Install or upgrade notes are shown; projects cannot be registered with an older git |
 | codex | Same version rules as on your computer | Without it, Codex@this-machine cannot be used; untested versions get a notice |
-| claude | 2.1.261 or later, or the one bundled with the SDK | Optional; the SDK's bundled one works |
+| claude | 2.1.261 or later, or the one bundled with the SDK | Optional; the SDK's bundled one works. Not installed with the tested SDK version installed counts as met; with no SDK either it is a yellow warning |
 | Claude Agent SDK | 0.3.326, installed by the server itself from npm | Click "let the server install the SDK" (让服务器装 SDK) |
 | bubblewrap | Present (the Codex sandbox needs it) | Yellow notice; the sandbox row usually fails too |
 | Sandbox | The `codex sandbox` probe passes | Codex on this machine can only run with full access, and every dispatch needs you to approve a card that states the risk; project checks do not run. Codex is not dispatched until the probe finishes; a failed probe is retried automatically |
@@ -299,6 +302,7 @@ git clone https://github.com/gao-gao-zai/opendots.git
 cd opendots
 pnpm install
 pnpm build:web   # build the web UI first
+pnpm -F @opendots/remote-helper build   # for SSH servers: build the helper sent to the server (Claude on a server does not work from source, see "Requirements" above)
 pnpm dev         # start the service from source (node packages/server/src/main.ts)
 ```
 
