@@ -30,10 +30,50 @@ export function supportsHostWorkspaceWrite(platform: string, version: string | n
 /** 除了 inherit=core 和默认的 KEY/SECRET/TOKEN 过滤，再显式排除这些（D-167 第 2 点）。 */
 export const ENV_EXCLUDE: readonly string[] = ["*_PROXY", "CODEX_*", "OPENDOTS_*"];
 
+/** Codex 的默认过滤（ignore_default_excludes = false 时，名字里带这些的不进命令的环境；不分大小写）。 */
+export const CODEX_DEFAULT_EXCLUDES: readonly string[] = ["*KEY*", "*SECRET*", "*TOKEN*"];
+
+/** Codex inherit = "core" 在 posix 上带的那几个（codex-rs exec_env.rs）。inheritEnv 时 include_only 照它列，保持和 core 一样。 */
+export const CODEX_CORE_ENV: readonly string[] = ["HOME", "LOGNAME", "PATH", "SHELL", "USER", "USERNAME", "TMPDIR", "TEMP", "TMP"];
+
+/** Codex 环境变量模式（`*`、`?` 通配，不分大小写）匹配不匹配这个名字。 */
+export function envPatternMatches(pattern: string, name: string): boolean {
+  const re = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(`^${re}$`, "i").test(name);
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
-  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots"
+  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots"
 > & { disabledMcpServers?: string[] };
+
+/**
+ * 命令的环境变量策略（D-162、D-167）。平常是 inherit = core，排除 ENV_EXCLUDE，再用 set 补上平台给的。
+ * 给了 inheritEnv（m7-spec 9.1：服务器上联网的 Agent，代理变量的值只在 app-server 的环境里）时改成 inherit = all，
+ * 用 include_only 只留 core 那几个、inheritEnv 的名字和 set 的名字（Codex 先 exclude、再 set、最后 include_only），
+ * exclude 里去掉会挡住这些名字的模式（*_PROXY）。名字带 KEY、SECRET、TOKEN 的会被 Codex 默认过滤掉，直接报错。
+ */
+export function shellEnvironmentPolicy(input: Pick<ThreadConfigInput, "env" | "inheritEnv" | "preset" | "tmpDir">): ConfigObject {
+  const set: Record<string, string> = { ...input.env, ...(restrictsSlashTmp(input) ? { TMPDIR: input.tmpDir! } : {}) };
+  const inherit = [...new Set(input.inheritEnv ?? [])];
+  if (inherit.length === 0) {
+    // 命令里看到的 TMPDIR 也是私有目录（inherit=core 本来就会从 app-server 的环境带过去，这里写明）。
+    return { inherit: "core", ignore_default_excludes: false, exclude: [...ENV_EXCLUDE], set };
+  }
+  for (const name of inherit) {
+    if (!ENV_NAME.test(name)) throw new Error(`要从 app-server 的环境带过去的变量名不对：${name}`);
+    if (CODEX_DEFAULT_EXCLUDES.some((p) => envPatternMatches(p, name))) throw new Error(`变量 ${name} 会被 Codex 的默认过滤（KEY、SECRET、TOKEN）挡掉，带不过去`);
+  }
+  return {
+    inherit: "all",
+    ignore_default_excludes: false,
+    exclude: ENV_EXCLUDE.filter((p) => !inherit.some((n) => envPatternMatches(p, n))),
+    set,
+    include_only: [...new Set([...CODEX_CORE_ENV, ...inherit, ...Object.keys(set)])],
+  };
+}
 
 type ConfigObject = { [key in string]?: JsonValue };
 
@@ -104,13 +144,7 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
   if (problem) throw new Error(problem);
   const config: ConfigObject = {};
   if (input.reasoningEffort) config.model_reasoning_effort = input.reasoningEffort;
-  config.shell_environment_policy = {
-    inherit: "core",
-    ignore_default_excludes: false,
-    exclude: [...ENV_EXCLUDE],
-    // 命令里看到的 TMPDIR 也是私有目录（inherit=core 本来就会从 app-server 的环境带过去，这里写明）。
-    set: { ...input.env, ...(restrictsSlashTmp(input) ? { TMPDIR: input.tmpDir! } : {}) },
-  };
+  config.shell_environment_policy = shellEnvironmentPolicy(input);
   const mcp: ConfigObject = {};
   if (isOfflineHost(input)) {
     config.web_search = "disabled";

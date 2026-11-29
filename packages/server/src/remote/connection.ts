@@ -248,9 +248,11 @@ export interface ConnectionContext {
   onLost?(machineId: string, lost: string[]): void;
   /**
    * 握手、核对都过了，报 ready 之前（P1 复核第 1 条）：等旧连接上还没定下来的 process.started（进程管理器的 settleStarts），
-   * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。出错、超时都不影响连接。
+   * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。
+   * 返回 false（等超时了）：这次不报 ready，按连接失败退避重连（4.7）。这条会话上还没发过请求，助手不删它报的运行记录，
+   * 下次握手再报一遍清理结果（4.4），那时它们已经落库，照常确认、放锁。出错只记日志，照常连上。
    */
-  beforeReady?(machineId: string): Promise<void>;
+  beforeReady?(machineId: string): Promise<boolean | void>;
   /** 助手开的转发通道（5.2），remotePort 是这条连接上助手报的转发端口。不给：转发通道一律重置。 */
   onIngress?(machineId: string, ch: Channel, remotePort: number): void;
   dial: Dialer;
@@ -404,7 +406,8 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
    * - 会话还没按断线处理（onClosed 还没跑）：什么都不做，onClosed 读库时会带上它们；
    * - 已经断了、还没重新连上：补报一次 machine.link{offline, lostProcessIds}，马上提交（不去抖，也换掉压着的那条），
    *   core 按 4.6 处理它们的 Agent，重连确认清掉时按 machine_lost 提交；
-   * - 已经在新的会话上连上了（重连时等不到它们，beforeReady 超时）：没法再报 offline，只记下、记日志；
+   * - 已经在新的会话上连上了（正常不会：beforeReady 等不到时不报 ready）：断开、退避重连，core 按 4.6 处理它们的 Agent，
+   *   重连后由助手的清理结果确认（4.4；助手上一次报过"没了"的由 registry 记着），确认之前写锁不放；
    * - 已经关了：不报（下次启动照 4.10 处理）。
    */
   reportLateLost(s: LocalMuxSession, processIds: string[]): void {
@@ -413,7 +416,10 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     if (this.statusValue === "stopped") return;
     this.ctx.onLost?.(this.machineId, processIds);
     if (this.statusValue === "ready") {
-      this.ctx.log.warn("断线之后才登记上的进程，重新连上之前没等到，补报不了断线", { machineId: this.machineId, count: processIds.length });
+      // 连着的不是它们的会话，又不能在 ready 时报断线：断开重连，让清理结果来确认（P1 那条，4.4、4.7）
+      this.ctx.log.warn("断线之后才登记上的进程，新连接已经连上了：断开重连，确认它们清掉", { machineId: this.machineId, count: processIds.length });
+      this.drop("旧连接上起的进程在重新连上以后才登记上，重新连接确认它们已清掉", { auto: this.auto });
+      if (this.auto) this.scheduleBackoff();
       return;
     }
     const reason = this.lastLostReason ?? "和服务器的连接断了";
@@ -568,8 +574,13 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     }
     if (this.stale(gen)) return;
     if (this.ctx.beforeReady && !s.isClosed) {
-      await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));
+      const settled = await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));
       if (this.stale(gen)) return;
+      if (settled === false) {
+        // 旧连接上起的进程还没登记完（P1 那条）：现在报 ready 的话，清理结果认不了它们，以后也没人确认。退避重连，下次握手再报
+        this.fail(gen, new DialError("offline", "旧连接上起的进程还没登记完，过一会儿重新连接（确认清掉之前写锁不放）", { retry: true }));
+        return;
+      }
     }
     // 还没 ready 时会话断了：onClosed 不管（只管 ready 以后的），这里按连接失败处理、排退避，不然一直停在 connecting
     if (s.isClosed) {

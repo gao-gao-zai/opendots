@@ -134,6 +134,11 @@ export interface RemoteAgentAccess {
   denyRead(machineId: string, runtimeId: string): Promise<string[]>;
   /** Codex 的 Agent 执行命令时补上的变量（shell_environment_policy.set）：联网的给机器设置里的代理。 */
   agentEnv(machineId: string, network: boolean): Record<string, string>;
+  /**
+   * Codex 的 Agent 执行命令时从 app-server 的环境里带过去的变量名（m7-spec 9.1）：联网的、机器设置里没填代理时是代理变量，
+   * 值由助手在服务器上填（OpenSessionInput.inheritEnv）。不给按空的算。
+   */
+  agentInheritEnv?(machineId: string, network: boolean): string[];
   /** 汇报服务给这台机器上的 Agent 的地址：服务器上的 127.0.0.1:<转发端口>。 */
   mcpUrl(machineId: string): string;
   /**
@@ -446,12 +451,15 @@ export class AgentSupervisor {
   }
 
   /** Codex：和里程碑 3 一样，私有临时目录只给工作区可写的（D-170），环境变量只补系统变量和代理设置。 */
-  private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir">> {
+  private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir" | "inheritEnv">> {
     const machineId = a.machineId ?? null;
     if (machineId !== null) {
       // 服务器上的电脑任务：私有临时目录就是环境里的 tmp/（open 里换上），不另建 tmp/agents/<名字>
       const tmpDir = a.executionKind === "host" ? null : await this.remoteTmpDir(a, machineId, "codex");
-      return { env: this.remoteAccess().agentEnv(machineId, network), tmpDir };
+      const access = this.remoteAccess();
+      // 9.1：没在机器设置里填代理时，代理变量的值只在服务器上（助手填进 app-server 的环境），命令照名字从那里带过去
+      const inheritEnv = access.agentInheritEnv?.(machineId, network) ?? [];
+      return { env: access.agentEnv(machineId, network), tmpDir, ...(inheritEnv.length > 0 ? { inheritEnv } : {}) };
     }
     const tmpDir = this.deps.agentTmpDir?.(a.id, a.preset) ?? null;
     if (tmpDir) await ensureDir(tmpDir);

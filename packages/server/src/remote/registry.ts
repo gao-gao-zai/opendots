@@ -62,7 +62,10 @@ export interface MachineRegistryDeps {
   ingress?: IngressHandler;
   newId?: () => string;
   /** 测试调小的数字。 */
-  tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat">;
+  tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat"> & {
+    /** 重连时等旧连接上的 process.started 最多多久（settleStarts；不给用 START_SETTLE_TIMEOUT_MS）。 */
+    startSettleTimeoutMs?: number;
+  };
   /**
    * 服务器上的进程管理（RemoteProcessManager，P1 复核第 1 条）。给函数是因为它和连接管理互相引用（app.ts）。
    * 重连时报 ready 之前等旧连接上还没定下来的 process.started；报清理结果时排除这次连接起的进程。
@@ -85,6 +88,16 @@ export interface MachineRegistryDeps {
   sandboxProbeRetryMs?: readonly number[];
 }
 
+/** goneBeforeKnown 每台机器最多记多少个。 */
+const GONE_BEFORE_KNOWN_MAX = 4096;
+
+/** tuning 里给连接的那几项（startSettleTimeoutMs 是给 settleStarts 的，不进 ConnectionContext）。 */
+function connectionTuning(t: MachineRegistryDeps["tuning"]): Partial<ConnectionContext> {
+  if (t === undefined) return {};
+  const { startSettleTimeoutMs: _unused, ...rest } = t;
+  return rest;
+}
+
 /** 沙箱探测出错（助手请求超时、回复格式不对等，不是连接断了）后自动再试的间隔：10 秒、30 秒、1、2 分钟，以后每 5 分钟。 */
 const SANDBOX_PROBE_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 300_000];
 
@@ -105,7 +118,8 @@ interface ProbeFailureEntry extends SandboxProbeFailure {
 
 /** 连接管理要用的远端进程管理的那一半。 */
 export interface RegistryRemoteProcesses {
-  settleStarts(machineId: string): Promise<void>;
+  /** 都定下来了返回 true；超时返回 false（这次不报 ready，退避重连）。timeoutMs 不给用进程管理器的默认值。 */
+  settleStarts(machineId: string, timeoutMs?: number): Promise<boolean>;
   sessionProcessIds(session: LocalMuxSession): string[];
 }
 
@@ -120,6 +134,12 @@ export class MachineRegistry {
   private readonly gateways = new Map<string, IngressGateway>();
   /** 这次运行里断线时交代过的进程记录（重连确认后提交 machine_lost；别的是 OpenDots 重启前留下的，用 restart_cleanup，4.4 第 5 步）。 */
   private readonly lostThisRun = new Set<string>();
+  /**
+   * 助手在清理结果里报了"没了"、当时本机库里还不是 running 的进程记录编号（按机器）：旧连接上起的进程，process.started
+   * 在清理结果报完以后才落库（P1 那条）。助手报完就删了运行记录，下次连上不会再提；那时它们要是 running、助手没提到，
+   * 照这里记下的算"没了"（编号不会重用，确认没了的进程不会再活过来）。
+   */
+  private readonly goneBeforeKnown = new Map<string, Set<string>>();
   private readonly ctx: ConnectionContext;
   private stopped = false;
   private seq = 0;
@@ -172,14 +192,17 @@ export class MachineRegistry {
         for (const p of lost) this.lostThisRun.add(p);
       },
       beforeReady: async (id) => {
-        await deps.remoteProcesses?.()?.settleStarts(id);
+        const pm = deps.remoteProcesses?.() ?? null;
+        if (pm === null) return true;
+        const timeoutMs = deps.tuning?.startSettleTimeoutMs;
+        return timeoutMs === undefined ? pm.settleStarts(id) : pm.settleStarts(id, timeoutMs);
       },
       ...(ingress ? { onIngress: (id: string, ch: Channel, port: number) => this.gateway(id, ingress).accept(ch, port) } : {}),
       dial,
       nowMs: () => deps.clock.nowMs(),
       nowIso: () => deps.clock.now(),
       log: deps.logger,
-      ...deps.tuning,
+      ...connectionTuning(deps.tuning),
     };
   }
 
@@ -642,9 +665,13 @@ export class MachineRegistry {
     const gone = pick(hello.cleanup.gone);
     const stuck = pick(hello.cleanup.stuck);
     const unknown = pick(hello.cleanup.unknown);
+    // 这次助手一个字没提、以前报过"没了"而当时本机还不认识的（goneBeforeKnown）：照样算没了
+    const earlier = this.goneBeforeKnown.get(machineId) ?? new Set<string>();
+    gone.push(...pick([...running].filter((id) => earlier.has(id))));
     const unmentioned = [...running].filter((id) => !taken.has(id));
     const dropped = [...hello.cleanup.gone, ...hello.cleanup.stuck, ...hello.cleanup.unknown].filter((id) => !running.has(id));
     if (dropped.length > 0) this.deps.logger.warn("助手报的清理结果里有本机不认识的进程编号，丢掉", { machineId, count: dropped.length, sample: dropped.slice(0, 5) });
+    this.rememberGoneBeforeKnown(machineId, hello.cleanup.gone.filter((id) => !running.has(id) && !mine.has(id) && this.deps.store.get("processes", id) === null));
     if (running.size === 0 && m.pendingCleanup === null) return [];
     const out = await this.submit("machine.cleaned", { machineId, gone, stuck, unknown, unmentioned });
     if (out?.status !== "accepted") return [];
@@ -654,10 +681,24 @@ export class MachineRegistry {
       const r = await this.submit("process.exited", { processId, exitCode: null, signal: null, terminateReason: reason });
       if (r?.status === "accepted") {
         this.lostThisRun.delete(processId);
+        earlier.delete(processId);
         exited.push(processId);
       }
     }
+    if (earlier.size === 0) this.goneBeforeKnown.delete(machineId);
     return exited;
+  }
+
+  /** 记下助手报了"没了"、本机还不认识的编号（最多 GONE_BEFORE_KNOWN_MAX 个，满了扔最早的）。 */
+  private rememberGoneBeforeKnown(machineId: string, ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    const set = this.goneBeforeKnown.get(machineId) ?? new Set<string>();
+    for (const id of ids) {
+      set.delete(id);
+      set.add(id);
+    }
+    while (set.size > GONE_BEFORE_KNOWN_MAX) set.delete(set.values().next().value as string);
+    this.goneBeforeKnown.set(machineId, set);
   }
 
   // ---- 提交 ----

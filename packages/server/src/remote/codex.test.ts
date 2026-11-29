@@ -181,6 +181,8 @@ describe("remoteListDir、createRemoteAgentAccess（8.4、5.4）", () => {
     const a = access(async () => ({ entries: [], truncated: false }));
     expect(a.agentEnv(MID, true)).toMatchObject({ HTTPS_PROXY: "http://proxy:3128" });
     expect(a.agentEnv(MID, false)).toEqual({});
+    // 机器设置里填了代理：命令不从 app-server 的环境里带
+    expect(a.agentInheritEnv!(MID, true)).toEqual([]);
     expect(a.mcpUrl(MID)).toBe("http://127.0.0.1:4567/mcp");
     let e: unknown;
     try {

@@ -7,6 +7,9 @@ import {
   buildThreadResumeParams,
   buildThreadStartParams,
   checkSandbox,
+  CODEX_CORE_ENV,
+  CODEX_DEFAULT_EXCLUDES,
+  envPatternMatches,
   expectedSandbox,
 } from "./config.ts";
 import type { ThreadOpenResponse } from "./protocol.ts";
@@ -100,6 +103,29 @@ describe("线程配置", () => {
     expect(p.developerInstructions).toBeNull();
     expect(p.config).not.toHaveProperty("model_reasoning_effort");
     expect(p.config?.mcp_servers).toEqual({});
+  });
+
+  it("inheritEnv（m7-spec 9.1）：inherit=all，include_only 只留 core、要带的名字和 set 的名字，exclude 去掉挡住它们的 *_PROXY", () => {
+    const names = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"];
+    const p = buildThreadStartParams({ ...INPUT, env: { LANG: "C.UTF-8" }, inheritEnv: [...names, "HTTPS_PROXY"], tmpDir: "/t/ag" });
+    const policy = (p.config as Record<string, any>).shell_environment_policy;
+    expect(policy).toEqual({
+      inherit: "all",
+      ignore_default_excludes: false,
+      exclude: ["CODEX_*", "OPENDOTS_*"],
+      set: { LANG: "C.UTF-8", TMPDIR: "/t/ag" },
+      include_only: [...CODEX_CORE_ENV, ...names, "LANG"],
+    });
+    // 代理变量名不会被 Codex 默认的 KEY、SECRET、TOKEN 过滤挡掉；core 和 set 的名字过得了 include_only
+    for (const n of names) expect(CODEX_DEFAULT_EXCLUDES.some((x) => envPatternMatches(x, n))).toBe(false);
+    for (const n of names) expect(envPatternMatches("*_PROXY", n)).toBe(true);
+    expect(envPatternMatches("*KEY*", "openai_api_key")).toBe(true);
+    expect(envPatternMatches("CODEX_*", "CODEXHOME")).toBe(false);
+    // 空的、不给的：照原来的 core
+    expect((buildThreadStartParams({ ...INPUT, inheritEnv: [] }).config as Record<string, any>).shell_environment_policy.inherit).toBe("core");
+    // 会被默认过滤挡掉的、不是变量名的：报错，不悄悄带不过去
+    expect(() => buildThreadStartParams({ ...INPUT, inheritEnv: ["MY_TOKEN"] })).toThrow(/默认过滤/);
+    expect(() => buildThreadStartParams({ ...INPUT, inheritEnv: ["*"] })).toThrow(/变量名不对/);
   });
 
   it("不改动输入", () => {

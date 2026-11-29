@@ -11,7 +11,7 @@ import { ConnectionClosedError, FS_ERROR, RemoteOpError, type FsListResult } fro
 import type { RemoteAgentAccess } from "../agents/supervisor.ts";
 import { managedProbeSpawn } from "../runtimes/probe-spawn.ts";
 import { EffectFatalError } from "../types.ts";
-import { remoteClaudeEnv, remoteCodexAgentEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
+import { remoteClaudeEnv, remoteCodexAgentEnv, remoteCodexAgentInheritEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
 import { isMachineUnavailableError, MachineUnavailableError } from "./errors.ts";
 import type { LocalMuxSession } from "./mux.ts";
 
@@ -187,6 +187,11 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
       const m = deps.machine(machineId);
       if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
       return remoteCodexAgentEnv(m, network);
+    },
+    agentInheritEnv(machineId, network) {
+      const m = deps.machine(machineId);
+      if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
+      return remoteCodexAgentInheritEnv(m, network);
     },
     externalEnv(machineId, network) {
       // 服务器上的 Claude（8.2）：照本机的 externalAgentEnv 按 network（监工给的 effectiveNetwork；Claude 总是 true）给不给代理

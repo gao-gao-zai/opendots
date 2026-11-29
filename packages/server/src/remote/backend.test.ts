@@ -413,12 +413,14 @@ describe("RemoteProcessManager", () => {
       await until(() => r.session.isClosed);
       // 重连时要等这条（settleStarts）：没定下来之前不返回
       let settled = false;
-      const waiting = r.pm.settleStarts(MACHINE, 5_000).then(() => (settled = true));
+      const waiting = r.pm.settleStarts(MACHINE, 5_000).then((ok) => (settled = ok));
+      // 等不到：返回 false（连接管理这次不报 ready，退避重连）
+      expect(await r.pm.settleStarts(MACHINE, 20)).toBe(false);
       await sleep(30);
       expect(settled).toBe(false);
       release();
       const child = await p;
-      await waiting;
+      expect(await waiting).toBe(true);
       expect(child.processId).toBe(id);
       expect(r.lateLost).toEqual([{ machineId: MACHINE, session: r.session, processIds: [id] }]);
       expect(await child.exited).toEqual({ code: null, signal: null, lost: true });
@@ -437,7 +439,7 @@ describe("RemoteProcessManager", () => {
       await p;
       expect(r.lateLost).toEqual([]);
       // 没有旧连接上没定下来的：马上返回
-      await r.pm.settleStarts(MACHINE, 5_000);
+      expect(await r.pm.settleStarts(MACHINE, 5_000)).toBe(true);
     });
 
     it("起的过程中断线、没回 proc.spawn：settleStarts 不卡（请求收到断线就定下来了）", async () => {

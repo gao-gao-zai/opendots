@@ -9,6 +9,7 @@ import {
   machineProxyEnv,
   remoteBaseEnv,
   remoteCodexAgentEnv,
+  remoteCodexAgentInheritEnv,
   remoteCodexAppServerEnv,
   remoteCodexBinary,
   remoteCodexHome,
@@ -44,8 +45,13 @@ describe("remote/agent-env：环境（8.4、9.1）", () => {
     expect(inherit.prefixes).toEqual([]);
     // 不联网的不继承代理
     expect(remoteInheritEnv(m, { network: false }).names).toEqual(["CUDA_HOME"]);
-    // Agent 的命令里本机不知道代理的值：不补
+    // Agent 的命令里本机不知道代理的值：不补值，只给名字，命令从 app-server 的环境里带（A1 那条）
     expect(remoteCodexAgentEnv(m, true)).toEqual({});
+    expect(remoteCodexAgentInheritEnv(m, true)).toEqual([...REMOTE_PROXY_VARS]);
+    // 命令要带的名字，app-server 都继承了（值由助手填）
+    for (const n of remoteCodexAgentInheritEnv(m, true)) expect(inherit.names).toContain(n);
+    // 断网的不带
+    expect(remoteCodexAgentInheritEnv(m, false)).toEqual([]);
   });
 
   it("机器设置里填了代理：本机拼上（大小写都有、NO_PROXY 带回环地址），不再继承服务器环境里的代理", () => {
@@ -61,6 +67,8 @@ describe("remote/agent-env：环境（8.4、9.1）", () => {
     expect(remoteInheritEnv(m, { network: true }).names).toEqual([]);
     expect(remoteCodexAgentEnv(m, true)).toMatchObject({ HTTPS_PROXY: "http://proxy:3128" });
     expect(remoteCodexAgentEnv(m, false)).toEqual({});
+    // 填了代理：值本机拼进 set，不再从 app-server 的环境里带
+    expect(remoteCodexAgentInheritEnv(m, true)).toEqual([]);
     // 只填 NO_PROXY 不算填了代理
     expect(hasMachineProxy(machine({ proxy: { noProxy: "x" } }))).toBe(false);
   });

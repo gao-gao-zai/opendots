@@ -107,10 +107,19 @@ export function remoteClaudeInheritEnv(m: Pick<Machine, "settings">, o: { networ
 
 /**
  * Codex Agent 执行命令时补的变量（shell_environment_policy.set，D-162 第 4 点）：联网的给机器设置里的代理。
- * 没填代理（用服务器登录环境里的）时本机不知道值，命令里没有代理变量；app-server 自己照样有（助手填）。
+ * 没填代理（用服务器登录环境里的）时本机不知道值，这里没有；命令照 remoteCodexAgentInheritEnv 的名字从 app-server 的环境里带。
  */
 export function remoteCodexAgentEnv(m: Pick<Machine, "settings">, network: boolean): Record<string, string> {
   return network && hasMachineProxy(m) ? machineProxyEnv(m) : {};
+}
+
+/**
+ * Codex Agent 执行命令时从 app-server 的环境里带过去的变量名（9.1、OpenSessionInput.inheritEnv）：联网的、机器设置里没填代理时，
+ * 是全部代理变量。app-server 的环境里这些值由助手从服务器的登录环境填（remoteCodexMachine 按联网发名字），NO_PROXY、no_proxy
+ * 由助手并上回环地址，登录环境里没有时是本机拼的回环地址（remoteCodexAppServerEnv）；值不回本机。断网的、填了代理的为空。
+ */
+export function remoteCodexAgentInheritEnv(m: Pick<Machine, "settings">, network: boolean): string[] {
+  return network && !hasMachineProxy(m) ? [...REMOTE_PROXY_VARS] : [];
 }
 
 /** 服务器上的 codex：条目设置里的 → 机器设置里的 → 探测到的 → 按 PATH 找 codex（9.2）。 */

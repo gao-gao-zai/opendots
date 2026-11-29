@@ -108,7 +108,7 @@ interface Rig {
   facts: HelperFacts;
   probe: ProbeFacts | null;
   helperVersion: string;
-  prepare: () => PrepareResult;
+  prepare: () => PrepareResult | Promise<PrepareResult>;
   /** 第几次拨号失败（返回要抛的错）。 */
   fail: ((n: number) => Error | null) | null;
   /** 握手行之后、本机收之前的变换（丢帧用）。 */
@@ -717,6 +717,68 @@ describe("一台机器的连接", () => {
     gate = Promise.resolve();
   });
 
+  it("握手超时（P1 那条）：按连接失败退避重连，下次连上；不用你手动断开", async () => {
+    const w = world();
+    let n = 0;
+    const r = rig({
+      prepare: () => {
+        n++;
+        // 第一个助手一直不回 HELLO（比如还在等上一个助手放锁）
+        if (n === 1) return new Promise<PrepareResult>(() => {});
+        return { isolation: "pgroup", forwardPort: null, cleanup: { gone: [], stuck: [], unknown: [] } };
+      },
+    });
+    const c = conn(ctxOf(w, inProcDialer(r), { handshakeTimeoutMs: 80, backoffMs: [30], linkDebounceMs: 0 }));
+    c.connect({ manual: true });
+    await until(() => c.status === "ready");
+    expect(r.dials).toBe(2);
+    expect(w.links.some((l) => l.state === "offline" && (l.reason ?? "").includes("HELLO"))).toBe(true);
+    expect(w.links.at(-1)!.state).toBe("ready");
+  });
+
+  it("重连登记超时（P1 那条）：beforeReady 等不到（false）时不报 ready，退避重连；下次都定下来了才报 ready", async () => {
+    const w = world();
+    const r = rig();
+    const answers = [false, true];
+    const waits: number[] = [];
+    const c = conn(
+      ctxOf(w, inProcDialer(r), {
+        backoffMs: [30],
+        linkDebounceMs: 0,
+        beforeReady: async () => {
+          waits.push(r.dials);
+          return answers.shift() ?? true;
+        },
+      }),
+    );
+    c.connect({ manual: true });
+    await until(() => c.status === "ready");
+    expect(waits).toEqual([1, 2]);
+    expect(r.dials).toBe(2);
+    // 第一次没报 ready（那次的清理结果不认），报的是连接失败
+    expect(w.links.filter((l) => l.state === "ready")).toHaveLength(1);
+    expect(w.links.some((l) => l.state === "offline" && (l.reason ?? "").includes("还没登记完"))).toBe(true);
+    // 第一个助手被关掉了（没发过请求：它报的运行记录留着，下次再报）
+    await until(() => r.helpers[0]!.mux.closed);
+  });
+
+  it("断线之后才登记上的进程、新连接已经 ready 了（P1 那条）：断开、退避重连，offline 带上它", async () => {
+    const w = world();
+    const r = rig();
+    const c = conn(ctxOf(w, inProcDialer(r), { backoffMs: [30] }));
+    c.connect({ manual: true });
+    await until(() => c.status === "ready");
+    const old = c.current!;
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => c.status === "ready" && r.dials === 2);
+    w.processes.set("prc_late", fx.process({ id: "prc_late", machineId: "mch_1" }));
+    c.reportLateLost(old, ["prc_late"]);
+    expect(c.status).toBe("backoff");
+    await c.link.idle();
+    expect(w.links.at(-1)).toMatchObject({ state: "offline", lost: ["prc_late"] });
+    await until(() => c.status === "ready" && r.dials === 3);
+  });
+
   it("停用、没确认指纹、没实例编号的不连", async () => {
     const w = world({ enabled: false });
     const r = rig();
@@ -844,6 +906,7 @@ describe("连接管理（registry）", () => {
       remoteProcesses: () => ({
         settleStarts: async (id) => {
           settles.push(id);
+          return true;
         },
         sessionProcessIds: (s) => {
           seen = s;
@@ -887,6 +950,66 @@ describe("连接管理（registry）", () => {
     await until(() => w.commands.some((x) => x.body.type === "process.exited"));
     expect(w.commands.find((x) => x.body.type === "process.exited")!.body.payload).toMatchObject({ processId: "prc_late", terminateReason: "machine_lost" });
     await reg.shutdown(2_000);
+  });
+
+  it("重连登记超时（P1 那条）：先不报 ready、退避重连，晚到的登记补报 offline；下次助手再报清理结果时确认清掉、按 machine_lost 提交", async () => {
+    const w = world();
+    const r = rig();
+    let s: unknown = null;
+    let settleCalls = 0;
+    let reg!: MachineRegistry;
+    reg = registry(w, r, {
+      tuning: { heartbeat: null, backoffMs: [30], linkDebounceMs: 0 },
+      remoteProcesses: () => ({
+        settleStarts: async () => {
+          settleCalls++;
+          if (settleCalls !== 2) return true;
+          // 第二次连接（断线后的重连）：旧连接上的 process.started 等超时了，之后才落库、补报
+          setTimeout(() => {
+            w.processes.set("prc_late", fx.process({ id: "prc_late", machineId: "mch_1" }));
+            reg.reportLateLost("mch_1", s as never, ["prc_late"]);
+          }, 5);
+          return false;
+        },
+        sessionProcessIds: () => [],
+      }),
+    });
+    // 助手每次都报 prc_late 没了（没收到过请求的助手不删运行记录，下次还报）
+    r.prepare = () => ({ isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_late"], stuck: [], unknown: [] } });
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    s = reg.get("mch_1")!.current;
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => w.commands.some((x) => x.body.type === "process.exited"), 5000);
+    expect(settleCalls).toBe(3);
+    expect(r.dials).toBe(3);
+    const late = w.links.find((l) => l.lost.includes("prc_late"))!;
+    expect(late.state).toBe("offline");
+    // 登记超时的那次没报 ready、没报清理结果；第三次连上时才认它
+    const cleaned = w.commands.filter((x) => x.body.type === "machine.cleaned").map((x) => x.body.payload);
+    expect(cleaned).toEqual([{ machineId: "mch_1", gone: ["prc_late"], stuck: [], unknown: [], unmentioned: [] }]);
+    expect(w.commands.find((x) => x.body.type === "process.exited")!.body.payload).toMatchObject({ processId: "prc_late", terminateReason: "machine_lost" });
+    expect(w.processes.get("prc_late")!.status).toBe("exited");
+    await reg.shutdown(2_000);
+  });
+
+  it("助手报了没了、当时本机还不认识的编号：记着，以后它落库成 running、助手没再提时照样认作没了", async () => {
+    const w = world();
+    const reg = registry(w, rig());
+    const hello = (gone: string[]): HelperHello => ({ protocol: 1, helperVersion: HV, bootId: "0".repeat(32), identity: { machineIdHash: "a".repeat(64), uid: 1 }, isolation: "pgroup", forwardPort: null, cleanup: { gone, stuck: [], unknown: [] } });
+    await reg.reportCleanup("mch_1", hello(["prc_x"]));
+    expect(w.commands).toEqual([]);
+    w.processes.set("prc_x", fx.process({ id: "prc_x", machineId: "mch_1" }));
+    w.processes.set("prc_y", fx.process({ id: "prc_y", machineId: "mch_1" }));
+    await reg.reportCleanup("mch_1", hello([]));
+    const cleaned = w.commands.find((x) => x.body.type === "machine.cleaned")!;
+    expect(cleaned.body.payload).toEqual({ machineId: "mch_1", gone: ["prc_x"], stuck: [], unknown: [], unmentioned: ["prc_y"] });
+    expect(w.processes.get("prc_x")!.status).toBe("exited");
+    // 用过就忘：同一个编号不会再认第二次
+    w.processes.set("prc_x", fx.process({ id: "prc_x", machineId: "mch_1" }));
+    w.commands.length = 0;
+    await reg.reportCleanup("mch_1", hello([]));
+    expect(w.commands.find((x) => x.body.type === "machine.cleaned")!.body.payload).toMatchObject({ gone: [], unmentioned: ["prc_x", "prc_y"] });
   });
 
   it("machine.connect：connect 不等连上；删了的机器 disconnect 扔掉连接", async () => {
