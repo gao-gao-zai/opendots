@@ -1349,7 +1349,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           inspected = machineId !== null ? await remoteHostEnv.inspect(machineId, agent.id, env.generation) : await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
         } catch (e) {
           if (machineId === null || !isMachineUnavailableError(e)) throw e;
-          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页照 error 显示）
+          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页另写一段提示，m7-spec 13.2）
+          const name = store.get("machines", machineId)?.name ?? machineId;
           return {
             agentId: agent.id,
             environmentGeneration: env.generation,
@@ -1358,7 +1359,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
             workPath: null,
             outputPath: null,
             bytes: null,
-            error: env.error ?? `机器 ${store.get("machines", machineId)?.name ?? machineId} 现在连不上`,
+            error: env.error ?? `机器 ${name} 现在连不上`,
+            unreachableMachine: name,
           };
         }
         const valid = inspected.state === "ready";

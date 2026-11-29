@@ -271,6 +271,8 @@ export const Settings = z.object({
       vault: z.boolean().default(true),
       scheduleFired: z.boolean().default(false),
       agentTurnEnded: z.boolean().default(false),
+      /** 里程碑 7（m7-spec 2.6、13.2）：和服务器的连接断了、重新连上后清掉了上一次的进程。 */
+      machineLink: z.boolean().default(true),
       /** 页面在前台而且有焦点时，只显示页内提示，不弹系统通知。 */
       suppressWhenFocused: z.boolean().default(true),
       /** 只显示种类，不显示正文。 */
