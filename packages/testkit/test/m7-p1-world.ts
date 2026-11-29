@@ -17,6 +17,7 @@ import {
   type SpawnSpec,
 } from "@opendots/contracts";
 import { builtinRuntime } from "@opendots/core";
+import { randomInt } from "node:crypto";
 import { CoreSim } from "@opendots/core/testing";
 import { createProcessManager } from "../../server/src/process/manager.ts";
 import type { Backend } from "../../server/src/process/backend.ts";
@@ -120,6 +121,10 @@ export async function p1World(
   const b = await helperBundle();
   const fs = realFs();
   const s = new CoreSim(new Date().toISOString());
+  // CoreSim 的编号按顺序从 1 起；实例编号、进程编号又拼进服务器上的 systemd scope 名字。
+  // 几个测试文件并行跑时编号一样，scope 名字就撞上（"already loaded"），一个会杀掉另一个的进程。
+  // 每个测试世界从一个随机起点开始编号，互不相撞。
+  (s as unknown as { counter: number }).counter = randomInt(1, 2 ** 36);
   const submitted: Submitted[] = [];
   const holds = new Map<string, Promise<void>>();
   const holding: string[] = [];

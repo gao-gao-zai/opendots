@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 绊线（m7-spec 12.4 第 4 条、15.1）：本机的 node:fs、node:child_process 碰到服务器路径（假远端的临时 home）就抛错、记下来。
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -339,7 +340,8 @@ describe("12.4 第 4 条的四个调用点", () => {
 
 // ---- 12.4 第 4 条里 P1 的两条：远端分支接上以后，装着绊线照样跑通、一次也不碰服务器路径 ----
 
-const P1_INSTANCE = "0123456789abcdef0123456789abcdef";
+// 随机的实例编号：它拼进 systemd scope 名字，和别的测试文件并行跑时不能撞上。
+const P1_INSTANCE = randomBytes(16).toString("hex");
 
 describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条", () => {
   afterEach(() => {
