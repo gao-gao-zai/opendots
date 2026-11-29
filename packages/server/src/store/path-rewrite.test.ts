@@ -125,6 +125,24 @@ describe("data_dir.moved 的投影", () => {
     expect(ev.some((r) => r.payload_json.includes(`${OLD}/worktrees/prj_1/ws_1`))).toBe(true);
   });
 
+  it("服务器上的项目的合并（m7-spec 12.5）：checkedOutAt 是服务器上的路径，碰巧在旧目录下也不改；SQLite、内存、重放一致", () => {
+    const { db, store, mem, emit } = setup();
+    emit(...seed());
+    emit(
+      { type: "machine.updated", payload: fx.machine() },
+      { type: "project.created", payload: fx.project({ id: "prj_r", rootPath: `${OLD}/srv`, machineId: "mch_1" }) },
+      { type: "merge.updated", payload: fx.merge({ id: "mrg_r", projectId: "prj_r", status: "applying", checkedOutAt: `${OLD}/srv/wt` }) },
+    );
+    emit(moved());
+    expect(store.get("merges", "mrg_1")?.checkedOutAt).toBe(`${NEW}/worktrees/prj_1/ws_1`);
+    expect(store.get("merges", "mrg_r")?.checkedOutAt).toBe(`${OLD}/srv/wt`);
+    expect(mem.get("merges", "mrg_r")?.checkedOutAt).toBe(`${OLD}/srv/wt`);
+    expect(store.find("merges", {})).toEqual(mem.find("merges", {}));
+    rebuildProjections(db);
+    expect(store.get("merges", "mrg_r")?.checkedOutAt).toBe(`${OLD}/srv/wt`);
+    expect(store.get("merges", "mrg_1")?.checkedOutAt).toBe(`${NEW}/worktrees/prj_1/ws_1`);
+  });
+
   it("清空读模型后重放全部事件，结果和当时一样（包括搬家之后又写进来的新路径）", () => {
     const { db, store, emit } = setup();
     emit(...seed());

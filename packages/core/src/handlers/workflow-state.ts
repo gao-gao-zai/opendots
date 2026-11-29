@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { accountIdFor, effectiveNetwork, enforcement, supportedLevels, WORK_ORDER_TERMINAL,
+import { accountIdFor, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, effectiveNetwork, enforcement, supportedLevels, WORK_ORDER_TERMINAL,
   type Agent, type AgentPreset, type AgentRuntime, type AgentTurn, type EffectBody, type Workflow, type WorkflowArtifact,
   type WorkflowBinding, type WorkflowOperation, type WorkflowPlan, type WorkflowRuntimeSnapshot, type WorkOrderExecutionPolicy } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
@@ -104,8 +104,9 @@ export function workflowAgentProblem(view: StateView, a: Agent, now: string): st
   if (!a.workflowId) {
     if (a.executionKind === "workspace" && wo?.executionPolicy.mode === "ask_before_design_build") {
       const p = wo.executionPolicy;
-      if (p.strategy !== "single" || a.runtimeId !== p.singleRuntimeId || a.model !== p.singleModel) return "任务执行策略尚未绑定，或执行者与单模型授权不同";
-      const rt = view.get("agentRuntimes", a.runtimeId) ?? builtinRuntime(a.runtimeId, now);
+      const own = view.get("agentRuntimes", a.runtimeId) ?? builtinRuntime(a.runtimeId, now);
+      const rt = own ? singleExecutor(view, own, now) : null;
+      if (p.strategy !== "single" || (rt?.id ?? a.runtimeId) !== p.singleRuntimeId || a.model !== p.singleModel) return "任务执行策略尚未绑定，或执行者与单模型授权不同";
       if (!rt || !p.singleConfigHash || runtimeConfigurationHash(rt, view) !== p.singleConfigHash) return "绑定的单模型执行器配置已改变，请用户核对或重新选择";
     }
     return null;
@@ -128,6 +129,16 @@ export function workflowAgentProblem(view: StateView, a: Agent, now: string): st
   }
   if (op.kind !== "design") return op.designArtifactId ? workflowArtifactProblem(view, op.designArtifactId, w.id) : "没有绑定完整设计版本";
   return null;
+}
+/**
+ * 单模型授权认的执行者（m7-spec 8.1、1.2）：服务器上的"Codex@<机器>""Claude@<机器>"算本机内置的 Codex、Claude。
+ * 远端条目每台机器一份，服务器上的项目又用不了工作流、批不了新方案；按本机内置条目绑定、核对配置，
+ * 一张任务单在本机和服务器上派同种执行者才对得上。
+ */
+export function singleExecutor(view: Pick<StateView, "get">, rt: AgentRuntime, now: string): AgentRuntime {
+  if (!rt.machineId) return rt;
+  const id = rt.kind === "claude" ? CLAUDE_RUNTIME_ID : CODEX_RUNTIME_ID;
+  return view.get("agentRuntimes", id) ?? builtinRuntime(id, now)!;
 }
 export function managedSpawn(d: Draft, p: { dotId: string; workOrderId: string | null; workflowId?: string; workflowOperationId?: string; preset: AgentPreset; network: boolean; model: string | null; changeScope?: string[] | null; allowSharedWrite?: boolean; reasoningEffort?: string | null }, workspaceId: string | null, rt: AgentRuntime, internalWorkflowDispatch = false): { model: string | null; workflowId: string | null; workflowOperationId: string | null; workflowRole: Agent["workflowRole"]; approvalCovered: boolean; existingAgentId?: string } {
   const empty = { model: p.model, workflowId: null, workflowOperationId: null, workflowRole: null, approvalCovered: false };
@@ -165,12 +176,15 @@ export function managedSpawn(d: Draft, p: { dotId: string; workOrderId: string |
   if (policy.strategy === "workflow") reject("forbidden", "此任务已绑定协作方案，不能省略工作流操作绕过授权");
   const defaultModel = rt.kind === "codex" ? d.settings().codex.defaultModel ?? rt.defaultModel : rt.defaultModel;
   const desired = p.model ?? defaultModel;
+  // 服务器上的 Codex、Claude 和本机内置的同种条目算同一个执行者（singleExecutor）；服务器上的项目用不了工作流（m7-spec 1.2），提示里不叫它去申请方案。
+  const exec = singleExecutor(d, rt, d.now);
+  const remote = rt.machineId ? "（服务器上的项目用不了协作方案，换不了执行者：请用这个任务已定的执行者和模型，或者另开一张任务单）" : "";
   if (policy.strategy === "single") {
-    if (policy.singleRuntimeId !== rt.id || policy.singleModel !== desired) reject("forbidden", "这个任务已绑定另一单模型执行者，切换前需用户批准新方案");
-    if (!policy.singleConfigHash || policy.singleConfigHash !== runtimeConfigurationHash(rt, d)) reject("invalid_state", "单模型配置已漂移，请用户重新核对");
+    if (policy.singleRuntimeId !== exec.id || policy.singleModel !== desired) reject("forbidden", remote ? `这个任务已绑定另一单模型执行者${remote}` : "这个任务已绑定另一单模型执行者，切换前需用户批准新方案");
+    if (!policy.singleConfigHash || policy.singleConfigHash !== runtimeConfigurationHash(exec, d)) reject("invalid_state", "单模型配置已漂移，请用户重新核对");
   } else {
-    if (rt.id !== d.settings().agents.defaultRuntime || desired !== defaultModel) reject("forbidden", "不是用户配置的单模型默认执行者，请先申请方案");
-    d.put("workOrders", { ...wo, executionPolicy: { ...policy, strategy: "single", singleRuntimeId: rt.id, singleModel: desired, singleConfigHash: runtimeConfigurationHash(rt, d) }, updatedAt: d.now });
+    if (exec.id !== d.settings().agents.defaultRuntime || desired !== defaultModel) reject("forbidden", remote ? "不是用户配置的单模型默认执行者（服务器上的项目用不了协作方案：不指定执行者和模型，用默认的）" : "不是用户配置的单模型默认执行者，请先申请方案");
+    d.put("workOrders", { ...wo, executionPolicy: { ...policy, strategy: "single", singleRuntimeId: exec.id, singleModel: desired, singleConfigHash: runtimeConfigurationHash(exec, d) }, updatedAt: d.now });
   }
   let approvalCovered = false;
   const singleAgreement = policy.workflowId ? d.get("workflows", policy.workflowId) : null;
