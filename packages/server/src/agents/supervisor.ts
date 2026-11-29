@@ -112,6 +112,14 @@ export interface ExternalAgentDeps {
   onOpenFailure?: (runtimeId: string, error: unknown) => void;
 }
 
+/** 服务器上的 Agent 的目录（m7-spec 3.2、3.4）：私有临时目录在服务器上的 clients/<实例编号>/tmp/agents/<名字>/，由助手建。 */
+export interface RemoteAgentDirs {
+  /** 私有临时目录（服务器上的路径）；不用返回 null。kind 是驱动种类：Codex 照 D-170 只给工作区可写的。 */
+  agentTmpDir(machineId: string, agentId: string, kind: RuntimeKind, preset: AgentPreset): string | null;
+  /** 经助手的 fs.mkdirp 建目录（只许在 clients/<实例编号>/ 下面，3.6）。连不上抛 MachineUnavailableError。 */
+  mkdirp(machineId: string, dir: string): Promise<void>;
+}
+
 export interface SupervisorDeps {
   /** 按条目取驱动（m4-spec 2.5）。 */
   drivers: DriverRegistry;
@@ -131,6 +139,11 @@ export interface SupervisorDeps {
   agentEnv: (network: boolean) => Record<string, string>;
   /** Codex 的 Agent 的私有临时目录（D-170），不给或返回 null 就不用。打开会话前建好。 */
   agentTmpDir?: (agentId: string, preset: AgentPreset) => string | null;
+  /**
+   * 里程碑 7（m7-spec 3.2、8.1、8.4）：服务器上的 Agent（Agent.machineId 不为 null）的目录。本机的 ensureDir、
+   * ensureAgentStateDir、agentTmpDir、external.tmpDir、external.stateDir 一律不用（12.4 第 4 条）。不给时服务器上的 Agent 开不了会话。
+   */
+  remoteDirs?: RemoteAgentDirs;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
@@ -361,6 +374,8 @@ export class AgentSupervisor {
 
   /** Codex：和里程碑 3 一样，私有临时目录只给工作区可写的（D-170），环境变量只补系统变量和代理设置。 */
   private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir">> {
+    const machineId = a.machineId ?? null;
+    if (machineId !== null) return { env: this.deps.agentEnv(network), tmpDir: await this.remoteTmpDir(a, machineId, "codex") };
     const tmpDir = this.deps.agentTmpDir?.(a.id, a.preset) ?? null;
     if (tmpDir) await ensureDir(tmpDir);
     return { env: this.deps.agentEnv(network), tmpDir };
@@ -380,11 +395,21 @@ export class AgentSupervisor {
     if (!ext) throw new EffectFatalError("config_mismatch", "平台没有接上外部智能体");
     const rt = this.deps.store.get("agentRuntimes", runtimeId);
     if (!rt) throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
-    const tmpDir = ext.tmpDir(a.id);
-    if (tmpDir) await ensureDir(tmpDir);
-    // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
-    const stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
-    if (stateDir) await ensureAgentStateDir(stateDir);
+    const machineId = a.machineId ?? null;
+    let tmpDir: string | null;
+    let stateDir: string | null;
+    if (machineId !== null) {
+      // 服务器上没有按 Agent 分的状态目录（m7-spec 8.1）：core 给了就是配置错了，不在本机或服务器上悄悄建
+      if (a.stateDir !== null) throw new EffectFatalError("config_mismatch", "服务器上的 Agent 不用状态目录");
+      tmpDir = await this.remoteTmpDir(a, machineId, rt.kind);
+      stateDir = null;
+    } else {
+      tmpDir = ext.tmpDir(a.id);
+      if (tmpDir) await ensureDir(tmpDir);
+      // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
+      stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
+      if (stateDir) await ensureAgentStateDir(stateDir);
+    }
     const env = ext.env({ network, tmpDir });
     const api = rt.modelApi;
     const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
@@ -408,6 +433,15 @@ export class AgentSupervisor {
       }
     }
     return { env, tmpDir, runtimeId, stateDir, modelApi };
+  }
+
+  /** 服务器上的 Agent 的私有临时目录（m7-spec 3.2）：路径按服务器算，由助手建；本机的 fs 一律不碰。 */
+  private async remoteTmpDir(a: Agent, machineId: string, kind: RuntimeKind): Promise<string | null> {
+    const dirs = this.deps.remoteDirs;
+    if (!dirs) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的目录，开不了服务器上的 Agent");
+    const dir = dirs.agentTmpDir(machineId, a.id, kind, a.preset);
+    if (dir !== null) await dirs.mkdirp(machineId, dir);
+    return dir;
   }
 
   /** 适配器事件 → agent.event.ingest（命令编号带代次和序号，重复提交会去重，5.2）。 */

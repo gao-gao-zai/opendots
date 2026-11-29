@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { Logger } from "./api.ts";
-import { delay, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
+import { assertLocalRecord, delay, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
 import { aliveIn, collectTree, type ProcTable } from "./proctable.ts";
 import { posixSplit } from "./quote.ts";
 
@@ -107,6 +107,7 @@ export function createPgroupBackend(opts: PgroupBackendOptions): Backend {
       return { child, stdin: child.stdin!, stdout: child.stdout!, stderr: child.stderr!, ready: handleFor(child) };
     },
     async cleanupRecord(rec: ManagedProcess): Promise<boolean> {
+      assertLocalRecord(rec);
       const m = /^pgid:(\d+)$/.exec(rec.container);
       if (!m) return false;
       const pgid = Number(m[1]);

@@ -58,6 +58,19 @@ export interface Backend {
   releaseInstance?(): Promise<void>;
 }
 
+/**
+ * 防漏（m7-spec 12.4 第 3 条、4.10）：本机后端（linux.ts、windows.ts、pgroup.ts）收到远端进程的记录（container 以 remote: 开头，
+ * 或者带 machineId）直接抛错，绝不按本机的 cgroup、进程组、Job 去杀。
+ * 前缀就是 contracts 的 REMOTE_CONTAINER_PREFIX：这里不引 contracts 的值，这个文件要打进服务器上的助手（只许 zod 和这几个文件，3.5）。
+ */
+export const REMOTE_RECORD_PREFIX = "remote:";
+
+export function assertLocalRecord(rec: Pick<ManagedProcess, "id" | "container"> & { machineId?: string | null }): void {
+  if (rec.container.startsWith(REMOTE_RECORD_PREFIX) || (rec.machineId ?? null) !== null) {
+    throw new Error(`进程记录 ${rec.id} 是服务器上的（${rec.container}），本机的进程管理不碰它`);
+  }
+}
+
 /** 读第一行（不含换行）。流结束还没读到换行就返回 null；rest 是这一行之后已经读到的字节。 */
 export function readFirstLine(stream: Readable, maxBytes = 8192): Promise<{ line: string; rest: Buffer } | null> {
   return new Promise((resolve) => {

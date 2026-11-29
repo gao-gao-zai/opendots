@@ -265,8 +265,20 @@ export interface ManagedChild {
   closeStdin(): void;
   onStdout(listener: (chunk: string) => void): void;
   onStderr(listener: (chunk: string) => void): void;
-  /** 进程树确认结束后才 resolve（D-138）。 */
-  readonly exited: Promise<{ code: number | null; signal: string | null }>;
+  /**
+   * 进程树确认结束后才 resolve（D-138）。
+   * 里程碑 7（m7-spec 4.6 第 6 条）：远端进程在和服务器的连接断了时就 resolve，带 `lost: true`（code、signal 为 null），
+   * 驱动和监工能马上收尾；这时进程树还没确认结束，库里的 process.exited 要等重连确认（4.4）后才提交。本机进程不带 lost。
+   */
+  readonly exited: Promise<ManagedExit>;
+}
+
+/** ManagedChild.exited 的结果。 */
+export interface ManagedExit {
+  code: number | null;
+  signal: string | null;
+  /** 远端进程随连接断了（m7-spec 4.6 第 6 条）：进程树还没确认结束。 */
+  lost?: true;
 }
 
 export interface ProcessManager {
