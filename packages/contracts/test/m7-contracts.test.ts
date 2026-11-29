@@ -3,6 +3,7 @@
 // posixAbsPath() 和 ABS_PATH_KEEP、AgentTargetV8、工具集 V8（V7 冻结）。
 import { describe, expect, it } from "vitest";
 import {
+  remoteGitProblem,
   ABS_PATH_KEEP,
   ABS_PATH_REWRITE,
   Agent,
@@ -180,6 +181,24 @@ describe("Machine 实体（m7-spec 12.1）", () => {
     expect(MachineFacts.safeParse({ ...f, programs: { ...f.programs, node: { path: "node", version: null } } }).success).toBe(false);
     expect(MachineFacts.safeParse({ ...f, isolation: "systemd_system_scope" }).success).toBe(true);
     expect(MachineFacts.safeParse({ ...f, sandbox: { state: "ok" } }).success).toBe(true);
+    // 登录状态（2.3、9.2）：只有状态和一句说明；之前存下的事实里没有这一项也收
+    const logins = { codex: { state: "logged_in", detail: "已登录（ChatGPT）" }, claude: { state: "unknown", detail: "登录状态未知" } };
+    expect(MachineFacts.parse({ ...f, logins }).logins).toEqual(logins);
+    expect(MachineFacts.parse(f).logins).toBeUndefined();
+    expect(MachineFacts.safeParse({ ...f, logins: { ...logins, codex: { state: "token", detail: "" } } }).success).toBe(false);
+    expect(MachineFacts.safeParse({ ...f, logins: { ...logins, codex: { state: "logged_in", detail: "x".repeat(301) } } }).success).toBe(false);
+  });
+
+  it("服务器上的 git 够不够登记项目（第 20 节第 5 题）：按事实里的版本，没有版本的要先重新检测", () => {
+    const with_ = (git: unknown) => ({ programs: { ...facts().programs, git } }) as Parameters<typeof remoteGitProblem>[1];
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: "2.43.0" }))).toBeNull();
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: "2.38.0" }))).toBeNull();
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: "10.0.0" }))).toBeNull();
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: "2.37.1" }))).toMatch(/git 是 2\.37\.1，要 2\.38\.0 以上/);
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: "1.99.9" }))).toMatch(/要 2\.38\.0 以上/);
+    expect(remoteGitProblem("gpu1", with_({ path: "/usr/bin/git", version: null }))).toMatch(/不知道.*重新检测/);
+    expect(remoteGitProblem("gpu1", with_(null))).toMatch(/没找到 git/);
+    expect(remoteGitProblem("gpu1", null)).toMatch(/还没检测过.*重新检测/);
   });
 
   it("机器设置：程序路径是服务器上的绝对路径，代理不带用户名密码", () => {

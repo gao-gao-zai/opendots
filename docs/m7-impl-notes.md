@@ -150,13 +150,13 @@
 ### U1 网页：机器页
 
 - 补了机器的读接口 `GET /machines`、`/machines/:id`，返回 MachineView（加上检测表、没确认的进程、活着的 Agent 等）。
-- 检测表由服务端按 MachineFacts 现算。codex、claude 的登录状态不在事实里，表里没有这两行。
+- 检测表由服务端按 MachineFacts 现算。codex、claude 的登录状态两行后来由 GB 补上（见 GB 一节）。
 - 装 SDK、探测的进度是排队、正在做两种状态，没有百分比。
 - 删机器后给的命令用 `~/.opendots-remote/clients/<实例编号>`。
 
 ### D1 Dot 读
 
-- git 低于 2.38 的拒绝放在 HTTP 层（project.create 的合同没有版本字段），绕开 HTTP 提交的不会被挡。
+- git 低于 2.38 的拒绝放在 HTTP 层（project.create 的合同没有版本字段），绕开 HTTP 提交的不会被挡。GB 在 core 里按事实补挡了一层。
 - `ws.probeProject` 多回 gitVersion、isDir；`ws.read`、`ws.docDiff` 多回 docPath，本机按它再判一遍文档规则。
 - 信息搜集的本地读取，绑定的项目里有服务器上的就整体拒绝，提示用 workspaceIds 指定本机的。
 - 脱敏照本机的 `workspace_read`，没另加。
@@ -224,6 +224,16 @@
 - testkit 的 `m7-p1-world.ts` 两边都加了选项（N1 的 realSandbox，A2 的 runner、remoteEnv、localSecrets），合并时都留下。
 - 用户文档写在两份 README 的"在 SSH 服务器上做项目"一节。Node、claude 的安装没写具体命令，只给文档链接，和网页一致（9.2"没核对过的不写进去"）。
 
+### GB 遗留修复（合进 main 之后）
+
+- `project.create`（服务器上的项目）在 core 里再按 `Machine.facts.programs.git` 挡一次（`remoteGitProblem`，C/machine.ts）：低于 2.38、没找到 git、没有版本、还没检测过的都拒绝（`invalid_state`），写明要先升级或在机器页点"重新检测"。HTTP 层探测时那一道照留（它带升级命令）。clone 完由 core 直接登记的不经这条（clone 本来就要服务器上的 git）。
+- 登录状态不是新的助手 op，是在探测脚本里和 `--version` 一起跑的（重新检测、每次连上都跑），结果进 `MachineFacts.logins`：
+  - codex：`codex login status`（只读 CODEX_HOME 下的凭据，不调模型、不改配置），10 秒超时；CODEX_HOME 用 Codex 条目的 `remote.configDir`，没设就去掉服务器环境里的 CODEX_HOME、用 `~/.codex`（和 Agent 一致）。脚本只报种类（ChatGPT、API 密钥、已登录、没登录、超时、没跑成），不报输出：API 密钥登录时它会打出打了码的密钥。没有 timeout 命令时不跑。
+  - claude：没有可靠的只读检查命令，不跑，照实标"登录状态未知"，只看装没装、版本。
+  - 规格 9.2 写的是 codex 用 `account/read`：那要起 app-server，没用；条目自己的检测（A1）照旧用它。
+- 检测表多了"codex 登录""claude 登录"两行：已登录 ok，没登录 warn（用自定义提供方、密钥在环境变量里的可以不登录，不挡），未知 unknown；加上这一项之前存下的事实里没有，写"点重新检测"。
+- 改了 Codex 条目的 CODEX_HOME 以后，登录那行要等下次连上或点"重新检测"才更新。
+
 ## 前两批整合时的处理
 
 - `fs.list` 只留 G1 的一份。不是目录的错误码改成 `not_directory`；最后一段是指向目录的符号链接时照样列出来（CODEX_HOME 是符号链接时下面的文件也该进拒绝清单）。
@@ -233,12 +243,10 @@
 
 ## 还留着的
 
-- 网页的检测表里没有 codex、claude 的登录状态两行（登录检测没进 MachineFacts）。
 - 装 SDK 的进度只有排队中、正在装，没有更细的。
 - 拒绝读取清单还没加 CC Switch 的目录（等 X10 核实位置）。
 - 联网 Agent 执行的命令里没有代理变量（A1 那条）。
 - 握手超时、重连登记超时以后只能手动断开再放弃（P1 那条）。
-- 绕开 HTTP 的 `project.create` 不挡 git 低于 2.38（D1 那条）。
 - 网页没有在真浏览器里手工验过，只有 SSR 渲染测试。
 - 网页里 CC Switch、Anthropic 商业条款、各安装文档的链接没联网核对。
 - 进程组方式（非 root、没有 systemd 用户实例）只在本机强制 pgroup 测过；杀不掉的进程只在 Killer 这一层测过。
@@ -258,4 +266,5 @@
 - X11：建 worktree、检查点、合并、Dot 读的延迟。
 - 第 9 节代理：机器设置里填代理和用服务器自己的两种，Codex、clone 都要走到。
 - 本机 sshd 端到端（`OPENDOTS_E2E_SSHD=1`）在开发机上跑一遍。
+- 检测表的登录两行：真 codex 的 `codex login status` 输出（ChatGPT、API 密钥、没登录）和退出码对不对得上脚本的判断。
 - 检测表、安装命令在真服务器上逐行对一遍；没核对过的命令（Node、claude、dnf 系）核对后再补进 `install-hints.ts`。

@@ -2,6 +2,7 @@
 // 里程碑 7 K3 块（m7-spec 12.2、3.4、8.1、12.5、1.2）：机器的命令、实例编号、只有你能发、项目按机器判重、
 // request.ts 按机器找、条目换算、机器名撞条目名、Dot 大脑拒远端条目、工作流拒远端。
 import { describe, expect, it } from "vitest";
+import { GIT_OK_FACTS } from "./m7-git-facts.ts";
 import {
   CODEX_CAPABILITIES,
   RemoteInstanceId,
@@ -28,7 +29,8 @@ function createMachine(s: CoreSim, name = "gpu1", over: Record<string, unknown> 
 /** 连接管理还没接上（K4、C2）：测试里直接把连接状态写成 ready。 */
 function markReady(s: CoreSim, machineId: string, over: Partial<Machine> = {}) {
   const m = s.get("machines", machineId);
-  s.state.applyEvent({ type: "machine.updated", payload: { ...m, hostKeys: [KEY_A], link: { state: "ready", reason: null, since: s.now }, ...over } });
+  const facts = (m.facts ?? GIT_OK_FACTS) as Machine["facts"];
+  s.state.applyEvent({ type: "machine.updated", payload: { ...m, hostKeys: [KEY_A], link: { state: "ready", reason: null, since: s.now }, facts, ...over } });
 }
 
 /** 机器连上、探测过后自动建的远端条目（A1 块）：测试里直接写进读模型。 */
@@ -244,6 +246,30 @@ describe("服务器上的项目：按 (machineId, rootPath) 判重（m7-spec 2.4
     expect(create({ isGitRepo: false })).toMatchObject({ ok: false, code: "bad_request" });
     expect(create({ machineId: "mch_00000000-0000-7000-8000-00000000beef" })).toMatchObject({ ok: false, code: "not_found" });
     expect(s.state.find("projects", {})).toHaveLength(0);
+  });
+
+  it("绕开 HTTP 直接发的也按事实里的 git 版本挡：低于 2.38、没有 git、没有版本、还没检测过都拒绝（第 20 节第 5 题）", () => {
+    const s = new CoreSim();
+    const { machineId } = createMachine(s);
+    const create = (rootPath = "/home/u/repo") => s.try("user", { type: "project.create", payload: { name: "远端", rootPath, isGitRepo: true, machineId } });
+    const git = (g: unknown) => ({ programs: { ...GIT_OK_FACTS.programs, git: g } }) as unknown as Machine["facts"];
+    markReady(s, machineId, { facts: null });
+    expect(create()).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("重新检测") });
+    markReady(s, machineId, { facts: git(null) });
+    expect(create()).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining("没找到 git") });
+    markReady(s, machineId, { facts: git({ path: "/usr/bin/git", version: null }) });
+    expect(create()).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringMatching(/不知道.*git 的版本.*重新检测/) });
+    for (const v of ["2.34.1", "2.37.9", "1.99.0"]) {
+      markReady(s, machineId, { facts: git({ path: "/usr/bin/git", version: v }) });
+      expect(create(), v).toMatchObject({ ok: false, code: "invalid_state", message: expect.stringContaining(`git 是 ${v}，要 2.38.0 以上`) });
+    }
+    expect(s.state.find("projects", {})).toHaveLength(0);
+    // git 够新的照常登记
+    ["2.38.0", "2.43.0-rc1", "3.0.0"].forEach((v, i) => {
+      markReady(s, machineId, { facts: git({ path: "/usr/bin/git", version: v }) });
+      expect(create(`/home/u/repo${i}`), v).toMatchObject({ ok: true });
+    });
+    expect(s.state.find("projects", {})).toHaveLength(3);
   });
 
   it("同一台机器上同一个路径拒绝；本机、别的机器上的同一个路径照常登记；项目和根工作区带 machineId", () => {

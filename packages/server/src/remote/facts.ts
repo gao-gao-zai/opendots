@@ -3,6 +3,7 @@
 // HOME 带尾斜杠、经过符号链接、含 .. 或换行时，拒绝读取的条目和 Codex 规范化以后的路径对不上，~/.ssh 就悄悄没挡住。
 // 所以逐项核对，有一项不合格就抛 FactError（握手失败，link 记 unsupported，原因写是哪一项），不退回默认值。
 import { createHash } from "node:crypto";
+import type { RemoteLogin } from "@opendots/contracts";
 import { isCanonicalPosixPath, type HelperHello } from "@opendots/remote-helper/protocol";
 import { isFetchBadPort } from "../proxy/ports.ts";
 
@@ -34,6 +35,13 @@ export interface ProgramFact {
   version: string | null;
 }
 
+/**
+ * 探测脚本跑 `codex login status` 得到的种类（2.3、9.2）：脚本只报这个，不报输出。空串是没找到 codex（没跑）；
+ * `no_timeout` 是服务器上没有 timeout 命令（没跑）；`error:<退出码>` 是没跑成或者看不懂输出（codex 太旧、没有这个子命令）。
+ */
+export type CodexLoginToken = "" | "chatgpt" | "api_key" | "logged_in" | "not_logged_in" | "timeout" | "no_timeout" | `error:${number}`;
+const CODEX_LOGIN_RE = /^(|chatgpt|api_key|logged_in|not_logged_in|timeout|no_timeout|error:\d{1,3})$/;
+
 export interface ProxyFact {
   /** 变量名（`https_proxy`、`HTTPS_PROXY` 等）。 */
   name: string;
@@ -56,6 +64,8 @@ export interface ProbeFacts {
   bootId: string;
   machineIdHash: string;
   programs: Record<ProgramName, ProgramFact>;
+  /** codex 的登录状态（只读检查的种类，见 CodexLoginToken）。 */
+  codexLogin: CodexLoginToken;
   /** `clients/<实例编号>/node` 指向的路径和它的 sha256（主连接第一行的第三个字段）。没找到 Node 时为 null。 */
   nodeLink: { path: string; sha256: string } | null;
   systemd: { user: boolean; system: boolean };
@@ -181,6 +191,9 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
     programs[name] = { source: src === "" ? null : (src as ProgramSource), path: p, versionText, version: versionText === null ? null : parseSemver(versionText) };
   }
 
+  const codexLogin = line("codex_login", get("codex_login"), 16);
+  if (!CODEX_LOGIN_RE.test(codexLogin)) throw new FactError("codex_login", "不认识的登录状态");
+
   const linkRaw = get("node_link");
   let nodeLink: ProbeFacts["nodeLink"] = null;
   if (linkRaw.length > 0) {
@@ -239,6 +252,7 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
     bootId: bootText,
     machineIdHash,
     programs,
+    codexLogin: codexLogin as CodexLoginToken,
     nodeLink,
     systemd: { user: yesNo("systemd_user", get("systemd_user")), system: yesNo("systemd_system", get("systemd_system")) },
     cgroupV2: yesNo("cgroup2", get("cgroup2")),
@@ -280,4 +294,38 @@ export function archName(machine: string): "x64" | "arm64" | null {
   if (machine === "x86_64" || machine === "amd64") return "x64";
   if (machine === "aarch64" || machine === "arm64") return "arm64";
   return null;
+}
+
+/**
+ * 探测结果里的登录状态 → MachineFacts.logins（2.3、9.2）。只有状态和本机写的一句说明，不带服务器输出的原文。
+ * claude 没有可靠的只读检查命令（会联网、会刷新令牌的不跑），照实标"未知"。
+ */
+export function loginFacts(p: Pick<ProbeFacts, "codexLogin" | "programs">): { codex: RemoteLogin; claude: RemoteLogin } {
+  return { codex: codexLoginFact(p.codexLogin, p.programs.codex.path !== null), claude: claudeLoginFact(p.programs.claude.path !== null) };
+}
+
+function codexLoginFact(t: CodexLoginToken, found: boolean): RemoteLogin {
+  switch (t) {
+    case "chatgpt":
+      return { state: "logged_in", detail: "已登录（ChatGPT）" };
+    case "api_key":
+      return { state: "logged_in", detail: "已登录（API 密钥）" };
+    case "logged_in":
+      return { state: "logged_in", detail: "已登录" };
+    case "not_logged_in":
+      return { state: "not_logged_in", detail: "codex login status 说没登录（用自定义提供方、密钥放在环境变量里的可以不登录）" };
+    case "timeout":
+      return { state: "unknown", detail: "codex login status 10 秒没结束，登录状态未知" };
+    case "no_timeout":
+      return { state: "unknown", detail: "服务器上没有 timeout 命令，没检查登录状态" };
+    case "":
+      return { state: "unknown", detail: found ? "没检查登录状态" : "没找到 codex，没检查登录状态" };
+    default:
+      return { state: "unknown", detail: `codex login status 没跑成（退出码 ${t.slice("error:".length)}），可能是 codex 太旧，登录状态未知` };
+  }
+}
+
+function claudeLoginFact(found: boolean): RemoteLogin {
+  if (!found) return { state: "unknown", detail: "没找到 claude，没检查登录状态" };
+  return { state: "unknown", detail: "claude 没有可靠的只读登录检查命令，登录状态未知（只看了装没装、版本）" };
 }

@@ -8,6 +8,7 @@ import {
   compactionSettingsProblems,
   patrolIntervalProblem,
   posixAbsPathProblem,
+  remoteGitProblem,
   type CheckRunOn,
   type CommandConfig,
   type SystemStatus,
@@ -205,6 +206,9 @@ export const projectHandlers: H = {
       const problem = posixAbsPathProblem(p.rootPath);
       if (problem) reject("bad_request", `服务器上的路径不合格：${problem}`);
       if (!p.isGitRepo) reject("bad_request", `服务器 ${m.name} 上的 ${p.rootPath} 不是 git 仓库`);
+      // git 低于 2.38 不让登记（第 20 节第 5 题）。HTTP 层探测时已经挡过一次（带升级命令），这里按事实再挡，绕开 HTTP 直接发的也挡住
+      const gitProblem = remoteGitProblem(m.name, m.facts);
+      if (gitProblem) reject("invalid_state", gitProblem);
     }
     d.result = insertProject(d, { ...p, docRules: p.docRules ?? DEFAULT_DOC_RULES, machineId });
   },

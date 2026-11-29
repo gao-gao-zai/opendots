@@ -117,6 +117,7 @@ S_NODE=$(od_get node_setting); S_NODE=$\{S_NODE%x}
 S_GIT=$(od_get git_setting); S_GIT=$\{S_GIT%x}
 S_CODEX=$(od_get codex_setting); S_CODEX=$\{S_CODEX%x}
 S_CLAUDE=$(od_get claude_setting); S_CLAUDE=$\{S_CLAUDE%x}
+CXH=$(od_get codex_home); CXH=$\{CXH%x}
 SDKV=$(od_get claude_sdk_version); SDKV=$\{SDKV%x}
 case $SDKV in ''|*[!0-9.]*) od_fail bad_sdk_version;; esac
 
@@ -266,6 +267,7 @@ NODE_P=$OD_PATH
 NODE_RAW=$OD_RAWP
 od_pick git "$S_GIT" ""; od_report git
 od_pick codex "$S_CODEX" ""; od_report codex
+CODEX_RAW=$OD_RAWP
 od_pick claude "$S_CLAUDE" ""; od_report claude
 od_pick bwrap "" ""; od_report bwrap
 S_NPM=""
@@ -273,6 +275,32 @@ if [ -n "$NODE_RAW" ] && [ -f "$\{NODE_RAW%/*}/npm" ] && [ -x "$\{NODE_RAW%/*}/n
 od_pick npm "$S_NPM" ""
 if [ -n "$S_NPM" ] && [ "$OD_SRC" = setting ]; then OD_SRC=node_dir; fi
 od_report npm
+
+# ---- codex 的登录状态（2.3、9.2）：codex login status 只读 CODEX_HOME 下的凭据，不调模型、不改配置。
+# 只报种类，不报输出（用 API 密钥登录时它会打出打了码的密钥）。CODEX_HOME 照 Codex 条目用的（为空时去掉，用 ~/.codex）。
+# 没有 timeout 命令时不跑（卡住会拖住整个探测）。claude 没有可靠的只读检查命令，不跑，本机标"登录状态未知"。
+OD_CXL=""
+if [ -n "$CODEX_RAW" ]; then
+  if [ -z "$OD_TO" ]; then OD_CXL=no_timeout
+  else
+    od_o=$(unset CODEX_HOME; if [ -n "$CXH" ]; then CODEX_HOME=$CXH; export CODEX_HOME; fi; timeout -k 2 10 "$CODEX_RAW" login status </dev/null 2>&1)
+    od_rc=$?
+    case $od_o in
+      *"Not logged in"*) OD_CXL=not_logged_in;;
+      *"Logged in"*)
+        if [ "$od_rc" -ne 0 ]; then OD_CXL="error:$od_rc"
+        else
+          case $od_o in
+            *ChatGPT*) OD_CXL=chatgpt;;
+            *"API key"*) OD_CXL=api_key;;
+            *) OD_CXL=logged_in;;
+          esac
+        fi;;
+      *) if [ "$od_rc" -eq 124 ] || [ "$od_rc" -eq 137 ]; then OD_CXL=timeout; else OD_CXL="error:$od_rc"; fi;;
+    esac
+  fi
+fi
+f codex_login "$OD_CXL"
 
 # ---- 进程隔离、磁盘 ----
 OD_SU=no
@@ -348,6 +376,8 @@ export interface ProbeParams {
   runnerHash: string | null;
   /** 机器设置里填的程序路径（服务器上的 posix 绝对路径）。 */
   settings?: { node?: string | null; git?: string | null; codex?: string | null; claude?: string | null };
+  /** 检查 codex 登录状态时用的 CODEX_HOME（Codex 条目的 remote.configDir）；不给、为 null 时用服务器上默认的 ~/.codex。 */
+  codexHome?: string | null;
   nodeMinMajor?: number;
   searchDirs?: readonly string[];
   /** 先认这个版本的服务器 SDK（8.2）；默认测过的 CLAUDE_TESTED_SDK_VERSION。 */
@@ -389,6 +419,7 @@ export function buildProbeScript(p: ProbeParams): string {
       git_setting: checkSettingPath("git", p.settings?.git),
       codex_setting: checkSettingPath("codex", p.settings?.codex),
       claude_setting: checkSettingPath("claude", p.settings?.claude),
+      codex_home: checkSettingPath("CODEX_HOME", p.codexHome),
       claude_sdk_version: checkSdkVersion(p.claudeSdkVersion ?? CLAUDE_TESTED_SDK_VERSION),
     },
     MACHINE_ID_SH + PROBE_BODY,

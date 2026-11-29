@@ -40,6 +40,7 @@ function facts(over: Partial<ProbeFacts> = {}, programs: Partial<ProbeFacts["pro
     proxies: [],
     installed: { helper: true, runSh: true, runner: null },
     claudeSdk: null,
+    codexLogin: "chatgpt",
     ...over,
   };
 }

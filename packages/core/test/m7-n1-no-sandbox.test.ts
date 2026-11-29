@@ -4,6 +4,7 @@
 // 不是完全访问转为 failed、完全访问要重新批写明风险的卡；Dot、外部程序都绕不过这张卡；电脑任务的降档和拦截；
 // 主机写入租约只给 Codex 的工作区任务改成共享，电脑任务、Claude 照旧独占。
 import { describe, expect, it } from "vitest";
+import { GIT_OK_FACTS } from "./m7-git-facts.ts";
 import {
   CODEX_CAPABILITIES,
   ids,
@@ -66,7 +67,7 @@ function world(sandbox: Sandbox = null) {
   const r = s.run("user", { type: "machine.create", payload: { name: "gpu1", sshAlias: "gpu1", singleUserAck: true } } as CommandBodyInput);
   for (const e of s.pending("machine.probe")) s.succeed(e);
   const m = (r.result as { machineId: string }).machineId;
-  patchMachine(s, m, { hostKeys: [KEY_A], facts: { sandbox } as unknown as MachineFacts });
+  patchMachine(s, m, { hostKeys: [KEY_A], facts: { ...GIT_OK_FACTS, sandbox } as unknown as MachineFacts });
   s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: ID_A } } as CommandBodyInput);
   for (const e of s.pending("machine.connect")) s.succeed(e);
   remoteRuntime(s, "codex", m, "Codex@gpu1");

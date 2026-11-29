@@ -36,7 +36,7 @@ import {
   runProbe,
   startLine,
 } from "./bootstrap.ts";
-import { archName, FactError, type ProbeFacts, unsupportedReason, validateHelloFacts } from "./facts.ts";
+import { archName, FactError, loginFacts, type ProbeFacts, unsupportedReason, validateHelloFacts } from "./facts.ts";
 import { awaitHelperBanner, buildLocalHello, closeReasonText, HandshakeError, isolationOf, LocalMuxSession } from "./mux.ts";
 import {
   classifySshFailure,
@@ -689,6 +689,7 @@ export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isol
     programs: { node: prog("node"), npm: prog("npm"), git: prog("git"), codex: prog("codex"), claude: prog("claude"), bwrap: prog("bwrap") },
     codexHome: null,
     claudeSdk: p.claudeSdk,
+    logins: loginFacts(p),
     systemdUser: p.systemd.user,
     cgroupV2: p.cgroupV2,
     isolation: o.isolation,
@@ -719,6 +720,8 @@ export interface SshDialerOptions extends SshSpawnOptions {
   /** 主机指纹变了：重新拿一次新的指纹（存起来等你确认），返回指纹；拿不到为 null。 */
   fetchChangedKeys: (m: Machine, target: SshTarget) => Promise<string[] | null>;
   redact?: (s: string) => string;
+  /** 探测时检查 codex 登录状态用的 CODEX_HOME（这台机器的 Codex 条目的 remote.configDir）；不给、为 null 用默认的 ~/.codex。 */
+  codexHome?: (m: Machine) => string | null;
   log: ConnectionLogger;
   probeTimeoutMs?: number;
   installTimeoutMs?: number;
@@ -802,7 +805,7 @@ export function createSshDialer(o: SshDialerOptions): Dialer {
     try {
       probe = await runProbe(
         target,
-        { nonce: newNonce(), instanceId, helperVersion, runnerHash, settings: m.settings.paths },
+        { nonce: newNonce(), instanceId, helperVersion, runnerHash, settings: m.settings.paths, codexHome: o.codexHome?.(m) ?? null },
         { ...runOpts, ...(o.probeTimeoutMs === undefined ? {} : { timeoutMs: o.probeTimeoutMs }) },
       );
     } catch (e) {
