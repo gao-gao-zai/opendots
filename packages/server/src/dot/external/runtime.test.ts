@@ -59,7 +59,7 @@ async function setup(opts: { driver?: FakeBrainDriver; deps?: Partial<ExternalRu
     driver: (kind) => (kind === driver.kind ? driver : null),
     tools: {
       workspaceRead: async () => "",
-      docDiff: async () => "",
+      docDiff: async () => ({ text: "", nextOffset: null }),
       readTextFile: async () => "",
     },
     mcp: {

@@ -127,7 +127,7 @@ function ctxOf(store: ReadStore, dotId: string): ReadToolContext {
     nonce: "n0nce",
     nowMs: NOW_MS,
     workspaceRead: async () => "结构",
-    docDiff: async () => "",
+    docDiff: async () => ({ text: "", nextOffset: null }),
     readTextFile: async (path) => `全文 ${path}`,
   };
 }

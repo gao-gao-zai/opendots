@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_DOC_RULES } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -164,5 +165,106 @@ describe("docDiff（D-107）", () => {
     expect(first).toMatchObject({ kind: "ok", truncated: true, nextOffset: 100 });
     const second = await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "README.md", docRules: DEFAULT_DOC_RULES, limits: { diffChars: 100 }, offset: 100 });
     expect(second).toMatchObject({ kind: "ok", nextOffset: 200 });
+  });
+});
+
+describe("读文档加固（m7-spec 7.6）", () => {
+  it("文档名本身是符号链接（哪怕指向工作区里的文档）也不跟随", async () => {
+    symlinkSync(path.join(ws, "README.md"), path.join(ws, "same.md"));
+    symlinkSync("README.md", path.join(ws, "rel.md"));
+    for (const p of ["same.md", "rel.md"]) {
+      const r = await read({ op: "doc_toc", path: p });
+      expect(r).toMatchObject({ kind: "error", code: "invalid_path" });
+      expect(r.kind === "error" && r.message).toContain("符号链接");
+    }
+    expect(text(await read({ op: "doc_toc", path: "README.md" }))).toContain("1 项目");
+  });
+
+  it("硬链接的文档不读", async () => {
+    const outside = path.join(env.dir, "outside-hard.md");
+    writeFileSync(outside, "# 外面的秘密\n");
+    linkSync(outside, path.join(ws, "hard.md"));
+    const r = await read({ op: "doc_toc", path: "hard.md" });
+    expect(r).toMatchObject({ kind: "error", code: "invalid_path" });
+    expect(r.kind === "error" && r.message).toContain("硬链接");
+  });
+
+  it("经目录符号链接落进 .git 的拒绝，路径中间有 .git 也拒绝", async () => {
+    write(ws, ".git/notes.md", "# 不该读\n");
+    symlinkSync(path.join(ws, ".git"), path.join(ws, "gitlink"));
+    write(ws, "sub/.git/x.md", "# 子模块的\n");
+    for (const p of ["gitlink/notes.md", "sub/.git/x.md", ".GIT/notes.md"]) {
+      expect(await read({ op: "doc_toc", path: p })).toMatchObject({ kind: "error", code: "invalid_path" });
+    }
+    const start = rawGit(env, ws, ["rev-parse", "HEAD"]).trim();
+    expect(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "gitlink/notes.md", docRules: DEFAULT_DOC_RULES })).toMatchObject({
+      kind: "error",
+      code: "invalid_path",
+    });
+  });
+
+  it("目录经符号链接、仍在工作区里：照旧能读（按 realpath 核对）", async () => {
+    write(ws, "real-docs/a.md", "# A\n");
+    symlinkSync(path.join(ws, "real-docs"), path.join(ws, "docs-link"));
+    expect(text(await read({ op: "doc_toc", path: "docs-link/a.md" }))).toContain("1 A");
+  });
+
+  it.runIf(process.platform !== "win32")("命名管道不去打开", async () => {
+    execFileSync("mkfifo", [path.join(ws, "pipe.md")]);
+    expect(await read({ op: "doc_toc", path: "pipe.md" })).toMatchObject({ kind: "error", code: "bad_request" });
+  });
+
+  it("文档超过大小上限：读文档和未跟踪文件的 doc_diff 都拒绝", async () => {
+    const start = rawGit(env, ws, ["rev-parse", "HEAD"]).trim();
+    write(ws, "big.md", "x".repeat(2000));
+    expect(await read({ op: "doc_toc", path: "big.md" }, { maxDocBytes: 1000 })).toMatchObject({ kind: "error", code: "too_large" });
+    const d = await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "big.md", docRules: DEFAULT_DOC_RULES, limits: { maxDocBytes: 1000 } });
+    expect(d).toMatchObject({ kind: "error", code: "too_large" });
+    expect(text(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "big.md", docRules: DEFAULT_DOC_RULES }))).toContain("+xxx");
+  });
+
+  it("doc_diff：文档名是符号链接的拒绝，未跟踪的硬链接也拒绝", async () => {
+    const start = rawGit(env, ws, ["rev-parse", "HEAD"]).trim();
+    symlinkSync(path.join(ws, "README.md"), path.join(ws, "alias2.md"));
+    expect(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "alias2.md", docRules: DEFAULT_DOC_RULES })).toMatchObject({
+      kind: "error",
+      code: "invalid_path",
+    });
+    const outside = path.join(env.dir, "outside-untracked.md");
+    writeFileSync(outside, "外面的\n");
+    linkSync(outside, path.join(ws, "hard-new.md"));
+    expect(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "hard-new.md", docRules: DEFAULT_DOC_RULES })).toMatchObject({
+      kind: "error",
+      code: "invalid_path",
+    });
+  });
+
+  it("doc_diff 分页按码点数，页拼起来就是全文，最后一页 nextOffset 为 null", async () => {
+    const start = rawGit(env, ws, ["rev-parse", "HEAD"]).trim();
+    write(ws, "README.md", `${"😀中\n".repeat(80)}`);
+    const whole = text(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "README.md", docRules: DEFAULT_DOC_RULES }));
+    const pages: string[] = [];
+    let offset = 0;
+    for (let i = 0; i < 100; i++) {
+      const r = await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "README.md", docRules: DEFAULT_DOC_RULES, limits: { diffChars: 37 }, offset });
+      if (r.kind !== "ok") throw new Error(r.message);
+      expect([...r.text].length).toBeLessThanOrEqual(37);
+      pages.push(r.text);
+      if (r.nextOffset === null) break;
+      expect(r.nextOffset).toBe(offset + 37);
+      offset = r.nextOffset;
+    }
+    expect(pages.join("")).toBe(whole);
+    expect(pages.length).toBe(Math.ceil([...whole].length / 37));
+  });
+
+  it("doc_diff 的 offset 必须是不小于 0 的整数", async () => {
+    const start = rawGit(env, ws, ["rev-parse", "HEAD"]).trim();
+    for (const offset of [-1, 1.5, Number.NaN]) {
+      expect(await docDiff({ git: env.git, workspacePath: ws, startCommit: start, path: "README.md", docRules: DEFAULT_DOC_RULES, offset })).toMatchObject({
+        kind: "error",
+        code: "bad_request",
+      });
+    }
   });
 });

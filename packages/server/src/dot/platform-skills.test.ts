@@ -22,7 +22,7 @@ function setup(role: "specialist" | "chief" = "specialist") {
     draft.put("skillPackages", packageOne);
     draft.update("dotSessions", sessionId, { skillSnapshot: [packageOne], tools: dotToolJsonSchemas(role), toolsetVersion: 7, replyStyleVersion: 1 });
   });
-  const ctx: ReadToolContext = { store: host.store, dot: host.dot(dotId), role, nonce: "n0nce", nowMs: Date.parse(NOW), sessionId, workspaceRead: async () => "", docDiff: async () => "", readTextFile: async () => { throw new Error("不能读文件"); } };
+  const ctx: ReadToolContext = { store: host.store, dot: host.dot(dotId), role, nonce: "n0nce", nowMs: Date.parse(NOW), sessionId, workspaceRead: async () => "", docDiff: async () => ({ text: "", nextOffset: null }), readTextFile: async () => { throw new Error("不能读文件"); } };
   return { host, dotId, sessionId, ctx, packageOne };
 }
 

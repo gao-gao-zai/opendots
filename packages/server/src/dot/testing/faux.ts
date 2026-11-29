@@ -188,7 +188,7 @@ export async function createDotEnv(opts: DotEnvOptions = {}): Promise<DotEnv> {
     randomBytes: deterministicBytes(),
     resolveModel: async () => ({ model: faux.getModel() }),
     workspaceRead: async (ws, p) => `工作区 ${ws.id} 的 ${p.op}`,
-    docDiff: async (_a, path) => `diff of ${path}`,
+    docDiff: async (_a, path) => ({ text: `diff of ${path}`, nextOffset: null }),
     readTextFile: async (path) => `全文 ${path}`,
     streamSimple,
     retryDelaysMs: opts.retryDelaysMs ?? [10, 20, 30],
