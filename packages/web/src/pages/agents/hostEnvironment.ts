@@ -20,3 +20,8 @@ export function canReopenHostEnvironment(a: Agent): boolean {
   return a.executionKind === "host" && !a.sessionLoaded && ["idle", "completed", "interrupted", "stopped", "failed", "archived"].includes(a.status)
     && !!a.hostEnvironment && ["cleaned", "missing"].includes(a.hostEnvironment.state);
 }
+
+/** 服务器上的电脑任务，服务器现在连不上（m7-spec 11.2、13.2）：工作目录在服务器上，连上后才能查看和清理。 */
+export function hostEnvironmentUnreachableText(machineName: string): string {
+  return `机器 ${machineName} 现在连不上：工作目录在这台服务器上，连上之后才能查看路径和占用、清理工作文件。`;
+}

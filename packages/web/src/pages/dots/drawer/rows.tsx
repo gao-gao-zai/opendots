@@ -10,13 +10,15 @@ import type { ReactNode } from "react";
 import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
 import { commands, useCommand } from "../../../api/commands.ts";
 import { qk } from "../../../api/keys.ts";
+import { useMachineNames } from "../../../api/machines.ts";
 import { Button } from "../../../components/Button.tsx";
 import { ConfirmDialog } from "../../../components/Dialog.tsx";
 import type { IconName } from "../../../components/icons.tsx";
 import { Row } from "../../../components/Layout.tsx";
 import { DotName } from "../../../components/links.tsx";
 import { StatusDot } from "../../../components/Status.tsx";
-import { infoMode, infoTaskStatus, label, mergeSkip, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
+import { infoMode, infoTaskStatus, label, mergeSkip, mergeStatus, preset, workOrderStatus } from "../../../i18n/zh.ts";
+import { onMachineOf, queuedReasonText } from "../../../lib/machineRefs.ts";
 import { links } from "../../../lib/router.ts";
 import { AgentStatusDot } from "../../agents/AgentBits.tsx";
 import { hostPresetLabel } from "../../agents/agentForm.ts";
@@ -64,13 +66,15 @@ export function WorkOrderRow({ wo, idx, showDot, compact }: { wo: WorkOrder; idx
 }
 
 export function AgentRow({ a, compact }: { a: Agent; compact?: boolean }) {
+  const machineNames = useMachineNames();
   const sub = [
     a.executionKind === "host" ? "电脑任务" : null,
+    onMachineOf(machineNames, a.machineId),
     a.executionKind === "host" ? hostPresetLabel[a.preset] : label(preset, a.preset),
     a.executionKind === "host" && a.hostEnvironment ? hostEnvironmentLabel(a.hostEnvironment.state) : null,
     a.effectiveNetwork ? "联网" : null,
     // 等你批准派出的不写：右边的状态已经写着"等你批准派出"
-    a.status === "queued" && a.queuedReason && a.queuedReason !== "spawn_approval" ? label(queuedReason, a.queuedReason) : null,
+    a.queuedReason !== "spawn_approval" ? queuedReasonText(a, machineNames) : null,
     a.lastActivityAt ? friendlyTime(a.lastActivityAt) : null,
   ]
     .filter(Boolean)

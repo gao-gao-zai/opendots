@@ -11,6 +11,11 @@ export const AgentHostEnvironmentView = z.object({
   outputPath: z.string().nullable(),
   bytes: z.number().nonnegative().nullable(),
   error: z.string().nullable(),
+  /**
+   * 里程碑 7（m7-spec 11.2、13.2）：服务器上的电脑任务，这台服务器现在连不上时是它的名字（路径、占用这时为 null，
+   * state 照实体快照）；本机的、连着的为 null。老的服务端不带。
+   */
+  unreachableMachine: z.string().nullable().optional(),
 });
 export type AgentHostEnvironmentView = z.infer<typeof AgentHostEnvironmentView>;
 

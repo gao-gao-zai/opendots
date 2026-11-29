@@ -9,6 +9,7 @@
 //   <AgentPanel agentId={id} onOpenWorkOrder={(id) => d.push({ kind: "wo", id })} />
 import type { MouseEvent, ReactNode } from "react";
 import type { Agent, Item, Request } from "@opendots/contracts";
+import { useMachineNames } from "../../api/machines.ts";
 import { flattenPages, useAgent, useAgentItems, useAgentTurns, useRequests } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
 import { KeyValue } from "../../components/Layout.tsx";
@@ -214,6 +215,7 @@ export function AgentPanel({
   onReveal?: () => void;
 }) {
   const q = useAgent(agentId);
+  const machineNames = useMachineNames();
   const requests = useRequests("pending");
   const a = q.data;
   const mine = (requests.data?.items ?? []).filter((r) => r.agentId === agentId).sort((x, y) => x.createdAt.localeCompare(y.createdAt));
@@ -228,7 +230,7 @@ export function AgentPanel({
   ) : (
     <>
       <AgentStatusDot a={a} />
-      {statusNote(a) && <span className="muted small">{statusNote(a)}</span>}
+      {statusNote(a, machineNames) && <span className="muted small">{statusNote(a, machineNames)}</span>}
       <QueuedNextLink a={a} />
     </>
   );
@@ -248,7 +250,7 @@ export function AgentPanel({
                   items={[
                     ["任务单", <AgentWorkOrder key="w" a={a} onOpen={onOpenWorkOrder} />],
                     ["Dot", <DotChip key="d" dotId={a.dotId} empty="你直接管" />],
-                    [a.executionKind === "host" ? "执行目标" : "工作区", <WorkspaceName key="ws" workspaceId={a.workspaceId} />],
+                    [a.executionKind === "host" ? "执行目标" : "工作区", <WorkspaceName key="ws" workspaceId={a.workspaceId} machineId={a.machineId} />],
                     a.executionKind === "host" && !!a.hostEnvironment && ["工作环境", hostEnvironmentLabel(a.hostEnvironment.state)],
                     ["智能体", <RuntimeName key="rt" runtimeId={a.runtimeId} />],
                     ["权限", <PermissionText key="p" a={a} />],

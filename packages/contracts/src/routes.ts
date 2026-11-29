@@ -111,6 +111,8 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/machines/:id/abandon-processes", command: "machine.abandon_processes", params: { id: "machineId" }, tokenScope: "web" },
   { method: "POST", path: "/machines/:id/install-claude-sdk", command: "machine.install_claude_sdk", params: { id: "machineId" }, tokenScope: "web" },
   { method: "POST", path: "/machines/:id/refresh", command: "machine.refresh", params: { id: "machineId" }, tokenScope: "web" },
+  // 在服务器上 clone（m7-spec 第 10 节，D-354）：只有你在网页上能发。结果带 effectId，进度在 GET /machines/:id/clones。
+  { method: "POST", path: "/machines/:id/clone", command: "project.clone", params: { id: "machineId" }, tokenScope: "web" },
 ];
 
 /** 读接口（GET）。返回读模型里的实体（contracts/entities.ts）。 */

@@ -11,6 +11,7 @@ import { useState } from "react";
 import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
+import { useMachineNames } from "../../api/machines.ts";
 import { useAgent, useDots, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
@@ -75,7 +76,7 @@ function Summary({ a, onOpenWorkOrder }: { a: Agent; onOpenWorkOrder: (id: strin
         <DotChip dotId={a.dotId} empty="你直接管" />
       </SumCell>
       <SumCell k={a.executionKind === "host" ? "执行目标" : "工作区"}>
-        <WorkspaceName workspaceId={a.workspaceId} />
+        <WorkspaceName workspaceId={a.workspaceId} machineId={a.machineId} />
       </SumCell>
       <SumCell k={agentFacts.runtimeAndLevel}>
         <PermissionText a={a} withRuntime />
@@ -283,6 +284,7 @@ function ModeSelect({ mode, onChange }: { mode: SendMode; onChange: (m: SendMode
 function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
   const agentId = a.id;
   const pending = useRequests("pending");
+  const machineNames = useMachineNames();
   const [mode, setMode] = useState<SendMode>("queue");
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
@@ -304,7 +306,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
   const busy = interrupt.isPending || stop.isPending || reopen.isPending || archive.isPending;
 
   const requests = (pending.data?.items ?? []).filter((r) => r.agentId === agentId);
-  const note = statusNote(a);
+  const note = statusNote(a, machineNames);
   const blocked = a.executionKind === "host" && a.hostEnvironment && ["cleaned", "missing", "cleaning"].includes(a.hostEnvironment.state)
     ? "工作环境不可用，请等清理完成或重新打开后再发消息"
     : agentAcceptsMessages(a.status) ? null : a.status === "archived" ? "已归档，重新打开后才能发消息" : "正在停止，不能发消息";

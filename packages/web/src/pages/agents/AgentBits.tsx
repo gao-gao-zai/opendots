@@ -5,14 +5,16 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Agent, AgentRuntime, AgentStatus, ClaudeAuth } from "@opendots/contracts";
 import { useProjects, useRequests, useSystem, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { useMachineNames } from "../../api/machines.ts";
 import { useRuntimes } from "../../api/runtimes.ts";
 import { useServices } from "../../api/services.ts";
 import { StatusDot, Tag } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
 import { formatTokens } from "../../lib/format.ts";
 import { links } from "../../lib/router.ts";
+import { onMachineOf, queuedReasonText } from "../../lib/machineRefs.ts";
 import { isUntrackedAgent } from "../../lib/status.ts";
-import { agentFacts as tf, label, preset, queuedReason, requestCard as rc, workspaceKind } from "../../i18n/zh.ts";
+import { agentFacts as tf, label, preset, requestCard as rc, workspaceKind } from "../../i18n/zh.ts";
 import { formatCost } from "../info/info.ts";
 import { useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
 import { agentStatusView } from "./agentState.ts";
@@ -28,17 +30,20 @@ export function AgentStatusDot({ a }: { a: { id: string; status: AgentStatus; qu
   return <StatusDot kind={v.kind} label={v.label} title={v.title} />;
 }
 
+const NO_NAMES: ReadonlyMap<string, string> = new Map();
+
 /**
  * 状态旁边的一句说明：为什么在排队、为什么停了、什么时候恢复。
  * 排队等你批准派出的不再说：状态已经写着"等你批准派出"，批准卡就在下面。
  */
-export function statusNote(a: Agent): string | null {
+export function statusNote(a: Agent, machineNames: ReadonlyMap<string, string> = NO_NAMES): string | null {
   if (a.status === "queued" && a.queuedReason === "spawn_approval") return null;
   // 因花费上限、任务单预算排队的，写下一步（m5-spec 6.5～6.7、11.2，审查 AG-2）；链接在 QueuedNextLink
   if (a.status === "queued" && a.queuedReason === "cost_cap")
     return `${a.dotId ? "所属 Dot 或平台总的" : "平台总的"}花费到了上限，新的一轮在排队：${a.dotId ? "在 Dot 页“今天放行”“本月放行”，或者" : ""}调高上限后接着跑；到了下一个周期也会接着跑`;
   if (a.status === "queued" && a.queuedReason === "work_order_budget") return "任务单的预算用完了，新的一轮在排队：在任务单页调高或清掉预算后接着跑";
-  if (a.status === "queued" && a.queuedReason) return label(queuedReason, a.queuedReason);
+  // 里程碑 7（m7-spec 2.5、4.6 第 7 条）：等服务器连上的写"等机器 gpu1 连上"
+  if (a.status === "queued" && a.queuedReason) return queuedReasonText(a, machineNames);
   if (a.status === "limited") return a.limited?.resumeAt ? `额度受限，预计 ${new Date(a.limited.resumeAt).toLocaleString("zh-CN")} 自动续跑` : "额度受限，没有恢复时间";
   if (a.status === "stopping" && a.stopping?.timedOut) return "停止超时：进程还没确认结束，已不占并发名额";
   if (a.status === "stopped" && a.stopReason) return a.stopReason;
@@ -50,8 +55,9 @@ export function statusNote(a: Agent): string | null {
 }
 
 /** 因花费上限、任务单预算排队时去哪里处理（审查 AG-2）：Dot 页（放行、改上限）、预算设置、任务单页。别的为 null。 */
-export function queuedNextLink(a: Pick<Agent, "status" | "queuedReason" | "dotId" | "workOrderId">): { href: string; text: string } | null {
+export function queuedNextLink(a: Pick<Agent, "status" | "queuedReason" | "dotId" | "workOrderId" | "machineId">): { href: string; text: string } | null {
   if (a.status !== "queued") return null;
+  if (a.queuedReason === "machine_unavailable" && a.machineId) return { href: links.settings("machines", a.machineId), text: "去机器页" };
   if (a.queuedReason === "cost_cap") return a.dotId ? { href: links.dot(a.dotId), text: "去 Dot 页" } : { href: links.settings("budget"), text: "去调上限" };
   if (a.queuedReason === "work_order_budget" && a.workOrderId) return { href: links.workOrder(a.workOrderId), text: "去任务单调预算" };
   return null;
@@ -94,21 +100,41 @@ export function AgentWorkOrder({ a, onOpen }: { a: Agent; onOpen?: (workOrderId:
   );
 }
 
-/** 工作区：项目名（worktree 再带上简短名或分支），悬停看目录。 */
-export function WorkspaceName({ workspaceId }: { workspaceId: string | null }) {
+/**
+ * 工作区：项目名（worktree 再带上简短名或分支），悬停看目录。
+ * 里程碑 7（m7-spec 2.5、13.2）：服务器上的写"在 gpu1 上"。电脑任务给 machineId（Agent 的）才写在哪台服务器上。
+ */
+export function WorkspaceName({ workspaceId, machineId = null }: { workspaceId: string | null; machineId?: string | null }) {
   const workspaces = useWorkspaces();
   const projects = useProjects();
-  if (workspaceId === null) return <span>电脑任务</span>;
+  const names = useMachineNames();
+  if (workspaceId === null) {
+    const on = onMachineOf(names, machineId);
+    return (
+      <span>
+        电脑任务{on && <span className="muted"> · {on}</span>}
+      </span>
+    );
+  }
   const ws = workspaces.data?.items.find((w) => w.id === workspaceId);
   if (!ws) return <Id id={workspaceId} />;
   const project = projects.data?.items.find((p) => p.id === ws.projectId);
   const extra = ws.kind === "project_root" ? null : ws.kind === "worktree" ? (ws.shortName ?? ws.branch) : label(workspaceKind, ws.kind);
+  const on = onMachineOf(names, ws.machineId ?? machineId);
   return (
-    <span className="ag-ellipsis" title={`目录：${ws.path}${ws.branch ? `\n分支：${ws.branch}` : ""}`}>
+    <span className="ag-ellipsis" title={`${on ? `${on}\n` : ""}目录：${ws.path}${ws.branch ? `\n分支：${ws.branch}` : ""}`}>
       {project?.name ?? label(workspaceKind, ws.kind)}
       {extra && <span className="muted"> · {extra}</span>}
+      {on && <span className="muted"> · {on}</span>}
     </span>
   );
+}
+
+/** Agent 在哪台服务器上（列表上的小标签）；本机的不显示。 */
+export function MachineTag({ machineId }: { machineId: string | null | undefined }) {
+  const names = useMachineNames();
+  const on = onMachineOf(names, machineId);
+  return on ? <Tag>{on}</Tag> : null;
 }
 
 /** 外部智能体条目（从 GET /system 的 runtimes 里找）。找不到（删了、老的后台）时为 null。 */
