@@ -221,8 +221,9 @@ export interface DriverRegistry {
   /**
    * 按条目取驱动。条目停用时照样给：停用只挡新派的 Agent，已经派出的要开会话、恢复会话时不能失败。
    * 条目不存在时抛错，由执行器按"配置不可用"处理（m4-spec 2.3 保证有 Agent 用的条目删不掉）。
+   * 里程碑 7（m7-spec 8.1）：machineId 是 Agent 所在的机器（本机为 null），必须和条目的机器一样，不一样抛 config_mismatch。
    */
-  driverFor(runtimeId: string): AgentDriver;
+  driverFor(runtimeId: string, machineId: string | null): AgentDriver;
   /** 条目的配置变了（启用、改命令、换密钥）时重建这个条目的驱动；已经打开的会话不受影响，下次开会话时用新的。 */
   reload(runtime: AgentRuntime): void;
 }
@@ -243,7 +244,19 @@ export interface DriverFactories {
  * 进程在哪台机器上起（m7-spec 12.3、12.4 第 1 条）：没有默认值，所有调用点（驱动、检查、平台 git、探测）都要显式写。
  * ProcessManager 在最外层按它分派：本机照旧；远端交给 RemoteProcessManager，不经本机的 resolveArgv、windowsJoin、selectBackend。
  */
-export type SpawnMachine = { kind: "local" } | { kind: "remote"; machineId: string };
+export type SpawnMachine = { kind: "local" } | { kind: "remote"; machineId: string; inheritEnv?: RemoteInheritEnv };
+
+/**
+ * 服务器上的进程要从服务器登录环境里继承的变量（m7-spec 3.5、8.2、9.1）：本机只给名字和前缀，值由助手从它内存里的
+ * 登录环境（`$SHELL -lc 'env -0'`）填，不回本机。本机已经在 SpawnSpec.env 里给了的变量不覆盖；NO_PROXY、no_proxy
+ * 由助手并上本机的回环地址。没有这一项（或者名字、前缀都空）就不继承任何变量。
+ */
+export interface RemoteInheritEnv {
+  /** 变量名（区分大小写），比如机器设置里的"要继承的环境变量"、代理变量。 */
+  names: readonly string[];
+  /** 前缀，比如 Claude 的 `ANTHROPIC_`、`CLAUDE_CODE_`。 */
+  prefixes: readonly string[];
+}
 
 export interface SpawnSpec {
   /** 必填，没有默认值（m7-spec 12.3）。 */
@@ -256,6 +269,11 @@ export interface SpawnSpec {
   cwd: string;
   /** 完整的环境变量（不继承平台的环境，4.4）。 */
   env: Record<string, string>;
+  /**
+   * 时限（毫秒，从起进程算）：服务器上的进程由助手到点自己杀整棵树，本机的计时器丢了也不会跑过头（m7-spec 6.6）。
+   * 只是兜底：调用方照旧自己计时、记"超时"。本机进程不看它。不给就不限。
+   */
+  deadlineMs?: number;
 }
 
 export interface ManagedChild {
@@ -265,8 +283,22 @@ export interface ManagedChild {
   closeStdin(): void;
   onStdout(listener: (chunk: string) => void): void;
   onStderr(listener: (chunk: string) => void): void;
-  /** 进程树确认结束后才 resolve（D-138）。 */
-  readonly exited: Promise<{ code: number | null; signal: string | null }>;
+  /**
+   * 进程树确认结束后才 resolve（D-138）。
+   * 里程碑 7（m7-spec 4.6 第 6 条）：远端进程在和服务器的连接断了时就 resolve，带 `lost: true`（code、signal 为 null），
+   * 驱动和监工能马上收尾；这时进程树还没确认结束，库里的 process.exited 要等重连确认（4.4）后才提交。本机进程不带 lost。
+   * 等 exited 拿结果、并按"进程树已经确认结束"往下做的调用方（记检查结果、删临时目录……）见到 lost 不能当成退出：
+   * 抛 MachineUnavailableError（server 的 remote/errors.ts 的 throwIfLost），等连上再做。
+   */
+  readonly exited: Promise<ManagedExit>;
+}
+
+/** ManagedChild.exited 的结果。 */
+export interface ManagedExit {
+  code: number | null;
+  signal: string | null;
+  /** 远端进程随连接断了（m7-spec 4.6 第 6 条）：进程树还没确认结束。 */
+  lost?: true;
 }
 
 export interface ProcessManager {

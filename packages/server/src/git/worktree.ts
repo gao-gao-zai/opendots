@@ -1,65 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // worktree（m1-spec 6.1，D-132）：新建、核对是否完整（重放用，5.5）、删除，以及合并用的临时 worktree（6.6）。
-// 里程碑 5（m5-spec 10.5 第 4 点）：数据目录搬家后的 worktree repair 和旧副本 `.git` 的改名（文件末尾）。
+// 里程碑 5（m5-spec 10.5 第 4 点）：数据目录搬家后的 worktree repair 和旧副本 `.git` 的改名（文件末尾，只在本机）。
+// 里程碑 7（m7-spec 6.2）：文件操作走 git.host，路径用 host.pathApi。服务器上读不了文件，`.git` 指向哪由 git 自己找；
+// 删目录交给助手的 `ws.removeWorktreeDir`（只许删 `clients/<实例编号>/worktrees/` 下面的、确实是这个项目的），
+// 登记里的 locked 用 `git worktree unlock` 去掉（不在本机直接删服务器上的文件）。
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, unlink } from "node:fs/promises";
+import { rename, stat } from "node:fs/promises";
 import path from "node:path";
+import type { Host } from "../host/api.ts";
+import { isMachineUnavailableError } from "../remote/errors.ts";
 import type { Git, GitRepo } from "./git.ts";
 import { GitError } from "./git.ts";
+import { parseWorktreeListZ, type WorktreeEntry } from "./worktree-list.ts";
 
-export interface WorktreeEntry {
-  path: string;
-  head: string | null;
-  /** 签出的分支（refs/heads/...）；分离 HEAD 时为 null。 */
-  branch: string | null;
-  bare: boolean;
-  detached: boolean;
-  locked: boolean;
-  prunable: boolean;
-}
-
-/** 解析 `git worktree list --porcelain -z`。 */
-export function parseWorktreeListZ(out: string): WorktreeEntry[] {
-  const entries: WorktreeEntry[] = [];
-  let cur: WorktreeEntry | null = null;
-  for (const field of out.split("\0")) {
-    if (field === "") {
-      if (cur) entries.push(cur);
-      cur = null;
-      continue;
-    }
-    const sp = field.indexOf(" ");
-    const key = sp < 0 ? field : field.slice(0, sp);
-    const val = sp < 0 ? "" : field.slice(sp + 1);
-    if (key === "worktree") {
-      if (cur) entries.push(cur);
-      cur = { path: val, head: null, branch: null, bare: false, detached: false, locked: false, prunable: false };
-      continue;
-    }
-    if (!cur) continue;
-    if (key === "HEAD") cur.head = val;
-    else if (key === "branch") cur.branch = val;
-    else if (key === "bare") cur.bare = true;
-    else if (key === "detached") cur.detached = true;
-    else if (key === "locked") cur.locked = true;
-    else if (key === "prunable") cur.prunable = true;
-  }
-  if (cur) entries.push(cur);
-  return entries;
-}
+export { parseWorktreeListZ, type WorktreeEntry };
 
 export async function listWorktrees(repo: GitRepo): Promise<WorktreeEntry[]> {
   return parseWorktreeListZ(await repo.out(["worktree", "list", "--porcelain", "-z"]));
 }
 
-async function samePath(a: string, b: string): Promise<boolean> {
-  const ra = await realpath(a).catch(() => path.resolve(a));
-  const rb = await realpath(b).catch(() => path.resolve(b));
-  return ra === rb;
+/** 在不在（跟随符号链接，和 existsSync 一样）。服务器连不上时抛 MachineUnavailableError，不当成不在。 */
+async function exists(host: Host, p: string): Promise<boolean> {
+  const [st] = await host.fs.statBatch([p], { follow: true });
+  return st !== null && st !== undefined;
+}
+
+/** realpath；不存在的照 pathApi.resolve。服务器连不上照样抛。 */
+async function real(host: Host, p: string): Promise<string> {
+  return host.fs.realpath(p).catch((e: unknown) => {
+    if (isMachineUnavailableError(e)) throw e;
+    return host.pathApi.resolve(p);
+  });
+}
+
+async function samePath(host: Host, a: string, b: string): Promise<boolean> {
+  return (await real(host, a)) === (await real(host, b));
 }
 
 async function findEntry(repo: GitRepo, wtPath: string): Promise<WorktreeEntry | null> {
-  for (const e of await listWorktrees(repo)) if (await samePath(e.path, wtPath)) return e;
+  const host = repo.git.host;
+  const entries = await listWorktrees(repo);
+  const exact = entries.find((e) => e.path === wtPath);
+  if (exact) return exact;
+  const me = await real(host, wtPath);
+  for (const e of entries) if ((await real(host, e.path)) === me) return e;
   return null;
 }
 
@@ -70,13 +54,42 @@ export async function checkedOutAt(repo: GitRepo, branch: string): Promise<strin
   return e ? e.path : null;
 }
 
-/** linked worktree 的 .git 文件指向的 git 目录；不是 linked worktree 时为 null。 */
-async function linkedGitDir(wtPath: string): Promise<string | null> {
-  const dotGit = path.join(wtPath, ".git");
-  const st = await stat(dotGit).catch(() => null);
-  if (!st?.isFile()) return null;
-  const m = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8"));
-  return m?.[1] ? path.resolve(wtPath, m[1]) : null;
+/**
+ * linked worktree 的 .git 文件指向的 git 目录；不是 linked worktree 时为 null。
+ * 本机读 `.git` 文件；服务器上读不了文件，让 git 按 `.git` 文件找（`rev-parse --absolute-git-dir`，不往上找仓库）。
+ */
+async function linkedGitDir(git: Git, wtPath: string): Promise<string | null> {
+  const host = git.host;
+  const P = host.pathApi;
+  const dotGit = P.join(wtPath, ".git");
+  const [st] = await host.fs.statBatch([dotGit], { follow: true });
+  if (st?.type !== "file") return null;
+  if (host.worktree === null) {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec((await host.fs.readSmallFile(dotGit, 64 * 1024)) ?? "");
+    return m?.[1] ? P.resolve(wtPath, m[1]) : null;
+  }
+  try {
+    const r = await git.repo(wtPath).run(["rev-parse", "--absolute-git-dir"], { allowCodes: [128] });
+    return r.code === 0 && r.stdout.trim() ? P.resolve(wtPath, r.stdout.trim()) : null;
+  } catch (e) {
+    if (isMachineUnavailableError(e) || (e instanceof GitError && e.kind === "timeout")) throw e;
+    return null;
+  }
+}
+
+/**
+ * git 目录里的 `gitdir` 指回这个 worktree。本机读那个文件；服务器上读不了，改成核对 git 目录就在项目的
+ * `<common>/worktrees/` 下面（调用方已经核对过项目的 `git worktree list` 里有这个路径，登记的路径就是按 `gitdir` 算的）。
+ */
+async function pointsBack(git: Git, gitDir: string, wtPath: string, projectRoot: string): Promise<boolean> {
+  const host = git.host;
+  const P = host.pathApi;
+  if (host.worktree === null) {
+    const back = ((await host.fs.readSmallFile(P.join(gitDir, "gitdir"), 64 * 1024)) ?? "").trim();
+    return back !== "" && (await samePath(host, P.dirname(P.resolve(gitDir, back)), wtPath));
+  }
+  const common = P.resolve(projectRoot, await git.repo(projectRoot).out(["rev-parse", "--git-common-dir"]));
+  return (await real(host, P.dirname(gitDir))) === P.join(await real(host, common), "worktrees");
 }
 
 export interface WorktreeCheck {
@@ -88,59 +101,83 @@ export interface WorktreeCheck {
 
 /** worktree 是否完整（5.5）：元数据在、互相指向、HEAD 能解析、没有锁文件。 */
 export async function verifyWorktree(git: Git, projectRoot: string, wtPath: string): Promise<WorktreeCheck> {
+  const host = git.host;
+  const P = host.pathApi;
   const bad = (reason: string, branch: string | null = null): WorktreeCheck => ({ complete: false, reason, branch, head: null });
   const root = git.repo(projectRoot);
   const entry = await findEntry(root, wtPath);
   const branch = entry?.branch ?? null;
-  if (!existsSync(wtPath)) return bad("目录不存在", branch);
+  if (!(await exists(host, wtPath))) return bad("目录不存在", branch);
   if (!entry) return bad("没有登记为这个项目的 worktree");
-  const gitDir = await linkedGitDir(wtPath);
+  const gitDir = await linkedGitDir(git, wtPath);
   if (!gitDir) return bad(".git 文件缺失或无效", branch);
-  for (const f of ["HEAD", "commondir", "gitdir"]) {
-    if (!existsSync(path.join(gitDir, f))) return bad(`元数据缺少 ${f}`, branch);
+  // 一批看完（服务器上一次往返）
+  const names = ["HEAD", "commondir", "gitdir", "locked", "index.lock", "HEAD.lock", "index"] as const;
+  const stats = await host.fs.statBatch(
+    names.map((f) => P.join(gitDir, f)),
+    { follow: true },
+  );
+  const has = (f: (typeof names)[number]) => (stats[names.indexOf(f)] ?? null) !== null;
+  for (const f of ["HEAD", "commondir", "gitdir"] as const) {
+    if (!has(f)) return bad(`元数据缺少 ${f}`, branch);
   }
-  const back = (await readFile(path.join(gitDir, "gitdir"), "utf8")).trim();
-  if (!(await samePath(path.dirname(path.resolve(gitDir, back)), wtPath))) return bad("元数据没有指回这个目录", branch);
+  if (!(await pointsBack(git, gitDir, wtPath, projectRoot))) return bad("元数据没有指回这个目录", branch);
   // `locked` 是 git worktree add 过程中的锁（"initializing"），中途崩溃会留下
-  for (const f of ["locked", "index.lock", "HEAD.lock"]) {
-    if (existsSync(path.join(gitDir, f))) return bad(`有锁文件 ${f}`, branch);
+  for (const f of ["locked", "index.lock", "HEAD.lock"] as const) {
+    if (has(f)) return bad(`有锁文件 ${f}`, branch);
   }
-  if (!existsSync(path.join(gitDir, "index"))) return bad("没有索引（签出没完成）", branch);
+  if (!has("index")) return bad("没有索引（签出没完成）", branch);
   const head = await git.repo(wtPath).head();
   if (!head) return bad("HEAD 无法解析", branch);
   return { complete: true, reason: null, branch, head };
 }
 
+/** 去掉这个 worktree 登记里的 locked：本机删 git 目录里的 locked 文件；服务器上用 `git worktree unlock`（不在本机删服务器上的文件）。 */
+async function unlockEntry(git: Git, root: GitRepo, wtPath: string): Promise<void> {
+  if (git.host.worktree !== null) {
+    await root.run(["worktree", "unlock", wtPath], { allowCodes: [128] });
+    return;
+  }
+  const gitDir = await linkedGitDir(git, wtPath);
+  if (gitDir) await git.host.fs.unlink(git.host.pathApi.join(gitDir, "locked")).catch(() => undefined);
+}
+
+/** 删掉 worktree 目录：本机直接删；服务器上交给助手（只许 worktrees 下面的、确实是这个项目的，6.2）。 */
+async function removeDir(git: Git, projectRoot: string, wtPath: string): Promise<void> {
+  const ops = git.host.worktree;
+  if (ops !== null) await ops.removeWorktreeDir({ binary: git.binary, projectRoot, path: wtPath });
+  else await git.host.fs.removeManaged(wtPath);
+}
+
 /** 删掉一个 worktree（目录和登记）。目录不在时只清理登记。分支保留。 */
 export async function removeWorktree(git: Git, projectRoot: string, wtPath: string): Promise<void> {
-  if (await samePath(projectRoot, wtPath)) throw new GitError("unsafe_repo", "不能删除项目根目录");
+  const host = git.host;
+  if (await samePath(host, projectRoot, wtPath)) throw new GitError("unsafe_repo", "不能删除项目根目录");
   const root = git.repo(projectRoot);
   const entry = await findEntry(root, wtPath);
-  if (entry && existsSync(wtPath)) {
-    const gitDir = await linkedGitDir(wtPath);
-    if (gitDir) await unlink(path.join(gitDir, "locked")).catch(() => undefined);
+  if (entry && (await exists(host, wtPath))) {
+    await unlockEntry(git, root, wtPath);
     const r = await root.run(["worktree", "remove", "--force", "--force", wtPath], { allowCodes: [128] });
     if (r.code === 0) return;
   }
   if (entry) {
     // 目录已经不完整：登记里的锁要先去掉，prune 才会清理
-    const gitDir = await linkedGitDir(wtPath);
-    if (gitDir) await unlink(path.join(gitDir, "locked")).catch(() => undefined);
-    await unlockAll(root, wtPath);
+    await unlockEntry(git, root, wtPath);
+    if (host.worktree === null) await unlockAll(host, root, wtPath);
   }
-  await rm(wtPath, { recursive: true, force: true });
+  await removeDir(git, projectRoot, wtPath);
   await root.run(["worktree", "prune"]);
 }
 
-/** `git worktree list` 指向这个路径的登记，去掉它们的 locked 文件。 */
-async function unlockAll(root: GitRepo, wtPath: string): Promise<void> {
-  const common = path.resolve(root.cwd, await root.out(["rev-parse", "--git-common-dir"]));
-  const dir = path.join(common, "worktrees");
-  for (const name of await readdir(dir).catch(() => [] as string[])) {
-    const gd = path.join(dir, name, "gitdir");
-    const back = await readFile(gd, "utf8").catch(() => null);
-    if (back && (await samePath(path.dirname(path.resolve(dir, name, back.trim())), wtPath))) {
-      await unlink(path.join(dir, name, "locked")).catch(() => undefined);
+/** `git worktree list` 指向这个路径的登记，去掉它们的 locked 文件（只在本机）。 */
+async function unlockAll(host: Host, root: GitRepo, wtPath: string): Promise<void> {
+  const P = host.pathApi;
+  const common = P.resolve(root.cwd, await root.out(["rev-parse", "--git-common-dir"]));
+  const dir = P.join(common, "worktrees");
+  for (const { name } of await host.fs.list(dir)) {
+    const back = await host.fs.readSmallFile(P.join(dir, name, "gitdir"), 64 * 1024).catch(() => null);
+    if (back && (await samePath(host, P.dirname(P.resolve(dir, name, back.trim())), wtPath))) {
+      await host.fs.unlink(P.join(dir, name, "locked")).catch(() => undefined);
     }
   }
 }
@@ -166,8 +203,9 @@ export function baseBranchName(workOrderId: string | null, shortName: string | n
   return `opendots/${workOrderId ?? "adhoc"}-${short}`;
 }
 
-export function worktreePathFor(worktreesDir: string, projectId: string, workspaceId: string): string {
-  return path.join(worktreesDir, projectId, workspaceId);
+/** OpenDots 建的 worktree 放在 `<worktreesDir>/<项目编号>/<工作区编号>`（D-132；服务器上 worktreesDir 是 `clients/<实例编号>/worktrees`，路径按 posix，6.2）。 */
+export function worktreePathFor(worktreesDir: string, projectId: string, workspaceId: string, pathApi: Host["pathApi"] = path): string {
+  return pathApi.join(worktreesDir, projectId, workspaceId);
 }
 
 export interface CreateWorktreeInput {
@@ -196,16 +234,17 @@ export interface CreateWorktreeResult {
  */
 export async function createWorktree(input: CreateWorktreeInput): Promise<CreateWorktreeResult> {
   const { git, projectRoot } = input;
-  const wtPath = worktreePathFor(input.worktreesDir, input.projectId, input.workspaceId);
+  const host = git.host;
+  const wtPath = worktreePathFor(input.worktreesDir, input.projectId, input.workspaceId, host.pathApi);
   const root = git.repo(projectRoot);
   let reuseBranch: string | null = null;
-  if (existsSync(wtPath) || (await findEntry(root, wtPath))) {
+  if ((await exists(host, wtPath)) || (await findEntry(root, wtPath))) {
     const check = await verifyWorktree(git, projectRoot, wtPath);
     if (check.complete) return { path: wtPath, branch: shortBranch(check.branch), headCommit: check.head };
     reuseBranch = shortBranch(check.branch);
     await removeWorktree(git, projectRoot, wtPath);
   }
-  await mkdir(path.dirname(wtPath), { recursive: true });
+  await host.fs.mkdirp(host.pathApi.dirname(wtPath));
   const start = input.baseRef ?? input.defaultBranch;
   const startCommit = await root.resolveBranch(start);
   if (!startCommit) throw new GitError("failed", `起点 ${start} 不存在`);
@@ -240,12 +279,12 @@ export async function pickBranchName(root: GitRepo, base: string): Promise<strin
  * 可重放：已经是这个提交的完整 worktree 就直接用，否则删掉重建。
  */
 export async function addDetachedWorktree(git: Git, projectRoot: string, wtPath: string, commit: string): Promise<string> {
-  if (existsSync(wtPath) || (await findEntry(git.repo(projectRoot), wtPath))) {
+  if ((await exists(git.host, wtPath)) || (await findEntry(git.repo(projectRoot), wtPath))) {
     const check = await verifyWorktree(git, projectRoot, wtPath);
     if (check.complete && check.head === commit && check.branch === null) return wtPath;
     await removeWorktree(git, projectRoot, wtPath);
   }
-  await mkdir(path.dirname(wtPath), { recursive: true });
+  await git.host.fs.mkdirp(git.host.pathApi.dirname(wtPath));
   await git.repo(projectRoot).run(["worktree", "add", "--detach", wtPath, commit]);
   return wtPath;
 }
@@ -267,6 +306,8 @@ export interface WorktreeRepairResult {
  */
 export async function repairWorktrees(git: Git, projectRoot: string, newPaths: readonly string[]): Promise<WorktreeRepairResult[]> {
   if (newPaths.length === 0) return [];
+  // 搬数据目录只动本机的（服务器上的 worktree 不在数据目录里，path-rewrite 跳过远端，m7-spec 12.5）
+  if (git.host.kind !== "local") throw new GitError("failed", "只修本机的 worktree");
   if (!existsSync(projectRoot)) return newPaths.map((p) => ({ path: p, ok: false, message: `项目目录 ${projectRoot} 不在了` }));
   const present = newPaths.filter((p) => existsSync(p));
   let output = "";

@@ -138,6 +138,61 @@ function codexSettingsChanged(a: Settings["codex"], b: Settings["codex"]): boole
   return a.binary !== b.binary || a.codexHome !== b.codexHome || a.windowsSandbox !== b.windowsSandbox;
 }
 
+/** 登记项目要的字段（project.create 和 clone 好之后的登记共用，m7-spec 10.3）。 */
+export interface ProjectInput {
+  name: string;
+  rootPath: string;
+  description: string;
+  docRules: string[];
+  copyIgnoredFiles: string[];
+  isGitRepo: boolean;
+  defaultBranch: string;
+  machineId: string | null;
+}
+
+/** 判重后写项目和它的根工作区。判重按 (machineId, rootPath)（12.5）。 */
+export function insertProject(d: Draft, p: ProjectInput): { projectId: string; workspaceId: string } {
+  const machineId = p.machineId;
+  if (d.find("projects", { machineId, rootPath: p.rootPath }).length > 0) {
+    reject("conflict", machineId === null ? `目录 ${p.rootPath} 已经登记过` : `服务器 ${d.get("machines", machineId)?.name ?? machineId} 上的目录 ${p.rootPath} 已经登记过`);
+  }
+  const id = d.newId("project");
+  d.put("projects", {
+    id,
+    name: p.name,
+    rootPath: p.rootPath,
+    defaultBranch: p.defaultBranch,
+    description: p.description,
+    docRules: p.docRules,
+    copyIgnoredFiles: p.copyIgnoredFiles,
+    isGitRepo: p.isGitRepo,
+    createdAt: d.now,
+    updatedAt: d.now,
+    machineId,
+  });
+  // 项目根目录本身就是一个工作区，登记时直接是 ready（2.3）。
+  const wsId = d.newId("workspace");
+  d.put("workspaces", {
+    id: wsId,
+    projectId: id,
+    path: p.rootPath,
+    kind: "project_root",
+    status: "ready",
+    branch: null,
+    baseRef: null,
+    shortName: null,
+    workOrderId: null,
+    mergeId: null,
+    initFailReason: null,
+    initCheckRunId: null,
+    artifacts: [],
+    createdAt: d.now,
+    updatedAt: d.now,
+    machineId,
+  });
+  return { projectId: id, workspaceId: wsId };
+}
+
 export const projectHandlers: H = {
   "project.create"(d, cmd) {
     const p = cmd.body.payload;
@@ -151,45 +206,7 @@ export const projectHandlers: H = {
       if (problem) reject("bad_request", `服务器上的路径不合格：${problem}`);
       if (!p.isGitRepo) reject("bad_request", `服务器 ${m.name} 上的 ${p.rootPath} 不是 git 仓库`);
     }
-    // 判重按 (machineId, rootPath)（12.5）：不同机器上的同一个路径是两个项目。
-    if (d.find("projects", { machineId, rootPath: p.rootPath }).length > 0) {
-      reject("conflict", machineId === null ? `目录 ${p.rootPath} 已经登记过` : `服务器 ${d.get("machines", machineId)!.name} 上的目录 ${p.rootPath} 已经登记过`);
-    }
-    const id = d.newId("project");
-    d.put("projects", {
-      id,
-      name: p.name,
-      rootPath: p.rootPath,
-      defaultBranch: p.defaultBranch,
-      description: p.description,
-      docRules: p.docRules ?? DEFAULT_DOC_RULES,
-      copyIgnoredFiles: p.copyIgnoredFiles,
-      isGitRepo: p.isGitRepo,
-      createdAt: d.now,
-      updatedAt: d.now,
-      machineId,
-    });
-    // 项目根目录本身就是一个工作区，登记时直接是 ready（2.3）。
-    const wsId = d.newId("workspace");
-    d.put("workspaces", {
-      id: wsId,
-      projectId: id,
-      path: p.rootPath,
-      kind: "project_root",
-      status: "ready",
-      branch: null,
-      baseRef: null,
-      shortName: null,
-      workOrderId: null,
-      mergeId: null,
-      initFailReason: null,
-      initCheckRunId: null,
-      artifacts: [],
-      createdAt: d.now,
-      updatedAt: d.now,
-      machineId,
-    });
-    d.result = { projectId: id, workspaceId: wsId };
+    d.result = insertProject(d, { ...p, docRules: p.docRules ?? DEFAULT_DOC_RULES, machineId });
   },
 
   "project.update"(d, cmd) {

@@ -43,6 +43,7 @@ function driverFor(entries: TranscriptEntry[], over: Partial<CodexDriverDeps> = 
   const { player, processManager } = createReplay(entries);
   const t = manualTimers();
   const driver = createCodexDriver({
+    machine: { kind: "local" },
     processManager,
     codexBinary: "codex.exe",
     codexHome: null,

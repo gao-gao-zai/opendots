@@ -3,6 +3,7 @@
 // 里程碑 4 把"系统和 Codex"换成"外部智能体"（m4-spec 11.2；旧地址 #/settings/codex 照样打开它）。
 // "快捷键"（D-278）紧跟在"常规"后面：和外观一样只存在这个浏览器里，改了马上生效。
 // 里程碑 5（m5-spec 11.2）：加"通知"（第 8 节）、"Dot 的大脑"（dotBrain.*）、"API 令牌"（第 5 节）、"预算"（第 6 节）、"密钥库"（第 9 节）、"数据目录"（第 10 节）。
+// 里程碑 7（m7-spec 13.1）：加"机器"，放在"项目"前面。
 // 样子照样稿 settings.html：960 栏，22px 标题，左边一列分类，右边成组的设置行，有改动时底部出现保存条。
 import type { ReactNode } from "react";
 import { ListLayout } from "../../components/Layout.tsx";
@@ -18,6 +19,8 @@ import { GeneralSettings } from "./GeneralSettings.tsx";
 import { InfoSettings } from "./InfoSettings.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
 import { SkillsSettings } from "./SkillsSettings.tsx";
+import { machinesText } from "./machines.ts";
+import { MachinesSettings } from "./MachinesSettings.tsx";
 import { ModelProfilesSettings } from "./ModelProfilesSettings.tsx";
 import { NotifySettings } from "./NotifySettings.tsx";
 import { PatrolSettings } from "./PatrolSettings.tsx";
@@ -36,6 +39,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "shortcuts", label: kbText.section },
   { id: "notify", label: notifyText.section },
   { id: "providers", label: "供应商和密钥" },
+  { id: "machines", label: machinesText.section },
   { id: "projects", label: "项目" },
   { id: "workspaces", label: "工作区" },
   { id: "dots", label: "Dot" },
@@ -64,6 +68,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <NotifySettings />;
     case "providers":
       return <ProvidersSecrets />;
+    case "machines":
+      return <MachinesSettings itemId={route.itemId} />;
     case "projects":
       return <ProjectsSettings itemId={route.itemId} />;
     case "workspaces":

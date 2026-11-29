@@ -130,6 +130,7 @@ async function open(name: string, chunking: Chunking, input: OpenSessionInput = 
   const warnings: string[] = [];
   const logger: AdapterLogger = { warn: (m) => void warnings.push(m) };
   const driver = createCodexDriver({
+    machine: { kind: "local" },
     processManager,
     codexBinary: "/opt/codex/bin/codex",
     codexHome: "/home/u/.local/share/opendots/codex-home",

@@ -13,7 +13,8 @@ import {
   deliverToAgentDot,
   ensureAccount,
   hasLiveProcesses,
-  INIT_SKIPPED_TEXT,
+  initSkippedText,
+  noSandboxWhereOfWorkspace,
   initSkippedNoSandbox,
   must,
   noteAgentUpdate,
@@ -100,7 +101,7 @@ export function parseReportBlock(message: string): Report | null {
 export function briefText(d: Draft, a: Pick<Agent, "brief" | "capabilities" | "workspaceId" | "executionKind" | "preset" | "effectiveNetwork" | "hostEnvironment">): string {
   const parts = [a.brief];
   if (a.executionKind === "host") parts.push(`【电脑任务】不绑定项目，不运行 Git 初始化、检查点提交或项目检查。实际权限：${a.preset}，外部联网：${a.effectiveNetwork ? "开启" : "关闭"}；工作环境第 ${a.hostEnvironment?.generation ?? 1} 代。汇报应写明查询结果、实际改动和结果文件位置。`);
-  if (a.workspaceId && initSkippedNoSandbox(d, a.workspaceId)) parts.push(`【平台说明】${INIT_SKIPPED_TEXT}`);
+  if (a.workspaceId && initSkippedNoSandbox(d, a.workspaceId)) parts.push(`【平台说明】${initSkippedText(d, a.workspaceId)}`);
   if (!a.capabilities.reports.supportsMcp) parts.push(REPORT_FORMAT_TEXT);
   return parts.join("\n\n");
 }
@@ -498,7 +499,7 @@ function deliverTurnOutcome(d: Draft, a: Agent, turn: AgentTurn, f: NonNullable<
         a,
         "check_result",
         "platform",
-        `项目检查：跳过：没有沙箱。本机没有装 Codex，检查命令没有跑（${cr.results.map((r) => r.name).join("、")}），也不在沙箱外跑；改动没有经过项目检查。`,
+        `项目检查：跳过：没有沙箱。${noSandboxWhereOfWorkspace(d, a.workspaceId)}，检查命令没有跑（${cr.results.map((r) => r.name).join("、")}），也不在沙箱外跑；改动没有经过项目检查。`,
         { turn: turn.id, check: cr.id },
       );
     } else if (cr) {

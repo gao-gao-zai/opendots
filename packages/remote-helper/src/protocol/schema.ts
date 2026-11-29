@@ -4,6 +4,7 @@
 // 各 op 的参数和结果 schema 由实现那个 op 的块往 OP_SCHEMAS 里加（H2、C2、G1、R1……）；H1 只放协议本身的 cancel。
 import { posix } from "node:path";
 import { z } from "zod";
+import { cloneBranchProblem, cloneUrlProblem } from "./clone.ts";
 import { LIMITS, PROTOCOL_VERSION } from "./constants.ts";
 
 // ---- 基本类型 ----
@@ -263,6 +264,18 @@ export const helperContainerSchema = z
   .max(4200)
   .refine((s) => /^pgid:[1-9]\d{0,9}$/.test(s) || (s.startsWith("cgroup:/sys/fs/cgroup/") && isCanonicalPosixPath(s.slice("cgroup:".length))), "容器不合格");
 
+/** 环境变量名的前缀（`ANTHROPIC_` 这种）：和变量名同样的字符，可以以 _ 结尾。 */
+export const envPrefixSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "环境变量前缀不合格").max(128);
+
+/** `proc.spawn` 的 `inherit`：要继承的变量名和前缀（只有名字，值不经连接）。 */
+export const inheritEnvSchema = z
+  .object({
+    names: z.array(envNameSchema).max(512),
+    prefixes: z.array(envPrefixSchema).max(64),
+  })
+  .strict();
+export type InheritEnv = z.infer<typeof inheritEnvSchema>;
+
 /**
  * `proc.spawn`：起一个受管进程（4.1、4.2）。
  * - 命令按 `env.PATH` 在服务器上解析（posix，不在 cwd 里找）；不经 shell。
@@ -286,6 +299,16 @@ export const procSpawnParamsSchema = z
       .refine((s) => new Set([s.stdin, s.stdout, s.stderr]).size === 3, "三个通道编号不能重复"),
     /** clone 的临时目录（10.3）等：确认进程没了以后一起删。只许在 `clients/<实例编号>/` 下面。 */
     scratch: posixPathSchema.nullable(),
+    /**
+     * 时限（m7-spec 6.6，W1）：从起进程开始算，到点助手自己杀整棵树，本机的计时器丢了也不会跑过头。
+     * 本机照旧自己计时（记"超时"靠本机），这里只是兜底。不给就不限。
+     */
+    deadlineMs: z.number().int().min(1).max(7 * 24 * 3600_000).optional(),
+    /**
+     * 要从服务器登录环境继承的变量（3.5、8.2、9.1）：本机只给名字和前缀，值由助手从内存里的登录环境（`$SHELL -lc 'env -0'`）填。
+     * `env` 里已经有的不覆盖；NO_PROXY、no_proxy 并上回环地址。null 或不给是不继承。
+     */
+    inherit: inheritEnvSchema.nullable().optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -358,6 +381,396 @@ export const fsPruneTmpResultSchema = z
   })
   .strict();
 
+// ---- 在服务器上 clone（第 10 节，L1） ----
+
+/**
+ * `project.clone`：助手 clone 到目标的同级临时目录 `<目标>.opendots-clone-<随机数>`，成功后改名成目标（10.3）。
+ * - clone 的进程照 4.2 记运行记录（kind 是 clone，scratch 是临时目录），记录编号就是 cloneId；这个进程归助手自己管，
+ *   不经 proc.*，也不进 HELLO 的清理结果（本机库里没有它的进程记录）。
+ * - 进度经事件 `clone.progress` 发回；失败、取消、断线都只删临时目录，目标路径不动。
+ * - git 由助手按 HELLO 里机器设置的 git 路径（没填就按 PATH）找；代理照 9.1 用机器设置的或服务器环境里的。
+ */
+export const projectCloneParamsSchema = z
+  .object({
+    cloneId: processIdSchema,
+    url: z
+      .string()
+      .min(1)
+      .max(2048)
+      .superRefine((u, ctx) => {
+        const problem = cloneUrlProblem(u);
+        if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+      }),
+    targetPath: posixPathSchema.refine((p) => p !== "/", "目标目录不能是 /"),
+    branch: z
+      .string()
+      .max(255)
+      .superRefine((b, ctx) => {
+        const problem = cloneBranchProblem(b);
+        if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+      })
+      .nullable(),
+  })
+  .strict();
+export type ProjectCloneParams = z.infer<typeof projectCloneParamsSchema>;
+
+export const projectCloneResultSchema = z
+  .object({
+    /** 改名后目标目录的 realpath。 */
+    rootPath: posixPathSchema,
+    /** `.git/HEAD` 指的分支；HEAD 不指分支（或者分支名不合格）时为 null。 */
+    defaultBranch: z
+      .string()
+      .max(255)
+      .refine((b) => cloneBranchProblem(b) === null, "分支名不合格")
+      .nullable(),
+  })
+  .strict();
+export type ProjectCloneResult = z.infer<typeof projectCloneResultSchema>;
+
+/** 事件 `clone.progress`：git `--progress` 的阶段（"Receiving objects" 之类，冒号前那段）和百分比。 */
+export const cloneProgressEvtSchema = z
+  .object({
+    event: z.literal("clone.progress"),
+    cloneId: processIdSchema,
+    phase: noCtl(100),
+    percent: z.number().int().min(0).max(100).nullable(),
+  })
+  .strict();
+export type CloneProgressEvt = z.infer<typeof cloneProgressEvtSchema>;
+
+/** clone 的错误码（RES 的 error.code）。 */
+export const CLONE_ERROR = {
+  /** 目标路径不合格（在助手自己的目录里、父目录不是目录）。 */
+  badTarget: "bad_target",
+  /** 父目录不存在。 */
+  parentMissing: "parent_missing",
+  /** 目标已经存在、又不是空目录。 */
+  targetExists: "target_exists",
+  /** 服务器上找不到 git。 */
+  gitNotFound: "git_not_found",
+  /** git clone 退出码非 0。 */
+  cloneFailed: "clone_failed",
+  /** clone 好了，改名成目标没成（目标在这期间被别人建了）。 */
+  renameFailed: "rename_failed",
+} as const;
+
+// ---- 平台 git 和文件操作（G1：6.1、3.3、3.6） ----
+
+/** `git.run` 的 stdout 上限（3.6）。 */
+export const GIT_RUN_MAX_STDOUT = 8 * 1024 * 1024;
+/** stderr 只留这么多（多的丢掉，`stderrTruncated` 为真）。 */
+export const GIT_RUN_MAX_STDERR = 1024 * 1024;
+/** 写进 git 标准输入的内容（提交信息、pathspec 列表）放在参数里，控制 JSON 有 1 MiB 的上限。 */
+export const GIT_RUN_MAX_INPUT = 512 * 1024;
+/** `fs.list` 最多列多少个（3.6）。 */
+export const FS_LIST_MAX = 1000;
+/** `fs.statBatch` 一批最多多少个。 */
+export const FS_STAT_BATCH_MAX = 4096;
+/** `fs.writeManaged` 最多写多少。 */
+export const FS_WRITE_MAX = 512 * 1024;
+
+/** 文件操作和 git.run 的错误码（RES 的 error.code）。 */
+export const FS_ERROR = {
+  notFound: "not_found",
+  /** 写操作只许在 `clients/<实例编号>/` 下面（3.6）。 */
+  outsideInstance: "outside_instance",
+  /** 实例目录里助手自己用的（运行记录、锁、instance.json、node 链接）。 */
+  reserved: "reserved_path",
+  /** 路径上有符号链接，或者该是目录的不是目录。 */
+  notDirectory: "not_directory",
+  /** git.run 只能跑探测到的 git（3.6）。 */
+  badBinary: "bad_binary",
+  outputTooLarge: "output_too_large",
+  spawnFailed: "spawn_failed",
+  closing: "closing",
+} as const;
+
+/** 两个都是本机开的奇数通道：助手写，读完发 END；本机不往里写。 */
+const outChannelsSchema = z
+  .object({ stdout: procChannelIdSchema, stderr: procChannelIdSchema })
+  .strict()
+  .refine((s) => s.stdout !== s.stderr, "两个通道编号不能一样");
+
+/**
+ * `git.run`：在平台容器里跑一条平台 git（6.1、6.3）。不经 shell，不登记运行记录（和本机的 runPlatform 一样）。
+ * - `binary` 是探测到的 git（规范化的绝对路径、文件名是 git、realpath 后不变）；机器设置里填了路径的，必须是那个。
+ * - stdout、stderr 经两个通道流回本机；RES 在进程树确认结束以后才回，但 RES 是控制帧、排在数据前面：本机要等 RES 加两个通道都收完。
+ * - `timeoutMs`：到点助手自己杀（结果里 timedOut 为真）。stdout 超过 `maxStdout`：杀掉、回 `output_too_large`。
+ * - `lockEvidence`：写索引的命令。助手开始前记下 index.lock 的样子，被杀（超时、取消）后记下它留下的锁（6.3，D-174），
+ *   给以后的 `ws.unlockIndex` 判断；本机不记服务器上的锁。
+ */
+export const gitRunParamsSchema = z
+  .object({
+    binary: posixPathSchema,
+    args: z.array(noNul(256 * 1024)).max(4096),
+    cwd: posixPathSchema,
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 4096, "环境变量太多"),
+    input: z.string().max(GIT_RUN_MAX_INPUT).nullable(),
+    timeoutMs: z.number().int().min(1).max(24 * 3_600_000),
+    maxStdout: z.number().int().min(1).max(GIT_RUN_MAX_STDOUT),
+    lockEvidence: z.boolean(),
+    stdio: outChannelsSchema,
+  })
+  .strict();
+export type GitRunParams = z.infer<typeof gitRunParamsSchema>;
+
+export const gitRunResultSchema = z
+  .object({
+    /** 退出码；被信号结束（包括超时）时为 null。 */
+    code: z.number().int().nullable(),
+    signal: z.string().max(32).nullable(),
+    timedOut: z.boolean(),
+    stdoutBytes: z.number().int().min(0).max(GIT_RUN_MAX_STDOUT),
+    stderrTruncated: z.boolean(),
+  })
+  .strict();
+export type GitRunResult = z.infer<typeof gitRunResultSchema>;
+
+export const FS_TYPES = ["file", "dir", "symlink", "other"] as const;
+
+const fsStatSchema = z
+  .object({
+    type: z.enum(FS_TYPES),
+    size: z.number().int().min(0),
+    // dev、ino 在有的文件系统上超过 2^53（只用来比较是不是同一个文件），不要求是安全整数
+    dev: z.number().min(0),
+    ino: z.number().min(0),
+    mtimeMs: z.number(),
+    nlink: z.number().int().min(0),
+  })
+  .strict();
+export type FsStat = z.infer<typeof fsStatSchema>;
+
+const pathParams = z.object({ path: posixPathSchema }).strict();
+
+/** 一层目录里的名字：不含 `/`、NUL、换行，不是 `.`、`..`。 */
+const entryNameSchema = z
+  .string()
+  .min(1)
+  .max(255 * 4)
+  .refine((s) => !/[/\0\r\n]/.test(s) && s !== "." && s !== "..", "名字不合格");
+
+export const fsStatBatchParamsSchema = z.object({ paths: z.array(posixPathSchema).max(FS_STAT_BATCH_MAX), follow: z.boolean() }).strict();
+export const fsStatBatchResultSchema = z.object({ stats: z.array(fsStatSchema.nullable()).max(FS_STAT_BATCH_MAX) }).strict();
+export const fsRealpathResultSchema = z.object({ path: posixPathSchema }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z.array(z.object({ name: entryNameSchema, type: z.enum(FS_TYPES) }).strict()).max(FS_LIST_MAX),
+    /** 超过 1000 个，只给了前 1000 个（按名字排）。 */
+    truncated: z.boolean(),
+  })
+  .strict();
+export type FsListResult = z.infer<typeof fsListResultSchema>;
+export const fsWriteManagedParamsSchema = z.object({ path: posixPathSchema, data: z.string().max(FS_WRITE_MAX) }).strict();
+const emptyResult = z.object({}).strict();
+
+// ---- Dot 读服务器上的文件（D1：m7-spec 第 7 节、3.6） ----
+
+/** `ws.read` 的操作（和本机 workspace_read 的 op 一样）。 */
+export const WS_READ_OPS = ["tree", "files", "branches", "log", "diffstat", "doc_toc", "doc_section"] as const;
+/** 读的错误码（和本机 S/workspace/read.ts 的 ReadErrorCode 一样）。 */
+export const WS_READ_ERROR_CODES = ["bad_request", "invalid_path", "not_found", "not_doc", "too_large", "git"] as const;
+/**
+ * 一次回复里文字的上限（7.2"一次回复 ≤ 1 MiB；超了截断，标截断了"）：按 JSON 转义以后的 UTF-8 字节数算，
+ * 给 RES 的其余字段留 16 KiB，整条控制 JSON 不超过 1 MiB。
+ */
+export const WS_READ_MAX_TEXT_JSON_BYTES = LIMITS.maxControlJson - 16 * 1024;
+
+/** 文档规则（项目的 docRules，glob）：本机给，助手按它先判一遍是不是文档，本机回来再判一遍（7.3）。 */
+const docRulesSchema = z.array(noNul(1024).min(1)).max(1000);
+
+const wsTarget = {
+  /** 探测到的 git（和 git.run 一样只认它，3.6）。 */
+  git: posixPathSchema,
+  /** 工作区目录（服务器上的绝对路径，助手 realpath 后核对路径在它里面，7.2）。 */
+  workspacePath: posixPathSchema,
+  docRules: docRulesSchema,
+};
+
+export const wsReadParamsSchema = z
+  .object({
+    ...wsTarget,
+    params: z
+      .object({
+        op: z.enum(WS_READ_OPS),
+        path: noNul(4096).optional(),
+        section: noCtl(64).optional(),
+        from: noCtl(1024).optional(),
+        to: noCtl(1024).optional(),
+        limit: z.number().int().min(1).max(10_000).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+export type WsReadParams = z.infer<typeof wsReadParamsSchema>;
+
+/** `ws.docDiff`：这个 Agent 的起点提交到现在的文档 diff，一次一页，offset 按码点数（7.3）。 */
+export const wsDocDiffParamsSchema = z
+  .object({
+    ...wsTarget,
+    startCommit: noCtl(256).min(1),
+    path: noNul(4096).min(1),
+    offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+export type WsDocDiffParams = z.infer<typeof wsDocDiffParamsSchema>;
+
+/** `ws.read`、`ws.docDiff` 的结果：读成了，或者读的错误（不是协议错误，原样给 Dot 看）。 */
+export const wsReadResultSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("ok"),
+      text: z.string().max(WS_READ_MAX_TEXT_JSON_BYTES),
+      truncated: z.boolean(),
+      /** doc_diff 还有后续时下一页的偏移（码点）。 */
+      nextOffset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+      /** 读文档的操作（doc_toc、doc_section、doc_diff）：解析后（跟随符号链接以后）的相对路径，本机按它再判一遍文档规则；别的操作为 null。 */
+      docPath: noNul(4096).nullable(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("error"), code: z.enum(WS_READ_ERROR_CODES), message: z.string().max(4096) }).strict(),
+]);
+export type WsReadResult = z.infer<typeof wsReadResultSchema>;
+
+/** `ws.probeProject`（2.4、3.6）：登记项目前看服务器上的目录。 */
+export const wsProbeProjectParamsSchema = z.object({ git: posixPathSchema, path: posixPathSchema }).strict();
+export const wsProbeProjectResultSchema = z
+  .object({
+    /** realpath 以后的路径；不存在为 null。 */
+    realPath: posixPathSchema.nullable(),
+    isDir: z.boolean(),
+    /** 是 git 仓库，而且仓库的顶层就是这个目录（不是哪个仓库里的子目录）。 */
+    isGitRepo: z.boolean(),
+    /** 当前签出的分支；不是仓库、HEAD 分离时为 null。 */
+    defaultBranch: noCtl(256).nullable(),
+    /** `git version` 的输出（第 20 节第 5 题：低于 2.38 不让登记）；读不到为 null。 */
+    gitVersion: noCtl(200).nullable(),
+  })
+  .strict();
+export type WsProbeProjectResult = z.infer<typeof wsProbeProjectResultSchema>;
+// ---- worktree（G2：6.2、6.3、6.4） ----
+
+/** ws.* 的错误码。 */
+export const WS_ERROR = {
+  /** worktree 不在 `clients/<实例编号>/worktrees/` 下面（6.2）。 */
+  outsideWorktrees: "outside_worktrees",
+  /** 要删的目录证明不了是这个项目的 worktree（6.2）。 */
+  notProjectWorktree: "not_project_worktree",
+  /** 复制的目标经过符号链接跳出了 worktree。 */
+  escapes: "escapes_worktree",
+} as const;
+
+/** 助手自己跑平台 git 时要的两样：探测到的 git（照 git.run 的规则核对）和服务器的环境（探测到的事实，3.5）。 */
+const gitUseSchema = {
+  binary: posixPathSchema,
+  env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+};
+
+const relListSchema = z.array(noNul(4096)).max(20_000);
+
+/**
+ * `ws.copyIgnored`（6.2）：在服务器上把项目里声明的、被 git 忽略的文件复制进 worktree（复用 S/workspace/copy.ts）。
+ * worktree 必须在 `clients/<实例编号>/worktrees/` 下面；复制的目标不许经过符号链接跳出 worktree。
+ */
+export const wsCopyIgnoredParamsSchema = z
+  .object({ ...gitUseSchema, projectRoot: posixPathSchema, worktreePath: posixPathSchema, patterns: z.array(noNul(4096)).max(1000) })
+  .strict();
+export const wsCopyIgnoredResultSchema = z.object({ copied: relListSchema, missing: relListSchema, skipped: relListSchema }).strict();
+
+/**
+ * `ws.removeWorktreeDir`（6.2）：删 `clients/<实例编号>/worktrees/` 下面的一个目录，并且得证明它确实是这个项目的 worktree：
+ * `git worktree list` 里有它，或者它的 `.git` 文件指回这个项目的 `worktrees/`，或者它是空目录（`git worktree add` 中途断了）。
+ * 目录不在不算错（`removed` 为假）。
+ */
+export const wsRemoveWorktreeDirParamsSchema = z.object({ ...gitUseSchema, projectRoot: posixPathSchema, path: posixPathSchema }).strict();
+export const wsRemoveWorktreeDirResultSchema = z.object({ removed: z.boolean() }).strict();
+
+/**
+ * `ws.unlockIndex`（6.3、6.4，D-174）：按服务器上的证据清一个工作目录的 index.lock，时间一律用服务器的时钟。
+ * - `owned`：运行中、重放检查点或快进之前。锁是这个助手跑的写索引的 git 被杀后留下的那个、这个目录里也没有别的平台 git 在跑，才删。
+ * - `stale`：重连、4.4 的清理确认之后（本机已经核对过这个工作区没有没确认结束的进程、上次连接时平台在这里干过活）。
+ *   只许 `clients/<实例编号>/worktrees/` 下面的；这次助手起来时确认了上一个助手的平台 git 都已结束（进程组方式确认不了，一个都不删）、
+ *   锁文件早于这次助手起来、这个目录里也没有平台 git 在跑，才删。
+ */
+export const WS_UNLOCK_MODES = ["owned", "stale"] as const;
+export const wsUnlockIndexParamsSchema = z.object({ path: posixPathSchema, mode: z.enum(WS_UNLOCK_MODES) }).strict();
+export const wsUnlockIndexResultSchema = z
+  .object({
+    /** 找到的锁文件（最多一个）。 */
+    found: z.array(posixPathSchema).max(1),
+    removed: z.array(posixPathSchema).max(1),
+    /** 找到了、没删的原因。 */
+    kept: z.string().max(1024).nullable(),
+  })
+  .strict();
+export type WsUnlockIndexResult = z.infer<typeof wsUnlockIndexResultSchema>;
+
+// ---- 沙箱探测（W1：8.3） ----
+
+/** sandbox.probe 的错误码。 */
+export const SANDBOX_ERROR = {
+  /** 探测要用的程序不是可执行的普通文件。 */
+  badProgram: "bad_program",
+} as const;
+
+/**
+ * `sandbox.probe`（m7-spec 8.3，照 D-165）：在 `clients/<实例编号>/tmp/` 下建一个临时 git 仓库，用服务器上的 codex 跑
+ * `codex sandbox -P opendots_check`（和项目检查同一份权限配置），确认能写工作区、写不了 `.git`、读不到拒绝读取清单里的诱饵文件、
+ * 断网时连不上助手自己开的本机端口；跑完在磁盘、端口上再核对一遍。诱饵文件由助手自己建、自己加进清单。
+ * 命令在平台容器里跑（命令是平台写的，不是不可信的），到 timeoutMs 杀整棵树。
+ */
+export const sandboxProbeParamsSchema = z
+  .object({
+    /** 服务器上的 codex、node、git（探测到的或者机器设置里填的，绝对路径）。 */
+    codex: posixPathSchema,
+    node: posixPathSchema,
+    git: posixPathSchema,
+    /** 起 codex 的环境（服务器的事实里挑的那几个，加 CODEX_HOME）。 */
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+    /** 和项目检查、Agent 用的同一份拒绝读取清单（8.4）。 */
+    denyRead: z.array(posixPathSchema).max(1000),
+    timeoutMs: z.number().int().min(1000).max(300_000),
+  })
+  .strict();
+export type SandboxProbeParams = z.infer<typeof sandboxProbeParamsSchema>;
+export const sandboxProbeResultSchema = z
+  .object({
+    ok: z.boolean(),
+    /** 没通过的原因；通过时为 null。 */
+    message: z.string().max(2000).nullable(),
+  })
+  .strict()
+  .refine((r) => r.ok === (r.message === null), "通过时 message 为 null，没通过时要有原因");
+export type SandboxProbeResult = z.infer<typeof sandboxProbeResultSchema>;
+
+/**
+ * `hostEnv.*`（m7-spec 3.6、11.2）：服务器上的电脑任务环境 `clients/<实例编号>/host-work/<短哈希>/env-N/{work,output,tmp}`。
+ * 路径由助手按自己的实例目录算（本机只给 Agent 编号和环境代数），本机再按服务器的 home 和实例编号算一遍核对。
+ */
+export const hostEnvParamsSchema = z
+  .object({
+    agentId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/, "Agent 编号不合格"),
+    environmentGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+export type HostEnvParams = z.infer<typeof hostEnvParamsSchema>;
+export const hostEnvPathsSchema = z
+  .object({ root: posixPathSchema, cwd: posixPathSchema, outputDir: posixPathSchema, tmpDir: posixPathSchema })
+  .strict();
+export type HostEnvPaths = z.infer<typeof hostEnvPathsSchema>;
+/** `hostEnv.view`：和本机的 inspectHostEnvironment 一样，目录丢了、不对不算错误，写在 state、error 里。 */
+export const hostEnvViewResultSchema = hostEnvPathsSchema
+  .extend({
+    state: z.enum(["ready", "missing", "invalid"]),
+    bytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+    error: z.string().max(8192).nullable(),
+  })
+  .strict();
+export type HostEnvViewResult = z.infer<typeof hostEnvViewResultSchema>;
+/** `hostEnv.prepare` / `validate` / `clean` 的错误码：目录丢了（missing），归属、类型不对（invalid），照本机的 HostEnvironmentError。 */
+export const HOSTENV_ERROR = { missing: "env_missing", invalid: "env_invalid" } as const;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -377,6 +790,25 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "proc.forget": { params: procForgetParamsSchema, result: procForgetResultSchema },
   "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
   "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
+  "project.clone": { params: projectCloneParamsSchema, result: projectCloneResultSchema },
+  "git.run": { params: gitRunParamsSchema, result: gitRunResultSchema },
+  "fs.statBatch": { params: fsStatBatchParamsSchema, result: fsStatBatchResultSchema },
+  "fs.realpath": { params: pathParams, result: fsRealpathResultSchema },
+  "fs.list": { params: pathParams, result: fsListResultSchema },
+  "fs.mkdirp": { params: pathParams, result: emptyResult },
+  "fs.removeManaged": { params: pathParams, result: emptyResult },
+  "fs.writeManaged": { params: fsWriteManagedParamsSchema, result: emptyResult },
+  "ws.read": { params: wsReadParamsSchema, result: wsReadResultSchema },
+  "ws.docDiff": { params: wsDocDiffParamsSchema, result: wsReadResultSchema },
+  "ws.probeProject": { params: wsProbeProjectParamsSchema, result: wsProbeProjectResultSchema },
+  "ws.copyIgnored": { params: wsCopyIgnoredParamsSchema, result: wsCopyIgnoredResultSchema },
+  "ws.removeWorktreeDir": { params: wsRemoveWorktreeDirParamsSchema, result: wsRemoveWorktreeDirResultSchema },
+  "ws.unlockIndex": { params: wsUnlockIndexParamsSchema, result: wsUnlockIndexResultSchema },
+  "sandbox.probe": { params: sandboxProbeParamsSchema, result: sandboxProbeResultSchema },
+  "hostEnv.prepare": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.validate": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.clean": { params: hostEnvParamsSchema, result: z.object({}).strict() },
+  "hostEnv.view": { params: hostEnvParamsSchema, result: hostEnvViewResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

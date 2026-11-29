@@ -100,6 +100,17 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   // 托盘经控制通道提交（via: "tray"），不走这两条路由；这里把 via 固定成 web，网页冒充不了托盘。 ----
   { method: "POST", path: "/platform/pause", command: "platform.pause", params: {}, fixed: { via: "web" }, tokenScope: "web" },
   { method: "POST", path: "/platform/resume", command: "platform.resume", params: {}, fixed: { via: "web" }, tokenScope: "web" },
+  // ---- 里程碑 7（m7-spec 12.2、13.1、14.3）：机器的命令只有你在网页上能发，管理员令牌也发不了（D-352），一律 web。 ----
+  { method: "POST", path: "/machines", command: "machine.create", params: {}, tokenScope: "web" },
+  { method: "PATCH", path: "/machines/:id", command: "machine.update", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "DELETE", path: "/machines/:id", command: "machine.delete", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/confirm-host-key", command: "machine.confirm_host_key", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/confirm-identity", command: "machine.confirm_identity", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/connect", command: "machine.connect", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/disconnect", command: "machine.disconnect", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/abandon-processes", command: "machine.abandon_processes", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/install-claude-sdk", command: "machine.install_claude_sdk", params: { id: "machineId" }, tokenScope: "web" },
+  { method: "POST", path: "/machines/:id/refresh", command: "machine.refresh", params: { id: "machineId" }, tokenScope: "web" },
 ];
 
 /** 读接口（GET）。返回读模型里的实体（contracts/entities.ts）。 */
@@ -150,6 +161,9 @@ export const READ_ROUTES = [
   "/dot-compactions/:id", // DotCompaction（带摘要全文）
   // ---- 里程碑 5（m5-spec 11.1） ----
   "/dots/:id/brain", // 外部大脑的状态和如实标注（m5-spec 2.16）：server 的 http/dot-brain.ts 的 DotBrainResponse；API 大脑的 Dot 404
+  // ---- 里程碑 7（m7-spec 13.1） ----
+  "/machines", // { items: MachineView[] }（machine.ts）：机器加上检测表、没确认清掉的进程、实例编号、排着的动作
+  "/machines/:id", // MachineView
   "/events", // SSE（7.3）
 ] as const;
 

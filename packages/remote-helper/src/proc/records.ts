@@ -36,6 +36,11 @@ export const runRecordSchema = z
     descendants: z.array(descendantSchema).max(MAX_DESCENDANTS),
     scratch: z.string().max(4096).nullable(),
     createdAt: z.string().max(64),
+    /**
+     * helper：助手自己起、自己管的进程（clone，10.3）。本机库里没有它的进程记录：不经 proc.*，不进 HELLO 的清理结果，
+     * 确认没了就连记录带 scratch 一起删。没有这一项的是本机经 proc.spawn 起的。
+     */
+    owner: z.literal("helper").optional(),
   })
   .strict();
 export type RunRecord = z.infer<typeof runRecordSchema>;

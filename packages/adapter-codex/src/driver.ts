@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
-import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager, type SpawnMachine } from "@opendots/contracts";
 import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, expectedSandbox, hostConfigProblem, isOfflineHost, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
 import { detectCodexCostSource } from "./cost-source.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
@@ -23,6 +23,11 @@ function resolveDep<T>(v: DriverDep<T>): T {
 
 export interface CodexDriverDeps {
   processManager: ProcessManager;
+  /**
+   * app-server 在哪台机器上起（m7-spec 12.3、12.4 第 1 条）：必填，没有默认值。本机的驱动是 `{ kind: "local" }`；
+   * 服务器上的驱动（每台机器一份，3.2）是那台机器，带上要从服务器登录环境继承的变量名（8.2、9.1）。
+   */
+  machine: DriverDep<SpawnMachine>;
   /** 每次 openSession、probe 时取值，改了设置不用重启。 */
   codexBinary: DriverDep<string>;
   /** 为空用 Codex 默认的 ~/.codex（D-166）。 */
@@ -30,8 +35,8 @@ export interface CodexDriverDeps {
   platform: string;
   /** 当前选定的 Windows 沙箱实现（探测结果，D-164、D-165）。 */
   windowsSandbox: DriverDep<"mxc" | "elevated" | null>;
-  /** 已经按白名单构造好的 app-server 进程环境变量（4.4）。 */
-  baseEnv: Record<string, string>;
+  /** 已经按白名单构造好的 app-server 进程环境变量（4.4）。服务器上的驱动按服务器的事实和机器设置每次现算（m7-spec 8.4）。 */
+  baseEnv: DriverDep<Record<string, string>>;
   logger?: AdapterLogger;
   /** initialize + thread/start 的总超时，默认 120 秒。 */
   openTimeoutMs?: number;
@@ -59,7 +64,8 @@ export class CodexOpenError extends Error {
 
 export function appServerEnv(deps: Pick<CodexDriverDeps, "baseEnv" | "codexHome">): Record<string, string> {
   const home = resolveDep(deps.codexHome);
-  return home ? { ...deps.baseEnv, CODEX_HOME: home } : { ...deps.baseEnv };
+  const base = resolveDep(deps.baseEnv);
+  return home ? { ...base, CODEX_HOME: home } : { ...base };
 }
 
 /** 一个 Agent 的 app-server 环境：私有临时目录作为 TMPDIR（D-170，`:tmpdir` 由它决定）。 */
@@ -86,7 +92,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       throw new CodexOpenError("Windows 上没有选定 Codex 沙箱实现（mxc 或 elevated），或者沙箱的就绪检查没通过，见设置里的 Codex 状态", "");
     }
     const child = await deps.processManager.spawn({
-      machine: { kind: "local" },
+      machine: resolveDep(deps.machine),
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,

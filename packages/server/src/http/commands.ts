@@ -185,9 +185,13 @@ async function payloadFor(route: CommandRoute, body: Json, commandId: string, c:
     case "project.create": {
       const payload = basePayload(route, body, param);
       if (deps.probeProject && typeof payload.rootPath === "string" && payload.rootPath !== "") {
-        const probed = await deps.probeProject(payload.rootPath);
+        const machineId = typeof payload.machineId === "string" && payload.machineId !== "" ? payload.machineId : null;
+        const probed = await deps.probeProject(payload.rootPath, machineId);
+        if (probed.problem) throw badRequest(probed.problem);
         payload.isGitRepo = probed.isGitRepo;
         payload.defaultBranch = probed.defaultBranch;
+        // 服务器上的：登记 realpath 以后的路径（12.5 按 (machineId, rootPath) 判重）
+        if (machineId !== null && probed.rootPath !== undefined) payload.rootPath = probed.rootPath;
       }
       return payload;
     }

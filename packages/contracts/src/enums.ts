@@ -236,6 +236,8 @@ export const NotificationKind = z.enum([
   // 里程碑 7（m7-spec 2.6、2.7、12.3）：和服务器的连接断了、重连后清理的结果。
   "machine_link",
   "machine_cleaned",
+  // 里程碑 7（m7-spec 10.3）：在服务器上 clone 没成，或者 clone 好了但没能登记成项目。
+  "project_clone",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 export const NotificationStatus = z.enum(["unread", "read"]);

@@ -90,6 +90,7 @@ const app = createOpenDots({
   // 和平台默认的 Codex 驱动一样，只是把 app-server 的标准错误（debug 级）也记进平台日志，方便排查。
   createDriver: (processManager) =>
     createCodexDriver({
+      machine: { kind: "local" },
       processManager,
       codexBinary: "codex",
       codexHome: null,

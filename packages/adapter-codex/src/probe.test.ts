@@ -229,6 +229,7 @@ describe("probeCodex", () => {
   it("驱动的 probe 给 app-server 设上 CODEX_HOME", async () => {
     const f = fakeSpawn({});
     const driver = createCodexDriver({
+      machine: { kind: "local" },
       processManager: { spawn: () => Promise.reject(new Error("不该启动")), terminate: () => Promise.resolve() },
       codexBinary: "/opt/codex",
       codexHome: "/data/codex-home",
@@ -248,6 +249,7 @@ describe("probeCodex", () => {
     let home: string | null = null;
     let sandbox: "mxc" | "elevated" | null = null;
     const driver = createCodexDriver({
+      machine: { kind: "local" },
       processManager: { spawn: () => Promise.reject(new Error("不该启动")), terminate: () => Promise.resolve() },
       codexBinary: () => binary,
       codexHome: () => home,

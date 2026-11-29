@@ -10,6 +10,7 @@ import { commitAll, initRepo, makeTestEnv, rawGit, write } from "../git/test-hel
 import type { TestEnv } from "../git/test-helpers.ts";
 import { createWorktree } from "../git/worktree.ts";
 import { NO_SANDBOX_INIT_MESSAGE, NO_SANDBOX_NOTE, coversChecks, overallStatus, pruneArtifacts, runChecks, runInit, runMergeCheck } from "./checks.ts";
+import { remoteNoSandboxText } from "../remote/sandbox.ts";
 import { copyIgnoredFiles } from "./copy.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
@@ -223,6 +224,42 @@ describe("本机没有 Codex（m4-spec 第 10 节）", () => {
       ["skipped", NO_SANDBOX_NOTE],
     ]);
     expect(existsSync(path.join(env.dir, "wt", "merge_nc"))).toBe(false);
+  });
+
+  it("已经知道没有沙箱（服务器上的探测没过，m7-spec 8.3）：一条都不起；检查、初始化、合并检查的文字按机器写", async () => {
+    const w = await worktree();
+    const spawned: string[] = [];
+    const processes = { spawn: (s: { command: string }) => (spawned.push(s.command), Promise.reject(new Error("不该起进程"))), terminate: () => Promise.resolve() };
+    const text = remoteNoSandboxText("gpu-1", "bwrap 建不了用户命名空间");
+    const ctx = { ...sandbox(), processes, noSandbox: true, noSandboxText: text };
+    const r = await runChecks({ ...ctx, git: env.git, workspacePath: w.path, configs: [cfg("check", "test", "true"), cfg("check", "lint", "true")], preset: "workspace_write", checkRunId: "chk_rn", agentId: null });
+    expect(r).toMatchObject({ status: "failed", tree: null, noSandbox: true });
+    expect(r.results.map((x) => [x.status, x.outputTail])).toEqual([
+      ["skipped", text.note],
+      ["skipped", text.note],
+    ]);
+    expect(text.note).toContain("服务器 gpu-1 上 Codex 的沙箱用不了（bwrap 建不了用户命名空间）");
+    const init = await runInit({ ...ctx, git: env.git, workspacePath: w.path, projectRoot: root, copyIgnored: [], configs: [cfg("init", "install", "true")], runId: "chk_rni", owner: { kind: "workspace", id: "ws_1" } });
+    expect(init).toMatchObject({ status: "passed", noSandbox: true, message: text.initMessage });
+    write(w.path, "b.txt", "b\n");
+    const head = commitAll(env, w.path, "b");
+    const m = await runMergeCheck({
+      ...ctx,
+      git: env.git,
+      projectRoot: root,
+      tempPath: path.join(env.dir, "wt", "merge_rn"),
+      mergeCommit: head,
+      copyIgnored: [],
+      initConfigs: [cfg("init", "install", "true")],
+      checkConfigs: [cfg("check", "test", "true")],
+      checkRunId: "chk_rnm",
+    });
+    expect(m).toMatchObject({ status: "failed", phase: "check", noSandbox: true });
+    expect(m.results.map((x) => x.outputTail)).toEqual([text.note, text.note]);
+    expect(spawned).toEqual([]);
+    // 没有命令时照常算通过，不带 noSandbox
+    const empty = await runChecks({ ...ctx, git: env.git, workspacePath: w.path, configs: [], preset: "workspace_write", checkRunId: "chk_re", agentId: null });
+    expect(empty.noSandbox).toBeUndefined();
   });
 
   it("别的启动错误照旧抛出（执行器重试）", async () => {

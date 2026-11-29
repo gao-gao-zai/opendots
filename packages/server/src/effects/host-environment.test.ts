@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Agent } from "@opendots/contracts";
 import { fx } from "../store/fixtures.ts";
 import { resolvePaths } from "../runtime/basics.ts";
-import { prepareHostEnvironment } from "../agents/host-environment.ts";
+import { HostEnvironmentError, prepareHostEnvironment, type RemoteHostEnvironments } from "../agents/host-environment.ts";
 import { createEffectHandlers, type EffectRegistryDeps } from "./registry.ts";
 
 const roots: string[] = [];
@@ -61,5 +62,48 @@ describe("电脑任务环境效果", () => {
     t.agent.status = "archived";
     await t.handlers["process.terminate"]({ body: { payload: { ownerKind: "agent", ownerId: t.agent.id, processId: null, reason: "archive" } } } as never, t.ctx);
     expect(await readFile(join(paths.outputDir, "result.csv"), "utf8")).toBe("keep");
+  });
+});
+
+describe("服务器上的电脑任务环境效果（m7-spec 11.2）", () => {
+  it("Agent 在服务器上：准备、核对、清理都交给 hostEnv.*，本机的数据目录下一个文件也不建；没接上就 config_mismatch", async () => {
+    const root = await mkdtemp(join(tmpdir(), "od-env-effect-remote-"));
+    roots.push(root);
+    const agent = { ...fx.agent(), workspaceId: null, executionKind: "host", machineId: "mch_1", hostEnvironment: { generation: 1, state: "preparing", error: null } } as Agent;
+    const calls: string[] = [];
+    const paths = { agentRoot: "/h/a", root: "/h/a/env-1", cwd: "/h/a/env-1/work", outputDir: "/h/a/env-1/output", tmpDir: "/h/a/env-1/tmp", ownerFile: "/h/a/env-1/owner.json" };
+    const remoteHostEnv: RemoteHostEnvironments = {
+      prepare: async (m, a, g) => (calls.push(`prepare ${m} ${a} ${g}`), paths),
+      validate: async (m, a, g) => (calls.push(`validate ${m} ${a} ${g}`), paths),
+      clean: async (m, a, g) => void calls.push(`clean ${m} ${a} ${g}`),
+      inspect: async () => {
+        throw new Error("不该调");
+      },
+      nodePath: () => "/usr/bin/node",
+    };
+    const base = {
+      paths: resolvePaths(root, join(root, "key")),
+      store: { get: (collection: string, id: string) => (collection === "agents" && id === agent.id ? agent : null), find: () => [] },
+      supervisor: { handlers: () => ({}), isLive: () => false, forgetIf: () => {} },
+      dots: {}, processes: { terminateOwner: async () => [] }, git: {}, sandbox: () => ({}), probe: async () => {},
+    };
+    const handlers = createEffectHandlers({ ...base, remoteHostEnv } as unknown as EffectRegistryDeps);
+    const effect = { body: { payload: { agentId: agent.id, environmentGeneration: 1 } } } as never;
+    const ctx = { attempt: 1, signal: new AbortController().signal };
+    expect(await handlers["agent.environment.prepare"](effect, ctx)).toEqual({ environmentGeneration: 1 });
+    agent.hostEnvironment!.state = "ready";
+    expect(await handlers["agent.environment.prepare"](effect, ctx)).toEqual({ environmentGeneration: 1 });
+    agent.hostEnvironment!.state = "cleaning";
+    expect(await handlers["agent.environment.clean"](effect, ctx)).toEqual({ environmentGeneration: 1 });
+    expect(calls).toEqual([`prepare mch_1 ${agent.id} 1`, `validate mch_1 ${agent.id} 1`, `clean mch_1 ${agent.id} 1`]);
+    expect(existsSync(join(root, "host-work"))).toBe(false);
+    // 目录不对：照本机归成 config_mismatch
+    remoteHostEnv.clean = async () => {
+      throw new HostEnvironmentError("invalid", "不对");
+    };
+    await expect(handlers["agent.environment.clean"](effect, ctx)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+    const bare = createEffectHandlers(base as unknown as EffectRegistryDeps);
+    await expect(bare["agent.environment.clean"](effect, ctx)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("服务器") });
+    expect(existsSync(join(root, "host-work"))).toBe(false);
   });
 });

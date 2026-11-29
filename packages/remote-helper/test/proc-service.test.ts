@@ -107,6 +107,35 @@ describe.runIf(isLinux)("proc.*（进程组方式）", () => {
     expect(p.stdout().split("\n").filter(Boolean).sort()).toEqual([`${MARKER_ENV}=${t.instanceId}:${id}`, "A=1", `PATH=${PATH_ENV}`].sort());
   });
 
+  // A1 块（m7-spec 3.5、8.2、9.1）：要继承的变量本机只给名字和前缀，值由助手从登录环境填；本机给了的不覆盖
+  it("inherit：从登录环境按名字、前缀填，本机给了的不覆盖，NO_PROXY 带回环地址；登录环境只读一次", async () => {
+    let reads = 0;
+    const login = new Map([
+      ["HTTPS_PROXY", "http://login-proxy:3128"],
+      ["CUDA_HOME", "/usr/local/cuda"],
+      ["ANTHROPIC_MODEL", "x"],
+      ["A", "login"],
+      ["SECRET_TOKEN", "不该带上"],
+      ["NO_PROXY", "corp.lan"],
+    ]);
+    const t = await start({ process: { loginEnv: async () => (reads++, { env: login, problem: null }) } });
+    const run = async (inherit: { names: string[]; prefixes: string[] } | null) => {
+      const id = procId();
+      const p = await spawnRemote(t.rpc, t.local.mux, { processId: id, kind: "check", command: "/usr/bin/env", args: [], env: { PATH: PATH_ENV, A: "1" }, cwd: "/", scratch: null, inherit });
+      await p.stdoutEnded;
+      return p.stdout().split("\n").filter(Boolean).filter((l) => !l.startsWith(`${MARKER_ENV}=`)).sort();
+    };
+    expect(await run({ names: ["HTTPS_PROXY", "A", "NO_PROXY", "MISSING"], prefixes: ["ANTHROPIC_"] })).toEqual(
+      ["A=1", "ANTHROPIC_MODEL=x", "HTTPS_PROXY=http://login-proxy:3128", "NO_PROXY=127.0.0.1,localhost,::1,corp.lan", `PATH=${PATH_ENV}`].sort(),
+    );
+    // 不要继承的：一个都不填，也不读登录环境
+    expect(await run(null)).toEqual(["A=1", `PATH=${PATH_ENV}`]);
+    expect(await run({ names: ["CUDA_HOME"], prefixes: [] })).toEqual(["A=1", "CUDA_HOME=/usr/local/cuda", `PATH=${PATH_ENV}`]);
+    expect(reads).toBe(1);
+    // 值不进日志
+    expect(t.logs.join("\n")).not.toContain("login-proxy");
+  });
+
   it("terminate：杀整棵树；还在跑时 forget 回 still_running", async () => {
     const t = await start();
     const id = procId();

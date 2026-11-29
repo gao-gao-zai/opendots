@@ -115,6 +115,11 @@ export const EffectBody = z.discriminatedUnion("type", [
   eff("machine.connect", z.object({ machineId: S, action: z.enum(["connect", "disconnect", "reconnect"]) })),
   /** 让服务器用自己的 npm 装 Claude Agent SDK（8.2），进度经 EVT 显示在网页上。 */
   eff("machine.install_sdk", z.object({ machineId: S })),
+  /**
+   * 在服务器上 clone（m7-spec 第 10 节）：助手 clone 到同级临时目录再改名，进度经 EVT 显示在网页上。
+   * 成功的结果（服务器上 realpath 过的目录、默认分支）回到 core，照 project.create 登记成项目；失败、断线不自动重试。
+   */
+  eff("project.clone", z.object({ machineId: S, url: S, targetPath: S, branch: S.nullable(), name: S })),
 ]);
 export type EffectBody = z.infer<typeof EffectBody>;
 export type EffectType = EffectBody["type"];
@@ -131,6 +136,8 @@ export const PROCESS_BOUND_EFFECTS: readonly EffectType[] = [
   "agent.followup_report",
   "agent.close_idle",
   "info.run",
+  // 里程碑 7（m7-spec 10.3 第 4 步）：clone 随 ssh 连接一起断，OpenDots 重启后不自动重来。
+  "project.clone",
 ];
 
 export function isProcessBound(type: EffectType): boolean {
@@ -204,6 +211,7 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
     case "machine.probe":
     case "machine.connect":
     case "machine.install_sdk":
+    case "project.clone":
       return `machine:${String(p.machineId)}`;
     default:
       return `agent:${String(p.agentId)}`;
@@ -340,6 +348,8 @@ export const EffectResults = {
   "machine.probe": z.object({}),
   "machine.connect": z.object({}),
   "machine.install_sdk": z.object({}),
+  /** clone 好的目录（服务器上 realpath 过）和默认分支（HEAD 指的分支；HEAD 不指分支时为 null）。 */
+  "project.clone": z.object({ rootPath: S, defaultBranch: S.nullable() }),
   /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
   "info.run": z.discriminatedUnion("status", [
     z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage, mcpChanged: z.array(InfoMcpChange).optional() }),

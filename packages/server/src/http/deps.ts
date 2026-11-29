@@ -15,6 +15,7 @@ import type {
   WebSessionStore,
 } from "../types.ts";
 import type { RuntimeInstallOutcome } from "../effects/runtimes.ts";
+import type { CloneStatus } from "../remote/clone.ts";
 import type { AgentModelUsage } from "../proxy/server.ts";
 import type { ApiTokenService } from "./api-tokens.ts";
 import type { PairingManager } from "./auth.ts";
@@ -94,8 +95,15 @@ export interface HttpAppDeps {
   purgeLeak?: (commandId: string, input: PurgeLeakInput) => Promise<unknown>;
   /** purgeLeak 改写过的命令提交完了（被接受、被拒绝、算重复或者没提交成）。 */
   purgeSettled?: (commandId: string) => void;
-  /** 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。 */
-  probeProject?: (rootPath: string) => Promise<{ isGitRepo: boolean; defaultBranch: string }>;
+  /**
+   * 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。
+   * 里程碑 7（m7-spec 2.4、7.1）：machineId 不为 null 时经助手的 ws.probeProject 在服务器上探测，rootPath 换成 realpath 以后的；
+   * problem 不为空时拒绝登记（连不上、不是目录、服务器的 git 低于 2.38，第 20 节第 5 题）。
+   */
+  probeProject?: (
+    rootPath: string,
+    machineId: string | null,
+  ) => Promise<{ isGitRepo: boolean; defaultBranch: string; rootPath?: string; problem?: string }>;
   /**
    * 提交 settings.update 之前的核对（m2-spec 7.6 `allowedDirs`、4.6）：传网页给的 patch，返回拒绝理由，没问题返回 null。
    * 要知道文件系统根、主目录、数据目录、主密钥所在目录，决策函数是纯函数做不了，放在这里。D 块实现，在 `server/src/app.ts` 接上。
@@ -125,6 +133,8 @@ export interface HttpAppDeps {
    * 网页轮询 GET /runtimes/:id/install，看到 needsChecksumConfirm 就请你确认，再带 confirmNoChecksum 重新安装（m4-spec 4.7）。
    */
   lastInstall?: (runtimeId: string) => RuntimeInstallOutcome | null;
+  /** 这台服务器上最近几次 clone 的进度（m7-spec 第 10 节；只在内存里，平台重启后清空），新的在前。不给时当没有。 */
+  projectClones?: (machineId: string) => CloneStatus[];
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

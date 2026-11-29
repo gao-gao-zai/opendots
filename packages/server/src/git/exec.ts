@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 执行外部程序的最小接口。默认用 node:child_process；生产环境里由集成方换成在平台 git 容器里执行的版本（6.7）。
+// 执行外部程序的最小接口。默认用 node:child_process；生产环境里由集成方换成在平台 git 容器里执行的版本（6.7），
+// 服务器上换成经助手 git.run 的 RemoteExec（S/remote/exec.ts，m7-spec 6.1）。
 import { spawn } from "node:child_process";
 
 export interface ExecOptions {
@@ -10,6 +11,11 @@ export interface ExecOptions {
   signal?: AbortSignal;
   /** 写进标准输入的内容；不给时标准输入为空。 */
   input?: string;
+  /**
+   * 服务器上：这是写索引的命令，请助手记 index.lock 的证据（m7-spec 6.3）。本机的 exec 不管它
+   * （本机的证据由 GitRepo 自己记）。
+   */
+  lockEvidence?: boolean;
 }
 
 export interface ExecResult {

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type Channel,
   type CloseReason,
   ConnectionClosedError,
   encodeFrame,
@@ -140,14 +141,15 @@ describe("请求和回复", () => {
     await handshake(p);
     new RpcServer(p.helper, {
       "facts.refresh": async () => [{ processId: "prc_1" }],
-      "fs.realpath": async () => {
+      "hostEnv.view": async () => {
         throw new Error("没有这个文件");
       },
     });
     const rpc = new RpcClient(p.local);
     await expect(rpc.request("facts.refresh", {})).resolves.toEqual([{ processId: "prc_1" }]);
-    await expect(rpc.request("fs.realpath", { path: "/x" })).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
-    await expect(rpc.request("git.run", {})).rejects.toMatchObject({ code: "unsupported_op" });
+    const env = { agentId: "agt_1", environmentGeneration: 1 };
+    await expect(rpc.request("hostEnv.view", env)).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
+    await expect(rpc.request("hostEnv.clean", env)).rejects.toMatchObject({ code: "unsupported_op" });
     await expect(rpc.request("cancel", { id: "x" })).rejects.toMatchObject({ code: "bad_params" });
     expect(p.local.closed).toBe(false);
   });
@@ -157,7 +159,7 @@ describe("请求和回复", () => {
     await handshake(p);
     let aborted = false;
     new RpcServer(p.helper, {
-      "project.clone": (_params, ctx) =>
+      "claude.installSdk": (_params, ctx) =>
         new Promise((_res, rej) => {
           ctx.signal.addEventListener("abort", () => {
             aborted = true;
@@ -167,7 +169,7 @@ describe("请求和回复", () => {
     });
     const rpc = new RpcClient(p.local);
     const ac = new AbortController();
-    const r = rpc.request("project.clone", {}, { signal: ac.signal });
+    const r = rpc.request("claude.installSdk", {}, { signal: ac.signal });
     await tick();
     ac.abort(new Error("你点了取消"));
     await expect(r).rejects.toThrow("你点了取消");
@@ -180,10 +182,10 @@ describe("请求和回复", () => {
   it("结果超过控制 JSON 上限：回 result_too_large，不发超限的帧", async () => {
     const p = pair();
     await handshake(p);
-    new RpcServer(p.helper, { "fs.list": async () => "x".repeat(LIMITS.maxControlJson) });
+    new RpcServer(p.helper, { "claude.installSdk": async () => "x".repeat(LIMITS.maxControlJson) });
     const rpc = new RpcClient(p.local);
-    await expect(rpc.request("fs.list", {})).rejects.toBeInstanceOf(RemoteOpError);
-    await expect(rpc.request("fs.list", {})).rejects.toMatchObject({ code: "result_too_large" });
+    await expect(rpc.request("claude.installSdk", {})).rejects.toBeInstanceOf(RemoteOpError);
+    await expect(rpc.request("claude.installSdk", {})).rejects.toMatchObject({ code: "result_too_large" });
   });
 
   it("cancel 的结果不合 schema：本机断开（助手不可信）", async () => {
@@ -301,6 +303,92 @@ describe("通道", () => {
     const r = await c;
     expect(r).toMatchObject({ kind: "protocol", limit: true });
     expect(p.logs.join("\n")).toMatch(/服务器发来的数据超限/);
+  });
+
+  it("转发通道满 32 个时，两头都 END 过的不算：对方的 END 和下一个 OPEN 并成一块到达不判超限", async () => {
+    const p = pair();
+    await handshake(p);
+    const locals: Channel[] = [];
+    p.local.on("open", (ch: Channel) => locals.push(ch));
+    const helpers: Channel[] = [];
+    for (let i = 0; i < LIMITS.maxIngressChannels; i++) helpers.push(p.helper.openIngress());
+    await tick();
+    expect(locals).toHaveLength(32);
+    const [lc] = locals as [Channel];
+    lc.resume();
+    (helpers[0] as Channel).resume();
+    // 本机先 END（比如回了 Connection: close 的响应）；助手收到后自己也 END，马上收掉，接着开下一个
+    lc.end();
+    await once(helpers[0] as Channel, "end");
+    const opened = once(p.local, "open");
+    p.h2l.write(Buffer.concat([encodeFrame(FrameType.END, lc.id), encodeFrame(FrameType.OPEN, 66, json({ kind: "ingress" }))]));
+    const first = await Promise.race([opened.then(([ch]) => ch as Channel), closeOf(p.local)]);
+    expect(first).toMatchObject({ id: 66 });
+    expect(p.local.closed).toBe(false);
+    await tick();
+    expect(p.local.channelCount.ingress).toBe(32);
+    // 真的多开一个（没有 END 过的可以让）照样按超限断开
+    const c = closeOf(p.local);
+    p.h2l.write(encodeFrame(FrameType.OPEN, 68, json({ kind: "ingress" })));
+    expect(await c).toMatchObject({ kind: "protocol", limit: true });
+  });
+
+  it("助手用真的 Mux：放掉一个转发通道马上开新的，本机不断开", async () => {
+    const p = pair();
+    await handshake(p);
+    const locals: Channel[] = [];
+    p.local.on("open", (ch: Channel) => {
+      ch.resume();
+      locals.push(ch);
+    });
+    const helpers: Channel[] = [];
+    for (let i = 0; i < LIMITS.maxIngressChannels; i++) helpers.push(p.helper.openIngress());
+    await tick();
+    for (let round = 0; round < 8; round++) {
+      const lc = locals.shift() as Channel;
+      const hc = helpers.shift() as Channel;
+      hc.resume();
+      lc.end();
+      await once(hc, "end");
+      hc.end();
+      // 助手这头两头都 END 了：不等 retire 就能开下一个
+      helpers.push(p.helper.openIngress());
+      await tick(1);
+    }
+    await tick();
+    expect(p.local.closed || p.helper.closed).toBe(false);
+    expect(p.local.channelCount.ingress).toBe(32);
+  });
+
+  it("进程通道满 256 个时，助手那头两头都 END 过的不算：END 和下一个 proc.spawn 并成一块到达也接得下", async () => {
+    const p = pair();
+    await handshake(p);
+    const pairs: { lc: Channel; hc: Channel }[] = [];
+    for (let i = 0; i < LIMITS.maxProcChannels; i++) {
+      const lc = p.local.openChannel();
+      const hc = p.helper.acceptChannel(lc.id);
+      lc.establish();
+      pairs.push({ lc, hc });
+    }
+    const { lc, hc } = pairs[0] as { lc: Channel; hc: Channel };
+    lc.resume();
+    hc.resume();
+    hc.end();
+    await once(lc, "end");
+    // 本机两头都 END 了：马上能开下一个；助手在收到本机 END 的同一刻（还没 retire）接下它
+    lc.end();
+    const next = p.local.openChannel();
+    await new Promise<void>((resolve, reject) => {
+      hc.once("end", () => {
+        try {
+          p.helper.acceptChannel(next.id);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+    expect(p.helper.closed).toBe(false);
   });
 
   it("连接断了：通道都以 ConnectionClosedError 销毁", async () => {

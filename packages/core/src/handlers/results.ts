@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 动作结果（5.5）：执行器把每个动作的结果作为 effect.result 送回，决策函数按动作种类推进状态。
-import { COMPACTION_TERMINAL, EffectFailure, EffectResults, type EffectBody, type EffectOf, type EffectResultOf, type EffectType } from "@opendots/contracts";
+import {
+  COMPACTION_TERMINAL,
+  DEFAULT_DOC_RULES,
+  EffectFailure,
+  EffectResults,
+  posixAbsPathProblem,
+  redactUrlUserinfo,
+  type EffectBody,
+  type EffectOf,
+  type EffectResultOf,
+  type EffectType,
+} from "@opendots/contracts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { workflowTurnFinished, updateWorkflowOperation } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
 import { onInfoRunResult } from "./info.ts";
-import { clip, deliver, deliverToAgentDot, hasLiveProcesses, noSandboxResults, notify, setAgent } from "./helpers.ts";
+import { clip, deliver, deliverToAgentDot, hasLiveProcesses, noSandboxResults, noSandboxWhere, noSandboxWhereOfWorkspace, notify, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
 import { failCompaction } from "./compaction.ts";
-import { emptySystem } from "./project.ts";
+import { emptySystem, insertProject } from "./project.ts";
 import { checkOccurrence, noteAgentError, settleReportStreak } from "../patrol.ts";
 import { afterPrepare, beginInit, finishMerge, mergeChecksSkippedNoSandbox, retryMerge, tryApply, workspaceInitFailed } from "./workspace.ts";
 import { runtimeEffectFailed } from "./runtime.ts";
@@ -242,7 +253,7 @@ function initResult(d: Draft, x: Ctx<"workspace.init">): void {
   // 派活结果和 Agent 的任务简报里写明"没有跑初始化命令"（initSkippedNoSandbox）。
   const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
   const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
-  if (cr) d.put("checkRuns", { ...cr, status, results: noSandbox ? noSandboxResults(r?.results ?? [], "初始化") : (r?.results ?? cr.results), completedAt: d.now });
+  if (cr) d.put("checkRuns", { ...cr, status, results: noSandbox ? noSandboxResults(r?.results ?? [], "初始化", noSandboxWhereOfWorkspace(d, x.body.payload.workspaceId)) : (r?.results ?? cr.results), completedAt: d.now });
   const ws = d.get("workspaces", x.body.payload.workspaceId);
   if (!ws || ws.status !== "initializing" || ws.initCheckRunId !== x.body.payload.checkRunId) return x.note("工作区不在等这次初始化");
   if (status === "passed" || noSandbox) {
@@ -324,7 +335,7 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
   const results =
     r?.results ??
     [{ commandConfigId: null, name: "项目检查", commandLine: "", status: "failed" as const, exitCode: null, durationMs: 0, outputTail: failText(x), outputFile: null }];
-  const kept = noSandbox ? noSandboxResults(r?.results ?? [], "项目检查") : x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
+  const kept = noSandbox ? noSandboxResults(r?.results ?? [], "项目检查", noSandboxWhereOfWorkspace(d, cr.workspaceId)) : x.outcome === "cancelled" ? (r?.results ?? cr.results) : results;
   const a = cr.agentId ? d.get("agents", cr.agentId) : null;
   // 只读 Agent 的检查写不了工作区：跑之前和跑之后差出来的未跟踪文件只能是同一工作区里别的写入者写的，不算产物，
   // 也不进工作区的产物清单（不然它们会被检查点提交排除掉）。没跑的检查没有产物。
@@ -408,7 +419,7 @@ function mergeCheckResult(d: Draft, x: Ctx<"merge.check">): void {
   // 没有沙箱，检查没跑（m4-spec 第 10 节）：检查记为取消，合并等你点"不跑检查直接合并"。
   const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
   const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
-  const results = noSandbox ? noSandboxResults(r?.results ?? [], "合并检查") : (r?.results ?? cr?.results ?? []);
+  const results = noSandbox ? noSandboxResults(r?.results ?? [], "合并检查", noSandboxWhere(d, m?.projectId)) : (r?.results ?? cr?.results ?? []);
   if (cr) d.put("checkRuns", { ...cr, status, results, tree: status === "passed" ? (m?.tree ?? null) : null, completedAt: d.now });
   if (!m || m.status !== "checking") return x.note("合并不在 checking");
   if (noSandbox) return mergeChecksSkippedNoSandbox(d, id);
@@ -566,6 +577,7 @@ const HANDLE: ResultHandlers = {
   "machine.install_sdk": (d, x) => {
     if (x.outcome === "failed") machineEffectFailed(d, x.body.payload.machineId, "装 Claude Agent SDK", failText(x));
   },
+  "project.clone": projectCloneResult,
   "memory.commit": memoryRepoResult,
   "memory.repo.rebuild": memoryRepoResult,
   // 压缩（m3-spec 8.5）：处理函数自己提交 dot.compaction.fail 后正常返回；动作本身失败或被取消、压缩还没结束的，
@@ -577,6 +589,56 @@ const HANDLE: ResultHandlers = {
     failCompaction(d, c, `压缩动作${x.outcome === "cancelled" ? "被取消" : "失败"}：${failText(x)}`, c.trigger === "emergency");
   },
 };
+
+// ---------- 在服务器上 clone（m7-spec 10.3） ----------
+
+/**
+ * clone 的结果：成功就照 project.create 登记成项目（rootPath 是助手在服务器上 realpath 过的；助手不可信，这里再核对一遍路径）。
+ * 失败、被取消、clone 好了却登记不了（目录已经登记过、服务器已经删了），都发一条 project_clone 通知：目标目录没动，不自动重试。
+ */
+function projectCloneResult(d: Draft, x: Ctx<"project.clone">): void {
+  const { machineId, url, targetPath, branch, name } = x.body.payload;
+  const m = d.get("machines", machineId);
+  const where = `服务器 ${m?.name ?? machineId}`;
+  const shownUrl = clip(redactUrlUserinfo(url), 200);
+  const fail = (title: string, body: string): void => {
+    notify(d, "project_clone", title, body);
+    x.note(title);
+  };
+  if (x.outcome !== "succeeded" || !x.result) {
+    const why = x.outcome === "cancelled" ? "clone 被取消了" : clip(failText(x), 2000);
+    fail(
+      `在${where} 上 clone ${shownUrl} 没成`,
+      `${why}\n\n目标目录 ${targetPath} 没动；OpenDots 建的临时目录已经删掉（断线时由服务器那头删，来不及删的下次连上时删）。不会自动重试，要的话再发一次。`,
+    );
+    return;
+  }
+  const rootPath = x.result.rootPath;
+  if (!m) {
+    fail(`在${where} 上 clone 好了，但服务器已经删了`, `仓库已经 clone 到服务器上的 ${rootPath}，没有登记成项目。`);
+    return;
+  }
+  const problem = posixAbsPathProblem(rootPath);
+  if (problem || rootPath === "/") {
+    fail(`在${where} 上 clone 好了，但服务器报的目录不合格`, `服务器报的目录：${clip(rootPath, 300)}（${problem ?? "不能是 /"}）。没有登记成项目，请在项目页手动登记。`);
+    return;
+  }
+  if (d.find("projects", { machineId, rootPath }).length > 0) {
+    fail(`在${where} 上 clone 好了，但 ${rootPath} 已经登记过`, `仓库已经 clone 到 ${rootPath}，这个目录已经是一个项目，没有重复登记。`);
+    return;
+  }
+  const ids = insertProject(d, {
+    name,
+    rootPath,
+    description: "",
+    docRules: DEFAULT_DOC_RULES,
+    copyIgnoredFiles: [],
+    isGitRepo: true,
+    defaultBranch: x.result.defaultBranch ?? branch ?? "main",
+    machineId,
+  });
+  x.note(`登记成项目 ${ids.projectId}`);
+}
 
 export const resultHandlers: H = {
   "effect.result"(d, cmd) {

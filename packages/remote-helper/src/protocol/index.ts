@@ -7,3 +7,4 @@ export * from "./schema.ts";
 export * from "./banner.ts";
 export * from "./mux.ts";
 export * from "./rpc.ts";
+export * from "./clone.ts";

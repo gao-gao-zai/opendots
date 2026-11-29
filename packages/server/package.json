@@ -7,12 +7,24 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/info/testing/index.ts",
+    "./agents/host-environment": "./src/agents/host-environment.ts",
     "./process/linux": "./src/process/linux.ts",
     "./process/cgroup": "./src/process/cgroup.ts",
     "./process/pgroup": "./src/process/pgroup.ts",
     "./process/proctable": "./src/process/proctable.ts",
     "./process/backend": "./src/process/backend.ts",
-    "./process/resolve": "./src/process/resolve.ts"
+    "./process/resolve": "./src/process/resolve.ts",
+    "./git/locks": "./src/git/locks.ts",
+    "./host/local": "./src/host/local.ts",
+    "./host/api": "./src/host/api.ts",
+    "./git/exec": "./src/git/exec.ts",
+    "./git/git": "./src/git/git.ts",
+    "./git/worktree-list": "./src/git/worktree-list.ts",
+    "./workspace/copy": "./src/workspace/copy.ts",
+    "./workspace/read": "./src/workspace/read.ts",
+    "./workspace/sandbox-args": "./src/workspace/sandbox-args.ts",
+    "./workspace/sandbox-probe-cmd": "./src/workspace/sandbox-probe-cmd.ts",
+    "./proxy/ports": "./src/proxy/ports.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

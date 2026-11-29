@@ -9,6 +9,35 @@
       "rules": {
         "no-restricted-imports": ["error", { "patterns": [{ "group": ["node:*"], "message": "core 和 contracts 不能依赖 Node API（m1-spec 9.1）" }] }]
       }
+    },
+    {
+      "files": [
+        "packages/server/src/remote/host.ts",
+        "packages/server/src/remote/exec.ts",
+        "packages/server/src/remote/backend.ts",
+        "packages/server/src/remote/registry.ts",
+        "packages/server/src/remote/deny-read.ts",
+        "packages/server/src/remote/sandbox.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "node:fs", "message": "S/remote/ 处理服务器路径的模块不能用本机的文件操作（m7-spec 12.4 第 5 条）" },
+              { "name": "node:fs/promises", "message": "S/remote/ 处理服务器路径的模块不能用本机的文件操作（m7-spec 12.4 第 5 条）" },
+              { "name": "fs", "message": "S/remote/ 处理服务器路径的模块不能用本机的文件操作（m7-spec 12.4 第 5 条）" },
+              { "name": "fs/promises", "message": "S/remote/ 处理服务器路径的模块不能用本机的文件操作（m7-spec 12.4 第 5 条）" },
+              { "name": "node:child_process", "message": "S/remote/ 处理服务器路径的模块不能起本机进程（m7-spec 12.4 第 5 条）" },
+              { "name": "child_process", "message": "S/remote/ 处理服务器路径的模块不能起本机进程（m7-spec 12.4 第 5 条）" },
+              { "name": "node:path", "message": "服务器上的路径只许用 node:path/posix（m7-spec 12.4 第 5 条）" },
+              { "name": "path", "message": "服务器上的路径只许用 node:path/posix（m7-spec 12.4 第 5 条）" },
+              { "name": "node:path/win32", "message": "服务器上的路径只许用 node:path/posix（m7-spec 12.4 第 5 条）" },
+              { "name": "path/win32", "message": "服务器上的路径只许用 node:path/posix（m7-spec 12.4 第 5 条）" }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

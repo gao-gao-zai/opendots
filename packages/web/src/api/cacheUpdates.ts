@@ -296,11 +296,20 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "runtime.reconciled":
     case "leak.purged":
       return [{ op: "invalidate", key: null }];
-    // 不在网页上显示的：账号额度、进程、看门狗、动作结果、定时器、冲突预检。
-    case "account.updated":
+    // 里程碑 7（m7-spec 13.1）：机器页的每一项（MachineView）带着服务端按读模型算的检测表、没确认清掉的进程、实例编号、
+    // 排着的动作，事件里的快照没有这些，整个重新拉。服务器上的进程记录、这台机器的动作结束了也重拉（数量、进度跟着变）；
+    // 本机的进程、别的动作照旧不管。
+    case "machine.updated":
+    case "machine.deleted":
+    case "remote.instance_created":
+      return [{ op: "invalidate", key: qk.machines() }];
     case "process.updated":
-    case "watchdog.fired":
+      return body.payload.machineId ? [{ op: "invalidate", key: qk.machines() }] : [];
     case "effect.settled":
+      return body.payload.effectType.startsWith("machine.") ? [{ op: "invalidate", key: qk.machines() }] : [];
+    // 不在网页上显示的：账号额度、看门狗、定时器、冲突预检。
+    case "account.updated":
+    case "watchdog.fired":
     case "timer.skipped":
     case "conflict_check.recorded":
       return [];

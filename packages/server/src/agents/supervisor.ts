@@ -17,12 +17,14 @@ import {
   type RuntimeKind,
   type SpawnSpec,
   type TerminateReason,
+  type Workspace,
 } from "@opendots/contracts";
+import { isMachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
-import { HostEnvironmentError, validateHostEnvironment } from "./host-environment.ts";
+import { HostEnvironmentError, validateHostEnvironment, type RemoteHostEnvironments } from "./host-environment.ts";
 import { workflowInputForAgent, workflowOperationForAgent } from "../workflows/artifacts.ts";
 
 /**
@@ -46,12 +48,13 @@ const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
  * 不支持 MCP 的，汇报改成按格式写最后一条回复；Claude 不读配置文件，另加一句先读 CLAUDE.md。
  * serverName 是这个会话注入的汇报服务名（Agent.reportServerName，m5-spec 5.10 第 1 点）：新会话是 opendots_agent；
  * M5 之前开始的会话是 opendots，只把服务名换回去，指令和 M5 之前一字不差。
+ * nodePath 是电脑任务说明里写的 Node：本机的是 OpenDots 自己的 process.execPath；服务器上的电脑任务换成服务器上选中的 Node（m7-spec 11.2）。
  */
-export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace"): string {
+export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace", nodePath: string = process.execPath): string {
   let base =
     serverName === AGENT_MCP_SERVER_NAME ? DEVELOPER_INSTRUCTIONS : DEVELOPER_INSTRUCTIONS.replace(`MCP 服务 ${AGENT_MCP_SERVER_NAME} 的`, `MCP 服务 ${serverName} 的`);
   if (executionKind === "host") base = base.replace("不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。", "这是电脑任务，没有项目工作区；平台不会替你执行 Git 检查、提交或合并。只执行这次明确授权的任务，在汇报中说明实际权限、修改和结果文件位置。恢复后先核实上次结果未确认的系统操作，不能假定它们没有执行并重复操作。");
-  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(process.execPath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
+  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(nodePath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
   if (kind === "codex" && supportsMcp) return base;
   const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
@@ -81,7 +84,8 @@ interface Live {
 
 export interface McpTokens {
   url(): string;
-  issueToken(agentId: string, generation: number): string;
+  /** machineId：本机的 Agent 为 null，服务器上的是它那台机器（m7-spec 5.3：令牌只在那台机器的转发上认）。 */
+  issueToken(agentId: string, generation: number, machineId: string | null): string;
   revokeAgent(agentId: string): void;
 }
 
@@ -112,6 +116,27 @@ export interface ExternalAgentDeps {
   onOpenFailure?: (runtimeId: string, error: unknown) => void;
 }
 
+/** 服务器上的 Agent 的目录（m7-spec 3.2、3.4）：私有临时目录在服务器上的 clients/<实例编号>/tmp/agents/<名字>/，由助手建。 */
+export interface RemoteAgentDirs {
+  /** 私有临时目录（服务器上的路径）；不用返回 null。kind 是驱动种类：Codex 照 D-170 只给工作区可写的。 */
+  agentTmpDir(machineId: string, agentId: string, kind: RuntimeKind, preset: AgentPreset): string | null;
+  /** 经助手的 fs.mkdirp 建目录（只许在 clients/<实例编号>/ 下面，3.6）。连不上抛 MachineUnavailableError。 */
+  mkdirp(machineId: string, dir: string): Promise<void>;
+}
+
+/**
+ * 服务器上的 Agent 的拒绝读取清单、环境、汇报地址（m7-spec 8.4、9.1、5.4）：按服务器的事实和机器设置算，
+ * 本机的 denyRead、agentEnv、mcp.url 一律不用（12.4 第 4 条）。连不上抛 MachineUnavailableError。
+ */
+export interface RemoteAgentAccess {
+  /** 服务器上的拒绝读取清单（posix 路径；CODEX_HOME 下的 sqlite、clients/ 下别的实例经助手现列）。 */
+  denyRead(machineId: string, runtimeId: string): Promise<string[]>;
+  /** Codex 的 Agent 执行命令时补上的变量（shell_environment_policy.set）：联网的给机器设置里的代理。 */
+  agentEnv(machineId: string, network: boolean): Record<string, string>;
+  /** 汇报服务给这台机器上的 Agent 的地址：服务器上的 127.0.0.1:<转发端口>。 */
+  mcpUrl(machineId: string): string;
+}
+
 export interface SupervisorDeps {
   /** 按条目取驱动（m4-spec 2.5）。 */
   drivers: DriverRegistry;
@@ -131,9 +156,25 @@ export interface SupervisorDeps {
   agentEnv: (network: boolean) => Record<string, string>;
   /** Codex 的 Agent 的私有临时目录（D-170），不给或返回 null 就不用。打开会话前建好。 */
   agentTmpDir?: (agentId: string, preset: AgentPreset) => string | null;
+  /**
+   * 里程碑 7（m7-spec 3.2、8.1、8.4）：服务器上的 Agent（Agent.machineId 不为 null）的目录。本机的 ensureDir、
+   * ensureAgentStateDir、agentTmpDir、external.tmpDir、external.stateDir 一律不用（12.4 第 4 条）。不给时服务器上的 Agent 开不了会话。
+   */
+  remoteDirs?: RemoteAgentDirs;
+  /** 里程碑 7：服务器上的 Agent 的拒绝读取、环境、汇报地址。不给时服务器上的 Agent 开不了会话。 */
+  remoteAgents?: RemoteAgentAccess;
+  /**
+   * 里程碑 7（m7-spec 11.2、3.2）：服务器上的电脑任务环境，经助手的 hostEnv.* 核对；本机的 validateHostEnvironment 一律不用
+   * （12.4 第 4 条）。不给时服务器上的电脑任务开不了会话。
+   */
+  remoteHostEnv?: RemoteHostEnvironments;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
-  headCommit: (cwd: string) => Promise<string | null>;
+  /**
+   * 工作区当前的 HEAD（m7-spec 7.3）：按工作区所在的机器取 Git。没有 HEAD 为 null；
+   * 服务器连不上时抛 MachineUnavailableError（执行器把动作挪后，不当成"没有 HEAD"）。
+   */
+  headCommit: (ws: Workspace) => Promise<string | null>;
   /** 咨询阶段只能阅读已收尾的项目检查点；普通Agent不使用这个额外核对。 */
   workflowWorkspaceState?: (cwd: string) => Promise<{ head: string | null; trackedDirty: boolean }>;
   logger?: Logger;
@@ -249,8 +290,13 @@ export class AgentSupervisor {
     if (!a) throw new EffectFatalError("other", `Agent ${agentId} 不存在`);
     if (a.executionKind === "host") {
       if (a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.state !== "ready") throw new EffectFatalError("environment_missing", "电脑任务工作环境尚未准备就绪");
+      const machineId = a.machineId ?? null;
       try {
-        const paths = await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
+        // 服务器上的电脑任务：经助手在服务器上核对（hostEnv.validate），连不上抛 MachineUnavailableError（m7-spec 11.2、3.2）
+        const paths =
+          machineId !== null
+            ? await this.remoteHostEnv().validate(machineId, a.id, a.hostEnvironment.generation)
+            : await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
         return { a, cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], hostTmpDir: paths.tmpDir, environmentGeneration: a.hostEnvironment.generation };
       } catch (error) {
         if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message);
@@ -281,9 +327,13 @@ export class AgentSupervisor {
       if (old.environmentGeneration !== environmentGeneration) throw new EffectFatalError("config_mismatch", "存活会话属于其他工作环境");
       return old;
     }
+    const machineId = a.machineId ?? null;
+    // 没写条目的老数据只会是本机的 Codex；服务器上的 Agent 一定带着它那台机器的条目（m7-spec 12.3）
+    if (machineId !== null && !a.runtimeId) throw new EffectFatalError("config_mismatch", "服务器上的 Agent 没有写智能体条目");
     const runtimeId = a.runtimeId || CODEX_RUNTIME_ID;
-    // 条目停用了照样给；不存在时抛 config_mismatch（m4-spec 2.5）
-    const driver = this.deps.drivers.driverFor(runtimeId);
+    // 条目停用了照样给；不存在、不在这台机器上时抛 config_mismatch（m4-spec 2.5、m7-spec 12.3）
+    const driver = this.deps.drivers.driverFor(runtimeId, machineId);
+    const remote = machineId !== null ? this.remoteAccess() : null;
     if (a.executionKind === "host") {
       const supports = driver.capabilities.execution;
       const allowed = a.preset === "workspace_write" ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;
@@ -292,7 +342,10 @@ export class AgentSupervisor {
     // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）：核心派活时算好，老数据重放时照 Codex 的规则补（完全访问为 true）。
     const network = a.effectiveNetwork;
     const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
-    const token = this.deps.mcp.issueToken(agentId, generation);
+    // 服务器上的：拒绝读取清单经助手现列，汇报地址是那台机器的转发端口（m7-spec 8.4、5.4）
+    const denyRead = remote !== null && machineId !== null ? await remote.denyRead(machineId, runtimeId) : this.deps.denyRead();
+    const mcpUrl = remote !== null && machineId !== null ? remote.mcpUrl(machineId) : this.deps.mcp.url();
+    const token = this.deps.mcp.issueToken(agentId, generation, a.machineId);
     let session: AgentSession;
     let openedSession: AgentSession | null = null;
     try {
@@ -305,10 +358,15 @@ export class AgentSupervisor {
         reasoningEffort: a.reasoningEffort,
         preset: a.preset,
         network: a.network,
-        denyRead: this.deps.denyRead(),
-        developerInstructions: [developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind), workflowInput?.instructions].filter(Boolean).join("\n\n"),
+        denyRead,
+        developerInstructions: [
+          developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind, a.executionKind === "host" && machineId !== null ? this.remoteHostEnv().nodePath(machineId) : undefined),
+          workflowInput?.instructions,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
-        mcpServers: [{ name: a.reportServerName, url: this.deps.mcp.url(), bearerToken: token }],
+        mcpServers: [{ name: a.reportServerName, url: mcpUrl, bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
         ...extra,
         ...(hostTmpDir ? { tmpDir: hostTmpDir } : {}),
@@ -361,6 +419,12 @@ export class AgentSupervisor {
 
   /** Codex：和里程碑 3 一样，私有临时目录只给工作区可写的（D-170），环境变量只补系统变量和代理设置。 */
   private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir">> {
+    const machineId = a.machineId ?? null;
+    if (machineId !== null) {
+      // 服务器上的电脑任务：私有临时目录就是环境里的 tmp/（open 里换上），不另建 tmp/agents/<名字>
+      const tmpDir = a.executionKind === "host" ? null : await this.remoteTmpDir(a, machineId, "codex");
+      return { env: this.remoteAccess().agentEnv(machineId, network), tmpDir };
+    }
     const tmpDir = this.deps.agentTmpDir?.(a.id, a.preset) ?? null;
     if (tmpDir) await ensureDir(tmpDir);
     return { env: this.deps.agentEnv(network), tmpDir };
@@ -380,11 +444,21 @@ export class AgentSupervisor {
     if (!ext) throw new EffectFatalError("config_mismatch", "平台没有接上外部智能体");
     const rt = this.deps.store.get("agentRuntimes", runtimeId);
     if (!rt) throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
-    const tmpDir = ext.tmpDir(a.id);
-    if (tmpDir) await ensureDir(tmpDir);
-    // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
-    const stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
-    if (stateDir) await ensureAgentStateDir(stateDir);
+    const machineId = a.machineId ?? null;
+    let tmpDir: string | null;
+    let stateDir: string | null;
+    if (machineId !== null) {
+      // 服务器上没有按 Agent 分的状态目录（m7-spec 8.1）：core 给了就是配置错了，不在本机或服务器上悄悄建
+      if (a.stateDir !== null) throw new EffectFatalError("config_mismatch", "服务器上的 Agent 不用状态目录");
+      tmpDir = await this.remoteTmpDir(a, machineId, rt.kind);
+      stateDir = null;
+    } else {
+      tmpDir = ext.tmpDir(a.id);
+      if (tmpDir) await ensureDir(tmpDir);
+      // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
+      stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
+      if (stateDir) await ensureAgentStateDir(stateDir);
+    }
     const env = ext.env({ network, tmpDir });
     const api = rt.modelApi;
     const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
@@ -410,12 +484,38 @@ export class AgentSupervisor {
     return { env, tmpDir, runtimeId, stateDir, modelApi };
   }
 
+  private remoteHostEnv(): RemoteHostEnvironments {
+    const r = this.deps.remoteHostEnv;
+    if (!r) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的电脑任务环境，开不了服务器上的电脑任务");
+    return r;
+  }
+
+  private remoteAccess(): RemoteAgentAccess {
+    const r = this.deps.remoteAgents;
+    if (!r) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的 Agent，开不了服务器上的 Agent");
+    return r;
+  }
+
+  /** 服务器上的 Agent 的私有临时目录（m7-spec 3.2）：路径按服务器算，由助手建；本机的 fs 一律不碰。 */
+  private async remoteTmpDir(a: Agent, machineId: string, kind: RuntimeKind): Promise<string | null> {
+    const dirs = this.deps.remoteDirs;
+    if (!dirs) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的目录，开不了服务器上的 Agent");
+    const dir = dirs.agentTmpDir(machineId, a.id, kind, a.preset);
+    if (dir !== null) await dirs.mkdirp(machineId, dir);
+    return dir;
+  }
+
   /** 适配器事件 → agent.event.ingest（命令编号带代次和序号，重复提交会去重，5.2）。 */
   private async forward(agentId: string, generation: number, ev: AgentEvent, seq: number): Promise<void> {
     this.deps.activity.touch(agentId, this.deps.clock.nowMs());
     let event = ev;
-    if (ev.type === "item.updated" && ev.item.output && ev.item.output.length > OUTPUT_INLINE_LIMIT) {
-      event = { ...ev, item: { ...ev.item, ...(await this.spillOutput(agentId, ev.item.id, ev.item.output)) } };
+    if (ev.type === "item.updated") {
+      // 驱动给的 outputFile 丢掉，不拿来读（m7-spec 7.4：远端的可能是服务器上的路径）；只认平台自己存的文件
+      const { outputFile: _drop, ...item } = ev.item;
+      event = { ...ev, item };
+      if (item.output && item.output.length > OUTPUT_INLINE_LIMIT) {
+        event = { ...ev, item: { ...item, ...(await this.spillOutput(agentId, item.id, item.output)) } };
+      }
     }
     const now = this.deps.clock.now();
     const outcome = await this.deps.sink.submit({
@@ -451,9 +551,17 @@ export class AgentSupervisor {
   }
 
   private async headOf(agentId: string): Promise<string | null> {
-    const { a, cwd } = await this.agentAndCwd(agentId);
-    if (a.executionKind === "host") return null;
-    return this.deps.headCommit(cwd).catch(() => null);
+    // 电脑任务没有 Git：不用为它核对环境（服务器上的还要经助手，连不上就白白报错）
+    if (this.deps.store.get("agents", agentId)?.executionKind === "host") return null;
+    const { a } = await this.agentAndCwd(agentId);
+    if (a.executionKind === "host" || !a.workspaceId) return null;
+    const ws = this.deps.store.get("workspaces", a.workspaceId);
+    if (!ws) return null;
+    // 机器连不上照样抛（m7-spec 7.3）：远端漏改会让 startCommit 悄悄变空
+    return this.deps.headCommit(ws).catch((e: unknown) => {
+      if (isMachineUnavailableError(e)) throw e;
+      return null;
+    });
   }
 
   private async workflowText(agentId: string, text: string): Promise<string> {

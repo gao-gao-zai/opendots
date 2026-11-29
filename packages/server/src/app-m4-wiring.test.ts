@@ -87,10 +87,10 @@ describe("里程碑 4 的接线", () => {
 
   it("按条目取驱动：rt:codex 给 Codex 的（带沙箱就绪等待）；不存在的条目 config_mismatch；systemInfo 带 runtimes", async () => {
     const { app: a } = await startApp();
-    expect(a.drivers.driverFor(CODEX_RUNTIME_ID)).toBeDefined();
+    expect(a.drivers.driverFor(CODEX_RUNTIME_ID, null)).toBeDefined();
     let err: unknown = null;
     try {
-      a.drivers.driverFor("rt:acp:nope");
+      a.drivers.driverFor("rt:acp:nope", null);
     } catch (e) {
       err = e;
     }
