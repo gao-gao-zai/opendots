@@ -171,6 +171,123 @@ journalctl --user -u opendots
 
 电脑任务可以直接在**新建 Agent → 电脑任务**中创建，无需项目。想交给 Dot 管理，可以主动使用**电脑助手**专业 Dot 模板：它优先选用可用且工具核对通过的 Codex 大脑，沿用现有默认模型，不必另配 API 密钥。已有专业 Dot 则在设置里开启**允许电脑任务**（`allowHostAgents`），旧会话需新开会话接替，使用当前工具集（电脑任务至少第 6 版，Skills 为第 7 版）。
 
+## 在 SSH 服务器上做项目（开发中）
+
+这一节说的是 main 上的里程碑 7，0.1.0 的安装包里没有。代码已写完，还没在真服务器上验收。
+
+OpenDots 照旧装在你电脑上。登记一台能用 SSH 密钥登录的 Linux 服务器后，项目和 Agent 可以放在服务器上：代码、环境和算力在服务器上，Dot、事件库、记忆和密钥留在本机。服务器上不装 OpenDots。每次连上时传一个临时助手过去，连接一断，它就清掉自己起的进程并退出。
+
+### 要什么
+
+- 服务器是 Linux x64 或 arm64，只有你一个人用。
+- 本机的 `ssh` 能用密钥登录，不问口令（用 ssh-agent 也行）。不支持密码、带口令的密钥和交互式两步验证。
+- 服务器上要有 Node 22 以上、git 2.38 以上。用 Codex 要装好 codex 并登录；用 Claude 要有 Claude Agent SDK（机器页可以让服务器自己装）。
+
+### 登记机器
+
+1. 设置 → 机器 → 添加机器。填三项：
+   - 名字：小写字母、数字和 `-`，登记后不能改。服务器上的外部智能体叫"Codex@名字""Claude@名字"。
+   - ssh 别名：`~/.ssh/config` 里的 Host，或者 `user@host`。
+   - 端口：可以不填，用 ssh 自己的。
+2. 勾选"这台服务器只有我一个人用"，不勾不能添加。原因是同一台服务器上的其他用户能连到助手在 127.0.0.1 上开的端口，也能看到进程列表。
+3. 点"添加"后，OpenDots 用一个不登录的 ssh 去拿主机指纹。
+
+OpenDots 不读你的 `~/.ssh`。别名、跳板机和密钥都由 `ssh` 按你的配置解析。
+
+### 确认主机指纹
+
+网页列出拿到的指纹，每种密钥一行。在服务器上跑这条命令，逐行核对：
+
+```bash
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+都对得上再点"指纹对得上"。指纹存进 OpenDots 自己的 `known_hosts`（`<数据目录>/remote/known_hosts`），以后每次连接都严格核对。
+
+- 指纹变了：连接被拒，机器页给出新旧指纹。你重新确认之前不会再连。
+- 服务器的身份（machine-id 的哈希、uid）变了：比如服务器重装了，或者别名指到了别的机器。也要你确认，确认之前不派活、不放写锁。
+
+### 检测表
+
+指纹确认后自动连一次并检测。机器页的检测表每一行：
+
+| 行 | 要求 | 不满足时 |
+| --- | --- | --- |
+| 系统 | Linux x64 或 arm64 | 不能连 |
+| Node | 22 以上 | 不能连。装了却找不到（比如 nvm 装的），在机器设置里填 node 的绝对路径 |
+| git | 2.38 以上 | 给安装或升级的说明；版本不够时不能登记项目 |
+| codex | 照本机的版本要求 | 没装就用不了 Codex@这台机器；版本不在测过的范围时给提示 |
+| claude | 2.1.261 以上，或者用 SDK 自带的 | 可以不装，用 SDK 自带的 |
+| Claude Agent SDK | 服务器自己从 npm 装的 0.3.326 | 点"让服务器装 SDK" |
+| bubblewrap | 有（Codex 的沙箱要用） | 黄色提示，沙箱那行通常也过不了 |
+| 沙箱 | `codex sandbox` 探测通过 | 这台机器上的 Codex 只能完全访问，每次派活都要你批准写明风险的卡片；项目检查不跑。探测完之前不派 Codex，探测出错会自动再试 |
+| 进程隔离 | systemd 用户 scope、系统 systemd 的 scope（root 登录）、委派的 cgroup 或进程组 | 只能用进程组时黄色提示：逃出进程组的进程靠环境变量标记和后代记录兜底 |
+| 代理 | 机器设置里的，或服务器环境里的 | 只是说明用哪个。服务器环境里的代理值不回本机 |
+
+缺的每一项后面给一条在服务器上要跑的命令（带复制按钮）。没在真服务器上核对过的命令不给，只给文档链接。改了服务器上的东西，点"重新检测"。
+
+codex、claude 的登录状态现在不在表里。
+
+### 服务器上要装的
+
+OpenDots 不替你 sudo，不替你装系统软件。下面的命令你自己在服务器上跑。
+
+| 装什么 | 命令 |
+| --- | --- |
+| git | Debian、Ubuntu：`sudo apt-get install -y git`。发行版的 git 低于 2.38 时，Ubuntu 可以用 [git-core 的 PPA](https://launchpad.net/~git-core/+archive/ubuntu/ppa) |
+| bubblewrap | Debian、Ubuntu：`sudo apt-get install -y bubblewrap` |
+| Node 22 以上 | 发行版自带的通常太旧。用 [NodeSource](https://github.com/nodesource/distributions) 的软件源，或者没有 sudo 时用 [nvm](https://github.com/nvm-sh/nvm) 装在自己的 home 下，具体命令照它们的文档。装好后在机器设置里填 node 的绝对路径 |
+| codex | `npm install -g @openai/codex`。npm 的全局目录要有写权限（root，或者用 nvm 装的 Node）。装好后在服务器上登录 codex |
+| claude（可选） | 照[官方文档](https://code.claude.com/docs/en/setup)装。也可以不装，用 SDK 自带的 |
+| Claude Agent SDK | 机器页点"让服务器装 SDK"。服务器用它自己的 npm 装到 `~/.opendots-remote/claude-sdk/` 下，走这台机器的代理。SDK 受 Anthropic 的商业条款约束，OpenDots 不分发它 |
+
+Fedora、RHEL 一类和别的发行版，除了 codex 那条，网页只给文档链接。
+
+### 登录和接口
+
+服务器上 Codex、Claude 的登录和接口由你自己在服务器上配，OpenDots 只检测能不能用，不从本机带凭据过去。推荐用 [CC Switch](https://github.com/farion1231/cc-switch) 统一管理。
+
+Codex 的配置要用到某个环境变量时（比如 `config.toml` 里 `env_key` 指的变量），在机器设置的"要继承的环境变量"里填它的名字。值由服务器上的助手从你的登录环境里取，不回本机。
+
+### 登记项目
+
+项目 → 新建，选"在哪台机器上"：
+
+- 服务器上已有的目录：填服务器上的绝对路径，要是 git 仓库。机器要连着。
+- 在服务器上 clone：填仓库地址和目标目录。clone 用服务器自己的 git 凭据，进度显示在网页上，完成后自动登记。
+
+之后建工作区、派 Agent 和本机一样。Agent 列表写"在 名字 上"；机器没连上时，Agent 排队等它连上。
+
+### 断线会怎样
+
+断线就停，不会在服务器上接着跑：
+
+- 在跑和收尾中的 Agent 变成"失败"，原因写"和服务器的连接断了"。空闲的 Agent 状态不变，会话随连接断了，下次给它发消息时重开。
+- 管这些 Agent 的 Dot 收到消息。Dot 不会自动重派。
+- 服务器那头的助手发现断开，杀掉它起的所有进程后退出。
+- 本机确认不了进程已经没了，所以工作区的写锁先不放。机器页显示"有 N 个进程没确认清掉"。
+- 网页顶部有横幅，也有系统通知，分类是"机器连接"。
+
+重连：OpenDots 在后台按退避自动重连，也可以在机器页点"连接"。新助手先清掉上一次留下的进程，逐个确认没了，写锁放开，Dot 收到"已清掉"的消息。要不要接着做由 Dot 决定，给 Agent 发消息就在原来的会话上接着跑。
+
+OpenDots 正常关闭时，先让助手结束进程，最多等 10 秒。崩溃或被强杀时 ssh 连接断开，服务器那头照样清进程；重启后等这台机器连上、确认清掉再放写锁。
+
+### 放弃这台机器上的进程
+
+写锁一直不放、又等不到确认时用：
+
+- 服务器很久连不上（比如下线了、重装了）。
+- 连着，但上次清理报了杀不掉或者不知道的进程。
+
+规则：
+
+- 只有你在网页上能点。Dot 和外部程序令牌都不能。
+- 连不上时，放弃这台机器上所有还记着在跑的进程。连着时，只放弃上次清理没确认的那些，当前连接起的进程不碰。
+- 点之前会写明数量、类别和风险：这些进程可能还在跑、还在改工作区，放弃后写锁放开，新的 Agent 可能和它们同时写同一个工作区。能连上服务器的话，先自己用 `ps` 看一眼。
+- 服务器那头的运行记录不动，下次连上照样清。
+
+删机器前，这台机器上不能有没确认的进程，先等清掉或者放弃。删机器不删服务器上的文件，网页会给出要手动删的目录和命令。
+
 ## 开发
 
 需要 Node 24.15 以上（开发用的是 Node 26）、pnpm（版本见 `package.json` 的 `packageManager`）、git 2.38 以上，以及 Codex CLI。
@@ -247,8 +364,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 | --- | --- |
 | [`docs/design.md`](docs/design.md) | 总设计：OpenDots 做什么、为什么这么做。事实来源 |
 | [`docs/decisions.md`](docs/decisions.md) | 决策记录（D-01 起）：每一条决定、来由，以及后来有没有被修订 |
-| `docs/m1-spec.md` … `docs/m6-spec.md` | 各里程碑的细化设计：接口、状态机、命令和事件、表结构、API、测试计划 |
-| `docs/m1-impl-notes.md` … `docs/m5-impl-notes.md` | 实现记录：和 spec 不一致的地方、审查的修复、真实模型验收的结果、已知缺口 |
+| `docs/m1-spec.md` … `docs/m7-spec.md` | 各里程碑的细化设计：接口、状态机、命令和事件、表结构、API、测试计划 |
+| `docs/m1-impl-notes.md` … `docs/m5-impl-notes.md`、`docs/m7-impl-notes.md` | 实现记录：和 spec 不一致的地方、审查的修复、真实模型验收的结果、已知缺口 |
 | [`docs/handoff.md`](docs/handoff.md) | 交接文档：现状、怎么跑、开发流程 |
 | [`docs/spikes/`](docs/spikes) | 技术验证的结论（pi-agent-core、Codex App Server、Windows、Claude Agent SDK、ACP、Node SEA），以及里程碑开工前的核对 |
 | [`docs/research/`](docs/research) | T3 Code 源码的调研笔记 |

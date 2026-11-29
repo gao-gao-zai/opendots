@@ -106,6 +106,8 @@ describe("电脑任务环境视图：服务器上的电脑任务、机器连不�
       outputPath: null,
       bytes: null,
       error: "机器 gpu-one 现在连不上",
+      // U2：网页按它写哪台服务器连不上
+      unreachableMachine: "gpu-one",
     });
     // 只看视图，不为它去连服务器
     expect(dials).toBe(0);
@@ -120,7 +122,7 @@ describe("电脑任务环境视图：服务器上的电脑任务、机器连不�
     });
     const r = await call(a, "/api/v1/agents/ag_missing/host-environment", cookie);
     expect(r.status, r.body).toBe(200);
-    expect(JSON.parse(r.body)).toMatchObject({ agentId: "ag_missing", environmentGeneration: 1, state: "missing", path: null, workPath: null, outputPath: null, bytes: null, error: "环境目录不见了" });
+    expect(JSON.parse(r.body)).toMatchObject({ agentId: "ag_missing", environmentGeneration: 1, state: "missing", path: null, workPath: null, outputPath: null, bytes: null, error: "环境目录不见了", unreachableMachine: "new-box" });
 
     seed(a, {
       machine: { id: "mch_new", name: "new-box", sshAlias: "new1", facts: null },
@@ -128,7 +130,7 @@ describe("电脑任务环境视图：服务器上的电脑任务、机器连不�
     });
     const p = await call(a, "/api/v1/agents/ag_pending/host-environment", cookie);
     expect(p.status, p.body).toBe(200);
-    expect(JSON.parse(p.body)).toMatchObject({ state: "preparing", path: null, bytes: null, error: "机器 new-box 现在连不上" });
+    expect(JSON.parse(p.body)).toMatchObject({ state: "preparing", path: null, bytes: null, error: "机器 new-box 现在连不上", unreachableMachine: "new-box" });
   });
 
   it("机器已经删了不算连不上：照常报错，不冒充成连不上的视图", async () => {
