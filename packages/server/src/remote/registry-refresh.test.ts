@@ -45,6 +45,7 @@ function probeFacts(o: Partial<ProbeFacts> = {}): ProbeFacts {
     bootId: BOOT,
     machineIdHash: MID_HASH,
     programs: { node: prog, git: prog, codex: prog, claude: prog, bwrap: prog, npm: prog },
+    codexLogin: "",
     nodeLink: null,
     systemd: { user: true, system: true },
     cgroupV2: true,

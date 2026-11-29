@@ -237,19 +237,40 @@
 - 检测表多了"codex 登录""claude 登录"两行：已登录 ok，没登录 warn（用自定义提供方、密钥在环境变量里的可以不登录，不挡），未知 unknown；加上这一项之前存下的事实里没有，写"点重新检测"。
 - 改了 Codex 条目的 CODEX_HOME 以后，登录那行要等下次连上或点"重新检测"才更新。
 
-### 整体审查（安全）的修复
-
-- SEC-1：探测脚本收集服务器环境里的 `CODEX_HOME`（realpath 过，`codex_home`），写进 `facts.codexHome`；以前一直是 null，`otherCodexHomes` 的保护没起作用。"要继承的环境变量"不许填 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`（命令、网页表单拒绝；以前存下的拼环境时滤掉），配置目录在服务器上的条目里填。
-- SEC-2：重新检测要和记下的身份、当前连接的身份和 boot id 对得上，连着时 home 也不能变，对不上不提交。
-- SEC-3：https 的 clone 地址连用户名也不收（令牌当用户名的写法会留在事件库和 `.git/config`），ssh 的用户名照收。合同、助手两份一起改。
-- SEC-4：项目检查、沙箱探测的拒绝读取清单改用 `fs.listChecked`（不吞错、带 truncated），列目录失败时关上：CODEX_HOME 列不出、列不全整个拒绝；clients/ 等列不出、列不全抛出去。Codex Agent 那条路的 `remoteListDir` 也认 truncated。
-
 ## 前两批整合时的处理
 
 - `fs.list` 只留 G1 的一份。不是目录的错误码改成 `not_directory`；最后一段是指向目录的符号链接时照样列出来（CODEX_HOME 是符号链接时下面的文件也该进拒绝清单）。
 - GitRunner 用 W1 的 `exec(signal)`，D1 原来那套删了。
 - 拿"没有 schema 的 op"测"不支持"的用例，随各 op 有了 schema 改了几次，现在用 `claude.installSdk`。
 - 测试里写死的实例编号、进程编号改成随机起点，并行跑时 systemd scope 名字不再撞车。
+
+## 整体审查
+
+合进 main 之后做了一遍整体审查（安全、进程生命周期和写锁、数据和 core 决策、本机平台和网页），核实成立的问题和结果：
+
+- SEC-1：服务器环境里的 `CODEX_HOME` 从没进事实，`otherCodexHomes` 的保护没起作用。已修：探测脚本收集（realpath 过）写进 `facts.codexHome`；"要继承的环境变量"不许填 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`。
+- SEC-2：重新检测不核对身份，别名改到同一台主机的另一个账号后 home 会被换掉。已修：要和记下的身份、当前连接的身份、boot id 对得上，连着时 home 也不能变。
+- SEC-3：https 的 clone 地址允许带用户名，令牌当用户名会留在事件库和 `.git/config`。已修：https 一律不收用户名（合同、助手两份），ssh 照收。
+- SEC-4：拒绝读取清单列目录失败时吞错、当成空的。已修：改用 `fs.listChecked`，列不出、列不全时关上（CODEX_HOME 整个拒绝，别的抛出去）。
+- LIFE-1：开会话时进程没了或断线，旧的 agent.start、ensure_session 重连后还会按原代次起进程。已修：取消旧动作、代次加一，迟到的进程当场结束。
+- LIFE-2：断线时还没有进程记录的 starting Agent 没停。已修：照 4.6 停下。
+- LIFE-3（和 DATA-2 是同一条）：删机器时排的断开被执行器当成"机器已删、动作没做"记失败，ssh、转发、主机密钥行都留着。已修：这条断开照常做。
+- LIFE-4：断线时 finishing 的 Agent 没停（重启后补报的 offline 不带 lostProcessIds）。已修：一律停下。
+- LIFE-5：别的 Agent 没做完的检查点、项目检查不占工作区写锁。已修：占。
+- LIFE-6：启动时远端没确认清掉的进程挡住本机工作区的陈旧锁清理。已修：不挡。
+- LIFE-7：助手收到第一条 REQ 就删判成没了的运行记录，本机那时可能还没记下结束。已修：本机 `process.exited` 接受后发 `proc.forget` 才删。
+- DATA-1：任务单要先定方案的 Dot 在服务器上的项目上派不了 Agent。已修：服务器上的 Codex@、Claude@ 按本机同种内置条目核对单模型授权，没定方案的用默认执行者派。
+- DATA-4：搬数据目录时服务器上的项目的合并 `checkedOutAt` 被改写。已修：按项目的 machineId 跳过（core、内存读模型、SQLite 投影同一规则）。
+- DATA-6：删机器后留着的远端条目占着"Codex@<名>"，同名服务器登记不了。已修：改名"…（服务器已删除）"，撞了加序号。
+- EDGE-1：本机 ssh 程序只能改环境变量。已修：设置 → 机器 加"本机的 ssh 程序"（`remote.sshProgram`），每次拨号读。
+- EDGE-2：从源码跑缺助手、Claude 远端用不了，文档和报错都没说。已修：README 写明先 `pnpm -F @opendots/remote-helper build`、从源码跑 Claude@服务器 用不了，报错带上这些。
+- EDGE-3：clone 列表一律写"已登记成项目"。已修：`GET /machines/:id/clones` 按读模型补登记情况，网页照它写。
+- EDGE-5：claude 没装时检测表报红，其实可以用 SDK 自带的。已修：装了测过的 SDK 算满足，没装 SDK 黄色提示，填了路径却找不到的照样算缺。
+
+整合时的处理：
+
+- LIFE-7 和 GA 的 goneBeforeKnown 合在一起：助手报了没了、本机库里还没有记录的编号不发 `proc.forget`（等它落库再按没了处理），本机库里已经不是 running 的才让助手删。
+- 检测表里 GB 的登录两行分别跟在 codex、claude（EDGE-5 改过的那行）后面。
 
 ## 还留着的
 

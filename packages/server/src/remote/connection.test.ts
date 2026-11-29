@@ -938,6 +938,25 @@ describe("连接管理（registry）", () => {
     await reg.shutdown(2_000);
   });
 
+  it("助手报了没了、本机还不认识的编号不让助手删记录，记着等它落库（LIFE-7 和 GA 合起来）", async () => {
+    const w = world();
+    w.processes.set("prc_old", fx.process({ id: "prc_old", machineId: "mch_1", status: "exited" }));
+    const r = rig();
+    const reg = registry(w, r);
+    reg.connection("mch_1").connect({ manual: true });
+    await until(() => reg.get("mch_1")?.status === "ready");
+    r.prepare = () => ({ isolation: "pgroup", forwardPort: null, cleanup: { gone: ["prc_old", "prc_new"], stuck: [], unknown: [] } });
+    r.helpers[0]!.stop("SIGTERM");
+    await until(() => r.forgets.length >= 1);
+    await sleep(50);
+    expect(r.forgets).toEqual(["prc_old"]);
+    // 后来落库成 running、助手没再提：照样算没了
+    w.processes.set("prc_new", fx.process({ id: "prc_new", machineId: "mch_1" }));
+    const hello: HelperHello = { protocol: 1, helperVersion: HV, bootId: "0".repeat(32), identity: { machineIdHash: "a".repeat(64), uid: 1 }, isolation: "pgroup", forwardPort: null, cleanup: { gone: [], stuck: [], unknown: [] } };
+    expect(await reg.reportCleanup("mch_1", hello)).toEqual(["prc_new"]);
+    await reg.shutdown(2_000);
+  });
+
   it("清理结果被拒：一个运行记录都不让助手删", async () => {
     const w = world();
     w.reject.add("machine.cleaned");
