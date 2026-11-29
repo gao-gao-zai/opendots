@@ -58,6 +58,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AgentDriver & { probeOutco
       for (const f of plan.files) await writeFile(f.path, f.content, { encoding: "utf8", mode: 0o600 });
     }
     const child = await deps.processes.spawn({
+      machine: { kind: "local" },
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,

@@ -1214,6 +1214,7 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
       });
     }
     const child = await deps.processManager.spawn({
+      machine: { kind: "local" },
       owner: { kind: "dot", id: dotId },
       agentId: null,
       generation: 0,

@@ -29,6 +29,7 @@ import {
   type Request,
   type WorkOrder,
   type Workspace,
+  type AgentTargetV8,
 } from "@opendots/contracts";
 import { managedSpawn, bindWorkflowAgent, allowWorkflowMessage, workflowRuntime } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -101,6 +102,8 @@ export function newAgentRecord(d: Draft, f: NewAgentFields): Agent {
     executionKind: "workspace",
     hostEnvironment: null,
     nativeThreadEnvironmentGeneration: null,
+    // 里程碑 7（m7-spec 11.1）：服务器上的 Agent 由 K3（工作区任务）、O1（电脑任务）块按机器填；现在都是本机。
+    machineId: null,
     accountId: accountIdFor(runtimeId),
     driver: "codex",
     // 里程碑 5（m5-spec 5.10 第 1 点）：新 Agent 的会话都是新开的，用新的汇报服务名。createdViaTokenId 由 D 块按调用方填。
@@ -397,9 +400,13 @@ function spawnApprovalData(plan: SpawnPlan, network: boolean): Record<string, un
 export type NormalizedAgentTarget = { kind: "workspace"; workspaceId: string } | { kind: "host" };
 
 /** Every entry point uses an explicit target. Absence never means host. */
-export function normalizeAgentTarget(p: { target?: NormalizedAgentTarget; workspaceId?: string }): NormalizedAgentTarget {
+export function normalizeAgentTarget(p: { target?: NormalizedAgentTarget | AgentTargetV8; workspaceId?: string }): NormalizedAgentTarget {
   if (p.target !== undefined && p.workspaceId !== undefined) reject("bad_request", "target 和 workspaceId 只能给一个");
-  if (p.target) return p.target;
+  // 里程碑 7（m7-spec 11.1）：host 目标带 machineId 的（服务器上的电脑任务）要等 O1 块接上；这之前拒绝，绝不当成本机的电脑任务。
+  if (p.target?.kind === "host" && "machineId" in p.target && p.target.machineId !== undefined) {
+    reject("invalid_state", "还不能在服务器上派电脑任务");
+  }
+  if (p.target) return p.target.kind === "host" ? { kind: "host" } : { kind: "workspace", workspaceId: p.target.workspaceId };
   if (typeof p.workspaceId === "string" && p.workspaceId.trim()) return { kind: "workspace", workspaceId: p.workspaceId };
   reject("bad_request", "必须明确选择项目任务或电脑任务");
 }

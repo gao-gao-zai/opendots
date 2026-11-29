@@ -140,6 +140,9 @@ function codexSettingsChanged(a: Settings["codex"], b: Settings["codex"]): boole
 export const projectHandlers: H = {
   "project.create"(d, cmd) {
     const p = cmd.body.payload;
+    // 里程碑 7：服务器上的项目（machineId 不为 null）要等 K3 块接上按机器判重、助手 realpath 之后才收；
+    // 这之前一律拒绝，绝不当成本机项目登记（m7-spec 12.4 的防漏）。
+    if (p.machineId !== null) reject("invalid_state", "还不能登记服务器上的项目");
     if (d.find("projects", { rootPath: p.rootPath }).length > 0) reject("conflict", `目录 ${p.rootPath} 已经登记过`);
     const id = d.newId("project");
     d.put("projects", {
@@ -153,6 +156,7 @@ export const projectHandlers: H = {
       isGitRepo: p.isGitRepo,
       createdAt: d.now,
       updatedAt: d.now,
+      machineId: null,
     });
     // 项目根目录本身就是一个工作区，登记时直接是 ready（2.3）。
     const wsId = d.newId("workspace");
@@ -172,6 +176,7 @@ export const projectHandlers: H = {
       artifacts: [],
       createdAt: d.now,
       updatedAt: d.now,
+      machineId: null,
     });
     d.result = { projectId: id, workspaceId: wsId };
   },

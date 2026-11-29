@@ -21,3 +21,4 @@ export * from "./control.ts";
 export * from "./notify.ts";
 export * from "./skills.ts";
 export * from "./workflow.ts";
+export * from "./machine.ts";

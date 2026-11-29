@@ -6,6 +6,7 @@ import { z } from "zod";
 import * as En from "./entities.ts";
 import { Settings } from "./settings.ts";
 import { PlatformPauseVia, StreamKind } from "./enums.ts";
+import { Machine, RemoteInstanceId } from "./machine.ts";
 
 function ev<T extends string, P extends z.ZodType>(type: T, payload: P) {
   return z.object({ type: z.literal(type), payload });
@@ -86,6 +87,14 @@ export const EventBody = z.discriminatedUnion("type", [
   ),
   ev("secret.updated", z.object({ name: z.string(), deleted: z.boolean(), ciphertext: z.string().nullable(), nonce: z.string().nullable() })),
   ev("leak.purged", z.object({ secretNames: z.array(z.string()), valueCount: z.number().int(), rewrittenEvents: z.number().int(), rewrittenFiles: z.number().int() })),
+  // ---- 里程碑 7（m7-spec 12.2）：机器的快照；删除另发 machine.deleted。 ----
+  ev("machine.updated", Machine),
+  ev("machine.deleted", z.object({ id: z.string() })),
+  /**
+   * 实例编号（m7-spec 3.4，D-351）：第一次 machine.create 时 core 生成，和 machine.updated 在同一批事件里；以后的 machine.create 不再生成。
+   * 投影进 platform_state（K2 块），重建读模型、搬数据目录后不变。
+   */
+  ev("remote.instance_created", z.object({ instanceId: RemoteInstanceId })),
 ]);
 export type EventBody = z.infer<typeof EventBody>;
 export type EventType = EventBody["type"];
@@ -166,6 +175,12 @@ export function eventStream(body: EventBody): { kind: z.infer<typeof StreamKind>
     // 里程碑 6（m6-spec 4.7）：全局暂停一个系统流。
     case "platform.paused":
     case "platform.resumed":
+      return { kind: "system", id: "platform" };
+    // 里程碑 7（m7-spec 12.2）：机器是全局的，一个系统流（照外部智能体条目）；实例编号算平台自己的状态。
+    case "machine.updated":
+    case "machine.deleted":
+      return { kind: "system", id: "machines" };
+    case "remote.instance_created":
       return { kind: "system", id: "platform" };
     case "agent.updated":
       return { kind: "agent", id: String(p.id) };

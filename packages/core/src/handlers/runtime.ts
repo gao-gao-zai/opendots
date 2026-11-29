@@ -199,6 +199,9 @@ export const runtimeHandlers: H = {
       launch: p.launch,
       modelApi,
       claude,
+      // 你建的条目一律是本机的；远端条目由机器连上后自动建（m7-spec 8.1）。
+      machineId: null,
+      remote: null,
       createdAt: d.now,
       updatedAt: d.now,
       // 单价（m5-spec 6.1）：填了才带上。

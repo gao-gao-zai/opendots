@@ -383,6 +383,8 @@ export const CLIENT_FORBIDDEN_SETTING_PATHS: readonly string[] = [
   "info.mcpServers",
   "info.webRequiresApproval",
   "info.allowedDirs",
+  // 里程碑 7（m7-spec 12.3）：以后放全局的远端设置（比如 ssh 程序的路径），现在先占住。
+  "remote.*",
 ];
 
 /** 设置的点路径（比如 "codex.binary"、"info.model"）是不是外部程序令牌不能改的（m5-spec 5.2）。 */

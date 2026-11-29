@@ -30,6 +30,7 @@ const AT = "2026-11-15T10:00:00.000Z";
 export function agent(over: Partial<Agent> = {}): Agent {
   return {
     id: "ag_1",
+    machineId: null,
     dotId: "dot_1",
     workOrderId: "wo_1",
     workspaceId: "ws_1",
@@ -104,6 +105,7 @@ export function dot(over: Partial<Dot> = {}): Dot {
     id: "dot_1",
     name: "前端 Dot",
     charter: "负责网页",
+    hostMachineIds: [],
     model: DOT_MODEL,
     projectIds: ["prj_1"],
     allowHostAgents: false,
@@ -182,6 +184,7 @@ export function workspace(over: Partial<Workspace> = {}): Workspace {
     id: "ws_1",
     projectId: "prj_1",
     path: "/tmp/ws_1",
+    machineId: null,
     kind: "worktree",
     status: "ready",
     branch: "od/x",
@@ -276,6 +279,8 @@ export function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     kind: "codex",
     name: "Codex",
     source: "builtin",
+    machineId: null,
+    remote: null,
     enabled: true,
     accountId: "acc:codex:default",
     defaultModel: "gpt-5.5-codex",

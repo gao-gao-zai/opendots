@@ -67,6 +67,7 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
       throw new ClaudeOpenError(`${what}：${e instanceof ClaudeConfigError ? e.message : `建不了配置目录：${errorMessage(e)}`}`, "");
     }
     const child = await deps.processes.spawn({
+      machine: { kind: "local" },
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,

@@ -35,7 +35,7 @@ test("批准后只派一次设计、捕获长报告全文，Codex接收确切设
   const rt = sc.get("agentRuntimes", CODEX_RUNTIME_ID);
   await sc.run("runtime", {type:"runtime.probe_result",payload:{runtimeId:rt.id,status:{...rt.status,state:"ready",version:"offline-test",capabilities:CODEX_CAPABILITIES,models:["gpt-test"],probedAt:new Date().toISOString()}}});
   const session = sc.get("dotSessions",sc.get("dots",sc.dotId).currentSessionId!);
-  expect(session.toolsetVersion).toBe(7);
+  expect(session.toolsetVersion).toBe(8);
   expect(session.skillSnapshot.map(x=>x.skillId)).toContain("claude-design-codex-build");
   expect(await sc.dotTool("skill_read",{skillId:"model-routing"})).toBeTruthy();
   const {workOrderId} = await sc.dotTool<{workOrderId:string}>("work_order_open",{title:"新增跨模块功能",description:"需要先明确接口设计再实现"});

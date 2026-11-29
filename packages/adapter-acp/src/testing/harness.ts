@@ -29,6 +29,8 @@ export function dshRuntime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     },
     modelApi: { upstreamUrl: "https://api.deepseek.com/anthropic", secretName: "deepseek", useProxy: true, extraPaths: ["/v1/files"] },
     claude: null,
+    machineId: null,
+    remote: null,
     status: {
       state: "unknown",
       version: null,

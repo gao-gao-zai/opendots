@@ -168,6 +168,7 @@ describe("开会话", () => {
     const inp = input();
     expect(x.p.specs).toEqual([
       {
+        machine: { kind: "local" },
         owner: { kind: "dot", id: "dot_1" },
         agentId: null,
         generation: 4,

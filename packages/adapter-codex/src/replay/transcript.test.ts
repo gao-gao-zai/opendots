@@ -60,7 +60,7 @@ describe("转录格式", () => {
 });
 
 describe("回放的假进程", () => {
-  const spec = { owner: { kind: "agent" as const, id: "a" }, agentId: "a", generation: 1, command: "codex", args: [], cwd: "/", env: {} };
+  const spec = { machine: { kind: "local" as const }, owner: { kind: "agent" as const, id: "a" }, agentId: "a", generation: 1, command: "codex", args: [], cwd: "/", env: {} };
 
   it("按顺序核对发出的帧，响应在对应的帧发出之后才送出", async () => {
     const entries: TranscriptEntry[] = [

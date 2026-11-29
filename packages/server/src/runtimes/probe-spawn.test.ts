@@ -210,7 +210,7 @@ describe("managedProbeSpawn", () => {
     child.on("exit", (code) => exits.push(code));
     child.stdin.write("a\n");
     child.stdin.end();
-    expect(f.specs).toEqual([{ owner: { kind: "runtime", id: "rt:acp:x" }, agentId: null, generation: 0, command: "dsh", args: ["--version"], cwd: "/tmp/fallback", env: { PATH: "/bin" } }]);
+    expect(f.specs).toEqual([{ machine: { kind: "local" }, owner: { kind: "runtime", id: "rt:acp:x" }, agentId: null, generation: 0, command: "dsh", args: ["--version"], cwd: "/tmp/fallback", env: { PATH: "/bin" } }]);
     f.release();
     await new Promise((r) => setImmediate(r));
     expect(f.writes).toEqual(["a\n"]);

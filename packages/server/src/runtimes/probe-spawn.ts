@@ -37,7 +37,7 @@ export function managedProbeSpawn(processes: Pick<ProcessManager, "spawn" | "ter
     const kill = (c: ManagedChild) => void processes.terminate(c.processId, "stop").catch(() => {});
 
     processes
-      .spawn({ owner: { kind: "runtime", id: runtimeId }, agentId: null, generation: 0, command, args, cwd: opts.cwd ?? fallbackCwd, env: opts.env })
+      .spawn({ machine: { kind: "local" }, owner: { kind: "runtime", id: runtimeId }, agentId: null, generation: 0, command, args, cwd: opts.cwd ?? fallbackCwd, env: opts.env })
       .then(
         (c) => {
           child = c;

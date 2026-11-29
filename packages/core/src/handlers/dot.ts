@@ -278,6 +278,8 @@ export const dotHandlers: H = {
       model: p.model,
       projectIds: p.projectIds,
       allowHostAgents: chief ? false : p.allowHostAgents,
+      // 里程碑 7（m7-spec 11.1）：能在哪几台服务器上派电脑任务，只能你在网页上改（O1 块）；新建的为空。
+      hostMachineIds: [],
       permissionCeiling: chief ? "read_only" : p.permissionCeiling,
       orchestrationGuide: p.orchestrationGuide,
       status: "idle",

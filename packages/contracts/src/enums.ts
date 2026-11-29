@@ -129,8 +129,11 @@ export type LegacyAgentPreset = z.infer<typeof LegacyAgentPreset>;
 /** 外部智能体的种类（m4-spec 2.2）。Agent.driver、Account.driver、AgentDriver.kind 都用它。 */
 export const RuntimeKind = z.enum(["codex", "claude", "acp"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
-/** 外部智能体条目从哪来（m4-spec 2.3）：内置、ACP 官方注册表、你填的本地命令。 */
-export const RuntimeSource = z.enum(["builtin", "registry", "local"]);
+/**
+ * 外部智能体条目从哪来（m4-spec 2.3）：内置、ACP 官方注册表、你填的本地命令。
+ * 里程碑 7（m7-spec 8.1）加 machine：机器连上、探测过后自动建的 Codex@<机器名>、Claude@<机器名>，不能手动加、不能删。
+ */
+export const RuntimeSource = z.enum(["builtin", "registry", "local", "machine"]);
 export type RuntimeSource = z.infer<typeof RuntimeSource>;
 /** 条目最近一次检测的结果（m4-spec 2.2、第 7 节）。unknown 是还没检测完。数据库有 CHECK（agent_runtimes.state）。 */
 export const RuntimeState = z.enum(["ready", "not_installed", "needs_auth", "error", "unknown"]);
@@ -230,6 +233,9 @@ export const NotificationKind = z.enum([
   "install_moved",
   // 里程碑 6（m6-spec 6.5）：免安装版挪了位置，登录时自启改成指向这一份。
   "autostart_repointed",
+  // 里程碑 7（m7-spec 2.6、2.7、12.3）：和服务器的连接断了、重连后清理的结果。
+  "machine_link",
+  "machine_cleaned",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 export const NotificationStatus = z.enum(["unread", "read"]);
@@ -356,6 +362,8 @@ export const TerminateReason = z.enum([
   "config_mismatch",
   "restart_cleanup",
   "check_timeout",
+  // 里程碑 7（m7-spec 4.4～4.6）：和服务器的连接断了。重连后确认清掉、或者你放弃了进程时用；和 restart_cleanup 一样只改 sessionLoaded。
+  "machine_lost",
 ]);
 export type TerminateReason = z.infer<typeof TerminateReason>;
 

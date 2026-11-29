@@ -92,6 +92,7 @@ function setup(logger?: ProcessManagerDeps["logger"]) {
 }
 
 const spec: SpawnSpec = {
+  machine: { kind: "local" },
   owner: { kind: "agent", id: "ag_1" },
   agentId: "ag_1",
   generation: 2,

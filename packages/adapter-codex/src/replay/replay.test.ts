@@ -180,6 +180,7 @@ describe.each<Chunking>(["frame", "split", "batch"])("Codex 回放（%s）", (ch
     expect(driver.capabilities).toEqual({ ...CODEX_CAPABILITIES, execution: { ...CODEX_CAPABILITIES.execution, hostWorkspaceWrite: false } });
     expect(player.spawned).toEqual([
       {
+        machine: { kind: "local" },
         owner: { kind: "agent", id: AG },
         agentId: AG,
         generation: 3,

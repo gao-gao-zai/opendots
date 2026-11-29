@@ -299,6 +299,7 @@ export class FakeCodex implements AgentDriver {
   async openSession(input: OpenSessionInput): Promise<AgentSession> {
     const cmd = this.options.childCommand ?? { command: process.execPath, args: ["-e", CHILD_SRC] };
     const child = await this.options.processManager.spawn({
+      machine: { kind: "local" },
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,

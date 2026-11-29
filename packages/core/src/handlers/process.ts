@@ -30,6 +30,8 @@ export const processHandlers: H = {
       terminateReason: null,
       exitCode: null,
       updatedAt: d.now,
+      // 里程碑 7：远端进程的 machineId 由 P1 块经 process.started 带进来；现在只有本机进程。
+      machineId: null,
     });
     // 停止和启动撞在一起：已经停下或换了代次的 Agent，新起的进程立即结束（4.5）。
     const a = p.agentId ? d.get("agents", p.agentId) : null;

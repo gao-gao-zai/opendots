@@ -283,6 +283,7 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
   try {
     if (input.tmpDir) await ensureDir(input.tmpDir);
     child = await input.processes.spawn({
+      machine: { kind: "local" },
       owner: input.owner,
       agentId: input.agentId,
       generation: input.generation ?? 0,

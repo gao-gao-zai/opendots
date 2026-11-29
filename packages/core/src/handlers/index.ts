@@ -13,6 +13,7 @@ import { dotHandlers } from "./dot.ts";
 import { dotMailHandlers } from "./dotmail.ts";
 import { infoHandlers } from "./info.ts";
 import { installHandlers } from "./install.ts";
+import { machineHandlers } from "./machine.ts";
 import { ingestHandlers } from "./ingest.ts";
 import { memoryHandlers } from "./memory.ts";
 import { platformHandlers } from "./platform.ts";
@@ -66,4 +67,6 @@ export const HANDLERS: HandlerMap = {
   ...installHandlers,
   // 里程碑 6 E 块（m6-spec 6.5）：免安装版挪了位置，自启改成指向这一份的提醒。
   ...autostartHandlers,
+  // 里程碑 7（m7-spec 12.2）：机器的命令，先放占位，K3、K4、L1 块填 machine.ts。
+  ...machineHandlers,
 };

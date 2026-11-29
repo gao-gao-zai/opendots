@@ -690,6 +690,7 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
   /** 起一个 runner（`node <runner 入口> --sdk <SDK 入口文件>`，归属这个 Dot）。 */
   function startRunner(dotId: string, launch: ClaudeDotLaunch, cwd: string, sdk: string): Promise<ManagedChild> {
     return deps.processes.spawn({
+      machine: { kind: "local" },
       owner: { kind: "dot", id: dotId },
       agentId: null,
       generation: launch.generation,

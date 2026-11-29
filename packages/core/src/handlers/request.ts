@@ -117,6 +117,8 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
           artifacts: [],
           createdAt: d.now,
           updatedAt: d.now,
+          // 冗余，从项目来（m7-spec 12.3）。按机器找同路径的工作区是 K3 块的事。
+          machineId: d.get("projects", String(data.projectId))?.machineId ?? null,
         });
         d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: wsId } });
         replyToDot(d, r, `你批准了使用目录 ${String(data.path)}，工作区编号 ${wsId}。${text ? `\n说明：${text}` : ""}`);

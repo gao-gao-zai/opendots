@@ -195,6 +195,8 @@ function newWorktree(d: Draft, prj: Project, x: { baseRef: string | null; shortN
     artifacts: [],
     createdAt: d.now,
     updatedAt: d.now,
+    // 冗余，从项目来（m7-spec 12.3）。
+    machineId: prj.machineId ?? null,
   });
   d.effect({ type: "workspace.create_worktree", payload: { workspaceId: id } });
   return ws;
