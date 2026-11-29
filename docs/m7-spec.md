@@ -194,6 +194,7 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
   claude-sdk/<SDK 版本>/           服务器上 npm 装的 SDK（8.2）
   clients/<实例编号>/
     node                          指向你选的 node 的符号链接
+    instance.json                 实例编号、机器身份、第一次连上的时间（4.4 核对用）
     helper.lock  helper.pid       单实例锁（4.4）
     runs/<进程编号>.json           运行记录（4.2）
     worktrees/<项目编号>/<工作区编号>/
@@ -270,3 +271,143 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 | `claude.installSdk` | 装 SDK | 8.2，进度走 `EVT` |
 | `facts.refresh` | 重新探测 | |
 | `cancel` | 取消一个还没回的请求 | |
+
+---
+
+## 4. 进程
+
+### 4.1 远端进程树怎么管
+
+助手在服务器上照本机 Linux 的选法起进程（复用 S/process/linux.ts 的选择逻辑）：
+
+| 顺序 | 方式 | 条件 | 杀整棵树 |
+| --- | --- | --- | --- |
+| 1 | `systemd-run --user --scope` | 用户的 systemd 实例在（`loginctl enable-linger` 不要求，连着就有） | 停 scope |
+| 2 | 委派给用户的 cgroup v2 子树 | 有 cgroup v2 且有写权限 | `cgroup.kill` |
+| 3 | `setsid` + 进程组 | 都没有时 | `kill -KILL -<pgid>` |
+| root 登录 | 用系统的 systemd | uid 0 | 停 scope |
+
+- **实例键**：本机用 `instanceKey(dataDir)`（S/process/backend.ts:114，linux.ts:153 用它）。助手里换成用实例编号算，scope 名、cgroup 名都带它，两个实例（开发版、正式版）互不误杀。
+- **走到第 3 种**：机器页、检测表给黄色提示"进程组方式：沙箱里的子进程可能逃出进程组，断线时不一定杀得干净"。
+- 服务器上哪种能用、`systemd-run --user` 在非登录 ssh 会话里能不能用，待实测（X5）。
+
+### 4.2 运行记录
+
+每起一个进程，助手在 `clients/<实例编号>/runs/<进程编号>.json` 写一份记录，`fsync` 后才回 `proc.spawn` 成功。
+
+| 字段 | 说明 |
+| --- | --- |
+| `processId` | 本机的进程记录编号 |
+| `container` | scope 名、cgroup 路径或 pgid |
+| `pid`、`startTime`、`cmdlineHash` | 核对身份用，防 pid 复用 |
+| `bootId` | 起进程时的 boot id |
+| `kind` | `agent` / `check` / `platform` / `clone` / `probe` |
+
+删记录只有两种时候：
+
+1. 本机已经把这个进程记成退出（`process.exited` 落库），然后发 `proc.forget`。
+2. 助手自己确认整棵树没了（4.3、4.4），并且把结果报回了本机。
+
+本机这一端的远端进程记录 `container` 写成 `remote:<机器编号>:<boot id>:<助手里的容器>`（12.4 第 2 条）。
+
+### 4.3 助手断线处理
+
+触发条件，任一个：
+
+- stdin 读到 EOF（ssh 断了、本机进程没了）。
+- 90 秒没收到任何帧。
+- 收到 SIGHUP 或 SIGTERM。
+
+助手照这个顺序做：
+
+1. 关掉转发端口的监听（第 5 节），不再收新连接。
+2. 对每份运行记录杀整棵树（停 scope / `cgroup.kill` / `kill -KILL -<pgid>`）。
+3. 最多等 10 秒，逐个确认没了。
+4. 确认没了的删记录；没确认的留着。
+5. 放开 `helper.lock`，退出。
+
+助手自己被 SIGKILL 时什么都来不及做，记录全留着，下次连上时清（4.4）。stdin EOF 能不能及时读到（sshd 有没有把 EOF 传过去），待实测（X3）。
+
+### 4.4 重连：单实例锁和清理上一次留下的
+
+1. 新助手先拿 `helper.lock`（`flock`）。
+   - 拿不到：读 `helper.pid`，核对它的 cmdline 确实是这个实例的助手，发 SIGTERM，等 15 秒，再 SIGKILL，然后再拿锁。
+   - 核对对不上（pid 被别的进程用了）：直接删 `helper.pid` 重拿。
+2. 拿到锁后，逐份看 `runs/` 里的记录：
+
+| 情况 | 结论 |
+| --- | --- |
+| `bootId` 和现在不一样（服务器重启过） | 没了 |
+| pid 在、`startTime` 和 `cmdlineHash` 都对得上 | 还在 → 杀整棵树，等 10 秒，再看 |
+| 容器（scope / cgroup）还在 | 还在 → 停掉，再看 |
+| pid 不在、容器也不在，并且身份（machine-id 哈希、uid）、`clients/<实例编号>/instance.json` 都对得上 | 没了 |
+| 其他 | 不知道，不当没了 |
+| 杀了还在 | 杀不掉 |
+
+3. 结果放在 `HELLO` 的回复里：`{gone: [processId...], stuck: [processId...], unknown: [processId...]}`。确认没了的删记录。
+4. 本机只认这台机器上、本机库里状态还是 `running` 的进程记录编号；别的编号记日志后丢掉（助手不可信）。
+5. 本机提交 `machine.cleaned{machineId, gone, stuck}`，然后对每个 `gone` 提交 `process.exited`：
+   - `terminateReason` 是 `machine_lost`；OpenDots 重启后才连上的，用 `restart_cleanup`（和本机重启对账一样）。
+   - 写锁放开；推迟的检查点提交（4.6）这时才跑；`stopping` 的 Agent 走到 `stopped`。
+6. 每个受影响 Agent 的 Dot 收到一条消息（2.7 第 4 条那段话）。`stuck`、`unknown` 的照旧留着，写锁照旧不放，机器页显示数量。
+
+### 4.5 放弃进程
+
+机器连不上，或者有杀不掉的，写锁一直不放。网页机器页给按钮"放弃这台机器上的进程"：
+
+- 只有你在网页上能点（`machine.abandon_processes`，D-293 那种只许用户的命令）。Dot、管理员令牌都不能。
+- 点之前二次确认，写明风险："服务器上这些进程可能还在跑，还在改工作区。放弃后写锁放开，新的 Agent 可能和它们同时写同一个工作区。"
+- 点了之后：这台机器所有 `running` 的进程记录记成退出，`terminateReason` 是 `machine_lost`，说明写"未确认，你放弃了"。服务器那头的运行记录不动，下次连上照 4.4 清；那时清到的编号本机已不是 `running`，丢掉。
+
+删机器要求这台机器上没有 `running` 的进程记录；有就提示先等清掉或者放弃。
+
+### 4.6 断线时本机做什么
+
+连接管理发现断线（ssh 退出、心跳超时、协议错误）后：
+
+1. 提交 `machine.link{machineId, state:"offline", reason, lostProcessIds}`。`lostProcessIds` 是这台机器上本机库里 `running` 的进程记录。
+2. core 对这些进程所属的、还在 `running`/`waiting`/`starting` 的 Agent，照 `onUnexpectedExit`（K/handlers/lifecycle.ts:720）处理，原因换成"和服务器 gpu1 的连接断了，Agent 已停下。服务器上的进程要等重新连上后才能确认已清掉，这之前工作区的写锁不放。"
+   - 回合记失败，释放挂着的请求，Agent 记失败，`deliverToAgentDot(..., "agent_error", ...)` 告诉 Dot。和进程意外退出完全一样的路径，Dot 已经会处理。
+   - `finishing`、`stopping` 的照现有分支走；`stopping` 的要等 4.4 确认后才到 `stopped`。
+3. **进程记录不改**，照旧 `running`。这就是写锁不放的原因。
+4. **新规则：进程记录占写锁。** 现在 `writeLockFree`（K/handlers/helpers.ts:135）、`workspaceWriteLockHeld`（helpers.ts:143）只看 Agent 状态。加一条：工作区有任何 `running` 的进程记录，写锁就算被占着。本机也适用（本机重启后没确认清掉的进程记录本来就该挡住新写入者，K/handlers/reconcile.ts 的注释已经这么说）。
+5. **检查点提交推迟。** 平台 worktree 的 `checkpoint.commit` 在 `onUnexpectedExit` 里会排队。远端的这个动作在工作区还有没确认的进程记录时，抛 `MachineUnavailableError`（4.8），等 4.4 确认后再跑。不能在别的进程可能还在写的时候拍检查点。
+6. 远端的 `ManagedChild.exited`（C/driver.ts:242-251 那组接口）在断线时就结束，带 `lost: true`，驱动和监工能马上收尾；但库里的 `process.exited` 照上面说的，确认后才提交。
+7. 调度：`K/schedule.ts:104` 那条"Agent 没加载会话、但有进程在跑 → `host_write_lock`"，对远端换成新排队原因 `machine_unavailable`，网页写"等机器 gpu1 连上"。
+
+不自动重派。Dot 收到消息后自己决定。
+
+### 4.7 退避重连
+
+- 断线后自动重连，间隔 5 秒、15 秒、1 分钟，之后每 5 分钟一次。
+- 机器页有"连接"按钮，点了马上试，重置退避。
+- 指纹不对、认证失败（ssh 退出码 255 且 stderr 是认证错误）不自动重试，机器页显示原因，等你处理。
+- `machine.link` 去抖：状态没变不提交；一分钟内来回切的只记最后一次，避免刷事件。
+
+### 4.8 机器连不上时动作怎么办
+
+`MachineUnavailableError`（S/remote/errors.ts）：
+
+- 执行器（S/executor/executor.ts:292-303 那段重排逻辑）认它：重排，**不算尝试次数**（不会因为断线太久被记失败），`availableAt` 设远一点（10 分钟）。
+- 机器连上（`machine.link` 变 `ready`）时调 `executor.wakeMachine(machineId)`，把这台机器的动作的 `availableAt` 提到现在。
+- 动作的队列键：现在很多动作用 `"system"`，远端的改成 `machine:<机器编号>`，一台机器卡住不挡别的。
+- 机器删了，或者你放弃了它的进程：这台机器上还没做的动作记失败，说明写原因。
+
+### 4.9 写锁什么时候放
+
+| 情况 | 进程记录 | 写锁 |
+| --- | --- | --- |
+| Agent 正常结束、停止 | 助手报退出，本机照现在提交 `process.exited` | 放 |
+| 断线 | 不动 | 不放 |
+| 重连，确认清掉 | `machine.cleaned` 后提交 `process.exited` | 放 |
+| 重连，杀不掉、不知道 | 不动 | 不放 |
+| 你点了放弃 | 记成退出（未确认） | 放 |
+| OpenDots 正常关闭 | 助手杀掉、最多等 10 秒，确认的报回、本机提交 | 确认的放，没确认的等下次 |
+| OpenDots 崩溃、重启 | 不动，等这台机器连上 | 连上确认后放 |
+
+### 4.10 OpenDots 关闭和重启
+
+- **启动时的清理**：`cleanupLeftovers`（S/app.ts:1116，S/process/manager.ts:268）只处理本机记录。远端记录（`container` 以 `remote:` 开头）跳过，本机后端的 `cleanupRecord`（linux.ts:338、windows.ts:243、pgroup.ts:109）收到远端记录直接抛错（12.4 第 3 条）。
+- **重启对账**：`runtime.reconcile` 只把 `cleanedProcessIds` 记成退出（S/app.ts:1278，K/handlers/reconcile.ts）。远端进程不在里面，记录照旧 `running`，写锁照旧不放；Agent 照现在的对账记成已中断。
+- **陈旧锁**：`handleStaleLocksOnStart`（S/app.ts:1133）只处理本机项目；远端项目的在这台机器 4.4 确认后跑（6.4）。
+- **正常关闭**：`quiesce` 里对每个进程 `terminate(p.id, "restart_cleanup")`（S/app.ts:1389）。远端的经助手杀，然后本机给每条连接发关闭，等最多 10 秒，再关 ssh。
