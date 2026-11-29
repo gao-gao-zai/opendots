@@ -102,6 +102,7 @@ import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
+import { CloneTracker, createProjectCloneHandler } from "./remote/clone.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -1024,11 +1025,16 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
   });
+  const cloneTracker = new CloneTracker(clock);
   const handlers = createEffectHandlers({
     store,
     paths,
     git,
-    machines: machines.handlers(),
+    machines: {
+      ...machines.handlers(),
+      // L1（m7-spec 第 10 节）：在服务器上 clone，进度记在内存里
+      "project.clone": createProjectCloneHandler({ store, session: (id) => machines.get(id)?.current ?? null, tracker: cloneTracker, redact: redactText }),
+    },
     memory: memoryRepos,
     processes,
     supervisor,
@@ -1218,6 +1224,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       acpRegistry,
       modelUsage: (agentId) => modelProxy.usageOf(agentId),
       lastInstall: (runtimeId) => lastInstall.get(runtimeId) ?? null,
+      projectClones: (machineId) => cloneTracker.list(machineId),
       // 小程序 opendots-mcp 的位置（m5-spec 5.9）：GET /api-tokens 带上，网页拼命令用。路径不会变，算一次
       mcpShim: shimInfo,
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。

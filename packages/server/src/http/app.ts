@@ -13,6 +13,7 @@ import { registerAutostartRoutes, type AutostartJudge } from "./autostart.ts";
 import { API_PREFIX, registerCommandRoutes } from "./commands.ts";
 import { registerCostRoutes } from "./costs.ts";
 import { registerDataDirRoutes } from "./data-dir.ts";
+import { registerProjectCloneRoutes } from "./project-clones.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { registerDotBrainRoutes } from "./dot-brain.ts";
 import { HttpError, apiErrorResponse, badRequest } from "./errors.ts";
@@ -174,6 +175,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerWebSessionRoutes(app, deps, webStreams);
   registerVaultRoutes(app, deps);
   registerDataDirRoutes(app, deps);
+  registerProjectCloneRoutes(app, deps);
   registerMcpEndpoint(app, deps);
   registerCommandRoutes(app, deps);
   registerProbeRoutes(app, deps);

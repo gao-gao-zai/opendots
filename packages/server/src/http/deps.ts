@@ -15,6 +15,7 @@ import type {
   WebSessionStore,
 } from "../types.ts";
 import type { RuntimeInstallOutcome } from "../effects/runtimes.ts";
+import type { CloneStatus } from "../remote/clone.ts";
 import type { AgentModelUsage } from "../proxy/server.ts";
 import type { ApiTokenService } from "./api-tokens.ts";
 import type { PairingManager } from "./auth.ts";
@@ -125,6 +126,8 @@ export interface HttpAppDeps {
    * 网页轮询 GET /runtimes/:id/install，看到 needsChecksumConfirm 就请你确认，再带 confirmNoChecksum 重新安装（m4-spec 4.7）。
    */
   lastInstall?: (runtimeId: string) => RuntimeInstallOutcome | null;
+  /** 这台服务器上最近几次 clone 的进度（m7-spec 第 10 节；只在内存里，平台重启后清空），新的在前。不给时当没有。 */
+  projectClones?: (machineId: string) => CloneStatus[];
   /** 构建好的网页（web 包的 dist），没有就不提供静态文件。 */
   staticDir?: string | null;
   logger?: HttpLogger;

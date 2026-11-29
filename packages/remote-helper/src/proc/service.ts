@@ -8,6 +8,8 @@
 //   - 断线收尾（4.3）确认没了的不删记录，只删 scratch：这时结果报不回本机，删了的话本机会把它们当成"助手没提到的"，
 //     写锁永远不放。记录留着，下次连上时 4.4 的清理照样判成"没了"并报回去（4.2"删记录只有两种时候"）。
 //   - 重连清理判成"没了"的记录，等本机发来第一条 REQ（证明 HELLO 已经到了本机）才删；没到就下次再报一遍。
+//   - 助手自己管的进程（clone，10.3，记录里 owner 是 helper）：本机库里没有它的进程记录，所以不经 proc.*、不进清理结果，
+//     确认没了就连记录带 scratch（同级的临时目录）一起删。
 import { randomBytes } from "node:crypto";
 import { access, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { posix } from "node:path";
@@ -36,7 +38,7 @@ import {
   RPC_ERROR,
 } from "../protocol/schema.ts";
 import { MARKER_ENV, Killer, type RunTarget } from "./kill.ts";
-import { helperInstanceKey, type InstanceLayout, isInside } from "./layout.ts";
+import { helperInstanceKey, type InstanceLayout, isCloneScratch, isInside } from "./layout.ts";
 import { InstanceLock } from "./lock.ts";
 import { cmdlineHash, createProcFs, type ProcFs } from "./procfs.ts";
 import { MAX_DESCENDANTS, type RunRecord, RunStore } from "./records.ts";
@@ -76,6 +78,9 @@ export interface ProcessServiceOptions {
 interface Run {
   rec: RunRecord;
   kind: ProcKind;
+  /** 助手自己管的（clone）：退出时不发 proc.exited，调 onExit。 */
+  owned: boolean;
+  onExit: ((code: number | null, signal: string | null) => void) | null;
   cwd: string;
   launched: Launched;
   handle: ContainerHandle;
@@ -112,6 +117,26 @@ interface InstanceFile {
   instanceId: string;
   identity: { machineIdHash: string; uid: number };
   firstConnectedAt: string;
+}
+
+/** 助手自己起的进程（clone，10.3）的参数。 */
+export interface OwnedSpawn {
+  processId: string;
+  kind: ProcKind;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  /** clone 的同级临时目录（isCloneScratch），或实例目录下面的。 */
+  scratch: string | null;
+  /** 子进程 stderr 的每一块。 */
+  onStderr: (chunk: Buffer) => void;
+}
+
+export interface OwnedRun {
+  pid: number;
+  /** 进程树确认结束以后 resolve（收尾时可能一直不 resolve：由收尾去杀、删）。 */
+  exited: Promise<{ code: number | null; signal: string | null }>;
 }
 
 export class ProcessService {
@@ -312,18 +337,56 @@ export class ProcessService {
     );
     const byId = new Map(records.map((r) => [r.processId, r]));
     for (const id of gone) {
-      const s = byId.get(id)?.scratch ?? null;
-      if (s !== null) await this.removeScratch(s);
+      const rec = byId.get(id);
+      if (rec?.scratch != null) await this.removeScratch(rec.scratch, rec.kind);
     }
-    this.goneToForget = [...gone];
     if (gone.length + stuck.length + unknown.length > 0) {
       this.o.log(`上一次留下的进程：没了 ${gone.length} 个，杀不掉 ${stuck.length} 个，不知道 ${unknown.length} 个`);
     }
-    return { gone: gone.sort(), stuck: stuck.sort(), unknown: unknown.sort() };
+    // 助手自己管的（clone）：本机不认识这些编号，不报；没了的连记录一起删，没确认的留着下次再看
+    const owned = (id: string): boolean => byId.get(id)?.owner === "helper";
+    for (const id of gone.filter(owned)) await this.store.remove(id).catch((e: unknown) => this.o.log(`删运行记录失败：${id}：${errText(e)}`));
+    const left = [...stuck, ...unknown].filter(owned);
+    if (left.length > 0) this.o.log(`助手自己起的进程（clone）有 ${left.length} 个没确认清掉，记录留着下次再看`);
+    const reported = (ids: string[]): string[] => ids.filter((id) => !owned(id)).sort();
+    this.goneToForget = reported(gone);
+    return { gone: reported(gone), stuck: reported(stuck), unknown: reported(unknown) };
   }
 
-  /** 删 scratch：只许在实例目录下面，上一级 realpath 以后也还在下面。 */
-  private async removeScratch(p: string): Promise<void> {
+  /**
+   * 删 scratch：只许在实例目录下面，上一级 realpath 以后也还在下面。
+   * clone 的（kind 是 clone）另外认同级的临时目录（10.3）：名字带临时目录的标记，上一级 realpath 后不变，本身是目录、不是符号链接。
+   */
+  async removeScratch(p: string, kind: ProcKind): Promise<void> {
+    if (kind === "clone" && isCloneScratch(p)) {
+      try {
+        const parent = posix.dirname(p);
+        let realParent: string;
+        try {
+          realParent = await realpath(parent);
+        } catch {
+          return; // 上一级都不在了
+        }
+        if (realParent !== parent) {
+          this.o.log(`clone 的临时目录的上一级经过了符号链接，不删：${p}`);
+          return;
+        }
+        let st;
+        try {
+          st = await lstat(p);
+        } catch {
+          return; // 已经没了（改名成目标了、删过了）
+        }
+        if (!st.isDirectory()) {
+          this.o.log(`clone 的临时目录不是目录，不删：${p}`);
+          return;
+        }
+        await rm(p, { recursive: true, force: true });
+      } catch (e) {
+        this.o.log(`删 clone 的临时目录失败：${p}：${errText(e)}`);
+      }
+      return;
+    }
     try {
       if (!isInside(this.layout.instanceDir, p)) {
         this.o.log(`scratch 不在实例目录下面，不删：${p}`);
@@ -369,11 +432,16 @@ export class ProcessService {
       },
       "proc.terminate": (params) => {
         const p = procTerminateParamsSchema.parse(params);
+        this.notOwned(p.processId);
         return this.terminate(p.processId, p.timeoutMs ?? this.killWaitMs);
       },
-      "proc.forget": (params) => this.forget(procForgetParamsSchema.parse(params).processId),
+      "proc.forget": (params) => {
+        const p = procForgetParamsSchema.parse(params);
+        this.notOwned(p.processId);
+        return this.forget(p.processId);
+      },
       "proc.list": async () => ({
-        processes: [...this.runs.values()].map((r) => ({
+        processes: [...this.runs.values()].filter((r) => !r.owned).map((r) => ({
           processId: r.rec.processId,
           kind: r.kind,
           pid: r.handle.pid,
@@ -397,6 +465,11 @@ export class ProcessService {
         }
       },
     };
+  }
+
+  /** 本机的 proc.terminate、proc.forget 碰不了助手自己管的进程（本机不认识这些编号）。 */
+  private notOwned(processId: string): void {
+    if (this.runs.get(processId)?.owned) throw new OpError(PROC_ERROR.unknownProcess, `这条连接上没有进程 ${processId}`);
   }
 
   private async forgetReportedGone(): Promise<void> {
@@ -428,14 +501,7 @@ export class ProcessService {
     if (params.scratch !== null && !isInside(this.layout.instanceDir, params.scratch)) {
       throw new OpError(PROC_ERROR.badScratch, "scratch 只许在实例目录下面");
     }
-    let file: string;
-    try {
-      // 按给子进程的 PATH 在服务器上找，posix，不在 cwd 里找；没有 PATH 就只认绝对路径
-      file = resolveCommand(params.command, { env: params.env, cwd: params.cwd, platform: "linux", fallbackPath: "" });
-    } catch (e) {
-      if (e instanceof CommandNotFoundError) throw new OpError(PROC_ERROR.commandNotFound, e.message);
-      throw e;
-    }
+    const file = this.resolveFile(params.command, params.env, params.cwd);
     const mux = this.mux;
     const channels: Channel[] = [];
     try {
@@ -445,14 +511,129 @@ export class ProcessService {
       throw new OpError(RPC_ERROR.badParams, errText(e));
     }
     const [stdinCh, stdoutCh, stderrCh] = channels as [Channel, Channel, Channel];
-    const argv: [string, ...string[]] = [file, ...params.args];
+    const run = await this.launchRecorded({
+      processId,
+      kind: params.kind,
+      argv: [file, ...params.args],
+      cwd: params.cwd,
+      env: params.env,
+      scratch: params.scratch,
+      owner: null,
+      channels,
+      wire: (launched) => this.wireStdio(launched, stdinCh, stdoutCh, stderrCh),
+      onExit: null,
+    });
+    if (signal.aborted && !this.closing) {
+      // 本机取消了：本机会当成没起来，进程不能留着
+      const gone = await this.terminate(processId, this.killWaitMs);
+      if (gone.exited) await run.settled;
+      throw new OpError(RPC_ERROR.cancelled, "本机取消了");
+    }
+    return {
+      pid: run.handle.pid,
+      startTicks: run.rec.startTicks,
+      startedAtOs: run.handle.startedAtOs,
+      container: run.handle.container,
+      bootId: run.rec.bootId,
+      file,
+    };
+  }
+
+  /** 正在收尾（断线了）：助手自己管的进程由收尾去杀、删。 */
+  get isClosing(): boolean {
+    return this.closing;
+  }
+
+  /**
+   * 助手自己起的进程（clone，10.3）：照 4.2 记运行记录（owner 是 helper），不经本机的通道：stdin 一开始就关，stdout 读空，
+   * stderr 交给 onStderr。退出时不发 proc.exited，`exited` 在进程树确认结束后 resolve。用完调 forgetOwned。
+   */
+  async spawnOwned(o: OwnedSpawn): Promise<OwnedRun> {
+    if (this.closing || this.facts === null) throw new OpError(PROC_ERROR.closing, "助手正在收尾");
+    if (this.runs.has(o.processId) || (await this.recordExists(o.processId))) {
+      throw new OpError(PROC_ERROR.duplicate, `进程编号 ${o.processId} 已经用过了`);
+    }
+    if (o.scratch !== null && !(o.kind === "clone" && isCloneScratch(o.scratch)) && !isInside(this.layout.instanceDir, o.scratch)) {
+      throw new OpError(PROC_ERROR.badScratch, "scratch 不合格");
+    }
+    const file = this.resolveFile(o.command, o.env, o.cwd);
+    let onExit!: (code: number | null, signal: string | null) => void;
+    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      onExit = (code, signal) => resolve({ code, signal });
+    });
+    const ended = (r: Readable): Promise<void> =>
+      new Promise((done) => {
+        if (r.readableEnded || r.destroyed) return done();
+        r.once("end", () => done());
+        r.once("close", () => done());
+      });
+    const run = await this.launchRecorded({
+      processId: o.processId,
+      kind: o.kind,
+      argv: [file, ...o.args],
+      cwd: o.cwd,
+      env: o.env,
+      scratch: o.scratch,
+      owner: "helper",
+      channels: [],
+      wire: (launched) => {
+        launched.stdin.on("error", () => {});
+        launched.stdin.end();
+        launched.stderr.on("data", (b: Buffer) => o.onStderr(b));
+        launched.stdout.resume();
+        return Promise.all([ended(launched.stdout), ended(launched.stderr)]).then(() => {});
+      },
+      onExit,
+    });
+    return { pid: run.handle.pid, exited };
+  }
+
+  /** 助手自己管的进程结束了（exited 之后）：删运行记录。scratch 由调用方先处理好（改名了或删了）。 */
+  async forgetOwned(processId: string): Promise<void> {
+    const run = this.runs.get(processId);
+    if (run !== undefined) {
+      if (!run.owned) throw new Error(`进程 ${processId} 不归助手管`);
+      if (run.state !== "exited") throw new OpError(PROC_ERROR.stillRunning, `进程 ${processId} 还在跑`);
+      this.runs.delete(processId);
+      await run.writes.catch(() => {});
+    }
+    await this.store.remove(processId);
+  }
+
+  private resolveFile(command: string, env: Record<string, string>, cwd: string): string {
+    try {
+      // 按给子进程的 PATH 在服务器上找，posix，不在 cwd 里找；没有 PATH 就只认绝对路径
+      return resolveCommand(command, { env, cwd, platform: "linux", fallbackPath: "" });
+    } catch (e) {
+      if (e instanceof CommandNotFoundError) throw new OpError(PROC_ERROR.commandNotFound, e.message);
+      throw e;
+    }
+  }
+
+  /**
+   * 起进程、记运行记录（4.2）：先写一份只有标记的记录，起进程，等容器就绪，再写完整的记录（fsync）。
+   * `wire` 在起进程后马上接输出；失败时关掉 `channels`、删记录，抛 OpError。
+   */
+  private async launchRecorded(o: {
+    processId: string;
+    kind: ProcKind;
+    argv: [string, ...string[]];
+    cwd: string;
+    env: Record<string, string>;
+    scratch: string | null;
+    owner: "helper" | null;
+    channels: Channel[];
+    wire: (launched: Launched) => Promise<void>;
+    onExit: Run["onExit"];
+  }): Promise<Run> {
+    const { processId, argv, channels } = o;
+    const facts = this.facts!;
     const marker = `${this.layout.instanceId}:${processId}`;
-    const env = { ...params.env, [MARKER_ENV]: marker };
-    const facts = this.facts;
+    const env = { ...o.env, [MARKER_ENV]: marker };
     const rec: RunRecord = {
       v: 1,
       processId,
-      kind: params.kind,
+      kind: o.kind,
       phase: "starting",
       container: null,
       pid: null,
@@ -462,8 +643,9 @@ export class ProcessService {
       identity: facts.identity,
       marker,
       descendants: [],
-      scratch: params.scratch,
+      scratch: o.scratch,
       createdAt: (this.o.now?.() ?? new Date()).toISOString(),
+      ...(o.owner === null ? {} : { owner: o.owner }),
     };
     const fail = async (code: string, e: unknown): Promise<never> => {
       for (const c of channels) c.destroy();
@@ -478,7 +660,7 @@ export class ProcessService {
     }
     let launched: Launched;
     try {
-      launched = await this.backend.launch({ argv, cwd: params.cwd, env, target: { kind: "managed", processId } });
+      launched = await this.backend.launch({ argv, cwd: o.cwd, env, target: { kind: "managed", processId } });
     } catch (e) {
       return fail(PROC_ERROR.spawnFailed, e);
     }
@@ -489,7 +671,7 @@ export class ProcessService {
       if (stderrTail.length > 16) stderrTail.shift();
     };
     launched.stderr.on("data", tailListener);
-    const wired = this.wireStdio(launched, stdinCh, stdoutCh, stderrCh);
+    const wired = o.wire(launched);
     let handle: ContainerHandle;
     try {
       handle = await launched.ready;
@@ -506,8 +688,10 @@ export class ProcessService {
     rec.startTicks = st?.startTicks ?? null;
     const run: Run = {
       rec,
-      kind: params.kind,
-      cwd: params.cwd,
+      kind: o.kind,
+      owned: o.owner !== null,
+      onExit: o.onExit,
+      cwd: o.cwd,
       launched,
       handle,
       channels,
@@ -529,20 +713,7 @@ export class ProcessService {
       return fail(RPC_ERROR.failed, `写运行记录失败：${errText(e)}`);
     }
     run.settled = this.watchExit(run, wired);
-    if (signal.aborted && !this.closing) {
-      // 本机取消了：本机会当成没起来，进程不能留着
-      const gone = await this.terminate(processId, this.killWaitMs);
-      if (gone.exited) await run.settled;
-      throw new OpError(RPC_ERROR.cancelled, "本机取消了");
-    }
-    return {
-      pid: handle.pid,
-      startTicks: rec.startTicks,
-      startedAtOs: handle.startedAtOs,
-      container: handle.container,
-      bootId: facts.bootId,
-      file,
-    };
+    return run;
   }
 
   /** 接 stdio。返回 stdout、stderr 都发完（END 已经进了写出队列，或者通道关了）的 promise。 */
@@ -598,6 +769,10 @@ export class ProcessService {
       stdinCh.resume();
     }
     run.state = "exited";
+    if (run.owned) {
+      run.onExit?.(code, signal);
+      return;
+    }
     const evt: ProcExitedEvt = { event: "proc.exited", processId: run.rec.processId, code, signal };
     this.emit?.(evt);
   }
@@ -606,6 +781,17 @@ export class ProcessService {
   async terminate(processId: string, timeoutMs: number): Promise<{ exited: boolean }> {
     const run = this.runs.get(processId);
     if (run === undefined) throw new OpError(PROC_ERROR.unknownProcess, `这条连接上没有进程 ${processId}`);
+    return this.killRun(run, timeoutMs);
+  }
+
+  /** 杀助手自己管的进程（clone 被取消）。 */
+  async terminateOwned(processId: string, timeoutMs = this.killWaitMs): Promise<{ exited: boolean }> {
+    const run = this.runs.get(processId);
+    if (run === undefined || !run.owned) return { exited: true };
+    return this.killRun(run, timeoutMs);
+  }
+
+  private async killRun(run: Run, timeoutMs: number): Promise<{ exited: boolean }> {
     if (run.state === "exited") return { exited: true };
     const ok = await this.killer.kill(this.targetOf(run.rec, true), Date.now() + timeoutMs).catch(() => false);
     return { exited: ok };
@@ -620,18 +806,18 @@ export class ProcessService {
       await run.writes.catch(() => {});
       for (const c of run.channels) c.destroy();
       await this.store.remove(processId);
-      if (run.rec.scratch !== null) await this.removeScratch(run.rec.scratch);
+      if (run.rec.scratch !== null) await this.removeScratch(run.rec.scratch, run.rec.kind);
       return { forgotten: true };
     }
     // 上一次留下的记录：确认整棵树没了才删，不然留着下次清理
     const { records } = await this.store.readAll();
     const rec = records.find((r) => r.processId === processId);
-    if (rec === undefined) return { forgotten: false };
+    if (rec === undefined || rec.owner === "helper") return { forgotten: false };
     if (rec.bootId === this.facts?.bootId && !(await this.killer.gone(this.targetOf(rec, false)))) {
       throw new OpError(PROC_ERROR.stillRunning, `进程 ${processId} 的进程还在`);
     }
     await this.store.remove(processId);
-    if (rec.scratch !== null) await this.removeScratch(rec.scratch);
+    if (rec.scratch !== null) await this.removeScratch(rec.scratch, rec.kind);
     return { forgotten: true };
   }
 
@@ -686,7 +872,9 @@ export class ProcessService {
             return;
           }
           await run.handle.release().catch(() => {});
-          if (run.rec.scratch !== null) await this.removeScratch(run.rec.scratch);
+          if (run.rec.scratch !== null) await this.removeScratch(run.rec.scratch, run.rec.kind);
+          // 助手自己管的（clone）：本机不认识，没有可报的，确认没了就连记录一起删
+          if (run.owned) await this.store.remove(run.rec.processId).catch((e: unknown) => this.o.log(`删运行记录失败：${run.rec.processId}：${errText(e)}`));
         }),
       );
       if (all && this.backendInst !== null) {

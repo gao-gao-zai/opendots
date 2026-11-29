@@ -64,3 +64,11 @@ export function helperInstanceKey(instanceId: string): string {
 export function isInside(dir: string, p: string): boolean {
   return p.startsWith(`${dir}/`);
 }
+
+/** clone 的同级临时目录（m7-spec 10.3）：`<目标>.opendots-clone-<16 位十六进制>`。 */
+const CLONE_SCRATCH_RE = /^.+\.opendots-clone-[0-9a-f]{16}$/;
+
+/** `p` 是 clone 的同级临时目录的名字（规范化的绝对路径，最后一段带临时目录的标记）。只用在 kind 是 clone 的运行记录上。 */
+export function isCloneScratch(p: string): boolean {
+  return isCanonicalPosixPath(p) && p !== "/" && CLONE_SCRATCH_RE.test(posix.basename(p));
+}

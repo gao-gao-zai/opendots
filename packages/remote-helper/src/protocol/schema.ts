@@ -4,6 +4,7 @@
 // 各 op 的参数和结果 schema 由实现那个 op 的块往 OP_SCHEMAS 里加（H2、C2、G1、R1……）；H1 只放协议本身的 cancel。
 import { posix } from "node:path";
 import { z } from "zod";
+import { cloneBranchProblem, cloneUrlProblem } from "./clone.ts";
 import { LIMITS, PROTOCOL_VERSION } from "./constants.ts";
 
 // ---- 基本类型 ----
@@ -358,6 +359,80 @@ export const fsPruneTmpResultSchema = z
   })
   .strict();
 
+// ---- 在服务器上 clone（第 10 节，L1） ----
+
+/**
+ * `project.clone`：助手 clone 到目标的同级临时目录 `<目标>.opendots-clone-<随机数>`，成功后改名成目标（10.3）。
+ * - clone 的进程照 4.2 记运行记录（kind 是 clone，scratch 是临时目录），记录编号就是 cloneId；这个进程归助手自己管，
+ *   不经 proc.*，也不进 HELLO 的清理结果（本机库里没有它的进程记录）。
+ * - 进度经事件 `clone.progress` 发回；失败、取消、断线都只删临时目录，目标路径不动。
+ * - git 由助手按 HELLO 里机器设置的 git 路径（没填就按 PATH）找；代理照 9.1 用机器设置的或服务器环境里的。
+ */
+export const projectCloneParamsSchema = z
+  .object({
+    cloneId: processIdSchema,
+    url: z
+      .string()
+      .min(1)
+      .max(2048)
+      .superRefine((u, ctx) => {
+        const problem = cloneUrlProblem(u);
+        if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+      }),
+    targetPath: posixPathSchema.refine((p) => p !== "/", "目标目录不能是 /"),
+    branch: z
+      .string()
+      .max(255)
+      .superRefine((b, ctx) => {
+        const problem = cloneBranchProblem(b);
+        if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+      })
+      .nullable(),
+  })
+  .strict();
+export type ProjectCloneParams = z.infer<typeof projectCloneParamsSchema>;
+
+export const projectCloneResultSchema = z
+  .object({
+    /** 改名后目标目录的 realpath。 */
+    rootPath: posixPathSchema,
+    /** `.git/HEAD` 指的分支；HEAD 不指分支（或者分支名不合格）时为 null。 */
+    defaultBranch: z
+      .string()
+      .max(255)
+      .refine((b) => cloneBranchProblem(b) === null, "分支名不合格")
+      .nullable(),
+  })
+  .strict();
+export type ProjectCloneResult = z.infer<typeof projectCloneResultSchema>;
+
+/** 事件 `clone.progress`：git `--progress` 的阶段（"Receiving objects" 之类，冒号前那段）和百分比。 */
+export const cloneProgressEvtSchema = z
+  .object({
+    event: z.literal("clone.progress"),
+    cloneId: processIdSchema,
+    phase: noCtl(100),
+    percent: z.number().int().min(0).max(100).nullable(),
+  })
+  .strict();
+export type CloneProgressEvt = z.infer<typeof cloneProgressEvtSchema>;
+
+/** clone 的错误码（RES 的 error.code）。 */
+export const CLONE_ERROR = {
+  /** 目标路径不合格（在助手自己的目录里、父目录不是目录）。 */
+  badTarget: "bad_target",
+  /** 父目录不存在。 */
+  parentMissing: "parent_missing",
+  /** 目标已经存在、又不是空目录。 */
+  targetExists: "target_exists",
+  /** 服务器上找不到 git。 */
+  gitNotFound: "git_not_found",
+  /** git clone 退出码非 0。 */
+  cloneFailed: "clone_failed",
+  /** clone 好了，改名成目标没成（目标在这期间被别人建了）。 */
+  renameFailed: "rename_failed",
+} as const;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -377,6 +452,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "proc.forget": { params: procForgetParamsSchema, result: procForgetResultSchema },
   "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
   "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
+  "project.clone": { params: projectCloneParamsSchema, result: projectCloneResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

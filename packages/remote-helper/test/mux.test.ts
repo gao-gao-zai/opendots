@@ -157,7 +157,7 @@ describe("请求和回复", () => {
     await handshake(p);
     let aborted = false;
     new RpcServer(p.helper, {
-      "project.clone": (_params, ctx) =>
+      "claude.installSdk": (_params, ctx) =>
         new Promise((_res, rej) => {
           ctx.signal.addEventListener("abort", () => {
             aborted = true;
@@ -167,7 +167,7 @@ describe("请求和回复", () => {
     });
     const rpc = new RpcClient(p.local);
     const ac = new AbortController();
-    const r = rpc.request("project.clone", {}, { signal: ac.signal });
+    const r = rpc.request("claude.installSdk", {}, { signal: ac.signal });
     await tick();
     ac.abort(new Error("你点了取消"));
     await expect(r).rejects.toThrow("你点了取消");

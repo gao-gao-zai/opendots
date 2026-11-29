@@ -59,7 +59,7 @@ export interface EffectRegistryDeps {
    * 里程碑 7（m7-spec 12.2）：机器的动作（拿指纹、重新探测、连接和断开、装 SDK），由连接管理（S/remote/，C2 块）接上。
    * 不给的动作直接失败，原因记在机器上，绝不在本机做（装 SDK 归 A2 块，C2 只接了前两个）。
    */
-  machines?: Partial<Pick<EffectHandlers, "machine.probe" | "machine.connect" | "machine.install_sdk">>;
+  machines?: Partial<Pick<EffectHandlers, "machine.probe" | "machine.connect" | "machine.install_sdk" | "project.clone">>;
   /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
   memory?: MemoryRepoWriter;
   /** 工作流权威产物入库前同样清除当前秘密和临时令牌。 */
@@ -130,6 +130,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "machine.probe": deps.machines?.["machine.probe"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上服务器的连接管理"))),
     "machine.connect": deps.machines?.["machine.connect"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上服务器的连接管理"))),
     "machine.install_sdk": deps.machines?.["machine.install_sdk"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上服务器的连接管理"))),
+    "project.clone": deps.machines?.["project.clone"] ?? (() => Promise.reject(new EffectFatalError("other", "没有接上服务器的连接管理"))),
 
     "process.terminate": async (e) => {
       const p = e.body.payload;
