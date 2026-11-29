@@ -169,15 +169,16 @@ describe.runIf(isLinux)("proc.*（进程组方式）", () => {
       cwd: "/",
       scratch: null,
     });
-    await waitFor(() => /^\d+\n$/.test(p.stdout()));
+    // 整套测试一起跑时机器很忙，10 秒有时不够：这里放宽到 30 秒
+    await waitFor(() => /^\d+\n$/.test(p.stdout()), 30_000);
     const esc = reaper.add(Number(p.stdout().trim()));
     const file = join(t.layout.runsDir, `${id}.json`);
-    await waitFor(() => runRecordSchema.parse(JSON.parse(readFileSync(file, "utf8"))).descendants.some((d) => d.pid === esc));
+    await waitFor(() => runRecordSchema.parse(JSON.parse(readFileSync(file, "utf8"))).descendants.some((d) => d.pid === esc), 30_000);
     const rec = runRecordSchema.parse(JSON.parse(readFileSync(file, "utf8")));
     expect(rec.descendants.find((d) => d.pid === esc)?.startTicks).toBe((await procfs.stat(esc))?.startTicks);
     await expect(t.rpc.request("proc.terminate", { processId: id })).resolves.toEqual({ exited: true });
     expect(alive(esc)).toBe(false);
-  });
+  }, 90_000);
 
   it("起不来的：命令找不到、编号重复、scratch 不在实例目录下、cwd 不在、通道编号不对", async () => {
     const t = await start();
