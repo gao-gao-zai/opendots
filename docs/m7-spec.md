@@ -646,3 +646,153 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 - 程序路径找不到时，机器设置里可以填：`node`、`git`、`codex`、`claude` 的绝对路径。
 - 登录状态：codex 照现在用 `account/read` 判断（adapter-codex/src/cost-source.ts 那套），claude 照现在的检测。只显示"能用 / 不能用（原因）"，不教你怎么登录。
 - CC Switch：网页和文档只写一句"推荐用 CC Switch 统一管理服务器上 Codex、Claude 的登录和接口"加链接。
+
+---
+
+## 10. 在服务器上 clone
+
+### 10.1 入口
+
+- 只在网页上能发：`project.clone{machineId, url, targetPath, branch?, name?}`，放进 `USER_ONLY_COMMANDS`（K/decide.ts:22）。Dot、外部程序令牌都不能（待你确认，D-354）。
+- 机器要连着；`targetPath` 是服务器上的绝对路径，父目录要存在，目标本身不能存在（或者是空目录）。
+
+### 10.2 地址校验
+
+| 允许 | 不允许 |
+| --- | --- |
+| `https://...` | `http://`（提示改用 https；内网仓库以后再说） |
+| `ssh://...` | `file://`、`ext::`、`fd::`、别的 `<协议>::` |
+| `user@host:path`（scp 写法） | 以 `-` 开头的；带控制字符、空白的 |
+
+- `git clone` 加 `-c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always`，地址前加 `--`。
+- `GIT_TERMINAL_PROMPT=0`；不设 `GIT_SSH_COMMAND`，ssh 地址用服务器默认的 ssh、你在服务器上的密钥和 `~/.ssh/config`。服务器上的 ssh 第一次连 git 主机要确认指纹的，会失败，提示你先在服务器上手动连一次（不替你接受指纹）。
+- 用服务器自己的 git 凭据（credential helper、ssh 密钥）。本机的凭据一个都不带过去。
+- 走第 9 节的代理。
+- 不加 `--recurse-submodules`。要子模块的你自己在初始化命令里配。
+
+### 10.3 过程
+
+1. 助手跑 clone，`--progress` 的输出经 `EVT` 发回，网页显示进度。clone 的进程照 4.2 记运行记录（`kind:"clone"`）。
+2. 成功：本机跑 `ws.probeProject`（拿 `realpath`、默认分支），然后照 2.4 提交 `project.create`。
+3. 失败（退出码非 0）：目标目录是这一次建的就删掉；不是就留着。网页显示 stderr 的末尾（打码后）。
+4. 断线：clone 进程照 4.3 被杀。目标目录留着，网页写"clone 没完成，服务器上的 `<路径>` 可能是半截的，要你自己删"。不自动重试。
+
+---
+
+## 11. 服务器上的电脑任务
+
+### 11.1 怎么指定
+
+- 新的 `AgentTargetV8`：`{kind:"host", machineId?: string}`。不给 `machineId` 就是本机，和现在一样。
+- 工具集升到 V8（`TOOLSET_VERSION` 8，C/entities.ts:268；V1–V7 冻结，C/tools.ts:524-538 那份 V7 不动），只有 `agent_spawn` 的 `target` 换成 `AgentTargetV8`。老会话还是 V7，看不到 `machineId`。
+- `Agent` 加 `machineId`：工作区任务从工作区推出来（冗余存一份，方便调度）；电脑任务就是 target 里给的。
+- Dot 加 `hostMachineIds: string[]`（默认空）：这个 Dot 能在哪几台服务器上派电脑任务。和现在的 `allowHostAgents`（C/entities.ts:182）并列，只能在网页上改（待你确认，第 20 节第 16 题）。
+
+### 11.2 规则照本机的电脑任务
+
+- 只有 Codex（D-340）。Claude 照现在不支持（adapter-claude/src/versions.ts:34）。
+- 能力看服务器上 Codex 的版本和平台（8.1 末条）；服务器的沙箱没过（8.3），只有完全访问，每次要你批准。
+- 工作文件放 `clients/<实例编号>/host-work/<短哈希>/env-N/{work,output,tmp}`。`hostEnvironmentPaths`（S/agents/host-environment.ts:20）改成收 `pathApi` 和根目录；`prepare`、`validate`、`clean`、`inspect` 的远端版本是助手的 `hostEnv.*`（3.6），在服务器上做同样的 lstat 逐层核对。
+- 网页的"电脑任务环境"视图（S/http/reads.ts:344 `/agents/:id/host-environment`）远端经 `hostEnv.view`，连不上就显示"机器 gpu1 现在连不上"。
+- 写锁、并发按机器算：
+  - 电脑任务的写租约（K/host-write.ts，`agentHoldsHostWriteLease` 31、`hostWriteBlockers` 77）现在是全局一份，改成每台机器一份（本机算一台）。
+  - `maxConcurrentHostAgents`（C/settings.ts:62）改成每台机器各算；远端的上限在机器设置里，默认 1（第 20 节第 10 题）。
+  - 全局的 Agent 并发上限（`freeSlots`，K/handlers/helpers.ts:130）不变，本机和服务器上的一起算。
+- 给 Agent 的说明（`developerInstructionsFor`，S/agents/supervisor.ts:54 附近）里写的 node 路径现在是本机的 `process.execPath`，远端换成服务器上的 node。
+- 审批卡写明在哪台服务器上："这个电脑任务会在服务器 gpu1 上以你的账号运行"。
+
+### 11.3 不做的
+
+- 电脑任务的输出文件（`output/`）不自动拷回本机。Dot 用 `workspace_read` 照电脑任务现有的规则读（第 7 节的远端分派同样适用）。
+
+---
+
+## 12. 合同和数据
+
+### 12.1 Machine 实体
+
+```ts
+Machine = {
+  id: string;                 // mch_<uuidv7>
+  name: string;               // 唯一，[a-z0-9-]{1,32}
+  sshAlias: string;           // ~/.ssh/config 的 Host 或 user@host；不能以 - 开头，不含空白、控制字符、%
+  port: number | null;
+  singleUserAck: true;        // 登记时必须是 true
+  hostKeys: string[];         // 你确认过的指纹（known_hosts 行存在本机文件里，这里只存指纹）
+  pendingHostKeys: string[] | null; // 拿到了还没确认的
+  enabled: boolean;
+  link: { state: "unknown" | "connecting" | "ready" | "offline" | "host_key_changed" | "auth_failed" | "unsupported"; reason: string | null; since: Iso };
+  facts: MachineFacts | null; // 最近一次探测：系统、架构、uid、home、boot id、程序路径和版本、沙箱、隔离方式、代理变量名
+  identity: { machineIdHash: string; uid: number } | null;
+  settings: {
+    paths: { node?: string; git?: string; codex?: string; claude?: string };
+    proxy: { https?: string; http?: string; all?: string; noProxy?: string };
+    maxConcurrentHostAgents: number; // 默认 1
+  };
+  createdAt: Iso; updatedAt: Iso;
+}
+```
+
+- `sshAlias` 里的 `%` 拒绝（ssh 会当 token 展开）；14.1 的 `%%` 转义只用在 OpenDots 自己拼的路径上。
+- 服务器上的路径一律 posix 绝对路径校验（新的 `posixAbsPath()`），不用现在按本机平台判断的 `absPath()`。本机是 Windows 时 `absPath()` 会拒掉 `/home/...`。
+
+### 12.2 命令、事件、动作
+
+| 命令 | 谁能发 | 干什么 |
+| --- | --- | --- |
+| `machine.create` / `machine.update` / `machine.delete` | 只有你（D-293） | 登记、改设置、删 |
+| `machine.confirm_host_key` | 只有你 | 把 `pendingHostKeys` 转成 `hostKeys` |
+| `machine.connect` / `machine.disconnect` | 只有你 | 手动连接、断开 |
+| `machine.abandon_processes` | 只有你 | 4.5 |
+| `machine.install_claude_sdk` / `machine.refresh` | 只有你 | 8.2、重新探测 |
+| `project.clone` | 只有你 | 第 10 节 |
+| `machine.host_key_result` / `machine.link` / `machine.facts` / `machine.cleaned` | 平台内部 | 连接管理报结果 |
+
+- 全部放进 `USER_ONLY_COMMANDS`（K/decide.ts:22），不进 `CLIENT_COMMAND_SCOPE`（C/routes.ts:458 起），所以管理员令牌也发不了（待你确认，D-352）。
+- 事件：`machine.updated`、`machine.deleted`。
+- 动作：`machine.probe`、`machine.connect`、`machine.install_sdk`、`project.clone`，队列键 `machine:<机器编号>`（4.8）。
+- `project.create` 加 `machineId`（默认 null = 本机）。管理员令牌能不能发带 `machineId` 的，第 20 节第 2 题（推荐能）。
+
+### 12.3 别的实体加的字段
+
+| 实体 | 加什么 |
+| --- | --- |
+| `Project` | `machineId: string \| null`，登记后不能改 |
+| `Workspace` | `machineId`（冗余，从项目来） |
+| `Agent` | `machineId`（11.1） |
+| `AgentRuntime` | `machineId`、`remote`（8.1）；`source` 加 `machine` |
+| `ManagedProcess` | `machineId`；`container` 远端是 `remote:...`（4.2） |
+| `Dot` | `hostMachineIds`（11.1） |
+| `InfoScope` | 不加；本地读取模式碰到远端拒绝（7.5） |
+
+枚举：
+
+- `TerminateReason`（C/enums.ts:351）加 `machine_lost`。
+- `queuedReason`（C/entities.ts:568-569）加 `machine_unavailable`。
+- `NotificationKind`（C/enums.ts:188）加 `machine_link`、`machine_cleaned`。
+- `RuntimeSource`（C/enums.ts:133）加 `machine`。
+- `CLIENT_FORBIDDEN_SETTING_PATHS`（C/settings.ts:378）加 `remote.*`（以后放全局远端设置，比如 ssh 程序路径）。
+
+**`SpawnSpec.machine` 必填：** `SpawnSpec`（C/driver.ts:242-251）加 `machine: {kind:"local"} | {kind:"remote", machineId: string}`，没有默认值。所有调用点（驱动、检查、平台 git、探测）都要显式写。类型检查就能找出漏改的。
+
+### 12.4 防漏（不让远端的东西悄悄在本机执行）
+
+1. **类型上必填**：`SpawnSpec.machine`、`gitFor(machineId)`、`machineOf(ws)`、`probeProject(machineId, ...)`、`Host` 参数，都没有默认值。
+2. **容器前缀**：远端进程记录的 `container` 是 `remote:<机器编号>:<boot id>:<内层>`。
+3. **本机后端拒绝远端记录**：`linux.ts`、`windows.ts`、`pgroup.ts` 的 `cleanupRecord`、`terminate` 看到 `remote:` 前缀直接抛错；`RemoteBackend` 看到不是 `remote:` 的也抛错。
+4. **绊线测试**（15.2）：假远端测试里，本机的 `node:fs`、`node:child_process` 一碰到服务器路径（测试用的临时 home 前缀）就抛错；`S/git/`、`S/workspace/` 静态检查不许直接 import `node:fs`、`node:child_process`（只许经 `Host`）；Windows 模拟（`pathApi = win32`、`platform = "win32"`）下再跑一遍远端用例，确认远端路径没被本机的 `path` 处理过。
+
+### 12.5 迁移和读模型
+
+**迁移 015**（S/db/migrations/015_machines.sql）：
+
+- 新表 `machines(machine_id PRIMARY KEY, name UNIQUE, updated_at, payload_json)`。
+- `projects` 重建：现在 `root_path TEXT NOT NULL UNIQUE`（001_init.sql:53），改成加 `machine_id TEXT NOT NULL DEFAULT ''`（空串 = 本机），`UNIQUE(machine_id, root_path)`。
+- `workspaces`、`agents`、`processes` 加 `machine_id TEXT NOT NULL DEFAULT ''` 和索引。
+- `agent_runtimes`：现在 `agent_runtimes_by_name` 是全局唯一（007_agent_runtimes.sql:25），改成 `UNIQUE(machine_id, name)`。
+
+**读模型：** `PROJECTION_SCHEMA_VERSION` 10 → 11（S/store/projector.ts:30），重放一遍。老事件经 `upcastEntity` 补 `machineId: null`、`hostMachineIds: []`。
+
+**判重：** `project.create` 现在只按 `rootPath` 判重（K/handlers/project.ts:143），改成按 `(machineId, rootPath)`。`request.ts:97` 按路径找工作区的地方同样加机器。
+
+**搬数据目录：** `relocate`（S/runtime/data-dir/relocate.ts:176-193、service.ts:540）只改本机 worktree 的路径，远端的工作区（`machineId` 不为 null）跳过，不碰。
