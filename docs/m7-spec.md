@@ -529,3 +529,120 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 
 - 网页上不新增看服务器文件、看 diff 的页面（第 20 节第 17 题）。
 - 信息搜集的本地读取模式（K/handlers/info.ts:228 `localScope`）碰到服务器上的工作区或项目，core 拒绝："服务器上的项目不能用本地读取，改用 Dot 的 workspace_read"。
+
+---
+
+## 8. 两种执行器在服务器上跑
+
+### 8.1 条目
+
+- 每台机器连上并探测过后，自动建两个条目：`rt:codex@<机器编号>`（"Codex@gpu1"）、`rt:claude@<机器编号>`（"Claude@gpu1"）。`source` 是新值 `machine`。用户不能手动加远端条目，也不能删这两个（机器删了一起删）。
+- 账号自动分开：`accountIdFor`（C/ids.ts）对 `rt:<x>` 给 `acc:<x>`，所以是 `acc:codex@mch_...`、`acc:claude@mch_...`。服务器上的登录和本机的不是一个账号，限额、花费分开记。
+- `AgentRuntime` 加 `machineId`（本机条目为 null）和 `remote`：
+
+| 字段 | 说明 |
+| --- | --- |
+| `remote.executable` | 服务器上 codex 或 claude 的绝对路径（posix）；为空用探测到的 |
+| `remote.configDir` | Codex 是 `CODEX_HOME`，为空用服务器默认（`~/.codex`）；Claude 是 `CLAUDE_CONFIG_DIR`，为空用 `~/.claude` |
+| `remote.readUserSettings` | 只有 Claude 有，见 8.2 |
+
+- 远端条目的 `modelApi`、`launch`（包括 `secretEnv`）、`claude` 一律为 null，不能设。没有 API 密钥模式，`Agent.stateDir` 为 null。ACP 没有远端条目。
+- **名字**：现在条目名全局唯一（m4-spec 8.1，`runtimeByName`，K/handlers/runtime-records.ts:75-100）。改成"同一台机器上唯一"，本机算一台（第 20 节第 1 题，待你确认，D-347）。Dot 在 `agent_spawn` 里写名字时，按工作区所在的机器找。
+- **默认换算**（2.5）：派到远端工作区时，没指定条目或指定的是本机内置的 `rt:codex`、`rt:claude`，换成这台机器的同种条目；指定了别的本机条目拒绝，列出这台机器能用的名字。
+- **驱动**：`driverFor(runtimeId, machineId)`（S/runtimes/registry.ts:26）从条目推出机器，断言等于工作区的机器，不等就 `config_mismatch`。`supervisor.ts:283` 的 `a.runtimeId || CODEX_RUNTIME_ID` 回落只给本机；远端 Agent 的 `runtimeId` 必须有值。
+- **Dot 的大脑**只能用本机条目：`checkExternalBrain`（K/handlers/dot.ts:96）加一条，远端条目拒绝。
+- **探测**：条目的检测（版本、登录、模型列表）经助手跑（`proc.spawn`，`kind:"probe"`）。现在 Claude 的 `probeSpawn` 不经进程管理器，远端没有这条路，一律经助手。机器连不上时保留上次的结果，标"上次检测：时间"。
+- **能力**：Codex 的电脑任务能力按平台算（adapter-codex/src/probe.ts:217-219），远端按 `linux` 和服务器上的版本算。Claude 不支持电脑任务（adapter-claude/src/versions.ts:34），远端照旧。
+
+### 8.2 Claude
+
+**进程：** 服务器上 `node claude-runner.mjs --sdk <SDK 入口>`，runner 再起 claude CLI。
+
+- **runner**：MIT 许可的 `claude-runner.mjs`，随助手一起传过去（3.5）。
+- **SDK**：不从本机传，也不随 OpenDots 分发（补充 D-39、D-115，待你确认，D-346）。机器页点"让服务器装 SDK"后，助手在服务器上用服务器自己的 npm 装：
+  - 装到 `~/.opendots-remote/claude-sdk/<版本>/`，版本照 m4-spec 5.2 锁的 0.3.326；
+  - `npm install --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-agent-sdk@<版本>`；服务器上的 claude ≥ 2.1.261 时加 `--omit=optional`（不装 SDK 自带的 CLI）；
+  - 用 `flock` 防两个实例同时装；装完核对入口文件在、`package.json` 的版本对，才改名到正式位置；
+  - 走第 9 节的代理；进度经 `EVT` 显示在网页上。
+  - 服务器上的 npm 能不能装、`--omit=optional` 后 SDK 找不找得到服务器上的 claude，待实测（X10）。
+- **claude CLI**：`remote.executable` → 探测到的 → SDK 自带的。版本要求照 m4-spec 5.10。
+
+**环境：**
+
+- runner 自己的环境照 `runnerProcessEnv`（adapter-claude/src/launch.ts:70 左右）去掉 `ANTHROPIC_*`、`*_API_KEY`、`CLAUDE_CONFIG_DIR`。
+- Claude 进程的环境（经 `session.open` 的 env）：照 `externalAgentEnv`（S/runtime/env.ts）的白名单从零拼，用服务器的事实；**另外**带上服务器登录环境里的 `ANTHROPIC_*`、`CLAUDE_CODE_*`（你在服务器上用环境变量配的接口，OpenDots 不碰内容，只原样转交；本机的这些变量一个都不带）。
+- `CLAUDE_CONFIG_DIR`：`remote.configDir` 有值就设，为空不设（claude 用 `~/.claude`）。现在 `claudeConfigDir`（launch.ts:101 起）订阅登录没配置目录就抛错，远端换一条分支。
+- `HOME` 是服务器的 home。
+
+**用户设置：** 现在 runner 写死 `settingSources: []`（claude-runner/src/options.ts:144、245、275），不读 `~/.claude/settings.json`。服务器上的接口如果是写在 settings.json 里的（CC Switch 这类工具可能这么做，待实测 X10），Claude 就连不上。
+
+- 推荐：远端 Claude 条目加开关"读服务器上的用户设置"，默认开（第 20 节第 7 题）。开了就 `settingSources: ["user"]`。
+- 开了以后你在服务器上配的 hooks、MCP 服务、权限设置也会生效。OpenDots 给的 `permissionMode`、工具限制是不是盖得住 settings.json 里的，待实测（X10）；盖不住就默认关，网页写明。
+
+**花费：** SDK 的结果带 `total_cost_usd` 就记 `agent_reported`；没有就记 `unknown_auth`（"未知"）。不经 `/p/`，没有 `proxy_estimate`（待你确认，D-355）。
+
+### 8.3 服务器上的 Codex 沙箱
+
+- 每台机器连上后跑一次沙箱探测（`sandbox.probe`），照 D-165 的做法（S/workspace/sandbox-probe.ts）：
+  - 工作区可写的档位能写一个临时工作区；
+  - `.git` 下面写不了；
+  - 拒绝读取清单里放一个诱饵文件，读不到；
+  - 断网档位连不上外网；
+  - 用服务器上的 codex 和 node 跑。
+- 结果存进机器的 `facts.sandbox`：`ok` / `unavailable{reason}`。
+- **没过**（没有 bubblewrap、内核不支持之类，第 16 节 X6）：
+  - 这台机器的 Codex 条目只给"完全访问"档位，另两档在派活时拒绝；
+  - 每次派活都要你批准（`spawn_approval`，D-135），不管 Dot 的最高权限怎么设、有没有别的自动批准，卡上写明："服务器 gpu1 上 Codex 的沙箱用不了（原因）。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件。"
+  - 项目检查、初始化走 6.6 的"没有沙箱"那条路。
+  - 待你确认，D-349（扩展 D-165）。
+- 你在服务器上装好 bubblewrap 后点"重新检测"，过了就恢复正常档位。
+
+### 8.4 环境、拒绝读取、临时目录按机器算
+
+现在这三样都按本机算（S/runtime/env.ts、S/runtime/tmp.ts）。远端换成按服务器的事实算，只用 `path.posix`，不碰本机的 `existsSync`、`join`：
+
+**拒绝读取**（`remoteDenyReadEntries(facts)`，待你确认，D-350 修订 D-166）：
+
+| 条目 | 来源 |
+| --- | --- |
+| `~/.ssh`、`~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.config/gh`、`~/.gnupg`、`~/.docker/config.json`、`~/.kube/config`、`~/.netrc`、`~/.git-credentials`、`~/.npmrc`、`~/.pypirc` | 照本机清单（env.ts:145 起），换成服务器的 home |
+| `~/.claude/.credentials.json`，`remote.configDir` 里的 `.credentials.json` | Claude 登录凭据 |
+| `CODEX_HOME/auth.json`、`sessions/`、`archived_sessions/` | 照本机 |
+| `CODEX_HOME` 下的 sqlite 文件 | 每次算清单时用 `fs.list` 现列（照 D-312） |
+| `~/.opendots-remote/clients/*/runs/`、`helper.*`、`instance.json` | 助手自己的文件 |
+| `~/.opendots-remote/clients/<别的实例>/` | 别的实例的 worktree |
+
+- 本机的数据目录、主密钥、记忆、`outputs/` 这些在服务器上不存在，不列。
+- Windows 那几条（`%APPDATA%` 等）不列。
+
+**临时目录：** 照 D-170，工作区可写的 Agent 用 `clients/<实例编号>/tmp/agents/<12 位哈希>/`。本机是 Windows 时 `agentTmpDir`（S/runtime/tmp.ts:17）返回 null 的那个例外，对远端不适用（看服务器平台，不看本机平台）。
+
+**环境变量：**
+
+- 只用服务器的事实（探测时拿到的 `PATH`、`HOME`、`USER`、`SHELL`、`LANG` 等），不拿本机 `process.env` 的任何值。
+- `LANG` 服务器没有时用 `C.UTF-8`。
+- 代理照第 9 节。
+- **绊线**：拼好的环境和参数里，出现本机密钥库（vault）里任何一个密钥的值，直接拒绝启动，日志记"远端启动参数里混进了本机密钥"（只记名字）。
+
+---
+
+## 9. 代理和检测
+
+### 9.1 代理
+
+- 机器设置里可以填 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`。只能在网页上改。
+  - 带用户名密码的代理地址（`http://user:pass@...`）拒绝，提示"在服务器的环境里配"（第 20 节第 12 题）。机器设置不进密钥库。
+- 填了就用机器设置的；没填就用服务器登录环境里的（探测时读到的）。
+- `NO_PROXY`、`no_proxy` 一律并上 `127.0.0.1,localhost,::1`（`withLoopbackNoProxy`，S/runtime/env.ts）。
+- 用在：Codex 的 app-server、Claude 进程、`npm install`（8.2）、`git clone`（第 10 节）、联网的初始化命令。
+- 断网档位的 Agent 和检查照现在不给代理变量（D-162 第 4 点）。
+- 待你确认，D-348（补充 D-162 第 4 点）。
+
+### 9.2 检测缺什么
+
+- 探测脚本（3.5）收集事实，本机对照要求生成检测表（2.3）。
+- 每一项缺了，给一条服务器上要跑的命令。命令文字放在 `S/remote/install-hints.ts`，按发行版（看 `/etc/os-release` 的 `ID`、`ID_LIKE`）给 apt、dnf 的写法，别的发行版只给官方文档链接。
+- 具体命令由 C1 块按当时各项目的官方文档写，实测（X1、X2、X12）时在你的服务器上核对一遍。没核对过的不写进去。
+- 程序路径找不到时，机器设置里可以填：`node`、`git`、`codex`、`claude` 的绝对路径。
+- 登录状态：codex 照现在用 `account/read` 判断（adapter-codex/src/cost-source.ts 那套），claude 照现在的检测。只显示"能用 / 不能用（原因）"，不教你怎么登录。
+- CC Switch：网页和文档只写一句"推荐用 CC Switch 统一管理服务器上 Codex、Claude 的登录和接口"加链接。
