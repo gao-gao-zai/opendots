@@ -7,8 +7,9 @@
 // `npm install -g @openai/codex`（服务器上的 codex 就在 npm 全局目录 /usr/lib/node_modules/@openai/codex 下）。
 // 别的（NodeSource 的安装脚本、git-core PPA、dnf 系的写法、claude 的 install.sh）还没核对，只给文档链接和说明，
 // 核对过以后再把命令补进来。`verified` 恒等于 command 不为 null。
-import { CLAUDE_MIN_CLI_VERSION } from "@opendots/adapter-claude";
+import { CLAUDE_MIN_CLI_VERSION, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
 import { compareVersions, versionMessage } from "@opendots/adapter-codex";
+import type { Machine, MachineCheckRow, MachineFacts, RemoteIsolation, RemoteProgram } from "@opendots/contracts";
 import { archName, unsupportedReason, type ProbeFacts, type ProgramFact } from "./facts.ts";
 
 export type HintItem = "node" | "npm" | "git" | "bwrap" | "codex" | "claude";
@@ -184,6 +185,132 @@ export function detectionTable(f: ProbeFacts, opts: { machineProxy?: boolean } =
       : serverProxy
         ? `用服务器的 ${serverProxy.name}（${serverProxy.host ?? "主机已打码"}，值不回本机）`
         : "服务器环境里没有代理变量",
+    hint: null,
+    blocking: false,
+  });
+  return rows;
+}
+
+// ---------- 机器页的检测表（m7-spec 13.1）：按读模型里存的 MachineFacts 算 ----------
+// 读模型里只有核对过、打过码的事实（3.5），没有程序的来源，所以"机器设置里填的路径不对"按"填了路径、却没找到程序"推。
+// 比探测时的表多三行：Claude Agent SDK（8.2）、沙箱探测（8.3）、实际的进程隔离方式（助手在握手里报的，4.1）。
+// 登录状态不在事实里（A1、A2 经助手测），这里不出。
+
+const ISOLATION_TEXT: Record<RemoteIsolation, string> = {
+  systemd_user_scope: "systemd 用户 scope",
+  systemd_system_scope: "系统 systemd 的 scope（root 登录）",
+  cgroup: "委派的 cgroup v2 子树",
+  pgroup: "进程组：逃出进程组的进程靠环境变量标记和后代记录兜底",
+};
+
+function programText(p: RemoteProgram): string {
+  return `${p.version ?? "版本未知"}（${p.path}）`;
+}
+
+function machineProgramRow(
+  item: "git" | "codex" | "claude" | "bwrap",
+  p: RemoteProgram | null,
+  os: MachineFacts["distro"],
+  required: string,
+  min: string | null,
+  settingPath: string | undefined,
+): MachineCheckRow {
+  const distro = { id: os.id, idLike: os.idLike };
+  if (p === null) {
+    const detail = settingPath ? `机器设置里填的路径（${settingPath}）不存在或不能执行` : "没找到";
+    return { item, required, status: item === "bwrap" ? "warn" : "missing", detail, hint: installHint(item, distro), blocking: false };
+  }
+  if (min !== null && (p.version === null || compareVersions(p.version, min) < 0)) {
+    return { item, required, status: "outdated", detail: programText(p), hint: installHint(item, distro, true), blocking: false };
+  }
+  return { item, required, status: "ok", detail: programText(p), hint: null, blocking: false };
+}
+
+/** 机器页的检测表（2.3）。还没探测过（facts 为 null）返回 null。 */
+export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">): MachineCheckRow[] | null {
+  const f = m.facts;
+  if (f === null) return null;
+  const paths = m.settings.paths;
+  const os = f.distro;
+  const distro = { id: os.id, idLike: os.idLike };
+  const rows: MachineCheckRow[] = [];
+
+  const osOk = f.os === "linux" && (f.arch === "x64" || f.arch === "arm64");
+  rows.push({ item: "os", required: "Linux x64 或 arm64", status: osOk ? "ok" : "unsupported", detail: `${os.prettyName ?? f.os} ${f.arch}，${f.libc}`, hint: null, blocking: !osOk });
+
+  const node = f.programs.node;
+  const need = REMOTE_REQUIREMENTS.nodeMajor;
+  const major = node?.version ? Number(node.version.split(".")[0]) : null;
+  if (node === null) {
+    const detail = paths.node ? `机器设置里填的 node 路径（${paths.node}）不存在或不能执行` : `服务器上没有 Node ${need} 以上`;
+    rows.push({ item: "node", required: `≥ ${need}`, status: "missing", detail, hint: installHint("node", distro), blocking: true });
+  } else if (major === null || !(major >= need)) {
+    rows.push({ item: "node", required: `≥ ${need}`, status: "outdated", detail: `${programText(node)}，低于 ${need}`, hint: installHint("node", distro), blocking: true });
+  } else {
+    rows.push({ item: "node", required: `≥ ${need}`, status: "ok", detail: programText(node), hint: null, blocking: false });
+  }
+
+  rows.push(machineProgramRow("git", f.programs.git, os, `≥ ${REMOTE_REQUIREMENTS.git}`, REMOTE_REQUIREMENTS.git, paths.git));
+  const codex = machineProgramRow("codex", f.programs.codex, os, "照本机的版本要求", null, paths.codex);
+  if (codex.status === "ok") {
+    const msg = versionMessage(f.programs.codex?.version ?? null);
+    if (msg) {
+      codex.status = "warn";
+      codex.detail = `${codex.detail}：${msg}`;
+    }
+  }
+  rows.push(codex);
+  rows.push(machineProgramRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude, paths.claude));
+
+  const sdk = f.claudeSdk;
+  const sdkRequired = `服务器自己从 npm 装的 ${CLAUDE_TESTED_SDK_VERSION}`;
+  if (sdk === null) {
+    rows.push({ item: "claude_sdk", required: sdkRequired, status: "missing", detail: "没装：点“让服务器装 SDK”", hint: null, blocking: false });
+  } else if (sdk.version !== CLAUDE_TESTED_SDK_VERSION) {
+    rows.push({ item: "claude_sdk", required: sdkRequired, status: "outdated", detail: `${sdk.version}（${sdk.dir}）：点“让服务器装 SDK”装 ${CLAUDE_TESTED_SDK_VERSION}`, hint: null, blocking: false });
+  } else {
+    rows.push({ item: "claude_sdk", required: sdkRequired, status: "ok", detail: `${sdk.version}（${sdk.dir}）`, hint: null, blocking: false });
+  }
+
+  rows.push(machineProgramRow("bwrap", f.programs.bwrap, os, "有 bubblewrap（Codex 的沙箱）", null, undefined));
+  const sb = f.sandbox;
+  rows.push({
+    item: "sandbox",
+    required: "codex sandbox 探测通过",
+    status: sb === null ? "unknown" : sb.state === "ok" ? "ok" : "warn",
+    detail: sb === null ? "还没探测" : sb.state === "ok" ? "探测通过" : `没过：${sb.reason}。这台机器的 Codex 只能完全访问`,
+    hint: null,
+    blocking: false,
+  });
+
+  const iso = f.isolation;
+  rows.push({
+    item: "isolation",
+    required: "systemd 用户 scope / 委派 cgroup / 进程组",
+    status: iso === null ? (f.systemdUser ? "ok" : "unknown") : iso === "pgroup" ? "warn" : "ok",
+    detail:
+      iso !== null
+        ? ISOLATION_TEXT[iso]
+        : f.systemdUser
+          ? "预计用 systemd 用户 scope（连上后以助手报的为准）"
+          : "连上后由助手报（root 用系统 systemd 的 scope，都没有时只能用进程组）",
+    hint: null,
+    blocking: false,
+  });
+
+  const mine = m.settings.proxy;
+  const serverProxy = (["https", "http", "all"] as const).find((k) => f.proxy[k] !== null);
+  const NAME = { https: "HTTPS_PROXY", http: "HTTP_PROXY", all: "ALL_PROXY" } as const;
+  rows.push({
+    item: "proxy",
+    required: "机器设置里的，或服务器环境里的",
+    status: "ok",
+    detail:
+      mine.https || mine.http || mine.all
+        ? "用机器设置里的代理"
+        : serverProxy
+          ? `用服务器的 ${NAME[serverProxy]}（${f.proxy[serverProxy]}，值不回本机）`
+          : "服务器环境里没有代理变量",
     hint: null,
     blocking: false,
   });

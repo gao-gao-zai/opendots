@@ -21,6 +21,7 @@ import {
   DotToolCheck,
   ExternalBrain,
   InfoTask,
+  Machine,
   Item,
   McpAllowedTool,
   Memory,
@@ -142,6 +143,8 @@ const COMPONENTS = {
   // ---- 里程碑 5（m5-spec 11.1） ----
   ExternalBrain,
   DotToolCheck,
+  // ---- 里程碑 7（m7-spec 12.1、13.1） ----
+  Machine,
 } as const;
 type ComponentName = keyof typeof COMPONENTS;
 
@@ -339,6 +342,74 @@ const DOT_BRAIN_RESPONSE: JsonSchema = {
   },
 };
 
+/** GET /machines 的一项（contracts/machine.ts 的 MachineView）：机器加上服务端算的几样。 */
+const MACHINE_VIEW: JsonSchema = {
+  allOf: [
+    ref("Machine"),
+    {
+      type: "object",
+      required: ["checks", "unconfirmed", "runningProcesses", "liveAgents", "instanceId", "activity"],
+      properties: {
+        checks: {
+          type: ["array", "null"],
+          description: "检测表（m7-spec 2.3）；还没探测过为 null",
+          items: {
+            type: "object",
+            required: ["item", "required", "status", "detail", "hint", "blocking"],
+            properties: {
+              item: { type: "string" },
+              required: { type: "string" },
+              status: { type: "string", enum: ["ok", "warn", "missing", "outdated", "unsupported", "unknown"] },
+              detail: { type: "string" },
+              hint: {
+                type: ["object", "null"],
+                required: ["item", "family", "command", "docUrl", "verified", "note"],
+                properties: {
+                  item: { type: "string" },
+                  family: { type: "string", enum: ["apt", "dnf", "other"] },
+                  command: { type: ["string", "null"] },
+                  docUrl: { type: "string" },
+                  verified: { type: "boolean" },
+                  note: { type: ["string", "null"] },
+                },
+              },
+              blocking: { type: "boolean" },
+            },
+          },
+        },
+        unconfirmed: {
+          type: "array",
+          description: "没确认清掉的进程记录，也就是放弃进程的范围（m7-spec 4.5）",
+          items: {
+            type: "object",
+            required: ["id", "category", "ownerKind", "agentId", "agentTitle", "updatedAt"],
+            properties: {
+              id: { type: "string" },
+              category: { type: "string", enum: ["lost", "stuck", "unknown", "unmentioned"] },
+              ownerKind: { type: "string" },
+              agentId: { type: ["string", "null"] },
+              agentTitle: { type: ["string", "null"] },
+              updatedAt: { type: "string" },
+            },
+          },
+        },
+        runningProcesses: { type: "integer" },
+        liveAgents: { type: "integer" },
+        instanceId: { type: ["string", "null"], description: "本机这一份 OpenDots 的实例编号（m7-spec 3.4）" },
+        activity: {
+          type: "object",
+          required: ["probe", "connect", "installSdk"],
+          properties: {
+            probe: { type: ["string", "null"], enum: ["host_key", "facts", null] },
+            connect: { type: ["string", "null"], enum: ["connect", "disconnect", "reconnect", null] },
+            installSdk: { type: ["string", "null"], enum: ["pending", "running", null] },
+          },
+        },
+      },
+    },
+  ],
+};
+
 type ReadPath = (typeof READ_ROUTES)[number];
 interface ReadDoc {
   summary: string;
@@ -460,6 +531,9 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
     description: "进程、会话编号和代数、上下文读数和它的质量、自检、条目的核对结论、上限、花费来源和第 2.16 节的如实标注。API 大脑的 Dot 返回 404。",
     json: DOT_BRAIN_RESPONSE,
   },
+  // ---- 里程碑 7（m7-spec 13.1） ----
+  "/machines": { summary: "登记的 SSH 服务器，按登记先后（带检测表、没确认清掉的进程、实例编号、排着的动作）", json: listOf(MACHINE_VIEW) },
+  "/machines/:id": { summary: "一台 SSH 服务器（MachineView）", json: MACHINE_VIEW },
   "/events": { summary: "SSE 事件流（7.3）", query: ["after", "streams"], sse: true },
 };
 

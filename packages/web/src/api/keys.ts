@@ -118,6 +118,8 @@ export const qk = {
   runtime: (id: string) => ["runtime", id] as const,
   /** 最近一次安装的结果（GET /runtimes/:id/install，只在内存里，没有事件：装的时候轮询）。 */
   runtimeInstall: (id: string) => ["runtimeInstall", id] as const,
+  // ---- 里程碑 7（m7-spec 13.1）：机器页（GET /machines 的 MachineView）。事件来了整个重拉（cacheUpdates.ts）。 ----
+  machines: () => ["machines"] as const,
   /** 当 Dot 的大脑时会被带进上下文的用户级说明文件（GET /runtimes/:id/user-instructions，服务端每次现查，没有事件）。 */
   runtimeUserInstructions: (id: string) => ["runtimeUserInstructions", id] as const,
   /** 官方 ACP 注册表（GET /acp-registry，后台缓存 10 分钟）。 */

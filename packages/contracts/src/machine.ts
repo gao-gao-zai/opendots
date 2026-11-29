@@ -278,3 +278,68 @@ export function parseRemoteProcessContainer(container: string): { machineId: str
   if (!BootId.safeParse(bootId).success || !inner) return null;
   return { machineId, bootId, inner };
 }
+
+// ---------- 网页的机器页（m7-spec 13.1）：GET /machines 的每一项 ----------
+
+/** 服务器上 OpenDots 的目录（m7-spec 3.4，第 20 节第 14 题：固定，不能改），在服务器上这个账号的 home 下。 */
+export const REMOTE_ROOT_DIR = ".opendots-remote";
+
+/** 检测表一项缺了时给的命令（server/src/remote/install-hints.ts 的 InstallHint）。 */
+export interface MachineInstallHint {
+  item: string;
+  family: "apt" | "dnf" | "other";
+  /** 在服务器上要跑的命令；没在真服务器上核对过、只给文档链接时为 null（9.2）。 */
+  command: string | null;
+  docUrl: string;
+  verified: boolean;
+  note: string | null;
+}
+
+/**
+ * 检测表的一行（m7-spec 2.3、9.2）。status：ok 满足；warn 能用但要留意；missing 没找到；outdated 版本不够；
+ * unsupported 这台机器不能用；unknown 还不知道（连上以后才测的项）。blocking：这一项不满足时不能连。
+ */
+export interface MachineCheckRow {
+  item: string;
+  required: string;
+  status: "ok" | "warn" | "missing" | "outdated" | "unsupported" | "unknown";
+  detail: string;
+  hint: MachineInstallHint | null;
+  blocking: boolean;
+}
+
+/**
+ * 没确认清掉的进程记录（m7-spec 2.6 第 4 条、4.5）。范围照 4.5 的表：连着时只限 pendingCleanup 里还是 running 的
+ * （stuck 杀不掉的、unknown 助手不知道的、unmentioned 助手一个字没提的），连不上时是这台机器上所有还是 running 的（lost）。
+ */
+export interface MachineUnconfirmedProcess {
+  id: string;
+  category: "lost" | "stuck" | "unknown" | "unmentioned";
+  ownerKind: string;
+  agentId: string | null;
+  /** Agent 的标题（没有 Agent 或 Agent 不在了为 null）。 */
+  agentTitle: string | null;
+  updatedAt: string;
+}
+
+/** 这台机器上排着、正在跑的动作（machine:<编号> 队列），网页显示"正在拿指纹""正在装 SDK"这类进度。 */
+export interface MachineActivity {
+  probe: "host_key" | "facts" | null;
+  connect: "connect" | "disconnect" | "reconnect" | null;
+  installSdk: "pending" | "running" | null;
+}
+
+/** GET /machines、GET /machines/:id 的一项：机器加上服务端按读模型算的几样（m7-spec 13.1）。 */
+export interface MachineView extends Machine {
+  /** 检测表（2.3）：还没探测过为 null。 */
+  checks: MachineCheckRow[] | null;
+  /** 没确认清掉的进程记录，也就是"放弃这台机器上的进程"的范围（4.5）。 */
+  unconfirmed: MachineUnconfirmedProcess[];
+  /** 这台机器上还是 running 的进程记录数（删机器要求为 0，4.5 末）。 */
+  runningProcesses: number;
+  /** 这台机器上还没停下的 Agent 数（删机器要求为 0，照 core 的 machine.delete）。 */
+  liveAgents: number;
+  /** 本机这一份 OpenDots 的实例编号（3.4）：服务器上的 clients/<实例编号>/；还没生成为 null。 */
+  instanceId: string | null;
+  activity: MachineActivity;
+}

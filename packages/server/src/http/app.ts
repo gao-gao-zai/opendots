@@ -22,6 +22,7 @@ import { registerProbeRoutes } from "./info-probes.ts";
 import { registerMcpEndpoint } from "./mcp-endpoint.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { registerReadRoutes } from "./reads.ts";
+import { registerMachineReadRoutes } from "./machines.ts";
 import { registerRuntimeReadRoutes } from "./runtimes.ts";
 import { registerScheduleRoutes } from "./schedules.ts";
 import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
@@ -166,6 +167,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   });
 
   registerReadRoutes(app, deps);
+  registerMachineReadRoutes(app, deps, API_PREFIX);
   registerRuntimeReadRoutes(app, deps, API_PREFIX);
   // 里程碑 5 各块的路由（m5-spec 11.1、第 14 节）：在命令路由之前注册，同一路径以各块的为准（比如新建令牌的响应多带配对码）。
   registerDotBrainRoutes(app, deps);
