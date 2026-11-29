@@ -61,6 +61,37 @@ export interface HostDirs {
   neutralCwd: () => string;
 }
 
+/** 复制被忽略的文件的结果（S/workspace/copy.ts 的 CopyResult）。 */
+export interface CopyIgnoredResult {
+  /** 复制过去的（相对路径）。 */
+  copied: string[];
+  /** 声明了但项目里没有的。 */
+  missing: string[];
+  /** 没复制的：路径不安全、跳出项目目录、或者在工作区里是被跟踪的文件。 */
+  skipped: string[];
+}
+
+/** index.lock 的处理结果（6.3、6.4）。 */
+export interface UnlockIndexResult {
+  found: string[];
+  removed: string[];
+  /** 找到了、没删的原因。 */
+  kept: string | null;
+}
+
+/**
+ * worktree 的几个操作在服务器上整个交给助手做（m7-spec 3.6 的 `ws.*`、6.2–6.4）：本机经助手一个个文件地做不到，
+ * 也拿不到服务器上 index.lock 的证据。只有服务器的 Host 有（本机为 null，照现有代码做）。
+ * binary：探测到的 git（助手照 git.run 的规则核对）。
+ */
+export interface HostWorktreeOps {
+  copyIgnored(o: { binary: string; projectRoot: string; worktreePath: string; patterns: readonly string[] }): Promise<CopyIgnoredResult>;
+  /** 删 worktree 目录（只许 `clients/<实例编号>/worktrees/` 下面的、确实是这个项目的）；不在了返回 false。 */
+  removeWorktreeDir(o: { binary: string; projectRoot: string; path: string }): Promise<boolean>;
+  /** owned：运行中，只删平台被结束的 git 留下的；stale：重连、清理确认之后（6.4）。 */
+  unlockIndex(o: { path: string; mode: "owned" | "stale" }): Promise<UnlockIndexResult>;
+}
+
 export interface Host {
   /** local：本机；remote：SSH 服务器（machineId 不为 null）。 */
   kind: "local" | "remote";
@@ -78,6 +109,8 @@ export interface Host {
    */
   env: Readonly<Record<string, string | undefined>>;
   dirs: HostDirs;
+  /** 服务器上 worktree 的几个操作（只有服务器有，本机为 null）。 */
+  worktree: HostWorktreeOps | null;
 }
 
 /** 服务器上没有这个操作（只在本机做得到）。 */

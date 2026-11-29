@@ -61,6 +61,13 @@ export interface MachineRegistryDeps {
    * 重连时报 ready 之前等旧连接上还没定下来的 process.started；报清理结果时排除这次连接起的进程。
    */
   remoteProcesses?: () => RegistryRemoteProcesses | null;
+  /**
+   * 每次连上、4.4 的清理结果报完以后（6.4）：处理服务器上平台上次连接时留下的 index.lock（app 里是 handleRemoteStaleLocks）。
+   * gone 是这次确认没了、已经提交了 process.exited 的进程记录。做完（出错也算，自己记日志）这条连接才算"清理完了"（settled），
+   * 然后调 onSettled（执行器把推迟的写索引的动作提到现在）。
+   */
+  afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
+  onSettled?: (machineId: string) => void;
 }
 
 /** 连接管理要用的远端进程管理的那一半。 */
@@ -83,6 +90,8 @@ export class MachineRegistry {
   private seq = 0;
   /** 每台机器的 Host 和 Git（事实变了——git 换了路径、home 变了——就重建）。 */
   private readonly hosts = new Map<string, { key: string; host: Host; git: Git }>();
+  /** 清理和陈旧锁都处理完了的连接（6.4）。 */
+  private readonly settledSessions = new WeakSet<LocalMuxSession>();
   private readonly deps: MachineRegistryDeps;
 
   constructor(deps: MachineRegistryDeps) {
@@ -118,7 +127,7 @@ export class MachineRegistry {
       }),
       submitLink: (id, r) => this.submitLink(id, r),
       submitFacts: (id, facts) => this.submitFacts(id, facts),
-      onReady: (id, hello) => this.reportCleanup(id, hello),
+      onReady: (id, hello) => this.settle(id, hello),
       onLost: (_id, lost) => {
         for (const p of lost) this.lostThisRun.add(p);
       },
@@ -195,6 +204,15 @@ export class MachineRegistry {
       return;
     }
     c.reportLateLost(session, fresh);
+  }
+
+  /**
+   * 这台机器现在连着，并且这次连上以后上一次留下的进程的清理、陈旧锁的处理都做完了（4.4、6.4）。
+   * 没做完时写索引的动作（检查点、快进）推迟，免得撞上上次留下、还没清的 index.lock。
+   */
+  settled(machineId: string): boolean {
+    const s = this.get(machineId)?.current ?? null;
+    return s !== null && !s.isClosed && this.settledSessions.has(s);
   }
 
   instanceId(): string | null {
@@ -366,9 +384,27 @@ export class MachineRegistry {
    * 提交 machine.cleaned（unmentioned = 这台机器上 running、助手一个字没提的）；接受了再对每个 gone 提交 process.exited：
    * 这次运行里断线时交代过的用 machine_lost，OpenDots 重启前留下的用 restart_cleanup。
    */
-  async reportCleanup(machineId: string, hello: HelperHello): Promise<void> {
+  /** 握手过了、报了 ready（4.4 第 4～6 步，6.4）：报清理结果，处理陈旧锁，然后这条连接算清理完了。 */
+  private async settle(machineId: string, hello: HelperHello): Promise<void> {
+    const session = this.get(machineId)?.current ?? null;
+    let gone: string[] = [];
+    try {
+      gone = await this.reportCleanup(machineId, hello);
+      if (this.deps.afterCleanup && session !== null && !session.isClosed) await this.deps.afterCleanup(machineId, { gone });
+    } catch (e) {
+      this.deps.logger.warn("连上之后的清理没做完", { machineId, error: String(e) });
+    } finally {
+      if (session !== null && !session.isClosed) {
+        this.settledSessions.add(session);
+        this.deps.onSettled?.(machineId);
+      }
+    }
+  }
+
+  /** 报清理结果；返回确认没了、提交了 process.exited 的进程记录编号。 */
+  async reportCleanup(machineId: string, hello: HelperHello): Promise<string[]> {
     const m = this.deps.store.get("machines", machineId);
-    if (!m) return;
+    if (!m) return [];
     // 这次连接起的（报 ready 之后、到这里之间起的）不是"上一次留下的"（4.4 第 5 步），不报
     const current = this.get(machineId)?.current ?? null;
     const mine = new Set(current === null ? [] : (this.deps.remoteProcesses?.()?.sessionProcessIds(current) ?? []));
@@ -394,14 +430,19 @@ export class MachineRegistry {
     const unmentioned = [...running].filter((id) => !taken.has(id));
     const dropped = [...hello.cleanup.gone, ...hello.cleanup.stuck, ...hello.cleanup.unknown].filter((id) => !running.has(id));
     if (dropped.length > 0) this.deps.logger.warn("助手报的清理结果里有本机不认识的进程编号，丢掉", { machineId, count: dropped.length, sample: dropped.slice(0, 5) });
-    if (running.size === 0 && m.pendingCleanup === null) return;
+    if (running.size === 0 && m.pendingCleanup === null) return [];
     const out = await this.submit("machine.cleaned", { machineId, gone, stuck, unknown, unmentioned });
-    if (out?.status !== "accepted") return;
+    if (out?.status !== "accepted") return [];
+    const exited: string[] = [];
     for (const processId of gone) {
       const reason = this.lostThisRun.has(processId) ? "machine_lost" : "restart_cleanup";
       const r = await this.submit("process.exited", { processId, exitCode: null, signal: null, terminateReason: reason });
-      if (r?.status === "accepted") this.lostThisRun.delete(processId);
+      if (r?.status === "accepted") {
+        this.lostThisRun.delete(processId);
+        exited.push(processId);
+      }
     }
+    return exited;
   }
 
   // ---- 提交 ----

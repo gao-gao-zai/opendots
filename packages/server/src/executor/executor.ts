@@ -210,6 +210,10 @@ export class EffectExecutor {
       const prev = this.machineSeen.get(m.id);
       this.machineSeen.set(m.id, { ready, name: m.name });
       if (ready && !prev?.ready) this.wakeMachine(m.id);
+    } else if (body.type === "process.updated") {
+      // 服务器上的进程记录确认结束了（重连清理确认没了、你放弃了，4.4、4.5）：推迟着等它的检查点马上再试（4.6 第 5 条）
+      const p = body.payload;
+      if (p.status !== "running" && p.machineId) this.wakeMachine(p.machineId);
     } else if (body.type === "machine.deleted") {
       const name = this.machineSeen.get(body.payload.id)?.name ?? body.payload.id;
       this.machineSeen.delete(body.payload.id);

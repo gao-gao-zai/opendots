@@ -90,7 +90,7 @@ import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, existingMasterKeyFiles, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
-import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
+import { handleRemoteStaleLocks, handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
@@ -1061,17 +1061,44 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
     // 重连时先等旧连接上没定下来的 process.started；清理结果不报这次连接起的（P1 复核第 1 条）
     remoteProcesses: () => remoteProcesses,
+    // 6.4：远端项目的陈旧锁在这台机器每次连上、4.4 的清理确认之后处理；处理完把推迟的写索引的动作提到现在（4.8）
+    afterCleanup: async (machineId, { gone }) => {
+      await handleRemoteStaleLocks({
+        machineId,
+        host: machines.host(machineId),
+        git: machines.git(machineId),
+        store,
+        openEffects: () => effectStore.listOpen(),
+        gone,
+        logger,
+      });
+    },
+    onSettled: (machineId) => executorRef?.wakeMachine(machineId),
   });
+  // 里程碑 7（m7-spec 3.2）：动作按工作区所在的机器拿 Git、Host、沙箱参数；null 是本机。
+  const gitFor = (machineId: string | null): Git => (machineId === null ? git : machines.git(machineId));
+  const hostFor = (machineId: string | null): Host => (machineId === null ? localHost : machines.host(machineId));
   const handlers = createEffectHandlers({
     store,
     paths,
-    git,
+    gitFor,
+    hostFor,
+    machineSettled: (machineId) => machines.settled(machineId),
     machines: machines.handlers(),
     memory: memoryRepos,
     processes,
     supervisor,
     dots,
-    sandbox: sandboxOptions,
+    sandbox: (machineId) =>
+      machineId === null
+        ? sandboxOptions()
+        : // 服务器上的检查、初始化命令归 W1（6.6）：接上之前每条命令直接算失败、写明原因，绝不在本机的沙箱里跑
+          {
+            denyRead: [],
+            hostEnv: hostFor(machineId).env,
+            unavailable: `还不能在服务器 ${store.get("machines", machineId)?.name ?? machineId} 上跑项目检查和初始化命令（这一版还没接上），没有在本机跑`,
+            redactText,
+          },
     probe,
     runtimes: runtimeHandlers,
     info: infoDeps,
@@ -1522,8 +1549,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     machines,
     apiTokens,
     git,
-    gitFor: (machineId: string | null) => (machineId === null ? git : machines.git(machineId)),
-    hostFor: (machineId: string | null) => (machineId === null ? localHost : machines.host(machineId)),
+    gitFor,
+    hostFor,
     clock,
     ids: idGen,
     startedAt,

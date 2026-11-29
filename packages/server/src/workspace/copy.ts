@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 新工作区复制项目声明的、被 git 忽略的文件（m1-spec 6.1，D-139）。比如 `.env`：复制含密钥的文件等于把密钥交给 Agent。
-// 文件操作走 git.host（m7-spec 3.3、6.1），路径用 host.pathApi。服务器上复制在服务器上做（助手的 `ws.copyIgnored` 复用这里，
-// 用服务器自己的本机 Host）；本机经助手一个个复制是做不到的（host.fs.copy 在服务器的 Host 上抛错）。
-import type { Host } from "../host/api.ts";
+// 文件操作走 git.host（m7-spec 3.3、6.1），路径用 host.pathApi。服务器上复制在服务器上做（6.2）：服务器的 Host 整个交给
+// 助手的 `ws.copyIgnored`，助手那头复用这里，配服务器自己的本机 Host；本机经助手一个个复制是做不到的（host.fs.copy 在服务器的 Host 上抛错）。
+import type { CopyIgnoredResult, Host } from "../host/api.ts";
 import type { Git } from "../git/git.ts";
 import { splitZ } from "../git/status.ts";
 import { hasGlobChars, matchGlob, normalizeRel, staticPrefix } from "./glob.ts";
 
-export interface CopyResult {
-  /** 复制过去的（相对路径）。 */
-  copied: string[];
-  /** 声明了但项目里没有的。 */
-  missing: string[];
-  /** 没复制的：路径不安全、跳出项目目录、或者在工作区里是被跟踪的文件。 */
-  skipped: string[];
-}
+export type CopyResult = CopyIgnoredResult;
 
 const MAX_WALK = 20_000;
 
@@ -44,6 +37,11 @@ async function inside(host: Host, root: string, p: string): Promise<boolean> {
 
 export async function copyIgnoredFiles(git: Git, projectRoot: string, worktreePath: string, patterns: readonly string[]): Promise<CopyResult> {
   const host = git.host;
+  if (host.worktree !== null) {
+    // 服务器上：整个在服务器上做（6.2）
+    if (patterns.length === 0) return { copied: [], missing: [], skipped: [] };
+    return host.worktree.copyIgnored({ binary: git.binary, projectRoot, worktreePath, patterns });
+  }
   const P = host.pathApi;
   const exists = async (p: string) => (await host.fs.statBatch([p], { follow: true }))[0] !== null;
   const res: CopyResult = { copied: [], missing: [], skipped: [] };

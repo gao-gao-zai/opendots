@@ -10,12 +10,13 @@
 import { realpath, stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type { Readable } from "node:stream";
+import type { Exec, ExecResult } from "@opendots/server/git/exec";
 import { PlatformLockTracker, indexLockPathOf, stampOf, type LockHost, type LockStamp } from "@opendots/server/git/locks";
 import { nodeHostFs } from "@opendots/server/host/local";
 import { type Backend, type ContainerHandle, delay, type Launched, waitExit } from "@opendots/server/process/backend";
 import type { Channel, Mux } from "../protocol/mux.ts";
 import { type Handler, type HandlerContext, OpError } from "../protocol/rpc.ts";
-import { FS_ERROR, GIT_RUN_MAX_STDERR, type GitRunParams, type GitRunResult, RPC_ERROR } from "../protocol/schema.ts";
+import { FS_ERROR, GIT_RUN_MAX_STDERR, GIT_RUN_MAX_STDOUT, type GitRunParams, type GitRunResult, RPC_ERROR } from "../protocol/schema.ts";
 
 /** 服务器自己的文件和路径（助手跑在服务器上）。 */
 export const SERVER_LOCK_HOST: LockHost = { fs: nodeHostFs, pathApi: posix };
@@ -29,6 +30,43 @@ export interface GitRunnerOptions {
   killWaitMs?: number;
   /** 进程树结束后最多再等多久让输出管道关闭。 */
   streamCloseTimeoutMs?: number;
+  /**
+   * 这次助手起来时清上一个助手的平台容器（G2：上一个助手被 SIGKILL 时，它的平台 git 可能还在）。
+   * 清完之前不跑任何平台 git：清理会把容器里的进程全杀掉，包括新起的。
+   */
+  platformReady?: Promise<unknown>;
+}
+
+/** 平台 git 的输出往哪写：本机开的通道（git.run），或者助手自己收在内存里（ws.*）。 */
+interface OutSink {
+  readonly destroyed: boolean;
+  write(b: Buffer): boolean;
+  once(ev: "drain" | "close", f: () => void): unknown;
+}
+
+/** 收在内存里，最多留 max 字节。 */
+class MemSink implements OutSink {
+  readonly destroyed = false;
+  private readonly chunks: Buffer[] = [];
+  private kept = 0;
+  private readonly max: number;
+  constructor(max: number) {
+    this.max = max;
+  }
+  write(b: Buffer): boolean {
+    if (this.kept < this.max) {
+      const take = b.subarray(0, this.max - this.kept);
+      this.chunks.push(take);
+      this.kept += take.length;
+    }
+    return true;
+  }
+  once(): this {
+    return this;
+  }
+  text(): string {
+    return Buffer.concat(this.chunks).toString("utf8");
+  }
 }
 
 function errText(e: unknown): string {
@@ -97,7 +135,38 @@ export class GitRunner {
     this.okBinaries.add(binary);
   }
 
-  private async run(p: GitRunParams, out: Channel, err: Channel, ctx: HandlerContext): Promise<GitRunResult> {
+  /**
+   * 助手自己要跑的平台 git（ws.copyIgnored、ws.removeWorktreeDir 里复用 server 包的 Git）：规则和 git.run 一样——
+   * 只认探测到的 git、在平台容器里跑、进程树确认结束才回、写索引的被杀后记锁的账；输出收在内存里（stdout 最多 8 MiB）。
+   */
+  exec(signal: AbortSignal): Exec {
+    return async (file, args, opts): Promise<ExecResult> => {
+      const out = new MemSink(GIT_RUN_MAX_STDOUT);
+      const err = new MemSink(GIT_RUN_MAX_STDERR);
+      const sig = opts.signal ? AbortSignal.any([signal, opts.signal]) : signal;
+      const p: GitRunParams = {
+        binary: file,
+        args: [...args],
+        cwd: opts.cwd,
+        env: opts.env,
+        input: opts.input ?? null,
+        timeoutMs: opts.timeoutMs ?? 5 * 60_000,
+        maxStdout: GIT_RUN_MAX_STDOUT,
+        lockEvidence: opts.lockEvidence === true,
+        stdio: { stdout: 1, stderr: 3 },
+      };
+      const run = this.run(p, out, err, { id: 0, signal: sig });
+      const tracked = run.catch(() => {});
+      this.inflight.add(tracked);
+      void tracked.finally(() => this.inflight.delete(tracked));
+      const r = await run;
+      return { code: r.code, stdout: out.text(), stderr: err.text(), ...(r.timedOut ? { timedOut: true } : {}) };
+    };
+  }
+
+  private async run(p: GitRunParams, out: OutSink, err: OutSink, ctx: HandlerContext): Promise<GitRunResult> {
+    if (this.closing) throw new OpError(FS_ERROR.closing, "助手正在收尾");
+    await this.o.platformReady;
     if (this.closing) throw new OpError(FS_ERROR.closing, "助手正在收尾");
     await this.checkBinary(p.binary);
     if (ctx.signal.aborted) throw new OpError(RPC_ERROR.cancelled, "本机取消了");
@@ -110,7 +179,7 @@ export class GitRunner {
     const leave = this.locks.enter(p.cwd);
     let stopped: "timeout" | "aborted" | "overflow" | null = null;
     try {
-      return await this.exec(p, out, err, ctx, (k) => {
+      return await this.launch(p, out, err, ctx, (k) => {
         stopped ??= k;
       });
     } finally {
@@ -121,10 +190,10 @@ export class GitRunner {
     }
   }
 
-  private async exec(
+  private async launch(
     p: GitRunParams,
-    out: Channel,
-    err: Channel,
+    out: OutSink,
+    err: OutSink,
     ctx: HandlerContext,
     markStopped: (k: "timeout" | "aborted" | "overflow") => void,
   ): Promise<GitRunResult> {
@@ -141,7 +210,7 @@ export class GitRunner {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stop: (k: "timeout" | "aborted" | "overflow") => void = () => {};
-    const forward = (src: Readable, ch: Channel, onChunk: (b: Buffer) => Buffer | null): Promise<void> =>
+    const forward = (src: Readable, ch: OutSink, onChunk: (b: Buffer) => Buffer | null): Promise<void> =>
       new Promise((resolve) => {
         src.on("error", () => {});
         src.on("data", (b: Buffer) => {

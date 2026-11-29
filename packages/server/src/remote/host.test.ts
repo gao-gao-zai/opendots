@@ -403,16 +403,16 @@ describe.runIf(isLinux)("经真的助手", () => {
     expect(await readFile(path.join(r.base, "f.txt"), "utf8")).toBe("hello");
   });
 
-  it("复制被忽略的文件：服务器的 Host 上找得到要复制的，但复制本身要走 ws.copyIgnored", async () => {
+  it("复制被忽略的文件：服务器的 Host 整个交给助手的 ws.copyIgnored，在服务器上复制（G2）", async () => {
     if (realGit === null) return;
     const r = await connect();
     const root = await initRepo(r);
     await writeFile(path.join(root, ".env"), "SECRET=1\n");
-    // worktree 放在服务器上该放的地方（6.2）：建目录过得去，复制本身在本机这边做不到
+    // worktree 放在服务器上该放的地方（6.2）；复制在服务器上做，本机的 host.fs.copy 不用
     const wt = path.posix.join(remoteInstanceDirs(r.home, r.instanceId).worktrees, "prj_1", "ws_1");
     await raw(root, ["worktree", "add", "-q", "--detach", wt, "HEAD"], r.env);
     const git = new Git({ host: hostOf(r), binary: realGit });
-    await expect(copyIgnoredFiles(git, root, wt, [".env", "missing.txt"])).rejects.toBeInstanceOf(HostUnsupportedError);
-    expect(existsSync(path.join(wt, ".env"))).toBe(false);
+    expect(await copyIgnoredFiles(git, root, wt, [".env", "missing.txt"])).toEqual({ copied: [".env"], missing: ["missing.txt"], skipped: [] });
+    expect(readFileSync(path.join(wt, ".env"), "utf8")).toBe("SECRET=1\n");
   });
 });

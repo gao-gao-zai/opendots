@@ -467,6 +467,63 @@ export const fsListResultSchema = z
 export const fsWriteManagedParamsSchema = z.object({ path: posixPathSchema, data: z.string().max(FS_WRITE_MAX) }).strict();
 const emptyResult = z.object({}).strict();
 
+// ---- worktree（G2：6.2、6.3、6.4） ----
+
+/** ws.* 的错误码。 */
+export const WS_ERROR = {
+  /** worktree 不在 `clients/<实例编号>/worktrees/` 下面（6.2）。 */
+  outsideWorktrees: "outside_worktrees",
+  /** 要删的目录证明不了是这个项目的 worktree（6.2）。 */
+  notProjectWorktree: "not_project_worktree",
+  /** 复制的目标经过符号链接跳出了 worktree。 */
+  escapes: "escapes_worktree",
+} as const;
+
+/** 助手自己跑平台 git 时要的两样：探测到的 git（照 git.run 的规则核对）和服务器的环境（探测到的事实，3.5）。 */
+const gitUseSchema = {
+  binary: posixPathSchema,
+  env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+};
+
+const relListSchema = z.array(noNul(4096)).max(20_000);
+
+/**
+ * `ws.copyIgnored`（6.2）：在服务器上把项目里声明的、被 git 忽略的文件复制进 worktree（复用 S/workspace/copy.ts）。
+ * worktree 必须在 `clients/<实例编号>/worktrees/` 下面；复制的目标不许经过符号链接跳出 worktree。
+ */
+export const wsCopyIgnoredParamsSchema = z
+  .object({ ...gitUseSchema, projectRoot: posixPathSchema, worktreePath: posixPathSchema, patterns: z.array(noNul(4096)).max(1000) })
+  .strict();
+export const wsCopyIgnoredResultSchema = z.object({ copied: relListSchema, missing: relListSchema, skipped: relListSchema }).strict();
+
+/**
+ * `ws.removeWorktreeDir`（6.2）：删 `clients/<实例编号>/worktrees/` 下面的一个目录，并且得证明它确实是这个项目的 worktree：
+ * `git worktree list` 里有它，或者它的 `.git` 文件指回这个项目的 `worktrees/`，或者它是空目录（`git worktree add` 中途断了）。
+ * 目录不在不算错（`removed` 为假）。
+ */
+export const wsRemoveWorktreeDirParamsSchema = z.object({ ...gitUseSchema, projectRoot: posixPathSchema, path: posixPathSchema }).strict();
+export const wsRemoveWorktreeDirResultSchema = z.object({ removed: z.boolean() }).strict();
+
+/**
+ * `ws.unlockIndex`（6.3、6.4，D-174）：按服务器上的证据清一个工作目录的 index.lock，时间一律用服务器的时钟。
+ * - `owned`：运行中、重放检查点或快进之前。锁是这个助手跑的写索引的 git 被杀后留下的那个、这个目录里也没有别的平台 git 在跑，才删。
+ * - `stale`：重连、4.4 的清理确认之后（本机已经核对过这个工作区没有没确认结束的进程、上次连接时平台在这里干过活）。
+ *   只许 `clients/<实例编号>/worktrees/` 下面的；这次助手起来时确认了上一个助手的平台 git 都已结束（进程组方式确认不了，一个都不删）、
+ *   锁文件早于这次助手起来、这个目录里也没有平台 git 在跑，才删。
+ */
+export const WS_UNLOCK_MODES = ["owned", "stale"] as const;
+export const wsUnlockIndexParamsSchema = z.object({ path: posixPathSchema, mode: z.enum(WS_UNLOCK_MODES) }).strict();
+export const wsUnlockIndexResultSchema = z
+  .object({
+    /** 找到的锁文件（最多一个）。 */
+    found: z.array(posixPathSchema).max(1),
+    removed: z.array(posixPathSchema).max(1),
+    /** 找到了、没删的原因。 */
+    kept: z.string().max(1024).nullable(),
+  })
+  .strict();
+export type WsUnlockIndexResult = z.infer<typeof wsUnlockIndexResultSchema>;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -493,6 +550,9 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "fs.mkdirp": { params: pathParams, result: emptyResult },
   "fs.removeManaged": { params: pathParams, result: emptyResult },
   "fs.writeManaged": { params: fsWriteManagedParamsSchema, result: emptyResult },
+  "ws.copyIgnored": { params: wsCopyIgnoredParamsSchema, result: wsCopyIgnoredResultSchema },
+  "ws.removeWorktreeDir": { params: wsRemoveWorktreeDirParamsSchema, result: wsRemoveWorktreeDirResultSchema },
+  "ws.unlockIndex": { params: wsUnlockIndexParamsSchema, result: wsUnlockIndexResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */
