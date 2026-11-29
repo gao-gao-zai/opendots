@@ -96,11 +96,12 @@ function effectMachine(view: StateView, body: EffectBody): MachineKey {
 
 /**
  * 带上机器的租约方式（m7-spec 4.11 末、8.3，D-349）：服务器的沙箱探测没过时，这台机器上的 Codex 只能用完全访问；
- * 工作区任务的完全访问 Agent 改拿共享租约，彼此照工作区写锁互斥（电脑任务照旧独占）。沙箱还没探测过的照旧独占。
+ * 工作区任务的完全访问 Codex Agent 改拿共享租约，彼此照工作区写锁互斥（电脑任务、Claude 照旧独占）。沙箱还没探测过的照旧独占。
  */
 function agentMode(view: StateView, a: Agent): HostWriteMode | null {
   const mode = agentHostWriteMode(a);
-  if (mode !== "exclusive" || !a.machineId || a.executionKind === "host") return mode;
+  // 只管 Codex：沙箱用不了说的是这台机器上 Codex 的沙箱（8.3）；Claude 没有系统沙箱，和本机一样照旧独占。
+  if (mode !== "exclusive" || !a.machineId || a.executionKind === "host" || a.driver !== "codex") return mode;
   return view.get("machines", a.machineId)?.facts?.sandbox?.state === "unavailable" ? "shared" : mode;
 }
 function stopCheckpoint(body: EffectBody, id: string): boolean {

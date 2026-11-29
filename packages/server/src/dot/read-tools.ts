@@ -343,8 +343,22 @@ function runtimeApproval(rt: AgentRuntime): string {
   return `${approval}${limits}`;
 }
 
-/** 能力差异（m4-spec 6.2）：插话、恢复会话、汇报方式。 */
-function runtimeAbilities(rt: AgentRuntime): string {
+/**
+ * 服务器上 Codex 的沙箱用不了（m7-spec 8.3，D-349）：写明是哪台、为什么；本机、别的条目、沙箱能用或还没探测完的返回 null。
+ * 这台机器上的 Codex 只有完全访问，每次派活都要用户批准。
+ */
+function codexNoSandboxWhere(ctx: ReadToolContext, machineId: string | null | undefined): string | null {
+  if (!machineId) return null;
+  const m = ctx.store.get("machines", machineId);
+  const sb = m?.facts?.sandbox ?? null;
+  if (!m || sb === null || sb.state !== "unavailable") return null;
+  return `服务器 ${short(m.name, 60)} 上 Codex 的沙箱用不了（${short(sb.reason.replace(/\s+/g, " ").trim(), 200)}）`;
+}
+
+const NO_SANDBOX_ONLY_FULL = "这台服务器上的 Codex 只能用完全访问（preset=full_access），别的档位会被拒绝；每次派活都要用户批准，批准卡上写明它能读写用户在那台服务器上能碰的所有文件、能改到那台服务器上别的工作区";
+
+/** 能力差异（m4-spec 6.2）：插话、恢复会话、汇报方式。没有沙箱的服务器上（onlyFull），电脑任务也只有完全访问。 */
+function runtimeAbilities(rt: AgentRuntime, onlyFull = false): string {
   const c = rt.status.capabilities ?? fallbackCapabilities(rt.kind);
   const steer =
     c.turns.steering === "none"
@@ -355,7 +369,7 @@ function runtimeAbilities(rt: AgentRuntime): string {
   const resume = c.sessions.resumable ? "能恢复会话" : "不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报";
   const report = c.reports.supportsMcp ? "" : "；没有 submit_report，按格式写最后一条回复，平台从里面读汇报";
   const host = c.execution;
-  const hostLevels = host ? [host.hostReadOnly ? "只读" : "", host.hostWorkspaceWrite ? "仅工作目录可写" : "", host.hostFullAccess ? "完全访问（需主机写入独占）" : ""].filter(Boolean) : [];
+  const hostLevels = host ? [host.hostReadOnly && !onlyFull ? "只读" : "", host.hostWorkspaceWrite && !onlyFull ? "仅工作目录可写" : "", host.hostFullAccess ? "完全访问（需主机写入独占）" : ""].filter(Boolean) : [];
   return `${steer}；${resume}${report}；电脑任务：${hostLevels.length ? hostLevels.join("、") : "尚未支持"}`;
 }
 
@@ -372,6 +386,11 @@ function runtimeLines(ctx: ReadToolContext, forSpawning: boolean): string[] {
     const name = `${short(rt.name, 60)}${rt.id === dflt ? "（默认）" : ""}`;
     if (!forSpawning) {
       lines.push(`- ${name}：${runtimeHead(ctx, rt)}`);
+      continue;
+    }
+    const noSandbox = rt.kind === "codex" ? codexNoSandboxWhere(ctx, rt.machineId) : null;
+    if (noSandbox !== null) {
+      lines.push(`- ${name}：${runtimeHead(ctx, rt)}。${runtimeModels(ctx, rt)}。档位：只有完全访问（${noSandbox}）。${NO_SANDBOX_ONLY_FULL}。${runtimeAbilities(rt, true)}。`);
       continue;
     }
     lines.push(`- ${name}：${runtimeHead(ctx, rt)}。${runtimeModels(ctx, rt)}。档位：${levelsText(rt)}。${runtimeApproval(rt)}。${runtimeAbilities(rt)}。`);
@@ -468,7 +487,9 @@ function hostMachineLines(ctx: ReadToolContext, toolsetVersion: number): string[
   for (const m of machines) {
     const inUse = ctx.store.find("agents", { executionKind: "host", status: ["starting", "running", "waiting", "finishing", "stopping"] }).filter((a) => a.machineId === m.id).length;
     const link = m.link.state === "ready" ? "连着" : "现在连不上，派了会排队等它连上";
-    lines.push(`  - 服务器 ${m.name}（machineId ${m.id}，${link}），名额 ${inUse}/${m.settings.maxConcurrentHostAgents}`);
+    const noSandbox = codexNoSandboxWhere(ctx, m.id);
+    const sandbox = noSandbox !== null ? `；${noSandbox}：${NO_SANDBOX_ONLY_FULL}` : (m.facts?.sandbox ?? null) === null ? "；沙箱还没探测完，派了会排队等探测完" : "";
+    lines.push(`  - 服务器 ${m.name}（machineId ${m.id}，${link}），名额 ${inUse}/${m.settings.maxConcurrentHostAgents}${sandbox}`);
   }
   return lines;
 }

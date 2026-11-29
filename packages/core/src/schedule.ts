@@ -6,7 +6,7 @@ import { dispatchWorkflowOperations } from "./handlers/workflow.ts";
 import { workflowAgentProblem, workflowWorkspaceBlocker } from "./handlers/workflow-state.ts";
 import type { Draft } from "./draft.ts";
 import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
-import { staleSpawnReason } from "./handlers/agent.ts";
+import { noSandboxLevelProblem, staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
@@ -126,6 +126,8 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
     const limit = machineId ? (d.get("machines", machineId)?.settings.maxConcurrentHostAgents ?? 1) : d.settings().maxConcurrentHostAgents;
     if (activeHosts.length >= limit) return "host_concurrency";
   }
+  // 服务器上的 Codex 等这台机器的沙箱探测完（m7-spec 8.3）：没探测完不知道能不能用沙箱，也就不知道是不是只能完全访问、要不要写明风险的批准。
+  if (a.machineId && a.driver === "codex" && (d.get("machines", a.machineId)?.facts?.sandbox ?? null) === null) return "machine_unavailable";
   if (!writeLockFree(d, a)) return "write_lock";
   if (hostWriteBlockers(d, a).length > 0) return "host_write_lock";
   if (a.executionKind === "host") {
@@ -172,6 +174,8 @@ function startAgents(d: Draft): void {
       setAgent(d, a.id, { status: a.queuedFrom ?? "idle", queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
       continue;
     }
+    // 没有沙箱的服务器上还没开始、又不是完全访问的 Codex（m7-spec 8.3）：holdNoSandboxSpawns 已经转成 failed，存着的消息不拿去开会话
+    if (noSandboxLevelProblem(d, a)) continue;
     if (a.executionKind === "host") {
       const why = staleSpawnReason(d, a);
       if (why) {

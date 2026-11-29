@@ -24,6 +24,7 @@ import { agentTmpDir } from "../runtime/tmp.ts";
 import { prepareHostEnvironment } from "./host-environment.ts";
 import type { ReadStore } from "../types.ts";
 import { fx } from "../store/fixtures.ts";
+import { sampleFacts } from "../remote/test-fixtures.ts";
 import { workflowInputPaths } from "../workflows/artifact-files.ts";
 import { workflowPlanHash } from "@opendots/core";
 import { runtimeConfigurationHash } from "../../../core/src/handlers/workflow-state.ts";
@@ -374,6 +375,35 @@ describe("AgentSupervisor", () => {
       expect(input.denyRead).toEqual([`/home/u/.ssh#${machineId}#rt:codex@${machineId}`]);
       expect(input.env).toEqual({ HTTPS_PROXY: `http://remote-proxy#${machineId}` });
       expect(input.mcpServers[0]!.url).toBe("http://127.0.0.1:4567/mcp");
+    } finally {
+      t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  // 里程碑 7 N1 块（m7-spec 8.3，D-349）：没有沙箱的服务器上 Codex 只能用完全访问。core 已经挡过，监工开会话前兜底。
+  it("没有沙箱的服务器上的 Codex：不是完全访问的报 config_mismatch、不开进程；完全访问的照常开；沙箱能用的照常", async () => {
+    const t = setup();
+    try {
+      const machineId = "mch_00000000-0000-7000-8000-000000000001";
+      const put = (sandbox: { state: "ok" } | { state: "unavailable"; reason: string }) =>
+        t.sim.state.applyEvent({ type: "machine.updated", payload: fx.machine({ id: machineId, name: "gpu1", facts: sampleFacts({ sandbox }) }) });
+      put({ state: "unavailable", reason: "bwrap: setting up uid map: Permission denied" });
+      const a = t.sim.state.get("agents", t.agentId)!;
+      Object.assign(a, { machineId, runtimeId: `rt:codex@${machineId}`, preset: "workspace_write" });
+      const start = t.sim.one("agent.start");
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch", message: expect.stringContaining("服务器 gpu1 上 Codex 的沙箱用不了") });
+      expect(t.opened).toHaveLength(0);
+      Object.assign(a, { preset: "read_only" });
+      await expect(t.sup.handlers()["agent.start"](start as never, {} as never)).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened).toHaveLength(0);
+      Object.assign(a, { preset: "full_access" });
+      await t.sup.handlers()["agent.start"](start as never, {} as never);
+      expect(t.opened).toHaveLength(1);
+      t.sup.forget(t.agentId);
+      put({ state: "ok" });
+      Object.assign(a, { preset: "workspace_write" });
+      await t.sup.handlers()["agent.start"](start as never, {} as never);
+      expect(t.opened).toHaveLength(2);
     } finally {
       t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
     }

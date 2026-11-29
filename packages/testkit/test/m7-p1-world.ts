@@ -122,6 +122,11 @@ export async function p1World(
     remoteEnv?: Record<string, string>;
     /** 本机密钥库里的值（RemoteProcessManager 的绊线，8.4）。 */
     localSecrets?: () => { name: string; value: string }[];
+    /**
+     * N1：连上后照实用沙箱探测的结果（W1 的用例）。默认等探测跑完（假远端默认没有 codex，探测报"用不了"），
+     * 再当它能用：没探测完、或者没有沙箱的服务器上 core 不派不是完全访问的 Codex（m7-spec 8.3）。
+     */
+    realSandbox?: boolean;
   } = {},
 ): Promise<P1World> {
   const b = await helperBundle();
@@ -259,6 +264,12 @@ export async function p1World(
       s.succeed(conn);
       await until(() => reg.get(m)?.status === "ready" && s.get("machines", m).link.state === "ready", 30_000, "连上");
       remoteRuntime(s, m);
+      if (opts.realSandbox !== true) {
+        // 等连上后的那次沙箱探测跑完，再当它能用（见 realSandbox）
+        await until(() => s.get("machines", m).facts?.sandbox != null, 30_000, "沙箱探测完");
+        const facts = s.get("machines", m).facts!;
+        s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: { ...facts, sandbox: { state: "ok" } } } });
+      }
       const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: repo, isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
       s.run("user", { type: "dot.update", payload: { dotId, projectIds: [local.projectId, prj.projectId] } });
       remoteWs = prj.workspaceId;

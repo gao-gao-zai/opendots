@@ -25,7 +25,7 @@ const GOOD_CODEX = '#!/bin/sh\necho ok > ./.opendots-probe\nfor k in write_works
 describe.skipIf(process.platform === "win32")("W1：服务器上的沙箱探测", () => {
   it("连上后探测一次：没有沙箱的 codex 记 unavailable 带原因，探测完叫醒执行器；换成好的、重新检测后变成 ok", async () => {
     const settled: string[] = [];
-    w = await p1World({ onSettled: (id) => settled.push(id) });
+    w = await p1World({ onSettled: (id) => settled.push(id), realSandbox: true });
     const codex = w.remote.installBin("codex", NO_SANDBOX_CODEX);
     await w.connect();
     const m = w.m;
