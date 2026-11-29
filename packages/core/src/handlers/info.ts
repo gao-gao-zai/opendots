@@ -20,6 +20,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { callerDot, clip, deliver, must, newRequest, notify, reject, roleOf } from "./helpers.ts";
+import { workspaceMachineId } from "./machine.ts";
 import type { ResultCtx } from "./results.ts";
 import { shortHash } from "../signature.ts";
 
@@ -215,6 +216,9 @@ function scopePath(raw: string, roots: readonly string[]): string {
   return isAbsolute(p) ? norm : norm === "" ? "." : norm;
 }
 
+/** 本地读取模式读的是本机的文件（m7-spec 7.5，第 20 节第 3 题）：服务器上的工作区、项目这一版拒绝。 */
+export const REMOTE_LOCAL_READ_MESSAGE = "服务器上的项目不能用本地读取，改用 Dot 的 workspace_read";
+
 interface Scope {
   roots: string[];
   workspaceIds: string[];
@@ -241,11 +245,16 @@ function localScope(d: Draft, dot: Dot, workspaceIds: readonly string[], paths: 
         if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", `工作区 ${id} 不属于你绑定的项目`);
         if (ws.kind === "merge_temp") reject("bad_request", "合并检查用的临时工作区不能读");
         if (ws.status !== "ready") reject("invalid_state", `工作区 ${id} 现在是 ${ws.status}，不能读`);
+        if (workspaceMachineId(d, ws) !== null) reject("bad_request", `工作区 ${id} 在服务器上：${REMOTE_LOCAL_READ_MESSAGE}`);
         return ws;
       });
     } else {
       wss = d.find("workspaces", { kind: "project_root", status: "ready" }).filter((w) => dot.projectIds.includes(w.projectId));
       if (wss.length === 0) reject("invalid_state", "没有可读的根目录：你没有绑定项目，或者项目目录不可用。请用 workspaceIds 指定工作区");
+      // 绑定的项目里有服务器上的：本地读取只读本机的文件，不悄悄跳过（m7-spec 7.5）
+      if (wss.some((w) => workspaceMachineId(d, w) !== null)) {
+        reject("bad_request", `你绑定的项目里有服务器上的：${REMOTE_LOCAL_READ_MESSAGE}；要读本机的项目，用 workspaceIds 指定本机的工作区`);
+      }
     }
     roots = [...new Set(wss.map((w) => w.path))];
     wsIds = wss.map((w) => w.id);

@@ -47,7 +47,7 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { effectMachineId } from "./remote/effect-machine.ts";
-import { Git } from "./git/index.ts";
+import { Git, GitError } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
 import { contextWindowVia } from "./http/memory-reads.ts";
@@ -99,7 +99,8 @@ import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
 import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install-record.ts";
-import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
+import { createDataFileReader } from "./runtime/data-files.ts";
+import { docDiffFor, machineOfWorkspace, probeProjectDir, probeRemoteProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { createLocalHost } from "./host/local.ts";
@@ -803,11 +804,22 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       redactText: redactText,
-      headCommit: async (cwd) => {
+      // 按工作区所在的机器取 Git（m7-spec 7.3）：服务器连不上时抛 MachineUnavailableError，不当成"没有 HEAD"
+      // （不然 startCommit 会悄悄变空、doc_diff 直接拒绝）。只有 git 自己说没有 HEAD（GitError）才是 null。
+      headCommit: async (ws) => {
+        const machineId = machineOfWorkspace(store, ws);
+        if (machineId === null) {
+          try {
+            return (await git.repo(ws.path).out(["rev-parse", "--verify", "HEAD"])) || null;
+          } catch {
+            return null;
+          }
+        }
         try {
-          return (await git.repo(cwd).out(["rev-parse", "--verify", "HEAD"])) || null;
-        } catch {
-          return null;
+          return (await machines.git(machineId).repo(ws.path).out(["rev-parse", "--verify", "HEAD"])) || null;
+        } catch (e) {
+          if (e instanceof GitError) return null;
+          throw e;
         }
       },
       workflowWorkspaceState: async (cwd) => { const repo = git.repo(cwd); return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
@@ -818,7 +830,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     recorder,
   );
 
-  const readTextFile = (p: string) => readFile(p, "utf8");
+  // 只读本机数据目录下的 outputs/、reports/、info/（m7-spec 7.4）
+  const readTextFile = createDataFileReader([paths.outputsDir, paths.reportsDir, infoRootDir(paths.dataDir)]);
+  // Dot 读工作区（m7-spec 7.1）：按工作区所在的机器分派；machines 在后面才建，读的时候才用到
+  const workspaceIo = { git, store, remote: (machineId: string) => machines.workspaceIo(machineId) };
   const dots = new DotRuntimeManager({
     sink: bus,
     feed: bus,
@@ -827,8 +842,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ids: idGen,
     randomBytes,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
-    workspaceRead: workspaceReadFor({ git, store }),
-    docDiff: docDiffFor({ git, store }),
+    workspaceRead: workspaceReadFor(workspaceIo),
+    docDiff: docDiffFor(workspaceIo),
     readTextFile,
     // info_read 从任务目录的 result.md 读全文；info_search 的 web 问题提交前先去掉已知密钥（m2-spec 4.2、4.5）
     dataDir: paths.dataDir,
@@ -1240,7 +1255,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
         }),
       purgeSettled: (commandId) => dots.purgeSettled(commandId),
-      probeProject: (root) => probeProjectDir(git, root),
+      // 服务器上的项目经助手的 ws.probeProject（m7-spec 2.4、7.1）；git 低于 2.38 不让登记（第 20 节第 5 题）
+      probeProject: (root, machineId) => {
+        if (machineId === null) return probeProjectDir(git, root);
+        const m = store.get("machines", machineId);
+        if (!m) return Promise.resolve({ isGitRepo: false, defaultBranch: "main", problem: `服务器 ${machineId} 不存在` });
+        return probeRemoteProjectDir(machines.workspaceIo(machineId), m.facts?.distro ?? null, root);
+      },
       // settings.info.allowedDirs 的核对（m2-spec 4.6）。
       checkSettingsPatch: (patch) =>
         checkInfoSettingsPatch(patch, { dataDir: paths.dataDir, home: hostHome, masterKeyFile: paths.masterKeyFile, platform }),

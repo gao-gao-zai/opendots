@@ -94,8 +94,15 @@ export interface HttpAppDeps {
   purgeLeak?: (commandId: string, input: PurgeLeakInput) => Promise<unknown>;
   /** purgeLeak 改写过的命令提交完了（被接受、被拒绝、算重复或者没提交成）。 */
   purgeSettled?: (commandId: string) => void;
-  /** 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。 */
-  probeProject?: (rootPath: string) => Promise<{ isGitRepo: boolean; defaultBranch: string }>;
+  /**
+   * 登记项目前探测目录（git rev-parse）；结果覆盖 project.create 里的 isGitRepo、defaultBranch。
+   * 里程碑 7（m7-spec 2.4、7.1）：machineId 不为 null 时经助手的 ws.probeProject 在服务器上探测，rootPath 换成 realpath 以后的；
+   * problem 不为空时拒绝登记（连不上、不是目录、服务器的 git 低于 2.38，第 20 节第 5 题）。
+   */
+  probeProject?: (
+    rootPath: string,
+    machineId: string | null,
+  ) => Promise<{ isGitRepo: boolean; defaultBranch: string; rootPath?: string; problem?: string }>;
   /**
    * 提交 settings.update 之前的核对（m2-spec 7.6 `allowedDirs`、4.6）：传网页给的 patch，返回拒绝理由，没问题返回 null。
    * 要知道文件系统根、主目录、数据目录、主密钥所在目录，决策函数是纯函数做不了，放在这里。D 块实现，在 `server/src/app.ts` 接上。

@@ -28,6 +28,7 @@ import { MachineUnavailableError } from "./errors.ts";
 import { createRemoteHost } from "./host.ts";
 import { isolationOf } from "./mux.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
+import { createRemoteWorkspaceIo, type RemoteWorkspaceIo } from "./ws-read.ts";
 
 export interface MachineRegistryDeps {
   store: Pick<ReadStore, "get" | "find" | "platformState">;
@@ -146,6 +147,21 @@ export class MachineRegistry {
   /** 这台机器的 Git（6.1）：binary 是探测到的 git，hooksDir 是服务器上的 `clients/<实例编号>/empty-hooks`，环境是服务器的事实。 */
   git(machineId: string): Git {
     return this.entry(machineId).git;
+  }
+
+  /**
+   * Dot 读这台机器上的文件、登记项目前探测（第 7 节，D1）：经这条连接上的助手的 ws.*。机器记录不在抛错（绝不回落本机）；
+   * 调用时不要求连着，每次读时才找连接，连不上抛 MachineUnavailableError。
+   */
+  workspaceIo(machineId: string): RemoteWorkspaceIo {
+    const m = this.deps.store.get("machines", machineId);
+    if (!m) throw new Error(`服务器 ${machineId} 不在了`);
+    return createRemoteWorkspaceIo({
+      machineId,
+      machineName: m.name,
+      gitBinary: m.facts?.programs.git?.path ?? null,
+      session: () => this.get(machineId)?.current ?? null,
+    });
   }
 
   private entry(machineId: string): { key: string; host: Host; git: Git } {

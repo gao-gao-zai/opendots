@@ -13,9 +13,36 @@ import type { Readable } from "node:stream";
 import { PlatformLockTracker, indexLockPathOf, stampOf, type LockHost, type LockStamp } from "@opendots/server/git/locks";
 import { nodeHostFs } from "@opendots/server/host/local";
 import { type Backend, type ContainerHandle, delay, type Launched, waitExit } from "@opendots/server/process/backend";
+import type { Exec, ExecOptions, ExecResult } from "@opendots/server/git/exec";
 import type { Channel, Mux } from "../protocol/mux.ts";
-import { type Handler, type HandlerContext, OpError } from "../protocol/rpc.ts";
-import { FS_ERROR, GIT_RUN_MAX_STDERR, type GitRunParams, type GitRunResult, RPC_ERROR } from "../protocol/schema.ts";
+import { type Handler, OpError } from "../protocol/rpc.ts";
+import { FS_ERROR, GIT_RUN_MAX_STDERR, GIT_RUN_MAX_STDOUT, type GitRunParams, type GitRunResult, RPC_ERROR } from "../protocol/schema.ts";
+
+/** git 的输出往哪写：本机开的通道（git.run），或者助手自己收进内存（ws.*，D1）。Channel 满足这个样子。 */
+export interface OutSink {
+  readonly destroyed: boolean;
+  write(b: Buffer): boolean;
+  once(ev: "drain" | "close", f: () => void): unknown;
+}
+
+/** 收进内存的输出（助手自己跑的平台 git，ws.read 等用）。 */
+class MemorySink implements OutSink {
+  readonly destroyed = false;
+  readonly chunks: Buffer[] = [];
+  write(b: Buffer): boolean {
+    this.chunks.push(b);
+    return true;
+  }
+  once(): this {
+    return this;
+  }
+  text(): string {
+    return Buffer.concat(this.chunks).toString("utf8");
+  }
+}
+
+/** 跑一条平台 git 要的参数（git.run 的参数去掉通道）。 */
+type RunSpec = Omit<GitRunParams, "stdio">;
 
 /** 服务器自己的文件和路径（助手跑在服务器上）。 */
 export const SERVER_LOCK_HOST: LockHost = { fs: nodeHostFs, pathApi: posix };
@@ -68,7 +95,7 @@ export class GitRunner {
       // 本机不往这两个通道写，读端读空（对方的 END 才能让通道收掉）
       out.resume();
       err.resume();
-      const run = this.run(p, out, err, ctx).finally(() => {
+      const run = this.run(p, out, err, ctx.signal).finally(() => {
         out.end();
         err.end();
       });
@@ -97,10 +124,10 @@ export class GitRunner {
     this.okBinaries.add(binary);
   }
 
-  private async run(p: GitRunParams, out: Channel, err: Channel, ctx: HandlerContext): Promise<GitRunResult> {
+  private async run(p: RunSpec, out: OutSink, err: OutSink, signal: AbortSignal): Promise<GitRunResult> {
     if (this.closing) throw new OpError(FS_ERROR.closing, "助手正在收尾");
     await this.checkBinary(p.binary);
-    if (ctx.signal.aborted) throw new OpError(RPC_ERROR.cancelled, "本机取消了");
+    if (signal.aborted) throw new OpError(RPC_ERROR.cancelled, "本机取消了");
     const L = SERVER_LOCK_HOST;
     let before: LockStamp | null = null;
     if (p.lockEvidence) {
@@ -110,7 +137,7 @@ export class GitRunner {
     const leave = this.locks.enter(p.cwd);
     let stopped: "timeout" | "aborted" | "overflow" | null = null;
     try {
-      return await this.exec(p, out, err, ctx, (k) => {
+      return await this.exec(p, out, err, signal, (k) => {
         stopped ??= k;
       });
     } finally {
@@ -122,10 +149,10 @@ export class GitRunner {
   }
 
   private async exec(
-    p: GitRunParams,
-    out: Channel,
-    err: Channel,
-    ctx: HandlerContext,
+    p: RunSpec,
+    out: OutSink,
+    err: OutSink,
+    signal: AbortSignal,
     markStopped: (k: "timeout" | "aborted" | "overflow") => void,
   ): Promise<GitRunResult> {
     this.ran = true;
@@ -141,7 +168,7 @@ export class GitRunner {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stop: (k: "timeout" | "aborted" | "overflow") => void = () => {};
-    const forward = (src: Readable, ch: Channel, onChunk: (b: Buffer) => Buffer | null): Promise<void> =>
+    const forward = (src: Readable, ch: OutSink, onChunk: (b: Buffer) => Buffer | null): Promise<void> =>
       new Promise((resolve) => {
         src.on("error", () => {});
         src.on("data", (b: Buffer) => {
@@ -187,14 +214,14 @@ export class GitRunner {
     const timer = setTimeout(() => stop("timeout"), p.timeoutMs);
     timer.unref?.();
     const onAbort = (): void => stop("aborted");
-    ctx.signal.addEventListener("abort", onAbort, { once: true });
-    if (ctx.signal.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
     let st: { code: number | null; signal: string | null };
     try {
       st = await exitP;
     } finally {
       clearTimeout(timer);
-      ctx.signal.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
     }
     // 根进程退出了：容器里剩下的后代也要确认结束（D-174：不能有平台的 git 还拿着锁）
     for (let attempt = 1; ; attempt++) {
@@ -228,6 +255,44 @@ export class GitRunner {
       timedOut: how === "timeout",
       stdoutBytes: Math.min(stdoutBytes, p.maxStdout),
       stderrTruncated: stderrBytes > GIT_RUN_MAX_STDERR,
+    };
+  }
+
+  /**
+   * 助手自己跑一条平台 git、输出收进内存（ws.read、ws.docDiff、ws.probeProject，m7-spec 7.2）：和 git.run 一样只认探测到的 git、
+   * 在平台容器里跑、进程树确认结束才回。符合 git 的 Exec 接口：超时回 timedOut、code 为 null；取消时 reject（AbortError）。
+   * stdout 上限和 git.run 一样 8 MiB，超了 reject（output_too_large）。
+   */
+  capture(signal: AbortSignal): Exec {
+    return async (file: string, args: readonly string[], o: ExecOptions): Promise<ExecResult> => {
+      const out = new MemorySink();
+      const err = new MemorySink();
+      const sig = o.signal ? AbortSignal.any([signal, o.signal]) : signal;
+      try {
+        const r = await this.run(
+          {
+            binary: file,
+            args: [...args],
+            cwd: o.cwd,
+            env: o.env,
+            input: o.input ?? null,
+            timeoutMs: o.timeoutMs ?? 5 * 60_000,
+            maxStdout: GIT_RUN_MAX_STDOUT,
+            lockEvidence: o.lockEvidence === true,
+          },
+          out,
+          err,
+          sig,
+        );
+        return { code: r.code, stdout: out.text(), stderr: err.text(), ...(r.timedOut ? { timedOut: true } : {}) };
+      } catch (e) {
+        if (e instanceof OpError && e.code === RPC_ERROR.cancelled) {
+          const a = new Error("操作已取消");
+          a.name = "AbortError";
+          throw a;
+        }
+        throw e;
+      }
     };
   }
 

@@ -23,7 +23,8 @@ export const ARTIFACT = "remote-helper.mjs";
 /** 允许打进助手的来源（绝对路径，正斜杠）。 */
 /**
  * 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。
- * 进程隔离（H2）；平台 git 的锁的记账和本机的文件操作（G1：git.run 的 lockEvidence、fs.*）。
+ * 进程隔离（H2）；平台 git 的锁的记账和本机的文件操作（G1：git.run 的 lockEvidence、fs.*）；
+ * Dot 读服务器上的文件（D1：ws.read、ws.docDiff 复用 S/workspace/read.ts，7.2、3.5"读文件复用 S/workspace/read.ts"）。
  */
 export const REUSED_SERVER_FILES: readonly string[] = [
   ...["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map((n) => `process/${n}.ts`),
@@ -32,6 +33,10 @@ export const REUSED_SERVER_FILES: readonly string[] = [
   "git/exec.ts",
   "host/local.ts",
   "host/api.ts",
+  "git/status.ts",
+  "workspace/read.ts",
+  "workspace/docs.ts",
+  "workspace/glob.ts",
 ].map((n) => `${REPO_SLASH}/packages/server/src/${n}`);
 
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [

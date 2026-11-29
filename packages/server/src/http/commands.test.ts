@@ -166,6 +166,29 @@ describe("命令路由", () => {
     });
   });
 
+  it("登记服务器上的项目（m7-spec 2.4）：按机器探测，路径换成 realpath 以后的；有问题（git 太旧等）就 400，不提交", async () => {
+    const probed: [string, string | null][] = [];
+    const h = await makeHarness({
+      probeProject: async (root, machineId) => {
+        probed.push([root, machineId]);
+        if (root === "/srv/old") return { isGitRepo: true, defaultBranch: "main", rootPath: root, problem: "服务器 gpu1 上的 git 是 2.34.1，要 2.38.0 以上才能登记项目" };
+        return { isGitRepo: true, defaultBranch: "dev", rootPath: "/data/real/p" };
+      },
+    });
+    await h.request("POST", "/api/v1/projects", { body: { commandId: "c-r1", name: "p", rootPath: "/srv/link/p", machineId: "mch_1" } });
+    expect(probed).toEqual([["/srv/link/p", "mch_1"]]);
+    expect(h.sink.last?.body).toMatchObject({ type: "project.create", payload: { rootPath: "/data/real/p", machineId: "mch_1", isGitRepo: true, defaultBranch: "dev" } });
+    const n = h.sink.commands.length;
+    const bad = await h.request("POST", "/api/v1/projects", { body: { commandId: "c-r2", name: "q", rootPath: "/srv/old", machineId: "mch_1" } });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as ErrorJson).error.message).toMatch(/2\.38\.0 以上/);
+    expect(h.sink.commands.length).toBe(n);
+    // 本机的项目：machineId 为 null，路径不改
+    await h.request("POST", "/api/v1/projects", { body: { commandId: "c-r3", name: "l", rootPath: "/home/me/l" } });
+    expect(probed.at(-1)).toEqual(["/home/me/l", null]);
+    expect(h.sink.last?.body).toMatchObject({ payload: { rootPath: "/home/me/l" } });
+  });
+
   it("改设置前按 checkSettingsPatch 核对本机路径（m2-spec 4.6）：有理由就 400，不提交", async () => {
     const seen: unknown[] = [];
     const h = await makeHarness({

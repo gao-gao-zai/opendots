@@ -467,6 +467,91 @@ export const fsListResultSchema = z
 export const fsWriteManagedParamsSchema = z.object({ path: posixPathSchema, data: z.string().max(FS_WRITE_MAX) }).strict();
 const emptyResult = z.object({}).strict();
 
+// ---- Dot 读服务器上的文件（D1：m7-spec 第 7 节、3.6） ----
+
+/** `ws.read` 的操作（和本机 workspace_read 的 op 一样）。 */
+export const WS_READ_OPS = ["tree", "files", "branches", "log", "diffstat", "doc_toc", "doc_section"] as const;
+/** 读的错误码（和本机 S/workspace/read.ts 的 ReadErrorCode 一样）。 */
+export const WS_READ_ERROR_CODES = ["bad_request", "invalid_path", "not_found", "not_doc", "too_large", "git"] as const;
+/**
+ * 一次回复里文字的上限（7.2"一次回复 ≤ 1 MiB；超了截断，标截断了"）：按 JSON 转义以后的 UTF-8 字节数算，
+ * 给 RES 的其余字段留 16 KiB，整条控制 JSON 不超过 1 MiB。
+ */
+export const WS_READ_MAX_TEXT_JSON_BYTES = LIMITS.maxControlJson - 16 * 1024;
+
+/** 文档规则（项目的 docRules，glob）：本机给，助手按它先判一遍是不是文档，本机回来再判一遍（7.3）。 */
+const docRulesSchema = z.array(noNul(1024).min(1)).max(1000);
+
+const wsTarget = {
+  /** 探测到的 git（和 git.run 一样只认它，3.6）。 */
+  git: posixPathSchema,
+  /** 工作区目录（服务器上的绝对路径，助手 realpath 后核对路径在它里面，7.2）。 */
+  workspacePath: posixPathSchema,
+  docRules: docRulesSchema,
+};
+
+export const wsReadParamsSchema = z
+  .object({
+    ...wsTarget,
+    params: z
+      .object({
+        op: z.enum(WS_READ_OPS),
+        path: noNul(4096).optional(),
+        section: noCtl(64).optional(),
+        from: noCtl(1024).optional(),
+        to: noCtl(1024).optional(),
+        limit: z.number().int().min(1).max(10_000).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+export type WsReadParams = z.infer<typeof wsReadParamsSchema>;
+
+/** `ws.docDiff`：这个 Agent 的起点提交到现在的文档 diff，一次一页，offset 按码点数（7.3）。 */
+export const wsDocDiffParamsSchema = z
+  .object({
+    ...wsTarget,
+    startCommit: noCtl(256).min(1),
+    path: noNul(4096).min(1),
+    offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+export type WsDocDiffParams = z.infer<typeof wsDocDiffParamsSchema>;
+
+/** `ws.read`、`ws.docDiff` 的结果：读成了，或者读的错误（不是协议错误，原样给 Dot 看）。 */
+export const wsReadResultSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("ok"),
+      text: z.string().max(WS_READ_MAX_TEXT_JSON_BYTES),
+      truncated: z.boolean(),
+      /** doc_diff 还有后续时下一页的偏移（码点）。 */
+      nextOffset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+      /** 读文档的操作（doc_toc、doc_section、doc_diff）：解析后（跟随符号链接以后）的相对路径，本机按它再判一遍文档规则；别的操作为 null。 */
+      docPath: noNul(4096).nullable(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("error"), code: z.enum(WS_READ_ERROR_CODES), message: z.string().max(4096) }).strict(),
+]);
+export type WsReadResult = z.infer<typeof wsReadResultSchema>;
+
+/** `ws.probeProject`（2.4、3.6）：登记项目前看服务器上的目录。 */
+export const wsProbeProjectParamsSchema = z.object({ git: posixPathSchema, path: posixPathSchema }).strict();
+export const wsProbeProjectResultSchema = z
+  .object({
+    /** realpath 以后的路径；不存在为 null。 */
+    realPath: posixPathSchema.nullable(),
+    isDir: z.boolean(),
+    /** 是 git 仓库，而且仓库的顶层就是这个目录（不是哪个仓库里的子目录）。 */
+    isGitRepo: z.boolean(),
+    /** 当前签出的分支；不是仓库、HEAD 分离时为 null。 */
+    defaultBranch: noCtl(256).nullable(),
+    /** `git version` 的输出（第 20 节第 5 题：低于 2.38 不让登记）；读不到为 null。 */
+    gitVersion: noCtl(200).nullable(),
+  })
+  .strict();
+export type WsProbeProjectResult = z.infer<typeof wsProbeProjectResultSchema>;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -493,6 +578,9 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "fs.mkdirp": { params: pathParams, result: emptyResult },
   "fs.removeManaged": { params: pathParams, result: emptyResult },
   "fs.writeManaged": { params: fsWriteManagedParamsSchema, result: emptyResult },
+  "ws.read": { params: wsReadParamsSchema, result: wsReadResultSchema },
+  "ws.docDiff": { params: wsDocDiffParamsSchema, result: wsReadResultSchema },
+  "ws.probeProject": { params: wsProbeProjectParamsSchema, result: wsProbeProjectResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */
