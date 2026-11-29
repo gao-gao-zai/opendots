@@ -14,7 +14,7 @@
 import type { AgentRuntime, DataDirState } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { isRemoteEntity, joinUnder, relativeUnder, relocatePath, rewriteEntityPaths } from "../path-rewrite.ts";
+import { isRemoteEntity, joinUnder, relativeUnder, relocatePath, remoteProjectIdsOf, rewriteEntityPaths } from "../path-rewrite.ts";
 import type { Collection, Entities } from "../state.ts";
 import { notify, reject } from "./helpers.ts";
 import { stateDirName } from "./runtime-records.ts";
@@ -62,9 +62,10 @@ const PLATFORM_ACTORS = new Set(["runtime", "startup", "executor"]);
 
 /** 搬家后这条命令里可能被别的处理读写的实体：先换好路径放进草稿（见文件头）。 */
 function prePutMoved(d: Draft, from: string, to: string): void {
+  const ctx = { remoteProjectIds: remoteProjectIdsOf(d.find("projects", {})) };
   const put = <C extends Collection>(c: C, list: readonly Entities[C][]) => {
     for (const e of list) {
-      const next = rewriteEntityPaths(c, e, from, to);
+      const next = rewriteEntityPaths(c, e, from, to, ctx);
       if (next) d.put(c, next);
     }
   };

@@ -428,9 +428,13 @@ export class EffectExecutor {
     }
   }
 
-  /** 动作所在的机器删了时返回记失败的说明，否则 null。 */
+  /**
+   * 动作所在的机器删了时返回记失败的说明，否则 null。删机器时排的断开（machine.delete 排在 machine.deleted 之后）
+   * 不算：它要断 ssh、关转发、删主机密钥行，正是删机器的收尾。
+   */
   private deletedMachineMessage(r: EffectRecord): string | null {
     if (this.deletedMachines.size === 0) return null;
+    if (r.body.type === "machine.connect" && r.body.payload.action === "disconnect") return null;
     const machineId = this.machineOfEffect(r);
     return machineId === null ? null : (this.deletedMachines.get(machineId) ?? null);
   }

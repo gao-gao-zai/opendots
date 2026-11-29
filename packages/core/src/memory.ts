@@ -30,7 +30,7 @@ import {
   type SystemStatus,
 } from "@opendots/contracts";
 import type { DecideOutput } from "./draft.ts";
-import { PATH_REWRITE_COLLECTIONS, rewriteEntityPaths, rewriteSettingsPaths } from "./path-rewrite.ts";
+import { PATH_REWRITE_COLLECTIONS, remoteProjectIdsOf, rewriteEntityPaths, rewriteSettingsPaths } from "./path-rewrite.ts";
 import {
   type Collection,
   type EffectWhere,
@@ -433,10 +433,11 @@ export class MemoryState implements StateView {
         break;
       case "data_dir_moved":
         // 按 contracts 的 ABS_PATH_REWRITE 改写内存里的实体和设置（和 server/src/store/path-rewrite.ts 用同一份纯函数）。
+        const ctx = { remoteProjectIds: remoteProjectIdsOf(this.table("projects").values()) };
         for (const c of PATH_REWRITE_COLLECTIONS) {
           const t = this.table(c);
           for (const [k, e] of t) {
-            const next = rewriteEntityPaths(c, e, p.from, p.to);
+            const next = rewriteEntityPaths(c, e, p.from, p.to, ctx);
             if (next) t.set(k, next);
           }
         }

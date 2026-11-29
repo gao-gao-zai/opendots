@@ -368,6 +368,25 @@ describe("EffectExecutor：机器连不上（m7-spec 4.8）", () => {
     expect(h.results().find((r) => r.effectId === a1)).toMatchObject({ result: { failureKind: "other", message: msg }, error: msg });
   });
 
+  it("机器删了：删机器时排的断开照常做（断 ssh、删主机密钥行），别的 machine.connect 记失败", async () => {
+    const actions: string[] = [];
+    const h = setup({
+      "machine.connect": async (r) => {
+        actions.push(r.body.payload.action);
+        return {};
+      },
+    });
+    const connect = h.add({ type: "machine.connect", payload: { machineId: "mch_1", action: "connect" } });
+    const disconnect = h.add({ type: "machine.connect", payload: { machineId: "mch_1", action: "disconnect" } });
+    // 和 machine.delete 一样：machine.deleted 先于动作的执行被看到
+    h.exec.notifyCommitted({ events: [{ body: { type: "machine.deleted", payload: { id: "mch_1" } } }] });
+    h.exec.start();
+    await h.exec.drain();
+    expect(h.store.get(connect)).toMatchObject({ status: "failed" });
+    expect(h.store.get(disconnect)).toMatchObject({ status: "succeeded" });
+    expect(actions).toEqual(["disconnect"]);
+  });
+
   it("机器删的时候还在跑的：跑完再抛机器错误就记失败，不再重排", async () => {
     const gate = deferred<void>();
     const h = setup({

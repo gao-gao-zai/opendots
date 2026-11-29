@@ -35,7 +35,9 @@
 
 - 补了 `machine.probe`（what: host_key 或 facts）、`machine.connect`（action: connect、disconnect、reconnect）、`machine.install_sdk` 三个动作，排在 `machine:<编号>` 队列上。
 - 确认指纹后自动连一次，确认身份后重连一次；停用时断开、启用时连接；改别名、端口、设置不自动重连，下次连接生效。
-- 删机器比 4.5 末条更严：还要求这台机器上没有没停下的 Agent。没 Agent 用过的远端条目删掉，用过的停用留着。
+- 删机器比 4.5 末条更严：还要求这台机器上没有没停下的 Agent。没 Agent 用过的远端条目删掉，用过的停用留着，名字改成"Codex@<名>（服务器已删除）"（撞了加序号），让出名字，以后还能登记同名的服务器。删机器时排的断开（断 ssh、关转发、删主机密钥行）执行器照常做，不当成"机器已删、动作没做"。
+- 任务单要先定方案（ask_before_design_build）时，服务器上的 Codex@<机器>、Claude@<机器> 按本机内置的 Codex、Claude 绑定和核对单模型授权（`singleExecutor`）：服务器上的项目用不了工作流、批不了新方案，没定方案的用默认执行者派，提示不再叫去申请方案。
+- 搬数据目录时，服务器上的项目的合并（Merge 没有 machineId）的 checkedOutAt 也不改写（按项目的 machineId 认）。
 - 远端 `project.create` 在 core 里另核对：机器在、连着、路径是 posix 绝对路径、是 git 仓库。
 - 条目换算时默认条目是 ACP 的，按 Codex 换（规格没说）。
 - 工作流碰到服务器上的 Agent、工作区或项目，一律报 `config_mismatch`。

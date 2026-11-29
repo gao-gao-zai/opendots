@@ -146,13 +146,30 @@ export function isRemoteEntity(entity: unknown): boolean {
   return typeof m === "string" && m !== "";
 }
 
-/** 一个实体里要改写的路径换成新目录下的（m5-spec 13.4）。没有要改的返回 null（调用方不用写回）。服务器上的实体不改（isRemoteEntity）。 */
-export function rewriteEntityPaths<C extends Collection>(c: C, entity: Entities[C], from: string, to: string): Entities[C] | null {
+/** 搬数据目录时的上下文：在服务器上的项目（Project.machineId 不为 null）的编号。 */
+export interface PathRewriteContext {
+  remoteProjectIds?: ReadonlySet<string>;
+}
+
+/**
+ * 一个实体里要改写的路径换成新目录下的（m5-spec 13.4）。没有要改的返回 null（调用方不用写回）。服务器上的实体不改（isRemoteEntity）。
+ * 合并（Merge）自己没有 machineId：项目在服务器上的，checkedOutAt 是服务器上的路径（m7-spec 6.5），也不改（12.5），
+ * 所以调用方要给 ctx.remoteProjectIds（用 remoteProjectIdsOf 算）。
+ */
+export function rewriteEntityPaths<C extends Collection>(c: C, entity: Entities[C], from: string, to: string, ctx: PathRewriteContext = {}): Entities[C] | null {
   if (isRemoteEntity(entity)) return null;
+  if (c === "merges" && ctx.remoteProjectIds?.has((entity as Entities["merges"]).projectId)) return null;
   const name = Object.keys(ENTITY_COLLECTION).find((k) => ENTITY_COLLECTION[k] === c);
   if (!name) return null;
   const out = rewriteBy(name, entity, from, to);
   return out === entity ? null : (out as Entities[C]);
+}
+
+/** 在服务器上的项目的编号（给 rewriteEntityPaths 的 ctx.remoteProjectIds）。 */
+export function remoteProjectIdsOf(projects: Iterable<{ id: string; machineId?: string | null }>): Set<string> {
+  const out = new Set<string>();
+  for (const p of projects) if (isRemoteEntity(p)) out.add(p.id);
+  return out;
 }
 
 /** 设置里的 codex.codexHome、codex.binary（m5-spec 13.4）。没有要改的返回 null。 */

@@ -119,4 +119,22 @@ describe("搬数据目录跳过服务器上的实体（m7-spec 12.5）", () => {
     expect(relocationNote(d, s.get("agents", "ag_remote"))).toBeNull();
     expect(relocationNote(d, s.get("agents", "ag_rhost"))).toBeNull();
   });
+
+  it("合并没有 machineId：项目在服务器上的，checkedOutAt 不改，哪怕和本机的旧目录同名；本机项目的照旧改", () => {
+    const { s, rootWs } = setupToolset(4, { maxAgents: 10 });
+    const root = s.get("workspaces", rootWs);
+    const prj = s.get("projects", root.projectId);
+    s.state.applyEvent({ type: "project.created", payload: { ...prj, id: "prj_r", rootPath: "/data/od/x", machineId: MID } } as EventBody);
+    const merge = (id: string, projectId: string) =>
+      ({ id, projectId, dotId: "dot_x", workOrderId: null, sourceBranch: "a", targetBranch: "main", status: "blocked", oldTarget: null, mergeCommit: null, tree: null,
+        conflictFiles: [], checkRunId: null, tempWorkspaceId: null, checkedOutAt: `${OLD}/x`, attempt: 1, message: null, createdAt: T, updatedAt: T, checkSkip: null }) as Entities["merges"];
+    s.state.applyEvent({ type: "merge.updated", payload: merge("mrg_l", root.projectId) } as EventBody);
+    s.state.applyEvent({ type: "merge.updated", payload: merge("mrg_r", "prj_r") } as EventBody);
+    expect(rewriteEntityPaths("merges", s.get("merges", "mrg_r"), OLD, NEW)?.checkedOutAt).toBe(`${NEW}/x`);
+    expect(rewriteEntityPaths("merges", s.get("merges", "mrg_r"), OLD, NEW, { remoteProjectIds: new Set(["prj_r"]) })).toBeNull();
+    expect(s.try("runtime", { type: "data_dir.record", payload: { path: OLD } } as CommandBodyInput).ok).toBe(true);
+    expect(s.try("runtime", { type: "data_dir.record", payload: { path: NEW, from: OLD, moveId: "mov_1" } } as CommandBodyInput).ok).toBe(true);
+    expect(s.get("merges", "mrg_l").checkedOutAt).toBe(`${NEW}/x`);
+    expect(s.get("merges", "mrg_r").checkedOutAt).toBe(`${OLD}/x`);
+  });
 });

@@ -13,6 +13,7 @@ import {
 import { USER_ONLY_COMMANDS } from "../src/decide.ts";
 import { MACHINE_PLATFORM_COMMANDS, MACHINE_USER_COMMANDS } from "../src/handlers/machine.ts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
+import { workflowAgentProblem } from "../src/handlers/workflow-state.ts";
 import { CoreSim } from "../src/testing.ts";
 import { MODEL, setup } from "./regress/helpers.ts";
 import { fx } from "./workflow-fixtures.ts";
@@ -232,6 +233,28 @@ describe("machine.delete（m7-spec 4.5 末、8.1、4.8）", () => {
   });
 });
 
+describe("machine.delete：有 Agent 用过的条目停用留着，名字让出来", () => {
+  it("留着的条目改名、停用；以后同名的服务器照常登记，它的条目用回原来的名字", () => {
+    const s = new CoreSim();
+    const { machineId } = createMachine(s);
+    const codex = remoteRuntime(s, "codex", machineId, "Codex@gpu1");
+    remoteRuntime(s, "claude", machineId, "Claude@gpu1");
+    s.state.applyEvent({ type: "agent.updated", payload: { id: "ag_old", runtimeId: codex.id, machineId, status: "archived", sessionLoaded: false, title: "旧", executionKind: "host", workspaceId: null } as never });
+    s.run("user", { type: "machine.delete", payload: { machineId } });
+    expect(s.state.get("agentRuntimes", remoteRuntimeId("claude", machineId))).toBeNull();
+    expect(s.get("agentRuntimes", codex.id)).toMatchObject({ enabled: false, name: "Codex@gpu1（服务器已删除）" });
+    const again = createMachine(s).machineId;
+    expect(s.get("machines", again).name).toBe("gpu1");
+    // 再删一次同名的：留着的条目名字不撞
+    remoteRuntime(s, "codex", again, "Codex@gpu1");
+    s.state.applyEvent({ type: "agent.updated", payload: { id: "ag_old2", runtimeId: remoteRuntimeId("codex", again), machineId: again, status: "archived", sessionLoaded: false, title: "旧二", executionKind: "host", workspaceId: null } as never });
+    s.run("user", { type: "machine.delete", payload: { machineId: again } });
+    expect(s.get("agentRuntimes", remoteRuntimeId("codex", again)).name).toBe("Codex@gpu1（服务器已删除 2）");
+    expect(s.get("agentRuntimes", codex.id).name).toBe("Codex@gpu1（服务器已删除）");
+    expect(createMachine(s).machineId).toBeTruthy();
+  });
+});
+
 describe("服务器上的项目：按 (machineId, rootPath) 判重（m7-spec 2.4、12.5）", () => {
   it("机器要连着，路径是规范化的 posix 绝对路径，是 git 仓库", () => {
     const s = new CoreSim();
@@ -354,6 +377,55 @@ describe("条目按机器换算（m7-spec 2.5、8.1，D-347）", () => {
     const legacy = dot("老点", 3);
     const r3 = s.run("dot", { type: "agent.spawn", payload: { dotId: legacy, workspaceId: ws, title: "改三", brief: "改", preset: "workspace_write" } } as CommandBodyInput);
     expect(s.get("agents", (r3.result as { agentId: string }).agentId)).toMatchObject({ runtimeId: remoteRuntimeId("codex", m), machineId: m });
+  });
+});
+
+describe("任务单要先定方案的 Dot 在服务器上的项目上派 Agent（m7-spec 1.2、8.1）", () => {
+  function world() {
+    const s = new CoreSim();
+    s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
+    const m = createMachine(s).machineId;
+    markReady(s, m);
+    const codex = remoteRuntime(s, "codex", m, "Codex@gpu1");
+    remoteRuntime(s, "claude", m, "Claude@gpu1");
+    const remote = remoteProject(s, m);
+    const local = s.run("user", { type: "project.create", payload: { name: "本机", rootPath: "/tmp/local", isGitRepo: true } }).result as { projectId: string; workspaceId: string };
+    s.state.applyEvent({ type: "dot.created", payload: fx.dot({ currentSessionId: null, workflowPolicy: "ask_before_design_build", skillIds: [], projectIds: [remote.projectId, local.projectId] }) });
+    const undecided = { mode: "ask_before_design_build", strategy: "undecided", workflowId: null, singleRuntimeId: null, singleModel: null, singleConfigHash: null } as const;
+    for (const id of ["wo_1", "wo_2"]) s.state.applyEvent({ type: "work_order.updated", payload: fx.workOrder({ id, status: "working", executionPolicy: undecided }) });
+    return { s, m, codex, ws: remote.workspaceId, localWs: local.workspaceId };
+  }
+  const spawn = (s: CoreSim, workOrderId: string, workspaceId: string, extra: Record<string, unknown> = {}) =>
+    s.try("user", { type: "agent.spawn", payload: { dotId: "dot_1", workOrderId, workspaceId, title: "看", brief: "看", preset: "read_only", ...extra } } as CommandBodyInput);
+  const agentOf = (s: CoreSim, r: ReturnType<typeof spawn>) => s.get("agents", (r as { result: { agentId: string } }).result.agentId);
+
+  it("没定方案：用默认的派到服务器上，绑成本机内置的同种执行者；之后本机、服务器上都对得上，调度不挡", () => {
+    const { s, m, codex, ws, localWs } = world();
+    const r = spawn(s, "wo_1", ws);
+    expect(r).toMatchObject({ ok: true });
+    expect(agentOf(s, r)).toMatchObject({ runtimeId: codex.id, machineId: m });
+    expect(s.get("workOrders", "wo_1").executionPolicy).toMatchObject({ strategy: "single", singleRuntimeId: "rt:codex" });
+    expect(workflowAgentProblem(s.state, agentOf(s, r), s.now)).toBeNull();
+    const r2 = spawn(s, "wo_1", ws);
+    expect(r2).toMatchObject({ ok: true });
+    const r3 = spawn(s, "wo_1", localWs);
+    expect(r3).toMatchObject({ ok: true });
+    expect(agentOf(s, r3)).toMatchObject({ runtimeId: "rt:codex", machineId: null });
+    expect(workflowAgentProblem(s.state, agentOf(s, r3), s.now)).toBeNull();
+  });
+
+  it("本机先定成单模型 Codex：服务器上派 Codex@<机器> 照样认；换成 Claude 拒绝，提示不叫你去申请方案", () => {
+    const { s, ws, localWs } = world();
+    expect(spawn(s, "wo_2", localWs)).toMatchObject({ ok: true });
+    const r = spawn(s, "wo_2", ws);
+    expect(r).toMatchObject({ ok: true });
+    expect(workflowAgentProblem(s.state, agentOf(s, r), s.now)).toBeNull();
+    const bad = spawn(s, "wo_2", ws, { runtimeName: "Claude@gpu1" });
+    expect(bad).toMatchObject({ ok: false, code: "forbidden" });
+    expect((bad as { message: string }).message).toContain("服务器上的项目用不了协作方案");
+    const bad2 = spawn(s, "wo_1", ws, { runtimeName: "Claude@gpu1" });
+    expect(bad2).toMatchObject({ ok: false, code: "forbidden" });
+    expect((bad2 as { message: string }).message).not.toContain("申请方案");
   });
 });
 

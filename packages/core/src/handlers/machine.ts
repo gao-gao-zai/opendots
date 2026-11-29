@@ -12,6 +12,7 @@ import {
   REMOTE_RUNTIME_KINDS,
   remoteRuntimeId,
   remoteRuntimeName,
+  type AgentRuntime,
   type AgentStatus,
   type Agent,
   type CommandType,
@@ -107,6 +108,15 @@ function runtimeNameCollision(d: Draft, name: string): string | null {
     if (runtimeByName(d, runtimeName)) return runtimeName;
   }
   return null;
+}
+
+/** 删机器时留着的条目的新名字："Codex@gpu1（服务器已删除）"，撞了加序号。已经改过的不再改。 */
+function retiredRuntimeName(d: Draft, rt: AgentRuntime): string {
+  if (rt.name.endsWith("）") && rt.name.includes("（服务器已删除")) return rt.name;
+  for (let n = 1; ; n++) {
+    const name = `${rt.name}（服务器已删除${n === 1 ? "" : ` ${n}`}）`;
+    if (!runtimeByName(d, name)) return name;
+  }
 }
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
@@ -292,7 +302,8 @@ export const machineHandlers: H = {
       const rt = d.get("agentRuntimes", remoteRuntimeId(kind, m.id));
       if (!rt) continue;
       if (d.count("agents", { runtimeId: rt.id }) === 0) d.emit({ type: "runtime.deleted", payload: { id: rt.id } });
-      else if (rt.enabled) d.put("agentRuntimes", { ...rt, enabled: false, updatedAt: d.now });
+      // 停用留着，名字改掉：条目名全局唯一，留着"Codex@<名>"以后就登记不了同名的服务器（Agent 删不掉，条目也删不掉）
+      else d.put("agentRuntimes", { ...rt, enabled: false, name: retiredRuntimeName(d, rt), updatedAt: d.now });
     }
     // 只有你能改 Dot 的 hostMachineIds（m7-spec 11.1）；机器没了，留着的编号也没用。
     for (const dot of d.find("dots", {})) {
