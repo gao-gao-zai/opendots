@@ -30,6 +30,7 @@
     "@opendots/adapter-codex": "workspace:*",
     "@opendots/contracts": "workspace:*",
     "@opendots/core": "workspace:*",
+    "@opendots/remote-helper": "workspace:*",
     "hono": "4.13.18",
     "ipaddr.js": "2.5.0",
     "isomorphic-git": "1.44.14",

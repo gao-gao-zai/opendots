@@ -6,7 +6,10 @@
   "license": "GPL-3.0-or-later",
   "exports": {
     ".": "./src/index.ts",
-    "./protocol": "./src/protocol/index.ts"
+    "./protocol": "./src/protocol/index.ts",
+    "./protocol/constants": "./src/protocol/constants.ts",
+    "./protocol/frame": "./src/protocol/frame.ts",
+    "./build": "./scripts/build-lib.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",
