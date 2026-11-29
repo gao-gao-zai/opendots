@@ -282,6 +282,9 @@ importers:
       '@opendots/core':
         specifier: workspace:*
         version: link:../core
+      '@opendots/remote-helper':
+        specifier: workspace:*
+        version: link:../remote-helper
       hono:
         specifier: 4.13.18
         version: 4.13.18

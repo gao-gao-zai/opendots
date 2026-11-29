@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// S/remote 测试共用：临时目录里的假服务器（只放 PATH 用得到的真工具的符号链接、假程序），假 ssh。
+// 不碰真的 home、~/.ssh，不连网；脚本在本机的 dash（/bin/sh）里真跑。
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import * as path from "node:path";
+import { resolveCommand } from "../process/resolve.ts";
+
+/** 探测、安装、run.sh 用到的系统工具。 */
+const TOOLS = [
+  "sh", "uname", "id", "cut", "sed", "awk", "base64", "sha256sum", "tr", "head", "tail", "cat", "grep", "getconf", "ldd",
+  "realpath", "readlink", "timeout", "df", "mkdir", "chmod", "ln", "ls", "mv", "rm", "rmdir", "sleep",
+];
+
+export async function writeExec(file: string, body: string): Promise<string> {
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, body, { mode: 0o755 });
+  await chmod(file, 0o755);
+  return file;
+}
+
+export interface FakeServer {
+  root: string;
+  /** sshd 起命令的工作目录（布局在它下面的 .opendots-remote/）。 */
+  work: string;
+  /** 只有工具链接和假程序的 PATH 目录。 */
+  bin: string;
+  /** 假的 passwd home：就是测试进程的 HOME（vitest 已换成临时目录），不另设 HOME。 */
+  home: string;
+  env: Record<string, string>;
+}
+
+/** 测试进程的 HOME 必须是 vitest 换过的临时目录（vitest-isolate-home），不是真的 home。 */
+export function isolatedHome(): string {
+  const h = process.env.HOME;
+  if (!h || h === userInfo().homedir) throw new Error("测试进程的 HOME 不是临时目录，拒绝跑");
+  return h;
+}
+
+export async function fakeServer(): Promise<FakeServer> {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "odr-c1-")));
+  const work = path.join(root, "work");
+  const bin = path.join(root, "bin");
+  await mkdir(work, { recursive: true });
+  await mkdir(bin, { recursive: true });
+  for (const t of TOOLS) {
+    try {
+      const p = resolveCommand(t, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: "/", platform: "linux" });
+      await symlink(p, path.join(bin, t));
+    } catch {
+      // 没有就算了（ldd、getconf 可选）
+    }
+  }
+  const home = await realpath(isolatedHome());
+  const uid = process.getuid!();
+  // 假的 getent：passwd home 是测试进程的 HOME
+  await writeExec(path.join(bin, "getent"), `#!/bin/sh\nprintf 'x:x:%s:0::%s:/bin/sh\\n' ${uid} '${home}'\n`);
+  await writeExec(path.join(bin, "git"), "#!/bin/sh\necho 'git version 2.43.0'\n");
+  return { root, work, bin, home, env: { PATH: bin, HOME: process.env.HOME!, LANG: "C.UTF-8" } };
+}
+
+export interface RunResult {
+  code: number | null;
+  stdout: Buffer;
+  stderr: string;
+}
+
+/** 在本机的 /bin/sh 里跑（stdin 给 input）。 */
+export function runSh(args: string[], input: string | Buffer, opts: { cwd: string; env: Record<string, string>; shell?: string; timeoutMs?: number }): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(opts.shell ?? "/bin/sh", args, { cwd: opts.cwd, env: opts.env, encoding: "buffer", timeout: opts.timeoutMs ?? 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null) : 0;
+      if (err && code === null && !(err as { killed?: boolean }).killed) {
+        reject(err);
+        return;
+      }
+      resolve({ code, stdout, stderr: stderr.toString("utf8") });
+    });
+    child.stdin!.on("error", () => {});
+    child.stdin!.end(input);
+  });
+}
+
+/**
+ * 假 ssh：最后一个参数必须是 `wantRemote`，然后在 `work` 里用 /bin/sh 跑它（stdin 原样交过去）。
+ * `extra` 插在 exec 之前（比如按次数失败）。
+ */
+export async function fakeSsh(dir: string, work: string, wantRemote: string, extra = ""): Promise<string> {
+  return writeExec(
+    path.join(dir, "fake-ssh"),
+    `#!/bin/sh
+for a; do last=$a; done
+[ "$last" = '${wantRemote}' ] || { echo "fake-ssh: unexpected remote command: $last" >&2; exit 99; }
+${extra}
+cd '${work}' || exit 98
+exec /bin/sh -c "$last"
+`,
+  );
+}
