@@ -79,32 +79,58 @@ function isAnthropicAuthVar(name: string): boolean {
 }
 
 /** 拼 Claude 进程环境变量要的那几项（Agent、Dot、oneshot.run 共用）。 */
-export type ClaudeEnvInput = Pick<SessionOpenParams, "env" | "auth" | "tmpDir" | "configDir" | "modelApi" | "clientApp">;
+export type ClaudeEnvInput = Pick<SessionOpenParams, "env" | "auth" | "tmpDir" | "configDir" | "modelApi" | "clientApp"> & Pick<Partial<SessionOpenParams>, "remote">;
+
+/** 服务器上的（m7-spec 8.2）不从 runner 自己的环境里挑的变量：配置目录只听核心的，IS_SANDBOX 只按档位给。 */
+const NEVER_INHERITED: ReadonlySet<string> = new Set(["CLAUDE_CONFIG_DIR", "IS_SANDBOX"]);
+
+/**
+ * 服务器上的 Claude 要继承的变量（m7-spec 8.2）：按核心给的名字和前缀，从 runner 自己的环境（临时助手从服务器的登录环境填的）里挑。
+ * 本机的会话（remote 为空）一个都不挑。纯函数：`own` 由调用方传入（runner 的 process.env）。
+ */
+export function inheritedEnv(remote: SessionOpenParams["remote"], own: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!remote) return out;
+  const names = new Set(remote.inheritEnv.names);
+  const prefixes = remote.inheritEnv.prefixes;
+  for (const [k, v] of Object.entries(own)) {
+    if (typeof v !== "string" || NEVER_INHERITED.has(k)) continue;
+    if (names.has(k) || prefixes.some((p) => k.startsWith(p))) out[k] = v;
+  }
+  return out;
+}
 
 /**
  * Claude 进程的环境变量（m4-spec 5.5、9.3）：从核心给的白名单开始，只加 Claude 自己的变量。
  * 不读 runner 自己的 process.env，所以父进程的 ANTHROPIC_*、*_API_KEY 进不来。
  */
-export function buildClaudeEnv(p: SessionOpenParams, isRoot: boolean): Record<string, string> {
-  const env = claudeEnvBase(p);
+export function buildClaudeEnv(p: SessionOpenParams, isRoot: boolean, inherited: Readonly<Record<string, string>> = {}): Record<string, string> {
+  const env = claudeEnvBase(p, inherited);
   // 完全访问以 root 运行时 CLI 不设它就拒绝启动（claude 验证 4.2）；别的档位不设。
   if (p.preset === "full_access" && isRoot) env.IS_SANDBOX = "1";
   return env;
 }
 
-/** buildClaudeEnv 去掉 IS_SANDBOX 的部分。 */
-export function claudeEnvBase(p: ClaudeEnvInput): Record<string, string> {
+/**
+ * buildClaudeEnv 去掉 IS_SANDBOX 的部分。服务器上的（remote）：并上 `inherited`（同名的以它为准），不按认证方式去掉 `ANTHROPIC_*`
+ * （服务器用的是它自己的登录或密钥），不填代理；configDir 为 null 时不设 CLAUDE_CONFIG_DIR（m7-spec 8.2）。
+ */
+export function claudeEnvBase(p: ClaudeEnvInput, inherited: Readonly<Record<string, string>> = {}): Record<string, string> {
+  const remote = !!p.remote;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(p.env)) {
     if (k === "IS_SANDBOX" || k === "CLAUDE_CONFIG_DIR") continue;
-    if (p.auth === "subscription" && isAnthropicAuthVar(k)) continue;
+    if (!remote && p.auth === "subscription" && isAnthropicAuthVar(k)) continue;
     env[k] = v;
   }
+  if (remote) {
+    for (const [k, v] of Object.entries(inherited)) if (!NEVER_INHERITED.has(k)) env[k] = v;
+  }
   if (p.tmpDir && !env.TMPDIR) env.TMPDIR = p.tmpDir;
-  env.CLAUDE_CONFIG_DIR = p.configDir;
+  if (p.configDir !== null) env.CLAUDE_CONFIG_DIR = p.configDir;
   // 走代理时用代理的地址和令牌；关了代理时 modelApi 为 null，核心已经把真密钥（和上游地址）放进 env，原样保留。
   // 空值不覆盖已有的。
-  if (p.auth === "api_key" && p.modelApi) {
+  if (!remote && p.auth === "api_key" && p.modelApi) {
     if (p.modelApi.token) env.ANTHROPIC_API_KEY = p.modelApi.token;
     if (p.modelApi.baseUrl) env.ANTHROPIC_BASE_URL = p.modelApi.baseUrl;
   }
@@ -131,6 +157,8 @@ export interface QueryOptionsContext {
   /** 解析好的 `claude` 程序路径；null 时交给 SDK 自己找自带的。 */
   executablePath: string | null;
   isRoot: boolean;
+  /** 服务器上的（remote）：从 runner 自己的环境里挑出来的变量（inheritedEnv）。 */
+  inherited?: Readonly<Record<string, string>>;
   canUseTool: SdkCanUseTool;
   stderr?: (data: string) => void;
 }
@@ -140,8 +168,9 @@ export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext
   const preset = p.preset;
   const opts: SdkOptions = {
     cwd: p.cwd,
-    env: buildClaudeEnv(p, ctx.isRoot),
-    settingSources: [],
+    env: buildClaudeEnv(p, ctx.isRoot, ctx.inherited ?? {}),
+    // 服务器上的条目开了"读服务器上的用户设置"时读 ~/.claude/settings.json（m7-spec 8.2）；别的一律不读
+    settingSources: p.remote?.readUserSettings ? ["user"] : [],
     strictMcpConfig: true,
     includePartialMessages: true,
     permissionMode: permissionModeFor(preset),
@@ -160,8 +189,8 @@ export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext
   if (p.reasoningEffort && EFFORTS.has(p.reasoningEffort)) opts.effort = p.reasoningEffort as SdkEffortLevel;
   if (p.resume) opts.resume = p.resume.nativeThreadId;
   else if (p.sessionId) opts.sessionId = p.sessionId;
-  // 订阅登录时同一个条目的 Agent 共用配置目录，也就共用自动记忆，关掉（m4-spec 5.3）。
-  if (p.auth === "subscription") opts.settings = { autoMemoryEnabled: false };
+  // 订阅登录时同一个条目的 Agent 共用配置目录，也就共用自动记忆，关掉（m4-spec 5.3）。服务器上的也一样（大家共用服务器上的配置目录）。
+  if (p.auth === "subscription" || p.remote) opts.settings = { autoMemoryEnabled: false };
   return opts;
 }
 

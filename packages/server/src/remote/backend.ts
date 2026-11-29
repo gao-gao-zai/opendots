@@ -282,6 +282,8 @@ export class RemoteProcessManager {
       ...(spec.deadlineMs !== undefined ? { deadlineMs: Math.max(1, Math.ceil(spec.deadlineMs)) } : {}),
       // 要继承的服务器环境变量（3.5、8.2、9.1）：只发名字和前缀，值由助手填
       inherit: inheritEnv && (inheritEnv.names.length > 0 || inheritEnv.prefixes.length > 0) ? { names: [...new Set(inheritEnv.names)], prefixes: [...new Set(inheritEnv.prefixes)] } : null,
+      // 服务器上的 claude-runner：助手起之前核对文件的哈希（8.2）
+      ...(spec.machine.kind === "remote" && spec.machine.claudeRunner === true ? { claudeRunner: true as const } : {}),
     };
     let r: ProcSpawnResult;
     try {

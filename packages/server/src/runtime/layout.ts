@@ -9,7 +9,8 @@
 //   缺文件时的错误是普通的异常，不是 import 失败。
 //
 // 用到它的地方：main.ts 的网页目录；db/migrate.ts 的迁移目录；info/runner.ts 的 worker；app.ts 传给 Claude 驱动、
-// Claude 大脑的 runner 入口，传给进程管理器的 odjob.exe，cli/shim-location.ts 的 opendots-mcp，GET /system 的 install。
+// Claude 大脑的 runner 入口，传给进程管理器的 odjob.exe，cli/shim-location.ts 的 opendots-mcp，GET /system 的 install；
+// 里程碑 7：app.ts 传到 SSH 服务器上的助手单文件 remote-helper.mjs（m7-spec 3.5）。
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +42,11 @@ export interface Layout {
   claudeRunnerEntry: string;
   /** 给你终端里的 Claude、Codex 用的小程序 opendots-mcp。 */
   mcpShim: string;
+  /**
+   * 传到 SSH 服务器上的助手单文件（m7-spec 3.5"传过去的东西"）。打包版是 app/remote-helper.mjs；开发版是
+   * `pnpm -F @opendots/remote-helper build` 打出的 packages/remote-helper/dist/remote-helper.mjs（还没打时文件可以不在）。
+   */
+  remoteHelper: string;
   /** 预编译的 odjob.exe；没有（开发版，照旧在数据目录里现编；Linux 压缩包没有它）为 null。 */
   odjobExe: string | null;
   /** 跑服务的 Node（process.execPath）。 */
@@ -117,6 +123,8 @@ export const PACKAGED_FILES = {
   infoWorker: "info-worker.mjs",
   claudeRunner: "claude-runner.mjs",
   mcpShim: "opendots-mcp.mjs",
+  /** 传到 SSH 服务器上的助手（m7-spec 3.5）。助手是 JS、在 Linux 服务器上跑，Windows 包里也带。 */
+  remoteHelper: "remote-helper.mjs",
   /** 在安装目录里，不在 app 里。 */
   odjob: "odjob.exe",
 } as const;
@@ -148,7 +156,8 @@ function posixOrNative(platform: NodeJS.Platform): typeof posix {
 /**
  * 开发版（直接跑源码）：moduleDir 是 packages/server/src/runtime。和原来各处的写法一一对应：
  * webDir ← main.ts 的 ../../web/dist；migrationsDir ← db/migrate.ts 的 ./migrations/；infoWorker ← info/runner.ts 的 ./worker.ts；
- * claudeRunnerEntry ← claude-runner 的 src/main.ts；mcpShim ← 只做入口的 cli/mcp-shim-main.ts（m6-checks F13）。
+ * claudeRunnerEntry ← claude-runner 的 src/main.ts；mcpShim ← 只做入口的 cli/mcp-shim-main.ts（m6-checks F13）；
+ * remoteHelper ← app.ts 原来的 ../../remote-helper/dist/remote-helper.mjs（m7-spec 3.5）。
  */
 function devLayout(moduleDir: string, execPath: string, platform: NodeJS.Platform): Layout {
   const p = posixOrNative(platform);
@@ -161,6 +170,7 @@ function devLayout(moduleDir: string, execPath: string, platform: NodeJS.Platfor
     infoWorker: p.join(serverSrc, "info", "worker.ts"),
     claudeRunnerEntry: p.join(packagesDir, "claude-runner", "src", "main.ts"),
     mcpShim: p.join(serverSrc, "cli", "mcp-shim-main.ts"),
+    remoteHelper: p.join(packagesDir, "remote-helper", "dist", "remote-helper.mjs"),
     odjobExe: null,
     nodeExe: execPath,
     installDir: null,
@@ -193,6 +203,7 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
   const infoWorker = file(PACKAGED_FILES.infoWorker);
   const claudeRunnerEntry = file(PACKAGED_FILES.claudeRunner);
   const mcpShim = file(PACKAGED_FILES.mcpShim);
+  const remoteHelper = file(PACKAGED_FILES.remoteHelper);
   const odjob = p.join(installDir, PACKAGED_FILES.odjob);
   const hasOdjob = fs.isFile(odjob);
   if (platform === "win32" && !hasOdjob) throw missing(odjob);
@@ -203,6 +214,7 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
     infoWorker,
     claudeRunnerEntry,
     mcpShim,
+    remoteHelper,
     odjobExe: hasOdjob ? odjob : null,
     nodeExe: execPath,
     installDir,

@@ -8,6 +8,7 @@ import { buildQueryOptions } from "./options.ts";
 import { decideToolUse, InvalidResponseError, type PermissionContext } from "./permissions.ts";
 import {
   RUNNER_ERRORS,
+  type RunnerAccountInfo,
   type RunnerAgentEvent,
   type RunnerDriverRequest,
   type RunnerLog,
@@ -21,7 +22,7 @@ import {
   type TurnStartParams,
   type TurnSteerParams,
 } from "./protocol.ts";
-import type { SdkCanUseTool, SdkMessage, SdkModule, SdkPermissionResult, SdkQuery, SdkResultMessage, SdkUserMessageIn } from "./sdk-types.ts";
+import type { SdkAccountInfo, SdkCanUseTool, SdkMessage, SdkModule, SdkPermissionResult, SdkQuery, SdkResultMessage, SdkUserMessageIn } from "./sdk-types.ts";
 import { DROPPED_STEERS_NOTICE, INTERRUPT_TIMEOUT_MS, TurnTracker, type TrackerAction } from "./turns.ts";
 
 /** 带 JSON-RPC 错误码的错误，rpc.ts 原样回给核心。`exitAfter`：回完这个错 runner 就退出（Dot 的工具锁定核对不过，m5-spec 4.4）。 */
@@ -62,6 +63,8 @@ export interface RunnerSessionDeps {
   uuid?: () => string;
   /** CLI 的 stderr。 */
   stderr?: (data: string) => void;
+  /** 服务器上的会话（remote）从 runner 自己的环境里挑出来的变量（options.inheritedEnv）；本机的为空。 */
+  inherited?: Readonly<Record<string, string>>;
 }
 
 /** 流式输入：推进去的 user 消息排队，query 读完一条再要下一条。 */
@@ -97,6 +100,13 @@ interface LiveRequest {
   toolUseId: string | null;
   answer(r: RunnerRequestResponse): SdkPermissionResult;
   resolve(r: SdkPermissionResult): void;
+}
+
+/** SDK 的 AccountInfo → 协议里的那几项（缺的为 null）；整个没有为 null。 */
+export function accountInfoOf(a: SdkAccountInfo | null | undefined): RunnerAccountInfo | null {
+  if (!a || typeof a !== "object") return null;
+  const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v.slice(0, 200) : null);
+  return { apiKeySource: str(a.apiKeySource), tokenSource: str(a.tokenSource), apiProvider: str(a.apiProvider), subscriptionType: str(a.subscriptionType) };
 }
 
 export class RunnerSession {
@@ -136,6 +146,7 @@ export class RunnerSession {
       isRoot: this.deps.isRoot,
       canUseTool: this.canUseTool,
       ...(this.deps.stderr ? { stderr: this.deps.stderr } : {}),
+      ...(this.deps.inherited ? { inherited: this.deps.inherited } : {}),
     });
     if (!p.resume && !p.sessionId) options.sessionId = this.sessionId;
     let q: SdkQuery;
@@ -149,9 +160,10 @@ export class RunnerSession {
     const endedEarly = new Promise<never>((_, reject) => (ended = reject));
     endedEarly.catch(() => {});
     this.pumpDone = this.pump(q, ended);
+    let init: Awaited<ReturnType<SdkQuery["initializationResult"]>>;
     try {
       // 等 CLI 起来（MCP 连上，alwaysLoad 会等它），不发消息、不调模型。
-      await Promise.race([q.initializationResult(), endedEarly]);
+      init = await Promise.race([q.initializationResult(), endedEarly]);
     } catch (e) {
       throw new RunnerError(RUNNER_ERRORS.openFailed, `Claude CLI 没有起来：${errorText(e)}`);
     }
@@ -163,6 +175,8 @@ export class RunnerSession {
       sandbox: { preset: p.preset, network: p.network },
       sandboxMatches: null,
       message: null,
+      // 服务器上的：初始化结果里的账号信息（不额外调模型），平台据此记花费（m7-spec 8.2，字段 X10 待实测）
+      ...(p.remote ? { account: accountInfoOf(init?.account) } : {}),
     });
     return { nativeThreadId: this.sessionId };
   }

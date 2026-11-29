@@ -89,7 +89,7 @@ describe("initialize", () => {
   it("读 SDK 版本，找 SDK 自带的 claude，问它的版本", async () => {
     const h = harness();
     const r = await h.init();
-    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
+    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot", "remote"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
     expect(h.loaded).toEqual([sdkPath]);
     expect(h.cliCalls).toEqual([fs.realpathSync(bundled)]);
   });
@@ -253,6 +253,82 @@ describe("probe", () => {
     };
     const r = await h.call("probe", { configDir: null, auth: "api_key", env: {} });
     expect(r.error).toEqual({ code: RUNNER_ERRORS.internal, message: "检测 Claude 失败：CLI 退出了" });
+  });
+});
+
+describe("服务器上的（remote，m7-spec 8.2）", () => {
+  const remote = { inheritEnv: { names: ["HTTPS_PROXY"], prefixes: ["ANTHROPIC_", "CLAUDE_CODE_"] }, readUserSettings: true };
+  // runner 自己的环境是助手从服务器的登录环境填的
+  const serverEnv = {
+    PATH: "/nonexistent-bin",
+    ANTHROPIC_API_KEY: "sk-server",
+    ANTHROPIC_BASE_URL: "https://gw.example",
+    CLAUDE_CODE_USE_BEDROCK: "0",
+    HTTPS_PROXY: "http://p:1",
+    CLAUDE_CONFIG_DIR: "/should-not-inherit",
+    OTHER_SECRET: "x",
+  };
+
+  it("probe：不填假密钥，按名字和前缀挑 runner 自己的环境；configDir 为 null 不设 CLAUDE_CONFIG_DIR；读用户设置；按账号信息判断登录", async () => {
+    const h = harness({ env: serverEnv });
+    await h.init();
+    h.sdk.onQuery = (q) => {
+      q.account = { tokenSource: "claude.ai", subscriptionType: "max", apiProvider: "firstParty" };
+    };
+    const r = await h.call("probe", { configDir: null, auth: "subscription", env: { PATH: "/usr/bin", HOME: "/home/u" }, remote });
+    expect(r.result).toMatchObject({
+      authenticated: true,
+      message: null,
+      account: { apiKeySource: null, tokenSource: "claude.ai", apiProvider: "firstParty", subscriptionType: "max" },
+    });
+    const env = h.sdk.last.options.env;
+    expect(env).toMatchObject({ PATH: "/usr/bin", HOME: "/home/u", ANTHROPIC_API_KEY: "sk-server", ANTHROPIC_BASE_URL: "https://gw.example", HTTPS_PROXY: "http://p:1" });
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(env.OTHER_SECRET).toBeUndefined();
+    expect(Object.values(env)).not.toContain(PROBE_API_KEY);
+    expect(h.sdk.last.options.settingSources).toEqual(["user"]);
+    expect(h.sdk.last.options.settings).toEqual({ autoMemoryEnabled: false });
+    // 什么登录都没有：未登录，提示在服务器上 /login 或设密钥
+    h.sdk.onQuery = (q) => {
+      q.account = { tokenSource: "none", apiKeySource: "none" };
+    };
+    const r2 = await h.call("probe", { configDir: "/home/u/.claude-x", auth: "subscription", env: {}, remote: { ...remote, readUserSettings: false } });
+    expect(r2.result).toMatchObject({ authenticated: false });
+    expect((r2.result as { message: string }).message).toContain("/login");
+    expect(h.sdk.last.options.env.CLAUDE_CONFIG_DIR).toBe("/home/u/.claude-x");
+    expect(h.sdk.last.options.settingSources).toEqual([]);
+    expect((await h.call("probe", { configDir: null, auth: "subscription", env: {}, remote: { inheritEnv: { names: [], prefixes: [""] }, readUserSettings: true } })).error?.code).toBe(
+      RUNNER_ERRORS.invalidParams,
+    );
+  });
+
+  it("session.open：configDir 可以为 null；session.updated 带账号信息；本机的会话 configDir 必须有值", async () => {
+    const h = harness({ env: serverEnv });
+    await h.init();
+    h.sdk.onQuery = (q) => {
+      q.account = { apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "none", apiProvider: "firstParty" };
+    };
+    expect((await h.call("session.open", openParams({ configDir: null }))).error?.code).toBe(RUNNER_ERRORS.invalidParams);
+    const open = await h.call("session.open", openParams({ configDir: null, auth: "subscription", modelApi: null, env: { PATH: "/usr/bin" }, remote }));
+    expect(open.error).toBeUndefined();
+    const ready = h.frames.find((f) => f.method === "event" && f.params?.type === "session.updated")?.params;
+    expect(ready).toMatchObject({ status: "ready", account: { apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "none", apiProvider: "firstParty", subscriptionType: null } });
+    const o = h.sdk.last.options;
+    expect(o.env).toMatchObject({ PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-server", CLAUDE_CODE_USE_BEDROCK: "0", HTTPS_PROXY: "http://p:1" });
+    expect(o.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(o.env.OTHER_SECRET).toBeUndefined();
+    expect(o.settingSources).toEqual(["user"]);
+    expect(o.settings).toEqual({ autoMemoryEnabled: false });
+  });
+
+  it("本机的会话：session.updated 不带账号信息，runner 自己环境里的 ANTHROPIC_* 不进 Claude", async () => {
+    const h = harness({ env: serverEnv });
+    await h.init();
+    await h.call("session.open", openParams());
+    const ready = h.frames.find((f) => f.method === "event" && f.params?.type === "session.updated")?.params as Record<string, unknown>;
+    expect("account" in ready).toBe(false);
+    expect(Object.values(h.sdk.last.options.env)).not.toContain("sk-server");
+    expect(h.sdk.last.options.settingSources).toEqual([]);
   });
 });
 

@@ -688,7 +688,7 @@ export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isol
     machineIdHash: p.machineIdHash,
     programs: { node: prog("node"), npm: prog("npm"), git: prog("git"), codex: prog("codex"), claude: prog("claude"), bwrap: prog("bwrap") },
     codexHome: null,
-    claudeSdk: null,
+    claudeSdk: p.claudeSdk,
     systemdUser: p.systemd.user,
     cgroupV2: p.cgroupV2,
     isolation: o.isolation,

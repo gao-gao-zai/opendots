@@ -670,9 +670,12 @@ let bundlePromise: Promise<HelperBundle> | null = null;
  * 真的 remote-helper.mjs（m7-spec 15.1"testkit 全局准备时打一次包"）：打到 <仓库>/node_modules/.cache/opendots-testkit/remote-helper/<sha256>/，
  * 记下打进去的每个来源文件的哈希；下次（别的测试进程也一样）来源都没变就直接用，变了才重打。同一进程里只打一次。
  * 打出来扫描有发现就抛错。
+ *
+ * vitest 的全局准备（vitest-global-setup.ts）在开跑前调一次，把缓存备好；各测试进程再调时直接命中缓存，不会几个进程同时打。
+ * env 是跑 tsdown 的环境（全局准备在主进程里跑，没换过 HOME，给一个不指到真主目录的），默认 process.env；只在这个进程第一次调用时用。
  */
-export function ensureHelperBundle(): Promise<HelperBundle> {
-  bundlePromise ??= buildOrReuse().catch((err: unknown) => {
+export function ensureHelperBundle(opts: { env?: NodeJS.ProcessEnv } = {}): Promise<HelperBundle> {
+  bundlePromise ??= buildOrReuse(opts.env).catch((err: unknown) => {
     bundlePromise = null;
     throw err;
   });
@@ -684,7 +687,7 @@ interface Stamp {
   sources: Record<string, string>;
 }
 
-async function buildOrReuse(): Promise<HelperBundle> {
+async function buildOrReuse(env: NodeJS.ProcessEnv | undefined): Promise<HelperBundle> {
   const lib = await import("@opendots/remote-helper/build");
   const fs = realFs();
   const cacheRoot = join(lib.REPO, "node_modules", ".cache", "opendots-testkit", "remote-helper");
@@ -709,7 +712,7 @@ async function buildOrReuse(): Promise<HelperBundle> {
   }
   const tmp = fs.mkdtempSync(join(cacheRoot, "tmp-"));
   try {
-    const r = await lib.buildHelper(tmp, { quiet: true });
+    const r = await lib.buildHelper(tmp, { quiet: true, ...(env !== undefined ? { env } : {}) });
     if (r.findings.length > 0) throw new Error(`助手单文件扫描有发现：\n${lib.formatFindings(r.findings).join("\n")}`);
     const { readManifest } = await import("../../../scripts/package/lib/manifest.ts");
     const manifest = readManifest(join(tmp, `${lib.ARTIFACT}.map`), lib.ARTIFACT);

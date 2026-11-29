@@ -36,7 +36,7 @@ const facts = (s: CoreSim, machineId: string) => s.run("runtime", { type: "machi
 const probes = (s: CoreSim, runtimeId: string) => s.pending("runtime.probe", (e) => (e.body.payload as { runtimeId: string }).runtimeId === runtimeId);
 
 describe("A1：远端条目自动建（8.1）", () => {
-  it("第一次报事实：建 rt:codex@、rt:claude@，source=machine、账号分开、没有启动命令和模型接口；只排 Codex 的检测", () => {
+  it("第一次报事实：建 rt:codex@、rt:claude@，source=machine、账号分开、没有启动命令和模型接口；两个都排检测（A2 起 Claude 也经助手测）", () => {
     const s = new CoreSim();
     const mid = createMachine(s);
     expect(s.state.get("agentRuntimes", remoteRuntimeId("codex", mid))).toBeNull();
@@ -58,9 +58,9 @@ describe("A1：远端条目自动建（8.1）", () => {
     expect(codex.status.state).toBe("unknown");
     expect(codex.accountId).toBe(`acc:codex@${mid}`);
     const claude = s.get("agentRuntimes", remoteRuntimeId("claude", mid)) as AgentRuntime;
-    expect(claude).toMatchObject({ kind: "claude", name: "Claude@gpu1", claude: null, modelApi: null, remote: { readUserSettings: true } });
+    expect(claude).toMatchObject({ kind: "claude", name: "Claude@gpu1", claude: null, modelApi: null, remote: { readUserSettings: false } });
     expect(probes(s, codex.id)).toHaveLength(1);
-    expect(probes(s, claude.id)).toHaveLength(0);
+    expect(probes(s, claude.id)).toHaveLength(1);
   });
 
   it("再报事实：已有的条目不动（你改过的设置留着），检测不重复排；停用了的不检测", () => {

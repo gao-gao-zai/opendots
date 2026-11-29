@@ -35,6 +35,8 @@ export interface InProcessRunnerOptions {
   rewrite?: (frame: Frame) => Frame | null;
   /** 改写核心写给 runner 的行。 */
   inbound?: (line: string) => string | null;
+  /** runner 自己的环境（服务器上的：助手从登录环境填过的）。 */
+  env?: Record<string, string>;
 }
 
 /** 一个进程内的 runner 和它的标准输入输出。 */
@@ -72,7 +74,7 @@ export class InProcessRunner {
         });
       },
       exit: (code) => this.kill(code, null),
-      env: { PATH: "/nonexistent-bin" },
+      env: opts.env ?? { PATH: "/nonexistent-bin" },
       isRoot: false,
       sdkPathArg: null,
       loadSdk: async () => this.sdk,

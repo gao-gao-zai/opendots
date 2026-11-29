@@ -2,12 +2,12 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { helperHelloSchema } from "../src/protocol/index.ts";
-import { ARTIFACT, type BuildResult, buildHelper, externalImports, REPO, scanHelperBundle } from "../scripts/build-lib.ts";
+import { ARTIFACT, type BuildResult, buildHelper, bundleHelper, externalImports, helperForeignFindings, REPO, scanHelperBundle } from "../scripts/build-lib.ts";
 import { INSTANCE, localHello, NONCE } from "./fixtures.ts";
 import { connectLocal } from "./local-end.ts";
 
@@ -92,4 +92,28 @@ describe("扫描", () => {
     const d = fakeBundle("if (import.meta.url === process.argv[1]) {}\n", [ours]);
     expect(scanHelperBundle(d).map((f) => f.rule)).toContain("main-check");
   });
+
+  it("来源审计（打安装包时和另外四个入口分开补的那两条，B1）：只报来源和外部 import，不重复 scan.ts 的通用规则", () => {
+    const runnerSrc = join(REPO, "packages/claude-runner/src/main.ts").replaceAll("\\", "/");
+    const zod = join(REPO, "node_modules/.pnpm/zod@4.6.7/node_modules/zod/index.js").replaceAll("\\", "/");
+    const manifest = { artifact: ARTIFACT, sources: [ours.replaceAll("\\", "/"), zod, runnerSrc, null], lineSources: [] };
+    const f = helperForeignFindings(manifest, 'const x = "CLAUDE_AGENT_SDK_VERSION";\nimport y from "node:fs";\nimport("left-pad");\n');
+    expect(f.map((x) => x.text)).toEqual([`助手里有不该打进来的模块：${runnerSrc}`, "助手 import 了外部模块：left-pad"]);
+    expect(f.every((x) => x.rule === "sdk-module" && x.artifact === ARTIFACT)).toBe(true);
+    expect(helperForeignFindings({ artifact: ARTIFACT, sources: [ours.replaceAll("\\", "/"), zod], lineSources: [] }, 'import y from "node:fs";\n')).toEqual([]);
+  });
+});
+
+describe("打进共用的输出目录（打安装包，B1）", () => {
+  it("bundleHelper 只换掉 remote-helper.mjs 和 .map，目录里另外四个入口的产物不动；不扫描", async () => {
+    const d = tmp();
+    writeFileSync(join(d, "server.mjs"), "// server\n");
+    writeFileSync(join(d, "server.mjs.map"), "{}");
+    writeFileSync(join(d, ARTIFACT), "// 上一次的\n");
+    const file = await bundleHelper(d, { quiet: true });
+    expect(file).toBe(join(d, ARTIFACT));
+    expect(readdirSync(d).sort()).toEqual([ARTIFACT, `${ARTIFACT}.map`, "server.mjs", "server.mjs.map"]);
+    expect(readFileSync(join(d, "server.mjs"), "utf8")).toBe("// server\n");
+    expect(readFileSync(file, "utf8").startsWith("/*! OpenDots remote-helper")).toBe(true);
+  }, 120_000);
 });

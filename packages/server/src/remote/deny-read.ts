@@ -1,68 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 服务器上的拒绝读取清单（m7-spec 8.4，D-350 修订 D-166）：只管服务器沙箱里的 Codex（Agent、项目检查、沙箱探测）。
-// 按服务器的事实算，路径只用 path.posix，不碰本机的 existsSync、join：本机的数据目录、主密钥、记忆、outputs 在服务器上不存在，不列；
-// Windows 那几条不列。要现列的（CODEX_HOME 下的 sqlite、~/.opendots-remote/clients/ 下别的实例、助手自己的 helper.* 文件）经 host.fs.list。
-// CC Switch 的目录等 X10 核实位置后再加（8.4 的表），这里不写具体路径。
+// 清单本身只有一份，在 agent-env.ts 的 remoteDenyRead（Codex Agent 也用它）；这里给项目检查、沙箱探测接上 Host 的 fs.list。
+// 按服务器的事实算，路径只用 path.posix，不碰本机的 existsSync、join。CC Switch 的目录等 X10 核实位置后再加（8.4 的表）。
 import posix from "node:path/posix";
 import type { MachineFacts } from "@opendots/contracts";
 import type { Host } from "../host/api.ts";
-import { CODEX_SQLITE_FILE } from "../runtime/env.ts";
-import { REMOTE_ROOT_NAME, remoteInstanceDirs } from "./host.ts";
+import { remoteDenyRead, type RemoteDirEntry } from "./agent-env.ts";
 
 export interface RemoteDenyReadInput {
   facts: Pick<MachineFacts, "home" | "codexHome">;
-  /** 这台机器的 Host（只用 fs.list 现列）。 */
-  host: Pick<Host, "fs">;
+  /** 这台机器的 Host（fs.list 现列、fs.statBatch 看 CODEX_HOME 在不在）。 */
+  host: { fs: Pick<Host["fs"], "list"> & Partial<Pick<Host["fs"], "statBatch">> };
   /** 这个 OpenDots 的实例编号（3.4）。 */
   instanceId: string;
   /** 远端 Claude 条目实际用的配置目录（`remote.configDir`）；为空用 `~/.claude`。 */
   claudeConfigDir?: string | null;
+  /**
+   * 远端 Codex 条目实际用的 CODEX_HOME（`remoteCodexHome(机器, rt:codex@<机器>)`，和 Codex Agent 用的同一个）；
+   * 不给（undefined）用探测到的 `facts.codexHome`；null 是 `~/.codex`。
+   */
+  codexHome?: string | null;
 }
-
-/** 照本机清单（S/runtime/env.ts 的 denyReadEntries）的那几条凭据，换成服务器的 home。 */
-const HOME_ENTRIES: readonly string[][] = [
-  [".ssh"],
-  [".aws"],
-  [".azure"],
-  [".config", "gcloud"],
-  [".config", "gh"],
-  [".gnupg"],
-  [".docker", "config.json"],
-  [".kube", "config"],
-  [".netrc"],
-  [".git-credentials"],
-  [".npmrc"],
-  [".pypirc"],
-];
 
 /**
  * 服务器上的拒绝读取清单（8.4 的表）。每次跑沙箱命令前现算（sqlite、别的实例要现列）。
- * 列不出来的（目录不在、读不了）当没有，不报错。
+ * 列不出来的（目录不在、读不了）当没有，不报错；只有 CODEX_HOME 例外，照 Codex Agent 那条路（codex.ts 的 denyRead）：
+ * 它在、却列不出东西（读不了，Host 的 fs.list 这时也回空）时整个 CODEX_HOME 拒绝读取，免得 sqlite 悄悄漏掉。
+ * 探测时环境里的 CODEX_HOME 和 `~/.codex` 的 auth.json 照样拒绝（条目换了配置目录的）。
  */
 export async function remoteDenyReadEntries(i: RemoteDenyReadInput): Promise<string[]> {
-  const home = i.facts.home;
-  const P = posix;
-  const list: string[] = HOME_ENTRIES.map((segs) => P.join(home, ...segs));
-  // 远端 Claude 条目实际用的配置目录，整个（登录凭据、settings.json 里的令牌、你在服务器上用 Claude 的全部会话记录）
-  const claude = i.claudeConfigDir && i.claudeConfigDir.startsWith("/") ? P.normalize(i.claudeConfigDir) : P.join(home, ".claude");
-  list.push(claude);
-  // CODEX_HOME：登录凭据、对话记录、顶层现有的 sqlite（D-312：现列）
-  const codexHome = i.facts.codexHome ?? P.join(home, ".codex");
-  list.push(P.join(codexHome, "auth.json"), P.join(codexHome, "sessions"), P.join(codexHome, "archived_sessions"));
-  const codexFiles = await i.host.fs.list(codexHome).catch(() => []);
-  for (const e of codexFiles.filter((d) => d.type === "file" && CODEX_SQLITE_FILE.test(d.name)).map((d) => d.name).sort()) list.push(P.join(codexHome, e));
-  // 助手自己的文件：运行记录、单实例锁和 pid、instance.json
-  const dirs = remoteInstanceDirs(home, i.instanceId);
-  list.push(P.join(dirs.instanceDir, "runs"), P.join(dirs.instanceDir, "instance.json"));
-  const own = await i.host.fs.list(dirs.instanceDir).catch(() => []);
-  const helperFiles = new Set(["helper.lock", "helper.pid", ...own.filter((d) => d.name.startsWith("helper.")).map((d) => d.name)]);
-  for (const n of [...helperFiles].sort()) list.push(P.join(dirs.instanceDir, n));
-  // 别的实例（开发版、正式版，或者另一台电脑上的 OpenDots）：整个，里面有它们的 worktree 和运行记录
-  const clients = P.join(home, REMOTE_ROOT_NAME, "clients");
-  const others = await i.host.fs.list(clients).catch(() => []);
-  for (const d of others.filter((x) => x.name !== i.instanceId && (x.type === "dir" || x.type === "symlink")).map((x) => x.name).sort()) {
-    list.push(P.join(clients, d));
-  }
-  const seen = new Set<string>();
-  return list.filter((p) => (seen.has(p) ? false : (seen.add(p), true)));
+  const codexHome = i.codexHome !== undefined ? i.codexHome : i.facts.codexHome;
+  const effectiveCodexHome = codexHome ?? posix.join(i.facts.home, ".codex");
+  let codexHomeUnlisted = false;
+  const codexHomeExists = async (): Promise<boolean> => {
+    if (!i.host.fs.statBatch) return true;
+    try {
+      const [st] = await i.host.fs.statBatch([effectiveCodexHome], { follow: true });
+      return st !== null && st !== undefined;
+    } catch {
+      return true;
+    }
+  };
+  const list = async (dir: string): Promise<RemoteDirEntry[] | null> => {
+    try {
+      const entries = (await i.host.fs.list(dir)).map((d) => ({ name: d.name, type: d.type }));
+      // Host 的 fs.list 读不了也回空：CODEX_HOME 在却是空的，当列不出来（真是空目录时整个拒绝也不碍事）
+      if (dir === effectiveCodexHome && entries.length === 0 && (await codexHomeExists())) codexHomeUnlisted = true;
+      return entries;
+    } catch {
+      if (dir === effectiveCodexHome) codexHomeUnlisted = true;
+      return null;
+    }
+  };
+  const out = await remoteDenyRead({
+    home: i.facts.home,
+    instanceId: i.instanceId,
+    codexHome,
+    claudeConfigDir: i.claudeConfigDir ?? null,
+    otherCodexHomes: [i.facts.codexHome],
+    list,
+  });
+  return codexHomeUnlisted && !out.includes(effectiveCodexHome) ? [...out, effectiveCodexHome] : out;
 }

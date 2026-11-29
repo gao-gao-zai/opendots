@@ -121,6 +121,12 @@ export async function p1World(
      * 再当它能用：没探测完、或者没有沙箱的服务器上 core 不派不是完全访问的 Codex（m7-spec 8.3）。
      */
     realSandbox?: boolean;
+    /** 随助手传过去的 claude-runner.mjs（A2：测试里换成假的；参数是假远端的 home）。默认不传。 */
+    runner?: (home: string) => Buffer;
+    /** 假远端的环境里另加的（登录环境里的变量）。 */
+    remoteEnv?: Record<string, string>;
+    /** 本机密钥库里的值（RemoteProcessManager 的绊线，8.4）。 */
+    localSecrets?: () => { name: string; value: string }[];
   } = {},
 ): Promise<P1World> {
   const b = await helperBundle();
@@ -167,7 +173,7 @@ export async function p1World(
   s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
   const m = (s.run("user", { type: "machine.create", payload: { name: "box", sshAlias: "box", singleUserAck: true } } as CommandBodyInput).result as { machineId: string }).machineId;
 
-  const remote = await startFakeRemote({ alias: "box", machineId: m });
+  const remote = await startFakeRemote({ alias: "box", machineId: m, ...(opts.remoteEnv ? { env: opts.remoteEnv } : {}) });
   remote.installBin("getent", `#!/bin/sh\nprintf 'x:x:%s:0::%s:/bin/sh\\n' "$(id -u)" '${remote.home}'\n`);
   const localDir = fs.mkdtempSync(join(tmpdir(), "odr-p1-local-"));
   const repo = posix.join(remote.home, "repo");
@@ -189,7 +195,7 @@ export async function p1World(
       knownHostsPath: join(localDir, "remote", "known_hosts"),
       pendingKeysPath: join(localDir, "remote", "pending_known_hosts"),
       tmpDir: join(localDir, "tmp"),
-      payload: async () => ({ helper: fs.readFileSync(b.file), runner: null }),
+      payload: async () => ({ helper: fs.readFileSync(b.file), runner: opts.runner ? opts.runner(remote.home) : null }),
       sshProgram: () => remote.sshPath,
       newId: () => `id${++n}`,
       tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
@@ -208,6 +214,7 @@ export async function p1World(
       lateLost: (id, session, processIds) => reg.reportLateLost(id, session, processIds),
       streamCloseTimeoutMs: 2_000,
       terminateTimeoutMs: 5_000,
+      ...(opts.localSecrets ? { localSecrets: opts.localSecrets } : {}),
     });
     rpmRef = rpm;
     const pm = createProcessManager({

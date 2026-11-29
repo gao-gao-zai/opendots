@@ -39,12 +39,21 @@ export const InitializeResultSchema = z.object({
   cliVersion: z.string().nullable(),
 });
 
+/** CLI 报的账号信息（服务器上的条目，m7-spec 8.2）。 */
+export const RunnerAccountInfoSchema = z.object({
+  apiKeySource: z.string().nullable(),
+  tokenSource: z.string().nullable(),
+  apiProvider: z.string().nullable(),
+  subscriptionType: z.string().nullable(),
+});
+
 export const ProbeResultSchema = z.object({
   models: z.array(z.object({ id: z.string(), displayName: z.string().nullable(), efforts: z.array(z.string()) })),
   apiKeySource: z.string().nullable(),
   tokenSource: z.string().nullable(),
   authenticated: z.boolean(),
   message: z.string().nullable(),
+  account: RunnerAccountInfoSchema.optional(),
 });
 
 export const SessionOpenResultSchema = z.object({ nativeThreadId: z.string().min(1), tools: z.array(z.string()).optional() });
@@ -155,9 +164,17 @@ export const RESULT_SCHEMAS = {
   "oneshot.run": OneshotRunResultSchema,
 } satisfies { [M in RunnerMethod]: z.ZodType<RunnerMethodMap[M]["result"]> };
 
+/** 服务器上的会话的 session.updated 另带账号信息（m7-spec 8.2）；ClaudeSession 拿它定花费来源后去掉。 */
+const SessionUpdatedWithAccount = AgentEvent.options
+  .find((o) => o.shape.type.value === "session.updated")!
+  .extend({ account: RunnerAccountInfoSchema.nullable().optional() });
+
+/** Agent 模式的 `event`：contracts 的 AgentEvent，session.updated 多认一个 account。 */
+export const RunnerAgentEventSchema = z.union([SessionUpdatedWithAccount, AgentEvent]);
+
 /** 每种通知的参数。event 直接用 contracts 的 AgentEvent（补上 costUsd、grantsNetwork 的默认值）；Dot 模式的会话换成 DotEventSchema（RunnerRpc 的 eventSchema）。 */
 export const NOTIFICATION_SCHEMAS = {
-  event: AgentEvent,
+  event: RunnerAgentEventSchema,
   output: OutputDeltaSchema,
   log: RunnerLogSchema,
 } as const;
@@ -174,7 +191,7 @@ export type _Checks = [
   Assert<Same<z.infer<typeof OutputDeltaSchema>, RunnerOutputDelta>>,
   Assert<Same<z.infer<typeof RunnerLogSchema>, RunnerLog>>,
   // runner 发的事件都是合法的 AgentEvent 输入。
-  Assert<RunnerAgentEvent extends z.input<typeof AgentEvent> ? true : false>,
+  Assert<RunnerAgentEvent extends z.input<typeof RunnerAgentEventSchema> ? true : false>,
   // v2
   Assert<Same<z.infer<typeof ContextUsageSchema>, RunnerContextUsage>>,
   Assert<Same<z.infer<typeof OneshotRunResultSchema>, OneshotRunResult>>,

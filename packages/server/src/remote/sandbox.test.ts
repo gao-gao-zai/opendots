@@ -136,12 +136,37 @@ describe("服务器上的拒绝读取清单（8.4）", () => {
     expect(new Set(list).size).toBe(list.length);
   });
 
-  it("CODEX_HOME、Claude 配置目录按设置的来；列不出来的当没有", async () => {
+  it("CODEX_HOME、Claude 配置目录按设置的来；列不出来的当没有，只有 CODEX_HOME 列不出来时整个拒绝", async () => {
     const { host } = fakeHost();
     const list = await remoteDenyReadEntries({ facts: facts({ codexHome: "/broken" }), host, instanceId: INSTANCE, claudeConfigDir: "/data/claude-cfg" });
     expect(list).toContain("/broken/auth.json");
+    expect(list).toContain("/broken");
     expect(list).toContain("/data/claude-cfg");
     expect(list).not.toContain(`${HOME}/.claude`);
+  });
+
+  it("Codex 条目填了配置目录：按条目的 CODEX_HOME 拒绝（和 Codex Agent 一样），默认位置和探测到的 CODEX_HOME 的 auth.json 照样拒绝", async () => {
+    const { host } = fakeHost({ "/data/ch": [file("state_5.sqlite"), file("config.toml")] });
+    const list = await remoteDenyReadEntries({ facts: facts({ codexHome: "/env/ch" }), host, instanceId: INSTANCE, codexHome: "/data/ch" });
+    for (const p of ["/data/ch/auth.json", "/data/ch/sessions", "/data/ch/archived_sessions", "/data/ch/state_5.sqlite", `${HOME}/.codex/auth.json`, "/env/ch/auth.json"]) {
+      expect(list).toContain(p);
+    }
+    expect(list).not.toContain("/data/ch");
+    expect(list).not.toContain("/data/ch/config.toml");
+  });
+
+  it("CODEX_HOME 在、却列不出东西（Host 的 fs.list 读不了也回空）：整个拒绝；不在的不加", async () => {
+    const stat = (exists: boolean) => async (paths: readonly string[]) => paths.map(() => (exists ? { type: "dir" } : null));
+    for (const [exists, want] of [
+      [true, true],
+      [false, false],
+    ] as const) {
+      const { host } = fakeHost();
+      (host.fs as { statBatch: unknown }).statBatch = stat(exists);
+      const list = await remoteDenyReadEntries({ facts: facts(), host, instanceId: INSTANCE, codexHome: "/data/ch" });
+      expect(list.includes("/data/ch"), String(exists)).toBe(want);
+      expect(list).toContain("/data/ch/auth.json");
+    }
   });
 });
 
@@ -224,6 +249,18 @@ describe("沙箱探测（8.3）", () => {
     await expect(probeRemoteSandbox(d)).rejects.toThrow();
     reply = { ok: "yes" };
     await expect(probeRemoteSandbox(d)).rejects.toThrow();
+  });
+
+  it("Codex 条目填了配置目录：探测和检查的 CODEX_HOME、拒绝读取清单都按它（A2 复核第 1 条）", async () => {
+    const { host } = fakeHost({ "/data/ch": [file("state_5.sqlite")] });
+    const sent: Record<string, unknown>[] = [];
+    const request = async (_op: string, p: unknown) => (sent.push(p as Record<string, unknown>), { ok: true, message: null });
+    await probeRemoteSandbox({ machine: machine(), host, instanceId: INSTANCE, request, codexHome: "/data/ch" });
+    expect(sent[0]!.env).toMatchObject({ CODEX_HOME: "/data/ch" });
+    expect(sent[0]!.denyRead).toEqual(expect.arrayContaining(["/data/ch/auth.json", "/data/ch/sessions", "/data/ch/state_5.sqlite", `${HOME}/.codex/auth.json`]));
+    const o = await remoteSandboxOptions({ machine: machine(), host, instanceId: INSTANCE, codexHome: "/data/ch" });
+    expect(o.codexHome).toBe("/data/ch");
+    expect(o.denyRead).toEqual(expect.arrayContaining(["/data/ch/auth.json", "/data/ch/sessions", "/data/ch/state_5.sqlite"]));
   });
 });
 

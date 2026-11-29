@@ -10,7 +10,7 @@
 //   - 重连清理判成"没了"的记录，等本机发来第一条 REQ（证明 HELLO 已经到了本机）才删；没到就下次再报一遍。
 //   - 助手自己管的进程（clone，10.3，记录里 owner 是 helper）：本机库里没有它的进程记录，所以不经 proc.*、不进清理结果，
 //     确认没了就连记录带 scratch（同级的临时目录）一起删。
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { access, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { posix } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -25,6 +25,7 @@ import {
   type CleanupResult,
   type Evt,
   fsPruneTmpParamsSchema,
+  type InheritEnv,
   type IsolationMode,
   type LocalHello,
   type Op,
@@ -36,6 +37,7 @@ import {
   type ProcSpawnResult,
   procTerminateParamsSchema,
   RPC_ERROR,
+  RUNNER_MISMATCH,
 } from "../protocol/schema.ts";
 import { MARKER_ENV, Killer, type RunTarget } from "./kill.ts";
 import { helperInstanceKey, type InstanceLayout, isCloneScratch, isInside } from "./layout.ts";
@@ -137,6 +139,8 @@ export interface OwnedSpawn {
   scratch: string | null;
   /** 子进程 stderr 的每一块。 */
   onStderr: (chunk: Buffer) => void;
+  /** 子进程 stdout 的每一块；不给就读空（装 SDK 的 npm 要看 stdout）。 */
+  onStdout?: (chunk: Buffer) => void;
 }
 
 export interface OwnedRun {
@@ -169,6 +173,8 @@ export class ProcessService {
   private mux: Mux | null = null;
   /** 服务器的登录环境（3.5）：握手时开始读，只在内存里。 */
   private loginEnvP: Promise<LoginEnvResult> | null = null;
+  /** HELLO 里本机给的 claude-runner.mjs 的 sha256（3.5：起 runner 前核对）；没传 runner 为 null。 */
+  private runnerHash: string | null = null;
 
   constructor(o: ProcessServiceOptions) {
     this.o = o;
@@ -238,6 +244,7 @@ export class ProcessService {
 
   private async doPrepare(hello: LocalHello, facts: HelperFacts): Promise<{ isolation: IsolationMode; cleanup: CleanupResult }> {
     this.facts = facts;
+    this.runnerHash = hello.claudeRunnerHash;
     const L = this.layout;
     for (const d of [L.root, posix.dirname(L.instanceDir), L.instanceDir, L.runsDir, posix.dirname(L.tmpAgents), L.tmpAgents, L.tmpRuns, L.emptyHooksDir, L.worktreesDir]) {
       await mkdir(d, { recursive: true, mode: 0o700 });
@@ -540,6 +547,7 @@ export class ProcessService {
     const childEnv = inherit === null ? { ...params.env } : fillInherited(params.env, inherit, (await this.startLoginEnv()).env).env;
     if (this.closing) throw new OpError(PROC_ERROR.closing, "助手正在收尾");
     const file = this.resolveFile(params.command, childEnv, params.cwd);
+    if (params.claudeRunner === true) await this.checkRunner(params.args[0]);
     const mux = this.mux;
     const channels: Channel[] = [];
     try {
@@ -587,6 +595,33 @@ export class ProcessService {
     };
   }
 
+  /**
+   * 起 claude-runner 之前核对（3.5）：第一个参数是 `<根>/bin/<助手版本>/claude-runner.mjs`，内容的 sha256 等于 HELLO 里的。
+   * 对不上（本机没传 runner、文件被换了、路径不是这一版的）回 runner_mismatch，不起。
+   */
+  private async checkRunner(arg: string | undefined): Promise<void> {
+    const facts = this.facts!;
+    const want = this.runnerHash;
+    if (want === null) throw new OpError(RUNNER_MISMATCH, "本机没有传 claude-runner.mjs，起不了 runner");
+    const expected = posix.join(this.layout.root, "bin", facts.helperVersion, "claude-runner.mjs");
+    if (arg !== expected) throw new OpError(RUNNER_MISMATCH, `runner 的路径应是 ${expected}`);
+    let got: string;
+    try {
+      got = createHash("sha256").update(await readFile(expected)).digest("hex");
+    } catch (e) {
+      throw new OpError(RUNNER_MISMATCH, `读不了 ${expected}：${errText(e)}`);
+    }
+    if (got !== want) throw new OpError(RUNNER_MISMATCH, `${expected} 的内容和本机传过去的不一样`);
+  }
+
+  /**
+   * 按本机给的名字和前缀从登录环境填变量（8.2、9.1）：助手自己起的进程（装 SDK 的 npm）也用这一套。值不出助手。
+   */
+  async withInherited(env: Readonly<Record<string, string>>, inherit: InheritEnv | null): Promise<Record<string, string>> {
+    if (inherit === null) return { ...env };
+    return fillInherited(env, inherit, (await this.startLoginEnv()).env).env;
+  }
+
   /** 正在收尾（断线了）：助手自己管的进程由收尾去杀、删。 */
   get isClosing(): boolean {
     return this.closing;
@@ -628,7 +663,9 @@ export class ProcessService {
         launched.stdin.on("error", () => {});
         launched.stdin.end();
         launched.stderr.on("data", (b: Buffer) => o.onStderr(b));
-        launched.stdout.resume();
+        const onStdout = o.onStdout;
+        if (onStdout) launched.stdout.on("data", (b: Buffer) => onStdout(b));
+        else launched.stdout.resume();
         return Promise.all([ended(launched.stdout), ended(launched.stderr)]).then(() => {});
       },
       onExit,

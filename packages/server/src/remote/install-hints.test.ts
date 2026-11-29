@@ -39,6 +39,7 @@ function facts(over: Partial<ProbeFacts> = {}, programs: Partial<ProbeFacts["pro
     diskFreeKiB: 1,
     proxies: [],
     installed: { helper: true, runSh: true, runner: null },
+    claudeSdk: null,
     ...over,
   };
 }

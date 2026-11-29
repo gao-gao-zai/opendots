@@ -88,6 +88,23 @@ export function remoteCodexAppServerEnv(m: Pick<Machine, "settings">, facts: Mac
   return { ...remoteBaseEnv(facts), ...(hasMachineProxy(m) ? machineProxyEnv(m) : noProxyEnv(m)) };
 }
 
+/** 服务器上的 Claude 要从登录环境继承的前缀（8.2）。 */
+export const CLAUDE_INHERIT_PREFIXES: readonly string[] = ["ANTHROPIC_", "CLAUDE_CODE_"];
+
+/**
+ * 服务器上的 Claude 进程（runner 和它起的 claude）的环境里本机拼的那部分（8.2、8.4、9.1）：服务器的基本变量，联网的加机器设置里的代理
+ * （没填只放带回环地址的 NO_PROXY，代理由助手从登录环境填）。`network` 照本机的 externalAgentEnv，由监工按 effectiveNetwork 给：
+ * Claude 的联网开关只挡网页工具（levels.ts 的 enforcement），effectiveNetwork 总是 true，和本机的 Claude 一样总拿代理。装 SDK 的 npm 按联网算。
+ */
+export function remoteClaudeEnv(m: Pick<Machine, "settings">, facts: MachineFacts, o: { network: boolean } = { network: true }): Record<string, string> {
+  return o.network ? remoteCodexAppServerEnv(m, facts) : { ...remoteBaseEnv(facts), ...noProxyEnv(m) };
+}
+
+/** 服务器上的 Claude 要继承的变量（8.2）：ANTHROPIC_*、CLAUDE_CODE_*、机器设置里的名字；联网的（会话总是）再加代理变量。 */
+export function remoteClaudeInheritEnv(m: Pick<Machine, "settings">, o: { network: boolean }): RemoteInheritEnv {
+  return remoteInheritEnv(m, { network: o.network, prefixes: CLAUDE_INHERIT_PREFIXES });
+}
+
 /**
  * Codex Agent 执行命令时补的变量（shell_environment_policy.set，D-162 第 4 点）：联网的给机器设置里的代理。
  * 没填代理（用服务器登录环境里的）时本机不知道值，命令里没有代理变量；app-server 自己照样有（助手填）。
@@ -125,20 +142,50 @@ export interface RemoteDenyReadInput {
   codexHome: string | null;
   /** 这台机器上 Claude 条目实际用的配置目录；null 是 ~/.claude。 */
   claudeConfigDir: string | null;
+  /**
+   * 别的可能登录过的 CODEX_HOME（探测时服务器环境里的 `CODEX_HOME`）：条目换了配置目录时，它们的 auth.json 照样拒绝
+   * （和 `~/.codex/auth.json` 总是拒绝一个道理）。
+   */
+  otherCodexHomes?: readonly (string | null)[];
   /** 经助手的 fs.list 现列一层；目录不在返回 null。连不上抛 MachineUnavailableError。 */
   list(dir: string): Promise<RemoteDirEntry[] | null>;
 }
 
 const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
 
+/** 照本机清单（S/runtime/env.ts 的 denyReadEntries）的那几条凭据，换成服务器的 home。 */
+const HOME_DENY_ENTRIES: readonly (readonly string[])[] = [
+  [".ssh"],
+  [".aws"],
+  [".azure"],
+  [".config", "gcloud"],
+  [".config", "gh"],
+  [".gnupg"],
+  [".docker", "config.json"],
+  [".kube", "config"],
+  [".netrc"],
+  [".git-credentials"],
+  [".npmrc"],
+  [".pypirc"],
+  // 照本机：不管条目用哪个配置目录，默认位置的 Claude 登录凭据总是拒绝（服务器上原来用 ~/.claude 登录过、后来条目换了目录的）
+  [".claude", ".credentials.json"],
+  // Claude 的全局配置（没设 CLAUDE_CONFIG_DIR 时在 home 下、不在 ~/.claude 里）：MCP 服务的 env、headers 令牌，可能还有 primaryApiKey
+  [".claude.json"],
+  // 同理：Codex 条目换了 CODEX_HOME，默认位置的 Codex 登录凭据照样拒绝（服务器上原来在 ~/.codex 跑过 codex login 的）
+  [".codex", "auth.json"],
+];
+
 /**
- * 服务器上的拒绝读取清单（8.4，D-350 修订 D-166），全是 posix 路径：
- * - home 下各 CLI 的凭据（照本机清单 env.ts，换成服务器的 home）；
- * - Claude 条目实际用的配置目录，整个；
+ * 服务器上的拒绝读取清单（8.4，D-350 修订 D-166），全是 posix 路径。服务器沙箱里的 Codex（Agent、项目检查、沙箱探测）都用这一份
+ * （deny-read.ts 的 remoteDenyReadEntries 也调它），改一处就够：
+ * - home 下各 CLI 的凭据（照本机清单 env.ts，换成服务器的 home），加 `~/.claude/.credentials.json`、`~/.claude.json`、`~/.codex/auth.json`
+ *   和 otherCodexHomes 的 auth.json；
+ * - Claude 条目实际用的配置目录，整个（填了别的目录时 `~/.claude` 的凭据照上一条照样拒绝；那个目录里的 `.claude.json` 随整个目录）；
  * - CODEX_HOME 的 auth.json、sessions/、archived_sessions/，和顶层现有的 sqlite 文件（每次现列，照 D-312）；
- * - 助手自己的文件：本实例的 runs/、helper.lock、helper.pid、instance.json；
+ * - 助手自己的文件：本实例的 runs/、instance.json、helper.lock、helper.pid 和现列出来的其他 helper.*；
  * - clients/ 下别的实例的整个目录（别的实例的 worktree）。
  * 本机的数据目录、主密钥、记忆、outputs/ 在服务器上不存在，不列；Windows 那几条不列。
+ * 列目录的错由 `list` 自己决定抛还是当没有（返回 null）。
  */
 export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string[]> {
   const h = input.home;
@@ -146,21 +193,13 @@ export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string
   const codexHome = input.codexHome ?? j(h, ".codex");
   const instanceDir = remoteInstanceDir(h, input.instanceId);
   const clientsDir = posix.dirname(instanceDir);
-  const [codexEntries, clientEntries] = await Promise.all([input.list(codexHome), input.list(clientsDir)]);
+  const claudeDir = input.claudeConfigDir && input.claudeConfigDir.startsWith("/") ? posix.normalize(input.claudeConfigDir) : j(h, ".claude");
+  const [codexEntries, ownEntries, clientEntries] = await Promise.all([input.list(codexHome), input.list(instanceDir), input.list(clientsDir)]);
+  const helperFiles = new Set(["helper.lock", "helper.pid", ...(ownEntries ?? []).filter((e) => e.name.startsWith("helper.")).map((e) => e.name)]);
   const list = [
-    j(h, ".ssh"),
-    j(h, ".aws"),
-    j(h, ".azure"),
-    j(h, ".config", "gcloud"),
-    j(h, ".config", "gh"),
-    j(h, ".gnupg"),
-    j(h, ".docker", "config.json"),
-    j(h, ".kube", "config"),
-    j(h, ".netrc"),
-    j(h, ".git-credentials"),
-    j(h, ".npmrc"),
-    j(h, ".pypirc"),
-    input.claudeConfigDir ?? j(h, ".claude"),
+    ...HOME_DENY_ENTRIES.map((segs) => j(h, ...segs)),
+    claudeDir,
+    ...(input.otherCodexHomes ?? []).filter((d): d is string => !!d && d.startsWith("/")).map((d) => j(posix.normalize(d), "auth.json")),
     j(codexHome, "auth.json"),
     j(codexHome, "sessions"),
     j(codexHome, "archived_sessions"),
@@ -169,11 +208,10 @@ export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string
       .map((e) => j(codexHome, e.name))
       .sort(),
     j(instanceDir, "runs"),
-    j(instanceDir, "helper.lock"),
-    j(instanceDir, "helper.pid"),
     j(instanceDir, "instance.json"),
+    ...[...helperFiles].sort().map((n) => j(instanceDir, n)),
     ...(clientEntries ?? [])
-      .filter((e) => e.name !== input.instanceId)
+      .filter((e) => e.name !== input.instanceId && (e.type === "dir" || e.type === "symlink"))
       .map((e) => j(clientsDir, e.name))
       .sort(),
   ];

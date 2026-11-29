@@ -13,6 +13,7 @@ import type { Host } from "../host/api.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { tmpName } from "../runtime/tmp.ts";
 import { EffectFatalError, type Clock, type CommandSink, type EffectHandlers, type ReadStore } from "../types.ts";
+import { remoteCodexHome } from "./agent-env.ts";
 import { BootstrapError, helperVersionOf, type InstallPayload, newNonce, runProbe } from "./bootstrap.ts";
 import {
   connectBlocker,
@@ -324,7 +325,7 @@ export class MachineRegistry {
     for (const c of this.conns.values()) c.kill();
   }
 
-  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 归 A2 块。 */
+  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 在 remote/claude.ts（A2），app.ts 接。 */
   handlers(): Pick<EffectHandlers, "machine.probe" | "machine.connect"> {
     return {
       "machine.probe": async (e) => {
@@ -600,6 +601,7 @@ export class MachineRegistry {
       host: this.host(machineId),
       instanceId,
       claudeConfigDir: this.deps.store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+      codexHome: remoteCodexHome(m, this.deps.store.get("agentRuntimes", remoteRuntimeId("codex", machineId)) ?? null),
       request: (op, params) => session.request(op, params),
       ...(this.deps.redact ? { redactText: this.deps.redact } : {}),
       ...(this.deps.sandboxProbeTimeoutMs !== undefined ? { timeoutMs: this.deps.sandboxProbeTimeoutMs } : {}),
@@ -670,6 +672,11 @@ export class MachineRegistry {
       observedHostKeys: r.observedHostKeys,
       observedIdentity: r.observedIdentity,
     });
+  }
+
+  /** 别处（装好 SDK，8.2）改了事实后提交 machine.facts。 */
+  submitMachineFacts(machineId: string, facts: MachineFacts): Promise<void> {
+    return this.submitFacts(machineId, facts);
   }
 
   private async submitFacts(machineId: string, facts: MachineFacts): Promise<void> {
