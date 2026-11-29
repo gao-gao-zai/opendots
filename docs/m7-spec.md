@@ -1,0 +1,272 @@
+# OpenDots 里程碑 7 细化设计：在 SSH 服务器上做项目
+
+v0.1（草稿），2026-11-29。在 [m1-spec.md](./m1-spec.md) 到 [m6-spec.md](./m6-spec.md)、[projectless-agent-design.md](./projectless-agent-design.md) 和 main `02c6701` 之上，只写增量。调研在 [research/remote-ssh-and-cloud-agents.md](./research/remote-ssh-and-cloud-agents.md)（D-342），那份是按"断线继续跑"写的；这一版按你定的"断线就停"收窄，"继续跑"相关的东西（补发、去重、挂起请求、重启接回、常驻服务、接管别人的连接）全部不做，放进第 22 节的后续计划。
+
+第 19 节是建议新增的决定（D-343 起），第 20 节是要你拍板的问题，都附推荐。你确认之前，正文按推荐写，改动已有决定的地方标"（待你确认，D-3xx）"。标"待实测"的，结论以第 16 节的实测为准，实测推翻了就改这里。
+
+修订记录：
+
+- v0.1（2026-11-29）：初稿。事实来源：D-342 的调研、按代码逐处核对的改动清单（交接 `m7-ssh-code-map-2026-11-29.json`，按"断线就停"删掉了"继续跑"那部分）、你 2026-11-29 定的 16 条要求。写进正文的代码位置都在 main `02c6701` 上核对过。
+
+代码位置的写法：S = `packages/server/src`，K = `packages/core/src`，C = `packages/contracts/src`，W = `packages/web/src`，H = 新包 `packages/remote-helper/src`。其他包写全名。
+
+---
+
+## 1. 范围
+
+### 1.1 要做的
+
+一句话：OpenDots 照旧装在你电脑上，你登记一台能用 SSH 密钥登录的 Linux 服务器，就能把服务器上的项目交给 Agent 做。代码、环境、算力都在服务器上，Dot、事件库、记忆、密钥都留在本机。
+
+1. **登记机器**：在网页上填 ssh 别名，核对主机指纹，确认"这台服务器只有你一个人用"。
+2. **连接**：每台机器一条 ssh 连接。连上时把一个临时助手传过去跑起来，助手随连接活、随连接死，服务器上不装 OpenDots、不留常驻进程。
+3. **登记项目**：两种来源。服务器上已有的 git 仓库，填路径登记；或者让 OpenDots 在服务器上 clone（用服务器自己的 git 凭据）。
+4. **派活**：Codex、Claude 两种执行器在服务器上跑，用服务器上装的程序和服务器上的登录。worktree、检查点、项目检查、合并都在服务器上做。
+5. **Dot 读文件**：Dot 的 `workspace_read`、`doc_diff` 经助手读服务器上的工作区。
+6. **服务器上的电脑任务**：`executionKind: host` 的任务可以指定一台机器，权限和审批照本机的电脑任务。
+7. **断线就停**：断线时助手杀掉它起的所有进程后退出；本机把这台机器上的 Agent 标成"连接断了，停了"，告诉 Dot，不自动重派。写锁等重连后确认进程都没了再放。
+8. **检测缺什么**：Node、git、codex、claude、bubblewrap 缺了或版本不够，网页给出在服务器上要跑的命令。
+9. **代理**：机器设置里填了代理就用，没填就用服务器自己环境里的。
+10. **两边的电脑**：你的电脑是 Linux 或 Windows，两边都要验收；服务器只支持 Linux。
+
+### 1.2 不做的，以及临时怎么处理
+
+| 不做的功能 | 属于哪一步 | 怎么处理 |
+| --- | --- | --- |
+| 断线后 Agent 继续跑、重连接回、补发输出、审批跨断线保留 | 后续计划（第 22 节），前提是服务器上装了 OpenDots | 断线就停，重连后由 Dot 决定要不要接着做 |
+| 在服务器上装 OpenDots、常驻服务、开机自启 | 同上 | 只传临时助手，随连接退出 |
+| ACP 执行器（dsh 等）在服务器上跑 | 后续 | 远端只有 Codex、Claude 两种条目；选 ACP 条目派到远端项目直接拒绝 |
+| 厂商云端 Agent（Codex 云任务、Claude 云会话） | 照 D-342 继续搁置 | 不动 |
+| 多用户服务器 | 后续（要按来源隔离，类似 D-334 的问题） | 登记时要你确认只有你一个人用；网页写明为什么 |
+| 随包带 Node 传到服务器 | 后续 | 服务器上要你自己装 Node，网页给命令 |
+| 服务器是 macOS、Windows | 后续 | 登记时探测到不是 Linux 就拒绝 |
+| Dot 的大脑跑在服务器上 | 不做 | Dot 只能用本机条目，远端条目选不了 |
+| 信息搜集的本地读取模式读服务器上的项目 | 后续（第 20 节第 3 题） | core 拒绝，提示改用 Dot 的 `workspace_read` |
+| 工作流（D-341 设计→实现）用在服务器项目上 | 待你定（第 20 节第 4 题） | 推荐第一版拒绝 |
+| 网页直接打开服务器上的终端、编辑器 | 不做 | 网页只给要你自己 ssh 上去跑的命令 |
+| 把服务器项目搬到本机、或反过来 | 不做 | 项目的机器登记后不能改 |
+| ssh 密码登录、带口令的密钥、交互式两步验证 | 不做 | 只用 `BatchMode=yes`，要密钥登录、不问口令（用 ssh-agent 也行） |
+| 共享你 `~/.ssh/config` 里的 ControlMaster 连接 | 不做 | 显式 `ControlPath=none`，每台机器自己一条连接 |
+
+---
+
+## 2. 用起来的样子
+
+### 2.1 登记机器
+
+1. 设置 → 机器 → 添加。填：名字（比如 `gpu1`）、ssh 别名（`~/.ssh/config` 里的 Host，或者 `user@host`）、端口（可选）。
+2. 勾选"这台服务器只有我一个人用"。不勾不能添加。旁边写明原因：同一台服务器上的其他用户能连到助手在 127.0.0.1 上开的端口、看到进程列表；多用户以后再做。
+3. 点"添加"后，OpenDots 用一个不登录的 ssh 去拿主机指纹（2.2）。
+
+OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程序按你的配置去解析。
+
+### 2.2 主机指纹
+
+1. 网页显示拿到的指纹（`SHA256:...`，每种密钥一行）。
+2. 下面给一条命令，让你在服务器上自己核对：`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`。
+3. 你点"指纹对得上"，指纹才存进 OpenDots 自己的 `known_hosts`（`<数据目录>/remote/known_hosts`），以后每次连接都 `StrictHostKeyChecking=yes`。
+4. 以后指纹变了：连接被拒，机器显示"主机指纹变了"，给出新旧指纹，要你重新确认；确认之前不会连。
+
+### 2.3 第一次连接和检测
+
+1. 指纹确认后自动连一次。先跑探测（3.5），网页显示检测结果表：
+
+| 项 | 要求 | 结果举例 |
+| --- | --- | --- |
+| 系统 | Linux x64 或 arm64 | Ubuntu 24.04 x64，glibc |
+| Node | ≥ 22（待实测，第 20 节第 6 题） | 没找到 → 给安装命令 |
+| git | ≥ 2.38 | 2.34 → 给升级命令 |
+| codex | 照本机的版本要求 | 已装 0.x，已登录 / 没登录 |
+| claude | ≥ 2.1.261（m4-spec 5.10），或者用 SDK 自带的 | 没装 → 给安装命令，或者点"让服务器装 SDK"时连自带的一起装 |
+| Claude Agent SDK | 服务器自己从 npm 装的 0.3.326（8.2） | 没装 → 点"让服务器装 SDK" |
+| 沙箱 | `codex sandbox` 探测通过 | 没过 → 这台机器的 Codex 只能完全访问（8.3） |
+| 进程隔离 | systemd 用户 scope / 委派 cgroup / 进程组 | 进程组 → 黄色提示 |
+| 代理 | 机器设置里的，或服务器环境里的 | 用服务器的 `HTTPS_PROXY=...`（打码） |
+
+2. 缺的每一项后面给一条在服务器上要跑的命令，你复制过去自己跑。OpenDots 不替你 sudo、不替你装系统软件。
+3. 程序找不到但你确实装了（比如 nvm 装的 Node 不在非交互 shell 的 PATH 里）：机器设置里可以直接填绝对路径。
+4. 登录：codex、claude 怎么登录由你在服务器上管，OpenDots 只检测能不能用。推荐用 CC Switch 统一管理（文档只写这一句和链接，具体做法以它自己的文档为准）。
+
+### 2.4 登记项目
+
+项目 → 新建，多了"在哪台机器上"：
+
+- **本机**：和现在一样。
+- **服务器上已有的目录**：选机器，填服务器上的绝对路径。助手在服务器上 `realpath`、确认是 git 仓库、读默认分支，规范化后的路径才拿去判重。机器没连上时不能登记。
+- **在服务器上 clone**：选机器，填仓库地址和目标目录（第 10 节）。clone 用服务器自己的 git 凭据，进度显示在网页上，完成后自动登记成项目。
+
+### 2.5 派活
+
+和本机一样：你或 Dot 在服务器项目上建工作区、派 Agent。不同的地方：
+
+- 执行器条目自动换成这台机器的（8.1）：Dot 没指定条目，或者指定的是本机内置条目（Codex、Claude），就按种类换成"Codex@gpu1""Claude@gpu1"；指定了别的本机条目，拒绝并列出这台机器上能用的。
+- Agent 列表、详情页显示"在 gpu1 上"。
+- 机器没连上时，Agent 排队，原因写"等机器 gpu1 连上"。
+
+### 2.6 断线时你看到什么
+
+1. 网页顶部横幅："和服务器 gpu1 的连接断了（原因）。上面的 3 个 Agent 已停下。"
+2. 每个 Agent 状态变成"失败"，原因写："和服务器 gpu1 的连接断了，Agent 已停下。服务器上的进程要等重新连上后才能确认已清掉，这之前工作区的写锁不放。"
+3. 管这些 Agent 的 Dot 收到同样内容的消息（照进程意外退出的投递，4.6）。Dot 不会自动重派。
+4. 机器页显示"有 N 个进程没确认清掉"，和一个按钮"放弃这台机器上的进程"（4.5）。
+5. 有系统通知（M6 托盘的气泡，或网页通知），分类是"机器连接"。
+
+### 2.7 重连后
+
+1. OpenDots 在后台按退避自动重连（4.7）。也可以在机器页点"连接"。
+2. 新助手先清掉上一次留下的进程，逐个确认没了，报回本机。
+3. 本机把这些进程记成已退出，写锁放开。
+4. 每个 Dot 收到一条："已重新连上服务器 gpu1，确认 Agent X、Y 的进程都已清掉，写锁已放开。要不要接着做由你决定：给它发消息，就会在原来的会话上接着跑。"
+5. 确认不了的（比如进程杀不掉）留着，机器页照旧显示，写锁照旧不放。
+
+### 2.8 OpenDots 重启、关机
+
+- 关闭时：连着的机器先让助手结束所有进程，最多等 10 秒，然后断开。断开本身也会让助手清掉剩下的。
+- 崩溃或被强杀：ssh 子进程随之退出，服务器那头读到 EOF，助手清掉进程。
+- 重启后：本机照现在的重启对账处理本机 Agent。服务器上的 Agent 照样标成已中断；它们的进程记录不在启动时确认（不等网络），等这台机器连上、助手报回后再确认，确认之前写锁不放。
+
+---
+
+## 3. 架构
+
+### 3.1 什么在哪跑
+
+| 东西 | 在哪 |
+| --- | --- |
+| Dot（API、Codex、Claude 三种大脑）、事件库、读模型、记忆、密钥、模型代理 `/p/`、网页 | 本机，不变 |
+| 连接管理（每台机器一个 ssh 子进程） | 本机，新 |
+| 临时助手 | 服务器，随连接 |
+| `codex app-server`、`claude-runner` 加 claude CLI | 服务器，由助手起 |
+| 平台 git、项目检查、初始化命令、clone、Claude SDK 安装 | 服务器，由助手起 |
+| 汇报 MCP 服务 | 本机；服务器上只有助手开的转发端口（第 5 节） |
+| Dot 读工作区、电脑任务的环境视图 | 在服务器上读，结果回本机 |
+| 大块内容（检查的完整输出、超长条目输出、汇报全文） | 本机 `outputs/`、`reports/`（D-129、D-145 不变） |
+
+### 3.2 本机：连接管理和按机器分派
+
+新目录 `S/remote/`：
+
+| 文件 | 干什么 |
+| --- | --- |
+| `S/remote/ssh.ts` | 拼 ssh 命令行（14.1），校验别名，ssh 的环境变量白名单 |
+| `S/remote/bootstrap.ts` | 探测脚本、安装脚本、`run.sh` 的固定文字；扫 stdout 找握手行 |
+| `S/remote/connection.ts` | `MachineConnection`：一台机器一条；连接、握手、心跳、断开、退避重连，发 `machine.link` |
+| `S/remote/mux.ts` | 本机这一端的帧编解码和多路复用（协议定义在 H，两边共用） |
+| `S/remote/backend.ts` | `RemoteBackend`：实现 `ProcessManager`，`spawn` 经助手 |
+| `S/remote/exec.ts` | `RemoteExec`：实现 git 的 `Exec` 接口，经助手 |
+| `S/remote/host.ts` | 远端的 `Host`（3.3 的端口） |
+| `S/remote/registry.ts` | `machines.get(id)`：拿连接、拿这台机器的 Git、驱动、沙箱上下文 |
+| `S/remote/errors.ts` | `MachineUnavailableError`（执行器认它，4.8） |
+
+按机器分派的地方，一律收必填的机器参数，没有默认值：
+
+| 现在 | 改成 | 位置 |
+| --- | --- | --- |
+| 全进程一个 `new Git(...)` | `gitFor(machineId)` | S/app.ts:516 |
+| `selectBackend` 只看本机平台 | 本机后端不变；`SpawnSpec.machine` 是远端就走 `RemoteBackend` | S/process/manager.ts:67-82 |
+| 一份 Codex 驱动 | `driverFor(runtimeId, machineId)` | S/app.ts 约 589，S/agents/supervisor.ts:282-283 |
+| 一份拒绝读取清单 | `denyReadFor(machineId)` | S/app.ts:746-749，S/agents/supervisor.ts 约 306 |
+| MCP 地址一个 | `mcp.urlFor(target)` | S/mcp/report-server.ts:107，supervisor.ts 约 310 |
+| `workspaceReadFor`、`docDiffFor`、`probeProjectDir` 用本机 git | 按 `machineOf(ws)` 分派，失败就拒绝 | S/runtime/workspace-io.ts:18-53 |
+| 动作共用一个 git、一个 paths、`sandbox()` | `gitFor(m)`、`machinePaths(m)`、`sandbox(m)` | S/effects/registry.ts:79-299 |
+
+`machineOf(ws)`：工作区 → 项目 → `machineId`。项目找不到、机器记录不在，都抛错，绝不回落本机。
+
+### 3.3 Host 端口（防止悄悄在本机路径上操作）
+
+新目录 `S/host/`：
+
+- `S/host/api.ts`：`Host = { platform, pathApi, exec, fs, dirs }`。`fs` 只有平台要用的几个操作（`realpath`、`statBatch`、`mkdirp`、`removeManaged`、`writeManaged`、`readDoc` 等），远端的每个对应助手的一个操作（3.6 的表）。
+- `S/host/local.ts`：本机实现，包现有代码。
+- `S/remote/host.ts`：远端实现，经助手。
+
+`S/git/`、`S/workspace/`、`S/runtime/stale-locks.ts` 里处理工作区的代码改成收 `Host`，路径用 `host.pathApi`（远端是 `path.posix`）。本机代码路径行为不变。防漏测试见 12.4。
+
+### 3.4 服务器上的文件布局
+
+全部放在 `~/.opendots-remote/` 下（第 20 节第 14 题），目录 0700：
+
+```
+~/.opendots-remote/
+  run.sh                          主连接的固定入口（3.5）
+  bin/<助手版本>/helper.mjs        助手（按内容哈希命名，留最近两版）
+  bin/<助手版本>/claude-runner.mjs
+  claude-sdk/<SDK 版本>/           服务器上 npm 装的 SDK（8.2）
+  clients/<实例编号>/
+    node                          指向你选的 node 的符号链接
+    helper.lock  helper.pid       单实例锁（4.4）
+    runs/<进程编号>.json           运行记录（4.2）
+    worktrees/<项目编号>/<工作区编号>/
+    host-work/<短哈希>/env-N/{work,output,tmp}
+    tmp/agents/<名字>/  tmp/runs/<作业>/
+    empty-hooks/                  平台 git 的 core.hooksPath
+```
+
+- **实例编号**：本机随机生成，存在 `platform_state` 里，搬数据目录不变。开发版和正式版是两个实例，互不清理。
+- 删机器时不删服务器上的 `clients/<实例编号>/`（第 20 节第 9 题），网页写出路径和手动删的命令。
+
+### 3.5 临时助手怎么传过去、用什么跑
+
+**用什么跑：** 服务器上的 Node。助手和 claude-runner 都是 Node 程序，打成单文件 `.mjs`。
+
+- 找 Node 的顺序：机器设置里填的路径 → 非交互 shell 的 PATH → `$SHELL -lc` 的 PATH → `$SHELL -ic` 的 PATH（10 秒超时，stdin 接 `/dev/null`）→ 几个常见目录（`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/usr/local/bin`）。哪种 shell 能找到，待实测（X4）。
+- 最低版本 22（待实测 X2，第 20 节第 6 题）。
+- **没有 Node：** 不能连。机器页显示"服务器上没有 Node 22 以上"，给安装命令（发行版自带的通常太旧，给 nvm 或 NodeSource 的做法，具体文字 H1 块按当时的官方文档写、实测时核对）。第一版不把本机的 Node 传过去（1.2）。
+
+**两种 ssh 连接，远端命令都是固定的字符串，参数全经 stdin：**
+
+1. **探测、安装连接**（短命）：远端命令 `sh -s`。stdin 是 OpenDots 内置的一段 POSIX sh 脚本。
+   - 探测：收集事实（系统、架构、libc、uid、home、`$SHELL`、boot id、`/etc/machine-id` 的哈希、各程序的路径和版本、bubblewrap、systemd 用户实例、cgroup v2、磁盘余量、代理变量名），以 `OPENDOTS-PROBE/1 <随机数>` 开头的一行 JSON 输出。
+   - 安装：只在 `bin/<助手版本>/` 不存在时跑。脚本里用 base64 的 here-doc 带上 `helper.mjs`、`claude-runner.mjs`、`run.sh`，`base64 -d` 写临时文件，`sha256sum` 核对，`mv` 换位置。`clients/<实例编号>/node` 链接每次探测都按选中的 Node 重建（`ln -sfn`）。here-doc 带 2～3 MB 行不行，待实测（X1）。
+2. **主连接**（长命）：远端命令 `sh .opendots-remote/run.sh`（sshd 在 home 下启动，待实测 X1）。
+   - `run.sh` 用 `IFS= read -r` 读 stdin 的第一行 `OPENDOTS-START/1 <实例编号> <助手版本> <随机数>`，三个字段都用 `case` 核对只含十六进制，然后 `exec clients/<实例编号>/node bin/<助手版本>/helper.mjs`。`read` 从管道逐字节读，不会多吃后面的帧（待实测 X1，dash 和 bash）。
+   - 助手先输出一行 `OPENDOTS-HELPER/1 <随机数>`，之后 stdout 全是帧。本机只在前 64 KiB 里找这一行，前面的输出（shell 启动文件打印的东西）记日志后丢掉。
+   - 握手（`HELLO`）由本机先发：实例编号、协议版本、限额、机器设置（代理、路径）。助手回：boot id、身份（machine-id 哈希、uid）、进程隔离方式、转发端口、上次留下的进程的清理结果（4.4）。
+
+**传过去的东西：** 打包版直接用 `app/remote-helper.mjs` 和 `app/claude-runner.mjs`（S/runtime/layout.ts:118 一起加）。开发版由 `pnpm -F @opendots/remote-helper build` 打出单文件，testkit 的全局准备阶段打一次。上传前扫一遍，确认没混进 Claude Agent SDK（照 M6 的模块清单扫描）。
+
+**助手的代码从哪来：** H 是新包。进程隔离直接复用 `S/process/linux.ts`、`cgroup.ts`、`pgroup.ts`、`proctable.ts`，读文件复用 `S/workspace/read.ts` 和 `S/info/local/fsguard.ts` 的做法，经 server 包的 `exports` 子路径引用、一起打进单文件，不复制代码。
+
+### 3.6 协议
+
+一条 ssh 的 stdin/stdout 上多路复用。
+
+**帧：** `[u32 长度][u8 类型][u32 通道][内容]`，大端。
+
+| 类型 | 通道 | 内容 | 方向 |
+| --- | --- | --- | --- |
+| `HELLO` | 0 | JSON | 两边各一次 |
+| `REQ` | 0 | JSON `{id, op, params}` | 只有本机发 |
+| `RES` | 0 | JSON `{id, ok, result}` 或 `{id, ok:false, error:{code, message}}` | 助手回 |
+| `EVT` | 0 | JSON `{event, ...}`（进程退出、clone 进度等） | 助手发 |
+| `OPEN` | 新通道 | JSON `{kind:"ingress"}` | 助手发（第 5 节） |
+| `DATA` | ≥1 | 字节 | 两边 |
+| `WIN` | ≥1 | u32，追加的额度 | 两边 |
+| `END` | ≥1 | 空，半关闭 | 两边 |
+| `RST` | ≥1 | JSON `{reason}` | 两边 |
+| `PING` / `PONG` | 0 | 8 字节 | 本机发 `PING` |
+
+- **请求编号：** 本机在每条连接上从 1 递增分配。助手的 `RES` 必须对上一个没回的编号，对不上按协议错误断开。助手从不发 `REQ`。
+- **通道编号：** 本机分配奇数（进程的 stdin/stdout/stderr，在 `proc.spawn` 的参数里给），助手分配偶数（转发进来的连接）。
+- **流量控制：** 每个通道初始额度 256 KiB，发的字节不能超过对方给的额度。助手只在有额度时读子进程的 stdout，所以本机读得慢，子进程会被管道背压拖慢，不会撑爆内存。
+- **上限：** 一帧的 `DATA` ≤ 64 KiB；控制 JSON ≤ 1 MiB；进程通道 ≤ 256 个，转发通道 ≤ 32 个；一条连接的总缓冲 ≤ 32 MiB。超了就按协议错误断开，日志记"服务器发来的数据超限"。
+- **校验：** 两边对每条 JSON 用 zod 校验（schema 放在 H，server 引用）。助手是不可信的一方：本机对它的每条回复、事件都校验。
+- **心跳：** 本机每 15 秒发 `PING`，45 秒没有 `PONG` 就杀 ssh、记断线。ssh 另设 `ServerAliveInterval=15`、`ServerAliveCountMax=4`。助手 90 秒没收到任何帧就当断线处理（4.3）。数字待实测（X1）。
+
+**助手的操作（`REQ.op`）：**
+
+| op | 用途 | 说明 |
+| --- | --- | --- |
+| `proc.spawn` / `proc.terminate` / `proc.forget` / `proc.list` | 受管进程 | 第 4 节 |
+| `git.run` | 平台 git | 只能跑探测到的 git；参数是数组，不经 shell；带时限、`maxStdout`（8 MiB）、要不要收 `index.lock` 证据 |
+| `fs.statBatch` / `fs.realpath` / `fs.list` | 只读 | 批量 lstat，免得一个文件一次往返；`fs.list` 只列一层名字（最多 1000 个），给拒绝读取清单现列 sqlite 用（8.4） |
+| `fs.mkdirp` / `fs.removeManaged` / `fs.writeManaged` | 写 | 只许在 `clients/<实例编号>/` 下面；先 `realpath` 再核对 |
+| `ws.read` / `ws.docDiff` | Dot 读文件 | 第 7 节 |
+| `ws.copyIgnored` / `ws.removeWorktreeDir` / `ws.unlockIndex` | worktree | 第 6 节 |
+| `ws.probeProject` | 登记项目 | `realpath`、是不是目录、`rev-parse`、默认分支 |
+| `hostEnv.prepare` / `validate` / `clean` / `view` | 电脑任务 | 第 11 节 |
+| `project.clone` | clone | 第 10 节，进度走 `EVT` |
+| `sandbox.probe` | 沙箱探测 | 8.3 |
+| `claude.installSdk` | 装 SDK | 8.2，进度走 `EVT` |
+| `facts.refresh` | 重新探测 | |
+| `cancel` | 取消一个还没回的请求 | |
