@@ -17,6 +17,7 @@ import {
   type DeliveryKind,
   type DeliverySource,
   type Dot,
+  type EffectRecord,
   type DotRole,
   type ManagedProcess,
   type NotificationKind,
@@ -139,7 +140,21 @@ export function writeLockFree(d: Draft, agent: Agent): boolean {
   const byStatus = d
     .find("agents", { workspaceId: agent.workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] })
     .some((o) => o.id !== agent.id && o.preset !== "read_only");
-  return !byStatus && workspaceLockProcesses(d, agent.workspaceId, agent.id).length === 0;
+  return !byStatus && workspaceLockProcesses(d, agent.workspaceId, agent.id).length === 0 && workspaceDeferredWrites(d, agent.workspaceId, agent.id).length === 0;
+}
+
+/**
+ * 别的 Agent 还没做完的检查点提交、项目检查（排着的、正在跑的）：它们也写这个工作区，照样占写锁。
+ * 断线时停下的 Agent，它的检查点、检查要等重新连上、清理确认以后才跑，那时进程记录已经结束、写锁按状态和进程算已经放了，
+ * 新写入者会和它们同时动同一个工作区（N1 复核 LIFE-5）。本机意外退出后排的检查点同理。自己的不算（同一个队列，按顺序做）。
+ */
+export function workspaceDeferredWrites(d: Draft, workspaceId: string, except: string | null): EffectRecord[] {
+  return d.effects({ status: ["pending", "running"], type: ["checkpoint.commit", "check_run.execute"] }).filter((rec) => {
+    const b = rec.body;
+    if (b.type === "checkpoint.commit") return b.payload.workspaceId === workspaceId && b.payload.agentId !== except;
+    if (b.type === "check_run.execute") return b.payload.kind === "check" && b.payload.workspaceId === workspaceId && b.payload.agentId !== null && b.payload.agentId !== except;
+    return false;
+  });
 }
 
 /** 工作区的写锁是不是空着（合并时检查签出目标分支的工作区，6.6）。 */

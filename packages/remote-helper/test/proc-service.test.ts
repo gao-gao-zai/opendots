@@ -224,12 +224,14 @@ describe.runIf(isLinux)("断线收尾（4.3）", () => {
     expect(existsSync(join(t.layout.runsDir, `${id}.json`))).toBe(true);
     expect(existsSync(t.layout.lockFile)).toBe(false);
 
-    // 下次连上：判成没了，报回去；本机发来第一条请求以后删记录
+    // 下次连上：判成没了，报回去；收到别的请求不删（本机可能还没记下结束，N1 复核 LIFE-7），本机发 proc.forget 才删
     const t2 = await start({ root: t.root, instanceId: t.instanceId });
     expect(t2.hello.cleanup).toEqual({ gone: [id], stuck: [], unknown: [] });
     expect(existsSync(join(t.layout.runsDir, `${id}.json`))).toBe(true);
     await t2.rpc.request("proc.list", {});
-    await waitFor(() => !existsSync(join(t.layout.runsDir, `${id}.json`)));
+    expect(existsSync(join(t.layout.runsDir, `${id}.json`))).toBe(true);
+    await expect(t2.rpc.request("proc.forget", { processId: id })).resolves.toEqual({ forgotten: true });
+    expect(existsSync(join(t.layout.runsDir, `${id}.json`))).toBe(false);
   });
 });
 
@@ -297,8 +299,11 @@ describe.runIf(isLinux)("重连清理（4.4）", () => {
     expect(alive(marked)).toBe(false);
     expect(alive(changed)).toBe(true); // 命令行对不上的不杀
     expect(existsSync(scratch)).toBe(false);
+    // 收到请求不删（N1 复核 LIFE-7）：本机记下结束以后逐个发 proc.forget 才删
     await t.rpc.request("proc.list", {});
-    await waitFor(() => readdirSync(L.runsDir).length === 2);
+    expect(readdirSync(L.runsDir).length).toBe(7);
+    for (const id of t.hello.cleanup.gone) await expect(t.rpc.request("proc.forget", { processId: id })).resolves.toEqual({ forgotten: true });
+    expect(readdirSync(L.runsDir).length).toBe(2);
     expect(
       readdirSync(L.runsDir)
         .map((n) => n.replace(/\.json$/, ""))

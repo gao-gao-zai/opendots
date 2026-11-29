@@ -171,8 +171,12 @@ describe("OpenDots 的 worktree", () => {
     const orphan = { id: "proc_2", ownerKind: "agent", ownerId: "gone" } as ManagedProcess;
     expect((await handleStaleLocksOnStart(deps(rows, { ...active, unconfirmed: [orphan] }))).removed).toEqual([]);
     expect(existsSync(lockA)).toBe(true);
-    // 都满足了才删
-    expect((await handleStaleLocksOnStart(deps(rows, active))).removed.sort()).toEqual([lockA, lockB].sort());
+    // 服务器上的进程（电脑任务 Agent、条目探测，归不到工作区）碰不到本机文件，不挡本机的清理（N1 复核 LIFE-6）
+    const remote = [
+      { id: "proc_3", ownerKind: "agent", ownerId: "gone", machineId: "mch_1" },
+      { id: "proc_4", ownerKind: "runtime", ownerId: "rt:codex@mch_1", machineId: "mch_1" },
+    ] as ManagedProcess[];
+    expect((await handleStaleLocksOnStart(deps(rows, { ...active, unconfirmed: remote }))).removed.sort()).toEqual([lockA, lockB].sort());
   });
 
   it("已删除的工作区、不在 worktree 目录下的 worktree 记录：跳过", async () => {

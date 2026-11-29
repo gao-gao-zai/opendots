@@ -7,7 +7,7 @@
 // 和规格的出入（写在交付说明里）：
 //   - 断线收尾（4.3）确认没了的不删记录，只删 scratch：这时结果报不回本机，删了的话本机会把它们当成"助手没提到的"，
 //     写锁永远不放。记录留着，下次连上时 4.4 的清理照样判成"没了"并报回去（4.2"删记录只有两种时候"）。
-//   - 重连清理判成"没了"的记录，等本机发来第一条 REQ（证明 HELLO 已经到了本机）才删；没到就下次再报一遍。
+//   - 重连清理判成"没了"的记录，等本机记下结束（process.exited 接受了）、发来 proc.forget 才删；没发来就下次再报一遍。
 //   - 助手自己管的进程（clone，10.3，记录里 owner 是 helper）：本机库里没有它的进程记录，所以不经 proc.*、不进清理结果，
 //     确认没了就连记录带 scratch（同级的临时目录）一起删。
 import { createHash, randomBytes } from "node:crypto";
@@ -162,7 +162,6 @@ export class ProcessService {
   private isolation: IsolationMode | null = null;
   private readonly runs = new Map<string, Run>();
   /** 重连清理判成没了、等本机收到 HELLO 后再删的记录。 */
-  private goneToForget: string[] = [];
   private closing = false;
   /** 还没回的 proc.spawn：收尾时等它们起完（或失败）再杀，免得漏掉断线那一刻刚起来的进程。 */
   private readonly spawning = new Set<Promise<unknown>>();
@@ -374,7 +373,6 @@ export class ProcessService {
     const left = [...stuck, ...unknown].filter(owned);
     if (left.length > 0) this.o.log(`助手自己起的进程（clone）有 ${left.length} 个没确认清掉，记录留着下次再看`);
     const reported = (ids: string[]): string[] => ids.filter((id) => !owned(id)).sort();
-    this.goneToForget = reported(gone);
     return { gone: reported(gone), stuck: reported(stuck), unknown: reported(unknown) };
   }
 
@@ -441,8 +439,8 @@ export class ProcessService {
   handlers(deps: { mux: Mux; emit: (evt: Evt) => void }): Partial<Record<Op, Handler>> {
     this.mux = deps.mux;
     this.emit = deps.emit;
-    // 本机只在收到助手的 HELLO 之后才发 REQ：第一条 REQ 到了，说明清理结果已经报到本机，判成没了的记录可以删了（4.2）。
-    deps.mux.once("req", () => void this.forgetReportedGone());
+    // 判成没了的记录不在这里删：本机记下结束（process.exited 接受了）以后逐个发 proc.forget 再删（4.2：报回了本机才删）。
+    // 收到第一条 REQ 只说明 HELLO 到了，本机那边可能还没提交、提交被拒或者中途崩了（N1 复核 LIFE-7）。
     if (this.isolation === "pgroup") {
       this.tracker = setInterval(() => void this.trackDescendants(), this.o.descendantIntervalMs ?? 5_000);
       this.tracker.unref?.();
@@ -495,15 +493,6 @@ export class ProcessService {
   /** 本机的 proc.terminate、proc.forget 碰不了助手自己管的进程（本机不认识这些编号）。 */
   private notOwned(processId: string): void {
     if (this.runs.get(processId)?.owned) throw new OpError(PROC_ERROR.unknownProcess, `这条连接上没有进程 ${processId}`);
-  }
-
-  private async forgetReportedGone(): Promise<void> {
-    const ids = this.goneToForget;
-    this.goneToForget = [];
-    for (const id of ids) {
-      if (this.runs.has(id)) continue;
-      await this.store.remove(id).catch((e: unknown) => this.o.log(`删运行记录失败：${id}：${errText(e)}`));
-    }
   }
 
   private async recordExists(processId: string): Promise<boolean> {

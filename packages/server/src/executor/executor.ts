@@ -431,6 +431,9 @@ export class EffectExecutor {
   /** 动作所在的机器删了时返回记失败的说明，否则 null。 */
   private deletedMachineMessage(r: EffectRecord): string | null {
     if (this.deletedMachines.size === 0) return null;
+    // 删机器时排的断开（machine.delete 同一次提交里排的）：它就是删机器的清理（断开、扔掉连接对象、删 known_hosts 的行），
+    // 照常做（N1 复核 LIFE-3）。
+    if (r.body.type === "machine.connect" && r.body.payload.action === "disconnect") return null;
     const machineId = this.machineOfEffect(r);
     return machineId === null ? null : (this.deletedMachines.get(machineId) ?? null);
   }
