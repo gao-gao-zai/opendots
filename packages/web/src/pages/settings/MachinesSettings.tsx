@@ -8,6 +8,7 @@ import type { MachineCheckRow, MachineView } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useMachines } from "../../api/machines.ts";
+import { useSettings, useSystem } from "../../api/queries.ts";
 import { useRuntimes } from "../../api/runtimes.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -42,12 +43,14 @@ import {
   remoteCleanup,
   settingsFormOf,
   settingsIssues,
+  sshProgramProblem,
   unconfirmedBadge,
   unconfirmedSummary,
   updateBodyOf,
   type MachineAddForm,
   type MachineSettingsForm,
 } from "./machines.ts";
+import { AutoTextRow, useSavedFlash } from "./RuntimeCard.tsx";
 import { SaveFooter } from "./SettingFields.tsx";
 
 const invalidate = () => [qk.machines(), qk.runtimes()];
@@ -455,6 +458,34 @@ function MachineSettingsEditor({ m }: { m: MachineView }) {
   );
 }
 
+// ---------- 本机的 ssh 程序（14.1，第 20 节第 15 题） ----------
+
+/** 所有机器共用的 ssh 程序（settings.remote.sshProgram）：离开输入框或按回车时自己保存，下次连接生效。 */
+export function SshProgramSection() {
+  const settings = useSettings();
+  const system = useSystem();
+  const platform = system.data?.platform ?? null;
+  const flash = useSavedFlash();
+  const save = useCommand((sshProgram: string | null) => commands.settingsUpdate({ remote: { sshProgram } }), { invalidate: () => [qk.settings()] });
+  if (!settings.data) return null;
+  return (
+    <Section title={T.sshProgramTitle} desc={T.sshProgramDesc}>
+      <FormRows>
+        <AutoTextRow
+          label={T.sshProgram}
+          hint={T.sshProgramHint(platform)}
+          mono
+          value={settings.data.remote.sshProgram ?? ""}
+          placeholder={platform === "win32" ? "C:\\Program Files\\OpenSSH\\ssh.exe" : "/usr/bin/ssh"}
+          validate={(text) => sshProgramProblem(text, platform)}
+          saver={{ isPending: save.isPending, error: save.error, reset: save.reset, saved: flash.on }}
+          onSave={(text) => save.mutate(text.trim() || null, { onSuccess: () => flash.flash() })}
+        />
+      </FormRows>
+    </Section>
+  );
+}
+
 // ---------- 选中的机器 ----------
 
 interface Removed {
@@ -645,6 +676,7 @@ export function MachinesSettings({ itemId }: { itemId: string | null }) {
       ) : (
         <MachineDetail key={selected.id} m={selected} onRemoved={setRemoved} />
       )}
+      <SshProgramSection />
     </>
   );
 }

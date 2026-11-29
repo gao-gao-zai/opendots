@@ -22,6 +22,7 @@ function facts(over: Partial<ProbeFacts> = {}, programs: Partial<ProbeFacts["pro
     home: "/home/me",
     cwd: "/home/me",
     env: { path: "/usr/bin:/bin", user: "me", shell: "/bin/bash", lang: null, names: ["PATH"] },
+    codexHome: null,
     bootId: "a".repeat(32),
     machineIdHash: "b".repeat(64),
     programs: {
@@ -40,6 +41,7 @@ function facts(over: Partial<ProbeFacts> = {}, programs: Partial<ProbeFacts["pro
     proxies: [],
     installed: { helper: true, runSh: true, runner: null },
     claudeSdk: null,
+    codexLogin: "chatgpt",
     ...over,
   };
 }
@@ -112,7 +114,11 @@ describe("检测表", () => {
     expect(t.git).toMatchObject({ status: "outdated" });
     expect(t.git!.hint).toMatchObject({ command: null });
     expect(t.git!.hint?.note).toContain("git-core");
-    expect(t.claude).toMatchObject({ status: "missing", blocking: false });
+    // claude 可以不装（用 SDK 自带的，EDGE-5）：没找到只是提醒
+    expect(t.claude).toMatchObject({ status: "warn", blocking: false });
+    expect(t.claude!.detail).toContain("可以不装");
+    // 机器设置里填的 claude 路径不对：照样是缺
+    expect(byItem(detectionTable(facts({}, { claude: prog(null, null, "setting_bad") }))).claude).toMatchObject({ status: "missing" });
     expect(t.bwrap).toMatchObject({ status: "warn" });
     expect(t.codex).toMatchObject({ status: "warn" });
     expect(t.codex!.detail).toContain("低于测试过的");

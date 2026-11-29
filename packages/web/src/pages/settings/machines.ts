@@ -5,6 +5,7 @@ import {
   ENV_NAME_PATTERN,
   MACHINE_NAME_PATTERN,
   REMOTE_ROOT_DIR,
+  RESERVED_INHERIT_ENV_NAMES,
   REMOTE_RUNTIME_KINDS,
   posixAbsPathProblem,
   proxyUrlProblem,
@@ -111,7 +112,30 @@ export const machinesText = {
   removedAll: (root: string) => `这台服务器上不再有别的 OpenDots（开发版、正式版各算一份）要用的话，整个 ${root} 都可以删。`,
   removedOk: "知道了",
   pendingRestart: "OpenDots 重启后，上一次留下的进程要等连上、清掉后才确认",
+  // 本机的 ssh 程序（14.1，第 20 节第 15 题）：所有机器共用
+  sshProgramTitle: "本机的 ssh 程序",
+  sshProgramDesc: "连所有服务器都用这个 ssh。改了下次连接（拿指纹、连接、重连）才用新的。",
+  sshProgram: "ssh 程序",
+  sshProgramHint: (platform: string | null) =>
+    platform === "win32"
+      ? "ssh.exe 的绝对路径。为空用系统自带的 %SystemRoot%\\System32\\OpenSSH\\ssh.exe；装在别处（比如 C:\\Program Files\\OpenSSH）时填这里"
+      : "ssh 的绝对路径。为空用 PATH 里的 ssh",
 } as const;
+
+/**
+ * 本机的 ssh 程序（settings.remote.sshProgram）填得对不对：为空（用默认的），或者是本机这种系统的绝对路径
+ * （platform 是 GET /system 报的本机平台，还不知道时两种写法都认）。这里只看写法；存不存在、能不能执行由后台每次拨号时核对，
+ * 出错写在机器的连接状态里。
+ */
+export function sshProgramProblem(text: string, platform: string | null): string | null {
+  const v = text.trim();
+  if (v === "") return null;
+  if (/[\0\n\r]/.test(v)) return "路径里不能有换行或 NUL";
+  const win = /^[A-Za-z]:[\\/]/.test(v) || v.startsWith("\\\\");
+  const posix = v.startsWith("/");
+  if (platform === "win32" ? win : platform === null ? win || posix : posix) return null;
+  return platform === "win32" ? "要填绝对路径，比如 C:\\Program Files\\OpenSSH\\ssh.exe" : platform === null ? "要填绝对路径" : "要填绝对路径，比如 /usr/bin/ssh";
+}
 
 /** 核对指纹的命令（2.2）：每种密钥一行。 */
 export const HOST_KEY_CHECK_COMMAND = 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done';
@@ -269,6 +293,8 @@ export function settingsIssues(f: MachineSettingsForm): SettingsIssue[] {
   const names = envNamesOf(f.inheritEnv);
   const bad = names.filter((n) => n.length > 256 || !ENV_NAME_PATTERN.test(n));
   if (bad.length) out.push({ field: "inheritEnv", message: `环境变量名只能用字母、数字和 _，不能以数字开头：${bad.slice(0, 3).join("、")}` });
+  const reserved = names.filter((n) => RESERVED_INHERIT_ENV_NAMES.includes(n));
+  if (reserved.length) out.push({ field: "inheritEnv", message: `${reserved.join("、")} 不能继承（会换掉配置目录），配置目录在服务器上的 Codex、Claude 条目里填` });
   if (names.length > 64) out.push({ field: "inheritEnv", message: "要继承的环境变量最多 64 个" });
   const max = f.maxConcurrentHostAgents;
   if (max === null || !Number.isInteger(max) || max < 1 || max > 16) out.push({ field: "maxConcurrentHostAgents", message: "电脑任务并发上限要是 1～16 的整数" });
@@ -397,7 +423,9 @@ export const CHECK_ITEM_LABEL: Record<string, string> = {
   node: "Node",
   git: "git",
   codex: "codex",
+  codex_login: "codex 登录",
   claude: "claude",
+  claude_login: "claude 登录",
   claude_sdk: "Claude Agent SDK",
   bwrap: "bubblewrap",
   sandbox: "沙箱",

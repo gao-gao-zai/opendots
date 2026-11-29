@@ -144,6 +144,8 @@ describe("remoteListDir、createRemoteAgentAccess（8.4、5.4）", () => {
     expect(isMachineUnavailableError(await remoteListDir(session({ request: async () => Promise.reject(new ConnectionClosedError("断了")) }), MID, "/x").catch((x: unknown) => x))).toBe(true);
     expect(isMachineUnavailableError(await remoteListDir(null, MID, "/x").catch((x: unknown) => x))).toBe(true);
     await expect(remoteListDir(session({ request: async () => Promise.reject(new RemoteOpError("failed", "权限")) }), MID, "/x")).rejects.toThrow("权限");
+    // 超过上限只列了一部分：抛出去（拒绝读取清单失败时关上）
+    await expect(remoteListDir(session({ request: async () => ({ entries: [{ name: "a", type: "dir" }], truncated: true }) }), MID, "/x")).rejects.toThrow("列不全");
   });
 
   const access = (request: (op: string, params: unknown) => Promise<unknown>, o: { port?: number | null } = {}) =>
@@ -171,6 +173,11 @@ describe("remoteListDir、createRemoteAgentAccess（8.4、5.4）", () => {
     }).denyRead(MID, remoteRuntimeId("codex", MID));
     expect(fallback).toContain(`${HOME}/.codex`);
 
+    // 列不全（超过 1000 个）：CODEX_HOME 整个拒绝；clients/ 列不全时开不了
+    const big = await access(async (_op, params) => ({ entries: [], truncated: (params as { path: string }).path.endsWith("/.codex") })).denyRead(MID, remoteRuntimeId("codex", MID));
+    expect(big).toContain(`${HOME}/.codex`);
+    await expect(access(async (_op, params) => ({ entries: [], truncated: (params as { path: string }).path.endsWith("/clients") })).denyRead(MID, remoteRuntimeId("codex", MID))).rejects.toThrow("列不全");
+
     const lost = await access(async () => Promise.reject(new ConnectionClosedError("断了")))
       .denyRead(MID, remoteRuntimeId("codex", MID))
       .catch((x: unknown) => x);
@@ -181,6 +188,8 @@ describe("remoteListDir、createRemoteAgentAccess（8.4、5.4）", () => {
     const a = access(async () => ({ entries: [], truncated: false }));
     expect(a.agentEnv(MID, true)).toMatchObject({ HTTPS_PROXY: "http://proxy:3128" });
     expect(a.agentEnv(MID, false)).toEqual({});
+    // 机器设置里填了代理：命令不从 app-server 的环境里带
+    expect(a.agentInheritEnv!(MID, true)).toEqual([]);
     expect(a.mcpUrl(MID)).toBe("http://127.0.0.1:4567/mcp");
     let e: unknown;
     try {

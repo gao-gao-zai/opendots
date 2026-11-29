@@ -166,6 +166,11 @@ export interface OpenSessionInput {
   network: boolean;
   /** 给 Agent 执行的命令补上的环境变量（D-162、D-167）。 */
   env: Record<string, string>;
+  /**
+   * 命令从 app-server 自己的环境里原样带过去的变量名（m7-spec 9.1）：服务器上联网的 Codex Agent、机器设置里没填代理时，
+   * 代理变量的值由助手从服务器的登录环境填进 app-server 的环境，不回本机，本机只给名字。不给或为空：照原来的继承规则。
+   */
+  inheritEnv?: string[];
   denyRead: string[];
   /**
    * 私有临时目录（D-170）：作为 app-server 的 TMPDIR，权限配置里 /tmp 改为只读。

@@ -9,7 +9,7 @@
 // 核对过以后再把命令补进来。`verified` 恒等于 command 不为 null。
 import { CLAUDE_MIN_CLI_VERSION, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
 import { compareVersions, versionMessage } from "@opendots/adapter-codex";
-import type { Machine, MachineCheckRow, MachineFacts, RemoteIsolation, RemoteProgram } from "@opendots/contracts";
+import { REMOTE_GIT_MIN_VERSION, type Machine, type MachineCheckRow, type MachineFacts, type RemoteIsolation, type RemoteLogin, type RemoteProgram } from "@opendots/contracts";
 import { archName, unsupportedReason, type ProbeFacts, type ProgramFact } from "./facts.ts";
 
 export type HintItem = "node" | "npm" | "git" | "bwrap" | "codex" | "claude";
@@ -28,7 +28,7 @@ export interface InstallHint {
 }
 
 /** 最低版本（2.3 的表、第 20 节第 5、6 题）。 */
-export const REMOTE_REQUIREMENTS = Object.freeze({ nodeMajor: 22, git: "2.38.0", claude: CLAUDE_MIN_CLI_VERSION });
+export const REMOTE_REQUIREMENTS = Object.freeze({ nodeMajor: 22, git: REMOTE_GIT_MIN_VERSION, claude: CLAUDE_MIN_CLI_VERSION });
 
 /** 按 /etc/os-release 的 ID、ID_LIKE 分：debian 系用 apt，fedora / rhel 系用 dnf。 */
 export function distroFamily(os: { id: string | null; idLike: readonly string[] }): DistroFamily {
@@ -164,7 +164,13 @@ export function detectionTable(f: ProbeFacts, opts: { machineProxy?: boolean } =
     }
   }
   rows.push(codex);
-  rows.push(programRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude));
+  const claude = programRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude);
+  // claude 可以不装，用 SDK 自带的（8.2，EDGE-5）：没找到不算缺了必需的（机器设置里填错了路径的照样算）。SDK 连上后才测，这里只提醒
+  if (claude.status === "missing" && f.programs.claude.source !== "setting_bad") {
+    claude.status = "warn";
+    claude.detail = `${claude.detail}：可以不装，用 Claude Agent SDK 自带的`;
+  }
+  rows.push(claude);
   rows.push(programRow("bwrap", f.programs.bwrap, os, "有 bubblewrap（Codex 的沙箱）", null));
 
   const iso =
@@ -193,8 +199,8 @@ export function detectionTable(f: ProbeFacts, opts: { machineProxy?: boolean } =
 
 // ---------- 机器页的检测表（m7-spec 13.1）：按读模型里存的 MachineFacts 算 ----------
 // 读模型里只有核对过、打过码的事实（3.5），没有程序的来源，所以"机器设置里填的路径不对"按"填了路径、却没找到程序"推。
-// 比探测时的表多三行：Claude Agent SDK（8.2）、沙箱探测（8.3）、实际的进程隔离方式（助手在握手里报的，4.1）。
-// 登录状态不在事实里（A1、A2 经助手测），这里不出。
+// 比探测时的表多五行：codex、claude 的登录状态（探测脚本跑的只读检查，2.3、9.2）、Claude Agent SDK（8.2）、
+// 沙箱探测（8.3）、实际的进程隔离方式（助手在握手里报的，4.1）。
 
 const ISOLATION_TEXT: Record<RemoteIsolation, string> = {
   systemd_user_scope: "systemd 用户 scope",
@@ -224,6 +230,17 @@ function machineProgramRow(
     return { item, required, status: "outdated", detail: programText(p), hint: installHint(item, distro, true), blocking: false };
   }
   return { item, required, status: "ok", detail: programText(p), hint: null, blocking: false };
+}
+
+/**
+ * 登录状态的一行（2.3、9.2）：已登录 ok；只读检查说没登录 warn（用自定义提供方的可以不登录，不挡）；不知道 unknown。
+ * 不教怎么登录（网页表下面写一句 CC Switch）。这一项加上之前存下的事实里没有：写"点重新检测"。
+ */
+function loginRow(item: "codex_login" | "claude_login", l: RemoteLogin | undefined): MachineCheckRow {
+  const required = "能用（OpenDots 只检测，登录由你在服务器上管）";
+  if (l === undefined) return { item, required, status: "unknown", detail: "还没检测：点“重新检测”", hint: null, blocking: false };
+  const status = l.state === "logged_in" ? "ok" : l.state === "not_logged_in" ? "warn" : "unknown";
+  return { item, required, status, detail: l.detail, hint: null, blocking: false };
 }
 
 /** 这条连接上沙箱探测最近一次出错（registry 的 sandboxProbeFailure，只在内存里）。 */
@@ -269,9 +286,20 @@ export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">, op
     }
   }
   rows.push(codex);
-  rows.push(machineProgramRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude, paths.claude));
-
+  rows.push(loginRow("codex_login", f.logins?.codex));
   const sdk = f.claudeSdk;
+  const claude = machineProgramRow("claude", f.programs.claude, os, `≥ ${REMOTE_REQUIREMENTS.claude}，或者用 SDK 自带的`, REMOTE_REQUIREMENTS.claude, paths.claude);
+  // claude 可以不装（8.2，EDGE-5）：没找到、机器设置里也没填时用 SDK 自带的。SDK 是测过的版本就算满足，没装 SDK 时只提醒（SDK 那行说要装）。
+  // 机器设置里填了路径却找不到的照样算缺：会照填的路径起，起不来。
+  if (claude.status === "missing" && !paths.claude) {
+    const bundled = sdk !== null && sdk.version === CLAUDE_TESTED_SDK_VERSION;
+    claude.status = bundled ? "ok" : "warn";
+    claude.detail = bundled ? "没装，用 Claude Agent SDK 自带的" : "没装：可以不装，装了 Claude Agent SDK 后用它自带的";
+    if (bundled) claude.hint = null;
+  }
+  rows.push(claude);
+  rows.push(loginRow("claude_login", f.logins?.claude));
+
   const sdkRequired = `服务器自己从 npm 装的 ${CLAUDE_TESTED_SDK_VERSION}`;
   if (sdk === null) {
     rows.push({ item: "claude_sdk", required: sdkRequired, status: "missing", detail: "没装：点“让服务器装 SDK”", hint: null, blocking: false });

@@ -12,7 +12,8 @@ const SCP_RE = /^([A-Za-z0-9._~][A-Za-z0-9._~-]*)@([A-Za-z0-9][A-Za-z0-9.-]*|\[[
 /**
  * clone 地址的问题（m7-spec 10.2）：只收 `https://...`、`ssh://...`、scp 写法 `user@host:path`。
  * 不收 http://（提示改用 https）、file://、`ext::`、`fd::` 这类 `<协议>::`、本机路径、以 - 开头的、带空白或控制字符的；
- * 地址里带口令的也不收（会写进事件库和服务器上仓库的配置），用服务器自己的 git 凭据。合格返回 null。
+ * 地址里带口令的也不收（会写进事件库和服务器上仓库的配置），用服务器自己的 git 凭据；https 地址连用户名也不收
+ * （`https://ghp_xxx@github.com/...` 这样把令牌当用户名的写法一样会留下来）。ssh 的用户名照收（只是登录名）。合格返回 null。
  */
 export function cloneUrlProblem(url: string): string | null {
   if (url.length === 0) return "仓库地址是空的";
@@ -31,6 +32,7 @@ export function cloneUrlProblem(url: string): string | null {
     const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
     if (userinfo !== null) {
       if (userinfo.includes(":")) return "仓库地址里不能带口令，请用服务器上的 git 凭据（credential helper、ssh 密钥）";
+      if (scheme === "https") return "https 地址里不能带用户名（可能是令牌，会写进事件库和服务器上仓库的配置），请去掉 @ 前面的部分，用服务器上的 git 凭据（credential helper）";
       if (userinfo === "" || userinfo.startsWith("-")) return "仓库地址里的用户名不合格";
     }
     const host = hostPort.startsWith("[") ? hostPort.slice(0, hostPort.indexOf("]") + 1) : hostPort.replace(/:\d*$/, "");

@@ -35,7 +35,9 @@
 
 - 补了 `machine.probe`（what: host_key 或 facts）、`machine.connect`（action: connect、disconnect、reconnect）、`machine.install_sdk` 三个动作，排在 `machine:<编号>` 队列上。
 - 确认指纹后自动连一次，确认身份后重连一次；停用时断开、启用时连接；改别名、端口、设置不自动重连，下次连接生效。
-- 删机器比 4.5 末条更严：还要求这台机器上没有没停下的 Agent。没 Agent 用过的远端条目删掉，用过的停用留着。
+- 删机器比 4.5 末条更严：还要求这台机器上没有没停下的 Agent。没 Agent 用过的远端条目删掉，用过的停用留着，名字改成"Codex@<名>（服务器已删除）"（撞了加序号），让出名字，以后还能登记同名的服务器。删机器时排的断开（断 ssh、关转发、删主机密钥行）执行器照常做，不当成"机器已删、动作没做"。
+- 任务单要先定方案（ask_before_design_build）时，服务器上的 Codex@<机器>、Claude@<机器> 按本机内置的 Codex、Claude 绑定和核对单模型授权（`singleExecutor`）：服务器上的项目用不了工作流、批不了新方案，没定方案的用默认执行者派，提示不再叫去申请方案。
+- 搬数据目录时，服务器上的项目的合并（Merge 没有 machineId）的 checkedOutAt 也不改写（按项目的 machineId 认）。
 - 远端 `project.create` 在 core 里另核对：机器在、连着、路径是 posix 绝对路径、是 git 仓库。
 - 条目换算时默认条目是 ACP 的，按 Codex 换（规格没说）。
 - 工作流碰到服务器上的 Agent、工作区或项目，一律报 `config_mismatch`。
@@ -107,7 +109,8 @@
 - 本机确认不了远端记录，一律算没确认，等重连后由连接管理报 `machine.cleaned`。
 - 判断远端记录看 `remote:` 前缀或带 machineId，比规格只看前缀严。
 - 助手发来的 `proc.exited` 校验不过时按协议错误断开。
-- 复核修复：起进程和断线撞在一起时补报断线；ready 前等旧连接的登记；core 的 ready 总是重算 since；握手后、ready 前断了按连接失败退避。重连已经 ready、等了 10 秒还没等到登记时没法补报，只记日志。
+- 复核修复：起进程和断线撞在一起时补报断线；ready 前等旧连接的登记；core 的 ready 总是重算 since；握手后、ready 前断了按连接失败退避。
+- 遗留修复 GA：握手超时照连接失败退避重连。重连时等旧连接的登记超时（10 秒）不再照样报 ready，按连接失败退避重连：那条会话没发过请求，助手不删它报的运行记录，下次握手再报，那时已落库，照常确认、放锁。万一新连接 ready 后才有晚到的登记，断开、退避重连；助手报过"没了"而当时本机不认识的编号，registry 记着（每台最多 4096 个，只在内存里），以后它 running、助手没提时照样算没了。
 
 ### G1 Host 端口和 git
 
@@ -150,13 +153,13 @@
 ### U1 网页：机器页
 
 - 补了机器的读接口 `GET /machines`、`/machines/:id`，返回 MachineView（加上检测表、没确认的进程、活着的 Agent 等）。
-- 检测表由服务端按 MachineFacts 现算。codex、claude 的登录状态不在事实里，表里没有这两行。
+- 检测表由服务端按 MachineFacts 现算。codex、claude 的登录状态两行后来由 GB 补上（见 GB 一节）。
 - 装 SDK、探测的进度是排队、正在做两种状态，没有百分比。
 - 删机器后给的命令用 `~/.opendots-remote/clients/<实例编号>`。
 
 ### D1 Dot 读
 
-- git 低于 2.38 的拒绝放在 HTTP 层（project.create 的合同没有版本字段），绕开 HTTP 提交的不会被挡。
+- git 低于 2.38 的拒绝放在 HTTP 层（project.create 的合同没有版本字段），绕开 HTTP 提交的不会被挡。GB 在 core 里按事实补挡了一层。
 - `ws.probeProject` 多回 gitVersion、isDir；`ws.read`、`ws.docDiff` 多回 docPath，本机按它再判一遍文档规则。
 - 信息搜集的本地读取，绑定的项目里有服务器上的就整体拒绝，提示用 workspaceIds 指定本机的。
 - 脱敏照本机的 `workspace_read`，没另加。
@@ -165,7 +168,7 @@
 
 - 汇报地址按机器给在 A1 里接上；拿不到转发端口时抛机器不可用。
 - 登录环境（`$SHELL -lc 'env -0'`）第一次真要用时才读，读一次留着。
-- 机器设置里没填代理时，app-server 的代理由助手从登录环境填；但联网 Agent 执行的命令里没有代理变量（本机不知道值，Codex 的继承规则排除了 `*_PROXY`）。
+- 机器设置里没填代理时，app-server 的代理由助手从登录环境填。联网 Agent 执行的命令（遗留修复 GA）：本机只给名字（`OpenSessionInput.inheritEnv`，八个代理变量），线程配置改成 `inherit = "all"`、`include_only` 只留 Codex core 那几个、这些名字和 `set` 的名字，`exclude` 去掉 `*_PROXY`；值从 app-server 的环境里带，不回本机。NO_PROXY 由助手并上回环地址。名字带 KEY、SECRET、TOKEN 的会被 Codex 默认过滤挡掉，直接报错（代理变量名不受影响，测试核对过）。填了代理的照旧经 `set` 给值。
 - 密钥绊线只比 8 个字以上的值。CODEX_HOME 列不出来时整个目录拒绝读取。
 
 ### O1 服务器电脑任务
@@ -224,6 +227,16 @@
 - testkit 的 `m7-p1-world.ts` 两边都加了选项（N1 的 realSandbox，A2 的 runner、remoteEnv、localSecrets），合并时都留下。
 - 用户文档写在两份 README 的"在 SSH 服务器上做项目"一节。Node、claude 的安装没写具体命令，只给文档链接，和网页一致（9.2"没核对过的不写进去"）。
 
+### GB 遗留修复（合进 main 之后）
+
+- `project.create`（服务器上的项目）在 core 里再按 `Machine.facts.programs.git` 挡一次（`remoteGitProblem`，C/machine.ts）：低于 2.38、没找到 git、没有版本、还没检测过的都拒绝（`invalid_state`），写明要先升级或在机器页点"重新检测"。HTTP 层探测时那一道照留（它带升级命令）。clone 完由 core 直接登记的不经这条（clone 本来就要服务器上的 git）。
+- 登录状态不是新的助手 op，是在探测脚本里和 `--version` 一起跑的（重新检测、每次连上都跑），结果进 `MachineFacts.logins`：
+  - codex：`codex login status`（只读 CODEX_HOME 下的凭据，不调模型、不改配置），10 秒超时；CODEX_HOME 用 Codex 条目的 `remote.configDir`，没设就去掉服务器环境里的 CODEX_HOME、用 `~/.codex`（和 Agent 一致）。脚本只报种类（ChatGPT、API 密钥、已登录、没登录、超时、没跑成），不报输出：API 密钥登录时它会打出打了码的密钥。没有 timeout 命令时不跑。
+  - claude：没有可靠的只读检查命令，不跑，照实标"登录状态未知"，只看装没装、版本。
+  - 规格 9.2 写的是 codex 用 `account/read`：那要起 app-server，没用；条目自己的检测（A1）照旧用它。
+- 检测表多了"codex 登录""claude 登录"两行：已登录 ok，没登录 warn（用自定义提供方、密钥在环境变量里的可以不登录，不挡），未知 unknown；加上这一项之前存下的事实里没有，写"点重新检测"。
+- 改了 Codex 条目的 CODEX_HOME 以后，登录那行要等下次连上或点"重新检测"才更新。
+
 ## 前两批整合时的处理
 
 - `fs.list` 只留 G1 的一份。不是目录的错误码改成 `not_directory`；最后一段是指向目录的符号链接时照样列出来（CODEX_HOME 是符号链接时下面的文件也该进拒绝清单）。
@@ -231,14 +244,40 @@
 - 拿"没有 schema 的 op"测"不支持"的用例，随各 op 有了 schema 改了几次，现在用 `claude.installSdk`。
 - 测试里写死的实例编号、进程编号改成随机起点，并行跑时 systemd scope 名字不再撞车。
 
+## 整体审查
+
+合进 main 之后做了一遍整体审查（安全、进程生命周期和写锁、数据和 core 决策、本机平台和网页），核实成立的问题和结果：
+
+- SEC-1：服务器环境里的 `CODEX_HOME` 从没进事实，`otherCodexHomes` 的保护没起作用。已修：探测脚本收集（realpath 过）写进 `facts.codexHome`；"要继承的环境变量"不许填 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`。
+- SEC-2：重新检测不核对身份，别名改到同一台主机的另一个账号后 home 会被换掉。已修：要和记下的身份、当前连接的身份、boot id 对得上，连着时 home 也不能变。
+- SEC-3：https 的 clone 地址允许带用户名，令牌当用户名会留在事件库和 `.git/config`。已修：https 一律不收用户名（合同、助手两份），ssh 照收。
+- SEC-4：拒绝读取清单列目录失败时吞错、当成空的。已修：改用 `fs.listChecked`，列不出、列不全时关上（CODEX_HOME 整个拒绝，别的抛出去）。
+- LIFE-1：开会话时进程没了或断线，旧的 agent.start、ensure_session 重连后还会按原代次起进程。已修：取消旧动作、代次加一，迟到的进程当场结束。
+- LIFE-2：断线时还没有进程记录的 starting Agent 没停。已修：照 4.6 停下。
+- LIFE-3（和 DATA-2 是同一条）：删机器时排的断开被执行器当成"机器已删、动作没做"记失败，ssh、转发、主机密钥行都留着。已修：这条断开照常做。
+- LIFE-4：断线时 finishing 的 Agent 没停（重启后补报的 offline 不带 lostProcessIds）。已修：一律停下。
+- LIFE-5：别的 Agent 没做完的检查点、项目检查不占工作区写锁。已修：占。
+- LIFE-6：启动时远端没确认清掉的进程挡住本机工作区的陈旧锁清理。已修：不挡。
+- LIFE-7：助手收到第一条 REQ 就删判成没了的运行记录，本机那时可能还没记下结束。已修：本机 `process.exited` 接受后发 `proc.forget` 才删。
+- DATA-1：任务单要先定方案的 Dot 在服务器上的项目上派不了 Agent。已修：服务器上的 Codex@、Claude@ 按本机同种内置条目核对单模型授权，没定方案的用默认执行者派。
+- DATA-4：搬数据目录时服务器上的项目的合并 `checkedOutAt` 被改写。已修：按项目的 machineId 跳过（core、内存读模型、SQLite 投影同一规则）。
+- DATA-6：删机器后留着的远端条目占着"Codex@<名>"，同名服务器登记不了。已修：改名"…（服务器已删除）"，撞了加序号。
+- EDGE-1：本机 ssh 程序只能改环境变量。已修：设置 → 机器 加"本机的 ssh 程序"（`remote.sshProgram`），每次拨号读。
+- EDGE-2：从源码跑缺助手、Claude 远端用不了，文档和报错都没说。已修：README 写明先 `pnpm -F @opendots/remote-helper build`、从源码跑 Claude@服务器 用不了，报错带上这些。
+- EDGE-3：clone 列表一律写"已登记成项目"。已修：`GET /machines/:id/clones` 按读模型补登记情况，网页照它写。
+- EDGE-5：claude 没装时检测表报红，其实可以用 SDK 自带的。已修：装了测过的 SDK 算满足，没装 SDK 黄色提示，填了路径却找不到的照样算缺。
+
+整合时的处理：
+
+- LIFE-7 和 GA 的 goneBeforeKnown 合在一起：助手报了没了、本机库里还没有记录的编号不发 `proc.forget`（等它落库再按没了处理），本机库里已经不是 running 的才让助手删。
+- 检测表里 GB 的登录两行分别跟在 codex、claude（EDGE-5 改过的那行）后面。
+
 ## 还留着的
 
-- 网页的检测表里没有 codex、claude 的登录状态两行（登录检测没进 MachineFacts）。
 - 装 SDK 的进度只有排队中、正在装，没有更细的。
 - 拒绝读取清单还没加 CC Switch 的目录（等 X10 核实位置）。
-- 联网 Agent 执行的命令里没有代理变量（A1 那条）。
-- 握手超时、重连登记超时以后只能手动断开再放弃（P1 那条）。
-- 绕开 HTTP 的 `project.create` 不挡 git 低于 2.38（D1 那条）。
+- 机器设置里没填代理时，服务器上联网的初始化命令（项目检查经 `codex sandbox`）里还没有代理变量（`remoteProxyEnv` 只给机器设置里的）。
+- 等旧连接登记一直等不到（总线卡住）时会一直退避重连，不会自己改成 ready；registry 记的"没了"编号 OpenDots 重启后就没了。
 - 网页没有在真浏览器里手工验过，只有 SSR 渲染测试。
 - 网页里 CC Switch、Anthropic 商业条款、各安装文档的链接没联网核对。
 - 进程组方式（非 root、没有 systemd 用户实例）只在本机强制 pgroup 测过；杀不掉的进程只在 Killer 这一层测过。
@@ -256,6 +295,7 @@
 - X12：clone 用服务器的 git 凭据（https 的 credential helper、ssh 密钥），第 17 节第 4 条。
 - X14：服务器上的电脑任务，完全访问和工作区可写两档，第 17 节第 12 条。
 - X11：建 worktree、检查点、合并、Dot 读的延迟。
-- 第 9 节代理：机器设置里填代理和用服务器自己的两种，Codex、clone 都要走到。
+- 第 9 节代理：机器设置里填代理和用服务器自己的两种，Codex、clone 都要走到；联网 Agent 执行的命令里 `env | grep -i proxy` 看得到，`include_only` 在真 codex 上生效。
 - 本机 sshd 端到端（`OPENDOTS_E2E_SSHD=1`）在开发机上跑一遍。
+- 检测表的登录两行：真 codex 的 `codex login status` 输出（ChatGPT、API 密钥、没登录）和退出码对不对得上脚本的判断。
 - 检测表、安装命令在真服务器上逐行对一遍；没核对过的命令（Node、claude、dnf 系）核对后再补进 `install-hints.ts`。

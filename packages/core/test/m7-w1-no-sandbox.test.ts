@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 7 W1 块（m7-spec 6.6、8.3）：服务器上没有沙箱时的派活限制和批准、检查和初始化的文字按机器写。
 import { describe, expect, it } from "vitest";
+import { GIT_OK_FACTS } from "./m7-git-facts.ts";
 import {
   CODEX_CAPABILITIES,
   ids,
@@ -32,7 +33,7 @@ function patchMachine(s: CoreSim, machineId: string, over: Partial<Machine>) {
   s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", machineId), ...over } });
 }
 
-const sandboxFact = (sandbox: MachineFacts["sandbox"]) => ({ sandbox }) as unknown as MachineFacts;
+const sandboxFact = (sandbox: MachineFacts["sandbox"]) => ({ ...GIT_OK_FACTS, sandbox }) as unknown as MachineFacts;
 
 function remoteRuntime(s: CoreSim, kind: "codex" | "claude", machineId: string, name: string): AgentRuntime {
   const base = builtinRuntime(kind === "codex" ? "rt:codex" : "rt:claude", s.now)!;

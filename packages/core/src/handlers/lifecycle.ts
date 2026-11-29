@@ -756,13 +756,23 @@ export function onUnexpectedExit(d: Draft, agentId: string, wording: ExitWording
         noteTurnOutcome(d, a.id, failed);
       }
       releaseLiveRequests(d, a.id, "Agent 进程已退出");
+      // 还在开会话的（starting）：排着的、正在跑的 agent.start / ensure_session 取消，代次加一。不然执行器重试、
+      // 或者断线时挂起的动作重新连上后照原代次重跑，给一个已经 failed 的 Agent 起新进程、重发简报（N1 复核 LIFE-1）。
+      const bump = a.status === "starting";
+      if (bump) cancelSessionOpens(d, a.id);
       if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
         d.effect({
           type: "checkpoint.commit",
           payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
         });
       }
-      const next = setAgent(d, a.id, { status: "failed", failReason: wording.failReason, sessionLoaded: false, ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}) });
+      const next = setAgent(d, a.id, {
+        status: "failed",
+        failReason: wording.failReason,
+        sessionLoaded: false,
+        ...(bump ? { generation: a.generation + 1 } : {}),
+        ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}),
+      });
       const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
       const steers = lost.length > 0 ? `\n这些插话进了 Agent 的队列、还没被处理，没有送到：\n${lost.map((m) => `- ${clip(m.text, 300)}`).join("\n")}` : "";
       deliverToAgentDot(d, next, "agent_error", "platform", `${wording.dotText}${steers}${report}`);
@@ -785,6 +795,15 @@ export function onUnexpectedExit(d: Draft, agentId: string, wording: ExitWording
       releaseLiveRequests(d, a.id, "Agent 进程已退出");
       setAgent(d, a.id, { sessionLoaded: false });
   }
+}
+
+/**
+ * 取消这个 Agent 排着的、正在跑的开会话动作（agent.start、agent.ensure_session）。调用方同时给 starting 的 Agent 加代次：
+ * 开会话的动作可能已经起了进程、结果还没回来，代次变了以后 process.started 当场结束它，迟到的结果按过期代次丢掉，
+ * supervisor 的 open() 也不再起（N1 复核 LIFE-1）。
+ */
+function cancelSessionOpens(d: Draft, agentId: string): void {
+  for (const rec of d.effects({ queueKey: `agent:${agentId}`, status: ["pending", "running"], type: ["agent.start", "agent.ensure_session"] })) d.cancelEffect(rec);
 }
 
 // ---------- 和服务器的连接断了（m7-spec 4.6 第 2 条） ----------

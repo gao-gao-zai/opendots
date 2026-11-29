@@ -128,6 +128,7 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
       remoteAgents: {
         denyRead: async (machineId, runtimeId) => [`/home/u/.ssh#${machineId}#${runtimeId}`],
         agentEnv: (machineId, network): Record<string, string> => (network ? { HTTPS_PROXY: `http://remote-proxy#${machineId}` } : {}),
+        agentInheritEnv: (_machineId, network) => (network ? ["https_proxy", "NO_PROXY"] : []),
         mcpUrl: () => "http://127.0.0.1:4567/mcp",
       },
       workflowWorkspaceState: async () => workspaceState,
@@ -374,6 +375,8 @@ describe("AgentSupervisor", () => {
       const input = t.opened[0]!;
       expect(input.denyRead).toEqual([`/home/u/.ssh#${machineId}#rt:codex@${machineId}`]);
       expect(input.env).toEqual({ HTTPS_PROXY: `http://remote-proxy#${machineId}` });
+      // 9.1：没填代理时代理变量只给名字，命令从 app-server 的环境里带（值由助手填）
+      expect(input.inheritEnv).toEqual(["https_proxy", "NO_PROXY"]);
       expect(input.mcpServers[0]!.url).toBe("http://127.0.0.1:4567/mcp");
     } finally {
       t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });

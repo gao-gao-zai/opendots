@@ -35,6 +35,32 @@ export interface CloneStatus {
   updatedAt: string;
 }
 
+/**
+ * clone 好了以后登记得怎么样（core 的 projectCloneResult 处理动作结果时登记，可能不登记，审查 EDGE-3）：
+ * pending：助手回了结果，core 还没处理完；registered：登记成了项目；existing：这个目录早就是一个项目，没有重复登记；
+ * not_registered：没登记（服务器在这期间删了、目录不合格等，原因见 project_clone 通知）。
+ */
+export type CloneRegistration = "pending" | "registered" | "existing" | "not_registered";
+
+/** GET /machines/:id/clones 给网页的一次 clone：内存里的进度，加上按读模型算的登记情况（没成功的两项都是 null）。 */
+export interface CloneStatusView extends CloneStatus {
+  registration: CloneRegistration | null;
+  /** registered、existing 时是那个项目。 */
+  projectId: string | null;
+}
+
+/**
+ * 按读模型算登记情况：动作还没结束（core 还没处理结果）是 pending；结束了按 (机器, 目录) 找项目，
+ * 在 clone 回结果之后才建的算这次登记的，之前就有的算 existing，没有就是 not_registered。
+ */
+export function cloneView(store: Pick<ReadStore, "effects" | "find">, s: CloneStatus): CloneStatusView {
+  if (s.state !== "succeeded" || s.rootPath === null) return { ...s, registration: null, projectId: null };
+  if (store.effects({ effectId: s.effectId, status: ["pending", "running"] }).length > 0) return { ...s, registration: "pending", projectId: null };
+  const p = store.find("projects", { machineId: s.machineId, rootPath: s.rootPath })[0];
+  if (p === undefined) return { ...s, registration: "not_registered", projectId: null };
+  return { ...s, registration: p.createdAt >= s.updatedAt ? "registered" : "existing", projectId: p.id };
+}
+
 /** 每台机器在内存里留最近几次。 */
 const KEEP_PER_MACHINE = 20;
 

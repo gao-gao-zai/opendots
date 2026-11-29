@@ -400,7 +400,7 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
       s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), hostKeys: [`SHA256:${"A".repeat(43)}`] } });
       s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: { machineIdHash: "a".repeat(64), uid: 1000 } } } as CommandBodyInput);
       // 探测过的事实：home 是假远端的临时 home（拒绝读取清单按它算）
-      s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: sampleFacts({ home: remote.home, env: { HOME: remote.home, PATH: "/usr/bin:/bin", names: [] }, sandbox: { state: "ok" } }) } });
+      s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: sampleFacts({ home: remote.home, env: { HOME: remote.home, PATH: "/usr/bin:/bin", names: [] }, sandbox: { state: "ok" }, programs: { ...sampleFacts().programs, git: { path: "/usr/bin/git", version: "2.43.0" } } }) } });
       for (const k of ["codex", "claude"] as const) {
         const base = builtinRuntime(k === "codex" ? "rt:codex" : "rt:claude", s.now)!;
         const id = remoteRuntimeId(k, m);

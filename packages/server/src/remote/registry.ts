@@ -22,6 +22,7 @@ import {
   type Dialer,
   type LinkReport,
   MachineConnection,
+  refreshedFactsProblem,
   SHUTDOWN_GRACE_MS,
   toMachineFacts,
 } from "./connection.ts";
@@ -53,8 +54,10 @@ export interface MachineRegistryDeps {
   /** Windows：odjob.exe（ssh.exe 放进"关闭即结束"的 Job，2.8、14.1）和 Job 名用的数据目录。 */
   odjob?: () => Promise<string>;
   dataDir?: string;
-  /** ssh 程序（默认按 14.1：Linux 用 PATH 里的 ssh，Windows 用系统自带的）。 */
+  /** ssh 程序（默认按 14.1：设置里填的，没填时 Linux 用 PATH 里的 ssh，Windows 用系统自带的）。测试用，给了就不看 configuredSshProgram。 */
   sshProgram?: () => string;
+  /** 设置里填的 ssh 程序（settings.remote.sshProgram，第 20 节第 15 题）；为 null 用默认的。每次拨号、拿指纹时读。 */
+  configuredSshProgram?: () => string | null;
   redact?: (s: string) => string;
   /** 换掉拨号（测试用进程内的假传输）。 */
   dialer?: Dialer;
@@ -62,7 +65,10 @@ export interface MachineRegistryDeps {
   ingress?: IngressHandler;
   newId?: () => string;
   /** 测试调小的数字。 */
-  tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat">;
+  tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat"> & {
+    /** 重连时等旧连接上的 process.started 最多多久（settleStarts；不给用 START_SETTLE_TIMEOUT_MS）。 */
+    startSettleTimeoutMs?: number;
+  };
   /**
    * 服务器上的进程管理（RemoteProcessManager，P1 复核第 1 条）。给函数是因为它和连接管理互相引用（app.ts）。
    * 重连时报 ready 之前等旧连接上还没定下来的 process.started；报清理结果时排除这次连接起的进程。
@@ -85,6 +91,16 @@ export interface MachineRegistryDeps {
   sandboxProbeRetryMs?: readonly number[];
 }
 
+/** goneBeforeKnown 每台机器最多记多少个。 */
+const GONE_BEFORE_KNOWN_MAX = 4096;
+
+/** tuning 里给连接的那几项（startSettleTimeoutMs 是给 settleStarts 的，不进 ConnectionContext）。 */
+function connectionTuning(t: MachineRegistryDeps["tuning"]): Partial<ConnectionContext> {
+  if (t === undefined) return {};
+  const { startSettleTimeoutMs: _unused, ...rest } = t;
+  return rest;
+}
+
 /** 沙箱探测出错（助手请求超时、回复格式不对等，不是连接断了）后自动再试的间隔：10 秒、30 秒、1、2 分钟，以后每 5 分钟。 */
 const SANDBOX_PROBE_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 300_000];
 
@@ -105,7 +121,8 @@ interface ProbeFailureEntry extends SandboxProbeFailure {
 
 /** 连接管理要用的远端进程管理的那一半。 */
 export interface RegistryRemoteProcesses {
-  settleStarts(machineId: string): Promise<void>;
+  /** 都定下来了返回 true；超时返回 false（这次不报 ready，退避重连）。timeoutMs 不给用进程管理器的默认值。 */
+  settleStarts(machineId: string, timeoutMs?: number): Promise<boolean>;
   sessionProcessIds(session: LocalMuxSession): string[];
 }
 
@@ -120,6 +137,12 @@ export class MachineRegistry {
   private readonly gateways = new Map<string, IngressGateway>();
   /** 这次运行里断线时交代过的进程记录（重连确认后提交 machine_lost；别的是 OpenDots 重启前留下的，用 restart_cleanup，4.4 第 5 步）。 */
   private readonly lostThisRun = new Set<string>();
+  /**
+   * 助手在清理结果里报了"没了"、当时本机库里还不是 running 的进程记录编号（按机器）：旧连接上起的进程，process.started
+   * 在清理结果报完以后才落库（P1 那条）。助手报完就删了运行记录，下次连上不会再提；那时它们要是 running、助手没提到，
+   * 照这里记下的算"没了"（编号不会重用，确认没了的进程不会再活过来）。
+   */
+  private readonly goneBeforeKnown = new Map<string, Set<string>>();
   private readonly ctx: ConnectionContext;
   private stopped = false;
   private seq = 0;
@@ -136,7 +159,7 @@ export class MachineRegistry {
   constructor(deps: MachineRegistryDeps) {
     this.deps = deps;
     const ingress = deps.ingress;
-    const sshProgram = deps.sshProgram ?? (() => resolveSshProgram({ platform: deps.platform, hostEnv: deps.hostEnv }));
+    const sshProgram = (): string => this.sshProgram();
     const dial =
       deps.dialer ??
       createSshDialer({
@@ -149,6 +172,7 @@ export class MachineRegistry {
         instanceId: () => this.instanceId(),
         payload: deps.payload,
         ensureKnownHosts: (m) => this.ensureKnownHosts(m),
+        codexHome: (m) => this.codexHomeOf(m.id),
         fetchChangedKeys: (m, target) => this.fetchAndStashKeys(m, target).then((keys) => (keys.length > 0 ? keys.map((k) => k.fingerprint) : null)),
         ...(deps.redact ? { redact: deps.redact } : {}),
         log: deps.logger,
@@ -172,14 +196,17 @@ export class MachineRegistry {
         for (const p of lost) this.lostThisRun.add(p);
       },
       beforeReady: async (id) => {
-        await deps.remoteProcesses?.()?.settleStarts(id);
+        const pm = deps.remoteProcesses?.() ?? null;
+        if (pm === null) return true;
+        const timeoutMs = deps.tuning?.startSettleTimeoutMs;
+        return timeoutMs === undefined ? pm.settleStarts(id) : pm.settleStarts(id, timeoutMs);
       },
       ...(ingress ? { onIngress: (id: string, ch: Channel, port: number) => this.gateway(id, ingress).accept(ch, port) } : {}),
       dial,
       nowMs: () => deps.clock.nowMs(),
       nowIso: () => deps.clock.now(),
       log: deps.logger,
-      ...deps.tuning,
+      ...connectionTuning(deps.tuning),
     };
   }
 
@@ -368,10 +395,16 @@ export class MachineRegistry {
     };
   }
 
+  /** 这次拨号、拿指纹用的 ssh 程序（14.1）：测试的替换项 → 设置里填的 → 默认的。找不到抛 SshConfigError。 */
+  private sshProgram(): string {
+    if (this.deps.sshProgram) return this.deps.sshProgram();
+    return resolveSshProgram({ platform: this.deps.platform, hostEnv: this.deps.hostEnv, configured: this.deps.configuredSshProgram?.() ?? null });
+  }
+
   // ---- 指纹（14.2） ----
 
   private target(m: Machine): SshTarget {
-    const program = this.deps.sshProgram ? this.deps.sshProgram() : resolveSshProgram({ platform: this.deps.platform, hostEnv: this.deps.hostEnv });
+    const program = this.sshProgram();
     return { program, alias: m.sshAlias, port: m.port, machineId: m.id, knownHostsPath: this.deps.knownHostsPath, platform: this.deps.platform };
   }
 
@@ -431,6 +464,11 @@ export class MachineRegistry {
 
   // ---- 重新检测（2.3） ----
 
+  /** 这台机器的 Codex 条目用的 CODEX_HOME（remote.configDir）：探测时按它检查 codex 的登录状态；没设为 null（~/.codex）。 */
+  private codexHomeOf(machineId: string): string | null {
+    return this.deps.store.get("agentRuntimes", remoteRuntimeId("codex", machineId))?.remote?.configDir ?? null;
+  }
+
   /**
    * 重新检测：再跑一次探测脚本（短命的 `sh -s` 连接），校验过的事实提交 machine.facts。
    * 隔离方式取当前连接握手时助手报的。规格里的助手 op `facts.refresh` 没用：探测脚本本来就是事实的来源，结果一样。
@@ -445,7 +483,14 @@ export class MachineRegistry {
     try {
       facts = await runProbe(
         this.target(m),
-        { nonce: newNonce(), instanceId, helperVersion: sha(payload.helper), runnerHash: payload.runner === null ? null : sha(payload.runner), settings: m.settings.paths },
+        {
+          nonce: newNonce(),
+          instanceId,
+          helperVersion: sha(payload.helper),
+          runnerHash: payload.runner === null ? null : sha(payload.runner),
+          settings: m.settings.paths,
+          codexHome: this.codexHomeOf(m.id),
+        },
         this.spawnOpts(),
       );
     } catch (e) {
@@ -455,6 +500,10 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
+    // 身份、boot id、home 要和记下的、当前连接的对得上（3.5）：探测按库里现在的别名跑，连着时改过别名的会跑到另一个账号上
+    const latest = this.deps.store.get("machines", m.id) ?? m;
+    const problem = refreshedFactsProblem(facts, { identity: latest.identity, hello, home: hello === null ? null : (latest.facts?.home ?? null) });
+    if (problem !== null) throw new EffectFatalError("invalid_state", problem);
     // 沙箱的结果清掉、当"还没探测完"，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）。
     // 不沿用上次的：探测完之前 core 不派这台机器上的 Codex（N1 复核第 1 条）
     await this.submitFacts(m.id, {
@@ -642,10 +691,21 @@ export class MachineRegistry {
     const gone = pick(hello.cleanup.gone);
     const stuck = pick(hello.cleanup.stuck);
     const unknown = pick(hello.cleanup.unknown);
+    // 这次助手一个字没提、以前报过"没了"而当时本机还不认识的（goneBeforeKnown）：照样算没了
+    const earlier = this.goneBeforeKnown.get(machineId) ?? new Set<string>();
+    gone.push(...pick([...running].filter((id) => earlier.has(id))));
     const unmentioned = [...running].filter((id) => !taken.has(id));
     const dropped = [...hello.cleanup.gone, ...hello.cleanup.stuck, ...hello.cleanup.unknown].filter((id) => !running.has(id));
     if (dropped.length > 0) this.deps.logger.warn("助手报的清理结果里有本机不认识的进程编号，丢掉", { machineId, count: dropped.length, sample: dropped.slice(0, 5) });
-    if (running.size === 0 && m.pendingCleanup === null) return [];
+    // 助手报了没了、本机这边不是 running 的：本机库里有记录（以前报回过、本机记过结束）的不用再交代，让助手删记录；
+    // 本机还不认识的（登记还没落库）留着别删，记进 goneBeforeKnown，等以后它 running 时照样算没了
+    const notRunningGone = hello.cleanup.gone.filter((id) => !running.has(id) && !mine.has(id));
+    const strayGone = notRunningGone.filter((id) => this.deps.store.get("processes", id) !== null);
+    this.rememberGoneBeforeKnown(machineId, notRunningGone.filter((id) => this.deps.store.get("processes", id) === null));
+    if (running.size === 0 && m.pendingCleanup === null) {
+      await this.forgetOnHelper(machineId, current, strayGone);
+      return [];
+    }
     const out = await this.submit("machine.cleaned", { machineId, gone, stuck, unknown, unmentioned });
     if (out?.status !== "accepted") return [];
     const exited: string[] = [];
@@ -654,10 +714,37 @@ export class MachineRegistry {
       const r = await this.submit("process.exited", { processId, exitCode: null, signal: null, terminateReason: reason });
       if (r?.status === "accepted") {
         this.lostThisRun.delete(processId);
+        earlier.delete(processId);
         exited.push(processId);
       }
     }
+    if (earlier.size === 0) this.goneBeforeKnown.delete(machineId);
+    await this.forgetOnHelper(machineId, current, [...exited, ...strayGone]);
     return exited;
+  }
+
+  /** 记下助手报了"没了"、本机还不认识的编号（最多 GONE_BEFORE_KNOWN_MAX 个，满了扔最早的）。 */
+  private rememberGoneBeforeKnown(machineId: string, ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    const set = this.goneBeforeKnown.get(machineId) ?? new Set<string>();
+    for (const id of ids) {
+      set.delete(id);
+      set.add(id);
+    }
+    while (set.size > GONE_BEFORE_KNOWN_MAX) set.delete(set.values().next().value as string);
+    this.goneBeforeKnown.set(machineId, set);
+  }
+
+  /**
+   * 本机已经记下结束（process.exited 接受了）的，才让助手删运行记录（4.2：报回了本机才删；N1 复核 LIFE-7）。
+   * 没提交成的留着，下次连上助手照样报没了。删不掉（连接断了、助手说进程还在）的只记日志，下次连上再来。
+   */
+  private async forgetOnHelper(machineId: string, session: LocalMuxSession | null, ids: readonly string[]): Promise<void> {
+    if (session === null) return;
+    for (const processId of ids) {
+      if (session.isClosed) return;
+      await session.request("proc.forget", { processId }).catch((e: unknown) => this.deps.logger.warn("让服务器删运行记录失败", { machineId, processId, error: String(e) }));
+    }
   }
 
   // ---- 提交 ----

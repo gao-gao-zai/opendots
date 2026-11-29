@@ -107,3 +107,35 @@ describe("machines.host / machines.git", () => {
     expect(isMachineUnavailableError(e2)).toBe(true);
   });
 });
+
+describe("ssh 程序网页上能改（14.1，第 20 节第 15 题，EDGE-1）", () => {
+  const make = (configured: string | null) =>
+    new MachineRegistry({
+      store: { get: () => null, find: () => [], platformState: () => null } as never,
+      bus: { submit: async () => ({ status: "accepted" }) as never },
+      clock: { now: () => new Date().toISOString(), nowMs: () => Date.now() },
+      logger: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      platform: "linux",
+      hostEnv: { PATH: "/nonexistent/opendots-test/bin" },
+      knownHostsPath: "/nonexistent/opendots-test/known_hosts",
+      pendingKeysPath: "/nonexistent/opendots-test/pending_known_hosts",
+      tmpDir: "/nonexistent/opendots-test/tmp",
+      payload: async () => ({ helper: Buffer.from("x"), runner: null }),
+      configuredSshProgram: () => configured,
+      dialer: async () => {
+        throw new Error("测试里不拨号");
+      },
+    });
+  // 只看选的是哪个程序，不起 ssh
+  const program = (r: MachineRegistry) => (r as unknown as { sshProgram(): string }).sshProgram();
+
+  it("设置里填了就用填的（每次拨号时读）", () => {
+    // 一个肯定存在、能执行的绝对路径：跑测试的 node 自己
+    expect(program(make(process.execPath))).toBe(process.execPath);
+  });
+  it("填的不是绝对路径、不存在时报错；没填时照 PATH 找，找不到指到网页上的那一项", () => {
+    expect(() => program(make("ssh"))).toThrow(/设置里的 ssh 程序应是绝对路径/);
+    expect(() => program(make("/nonexistent/opendots-test/ssh"))).toThrow(/设置里的 ssh 程序不存在/);
+    expect(() => program(make(null))).toThrow(/本机的 ssh 程序/);
+  });
+});

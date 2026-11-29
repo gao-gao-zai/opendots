@@ -2,7 +2,7 @@
 // 事实校验表（m7-spec 3.5）：每一项不合格都抛 FactError，说清是哪一项；不退回默认值。
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { FactError, factPath, parseSemver, unsupportedReason, validateHelloFacts, validateProbeFields, type ProbeFacts } from "./facts.ts";
+import { FactError, factPath, loginFacts, parseSemver, unsupportedReason, validateHelloFacts, validateProbeFields, type ProbeFacts } from "./facts.ts";
 import type { HelperHello } from "@opendots/remote-helper/protocol";
 
 const NODE = "/home/me/.nvm/versions/node/v24.1.0/bin/node";
@@ -25,6 +25,7 @@ function base(): Record<string, string | Buffer> {
     env_user: "me",
     env_shell: "/bin/bash",
     env_lang: "C.UTF-8",
+    codex_home: "",
     boot_id: "3f2b6a1e-1d2c-4e5f-8a9b-0c1d2e3f4a5b",
     machine_id_hash: "a".repeat(64),
     env_names: "PATH\nHOME\nhttps_proxy\nNO_PROXY",
@@ -47,6 +48,7 @@ function base(): Record<string, string | Buffer> {
     npm_src: "node_dir",
     npm_path: "/home/me/.nvm/versions/node/v24.1.0/lib/node_modules/npm/bin/npm-cli.js",
     npm_ver: "10.9.0",
+    codex_login: "chatgpt",
     systemd_user: "no",
     systemd_system: "yes",
     cgroup2: "yes",
@@ -92,6 +94,14 @@ describe("探测事实", () => {
     expect(f.installed).toEqual({ helper: false, runSh: false, runner: null });
     expect(f.diskFreeKiB).toBe(123456);
     expect(f.claudeSdk).toBeNull();
+    expect(f.codexHome).toBeNull();
+  });
+
+  it("服务器环境里的 CODEX_HOME（8.4）：记下规范化的路径，不规范的不合格", () => {
+    expect(run({ codex_home: "/data/codex-home" }).codexHome).toBe("/data/codex-home");
+    expect(factOf({ codex_home: "/data/../codex" })).toBe("codex_home");
+    expect(factOf({ codex_home: "rel/codex" })).toBe("codex_home");
+    expect(factOf({ codex_home: undefined })).toBe("codex_home");
   });
 
   it("服务器自己装的 SDK（8.2）：目录和版本都有时记下", () => {
@@ -138,6 +148,9 @@ describe("探测事实", () => {
     ["SDK 只有版本没有目录", { claude_sdk_ver: "0.3.326" }, "claude_sdk_dir"],
     ["SDK 版本不是 x.y.z", { claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/x", claude_sdk_ver: "0.3.326-beta" }, "claude_sdk_ver"],
     ["SDK 目录不规范", { claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/../x", claude_sdk_ver: "0.3.326" }, "claude_sdk_dir"],
+    ["codex 的登录状态不认识（不收原文）", { codex_login: "Logged in using an API key - sk-***abc" }, "codex_login"],
+    ["codex 的登录状态退出码太长", { codex_login: "error:1234" }, "codex_login"],
+    ["缺 codex 的登录状态", { codex_login: undefined }, "codex_login"],
   ])("%s", (_name, over, fact) => {
     expect(factOf(over)).toBe(fact);
   });
@@ -146,6 +159,25 @@ describe("探测事实", () => {
     expect(run({ git_ver: "git (weird build)" }).programs.git).toMatchObject({ versionText: "git (weird build)", version: null });
     expect(parseSemver("2.1.326 (Claude Code)")).toBe("2.1.326");
     expect(parseSemver("v26.13.1")).toBe("26.13.1");
+  });
+
+  it("登录状态（2.3、9.2）：只存状态和本机写的说明；claude 照实标未知", () => {
+    const f = run();
+    expect(f.codexLogin).toBe("chatgpt");
+    expect(loginFacts(f)).toEqual({
+      codex: { state: "logged_in", detail: "已登录（ChatGPT）" },
+      claude: { state: "unknown", detail: "没找到 claude，没检查登录状态" },
+    });
+    const withClaude = run({ claude_src: "path", claude_path: "/usr/bin/claude", claude_ver: "2.1.326 (Claude Code)" });
+    expect(loginFacts(withClaude).claude).toEqual({ state: "unknown", detail: expect.stringContaining("登录状态未知") });
+    const codex = (t: string) => loginFacts(run({ codex_login: t })).codex;
+    expect(codex("api_key")).toEqual({ state: "logged_in", detail: "已登录（API 密钥）" });
+    expect(codex("logged_in").state).toBe("logged_in");
+    expect(codex("not_logged_in")).toMatchObject({ state: "not_logged_in" });
+    expect(codex("timeout")).toMatchObject({ state: "unknown", detail: expect.stringContaining("没结束") });
+    expect(codex("no_timeout")).toMatchObject({ state: "unknown", detail: expect.stringContaining("timeout") });
+    expect(codex("error:2")).toMatchObject({ state: "unknown", detail: expect.stringContaining("退出码 2") });
+    expect(loginFacts(run({ codex_login: "", codex_src: "", codex_path: "", codex_ver: "" })).codex).toMatchObject({ state: "unknown", detail: expect.stringContaining("没找到 codex") });
   });
 
   it("打码后的主机字符不对就换成 ***", () => {

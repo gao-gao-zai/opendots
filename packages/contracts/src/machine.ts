@@ -97,6 +97,18 @@ export type RemoteIsolation = z.infer<typeof RemoteIsolation>;
 export const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const EnvName = z.string().max(256).regex(ENV_NAME_PATTERN, "环境变量名只能用字母、数字和 _，不能以数字开头");
 
+/**
+ * 不许放进"要继承的环境变量"的名字（m7-spec 8.2、8.4）：它们会把 Codex、Claude 或 XDG 的配置目录换到别处，
+ * 拒绝读取清单还按 `~/.codex`、`~/.claude`、`~/.config` 算，沙箱里的命令就能读到那边的凭据。
+ * 配置目录要换，在服务器上的 Codex、Claude 条目里填（`remote.configDir`）。
+ */
+export const RESERVED_INHERIT_ENV_NAMES: readonly string[] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"];
+
+/** 机器设置里"要继承的环境变量"能填的名字：环境变量名，且不是保留的那几个。只用在命令上（存着的旧记录照样能读，服务器拼环境时再滤掉）。 */
+export const InheritEnvNames = z
+  .array(EnvName.refine((n) => !RESERVED_INHERIT_ENV_NAMES.includes(n), { message: `${RESERVED_INHERIT_ENV_NAMES.join("、")} 不能继承（会换掉配置目录），配置目录在服务器上的 Codex、Claude 条目里填` }))
+  .max(64);
+
 /** 环境变量的值：不含 NUL、换行（m7-spec 3.5）。 */
 // eslint-disable-next-line no-control-regex
 const EnvValue = z.string().max(65_536).regex(/^[^\u0000\n\r]*$/, "环境变量的值里不能有 NUL 或换行");
@@ -104,6 +116,34 @@ const EnvValue = z.string().max(65_536).regex(/^[^\u0000\n\r]*$/, "环境变量�
 /** 一个服务器上的程序：路径（已经 realpath）、版本（解析不了为 null，按不满足要求处理）。没找到时整项为 null。 */
 export const RemoteProgram = z.object({ path: posixAbsPath(), version: z.string().max(200).nullable() });
 export type RemoteProgram = z.infer<typeof RemoteProgram>;
+
+/**
+ * 服务器上 codex、claude 的登录状态（m7-spec 2.3、9.2）。只存状态和一句说明，不存令牌、密钥（哪怕打了码）、账号、邮箱。
+ * logged_in：能用；not_logged_in：只读检查说没登录；unknown：没法知道（没装、检查超时、没有只读的检查命令）。
+ */
+export const RemoteLoginState = z.enum(["logged_in", "not_logged_in", "unknown"]);
+export type RemoteLoginState = z.infer<typeof RemoteLoginState>;
+export const RemoteLogin = z.object({ state: RemoteLoginState, detail: z.string().max(300) });
+export type RemoteLogin = z.infer<typeof RemoteLogin>;
+
+/** 服务器上 git 的最低版本（m7-spec 2.3、第 20 节第 5 题：要 `merge-tree --write-tree`）。 */
+export const REMOTE_GIT_MIN_VERSION = "2.38.0";
+
+/**
+ * 服务器上的项目能不能登记（第 20 节第 5 题）：按事实里探测到的 git 版本。能登记为 null，不能时返回原因（不带升级命令）。
+ * 事实里没有 git、没有版本、版本解析不了的都不能登记，要先重新检测。
+ */
+export function remoteGitProblem(machineName: string, facts: Pick<MachineFacts, "programs"> | null): string | null {
+  if (facts === null) return `还没检测过服务器 ${machineName}，请先在机器页点"重新检测"`;
+  const git = facts.programs.git;
+  if (git === null) return `服务器 ${machineName} 上没找到 git，装好后在机器页点"重新检测"`;
+  const m = git.version === null ? null : /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(git.version);
+  if (m === null) return `不知道服务器 ${machineName} 上 git 的版本，请先在机器页点"重新检测"`;
+  const [maj, min] = [Number(m[1]), Number(m[2])];
+  const [needMaj, needMin] = REMOTE_GIT_MIN_VERSION.split(".").map(Number) as [number, number];
+  if (maj > needMaj || (maj === needMaj && min >= needMin)) return null;
+  return `服务器 ${machineName} 上的 git 是 ${git.version}，要 ${REMOTE_GIT_MIN_VERSION} 以上才能登记项目。请先升级 git，再在机器页点"重新检测"`;
+}
 
 /** 代理只存打码后的主机（m7-spec 9.1）：值可能带口令，不回本机。 */
 const MaskedProxyHost = z.string().max(300).nullable();
@@ -165,6 +205,8 @@ export const MachineFacts = z.object({
   }),
   /** 服务器环境里的代理（9.1）：只存打码后的主机；没设为 null。 */
   proxy: z.object({ https: MaskedProxyHost, http: MaskedProxyHost, all: MaskedProxyHost, noProxySet: z.boolean() }),
+  /** codex、claude 的登录状态（2.3、9.2），探测脚本跑只读检查得来。这一项加上之前存下的事实里没有，重新检测后才有。 */
+  logins: z.object({ codex: RemoteLogin, claude: RemoteLogin }).optional(),
 });
 export type MachineFacts = z.infer<typeof MachineFacts>;
 

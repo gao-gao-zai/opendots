@@ -36,7 +36,7 @@ import {
   runProbe,
   startLine,
 } from "./bootstrap.ts";
-import { archName, FactError, type ProbeFacts, unsupportedReason, validateHelloFacts } from "./facts.ts";
+import { archName, FactError, loginFacts, type ProbeFacts, unsupportedReason, validateHelloFacts } from "./facts.ts";
 import { awaitHelperBanner, buildLocalHello, closeReasonText, HandshakeError, isolationOf, LocalMuxSession } from "./mux.ts";
 import {
   classifySshFailure,
@@ -248,9 +248,11 @@ export interface ConnectionContext {
   onLost?(machineId: string, lost: string[]): void;
   /**
    * 握手、核对都过了，报 ready 之前（P1 复核第 1 条）：等旧连接上还没定下来的 process.started（进程管理器的 settleStarts），
-   * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。出错、超时都不影响连接。
+   * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。
+   * 返回 false（等超时了）：这次不报 ready，按连接失败退避重连（4.7）。这条会话上还没发过请求，助手不删它报的运行记录，
+   * 下次握手再报一遍清理结果（4.4），那时它们已经落库，照常确认、放锁。出错只记日志，照常连上。
    */
-  beforeReady?(machineId: string): Promise<void>;
+  beforeReady?(machineId: string): Promise<boolean | void>;
   /** 助手开的转发通道（5.2），remotePort 是这条连接上助手报的转发端口。不给：转发通道一律重置。 */
   onIngress?(machineId: string, ch: Channel, remotePort: number): void;
   dial: Dialer;
@@ -280,6 +282,24 @@ export function connectBlocker(m: Machine): string | null {
 
 function sameIdentity(a: MachineIdentity, b: MachineIdentity): boolean {
   return a.machineIdHash === b.machineIdHash && a.uid === b.uid;
+}
+
+/**
+ * 重新检测（2.3）跑出来的探测结果能不能提交（3.5）：要和记下的身份、当前连接握手时助手报的身份和 boot id 对得上，
+ * 连着时 home 也不能变。连着时改了别名（指到同一台主机的另一个账号）再点重新检测，事实就会换成另一个账号的，
+ * 旧会话上的 HOME、拒绝读取清单都按错的 home 算。对不上返回原因（不提交），对得上返回 null。
+ */
+export function refreshedFactsProblem(p: Pick<ProbeFacts, "uid" | "machineIdHash" | "bootId" | "home">, o: { identity: MachineIdentity | null; hello: Pick<HelperHello, "identity" | "bootId"> | null; home: string | null }): string | null {
+  const probed: MachineIdentity = { machineIdHash: p.machineIdHash, uid: p.uid };
+  if (o.identity !== null && !sameIdentity(o.identity, probed)) {
+    return "重新检测到的服务器身份（machine-id 或 uid）和记下的不一样：别名可能指到了别的机器或别的账号。没有更新，断开重连后在机器页核对";
+  }
+  if (o.hello !== null) {
+    if (!sameIdentity(o.hello.identity, probed)) return "重新检测到的服务器身份（machine-id 或 uid）和当前连接的不一样：别名可能改过了。没有更新，断开重连后再检测";
+    if (o.hello.bootId !== p.bootId) return "重新检测时服务器的 boot id 和当前连接的不一样（服务器重启过）。没有更新，等重新连上后再检测";
+    if (o.home !== null && o.home !== p.home) return `重新检测到的 home（${p.home}）和当前连接的（${o.home}）不一样。没有更新，断开重连后再检测`;
+  }
+  return null;
 }
 
 function lastLine(s: string): string {
@@ -404,7 +424,8 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
    * - 会话还没按断线处理（onClosed 还没跑）：什么都不做，onClosed 读库时会带上它们；
    * - 已经断了、还没重新连上：补报一次 machine.link{offline, lostProcessIds}，马上提交（不去抖，也换掉压着的那条），
    *   core 按 4.6 处理它们的 Agent，重连确认清掉时按 machine_lost 提交；
-   * - 已经在新的会话上连上了（重连时等不到它们，beforeReady 超时）：没法再报 offline，只记下、记日志；
+   * - 已经在新的会话上连上了（正常不会：beforeReady 等不到时不报 ready）：断开、退避重连，core 按 4.6 处理它们的 Agent，
+   *   重连后由助手的清理结果确认（4.4；助手上一次报过"没了"的由 registry 记着），确认之前写锁不放；
    * - 已经关了：不报（下次启动照 4.10 处理）。
    */
   reportLateLost(s: LocalMuxSession, processIds: string[]): void {
@@ -413,7 +434,10 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     if (this.statusValue === "stopped") return;
     this.ctx.onLost?.(this.machineId, processIds);
     if (this.statusValue === "ready") {
-      this.ctx.log.warn("断线之后才登记上的进程，重新连上之前没等到，补报不了断线", { machineId: this.machineId, count: processIds.length });
+      // 连着的不是它们的会话，又不能在 ready 时报断线：断开重连，让清理结果来确认（P1 那条，4.4、4.7）
+      this.ctx.log.warn("断线之后才登记上的进程，新连接已经连上了：断开重连，确认它们清掉", { machineId: this.machineId, count: processIds.length });
+      this.drop("旧连接上起的进程在重新连上以后才登记上，重新连接确认它们已清掉", { auto: this.auto });
+      if (this.auto) this.scheduleBackoff();
       return;
     }
     const reason = this.lastLostReason ?? "和服务器的连接断了";
@@ -568,8 +592,13 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     }
     if (this.stale(gen)) return;
     if (this.ctx.beforeReady && !s.isClosed) {
-      await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));
+      const settled = await this.ctx.beforeReady(m.id).catch((e: unknown) => this.ctx.log.warn("等旧连接上的进程登记出错", { machineId: m.id, error: String(e) }));
       if (this.stale(gen)) return;
+      if (settled === false) {
+        // 旧连接上起的进程还没登记完（P1 那条）：现在报 ready 的话，清理结果认不了它们，以后也没人确认。退避重连，下次握手再报
+        this.fail(gen, new DialError("offline", "旧连接上起的进程还没登记完，过一会儿重新连接（确认清掉之前写锁不放）", { retry: true }));
+        return;
+      }
     }
     // 还没 ready 时会话断了：onClosed 不管（只管 ready 以后的），这里按连接失败处理、排退避，不然一直停在 connecting
     if (s.isClosed) {
@@ -657,7 +686,7 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
 
 // ---------- 事实：探测的结果 → 合同里的 MachineFacts ----------
 
-/** 探测（3.5，已逐项核对）→ machine.facts 的内容。环境变量只有 PATH、HOME、USER、SHELL、LANG 的值，代理只有打码后的主机。 */
+/** 探测（3.5，已逐项核对）→ machine.facts 的内容。环境变量只有 PATH、HOME、USER、SHELL、LANG 的值和 CODEX_HOME（realpath 过的路径），代理只有打码后的主机。 */
 export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isolation"]; probedAt: string }): MachineFacts {
   const prog = (name: keyof ProbeFacts["programs"]): MachineFacts["programs"]["node"] => {
     const f = p.programs[name];
@@ -687,8 +716,9 @@ export function toMachineFacts(p: ProbeFacts, o: { isolation: MachineFacts["isol
     bootId: p.bootId,
     machineIdHash: p.machineIdHash,
     programs: { node: prog("node"), npm: prog("npm"), git: prog("git"), codex: prog("codex"), claude: prog("claude"), bwrap: prog("bwrap") },
-    codexHome: null,
+    codexHome: p.codexHome,
     claudeSdk: p.claudeSdk,
+    logins: loginFacts(p),
     systemdUser: p.systemd.user,
     cgroupV2: p.cgroupV2,
     isolation: o.isolation,
@@ -719,6 +749,8 @@ export interface SshDialerOptions extends SshSpawnOptions {
   /** 主机指纹变了：重新拿一次新的指纹（存起来等你确认），返回指纹；拿不到为 null。 */
   fetchChangedKeys: (m: Machine, target: SshTarget) => Promise<string[] | null>;
   redact?: (s: string) => string;
+  /** 探测时检查 codex 登录状态用的 CODEX_HOME（这台机器的 Codex 条目的 remote.configDir）；不给、为 null 用默认的 ~/.codex。 */
+  codexHome?: (m: Machine) => string | null;
   log: ConnectionLogger;
   probeTimeoutMs?: number;
   installTimeoutMs?: number;
@@ -802,7 +834,7 @@ export function createSshDialer(o: SshDialerOptions): Dialer {
     try {
       probe = await runProbe(
         target,
-        { nonce: newNonce(), instanceId, helperVersion, runnerHash, settings: m.settings.paths },
+        { nonce: newNonce(), instanceId, helperVersion, runnerHash, settings: m.settings.paths, codexHome: o.codexHome?.(m) ?? null },
         { ...runOpts, ...(o.probeTimeoutMs === undefined ? {} : { timeoutMs: o.probeTimeoutMs }) },
       );
     } catch (e) {

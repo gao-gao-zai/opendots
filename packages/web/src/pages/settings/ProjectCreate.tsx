@@ -4,7 +4,6 @@
 // 确认是 git 仓库）。在服务器上 clone：填地址、目标目录、分支，发 project.clone，下面每秒拉一次进度
 // （GET /machines/:id/clones），成功后链到登记上的项目；失败写原因，不自动重试。
 import { useEffect, useState } from "react";
-import type { Project } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { CLONE_WAIT_MS, useMachineClones, useMachines } from "../../api/machines.ts";
@@ -47,7 +46,7 @@ export interface CloneTicket {
   targetPath: string;
 }
 
-export function ProjectCreate({ projects }: { projects: readonly Project[] }) {
+export function ProjectCreate() {
   const machines = useMachines();
   const machineList = machines.data?.items ?? [];
   const [f, setF] = useState<ProjectCreateForm>(EMPTY_PROJECT_FORM);
@@ -135,15 +134,15 @@ export function ProjectCreate({ projects }: { projects: readonly Project[] }) {
               {pending ? t.common.saving : f.source === "clone" ? pt.cloneSubmit : "登记"}
             </Button>
           </div>
-          {ticket && <CloneProgress key={ticket.effectId ?? ticket.targetPath} ticket={ticket} projects={projects} />}
+          {ticket && <CloneProgress key={ticket.effectId ?? ticket.targetPath} ticket={ticket} />}
         </div>
       </Section>
     </form>
   );
 }
 
-/** 一次 clone 的进度：进度条、阶段，成功后链到项目；进度只在内存里，拿不到时写明。 */
-export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; projects: readonly Project[] }) {
+/** 一次 clone 的进度：进度条、阶段，登记上以后链到项目（登记情况由后台算，没登记上时写明）；进度只在内存里，拿不到时写明。 */
+export function CloneProgress({ ticket }: { ticket: CloneTicket }) {
   const { queryClient } = useServices();
   // 刚发出去：动作排在这台机器的队列里（前面可能还有探测、连接），开始跑了进度里才有这一次。
   // 等它出现，最多等 CLONE_WAIT_MS；还没有就当进度丢了（平台重启过，或者动作没跑就失败了：失败另有通知）。
@@ -157,13 +156,14 @@ export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; proje
   const items = clones.data?.items ?? [];
   const item = ticket.effectId ? items.find((c) => c.effectId === ticket.effectId) : items.find((c) => c.targetPath === ticket.targetPath);
   const done = item?.state === "succeeded";
+  const registered = item?.registration === "registered";
   useEffect(() => {
     if (item && !found) setFound(true);
   }, [item, found]);
-  // 成功了：项目是 core 登记的，事件流会更新列表；这里再拉一次兜底
+  // 登记上了：项目是 core 登记的，事件流会更新列表；这里再拉一次兜底
   useEffect(() => {
-    if (done) void queryClient.invalidateQueries({ queryKey: qk.projects() });
-  }, [done, queryClient]);
+    if (registered) void queryClient.invalidateQueries({ queryKey: qk.projects() });
+  }, [registered, queryClient]);
   if (!item) {
     return (
       <div className="clone-progress" role="status">
@@ -172,7 +172,7 @@ export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; proje
     );
   }
   const pct = clonePercent(item);
-  const projectId = done ? clonedProject(projects, item) : null;
+  const projectId = clonedProject(item);
   return (
     <div className="clone-progress" role="status">
       {item.state !== "failed" && (
@@ -183,7 +183,7 @@ export function CloneProgress({ ticket, projects }: { ticket: CloneTicket; proje
           {pct !== null && <span className="val">{pct}%</span>}
         </div>
       )}
-      <p className={item.state === "failed" ? "clone-failed small" : "small"}>{cloneStatusText(item)}</p>
+      <p className={item.state === "failed" || (done && item.registration === "not_registered") ? "clone-failed small" : "small"}>{cloneStatusText(item)}</p>
       {item.state === "failed" && <p className="muted small">{pt.noRetry}</p>}
       {projectId && (
         <a className="link small" href={links.settings("projects", projectId)}>

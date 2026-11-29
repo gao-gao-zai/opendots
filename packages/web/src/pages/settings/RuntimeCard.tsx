@@ -98,7 +98,7 @@ function useProbeMark(rt: AgentRuntime) {
 type ProbeMark = ReturnType<typeof useProbeMark>;
 
 /** 交上了以后短暂亮一下"已保存"（连着交几次，从最后一次算）。 */
-function useSavedFlash() {
+export function useSavedFlash() {
   const [n, setN] = useState(0);
   const [on, setOn] = useState(false);
   useEffect(() => {
@@ -111,7 +111,7 @@ function useSavedFlash() {
 }
 
 /** 一项设置的提交情况：正在交、出错、刚交上。 */
-interface Saver {
+export interface Saver {
   isPending: boolean;
   error: unknown;
   saved: boolean;
@@ -226,7 +226,7 @@ interface AutoTextProps {
 const trimText = (s: string) => s.trim();
 
 /** 一行文字：离开输入框或按回车（多行框只看离开）时自己保存；没改的、没填好的不交。 */
-function AutoTextRow({ label, hint, value, saver, onSave, validate, normalize = trimText, mono, placeholder, maxLength, list, rows }: AutoTextProps) {
+export function AutoTextRow({ label, hint, value, saver, onSave, validate, normalize = trimText, mono, placeholder, maxLength, list, rows }: AutoTextProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

@@ -4,7 +4,7 @@
 // 进程记录、事件、动作载荷都不改。逐个实体的改写用 core 的纯函数（core/src/path-rewrite.ts），和内存读模型同一份，
 // 所以重放（重建读模型）的结果和当时一样。索引列（workspaces.path、agents.state_dir 等）跟着实体一起重算。
 // 里程碑 7（m7-spec 12.5）：服务器上的实体（machineId 不为 null 的工作区等）不改写，由 rewriteEntityPaths 跳过（isRemoteEntity）。
-import { isWindowsLikePath, mayContainRelocatable, PATH_REWRITE_COLLECTIONS, rewriteEntityPaths, rewriteSettingsEntry, type Collection, type Entities } from "@opendots/core";
+import { isWindowsLikePath, mayContainRelocatable, PATH_REWRITE_COLLECTIONS, remoteProjectIdsOf, rewriteEntityPaths, rewriteSettingsEntry, type Collection, type PathRewriteContext, type Entities } from "@opendots/core";
 import type { Db, SqlValue } from "../db/database.ts";
 import { entityRow, TABLES } from "./tables.ts";
 
@@ -28,7 +28,7 @@ function prefilter(from: string): { where: (col: string) => string; params: SqlV
   return { where: (col) => `instr(${col}, ?) > 0`, params: [escaped], keep };
 }
 
-function rewriteCollection<C extends Collection>(db: Db, c: C, move: MovedPaths): number {
+function rewriteCollection<C extends Collection>(db: Db, c: C, move: MovedPaths, ctx: PathRewriteContext): number {
   const spec = TABLES[c];
   if (!spec.payload) throw new Error(`路径改写只支持带 payload_json 的表（${spec.table}）`);
   const n = prefilter(move.from);
@@ -39,7 +39,7 @@ function rewriteCollection<C extends Collection>(db: Db, c: C, move: MovedPaths)
   for (const row of rows) {
     if (!n.keep(String(row.payload_json))) continue;
     const e = spec.fromRow(row) as Entities[C];
-    const next = rewriteEntityPaths(c, e, move.from, move.to);
+    const next = rewriteEntityPaths(c, e, move.from, move.to, ctx);
     if (!next) continue;
     const r = entityRow<C>(spec, next);
     const params: SqlValue[] = [...cols.map((x) => r[x] ?? null), r.payload_json ?? null, ...spec.pk.map((x) => r[x] ?? null)];
@@ -66,8 +66,10 @@ function rewriteSettings(db: Db, move: MovedPaths): number {
 
 /** 在投影的事务里改写读模型。调用方负责事务。返回改了几行。 */
 export function rewriteMovedPaths(db: Db, move: MovedPaths): number {
+  // 服务器上的项目：它的合并的 checkedOutAt 是服务器上的路径，不改（m7-spec 12.5）。项目的机器登记后不能改，重放结果一样。
+  const ctx = { remoteProjectIds: remoteProjectIdsOf(db.all<{ id: string }>("SELECT project_id AS id, machine_id AS machineId FROM projects WHERE machine_id <> ''")) };
   let changed = 0;
-  for (const c of PATH_REWRITE_COLLECTIONS) changed += rewriteCollection(db, c, move);
+  for (const c of PATH_REWRITE_COLLECTIONS) changed += rewriteCollection(db, c, move, ctx);
   changed += rewriteSettings(db, move);
   return changed;
 }

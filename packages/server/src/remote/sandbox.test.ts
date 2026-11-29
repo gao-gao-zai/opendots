@@ -70,8 +70,8 @@ function machine(over: Partial<Machine> = {}): Machine {
   } as Machine;
 }
 
-/** 假的服务器 Host：fs.list 按表回，mkdirp、removeManaged 记下来。 */
-function fakeHost(listing: Record<string, HostDirent[]> = {}) {
+/** 假的服务器 Host：fs.list、fs.listChecked 按表回（表里没有的当目录不在），mkdirp、removeManaged 记下来。`/broken` 列不了；truncated 里的只列了一部分。 */
+function fakeHost(listing: Record<string, HostDirent[]> = {}, truncated: readonly string[] = []) {
   const calls: string[] = [];
   const host = {
     kind: "remote",
@@ -86,6 +86,12 @@ function fakeHost(listing: Record<string, HostDirent[]> = {}) {
         calls.push(`list ${dir}`);
         if (dir === "/broken") throw new Error("EACCES");
         return listing[dir] ?? [];
+      },
+      listChecked: async (dir: string) => {
+        calls.push(`list ${dir}`);
+        if (dir === "/broken") throw new Error("EACCES");
+        const entries = listing[dir];
+        return entries === undefined ? null : { entries, truncated: truncated.includes(dir) };
       },
       mkdirp: async (dir: string) => void calls.push(`mkdirp ${dir}`),
       removeManaged: async (p: string) => void calls.push(`rm ${p}`),
@@ -136,7 +142,7 @@ describe("服务器上的拒绝读取清单（8.4）", () => {
     expect(new Set(list).size).toBe(list.length);
   });
 
-  it("CODEX_HOME、Claude 配置目录按设置的来；列不出来的当没有，只有 CODEX_HOME 列不出来时整个拒绝", async () => {
+  it("CODEX_HOME、Claude 配置目录按设置的来；不在的目录当没有，CODEX_HOME 列不出来时整个拒绝", async () => {
     const { host } = fakeHost();
     const list = await remoteDenyReadEntries({ facts: facts({ codexHome: "/broken" }), host, instanceId: INSTANCE, claudeConfigDir: "/data/claude-cfg" });
     expect(list).toContain("/broken/auth.json");
@@ -155,18 +161,33 @@ describe("服务器上的拒绝读取清单（8.4）", () => {
     expect(list).not.toContain("/data/ch/config.toml");
   });
 
-  it("CODEX_HOME 在、却列不出东西（Host 的 fs.list 读不了也回空）：整个拒绝；不在的不加", async () => {
-    const stat = (exists: boolean) => async (paths: readonly string[]) => paths.map(() => (exists ? { type: "dir" } : null));
-    for (const [exists, want] of [
-      [true, true],
-      [false, false],
-    ] as const) {
-      const { host } = fakeHost();
-      (host.fs as { statBatch: unknown }).statBatch = stat(exists);
-      const list = await remoteDenyReadEntries({ facts: facts(), host, instanceId: INSTANCE, codexHome: "/data/ch" });
-      expect(list.includes("/data/ch"), String(exists)).toBe(want);
-      expect(list).toContain("/data/ch/auth.json");
-    }
+  it("CODEX_HOME 列不全（超过 1000 个只给了一部分）：整个拒绝；目录不在的不加", async () => {
+    const { host } = fakeHost({ "/data/ch": [file("a.sqlite")] }, ["/data/ch"]);
+    const list = await remoteDenyReadEntries({ facts: facts(), host, instanceId: INSTANCE, codexHome: "/data/ch" });
+    expect(list).toContain("/data/ch");
+    const gone = await remoteDenyReadEntries({ facts: facts(), host: fakeHost().host, instanceId: INSTANCE, codexHome: "/data/ch" });
+    expect(gone).not.toContain("/data/ch");
+    expect(gone).toContain("/data/ch/auth.json");
+  });
+
+  it("clients/ 列不出来、列不全：抛出去（失败时关上），不悄悄漏掉别的实例的目录", async () => {
+    const clients = `${HOME}/.opendots-remote/clients`;
+    const broken = fakeHost();
+    (broken.host.fs as { listChecked: (d: string) => Promise<unknown> }).listChecked = async (d: string) => {
+      if (d === clients) throw new Error("EACCES");
+      return null;
+    };
+    await expect(remoteDenyReadEntries({ facts: facts(), host: broken.host, instanceId: INSTANCE })).rejects.toThrow("EACCES");
+    const many = fakeHost({ [clients]: [dir(INSTANCE)] }, [clients]);
+    await expect(remoteDenyReadEntries({ facts: facts(), host: many.host, instanceId: INSTANCE })).rejects.toThrow("列不全");
+    // 项目检查的沙箱参数也就算不出来，一条命令都不跑
+    await expect(remoteSandboxOptions({ machine: machine({ facts: facts({ sandbox: { state: "ok" } }) }), host: many.host, instanceId: INSTANCE })).rejects.toThrow("列不全");
+  });
+
+  it("没有 fs.listChecked 的 Host（会吞错的 fs.list）不收", async () => {
+    const { host } = fakeHost();
+    delete (host.fs as { listChecked?: unknown }).listChecked;
+    await expect(remoteDenyReadEntries({ facts: facts(), host, instanceId: INSTANCE })).rejects.toThrow("listChecked");
   });
 });
 

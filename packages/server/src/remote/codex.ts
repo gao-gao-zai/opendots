@@ -11,7 +11,7 @@ import { ConnectionClosedError, FS_ERROR, RemoteOpError, type FsListResult } fro
 import type { RemoteAgentAccess } from "../agents/supervisor.ts";
 import { managedProbeSpawn } from "../runtimes/probe-spawn.ts";
 import { EffectFatalError } from "../types.ts";
-import { remoteClaudeEnv, remoteCodexAgentEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
+import { remoteClaudeEnv, remoteCodexAgentEnv, remoteCodexAgentInheritEnv, remoteCodexAppServerEnv, remoteCodexBinary, remoteCodexHome, remoteDenyRead, remoteInheritEnv, remoteProbeCwd, type RemoteDirEntry } from "./agent-env.ts";
 import { isMachineUnavailableError, MachineUnavailableError } from "./errors.ts";
 import type { LocalMuxSession } from "./mux.ts";
 
@@ -128,17 +128,22 @@ export async function probeRemoteCodex(rt: AgentRuntime, deps: RemoteCodexProbeD
   return { probe: p, capabilities: driver.capabilities };
 }
 
-/** 经助手的 fs.list 现列一层（8.4）：目录不在、不是目录返回 null；断线抛 MachineUnavailableError。 */
+/**
+ * 经助手的 fs.list 现列一层（8.4）：目录不在、不是目录返回 null；断线抛 MachineUnavailableError；
+ * 超过上限只列了一部分（truncated）也抛（拒绝读取清单失败时关上：CODEX_HOME 整个拒绝，别的目录开不了）。
+ */
 export async function remoteListDir(session: LocalMuxSession | null, machineId: string, dir: string): Promise<RemoteDirEntry[] | null> {
   if (session === null || session.isClosed) throw new MachineUnavailableError(machineId);
+  let r: FsListResult;
   try {
-    const r = (await session.request("fs.list", { path: dir })) as FsListResult;
-    return r.entries;
+    r = (await session.request("fs.list", { path: dir })) as FsListResult;
   } catch (e) {
     if (e instanceof ConnectionClosedError) throw new MachineUnavailableError(machineId, `和服务器 ${machineId} 的连接断了，列不了 ${dir}`);
     if (e instanceof RemoteOpError && (e.code === FS_ERROR.notFound || e.code === FS_ERROR.notDirectory)) return null;
     throw e;
   }
+  if (r.truncated) throw new Error(`服务器上的 ${dir} 条目太多（超过 ${r.entries.length} 个），列不全`);
+  return r.entries;
 }
 
 export interface RemoteAgentAccessDeps {
@@ -187,6 +192,11 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
       const m = deps.machine(machineId);
       if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
       return remoteCodexAgentEnv(m, network);
+    },
+    agentInheritEnv(machineId, network) {
+      const m = deps.machine(machineId);
+      if (!m) throw new EffectFatalError("config_mismatch", `服务器 ${machineId} 不存在`);
+      return remoteCodexAgentInheritEnv(m, network);
     },
     externalEnv(machineId, network) {
       // 服务器上的 Claude（8.2）：照本机的 externalAgentEnv 按 network（监工给的 effectiveNetwork；Claude 总是 true）给不给代理

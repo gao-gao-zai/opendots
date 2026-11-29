@@ -3,6 +3,7 @@
 // 按钮能不能点、放弃进程的确认文字（4.5）、删机器后要手动删的目录（第 20 节第 9 题）、命令的路径、事件来了重拉、渲染。
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
+import { DEFAULT_SETTINGS, isClientForbiddenSettingPath } from "@opendots/contracts";
 import type { EventBody, MachineFacts, MachineView } from "@opendots/contracts";
 import { planCacheOps } from "./api/cacheUpdates.ts";
 import { commands } from "./api/commands.ts";
@@ -23,6 +24,7 @@ import {
   remoteCleanup,
   settingsFormOf,
   settingsIssues,
+  sshProgramProblem,
   unconfirmedBadge,
   unconfirmedSummary,
   updateBodyOf,
@@ -129,6 +131,14 @@ describe("机器设置（9.1、9.2、8.2、11.2）", () => {
     const fields = settingsIssues(bad).map((i) => i.field);
     expect(fields).toEqual(["paths.node", "proxy.https", "inheritEnv", "maxConcurrentHostAgents"]);
     expect(settingsIssues(bad).find((i) => i.field === "proxy.https")?.message).toContain("在服务器的环境里配");
+  });
+
+  it("会换掉配置目录的变量（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）不能继承", () => {
+    const f = settingsFormOf(mv());
+    const issues = settingsIssues({ ...f, inheritEnv: "OPENAI_API_KEY\nCODEX_HOME\nCLAUDE_CONFIG_DIR\nXDG_CONFIG_HOME" });
+    expect(issues.map((i) => i.field)).toEqual(["inheritEnv"]);
+    expect(issues[0]?.message).toContain("CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME 不能继承");
+    expect(settingsIssues({ ...f, inheritEnv: "OPENAI_API_KEY\ncodex_home" })).toEqual([]);
   });
 
   it("只带改了的；settings 里给的那几组整组替换；空的不写", () => {
@@ -304,5 +314,58 @@ describe("渲染（13.1）", () => {
     expect(out).toContain("CC Switch");
     expect(out).toContain(machinesText.settingsTitle);
     expect(out).toContain("HTTPS_PROXY");
+  });
+
+  it("检测表里有 codex、claude 的登录状态两行（13.1）：已登录、没登录、未知", () => {
+    const required = "能用（OpenDots 只检测，登录由你在服务器上管）";
+    const out = render([
+      mv({
+        checks: [
+          { item: "codex_login", required, status: "ok", detail: "已登录（ChatGPT）", hint: null, blocking: false },
+          { item: "claude_login", required, status: "unknown", detail: "claude 没有可靠的只读登录检查命令，登录状态未知（只看了装没装、版本）", hint: null, blocking: false },
+        ],
+      }),
+    ]);
+    expect(out).toContain("codex 登录");
+    expect(out).toContain("claude 登录");
+    expect(out).toContain("已登录（ChatGPT）");
+    expect(out).toContain("登录状态未知");
+    expect(out).not.toContain("codex_login");
+  });
+});
+
+describe("本机的 ssh 程序（14.1，第 20 节第 15 题，EDGE-1）", () => {
+  it("核对：为空用默认的；要是本机这种系统的绝对路径", () => {
+    expect(sshProgramProblem("", "linux")).toBeNull();
+    expect(sshProgramProblem("  ", "win32")).toBeNull();
+    expect(sshProgramProblem("/usr/local/bin/ssh", "linux")).toBeNull();
+    expect(sshProgramProblem("ssh", "linux")).toContain("绝对路径");
+    expect(sshProgramProblem("C:\\Program Files\\OpenSSH\\ssh.exe", "linux")).toContain("绝对路径");
+    expect(sshProgramProblem("C:\\Program Files\\OpenSSH\\ssh.exe", "win32")).toBeNull();
+    expect(sshProgramProblem("\\\\srv\\tools\\ssh.exe", "win32")).toBeNull();
+    expect(sshProgramProblem("/usr/bin/ssh", "win32")).toContain("绝对路径");
+    expect(sshProgramProblem("ssh.exe", "win32")).toContain("C:\\Program Files");
+    // 还不知道本机是什么系统：两种写法都认
+    expect(sshProgramProblem("/usr/bin/ssh", null)).toBeNull();
+    expect(sshProgramProblem("D:/ssh/ssh.exe", null)).toBeNull();
+    expect(sshProgramProblem("/a\nb", "linux")).toContain("换行");
+  });
+
+  it("机器页上有这一项，显示设置里存的值；Windows 上写明默认是系统自带的", () => {
+    const out = ssr((qc) => {
+      qc.setQueryData(qk.machines(), { items: [], nextCursor: null });
+      qc.setQueryData(qk.runtimes(), { items: [], nextCursor: null });
+      qc.setQueryData(qk.settings(), { ...DEFAULT_SETTINGS, remote: { sshProgram: "C:\\Program Files\\OpenSSH\\ssh.exe" } });
+      qc.setQueryData(qk.system(), { platform: "win32" });
+    })(createElement(MachinesSettings, { itemId: null }));
+    expect(out).toContain(machinesText.sshProgramTitle);
+    expect(out).toContain("C:\\Program Files\\OpenSSH\\ssh.exe");
+    expect(out).toContain("System32\\OpenSSH\\ssh.exe");
+  });
+
+  it("设置结构有这一项（默认为空），外部程序令牌改不了", () => {
+    expect(DEFAULT_SETTINGS.remote.sshProgram).toBeNull();
+    expect(isClientForbiddenSettingPath("remote.sshProgram")).toBe(true);
+    expect(commands.settingsUpdate({ remote: { sshProgram: "/opt/ssh" } })).toMatchObject({ method: "PATCH", path: "/settings", body: { patch: { remote: { sshProgram: "/opt/ssh" } } } });
   });
 });

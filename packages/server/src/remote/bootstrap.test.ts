@@ -156,6 +156,41 @@ describe.skipIf(!linux)("探测", () => {
     expect(existsSync(path.join(s.root, "PWNED3"))).toBe(false);
   });
 
+  it("codex 的登录状态（2.3、9.2）：跑 codex login status，CODEX_HOME 照条目的（没给就去掉），只报种类、不报输出", async () => {
+    const codex = await writeExec(
+      path.join(s.root, "login-codex", "codex"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = --version ]; then echo codex-cli 0.169.0; exit 0; fi',
+        '[ "$1 $2" = "login status" ] || exit 9',
+        'case "${CODEX_HOME:-unset}" in',
+        '  unset) echo "Not logged in" >&2; exit 1;;',
+        '  */chatgpt) echo "Logged in using ChatGPT" >&2; exit 0;;',
+        '  */apikey) echo "Logged in using an API key - sk-proj-***SECRETTAIL" >&2; exit 0;;',
+        '  */broken) echo "Logged in using ChatGPT" >&2; exit 3;;',
+        '  *) echo "error: unrecognized subcommand" >&2; exit 2;;',
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    const at = (codexHome: string | null, env: Record<string, string> = {}) => probe({ settings: { codex }, codexHome }, env);
+    expect((await at("/srv/chatgpt")).codexLogin).toBe("chatgpt");
+    expect((await at("/srv/broken")).codexLogin).toBe("error:3");
+    expect((await at("/srv/old")).codexLogin).toBe("error:2");
+    // 服务器环境里的 CODEX_HOME 不算：Agent 用的是条目的（没设是 ~/.codex）
+    expect((await at(null, { CODEX_HOME: "/srv/chatgpt" })).codexLogin).toBe("not_logged_in");
+    // API 密钥登录时 codex 会打出打码的密钥：脚本的输出里没有
+    const nonce = newNonce();
+    const script = buildProbeScript({ nonce, instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, searchDirs: [], settings: { codex }, codexHome: "/srv/apikey" });
+    const r = await runSh(["-s"], script, { cwd: s.work, env: s.env });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout.toString() + r.stderr).not.toContain("SECRETTAIL");
+    expect(validateProbeFields(parseProbeOutput(r.stdout, nonce)).codexLogin).toBe("api_key");
+    // 没找到 codex：不跑
+    expect((await probe({ settings: { codex: path.join(s.root, "no-such-codex") } })).codexLogin).toBe("");
+    expect(() => buildProbeScript({ nonce, instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, codexHome: "relative/.codex" })).toThrow();
+  });
+
   it("HOME 带尾斜杠、经过符号链接：脚本 realpath 过，报的是规范的 home", async () => {
     const link = path.join(s.root, "home-link");
     await symlink(s.home, link);
@@ -168,6 +203,23 @@ describe.skipIf(!linux)("探测", () => {
       }
     } finally {
       await unlink(link);
+    }
+  });
+
+  it("服务器环境里的 CODEX_HOME：realpath 过再报；没设、目录不在为 null（8.4，拒绝读取清单要按它算）", async () => {
+    const real = path.join(s.root, "codex-home-real");
+    const link = path.join(s.root, "codex-home-link");
+    await mkdir(real, { recursive: true });
+    await symlink(real, link);
+    try {
+      for (const shell of shells()) {
+        expect((await probe({}, { CODEX_HOME: `${link}/` }, shell)).codexHome, shell).toBe(await realpath(real));
+        expect((await probe({}, {}, shell)).codexHome, shell).toBeNull();
+        expect((await probe({}, { CODEX_HOME: path.join(s.root, "no-such-codex-home") }, shell)).codexHome, shell).toBeNull();
+      }
+    } finally {
+      await unlink(link);
+      await rm(real, { recursive: true, force: true });
     }
   });
 

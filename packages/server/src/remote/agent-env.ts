@@ -7,7 +7,7 @@
 //   2. 助手填的：本机只给名字和前缀（SpawnMachine.inheritEnv），值由助手从服务器的登录环境里填，不回本机。
 //      机器设置里"要继承的环境变量"的名字，加上没填代理时的代理变量名。
 import * as posix from "node:path/posix";
-import type { AgentRuntime, Machine, MachineFacts, RemoteInheritEnv } from "@opendots/contracts";
+import { type AgentRuntime, type Machine, type MachineFacts, RESERVED_INHERIT_ENV_NAMES, type RemoteInheritEnv } from "@opendots/contracts";
 import { remoteInstanceDir } from "./paths.ts";
 
 /** 本机的回环地址（和 runtime/env.ts 的 LOOPBACK_NO_PROXY 一样）：服务器上的 Agent 经助手的转发端口连回汇报服务。 */
@@ -73,9 +73,10 @@ export function remoteBaseEnv(facts: MachineFacts): Record<string, string> {
 /**
  * 要从服务器登录环境继承的变量（8.2、9.1）：机器设置里"要继承的环境变量"，联网的（network）再加代理变量（机器设置里填了代理时不继承，
  * 用本机拼的）。prefixes 是调用方另加的（Claude 的 ANTHROPIC_、CLAUDE_CODE_，归 A2）。
+ * 保留的名字（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）不继承：命令那头已经拒绝，这里再滤一次，挡住以前存下的设置。
  */
 export function remoteInheritEnv(m: Pick<Machine, "settings">, o: { network: boolean; prefixes?: readonly string[] }): RemoteInheritEnv {
-  const names = new Set<string>(m.settings.inheritEnv);
+  const names = new Set<string>(m.settings.inheritEnv.filter((n) => !RESERVED_INHERIT_ENV_NAMES.includes(n)));
   if (o.network && !hasMachineProxy(m)) for (const n of REMOTE_PROXY_VARS) names.add(n);
   return { names: [...names].sort(), prefixes: [...new Set(o.prefixes ?? [])].sort() };
 }
@@ -107,10 +108,19 @@ export function remoteClaudeInheritEnv(m: Pick<Machine, "settings">, o: { networ
 
 /**
  * Codex Agent 执行命令时补的变量（shell_environment_policy.set，D-162 第 4 点）：联网的给机器设置里的代理。
- * 没填代理（用服务器登录环境里的）时本机不知道值，命令里没有代理变量；app-server 自己照样有（助手填）。
+ * 没填代理（用服务器登录环境里的）时本机不知道值，这里没有；命令照 remoteCodexAgentInheritEnv 的名字从 app-server 的环境里带。
  */
 export function remoteCodexAgentEnv(m: Pick<Machine, "settings">, network: boolean): Record<string, string> {
   return network && hasMachineProxy(m) ? machineProxyEnv(m) : {};
+}
+
+/**
+ * Codex Agent 执行命令时从 app-server 的环境里带过去的变量名（9.1、OpenSessionInput.inheritEnv）：联网的、机器设置里没填代理时，
+ * 是全部代理变量。app-server 的环境里这些值由助手从服务器的登录环境填（remoteCodexMachine 按联网发名字），NO_PROXY、no_proxy
+ * 由助手并上回环地址，登录环境里没有时是本机拼的回环地址（remoteCodexAppServerEnv）；值不回本机。断网的、填了代理的为空。
+ */
+export function remoteCodexAgentInheritEnv(m: Pick<Machine, "settings">, network: boolean): string[] {
+  return network && !hasMachineProxy(m) ? [...REMOTE_PROXY_VARS] : [];
 }
 
 /** 服务器上的 codex：条目设置里的 → 机器设置里的 → 探测到的 → 按 PATH 找 codex（9.2）。 */

@@ -193,12 +193,13 @@ export class RemoteProcessManager {
 
   /**
    * 等这台机器的旧连接（已经断了的会话）上还没定下来的 process.started（P1 复核第 1 条）：连接管理重连时在报 ready、
-   * 读库里的 running 报清理结果之前调。最多等 timeoutMs；出错不抛。
+   * 读库里的 running 报清理结果之前调。最多等 timeoutMs；出错不抛。返回是不是都定下来了：超时返回 false，
+   * 连接管理这次不报 ready，按连接失败退避重连（4.7），下次握手时助手再报一遍清理结果（4.4）。
    */
-  async settleStarts(machineId: string, timeoutMs = START_SETTLE_TIMEOUT_MS): Promise<void> {
+  async settleStarts(machineId: string, timeoutMs = START_SETTLE_TIMEOUT_MS): Promise<boolean> {
     const waiting = [...this.all.values()].filter((e) => e.machineId === machineId && !e.started && e.session.isClosed).map((e) => e.startDecided.promise);
-    if (waiting.length === 0) return;
-    await Promise.race([Promise.all(waiting), delay(timeoutMs)]);
+    if (waiting.length === 0) return true;
+    return Promise.race([Promise.all(waiting).then(() => true), delay(timeoutMs).then(() => false)]);
   }
 
   async spawn(spec: SpawnSpec): Promise<ManagedChild> {

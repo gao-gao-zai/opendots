@@ -93,10 +93,14 @@ export interface StaleLockReport {
 /** 进程记录归属的工作区；归不到的为 null。 */
 const workspaceOfProcess = (store: ReadStore, p: ManagedProcess): string | null => processWorkspace(store, p);
 
-/** 没能确认结束的进程属于哪些工作区。归不到工作区的返回 null（那就一个都不删）。 */
+/**
+ * 没能确认结束的进程属于哪些工作区。归不到工作区的返回 null（那就一个都不删）。
+ * 服务器上的进程碰不到本机的文件，不挡本机的清理（4.10、6.4 只处理本机的；N1 复核 LIFE-6）。
+ */
 function blockedWorkspaces(store: ReadStore, procs: readonly ManagedProcess[]): Set<string> | null {
   const out = new Set<string>();
   for (const p of procs) {
+    if ((p.machineId ?? null) !== null) continue;
     const ws = workspaceOfProcess(store, p);
     if (!ws) return null;
     out.add(ws);

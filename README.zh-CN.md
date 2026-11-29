@@ -180,8 +180,11 @@ OpenDots 照旧装在你电脑上。登记一台能用 SSH 密钥登录的 Linux
 ### 要什么
 
 - 服务器是 Linux x64 或 arm64，只有你一个人用。
-- 本机的 `ssh` 能用密钥登录，不问口令（用 ssh-agent 也行）。不支持密码、带口令的密钥和交互式两步验证。
+- 本机的 `ssh` 能用密钥登录，不问口令（用 ssh-agent 也行）。不支持密码、带口令的密钥和交互式两步验证。Linux 上用 `PATH` 里的 `ssh`，Windows 上用系统自带的 `%SystemRoot%\System32\OpenSSH\ssh.exe`；装在别处的（比如 `C:\Program Files\OpenSSH`），在 设置 → 机器 的"本机的 ssh 程序"里填它的绝对路径。
 - 服务器上要有 Node 22 以上、git 2.38 以上。用 Codex 要装好 codex 并登录；用 Claude 要有 Claude Agent SDK（机器页可以让服务器自己装）。
+- 0.1.0 的安装包里没有这一节的功能，要用 main 上的代码，有两种办法：
+  - 从源码跑（见"开发"）：先跑一次 `pnpm -F @opendots/remote-helper build`，构建每次连接时传到服务器上的助手（`dist/` 不在仓库里，不构建的话每次连接都报"找不到要传到服务器上的助手"）。从源码跑时没有打包好的 `claude-runner.mjs`，传不过去，**Claude@服务器 用不了**（助手回 `runner_mismatch`），只能用 Codex@服务器。
+  - 自己出包（见"出包"，比如 `pnpm package:linux`），用包里的 OpenDots。包里有助手和 `claude-runner.mjs`，Claude@服务器 能用。
 
 ### 登记机器
 
@@ -217,7 +220,7 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 | Node | 22 以上 | 不能连。装了却找不到（比如 nvm 装的），在机器设置里填 node 的绝对路径 |
 | git | 2.38 以上 | 给安装或升级的说明；版本不够时不能登记项目 |
 | codex | 照本机的版本要求 | 没装就用不了 Codex@这台机器；版本不在测过的范围时给提示 |
-| claude | 2.1.261 以上，或者用 SDK 自带的 | 可以不装，用 SDK 自带的 |
+| claude | 2.1.261 以上，或者用 SDK 自带的 | 可以不装，用 SDK 自带的：没装、装了测过版本的 SDK 时这一行算满足，SDK 也没装时是黄色提示 |
 | Claude Agent SDK | 服务器自己从 npm 装的 0.3.326 | 点"让服务器装 SDK" |
 | bubblewrap | 有（Codex 的沙箱要用） | 黄色提示，沙箱那行通常也过不了 |
 | 沙箱 | `codex sandbox` 探测通过 | 这台机器上的 Codex 只能完全访问，每次派活都要你批准写明风险的卡片；项目检查不跑。探测完之前不派 Codex，探测出错会自动再试 |
@@ -297,6 +300,7 @@ git clone https://github.com/gao-gao-zai/opendots.git
 cd opendots
 pnpm install
 pnpm build:web   # 先构建网页
+pnpm -F @opendots/remote-helper build   # 要连 SSH 服务器时：构建传到服务器上的助手（从源码跑时 Claude@服务器 用不了，见上面"要什么"）
 pnpm dev         # 从源码启动服务（node packages/server/src/main.ts）
 ```
 
