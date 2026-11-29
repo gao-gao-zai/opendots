@@ -4,7 +4,7 @@
 
 测试服务器是 dev-host，也就是开发用的这台 Linux 机器本身。本机是你的 Windows，用它的 `ssh dev-host` 连过去。服务器上只用 `~/opendots-test/`。
 
-这一轮没装东西，没碰服务器上的 `~/.codex`、`~/.claude`，测试进程都已清掉。
+这一轮没装东西，没碰服务器上的 `~/.claude`。`~/.codex` 只在 X6 跑 codex 时由它自己读写（你同意的），配置没改。测试进程都已清掉。
 
 ## 服务器的情况
 
@@ -76,7 +76,36 @@
   - 用 `/proc/<pid>/stat` 的启动时间防 pid 被重用。
   - 照旧按进程组杀。
 - 会把环境清空的进程（`bwrap --clearenv`）用这个办法找不到，要靠运行中定期记下的后代列表兜底。
-- Codex 自己的沙箱带不带 `--new-session`，留到 X6 用真 codex 看。
+- Codex 自己的沙箱带 `--new-session`，见 X6。
+
+## X6：服务器上的 Codex（不调模型，你同意后测的）
+
+| 项 | 结果 |
+| --- | --- |
+| `codex app-server` 读到 stdin EOF | 50 毫秒内自己退出，返回 0。不管有没有先发 `initialize` 都一样 |
+| `codex sandbox -- true` | 能起，返回 0；root 下 bubblewrap 不受 `apparmor_restrict_unprivileged_userns` 影响 |
+| 默认档位 | 只读：cwd 里外都写不了，报 "Read-only file system" |
+| 沙箱怎么起的 | `bwrap --as-pid-1 --new-session --die-with-parent …`，里面再跑 `codex-linux-sandbox` |
+| 按进程组杀 | `kill -TERM -<进程组>` 之后，`codex-linux-sandbox` 和它跑的命令**还活着**，被过继给 1 号进程 |
+| 按环境变量标记找 | 给最外层带上一个变量，从 codex 到 bwrap、`codex-linux-sandbox`、里面的命令，四层都带着它；杀掉 `codex-linux-sandbox`，里面的命令也跟着结束 |
+
+结论：
+- 用 Codex 时 X5 的"逃出进程组"是真的会发生。非 root 用户（第 3 种方式）一定要做环境变量标记扫描。
+- 标记的名字不能含 `KEY`、`SECRET`、`TOKEN`：Codex 的 `shell_environment_policy` 默认按这些词过滤环境，Agent 跑的命令里就没有标记了。
+- 你在 config.toml 里把 `inherit` 改成 `none` 或 `core` 时，标记也会丢，这时靠运行中定期记下的后代列表兜底。
+- root 用系统 systemd 的 scope，不受影响。
+
+## X9：拿主机指纹
+
+- 在 Windows 上跑：`ssh -T -o UserKnownHostsFile=<%TEMP% 下的临时文件> -o GlobalKnownHostsFile=NUL -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o PreferredAuthentications=none -o ClearAllForwardings=yes dev-host exit`。
+- 结果：
+  - 临时文件里记下 1 行 ED25519 主机公钥；
+  - 认证按预期失败，返回 255，没有登录；
+  - `ssh-keygen -lf` 算出的 SHA256 指纹，和在服务器上 `ssh-keyscan 127.0.0.1` 拿到的 ED25519 指纹一致。
+- 临时文件用完已删；你的 `~/.ssh` 没碰。
+- 只拿到客户端优先的那一种密钥（ED25519），规格 2.2 给你核对时显示这一种就够了。
+- dev-host 这个别名直接连 IP，没有跳板机，所以跳板机的情况这次没测到。
+- 规格第 20 节第 13 题的推荐做法成立，`ssh-keyscan` 做退路也能用。
 
 ## X8：Windows 上的 ssh
 
@@ -105,10 +134,8 @@
 
 | 项 | 卡在哪 |
 | --- | --- |
-| X6 codex app-server 读到 EOF 会不会退出、`codex sandbox` 探测、沙箱带不带 `--new-session` | 要在服务器上跑 codex，不调模型，但可能往 `~/.codex` 写日志 |
 | X7 Codex、Claude 连 `/mcp` 时发的 Host 头，认不认 `NO_PROXY` | 要先有转发端口（R1 块）和装好的 claude |
-| X9 拿主机指纹（临时 known_hosts + `accept-new`） | 要在 Windows 的临时目录里写一个文件 |
 | X10 Claude：服务器 npm 装 SDK、`settingSources` | 服务器上还没装 claude |
 | X12 clone 用服务器的 git 凭据 | 要一个能 clone 的仓库地址 |
-| X13、X14 | 跟 X6 一起 |
-| Linux 本机连服务器的情况 | 服务器就是这台开发机，Linux 本机这一侧要么经 ssh 连自己，要么另找一台服务器 |
+| X13 拒绝读取和可写目录谁优先、X14 电脑任务两个档位 | 要 OpenDots 拼出来的 Codex 配置（A1、O1 块），实现时在真服务器上补测 |
+| Linux 本机连服务器的情况 | 你定经 ssh 连自己（127.0.0.1），要你先给这台机器配一把连自己的密钥 |
