@@ -5,6 +5,7 @@
 // - shutdown（4.3）：先关转发端口的监听和还开着的转发连接（第 1 步），再交给进程管理收尾（第 2～5 步）。
 import { IngressForwarder } from "./forward/ingress.ts";
 import { fsList } from "./fs/list.ts";
+import { hostEnvHandlers } from "./hostenv.ts";
 import { Helper, type HelperOptions } from "./helper.ts";
 import { instanceLayout } from "./proc/layout.ts";
 import { ProcessService, type ProcessServiceOptions } from "./proc/service.ts";
@@ -20,7 +21,8 @@ export interface RuntimeOptions extends Omit<HelperOptions, "prepare" | "handler
 
 export function createHelperRuntime(opts: RuntimeOptions): { helper: Helper; service: ProcessService; ingress: IngressForwarder } {
   const { root, process: procOpts, ingressPortOk, ...rest } = opts;
-  const service = new ProcessService({ ...procOpts, layout: instanceLayout(root, opts.instanceId), log: opts.log });
+  const layout = instanceLayout(root, opts.instanceId);
+  const service = new ProcessService({ ...procOpts, layout, log: opts.log });
   const ingress = new IngressForwarder({ log: opts.log, ...(ingressPortOk ? { portOk: ingressPortOk } : {}) });
   const helper = new Helper({
     ...rest,
@@ -31,8 +33,8 @@ export function createHelperRuntime(opts: RuntimeOptions): { helper: Helper; ser
     },
     handlers: ({ mux, emit }) => {
       ingress.attach(mux);
-      // fs.list：只读，给本机现列拒绝读取清单（8.4）
-      return { ...service.handlers({ mux, emit }), "fs.list": (params) => fsList(params) };
+      // fs.list：只读，给本机现列拒绝读取清单（8.4）；hostEnv.*：服务器上的电脑任务环境（11.2）
+      return { ...service.handlers({ mux, emit }), "fs.list": (params) => fsList(params), ...hostEnvHandlers(layout.instanceDir) };
     },
     shutdown: async () => {
       await ingress.close().catch((e: unknown) => opts.log(`关转发端口出错：${e instanceof Error ? e.message : String(e)}`));

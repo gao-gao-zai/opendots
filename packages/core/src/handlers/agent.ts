@@ -391,6 +391,8 @@ export function staleSpawnReason(d: Draft, a: Agent): string | null {
   if (a.executionKind === "host") {
     if (!hostLevelSupported(rt.status.capabilities ?? fallbackCapabilities(rt.kind), a.preset)) return `「${rt.name}」尚不支持这个档位的电脑任务`;
     if (dot && !dot.allowHostAgents) return `「${oneLine(dot.name, 60)}」已经关闭电脑任务权限`;
+    if (a.machineId && !d.get("machines", a.machineId)) return `服务器 ${a.machineId} 已经删了`;
+    if (dot && a.machineId && !(dot.hostMachineIds ?? []).includes(a.machineId)) return `「${oneLine(dot.name, 60)}」已经不能在服务器 ${machineLabel(d, a.machineId)} 上派电脑任务`;
   }
   const requested = a.levelRequested ?? a.preset;
   if (dot && PRESET_RANK[requested] > PRESET_RANK[dot.permissionCeiling]) {
@@ -428,19 +430,45 @@ function spawnApprovalData(plan: SpawnPlan, network: boolean): Record<string, un
   };
 }
 
+/** 审批卡写明电脑任务在哪台服务器上（m7-spec 11.2）。本机的、工作区任务不加（文字和以前一样）。 */
+function hostMachineText(d: Draft, target: NormalizedAgentTarget, machineId: string | null): string {
+  if (target.kind !== "host" || machineId === null) return "";
+  return `；这个电脑任务会在服务器 ${machineLabel(d, machineId)} 上以你的账号运行`;
+}
 
-export type NormalizedAgentTarget = { kind: "workspace"; workspaceId: string } | { kind: "host" };
+function hostMachineData(d: Draft, target: NormalizedAgentTarget, machineId: string | null): Record<string, unknown> {
+  if (target.kind !== "host" || machineId === null) return {};
+  return { machineId, machineName: machineLabel(d, machineId) };
+}
+
+/** 电脑任务的 machineId：null 是本机（m7-spec 11.1，D-353）。 */
+export type NormalizedAgentTarget = { kind: "workspace"; workspaceId: string } | { kind: "host"; machineId: string | null };
 
 /** Every entry point uses an explicit target. Absence never means host. */
-export function normalizeAgentTarget(p: { target?: NormalizedAgentTarget | AgentTargetV8; workspaceId?: string }): NormalizedAgentTarget {
+export function normalizeAgentTarget(p: { target?: { kind: "workspace"; workspaceId: string } | { kind: "host"; machineId?: string | null | undefined } | AgentTargetV8; workspaceId?: string }): NormalizedAgentTarget {
   if (p.target !== undefined && p.workspaceId !== undefined) reject("bad_request", "target 和 workspaceId 只能给一个");
-  // 里程碑 7（m7-spec 11.1）：host 目标带 machineId 的（服务器上的电脑任务）要等 O1 块接上；这之前拒绝，绝不当成本机的电脑任务。
-  if (p.target?.kind === "host" && "machineId" in p.target && p.target.machineId !== undefined) {
-    reject("invalid_state", "还不能在服务器上派电脑任务");
+  if (p.target) {
+    if (p.target.kind === "workspace") return { kind: "workspace", workspaceId: p.target.workspaceId };
+    // 里程碑 7（m7-spec 11.1）：host 目标可以带 machineId，在那台服务器上派电脑任务；不给就是本机，和 V7 一样
+    const machineId = "machineId" in p.target ? (p.target.machineId ?? null) : null;
+    if (machineId !== null && !machineId.trim()) reject("bad_request", "target.machineId 不能是空的");
+    return { kind: "host", machineId };
   }
-  if (p.target) return p.target.kind === "host" ? { kind: "host" } : { kind: "workspace", workspaceId: p.target.workspaceId };
   if (typeof p.workspaceId === "string" && p.workspaceId.trim()) return { kind: "workspace", workspaceId: p.workspaceId };
   reject("bad_request", "必须明确选择项目任务或电脑任务");
+}
+
+/**
+ * 服务器上的电脑任务（m7-spec 11.1、14.3，D-353）：机器要在；Dot 派的只能用它 hostMachineIds 里的机器、会话要是第 8 版工具集
+ * （老会话看不到 machineId）。你直接建的（dot 为 null）不受 hostMachineIds 限制。连没连上不在这里挡：由调度排 machine_unavailable。
+ */
+function requireHostMachine(d: Draft, machineId: string, dot: Dot | null): void {
+  const m = d.get("machines", machineId);
+  if (!m) reject("not_found", `服务器 ${machineId} 不存在`);
+  if (!dot) return;
+  if (!(dot.hostMachineIds ?? []).includes(machineId)) reject("forbidden", `「${oneLine(dot.name, 60)}」没有获准在服务器 ${m.name} 上派电脑任务，请用户在 Dot 设置中允许这台机器`);
+  const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : null;
+  if (session && session.toolsetVersion < 8) reject("invalid_state", "在服务器上派电脑任务需要第 8 版工具集，请用户给 Dot 新开会话");
 }
 
 function requireHostParameters(p: { changeScope: string[] | null; allowSharedWrite: boolean }): void {
@@ -482,11 +510,14 @@ export const agentHandlers: H = {
     } else {
       requireHostDot(d, dot);
       requireHostParameters(p);
+      if (target.kind === "host" && target.machineId !== null) requireHostMachine(d, target.machineId, dot);
     }
+    // 里程碑 7：工作区在服务器上的（m7-spec 2.5），条目换成那台机器的；电脑任务就是 target 里给的机器（11.1）。
+    const machineId = ws ? workspaceMachineId(d, ws) : target.kind === "host" ? target.machineId : null;
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
       if (same) {
-        if (same.executionKind !== (ws ? "workspace" : "host") || same.workspaceId !== (ws?.id ?? null)) reject("conflict", "这个去重键已用于另一个执行目标，请使用新的去重键");
+        if (same.executionKind !== (ws ? "workspace" : "host") || same.workspaceId !== (ws?.id ?? null) || (same.machineId ?? null) !== machineId) reject("conflict", "这个去重键已用于另一个执行目标，请使用新的去重键");
         d.put("agents", same);
         d.result = { agentId: same.id, status: same.status, deduplicated: true };
         return;
@@ -503,8 +534,6 @@ export const agentHandlers: H = {
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
       requireAccepted(d, wo);
     }
-    // 里程碑 7（m7-spec 2.5）：工作区在服务器上的，条目换成那台机器的。
-    const machineId = ws ? workspaceMachineId(d, ws) : null;
     const rt = runtimeForMachine(d, chooseRuntime(d, p, fromLegacySession(d, cmd)), machineId, p.runtimeId !== undefined || p.runtimeName !== undefined);
     const plan = planSpawn(rt, p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
@@ -524,13 +553,13 @@ export const agentHandlers: H = {
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
-        title: `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}）`,
+        title: `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}${hostMachineText(d, target, machineId)}）`,
         body: p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, ...spawnApprovalData(plan, p.network) },
+        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, ...spawnApprovalData(plan, p.network), ...hostMachineData(d, target, machineId) },
       }).id;
     }
     d.put(
@@ -540,7 +569,7 @@ export const agentHandlers: H = {
         dotId: dot.id,
         workOrderId: p.workOrderId,
         workspaceId: ws?.id ?? null,
-        // 里程碑 7（m7-spec 12.3）：工作区任务在工作区所在的机器上；电脑任务现在都是本机（O1 块接服务器）。
+        // 里程碑 7（m7-spec 12.3、11.1）：工作区任务在工作区所在的机器上；电脑任务在 target 给的机器上（不给是本机）。
         machineId,
         executionKind: ws ? "workspace" : "host",
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
@@ -712,9 +741,13 @@ export const agentHandlers: H = {
     if (ws) {
       must(d, "projects", ws.projectId, "项目");
       requireAgentWorkspace(ws);
-    } else requireHostParameters(p);
+    } else {
+      requireHostParameters(p);
+      // 你直接在服务器上建电脑任务（m7-spec 14.3）：不受 Dot 的 hostMachineIds 限制，机器要在
+      if (target.kind === "host" && target.machineId !== null) requireHostMachine(d, target.machineId, null);
+    }
     // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
-    const machineId = ws ? workspaceMachineId(d, ws) : null;
+    const machineId = ws ? workspaceMachineId(d, ws) : target.kind === "host" ? target.machineId : null;
     const plan = planSpawn(runtimeForMachine(d, chooseRuntime(d, p, false), machineId, p.runtimeId !== undefined), p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
     const resolvedModel = p.model ?? (plan.rt.kind === "codex" ? d.settings().codex.defaultModel ?? plan.rt.defaultModel : plan.rt.defaultModel);
@@ -732,13 +765,13 @@ export const agentHandlers: H = {
         responseCapability: "platform",
         dotId: null,
         agentId: id,
-        title: `批准派出 Agent：${title}（外部程序「${oneLine(client.name, 60)}」新建；${spawnApprovalText(plan, p.network)}）`,
+        title: `批准派出 Agent：${title}（外部程序「${oneLine(client.name, 60)}」新建；${spawnApprovalText(plan, p.network)}${hostMachineText(d, target, machineId)}）`,
         body: p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
+        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, viaClient: client.name, ...spawnApprovalData(plan, p.network), ...hostMachineData(d, target, machineId) },
       }).id;
     }
     d.put(
@@ -748,7 +781,7 @@ export const agentHandlers: H = {
         dotId: null,
         workOrderId: null,
         workspaceId: ws?.id ?? null,
-        // 里程碑 7（m7-spec 12.3）：工作区任务在工作区所在的机器上；电脑任务现在都是本机（O1 块接服务器）。
+        // 里程碑 7（m7-spec 12.3、11.1）：工作区任务在工作区所在的机器上；电脑任务在 target 给的机器上（不给是本机）。
         machineId,
         executionKind: ws ? "workspace" : "host",
         hostEnvironment: ws ? null : { generation: 1, state: "preparing", error: null },
@@ -797,7 +830,13 @@ export const agentHandlers: H = {
     const ws = a.executionKind === "workspace" && a.workspaceId ? must(d, "workspaces", a.workspaceId, "工作区") : null;
     const prj = ws ? must(d, "projects", ws.projectId, "项目") : null;
     if (prj && !dot.projectIds.includes(prj.id)) reject("forbidden", `「${dot.name}」没有绑定项目「${prj.name}」：先在这个 Dot 的设置里绑定它，再交接`);
-    if (!ws) requireHostDot(d, dot);
+    if (!ws) {
+      requireHostDot(d, dot);
+      // 服务器上的电脑任务只能交给允许用那台机器的 Dot（m7-spec 11.1）
+      if (a.machineId && !(dot.hostMachineIds ?? []).includes(a.machineId)) {
+        reject("forbidden", `「${oneLine(dot.name, 60)}」没有获准在服务器 ${machineLabel(d, a.machineId)} 上派电脑任务：先在这个 Dot 的设置里允许这台机器，再交接`);
+      }
+    }
     if (PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling]) {
       reject("forbidden", `Agent 的预设"${PRESET_LABEL[a.preset]}"超过了「${dot.name}」的权限上限"${PRESET_LABEL[dot.permissionCeiling]}"：权限只能逐层收紧（D-45）`);
     }

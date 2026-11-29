@@ -22,7 +22,7 @@ import type { Logger } from "../runtime/basics.ts";
 import { ensureDir } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
-import { HostEnvironmentError, validateHostEnvironment } from "./host-environment.ts";
+import { HostEnvironmentError, validateHostEnvironment, type RemoteHostEnvironments } from "./host-environment.ts";
 import { workflowInputForAgent, workflowOperationForAgent } from "../workflows/artifacts.ts";
 
 /**
@@ -46,12 +46,13 @@ const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
  * 不支持 MCP 的，汇报改成按格式写最后一条回复；Claude 不读配置文件，另加一句先读 CLAUDE.md。
  * serverName 是这个会话注入的汇报服务名（Agent.reportServerName，m5-spec 5.10 第 1 点）：新会话是 opendots_agent；
  * M5 之前开始的会话是 opendots，只把服务名换回去，指令和 M5 之前一字不差。
+ * nodePath 是电脑任务说明里写的 Node：本机的是 OpenDots 自己的 process.execPath；服务器上的电脑任务换成服务器上选中的 Node（m7-spec 11.2）。
  */
-export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace"): string {
+export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace", nodePath: string = process.execPath): string {
   let base =
     serverName === AGENT_MCP_SERVER_NAME ? DEVELOPER_INSTRUCTIONS : DEVELOPER_INSTRUCTIONS.replace(`MCP 服务 ${AGENT_MCP_SERVER_NAME} 的`, `MCP 服务 ${serverName} 的`);
   if (executionKind === "host") base = base.replace("不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。", "这是电脑任务，没有项目工作区；平台不会替你执行 Git 检查、提交或合并。只执行这次明确授权的任务，在汇报中说明实际权限、修改和结果文件位置。恢复后先核实上次结果未确认的系统操作，不能假定它们没有执行并重复操作。");
-  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(process.execPath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
+  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(nodePath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
   if (kind === "codex" && supportsMcp) return base;
   const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
@@ -160,6 +161,11 @@ export interface SupervisorDeps {
   remoteDirs?: RemoteAgentDirs;
   /** 里程碑 7：服务器上的 Agent 的拒绝读取、环境、汇报地址。不给时服务器上的 Agent 开不了会话。 */
   remoteAgents?: RemoteAgentAccess;
+  /**
+   * 里程碑 7（m7-spec 11.2、3.2）：服务器上的电脑任务环境，经助手的 hostEnv.* 核对；本机的 validateHostEnvironment 一律不用
+   * （12.4 第 4 条）。不给时服务器上的电脑任务开不了会话。
+   */
+  remoteHostEnv?: RemoteHostEnvironments;
   /** 另存成文件的长输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
   headCommit: (cwd: string) => Promise<string | null>;
@@ -278,8 +284,13 @@ export class AgentSupervisor {
     if (!a) throw new EffectFatalError("other", `Agent ${agentId} 不存在`);
     if (a.executionKind === "host") {
       if (a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.state !== "ready") throw new EffectFatalError("environment_missing", "电脑任务工作环境尚未准备就绪");
+      const machineId = a.machineId ?? null;
       try {
-        const paths = await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
+        // 服务器上的电脑任务：经助手在服务器上核对（hostEnv.validate），连不上抛 MachineUnavailableError（m7-spec 11.2、3.2）
+        const paths =
+          machineId !== null
+            ? await this.remoteHostEnv().validate(machineId, a.id, a.hostEnvironment.generation)
+            : await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
         return { a, cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], hostTmpDir: paths.tmpDir, environmentGeneration: a.hostEnvironment.generation };
       } catch (error) {
         if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message);
@@ -342,7 +353,12 @@ export class AgentSupervisor {
         preset: a.preset,
         network: a.network,
         denyRead,
-        developerInstructions: [developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind), workflowInput?.instructions].filter(Boolean).join("\n\n"),
+        developerInstructions: [
+          developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind, a.executionKind === "host" && machineId !== null ? this.remoteHostEnv().nodePath(machineId) : undefined),
+          workflowInput?.instructions,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
         mcpServers: [{ name: a.reportServerName, url: mcpUrl, bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
@@ -398,7 +414,11 @@ export class AgentSupervisor {
   /** Codex：和里程碑 3 一样，私有临时目录只给工作区可写的（D-170），环境变量只补系统变量和代理设置。 */
   private async codexInput(a: Agent, network: boolean): Promise<Pick<OpenSessionInput, "env" | "tmpDir">> {
     const machineId = a.machineId ?? null;
-    if (machineId !== null) return { env: this.remoteAccess().agentEnv(machineId, network), tmpDir: await this.remoteTmpDir(a, machineId, "codex") };
+    if (machineId !== null) {
+      // 服务器上的电脑任务：私有临时目录就是环境里的 tmp/（open 里换上），不另建 tmp/agents/<名字>
+      const tmpDir = a.executionKind === "host" ? null : await this.remoteTmpDir(a, machineId, "codex");
+      return { env: this.remoteAccess().agentEnv(machineId, network), tmpDir };
+    }
     const tmpDir = this.deps.agentTmpDir?.(a.id, a.preset) ?? null;
     if (tmpDir) await ensureDir(tmpDir);
     return { env: this.deps.agentEnv(network), tmpDir };
@@ -458,6 +478,12 @@ export class AgentSupervisor {
     return { env, tmpDir, runtimeId, stateDir, modelApi };
   }
 
+  private remoteHostEnv(): RemoteHostEnvironments {
+    const r = this.deps.remoteHostEnv;
+    if (!r) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的电脑任务环境，开不了服务器上的电脑任务");
+    return r;
+  }
+
   private remoteAccess(): RemoteAgentAccess {
     const r = this.deps.remoteAgents;
     if (!r) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的 Agent，开不了服务器上的 Agent");
@@ -514,6 +540,8 @@ export class AgentSupervisor {
   }
 
   private async headOf(agentId: string): Promise<string | null> {
+    // 电脑任务没有 Git：不用为它核对环境（服务器上的还要经助手，连不上就白白报错）
+    if (this.deps.store.get("agents", agentId)?.executionKind === "host") return null;
     const { a, cwd } = await this.agentAndCwd(agentId);
     if (a.executionKind === "host") return null;
     return this.deps.headCommit(cwd).catch(() => null);

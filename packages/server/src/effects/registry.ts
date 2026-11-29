@@ -12,7 +12,7 @@ import {
   type Workspace,
 } from "@opendots/contracts";
 import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
-import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment } from "../agents/host-environment.ts";
+import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment, type RemoteHostEnvironments } from "../agents/host-environment.ts";
 import type { AgentSupervisor } from "../agents/supervisor.ts";
 import { dotEffectHandlers, type DotRuntimeManager } from "../dot/index.ts";
 import {
@@ -60,6 +60,11 @@ export interface EffectRegistryDeps {
    * 不给的动作直接失败，原因记在机器上，绝不在本机做（装 SDK 归 A2 块，C2 只接了前两个）。
    */
   machines?: Partial<Pick<EffectHandlers, "machine.probe" | "machine.connect" | "machine.install_sdk">>;
+  /**
+   * 里程碑 7（m7-spec 11.2）：服务器上的电脑任务环境的准备、核对、清理（助手的 hostEnv.*）。服务器上的电脑任务（Agent.machineId 不为 null）
+   * 一律走它，绝不在本机的数据目录下建；不给时这类动作直接失败（config_mismatch）。
+   */
+  remoteHostEnv?: RemoteHostEnvironments;
   /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
   memory?: MemoryRepoWriter;
   /** 工作流权威产物入库前同样清除当前秘密和临时令牌。 */
@@ -99,6 +104,10 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     try { return await fn(); }
     catch (error) { if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message); throw error; }
   };
+  const remoteHostEnv = (): RemoteHostEnvironments => {
+    if (!deps.remoteHostEnv) throw new EffectFatalError("config_mismatch", "平台没有接上服务器上的电脑任务环境");
+    return deps.remoteHostEnv;
+  };
 
   return {
     ...deps.supervisor.handlers(),
@@ -109,14 +118,22 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "agent.environment.prepare": async (e) => {
       const { agentId, environmentGeneration } = e.body.payload;
       const a = environmentAgent(agentId, environmentGeneration, ["preparing", "ready"]);
-      await hostOp(() => a.hostEnvironment!.state === "ready" ? validateHostEnvironment(paths.dataDir, agentId, environmentGeneration) : prepareHostEnvironment(paths.dataDir, agentId, environmentGeneration));
+      const ready = a.hostEnvironment!.state === "ready";
+      // 服务器上的电脑任务：经助手在服务器上准备、核对（m7-spec 11.2）；连不上抛 MachineUnavailableError，连上再做（4.8）
+      const machineId = a.machineId ?? null;
+      await hostOp(() =>
+        machineId !== null
+          ? ready ? remoteHostEnv().validate(machineId, agentId, environmentGeneration) : remoteHostEnv().prepare(machineId, agentId, environmentGeneration)
+          : ready ? validateHostEnvironment(paths.dataDir, agentId, environmentGeneration) : prepareHostEnvironment(paths.dataDir, agentId, environmentGeneration),
+      );
       environmentAgent(agentId, environmentGeneration, ["preparing", "ready"]);
       return { environmentGeneration };
     },
     "agent.environment.clean": async (e) => {
       const { agentId, environmentGeneration } = e.body.payload;
-      environmentAgent(agentId, environmentGeneration, ["cleaning"]);
-      await hostOp(() => cleanHostEnvironment(paths.dataDir, agentId, environmentGeneration));
+      const a = environmentAgent(agentId, environmentGeneration, ["cleaning"]);
+      const machineId = a.machineId ?? null;
+      await hostOp(() => (machineId !== null ? remoteHostEnv().clean(machineId, agentId, environmentGeneration) : cleanHostEnvironment(paths.dataDir, agentId, environmentGeneration)));
       environmentAgent(agentId, environmentGeneration, ["cleaning"]);
       return { environmentGeneration };
     },

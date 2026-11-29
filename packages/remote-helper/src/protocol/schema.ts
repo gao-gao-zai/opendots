@@ -405,6 +405,33 @@ export type FsListResult = z.infer<typeof fsListResultSchema>;
 /** `fs.list` 的错误码。 */
 export const FS_ERROR = { notFound: "not_found", notDir: "not_dir" } as const;
 
+/**
+ * `hostEnv.*`（m7-spec 3.6、11.2）：服务器上的电脑任务环境 `clients/<实例编号>/host-work/<短哈希>/env-N/{work,output,tmp}`。
+ * 路径由助手按自己的实例目录算（本机只给 Agent 编号和环境代数），本机再按服务器的 home 和实例编号算一遍核对。
+ */
+export const hostEnvParamsSchema = z
+  .object({
+    agentId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/, "Agent 编号不合格"),
+    environmentGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+export type HostEnvParams = z.infer<typeof hostEnvParamsSchema>;
+export const hostEnvPathsSchema = z
+  .object({ root: posixPathSchema, cwd: posixPathSchema, outputDir: posixPathSchema, tmpDir: posixPathSchema })
+  .strict();
+export type HostEnvPaths = z.infer<typeof hostEnvPathsSchema>;
+/** `hostEnv.view`：和本机的 inspectHostEnvironment 一样，目录丢了、不对不算错误，写在 state、error 里。 */
+export const hostEnvViewResultSchema = hostEnvPathsSchema
+  .extend({
+    state: z.enum(["ready", "missing", "invalid"]),
+    bytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+    error: z.string().max(8192).nullable(),
+  })
+  .strict();
+export type HostEnvViewResult = z.infer<typeof hostEnvViewResultSchema>;
+/** `hostEnv.prepare` / `validate` / `clean` 的错误码：目录丢了（missing），归属、类型不对（invalid），照本机的 HostEnvironmentError。 */
+export const HOSTENV_ERROR = { missing: "env_missing", invalid: "env_invalid" } as const;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -425,6 +452,10 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
   "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
   "fs.list": { params: fsListParamsSchema, result: fsListResultSchema },
+  "hostEnv.prepare": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.validate": { params: hostEnvParamsSchema, result: hostEnvPathsSchema },
+  "hostEnv.clean": { params: hostEnvParamsSchema, result: z.object({}).strict() },
+  "hostEnv.view": { params: hostEnvParamsSchema, result: hostEnvViewResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

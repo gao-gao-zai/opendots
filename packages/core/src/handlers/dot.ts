@@ -340,10 +340,18 @@ export const dotHandlers: H = {
     // 总 Dot 的项目和权限上限不能改（m2-spec 2.4）。原样写回（空项目、只读）照样放行，网页的表单可以整份提交。
     if (roleOf(dot) === "chief") {
       if (p.allowHostAgents === true) reject("bad_request", "总 Dot 不直接派电脑任务");
+      if (p.hostMachineIds !== undefined && p.hostMachineIds.length > 0) reject("bad_request", "总 Dot 不直接派电脑任务，不用选服务器");
       if (p.projectIds !== undefined && p.projectIds.length > 0) reject("bad_request", "总 Dot 不绑项目：它能只读地看到所有项目");
       if (p.permissionCeiling !== undefined && p.permissionCeiling !== "read_only") reject("bad_request", "总 Dot 的权限上限固定是只读：它不派 Agent");
     }
     if (p.projectIds) for (const pid of p.projectIds) must(d, "projects", pid, "项目");
+    // 能在哪几台服务器上派电脑任务（m7-spec 11.1，第 20 节第 16 题）：只有你在网页上能改，外部程序的令牌改不了
+    let hostMachineIds: string[] | undefined;
+    if (p.hostMachineIds !== undefined) {
+      hostMachineIds = [...new Set(p.hostMachineIds)];
+      if (d.viaClient && !sameSet(hostMachineIds, dot.hostMachineIds ?? [])) reject("forbidden", "能在哪些服务器上派电脑任务只能由你在网页上改");
+      for (const id of hostMachineIds) must(d, "machines", id, "服务器");
+    }
     // 名字没改（网页整份提交原样写回）不核对：里程碑 1 留下的名字可能不合现在的规则，不能因此改不了别的设置。
     const name = p.name === undefined || p.name === dot.name ? undefined : checkDotName(p.name);
     // 里程碑 5（m5-spec 2.1）：换大脑。API 大脑要选模型；外部大脑不选 API 模型。
@@ -383,6 +391,7 @@ export const dotHandlers: H = {
     if (p.projectIds !== undefined) patch.projectIds = p.projectIds;
     if (p.permissionCeiling !== undefined) patch.permissionCeiling = p.permissionCeiling;
     if (p.allowHostAgents !== undefined) patch.allowHostAgents = p.allowHostAgents;
+    if (hostMachineIds !== undefined && !sameSet(hostMachineIds, dot.hostMachineIds ?? [])) patch.hostMachineIds = hostMachineIds;
     if (p.orchestrationGuide !== undefined) patch.orchestrationGuide = p.orchestrationGuide;
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
     // 花费上限（m5-spec 6.4）：C 块核对。

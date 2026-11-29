@@ -23,11 +23,14 @@ export const ARTIFACT = "remote-helper.mjs";
 /** 允许打进助手的来源（绝对路径，正斜杠）。 */
 /**
  * 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。
- * proxy/ports 是转发端口避开的 fetch 禁用端口表（5.1）。
+ * proxy/ports 是转发端口避开的 fetch 禁用端口表（5.1）。agents/host-environment 是电脑任务环境的核对（hostEnv.*，11.2），
+ * 它用 runtime/tmp 的 tmpName 算短哈希。
  */
 export const REUSED_SERVER_FILES: readonly string[] = [
   ...["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map((n) => `process/${n}`),
   "proxy/ports",
+  "agents/host-environment",
+  "runtime/tmp",
 ].map((n) => `${REPO_SLASH}/packages/server/src/${n}.ts`);
 
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [

@@ -47,6 +47,7 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { effectMachineId } from "./remote/effect-machine.ts";
+import { isMachineUnavailableError } from "./remote/errors.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
@@ -104,6 +105,7 @@ import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { RemoteProcessManager } from "./remote/backend.ts";
 import { createRemoteAgentDirs } from "./remote/dirs.ts";
+import { createRemoteHostEnvironments } from "./remote/host-env.ts";
 import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "./remote/codex.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
@@ -712,6 +714,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     session: (id: string) => machines.get(id)?.current ?? null,
     logger: adapterLogger("codex@remote"),
   };
+  // 服务器上的电脑任务环境（m7-spec 11.2）：准备、核对、清理、查看都经助手的 hostEnv.*，本机的数据目录不碰
+  const remoteHostEnv = createRemoteHostEnvironments({
+    machine: (id) => store.get("machines", id),
+    instanceId: () => machines.instanceId(),
+    session: (id) => machines.get(id)?.current ?? null,
+  });
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
     runtime: (id) => store.get("agentRuntimes", id),
@@ -841,6 +849,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         instanceId: () => machines.instanceId(),
         session: (machineId) => machines.get(machineId)?.current ?? null,
       }),
+      remoteHostEnv,
       redactText: redactText,
       headCommit: async (cwd) => {
         try {
@@ -1091,6 +1100,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     paths,
     git,
     machines: machines.handlers(),
+    remoteHostEnv,
     memory: memoryRepos,
     processes,
     supervisor,
@@ -1264,7 +1274,25 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       readTextFile,
       hostEnvironment: async (agent) => {
         const env = agent.hostEnvironment!;
-        const inspected = await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
+        const machineId = agent.machineId ?? null;
+        let inspected: Awaited<ReturnType<typeof inspectHostEnvironment>>;
+        try {
+          // 服务器上的电脑任务经助手的 hostEnv.view 现查（m7-spec 11.2）
+          inspected = machineId !== null ? await remoteHostEnv.inspect(machineId, agent.id, env.generation) : await inspectHostEnvironment(paths.dataDir, agent.id, env.generation);
+        } catch (e) {
+          if (machineId === null || !isMachineUnavailableError(e)) throw e;
+          // 连不上：照快照的状态写，不给路径和占用，写明哪台机器连不上（网页照 error 显示）
+          return {
+            agentId: agent.id,
+            environmentGeneration: env.generation,
+            state: env.state,
+            path: null,
+            workPath: null,
+            outputPath: null,
+            bytes: null,
+            error: env.error ?? `机器 ${store.get("machines", machineId)?.name ?? machineId} 现在连不上`,
+          };
+        }
         const valid = inspected.state === "ready";
         return {
           agentId: agent.id,

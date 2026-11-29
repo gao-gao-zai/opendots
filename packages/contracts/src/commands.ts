@@ -223,6 +223,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       projectIds: z.array(S).optional(),
       permissionCeiling: E.AgentPreset.optional(),
       allowHostAgents: z.boolean().optional(),
+      /** 里程碑 7（m7-spec 11.1）：这个 Dot 能在哪几台服务器上派电脑任务。只有你在网页上能改（外部程序的令牌不行）。 */
+      hostMachineIds: z.array(S).max(100).optional(),
       orchestrationGuide: S.nullable().optional(),
       patrolIntervalMin: z.number().nullable().optional(),
       /** 身份不能改（m2-spec 2.4）：带了就拒绝。留在结构里是为了给出明确的拒绝理由。 */

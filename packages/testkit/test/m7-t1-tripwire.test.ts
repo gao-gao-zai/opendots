@@ -30,6 +30,7 @@ import { CoreSim } from "@opendots/core/testing";
 import { AgentSupervisor, SpawnRecorder } from "../../server/src/agents/supervisor.ts";
 import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "../../server/src/remote/codex.ts";
 import { createRemoteAgentDirs } from "../../server/src/remote/dirs.ts";
+import { createRemoteHostEnvironments } from "../../server/src/remote/host-env.ts";
 import type { LocalMuxSession } from "../../server/src/remote/mux.ts";
 import { remoteAgentTmpDir } from "../../server/src/remote/paths.ts";
 import { sampleFacts } from "../../server/src/remote/test-fixtures.ts";
@@ -224,7 +225,116 @@ describe("12.4 第 4 条的四个调用点", () => {
       await remote.dispose();
     }
   });
-  it.todo("agentAndCwd 的 validateHostEnvironment 不在本机核对远端电脑任务（O1）");
+  // O1：服务器上的电脑任务。环境由真助手经 hostEnv.prepare 建在假远端的 home 里；监工开会话时经 hostEnv.validate 在服务器上核对，
+  // 本机的 validateHostEnvironment 不调（调了的话本机数据目录下没有 host-work，会报 environment_missing）；本机 fs 一次都不碰服务器路径。
+  it.skipIf(process.platform === "win32")("agentAndCwd 的 validateHostEnvironment 不在本机核对远端电脑任务（O1）", async () => {
+    const w = await p1World();
+    const dataDir = realFs().mkdtempSync(join(tmpdir(), "odr-t1-o1-"));
+    try {
+      await w.connect();
+      const { s, m } = w;
+      const created = s.run("user", { type: "agent.create", payload: { target: { kind: "host", machineId: m }, title: "查盘", brief: "看看磁盘还剩多少", preset: "read_only" } } as CommandBodyInput);
+      const agentId = (created.result as { agentId: string }).agentId;
+      expect(s.get("agents", agentId)).toMatchObject({ machineId: m, executionKind: "host", runtimeId: remoteRuntimeId("codex", m) });
+      // 说明里写服务器上的 Node（11.2）：换一个和本机 process.execPath 分得开的路径
+      const facts = s.get("machines", m).facts!;
+      s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: { ...facts, programs: { ...facts.programs, node: { path: "/opt/node22/bin/node", version: "22.12.0" } } } } });
+      const hostEnv = createRemoteHostEnvironments({ machine: (id) => s.state.get("machines", id), instanceId: () => w.reg.instanceId(), session: (id) => w.reg.get(id)?.current ?? null });
+
+      // 准备环境（照 effects/registry.ts 的 agent.environment.prepare）：真助手在服务器上建目录
+      installTripwire();
+      const prep = s.one("agent.environment.prepare");
+      const paths = await hostEnv.prepare(m, agentId, 1);
+      expect(tripwireHits()).toEqual([]);
+      uninstallTripwire();
+      s.succeed(prep, { environmentGeneration: 1 });
+      expect(paths.cwd.startsWith(`${w.remote.home}/.opendots-remote/clients/${w.reg.instanceId()}/host-work/`)).toBe(true);
+      expect(realFs().statSync(paths.cwd).isDirectory()).toBe(true);
+      expect(s.get("agents", agentId).hostEnvironment).toMatchObject({ state: "ready" });
+
+      const opened: OpenSessionInput[] = [];
+      const driver: AgentDriver = {
+        kind: "codex",
+        capabilities: CODEX_CAPABILITIES,
+        async probe() {
+          return { version: null, loggedIn: null, models: [], windowsSandbox: null, message: null };
+        },
+        async openSession(input) {
+          opened.push(input);
+          return {
+            nativeThreadId: "thr-1",
+            onEvent() {},
+            onOutput() {},
+            onExit() {},
+            async startTurn() {},
+            async steer() {
+              return "steered" as const;
+            },
+            async interrupt() {},
+            async respond() {},
+            async close() {},
+          } satisfies AgentSession;
+        },
+      };
+      const drivers = new RuntimeDriverRegistry({ codex: driver, runtime: (id) => s.state.get("agentRuntimes", id), build: () => driver, buildRemote: () => driver });
+      const inner: ProcessManager = { spawn: async () => { throw new Error("测试里不起进程"); }, async terminate() {} };
+      const session = (id: string) => w.reg.get(id)?.current ?? null;
+      const sup = new AgentSupervisor(
+        {
+          drivers,
+          store: s.state as unknown as ReadStore,
+          sink: { submit: async (cmd: Command): Promise<CommandOutcome> => ({ status: "accepted", commandId: cmd.commandId, sequence: 1, result: null, duplicate: false }) },
+          clock: { now: () => s.now, nowMs: () => Date.parse(s.now) },
+          paths: resolvePaths(dataDir, join(dataDir, "..", "odr-t1-o1.key")),
+          output: new MemoryOutputFeed(),
+          activity: { touch() {}, lastActivity: () => null },
+          mcp: { url: () => "http://127.0.0.1:1/mcp", issueToken: () => "mcp-tok", revokeAgent() {} },
+          processes: inner,
+          denyRead: () => [],
+          agentEnv: () => ({ LOCAL_ONLY: "1" }),
+          agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
+          remoteDirs: createRemoteAgentDirs({ home: () => w.remote.home, instanceId: () => w.reg.instanceId(), session }),
+          remoteAgents: createRemoteAgentAccess({
+            machine: (id) => s.state.get("machines", id),
+            runtime: (id) => s.state.get("agentRuntimes", id),
+            instanceId: () => w.reg.instanceId(),
+            session,
+            forwardPort: () => 41234,
+            mcpUrlFor: (_m, port) => `http://127.0.0.1:${port}/mcp`,
+          }),
+          remoteHostEnv: hostEnv,
+          headCommit: async () => {
+            throw new Error("电脑任务不该取 HEAD");
+          },
+        },
+        new SpawnRecorder(inner),
+      );
+      installTripwire();
+      const eff = s.one("agent.start");
+      await sup.handlers()["agent.start"](eff as never, { attempt: 1, signal: new AbortController().signal } as never);
+      expect(tripwireHits()).toEqual([]);
+      uninstallTripwire();
+      const input = opened[0]!;
+      // 工作目录、可写根、临时目录都是服务器上经助手核对过的那几个（posix）
+      expect(input).toMatchObject({ executionKind: "host", cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], tmpDir: paths.tmpDir });
+      expect(input.developerInstructions).toContain(JSON.stringify("/opt/node22/bin/node"));
+      expect(input.developerInstructions).not.toContain(JSON.stringify(process.execPath));
+      expect(input.denyRead.every((p) => p.startsWith(`${w.remote.home}/`))).toBe(true);
+      // 本机的数据目录下没建电脑任务目录，也没建私有临时目录
+      expect(realFs().existsSync(join(dataDir, "host-work"))).toBe(false);
+      expect(realFs().existsSync(join(dataDir, "tmp"))).toBe(false);
+
+      // 服务器上的目录被换成了符号链接：在服务器上核对出来，按 config_mismatch 报，不拿它当工作目录
+      realFs().rmSync(paths.cwd, { recursive: true });
+      realFs().symlinkSync("/tmp", paths.cwd);
+      await expect(hostEnv.validate(m, agentId, 1)).rejects.toMatchObject({ name: "HostEnvironmentError", kind: "invalid" });
+      expect(await hostEnv.inspect(m, agentId, 1)).toMatchObject({ state: "invalid" });
+    } finally {
+      uninstallTripwire();
+      realFs().rmSync(dataDir, { recursive: true, force: true });
+      await w.dispose();
+    }
+  }, 90_000);
 });
 
 // ---- 12.4 第 4 条里 P1 的两条：远端分支接上以后，装着绊线照样跑通、一次也不碰服务器路径 ----

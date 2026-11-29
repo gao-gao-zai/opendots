@@ -27,13 +27,13 @@ describe("服务器相关的命令在接上之前一律拒绝（m7-spec 12.4）"
     expect(s.state.find("workspaces", { projectId }).map((w) => w.machineId)).toEqual([null]);
   });
 
-  it("host 目标带 machineId 的电脑任务拒绝；不带的照旧", () => {
-    expect(() => normalizeAgentTarget({ target: { kind: "host", machineId: MID } })).toThrow("还不能在服务器上派电脑任务");
-    expect(normalizeAgentTarget({ target: { kind: "host" } })).toEqual({ kind: "host" });
+  it("host 目标带 machineId 的电脑任务（O1 块接上了）：机器不在的拒绝，不当成本机的；不带的照旧是本机", () => {
+    expect(normalizeAgentTarget({ target: { kind: "host", machineId: MID } })).toEqual({ kind: "host", machineId: MID });
+    expect(normalizeAgentTarget({ target: { kind: "host" } })).toEqual({ kind: "host", machineId: null });
     expect(normalizeAgentTarget({ target: { kind: "workspace", workspaceId: "ws_1" } })).toEqual({ kind: "workspace", workspaceId: "ws_1" });
     const s = new CoreSim();
     const r = s.try("user", { type: "agent.create", payload: { target: { kind: "host", machineId: MID }, title: "查盘", brief: "查盘", preset: "read_only" } } as CommandBodyInput);
-    expect(r).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(r).toMatchObject({ ok: false, code: "not_found" });
     expect(s.state.find("agents", {})).toHaveLength(0);
   });
 
