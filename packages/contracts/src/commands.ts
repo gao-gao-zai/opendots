@@ -20,6 +20,7 @@ import {
   RuntimeClaude,
   RuntimeLaunch,
   RuntimeModelApi,
+  RuntimeRemote,
   RuntimeStatus,
   ScheduleInput,
   WorkOrderRefs,
@@ -847,6 +848,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       claude: RuntimeClaude.nullable().optional(),
       /** 里程碑 5（m5-spec 6.1）：单价，null 清掉（回到按目录查）。改单价不重新检测。 */
       price: ModelPrice.nullable().optional(),
+      /**
+       * 里程碑 7（m7-spec 8.1）：服务器上的条目（source=machine）的设置：程序路径、配置目录、Claude 的"读服务器上的用户设置"。
+       * 只有服务器上的条目能设，本机条目给了就拒绝。改了重新检测。
+       */
+      remote: RuntimeRemote.optional(),
     }),
   ),
   /** 内置的不能删；有任何 Agent 在用时拒绝，已归档的也算（m4-spec 2.3）。 */

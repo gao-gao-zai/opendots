@@ -181,10 +181,10 @@ describe("请求和回复", () => {
   it("结果超过控制 JSON 上限：回 result_too_large，不发超限的帧", async () => {
     const p = pair();
     await handshake(p);
-    new RpcServer(p.helper, { "fs.list": async () => "x".repeat(LIMITS.maxControlJson) });
+    new RpcServer(p.helper, { "ws.read": async () => "x".repeat(LIMITS.maxControlJson) });
     const rpc = new RpcClient(p.local);
-    await expect(rpc.request("fs.list", {})).rejects.toBeInstanceOf(RemoteOpError);
-    await expect(rpc.request("fs.list", {})).rejects.toMatchObject({ code: "result_too_large" });
+    await expect(rpc.request("ws.read", {})).rejects.toBeInstanceOf(RemoteOpError);
+    await expect(rpc.request("ws.read", {})).rejects.toMatchObject({ code: "result_too_large" });
   });
 
   it("cancel 的结果不合 schema：本机断开（助手不可信）", async () => {

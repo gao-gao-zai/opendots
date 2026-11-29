@@ -28,9 +28,12 @@ import {
 import { builtinRuntime } from "@opendots/core";
 import { CoreSim } from "@opendots/core/testing";
 import { AgentSupervisor, SpawnRecorder } from "../../server/src/agents/supervisor.ts";
+import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "../../server/src/remote/codex.ts";
 import { createRemoteAgentDirs } from "../../server/src/remote/dirs.ts";
 import type { LocalMuxSession } from "../../server/src/remote/mux.ts";
 import { remoteAgentTmpDir } from "../../server/src/remote/paths.ts";
+import { sampleFacts } from "../../server/src/remote/test-fixtures.ts";
+import { fx } from "../../server/src/store/fixtures.ts";
 import { MemoryOutputFeed, resolvePaths } from "../../server/src/runtime/basics.ts";
 import { agentTmpDir, tmpName } from "../../server/src/runtime/tmp.ts";
 import { RuntimeDriverRegistry } from "../../server/src/runtimes/registry.ts";
@@ -160,7 +163,67 @@ describe.skipIf(process.platform === "win32")("--import 钩子", () => {
 // 12.4 第 4 条点名的四个调用点：要等对应的块把远端分支接上（P1、A1、O1），在那里各补一条用例，用上面的绊线。
 describe("12.4 第 4 条的四个调用点", () => {
   // 前两条（P1）在下面的"四个调用点里 P1 的两条"
-  it.todo("Codex 驱动的 platform、windowsSandbox、gatedDriver、探测 cwd：Windows 模拟下远端 Codex 不等本机 winSandbox（A1）");
+  // A1：服务器上的 Codex 条目的驱动按 Linux 建（platform "linux"、windowsSandbox null）、不包本机的 gatedDriver；
+  // 本机的 Codex 驱动卡在 Windows 沙箱的就绪等待上（永远不 resolve）时，远端的照样检测、照样开会话；检测的 cwd 在服务器上，本机 fs 一次都不碰
+  it.skipIf(process.platform === "win32")("Codex 驱动的 platform、windowsSandbox、gatedDriver、探测 cwd：Windows 模拟下远端 Codex 不等本机 winSandbox（A1）", async () => {
+    const remote = await startFakeRemote({ alias: "gpu1" });
+    try {
+      const mid = "mch_00000000-0000-7000-8000-000000000001";
+      const facts = sampleFacts({ home: remote.home, env: { HOME: remote.home, PATH: `${remote.home}/bin:/usr/bin:/bin`, names: [] }, programs: { ...sampleFacts().programs, codex: { path: `${remote.home}/bin/codex`, version: "0.169.0" } } });
+      const machine = fx.machine({ id: mid, name: "gpu1", facts });
+      const rt = { ...builtinRuntime("rt:codex", "2026-11-29T00:00:00.000Z")!, id: remoteRuntimeId("codex", mid), name: "Codex@gpu1", source: "machine", machineId: mid, remote: { executable: null, configDir: null, readUserSettings: null } } as AgentRuntime;
+      const specs: SpawnSpec[] = [];
+      let n = 0;
+      const pm = {
+        async spawn(spec: SpawnSpec): Promise<ManagedChild> {
+          specs.push(spec);
+          // 开会话起的 app-server：起不来（不用真的走 JSON-RPC）
+          if (spec.owner.kind === "agent") throw new Error("测试里不起 app-server");
+          const out: ((s: string) => void)[] = [];
+          const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) =>
+            setTimeout(() => {
+              if (spec.args[0] === "--version") for (const cb of out) cb("codex-cli 0.169.0\n");
+              resolve({ code: spec.args[0] === "app-server" ? 1 : 0, signal: null });
+            }, 0),
+          );
+          return { processId: `prc_${++n}`, pid: n, write() {}, closeStdin() {}, onStdout: (cb: (s: string) => void) => void out.push(cb), onStderr() {}, exited } as ManagedChild;
+        },
+        async terminate() {},
+      } as unknown as ProcessManager;
+      const deps = { processes: pm, probeProcesses: pm, machine: () => machine, instanceId: () => P1_INSTANCE, session: () => ({ isClosed: false }) as unknown as LocalMuxSession };
+      // 本机的 Codex：照 app.ts 的 gatedDriver，Windows 沙箱一直"待定"
+      const gated: AgentDriver = {
+        kind: "codex",
+        capabilities: CODEX_CAPABILITIES,
+        probe: () => new Promise(() => {}),
+        openSession: () => new Promise(() => {}),
+      };
+      const registry = new RuntimeDriverRegistry({ codex: gated, runtime: (id) => (id === rt.id ? rt : null), build: () => gated, buildRemote: (r) => createRemoteCodexDriver(r, deps) });
+      installTripwire();
+      const driver = registry.driverFor(rt.id, mid);
+      expect(driver).not.toBe(gated);
+      const probed = await probeRemoteCodex(rt, deps);
+      await expect(
+        driver.openSession({ agentId: "agt_1", generation: 1, cwd: `${remote.home}/repo`, model: null, reasoningEffort: null, preset: "workspace_write", network: false, denyRead: [`${remote.home}/.ssh`], developerInstructions: "", mcpServers: [], resume: null, env: {}, tmpDir: `${remote.home}/.opendots-remote/clients/${P1_INSTANCE}/tmp/agents/x` } as never),
+      ).rejects.toThrow(/不起 app-server/);
+      expect(tripwireHits()).toEqual([]);
+      uninstallTripwire();
+      // Linux 的能力、没有 Windows 沙箱
+      expect(probed.probe.windowsSandbox).toBeNull();
+      expect(probed.probe.capabilities?.execution).toMatchObject({ hostReadOnly: true, hostFullAccess: true });
+      // 检测的 cwd 是服务器上的 clients/<实例编号>/tmp/（posix），命令是服务器上的 codex，全部起在那台机器上
+      for (const sp of specs) {
+        expect(sp.machine).toMatchObject({ kind: "remote", machineId: mid });
+        expect(sp.command).toBe(`${remote.home}/bin/codex`);
+        expect(sp.env.HOME).toBe(remote.home);
+      }
+      expect(specs.filter((sp) => sp.owner.kind === "runtime").map((sp) => sp.cwd)).toEqual(Array(3).fill(`${remote.home}/.opendots-remote/clients/${P1_INSTANCE}/tmp`));
+      expect(specs.at(-1)!.owner).toEqual({ kind: "agent", id: "agt_1" });
+    } finally {
+      uninstallTripwire();
+      await remote.dispose();
+    }
+  });
   it.todo("agentAndCwd 的 validateHostEnvironment 不在本机核对远端电脑任务（O1）");
 });
 
@@ -224,6 +287,8 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
       for (const e of s.pending("machine.probe")) s.succeed(e);
       s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), hostKeys: [`SHA256:${"A".repeat(43)}`] } });
       s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: { machineIdHash: "a".repeat(64), uid: 1000 } } } as CommandBodyInput);
+      // 探测过的事实：home 是假远端的临时 home（拒绝读取清单按它算）
+      s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: sampleFacts({ home: remote.home, env: { HOME: remote.home, PATH: "/usr/bin:/bin", names: [] } }) } });
       for (const k of ["codex", "claude"] as const) {
         const base = builtinRuntime(k === "codex" ? "rt:codex" : "rt:claude", s.now)!;
         const id = remoteRuntimeId(k, m);
@@ -285,7 +350,20 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
           return sess;
         },
       });
-      const drivers = new RuntimeDriverRegistry({ codex: driver("codex"), runtime: (id) => s.state.get("agentRuntimes", id), build: (r) => driver(r.kind) });
+      const drivers = new RuntimeDriverRegistry({ codex: driver("codex"), runtime: (id) => s.state.get("agentRuntimes", id), build: (r) => driver(r.kind), buildRemote: (r) => driver(r.kind) });
+      const listed: string[] = [];
+      const session = (machineId: string) =>
+        ({
+          isClosed: false,
+          request: async (op: string, params: { path: string }) => {
+            if (op === "fs.mkdirp") mkdirs.push({ machineId, dir: params.path });
+            if (op === "fs.list") {
+              listed.push(params.path);
+              return { entries: [], truncated: false };
+            }
+            return {};
+          },
+        }) as unknown as LocalMuxSession;
       const paths = resolvePaths(dataDir, join(dataDir, "..", "odr-t1-sup.key"));
       const sup = new AgentSupervisor(
         {
@@ -311,17 +389,15 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
           // 照 app.ts：本机的按本机平台（Windows 上 Codex 不给，D-170）
           agentTmpDir: (id, preset) => agentTmpDir(localJoin(localRoot, "tmp"), platform, id, preset),
           // 照 app.ts（正式的 createRemoteAgentDirs）：路径按服务器的 home 和实例编号算，由助手的 fs.mkdirp 建
-          remoteDirs: createRemoteAgentDirs({
-            home: () => remote.home,
+          remoteDirs: createRemoteAgentDirs({ home: () => remote.home, instanceId: () => P1_INSTANCE, session }),
+          // 照 app.ts（正式的 createRemoteAgentAccess，A1）：拒绝读取清单经助手的 fs.list 现列，汇报地址是转发端口
+          remoteAgents: createRemoteAgentAccess({
+            machine: (id) => s.state.get("machines", id),
+            runtime: (id) => s.state.get("agentRuntimes", id),
             instanceId: () => P1_INSTANCE,
-            session: (machineId) =>
-              ({
-                isClosed: false,
-                request: async (op: string, params: { path: string }) => {
-                  if (op === "fs.mkdirp") mkdirs.push({ machineId, dir: params.path });
-                  return {};
-                },
-              }) as unknown as LocalMuxSession,
+            session,
+            forwardPort: () => 41234,
+            mcpUrlFor: (_m, port) => `http://127.0.0.1:${port}/mcp`,
           }),
           headCommit: async () => "head1",
         },
@@ -331,7 +407,7 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
         const eff = s.one("agent.start");
         return sup.handlers()["agent.start"](eff as never, { attempt: 1, signal: new AbortController().signal } as never);
       };
-      return { s, m, agentId, opened, mkdirs, start };
+      return { s, m, agentId, opened, mkdirs, listed, start };
     }
 
     for (const [kind, platform] of [
@@ -352,6 +428,11 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
         expect(dir.startsWith(`${remote.home}/`)).toBe(true);
         expect(dir).not.toMatch(/\\|^[A-Za-z]:/);
         expect(t.mkdirs).toEqual([{ machineId: t.m, dir }]);
+        // A1：拒绝读取清单是服务器上的路径（经助手现列），汇报地址是那台机器的转发端口
+        expect(t.opened[0]!.denyRead).toContain(`${remote.home}/.ssh`);
+        expect(t.opened[0]!.denyRead.every((p) => p.startsWith(`${remote.home}/`))).toBe(true);
+        expect(t.listed.length).toBeGreaterThan(0);
+        expect(t.opened[0]!.mcpServers[0]!.url).toBe("http://127.0.0.1:41234/mcp");
         if (kind === "claude") expect(t.opened[0]!.stateDir).toBeNull();
         // 本机的同名目录没建
         expect(realFs().existsSync(join(dataDir, "tmp", "agents", tmpName(t.agentId)))).toBe(false);

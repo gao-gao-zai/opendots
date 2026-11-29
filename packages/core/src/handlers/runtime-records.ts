@@ -8,6 +8,9 @@ import {
   DEEPSEEK_HARNESS_RUNTIME_ID,
   accountIdFor,
   codexCapabilities,
+  remoteRuntimeId,
+  remoteRuntimeName,
+  type RemoteRuntimeKind,
   supportedLevels,
   type AgentCapabilities,
   type AgentRuntime,
@@ -68,6 +71,32 @@ export function builtinRuntime(id: string, now: string): AgentRuntime | null {
     default:
       return null;
   }
+  return { ...rt, status: unknownStatus(rt) };
+}
+
+/**
+ * 服务器上的条目（m7-spec 8.1）：机器连上并探测过后自动建，`rt:codex@<机器编号>`、`rt:claude@<机器编号>`，source 是 machine。
+ * 启动命令、模型接口、Claude 设置一律为 null；程序路径、配置目录在 remote 里，空的用探测到的、服务器默认的。
+ * Claude 的"读服务器上的用户设置"默认开（8.2），Codex 的为 null。
+ */
+export function remoteRuntimeRecord(kind: RemoteRuntimeKind, machine: { id: string; name: string }, now: string): AgentRuntime {
+  const id = remoteRuntimeId(kind, machine.id);
+  const rt: Omit<AgentRuntime, "status"> = {
+    id,
+    kind,
+    name: remoteRuntimeName(kind, machine.name),
+    source: "machine",
+    enabled: true,
+    accountId: accountIdFor(id),
+    defaultModel: null,
+    launch: null,
+    modelApi: null,
+    claude: null,
+    machineId: machine.id,
+    remote: { executable: null, configDir: null, readUserSettings: kind === "claude" ? true : null },
+    createdAt: now,
+    updatedAt: now,
+  };
   return { ...rt, status: unknownStatus(rt) };
 }
 

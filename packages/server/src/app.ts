@@ -82,7 +82,7 @@ import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { DotOutputFeed } from "./dot/output.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
-import type { Clock, IdGen, Paths, WebSessionStore } from "./types.ts";
+import { EffectFatalError, type Clock, type IdGen, type Paths, type WebSessionStore } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
@@ -104,6 +104,7 @@ import { VERSION } from "./version.ts";
 import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
 import { RemoteProcessManager } from "./remote/backend.ts";
 import { createRemoteAgentDirs } from "./remote/dirs.ts";
+import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "./remote/codex.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -529,6 +530,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
     // 断线之后才登记上的进程：让连接管理补报 offline（P1 复核第 1 条）
     lateLost: (machineId, session, processIds) => machines.reportLateLost(machineId, session, processIds),
+    // 本机密钥的绊线（m7-spec 8.4 末条）：本机拼进远端启动参数的部分里出现密钥库里的值就不起
+    localSecrets: () => vaultRef?.values() ?? [],
   });
   const processes = (opts.processManager ?? createProcessManager)({
     sink: bus,
@@ -619,6 +622,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     opts.createDriver?.(recorder) ??
     createCodexDriver({
       processManager: recorder,
+      machine: { kind: "local" },
       // 取值函数：改了设置、探测完沙箱之后不用重启。
       codexBinary,
       codexHome,
@@ -699,6 +703,15 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
     probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
   });
+  // 服务器上的 Codex 条目的驱动和检测（m7-spec 3.2）：机器、实例编号、会话在连接管理里（下面才建，用到时再取）
+  const remoteCodexDeps = {
+    processes: recorder,
+    probeProcesses: codexProbes.processes,
+    machine: (id: string) => store.get("machines", id),
+    instanceId: () => machines.instanceId(),
+    session: (id: string) => machines.get(id)?.current ?? null,
+    logger: adapterLogger("codex@remote"),
+  };
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
     runtime: (id) => store.get("agentRuntimes", id),
@@ -706,6 +719,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       rt.kind === "claude"
         ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
         : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
+    // 里程碑 7（m7-spec 3.2、12.3）：服务器上的条目。Codex 按 Linux 建、经助手起，不包 Windows 沙箱的就绪等待；
+    // Claude 的驱动归 A2，这里先报 config_mismatch
+    buildRemote: (rt) => {
+      if (rt.kind !== "codex") throw new EffectFatalError("config_mismatch", `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
+      return createRemoteCodexDriver(rt, remoteCodexDeps);
+    },
   });
 
   const revealSecret = (name: string): string | null => {
@@ -807,6 +826,16 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
       // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      // 服务器上的 Agent 的拒绝读取清单、环境、汇报地址（m7-spec 8.4、9.1、5.4），按服务器算，本机的一律不用
+      remoteAgents: createRemoteAgentAccess({
+        machine: (id) => store.get("machines", id),
+        runtime: (id) => store.get("agentRuntimes", id),
+        instanceId: () => machines.instanceId(),
+        session: (id) => machines.get(id)?.current ?? null,
+        forwardPort: (id) => machines.forwardPort(id),
+        mcpUrlFor: (machineId, remotePort) => mcp.urlFor({ kind: "remote", machineId, remotePort }),
+        logger,
+      }),
       remoteDirs: createRemoteAgentDirs({
         home: (machineId) => store.get("machines", machineId)?.facts?.home ?? null,
         instanceId: () => machines.instanceId(),
@@ -1003,6 +1032,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     paths,
     bindings,
     probeCodex: probe,
+    // 服务器上的条目（m7-spec 3.2）：检测经助手；连不上抛 MachineUnavailableError，执行器连上再测。Claude 的归 A2
+    probeRemote: async (rt) => {
+      if (rt.kind !== "codex") return probeFailureStatus(rt.status, `服务器上的 ${rt.name} 还接不上（这一版只有 Codex）`);
+      const r = await probeRemoteCodex(rt, remoteCodexDeps);
+      return codexRuntimeStatus(r.probe, r.capabilities);
+    },
     claudeDeps,
     acpDeps,
     npm: () => opts.npm ?? defaultNpmCommand(process.execPath, platform),

@@ -4,6 +4,7 @@
 // - handlers：转发端口从这时起收连接（之前来的直接关），再建进程管理的各个 op。
 // - shutdown（4.3）：先关转发端口的监听和还开着的转发连接（第 1 步），再交给进程管理收尾（第 2～5 步）。
 import { IngressForwarder } from "./forward/ingress.ts";
+import { fsList } from "./fs/list.ts";
 import { Helper, type HelperOptions } from "./helper.ts";
 import { instanceLayout } from "./proc/layout.ts";
 import { ProcessService, type ProcessServiceOptions } from "./proc/service.ts";
@@ -30,7 +31,8 @@ export function createHelperRuntime(opts: RuntimeOptions): { helper: Helper; ser
     },
     handlers: ({ mux, emit }) => {
       ingress.attach(mux);
-      return service.handlers({ mux, emit });
+      // fs.list：只读，给本机现列拒绝读取清单（8.4）
+      return { ...service.handlers({ mux, emit }), "fs.list": (params) => fsList(params) };
     },
     shutdown: async () => {
       await ingress.close().catch((e: unknown) => opts.log(`关转发端口出错：${e instanceof Error ? e.message : String(e)}`));

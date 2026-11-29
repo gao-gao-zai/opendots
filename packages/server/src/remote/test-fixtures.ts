@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
+import { MachineFacts } from "@opendots/contracts";
 import { resolveCommand } from "../process/resolve.ts";
 
 /** 探测、安装、run.sh 用到的系统工具。 */
@@ -116,4 +117,34 @@ cd '${work}' || exit 98
 exec /bin/sh -c "$last"
 `,
   );
+}
+
+/** 假服务器的 home（只是字符串，事实里用；不碰本机）。 */
+export const SAMPLE_HOME = "/home/alice";
+
+/** 一份合格的服务器事实（m7-spec 3.5）。 */
+export function sampleFacts(o: Partial<MachineFacts> = {}): MachineFacts {
+  return MachineFacts.parse({
+    probedAt: "2026-11-29T00:00:00.000Z",
+    os: "linux",
+    arch: "x64",
+    libc: "glibc",
+    distro: { id: "ubuntu", idLike: ["debian"], prettyName: "Ubuntu" },
+    uid: 1000,
+    home: SAMPLE_HOME,
+    shell: "/bin/bash",
+    bootId: "b".repeat(32),
+    machineIdHash: "a".repeat(64),
+    programs: { node: null, npm: null, git: null, codex: { path: "/usr/local/bin/codex", version: "0.169.0" }, claude: null, bwrap: null },
+    codexHome: null,
+    claudeSdk: null,
+    systemdUser: true,
+    cgroupV2: true,
+    isolation: "systemd_user_scope",
+    sandbox: null,
+    diskFreeBytes: null,
+    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: SAMPLE_HOME, USER: "alice", SHELL: "/bin/bash", names: ["PATH", "HOME", "USER", "SHELL", "HTTPS_PROXY"] },
+    proxy: { https: "proxy.lan:3128", http: null, all: null, noProxySet: false },
+    ...o,
+  });
 }

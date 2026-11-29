@@ -29,6 +29,7 @@ const processManager = {
 };
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG, USER: process.env.USER, TMPDIR: "/tmp" };
 const driver = createCodexDriver({
+  machine: { kind: "local" },
   processManager,
   codexBinary: "codex",
   codexHome: null,

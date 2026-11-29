@@ -118,7 +118,7 @@ interface Rig {
 
 const rigs: Rig[] = [];
 
-async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolean; onLateLost?: () => void } = {}): Promise<Rig> {
+async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolean; onLateLost?: () => void; localSecrets?: { name: string; value: string }[] } = {}): Promise<Rig> {
   const fake = new FakeProcs();
   const up = new PassThrough();
   const downStream = new PassThrough();
@@ -161,6 +161,7 @@ async function rig(opts: { linkSettled?: () => Promise<void>; noSession?: boolea
     },
     streamCloseTimeoutMs: 500,
     terminateTimeoutMs: 1000,
+    ...(opts.localSecrets ? { localSecrets: () => opts.localSecrets! } : {}),
   });
   const r: Rig = {
     fake,
@@ -296,6 +297,36 @@ describe("RemoteProcessManager", () => {
     await r.pm.terminate(child.processId, "restart_cleanup");
     // 写进去的不再往通道里送
     child.write("x");
+  });
+
+  // A1 块（m7-spec 8.2、9.1）：要继承的变量本机只给名字和前缀，值由助手填
+  it("inheritEnv：proc.spawn 带上去重的名字和前缀；没给、给空的是 null", async () => {
+    const r = await rig();
+    await r.pm.spawn(spec({ machine: { kind: "remote", machineId: MACHINE, inheritEnv: { names: ["HTTPS_PROXY", "CUDA_HOME", "HTTPS_PROXY"], prefixes: ["ANTHROPIC_"] } } }));
+    await r.pm.spawn(spec({ generation: 2 }));
+    await r.pm.spawn(spec({ generation: 3, machine: { kind: "remote", machineId: MACHINE, inheritEnv: { names: [], prefixes: [] } } }));
+    const sp = r.fake.ops("proc.spawn") as ProcSpawnParams[];
+    expect(sp[0]!.inherit).toEqual({ names: ["HTTPS_PROXY", "CUDA_HOME"], prefixes: ["ANTHROPIC_"] });
+    expect(sp[1]!.inherit).toBeNull();
+    expect(sp[2]!.inherit).toBeNull();
+  });
+
+  // A1 块（m7-spec 8.4 末条）：本机拼的部分里有本机密钥的值，不起、不登记，错误里只有名字
+  it.each([
+    ["环境变量", { env: { OPENAI_API_KEY: "sk-local-secret-123" } }],
+    ["参数", { args: ["--token=sk-local-secret-123"] }],
+    ["命令", { command: "/opt/sk-local-secret-123/codex" }],
+  ] as const)("本机密钥的绊线：%s 里混进了密钥库的值就拒绝启动", async (_where, over) => {
+    const r = await rig({ localSecrets: [{ name: "openai", value: "sk-local-secret-123" }, { name: "short", value: "abc" }] });
+    const e = (await r.pm.spawn(spec(over as Partial<SpawnSpec>)).catch((x: unknown) => x)) as Error;
+    expect(e.name).toBe("LocalSecretInRemoteSpawnError");
+    expect(e.message).toContain("openai");
+    expect(e.message).not.toContain("sk-local-secret-123");
+    expect(r.fake.ops("proc.spawn")).toEqual([]);
+    expect(r.commands).toEqual([]);
+    // 短的值不比（误报太多）；不含密钥的照常起
+    await r.pm.spawn(spec({ args: ["abc"] }));
+    expect(r.fake.ops("proc.spawn")).toHaveLength(1);
   });
 
   it("没连着：MachineUnavailableError，不分配进程编号以外的东西", async () => {

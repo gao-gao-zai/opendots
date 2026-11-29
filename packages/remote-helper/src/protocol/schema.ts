@@ -263,6 +263,18 @@ export const helperContainerSchema = z
   .max(4200)
   .refine((s) => /^pgid:[1-9]\d{0,9}$/.test(s) || (s.startsWith("cgroup:/sys/fs/cgroup/") && isCanonicalPosixPath(s.slice("cgroup:".length))), "容器不合格");
 
+/** 环境变量名的前缀（`ANTHROPIC_` 这种）：和变量名同样的字符，可以以 _ 结尾。 */
+export const envPrefixSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "环境变量前缀不合格").max(128);
+
+/** `proc.spawn` 的 `inherit`：要继承的变量名和前缀（只有名字，值不经连接）。 */
+export const inheritEnvSchema = z
+  .object({
+    names: z.array(envNameSchema).max(512),
+    prefixes: z.array(envPrefixSchema).max(64),
+  })
+  .strict();
+export type InheritEnv = z.infer<typeof inheritEnvSchema>;
+
 /**
  * `proc.spawn`：起一个受管进程（4.1、4.2）。
  * - 命令按 `env.PATH` 在服务器上解析（posix，不在 cwd 里找）；不经 shell。
@@ -286,6 +298,11 @@ export const procSpawnParamsSchema = z
       .refine((s) => new Set([s.stdin, s.stdout, s.stderr]).size === 3, "三个通道编号不能重复"),
     /** clone 的临时目录（10.3）等：确认进程没了以后一起删。只许在 `clients/<实例编号>/` 下面。 */
     scratch: posixPathSchema.nullable(),
+    /**
+     * 要从服务器登录环境继承的变量（3.5、8.2、9.1）：本机只给名字和前缀，值由助手从内存里的登录环境（`$SHELL -lc 'env -0'`）填。
+     * `env` 里已经有的不覆盖；NO_PROXY、no_proxy 并上回环地址。null 或不给是不继承。
+     */
+    inherit: inheritEnvSchema.nullable().optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -358,6 +375,36 @@ export const fsPruneTmpResultSchema = z
   })
   .strict();
 
+/**
+ * `fs.list`（只读，3.6 的表、8.4）：只列一层，最多 1000 个名字（按名字排序取前 1000 个，多了 `truncated`）。
+ * 给拒绝读取清单现列 `CODEX_HOME` 下的 sqlite、`clients/` 下别的实例用。`path` 不存在回 `not_found`，不是目录回 `not_dir`。
+ */
+export const FS_LIST_MAX = 1000;
+export const fsListParamsSchema = z.object({ path: posixPathSchema }).strict();
+export const fsListResultSchema = z
+  .object({
+    entries: z
+      .array(
+        z
+          .object({
+            name: z
+              .string()
+              .min(1)
+              .max(255)
+              .refine((n) => n !== "." && n !== ".." && !/[/\0]/.test(n), "名字不合格"),
+            type: z.enum(["file", "dir", "symlink", "other"]),
+          })
+          .strict(),
+      )
+      .max(FS_LIST_MAX),
+    truncated: z.boolean(),
+  })
+  .strict();
+export type FsListResult = z.infer<typeof fsListResultSchema>;
+
+/** `fs.list` 的错误码。 */
+export const FS_ERROR = { notFound: "not_found", notDir: "not_dir" } as const;
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -377,6 +424,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "proc.forget": { params: procForgetParamsSchema, result: procForgetResultSchema },
   "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
   "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
+  "fs.list": { params: fsListParamsSchema, result: fsListResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */
