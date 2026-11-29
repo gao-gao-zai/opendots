@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 里程碑 7（m7-spec 12.2）：机器的命令。K3 块：登记、改、删、确认指纹和身份、连接、断开、装 SDK、重新探测，
 // 以及连接管理报来的指纹和事实（machine.host_key_result、machine.facts）。
-// 还没接上的（K4 块的 machine.link、machine.cleaned、machine.abandon_processes，L1 块的 project.clone）照旧一律拒绝：
-// 远端功能绝不悄悄落到本机（m7-spec 12.4）。
+// K4 块：连接状态（machine.link，4.6 断线、3.5 身份变了）、重连后的清理结果（machine.cleaned，4.4）、放弃进程（4.5）。
+// 还没接上的（L1 块的 project.clone）照旧一律拒绝：远端功能绝不悄悄落到本机（m7-spec 12.4）。
 // 除了四条平台内部的，全部只有你能发（decide.ts 的 USER_ONLY_COMMANDS，D-352）；平台内部的四条只认 actor=runtime。
 import {
   REMOTE_RUNTIME_KINDS,
   remoteRuntimeId,
   remoteRuntimeName,
   type AgentStatus,
+  type Agent,
   type CommandType,
   type Machine,
   type MachineIdentity,
+  type MachinePendingCleanup,
+  type ManagedProcess,
   type Workspace,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { sha256Hex } from "../sha256.ts";
-import { clip, must, reject } from "./helpers.ts";
+import { clip, deliver, must, notify, oneLine, reject } from "./helpers.ts";
+import { onMachineLost } from "./lifecycle.ts";
+import { markProcessExited } from "./process.ts";
 import { runtimeByName } from "./runtime-records.ts";
 
 /** 第 7 个里程碑新加的命令。 */
@@ -139,12 +144,62 @@ function notYet(): never {
   reject("invalid_state", "SSH 服务器的功能还没做好");
 }
 
-/** 平台内部、还没接上的（K4 块）：先核对身份再拒绝。 */
-function platformNotYet(type: MachineCommand) {
-  return (_d: Draft, cmd: { actor: string }) => {
-    requirePlatform(cmd, type);
-    notYet();
-  };
+/** 机器已经删了：平台内部报来的结果跳过（照 machine.host_key_result）。 */
+function skipDeleted(d: Draft, commandType: MachineCommand, machineId: string): void {
+  d.emit({ type: "timer.skipped", payload: { commandType, objectId: machineId, reason: "服务器已经删了" } });
+}
+
+/** 这台机器上本机库里还是 running 的进程记录（m7-spec 4.4 第 4 条：本机只认这些编号）。 */
+function runningOnMachine(d: Draft, machineId: string): ManagedProcess[] {
+  return d.find("processes", { machineId, status: "running" });
+}
+
+/** 身份等你确认（m7-spec 3.5）：不认这次的清理结果，不放锁、不派活。 */
+function identityPending(m: Machine): boolean {
+  return m.pendingIdentity !== null || m.link.state === "identity_changed";
+}
+
+/** 写给人看的 Agent 名单（最多列 5 个）。 */
+function agentNames(agents: readonly Agent[]): string {
+  const head = agents.slice(0, 5).map((a) => `「${oneLine(a.title, 60)}」`).join("、");
+  return agents.length > 5 ? `${head} 等 ${agents.length} 个` : head;
+}
+
+/** 按 Dot 分组投一条平台消息；没有 Dot 的 Agent 各给你一条通知（m2-spec 6.2）。 */
+function tellDots(d: Draft, agents: readonly Agent[], text: (group: readonly Agent[]) => string, attrs: Record<string, string>): void {
+  const byDot = new Map<string, Agent[]>();
+  for (const a of agents) {
+    if (!a.dotId) {
+      notify(d, "agent_update", `Agent「${oneLine(a.title, 120)}」有新情况`, clip(text([a]), 500), { agentId: a.id });
+      continue;
+    }
+    const l = byDot.get(a.dotId) ?? [];
+    l.push(a);
+    byDot.set(a.dotId, l);
+  }
+  for (const [dotId, group] of byDot) deliver(d, { dotId, kind: "platform_notice", source: "platform", text: text(group), attrs });
+}
+
+/**
+ * 断线（m7-spec 4.6 第 1～3 条）：lostProcessIds 涉及的所有 Agent（只认这台机器上 running 的记录），外加这台机器上
+ * 会话还记着加载的 Agent（会话一定随连接断了），先把 sessionLoaded 置成 false 再按状态处理（lifecycle.ts 的 onMachineLost）。
+ * 进程记录不改，写锁照旧不放。返回停下的 Agent 数（starting、running、waiting、finishing 的）。
+ */
+function machineLost(d: Draft, m: Machine, lostProcessIds: readonly string[]): { stopped: number; ignored: string[] } {
+  const running = new Map(runningOnMachine(d, m.id).map((p) => [p.id, p]));
+  const ignored = lostProcessIds.filter((id) => !running.has(id));
+  const agentIds = new Set<string>();
+  for (const id of lostProcessIds) {
+    const proc = running.get(id);
+    if (proc?.agentId) agentIds.add(proc.agentId);
+  }
+  for (const a of d.find("agents", { machineId: m.id, sessionLoaded: true })) agentIds.add(a.id);
+  let stopped = 0;
+  for (const id of [...agentIds].sort()) {
+    if (!d.get("agents", id)) continue;
+    if (onMachineLost(d, id, m.name) === "stopped") stopped++;
+  }
+  return { stopped, ignored };
 }
 
 /** 运行中的（要停下才能删机器）：照 4.5 末、4.6 第 2 条，会话还加载着的也算。 */
@@ -328,7 +383,47 @@ export const machineHandlers: H = {
     d.result = { machineId: m.id };
   },
 
-  "machine.abandon_processes": notYet,
+  /**
+   * 放弃这台机器上的进程（m7-spec 4.5，只有你能发）。只碰不属于当前连接的记录：
+   * 连着（link 是 ready）时只限 pendingCleanup 里还是 running 的；连不上时是这台机器上所有还是 running 的。
+   * 只放弃你确认时看到的编号和这个范围都包含的；范围内的记成退出（machine_lost，只改 sessionLoaded，stopping 的走到 stopped），
+   * 写锁放开。服务器那头的运行记录不动，下次连上照 4.4 清；那时清到的编号本机已不是 running，丢掉。
+   */
+  "machine.abandon_processes"(d, cmd) {
+    const p = cmd.body.payload;
+    const m = must(d, "machines", p.machineId, "服务器");
+    const running = new Map(runningOnMachine(d, m.id).map((x) => [x.id, x]));
+    const connected = m.link.state === "ready";
+    const pending = new Set([...(m.pendingCleanup?.stuck ?? []), ...(m.pendingCleanup?.unknown ?? []), ...(m.pendingCleanup?.unmentioned ?? [])]);
+    const inScope = (id: string) => running.has(id) && (!connected || pending.has(id));
+    const picked = [...new Set(p.processIds)].filter(inScope);
+    const ignored = p.processIds.filter((id) => !inScope(id));
+    if (picked.length === 0) {
+      reject(
+        "invalid_state",
+        connected
+          ? `服务器 ${m.name} 连着，只能放弃上次清理没确认的进程；你选的这些都不在其中（可能已经清掉了），请刷新机器页再看`
+          : `服务器 ${m.name} 上没有你选的、还没确认清掉的进程（可能已经清掉了），请刷新机器页再看`,
+      );
+    }
+    const agents = new Map<string, Agent>();
+    for (const id of picked) {
+      const proc = running.get(id)!;
+      markProcessExited(d, proc, null, "machine_lost");
+      const a = proc.agentId ? d.get("agents", proc.agentId) : null;
+      if (a) agents.set(a.id, a);
+    }
+    save(d, d.get("machines", m.id)!, {});
+    tellDots(
+      d,
+      [...agents.values()].map((a) => d.get("agents", a.id)!),
+      (group) =>
+        `用户放弃了服务器 ${m.name} 上 Agent ${agentNames(group)}的进程：没有确认它们已经清掉，服务器上这些进程可能还在跑、还在改工作区。` +
+        "写锁已经放开。要不要接着做由你决定：给它发消息，就会在服务器上重新开会话。",
+      { machine: m.id },
+    );
+    d.result = { machineId: m.id, abandoned: picked, ignored };
+  },
   "project.clone": notYet,
 
   /**
@@ -354,7 +449,57 @@ export const machineHandlers: H = {
     d.result = { machineId: m.id, pending: false };
   },
 
-  "machine.link": platformNotYet("machine.link"),
+  /**
+   * 连接状态变了（m7-spec 4.6、4.7、3.5，平台内部）。去抖由连接管理做（4.7）；这里照收到的写。
+   * - ready：带握手里报的身份。第一次连上（identity 为 null）直接记下；和记下的对不上，改记 identity_changed（3.5）。
+   * - identity_changed：新身份进 pendingIdentity，等你确认；不认清理结果、不放锁、不派活（调度里没连上就是 machine_unavailable）。
+   * - host_key_changed：看到的新指纹进 pendingHostKeys。
+   * - 不是 ready 的都可以带 lostProcessIds（断线那一刻这台机器上 running 的进程记录）：按 4.6 第 2 条处理上面的 Agent。
+   */
+  "machine.link"(d, cmd) {
+    requirePlatform(cmd, "machine.link");
+    const p = cmd.body.payload;
+    const m = d.get("machines", p.machineId);
+    if (!m) return skipDeleted(d, "machine.link", p.machineId);
+    let state = p.state;
+    let reason = p.reason === null ? null : clip(p.reason, 2000);
+    const patch: Partial<Machine> = {};
+    if (state === "ready") {
+      if (p.lostProcessIds.length > 0) reject("bad_request", "连上（ready）时不会有断线丢掉的进程");
+      if (!p.observedIdentity) reject("bad_request", "连上（ready）时要带握手里报的身份");
+      if (m.identity === null && m.pendingIdentity === null) {
+        patch.identity = { ...p.observedIdentity };
+      } else if (m.pendingIdentity !== null || !sameIdentity(m.identity!, p.observedIdentity)) {
+        // 身份对不上（3.5）：不当连上，等你确认。等确认期间又连上的，同样不认。
+        state = "identity_changed";
+        reason = "握手里报的身份（machine-id、uid）和记下的对不上：服务器重装了、别名指到了别的机器，或者换了账号";
+        patch.pendingIdentity = { ...p.observedIdentity };
+      }
+    }
+    if (state === "identity_changed" && p.state === "identity_changed") {
+      if (!p.observedIdentity) reject("bad_request", "身份变了（identity_changed）时要带握手里报的新身份");
+      patch.pendingIdentity = { ...p.observedIdentity };
+    }
+    if (state === "host_key_changed" && p.observedHostKeys && p.observedHostKeys.length > 0) {
+      patch.pendingHostKeys = m.hostKeys.length > 0 && sameSet(m.hostKeys, p.observedHostKeys) ? null : [...new Set(p.observedHostKeys)];
+    }
+    if (state === "ready") patch.lastReadyAt = d.now;
+    const wasReady = m.link.state === "ready";
+    patch.link = { state, reason, since: m.link.state === state ? m.link.since : d.now };
+    save(d, m, patch);
+    let stopped = 0;
+    let ignored: string[] = [];
+    if (state !== "ready") ({ stopped, ignored } = machineLost(d, m, p.lostProcessIds));
+    if (state !== "ready" && state !== "connecting" && (wasReady || stopped > 0)) {
+      // 网页顶部横幅和系统通知（2.6 第 1、5 条），分类是"机器连接"。
+      const why = reason ? `（${clip(reason, 300)}）` : "";
+      const title = state === "identity_changed" ? `服务器 ${m.name} 的身份变了` : `和服务器 ${m.name} 的连接断了`;
+      const body = `${title}${why}。${stopped > 0 ? `上面的 ${stopped} 个 Agent 已停下。` : ""}` +
+        (runningOnMachine(d, m.id).length > 0 ? "服务器上的进程要等重新连上后才能确认已清掉，这之前工作区的写锁不放。" : "");
+      notify(d, "machine_link", title, body, {});
+    }
+    d.result = { machineId: m.id, state, stopped, ignored };
+  },
 
   /** 最近一次探测的事实（m7-spec 3.5，平台内部，本机已经逐项核对过）。机器已经删了的跳过。 */
   "machine.facts"(d, cmd) {
@@ -369,7 +514,85 @@ export const machineHandlers: H = {
     d.result = { machineId: m.id };
   },
 
-  "machine.cleaned": platformNotYet("machine.cleaned"),
+  /**
+   * 重连后清理上一次留下的进程的结果（m7-spec 4.4 第 4～6 条，平台内部）。
+   * 本机只认这台机器上、本机库里还是 running 的编号，别的丢掉（助手不可信）；连着时这次连接之后才起的进程也不认
+   * （它们不是"上一次留下的"）。身份等你确认时整份结果都不认（3.5）。
+   * gone 的之后由连接管理另对每个提交 process.exited（machine_lost 或 restart_cleanup，只改 sessionLoaded，写锁放开）；
+   * stuck、unknown、unmentioned 记进 pendingCleanup（机器页显示数量，可以放弃，4.5），写锁照旧不放。
+   * 每个受影响 Agent 的 Dot 收到一条消息（2.7 第 4 条）。
+   */
+  "machine.cleaned"(d, cmd) {
+    requirePlatform(cmd, "machine.cleaned");
+    const p = cmd.body.payload;
+    const m = d.get("machines", p.machineId);
+    if (!m) return skipDeleted(d, "machine.cleaned", p.machineId);
+    if (identityPending(m)) {
+      d.emit({ type: "timer.skipped", payload: { commandType: "machine.cleaned", objectId: m.id, reason: "服务器的身份变了、等你确认，不认这次的清理结果" } });
+      return;
+    }
+    const currentConnection = (proc: ManagedProcess) => m.link.state === "ready" && proc.updatedAt > m.link.since;
+    const running = new Map(runningOnMachine(d, m.id).filter((x) => !currentConnection(x)).map((x) => [x.id, x]));
+    const seen = new Set<string>();
+    const accept = (ids: readonly string[]) => {
+      const out: string[] = [];
+      for (const id of ids) {
+        if (!running.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+      }
+      return out;
+    };
+    // 同一个编号报在几处的，按 stuck → unknown → unmentioned → gone 的顺序只认第一处：宁可当没清掉，也不放错锁。
+    const stuck = accept(p.stuck);
+    const unknown = accept(p.unknown);
+    const unmentioned = accept(p.unmentioned);
+    const gone = accept(p.gone);
+    // 不认的编号（不在这台机器上、本机已不是 running、这次连接才起的）：只放进结果里给连接管理记日志（4.4 第 4 条）。
+    const ignored = [...new Set([...p.gone, ...p.stuck, ...p.unknown, ...p.unmentioned])].filter((id) => !seen.has(id));
+    const pendingCleanup: MachinePendingCleanup | null = stuck.length + unknown.length + unmentioned.length > 0 ? { stuck, unknown, unmentioned } : null;
+    save(d, m, { pendingCleanup });
+
+    const agentsOf = (ids: readonly string[]) => {
+      const out = new Map<string, Agent>();
+      for (const id of ids) {
+        const a = running.get(id)?.agentId ? d.get("agents", running.get(id)!.agentId!) : null;
+        if (a) out.set(a.id, a);
+      }
+      return out;
+    };
+    const left = agentsOf([...stuck, ...unknown, ...unmentioned]);
+    const cleared = [...agentsOf(gone).values()].filter((a) => !left.has(a.id));
+    if (cleared.length > 0) {
+      tellDots(
+        d,
+        cleared,
+        (group) =>
+          `已重新连上服务器 ${m.name}，确认 Agent ${agentNames(group)}的进程都已清掉，写锁已放开。` +
+          "要不要接着做由你决定：给它发消息，就会在原来的会话上接着跑。",
+        { machine: m.id },
+      );
+    }
+    if (left.size > 0) {
+      tellDots(
+        d,
+        [...left.values()],
+        (group) =>
+          `已重新连上服务器 ${m.name}，但 Agent ${agentNames(group)}的进程没能确认清掉（杀不掉或者不知道），工作区的写锁照旧不放。` +
+          "用户可以在机器页放弃这些进程。",
+        { machine: m.id },
+      );
+    }
+    const unconfirmed = stuck.length + unknown.length + unmentioned.length;
+    if (gone.length + unconfirmed > 0) {
+      const parts = [`确认清掉 ${gone.length} 个进程。`];
+      if (unconfirmed > 0) {
+        parts.push(`还有 ${unconfirmed} 个没确认清掉（杀不掉 ${stuck.length} 个、不知道 ${unknown.length} 个、助手没提到 ${unmentioned.length} 个），写锁照旧不放，可以在机器页放弃。`);
+      }
+      notify(d, "machine_cleaned", `服务器 ${m.name} 上的进程已清理`, parts.join(""), {});
+    }
+    d.result = { machineId: m.id, gone, stuck, unknown, unmentioned, ignored };
+  },
 };
 
 /**

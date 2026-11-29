@@ -196,6 +196,8 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
           startedAtOs: handle.startedAtOs,
           commandLine,
           container: handle.container,
+          // 本机的进程管理器只起本机进程（远端的由 RemoteProcessManager 提交，P1 块）。
+          machineId: null,
         },
       });
     } catch (e) {

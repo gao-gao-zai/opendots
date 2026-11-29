@@ -45,7 +45,7 @@ describe("服务器相关的命令在接上之前一律拒绝（m7-spec 12.4）"
     expect(s.get("agents", agentId).machineId).toBeNull();
   });
 
-  it("还没接上的机器命令（K4、L1 块）一律拒绝，不产生事件", () => {
+  it("还没接上的机器命令（L1 块）一律拒绝，不产生事件", () => {
     const s = new CoreSim();
     const payloads: Record<(typeof MACHINE_COMMANDS)[number], Record<string, unknown>> = {
       "machine.create": { name: "gpu1", sshAlias: "gpu1", singleUserAck: true },
@@ -64,9 +64,9 @@ describe("服务器相关的命令在接上之前一律拒绝（m7-spec 12.4）"
       "machine.facts": { machineId: MID, facts: null },
       "machine.cleaned": { machineId: MID },
     };
-    const notYet = ["machine.abandon_processes", "project.clone", "machine.link", "machine.cleaned"] as const;
+    const notYet = ["project.clone"] as const;
     for (const type of MACHINE_COMMANDS) {
-      if (!(notYet as readonly string[]).includes(type)) continue; // K3 块接上的另见 m7-k3-machines.test.ts
+      if (!(notYet as readonly string[]).includes(type)) continue; // K3、K4 块接上的另见 m7-k3-machines.test.ts、m7-k4-link.test.ts
       const actor = ["machine.host_key_result", "machine.link", "machine.cleaned"].includes(type) ? "runtime" : "user";
       const r = s.try(actor, { type, payload: payloads[type] } as CommandBodyInput);
       expect(r, type).toMatchObject({ ok: false, code: "invalid_state" });

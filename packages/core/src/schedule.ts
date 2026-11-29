@@ -101,7 +101,11 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (a.spawnApprovalRequestId) return "spawn_approval";
   if (workflowAgentProblem(d, a, d.now)) return "workflow_stage";
   if (a.workspaceId && workflowWorkspaceBlocker(d, a.workspaceId, a.workflowId)) return "workflow_stage";
-  if (!a.sessionLoaded && d.find("processes", { agentId: a.id, status: "running" }).length > 0) return "host_write_lock";
+  // 会话没加载、但还有进程记录在跑（没确认清掉）：远端的写"等机器连上"（m7-spec 4.6 第 7 条），本机的照旧。
+  const unconfirmed = a.sessionLoaded ? [] : d.find("processes", { agentId: a.id, status: "running" });
+  if (unconfirmed.length > 0) return unconfirmed.some((p) => p.machineId !== null) ? "machine_unavailable" : "host_write_lock";
+  // 机器没连上（连不上、身份变了等你确认、指纹变了……）：不派活（m7-spec 2.5、3.5）。机器记录不在的同样等着，绝不落到本机。
+  if (a.machineId && d.get("machines", a.machineId)?.link.state !== "ready") return "machine_unavailable";
   if (a.executionKind !== "host") {
     const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
     if (!ws || ws.status !== "ready") return "workspace_not_ready";
@@ -115,9 +119,12 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   if (cost) return cost;
   if (freeSlots(d) <= 0) return "concurrency";
   if (a.executionKind === "host") {
-    const activeHosts = d.find("agents", { executionKind: "host" }).filter((x) => x.id !== a.id && AGENT_HOLDS_SLOT.includes(x.status) &&
+    // 电脑任务的并发按机器各算（m7-spec 11.2）：本机看设置里的上限，服务器看机器设置里的（默认 1）。
+    const machineId = a.machineId ?? null;
+    const activeHosts = d.find("agents", { executionKind: "host" }).filter((x) => x.id !== a.id && (x.machineId ?? null) === machineId && AGENT_HOLDS_SLOT.includes(x.status) &&
       !(x.status === "stopping" && x.stopping?.timedOut && d.find("processes", { agentId: x.id, status: "running" }).length === 0));
-    if (activeHosts.length >= d.settings().maxConcurrentHostAgents) return "host_concurrency";
+    const limit = machineId ? (d.get("machines", machineId)?.settings.maxConcurrentHostAgents ?? 1) : d.settings().maxConcurrentHostAgents;
+    if (activeHosts.length >= limit) return "host_concurrency";
   }
   if (!writeLockFree(d, a)) return "write_lock";
   if (hostWriteBlockers(d, a).length > 0) return "host_write_lock";

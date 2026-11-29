@@ -693,6 +693,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       startedAtOs: S,
       commandLine: S,
       container: S,
+      /** 里程碑 7（m7-spec 12.3、4.2）：进程在哪台服务器上；null 是本机。远端的 container 是 remote:<机器编号>:...。 */
+      machineId: S.nullable().default(null),
     }),
   ),
   cmd(
