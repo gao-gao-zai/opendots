@@ -212,9 +212,9 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 
 - 找 Node 的顺序：机器设置里填的路径 → 非交互 shell 的 PATH → `$SHELL -lc` 的 PATH → `$SHELL -ic` 的 PATH（10 秒超时，stdin 接 `/dev/null`）→ 几个常见目录（`~/.nvm/versions/node/*/bin`、`~/.local/bin`、`/usr/local/bin`）。哪种 shell 能找到，待实测（X4）。
 - 最低版本 22（待实测 X2，第 20 节第 6 题）。
-- **没有 Node：** 不能连。机器页显示"服务器上没有 Node 22 以上"，给安装命令（发行版自带的通常太旧，给 nvm 或 NodeSource 的做法，具体文字 H1 块按当时的官方文档写、实测时核对）。第一版不把本机的 Node 传过去（1.2）。
+- **没有 Node：** 不能连。机器页显示"服务器上没有 Node 22 以上"，给安装命令（发行版自带的通常太旧，给 nvm 或 NodeSource 的做法，具体文字 C1 块按当时的官方文档写、实测时核对）。第一版不把本机的 Node 传过去（1.2）。
 
-**两种 ssh 连接，远端命令都是固定的字符串，参数全经 stdin：**
+**两种 ssh 连接，远端命令都是固定的字符串，参数全经 stdin（待你确认，D-344）：**
 
 1. **探测、安装连接**（短命）：远端命令 `sh -s`。stdin 是 OpenDots 内置的一段 POSIX sh 脚本。
    - 探测：收集事实（系统、架构、libc、uid、home、`$SHELL`、boot id、`/etc/machine-id` 的哈希、各程序的路径和版本、bubblewrap、systemd 用户实例、cgroup v2、磁盘余量、代理变量名），以 `OPENDOTS-PROBE/1 <随机数>` 开头的一行 JSON 输出。
@@ -370,7 +370,7 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
    - 回合记失败，释放挂着的请求，Agent 记失败，`deliverToAgentDot(..., "agent_error", ...)` 告诉 Dot。和进程意外退出完全一样的路径，Dot 已经会处理。
    - `finishing`、`stopping` 的照现有分支走；`stopping` 的要等 4.4 确认后才到 `stopped`。
 3. **进程记录不改**，照旧 `running`。这就是写锁不放的原因。
-4. **新规则：进程记录占写锁。** 现在 `writeLockFree`（K/handlers/helpers.ts:135）、`workspaceWriteLockHeld`（helpers.ts:143）只看 Agent 状态。加一条：工作区有任何 `running` 的进程记录，写锁就算被占着。本机也适用（本机重启后没确认清掉的进程记录本来就该挡住新写入者，K/handlers/reconcile.ts 的注释已经这么说）。
+4. **新规则：进程记录占写锁。** 现在 `writeLockFree`（K/handlers/helpers.ts:135）、`workspaceWriteLockHeld`（helpers.ts:143）只看 Agent 状态。加一条：工作区有任何 `running` 的进程记录，写锁就算被占着。本机也适用（本机重启后没确认清掉的进程记录本来就该挡住新写入者，K/handlers/reconcile.ts 的注释已经这么说）。待你确认，D-345（扩展 D-138、D-151）。
 5. **检查点提交推迟。** 平台 worktree 的 `checkpoint.commit` 在 `onUnexpectedExit` 里会排队。远端的这个动作在工作区还有没确认的进程记录时，抛 `MachineUnavailableError`（4.8），等 4.4 确认后再跑。不能在别的进程可能还在写的时候拍检查点。
 6. 远端的 `ManagedChild.exited`（C/driver.ts:242-251 那组接口）在断线时就结束，带 `lost: true`，驱动和监工能马上收尾；但库里的 `process.exited` 照上面说的，确认后才提交。
 7. 调度：`K/schedule.ts:104` 那条"Agent 没加载会话、但有进程在跑 → `host_write_lock`"，对远端换成新排队原因 `machine_unavailable`，网页写"等机器 gpu1 连上"。
@@ -683,7 +683,7 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 
 ### 11.1 怎么指定
 
-- 新的 `AgentTargetV8`：`{kind:"host", machineId?: string}`。不给 `machineId` 就是本机，和现在一样。
+- 新的 `AgentTargetV8`：`{kind:"host", machineId?: string}`。不给 `machineId` 就是本机，和现在一样（待你确认，D-353）。
 - 工具集升到 V8（`TOOLSET_VERSION` 8，C/entities.ts:268；V1–V7 冻结，C/tools.ts:524-538 那份 V7 不动），只有 `agent_spawn` 的 `target` 换成 `AgentTargetV8`。老会话还是 V7，看不到 `machineId`。
 - `Agent` 加 `machineId`：工作区任务从工作区推出来（冗余存一份，方便调度）；电脑任务就是 target 里给的。
 - Dot 加 `hostMachineIds: string[]`（默认空）：这个 Dot 能在哪几台服务器上派电脑任务。和现在的 `allowHostAgents`（C/entities.ts:182）并列，只能在网页上改（待你确认，第 20 节第 16 题）。
@@ -780,7 +780,7 @@ Machine = {
 1. **类型上必填**：`SpawnSpec.machine`、`gitFor(machineId)`、`machineOf(ws)`、`probeProject(machineId, ...)`、`Host` 参数，都没有默认值。
 2. **容器前缀**：远端进程记录的 `container` 是 `remote:<机器编号>:<boot id>:<内层>`。
 3. **本机后端拒绝远端记录**：`linux.ts`、`windows.ts`、`pgroup.ts` 的 `cleanupRecord`、`terminate` 看到 `remote:` 前缀直接抛错；`RemoteBackend` 看到不是 `remote:` 的也抛错。
-4. **绊线测试**（15.2）：假远端测试里，本机的 `node:fs`、`node:child_process` 一碰到服务器路径（测试用的临时 home 前缀）就抛错；`S/git/`、`S/workspace/` 静态检查不许直接 import `node:fs`、`node:child_process`（只许经 `Host`）；Windows 模拟（`pathApi = win32`、`platform = "win32"`）下再跑一遍远端用例，确认远端路径没被本机的 `path` 处理过。
+4. **绊线测试**（15.1）：假远端测试里，本机的 `node:fs`、`node:child_process` 一碰到服务器路径（测试用的临时 home 前缀）就抛错；`S/git/`、`S/workspace/` 静态检查不许直接 import `node:fs`、`node:child_process`（只许经 `Host`）；Windows 模拟（`pathApi = win32`、`platform = "win32"`）下再跑一遍远端用例，确认远端路径没被本机的 `path` 处理过。
 
 ### 12.5 迁移和读模型
 
