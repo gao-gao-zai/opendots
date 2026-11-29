@@ -885,3 +885,100 @@ Machine = {
 - **ssh 密钥不离开你的电脑：** `ForwardAgent=no`。服务器上的 git 凭据是服务器自己的。
 - **单用户前提：** 同一台服务器上的别的用户能看到进程列表、能连 127.0.0.1 上的转发端口。转发端口要汇报令牌才能用，但令牌在 Agent 进程的环境和参数里，`/proc` 能看到。所以只支持你一个人用的服务器（待你确认，D-352）。
 - **同一个账号下的 Agent 能干什么：** 沙箱里的 Agent 受拒绝读取清单限制（8.4）。完全访问的 Agent、没有沙箱的机器上的 Agent，能读写你账号在服务器上能碰的所有东西，包括 `~/.opendots-remote/` 下面别的工作区和运行记录。它最多能：让助手杀错进程（助手按 4.4 的身份核对挡掉大部分）、伪造汇报（只能伪造自己的，令牌按 Agent 分）。它碰不到本机。
+
+---
+
+## 15. 测试
+
+自动测试一律不连真服务器（你的要求第 4 条）。真服务器只用在实测（第 16 节）和验收（第 17 节）。
+
+### 15.1 假远端测试台（testkit）
+
+`packages/testkit/src/fake-remote.ts`：
+
+- **假 ssh**：一个小程序，收和真 ssh 一样的参数，核对参数是 14.1 那一套（多一个少一个都失败），然后在临时 home（`odr-remote-<随机数>`）里用 `sh -c` 跑那条固定的远端命令。这样 `sh -s` 的探测、安装脚本和 `run.sh` 都是真跑的。
+- **助手**：真的 `helper.mjs`（testkit 全局准备时打一次包，3.5），跑在本机 Node 上。
+- **假 codex、假 claude-runner**：用现有的 `fake-codex.ts`、`fake-claude-runner.ts`，放进临时 home 的 PATH 里。
+- **故障注入**：假 ssh 和助手之间夹一层，能丢字节、卡住不动、半关、改帧、发超限的帧、让助手被 SIGKILL。
+- **绊线**（12.4 第 4 条）：
+  - 用 `--import` 钩子包住本机的 `node:fs`、`node:child_process`，参数里出现临时 home 前缀就抛错（助手进程不挂这个钩子）。
+  - 静态检查：`S/git/`、`S/workspace/` 不许直接 import `node:fs`、`node:child_process`（加进现有的 lint 规则）。
+  - Windows 模拟：本机侧 `pathApi = win32`、`platform = "win32"` 再跑一遍远端用例。
+- **主要用例**：
+
+| 类别 | 用例 |
+| --- | --- |
+| 连接 | 登记、拿指纹、确认、连接；指纹变了拒绝；认证失败不重试；握手行前有垃圾输出；64 KiB 内没有握手行 |
+| 协议 | 超限断开；`RES` 编号对不上断开；校验不过断开；流量控制下慢读不丢数据 |
+| 断线就停 | 断线时 Agent 失败、Dot 收到消息、写锁不放；助手杀掉进程树；重连后确认、`process.exited`、写锁放、检查点补拍、Dot 收到消息 |
+| 清理 | 助手被 SIGKILL 后下次连上清掉；boot id 变了算没了；身份对不上算不知道；杀不掉的留着；放弃进程 |
+| 重启 | OpenDots 重启后远端记录不被本机清理碰；连上后确认 |
+| 执行器 | Codex、Claude 在假远端上跑一轮；条目换算；名字按机器唯一；远端条目设不了密钥 |
+| git | 建 worktree、检查点、合并、陈旧锁、复制被忽略的文件 |
+| 检查 | 在假远端跑检查和初始化；没沙箱的路径；断线时记"没跑完" |
+| Dot 读 | `workspace_read` 七种操作、`doc_diff` 翻页；符号链接、硬链接被拒；连不上不缓存 |
+| 转发 | 5.5 的路径矩阵 |
+| clone | 地址校验表；失败清目标；断线留目标 |
+| 电脑任务 | 指定机器；写租约按机器；`hostMachineIds` 外的拒绝 |
+| 防漏 | 远端记录交给本机后端抛错；本机记录交给远端后端抛错；绊线 |
+
+### 15.2 本机 sshd 端到端（可选）
+
+S1 块：机器上有 `sshd` 时，用临时的主机密钥、临时的用户密钥、只监听 127.0.0.1 的 sshd 起一个，真 ssh 连自己跑几条主要用例（连接、断线就停、重连清理、一轮 Codex）。没有 sshd 时跳过，不算失败。不碰你的 `~/.ssh`（用 `-F` 指定临时的配置文件，`-i` 指定临时密钥）。
+
+### 15.3 只能在真服务器上验的
+
+- 真的 systemd 用户 scope、cgroup 在非登录 ssh 会话里能不能用（X5）。
+- 真 codex 的沙箱（bubblewrap）和 app-server（X6、X13）。
+- 真 claude、SDK 从 npm 装（X10）。
+- Windows 自带 OpenSSH 的行为（X8）。
+- 延迟对合并、Dot 读的影响（X11）。
+
+每块合并前照现在跑全套：`pnpm typecheck`、`pnpm lint`、`pnpm test`（完整 testkit）。
+
+---
+
+## 16. 实测清单
+
+规则：**不调任何模型**（codex、claude 只跑 `--version`、登录检测、`codex sandbox` 这类不请求模型的命令）；**碰服务器登录之前先问你**（用哪台、用哪个账号、能不能装 bubblewrap、能不能 `npm install`）。结果写进 `docs/spikes/m7-remote.md`，推翻了正文就改正文。
+
+| 编号 | 测什么 | 影响哪里 |
+| --- | --- | --- |
+| X1 | `sh -s` 带 2～3 MB 的 here-doc；`run.sh` 的 `IFS= read -r` 在 dash 和 bash 下不多读；sshd 起命令的工作目录是不是 home；shell 启动文件往 stdout 打东西时握手行扫描；心跳数字 | 3.5、3.6 |
+| X2 | 服务器上 Node 22、24 跑助手、runner（本机要求 Node ≥ 24.15，助手和 runner 用 tsdown 按 node22 目标打包，复用的 server 代码里有没有 24 才有的 API）；最低版本 | 3.5，第 20 节第 6 题 |
+| X3 | ssh 断开（拔网、杀本机 ssh、杀本机 OpenDots）后助手多久读到 EOF；sshd 的 `ClientAlive*` 默认值的影响 | 4.3 |
+| X4 | 非交互 shell、`-lc`、`-ic` 各能找到 nvm、`~/.local/bin` 里的程序吗 | 3.5 |
+| X5 | 非登录 ssh 会话里 `systemd-run --user --scope` 能不能用；委派 cgroup；进程组方式下 bubblewrap 子进程能不能逃出 | 4.1 |
+| X6 | 服务器上 `codex app-server` 在 stdin EOF 时退不退；`codex sandbox` 探测；没有 bubblewrap 时报什么 | 4.3、8.3 |
+| X7 | Codex、Claude 连汇报 MCP 时的 Host 头带不带端口；`NO_PROXY` 认不认 | 5.3、5.4 |
+| X8 | Windows 自带 OpenSSH：14.1 的每个选项认不认；带空格、`%` 的路径；`windowsHide` 下有没有窗口闪；ssh-agent 服务 | 14.1 |
+| X9 | 14.2 的拿指纹做法（包括 ProxyJump）；`ssh-keyscan` 退路 | 14.2 |
+| X10 | 服务器 npm 装 SDK（`--ignore-scripts`、`--omit=optional`）；SDK 找服务器的 claude；`settingSources: ["user"]` 下 OpenDots 的权限设置盖不盖得住；CC Switch 写的配置在哪 | 8.2 |
+| X11 | 往返延迟：建 worktree、检查点、合并（O(N²) 的 `merge-tree`）、Dot 读各要多久 | 6.5 |
+| X12 | 服务器 git 版本；clone 用服务器凭据（https 的 credential helper、ssh 密钥） | 6.1、第 10 节 |
+| X13 | 服务器上 Codex 拒绝读取和可写目录的优先顺序（拒绝读取清单里有 `~/.opendots-remote/clients/<别的实例>/`，可写的是这个实例下的 worktree） | 8.4 |
+| X14 | 服务器上的电脑任务：工作文件目录、node 路径、完全访问和工作区可写两档 | 第 11 节 |
+
+X0 块（第 21 节）把 X1–X6、X8、X9、X12 先做掉，其余的跟着用到它们的块做。
+
+---
+
+## 17. 验收
+
+用你给的服务器，**Linux 电脑和 Windows 电脑各做一遍**。每条写结果和证据（截图、日志片段、事件编号），记在 `release/验收记录-m7.md`。验收里会真的调模型，跑之前先问你。
+
+1. 登记机器：拿指纹、在服务器上核对、确认；检测表对得上服务器的实际情况。
+2. 缺东西：临时把 Node 路径改错 → 检测表报缺、给命令；改回来恢复。
+3. 装 SDK：点"让服务器装 SDK"，装完 Claude 条目可用。
+4. 登记服务器上已有的项目；在服务器上 clone 一个私有仓库并登记。
+5. Codex@服务器：建工作区、派活、跑完、汇报回来、检查点、项目检查、合并。
+6. Claude@服务器：同上跑一轮，花费显示为 CLI 报的或"未知"。
+7. Dot 用 `workspace_read`、`doc_diff` 读服务器上的文件。
+8. 断线：Agent 跑着时断网（或杀本机的 ssh）→ Agent 停下、Dot 收到消息、写锁不放；服务器上 `ps` 看不到 Agent 的进程。
+9. 重连：网络恢复 → 自动重连、确认清掉、写锁放开、Dot 收到消息；给 Agent 发消息能接着做。
+10. OpenDots 被强杀再启动 → 服务器上的进程没了；连上后确认、写锁放开。
+11. 放弃进程：断网状态下点"放弃"→ 写锁放开，提示写明了风险。
+12. 服务器上的电脑任务：在 `hostMachineIds` 里的机器上派一个，跑完；不在的被拒。
+13. 没有沙箱（如果你的服务器有 bubblewrap，就临时在机器设置里把 codex 换成一个报错的包装脚本）：只能完全访问、每次要批准、检查走"跳过"。
+14. 转发只放 `/mcp`：在服务器上用 curl 打转发端口的 `/p/`、`/dot-mcp`，都 404。
+15. 代理：机器设置里填一个代理，Codex、clone 走它；清掉后用服务器自己的。
