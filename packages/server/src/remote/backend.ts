@@ -350,7 +350,7 @@ export class RemoteProcessManager {
     void session.closed.then(() => {
       mine.off();
       this.sessions.delete(session);
-      for (const e of [...mine.entries.values()]) {
+      for (const e of mine.entries.values()) {
         if (e.exit !== null || e.done) continue;
         e.exitSeen.resolve();
         // 还在起的由 spawn 那一路处理（请求会收到 ConnectionClosedError，或者登记上以后看到连接已断）
@@ -430,6 +430,8 @@ export class RemoteProcessManager {
     e.done = true;
     e.lost = true;
     for (const c of e.channels) c.destroy();
+    // 连接管理也在会话关掉时报 offline：让它先报上（它先挂的监听，一般已经报了；这里再让一轮，不靠监听的先后）
+    await new Promise<void>((r) => setImmediate(r));
     const settled = this.deps.linkSettled?.(e.machineId);
     if (settled) await Promise.race([settled.catch(() => {}), delay(LINK_SETTLE_TIMEOUT_MS)]);
     this.settle(e, { code: null, signal: null, lost: true });

@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// P1 的端到端测试台（m7-spec 3.2、4.4、4.6）：core 用 CoreSim（真的决策函数、内存读模型），连接管理是正式的 MachineRegistry，
+// 进程管理器是正式的 createProcessManager + RemoteProcessManager，服务器是 T1 的假远端（假 ssh、临时 home、真助手）。
+// 命令总线直接交给 CoreSim，读模型也是它的，所以 machine.link、machine.cleaned、process.* 都走 K4 的真处理。
+import { join } from "node:path";
+import * as posix from "node:path/posix";
+import { tmpdir } from "node:os";
+import {
+  CODEX_CAPABILITIES,
+  remoteRuntimeId,
+  type AgentRuntime,
+  type Command,
+  type CommandBodyInput,
+  type CommandOutcome,
+  type ManagedChild,
+  type SpawnSpec,
+} from "@opendots/contracts";
+import { builtinRuntime } from "@opendots/core";
+import { CoreSim } from "@opendots/core/testing";
+import { createProcessManager } from "../../server/src/process/manager.ts";
+import type { Backend } from "../../server/src/process/backend.ts";
+import { MachineRegistry } from "../../server/src/remote/registry.ts";
+import { RemoteProcessManager } from "../../server/src/remote/backend.ts";
+import { ensureHelperBundle, FAKE_REMOTE_MARKER, type FakeRemote, type HelperBundle, realFs, startFakeRemote } from "../src/index.ts";
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+export async function until(cond: () => boolean, timeoutMs = 20_000, what = "条件"): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`等太久：${what}`);
+    await sleep(20);
+  }
+}
+
+/** 本机的后端一碰就抛错：远端的进程不许走到这里（12.4 第 3 条）。 */
+export const forbiddenBackend: Backend = {
+  strategy: async () => {
+    throw new Error("本机后端被碰了");
+  },
+  launch: () => {
+    throw new Error("本机后端被碰了");
+  },
+  cleanupRecord: async () => {
+    throw new Error("本机后端被碰了");
+  },
+} as unknown as Backend;
+
+export interface Submitted {
+  cmd: Command;
+  outcome: CommandOutcome;
+}
+
+export interface P1World {
+  s: CoreSim;
+  remote: FakeRemote;
+  reg: MachineRegistry;
+  rpm: RemoteProcessManager;
+  pm: ReturnType<typeof createProcessManager>;
+  m: string;
+  dotId: string;
+  remoteWs: string;
+  repo: string;
+  submitted: Submitted[];
+  /** 拿指纹 → 确认 → 连上（走 core 的 machine.probe、machine.confirm_host_key、machine.connect 动作）。 */
+  connect(): Promise<void>;
+  /** 派一个服务器上的 Agent（只读），返回 agentId；agent.start 动作留着。 */
+  spawnAgent(): string;
+  /** 照驱动的做法起这个 Agent 的进程（经进程管理器）。 */
+  spawnProcess(agentId: string, command: string, args: string[], env?: Record<string, string>): Promise<ManagedChild>;
+  /** agent.start 成功、这一轮跑起来。 */
+  boot(agentId: string, processId: string): void;
+  ofType(type: string): Submitted[];
+  dispose(): Promise<void>;
+}
+
+let bundle: HelperBundle | null = null;
+export async function helperBundle(): Promise<HelperBundle> {
+  bundle ??= await ensureHelperBundle();
+  return bundle;
+}
+
+function remoteRuntime(s: CoreSim, machineId: string): AgentRuntime {
+  const base = builtinRuntime("rt:codex", s.now)!;
+  const id = remoteRuntimeId("codex", machineId);
+  const rt: AgentRuntime = {
+    ...base,
+    id,
+    name: "Codex@box",
+    source: "machine",
+    enabled: true,
+    accountId: `acc:${id.slice(3)}`,
+    machineId,
+    remote: { executable: null, configDir: null, readUserSettings: null },
+    modelApi: null,
+    launch: null,
+    claude: null,
+    status: { ...base.status, state: "ready", version: "fixture", capabilities: CODEX_CAPABILITIES },
+  };
+  s.state.applyEvent({ type: "runtime.updated", payload: rt });
+  return rt;
+}
+
+export async function p1World(opts: { platform?: NodeJS.Platform; backoffMs?: number[] } = {}): Promise<P1World> {
+  const b = await helperBundle();
+  const fs = realFs();
+  const s = new CoreSim(new Date().toISOString());
+  const submitted: Submitted[] = [];
+  const bus = {
+    async submit(cmd: Command): Promise<CommandOutcome> {
+      // 每条命令往前走 1 毫秒：machine.cleaned 按 link.since 和进程记录的 updatedAt 比先后（4.4）
+      s.advance(1);
+      let outcome: CommandOutcome;
+      try {
+        const r = s.try(cmd.actor, cmd.body as CommandBodyInput, cmd.commandId);
+        outcome = r.ok
+          ? { status: "accepted", commandId: cmd.commandId, sequence: s.state.lastSequence(), result: r.result, duplicate: false }
+          : { status: "rejected", commandId: cmd.commandId, code: r.code as never, message: r.message, duplicate: false };
+      } catch (e) {
+        outcome = { status: "rejected", commandId: cmd.commandId, code: "internal" as never, message: e instanceof Error ? e.message : String(e), duplicate: false };
+      }
+      submitted.push({ cmd, outcome });
+      return outcome;
+    },
+  };
+
+  // 本机的 Dot 和项目（照 core 测试的 setup）
+  const local = s.run("user", { type: "project.create", payload: { name: "demo", rootPath: "/tmp/demo", isGitRepo: true, defaultBranch: "main" } }).result as { projectId: string };
+  const dotId = (s.run("user", { type: "dot.create", payload: { workflowPolicy: "off", name: "小点", model: { provider: "faux", modelId: "faux-1" }, projectIds: [local.projectId] } }).result as { dotId: string }).dotId;
+  const rot = s.one("dot.session.rotate");
+  s.run("runtime", { type: "dot.session.rotated", payload: { dotId, oldSessionId: null, newSession: { nonce: "abcd1234", systemPrompt: "sys", tools: [] } } });
+  s.succeed(rot);
+  s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
+  const m = (s.run("user", { type: "machine.create", payload: { name: "box", sshAlias: "box", singleUserAck: true } } as CommandBodyInput).result as { machineId: string }).machineId;
+
+  const remote = await startFakeRemote({ alias: "box", machineId: m });
+  remote.installBin("getent", `#!/bin/sh\nprintf 'x:x:%s:0::%s:/bin/sh\\n' "$(id -u)" '${remote.home}'\n`);
+  const localDir = fs.mkdtempSync(join(tmpdir(), "odr-p1-local-"));
+  const repo = posix.join(remote.home, "repo");
+  fs.mkdirSync(repo, { recursive: true });
+
+  let n = 0;
+  const reg = new MachineRegistry({
+    store: s.state as never,
+    bus,
+    clock: { now: () => new Date().toISOString(), nowMs: () => Date.now() },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    platform: "linux",
+    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/", LANG: "C.UTF-8" },
+    knownHostsPath: join(localDir, "remote", "known_hosts"),
+    pendingKeysPath: join(localDir, "remote", "pending_known_hosts"),
+    tmpDir: join(localDir, "tmp"),
+    payload: async () => ({ helper: fs.readFileSync(b.file), runner: null }),
+    sshProgram: () => remote.sshPath,
+    newId: () => `id${++n}`,
+    tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
+  });
+  const ids = { newId: (k: Parameters<CoreSim["newId"]>[0]) => s.newId(k) };
+  const clock = { now: () => s.now, nowMs: () => Date.now() };
+  const rpm = new RemoteProcessManager({
+    sink: bus,
+    ids,
+    clock,
+    session: (id) => reg.get(id)?.current ?? null,
+    linkSettled: async (id) => {
+      await reg.get(id)?.link.idle();
+    },
+    streamCloseTimeoutMs: 2_000,
+    terminateTimeoutMs: 5_000,
+  });
+  const pm = createProcessManager({
+    sink: bus,
+    ids,
+    clock,
+    platform: opts.platform ?? "linux",
+    paths: { dataDir: localDir } as never,
+    backend: forbiddenBackend,
+    remote: rpm,
+  });
+  const ctx = { attempt: 1, signal: new AbortController().signal } as never;
+  let remoteWs = "";
+
+  const w: P1World = {
+    s,
+    remote,
+    reg,
+    rpm,
+    pm,
+    m,
+    dotId,
+    get remoteWs() {
+      return remoteWs;
+    },
+    repo,
+    submitted,
+    async connect() {
+      const probe = s.one("machine.probe");
+      await reg.handlers()["machine.probe"](probe as never, ctx);
+      s.succeed(probe);
+      const fps = s.get("machines", m).pendingHostKeys;
+      if (fps === null) throw new Error("没拿到指纹");
+      s.run("user", { type: "machine.confirm_host_key", payload: { machineId: m, fingerprints: fps } } as CommandBodyInput);
+      const conn = s.one("machine.connect");
+      await reg.handlers()["machine.connect"](conn as never, ctx);
+      s.succeed(conn);
+      await until(() => reg.get(m)?.status === "ready" && s.get("machines", m).link.state === "ready", 30_000, "连上");
+      remoteRuntime(s, m);
+      const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: repo, isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
+      s.run("user", { type: "dot.update", payload: { dotId, projectIds: [local.projectId, prj.projectId] } });
+      remoteWs = prj.workspaceId;
+    },
+    spawnAgent() {
+      const r = s.run("user", { type: "agent.spawn", payload: { dotId, workspaceId: remoteWs, title: "看代码", brief: "读一下 README", preset: "read_only" } });
+      return (r.result as { agentId: string }).agentId;
+    },
+    spawnProcess(agentId, command, args, env = {}) {
+      const a = s.get("agents", agentId);
+      const spec: SpawnSpec = {
+        machine: { kind: "remote", machineId: m },
+        owner: { kind: "agent", id: agentId },
+        agentId,
+        generation: a.generation,
+        command,
+        args,
+        cwd: repo,
+        env: { PATH: "/usr/bin:/bin", [FAKE_REMOTE_MARKER]: remote.id, ...env },
+      };
+      return pm.spawn(spec);
+    },
+    boot(agentId, processId) {
+      const eff = s.one("agent.start", (e) => (e.body.payload as { agentId?: string }).agentId === agentId);
+      s.succeed(eff, { nativeThreadId: `thr-${agentId.slice(-4)}`, processId, headCommit: "c0ffee" } as never);
+      const a = s.get("agents", agentId);
+      s.ingest(agentId, { type: "turn.updated", turnId: a.currentTurnId!, status: "running", nativeTurnId: "t1" });
+    },
+    ofType(type) {
+      return submitted.filter((x) => x.cmd.body.type === type);
+    },
+    async dispose() {
+      await reg.shutdown(5_000).catch(() => {});
+      reg.kill();
+      await remote.dispose();
+      fs.rmSync(localDir, { recursive: true, force: true });
+    },
+  };
+  return w;
+}
