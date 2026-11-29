@@ -103,6 +103,8 @@ export function createHelperRuntime(opts: RuntimeOptions): {
     },
     // 4.3：先关转发端口（第 1 步）；沙箱探测、平台 git 结束、清平台容器，再交给进程管理收尾（它最后放锁）
     shutdown: async () => {
+      // 先同步记下正在收尾：同一时刻被取消的 clone、装 SDK 看到它就把杀、删留给 service.shutdown
+      service.beginShutdown();
       await ingress.close().catch((e: unknown) => opts.log(`关转发端口出错：${e instanceof Error ? e.message : String(e)}`));
       // 沙箱探测先停（它也在平台容器里跑），再等平台 git
       await probe?.shutdown().catch((e: unknown) => opts.log(`沙箱探测收尾出错：${e instanceof Error ? e.message : String(e)}`));

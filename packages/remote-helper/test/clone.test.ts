@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloneArgs, cloneEnv, parseProgressLine } from "../src/clone.ts";
 import { instanceLayout } from "../src/proc/layout.ts";
+import { createProcFs, type ProcFs } from "../src/proc/procfs.ts";
 import { runRecordSchema } from "../src/proc/records.ts";
 import { helperHelloSchema, type LocalHello, projectCloneResultSchema, RpcClient } from "../src/protocol/index.ts";
 import { createHelperRuntime } from "../src/runtime.ts";
@@ -48,6 +49,7 @@ exit 0
 interface StartOpts {
   settings?: Partial<LocalHello["settings"]>;
   serverEnv?: NodeJS.ProcessEnv;
+  procfs?: ProcFs;
 }
 
 async function start(o: StartOpts = {}) {
@@ -71,7 +73,7 @@ async function start(o: StartOpts = {}) {
     log: (l) => logs.push(l),
     facts: async () => testFacts(),
     heartbeat: null,
-    process: { force: "pgroup", killWaitMs: 8000, descendantIntervalMs: 50, lockTermWaitMs: 500 },
+    process: { force: "pgroup", killWaitMs: 8000, descendantIntervalMs: 50, lockTermWaitMs: 500, ...(o.procfs ? { procfs: o.procfs } : {}) },
     clone: { serverEnv: o.serverEnv ?? { PATH: PATH_ENV, HOME: work, SECRET: "s3cret" }, progressIntervalMs: 0 },
   });
   const local = connectLocal(stdout, stdin);
@@ -225,7 +227,8 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     const ac = new AbortController();
     const p = t.rpc.request("project.clone", { cloneId: cloneId(), url: "https://h.example/hang.git", targetPath: join(t.work, "r"), branch: null }, { signal: ac.signal });
     p.catch(() => {});
-    await waitFor(() => existsSync(join(t.binDir, "pid")));
+    // 等到换行：读到空文件会得到 pid 0，reaper 收尾时 kill(0) 会杀掉整个测试进程组
+    await waitFor(() => existsSync(join(t.binDir, "pid")) && readFileSync(join(t.binDir, "pid"), "utf8").endsWith("\n"));
     const pid = Number(readFileSync(join(t.binDir, "pid"), "utf8"));
     reaper.add(pid);
     expect(t.leftovers()).toHaveLength(1);
@@ -240,7 +243,8 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     const id = cloneId();
     const p = t.rpc.request("project.clone", { cloneId: id, url: "https://h.example/hang.git", targetPath: join(t.work, "r"), branch: null });
     p.catch(() => {});
-    await waitFor(() => existsSync(join(t.binDir, "pid")));
+    // 等到换行：读到空文件会得到 pid 0，reaper 收尾时 kill(0) 会杀掉整个测试进程组
+    await waitFor(() => existsSync(join(t.binDir, "pid")) && readFileSync(join(t.binDir, "pid"), "utf8").endsWith("\n"));
     const pid = Number(readFileSync(join(t.binDir, "pid"), "utf8"));
     reaper.add(pid);
     const rec = runRecordSchema.parse(JSON.parse(readFileSync(join(t.layout.runsDir, `${id}.json`), "utf8")));
@@ -249,6 +253,29 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     await expect(t.rpc.request("proc.list", {})).resolves.toEqual({ processes: [] });
     await expect(t.rpc.request("proc.terminate", { processId: id })).rejects.toMatchObject({ code: "unknown_process" });
     // 本机这一端在这个测试台里收不到 EOF（助手的 stdout 不结束），请求不等它回
+    await t.stop();
+    expect(alive(pid)).toBe(false);
+    expect(t.leftovers()).toEqual([]);
+    expect(t.records()).toEqual([]);
+    expect(existsSync(join(t.work, "r"))).toBe(false);
+  });
+
+  it("断线时 git 刚起来、运行还没登记好：收尾等它登记完再杀，不漏", async () => {
+    // 起进程之后、登记进运行表之前要读一次 /proc/<pid>/stat：在机器很忙时这一步慢，断线正好落在这中间
+    const real = createProcFs();
+    const slow = { on: false };
+    const procfs: ProcFs = { ...real, stat: async (pid) => {
+      if (slow.on) await new Promise((r) => setTimeout(r, 400));
+      return real.stat(pid);
+    } };
+    const t = await start({ procfs });
+    const id = cloneId();
+    slow.on = true;
+    const p = t.rpc.request("project.clone", { cloneId: id, url: "https://h.example/hang.git", targetPath: join(t.work, "r"), branch: null });
+    p.catch(() => {});
+    await waitFor(() => existsSync(join(t.binDir, "pid")) && readFileSync(join(t.binDir, "pid"), "utf8").endsWith("\n"));
+    const pid = Number(readFileSync(join(t.binDir, "pid"), "utf8"));
+    reaper.add(pid);
     await t.stop();
     expect(alive(pid)).toBe(false);
     expect(t.leftovers()).toEqual([]);

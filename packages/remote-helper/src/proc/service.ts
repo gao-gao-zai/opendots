@@ -163,7 +163,10 @@ export class ProcessService {
   private readonly runs = new Map<string, Run>();
   /** 重连清理判成没了、等本机收到 HELLO 后再删的记录。 */
   private closing = false;
-  /** 还没回的 proc.spawn：收尾时等它们起完（或失败）再杀，免得漏掉断线那一刻刚起来的进程。 */
+  /**
+   * 还没起完的进程（proc.spawn 和助手自己起的 clone、npm）：收尾时等它们起完（或失败）再杀，免得漏掉断线那一刻刚起来的进程。
+   * 进程起了以后要等容器就绪、读一次启动时间才登记进 runs，机器忙时这段能有几百毫秒。
+   */
   private readonly spawning = new Set<Promise<unknown>>();
   private preparing: Promise<unknown> | null = null;
   private tracker: NodeJS.Timeout | null = null;
@@ -620,11 +623,21 @@ export class ProcessService {
    * 助手自己起的进程（clone，10.3）：照 4.2 记运行记录（owner 是 helper），不经本机的通道：stdin 一开始就关，stdout 读空，
    * stderr 交给 onStderr。退出时不发 proc.exited，`exited` 在进程树确认结束后 resolve。用完调 forgetOwned。
    */
-  async spawnOwned(o: OwnedSpawn): Promise<OwnedRun> {
-    if (this.closing || this.facts === null) throw new OpError(PROC_ERROR.closing, "助手正在收尾");
+  spawnOwned(o: OwnedSpawn): Promise<OwnedRun> {
+    if (this.closing || this.facts === null) return Promise.reject(new OpError(PROC_ERROR.closing, "助手正在收尾"));
+    // 起完之前收尾已经开始的：收尾等它登记进 runs 再一起杀（不然收尾拍的那份表里没有它，git 会一直跑着）
+    const p = this.doSpawnOwned(o);
+    const tracked = p.catch(() => {});
+    this.spawning.add(tracked);
+    void tracked.finally(() => this.spawning.delete(tracked));
+    return p;
+  }
+
+  private async doSpawnOwned(o: OwnedSpawn): Promise<OwnedRun> {
     if (this.runs.has(o.processId) || (await this.recordExists(o.processId))) {
       throw new OpError(PROC_ERROR.duplicate, `进程编号 ${o.processId} 已经用过了`);
     }
+    if (this.closing) throw new OpError(PROC_ERROR.closing, "助手正在收尾");
     if (o.scratch !== null && !(o.kind === "clone" && isCloneScratch(o.scratch)) && !isInside(this.layout.instanceDir, o.scratch)) {
       throw new OpError(PROC_ERROR.badScratch, "scratch 不合格");
     }
@@ -925,12 +938,22 @@ export class ProcessService {
   // ---- 断线（4.3） ----
 
   /**
+   * 断线了，马上记成"正在收尾"（收尾的其余几步之前：先关转发端口、等平台 git 都要时间）。
+   * 断线同时会取消还没回的请求：clone、装 SDK 看到正在收尾就不自己杀、删，交给 shutdown 一起做，
+   * 免得它们自己的清理还没做完，shutdown 已经因为进程结束了而跳过它、助手跟着退出。
+   */
+  beginShutdown(): void {
+    this.closing = true;
+    if (this.tracker !== null) clearInterval(this.tracker);
+    this.tracker = null;
+  }
+
+  /**
    * 4.3 的 2～5 步：对每个还在跑的杀整棵树，最多等 10 秒；确认没了的删 scratch（记录留着，见文件头）；放开锁。
    * 转发端口（第 1 步）由 R1 在调这里之前关。
    */
   async shutdown(): Promise<void> {
-    this.closing = true;
-    if (this.tracker !== null) clearInterval(this.tracker);
+    this.beginShutdown();
     if (this.preparing !== null) await this.preparing;
     await Promise.all(this.spawning);
     if (this.killerInst !== null) {

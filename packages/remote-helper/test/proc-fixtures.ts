@@ -53,6 +53,8 @@ export class Reaper {
   private readonly dirs: string[] = [];
   readonly children: ChildProcess[] = [];
   add(pid: number): number {
+    // 0、负数、1 号进程不收：kill(0) / kill(-n) 是按进程组杀，会把测试自己也带走
+    if (!Number.isInteger(pid) || pid <= 1) throw new Error(`不收这个 pid：${pid}`);
     this.pids.add(pid);
     return pid;
   }
