@@ -796,3 +796,92 @@ Machine = {
 **判重：** `project.create` 现在只按 `rootPath` 判重（K/handlers/project.ts:143），改成按 `(machineId, rootPath)`。`request.ts:97` 按路径找工作区的地方同样加机器。
 
 **搬数据目录：** `relocate`（S/runtime/data-dir/relocate.ts:176-193、service.ts:540）只改本机 worktree 的路径，远端的工作区（`machineId` 不为 null）跳过，不碰。
+
+---
+
+## 13. 网页
+
+### 13.1 设置 → 机器（新标签页）
+
+`W/pages/settings/MachinesSettings.tsx`，`SettingsPage.tsx:34` 的 `TABS` 里放在"项目"前面。
+
+- **列表**：名字、ssh 别名、状态（已连接 / 连接中 / 连不上（原因）/ 主机指纹变了 / 认证失败 / 不支持）、上次连上的时间、"有 N 个进程没确认清掉"。
+- **添加**：2.1 的表单；"只有我一个人用"的勾选和说明。
+- **指纹**：2.2 的确认卡，新旧指纹对照。
+- **检测表**：2.3 的表；每项缺了给命令（带复制按钮）；"重新检测"按钮。
+- **机器设置**：程序路径、代理（9.1）、电脑任务并发上限。
+- **按钮**：连接、断开、让服务器装 SDK（带进度）、放弃这台机器上的进程（4.5，二次确认）、删除（有进程没确认时不能点，写原因）。
+- 删除后显示服务器上要手动删的目录和命令（第 20 节第 9 题）。
+
+### 13.2 别的页面
+
+| 页面 | 改什么 |
+| --- | --- |
+| 项目（`ProjectsSettings.tsx`） | 新建表单三种来源（2.4）；列表显示"在 gpu1 上"；clone 的进度条 |
+| 执行器（`RuntimesSettings.tsx`、`RuntimeCard.tsx`） | 按机器分组：本机一组，每台机器一组；远端条目只显示 `remote` 的三项设置，不显示模型接口、密钥 |
+| Agent 表单（`W/pages/agents/AgentForm.tsx`） | 电脑任务多一个"在哪台机器上"的选择（只列这个 Dot 的 `hostMachineIds` 里的）；工作区任务的条目下拉只列这台机器的 |
+| Agent 列表和详情 | 显示"在 gpu1 上"；`machine_unavailable` 的排队原因；断线停下的原因 |
+| 电脑任务环境（`HostEnvironment.tsx`） | 远端的经助手读，连不上时提示 |
+| Dot 设置（`DotsSettings.tsx`） | `hostMachineIds` 多选，和"允许电脑任务"放一起 |
+| 顶部横幅 | 有机器连不上并且上面有 Agent 停下时显示（2.6） |
+| 审批卡 | 远端的派活、电脑任务写明在哪台服务器上；没有沙箱的写风险（8.3） |
+| 通知设置 | 新分类"机器连接" |
+
+不新增看服务器文件、diff 的页面（7.5）。
+
+---
+
+## 14. 安全
+
+### 14.1 ssh 命令行
+
+固定这样拼（`S/remote/ssh.ts`），参数是数组，不经 shell：
+
+```
+<ssh 绝对路径> -T -e none
+  -o BatchMode=yes
+  -o StrictHostKeyChecking=yes
+  -o UserKnownHostsFile=<数据目录>/remote/known_hosts
+  -o HostKeyAlias=<机器编号>
+  -o UpdateHostKeys=no
+  -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes
+  -o PermitLocalCommand=no
+  -o ControlMaster=no -o ControlPath=none
+  -o RemoteCommand=none -o RequestTTY=no
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+  -o ConnectTimeout=20 -o LogLevel=ERROR
+  [-p <端口>] -- <ssh 别名> <固定的远端命令>
+```
+
+- 固定的远端命令只有三个：`sh -s`（探测、安装）、`sh .opendots-remote/run.sh`（主连接）、拿指纹时的 `exit`。参数全经 stdin。
+- `-o` 写在命令行上，优先于你 `~/.ssh/config` 里的同名项（ssh 取第一次出现的值）。`ProxyJump`、`IdentityFile`、`User` 这些照你的配置。
+- `HostKeyAlias=<机器编号>`：known_hosts 里按机器编号记，别名、端口、跳板机变了不影响核对。
+- `UserKnownHostsFile` 的路径里 `%` 转义成 `%%`（ssh 会展开 `%` 记号）；路径带空格时加双引号。Windows 上的写法待实测（X8）。
+- **ssh 程序**：Linux 用 PATH 里的 `ssh`，解析成绝对路径后记下；Windows 用 `%SystemRoot%\System32\OpenSSH\ssh.exe`。网页上可以改（第 20 节第 15 题）。Windows 上 `windowsHide: true`，不 `detached`。
+- **ssh 的环境变量**：白名单，只有 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`LANG`，Windows 上加 `SystemRoot`、`USERPROFILE`、`HOMEDRIVE`、`HOMEPATH`、`APPDATA`、`LOCALAPPDATA`、`ProgramData`。OpenDots 自己的变量、密钥一个都不带。
+- **stderr**：只留最后 64 KiB，记日志前打码。
+
+### 14.2 拿主机指纹
+
+1. 用一个临时的 known_hosts 文件，`StrictHostKeyChecking=accept-new`、`PreferredAuthentications=none`、`BatchMode=yes`，远端命令 `exit`。认证一定失败，但服务器的主机密钥已经写进临时文件（待实测 X9，包括走跳板机时）。
+2. 本机用 `ssh-keygen -lf <临时文件>` 算指纹，显示给你。
+3. 你确认后把这几行改成 `HostKeyAlias` 的名字写进正式的 known_hosts，删临时文件。
+4. 第 1 步不行时退回 `ssh-keyscan`（不认 `~/.ssh/config` 的跳板机，网页写明）。
+
+### 14.3 谁能干什么
+
+| 动作 | 你（网页） | 管理员令牌 | Dot |
+| --- | --- | --- | --- |
+| 登记、改、删机器，确认指纹，放弃进程，装 SDK | 能 | 不能 | 不能 |
+| clone | 能 | 不能 | 不能 |
+| 在已登记的机器上登记已有目录的项目 | 能 | 第 20 节第 2 题（推荐能） | 照现在的项目权限 |
+| 在服务器项目上建工作区、派 Agent | 能 | 照现在 | 照现在 |
+| 在服务器上派电脑任务 | 能 | 照现在 | 只在 `hostMachineIds` 里的机器上 |
+
+### 14.4 信任边界
+
+- **服务器是不可信的一方。** 助手、Agent 都在服务器上，可能被服务器上的东西改。本机对助手发来的每条东西都校验（3.6），不信它报的路径、编号、长度。
+- **不往服务器送的：** 本机的模型接口密钥、API 令牌、主密钥、`/p/` 的代理令牌、Dot 的对话、记忆。汇报令牌是唯一送过去的凭据，一代进程一个，只在那台机器的转发上认（5.3）。
+- **ssh 密钥不离开你的电脑：** `ForwardAgent=no`。服务器上的 git 凭据是服务器自己的。
+- **单用户前提：** 同一台服务器上的别的用户能看到进程列表、能连 127.0.0.1 上的转发端口。转发端口要汇报令牌才能用，但令牌在 Agent 进程的环境和参数里，`/proc` 能看到。所以只支持你一个人用的服务器（待你确认，D-352）。
+- **同一个账号下的 Agent 能干什么：** 沙箱里的 Agent 受拒绝读取清单限制（8.4）。完全访问的 Agent、没有沙箱的机器上的 Agent，能读写你账号在服务器上能碰的所有东西，包括 `~/.opendots-remote/` 下面别的工作区和运行记录。它最多能：让助手杀错进程（助手按 4.4 的身份核对挡掉大部分）、伪造汇报（只能伪造自己的，令牌按 Agent 分）。它碰不到本机。
