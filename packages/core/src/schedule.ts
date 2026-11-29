@@ -6,7 +6,7 @@ import { dispatchWorkflowOperations } from "./handlers/workflow.ts";
 import { workflowAgentProblem, workflowWorkspaceBlocker } from "./handlers/workflow-state.ts";
 import type { Draft } from "./draft.ts";
 import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
-import { staleSpawnReason } from "./handlers/agent.ts";
+import { noSandboxLevelProblem, staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
@@ -174,6 +174,8 @@ function startAgents(d: Draft): void {
       setAgent(d, a.id, { status: a.queuedFrom ?? "idle", queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
       continue;
     }
+    // 没有沙箱的服务器上还没开始、又不是完全访问的 Codex（m7-spec 8.3）：holdNoSandboxSpawns 已经转成 failed，存着的消息不拿去开会话
+    if (noSandboxLevelProblem(d, a)) continue;
     if (a.executionKind === "host") {
       const why = staleSpawnReason(d, a);
       if (why) {

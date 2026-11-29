@@ -216,6 +216,75 @@ describe("Dot、令牌都绕不过这次批准（m7-spec 8.3）", () => {
   });
 });
 
+describe("拒绝、停止以后再发消息也绕不过写明风险的卡片（N1 复核第 1 条）", () => {
+  /** 沙箱能用时派完全访问、批了普通卡；机器断着排队；探测成"用不了"、连上后建了写明风险的卡片。 */
+  function riskCardPending() {
+    const w = world(OK);
+    const { s, dotId, m, remoteWs } = w;
+    s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "offline", reason: "断了", lostProcessIds: [] } } as CommandBodyInput);
+    const a = spawn(s, dotId, remoteWs, { preset: "full_access" });
+    approve(s, a.approvalRequestId!);
+    patchMachine(s, m, { facts: { ...s.get("machines", m).facts, sandbox: NONE } as MachineFacts });
+    s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: ID_A } } as CommandBodyInput);
+    const risk = s.get("agents", a.agentId).spawnApprovalRequestId!;
+    expect(riskOf(s, risk)).toContain(WHERE);
+    return { ...w, agentId: a.agentId, risk };
+  }
+
+  function expectHeldForRiskCard(s: CoreSim, agentId: string, old: string) {
+    const agent = s.get("agents", agentId);
+    expect(agent).toMatchObject({ status: "queued", queuedReason: "spawn_approval", pendingIntent: "start" });
+    expect(agent.spawnApprovalRequestId).not.toBe(old);
+    expect(riskOf(s, agent.spawnApprovalRequestId!)).toContain(WHERE);
+    expect(startedOf(s, agentId)).toBe(false);
+    approve(s, agent.spawnApprovalRequestId!);
+    expect(startedOf(s, agentId)).toBe(true);
+  }
+
+  it("你拒绝了写明风险的卡片，Dot 再发消息：不启动，重建写明风险的卡片排队", () => {
+    const { s, agentId, risk } = riskCardPending();
+    s.run("user", { type: "request.respond", payload: { requestId: risk, by: "user", optionId: "reject" } });
+    expect(s.get("agents", agentId).status).toBe("stopped");
+    s.run("dot", { type: "agent.message.send", payload: { agentId, text: "接着干", from: "dot" } });
+    expectHeldForRiskCard(s, agentId, risk);
+  });
+
+  it("卡片还在等时 Dot 停了它，再发消息：不启动，重建写明风险的卡片排队", () => {
+    const { s, agentId, risk } = riskCardPending();
+    s.run("dot", { type: "agent.stop", payload: { agentId, by: "dot" } });
+    expect(s.get("agents", agentId).status).toBe("stopped");
+    s.run("dot", { type: "agent.message.send", payload: { agentId, text: "接着干", from: "dot" } });
+    expectHeldForRiskCard(s, agentId, risk);
+  });
+
+  it("外部程序对停下的 Agent 发消息：一样要批写明风险的卡片", () => {
+    const { s, agentId, risk } = riskCardPending();
+    s.run("user", { type: "request.respond", payload: { requestId: risk, by: "user", optionId: "reject" } });
+    const tok = clientToken(s);
+    s.run("client", { type: "agent.message.send", payload: { agentId, text: "接着干", from: "user" } } as CommandBodyInput, ids.clientApiCommand(tok, "m1"));
+    expectHeldForRiskCard(s, agentId, risk);
+  });
+
+  it("不是完全访问、停下了还没开始的，探测成\"用不了\"后再发消息：转为 failed，不启动，只告诉 Dot 一次", () => {
+    const { s, dotId, m, remoteWs } = world(OK);
+    s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "offline", reason: "断了", lostProcessIds: [] } } as CommandBodyInput);
+    const a = spawn(s, dotId, remoteWs, { preset: "workspace_write" });
+    s.run("dot", { type: "agent.stop", payload: { agentId: a.agentId, by: "dot" } });
+    expect(s.get("agents", a.agentId).status).toBe("stopped");
+    patchMachine(s, m, { facts: { ...s.get("machines", m).facts, sandbox: NONE } as MachineFacts });
+    s.run("runtime", { type: "machine.link", payload: { machineId: m, state: "ready", observedIdentity: ID_A } } as CommandBodyInput);
+    s.run("dot", { type: "agent.message.send", payload: { agentId: a.agentId, text: "接着干", from: "dot" } });
+    expect(s.get("agents", a.agentId)).toMatchObject({ status: "failed", failReason: expect.stringContaining(WHERE) });
+    expect(startedOf(s, a.agentId)).toBe(false);
+    const before = deliveries(s, dotId, "agent_error").length;
+    probed(s, m, NONE);
+    s.run("dot", { type: "agent.message.send", payload: { agentId: a.agentId, text: "再试", from: "dot" } });
+    expect(s.get("agents", a.agentId).status).toBe("failed");
+    expect(startedOf(s, a.agentId)).toBe(false);
+    expect(deliveries(s, dotId, "agent_error")).toHaveLength(before);
+  });
+});
+
 describe("服务器上的电脑任务（m7-spec 11.2 第 2 条，O1 的遗留）", () => {
   const host = (s: CoreSim, dotId: string, m: string, preset: string) =>
     s.try("dot", { type: "agent.spawn", payload: { dotId, target: { kind: "host", machineId: m }, title: "查盘", brief: "看看磁盘还剩多少", preset } } as CommandBodyInput);

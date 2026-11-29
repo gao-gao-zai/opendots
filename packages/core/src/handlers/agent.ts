@@ -532,27 +532,40 @@ function userCreatedDirectly(a: Agent): boolean {
   return a.createdBy === "user" && !a.createdViaTokenId;
 }
 
+/** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
+const RESTING_WITH_WORK: Agent["status"][] = ["idle", "completed", "interrupted", "failed", "stopped"];
+
 function hasNoSandboxRisk(r: Request | null | undefined): boolean {
   return typeof (r?.data as { noSandboxRisk?: unknown } | null | undefined)?.noSandboxRisk === "string";
 }
 
 /**
  * 没有沙箱的服务器上派 Codex（m7-spec 8.3、11.2 第 2 条，D-349）：派活时机器的沙箱还能用、还没探测完，排着队时探测成了"用不了"。
- * 每条命令的排队判断之前调（decide.ts，在 holdUnapprovedSpawns 之前），只看还没开始干活（简报没发）的排队 Agent：
- * - 不是完全访问的：派不了，转为 failed，告诉 Dot（等着的批准卡片撤掉）；
- * - 完全访问的：要有一张写明这条风险、你批准了的卡片；没有的（原来的卡片没写这条风险、或者批过的是没写的那张），
+ * 每条命令的排队判断之前调（decide.ts，在 holdUnapprovedSpawns 之前），只看还没开始干活（简报没发）、又要开始干活的 Agent
+ * （和 holdUnapprovedSpawns 的候选一样：排着队的，或者停下了、存着消息或待送答案的——你拒绝了卡片、Dot 停了它以后再发消息，
+ * 排队判断会带着简报开新会话，同样要过这一关）：
+ * - 不是完全访问的：派不了，转为 failed，告诉 Dot（等着的批准卡片撤掉）；存着的消息留着，排队判断不会拿它去开会话；
+ * - 完全访问的：要有一张写明这条风险、你批准了的卡片；没有的（原来的卡片没写这条风险、批过的是没写的那张、写明风险的被你拒绝了），
  *   撤掉没写的那张，重新建一张写明风险的，排队等你批。Dot、外部程序、工作流都绕不过；你在网页上直接建的不另要批准。
  */
 export function holdNoSandboxSpawns(d: Draft): void {
-  for (const a of d.find("agents", { status: "queued" })) {
+  const candidates = [
+    ...d.find("agents", { status: "queued" }),
+    ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0),
+  ];
+  for (const a of candidates) {
     if (a.briefSent || a.archivePending) continue;
     const where = codexNoSandboxWhere(d, a.machineId ?? null, a.driver);
     if (where === null) continue;
     const pending = a.spawnApprovalRequestId ? d.get("requests", a.spawnApprovalRequestId) : null;
+    const queued = a.status === "queued";
     if (a.preset !== "full_access") {
       if (pending?.status === "pending") d.put("requests", { ...pending, status: "cancelled", resolvedAt: d.now });
       const why = noSandboxLevelText(where);
-      const next = setAgent(d, a.id, { spawnApprovalRequestId: null, status: "failed", failReason: `${why}，没有启动`, queuedReason: null, pendingIntent: null, queuedAt: null });
+      const failReason = `${why}，没有启动`;
+      // 已经因为这个转成 failed 的（还存着消息）：不再重复处理、重复告诉 Dot
+      if (a.status === "failed" && a.failReason === failReason && !pending) continue;
+      const next = setAgent(d, a.id, { spawnApprovalRequestId: null, status: "failed", failReason, queuedReason: null, pendingIntent: null, queuedAt: null, queuedFrom: null });
       deliverToAgentDot(d, next, "agent_error", "platform", escapeEnvelope(`Agent「${oneLine(a.title, 120)}」（${a.id}）没有启动：${why}。它已转为 failed，要的话用"完全访问"重新派一个（每次都要用户批准）。`));
       continue;
     }
@@ -591,7 +604,13 @@ export function holdNoSandboxSpawns(d: Draft): void {
         noSandboxRisk: risk,
       },
     });
-    setAgent(d, a.id, { queuedReason: "spawn_approval", spawnApprovalRequestId: fresh.id });
+    setAgent(d, a.id, {
+      status: "queued",
+      queuedReason: "spawn_approval",
+      spawnApprovalRequestId: fresh.id,
+      // 停下了又要干活的：和 holdUnapprovedSpawns 一样排队，批了以后先发简报
+      ...(queued ? {} : { pendingIntent: "start" as const, queuedAt: d.now, queuedFrom: a.status }),
+    });
   }
 }
 
@@ -1066,8 +1085,6 @@ export const agentHandlers: H = {
 
 // ---------- 派活批准只能你在网页上给（m4-spec 3.5，m5-spec 5.6、5.12） ----------
 
-/** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
-const RESTING_WITH_WORK: Agent["status"][] = ["idle", "completed", "interrupted", "failed", "stopped"];
 
 /**
  * 这个 Agent 要批准而还没批过：名下有派活批准请求，而且没有一条是你批准的（返回最近的一条），否则 null。
@@ -1093,6 +1110,8 @@ export function holdUnapprovedSpawns(d: Draft): void {
   ];
   for (const a of candidates) {
     if (a.spawnApprovalRequestId && d.get("requests", a.spawnApprovalRequestId)?.status === "pending") continue;
+    // 没有沙箱的服务器上派不了的（m7-spec 8.3，holdNoSandboxSpawns 已经转成 failed）：不再排队要批准
+    if (noSandboxLevelProblem(d, a)) continue;
     const last = unapprovedSpawnRequest(d, a.id);
     if (!last) continue;
     const fresh = newRequest(d, {

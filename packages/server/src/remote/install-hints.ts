@@ -226,8 +226,17 @@ function machineProgramRow(
   return { item, required, status: "ok", detail: programText(p), hint: null, blocking: false };
 }
 
-/** 机器页的检测表（2.3）。还没探测过（facts 为 null）返回 null。 */
-export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">): MachineCheckRow[] | null {
+/** 这条连接上沙箱探测最近一次出错（registry 的 sandboxProbeFailure，只在内存里）。 */
+export interface SandboxProbeFailureInfo {
+  error: string;
+  attempts: number;
+}
+
+/**
+ * 机器页的检测表（2.3）。还没探测过（facts 为 null）返回 null。
+ * sandboxProbeFailure：这次连上后的沙箱探测出错了（8.3，N1 复核第 2 条），沙箱那行写出错误、会自动再试。
+ */
+export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">, opts: { sandboxProbeFailure?: SandboxProbeFailureInfo | null } = {}): MachineCheckRow[] | null {
   const f = m.facts;
   if (f === null) return null;
   const paths = m.settings.paths;
@@ -274,11 +283,18 @@ export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">): M
 
   rows.push(machineProgramRow("bwrap", f.programs.bwrap, os, "有 bubblewrap（Codex 的沙箱）", null, undefined));
   const sb = f.sandbox;
+  const pf = opts.sandboxProbeFailure ?? null;
+  const pfText = pf === null ? "" : `探测出错了（这次连上后已经试了 ${pf.attempts} 次）：${pf.error}。会自动再试，也可以点“重新检测”`;
   rows.push({
     item: "sandbox",
     required: "codex sandbox 探测通过",
-    status: sb === null ? "unknown" : sb.state === "ok" ? "ok" : "warn",
-    detail: sb === null ? "还没探测" : sb.state === "ok" ? "探测通过" : `没过：${sb.reason}。这台机器的 Codex 只能完全访问`,
+    status: sb === null ? (pf === null ? "unknown" : "warn") : sb.state === "ok" ? "ok" : "warn",
+    detail:
+      sb === null
+        ? pf === null
+          ? "还没探测"
+          : `还没探测完：${pfText}。探测完之前这台机器上的 Codex 不派活`
+        : `${sb.state === "ok" ? "探测通过" : `没过：${sb.reason}。这台机器的 Codex 只能完全访问`}${pf === null ? "" : `（这是上次的结果；${pfText}）`}`,
     hint: null,
     blocking: false,
   });
