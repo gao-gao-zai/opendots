@@ -2,9 +2,11 @@
 // 检测缺什么（m7-spec 2.3、9.2）：探测脚本收集的事实对照要求生成检测表，缺的每一项给一条在服务器上要跑的命令，
 // 用户复制过去自己跑。OpenDots 不替用户 sudo、不替用户装系统软件。
 // 命令按发行版（/etc/os-release 的 ID、ID_LIKE）给 apt、dnf 的写法，别的发行版只给官方文档链接。
-// 命令文字按 2026-11 的官方文档写（NodeSource 的 DEV_README、code.claude.com/docs/en/setup、Codex 的 npm 包）；
-// `verified` 记有没有在真服务器（a reference host，Ubuntu 24.04）上核对过：核对过的是 apt 源里确有 git、bubblewrap，
-// 服务器上的 node 就是 NodeSource 装的、codex 就是 npm -g 装的。其余的要在实测（X1、X2、X12）时再核对一遍。
+// 9.2"没核对过的不写进去"：只写在真服务器（a reference host，Ubuntu 24.04.3）上核对过的命令——
+// `apt-get install -y git`、`apt-get install -y bubblewrap`（`apt-cache policy`、`apt-get -s install` 核对过，2026-11-29），
+// `npm install -g @openai/codex`（服务器上的 codex 就在 npm 全局目录 /usr/lib/node_modules/@openai/codex 下）。
+// 别的（NodeSource 的安装脚本、git-core PPA、dnf 系的写法、claude 的 install.sh）还没核对，只给文档链接和说明，
+// 核对过以后再把命令补进来。`verified` 恒等于 command 不为 null。
 import { CLAUDE_MIN_CLI_VERSION } from "@opendots/adapter-claude";
 import { compareVersions, versionMessage } from "@opendots/adapter-codex";
 import { archName, unsupportedReason, type ProbeFacts, type ProgramFact } from "./facts.ts";
@@ -15,10 +17,10 @@ export type DistroFamily = "apt" | "dnf" | "other";
 export interface InstallHint {
   item: HintItem;
   family: DistroFamily;
-  /** 在服务器上要跑的命令（一行，可能带 &&）；只给文档链接时为 null。 */
+  /** 在服务器上要跑的命令（一行，可能带 &&）；没核对过、只给文档链接时为 null。 */
   command: string | null;
   docUrl: string;
-  /** 这条命令有没有在真服务器上核对过。 */
+  /** 这条命令有没有在真服务器上核对过（没核对过的不给命令，所以等于 command 不为 null）。 */
   verified: boolean;
   /** 补充说明（没有 sudo 时怎么办、装到哪了）。 */
   note: string | null;
@@ -46,55 +48,39 @@ const DOCS: Record<HintItem, string> = {
 
 const NODE_NOTE = "发行版自带的 Node 通常太旧。没有 sudo 时可以用 nvm（https://github.com/nvm-sh/nvm）装在自己的 home 下，装好后在机器设置里填 node 的绝对路径。";
 
-function hint(item: HintItem, family: DistroFamily, command: string | null, verified: boolean, note: string | null = null): InstallHint {
-  return { item, family, command, docUrl: DOCS[item], verified: command !== null && verified, note };
+/** 核对过的命令（9.2）。 */
+function verified(item: HintItem, family: DistroFamily, command: string, note: string | null = null): InstallHint {
+  return { item, family, command, docUrl: DOCS[item], verified: true, note };
 }
 
-/** 一项缺了（或版本不够）时给的命令。`outdated` 为真时给升级的写法（目前只有 git 不一样）。 */
+/** 没核对过的：只给文档链接和说明（9.2"没核对过的不写进去"）。 */
+function docsOnly(item: HintItem, family: DistroFamily, note: string | null = null): InstallHint {
+  return { item, family, command: null, docUrl: DOCS[item], verified: false, note };
+}
+
+/** 一项缺了（或版本不够）时给的命令。`outdated` 为真时给升级的说明（目前只有 git 不一样）。 */
 export function installHint(item: HintItem, os: { id: string | null; idLike: readonly string[] }, outdated = false): InstallHint {
   const fam = distroFamily(os);
   switch (item) {
     case "node":
     case "npm": {
-      const note = item === "npm" ? `npm 随 Node 一起装。${NODE_NOTE}` : NODE_NOTE;
-      if (fam === "apt") {
-        return hint(
-          item,
-          fam,
-          "sudo apt install -y curl && curl -fsSL https://deb.nodesource.com/setup_lts.x -o nodesource_setup.sh && sudo -E bash nodesource_setup.sh && sudo apt install -y nodejs",
-          false,
-          note,
-        );
-      }
-      if (fam === "dnf") {
-        return hint(
-          item,
-          fam,
-          "sudo yum install -y curl && curl -fsSL https://rpm.nodesource.com/setup_lts.x -o nodesource_setup.sh && sudo bash nodesource_setup.sh && sudo yum install -y nodejs",
-          false,
-          note,
-        );
-      }
-      return hint(item, fam, null, false, note);
+      const nodeNote = fam === "apt" || fam === "dnf" ? `可以用 NodeSource 的软件源装（https://github.com/nodesource/distributions）。${NODE_NOTE}` : NODE_NOTE;
+      return docsOnly(item, fam, item === "npm" ? `npm 随 Node 一起装。${nodeNote}` : nodeNote);
     }
     case "git":
       if (fam === "apt") {
-        return outdated
-          ? hint(item, fam, "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt-get update && sudo apt-get install -y git", false, "发行版自带的 git 低于 2.38 时，Ubuntu 可以用 git-core 的 PPA。")
-          : hint(item, fam, "sudo apt-get install -y git", true);
+        return outdated ? docsOnly(item, fam, "发行版自带的 git 低于 2.38 时，Ubuntu 可以用 git-core 的 PPA（https://launchpad.net/~git-core/+archive/ubuntu/ppa）。") : verified(item, fam, "sudo apt-get install -y git");
       }
-      if (fam === "dnf") return hint(item, fam, "sudo dnf install -y git", false);
-      return hint(item, fam, null, false);
+      return docsOnly(item, fam);
     case "bwrap": {
       const note = "没有 bubblewrap 时，这台机器上的 Codex 只能完全访问（8.3）。";
-      if (fam === "apt") return hint(item, fam, "sudo apt-get install -y bubblewrap", true, note);
-      if (fam === "dnf") return hint(item, fam, "sudo dnf install -y bubblewrap", false, note);
-      return hint(item, fam, null, false, note);
+      if (fam === "apt") return verified(item, fam, "sudo apt-get install -y bubblewrap", note);
+      return docsOnly(item, fam, note);
     }
     case "codex":
-      return hint(item, fam, "npm install -g @openai/codex", true, "npm 的全局目录要有写权限（root，或者用 nvm 装的 Node）。装好后在服务器上登录 codex。");
+      return verified(item, fam, "npm install -g @openai/codex", "npm 的全局目录要有写权限（root，或者用 nvm 装的 Node）。装好后在服务器上登录 codex。");
     case "claude":
-      return hint(item, fam, "curl -fsSL https://claude.ai/install.sh | bash", false, "官方安装脚本装到 ~/.local/bin/claude。也可以在机器页点\"让服务器装 SDK\"，用 SDK 自带的 claude。");
+      return docsOnly(item, fam, "照官方文档装 claude（默认装到 ~/.local/bin/claude）。也可以在机器页点\"让服务器装 SDK\"，用 SDK 自带的 claude。");
   }
 }
 

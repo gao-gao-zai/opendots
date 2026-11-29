@@ -50,7 +50,7 @@ export interface ProbeFacts {
   userName: string | null;
   /** 这个 uid 的 home（`getent passwd` 取、realpath 过，等于环境里的 HOME）。 */
   home: string;
-  /** sshd 起命令时的工作目录（realpath 过），布局的根在它下面的 .opendots-remote/。 */
+  /** sshd 起命令时的工作目录（realpath 过，等于 home），布局的根在它下面的 .opendots-remote/。 */
   cwd: string;
   env: { path: string; user: string | null; shell: string | null; lang: string | null; names: string[] };
   bootId: string;
@@ -147,6 +147,9 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
   if (envHome !== passwdHome) throw new FactError("env_home", `HOME（${envHome}）不是这个 uid 的 home（${passwdHome}）`);
 
   const cwd = pathFact("cwd", get("cwd"));
+  // 布局的根按 sshd 的工作目录算（`R=.opendots-remote`、`sh .opendots-remote/run.sh`），拒绝读取、fs.* 的允许前缀按 home 算（3.4）：
+  // 两者不一样（home 进不去时 sshd 退到 /，或者别的原因）时路径会悄悄错开，所以要求工作目录就是 home。
+  if (cwd !== passwdHome) throw new FactError("cwd", `sshd 起命令时的工作目录（${cwd}）不是这个 uid 的 home（${passwdHome}）`);
 
   const envPath = line("env_path", get("env_path"), 32 * 1024);
   for (const seg of envPath.split(":")) {

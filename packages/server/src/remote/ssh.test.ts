@@ -13,6 +13,7 @@ import {
   resolveSshProgram,
   runShortSsh,
   spawnSsh,
+  SshSpawnTimeoutError,
   sshAliasProblem,
   sshArgs,
   sshEnv,
@@ -35,12 +36,13 @@ const T: SshTarget = {
   platform: "linux",
 };
 
-/** 14.1 原样抄下来的那一套。 */
+/** 14.1 原样抄下来的那一套，加上 GlobalKnownHostsFile=<空设备>（不让系统的 known_hosts 里通配的行、@cert-authority 匹配 HostKeyAlias）。 */
 const SPEC_OPTIONS = [
   "-T", "-e", "none",
   "-o", "BatchMode=yes",
   "-o", "StrictHostKeyChecking=yes",
   "-o", "UserKnownHostsFile=/data/remote/known_hosts",
+  "-o", "GlobalKnownHostsFile=/dev/null",
   "-o", "HostKeyAlias=mch_01HXYZ",
   "-o", "UpdateHostKeys=no",
   "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
@@ -56,6 +58,9 @@ describe("命令行（14.1）", () => {
     expect(sshArgs(T, "script")).toEqual([...SPEC_OPTIONS, "--", "gpu1", "sh -s"]);
     expect(sshArgs(T, "main")).toEqual([...SPEC_OPTIONS, "--", "gpu1", "sh .opendots-remote/run.sh"]);
     expect(sshArgs({ ...T, port: 2222, alias: "me@10.0.0.5" }, "main")).toEqual([...SPEC_OPTIONS, "-p", "2222", "--", "me@10.0.0.5", "sh .opendots-remote/run.sh"]);
+    const win = sshArgs({ ...T, platform: "win32", knownHostsPath: "C:\\od\\known_hosts" }, "main");
+    expect(win).toContain("GlobalKnownHostsFile=NUL");
+    expect(win).not.toContain("GlobalKnownHostsFile=/dev/null");
   });
 
   it("拿指纹（14.2）：临时 known_hosts、accept-new、不认证、远端命令 exit", () => {
@@ -64,7 +69,7 @@ describe("命令行（14.1）", () => {
     expect(a).not.toContain("StrictHostKeyChecking=yes");
     expect(a).toContain("UserKnownHostsFile=/tmp/fp/known_hosts");
     expect(a).toContain("PreferredAuthentications=none");
-    expect(a).toContain("GlobalKnownHostsFile=/dev/null");
+    expect(a.filter((x) => x.startsWith("GlobalKnownHostsFile="))).toEqual(["GlobalKnownHostsFile=/dev/null"]);
     expect(a).toContain("HashKnownHosts=no");
     expect(a).toContain("BatchMode=yes");
     expect(a).toContain("HostKeyAlias=mch_01HXYZ");
@@ -259,6 +264,18 @@ describe.skipIf(!linux)("起 ssh", () => {
     expect(argLine).toBe(`run ${s.job}`);
     expect(windowsSplit(cmdline!)).toEqual([program, ...args]);
     expect(cmdline).toContain('"UserKnownHostsFile=\\"C:/Users/Jo Smith/od/known_hosts\\""');
+  });
+
+  it("Windows：odjob 卡住不给握手行，不一直等；短命连接按超时返回", async () => {
+    const odjob = await writeExec(path.join(dir, "fake-odjob-hang"), "#!/bin/sh\nexec sleep 30\n");
+    const base = { platform: "win32" as const, hostEnv: { PATH: process.env.PATH }, odjob: async () => odjob, dataDir: "/d" };
+    let t0 = Date.now();
+    await expect(spawnSsh("C:\\ssh.exe", [], { ...base, handshakeTimeoutMs: 200 })).rejects.toThrow(SshSpawnTimeoutError);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    t0 = Date.now();
+    const r = await runShortSsh("C:\\ssh.exe", [], "x", { ...base, timeoutMs: 300, maxStdout: 1024 });
+    expect(r).toMatchObject({ timedOut: true, code: null });
+    expect(Date.now() - t0).toBeLessThan(10_000);
   });
 
   it("Windows：odjob 起不来就报错", async () => {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 引导脚本在本机的 dash（/bin/sh）里真跑（m7-spec 3.5、15.1"引导"）：参数注入、探测、安装、run.sh 的核对、不多读 stdin。
+// 服务器的 /bin/sh 也可能是 bash（X1）：bashAsSh 链出来的 sh 再跑一遍参数、探测、安装、run.sh、machine-id。
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   findRunError,
   helperBannerScanner,
   helperVersionOf,
+  MACHINE_ID_SH,
   needsInstall,
   newNonce,
   nodePathHash,
@@ -23,9 +25,10 @@ import {
   scriptWithParams,
   startLine,
 } from "./bootstrap.ts";
-import { validateProbeFields, type ProbeFacts } from "./facts.ts";
+import { readMachineIdHash } from "@opendots/remote-helper";
+import { FactError, validateProbeFields, type ProbeFacts } from "./facts.ts";
 import type { SshTarget } from "./ssh.ts";
-import { fakeServer, fakeSsh, runSh, writeExec, type FakeServer } from "./test-fixtures.ts";
+import { bashAsSh, fakeServer, fakeSsh, runSh, writeExec, type FakeServer } from "./test-fixtures.ts";
 
 const linux = process.platform === "linux";
 const INST = "0123456789abcdef0123456789abcdef";
@@ -37,38 +40,49 @@ process.stdin.pipe(process.stdout);
 `;
 
 let s: FakeServer;
+/** bash 当 sh 用（本机没有 bash 时为 null，相关用例跳过）。 */
+let bashSh: string | null = null;
 beforeAll(async () => {
   if (!linux) return;
   s = await fakeServer();
+  bashSh = await bashAsSh(path.join(s.root, "bash-as-sh"));
 });
 afterAll(async () => {
-  if (s) await rm(s.root, { recursive: true, force: true });
+  if (!s) return;
+  // 工作目录就是测试进程的临时 home：只删布局
+  await rm(path.join(s.work, ".opendots-remote"), { recursive: true, force: true });
+  await rm(s.root, { recursive: true, force: true });
 });
 
-async function probe(params: Partial<Parameters<typeof buildProbeScript>[0]> = {}, env: Record<string, string> = {}): Promise<ProbeFacts> {
+/** 每个用例在哪些 sh 下跑：本机的 /bin/sh（dash），加上 bash 当 sh（有的话）。 */
+const shells = (): string[] => ["/bin/sh", ...(bashSh ? [bashSh] : [])];
+
+async function probe(params: Partial<Parameters<typeof buildProbeScript>[0]> = {}, env: Record<string, string> = {}, shell = "/bin/sh"): Promise<ProbeFacts> {
   const nonce = newNonce();
   const script = buildProbeScript({ nonce, instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, searchDirs: [], ...params });
-  const r = await runSh(["-s"], script, { cwd: s.work, env: { ...s.env, ...env } });
+  const r = await runSh(["-s"], script, { cwd: s.work, env: { ...s.env, ...env }, shell });
   expect(r.code, r.stderr + r.stdout.toString()).toBe(0);
   return validateProbeFields(parseProbeOutput(r.stdout, nonce));
 }
 
 describe.skipIf(!linux)("脚本参数（3.5：值经 base64 的 here-doc，不拼进脚本）", () => {
   const nasty = ["a b", `it's "quoted"`, "$(touch PWNED1)", "`touch PWNED2`", "line1\nline2", "trail\n\n", "OPENDOTS_PARAMS", "", "\\n $HOME ${PATH}"];
-  it("带空格、引号、$()、反引号、换行、分隔符的值原样读回，不执行", async () => {
+  it("带空格、引号、$()、反引号、换行、分隔符的值原样读回，不执行（dash、bash 当 sh 都一样）", async () => {
     const params: Record<string, string> = {};
     nasty.forEach((v, i) => (params[`v${"abcdefghij"[i]}`] = v));
     const body = nasty.map((_, i) => `X=$(od_get v${"abcdefghij"[i]}); X=\${X%x}; printf 'R%s %s\\n' ${i} "$(od_b64 "$X")"\n`).join("");
-    const r = await runSh(["-s"], scriptWithParams(params, body), { cwd: s.work, env: s.env });
-    expect(r.code, r.stderr).toBe(0);
-    const got = r.stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .map((l) => Buffer.from(l.split(" ")[1] ?? "", "base64").toString());
-    expect(got).toEqual(nasty);
-    expect(existsSync(path.join(s.work, "PWNED1"))).toBe(false);
-    expect(existsSync(path.join(s.work, "PWNED2"))).toBe(false);
+    for (const shell of shells()) {
+      const r = await runSh(["-s"], scriptWithParams(params, body), { cwd: s.work, env: s.env, shell });
+      expect(r.code, `${shell}: ${r.stderr}`).toBe(0);
+      const got = r.stdout
+        .toString()
+        .trim()
+        .split("\n")
+        .map((l) => Buffer.from(l.split(" ")[1] ?? "", "base64").toString());
+      expect(got, shell).toEqual(nasty);
+      expect(existsSync(path.join(s.work, "PWNED1"))).toBe(false);
+      expect(existsSync(path.join(s.work, "PWNED2"))).toBe(false);
+    }
   });
 
   it("参数名只许小写字母和下划线", () => {
@@ -142,6 +156,65 @@ describe.skipIf(!linux)("探测", () => {
     expect(existsSync(path.join(s.root, "PWNED3"))).toBe(false);
   });
 
+  it("HOME 带尾斜杠、经过符号链接：脚本 realpath 过，报的是规范的 home", async () => {
+    const link = path.join(s.root, "home-link");
+    await symlink(s.home, link);
+    try {
+      for (const shell of shells()) {
+        expect((await probe({}, { HOME: `${s.home}/` }, shell)).home, shell).toBe(s.home);
+        const f = await probe({}, { HOME: `${link}/` }, shell);
+        expect(f.home, shell).toBe(s.home);
+        expect(f.cwd, shell).toBe(s.home);
+      }
+    } finally {
+      await unlink(link);
+    }
+  });
+
+  it("sshd 的工作目录不是 home：事实不合格（cwd），不按错开的路径往下走", async () => {
+    const nonce = newNonce();
+    const script = buildProbeScript({ nonce, instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, searchDirs: [] });
+    const other = path.join(s.root, "not-home");
+    await mkdir(other, { recursive: true });
+    const r = await runSh(["-s"], script, { cwd: other, env: s.env });
+    expect(r.code, r.stderr).toBe(0);
+    const fields = parseProbeOutput(r.stdout, nonce);
+    expect(fields.get("cwd")?.toString()).toBe(other);
+    expect(() => validateProbeFields(fields)).toThrow(expect.objectContaining({ name: "FactError", fact: "cwd" }));
+    expect(() => validateProbeFields(fields)).toThrow(FactError);
+  });
+
+  it("machine-id：空文件跳过换下一个；脚本和助手的规范化一样，哈希对得上", async () => {
+    const dir = path.join(s.root, "mid");
+    await mkdir(dir, { recursive: true });
+    const empty = path.join(dir, "empty");
+    const blank = path.join(dir, "blank");
+    const good = path.join(dir, "good");
+    const messy = path.join(dir, "messy");
+    await writeFile(empty, "");
+    await writeFile(blank, " \n\t\r\n");
+    await writeFile(good, "0123456789abcdef\n");
+    await writeFile(messy, Buffer.from(" 0123 4567\t89ab\r\ncdef\u0000\n", "utf8"));
+    const viaScript = async (shell: string, files: string[]) => {
+      const r = await runSh(["-s", "--", ...files], `${MACHINE_ID_SH}od_mid "$@"\n`, { cwd: s.work, env: s.env, shell });
+      return { code: r.code, out: r.stdout.toString() };
+    };
+    for (const shell of shells()) {
+      const missing = path.join(dir, "missing");
+      const a = await viaScript(shell, [missing, empty, blank, good]);
+      expect(a.code, shell).toBe(0);
+      expect(a.out, shell).toBe(`${await readMachineIdHash([missing, empty, blank, good])}\n`);
+      const b = await viaScript(shell, [empty, messy]);
+      expect(b.out, shell).toBe(`${await readMachineIdHash([empty, messy])}\n`);
+      // messy 规范化后就是 good 的内容
+      expect(b.out).toBe(a.out);
+      const c = await viaScript(shell, [empty, blank, missing]);
+      expect(c.code, shell).toBe(1);
+      expect(c.out).toBe("");
+      await expect(readMachineIdHash([empty, blank, missing])).rejects.toThrow(/machine-id/);
+    }
+  });
+
   it("设置里的路径不存在：报 setting_bad，不再往下找", async () => {
     const f = await probe({ settings: { git: "/nonexistent/git" } });
     expect(f.programs.git).toMatchObject({ source: "setting_bad", path: null });
@@ -182,9 +255,9 @@ describe.skipIf(!linux)("安装和 run.sh", () => {
     hv = helperVersionOf(helper);
   });
 
-  async function install(h: Buffer, r: Buffer | null = runner): Promise<void> {
+  async function install(h: Buffer, r: Buffer | null = runner, shell = "/bin/sh"): Promise<void> {
     const nonce = newNonce();
-    const res = await runSh(["-s"], buildInstallScript(nonce, { helper: h, runner: r }), { cwd: s.work, env: s.env });
+    const res = await runSh(["-s"], buildInstallScript(nonce, { helper: h, runner: r }), { cwd: s.work, env: s.env, shell });
     expect(res.code, res.stderr + res.stdout.toString()).toBe(0);
     parseInstallOutput(res.stdout, nonce);
   }
@@ -193,6 +266,23 @@ describe.skipIf(!linux)("安装和 run.sh", () => {
     const r = await runSh([".opendots-remote/run.sh"], line + extra, { cwd: s.work, env: s.env, shell });
     return { code: r.code, out: r.stdout.toString() };
   }
+
+  it("bash 当 sh：安装、探测、run.sh 都照样能跑，run.sh 不多读 stdin", async () => {
+    if (!bashSh) return;
+    const h = Buffer.from(`${HELPER_JS}// bash as sh\n`);
+    const v = helperVersionOf(h);
+    await install(h, runner, bashSh);
+    const f = await probe({ helperVersion: v, runnerHash: helperVersionOf(runner), settings: { node: nodeReal } }, {}, bashSh);
+    expect(f.installed).toEqual({ helper: true, runSh: true, runner: true });
+    expect(f.machineIdHash).toMatch(/^[0-9a-f]{64}$/);
+    const nonce = newNonce();
+    const payload = "FRAME-1\u0000\u0001binary\nFRAME-2 tail without newline";
+    const r = await main(startLine({ instanceId: INST, helperVersion: v, nodePath: nodeReal, nonce }), payload, bashSh);
+    expect(r.code).toBe(0);
+    const res = helperBannerScanner(nonce).push(Buffer.from(r.out));
+    expect(res.state).toBe("found");
+    if (res.state === "found") expect(res.rest.toString()).toBe(`ARGS ${INST} ${nonce}\n${payload}`);
+  });
 
   it("装好后探测报已装，run.sh 是固定的那一份", async () => {
     await install(helper);

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { hashMachineId, Helper, type HelperFacts, parseBootId, type ShutdownReason } from "../src/index.ts";
+import { hashMachineId, Helper, type HelperFacts, MACHINE_ID_FILES, parseBootId, readMachineIdHash, type ShutdownReason } from "../src/index.ts";
 import { type CloseReason, helperHelloSchema, LIMITS, type Mux, RpcClient } from "../src/protocol/index.ts";
 import { INSTANCE, localHello, NONCE, tick } from "./fixtures.ts";
 import { connectLocal } from "./local-end.ts";
@@ -132,6 +132,19 @@ describe("身份事实的解析", () => {
     expect(hashMachineId("abc\n")).toMatch(/^[0-9a-f]{64}$/);
     expect(hashMachineId("abc\n")).toBe(hashMachineId("abc"));
     expect(() => hashMachineId("\n")).toThrow();
+    // 和探测脚本一样按字节删掉空格、制表符、回车、换行、NUL
+    expect(hashMachineId(" a\tb\r\nc\u0000\n")).toBe(hashMachineId("abc"));
+  });
+  it("machine-id：空文件、读不了的跳过，换下一个；都没有时报错", async () => {
+    const files: Record<string, string> = { "/etc/machine-id": "\n", "/var/lib/dbus/machine-id": "abc\n" };
+    const read = async (p: string) => {
+      const v = files[p];
+      if (v === undefined) throw new Error("ENOENT");
+      return Buffer.from(v);
+    };
+    expect(await readMachineIdHash(MACHINE_ID_FILES, read)).toBe(hashMachineId("abc"));
+    expect(await readMachineIdHash(["/nope", "/var/lib/dbus/machine-id"], read)).toBe(hashMachineId("abc"));
+    await expect(readMachineIdHash(["/etc/machine-id", "/nope"], read)).rejects.toThrow(/machine-id/);
   });
 });
 

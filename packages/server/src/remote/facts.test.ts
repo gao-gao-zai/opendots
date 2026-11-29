@@ -92,7 +92,7 @@ describe("探测事实", () => {
   });
 
   it.each([
-    ["HOME 带尾斜杠", { env_home: "/home/me/", passwd_home: "/home/me/" }, "passwd_home"],
+    ["passwd 的 home 带尾斜杠（脚本 realpath 过不会这样，到了就拒绝）", { env_home: "/home/me/", passwd_home: "/home/me/" }, "passwd_home"],
     ["HOME 含 ..", { env_home: "/home/x/../me", passwd_home: "/home/x/../me" }, "passwd_home"],
     ["HOME 含换行", { env_home: "/home/me\n", passwd_home: "/home/me\n" }, "passwd_home"],
     ["HOME 不是这个 uid 的 home", { env_home: "/tmp/fake" }, "env_home"],
@@ -100,6 +100,8 @@ describe("探测事实", () => {
     ["HOME 是相对路径", { env_home: "me" }, "env_home"],
     ["HOME 有双斜杠", { env_home: "//home/me" }, "env_home"],
     ["路径太长", { cwd: `/${"a".repeat(4096)}` }, "cwd"],
+    ["工作目录不是 home（home 进不去，sshd 退到 /）", { cwd: "/" }, "cwd"],
+    ["工作目录是 home 下的子目录", { cwd: "/home/me/sub" }, "cwd"],
     ["程序路径不规范", { git_path: "/usr/bin/./git" }, "git_path"],
     ["程序路径含 NUL", { git_path: "/usr/bin/git\u0000x" }, "git_path"],
     ["不是 UTF-8", { git_path: Buffer.from([0x2f, 0xff, 0xfe]) }, "git_path"],

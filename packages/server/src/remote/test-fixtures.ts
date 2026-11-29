@@ -22,7 +22,10 @@ export async function writeExec(file: string, body: string): Promise<string> {
 
 export interface FakeServer {
   root: string;
-  /** sshd 起命令的工作目录（布局在它下面的 .opendots-remote/）。 */
+  /**
+   * sshd 起命令的工作目录（布局在它下面的 .opendots-remote/）。和 home 是同一个目录（事实校验表要求工作目录就是 home），
+   * 用完由测试删掉 `<work>/.opendots-remote`。
+   */
   work: string;
   /** 只有工具链接和假程序的 PATH 目录。 */
   bin: string;
@@ -40,9 +43,7 @@ export function isolatedHome(): string {
 
 export async function fakeServer(): Promise<FakeServer> {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "odr-c1-")));
-  const work = path.join(root, "work");
   const bin = path.join(root, "bin");
-  await mkdir(work, { recursive: true });
   await mkdir(bin, { recursive: true });
   for (const t of TOOLS) {
     try {
@@ -53,11 +54,29 @@ export async function fakeServer(): Promise<FakeServer> {
     }
   }
   const home = await realpath(isolatedHome());
+  const work = home;
   const uid = process.getuid!();
   // 假的 getent：passwd home 是测试进程的 HOME
   await writeExec(path.join(bin, "getent"), `#!/bin/sh\nprintf 'x:x:%s:0::%s:/bin/sh\\n' ${uid} '${home}'\n`);
   await writeExec(path.join(bin, "git"), "#!/bin/sh\necho 'git version 2.43.0'\n");
   return { root, work, bin, home, env: { PATH: bin, HOME: process.env.HOME!, LANG: "C.UTF-8" } };
+}
+
+/**
+ * 当 /bin/sh 用的 bash：`<dir>/sh` 链到 bash（按 argv[0] 是 sh 进 POSIX 模式，和 /bin/sh 指向 bash 的服务器一样）。
+ * 本机没有 bash 时为 null。
+ */
+export async function bashAsSh(dir: string): Promise<string | null> {
+  let bash: string;
+  try {
+    bash = resolveCommand("bash", { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: "/", platform: "linux" });
+  } catch {
+    return null;
+  }
+  await mkdir(dir, { recursive: true });
+  const sh = path.join(dir, "sh");
+  await symlink(bash, sh);
+  return sh;
 }
 
 export interface RunResult {
@@ -66,7 +85,7 @@ export interface RunResult {
   stderr: string;
 }
 
-/** 在本机的 /bin/sh 里跑（stdin 给 input）。 */
+/** 在本机的 /bin/sh 里跑（stdin 给 input）；`shell` 换别的 sh（比如 bashAsSh 的）。 */
 export function runSh(args: string[], input: string | Buffer, opts: { cwd: string; env: Record<string, string>; shell?: string; timeoutMs?: number }): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = execFile(opts.shell ?? "/bin/sh", args, { cwd: opts.cwd, env: opts.env, encoding: "buffer", timeout: opts.timeoutMs ?? 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {

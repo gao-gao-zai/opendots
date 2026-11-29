@@ -84,6 +84,21 @@ export function scriptWithParams(params: Readonly<Record<string, string | Buffer
 
 // ---------- 探测脚本 ----------
 
+/**
+ * od_mid：按参数的顺序找 machine-id 文件，输出第一个规范化后不空的内容的 sha256；都没有时返回 1。
+ * 空文件（容器、精简镜像里常见）跳过，换下一个。规范化按字节删掉空格、制表符、回车、换行、NUL，
+ * 和助手的 normalizeMachineId（remote-helper/src/facts.ts）一样，探测算的哈希和 HELLO 报的身份才对得上。
+ */
+export const MACHINE_ID_SH = sh`od_mid() {
+  for od_mf in "$@"; do
+    { [ -f "$od_mf" ] && [ -r "$od_mf" ]; } || continue
+    od_m=$(tr -d ' \t\r\n\000' < "$od_mf" 2>/dev/null) || continue
+    if [ -n "$od_m" ]; then printf '%s' "$od_m" | sha256sum | cut -d' ' -f1; return 0; fi
+  done
+  return 1
+}
+`;
+
 const PROBE_BODY = sh`NONCE=$(od_get nonce); NONCE=$\{NONCE%x}
 od_hex "$NONCE" 16 64 || od_fail bad_nonce
 INST=$(od_get instance); INST=$\{INST%x}
@@ -146,9 +161,7 @@ f env_user "$\{USER:-}"
 f env_shell "$\{SHELL:-}"
 f env_lang "$\{LANG:-}"
 f boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
-OD_MID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)
-OD_MID=$(printf '%s' "$OD_MID" | tr -d ' \t\r\n')
-if [ -n "$OD_MID" ]; then f machine_id_hash "$(printf '%s' "$OD_MID" | sha256sum | cut -d' ' -f1)"; fi
+if OD_MH=$(od_mid /etc/machine-id /var/lib/dbus/machine-id); then f machine_id_hash "$OD_MH"; fi
 
 # ---- 环境变量：只收名字；代理只收打码后的主机，值不出服务器 ----
 f env_names "$(awk 'BEGIN { n = 0; for (k in ENVIRON) if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && n < 512) { print k; n++ } }')"
@@ -340,7 +353,7 @@ export function buildProbeScript(p: ProbeParams): string {
       codex_setting: checkSettingPath("codex", p.settings?.codex),
       claude_setting: checkSettingPath("claude", p.settings?.claude),
     },
-    PROBE_BODY,
+    MACHINE_ID_SH + PROBE_BODY,
   );
 }
 

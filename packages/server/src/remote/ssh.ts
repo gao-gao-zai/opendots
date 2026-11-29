@@ -104,7 +104,12 @@ export function sshPathOption(p: string, platform: NodeJS.Platform): string {
 
 // ---------- 命令行 ----------
 
-/** 每种连接都带的安全选项（14.1），顺序固定：`-o` 写在命令行上，优先于用户配置里的同名项。 */
+/**
+ * 每种连接都带的安全选项（14.1），顺序固定：`-o` 写在命令行上，优先于用户配置里的同名项。
+ * 比 14.1 多一项 `GlobalKnownHostsFile=<空设备>`：不然 ssh 还会查系统的 known_hosts（/etc/ssh/ssh_known_hosts、
+ * Windows 上 %ProgramData%\ssh\ssh_known_hosts），那里 `*` 通配的行、`@cert-authority *` 能匹配 HostKeyAlias，
+ * 绕开"只认 OpenDots 自己的 known_hosts 里你确认过的密钥"。拿指纹（14.2、X9）本来就这么设，Windows 上的 NUL 实测可用。
+ */
 function commonOptions(t: SshTarget, knownHosts: string, strict: "yes" | "accept-new"): string[] {
   return [
     "-T",
@@ -116,6 +121,8 @@ function commonOptions(t: SshTarget, knownHosts: string, strict: "yes" | "accept
     `StrictHostKeyChecking=${strict}`,
     "-o",
     `UserKnownHostsFile=${sshPathOption(knownHosts, t.platform)}`,
+    "-o",
+    `GlobalKnownHostsFile=${nullDevice(t.platform)}`,
     "-o",
     `HostKeyAlias=${assertSshMachineId(t.machineId)}`,
     "-o",
@@ -152,26 +159,24 @@ function tail(t: SshTarget, remote: string): string[] {
   return [...(port === null ? [] : ["-p", String(port)]), "--", assertSshAlias(t.alias), remote];
 }
 
-/** 探测、安装（`sh -s`）和主连接的参数（不含程序本身），照 14.1 一个不多一个不少。 */
+/** 探测、安装（`sh -s`）和主连接的参数（不含程序本身），照 14.1 一个不多一个不少（加上 GlobalKnownHostsFile，见 commonOptions）。 */
 export function sshArgs(t: SshTarget, kind: "script" | "main"): string[] {
   return [...commonOptions(t, t.knownHostsPath, "yes"), ...tail(t, REMOTE_COMMAND[kind])];
 }
 
-/** 系统的空设备（拿指纹时的 GlobalKnownHostsFile）。 */
+/** 系统的空设备（GlobalKnownHostsFile）。 */
 function nullDevice(platform: NodeJS.Platform): string {
   return platform === "win32" ? "NUL" : "/dev/null";
 }
 
 /**
  * 拿指纹的参数（14.2，X9 实测）：临时的 known_hosts，`accept-new`，`PreferredAuthentications=none`，远端命令 `exit`。
- * 认证一定失败，主机密钥已经写进临时文件。另加两项：`GlobalKnownHostsFile` 指空设备（系统的 known_hosts 认识这台机器时
- * accept-new 就不写了），`HashKnownHosts=no`（用户配置里开了的话，主机名一栏会被哈希，核对不了是不是 HostKeyAlias）。
+ * 认证一定失败，主机密钥已经写进临时文件。`GlobalKnownHostsFile` 指空设备在共用选项里（系统的 known_hosts 认识这台机器时
+ * accept-new 就不写了）；另加 `HashKnownHosts=no`（用户配置里开了的话，主机名一栏会被哈希，核对不了是不是 HostKeyAlias）。
  */
 export function fingerprintArgs(t: SshTarget, tmpKnownHosts: string): string[] {
   return [
     ...commonOptions(t, tmpKnownHosts, "accept-new"),
-    "-o",
-    `GlobalKnownHostsFile=${nullDevice(t.platform)}`,
     "-o",
     "HashKnownHosts=no",
     "-o",
@@ -306,6 +311,18 @@ export interface SshSpawnOptions {
   odjob?: () => Promise<string>;
   /** Windows：Job 名里的实例键（数据目录算出来的，和进程后端一致）。 */
   dataDir?: string;
+  /** Windows：等 odjob 握手行最多多久（默认 15 秒），超过就杀掉 odjob，抛 SshSpawnTimeoutError。 */
+  handshakeTimeoutMs?: number;
+}
+
+export const ODJOB_HANDSHAKE_TIMEOUT_MS = 15_000;
+
+/** Windows 上 odjob 在限定时间里没给握手行。 */
+export class SshSpawnTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`odjob ${ms} 毫秒内没有回应握手`);
+    this.name = "SshSpawnTimeoutError";
+  }
 }
 
 export interface SshChild {
@@ -340,8 +357,21 @@ export async function spawnSsh(program: string, args: readonly string[], opts: S
     detached: false,
   });
   const exited = waitExit(child);
-  // odjob 的 stderr 第一行是握手，之后才是 ssh 自己的 stderr
-  const first = await readFirstLine(child.stderr!);
+  // odjob 的 stderr 第一行是握手，之后才是 ssh 自己的 stderr。odjob 卡住不输出时不能一直等（探测、安装、拿指纹的超时都在这之后才开始算）
+  const limit = opts.handshakeTimeoutMs ?? ODJOB_HANDSHAKE_TIMEOUT_MS;
+  let hsTimer: NodeJS.Timeout | undefined;
+  const first = await Promise.race([
+    readFirstLine(child.stderr!),
+    new Promise<"timeout">((resolve) => {
+      hsTimer = setTimeout(() => resolve("timeout"), limit);
+    }),
+  ]);
+  clearTimeout(hsTimer);
+  if (first === "timeout") {
+    child.kill();
+    await exited;
+    throw new SshSpawnTimeoutError(limit);
+  }
   const hs = first ? parseHandshake(first.line) : null;
   if (!first || !hs || !hs.ok) {
     child.kill();
@@ -370,6 +400,7 @@ export interface ShortRunResult {
 /**
  * 跑一次短命的 ssh（探测、安装、拿指纹）：把 `input` 整个写进 stdin 再关掉，收 stdout（最多 maxStdout 字节），
  * 超时或超量就杀掉。stdin 写不进去（ssh 已经退出）不算错，看退出码。
+ * 超时从起 ssh 之前算起：Windows 上等 odjob 握手的时间也算在里面，等不到握手按超时返回。
  */
 export async function runShortSsh(
   program: string,
@@ -377,7 +408,14 @@ export async function runShortSsh(
   input: string | Buffer,
   opts: SshSpawnOptions & { timeoutMs: number; maxStdout: number; redact?: (s: string) => string },
 ): Promise<ShortRunResult> {
-  const s = await spawnSsh(program, args, opts);
+  const deadline = Date.now() + opts.timeoutMs;
+  let s: SshChild;
+  try {
+    s = await spawnSsh(program, args, { ...opts, handshakeTimeoutMs: Math.min(opts.handshakeTimeoutMs ?? ODJOB_HANDSHAKE_TIMEOUT_MS, opts.timeoutMs) });
+  } catch (e) {
+    if (e instanceof SshSpawnTimeoutError) return { code: null, signal: null, stdout: Buffer.alloc(0), stderr: "", timedOut: true, overflow: false };
+    throw e;
+  }
   const out: Buffer[] = [];
   let outSize = 0;
   let overflow = false;
@@ -398,10 +436,13 @@ export async function runShortSsh(
   s.stderr.on("data", (c: Buffer) => errTail.push(c));
   s.stdin.on("error", () => {});
   s.stdin.end(input);
-  const timer = setTimeout(() => {
-    timedOut = true;
-    s.child.kill();
-  }, opts.timeoutMs);
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      s.child.kill();
+    },
+    Math.max(0, deadline - Date.now()),
+  );
   try {
     const r = await s.exited;
     // exit 可能比最后的数据先到：等 stdout、stderr 读完（最多 2 秒）

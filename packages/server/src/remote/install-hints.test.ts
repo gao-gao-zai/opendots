@@ -62,12 +62,32 @@ describe("发行版", () => {
     expect(h.verified).toBe(false);
   });
 
-  it("apt、dnf 各有写法；核对过的标出来", () => {
+  it("只写核对过的命令；没核对过的（9.2）只给文档链接", () => {
     expect(installHint("bwrap", { id: "ubuntu", idLike: [] })).toMatchObject({ command: "sudo apt-get install -y bubblewrap", verified: true });
-    expect(installHint("bwrap", { id: "fedora", idLike: [] })).toMatchObject({ command: "sudo dnf install -y bubblewrap", verified: false });
-    expect(installHint("node", { id: "ubuntu", idLike: [] }).command).toContain("deb.nodesource.com/setup_lts.x");
-    expect(installHint("git", { id: "ubuntu", idLike: [] }, true).command).toContain("ppa:git-core");
-    expect(installHint("codex", { id: "arch", idLike: [] }).command).toBe("npm install -g @openai/codex");
+    expect(installHint("git", { id: "ubuntu", idLike: [] })).toMatchObject({ command: "sudo apt-get install -y git", verified: true });
+    expect(installHint("codex", { id: "arch", idLike: [] })).toMatchObject({ command: "npm install -g @openai/codex", verified: true });
+    const unverified = [
+      installHint("bwrap", { id: "fedora", idLike: [] }),
+      installHint("git", { id: "fedora", idLike: [] }),
+      installHint("git", { id: "ubuntu", idLike: [] }, true),
+      installHint("node", { id: "ubuntu", idLike: [] }),
+      installHint("node", { id: "rocky", idLike: ["rhel"] }),
+      installHint("npm", { id: "ubuntu", idLike: [] }),
+      installHint("claude", { id: "ubuntu", idLike: [] }),
+    ];
+    for (const h of unverified) {
+      expect(h, h.item).toMatchObject({ command: null, verified: false });
+      expect(h.docUrl).toMatch(/^https:\/\//);
+    }
+    // 所有组合：有命令的一定是核对过的
+    for (const item of ["node", "npm", "git", "bwrap", "codex", "claude"] as const) {
+      for (const os of [{ id: "ubuntu", idLike: [] }, { id: "fedora", idLike: [] }, { id: "arch", idLike: [] }]) {
+        for (const outdated of [false, true]) {
+          const h = installHint(item, os, outdated);
+          expect(h.verified, `${item} ${os.id} ${outdated}`).toBe(h.command !== null);
+        }
+      }
+    }
   });
 });
 
@@ -86,9 +106,11 @@ describe("检测表", () => {
       ),
     );
     expect(t.node).toMatchObject({ status: "outdated", blocking: true });
-    expect(t.node!.hint?.command).toContain("nodesource");
+    expect(t.node!.hint).toMatchObject({ command: null, verified: false });
+    expect(t.node!.hint?.note).toContain("nodesource");
     expect(t.git).toMatchObject({ status: "outdated" });
-    expect(t.git!.hint?.command).toContain("ppa:git-core");
+    expect(t.git!.hint).toMatchObject({ command: null });
+    expect(t.git!.hint?.note).toContain("git-core");
     expect(t.claude).toMatchObject({ status: "missing", blocking: false });
     expect(t.bwrap).toMatchObject({ status: "warn" });
     expect(t.codex).toMatchObject({ status: "warn" });
