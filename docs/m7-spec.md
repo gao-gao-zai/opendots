@@ -1056,3 +1056,71 @@ X0 块（第 21 节）把 X1–X6、X8、X9、X12 先做掉，其余的跟着用
 | 15 | Windows 上用哪个 ssh？ | 系统自带的绝对路径，网页上能改 | 用 PATH 里的，可能拿到 Git for Windows 的 ssh，行为不一样 |
 | 16 | Dot 能在哪些服务器上派电脑任务？ | 每个 Dot 一个 `hostMachineIds` 列表，只能你在网页上改 | 全部允许的话，开了电脑任务的 Dot 能在所有服务器上跑 |
 | 17 | 要不要在网页上新增看服务器文件、diff 的页面？ | 这一版不做 | 要做的话约多 3～4 小时 |
+
+---
+
+## 21. 实现分块和估时
+
+每块 1～3 小时（一个 Agent），自带测试，能单独合并；合并前跑全套（15.3 末条）。估时是区间，按 M4（约 4.9 万行，约 14 小时）、M5（约 8.4 万行，约 27 小时）的实际速度估。
+
+| 块 | 范围 | 依赖 | 估时（小时） |
+| --- | --- | --- | --- |
+| X0 实测 | X1–X6、X8、X9、X12（第 16 节），写 `docs/spikes/m7-remote.md`，推翻的地方改正文。碰服务器前先问你 | 无（要你的服务器） | 2–4 |
+| K1 合同 | Machine 实体、命令、事件、枚举（12.1–12.3）；`SpawnSpec.machine` 必填；`posixAbsPath()`；`AgentTargetV8`、工具集 V8 | 无 | 2–3 |
+| K2 迁移和读模型 | 迁移 015、`PROJECTION_SCHEMA_VERSION` 11、upcast、搬数据目录跳过远端（12.5） | K1 | 1.5–2.5 |
+| K3 core 机器命令 | `machine.*` 处理、`USER_ONLY_COMMANDS`、项目按机器判重、`request.ts` 按机器找、条目按机器命名和换算、Dot 大脑拒远端条目 | K1、K2 | 2–3 |
+| K4 core 断线和写锁 | `machine.link`/`machine.cleaned` 的处理（4.4、4.6）、进程记录占写锁、`machine_unavailable`、电脑任务写租约和并发按机器、放弃进程 | K3 | 2–3 |
+| H1 助手包和协议 | `packages/remote-helper`：帧、多路复用、流量控制、zod schema、`HELLO`、心跳；tsdown 打单文件；SDK 扫描 | 无 | 2–3 |
+| H2 助手管进程 | `proc.*`、运行记录、单实例锁、断线清理、重连清理（4.1–4.4）；复用 linux.ts 等 | H1 | 2–3 |
+| C1 ssh 和引导 | `ssh.ts` 拼命令行、环境白名单、`bootstrap.ts` 探测/安装脚本、`run.sh`、拿指纹（14.1、14.2、3.5）、`install-hints.ts` | H1 | 2–3 |
+| T1 假远端测试台 | 假 ssh、临时 home、故障注入、绊线钩子、Windows 模拟（15.1） | H1 | 2–3 |
+| C2 连接管理 | `connection.ts`、`mux.ts`、`registry.ts`：连接、握手、心跳、退避重连、`machine.link` 去抖、关闭时的 10 秒 | C1、T1、K3 | 2–3 |
+| E1 执行器 | `MachineUnavailableError`、不算尝试次数、`wakeMachine`、队列键 `machine:<编号>`（4.8） | K1 | 1–1.5 |
+| P1 远端进程 | `RemoteBackend`、`ProcessManager` 按 `machine` 分派、容器前缀、本机后端拒远端记录、`lost: true`、启动清理和对账跳过远端（4.10） | C2、H2、K4 | 2–3 |
+| G1 Host 端口和 git | `S/host/`、`gitFor`、`RemoteExec`、`minimalGitEnv` 收 pathApi、locks/checkpoint/copy 走 `host.fs`、lint 禁直接 import | C2 | 2.5–3 |
+| G2 工作区动作 | effects 按机器接线、worktree 建删、`ws.copyIgnored`、`ws.removeWorktreeDir`、陈旧锁（6.3、6.4）、`merge.apply` 带项目、检查点推迟 | G1、P1、E1 | 2–3 |
+| W1 检查和沙箱探测 | 远端的检查和初始化（6.6）、`sandbox.probe`、没沙箱的路径和文字（8.3） | G2 | 2–3 |
+| R1 转发 | 助手的转发端口、本机不监听的 `http.Server`、`handleIngress`、令牌绑机器、路径矩阵测试（第 5 节） | C2 | 2–2.5 |
+| A1 Codex 远端 | 条目自动建、`driverFor(runtimeId, machineId)`、探测经助手、远端的拒绝读取/临时目录/环境（8.4）、密钥绊线、代理（9.1） | P1、R1、K3 | 2.5–3 |
+| A2 Claude 远端 | runner 上传、服务器 npm 装 SDK、`CLAUDE_CONFIG_DIR`、`ANTHROPIC_*` 转交、"读服务器上的用户设置"、花费（8.2） | A1 | 2.5–3 |
+| D1 Dot 读 | `workspace-io` 分派、`ws.read`/`ws.docDiff`/`ws.probeProject`、读文件加固、`doc_diff` 翻页、`readTextFile` 收窄、`headCommit`（第 7 节） | G1 | 2–3 |
+| L1 clone | `project.clone`、地址校验、进度、失败清理（第 10 节） | C2、K3 | 1.5–2 |
+| O1 服务器电脑任务 | `hostEnv.*`、`hostMachineIds`、V8 的 `agent_spawn`、说明里的 node 路径、审批卡文字（第 11 节） | A1、K4 | 2–3 |
+| U1 网页：机器页 | 13.1 全部 | K3、C2 | 2–3 |
+| U2 网页：其他页面 | 13.2 全部 | U1、A1、O1、L1 | 2–3 |
+| S1 端到端 | 本机 sshd 端到端（15.2）；全套 testkit 补漏 | A2、W1、D1 | 1.5–2.5 |
+| V 验收 | 第 17 节，Linux 和 Windows 两边；修验收里发现的 | 全部 | 2–4（看你的时间） |
+
+**并行安排（3 条线）：**
+
+| 线 | 顺序 |
+| --- | --- |
+| 1（core） | K1 → K2 → K3 → K4 → E1 → L1 → O1 |
+| 2（助手和连接） | H1 → H2 → C1 → C2 → P1 → A1 → A2 → S1 |
+| 3（其余） | X0 → T1 → R1 → G1 → G2 → W1 → D1 → U1 → U2 |
+
+X0 在开头和 K1、H1 同时做（要你在场），H1 合并后线 3 接着做 T1；V 最后。
+
+**合计：**
+
+- 各块加起来 49–73 个 Agent 小时（大约 4.5～6 万行，含测试）。
+- 关键路径是线 2（约 16～24 小时），加上 X0 和 V 里等你的时间，**日历时间约 18～26 小时**。
+- 比上一版估的 14～24 小时多了 clone（L1）和服务器电脑任务（O1）约 3.5～5 个 Agent 小时，日历时间多 2～3 小时。
+- 风险最大的三处：X5（服务器上的进程隔离）、X10（Claude 的设置和 SDK）、X8（Windows 的 ssh）。实测不顺时每处可能多 1～3 小时。
+
+---
+
+## 22. 后续计划
+
+| 内容 | 前提或说明 |
+| --- | --- |
+| 断线继续跑：服务器上装 OpenDots（或常驻的助手服务），断线时 Agent 接着跑，重连后补发输出、去重、挂起的审批和提问跨断线保留、OpenDots 重启后接回、多个本机实例之间的接管、汇报令牌持久化 | 你在服务器上装 OpenDots；D-342 的调研是按这个写的 |
+| ACP 执行器（dsh 等）在服务器上跑 | 照 Codex、Claude 的做法加远端条目 |
+| 多用户服务器 | 按来源隔离转发端口、进程、目录（和 D-334 同类的问题） |
+| 随包带 Node 传到服务器 | 服务器上没有 Node 时也能用 |
+| 信息搜集的本地读取模式读服务器上的项目 | 第 20 节第 3 题 |
+| 工作流用在服务器项目上 | 第 20 节第 4 题 |
+| 服务器是 macOS 或 Windows | 进程隔离、沙箱、路径都要另做 |
+| 厂商云端 Agent | 照 D-342 |
+| 网页看服务器上的文件和 diff | 第 20 节第 17 题 |
+| 清除泄露时连服务器上的副本一起清（服务器上的会话记录、worktree 里的输出） | 现在的清除泄露只管本机 |
