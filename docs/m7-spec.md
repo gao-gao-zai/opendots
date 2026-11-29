@@ -411,3 +411,121 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 - **重启对账**：`runtime.reconcile` 只把 `cleanedProcessIds` 记成退出（S/app.ts:1278，K/handlers/reconcile.ts）。远端进程不在里面，记录照旧 `running`，写锁照旧不放；Agent 照现在的对账记成已中断。
 - **陈旧锁**：`handleStaleLocksOnStart`（S/app.ts:1133）只处理本机项目；远端项目的在这台机器 4.4 确认后跑（6.4）。
 - **正常关闭**：`quiesce` 里对每个进程 `terminate(p.id, "restart_cleanup")`（S/app.ts:1389）。远端的经助手杀，然后本机给每条连接发关闭，等最多 10 秒，再关 ssh。
+
+---
+
+## 5. 连回本机（汇报 MCP）
+
+服务器上的 Agent 要调汇报 MCP（`report_progress`、`finish` 等）。只转发这一个路径回本机。
+
+### 5.1 服务器那头
+
+- 助手在 `127.0.0.1` 上开一个随机端口（避开浏览器的禁用端口，用 `isFetchBadPort`，S/proxy/ports.ts:11），端口在 `HELLO` 回复里报给本机。
+- 每来一条 TCP 连接，助手发 `OPEN{kind:"ingress"}` 开一个偶数通道，之后两边照通道转字节。
+- 转发通道 ≤ 32 个，超了直接关新连接。
+- 断线时先关监听（4.3 第 1 步）。
+
+### 5.2 本机这头
+
+- 每台机器一个**不监听**的 `http.Server`。通道来了包成一个双工流，`server.emit("connection", duplex)` 交给它解析 HTTP。
+- 只放行请求目标正好是 `/mcp` 或 `/mcp?...` 的请求，交给 `report.handleIngress(req, res, {machineId, remotePort})`。别的一律 404。
+- 不挂 `/p/`、不挂 `/dot-mcp`、不碰主 HTTP 端口。不装 `upgrade`、`connect` 的监听。
+- 现在 `#handle`（S/mcp/report-server.ts:202）先查挂载再查 `/mcp`。`handleIngress` 不走挂载表，直接走 `/mcp` 的处理。
+
+### 5.3 校验
+
+| 项 | 规则 |
+| --- | --- |
+| Host | 必须是 `127.0.0.1:<remotePort>` 或 `localhost:<remotePort>`，`remotePort` 是这台机器的转发端口。本机不改写 Host |
+| Origin | 带了就拒（和现在 #hostAllowed 那段一样，report-server.ts:198、206） |
+| 令牌 | `issueToken`（report-server.ts:159）的绑定多一个 `machineId`。远端令牌只在它那台机器的转发上认；本机监听收到远端令牌拒绝；反过来也拒 |
+| 代次 | 照现在：一代进程一个令牌，新的一代作废旧的。只在内存里，不持久化（断线就停，不用接回） |
+
+### 5.4 地址
+
+- `mcp.urlFor(target)`：本机目标给 `http://127.0.0.1:<本机端口>/mcp`；远端目标给 `http://127.0.0.1:<remotePort>/mcp`。
+- 远端 Agent 的环境里 `NO_PROXY`、`no_proxy` 强制带 `127.0.0.1,localhost,::1`（第 9 节），免得服务器的代理把 127.0.0.1 也代走。Codex、Claude 的 HTTP 客户端认不认 `NO_PROXY`、发的 Host 是不是带端口，待实测（X7）。
+- 主密钥没解锁前（M6 的启动第 6 步）不连任何机器，也就没有转发。
+
+### 5.5 测试
+
+路径矩阵：转发上 `/mcp` 通；`/p/...`、`/dot-mcp`、`/`、`/mcp/../p/`、`//mcp`、绝对 URL 形式的目标、`CONNECT`、`Upgrade: websocket` 全拒；本机令牌在转发上拒；远端令牌在本机监听上拒；别的机器的令牌拒。
+
+---
+
+## 6. git、worktree 和检查
+
+### 6.1 远端的 git
+
+- `Host` 端口（3.3）加 `gitFor(machineId)`。远端的 `Git` 的 `exec`（S/git/exec.ts 的 `Exec` 接口）换成 `RemoteExec`，经 `git.run`。
+- `binary` 是探测到的 git 绝对路径；`hooksDir` 是服务器上的 `clients/<实例编号>/empty-hooks/`（`hardeningArgs`，S/git/git.ts:123）。
+- `minimalGitEnv`（S/git/git.ts:104）现在用 `process.platform` 和本机 `path`。改成 `minimalGitEnv(env, cwd, pathApi, platform)`，远端传 `path.posix`、`"linux"`，`env` 是服务器的事实（3.5 的探测结果，不是本机的 `process.env`）。
+- git < 2.38：登记项目时拒绝（第 20 节第 5 题），给升级命令。
+- 文件系统操作：`S/git/locks.ts`（`stampOf`、`findIndexLock`、`gitDirOf`）、`S/git/checkpoint.ts`（`lstat`）、`S/workspace/copy.ts` 现在直接用 `node:fs`，改成走 `host.fs`。检查点里的 lstat 用 `fs.statBatch`，一批一次往返。
+
+### 6.2 worktree 放哪
+
+- 本机照旧。远端放 `~/.opendots-remote/clients/<实例编号>/worktrees/<项目编号>/<工作区编号>/`（补充 D-132，待你确认，D-351）。
+- 建：`git worktree add` 经 `git.run`，路径由本机算好（`path.posix`），助手核对在 `clients/<实例编号>/worktrees/` 下面。
+- 删：`ws.removeWorktreeDir`，只许删这个目录下面的、并且确实是这个项目的 worktree（`git worktree list` 里有，或者 `.git` 文件指回这个项目）。
+- 复制被忽略的文件（`copyIgnoredFiles`，S/workspace/copy.ts:45）：`ws.copyIgnored{projectRoot, worktreePath, patterns}`，在服务器上做，不经本机。
+
+### 6.3 陈旧锁（D-174）
+
+- 判断规则不变：有 `index.lock` 时，看有没有平台 git 或 Agent 进程可能还拿着它。
+- 远端的证据在服务器上：助手跑 `git.run` 时自己记 `index.lock` 的 stamp，清理时按 D-174 的规则在服务器上判断（`ws.unlockIndex`）。本机只发请求、收结果。
+- 时间用服务器的时间，不拿本机时间和服务器文件的 mtime 比。
+
+### 6.4 启动时的陈旧锁
+
+`handleStaleLocksOnStart`（S/app.ts:1133）照旧处理本机项目。远端项目的在这台机器每次连上、4.4 的清理确认之后跑。
+
+### 6.5 合并
+
+- `merge-tree`、`commit-tree`、`update-ref` 照现在的顺序，全经 `git.run`。冲突检查是 O(N²) 次调用时，远端每次多一个往返；多慢待实测（X11），慢就把一批 `merge-tree` 合成一个请求。
+- `merge.apply` 找持有者（S/effects/registry.ts:279-281）现在按 `{path: m.checkedOutAt}` 找工作区，不带项目。改成同时按 `projectId` 找（不同机器的路径可能一样）。
+- 合并要求工作区和项目在同一台机器上（建工作区时就保证了）。
+
+### 6.6 项目检查和初始化
+
+- 照现在：`runSandboxed`（S/workspace/sandbox.ts:233）用 `processes.spawn` 跑 `codex sandbox ...`。远端的 `SpawnSpec.machine` 填这台机器，`codexBinary`、`codexHome`、`hostEnv` 用这台机器的事实和机器设置。
+- 私有临时目录（D-170）：远端是 `clients/<实例编号>/tmp/runs/<作业>/`，`ensureDir`、`removeDir` 走 `host.fs`。
+- 时限：本机计时照旧；另外把 `deadlineMs` 带给助手，助手到点自己杀，本机计时器丢了也不会跑过头。
+- 输出：stdout、stderr 经通道流回本机，写本机 `outputs/checks/<runId>/`（D-145 不变）。
+- 断线：`child.exited` 带 `lost: true`，这次检查记"连接断了，没跑完"，不算失败。重连确认后，等着检查结果的合并、工作区就绪重新排一次检查。
+- 没有沙箱（8.3）：走现有的 `NO_SANDBOX_NOTE`、`NO_SANDBOX_INIT_MESSAGE`（S/workspace/checks.ts:76、78）那条路，合并要你点"跳过检查"（`mergeChecksSkippedNoSandbox`，K/handlers/workspace.ts:140）。文字里的"本机没有装 Codex"改成按机器写："服务器 gpu1 上 Codex 的沙箱用不了"。
+
+---
+
+## 7. Dot 读服务器上的文件
+
+### 7.1 分派
+
+- `workspaceReadFor`、`docDiffFor`（S/runtime/workspace-io.ts:18、26）按 `machineOf(ws)` 分派。本机照旧；远端发 `ws.read`、`ws.docDiff`。找不到机器就抛错，不回落本机。
+- `probeProjectDir`（workspace-io.ts:38，S/http/commands.ts:187-188 用它）远端发 `ws.probeProject`。
+
+### 7.2 助手这头
+
+- 读文件用 `O_NOFOLLOW`，读前读后核对 dev、ino，`nlink > 1` 的拒绝（照 S/workspace/read.ts、S/info/local/fsguard.ts 的做法）。
+- 路径必须在工作区里面（`realpath` 后核对）；`.git` 下面的拒绝。
+- 一次回复 ≤ 1 MiB；超了截断，标"截断了"。
+
+### 7.3 本机这头
+
+- 回复先过 zod。再按本机的规则复查一遍：文档范围（D-99、D-107）、大小、编码。
+- 脱敏（照现在的 Dot 读工具），结果按外部内容包起来（服务器上的文件和本机文件一样当不可信）。
+- 一次读 30 秒超时。
+- 机器连不上：回"机器 gpu1 现在连不上，读不了。"不缓存这个结果（D-140 的缓存只缓存成功的）。
+- 顺手修两处现有的问题（本机远端一起）：
+  - `doc_diff` 永远只回前 3 万字，末尾那句"用 offset=N 接着读"指向不存在的参数（S/dot/read-tools.ts:743-750，S/runtime/workspace-io.ts:32）。改成把 cursor 解出的偏移传进去，助手只回这一页和下一页的偏移，偏移统一按码点数。
+  - 读文档跟随符号链接、不查 `nlink`、未跟踪文件不限大小（S/workspace/read.ts:205-216、309-334）。改成 7.2 的做法，本机也用。
+- `headCommit`（S/app.ts:782-788）出错时返回 null，远端漏改会让 `startCommit` 悄悄变空、`doc_diff` 直接拒绝。改成收工作区、按机器取 Git；机器连不上时抛 `MachineUnavailableError`，不当成"没有 HEAD"。
+
+### 7.4 `readTextFile`
+
+`readTextFile`（S/app.ts:797）现在能读任意路径。收窄成只读本机数据目录下的 `outputs/`、`reports/`、`info/`。驱动给的 `outputFile` 字段（远端的可能是服务器路径）丢掉，不拿来读。
+
+### 7.5 不做的
+
+- 网页上不新增看服务器文件、看 diff 的页面（第 20 节第 17 题）。
+- 信息搜集的本地读取模式（K/handlers/info.ts:228 `localScope`）碰到服务器上的工作区或项目，core 拒绝："服务器上的项目不能用本地读取，改用 Dot 的 workspace_read"。
